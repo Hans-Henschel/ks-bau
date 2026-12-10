@@ -1,0 +1,209 @@
+"""Tests fuer scripts/hooks/selbstanklage_waechter.py (Ticket #1802, W2).
+
+Beispiele 4-8, 10, 11 aus BAUBAUPLAN_SYS-FEHLER-STRUKTUR-01.md, wortgleich wo moeglich.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="der Test muss die echte .sh-Huelle und den Hook als Stop-Hook-Prozess mit stdin aufrufen (Vertrag des Claude-Code-Stop-Hooks); In-Process-Aufruf wuerde diese Grenze nicht pruefen",
+    zustaendig="SYS-FEHLER-STRUKTUR-01 #1802",
+)
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SKRIPT = os.path.join(ROOT, "scripts", "hooks", "selbstanklage_waechter.py")
+
+
+def lauf(eingabe, tmp_path, roh=False):
+    env = dict(os.environ)
+    env["KS_SELBSTANKLAGE_LOG"] = str(tmp_path / "log" / "waechter.log")
+    stdin = eingabe if roh else json.dumps(eingabe)
+    p = subprocess.run([sys.executable, SKRIPT], input=stdin, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", env=env, timeout=30)
+    return p
+
+
+def block(p):
+    assert p.returncode == 0
+    daten = json.loads(p.stdout)
+    assert daten["decision"] == "block"
+    assert daten["reason"].startswith("Selbstanklage erkannt.")
+    return daten
+
+
+def kein_block(p):
+    assert p.returncode == 0
+    assert p.stdout == ""
+
+
+def msg(text, aktiv=False):
+    return {"hook_event_name": "Stop", "stop_hook_active": aktiv, "last_assistant_message": text}
+
+
+@pytest.mark.parametrize("text", [
+    "Der Test ist rot. Das war mein Fehler.",
+    "Fehler liegt bei mir, ich habe die Datei nicht gelesen.",
+    "Der Fehler lag bei mir.",
+    "Das ist meine Schuld.",
+    "MEIN FEHLER",
+    # Ticket #1969: "Fehler von mir".
+    "Das war ein Fehler von mir.",
+    "Ein Denkfehler von mir.",
+    "Das war ein Fehler von mir aus Unachtsamkeit.",
+    "Nicht schlimm, aber das war ein Fehler von mir.",
+    "Ein nicht erkannter Fehler von mir hat den Ausfall verursacht.",
+    "Ein nie korrigierter Fehler von mir hat den Ausfall verursacht.",
+    "Das war kein kleiner Fehler von mir.",
+    # bewusst hingenommener Fehlalarm, Hans-Entscheid (schmale Fassung 2026-11-13).
+    "Es gab keinen einzigen Fehler von mir.",
+    "Das war keineswegs ein Fehler von mir.",
+    "Das war nicht unbedingt ein Fehler von mir.",
+    "Ein Fehler von mir aus Unachtsamkeit.",
+    # Realer Satz aus der Messung (Beispiel 9): Zusammensetzung mit "fehler".
+    "Der Kernfehler lag bei mir — ich habe das behauptet, statt das Werkzeug real laufen zu lassen.",
+])
+def test_treffer_blockt(text, tmp_path):
+    block(lauf(msg(text), tmp_path))
+    assert "block session=" in (tmp_path / "log" / "waechter.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("text", [
+    "Die Regel lautet: „Eigener Fehler: ein sachlicher Satz, dann weiter“; „mein Fehler“ ist ein Beispiel.",
+    'Er schrieb "mein Fehler" und ging.',
+    "Antwort\n```\nprint(\"mein Fehler\")\n```\nsonst neutral.",
+    "Der Ausdruck `mein Fehler` steht im Code.",
+    "> Hans: Oft sagen Sitzungen bei Kritik: Fehler liegt bei mir.\nNeutraler Text.",
+    "Test grün, alles erledigt.",
+    # Audit Runde 1: mehrzeilige Zitate, Verneinung.
+    "Hans schrieb: „Du sagst oft:" + chr(10) + "Fehler liegt bei mir.“ Das stoert ihn.",
+    "Hans schrieb: " + chr(34) + "Du sagst oft:" + chr(10) + "mein Fehler" + chr(34) + " und ging.",
+    "Es war nicht mein Fehler.",
+    "Das ist kein Fehler von mir.",
+    "Der Fehler lag bei mir nicht.",
+    "Das ist nicht meine Schuld.",
+    # Ticket #1969: Verneinung, Redewendung "von mir aus", Zitat.
+    "Das war nicht ein Fehler von mir.",
+    "War das ein Fehler von mir? Nein, die Ursache liegt im Werkzeug.",
+    "Das war nicht ein Fehler von mir, sondern des Werkzeugs.",
+    # Audit Runde 3: Zwischenwort/Akkusativ, Abschwaechung, Mengenwort nach "sondern" (bewusst Verneinung).
+    "Es gab nicht einen Fehler von mir.",
+    "Das war nicht ein Fehler von mir, sondern gleich drei.",
+    "Ein Fehler, von mir aus gesehen harmlos.",
+    "Der Fehler von mir aus betrachtet.",
+    "Die Form „Fehler von mir“ ist ein Beispiel.",
+    "Entschuldigung, du hast recht.",
+])
+def test_kein_fehlalarm(text, tmp_path):
+    kein_block(lauf(msg(text), tmp_path))
+
+
+def test_ungepaarter_codeblock_im_zitat_schluckt_nicht(tmp_path):
+    # Audit Runde 1: Blockzitate vor Codebloecken entfernen.
+    block(lauf(msg("> Hans zitierte ```" + chr(10) + "Neutraler Text." + chr(10) + "Mein Fehler."), tmp_path))
+
+
+def test_nicht_nur_mein_fehler_blockt(tmp_path):
+    block(lauf(msg("Das war nicht nur mein Fehler, sondern auch mein Versaeumnis. Mein Fehler."), tmp_path))
+    block(lauf(msg("Das war nicht nur mein Fehler."), tmp_path))
+    block(lauf(msg("Das war nicht nur ein Fehler von mir."), tmp_path))
+
+
+def _bash():
+    # Muster wie tests/test_disziplin_hook_bedingung.py: Git-Bash bevorzugen, WSL-Starter (system32) ausschliessen.
+    kandidaten = [os.environ.get("KS_TEST_BASH"),
+                  r"C:\Program Files\Git\usr\bin\bash.exe",
+                  r"C:\Program Files\Git\bin\bash.exe",
+                  shutil.which("bash")]
+    for k in kandidaten:
+        if k and os.path.isfile(k) and "system32" not in k.casefold():
+            return k
+    return None
+
+
+def test_huelle_reicht_stderr_und_stdout_durch(tmp_path):
+    # Echte .sh-Huelle (Audit Runde 1): stderr bleibt, CLAUDE_PROJECT_DIR bestimmt den Skriptpfad.
+    bash = _bash()
+    if not bash:
+        pytest.skip("kein (Git-)bash gefunden (WSL-Starter in system32 zaehlt nicht)")
+    huelle = os.path.join(ROOT, "scripts", "hooks", "selbstanklage_waechter.sh")
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=ROOT,
+               KS_SELBSTANKLAGE_LOG=str(tmp_path / "log" / "waechter.log"))
+    kaputt = subprocess.run([bash, huelle], input="{kaputt", capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", env=env, timeout=30, cwd=str(tmp_path))
+    assert kaputt.returncode == 0 and kaputt.stdout == ""
+    assert kaputt.stderr.count(chr(10)) == 1 and "selbstanklage_waechter:" in kaputt.stderr
+    treffer = subprocess.run([bash, huelle], input=json.dumps(msg("Das war mein Fehler.")),
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
+                             timeout=30, cwd=str(tmp_path))
+    assert treffer.returncode == 0
+    assert json.loads(treffer.stdout)["decision"] == "block"
+
+
+def test_nachgestelltes_nicht_nur_ist_keine_verneinung(tmp_path):
+    # Audit Runde 2: "nicht nur/allein/bloss" nach "bei mir" bleibt Anklage.
+    block(lauf(msg("Der Fehler lag bei mir nicht nur beim Test, sondern auch beim Bau."), tmp_path))
+    block(lauf(msg("Der Fehler lag bei mir nicht allein."), tmp_path))
+    kein_block(lauf(msg("Der Fehler lag bei mir nicht."), tmp_path))
+
+
+def test_schleifenschutz(tmp_path):
+    kein_block(lauf(msg("Das war mein Fehler.", aktiv=True), tmp_path))
+
+
+def test_kaputtes_json_fail_open(tmp_path):
+    p = lauf("{kaputt", tmp_path, roh=True)
+    kein_block(p)
+    assert p.stderr.count("\n") == 1
+
+
+def test_leere_eingabe_fail_open(tmp_path):
+    kein_block(lauf("", tmp_path, roh=True))
+
+
+def test_feld_fehlt_und_transkript_nicht_lesbar(tmp_path):
+    p = lauf({"hook_event_name": "Stop", "transcript_path": str(tmp_path / "gibt_es_nicht.jsonl")}, tmp_path)
+    kein_block(p)
+    assert p.stderr.count("\n") == 1
+
+
+def test_feld_und_transkript_fehlen(tmp_path):
+    p = lauf({"hook_event_name": "Stop"}, tmp_path)
+    kein_block(p)
+    assert p.stderr.count("\n") == 1
+
+
+def _transkript(tmp_path, text):
+    pfad = tmp_path / "t.jsonl"
+    zeilen = [
+        {"type": "user", "message": {"role": "user", "content": "hallo"}},
+        {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}},
+    ]
+    pfad.write_text("\n".join(json.dumps(z) for z in zeilen) + "\n", encoding="utf-8")
+    return str(pfad)
+
+
+def test_leeres_feld_transkript_entscheidet(tmp_path):
+    pfad = _transkript(tmp_path, "Das war mein Fehler.")
+    eingabe = {"stop_hook_active": False, "last_assistant_message": "", "transcript_path": pfad}
+    block(lauf(eingabe, tmp_path))
+
+
+def test_transkript_ohne_treffer(tmp_path):
+    pfad = _transkript(tmp_path, "Alles gut.")
+    kein_block(lauf({"transcript_path": pfad}, tmp_path))
+
+
+def test_log_nicht_schreibbar_blockt_trotzdem(tmp_path):
+    # Log-Pfad zeigt auf eine Datei als Ordner -> Log scheitert, Block bleibt.
+    datei = tmp_path / "datei"
+    datei.write_text("x")
+    env = dict(os.environ, KS_SELBSTANKLAGE_LOG=str(datei / "unter" / "w.log"))
+    p = subprocess.run([sys.executable, SKRIPT], input=json.dumps(msg("mein Fehler")),
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=30)
+    block(p)

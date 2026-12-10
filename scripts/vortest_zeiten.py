@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""vortest_zeiten - Dauer je Pruefung der Vortest-Pruefreihe (GL-5 Landung 3, E8; Maesse B2/B4, Probe E11).
+
+Klebecode ohne neue Faehigkeit: liest die Zeiten, die `pre-commit run -v` je Hook ausgibt, und die Jobs-Schnittstelle.
+
+  python scripts/vortest_zeiten.py summe --log <Datei>
+      Tabelle `Pruefung | Ergebnis | Sekunden` und die Summe aus der Ausgabe von `pre-commit run -v`;
+      haengt sie an GITHUB_STEP_SUMMARY, wenn die Variable gesetzt ist (Job-Zusammenfassung).
+      Keine Pruefung gefunden: Exit 1 (kein stilles Gruen). Die Summe ueber der Grenze ist nur ein Hinweis,
+      kein Fehler: die Grenze steht im Plan (Summe der Pruefschritte <= 60 s), eine Job-Stoppuhr gibt es nicht.
+  python scripts/vortest_zeiten.py zeiten --laeufe 20 [--workflow ks-vortest.yml]
+      Die letzten N abgeschlossenen Laeufe: Median der Summe, Median und Maximum je Pruefung, Wartezeit des
+      Jobs (`started_at` minus `created_at`) und Dauer der Pruefreihe aus der Jobs-Schnittstelle (`gh api`).
+
+Werte (Wert | Quelle | Folge):
+  GRENZE_S = 60 | Hans 2026-11-24 "Wenn das mehr als ne Minute dauert dann nein" | Hinweis in der Ausgabe.
+  Seitengroesse 100 | GitHub-Grenze `per_page` der Jobs-Schnittstelle | mehr Jobs je Lauf gibt es hier nicht.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import statistics
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+SKRIPTE = Path(__file__).resolve().parent
+if str(SKRIPTE) not in sys.path:
+    sys.path.insert(0, str(SKRIPTE))
+
+from start_hilfe import verborgen_kwargs  # noqa: E402
+
+GRENZE_S = 60.0
+# Ausloeser-Pruefer (nur bei Ausloeser aktiv: AGENTS.md geaendert bzw. Test entfernt/umbenannt; dann bewusst ueber der
+# Grenze, Messwerte im Bauplan GL-5 E14): sie zaehlen NICHT in die Summe gegen GRENZE_S, werden aber ausgewiesen.
+AUSLOESER_PRUEFER = ("vortest-kerntest", "vortest-testliste")
+KOPF = re.compile(r"^(?P<name>.+?)\.{2,}(?:\(no files to check\))?(?P<ergebnis>Passed|Failed|Skipped)\s*$")
+HOOK_ID = re.compile(r"^- hook id: (?P<id>\S+)\s*$")
+DAUER = re.compile(r"^- duration: (?P<s>[0-9]+(?:\.[0-9]+)?)s\s*$")
+ZEITSTEMPEL = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ")
+
+
+def lies_pruefungen(text):
+    """[(id, name, ergebnis, sekunden|None)] aus der Ausgabe von `pre-commit run -v` (auch aus Job-Logs mit Zeitstempel)."""
+    ergebnis, aktuell = [], None
+    for roh in text.splitlines():
+        zeile = ZEITSTEMPEL.sub("", roh).rstrip("\r")
+        m = KOPF.match(zeile)
+        if m:
+            aktuell = {"name": m.group("name").strip(), "ergebnis": m.group("ergebnis"), "id": None, "s": None}
+            ergebnis.append(aktuell)
+            continue
+        if aktuell is None:
+            continue
+        m = HOOK_ID.match(zeile)
+        if m and aktuell["id"] is None:
+            aktuell["id"] = m.group("id")
+            continue
+        m = DAUER.match(zeile)
+        if m and aktuell["s"] is None:
+            aktuell["s"] = float(m.group("s"))
+    return [(p["id"] or p["name"], p["name"], p["ergebnis"], p["s"]) for p in ergebnis]
+
+
+def tabelle(pruefungen):
+    """(Markdown-Zeilen, Summe in Sekunden). Uebersprungene Hooks haben keine Dauer und zaehlen 0."""
+    zeilen = ["| Pruefung | Ergebnis | Sekunden |", "|---|---|---|"]
+    summe = 0.0
+    ausloeser = 0.0
+    for _id, name, ergebnis, s in pruefungen:
+        if _id in AUSLOESER_PRUEFER:
+            ausloeser += s or 0.0
+            name += " (Ausloeser, nicht in der Summe)"
+        else:
+            summe += s or 0.0
+        zeilen.append("| %s | %s | %s |" % (name, ergebnis, "%.2f" % s if s is not None else "-"))
+    zeilen.append("| **Summe der Pruefschritte** | | **%.2f** |" % summe)
+    if ausloeser:
+        zeilen.append("| **Ausloeser-Pruefer (nur bei Ausloeser)** | | **%.2f** |" % ausloeser)
+    return zeilen, summe
+
+
+def cmd_summe(log):
+    try:
+        text = Path(log).read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        print("vortest_zeiten: Log nicht lesbar: %s" % exc, file=sys.stderr)
+        return 1
+    pruefungen = lies_pruefungen(text)
+    if not pruefungen:
+        print("vortest_zeiten: keine Pruefung in %s gefunden (kein `pre-commit run -v`-Log?)" % log, file=sys.stderr)
+        return 1
+    zeilen, summe = tabelle(pruefungen)
+    zeilen.append("")
+    zeilen.append("Grenze laut Plan: Summe <= %d s (ohne Checkout, Einrichtung und Einlass-Wartezeit)%s"
+                  % (GRENZE_S, "; UEBER DER GRENZE" if summe > GRENZE_S else ""))
+    ausgabe = "\n".join(zeilen)
+    print(ausgabe)
+    ziel = os.environ.get("GITHUB_STEP_SUMMARY")
+    if ziel:
+        try:
+            with open(ziel, "a", encoding="utf-8") as f:
+                f.write("### Vortest-Pruefreihe\n\n%s\n" % ausgabe)
+        except OSError as exc:
+            print("WARNUNG: Job-Zusammenfassung nicht beschreibbar: %s" % exc, file=sys.stderr)
+    return 0
+
+
+def _gh(args):
+    """`gh api <args>`; Rueckgabe = Text. Fehler: RuntimeError (laut, kein Rueckfall)."""
+    p = subprocess.run(["gh", "api", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       stdin=subprocess.DEVNULL, **verborgen_kwargs())
+    if p.returncode != 0:
+        raise RuntimeError("gh api %s Exit %d: %s" % (" ".join(args), p.returncode, p.stderr.strip()))
+    return p.stdout
+
+
+def _zeit(text):
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+
+
+def sammle(laeufe, workflow, gh=_gh):
+    """Je abgeschlossenem Lauf: Wartezeit und Dauer der Prueffreihe, Pruefungen aus dem Job-Log."""
+    antwort = json.loads(gh(["repos/{owner}/{repo}/actions/workflows/%s/runs?status=completed&per_page=%d"
+                             % (workflow, laeufe)]))
+    ergebnisse = []
+    for lauf in antwort.get("workflow_runs", [])[:laeufe]:
+        jobs = json.loads(gh(["repos/{owner}/{repo}/actions/runs/%s/jobs?per_page=100" % lauf["id"]]))["jobs"]
+        test = next((j for j in jobs if j["name"] == "ks-vortest-test" and j.get("conclusion") in ("success", "failure")), None)
+        if test is None:
+            continue
+        pruefungen = lies_pruefungen(gh(["repos/{owner}/{repo}/actions/jobs/%s/logs" % test["id"]]))
+        ergebnisse.append({
+            "lauf": lauf["id"], "ergebnis": test["conclusion"], "runner": test.get("runner_name"),
+            "wartezeit_s": (_zeit(test["started_at"]) - _zeit(test["created_at"])).total_seconds(),
+            "pruefungen": pruefungen,
+            "summe_s": sum(s or 0.0 for *_x, s in pruefungen),
+        })
+    return ergebnisse
+
+
+def auswerten(ergebnisse):
+    """Zeilen der Auswertung: Median der Summe, je Pruefung Median/Maximum, Wartezeit."""
+    if not ergebnisse:
+        return ["keine auswertbaren Laeufe (Job `ks-vortest-test` abgeschlossen)"]
+    je = {}
+    for e in ergebnisse:
+        for _id, name, _erg, s in e["pruefungen"]:
+            if s is not None:
+                je.setdefault(name + (" (Ausloeser)" if _id in AUSLOESER_PRUEFER else ""), []).append(s)
+    zeilen = ["Laeufe: %d" % len(ergebnisse),
+              "Summe der Pruefschritte: Median %.2f s, Maximum %.2f s (Grenze %d s)" % (
+                  statistics.median(e["summe_s"] for e in ergebnisse), max(e["summe_s"] for e in ergebnisse), GRENZE_S),
+              "Wartezeit des Jobs (started_at - created_at): Median %.1f s, Maximum %.1f s" % (
+                  statistics.median(e["wartezeit_s"] for e in ergebnisse), max(e["wartezeit_s"] for e in ergebnisse)),
+              "Je Pruefung (Median / Maximum, Sekunden):"]
+    summe_median = 0.0
+    for name, werte in sorted(je.items()):
+        median = statistics.median(werte)
+        if not name.endswith("(Ausloeser)"):
+            summe_median += median
+        zeilen.append("  %-60s %6.2f / %6.2f  (n=%d)" % (name, median, max(werte), len(werte)))
+    zeilen.append("Summe der Mediane je Pruefung: %.2f s" % summe_median)
+    return zeilen
+
+
+def cmd_zeiten(laeufe, workflow):
+    try:
+        ergebnisse = sammle(laeufe, workflow)
+    except (RuntimeError, ValueError, KeyError) as exc:
+        print("vortest_zeiten: %s" % exc, file=sys.stderr)
+        return 1
+    print("\n".join(auswerten(ergebnisse)))
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("summe", help="Tabelle und Summe aus einem `pre-commit run -v`-Log")
+    s.add_argument("--log", required=True)
+    z = sub.add_parser("zeiten", help="Auswertung der letzten Laeufe ueber die Jobs-Schnittstelle")
+    z.add_argument("--laeufe", type=int, default=20)
+    z.add_argument("--workflow", default="ks-vortest.yml")
+    a = p.parse_args(argv)
+    if a.cmd == "summe":
+        return cmd_summe(a.log)
+    return cmd_zeiten(a.laeufe, a.workflow)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

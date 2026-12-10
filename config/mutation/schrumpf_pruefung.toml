@@ -1,0 +1,22 @@
+# poodle-1.4.0-Konfiguration, Ziel schrumpf_pruefung (#3399, E16 von #3236). Laeuft nur in
+# .github/workflows/ks-mutation-trend.yml auf GitHub-hosted Runnern (nie lokal). Form wie die E15-Akte
+# docs/belege/sys-test-reno-01/mutation_ausgangswert_2026-12-02.md (Abschnitt "Budget, Lebenszeichen und
+# Konfiguration"); Abweichungen:
+# - max_workers fehlt: der Workflow setzt -w aus NUMBER_OF_PROCESSORS (poodle cli.py:33).
+# - file_copy_flags = 16704 = GLOBSTAR (256) | NODIR (16384) | DOTGLOB (64) (wcmatch). poodle-Standard ist
+#   GLOBSTAR | NODIR (poodle config.py:26); ohne DOTGLOB fehlen .github/ und .mergify.yml in den Arbeitskopien
+#   (Probe mit wcmatch 13.0, Bericht #3399). Gleich in allen Zielen, damit die Kopien gleich gebaut sind.
+# - ".git/**" in file_copy_filters: der Checkout ist das ganze Repo; die E15-Kopien hatten kein .git.
+# JSON-Bericht: der Workflow uebergibt --json (poodle config.py:82-83, 141-142).
+[tool.poodle]
+source_folders = ["."]
+only_files = ["scripts/schrumpf_pruefung.py"]
+file_copy_flags = 16704
+file_copy_filters = [".git/**", "__pycache__/**", ".poodle-temp/**"]
+min_timeout = 10
+timeout_multiplier = 10
+[tool.poodle.runner_opts]
+command_line = "pytest tests/test_schrumpf_pruefung.py -x -q --assert=plain -p no:cacheprovider"
+[tool.poodle.reporter_opts]
+json_report_found = true
+json_report_not_found = true

@@ -1,0 +1,14 @@
+{
+  "_doc": "SYS-GRAPH-STUFE1 E1 — Stations-Profil (Modellwahl am Tor). erstwahl=true: der Graph zieht bei Lauf-Start das rang-beste RUFBARE Modell der Rolle aus der Modell-Wertung (eskalation.kandidaten(rolle), leerer Familien-Ausschluss) und ersetzt LAUT das durchgereichte Modell. aktiv=false ODER Datei fehlt -> exakt heutiges Verhalten (durchgereichtes --build-model). effort=null -> CLI-Default.",
+  "aktiv": false,
+  "stationen": {
+    "bauer": {
+      "erstwahl": true,
+      "effort": null
+    },
+    "pruefer": {
+      "erstwahl": false,
+      "_grund": "Der Pruefer ist by design ein PAAR aus zwei nativ-fremden Familien (gegencheck.py assert_pairing_fremd). Eine Einzel-Erstwahl wuerde diese P0-Zusicherung brechen. Die Pruefer-Erst-/Paarwahl bleibt der bestehenden gegencheck-Paar-Logik ueberlassen; eine paar-bewusste Erstwahl ist eigener Folgepunkt (SYS-GRAPH-STUFE1 E1b)."
+    }
+  }
+}

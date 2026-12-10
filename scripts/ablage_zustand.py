@@ -1,0 +1,149 @@
+"""Kleine JSON-Ablage ueber Prozessgrenzen (SYS-PCLAST-01 W8, E1/E2).
+
+Zweck: eine Maschine-weite Datei (Merker der Nachlese, Modell-Zwischenspeicher), damit
+wiederholte Programmstarts (`gh`, `opencode models`) entfallen.
+
+Form uebernommen aus `pruefer_rotation.py` (dort unveraendert): Ort ausserhalb jedes
+Arbeitsbaums, Lesen-Aendern-Schreiben unter dem Schloss `_Schloss` (Wartezeit
+`SCHLOSS_TIMEOUT_S` = 5,0 s, kein neuer Wert), Schreiben ueber `tempfile.mkstemp` im
+Zielordner + `os.replace`. Jeder `OSError` wird geschluckt und als EINE Zeile gemeldet;
+der Aufrufer laeuft dann ohne Ablage mit gleichem Ergebnis weiter. Leser vertragen eine
+fehlende, leere, halbe oder kaputte Datei (= leer).
+
+ORT: `%LOCALAPPDATA%/ks-bau/<name>` (sonst `<echtes Heim>/.cache/ks-bau/<name>`), umstellbar
+ueber die Umgebungsvariable `KS_ABLAGE_ORDNER` (Tests; ein Ordner statt einer Datei).
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+
+_ORDNER = "ks-bau"
+ORDNER_ENV = "KS_ABLAGE_ORDNER"
+SCHEMA = 1
+
+
+def _melde_stderr(text):
+    sys.stderr.write(text + "\n")
+
+
+def _rotation():
+    hier = os.path.dirname(os.path.abspath(__file__))
+    if hier not in sys.path:
+        sys.path.insert(0, hier)
+    import pruefer_rotation                                # noqa: PLC0415
+    return pruefer_rotation
+
+
+def ordner():
+    """Ordner der Ablage-Dateien. Legt nichts an."""
+    gesetzt = os.environ.get(ORDNER_ENV)
+    if gesetzt:
+        return gesetzt
+    wurzel = os.environ.get("LOCALAPPDATA")
+    if not wurzel:
+        hier = os.path.dirname(os.path.abspath(__file__))
+        if hier not in sys.path:
+            sys.path.insert(0, hier)
+        from clean_child_env import echtes_home             # noqa: PLC0415
+        wurzel = os.path.join(str(echtes_home()), ".cache")
+    return os.path.join(wurzel, _ORDNER)
+
+
+def pfad(name):
+    return os.path.join(ordner(), name)
+
+
+def lies(name, melder=None):
+    """`eintraege` der Datei als dict; bei jedem Ausfall (fehlt, kaputt, falsche Form) `{}`.
+    Fehlende Datei: still leer. Kaputte/nicht lesbare/falsch geformte Datei: leer + EINE
+    Meldezeile (Datei bleibt unberuehrt)."""
+    melder = melder or _melde_stderr
+    try:
+        with open(pfad(name), "r", encoding="utf-8") as fh:
+            roh = json.load(fh)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        melder("[ablage] WARNUNG: %s nicht lesbar (%s) - Lauf geht ohne Ablage weiter."
+               % (name, exc))
+        return {}
+    if not isinstance(roh, dict) or roh.get("schema") != SCHEMA:
+        melder("[ablage] WARNUNG: %s hat unbekannte Form - Lauf geht ohne Ablage weiter."
+               % name)
+        return {}
+    eintraege = roh.get("eintraege")
+    if isinstance(eintraege, dict):
+        return eintraege
+    melder("[ablage] WARNUNG: %s hat unbekannte Form - Lauf geht ohne Ablage weiter."
+           % name)
+    return {}
+
+
+def aendere(name, funktion, melder=None, timeout=None):
+    """Lesen-Aendern-Schreiben unter dem Schloss. `funktion(eintraege) -> eintraege` (darf
+    das uebergebene dict aendern oder ein neues liefern). -> True, wenn geschrieben.
+
+    Schloss nicht zu bekommen, Ordner nicht anlegbar, Schreib-/Austauschfehler (auch
+    `PermissionError`): NICHT geschrieben, eine Meldezeile, Rueckgabe False."""
+    melder = melder or _melde_stderr
+    ziel = pfad(name)
+    verz = os.path.dirname(ziel)
+    try:
+        os.makedirs(verz, exist_ok=True)
+    except OSError as exc:
+        melder("[ablage] WARNUNG: Ordner %s nicht anlegbar (%s) - %s ohne Ablage."
+               % (verz, exc, name))
+        return False
+    rot = _rotation()
+    # None preserves the existing 5.0 s default for all other callers.
+    schloss = rot._Schloss(ziel) if timeout is None else rot._Schloss(ziel, timeout)
+    # Der Wert fuer die Meldung kommt vom Aufrufer, nicht aus dem Schloss-Objekt (alte/fremde
+    # Schloss-Klassen kennen kein `.timeout`).
+    grenze = rot.SCHLOSS_TIMEOUT_S if timeout is None else timeout
+    try:
+        schloss.__enter__()
+    except (OSError, TimeoutError) as exc:
+        melder("[ablage] WARNUNG: Schloss fuer %s nicht betretbar (%s) - nicht "
+               "geschrieben." % (name, exc))
+        return False
+    try:
+        return _unter_schloss(name, funktion, melder, rot, schloss, ziel, verz, grenze)
+    finally:
+        # Fehler beim Verlassen brechen den Aufrufer nicht ab; Ausnahmen aus `funktion`
+        # (Programmfehler) laufen unveraendert weiter.
+        try:
+            schloss.__exit__(None, None, None)
+        except (OSError, TimeoutError) as exc:
+            melder("[ablage] WARNUNG: Schloss fuer %s nicht sauber freigegeben (%s)."
+                   % (name, exc))
+
+
+def _unter_schloss(name, funktion, melder, rot, schloss, ziel, verz, grenze):
+    if not schloss.hat:
+        melder("[ablage] WARNUNG: Schloss fuer %s nicht bekommen (%.1f s) - nicht "
+               "geschrieben." % (name, grenze))
+        return False
+    neu = funktion(dict(lies(name, melder)))
+    if not isinstance(neu, dict):
+        return False
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".abl_", suffix=".tmp", dir=verz)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"schema": SCHEMA, "eintraege": neu}, fh, ensure_ascii=False)
+        os.replace(tmp, ziel)
+        tmp = None
+        return True
+    except (OSError, TypeError, ValueError) as exc:
+        melder("[ablage] WARNUNG: %s nicht geschrieben (%s) - Lauf geht ohne Ablage "
+               "weiter." % (name, exc))
+        return False
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass

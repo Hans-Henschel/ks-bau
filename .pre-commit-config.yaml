@@ -1,0 +1,160 @@
+# W-INTEGRITY-WEGB-1 E5: ruff und Grossdatei-Pruefung im Pull-Request (Job `ks-gate`,
+# .github/workflows/ks-gate-push.yml). Laeuft NUR dort als `pre-commit run` ueber die
+# gestagten Dateien des PR (nach `git reset --soft <merge-base>`), nicht als lokaler Haken:
+# der fruehere eigene Haken `scripts/githooks/pre-commit` ist mit W-ABBAU-11 ins Archiv gewandert
+# (`core.hooksPath` zeigt auf `scripts/githooks`, dort liegt nur noch `commit-msg`).
+# Lokal von Hand: `pre-commit run` (gestagt) bzw. `pre-commit run --all-files`.
+# E14b (#3236): alle Funde der zehn Regeln in PR-Dateien; _archive und docs/belege
+# bleiben ausgenommen (force-exclude in ruff_neue_funde.toml).
+# Beide Ruff-Haken lassen zudem die unveraenderten Review-Benchmark-Vorlagen aus.
+#
+# GL-5 Landung 3 E8: Vortest-Pruefreihe (Job `ks-vortest`, .github/workflows/ks-vortest.yml) = die Hooks mit
+# Stufe `manual`: `python -m pre_commit run --hook-stage manual --from-ref origin/main --to-ref <Kopf-SHA> -v`.
+# Die Warteschlange ruft `pre-commit run` OHNE Stufe (ks-gate-push.yml) und bleibt unveraendert: ein Hook nur
+# mit `manual` laeuft dort nicht (Probe 2026-11-24, pre-commit 4.7.0), ruff und Grossdatei (`[pre-commit, manual]`)
+# laufen dort wie bisher. Der Bereich kommt aus PRE_COMMIT_FROM_REF/PRE_COMMIT_TO_REF; die lokalen Hooks rufen die
+# bestehenden Pruefer ueber den Kleber scripts/vortest_hook.py (kein Nachbau). `-v` weist die Dauer je Hook aus.
+# Aufnahme-Regel (Plan GL-5 Landung 3, E8): gemessener Median <= 60 s, Summe aller Mediane <= 60 s, keine
+# Testdatei (Hans 2026-11-24 "Wenn das mehr als ne Minute dauert dann nein").
+# `rev:` je Repo als Commit-Kennung, nicht als beweglicher Tag-Name (Muster: gitleaks-Pruefsumme
+# im selben Workflow). Kennungen vom Router gelesen mit `gh api repos/<repo>/git/ref/tags/<tag>`
+# am 2026-10-23.
+repos:
+  # Tag v0.17.2 = Commit f368fb366ff7f2f808dd324b83a6d32267799e19 (astral-sh/ruff-pre-commit).
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: f368fb366ff7f2f808dd324b83a6d32267799e19  # frozen: v0.17.2
+    hooks:
+      - id: ruff
+        # Wert: E9,F63,F7,F82 (Syntaxfehler, ungueltige Vergleiche, Kontrollfluss-Fehler,
+        # undefinierte Namen). Quelle: der "stop the build"-Satz aus GitHubs Python-Vorlage-
+        # Workflow (`flake8 --select=E9,F63,F7,F82`). Konsequenz: rot nur bei Code, der beim
+        # Laufen sicher bricht; Stil (z. B. F401 ungenutzte Importe) bleibt frei.
+        args: [--select, "E9,F63,F7,F82"]
+        # Wert: genau dieses Pfadmuster | Quelle: Router Runde 3, Review-Harness-Ground-Truth.
+        # Konsequenz: Benchmark-Vorlagen mit absichtlichen Fehlern auslassen;
+        # jede Markierung in der Datei verraet die Loesung.
+        exclude: ^scripts/bench/review/(bench_v2/)?target_review(_v2)?\.py$
+        stages: [pre-commit, manual]
+      # Zehn Regeln | E14b (#3236), Bestand bereinigt | ganze PR-Dateien pruefen.
+      # Gleicher Repo-Pin | bestehender Haken oben | keine zweite Ruff-Version.
+      - id: ruff
+        alias: ruff-erweitert
+        name: Ruff erweitert (zehn Fehlerregeln in PR-Dateien)
+        args: [--config, ruff_neue_funde.toml]
+        # Wert: genau dieses Pfadmuster | Quelle: Router Runde 3, Review-Harness-Ground-Truth.
+        # Konsequenz: Benchmark-Vorlagen mit absichtlichen Fehlern auslassen;
+        # jede Markierung in der Datei verraet die Loesung.
+        exclude: ^scripts/bench/review/(bench_v2/)?target_review(_v2)?\.py$
+        stages: [pre-commit, manual]
+  # Tag v6.0.0 = Commit 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c (pre-commit/pre-commit-hooks).
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        # Wert: 500 KB. Quelle: Vorgabe des Hooks (README pre-commit-hooks, --maxkb=500).
+        # Konsequenz: eine NEU hinzugefuegte Datei ueber 500 KB macht den PR rot; bestehende
+        # grosse Dateien loesen nichts aus. Gewollte Ausnahme: Pfad-Muster unter `exclude:`.
+        args: [--maxkb=500]
+        # Ausnahme (Hans 2026-10-29, "1"): Gen-3-Sauberkeits-Beleg 538 KB, von rep_verify als Klartext gelesen.
+        exclude: ^plan/belege/pruefreihe2/v3/sauberkeit_v3\.jsonl$
+        stages: [pre-commit, manual]
+  # Vortest-Pruefreihe (Stufe manual): bestehende Pruefer, je `pass_filenames: false` und `always_run: true`
+  # (sie lesen den Bereich aus der Umgebung, nicht aus einer Dateiliste).
+  - repo: local
+    hooks:
+      - id: vortest-secret
+        name: Secret-Datei-Schutz und Kern-Budget (scripts/ks_gate.py)
+        language: system
+        entry: python -X utf8 scripts/vortest_hook.py secret
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
+      - id: vortest-schrumpf
+        name: Schrumpf-Pruefung (scripts/schrumpf_pruefung.py)
+        language: system
+        entry: python -X utf8 scripts/vortest_hook.py schrumpf
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
+      - id: vortest-fenster
+        name: Fenster-Verbot (scripts/fenster_pruefung.py)
+        language: system
+        entry: python -X utf8 scripts/vortest_hook.py fenster
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
+      - id: vortest-testlisten
+        name: Testlisten-Waechter (scripts/testgate_klassen.py check)
+        language: system
+        entry: python -X utf8 scripts/vortest_hook.py testlisten
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
+      - id: vortest-schwer
+        name: Schwer-Pruefung (scripts/testgate_klassen.py schwer)
+        language: system
+        entry: python -X utf8 scripts/vortest_hook.py schwer
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
+      - id: vortest-integritaet
+        name: Integritaet (integrity_check.py --check)
+        language: system
+        entry: python -X utf8 scripts/vortest_hook.py integritaet
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
+      - id: vortest-docwacht
+        name: Docwacht (beide Wege)
+        language: system
+        entry: python -X utf8 scripts/vortest_hook.py docwacht
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
+      - id: vortest-papier-check
+        name: papier_check --gate (beide Wege)
+        language: system
+        entry: python -X utf8 scripts/vortest_hook.py papier-check
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
+      - id: vortest-befund-schutz
+        name: Befund-Schutz check ohne Tests (beide Wege)
+        language: system
+        entry: python -X utf8 scripts/vortest_hook.py befund-schutz
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
+      - id: vortest-gitleaks
+        name: gitleaks (Geheimnis-Scan der PR-Commits)
+        language: system
+        entry: python -X utf8 scripts/vortest_hook.py gitleaks
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
+      # Kern-Test bei geaenderter AGENTS.md (Hans 2026-11-25, Chat #2683, Wortlaut: "Doch agents.md wurde ja extra
+      # reingenommen, weil das staendig zu roten laeufen gefuehrt hat. Wenn die agents.md geaendert wird, dann muss
+      # das in den Vortest rein."). Ausnahme von "keine Testdatei in der Pruefreihe": nur diese eine Datei, nur bei Anlass.
+      # Wert | Quelle | Folge: Laufzeit 12 s | 3 Laeufe 11,4-12,4 s, gemessen 2026-11-25 | unter 60 s je Pruefschritt.
+      # Ausloeser 25 von 346 PRs (7,2 %) | PR-Auswertung | der Hook laeuft nur dann (`files`, KEIN `always_run`;
+      # ohne AGENTS.md im Bereich from-ref..to-ref meldet pre-commit "Skipped"). Beleg: Anlass #789/U5-7.
+      - id: vortest-kerntest
+        name: Kern-Test bei geaenderter AGENTS.md (tests/test_kernumbau3_beispiele.py)
+        language: system
+        entry: python -X utf8 scripts/vortest_hook.py kerntest
+        files: ^AGENTS\.md$
+        pass_filenames: false
+        stages: [manual]
+      # Testlisten-Vergleich bei entfernten/umbenannten Tests (GL-5 E14, Hans 2026-11-25 "ja"): wie der Schritt in der
+      # Warteschlange (ks-tests-pc.yml), aber nur bei Verdacht (Vorfilter `ci_testliste_vergleich.testliste_verdacht`),
+      # sonst "uebersprungen". Wert | Quelle | Folge: (a) rot 63-155 s, (b) gruen 65,7 s, (c) uebersprungen 0,39 s | Klon-Messung 2026-11-25 | ueber 60 s nur bei Verdacht, betrifft nur
+      # PRs mit Test-Abbau, die sonst erst in der Warteschlange rot wuerden (PR #2874: 24 nicht abgemeldete Tests).
+      # KEIN `files: ^tests/`: pre-commit verwirft geloeschte Dateien (Klon-Probe 2026-11-25: ein PR, der nur einen
+      # Test loescht, wurde mit `files` "Skipped"); der Vorfilter im Kleber entscheidet, `always_run` ist sekundenkurz.
+      - id: vortest-testliste
+        name: Testlisten-Vergleich bei entfernten Tests (scripts/ci_testliste_vergleich.py)
+        language: system
+        entry: python -X utf8 scripts/vortest_hook.py testliste
+        pass_filenames: false
+        always_run: true
+        stages: [manual]

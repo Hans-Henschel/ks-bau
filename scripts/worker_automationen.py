@@ -1,0 +1,556 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""SYS-WORKER-01 Bot-Team T2-A (#3028) — Orca-Bot-Wecker aus `docs/worker/zeitplan.json`.
+
+Aufrufe (der Bot-Name ist immer ein Parameter, kein Name steht im Code):
+  erzeugen      --bot <name> [--routine <r>]                 druckt nur die Aufrufe
+  anlegen       --bot <name> [--routine <r>] [--ausfuehren]  Standard: Trockenlauf
+  zeigen        --bot <name>                                 Orca gegen Zeitplan (nur lesend)
+  soul-angleichen --bot <name> [--schreiben]                 Repo-Rolle -> Bot-Ordner
+  precheck                       Orca ruft ihn vor jedem Termin (E2): `git fetch origin`, HEAD == origin/main
+
+Exit: 0 ok · 1 Abweichung (`zeigen`, `soul-angleichen` ohne `--schreiben`, `precheck`) · 2 Fehler.
+Das Skript legt nie einen Bot an, aendert und loescht nie einen Wecker (`angleichen`: geparkt, T2-H).
+
+Abschnitt `wachen` im Zeitplan: je Eintrag ein Wecker `KS-Worker-<wache>` mit eigenem Auftrag als Prompt
+und dem Modell aus dem Eintrag.
+
+Schema der `orca ... --json`-Ausgaben: gelesen aus dem oeffentlichen Quelltext stablyai/orca, Zweig main,
+Abruf 2026-11-29 (`automation-definition.ts`, `automation-bot-target.ts`, `bot-roster.ts`); am echten
+Bestand UNGEMESSEN (M1, heute keine Automation). Ein fehlendes Feld ist in `zeigen` eine Abweichung
+("nicht messbar"), nie ein stiller Treffer.
+"""
+import argparse
+import datetime
+import difflib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(_HERE))
+
+import modellkarte
+import worker_tafel
+import wurzeln
+from start_hilfe import verborgen_kwargs
+from worker_ablage import WorkerFehler
+
+def werkstatt_wurzel():
+    """Werkstatt-Wurzel der Worker (docs/worker/*): `REPO_ROOT` > Hauptordner aus `wurzeln.systemorte()`;
+    kein stilles Umschalten (Regel in `worker_tafel.werkstatt_wurzel`), fehlende Werkstatt bricht laut ab."""
+    return worker_tafel.werkstatt_wurzel()
+
+
+_REPO = werkstatt_wurzel()  # Werkstatt: docs/worker/* (Bot-Lauf ohne Git-Baum: Hauptordner)
+
+EXIT_OK = 0
+EXIT_ABWEICHUNG = 1
+EXIT_FEHLER = 2
+
+NAMENS_VORSATZ = "KS-Worker-"  # Quelle: Elternplan Beispiel 4; Folge: `zeigen` ordnet Wecker nur ueber den Namen zu.
+# Gemessene Orca-Agent-IDs mit ihrer Groessen-Grenze "hoechstens Sonnet" (E1). Quelle: einziger gemessener
+# Bot-Agent ist `claude` (`orca bot list --json`, T0). Folge: jede andere ID bricht laut ab, bis M1b sie misst;
+# ein Modell ausserhalb haiku/sonnet (Opus, darueber, unbekannt) bricht laut ab, ohne Ersatz.
+GEMESSENE_AGENTEN = {"claude": re.compile(r"claude-(?:haiku|sonnet)-[0-9]+(?:-[0-9]+)*")}
+# 525600 min (ein Jahr). Quelle: Hans' Wort 2026-11-28, Elternplan §7; Orca nahm den Wert an (P-DAEMON P2/(a)).
+# Folge: ein verpasster Termin wird beim Oeffnen von Orca einmal nachgeholt; ueber Tage ungemessen (T7).
+NACHHOL_MINUTEN = 525600
+# "new". Quelle: Orca-Hilfe 2026-11-29. Folge: jeder Lauf ist ein neuer Chat des Bots.
+RUNS_IN = "new"
+# `--results-to` und `--precheck-timeout` bleiben Orca-Standard (Quelle: Hilfe "keep the default"; Precheck 60 s).
+# Folge: ein `fetch` ueber dem Standard-Limit ergibt `skipped_precheck`; Dauer ungemessen (M5).
+PROMPT_VORLAGE = ("Führe genau diesen einen Befehl unverändert in der Shell aus und tue sonst nichts: "
+                  "kein GitHub-Schreiben, keine Nachricht, keine Datei außer dem, was der Befehl selbst "
+                  "schreibt. Melde danach den Exit-Code und gib den letzten Block der Ausgabe, der mit "
+                  "`ERGEBNIS ·` beginnt, wörtlich weiter. Wartet der Befehl im Hintergrund, melde erst nach "
+                  "seinem Ende. Befehl: `%s`")
+PROMPT_ABGEKOPPELT = (
+    "Starte den Befehl unverändert genau einmal: `%s`. Führe danach `%s` so oft im Vordergrund aus "
+    "(nie im Hintergrund), bis ein ERGEBNIS-Block erscheint; gib ihn wörtlich und vollständig "
+    "mit dem Exit-Code im selben Lauf-Chat weiter. Der Start-Block 'abgekoppelt gestartet' ist "
+    "noch kein Ergebnis. Bei `WARTEN ·` (Exit 3) weiter warten, nicht erneut starten. "
+    "Bei Startfehler oder Ablehnung melde den Block wörtlich und starte nichts Zweites. "
+    "Bei einem Fehler der Abholung melde ihn, statt endlos zu wiederholen. "
+    "Kein GitHub-Schreiben, keine Nachricht nach außen, keine Datei außer dem, was der Befehl selbst schreibt.")
+BOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+# Zeichen, die cmd.exe beim Durchreichen an eine .cmd/.bat-Huelle veraendert.
+CMD_SONDERZEICHEN = '"%&|<>^\r\n'
+
+
+def precheck_befehl(main_root=None):
+    """Pflicht-Precheck des Weckers: am selben Ort wie der Wecker-Text (`wecker_hauptordner`), zitiert."""
+    wurzel = Path(main_root).as_posix() if main_root else wecker_hauptordner()
+    return "python %s precheck" % shlex.quote("%s/scripts/worker_automationen.py" % wurzel)
+
+
+# --------------------------------------------------------------------------- #
+# Systemgrenze Orca
+# --------------------------------------------------------------------------- #
+def orca_lauf(argv):
+    """Ein `orca <argv>`-Aufruf; Rueckgabe (returncode, stdout, stderr). Tests ersetzen diese Funktion.
+
+    Keine Stoppuhr: kein belegter Schaden durch einen haengenden Aufruf.
+    """
+    programm = shutil.which("orca")
+    if programm is None:
+        raise WorkerFehler("`orca` nicht im PATH gefunden")
+    if programm.lower().endswith((".cmd", ".bat")):
+        heikel = [a for a in argv if any(z in a for z in CMD_SONDERZEICHEN)]
+        if heikel:
+            raise WorkerFehler("orca ist eine Batch-Huelle (%s); dieses Argument kaeme veraendert an: %r"
+                               % (programm, heikel[0]))
+    try:
+        p = subprocess.run([programm, *argv], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", stdin=subprocess.DEVNULL, **verborgen_kwargs())
+    except OSError as exc:
+        raise WorkerFehler("orca nicht startbar: %s" % exc) from exc
+    return p.returncode, p.stdout, p.stderr
+
+
+def _orca_ok(argv, orca):
+    rc, aus, fehler = orca(argv)
+    if rc != 0:
+        raise WorkerFehler("orca %s endete mit Exit %d: %s"
+                           % (" ".join(argv[:2]), rc, (fehler or aus or "").strip()[-400:]))
+    return aus
+
+
+def _orca_liste(argv, schluessel, orca):
+    """`result.<schluessel>` aus der RPC-Huelle; alles andere ist ein lauter Fehler."""
+    aus = _orca_ok(argv, orca)
+    try:
+        daten = json.loads(aus)
+        if daten.get("ok") is False:
+            raise ValueError("ok=false: %s" % daten.get("error"))
+        liste = daten["result"][schluessel]
+        if not isinstance(liste, list) or not all(isinstance(e, dict) for e in liste):
+            raise ValueError("result.%s ist keine Liste von Objekten" % schluessel)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise WorkerFehler("orca %s: Ausgabe nicht lesbar: %r" % (" ".join(argv[:2]), exc)) from exc
+    return liste
+
+
+def bots_lesen(orca):
+    return _orca_liste(["bot", "list", "--json"], "bots", orca)
+
+
+def wecker_lesen(orca):
+    return _orca_liste(["automations", "list", "--json"], "automations", orca)
+
+
+def bot_id(bots, name):
+    """ID des Bots mit genau diesem Namen; None, wenn Orca ihn nicht kennt."""
+    treffer = [b for b in bots if b.get("name") == name]
+    if not treffer:
+        return None
+    if len(treffer) > 1 or not treffer[0].get("id"):
+        raise WorkerFehler("Bot %r ist in `orca bot list` nicht eindeutig oder ohne id" % name)
+    return treffer[0]["id"]
+
+
+# --------------------------------------------------------------------------- #
+# Soll: Modell, Routinen, Aufruf
+# --------------------------------------------------------------------------- #
+def modell_pruefen(agent, modell):
+    """Gemeinsame Groessen-Grenze fuer routing und explizite Wache-Modelle."""
+    if not isinstance(modell, str) or not GEMESSENE_AGENTEN[agent].fullmatch(modell):
+        raise WorkerFehler("Modell %s/%s liegt nicht in der Grenze 'hoechstens Sonnet' "
+                           "(Opus, groesser oder unbekannt); kein Ersatzmodell" % (agent, modell))
+
+
+def modell_waehlen(routing=None):
+    """(agent, modell): erster Eintrag der Freigabe `routing` mit gemessener Orca-Agent-ID (E1)."""
+    try:
+        paare = list((routing or modellkarte.routing_freigegebene)())
+    except Exception as exc:  # ModellkarteError u. a.: Karte unlesbar -> laut, kein Ersatz
+        raise WorkerFehler("Modellkarte unlesbar: %s" % exc) from exc
+    for cli, modell in paare:
+        if cli not in GEMESSENE_AGENTEN:
+            continue
+        modell_pruefen(cli, modell)
+        return cli, modell
+    raise WorkerFehler("Freigabe 'routing' traegt kein Paar mit gemessener Orca-Agent-ID (gemessen: %s; "
+                       "weitere IDs erst nach Messung M1b)" % ", ".join(sorted(GEMESSENE_AGENTEN)))
+
+
+def plan_lesen(pfad=None):
+    plan = worker_tafel.zeitplan_lesen(pfad or worker_tafel.zeitplan_pfad())  # prueft Schema und Cron (cronsim)
+    if not isinstance(plan.get("zeitzone"), str) or not plan["zeitzone"]:
+        raise WorkerFehler("Zeitplan · zeitzone fehlt (Wecker brauchen --timezone)")
+    for r in plan["routinen"]:
+        if "bot" in r and (not isinstance(r["bot"], str) or not BOT_NAME.fullmatch(r["bot"])):
+            raise WorkerFehler("Zeitplan · %s · bot ungueltig: %r" % (r["routine"], r["bot"]))
+    wachen = plan.get("wachen", [])
+    if not isinstance(wachen, list):
+        raise WorkerFehler("Zeitplan · wachen muss eine Liste sein")
+    namen = {r["routine"] for r in plan["routinen"]}
+    pflicht = {"wache", "bot", "cron", "modell", "auftrag"}
+    jetzt = worker_tafel.lokale_zeit(None, plan["zeitzone"])
+    for w in wachen:
+        if not isinstance(w, dict) or not pflicht <= w.keys() or w.keys() - (pflicht | {"aktiv"}):
+            raise WorkerFehler("Zeitplan · wachen: Objekt mit wache, bot, cron, modell, auftrag "
+                               "und optional aktiv erwartet")
+        if not isinstance(w["wache"], str) or not re.fullmatch(r"[a-z0-9_-]+", w["wache"]):
+            raise WorkerFehler("Zeitplan · wache ungueltig: %r" % w["wache"])
+        if w["wache"] in namen:
+            raise WorkerFehler("Zeitplan · Wache-/Routine-Name doppelt: %s" % w["wache"])
+        namen.add(w["wache"])
+        if not isinstance(w["bot"], str) or not BOT_NAME.fullmatch(w["bot"]):
+            raise WorkerFehler("Zeitplan · %s · bot ungueltig: %r" % (w["wache"], w["bot"]))
+        if not isinstance(w["cron"], str):
+            raise WorkerFehler("Zeitplan · %s · Cron muss Text sein" % w["wache"])
+        worker_tafel.soll_zeit(w["cron"], jetzt, w["wache"])
+        if not isinstance(w["modell"], str) or not any(
+                muster.fullmatch(w["modell"]) for muster in GEMESSENE_AGENTEN.values()):
+            raise WorkerFehler("Zeitplan · %s · modell liegt nicht in der Grenze 'hoechstens Sonnet'"
+                               % w["wache"])
+        if not isinstance(w["auftrag"], str) or not w["auftrag"].strip():
+            raise WorkerFehler("Zeitplan · %s · auftrag fehlt" % w["wache"])
+        if type(w.get("aktiv", True)) is not bool:
+            raise WorkerFehler("Zeitplan · %s · aktiv muss bool sein" % w["wache"])
+    return plan
+
+
+def routinen_des_bots(plan, bot):
+    """Routinen und Wachen des Bots; Wachen bleiben ausserhalb der Tafel-Routinen."""
+    eigene = [r for r in [*plan["routinen"], *plan.get("wachen", [])] if r.get("bot") == bot]
+    if not eigene:
+        raise WorkerFehler("Zeitplan: keine Routine traegt bot=%r (ohne Feld `bot`: %s)"
+                           % (bot, ", ".join(ohne_bot(plan)) or "keine"))
+    return eigene
+
+
+def ohne_bot(plan):
+    return [r["routine"] for r in plan["routinen"] if "bot" not in r]
+
+
+def wecker_name(eintrag):
+    return eintrag["wache"] if "wache" in eintrag else eintrag["routine"]
+
+
+def auswahl(plan, bot, routine=None):
+    """(gewaehlte, inaktiv uebersprungene). Eine inaktive Routine nur mit ausdruecklichem --routine (E3)."""
+    eigene = routinen_des_bots(plan, bot)
+    if routine is not None:
+        gewaehlt = [r for r in eigene if wecker_name(r) == routine]
+        if not gewaehlt:
+            raise WorkerFehler("Routine %r gehoert laut Zeitplan nicht zum Bot %r" % (routine, bot))
+        return gewaehlt, []
+    return ([r for r in eigene if r.get("aktiv", True)],
+            [wecker_name(r) for r in eigene if not r.get("aktiv", True)])
+
+
+def wecker_hauptordner():
+    """Hauptordner fuer den Wecker-Text, gleiche Regel wie `werkstatt_wurzel`: ausdruecklich `REPO_ROOT` >
+    Hauptordner aus `wurzeln.systemorte()`; ohne bestimmbaren Ort laut abbrechen (kein stiller Rueckfall)."""
+    ausdruecklich = (os.environ.get("REPO_ROOT") or "").strip()
+    return Path(ausdruecklich).as_posix() if ausdruecklich else hauptordner_text(
+        lambda z: print(z, file=sys.stderr))  # Meldungen der Ort-Bestimmung auf stderr, nie in die Befehlsausgabe
+
+
+def soll_wecker(plan, r, agent, modell, main_root=None):
+    if "wache" in r:
+        modell = r["modell"]
+        modell_pruefen(agent, modell)
+        prompt = r["auftrag"]
+    else:
+        # Zeitplan traegt den Platzhalter; der Wecker-Text bekommt den Hauptordner der Werkstatt-Wurzel-Regel.
+        befehl = r["befehl"].replace(HAUPTORDNER_PLATZHALTER, wecker_hauptordner())
+        prompt = PROMPT_VORLAGE % befehl
+        if "--abgekoppelt" in befehl.split():
+            # Gleicher Starter-Pfad wie im Zeitplan, ohne Start-Schalter; keine neue Shell/kein Fenster.
+            ende = befehl.rindex("worker_start.py") + len("worker_start.py")
+            ende += 1 if befehl[ende:ende + 1] == '"' else 0  # schliessendes Anfuehrungszeichen gehoert zum Starter
+            prompt = PROMPT_ABGEKOPPELT % (befehl, befehl[:ende] + " warten " + r["routine"])
+    return {"name": NAMENS_VORSATZ + wecker_name(r), "cron": r["cron"], "zeitzone": plan["zeitzone"],
+            "bot": r["bot"], "agent": agent, "modell": modell, "prompt": prompt,
+            "precheck": precheck_befehl(main_root), "nachhol": NACHHOL_MINUTEN}
+
+
+def create_argv(soll):
+    """Argumente nach `orca`; immer ausgeschaltet (E11: kein Doppellauf bis T6)."""
+    return ["automations", "create", "--name", soll["name"], "--bot", soll["bot"],
+            "--trigger", soll["cron"], "--timezone", soll["zeitzone"],
+            "--agent", soll["agent"], "--model", soll["modell"], "--runs-in", RUNS_IN,
+            "--missed-run-grace-minutes", str(soll["nachhol"]), "--precheck", soll["precheck"],
+            "--disabled", "--prompt", soll["prompt"], "--json"]
+
+
+def befehlstext(argv):
+    return shlex.join(["orca", *argv])  # Anfuehrung fuer Git Bash
+
+
+# --------------------------------------------------------------------------- #
+# Befehle
+# --------------------------------------------------------------------------- #
+def erzeugen(plan, bot, routine=None, *, routing=None, ausgabe=print):
+    agent, modell = modell_waehlen(routing)
+    gewaehlt, inaktiv = auswahl(plan, bot, routine)
+    for r in gewaehlt:
+        ausgabe(befehlstext(create_argv(soll_wecker(plan, r, agent, modell))))
+    for name in inaktiv:
+        ausgabe("# übersprungen (aktiv: false): %s — nur mit --routine %s" % (name, name))
+    return EXIT_OK
+
+
+def anlegen(plan, bot, routine=None, *, ausfuehren=False, orca=orca_lauf, routing=None, ausgabe=print):
+    """Alle Vorbedingungen fuer alle gewaehlten Routinen VOR dem ersten Anlegen (auch im Trockenlauf)."""
+    agent, modell = modell_waehlen(routing)
+    gewaehlt, inaktiv = auswahl(plan, bot, routine)
+    soll_liste = [soll_wecker(plan, r, agent, modell) for r in gewaehlt]
+    if bot_id(bots_lesen(orca), bot) is None:
+        raise WorkerFehler("Bot %r kennt `orca bot list` nicht; dieses Skript legt keinen Bot an" % bot)
+    vorhanden = {w.get("name") for w in wecker_lesen(orca)}
+    doppelt = [s["name"] for s in soll_liste if s["name"] in vorhanden]
+    if doppelt:
+        raise WorkerFehler("Wecker existiert schon: %s (nichts angelegt)" % ", ".join(doppelt))
+    angelegt = []
+    for soll in soll_liste:
+        argv = create_argv(soll)
+        if not ausfuehren:
+            ausgabe("[trocken] " + befehlstext(argv))
+            continue
+        try:
+            _orca_ok(argv, orca)
+        except WorkerFehler as exc:
+            raise WorkerFehler("%s · %s (in diesem Lauf vorher angelegt: %s)"
+                               % (soll["name"], exc, ", ".join(angelegt) or "keiner")) from exc
+        angelegt.append(soll["name"])
+        ausgabe("angelegt (ausgeschaltet) · %s" % soll["name"])
+    for name in inaktiv:
+        ausgabe("übersprungen (aktiv: false): %s — nur mit --routine %s" % (name, name))
+    if not ausfuehren:
+        ausgabe("Trockenlauf: nichts angelegt; ausführen mit --ausfuehren.")
+    return EXIT_OK
+
+
+def _feld(wecker, *pfad):
+    wert = wecker
+    for teil in pfad:
+        if not isinstance(wert, dict) or teil not in wert:
+            return False, None
+        wert = wert[teil]
+    return True, wert
+
+
+def vergleichen(soll, wecker, soll_bot_id):
+    """Liste der Unterschiede eines vorhandenen Weckers gegen sein Soll."""
+    pruefungen = (
+        ("Name", soll["name"], ("name",)),
+        ("Cron", soll["cron"], ("rrule",)),
+        ("Zeitzone", soll["zeitzone"], ("timezone",)),
+        ("Bot", soll_bot_id, ("bot", "botId")),
+        ("Agent", soll["agent"], ("bot", "agentSetup", "agent")),
+        ("Modell (Drift gegen Soll)", soll["modell"], ("bot", "agentSetup", "launch", "model")),
+        ("Läuft in", RUNS_IN, ("bot", "runsIn")),
+        ("Prompt", soll["prompt"], ("prompt",)),
+        ("Precheck", soll["precheck"], ("precheck", "command")),
+        ("Nachholfrist", soll["nachhol"], ("missedRunGraceMinutes",)),
+    )
+    unterschiede = []
+    for titel, erwartet, pfad in pruefungen:
+        da, ist = _feld(wecker, *pfad)
+        if not da:
+            unterschiede.append("%s: nicht messbar, Feld `%s` fehlt in der Orca-Ausgabe" % (titel, ".".join(pfad)))
+        elif ist != erwartet:
+            unterschiede.append("%s: Orca %r · soll %r" % (titel, ist, erwartet))
+    return unterschiede
+
+
+def _zustand(wecker):
+    return {True: "eingeschaltet", False: "ausgeschaltet"}.get(wecker.get("enabled"), "Ein/Aus unbekannt")
+
+
+def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
+    """Soll-Ist je Routine des Bots. Nicht angelegt und `aktiv: false` sind keine Abweichung;
+    Ein/Aus ist bis T6 nur Info."""
+    agent, modell = modell_waehlen(routing)
+    eigene = routinen_des_bots(plan, bot)
+    kennung = bot_id(bots_lesen(orca), bot)
+    wecker = wecker_lesen(orca)
+    abweichungen = 0
+    if kennung is None:
+        ausgabe("Info · Bot %r ist in `orca bot list` noch nicht angelegt" % bot)
+    for r in eigene:
+        name = wecker_name(r)
+        soll = soll_wecker(plan, r, agent, modell)
+        treffer = [w for w in wecker if w.get("name") == soll["name"]]
+        if not r.get("aktiv", True):
+            ausgabe("%s · nicht geplant (aktiv: false)" % name)
+            for w in treffer:
+                ausgabe("%s · Info · Wecker vorhanden, %s" % (name, _zustand(w)))
+                for u in vergleichen(soll, w, kennung):
+                    ausgabe("%s · Info · %s" % (name, u))
+            continue
+        if not treffer:
+            ausgabe("%s · fehlt (geplant)" % name)
+            continue
+        if len(treffer) > 1:
+            abweichungen += 1
+            ausgabe("%s · ABWEICHUNG · %d Wecker mit dem Namen %s" % (name, len(treffer), soll["name"]))
+        for w in treffer:
+            unterschiede = vergleichen(soll, w, kennung)
+            abweichungen += len(unterschiede)
+            for u in unterschiede:
+                ausgabe("%s · ABWEICHUNG · %s" % (name, u))
+            if not unterschiede:
+                ausgabe("%s · stimmt überein" % name)
+            ausgabe("%s · Info · %s" % (name, _zustand(w)))
+    erwartet = {NAMENS_VORSATZ + wecker_name(r) for r in eigene}
+    for w in wecker:
+        da, ziel = _feld(w, "bot", "botId")
+        if kennung is not None and da and ziel == kennung and w.get("name") not in erwartet:
+            abweichungen += 1
+            ausgabe("ABWEICHUNG · Wecker %r am Bot %s steht nicht im Zeitplan" % (w.get("name"), bot))
+    if ohne_bot(plan):
+        ausgabe("Info · Routinen ohne Feld `bot` (übersprungen): %s" % ", ".join(ohne_bot(plan)))
+    for r in eigene:
+        if "wache" in r:
+            ausgabe("%s · Modell laut Zeitplan: %s" % (r["wache"], r["modell"]))
+    ausgabe("Modell der Routinen laut routing: %s/%s · Abweichungen: %d" % (agent, modell, abweichungen))
+    return EXIT_ABWEICHUNG if abweichungen else EXIT_OK
+
+
+# Platzhalter fuer den Hauptordner in den Rollen-Dateien (Etappe 2.5, W-KSBAU-2). Die Kopie im Bot-Ordner traegt
+# den aufgeloesten absoluten Pfad (Hans-Entscheid #2678: Bots lesen aus dem Hauptordner, nie aus dem Orca-Projektpfad).
+HAUPTORDNER_PLATZHALTER = "<Hauptordner>"
+
+
+def hauptordner_text(ausgabe=print):
+    """Hauptordner aus `wurzeln.systemorte()` (Vorwaerts-Schraegstriche); ohne bestimmbaren Ort laut abbrechen.
+    Meldungen der Ort-Bestimmung (Widerspruch, Leerwert) gehen als Warnung an `ausgabe`."""
+    try:
+        orte = wurzeln.systemorte()
+        haupt = orte.hauptordner
+        for meldung in orte.meldungen:
+            ausgabe("WARNUNG · Hauptordner: %s" % meldung)
+    except wurzeln.WurzelFehler as exc:
+        raise WorkerFehler("Hauptordner nicht bestimmbar: %s" % exc) from exc
+    if not haupt or not str(haupt).strip():
+        raise WorkerFehler("Hauptordner nicht bestimmbar (leer)")
+    return Path(haupt).as_posix()
+
+
+def soul_angleichen(bot, *, schreiben=False, repo=None, bots_dir=None, jetzt=None, ausgabe=print):
+    """Rollen-Kopie NUR Repo -> Bot-Ordner (Regel "Rollen-Quelle"); vorher Sicherung unter `_runtime/`."""
+    if not BOT_NAME.fullmatch(bot):
+        raise WorkerFehler("Bot-Name ungültig: %r" % bot)
+    repo = Path(repo) if repo else worker_tafel.werkstatt_pruefen(_REPO)
+    quelle = repo / "docs" / "worker" / "bots" / ("%s.SOUL.md" % bot)
+    ordner = Path(bots_dir or Path.home() / ".orca" / "bots") / bot
+    ziel = ordner / "SOUL.md"
+    if not quelle.is_file():
+        raise WorkerFehler("Rollen-Quelle fehlt: %s" % quelle)
+    if not ordner.is_dir():
+        raise WorkerFehler("Bot-Ordner fehlt: %s (Bot-Karte noch nicht angenommen?)" % ordner)
+    roh = quelle.read_bytes()
+    # Nur wenn die Rolle den Platzhalter traegt, wird der Hauptordner bestimmt (sonst bricht ein unbestimmbarer Ort grundlos ab).
+    haupt = hauptordner_text(ausgabe) if HAUPTORDNER_PLATZHALTER.encode("utf-8") in roh else ""
+    neu = quelle.read_text(encoding="utf-8").replace(HAUPTORDNER_PLATZHALTER, haupt)
+    alt = ziel.read_text(encoding="utf-8") if ziel.is_file() else None
+    if alt == neu:
+        ausgabe("gleich · %s" % ziel)
+        return EXIT_OK
+    for zeile in difflib.unified_diff((alt or "").splitlines(), neu.splitlines(),
+                                      str(ziel) if alt is not None else "(fehlt)", str(quelle), lineterm=""):
+        ausgabe(zeile)
+    if not schreiben:
+        ausgabe("verschieden · nichts geschrieben; kopieren mit --schreiben")
+        return EXIT_ABWEICHUNG
+    if alt is not None:
+        stempel = (jetzt or datetime.datetime.now()).strftime("%Y%m%d-%H%M%S-%f")
+        sicherung = repo / "_runtime" / "soul_sicherung" / ("%s.SOUL.%s.md" % (bot, stempel))
+        sicherung.parent.mkdir(parents=True, exist_ok=True)
+        with open(sicherung, "xb") as fh:  # nie eine fruehere Sicherung ueberschreiben
+            fh.write(ziel.read_bytes())
+        ausgabe("Sicherung · %s" % sicherung)
+    ziel.write_bytes(roh.replace(HAUPTORDNER_PLATZHALTER.encode("utf-8"), haupt.encode("utf-8")))
+    ausgabe("geschrieben · %s" % ziel)
+    return EXIT_OK
+
+
+def _git(wurzel, *args):
+    try:
+        p = subprocess.run(["git", "-C", str(wurzel), *args], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, **verborgen_kwargs())
+    except OSError as exc:
+        raise WorkerFehler("git nicht startbar: %s" % exc) from exc
+    if p.returncode != 0:
+        raise WorkerFehler("git %s fehlgeschlagen: %s" % (args[0], (p.stderr or p.stdout).strip()))
+    return p.stdout.strip()
+
+
+def precheck(main_root=None, *, git=_git, ausgabe=print):
+    """E2: der Wecker laeuft nur, wenn der Hauptordner nach `fetch` auf `origin/main` steht."""
+    @contextmanager
+    def messen(schritt):
+        def melden(text):
+            if ausgabe is print:
+                print(text, flush=True)  # Orca muss den Beginn auch bei hartem Abbruch schon haben.
+            else:
+                ausgabe(text)
+
+        start = time.perf_counter()
+        melden(f"precheck · {schritt} · Beginn {datetime.datetime.now(datetime.UTC).isoformat()}")
+        try:
+            yield
+        finally:
+            melden(f"precheck · {schritt} · Dauer {(time.perf_counter() - start) * 1000:.3f} ms")
+
+    with messen("Wurzel aufloesen"):
+        wurzel = main_root or wecker_hauptordner()  # gleicher Ort wie der Wecker-Text, nie der feste Vorgabe-Ort
+    with messen("git fetch"):
+        git(wurzel, "fetch", "origin")
+    with messen("Vergleich"):
+        head = git(wurzel, "rev-parse", "HEAD")
+        ursprung = git(wurzel, "rev-parse", "origin/main")
+    if head != ursprung:
+        ausgabe("precheck · Hauptordner %s steht nicht auf origin/main %s" % (head[:9], ursprung[:9]))
+        return EXIT_ABWEICHUNG
+    ausgabe("precheck · ok %s" % head[:9])
+    return EXIT_OK
+
+
+def main(argv=None, *, zeitplan=None, orca=orca_lauf):
+    for strom in (sys.stdout, sys.stderr):
+        if hasattr(strom, "reconfigure"):
+            strom.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(description="Orca-Bot-Wecker aus dem Zeitplan (SYS-WORKER-01).")
+    unter = parser.add_subparsers(dest="befehl", required=True)
+    for name in ("erzeugen", "anlegen", "zeigen", "soul-angleichen"):
+        p = unter.add_parser(name)
+        p.add_argument("--bot", required=True)
+        if name in ("erzeugen", "anlegen"):
+            p.add_argument("--routine")
+        if name == "anlegen":
+            p.add_argument("--ausfuehren", action="store_true", help="ohne diesen Schalter nur Trockenlauf")
+        if name == "soul-angleichen":
+            p.add_argument("--schreiben", action="store_true")
+    unter.add_parser("precheck")
+    args = parser.parse_args(argv)
+    try:
+        if args.befehl == "precheck":
+            return precheck()
+        if args.befehl == "soul-angleichen":
+            return soul_angleichen(args.bot, schreiben=args.schreiben)
+        plan = plan_lesen(zeitplan)
+        if args.befehl == "erzeugen":
+            return erzeugen(plan, args.bot, args.routine)
+        if args.befehl == "anlegen":
+            return anlegen(plan, args.bot, args.routine, ausfuehren=args.ausfuehren, orca=orca)
+        return zeigen(plan, args.bot, orca=orca)
+    except (WorkerFehler, OSError, UnicodeError) as exc:
+        print("FEHLER · %s" % exc)
+        return EXIT_FEHLER
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,26 @@
+# --config ruff_neue_funde.toml | E14b (#3236) | keine automatische
+# Entdeckung durch ruff; der bestehende Haken E9,F63,F7,F82 bleibt unveraendert.
+# true und _archive | Probe E14 Fall h | auch explizit uebergebene Archiv-Dateien auslassen.
+force-exclude = true
+# docs/belege | Router-Entscheid E14b, 2026-12-04 | eingefrorene Messskripte
+# nicht veraendern und auch bei expliziter Uebergabe an ruff nicht pruefen.
+# Wert: die beiden target_review-Pfade unten | Quelle: Router Runde 3 und
+# Ground-Truth in review_bench.py / review_bench2.py | Konsequenz: absichtliche
+# Benchmark-Fehler nicht pruefen; Hinweise in den Vorlagen verraten die Loesung.
+extend-exclude = [
+    "_archive", "docs/belege",
+    # Kopien eingefrorener Messskripte als Testmaterial (Etappe 5.1b, #3547) | gleicher Grund wie docs/belege:
+    # Pruefsummen und Probe-Form haengen am Wortlaut, daher nicht veraendern und nicht pruefen.
+    "tests/fixtures/tempo_1169", "tests/fixtures/ueberspezifiziert_probe_3646",
+    "scripts/bench/review/target_review.py",
+    "scripts/bench/review/bench_v2/target_review_v2.py",
+]
+
+[lint]
+# Diese zehn Regeln | Entwurf E14 §3, E14b | alle Funde in PR-Dateien statt nur neuer Zeilen;
+# S-Regeln ausserhalb tests aktiv, ihr kuenftiger Fehlalarm-Anteil ist ungemessen.
+select = ["F401", "F841", "F601", "F811", "B006", "B033", "S102", "S307", "S604", "S202"]
+
+[lint.per-file-ignores]
+# tests/** und diese fuenf Regeln | E14 §3, Fixture-/Test-Ausfuehrer-Funde | diese Testmuster bleiben frei.
+"tests/**" = ["F811", "S102", "S307", "S604", "S202"]

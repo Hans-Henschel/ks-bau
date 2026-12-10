@@ -1,0 +1,14 @@
+# Bekannte Fehlalarme des Geheimnis-Scans (gitleaks, CI-Job ks-gate-push/gitleaks).
+# Je Eintrag: Fingerabdruck commit:datei:regel:zeile + Begruendung + Beleg.
+# 2026-10-20 set-r-10 / W-GRAPH-LAUF-UEBERLEBT-1: Testwert "lsv2-pt_ATTRAPPE_KEIN_SCHLUESSEL" in tests/test_graph_starter.py
+# ist eine Attrappe (Hans 2026-10-20 im Chat set-r-10 bestaetigt), Test prueft nur Variablen-Namen. Fund: PR #7, gitleaks v8.30.1.
+55e82bac5ab0c6b893de52b7fda6073747fddbed:tests/test_graph_starter.py:generic-api-key:966
+# 2026-10-24 set-r-10 / W-GRAPH-KNOTEN-STEUERUNG-1: Fund in tests/test_graph_steuer_profil.py:360 und :365 ist das Schalterwort vorfeld_alias="aus"
+# (Argument eines Testaufrufs, kein Schluessel; Hans 2026-10-24 im Chat set-r-10 bestaetigt, Antwort "A"). Fund: PR #206, gitleaks generic-api-key.
+e3168c75b98d8d1ac079c6192b4fb98531347ef2:tests/test_graph_steuer_profil.py:generic-api-key:360
+e3168c75b98d8d1ac079c6192b4fb98531347ef2:tests/test_graph_steuer_profil.py:generic-api-key:365
+# 2026-11-07 ticket-1348 / W-RG-3b: Fund in tests/fixtures/zaehlung_tickets.json:118 ist Kommentar-Text mit einem Dateipfad nach dem Wort Papiere,
+# also kein Schluessel; Hans 2026-11-07 im Chat ticket-1348 bestaetigt, Antwort "Ja, eintragen". gitleaks generic-api-key.
+tests/fixtures/zaehlung_tickets.json:generic-api-key:118
+# 2026-11-08 ticket-1009 / W-ABBAU-11: Fund in tests/test_docwacht_bw5_verdrahtung.py:37 ist ein Testwert, kein Schluessel; Hans 2026-11-08 im Kommentar am Ticket #1009 bestaetigt (https://github.com/Hans-Henschel/kalter-stern/issues/1009#issuecomment-6724174910, "Alle drei frei"). gitleaks generic-api-key.
+a8df02f80f48225fc8a72b5a2d1f84931fb5631d:tests/test_docwacht_bw5_verdrahtung.py:generic-api-key:37

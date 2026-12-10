@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""vortest_hook - Kleber zwischen pre-commit (Stufe `manual`) und den bestehenden Pruefern (GL-5 Landung 3, E8).
+
+Die Vortest-Pruefreihe ist die Liste der `repo: local`-Hooks in `.pre-commit-config.yaml` (Stufe `manual`;
+ruff und Grossdatei zusaetzlich `pre-commit`). Aufruf: `pre-commit run --hook-stage manual --from-ref <A> --to-ref <B> -v`.
+Dieses Skript baut KEINEN Pruefer nach: es rechnet nur den Bereich aus `PRE_COMMIT_FROM_REF` und
+`PRE_COMMIT_TO_REF` (von pre-commit gesetzt) in die Argumente der vorhandenen Pruefer um und ruft sie.
+
+  python scripts/vortest_hook.py <pruefung>
+
+  secret        scripts/ks_gate.py --msg-bereich <Basis>..<Kopf>      (Secret-Datei-Schutz, Kern-Budget; liest den Index)
+  schrumpf      scripts/schrumpf_pruefung.py --bereich ...             (liest den Index)
+  fenster       scripts/fenster_pruefung.py --bereich ...              (liest den Index)
+  testlisten    scripts/testgate_klassen.py check
+  schwer        scripts/testgate_klassen.py schwer --gegen <FROM_REF>
+  integritaet   integrity_check.py --check                             (laeuft auf beiden Wegen)
+  docwacht      Docwacht (Moment abschluss) auf die geaenderten Baupläne
+  papier-check  scripts/papier_check.py --gate auf die geaenderten Papiere unter docs/
+  befund-schutz scripts/befunde_schutz.py --ohne-tests                 (Test-Anteil bleibt in ks-papier)
+  gitleaks      gitleaks git --redact --log-opts=<Basis>..<Kopf> .
+  testliste     Testlisten-Vergleich (E14): nur wenn der PR Tests entfernt/umbenennt, sonst "uebersprungen"
+  kerntest      pytest <KERNTEST> -q -p no:cacheprovider      (nur wenn AGENTS.md im Bereich geaendert ist)
+
+Testlisten-Vergleich (GL-5 E14, Hans 2026-11-25 "ja"): Vorfilter `ci_testliste_vergleich.testliste_verdacht` (dieselbe
+  Regel wie `ticket_sitzung._testliste_verdacht`: Status D/R unter tests/ oder entfernte Zeile `def test_`); ohne Verdacht
+  "uebersprungen" + Exit 0. Mit Verdacht: Wegwerf-Baum der Basis (`git -c core.longpaths=true worktree add --detach`,
+  Loesung aus ks-tests-pc.yml, Filename-too-long), je Seite Auswahl (`testgate_klassen.bau_auswahl`) und
+  `pytest --collect-only -q --assert=plain` GLEICHZEITIG, dann `ci_testliste_vergleich.main` mit den `Test-entfernt:`-
+  Trailern aus Basis..Kopf. Der Kopf-Stand ist der Arbeitsbaum (im Job: Index = Kopf nach `git reset --soft`).
+  Wert | Quelle | Folge: (a) rot 63-155 s, (b) gruen 65,7 s, (c) uebersprungen 0,39 s | Klon-Messung 2026-11-25 | ueber 60 s
+    nur bei Verdacht (wenige PRs), laut ausgewiesen; Collect-Fehler oder Git-Fehler = Exit 1,
+    Vergleichsfehler (ci_testliste_vergleich.main: Test ohne Abmeldung, ungueltige Zeile) = Exit 1 bzw. 2 (Git-/Listenfehler dort), nie gruen.
+
+Kern-Test (Hans 2026-11-25, Chat #2683: "Wenn die agents.md geaendert wird, dann muss das in den Vortest rein."):
+  Wert | Quelle | Folge
+  Laufzeit 12 s | gemessen, 3 Laeufe 11,4-12,4 s (2026-11-25) | liegt unter der Aufnahme-Grenze von 60 s je Pruefschritt
+  Ausloeser 25 von 346 PRs (7,2 %) | Auswertung der PRs, in denen AGENTS.md geaendert wurde | nur dann kostet der Schritt Zeit;
+    der Hook hat `files` (Dateiname AGENTS.md) ohne `always_run`, pre-commit ueberspringt ihn sonst ("Skipped")
+  Beleg | Anlass #789/U5-7 (AGENTS.md-Aenderung fuehrte ohne Kern-Test zu roten Laeufen) | die Ausnahme zur Regel
+    "keine Testdatei in der Pruefreihe" gilt nur fuer genau diese eine Datei
+  Pfad | `scripts/testgate_klassen.py` KERNTEST (nicht doppelt hartkodiert) | Umbenennung dort wirkt hier mit
+
+Umgebung (Wert | Quelle | Folge):
+  PRE_COMMIT_FROM_REF / PRE_COMMIT_TO_REF | pre-commit `run.py` (--from-ref/--to-ref) | fehlen sie: Exit 1, kein stilles Gruen.
+  KS_VORTEST_WEG=github | ks-vortest.yml (Weg-Job) | wird von diesem Kleber NICHT mehr gelesen: Docwacht, papier_check
+    und Befund-Schutz laufen auf beiden Wegen. Frueher meldeten sie hosted "uebersprungen: hosted" (Vermutung, dass
+    `scripts/wurzeln.py` dort einen Laufwerks-Hauptordner verlangt); Messung E11 Phase B (Lauf 45504543941, hosted
+    `windows-latest`, echte Papier-Aenderung): alle drei liefen wirklich und gruen, `wurzeln` scheiterte nicht.
+  KS_GITLEAKS | ks-vortest.yml (Schritt "gitleaks laden") | Programmpfad; sonst `gitleaks` im PATH; fehlt es: Exit 1.
+
+Index: Secret-Datei-Schutz, Schrumpf-Pruefung und Fenster-Verbot lesen den Index (`ks_gate.py staged_entries`,
+`schrumpf_pruefung.py`, `fenster_pruefung.py lies_dateien`). Der Kleber prueft deshalb, dass HEAD die Abzweig-Basis
+und der Index der Kopf (TO_REF) ist, sonst Exit 1 mit dem Befehl `git reset --soft <Basis>`: ein leerer Index
+waere ein stilles Gruen.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SKRIPTE = Path(__file__).resolve().parent
+REPO = SKRIPTE.parent
+if str(SKRIPTE) not in sys.path:
+    sys.path.insert(0, str(SKRIPTE))
+
+from start_hilfe import verborgen_kwargs  # noqa: E402
+
+INDEX_PRUEFUNGEN = ("secret", "schrumpf", "fenster")
+DOCWACHT_ABSCHNITT = (
+    "import sys; sys.path.insert(0, 'scripts'); import docwacht_bauplan_waechter as w; "
+    "erg, zeilen = w.docwacht_tor(sys.argv[1:], 'abschluss', schreiben=False); "
+    "print('\\n'.join(zeilen)); "
+    "sys.exit({'weiter': 0, 'halt': 2}.get(erg, 1))")
+
+
+class HookFehler(Exception):
+    """Aufruf oder Umgebung unbrauchbar: Exit 1, nie ein stilles Gruen."""
+
+
+def _lauf(befehl):
+    """Ein Kindprozess ohne Fenster; Ausgabe wird durchgereicht, Rueckgabe = Exit-Code."""
+    p = subprocess.run(befehl, cwd=str(REPO), stdin=subprocess.DEVNULL, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", **verborgen_kwargs())
+    if p.stdout:
+        sys.stdout.write(p.stdout)
+    if p.stderr:
+        sys.stdout.write(p.stderr)
+    sys.stdout.flush()
+    return p.returncode
+
+
+def _git(*args):
+    p = subprocess.run(["git", *args], cwd=str(REPO), stdin=subprocess.DEVNULL, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", **verborgen_kwargs())
+    return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+
+def bereich():
+    """(von, kopf, basis): FROM_REF, TO_REF und die Abzweig-Basis (git merge-base)."""
+    von = os.environ.get("PRE_COMMIT_FROM_REF", "")
+    kopf = os.environ.get("PRE_COMMIT_TO_REF", "")
+    if not von or not kopf:
+        raise HookFehler("PRE_COMMIT_FROM_REF/PRE_COMMIT_TO_REF fehlen: nur ueber `python -m pre_commit run "
+                         "--hook-stage manual --from-ref <A> --to-ref <B>` aufrufen")
+    rc, basis, fehler = _git("merge-base", von, kopf)
+    if rc != 0 or not basis:
+        raise HookFehler("Abzweig-Basis merge-base(%s, %s) nicht bestimmbar: %s" % (von, kopf, fehler))
+    return von, kopf, basis
+
+
+def index_pruefen(kopf, basis):
+    """HEAD muss die Basis, der Index der Kopf sein (wie `git reset --soft <Basis>` im Job ks-gate)."""
+    rc, kopf_sha, fehler = _git("rev-parse", "--verify", "%s^{commit}" % kopf)
+    if rc != 0:
+        raise HookFehler("TO_REF %s nicht lesbar: %s" % (kopf, fehler))
+    rc, head, fehler = _git("rev-parse", "--verify", "HEAD")
+    if rc != 0:
+        raise HookFehler("HEAD nicht lesbar: %s" % fehler)
+    rc_diff, _, _ = _git("diff", "--cached", "--quiet", kopf_sha)
+    if head != basis or rc_diff != 0:
+        raise HookFehler(
+            "Index nicht hergestellt: HEAD muss die Abzweig-Basis %s sein und der Index der Kopf %s "
+            "(HEAD ist %s). Schrumpf-Pruefung, Fenster-Verbot und Secret-Datei-Schutz lesen den Index, "
+            "ein leerer Index waere ein stilles Gruen. Abhilfe: `git reset --soft %s` (in einem Wegwerf-Ordner) "
+            "und TO_REF als SHA %s uebergeben." % (basis, kopf_sha, head, basis, kopf_sha))
+
+
+def geaenderte_papiere(basis, kopf):
+    """(Baupläne, Papiere unter docs/) der Aenderungen basis..kopf; Auswahl wie `ticket_sitzung._papier_pruefen`
+    (nur A/C/M/R, inhaltsgleiche Verschiebung R100 ausgenommen; Plan-Klassifikation `papier_pfade`)."""
+    import papier_pfade
+    rc, aus, fehler = _git("-c", "core.quotePath=false", "diff", "--name-status", "--find-renames=100%",
+                           "--diff-filter=ACMR", "%s..%s" % (basis, kopf))
+    if rc != 0:
+        raise HookFehler("Diff %s..%s nicht lesbar: %s" % (basis, kopf, fehler))
+    angefasst = [z.split("\t")[-1] for z in aus.splitlines() if z and not z.split("\t", 1)[0].startswith("R")]
+    md = [z for z in angefasst if z.lower().endswith(".md")]
+    plaene = [f for f in md if papier_pfade.ist_papier_bauplan(f.replace("\\", "/"))]
+    docs = [f for f in md if f.startswith("docs/")]
+    return plaene, docs
+
+
+def _py(*args):
+    return _lauf([sys.executable, "-X", "utf8", *args])
+
+
+def kerntest():
+    """Kern-Test bei geaenderter AGENTS.md (Hans 2026-11-25); der Pfad kommt aus `testgate_klassen.KERNTEST`."""
+    import testgate_klassen
+    return _py("-m", "pytest", testgate_klassen.KERNTEST, "-q", "-p", "no:cacheprovider")
+
+
+def testliste_vergleich(basis, kopf, repo=REPO):
+    """E14: Testlisten-Vergleich `basis..kopf` wie `ks-tests-pc.yml` (Schritt Testlisten-Vergleich), nur bei Verdacht."""
+    import ci_testliste_vergleich
+    import testgate_klassen
+    verdacht, fehler = ci_testliste_vergleich.testliste_verdacht(_git, basis, kopf)
+    if fehler:
+        raise HookFehler("Testlisten-Vorfilter: %s" % fehler)
+    if not verdacht:
+        print("uebersprungen: kein entfernter/umbenannter Test")
+        return 0
+    tmp = Path(tempfile.mkdtemp(prefix="ks-testliste-"))
+    baum = tmp / "basis"
+    angelegt = False
+    prozesse = []
+    handles = []
+    try:
+        # core.longpaths nur fuer diesen Aufruf | ks-tests-pc.yml Schritt Testlisten-Vergleich (2026-10-27 gemessen:
+        # `worktree add` brach unter langem Temp-Ordner mit "Filename too long" ab) | ohne: Schritt rot.
+        rc, _, fehler = _git("-c", "core.longpaths=true", "worktree", "add", "--detach", str(baum), basis)
+        if rc != 0:
+            raise HookFehler("Arbeitsbaum fuer die Basis nicht anlegbar: %s" % fehler)
+        angelegt = True
+        listen = {}
+        for seite, ordner in (("basis", baum), ("kopf", Path(repo))):
+            try:
+                auswahl = testgate_klassen.bau_auswahl(ordner)
+            except testgate_klassen.ListenFehler as exc:
+                raise HookFehler("Auswahl %s nicht bildbar: %s" % (seite, exc))
+            auswahl_datei = tmp / ("testauswahl_%s.txt" % seite)
+            auswahl_datei.write_text("\n".join(auswahl) + "\n", encoding="utf-8")
+            liste = tmp / ("testliste_%s.txt" % seite)
+            fehler_datei = tmp / ("testliste_%s.err" % seite)
+            # beide Collect-Laeufe gleichzeitig, --assert=plain (wie ks-tests-pc.yml, W-TESTBAU-LAUF-1)
+            handles += [open(liste, "wb"), open(fehler_datei, "wb")]
+            p = subprocess.Popen([sys.executable, "-X", "utf8", "-m", "pytest", "--collect-only", "-q",
+                                  "--assert=plain", "-p", "no:cacheprovider", "@%s" % auswahl_datei],
+                                 cwd=str(ordner), stdin=subprocess.DEVNULL, stdout=handles[-2],
+                                 stderr=handles[-1], **verborgen_kwargs())
+            prozesse.append((p, seite, liste, fehler_datei))
+            listen[seite] = liste
+        gescheitert = []
+        for p, seite, liste, fehler_datei in prozesse:
+            p.wait()
+            if p.returncode != 0:
+                for h in handles:
+                    h.flush()
+                aus = (liste.read_text(encoding="utf-8", errors="replace")
+                       + fehler_datei.read_text(encoding="utf-8", errors="replace")).splitlines()
+                print("Collect %s gescheitert (pytest Exit %s):\n%s" % (seite, p.returncode, "\n".join(aus[-30:])))
+                gescheitert.append(seite)
+        if gescheitert:
+            raise HookFehler("Collect %s gescheitert - fail-closed" % ", ".join(gescheitert))
+        return ci_testliste_vergleich.main(["--repo", str(repo), "--basis", basis, "--kopf", kopf,
+                                            "--basis-liste", str(listen["basis"]),
+                                            "--kopf-liste", str(listen["kopf"])])
+    finally:
+        for p, *_ in prozesse:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        for h in handles:
+            h.close()
+        if angelegt:
+            rc, _, fehler = _git("-c", "core.longpaths=true", "worktree", "remove", "--force", str(baum))
+            if rc != 0:
+                print("WARNUNG: Wegwerf-Baum %s nicht entfernt: %s" % (baum, fehler), file=sys.stderr)
+        shutil.rmtree(tmp, ignore_errors=True)
+        if angelegt:
+            # wie ks-tests-pc.yml (Schritt Testlisten-Vergleich): verwaiste Eintraege auch im Fehlerpfad raeumen
+            _git("worktree", "prune")
+
+
+def pruefe(name):
+    """Fuehrt die Pruefung `name` aus; Rueckgabe = Exit-Code des bestehenden Pruefers."""
+    if name == "testlisten":
+        return _py("scripts/testgate_klassen.py", "check")
+    if name == "integritaet":
+        return _py("integrity_check.py", "--check")
+    if name == "kerntest":
+        return kerntest()
+    von, kopf, basis = bereich()
+    if name in INDEX_PRUEFUNGEN:
+        index_pruefen(kopf, basis)
+    text = "%s..%s" % (basis, kopf)
+    if name == "secret":
+        return _py("scripts/ks_gate.py", "--msg-bereich", text)
+    if name == "schrumpf":
+        return _py("scripts/schrumpf_pruefung.py", "--bereich", text)
+    if name == "fenster":
+        return _py("scripts/fenster_pruefung.py", "--bereich", text)
+    if name == "schwer":
+        return _py("scripts/testgate_klassen.py", "schwer", "--gegen", von, "--repo", str(REPO))
+    if name == "testliste":
+        return testliste_vergleich(basis, kopf)
+    if name == "gitleaks":
+        programm = os.environ.get("KS_GITLEAKS") or shutil.which("gitleaks")
+        if not programm:
+            raise HookFehler("gitleaks fehlt (KS_GITLEAKS nicht gesetzt, nicht im PATH)")
+        return _lauf([programm, "git", "--redact", "--no-banner", "--verbose", "--log-opts=%s" % text, "."])
+    if name == "befund-schutz":
+        return _py("scripts/befunde_schutz.py", "--basis", basis, "--kopf", kopf, "--ohne-tests")
+    plaene, docs = geaenderte_papiere(basis, kopf)
+    if name == "docwacht":
+        if not plaene:
+            print("Kein geaenderter Bauplan - nichts zu pruefen.")
+            return 0
+        return _lauf([sys.executable, "-X", "utf8", "-c", DOCWACHT_ABSCHNITT, *plaene])
+    if name == "papier-check":
+        if not docs:
+            print("Kein geaendertes Papier unter docs/ - nichts zu pruefen.")
+            return 0
+        import pfadliste
+        with pfadliste.temp_liste(docs) as liste:
+            return _py("scripts/papier_check.py", "--gate", "--files-from", liste)
+    raise HookFehler("unbekannte Pruefung %r" % name)
+
+
+PRUEFUNGEN = ("secret", "schrumpf", "fenster", "testlisten", "schwer", "integritaet",
+              "docwacht", "papier-check", "befund-schutz", "gitleaks", "kerntest", "testliste")
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) != 1 or argv[0] not in PRUEFUNGEN:
+        print("Aufruf: vortest_hook.py <%s>" % "|".join(PRUEFUNGEN), file=sys.stderr)
+        return 1
+    try:
+        return pruefe(argv[0])
+    except HookFehler as exc:
+        print("vortest_hook %s: %s" % (argv[0], exc), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

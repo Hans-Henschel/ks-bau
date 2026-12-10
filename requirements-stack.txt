@@ -1,0 +1,58 @@
+# Stack-Pakete (SYS-LANGSTACK-01 / W-NUTZ-RUECKBAU-1 R5, 2026-10-02).
+#
+# Sieben Direkt-Pins, die nach dem Wegfall des RAG-Kerns (W-NUTZ-RUECKBAU-1) noch
+# gebraucht werden — Importeure (gemessen 2026-10-01, langsmith neu gemessen
+# 2026-10-31 nach W-LANGFUSE-EXPERIMENTE-1 E5b, `git grep -nE
+# "^\s*(import|from) <paket>"` ueber scripts/ + tests/ + App):
+#
+#   jsonschema==4.26.0
+#       scripts/regeln_index.py (Kopf-Form-Pruefung, W-RK-1)
+#
+#   langsmith==0.10.10
+#       scripts/cli_adapter.py, tests/conftest.py,
+#       tests/test_cli_adapter_trace.py, tests/test_conftest_trace_riegel.py
+#       Nur als SDK-Paket der Spuren-Huelle (Ziel Langfuse ueber den Sammel-Dienst),
+#       kein Konto. Zugleich Pflicht-Abhaengigkeit von langchain-core <- langgraph
+#       (pip show 2026-10-31) — bleibt darum auch ohne die Huelle installiert.
+#
+#   langchain-typesafe==0.0.1a3
+#       scripts/jev_client.py, scripts/decision_layer_jev_probe.py,
+#       tests/test_jev_client.py
+#
+#   langchain-core==1.6.5
+#       Laufzeit-Abhaengigkeit von langchain-typesafe (pip show 2026-10-01);
+#       Paket-Probe in scripts/_archive/langstack_probe_langsmith/langstack_probe_langsmith.py.
+#
+#   langfuse==5.0.2
+#       scripts/experiment_backend.py (W-LANGFUSE-EXPERIMENTE-1 E1),
+#       scripts/graph_telemetrie.py, scripts/pruefvorgang_zaehler.py,
+#       tests/test_langfuse_bewertung.py, tests/test_langfuse_verlust_bericht.py
+#
+#   tenacity==9.1.4
+#       tests/_warten.py (W-TESTBAU-SPERRE-1, Hans-Entscheid F1 2026-10-23),
+#       gemeinsames Warte-Hilfsmittel `warte_bis`; tests/test_tor_metrik.py
+#
+# Weggefallen (W-NUTZ-RUECKBAU-1, R5): qdrant-client, sentence-transformers,
+# rank-bm25, langchain-classic, portalocker — alle waren NUR ueber die geloeschten
+# RAG-Module (scripts/rag_memory_*.py, tools/rag_pruefstand/*) importiert.
+#
+# Install im abgetrennten venv:
+#   python -m venv .venv-stack
+#   .venv-stack/Scripts/pip install -r requirements-stack.txt
+#   .venv-stack/Scripts/pip freeze > requirements-stack.lock.txt
+#
+# Die geloeschten Pakete (qdrant-client, sentence-transformers, rank-bm25,
+# langchain-classic, portalocker) bleiben auf der Maschine installiert (R5b
+# gestrichen, Kontra L2); sie stehen in keiner Paket-Liste mehr. Ein neu
+# aufgesetzter Rechner bekommt sie NICHT.
+
+# SYS-WORKER-01 W7-E2: RSS/Atom-Leser scripts/worker_newsfeed.py.
+feedparser==6.0.14
+# Transitive HTML-Parser-Abhaengigkeit von feedparser (wie Hosted/Lock).
+feedparser-sgmllib==2.1.0
+jsonschema==4.26.0
+langchain-core==1.6.5
+langchain-typesafe==0.0.1a3
+langfuse==5.0.2
+langsmith==0.10.10
+tenacity==9.1.4

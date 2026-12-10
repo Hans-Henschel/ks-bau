@@ -1,0 +1,3 @@
+# nachgebaut nach Beschreibung, nicht aufgezeichnet; echte Gestalt prüft der Router in E4
+2026-11-10T08:00:01.0000000Z ##[group]Run python scripts/ci_teststufe.py
+2026-11-10T08:00:02.0000000Z Stufe voll

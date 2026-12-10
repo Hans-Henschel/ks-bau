@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Tests fuer S1-1 (SYS-BAUSYSTEM-01): das Arbeitsverzeichnis am Adapter.
+
+Geprueft wird die Abnahme-Zusage der Karte woertlich — *„ein Lauf in einem
+Wegwerf-Verzeichnis schreibt dorthin UND steht dort"* — und die Zusage, die
+mindestens genauso wichtig ist: **ohne ausdrueckliche Wurzel aendert sich
+nichts.** Eine Welle, die still jeden bestehenden Aufrufer verschiebt, waere
+schlimmer als gar keine.
+
+Die drei CLI-Schalter sind am 2026-08-15 an den echten `--help`-Ausgaben
+gemessen: `opencode --dir` · `claude --add-dir` · `agy --add-dir`. opencode hat
+KEIN `--add-dir` — das ist eine Leerstelle, kein Versehen (S1-3).
+"""
+import json
+import os
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+_REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_REPO))
+sys.path.insert(0, str(_REPO / "scripts"))
+
+import cli_adapter as ca  # noqa: E402
+import wurzeln  # noqa: E402
+
+_FAKE_ORT = str(_REPO / "tests" / "fixtures" / "fake_cli_ort.py")
+
+
+@pytest.fixture(autouse=True)
+def _heim_ohne_opencode_einstellung(tmp_path_factory, monkeypatch):
+    """W-LADELAST-1: opencode-Laeufe lesen die globale opencode-Einstellung —
+    hier zeigt das Heim auf einen leeren Ordner, nie auf die echte Datei."""
+    heim = tmp_path_factory.mktemp("heim_ohne_opencode")
+    monkeypatch.setattr(ca, "_opencode_global_dir",
+                        lambda: heim / ".config" / "opencode", raising=False)
+
+
+@pytest.fixture
+def prompt(tmp_path):
+    p = tmp_path / "auftrag.md"
+    p.write_text("Sag Hallo.", encoding="utf-8")
+    return str(p)
+
+
+def _rolle_attrappe(projekt):
+    """W-NEUTRAL-M6-2: Rollen-Attrappe `ks-maschine` in <projekt> ablegen.
+
+    Rollenlose OpenCode-Laeufe starten seit M6-2 mit dem Maschinen-Schild
+    `--agent ks-maschine`, fail-closed aufgeloest AM ARBEITSORT
+    (cli_adapter.cmd_run) — VOR der KS_FAKE_CLI-Abzweigung. Wegwerf-
+    Verzeichnisse brauchen deshalb die Rollendatei, sonst brechen die
+    Erfolg erwartenden Laeufe an der Rollen-Pflicht (Exit 2).
+    """
+    ordner = Path(projekt) / ".opencode" / "agent"
+    ordner.mkdir(parents=True, exist_ok=True)
+    (ordner / "ks-maschine.md").write_text(
+        "---\ndescription: Attrappe (W-NEUTRAL-M6-2)\nmode: all\n---\n"
+        "Auftrag steht in der Prompt-Datei.\n", encoding="utf-8")
+
+
+@pytest.fixture
+def wegwerf(tmp_path):
+    d = tmp_path / "wegwerf_projekt"
+    d.mkdir()
+    _rolle_attrappe(d)
+    return str(d).replace("\\", "/")
+
+
+def _args(prompt_file, cli="opencode", **extra):
+    ns = types.SimpleNamespace(cli=cli, model="opencode-go/glm-5.3-flash",
+                               prompt_file=prompt_file, effort=None, timeout=0)
+    for k, v in extra.items():
+        setattr(ns, k, v)
+    return ns
+
+
+# --- die drei argv-Bauer: nur der gemessene Schalter, nichts erfunden -------
+
+def test_opencode_bekommt_dir(wegwerf):
+    argv = ca._opencode_argv("fake-opencode", "glm", workspace_root=wegwerf)
+    assert "--dir" in argv
+    assert argv[argv.index("--dir") + 1] == wegwerf
+
+
+def test_opencode_ohne_wurzel_unveraendert():
+    assert "--dir" not in ca._opencode_argv("fake-opencode", "glm")
+
+
+@pytest.mark.parametrize("bauer,cli", [
+    (ca._claude_argv, "claude"),
+    (ca._agy_argv, "agy"),
+])
+def test_claude_und_agy_bekommen_add_dir(bauer, cli, wegwerf):
+    kw = {"prompt_text": "x"} if cli == "agy" else {}
+    argv = bauer("fake-%s" % cli, "modell" if cli != "agy" else "agy/m",
+                 control_root=wegwerf, **kw)
+    assert "--add-dir" in argv
+    assert argv[argv.index("--add-dir") + 1] == wegwerf
+
+
+def test_opencode_hat_kein_add_dir_und_sagt_es(wegwerf, capsys, monkeypatch):
+    """Die Leerstelle wird gemeldet, nicht durch einen erfundenen Schalter
+    verdeckt (Modellkarten-Regel)."""
+    monkeypatch.setattr(ca, "_OPENCODE_ADD_DIR_HINWEIS_GEMELDET", False)
+    argv = ca._opencode_argv("fake-opencode", "glm", control_root=wegwerf)
+    assert "--add-dir" not in argv
+    err = capsys.readouterr().err
+    assert "add-dir" in err and "S1-3" in err
+
+
+def test_hinweis_kommt_nur_einmal_je_prozess(wegwerf, capsys, monkeypatch):
+    monkeypatch.setattr(ca, "_OPENCODE_ADD_DIR_HINWEIS_GEMELDET", False)
+    ca._opencode_argv("fake-opencode", "glm", control_root=wegwerf)
+    capsys.readouterr()
+    ca._opencode_argv("fake-opencode", "glm", control_root=wegwerf)
+    assert capsys.readouterr().err == ""
+
+
+def test_kein_control_root_kein_add_dir():
+    assert ca._add_dir_argv("claude", None) == []
+    assert ca._add_dir_argv("agy", "") == []
+
+
+# --- die Abnahme der Karte: dort schreiben UND dort stehen ------------------
+
+def test_lauf_steht_im_wegwerf_verzeichnis_und_schreibt_dorthin(
+        prompt, wegwerf, monkeypatch, capsys):
+    monkeypatch.setenv("KS_FAKE_CLI", _FAKE_ORT)
+    rc = ca.cmd_run(_args(prompt, workspace_root=wegwerf, control_root=None))
+    assert rc == ca.EX_OK
+    aus = capsys.readouterr().out
+    envelope = json.loads(aus[aus.index("{"):])
+    # (1) er STEHT dort
+    assert "ORT=%s" % wegwerf in envelope["raw_output"]
+    # (2) er SCHREIBT dorthin
+    beleg = Path(wegwerf) / "ort_beleg.txt"
+    assert beleg.is_file()
+    assert beleg.read_text(encoding="utf-8") == wegwerf
+
+
+def test_ohne_wurzel_bleibt_der_lauf_wo_er_war(prompt, tmp_path, monkeypatch,
+                                               capsys):
+    """Die wichtigste Zusage der Welle: kein stiller Verhaltenswechsel.
+
+    `chdir` in einen Wegwerf-Ordner ist hier NICHT Kosmetik: die Attrappe
+    schreibt in ihr Arbeitsverzeichnis, und genau das ist ja der Beweis. Ohne
+    den Wechsel legt jeder Testlauf eine `ort_beleg.txt` ins Repo — gemessen
+    2026-08-15, nachdem sie dort auftauchte.
+
+    W-NEUTRAL-M6-2 (sichtbar migriert): der Lauf steht implizit in tmp_path —
+    die Rollen-Pflicht fuer das Default-Schild ks-maschine prueft gegen das
+    ARBEITSVERZEICHNIS, also braucht auch dieser Ordner die Attrappe (vor der
+    M6-2-Welle lief der Lauf hier schild-los durch).
+    """
+    _rolle_attrappe(tmp_path)
+    monkeypatch.setenv("KS_FAKE_CLI", _FAKE_ORT)
+    monkeypatch.chdir(tmp_path)
+    hier = os.getcwd().replace("\\", "/")
+    rc = ca.cmd_run(_args(prompt, workspace_root=None, control_root=None))
+    assert rc == ca.EX_OK
+    aus = capsys.readouterr().out
+    envelope = json.loads(aus[aus.index("{"):])
+    assert "ORT=%s" % hier in envelope["raw_output"]
+
+
+def test_vorgabe_des_aufloesers_verschiebt_den_lauf_nicht(prompt, monkeypatch):
+    """Der Aufloeser HAT eine Vorgabe fuer workspace_root (Git-Oberkante). Sie
+    darf hier nicht wirken — sonst waere jeder Alt-Aufruf verschoben."""
+    gesehen = {}
+
+    def fake_spawn(argv, stdin_text, timeout, **kwargs):
+        gesehen.update(kwargs)
+        return ("ok", "", 0)
+
+    monkeypatch.setattr(ca, "_spawn", fake_spawn)
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
+    ca.cmd_run(_args(prompt))
+    assert "cwd" not in gesehen, "Vorgabe hat den Lauf verschoben"
+
+
+def test_umgebung_zaehlt_als_ausdruecklich(prompt, wegwerf, monkeypatch):
+    """`REPO_ROOT` ist eine ausdrueckliche Angabe — nur eben nicht im Aufruf."""
+    gesehen = {}
+
+    def fake_spawn(argv, stdin_text, timeout, **kwargs):
+        gesehen.update(kwargs)
+        return ("ok", "", 0)
+
+    monkeypatch.setenv("REPO_ROOT", wegwerf)
+    monkeypatch.setattr(ca, "_spawn", fake_spawn)
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
+    ca.cmd_run(_args(prompt))
+    assert gesehen.get("cwd") == wegwerf
+
+
+def test_unbrauchbare_wurzel_bricht_vor_dem_senden_ab(prompt, tmp_path,
+                                                      monkeypatch, capsys):
+    """Fail-closed: ein Ziel, das es nicht gibt, darf nicht erst das Modell
+    kosten und dann scheitern."""
+    monkeypatch.setattr(ca, "_spawn", lambda *a, **k: pytest.fail(
+        "gesendet, obwohl die Wurzel unbrauchbar war"))
+    fehlt = str(tmp_path / "gibtsnicht").replace("\\", "/")
+    rc = ca.cmd_run(_args(prompt, workspace_root=fehlt))
+    assert rc == ca.EX_USAGE
+    assert "workspace_root" in capsys.readouterr().err
+
+
+def test_relative_wurzel_wird_abgelehnt(prompt, monkeypatch, capsys):
+    monkeypatch.setattr(ca, "_spawn", lambda *a, **k: pytest.fail("gesendet"))
+    rc = ca.cmd_run(_args(prompt, workspace_root="scripts"))
+    assert rc == ca.EX_USAGE
+    assert "RELATIV" in capsys.readouterr().err
+
+
+def test_control_root_geht_nur_mit_workspace_root(prompt, wegwerf, monkeypatch):
+    """`--control-root` allein verschiebt nichts — sonst bekaeme ein Lauf einen
+    zusaetzlichen Bereich freigegeben, ohne dass jemand ihn umgezogen hat."""
+    gesehen = {"argv": None}
+
+    def fake_spawn(argv, stdin_text, timeout, **kwargs):
+        gesehen["argv"] = argv
+        gesehen.update(kwargs)
+        return ("ok", "", 0)
+
+    monkeypatch.setattr(ca, "_spawn", fake_spawn)
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
+    ca.cmd_run(_args(prompt, cli="claude", model="sonnet",
+                     control_root=wegwerf))
+    assert "cwd" not in gesehen
+    assert "--add-dir" not in gesehen["argv"]
+
+
+@pytest.mark.parametrize("cli,model,erwartet", [
+    ("opencode", "opencode-go/glm-5.3-flash", "--dir"),
+    ("claude", "sonnet", "--add-dir"),
+])
+def test_schalter_landen_wirklich_im_argv(cli, model, erwartet, prompt,
+                                          wegwerf, monkeypatch):
+    """Die Einzelteile sind oben geprueft — hier die VERDRAHTUNG durch
+    `cmd_run`. Der KS_FAKE_CLI-Weg kann das nicht zeigen: er ersetzt das ganze
+    argv und umgeht die Bauer (beide Pruefer haben genau diese Luecke
+    benannt, 2026-08-15)."""
+    gesehen = {}
+
+    def fake_spawn(argv, stdin_text, timeout, **kwargs):
+        gesehen["argv"] = argv
+        gesehen.update(kwargs)
+        return ("ok", "", 0)
+
+    monkeypatch.setattr(ca, "_spawn", fake_spawn)
+    monkeypatch.setattr(ca, "_resolve_bin", lambda c: "fake-bin")
+    ca.cmd_run(_args(prompt, cli=cli, workspace_root=wegwerf))
+    argv = gesehen["argv"]
+    assert erwartet in argv
+    if erwartet == "--dir":
+        assert argv[argv.index("--dir") + 1] == wegwerf
+        # W-NEUTRAL-M6-2 (sichtbar migriert): der rollenlose OC-Lauf traegt das
+        # Maschinen-Schild durch die GESAMTE Verdrahtung (cmd_run -> argv-Bauer).
+        assert argv[argv.index("--agent") + 1] == ca.OC_MASCHINEN_ROLLE, argv
+    else:
+        # `--add-dir` traegt den STEUERBAUM, nicht das Arbeitsverzeichnis.
+        assert argv[argv.index("--add-dir") + 1] == wurzeln.VEROEFFENTLICHTE_FASSUNG
+    assert gesehen["cwd"] == wegwerf
+
+
+def test_wurzel_fehler_kommt_vor_dem_geheimnis_riegel(prompt, tmp_path,
+                                                      monkeypatch):
+    """Reihenfolge: ein unbrauchbares Ziel darf nicht erst den Riegel und dann
+    das Modell beschaeftigen. Beide Wege sind fail-closed, aber der billigere
+    zuerst."""
+    monkeypatch.setattr(ca, "_spawn", lambda *a, **k: pytest.fail(
+        "gesendet, obwohl die Wurzel schon unbrauchbar war"))
+    rc = ca.cmd_run(_args(prompt,
+                          workspace_root=str(tmp_path / "weg")))
+    assert rc == ca.EX_USAGE
+
+
+def test_leeres_arbeitsverzeichnis_wird_abgelehnt(prompt, monkeypatch, capsys):
+    monkeypatch.setattr(ca, "_spawn", lambda *a, **k: pytest.fail("gesendet"))
+    rc = ca.cmd_run(_args(prompt, workspace_root="   "))
+    assert rc == ca.EX_USAGE
+    assert "leer" in capsys.readouterr().err
+
+
+def test_unbrauchbare_umgebungs_wurzel_bricht_ebenfalls_ab(prompt, tmp_path,
+                                                           monkeypatch):
+    monkeypatch.setenv("REPO_ROOT", str(tmp_path / "gibtsnicht"))
+    monkeypatch.setattr(ca, "_spawn", lambda *a, **k: pytest.fail("gesendet"))
+    assert ca.cmd_run(_args(prompt)) == ca.EX_USAGE
+
+
+def test_lauf_meldet_wo_er_arbeitet(prompt, wegwerf, monkeypatch, capsys):
+    monkeypatch.setattr(ca, "_spawn", lambda *a, **k: ("ok", "", 0))
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
+    ca.cmd_run(_args(prompt, workspace_root=wegwerf))
+    err = capsys.readouterr().err
+    assert "[S1-1]" in err and wegwerf in err
+
+
+# --- _spawn selbst ---------------------------------------------------------
+
+def test_spawn_ohne_cwd_uebergibt_kein_cwd(monkeypatch):
+    gesehen = {}
+
+    class FakeProc:
+        pid = 1
+        returncode = 0
+        stdin = stdout = stderr = None
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(argv, **kwargs):
+        gesehen.update(kwargs)
+        raise OSError("hier reicht der Blick auf die kwargs")
+
+    monkeypatch.setattr(ca.subprocess, "Popen", fake_popen)
+    with pytest.raises(OSError):
+        ca._spawn(["x"], "", 0)
+    assert "cwd" not in gesehen
+
+
+def test_spawn_mit_cwd_reicht_es_an_popen_durch(monkeypatch, wegwerf):
+    gesehen = {}
+
+    def fake_popen(argv, **kwargs):
+        gesehen.update(kwargs)
+        raise OSError("s.o.")
+
+    monkeypatch.setattr(ca.subprocess, "Popen", fake_popen)
+    with pytest.raises(OSError):
+        ca._spawn(["x"], "", 0, cwd=wegwerf)
+    assert gesehen["cwd"] == wegwerf
+
+
+# --- Anbindung an S0-2 -----------------------------------------------------
+
+def test_adapter_nutzt_den_wurzel_aufloeser_statt_einer_zweitkette():
+    """Es darf keine zweite Vorrang-Kette im Adapter entstehen."""
+    quelle = (_REPO / "scripts" / "cli_adapter.py").read_text(encoding="utf-8")
+    assert "wurzeln.aufloesen(" in quelle
+    assert quelle.count("wurzeln.aufloesen(") == 1

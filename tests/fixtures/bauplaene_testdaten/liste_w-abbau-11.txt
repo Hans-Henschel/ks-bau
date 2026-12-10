@@ -1,0 +1,102 @@
+# Liste fuer W-ABBAU-11 (Ticket #1008, Stand 2026-11-05, HEAD fd7a776c3).
+# Eine Datei je Zeile, Pfade nach dem Bau von W-ABBAU-10. Zeilen mit # sind Kommentar.
+# Quelle: plan/auftrag_1008/rest_inventur_1008.md, Status W11 (72 an 185ac105b; 2 seither
+# durch #903 nach scripts/_archive verschoben: scripts/decision_layer_jev_probe.py,
+# tests/test_decision_layer_jev_probe.py).
+#
+# Teil 1 - nur mit W-ABBAU-11 (Set-Erkennung, Sperrtafel-Leser, deren Tests): 70
+.opencode/plugins/ks_disziplin_reminder.js
+scripts/hooks/checks/base_branch.py
+scripts/hooks/checks/mainfolder.py
+scripts/hooks/schreibbereiche.json
+scripts/bench_live_plan_import.py
+scripts/bench_live_review_record.py
+scripts/bilanz_belege.py
+scripts/code_eingang_docs.json
+scripts/holdout_probe.py
+scripts/session_konfront.py
+scripts/session_label.py
+scripts/set_schalter.py
+scripts/wurzeln.py
+scripts/gate_vorflug.py
+scripts/ticket_sitzung.py
+tests/test_akten_union.py
+tests/test_base_branch_guard.py
+tests/test_befunde.py
+tests/test_befunde_graph.py
+tests/test_befunde_ticketweg.py
+tests/test_beispiele_sys_landeakte_01.py
+tests/test_beispiele_w_zielbild_ort_1.py
+tests/test_bench_backfill_aggregate.py
+tests/test_bench_live.py
+tests/test_bench_live_outbox.py
+tests/test_bench_live_review_record.py
+tests/test_bench_rec_from_tally.py
+tests/test_betriebsbeleg.py
+tests/test_brief_preflight.py
+tests/test_build.py
+tests/test_codex_disziplin_adapter.py
+tests/test_disziplin_hook_bedingung.py
+tests/test_docpush.py
+tests/test_docwacht_bw5_verdrahtung.py
+tests/test_einordnung.py
+tests/test_graph_abschluss_beispiele.py
+tests/test_graph_plandoc_node.py
+tests/test_graph_prototype_w_graph2.py
+tests/test_holdout_probe.py
+tests/test_hygiene_checks.py
+tests/test_mainfolder.py
+tests/test_namensliste_register_konsistenz.py
+tests/test_oc_disziplin_reminder.py
+tests/test_oc_kontext_melder.py
+tests/test_pruefvorgang_zaehler.py
+tests/test_reno_handoff_konfront.py
+tests/test_schema_w5.py
+tests/test_schlank_w2_landung.py
+tests/test_schlank_w3_beispiele.py
+tests/test_schlank_w3_landen.py
+tests/test_schreib_freigabe.py
+tests/test_session_konfront_archiv.py
+tests/test_session_label.py
+tests/test_set_schalter.py
+tests/test_setwege_6_set_erkennung.py
+tests/test_setwege_7_eine_tuer.py
+tests/test_standorte_register.py
+tests/test_testbau_w3_beispiele.py
+tests/test_ticket_sitzung.py
+tests/test_ticket_sitzung_weg.py
+tests/test_ticketweg_e4.py
+tests/test_w_rg_9_beispiele.py
+tests/test_wurzeln.py
+tests/test_wurzeln_tafelpfad.py
+tests/test_zielfaden_w3h_fest_beispiele.py
+tests/opencode_alltag.test.mjs
+docs/tech/SCRIPTS.md
+docs/tech/welle_locks_schema.md
+#
+# Teil 2 - bewusste Reste nach Hans' Entscheid 2026-11-05 (#1008): 11
+tests/test_w_abbau_12_beispiele.py
+# I9, I10, I14, I15 stehen lassen:
+docs/rules/dokument_architektur.md
+regeln/MEMORY.md
+regeln/_archive/feedback_renoplan_aktive_arbeit_sichtbar_2026-09-09_claude-ext.md
+regeln/feedback_vertagte_entscheidung_nicht_still_vom_bau_2026-09-10.md
+# Befund-Akten, Rotation geparkt als #1322:
+docs/befunde/MEMO_Bau-Fehlerbilder.md
+docs/befunde/MEMO_Graph-Betriebsbefunde.md
+docs/befunde/MEMO_Pruefer-Ausfaelle.md
+docs/befunde/MEMO_Ticketweg-Befunde.md
+# Code-Werte (Rest-Inventur, Status Hans): Anker an der Graph-Akte (#1322), Mess-Werkzeug, Dateiname RENOVATION_ARCHIV.md:
+scripts/befunde.py
+scripts/bench/gobias/gobias_messung.py
+# Historische Sicherungs-Dateinamen der Prüfer-Messung (#3298):
+scripts/pruefer_messung.py
+# scripts/papier_halter.py — entfiel mit W-ABBAU-6 (main), kein Treffer mehr
+# Archiv-Pfad-Verweis (Altfassung der frueheren Vorhaben-Ablage im Archiv), aufgenommen 2026-11-17 mit Freigabe Mini #1123 (Beleg #2124 Kommentar 6953024224):
+docs/befunde/openhands_leistungstest/e14_marktstand.md
+# Teil 3 — nach Lauf 2 gefunden, Set-gebunden (Hans 2026-11-05 „1: 86 ab“)
+docs/befunde/MEMO_Traegheits-Diagnose.md
+scripts/testgate_ausnahmen.txt
+tests/test_s1a2_kennung.py
+tests/test_schlank_l7_beispiele.py
+tests/test_schlank_w1_beispiele.py

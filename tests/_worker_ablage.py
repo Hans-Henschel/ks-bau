@@ -1,0 +1,38 @@
+"""Gemeinsame echte Ablage-Naht für die Worker-Regressionstests (kein gh)."""
+import worker_ablage as wa
+import worker_start as ws
+
+
+class AblageAussen(ws.Aussen):
+    def __init__(self, root):
+        super().__init__(root)
+        self.laeufe = []
+        self.ticket_kommentare = []
+        self._vorbereitet = False
+
+    def vorberichte(self, routine, berichte):
+        if not self._vorbereitet:
+            for bericht in berichte:
+                wa.lauf_schreiben(routine, "bericht", bericht["body"], [], False)
+            self._vorbereitet = True
+        return super().berichte(routine)
+
+    def bericht_ablegen(self, routine, art, body, melden, handlung, **metadaten):
+        nr = super().bericht_ablegen(routine, art, body, melden, handlung, **metadaten)
+        self.laeufe.append(next(l for l in wa.lage_lesen()["laeufe"] if l["id"] == nr))
+        return nr
+
+    def gh_schreiben(self, *args):
+        raise AssertionError("Worker darf nicht an GitHub schreiben: %r" % (args,))
+
+    def ticket_kommentieren(self, nr, text):
+        """Alle abgeleiteten Worker-Attrappen zeichnen nur auf, ohne gh."""
+        self.ticket_kommentare.append((str(nr), text))
+
+
+def texte(fake):
+    return [lauf["body"] for lauf in fake.laeufe]
+
+
+def handlungen(fake):
+    return [True for lauf in fake.laeufe if lauf["handlung"]]

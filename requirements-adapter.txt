@@ -1,0 +1,16 @@
+# requirements-adapter.txt — SYS-LADELAST-01 / W-LADELAST-1 (direkte Paketpins)
+# Quelle: BAUPLAN_SYS-LADELAST-01.md (B0 Q1 „JSONC-Leser = json5", Hans-Entscheid 2026-09-26),
+# Hans Bau-Go 2026-10-01. Version = vom Router installierter Stand (0.15.0).
+# Wozu: scripts/cli_adapter.py liest fuer opencode-Laeufe die mcp-Schluesselnamen der
+# globalen + Projekt-opencode-Einstellung (JSONC). Fehlt das Paket, bricht der opencode-Lauf
+# LAUT ab (EX_RUN_ERROR, meta.abbruch_grund mit Install-Zeile) — kein Notweg.
+# Installation: python -m pip install -r requirements-adapter.txt
+json5==0.15.0
+# Wozu: Parser der Zonen-Karte (reno_doc_check F5, docs/tech/SCRIPTS.md §F5);
+# fehlt es, skippt F5 sichtbar und tests/test_zonen.py bricht auf der Karte.
+# Version = Windows-Stand beim Bau (W5 Etappe L1, 2026-11-06).
+codeowners==0.9.0
+# Wozu: scripts/papier_umzug.py (Umbieger und Link-Zaehlung (A5)) zerlegt Markdown nach CommonMark
+# (Zaeune, Code-Bloecke, Link-Text, Link-Ziele); Lazy-Import, fehlt das Paket, bricht der Befehl
+# mit Exit 2 und Klartext ab. Version = Stand der Python-Umgebung beim Bau (E3b, 2026-11-08).
+markdown-it-py==4.2.0

@@ -1,0 +1,12 @@
+# SYS-CODEX-WAECHTER-01 - Repo-lokale Codex-Projekt-Config.
+#
+# Die Codex-Hooks (PreToolUse) stehen NICHT hier, sondern ausschliesslich in der Benutzer-Datei ~/.codex/hooks.json (eingetragen von scripts/codex_haken_einrichten.py; die Projekt-Datei .codex/hooks.json ist leer):
+# derselbe Hook in hooks.json UND config.toml feuert doppelt (gemessen 2026-10-16, Codex 0.144.1:
+# Marker-Zaehler 2; Codex warnt "prefer a single representation for this layer").
+#
+# Codex fuehrt Hook-Befehle auf Windows ueber Windows PowerShell 5.1 aus (NICHT cmd.exe; gemessen
+# 2026-10-16, plan/_runtime/R6_REST3_messungen.md Abschnitt 0.1b). `$(git rev-parse --show-toplevel)`
+# funktioniert dort; `$CLAUDE_PROJECT_DIR` nicht (Codex setzt die Variable nicht). Ein Nein gilt in
+# Codex nur als reines {"decision":"block","reason":...} mit Exit 0 (Adapter-Kopf-Docstring).
+# Ausserhalb eines Git-Repos scheitert `git rev-parse`: Codex zeigt "PreToolUse Failed", der Aufruf
+# laeuft durch (kein Schutz, aber sichtbar).

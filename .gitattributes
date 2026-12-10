@@ -1,0 +1,65 @@
+* text=auto
+
+# Shell-Skripte: LF (Shebang-Schutz), Windows-Skripte: CRLF
+*.sh  text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binaerdateien -- nie als Text (binary = -text -diff -merge)
+# Bilder
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.webp binary
+*.ico  binary
+*.bmp  binary
+*.tif  binary
+*.tiff binary
+*.tga  binary
+*.heic binary
+*.heif binary
+*.avif binary
+*.exr  binary
+*.dpx  binary
+*.psd  binary
+# Video
+*.mp4  binary
+*.m4v  binary
+*.mov  binary
+*.mkv  binary
+*.avi  binary
+*.webm binary
+*.mpg  binary
+*.mpeg binary
+*.mxf  binary
+# Audio
+*.mp3  binary
+*.wav  binary
+*.aac  binary
+*.m4a  binary
+*.flac binary
+*.aif  binary
+*.aiff binary
+# Archive
+*.zip  binary
+*.tar  binary
+*.gz   binary
+*.tgz  binary
+*.7z   binary
+*.rar  binary
+# Test-Fixtures: echte CLI-Ausgaben, byte-exakt (enthalten CR/UTF-16) — NIE
+# EOL-normalisieren, sonst kippt test_cli_adapter.py nach frischem Checkout.
+tests/fixtures/cli_struct_*.jsonl binary
+
+# Dokumente / Fonts
+*.pdf  binary
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.otf   binary
+*.eot   binary
+docs/befunde/MEMO_Graph-Betriebsbefunde.md eol=lf
+docs/befunde/MEMO_Ticketweg-Befunde.md eol=lf
+docs/befunde/MEMO_Fremdrepo-Befunde.md eol=lf

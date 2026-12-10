@@ -1,0 +1,327 @@
+# -*- coding: utf-8 -*-
+"""SYS-OPENHANDS-01 E7.12a-2 - Einricht-Skript `scripts/codex_haken_einrichten.py`.
+
+Prueft die kanonische KS-Liste (aus `.codex/hooks.json` vor E7.12a-2 uebernommen) und das Verhalten
+gegen eine Temp-Kopie: Trockenlauf schreibt nichts; `--schreiben` legt eine Sicherung an, setzt die
+KS-Gruppen VOR die Orca-Gruppe (sonst ans Ende), laesst fremde Eintraege unveraendert und ist beim
+zweiten Lauf idempotent; kaputtes JSON endet mit Exit 2 ohne Schreiben.
+
+Kein Netz, kein echter Orca, `~/.codex` wird nie beruehrt (immer `--datei` auf `tmp_path`).
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+SKRIPT = REPO / "scripts" / "codex_haken_einrichten.py"
+FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter=(
+        "startet das Einricht-Skript als echten Kindprozess gegen eine Temp-Kopie der Benutzer-Datei - "
+        "genau dieser Datei-Vertrag (Trockenlauf, Sicherung, Reihenfolge, Exit 2) ist zu pruefen"
+    ),
+    zustaendig="SYS-OPENHANDS-01 E7.12a-2 #2981",
+)
+
+FREMD_PRETOOL = {"matcher": "^(Bash)$",
+                 "hooks": [{"type": "command", "command": "python fremd_pretool.py", "timeout": 5}]}
+FREMD_START = {"matcher": "startup",
+               "hooks": [{"type": "command", "command": "python fremd_start.py"}]}
+FREMD_PROMPT = {"hooks": [{"type": "command", "command": "python fremd_prompt.py"}]}
+FREMD_STOP = {"hooks": [{"type": "command", "command": "python fremd_stop.py", "timeout": 3}]}
+FREMD_LEER = {"matcher": "leer", "hooks": []}
+ORCA_ECKSCHRAG = {"hooks": [{"type": "command",
+                             "command": "C:\\orca\\agent-hooks\\codex-hook.cmd"}]}
+ORCA_SCHRAG = {"hooks": [{"type": "command",
+                          "command": "C:/orca/agent-hooks/codex-hook.cmd"}]}
+KS_MARKE = "scripts/hooks/codex_user_einstieg.py"
+
+
+def _ausgangsdatei():
+    return {"hooks": {
+        "PreToolUse": [FREMD_PRETOOL, FREMD_LEER],
+        "SessionStart": [ORCA_ECKSCHRAG, FREMD_START],
+        "UserPromptSubmit": [FREMD_PROMPT, ORCA_SCHRAG],
+        "Stop": [FREMD_STOP],
+    }}
+
+
+def _datei(tmp_path, daten=None):
+    ziel = tmp_path / "hooks.json"
+    ziel.write_text(json.dumps(daten if daten is not None else _ausgangsdatei(), indent=2) + "\n",
+                    encoding="utf-8")
+    return ziel
+
+
+def _hauptordner(tmp_path, mit_einstieg=True):
+    """Temp-Hauptordner ueber die Test-Naht `KS_CODEX_HAUPTORDNER`.
+
+    Grund: dieser Test laeuft in einem Ticket-Worktree; der echte Hauptordner traegt den Einstieg erst
+    nach der Landung. Die Naht ersetzt genau den Ordner, nicht die Pfad-Logik.
+    """
+    ordner = tmp_path / "hauptordner"
+    (ordner / "scripts" / "hooks").mkdir(parents=True, exist_ok=True)
+    if mit_einstieg:
+        (ordner / "scripts" / "hooks" / "codex_user_einstieg.py").write_text("", encoding="utf-8")
+    return ordner
+
+
+def _lauf(datei, *argumente, hauptordner=None):
+    env = dict(os.environ)
+    env["KS_CODEX_HAUPTORDNER"] = str(hauptordner or _hauptordner(datei.parent))
+    return subprocess.run([sys.executable, str(SKRIPT), "--datei", str(datei), *argumente],
+                          capture_output=True, timeout=60, creationflags=FLAGS, env=env)
+
+
+def _gelesen(datei):
+    return json.loads(datei.read_text(encoding="utf-8"))
+
+
+def _ks(daten, ereignis):
+    """(matcher, haken) aller KS-Haken eines Ereignisses in Datei-Reihenfolge.
+
+    Erkannt wird am Befehl, nicht an `statusMessage` - die Meldungen der beiden PreToolUse-Haken
+    bleiben wortgleich wie bisher, die uebrigen Haken bleiben meldungslos.
+    """
+    ergebnis = []
+    for gruppe in daten["hooks"][ereignis]:
+        for haken in gruppe["hooks"]:
+            if KS_MARKE in str(haken.get("command", "")).replace("\\", "/"):
+                ergebnis.append((gruppe.get("matcher"), haken))
+    return ergebnis
+
+
+def _ziele(daten, ereignis):
+    return [haken["command"].rsplit(" ", 1)[-1] for _matcher, haken in _ks(daten, ereignis)]
+
+
+def _gruppen_index(daten, ereignis, gruppe):
+    return daten["hooks"][ereignis].index(gruppe)
+
+
+# --- Kanonische Liste ------------------------------------------------------------------------------------
+
+def test_kanonische_liste_je_ereignis(tmp_path):
+    datei = _datei(tmp_path)
+    assert _lauf(datei, "--schreiben").returncode == 0
+    daten = _gelesen(datei)
+
+    assert _ziele(daten, "PreToolUse") == ["gate", "helferstart"]
+    assert [m for m, _h in _ks(daten, "PreToolUse")] == ["^(Bash|apply_patch)$", "spawn_agent|Agent"]
+    assert _ziele(daten, "SessionStart") == ["wieder", "nachzug-start"]
+    assert [m for m, _h in _ks(daten, "SessionStart")] == [
+        "startup|resume|clear|compact", "startup|resume|clear|fork"]
+    assert _ziele(daten, "UserPromptSubmit") == ["nachzug", "nachzug-abruf"]
+    assert _ziele(daten, "Stop") == ["nachzug-stop", "nachzug-bericht", "selbstanklage"]
+
+
+def test_kanonische_zeitgrenzen_und_async(tmp_path):
+    datei = _datei(tmp_path)
+    assert _lauf(datei, "--schreiben").returncode == 0
+    daten = _gelesen(datei)
+
+    def haken(ereignis, index):
+        return _ks(daten, ereignis)[index][1]
+
+    assert haken("PreToolUse", 0)["timeout"] == 10          # Quelle: .codex/hooks.json (gate)
+    assert haken("PreToolUse", 1)["timeout"] == 600         # Quelle: .codex/hooks.json (helferstart)
+    assert haken("SessionStart", 0)["timeout"] == 15        # Quelle: .codex/hooks.json (wieder)
+    assert haken("SessionStart", 1)["timeout"] == 10        # Quelle: .codex/hooks.json (nachzug-start)
+    assert "timeout" not in haken("UserPromptSubmit", 0)    # Quelle: .codex/hooks.json
+    assert haken("UserPromptSubmit", 1)["async"] is True    # Quelle: .codex/hooks.json (--abruf)
+    assert haken("UserPromptSubmit", 0).get("async") in (None, False)
+    assert "timeout" not in haken("Stop", 0)                # Quelle: .codex/hooks.json (--stop)
+    assert haken("Stop", 1)["timeout"] == 10                # Quelle: .codex/hooks.json (--bericht)
+    assert haken("Stop", 2)["timeout"] == 10                # Quelle: .codex/hooks.json (selbstanklage)
+
+
+def test_statusmeldungen_nur_wortgleich_an_den_pretooluse_eintraegen(tmp_path):
+    datei = _datei(tmp_path)
+    assert _lauf(datei, "--schreiben").returncode == 0
+    daten = _gelesen(datei)
+    assert _ks(daten, "PreToolUse")[0][1]["statusMessage"] == "KS-Gate: Hauptordner-Schutz pruefen"
+    assert _ks(daten, "PreToolUse")[1][1]["statusMessage"] == "Helfer wartet auf Einlass (Last ab 80 %)"
+    # Alle uebrigen KS-Haken bleiben meldungslos (keine neuen sichtbaren Meldungen).
+    for ereignis in ("SessionStart", "UserPromptSubmit", "Stop"):
+        for _matcher, haken in _ks(daten, ereignis):
+            assert "statusMessage" not in haken, (ereignis, haken)
+
+
+def test_befehle_zeigen_auf_den_einstieg_im_hauptordner(tmp_path):
+    datei = _datei(tmp_path)
+    ordner = _hauptordner(tmp_path)
+    assert _lauf(datei, "--schreiben", hauptordner=ordner).returncode == 0
+    daten = _gelesen(datei)
+    befehle = [h["command"] for ereignis in daten["hooks"] for _m, h in _ks(daten, ereignis)]
+    assert befehle
+    erwartet = str(ordner).replace("\\", "/") + "/scripts/hooks/codex_user_einstieg.py"
+    for befehl in befehle:
+        assert befehl.startswith('python "')
+        assert befehl.endswith('.py" ' + befehl.rsplit(" ", 1)[-1])
+        assert erwartet in befehl
+
+
+def test_referenzierte_anlasser_existieren(tmp_path):
+    from importlib import util
+
+    datei = _datei(tmp_path)
+    assert _lauf(datei, "--schreiben").returncode == 0
+    daten = _gelesen(datei)
+    befehle = [h["command"] for ereignis in daten["hooks"] for _m, h in _ks(daten, ereignis)]
+    assert befehle
+
+    # Die Kommandos zeigen auf den Einstieg; dessen ZIEL-Tabelle nennt die vorhandenen Anlasser.
+    spec = util.spec_from_file_location("codex_user_einstieg",
+                                        REPO / "scripts" / "hooks" / "codex_user_einstieg.py")
+    einstieg = util.module_from_spec(spec)
+    spec.loader.exec_module(einstieg)
+    assert set(einstieg.ZIELE) == {
+        "gate", "helferstart", "wieder", "nachzug-start", "nachzug", "nachzug-abruf",
+        "nachzug-stop", "nachzug-bericht", "selbstanklage"}
+    for _art, skript_rel, _argumente in einstieg.ZIELE.values():
+        assert (REPO / skript_rel).is_file(), skript_rel
+
+
+# --- Verhalten gegen die Temp-Kopie ----------------------------------------------------------------------
+
+def test_trockenlauf_schreibt_nicht(tmp_path):
+    datei = _datei(tmp_path)
+    vorher = datei.read_bytes()
+    p = _lauf(datei)
+    assert p.returncode == 0, p.stderr
+    assert datei.read_bytes() == vorher
+    assert b"Trockenlauf" in p.stdout
+    assert not list(tmp_path.glob("hooks.json.ks-sicherung-*"))
+
+
+def test_schreiben_legt_sicherung_an_und_ordnet_ks_vor_orca(tmp_path):
+    datei = _datei(tmp_path)
+    vorher = datei.read_bytes()
+    p = _lauf(datei, "--schreiben")
+    assert p.returncode == 0, p.stderr
+
+    sicherungen = list(tmp_path.glob("hooks.json.ks-sicherung-*"))
+    assert len(sicherungen) == 1
+    assert sicherungen[0].read_bytes() == vorher
+
+    daten = _gelesen(datei)
+    # PreToolUse: kein Orca -> KS ans Ende, Fremdeintraege (auch die leere Gruppe) bleiben vorne.
+    assert _gruppen_index(daten, "PreToolUse", FREMD_PRETOOL) == 0
+    assert _gruppen_index(daten, "PreToolUse", FREMD_LEER) == 1
+    assert len(daten["hooks"]["PreToolUse"]) == 4
+    # SessionStart: Orca (Backslash-Schreibweise) wird erkannt -> KS davor.
+    assert _gruppen_index(daten, "SessionStart", ORCA_ECKSCHRAG) == 2
+    assert _gruppen_index(daten, "SessionStart", FREMD_START) == 3
+    # UserPromptSubmit: Orca (Schraegstrich-Schreibweise) hinter dem Fremdeintrag -> KS dazwischen.
+    assert _gruppen_index(daten, "UserPromptSubmit", FREMD_PROMPT) == 0
+    assert _gruppen_index(daten, "UserPromptSubmit", ORCA_SCHRAG) == 2
+    # Stop: kein Orca -> KS ans Ende.
+    assert _gruppen_index(daten, "Stop", FREMD_STOP) == 0
+    assert len(daten["hooks"]["Stop"]) == 4
+
+
+def test_fremde_eintraege_bleiben_unveraendert(tmp_path):
+    datei = _datei(tmp_path)
+    assert _lauf(datei, "--schreiben").returncode == 0
+    daten = _gelesen(datei)
+    assert FREMD_PRETOOL in daten["hooks"]["PreToolUse"]
+    assert FREMD_START in daten["hooks"]["SessionStart"]
+    assert ORCA_ECKSCHRAG in daten["hooks"]["SessionStart"]
+    assert FREMD_PROMPT in daten["hooks"]["UserPromptSubmit"]
+    assert ORCA_SCHRAG in daten["hooks"]["UserPromptSubmit"]
+    assert FREMD_STOP in daten["hooks"]["Stop"]
+
+
+def test_zweiter_lauf_ist_idempotent(tmp_path):
+    datei = _datei(tmp_path)
+    assert _lauf(datei, "--schreiben").returncode == 0
+    erster = _gelesen(datei)
+    p = _lauf(datei, "--schreiben")
+    assert p.returncode == 0, p.stderr
+    assert _gelesen(datei) == erster
+    p = _lauf(datei)
+    assert p.returncode == 0, p.stderr
+    assert b"Keine Aenderung" in p.stdout
+
+
+def test_entferne_ks_haelt_fremde_gruppen_und_fremde_haken(tmp_path):
+    """Nur KS-Haken verschwinden; eine gemischte Gruppe behaelt ihren fremden Haken, eine leere
+    fremde Gruppe (auch ohne `hooks`) bleibt unveraendert."""
+    gemischt = {"matcher": "gemischt", "hooks": [
+        {"type": "command", "command": "python fremd_gemischt.py"},
+        {"type": "command", "command": 'python "X:/H/scripts/hooks/codex_user_einstieg.py" gate'},
+    ]}
+    ohne_haken = {"matcher": "ohne"}
+    daten = {"hooks": {"PreToolUse": [gemischt, ohne_haken],
+                       "Stop": [{"hooks": [{"type": "command",
+                                            "command": "python fremd_stop.py"}]}]}}
+    datei = _datei(tmp_path, daten)
+    assert _lauf(datei, "--schreiben").returncode == 0
+    neu = _gelesen(datei)
+    assert gemischt["matcher"] == neu["hooks"]["PreToolUse"][0]["matcher"]
+    befehle = [h["command"] for h in neu["hooks"]["PreToolUse"][0]["hooks"]]
+    assert befehle == ["python fremd_gemischt.py"]
+    assert ohne_haken in neu["hooks"]["PreToolUse"]
+    assert {"hooks": [{"type": "command", "command": "python fremd_stop.py"}]} in neu["hooks"]["Stop"]
+
+
+def _modul():
+    from importlib import util
+
+    spec = util.spec_from_file_location("codex_haken_einrichten",
+                                        REPO / "scripts" / "codex_haken_einrichten.py")
+    modul = util.module_from_spec(spec)
+    spec.loader.exec_module(modul)
+    return modul
+
+
+def test_hauptordner_ohne_naht_ist_elternordner_des_gemeinsamen_git_verzeichnisses(monkeypatch):
+    """Die echte Ableitung (Elternordner von `git rev-parse --git-common-dir`) bleibt unveraendert."""
+    monkeypatch.delenv("KS_CODEX_HAUPTORDNER", raising=False)
+    p = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--git-common-dir"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       timeout=60, creationflags=FLAGS)
+    assert p.returncode == 0, p.stderr
+    erwartet = Path(p.stdout.strip())
+    if not erwartet.is_absolute():
+        erwartet = REPO / erwartet
+    assert _modul().hauptordner() == erwartet.resolve().parent
+
+
+def test_schreiben_bricht_ab_wenn_einstieg_fehlt(tmp_path):
+    """Fehlt `<Hauptordner>/scripts/hooks/codex_user_einstieg.py`, wuerde jeder Codex-Aufruf mit
+    `python`-Exit 2 enden: `--schreiben` bricht ab (Exit 2), die Datei bleibt unveraendert."""
+    datei = _datei(tmp_path)
+    vorher = datei.read_bytes()
+    ohne = _hauptordner(tmp_path, mit_einstieg=False)
+    p = _lauf(datei, "--schreiben", hauptordner=ohne)
+    assert p.returncode == 2, p.stderr
+    assert datei.read_bytes() == vorher
+    assert not list(tmp_path.glob("hooks.json.ks-sicherung-*"))
+    assert b"Einstiegs-Skript fehlt" in p.stderr
+
+
+def test_trockenlauf_warnt_wenn_einstieg_fehlt(tmp_path):
+    """Der Trockenlauf schreibt nichts und nennt die fehlende Datei als Warnung."""
+    datei = _datei(tmp_path)
+    vorher = datei.read_bytes()
+    ohne = _hauptordner(tmp_path, mit_einstieg=False)
+    p = _lauf(datei, hauptordner=ohne)
+    assert p.returncode == 0, p.stderr
+    assert datei.read_bytes() == vorher
+    assert b"WARNUNG: Einstiegs-Skript fehlt" in p.stdout
+
+
+def test_kaputtes_json_exit_2_ohne_schreiben(tmp_path):
+    datei = tmp_path / "hooks.json"
+    datei.write_text("{kaputt", encoding="utf-8")
+    vorher = datei.read_bytes()
+    p = _lauf(datei, "--schreiben")
+    assert p.returncode == 2
+    assert datei.read_bytes() == vorher
+    assert not list(tmp_path.glob("hooks.json.ks-sicherung-*"))

@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""SYS-OPENHANDS-01 E7.12d - Antigravity PreToolUse-Gate-Adapter (duenne Uebersetzungsschicht).
+
+Ruft AUSSCHLIESSLICH die bestehenden Pruef-Kerne unter checks/ auf (kein eigenes Ziel-Muster hier):
+  - run_command  -> checks.mainfolder.pruefe_shell + checks.git_stash.evaluate
+  - EDIT_WERKZEUGE (write_file, edit_file, write_to_file, replace_file_content,
+    multi_replace_file_content, sed_file, notebook_edit) -> checks.mainfolder.pruefe_edit
+  - LESE_WERKZEUGE (read_file, view_file) -> checks.secret._is_secret (wie pi_gate_adapter.py)
+
+Zwei Datei-Werkzeugsaetze: agy 1.5.20 nennt je nach Modell read_file/write_file/edit_file
+(gemini-4-neon) oder view_file/write_to_file/... (gemini-3.8-flash, Live-Probe `init.tools`,
+_runtime/2984_live_probe.jsonl:1).
+
+Vertrag (Antigravity 1.5.20, customizations/docs/hooks.md + Vor-Messung M29, 2026-11-30):
+  stdin  {"toolCall": {"id", "name", "args"}, "stepIdx", "cwd", "workspacePaths", ...}
+  stdout {"decision": "allow"} bzw. {"decision": "deny", "reason": "..."} - IMMER Exit 0, ASCII.
+Argument-Namen: PascalCase (`CommandLine`, `Path`, `TargetFile`, `AbsolutePath`), kleiner
+Anfangsbuchstabe als zweite Form (Systemgrenze fremdes Werkzeug). Dazu `NotebookPath`,
+`notebook_path`, `FilePath`, `file_path`: das Argument-Schema von notebook_edit ist nicht
+gemessen (`init.tools` nennt nur den Namen); ein anderes Feld endet im fail-closed deny.
+Traegt ein Aufruf mehrere Pfad-Felder, wird JEDES geprueft (ein harmloses Feld verdeckt kein
+gesperrtes).
+
+Der Prozess-cwd ist der Ordner von hooks.json (`.agents/`): Importe haengen an __file__, der
+Basis-Pfad kommt aus der Nutzlast (`cwd`, sonst erstes `workspacePaths`-Element, sonst getcwd).
+
+Fehler-Politik:
+  * Datei-Kanal (EDIT_WERKZEUGE) und Lese-Kanal (LESE_WERKZEUGE): fail-closed - fehlender Pfad,
+    Import- oder Prueffehler -> deny.
+  * Shell-Kanal (run_command): fail-open je Pruefung mit stderr-Zeile (wie Claude- und
+    Codex-Shell-Kanal: er feuert vor JEDEM Shell-Aufruf).
+  * Unlesbare Nutzlast oder fehlender toolCall -> deny (der Aufruf ist nicht pruefbar; der
+    Matcher schickt nur die Pruef-Werkzeuge hierher).
+  * Unbekanntes Werkzeug -> allow.
+
+Pruefer-Modus (Ticket #3126 E1c): ist die Umgebung `KS_AGY_PRUEFER` gesetzt (nicht leer),
+gilt fuer run_command statt der Bestandspruefung eine Positivliste fester Formen
+(`_pruefe_pruefer_befehl`): git log|show|diff|status|grep|blame mit Schalter-Positivliste,
+rg/findstr mit Muster und mindestens einer Datei (kein Ordner, kein Ordner-Lauf), dir, type.
+Jedes Wort nur aus `[A-Za-z0-9_./\\-]` (kein Komma/Plus, #3126 R3; damit sind Shell-Sonderzeichen, Anfuehrungszeichen,
+Platzhalter `* ? [ ]`, `=`-Schalter wie `--output=`, 8.3-Kurznamen mit `~` und Doppelpunkte
+fuer Laufwerk/Datenstrom ausgeschlossen); Pfad-Worte relativ, ohne `..`, kein Geheimnis
+(`checks.secret._is_secret`, Endungen .env/.key/.pem) - geprueft nach Abschneiden
+abschliessender Punkte/Leerzeichen und, wenn vorhanden, am aufgeloesten langen Namen, der im
+Arbeitsordner bleiben muss. git diff/show/blame und Patch-/Stat-Ausgabe nur mit
+`--no-ext-diff --no-textconv` (sonst kann git ein konfiguriertes Fremdprogramm starten).
+Jeder Fehler und ein fehlendes/leeres CommandLine -> deny. Ohne den
+Schalter bleibt das Verhalten unveraendert. Grund (E1a, agy 1.5.23): der Pruefer-Lauf traegt
+`command(*)`, der Schutz liegt allein hier.
+
+Zeitgrenze: 15 s in .agents/hooks.json (Quelle: codex_haken_einrichten.py 10 s + 5 s
+Windows-Python-Startreserve; Konsequenz: bei Ueberschreitung meldet agy einen Hook-Fehler).
+"""
+import json
+import os
+import re
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+SHELL_WERKZEUG = "run_command"
+EDIT_WERKZEUGE = ("write_file", "edit_file", "write_to_file", "replace_file_content",
+                  "multi_replace_file_content", "sed_file", "notebook_edit")
+LESE_WERKZEUGE = ("read_file", "view_file")
+PFAD_FELDER = ("Path", "path", "TargetFile", "targetFile", "AbsolutePath", "absolutePath",
+               "NotebookPath", "notebook_path", "FilePath", "file_path")
+
+
+def _log(text):
+    """Eine ASCII-Zeile auf stderr; wirft nie (auch das Umwandeln ist gekapselt)."""
+    try:
+        zeile = str(text).replace("\n", " ").encode("ascii", "backslashreplace").decode("ascii")
+        sys.stderr.write("[agy_gate_adapter] %s\n" % zeile)
+    except Exception:
+        pass
+
+
+def _basis(payload):
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd:
+        return cwd
+    pfade = payload.get("workspacePaths")
+    if isinstance(pfade, list) and pfade and isinstance(pfade[0], str) and pfade[0]:
+        return pfade[0]
+    return os.getcwd()
+
+
+def _pruefe_shell(args, base):
+    befehl = args.get("CommandLine") or args.get("command") or ""
+    if not isinstance(befehl, str) or not befehl:
+        _log("run_command ohne lesbares CommandLine-Feld (Felder: %s) - nichts geprueft, Durchlass"
+             % sorted(args))
+        return None
+    try:
+        from checks import mainfolder
+        urteil = mainfolder.pruefe_shell(befehl, base)
+        if urteil.blockiert:
+            return urteil.grund
+    except Exception as exc:  # noqa: BLE001 - Shell-Kanal fail-open, laut
+        _log("Hauptordner-Shell-Pruefung ausgefallen (%s: %s) - Durchlass" % (type(exc).__name__, exc))
+    try:
+        from checks import git_stash
+        blockiert, grund = git_stash.evaluate(befehl)
+        if blockiert:
+            return "Git-Stash (git stash) blockiert: %s" % grund
+    except Exception as exc:  # noqa: BLE001 - Shell-Kanal fail-open, laut
+        _log("Stash-Pruefung ausgefallen (%s: %s) - Durchlass" % (type(exc).__name__, exc))
+    return None
+
+
+PRUEFER_ENV = "KS_AGY_PRUEFER"
+# Ohne `~`: 8.3-Kurznamen (`ENV~1` = `.env`) waeren sonst ein Alias an der Geheimnis-Pruefung
+# vorbei (#3126 R2); ohne `:`: keine Laufwerke und keine NTFS-Datenstroeme (`::$DATA`).
+# #3126 R3: auch ohne `,` (PowerShell-Array: `type a,b` = zwei Pfade) und ohne `+`. Die Menge
+# ist so eng, dass fuer PowerShell UND cmd jedes Wort genau ein Argument ist: kein Komma-Array,
+# kein Splatting (`@`), kein Subausdruck/Variable (`$ ( )`), keine Skriptbloecke/Hashtabellen
+# (`{ }`), keine Here-Strings/Anfuehrungszeichen/Backtick, kein `#`, kein `=`/`:`-Wert, keine
+# Wildcards (`* ? [ ]`). Parameter (`-Path`, `-LiteralPath`, `-Recurse`) nur aus den Positivlisten.
+_WORT = re.compile(r"^[A-Za-z0-9_./\\-]+$")
+GIT_UNTERBEFEHLE = ("log", "show", "diff", "status", "grep", "blame")
+GIT_OHNE_HELFER = ("--no-ext-diff", "--no-textconv")
+GIT_SCHALTER = ("-n", "-p", "-i", "-l", "-w", "-s", "-F", "-e", "--", "--stat", "--oneline",
+                "--name-only", "--name-status", "--cached", "--staged", "--short",
+                "--porcelain", "--patch", "--follow", "--graph", "--decorate", "--no-color",
+                "--ignore-case", "--line-number", "--count", "--files-with-matches"
+                ) + GIT_OHNE_HELFER
+# Inhalts-Vergleich -> git kann ein konfiguriertes externes Diff- oder Textconv-Programm
+# starten (diff.external, diff.<treiber>.textconv; textconv ist bei diff/log/show/blame
+# Standard). Dann muessen beide Abschalter im Befehl stehen.
+GIT_DIFF_IMMER = ("diff", "show", "blame")
+GIT_DIFF_SCHALTER = ("-p", "--patch", "--stat")
+RG_SCHALTER = ("-n", "-i", "-l", "-c", "-w", "-F", "-S", "--line-number", "--ignore-case",
+               "--files-with-matches", "--count", "--word-regexp", "--fixed-strings",
+               "--smart-case", "--no-heading")
+FINDSTR_SCHALTER = ("/i", "/n", "/r", "/l", "/b", "/e", "/x", "/v", "/m")
+DIR_SCHALTER = ("/b", "/w", "/s", "/a")
+SCHALTER_JE_PROGRAMM = {"git": GIT_SCHALTER, "rg": RG_SCHALTER, "findstr": FINDSTR_SCHALTER,
+                        "dir": DIR_SCHALTER, "type": ()}
+GEHEIM_ENDUNGEN = (".key", ".pem")
+
+
+def _langer_name(pfad):
+    """Vorhandener Pfad -> langer, aufgeloester Name (8.3-Kurznamen, Junctions/Links);
+    sonst None. Windows: GetLongPathNameW; ueberall: realpath."""
+    if not os.path.lexists(pfad):
+        return None
+    if os.name == "nt":
+        import ctypes
+        puffer = ctypes.create_unicode_buffer(32768)
+        if ctypes.windll.kernel32.GetLongPathNameW(pfad, puffer, len(puffer)):
+            pfad = puffer.value
+    return os.path.realpath(pfad)
+
+
+def _ist_geheim(pfad, base):
+    from checks import secret
+    teile = [t.rstrip(". ") for t in pfad.replace("\\", "/").split("/")]
+    name = teile[-1].lower()  # Windows: `probe.key.` / `probe.pem ` = `probe.key` / `probe.pem`
+    return (secret._is_secret("/".join(teile), cwd=base) or name.startswith(".env")
+            or name.endswith(GEHEIM_ENDUNGEN))
+
+
+def _pruefer_pfad(wort, base):
+    """Grund, wenn `wort` als Pfad nicht zulaessig ist, sonst None."""
+    teile = wort.replace("\\", "/").split("/")
+    if wort.startswith(("/", "\\", "~")) or os.path.isabs(wort) or ".." in teile \
+            or any(c in wort for c in ":~"):
+        return "Pfad '%s' nicht relativ/innen" % wort
+    if _ist_geheim(wort, base):
+        return "Pfad '%s' ist ein Geheimnis" % wort
+    lang = _langer_name(os.path.join(base, wort))
+    if lang is not None:
+        innen = os.path.normcase(_langer_name(base) or os.path.realpath(base))
+        lang_n = os.path.normcase(lang)
+        if lang_n != innen and not lang_n.startswith(innen.rstrip("\\/") + os.sep):
+            return "Pfad '%s' zeigt aus dem Arbeitsordner hinaus (%s)" % (wort, lang)
+        if _ist_geheim(os.path.relpath(lang, _langer_name(base) or base), base) \
+                or _ist_geheim(lang, base):
+            return "Pfad '%s' ist ein Geheimnis (langer Name %s)" % (wort, lang)
+    return None
+
+
+def _pruefe_pruefer_befehl(befehl, base):
+    """Positivliste fester Befehlsformen (Pruefer-Modus); Grund fuer deny oder None."""
+    if re.search(r"[^\x20-\x7e]", befehl):  # Zeilenumbruch, Tab, Nicht-ASCII: sonst schluckt split()
+        return "Steuer- oder Nicht-ASCII-Zeichen im Befehl"
+    worte = befehl.split(" ")
+    worte = [w for w in worte if w]
+    if not worte or any(not _WORT.match(w) for w in worte):
+        return "unzulaessige Zeichen oder leerer Befehl"
+    prog, rest = worte[0].lower(), worte[1:]
+    if prog not in SCHALTER_JE_PROGRAMM:
+        return "Programm '%s' nicht in der Positivliste" % worte[0]
+    if prog == "git":
+        if not rest or rest[0] not in GIT_UNTERBEFEHLE:
+            return "git-Unterbefehl nicht in der Positivliste"
+        unter, rest = rest[0], rest[1:]
+        optionen = rest[:rest.index("--")] if "--" in rest else rest
+        vergleich = unter in GIT_DIFF_IMMER or any(w in GIT_DIFF_SCHALTER for w in optionen)
+        if vergleich and not all(s in optionen for s in GIT_OHNE_HELFER):
+            return ("git %s mit Inhalts-Vergleich nur mit --no-ext-diff --no-textconv "
+                    "(Form: git %s --no-ext-diff --no-textconv ...)" % (unter, unter))
+    zeichen = "/" if prog in ("findstr", "dir") else "-"  # Windows-Schalter gross/klein egal
+    frei = []
+    for wort in rest:
+        if zeichen == "/" and wort.startswith("-"):
+            return "PowerShell-Parameter '%s' nicht in der Positivliste" % wort
+        if not wort.startswith(zeichen):
+            frei.append(wort)
+        elif (wort.lower() if zeichen == "/" else wort) not in SCHALTER_JE_PROGRAMM[prog] \
+                and not (prog == "git" and re.match(r"^-\d+$", wort)):
+            return "Schalter '%s' nicht in der Positivliste" % wort
+    if prog in ("rg", "findstr"):
+        # erstes freies Wort = Muster; danach nur Dateien (kein Ordner-Lauf ueber Geheimnisse)
+        if len(frei) < 2:
+            return "%s braucht Muster und mindestens eine Datei" % prog
+        frei = frei[1:]
+        if any(os.path.isdir(os.path.join(base, w)) for w in frei):
+            return "%s nur auf Dateien, nicht auf Ordner" % prog
+    if prog == "type" and not frei:
+        return "type ohne Datei"
+    for wort in frei:
+        grund = _pruefer_pfad(wort, base)
+        if grund:
+            return grund
+    return None
+
+
+def _pruefe_shell_pruefer(args, base):
+    """Pruefer-Modus: jeder Fehler und jedes fehlende CommandLine ist deny."""
+    befehl = args.get("CommandLine") or args.get("command")
+    if not isinstance(befehl, str) or not befehl.strip():
+        return "Pruefer-Modus: run_command ohne lesbares CommandLine - blockiert (fail-closed)."
+    try:
+        grund = _pruefe_pruefer_befehl(befehl, base)
+    except Exception as exc:  # noqa: BLE001 - Pruefer-Modus fail-closed
+        grund = "Pruefung fehlgeschlagen (%s)" % type(exc).__name__
+    if grund:
+        return ("Pruefer-Modus (KS_AGY_PRUEFER): Befehl nicht in der Positivliste fester "
+                "Lese-Formen: %s - blockiert." % grund)
+    return None
+
+
+def _pfade(args):
+    """Alle lesbaren Pfad-Felder des Aufrufs; leer = Ziel unbestimmbar."""
+    werte = (args.get(feld) for feld in PFAD_FELDER)
+    return [w for w in werte if isinstance(w, str) and w.strip()]
+
+
+def _ohne_pfad(werkzeug):
+    return ("%s ohne lesbares Pfad-Feld (%s) - Ziel unbestimmbar, blockiert (fail-closed)."
+            % (werkzeug, ", ".join(PFAD_FELDER)))
+
+
+def _pruefe_edit(werkzeug, args, base):
+    pfade = _pfade(args)
+    if not pfade:
+        return _ohne_pfad(werkzeug)
+    try:
+        from checks import mainfolder
+        for pfad in pfade:
+            urteil = mainfolder.pruefe_edit(pfad, base)
+            if urteil.blockiert:
+                return urteil.grund
+        return None
+    except Exception as exc:  # noqa: BLE001 - Datei-Kanal fail-closed
+        return ("Hauptordner-Pruefung (%s) fehlgeschlagen (%s: %s) - blockiert (fail-closed)."
+                % (werkzeug, type(exc).__name__, exc))
+
+
+def _pruefe_lesen(werkzeug, args, base):
+    pfade = _pfade(args)
+    if not pfade:
+        return _ohne_pfad(werkzeug)
+    try:
+        from checks import secret
+        for pfad in pfade:
+            if secret._is_secret(pfad, cwd=base):
+                return ("Lesen von '%s' ist geblockt (Geheimnisschutz, checks.secret nach "
+                        "deny_policy.json). Keine Geheimnisse lesen/kopieren (P0)." % pfad)
+        return None
+    except Exception as exc:  # noqa: BLE001 - Lese-Kanal fail-closed (P0)
+        return ("Geheimnis-Pruefung (%s) fehlgeschlagen (%s: %s) - blockiert (fail-closed)."
+                % (werkzeug, type(exc).__name__, exc))
+
+
+def pruefe(payload):
+    """Grund (str) fuer ein deny, sonst None."""
+    aufruf = payload.get("toolCall")
+    if not isinstance(aufruf, dict) or not isinstance(aufruf.get("name"), str) or not aufruf["name"]:
+        return "Hook-Eingabe ohne toolCall.name - Aufruf nicht pruefbar, blockiert (fail-closed)."
+    werkzeug = aufruf["name"]
+    args = aufruf.get("args")
+    if not isinstance(args, dict):
+        args = {}  # Systemgrenze: die Werkzeug-Zweige unten behandeln das fehlende Feld je Kanal
+    base = _basis(payload)
+    if werkzeug == SHELL_WERKZEUG and os.environ.get(PRUEFER_ENV):
+        return _pruefe_shell_pruefer(args, base)
+    if werkzeug == SHELL_WERKZEUG:
+        return _pruefe_shell(args, base)
+    if werkzeug in EDIT_WERKZEUGE:
+        return _pruefe_edit(werkzeug, args, base)
+    if werkzeug in LESE_WERKZEUGE:
+        return _pruefe_lesen(werkzeug, args, base)
+    return None
+
+
+def main():
+    try:
+        # Bytes selbst als UTF-8 dekodieren (Windows-Codepage wuerde Nicht-ASCII verfaelschen, #2477).
+        roh = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+        payload = json.loads(roh)
+        if not isinstance(payload, dict):
+            raise ValueError("Hook-Eingabe ist kein JSON-Objekt")
+        grund = pruefe(payload)
+    except Exception as exc:  # noqa: BLE001 - nie still durchlassen
+        _log("Adapter-Urteil fehlgeschlagen: %s: %s" % (type(exc).__name__, exc))
+        grund = ("KS-Gate: Hook-Eingabe nicht pruefbar (%s) - blockiert (fail-closed)."
+                 % type(exc).__name__)
+    urteil = {"decision": "deny", "reason": grund} if grund else {"decision": "allow"}
+    sys.stdout.write(json.dumps(urteil, ensure_ascii=True) + "\n")
+    sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

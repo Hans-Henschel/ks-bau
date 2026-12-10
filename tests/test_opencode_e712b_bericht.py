@@ -1,0 +1,333 @@
+"""E7.12b (#2982): OpenCode-Zug-Ende in echtem Node mit Client-Attrappe.
+
+Die Faelle laufen gegen Kern-Attrappen in tmp; `test_gueltiges_fertig_*` und
+`test_echter_kern_*` fahren die echten Python-Kerne. Gesendet wird nie echt: `orca`
+und `gh` sind ueber `KS_ORCA_BIN`/`KS_GH_BIN` durch Aufzeichner ersetzt.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+if str(Path(__file__).resolve().parents[1] / "scripts") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+from start_hilfe import verborgen_kwargs
+
+
+pytestmark = [
+    pytest.mark.skipif(shutil.which("node") is None, reason="node fehlt"),
+    pytest.mark.schwer(
+        warum_nicht_leichter="Das Plugin laeuft nur in node und startet echte Python-Kindprozesse mit stdin-Vertrag",
+        zustaendig="ticket-2982",
+    ),
+]
+REPO = Path(__file__).resolve().parents[1]
+PLUGIN = Path(".opencode/plugins/ks_bericht.js")
+
+STUB = r'''
+import json, pathlib, sys, time
+root = pathlib.Path(__file__).resolve().parents[DEPTH]
+cfg = json.loads((root / "config.json").read_text(encoding="utf-8"))
+name = NAME
+data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+with (root / "calls.jsonl").open("a", encoding="utf-8") as f:
+    f.write(json.dumps({"name": name, "args": sys.argv[1:], "data": data}) + "\n")
+mode = cfg.get(name, "pass")
+if mode == "stderr": print("sichtbarer Sendefehler", file=sys.stderr)
+if mode == "fail": sys.exit(7)
+# Das echte Zeitlimit des Plugins ist das Gepruefte; der Schlaf liegt nur darueber.
+if mode == "timeout": time.sleep(30)
+if mode == "invalid": print("kein JSON")
+if mode == "ohnegrund": print(json.dumps({"decision": "block"}))
+# "immer" blockt auch bei gesetztem Merker: prueft den Schleifenschutz des Plugins selbst.
+if mode == "immer" or (mode == "block" and not data["stop_hook_active"]):
+    print(json.dumps({"decision": "block", "reason": name + " korrigieren: Marke zuerst"}))
+'''
+
+DRIVER = r'''
+import fs from "node:fs";
+const cfg = JSON.parse(fs.readFileSync("config.json", "utf8"));
+const { KsBericht } = await import(cfg.plugin);
+const prompts = [], logs = [], toasts = [], abfragen = [];
+let nachrichten = [];
+const fehler = (name) => cfg.sdkFehler === name ? { error: { data: { message: name + " kaputt" } } } : null;
+const client = {
+  session: {
+    get: async (o) => { abfragen.push(["get", o]); return fehler("get")
+      || { data: { id: o.path.id, ...(cfg.parentID ? { parentID: cfg.parentID } : {}) } }; },
+    messages: async (o) => { abfragen.push(["messages", o]); return fehler("messages") || { data: nachrichten }; },
+    promptAsync: async (o) => { prompts.push(o); return fehler("promptAsync") || { data: undefined }; },
+  },
+  app: { log: async (o) => {
+    if (cfg.logWirft) throw new Error("log kaputt");
+    logs.push(o); return { data: true };
+  } },
+  tui: { showToast: async (o) => { toasts.push(o); return { data: true }; } },
+};
+const hooks = await KsBericht({ client, directory: cfg.directory });
+const idle = () => hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_test" } } });
+const schritte = [];
+for (const zug of cfg.zuege) {
+  nachrichten = zug.nachrichten;
+  const vorher = prompts.length;
+  if (zug.doppelt) await Promise.all([idle(), idle()]);
+  else await idle();
+  schritte.push(prompts.length - vorher);
+}
+console.log(JSON.stringify({ prompts, logs, toasts, abfragen, schritte }));
+'''
+
+
+def zug(text="ohne Marke", **extra):
+    return {"nachrichten": [
+        {"info": {"role": "user"}, "parts": [{"type": "text", "text": "nicht senden"}]},
+        {"info": {"role": "assistant", **extra}, "parts": [
+            {"type": "reasoning", "text": "nicht senden"},
+            {"type": "text", "text": text},
+            {"type": "tool", "tool": "bash"},
+        ]},
+    ]}
+
+
+def zeilen(pfad):
+    if not pfad.exists():
+        return []
+    return [json.loads(z) for z in pfad.read_text(encoding="utf-8").splitlines()]
+
+
+def node_lauf(root, zuege, plugin, directory, env_extra=None, **config):
+    (root / "config.json").write_text(json.dumps(
+        {"zuege": zuege, "plugin": plugin.as_uri(), "directory": str(directory), **config}), encoding="utf-8")
+    (root / "driver.mjs").write_text(DRIVER, encoding="utf-8")
+    env = dict(os.environ)
+    env.pop("KS_SELBSTLAUF_STILL", None)
+    env.pop("KS_OC_SITZUNG_ART", None)
+    env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
+    env.update(env_extra or {})
+    p = subprocess.run(["node", "driver.mjs"], cwd=root, env=env, capture_output=True, text=True,
+                       encoding="utf-8", timeout=90, stdin=subprocess.DEVNULL, **verborgen_kwargs())
+    assert p.returncode == 0, p.stderr
+    out = json.loads(p.stdout)
+    out["stderr"] = p.stderr
+    out["calls"] = zeilen(root / "calls.jsonl")
+    return out
+
+
+@pytest.fixture
+def run(tmp_path):
+    ziel = tmp_path / PLUGIN
+    ziel.parent.mkdir(parents=True)
+    shutil.copy(REPO / PLUGIN, ziel)
+    (tmp_path / "package.json").write_text('{"type":"module"}', encoding="utf-8")
+    (tmp_path / "scripts/hooks").mkdir(parents=True)
+    for rel, name, depth in (("scripts/nachzug.py", "bericht", 1),
+                             ("scripts/hooks/selbstanklage_waechter.py", "selbstanklage", 2)):
+        (tmp_path / rel).write_text(
+            STUB.replace("DEPTH", str(depth)).replace("NAME", repr(name)), encoding="utf-8")
+
+    def execute(zuege, env_extra=None, **config):
+        return node_lauf(tmp_path, zuege, ziel, tmp_path, env_extra, **config)
+
+    execute.root = tmp_path
+    return execute
+
+
+def namen(out):
+    return [c["name"] for c in out["calls"]]
+
+
+def sichtbar(out, teil):
+    """Ein Hinweis zaehlt nur, wenn er auf allen drei Wegen ankam."""
+    assert teil in out["stderr"]
+    assert any(teil in eintrag["body"]["message"] for eintrag in out["logs"])
+    assert any(teil in eintrag["body"]["message"] for eintrag in out["toasts"])
+
+
+def test_selbstanklage_block_ohne_bericht_ein_prompt(run):
+    out = run([zug()], selbstanklage="block", bericht="block")
+    assert namen(out) == ["selbstanklage"]
+    assert out["prompts"] == [{
+        "path": {"id": "ses_test"}, "query": {"directory": str(run.root)},
+        "body": {"parts": [{"type": "text", "text": "selbstanklage korrigieren: Marke zuerst"}]},
+    }]
+
+
+def test_stdin_vertrag_und_reihenfolge(run):
+    text = "FERTIG: Umlaute äöü — „Zitat“"
+    out = run([zug(text)])
+    assert namen(out) == ["selbstanklage", "bericht"]
+    assert [c["args"] for c in out["calls"]] == [[], ["--bericht"]]
+    for call in out["calls"]:
+        assert call["data"] == {"cwd": str(run.root), "session_id": "ses_test",
+                                "last_assistant_message": text, "stop_hook_active": False}
+    assert out["prompts"] == []
+
+
+def test_markenblock_zweiter_durchlauf_ohne_schleife_dann_neue_kette(run):
+    out = run([zug(), zug(), zug()], bericht="block")
+    assert out["schritte"] == [1, 0, 1]
+    assert "Marke zuerst" in out["prompts"][0]["body"]["parts"][0]["text"]
+    bericht = [c for c in out["calls"] if c["name"] == "bericht"]
+    assert [c["data"]["stop_hook_active"] for c in bericht] == [False, True, False]
+
+
+def test_getrennte_merker_jeder_blockt_einmal_je_kette(run):
+    out = run([zug(), zug(), zug()], selbstanklage="immer", bericht="immer")
+    assert out["schritte"] == [1, 1, 0]
+    assert namen(out) == ["selbstanklage", "selbstanklage", "bericht", "selbstanklage", "bericht"]
+    assert [c["data"]["stop_hook_active"] for c in out["calls"]] == [False, True, False, True, True]
+
+
+def test_gleichzeitige_zug_enden_laufen_nacheinander(run):
+    out = run([{**zug(), "doppelt": True}], bericht="immer")
+    assert out["schritte"] == [1]
+    bericht = [c for c in out["calls"] if c["name"] == "bericht"]
+    assert [c["data"]["stop_hook_active"] for c in bericht] == [False, True]
+
+
+@pytest.mark.parametrize("art", ["parentID", "marke"])
+def test_unter_sitzung_tut_nichts(run, art):
+    if art == "parentID":
+        out = run([zug()], parentID="ses_eltern", selbstanklage="block")
+    else:
+        out = run([zug()], env_extra={"KS_OC_SITZUNG_ART": "sub"}, selbstanklage="block")
+    assert out["calls"] == []
+    assert out["prompts"] == out["logs"] == out["toasts"] == []
+    assert [name for name, _ in out["abfragen"]] == (["get"] if art == "parentID" else [])
+
+
+# V3-Abweichung: "timeout" wartet die echten 10 s, weil der Produktiv-Wert selbst geprueft wird.
+@pytest.mark.parametrize("mode, teil", [
+    ("fail", "ausgefallen"), ("timeout", "Zeitlimit 10000 ms"),
+    ("invalid", "ungueltige Hook-Ausgabe"), ("ohnegrund", "Block ohne reason"),
+])
+def test_kern_ausfall_sichtbar_ohne_block(run, mode, teil):
+    out = run([zug()], bericht=mode)
+    assert out["prompts"] == []
+    sichtbar(out, teil)
+
+
+def test_ausfall_selbstanklage_laesst_bericht_laufen(run):
+    out = run([zug()], selbstanklage="fail")
+    assert namen(out) == ["selbstanklage", "bericht"]
+    sichtbar(out, "selbstanklage_waechter.py ausgefallen")
+
+
+def test_fehlendes_skript_sichtbar(run):
+    (run.root / "scripts/nachzug.py").unlink()
+    out = run([zug()])
+    assert out["prompts"] == []
+    sichtbar(out, "scripts/nachzug.py ausgefallen")
+
+
+def test_stderr_des_kerns_sichtbar(run):
+    sichtbar(run([zug()], bericht="stderr"), "sichtbarer Sendefehler")
+
+
+def test_stderr_bleibt_wenn_app_log_wirft(run):
+    out = run([zug()], bericht="fail", logWirft=True)
+    assert "scripts/nachzug.py ausgefallen" in out["stderr"]
+    assert "app.log nicht zugestellt: log kaputt" in out["stderr"]
+
+
+@pytest.mark.parametrize("nachrichten", [
+    [],
+    zug("")["nachrichten"],
+    # Der alte Bericht vor einer unbeantworteten Eingabe darf nicht erneut gesendet werden.
+    zug("FERTIG: alt")["nachrichten"] + [{"info": {"role": "user"}, "parts": [{"type": "text", "text": "neu"}]}],
+])
+def test_kein_assistent_text_nichts_gesendet_hinweis(run, nachrichten):
+    out = run([{"nachrichten": nachrichten}])
+    assert out["calls"] == []
+    assert out["prompts"] == []
+    sichtbar(out, "Kein Assistant-Text")
+
+
+def test_abgebrochener_zug_nichts_gesendet_und_neue_kette(run):
+    abbruch = zug("FERTIG: halb", error={"name": "MessageAbortedError", "data": {"message": "x"}})
+    out = run([zug(), abbruch, zug()], bericht="block")
+    assert out["schritte"] == [1, 0, 1]
+    assert [c["data"]["stop_hook_active"] for c in out["calls"] if c["name"] == "bericht"] == [False, False]
+    sichtbar(out, "MessageAbortedError")
+
+
+@pytest.mark.parametrize("name", ["get", "messages"])
+def test_sdk_lesefehler_sichtbar_keine_kerne(run, name):
+    out = run([zug()], sdkFehler=name)
+    assert out["calls"] == []
+    assert out["prompts"] == []
+    sichtbar(out, name + " kaputt")
+
+
+def test_prompt_fehler_sichtbar_und_kette_beendet(run):
+    out = run([zug(), zug()], bericht="block", sdkFehler="promptAsync")
+    sichtbar(out, "promptAsync kaputt")
+    assert [c["data"]["stop_hook_active"] for c in out["calls"] if c["name"] == "bericht"] == [False, False]
+
+
+FERTIG = "FERTIG: ticket-2982\nErgebnis: gebaut\nBefunde: keine\nBelege: https://github.com/Hans-Henschel/kalter-stern/pull/1"
+# Seit dd54edd92d geht an den Mini die Kurzfassung (Ergebnis, Belege, Befunde), nicht die Langfassung.
+FERTIG_KURZ = ("Ergebnis: gebaut\nBelege: https://github.com/Hans-Henschel/kalter-stern/pull/1\n"
+               "Befunde: keine")
+AUFZEICHNER = r'''
+import json, pathlib, sys
+with (pathlib.Path(__file__).parent / (sys.argv[1] + ".jsonl")).open("a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[2:]) + "\n")
+'''
+
+
+@pytest.fixture
+def echt(tmp_path):
+    """Echtes Plugin und echte Kerne aus dem Repo, Ticket-Ordner und Sendewege in tmp."""
+    ordner = tmp_path / "2982"
+    ordner.mkdir()
+    (ordner / "Auftrag.md").write_text(
+        "# Auftrag zu Ticket #2982: Test\n\nStarter: orca_session_id:mini-test\n\n"
+        "## Rolle\nTicket-Sitzung: Test\n", encoding="utf-8")
+    (tmp_path / "aufzeichner.py").write_text(AUFZEICHNER, encoding="utf-8")
+    env = {
+        name: json.dumps([sys.executable, str(tmp_path / "aufzeichner.py"), ziel])
+        for name, ziel in (("KS_ORCA_BIN", "orca"), ("KS_GH_BIN", "gh"))
+    }
+    env["KS_NACHZUG_MERK_ORDNER"] = str(tmp_path / "merk")
+    env["KS_SELBSTANKLAGE_LOG"] = str(tmp_path / "selbstanklage.log")
+
+    def execute(zuege):
+        out = node_lauf(tmp_path, zuege, REPO / PLUGIN, ordner, env)
+        out["sends"] = zeilen(tmp_path / "orca.jsonl")
+        assert zeilen(tmp_path / "gh.jsonl") == []
+        return out
+
+    return execute
+
+
+def test_gueltiges_fertig_echter_kern_genau_eine_sendung(echt):
+    # Zweimal dasselbe Zug-Ende: der echte Kern sendet denselben Bericht nur einmal.
+    out = echt([zug(FERTIG), zug(FERTIG)])
+    assert out["prompts"] == [], out["stderr"]
+    assert out["sends"] == [[
+        "orchestration", "send", "--to", "orca_session_id:mini-test",
+        "--subject", out["sends"][0][5], "--body", FERTIG_KURZ,
+    ]]
+    assert out["sends"][0][5].startswith("FERTIG ticket-2982")
+    assert "ausgefallen" not in out["stderr"]
+
+
+def test_echter_kern_marken_block_dann_korrektur_eine_sendung(echt):
+    out = echt([zug("ohne Marke"), zug(FERTIG)])
+    assert out["schritte"] == [1, 0], out["stderr"]
+    assert "FERTIG:, BLOCKER:" in out["prompts"][0]["body"]["parts"][0]["text"]
+    assert len(out["sends"]) == 1
+
+
+def test_echter_kern_selbstanklage_sendet_erst_nach_korrektur(echt):
+    out = echt([zug(FERTIG + "\nDas war mein Fehler."), zug(FERTIG)])
+    assert out["schritte"] == [1, 0], out["stderr"]
+    assert "Selbstanklage erkannt" in out["prompts"][0]["body"]["parts"][0]["text"]
+    assert len(out["sends"]) == 1
+    assert out["sends"][0][-1] == FERTIG_KURZ

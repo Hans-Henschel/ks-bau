@@ -1,0 +1,4 @@
+# Gepinnte OpenCode-CLI-Version, gegen die die experimental.chat.system.transform-API
+# (Machbarkeits-Spike W-NEU-OC-REMINDER) verifiziert wurde. Canary in papier_check.py
+# vergleicht `opencode --version` dagegen; Upgrade nur nach gruenem Headless+TUI-Canary.
+1.18.2

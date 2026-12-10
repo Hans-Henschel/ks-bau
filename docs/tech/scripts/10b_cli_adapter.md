@@ -1,0 +1,7 @@
+
+- **Zweck:** einen Modell-Lauf in einem **beliebigen** Ziel-Verzeichnis fahren, statt immer im Verzeichnis des Aufrufers. Zwei neue optionale Schalter: `--workspace-root` (wo gearbeitet wird) · `--control-root` (welche Fassung des Bau-Systems erreichbar bleibt).
+- **Additiv — ohne die Schalter ändert sich nichts.** Der Wurzel-Auflöser (§11) hat zwar eine Vorgabe für `workspace_root`, aber nur eine **ausdrückliche** Angabe (Parameter oder ENV `REPO_ROOT`) verschiebt den Lauf; bei `vorgabe` bleibt `cwd=None` und es wird kein CLI-Schalter angehängt.
+- **Drei Wege, je nach gemessenem Schalter** (`--help` am 2026-08-15, je ein echter Lauf belegt): `cwd` des Kind-Prozesses (stdlib, alle drei CLIs) · `opencode --dir` *„directory to run in"* · `claude`/`agy` `--add-dir` (zusätzlicher Bereich, trägt den **Steuerbaum**).
+- **Laute Leerstelle:** `opencode` hat **kein** `--add-dir`. Läuft es woanders, findet es `.opencode/agent/` nur dort — einmal je Prozess als stderr-Hinweis gemeldet, kein erfundener Schalter. Die Verzeichnis-Verknüpfung (S1-3) ist **verworfen** (2026-11-04, #1226); Ersatz ist der Werkstück-Weg (Marke `projekt:<name>` am Ticket, dann `orca_ticket.py auf <nr>`; siehe §11c-8).
+- **Fail-closed:** ein leeres, relatives oder nicht existierendes Ziel bricht mit Exit 2 ab — **vor** dem Geheimnis-Riegel und vor jedem Modell-Aufruf.
+- **Risiko:** niedrig (rein additiv; 249 Adapter-/Wurzel-Tests grün). **Rollback:** git. **Tests:** `tests/test_cli_adapter_workspace.py` (23) + Attrappe `tests/fixtures/fake_cli_ort.py`.

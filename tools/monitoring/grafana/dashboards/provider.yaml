@@ -1,0 +1,9 @@
+apiVersion: 1
+providers:
+  - name: KS
+    orgId: 1
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: G:/00_AI_Projekte/01_Bau_System/Bau_System/tools/monitoring/grafana/dashboards

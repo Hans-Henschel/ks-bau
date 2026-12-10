@@ -1,0 +1,2 @@
+kaputt.py
+    ERROR: invalid syntax (<unknown>, line 1)

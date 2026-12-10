@@ -1,0 +1,13 @@
+{
+ "_hinweis": "nachgebaut nach Beschreibung, nicht aufgezeichnet; echte Gestalt prüft der Router in E4",
+ "jobs": [
+  {"id": 1000, "name": "ks-tests-vorlauf", "conclusion": "success",
+   "steps": [{"name": "Testlisten-Vergleich", "conclusion": "success"}]},
+  {"id": 2001, "name": "ks-tests-teil 1", "conclusion": "success",
+   "steps": [{"name": "Teststufe waehlen", "conclusion": "success"}, {"name": "Testlauf (Bau-Auswahl)", "conclusion": "success"}]},
+  {"id": 2002, "name": "ks-tests-teil 2", "conclusion": "failure",
+   "steps": [{"name": "Teststufe waehlen", "conclusion": "success"}, {"name": "Testlauf (Bau-Auswahl)", "conclusion": "failure"}]},
+  {"id": 3000, "name": "ks-tests", "conclusion": "failure",
+   "steps": [{"name": "JUnit aller Teile holen", "conclusion": "success"}, {"name": "Teile je Job pruefen", "conclusion": "failure"}]}
+ ]
+}

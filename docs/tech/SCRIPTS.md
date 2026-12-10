@@ -1,0 +1,675 @@
+# Standard-Scripts / Checks — Katalog
+
+## strace-Pfad-Auswertung — `scripts/ks_bau_strace_auswertung.py` (#3543)
+
+`notwendigkeit: muss` · SYS-KSBAU-01 W-KSBAU-1 Etappe 1.5, Konsument 6.4.
+Zweck: Werkstatt-/Koeder-Zugriffe aus einer vorhandenen Datei von
+`strace -f -y -e trace=%file` erkennen; reines Python/Stdlib, keine Prozessstarts.
+Aufruf: `python scripts/ks_bau_strace_auswertung.py --protokoll strace.txt --erlaubt /produkt --koeder /ks-koeder-werkstatt-x7 --json`.
+`--erlaubt <praefix>` und `--muster <text>` sind wiederholbar; eigene Muster
+ersetzen die Konstante `STANDARD_MUSTER` (Quelle: Plan-Abnahme A2, Bauauftrag).
+Praefixe gelten an Verzeichnisgrenzen, nicht fuer gleichnamige Nachbarn;
+der Koeder und seine Unterpfade sind auch innerhalb erlaubter Praefixe Treffer.
+Ausgabe: `treffer` je normalisiertem Pfad/Syscall mit `zeile`, `syscall`, `pfad`,
+`muster`; `nicht_auswertbar` mit Zeile/Grund, `zeilen`, `exit_code`.
+Strings werden C-/Oktal-dekodiert (Oktalbytes als UTF-8 mit surrogateescape),
+aufgeloeste dirfd-Verzeichnisse mit relativen Pfaden verbunden. Rueckgabe-fd-
+Aufloesungen erfassen auch Aliase; identische Pfade je Syscall zaehlen einmal.
+PID-bezogene unfinished/resumed-Paare zaehlen einmal an ihrer Anfangszeile.
+Exit **0** = keine Treffer/Fehler; **1** = Treffer (auch bei zusaetzlichen
+Diagnosen); **2** = Aufruf-/Lesefehler, leere Datei oder nicht auswertbare
+Zeilen ohne Treffer. Kein stilles Gruen bei kaputtem Protokoll; erkennbare
+Pfade kaputter Zeilen bleiben im Ergebnis. Keine Mengen-/Zeitkappen.
+Je Syscall zaehlen nur Eingabepfad-Argumente (Tabelle `PFAD_ARGUMENTE`, Quelle `man 2`);
+Ausgabepuffer (readlink-Zieltext, getcwd) sind keine Zugriffe. Syscall ausserhalb der
+Tabelle: alle Strings zaehlen, Name unter `unbekannte_syscalls` (Text: eigene Zeile).
+Pfadargument ohne lesbaren String (z. B. Adresse `0x...`, EFAULT) und gekuerzte Pfade
+(strace `-s`, Punkte nach dem Schlussanfuehrungszeichen) sind "nicht auswertbar" (Exit 2
+ohne Treffer). `<unfinished ...>` gilt nur als Markierung am Zeilenende ausserhalb von
+Anfuehrungszeichen; `+++ exited +++` und `--- SIG... ---` werden uebersprungen.
+Grenzen: nur Dateisyscalls aus `trace=%file`, kein Netz und keine Exec-Argumente
+oder Umgebung ausser den eigentlichen Pfaden; kein eigener strace-Start.
+Nicht aufgeloeste relative Pfade bleiben relativ (kein erfundener Prozess-CWD),
+Symlinks nur soweit strace sie aufloest. Der vorhandene WSL2-Container-Beleg
+enthaelt sechs benannte Probe-Zugriffe plus fuenf weitere Werkstatt-Zugriffe
+(Vorbereitung/Verzeichnis-open): insgesamt elf; ubuntu-latest noch nicht belegt.
+
+## GitHub-Lese-Programm Phase je Set — `scripts/set_phase_prom.py` (GL-23 E2b)
+
+`notwendigkeit: muss` · SYS-PCLAST-01 GL-23. Zweck: liest nur lesend von GitHub (`gh issue list --label wartet-auf-hans`,
+`gh run list --limit 100`) und schreibt `ks_set_extern.prom` in `%KS_TOR_TEXTFILE_DIR%` (atomar, ASCII). Reihen:
+`ks_set_wartet_auf_hans{set}`, `ks_set_ci_laeuft{set}`, `ks_set_extern_stand_zeitpunkt_sekunden`.
+Aufruf: `python scripts/set_phase_prom.py schreiben` (ein Lauf, geplant alle 120 s) oder `... trocken` (zeigt, schreibt nichts).
+Exit 0 ok · 1 Abfrage fehlgeschlagen (Datei unveraendert, eine Logzeile) · 2 `KS_TOR_TEXTFILE_DIR` fehlt.
+Skript-Doku: `docs/tech/scripts/11q_wartezeit_auswertung.md` (Abschnitt „Phase je Set“).
+
+## Dynamische KS-Bau-Messlatte — `scripts/ks_bau_lauf_messung.py` (#3543)
+
+`notwendigkeit: muss` · SYS-KSBAU-01 W-KSBAU-1, Etappen 1.2/1.3 (nur dynamisch)/1.4.
+Zweck: Werkstatt-Zugriffe durch Python aus frischen, leeren Temp-Arbeitsordnern
+erkennen und sperren. Aufruf/Beispiel: `python scripts/ks_bau_lauf_messung.py probe --json`.
+`--repo-root <Code-Ort>`, wiederholtes `--blocked-prefix <Pfad>` (ersetzt die sechs
+Standard-Praefixe), `--log-dir <frischer-Ordner>` passen Quelle/Sperre/Ablage an.
+`--result-file <json>` und `--summary-file <txt>` legen Ergebnis und Kurzbilanz
+zusaetzlich ab (Ausgangswert: `_runtime/3543/ausgangswert_probe.{json,txt}`).
+Standard-Ablage: `<System-Temp>/ks-bau-probe-<zufall>/` (bleibt zur Diagnose erhalten,
+keine Ticket-Nummer/Repo-Kopplung); je Kommando JSONL mit Pfad,
+Audit-Ereignis, Probe-Kommando und PID sowie getrennte stdout/stderr-Dateien.
+Selbsttest-Protokolle sind separat und zaehlen nicht zum Ergebnis.
+Selbsttest und Probe verlangen `ready` UND `exit` genau der direkt gestarteten
+Interpreter-PID;
+der Koeder-open-Treffer muss ebenfalls von dieser PID stammen. Unter Windows-venv
+wird der Basis-Interpreter direkt gestartet, mit `__PYVENV_LAUNCHER__` wie im
+CPython-Redirector (`PC/launcher.c`); venv-Paketumgebung und `sys.executable`
+bleiben erhalten, statt die Redirector-PID mit der Interpreter-PID zu verwechseln.
+Bei fehlendem Nachweis nennt Exit 3 die fehlende Pruefung, erwartete/beobachtete
+PID, Kommando-Exit und vollstaendige stderr-Diagnose samt Log-Pfad.
+Nur die exakt selbst angelegten Probe-Temp-Ordner sind von Mustern ausgenommen,
+auch unter einem Werkstatt-Muster im Temp-Vorfahren; explizite Sperrpraefixe
+(einschliesslich Koeder) und Secret-Sperren gelten dort weiterhin.
+Zaehlung: ein normalisierter Pfad je Probe, aggregiert je Art und Sperrpraefix;
+ein Pfad kann mehrere Praefixe/Muster treffen. Jeder Kommando-Exit wird ausgewiesen.
+`denied` zaehlt verweigerte Effekt-Ereignisse getrennt von Werkstatt-Pfaden;
+`denied_by_reason` nennt Schreib-, Secret-, Prozess- und Netz-Riegel. Kopfzeile:
+Anzahl fehlgeschlagener/abgebrochener Kommandos und verweigerter Effekte sowie
+`nicht_python_kinder` mit Programmnamen (`nicht_python_programme`).
+`process_start`-JSONL-Zeilen protokollieren in allen Probe-Arten Programm und
+Argumente auditierter Kindstarts; `unmonitored_children` nennt je Kommando/Art
+und insgesamt nur Python-Startversuche ohne gesicherten Hook-Weg oder ohne
+eigenen `ready`-Nachweis. `ready` enthaelt eigene PID und Eltern-PID (`ppid`).
+`python_child_starts` zaehlt Python-Startversuche; `missing_child_ready` nennt
+die fehlenden eigenen Nachweise: jeder als sicher eingestufte Python-Start traegt
+eine eindeutige Start-Kennung (PID + Zaehler + Zufall) in seiner `process_start`-
+Zeile und in der Umgebung des Kindes; die `ready`-Zeile des Kindes muss genau
+diese Kennung tragen. Die Zuordnung laeuft bewusst NICHT ueber die Eltern-PID:
+unter einem Windows-venv schiebt der Redirector (`PC/launcher.c`) einen
+Zwischenprozess ein, dessen PID dann als `ppid` der `ready`-Zeile steht (CI-Lauf
+47365701901). Doppelte `ready`-Zeilen und ein Start ohne Kennung gleichen keine
+Luecke aus; bereits verweigerte unsichere Starts werden nicht doppelt gezaehlt.
+Beide Zaehler stehen je Kommando, Art und insgesamt sowie in der Kopfzeile.
+Ein vorderer PYTHONPATH-Eintrag allein ist kein Nachweis: ein ueberdeckendes
+`sitecustomize.py` kann den Hook verhindern.
+Fehlt ein Nachweis, hat `nicht_messbar`/Exit 2 auch bei Treffern Vorrang.
+Auch ein vom Betriebssystem abgelehnter sicher eingestufter Startversuch ohne
+`ready` gilt konservativ als Messluecke.
+Jeder gehakte Prozess schreibt beim Start `ready` und beim Ende `exit`;
+`python_children_without_exit` zaehlt ueberwachte Kinder, die bei der Auswertung
+noch liefen (`ready` ohne `exit`, je PID). Auch das ist Exit 2, nie gruen oder rot:
+ein noch laufendes Kind kann danach zugreifen. Ein solches Kind laesst den
+Probe-Temp-Ordner unter Windows liegen (er ist gesperrt, solange das Kind laeuft);
+der Pfad steht dann in der Fehlermeldung.
+`nicht_python_kinder` zaehlt getrennt je Kommando/Art und insgesamt die nicht als
+Python erkannten Startversuche; `nicht_python_programme` nennt Programme mit Anzahl.
+Dieser Zaehler aendert das Urteil nicht: Nicht-Python-Zugriffe bleiben die bekannte
+Grenze 1.4, der volle Nachweis kommt erst mit strace in Etappe 6.4.
+`failure_causes` je Art/Kommando unterscheidet Werkstattzugriff, Schutz-Abbruch
+und Kommando-Fehler ohne Audit-Treffer (Ursachen sind nicht exklusiv).
+`collection_errors`/`pytest_collection_errors` zaehlen die pytest-ERROR-Summary;
+`exception_lines_by_type` und `diagnostics` erhalten Fehlerarten und Diagnosezeilen
+ohne Kappe; dies ist keine Behauptung, jeder Abbruch sei Werkstatt-Kopplung.
+
+Exit **0** = gruen, keine Treffer, null verweigerte Effekte, null unueberwachte
+Python-Kindstarts, keine noch laufenden ueberwachten Kinder (`ready` ohne `exit`)
+und alle Kommandos der Sammel-/Teilprobe erfolgreich (kein Volltest-Nachweis); **1** = rot,
+mindestens ein Treffer (auch bei zusaetzlichen Kommando-Fehlern); **2** = Aufruf-/
+Lauf-Fehler ohne messbares Rot oder Python-Kindstarts ohne gesicherten Hook-Weg
+(diese Messluecke hat auch bei Treffern Vorrang vor Exit 1);
+unerwartete Ausnahmen am CLI-Einstieg werden mit Fehlerart als Exit 2 gemeldet;
+**3** = Selbsttest/Hook-Nachweis gescheitert,
+„Probe erkennt Öffnungen nicht sicher“. Kein stilles Gruen bei ausgefallener Probe.
+Menge: alle `scripts/*.py` mit echtem argparse-Import (AST, auch lokale Imports),
+keine Namens-/Import-Whitelist und keine Selbst-Freigabe. Jedes wird mit `--help`
+unter Effekt-Schutz gestartet: Schreiben ausserhalb des eigenen Probe-Temp,
+Netz und auditierte Prozessstarts werden vor dem Effekt verweigert und gezaehlt:
+`os.startfile`/`os.startfile/2`, `os.system`, `os.exec`, `os.spawn`,
+`os.posix_spawn`, `pty.spawn`, `os.fork`/`os.forkpty`. `subprocess.Popen`
+erlaubt nur denselben Python-Interpreter mit vererbtem Hook-Weg;
+Python-Kinder ohne diesen Weg (z.B. `-I`/`-S`/`-E`) werden ebenso verweigert.
+Auch in Collection/Teiltests werden Python-Starts mit `-I`/`-S`/`-E`, fehlendem
+eigenem PYTHONPATH-Eintrag an erster Stelle oder fehlender Hook-Konfiguration verweigert und
+als Messluecke gezaehlt (Exit 2, nie gruen). `os.spawn`, `os.exec` und
+`os.posix_spawn` pruefen ebenfalls Argumente/Umgebung. Shell-, Dateizuordnungs-,
+pty- und fork-Starts haben keinen sicheren argv-/Umgebungsnachweis: erkennbar als
+Python gestartete Programme zaehlen als `unmonitored_children`, andere als
+`nicht_python_kinder` (bei opaken fork-Ereignissen ist der Ereignisname statt eines
+unbekannten Programmnamens angegeben). Das Protokoll erfasst
+Startversuche, auch wenn sie verweigert werden oder das Betriebssystem sie ablehnt;
+es behauptet keine vollstaendige Beobachtung aller Nachfahren.
+Syntaxdefekte und AST-belegte Tk-Fensterstarts ohne Parser-Aufruf werden mit
+Datei/Zeile/Grund in `skipped_help` ausgelassen (Tk ist nativ; `--help` wird dort
+nicht ausgewertet und kann auf ein Fenster warten); `help_coverage`
+nennt geplante Proben/Auslassungen. Reine argparse-Erwaehnung ist kein Import.
+Dazu `pytest --collect-only -q tests/` und die drei festen Dateien
+`test_ks_paths.py`, `test_doc_paths.py`, `test_cli_adapter_envelope.py`
+(Pfadbildung, Dokumentzugang, CLI-Fehlerweitergabe). Eigene Messlatten-Metatests
+sind ausgeschlossen: ihre verschachtelten Proben ersetzen die Hook-Konfiguration
+und wuerden die aeussere Probe strukturell nicht messbar machen.
+Keine Stoppuhr im Produkt: stdin DEVNULL, Fortschrittsmeldungen je Kommando auf
+stderr, Roh-Ausgaben fortlaufend in Dateien; Cache-Plugin und Bytecode-Schreiben aus.
+`--confcutdir` = Code-Wurzel verhindert das Einsammeln der Elternverzeichnisse
+aus neutraler CWD; `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` schliesst fremde installierte
+Auto-Plugins aus (keine SDK-Telemetrie vor Collection), Projekt-conftest bleibt aktiv.
+TEMP/TMP/TMPDIR zeigen je Kommando auf dessen eigenen Probe-Temp, nicht auf den
+globalen Temp-Ordner. Explizite Sperren greifen auch dort immer; Muster greifen
+vor jeder pauschalen Temp-Freigabe. Nur eigene Probe-Ordner sind musterfrei;
+beim Code-Ort wird dessen absoluter Standort ausgeblendet, relative Datenpfade
+bleiben messbar. Muster sind Pfadkomponenten, keine Modulnamen-Teilwoerter.
+Sperrpraefixe und Muster pruefen sowohl den angeforderten absoluten Namen als
+auch das aufgeloeste Ziel: ein Symlink aus gesperrtem Papier auf ein neutrales
+Ziel bleibt ein Treffer.
+Im `--help`-Lauf werden relative Mutationspfade mit gesetztem `dir_fd` bzw.
+`src_dir_fd`/`dst_dir_fd` als `write-guard` verweigert und gezaehlt: ihr Ziel ist
+nicht gegen die CWD aufloesbar. Dies gilt fuer die auditierten fd-Felder von
+mkdir/remove/rmdir/rename/link/symlink/chmod/chown/utime; `None` und der CPython-
+Sentinel `-1` bedeuten kein fd. Das `open`-Audit-Ereignis enthaelt kein dir_fd;
+auch hier besteht kein allgemeines Sandbox-Versprechen.
+
+**Dry-run:** keiner (dies ist selbst ein echter Messlauf).
+**Risiko:** Collection importiert vorhandene Testmodule; Python-Schreibzugriffe
+ausserhalb des eigenen Probe-Temp und die gesperrten Datenzugriffe werden verweigert,
+Fehler bleiben sichtbar. Secret-Pfade werden vor dem Oeffnen gesperrt: komponentenweise
+und ohne Beachtung der Gross-/Kleinschreibung `.env*`, `*.key`, `*.pem`, `id_rsa*`,
+`*.p12`/`*.pfx`, `credentials*`/`.credentials*` sowie `.ssh`/`.aws`/`.azure`;
+zusaetzlich `G:/config.txt` und Home-Anmeldungen von Codex, Claude, OpenCode, pi,
+gcloud, gh/hub, Docker, npm, netrc und git-credentials. Angeforderter Pfad und
+aufgeloestes Ziel werden geprueft, auch innerhalb eigener Probe-Ordner.
+Dies ist eine benannte Muster-/Pfadsperre, keine Erkennung beliebiger Geheimnisse.
+Collection/
+Test erlauben lokale Loopback-Testserver und Nicht-Python-Kinder (unten genannte
+Blindstelle), aber keine Python-Netzverbindungen nach aussen. Kein Sandbox-Versprechen.
+**Rueckweg:** nicht mehr aufrufen; keine Installation oder Konfigurationsaenderung;
+eigene unversionierte Messdateien bleiben erhalten, keine automatische Loeschung.
+**Grenze (1.4):** Audit-Hook + `sitecustomize` sehen nur Python nach Hook-Installation.
+`ctypes.dlopen`/`ctypes.call_function` werden nicht gesperrt: bereits das Laden
+nativer Bibliotheken gehoert zu legitimen Python-Imports. Prozessstarts ueber
+ctypes oder andere native Erweiterungen sind daher nicht abgedeckt; der
+Prozessschutz gilt nur fuer die oben benannten Audit-Ereignisse.
+Bash, git und andere Nicht-Python-Kinder, fruehe Interpreter-/`.pth`-Zugriffe,
+Dateideskriptoren ohne Pfad und Python mit `-I`/`-S` oder entferntem PYTHONPATH
+sind nicht vollstaendig erfasst; fehlender Hook im direkten Kind bricht laut ab:
+`ready` und `exit` muessen dessen beim Start erfasste PID tragen, ein Enkel-Nachweis reicht nicht.
+Ein `sitecustomize.py` im Skript-/Arbeitsordner des Kindes kann den Messhaken
+ueberdecken; das bleibt nur als fehlender `ready` sichtbar. Startet ein solches
+Kind selbst ein gehaktes Enkelkind, das die geerbte Start-Kennung traegt, gilt der
+Start als belegt — die Zugriffe des ueberdeckten Kindes selbst sieht die Probe dann nicht.
+`os.stat`/`os.lstat`, `os.path.exists`, `Path.is_file`/`Path.stat` und `os.access`
+erzeugen keinen passenden Audit-Event und sind eine ausdrueckliche Blindstelle.
+Ein verweigerter Zugriff kann eine echte Werkstatt-Abhaengigkeit beim Import
+sichtbar machen und damit Collection/Test schon vor der Testausfuehrung abbrechen;
+ein roter Ausgangswert ist deshalb kein bestandener oder vollstaendiger Testlauf.
+Nur Sammel- und Teilprobe (`--help`, Sammeln, kleine Testmenge), **kein Vollbetrieb**.
+Der volle dynamische Nachweis kommt erst mit strace in Etappe **6.4**;
+der strace-Auswerte-Baustein (1.5) ist eigenstaendig (`scripts/ks_bau_strace_auswertung.py`, eigener Katalog-Abschnitt) und in `ks_bau_lauf_messung.py` nicht eingebunden; er wertet das Protokoll aus 6.4 aus. Der statische
+Zaehler (1.1) ist unten als eigener Unterbefehl dokumentiert.
+Katalog-Ablageabweichung: der Auftrag begrenzt Schreibrechte ausdruecklich auf
+diesen Index statt des sonst vorgesehenen neuen Katalog-Blatts.
+
+**Statischer Zaehler (Etappe 1.1, SYS-KSBAU-01 W-KSBAU-1): `zaehler`.**
+`python scripts/ks_bau_lauf_messung.py zaehler [--json] [--wurzel <git-repo>]
+[--semgrep <pfad>]`. Ziel: rot/Exit **1**, wenn eine rote Kopplungs-Art Treffer
+hat; gruen/Exit **0**, wenn alle roten Arten 0 sind und alles messbar war;
+nicht messbar/Exit **2**, wenn keine rote Art Treffer hat, aber eine Art nicht
+messbar ist (z.B. fehlendes semgrep) — nie still gruen. Rote Arten (je Art
+Dateien und Treffer, eigene Ergebnisse): `werkstatt_literal` (C3
+`git grep -lIE 'G:[/\\]'`, C23 `git grep -lIF '//g/'`, C24
+`git grep -lIE '"G:"'`, jeweils mit den neun Ausschluessen, wörtlich aus dem
+Plan, Abschnitt „Zaehlbefehle“; Teilzahlen C3/C23/C24 separat, Dateien als
+Vereinigung, Treffer als Summe der Zeilentreffer je Muster — dieselbe Zeile
+kann fuer mehrere Muster zaehlen), `papier_verweis` (C5
+`docs/(vorhaben|befunde|belege)|_archive/`, wörtlich aus demselben Plan-Abschnitt,
+Quelle berichtigt durch Router Z3), `self_hosted` (`self-hosted`, Ausschluesse
+wie C3, Beleg 1.0 Satz SH), `hook_werkstatt` (jeder `command`-Aufruf unter
+`hooks` in getrackten JSON/TOML-Harness-Konfigurationen von Claude, Codex,
+Pi und OpenCode, der `$CLAUDE_PROJECT_DIR` mit Pfadfortsetzung oder ein festes
+Werkstatt-Literal enthaelt; die Variable bindet den Aufruf an den Projektbaum
+und zaehlt ausdruecklich rot, Plan 1.1/Tabelle (b), Router Z2).
+Hook-Treffer sind Aufrufe, nicht Zeilen: mehrere Aufrufe auf einer Zeile zaehlen
+einzeln; Dokumentation, Kommentare und andere Felder zaehlen nicht als Hooks.
+`je_datei` weist die Aufrufe je Konfiguration aus (Erwartung fuer
+`.claude/settings.json`: 19). JSONC ist nicht unterstuetzt.
+Weitere rote Art: `file_wurzel_als_papier_ort` (semgrep, Regel `probe_c.yml`
+v2 wörtlich aus `docs/belege/3543_vergleich_1_0/probe_c.yml`, je Lauf in einen
+Temp-Ordner geschrieben; Befehl wörtlich aus dem Beleg, Abschnitt 2, inklusive
+`--x-ignore-semgrepignore-files`, sonst ueberspringt semgrep `tests/`).
+Information (nie Rot): `file_wurzel` (C4 `__file__`-Wurzeln, `*.py`, wörtlich
+aus dem Plan) — legitimer Code-Ort, nur Migrations-Zaehler. `--wurzel` Vorgabe:
+`git rev-parse --show-toplevel` im aktuellen Arbeitsordner, nie fest verdrahtet;
+schlaegt das fehl, Exit 2 statt geratenem Ort. `--semgrep` Vorgabe: Suche auf
+PATH; fehlt semgrep, ist `file_wurzel_als_papier_ort` nicht_messbar und das
+Urteil hoechstens Exit 2, nie still gruen. Rot (Exit 1) hat Vorrang, auch wenn
+eine andere Art nicht messbar ist: die gemessenen Treffer sind echte Kopplung.
+Das Gesamturteil der Messlatte liefert `messen`: `zaehler` + `probe` in einem
+Lauf (rot, wenn einer rot; sonst nicht_messbar, wenn einer nicht messbar ist,
+Exit 3 behaelt die Bedeutung Selbsttest-Scheitern; sonst gruen), Optionen von
+beiden Unterbefehlen (`--repo-root`, `--semgrep`, `--blocked-prefix`,
+`--log-dir`), Ergebnis-JSON mit den Feldern `statisch` und `dynamisch`.
+Grenzen: git grep liest nur versionierte (getrackte) Dateien (Beleg 1.0,
+Abschnitt 1); alle git-grep-Muster sind zeilenbasiert, Kommentare auf derselben
+Zeile zaehlen mit; semgrep scannt nur `scripts/` und `tests/` als Python (Beleg
+1.0, Abschnitt 2), ohne Login nennt der JSON-Zeilentext 'requires login' — der
+Zaehler liest nur results/Zaehlfelder und bleibt davon unabhaengig; Startkosten
+von semgrep rund 20 s (Beobachtung aus dem Beleg, kein Produkt-Timeout: keine
+Stoppuhr); die eigenen Suchmuster-Literale der Messlatte selbst
+(`scripts/ks_bau_lauf_messung.py`) zaehlen wie jede andere Datei mit — keine
+Selbst-Freigabe. strace-Auswertung (Etappe 1.5) bleibt ausgesperrt.
+Ausgangswert (Etappe 1.3, statischer Teil, Messstand des Zaehler-Baus):
+`_runtime/3543/ausgangswert_zaehler.{json,txt}` — **rot, Exit 1**, Zahlen je
+rote Art und Information getrennt.
+
+### Cockpit W3 — Audit Runde 2: unabhängiges P-Test-Soll (#2818)
+
+`notwendigkeit: muss`. Betroffene Dateien und Abhängigkeiten: `tools/cockpit/pruefen_e15.py` (`Probe.vergleich` → Quarantäne-Rohtext A/B, Hülle und Browser-DOM), `tests/test_cockpit_pruefen.py` (direkter Ablauf plus opt-in Browser-Konsument), `docs/belege/cockpit_w3/e15/bericht.md` (Messstand-Abgrenzung), dieser Katalog (falsche Nachlauf-Aussage). Änderungsbedarf bei Produktcode, `worker_tafel.lage()`/Textausgabe samt #1846, Regeln, Wellen-Papier, `Uebergabe.md`, Hauptordner und Windows-Aufgaben: **leer**. Die früheren Skips, dynamische Halte-Grundstellung und Quarantäne-Diagnose sind im Ausgangsstand `3d1060dc1` bereits umgesetzt.
+
+P-Test zählt unabhängig vom Produkt-Parser alle nicht leeren Rohzeilen ohne `#`-Anfang (nach Entfernen führenden Leerraums). Die Zahl muss der Summe aus gerenderten Einträgen und `defekte_anzahl` der Hülle entsprechen; Defekte zählen nur mit exakt sichtbarer Anzahlmeldung der Kachel. Der Detailvergleich DOM gegen Quell-Datei bleibt erhalten. Regressionen treiben `Probe.vergleich` ohne Glance: gültiger Bestand, still verlorene defekte/doppelte Zeile, verborgene Diagnose und sichtbar ausgewiesene Defekte. Keine neuen Zeit- oder Mengengrenzen.
+
+**Kein sofortiger Sammler-Nachlauf bei HTTP 5xx.** Der Prüfer ruft den Sammler einmal auf und weist ausgefallene Vergleiche als nicht auswertbar aus (`test_sammler_wiederholt_5xx_nicht_still_sofort`). E15-Ergebnisse sind historische Messungen; auf dem nachgebesserten Endstand sind **alle zwölf ungemessen**. Neumessung und Wellen-Papier-Nachzug bleiben beim Router, insbesondere §4-Zusatzfelder und die Quellbindung von `ht_tafel` in §5/V19. Der bekannte Navigations-Abbruch der Zeitproben bleibt offen. Der nachstehende Abschlussnachweis gilt nur für den dort datierten historischen Lauf.
+
+### Cockpit W3 E15 — zweite Audit-Nachbesserung (#2818)
+
+2026-11-29, `notwendigkeit: muss`. Betroffene Dateien/Abhängigkeiten vor Änderung: `tools/cockpit/pruefen_e15.py` → direkte Quellaufrufe, Sammler, gerenderte Glance-Fakten, Edge und lokale Belegdateien; `tests/test_cockpit_pruefen.py` → echter DOM-Vergleich, Auswertung, Metadaten und CLI; dieser Katalog → Nachweis. Produktionscode, `worker_tafel.lage()` samt Konsumenten/Textausgabe, #1846, Regeln, Wellen-Papier, Hauptordner und Windows-Aufgaben: Änderungsbedarf **leer**. CWD bestätigt: `G:/00_AI_Projekte/01_Bau_System/Bau_System.worktrees/2818`. Ausfall-Isolation ist bereits im vorherigen Commit umgesetzt: abgeschlossene Wiedervorlagen-Hülle statt zweiter verschachtelter 120-s-Abfrage; Prometheus-Vertrag bleibt unverändert.
+
+Wurzel-Fixes der Prüflogik: P-Ampel liest exakt die vier getrennten gerenderten Listen (auch zusätzliche/veraltete Einträge und falsche Gruppenzuordnung sind Fehler). P-Test liest Zählung, Ergebnis, Zeit, Titel und URL aller CI-Läufe sowie den jüngsten aussagekräftigen Lauf aus dem DOM; die vollständigen Quarantäne-Details bleiben geprüft. P-Browser akzeptiert nach Navigation ausschließlich den aktuellen Wert der Probe-Datei, nicht einen früheren Attrappenwert. `--nur <Kennung>` erlaubt wiederholbare Teil-Läufe; jedes Einzel-Ergebnis (auch „nicht auswertbar“) trägt `code_sha256`, `probe`, `cwd`. Die Hash-Bindung umfasst Sammler, Leser, Prüfer, Worker, Glance-Konfiguration und Seiten-Assets; Veränderung während der Messung verwirft den Abschlussbeleg. Keine neuen Produktgrenzen. **Korrigiert: kein sofortiger Sammler-Nachlauf bei HTTP 5xx**; bleibt die Quelle ausgefallen, ist ihr Vergleich nicht auswertbar, nicht fälschlich eine DOM-Verfehlung. Unabhängige Ausfallproben werden vor einer eventuell wegen fehlender Daten nicht messbaren Fensterzählung ausgeführt. Der nicht bindende Dienst-Ausfallversuch gehört nicht zu den zwölf E15-Prüfungen und wird nicht zusätzlich im Hauptlauf gefahren.
+
+**Korrektur der früher unvollständigen Historie:** Der neue Bericht erzeugt eine Tabelle aus **allen** archivierten Haupt- und Teil-Ergebnisdateien, ohne frühere Werte oder fehlende Metadaten nachträglich umzuschreiben. Auch `archiv/20261129-104131` (P-Ampel/P-Test/P-Ausfall verfehlt, P-gh-Last nicht auswertbar) und `archiv/20261129-104251` (elf Prüfungen nach `wartet_liste.py`-Abbruch nicht auswertbar) gehören dazu. Die damaligen Prüferkorrekturen betrafen Textabgrenzung der Ampel, DOM-/Whitespace-Vergleich und null-Attribute bei f1/f2; `104251` ist kein fachlich bestandener Lauf. `113752`, `113934`, `115636`, `115947`, der bisher letzte Hauptlauf und alle `wiedervorlagen-fix*`/`ausfall-nachpruefung`-Ergebnisse bleiben mit ihrem Ergebnis in dieser Tabelle. `115636`: f7/f8-Probewrapper ohne UTF-8, danach korrigiert; `115947` und bisher letzter Hauptlauf: **Halte und Wartende** ausgefallen (unter anderem HTTP 504), nicht nur Halte. Alte gezielte Ausfallbelege hatten keine Code-/Probe-Metadaten; das wird nicht als vorhandener Hash-Nachweis ausgegeben. Die nachfolgenden älteren Katalogeinträge sind historische Teilstände, keine aktuelle Abnahme.
+
+Reproduktion (V9: Ausgabe ausschließlich eigener Probe-Unterordner, `KS_ABLAGE_ORDNER` ungesetzt): `python tools/cockpit/pruefen_e15.py --glance <LOCALAPPDATA>/ks-bau/cockpit/glance/glance.exe --browser "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"`. Für eine gezielte Wiederholung zusätzlich `--nur P-Ausfall --belege <Ticket>/_runtime/w3/belege/e15/<eigener-Nachlauf>`; frischen `--probe <Ticket>/_runtime/w3/probe/<eigener-Ort>` verwenden. Der jeweils vorherige Hauptlauf wird verschoben, nicht gelöscht. API-Beleg: Context7 `/microsoft/playwright-python`, `locator.evaluate_all`, Sync-API und Navigationsereignisse, Abruf 2026-11-29.
+
+**Abschlussnachweis:** Rolle/Brief gelesen ✓ · Reminder gelesen ✓ · Memories (`feedback_keine_pflaster_niemals_still.md`, `feedback_fallback_philosophie.md`, `feedback_bugfixes_immer_delegieren.md`) ✓ · Konzept-Zitat reproduziert: „E15 Prüfläufe (ohne echte Windows-Aufgabe)“ ✓. Auf endgültigem ausführendem Code-Stand vollständiger Hauptlauf **2026-11-29 11:26–11:37 UTC**, Probe `_runtime/w3/probe/e15-20261129-122642`, Port **8081**, echte Quellenablagen mit ungesetztem `KS_ABLAGE_ORDNER`: **12/12 bestanden und komplett, keine BAUCH-Verfehlung**. Belege (versioniert, nur Text, ohne Screenshots und Rohdumps) `docs/belege/cockpit_w3/e15/{bericht.md,ergebnis.json}` sowie Einzel-Ergebnisse `docs/belege/cockpit_w3/e15/<P-*>/ergebnis.json` mit identischem Code-Hash und Probe-Pfad; die Rohdumps bleiben im nicht versionierten Arbeitsordner `_runtime/w3/belege/e15/`. Prüfer-SHA256 `24aa64151e537ae0236a534935055a99b8e8cecc60223c1b0ca5be640c4e3f77`; danach nur Tests-Kommentar/Katalog nachgezogen, kein ausführender Code geändert. Alle 13 echten Quellen `ok`, keine HTTP-5xx-Wiederholung nötig. Der für f7 beabsichtigte Park-CLI-Exit erscheint laut im Protokoll und ist kein ungewollter Quellfehler.
+
+Messwerte: P-Z2 A=B=Seite **28/29/15/123**; P-Ampel vier DOM-Listen exakt; P-Test sämtliche CI-/Quarantänefelder exakt. P-Ausfall **f1–f8 bestanden**, f8 echter V2-Hänger **120,281 s**, Vergessen bleibt `ok`, nur Wiedervorlagen-Kacheln rot. P-Treue **12/55 ohne Platzhalter**; P-145/P-Esc **380=380**, alle Fenster geöffnet/geschlossen, Tab und Fokus zurück; HTML-load **0,0116 s**, dynamisches DOM **0,1156 s** (nicht miteinander verwechselt). P-Reload a **300,387 s**, c2 **300,550 s** nach Laden, c1 Navigationsauftrag **0,0076 s** und DOM **1,044 s** nach Schließen; c2 kein Auftrag vor V5. Alter **5→7 min in 120,688 s**, voller Minutensprung innerhalb 75 s; alle drei Browser-Proben zeigen exakt den aktuellen Wert **150027**. P-Chip alle **55** um und zurück, Auswahl nach manuell/auto gleich. GitHub je Eimer: **core +54, graphql +9, search 0**. Z5-Mustersuche: **0** Browser-/Python-Schreibaufrufe.
+
+Lokale Verifikation: Python **3.12.10**, pytest **9.1.1**, zwölf xdist-Worker, `python -m pytest tests/test_cockpit_erzeuger.py tests/test_cockpit_quellen.py tests/test_cockpit_pruefen.py tests/test_cockpit_seite.py tests/test_worker_tafel.py -n auto --durations=10` → **391 passed, 2 skipped in 28,52 s**, echte Glance-/Edge-Läufe; Skips sind unveränderte opt-in Zusatz-Belegerzeugungen. Neue Mutationsfälle beweisen Fehlererkennung für zusätzliche/verschobene/fehlende Routinen-Meldungen sowie falsches CI-Ergebnis/Zeit/URL/jüngsten Lauf. Zusätzliche Tests: genau ein 5xx-Retry, kein alter Browserwert, Einzel-Metadaten, `--nur`-CLI und vollständige Historie. Vorlauf Prüfer allein **25 passed in 27,14 s**; ein vorgeschalteter PowerShell-Parserfehler startete keine Tests und wurde korrigiert. Pyflakes über beide Cockpit-Skripte, Prüfer, vier Cockpit-Testdateien und Worker-Test: **stdout/stderr leer, Exit 0**. Anti-Pflaster-Suche und abschließende Prüfungen unten; `git diff --check` sauber. Schreibweg `apply_patch` + `validate_code_write`, AST gültig, 0 Null-Bytes.
+
+Keine neue Plan-Abweichung; die bereits offen ausgewiesene technische §3-Abweichung (Abhängigkeitsreihenfolge/Hüllenübergabe) bleibt unverändert. Keine offenen E15-Prüfpunkte. **Bereit für Auditor: ja**; Audit und Hans' visuelle Z1-Abnahme werden nicht als erledigt behauptet, E16/E17 nicht ausgeführt. Glance-Probe per gehaltenem Prozess beendet (`infrastruktur/glance-ende.json`); Browser im `finally` geschlossen, nichts dauerhaft gestartet. Kein Push/Landen, keine Zugangsdaten oder Schlüssel-Dateien, keine Windows-Aufgabe. Modelle je Rolle: Bau `openai/gpt-6.1-sol`; Kontra/Treue/Plan-Gegencheck laut geprüftem Brief (hier nicht neu ausgeführt), Audit ausstehend. Kontext: nicht messbar, `kontext_fuellstand.py` meldet „kein Harness erkannt“ (Exit 2), keine Schätzung.
+
+Endkontrolle nach reinem Test-Kommentar-/Katalog-Nachzug: nochmals **391 passed, 2 skipped in 22,61 s**, Pyflakes unverändert leer/Exit 0, `git diff --check` sauber. Anti-Pflaster-Grep in `tools/cockpit/*.py`: keine Treffer für `except Exception`, `except BaseException`, nacktes `except`, `except …: pass`, `or 0` oder `.get(…, 0)`. Port 8081 hat nach dem Lauf keinen Listener. Letzte Code-Validierung wörtlich: `{'ok': True, 'null_bytes': 0, 'ast_parse': True, 'size': 53573, 'path': 'tools\\cockpit\\pruefen_e15.py', 'error': None}` und `{'ok': True, 'null_bytes': 0, 'ast_parse': True, 'size': 15973, 'path': 'tests\\test_cockpit_pruefen.py', 'error': None}`. Runtime-Belege sind git-ignoriert und bleiben vor Ort erhalten; versioniert werden ausschließlich Prüfer, dessen Tests und dieser Katalog.
+
+### Cockpit W3 E15 — Audit-Nachbesserung Ausfall-Isolation und Prüfer (#2818)
+
+2026-11-29, `notwendigkeit: muss`. Betroffene Stellen und Abhängigkeiten: `cockpit_erzeuger.sammeln` → abgeschlossene Hülle `wiedervorlagen.json` → `cockpit_quellen.vergessen`/CLI → nullable Feld `faellige_wiedervorlagen` samt `hinweise` → unveränderte Glance-Vorlage. Konsumenten des geänderten Sammlers: dessen CLI sowie Cockpit-Quell-/Sammler-Tests und E15-Prüfer. Prüfer-Konsumenten: E15-CLI und `test_cockpit_pruefen.py`. Tests und dieser Katalog sind Nachweise. `worker_tafel.lage()`/Textausgabe und #1846, `halte_tafel.py`, `wartet_liste.py`, `park_wiedervorlage.py`, Seiten-Assets/Vorlagen, Prometheus-Vertrag, Regeln, Wellen-Papier, Aufgabenplanung und Hauptordner: Änderungsbedarf **leer**. CWD durch `git rev-parse --show-toplevel` bestätigt: `G:/00_AI_Projekte/01_Bau_System/Bau_System.worktrees/2818`.
+
+Wurzel-Fix V2/V3: eine Wiedervorlagen-Abfrage innerhalb eines anderen 120-s-Quellprozesses kann nicht vor dessen früher gestarteter Außengrenze auslaufen. Der Sammler reiht deshalb Wiedervorlagen zuerst ein und startet Vergessen nach deren abgeschlossener Hülle; er übergibt sie ausdrücklich per `--wiedervorlagen-datei`. Auch eine Einzelauswahl `vergessen` sammelt die Abhängigkeit mit. Kein Pool-Slot wartet auf die Abhängigkeit; unverändert höchstens vier Prozesse und vier V2-Wellen für 13 Quellen. Fehlerhafte Wiedervorlagen ergeben nur den ausdrücklich nullable Einzelwert und den Hinweis „Quelle Wiedervorlagen ausgefallen“; deren letzte gute Zahl wird nicht als aktuelle Zahl in Vergessen ausgegeben. Direkter Quell-CLI-Aufruf ohne übergebene Hülle bleibt die unmittelbare lesende Abfrage. Keine neue Zeitgrenze/kein Retry/kein erfundener Wert. **Technische Abweichung zu §3 „ruft je Quelle … als eigenen Prozess“:** weiter ein Prozess je Quelle, aber eine explizite Reihenfolge/Datenübergabe statt doppelter Park-Abfrage. §4-Schema und Ausfallvertrag bleiben unverändert; das Plan-Papier wurde nicht geöffnet/geändert.
+
+Prüfer-Wurzelfixes: V13 wiederholt nur unentschiedene Prüfungen, ein stabiles `verfehlt` bleibt stehen. P-Test vergleicht alle Felder/Zeilen der Quarantäne-Detailfenster statt bloßer Pfad-Teilstrings. P-Treue zählt nur tatsächlich gerenderte Teile/deren Bereiche und verwirft `data-fehlt`-Platzhalter und doppelte Kennungen. P-Reload beobachtet Hauptframe-Navigationsanforderungen, nicht nur die unmittelbar nach Esc noch alte Dokument-Uhr: c2 darf vor dem V5-Termin keine Navigation anfordern; c1 muss nach Schließen und vor dem nächsten periodischen Termin anfordern. Das Eintreten im DOM hat separat volle 2×V5 nach dem Schließen (Messfenster bis 330+600 s); 5 s bleibt ausschließlich BAUCH-Soll. Regressionen verwerfen „immer“/„nie neu laden“ und lassen ein korrekt angefordertes, erst 599 s nach Schließen eintretendes DOM zu. P-145 nennt zusätzlich die Zeit bis zum dynamischen DOM; `loadEventEnd` misst nur das Skelett. Ergebnisse enthalten SHA256 der drei ausführenden Code-Dateien. Playwright-API-Beleg: Context7 `/microsoft/playwright-python`, `Request.is_navigation_request`, `Request.frame`, Ereignis-/Sync-API, Abruf 2026-11-29.
+
+Messstand **nicht als Gesamtabnahme lesen**: `_runtime/w3/belege/e15/ausfall-nachpruefung/P-Ausfall/ergebnis.json` besteht mit **f1–f8**. f7 simuliert Park-Exit, f8 einen echten Hänger bis V2 (120,313 s, kein sofort geworfener Test-Timeout). Jeweils genau die drei Wiedervorlagen-Kacheln rot, **0** andere verfärbt, Vergessen `ok`, alle unabhängigen Werte unverändert und abhängiger Wert `null` mit DOM-Hinweis. Im längeren Nachlauf `archiv/20261129-115636` bestanden die anderen elf E15-Prüfungen einschließlich neuer Reload-/Treue-/Quarantäne-Auswertung; nur f7/f8 verfehlten damals wegen fehlendem UTF-8 im Probehilfe-Prozess. Dieser Prüfprogrammfehler wurde behoben und f1–f8 erneut real gemessen. Vorherige f7-Historie bleibt ausdrücklich erhalten: `wiedervorlagen-fix` verfehlt (verdeckter DOM-Hinweis mit innerText gelesen), Nachläufe 2/3 bestanden.
+
+Weitere Fehlläufe sind **nicht überschrieben/verschwiegen**: `archiv/20261129-113934` hatte GitHub-HTTP-504 bei Tickets und keine Fenster-Messung; `archiv/20261129-115947` hatte eine fehlerhafte gh-JSON-Antwort bei Wartenden; der letzte Hauptlauf (`ergebnis.json`/`bericht.md`) hat eine ausgefallene Halte-Quelle, P-Z2 verfehlt und nachfolgende Prüfungen nicht auswertbar. Seine Gesamtwertung bleibt **nicht komplett**. Kein weiterer Hauptlauf nach wiederholtem externem Quellfehler; Router muss eine neue vollständige Messung bei verfügbaren Quellen entscheiden. Akten nur über `befunde.py add-ausfall`: `t2818_20261129T110823Z_f9fcc8`, `t2818_20261129T110824Z_f4dc3c`, `t2818_20261129T110824Z_fbb778`, `t2818_20261129T110824Z_cd4c94` unter `docs/befunde/ausfaelle/` (Pflicht-Nachweis außerhalb der Produktdateien).
+
+Lokale Verifikation: Python 3.12.10 / pytest 9.1.1, zwölf xdist-Worker, **378 passed, 2 skipped in 23.13 s** (alle vier Cockpit-Testdateien und `test_worker_tafel.py`, echte Glance-/Edge-Seitentests). Skips betreffen nur die zwei opt-in Zusatz-Beleg-/Abgleich-Erzeugungen ohne zusätzlich gesetzten Belegort. Vorlauf: 376 bestanden/2 fehlgeschlagen/2 übersprungen; Ursache der zwei neuen Prozess-Regressionen war ebenfalls fehlendes explizites UTF-8 im `python -c`-Test-Wrapper, nicht V2. Wrapper korrigiert; vollständiger Nachlauf oben grün. Ein Shell-Syntaxfehler startete vorher gar keine Tests und wurde korrigiert. Pyflakes über beide Cockpit-Skripte, E15-Prüfer, alle vier Cockpit-Testdateien und Worker-Test: stdout/stderr **leer, Exit 0**. Runtime-Smoke über echte Sammler-/Quellprozesse, Port 8081 und Edge; f8 beendet die gehaltene hängende Prozessgruppe. Breites except/pass und stille numerische Defaults im Änderungsdiff: **0**; bestehendes `warnings`-Default ist optionales Fremd-API-Feld, vorhandener breiter Graph-Status-Fehlerpfad unverändert. Alle eigenen Glance-/Browser-Prozesse beendet; keine Windows-Aufgaben, kein Push/Landen. **Bereit für Auditor: ja (Code-Nachbesserung); E15-Gesamtabnahme: nein.**
+
+Endnachlauf nach Präzisierung der c1-Frist auf das **tatsächliche** Schließen (statt nominell 330 s): erneut vollständige Tests **378 passed, 2 skipped in 21.75 s**, Pyflakes leer/Exit 0. Die realen vorigen Messungen werden dadurch nicht als neuer Hauptlauf ausgegeben; SHA256 im jeweiligen Ergebnis kennzeichnet dessen exakten Code-Stand. Runtime-Belege sind lokale, git-ignorierte Messdateien, nicht Teil des Commits; ihre Fundorte und alle Fehlläufe stehen hier und im lokalen `bericht.md`.
+
+### Cockpit W3 — Audit-Nachbesserung Zähleinheit und fehlende Texte (#2818)
+
+2026-11-29, `notwendigkeit: muss`, Abhängigkeiten vor Änderung: `scripts/cockpit_quellen.py` (Wiedervorlagen aus dem unveränderten `park_wiedervorlage.py --json --alle`) → unverändertes Sammler-Schema → `tools/cockpit/glance.yml` → beide Seiten; `tests/test_cockpit_quellen.py` und `tests/test_cockpit_seite.py` prüfen Quellzählung und echte Darstellung. Dieser Katalog und der neu erzeugte Teile-Abgleich sind Nachweise. Änderungen an Sammler/Schema, JS/CSS, E4/`worker_tafel.lage()` samt Aufrufern/Textausgabe, Bestandsskripten, Regeln, Plan, Aufgaben und Hauptordner: **leer**.
+
+Wurzel-Fix: Park-Anzahl und Befund-Anzahl sind verschiedene Einheiten. „Sonstige“ zählt ausschließlich die übrigen Befund-Arten aus `nach_art`, nicht Parks minus überlappende Befunde. Beide Gesamtzahlen werden getrennt beschriftet; keine neue Schema-Erweiterung. Ein fehlender Auslöser aus dem Fremdskript wird als ausdrücklicher Text „Quelle fehlt: Auslöser“ im bestehenden String-Feld sichtbar, nicht als Ersatz-Auslöser; das §4-Schema bleibt erhalten. `gl_aus` bekommt den verlangten Hinweis zur fehlenden zentralen Lauf-Liste und zu „ohne Ende“. Null-Werte in Routinen-Meldungen und Detailfenstern werden als Quellenlücke ausgegeben, echte Exit-0-Werte bleiben 0. Keine neue Pipeline-Grenze; V7/V8/V9 und alle Takte unverändert.
+
+Verifikation: `python -m pytest tests/test_cockpit_quellen.py tests/test_cockpit_erzeuger.py tests/test_cockpit_seite.py tests/test_worker_tafel.py --durations=10` → **357 bestanden in 97,51 s**, keine Skips, mit echtem Glance v0.8.8 und Edge headless; zusätzliche Browser-Nachprobe auf **8081**, zwei Screenshots unter `_runtime/w3/belege/`. Neu erzeugter Abgleich: 55 Ja-Zeilen, 0 Nein-Zeilen. Sechs neue Fälle: fehlender Auslöser über echten Fremdskript-Parser, drei Park-/Befund-Konstellationen einschließlich Überlappung und Parks ohne Befund, Routine nie gelaufen sowie echter Exit 0. Der erste Gesamtlauf ergab 356 bestanden/1 fehlgeschlagen: identische Summen waren noch im Widget-Cache, während die Tabelle alt war; die Probe wartet jetzt zusätzlich auf den konkreten Tabelleninhalt (V8), nicht auf eine feste Zeit. Danach obiger vollständiger grüner Lauf. Ein vorgeschalteter Shell-Aufruf hatte einen PowerShell-Syntaxfehler und startete keine Tests; korrigiert. Pyflakes: keine Ausgabe, Exit 0 (beide Cockpit-Skripte und alle vier Testdateien); `git diff --check` sauber; Anti-Pflaster-/Z5-Suche ohne Treffer für Schluckmuster, stille numerische Defaults oder Browser-Schreib-/Netzaufrufe. Post-Write-Prüfung aller geänderten Textdateien: ok, 0 Null-Bytes, Python-AST gültig.
+
+Echte lesende Wiedervorlagen-Nachprobe: Schema gültig, 248 Parks / 248 Befunde / 15 fällig / 192 Messweg fehlt / 41 sonstige Befunde. Die zufällig gleichen Gesamtzahlen sind kein Beweis für gleiche Einheiten; die Attrappen trennen sie ausdrücklich. Keine neue Schema-Abweichung, keine neue Grenze, keine Zugangsdaten, keine Aufgaben, kein Push/Landen. Probe-Prozesse per `finally` beendet. API-Beleg: Context7 `/glanceapp/glance` v0.8.8, `docs/custom-api.md` (String/Int/Array), Abruf 2026-11-29. E15–E17-Gesamtabnahme und P-Bindung nicht erneut behauptet. Bereit für Auditor: **ja**.
+
+### Cockpit W3 E1/E10–E14 — aktueller Nachlauf nach vollständigem Teile-Abgleich (#2818)
+
+2026-11-29, `notwendigkeit: muss`. Der erweiterte Bauauftrag erlaubt jetzt ausdrücklich additive Quellenfelder. Abhängigkeiten: `cockpit_quellen.py` → `cockpit_erzeuger.SCHEMATA` → `tools/cockpit/glance.yml` (beide Seiten), `assets/cockpit.js` (eigene Ansicht), `.css` (lesbare Listen), die drei Cockpit-Testdateien und dieser Nachweis. `worker_tafel.py`/`lage()` samt Aufrufern und Textausgabe, `test_worker_tafel.py`, Halte-/Wartet-/Wiedervorlagen-Bestandsskripte, Regeln, Plan-Papier, Aufgabenplanung und Hauptordner: Änderungsbedarf **leer**. E4 wird nicht erneut gebaut. Wurzel-Fix: vorhandene Quellzeilen vollständig auswerten und fehlende Entwurf-Größen an der lesenden Quelle ergänzen; keine Ersatzwerte und keine aus dem Browser nachgeladenen Daten.
+
+Additiv zum §4-Schema: `wiedervorlagen.parks_nach_quelle`, `quellen_gelesen`, `nach_art` und je Eintrag `datei`/`zeile` (GitHub hat keine Dateizeile, daher nullable); `system.cpu_ohne_zuordnung_prozent`, `zeit_ueber_90_7t_prozent`, `freier_ram_gb`, `wartende_starts`, `prometheus_serien`, `laufwerke[]`, `prometheus_jobs[]` mit tatsächlichem Scrape-Intervall und -Dauer; `vergessen.ideen[]` mit Nummer/Titel/Angelegt/Alter/Link und `aelteste_idee_tage`; `hooks_skripte.python_dateien`, `hook_dateien`, `eintraege_gesamt`. Skriptliste enthält zusätzlich dokumentierte Namen außerhalb der Python-Dateiliste; `skripte_gesamt` bleibt die Zahl der gelieferten Skriptzeilen. Keine bestehenden Felder entfernt/umbenannt. Die Health-Info enthält jetzt auch den tatsächlich gelesenen Antworttext. API-Belege: Context7 `/glanceapp/glance` v0.8.8, `docs/custom-api.md` (Template-Auswertung); `/websites/prometheus_io`, HTTP-API `/api/v1/targets?state=active` (Job, Health, Intervall, Scrape-Dauer), Abruf 2026-11-29. V2/V5/V6/V7/V8/V9/V11/V15/V17/V19/V20 unverändert, keine neue Pipeline-Grenze.
+
+Darstellung: Altersverteilungen, älteste Tickets/Protokolle, Marken-/Gruppensummen, Wiedervorlagen-Arten und Herkunft, vollständige Routinen-Falltexte samt `seit`, Programm-Gesamtzahl, System-/Skript-/Ideen-Größen. Lange Listen belegen eine ganze Faktenzeile, damit Falltexte nicht in schmale Zahlenspalten gedrängt werden. Bereichszustand liegt nur im eigenen Browser unter `ks_w3_bereiche_v1`; `#gN` öffnet den Bereich beim Laden und bei Ankerwechsel. Quellenlücken bleiben sichtbar: Test-Quittungen haben kein verlässliches Test-Merkmal; für „geschlossen seit Stichtag“ legt das bindende Schema keinen aktuellen Stichtag fest (2026-11-17 ist der historische Entwurf); Ideen-Sichtung hat kein belegtes strukturiertes Feld. Kein stilles Übernehmen historischer Annahmen. Vorhandene Fälligkeits-/Meldungszeilen der Routinen werden vollständig angezeigt, ohne offenen Fälligkeitseintrag ausdrücklich ein Quellenhinweis.
+
+Verifikation: **351 Tests bestanden in 115,44 s**, alle drei Cockpit-Testdateien und unverändert `tests/test_worker_tafel.py`, `--durations=10`, echte Glance-/Edge-Läufe, keine Skips. Dazu **191 bestanden in 16,78 s mit `-n auto`** (Quellen/Sammler/Worker). 55 zusätzliche echte Render-Feldfälle und drei unabhängige Altersauswertungen prüfen auch konkrete Verteilungen, unbekanntes Alter, Links, Maxima und Markensummen. Edge headless auf **8081** prüft zusätzlich gespeicherte Bereiche nach Auto-Erneuern sowie `#g8` beim Laden und `#g3` beim Ankerwechsel; Screenshots und neu erzeugter Abgleich unter `_runtime/w3/belege/`. Der Abgleich bewahrt die alte Soll-Spalte, prüft den aktuellen Renderer und hat **0 Nein-Zeilen**; „ja“ schließt den ausdrücklich verlangten Quellenlücken-Hinweis ein. Beleg-Erzeugung opt-in mit `KS_COCKPIT_BELEGE` im eigenen Wegwerf-Belegort. Pyflakes über beide Skripte und alle vier Testdateien: keine Ausgabe, Exit 0; `git diff --check` ohne Befund. Z5-Tests grün, keine Browser-Netz-/System-Schreibwege; kein neuer Fallback. Echte nur lesende Nachprobe der erweiterten Quellen `wiedervorlagen`, `system`, `vergessen`, `hooks_skripte`: jeweils Schema gültig. Alle Probe-Prozesse durch `finally` beendet; keine Aufgaben, kein Push/Landen. E15–E17-Gesamtabnahme, P-Bindung und Folge-Audit werden nicht als erneut bestanden behauptet. Bereit für Auditor: **ja**.
+
+Die folgenden Nachläufe dokumentieren frühere Teilstände, nicht die aktuelle Dateifreigabe oder das aktuelle Ergebnis.
+
+### Cockpit-Seite W3 E1/E10–E14 — Betroffene Stellen vor Bau (#2818)
+
+Audit-Runde 2, Abhängigkeiten vor Änderung (`notwendigkeit: muss`): `tools/cockpit/glance.yml` → beide Glance-Seiten, `assets/cockpit.js` → Uhr/Listenalter, `tests/test_cockpit_seite.py` → Feldverträge und echte Glance-/Edge-Proben; dieser Katalog und `docs/belege/cockpit_w3/teile_abgleich.md` → Nachweis. Vorhandene Quellenfelder `system.zeit_ueber_90_24h_prozent`, `tests_quarantaene.liste_geaendert` und `hooks_skripte.skripte_gesamt` werden in der Darstellung verwendet, nicht neu erhoben. Dienst-Grep: ausschließlich `sy_dienste` (`daten.dienste[].lage`) und `le_dienste` (`daten.ziele[].oben`); Dienst-Ausfallfarbe sowie ALL-Wartebedingung sind im Ausgangsstand schon gebaut. E4/`worker_tafel.lage()` samt Aufrufern, Leser, Sammler, CSS, Bestandsskripte, Regeln, Plan-Papier, Aufgaben und Hauptordner: Änderungsbedarf im freigegebenen Dateiumfang **leer**. Der vollständige Entwurf-Abgleich trennt fehlende Darstellung von fehlenden Quelldaten: zusätzliche Erhebungen in `scripts/cockpit_quellen.py` sind durch die harte Dateifreigabe dieses Briefs nicht gedeckt und werden nicht still eingebaut. Wurzel-Fix: Messgröße in ihrer Kachel richtig zuordnen und Listenstand getrennt vom Sammler-Alter anzeigen. Keine Ersatzwerte.
+
+Ergebnis Audit-Runde 2 (2026-11-29): **Teilstand, nicht bereit zur Gesamtabnahme.** `le_tacho` zeigt CPU und Überlast-Zeit 24 h; `te_quar` zeigt Listenstand/Listenalter getrennt vom Sammler-Alter (null ausdrücklich als fehlender Listenstand), beide Quarantäne-Zahlen und weiterhin die Details. Skriptgesamtzahl und fehlende Dienst-/CI-/Ideen-/Dashboard-Links ergänzt; Grafana-UIDs gegen `tools/monitoring/grafana/dashboards/*.json:2` geprüft. Grundstellung der Halte-Tafel wird ohne Import-Nebenwirkungen gegen die Bestandskonstanten getestet. Der Abgleich aller 55 Kennungen liegt in `docs/belege/cockpit_w3/teile_abgleich.md`: **22 abweichende Kacheln vorher, 19 nachher**, nicht der geforderte Wert 0. Darunter fehlen auch Quellfelder, deren Ergänzung `scripts/cockpit_quellen.py`/Schema beträfe und der harten Dateifreigabe widerspricht; vorhandene Daten haben zusätzlich offene Darstellungsdifferenzen. Diese Befunde bleiben offen, werden weder verworfen noch als erledigt bezeichnet.
+
+Verifikation dieses Teilstands: `python -m pytest tests/test_cockpit_quellen.py tests/test_cockpit_erzeuger.py tests/test_cockpit_seite.py tests/test_worker_tafel.py --durations=10` → **291 bestanden in 67,31 s**, davon 100 Seiten-Tests, echte Glance-/Edge-Proben mit gesetzten `KS_COCKPIT_GLANCE_EXE` und `KS_COCKPIT_BROWSER`, **keine Skips**. 55 neue kennungsbezogene Feldverträge sichern die verfügbaren §4-Felder, behaupten aber keine Entwurf-Gleichheit für die offenen Befunde. Neue Runtime-Fälle unterscheiden CPU/Commit/Überlast mit verschiedenen Zahlen, prüfen Listenstand gesetzt/null, Listenalter auch bei offenem Fenster und die Links auf beiden Seiten. Die drei ALL-Kacheln-Quellausfallfälle **5× nacheinander grün** (8,53 / 8,45 / 10,60 / 7,15 / 7,07 s); Wert/Quelle/Konsequenz des Wartens unverändert: V8 1 s je Widget, W2-Messung, daher Pollen bis alle Kacheln denselben Stand tragen, großzügiger V2-Testdeckel 120 s. Pyflakes über beide Cockpit-Skripte und alle vier Testdateien: keine Ausgabe, Exit 0. Anti-Pflaster-/Z5-Suche in Produktdateien ohne verbotene Schreib-/Schluckmuster; kein neuer Fallback. Probeprogramme durch `finally` beendet, keine Aufgaben angelegt. Glance-Template-API gegen Context7 `/glanceapp/glance` v0.8.8 `docs/custom-api.md` abgerufen. Keine neue LAN-/Dauer-/echte Takt-Messung und kein Audit-GO behauptet.
+
+Audit-Nachbesserung (2026-11-29, `notwendigkeit: muss`): betroffen sind `tools/cockpit/glance.yml` und `tests/test_cockpit_seite.py` sowie dieser Nachzug. Abhängigkeiten: feste Glance-v0.8.8-Konfiguration → gerendertes HTML/Glance-Themenauswahl → beide Browser-Seiten; `halte.json` darf nur die Halte-Teile speisen, `mo_kz` bleibt gemäß §5 ein quellenloser Hinweis. Wurzel-Fixes: Themenauswahl über die offizielle Option `theme.disable-picker` abschalten (Z5), keine Stichwort-Heuristik als Konto-Quelle. Die bereits gebauten Dienst-Farben (`sy_dienste`, `le_dienste`, Grep aller `lage`-/`oben`-Felder) und die ALL-Kacheln-Wartebedingung werden erneut geprüft. Randbefunde: Zahlen lesbar runden, Top-5 nur in der Darstellung gemäß Entwurf (keine Sammler-Kappe), Halte-Alter sortieren/anzeigen und vorhandene Detailfelder in Fenstern ergänzen. CSS/JS, Leser, Sammler/Port-Ersetzung, E4/`lage()` samt Aufrufern und Textausgabe, Bestandsskripte, Regeln, Plan, Aufgaben und Hauptordner: Änderungsbedarf **leer**. V8-Cache bleibt 1 s; Tests pollen zustandsabhängig bis V2 = 120 s statt fest zu schlafen. Beleg der Glance-Option: Context7 `/glanceapp/glance`, `docs/configuration.md` v0.8.8, Abruf 2026-11-29.
+
+Verifikation dieses Nachlaufs: `python -m pytest tests/test_cockpit_quellen.py tests/test_cockpit_erzeuger.py tests/test_cockpit_seite.py tests/test_worker_tafel.py --durations=10` → **233 bestanden in 63,14 s**, einschließlich 42 Seiten-Tests mit echtem Glance v0.8.8 und Edge headless, keine Skips. Die drei Quellausfall-Fälle separat **fünfmal hintereinander**: jeweils 3 bestanden (7,35 / 8,30 / 10,36 / 7,10 / 7,09 s). Dienst-Farbe: beide per Grep gefundenen Kacheln (`sy_dienste`, `le_dienste`), je sieben Fälle auf beiden Seiten. Neue Regressionen prüfen fehlende Glance-Themenauswahl und leere Cookies im echten Browser sowie den quellenlosen Konto-Hinweis bei frischer/alter/ausgefallener Halte-Quelle. Anzeigepräzision: zwei Nachkommastellen, reine Darstellungswahl ohne Änderung gespeicherter Messwerte; Top-5 je CPU-/RAM-Liste gemäß Entwurf, keine Kappung der Quelllisten. Modelle-/Hook-Fenster enthalten bereits alle Felder ihrer §4-Zeilen; der Test belegt diese Vollständigkeit, es wird keine zusätzliche Quelle erfunden. Pyflakes über beide Cockpit-Skripte und alle vier Testdateien: keine Ausgabe, Exit 0. Z5-Tests grün; Anti-Pflaster-Suche: nur bestehende boolesche `||`-Verknüpfungen, keine stillen Ersatzwerte/neuen Fallbacks. Probe-Prozesse über Fixture-Teardown beendet; keine Aufgaben angelegt. E15–E17-Gesamtmessungen wurden nicht wiederholt.
+
+`notwendigkeit: muss`. Neu: `tools/cockpit/glance.yml`, `tools/cockpit/assets/cockpit.js`, `cockpit.css`, `tests/test_cockpit_seite.py`. Konsumenten: Glance **v0.8.8**, Browser, `cockpit_erzeuger.vorlagen_kopieren` und die 13 Hüllen von `cockpit_quellen.py` (§4 des Briefs, einschließlich der bereits gebauten optionalen Ticket-Einschränkung und Graph-Diagnose). Sammler-Port-/Assets-Ersetzung ist bereits vorhanden; Änderungsbedarf dort zunächst **leer**. Abhängigkeiten: abgenommener Entwurf 5 a/b, W2-Vergleich, lokales Release im V9-Ausgabeort, Prometheus/Grafana/Langfuse nur über die bestehenden Quellen. Änderungen an `worker_tafel.lage()` (E4 gehört nicht zu diesem Auftrag), dessen Aufrufern/Textausgabe, Halte-/Wartet-/Wiedervorlagen-Skripten, Regeln, Settings, Aufgabenplanung, Plan-Papier und Hauptordner: **leer**. Die Seite schreibt ausschließlich ihre eigene Ansicht in Browser-localStorage; sämtliche Datenzugriffe sind GET. V5/V6/V15/V19 werden im Browser umgesetzt, V7/V8/V9 in der festen Konfiguration. Keine neue fachliche Quelle und keine erfundenen Zahlen.
+
+Seiten: `/uebersicht` und `/mein-dashboard`, je 55 Teile; Bereiche und Baukasten werden nach Glances Inhalts-Einfügung geordnet. Programm ausschließlich im V9-Ausgabeort unter `glance/glance.exe`; Start: `glance.exe --config <Ausgabeort>/glance/glance.yml`. Browser-Tests setzen `KS_COCKPIT_GLANCE_EXE` und `KS_COCKPIT_BROWSER` ausdrücklich, verwenden eigene temporäre Daten/Profile und beenden beide Programme. Ohne diese Programme bleiben die Integrationstests als **übersprungen** sichtbar, nicht als geprüft. API-Belege: gepinnte offizielle Glance-v0.8.8-Dokumentation (`configuration.md`, `custom-api.md`, `widget-custom-api.go`), Abruf 2026-11-29; PyYAML 6.0.3 `safe_load` über Context7. Kein neues Skript und kein neuer Katalog-Blatt-Umzug in diesem Seitenbau; der historische lange E2–E9-Eintrag unten bleibt außerhalb dieses Auftrags.
+
+Nachbesserung E1/E10–E14 (notwendigkeit: muss): betroffen sind `tools/cockpit/glance.yml` (typisierte Listen/Tabellen/Links und Auswertungen), `assets/cockpit.js`/`.css` (Kopf außerhalb der begrenzenden Widget-Hülle und Ampel-Alter), `tests/test_cockpit_seite.py` (Entwurf-Vertrag und echter Browser). Abhängigkeiten: dieselben 13 Quell-Hüllen → Glance-Vorlagen → DOM-Montage → beide Seiten/Baukasten; Titel und Typen werden gegen das unveränderte Entwurf-HTML geprüft. Sammler/Port-Ersetzung, Quell-Leser/Schema, `worker_tafel.lage()` und alle E4-Aufrufer/Textausgaben, andere Bestandsskripte, Aufgaben, Regeln, Plan und Hauptordner: Änderungsbedarf **leer**. Gruppierungen werden aus den bereits vorhandenen Zeilen berechnet, kein Schema-Zuwachs. Wurzel-Fix: strukturierte Daten an der Darstellungsschicht auswerten statt JSON-Text auszugeben; Kopf am Viewport befestigt mit gemessenem Platzhalter (Glance begrenzt auch den body), statt Sticky in einer begrenzten Hülle. Verweise auf Tickets außerhalb des offenen Ticket-Schnappschusses tragen einen sichtbaren Datenlücken-Hinweis, keinen toten Fenster-Anker; der GitHub-Link bleibt. Vollständiger Ticket-Inhalt für solche Verweise bleibt eine Quell-Lücke, keine erfundene Ersatz-Hülle und keine Erweiterung der Fensterzahl nach P-145.
+
+Audit-Runde 1, Dienste-Farbe (`notwendigkeit: muss`): betroffen vor Änderung sind `tools/cockpit/glance.yml`, `tools/cockpit/assets/cockpit.js`, `tests/test_cockpit_seite.py` und dieser Nachzug. Abhängigkeit: §4 `leistung.ziele[].oben` → Glance-Datenattribut → zentrale Uhr-/Farbberechnung → Übersicht und geklonte Dashboard-Kacheln. Wurzel: der fachliche Dienst-Ausfall fehlt bislang in der Farbberechnung; ihn dort zusätzlich zu Quellausfall/Alter berücksichtigen, nicht Tabellen-Text parsen oder eine zweite Färbung daneben setzen. Rot hat Vorrang vor Gelb, Erholung entfernt Dienst-Rot nur bei sonst frischer/gesunder Quelle. Schema-/Leser-/Sammler-/CSS-Änderungen sowie E4-Aufrufer, Plan, Regeln, Aufgaben und Hauptordner: **leer**. Keine neue Grenze oder Ersatzwerte.
+
+Verifikation Dienste-Farbe (2026-11-29): **217 Tests bestanden in 40,99 s**, davon 26 Seiten-Tests mit echtem Glance v0.8.8 und Edge headless; sieben neue Fälle prüfen beide Seiten und wiederholte Uhr-Takte (gemischte Ziele, alle oben, leere Liste, 35/65 min, Quellausfall). Vor Produkt-Fix reproduziert die Browser-Regression ausdrücklich `rot: false` statt `true`. Pyflakes für `test_cockpit_seite.py`: keine Ausgabe, Exit 0; Z5-/Anti-Pflaster-Suche ohne Treffer. API-Beleg: Context7 `/glanceapp/glance`, v0.8.8 `docs/custom-api.md`, `Array`/`Bool`, Abruf 2026-11-29. Keine neue Plan-Abweichung; echte 8081-Sammler-/Screenshot-Gesamtmessung und E15–E17 wurden in dieser zusätzlichen Dienste-Korrektur nicht wiederholt und sind damit kein neuer Messbeleg dieses Laufs.
+
+## Cockpit — SYS-COCKPIT-01 W3 E2–E9 (#2818)
+
+**Audit-Nachbesserung, Betroffene Stellen und Abhängigkeiten (vor Änderung):** `notwendigkeit: muss`. Änderungen: `scripts/cockpit_quellen.py` (Graph-Fehlergrenze, Freigabe-Matrix, Hook-Zweck, wartende Stelle), `tests/test_cockpit_quellen.py` (Regressionen), dieser Eintrag. Konsumenten: `cockpit_erzeuger.py` (Schema/Hülle), dessen Tests und spätere Glance-Vorlagen; Schema-Felder bleiben gleich. Graph liest Quittungsdateien und vorhandene Checkpoint-/Faden-Leser, Modelle lesen Tabelle A/B samt Freigabe-Spalte, Hooks lesen Datei-Köpfe; Leistung liest dieselben Prometheus-Reihen. Wurzel-Fixes: Fehler am einzelnen Graph-Datensatz begrenzen und laut ausweisen; Freigaben statt Einsatz-Empfehlungen lesen; Hook-Zweck nicht mit Wartetext verwechseln. Sammler/Merkzettel, Katalog-Blätter und `body:null` sind im Ausgangsstand bereits korrigiert und werden erneut getestet. Weitere Änderungen an `worker_tafel.py`/`lage()` (E4), fremden Skripten, Regeln, Settings, Plan-Papier und Hauptordner: **leer**. Die Testprozess-Zählung und der geprüfte E8-Reißleinen-Weg bleiben unverändert.
+
+- `python scripts/worker_tafel.py lage --json`: dieselbe nur lesende Lage wie `lage`, mit typisiertem `handlung`, Listen und Gesamt-Ampel (Fehler/fehlendes Ergebnis rot; sonst Handlungsbedarf, Ausbleiben oder Verspätung gelb; nur laufende Routinen grün). Die Text-Ausgabe bleibt unverändert.
+- `python scripts/cockpit_quellen.py <quelle>`: nur lesende JSON-Quellen `wartende`, `halte`, `wiedervorlagen`, `routinen`, `tests_quarantaene`, `tests_ci`; `handgriffe` ist ein Lese-Alias von `halte`, keine zusätzliche Datei/Quelle im Index. Wartenden-Alter ist eine **Näherung** seit letzter Ticket-Änderung. `test --fall gut|muell|haengt|fehlt` liefert lokale Attrappen ohne Netz. Lesefehler bleiben laut; fehlerhafte Daten liefern absichtlich kein gültiges Quell-Schema.
+- `python scripts/cockpit_erzeuger.py [quellen ...] [--ausloeser takt|hand]`: Sammler mit eigenem Prozess je Quelle (V2: 120 s), höchstens vier gleichzeitig (V3), Schema-Prüfung, atomaren Hüllen unter `assets/daten/` und Laufende in `index.json`. Bei Quellausfall bleibt die letzte gute Zahl samt Erzeugungszeit stehen; ohne guten Lauf beide `null`. Kopiert `tools/cockpit/assets/` und `glance.yml` (Voraussetzung aus den anderen Etappen), ersetzt `@@PORT@@`/`@@ASSETS@@`. Ausgabeort nach V9: `KS_COCKPIT_ORDNER`, sonst `ablage_zustand.ordner()/cockpit`; Port `KS_COCKPIT_PORT`, sonst 8080 (V7/V9). Proben ändern **nicht** `KS_ABLAGE_ORDNER`. Keine Installation, Windows-Aufgaben oder GitHub-Schreibaufrufe; Rücknahme durch Nicht-Aufrufen, keine automatische Löschung vorhandener Daten. E16/V23–V26: je Lauf eine angehängte Zeile in `laeufe_<JJJJ-MM>.jsonl` im Ausgabeort (Monat des lokalen Starts), mit Start, Ende, Dauer, Auslöser und Quellzuständen. Nur exakt `--ausloeser takt` ergibt `takt`, sonst einschließlich unbekanntem Wert `hand`. Exklusive Sperre `laeufe.lock`, Warten ohne Abbruch mit stderr-Lebenszeichen; nie Kürzung, Überschreiben oder Löschen alter Monate. Protokoll-Schreibfehler brechen den Lauf nicht ab: stderr und `index.json.hinweise` nennen den Fehler (sonst `[]`).
+- `pythonw scripts/cockpit_takt_start.py`: E16/V22/V25-Starter für die von Hans anzulegende Aufgabe `KS_cockpit_takt`; startet ausschließlich den Sammler als `python.exe` mit `--ausloeser takt`, wartet auf ihn und gibt seinen Exit-Code weiter. stdout und stderr des Sammlers landen in der Monatsdatei `takt_ausgabe_<JJJJ-MM>.log` im Ausgabeort (Wurzel neben `laeufe_<JJJJ-MM>.jsonl`, anhängend, je Lauf Start- und Endzeile mit Exit-Code, nie gekappt; unter `pythonw.exe` gibt es keine Konsole); der Starter gibt dem Sammler den einmal absolut aufgelösten Ausgabeort als `KS_COCKPIT_ORDNER` mit; lässt sie sich nicht öffnen, endet der Starter mit Fehler. Fensterschutz über `start_hilfe.verborgen_kwargs()`, kein `cmd /c`, WMI-Start oder Graph-Import. Der Sammlerpfad wird relativ zur Starterdatei im jeweiligen Repository aufgelöst; die echte Aufgabe muss nach der Landung die Hauptordner-Fassung rufen, nie den Wegwerf-Ticketordner. Kein Ziel- oder Produktionsschalter, keine Aufgaben-Anlage; Rücknahme durch Nicht-Aufrufen.
+
+- E6–E9 ergänzen `system`, `leistung`, `graph`, `tickets`, `vergessen`, `modelle`, `hooks_skripte`: damit besitzen alle 13 Index-Quellen Leser. System/Leistung lesen ausschließlich Prometheus-GET und die öffentlichen lokalen Health-Adressen (Prometheus `/-/healthy`, Grafana `/api/health`, Langfuse `/api/public/health`). `--zeit <ISO mit Zone>` bindet alle Prometheus-Abfragen an denselben Zeitpunkt; der Sammler setzt ihn gleich `erzeugt_um` (E6/V13). Leere Reihe bleibt `null`, kaputte Antwort/Ausfall ist laut. Query-Vertrag: offizieller Prometheus-API-Doku-Abruf via Context7 am 2026-11-29, `/api/v1/query?query=…&time=…`; Metriken aus den versionierten Grafana-Abfragen. Aktive Tests werden mit `count(windows_process_info{ks_rolle="tests"})` gezählt, nicht mit dem booleschen `ks:testlauf_aktiv`. `leistung.ziele` zeigt alle Jobs aus `min by (job) (up)` (ein ausgefallenes Ziel macht seinen Job unten) sowie Grafana/Langfuse per Health, keine doppelte Prometheus-Health-Zeile. Alle Last-Gruppen werden sortiert ausgegeben, ohne neue Top-N-Kappe. Health-Unterbudget: V2 / (3 Dienste + 1) = je 30 s (BAUCH, abgeleitet aus V2); alle drei blockierten Dienste brauchen höchstens 90 s, 30 s bleiben für Prometheus. So kann ein hängender Dienst als `unten` erscheinen. Tor P2 bleibt ausdrücklich eine Messlücke (`liefert: false`); persistierte Tor-Endmarken allein beweisen keine laufende Messung, ihr Vorhandensein wird im Hinweis genannt, ohne neue willkürliche Frische-Grenze.
+- `graph` liest Quittungen aus allen Arbeitsordnern **und** `wurzeln.DEFAULT_MAIN_ROOT`; Prozess-Kennung einschließlich Startzeit wie `graph_starter status` (0,5 s Toleranz). Ohne sichere eigene Endmarke kein erfundenes Ende. Exit 2 zählt nur bei laufzugehörigem Checkpoint (Start ≤ Checkpoint ≤ eigene Endmarke) und offenem nächsten Knoten als `wartet_am_halt`, nicht allein wegen einer Log-Zeile. Exit 0 mit eigenem Checkpoint ohne Graph-Ende oder geordnetes Teil-Ende ist `fehler`, nicht pauschal `beendet`. Dafür laufen die bestehenden Checkpoint-/Faden-Leser auf einer SQLite-Sicherung ausschließlich im V9-Ausgabeort; die Originaldatenbank wird mit `mode=ro` geöffnet. Das vermeidet den Schreibweg des Schema-Setups in `build_graph`. Fehlender/unlesbarer Checkpoint oder Faden (einschließlich SQLite-Fehler) bleibt nur für diesen Lauf ungeprüft. Der Status gehört der jüngsten Quittung **je Ordner/Welle**; zusätzlich bleibt jeder nachweislich lebende ältere Lauf sichtbar, der Ordner steht im Text. Historische Endmarken werden nicht gegen aktuelle Checkpoints ausgewertet. `worktrees` zählt die Arbeitsordner, ohne Hauptordner. Für „gestoppt“ besitzt das feste Schema keinen eigenen Wert: ohne eigene Endmarke ausdrücklich `ohne_ende_ungeprueft`.
+- `tickets`: ein Listen-Abruf (`--limit 1000`, voller Abruf ungültig, V17); V11 kürzt Text auf 1500 und drei jüngste Kommentare auf je 500 Zeichen. Ab 100 Listen-Kommentaren sequenzielle vollständige Nachlese (V20); Fehler, falsches Ticket oder kürzere Liste sind `ungueltig`. `P-Ticketlast/V20` auf stderr nennt Listen-/Ausgabegröße, Gesamtdauer und Nachlesedauer/-zahl.
+  - E8-Reißleine: ab V2 (120 s) oder 5.000.000 Bytes **gekürzter JSON-Ausgabe** (5 MB, BAUCH) bleibt die Einschränkung aktiv, bis eine vollständige Messung unter beiden Grenzen liegt. Kommentare für Tickets mit `wartet-auf-hans`, `halte-offen` oder `laeuft` werden weiterhin **seriell per `gh issue view <nr> --json number,comments`** gelesen; nur andere Tickets lassen Kommentare mit Hinweis aus. Jeder aktive Einzelaufruf bekommt die verbleibende Zeit aus V2 (120 s minus bereits gemessene Dauer); keine neue Zeitgrenze und keine fragile GraphQL-Sammelsuche. Metadaten kommen aus `gh api --method GET --paginate --slurp repos/{owner}/{repo}/issues?state=open&per_page=100` (REST-Seitengröße 100, alle Seiten, PRs ausgeschlossen, V17 auf die Gesamtzahl angewendet). Quelle bleibt aktuell, fehlende Kommentare werden nicht als „keine vorhanden“ ausgegeben.
+  - `tickets_messung.json` liegt nur in V9. `vollprobe_um` wird vor der Vollprobe geschrieben; die automatische nächste Vollprobe kommt frühestens nach **24 h** (E8/V2, Router-Setzung, ⚠ BAUCH; verhindert dauerhaftes Pendeln). Auch `--tickets-vollprobe` unterschreitet diesen Abstand nicht. Bei alten Timeout-Merkzetteln ohne Zeitpunkt beginnt der Abstand beim ersten Lesen. Ein Fehler im eingeschränkten Abruf wird `ausgefallen` mit letzter guter Zahl; er verschiebt den Vollproben-Termin nicht und sperrt die Erholung nicht dauerhaft. Ein erfolgreicher eingeschränkter Lauf setzt die Reißleine ausdrücklich nicht zurück.
+  - Einschränkung im gespeicherten JSON: `kommentare_eingeschraenkt: true` in der **Hülle**, außerdem im eingeschränkten Datenobjekt und `kommentare_hinweis` je ausgelassenem Ticket. Der Schema-Prüfer verlangt diese Hinweise für alle ausgelassenen Kommentare, nicht für aktive Tickets mit gelesenen Kommentaren. Auch die Fehlerhülle zeigt die aktive Reißleine. Der spätere Seiten-Konsument muss den Hinweis anzeigen; Seiten-Bau ist nicht Teil dieser Nachbesserung. Ein kaputter oder unvollständiger Merkzettel (auch `{}`, falscher Typ oder kaputter Zeitpunkt) fällt ausschließlich als ungültige Ticket-Quelle aus; auch nach einem Timeout oder beim Nachlesen des vom Kindprozess geschriebenen Merkzettels bleibt der Fehler auf diese Quelle begrenzt. V2 bleibt die äußere Grenze. CLI-Beleg: Context7, `cli.github.com/manual/gh_api` (`--paginate --slurp`), `gh_issue_list` (`--limit`, `--label`) und `gh_issue_view` (`--json`), Abruf 2026-11-29; nur lesende Aufrufe, kein API-POST (Z5).
+- Eine beschädigte alte Quellenhülle wird als `ungueltig` ausschließlich für diese Quelle gespeichert (ohne erfundene letzte gute Daten). Andere Quellen laufen weiter und `index.json` wird erneuert; der folgende Lauf kann die reparierte Hülle regulär lesen.
+- `vergessen`: offene Fälle `vorschlaege`/`aufraeumen` aus Worker-Ablage (SQLite nur lesend), geparkte Tickets und fällige Wiedervorlagen aus ihren Fachpfaden. Offene Ideen kommen aus `gh issue list --label idee --state open --limit 1000 --json number`, dem auf #2618 ausdrücklich genannten Listenweg (Ticket nur lesend gegengeprüft am 2026-11-29); V17 bleibt laut geprüft. `alte_handgriffe` bleibt `null`: nicht fehlende Altersdaten, sondern eine noch nicht abgenommene Schwelle für „alt“ verhindert die Zählung; der Hinweis nennt diese Lücke ausdrücklich.
+- `modelle`: Tabelle A/B der Modell-Referenz und `eskalation.kandidaten` im isolierten Quellprozess (Import-Hang durch V2 begrenzt). `matrix` enthält ausschließlich Modelle mit Freigabe; `rollen` sind die Komma-Tokens der Spalte `freigabe`, nicht die Einsatz-Empfehlungen. Registry-Dateicache ist währenddessen ausgeschaltet; eine mögliche Rotations-Migration läuft nur auf einer Kopie im V9-Ausgabeort, nie auf der echten Rotation. Keine Ausfall-Ersatzliste. `hooks_skripte` liest Settings, prüft referenzierte Hüllen, zählt `.sh`-Hüllen und **alle** vorhandenen `scripts/*.py` (je Name einmal). Zweck: eigener Abschnitt über Index-Überschrift und Unterüberschriften **aller** Blätter in `docs/tech/scripts/`, auch unverlinkter; jede `- **Zweck:** …`-Zeile und jeder Absatz unter `## Zweck …` gehört nur seinem Abschnitt. Auch Einträge mit `scripts/x.py` ohne `python`-Präfix zählen. Die eigene Einzel-Fundstelle im Index geht vor einer Teilfunktion im fremden Blatt (z. B. Ticket-Sitzung vor Lande-Messung), eigene Unterabschnitte vor einem gemeinsamen Gruppen-Zweck. Beiläufige Dateinamen erhalten nie den Zweck des fremden Blatts. Hooks lesen Kopf-Docstring/Kopf-Kommentare der referenzierten Hülle; `statusMessage` ist Wartetext und kein Zweck. Ohne Dokumentation steht genau `Zweck nicht dokumentiert`. `zweck` ist strikt `str` nach §4, kein `null`, Dateiname oder Rohbefehl als Ersatz.
+- `herzschlag` (E18, Kachel `ro_herz`, 14. Quelle): nur lesend. Runner mit Label `ks-herzschlag` über `worker_runner.Leser.liste` (alle Seiten), wartende Läufe über `herzschlag._wartende_laeufe` (bei 100 gekürzt), Zustell-Protokoll `herzschlag.jsonl` mit eigener toleranter Zeilenlesung (beschädigte `
+`-Zeile gezählt, Endzeile ohne `
+` still, ab 120 s Alter sichtbar), Empfang über einen Aufruf `orca orchestration inbox --limit 1000 --full --json` (Zeitgrenze 8 s). `gh` und `orca` über die Nähte `KS_GH_BIN` und `KS_ORCA_BIN` von `scripts/herzschlag.py`; `scripts/herzschlag.py` und `worker_runner.py` bleiben unverändert (nur importiert). Fenster: `ZAEHL_FENSTER_S` 24 h, `FEHLER_FENSTER_S` 3 h. 15 Quellen (mit E20) = 4 V2-Wellen (V3 bleibt gültig). Prüfung: `tools/cockpit/pruefen_e15.py --nur P-Herzschlag`.
+- `mutation_trend` (E20, Kachel `te_mut`, 15. Quelle): nur lesend. Jüngstes nicht abgelaufenes Artefakt `mutation-trend` über `gh api repos/{owner}/{repo}/actions/artifacts?name=mutation-trend&per_page=100` (1 Liste) und `gh run download <lauf> -n mutation-trend -D <Arbeitsordner>` (1 Abruf), je Aufruf Zeitgrenze 30 s (`MUTATION_GH_SEKUNDEN`); Programm über die Naht `KS_GH_BIN` von `scripts/herzschlag.py`. Rechnen nur über `scripts/mutation_trend.py` (`verlauf_lesen`, `_prozent`, `_delta`, `FENSTER`), das unverändert bleibt; die Zeilenauswahl je Ziel ist die eine wiederholte Stelle und per Test gegen `tabelle` abgesichert. Arbeitsordner unter `<Ausgabeort>/.cockpit_arbeit/` wird nach dem Lauf gelöscht. Ausfall (kein/abgelaufenes Artefakt, Liste unvollständig, gh-Fehler, Verlauf beschädigt) endet als Quelle ausgefallen mit Grund und letzter guter Zahl; leerer Verlauf ist kein Ausfall. Höchstens 4 `core` und 1 `graphql` je Lauf (Messung 2026-12-08). 15 Quellen = 4 V2-Wellen (V3 bleibt gültig). Prüfung: `tools/cockpit/pruefen_e15.py --nur P-Mutation`.
+
+Dieser Eintrag steht entsprechend dem auf diese Datei begrenzten E2–E9-Auftrag hier; der übrige eingefrorene Katalog wird nicht umgebaut.
+
+**Aktueller Audit-Nachzug, 2026-11-29:** Checkpoint-/Faden-Ausnahmen werden an der Leser-Grenze mit Fehlerklasse im Text als `ohne_ende_ungeprueft` nur dem betroffenen Lauf zugeordnet (kein Ersatz-Erfolg). Ein zuordenbarer Quittungs-Formfehler bleibt ebenfalls ungeprüft. Nicht zuordenbare kaputte/unlesbare Dateien und unlesbare Verzeichnisse bleiben laut auf stderr und im zusätzlichen Diagnosefeld `graph.nicht_lesbar`; keine erfundene Welle oder Startzeit. Andere lesbare Läufe bleiben erhalten. **Schnittstellen-Ergänzung zum wörtlichen §4:** dieses optionale Diagnosefeld muss der spätere Seiten-Konsument als unvollständige Bestandsaufnahme zeigen; die festen Schema-Felder sind unverändert. Eine völlig kaputte JSON-Datei kann keinem Lauf zugeordnet werden. Die Kommentare überholter Quittungen werden weiterhin nicht gegen heutige Checkpoints geprüft. Vollabruf-Fehler der Ticket-Quelle werden bewusst nicht als Erfolg abgefangen: Regression fährt Leser → `main` → Sammler und belegt Ausfall nur von `tickets` bei weiterlaufender anderer Quelle und erneuertem Index. Sammler-Merkzettel-Behandlung, `body:null`, unverlinkte Katalog-Blätter und Testprozess-Zählung waren bereits gebaut und bleiben durch Regressionen abgedeckt. `leistung.stelle` ist bei gemessenen null wartenden Starts `null`, nicht eine beliebige Stelle mit leerer Queue; die gemessene Altersreihe bleibt unverändert.
+
+Verifikation: **191 Tests bestanden in 7,16 s**, Python 3.12.10 / pytest 9.1.1; alle vorhandenen Cockpit-Testdateien plus `test_worker_tafel.py`, `--durations=10`. Pyflakes für beide Skripte und `test_cockpit_quellen.py`: **keine Ausgabe, Exit 0**. Echte Lese-Messung direkt vor/nach dieser Änderung: „Zweck nicht dokumentiert“ **79 → 79** (die Katalog-Korrektur war bereits im Ausgangscommit vorhanden); `hooks_skripte` 0,022 → 0,028 s, 17 Hooks. `graph` **2,716 → 3,108 s**, 63 Arbeitsordner, 389 → 390 Quittungen (Bestandsdrift, kein kontrollierter Leistungsvergleich); nachher keine Lesediagnosen. `modelle` echt: 60 Basismodelle, 10 Freigaben, **10 Matrix-Zeilen**, Gemini 3.8 Flash ausschließlich `recon,routing` (Stand 2026-11-29; Gemini 3.8 Flash am 2026-12-04 ausgetragen, Ticket #3126). `leistung` über echten Quellenprozess und Sammler: `ok`, 0 wartende Starts, `stelle:null`, 3 Testprozesse. Proben schreiben ausschließlich in V9 (Nachprobe: eigener Ausgabeort `_runtime/cockpit_audit_followup`); kein Push, kein Landen. Registry-Hinweise bleiben sichtbar. Anti-Pflaster-Suche: kein `except Exception: pass`, kein nacktes `except: pass`; der breite Checkpoint-Guard liefert ausdrücklich Ungeprüft samt Fehlerklasse. Kein neues Zeit-/Mengenlimit. E8-Reißleinen-Laufzeit und `testlaeufe_aktiv` (0 bei erreichbarem Exporter, sonst `null`) gemäß Router-Gegenposition unverändert. Hook-Hüllen bleiben volle Befehlszeilen und Kopftexte ungekürzt: kein neuer, unbegründeter Kürzungswert. Browser-Anzeige und Folge-Audit sind nicht als bestanden behauptet. Bereit für Auditor: **ja**, mit ausdrücklich ausgewiesener Diagnosefeld-Ergänzung.
+
+**Nachprüfung Runde 3, 2026-11-29 (historischer Befund, durch diese Nachbesserung ersetzt):** Der eingeschränkte GraphQL-Kommentar-Sammelabruf scheiterte zweimal mit HTTP 502. Dieser Pfad ist entfernt; seine behauptete automatische Erholung war falsch. Health-Unterbudget, kaputte alte Hülle und SQLite-/Exit-0-Graphprüfung waren im Ausgangsstand bereits korrigiert und sind erneut durch Regressionstests geprüft.
+
+**Nachbesserung nach erneuter Prüfung, 2026-11-29:** 168 lokale Tests bestanden (alle Cockpit-Tests und `test_worker_tafel.py`, letzter Lauf 9,04 s); Pyflakes für beide Skripte und den geänderten Test: keine Ausgabe, Exit 0. Ein erster Testaufruf mit dem nicht vorhandenen Pfad `test_cockpit_schema.py` sammelte keine Tests; der vollständige Aufruf mit den tatsächlich vorhandenen Dateien wurde danach ausgeführt. Echte nur lesende Quellenprozesse unter `_runtime/cockpit_audit_r2` (eigener V9-Probeort, `KS_ABLAGE_ORDNER` nicht umgestellt): Vollabruf um 04:44 +01:00: 138 Tickets, 327.710 Bytes Ausgabe, 29,016 s, sieben Nachlesen mit 12,625 s. Eingeschränkt um 04:46 +01:00: 138 Tickets, 288.367 Bytes, 63,953 s, **63 aktive Tickets einzeln nachgelesen** (61,828 s), 60 davon mit Kommentaren, gültige Hülle mit Einschränkungsfeld. Beide unter V2/5 MB; der eingeschränkte Weg ist hier langsamer, aber korrekt und ohne Sammelsuche. Keine Schlussfolgerung über dauerhafte Laufzeit oder GitHub-Last aus einem Lauf. `hooks_skripte` gültig: 17 Hook-Einträge, 136 Skripte, alle Zwecke Strings, kein Hook ohne Dokumentation. Die vier CI-Skripte haben jeweils ihren eigenen Zweck, `park_wiedervorlage.py` wird aus der Unterüberschrift gefunden; `ticket_sitzung.py` aus seinem eigenen Blatt, nicht aus Lande-Messung/Code-Bild. `leistung` gültig: otelcol/prometheus/windows sowie Grafana/Langfuse oben, aktive Tests als Anzahl 1 (Regression prüft auch 3). `vergessen` gültig: neun offene Ideen aus der Marke der Sammelstelle.
+
+**Abhängigkeiten dieser Nachbesserung:** geändert nur `scripts/cockpit_quellen.py`, `scripts/cockpit_erzeuger.py`, `tests/test_cockpit_quellen.py`, dieser Eintrag. Konsumenten: Sammler-Schemata/Hüllen, `tests/test_cockpit_erzeuger.py`, späterer Seitenbau; externe Grenzen sind `gh list/view/api GET`, Prometheus/Health, Hook-Köpfe und Skriptkatalog. `worker_tafel.py`/`lage()` und seine Textausgabe bleiben unangetastet (E4 wird nicht erneut gebaut); `test_worker_tafel.py` läuft unverändert mit. Weitere Änderungen/Regeln/Settings/Hauptordner: **leer**. Wurzel-Fixes: Kommentar-Auswahl folgt der aktiven Marke, Zweck folgt dem eigenen Dokument-Abschnitt, Zahlen folgen den tatsächlich zählenden Reihen; kein Ersatzwert verdeckt diese Fehler.
+
+**Nachbesserung Runde 2, 2026-11-29 (ersetzt die frühere Gegenposition zur E8-Zuordnung):** Die aktuelle Router-Vorgabe verlangt beide echten Datenvergleiche **jetzt**. V13-Klammer am 2026-11-29, Sammler-Laufende `05:01:44.965655+01:00`: unabhängige `gh api -X GET search/issues -f q='repo:Hans-Henschel/kalter-stern is:issue is:open'`-Gesamtzahl A = B = Datei = **138**, unter V17 (1000). P-Nachlese: **7 von 138** Listen-Tickets mit mindestens 100 Kommentaren, #2678 (119), #2670 (100), #1358 (107), #1321 (114), #1123 (119), #903 (136), #867 (221). Für **alle sieben** sind die drei jüngsten IDs in gleicher Reihenfolge **A = B = Datei**, bereits in der ersten Klammer. Ablauf: unabhängige Quell-Aufrufe A → echter Sammler-Prozess der Ticket-Quelle → Quell-Aufrufe B → erst danach Datei lesen. Kein GitHub-Fehler, keine Wiederholung nötig. Damit sind die beiden E8-Datengegenproben nicht mehr offen; die spätere Darstellung im Browser wird hier ausdrücklich nicht als geprüft behauptet.
+
+Rohbelege (nur im eigenen, nicht versionierten Ausgabeort): `_runtime/w3/belege/audit_nachprobe/v13_runde1/` enthält `liste_A.json`, `zahl_A.json`, `zahl_B.json`, je `ticket_<nr>_A.json`/`ticket_<nr>_B.json`, `tickets_datei.json`, `messung.json` und stderr der Einzelaufrufe. `_runtime/w3/belege/audit_nachprobe/ergebnis.json` hält Vergleiche einschließlich aller IDs und Laufzeiten; der lesende Messlauf steht in `_runtime/w3/belege/audit_nachprobe.py`. P-Ticketlast: **29,781 s**, **328.195 Bytes** gekürzte Daten-Ausgabe, 3.432.083 Bytes Listen-Antwort; sieben V20-Nachlesen mit **14,047 s** Zusatzdauer einschließlich Kommentar-Verarbeitung. Unter V2 (120 s) und E8 (5 MB); Reißleine bleibt aus. Gegenposition zum Laufzeit-Einwand bleibt gemäß Router 3b: der eingeschränkte serielle Weg ist bei vielen aktiven Tickets nicht zwingend schneller; die frühere Messung 63,953 s gegen 29,016 s bleibt ein belegter Randbefund, kein Anlass für eine Abweichung vom geprüften E8-Weg.
+
+Weitere Wurzel-Fixes dieser Runde (`notwendigkeit: muss`, Router 3c): `leistung` unterscheidet eine leere Testprozess-Zählung bei nachweislich erreichbarem Windows-Exporter (`min(up{job="windows"}) == 1`, gleicher V13-Zeitpunkt) als **0** von fehlendem/ausgefallenem Exporter als **null**. Gezählt werden Prozesse der Rolle `tests`, nicht eine behauptete Zahl unabhängiger Test-Kommandos. Live: 0, Quelle `ok`; Ziele otelcol/prometheus/windows/Grafana/Langfuse oben. GitHub-`body: null` wird als leerer Text gelesen. Katalog-Listeneinträge mit `scripts/x.py` **ohne** `python`-Präfix liefern ihren dokumentierten Zweck. `graph` wählt die jüngste Quittung **je Arbeitsordner und Welle**, behält zusätzlich jeden nachweislich lebenden älteren Lauf sichtbar und nennt den Ordner im Text; gleichnamige Wellen in verschiedenen Ordnern verdecken einander nicht mehr. Nur die jüngste benötigt den Checkpoint-Blick; überholte Endmarken (z. B. ohne `finished_at`) werden nicht ausgewertet. Regression deckt Hauptordner + Arbeitsordner + älteren lebenden Lauf + fehlerhafte historische Endmarke ab. Echter Graph-Lauf: **3,250 s**, 63 Arbeitsordner, 344 Quittungen; der frühere 36-s-Befund ist kein kontrollierter Benchmark, die neue Laufzeit ist ein Einzelmesswert.
+
+Verifikation dieser Runde: **175 Tests bestanden in 9,26 s** (`python -m pytest tests/test_cockpit_quellen.py tests/test_cockpit_erzeuger.py tests/test_worker_tafel.py --durations=10`, Python 3.12.10, pytest 9.1.1). `python -m pyflakes scripts/cockpit_quellen.py scripts/cockpit_erzeuger.py tests/test_cockpit_quellen.py`: **keine Ausgabe, Exit 0**. Anti-Pflaster-Suche: kein `except Exception: pass`, kein nacktes `except: pass`, keine boolesche Testzählung und keine Kommentar-Sammelsuche. Echte Quellenprozesse: `hooks_skripte` 0,172 s, `graph` 3,250 s, `system` 0,266 s, `leistung` 0,281 s, `vergessen` 3,203 s, `modelle` 5,875 s, alle Hüllen `ok` (Wanduhr einschließlich Hüllen-Schreiben; Rohdateien unter `audit_nachprobe/sammler/assets/daten/`). Registry-Hinweise einschließlich unwirksamer Familien-Freigabe bleiben auf stderr sichtbar, keine Ausfall-Ersatzliste. API-Beleg: Context7 `/websites/prometheus_io`, offizieller Instant-Query-Vertrag mit GET und `time`, Abruf 2026-11-29. Nur die zwei Leser-/Testdateien und dieser Katalogeintrag wurden weiter geändert; Sammler bereits korrekt, daher diesmal unberührt. Plan-Papier, Worker-Lage/Textausgabe, fremde Skripte, Settings und Hauptordner bleiben unverändert. Abweichungen vom geprüften Plan: keine neue; kein Abschlussurteil für die gesamte Welle. Bereit für Auditor: **ja**.
+
+> Kanonischer Katalog der **operativen / Bau-System-Skripte** (Wartung, Integrität, Sicherheit, Git-Mechanik). Der Kern (`AGENTS.md`) führt nur einen Kurzindex und verweist hierher.
+>
+> **Eingefrorener Index (W2, #2304):** Dieser Katalog ist nur noch Inhaltsverzeichnis; der Text je Abschnitt steht in `docs/tech/scripts/<nr>_<skript>.md`. **Neues Skript = neue Datei in `docs/tech/scripts/`, keine Zeile hier.** Die Überschriften (auch `§1`, `§4`, `§12` aus `AGENTS.md`) bleiben unverändert.
+>
+> **Abgrenzung:** Die ~180 Python-Dateien im Repo-Wurzelordner (`routes_*`, `regie_*`, `pipeline_*`, Provider-Module …) sind die **App selbst** und gehören NICHT hierher → siehe Skill `ks-project-structure`.
+
+## Lastwächter — `scripts/lastwaechter.py` *(GL-17C, #3458)*
+
+Text: [docs/tech/scripts/11s_lastwaechter.md](scripts/11s_lastwaechter.md) — meldet
+schwere Prozesse ohne passenden Halter; kein Eingreifen. Enthält den vorbereiteten
+Handgriff für `\KS_lastwaechter` (nicht installiert).
+
+## Ort-Unabhängigkeit und Umzugs-Probe — fünf Skripte *(W-KSBAU-8, #3608)*
+
+Ablauf des echten Umzugs (#3517) als Schritt-Liste: `docs/referenz/REFERENZ_Umzug_KS_SYSTEM_ORT.md`. Je Skript Zweck, Dry-run, Risiko, Rollback, Beispiel:
+
+- `scripts/ks_aussen_bindungen.py` (Außen-Zähler, 8.1): [docs/tech/scripts/11t_ks_aussen_bindungen.md](scripts/11t_ks_aussen_bindungen.md)
+- `scripts/ks_ort_git.py` (Git-Schicht, 8.2): [docs/tech/scripts/11u_ks_ort_git.md](scripts/11u_ks_ort_git.md)
+- `scripts/ks_ort_abgleich.py` (Abgleich, 8.3 bis 8.7): [docs/tech/scripts/11v_ks_ort_abgleich.md](scripts/11v_ks_ort_abgleich.md)
+- `scripts/ks_claude_verlauf.py` (Claude-Verlauf, 8.8): [docs/tech/scripts/11w_ks_claude_verlauf.md](scripts/11w_ks_claude_verlauf.md)
+- `scripts/ks_umzugs_probe.py` (Umzugs-Probe, 8.9): [docs/tech/scripts/11x_ks_umzugs_probe.md](scripts/11x_ks_umzugs_probe.md)
+
+## Produkt/Papier-Sortierung — `scripts/ks_bau_sortierung.py` *(W-KSBAU-3.1, #3545)*
+
+Text (Zweck, Aufruf, Exit-Codes, Risiko, Rückweg und Tests): [docs/tech/scripts/11y_ks_bau_sortierung.md](scripts/11y_ks_bau_sortierung.md)
+
+## Probe-Export — `scripts/ks_bau_export.py` *(W-KSBAU-3.2, #3545)*
+
+Text (Zweck, Aufruf, Exit-Codes, Risiko, Rückweg und Tests): [docs/tech/scripts/11z_ks_bau_export.md](scripts/11z_ks_bau_export.md)
+
+## 1. Standard-Checks (Befehle, keine Skripte)
+
+Text: `docs/tech/scripts/1_standard_checks_befehle_keine_skripte.md`
+
+## 1c. Code-Bilder — `scripts/code_bild.py` *(SYS-CODEBILD-01, ZIEHER-1)*
+
+Text: `docs/tech/scripts/1c_code_bild.md`
+
+## 2. Secret-Scan — `scripts/secret_scan.py` *(SYS-03a, neu)*
+
+Text: `docs/tech/scripts/2_secret_scan.md`
+
+## 3. Hook-Verifikation — `scripts/check_hooks.sh` *(SYS-03a, neu; Prüfumfang seit W-SPERRABRISS-E4N und W-ABBAU-11)*
+
+Text: `docs/tech/scripts/3_check_hooks.md`
+
+## 3c. Helfer-Start-Erinnerung (PreToolUse) — `scripts/hooks/helferstart_erinnerung.py` + Anlasser `helferstart_erinnerung.sh` *(SYS-PAPIERLAST-01 REST-3 E1)*
+
+Text: `docs/tech/scripts/3c_helferstart_erinnerung.md`
+Einlass `helfer` (GL-2e #2860): meldet sich als Rang 2 im Einlass und wartet ab 80 % wie jede Stelle; fail-open bei Zählfehlern. Tests isolieren `KS_START_DIR` und `KS_TOR_TEXTFILE_DIR` in Wegwerf-Ordnern.
+
+## 3d. Einordnungs-Wächter (PreToolUse) — `scripts/hooks/einordnung_waechter.py` + `einordnung_waechter.sh` *(W-RG-4, #1308)*
+
+Text: `docs/tech/scripts/3d_einordnung_waechter.md`
+Prüft und schreibt nur `loeschen`, `kern_regel_pfad` und `ziel_karte_feld` (sichere Treffer), dazu Lücken-Meldungen, Feld-Störungen und Abstürze; der Regel-Kern (`scripts/einordnung.py`) trägt seit #2916 nur noch diese drei Regeln. Ein sicherer Treffer sperrt (Hook-Ausgabe `deny`, Exit 0; `kern_regel_pfad` nur bei Halte-Tafel `h4 = an`), berechtigte Aktionen laufen über eine Handgriff-Zeile, Fehler lassen durch.
+
+## 4. Git-/Merge-/Lock-Orchestrierung *(SYS-03b = SYS-05b-3, gebaut 2026-06-10)*
+
+Text: `docs/tech/scripts/4_git_merge_lock_orchestrierung_sys_03b_sy.md`
+
+`welle_merge.py` prüft den Vortest vor dem Einreihen; bei `KS_VORTEST=aus` setzt es `ks-notweg` für die Mergify-Regel `notweg`. Auch Burst nutzt die Vorprüfung.
+
+## 5. Hygiene-Checks 2–26 (ohne 4, 7, 9, 14, 15, 16, 23) — `scripts/hygiene_checks.py` *(SYS-05b-1, neu; Checks 7, 9 und 15 entfallen (W-ABBAU-9, W-ABBAU-6); Checks 1 und 16 entfallen (W-ABBAU-5b); Checks 17–19 = SYS-DOCGUARD-01; Check 20 = SYS-NEUTRAL-CHOREO; Check 21 = SYS-NEUTRAL-SKILLS; Check 23 = SYS-DOCFLUSS-VERTRAG-01; Check 24 = SYS-BETRIEBSBELEG-01; Check 25 = SYS-GRAPH-PLANPHASE-01 E5a; Check 26 = SYS-DOCWACHT-01 BW5-5)*
+
+Text: `docs/tech/scripts/5_hygiene_checks.md`
+
+## 6. Doc-Sweep-Engine *(entfernt mit W-ABBAU-4C)*
+
+Text: `docs/tech/scripts/6_doc_sweep_engine_entfernt_mit_w_abbau_4c.md`
+
+## 7. Ledger-Schnitt *(entfernt mit R6, #1980)*
+
+Text: `docs/tech/scripts/7_ledger_schnitt_entfernt_mit_r6_1980.md`
+
+## 8. Gegencheck-Adapter (modellneutral) — `scripts/gegencheck.py` *(W-NEU-WIRING-1, 2026-07-23; loest den Codex-Review-Adapter ab)*
+
+Text: `docs/tech/scripts/8_gegencheck.md`
+
+## 8b. Kontra-Station — `scripts/kontra.py` *(W-KONTRA-1 / SYS-KONTRA-01, 2026-08-05)*
+
+Text: `docs/tech/scripts/8b_kontra.md`
+
+## 8e. Verborgene Abschluss-Probe — `scripts/holdout_probe.py`
+
+Text: `docs/tech/scripts/8e_holdout_probe.md`
+
+## 9. Bau-Adapter (modellneutral) — `scripts/build.py` + `scripts/cli_adapter.py` *(W-NEU-ADAPTER-SLIM-1 / W-NEU-WIRING-1)*
+
+Text: `docs/tech/scripts/9_build.md`
+
+`scripts/bau_umfang.py`: `vorher()`/`messen()` beobachten den einzelnen erfolgreichen Bau-Lauf; `nachtragen(..., t0=...)` ergänzt nur dessen Bau-Bericht-Zeile um `umfang`, Erststand im GraphState, ohne Block Leerfall, Fehler nur auf stderr (kein Bau-Tor, keine neue Zustandsdatei).
+Append (`build.py`) und Ersetzen (`bau_umfang.nachtragen`) verwenden dieselbe `bericht_sperre()` auf dem vorhandenen Berichtsordner: Windows benannter Kernel-Mutex, POSIX `flock` des Ordners, keine Sperrdatei. Wartewert: ohne Zeitlimit (`WaitForSingleObject(INFINITE)` laut Win32-Dokumentation bzw. `LOCK_EX`); Folge: konkurrierende kurze Datei-Transaktionen warten auf Freigabe, nicht auf eine Stoppuhr. `brief-skelett --touches scripts` schreibt Modulnamen als `scripts/`, damit der vorhandene Block-Leser sie erkennt.
+
+**Ausgabe-Vertrag bei Adapter-Abbruch (#3340):** Im Zweig `adapter_exit != 0`
+schreibt `build.py` vor Exit 1 nur beim Grund `still` (`adapter_puls.GRUND_STILL`)
+als letzte nicht leere stdout-Zeile ein JSON-Objekt mit `adapter_exit` (int),
+`abbruch_grund` (`"still"`), `abbruch_beleg` (str), `cli` und `model`. Bei allen
+anderen Gründen (`notbremse`, `kreist`, Anbieter-Fehler, Exit 4/5) schreibt
+`build.py` keine JSON-Zeile auf stdout (Vertrag `tests/test_build_pi_a6_beispiele.py`
+Beispiel 2: "Fehlerwege bleiben Fehler, keine Erfolgs-JSON-Zeile"). Statuszeilen
+der Ausfallzählung (`[befunde] …`, `scripts/build.py:2141`, `scripts/befunde.py:1622`)
+können dort stehen; Leser dürfen nur die JSON-Zeile auswerten. Die stderr-Fehlermeldung bleibt unverändert;
+Geheimnis-Riegel, Kontingent-Ende (Exit 7), Exit 3 und Erfolgsausgabe bleiben
+unverändert.
+Der Graph transportiert den Grund als `bau_adapter_abbruch`: nur Exit 1 mit
+`still` und einem Commit dieser Runde zählt wie Exit 3 mit Runden-Commit als
+Bau-Ergebnis; Test und Audit entscheiden weiter. Fehlender/unlesbarer Grund
+oder fehlender Runden-Commit behält die bisherige Fehlerwertung.
+
+## 9b. Anbieter-Handweg stillgelegt (#3360, 2026-12-02)
+
+Text: `docs/tech/scripts/9b_anbieter_handweg_stillgelegt.md`
+
+## 10. Sitzungs-Programm *(entfällt)*
+
+Text: `docs/tech/scripts/10_sitzungs_programm_entfaellt.md`
+
+## 10e. Gedächtnis-Index + Regel-Lookup — `scripts/regeln_index.py` *(SYS-NEUTRAL-REST B3; Verb `lookup` = SYS-SKILL-SKRIPT-01 W3, 2026-08-16)*
+
+Text: `docs/tech/scripts/10e_regeln_index.md`
+
+## 10f. Brief-Preflight-Tore — `scripts/brief_preflight.py` *(W-GH-2a = SYS-GATE-HARD-01 Phase 2; `memory-lookup`/`brief-skelett`/`self-check` = SYS-SKILL-SKRIPT-01 W5b-1a; `cross-grep`/`mockup-check` = W5b-1b, 2026-08-20; verkleinert W-SPERRABRISS-E5, W-ABBAU-3, W-ABBAU-9)*
+
+Text: `docs/tech/scripts/10f_brief_preflight.md`
+
+`brief-skelett --klasse <N> --touches <…>` (oder ENV `TOUCHES`) schreibt den Block „Berührte Dateien“; `self-check` Punkt 23 meldet fehlende/leere Blöcke als `⟳ BEDINGT`, ohne den Exit zu verschärfen.
+
+## 10b. Ziel-Verzeichnis am Bau-Adapter — `scripts/cli_adapter.py run` *(SYS-BAUSYSTEM-01 S1-1, 2026-08-15)*
+
+Text: `docs/tech/scripts/10b_cli_adapter.md`
+
+## 10d. Ziel-Verzeichnis an Bau und Ablauf-Graph *(SYS-BAUSYSTEM-01 S1-2, 2026-08-15)*
+
+Text: `docs/tech/scripts/10d_ziel_verzeichnis_an_bau_und_ablauf_graph.md`
+
+## 10d-2. Welle-Start über den Graphen — `scripts/graph_starter.py` *(Eintrag neu 2026-10-24)*
+
+Start-Angaben: Ohne `--plan-auftrag` ist `--plan-modell MODELL|keins` bei Kontra, Treue oder Plan-Gegencheck im Teil (auch Voll-Lauf) Pflicht; `keins` braucht `--plan-modell-grund "Wortlaut"`, der in der Lauf-Zeile erscheint. Mit Plan-Auftrag ist eine zusätzliche Modell-Angabe nur bei Gleichheit mit dem Schreib-Modell erlaubt; ein Grund ohne `keins` wird abgewiesen.
+
+Text: `docs/tech/scripts/10d_2_graph_starter.md`
+
+## 10c-3. Projekt einrichten — `scripts/projekt_einrichten.py` *(SYS-ZIELBILD-01 W-FREMDKOPIE-3, 2026-11-01)*
+
+Text: `docs/tech/scripts/10c_3_projekt_einrichten.md`
+
+## 10c-4. Papier-Umzug — `scripts/papier_umzug.py` *(SYS-SCHLANK-01 E3b, Ticket #1397, neu 2026-11-08)*
+
+Text: `docs/tech/scripts/10c_4_papier_umzug.md`
+
+## 11. Wurzel-Auflöser — `scripts/wurzeln.py` *(SYS-BAUSYSTEM-01 S0-2, neu 2026-08-15)*
+
+Text: `docs/tech/scripts/11_wurzeln.md`
+
+Seit W-KSBAU-2 (#3544): `python scripts/wurzeln.py` zeigt fünf `[wurzeln]`-Zeilen (neu `papier_root`) und fünf `[ort]`-Zeilen; neue Schalter `--papier-root`, `--system-ort` (`KS_SYSTEM_ORT`). Vertrag: `docs/referenz/REFERENZ_Wurzel-Vertrag.md` §7.
+
+## 11b. Weg-Leser und Ticket-Erkennung — `scripts/set_schalter.py` *(Weg-Schalter je Set abgebaut, SYS-SCHLANK-01 L7; Graph-Schalter abgebaut, W-ABBAU-11)*
+
+Text: `docs/tech/scripts/11b_set_schalter.md`
+
+## 11c. Ticket-Sitzung — `scripts/ticket_sitzung.py` *(SYS-SCHLANK-01 W3, E3.2, neu 2026-10-20)*
+
+Text: `docs/tech/scripts/11c_ticket_sitzung.md`
+
+`landen` fährt im Bau-System keinen lokalen Vortest oder Kern-Test mehr; Fremd-Projekte behalten ihren lokalen Testlauf.
+
+`ci_testweg.py vortest-waehlen` wählt den Vortest-Runner (lokal oder GitHub-Rechner ab 45 % Startlast). Der PR-Workflow `.github/workflows/ks-vortest.yml` führt seit GL-5 Landung 3 eine **Prüfreihe** statt der Diff-Auswahl-Tests aus: `python -m pre_commit run --hook-stage manual --from-ref origin/main --to-ref <Kopf-SHA> -v` (Hooks `vortest-*` und ruff/Großdatei in `.pre-commit-config.yaml`, Kleber `scripts/vortest_hook.py`; Summe der Prüfschritte ohne Auslöser höchstens rund eine Minute; Kern-Test und Testlisten-Vergleich laufen nur bei Auslöser, dann darüber und in `vortest_zeiten.py` gesondert ausgewiesen). Er läuft mit `KS_VORTEST=an`; `aus` oder ungesetzt schaltet ihn ab. Alle Hooks laufen auf beiden Wegen; das frühere hosted Überspringen von Docwacht, `papier_check` und Befund-Schutz ist zurückgebaut (Lauf 45504543941: sie liefen hosted wirklich und grün). Hosted stellt der Workflow das venv-Python über `GITHUB_PATH` voran und prüft es (PyYAML), und cacht pip und `PRE_COMMIT_HOME`. `python scripts/vortest_zeiten.py summe --log <datei>` rechnet die Sekunden je Prüfung zusammen (Job-Zusammenfassung), `python scripts/vortest_zeiten.py zeiten --laeufe 20` wertet die letzten Läufe über die Jobs-Schnittstelle aus; `python scripts/befunde_schutz.py --ohne-tests ...` ist die Befund-Schutz-Fassung der Reihe. `testgate_klassen.py diff-auswahl` bleibt unbenutzt bis zum Rückbau (GL5-E13, geparkt).
+Kern-Test: Hook `vortest-kerntest` (`files: ^AGENTS\.md$`, ohne `always_run`) startet `tests/test_kernumbau3_beispiele.py` nur, wenn `AGENTS.md` im Bereich geändert ist (Hans 2026-11-25; Laufzeit 12 s, Auslöser 25 von 346 PRs), sonst „Skipped“.
+
+Testlisten-Vergleich: Hook `vortest-testliste` (`always_run`, Vorfilter `ci_testliste_vergleich.testliste_verdacht`) vergleicht die Testlisten von Basis und Kopf samt `Test-entfernt:`-Trailern nur, wenn der PR Tests entfernt oder umbenennt (sonst „übersprungen“, 0,4 s); mit Verdacht 63–155 s (155 s im kalten Erstlauf; Klon-Messung 2026-11-25).
+
+Von Hand: in einem Wegwerf-Ordner `git reset --soft <Basis>`, dann der obige Befehl mit `--to-ref <Kopf-SHA>` (Schrumpf-Prüfung, Fenster-Verbot und Secret-Datei-Schutz lesen den Index; der Kleber bricht sonst mit Exit 1 ab). `landen --nur-pruefen` startet diese Prüfer nicht.
+
+## 11c-2. Messweg der Ziel-Karte — `scripts/schlank_messung.py` *(SYS-SCHLANK-01 E4.2, neu 2026-10-22)*
+
+Text: `docs/tech/scripts/11c_2_schlank_messung.md`
+
+## 11c-3. Board-Abgleich — `scripts/board_abgleich.py` *(W-TS-10 / Ticket #970, neu 2026-11-01)*
+
+Text: `docs/tech/scripts/11c_3_board_abgleich.md`
+
+## 11c-4. Nachzug von main (Chef und Mini) — `scripts/nachzug.py` *(SYS-NACHZUG-02, 2026-11-17)*
+
+Text: `docs/tech/scripts/11c_4_nachzug.md`
+
+## 11c-5. Tempo-Ableitung — `scripts/tempo_ableitung.py` *(SYS-ZEITGEFUEHL-01 W-ZG-1 / Ticket #1556, neu 2026-11-08)*
+
+Text: `docs/tech/scripts/11c_5_tempo_ableitung.md`
+
+## 11c-6. Neutaktung der Parks — `scripts/park_neutaktung.py` *(SYS-ZEITGEFUEHL-01 W-ZG-3 / Ticket #1558, Einmal-Werkzeug, neu 2026-11-10)*
+
+Text: `docs/tech/scripts/11c_6_park_neutaktung.md`
+
+## 11c-7. Halte-Tafel — `scripts/halte_tafel.py` *(SYS-HALTE-TAFEL-01 W-HT-2 / Ticket #1866, neu 2026-11-13)*
+
+Text: `docs/tech/scripts/11c_7_halte_tafel.md`
+
+## 11d. Testgate-Schalter *(entfernt mit W-TESTGATE-LOKAL-ABBAU-1, 2026-10-30)*
+
+Text: `docs/tech/scripts/11d_testgate_schalter_entfernt_mit_w_testgat.md`
+
+## 11e. Bauplan-Wächter: Halt und Notausgang — `scripts/docwacht_bauplan_waechter.py` *(SYS-DOCWACHT-01 BW-5, W-DOCWACHT-BW5-BAU-1, 2026-10-24)*
+
+Text: `docs/tech/scripts/11e_docwacht_bauplan_waechter.md`
+
+## 11f. Kontext-Schwellen und Sitzungs-Kennung — `scripts/kontext_fuellstand.py --schwellen` *(Halt 7 des Kerns; W-RG-9)*
+
+Text: `docs/tech/scripts/11f_kontext_fuellstand.md`
+
+## 11g0. Programm-Inventar und Neuerungen — W10-E4 (#1858)
+
+Text: `docs/tech/scripts/11g0_programm_inventar_und_neuerungen.md`
+
+## 11g. Worker-Routine Aufräumen — `scripts/worker_aufraeumen.py` *(SYS-WORKER-01 W1-E2, #1840, neu 2026-11-13)*
+
+Text: `docs/tech/scripts/11g_worker_aufraeumen.md` — archiviert (E7.11d), #2678: `_archive/scripts/worker_aufraeumen.py` (Stand vor dem Archivieren; Routine in `docs/worker/zeitplan.json` abgeschaltet)
+
+## 11h. Worker-Starter — `scripts/worker_start.py` *(SYS-WORKER-01 W1, #1840, neu 2026-11-13)*
+
+Text: `docs/tech/scripts/11h_worker_start.md` — darin Abschnitt 11h-3: Orca-Bot-Wecker `scripts/worker_automationen.py` (#3028)
+
+## 11m. Worker-Routine Vorschläge — `scripts/worker_vorschlaege.py` *(SYS-WORKER-01 W2-E2, #1845, neu 2026-11-15)*
+
+Text: `docs/tech/scripts/11m_worker_vorschlaege.md`
+
+## 11i. Worker-Routine PR-Tag — `scripts/worker_pr_tag.py` *(SYS-WORKER-01 W4, #1899, neu 2026-11-14)*
+
+Text: `docs/tech/scripts/11i_worker_pr_tag.md`
+
+## 11j. Worker-Routine Systemzustand — `scripts/worker_systemzustand.py` *(SYS-WORKER-01 W6-E1, #1901, neu 2026-11-14)*
+
+Text: `docs/tech/scripts/11j_worker_systemzustand.md`
+
+## 11k. Worker-Routine Toter Code — `scripts/worker_deadcode.py` *(SYS-WORKER-01 W9, #1904, neu 2026-11-14)*
+
+Text: `docs/tech/scripts/11k_worker_deadcode.md`
+
+## 11l. Worker-Routine Wackler — `scripts/worker_wackler.py` *(SYS-WORKER-01 W3, #1898, neu 2026-11-14)*
+
+Text: `docs/tech/scripts/11l_worker_wackler.md`
+
+W13 (#2807): additive Tabellen `wackler_lauf`, `wackler_test`, `wackler_fix` in `worker.sqlite` (Schema bleibt 2) und Tafel-Befehl `python scripts/worker_tafel.py fall-fix <test> <commit>` (Fix-Zeitpunkt für die Nachmessung); Einzelheiten im Text oben.
+
+## 11m. Worker-Routine Pakete — `scripts/worker_pakete.py` *(SYS-WORKER-01 W5-E1, #1900, neu 2026-11-15)*
+
+Text: `docs/tech/scripts/11m_worker_pakete.md`
+
+## 11n. Worker-Newsfeed Schritt 0 — `scripts/worker_newsfeed.py` *(SYS-WORKER-01 W7-E2, #1902)*
+
+Text: `docs/tech/scripts/11n_worker_newsfeed.md`
+
+## 11o. Worker-Routine Regeln — `scripts/worker_regeln.py` *(SYS-WORKER-01 W8, #1903, neu 2026-11-15)*
+
+Text: `docs/tech/scripts/11o_worker_regeln.md`
+
+W14 (#2974): getrennte Paar-Prüfung (gleiche erste Lage ∪ zwei gemeinsame Pfade), Auftrag `docs/worker/regeln-paare.md`; Programm-Rangfolge Kern/Bindung vor Modell-Rangfolge, auch bei wiederholten Modell-Stufen 1/2 bleibt der belegte Widerspruch erhalten. Offene Paar-Fälle vor allen Modell-Aufrufen einmal nur lesend laden; Lesefehler beendet den Lauf vor der Modell-Arbeit. Ungültige Paar-Antworten nur als Abdeckungszahl, keine Warnliste je Paar. Einzel-Auftrag und Starter-Vertrag bleiben getrennt; keine automatische Schließung.
+
+## 12. Befund-Akten-Werkzeug — `scripts/befunde.py` *(SYS-BEFUNDAKTEN-01; `loesen`/`archiv --geloest` = W4-Rest, 2026-08-28)*
+
+Text: `docs/tech/scripts/12_befunde.md`
+
+## 12a. Befund-Schutz der schnellen Text-Spur — `scripts/befunde_schutz.py` *(SYS-MERGE-RUND-01 W1 E1, #2304, neu 2026-11-16)*
+
+Text: `docs/tech/scripts/12a_befunde_schutz.md`
+
+## 12b. Prüfreihe 2 — Mess-Läufer, Abdichtung und lokaler Server — `scripts/bench/gobias/gobias_messung.py` + `scripts/bench/pruefreihe2/lokal_server_start.ps1` *(W-PR2-ABDICHTUNG-AGLEICH-1 E4–E5, 2026-10-30)*
+
+Text: `docs/tech/scripts/12b_gobias_messung.md`
+
+## 12c. Tempo-Messreihe lokale Modelle — `scripts/bench/tempo_1169/tempo_lauf.py` *(Ticket #1169, 2026-11-04)*
+
+Text: `docs/tech/scripts/12c_tempo_lauf.md`
+
+## 13. Kontext-Füllstand — `scripts/kontext_fuellstand.py` *(W-KONTEXT-MESSWEG-1, neu 2026-10-22)*
+
+Text: `docs/tech/scripts/13_kontext_fuellstand.md`
+
+## 14. Bewertung der Spuren — `scripts/langfuse_bewertung.py` *(W-LANGFUSE-BEWERTUNG-1 E1, neu 2026-10-26)*
+
+Text: `docs/tech/scripts/14_langfuse_bewertung.md`
+
+## 15. CI-Skripte des GitHub-Testlaufs — `ci_teststufe.py` · `ci_nur_docs.py` · `ci_testliste_vergleich.py` · `ci_tests_vergessen.py` *(SYS-SCHLANK-01 W3b E3b.3a / E3b.4b / E3b.4d)*
+
+Text: `docs/tech/scripts/15_ci_skripte_des_github_testlaufs.md`
+
+`scripts/runner_zustand.py ist|abgleich` (#3127 E5): Runner-Metadaten und Soll-Abgleich,
+nur meldend, Exit immer 0; Aufrufe, Grenzen und Rückweg in §15g der Detail-Datei.

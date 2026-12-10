@@ -1,0 +1,70 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": [
+    "regeln/bei-regel-kern-und-memory-pflege/regel_prioritaeten_skala_p0_p3_2026-11-15_ticket-1978.md"
+  ],
+  "mcp": {
+    "context7": {
+      "type": "remote",
+      "url": "https://mcp.context7.com/mcp",
+      "enabled": true
+    },
+    "notion": {
+      "enabled": false
+    },
+    "fal-ai": {
+      "enabled": false
+    },
+    "magnific": {
+      "enabled": false
+    },
+    "klingai": {
+      "enabled": false
+    }
+  },
+  "permission": {
+    "read": {
+      "*": "allow",
+      "*.env": "deny",
+      "*.env.*": "deny",
+      "*.env.example": "allow",
+      "*.env.sample": "allow",
+      "*.env.template": "allow",
+      "*.env.tpl": "allow",
+      "*.env.dist": "allow",
+      "*.env.default": "allow",
+      "*.env.defaults": "allow",
+      "*.key": "deny",
+      "G:/config.txt": "deny",
+      "~/.pi/agent/auth.json": "deny"
+    },
+    "bash": {
+      "*": "allow",
+      "*pruef_stufe.py herabsetzen*": "deny",
+      "*pruef_stufe herabsetzen*": "deny"
+    },
+    "edit": {
+      "*": "allow",
+      "*/Bau_System/*": "deny"
+    },
+    "external_directory": {
+      "*": "allow",
+      "**/AppData/Local/Temp/opencode/**": "allow",
+      "**/.local/share/opencode/tool-output/**": "allow",
+      "**/site-packages/**": "allow",
+      "G:/00_AI_Projekte/01_Bau_System/Bau_System/*": "allow",
+      "G:/00_AI_Projekte/01_Bau_System/Bau_System_set-r/*": "allow",
+      "G:/00_AI_Projekte/01_Bau_System/Bau_System_set-r-*/*": "allow"
+    },
+    "doom_loop": "allow",
+    "task": "deny",
+    "question": "deny"
+  },
+  "tools": {
+    "question": false
+  },
+  "small_model": "commandcode/deepseek/deepseek-v4.1-flash",
+  "plugin": [
+    "@devtheops/opencode-plugin-otel"
+  ]
+}

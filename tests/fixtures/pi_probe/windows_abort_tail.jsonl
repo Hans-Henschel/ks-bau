@@ -1,0 +1,2 @@
+{"type":"tool_execution_start","toolCallId":"call_UBuKl6w2b1uEo0AoxHQ1KdsR|fc_0905c8238ceceb31016ad1492aaf5887d28f2e89be03ef60f8","toolName":"bash","args":{"command":"sleep 60","timeout":null}}
+{"type":"tool_execution_update","toolCallId":"call_UBuKl6w2b1uEo0AoxHQ1KdsR|fc_0905c8238ceceb31016ad1492aaf5887d28f2e89be03ef60f8","toolName":"bash","args":{"command":"sleep 60","timeout":null},"partialResult":{"content":[]}}

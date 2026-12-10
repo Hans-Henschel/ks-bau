@@ -1,0 +1,1061 @@
+#!/usr/bin/env python3
+"""Halte-Tafel (SYS-HALTE-TAFEL-01, W-HT-2, Ticket #1866): Lese- und Schreib-Werkzeug der Tafel.
+
+Reine Stdlib. Zweck: Je Halt-Schalter steht eine Stellung `an` | `semi` | `aus` - eine Tafel fuer alle
+Tickets, je Ticket abweichend moeglich, Start ueberall `an`.
+
+Aufruf:
+  python scripts/halte_tafel.py zeigen <nr> [<schluessel>]
+      ohne Schluessel: je Schluessel eine Zeile `<schluessel>: <stellung> (<herkunft>)`;
+      mit Schluessel: nur die Stellung. Meldungen stehen auf stderr.
+  python scripts/halte_tafel.py setzen [--ticket <nr>] <schluessel>=<stellung> --wortlaut "<Hans' Wortlaut>"
+                                       --fundort "<Chat|Task|https://github.com/...>" [--dry-run]
+      ohne --ticket: globale Umstellung (Kommentar am Tafel-Ticket + Tabelle im Ticket-Text nachziehen);
+      mit --ticket: Abweichung nur fuer dieses Ticket (Kommentar am Ticket). --dry-run gibt den Kommentar nur aus.
+      Geprueft wird die Form des Wortlauts und des Fundorts, nicht die Herkunft.
+  W-HT-3 (Ticket #1867), Exit 2 = Formfehler ohne Schreiben (Meldung nennt das Feld), 1 = gh-Fehler/Obergrenze/Ticket nicht lesbar:
+  python scripts/halte_tafel.py protokoll --ticket N --schluessel S --stellung semi|aus --frage T --wahl T --grund T
+                                          --rueckholweg T --gegencheck T [--verworfen T]   (`mehrdeutig` und `zielkarte` sind fest an, kein Schalter)
+      Gegencheck: `Grund + Lauf-Kennung + Urteile` oder `entfällt, weil kein Grund`; setzt die Marke `halte-offen`.
+  python scripts/halte_tafel.py handgriff --ticket N --handgriff T --vorbereitet T --warum T
+  python scripts/halte_tafel.py abhaken --ticket N --zeile <kommentar-nr> --wortlaut T [--zurueckgeholt]
+      nimmt die Marke weg, wenn keine offene Zeile am Ticket bleibt.
+  python scripts/halte_tafel.py offen      Markdown-Liste aller offenen Zeilen (offene UND geschlossene Tickets, Marke `halte-offen`)
+  python scripts/halte_tafel.py messen --seit JJJJ-MM-TT
+      je Halt an Hans eine Zeile `Halt #<nr> <datum> Stopp (N) … zulässig|nicht erfüllt|Stellung unbekannt`; Stellung zum
+      Zeitpunkt: Ticket-Abweichung vor Tafel-Journal vor `an`, jeweils nicht juenger als der Halt; nicht lesbar = unbekannt.
+
+Traeger (Scope-Wahl S1): Quelle ist das Kommentar-Journal. Je Schluessel gilt die juengste Kommentar-Zeile
+`Halte-Tafel: <schluessel>=<stellung>` (mehrere Paare je Zeile, durch Leerzeichen oder Komma getrennt); nur
+Kommentare zaehlen, deren ERSTE Zeile ab dem ersten Zeichen so beginnt (Leerraum am Ende wird ignoriert).
+Fundort bei `setzen`: `Chat`, `Task` oder ein Kommentar-Link `https://github.com/<owner>/<repo>/issues|pull/<nr>#issuecomment-<nr>`. Vorrang: juengste Zeile am Ticket > juengste Zeile am
+Tafel-Ticket > `an`. Der Ticket-Text des Tafel-Tickets ist nur die Anzeige-Tabelle.
+
+Schluessel: h4 h5 h7 start beispiele abschluss sonstig. Halt 2, echte Mehrdeutigkeit (`mehrdeutig`) und Ziel-Karten-Abnahme
+(`zielkarte`) sind fest an und haben keinen Schalter (Kern, Halte-Tafel).
+
+Exit-Codes: 0 gelesen/geschrieben (auch bei nicht lesbarer Tafel - dann alle `an`, mit Meldung) ·
+2 Formfehler (unbekannter Schluessel, Halt 2, ungueltige Stellung, leerer Wortlaut, ungueltiger Fundort) ohne
+jedes Schreiben · 1 Schreib-Fehler von gh (Kommentar oder Tabelle nicht geschrieben; die Meldung sagt, was fehlt).
+
+Systemgrenze S2 (einziger Fallback, Netz): Ist die Tafel ODER das Ticket nicht lesbar (gh-Fehler,
+Zeitueberschreitung, unlesbare Antwort, `comments` fehlt oder ist keine Liste), gilt fuer jede Zeile `an`
+(Herkunft Grundstellung), mit Meldung `Tafel|Ticket nicht lesbar, alle an (<Grund>)`. Ein `aus` oder `semi` entsteht nie aus einem Fehler;
+ungueltige Werte oder Schluessel in einer Journal-Zeile werden ignoriert und gemeldet.
+
+Tafel-Nummer: Konstante TAFEL_TICKET, ueberschreibbar per Umgebungsvariable KS_HALTE_TAFEL_TICKET (Tests).
+gh laeuft ueber die eine Naht welle_merge._gh_befehl() (KS_GH_BIN).
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+SKRIPTE = Path(__file__).resolve().parent
+if str(SKRIPTE) not in sys.path:
+    sys.path.insert(0, str(SKRIPTE))
+
+SCHLUESSEL = ("h4", "h5", "h7", "start", "beispiele", "abschluss", "sonstig")
+# K1 (#1981, Kern-Entwurf Halte-Tafel): fest an wie Halt 2, kein Schalter; gelten vor jeder Zeile, auch vor `sonstig`.
+FESTE_SCHLUESSEL = ("mehrdeutig", "zielkarte")
+STELLUNGEN = ("an", "semi", "aus")
+GRUND_STELLUNG = "an"
+TAFEL_TICKET = "1894"
+TAFEL_ENV = "KS_HALTE_TAFEL_TICKET"
+# Wert: 8 s. Quelle: ticket_sitzung.WIEDER_GH_ZEIT (Hook-Grenze 15 s in .claude/settings.json).
+# Folge: haengt gh, gilt "Tafel nicht lesbar, alle an"; ohne eigenes Netzlimit bliebe der Lese-Aufruf offen.
+LESE_ZEIT = 8
+# Wert: 60 s. Quelle: ticket_sitzung.GH_ZEITLIMIT (gleiche Grenze fuer schreibende gh-Aufrufe).
+# Folge: ein haengender Schreibaufruf endet laut mit Exit 1.
+SCHREIB_ZEIT = 60
+_ZEILE = re.compile(r"^Halte-Tafel:\s*(.*)$")
+_PAAR = re.compile(r"^([^=\s]+)=([^=\s]+)$")
+_TABELLE_ZEILE = re.compile(r"^(\|\s*(%s)\s*\|.*\|\s*)(an|semi|aus)(\s*\|\s*)$" % "|".join(SCHLUESSEL))
+_FUNDORT_LINK = re.compile(r"^https://github\.com/[^/\s]+/[^/\s]+/(issues|pull)/\d+#issuecomment-\d+$")
+
+
+def tafel_gilt(env=None, *, wurzel=None):
+    """Claude unveraendert; sonst nur belegter lokaler Orca-Chat im selben Worktree.
+
+    Die Umgebung liefert nur den Suchschluessel, nie die Freigabe. Ein show-Abruf
+    ueber die bestehende Naht/STARTER_ABFRAGE_ZEIT (1,3 s, M30a) ohne Retry;
+    Ausfall oder uneindeutige Identitaet bedeutet alle Halte an.
+    """
+    env = os.environ if env is None else env
+    if "CLAUDECODE" in env:
+        return True
+    import orca_ticket
+    kennung = env.get(orca_ticket.SESSION_VAR, "").strip()
+    if not kennung:
+        return False
+    import ticket_sitzung
+    try:
+        daten = orca_ticket.Naht().orca(
+            "agent", "show", "orca_session_id:" + kennung,
+            zeit=ticket_sitzung.STARTER_ABFRAGE_ZEIT)
+    except orca_ticket.Abbruch as exc:
+        print("Halte-Tafel: Orca-Identitaet nicht lesbar, alle an (%s)" % exc, file=sys.stderr)
+        return False
+    orte = daten.get("places") if isinstance(daten, dict) else None
+    if (not isinstance(daten, dict) or daten.get("orcaSessionId") != kennung
+            or daten.get("kind") != "chat" or not isinstance(orte, list)
+            or len(orte) != 1):
+        print("Halte-Tafel: Orca-Identitaet nicht eindeutig, alle an", file=sys.stderr)
+        return False
+    ort = orte[0]
+    if (not isinstance(ort, dict) or ort.get("orcaSessionId") != kennung
+            or ort.get("kind") != "chat" or ort.get("hostId") != "local"
+            or ort.get("agent") not in ("codex", "pi", "opencode")):
+        print("Halte-Tafel: kein belegter lokaler Orca-Chat, alle an", file=sys.stderr)
+        return False
+    # Vorhandener Pfadvertrag: ticket_sitzung._starter_nummer_abfragen und
+    # orca_ticket.starter_nummer: worktreeId = <repo-id>::<pfad>.
+    worktree = ort.get("worktreeId")
+    repo, trenner, pfad = worktree.partition("::") if isinstance(worktree, str) else ("", "", "")
+    try:
+        passt = (bool(repo) and bool(trenner) and os.path.isabs(pfad)
+                 and orca_ticket.norm(pfad) == orca_ticket.norm(
+                     SKRIPTE.parent if wurzel is None else wurzel))
+    except (OSError, ValueError) as exc:  # Orca-Pfad/Dateisystem an der Systemgrenze
+        print("Halte-Tafel: Orca-Worktree nicht pruefbar, alle an (%s)" % exc, file=sys.stderr)
+        return False
+    if not passt:
+        print("Halte-Tafel: Orca-Worktree passt nicht, alle an", file=sys.stderr)
+        return False
+    return True
+
+
+def tafel_nr():
+    return (os.environ.get(TAFEL_ENV) or "").strip() or TAFEL_TICKET
+
+
+def _gh(args, zeit, eingabe=None):
+    """gh-Aufruf an der Systemgrenze: (stdout, None) oder (None, Grund). Kein Wurf, keine Wiederholung."""
+    import welle_merge as wm
+    try:
+        p = subprocess.run([*wm._gh_befehl(), *args], capture_output=True, text=True, encoding="utf-8",
+                           timeout=zeit, cwd=str(SKRIPTE), input=eingabe)
+    except subprocess.TimeoutExpired:
+        return None, "gh ohne Antwort nach %d s" % zeit
+    except (OSError, ValueError) as exc:
+        return None, "gh nicht startbar: %s" % exc
+    if p.returncode != 0:
+        return None, "gh endete mit Exit %d: %s" % (p.returncode, (p.stderr or p.stdout).strip()[:200])
+    return p.stdout, None
+
+
+def ticket_lesen(nr, zeit=LESE_ZEIT):
+    """Text und Kommentare eines Tickets: (daten, None) oder (None, Grund)."""
+    import json
+    roh, grund = _gh(["issue", "view", str(nr), "--json", "body,comments"], zeit)
+    if roh is None:
+        return None, grund
+    try:
+        daten = json.loads(roh)
+        if not isinstance(daten, dict):
+            raise ValueError("Antwort ist kein Objekt")
+        komm = daten.get("comments")
+        if not isinstance(komm, list) or not all(isinstance(k, dict) for k in komm):
+            raise ValueError("comments nicht lesbar")
+        texte = [daten.get("body")] + [k.get("body") for k in komm]
+        if not all(t is None or isinstance(t, str) for t in texte):
+            raise ValueError("Text nicht lesbar")
+    except ValueError as exc:
+        return None, "Antwort von gh nicht lesbar: %s" % exc
+    daten["comments"] = komm
+    return daten, None
+
+
+def tafel_lesen(zeit=LESE_ZEIT):
+    return ticket_lesen(tafel_nr(), zeit)
+
+
+def journal_lesen(kommentare):
+    """Juengste gueltige Stellung je Schluessel aus den Kommentaren: ({schluessel: stellung}, [meldungen])."""
+    stand, meldungen = {}, []
+    # Reihenfolge der API ist zeitlich; sortiert wird nur stabil nach createdAt, damit "juengste gilt" nie raet.
+    for k in sorted(kommentare, key=lambda c: str(c.get("createdAt") or "")):
+        erste = ((k.get("body") or "").replace("\r\n", "\n").split("\n") or [""])[0].rstrip()
+        treffer = _ZEILE.match(erste)
+        if not treffer:
+            continue
+        for wort in re.split(r"[\s,]+", treffer.group(1).strip()):
+            if not wort:
+                continue
+            paar = _PAAR.match(wort)
+            schluessel, stellung = (paar.group(1).lower(), paar.group(2).lower()) if paar else (None, None)
+            if schluessel in SCHLUESSEL and stellung in STELLUNGEN:
+                stand[schluessel] = stellung
+            else:
+                meldungen.append("Halte-Tafel-Zeile (%s): '%s' ungueltig, ignoriert"
+                                 % (str(k.get("createdAt") or "?")[:10], wort))
+    return stand, meldungen
+
+
+def wirksam(ticket_daten, tafel_daten, ticket_grund=None, tafel_grund=None):
+    """Wirksame Stellung je Schluessel: ({schluessel: (stellung, herkunft)}, [meldungen]).
+
+    Tafel oder Ticket nicht lesbar (daten None): alle `an` (S2), mit Meldung; ein `aus`/`semi` entsteht nie aus einem Fehler."""
+    meldungen = []
+    alle_an = {s: (GRUND_STELLUNG, "Grundstellung") for s in SCHLUESSEL}
+    if tafel_daten is None:
+        meldungen.append("Tafel nicht lesbar, alle an (%s)" % tafel_grund)
+        return alle_an, meldungen
+    if ticket_daten is None:
+        meldungen.append("Ticket nicht lesbar, alle an (%s)" % ticket_grund)
+        return alle_an, meldungen
+    tafel, m = journal_lesen(tafel_daten["comments"])
+    meldungen += ["Tafel: " + x for x in m]
+    ticket, m = journal_lesen(ticket_daten["comments"])
+    meldungen += ["Ticket: " + x for x in m]
+    erg = {}
+    for s in SCHLUESSEL:
+        if s in ticket:
+            erg[s] = (ticket[s], "Ticket")
+        elif s in tafel:
+            erg[s] = (tafel[s], "Tafel")
+        else:
+            erg[s] = (GRUND_STELLUNG, "Grundstellung")
+    return erg, meldungen
+
+
+def tafel_zeile(erg, meldungen, tafel_daten, tafel_grund):
+    """Eine Zeile fuer `ticket_sitzung.py wieder` (Pflicht in der Kurzform)."""
+    if tafel_daten is None:
+        return "Halte-Tafel: nicht lesbar, alle an (%s)" % tafel_grund
+    gruppen = []
+    for st in STELLUNGEN:
+        namen = [s + (" (Ticket)" if erg[s][1] == "Ticket" else "") for s in SCHLUESSEL if erg[s][0] == st]
+        if namen:
+            gruppen.append("%s: %s" % (st, ", ".join(namen)))
+    if all(v[0] == "an" for v in erg.values()):
+        zeile = "Halte-Tafel: alle an"
+    else:
+        zeile = "Halte-Tafel: " + " · ".join(gruppen)
+    if meldungen:
+        zeile += " · Hinweis: " + "; ".join(meldungen)
+    return zeile
+
+
+def _nr_pruefen(roh):
+    nr = str(roh).strip().lstrip("#")
+    return nr if nr.isdigit() else None
+
+
+def _schluessel_pruefen(roh):
+    """(schluessel, None) oder (None, Fehlertext)."""
+    s = str(roh).strip().lower()
+    if s in ("h2", "2"):
+        return None, "Halt 2 hat keinen Schalter (nicht rueckholbare Wirkung bleibt immer Halt)."
+    if s in FESTE_SCHLUESSEL:
+        return None, "'%s' ist fest an und hat keinen Schalter (wie Halt 2; Kern, Halte-Tafel)." % s
+    if s not in SCHLUESSEL:
+        return None, "unbekannter Schluessel '%s' (gueltig: %s)" % (roh, ", ".join(SCHLUESSEL))
+    return s, None
+
+
+def stellung(nr, schluessel):
+    """Wirksame Stellung eines Schluessels: (stellung, herkunft, meldungen). Unlesbar -> ("an", ..., [Meldung]) (S2)."""
+    tafel, tafel_grund = tafel_lesen()
+    ticket, ticket_grund = ticket_lesen(nr)
+    erg, meldungen = wirksam(ticket, tafel, ticket_grund, tafel_grund)
+    return erg[schluessel][0], erg[schluessel][1], meldungen
+
+
+def rand_stellungen(nr, schluessel, gilt, herkunft=None):
+    """Tafel-Systemgrenze fuer Verbraucher: {schluessel: stellung}. Jede Meldung/jeder Lesefehler/jede ungueltige
+    Stellung setzt ALLE angefragten Schluessel auf `an`, ebenso `gilt` falsch oder `nr` None (Zeile auf stderr).
+    Ein leerer Text als `nr` wird wie jede Kennung an den Stellungsleser gegeben.
+
+    gh-Limits wie `stellung` (Lesen 8 s). `herkunft` (optional, dict) bekommt je Schluessel die Quelle.
+    """
+    alle_an = {s: GRUND_STELLUNG for s in schluessel}
+    if not gilt or nr is None:
+        sys.stderr.write("[HALTE-TAFEL] gilt nicht oder keine Ticket-Kennung; alle an\n")
+        return alle_an
+    werte, quellen, meldungen = {}, {}, []
+    try:
+        for s in alle_an:
+            wert, quelle, hinweise = stellung(nr, s)
+            meldungen.extend(hinweise)
+            if wert not in STELLUNGEN:
+                meldungen.append("ungueltige Stellung: %s" % wert)
+            werte[s], quellen[s] = wert, quelle
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        meldungen.append("Tafel nicht lesbar: %s" % exc)
+    if meldungen:
+        sys.stderr.write("[HALTE-TAFEL] alle an: %s\n" % "; ".join(meldungen))
+        return alle_an
+    if herkunft is not None:
+        herkunft.update(quellen)
+    return werte
+
+
+def cmd_zeigen(args):
+    nr = _nr_pruefen(args.nr)
+    if nr is None:
+        print("FEHLER: Ticket-Nummer '%s' ist keine Zahl." % args.nr, file=sys.stderr)
+        return 2
+    schluessel = None
+    if args.schluessel is not None:
+        schluessel, fehler = _schluessel_pruefen(args.schluessel)
+        if fehler:
+            print("FEHLER: " + fehler, file=sys.stderr)
+            return 2
+    tafel, tafel_grund = tafel_lesen()
+    ticket, ticket_grund = ticket_lesen(nr)
+    erg, meldungen = wirksam(ticket, tafel, ticket_grund, tafel_grund)
+    for m in meldungen:
+        print(m, file=sys.stderr)
+    if schluessel is not None:
+        print(erg[schluessel][0])
+        return 0
+    for s in SCHLUESSEL:
+        print("%s: %s (%s)" % (s, erg[s][0], erg[s][1]))
+    return 0
+
+
+def _kommentar_text(schluessel, stellung, wortlaut, fundort):
+    return "Halte-Tafel: %s=%s\nWortlaut Hans: „%s“\nFundort: %s" % (schluessel, stellung, wortlaut, fundort)
+
+
+def _tabelle_nachziehen(body, global_stand):
+    """Stellungs-Spalte der Anzeige-Tabelle aus dem Journal nachziehen: (neuer_text, fehlende_schluessel)."""
+    gefunden, zeilen = set(), (body or "").replace("\r\n", "\n").split("\n")
+    for i, z in enumerate(zeilen):
+        t = _TABELLE_ZEILE.match(z)
+        if t:
+            gefunden.add(t.group(2))
+            zeilen[i] = t.group(1) + global_stand.get(t.group(2), GRUND_STELLUNG) + t.group(4)
+    return "\n".join(zeilen), [s for s in SCHLUESSEL if s not in gefunden]
+
+
+def cmd_setzen(args):
+    fehler = []
+    paar = _PAAR.match((args.paar or "").strip())
+    schluessel = stellung = None
+    if not paar:
+        fehler.append("Form `<schluessel>=<stellung>` erwartet, bekommen: '%s'" % args.paar)
+    else:
+        schluessel, f = _schluessel_pruefen(paar.group(1))
+        if f:
+            fehler.append(f)
+        stellung = paar.group(2).strip().lower()
+        if stellung not in STELLUNGEN:
+            fehler.append("Stellung '%s' ungueltig (gueltig: an, semi, aus)" % paar.group(2))
+    wortlaut = " ".join((args.wortlaut or "").split())
+    if not wortlaut:
+        fehler.append("--wortlaut fehlt oder ist leer (Hans' Wortlaut ist Pflicht)")
+    fundort = (args.fundort or "").strip()
+    if fundort.lower() in ("chat", "task"):
+        fundort = fundort.capitalize()
+    elif not _FUNDORT_LINK.match(fundort):
+        fehler.append("--fundort muss `Chat`, `Task` oder ein Kommentar-Link (https://github.com/<owner>/<repo>/issues|pull/<nr>#issuecomment-<nr>) sein")
+    ticket = None
+    if args.ticket is not None:
+        ticket = _nr_pruefen(args.ticket)
+        if ticket is None:
+            fehler.append("--ticket '%s' ist keine Zahl" % args.ticket)
+    if fehler:
+        for f in fehler:
+            print("FEHLER: " + f, file=sys.stderr)
+        print("Nichts geschrieben.", file=sys.stderr)
+        return 2
+    ziel = ticket or tafel_nr()
+    text = _kommentar_text(schluessel, stellung, wortlaut, fundort)
+    if args.dry_run:
+        print("DRY-RUN: Kommentar an Ticket #%s%s:\n%s" % (ziel, "" if ticket else " (Tafel, global)", text))
+        return 0
+    import absender_vormerkung
+    absender_vormerkung.vormerken(ziel, text)
+    _, grund = _gh(["issue", "comment", ziel, "--body-file", "-"], SCHREIB_ZEIT, eingabe=text)
+    if grund:
+        print("FEHLER: Kommentar an #%s nicht geschrieben: %s" % (ziel, grund), file=sys.stderr)
+        return 1
+    print("Kommentar an #%s geschrieben: %s=%s" % (ziel, schluessel, stellung))
+    if ticket:
+        return 0
+    daten, grund = ticket_lesen(ziel, SCHREIB_ZEIT)
+    if daten is None:
+        print("FEHLER: Kommentar steht, Tabelle im Ticket-Text von #%s nicht nachgezogen (nicht lesbar: %s). "
+              "Quelle ist das Kommentar-Journal; die Anzeige-Tabelle von Hand angleichen." % (ziel, grund),
+              file=sys.stderr)
+        return 1
+    stand, _ = journal_lesen(daten["comments"])
+    neu, fehlend = _tabelle_nachziehen(daten.get("body"), stand)
+    if fehlend:
+        print("FEHLER: Kommentar steht, Tabelle in #%s hat keine Zeile fuer: %s. Nicht geschrieben; "
+              "Anzeige-Tabelle von Hand angleichen." % (ziel, ", ".join(fehlend)), file=sys.stderr)
+        return 1
+    if neu != (daten.get("body") or "").replace("\r\n", "\n"):
+        _, grund = _gh(["issue", "edit", ziel, "--body-file", "-"], SCHREIB_ZEIT, eingabe=neu)
+        if grund:
+            print("FEHLER: Kommentar steht, Tabelle in #%s nicht geschrieben: %s" % (ziel, grund), file=sys.stderr)
+            return 1
+        print("Tabelle in #%s nachgezogen." % ziel)
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------
+# W-HT-3 (Ticket #1867): Protokoll-Zeile, Abhak-Ansicht, Messung
+# ---------------------------------------------------------------------------------------------
+MARKE = "halte-offen"
+# Wert: 8 parallele Leser. Quelle: eigene Wahl (Netz-Hoeflichkeit, kein belegter Schaden bei 8; ungemessen).
+# Folge: `messen` liest viele Tickets; ohne Parallelitaet wuerde die Messung bei ~150 Tickets mehrere Minuten dauern.
+LESER_PARALLEL = 8
+GEGENCHECK_ENTFAELLT = "entfällt, weil kein Grund"
+PROTOKOLL_FELDER = (("frage", "Frage"), ("wahl", "Wahl"), ("grund", "Grund"),
+                    ("rueckholweg", "Rückholweg"), ("gegencheck", "Gegencheck"))
+HANDGRIFF_FELDER = (("handgriff", "Handgriff"), ("vorbereitet", "Vorbereitet"), ("warum", "Warum nur Hans"))
+# Halt-Nummer -> Schalter. Halt 2 hat keinen Schalter (fest an); die uebrigen Nummern ohne Schalter sind
+# "Stellung unbekannt", nie geraten.
+HALT_SCHALTER = {"4": "h4", "5": "h5", "7": "h7", "8": "abschluss"}
+HALT_FEST = ("2",)
+# Stichwort-Naeherung fuer `Wartet auf Hans:` ohne Nummer (Zuordnung ungemessen, als Naeherung ausgewiesen).
+FEST = "fest"  # Stichwort-Zuordnung auf einen festen Halt: kein Schalter, zulaessig
+STICHWORTE = (("mehrdeutig", FEST), ("ziel-karte", FEST), ("zielkarte", FEST),
+              ("abnahme", "beispiele"), ("beispiel", "beispiele"), ("abschluss", "abschluss"),
+              ("schließen", "abschluss"), ("archiv", "abschluss"), ("kontext", "h7"), ("compact", "h7"),
+              ("kern", "h4"), ("regel", "h4"), ("start", "start"))
+SONSTIG = "sonstig"
+_FELD = re.compile(r"^(Frage|Wahl|Grund|Rückholweg|Gegencheck|Verworfen|Zustand|Handgriff|Vorbereitet|Warum nur Hans):\s*(.*)$")
+_KOPF_PROTOKOLL = re.compile(r"^## Halt-Protokoll (\d{4}-\d{2}-\d{2}) \(ticket-(\d+)\) — (\S+) · (semi|aus)\s*$")
+_KOPF_HANDGRIFF = re.compile(r"^## Handgriff-Vorbereitung (\d{4}-\d{2}-\d{2}) \(ticket-(\d+)\)\s*$")
+_KOPF_ABHAKEN = re.compile(r"^## Halt-Abhaken \d{4}-\d{2}-\d{2} \(ticket-(\d+)\) — Zeile (\d+) · (abgehakt|zurückgeholt)\s*$")
+# `Stopp (N)` und die echte Korpus-Form `Stopp (4)+(5)` (beliebig viele `+(N)`): Gruppe 1 = alle Klammern zusammen.
+_STOPP = re.compile(r"^[\s>*_-]*Stopp (\([^)\n]+\)(?:\s*\+\s*\([^)\n]+\))*)", re.M)
+_KLAMMER = re.compile(r"\(([^)\n]+)\)")
+_WARTET = re.compile(r"^\s*Wartet auf Hans:", re.I)
+# Pflicht-Form "nichts offen": `Wartet auf Hans: Nichts` (session_workflow.md Punkt 1 der Stand-Notiz und Punkt 5 des
+# Entscheid-Kommentars: "genau `Wartet auf Hans: Nichts`"). Gross/klein egal, Leerraum und Satzpunkt am Ende erlaubt. Kein Halt.
+_WARTET_NICHTS = re.compile(r"^\s*Wartet auf Hans:\s*Nichts\s*\.?\s*$", re.I)
+_WARTET_NUMMERN = re.compile(r"Stopp (\(\d+\)(?:\s*\+\s*\(\d+\))*)|^\s*Wartet auf Hans:\s*(?:Halt\s*)?(\(\d+\)(?:\s*\+\s*\(\d+\))*)", re.I)
+_DATUM = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _einzeilig(text):
+    return " ".join(str(text or "").split())
+
+
+def _erste_zeile(body):
+    return ((body or "").replace("\r\n", "\n").split("\n") or [""])[0].rstrip()
+
+
+def _kommentare_lesen(nr, zeit=LESE_ZEIT, repo=""):
+    """Alle Kommentare eines Tickets seitenweise (`gh api --paginate --slurp`): (liste, None) oder (None, Grund).
+    Eintrag: {id, createdAt, body, url}. Ein nicht lesbarer Teil macht das ganze Ticket nicht lesbar (nie eine Teilmenge).
+    `repo` = `owner/name` eines fremden Ticket-Repos; leer = Repo des Projekts."""
+    import json
+    ziel = repo if repo else "{owner}/{repo}"
+    roh, grund = _gh(["api", "repos/%s/issues/%s/comments?per_page=100" % (ziel, nr), "--paginate", "--slurp"], zeit)
+    if roh is None:
+        return None, grund
+    try:
+        daten = json.loads(roh)
+        if not isinstance(daten, list):
+            raise ValueError("Antwort ist keine Liste")
+        flach = []
+        for x in daten:
+            flach += x if isinstance(x, list) else [x]
+        aus = []
+        for i, c in enumerate(flach):
+            if not isinstance(c, dict):
+                raise ValueError("Kommentar %d ist kein Objekt" % i)
+            # Pflichtfelder: fehlt eines oder ist es leer, ist die ganze Antwort nicht lesbar (nie ein leerer Link, keine Auslassung)
+            kid = c.get("id")
+            if isinstance(kid, bool) or not isinstance(kid, (int, str)) or not str(kid).strip():
+                raise ValueError("Kommentar %d ohne lesbare id" % i)
+            for feld in ("html_url", "created_at", "body"):
+                if not isinstance(c.get(feld), str) or not c[feld].strip():
+                    raise ValueError("Kommentar %d (id %s) ohne lesbares Feld %s" % (i, kid, feld))
+            aus.append({"id": str(kid).strip(), "createdAt": c["created_at"], "body": c["body"], "url": c["html_url"]})
+    except ValueError as exc:
+        return None, "Antwort von gh nicht lesbar: %s" % exc
+    return aus, None
+
+
+# Wert: 100 je Seite. Quelle: GitHub-Hoechstwert je Seite (`first:101` -> EXCESSIVE_PAGINATION, Commit 5b8d17f52).
+# Folge: keine Obergrenze der Ticketzahl, je 100 Tickets eine Seite; alle Seiten muessen in SCHREIB_ZEIT passen.
+_TICKET_ABFRAGE = ("query($owner:String!,$name:String!,$endCursor:String){repository(owner:$owner,name:$name)"
+                   "{issues(first:100,after:$endCursor%s){totalCount pageInfo{hasNextPage endCursor} "
+                   "nodes{number state title url}}}}")
+
+
+def _ticket_liste(label=None):
+    """ALLE Tickets (offen und geschlossen, optional nur mit Marke `label`) per GraphQL, seitenweise bis zum Ende:
+    (liste, None) oder (None, Grund). Vollstaendigkeit wird bewiesen, nie angenommen (seitenweises
+    Vollstaendigkeits-Muster): totalCount auf allen Seiten gleich, Nummern eindeutig, gelesen >= totalCount,
+    letzte Seite hasNextPage false - sonst nie eine Teilliste."""
+    import json
+    marken_filter = ",labels:[%s]" % json.dumps(label) if label else ""
+    roh, grund = _gh(["api", "graphql", "--paginate", "--slurp", "-F", "owner={owner}", "-F", "name={repo}",
+                      "-f", "query=" + _TICKET_ABFRAGE % marken_filter], SCHREIB_ZEIT)
+    if roh is None:
+        return None, grund
+    liste, total, weiter = [], None, True
+    try:
+        seiten = json.loads(roh)
+        if not isinstance(seiten, list) or not seiten:
+            raise ValueError("keine Seitenliste")
+        for i, seite in enumerate(seiten):
+            verb = seite
+            for schluessel in ("data", "repository", "issues"):
+                verb = verb.get(schluessel) if isinstance(verb, dict) else None
+            info = verb.get("pageInfo") if isinstance(verb, dict) else None
+            if not (isinstance(info, dict) and isinstance(info.get("hasNextPage"), bool)
+                    and type(verb.get("totalCount")) is int and isinstance(verb.get("nodes"), list)
+                    and all(isinstance(t, dict) and type(t.get("number")) is int for t in verb["nodes"])):
+                raise ValueError("Seite %d ist keine Ticket-Liste" % (i + 1))
+            if total is None:
+                total = verb["totalCount"]
+            elif verb["totalCount"] != total:
+                raise ValueError("Ticket-Liste wechselte beim Lesen (totalCount %d auf Seite 1, %d auf Seite %d)"
+                                 % (total, verb["totalCount"], i + 1))
+            liste += verb["nodes"]
+            weiter = info["hasNextPage"]
+    except ValueError as exc:
+        return None, "Antwort von gh nicht lesbar: %s" % exc
+    if weiter:
+        return None, "Ticket-Liste endet mit hasNextPage=true - unvollstaendig gelesen"
+    if len({t["number"] for t in liste}) != len(liste):
+        return None, "Ticket-Liste enthaelt doppelte Nummern (Seitenverschiebung beim Lesen?)"
+    if len(liste) < total:
+        return None, "Ticket-Liste unvollstaendig: %d gelesen, GitHub meldet %d (totalCount)" % (len(liste), total)
+    return liste, None
+
+
+def _gegencheck_ok(text):
+    """Gegencheck-Feld: `entfällt, weil kein Grund` oder `Grund + Lauf-Kennung + Urteile` (mindestens drei Teile mit `+`)."""
+    t = _einzeilig(text)
+    if t == GEGENCHECK_ENTFAELLT:
+        return True
+    return len([p for p in t.split("+") if p.strip()]) >= 3
+
+
+def _felder(body):
+    erg = {}
+    for z in (body or "").replace("\r\n", "\n").split("\n"):
+        t = _FELD.match(z)
+        if t and t.group(1) not in erg:
+            erg[t.group(1)] = t.group(2).strip()
+    return erg
+
+
+def _zeilen_aus(kommentare):
+    """(zeilen, geschlossen): Protokoll- und Handgriff-Zeilen in Zeitfolge; geschlossen = Menge der abgehakten Kommentar-Nrn."""
+    zeilen, geschlossen = [], set()
+    for k in sorted(kommentare, key=lambda c: str(c.get("createdAt") or "")):
+        kopf = _erste_zeile(k["body"])
+        t = _KOPF_PROTOKOLL.match(kopf)
+        if t:
+            zeilen.append({"art": "protokoll", "k": k, "datum": t.group(1), "schluessel": t.group(3), "stellung": t.group(4)})
+            continue
+        if _KOPF_HANDGRIFF.match(kopf):
+            zeilen.append({"art": "handgriff", "k": k})
+            continue
+        t = _KOPF_ABHAKEN.match(kopf)
+        if t:
+            geschlossen.add(t.group(2))
+    return zeilen, geschlossen
+
+
+def offene_links(nr, repo="", zeit=LESE_ZEIT):
+    """Offene Protokoll- und Handgriff-Zeilen EINES Tickets (gleiche Lese- und Abhak-Logik wie `offen`):
+    ([Kommentar-Link, ...], None) oder (None, Grund). Nur Information fuer den Landen-PR, nie ein Tor."""
+    kommentare, grund = _kommentare_lesen(nr, zeit, repo)
+    if kommentare is None:
+        return None, grund
+    zeilen, geschlossen = _zeilen_aus(kommentare)
+    return [z["k"]["url"] for z in zeilen if z["k"]["id"] not in geschlossen], None
+
+
+def protokoll_zeile_pruefen(nr, kommentar_nr, schluessel, stellung, ziffer, repo="", zeit=LESE_ZEIT):
+    """Belegt die Sitzungs-Abnahme: steht an Ticket `nr` die Protokoll-Zeile `kommentar_nr` mit Schluessel und
+    Stellung, nennt ihr Grund-Feld die Pruefziffer `ziffer` als eigenes Wort und ist sie nicht zurueckgeholt?
+    (True, None) oder (False, Grund). Nur lesend (ein `_kommentare_lesen`, keine Wiederholung); nicht lesbar ist
+    nie True."""
+    kommentare, grund = _kommentare_lesen(nr, zeit, repo)
+    if kommentare is None:
+        return False, "Protokoll-Zeile %s nicht pruefbar, Ticket-Kommentare nicht lesbar: %s" % (kommentar_nr, grund)
+    kid = str(kommentar_nr)
+    if not any(k["id"] == kid for k in kommentare):
+        return False, "Protokoll-Zeile %s am Ticket nicht gefunden" % kid
+    zeilen, _ = _zeilen_aus(kommentare)
+    treffer = [z for z in zeilen if z["k"]["id"] == kid]
+    if not treffer or treffer[0]["art"] != "protokoll":
+        return False, "Kommentar %s ist keine Halt-Protokoll-Zeile" % kid
+    zeile = treffer[0]
+    if zeile["schluessel"] != schluessel:
+        return False, ("Protokoll-Zeile %s: Schluessel weicht ab (Zeile: %s, erwartet: %s)"
+                       % (kid, zeile["schluessel"], schluessel))
+    if zeile["stellung"] != stellung:
+        return False, ("Protokoll-Zeile %s: Stellung weicht ab (Zeile: %s, erwartet: %s)"
+                       % (kid, zeile["stellung"], stellung))
+    # `_zeilen_aus` fasst abgehakt und zurueckgeholt zusammen; nur zurueckgeholt entwertet die Zeile.
+    for k in kommentare:
+        t = _KOPF_ABHAKEN.match(_erste_zeile(k["body"]))
+        if t and t.group(2) == kid and t.group(3) == "zurückgeholt":
+            return False, "Protokoll-Zeile %s ist zurückgeholt" % kid
+    if not re.search(r"(?<!\w)%s(?!\w)" % re.escape(ziffer), _felder(zeile["k"]["body"]).get("Grund", "")):
+        return False, "Protokoll-Zeile %s nennt die Prüfziffer %s des Blocks nicht" % (kid, ziffer)
+    return True, None
+
+
+def _voll(z):
+    """Vollstaendigkeits-Urteil einer Protokoll-Zeile: alle Felder gefuellt, Gegencheck in Form (`mehrdeutig` ist fest an, kein Schalter; das Pflichtfeld Verworfen entfällt)."""
+    f = _felder(z["k"]["body"])
+    pflicht = ["Frage", "Wahl", "Grund", "Rückholweg", "Gegencheck", "Zustand"]
+    return all(f.get(n) for n in pflicht) and _gegencheck_ok(f["Gegencheck"])
+
+
+def _formfehler(fehler):
+    for f in fehler:
+        print("FEHLER: " + f, file=sys.stderr)
+    print("Nichts geschrieben.", file=sys.stderr)
+    return 2
+
+
+MARKE_FEHLT = 3   # intern: Kommentar steht, nur die Marke fehlt (nach aussen als Exit 1, siehe `_nach_aussen`)
+
+
+def _nach_aussen(rc):
+    """Kommandozeilen-Exit: der interne Code MARKE_FEHLT (3) wird wie bisher zu 1."""
+    return 1 if rc == MARKE_FEHLT else rc
+
+
+def _schreiben_mit_marke(nr, text, beschreibung, ausgabe=None):
+    """Kommentar schreiben, dann Marke `halte-offen` setzen. 0 = beides; 1 = Kommentar nicht geschrieben;
+    MARKE_FEHLT (3) = Kommentar geschrieben, Marke nicht gesetzt (Meldung sagt, was fehlt)."""
+    import absender_vormerkung
+    absender_vormerkung.vormerken(nr, text)
+    antwort, grund = _gh(["issue", "comment", nr, "--body-file", "-"], SCHREIB_ZEIT, eingabe=text)
+    if grund:
+        print("FEHLER: Kommentar an #%s nicht geschrieben: %s" % (nr, grund), file=sys.stderr)
+        return 1
+    if ausgabe is not None:
+        nummer = re.search(r"#issuecomment-(\d+)", antwort or "")
+        if nummer:
+            ausgabe["kommentar_nr"] = nummer.group(1)
+    print("%s an #%s geschrieben: %s" % (beschreibung, nr, (antwort or "").strip()))
+    _, grund = _gh(["issue", "edit", nr, "--add-label", MARKE], SCHREIB_ZEIT)
+    if grund:
+        print("FEHLER: Kommentar steht, Marke %s an #%s nicht gesetzt: %s" % (MARKE, nr, grund), file=sys.stderr)
+        return MARKE_FEHLT
+    return 0
+
+
+def protokoll_schreiben(ticket, schluessel, stellung, frage, wahl, grund, rueckholweg, gegencheck, verworfen=None, ausgabe=None):
+    """Halt-Protokoll-Zeile schreiben + Marke setzen (eine Logik fuer `protokoll` und `landen`, W-HT-7).
+
+    0 = geschrieben; 2 = Formfehler ohne Schreiben; 1 = Kommentar nicht geschrieben (gh-Fehler, Meldung auf
+    stderr); MARKE_FEHLT (3) = Kommentar geschrieben, nur die Marke nicht gesetzt (kein zweiter Kommentar noetig)."""
+    import datetime
+    fehler = []
+    nr = _nr_pruefen(ticket) if ticket is not None else None
+    if nr is None:
+        fehler.append("--ticket fehlt oder ist keine Zahl")
+    schluessel, f = _schluessel_pruefen(schluessel or "")
+    if f:
+        fehler.append("--schluessel: " + f)
+    stellung = (stellung or "").strip().lower()
+    if stellung not in ("semi", "aus"):
+        fehler.append("--stellung muss semi oder aus sein (bei an wird keine Zeile geschrieben)")
+    roh = {"frage": frage, "wahl": wahl, "grund": grund, "rueckholweg": rueckholweg, "gegencheck": gegencheck}
+    werte = {name: _einzeilig(roh[schl]) for schl, name in PROTOKOLL_FELDER}
+    for name, wert in werte.items():
+        if not wert:
+            fehler.append("Feld %s fehlt oder ist leer" % name)
+    if werte["Gegencheck"] and not _gegencheck_ok(werte["Gegencheck"]):
+        fehler.append("Feld Gegencheck: Form `Grund + Lauf-Kennung + Urteile` oder `%s` erwartet" % GEGENCHECK_ENTFAELLT)
+    verworfen = _einzeilig(verworfen)
+    if fehler:
+        return _formfehler(fehler)
+    zeilen = ["## Halt-Protokoll %s (ticket-%s) — %s · %s" % (datetime.date.today().isoformat(), nr, schluessel, stellung)]
+    zeilen += ["%s: %s" % (name, werte[name]) for _, name in PROTOKOLL_FELDER]
+    if verworfen:
+        zeilen.append("Verworfen: " + verworfen)
+    zeilen.append("Zustand: offen")
+    if ausgabe is None:
+        return _schreiben_mit_marke(nr, "\n".join(zeilen), "Halt-Protokoll")
+    return _schreiben_mit_marke(nr, "\n".join(zeilen), "Halt-Protokoll", ausgabe=ausgabe)
+
+
+def abschluss_stand_vorhanden(nr, pr, zeit=LESE_ZEIT):
+    """Steht am Ticket (Repo des Projekts, dort schreibt `protokoll_schreiben`) schon eine Halt-Protokoll-Zeile mit
+    Schluessel `abschluss`, deren Grund-Feld `PR #<pr>` nennt? (True/False, None) oder (None, Grund)."""
+    kommentare, grund = _kommentare_lesen(str(nr), zeit)
+    if kommentare is None:
+        return None, grund
+    zeilen, _ = _zeilen_aus(kommentare)
+    marker = re.compile(r"(?<!\d)PR #%s(?!\d)" % re.escape(str(pr)))
+    return any(z["art"] == "protokoll" and z["schluessel"] == "abschluss"
+               and marker.search(_felder(z["k"]["body"]).get("Grund", "")) for z in zeilen), None
+
+
+def cmd_protokoll(args):
+    # Exit-Codes nach aussen unveraendert: 0 geschrieben, 1 gh-Fehler (auch Marke fehlt), 2 Formfehler
+    return _nach_aussen(protokoll_schreiben(args.ticket, args.schluessel, args.stellung, args.frage, args.wahl,
+                                            args.grund, args.rueckholweg, args.gegencheck, args.verworfen))
+
+
+def cmd_handgriff(args):
+    import datetime
+    fehler = []
+    nr = _nr_pruefen(args.ticket) if args.ticket is not None else None
+    if nr is None:
+        fehler.append("--ticket fehlt oder ist keine Zahl")
+    werte = {name: _einzeilig(getattr(args, schl)) for schl, name in HANDGRIFF_FELDER}
+    for name, wert in werte.items():
+        if not wert:
+            fehler.append("Feld %s fehlt oder ist leer" % name)
+    if fehler:
+        return _formfehler(fehler)
+    zeilen = ["## Handgriff-Vorbereitung %s (ticket-%s)" % (datetime.date.today().isoformat(), nr)]
+    zeilen += ["%s: %s" % (name, werte[name]) for _, name in HANDGRIFF_FELDER]
+    return _nach_aussen(_schreiben_mit_marke(nr, "\n".join(zeilen), "Handgriff-Vorbereitung"))
+
+
+def cmd_abhaken(args):
+    import datetime
+    fehler = []
+    nr = _nr_pruefen(args.ticket) if args.ticket is not None else None
+    if nr is None:
+        fehler.append("--ticket fehlt oder ist keine Zahl")
+    zeile = str(args.zeile or "").strip()
+    if not zeile.isdigit():
+        fehler.append("--zeile fehlt oder ist keine Kommentar-Nummer")
+    wortlaut = _einzeilig(args.wortlaut)
+    if not wortlaut:
+        fehler.append("--wortlaut fehlt oder ist leer (Hans' Wort ist Pflicht)")
+    if fehler:
+        return _formfehler(fehler)
+    kommentare, grund = _kommentare_lesen(nr, SCHREIB_ZEIT)
+    if kommentare is None:
+        print("FEHLER: Kommentare von #%s nicht lesbar: %s. Nichts geschrieben." % (nr, grund), file=sys.stderr)
+        return 1
+    zeilen, geschlossen = _zeilen_aus(kommentare)
+    if not [z for z in zeilen if z["k"]["id"] == zeile]:
+        return _formfehler(["Zeile %s ist an #%s keine Halt-Protokoll- oder Handgriff-Zeile" % (zeile, nr)])
+    if zeile in geschlossen:
+        return _formfehler(["Zeile %s ist schon abgehakt oder zurückgeholt" % zeile])
+    urteil = "zurückgeholt" if args.zurueckgeholt else "abgehakt"
+    text = "## Halt-Abhaken %s (ticket-%s) — Zeile %s · %s\nWortlaut: „%s“" % (datetime.date.today().isoformat(), nr, zeile, urteil, wortlaut)
+    import absender_vormerkung
+    absender_vormerkung.vormerken(nr, text)
+    ausgabe, grund = _gh(["issue", "comment", nr, "--body-file", "-"], SCHREIB_ZEIT, eingabe=text)
+    if grund:
+        print("FEHLER: Kommentar an #%s nicht geschrieben: %s" % (nr, grund), file=sys.stderr)
+        return 1
+    print("Halt-Abhaken an #%s geschrieben (Zeile %s · %s): %s" % (nr, zeile, urteil, (ausgabe or "").strip()))
+    frisch, grund = _kommentare_lesen(nr, SCHREIB_ZEIT)
+    if frisch is None:
+        print("FEHLER: Kommentar steht, aber die Kommentare von #%s sind nicht frisch lesbar (%s). Marke %s bleibt stehen "
+              "(harmlos); erneut abhaken oder Marke von Hand prüfen." % (nr, grund, MARKE), file=sys.stderr)
+        return 1
+    frische_zeilen, frisch_zu = _zeilen_aus(frisch)
+    if any(z["k"]["id"] not in frisch_zu for z in frische_zeilen):
+        return 0
+    _, grund = _gh(["issue", "edit", nr, "--remove-label", MARKE], SCHREIB_ZEIT)
+    if grund:
+        print("FEHLER: Kommentar steht, Marke %s an #%s nicht entfernt: %s" % (MARKE, nr, grund), file=sys.stderr)
+        return 1
+    print("Marke %s an #%s entfernt (keine offene Zeile mehr)." % (MARKE, nr))
+    # Nach-Lesen schliesst die Ueberschneidung: `protokoll`/`handgriff` schreiben erst den Kommentar, dann die Marke. Eine
+    # Zeile, deren Marke VOR dem Entfernen gesetzt wurde, ist darum beim Nach-Lesen sichtbar (Kommentar kam vor der Marke).
+    # Wurde die Marke dieser Zeile durch unser Entfernen wieder geloescht, steht die Zeile offen da -> Marke zurueck, laut.
+    # Bleibt ein Rest-Fenster (Kommentar nach dem Nach-Lesen, Marke gleich danach), setzt dessen Schreiber die Marke selbst
+    # nach unserem Entfernen; die Marke geht nie durch unser Entfernen allein verloren.
+    nach, grund = _kommentare_lesen(nr, SCHREIB_ZEIT)
+    if nach is None:
+        _, g2 = _gh(["issue", "edit", nr, "--add-label", MARKE], SCHREIB_ZEIT)
+        print("FEHLER: Marke %s an #%s entfernt, aber die Kommentare sind danach nicht lesbar (%s); ob eine Zeile offen ist, ist "
+              "unbekannt. Marke %s." % (MARKE, nr, grund, "vorsichtshalber wieder gesetzt" if not g2 else
+                                         "NICHT wieder gesetzt (%s) - von Hand prüfen" % g2), file=sys.stderr)
+        return 1
+    nach_zeilen, nach_zu = _zeilen_aus(nach)
+    if any(z["k"]["id"] not in nach_zu for z in nach_zeilen):
+        _, grund = _gh(["issue", "edit", nr, "--add-label", MARKE], SCHREIB_ZEIT)
+        if grund:
+            print("FEHLER: Nach dem Entfernen steht an #%s eine neue offene Zeile, Marke %s konnte nicht wieder gesetzt werden: %s"
+                  % (nr, MARKE, grund), file=sys.stderr)
+            return 1
+        print("WARNUNG: Nach dem Entfernen stand an #%s eine neue offene Zeile (anderer Lauf gleichzeitig); Marke %s wieder gesetzt."
+              % (nr, MARKE), file=sys.stderr)
+    return 0
+
+
+def _alter(createdat):
+    import datetime
+    try:
+        t = datetime.datetime.fromisoformat(createdat.replace("Z", "+00:00"))
+        tage = (datetime.datetime.now(datetime.timezone.utc) - t).days
+    except ValueError:
+        return "Alter unbekannt"
+    return "%d Tage alt" % max(tage, 0)
+
+
+def _eintrag(nr, z):
+    k = z["k"]
+    f = _felder(k["body"])
+    if z["art"] == "handgriff":
+        return ("- #%s · Handgriff: %s · Befehl: `%s` · Warum nur Hans: %s · %s · [Link](%s)"
+                % (nr, f.get("Handgriff", ""), f.get("Vorbereitet", ""), f.get("Warum nur Hans", ""), _alter(k["createdAt"]), k["url"]))
+    return ("- #%s · Halt %s · Stellung %s · %s · Frage: %s · Wahl: %s · Rückholweg: %s · [Link](%s)"
+            % (nr, z["schluessel"], z["stellung"], _alter(k["createdAt"]), f.get("Frage", ""), f.get("Wahl", ""),
+               f.get("Rückholweg", ""), k["url"]))
+
+
+def _parallel_lesen(nummern):
+    """{nr: (kommentare|None, grund|None)} fuer alle Tickets, LESER_PARALLEL gleichzeitig."""
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=LESER_PARALLEL) as pool:
+        return dict(zip(nummern, pool.map(_kommentare_lesen, nummern)))
+
+
+def cmd_offen(args):
+    tickets, grund = _ticket_liste(MARKE)
+    if tickets is None:
+        print("FEHLER: Ticket-Liste mit Marke %s nicht lesbar: %s" % (MARKE, grund), file=sys.stderr)
+        return 1
+    nummern = [str(t["number"]) for t in tickets]
+    gelesen = _parallel_lesen(nummern)
+    eintraege, nicht_lesbar = [], []
+    for nr in nummern:
+        kommentare, grund = gelesen[nr]
+        if kommentare is None:
+            nicht_lesbar.append("Ticket #%s nicht lesbar: %s" % (nr, grund))
+            continue
+        zeilen, geschlossen = _zeilen_aus(kommentare)
+        eintraege += [_eintrag(nr, z) for z in zeilen if z["k"]["id"] not in geschlossen]
+    print("Offen in der Abhak-Ansicht: %d" % len(eintraege))
+    for e in eintraege:
+        print(e)
+    for m in nicht_lesbar:
+        print(m)
+        print("FEHLER: " + m, file=sys.stderr)
+    return 1 if nicht_lesbar else 0
+
+
+def _juengster_stand(kommentare, zeit):
+    """{schluessel: ("ok", stellung) | ("schlecht", wort)}: juengster Eintrag je Schluessel, nicht juenger als `zeit`.
+    Ein ungueltiger Eintrag ohne lesbaren Schluessel gilt als juengster Eintrag aller Schluessel; ein spaeterer gueltiger gewinnt."""
+    stand = {}
+    for k in sorted(kommentare, key=lambda c: str(c.get("createdAt") or "")):
+        if k["createdAt"] > zeit:
+            continue
+        treffer = _ZEILE.match(_erste_zeile(k["body"]))
+        if not treffer:
+            continue
+        for wort in re.split(r"[\s,]+", treffer.group(1).strip()):
+            if not wort:
+                continue
+            paar = _PAAR.match(wort)
+            schl, stl = (paar.group(1).lower(), paar.group(2).lower()) if paar else (None, None)
+            if schl in SCHLUESSEL and stl in STELLUNGEN:
+                stand[schl] = ("ok", stl)
+            elif schl in FESTE_SCHLUESSEL:
+                continue  # K1: fest an, kein Schalter - ein alter Journal-Eintrag schaltet nichts und stoert keinen Schalter
+            else:
+                ziele = [schl] if schl in SCHLUESSEL else SCHLUESSEL
+                for z in ziele:
+                    stand[z] = ("schlecht", wort)
+    return stand
+
+
+def _stellung_zum_zeitpunkt(schluessel, zeit, ticket_kommentare, tafel_kommentare):
+    """(stellung|None, quelle, meldungen): Ticket-Abweichung vor Tafel-Journal vor `an`, jeweils nicht juenger als der Halt.
+    None = Stellung unbekannt: Tafel-Journal nicht lesbar (auch bei Ticket-Abweichung, Plan: eines der beiden Journale) oder
+    der juengste Eintrag dieses Schluessels (nicht juenger als der Halt) in einem der Journale ist ungueltig - eine spaetere
+    gueltige Umschaltung gewinnt. Ungueltige Eintraege werden immer gemeldet (auch zu Fest-Schluesseln, ueber `journal_lesen`; dort schalten sie nichts).
+    Nie aus dem heutigen Stand."""
+    _, m_ticket = journal_lesen([k for k in ticket_kommentare if k["createdAt"] <= zeit])
+    meldungen = ["Ticket: " + x for x in m_ticket]
+    if tafel_kommentare is None:
+        return None, "Tafel nicht lesbar", meldungen
+    _, m_tafel = journal_lesen([k for k in tafel_kommentare if k["createdAt"] <= zeit])
+    meldungen += ["Tafel: " + x for x in m_tafel]
+    st_ticket = _juengster_stand(ticket_kommentare, zeit).get(schluessel)
+    st_tafel = _juengster_stand(tafel_kommentare, zeit).get(schluessel)
+    for st in (st_ticket, st_tafel):
+        if st and st[0] == "schlecht":
+            return None, "ungültiger Journal-Eintrag '%s'" % st[1], meldungen
+    if st_ticket:
+        return st_ticket[1], "Ticket", meldungen
+    if st_tafel:
+        return st_tafel[1], "Tafel", meldungen
+    return GRUND_STELLUNG, "Grundstellung", meldungen
+
+
+def _nummern(klammern):
+    """Nummern aus `(4)+(5)`: nur reine Ziffern, ohne Doppelte, in Reihenfolge. Leer = kein nummerierter Halt."""
+    erg = []
+    for n in _KLAMMER.findall(klammern):
+        if n.strip().isdigit() and n.strip() not in erg:
+            erg.append(n.strip())
+    return erg
+
+
+def _wartet_nummern(body):
+    """(gefunden, nummern): `Wartet auf Hans:` an JEDEM Zeilenanfang des Kommentars (nicht nur Zeile 1; Stand- und
+    Entscheid-Kommentare tragen die Zeile mitten im Text, session_workflow.md:82/:90). Die erste Wartet-Zeile mit Nummer
+    gilt, sonst nur gefunden. Nummern aus `Stopp (N)` in der Zeile oder direkt nach `Wartet auf Hans:` (`(N)`, `Halt (N)`).
+    Die Pflicht-Form `Wartet auf Hans: Nichts` bezeichnet keinen offenen Inhalt und zaehlt nie als gefunden."""
+    gefunden = False
+    for zeile in (body or "").replace("\r\n", "\n").split("\n"):
+        if not _WARTET.match(zeile) or _WARTET_NICHTS.match(zeile):
+            continue
+        gefunden = True
+        t = _WARTET_NUMMERN.search(zeile)
+        nummern = _nummern(t.group(1) or t.group(2)) if t else []
+        if nummern:
+            return True, nummern
+    return gefunden, []
+
+
+def _halte_in(kommentare, seit):
+    """[(kommentar, anzeige, schluessel|None, fest)] fuer Halte an Hans ab `seit`. schluessel None = Schalter nicht bestimmbar.
+    Nummeriert: `Stopp (N)` am Zeilenanfang, `Wartet auf Hans:` mit `(N)` / `Stopp (N)`; ein kombinierter Stopp
+    `Stopp (4)+(5)` zaehlt als ein Halt je Nummer, jede mit ihrem eigenen Schalter. Unnummeriert: `Stopp (<Anlass>)`
+    mit nicht-numerischem Inhalt und `Wartet auf Hans:` ohne Nummer - beide per Stichwort-Naeherung zugeordnet. Der
+    Schalter einer unnummerierten Stopp-Zeile kommt aus dieser Zeile (Anlass in der Klammer plus Rest der Zeile), nie aus
+    dem ganzen Kommentar; ein Kommentar ohne Stopp, der ueber `Wartet auf Hans:` zaehlt, wird nach seinem ganzen Text zugeordnet.
+    ALLE `Stopp (...)`-Zeilen eines Kommentars zaehlen: Nummern werden kommentarweit zusammengefasst (gleiche Nummer
+    zweimal = ein Halt), jede unnummerierte Stopp-Zeile zaehlt einzeln.
+    Keine Doppelzaehlung: ein Kommentar mit `Stopp (...)` am Zeilenanfang zaehlt allein ueber seine Stopp-Zeilen; seine
+    `Wartet auf Hans:`-Zeile (Erinnerung an denselben Halt) wird dann nicht noch einmal gezaehlt. Ohne Stopp zaehlt der
+    Kommentar einmal ueber seine Wartet-Zeile (egal in welcher Zeile); `Wartet auf Hans: Nichts` ist nie ein Halt."""
+    halte = []
+    for k in kommentare:
+        if k["createdAt"][:10] < seit:
+            continue
+        stopps = list(_STOPP.finditer(k["body"]))
+        if stopps:
+            nummern, schluessel_je_zeile = [], []
+            for t in stopps:
+                zeile_nr = _nummern(t.group(1))
+                if not zeile_nr:
+                    # Schalter dieser Stopp-Zeile: Anlass in der Klammer plus Rest genau dieser Zeile, nie der ganze Kommentar.
+                    ende = k["body"].find("\n", t.end())
+                    zeile = k["body"][t.start():(len(k["body"]) if ende < 0 else ende)].lower()
+                    schluessel_je_zeile.append(next((x for w, x in STICHWORTE if w in zeile), SONSTIG))
+                nummern += [n for n in zeile_nr if n not in nummern]
+            art = "Stopp (unnummeriert)"
+        else:
+            gefunden, nummern = _wartet_nummern(k["body"])
+            klein = k["body"].lower()
+            schluessel_je_zeile = [next((x for w, x in STICHWORTE if w in klein), SONSTIG)] if gefunden and not nummern else []
+            art = "Wartet auf Hans"
+        for n in nummern:
+            halte.append((k, "Stopp (%s)" % n, HALT_SCHALTER.get(n), n in HALT_FEST))
+        for schl in schluessel_je_zeile:
+            halte.append((k, "%s (Näherung: %s)" % (art, schl), None if schl == FEST else schl, schl == FEST))
+    return halte
+
+
+def cmd_messen(args):
+    seit = (args.seit or "").strip()
+    if not _DATUM.match(seit):
+        return _formfehler(["--seit fehlt oder ist kein Datum JJJJ-MM-TT"])
+    tickets, grund = _ticket_liste()
+    if tickets is None:
+        print("FEHLER: Ticket-Liste nicht lesbar: %s. Nichts gemessen." % grund, file=sys.stderr)
+        return 1
+    nummern = [str(t["number"]) for t in tickets]
+    gelesen = _parallel_lesen(nummern)
+    tafel = gelesen.get(tafel_nr()) or _kommentare_lesen(tafel_nr())
+    tafel_komm = tafel[0]
+    zaehler = {"zulässig": 0, "nicht erfüllt": 0, "Stellung unbekannt": 0}
+    zeilen_gesamt = zeilen_voll = 0
+    nicht_lesbar = []
+    journal_meldungen = set()
+    for nr in nummern:
+        kommentare, grund = gelesen[nr]
+        if kommentare is None:
+            nicht_lesbar.append("Ticket #%s nicht lesbar (Halte und Zeilen dieses Tickets nicht gezählt): %s" % (nr, grund))
+            continue
+        for z in _zeilen_aus(kommentare)[0]:
+            if z["art"] == "protokoll" and z["k"]["createdAt"][:10] >= seit:
+                zeilen_gesamt += 1
+                zeilen_voll += 1 if _voll(z) else 0
+        for k, anzeige, schluessel, fest in _halte_in(kommentare, seit):
+            if fest:
+                urteil, grundtext = "zulässig", "fest an, kein Schalter"
+            elif schluessel is None:
+                urteil, grundtext = "Stellung unbekannt", "kein Schalter zugeordnet"
+            else:
+                stellung, quelle, m = _stellung_zum_zeitpunkt(schluessel, k["createdAt"], kommentare, tafel_komm)
+                journal_meldungen.update("#%s %s" % (nr, x) if x.startswith("Ticket") else x for x in m)
+                if stellung is None:
+                    urteil, grundtext = "Stellung unbekannt", "%s, %s" % (schluessel, quelle)
+                else:
+                    urteil = "zulässig" if stellung == "an" else "nicht erfüllt"
+                    grundtext = "%s=%s (%s)" % (schluessel, stellung, quelle)
+            zaehler[urteil] += 1
+            print("Halt #%s %s %s · %s · %s" % (nr, k["createdAt"][:10], anzeige, grundtext, urteil))
+    print("Seit %s: Halte an Hans %d · zulässig %d · nicht erfüllt %d · Stellung unbekannt %d (nicht als erfüllt oder nicht erfüllt gerechnet)"
+          % (seit, sum(zaehler.values()), zaehler["zulässig"], zaehler["nicht erfüllt"], zaehler["Stellung unbekannt"]))
+    print("Seit %s: Entscheidungen mit Protokoll-Zeile %d · davon vollständig %d" % (seit, zeilen_gesamt, zeilen_voll))
+    # Messgroesse der Ziel-Karte: vollstaendige Zeilen / (alle Protokoll-Zeilen + Halte bei Stellung nicht `an`).
+    # "Stellung unbekannt" und zulaessige Halte stehen weder im Zaehler noch im Nenner.
+    nenner = zeilen_gesamt + zaehler["nicht erfüllt"]
+    prozent = ("%.0f %%" % (100.0 * zeilen_voll / nenner)) if nenner else "kein Nenner"
+    print("Messgröße: %d von %d (%s) — Obergrenze der Sitzungs-Disziplin, Entscheidungen ohne Zeile fehlen im Nenner" % (zeilen_voll, nenner, prozent))
+    print("Hinweis: Eine Entscheidung ganz ohne Zeile sieht kein Werkzeug (Messweg fehlt; geparkt als W-HT-9). Der Anteil ist "
+          "eine Obergrenze der Sitzungs-Disziplin und kann den Erfolg überzeichnen. Halte ohne Nummer sind per Stichwort "
+          "zugeordnet (Näherung, Zuordnung ungemessen).")
+    if tafel_komm is None:
+        print("Hinweis: Journal am Tafel-Ticket #%s nicht lesbar: %s" % (tafel_nr(), tafel[1]))
+    for m in sorted(journal_meldungen):
+        print("Hinweis Journal: " + m)
+        print("WARNUNG: " + m, file=sys.stderr)
+    for m in nicht_lesbar:
+        print(m)
+        print("FEHLER: " + m, file=sys.stderr)
+    return 1 if nicht_lesbar else 0
+
+
+def main(argv=None):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
+    p = argparse.ArgumentParser(prog="halte_tafel.py", description="Halte-Tafel lesen und umstellen")
+    sub = p.add_subparsers(dest="befehl", required=True)
+    z = sub.add_parser("zeigen", help="wirksame Stellung nennen")
+    z.add_argument("nr")
+    z.add_argument("schluessel", nargs="?")
+    z.set_defaults(fn=cmd_zeigen)
+    s = sub.add_parser("setzen", help="Stellung umstellen (Kommentar im Journal)")
+    s.add_argument("paar", metavar="schluessel=stellung")
+    s.add_argument("--ticket")
+    s.add_argument("--wortlaut")
+    s.add_argument("--fundort")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_setzen)
+    pr = sub.add_parser("protokoll", help="Halt-Protokoll-Zeile schreiben (Marke halte-offen setzen)")
+    for n in ("ticket", "schluessel", "stellung", "frage", "wahl", "grund", "rueckholweg", "gegencheck", "verworfen"):
+        pr.add_argument("--" + n)
+    pr.set_defaults(fn=cmd_protokoll)
+    hg = sub.add_parser("handgriff", help="vorbereiteten Handgriff ablegen (Marke halte-offen setzen)")
+    for n in ("ticket", "handgriff", "vorbereitet", "warum"):
+        hg.add_argument("--" + n)
+    hg.set_defaults(fn=cmd_handgriff)
+    ab = sub.add_parser("abhaken", help="Zeile abhaken oder zurueckholen (Hans' Wort)")
+    for n in ("ticket", "zeile", "wortlaut"):
+        ab.add_argument("--" + n)
+    ab.add_argument("--zurueckgeholt", action="store_true")
+    ab.set_defaults(fn=cmd_abhaken)
+    of = sub.add_parser("offen", help="alle offenen Zeilen ueber alle Tickets (Abhak-Ansicht)")
+    of.set_defaults(fn=cmd_offen)
+    me = sub.add_parser("messen", help="Messgroesse der Ziel-Karte seit einem Datum")
+    me.add_argument("--seit")
+    me.set_defaults(fn=cmd_messen)
+    args = p.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

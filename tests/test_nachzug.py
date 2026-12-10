@@ -1,0 +1,1777 @@
+"""SYS-NACHZUG-02 - Nachzug von main (scripts/nachzug.py, Anlasser nachzug_melder.sh).
+
+Abnahme A12 (gleicher Stand: keine Ausgabe, neuer Stand: genau eine Zeile), A17 (Aufforderung bei eigener
+Arbeit, der Hook merged dort nie), A13 und SYS-NACHZUG-02 T1-T28 (Eingabe und Stop melden nur;
+Ticket-Sitzungen bleiben unberuehrt). V1-Abweichung fuer die bestehenden Prozess-Vertraege und T14:
+parallele Hook-Prozesse sowie Anlasser muessen ueber stdin/stdout und Exit 0 geprueft werden.
+Echtes `git` in Temp-Repos, kein Netz: `origin` ist ein lokales Bare-Repo.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+import nachzug  # noqa: E402
+from start_hilfe import verborgen_kwargs  # noqa: E402
+
+NACHZUG_PY = REPO / "scripts" / "nachzug.py"
+NACHZUG_SH = REPO / "scripts" / "hooks" / "nachzug_melder.sh"
+GIT_BASH = Path("C:/Program Files/Git/bin/bash.exe")
+BASH = str(GIT_BASH) if GIT_BASH.exists() else shutil.which("bash")
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="die Hooks laufen als echte Prozesse (python, Git-Bash) gegen Temp-Repos mit echtem git und lokalem Bare-Origin; der Hook-Vertrag (Exit 0, stdin/stdout, Argumente) liegt an der Prozessgrenze",
+    zustaendig="SYS-DELEGATOR-START-01 W-WIEDEREINSTIEG-1",
+)
+
+
+ROLLE_MINI = "## Rolle\nMini: Du führst dieses Ticket als Delegator und baust nie selbst.\n\n## Erster Schritt\nx\n"
+ROLLE_TICKET = "## Rolle\nTicket-Sitzung: Du arbeitest dieses Ticket ab.\n\n## Erster Schritt\nx\n"
+
+
+def git(wo, *args):
+    p = subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@t", *args], cwd=str(wo),
+                       capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=120, **verborgen_kwargs())
+    assert p.returncode == 0, (args, p.stderr)
+    return p.stdout.strip()
+
+
+def commit(wo, datei, inhalt, nachricht="c"):
+    pfad = Path(wo) / datei
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.write_text(inhalt, encoding="utf-8")
+    git(wo, "add", "-A")
+    git(wo, "commit", "-q", "-m", nachricht)
+
+
+class Welt:
+    """origin (bare) + Pusher-Klon (spielt 'main wird neuer') + Mini-Klon (die Sitzung)."""
+
+    def __init__(self, basis, rolle_text=ROLLE_MINI):
+        self.origin = basis / "origin.git"
+        self.pusher = basis / "pusher"
+        self.mini = basis / "mini"
+        git(basis, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        git(basis, "clone", "-q", str(self.origin), str(self.pusher))
+        git(self.pusher, "checkout", "-q", "-B", "main")
+        commit(self.pusher, "README.md", "start", "start")
+        git(self.pusher, "push", "-q", "origin", "main")
+        git(basis, "clone", "-q", str(self.origin), str(self.mini))
+        git(self.mini, "checkout", "-q", "-b", "ticket/1-x")
+        git(self.mini, "branch", "-q", "--set-upstream-to=origin/main")
+        # Wie im echten Ticket-Ordner: Auftrag.md und Uebergabe.md stehen in info/exclude, nie im Commit.
+        with open(self.mini / ".git" / "info" / "exclude", "a", encoding="utf-8") as fh:
+            fh.write("/Auftrag.md\n/Uebergabe.md\n")
+        (self.mini / "Auftrag.md").write_text(rolle_text, encoding="utf-8")
+
+    def main_neu(self, datei="docs/x.md", inhalt="neu", n=1):
+        for i in range(n):
+            commit(self.pusher, datei if n == 1 else "%s.%d" % (datei, i), inhalt + str(i), "main %d" % i)
+        git(self.pusher, "push", "-q", "origin", "main")
+
+    def abrufen(self):
+        git(self.mini, "fetch", "-q", "origin", "main")
+
+    def head(self):
+        return git(self.mini, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def welt(tmp_path, monkeypatch):
+    monkeypatch.setenv("KS_NACHZUG_MERK_ORDNER", str(tmp_path / "merk"))
+    monkeypatch.delenv("KS_SELBSTLAUF_STILL", raising=False)
+    return Welt(tmp_path)
+
+
+def lauf(args, daten, env_extra=None, sh=False, cwd=None):
+    env = dict(os.environ)
+    env.pop("KS_SELBSTLAUF_STILL", None)
+    env.update(env_extra or {})
+    befehl = [BASH, str(NACHZUG_SH)] if sh else [sys.executable, str(NACHZUG_PY)]
+    p = subprocess.run(befehl + list(args), input=json.dumps(daten).encode("utf-8"), capture_output=True,
+                       env=env, timeout=120, cwd=str(cwd or REPO), **verborgen_kwargs())
+    assert p.returncode == 0, p.stderr
+    return p
+
+
+def zeile(p):
+    text = p.stdout.decode("utf-8").strip()
+    if not text:
+        return None
+    nutz = json.loads(text)
+    assert "decision" not in nutz and "decision" not in nutz["hookSpecificOutput"]
+    assert nutz["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    return nutz["hookSpecificOutput"]["additionalContext"]
+
+
+# --- A12 -----------------------------------------------------------------------------------------------------
+
+def test_gleicher_stand_keine_ausgabe(welt):
+    assert nachzug.pruefe(str(welt.mini), "s1") is None          # erster Blick: nur merken
+    assert nachzug.pruefe(str(welt.mini), "s1") is None
+    commit(welt.mini, "a.txt", "eigen")                           # eigene Commits aendern nichts am Stand
+    assert nachzug.pruefe(str(welt.mini), "s1") is None
+
+
+def test_neuer_stand_genau_eine_zeile(welt):
+    assert nachzug.pruefe(str(welt.mini), "s1") is None
+    welt.main_neu()
+    welt.abrufen()
+    erste = nachzug.pruefe(str(welt.mini), "s1")
+    assert erste and erste.startswith("1 Commits hinter main")
+    assert nachzug.pruefe(str(welt.mini), "s1") is None           # derselbe Stand: nichts mehr
+    assert nachzug.pruefe(str(welt.mini), "s2") is not None       # andere Sitzung hat eigenen Merk-Stand
+
+
+def test_ohne_merken_keine_zeile(welt, tmp_path, monkeypatch):
+    welt.main_neu()
+    welt.abrufen()
+    gesperrt = tmp_path / "gesperrt"
+    gesperrt.write_text("datei, kein ordner", encoding="utf-8")   # makedirs scheitert
+    monkeypatch.setenv("KS_NACHZUG_MERK_ORDNER", str(gesperrt / "unter"))
+    assert nachzug.pruefe(str(welt.mini), "s1") is None
+
+
+# --- A17 -----------------------------------------------------------------------------------------------------
+
+def test_eigene_commits_aufforderung_und_hook_merged_nie(welt):
+    nachzug.pruefe(str(welt.mini), "s1")
+    commit(welt.mini, "eigen.txt", "e")
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    text = nachzug.pruefe(str(welt.mini), "s1")
+    assert text.startswith("1 Commits hinter main, zieh nach, sobald kein Helfer läuft: `git merge origin/main`; "
+                           "bei einem Konflikt melde ihn.")
+    assert welt.head() == kopf                                    # lesen zieht nie
+    lauf(["--stop"], {"cwd": str(welt.mini), "session_id": "s1", "background_tasks": []})
+    assert welt.head() == kopf                                    # eigene Commits: der Hook merged nie
+
+
+def test_offene_aenderung_erst_committen_und_hook_merged_nie(welt):
+    nachzug.pruefe(str(welt.mini), "s1")
+    welt.main_neu()
+    welt.abrufen()
+    (welt.mini / "README.md").write_text("offen", encoding="utf-8")
+    kopf = welt.head()
+    text = nachzug.pruefe(str(welt.mini), "s1")
+    assert text.startswith("1 Commits hinter main: erst committen, dann nachziehen mit `git merge origin/main`; "
+                           "bei einem Konflikt melde ihn.")
+    lauf(["--stop"], {"cwd": str(welt.mini), "session_id": "s1", "background_tasks": []})
+    assert welt.head() == kopf
+    assert (welt.mini / "README.md").read_text(encoding="utf-8") == "offen"
+
+
+# --- A13 -----------------------------------------------------------------------------------------------------
+
+# Achse GL-26b: Haken melden nur, Schreiben nur über --zug (früher: …zieht)
+def test_eingabe_ohne_zustand_meldet_nur_stop_aendert_nur_zustand(welt):
+    nachzug.pruefe(str(welt.mini), "s1")
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    p = lauf([], {"cwd": str(welt.mini), "session_id": "s1"})
+    assert zeile(p) == nachzug.ZEILE_FREI % 1                    # ohne Zustand: nur die Handlungszeile
+    assert welt.head() == kopf
+    lauf(["--stop"], {"cwd": str(welt.mini), "session_id": "s1", "background_tasks": []})
+    assert welt.head() == kopf
+    assert nachzug._ruhe_lesen("s1")[0] == "ruhig"  # GL26b: Stop aendert nur Zustand
+
+
+@pytest.mark.parametrize("eingabe", [
+    {"background_tasks": [{"type": "subagent", "status": "running"}]},   # Helfer laeuft
+    {},                                                                 # Feld fehlt (z. B. Pi)
+    {"background_tasks": None},
+], ids=["helfer", "fehlt", "kein-liste"])
+def test_stop_zieht_nicht_ohne_leere_liste(welt, eingabe):
+    nachzug.pruefe(str(welt.mini), "s1")
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    lauf(["--stop"], dict(eingabe, cwd=str(welt.mini), session_id="s1"))
+    assert welt.head() == kopf
+
+
+def test_stop_agent_id_und_stille_marke_schweigen(welt):
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    lauf(["--stop"], {"cwd": str(welt.mini), "session_id": "s1", "background_tasks": [], "agent_id": "a1"})
+    lauf(["--stop"], {"cwd": str(welt.mini), "session_id": "s1", "background_tasks": []},
+         env_extra={"KS_SELBSTLAUF_STILL": "1"})
+    assert welt.head() == kopf
+    p = lauf([], {"cwd": str(welt.mini), "session_id": "s1", "agent_id": "a1"})
+    assert zeile(p) is None
+    p = lauf([], {"cwd": str(welt.mini), "session_id": "s1"}, env_extra={"KS_SELBSTLAUF_STILL": "1"})
+    assert zeile(p) is None
+
+
+def test_ticket_sitzung_und_ohne_rolle_bleiben_unberuehrt(welt):
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    (welt.mini / "Auftrag.md").write_text(ROLLE_TICKET, encoding="utf-8")
+    lauf(["--stop"], {"cwd": str(welt.mini), "session_id": "s1", "background_tasks": []})
+    assert welt.head() == kopf
+    assert zeile(lauf([], {"cwd": str(welt.mini), "session_id": "s1"})) is None
+    assert not (Path(os.environ["KS_NACHZUG_MERK_ORDNER"])).exists()   # kein Merken, kein Git-Weg
+    (welt.mini / "Auftrag.md").write_text("## Erster Schritt\nx\n", encoding="utf-8")   # Rolle nicht eingetragen
+    lauf(["--stop"], {"cwd": str(welt.mini), "session_id": "s1", "background_tasks": []})
+    assert welt.head() == kopf
+
+
+def test_abruf_holt_nur_den_verweis(welt):
+    welt.main_neu()
+    kopf = welt.head()
+    alt = git(welt.mini, "rev-parse", "origin/main")
+    lauf(["--abruf"], {"cwd": str(welt.mini), "session_id": "s1"})
+    assert git(welt.mini, "rev-parse", "origin/main") != alt
+    assert welt.head() == kopf                                    # nur fetch, kein merge
+
+
+def test_fehler_bleiben_stumm_exit0(tmp_path):
+    p = lauf([], {"cwd": str(tmp_path / "gibt-es-nicht"), "session_id": "s1"})
+    assert p.stdout.strip() == b""
+    p = lauf(["--stop"], {"cwd": str(tmp_path), "session_id": "s1", "background_tasks": []})
+    assert p.stdout.strip() == b""
+    p = subprocess.run([sys.executable, str(NACHZUG_PY)], input=b"kein json", capture_output=True, cwd=str(REPO),
+                       timeout=60)
+    assert p.returncode == 0 and p.stdout.strip() == b""
+
+
+@pytest.mark.skipif(not BASH, reason="bash fehlt")
+def test_anlasser_sh_reicht_argumente_durch(welt):
+    nachzug.pruefe(str(welt.mini), "s1")
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    lauf(["--stop"], {"cwd": str(welt.mini), "session_id": "s1", "background_tasks": []}, sh=True)
+    assert welt.head() == kopf  # GL26b: auch der Shell-Anlasser zieht nie
+
+
+def test_zug_handbefehl_ohne_helferpruefung(welt, monkeypatch):
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    p = subprocess.run([sys.executable, str(NACHZUG_PY), "--zug"], cwd=str(welt.mini), capture_output=True,
+                       text=True, encoding="utf-8", timeout=60)
+    assert p.returncode == 0 and "nachgezogen" in p.stdout
+    assert welt.head() != kopf
+    commit(welt.mini, "eigen.txt", "e")
+    welt.main_neu("docs/y.md")
+    welt.abrufen()
+    kopf = welt.head()
+    p = subprocess.run([sys.executable, str(NACHZUG_PY), "--zug"], cwd=str(welt.mini), capture_output=True,
+                       text=True, encoding="utf-8", timeout=60)
+    assert p.returncode == 0 and "eigene Commits" in p.stdout
+    assert welt.head() == kopf
+
+
+# --- Beispiele 7, 8, 9 -----------------------------------------------------------------------------------------
+
+def test_beispiel_7_mini_zieht_nach_und_meldet_einmal_zwei_dateien(welt):
+    p = lauf([], {"cwd": str(welt.mini), "session_id": "s1"})        # erste Eingabe: Ausgangsstand merken
+    assert zeile(p) is None
+    commit(welt.pusher, "AGENTS.md", "neu", "agents")
+    commit(welt.pusher, "scripts/hooks/x.py", "neu", "hook")
+    git(welt.pusher, "push", "-q", "origin", "main")
+    welt.abrufen()                                                 # Abruf der Eingabe ist fertig
+    kopf = welt.head()
+    lauf(["--stop"], {"cwd": str(welt.mini), "session_id": "s1", "background_tasks": []})
+    text = zeile(lauf([], {"cwd": str(welt.mini), "session_id": "s1"}))
+    assert text.startswith(nachzug.ZEILE_FREI % 2)
+    assert welt.head() == kopf
+    aus = lauf(["--zug"], {}, cwd=welt.mini).stdout.decode("utf-8")
+    assert aus.startswith("Ordner nachgezogen")
+    assert "AGENTS.md" in aus and "scripts/hooks/x.py" in aus
+    assert git(welt.mini, "rev-parse", "HEAD") == git(welt.mini, "rev-parse", "origin/main")
+    assert "AGENTS.md" in text and "scripts/hooks/x.py" in text
+    assert "Diese Sitzung kennt sie noch nicht; bei Regeln und Kern die Datei lesen." in text
+    assert zeile(lauf([], {"cwd": str(welt.mini), "session_id": "s1"})) is None   # nur einmal
+
+
+def test_beispiel_8_sieben_commits_einmal_dann_stille(welt):
+    nachzug.pruefe(str(welt.mini), "s1")
+    commit(welt.mini, "eigen.txt", "e")
+    welt.main_neu("docs/m", n=7)
+    welt.abrufen()
+    erste = zeile(lauf([], {"cwd": str(welt.mini), "session_id": "s1"}))
+    assert erste.startswith("7 Commits hinter main, zieh nach, sobald kein Helfer läuft: `git merge origin/main`")
+    assert zeile(lauf([], {"cwd": str(welt.mini), "session_id": "s1"})) is None
+    assert zeile(lauf([], {"cwd": str(welt.mini), "session_id": "s1"})) is None
+    git(welt.mini, "merge", "-q", "--no-edit", "origin/main")       # die Sitzung zieht im selben Zug nach
+    zieh = zeile(lauf([], {"cwd": str(welt.mini), "session_id": "s1"}))
+    assert zieh is None                                            # der Stand ist schon gemeldet
+    welt.main_neu("docs/n.md")                                      # naechster main-Stand: naechste Zeile
+    welt.abrufen()
+    assert zeile(lauf([], {"cwd": str(welt.mini), "session_id": "s1"})).startswith("1 Commits hinter main")
+
+
+# Achse GL-26b: Haken melden nur, Schreiben nur über --zug (früher: …zieht)
+def test_beispiel_9_helfer_laeuft_zug_ende_meldet_nur(welt):
+    nachzug.pruefe(str(welt.mini), "s1")
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    helfer = [{"type": "subagent", "status": "running"}]
+    lauf(["--stop"], {"cwd": str(welt.mini), "session_id": "s1", "background_tasks": helfer})
+    assert welt.head() == kopf                                     # Helfer laeuft: nichts zieht nach
+    lauf(["--stop"], {"cwd": str(welt.mini), "session_id": "s1", "background_tasks": []})
+    assert welt.head() == kopf                                     # GL26b: Stop schreibt nie den Baum
+    assert nachzug._ruhe_lesen("s1")[0] == "ruhig"
+
+
+# --- Dateiliste ----------------------------------------------------------------------------------------------
+
+def test_dateiliste_zehn_namen_dann_weitere(welt):
+    nachzug.pruefe(str(welt.mini), "s1")
+    for i in range(13):
+        commit(welt.pusher, "scripts/f%02d.py" % i, "x", "f")
+    commit(welt.pusher, "tests/nicht_gelistet.py", "x", "t")
+    git(welt.pusher, "push", "-q", "origin", "main")
+    welt.abrufen()
+    text = nachzug.pruefe(str(welt.mini), "s1")
+    assert "scripts/f09.py" in text and "scripts/f10.py" not in text
+    assert "+3 weitere" in text
+    assert "nicht_gelistet" not in text
+
+
+# --- Audit E8 Runde 1 -------------------------------------------------------------------------------------------
+
+@pytest.mark.skipif(not BASH, reason="bash fehlt")
+def test_ticket_sitzung_zahlt_kein_git_ueber_den_anlasser(welt, tmp_path):
+    (welt.mini / "Auftrag.md").write_text(ROLLE_TICKET, encoding="utf-8")
+    spur = tmp_path / "git_spur.txt"
+    for args in ([], ["--abruf"], ["--stop"]):
+        lauf(args, {"cwd": str(welt.mini), "session_id": "s1", "background_tasks": []},
+             env_extra={"GIT_TRACE": str(spur)}, sh=True)
+    assert not spur.exists() or spur.read_text(encoding="utf-8", errors="replace").strip() == ""
+    # Stumm-Marke: ebenfalls kein Git, auch bei Rolle Mini
+    (welt.mini / "Auftrag.md").write_text(ROLLE_MINI, encoding="utf-8")
+    lauf([], {"cwd": str(welt.mini), "session_id": "s1"}, env_extra={"GIT_TRACE": str(spur), "KS_SELBSTLAUF_STILL": "1"},
+         sh=True)
+    assert not spur.exists() or spur.read_text(encoding="utf-8", errors="replace").strip() == ""
+
+
+def test_git_fehler_wird_nicht_gemerkt_naechster_aufruf_versucht_neu(welt, monkeypatch):
+    nachzug.pruefe(str(welt.mini), "s1")
+    welt.main_neu()
+    welt.abrufen()
+    echt = nachzug._vor_hinter
+    monkeypatch.setattr(nachzug, "_vor_hinter", lambda cwd: None)    # rev-list scheitert
+    assert nachzug.pruefe(str(welt.mini), "s1") is None
+    monkeypatch.setattr(nachzug, "_vor_hinter", echt)
+    text = nachzug.pruefe(str(welt.mini), "s1")
+    assert text == nachzug.ZEILE_FREI % 1
+    assert nachzug.pruefe(str(welt.mini), "s1") is None
+
+
+def test_zug_ohne_rolle_nennt_unzustaendig(welt):
+    (welt.mini / "Auftrag.md").write_text(ROLLE_TICKET, encoding="utf-8")
+    p = subprocess.run([sys.executable, str(NACHZUG_PY), "--zug"], cwd=str(welt.mini), capture_output=True,
+                       text=True, encoding="utf-8", timeout=60)
+    assert p.returncode == 0 and "nicht zuständig (Rolle ticket)" in p.stdout
+
+
+# --- SYS-ANGEBOT-01 E3: Angebote beim Mini (in-process, lage gefaelscht) --------------------------------------
+# E7.11d (#2678): Der Desktop-Weckruf ist als Anlass abgehaengt; Anlass ist die Orca-Kopfzeile (`ORCA_POST`,
+# E7.10c). Die Faelle unten pruefen weiterhin Angebots-Zeile, Spur, Merken und Abbruch-Meldung.
+
+
+@pytest.fixture
+def angebote_welt(welt, tmp_path, monkeypatch):
+    import ticket_sitzung
+    monkeypatch.setenv("KS_ANGEBOTE_MERK_ORDNER", str(tmp_path / "rt"))
+    aufrufe = []
+
+    def lage_text(nr, angebote=False, nachmerken=None, spur=None):
+        aufrufe.append((nr, angebote))
+        return aufrufe_antwort["wert"]
+
+    aufrufe_antwort = {"wert": ("Angebot fällig (schließen): #11", None)}
+    monkeypatch.setattr(ticket_sitzung, "_lage_text", lage_text)
+    monkeypatch.setattr(ticket_sitzung, "_ticket_nr_aus_ordner", lambda cwd: "1851")
+    welt.aufrufe, welt.antwort, welt.log = aufrufe, aufrufe_antwort, tmp_path / "rt" / "angebote_lauf.log"
+    return welt
+
+
+def melden(welt, prompt, capsys):
+    nachzug._lesen_und_melden({"cwd": str(welt.mini), "session_id": "s1", "prompt": prompt})
+    text = capsys.readouterr().out.strip()
+    return json.loads(text)["hookSpecificOutput"]["additionalContext"] if text else None
+
+
+def test_e3_orca_post_haengt_angebote_als_additional_context_an_und_loggt(angebote_welt, capsys):
+    ctx = melden(angebote_welt, ORCA_POST, capsys)
+    assert ctx == "Angebot fällig (schließen): #11"
+    assert angebote_welt.aufrufe == [("1851", True)]
+    zeilen = angebote_welt.log.read_text(encoding="utf-8").strip().splitlines()
+    assert len(zeilen) == 3 and zeilen[0].endswith(" · Start")
+    assert zeilen[1].endswith(" · Schritt: Hook-Ausgabe")
+    assert zeilen[2].count(" · ") == 2 and "Ticket #1851" in zeilen[2] and zeilen[2].endswith("nicht leer")
+
+
+def test_e3_beispiel5_hans_eigene_eingabe_loest_nichts_aus(angebote_welt, capsys):
+    for eingabe in ("lage", "bitte <side-sessions-event> erklären", "  <side-sessions-event> eingerückt"):
+        assert melden(angebote_welt, eingabe, capsys) is None
+    assert angebote_welt.aufrufe == [] and not angebote_welt.log.exists()
+
+
+def test_e3_nur_rolle_mini(welt, tmp_path, monkeypatch, capsys):
+    import ticket_sitzung
+    monkeypatch.setenv("KS_ANGEBOTE_MERK_ORDNER", str(tmp_path / "rt"))
+    aufrufe = []
+    monkeypatch.setattr(ticket_sitzung, "_lage_text", lambda nr, angebote=False, nachmerken=None, spur=None: aufrufe.append(nr) or ("x", None))
+    (welt.mini / "Auftrag.md").write_text(ROLLE_TICKET, encoding="utf-8")
+    nachzug._lesen_und_melden({"cwd": str(welt.mini), "session_id": "s1", "prompt": ORCA_POST})
+    assert capsys.readouterr().out == "" and aufrufe == []
+
+
+def test_e3_nichts_faellig_schweigt_und_loggt_leer(angebote_welt, capsys):
+    angebote_welt.antwort["wert"] = ("", None)
+    assert melden(angebote_welt, ORCA_POST, capsys) is None
+    assert angebote_welt.log.read_text(encoding="utf-8").strip().endswith("leer")
+    assert len(angebote_welt.log.read_text(encoding="utf-8").strip().splitlines()) == 2
+
+
+def test_e3_lage_fehler_wird_laut_als_kontextzeile_gemeldet(angebote_welt, capsys):
+    angebote_welt.antwort["wert"] = (None, "ABBRUCH: gh weg")
+    ctx = melden(angebote_welt, ORCA_POST, capsys)
+    assert ctx == "Angebote: nicht gelesen (ABBRUCH: gh weg)"
+    assert angebote_welt.log.read_text(encoding="utf-8").strip().endswith("Fehler")
+
+
+def test_e3_keine_ticketnummer_wird_laut_gemeldet(angebote_welt, monkeypatch, capsys):
+    import ticket_sitzung
+    monkeypatch.setattr(ticket_sitzung, "_ticket_nr_aus_ordner", lambda cwd: None)
+    ctx = melden(angebote_welt, ORCA_POST, capsys)
+    assert ctx.startswith("Angebote: nicht gelesen (keine Ticket-Nummer") and angebote_welt.aufrufe == []
+    assert angebote_welt.log.read_text(encoding="utf-8").strip().endswith("Fehler")   # auch dann eine Log-Zeile
+
+
+def test_e3_angebote_stehen_neben_der_nachzug_zeile(angebote_welt, capsys):
+    angebote_welt.main_neu()
+    angebote_welt.abrufen()
+    ctx = melden(angebote_welt, ORCA_POST, capsys)
+    erste, zweite = ctx.split("\n")
+    assert "Commits hinter main" in erste and zweite == "Angebot fällig (schließen): #11"
+
+
+def test_e3_merken_erst_nach_erfolgreicher_ausgabe(angebote_welt, monkeypatch, capsys):
+    import ticket_sitzung
+    gemerkt = []
+
+    def lage_text(nr, angebote=False, nachmerken=None, spur=None):
+        nachmerken.append(lambda: gemerkt.append(nr))
+        return "Angebot fällig (schließen): #11", None
+
+    monkeypatch.setattr(ticket_sitzung, "_lage_text", lage_text)
+    ereignisse = []
+    echt = nachzug._ausgabe_hook
+    monkeypatch.setattr(nachzug, "_ausgabe_hook", lambda t: ereignisse.append(("ausgabe", list(gemerkt))) or echt(t))
+    melden(angebote_welt, ORCA_POST, capsys)
+    assert ereignisse == [("ausgabe", [])] and gemerkt == ["1851"]            # gemerkt erst nach der Ausgabe
+    gemerkt.clear()
+
+    def kaputt(text):
+        raise OSError("stdout weg")
+
+    monkeypatch.setattr(nachzug, "_ausgabe_hook", kaputt)
+    with pytest.raises(OSError):
+        nachzug._lesen_und_melden({"cwd": str(angebote_welt.mini), "session_id": "s1", "prompt": ORCA_POST})
+    assert gemerkt == []                                                      # Ausgabe gescheitert: nicht gemerkt
+    assert angebote_welt.log.read_text(encoding="utf-8").splitlines()[-1].endswith("Schritt: Hook-Ausgabe")
+    assert "letzter Schritt Hook-Ausgabe um " in nachzug._abbruch_meldung("1851")
+
+
+def test_e3_merken_erst_nach_flush_der_ausgabe(angebote_welt, monkeypatch, capsys):
+    import ticket_sitzung
+    ereignisse = []
+
+    def lage_text(nr, angebote=False, nachmerken=None, spur=None):
+        nachmerken.append(lambda: ereignisse.append("merken"))
+        return "Angebot fällig (schließen): #11", None
+
+    class Ausgabe:
+        def write(self, t):
+            ereignisse.append("write")
+            return len(t)
+
+        def flush(self):
+            ereignisse.append("flush")
+
+    monkeypatch.setattr(ticket_sitzung, "_lage_text", lage_text)
+    monkeypatch.setattr(nachzug.sys, "stdout", Ausgabe())
+    nachzug._lesen_und_melden({"cwd": str(angebote_welt.mini), "session_id": "s1", "prompt": ORCA_POST})
+    assert ereignisse[-2:] == ["flush", "merken"] and "write" in ereignisse[:-2]
+
+
+def test_e3_scheitert_flush_wird_nicht_gemerkt(angebote_welt, monkeypatch):
+    import ticket_sitzung
+    gemerkt = []
+
+    def lage_text(nr, angebote=False, nachmerken=None, spur=None):
+        nachmerken.append(lambda: gemerkt.append(nr))
+        return "Angebot fällig (schließen): #11", None
+
+    class Ausgabe:
+        def write(self, t):
+            return len(t)
+
+        def flush(self):
+            raise OSError("pipe zu")
+
+    monkeypatch.setattr(ticket_sitzung, "_lage_text", lage_text)
+    monkeypatch.setattr(nachzug.sys, "stdout", Ausgabe())
+    with pytest.raises(OSError):
+        nachzug._lesen_und_melden({"cwd": str(angebote_welt.mini), "session_id": "s1", "prompt": ORCA_POST})
+    assert gemerkt == []
+    assert angebote_welt.log.read_text(encoding="utf-8").splitlines()[-1].endswith("Schritt: Hook-Ausgabe")
+    assert "letzter Schritt Hook-Ausgabe um " in nachzug._abbruch_meldung("1851")
+
+
+# --- SYS-ANGEBOT-02 E2: Start-/End-Spur und Abbruch-Meldung ----------------------------------------------------
+
+def test_e2_start_zeile_steht_vor_dem_lage_aufruf(angebote_welt, monkeypatch, capsys):
+    import ticket_sitzung
+    gesehen = []
+
+    def lage_text(nr, angebote=False, nachmerken=None, spur=None):
+        gesehen.append(angebote_welt.log.read_text(encoding="utf-8").strip().splitlines())
+        return "", None
+
+    monkeypatch.setattr(ticket_sitzung, "_lage_text", lage_text)
+    melden(angebote_welt, ORCA_POST, capsys)
+    assert len(gesehen[0]) == 1 and gesehen[0][0].endswith("Ticket #1851 · Start")
+
+
+def _log_vorbelegen(welt, *zeilen):
+    welt.log.parent.mkdir(parents=True, exist_ok=True)
+    welt.log.write_text("".join(z + "\n" for z in zeilen), encoding="utf-8")
+
+
+def test_e2_log_endet_auf_start_meldet_abbruch(angebote_welt, capsys):
+    _log_vorbelegen(angebote_welt, "2026-11-13T10:00:00+01:00 · Ticket #1851 · Start")
+    ctx = melden(angebote_welt, ORCA_POST, capsys)
+    assert "letzter Angebots-Lauf abgebrochen (Start 2026-11-13T10:00:00+01:00, kein Ende)" in ctx
+
+
+def test_e2_log_endet_auf_ende_keine_meldung(angebote_welt, capsys):
+    _log_vorbelegen(angebote_welt, "2026-11-13T10:00:00+01:00 · Ticket #1851 · Start",
+                    "2026-11-13T10:00:05+01:00 · Ticket #1851 · leer")
+    assert "abgebrochen" not in (melden(angebote_welt, ORCA_POST, capsys) or "")
+
+
+def test_e2_start_eines_anderen_tickets_keine_meldung(angebote_welt, capsys):
+    _log_vorbelegen(angebote_welt, "2026-11-13T10:00:00+01:00 · Ticket #999 · Start")
+    assert "abgebrochen" not in (melden(angebote_welt, ORCA_POST, capsys) or "")
+
+
+# --- SYS-ANGEBOT-SPUR-01: echter Angebots-Pfad, nur gh und Ablage umgelenkt -------------------------------
+
+@pytest.fixture
+def spur_welt(tmp_path, monkeypatch):
+    import ticket_sitzung as ts
+    from test_ticket_sitzung import LageGh, _pr_antwort
+    pr_welt = LageGh(prs=[{"number": 22, "state": "MERGED", "headRefName": "ticket/11-kind"}])
+    rt = tmp_path / "rt"
+    monkeypatch.setenv("KS_ANGEBOTE_MERK_ORDNER", str(rt))
+    monkeypatch.setenv("KS_TICKET_WORKTREES", str(tmp_path / "wt"))
+    monkeypatch.setenv("KS_ANGEBOTE_GEGENPROBE_LOG", str(rt / "gegenprobe.log"))
+    # Pfad-Systemgrenze: keine Abhaengigkeit vom echten Ticket-Dach des Rechners.
+    monkeypatch.setattr(ts, "_ticket_nr_aus_ordner", lambda cwd: "1851")
+    log = rt / nachzug.ANGEBOTE_LOG
+    netz_schritte = []
+
+    def gh(*args):
+        if args[:2] == ("issue", "list"):
+            erwartet = "Issues abrufen (alle)"
+            antwort = [
+                {"number": 1851, "title": "Eltern", "state": "OPEN", "labels": [], "parent": None},
+                {"number": 11, "title": "Kind", "state": "OPEN", "labels": [], "parent": {"number": 1851}},
+            ]
+        elif args[:2] == ("api", "graphql"):
+            erwartet = "PRs abrufen (offene Tickets)"
+            antwort = _pr_antwort(pr_welt, args)
+        elif args[:2] == ("repo", "view"):
+            erwartet = "PRs abrufen (offene Tickets)"
+            antwort = {"nameWithOwner": "test/repo"}
+        else:
+            assert args[:3] == ("issue", "view", "11")
+            erwartet = "Gegenprobe: Issue abrufen #11"
+            antwort = {"title": "Kind", "state": "OPEN", "labels": [], "body": "",
+                       "comments": [{"body": "## Stand 2026-11-13\nFertig: Test gruen.\nWartet auf Hans: Nichts\n"}]}
+        if log.exists():
+            netz_schritte.append(log.read_text(encoding="utf-8").splitlines()[-1].endswith("Schritt: " + erwartet))
+        return json.dumps(antwort)
+
+    monkeypatch.setattr(ts, "_gh", gh)
+    return ts, log, netz_schritte
+
+
+@pytest.mark.parametrize("aufgeschoben", [False, True])
+def test_spur_normaler_lauf_start_schritte_ende(spur_welt, aufgeschoben):
+    ts, log, netz_schritte = spur_welt
+    nachmerken = [] if aufgeschoben else None
+    text = nachzug.angebote_zeile("ticket-pfad", nachmerken=nachmerken)
+    assert text == "Angebot fällig (schließen): #11"
+    zeilen = log.read_text(encoding="utf-8").splitlines()
+    ergebnisse = [z.split(" · ")[2] for z in zeilen]
+    schritte = [
+        "Issues abrufen (alle)", "PRs abrufen (offene Tickets)", "Worktree-Basis aufloesen",
+        "Worktree pruefen #1851", "Worktree pruefen #11", "Gegenprobe: Issue abrufen #11",
+        "Gegenprobe protokollieren #11", "Merk-Pfad bestimmen", "Merk-Datei lesen",
+    ]
+    if aufgeschoben:
+        schritte += ["Merken nach Ausgabe vormerken", "Angebote ausgeben"]
+    else:
+        schritte += ["Angebote ausgeben", "Ausgabe leeren", "Angebote merken"]
+    assert ergebnisse == ["Start", *("Schritt: " + s for s in schritte), "nicht leer"]
+    assert netz_schritte == [True] * 6  # issue list, repo view, drei GraphQL-Aufrufe, Gegenprobe
+    for z in zeilen:
+        zeit, ticket, _ = z.split(" · ")
+        assert nachzug.datetime.datetime.fromisoformat(zeit).tzinfo is not None
+        assert ticket == "Ticket #1851"
+    if aufgeschoben:
+        assert not ts._angebote_merk_pfad("1851").exists()
+        nachmerken[0]()
+        # Default-Schnittstelle: direkte Aufrufer behalten den Abschluss in angebote_zeile.
+        assert log.read_text(encoding="utf-8").splitlines() == zeilen
+    assert nachzug._abbruch_meldung("1851") is None
+
+
+def test_spur_hook_ende_erst_nach_ausgabe_und_merken(welt, spur_welt, monkeypatch, capsys):
+    ts, log, _ = spur_welt
+    ausgeben = nachzug._ausgabe_hook
+
+    def ausgabe(text):
+        assert log.read_text(encoding="utf-8").splitlines()[-1].endswith("Schritt: Hook-Ausgabe")
+        assert not ts._angebote_merk_pfad("1851").exists()
+        ausgeben(text)
+
+    monkeypatch.setattr(nachzug, "_ausgabe_hook", ausgabe)
+    assert melden(welt, ORCA_POST, capsys) == "Angebot fällig (schließen): #11"
+    ergebnisse = [z.split(" · ")[2] for z in log.read_text(encoding="utf-8").splitlines()]
+    assert ergebnisse[0] == "Start"
+    assert ergebnisse[1] == "Schritt: Issues abrufen (alle)"
+    assert ergebnisse[-3:] == ["Schritt: Hook-Ausgabe", "Schritt: Merken", "nicht leer"]
+    assert ts._angebote_merk_pfad("1851").exists()
+    assert nachzug._abbruch_meldung("1851") is None
+
+
+def test_spur_hook_merk_ausnahme_bleibt_unveraendert_ohne_ende(welt, spur_welt, monkeypatch, capsys):
+    ts, log, _ = spur_welt
+    fehler = RuntimeError("Merk-Schreiben unterbrochen")
+
+    def merken(pfad, fingerabdruck):
+        assert log.read_text(encoding="utf-8").splitlines()[-1].endswith("Schritt: Merken")
+        raise fehler
+
+    # Schreib-Systemgrenze ersetzt, echter Hook und aufgeschobene Merk-Schleife bleiben aktiv.
+    monkeypatch.setattr(ts, "_angebote_merken", merken)
+    with pytest.raises(RuntimeError) as exc:
+        nachzug._lesen_und_melden({"cwd": str(welt.mini), "session_id": "s1", "prompt": ORCA_POST})
+    assert exc.value is fehler
+    assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"] == "Angebot fällig (schließen): #11"
+    assert log.read_text(encoding="utf-8").splitlines()[-1].endswith("Schritt: Merken")
+    assert "letzter Schritt Merken um " in nachzug._abbruch_meldung("1851")
+    assert not ts._angebote_merk_pfad("1851").exists()
+
+
+@pytest.mark.parametrize("kaputt", ["Schritt: Hook-Ausgabe", "Schritt: Merken", "nicht leer"])
+def test_spur_hook_logfehler_bleiben_laut_ohne_zweite_json_ausgabe(welt, spur_welt, monkeypatch, capsys, kaputt):
+    ts, _, _ = spur_welt
+    loggen = nachzug._angebote_log
+    warnung = "Angebote: Lauf-Log nicht geschrieben (Platte voll)"
+
+    def log(nr, ergebnis):
+        return warnung if ergebnis == kaputt else loggen(nr, ergebnis)
+
+    monkeypatch.setattr(nachzug, "_angebote_log", log)
+    nachzug._lesen_und_melden({"cwd": str(welt.mini), "session_id": "s1", "prompt": ORCA_POST})
+    ausgabe = capsys.readouterr()
+    text = json.loads(ausgabe.out)["hookSpecificOutput"]["additionalContext"]
+    assert "Angebot fällig (schließen): #11" in text.splitlines()
+    assert (text + ausgabe.err).count(warnung) == 1
+    assert ts._angebote_merk_pfad("1851").exists()
+
+
+@pytest.mark.parametrize("ende", ["leer", "nicht leer", "Fehler"])
+def test_spur_endzeile_nach_schritt_ist_kein_abbruch(tmp_path, monkeypatch, ende):
+    monkeypatch.setenv("KS_ANGEBOTE_MERK_ORDNER", str(tmp_path))
+    (tmp_path / nachzug.ANGEBOTE_LOG).write_text(
+        "2026-11-13T10:00:00+01:00 · Ticket #1851 · Start\n"
+        "2026-11-13T10:00:03+01:00 · Ticket #1851 · Schritt: PRs abrufen (offene Tickets)\n"
+        "2026-11-13T10:00:05+01:00 · Ticket #1851 · " + ende + "\n", encoding="utf-8")
+    assert nachzug._abbruch_meldung("1851") is None
+
+
+def test_spur_abbruch_nennt_zugehoerigen_start_und_letzten_schritt(tmp_path, monkeypatch):
+    monkeypatch.setenv("KS_ANGEBOTE_MERK_ORDNER", str(tmp_path))
+    (tmp_path / nachzug.ANGEBOTE_LOG).write_text(
+        "2026-11-13T09:00:00+01:00 · Ticket #1851 · Start\n"
+        "2026-11-13T09:00:05+01:00 · Ticket #1851 · leer\n"
+        "2026-11-13T10:00:00+01:00 · Ticket #1851 · Start\n"
+        "2026-11-13T10:00:01+01:00 · Ticket #1851 · Schritt: Issues abrufen (alle)\n"
+        "2026-11-13T10:00:03+01:00 · Ticket #1851 · Schritt: PRs abrufen (offene Tickets)\n"
+        "2026-11-13T10:00:04+01:00 · Ticket #999 · Start\n", encoding="utf-8")
+    assert nachzug._abbruch_meldung("1851") == (
+        "Angebote: letzter Angebots-Lauf abgebrochen (Start 2026-11-13T10:00:00+01:00, "
+        "letzter Schritt PRs abrufen (offene Tickets) um 2026-11-13T10:00:03+01:00, kein Ende)")
+
+
+def test_spur_unterbrochener_abruf_hinterlaesst_letzten_schritt(spur_welt, monkeypatch):
+    ts, log, _ = spur_welt
+    gh_echt = ts._gh
+
+    def gh(*args):
+        if args[:2] == ("api", "graphql"):
+            raise KeyboardInterrupt("Prozess-Abbruch")
+        return gh_echt(*args)
+
+    monkeypatch.setattr(ts, "_gh", gh)
+    with pytest.raises(KeyboardInterrupt):
+        nachzug.angebote_zeile("ticket-pfad")
+    assert log.read_text(encoding="utf-8").splitlines()[-1].endswith("Schritt: PRs abrufen (offene Tickets)")
+    assert "letzter Schritt PRs abrufen (offene Tickets) um " in nachzug._abbruch_meldung("1851")
+
+
+@pytest.mark.parametrize("wirft", [False, True])
+def test_spur_schreibfehler_einmal_laut_lauf_geht_weiter(spur_welt, monkeypatch, wirft):
+    _, log, _ = spur_welt
+    log_echt = nachzug._angebote_log
+    versuche = []
+
+    def loggen(nr, ergebnis):
+        # Datei-Systemgrenze: nur Zwischen-Zeilen scheitern, Start und Ende bleiben schreibbar.
+        if ergebnis.startswith("Schritt: "):
+            versuche.append(ergebnis)
+            if wirft:
+                raise OSError("Platte voll")
+            return "Angebote: Lauf-Log nicht geschrieben (Platte voll)"
+        return log_echt(nr, ergebnis)
+
+    monkeypatch.setattr(nachzug, "_angebote_log", loggen)
+    text = nachzug.angebote_zeile("ticket-pfad")
+    assert text.splitlines() == ["Angebote: Lauf-Log nicht geschrieben (Platte voll)",
+                                 "Angebot fällig (schließen): #11"]
+    assert len(versuche) > 1
+    assert log.read_text(encoding="utf-8").splitlines()[-1].endswith(" · nicht leer")
+
+
+def test_spur_ohne_callback_gleiche_ausgabe(spur_welt, monkeypatch, tmp_path, capsys):
+    import argparse
+    ts, _, _ = spur_welt
+    assert ts.cmd_lage(argparse.Namespace(nr="1851", angebote=True)) == 0
+    erwartet = capsys.readouterr()
+    # Frischer Merk-Ort: dieselben Eingangsdaten, noch kein Angebot zugestellt.
+    monkeypatch.setenv("KS_ANGEBOTE_MERK_ORDNER", str(tmp_path / "vergleich"))
+    schritte = []
+    assert ts.cmd_lage(argparse.Namespace(nr="1851", angebote=True, spur=schritte.append)) == 0
+    ausgabe = capsys.readouterr()
+    assert ausgabe.out.encode("utf-8") == erwartet.out.encode("utf-8")
+    assert ausgabe.err == erwartet.err == ""
+    assert schritte
+
+
+# --- SYS-NACHZUG-02 B7 T1-T28; echte lokale Git-Welt, Uhr statt Wartezeiten ------------------------------
+
+@pytest.fixture
+def uhr(monkeypatch):
+    jetzt = [2000000000.0]  # selbst gesetzte Epoche, keine Maschinenzeit im Assert (H3)
+    monkeypatch.setattr(nachzug.time, "time", lambda: jetzt[0])
+    return jetzt
+
+
+def ereignis(welt, monkeypatch, capsys, schalter=None, **werte):
+    daten = dict(cwd=str(welt.mini), session_id="s1", **werte)
+    with monkeypatch.context() as m:
+        m.setattr(nachzug, "_eingabe_lesen", lambda: daten)
+        assert nachzug.main([schalter] if schalter else []) == 0
+    aus = capsys.readouterr()
+    assert aus.err == ""
+    return aus.out.strip()
+
+
+def kontext(roh):
+    if not roh:
+        return None
+    daten = json.loads(roh)
+    assert "decision" not in daten
+    assert daten["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    return daten["hookSpecificOutput"]["additionalContext"]
+
+
+def ruhe_setzen(welt, monkeypatch, capsys, aufgaben=None):
+    assert ereignis(welt, monkeypatch, capsys, "--stop", background_tasks=[] if aufgaben is None else aufgaben) == ""
+
+
+def marke(welt, alter=0):
+    pfad = Path(nachzug._abruf_pfad(str(welt.mini)))
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.write_text("ok", encoding="utf-8")
+    zeit = nachzug.time.time() - alter
+    os.utime(pfad, (zeit, zeit))
+    return pfad
+
+
+def zustand_alt(zustand, alter):
+    pfad = Path(nachzug._ruhe_pfad(nachzug.merk_ordner(), "s1"))
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.write_text(json.dumps({"zustand": zustand, "zeit": nachzug.time.time() - alter}), encoding="utf-8")
+
+
+def test_t01_ruhige_eingabe_holt_und_zieht(welt, monkeypatch, capsys):
+    ruhe_setzen(welt, monkeypatch, capsys)
+    welt.main_neu("scripts/neu.py")
+    text = kontext(ereignis(welt, monkeypatch, capsys))
+    assert text.startswith(nachzug.ZEILE_FREI % 1) and "scripts/neu.py" in text
+    assert nachzug.SATZ_DATEIEN in text
+    assert git(welt.mini, "rev-list", "--left-right", "--count", "HEAD...origin/main").split() == ["0", "1"]
+    assert nachzug._ruhe_lesen("s1")[0] == "zug"
+    assert Path(nachzug._abruf_pfad(str(welt.mini))).is_file()
+
+
+@pytest.mark.parametrize("unversioniert", [False, True], ids=["sauber", "mit-unversioniert"])
+def test_t02_eigene_commits_ziehen_nicht(welt, monkeypatch, capsys, unversioniert):
+    ruhe_setzen(welt, monkeypatch, capsys)
+    commit(welt.mini, "eigen", "e")
+    if unversioniert:
+        (welt.mini / "unversioniert.txt").write_text("lokal", encoding="utf-8")
+    welt.main_neu()
+    kopf = welt.head()
+    assert kontext(ereignis(welt, monkeypatch, capsys)) == nachzug.ZEILE_EIGENE_COMMITS % 1
+    assert welt.head() == kopf
+
+
+# Soll geaendert: unversionierte Dateien sperren seit W2 nicht mehr, Befund Chef #867, Ticket #2406.
+@pytest.mark.parametrize("datei", ["README.md"])
+def test_t03_offene_datei_unberuehrt(welt, monkeypatch, capsys, datei):
+    ruhe_setzen(welt, monkeypatch, capsys)
+    welt.main_neu()
+    (welt.mini / datei).write_text("offen", encoding="utf-8")
+    kopf = welt.head()
+    assert kontext(ereignis(welt, monkeypatch, capsys)).startswith(nachzug.ZEILE_OFFEN % 1)
+    assert welt.head() == kopf and (welt.mini / datei).read_text(encoding="utf-8") == "offen"
+
+
+# Achse GL-26b: Haken melden nur, Schreiben nur über --zug (früher: …zieht)
+def test_t03b_unversionierte_datei_ohne_kollision_meldet_nur(welt, monkeypatch, capsys):
+    ruhe_setzen(welt, monkeypatch, capsys)
+    welt.main_neu("scripts/neu.py")
+    lokal = welt.mini / "docs" / "entwurf" / "lokal.md"
+    lokal.parent.mkdir(parents=True)
+    lokal.write_text("lokal", encoding="utf-8")
+    text = kontext(ereignis(welt, monkeypatch, capsys))
+    assert text.startswith(nachzug.ZEILE_FREI % 1)
+    assert git(welt.mini, "rev-list", "--left-right", "--count", "HEAD...origin/main").split() == ["0", "1"]
+    assert lokal.read_text(encoding="utf-8") == "lokal"
+
+
+def test_t03c_unversionierte_datei_kollidiert_head_und_datei_bleiben(welt, monkeypatch, capsys):
+    ruhe_setzen(welt, monkeypatch, capsys)
+    welt.main_neu(datei="kollision.txt")
+    lokal = welt.mini / "kollision.txt"
+    lokal.write_text("lokal", encoding="utf-8")
+    kopf = welt.head()
+    assert kontext(ereignis(welt, monkeypatch, capsys)) == nachzug.ZEILE_FREI % 1
+    assert welt.head() == kopf and lokal.read_text(encoding="utf-8") == "lokal"
+    assert git(welt.mini, "status", "--porcelain", "--", "kollision.txt") == "?? kollision.txt"
+
+
+def test_t04_helfer_keine_eingabe_zug(welt, monkeypatch, capsys):
+    ruhe_setzen(welt, monkeypatch, capsys, [{"type": "subagent"}])
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    assert kontext(ereignis(welt, monkeypatch, capsys)) == nachzug.ZEILE_FREI % 1
+    assert welt.head() == kopf and nachzug._ruhe_lesen("s1")[0] == "helfer"
+
+
+def test_t05_zustand_fehlt(welt, monkeypatch, capsys):
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    assert kontext(ereignis(welt, monkeypatch, capsys)) == nachzug.ZEILE_FREI % 1
+    z, zeit = nachzug._ruhe_lesen("s1")
+    assert z == "zug" and isinstance(zeit, (float, int))
+    assert welt.head() == kopf
+
+
+def test_t06_eingabe_mitten_im_zug(welt, monkeypatch, capsys):
+    ruhe_setzen(welt, monkeypatch, capsys)
+    welt.main_neu("scripts/a.py")
+    assert kontext(ereignis(welt, monkeypatch, capsys)).startswith(nachzug.ZEILE_FREI % 1)
+    welt.main_neu("scripts/b.py")
+    welt.abrufen()
+    kopf = welt.head()
+    # GL26b: der erste Commit bleibt ebenfalls hinter HEAD, nur die Dateiliste ist inkrementell.
+    assert kontext(ereignis(welt, monkeypatch, capsys)) == nachzug.ZEILE_FREI % 2 + nachzug._dateizeile(["scripts/b.py"])
+    assert welt.head() == kopf
+
+
+@pytest.mark.parametrize("form", ["agy", "claude", "codex"])
+def test_t07_fetch_fehler_nutzt_bekannten_stand(welt, monkeypatch, capsys, form):
+    ruhe_setzen(welt, monkeypatch, capsys)
+    welt.main_neu("scripts/a.py")
+    welt.abrufen()
+    bekannt = git(welt.mini, "rev-parse", "origin/main")
+    welt.main_neu("scripts/b.py")
+    git(welt.mini, "remote", "set-url", "origin", str(welt.mini / "nicht-vorhanden.git"))
+    kopf = welt.head()
+    extra = {} if form == "agy" else {"hook_event_name": "UserPromptSubmit"}
+    assert kontext(ereignis(welt, monkeypatch, capsys, **extra)).startswith(nachzug.ZEILE_FREI % 1)
+    assert welt.head() == kopf
+    assert git(welt.mini, "rev-parse", "origin/main") == bekannt
+    assert not Path(nachzug._abruf_pfad(str(welt.mini))).exists()
+
+
+@pytest.mark.parametrize("form", ["agy", "claude", "codex"])
+def test_t08_fetch_timeout_zieht_bekannten_stand(welt, monkeypatch, capsys, form):
+    ruhe_setzen(welt, monkeypatch, capsys)
+    welt.main_neu("scripts/a.py")
+    welt.abrufen()
+    echt = subprocess.run
+    aufrufe = []
+
+    def run(args, **kw):
+        if args[:2] == ["git", "fetch"]:
+            aufrufe.append(kw)
+            raise subprocess.TimeoutExpired(args, kw["timeout"])
+        return echt(args, **kw)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    kopf = welt.head()
+    extra = {} if form == "agy" else {"hook_event_name": "UserPromptSubmit"}
+    assert kontext(ereignis(welt, monkeypatch, capsys, **extra)).startswith(nachzug.ZEILE_FREI % 1)
+    assert welt.head() == kopf
+    assert len(aufrufe) == (1 if form == "agy" else 0)
+    if form == "agy":
+        assert aufrufe[0]["timeout"] == 15
+        assert aufrufe[0]["env"]["GIT_TERMINAL_PROMPT"] == "0"
+    assert not Path(nachzug._abruf_pfad(str(welt.mini))).exists()
+
+
+@pytest.mark.parametrize("alter,holt", [(300, False), (7200, True)], ids=["T9-frisch", "T10-alt"])
+def test_t09_t10_abruf_alter(welt, monkeypatch, capsys, alter, holt):
+    ruhe_setzen(welt, monkeypatch, capsys)
+    pfad = marke(welt, alter)
+    welt.main_neu("scripts/a.py")
+    kopf = welt.head()
+    echt = subprocess.run
+    fetches = []
+
+    def run(args, **kw):
+        if args[:2] == ["git", "fetch"]:
+            fetches.append(args)
+        return echt(args, **kw)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    kontext(ereignis(welt, monkeypatch, capsys))
+    assert len(fetches) == int(holt)
+    assert welt.head() == kopf  # GL26b: auch ein echter Abruf schreibt nur Refs
+    if holt:
+        assert nachzug._abruf_alter(str(welt.mini)) < nachzug.ABRUF_ALTER_SEKUNDEN
+    assert pfad.is_file()
+
+
+@pytest.mark.parametrize("fall", ["agent", "ticket", "ohne", "still"])
+def test_t11_keine_nebenwirkung_inaktive_wege(welt, monkeypatch, capsys, fall):
+    if fall == "ticket":
+        (welt.mini / "Auftrag.md").write_text(ROLLE_TICKET, encoding="utf-8")
+    elif fall == "ohne":
+        (welt.mini / "Auftrag.md").write_text("keine Rolle", encoding="utf-8")
+    elif fall == "still":
+        monkeypatch.setenv(nachzug.STILL_ENV, "1")
+    extra = {"agent_id": "a"} if fall == "agent" else {}
+
+    def kein_git(*args, **kw):
+        pytest.fail("inaktiver Weg rief Git")
+
+    monkeypatch.setattr(subprocess, "run", kein_git)
+    for schalter in (None, "--stop", "--start", "--abruf"):
+        assert ereignis(welt, monkeypatch, capsys, schalter, source="startup", background_tasks=[], **extra) == ""
+    assert not Path(nachzug.merk_ordner()).exists()
+
+
+def test_t12_nicht_schreibbar_zieht_nicht(welt, monkeypatch, capsys, tmp_path):
+    ruhe_setzen(welt, monkeypatch, capsys)
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    datei = tmp_path / "datei"
+    datei.write_text("kein Ordner", encoding="utf-8")
+    monkeypatch.setenv(nachzug.MERK_ORDNER_ENV, str(datei))
+    assert ereignis(welt, monkeypatch, capsys) == ""
+    assert welt.head() == kopf
+
+
+def test_t12b_ruhig_aber_zug_schreiben_scheitert(welt, monkeypatch, capsys):
+    ruhe_setzen(welt, monkeypatch, capsys)
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    monkeypatch.setattr(nachzug.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("gesperrt")))
+    ereignis(welt, monkeypatch, capsys)
+    assert welt.head() == kopf and nachzug._ruhe_lesen("s1")[0] == "ruhig"
+
+
+def test_t14_paralleler_async_abruf(welt):
+    lauf(["--stop"], dict(cwd=str(welt.mini), session_id="s1", background_tasks=[]))
+    welt.main_neu("scripts/a.py")
+    welt.abrufen()  # bekannter Rueckstand; die Eingabe gewinnt nicht zwingend das Fetch-Rennen
+    kopf = welt.head()
+    daten = json.dumps(dict(cwd=str(welt.mini), session_id="s1", hook_event_name="UserPromptSubmit")).encode()
+    # V1: zwei echte Prozesse pruefen das Ref-Lock-Race, keine sleeps zur Synchronisation (H2).
+    with subprocess.Popen([sys.executable, str(NACHZUG_PY), "--abruf"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(welt.mini), **verborgen_kwargs()) as abruf:
+        try:
+            abruf.stdin.write(daten)
+            abruf.stdin.flush()
+            p = lauf([], json.loads(daten))
+            aus, fehler = abruf.communicate(timeout=120)
+            assert abruf.returncode == 0 and aus == b"" and fehler == b""
+            assert kontext(p.stdout.decode()).startswith(nachzug.ZEILE_FREI % 1)
+        finally:
+            if abruf.poll() is None:
+                abruf.kill()
+                abruf.communicate(timeout=120)
+    assert welt.head() == kopf
+
+
+def test_t15_sitzungen_getrennt(welt):
+    assert nachzug._ruhe_schreiben("s1", "ruhig")
+    assert nachzug._ruhe_schreiben("s2", "helfer")
+    assert nachzug._ruhe_pfad(nachzug.merk_ordner(), "s1") != nachzug._ruhe_pfad(nachzug.merk_ordner(), "s2")
+    assert nachzug._ruhe_lesen("s1")[0] == "ruhig" and nachzug._ruhe_lesen("s2")[0] == "helfer"
+
+
+# Achse GL-26b: Haken melden nur, Schreiben nur über --zug (früher: …zieht)
+@pytest.mark.parametrize("quelle", ["startup", "resume", "fork"], ids=["T16", "T27", "fork"])
+def test_t16_t27_start_erste_eingabe_meldet_nur(welt, monkeypatch, capsys, quelle):
+    assert ereignis(welt, monkeypatch, capsys, "--start", source=quelle) == ""
+    assert nachzug._ruhe_lesen("s1")[0] == "ruhig"
+    welt.main_neu("scripts/a.py")
+    kopf = welt.head()
+    assert kontext(ereignis(welt, monkeypatch, capsys)).startswith(nachzug.ZEILE_FREI % 1)
+    assert welt.head() == kopf
+    zeilen = [json.loads(z) for z in (Path(nachzug.merk_ordner()) / nachzug.MESS_LOG).read_text().splitlines()]
+    assert zeilen[0]["ereignis"] == "SessionStart" and zeilen[0]["source"] == quelle
+
+
+@pytest.mark.parametrize("vorher", [None, "ruhig", "zug", "helfer"])
+@pytest.mark.parametrize("quelle", ["resume", "fork", "clear", "compact", None])
+def test_t17_start_quellen(welt, monkeypatch, capsys, uhr, vorher, quelle):
+    if vorher:
+        zustand_alt(vorher, 500)
+    alt = nachzug._ruhe_lesen("s1")
+    assert ereignis(welt, monkeypatch, capsys, "--start", source=quelle) == ""
+    neu = nachzug._ruhe_lesen("s1")
+    if quelle in ("resume", "fork"):
+        assert neu == ("ruhig", uhr[0])
+    elif quelle == "clear" and vorher != "helfer":
+        assert neu == ("zug", uhr[0])
+    else:
+        assert neu == alt
+
+
+def test_t18_werkzeug_nach_stop_block(welt, monkeypatch, capsys):
+    ruhe_setzen(welt, monkeypatch, capsys)
+    assert ereignis(welt, monkeypatch, capsys, "--werkzeug", tool_name="Bash") == ""
+    assert nachzug._ruhe_lesen("s1")[0] == "zug"
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    assert kontext(ereignis(welt, monkeypatch, capsys)) == nachzug.ZEILE_FREI % 1
+    assert welt.head() == kopf
+
+
+@pytest.mark.parametrize("fall", ["ticket", "ohne", "still"])
+def test_t19_werkzeug_inaktiv_keine_spur(welt, monkeypatch, capsys, fall):
+    if fall == "still":
+        monkeypatch.setenv(nachzug.STILL_ENV, "1")
+    else:
+        (welt.mini / "Auftrag.md").write_text(ROLLE_TICKET if fall == "ticket" else "keine Rolle", encoding="utf-8")
+
+    def kein_git(*a, **kw):
+        pytest.fail("Werkzeug-Hook rief Git")
+
+    monkeypatch.setattr(subprocess, "run", kein_git)
+    assert ereignis(welt, monkeypatch, capsys, "--werkzeug", tool_name="Read", agent_id="a") == ""
+    assert not Path(nachzug.merk_ordner()).exists()
+
+
+def test_t20_abrufmarke_je_ordner(welt, tmp_path, monkeypatch, capsys):
+    basis = tmp_path / "zweite_welt"
+    basis.mkdir()
+    b = Welt(basis)
+    a_marke = marke(welt, 300)
+    marke(b, 3 * 86400)
+    a_zeit = a_marke.stat().st_mtime
+    assert nachzug._abruf_pfad(str(welt.mini)) != nachzug._abruf_pfad(str(b.mini))
+    welt.main_neu("scripts/a.py")
+    b.main_neu("scripts/b.py")
+    assert ereignis(b, monkeypatch, capsys, "--start", source="startup") == ""
+    kopf_b = b.head()
+    assert kontext(ereignis(b, monkeypatch, capsys)).startswith(nachzug.ZEILE_FREI % 1)
+    assert b.head() == kopf_b
+    assert a_marke.stat().st_mtime == a_zeit
+    assert ereignis(welt, monkeypatch, capsys, "--start", source="startup") == ""
+    kopf = welt.head()
+    assert ereignis(welt, monkeypatch, capsys) == "" and welt.head() == kopf
+
+
+def test_t21_erinnerung_einmal_je_zug(welt, monkeypatch, capsys):
+    commit(welt.mini, "eigen", "e")
+    welt.main_neu()
+    welt.abrufen()
+    for _ in range(3):
+        ruhe_setzen(welt, monkeypatch, capsys)
+        assert kontext(ereignis(welt, monkeypatch, capsys)) == nachzug.ZEILE_EIGENE_COMMITS % 1
+        assert ereignis(welt, monkeypatch, capsys) == ""
+    git(welt.mini, "merge", "--no-edit", "origin/main")
+    ruhe_setzen(welt, monkeypatch, capsys)
+    assert ereignis(welt, monkeypatch, capsys) == ""
+
+
+@pytest.mark.parametrize("z", ["zug", "helfer"])
+def test_t22_keine_wiederholung_bei_zug_helfer(welt, monkeypatch, capsys, z):
+    commit(welt.mini, "eigen", "e")
+    welt.main_neu()
+    welt.abrufen()
+    assert nachzug._ruhe_schreiben("s1", z)
+    assert kontext(ereignis(welt, monkeypatch, capsys)) == nachzug.ZEILE_EIGENE_COMMITS % 1
+    assert ereignis(welt, monkeypatch, capsys) == ""
+
+
+@pytest.mark.parametrize("alter,zieht", [(3 * 86400, True), (3599, False), (3600, False), (3601, True)],
+                         ids=["T23-Tage", "T24-N-minus-1", "T24-N", "T24-N-plus-1"])
+def test_t23_t24_aktivitaetsalter(welt, monkeypatch, capsys, uhr, alter, zieht):
+    zustand_alt("zug", alter)
+    welt.main_neu("scripts/a.py")
+    welt.abrufen()
+    kopf = welt.head()
+    text = kontext(ereignis(welt, monkeypatch, capsys))
+    # GL26b: die alten Grenzwerte steuern nur noch Wiederholung, niemals Merge.
+    assert welt.head() == kopf
+    assert text.startswith(nachzug.ZEILE_FREI % 1)
+    assert not (Path(nachzug.merk_ordner()) / nachzug.MESS_LOG).exists()
+    assert (alter > nachzug.AKTIV_ALTER_SEKUNDEN) == zieht
+
+
+def test_t25_helfer_altert_nie_stop_heilt(welt, monkeypatch, capsys, uhr):
+    zustand_alt("helfer", 3 * 86400)
+    alt = nachzug._ruhe_lesen("s1")
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    kontext(ereignis(welt, monkeypatch, capsys))
+    assert welt.head() == kopf and nachzug._ruhe_lesen("s1") == alt
+    ruhe_setzen(welt, monkeypatch, capsys)
+    assert welt.head() == kopf and nachzug._ruhe_lesen("s1")[0] == "ruhig"
+
+
+def test_t26_helfer_read_erneuert_uhr_gedrosselt(welt, monkeypatch, capsys, uhr):
+    ruhe_setzen(welt, monkeypatch, capsys)
+    assert ereignis(welt, monkeypatch, capsys, "--werkzeug", agent_id="a", tool_name="Read") == ""
+    anfang = uhr[0]
+    for sekunde in range(30, 7201, 30):
+        alt = nachzug._ruhe_lesen("s1")
+        uhr[0] = anfang + sekunde
+        assert ereignis(welt, monkeypatch, capsys, "--werkzeug", agent_id="a", tool_name="Read") == ""
+        assert nachzug._ruhe_lesen("s1") == (("zug", uhr[0]) if sekunde % 60 == 0 else alt)
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    assert kontext(ereignis(welt, monkeypatch, capsys)) == nachzug.ZEILE_FREI % 1
+    assert welt.head() == kopf
+
+
+def test_t28_clear_jung_sperrt_alt_zieht_helfer_bleibt(welt, monkeypatch, capsys, uhr):
+    ruhe_setzen(welt, monkeypatch, capsys)
+    assert ereignis(welt, monkeypatch, capsys, "--start", source="clear") == ""
+    welt.main_neu("scripts/a.py")
+    welt.abrufen()
+    kopf = welt.head()
+    assert kontext(ereignis(welt, monkeypatch, capsys)).startswith(nachzug.ZEILE_FREI % 1)
+    assert welt.head() == kopf
+    uhr[0] += nachzug.AKTIV_ALTER_SEKUNDEN + 1
+    assert kontext(ereignis(welt, monkeypatch, capsys)).startswith(nachzug.ZEILE_FREI % 1)
+    assert welt.head() == kopf
+    zustand_alt("helfer", 3 * 86400)
+    alt = nachzug._ruhe_lesen("s1")
+    assert ereignis(welt, monkeypatch, capsys, "--start", source="clear") == ""
+    assert nachzug._ruhe_lesen("s1") == alt
+
+
+@pytest.mark.parametrize("daten", [[], {}, {"zustand": "zug"}, {"zustand": "zug", "zeit": "alt"},
+                                  {"zustand": "zug", "zeit": float("nan")}, {"zustand": "ruhig", "zeit": None}])
+def test_defekter_zustand_erlaubt_keinen_zug(welt, monkeypatch, capsys, daten):
+    pfad = Path(nachzug._ruhe_pfad(nachzug.merk_ordner(), "s1"))
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.write_text(json.dumps(daten), encoding="utf-8")
+    welt.main_neu()
+    welt.abrufen()
+    kopf = welt.head()
+    assert kontext(ereignis(welt, monkeypatch, capsys)) == nachzug.ZEILE_FREI % 1
+    assert welt.head() == kopf
+
+
+def test_messlog_fehler_fail_open(welt, monkeypatch, capsys):
+    log = Path(nachzug.merk_ordner()) / nachzug.MESS_LOG
+    log.mkdir(parents=True)
+    assert ereignis(welt, monkeypatch, capsys, "--start", source="startup") == ""
+    assert nachzug._ruhe_lesen("s1")[0] == "ruhig"
+
+
+@pytest.mark.skipif(not BASH, reason="bash fehlt")
+def test_neue_aufrufwege_smoke_python_und_anlasser(welt):
+    for sh in (False, True):
+        daten = dict(cwd=str(welt.mini), session_id="smoke", source="startup", background_tasks=[])
+        for schalter, erwartet in (("--start", "ruhig"), ("--werkzeug", "zug"), ("--stop", "ruhig")):
+            p = lauf([schalter], daten, sh=sh)
+            assert p.stdout == b"" and p.stderr == b""
+            assert nachzug._ruhe_lesen("smoke")[0] == erwartet
+
+
+def test_settings_genau_zwei_neue_wege_deny_unveraendert():
+    settings = json.loads((REPO / ".claude/settings.json").read_text(encoding="utf-8"))
+    for event, matcher, schalter in (("SessionStart", "startup|resume|clear|fork", "--start"),
+                                    ("PreToolUse", ".*", "--werkzeug")):
+        gruppen = [g for g in settings["hooks"][event] if g["matcher"] == matcher]
+        assert len(gruppen) == 1
+        assert gruppen[0]["hooks"] == [dict(type="command", timeout=10,
+            command='bash "$CLAUDE_PROJECT_DIR/scripts/hooks/nachzug_melder.sh" ' + schalter)]
+    assert settings["permissions"]["deny"] == [
+        "Read(.env)", "Read(**/.env)", "Read(.env.*)", "Read(**/.env.*)", "Read(*.key)", "Read(**/*.key)",
+        "Read(//g/config.txt)", "Read(~/.pi/agent/auth.json)", "Edit(//g/00_AI_Projekte/01_Bau_System/Bau_System/**)",
+        "Bash(*pruef_stufe.py herabsetzen*)", "Bash(*pruef_stufe herabsetzen*)"]  # #2595 W2: Sperre gegen Herabsetzen
+
+
+# --- E7.10c: Kind meldet dem Mini selbst (Orca-Nachricht aus dem Stop-Hook) ------------------------------------
+# Kein echter Versand: `KS_ORCA_BIN` und `KS_GH_BIN` zeigen auf kleine Python-Programme, die nur ihre
+# Argumente mitschreiben (Bauart wie der gh-Fake der Landungs-Tests). Kein Netz, keine Sitzung.
+
+FAKE_ORCA = r'''
+import json, os, sys
+with open(os.environ["KS_FAKE_ORCA_SPUR"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\n")
+if os.environ.get("KS_FAKE_ORCA_FEHLER"):
+    sys.stderr.write(os.environ["KS_FAKE_ORCA_FEHLER"] + "\n")
+    sys.exit(1)
+'''
+
+FAKE_GH_E710C = r'''
+import json, os, sys
+with open(os.environ["KS_FAKE_GH_SPUR"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\n")
+if sys.argv[1:3] == ["repo", "view"]:
+    sys.stdout.write(json.dumps({"nameWithOwner": "Hans-Henschel/kalter-stern"}))
+    sys.exit(0)
+if sys.argv[1:3] == ["issue", "comment"]:
+    if os.environ.get("KS_FAKE_GH_FEHLER"):
+        sys.stderr.write(os.environ["KS_FAKE_GH_FEHLER"] + "\n")
+        sys.exit(1)
+    sys.stdout.write("https://github.com/Hans-Henschel/kalter-stern/issues/2678#issuecomment-1")
+    sys.exit(0)
+sys.stderr.write("unerwartet: %r" % (sys.argv[1:],))
+sys.exit(2)
+'''
+
+# Dauerhafter Verweis statt Ticket-Zweig-Datei: Meldung-Welt hat absichtlich kein origin/main.
+FERTIG = "FERTIG: gebaut\nErgebnis: alles grün\nBefunde: keine\nBelege: https://github.com/o/r/pull/1"
+
+
+class Meldung:
+    """Ticket-Ordner mit `Starter:`-Zeile und zwei Fakes; jeder Versand landet in einer Spur-Datei."""
+
+    def __init__(self, basis, monkeypatch, starter="orca_session_id:mini-1", nr="2678", fehler=None):
+        self.ordner = basis / nr
+        self.ordner.mkdir(parents=True)
+        zeilen = "## Rolle\nTicket-Sitzung: x\n\n## Erster Schritt\nx\n"
+        if starter is not None:
+            zeilen = "%s\nStarter: %s\n" % (zeilen, starter)
+        (self.ordner / "Auftrag.md").write_text(zeilen, encoding="utf-8")
+        self.orca_py = basis / "fake_orca.py"
+        self.orca_py.write_text(FAKE_ORCA, encoding="utf-8")
+        self.gh_py = basis / "fake_gh.py"
+        self.gh_py.write_text(FAKE_GH_E710C, encoding="utf-8")
+        self.orca_spur = basis / "orca_spur.jsonl"
+        self.gh_spur = basis / "gh_spur.jsonl"
+        monkeypatch.setenv("KS_ORCA_BIN", json.dumps([sys.executable, str(self.orca_py)]))
+        monkeypatch.setenv("KS_GH_BIN", json.dumps([sys.executable, str(self.gh_py)]))
+        monkeypatch.setenv("KS_FAKE_ORCA_SPUR", str(self.orca_spur))
+        monkeypatch.setenv("KS_FAKE_GH_SPUR", str(self.gh_spur))
+        monkeypatch.setenv("KS_NACHZUG_MERK_ORDNER", str(basis / "merk"))
+        monkeypatch.delenv("KS_SELBSTLAUF_STILL", raising=False)
+        monkeypatch.delenv("KS_FAKE_GH_FEHLER", raising=False)
+        if fehler:
+            monkeypatch.setenv("KS_FAKE_ORCA_FEHLER", fehler)
+        else:
+            monkeypatch.delenv("KS_FAKE_ORCA_FEHLER", raising=False)
+
+    def sendungen(self):
+        if not self.orca_spur.exists():
+            return []
+        return [json.loads(z) for z in self.orca_spur.read_text(encoding="utf-8").splitlines() if z.strip()]
+
+    def kommentare(self):
+        if not self.gh_spur.exists():
+            return []
+        return [json.loads(z) for z in self.gh_spur.read_text(encoding="utf-8").splitlines() if z.strip()]
+
+    def kommentar_texte(self):
+        return [k[k.index("--body") + 1] for k in self.kommentare() if k[:2] == ["issue", "comment"]]
+
+    def bericht(self, capsys, text, **extra):
+        daten = {"cwd": str(self.ordner), "session_id": "s-e710c", "last_assistant_message": text}
+        daten.update(extra)
+        nachzug._bericht(daten)
+        aus = capsys.readouterr()
+        return aus.out, aus.err
+
+
+@pytest.fixture
+def meldung(tmp_path, monkeypatch):
+    return Meldung(tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("marke,text", [
+    ("FERTIG", FERTIG),
+    ("BLOCKER", "BLOCKER: Zugang fehlt"),
+    ("ENTSCHEIDUNG", "ENTSCHEIDUNG: Plan ändert sich"),
+], ids=["FERTIG", "BLOCKER", "ENTSCHEIDUNG"])
+def test_e710c_drei_marken_gehen_an_den_mini(meldung, capsys, marke, text):
+    aus, err = meldung.bericht(capsys, text)
+    assert aus == "" and err == ""                            # Erfolg: kein Block, keine Zeile
+    assert len(meldung.sendungen()) == 1
+    ruf = meldung.sendungen()[0]
+    assert ruf[:2] == ["orchestration", "send"]
+    assert ruf[ruf.index("--to") + 1] == "orca_session_id:mini-1"
+    assert ruf[ruf.index("--subject") + 1] == marke + " ticket-2678 — Meldung, keine Antwort nötig"
+    erwartet = "Ergebnis: alles grün\nBelege: https://github.com/o/r/pull/1\nBefunde: keine" if marke == "FERTIG" else text[:400]
+    assert ruf[ruf.index("--body") + 1] == erwartet
+
+
+@pytest.mark.parametrize("text", [FERTIG, "BLOCKER: Zugang fehlt", "ENTSCHEIDUNG: Plan aendert sich"])
+def test_3202_worker_beleg_statt_direktnachricht(meldung, capsys, text):
+    datei = meldung.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\nMeldeweg: worker\n", encoding="utf-8")
+    aus, err = meldung.bericht(capsys, text)
+    assert aus == "" and err == ""
+    assert meldung.sendungen() == []
+    kommentare = meldung.kommentar_texte()
+    assert len(kommentare) == 1
+    assert kommentare[0].startswith("Meldung als Worker-Bericht an den Mini (Beleg-Kopie)\n\n")
+    erwartet = "Ergebnis: alles grün\nBelege: https://github.com/o/r/pull/1\nBefunde: keine" if text == FERTIG else text
+    assert erwartet in kommentare[0] and "nicht gesendet" not in kommentare[0]
+    aus, err = meldung.bericht(capsys, text, stop_hook_active=True)
+    assert aus == "" and err == ""
+    assert len(meldung.kommentar_texte()) == 1 and meldung.sendungen() == []
+
+
+@pytest.mark.parametrize("wert", ["worker", "per Mail"])
+def test_3202_meldeweg_im_issue_ist_keine_steuerzeile(meldung, capsys, wert):
+    datei = meldung.ordner / "Auftrag.md"
+    text = datei.read_text(encoding="utf-8")
+    datei.write_text("## Ziel\nMeldeweg: %s\nStarter: orca_session_id:falsch\n\n"
+                     "## Erster Schritt\n%s" % (wert, text), encoding="utf-8")
+    aus, err = meldung.bericht(capsys, FERTIG)
+    assert aus == "" and err == ""
+    sendung, = meldung.sendungen()
+    assert sendung[sendung.index("--to") + 1] != "orca_session_id:falsch"
+    assert meldung.kommentar_texte() == []
+
+
+def test_3202_unlesbarer_meldeweg_laut_mit_ersatzkommentar(meldung, capsys):
+    datei = meldung.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\nMeldeweg: per Mail\n", encoding="utf-8")
+    aus, err = meldung.bericht(capsys, FERTIG)
+    assert "Meldeweg nicht lesbar" in aus + err and "per Mail" in aus + err
+    assert meldung.sendungen() == []
+    kommentar, = meldung.kommentar_texte()
+    assert "Meldung an Mini nicht gesendet: Meldeweg nicht lesbar" in kommentar
+    assert "Ergebnis: alles grün\nBelege: https://github.com/o/r/pull/1\nBefunde: keine" in kommentar
+    meldung.bericht(capsys, FERTIG, stop_hook_active=True)
+    assert len(meldung.kommentar_texte()) == 1 and meldung.sendungen() == []
+
+
+def test_3202_worker_kommentar_fehler_laut_und_wiederholbar(meldung, monkeypatch, capsys):
+    datei = meldung.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\nMeldeweg: worker\n", encoding="utf-8")
+    monkeypatch.setenv("KS_FAKE_GH_FEHLER", "Kommentar kaputt")
+    aus, err = meldung.bericht(capsys, FERTIG)
+    assert "Kommentar kaputt" in aus + err and meldung.sendungen() == []
+    monkeypatch.delenv("KS_FAKE_GH_FEHLER")
+    aus, err = meldung.bericht(capsys, FERTIG)
+    assert aus == "" and err == ""
+    assert len(meldung.kommentar_texte()) == 2 and meldung.sendungen() == []
+
+
+def test_e710c_beispiel10_koerper_erste_400_zeichen(meldung, capsys):
+    text = "BLOCKER: " + "x" * 500
+    meldung.bericht(capsys, text)
+    ruf = meldung.sendungen()[0]
+    koerper = ruf[ruf.index("--body") + 1]
+    assert len(koerper) == nachzug.MELDUNG_ZEICHEN == 400
+    assert koerper == text[:400]
+
+
+def test_w2_fertig_langer_bericht_sendet_beleg(meldung, capsys):
+    text = FERTIG.replace("gebaut", "Einleitung " * 100).replace("alles grün", "Ergebnis " * 100)
+    meldung.bericht(capsys, text)
+    ruf = meldung.sendungen()[0]
+    koerper = ruf[ruf.index("--body") + 1]
+    assert "Belege: https://github.com/o/r/pull/1" in koerper
+    assert "…" in koerper and len(koerper) <= 400
+    assert "Einleitung" not in koerper and "Befunde:" not in koerper
+
+
+@pytest.mark.parametrize("vorne", ["", "C:/ungueltig " + "x" * 200 + ", "])
+def test_w2_kuerzung_schuetzt_ersten_gueltigen_verweis(vorne):
+    erster = "https://github.com/o/r/issues/1#issuecomment-2"
+    zweiter = "https://github.com/" + "o" * 350 + "/r/pull/2"
+    text = "FERTIG: x\nErgebnis: " + "x" * 500 + "\nBefunde: keine\nBelege: " + vorne + erster + ", " + zweiter
+    _, koerper = nachzug._meldung_teile(None, ".", "FERTIG", text)
+    assert erster in koerper and zweiter not in koerper
+    assert "C:/ungueltig" not in koerper and "…" in koerper
+
+
+def test_w2_ueberlanger_erster_verweis_bleibt_ganz():
+    link = "https://github.com/" + "o" * 500 + "/r/pull/1"
+    text = "FERTIG: x\nErgebnis: gebaut\nBefunde: keine\nBelege: " + link
+    _, koerper = nachzug._meldung_teile(None, ".", "FERTIG", text)
+    assert koerper == "Ergebnis: …\nBelege: " + link
+    assert len(koerper) > 400
+
+
+@pytest.mark.parametrize("beleg", ["keine", "C:/beleg.md", "/tmp/beleg.md", "_runtime/beleg.md", "unversioniert.md"])
+def test_w2_ungueltiger_beleg_blockt_ohne_versand(meldung, capsys, beleg):
+    text = FERTIG.rsplit("Belege:", 1)[0] + "Belege: " + beleg
+    aus, _ = meldung.bericht(capsys, text)
+    assert "dauerhaften" in json.loads(aus)["reason"]
+    assert meldung.sendungen() == []
+    aus, _ = meldung.bericht(capsys, text, stop_hook_active=True)    # #3349: kein Block, aber nie still
+    assert aus == "" and len(meldung.sendungen()) == 1
+    assert "FORMFEHLER" in meldung.sendungen()[0][meldung.sendungen()[0].index("--subject") + 1]
+
+
+def test_w2_beleg_nur_auf_origin_main(welt):
+    commit(welt.mini, "neu.md", "Beleg nur im Zweig")
+    assert not nachzug._beleg_gueltig(welt.mini, "neu.md")
+    git(welt.mini, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert nachzug._beleg_gueltig(welt.mini, "neu.md")
+    assert nachzug._beleg_gueltig(welt.mini, "https://github.com/o/r/blob/main/neu.md")
+    assert not nachzug._beleg_gueltig(welt.mini, "temp/neu.md")
+
+
+@pytest.mark.parametrize("art", ["issues", "pull"])
+def test_w2_issue_pr_ohne_netz_oder_git(monkeypatch, art):
+    def verboten(*a, **kw):
+        pytest.fail("Issue-/PR-Beleg darf keinen Prozess starten")
+    monkeypatch.setattr(subprocess, "run", verboten)
+    assert nachzug._beleg_gueltig(".", "https://github.com/o/r/" + art + "/42")
+
+
+def test_w2_beleg_timeout_blockt(meldung, capsys, monkeypatch):
+    def haengt(*a, **kw):
+        assert kw["timeout"] == 3
+        raise subprocess.TimeoutExpired(a[0], kw["timeout"])
+    monkeypatch.setattr(subprocess, "run", haengt)
+    text = FERTIG.rsplit("Belege:", 1)[0] + "Belege: docs/beleg.md"
+    aus, _ = meldung.bericht(capsys, text)
+    assert json.loads(aus)["decision"] == "block" and meldung.sendungen() == []
+
+
+def test_e710c_zwischenstand_sendet_nichts(meldung, capsys):
+    aus, err = meldung.bericht(capsys, "ZWISCHENSTAND: Helfer fertig")
+    assert aus == "" and err == "" and meldung.sendungen() == []
+
+
+def test_e710c_doppelsendung_verhindert(meldung, capsys):
+    meldung.bericht(capsys, FERTIG)
+    aus, err = meldung.bericht(capsys, FERTIG)                # derselbe Bericht
+    assert len(meldung.sendungen()) == 1 and aus == "" and err == ""
+
+
+def test_e710c_zweiter_durchlauf_sendet(meldung, capsys):
+    aus, err = meldung.bericht(capsys, FERTIG, stop_hook_active=True)
+    assert len(meldung.sendungen()) == 1 and aus == "" and err == ""
+
+
+def test_e710c_ohne_sitzungs_id_trotzdem_nur_einmal(meldung, capsys):
+    meldung.bericht(capsys, FERTIG, session_id=None)
+    meldung.bericht(capsys, FERTIG, session_id=None)
+    assert len(meldung.sendungen()) == 1                     # der Ordner ist der Schluessel
+
+
+def test_e710c_fehler_als_block_und_kommentar_am_ticket(tmp_path, monkeypatch, capsys):
+    welt = Meldung(tmp_path, monkeypatch, fehler="session_caller_not_live: chat closed")
+    aus, _ = welt.bericht(capsys, FERTIG)
+    nutz = json.loads(aus)
+    assert nutz["decision"] == "block"
+    assert nutz["reason"].startswith("Meldung an Mini nicht gesendet: session_caller_not_live")
+    assert "Meldung als Kommentar am Ticket: geschrieben" in nutz["reason"]
+    aufrufe = welt.kommentare()
+    assert aufrufe[0][:2] == ["repo", "view"]
+    kommentar = aufrufe[1]
+    assert kommentar[:4] == ["issue", "comment", "2678", "--repo"]
+    assert kommentar[kommentar.index("--repo") + 1] == "Hans-Henschel/kalter-stern"
+    assert "Meldung an Mini nicht gesendet: session_caller_not_live" in kommentar[kommentar.index("--body") + 1]
+    assert len(welt.sendungen()) == 1                        # genau ein Versandversuch
+
+
+def test_e710c_fehler_zweiter_durchlauf_kein_zweiter_kommentar(tmp_path, monkeypatch, capsys):
+    welt = Meldung(tmp_path, monkeypatch, fehler="session_caller_not_live: chat closed")
+    welt.bericht(capsys, FERTIG)
+    aus, err = welt.bericht(capsys, FERTIG, stop_hook_active=True)
+    assert aus == ""                                         # kein zweiter Block
+    assert len(err.splitlines()) == 1 and "session_caller_not_live" in err
+    assert len(welt.sendungen()) == 1
+    assert len(welt.kommentar_texte()) == 1
+
+
+# Audit-Lauf a0a1b7b7fcde, Einwand 1: im zweiten Durchlauf wurde ein erstmals gescheiterter Versand verschluckt.
+
+def test_e710c_marken_block_dann_orca_und_gh_fehler_bleibt_laut(tmp_path, monkeypatch, capsys):
+    welt = Meldung(tmp_path, monkeypatch, fehler="session_caller_not_live: chat closed")
+    monkeypatch.setenv("KS_FAKE_GH_FEHLER", "HTTP 502")
+    aus, _ = welt.bericht(capsys, "Ich habe etwas getan.")
+    assert json.loads(aus)["decision"] == "block" and welt.sendungen() == []
+    aus, err = welt.bericht(capsys, FERTIG, stop_hook_active=True)
+    assert aus == ""                                         # kein erneuter Block
+    assert "Meldung an Mini nicht gesendet: session_caller_not_live" in err
+    assert "nicht geschrieben (HTTP 502)" in err
+    assert len(welt.sendungen()) == 1 and len(welt.kommentar_texte()) == 1
+    # weder Versand noch Kommentar gelungen: kein Merker, der naechste Durchlauf versucht es neu
+    assert list((tmp_path / "merk").glob("*.meldung.json")) == []
+    welt.bericht(capsys, FERTIG, stop_hook_active=True)
+    assert len(welt.sendungen()) == 2 and len(welt.kommentar_texte()) == 2
+
+
+def test_e710c_marken_block_dann_orca_fehler_kommentar_und_laute_zeile(tmp_path, monkeypatch, capsys):
+    welt = Meldung(tmp_path, monkeypatch, fehler="session_caller_not_live: chat closed")
+    welt.bericht(capsys, "Ich habe etwas getan.")
+    aus, err = welt.bericht(capsys, FERTIG, stop_hook_active=True)
+    assert aus == ""
+    assert "Meldung an Mini nicht gesendet: session_caller_not_live" in err
+    assert "Meldung als Kommentar am Ticket: geschrieben" in err
+    assert len(welt.kommentar_texte()) == 1 and "Belege: https://github.com/o/r/pull/1" in welt.kommentar_texte()[0]
+
+
+def test_e710c_hook_fehler_im_zweiten_durchlauf_laut_und_kommentiert(meldung, capsys, monkeypatch):
+    def kaputt(*a):
+        raise RuntimeError("kaputt")
+    monkeypatch.setattr(nachzug, "_orca_senden", kaputt)
+    aus, err = meldung.bericht(capsys, FERTIG, stop_hook_active=True)
+    assert aus == ""
+    assert "Meldung an Mini nicht gesendet: Hook-Fehler RuntimeError: kaputt" in err
+    assert len(meldung.kommentar_texte()) == 1 and "Belege: https://github.com/o/r/pull/1" in meldung.kommentar_texte()[0]
+
+
+# Einwand 2: die Doppel-Sperre gilt je Sitzung und Ergebnis, nicht nur fuer denselben Text.
+
+def test_e710c_nach_kommentar_kein_zweiter_versuch_bei_neuem_text(tmp_path, monkeypatch, capsys):
+    welt = Meldung(tmp_path, monkeypatch, fehler="session_caller_not_live: chat closed")
+    aus, _ = welt.bericht(capsys, FERTIG)
+    assert json.loads(aus)["decision"] == "block"
+    aus, err = welt.bericht(capsys, "BLOCKER: Mini nicht erreichbar", stop_hook_active=True)
+    assert aus == ""
+    assert len(err.splitlines()) == 1 and "Meldung an Mini nicht gesendet: session_caller_not_live" in err
+    assert len(welt.sendungen()) == 1
+    assert len(welt.kommentar_texte()) == 1 and "Belege: https://github.com/o/r/pull/1" in welt.kommentar_texte()[0]
+    # spaeterer, regulaerer Zug mit neuer Meldung: normal gesendet
+    monkeypatch.delenv("KS_FAKE_ORCA_FEHLER")
+    aus, err = welt.bericht(capsys, "BLOCKER: Zugang fehlt")
+    assert aus == "" and err == "" and len(welt.sendungen()) == 2
+
+
+@pytest.mark.parametrize("zwischenzug", ["Ich habe etwas getan.", "ZWISCHENSTAND: x"], ids=["markenlos", "zwischen"])
+def test_e710c_sperre_endet_mit_dem_naechsten_regulaeren_zug(tmp_path, monkeypatch, capsys, zwischenzug):
+    welt = Meldung(tmp_path, monkeypatch, fehler="session_caller_not_live: chat closed")
+    welt.bericht(capsys, FERTIG)
+    monkeypatch.delenv("KS_FAKE_ORCA_FEHLER")
+    welt.bericht(capsys, zwischenzug)                        # neuer Zug, noch ohne Meldung
+    aus, err = welt.bericht(capsys, "BLOCKER: Zugang fehlt", stop_hook_active=True)
+    assert aus == "" and err == "" and len(welt.sendungen()) == 2
+
+
+def test_e710c_ohne_starter_zeile_nur_eine_zeile_kein_block(tmp_path, monkeypatch, capsys):
+    welt = Meldung(tmp_path, monkeypatch, starter=None)
+    aus, err = welt.bericht(capsys, FERTIG)
+    assert aus == "" and welt.sendungen() == []
+    assert err.strip() == "kein Starter: — Meldung nicht gesendet"
+
+
+def test_e710c_starter_ohne_kennung_meldet_laut(tmp_path, monkeypatch, capsys):
+    welt = Meldung(tmp_path, monkeypatch, starter="")
+    aus, _ = welt.bericht(capsys, FERTIG)
+    assert json.loads(aus)["reason"].startswith(
+        "Meldung an Mini nicht gesendet: Starter: ohne Kennung in Auftrag.md")
+    assert welt.sendungen() == [] and len(welt.kommentar_texte()) == 1
+
+
+def test_e710c_merkfehler_wird_gemeldet_nicht_still(meldung, capsys, monkeypatch):
+    monkeypatch.setattr(nachzug, "_merk_schreiben", lambda *a: False)
+    aus, err = meldung.bericht(capsys, FERTIG)
+    assert len(meldung.sendungen()) == 1 and aus == ""
+    assert "Merker nicht geschrieben" in err
+
+
+# --- #3349: Meldung nie still (Belege als Liste, Formfehler im zweiten Durchlauf) ---------------------------------
+
+FERTIG_LISTE = ("FERTIG: gebaut\nErgebnis: alles gruen\nBefunde: keine\nBelege:\n"
+                "- https://github.com/Hans-Henschel/kalter-stern/pull/3326\n"
+                "  * https://github.com/Hans-Henschel/kalter-stern/issues/3187#issuecomment-1\n")
+FERTIG_OHNE_BELEG = "FERTIG: gebaut\nErgebnis: alles gruen\nBefunde: keine\nBelege:\n- nichts Dauerhaftes\n"
+
+
+def test_3349_belege_als_liste_werden_angenommen_und_gesendet(meldung, capsys):
+    aus, err = meldung.bericht(capsys, FERTIG_LISTE)
+    assert aus == "" and err == ""                            # kein Block, keine Zeile
+    ruf, = meldung.sendungen()
+    koerper = ruf[ruf.index("--body") + 1]
+    assert ("Belege: https://github.com/Hans-Henschel/kalter-stern/pull/3326, "
+            "https://github.com/Hans-Henschel/kalter-stern/issues/3187#issuecomment-1") in koerper
+
+
+def test_3349_bericht_feld_liste_einzeilig_und_grenzen():
+    assert nachzug._bericht_feld("Belege: a\nBefunde: b", "Belege") == "a"
+    assert nachzug._bericht_feld("Belege: a\n- b\n+ c\n\n- d", "Belege") == "a; b; c"
+    assert nachzug._bericht_feld("Belege:\n- a\nBefunde: x\n- y", "Belege") == "a"
+    assert nachzug._beleg_eintraege("a; b, c") == ["a", "b", "c"]
+
+
+def test_3349_formfehler_zweiter_durchlauf_nachricht_kommentar_zeile(meldung, capsys):
+    aus, _ = meldung.bericht(capsys, FERTIG_OHNE_BELEG)       # erster Durchlauf: Block, nichts gesendet
+    assert json.loads(aus)["decision"] == "block" and meldung.sendungen() == []
+    aus, err = meldung.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
+    assert aus == ""                                          # kein zweiter Block
+    ruf, = meldung.sendungen()
+    assert ruf[ruf.index("--subject") + 1].startswith("FERTIG ticket-2678 FORMFEHLER")
+    koerper = ruf[ruf.index("--body") + 1]
+    assert koerper.startswith("WARNUNG Formfehler") and "nichts Dauerhaftes" in koerper
+    kommentar, = meldung.kommentar_texte()
+    assert "WARNUNG" in kommentar and "nichts Dauerhaftes" in kommentar
+    assert err.count("\n") == 1 and "zugestellt" in err and "Belege:" in err
+    aus, err = meldung.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
+    assert "schon zugestellt" in err and len(meldung.sendungen()) == 1 and len(meldung.kommentar_texte()) == 1
+
+
+def test_3349_formfehler_fehlende_pflichtzeilen_rohtext_gekuerzt_sichtbar(meldung, capsys):
+    text = "FERTIG: " + "x" * 600
+    aus, err = meldung.bericht(capsys, text, stop_hook_active=True)
+    assert aus == "" and "Ergebnis:" in err
+    koerper = meldung.sendungen()[0][meldung.sendungen()[0].index("--body") + 1]
+    assert "x" * 390 in koerper and "x" * 401 not in koerper and "gekuerzt auf 400" in koerper
+    kommentar, = meldung.kommentar_texte()                    # Einwand A: Kommentar traegt den vollen Rohtext
+    assert "x" * 600 in kommentar and "gekuerzt" not in kommentar
+
+
+def test_3349_kennung_aus_volltext_gleiche_ersten_400_zeichen_beide_zugestellt(meldung, capsys):
+    kopf = "FERTIG: " + "y" * 500
+    meldung.bericht(capsys, kopf + " ende-eins", stop_hook_active=True)
+    meldung.bericht(capsys, kopf + " ende-zwei", stop_hook_active=True)
+    assert len(meldung.sendungen()) == 2 and len(meldung.kommentar_texte()) == 2
+
+
+def test_3349_merker_je_zustellweg_nur_der_offene_weg_wird_wiederholt(meldung, monkeypatch, capsys):
+    monkeypatch.setenv("KS_FAKE_ORCA_FEHLER", "orca kaputt")
+    aus, err = meldung.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
+    assert "NICHT gesendet (orca kaputt)" in err and "Kommentar am Ticket: geschrieben" in err
+    assert len(meldung.kommentar_texte()) == 1
+    monkeypatch.delenv("KS_FAKE_ORCA_FEHLER")
+    vorher = len(meldung.sendungen())
+    aus, err = meldung.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
+    assert "Orca: gesendet" in err and "Kommentar am Ticket: schon geschrieben" in err
+    assert len(meldung.kommentar_texte()) == 1                # nicht doppelt kommentiert
+    assert len(meldung.sendungen()) == vorher + 1
+    aus, err = meldung.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
+    assert "schon zugestellt" in err and len(meldung.sendungen()) == vorher + 1
+
+
+def test_3349_meldeweg_lesefehler_nicht_hinter_schon_zugestellt_verschluckt(meldung, monkeypatch, capsys):
+    monkeypatch.setenv("KS_FAKE_ORCA_FEHLER", "orca kaputt")
+    meldung.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)   # Kommentar gemerkt, Orca nicht
+    monkeypatch.delenv("KS_FAKE_ORCA_FEHLER")
+    vorher = len(meldung.sendungen())
+
+    def kaputt(_ordner):
+        raise OSError("weg kaputt")
+    monkeypatch.setattr(nachzug, "_meldeweg", kaputt)
+    aus, err = meldung.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
+    assert aus == "" and "schon zugestellt" not in err
+    assert "Orca: nicht gesendet (Meldeweg nicht lesbar: weg kaputt)" in err
+    assert "Kommentar am Ticket: schon geschrieben" in err
+    assert len(meldung.kommentar_texte()) == 1 and len(meldung.sendungen()) == vorher
+
+
+def test_3349_liste_nur_fuer_belege_befunde_bleibt_rest_der_zeile():
+    text = "Befunde: keine\n- a\n- b\nErgebnis: ok\n* c\nBelege:\n- x"
+    assert nachzug._bericht_feld(text, "Befunde") == "keine"
+    assert nachzug._bericht_feld(text, "Ergebnis") == "ok"
+    assert nachzug._bericht_feld(text, "Belege") == "x"
+
+
+def test_3349_formfehler_orca_fehler_bleibt_laut_kommentar_steht(tmp_path, monkeypatch, capsys):
+    welt = Meldung(tmp_path, monkeypatch, fehler="session_caller_not_live")
+    aus, err = welt.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
+    assert aus == "" and "NICHT gesendet (session_caller_not_live)" in err
+    assert "Kommentar am Ticket: geschrieben" in err and len(welt.kommentar_texte()) == 1
+
+
+def test_3349_formfehler_nichts_zugestellt_ist_laut(tmp_path, monkeypatch, capsys):
+    welt = Meldung(tmp_path, monkeypatch, fehler="orca kaputt")
+    monkeypatch.setenv("KS_FAKE_GH_FEHLER", "HTTP 502")
+    aus, err = welt.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
+    assert aus == "" and "NICHT ZUGESTELLT" in err and "orca kaputt" in err and "HTTP 502" in err
+
+
+def test_3349_formfehler_legacy_ohne_starter_nur_zeile(tmp_path, monkeypatch, capsys):
+    welt = Meldung(tmp_path, monkeypatch, starter=None)
+    aus, err = welt.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
+    assert aus == "" and err.startswith("kein Starter:") and welt.sendungen() == [] and welt.kommentare() == []
+
+
+def test_3349_zweiter_durchlauf_ohne_marke_zeile_ohne_nachricht(meldung, capsys):
+    aus, err = meldung.bericht(capsys, "Ich habe etwas getan.", stop_hook_active=True)
+    assert aus == "" and "ohne Marke" in err and err.count("\n") == 1
+    assert meldung.sendungen() == [] and meldung.kommentare() == []
+
+
+# --- E7.10c: Orca-Kopfzeile loest die Angebots-Zeile aus -------------------------------------------------------
+
+ORCA_POST = ("\u2500\u2500\u2500\u2500 From: ORCA_SESSION_ID:mini-1 (status) \u2500\u2500\u2500\u2500 Subject: FERTIG ticket-2678"
+             " — Meldung, keine Antwort nötig\n\nFERTIG: gebaut\nErgebnis: alles grün\n")
+
+
+def test_e710c_orca_kopf_loest_angebote_aus(angebote_welt, capsys):
+    ctx = melden(angebote_welt, ORCA_POST, capsys)
+    assert ctx == "Angebot fällig (schließen): #11"
+    assert angebote_welt.aufrufe == [("1851", True)]
+
+
+def test_e710c_gewoehnliche_eingabe_mit_kopf_im_text_loest_nichts_aus(angebote_welt, capsys):
+    for eingabe in ("bitte erklaeren: \u2500\u2500\u2500\u2500 From: ORCA_SESSION_ID:x\nRest",
+                    "From: ORCA_SESSION_ID:mini-1 ohne Striche",
+                    "  \u2500\u2500\u2500\u2500 From: ORCA_SESSION_ID:mini-1 eingerueckt"):
+        assert melden(angebote_welt, eingabe, capsys) is None
+    assert angebote_welt.aufrufe == [] and not angebote_welt.log.exists()
+
+
+def test_e710c_orca_kopf_nur_bei_rolle_mini(welt, tmp_path, monkeypatch, capsys):
+    import ticket_sitzung
+    monkeypatch.setenv("KS_ANGEBOTE_MERK_ORDNER", str(tmp_path / "rt"))
+    aufrufe = []
+    monkeypatch.setattr(ticket_sitzung, "_lage_text", lambda nr, angebote=False, nachmerken=None, spur=None: aufrufe.append(nr) or ("x", None))
+    (welt.mini / "Auftrag.md").write_text(ROLLE_TICKET, encoding="utf-8")
+    nachzug._lesen_und_melden({"cwd": str(welt.mini), "session_id": "s1", "prompt": ORCA_POST})
+    assert capsys.readouterr().out == "" and aufrufe == []
+
+# W2 #3189: entfernte bzw. umbenannte Test-IDs sind im Commit per Test-entfernt abgemeldet (E3 Leser, E4 Halt-Spur, E2 dauerhafter Beleg).

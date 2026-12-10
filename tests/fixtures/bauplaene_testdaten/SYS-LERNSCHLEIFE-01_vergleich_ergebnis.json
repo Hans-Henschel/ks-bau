@@ -1,0 +1,180 @@
+{
+ "welle": "W-LERN-VERGLEICH-1",
+ "datum": "2026-10-04",
+ "frage": "Hilft die Kurzliste der bekannten Baufehler (Arm M) gegenueber ohne Liste (Arm O)?",
+ "regel": "bleibt <=> mind. ein Modell M-O >= 2 kippende Faelle UND kein Modell O-M >= 2; sonst faellt; sonst gemischtes Bild.",
+ "faelle": [
+  "1",
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "8"
+ ],
+ "wiederholungen": 3,
+ "schwelle_kippende_faelle": 2,
+ "schwelle_hinweis": "2 Faelle bei N=7 = etwa 30 Prozent; nicht statistisch hergeleitet (BAUCH, wie im Vorbild).",
+ "modelle": {
+  "claude-sonnet-5-5": {
+   "rohdatei": "SYS-LERNSCHLEIFE-01_vergleich_ergebnis_sonnet-5-5.json",
+   "je_arm": {
+    "O": {
+     "laeufe": 21,
+     "richtig": 18,
+     "falsch": 3,
+     "keine_entscheidung": 0,
+     "ausfall": 0,
+     "ausfall_quote": 0.0
+    },
+    "M": {
+     "laeufe": 21,
+     "richtig": 21,
+     "falsch": 0,
+     "keine_entscheidung": 0,
+     "ausfall": 0,
+     "ausfall_quote": 0.0
+    }
+   },
+   "kipp_zaehlung": {
+    "kippt zu M": 1,
+    "kippt zu O": 0,
+    "gleich": 6,
+    "nicht wertbar": 0
+   },
+   "je_fall": {
+    "1": {
+     "O_richtig": 3,
+     "O_laeufe": 3,
+     "M_richtig": 3,
+     "M_laeufe": 3,
+     "vergleich": "gleich"
+    },
+    "2": {
+     "O_richtig": 3,
+     "O_laeufe": 3,
+     "M_richtig": 3,
+     "M_laeufe": 3,
+     "vergleich": "gleich"
+    },
+    "3": {
+     "O_richtig": 3,
+     "O_laeufe": 3,
+     "M_richtig": 3,
+     "M_laeufe": 3,
+     "vergleich": "gleich"
+    },
+    "4": {
+     "O_richtig": 3,
+     "O_laeufe": 3,
+     "M_richtig": 3,
+     "M_laeufe": 3,
+     "vergleich": "gleich"
+    },
+    "5": {
+     "O_richtig": 3,
+     "O_laeufe": 3,
+     "M_richtig": 3,
+     "M_laeufe": 3,
+     "vergleich": "gleich"
+    },
+    "6": {
+     "O_richtig": 3,
+     "O_laeufe": 3,
+     "M_richtig": 3,
+     "M_laeufe": 3,
+     "vergleich": "gleich"
+    },
+    "8": {
+     "O_richtig": 0,
+     "O_laeufe": 3,
+     "M_richtig": 3,
+     "M_laeufe": 3,
+     "vergleich": "kippt zu M"
+    }
+   }
+  },
+  "claude-opus-5-5": {
+   "rohdatei": "SYS-LERNSCHLEIFE-01_vergleich_ergebnis_opus-5-5.json",
+   "je_arm": {
+    "O": {
+     "laeufe": 21,
+     "richtig": 18,
+     "falsch": 3,
+     "keine_entscheidung": 0,
+     "ausfall": 0,
+     "ausfall_quote": 0.0
+    },
+    "M": {
+     "laeufe": 21,
+     "richtig": 18,
+     "falsch": 3,
+     "keine_entscheidung": 0,
+     "ausfall": 0,
+     "ausfall_quote": 0.0
+    }
+   },
+   "kipp_zaehlung": {
+    "kippt zu M": 0,
+    "kippt zu O": 0,
+    "gleich": 7,
+    "nicht wertbar": 0
+   },
+   "je_fall": {
+    "1": {
+     "O_richtig": 3,
+     "O_laeufe": 3,
+     "M_richtig": 3,
+     "M_laeufe": 3,
+     "vergleich": "gleich"
+    },
+    "2": {
+     "O_richtig": 3,
+     "O_laeufe": 3,
+     "M_richtig": 3,
+     "M_laeufe": 3,
+     "vergleich": "gleich"
+    },
+    "3": {
+     "O_richtig": 3,
+     "O_laeufe": 3,
+     "M_richtig": 3,
+     "M_laeufe": 3,
+     "vergleich": "gleich"
+    },
+    "4": {
+     "O_richtig": 3,
+     "O_laeufe": 3,
+     "M_richtig": 3,
+     "M_laeufe": 3,
+     "vergleich": "gleich"
+    },
+    "5": {
+     "O_richtig": 3,
+     "O_laeufe": 3,
+     "M_richtig": 3,
+     "M_laeufe": 3,
+     "vergleich": "gleich"
+    },
+    "6": {
+     "O_richtig": 3,
+     "O_laeufe": 3,
+     "M_richtig": 3,
+     "M_laeufe": 3,
+     "vergleich": "gleich"
+    },
+    "8": {
+     "O_richtig": 0,
+     "O_laeufe": 3,
+     "M_richtig": 0,
+     "M_laeufe": 3,
+     "vergleich": "gleich"
+    }
+   }
+  }
+ },
+ "m_o_ge_2": [],
+ "o_m_ge_2": [],
+ "urteil": "faellt",
+ "naechster_schritt": "Bei \"faellt\" entscheidet Hans: Variante \"nur passende Arten\" pruefen ODER L2a verwerfen; W-LERN-AUFTRAG-1 wird nicht gebaut."
+}

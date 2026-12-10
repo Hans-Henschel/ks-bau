@@ -1,0 +1,1243 @@
+#!/usr/bin/env python3
+"""
+Kalter Stern - welle_merge (Landen per Pull-Request)
+
+Seit W-ABBAU-4C (SYS-SCHLANK-01) traegt die Datei nur noch den PR-Weg:
+`pr_landen` (Push des Ticket-Zweigs, PR anlegen, Einreihen in die
+Mergify-Warteschlange, Warten, Nachzug des Hauptordners), dazu `labels_setzen`,
+die eine gh-Aufrufstelle `_gh`/`_gh_befehl` und die zwei kurzen Schloesser
+`MainTxnLock` (Hauptordner-Nachzug, „Sperre G") und `_zweig_schloss` (Push und
+PR-Anlage je Zweig). Aufrufer: `scripts/ticket_sitzung.py` (landen) und #722.
+
+Der lokale Schreibweg (publish_candidate, Schalter `landeweg`, Warte-Schleuse,
+die Kommandos pull-main/refresh-branch/tiered-sync/loesch-konflikt/
+select-strategy/merge/delete-branch/push-github/selftest) ist entfernt; `main()`
+meldet einen alten Kommando-Aufruf laut (Exit 2).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Callable, Sequence
+
+
+if hasattr(sys.stdout, "reconfigure"):
+    # B10a (SYS-PUBLISHLOCK-01 W4): line_buffering=True — jede Zeile kommt
+    # sofort an, auch wenn ein Werkzeug die Ausgabe mitschneidet. Unter Pipe
+    # puffert Python stdout blockweise; die Warte-Meldung des Publish-Warters
+    # (Report :441-472, erster Report sofort, `next_report = start`) kam gemessen
+    # erst am Prozessende an und ließ Warten wie Hängen aussehen (Befund 10).
+    # `reconfigure` steht auf Modul-Ebene und wirkt prozessweit — jeder
+    # Abschluss-Prozess importiert `welle_merge`, bevor er wartet. Nicht
+    # genannte Parameter behalten ihren Wert (io.TextIOWrapper.reconfigure),
+    # späteres reconfigure(encoding=...) ohne line_buffering setzt nichts zurück.
+    sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+    sys.stderr.reconfigure(encoding="utf-8", line_buffering=True)
+
+# Eigener Ordner in sys.path, damit `lastsicht` (gleicher Ordner) auch bei
+# Aufruf aus einem anderen Arbeitsordner gefunden wird.
+_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+import lastsicht  # noqa: E402  (W-TESTGATE-LASTSICHT-1: Prozessstart-Zaehlstelle, gleicher Ordner)
+from start_hilfe import verborgen_kwargs  # noqa: E402
+
+
+def gekappt(text: str, n: int) -> str:
+    """W-KAPPUNG-1: verhaelt sich wie text[:n], macht den Schnitt aber SICHTBAR.
+      - text is None            -> None (unveraendert; Aufrufer-Sicherheit)
+      - len(text) <= n          -> text UNVERAENDERT (Kurzpfad bit-identisch)
+      - len(text) >  n          -> text[:n] + Marker mit exakter Rest-Zeichenzahl
+    W-ABBAU-4C: aus dem frueheren Hilfsmodul hierher uebernommen (gleicher Text)."""
+    if text is None:
+        return text
+    if len(text) <= n:
+        return text
+    return f"{text[:n]}… [+{len(text) - n} Zeichen gekappt (nicht angezeigt)]"
+
+
+def _git(args_list, cwd=None) -> subprocess.CompletedProcess:
+    # W-TESTGATE-LASTSICHT-1: genau eine Zaehlstelle je Git-Start (run-Vertrag
+    # unveraendert ueber der Popen-Fabrik; Startspanne bis Handle, Laufzeit
+    # getrennt, siehe lastsicht.run).
+    import git_lesen
+    return lastsicht.run(subprocess.Popen, ["git", *args_list], art="git", capture_output=True,
+                         text=True, encoding="utf-8", errors="replace", cwd=cwd,
+                         env=git_lesen.lese_umgebung(), **verborgen_kwargs())
+
+
+# ---------------------------------------------------------------------------
+# Main-Transaktions-Schloss (W-SKILLS-4 Delta 2 + Delta-1-Atomarität)
+#
+# Prozess-übergreifendes OS-File-Lock um main-berührende Sequenzen, damit die
+# Worktrees NICHT gleichzeitig den Hauptordner nachziehen. Seit W-ABBAU-4C nur
+# noch im Nachzug von `pr_landen` (`_pr_nachzug_unter_g`, „Sperre G").
+# Lock-Datei liegt im GEMEINSAMEN git-common-dir (git rev-parse --git-common-dir),
+# NICHT im per-Worktree .git — nur so kontendieren alle Worktrees auf DERSELBEN
+# Datei. KEIN Zeit-TTL: Freigabe erst beim Kontext-Ende.
+# ---------------------------------------------------------------------------
+
+MAIN_TXN_LOCK_BASENAME = "ks_main_txn.lock"
+
+try:
+    import msvcrt
+
+    def _os_lock_try(fh) -> bool:
+        try:
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+
+    def _os_unlock(fh) -> None:
+        try:
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+except ImportError:  # Nicht-Windows
+    import fcntl
+
+    def _os_lock_try(fh) -> bool:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+
+    def _os_unlock(fh) -> None:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+        except OSError:
+            pass
+
+
+def _git_common_dir(ref_dir: str) -> str | None:
+    """Absoluter Pfad des GEMEINSAMEN git-dir (Haupt-.git, von allen Worktrees
+    geteilt). --git-common-dir kann relativ zum -C-Ziel zuruecklaufen -> gegen
+    ref_dir aufloesen."""
+    out = _git(["-C", ref_dir, "rev-parse", "--git-common-dir"])
+    if out.returncode != 0:
+        return None
+    p = out.stdout.strip()
+    if not p:
+        return None
+    if not os.path.isabs(p):
+        p = os.path.join(ref_dir, p)
+    return os.path.normpath(p).replace("\\", "/")
+
+
+class MainTxnLock:
+    """Exklusives Transaktions-Schloss im gemeinsamen git-common-dir. Kein TTL —
+    Freigabe erst beim __exit__. `timeout` ist nur die ERWERBS-Wartezeit."""
+
+    def __init__(self, ref_dir: str, timeout: float = 180.0):
+        self.ref_dir = ref_dir
+        self.timeout = timeout
+        self.path = None
+        self.fh = None
+
+    def __enter__(self):
+        common = _git_common_dir(self.ref_dir)
+        if not common:
+            raise RuntimeError(
+                f"git-common-dir aus {self.ref_dir} nicht aufloesbar — kein Repo?")
+        self.path = f"{common}/{MAIN_TXN_LOCK_BASENAME}"
+        self.fh = open(self.path, "a+")
+        if self.fh.tell() == 0:
+            self.fh.write("L")  # msvcrt braucht mind. 1 Byte zum Sperren
+            self.fh.flush()
+        deadline = time.monotonic() + self.timeout
+        while not _os_lock_try(self.fh):
+            if time.monotonic() >= deadline:
+                self.fh.close()
+                self.fh = None
+                raise TimeoutError(
+                    f"Main-Transaktions-Schloss {self.path} nach {self.timeout}s "
+                    f"nicht frei — paralleler Merge/Push eines anderen Sets?")
+            time.sleep(0.2)
+        return self
+
+    def __exit__(self, *exc):
+        if self.fh is not None:
+            _os_unlock(self.fh)
+            self.fh.close()
+            self.fh = None
+        return False
+
+
+# W-SCHLANK-W6-DOPPELPR E1 — Versuchs-Abstand des Zweig-Schlosses.
+# WERT: 0.2 s. QUELLE: MainTxnLock (kurz gehaltene Sperre, gleicher Takt).
+# KONSEQUENZ: wenig Last; zaehlt nur, wenn zwei Laeufe denselben Zweig landen.
+ZWEIG_LOCK_VERSUCH_SECONDS = 0.2
+
+
+class ZweigSchlossFehler(RuntimeError):
+    """Zweig-Schloss nicht anlegbar. Eigene Klasse, damit `pr_landen` nur diesen
+    Fall faengt und kein RuntimeError aus dem Rumpf als Schloss-Fehler gilt."""
+
+
+@contextmanager
+def _zweig_schloss(repo: str, zweig: str, *, schlafen: Callable[[float], None] = time.sleep,
+                   uhr: Callable[[], float] = time.monotonic):
+    """W-SCHLANK-W6-DOPPELPR E1 — kurzes Schloss je Zweig um fetch, Push und
+    PR-Anlage in `pr_landen`, liefert den Pfad der Schloss-Datei.
+
+    Datei `<git-common-dir>/ks_zweig_<sha256(zweig)[:16]>.lock` (Zweig-Namen
+    enthalten `/`), gemeinsam fuer alle Worktrees eines Repos. Sperre am
+    Betriebssystem-Griff wie MainTxnLock: stirbt der Halter, ist sie frei; die
+    Datei bleibt liegen (Loeschen waere auf POSIX ein Rennen, auf Windows bei
+    offener Datei unmoeglich). Keine Wartefrist: besetzt -> eine Zeile, danach
+    Versuch alle ZWEIG_LOCK_VERSUCH_SECONDS, Lebenszeichen je
+    KS_GATE_LEBENSZEICHEN_SECONDS; haengt der Halter, ist der Rueckweg, ihn zu
+    beenden. Nie zusammen mit G gehalten. Nicht anlegbar -> ZweigSchlossFehler,
+    nie ein Weiterlaufen ohne Schloss."""
+    common = _git_common_dir(repo)
+    if not common:
+        raise ZweigSchlossFehler(f"git-common-dir aus {repo} nicht aufloesbar")
+    name = hashlib.sha256(zweig.encode("utf-8")).hexdigest()[:16]
+    pfad = f"{common}/ks_zweig_{name}.lock"
+    try:
+        fh = open(pfad, "a+")
+        try:
+            if fh.tell() == 0:
+                fh.write("L")  # msvcrt braucht mind. 1 Byte zum Sperren
+                fh.flush()
+        except OSError:
+            fh.close()
+            raise
+    except OSError as exc:
+        raise ZweigSchlossFehler(f"{pfad}: {exc}") from exc
+    try:
+        beginn = uhr()
+        naechste_zeile = beginn + KS_GATE_LEBENSZEICHEN_SECONDS
+        gemeldet = False
+        while not _os_lock_try(fh):
+            if not gemeldet:
+                print(f"[pr-landen] Zweig {zweig} wird gerade von einem anderen Lauf "
+                      f"gelandet — warte auf dessen PR-Anlage", flush=True)
+                gemeldet = True
+            jetzt = uhr()
+            if jetzt >= naechste_zeile:
+                print(f"[pr-landen] Zweig {zweig}: warte seit {jetzt - beginn:.0f}s auf den "
+                      f"anderen Lauf; haengt er, diesen Lauf beenden", flush=True)
+                naechste_zeile = jetzt + KS_GATE_LEBENSZEICHEN_SECONDS
+            schlafen(ZWEIG_LOCK_VERSUCH_SECONDS)
+        try:
+            yield pfad
+        finally:
+            _os_unlock(fh)
+    finally:
+        fh.close()
+
+
+def _oid(root: str, expression: str) -> str:
+    out = _git(["-C", root, "rev-parse", "--verify", expression])
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+# ---------------------------------------------------------------------------
+# Landen per Pull-Request (SYS-SCHLANK-01 E2.1, W6 Mergify-Warteschlange)
+# ---------------------------------------------------------------------------
+
+# Test-Naht / Betriebs-Naht: die EINE gh-Aufrufstelle `_gh` liest den Befehl aus
+# dieser Umgebungsvariable — ein Programmpfad ODER eine JSON-Liste
+# (z. B. ["C:/py/python.exe", "fake_gh.py"]); fehlt sie: `gh` aus PATH.
+GH_BIN_ENV = "KS_GH_BIN"
+# WERT: 300 s Obergrenze je gh-Aufruf. QUELLE: keine Messung (⚠ BAUCH) — ein
+# einzelner gh-Aufruf (Lesen, Einreih-Kommentar) dauert im Normalfall
+# Sekunden; 300 s lassen Netz-Haenger und langsame API-Antworten zu.
+# KONSEQUENZ: Ueberschreitung = der Aufruf gilt als gescheitert; vor dem
+# Einreihen -> BLOCKED (main unberuehrt); beim Warten zaehlt er als
+# Fehlabfrage (KS_GATE_FEHLABFRAGEN). Gilt je Einzel-Aufruf, nie fuer das
+# Warten auf die Warteschlange (das hat keine Frist).
+GH_TIMEOUT_SECONDS = 300.0
+# SYS-SCHLANK-01 W6 B3 (strikte Warteschlange): kein Pruef-Warten am PR —
+# sofort einreihen; die Pruefungen (Job-Namen in .github/workflows/ks-gate-push.yml,
+# ks-papier.yml, ks-tests-pc.yml) laufen genau einmal im Mergify-Pruefzweig
+# mergify/merge-queue/*, Pflicht ist die Merge-Bedingung in .mergify.yml. W6 E5b:
+# zusammengefuehrt wird nicht per `gh pr merge`, sondern von Mergify nach dem
+# Einreih-Kommentar (MERGIFY_EINREIHEN); einen spaeteren FREMDEN Push erkennt das
+# Warten als „Stand ueberschrieben". Bricht Mergify die Einreihung wegen des
+# EIGENEN Pushs ab (MERGIFY_ABBRUCH + MERGIFY_ABBRUCH_PUSH, EINREIH-FIX-2), reiht
+# das Warten einmal neu ein (MERGIFY_NEU_EINREIHEN_MAX), beim zweiten Mal laut.
+# W6 E5b/E6 — Mergify-Warteschlange (Zeichen gemessen in E5.0, Bericht
+# plan/_runtime/W-SCHLANK-W6-E5-0_sub_bericht.md, Probe-Repo ks-mergify-probe):
+#   - Einreihen: PR-Kommentar MERGIFY_EINREIHEN (Mergify-Doku „queue").
+#   - Check-Run MERGIFY_CHECK_RUN am PR-Kopf: in_progress solange eingereiht
+#     („In merge queue"/„Waiting for queue conditions"); completed/success
+#     „Merged via merge queue"; completed/neutral mit Titel-Praefix
+#     MERGIFY_AUSTRITT_PRAEFIX („Dequeued — checks failed") = Austritt. Ein
+#     neutral OHNE dieses Praefix („Merge queue is ready") ist KEIN Austritt.
+#   - Label `dequeued` kommt ~30 s nach dem Check-Run; ein Label aelter als
+#     der eigene Einreih-Kommentar ist veraltet (Datum nur aus
+#     issues/<nr>/events, `labels` traegt keins).
+#   - Bot-Autor: REST `mergify[bot]`; GraphQL (`gh pr view --json comments`)
+#     ohne Gegenstueck gemessen -> beide Formen gelten (MERGIFY_BOT_LOGINS).
+MERGIFY_EINREIHEN = "@mergifyio queue"
+MERGIFY_AUSREIHEN = "@mergifyio dequeue"
+VORTEST_CHECK = "ks-vortest"
+NOTWEG_LABEL = "ks-notweg"
+# Nur Meldetext (kein Tor): Hinweis auf Pannenhilfe, Regel regel_pannenhilfe (#1729).
+VORTEST_ROT_HINWEIS = " - fremder Test, klein? Pannenhilfe: Ursache beheben, nicht den Test (regel_pannenhilfe, Besitzer-Check zuerst)"
+VORTEST_WORKFLOW = "ks-vortest.yml"
+MERGIFY_CHECK_RUN = "Mergify Merge Queue"
+MERGIFY_AUSTRITT_PRAEFIX = "Dequeued"
+MERGIFY_AUSTRITT_LABEL = "dequeued"
+MERGIFY_BOT_LOGINS = frozenset({"mergify", "mergify[bot]", "app/mergify"})
+# Antwort-Form aus Lauf 1 (W-SCHLANK-W6-E3-1_sub_bericht.md, Rohdaten Zeile 4).
+MERGIFY_ABLEHNUNG = "Cannot use the command"
+# W-SCHLANK-W6-EINREIH-FIX-2 E1 — Abbruch der Einreihung durch Mergify.
+# WERT: Kommentar-Text „The queue request has been cancelled". QUELLE: Mergify-Doku
+# https://docs.mergify.com/commands/queue.md (Push waehrend der Befehl wartet ->
+# „cancels the command and replies that new commits were pushed"); Bot-Kommentar
+# woertlich in PR #568/#596/#589 (4 von 4, 2026-10-29). KONSEQUENZ: erkennt jeden
+# Abbruch; aendert Mergify den Wortlaut, faellt das Warten ins alte sichtbare
+# Warten mit Rueckweg-Zeile zurueck, nicht in ein falsches Ende.
+MERGIFY_ABBRUCH = "The queue request has been cancelled"
+# WERT: Grund „new commits were pushed". QUELLE: wie MERGIFY_ABBRUCH (4/4 woertlich,
+# Doku K1). KONSEQUENZ: NUR dieser Grund erlaubt das Neu-Einreihen (die neuen
+# Commits sind der eigene, geprueft hochgeladene Kopf — die Kopf-Pruefung laeuft je
+# Takt vorher); jeder andere Abbruch-Grund endet sofort laut ('raus').
+MERGIFY_ABBRUCH_PUSH = "new commits were pushed"
+# WERT: hoechstens 1 Neu-Einreihen je Warten. QUELLE: Bauplan-Richtung W6
+# („einmal neu einreihen, beim zweiten Mal laut abbrechen"); Belege: 4 von 4
+# Hand-Neueinreihen nach Abbruch angenommen (#568, #596, #589 zweimal).
+# KONSEQUENZ: ein zweiter Abbruch nach dem Neu-Einreihen -> 'raus' „Mergify
+# verwirft die Einreihung erneut" (BLOCKED, PR offen, main unberuehrt) statt
+# einer Kommentar-Schleife. Zaehlgrenze an einem Ereignis, keine Stoppuhr. Das
+# Neu-Einreihen selbst wartet ohne Zeitwert, bis Mergify am Kopf einen Check-Run
+# seit dem Abbruch angelegt hat (Beleg: 1–3 s nach dem Abbruch, 4 von 4); kommt
+# er nie, bleibt das Warten mit Lebenszeichen sichtbar (keine Frist).
+MERGIFY_NEU_EINREIHEN_MAX = 1
+# KEINE Gesamt-Frist (E3b.4a; Regel regeln/feedback_lebenszeichen_vor_
+# stoppuhr_2026-10-23_set-r-2.md, Hans 2026-10-27). Das Warten auf Mergify
+# (`_warteschlange_abwarten`, W6 E5b) endet nur ueber ein Ende-Zeichen (gemergt,
+# herausgenommen) oder ein belegtes Todeszeichen (Stand ueberschrieben, PR
+# geschlossen, GitHub nicht erreichbar); Mergifys eigene Frist (`checks_timeout`
+# „auto") endet dort als Austritt. Waehrend des Wartens haelt der Lauf G nicht
+# (`pr_landen`).
+#
+# WERT: 15 s zwischen zwei Abfragen. QUELLE: ⚠ BAUCH; Kontingent gemessen
+# 2026-10-27 (`gh api rate_limit`: REST 5000/h, GraphQL 5000/h).
+# W6 E5b (Warten auf Mergify, derselbe Takt): je Takt `gh pr view` + Check-Run
+# MERGIFY_CHECK_RUN am Kopf (der Titel steht nicht in `statusCheckRollup`) =
+# 480/h je wartendem Set; solange ein Label `dequeued` steht, dazu die
+# Ereignis-Liste (+240/h). KONSEQUENZ: ein Merge oder Austritt wird mit bis zu
+# 15 s Verzug erkannt.
+KS_GATE_TAKT_SECONDS = 15.0
+# WERT: 3 aufeinanderfolgend gescheiterte Abfragen (jede bis GH_TIMEOUT_SECONDS).
+# QUELLE: Systemgrenze HTTP (Regel Punkt 3a); die Zahl selbst ⚠ BAUCH.
+# KONSEQUENZ: Todeszeichen „GitHub nicht erreichbar" -> BLOCKED, kein Merge,
+# PR bleibt offen; der naechste Abschluss wartet neu. Ein erschoepftes
+# API-Kontingent (HTTP 403/429) endet ebenso. Ein Netz-Aussetzer ueber drei
+# Takte kostet einen neuen Anlauf, zerstoert nichts.
+KS_GATE_FEHLABFRAGEN = 3
+# WERT: 180 s zwischen zwei Lebenszeichen-Zeilen im Lauf-Log. QUELLE: Betriebs-
+# Ableitung, der fruehere Warter-Report SYS-PUBLISHLOCK-01 W1.
+# KONSEQUENZ: nur Anzeige; ein Warten, das nie endet, bleibt sichtbar.
+KS_GATE_LEBENSZEICHEN_SECONDS = 180.0
+
+
+def _gh_befehl() -> list[str]:
+    roh = (os.environ.get(GH_BIN_ENV) or "").strip()
+    if not roh:
+        return ["gh"]
+    if roh.startswith("["):
+        liste = json.loads(roh)
+        if not isinstance(liste, list) or not liste or not all(
+                isinstance(x, str) and x for x in liste):
+            raise ValueError(f"{GH_BIN_ENV} ist keine nicht-leere JSON-Liste aus Texten")
+        return liste
+    return [roh]
+
+
+def _gh(args_list: list[str], cwd: str) -> subprocess.CompletedProcess:
+    """Einzige gh-Aufrufstelle (E2.1). Fehler beim Start oder Zeitueberschreitung
+    werden als rc 127/124 mit Grund in stderr zurueckgegeben (nie still).
+
+    --body geht stets per stdin: vermeidet den Windows-Fehler „Dateiname zu lang“ (Befehlszeile ≤ 32 767 Zeichen)
+    von 32 767 Zeichen inklusive Nullzeichen (CreateProcessW, lpCommandLine).
+    Quelle: https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw
+    """
+    args_list = list(args_list)
+    eingabe = None
+    if "--body" in args_list:
+        index = args_list.index("--body")
+        eingabe = args_list[index + 1]
+        args_list[index:index + 2] = ["--body-file", "-"]
+    befehl = _gh_befehl() + list(args_list)
+    try:
+        return subprocess.run(befehl, cwd=cwd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace",
+                              timeout=GH_TIMEOUT_SECONDS, input=eingabe, **verborgen_kwargs())
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            befehl, 124, "", f"gh-Aufruf nach {GH_TIMEOUT_SECONDS:.0f}s abgebrochen")
+    except OSError as exc:
+        return subprocess.CompletedProcess(befehl, 127, "", f"gh nicht startbar: {exc}")
+
+
+@dataclass
+class PrLandung:
+    """Ergebnis von `pr_landen`/`pr_vorhaben`. status: LANDED | BLOCKED
+    (main/origin-main unberuehrt) | NACHZUG_OFFEN (auf origin gelandet,
+    Hauptordner nicht nachgezogen) | INDETERMINATE (Merge-Ausgang unklar)
+    | GESAMMELT (W2 Teil B: im Vorhabens-Zweig, Entwurfs-PR, main unveraendert)."""
+    status: str
+    message: str
+    pr: str = ""
+    origin_main: str = ""
+    merge_gestartet: bool = False
+    kopf: str = ""          # gepushter Kopf des PR-Zweigs (Vorhabens-Zweig)
+
+
+
+def _gh_json(args_list: list[str], cwd: str) -> tuple[object | None, str]:
+    """Ein lesender gh-Aufruf mit JSON-Antwort: (Daten, '') oder (None, Grund)."""
+    out = _gh(args_list, cwd)
+    if out.returncode != 0:
+        return None, f"gh {' '.join(args_list[:2])} gescheitert: {gekappt(out.stderr.strip(), 200)}"
+    try:
+        return json.loads(out.stdout or ""), ""
+    except ValueError:
+        return None, f"gh {' '.join(args_list[:2])}: Antwort unlesbar"
+
+
+def _ls_remote_begrenzt(repo: str, zweig: str) -> subprocess.CompletedProcess:
+    """`git ls-remote origin refs/heads/<zweig>` fuer das Todeszeichen „Stand
+    ueberschrieben" — mit Systemgrenze (Audit R1). WERT: GH_TIMEOUT_SECONDS
+    (300 s), dieselbe Grenze wie je gh-Aufruf. QUELLE: Systemgrenze Netz/Auth
+    (Regel Punkt 3a), Wert ⚠ BAUCH wie bei GH_TIMEOUT_SECONDS. KONSEQUENZ: ein
+    haengender Git-/Auth-Prozess endet als rc 124 = gescheiterte Abfrage
+    (zaehlt zu KS_GATE_FEHLABFRAGEN), nie als „Stand ueberschrieben". Der
+    gemeinsame `_git` bleibt ohne Grenze (andere Aufrufer unberuehrt); Zaehlung
+    ueber dieselbe lastsicht-Stelle."""
+    befehl = ["git", "-C", repo, "ls-remote", "origin", f"refs/heads/{zweig}"]
+    try:
+        return lastsicht.run(subprocess.Popen, befehl, art="git", capture_output=True,
+                             text=True, encoding="utf-8", errors="replace",
+                             stdin=subprocess.DEVNULL, timeout=GH_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            befehl, 124, "", f"git ls-remote nach {GH_TIMEOUT_SECONDS:.0f}s abgebrochen")
+    except OSError as exc:
+        return subprocess.CompletedProcess(befehl, 127, "", f"git nicht startbar: {exc}")
+
+
+def _gh_pr_lesen(cwd: str, auswahl: str) -> dict | None:
+    out = _gh(["pr", "view", auswahl, "--json",
+               "number,state,isDraft,mergeable,headRefName"], cwd)
+    if out.returncode != 0:
+        return None
+    try:
+        daten = json.loads(out.stdout or "{}")
+    except ValueError:
+        return None
+    return daten if isinstance(daten, dict) else None
+
+
+# W14: 2000 ms Git-eigene Ref-Sperrwartezeit. Quelle:
+# _runtime/t2304/w14/MESSNOTIZ.md, Punkte 4/6/8 (Median 2 ms, max. 24 ms).
+# Bei Ueberschreitung bleibt der Fetch-Fehler laut: Nachzug offen, Exit 4.
+HAUPTORDNER_REF_LOCK_TIMEOUT_MS = 2000
+
+
+def _hauptordner_nachziehen(hauptordner: str) -> tuple[bool, str]:
+    """fetch origin + merge --ff-only origin/main im Hauptordner. Getrackt dirty
+    oder nicht vorspulbar -> (False, Grund), nichts ueberschrieben."""
+    def ref_lesen() -> subprocess.CompletedProcess:
+        return lastsicht.run(
+            subprocess.Popen,
+            ["git", "-C", hauptordner, "rev-parse", "--verify", "refs/remotes/origin/main"],
+            art="git", capture_output=True, text=True, encoding="utf-8",
+            errors="replace", stdin=subprocess.DEVNULL, **verborgen_kwargs())
+
+    versuch = 1
+    while True:
+        vorher = ref_lesen()
+        fetch = _git(["-C", hauptordner, "-c",
+                      f"core.filesRefLockTimeout={HAUPTORDNER_REF_LOCK_TIMEOUT_MS}",
+                      "fetch", "origin", "main"])
+        if fetch.returncode == 0:
+            break
+        grund = f"fetch origin main gescheitert: {gekappt(fetch.stderr.strip(), 200)}"
+        if not re.search(
+                r"cannot lock ref 'refs/remotes/origin/main': is at [0-9a-f]+ but expected [0-9a-f]+",
+                fetch.stderr):
+            return False, grund
+        nachher = ref_lesen()
+        if vorher.returncode != 0 or nachher.returncode != 0:
+            return False, grund + "; Ref-Stand nicht lesbar, Bewegung nicht nachweisbar"
+        if vorher.stdout.strip() == nachher.stdout.strip():
+            return False, grund + "; gleiche Meldung bei unverändertem Stand"
+        # Git-Systemgrenze: nur belegte Bewegung erlaubt einen neuen Versuch.
+        # Kein Versuchsdeckel, keine Pause: der Ref-Wert ist das Lebenszeichen.
+        versuch += 1
+        print(f"Stand verschoben — Hauptordner-Nachzug: Versuch {versuch}")
+    status = _git(["-C", hauptordner, "status", "--porcelain", "--untracked-files=no"])
+    if status.returncode != 0 or status.stdout.strip():
+        return False, ("Hauptordner hat getrackte lokale Aenderungen — nicht "
+                       "vorspulbar, nichts ueberschrieben")
+    if _current_branch(hauptordner) != "main":
+        return False, "Hauptordner steht nicht auf main — nicht vorspulbar"
+    ff = _git(["-C", hauptordner, "merge", "--ff-only", "refs/remotes/origin/main"])
+    if ff.returncode != 0:
+        return False, f"nicht vorspulbar: {gekappt(ff.stderr.strip(), 200)}"
+    return True, "nachgezogen"
+
+
+def _mergify_lauf(repo: str, kopf: str) -> tuple[dict | None, str]:
+    """W6 E5b — juengster Check-Run MERGIFY_CHECK_RUN am Kopf `kopf`.
+    Liefert (Lauf, '') | (None, '') = keiner vorhanden | (None, Grund) =
+    Lesefehler. Der Titel (`output.title`) steht nur hier, nicht im
+    `statusCheckRollup` von `gh pr view` (E5.0: Austritt nur am Titel-Praefix
+    MERGIFY_AUSTRITT_PRAEFIX erkennbar, `conclusion` allein reicht nicht)."""
+    name = MERGIFY_CHECK_RUN.replace(" ", "%20")
+    daten, grund = _gh_json(["api", f"repos/{{owner}}/{{repo}}/commits/{kopf}/check-runs"
+                             f"?check_name={name}"], repo)
+    if daten is None:
+        return None, grund
+    if not isinstance(daten, dict) or not isinstance(daten.get("check_runs"), list):
+        return None, "Check-Runs: Antwort ist kein Objekt mit check_runs"
+    laeufe = [lauf for lauf in daten["check_runs"]
+              if isinstance(lauf, dict) and lauf.get("name") == MERGIFY_CHECK_RUN]
+    if not laeufe:
+        return None, ""
+    return max(laeufe, key=lambda lauf: (str(lauf.get("started_at") or ""),
+                                         int(lauf.get("id") or 0))), ""
+
+
+def _mergify_titel(lauf: dict | None) -> str:
+    if not isinstance(lauf, dict):
+        return ""
+    ausgabe = lauf.get("output")
+    return str(ausgabe.get("title") or "") if isinstance(ausgabe, dict) else ""
+
+
+def _ist_mergify(kommentar: dict) -> bool:
+    autor = kommentar.get("author")
+    login = str(autor.get("login") or "") if isinstance(autor, dict) else ""
+    return login in MERGIFY_BOT_LOGINS
+
+
+def _einreih_zeit(kommentare: list) -> str:
+    """`createdAt` des juengsten eigenen Einreih-Kommentars (Text genau
+    MERGIFY_EINREIHEN, nicht vom Bot); '' = keiner sichtbar."""
+    zeiten = [str(k.get("createdAt") or "") for k in kommentare
+              if str(k.get("body") or "").strip() == MERGIFY_EINREIHEN and not _ist_mergify(k)]
+    return max(zeiten, default="")
+
+
+def _austritt_text(lauf: dict) -> str:
+    """E6 — Grund-Text eines Austritts laut Check-Run (ohne „main unberuehrt",
+    das haengt `pr_landen` an). Konflikt -> „rebase noetig" (Schluesselwoerter
+    fuer `_grund_aus_meldung`, scripts/ticket_sitzung.py); rote Pruefung ->
+    „<Pruefung> rot in der Warteschlange (<Titel>)" mit den Namen aus der
+    Zusammenfassung („`ks-tests` fails …", Form aus E5.0 (i))."""
+    titel = _mergify_titel(lauf)
+    ausgabe = lauf.get("output")
+    zusammen = str(ausgabe.get("summary") or "") if isinstance(ausgabe, dict) else ""
+    if "conflict" in titel.lower():
+        return f"rebase noetig: Mergify meldet Konflikt ({titel})"
+    namen = list(dict.fromkeys(re.findall(r"`([^`]+)` fails", zusammen)))
+    if namen or "checks failed" in titel.lower():
+        return (f"{', '.join(namen) or 'eine Pflicht-Pruefung'} rot in der "
+                f"Warteschlange ({titel})")
+    schluss = str(lauf.get("conclusion") or "").lower() or "ohne Ergebnis"
+    return f"Mergify hat den PR aus der Warteschlange genommen ({titel or schluss})"
+
+
+def _dequeued_zeiten(repo: str, nummer: str) -> tuple[list[str] | None, str]:
+    """W6 E6 — `created_at` aller Ereignisse `labeled dequeued` des PR (alle
+    Seiten, `issues/<nr>/events`): (Zeiten, '') oder (None, Grund)."""
+    seiten, grund = _gh_json(["api", "--paginate", "--slurp",
+                              f"repos/{{owner}}/{{repo}}/issues/{nummer}/events"
+                              f"?per_page=100"], repo)
+    if not isinstance(seiten, list):
+        return None, grund or "Ereignis-Liste: Antwort ist keine Liste"
+    return [str(e.get("created_at") or "") for seite in seiten if isinstance(seite, list)
+            for e in seite if isinstance(e, dict) and e.get("event") == "labeled"
+            and (e.get("label") or {}).get("name") == MERGIFY_AUSTRITT_LABEL], ""
+
+
+def _lauf_veraltet(lauf: dict, dequeued: list[str]) -> bool:
+    """Audit R1 (gpt): ein NICHT beendeter Check-Run ist veraltet, wenn nach
+    seinem Beginn ein Austritt (`labeled dequeued`) kam — bei Konflikt bleibt
+    der Lauf `in_progress` stehen (I9/I10), obwohl der PR draussen ist."""
+    beginn = str(lauf.get("started_at") or "")
+    return any(z > beginn for z in dequeued)
+
+
+def _pr_einreihen(repo: str, nummer: str, commit: str) -> str:
+    """W6 E5b (1) — Einreihen ohne G. Der Befehl wird IMMER gepostet (Fix
+    W-SCHLANK-W6-EINREIH-FIX-1): Mergify ignoriert einen zweiten Einreih-Befehl
+    (Doku), ein doppelter Kommentar ist harmlos. Die fruehere Erkennung „schon
+    eingereiht" ueber einen offenen Check-Run „Mergify Merge Queue" war nicht
+    zuverlaessig: Mergify legt diesen Check-Run beim Oeffnen jedes PR selbst an
+    („under evaluation" / „ready", neutral), ohne dass der PR eingereiht ist
+    (PR #537: es wurde nie kommentiert, `pr_landen` wartete endlos).
+    `_lauf_veraltet`/`_dequeued_zeiten` bleiben fuer das Warten. Kein
+    Gegenstueck zu `--match-head-commit`: seit W6 B3 wird am PR nicht mehr
+    geprueft; Mergify prueft den Kopf im Pruefzweig. Ein spaeterer fremder Push
+    bricht den Befehl ab (Doku) und das Warten meldet „Stand ueberschrieben";
+    bricht Mergify den Befehl wegen des EIGENEN Pushs ab (Kommentar „… cancelled:
+    new commits were pushed", PR #568/#596/#589), erkennt `_warteschlange_abwarten`
+    das und reiht einmal neu ein (EINREIH-FIX-2). Leer = eingereiht, sonst der
+    Grund."""
+    out = _gh(["pr", "comment", nummer, "--body", MERGIFY_EINREIHEN], repo)
+    if out.returncode != 0:
+        return f"Einreihen gescheitert (gh pr comment): {gekappt(out.stderr.strip(), 300)}"
+    print(f"[pr-landen] PR #{nummer} eingereiht ({MERGIFY_EINREIHEN}) fuer "
+          f"{commit[:12]}", flush=True)
+    return ""
+
+
+def _warteschlange_abwarten(repo: str, nummer: str, kopf: str, *, zweig: str = "",
+                            takt: float | None = None,
+                            schlafen: Callable[[float], None] = time.sleep,
+                            uhr: Callable[[], float] = time.monotonic) -> tuple[str, str]:
+    """W6 E5b (2) / E6 — wartet ohne G und OHNE Gesamt-Frist, bis Mergify den
+    PR zusammenfuehrt oder herausnimmt. Liefert ('merged'|'raus'|'tot', Grund).
+
+    Je Takt (KS_GATE_TAKT_SECONDS): `gh pr view` (state, mergeable,
+    headRefOid, labels, comments), dann der Check-Run MERGIFY_CHECK_RUN am
+    Kopf, nur bei gesetztem Label `dequeued` zusaetzlich die Ereignis-Liste.
+    Reihenfolge der Ende-Zeichen:
+      - `state == MERGED` -> 'merged', IMMER zuerst (egal wer gemergt hat;
+        regulaer Mergify — an der Schlange vorbei nur, wenn Hans die Regel
+        „Restrict updates“ selbst lockert);
+      - `state == CLOSED` -> 'tot';
+      - PR-Kopf != `kopf` und `origin/<zweig>` != `kopf` -> 'tot' „Stand
+        ueberschrieben" (nur nachhinkender PR-Kopf wartet weiter);
+      - Bot-Kommentar MERGIFY_ABLEHNUNG nach dem eigenen Einreih-Kommentar ->
+        'raus' „Mergify lehnt Einreihen ab";
+      - Bot-Kommentar MERGIFY_ABBRUCH nach dem eigenen Einreih-Kommentar
+        (EINREIH-FIX-2; Entscheidung nach dem Lesen des Check-Runs):
+        ohne MERGIFY_ABBRUCH_PUSH -> 'raus' mit dem Kommentar-Text; mit Grund
+        Push und noch nicht neu eingereiht -> warten, bis am Kopf ein Check-Run
+        MERGIFY_CHECK_RUN seit dem Abbruch steht, dann einmal `_pr_einreihen`
+        (scheitert es -> 'tot' mit dessen Grund) und weiter warten; nach
+        MERGIFY_NEU_EINREIHEN_MAX Neu-Einreihen -> 'raus' „Mergify verwirft die
+        Einreihung erneut … PR #n bleibt offen, main unberuehrt";
+      - `mergeable == CONFLICTING` -> 'raus' „rebase noetig: Mergify meldet
+        Konflikt" (E5.0/I9: der Check-Run endet bei Konflikt NICHT);
+      - Check-Run `completed` nach dem Einreih-Kommentar mit Titel-Praefix
+        MERGIFY_AUSTRITT_PRAEFIX (oder conclusion weder success noch neutral)
+        -> 'raus' mit `_austritt_text`;
+      - Ereignis `labeled dequeued` NEUER als der Einreih-Kommentar -> 'raus'
+        (ein aelteres Label ist veraltet, E5.0 (v));
+      - KS_GATE_FEHLABFRAGEN Fehlabfragen in Folge -> 'tot' „GitHub nicht
+        erreichbar" (mit dem Hinweis, dass der eingereihte PR spaeter landen
+        kann).
+    Bei rotem Vortest veranlasst der Aufrufer das Ausreihen. Fehlt eine
+    Mergify-Rueckmeldung, ist das KEIN Todeszeichen: die Lebenszeichen-Zeile
+    nennt Dauer und Rueckweg. Lebenszeichen alle KS_GATE_LEBENSZEICHEN_SECONDS."""
+    takt = KS_GATE_TAKT_SECONDS if takt is None else takt
+    start = uhr()
+    naechste_zeile = start
+    fehlschlaege = 0
+    letzter = "noch kein Stand gelesen"
+    # EINREIH-FIX-2: Zahl der Neu-Einreihen nach Abbruch und `createdAt` des
+    # zuletzt behandelten Abbruch-Kommentars (ist der neue eigene Einreih-
+    # Kommentar im naechsten Takt noch nicht sichtbar, zaehlt derselbe Abbruch
+    # nicht ein zweites Mal).
+    neu_eingereiht = 0
+    behandelt = ""
+
+    def _lebenszeichen(text: str, *, zwischen: bool = False) -> None:
+        # Eine Pruefstelle fuer alle Lebenszeichen-Zeilen (Audit R2 E3b.4a).
+        nonlocal naechste_zeile
+        jetzt = uhr()
+        if jetzt >= naechste_zeile + (KS_GATE_TAKT_SECONDS if zwischen else 0.0):
+            print(f"[pr-landen] Warteschlange PR #{nummer} ({kopf[:12]}), wartet seit "
+                  f"{jetzt - start:.0f}s: {text}", flush=True)
+            naechste_zeile = jetzt + KS_GATE_LEBENSZEICHEN_SECONDS
+
+    def _fehlschlag(text: str) -> tuple[str, str] | None:
+        nonlocal fehlschlaege
+        fehlschlaege += 1
+        _lebenszeichen(f"Abfrage gescheitert ({fehlschlaege}/"
+                       f"{KS_GATE_FEHLABFRAGEN} in Folge): {text}")
+        if fehlschlaege >= KS_GATE_FEHLABFRAGEN:
+            return "tot", (f"GitHub nicht erreichbar: {fehlschlaege} Abfragen in Folge "
+                           f"gescheitert (zuletzt: {text}) — PR #{nummer} ist eingereiht "
+                           f"und kann spaeter ohne Nachzug landen (dann Hauptordner "
+                           f"nachziehen, NACHZUG_OFFEN-Fall)")
+        return None
+
+    while True:
+        daten, grund = _gh_json(["pr", "view", nummer, "--json",
+                                 "state,mergeable,headRefOid,labels,comments"], repo)
+        if not isinstance(daten, dict):
+            ende = _fehlschlag(grund or "gh pr view: Antwort ist kein Objekt")
+            if ende:
+                return ende
+            schlafen(takt)
+            continue
+        _lebenszeichen(f"PR-Zustand gelesen (zuletzt: {letzter})", zwischen=True)
+        zustand = str(daten.get("state") or "").upper()
+        if zustand == "MERGED":
+            return "merged", f"PR #{nummer} ist MERGED"
+        if zustand == "CLOSED":
+            return "tot", (f"PR geschlossen: PR #{nummer} wurde waehrend des Wartens auf "
+                           f"die Warteschlange geschlossen")
+        if daten.get("headRefOid") != kopf:
+            if zweig:
+                ls = _ls_remote_begrenzt(repo, zweig)
+                if ls.returncode != 0:
+                    ende = _fehlschlag(f"ls-remote origin gescheitert: "
+                                       f"{gekappt(ls.stderr.strip(), 200)}")
+                    if ende:
+                        return ende
+                    schlafen(takt)
+                    continue
+                fern = (ls.stdout.split() or [""])[0]
+                if fern != kopf:
+                    return "tot", (f"Stand ueberschrieben: origin/{zweig} steht auf "
+                                   f"{fern[:12] or 'nichts (Zweig geloescht)'}, eingereihter "
+                                   f"Stand {kopf[:12]}")
+            fehlschlaege = 0
+            letzter = (f"PR-Kopf {str(daten.get('headRefOid'))[:12]} hinkt dem "
+                       f"eingereihten Stand {kopf[:12]} nach")
+            _lebenszeichen(letzter)
+            schlafen(takt)
+            continue
+        namen = {str(lab.get("name")) for lab in daten.get("labels") or []
+                 if isinstance(lab, dict)}
+        if _vortest_pflicht(repo) and NOTWEG_LABEL not in namen:
+            vortest, vgrund = _vortest_zustand(repo, kopf)
+            if vgrund:
+                _lebenszeichen(f"Vortest nicht lesbar: {vgrund}")
+            elif vortest in ("failure", "cancelled"):
+                return "raus", f"ks-vortest rot nach dem Einreihen am Kopf {kopf[:12]}{VORTEST_ROT_HINWEIS}"
+        kommentare = [k for k in daten.get("comments") or [] if isinstance(k, dict)]
+        bezug = _einreih_zeit(kommentare)
+        for k in kommentare:
+            text = str(k.get("body") or "")
+            if bezug and _ist_mergify(k) and str(k.get("createdAt") or "") > bezug \
+                    and MERGIFY_ABLEHNUNG in text:
+                return "raus", f"Mergify lehnt Einreihen ab: {gekappt(text.strip(), 300)}"
+        # EINREIH-FIX-2: aeltester noch nicht behandelter Abbruch-Kommentar des
+        # Bots nach dem eigenen Einreihen (Kopf ist hier schon als eigener belegt).
+        abbrueche = sorted(
+            (k for k in kommentare if bezug and _ist_mergify(k)
+             and str(k.get("createdAt") or "") > max(bezug, behandelt)
+             and MERGIFY_ABBRUCH in str(k.get("body") or "")),
+            key=lambda k: str(k.get("createdAt") or ""))
+        abbruch = abbrueche[0] if abbrueche else None
+        if str(daten.get("mergeable") or "").upper() == "CONFLICTING":
+            return "raus", "rebase noetig: Mergify meldet Konflikt"
+        lauf, lgrund = _mergify_lauf(repo, kopf)
+        if lgrund:
+            ende = _fehlschlag(lgrund)
+            if ende:
+                return ende
+            schlafen(takt)
+            continue
+        _lebenszeichen(f"Check-Run gelesen (zuletzt: {letzter})", zwischen=True)
+        if abbruch is not None:
+            atext = str(abbruch.get("body") or "")
+            kurz = gekappt(" ".join(atext.split()), 200)
+            if MERGIFY_ABBRUCH_PUSH not in atext:
+                return "raus", f"Mergify hat die Einreihung abgebrochen: {kurz}"
+            if neu_eingereiht >= MERGIFY_NEU_EINREIHEN_MAX:
+                return "raus", (f"Mergify verwirft die Einreihung erneut ({kurz}) — nach "
+                                f"einmaligem Neu-Einreihen abgebrochen, PR #{nummer} bleibt "
+                                f"offen, main unberuehrt; Rueckweg: neue Commits pruefen und "
+                                f"von Hand {MERGIFY_EINREIHEN}")
+            seit = str(abbruch.get("createdAt") or "")
+            fehlschlaege = 0
+            if lauf is None or str(lauf.get("started_at") or "") < seit:
+                # Kein Zeitwert: Mergify legt den Lauf am neuen Kopf belegt 1–3 s
+                # nach dem Abbruch an (4/4); kommt er nie, bleibt es sichtbar.
+                letzter = (f"Mergify hat die Einreihung verworfen — warte, bis Mergify den "
+                           f"Kopf {kopf[:12]} verarbeitet hat, dann einmal neu einreihen")
+                _lebenszeichen(letzter)
+                schlafen(takt)
+                continue
+            print(f"[pr-landen] Warteschlange PR #{nummer} ({kopf[:12]}): Mergify hat die "
+                  f"Einreihung verworfen ({kurz}) — reihe einmal neu ein", flush=True)
+            ein_grund = _pr_einreihen(repo, nummer, kopf)
+            if ein_grund:
+                return "tot", ein_grund
+            neu_eingereiht += 1
+            behandelt = seit
+            letzter = f"nach Abbruch einmal neu eingereiht ({MERGIFY_EINREIHEN})"
+            schlafen(takt)
+            continue
+        titel = _mergify_titel(lauf)
+        status = str((lauf or {}).get("status") or "").lower()
+        # Ereignis-Liste nur, wenn noetig: Label `dequeued` gesetzt, oder ein
+        # nicht beendeter Lauf aelter als der Einreih-Kommentar (Audit R1:
+        # nach Konflikt bleibt er `in_progress` stehen, Austritt nur am Label).
+        alt_offen = lauf is not None and status != "completed" and (
+            not bezug or str(lauf.get("started_at") or "") < bezug)
+        dequeued: list[str] = []
+        if (bezug and MERGIFY_AUSTRITT_LABEL in namen) or alt_offen:
+            gelesen, egrund = _dequeued_zeiten(repo, nummer)
+            if gelesen is None:
+                ende = _fehlschlag(egrund)
+                if ende:
+                    return ende
+                schlafen(takt)
+                continue
+            dequeued = gelesen
+            _lebenszeichen(f"Ereignis-Liste gelesen (zuletzt: {letzter})", zwischen=True)
+        if alt_offen and _lauf_veraltet(lauf, dequeued):
+            # Veralteter Lauf einer frueheren Einreihung: weder Bezug noch
+            # Rueckmeldung; die Zeile meldet „ohne Rueckmeldung" (nie still).
+            lauf, titel, status = None, "", ""
+        if lauf is not None and status != "completed" and not bezug:
+            # Eingereiht ohne sichtbaren eigenen Kommentar (z. B. per Haken im
+            # Bot-Kommentar): Bezugszeit ist der Beginn des laufenden Check-Runs.
+            bezug = str(lauf.get("started_at") or "")
+        frisch = lauf is not None and bool(bezug) and (
+            status != "completed" or str(lauf.get("completed_at") or "") >= bezug)
+        if frisch and status == "completed":
+            schluss = str(lauf.get("conclusion") or "").lower()
+            if titel.startswith(MERGIFY_AUSTRITT_PRAEFIX) or schluss not in ("success", "neutral"):
+                return "raus", _austritt_text(lauf)
+        if bezug and MERGIFY_AUSTRITT_LABEL in namen:
+            neu = [z for z in dequeued if z > bezug]
+            if neu:
+                return "raus", (f"Mergify hat den PR aus der Warteschlange genommen (Label "
+                                f"{MERGIFY_AUSTRITT_LABEL} {max(neu)}, Check-Run: "
+                                f"{titel or 'keiner'})")
+        fehlschlaege = 0
+        if frisch:
+            zeile = f"Mergify: {titel or status}"
+        else:
+            zeile = (f"Mergify ohne Rueckmeldung seit {uhr() - start:.0f}s — Mergify-Status "
+                     f"pruefen (Check-Run „{MERGIFY_CHECK_RUN}“, Statuskommentar am PR) und "
+                     f"bei Bedarf neu einreihen ({MERGIFY_EINREIHEN}); an der Schlange vorbei "
+                     f"nur, wenn Hans die Regel „Restrict updates“ selbst lockert; oder Strg+C")
+        if not bezug:
+            zeile += " (eigener Einreih-Kommentar noch nicht sichtbar)"
+        letzter = zeile
+        _lebenszeichen(zeile)
+        schlafen(takt)
+
+
+def _pr_nachziehen_und_nachweisen(repo: str, hauptordner: str, nummer: str,
+                                  commit: str) -> PrLandung:
+    """W6 E5b (3) — nach `MERGED`: ff-Nachzug + is-ancestor-Nachweis. Laeuft
+    immer unter der Sperre G (vom Aufrufer gehalten). Nie BLOCKED: main hat
+    sich schon bewegt; scheitert der Nachzug (schmutzig, nicht auf main, nicht
+    vorspulbar), ist das NACHZUG_OFFEN mit dem Grund aus
+    `_hauptordner_nachziehen`. Ohne `nummer` (schon gelandeter Stand, kein PR
+    lesbar) nennt die Meldung den Stand statt einer Nummer."""
+    bezug = f"PR #{nummer}" if nummer else f"Stand {commit[:12]}"
+    ok, grund = _hauptordner_nachziehen(hauptordner)
+    origin_main = _oid(hauptordner, "refs/remotes/origin/main^{commit}")
+    gelandet = bool(origin_main) and _git(
+        ["-C", hauptordner, "merge-base", "--is-ancestor", commit, origin_main]).returncode == 0
+    if not gelandet:
+        return PrLandung("INDETERMINATE", f"{bezug} gemerged gemeldet, aber "
+                         f"{commit[:12]} ist kein Vorfahre von origin/main", nummer,
+                         origin_main, merge_gestartet=True)
+    if not ok:
+        return PrLandung("NACHZUG_OFFEN", f"{bezug} auf origin/main gelandet "
+                         f"(is-ancestor ok), Hauptordner-Nachzug abgebrochen: {grund}",
+                         nummer, origin_main, merge_gestartet=True)
+    if _oid(hauptordner, "refs/heads/main^{commit}") != origin_main:
+        return PrLandung("NACHZUG_OFFEN", f"{bezug} gelandet, Hauptordner-main "
+                         "steht nach dem Nachzug nicht auf origin/main", nummer,
+                         origin_main, merge_gestartet=True)
+    return PrLandung("LANDED", f"{bezug} gelandet (is-ancestor {commit[:12]} "
+                     f"in origin/main {origin_main[:12]}), Hauptordner nachgezogen",
+                     nummer, origin_main, merge_gestartet=True, kopf=commit)
+
+
+def _pr_nachzug_unter_g(repo: str, hauptordner: str, nummer: str, commit: str, *,
+                        lock_timeout: float, sperre: Callable[[], MainTxnLock] | None,
+                        beleg: str) -> PrLandung:
+    """W6 E5b (3) — G erst jetzt, nur fuer den ff-Nachzug. main hat sich schon
+    bewegt: ein G-Fehler ist NACHZUG_OFFEN, nie BLOCKED. `beleg` nennt in der
+    Meldung, woran die Landung erkannt wurde."""
+    try:
+        g = sperre() if sperre is not None else \
+            MainTxnLock(hauptordner, timeout=lock_timeout).__enter__()
+    except TimeoutError as exc:
+        bezug = f"PR #{nummer}" if nummer else f"Stand {commit[:12]}"
+        return PrLandung("NACHZUG_OFFEN", f"{bezug} auf origin gelandet ({beleg}), "
+                         f"Sperre G nicht erhaeltlich ({exc}) — "
+                         f"Hauptordner nicht nachgezogen", nummer,
+                         merge_gestartet=True, kopf=commit)
+    try:
+        return _pr_nachziehen_und_nachweisen(repo, hauptordner, nummer, commit)
+    finally:
+        g.__exit__(None, None, None)
+
+
+def labels_setzen(repo: str, nummer: str, add: Sequence[str] = (),
+                  entfernen: Sequence[str] = ()) -> str:
+    """W3 (E3.2): Labels an einem PR setzen/entfernen — EINE Stelle (`_gh`).
+    Fehlende Labels werden vorher mit `gh label create --force` angelegt (sonst
+    scheitert `--add-label` auf einem frischen Repo). Leer = ok, sonst der Grund
+    (nie still; der Aufrufer meldet ihn)."""
+    for name in add:
+        anl = _gh(["label", "create", name, "--force"], repo)
+        if anl.returncode != 0:
+            return f"gh label create {name} gescheitert: {gekappt(anl.stderr.strip(), 200)}"
+    args = ["pr", "edit", nummer]
+    for name in add:
+        args += ["--add-label", name]
+    for name in entfernen:
+        args += ["--remove-label", name]
+    if len(args) == 3:
+        return ""
+    out = _gh(args, repo)
+    if out.returncode != 0:
+        return f"gh pr edit (Labels) gescheitert: {gekappt(out.stderr.strip(), 200)}"
+    return ""
+
+
+def _vortest_pflicht(repo: str) -> bool:
+    """Nur Queue-Bedingungen im Arbeitsbaum aktivieren die Vorpruefung."""
+    try:
+        with open(os.path.join(repo, ".mergify.yml"), encoding="utf-8") as datei:
+            zeilen = datei.readlines()
+    except (OSError, UnicodeError):
+        return False
+    einzug = None
+    for zeile in zeilen:
+        inhalt = zeile.strip()
+        if not inhalt or inhalt.startswith("#"):
+            continue
+        tiefe = len(zeile) - len(zeile.lstrip())
+        if einzug is not None and tiefe <= einzug:
+            einzug = None
+        if einzug is not None and re.fullmatch(
+                r"-\s*['\"]?check-success\s*=\s*ks-vortest['\"]?\s*(?:#.*)?", inhalt):
+            return True
+        if re.fullmatch(r"queue_conditions\s*:\s*(?:#.*)?", inhalt):
+            einzug = tiefe
+    return False
+
+
+def _vortest_schalter(repo: str) -> tuple[str | None, str]:
+    out = _gh(["variable", "get", "KS_VORTEST"], repo)
+    if out.returncode:
+        # gh variable get meldet: "variable NAME was not found" (Probe #2683).
+        fehler = out.stderr.strip()
+        if fehler.lower() == "variable ks_vortest was not found":
+            return "aus", ""
+        return None, f"KS_VORTEST nicht lesbar: {fehler}"
+    wert = out.stdout.strip()
+    if wert in ("an", "aus"):
+        return wert, ""
+    return None, f"KS_VORTEST hat ungueltigen Wert: {wert!r}"
+
+
+def _vortest_zustand(repo: str, kopf: str) -> tuple[str, str]:
+    daten, grund = _gh_json(["api", f"repos/{{owner}}/{{repo}}/commits/{kopf}/check-runs"
+                             f"?check_name={VORTEST_CHECK}"], repo)
+    if not isinstance(daten, dict) or not isinstance(daten.get("check_runs"), list):
+        return "", grund or "Vortest-Check-Runs unlesbar"
+    laeufe = [lauf for lauf in daten["check_runs"]
+              if isinstance(lauf, dict) and lauf.get("name") == VORTEST_CHECK]
+    if not laeufe:
+        return "fehlt", ""
+    lauf = max(laeufe, key=lambda x: (str(x.get("started_at") or ""), x.get("id", 0)))
+    status = lauf.get("status")
+    if status in ("queued", "in_progress", "waiting", "pending"):
+        return "laufend", ""
+    if status == "completed":
+        ergebnis = lauf.get("conclusion")
+        if ergebnis in ("success", "cancelled"):
+            return ergebnis, ""
+        if ergebnis in ("failure", "timed_out", "action_required", "startup_failure"):
+            return "failure", ""
+        if ergebnis in ("skipped", "neutral"):
+            return "skipped", ""
+    return "", f"Unbekannter Vortest-Zustand: {status!r}, {lauf.get('conclusion')!r}"
+
+
+def _vortest_vorpruefung(repo, nummer, kopf, *, takt=None, schlafen=time.sleep) -> str:
+    if not _vortest_pflicht(repo):
+        return ""
+    schalter, grund = _vortest_schalter(repo)
+    if schalter is None:
+        return grund
+    if schalter == "aus":
+        grund = labels_setzen(repo, nummer, add=[NOTWEG_LABEL])
+        if grund:
+            return grund
+        print("[pr-landen] Vortest-Schalter aus: Notweg-Label gesetzt, Vortest wird nicht ausgewertet", flush=True)
+        return ""
+    grund = labels_setzen(repo, nummer, entfernen=[NOTWEG_LABEL])
+    if grund and not (NOTWEG_LABEL in grund.lower() and "not found" in grund.lower()):
+        return grund
+    takt = KS_GATE_TAKT_SECONDS if takt is None else takt
+    neu = False
+    fehlrunden = 0
+    lauf_fehlt = False
+    anleitung = ('neuen Commit pushen (z. B. leerer Commit „vortest neu“) und erneut landen, '
+                 'oder Hans setzt KS_VORTEST=aus (Notweg)')
+    while True:
+        zustand, grund = _vortest_zustand(repo, kopf)
+        print(f"[pr-landen] Vortest {kopf[:12]}: {zustand or grund}; Takt {takt}s", flush=True)
+        if grund:
+            return grund
+        if zustand == "success":
+            return ""
+        if zustand in ("failure", "cancelled"):
+            return f"ks-vortest rot am Kopf {kopf[:12]}{VORTEST_ROT_HINWEIS}"
+        if zustand in ("skipped", "fehlt"):
+            if not neu:
+                laeufe, grund = _gh_json(["run", "list", "--workflow", VORTEST_WORKFLOW,
+                                          "--commit", kopf, "--json", "databaseId,status,conclusion", "--limit", "1"], repo)
+                if grund or not isinstance(laeufe, list):
+                    return f"Vortest-Lauf nicht lesbar oder fehlt ({grund}): {anleitung}"
+                if not laeufe:
+                    if lauf_fehlt:
+                        return f"Vortest-Lauf nicht lesbar oder fehlt ({grund}): {anleitung}"
+                    lauf_fehlt = True
+                    schlafen(takt)
+                    continue
+                lauf_fehlt = False
+                lauf = laeufe[0]
+                if not isinstance(lauf, dict) or not lauf.get("databaseId"):
+                    return f"Vortest-Lauf nicht lesbar oder fehlt ({grund}): {anleitung}"
+                if lauf.get("status") in ("queued", "in_progress", "waiting", "pending", "requested"):
+                    fehlrunden = 0
+                    schlafen(takt)
+                    continue
+                if lauf.get("status") != "completed":
+                    return f"Vortest-Lauf hat unbekannten Status {lauf.get('status')!r}: {anleitung}"
+                out = _gh(["run", "rerun", str(laeufe[0]["databaseId"])], repo)
+                if out.returncode:
+                    return f"Vortest-Neustart gescheitert ({out.stderr.strip()}): {anleitung}"
+                neu = True
+            else:
+                fehlrunden += 1
+                # Wert 2 Runden; Quelle GL-5 Bauplan Grenzwerte, ⚠ BAUCH;
+                # Konsequenz: danach BLOCKED statt endlosem Warten auf den Check.
+                if fehlrunden >= 2:
+                    return f"Vortest nach Neustart weiterhin {zustand}: {anleitung}"
+        else:
+            fehlrunden = 0
+        schlafen(takt)
+
+
+def _vortest_ausreihen(repo: str, nummer: str) -> None:
+    if _vortest_pflicht(repo):
+        aus = _gh(["pr", "comment", nummer, "--body", MERGIFY_AUSREIHEN], repo)
+        if aus.returncode:
+            print(f"[pr-landen] Ausreihen gescheitert: {aus.stderr.strip()}", file=sys.stderr, flush=True)
+
+
+def pr_landen(repo: str, hauptordner: str, branch: str, commit: str, *,
+              titel: str, text: str = "",
+              lock_timeout: float = 180.0,
+              sperre: Callable[[], MainTxnLock] | None = None,
+              labels: Sequence[str] = ()) -> PrLandung:
+    """E2.1 / W6 E5b — Landen per Pull-Request ueber die Mergify-Warteschlange.
+
+    Ablauf: Vorpruefung Hauptordner (main, getrackt sauber, nicht origin voraus)
+    -> fetch origin -> Konflikt-Vorpruefung `merge-tree origin/main commit`
+    -> Push `commit` auf `refs/heads/<branch>` mit --force-with-lease gegen den
+    per ls-remote gelesenen Stand -> `gh pr create`/`gh pr ready` -> ohne
+    Warten sofort Einreihen (`@mergifyio queue`,
+    `_pr_einreihen`) -> Warten, bis Mergify zusammenfuehrt oder herausnimmt
+    (`_warteschlange_abwarten`) -> unter G fetch + merge --ff-only origin/main
+    im Hauptordner -> Nachweis `merge-base --is-ancestor commit origin/main`.
+    Konflikt -> BLOCKED „rebase noetig", main unberuehrt.
+    W6 B3 (strikte Warteschlange): am PR wird auf KEINE Pruefung gewartet.
+    `ks-gate`, `gitleaks`, `ks-papier`, `ks-tests` laufen genau einmal im
+    Mergify-Pruefzweig `mergify/merge-queue/*` auf frischem main, bei Bedarf
+    gebuendelt (.mergify.yml). Pflicht ist die Merge-Bedingung in .mergify.yml;
+    das Ruleset von `main` wird nicht gelesen (W6-W5, Beispiele 17–19).
+    W6 E5b/E6: KEIN `gh pr merge` und kein stiller Rueckfall darauf. Nimmt
+    Mergify den PR heraus (Konflikt, rote Pruefung in der Warteschlange,
+    Ablehnung) -> BLOCKED „… main unberuehrt" (die Aenderung dieses PR ist
+    nicht auf main). Antwortet Mergify nicht, wartet das Werkzeug sichtbar;
+    Rueckweg: Mergify-Status pruefen (Check-Run „Mergify Merge Queue",
+    Statuskommentar am PR) und bei Bedarf neu einreihen; an der Schlange vorbei
+    nur, wenn Hans die Regel „Restrict updates“ selbst lockert. `MERGED` gilt
+    als gelandet, egal wer zusammengefuehrt hat. `merge_gestartet=True` ab dem
+    Einreihen (Mergify kann ab da landen).
+
+    Sperre G nur fuer den Nachzug (W6 E5b (3)): Push, PR, Einreihen und
+    Warten auf Mergify laufen OHNE G. Erst nach `MERGED`
+    wird G genommen (`sperre()` = vom Aufrufer gelieferter, fristgebundener
+    Erwerb, z. B. `_g_nehmen` im publish_candidate; sonst MainTxnLock mit
+    `lock_timeout`). Ist G dann nicht erhaeltlich -> NACHZUG_OFFEN („auf
+    origin gelandet"), nie BLOCKED: main hat sich schon bewegt.
+    SICHERHEIT: G schuetzt das LOKALE main (Hauptordner) und dessen Referenzen.
+    Bis zum Nachzug schreibt dieser Weg lokal nichts an main: der Push geht auf
+    den eigenen Zweig auf origin (--force-with-lease gegen den gelesenen
+    Stand), PR, Einreihen und Warten sind GitHub-Zustand. Mergify ordnet die
+    Landungen selbst und prueft jeden PR am kombinierten Stand; der
+    Landungs-Nachweis ist `is-ancestor` gegen origin/main. Der einzige lokale
+    main-Schreiber (ff-Nachzug, prueft selbst schmutzig/nicht vorspulbar)
+    laeuft unter G.
+
+    W-SCHLANK-W6-DOPPELPR: fetch, Push und PR-Anlage laufen unter dem kurzen
+    Zweig-Schloss `_zweig_schloss`, ein zweiter Lauf desselben Zweigs wartet
+    dort und findet danach den PR des ersten; das Schloss wird nie zusammen mit
+    G gehalten. Liegt `commit` schon auf origin/main, endet der Lauf als gelandet
+    (kein neuer PR, Nachzug unter G).
+    """
+    # --- Vorpruefung: nichts geht nach aussen, solange der Nachzug sicher scheitern wuerde.
+    if _current_branch(hauptordner) != "main":
+        return PrLandung("BLOCKED", f"Hauptordner {hauptordner} steht nicht auf main — kein PR-Landen")
+    status = _git(["-C", hauptordner, "status", "--porcelain", "--untracked-files=no"])
+    if status.returncode != 0 or status.stdout.strip():
+        return PrLandung("BLOCKED", "Hauptordner hat getrackte lokale Aenderungen — "
+                                    "nicht vorspulbar, kein PR-Landen, nichts ueberschrieben")
+    gelandet = False        # W-SCHLANK-W6-DOPPELPR E1: `commit` liegt schon auf origin/main
+    push_erfolgt = False
+    try:
+        with _zweig_schloss(repo, branch):
+            fetch = _git(["-C", hauptordner, "fetch", "origin", "main"])
+            if fetch.returncode != 0:
+                return PrLandung("BLOCKED", f"fetch origin main gescheitert: {gekappt(fetch.stderr.strip(), 200)}")
+            origin_vorher = _oid(hauptordner, "refs/remotes/origin/main^{commit}")
+            lokal = _oid(hauptordner, "refs/heads/main^{commit}")
+            if not origin_vorher or not lokal:
+                return PrLandung("BLOCKED", "main oder origin/main nicht lesbar")
+            if _git(["-C", hauptordner, "merge-base", "--is-ancestor", lokal,
+                     origin_vorher]).returncode != 0:
+                return PrLandung("BLOCKED", "Hauptordner-main hat Commits, die origin/main nicht "
+                                            "hat — nicht vorspulbar; zuerst klaeren (zwei Schreiber?)")
+            # --- Erkennen „schon gelandet", erste Stelle: am frisch geholten Stand.
+            nachweis = _git(["-C", hauptordner, "merge-base", "--is-ancestor", commit,
+                             origin_vorher])
+            if nachweis.returncode not in (0, 1):
+                return PrLandung("BLOCKED", "Nachweis „schon gelandet“ gescheitert: "
+                                 f"{gekappt(nachweis.stderr.strip(), 200)} — nichts gepusht, "
+                                 "main unberuehrt")
+            gelandet = nachweis.returncode == 0
+            if not gelandet:
+                mt = _git(["-C", repo, "merge-tree", "--write-tree", "--name-only",
+                           origin_vorher, commit])
+                if mt.returncode == 1:
+                    # Ausgabe: Baum-OID, dann die konfliktbehafteten Pfade bis zur Leerzeile.
+                    konflikt = []
+                    for zeile in mt.stdout.splitlines()[1:]:
+                        if not zeile.strip():
+                            break
+                        konflikt.append(zeile.strip())
+                    return PrLandung("BLOCKED", "rebase noetig: Konflikt mit origin/main"
+                                     + (f" ({', '.join(konflikt[:5])})" if konflikt else "")
+                                     + " — main unberuehrt")
+                if mt.returncode != 0:
+                    return PrLandung("BLOCKED", f"Konflikt-Vorpruefung gescheitert: {gekappt(mt.stderr.strip(), 200)}")
+                # --- Zweig-Push mit Lease gegen den gelesenen Fern-Stand (leer = darf nicht existieren).
+                ls = _git(["-C", repo, "ls-remote", "origin", f"refs/heads/{branch}"])
+                if ls.returncode != 0:
+                    return PrLandung("BLOCKED", f"ls-remote origin gescheitert: {gekappt(ls.stderr.strip(), 200)}")
+                alt = (ls.stdout.split() or [""])[0]
+                push = _git(["-C", repo, "push", f"--force-with-lease=refs/heads/{branch}:{alt}",
+                             "origin", f"{commit}:refs/heads/{branch}"])
+                if push.returncode != 0:
+                    return PrLandung("BLOCKED", f"Zweig-Push gescheitert: {gekappt(push.stderr.strip(), 300)}")
+                push_erfolgt = True
+                # --- PR anlegen bzw. offenen PR bereit machen.
+                pr = _gh_pr_lesen(repo, branch)
+                if pr is not None and pr.get("state") == "MERGED":
+                    # Erkennen „schon gelandet", zweite Stelle: der Merge fiel zwischen
+                    # fetch und diesem Lesen, oder es ist ein alter PR gleichen Zweignamens.
+                    hol = _git(["-C", hauptordner, "fetch", "origin", "main"])
+                    if hol.returncode != 0:
+                        return PrLandung("BLOCKED", "fetch origin main nach MERGED gescheitert: "
+                                         f"{gekappt(hol.stderr.strip(), 200)} — Zweig {branch} "
+                                         "ist gepusht, kein PR angelegt")
+                    nachweis = _git(["-C", hauptordner, "merge-base", "--is-ancestor", commit,
+                                     "refs/remotes/origin/main"])
+                    if nachweis.returncode not in (0, 1):
+                        return PrLandung("BLOCKED", "Nachweis „schon gelandet“ gescheitert: "
+                                         f"{gekappt(nachweis.stderr.strip(), 200)} — Zweig "
+                                         f"{branch} ist gepusht, kein PR angelegt")
+                    gelandet = nachweis.returncode == 0
+                if not gelandet and (pr is None or pr.get("state") != "OPEN"):
+                    neu = _gh(["pr", "create", "--base", "main", "--head", branch,
+                               "--title", titel, "--body", text or titel], repo)
+                    if neu.returncode != 0:
+                        return PrLandung("BLOCKED", f"gh pr create gescheitert: {gekappt(neu.stderr.strip(), 300)}")
+                    pr = _gh_pr_lesen(repo, branch)
+                    if pr is None or pr.get("state") != "OPEN":
+                        return PrLandung("BLOCKED", "PR nach gh pr create nicht als offen lesbar")
+    except ZweigSchlossFehler as exc:
+        return PrLandung("BLOCKED", f"Zweig-Schloss nicht anlegbar ({exc}) — nichts gepusht, "
+                                    "main unberuehrt")
+    if gelandet:
+        daten = _gh_pr_lesen(repo, branch)
+        nummer = str(daten.get("number", "")) if daten else ""
+        zeile = f"[pr-landen] Stand {commit[:12]} ist schon auf origin/main — kein neuer PR"
+        if push_erfolgt:
+            zeile += "; der Push dieses Laufs war vorher erfolgt, der Zweig liegt ohne PR auf origin"
+        print(zeile, flush=True)
+        return _pr_nachzug_unter_g(repo, hauptordner, nummer, commit, lock_timeout=lock_timeout,
+                                   sperre=sperre, beleg="is-ancestor gegen origin/main")
+    nummer = str(pr.get("number", ""))
+    if not nummer:
+        return PrLandung("BLOCKED", "PR-Nummer nicht lesbar")
+    if labels:      # W3 (E3.2): Labels des Aufrufers (z. B. weg:schlank, rebase:<n>)
+        lgrund = labels_setzen(repo, nummer, labels)
+        if lgrund:
+            return PrLandung("BLOCKED", lgrund, nummer)
+    if pr.get("isDraft"):
+        bereit = _gh(["pr", "ready", nummer], repo)
+        if bereit.returncode != 0:
+            return PrLandung("BLOCKED", f"gh pr ready gescheitert: {gekappt(bereit.stderr.strip(), 300)}", nummer)
+    # --- W6 B3: KEIN Pruef-Warten am PR (Hans 2026-10-28: „niemals zweimal pruefen");
+    # die Pruefungen laufen genau einmal im Mergify-Pruefzweig mergify/merge-queue/*.
+    # W6-W5 (Beispiele 17–19): das Ruleset wird nicht gelesen, Pflicht ist die
+    # Merge-Bedingung in .mergify.yml.
+    print("[pr-landen] kein Pruef-Warten am PR — die Pruefungen laufen einmal im "
+          "Pruefzweig der Warteschlange", flush=True)
+    # --- W6 E5b (1): Einreihen in die Mergify-Warteschlange (ohne G).
+    ein_grund = _pr_einreihen(repo, nummer, commit)
+    if ein_grund:
+        # Ein abgebrochener Kommentar-Aufruf (Zeitgrenze) kann trotzdem
+        # angekommen sein: darum merge_gestartet und der Hinweis im Text.
+        return PrLandung("BLOCKED", f"{ein_grund} — PR #{nummer} bleibt offen (kam der "
+                         f"Kommentar doch an, kann er spaeter ohne Nachzug landen), "
+                         f"main unberuehrt", nummer, merge_gestartet=True, kopf=commit)
+    # --- W6 E5b (2): Warten auf Mergify (ohne G, ohne Gesamt-Frist).
+    ende, ende_grund = _warteschlange_abwarten(repo, nummer, commit, zweig=branch)
+    if ende != "merged":
+        if "main unberuehrt" in ende_grund:
+            # EINREIH-FIX-2: der Grund nennt PR-Zustand und main schon selbst
+            # (Beispiel 23) — kein doppelter Zusatz.
+            return PrLandung("BLOCKED", ende_grund, nummer, merge_gestartet=True,
+                             kopf=commit)
+        pr_rest = ("bleibt geschlossen" if ende_grund.startswith("PR geschlossen")
+                   else "bleibt offen")
+        return PrLandung("BLOCKED", f"{ende_grund} — PR #{nummer} {pr_rest}, "
+                         f"main unberuehrt", nummer, merge_gestartet=True, kopf=commit)
+    print(f"[pr-landen] {ende_grund}")
+    # --- W6 E5b (3): Nachzug unter G.
+    return _pr_nachzug_unter_g(repo, hauptordner, nummer, commit, lock_timeout=lock_timeout,
+                               sperre=sperre, beleg="GitHub meldet MERGED")
+
+
+def _current_branch(worktree: str) -> str:
+    return _git(["-C", worktree, "branch", "--show-current"]).stdout.strip()
+
+
+def main(argv=None) -> int:
+    """W-ABBAU-4C: die frueheren Kommandos (pull-main, refresh-branch, tiered-sync,
+    loesch-konflikt, select-strategy, merge, delete-branch, push-github, selftest)
+    gibt es nicht mehr. Ein alter Aufruf endet laut statt still mit Exit 0."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    print(f"welle_merge.py: kein Kommando mehr ({' '.join(args) or 'ohne Argument'}). "
+          "Der lokale Schreibweg ist entfernt (W-ABBAU-4C); gelandet wird nur per "
+          "Pull-Request: python scripts/ticket_sitzung.py landen <nr>.", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""SYS-OPENHANDS-01 E7.12a-2 - KS-Haken in Codex' Benutzer-Datei `~/.codex/hooks.json` einrichten.
+
+WARUM: Codex 0.172 fuehrt Projekt-Haken nur nach Freigabe aus, und die Freigabe haengt am absoluten
+Pfad der hooks.json; Ticket-Ordner unter `Bau_System.worktrees/<nr>` sind nie freigegeben. Ein Eintrag
+in der Benutzer-Datei deckt alle Ordner ab; das Einstiegs-Skript
+`scripts/hooks/codex_user_einstieg.py` laesst sich ausserhalb des Bau-Systems still durchfallen.
+Die Projekt-Datei `.codex/hooks.json` ist leer (Doppellauf vermeiden, Codex-Doku 2026-11-29:
+"Matching hooks from multiple files all run").
+
+REGELN DIESES SKRIPTS:
+  - Vorgabe Trockenlauf: zeigt die Zieldatei als Diff gegen den Ist-Stand, schreibt nichts.
+  - `--schreiben`: Sicherungskopie `hooks.json.ks-sicherung-<JJJJMMTT-HHMMSS>` daneben, dann schreiben.
+  - `--datei <pfad>`: Zieldatei (Vorgabe `~/.codex/hooks.json`); Tests nutzen eine Temp-Kopie.
+  - Baut die KS-Eintraege aus der kanonischen Liste (unten) und entfernt vorhandene KS-Eintraege
+    (Marke: der Befehl zeigt auf `scripts/hooks/codex_user_einstieg.py`); alle fremden Eintraege -
+    auch leere Gruppen - bleiben unveraendert (idempotent).
+  - Setzt die KS-Gruppen je Ereignis VOR die erste Gruppe mit `orca/agent-hooks` bzw.
+    `orca\\agent-hooks` im Befehl, sonst ans Ende. Grund (Messung M26b): Orcas Installer entfernt nur
+    eigene Eintraege und haengt sie ans Ende; stuenden die KS-Eintraege dahinter, verschob jedes
+    Orca-Neuschreiben ihren Gruppen-Index und ihre Freigabe verfiele.
+  - Datei fehlt, unlesbar oder kein JSON: Abbruch Exit 2, nichts geschrieben.
+  - `--schreiben` bricht ebenfalls mit Exit 2 ab, wenn `<Hauptordner>/scripts/hooks/codex_user_einstieg.py`
+    fehlt: die Eintraege wuerden sonst in jeder Codex-Sitzung mit `python`-Exit 2 enden. Der
+    Trockenlauf nennt das als Warnung.
+
+BEFEHL je KS-Haken: `python "<Hauptordner>/scripts/hooks/codex_user_einstieg.py" <ziel>`.
+Hauptordner = Elternordner von `git rev-parse --git-common-dir` am Skript-Ort (Worktree-fest).
+`statusMessage` steht nur an den beiden PreToolUse-Haken und zwar wortgleich wie in der bisherigen
+`.codex/hooks.json`; alle anderen bleiben meldungslos (keine neue sichtbare Meldung).
+
+Ausgabe ist ASCII (Windows cp1252, feedback_helper_skript_encoding_konvention).
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import difflib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+PROJEKT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJEKT))
+
+from utils import atomic_write_text  # noqa: E402
+
+KS_MARKE = "scripts/hooks/codex_user_einstieg.py"
+ORCA_MUSTER = ("orca/agent-hooks", "orca\\agent-hooks")
+VORGABE_DATEI = "~/.codex/hooks.json"
+
+
+def hauptordner():
+    """Elternordner des gemeinsamen Git-Verzeichnisses; None, wenn git nicht antwortet.
+
+    Test-Naht `KS_CODEX_HAUPTORDNER` (wie `KS_TEST_BASH` in den Repo-Tests): die Tests laufen in einem
+    Ticket-Worktree, waehrend der Hauptordner den Einstieg erst nach der Landung traegt.
+    """
+    naht = os.environ.get("KS_CODEX_HAUPTORDNER")
+    if naht:
+        return Path(naht)
+    try:
+        p = subprocess.run(["git", "-C", str(PROJEKT), "rev-parse", "--git-common-dir"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+    except Exception:
+        return None
+    wert = p.stdout.strip() if p.returncode == 0 else ""
+    if not wert:
+        return None
+    gitdir = Path(wert)
+    if not gitdir.is_absolute():
+        gitdir = PROJEKT / gitdir
+    return gitdir.resolve().parent
+
+
+def _pfad_mit_schraegstrichen(pfad):
+    return str(pfad).replace("\\", "/")
+
+
+def ks_gruppen(einstieg_pfad):
+    """Kanonische KS-Liste als Ereignis -> Gruppen (Ereignisse/Reihenfolge/Zeitgrenzen exakt wie
+    .codex/hooks.json vor E7.12a-2; `statusMessage` nur und wortgleich an den beiden PreToolUse-
+    Eintraegen, alle uebrigen bleiben meldungslos)."""
+
+    def haken(ziel, timeout=None, asynchron=False, status=None):
+        d = {"type": "command", "command": 'python "%s" %s' % (einstieg_pfad, ziel)}
+        if timeout is not None:
+            d["timeout"] = timeout
+        if asynchron:
+            d["async"] = True
+        if status is not None:
+            d["statusMessage"] = status
+        return d
+
+    return {
+        "PreToolUse": [
+            {"matcher": "^(Bash|apply_patch)$",
+             "hooks": [haken("gate", timeout=10, status="KS-Gate: Hauptordner-Schutz pruefen")]},
+            {"matcher": "spawn_agent|Agent",
+             "hooks": [haken("helferstart", timeout=600,
+                             status="Helfer wartet auf Einlass (Last ab 80 %)")]},
+        ],
+        "SessionStart": [
+            {"matcher": "startup|resume|clear|compact", "hooks": [haken("wieder", timeout=15)]},
+            {"matcher": "startup|resume|clear|fork", "hooks": [haken("nachzug-start", timeout=10)]},
+        ],
+        "UserPromptSubmit": [
+            {"hooks": [haken("nachzug"), haken("nachzug-abruf", asynchron=True)]},
+        ],
+        "Stop": [
+            {"hooks": [haken("nachzug-stop")]},
+            {"hooks": [haken("nachzug-bericht", timeout=10)]},
+            {"hooks": [haken("selbstanklage", timeout=10)]},
+        ],
+    }
+
+
+def _ist_ks_haken(haken):
+    """KS-Haken erkennt man am Befehl (nicht an `statusMessage`: die Meldungen bleiben wortgleich)."""
+    if not isinstance(haken, dict):
+        return False
+    return KS_MARKE in str(haken.get("command", "")).replace("\\", "/")
+
+
+def _gruppen_befehle(gruppe):
+    if not isinstance(gruppe, dict):
+        return []
+    return [h.get("command", "") for h in gruppe.get("hooks", []) if isinstance(h, dict)]
+
+
+def _ist_orca_gruppe(gruppe):
+    for befehl in _gruppen_befehle(gruppe):
+        text = str(befehl).lower()
+        if any(muster in text for muster in ORCA_MUSTER):
+            return True
+    return False
+
+
+def entferne_ks(daten):
+    """Loescht nur KS-Haken (Befehl zeigt auf den Einstieg). Eine Gruppe, die nur dadurch leer wird,
+    verschwindet; fremde Gruppen - auch leere oder ohne `hooks` - bleiben unveraendert."""
+    for ereignis in list(daten["hooks"]):
+        behalten = []
+        for gruppe in daten["hooks"][ereignis]:
+            if not isinstance(gruppe, dict) or not isinstance(gruppe.get("hooks"), list) \
+                    or not gruppe["hooks"]:
+                behalten.append(gruppe)  # fremd oder leer: unveraendert
+                continue
+            haken = [h for h in gruppe["hooks"] if not _ist_ks_haken(h)]
+            if len(haken) == len(gruppe["hooks"]):
+                behalten.append(gruppe)  # kein KS-Haken darin: unveraendert
+                continue
+            if not haken:
+                continue  # nur KS-Haken: Gruppe entfaellt
+            neue_gruppe = dict(gruppe)
+            neue_gruppe["hooks"] = haken
+            behalten.append(neue_gruppe)
+        daten["hooks"][ereignis] = behalten
+
+
+def setze_ks(daten, gruppen):
+    """Setzt die KS-Gruppen je Ereignis und liefert die 1-basierten Gruppen-Positionen."""
+    positionen = {}
+    for ereignis, neue in gruppen.items():
+        ziel = daten["hooks"].setdefault(ereignis, [])
+        index = len(ziel)
+        for i, gruppe in enumerate(ziel):
+            if _ist_orca_gruppe(gruppe):
+                index = i
+                break
+        ziel[index:index] = neue
+        positionen[ereignis] = list(range(index + 1, index + len(neue) + 1))
+    return positionen
+
+
+def _neuer_text(daten):
+    return json.dumps(daten, indent=2, ensure_ascii=False) + "\n"
+
+
+def _diff(alt, neu, pfad):
+    zeilen = difflib.unified_diff(alt.splitlines(keepends=True), neu.splitlines(keepends=True),
+                                  fromfile=str(pfad) + " (Ist)", tofile=str(pfad) + " (Neu)")
+    return "".join(zeilen)
+
+
+def _sicherung(pfad):
+    stempel = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    ziel = pfad.with_name(pfad.name + ".ks-sicherung-" + stempel)
+    nummer = 0
+    while ziel.exists():
+        nummer += 1
+        ziel = pfad.with_name(pfad.name + ".ks-sicherung-" + stempel + "-" + str(nummer))
+    return ziel
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="KS-Codex-Haken in die Benutzer-Datei einrichten (Vorgabe: Trockenlauf).")
+    parser.add_argument("--schreiben", action="store_true",
+                        help="wirklich schreiben (vorher Sicherungskopie daneben)")
+    parser.add_argument("--datei", default=VORGABE_DATEI,
+                        help="Zieldatei (Vorgabe %s)" % VORGABE_DATEI)
+    args = parser.parse_args(argv)
+
+    pfad = Path(args.datei).expanduser()
+    if not pfad.is_file():
+        sys.stderr.write("Abbruch: Datei nicht gefunden: %s (nichts geschrieben)\n" % pfad)
+        return 2
+    try:
+        alt = pfad.read_text(encoding="utf-8")
+        daten = json.loads(alt)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as fehler:
+        sys.stderr.write("Abbruch: Datei nicht lesbar oder kein JSON: %s (%s)\n" % (pfad, fehler))
+        return 2
+    if not isinstance(daten, dict) or not isinstance(daten.get("hooks", {}), dict):
+        sys.stderr.write("Abbruch: unerwartete Form in %s (nichts geschrieben)\n" % pfad)
+        return 2
+
+    ordner = hauptordner()
+    if ordner is None:
+        sys.stderr.write("Abbruch: Hauptordner nicht bestimmbar (git rev-parse --git-common-dir)\n")
+        return 2
+    einstieg = ordner / "scripts" / "hooks" / "codex_user_einstieg.py"
+    einstieg_text = _pfad_mit_schraegstrichen(einstieg)
+    if not einstieg.is_file():
+        if args.schreiben:
+            sys.stderr.write("Abbruch: Einstiegs-Skript fehlt: %s (nichts geschrieben)\n"
+                             "Ohne diese Datei wuerde `python` in jeder Codex-Sitzung mit Exit 2 enden.\n"
+                             % einstieg)
+            return 2
+        print("WARNUNG: Einstiegs-Skript fehlt: %s - --schreiben wuerde abbrechen." % einstieg)
+
+    daten.setdefault("hooks", {})
+    entferne_ks(daten)
+    positionen = setze_ks(daten, ks_gruppen(einstieg_text))
+    neu = _neuer_text(daten)
+
+    print("Zieldatei: %s" % pfad)
+    for ereignis, stellen in positionen.items():
+        print("%s: KS-Gruppen an Position %s" % (ereignis, ", ".join(str(s) for s in stellen)))
+
+    if not args.schreiben:
+        unterschied = _diff(alt, neu, pfad)
+        if unterschied:
+            print(unterschied, end="")
+        else:
+            print("Keine Aenderung: die KS-Gruppen stehen bereits so in der Datei.")
+        print("Trockenlauf: nichts geschrieben. Mit --schreiben anwenden.")
+    else:
+        sicherung = _sicherung(pfad)
+        sicherung.write_bytes(pfad.read_bytes())
+        atomic_write_text(pfad, neu, caller_hint="codex haken einrichten")
+        print("Sicherung: %s" % sicherung)
+        print("Geschrieben: %s" % pfad)
+
+    print("Hans gibt diese Haken in Codex einmal ueber /hooks frei (Hash an den Eintrag gebunden).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

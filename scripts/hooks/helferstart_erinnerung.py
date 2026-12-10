@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+"""SYS-PAPIERLAST-01 REST-3 Etappe E1 - gemeinsamer Pruefkern "Helfer-Start-Erinnerung".
+
+PreToolUse-Waechter fuer den Start eingebauter Helfer (Claude Code `Agent`,
+Codex CLI `spawn_agent`/`Agent`). Pruefkern reine Stdlib; der Einlass liest die Last. Die Modell-Karte wird
+nur im Fall `Auftrag: bau` lazy geladen (gemessen 2026-11-09: import +
+`kategorie_quelle()` = 90 ms; Lesen/Pruefen bleiben reine Stdlib).
+Plan: Bauplan SYS-HELFER-FREIGABE-01, archiviert (§B.1-B.4).
+
+Aufruf:  <hook-json auf stdin> | python helferstart_erinnerung.py --werkzeug claude|codex|antigravity
+
+Antigravity (E7.12d, Werkzeug `invoke_subagent`): Nutzlast `toolCall: {name, args}` statt
+tool_name/tool_input, `parentConversationId` statt `agent_id`, Argumente `Model`/`Prompt`/`Role`
+(auch klein geschrieben); `Model: inherit` zaehlt wie ein fehlendes Modell. Ausgabe immer exit 0 mit
+{"decision":"allow"} bzw. {"decision":"deny","reason":...} (auch Fail-open: allow + stderr-Zeile).
+Grenze: die Karte kennt kein cli `antigravity`, die Bau-Freigabe ist dort wie bei Codex nicht
+abfragbar (lauter Durchlass).
+
+Geprueft wird nur FORM, nie Inhalt (kein NLP, keine Aufgaben-Zensur, Plan §2/§8):
+  1. Aufruf-Parameter `model` gesetzt (sonst erbt der Helfer unbemerkt das Router-Modell).
+  2. Auftragstext traegt die Zeile `Weg: <X>, weil <Grund> · Auftrag: bau|lesen|prüfen ·
+     Modell: <M>[, weil <Grund>]`.
+  3. `Auftrag` ist einer der drei erlaubten Werte.
+  4. M passt zu `model` (Plan §2 Modellname-Zuordnung, §7 Nr. 5 bekannte Unschaerfe).
+  5. Modell ausserhalb der Kleinliste -> Modell-Grund Pflicht.
+  6. Nur bei `Auftrag: bau`: Bau-Freigabe aus der Karte; ohne Freigabe Zurueckweisung
+     mit Modell, Karten-Freigaben und Liste der Freigegebenen (B.4). Unlesbare Karte
+     -> fail-closed mit Kill-Switch-Hinweis (B.1).
+
+Ausgabe:
+  Claude  : exit 0, stdout {"hookSpecificOutput": {hookEventName, permissionDecision:"deny",
+            permissionDecisionReason}} - KEIN top-level "decision" (Plan §2).
+  Codex   : exit 0, stdout {"decision":"block","reason":...} (gemessen, Codex 0.144.1;
+            gleiche Form wie scripts/hooks/codex_gate_adapter.py `_emit_block`, Kopf-Docstring).
+  Pass    : exit 0, stdout leer; ohne Warte-/Fehlerdiagnose auch stderr leer.
+  Fail-open (technisch / fremdes Werkzeug / Kill-Switch / Textfeld unbekannt):
+            exit 0, stdout leer, EINE Diagnose-Zeile auf stderr (nichts still, Plan §7 Nr. 4a).
+  Unter-Agent (`agent_id` gesetzt): stiller Durchlass (Plan §7 Nr. 1).
+
+Einlass (SYS-PCLAST-01 GL-2e, #2860): ein bestandener oder lauter durchgelassener
+Helfer-Start wird an die Koordination gemeldet (`scripts/startkoordination.py`, Stelle `helfer`,
+Rang 2: Hans 2026-11-24). Ab 80 % Last nach Einlass wartet er wie alle Stellen;
+ohne Last keine Einschwingpause. Fehler sind fail-open mit EINER Diagnose-Zeile.
+Die Routine-Zeile des Kerns ("Einlass (...): Stelle helfer ...") bleibt stumm;
+Wartehinweise erscheinen nach dem Einlass gesammelt als eine Diagnose-Zeile.
+Settings seit Hans' Go 2026-11-24: 600 s Hook-Grenze + statusMessage (0921a1eab).
+Nach Ablauf startet der Helfer weiterhin ungezaehlt (einzige Systemgrenze).
+Wirkung vermutlich erst in neu gestarteten Sitzungen; Nachladen im Betrieb ungeprueft.
+
+Selbsttest: tests/test_helferstart_erinnerung.py.
+"""
+import contextlib
+import io
+import json
+import os
+import re
+import sys
+
+PREFIX = "[helferstart_erinnerung]"
+
+# Quelle: Plan §7 Nr. 3 / §8 (analog KS_SELBSTLAUF_STILL=1 in selbstlauf_melder.py).
+KILL_SWITCH_ENV = "KS_HELFER_ERINNERUNG_AUS"
+
+# Quelle: Plan §2 "Toleranz im Regex" (+ benannte Gruppe fuer den Weg-Grund; Weg-Grund ist
+# immer Pflicht). Gross-/Kleinschreibung egal; Trenner Mittelpunkt oder senkrechter Strich.
+# B.3: Pflichtfeld `Auftrag: bau|lesen|prüfen` zwischen Weg-Grund und `Modell:`.
+BEGRUENDUNG_MUSTER = re.compile(
+    r"(?i)Weg:\s*(?P<weg>.+?),\s*weil\s*(?P<weg_grund>.+?)\s*[·|]\s*"
+    r"Auftrag:\s*(?P<auftrag>[A-Za-zÄÖÜäöüß]+)\s*[·|]\s*"
+    r"Modell:\s*(?P<modell>[a-zA-Z0-9._/-]+)(?:,\s*weil\s*(?P<grund>.+))?"
+)
+
+# B.3: Altbriefe ohne Auftrag (alte Form `Weg: ..., weil ... · Modell: ...`) bekommen
+# einen eigenen, benannten Text mit der neuen Musterzeile - keine Bruecke.
+ALT_OHNE_AUFTRAG = re.compile(
+    r"(?i)Weg:\s*.+?,\s*weil\s*.+?[·|]\s*Modell:"
+)
+
+# B.3: erlaubte Auftrags-Werte (ASCII-Schreibweise `pruefen` mitgezaehlt).
+AUFTRAEGE = frozenset({"bau", "lesen", "prüfen", "pruefen"})
+
+# Quelle: Plan §2 Kleinliste (Hans-genannte Modelle; regeln/feedback_papier_hintergrund_
+# kleine_modelle_2026-10-10_set-r-6.md:14, AGENTS.md, Abschnitt Arbeitsmodus): Haiku, Luna, DeepSeek Flash,
+# GLM Flash (5.3), Qwen Flash. Nacktes `flash`/`gemini` zaehlt NICHT (mehrdeutig, §7 Nr. 5).
+_FLASH_FAMILIEN = ("deepseek", "glm", "qwen")
+
+# Quelle: Plan §2 / §7 Nr. 5 Kurznamen-Liste fuer den Passungs-Abgleich (Fallback).
+KURZNAMEN = ("haiku", "sonnet", "opus", "fable", "flash", "luna", "sol",
+             "gemini", "deepseek", "glm", "qwen")
+
+# Quelle: Plan §2 Eingabe-Normalisierung. Claude: prompt|description; Codex: Feld aus
+# Messung 0.1 noch unbelegt -> Kandidaten prompt, message, description (Auftrag E1).
+TEXTFELDER = {"claude": ("prompt", "description"),
+              "codex": ("prompt", "message", "description"),
+              # Antigravity 1.5.20 (E7.12d): PascalCase, Kleinschreibung als zweite Form.
+              "antigravity": ("Prompt", "prompt", "Role", "role")}
+# Quelle: Plan §2: Claude erwartet "Agent"; Codex "spawn_agent" oder "Agent".
+ERLAUBTE_TOOLS = {"claude": ("Agent",), "codex": ("spawn_agent", "Agent"),
+                  "antigravity": ("invoke_subagent",)}
+
+# Einlass/Warten: die eine Routine-Zeile des Kerns bei einem normalen Helfer-Einlass
+# (startkoordination.anfragen: "Einlass (<grund>[, keine Schwelle gesetzt]): Stelle helfer, Set <s>,
+# gewartet <x> s."). Jede andere Zeile des Kerns (FEHLER, Export aus, Zaehlung nicht moeglich ...)
+# ist keine Routine und geht in die Diagnose-Zeile.
+EINLASS_ROUTINE = re.compile(
+    r"^\[startkoordination\] Einlass \([a-z_]+(?:, keine Schwelle gesetzt)?\): "
+    r"Stelle helfer, Set \S+, gewartet [0-9.]+ s\.$")
+
+TEXT_MODELL_FEHLT = (
+    "[KS-HELFERSTART-DISZIPLIN] Helfer-Start zurückgewiesen: Parameter 'model' fehlt beim "
+    "Helfer-Aufruf (sonst erbt der Helfer unbemerkt das große Router-Modell; Kern, Abschnitt Arbeitsmodus). "
+    "Bitte Modell setzen oder die Aufgabe über scripts/cli_adapter.py laufen lassen.")
+TEXT_ZEILE_FEHLT = ("[KS-HELFERSTART-DISZIPLIN] Helfer-Start zurückgewiesen: "
+                    "Begründungszeile fehlt im Auftrag.")
+TEXT_AUFTRAG_FEHLT = (
+    "[KS-HELFERSTART-DISZIPLIN] Helfer-Start zurückgewiesen: Feld 'Auftrag' fehlt in "
+    "der Begründungszeile. Bitte die Zeile in dieser Form ergänzen: "
+    "'Weg: nativ, weil <Grund> · Auftrag: bau|lesen|prüfen · Modell: <Modell>, weil <Grund>'.")
+TEXT_AUFTRAG_UNBEKANNT = (
+    "[KS-HELFERSTART-DISZIPLIN] Helfer-Start zurückgewiesen: Auftrag '{auftrag}' ist "
+    "unbekannt (erlaubt: bau, lesen, prüfen). Bitte die Zeile in dieser Form ergänzen: "
+    "'Weg: nativ, weil <Grund> · Auftrag: bau|lesen|prüfen · Modell: <Modell>, weil <Grund>'.")
+TEXT_MISMATCH = (
+    "[KS-HELFERSTART-DISZIPLIN] Helfer-Start zurückgewiesen: Modell in Begründungszeile "
+    "('{prompt_modell}') stimmt nicht mit gesetztem Aufruf-Parameter 'model' "
+    "('{call_model}') überein.")
+TEXT_GRUND_FEHLT = (
+    "[KS-HELFERSTART-DISZIPLIN] Helfer-Start zurückgewiesen: Modell '{call_model}' (nicht in "
+    "der Kleinliste Haiku/Luna/DeepSeek-Flash/GLM-Flash/Qwen-Flash) erfordert eine Begründung "
+    "in der Modell-Zeile ('Modell: {call_model}, weil <Grund>').")
+# B.4: Modell + Karten-Schluessel + Freigabe-Tokens des Modells (leer = "keine") +
+# Liste bau_freigegebene() als cli/modell, zur Laufzeit gelesen.
+TEXT_FREIGABE = (
+    "[KS-HELFERSTART-DISZIPLIN] Helfer-Start zurückgewiesen: Modell '{call_model}' hat "
+    "keine Bau-Freigabe. Karten-Schlüssel: {cli}/{schluessel}. Karten-Freigaben des "
+    "Modells: {tokens}. Freigegebene Bauer (cli/modell): {liste}. "
+    "(Nur claude/* ist über den Agent-Aufruf erreichbar; die übrigen Bauer laufen über "
+    "scripts/build.py/cli_adapter.py. Alias-Stand: {stand}.)")
+# B.1: unlesbare Karte ist bei `bau` fail-closed; Ausweg Kill-Switch.
+TEXT_KARTE_UNLESBAR = (
+    "[KS-HELFERSTART-DISZIPLIN] Helfer-Start zurückgewiesen: Die Bau-Freigabe-Karte ist "
+    "nicht lesbar ({ursache}); fail-closed, damit ein Lese-Ausfall nicht als 'niemand "
+    "freigegeben' gilt. Ausweg: Karte reparieren oder Kill-Switch "
+    "KS_HELFER_ERINNERUNG_AUS=1 setzen.")
+# Plan §2 "Hans' Erinnerungsblock" (Hans-Entscheid 2026-10-15), Musterzeile nach B.3.
+ERINNERUNG_BLOCK = (
+    "Bitte Auftrag um folgende Zeile ergänzen / korrigieren:\n"
+    "'Weg: nativ, weil <Grund> · Auftrag: bau|lesen|prüfen · Modell: <Modell>, weil <Grund>'\n"
+    "(Der Weg-Grund ist immer Pflicht; `Auftrag` nennt bau, lesen oder prüfen; nur der "
+    "Modell-Grund entfällt bei Kleinliste-Modellen: Haiku, Luna, DeepSeek/GLM/Qwen Flash.)\n\n"
+    "Erinnerung nach Hans-Entscheid (2026-10-15):\n"
+    "1 – nativ nach Regeln begründet · 2 – Modellwahl angemessen\n"
+    "- Weg: Bevorzugter Weg ist scripts/cli_adapter.py, für Datei-Bau scripts/build.py; der "
+    "eingebaute Helfer des Werkzeugs ist ebenso erlaubt, sein Modell wird dabei immer "
+    "ausdrücklich gesetzt (Kern, Abschnitt Arbeitsmodus, feedback_papier Z.23).\n"
+    "- Modell: Einfache Aufgaben fahren mit kleinen, schnellen Modellen aus der Modell-Liste "
+    "der Auswahl-Engine (Luna, Haiku, DeepSeek Flash, GLM Flash, Qwen Flash). Ein großes "
+    "Modell für eine einfache Aufgabe braucht einen triftigen, benannten Grund und ist die "
+    "seltene Ausnahme. Für Pläne, Konzepte, Regeltexte, Papier mit neuem Inhalt, Prüfung und "
+    "Bau gilt unverändert die Auswahl-Engine mit ihren Freigaben (Kern, Abschnitt Arbeitsmodus, feedback_papier "
+    "Z.14/16/23).")
+
+
+def diagnose(text):
+    """Eine Diagnose-Zeile auf stderr (nichts still)."""
+    try:
+        sys.stderr.write("%s %s\n" % (PREFIX, text))
+    except Exception:
+        pass
+
+
+def ist_kleinliste(name):
+    n = (name or "").lower()
+    if "haiku" in n or "luna" in n:
+        return True
+    return "flash" in n and any(f in n for f in _FLASH_FAMILIEN)
+
+
+def modelle_passen(a, b):
+    """Gleiches Modell gemeint? Bevorzugt voller Name, Fallback Kurzname (Plan §2/§7 Nr. 5)."""
+    a, b = (a or "").strip().lower(), (b or "").strip().lower()
+    if not a or not b:
+        return False
+    if a == b or a.endswith("/" + b) or b.endswith("/" + a):
+        return True
+    return any(k in a and k in b for k in KURZNAMEN)
+
+
+def bau_freigabe_deny(werkzeug, call_model):
+    """B.1/B.4: (art, text) fuer den Zweig `Auftrag: bau`.
+
+    `art` ist None (Pass), "deny" (Zurueckweisung) oder "diag" (lauter Durchlass).
+    Die Karte wird erst hier geladen; unlesbar -> deny (fail-closed).
+    """
+    # Der Hook liegt unter scripts/hooks/; `modellkarte` liegt eine Ebene
+    # darueber. Nur hier (Auftrag: bau) wird der Pfad gesetzt und importiert.
+    scripts_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    try:
+        import modellkarte
+        quelle = modellkarte.kategorie_quelle()
+    except Exception as exc:  # noqa: BLE001 - Lese-Ausfall der Karte ist fail-closed
+        return "deny", TEXT_KARTE_UNLESBAR.format(
+            ursache="%s: %s" % (type(exc).__name__, exc))
+    # Entscheidung 3: eine CLI, die die Karte nicht kennt (codex), wird laut
+    # durchgelassen statt fail-closed - der Weg ist nicht abfragbar.
+    if not any(cli == werkzeug for cli, _model in quelle):
+        return "diag", ("Karte kennt %s nicht - Bau-Freigabe nicht abfragbar, "
+                        "Durchlass (nicht fail-closed, sonst waere jeder %s-Bau-Helfer "
+                        "gesperrt)" % (werkzeug, werkzeug))
+    # B.1: auch das zweite und dritte Karten-Lesen (bau_freigegeben,
+    # bau_freigegebene) ist fail-closed - ein Lese-Ausfall hier darf nicht in
+    # den allgemeinen fail-open-Zweig von main() fallen.
+    try:
+        schluessel = modellkarte.agent_alias(call_model)
+        freigegeben = modellkarte.bau_freigegeben(werkzeug, schluessel)
+        if freigegeben:
+            return None, None
+        urteil = quelle.get((werkzeug, schluessel)) or {}
+        tokens = ", ".join(sorted(urteil.get("freigabe", ()))) or "keine"
+        liste = ", ".join("%s/%s" % (c, m)
+                          for c, m in modellkarte.bau_freigegebene()) or "keine"
+    except Exception as exc:  # noqa: BLE001 - Lese-Ausfall der Karte ist fail-closed
+        return "deny", TEXT_KARTE_UNLESBAR.format(
+            ursache="%s: %s" % (type(exc).__name__, exc))
+    return "deny", TEXT_FREIGABE.format(
+        call_model=call_model, cli=werkzeug, schluessel=schluessel,
+        tokens=tokens, liste=liste, stand=modellkarte.AGENT_ALIAS_STAND)
+
+
+def normalisiere(werkzeug, payload):
+    """Antigravity-Nutzlast auf die gemeinsame Form (tool_name/tool_input/agent_id); sonst unveraendert."""
+    if werkzeug != "antigravity":
+        return payload
+    neu = dict(payload)
+    aufruf = payload.get("toolCall")
+    if isinstance(aufruf, dict):
+        neu["tool_name"] = aufruf.get("name")
+        neu["tool_input"] = aufruf.get("args")
+    if payload.get("parentConversationId"):
+        neu["agent_id"] = payload["parentConversationId"]
+    return neu
+
+
+def ist_helferstart(werkzeug, payload):
+    """Echter Helfer-Start des Routers: richtiges Werkzeug und kein Unter-Agent."""
+    payload = normalisiere(werkzeug, payload)
+    return (payload.get("tool_name") in ERLAUBTE_TOOLS[werkzeug]
+            and payload.get("agent_id") in (None, ""))
+
+
+def einlass_helfer(payload):
+    """Einlass fuer den Helfer-Start auf Rang 2; wartet bei Last, keine eigene Frist.
+
+    Der Platz wird sofort wieder freigegeben (der Hook endet gleich, der Helfer ist kein
+    Prozess dieses Hooks). Set-Kennung aus `payload["cwd"]` (Kern: `set_ordner`).
+    Fail-open: jeder Fehler und jede nicht-routinemaessige Kern-Zeile -> EINE Diagnose-Zeile.
+    """
+    cwd = payload.get("cwd")
+    cwd = cwd if isinstance(cwd, str) and cwd.strip() else None
+    puffer = io.StringIO()
+    fehler = None
+    try:
+        scripts_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        with contextlib.redirect_stderr(puffer):
+            import startkoordination
+            with startkoordination.einlass("helfer", None, set_ordner=cwd):
+                pass  # Einlass erhalten: Platz sofort wieder frei, Vorgriff bleibt bestehen
+    except Exception as exc:  # noqa: BLE001 - Systemgrenze, der Helfer startet trotzdem (Z3)
+        fehler = "%s: %s" % (type(exc).__name__, exc)
+    laut = [z.strip() for z in puffer.getvalue().splitlines()
+            if z.strip() and not EINLASS_ROUTINE.match(z.strip())]
+    if fehler:
+        laut.append(fehler)
+    if laut:
+        diagnose("Einlass/Warten: %s - Einlass-Pruefung beendet" % " | ".join(laut)[:400])
+
+
+def pruefe(werkzeug, payload):
+    """Rueckgabe: (None, None) = Pass, ("deny", text) = Abweisung, ("diag", text) = Fail-open."""
+    payload = normalisiere(werkzeug, payload)
+    tool_name = payload.get("tool_name")
+    if tool_name not in ERLAUBTE_TOOLS[werkzeug]:
+        return "diag", "fremdes Werkzeug tool_name=%r fuer --werkzeug %s - Durchlass" % (
+            tool_name, werkzeug)
+    if payload.get("agent_id") not in (None, ""):
+        return None, None  # Unter-Agent: stiller Durchlass (Plan §7 Nr. 1)
+    ti = payload.get("tool_input")
+    if not isinstance(ti, dict):
+        ti = {}
+    if werkzeug == "antigravity":
+        call_model = ti.get("Model") or ti.get("model")
+    else:
+        call_model = ti.get("model")
+    call_model = call_model.strip() if isinstance(call_model, str) else ""
+    if werkzeug == "antigravity" and call_model.lower() == "inherit":
+        return "deny", TEXT_MODELL_FEHLT  # "inherit" erbt das Router-Modell wie ein fehlender Parameter
+    if not call_model:
+        return "deny", TEXT_MODELL_FEHLT
+    text = ""
+    for feld in TEXTFELDER[werkzeug]:
+        wert = ti.get(feld)
+        if isinstance(wert, str) and wert.strip():
+            text = wert
+            break
+    if not text and werkzeug == "codex":
+        return "diag", ("Codex: Auftragstext-Feld nicht ermittelbar (geprueft: %s; Keys: %s) - "
+                        "Durchlass" % (", ".join(TEXTFELDER["codex"]), sorted(ti.keys())))
+    m = BEGRUENDUNG_MUSTER.search(text)
+    if not m or not m.group("weg_grund").strip():
+        # B.3: Altzeile ohne Auftrag bekommt den eigenen Text, nicht "Zeile fehlt".
+        if ALT_OHNE_AUFTRAG.search(text):
+            return "deny", TEXT_AUFTRAG_FEHLT
+        return "deny", TEXT_ZEILE_FEHLT
+    auftrag = m.group("auftrag").strip().lower()
+    if auftrag not in AUFTRAEGE:
+        return "deny", TEXT_AUFTRAG_UNBEKANNT.format(auftrag=m.group("auftrag"))
+    prompt_modell = m.group("modell")
+    if not modelle_passen(prompt_modell, call_model):
+        return "deny", TEXT_MISMATCH.format(prompt_modell=prompt_modell, call_model=call_model)
+    grund = (m.group("grund") or "").strip()
+    if not (ist_kleinliste(call_model) or ist_kleinliste(prompt_modell)) and not grund:
+        return "deny", TEXT_GRUND_FEHLT.format(call_model=call_model)
+    if auftrag == "bau":
+        return bau_freigabe_deny(werkzeug, call_model)
+    return None, None
+
+
+def ausgabe_deny(werkzeug, text):
+    voll = text + "\n\n" + ERINNERUNG_BLOCK
+    if werkzeug == "claude":
+        obj = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                      "permissionDecision": "deny",
+                                      "permissionDecisionReason": voll}}
+    elif werkzeug == "antigravity":
+        obj = {"decision": "deny", "reason": voll}
+    else:
+        obj = {"decision": "block", "reason": voll}
+    return json.dumps(obj, ensure_ascii=True)
+
+
+def werkzeug_aus_argv(argv):
+    for i, a in enumerate(argv):
+        if a == "--werkzeug":
+            return argv[i + 1] if i + 1 < len(argv) else None
+        if a.startswith("--werkzeug="):
+            return a.split("=", 1)[1]
+    return None
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    abgewiesen = _lauf(argv)
+    if not abgewiesen and werkzeug_aus_argv(argv) == "antigravity":
+        # Antigravity verlangt auf jedem Durchlass ein Urteil (hooks.md PreToolUse-Schema).
+        sys.stdout.write(json.dumps({"decision": "allow"}) + "\n")
+        sys.stdout.flush()
+    return 0
+
+
+def _lauf(argv):
+    """Pruefung samt Einlass; True nur, wenn eine Abweisung ausgegeben wurde."""
+    try:
+        if os.environ.get(KILL_SWITCH_ENV) == "1":
+            diagnose("Kill-Switch %s=1 gesetzt - Durchlass" % KILL_SWITCH_ENV)
+            return False
+        werkzeug = werkzeug_aus_argv(argv)
+        try:
+            roh = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+        except Exception as e:
+            diagnose("stdin nicht lesbar (%s) - Durchlass" % e)
+            return False
+        if not roh.strip():
+            diagnose("stdin leer - Durchlass")
+            return False
+        try:
+            payload = json.loads(roh)
+        except ValueError as e:
+            diagnose("Hook-JSON ungueltig (%s) - Durchlass" % e)
+            return False
+        if not isinstance(payload, dict):
+            diagnose("Hook-JSON ist kein Objekt - Durchlass")
+            return False
+        if werkzeug not in ERLAUBTE_TOOLS:
+            diagnose("unbekanntes --werkzeug %r (erlaubt: claude|codex|antigravity) - Durchlass" % werkzeug)
+            return False
+        art, text = pruefe(werkzeug, payload)
+        if art in (None, "diag"):
+            if art == "diag":
+                diagnose(text)
+            if ist_helferstart(werkzeug, payload):
+                einlass_helfer(payload)  # Einlass Rang 2, wartet ab 80 % (GL-2e); nie nach einem deny
+            return False
+        diagnose("Abweisung (%s): %s" % (werkzeug, text.split("zurückgewiesen: ", 1)[-1]))
+        sys.stdout.write(ausgabe_deny(werkzeug, text) + "\n")
+        sys.stdout.flush()
+        return True
+    except Exception as e:  # Systemgrenze: ein Hook-Defekt blockiert nie die Arbeit (§7 Nr. 4a)
+        diagnose("interner Fehler %s: %s - Durchlass" % (type(e).__name__, e))
+        return False
+
+
+if __name__ == "__main__":
+    sys.exit(main())

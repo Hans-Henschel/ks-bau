@@ -1,0 +1,334 @@
+"""E1: echte Quellen-Fixtures; nur Netz und Langfuse werden ersetzt."""
+import copy
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+from scripts import langfuse_modelle as m
+
+BELEGE = Path(__file__).resolve().parents[1] / "tests/fixtures/langfuse_3583"
+JETZT = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+
+
+def quellen(url):
+    if url == m.OPENCODE_URL:
+        return json.loads((BELEGE / "oc_models.json").read_text(encoding="utf-8"))
+    if url == m.MODELSDEV_URL:
+        return json.loads((BELEGE / "modelsdev_auszug.json").read_text(encoding="utf-8"))
+    if url == m.MOAT_URL:
+        return (BELEGE / "moat_auszug.md").read_text(encoding="utf-8")
+    raise AssertionError(url)
+
+
+def preise():
+    return m.preise_abrufen(holen=quellen, jetzt=JETZT)
+
+
+@pytest.mark.parametrize("url", [m.OPENCODE_URL, m.MODELSDEV_URL, m.MOAT_URL])
+def test_preisabruf_setzt_user_agent(monkeypatch, url):
+    # Naechster: test_oeffentlicher_abruf_nutzt_socket_inaktivitaetsgrenze;
+    # nur hier wird der Kopf im echten Request fuer jede Preisquelle geprueft.
+    from io import BytesIO
+    anfragen = []
+    text = "<html>Preise</html>" if url == m.MOAT_URL else '{"data": []}'
+
+    def oeffnen(anfrage, **kwargs):
+        anfragen.append(anfrage)
+        assert isinstance(anfrage, m.urllib.request.Request)
+        assert anfrage.full_url == url
+        assert anfrage.get_header("User-agent") == "ks-preisabruf/1.0"
+        assert kwargs == {"timeout": m.HTTP_ZEITGRENZE_S}
+        return BytesIO(text.encode("utf-8"))
+
+    monkeypatch.setattr(m.urllib.request, "urlopen", oeffnen)
+    assert m._oeffentlich_holen(url) == (text if url == m.MOAT_URL else {"data": []})
+    assert len(anfragen) == 1
+
+
+def test_gpt_6_1_sol_preis_aus_opencode_json():
+    # Vor dem Bau fehlt der Parser; kein Test im Bestand prueft cost.text.
+    p = preise()["opencode/gpt-6.1-sol"]
+    assert p["stufen"][0]["preise"]["eingabe"] == 2
+    assert p["stufen"][0]["preise"]["ausgabe"] == 10
+    assert p["preis_quelle"] == "liste"
+    assert p["abruf_datum"] == "2026-12-08"
+    assert preise()["opencode-go/deepseek-v4.1-flash"]["stufen"][0]["preise"]["ausgabe"] == .6
+
+
+def test_claude_tabelle_bleibt_quelle_auch_im_vollkatalog():
+    # Fehler: der volle models.dev-Katalog ueberschreibt den Claude-Alias.
+    # Naechster Test: test_gpt_6_1_sol_preis_aus_opencode_json deckt nur Zen ab.
+    name = "claude-sonnet-5-5"
+    def holen(url):
+        daten = quellen(url)
+        if url == m.MODELSDEV_URL:
+            # Gleiche cost-Form wie die belegten Anbieter; abweichender Preis
+            # ist bewusst negativ: fuer Claude gilt ausschliesslich MODELLE.
+            daten["anthropic"] = {"models": {name: {"cost": {"input": 99, "output": 199}}}}
+        return daten
+    katalog = m.preise_abrufen(holen=holen, jetzt=JETZT)
+    for alias in (name, "claude/" + name, "anthropic/" + name):
+        assert katalog[alias]["stufen"] == m.MODELLE[name]["stufen"]
+        assert katalog[alias]["quelle"] == m.PREISQUELLE
+        assert katalog[alias]["abruf_datum"] == m.MODELLE[name]["abruf"]
+
+
+def test_moat_zeile_glm_5_3_flash():
+    p = preise()["commandcode/z-ai/glm-5.3-flash"]
+    assert p["stufen"][0]["preise"] == {"eingabe": .045, "ausgabe": .15, "cache_lesen": .009}
+    assert p["preis_quelle"] == "moat"
+
+
+def test_fehlendes_modell_preis_fehlt_nie_null(capsys):
+    r = m.preise_fuer_namen({"agy/unbekannt": {"huellen": 4}}, preise())
+    assert r["preis_fehlt"] == [{"modell": "agy/unbekannt", "huellen": 4, "quelle": m.MODELSDEV_URL + " (Anbieter agy)", "preis_quelle": "fehlt"}]
+    assert r["preise"] == {}
+    assert "preis_fehlt agy/unbekannt" in capsys.readouterr().out
+
+
+def test_kontext_stufe_als_zweites_tier():
+    p = preise()["opencode/gpt-6.1-sol"]
+    b = m.preis_koerper("opencode/gpt-6.1-sol", p, JETZT.isoformat())
+    assert len(b["pricingTiers"]) == 2
+    assert b["pricingTiers"][0]["isDefault"] is True
+    assert b["pricingTiers"][0]["prices"]["input"] == pytest.approx(2e-6)
+    t = b["pricingTiers"][1]
+    assert t["isDefault"] is False
+    assert t["conditions"][0]["value"] == 272000
+    assert t["prices"]["input"] == pytest.approx(4e-6)
+    assert t["prices"]["output"] == pytest.approx(15e-6)
+    terra = preise()["openai/gpt-6.1-terra"]
+    assert terra["stufen"][0]["preise"]["eingabe"] == 1
+    assert terra["stufen"][1]["preise"]["ausgabe"] == 7.5
+
+
+def test_aenderung_neue_definition_mit_start_date(monkeypatch):
+    name = "opencode/gpt-6.1-sol"
+    p = preise()[name]
+    alt = m.preis_koerper(name, p, "2026-12-01T00:00:00+00:00")
+    alt.update(id="alt", isLangfuseManaged=False)
+    alt["pricingTiers"][0]["prices"]["input"] = 1e-6
+    kopie = copy.deepcopy(alt)
+    anfragen = []
+    def api(verb, pfad, umg, koerper=None):
+        anfragen.append((verb, pfad, koerper))
+        return 201, dict(koerper, id="neu", isLangfuseManaged=False)
+    monkeypatch.setattr(m, "_anfrage", api)
+    assert m.preise_abgleichen({}, {name: p}, [alt], JETZT.isoformat()) == 1
+    assert alt == kopie
+    assert anfragen[0][0:2] == ("POST", "/api/public/models")
+    # Schema-Beleg: CreateModelRequest SDK start_date -> HTTP startDate (kein Abschwaechen).
+    assert anfragen[0][2]["startDate"] == JETZT.isoformat()
+    neu = dict(anfragen[0][2], id="neu", isLangfuseManaged=False)
+    assert m.preise_abgleichen({}, {name: p}, [neu, alt], JETZT.isoformat()) == 0
+    assert len(anfragen) == 1
+
+
+def test_moat_fehler_faellt_laut_auf_liste_zurueck(capsys):
+    def holen(url):
+        return "keine Tabelle" if url == m.MOAT_URL else quellen(url)
+    p = m.preise_abrufen(holen=holen, jetzt=JETZT)
+    assert p["commandcode/z-ai/glm-5.3-flash"]["preis_quelle"] == "liste"
+    assert "Zeile nicht gefunden" in capsys.readouterr().out
+
+
+def test_netzfehler_kein_nullpreis(capsys):
+    def holen(url):
+        raise OSError("offline")
+    p = m.preise_abrufen(holen=holen, jetzt=JETZT)
+    r = m.preise_fuer_namen({"opencode/gpt-6.1-sol": {"huellen": 2}}, p)
+    assert not r["preise"]
+    assert "preis_fehlt" in capsys.readouterr().out
+
+
+def test_historie_gesamt_dann_inkrementell(tmp_path):
+    zustand = tmp_path / "namen.json"
+    aufrufe = []
+    def lesen(von, bis):
+        aufrufe.append((von, bis))
+        return iter([
+            {"id": "a", "name": "cli_adapter.run", "model": "claude/claude-sonnet-5-5"},
+            {"id": "b", "name": "cli_adapter.verbrauch", "model": "openai/gpt-6.1-terra"},
+            {"id": "c", "name": "cli_adapter.run", "metadata": {"modell": "agy/unbekannt"}}])
+    a = m.namensliste_aktualisieren(zustand, JETZT.isoformat(), lesen)
+    b = m.namensliste_aktualisieren(zustand, JETZT.isoformat(), lesen)
+    assert aufrufe[0][0] is None
+    assert aufrufe[1][0] == JETZT.isoformat()
+    assert a["namen"] == b["namen"]
+    assert b["namen"]["claude/claude-sonnet-5-5"]["huellen"] == 1
+    assert b["namen"]["agy/unbekannt"]["huellen"] == 1
+
+
+def test_woechentlicher_gesamtlauf_erfasst_spaeten_altimport(tmp_path):
+    # Naechster: test_historie_gesamt_dann_inkrementell; nur hier liegt
+    # ein erstmals importiertes Modell vor dem Startzeit-Wasserstand.
+    pfad = tmp_path / "namen.json"
+    aufrufe = []
+    alt = {"id": "alt", "name": "cli_adapter.run", "model": "claude/alt"}
+    spaet = {"id": "spaet", "name": "cli_adapter.run", "model": "agy/altimport"}
+    def lesen(von, bis):
+        aufrufe.append(von)
+        return [alt, spaet] if von is None and len(aufrufe) > 1 else [alt]
+    m.namensliste_aktualisieren(pfad, "2026-12-01T00:00:00+00:00", lesen)
+    m.namensliste_aktualisieren(pfad, "2026-12-07T00:00:00+00:00", lesen)
+    r = m.namensliste_aktualisieren(pfad, "2026-12-08T00:00:00+00:00", lesen)
+    assert aufrufe == [None, "2026-12-01T00:00:00+00:00", None]
+    assert r["namen"]["agy/altimport"]["huellen"] == 1
+    assert r["namen"]["claude/alt"]["huellen"] == 1
+    assert r["vollstaendig_bis"] == "2026-12-08T00:00:00+00:00"
+
+
+def test_langfuse_schreibfehler_stoppt_sofort(monkeypatch):
+    aufrufe = []
+    def api(*args):
+        aufrufe.append(args)
+        return 500, None
+    monkeypatch.setattr(m, "_anfrage", api)
+    with pytest.raises(m.PreisAbgleichFehler):
+        m.preise_abgleichen({}, preise(), [], JETZT.isoformat())
+    assert len(aufrufe) == 1
+
+
+def test_taeglich_echter_ablauf_alle_namen_und_zweite_runde(tmp_path, monkeypatch):
+    from scripts import spuren_backend as sb
+    definitionen = []
+    posts = []
+    beob = [{"id": "eins", "name": "cli_adapter.run", "model": "opencode/gpt-6.1-sol"},
+            {"id": "zwei", "name": "cli_adapter.verbrauch", "model": "commandcode/z-ai/glm-5.3-flash"},
+            {"id": "drei", "name": "cli_adapter.run", "model": "agy/unbekannt"},
+            {"id": "vier", "name": "cli_adapter.run", "model": "claude/claude-sonnet-5-5"}]
+    def api(verb, pfad, umg, koerper=None):
+        if verb == "GET":
+            return 200, {"data": definitionen, "meta": {"totalPages": 1}}
+        assert verb == "POST"
+        posts.append(koerper)
+        neu = dict(koerper, id=str(len(posts)), isLangfuseManaged=False)
+        definitionen.append(neu)
+        return 201, neu
+    monkeypatch.setattr(m, "_umgebung", lambda: {})
+    monkeypatch.setattr(m, "_anfrage", api)
+    monkeypatch.setattr(m, "_oeffentlich_holen", quellen)
+    monkeypatch.setattr(sb, "_anfrage", lambda *a: {"data": beob, "meta": {}})
+    namen, bericht = tmp_path / "namen.json", tmp_path / "bericht.json"
+    assert m.taeglich(namen, bericht) == 1  # preis_fehlt ist sichtbar, kein Schreibfehler.
+    r = json.loads(bericht.read_text(encoding="utf-8"))
+    assert len(posts) == 4
+    assert r["preis_fehlt"][0]["modell"] == "agy/unbekannt"
+    assert r["zaehlung"]["agy/unbekannt"]["huellen"] == 1
+    assert r["zaehlung"]["claude/claude-sonnet-5-5"]["huellen"] == 1
+    assert all("startDate" in p for p in posts)
+    assert m.taeglich(namen, bericht) == 1
+    assert len(posts) == 4
+    assert json.loads(namen.read_text(encoding="utf-8"))["namen"]["agy/unbekannt"]["huellen"] == 1
+
+
+def test_cursor_wiederholung_verliert_keinen_wasserstand(tmp_path, monkeypatch):
+    from scripts import spuren_backend as sb
+    monkeypatch.setattr(sb, "_anfrage", lambda *a: {"data": [], "meta": {"cursor": "gleich"}})
+    pfad = tmp_path / "namen.json"
+    with pytest.raises(m.PreisAbgleichFehler, match="Cursor wiederholt"):
+        m.namensliste_aktualisieren(pfad, JETZT.isoformat())
+    assert not pfad.exists()
+
+
+def test_historische_version_ist_keine_dublette(monkeypatch):
+    class Uhr:
+        @staticmethod
+        def now(tz):
+            return JETZT
+    monkeypatch.setattr(m, "datetime", Uhr, raising=False)
+    definitionen = [{"modelName": "sol", "id": "builtin", "isLangfuseManaged": True},
+                    {"modelName": "sol", "id": "alt", "startDate": "2026-12-01T00:00:00+00:00"},
+                    {"modelName": "sol", "id": "neu", "startDate": "2026-12-08T00:00:00+00:00"}]
+    assert [d["id"] for d in m._definitionen("sol", definitionen)] == ["neu"]
+
+
+def test_http_startdate_entspricht_sdk_schema():
+    from langfuse.api.models.types.create_model_request import CreateModelRequest
+    from langfuse.api.core.jsonable_encoder import jsonable_encoder
+    name = "opencode/gpt-6.1-sol"
+    b = m.preis_koerper(name, preise()[name], JETZT.isoformat())
+    from langfuse.api.commons.types.pricing_tier_input import PricingTierInput
+    from langfuse.api.commons.types.pricing_tier_usage_condition_input import PricingTierUsageConditionInput
+    # SDK-Konstruktoren nehmen snake_case; erst jsonable_encoder bildet HTTP-Aliase.
+    tiers = [PricingTierInput(name=t["name"], is_default=t["isDefault"], priority=t["priority"],
+                             prices=t["prices"], conditions=[PricingTierUsageConditionInput(
+                                 usage_detail_pattern=c["usageDetailPattern"], operator=c["operator"],
+                                 value=c["value"], case_sensitive=c["caseSensitive"])
+                                 for c in t["conditions"]]) for t in b["pricingTiers"]]
+    sdk = CreateModelRequest(model_name=b["modelName"], match_pattern=b["matchPattern"],
+                             unit="TOKENS", start_date=JETZT, pricing_tiers=tiers)
+    roh = jsonable_encoder(sdk)
+    assert "startDate" in b and "start_date" not in b
+    assert datetime.fromisoformat(roh["startDate"].replace("Z", "+00:00")) == JETZT
+    assert roh["pricingTiers"] == b["pricingTiers"]
+
+
+def test_beispielnamen_ohne_historie_im_tagesbericht(tmp_path, monkeypatch):
+    # Naechster: test_taeglich_echter_ablauf_alle_namen_und_zweite_runde;
+    # nur hier ist die Historie leer (Beispiel 1 muss trotzdem gelten).
+    class Uhr:
+        @staticmethod
+        def now(tz):
+            return JETZT
+
+        fromisoformat = staticmethod(datetime.fromisoformat)
+    monkeypatch.setattr(m, "datetime", Uhr)
+    monkeypatch.setattr(m, "_umgebung", lambda: {})
+    monkeypatch.setattr(m, "beobachtungen_holen", lambda *a: iter([]))
+    monkeypatch.setattr(m, "_oeffentlich_holen", quellen)
+    monkeypatch.setattr(m, "_alle_definitionen", lambda *a: [])
+    monkeypatch.setattr(m, "_anfrage", lambda *a: (201, {"id": "neu"}))
+    bericht = tmp_path / "bericht.json"
+    assert m.taeglich(tmp_path / "namen.json", bericht) == 0
+    r = json.loads(bericht.read_text(encoding="utf-8"))
+    for name in ("opencode/gpt-6.1-sol", "opencode-go/deepseek-v4.1-flash",
+                 "commandcode/z-ai/glm-5.3-flash"):
+        assert name in r["preise"]
+    assert r["frische_hinweise"]
+    assert all(z["art"] == "statische_claude_tabelle" for z in r["frische_hinweise"])
+
+
+def test_opencode_ausfall_keine_modelsdev_ersatzquelle(capsys):
+    # Naechster: test_netzfehler_kein_nullpreis; hier nur opencode offline,
+    # models.dev erreichbar: der Ersatzpreis darf den Ausfall nicht verdecken.
+    def holen(url):
+        if url == m.OPENCODE_URL:
+            raise OSError("offline")
+        return quellen(url)
+    r = m.preise_fuer_namen({"opencode/gpt-6.1-sol": {"huellen": 2}},
+                           m.preise_abrufen(holen=holen, jetzt=JETZT))
+    assert "opencode/gpt-6.1-sol" not in r["preise"]
+    assert any(z["modell"] == "opencode/gpt-6.1-sol" and z["quelle"] == m.OPENCODE_URL
+               for z in r["preis_fehlt"])
+    assert m.OPENCODE_URL in capsys.readouterr().out
+
+
+def test_opencode_kind_alias_trifft_definition(monkeypatch):
+    # Naechster: test_aenderung_neue_definition_mit_start_date prueft nur Zen-ID.
+    katalog = preise()
+    namen = {n: {"huellen": 0} for n in ("z-ai/glm-5.3-flash", "deepseek/deepseek-v4.1-flash")}
+    r = m.preise_fuer_namen(namen, katalog)
+    assert not r["preis_fehlt"]
+    posts = []
+    def api(verb, pfad, umg, koerper):
+        posts.append(koerper)
+        return 201, {"id": str(len(posts))}
+    monkeypatch.setattr(m, "_anfrage", api)
+    m.preise_abgleichen({}, r["preise"], [], JETZT.isoformat())
+    for name in namen:
+        assert m.passende_definition(name, posts, JETZT.isoformat()) is not None
+        assert r["preise"][name] == katalog["opencode/" + name.split("/")[-1]]
+
+
+def test_oeffentlicher_abruf_nutzt_socket_inaktivitaetsgrenze(monkeypatch):
+    # Naechster: test_netzfehler_kein_nullpreis prueft nicht den echten urlopen-Weg.
+    aufrufe = []
+    def oeffnen(url, **kwargs):
+        aufrufe.append(kwargs)
+        raise TimeoutError("kein Lebenszeichen")
+    monkeypatch.setattr(m.urllib.request, "urlopen", oeffnen)
+    with pytest.raises(TimeoutError):
+        m._oeffentlich_holen(m.OPENCODE_URL)
+    assert aufrufe == [{"timeout": m.HTTP_ZEITGRENZE_S}]

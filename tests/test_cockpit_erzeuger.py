@@ -1,0 +1,620 @@
+"""E2: echte Dateihüllen und echte isolierte Python-Attrappen, niemals Netz/gh."""
+import json
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import cockpit_erzeuger as ce
+import pytest
+import start_hilfe
+from fenster_pruefung import pruefe_quelle
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Prozess-Isolation, OS-Dateisperre und Freigabe bei Prozessende brauchen echte Kindprozesse",
+    zustaendig="SYS-COCKPIT-01 / Ticket 2818")
+
+ZEIT = "2026-11-29T12:00:00+01:00"
+QUELLE = Path(__file__).resolve().parents[1] / "scripts" / "cockpit_quellen.py"
+
+
+def protokoll(ziel, monat="2026-11"):
+    return [json.loads(z) for z in (ziel / f"laeufe_{monat}.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("ausloeser,erwartet", [("takt", "takt"), ("hand", "hand"), ("unbekannt", "hand")])
+def test_e16_protokoll_anhaengen_und_monatswechsel(tmp_path, monkeypatch, ausloeser, erwartet):
+    def run(args, **kw):
+        kw["stdout"].write(b'{"anzahl":1}')
+        return subprocess.CompletedProcess(args, 0)
+    monkeypatch.setattr(ce, "quellprozess", run)
+    for _ in range(2):
+        index = ce.sammeln(tmp_path, {"test": ["attrappe"]}, uhr=lambda: ZEIT, ausloeser=ausloeser)
+        assert index["hinweise"] == []
+    zeilen = protokoll(tmp_path)
+    assert len(zeilen) == 2
+    assert all(z["ausloeser"] == erwartet and z["quellen"] == {"test": {"zustand": "ok"}}
+               and z["start"] == z["ende"] == ZEIT and z["dauer_s"] >= 0 for z in zeilen)
+    alt = (tmp_path / "laeufe_2026-11.jsonl").read_bytes()
+    # Lokaler Startmonat, auch wenn das Ende bereits im nächsten Monat liegt.
+    uhr = iter(["2026-11-30T23:59:59+01:00", "2026-12-01T00:00:01+01:00"])
+    ce.sammeln(tmp_path, {}, uhr=lambda: next(uhr))
+    assert len(protokoll(tmp_path)) == 3
+    alt = (tmp_path / "laeufe_2026-11.jsonl").read_bytes()
+    ce.sammeln(tmp_path, {}, uhr=lambda: "2026-12-01T00:01:00+01:00")
+    assert (tmp_path / "laeufe_2026-11.jsonl").read_bytes() == alt
+    assert len(protokoll(tmp_path, "2026-12")) == 1
+
+
+def test_e16_main_ausloeser_standard_und_argument(tmp_path, monkeypatch):
+    monkeypatch.setenv("KS_COCKPIT_ORDNER", str(tmp_path))
+    monkeypatch.delenv("KS_ABLAGE_ORDNER", raising=False)
+    monkeypatch.setattr(ce, "vorlagen_kopieren", lambda *a: {})
+    def run(args, **kw):
+        kw["stdout"].write(b'{"anzahl":1}')
+        return subprocess.CompletedProcess(args, 0)
+    monkeypatch.setattr(ce, "quellprozess", run)
+    monkeypatch.setattr(ce, "jetzt_iso", lambda: ZEIT)
+    # sammeln.uhr ist absichtlich übergebbar; CLI-Datum hier aus Dateiname lesen.
+    for args, erwartet in [(["test"], "hand"), (["--ausloeser", "takt", "test"], "takt"),
+                           (["--ausloeser", "fremd", "test"], "hand")]:
+        assert ce.main(args) == 0
+        zeilen = [json.loads(z) for p in tmp_path.glob("laeufe_*.jsonl")
+                  for z in p.read_text(encoding="utf-8").splitlines()]
+        assert zeilen[-1]["ausloeser"] == erwartet
+
+
+@pytest.mark.parametrize("fehlerort", ["lock", "monatsdatei"])
+def test_e16_schreibfehler_laut_index_bleibt_nutzbar(tmp_path, monkeypatch, capsys, fehlerort):
+    # Reale Dateisystemgrenze: Verzeichnis statt zu öffnender Datei.
+    (tmp_path / ("laeufe.lock" if fehlerort == "lock" else "laeufe_2026-11.jsonl")).mkdir()
+    index = ce.sammeln(tmp_path, {}, uhr=lambda: ZEIT)
+    assert index == lesen(tmp_path, "index")
+    assert len(index["hinweise"]) == 1
+    assert index["hinweise"][0] in capsys.readouterr().err
+
+
+def _lauf_kind(ziel, code):
+    # V1-Abweichung: echte OS-Sperre/Prozessende sind das Prüfziel.
+    # 30 s Prüfdeckel (BAUCH): nur Test-Hänger begrenzen, kein Produktlimit.
+    env = dict(os.environ, KS_COCKPIT_ORDNER=str(ziel), PYTHONIOENCODING="utf-8")
+    env.pop("KS_ABLAGE_ORDNER", None)
+    return subprocess.Popen([sys.executable, "-c", "import sys,os; sys.path.insert(0,'scripts'); "
+        "import cockpit_erzeuger as ce; from pathlib import Path; " + code, str(ziel)],
+        cwd=ce.ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=env, **start_hilfe.verborgen_kwargs())
+
+
+def _kind_ende(p, eingabe=None):
+    try:
+        aus, err = p.communicate(input=eingabe, timeout=30)
+        assert p.returncode == 0, (aus, err)
+        return aus, err
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait(timeout=30)
+
+
+def _kind_zeile(p, strom):
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor()
+    f = pool.submit(strom.readline)
+    try:
+        return f.result(timeout=30)
+    finally:
+        # Bei Prüf-Timeout zuerst das Rohr schließen lassen, dann Thread joinen.
+        # Sonst würde ThreadPoolExecutor.__exit__ den roten Test ewig blockieren.
+        if not f.done() and p.poll() is None:
+            p.kill()
+            p.wait(timeout=30)
+        pool.shutdown(wait=True)
+
+
+def test_e16_zwei_prozesse_zwei_laufzeilen(tmp_path):
+    # Beide Prozesse warten auf dieselbe Startfreigabe; keine sleep-Synchronisation.
+    code = "sys.stdin.buffer.read(1); ce.sammeln(Path(sys.argv[1]),{},uhr=lambda:'" + ZEIT + "')"
+    a = _lauf_kind(tmp_path, code)
+    b = _lauf_kind(tmp_path, code)
+    try:
+        a.stdin.write(b"L"); a.stdin.flush()
+        b.stdin.write(b"L"); b.stdin.flush()
+        _kind_ende(a)
+        _kind_ende(b)
+        assert len(protokoll(tmp_path)) == 2
+    finally:
+        for p in (a, b):
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=30)
+
+
+def test_e16_halter_ende_ohne_freigabe_und_lebenszeichen(tmp_path):
+    # V1-Abweichung: OS muss die Sperre bei os._exit selbst freigeben.
+    # Ereignis am stdout synchronisiert Halter, stderr des Wartenden die Freigabe.
+    halter = _lauf_kind(tmp_path, "s=ce.lauf_sperre(Path(sys.argv[1])); s.__enter__(); "
+        "print('gesperrt',flush=True); sys.stdin.buffer.read(1); os._exit(0)")
+    wartender = None
+    try:
+        assert _kind_zeile(halter, halter.stdout).strip() == b"gesperrt"
+        # V3: injizierte 0 s Lebenszeichen-Frist, kein 5-s-Echtzeit-Test.
+        wartender = _lauf_kind(tmp_path, "ce.SPERR_MELDUNG_S=0; "
+            "ce.sammeln(Path(sys.argv[1]),{},uhr=lambda:'" + ZEIT + "')")
+        zeile = _kind_zeile(wartender, wartender.stderr)
+        assert b"wartet auf Sperre" in zeile
+        _kind_ende(halter, b"E")
+        _kind_ende(wartender)
+        assert len(protokoll(tmp_path)) == 1
+        assert (tmp_path / "laeufe.lock").stat().st_size == 1
+    finally:
+        for p in (halter, wartender):
+            if p is not None and p.poll() is None:
+                p.kill()
+                p.wait(timeout=30)
+
+
+def befehl(fall):
+    return [sys.executable, str(QUELLE), "test", "--fall", fall]
+
+
+def lesen(ziel, quelle="test"):
+    return json.loads((ziel / "assets" / "daten" / (quelle + ".json")).read_text(encoding="utf-8"))
+
+
+def test_huelle_letzte_gute_zahl_und_seit(tmp_path):
+    # Testbau V1-Abweichung: Prozess-Isolation und Abschuss sind hier das Prüfziel.
+    gut = ce.sammeln_quelle("test", befehl("gut"), tmp_path, uhr=lambda: ZEIT)
+    assert gut == lesen(tmp_path)
+    assert gut["zustand"] == "ok" and gut["daten"] == {"anzahl": 1}
+    assert gut["erzeugt_um"] == ZEIT and gut["fehler"] is None
+    spaeter = "2026-11-29T13:00:00+01:00"
+    kaputt = ce.sammeln_quelle("test", befehl("muell"), tmp_path, uhr=lambda: spaeter)
+    assert kaputt["zustand"] == "ausgefallen" and kaputt["fehler"]["art"] == "ungueltig"
+    assert kaputt["daten"] == gut["daten"] and kaputt["erzeugt_um"] == ZEIT
+    assert kaputt["versuch_um"] == spaeter and kaputt["fehler"]["seit"] == spaeter
+    wieder = ce.sammeln_quelle("test", befehl("muell"), tmp_path, uhr=lambda: "2026-11-29T14:00:00+01:00")
+    assert wieder["fehler"]["seit"] == spaeter
+    erholt = ce.sammeln_quelle("test", befehl("gut"), tmp_path, uhr=lambda: spaeter)
+    assert erholt["zustand"] == "ok" and erholt["erzeugt_um"] == spaeter and erholt["fehler"] is None
+
+
+@pytest.mark.parametrize("fall,art", [("muell", "ungueltig"), ("fehlt", "exit"), ("haengt", "zeitgrenze")])
+def test_ausfall_ohne_guten_lauf_nur_eigene_quelle(tmp_path, fall, art):
+    gesund = ce.sammeln_quelle("tests_quarantaene", [sys.executable, "-c",
+        'print(\'{"liste_geaendert":null,"datei_zeilen":[],"test_zeilen":[]}\')'], tmp_path)
+    vorher = (tmp_path / "assets/daten/tests_quarantaene.json").read_bytes()
+    # V2 injizierte 0.1 s nur bei der absichtlich hängenden Attrappe, keine feste Synchronisationswartezeit.
+    h = ce.sammeln_quelle("test", befehl(fall), tmp_path,
+                         zeitgrenze=0.1 if fall == "haengt" else ce.ZEITGRENZE_S)
+    assert h["fehler"]["art"] == art and h["zustand"] == "ausgefallen"
+    assert h["daten"] is None and h["erzeugt_um"] is None
+    assert gesund["zustand"] == "ok"
+    assert (tmp_path / "assets/daten/tests_quarantaene.json").read_bytes() == vorher
+
+
+def test_fehlendes_programm(tmp_path):
+    h = ce.sammeln_quelle("test", [str(tmp_path / "gibt-es-nicht.exe")], tmp_path)
+    assert h["fehler"]["art"] == "fehlt" and h["daten"] is None
+
+
+def test_index_laufende_und_parallele_grenze(tmp_path, monkeypatch):
+    sperre = threading.Lock()
+    aktiv = 0
+    maximum = 0
+    alle_da = threading.Barrier(ce.PARALLEL)
+
+    def run(args, **kwargs):
+        nonlocal aktiv, maximum
+        with sperre:
+            aktiv += 1
+            maximum = max(maximum, aktiv)
+        # echte Gleichzeitigkeit über Ereignis, kein Schlafen auf Verdacht.
+        alle_da.wait(timeout=ce.ZEITGRENZE_S)
+        kwargs["stdout"].write(b'{"anzahl":1}')
+        with sperre:
+            aktiv -= 1
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(ce, "quellprozess", run)
+    # Nur Prozess-Systemgrenze ersetzen; kompletter Sammler/Fachprüfer/Dateischreiber bleiben echt.
+    # Acht Quellen im EINEN Lauf: prüft tatsächlich V3 des Sammlers, nicht eines Test-Pools.
+    befehle = {f"probe{i}": ["attrappe"] for i in range(ce.PARALLEL * 2)}
+    for q in befehle:
+        monkeypatch.setitem(ce.SCHEMATA, q, ce.SCHEMATA["test"])
+    index = ce.sammeln(tmp_path, befehle, uhr=lambda: ZEIT)
+    assert index["sammler_lauf_um"] == ZEIT and index["quellen"] == list(befehle)
+    assert index == lesen(tmp_path, "index")
+    assert all(lesen(tmp_path, q)["zustand"] == "ok" for q in befehle)
+    assert maximum == ce.PARALLEL
+
+
+@pytest.mark.parametrize("quelle,daten", [
+    ("test", {"anzahl": True}), ("test", {}),
+    ("halte", {"offen_gesamt": 1, "handgriffe": [], "protokolle": [], "nicht_lesbar": []}),
+    ("halte", {"offen_gesamt": 0, "handgriffe": [], "protokolle": [], "nicht_lesbar": ["Müll"]}),
+    ("wartende", {"anzahl": 1, "aelteste_tage": None, "eintraege": []}),
+])
+def test_schema_und_pruefregeln(quelle, daten):
+    with pytest.raises(ValueError):
+        ce.schema_pruefen(quelle, daten)
+
+
+def test_nullable_system_und_prometheus_ausfall(tmp_path):
+    daten = {"cpu_prozent": None, "zeit_ueber_90_24h_prozent": 2.0,
+        "cpu_ohne_zuordnung_prozent": None, "zeit_ueber_90_7t_prozent": None,
+        "freier_ram_gb": None, "wartende_starts": None, "prometheus_serien": None,
+        "laufwerke": [], "prometheus_jobs": [],
+        "speicher_commit_prozent": None, "ruhe_cpu_24h_prozent": None,
+        "top_cpu": [], "top_ram": [], "dienste": []}
+    befehl_gut = [sys.executable, "-c", "print(" + repr(json.dumps(daten)) + ")"]
+    h = ce.sammeln_quelle("system", befehl_gut, tmp_path)
+    assert h["zustand"] == "ok" and h["daten"]["cpu_prozent"] is None
+    h = ce.sammeln_quelle("system", [sys.executable, "-c", "raise SystemExit(1)"], tmp_path)
+    assert h["zustand"] == "ausgefallen" and h["daten"] == daten
+
+
+def test_schema_alle_quellen_und_tiefe():
+    assert set(ce.QUELLEN) == set(ce.SCHEMATA) - {"test"}
+    with pytest.raises(ValueError, match="Zeitzone"):
+        ce.pruefe("2026-11-29T12:00:00", ce.ISO)
+    with pytest.raises(ValueError):
+        ce.pruefe(float("nan"), ce.ZAHL)
+    with pytest.raises(ValueError):
+        ce.pruefe({"a": "keine Zahl"}, {str: int})
+
+
+def test_probe_v9_vorlagen(tmp_path, monkeypatch):
+    vorlage = tmp_path / "vorlage"
+    (vorlage / "assets").mkdir(parents=True)
+    (vorlage / "assets/cockpit.js").write_text("// Probe", encoding="utf-8")
+    (vorlage / "glance.yml").write_text(
+        'server:\n  port: @@PORT@@\n  assets-path: "@@ASSETS@@"\nurl: http://127.0.0.1:@@PORT@@/assets/daten/test.json', encoding="utf-8")
+    ziel = tmp_path / "probe"
+    monkeypatch.setenv("KS_COCKPIT_ORDNER", str(ziel))
+    monkeypatch.setenv("KS_ABLAGE_ORDNER", str(tmp_path / "worker_unberuehrt"))
+    assert ce.ausgabeort() == ziel.resolve()
+    ce.vorlagen_kopieren(ziel, vorlage, 8081)
+    config = (ziel / "glance/glance.yml").read_text(encoding="utf-8")
+    assert "8080" not in config and "@@" not in config
+    assert "127.0.0.1:8081" in config and (ziel / "assets").resolve().as_posix() in config
+    assert (ziel / "assets/cockpit.js").read_text(encoding="utf-8") == "// Probe"
+    assert not (tmp_path / "worker_unberuehrt").exists()
+
+
+@pytest.mark.parametrize("zeilenende", [b"\n", b"\r\n"], ids=["LF", "CRLF"])
+def test_vorlagen_kopie_erhaelt_bytes_und_zeilenenden(tmp_path, zeilenende):
+    """V9: echte Dateikopie; nur die beiden Konfigurations-Platzhalter ändern."""
+    vorlage = tmp_path / "vorlage"
+    (vorlage / "assets/unterordner").mkdir(parents=True)
+    dateien = {
+        "cockpit.js": b"// Gr\xc3\xbc\xc3\x9fe" + zeilenende + b"// @@PORT@@ bleibt im Asset" + zeilenende,
+        "unterordner/cockpit.css": b"/* Probe */" + zeilenende + b"body {}" + zeilenende,
+        "unterordner/bild.bin": b"\x00\xff\x80" + zeilenende,
+    }
+    for name, inhalt in dateien.items():
+        (vorlage / "assets" / name).write_bytes(inhalt)
+    config = zeilenende.join([
+        b"server:", b"  port: @@PORT@@", b'  assets-path: "@@ASSETS@@"',
+        b"url: http://127.0.0.1:@@PORT@@/assets/daten/test.json", b"",
+    ])
+    (vorlage / "glance.yml").write_bytes(config)
+    ziel = tmp_path / "probe"
+
+    ce.vorlagen_kopieren(ziel, vorlage, 8081)
+
+    for name, inhalt in dateien.items():
+        assert (ziel / "assets" / name).read_bytes() == inhalt
+        assert (vorlage / "assets" / name).read_bytes() == inhalt
+    erwartet = config.replace(b"@@PORT@@", b"8081").replace(
+        b"@@ASSETS@@", (ziel / "assets").resolve().as_posix().encode("utf-8"))
+    assert (ziel / "glance/glance.yml").read_bytes() == erwartet
+    assert (vorlage / "glance.yml").read_bytes() == config
+
+
+def test_atomare_datei_ersetzung(tmp_path, monkeypatch):
+    ziel = tmp_path / "datei.json"
+    ce.json_schreiben(ziel, {"alt": 1})
+    original = ce.os.replace
+
+    def ersetzen(quelle, zielpfad):
+        assert json.loads(ziel.read_text(encoding="utf-8")) == {"alt": 1}
+        assert json.loads(Path(quelle).read_text(encoding="utf-8")) == {"neu": 2}
+        original(quelle, zielpfad)
+
+    monkeypatch.setattr(ce.os, "replace", ersetzen)
+    ce.json_schreiben(ziel, {"neu": 2})
+    assert json.loads(ziel.read_text(encoding="utf-8")) == {"neu": 2}
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+@pytest.mark.parametrize("datei", ["assets/cockpit.js", "glance/glance.yml"])
+@pytest.mark.parametrize("fehler", ["kurz_gesperrt", "gesperrt", "kopierfehler"])
+def test_seiten_kopie_atomar_fehler_isoliert_im_main(tmp_path, monkeypatch, capsys, datei, fehler):
+    """Echter main-/Index-Pfad, nur Dateisystemfehler und Quellprozess ersetzt."""
+    vorlage = tmp_path / "tools/cockpit"
+    (vorlage / "assets").mkdir(parents=True)
+    neu = b"// neu\r\n// vollstaendig\r\n"
+    (vorlage / "assets/cockpit.js").write_bytes(neu)
+    (vorlage / "assets/cockpit.css").write_bytes(b"/* gut */\r\n")
+    config = b"port: @@PORT@@\r\nassets: @@ASSETS@@\r\n"
+    (vorlage / "glance.yml").write_bytes(config)
+    ziel = tmp_path / "probe"
+    betroffen = ziel / datei
+    betroffen.parent.mkdir(parents=True, exist_ok=True)
+    alt = b"alte vollstaendige Datei\r\n"
+    betroffen.write_bytes(alt)
+    erwartet = neu if datei.startswith("assets/") else config.replace(
+        b"@@PORT@@", b"8081").replace(b"@@ASSETS@@", (ziel / "assets").resolve().as_posix().encode())
+    replace, copy = ce.os.replace, ce.shutil.copyfile
+    versuche, pausen = [], []
+
+    def ersetzen(src, dst):
+        if Path(dst) == betroffen:
+            assert betroffen.read_bytes() == alt
+            assert Path(src).parent == betroffen.parent
+            assert Path(src).read_bytes() == erwartet
+            versuche.append(dst)
+            if fehler == "gesperrt" or (fehler == "kurz_gesperrt" and len(versuche) < 3):
+                raise PermissionError("Glance liest")
+        return replace(src, dst)
+
+    def kopieren(src, dst):
+        if fehler == "kopierfehler" and Path(src).name == "cockpit.js":
+            assert Path(dst) != betroffen
+            Path(dst).write_bytes(b"halb")
+            raise OSError("Kopie unterbrochen")
+        return copy(src, dst)
+
+    def run(args, **kwargs):
+        kwargs["stdout"].write(b'{"anzahl":1}')
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(ce, "ROOT", tmp_path)
+    monkeypatch.setenv("KS_COCKPIT_ORDNER", str(ziel))
+    monkeypatch.setenv("KS_COCKPIT_PORT", "8081")
+    monkeypatch.setattr(ce.os, "replace", ersetzen)
+    monkeypatch.setattr(ce.shutil, "copyfile", kopieren)
+    monkeypatch.setattr(ce.time, "sleep", pausen.append)
+    monkeypatch.setattr(ce, "quellprozess", run)
+    assert ce.main(["test"]) == 0
+    index = lesen(ziel, "index")
+    assert lesen(ziel)["zustand"] == "ok"
+    assert (ziel / "assets/cockpit.css").read_bytes() == b"/* gut */\r\n"
+    if fehler == "kurz_gesperrt":
+        assert betroffen.read_bytes() == erwartet
+        assert len(versuche) == 3 and pausen == [ce.ERSETZEN_PAUSE_S] * 2
+        assert "schreibfehler" not in index
+    else:
+        name = datei if fehler == "gesperrt" else "assets/cockpit.js"
+        assert index["schreibfehler"]["seiten/" + name]["art"] == "exit"
+        assert "seiten/" + name in capsys.readouterr().err
+        if fehler == "gesperrt":
+            assert betroffen.read_bytes() == alt
+            assert len(versuche) == ce.ERSETZEN_WIEDERHOLUNGEN + 1
+            assert pausen == [ce.ERSETZEN_PAUSE_S] * ce.ERSETZEN_WIEDERHOLUNGEN
+        elif datei.startswith("assets/"):
+            assert betroffen.read_bytes() == alt
+    assert not list(ziel.rglob("*.tmp"))
+
+
+def test_fehlende_seitenvorlage_verhindert_keinen_sammlerlauf(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ce, "ROOT", tmp_path)
+    ziel = tmp_path / "probe"
+    monkeypatch.setenv("KS_COCKPIT_ORDNER", str(ziel))
+
+    def run(args, **kwargs):
+        kwargs["stdout"].write(b'{"anzahl":1}')
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(ce, "quellprozess", run)
+    assert ce.main(["test"]) == 0
+    assert lesen(ziel)["zustand"] == "ok"
+    assert lesen(ziel, "index")["schreibfehler"]["seiten"]["art"] == "exit"
+    assert "Cockpit-Assets fehlen" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("dauerhaft", [False, True])
+def test_windows_lesesperre_wiederholung_und_quellisolation(tmp_path, monkeypatch, capsys, dauerhaft):
+    """Echter Sammelablauf; nur Windows-Ersetzen und Quellprozess sind Attrappen."""
+    ziel = tmp_path / "probe"
+    original = ce.os.replace
+    versuche, pausen = [], []
+
+    def ersetzen(src, dst):
+        if Path(dst).name == "test.json":
+            versuche.append(dst)
+            if dauerhaft or len(versuche) < 3:
+                raise PermissionError("Glance liest")
+        return original(src, dst)
+
+    def run(args, **kwargs):
+        kwargs["stdout"].write(b'{"anzahl":1}')
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(ce.os, "replace", ersetzen)
+    monkeypatch.setattr(ce.time, "sleep", pausen.append)
+    monkeypatch.setattr(ce, "quellprozess", run)
+    index = ce.sammeln(ziel, {"test": ["probe"]})
+    assert lesen(ziel, "index")["sammler_lauf_um"] == index["sammler_lauf_um"]
+    assert len(versuche) == (4 if dauerhaft else 3)
+    assert pausen == [ce.ERSETZEN_PAUSE_S] * (3 if dauerhaft else 2)
+    if dauerhaft:
+        assert index["schreibfehler"]["test"]["art"] == "exit"
+        assert not (ziel / "assets/daten/test.json").exists()
+    else:
+        assert lesen(ziel)["zustand"] == "ok"
+        assert "schreibfehler" not in index
+    assert "V9-R1" in capsys.readouterr().err
+    assert not list(ziel.rglob("*.tmp"))
+
+
+def muster(schema):
+    """Datengenerator nur für Typprüfung; Fachregeln werden separat echt geprüft."""
+    if isinstance(schema, tuple):
+        return muster(schema[0])
+    if isinstance(schema, dict):
+        if str in schema:
+            return {"Probe": muster(schema[str])}
+        return {k: muster(v) for k, v in schema.items()}
+    if isinstance(schema, list):
+        return [muster(schema[0])]
+    if schema == ce.ISO:
+        return ZEIT
+    if schema == ce.TAG:
+        return "2026-11-29"
+    if isinstance(schema, type):
+        return {int: 0, float: 0.0, str: "Probe", bool: False, type(None): None}[schema]
+    return schema
+
+
+@pytest.mark.parametrize("quelle", ce.QUELLEN)
+def test_jedes_schema_pflichtfelder_und_listenelemente(quelle):
+    schema = ce.SCHEMATA[quelle]
+    d = muster(schema)
+    ce.pruefe(d, schema)
+    for feld in schema:
+        ohne = dict(d)
+        del ohne[feld]
+        with pytest.raises(ValueError, match="Pflichtfeld"):
+            ce.pruefe(ohne, schema)
+    for feld, typ in schema.items():
+        if isinstance(typ, list) and isinstance(typ[0], dict):
+            falsch = dict(d, **{feld: [{}]})
+            with pytest.raises(ValueError, match="Pflichtfeld"):
+                ce.pruefe(falsch, schema)
+
+
+def test_main_port_und_echter_sammler(tmp_path, monkeypatch):
+    vorlage = tmp_path / "repo/tools/cockpit"
+    (vorlage / "assets").mkdir(parents=True)
+    (vorlage / "assets/cockpit.css").write_text("/* Probe */", encoding="utf-8")
+    (vorlage / "glance.yml").write_text("port: @@PORT@@\nassets: @@ASSETS@@", encoding="utf-8")
+    ziel = tmp_path / "ausgabe"
+    monkeypatch.setattr(ce, "ROOT", tmp_path / "repo")
+    monkeypatch.setenv("KS_COCKPIT_ORDNER", str(ziel))
+    monkeypatch.setenv("KS_COCKPIT_PORT", "8081")
+
+    def run(args, **kwargs):
+        assert args[-1] == "test"
+        kwargs["stdout"].write(b'{"anzahl":1}')
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(ce, "quellprozess", run)
+    assert ce.main(["test"]) == 0
+    assert lesen(ziel)["zustand"] == "ok"
+    assert lesen(ziel, "index")["quellen"] == ["test"]
+    assert "8081" in (ziel / "glance/glance.yml").read_text(encoding="utf-8")
+
+
+def test_main_fehlende_voraussetzung_laut(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ce, "ROOT", tmp_path / "gibt_es_nicht")
+    ziel = tmp_path / "probe"
+    monkeypatch.setenv("KS_COCKPIT_ORDNER", str(ziel))
+    # Seitenfehler isolieren; auch der nicht startbare Quellprozess bleibt laut.
+    assert ce.main(["test"]) == 0
+    assert lesen(ziel)["zustand"] == "ausgefallen"
+    assert lesen(ziel, "index")["schreibfehler"]["seiten"]["art"] == "exit"
+    assert "Cockpit-Assets fehlen" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_quellprozess_start_ohne_fenster(monkeypatch, windows):
+    monkeypatch.setattr(start_hilfe, "_NT", windows)
+    aufrufe = []
+
+    class Prozess:
+        returncode = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def wait(self, *, timeout):
+            assert timeout == ce.ZEITGRENZE_S
+
+    def starten(args, **kwargs):
+        aufrufe.append(kwargs)
+        return Prozess()
+
+    monkeypatch.setattr(ce.subprocess, "Popen", starten)
+    assert ce.quellprozess(["attrappe"], stdout=None, stderr=None,
+                           timeout=ce.ZEITGRENZE_S).returncode == 0
+    assert aufrufe[0]["stdin"] == subprocess.DEVNULL
+    if windows:
+        assert aufrufe[0]["creationflags"] == start_hilfe.CREATE_NO_WINDOW
+    else:
+        assert "creationflags" not in aufrufe[0]
+
+
+def test_windows_zeitgrenze_taskkill_ohne_fenster(monkeypatch):
+    monkeypatch.setattr(start_hilfe, "_NT", True)
+    # Nur die Betriebssystem-Grenze ersetzen, nicht das globale os.name umlegen.
+    monkeypatch.setattr(ce, "os", SimpleNamespace(name="nt"))
+    aufrufe = []
+
+    class Prozess:
+        pid = 123  # Selbst gesetzte Attrappen-Identität; kein echter Abschuss.
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def wait(self, timeout=None):
+            if timeout is not None:
+                raise subprocess.TimeoutExpired(["attrappe"], timeout)
+
+    def starten(args, **kwargs):
+        assert kwargs["creationflags"] == start_hilfe.CREATE_NO_WINDOW
+        return Prozess()
+
+    def beenden(args, **kwargs):
+        aufrufe.append(args)
+        assert kwargs["creationflags"] == start_hilfe.CREATE_NO_WINDOW
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        assert kwargs["timeout"] == ce.ZEITGRENZE_S
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(ce.subprocess, "Popen", starten)
+    monkeypatch.setattr(ce.subprocess, "run", beenden)
+    with pytest.raises(subprocess.TimeoutExpired):
+        ce.quellprozess(["attrappe"], stdout=None, stderr=None, timeout=ce.ZEITGRENZE_S)
+    assert aufrufe == [["taskkill", "/PID", "123", "/T", "/F"]]
+
+
+@pytest.mark.parametrize("name", ["cockpit_erzeuger.py", "cockpit_quellen.py"])
+def test_fenster_gate_gesamte_neue_skripte(name):
+    quelle = (QUELLE.parent / name).read_text(encoding="utf-8")
+    # Neue Dateien werden im PR vollständig geprüft, nicht nur der Reparatur-Diff.
+    assert pruefe_quelle(quelle, range(1, len(quelle.splitlines()) + 1)) == []
+
+
+# ---------------------------------------------------------------- E20 Audit R1: Zusatzprüfung `mutation_trend`
+# Gefangener Fehler: ein Fenster über FENSTER oder eine `juengste_zeile` neben dem größten gezeigten `datum` wird als gültig durchgelassen.
+
+def _mut_daten(zeilen=2, juengste=None, aelter=0):
+    eintraege = [{"datum": "2026-12-%02dT00:00:00Z" % (i + 1), "commit": "a" * 10, "status": "ok", "mutanten": 10,
+                  "getoetet": 5, "ueberlebt": 5, "zeitueberschreitung": 0, "fehler": 0, "quote_text": "50.00 %",
+                  "delta_text": "–", "dauer_s": 1.0} for i in range(zeilen)]
+    return {"artefakt": {"lauf": 1, "id": 2, "erstellt": "2026-12-06T11:25:57Z", "laeuft_ab": None},
+            "zeilen_gesamt": zeilen + aelter, "juengste_zeile": juengste or eintraege[-1]["datum"],
+            "ziele": [{"ziel": "z", "im_fenster": zeilen, "aelter": aelter, "eintraege": eintraege}]}
+
+
+def test_mutation_trend_schema_nimmt_das_volle_fenster_an_und_weist_ein_groesseres_ab():
+    from mutation_trend import FENSTER
+    ce.schema_pruefen("mutation_trend", _mut_daten(FENSTER))
+    with pytest.raises(ValueError, match="Fenster"):
+        ce.schema_pruefen("mutation_trend", _mut_daten(FENSTER + 1))
+
+
+@pytest.mark.parametrize("juengste", ["2026-12-09T00:00:00Z", "2026-11-01T00:00:00Z"])
+def test_mutation_trend_schema_juengste_zeile_muss_das_groesste_gezeigte_datum_sein(juengste):
+    ce.schema_pruefen("mutation_trend", _mut_daten(2))
+    with pytest.raises(ValueError, match="juengste_zeile"):
+        ce.schema_pruefen("mutation_trend", _mut_daten(2, juengste=juengste))

@@ -1,0 +1,76 @@
+# Repo-Vorlage nach IST-Recon 2026-09-30 (Prometheus 3.14.0).
+# Anwendung und Rueckbau: tools/monitoring/README.md. Platzhalter @@KS_REPO@@ = Repo-Ordner dieses Rechners
+# (Vorwaertsstriche), wird beim Einsetzen ersetzt (README); die Vorlage nie unersetzt kopieren.
+# Nicht direkt im Repo starten.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+alerting:
+  alertmanagers: []
+
+rule_files:
+  - '@@KS_REPO@@/tools/monitoring/prometheus/ks_gruppen.rules.yml'
+
+scrape_configs:
+  - job_name: prometheus
+    scrape_native_histograms: true
+    static_configs:
+      - targets: ['localhost:9090']
+        labels:
+          app: 'prometheus'
+  - job_name: otelcol
+    # Interne Zaehler des Sammel-Dienstes (otelcol-contrib, Standard-Port 8888; W-LANGFUSE-LAST-1 S1).
+    static_configs:
+      - targets: ['127.0.0.1:8888']
+        labels:
+          app: 'otelcol'
+  - job_name: windows
+    static_configs:
+      - targets: ['localhost:9182']
+    metric_relabel_configs:
+      # Nur windows_process_info von python/python3 klassifizieren: keine Shell-/git-Fehlrollen.
+      # Voll verankerte Prometheus-Regex; Vorrang tests > bauer > pruefer.
+      - source_labels: [__name__, process, cmdline]
+        separator: ';'
+        regex: 'windows_process_info;(python|python3);.*(pytest|testgate).*'
+        target_label: ks_rolle
+        replacement: tests
+      - source_labels: [__name__, process, ks_rolle, cmdline]
+        separator: ';'
+        regex: 'windows_process_info;(python|python3);;.*scripts[/\\]build\.py.*'
+        target_label: ks_rolle
+        replacement: bauer
+      - source_labels: [__name__, process, ks_rolle, cmdline]
+        separator: ';'
+        regex: 'windows_process_info;(python|python3);;.*(gegencheck\.py|kontra\.py).*'
+        target_label: ks_rolle
+        replacement: pruefer
+      # Nur das erste Ausfuehrungs-Token nach Python und wertlosen/werttragenden
+      # Interpreter-Optionen: Skript-Basisname oder -m-Modul; Argumente nie auswerten.
+      # Nur feste Zeichenmenge speichern (Zugangsdaten-Schutz, begrenzte Kardinalitaet).
+      - source_labels: [__name__, process, cmdline]
+        separator: ';'
+        regex: '^windows_process_info;(?:python|python3);(?:(?:"[^"]*[/\\])?python(?:3|w)?(?:\.exe)?"|(?:[^" \t]*[/\\])?python(?:3|w)?(?:\.exe)?)[ \t]+(?:(?:-[bBdEhiIOqsSuvVx]+|-X[ \t]+\S+|-W[ \t]+\S+)[ \t]+)*(?:"[^";]*[/\\]|"|(?:[^" \t;]*[/\\])?)([A-Za-z0-9_.-]+\.py)"?(?:[ \t].*)?$'
+        target_label: ks_skript
+        replacement: '$1'
+      - source_labels: [__name__, process, ks_skript, cmdline]
+        separator: ';'
+        regex: '^windows_process_info;(?:python|python3);;(?:(?:"[^"]*[/\\])?python(?:3|w)?(?:\.exe)?"|(?:[^" \t]*[/\\])?python(?:3|w)?(?:\.exe)?)[ \t]+(?:(?:-[bBdEhiIOqsSuvVx]+|-X[ \t]+\S+|-W[ \t]+\S+)[ \t]+)*-m[ \t]+([A-Za-z0-9_.]+)(?:[ \t].*)?$'
+        target_label: ks_skript
+        replacement: '$1'
+      - action: labeldrop
+        regex: cmdline
+  - job_name: windows_mini
+    # GL25-R7: zweiter Rechner (Mini, Rechnername hans-mini). Namen werden zu windows_mini_*,
+    # damit die Haupt-PC-Regeln (ohne job-Filter) den Mini nicht mitzaehlen. Kein Prozess-Klassifizieren.
+    static_configs:
+      - targets: ['hans-mini:9182']
+    metric_relabel_configs:
+      # Zuerst cmdline weg (Zugangsdaten-Schutz), dann Umbenennung.
+      - action: labeldrop
+        regex: cmdline
+      - source_labels: [__name__]
+        regex: 'windows_(.*)'
+        target_label: __name__
+        replacement: 'windows_mini_$1'

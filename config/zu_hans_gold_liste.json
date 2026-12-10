@@ -1,0 +1,45 @@
+{
+  "status": "vorlaeufig, Hans bei vielen unsicher — kein Maßstab",
+  "datum": "2026-11-05",
+  "quelle": "Hans im Chat der Ticket-Sitzung #1307, Klick-Formular",
+  "wortlaut": "482: 3 · 486: 2 · 489: 3 · 498: 3 · 570: 3 · 571: 3 · 576: 1 · 630: 3 · 832: 2 · 845: 2 · 866: 1 · 867: 2 · 872: 1 · 873: 1 · 874: 2 · 877: 2 · 878: 1 · 879: 1 · 891: 2 · 1008: 3 · 1009: 2 · 1032: 2 · 1095: 1 · 1117: 1 · 1123: 2 · 1169: 1 · 1265: 3 · 1289: 2",
+  "zitate": [
+    "ich war mir aber bei vielen unsicher um es zu sagen",
+    "Das verfehlt hier auch ein bisschen den Sinn. Generell kommt zu viel zu mir. oft werden mir Dinge empfohlen, die ich nur abnicke."
+  ],
+  "klassen": {
+    "1": "Hans jetzt",
+    "2": "Hans gesammelt",
+    "3": "hätte weiterlaufen können"
+  },
+  "gold": {
+    "482": 3,
+    "486": 2,
+    "489": 3,
+    "498": 3,
+    "570": 3,
+    "571": 3,
+    "576": 1,
+    "630": 3,
+    "832": 2,
+    "845": 2,
+    "866": 1,
+    "867": 2,
+    "872": 1,
+    "873": 1,
+    "874": 2,
+    "877": 2,
+    "878": 1,
+    "879": 1,
+    "891": 2,
+    "1008": 3,
+    "1009": 2,
+    "1032": 2,
+    "1095": 1,
+    "1117": 1,
+    "1123": 2,
+    "1169": 1,
+    "1265": 3,
+    "1289": 2
+  }
+}

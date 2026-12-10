@@ -1,0 +1,105 @@
+[
+  {
+    "situation": "Bevor ein Bau-Plan an Hans geht",
+    "ziele": [
+      "feedback_plan_kompaktheit.md",
+      "feedback_antwort_in_plan_nicht_rueckfrage.md",
+      "feedback_zwei_ebenen_immer_im_hauptchat.md"
+    ]
+  },
+  {
+    "situation": "Bevor ein Subagent gebrieft wird",
+    "ziele": [
+      "feedback_bugfixes_immer_delegieren.md",
+      "feedback_keine_pflaster_niemals_still.md",
+      "feedback_keine_subagent_briefe_zur_abnahme.md"
+    ]
+  },
+  {
+    "situation": "Bei Schnittstellen-/Architektur-Bauten",
+    "ziele": [
+      "feedback_brainstorming_vor_feature.md"
+    ]
+  },
+  {
+    "situation": "Bei Skill-Edits",
+    "ziele": [
+       "feedback_skill_edit_braucht_explizite_anweisung.md"
+    ]
+  },
+  {
+    "situation": "Vor jedem Bau-Schritt überhaupt",
+    "ziele": [
+      "feedback_immer_go_vor_bau.md",
+      "feedback_autonomer_bau_modus.md"
+    ]
+  },
+  {
+    "situation": "Bei Status-Berichten / nach Tasks",
+    "ziele": [
+      "feedback_keine_session_ende_vorschlaege.md",
+      "feedback_zwei_ebenen_immer_im_hauptchat.md"
+    ]
+  },
+  {
+    "situation": "Bei Stopp-Zusammenfassung / Welle-Bilanz an Hans",
+    "ziele": [
+      "feedback_zwei_ebenen_immer_im_hauptchat.md"
+    ]
+  },
+  {
+    "situation": "Bei Hans-Anweisungen die technische Constraints verletzen",
+    "ziele": [
+      "feedback_widersprechen_bei_regression.md"
+    ]
+  },
+  {
+    "situation": "Bei Fahrplan-Pflege während Session",
+    "ziele": [
+      "feedback_session_rhythmus.md"
+    ]
+  },
+  {
+    "situation": "Bei Plan der in Phasen zerfällt",
+    "ziele": [
+      "feedback_durchziehen_nicht_aufschieben.md"
+    ]
+  },
+  {
+    "situation": "Bei Auditor-Lauf-Prüfung",
+    "ziele": [
+      "feedback_audit_pflicht_nicht_umgehen.md",
+      "feedback_subagent_berichte_grep_verifizieren.md"
+    ]
+  },
+  {
+    "situation": "Bei Sandbox-Tests vor Hans-Tests",
+    "ziele": [
+      "feedback_sandbox_volltest_vor_hans.md"
+    ]
+  },
+  {
+    "situation": "Bei mehrdeutigen Hans-Aussagen",
+    "ziele": [
+      "feedback_anti_raten.md"
+    ]
+  },
+  {
+    "situation": "Bei Mode-Rename / Migration",
+    "ziele": [
+      "feedback_mode_rename_erst_nach_abriss.md"
+    ]
+  },
+  {
+    "situation": "Bei Scope-Verletzungen / >1 Subagent-Verstoß",
+    "ziele": [
+      "feedback_scope_signal_ernstnehmen.md"
+    ]
+  },
+  {
+    "situation": "Bei Test-Empfehlungen für Hans",
+    "ziele": [
+      "feedback_no_manual_syntax_checks.md"
+    ]
+  }
+]

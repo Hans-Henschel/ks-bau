@@ -1,0 +1,339 @@
+# === SECRETS ===
+config.txt
+
+# --- Defensive Geheimnis-Datei-Schutz (W-Backup-Setup-1, 2026-05-30) ---
+# Diese Datei-Namen sind im Projekt aktuell NICHT vorhanden — die Zeilen
+# verhindern, dass sie kuenftig versehentlich getrackt werden (Schutz fuer
+# GitHub-Backup gegen Versehen bei kuenftigen Tools / .env-Anlagen / o.ae.).
+.env
+.env.*
+.envrc
+*.key
+*.pem
+*.p12
+*.pfx
+credentials*.json
+service_account*.json
+secrets*.json
+*_credentials.json
+.npmrc
+.netrc
+
+# === Generierte Outputs (groß) ===
+output/
+cost_log.json
+
+# === I-User-Split: Motor-User-Daten zogen 2026-05-19 in den Nutzerdaten-Ordner außerhalb des Repos (W-D-7..10) ===
+# Diese Pfade sind ab jetzt USER-DATEN — niemals mehr in git tracken.
+# Wenn doch Files dort auftauchen (z.B. durch alten Code-Pfad, Worktree-Restore,
+# Stash-Pop): Backend hat einen Bug oder jemand restauriert versehentlich.
+config/story_sessions/
+config/development_pool/
+config/production_pool/
+config/analyzer_inbox/
+config/regie_sidebar_chat_messages/
+config/regie_sidebar_chat_index.json
+config/creative_characters/
+config/profiles/
+refs/characters/
+refs/locations/
+refs/scenes/
+refs/storyboards/
+refs/autobuilder-refs/
+consultation_log/
+free_consultation_log/
+budgets.json
+projects.json
+# Plus alle .preuser_split_*-Roll-back-Backups (Migrations-Suffix)
+**/*.preuser_split_*
+
+# === Testdaten ===
+test_images/
+
+# === Dossier/Quality-Bilder, aber JSON-Register behalten ===
+refs/**/*.png
+refs/**/*.webp
+refs/**/*.jpg
+refs/**/*.jpeg
+
+# === Build / Cache ===
+__pycache__/
+
+# MCP-Skill-Zwischenablage (scripts/mcporter/skills/*/SKILL.md schreiben Args/Results nach _mcp/) — lokal, nie versionieren (W-GITIGNORE-MCP-1)
+_mcp/
+*.pyc
+*.pyo
+ks-frontend/node_modules/
+ks-frontend/dist/
+ks-frontend/.vite/
+
+# === Editor / OS ===
+.DS_Store
+.vscode/
+.idea/
+*.swp
+
+# === Test-Artefakte (S2-Folge 2026-05-09 / Codex F-92) ===
+config/creative_characters/*/_test_*.json
+config/creative_characters/*/*.prev.json
+
+# === Forensik-Backups (Cleanup C-36/C-37 2026-05-11) ===
+*.muster-b-backup-*
+temp_reports/_apply_*.py
+temp_reports/codex_*.txt
+temp_reports/skeptiker_*.txt
+temp_reports/audit_*.txt
+
+# === plan/ ist abgeschafft (SYS-SCHLANK-01 E5e, #1399) ===
+# Der Ordner `plan/` (frueher Papier-Ablage, Board, Kosten-Ansicht, `temp_reports/`, `_runtime/`) gibt
+# es nicht mehr: Papier liegt unter docs/vorhaben/<bereich>/<nr>-<name>/, Altes unter _archive/, der
+# Wegwerf-Ort ist `/_runtime/` (siehe unten). Lokale Reste in einem alten Arbeitsbaum bleiben
+# unversioniert (KEIN Lese- oder Schreibweg, nur der Schutz vor `git add -A`). Dass dort nichts
+# versioniert wird, sichert tests/test_papier_pfad_nur_neu.py (rot bei jeder Datei unter plan/).
+/plan/
+consultation_log/_test_*/
+consultation_log/mock_*/
+consultation_log/sess_*/
+consultation_log/sess_test_*/
+consultation_log/session_no_char/
+consultation_log/smoke_*/
+consultation_log/t/
+consultation_log/t_smoke*/
+consultation_log/test_*/
+consultation_log/audit_*_smoke/
+
+# === Welle-Lock-File (Stab3b 2026-05-18, MEMO #30/#34) ===
+# Single-Source-of-Truth ist <Hauptordner>/welle_locks.json — untracked,
+# damit Git-Worktree-Kopien nicht die Single-Source zerstoeren.
+welle_locks.json
+welle_locks.prev.json
+# selbstlauf.json / selbstlauf.prev.json: seit W-RG-9 liest niemand mehr die Datei; die Zeilen bleiben,
+# damit die liegengebliebene Datei im Hauptordner nie versehentlich versioniert wird.
+selbstlauf.json
+selbstlauf.prev.json
+# SYS-BOARD-ARCHIV-01 (W-BOARD-ARCHIV-1): Archiv-Ablage NEBEN der Tafel —
+# Laufzeit-Daten, nur anhängen, nie versionieren (wie die Tafel selbst).
+welle_locks_archiv.jsonl
+# Protokoll des Einordnungs-Filters (#1307, scripts/zu_hans.py): Laufzeit-Daten, nur anhängen.
+einordnung_protokoll.jsonl
+einordnung_waechter_protokoll.jsonl
+
+# === Set-D-Board (generiert, SYS-STATUS-001 Phase 1 + UI-1, 2026-06-13/14) ===
+# generierte Ansicht, kein Versions-Material (wie welle_locks.json).
+# (Board- und Kosten-Ansicht lagen unter plan/ - jetzt von `/plan/` oben abgedeckt.)
+
+# === Live-State / App-Schreibungen (W-gitignore-LiveState 2026-05-20) ===
+# Verhindert Stash/Push-Pop-Choreografie bei jedem Merge zwischen Worktrees.
+# Wurzel: App schreibt diese Files staendig waehrend Hans arbeitet — sind
+# Laufzeit-State, kein Versions-Material. Pattern **/*.prev.json deckt
+# Roll-back-Backups generell ab (chat_index.prev.json, cost_log.prev.json,
+# regie_sidebar_chat_index.prev.json, wellen_state.prev.json, model_scorecards.prev.json).
+refs/model_scorecards.json
+# W-UserMotor-1 (Bug C): model_knowledge.json ist schreib-aktive User-Daten (Frontend
+# /api/history/knowledge), keine Motor-Datei — Fehl-Klassifikation geheilt. Bleibt physisch
+# in refs/ (StaticFiles-Serving), aber untracked.
+refs/model_knowledge.json
+**/*.prev.json
+# .prev.md: dieselbe atomic_write_text-Crash-Sicherung auf Plan-Docs (Fahrplan/Bauplan/Memo
+# via *_lookup.py) — Laufzeit-Backup, kein Versions-Material, kein Konsument (Hygiene ueberspringt sie).
+# .gitignore deckte bisher nur die .json-Geschwister ab -> .md-Snapshots leakten in git (W-FR-1-Vorlauf 2026-06-17).
+**/*.prev.md
+# Persona-Werkstatt Live-Zustand (W-Mod-9, Form A2): Hans' Mod-Sets, selbst gebaute
+# Bausteine/Varianten + Block-Versionen. Aus prompts/blocks/ entkoppelt, damit Werkstatt-
+# Aktionen den geteilten Hauptordner nie mehr dirty machen (ff-Push-Blocker fuer alle Sets).
+werkstatt_runtime/
+
+# === Transitorische Welle-Helper (W-IPush-0 Hygiene 2026-05-23) ===
+# Top-Level temp_reports/ enthaelt Sub-Helper-Files (Edit-Skripte, Loader)
+# die pro Welle entstehen und nach Welle-Abschluss obsolet sind.
+/temp_reports/
+# Lock-Snapshots aus ks-welle-claim Schritt 8a TOCTOU-Re-Read sind
+# pro-Welle-transitorisch und werden vom Skill geschrieben (lagen unter plan/temp_reports/, siehe `/plan/`).
+
+# === SYS-REPO-RUNTIME-01/A1 (2026-08-06): der Wegwerf-Ort ===
+# Pruef-Protokolle, Subagent-Berichts-Anhaenge, Rohausgaben. Nichts hier ist
+# Beleg; was Beleg sein soll, wird woertlich ins Plan-/Protokoll-Doc zitiert.
+# Zweck-Beschreibung liegt bewusst AUSSERHALB (dieser Ordner ignoriert alles
+# in sich, auch eine LIESMICH): docs/tech/LIESMICH_runtime.md
+# Ein ganzer Ordner, KEINE Muster-Ausnahmen fuer INHALTE — Namensmuster waren nie
+# eindeutig (Beleg: die Musterliste weiter oben greift bei 220 getrackten Dateien
+# nicht). Ausgenommen ist einzig der Ordner-Platzhalter: Git versioniert keine
+# leeren Ordner, und ohne ihn existiert der Ort nur dort, wo zufaellig schon
+# jemand hineingeschrieben hat. BELEGFALL 2026-08-06, erster Realeinsatz: ein
+# Pruefer-Lauf mit `> _runtime/<welle>_audit_r1.log` scheiterte am fehlenden
+# Ordner — und der Task meldete trotzdem exit 0. Urteil weg, Erfolg gemeldet.
+# Die Ausnahme steht hier und NICHT als `git add -f`, damit der spaetere
+# A4-Waechter ("getrackte Datei passt auf eine Ignore-Regel") nicht auf einen
+# selbst gebauten Fehlalarm laeuft.
+# E5d-1 (SYS-SCHLANK-01, #1399): der Wegwerf-Ort liegt nicht mehr unter `plan/`,
+# sondern direkt am Wurzel-Ordner des Arbeitsbaums (`_runtime/`).
+/_runtime/*
+!/_runtime/.gitignore
+# Reste des FRUEHEREN Ortes `plan/_runtime/` deckt `/plan/` (oben) ab.
+
+# === Laufzeit-Logs unter scripts/ — kein Versions-Material ===
+# (Frueherer Schreiber scripts/github_backup.ps1 ist mit W-ABBAU-4C entfernt; ein
+# altes scripts/github_backup.log im Hauptordner bleibt so ausgeblendet.)
+scripts/*.log
+
+# === DNA-Setcards generierte Artefakte (W-USDNA-1a 2026-06-03) ===
+# Setcards werden via composite.py dynamisch erzeugt — keine Versionsmaterial.
+# Verhindert dass Setcard-Regenerierung (Tests / Werkstatt-Aktionen)
+# den Hauptordner-Worktree dirty macht und ff-Push aller Sets blockiert.
+# Pattern allgemein (nicht nur *.jpg) für Zukunftssicherheit, Codex-Empfehlung 2026-06-03.
+prompts/dna/**/setcards/*
+
+# === DNA-Verzeichnis komplett ignorieren (W-USDNA-3 2026-06-04) ===
+# DNA-Sammlung lebt seit W-USDNA-2 (2026-06-03) in USER_DATA_DIR/dna/ (paths.DNA_DIR).
+# Loader wurde umgestellt: dna_registry.DNA_ROOT = paths.DNA_DIR. Der alte Pfad
+# prompts/dna/ darf nie wieder versioniert werden, falls jemand ihn versehentlich
+# wiederbelebt (z.B. durch falsche Migration / Roll-back). Pattern subsumiert die
+# obige setcards-Spezifik — beide bleiben nebeneinander stehen als Doku-Anker.
+# Verhindert strukturell die Übergabe-Blockade aus dem User-DNA-Vorfall 2026-06-03.
+prompts/dna/
+
+# === Welle-Deploy-Liste Diagnose-Outputs (W-Disz-PC8-1 2026-06-04) ===
+# ks-welle-abschluss Schritt 6.3 schreibt deploy_stand_<datum>.md mit hardcoded
+# Hauptordner-Pfad in den Hauptordner-WT. Mehrere Sets editieren parallel die
+# gleiche Tages-Datei → Hauptordner-WT permanent dirty → updateInstead-ff-Push
+# aller Sets blockiert (CLEANUP_STAPEL PC-8 Wurzel-Diagnose).
+# Reader-Grep: keine Code-Konsumenten, reine Hans-Inspektions-Datei. Tracking
+# bringt keinen Cross-Set-Mehrwert, nur Push-Reibung.
+# Heilung: Files bleiben lokal pro Worktree (für Inspektion), Git ignoriert sie
+# strukturell. Pattern auf Repo-Root beschränkt (Leading-Slash) damit künftige
+# Subdir-Files mit ähnlichem Namen nicht versehentlich mit-ignoriert werden.
+# welle_stats/*.json bleibt UNVERÄNDERT — KONZEPT_Token_Telemetrie §5 verlangt
+# Cross-Set-Tracking ausdrücklich.
+/deploy_stand_*.md
+docs/vorhaben/_codex/kernel_check_out.txt
+docs/vorhaben/_codex/*_out.txt
+docs/vorhaben/**/*_out.txt
+docs/vorhaben/_codex/sys05b_skills/
+
+# === SYS-09 (2026-06-11): abgeleitete welle_stats-index.json nicht tracken ===
+# Die per-Welle-Stats (docs/belege/welle_stats/**/*.json) bleiben GETRACKT
+# (KONZEPT_Token_Telemetrie §5, Cross-Set-Tracking). Die _historisch/index.json
+# ist dagegen eine reine ABLEITUNG (jederzeit aus den Einzeldateien neu erzeugbar,
+# scripts/welle_stats_aggregator.py:676), wird bei jedem Historik-Lauf komplett
+# neu geschrieben und hat keinen Code-Konsumenten ausser dem Aggregator selbst —
+# getrackt erzeugte sie nur Merge-Unruhe + Verwirrung (Set-E 495->243).
+# Exakter Pfad statt Glob, damit die Einzel-Stats garantiert getrackt bleiben
+# (Codex N3). Doku: _archive/docs/tech/welle_locks_schema.md (Abschnitt Pfad-Robustheit).
+# E5d-3 (#1399): der Sammelort liegt seit dem Umzug unter docs/belege/welle_stats/.
+/docs/belege/welle_stats/_historisch/index.json
+
+# === MJ-Companion-Spike Artefakte (W-MJ-1 2026-06-18) ===
+# Der Companion-Spike (scripts/mj_companion_spike.py) erzeugt beim Lauf ein
+# Browser-Profil (enthaelt Hans' MJ-Login/Cookies — NIE tracken) + ein Output-
+# Verzeichnis mit heruntergeladenen Bildern + Diagnose-Dumps. Reine Laufzeit-
+# Artefakte, kein Versions-Material. Nur das Skript + README sind getrackt.
+.mj_chrome_profile/
+.mj_companion_profile/
+mj_spike_out/
+
+# === ACL-gesperrte Test-Wegwerf-Verzeichnisse (W-RENO-IGNORE 2026-07-19, Set-R) ===
+# Test-/Selftest-Laeufe legen Wegwerf-Ordner an. Normalerweise raeumen sie sich selbst
+# weg; bleibt unter Windows ein Handle haengen, bleibt der Ordner liegen — teils unter
+# einem ANDEREN Konto, sodass git nicht hineinsehen darf. git laeuft bei jedem `status`
+# trotzdem hinein und warnt ("could not open directory … Permission denied").
+# GEMESSEN im Set-R-Worktree (2026-07-19): 40 Warnungen ohne diese Eintraege, 0 mit.
+# (Nur Set-R gemessen — C und E haben belegt eigene, anders benannte Reste; die hier
+# aufgenommenen Familien decken die bekannten mit ab, eine Null-Zusage fuer alle Sets
+# ist das NICHT.)
+# `pytest.ini:14` (`norecursedirs`) erklaert dieselben Baeume bereits als gesperrten
+# Muell — das schuetzt aber nur pytest, nicht `git status`. Hier der git-Teil.
+#
+# BEWUSST EXAKTE NAMEN, KEINE ZUFALLS-PLATZHALTER (Codex-Gegencheck 2026-07-19):
+# Ein Muster wie `/tmp????????/` haette `tmp_f4_build` um genau EIN Zeichen verfehlt —
+# und dieses Verzeichnis ist in allen sechs Sets vorhanden und hat 4 GETRACKTE Dateien.
+# Zu knapp. Neue haengende Reste tauchen stattdessen als untracked im Ausstiegs-Check
+# auf (sichtbar) und werden dann hier ergaenzt — lieber laut nachpflegen als still
+# etwas Echtes verschlucken. Wurzel-Verankerung (`/`), damit `scripts/tmp_helfer/` o.ae.
+# sichtbar bleibt; einzige Ausnahme `.pytest_cache/` (reiner Cache, auf jeder Tiefe).
+# Vor Aufnahme geprueft: jeder Eintrag hier hat 0 getrackte Dateien in set-r UND main.
+.pytest_cache/
+/.codex_tmp_tests/
+/.ks_test_tmp/
+/ks_test_tmp/
+/ks_test_tmp_probe/
+/.pytest-basetemp-gov/
+/.tmp_pytest_*/
+/gate_vorflug_selftest_*/
+# — belegte Reste anderer Sets (Set C / Set E), damit der Fix nicht nur Set-R hilft:
+/tmp_pytest/
+/tmp_codex_pytest_*/
+/.codex_pytest_tmp_*/
+/.pytest_tmp_*/
+# — aktuell haengende Zufallsnamen im Set-R-Worktree (exakt, nicht als Muster):
+/tmp7xk5xafv/
+/tmp9ni3petc/
+/tmpf1_rcewn/
+/tmps5hzf1i_/
+/tmpzng9qu1q/
+/probe_wziobxwi/
+
+# === adapter_smoke / abnahme Pruefoldner im Worktree (SYS-BUILD-ENVELOPE-01) ===
+# Diese Skripte legen ihre Wegwerf-Pruefordner bewusst INNERHALB des Worktrees
+# an (damit das schreibende Modell den Projektordner sieht) — nicht im System-
+# Temp. Root-verankert, damit gleichnamige echte Verzeichnisse tiefer im Baum
+# sichtbar bleiben.
+/ks_adapter_smoke_*/
+/abnahme_out_*/
+
+# Laufzeit-Merker des Harness — wird staendig neu geschrieben und darf nicht
+# versioniert sein (SYS-START-BLOCKADEN-01 W1): sonst gilt jeder Set-Worktree
+# dauerhaft als dirty und check-clean blockt jeden Welle-Claim.
+# Bewusst NUR diese Datei, nicht .claude/ als Ganzes — settings.json und
+# settings.local.json gehoeren versioniert (Hook-Kette + Permissions).
+.claude/scheduled_tasks.lock
+
+# === Wegwerf-Ordner nicht verfolgen (set-r 2026-08-12, W-BAUSYS-MARKT-1) ===
+# Anlass: Der Set-R-Zweig trug 140 Dateien, die main nie gesehen hat — der
+# Diff gegen main stand bei +19.901 Zeilen und war damit unlesbar. Die Dateien
+# BLEIBEN auf der Platte, sie werden nur nicht mehr mitgezaehlt.
+# Fortsetzung von SYS-REPO-RUNTIME-01 Teil A (dort auf main erledigt, in den
+# Set-Worktrees offen geblieben).
+docs/vorhaben/_codex/
+_archive/vorhaben/_codex/
+_archive/vorhaben/_skill_backup/
+docs/vorhaben/**/*_prompt.txt
+scripts/cage_poc/
+# W-LANGSTACK-E1B-0: npm-Messinstallation, gehoert nicht ins Repo
+node_modules/
+
+# Pruefer-Reste aus Audit-Laeufen (Prompt verlangt Umleitung ins Arbeitsverzeichnis)
+pruef_*.txt
+
+# === SYS-PUBLISHHYGIENE-01 (2026-09-12, Set-R): Laufzeit-Reste des Welle-Abschlusses ===
+# Mutex-Sidecar der Lock-Engine (welle_locks.py:429 LOCK_SIDECAR) — reiner Laufzeit-Lock.
+.welle_locks.write.lock
+# Atomic-write-Temp der Lock-Datei (os.replace-Muster); welle_locks.json ist schon ignoriert.
+welle_locks.json.*.tmp
+# --- W-PH-6 (2026-10-06, set-r-7): zwei spaeter entstandene Nebenprodukte ---
+# Sicherungskopie vor der Board-Archiv-Aktivierung (welle_locks.py _archiv_sicherungskopie).
+welle_locks.json.vor-archivierung-*
+# Board-Prune-Audit-Log (welle_locks.py) — append-only Laufzeit-Log, kein Code-Konsument.
+# (Lag unter plan/board_prune_audit.log - von `/plan/` oben abgedeckt.)
+# Gate-Häufigkeits-Akkumulator (welle_merge.py:_record_gate_stat) — best-effort Beobachtung,
+# NICHT Teil der gehashten Ledger-Kette (Validator akzeptiert nur YYYY-MM.jsonl).
+# EXAKTER Name, NIE *.jsonl (verdeckte sonst das getrackte 2026-07.jsonl).
+# E5d-3 (#1399): Lager liegt seit dem Umzug unter docs/belege/bench_data/live/.
+/docs/belege/bench_data/live/_gate_stats.jsonl
+# wr_discourse_log = Test-/Discourse-Wegwerf-Ort (kein Writer im Code, kein tracked-Geschwister).
+wr_discourse_log/
+# Persona-Werkstatt dop-Test/Versionsstände (App-Territorium, keine getrackten Blöcke hier).
+# _mod_config_test.yaml fiele sonst in hygiene_checks.py Glob.
+prompts/blocks/dop/*_test.*
+prompts/blocks/dop/test.md
+prompts/blocks/dop/_versions/
+# RAG-Modell-Cache + Index-Lock: CWD-relativ erzeugter Laufzeit-Abfall (Embedding-Modell ~1 GB),
+# kein Quellcode. Root-verankert, damit tools/rag_memory (getrackt) unberuehrt bleibt.
+# Wurde als untracked im Hauptordner-Worktree vom Strategie-Gate als dirty gelesen -> Publish-Block.
+/rag_memory/
+# Erzeugnisse von scripts/regeln_index.py (stelle_erzeugnisse_bereit): beim Lesen selbst erzeugt, nie eingecheckt (W2-E2, Ticket #2304).
+/regeln/MEMORY.md
+/docs/referenz/REFERENZ_Regelkarte-Uebersicht.md
+/scripts/regeln_lagen.json
+
+# Uebergabe-Notiz je Ticket-Ordner: nur lokal, nie versionieren (Befunde 39-t1500, 109-t2670; #3023)
+/Uebergabe.md

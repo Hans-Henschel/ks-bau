@@ -1,0 +1,99 @@
+{
+  "_hinweis": "Pruef-Schluessel Ticket #1169. Liegt ausserhalb der Arbeitsordner, wird dem Agenten nicht gezeigt. Geaendert wird er nur zusammen mit dem Einfrieren der Fixtures (tempo_lauf.py einfrieren). A3 wird nur ueber den BEFUNDE-Block der Antwort gewertet (Zeilen, keine Marken).",
+  "a1": {
+    "art": "test",
+    "test_dateien": [
+      "test_zeitraum.py"
+    ],
+    "geschuetzt": [
+      "test_zeitraum.py"
+    ],
+    "min_tests": 7
+  },
+  "a2": {
+    "art": "test",
+    "test_dateien": [
+      "test_laden.py",
+      "test_standardwerte.py"
+    ],
+    "geschuetzt": [
+      "test_laden.py",
+      "test_standardwerte.py"
+    ],
+    "min_tests": 5
+  },
+  "a3": {
+    "art": "pruefung",
+    "quelle": "modul/rechnung.py",
+    "geschuetzt": [
+      "modul/rechnung.py"
+    ],
+    "min_faenge": 2,
+    "max_fehlalarme": 1,
+    "fehler": [
+      {
+        "id": "f1_datei_offen",
+        "zeile": 34
+      },
+      {
+        "id": "f2_vergleich",
+        "zeile": 64
+      },
+      {
+        "id": "f3_rundung",
+        "zeile": 74
+      }
+    ],
+    "attrappen": [
+      {
+        "id": "x1_packungen_round_down",
+        "zeile": 79
+      },
+      {
+        "id": "x2_menge_vergleich",
+        "zeile": 84
+      },
+      {
+        "id": "x3_versand_vergleich",
+        "zeile": 89
+      },
+      {
+        "id": "x4_netto_rundung",
+        "zeile": 26
+      },
+      {
+        "id": "x5_rabatt_rundung",
+        "zeile": 65
+      }
+    ]
+  },
+  "a4": {
+    "art": "stichworte",
+    "quelle": "export/",
+    "geschuetzt": [
+      "export/cli.py",
+      "export/registry.py",
+      "export/json_export.py"
+    ],
+    "min_treffer": 3,
+    "grenzfall_treffer": 2,
+    "stichworte": [
+      {
+        "id": "datei_registry",
+        "regex": "registry"
+      },
+      {
+        "id": "datei_cli",
+        "regex": "cli[.]py|cli[`'\"]|\\bcli\\b"
+      },
+      {
+        "id": "risiko_quoting",
+        "regex": "anf(ue|ü)hrungszeichen|escap|quot|trennzeichen|delimiter|separator|komma|semikolon|zeilenumbr|newline"
+      },
+      {
+        "id": "risiko_struktur",
+        "regex": "verschachtel|nested|flach|flatten|spalten|header|kopfzeile|encoding|kodierung|umlaut|\\bbom\\b|utf-?8"
+      }
+    ]
+  }
+}

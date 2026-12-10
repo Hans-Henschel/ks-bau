@@ -1,0 +1,8 @@
+{
+  "name": "ks-bau-werkzeuge",
+  "private": true,
+  "description": "Nur Werkzeug-Abhaengigkeiten des Bau-Systems (kein Anwendungs-Code). Das opencode-Plugin schreibt Modell-Laeufe mit — ohne Installation greift der plugin-Eintrag in opencode.json wirkungslos.",
+  "dependencies": {
+    "@devtheops/opencode-plugin-otel": "^1.5.1"
+  }
+}

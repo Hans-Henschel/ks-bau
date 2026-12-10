@@ -1,0 +1,296 @@
+# -*- coding: utf-8 -*-
+"""Rohausgabe-Sicherung in build.py (SYS-BUILD-ENVELOPE-01 / W-ENVELOPE-ROHAUSGABE-1).
+
+Geprueft wird genau das, was die Reparatur zusichert — und die eine Stelle, an
+der sie ausdruecklich NICHT greifen darf (Geheimnis-Pfad).
+"""
+import io
+import os
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Ein echtes Wegwerf-Git-Repo prueft, dass ignorierte Modell-Dateien als geschrieben erkannt werden; ein Mock belegt den Git-Status nicht.",
+    zustaendig="ticket-1399",
+)
+
+_HIER = os.path.dirname(os.path.abspath(__file__))
+_SCRIPTS = os.path.join(os.path.dirname(_HIER), "scripts")
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)
+
+import build  # noqa: E402
+
+
+def _args(cli="opencode", model="m/x", out_dir=".", timeout=0):
+    return types.SimpleNamespace(cli=cli, model=model, out_dir=out_dir,
+                                 timeout=timeout, effort=None, rolle=None)
+
+
+# --- sichere_rohausgabe: der Kern ------------------------------------------- #
+
+def test_leere_ausgabe_schreibt_nichts():
+    assert build.sichere_rohausgabe("", "grund") is None
+    assert build.sichere_rohausgabe(None, "grund") is None
+
+
+def test_schreibt_datei_mit_inhalt_und_kopf(tmp_path, monkeypatch):
+    ziel = tmp_path / "build_TEST_out.txt"
+    monkeypatch.setattr(build, "_rohausgabe_pfad", lambda stempel=None: ziel)
+    p = build.sichere_rohausgabe("MODELL-TEXT-42", "Envelope fehlt",
+                                 cli="opencode", model="m/x")
+    assert p == ziel
+    text = io.open(str(ziel), encoding="utf-8").read()
+    assert "MODELL-TEXT-42" in text
+    assert "Envelope fehlt" in text          # Grund steht im Kopf
+    assert "opencode" in text and "m/x" in text
+
+
+def test_schreibfehler_ist_kein_absturz(tmp_path, monkeypatch):
+    # Ziel liegt unter einer DATEI statt unter einem Ordner -> mkdir scheitert.
+    datei = tmp_path / "keinordner"
+    datei.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(build, "_rohausgabe_pfad",
+                        lambda stempel=None: datei / "sub" / "a_out.txt")
+    assert build.sichere_rohausgabe("text", "grund") is None
+
+
+def test_pfad_ist_cwd_unabhaengig_und_gitignore_konform(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)               # fremdes Arbeitsverzeichnis
+    p = build._rohausgabe_pfad(stempel="STEMPEL")
+    assert p.name == "build_STEMPEL_out.txt"
+    assert p.parent.name == "_runtime"
+    # E5d-1 (#1399): der Wegwerf-Ort liegt direkt am Wurzel-Ordner des
+    # Arbeitsbaums, nicht mehr unter `plan/`.
+    assert p.parent.parent == Path(build.__file__).resolve().parent.parent
+    assert p.is_absolute()
+
+
+# --- Verdrahtung: welche Pfade sichern, welcher NICHT ------------------------ #
+
+def _lauf(monkeypatch, res, out_dir):
+    """Fuehrt _cmd_build_inner mit gefaelschtem Adapter aus; liefert (exit, gesichert)."""
+    gesichert = []
+    monkeypatch.setattr(build, "run_adapter", lambda *a, **k: res)
+    monkeypatch.setattr(build, "sichere_rohausgabe",
+                        lambda raw, grund, cli=None, model=None, stempel=None:
+                        (gesichert.append((raw, grund)) or None))
+    rc = build._cmd_build_inner(_args(out_dir=str(out_dir)), "auftrag",
+                                out_dir, None, None, None)
+    return rc, gesichert
+
+
+def test_geheimnis_pfad_sichert_NICHTS(tmp_path, monkeypatch):
+    """Haerteste Zusicherung: auf dem Secret-Riegel wird nichts weggeschrieben."""
+    res = {"adapter_exit": 3, "raw_output": "GEHEIM-abc", "returncode": 0,
+           "error": "secret", "run_status": "ok"}
+    rc, gesichert = _lauf(monkeypatch, res, tmp_path)
+    assert rc == build.EX_SECRET
+    assert gesichert == []
+
+
+def test_adapter_fehler_sichert(tmp_path, monkeypatch):
+    res = {"adapter_exit": 1, "raw_output": "TEIL-AUSGABE", "returncode": 1,
+           "error": "boom", "run_status": "run_error"}
+    rc, gesichert = _lauf(monkeypatch, res, tmp_path)
+    assert rc == build.EX_RUN_ERROR
+    assert gesichert and gesichert[0][0] == "TEIL-AUSGABE"
+
+
+def test_modell_returncode_sichert(tmp_path, monkeypatch):
+    res = {"adapter_exit": 0, "raw_output": "TEIL-AUSGABE", "returncode": 2,
+           "error": "", "run_status": "ok"}
+    rc, gesichert = _lauf(monkeypatch, res, tmp_path)
+    assert rc == build.EX_RUN_ERROR
+    assert gesichert and gesichert[0][0] == "TEIL-AUSGABE"
+
+
+def test_envelope_fehlt_sichert(tmp_path, monkeypatch):
+    res = {"adapter_exit": 0, "raw_output": "viel text ohne marker",
+           "returncode": 0, "error": "", "run_status": "ok"}
+    rc, gesichert = _lauf(monkeypatch, res, tmp_path)
+    assert rc == build.EX_ENVELOPE
+    assert gesichert and gesichert[0][0] == "viel text ohne marker"
+
+
+def test_erfolg_sichert_nichts(tmp_path, monkeypatch):
+    """Erfolg (gueltige Quittung) sichert nichts — und build.py schreibt selbst
+    nichts (SYS-BUILD-ENVELOPE-01: das Modell schreibt; build.py meldet nur)."""
+    env = ('<<<KS_BUILD_BEGIN>>>{"files":[{"path":"a.txt"}]}'
+           '<<<KS_BUILD_END>>>')
+    res = {"adapter_exit": 0, "raw_output": env, "returncode": 0,
+           "error": "", "run_status": "ok"}
+    rc, gesichert = _lauf(monkeypatch, res, tmp_path)
+    assert rc == build.EX_OK
+    assert gesichert == []
+    assert not (tmp_path / "a.txt").exists()  # build.py schreibt nichts selbst
+
+
+def test_meldung_behauptet_nicht_mehr_ueber_die_platte(tmp_path, monkeypatch, capsys):
+    """Handgriff 3 (W-ENVELOPE-BERICHT-1): die Meldung ist an den git-Arbeitsbaum
+    gekoppelt. tmp_path ist KEIN git-Repo -> Status 'unbekannt' -> build.py
+    BEHAUPTET NICHT 'nichts geschrieben', sondern nennt die Lage unbestaetigt.
+    (Vorher pruefte build.py den Arbeitsordner GAR NICHT und haengte einen
+    Disziplin-Disclaimer an; Handgriff 3 ersetzt den Disclaimer durch einen
+    echten git-Beleg.)"""
+    monkeypatch.setattr(build, "run_adapter", lambda *a, **k: {
+        "adapter_exit": 0, "raw_output": "kein marker", "returncode": 0,
+        "error": "", "run_status": "ok"})
+    monkeypatch.setattr(build, "sichere_rohausgabe",
+                        lambda *a, **k: tmp_path / "x_out.txt")
+    rc = build._cmd_build_inner(_args(out_dir=str(tmp_path)), "auftrag", tmp_path,
+                                None, None, None)
+    assert rc == build.EX_ENVELOPE
+    err = capsys.readouterr().err
+    assert "git-Arbeitsbaum" in err
+    assert "UNBESTAETIGT" in err
+    # gerade NICHT die harte Platten-Behauptung, weil git es nicht bestaetigen kann
+    assert "hat NICHTS geschrieben" not in err
+
+
+def test_git_leer_meldet_keine_absolute_nichts_behauptung(tmp_path, monkeypatch, capsys):
+    """Blocker 1 (Audit-Fix): bei git-'leer' DARF die Meldung NICHT absolut
+    'hat NICHTS geschrieben' behaupten — git bestaetigt nur 'keine sichtbare
+    Aenderung' (identisches Ueberschreiben einer getrackten Datei bliebe
+    unsichtbar). Die Meldung nennt genau diese Grenze."""
+    monkeypatch.setattr(build, "run_adapter", lambda *a, **k: {
+        "adapter_exit": 0, "raw_output": "kein marker", "returncode": 0,
+        "error": "", "run_status": "ok"})
+    monkeypatch.setattr(build, "sichere_rohausgabe",
+                        lambda *a, **k: tmp_path / "x_out.txt")
+    monkeypatch.setattr(build, "_arbeitsbaum_hat_geschrieben",
+                        lambda out_dir: ("leer", ""))
+    rc = build._cmd_build_inner(_args(out_dir=str(tmp_path)), "auftrag", tmp_path,
+                                None, None, None)
+    assert rc == build.EX_ENVELOPE
+    err = capsys.readouterr().err
+    assert "git zeigt KEINE Aenderung" in err
+    assert "identisch" in err.lower()          # die ehrliche Grenze wird genannt
+    assert "hat NICHTS geschrieben" not in err  # keine absolute Behauptung
+
+
+def test_git_meldet_dateien_kein_falsches_nichts(tmp_path, monkeypatch, capsys):
+    """Handgriff 3: liegen laut git Dateien, sagt build.py das statt 'nichts'."""
+    monkeypatch.setattr(build, "run_adapter", lambda *a, **k: {
+        "adapter_exit": 0, "raw_output": "kein marker", "returncode": 0,
+        "error": "", "run_status": "ok"})
+    monkeypatch.setattr(build, "sichere_rohausgabe",
+                        lambda *a, **k: tmp_path / "x_out.txt")
+    monkeypatch.setattr(build, "_arbeitsbaum_hat_geschrieben",
+                        lambda out_dir: ("dateien", "?? a.py"))
+    rc = build._cmd_build_inner(_args(out_dir=str(tmp_path)), "auftrag", tmp_path,
+                                None, None, None)
+    assert rc == build.EX_ENVELOPE
+    err = capsys.readouterr().err
+    assert "zeigt Dateien" in err
+    assert "hat NICHTS geschrieben" not in err
+
+
+def test_erfolg_zeigt_optionalen_bericht(tmp_path, monkeypatch, capsys):
+    """Handgriff 1: ein Umschlag mit 'bericht' zeigt den Text nach Erfolg auf stderr."""
+    env = ('<<<KS_BUILD_BEGIN>>>{"files":[{"path":"a.txt"}],'
+           '"bericht":"habe a.txt gebaut, offen: nichts"}<<<KS_BUILD_END>>>')
+    monkeypatch.setattr(build, "run_adapter", lambda *a, **k: {
+        "adapter_exit": 0, "raw_output": env, "returncode": 0,
+        "error": "", "run_status": "ok"})
+    rc = build._cmd_build_inner(_args(out_dir=str(tmp_path)), "auftrag", tmp_path,
+                                None, None, None)
+    assert rc == build.EX_OK
+    err = capsys.readouterr().err
+    assert "Modell-Bericht" in err
+    assert "habe a.txt gebaut" in err
+
+
+# --- Audit-Fix-Runde: die drei Blocker explizit ------------------------------ #
+
+def test_blocker1_git_ignored_out_dir_zaehlt_als_dateien(tmp_path):
+    """Blocker 1: liegt out_dir in einem .gitignore'ten Pfad, muss eine dort
+    tatsaechlich geschriebene Datei als 'dateien' zaehlen (git --ignored)."""
+    import subprocess
+
+    def g(*a):
+        subprocess.run(["git", *a], cwd=str(tmp_path), capture_output=True, text=True)
+    g("init")
+    g("config", "user.email", "x@y.z")
+    g("config", "user.name", "x")
+    (tmp_path / ".gitignore").write_text("out/\n", encoding="utf-8")
+    g("add", ".gitignore")
+    g("commit", "-m", "init")
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+    (outdir / "modell.py").write_text("print(1)\n", encoding="utf-8")
+    status, detail = build._arbeitsbaum_hat_geschrieben(str(outdir))
+    assert status == "dateien", (status, detail)
+
+
+def test_blocker2_erfolg_grosser_bericht_volltext_gesichert(tmp_path, monkeypatch, capsys):
+    """Blocker 2: ein Erfolgs-Bericht ueber dem Anzeige-Deckel wird als VOLLTEXT
+    gesichert und die Anzeige verweist auf die Datei (kein stiller Verlust auf
+    dem Erfolgs-Pfad)."""
+    import json as _json
+    ziel = tmp_path / "voll_out.txt"
+    monkeypatch.setattr(build, "_rohausgabe_pfad", lambda stempel=None: ziel)
+    grosser = "Bericht-Zeile " * 1000   # ~14000 Zeichen, > BERICHT_MAX_ZEICHEN
+    assert len(grosser) > build.BERICHT_MAX_ZEICHEN
+    env = ("<<<KS_BUILD_BEGIN>>>"
+           + _json.dumps({"files": [{"path": "a.txt"}], "bericht": grosser})
+           + "<<<KS_BUILD_END>>>")
+    monkeypatch.setattr(build, "run_adapter", lambda *a, **k: {
+        "adapter_exit": 0, "raw_output": env, "returncode": 0,
+        "error": "", "run_status": "ok"})
+    rc = build._cmd_build_inner(_args(out_dir=str(tmp_path)), "auftrag", tmp_path,
+                                None, None, None)
+    assert rc == build.EX_OK
+    err = capsys.readouterr().err
+    assert ziel.exists()                # Volltext liegt auf Platte
+    assert str(ziel) in err             # Anzeige verweist darauf
+    assert "Anzeige gekappt" in err
+
+
+def test_blocker3_bericht_zeile_kein_fingerabdruck_praefix(capsys):
+    """Blocker 3: enthaelt der Modell-Bericht eine Zeile 'FEHLER: ...', darf nach
+    _zeige_bericht KEINE ausgegebene Zeile mit einem Fingerabdruck-Praefix
+    beginnen (graph_prototype e1_fehlergrund)."""
+    text = "Alles gut gelaufen.\nFEHLER: das ist Modelltext, kein Bau-Fehler\nWARNUNG: auch nicht\nGEHEIMNIS-RIEGEL: ebenso"
+    build._zeige_bericht(text, "test/modell")
+    err = capsys.readouterr().err
+    for zeile in err.split("\n"):
+        assert not zeile.startswith(("FEHLER:", "WARNUNG:", "GEHEIMNIS-RIEGEL")), zeile
+    # der Inhalt bleibt lesbar (nur eingerueckt)
+    assert "das ist Modelltext" in err
+
+
+# --- Nachtrag aus dem Code-Gegencheck (Befund B): fail-soft ist total --------- #
+
+def test_nicht_string_ausgabe_bricht_nichts(tmp_path, monkeypatch):
+    """raw_output kommt aus einer fremden Huelle — ein Nicht-String darf keinen
+    TypeError ausloesen (der faellt nicht unter OSError/UnicodeError)."""
+    monkeypatch.setattr(build, "_rohausgabe_pfad",
+                        lambda stempel=None: tmp_path / "a_out.txt")
+    for komisch in ({"a": 1}, ["x"], 42, object()):
+        assert build.sichere_rohausgabe(komisch, "grund") is None
+
+
+def test_pfad_fehler_bricht_den_exit_vertrag_nicht(tmp_path, monkeypatch):
+    """Auch ein Fehler BEIM ERMITTELN des Pfads darf nichts nach oben lassen."""
+    def _boom(stempel=None):
+        raise OSError("resolve kaputt")
+    monkeypatch.setattr(build, "_rohausgabe_pfad", _boom)
+    assert build.sichere_rohausgabe("text", "grund") is None
+
+    monkeypatch.setattr(build, "run_adapter", lambda *a, **k: {
+        "adapter_exit": 0, "raw_output": "kein marker", "returncode": 0,
+        "error": "", "run_status": "ok"})
+    rc = build._cmd_build_inner(_args(out_dir=str(tmp_path)), "auftrag",
+                                tmp_path, None, None, None)
+    assert rc == build.EX_ENVELOPE          # Vertrag haelt
+
+
+def test_melde_sicherung_schluckt_jede_ausnahme(tmp_path, monkeypatch):
+    def _boom(*a, **k):
+        raise RuntimeError("irgendwas")
+    monkeypatch.setattr(build, "sichere_rohausgabe", _boom)
+    build._melde_sicherung("text", "grund", _args())   # darf nicht werfen

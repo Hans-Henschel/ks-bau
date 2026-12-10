@@ -1,0 +1,83 @@
+"""#3236: shared red-before-green gate for graph tests and landing.
+
+Consumers supply the tested head and origin/main. The merge base is resolved
+here, so Git and checker failures share the same loud, fail-closed boundary.
+No outer timeout: rot_vor_gruen owns its measured reprocheck limit.
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from start_hilfe import verborgen_kwargs
+
+
+def _run(argv, repo):
+    # Own process boundary: graph tests may replace subprocess.run for pytest.
+    with subprocess.Popen(
+        argv, cwd=str(repo), stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
+        **verborgen_kwargs(),
+    ) as process:
+        stdout, stderr = process.communicate()
+        return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
+def rot_tor_pruefen(repo, base, head):
+    """Return (0/2/3, message); malformed or unavailable tools are exit 3."""
+    try:
+        basis = _run(["git", "merge-base", str(base), str(head)], repo)
+        if basis.returncode != 0 or not basis.stdout.strip():
+            return 3, ("Infrastruktur: nicht pruefbar: git merge-base "
+                       f"(Exit {basis.returncode}): {basis.stdout} {basis.stderr}")
+        diff = _run(["git", "diff", "--name-only", "--no-renames", "-z",
+                     basis.stdout.strip(), str(head)], repo)
+        if diff.returncode != 0:
+            return 3, f"Infrastruktur: nicht pruefbar: git diff: {diff.stdout} {diff.stderr}"
+        if not any(path and not path.startswith(("tests/", "docs/"))
+                   and Path(path).suffix != ".md"
+                   for path in diff.stdout.split("\0")):
+            return 0, "Rot-Tor: nur Papier (.md) geändert, nicht anwendbar"
+        result = _run([
+            sys.executable, str(Path(__file__).with_name("rot_vor_gruen.py")),
+            "--repo", str(Path(repo).resolve()), "--base", basis.stdout.strip(),
+            "--head", str(head), "--json",
+        ], repo)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 3, f"Infrastruktur: nicht pruefbar: {exc}"
+    if result.returncode not in (0, 2, 3):
+        return 3, (f"Infrastruktur: nicht pruefbar: unbekannter Ausgang {result.returncode}; "
+                   f"stdout={result.stdout}; stderr={result.stderr}")
+    try:
+        report = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        return 3, (f"Infrastruktur: nicht pruefbar: Rot-Pruefer JSON unlesbar: {exc}; "
+                   f"stdout={result.stdout}; stderr={result.stderr}")
+    if (not isinstance(report, dict)
+            or type(report.get("exit_code")) is not int
+            or report["exit_code"] != result.returncode
+            or not isinstance(report.get("message"), str)
+            or not report["message"].strip()):
+        return 3, f"Infrastruktur: nicht pruefbar: widerspruechlicher Rot-Pruefer-Bericht: {report!r}"
+    message = report["message"]
+    if result.returncode == 3:
+        message = "Infrastruktur: nicht pruefbar: " + message.removeprefix("nicht pruefbar: ")
+    elif result.returncode == 2:
+        message += "; Ausnahme bei gleichem Verhalten: Verhaltensgleich: <Grund> in einer Commit-Nachricht"
+    return result.returncode, message
+
+
+def rot_tor_graph(repo, head, ergebnis):
+    """Keep test failures distinct from unavailable red-proof infrastructure."""
+    if ergebnis["test_returncode"] != 0:
+        return {**ergebnis, "rot_tor_exit": None}
+    code, message = rot_tor_pruefen(repo, "origin/main", head)
+    sys.stderr.write("[ROT-TOR] " + message + "\n")
+    if code == 0:
+        return {**ergebnis, "rot_tor_exit": 0}
+    # Nonzero keeps the existing test gate closed; rot_tor_exit distinguishes
+    # unavailable infrastructure from an actual rejected proof in escalation.
+    return {**ergebnis, "rot_tor_exit": code, "test_returncode": code,
+            "test_output_tail": [*ergebnis["test_output_tail"], "[ROT-TOR] " + message]}

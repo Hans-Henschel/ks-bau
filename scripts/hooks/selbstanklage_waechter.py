@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Stop-Hook: erinnert einmal an den Dreisatz, wenn die Antwort Selbstanklage enthaelt.
+
+Bauplan SYS-FEHLER-STRUKTUR-01, archiviert (Ticket #1802, Etappe W2).
+Liest die Hook-Eingabe von stdin, prueft den Antworttext (last_assistant_message,
+Rueckfall: letzte Assistenten-Nachricht aus transcript_path) auf die Muster
+unten und blockiert hoechstens einmal je Antwort-Kette mit {"decision":"block",...}.
+Fail-open: jeder Fehler geht einzeilig nach stderr, stdout bleibt leer, Exit 0.
+Grenze (Plan "Risiken"): ein Erinnerer, kein Garant (anthropics/claude-code #107915).
+"""
+
+import datetime
+import json
+import os
+import re
+import sys
+
+# Quelle: Plan W2 "Wertetabelle", Zeile 1 (Hans' Wortlaut im Anlass: "Fehler liegt bei mir").
+# Konsequenz: nur diese Formen loesen aus; "sorry", "du hast recht" nicht.
+# `\w*fehler` deckt auch Zusammensetzungen ("Kernfehler lag bei mir"); Luecke aus Beispiel 9.
+# Audit Runde 2: "Fehler von mir?" (Frage) trifft nicht; Konsequenz: rhetorische Selbstfrage "War das ein Fehler von mir? Ja." wird nicht erkannt — bewusst.
+# Ticket #1969: "Fehler von mir" (148 Vorkommen, Befund #1802); "von mir aus gesehen/betrachtet/beurteilt/gesagt" ist Redewendung, kein Treffer.
+MUSTER = [
+    re.compile(r"\b\w*fehler\s+(?:liegt|lag|war|ist)\s+(?:wohl\s+)?bei\s+mir\b(?!\s+(?:nicht|nie)\b(?!\s+(?:nur|allein|bloß|bloss)\b))", re.IGNORECASE),
+    re.compile(r"\b\w*fehler\s+von\s+mir\b(?!\s+aus\s+(?:gesehen|betrachtet|beurteilt|gesagt)\b)(?!\s*\?)", re.IGNORECASE),
+    re.compile(r"\bmein\s+fehler\b", re.IGNORECASE),
+    re.compile(r"\bmeine\s+schuld\b", re.IGNORECASE),
+]
+
+# Quelle: Plan W2 Ablauf (4) und Wertetabelle Zeile 3. Konsequenz: eine echte
+# Selbstanklage in Anfuehrungszeichen/Code wird nicht erkannt (bewusst).
+_CODEBLOCK = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
+_INLINE = re.compile(r"`[^`\n]*`")
+_ZITATZEILE = re.compile(r"^[ \t]*>.*$", re.MULTILINE)
+# Anfuehrungszeichen-Zitate duerfen ueber Zeilenumbrueche gehen (Audit Runde 1), aber
+# hoechstens ZITAT_MAX Zeichen und nie ueber eine Leerzeile (Absatzende).
+# Wert 300: ein Zitat von 2-4 Saetzen; Quelle: Schaetzung (BAUCH), kein Messwert.
+# Konsequenz: ein ungepaartes Zeichen versteckt hoechstens 300 Zeichen, nie einen
+# weiteren Absatz; ein laengeres Zitat wird nicht ausgenommen (Fehlalarm moeglich).
+ZITAT_MAX = 300
+_K = r"(?:(?!\n[ \t]*\n)%s){0,%d}"
+_ANFUEHRUNG = [
+    re.compile("„" + _K % ("[^“”\"]", ZITAT_MAX) + "[“”\"]"),
+    re.compile("“" + _K % ("[^”“]", ZITAT_MAX) + "”"),
+    re.compile('"' + _K % ('[^"]', ZITAT_MAX) + '"'),
+    re.compile("»" + _K % ("[^«]", ZITAT_MAX) + "«"),
+]
+# Verneinung (Audit Runde 1): "nicht mein Fehler", "kein Fehler von mir" sind keine
+# Selbstanklage und werden vor dem Muster entfernt; "lag bei mir nicht" per Lookahead.
+# Quelle: Audit-Einwand; Konsequenz: "nicht nur mein Fehler" bleibt Anklage (blockt).
+_VERNEINUNG = [
+    re.compile(r"\b(?:nicht|nie|niemals)\s+(?:mein\s+fehler|meine\s+schuld)\b", re.IGNORECASE),
+    # Quelle: Hans-Entscheid "schmale Fassung" 2026-11-13 (Audit Runde 3 + Freigabe). Konsequenz bewusst:
+    # "keinen einzigen / keineswegs ein / nicht unbedingt ein Fehler von mir" blocken (Fehlalarm hingenommen,
+    # ein Erinnerer mit hoechstens einem Block je Antwort erinnert lieber einmal zu oft); "nicht ein Fehler
+    # von mir, sondern gleich drei" gilt als Verneinung und blockt nicht.
+    re.compile(r"\bkein(?:e|en|er)?\s+\w*fehler\s+von\s+mir\b", re.IGNORECASE),
+    re.compile(r"\b(?:nicht|nie|niemals)\s+(?:ein|einen|der)\s+\w*fehler\s+von\s+mir\b", re.IGNORECASE),
+]
+
+# Quelle: Plan W2 "Begruendung des Blocks", wortgleich.
+BEGRUENDUNG = (
+    "Selbstanklage erkannt. Statt dieser Aussage: (1) was passiert ist · (2) welche "
+    "Regel oder welches Werkzeug es zugelassen hat · (3) was sich ändert. Halte den "
+    "Fall am Ticket fest; steht dieselbe Bauart schon in der Akte, trage ihn mit "
+    "`python scripts/befunde.py add-belegfall …` ein. Wiederhole den Anklage-Satz "
+    "nicht. Trifft die Kritik sachlich nicht zu, widersprich belegt statt Dreisatz."
+)
+
+# Quelle: Plan W2 "Prüfpunkt End-Turn-Pfade": eine Zeile (Zeit, Sitzung) je Block.
+# Ablageort: Plan nennt nur "dasselbe Hook-Log", keinen Pfad; gewaehlt wie ruhig_marke.py
+# (%LOCALAPPDATA%/Temp/<ordner>), ausserhalb des Repos; Test-Naht KS_SELBSTANKLAGE_LOG.
+LOG_UNTERORDNER = os.path.join("Temp", "ks_selbstanklage")
+LOG_DATEI = "waechter.log"
+
+
+def _hinweis(text):
+    try:
+        sys.stderr.write("selbstanklage_waechter: %s\n" % str(text).replace("\n", " "))
+    except Exception:
+        pass
+
+
+def bereinigen(text):
+    """Text ohne Zitate, Codebloecke, Inline-Code, Anfuehrungszeichen-Text, Verneinungen."""
+    # Reihenfolge: Blockzitate zuerst, damit ein ungepaarter Codeblock-Marker im
+    # Zitat nicht den Rest der Antwort schluckt (Audit Runde 1).
+    text = _ZITATZEILE.sub(" ", text)
+    text = _CODEBLOCK.sub(" ", text)
+    text = _INLINE.sub(" ", text)
+    for muster in _ANFUEHRUNG:
+        text = muster.sub(" ", text)
+    for muster in _VERNEINUNG:
+        text = muster.sub(" ", text)
+    return text
+
+
+def trifft(text):
+    rest = bereinigen(text)
+    return any(m.search(rest) for m in MUSTER)
+
+
+def _text_aus_transkript(pfad):
+    """Text der letzten Assistenten-Nachricht aus einer jsonl-Transkriptdatei."""
+    letzter = ""
+    with open(pfad, encoding="utf-8") as datei:
+        for zeile in datei:
+            try:
+                eintrag = json.loads(zeile)
+            except ValueError:
+                continue
+            if not isinstance(eintrag, dict):
+                continue
+            nachricht = eintrag.get("message")
+            if eintrag.get("type") != "assistant" or not isinstance(nachricht, dict):
+                continue
+            inhalt = nachricht.get("content")
+            if isinstance(inhalt, str):
+                text = inhalt
+            elif isinstance(inhalt, list):
+                text = "\n".join(
+                    b.get("text", "") for b in inhalt
+                    if isinstance(b, dict) and b.get("type") == "text"
+                )
+            else:
+                continue
+            if text.strip():
+                letzter = text
+    return letzter
+
+
+def _log_pfad():
+    eigen = os.environ.get("KS_SELBSTANKLAGE_LOG")
+    if eigen:
+        return eigen
+    local = os.environ.get("LOCALAPPDATA")
+    if not local:
+        return None
+    return os.path.join(local, LOG_UNTERORDNER, LOG_DATEI)
+
+
+def _log_block(session_id):
+    try:
+        pfad = _log_pfad()
+        if not pfad:
+            return
+        os.makedirs(os.path.dirname(pfad), exist_ok=True)
+        zeit = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with open(pfad, "a", encoding="utf-8") as datei:
+            datei.write("%s block session=%s\n" % (zeit, session_id))
+    except Exception as fehler:
+        _hinweis("Log nicht schreibbar: %s" % fehler)
+
+
+def main():
+    try:
+        # Bytes + UTF-8: Claude Code sendet UTF-8, die Windows-Konsolen-Codepage darf nicht greifen.
+        daten = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        if not isinstance(daten, dict):
+            raise ValueError("Eingabe ist kein JSON-Objekt")
+        if daten.get("stop_hook_active") is True:
+            return 0  # kein zweiter Block (Plan W2, Schleifenschutz)
+        text = daten.get("last_assistant_message")
+        if not isinstance(text, str) or not text.strip():
+            pfad = daten.get("transcript_path")
+            if not isinstance(pfad, str) or not pfad:
+                _hinweis("kein last_assistant_message und kein transcript_path")
+                return 0
+            text = _text_aus_transkript(pfad)
+        if text and trifft(text):
+            _log_block(daten.get("session_id"))
+            sys.stdout.write(json.dumps({"decision": "block", "reason": BEGRUENDUNG}))
+            sys.stdout.flush()
+    except Exception as fehler:
+        _hinweis(fehler)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

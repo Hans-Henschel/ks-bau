@@ -1,0 +1,29 @@
+---
+name: Welle-Durchzieh-Disziplin — Durchziehen statt Aufschieben, nicht künstlich aufteilen
+description: Vorhaben in einer Session durchziehen statt in Folge-Sessions verlagern, soweit die Bestandteile nach der Triage des Kerns `muss` sind — das Produkt entwickelt sich schnell, aufgeschobene `muss`-Dinge verstopfen nur die To-Dos.
+type: feedback
+originSessionId: 0032c231-e8fe-423e-b96a-b24ec860b13a
+lagen:
+  - Bei Plan der in Phasen zerfällt
+bindung: P2
+maschinell geprüft: ""
+---
+
+Vorhaben die in einer Session angegangen werden, werden auch in dieser Session durchgezogen — nicht „Phase 2 schieben wir auf die nächste Runde"; durchgezogen wird, was nach der Bestandteil-Triage des Kerns `muss` ist (`AGENTS.md:50`: `soll` wird mit Trigger geparkt, `kann` verworfen). Das Produkt entwickelt sich schnell, und jeder aufgeschobene `muss`-Punkt verstopft die To-Do-Liste ohne Mehrwert.
+
+**How to apply:**
+- Wenn ein Plan natürlich in Phasen zerfällt: alle Phasen vorschlagen, die nach der Triage `muss` sind (`soll`-Phasen mit Trigger parken, `kann`-Phasen verwerfen, `AGENTS.md:50`), nicht nur Phase 1 mit „Phase 2 machen wir dann".
+- Bei „Go" auf einen Mehrphasen-Plan: die Phasen des Plans durchziehen ohne weitere Rückfragen zwischen den Phasen. Ändert eine Phase ihren Scope inhaltlich, entscheidet das Set selbst und macht die Änderung als Scope-Änderung sichtbar (`AGENTS.md`, P0 „Scope-Änderung ist sichtbar und muss markiert werden"); sie geht nicht als Frage an Hans.
+- Ausnahmen nur bei echten Grund-Problemen: Kontext-Halte-Schwelle erreicht (Halt 7, Kern `AGENTS.md:22`), neuer Befund der den Scope sprengt (das Set entscheidet rein, verworfen oder geparkt und markiert es, Kern `AGENTS.md:60`), Blocker der auf Hans-Entscheidung wartet (nur ein Halt der Halte-Liste, `AGENTS.md:14`), ein Bestandteil, den die Triage als `soll` (parken mit Trigger) oder `kann` (verwerfen) einstuft (`AGENTS.md:50`). Nicht „zur Sauberkeit getrennt".
+- Gilt auch für: „das ist separate Knowledge-Arbeit" / „das ist ein eigener Bau" — wenn der Zusammenhang da ist und Hans nicht explizit trennt, nicht künstlich aufteilen.
+
+**Herkunft (ungeprüfte Praxis, 2026-05-22):**
+Alter Wortlaut der description (W6-E3b 2026-11-30): „Vorhaben in einer Session durchziehen statt in Folge-Sessions verlagern — das Produkt entwickelt sich schnell, aufgeschobene Dinge verstopfen nur die To-Dos. Plus Folge-Punkte aus Sub-Berichten gehören in die laufende Welle, nicht in Park-Stapel. Plus Welle-by-Welle-Modus ohne Mega-Plan-Doc. Plus Mini-Welle-First-Disziplin in Initial-Phasen neuer Initiativen. Konsolidiert 2026-05-22 (W-Disz-4a).“ (Die zusätzlichen Zusagen stehen im Regeltext nicht.)
+Alter Wortlaut der How-to-apply-Zeile (widerspricht dem Kern: eine Scope-Änderung entscheidet das Set, sie wird nicht Hans zur Antwort vorgelegt): „durchziehen ohne weitere Rückfragen zwischen den Phasen, es sei denn eine Phase ändert ihren Scope inhaltlich.“
+Alter Wortlaut von `name` (Ausnahme (a); die Zusagen „Park-Kultur“, „Anti-Zerfaserung“, „Mini-Welle-First“ stehen im Regelteil nicht, siehe description-Zeile oben): „Welle-Durchzieh-Disziplin — Durchziehen, keine Park-Kultur, Anti-Zerfaserung, Mini-Welle-First“.
+Abgelöst am 2026-12-02 (W8), Grund: Halt 7 gilt bei erreichter Kontext-Halte-Schwelle, nicht erst bei vollem Kontextfenster (`sed -n 22p AGENTS.md`: „(7) Kontext-Halte-Schwelle erreicht“; Absatz „Kontext-Füllstand“: „Halte-Schwelle (heute 65 %)“); alter Wortlaut: „Ausnahmen nur bei echten Grund-Problemen: Context-Window voll (Halt 7, Kern `AGENTS.md:22`), neuer Befund der den Scope sprengt (das Set entscheidet rein, verworfen oder geparkt und markiert es, Kern `AGENTS.md:60`), Blocker der auf Hans-Entscheidung wartet (nur ein Halt der Halte-Liste, `AGENTS.md:14`).“
+Abgelöst am 2026-12-02 (W8), Grund: F1/K: „durchziehen“ ließ die Bestandteil-Triage des Kerns (`sed -n 50p AGENTS.md`: nur `muss` geht in den Bau, `soll` wird mit Trigger geparkt, `kann` verworfen) aus; alter Wortlaut: „description: Vorhaben in einer Session durchziehen statt in Folge-Sessions verlagern — das Produkt entwickelt sich schnell, aufgeschobene Dinge verstopfen nur die To-Dos.“
+Abgelöst am 2026-12-02 (W8), Grund: F1/K: Pauschale ohne die Bestandteil-Triage des Kerns (`sed -n 50p AGENTS.md`: nur `muss` geht in den Bau, `soll` wird mit Trigger geparkt, `kann` verworfen); alter Wortlaut: „Vorhaben die in einer Session angegangen werden, werden auch in dieser Session durchgezogen — nicht „Phase 2 schieben wir auf die nächste Runde". Das Produkt entwickelt sich schnell, und jeder aufgeschobene Punkt verstopft die To-Do-Liste ohne Mehrwert.“
+Abgelöst am 2026-12-02 (W8), Grund: F1/K: „alle Phasen“ ohne die Bestandteil-Triage des Kerns (`sed -n 50p AGENTS.md`: nur `muss` geht in den Bau, `soll` wird mit Trigger geparkt, `kann` verworfen); alter Wortlaut: „Wenn ein Plan natürlich in Phasen zerfällt: alle Phasen vorschlagen, nicht nur Phase 1 mit „Phase 2 machen wir dann".“
+Abgelöst am 2026-12-02 (W8), Grund: F1/K: gleicher Bezug, der Plan enthält nach der Triage nur `muss`-Phasen (`AGENTS.md:50`); alter Wortlaut: „Bei „Go" auf einen Mehrphasen-Plan: durchziehen ohne weitere Rückfragen zwischen den Phasen.“
+Abgelöst am 2026-12-02 (W8), Grund: F1/K: die Ausnahmenliste ließ die Triage-Ausnahme des Kerns aus (`AGENTS.md:50`); alter Wortlaut: „Ausnahmen nur bei echten Grund-Problemen: Kontext-Halte-Schwelle erreicht (Halt 7, Kern `AGENTS.md:22`), neuer Befund der den Scope sprengt (das Set entscheidet rein, verworfen oder geparkt und markiert es, Kern `AGENTS.md:60`), Blocker der auf Hans-Entscheidung wartet (nur ein Halt der Halte-Liste, `AGENTS.md:14`).“

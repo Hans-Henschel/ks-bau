@@ -1,0 +1,5111 @@
+{
+ "zaehler_stand": "zaehler_vorher.json",
+ "klassen_legende": {
+  "(i)": "fester Werkstatt-/Hauptordner-Pfad als Vorgabe (Code)",
+  "(ii)": "Papier-Pfad im Code (Konstante/Verknuepfung), heuristisch relativ zur Repo-Wurzel",
+  "(iii)": "nur Kommentar/Docstring/Text",
+  "(iv)": "Test-Fixture/Test-Literal",
+  "(v)": "K4-Schutzpfad",
+  "(vi)": "unklar"
+ },
+ "klassifikation_methode": "tokenize (py): Kommentar/Docstring=(iii); String in Code: scripts G:=(i), Papier=(ii); tests: Papier+__file__-Wurzel-Datei=(ii) sonst (iv); Nicht-py=(iii) (hooks/tests/*.sh=(iv)); je Datei hoechste Klasse (i>ii>vi>iv>iii)",
+ "dateien": {
+  ".claude/settings.json": {
+   "klasse": "K4/K1-Config",
+   "arten": [
+    "hook_werkstatt",
+    "werkstatt_literal"
+   ]
+  },
+  ".gitattributes": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  ".github/actions/ks-runner-python/action.yml": {
+   "klasse": "(iii)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  ".github/workflows/ks-gate-push.yml": {
+   "klasse": "(iii)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  ".github/workflows/ks-herzschlag.yml": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "self_hosted"
+   ]
+  },
+  ".github/workflows/ks-modell-hinweise.yml": {
+   "klasse": "(iii)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  ".github/workflows/ks-mutation-trend.yml": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  ".github/workflows/ks-papier.yml": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "self_hosted"
+   ]
+  },
+  ".github/workflows/ks-schwer-messung.yml": {
+   "klasse": "(iii)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  ".github/workflows/ks-tests-pc.yml": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "self_hosted",
+    "werkstatt_literal"
+   ]
+  },
+  ".github/workflows/ks-vortest.yml": {
+   "klasse": "(iii)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  ".github/workflows/ks-wartet-marke.yml": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "self_hosted"
+   ]
+  },
+  ".gitignore": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  ".gitleaksignore": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  ".opencode/agent/ks-code-auditor.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  ".opencode/agent/ks-recon-historie.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  ".opencode/agent/ks-steuer.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  ".opencode/plugins/ks_wieder.js": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  ".pi/extensions/ks_sitzung.js": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  ".pre-commit-config.yaml": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "AGENTS.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "agents/_subagent_briefing_reminder.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "config/langstack_ernte_urteil.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "config/mutation/schrumpf_pruefung.toml": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "config/mutation/ticket_sitzung.toml": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "config/mutation/welle_merge_schmal.toml": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "config/mutation/welle_merge_voll.toml": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "config/otel_collector.yaml": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/decisions/README.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/decisions/adr_schlank_e2_github_einziger_schreiber.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/decisions/adr_schlank_e4_wegwerf_ordner.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/decisions/adr_schlank_e5_merge_queue.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_Bausystem-Kartierung-2026-09.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_Codex_AutoReview.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_Fremd-Integritaet.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_Graph-Betriebsbeobachtung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_LLM-Neutralitaet_Landkarte.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_Mitschrift-Vertrag.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_Modell-Kategorien-v0.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_Park-Register.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_Pruefer-Auswahl-und-Wechsel.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_RTS-BR_Spieltest-Vorlage.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_Renovierung-Rahmen.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_Riegel_Fremdloesungs-Nachweis.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_Riegel_IST-Lage.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_Runner-Zustand.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_Runtime-Artefakte-und-Doc-Fluss.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-BAUMODELLWAHL-01_Runner-Kartierung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-BAUSYSTEM-01_E3-Messung-Handarbeit.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-BAUSYSTEM-01_E3-Messung-zaehlbare-Sorten.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-BAUSYSTEM-01_Zielort-Entscheid.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-BENCH-01_CLI-Betrieb.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-CONTROLPLANE-01_Landkarte.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "self_hosted",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-HERKUNFT-01_Grenzwert-Messung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-HERKUNFT-01_Herkunfts-Messung-1.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-HERKUNFT-01_Herkunfts-Messung-2.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-HERKUNFT-01_Waechter-Historie.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-KREISERKENNUNG-01_Kontra-Pruefung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-KREISERKENNUNG-01_Kontra-Urteile.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-LANGSTACK-01_Historie-und-Drift.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-LANGSTACK-01_Opencode-Messungen.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-LANGSTACK-01_Pruefdaten-Auswertung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-LANGSTACK-01_Soll-Ist-Landkarte.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-MODELLWAHL-01_Auswahl-Listen-und-Modelltausch.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-MODELLWAHL-01_opencode-Provider-und-Preise.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-NEUTRAL-01_CLI-Landkarte.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-NEUTRAL-01_Enforcement-Matrix.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-NEUTRAL-01_Router-Vertrag.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-NEUTRAL-01_ks-gate-Architektur.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-PCLAST-01_Lastmessung-Quellen.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-PCLAST-01_Testbaum-Erfassung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-SETWEGE-01_W6-Ausnahmen.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-TESTGATE-01_Ausgangslage-2026-08-16.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-TESTGATE-01_Eichung-2026-08-17.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-TESTGATE-01_Messung-2026-08-28.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_SYS-TRIAGE-01_Notwendigkeits-Marke.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_Ticketzeilen-Vertrag.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/referenz/REFERENZ_W-NEU-5_Codex-Hook-Enforcement.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/referenz/REFERENZ_Wurzel-Vertrag.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/tech/LIESMICH_runtime.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/SCRIPTS.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "self_hosted",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/tech/scripts/10c_4_papier_umzug.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/10e_regeln_index.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/10f_brief_preflight.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11_wurzeln.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/tech/scripts/11c_3_board_abgleich.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11c_4_nachzug.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11c_5_tempo_ableitung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11c_8_orca_ticket.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11c_ticket_sitzung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11d_testgate_schalter_entfernt_mit_w_testgat.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11f_kontext_fuellstand.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11g0_programm_inventar_und_neuerungen.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11g_worker_aufraeumen.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11h_worker_start.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11l_2_quarantaene_eintrag.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11l_worker_wackler.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11m_worker_pakete.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11n_worker_newsfeed.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11o_worker_regeln.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11p_startkoordination.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11q_wartezeit_auswertung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/11s_mutation_trend.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/12_befunde.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/12a_befunde_schutz.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/12b_gobias_messung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/12c_tempo_lauf.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/tech/scripts/12d_pruefer_messung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/15_ci_skripte_des_github_testlaufs.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "self_hosted"
+   ]
+  },
+  "docs/tech/scripts/15f0_ks_burst.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/16_herzschlag.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "self_hosted",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/tech/scripts/1c_code_bild.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/2_secret_scan.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/3c_helferstart_erinnerung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/3d_einordnung_waechter.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/4_git_merge_lock_orchestrierung_sys_03b_sy.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/5_hygiene_checks.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/tech/scripts/7_ledger_schnitt_entfernt_mit_r6_1980.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/8_gegencheck.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/8b_kontra.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/9_build.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/tech/scripts/9b_anbieter_handweg_stillgelegt.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/worker/bots/ks-chef.SOUL.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/worker/bots/ks-spaeher.SOUL.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/worker/bots/ks-waechter.SOUL.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/worker/deadcode.task.xml": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/worker/herzschlag_anmeldung.task.xml": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "docs/worker/neuerungen.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/worker/neuerungen.task.xml": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/worker/newsfeed.quellen_bericht.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/worker/newsfeed.task.xml": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/worker/pakete.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/worker/pakete.task.xml": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/worker/pr-tag.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/worker/pr-tag.task.xml": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/worker/regeln.task.xml": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/worker/systemzustand.task.xml": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/worker/vorschlaege.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "docs/worker/vorschlaege.task.xml": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/worker/wackler.task.xml": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "docs/worker/zeitplan.json": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "opencode.json": {
+   "klasse": "K4/K1-Config",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "regeln/_wegweiser/bei-plan-doc-pflege-bauplan-konzept-memo.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/_wegweiser/bei-werkzeug-shell-und-git-nutzung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "regeln/_wegweiser/bevor-ein-bau-plan-an-hans-geht.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-auditor-lauf-pruefung/feedback_audit_pflicht_nicht_umgehen.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-bild-und-video-generierung-modellkarten-clips/project_zwei_magnific_konten_2026-10-30.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-kontext-fuellstand-und-compact/feedback_kalibrierung_darf_verfallen_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-konzept-und-planungsarbeit/feedback_drift_signal_docs_lesen_entwirren_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-konzept-und-planungsarbeit/feedback_gross_zu_klein.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-konzept-und-planungsarbeit/feedback_inhalt_vs_mechanik_blocker_2026-10-23.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-konzept-und-planungsarbeit/feedback_konzeptphase_immer_subs_2026-09-11_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-konzept-und-planungsarbeit/feedback_scope_disziplin_kein_overengineering.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-konzept-und-planungsarbeit/feedback_standalone_mockups_self_contained_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-konzept-und-planungsarbeit/feedback_subagent_doppelpack_vor_konzept.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-konzept-und-planungsarbeit/regel_fremdloesung_vor_eigenbau_2026-11-15_ticket-1978.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-messungen-spikes-und-belegen/feedback_kontingent_kein_messargument_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-messungen-spikes-und-belegen/feedback_n1_fehlschlag_kein_faehigkeitsurteil_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-modell-runner-und-pruefer-wahl/feedback_cli_modell_liste_aus_registry_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-modell-runner-und-pruefer-wahl/feedback_codex_baut_regel_war_plugin_regel_2026-09-11_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-modell-runner-und-pruefer-wahl/feedback_codex_gegencheck_default_2026-09-11_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-modell-runner-und-pruefer-wahl/feedback_modell_mix.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-modell-runner-und-pruefer-wahl/feedback_modellwahl_unbelegt_sofort_recherchieren_2026-09-19.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-modell-runner-und-pruefer-wahl/feedback_pairings_aufruf_name_entfernt_fail_closed_2026-09-19.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-orientierung-im-projekt-setup-strategie-hintergrund/project_kalter_stern_setup.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_abschluss_marker_arbeit_nicht_initiative_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_append_tabelle_ganz_lesen_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_bauplan_doc_vor_bau_nicht_nur_chat_2026-09-11_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_bugs_in_baupline.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_doc_pflege_sync_main_zuerst_2026-09-11_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_docs_querverlinken_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_konzept_bauliste_pflicht.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_menschen_lesbarkeit_erste_prio_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_pflicht_dokupflege_nicht_optional_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_plan_doc_skelett_erst_ziehen_2026-09-10.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_ideen_lebenszyklus_referenz_ernte_2026-11-15_ticket-1978.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_ziel_karte_beispiele_abnahme_2026-11-15_ticket-1978.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-regel-kern-und-memory-pflege/reference_ks_enforcement_surface_2026-09-11_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "regeln/bei-regel-kern-und-memory-pflege/regel_prioritaeten_skala_p0_p3_2026-11-15_ticket-1978.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-regel-kern-und-memory-pflege/regel_regeln_schreiben_kopf_kern_aufnahme_2026-11-15_ticket-1978.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-schnittstellen-architektur-bauten/feedback_brainstorming_vor_feature.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-schnittstellen-architektur-bauten/feedback_echte_schemas_und_pruefmassstab_2026-10-23.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-schnittstellen-architektur-bauten/feedback_recherche_first_bei_api_specs.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-schnittstellen-architektur-bauten/feedback_umzug_geteilte_ablage_merkmals_suche_2026-11-15_ticket-1980.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-scope-verletzungen-1-subagent-verstoss/feedback_scope_signal_ernstnehmen.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-scope-verletzungen-1-subagent-verstoss/regel_pannenhilfe_2026-11-27_ticket-1729.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-skill-edits/feedback_hook_text_lauf_pruefen_2026-11-15_ticket-1980.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "regeln/bei-skill-edits/feedback_skill_edit_braucht_explizite_anweisung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-skill-edits/regel_skill_inhaltsregeln_on_demand_2026-11-15_ticket-1978.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-skript-und-pruefer-bau/feedback_fallback_philosophie.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-skript-und-pruefer-bau/feedback_helper_skript_encoding_konvention.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-skript-und-pruefer-bau/feedback_invarianz_test_treibt_echten_ablauf_2026-11-15_ticket-1980.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-skript-und-pruefer-bau/feedback_total_guard_log_absturzsicher_2026-11-15_ticket-1980.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-status-berichten-nach-tasks/feedback_keine_session_ende_vorschlaege.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-stopp-zusammenfassung-welle-bilanz-an-hans/feedback_welle_bilanz_an_hans.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-test-empfehlungen-fuer-hans/feedback_keine_test_erinnerungen.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-werkzeug-shell-und-git-nutzung/feedback_hauptordner_nie_handedit.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "regeln/bei-werkzeug-shell-und-git-nutzung/feedback_kein_git_restore_bei_fehler.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-werkzeug-shell-und-git-nutzung/feedback_spawn_task_verbot.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bei-werkzeug-shell-und-git-nutzung/project_writers_room_ordner_kein_ks_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "regeln/bei-werkzeug-shell-und-git-nutzung/reference_cli_headless_stdin_devnull_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bevor-ein-bau-plan-an-hans-geht/feedback_gegencheck_abbruchgrenze_2026-09-11_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bevor-ein-bau-plan-an-hans-geht/feedback_hans_vorlage_einschaetzung_statt_diff_2026-10-08.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bevor-ein-bau-plan-an-hans-geht/feedback_zeitplanung_empirie_pflicht.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bevor-ein-bau-plan-an-hans-geht/feedback_zwei_ebenen_immer_im_hauptchat.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bevor-ein-bau-plan-an-hans-geht/regel_plan_gegencheck_ablauf_2026-11-15_ticket-1978.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bevor-ein-subagent-gebrieft-wird/BAUKLASSEN.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bevor-ein-subagent-gebrieft-wird/feedback_alter_zustand_im_selben_bau_korrigieren_2026-11-15_ticket-1980.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bevor-ein-subagent-gebrieft-wird/feedback_brief_kompaktheit.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bevor-ein-subagent-gebrieft-wird/feedback_keine_pflaster_niemals_still.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bevor-ein-subagent-gebrieft-wird/feedback_konzept_doc_mockup_volltext_pflicht_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/bevor-ein-subagent-gebrieft-wird/regel_bau_phasen_start_preflight_dispatch_2026-11-15_ticket-1978.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/plan_doc_hausordnung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/router_fuetter_fleet.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/uebergabe-zwischen-ticket-sitzungen/regel_abschluss_halt_nachzug_main_2026-11-15_ticket-1978.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/vor-jedem-bau-schritt-ueberhaupt/feedback_autonomer_bau_modus.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/vor-jedem-bau-schritt-ueberhaupt/regel_bau_weg_ticket_graph_2026-11-15_ticket-1978.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/vor-jedem-bau-schritt-ueberhaupt/regel_pruef_stufe_2026-11-19_ticket-2595.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/vor-jedem-bau-schritt-ueberhaupt/regel_session_start_ende_rehydrate_2026-11-15_ticket-1978.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "regeln/vor-jedem-bau-schritt-ueberhaupt/regel_ticket_start_auftrag_mini_2026-11-15_ticket-1978.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/vorlage_bauplan_header.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/vorlage_treue_pruefung.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/feedback_disziplin_pflege.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/feedback_sub_bericht_zuerst_datei_2026-09-06.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/feedback_subagent_health_monitoring_2026-09-09_claude-ext.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/regel_lauf_protokoll_pruef_runden_2026-11-15_ticket-1978.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "requirements-stack.txt": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "ruff_neue_funde.toml": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/adapter_puls.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/befunde.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/befunde_schutz.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/beispiel_vergleich.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/bench/README.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/bench/gobias/gobias_messung.py": {
+   "klasse": "(i)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/bench/pruefreihe2/lokal_server_start.ps1": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/bench/pruefreihe2/pruefgut_bau.py": {
+   "klasse": "(i)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/bench/pruefreihe2/pruefgut_kern.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/bench/pruefreihe2/r1_start.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/bench/regelwirkung/README.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/bench/tempo_1169/tempo_lauf.py": {
+   "klasse": "(i)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/bench_live_record.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/bench_live_replay_validator.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/bench_live_review_record.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/bench_live_schema.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/brief_preflight.py": {
+   "klasse": "(i)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/build.py": {
+   "klasse": "(i)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/ci_testliste_vergleich.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/ci_testweg.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "scripts/classifier.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/clean_child_env.py": {
+   "klasse": "(i)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/cli_adapter.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/code_bild.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/code_eingang_docs.json": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/code_root.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/cost_render.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/docwacht_bauplan_waechter.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/einordnung.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/eskalation.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/fenster_messen.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/fenster_pruefung.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/gate_vorflug.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/gate_vorflug_backtest.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/go_sichtung_lauf.py": {
+   "klasse": "(i)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/graph_prototype_w_graph2.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/graph_starter.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/herzschlag.py": {
+   "klasse": "(i)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/herzschlag_runner.py": {
+   "klasse": "(i)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/holdout_probe.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/hooks/_shell_write_scan.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/hooks/checks/kern_budget.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/hooks/checks/secret.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/hooks/codex_gate_adapter.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/hooks/deny_policy.json": {
+   "klasse": "K4/K1-Config",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/hooks/helferstart_erinnerung.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/hooks/pi_gate_adapter.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/hooks/ruhig_marke.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/hooks/selbstanklage_waechter.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/hooks/tests/test_generate_deny_policy.sh": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/hooks/tests/test_pi_gate_adapter.sh": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/hooks/tests/wrapper_canary.sh": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/hygiene_checks.py": {
+   "klasse": "(i)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/job_messung.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/kontra.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/ks_bau_lauf_messung.py": {
+   "klasse": "(i)",
+   "arten": [
+    "papier_verweis",
+    "self_hosted",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/ks_bau_strace_auswertung.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/langfuse_bewertung.py": {
+   "klasse": "(i)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/langstack_probe.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/lastsicht.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/main_read.py": {
+   "klasse": "(i)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/model_registry.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/modellkarte_waechter.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/nachzug.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/orca_ticket.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/papier_check.py": {
+   "klasse": "(i)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/papier_pfade.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/papier_umzug.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/park_wiedervorlage.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/pfadliste.py": {
+   "klasse": "(i)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/plan_fingerprint.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/po_auszaehlung/README.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/po_auszaehlung/po_analyse_f/img2.py": {
+   "klasse": "(i)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/po_auszaehlung/po_analyse_f/img4.py": {
+   "klasse": "(i)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/po_auszaehlung/po_analyse_f/img5.py": {
+   "klasse": "(i)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/po_auszaehlung/po_analyse_f/img6.py": {
+   "klasse": "(i)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/po_auszaehlung/po_analyse_f/img7.py": {
+   "klasse": "(i)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/praxis_lauf.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/prozess_kennung.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/pruef_freigabe.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/pruefer_messung.py": {
+   "klasse": "(i)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/quarantaene_eintrag.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/regeln_index.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/regeln_quellen/MEMORY_archiv.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/rot_vor_gruen.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/ruhe.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/runner_namen.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "scripts/runner_zustand.py": {
+   "klasse": "(i)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/schlank_messung.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "self_hosted"
+   ]
+  },
+  "scripts/schwer_messung.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "scripts/secret_scan.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/session_label.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/set_schalter.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/startkoordination.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/tempo_ableitung.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/testgate.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/testgate_klassen.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/ticket_sitzung.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/welle_stats_aggregator.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/worker_deadcode.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/worker_neuerungen.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/worker_newsfeed.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/worker_pakete.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/worker_regeln.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/worker_runner.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "scripts/worker_systemzustand.py": {
+   "klasse": "(i)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/worker_wackler.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "scripts/wurzeln.py": {
+   "klasse": "(i)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "scripts/zu_hans.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/_fenster_schutz.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/_startzaehler/spawn_benchmark.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/_startzaehler/start_kosten.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/_startzaehler/zaehle.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/conftest.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/fixtures/bauplaene_testdaten/KONZEPT_Beleg_Heimat.md": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/fixtures/bauplaene_testdaten/PLAN_W-PR2-R1.md": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/fixtures/bauplaene_testdaten/SYS-LERNSCHLEIFE-01_vergleich_faelle.yaml": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/fixtures/bauplaene_testdaten/liste_w-abbau-11.txt": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/fixtures/ci_testweg/run42498213290_jobs.json": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/fixtures/ci_testweg/run42687992336_jobs.json": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/fixtures/ci_testweg/run42937970910_jobs.json": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/fixtures/pi_probe/e0_m4_selected.jsonl": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/fixtures/t5e6_doc_kopien/BAUPLAN_SYS-BEFUNDAKTEN-01.md": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/fixtures/t5e6_doc_kopien/BAUPLAN_SYS-ENF-01_enforcement-haertung.md": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/fixtures/t5e6_doc_kopien/BAUPLAN_SYS-GRAPH-INBETRIEBNAHME-01.md": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/fixtures/t5e6_doc_kopien/BAUPLAN_SYS-LANGSTACK-01.md": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/fixtures/t5e6_doc_kopien/BAUPLAN_SYS-PLANORDNUNG-01.md": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/fixtures/t5e6_doc_kopien/HERKUNFT.md": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/fixtures/t5e6_doc_kopien/Kalter_Stern_Erledigt_Archiv.md": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/fixtures/t5e6_doc_kopien/Kalter_Stern_Fahrplan_v26.md": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/fixtures/t5e6_doc_kopien/MEMO_Bau-Fehlerbilder.md": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/fixtures/t5e6_doc_kopien/MEMO_Pruefer-Ausfaelle.md": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/fixtures/t5e6_doc_kopien/RENOVATION_PLAN_6df88e3bf.md": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/fixtures/worker_deadcode/dead.txt": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/fixtures/worker_systemzustand/prom_disk_free.json": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/fixtures/worker_systemzustand/prom_disk_size.json": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/fixtures/worker_systemzustand/runners_repo.json": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/fixtures/worker_wackler/annotations_lost.json": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/fixtures/zaehlung_tickets.json": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/fixtures/zaehlung_tickets_fix.json": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/opencode_alltag.test.mjs": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_adapter_puls.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_agy_hooks_e712d.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_akten_union.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_bau_system_sperre.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_befunde.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_befunde_fremdrepo.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_befunde_graph.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_befunde_ticketweg.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_beispiel_vergleich_fremdrepo.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_beispiele_938_leerlauf.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_beispiele_sys_angebot_03.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_beispiele_sys_landeakte_01.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_beispiele_sys_schlank_01_papier_ordnung.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_beispiele_sys_sichtbarkeit_01_w2.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_beispiele_sys_zeilenzeiger_wacht_01_w3.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_beispiele_w_abbau_6.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_beispiele_w_testgate_lokal_abbau.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_beispiele_w_zielbild_ort_1.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_bench_backfill_aggregate.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_bench_live.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_bench_live_hashchain.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_bench_live_outbox.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_bench_live_review_record.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_bench_rec_from_tally.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_brief_preflight.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_brief_preflight_l6.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_brief_preflight_l6_zusatz.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_build.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_build_pi_a6_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_ci_nur_docs.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_ci_tests_vergessen.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_ci_testweg.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/test_ci_testweg_e6_beispiele.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/test_clean_child_env.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_cli_adapter.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_cli_adapter_pi.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_cli_adapter_trace.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_cockpit_pruefen.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_cockpit_seite.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_code_bild.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_codex_disziplin_adapter.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_disziplin_hook_bedingung.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_disziplin_hook_ticket_pfade.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_doc_paths.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_doc_tor_exitcode.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_docpush.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_docwacht_bauplan_waechter.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_docwacht_bauplanform.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_docwacht_bw4_verdrahtung.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_docwacht_bw5_verdrahtung.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_docwacht_bw5b_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_docwacht_uebersicht_grob_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_einordnung.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_einordnung_waechter.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_fenster_messen.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_fenster_pruefung.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_gegencheck.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_gl12_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_gl2e_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_gl5_vortest_weg.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/test_gl5_vortest_workflow.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/test_gobias_messung.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_graph_abschluss_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_beispiel_kette_bau.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_e13_rundenbrief_preflight.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_halte_tafel_beispiele_abnahme_t3056.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_hinweis_teilende.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_lauf_ueberlebt_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_pflege01_e1_beispiele.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_pflege01_g11_g13_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_pflege02_e3_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_pflege_fgh_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_plandoc_node.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_prototype_w_graph2.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_graph_reclaim_nach_tod_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_reibung_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_runner_rot_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_starter.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_graph_steuer_profil.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_stufe1_e3_plannode.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_graph_stufe1_e4_invarianten.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_stufe1_e5_freigabe.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_graph_stufe2_e1_bauausgabe.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_stufe2_e2_rueckkanal.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_stufe2_e3_laufzeit.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_teile_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_telemetrie.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_graph_treue_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_herzschlag.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/test_herzschlag_runner.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_holdout_probe.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_hygiene_checks.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_kernumbau3_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_kernumbau_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_konten_ausschluss_3360.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_kontra.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_ks_bau_lauf_messung.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "self_hosted",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_ks_bau_strace_auswertung.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_langstack_probe.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_lastsicht.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_mainfolder.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_modell_hinweise_cockpit_beispiele.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/test_monitoring_gruppen.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_nachzug.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_namensliste_register_konsistenz.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_neue_funde_linter.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_oc_disziplin_reminder.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_oc_kontext_melder.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_orca_ticket.py": {
+   "klasse": "(vi)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_orca_ticket_doppel.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_otel_collector.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_papier_pfad_nur_neu.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_papier_umzug.py": {
+   "klasse": "(vi)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_papier_vorhaben_e3a.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_papier_vorhaben_e3a_nachbesserung.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_park_wiedervorlage.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_pc_aus_beispiele_w_autoaus_05.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_pc_aus_fenster.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_pc_aus_wenn_fertig.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_pe6_workspace_achse.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_pi_a9_a10_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_pi_gate_adapter_shell.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_pi_sitzung.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_popup_block.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_pr2_r1_start.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_praxis_lauf.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_pruefer_luna_3360.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_pruefreihe2_pruefgut.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_quittung_1528_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_qwen_1292_gegenueberstellung.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_regelkarte_w_rk_2_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_regelkarte_w_rk_3_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_regelkarte_w_rk_4_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_regelkarte_w_rk_5_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_regeln_index.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_rueckbau01_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_ruhe.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_runner_namen.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_s1a2_kennung.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_schlank_messung.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/test_schlank_w1_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_schlank_w2_landung.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/test_schlank_w3_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_schlank_w3_landen.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_schlank_w4_schalterwirkung.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_schliessen_praxis_lauf.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_schrumpf_pruefung.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_selbstanklage_waechter.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_session_label.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_set_schalter.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_t2019_beispiele.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_t2304_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_t2304_w11_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_t2304_w11b_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_t2304_w2_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_t2304_w3_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_t2304_w5_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_testbau_w2_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_testbau_w3_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_testbau_w3b_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_testgate_klassen_schwer.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/test_testgate_klassen_umkehr.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_testgate_listenwaechter.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_ticket_sitzung.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_ticket_sitzung_fremd.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_ticket_sitzung_l5.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_ticket_sitzung_planerkennung.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_ticket_sitzung_weg_pruefen.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_ticketweg_e4.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_urteil_zaehlung_t3291.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_vortest_hook.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_w3_kopf_zustand.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_w4_konzept_planform.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_w5_pruef_kommentar.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_w7_prozess_papier_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_w_abbau_10_namen.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_w_abbau_11_sets.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_w_agy_erlaubnis_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_w_agy_neon_reihenfolge.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_w_haerte_a_papiere_umzug.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_w_prf_freigabe_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_w_rg_9_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_wackler_w1_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_wackler_w2_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_wackler_w4_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_wackler_w7a_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_welle_bilanz.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_wht6_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_worker_automationen.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_worker_deadcode.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_worker_neuerungen.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_worker_neuerungen_beispiele.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_worker_neuerungen_fix2_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_worker_newsfeed.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis",
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_worker_newsfeed_auftrag.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_worker_newsfeed_stufen.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_worker_pakete.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_worker_pr_tag.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_worker_programm_liste_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_worker_regeln.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_worker_regeln_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_worker_runner_t3028.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "self_hosted"
+   ]
+  },
+  "tests/test_worker_start_gekapselt.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_worker_systemzustand.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_worker_urteile.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_worker_w11fix_eingeschraenkt_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_worker_wackler.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_wurzeln.py": {
+   "klasse": "(iv)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tests/test_zielfaden_w1.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_zielfaden_w3h_fest_beispiele.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tests/test_zielfaden_w4_beispiele.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tools/cockpit/pruefen_e15.py": {
+   "klasse": "(ii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tools/lern_vergleich/anbindung.py": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tools/monitoring/README.md": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis",
+    "self_hosted",
+    "werkstatt_literal"
+   ]
+  },
+  "tools/monitoring/grafana/dashboards/provider.yaml": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tools/monitoring/grafana/einrichten_clickhouse.ps1": {
+   "klasse": "(iii)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  },
+  "tools/monitoring/prometheus/ks_gruppen.rules.yml": {
+   "klasse": "(iii)",
+   "arten": [
+    "papier_verweis"
+   ]
+  },
+  "tools/po_kontext_messung/e6_messung.py": {
+   "klasse": "(i)",
+   "arten": [
+    "werkstatt_literal"
+   ]
+  }
+ },
+ "teilbaeume": [
+  {
+   "teilbaum": "2.2-K4 Harness-Config (settings.json, deny_policy.json, opencode.json)",
+   "etappe": "2.2",
+   "halt4": true,
+   "muster": "K4-Zeilen unveraendert (deny_policy:45,47,51; settings:16; opencode:38); K1 deny_policy:60 + settings:18 + 19 Hook-command-Aufrufe und opencode:55-57 auf $CLAUDE_PROJECT_DIR/systemorte() umstellen; Deny-Test",
+   "risiko": "hoch (Sperrwirkung)",
+   "dateien": [
+    ".claude/settings.json",
+    "opencode.json",
+    "scripts/hooks/deny_policy.json"
+   ],
+   "n": 3
+  },
+  {
+   "teilbaum": "2.2-H Hooks (scripts/hooks/*)",
+   "etappe": "2.2",
+   "halt4": true,
+   "muster": "Kommentar/Text neutralisieren; .sh-Tests: Literal ist Test-Eingabe (bleibt oder wird aus Variable gebaut)",
+   "risiko": "mittel (Hook-Kette), meist nur Kommentare",
+   "dateien": [
+    "scripts/hooks/_shell_write_scan.py",
+    "scripts/hooks/checks/kern_budget.py",
+    "scripts/hooks/checks/secret.py",
+    "scripts/hooks/codex_gate_adapter.py",
+    "scripts/hooks/helferstart_erinnerung.py",
+    "scripts/hooks/pi_gate_adapter.py",
+    "scripts/hooks/ruhig_marke.py",
+    "scripts/hooks/selbstanklage_waechter.py",
+    "scripts/hooks/tests/test_generate_deny_policy.sh",
+    "scripts/hooks/tests/test_pi_gate_adapter.sh",
+    "scripts/hooks/tests/wrapper_canary.sh"
+   ],
+   "n": 11
+  },
+  {
+   "teilbaum": "2.2-A scripts Klasse (i) feste Werkstatt-/Hauptordner-Vorgabe",
+   "etappe": "2.2",
+   "halt4": false,
+   "muster": "G:-Vorgabe -> wurzeln.systemorte()/papier_root()/workspace_root; Default aus KS_SYSTEM_ORT; Papier-Konstante -> papier_root() / \"docs/...\"",
+   "risiko": "hoch (Verhalten aendert sich, z.B. herzschlag*, brief_preflight, main_read, runner_zustand, build)",
+   "dateien": [
+    "scripts/bench/gobias/gobias_messung.py",
+    "scripts/bench/pruefreihe2/pruefgut_bau.py",
+    "scripts/bench/tempo_1169/tempo_lauf.py",
+    "scripts/brief_preflight.py",
+    "scripts/build.py",
+    "scripts/clean_child_env.py",
+    "scripts/go_sichtung_lauf.py",
+    "scripts/herzschlag.py",
+    "scripts/herzschlag_runner.py",
+    "scripts/hygiene_checks.py",
+    "scripts/ks_bau_lauf_messung.py",
+    "scripts/langfuse_bewertung.py",
+    "scripts/main_read.py",
+    "scripts/papier_check.py",
+    "scripts/pfadliste.py",
+    "scripts/po_auszaehlung/po_analyse_f/img2.py",
+    "scripts/po_auszaehlung/po_analyse_f/img4.py",
+    "scripts/po_auszaehlung/po_analyse_f/img5.py",
+    "scripts/po_auszaehlung/po_analyse_f/img6.py",
+    "scripts/po_auszaehlung/po_analyse_f/img7.py",
+    "scripts/pruefer_messung.py",
+    "scripts/runner_zustand.py",
+    "scripts/worker_systemzustand.py",
+    "scripts/wurzeln.py"
+   ],
+   "n": 24
+  },
+  {
+   "teilbaum": "2.2-B1 scripts Klasse (ii) Papier-Pfad relativ",
+   "etappe": "2.2",
+   "halt4": false,
+   "muster": "Path(__file__).parent/.. + \"docs/vorhaben|befunde|belege\" -> wurzeln.papier_root() / Teilpfad; __file__-Wurzel nur fuer Code-Ort (tool_root)",
+   "risiko": "mittel",
+   "dateien": [
+    "scripts/adapter_puls.py",
+    "scripts/befunde.py",
+    "scripts/befunde_schutz.py",
+    "scripts/bench/pruefreihe2/pruefgut_kern.py",
+    "scripts/bench/pruefreihe2/r1_start.py",
+    "scripts/bench_live_record.py",
+    "scripts/bench_live_replay_validator.py",
+    "scripts/gate_vorflug.py",
+    "scripts/gate_vorflug_backtest.py",
+    "scripts/graph_starter.py",
+    "scripts/kontra.py",
+    "scripts/ks_bau_strace_auswertung.py",
+    "scripts/langstack_probe.py",
+    "scripts/model_registry.py",
+    "scripts/papier_pfade.py"
+   ],
+   "n": 15
+  },
+  {
+   "teilbaum": "2.2-B2 scripts Klasse (ii) Papier-Pfad relativ",
+   "etappe": "2.2",
+   "halt4": false,
+   "muster": "Path(__file__).parent/.. + \"docs/vorhaben|befunde|belege\" -> wurzeln.papier_root() / Teilpfad; __file__-Wurzel nur fuer Code-Ort (tool_root)",
+   "risiko": "mittel",
+   "dateien": [
+    "scripts/papier_umzug.py",
+    "scripts/praxis_lauf.py",
+    "scripts/pruef_freigabe.py",
+    "scripts/regeln_index.py",
+    "scripts/schlank_messung.py",
+    "scripts/secret_scan.py",
+    "scripts/testgate.py",
+    "scripts/ticket_sitzung.py",
+    "scripts/welle_stats_aggregator.py",
+    "scripts/worker_deadcode.py",
+    "scripts/worker_neuerungen.py",
+    "scripts/worker_newsfeed.py",
+    "scripts/worker_pakete.py",
+    "scripts/worker_regeln.py"
+   ],
+   "n": 14
+  },
+  {
+   "teilbaum": "2.2-C1 scripts Klasse (iii) nur Kommentar/Docstring-Literal",
+   "etappe": "2.2",
+   "halt4": false,
+   "muster": "Text neutral formulieren (kein G:, kein docs/vorhaben-Pfad), kein Code-Wechsel",
+   "risiko": "niedrig",
+   "dateien": [
+    "scripts/beispiel_vergleich.py",
+    "scripts/bench/README.md",
+    "scripts/bench/pruefreihe2/lokal_server_start.ps1",
+    "scripts/bench/regelwirkung/README.md",
+    "scripts/bench_live_review_record.py",
+    "scripts/bench_live_schema.py",
+    "scripts/ci_testliste_vergleich.py",
+    "scripts/ci_testweg.py",
+    "scripts/classifier.py",
+    "scripts/cli_adapter.py",
+    "scripts/code_bild.py",
+    "scripts/code_eingang_docs.json",
+    "scripts/code_root.py",
+    "scripts/cost_render.py",
+    "scripts/docwacht_bauplan_waechter.py",
+    "scripts/einordnung.py",
+    "scripts/eskalation.py",
+    "scripts/fenster_messen.py",
+    "scripts/fenster_pruefung.py",
+    "scripts/graph_prototype_w_graph2.py",
+    "scripts/holdout_probe.py",
+    "scripts/job_messung.py"
+   ],
+   "n": 22
+  },
+  {
+   "teilbaum": "2.2-C2 scripts Klasse (iii) nur Kommentar/Docstring-Literal",
+   "etappe": "2.2",
+   "halt4": false,
+   "muster": "Text neutral formulieren (kein G:, kein docs/vorhaben-Pfad), kein Code-Wechsel",
+   "risiko": "niedrig",
+   "dateien": [
+    "scripts/lastsicht.py",
+    "scripts/modellkarte_waechter.py",
+    "scripts/nachzug.py",
+    "scripts/orca_ticket.py",
+    "scripts/park_wiedervorlage.py",
+    "scripts/plan_fingerprint.py",
+    "scripts/po_auszaehlung/README.md",
+    "scripts/prozess_kennung.py",
+    "scripts/quarantaene_eintrag.py",
+    "scripts/regeln_quellen/MEMORY_archiv.md",
+    "scripts/rot_vor_gruen.py",
+    "scripts/ruhe.py",
+    "scripts/runner_namen.py",
+    "scripts/schwer_messung.py",
+    "scripts/session_label.py",
+    "scripts/set_schalter.py",
+    "scripts/startkoordination.py",
+    "scripts/tempo_ableitung.py",
+    "scripts/testgate_klassen.py",
+    "scripts/worker_runner.py",
+    "scripts/worker_wackler.py",
+    "scripts/zu_hans.py"
+   ],
+   "n": 22
+  },
+  {
+   "teilbaum": "2.3-A1 tests (ii) Papier-Pfad-Tests (Fixture statt echtes Papier)",
+   "etappe": "2.3",
+   "halt4": false,
+   "muster": "echte Papiere -> tmp_path-Fixture + papier_root-Parameter/KS_PAPIER_ROOT",
+   "risiko": "mittel-hoch",
+   "dateien": [
+    "tests/_startzaehler/start_kosten.py",
+    "tests/test_akten_union.py",
+    "tests/test_befunde.py",
+    "tests/test_befunde_fremdrepo.py",
+    "tests/test_beispiele_sys_landeakte_01.py",
+    "tests/test_beispiele_sys_schlank_01_papier_ordnung.py",
+    "tests/test_beispiele_sys_zeilenzeiger_wacht_01_w3.py",
+    "tests/test_beispiele_w_abbau_6.py",
+    "tests/test_brief_preflight.py",
+    "tests/test_brief_preflight_l6.py",
+    "tests/test_ci_nur_docs.py",
+    "tests/test_cockpit_pruefen.py",
+    "tests/test_cockpit_seite.py",
+    "tests/test_code_bild.py",
+    "tests/test_disziplin_hook_ticket_pfade.py",
+    "tests/test_doc_paths.py",
+    "tests/test_docpush.py",
+    "tests/test_docwacht_bauplan_waechter.py",
+    "tests/test_docwacht_bauplanform.py",
+    "tests/test_docwacht_bw5_verdrahtung.py",
+    "tests/test_docwacht_bw5b_beispiele.py"
+   ],
+   "n": 21
+  },
+  {
+   "teilbaum": "2.3-A2 tests (ii) Papier-Pfad-Tests (Fixture statt echtes Papier)",
+   "etappe": "2.3",
+   "halt4": false,
+   "muster": "echte Papiere -> tmp_path-Fixture + papier_root-Parameter/KS_PAPIER_ROOT",
+   "risiko": "mittel-hoch",
+   "dateien": [
+    "tests/test_docwacht_uebersicht_grob_beispiele.py",
+    "tests/test_einordnung_waechter.py",
+    "tests/test_fenster_pruefung.py",
+    "tests/test_gobias_messung.py",
+    "tests/test_graph_beispiel_kette_bau.py",
+    "tests/test_graph_e13_rundenbrief_preflight.py",
+    "tests/test_graph_halte_tafel_beispiele_abnahme_t3056.py",
+    "tests/test_graph_lauf_ueberlebt_beispiele.py",
+    "tests/test_graph_pflege02_e3_beispiele.py",
+    "tests/test_graph_pflege_fgh_beispiele.py",
+    "tests/test_graph_plandoc_node.py",
+    "tests/test_graph_prototype_w_graph2.py",
+    "tests/test_graph_reibung_beispiele.py",
+    "tests/test_graph_runner_rot_beispiele.py",
+    "tests/test_graph_starter.py",
+    "tests/test_graph_stufe1_e5_freigabe.py",
+    "tests/test_graph_telemetrie.py",
+    "tests/test_graph_treue_beispiele.py",
+    "tests/test_holdout_probe.py",
+    "tests/test_hygiene_checks.py",
+    "tests/test_kernumbau3_beispiele.py"
+   ],
+   "n": 21
+  },
+  {
+   "teilbaum": "2.3-A3 tests (ii) Papier-Pfad-Tests (Fixture statt echtes Papier)",
+   "etappe": "2.3",
+   "halt4": false,
+   "muster": "echte Papiere -> tmp_path-Fixture + papier_root-Parameter/KS_PAPIER_ROOT",
+   "risiko": "mittel-hoch",
+   "dateien": [
+    "tests/test_kontra.py",
+    "tests/test_ks_bau_lauf_messung.py",
+    "tests/test_ks_bau_strace_auswertung.py",
+    "tests/test_langstack_probe.py",
+    "tests/test_neue_funde_linter.py",
+    "tests/test_papier_pfad_nur_neu.py",
+    "tests/test_papier_vorhaben_e3a.py",
+    "tests/test_papier_vorhaben_e3a_nachbesserung.py",
+    "tests/test_park_wiedervorlage.py",
+    "tests/test_praxis_lauf.py",
+    "tests/test_pruefreihe2_pruefgut.py",
+    "tests/test_qwen_1292_gegenueberstellung.py",
+    "tests/test_regelkarte_w_rk_2_beispiele.py",
+    "tests/test_regelkarte_w_rk_3_beispiele.py",
+    "tests/test_regelkarte_w_rk_5_beispiele.py",
+    "tests/test_schliessen_praxis_lauf.py",
+    "tests/test_schrumpf_pruefung.py",
+    "tests/test_t2304_beispiele.py",
+    "tests/test_t2304_w11_beispiele.py",
+    "tests/test_t2304_w11b_beispiele.py",
+    "tests/test_ticket_sitzung.py"
+   ],
+   "n": 21
+  },
+  {
+   "teilbaum": "2.3-A4 tests (ii) Papier-Pfad-Tests (Fixture statt echtes Papier)",
+   "etappe": "2.3",
+   "halt4": false,
+   "muster": "echte Papiere -> tmp_path-Fixture + papier_root-Parameter/KS_PAPIER_ROOT",
+   "risiko": "mittel-hoch",
+   "dateien": [
+    "tests/test_ticket_sitzung_l5.py",
+    "tests/test_ticket_sitzung_planerkennung.py",
+    "tests/test_vortest_hook.py",
+    "tests/test_w4_konzept_planform.py",
+    "tests/test_w7_prozess_papier_beispiele.py",
+    "tests/test_w_abbau_10_namen.py",
+    "tests/test_w_agy_neon_reihenfolge.py",
+    "tests/test_w_haerte_a_papiere_umzug.py",
+    "tests/test_w_prf_freigabe_beispiele.py",
+    "tests/test_wackler_w7a_beispiele.py",
+    "tests/test_welle_bilanz.py",
+    "tests/test_worker_deadcode.py",
+    "tests/test_worker_neuerungen.py",
+    "tests/test_worker_neuerungen_fix2_beispiele.py",
+    "tests/test_worker_newsfeed.py",
+    "tests/test_worker_pakete.py",
+    "tests/test_worker_programm_liste_beispiele.py",
+    "tests/test_worker_regeln.py",
+    "tests/test_worker_regeln_beispiele.py",
+    "tests/test_zielfaden_w1.py",
+    "tests/test_zielfaden_w3h_fest_beispiele.py"
+   ],
+   "n": 21
+  },
+  {
+   "teilbaum": "2.3-B1 tests (iii) Kommentar/Docstring-Literal",
+   "etappe": "2.3",
+   "halt4": false,
+   "muster": "Text neutral formulieren",
+   "risiko": "niedrig",
+   "dateien": [
+    "tests/_fenster_schutz.py",
+    "tests/_startzaehler/spawn_benchmark.py",
+    "tests/_startzaehler/zaehle.py",
+    "tests/conftest.py",
+    "tests/opencode_alltag.test.mjs",
+    "tests/test_adapter_puls.py",
+    "tests/test_beispiele_938_leerlauf.py",
+    "tests/test_beispiele_sys_angebot_03.py",
+    "tests/test_beispiele_sys_sichtbarkeit_01_w2.py",
+    "tests/test_beispiele_w_testgate_lokal_abbau.py",
+    "tests/test_beispiele_w_zielbild_ort_1.py",
+    "tests/test_bench_backfill_aggregate.py",
+    "tests/test_bench_live.py",
+    "tests/test_bench_live_hashchain.py",
+    "tests/test_bench_live_outbox.py",
+    "tests/test_bench_live_review_record.py",
+    "tests/test_bench_rec_from_tally.py",
+    "tests/test_build_pi_a6_beispiele.py",
+    "tests/test_doc_tor_exitcode.py",
+    "tests/test_einordnung.py",
+    "tests/test_gl12_beispiele.py",
+    "tests/test_gl2e_beispiele.py"
+   ],
+   "n": 22
+  },
+  {
+   "teilbaum": "2.3-B2 tests (iii) Kommentar/Docstring-Literal",
+   "etappe": "2.3",
+   "halt4": false,
+   "muster": "Text neutral formulieren",
+   "risiko": "niedrig",
+   "dateien": [
+    "tests/test_graph_abschluss_beispiele.py",
+    "tests/test_graph_hinweis_teilende.py",
+    "tests/test_graph_pflege01_g11_g13_beispiele.py",
+    "tests/test_graph_reclaim_nach_tod_beispiele.py",
+    "tests/test_graph_stufe1_e4_invarianten.py",
+    "tests/test_graph_stufe2_e1_bauausgabe.py",
+    "tests/test_graph_stufe2_e2_rueckkanal.py",
+    "tests/test_graph_stufe2_e3_laufzeit.py",
+    "tests/test_graph_teile_beispiele.py",
+    "tests/test_herzschlag_runner.py",
+    "tests/test_kernumbau_beispiele.py",
+    "tests/test_konten_ausschluss_3360.py",
+    "tests/test_orca_ticket_doppel.py",
+    "tests/test_pe6_workspace_achse.py",
+    "tests/test_pi_a9_a10_beispiele.py",
+    "tests/test_pruefer_luna_3360.py",
+    "tests/test_quittung_1528_beispiele.py",
+    "tests/test_regelkarte_w_rk_4_beispiele.py",
+    "tests/test_rueckbau01_beispiele.py",
+    "tests/test_ruhe.py",
+    "tests/test_schlank_w1_beispiele.py",
+    "tests/test_schlank_w3_beispiele.py"
+   ],
+   "n": 22
+  },
+  {
+   "teilbaum": "2.3-B3 tests (iii) Kommentar/Docstring-Literal",
+   "etappe": "2.3",
+   "halt4": false,
+   "muster": "Text neutral formulieren",
+   "risiko": "niedrig",
+   "dateien": [
+    "tests/test_schlank_w3_landen.py",
+    "tests/test_schlank_w4_schalterwirkung.py",
+    "tests/test_selbstanklage_waechter.py",
+    "tests/test_t2304_w2_beispiele.py",
+    "tests/test_t2304_w3_beispiele.py",
+    "tests/test_t2304_w5_beispiele.py",
+    "tests/test_testbau_w2_beispiele.py",
+    "tests/test_testbau_w3_beispiele.py",
+    "tests/test_testbau_w3b_beispiele.py",
+    "tests/test_testgate_klassen_umkehr.py",
+    "tests/test_testgate_listenwaechter.py",
+    "tests/test_ticket_sitzung_fremd.py",
+    "tests/test_ticket_sitzung_weg_pruefen.py",
+    "tests/test_ticketweg_e4.py",
+    "tests/test_w_agy_erlaubnis_beispiele.py",
+    "tests/test_w_rg_9_beispiele.py",
+    "tests/test_wackler_w1_beispiele.py",
+    "tests/test_wackler_w2_beispiele.py",
+    "tests/test_wackler_w4_beispiele.py",
+    "tests/test_wht6_beispiele.py",
+    "tests/test_worker_w11fix_eingeschraenkt_beispiele.py",
+    "tests/test_zielfaden_w4_beispiele.py"
+   ],
+   "n": 22
+  },
+  {
+   "teilbaum": "2.3-C1 tests (iv)/(vi) Test-Literale und Fixtures",
+   "etappe": "2.3",
+   "halt4": false,
+   "muster": "G:-Literal aus Fixtures/Konstanten ableiten (tmp_path/Platzhalter) oder Messlatte-Ausschluss (Entscheidung offen)",
+   "risiko": "niedrig-mittel",
+   "dateien": [
+    "tests/fixtures/bauplaene_testdaten/KONZEPT_Beleg_Heimat.md",
+    "tests/fixtures/bauplaene_testdaten/PLAN_W-PR2-R1.md",
+    "tests/fixtures/bauplaene_testdaten/SYS-LERNSCHLEIFE-01_vergleich_faelle.yaml",
+    "tests/fixtures/bauplaene_testdaten/liste_w-abbau-11.txt",
+    "tests/fixtures/ci_testweg/run42498213290_jobs.json",
+    "tests/fixtures/ci_testweg/run42687992336_jobs.json",
+    "tests/fixtures/ci_testweg/run42937970910_jobs.json",
+    "tests/fixtures/pi_probe/e0_m4_selected.jsonl",
+    "tests/fixtures/t5e6_doc_kopien/BAUPLAN_SYS-BEFUNDAKTEN-01.md",
+    "tests/fixtures/t5e6_doc_kopien/BAUPLAN_SYS-ENF-01_enforcement-haertung.md",
+    "tests/fixtures/t5e6_doc_kopien/BAUPLAN_SYS-GRAPH-INBETRIEBNAHME-01.md",
+    "tests/fixtures/t5e6_doc_kopien/BAUPLAN_SYS-LANGSTACK-01.md",
+    "tests/fixtures/t5e6_doc_kopien/BAUPLAN_SYS-PLANORDNUNG-01.md",
+    "tests/fixtures/t5e6_doc_kopien/HERKUNFT.md",
+    "tests/fixtures/t5e6_doc_kopien/Kalter_Stern_Erledigt_Archiv.md",
+    "tests/fixtures/t5e6_doc_kopien/Kalter_Stern_Fahrplan_v26.md",
+    "tests/fixtures/t5e6_doc_kopien/MEMO_Bau-Fehlerbilder.md",
+    "tests/fixtures/t5e6_doc_kopien/MEMO_Pruefer-Ausfaelle.md",
+    "tests/fixtures/t5e6_doc_kopien/RENOVATION_PLAN_6df88e3bf.md",
+    "tests/fixtures/worker_deadcode/dead.txt",
+    "tests/fixtures/worker_systemzustand/prom_disk_free.json",
+    "tests/fixtures/worker_systemzustand/prom_disk_size.json",
+    "tests/fixtures/worker_systemzustand/runners_repo.json",
+    "tests/fixtures/worker_wackler/annotations_lost.json"
+   ],
+   "n": 24
+  },
+  {
+   "teilbaum": "2.3-C2 tests (iv)/(vi) Test-Literale und Fixtures",
+   "etappe": "2.3",
+   "halt4": false,
+   "muster": "G:-Literal aus Fixtures/Konstanten ableiten (tmp_path/Platzhalter) oder Messlatte-Ausschluss (Entscheidung offen)",
+   "risiko": "niedrig-mittel",
+   "dateien": [
+    "tests/fixtures/zaehlung_tickets.json",
+    "tests/fixtures/zaehlung_tickets_fix.json",
+    "tests/test_agy_hooks_e712d.py",
+    "tests/test_bau_system_sperre.py",
+    "tests/test_befunde_graph.py",
+    "tests/test_befunde_ticketweg.py",
+    "tests/test_beispiel_vergleich_fremdrepo.py",
+    "tests/test_brief_preflight_l6_zusatz.py",
+    "tests/test_build.py",
+    "tests/test_ci_tests_vergessen.py",
+    "tests/test_ci_testweg.py",
+    "tests/test_ci_testweg_e6_beispiele.py",
+    "tests/test_clean_child_env.py",
+    "tests/test_cli_adapter.py",
+    "tests/test_cli_adapter_pi.py",
+    "tests/test_cli_adapter_trace.py",
+    "tests/test_codex_disziplin_adapter.py",
+    "tests/test_disziplin_hook_bedingung.py",
+    "tests/test_docwacht_bw4_verdrahtung.py",
+    "tests/test_fenster_messen.py",
+    "tests/test_gegencheck.py",
+    "tests/test_gl5_vortest_weg.py",
+    "tests/test_gl5_vortest_workflow.py",
+    "tests/test_graph_pflege01_e1_beispiele.py"
+   ],
+   "n": 24
+  },
+  {
+   "teilbaum": "2.3-C3 tests (iv)/(vi) Test-Literale und Fixtures",
+   "etappe": "2.3",
+   "halt4": false,
+   "muster": "G:-Literal aus Fixtures/Konstanten ableiten (tmp_path/Platzhalter) oder Messlatte-Ausschluss (Entscheidung offen)",
+   "risiko": "niedrig-mittel",
+   "dateien": [
+    "tests/test_graph_steuer_profil.py",
+    "tests/test_graph_stufe1_e3_plannode.py",
+    "tests/test_herzschlag.py",
+    "tests/test_lastsicht.py",
+    "tests/test_mainfolder.py",
+    "tests/test_modell_hinweise_cockpit_beispiele.py",
+    "tests/test_monitoring_gruppen.py",
+    "tests/test_nachzug.py",
+    "tests/test_namensliste_register_konsistenz.py",
+    "tests/test_oc_disziplin_reminder.py",
+    "tests/test_oc_kontext_melder.py",
+    "tests/test_orca_ticket.py",
+    "tests/test_otel_collector.py",
+    "tests/test_papier_umzug.py",
+    "tests/test_pc_aus_beispiele_w_autoaus_05.py",
+    "tests/test_pc_aus_fenster.py",
+    "tests/test_pc_aus_wenn_fertig.py",
+    "tests/test_pi_gate_adapter_shell.py",
+    "tests/test_pi_sitzung.py",
+    "tests/test_popup_block.py",
+    "tests/test_pr2_r1_start.py",
+    "tests/test_regeln_index.py",
+    "tests/test_runner_namen.py",
+    "tests/test_s1a2_kennung.py"
+   ],
+   "n": 24
+  },
+  {
+   "teilbaum": "2.3-C4 tests (iv)/(vi) Test-Literale und Fixtures",
+   "etappe": "2.3",
+   "halt4": false,
+   "muster": "G:-Literal aus Fixtures/Konstanten ableiten (tmp_path/Platzhalter) oder Messlatte-Ausschluss (Entscheidung offen)",
+   "risiko": "niedrig-mittel",
+   "dateien": [
+    "tests/test_schlank_messung.py",
+    "tests/test_schlank_w2_landung.py",
+    "tests/test_session_label.py",
+    "tests/test_set_schalter.py",
+    "tests/test_t2019_beispiele.py",
+    "tests/test_testgate_klassen_schwer.py",
+    "tests/test_urteil_zaehlung_t3291.py",
+    "tests/test_w3_kopf_zustand.py",
+    "tests/test_w5_pruef_kommentar.py",
+    "tests/test_w_abbau_11_sets.py",
+    "tests/test_worker_automationen.py",
+    "tests/test_worker_neuerungen_beispiele.py",
+    "tests/test_worker_newsfeed_auftrag.py",
+    "tests/test_worker_newsfeed_stufen.py",
+    "tests/test_worker_pr_tag.py",
+    "tests/test_worker_runner_t3028.py",
+    "tests/test_worker_start_gekapselt.py",
+    "tests/test_worker_systemzustand.py",
+    "tests/test_worker_urteile.py",
+    "tests/test_worker_wackler.py",
+    "tests/test_wurzeln.py"
+   ],
+   "n": 21
+  },
+  {
+   "teilbaum": "2.4-R1 regeln/ (Halt 4)",
+   "etappe": "2.4",
+   "halt4": true,
+   "muster": "Papier-Pfade/G:-Literale neutral; nur ueber Draft-first, Detail-Docs",
+   "risiko": "Halt 4",
+   "dateien": [
+    "regeln/_wegweiser/bei-plan-doc-pflege-bauplan-konzept-memo.md",
+    "regeln/_wegweiser/bei-werkzeug-shell-und-git-nutzung.md",
+    "regeln/_wegweiser/bevor-ein-bau-plan-an-hans-geht.md",
+    "regeln/bei-auditor-lauf-pruefung/feedback_audit_pflicht_nicht_umgehen.md",
+    "regeln/bei-bild-und-video-generierung-modellkarten-clips/project_zwei_magnific_konten_2026-10-30.md",
+    "regeln/bei-kontext-fuellstand-und-compact/feedback_kalibrierung_darf_verfallen_2026-09-09_claude-ext.md",
+    "regeln/bei-konzept-und-planungsarbeit/feedback_drift_signal_docs_lesen_entwirren_2026-09-09_claude-ext.md",
+    "regeln/bei-konzept-und-planungsarbeit/feedback_gross_zu_klein.md",
+    "regeln/bei-konzept-und-planungsarbeit/feedback_inhalt_vs_mechanik_blocker_2026-10-23.md",
+    "regeln/bei-konzept-und-planungsarbeit/feedback_konzeptphase_immer_subs_2026-09-11_claude-ext.md",
+    "regeln/bei-konzept-und-planungsarbeit/feedback_scope_disziplin_kein_overengineering.md",
+    "regeln/bei-konzept-und-planungsarbeit/feedback_standalone_mockups_self_contained_2026-09-09_claude-ext.md",
+    "regeln/bei-konzept-und-planungsarbeit/feedback_subagent_doppelpack_vor_konzept.md",
+    "regeln/bei-konzept-und-planungsarbeit/regel_fremdloesung_vor_eigenbau_2026-11-15_ticket-1978.md",
+    "regeln/bei-messungen-spikes-und-belegen/feedback_kontingent_kein_messargument_2026-09-09_claude-ext.md",
+    "regeln/bei-messungen-spikes-und-belegen/feedback_n1_fehlschlag_kein_faehigkeitsurteil_2026-09-09_claude-ext.md",
+    "regeln/bei-modell-runner-und-pruefer-wahl/feedback_cli_modell_liste_aus_registry_2026-09-09_claude-ext.md",
+    "regeln/bei-modell-runner-und-pruefer-wahl/feedback_codex_baut_regel_war_plugin_regel_2026-09-11_claude-ext.md",
+    "regeln/bei-modell-runner-und-pruefer-wahl/feedback_codex_gegencheck_default_2026-09-11_claude-ext.md",
+    "regeln/bei-modell-runner-und-pruefer-wahl/feedback_modell_mix.md",
+    "regeln/bei-modell-runner-und-pruefer-wahl/feedback_modellwahl_unbelegt_sofort_recherchieren_2026-09-19.md",
+    "regeln/bei-modell-runner-und-pruefer-wahl/feedback_pairings_aufruf_name_entfernt_fail_closed_2026-09-19.md"
+   ],
+   "n": 22
+  },
+  {
+   "teilbaum": "2.4-R2 regeln/ (Halt 4)",
+   "etappe": "2.4",
+   "halt4": true,
+   "muster": "Papier-Pfade/G:-Literale neutral; nur ueber Draft-first, Detail-Docs",
+   "risiko": "Halt 4",
+   "dateien": [
+    "regeln/bei-orientierung-im-projekt-setup-strategie-hintergrund/project_kalter_stern_setup.md",
+    "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_abschluss_marker_arbeit_nicht_initiative_2026-09-09_claude-ext.md",
+    "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_append_tabelle_ganz_lesen_2026-09-09_claude-ext.md",
+    "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_bauplan_doc_vor_bau_nicht_nur_chat_2026-09-11_claude-ext.md",
+    "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_bugs_in_baupline.md",
+    "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_doc_pflege_sync_main_zuerst_2026-09-11_claude-ext.md",
+    "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_docs_querverlinken_2026-09-09_claude-ext.md",
+    "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_konzept_bauliste_pflicht.md",
+    "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_menschen_lesbarkeit_erste_prio_2026-09-09_claude-ext.md",
+    "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_pflicht_dokupflege_nicht_optional_2026-09-09_claude-ext.md",
+    "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_plan_doc_skelett_erst_ziehen_2026-09-10.md",
+    "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_ideen_lebenszyklus_referenz_ernte_2026-11-15_ticket-1978.md",
+    "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md",
+    "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_ziel_karte_beispiele_abnahme_2026-11-15_ticket-1978.md",
+    "regeln/bei-regel-kern-und-memory-pflege/reference_ks_enforcement_surface_2026-09-11_claude-ext.md",
+    "regeln/bei-regel-kern-und-memory-pflege/regel_prioritaeten_skala_p0_p3_2026-11-15_ticket-1978.md",
+    "regeln/bei-regel-kern-und-memory-pflege/regel_regeln_schreiben_kopf_kern_aufnahme_2026-11-15_ticket-1978.md",
+    "regeln/bei-schnittstellen-architektur-bauten/feedback_brainstorming_vor_feature.md",
+    "regeln/bei-schnittstellen-architektur-bauten/feedback_echte_schemas_und_pruefmassstab_2026-10-23.md",
+    "regeln/bei-schnittstellen-architektur-bauten/feedback_recherche_first_bei_api_specs.md",
+    "regeln/bei-schnittstellen-architektur-bauten/feedback_umzug_geteilte_ablage_merkmals_suche_2026-11-15_ticket-1980.md",
+    "regeln/bei-scope-verletzungen-1-subagent-verstoss/feedback_scope_signal_ernstnehmen.md"
+   ],
+   "n": 22
+  },
+  {
+   "teilbaum": "2.4-R3 regeln/ (Halt 4)",
+   "etappe": "2.4",
+   "halt4": true,
+   "muster": "Papier-Pfade/G:-Literale neutral; nur ueber Draft-first, Detail-Docs",
+   "risiko": "Halt 4",
+   "dateien": [
+    "regeln/bei-scope-verletzungen-1-subagent-verstoss/regel_pannenhilfe_2026-11-27_ticket-1729.md",
+    "regeln/bei-skill-edits/feedback_hook_text_lauf_pruefen_2026-11-15_ticket-1980.md",
+    "regeln/bei-skill-edits/feedback_skill_edit_braucht_explizite_anweisung.md",
+    "regeln/bei-skill-edits/regel_skill_inhaltsregeln_on_demand_2026-11-15_ticket-1978.md",
+    "regeln/bei-skript-und-pruefer-bau/feedback_fallback_philosophie.md",
+    "regeln/bei-skript-und-pruefer-bau/feedback_helper_skript_encoding_konvention.md",
+    "regeln/bei-skript-und-pruefer-bau/feedback_invarianz_test_treibt_echten_ablauf_2026-11-15_ticket-1980.md",
+    "regeln/bei-skript-und-pruefer-bau/feedback_total_guard_log_absturzsicher_2026-11-15_ticket-1980.md",
+    "regeln/bei-status-berichten-nach-tasks/feedback_keine_session_ende_vorschlaege.md",
+    "regeln/bei-stopp-zusammenfassung-welle-bilanz-an-hans/feedback_welle_bilanz_an_hans.md",
+    "regeln/bei-test-empfehlungen-fuer-hans/feedback_keine_test_erinnerungen.md",
+    "regeln/bei-werkzeug-shell-und-git-nutzung/feedback_hauptordner_nie_handedit.md",
+    "regeln/bei-werkzeug-shell-und-git-nutzung/feedback_kein_git_restore_bei_fehler.md",
+    "regeln/bei-werkzeug-shell-und-git-nutzung/feedback_spawn_task_verbot.md",
+    "regeln/bei-werkzeug-shell-und-git-nutzung/project_writers_room_ordner_kein_ks_2026-09-09_claude-ext.md",
+    "regeln/bei-werkzeug-shell-und-git-nutzung/reference_cli_headless_stdin_devnull_2026-09-09_claude-ext.md",
+    "regeln/bevor-ein-bau-plan-an-hans-geht/feedback_gegencheck_abbruchgrenze_2026-09-11_claude-ext.md",
+    "regeln/bevor-ein-bau-plan-an-hans-geht/feedback_hans_vorlage_einschaetzung_statt_diff_2026-10-08.md",
+    "regeln/bevor-ein-bau-plan-an-hans-geht/feedback_zeitplanung_empirie_pflicht.md",
+    "regeln/bevor-ein-bau-plan-an-hans-geht/feedback_zwei_ebenen_immer_im_hauptchat.md",
+    "regeln/bevor-ein-bau-plan-an-hans-geht/regel_plan_gegencheck_ablauf_2026-11-15_ticket-1978.md",
+    "regeln/bevor-ein-subagent-gebrieft-wird/BAUKLASSEN.md"
+   ],
+   "n": 22
+  },
+  {
+   "teilbaum": "2.4-R4 regeln/ (Halt 4)",
+   "etappe": "2.4",
+   "halt4": true,
+   "muster": "Papier-Pfade/G:-Literale neutral; nur ueber Draft-first, Detail-Docs",
+   "risiko": "Halt 4",
+   "dateien": [
+    "regeln/bevor-ein-subagent-gebrieft-wird/feedback_alter_zustand_im_selben_bau_korrigieren_2026-11-15_ticket-1980.md",
+    "regeln/bevor-ein-subagent-gebrieft-wird/feedback_brief_kompaktheit.md",
+    "regeln/bevor-ein-subagent-gebrieft-wird/feedback_keine_pflaster_niemals_still.md",
+    "regeln/bevor-ein-subagent-gebrieft-wird/feedback_konzept_doc_mockup_volltext_pflicht_2026-09-09_claude-ext.md",
+    "regeln/bevor-ein-subagent-gebrieft-wird/regel_bau_phasen_start_preflight_dispatch_2026-11-15_ticket-1978.md",
+    "regeln/plan_doc_hausordnung.md",
+    "regeln/router_fuetter_fleet.md",
+    "regeln/uebergabe-zwischen-ticket-sitzungen/regel_abschluss_halt_nachzug_main_2026-11-15_ticket-1978.md",
+    "regeln/vor-jedem-bau-schritt-ueberhaupt/feedback_autonomer_bau_modus.md",
+    "regeln/vor-jedem-bau-schritt-ueberhaupt/regel_bau_weg_ticket_graph_2026-11-15_ticket-1978.md",
+    "regeln/vor-jedem-bau-schritt-ueberhaupt/regel_pruef_stufe_2026-11-19_ticket-2595.md",
+    "regeln/vor-jedem-bau-schritt-ueberhaupt/regel_session_start_ende_rehydrate_2026-11-15_ticket-1978.md",
+    "regeln/vor-jedem-bau-schritt-ueberhaupt/regel_ticket_start_auftrag_mini_2026-11-15_ticket-1978.md",
+    "regeln/vorlage_bauplan_header.md",
+    "regeln/vorlage_treue_pruefung.md",
+    "regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/feedback_disziplin_pflege.md",
+    "regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/feedback_sub_bericht_zuerst_datei_2026-09-06.md",
+    "regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/feedback_subagent_health_monitoring_2026-09-09_claude-ext.md",
+    "regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/regel_lauf_protokoll_pruef_runden_2026-11-15_ticket-1978.md"
+   ],
+   "n": 19
+  },
+  {
+   "teilbaum": "2.4-K Kern/Agents/Plugins (Halt 4)",
+   "etappe": "2.4",
+   "halt4": true,
+   "muster": "Text neutral, Agent-Specs, Plugin-Kommentare",
+   "risiko": "Halt 4",
+   "dateien": [
+    ".opencode/agent/ks-code-auditor.md",
+    ".opencode/agent/ks-recon-historie.md",
+    ".opencode/agent/ks-steuer.md",
+    ".opencode/plugins/ks_wieder.js",
+    ".pi/extensions/ks_sitzung.js",
+    "AGENTS.md",
+    "agents/_subagent_briefing_reminder.md"
+   ],
+   "n": 7
+  },
+  {
+   "teilbaum": "2.4-X CI/Config/Tools (.github, config, tools)",
+   "etappe": "2.4",
+   "halt4": false,
+   "muster": "Kommentare neutral; runs-on self-hosted ist Runner-Label (siehe Auffaelligkeit)",
+   "risiko": "niedrig-mittel",
+   "dateien": [
+    ".gitattributes",
+    ".github/actions/ks-runner-python/action.yml",
+    ".github/workflows/ks-gate-push.yml",
+    ".github/workflows/ks-herzschlag.yml",
+    ".github/workflows/ks-modell-hinweise.yml",
+    ".github/workflows/ks-mutation-trend.yml",
+    ".github/workflows/ks-papier.yml",
+    ".github/workflows/ks-schwer-messung.yml",
+    ".github/workflows/ks-tests-pc.yml",
+    ".github/workflows/ks-vortest.yml",
+    ".github/workflows/ks-wartet-marke.yml",
+    ".gitignore",
+    ".gitleaksignore",
+    ".pre-commit-config.yaml",
+    "config/langstack_ernte_urteil.md",
+    "config/mutation/schrumpf_pruefung.toml",
+    "config/mutation/ticket_sitzung.toml",
+    "config/mutation/welle_merge_schmal.toml",
+    "config/mutation/welle_merge_voll.toml",
+    "config/otel_collector.yaml",
+    "requirements-stack.txt",
+    "ruff_neue_funde.toml",
+    "tools/cockpit/pruefen_e15.py",
+    "tools/lern_vergleich/anbindung.py",
+    "tools/monitoring/README.md",
+    "tools/monitoring/grafana/dashboards/provider.yaml",
+    "tools/monitoring/grafana/einrichten_clickhouse.ps1",
+    "tools/monitoring/prometheus/ks_gruppen.rules.yml",
+    "tools/po_kontext_messung/e6_messung.py"
+   ],
+   "n": 29
+  },
+  {
+   "teilbaum": "2.4-D1 docs/ (referenz, tech, decisions)",
+   "etappe": "2.4",
+   "halt4": false,
+   "muster": "G:-Literale und Papier-Pfade neutral formulieren (Referenz-Doc: Wurzel-Vertrag-Begriffe)",
+   "risiko": "niedrig",
+   "dateien": [
+    "docs/decisions/README.md",
+    "docs/decisions/adr_schlank_e2_github_einziger_schreiber.md",
+    "docs/decisions/adr_schlank_e4_wegwerf_ordner.md",
+    "docs/decisions/adr_schlank_e5_merge_queue.md",
+    "docs/referenz/REFERENZ_Bausystem-Kartierung-2026-09.md",
+    "docs/referenz/REFERENZ_Codex_AutoReview.md",
+    "docs/referenz/REFERENZ_Fremd-Integritaet.md",
+    "docs/referenz/REFERENZ_Graph-Betriebsbeobachtung.md",
+    "docs/referenz/REFERENZ_LLM-Neutralitaet_Landkarte.md",
+    "docs/referenz/REFERENZ_Mitschrift-Vertrag.md",
+    "docs/referenz/REFERENZ_Modell-Kategorien-v0.md",
+    "docs/referenz/REFERENZ_Park-Register.md",
+    "docs/referenz/REFERENZ_Pruefer-Auswahl-und-Wechsel.md",
+    "docs/referenz/REFERENZ_RTS-BR_Spieltest-Vorlage.md",
+    "docs/referenz/REFERENZ_Renovierung-Rahmen.md",
+    "docs/referenz/REFERENZ_Riegel_Fremdloesungs-Nachweis.md",
+    "docs/referenz/REFERENZ_Riegel_IST-Lage.md",
+    "docs/referenz/REFERENZ_Runner-Zustand.md",
+    "docs/referenz/REFERENZ_Runtime-Artefakte-und-Doc-Fluss.md",
+    "docs/referenz/REFERENZ_SYS-BAUMODELLWAHL-01_Runner-Kartierung.md",
+    "docs/referenz/REFERENZ_SYS-BAUSYSTEM-01_E3-Messung-Handarbeit.md",
+    "docs/referenz/REFERENZ_SYS-BAUSYSTEM-01_E3-Messung-zaehlbare-Sorten.md",
+    "docs/referenz/REFERENZ_SYS-BAUSYSTEM-01_Zielort-Entscheid.md",
+    "docs/referenz/REFERENZ_SYS-BENCH-01_CLI-Betrieb.md"
+   ],
+   "n": 24
+  },
+  {
+   "teilbaum": "2.4-D2 docs/ (referenz, tech, decisions)",
+   "etappe": "2.4",
+   "halt4": false,
+   "muster": "G:-Literale und Papier-Pfade neutral formulieren (Referenz-Doc: Wurzel-Vertrag-Begriffe)",
+   "risiko": "niedrig",
+   "dateien": [
+    "docs/referenz/REFERENZ_SYS-CONTROLPLANE-01_Landkarte.md",
+    "docs/referenz/REFERENZ_SYS-HERKUNFT-01_Grenzwert-Messung.md",
+    "docs/referenz/REFERENZ_SYS-HERKUNFT-01_Herkunfts-Messung-1.md",
+    "docs/referenz/REFERENZ_SYS-HERKUNFT-01_Herkunfts-Messung-2.md",
+    "docs/referenz/REFERENZ_SYS-HERKUNFT-01_Waechter-Historie.md",
+    "docs/referenz/REFERENZ_SYS-KREISERKENNUNG-01_Kontra-Pruefung.md",
+    "docs/referenz/REFERENZ_SYS-KREISERKENNUNG-01_Kontra-Urteile.md",
+    "docs/referenz/REFERENZ_SYS-LANGSTACK-01_Historie-und-Drift.md",
+    "docs/referenz/REFERENZ_SYS-LANGSTACK-01_Opencode-Messungen.md",
+    "docs/referenz/REFERENZ_SYS-LANGSTACK-01_Pruefdaten-Auswertung.md",
+    "docs/referenz/REFERENZ_SYS-LANGSTACK-01_Soll-Ist-Landkarte.md",
+    "docs/referenz/REFERENZ_SYS-MODELLWAHL-01_Auswahl-Listen-und-Modelltausch.md",
+    "docs/referenz/REFERENZ_SYS-MODELLWAHL-01_opencode-Provider-und-Preise.md",
+    "docs/referenz/REFERENZ_SYS-NEUTRAL-01_CLI-Landkarte.md",
+    "docs/referenz/REFERENZ_SYS-NEUTRAL-01_Enforcement-Matrix.md",
+    "docs/referenz/REFERENZ_SYS-NEUTRAL-01_Router-Vertrag.md",
+    "docs/referenz/REFERENZ_SYS-NEUTRAL-01_ks-gate-Architektur.md",
+    "docs/referenz/REFERENZ_SYS-PCLAST-01_Lastmessung-Quellen.md",
+    "docs/referenz/REFERENZ_SYS-PCLAST-01_Testbaum-Erfassung.md",
+    "docs/referenz/REFERENZ_SYS-SETWEGE-01_W6-Ausnahmen.md",
+    "docs/referenz/REFERENZ_SYS-TESTGATE-01_Ausgangslage-2026-08-16.md",
+    "docs/referenz/REFERENZ_SYS-TESTGATE-01_Eichung-2026-08-17.md",
+    "docs/referenz/REFERENZ_SYS-TESTGATE-01_Messung-2026-08-28.md",
+    "docs/referenz/REFERENZ_SYS-TRIAGE-01_Notwendigkeits-Marke.md"
+   ],
+   "n": 24
+  },
+  {
+   "teilbaum": "2.4-D3 docs/ (referenz, tech, decisions)",
+   "etappe": "2.4",
+   "halt4": false,
+   "muster": "G:-Literale und Papier-Pfade neutral formulieren (Referenz-Doc: Wurzel-Vertrag-Begriffe)",
+   "risiko": "niedrig",
+   "dateien": [
+    "docs/referenz/REFERENZ_Ticketzeilen-Vertrag.md",
+    "docs/referenz/REFERENZ_W-NEU-5_Codex-Hook-Enforcement.md",
+    "docs/referenz/REFERENZ_Wurzel-Vertrag.md",
+    "docs/tech/LIESMICH_runtime.md",
+    "docs/tech/SCRIPTS.md",
+    "docs/tech/scripts/10c_4_papier_umzug.md",
+    "docs/tech/scripts/10e_regeln_index.md",
+    "docs/tech/scripts/10f_brief_preflight.md",
+    "docs/tech/scripts/11_wurzeln.md",
+    "docs/tech/scripts/11c_3_board_abgleich.md",
+    "docs/tech/scripts/11c_4_nachzug.md",
+    "docs/tech/scripts/11c_5_tempo_ableitung.md",
+    "docs/tech/scripts/11c_8_orca_ticket.md",
+    "docs/tech/scripts/11c_ticket_sitzung.md",
+    "docs/tech/scripts/11d_testgate_schalter_entfernt_mit_w_testgat.md",
+    "docs/tech/scripts/11f_kontext_fuellstand.md",
+    "docs/tech/scripts/11g0_programm_inventar_und_neuerungen.md",
+    "docs/tech/scripts/11g_worker_aufraeumen.md",
+    "docs/tech/scripts/11h_worker_start.md",
+    "docs/tech/scripts/11l_2_quarantaene_eintrag.md",
+    "docs/tech/scripts/11l_worker_wackler.md",
+    "docs/tech/scripts/11m_worker_pakete.md",
+    "docs/tech/scripts/11n_worker_newsfeed.md",
+    "docs/tech/scripts/11o_worker_regeln.md"
+   ],
+   "n": 24
+  },
+  {
+   "teilbaum": "2.4-D4 docs/ (referenz, tech, decisions)",
+   "etappe": "2.4",
+   "halt4": false,
+   "muster": "G:-Literale und Papier-Pfade neutral formulieren (Referenz-Doc: Wurzel-Vertrag-Begriffe)",
+   "risiko": "niedrig",
+   "dateien": [
+    "docs/tech/scripts/11p_startkoordination.md",
+    "docs/tech/scripts/11q_wartezeit_auswertung.md",
+    "docs/tech/scripts/11s_mutation_trend.md",
+    "docs/tech/scripts/12_befunde.md",
+    "docs/tech/scripts/12a_befunde_schutz.md",
+    "docs/tech/scripts/12b_gobias_messung.md",
+    "docs/tech/scripts/12c_tempo_lauf.md",
+    "docs/tech/scripts/12d_pruefer_messung.md",
+    "docs/tech/scripts/15_ci_skripte_des_github_testlaufs.md",
+    "docs/tech/scripts/15f0_ks_burst.md",
+    "docs/tech/scripts/16_herzschlag.md",
+    "docs/tech/scripts/1c_code_bild.md",
+    "docs/tech/scripts/2_secret_scan.md",
+    "docs/tech/scripts/3c_helferstart_erinnerung.md",
+    "docs/tech/scripts/3d_einordnung_waechter.md",
+    "docs/tech/scripts/4_git_merge_lock_orchestrierung_sys_03b_sy.md",
+    "docs/tech/scripts/5_hygiene_checks.md",
+    "docs/tech/scripts/7_ledger_schnitt_entfernt_mit_r6_1980.md",
+    "docs/tech/scripts/8_gegencheck.md",
+    "docs/tech/scripts/8b_kontra.md",
+    "docs/tech/scripts/9_build.md",
+    "docs/tech/scripts/9b_anbieter_handweg_stillgelegt.md"
+   ],
+   "n": 22
+  },
+  {
+   "teilbaum": "2.5 docs/worker Werkstatt-Betriebsdaten-Lesepfade",
+   "etappe": "2.5",
+   "halt4": false,
+   "muster": "fester Pfad -> Werkstatt-Wurzel (wurzeln.systemorte())",
+   "risiko": "mittel",
+   "dateien": [
+    "docs/worker/bots/ks-chef.SOUL.md",
+    "docs/worker/bots/ks-spaeher.SOUL.md",
+    "docs/worker/bots/ks-waechter.SOUL.md",
+    "docs/worker/deadcode.task.xml",
+    "docs/worker/herzschlag_anmeldung.task.xml",
+    "docs/worker/neuerungen.md",
+    "docs/worker/neuerungen.task.xml",
+    "docs/worker/newsfeed.quellen_bericht.md",
+    "docs/worker/newsfeed.task.xml",
+    "docs/worker/pakete.md",
+    "docs/worker/pakete.task.xml",
+    "docs/worker/pr-tag.md",
+    "docs/worker/pr-tag.task.xml",
+    "docs/worker/regeln.task.xml",
+    "docs/worker/systemzustand.task.xml",
+    "docs/worker/vorschlaege.md",
+    "docs/worker/vorschlaege.task.xml",
+    "docs/worker/wackler.task.xml",
+    "docs/worker/zeitplan.json"
+   ],
+   "n": 19
+  }
+ ],
+ "summen_je_art": {
+  "werkstatt_literal": 175,
+  "papier_verweis": 466,
+  "self_hosted": 38,
+  "hook_werkstatt": 1,
+  "union": 588
+ },
+ "file_wurzel_information": {
+  "dateien": 584,
+  "treffer": 739,
+  "je_datei": {
+   "bauplan_lookup.py": 1,
+   "integrity_check.py": 3,
+   "memo_lookup.py": 1,
+   "scripts/ablage_zustand.py": 2,
+   "scripts/abnahme_router_matrix.py": 1,
+   "scripts/adapter_smoke.py": 2,
+   "scripts/befunde.py": 3,
+   "scripts/befunde_schutz.py": 3,
+   "scripts/beispiel_vergleich.py": 1,
+   "scripts/bench/build/build_bench.py": 1,
+   "scripts/bench/gobias/gobias_messung.py": 2,
+   "scripts/bench/pruefreihe2/pruefgut_bau.py": 1,
+   "scripts/bench/pruefreihe2/pruefgut_kern.py": 1,
+   "scripts/bench/pruefreihe2/r1_start.py": 1,
+   "scripts/bench/qwen_1292/gegenueberstellung.py": 1,
+   "scripts/bench/regelwirkung/assertions.py": 1,
+   "scripts/bench/regelwirkung/claude_provider.py": 2,
+   "scripts/bench/regelwirkung/lauflog_auswertung.py": 1,
+   "scripts/bench/regelwirkung/regelstaende.py": 1,
+   "scripts/bench/review/review_bench.py": 1,
+   "scripts/bench/review/review_bench2.py": 1,
+   "scripts/bench/tempo_1169/tempo_lauf.py": 1,
+   "scripts/bench_live_plan_import.py": 1,
+   "scripts/bench_live_record.py": 2,
+   "scripts/bench_live_replay_validator.py": 1,
+   "scripts/brief_preflight.py": 4,
+   "scripts/build.py": 3,
+   "scripts/ci_nur_docs.py": 1,
+   "scripts/ci_testliste_vergleich.py": 1,
+   "scripts/ci_tests_vergessen.py": 1,
+   "scripts/ci_teststufe.py": 1,
+   "scripts/ci_testweg.py": 1,
+   "scripts/classifier.py": 2,
+   "scripts/cli_adapter.py": 3,
+   "scripts/cockpit_erzeuger.py": 1,
+   "scripts/cockpit_quellen.py": 1,
+   "scripts/cockpit_takt_start.py": 1,
+   "scripts/code_bild.py": 1,
+   "scripts/code_root.py": 1,
+   "scripts/codex_haken_einrichten.py": 1,
+   "scripts/cost_render.py": 2,
+   "scripts/doc_paths.py": 2,
+   "scripts/docwacht_bauplan_waechter.py": 1,
+   "scripts/einordnung.py": 1,
+   "scripts/eskalation.py": 1,
+   "scripts/fenster_messen.py": 2,
+   "scripts/gate_vorflug.py": 1,
+   "scripts/gate_vorflug_backtest.py": 1,
+   "scripts/gegencheck.py": 1,
+   "scripts/generate_deny_policy.py": 1,
+   "scripts/go_nachpruefung.py": 1,
+   "scripts/graph_prototype_w_graph2.py": 6,
+   "scripts/graph_starter.py": 1,
+   "scripts/halte_tafel.py": 1,
+   "scripts/herzschlag.py": 1,
+   "scripts/herzschlag_runner.py": 1,
+   "scripts/holdout_probe.py": 1,
+   "scripts/hooks/absender_vormerker.py": 2,
+   "scripts/hooks/agy_gate_adapter.py": 1,
+   "scripts/hooks/agy_lifecycle_adapter.py": 1,
+   "scripts/hooks/agy_stop_adapter.py": 1,
+   "scripts/hooks/checks/mainfolder.py": 1,
+   "scripts/hooks/checks/secret.py": 1,
+   "scripts/hooks/codex_gate_adapter.py": 1,
+   "scripts/hooks/codex_user_einstieg.py": 1,
+   "scripts/hooks/einordnung_waechter.py": 1,
+   "scripts/hooks/helferstart_erinnerung.py": 2,
+   "scripts/hooks/mainfolder_protect_block.py": 2,
+   "scripts/hooks/opencode_gate_adapter.py": 1,
+   "scripts/hooks/pi_gate_adapter.py": 1,
+   "scripts/hooks/popup_block.py": 1,
+   "scripts/hooks/stash_block.py": 1,
+   "scripts/hooks/tests/test_agy_gate_pruefer_modus.py": 1,
+   "scripts/hooks/wieder_melder.py": 1,
+   "scripts/hygiene_checks.py": 3,
+   "scripts/kontext_fuellstand.py": 2,
+   "scripts/kontra.py": 1,
+   "scripts/ks_bau_lauf_messung.py": 4,
+   "scripts/ks_burst.py": 1,
+   "scripts/ks_gate.py": 1,
+   "scripts/ks_paths.py": 1,
+   "scripts/langfuse_bewertung.py": 5,
+   "scripts/langfuse_modell_bericht.py": 1,
+   "scripts/langfuse_modelle.py": 1,
+   "scripts/langfuse_verlust_bericht.py": 2,
+   "scripts/langstack_bau.py": 1,
+   "scripts/langstack_ernte_urteil.py": 1,
+   "scripts/langstack_probe.py": 1,
+   "scripts/lastsicht.py": 4,
+   "scripts/lauf_log.py": 1,
+   "scripts/model_registry.py": 3,
+   "scripts/modellkarte.py": 1,
+   "scripts/modellkarte_waechter.py": 1,
+   "scripts/mutation_trend.py": 2,
+   "scripts/mutations_start.py": 1,
+   "scripts/nachzug.py": 3,
+   "scripts/orca_ticket.py": 1,
+   "scripts/otel_collector.py": 1,
+   "scripts/papier_check.py": 1,
+   "scripts/papier_pfade.py": 1,
+   "scripts/papier_umzug.py": 2,
+   "scripts/park_neutaktung.py": 1,
+   "scripts/park_wiedervorlage.py": 1,
+   "scripts/pc_aus_fenster.py": 1,
+   "scripts/pc_aus_wenn_fertig.py": 3,
+   "scripts/po_auszaehlung/po_analyse_c2/extract.py": 1,
+   "scripts/po_auszaehlung/po_analyse_d/analyse.py": 2,
+   "scripts/po_auszaehlung/po_analyse_d/analyse2.py": 1,
+   "scripts/po_auszaehlung/po_analyse_d/analyse3.py": 1,
+   "scripts/po_auszaehlung/po_analyse_d/measure.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/extract.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/img1.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/img10.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/img2.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/img3.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/img4.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/img5.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/img6.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/img7.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/img8.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/img9.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/mag1.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/not1.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/not2.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/not3.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/not4.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/not5.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/not6.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/subdims.py": 1,
+   "scripts/po_auszaehlung/po_analyse_f/ueberschneidung_n1_n2.py": 1,
+   "scripts/praxis_lauf.py": 1,
+   "scripts/programm_liste.py": 1,
+   "scripts/pruef_freigabe.py": 1,
+   "scripts/pruef_runden.py": 1,
+   "scripts/pruef_stufe.py": 1,
+   "scripts/pruefer_messung.py": 1,
+   "scripts/pruefer_rotation.py": 2,
+   "scripts/pytest_lastriegel.py": 1,
+   "scripts/quarantaene_eintrag.py": 1,
+   "scripts/regeln_index.py": 3,
+   "scripts/rot_vor_gruen.py": 2,
+   "scripts/runner_zustand.py": 1,
+   "scripts/schlank_messung.py": 2,
+   "scripts/set_schalter.py": 1,
+   "scripts/startkoordination.py": 1,
+   "scripts/tempo_ableitung.py": 1,
+   "scripts/testgate.py": 2,
+   "scripts/testgate_klassen.py": 1,
+   "scripts/testlast_erfassung.py": 2,
+   "scripts/ticket_sitzung.py": 1,
+   "scripts/tier1_smoke_template.py": 1,
+   "scripts/vortest_hook.py": 1,
+   "scripts/vortest_zeiten.py": 1,
+   "scripts/welle_merge.py": 1,
+   "scripts/welle_stats_aggregator.py": 2,
+   "scripts/worker_automationen.py": 1,
+   "scripts/worker_deadcode.py": 1,
+   "scripts/worker_neuerungen.py": 1,
+   "scripts/worker_newsfeed.py": 1,
+   "scripts/worker_pakete.py": 1,
+   "scripts/worker_pr_tag.py": 1,
+   "scripts/worker_regeln.py": 1,
+   "scripts/worker_runner.py": 1,
+   "scripts/worker_start.py": 1,
+   "scripts/worker_systemzustand.py": 1,
+   "scripts/worker_tafel.py": 1,
+   "scripts/worker_vorschlaege.py": 1,
+   "scripts/worker_wackler.py": 1,
+   "scripts/wurzeln.py": 1,
+   "scripts/zu_hans.py": 2,
+   "scripts/zu_hans_zaehlung.py": 1,
+   "tests/_im_prozess.py": 1,
+   "tests/_startzaehler/start_kosten.py": 1,
+   "tests/_startzaehler/zaehle.py": 1,
+   "tests/conftest.py": 3,
+   "tests/test_ablage_waechter.py": 1,
+   "tests/test_abnahme_block.py": 1,
+   "tests/test_abnahme_matrix_na.py": 1,
+   "tests/test_absender_vormerkung.py": 1,
+   "tests/test_absender_vormerkung_hook.py": 2,
+   "tests/test_absender_vormerkung_schreiber.py": 1,
+   "tests/test_absender_vormerkung_schwer.py": 1,
+   "tests/test_adapter_puls.py": 1,
+   "tests/test_af_dirigent.py": 1,
+   "tests/test_agy_hooks_e712d.py": 1,
+   "tests/test_agy_pruefer_amt.py": 1,
+   "tests/test_akten_union.py": 1,
+   "tests/test_bau_system_sperre.py": 1,
+   "tests/test_bausys_s1_2_workspace.py": 3,
+   "tests/test_befunde.py": 4,
+   "tests/test_befunde_fremdrepo.py": 1,
+   "tests/test_beispiel_vergleich_fremdrepo.py": 1,
+   "tests/test_beispiele_938_leerlauf.py": 1,
+   "tests/test_beispiele_sys_angebot_03.py": 1,
+   "tests/test_beispiele_sys_landeakte_01.py": 1,
+   "tests/test_beispiele_sys_schlank_01_papier_ordnung.py": 1,
+   "tests/test_beispiele_sys_sichtbarkeit_01_w2.py": 1,
+   "tests/test_beispiele_sys_zeilenzeiger_wacht_01_w3.py": 1,
+   "tests/test_beispiele_w_abbau_3.py": 1,
+   "tests/test_beispiele_w_abbau_6.py": 1,
+   "tests/test_beispiele_w_testgate_lokal_abbau.py": 1,
+   "tests/test_beispiele_w_zg_1.py": 1,
+   "tests/test_beispiele_w_zielbild_ort_1.py": 1,
+   "tests/test_bench_backfill_aggregate.py": 2,
+   "tests/test_bench_live.py": 1,
+   "tests/test_bench_live_hashchain.py": 6,
+   "tests/test_bench_live_outbox.py": 1,
+   "tests/test_bench_live_review_record.py": 1,
+   "tests/test_bench_rec_from_tally.py": 1,
+   "tests/test_benutzerpfad_waechter.py": 1,
+   "tests/test_board_abgleich.py": 1,
+   "tests/test_brief_bericht_felder_3389.py": 1,
+   "tests/test_brief_preflight.py": 1,
+   "tests/test_brief_preflight_l6.py": 1,
+   "tests/test_build.py": 2,
+   "tests/test_build_bauschleife.py": 1,
+   "tests/test_build_c5_beispiele.py": 1,
+   "tests/test_build_pi_a6_beispiele.py": 1,
+   "tests/test_build_rohausgabe.py": 2,
+   "tests/test_ci_nur_docs.py": 1,
+   "tests/test_ci_testliste_vergleich.py": 1,
+   "tests/test_ci_tests_vergessen.py": 1,
+   "tests/test_ci_teststufe.py": 1,
+   "tests/test_ci_testweg.py": 1,
+   "tests/test_ci_testweg_e6_beispiele.py": 1,
+   "tests/test_ci_testweg_git_kette.py": 1,
+   "tests/test_ci_testweg_l0.py": 1,
+   "tests/test_classifier.py": 2,
+   "tests/test_clean_child_env.py": 1,
+   "tests/test_cli_adapter.py": 1,
+   "tests/test_cli_adapter_agy.py": 2,
+   "tests/test_cli_adapter_beispiele.py": 1,
+   "tests/test_cli_adapter_envelope.py": 1,
+   "tests/test_cli_adapter_helfer_rang.py": 1,
+   "tests/test_cli_adapter_ohne_werkzeuge.py": 2,
+   "tests/test_cli_adapter_ohne_werkzeuge_env.py": 2,
+   "tests/test_cli_adapter_pi.py": 1,
+   "tests/test_cli_adapter_profile.py": 2,
+   "tests/test_cli_adapter_trace.py": 2,
+   "tests/test_cli_adapter_workspace.py": 1,
+   "tests/test_cockpit_erzeuger.py": 1,
+   "tests/test_cockpit_pruefen.py": 1,
+   "tests/test_cockpit_seite.py": 1,
+   "tests/test_cockpit_takt_start.py": 2,
+   "tests/test_code_bild.py": 1,
+   "tests/test_code_eingang_docs.py": 6,
+   "tests/test_codex_disziplin_adapter.py": 1,
+   "tests/test_codex_haken_einrichten.py": 1,
+   "tests/test_codex_hooks_e712a.py": 1,
+   "tests/test_codex_user_einstieg.py": 1,
+   "tests/test_conftest_trace_riegel.py": 1,
+   "tests/test_cost_render.py": 1,
+   "tests/test_disziplin_hook_bedingung.py": 1,
+   "tests/test_disziplin_hook_ticket_pfade.py": 1,
+   "tests/test_doc_paths.py": 1,
+   "tests/test_doc_tor_exitcode.py": 1,
+   "tests/test_docfluss_vertrag.py": 1,
+   "tests/test_docpush.py": 1,
+   "tests/test_docwacht_bauplan_waechter.py": 1,
+   "tests/test_docwacht_bauplanform.py": 1,
+   "tests/test_docwacht_bw4_verdrahtung.py": 1,
+   "tests/test_docwacht_bw5_verdrahtung.py": 1,
+   "tests/test_docwacht_bw5b_beispiele.py": 1,
+   "tests/test_docwacht_form.py": 1,
+   "tests/test_docwacht_uebersicht_grob_beispiele.py": 1,
+   "tests/test_einordnung.py": 1,
+   "tests/test_einordnung_waechter.py": 1,
+   "tests/test_eskalation.py": 1,
+   "tests/test_eskalation_kein_modell.py": 1,
+   "tests/test_eskalation_pruefer_freigabe.py": 1,
+   "tests/test_experiment_backend.py": 1,
+   "tests/test_f6_github.py": 1,
+   "tests/test_fenster_messen.py": 1,
+   "tests/test_fenster_pruefung.py": 2,
+   "tests/test_fremd_test_infra.py": 2,
+   "tests/test_fuetterung_verweis_beispiele.py": 1,
+   "tests/test_gegencheck.py": 5,
+   "tests/test_gegencheck_bauer.py": 1,
+   "tests/test_gl12_beispiele.py": 1,
+   "tests/test_gl21_beispiele.py": 1,
+   "tests/test_gl2e_beispiele.py": 1,
+   "tests/test_gl5_cache_main_workflow.py": 1,
+   "tests/test_gl5_diff_auswahl.py": 1,
+   "tests/test_gl5_vortest_workflow.py": 1,
+   "tests/test_go_nachpruefung.py": 1,
+   "tests/test_gobias_messung.py": 1,
+   "tests/test_graph_abschluss_beispiele.py": 2,
+   "tests/test_graph_bau_quittung_1528.py": 1,
+   "tests/test_graph_bauwahl_normalbetrieb.py": 1,
+   "tests/test_graph_bauwahl_wechsel_zeile.py": 1,
+   "tests/test_graph_beispiel_kette.py": 1,
+   "tests/test_graph_beispiel_kette_bau.py": 2,
+   "tests/test_graph_commit_knoten_1266.py": 1,
+   "tests/test_graph_commit_knoten_1861.py": 1,
+   "tests/test_graph_e13_planpapier_filter.py": 1,
+   "tests/test_graph_e13_rundenbrief_preflight.py": 1,
+   "tests/test_graph_halte_tafel_beispiele_abnahme_t3056.py": 1,
+   "tests/test_graph_halte_tafel_beispiele_t3056.py": 1,
+   "tests/test_graph_halte_tafel_regel_t3056.py": 2,
+   "tests/test_graph_lauf_ueberlebt_beispiele.py": 1,
+   "tests/test_graph_pflege01_e11_beispiele.py": 1,
+   "tests/test_graph_pflege01_e2_beispiele.py": 1,
+   "tests/test_graph_pflege01_e3_beispiele.py": 1,
+   "tests/test_graph_pflege01_e6_beispiele.py": 1,
+   "tests/test_graph_pflege01_e7_beispiele.py": 2,
+   "tests/test_graph_pflege01_g11_g13_beispiele.py": 1,
+   "tests/test_graph_pflege01_g4_beispiele.py": 1,
+   "tests/test_graph_pflege01_pruefer_beispiele.py": 1,
+   "tests/test_graph_pflege02_e1_beispiele.py": 1,
+   "tests/test_graph_pflege02_e2_beispiele.py": 1,
+   "tests/test_graph_pflege02_e3_beispiele.py": 2,
+   "tests/test_graph_pflege_fgh_beispiele.py": 1,
+   "tests/test_graph_plandoc_node.py": 1,
+   "tests/test_graph_prototype_w_graph2.py": 1,
+   "tests/test_graph_reclaim_nach_tod_beispiele.py": 1,
+   "tests/test_graph_reibung_beispiele.py": 1,
+   "tests/test_graph_runner_rot_beispiele.py": 1,
+   "tests/test_graph_schlank_grenze.py": 1,
+   "tests/test_graph_starter.py": 6,
+   "tests/test_graph_stopp.py": 2,
+   "tests/test_graph_stufe1_e2_testtor.py": 1,
+   "tests/test_graph_stufe1_e3_plannode.py": 1,
+   "tests/test_graph_stufe1_e4_invarianten.py": 1,
+   "tests/test_graph_stufe1_e5_freigabe.py": 1,
+   "tests/test_graph_stufe1_erstwahl.py": 1,
+   "tests/test_graph_stufe2_e1_bauausgabe.py": 1,
+   "tests/test_graph_stufe2_e2_rueckkanal.py": 1,
+   "tests/test_graph_stufe2_e3_laufzeit.py": 1,
+   "tests/test_graph_teile.py": 1,
+   "tests/test_graph_telemetrie.py": 1,
+   "tests/test_graph_treue_beispiele.py": 1,
+   "tests/test_halte_tafel.py": 1,
+   "tests/test_halte_tafel_protokoll.py": 1,
+   "tests/test_halte_tafel_rand_t3056.py": 1,
+   "tests/test_halte_tafel_w_ht_2_beispiele.py": 1,
+   "tests/test_halte_tafel_w_ht_3_beispiele.py": 1,
+   "tests/test_halte_tafel_w_ht_7_audit.py": 1,
+   "tests/test_halte_tafel_w_ht_7_beispiele.py": 1,
+   "tests/test_helferstart_erinnerung.py": 1,
+   "tests/test_herzschlag.py": 1,
+   "tests/test_herzschlag_runner.py": 1,
+   "tests/test_herzschlag_vorstufe.py": 1,
+   "tests/test_holdout_probe.py": 1,
+   "tests/test_hook_stdin_utf8.py": 1,
+   "tests/test_hygiene_checks.py": 5,
+   "tests/test_integrity_repo_only.py": 1,
+   "tests/test_jev_client.py": 1,
+   "tests/test_kappung_marker.py": 1,
+   "tests/test_kern_budget_nachzug_3362.py": 1,
+   "tests/test_kernumbau3_beispiele.py": 1,
+   "tests/test_kernumbau5_beispiele.py": 1,
+   "tests/test_kernumbau_beispiele.py": 1,
+   "tests/test_konten_ausschluss_3360.py": 1,
+   "tests/test_kontext_fuellstand.py": 1,
+   "tests/test_kontext_melder_versand.py": 1,
+   "tests/test_kontra.py": 1,
+   "tests/test_ks_bau_lauf_messung.py": 5,
+   "tests/test_ks_bau_strace_auswertung.py": 1,
+   "tests/test_ks_papier_workflow.py": 1,
+   "tests/test_ks_paths.py": 1,
+   "tests/test_ladelast_skills.py": 1,
+   "tests/test_ladelast_startliste.py": 1,
+   "tests/test_landen_beispiele_tafel_t3177.py": 1,
+   "tests/test_langfuse_bewertung.py": 1,
+   "tests/test_langfuse_modell_bericht.py": 1,
+   "tests/test_langfuse_verlust_bericht.py": 1,
+   "tests/test_langstack_bau.py": 2,
+   "tests/test_langstack_ernte_urteil.py": 1,
+   "tests/test_langstack_probe.py": 1,
+   "tests/test_lastsicht.py": 1,
+   "tests/test_lauf_log.py": 1,
+   "tests/test_lern_vergleich.py": 1,
+   "tests/test_mainfolder.py": 3,
+   "tests/test_md_lite.py": 1,
+   "tests/test_model_registry.py": 1,
+   "tests/test_model_registry_agy.py": 1,
+   "tests/test_modell_hinweise_cockpit_beispiele.py": 1,
+   "tests/test_modellkarte.py": 1,
+   "tests/test_modellkarte_waechter.py": 1,
+   "tests/test_modellwahl_w7_kontingent.py": 1,
+   "tests/test_modellwahl_w7b_opencode_go.py": 1,
+   "tests/test_monitoring_gruppen.py": 3,
+   "tests/test_monitoring_ohne_zuordnung.py": 1,
+   "tests/test_mutation_trend.py": 1,
+   "tests/test_mutations_start.py": 1,
+   "tests/test_nachzug.py": 1,
+   "tests/test_nachzug_fuellstand.py": 1,
+   "tests/test_naht_melder.py": 1,
+   "tests/test_namensliste_register_konsistenz.py": 1,
+   "tests/test_neue_funde_linter.py": 1,
+   "tests/test_nogo_vermerk_aufzaehlung.py": 1,
+   "tests/test_nur_lokal_3127_beispiele.py": 1,
+   "tests/test_oc_disziplin_reminder.py": 1,
+   "tests/test_oc_kontext_melder.py": 1,
+   "tests/test_oc_startstellen_waechter.py": 1,
+   "tests/test_oc_wieder.py": 2,
+   "tests/test_opencode_e712b_bericht.py": 5,
+   "tests/test_orca_ticket_doppel.py": 2,
+   "tests/test_otel_collector.py": 1,
+   "tests/test_papier_check.py": 1,
+   "tests/test_papier_pfad_nur_neu.py": 1,
+   "tests/test_papier_vorhaben_e3a.py": 1,
+   "tests/test_papier_vorhaben_e3a_nachbesserung.py": 1,
+   "tests/test_papierlast_c3_beispiele.py": 1,
+   "tests/test_park_neutaktung.py": 1,
+   "tests/test_park_wiedervorlage.py": 1,
+   "tests/test_pc_aus_wenn_fertig.py": 1,
+   "tests/test_pclast_gl18.py": 2,
+   "tests/test_pe6_prefix_worktree.py": 1,
+   "tests/test_pe6_workspace_achse.py": 1,
+   "tests/test_pi_a5_beispiele.py": 2,
+   "tests/test_pi_a9_a10_beispiele.py": 3,
+   "tests/test_pi_beispiele.py": 1,
+   "tests/test_pi_e712c_extensions.py": 4,
+   "tests/test_pi_gate_adapter_shell.py": 2,
+   "tests/test_pi_kernel_loader.py": 1,
+   "tests/test_pi_read_allowlist.py": 1,
+   "tests/test_pi_sitzung.py": 1,
+   "tests/test_popup_block.py": 2,
+   "tests/test_pr2_r1_start.py": 1,
+   "tests/test_praxis_lauf.py": 2,
+   "tests/test_praxis_lauf_beispiel.py": 1,
+   "tests/test_programm_liste.py": 1,
+   "tests/test_projekt_einrichten.py": 1,
+   "tests/test_prozess_kennung_startzeit.py": 1,
+   "tests/test_pruef_art.py": 1,
+   "tests/test_pruef_freigabe.py": 1,
+   "tests/test_pruef_runden_import.py": 1,
+   "tests/test_pruef_runden_messen.py": 1,
+   "tests/test_pruef_stufe.py": 1,
+   "tests/test_pruef_stufe_verdrahtung.py": 1,
+   "tests/test_pruefer_luna_3360.py": 1,
+   "tests/test_pruefer_messung.py": 1,
+   "tests/test_pruefer_messung_vorbereiten.py": 1,
+   "tests/test_pruefer_rotation.py": 1,
+   "tests/test_pruefreihe2_pruefgut.py": 2,
+   "tests/test_pruefvorgang_zaehler.py": 1,
+   "tests/test_pytest_lastriegel.py": 1,
+   "tests/test_quittung_1528_beispiele.py": 1,
+   "tests/test_qwen_1292_gegenueberstellung.py": 1,
+   "tests/test_regelkarte_w_rk_1_beispiele.py": 1,
+   "tests/test_regelkarte_w_rk_2_beispiele.py": 1,
+   "tests/test_regelkarte_w_rk_3_beispiele.py": 1,
+   "tests/test_regelkarte_w_rk_4_beispiele.py": 1,
+   "tests/test_regelkarte_w_rk_5_beispiele.py": 1,
+   "tests/test_regeln_index.py": 2,
+   "tests/test_regeln_index_crlf_checkout.py": 1,
+   "tests/test_regelwirkung_parallel.py": 1,
+   "tests/test_regelwirkung_pruefsatz.py": 1,
+   "tests/test_review_bench2.py": 2,
+   "tests/test_rk6_beispiele.py": 1,
+   "tests/test_rot_tor.py": 1,
+   "tests/test_rueckbau01_beispiele.py": 2,
+   "tests/test_ruhe.py": 1,
+   "tests/test_runner_namen.py": 1,
+   "tests/test_runner_zustand.py": 1,
+   "tests/test_s1a2_kennung.py": 1,
+   "tests/test_s1b_unterschritte.py": 1,
+   "tests/test_s1c_anlass.py": 1,
+   "tests/test_schema_w5.py": 1,
+   "tests/test_schlank_l7_beispiele.py": 1,
+   "tests/test_schlank_w1_beispiele.py": 1,
+   "tests/test_schlank_w2_landung.py": 1,
+   "tests/test_schlank_w2b.py": 2,
+   "tests/test_schlank_w2c.py": 2,
+   "tests/test_schlank_w3_beispiele.py": 1,
+   "tests/test_schliessen_gegenprobe.py": 1,
+   "tests/test_schliessen_praxis_lauf.py": 1,
+   "tests/test_schrumpf_pruefung.py": 1,
+   "tests/test_secret_scan_bestand.py": 1,
+   "tests/test_selbstanklage_waechter.py": 1,
+   "tests/test_session_label.py": 1,
+   "tests/test_spuren_backend.py": 1,
+   "tests/test_start_hilfe.py": 1,
+   "tests/test_startkoordination.py": 1,
+   "tests/test_startkoordination_anbindung.py": 1,
+   "tests/test_startkoordination_scharf.py": 2,
+   "tests/test_startmessung_dauer.py": 1,
+   "tests/test_t2304_beispiele.py": 1,
+   "tests/test_t2304_w11_beispiele.py": 1,
+   "tests/test_t2304_w11b_beispiele.py": 1,
+   "tests/test_t2304_w2_beispiele.py": 1,
+   "tests/test_t2304_w3_beispiele.py": 1,
+   "tests/test_t2304_w5_beispiele.py": 1,
+   "tests/test_t3073_beispiele.py": 1,
+   "tests/test_tempo_1169.py": 1,
+   "tests/test_tempo_ableitung.py": 1,
+   "tests/test_testbau_kriterium_beispiele.py": 1,
+   "tests/test_testbau_sperre_beispiele.py": 1,
+   "tests/test_testbau_w2_beispiele.py": 1,
+   "tests/test_testbau_w3_beispiele.py": 2,
+   "tests/test_testbau_w3b_beispiele.py": 2,
+   "tests/test_testgate.py": 1,
+   "tests/test_testgate_abmeldung_beispiele.py": 1,
+   "tests/test_testgate_klassen_schwer.py": 1,
+   "tests/test_testgate_klassen_umkehr.py": 1,
+   "tests/test_testgate_listenwaechter.py": 1,
+   "tests/test_testlast_erfassung.py": 1,
+   "tests/test_ticket_sitzung.py": 1,
+   "tests/test_ticket_sitzung_e15_grund.py": 1,
+   "tests/test_ticket_sitzung_l5.py": 1,
+   "tests/test_ticket_sitzung_planerkennung.py": 1,
+   "tests/test_ticket_sitzung_weg_pruefen.py": 1,
+   "tests/test_ticket_wieder.py": 1,
+   "tests/test_ticketweg_e4.py": 1,
+   "tests/test_tor_metrik.py": 1,
+   "tests/test_vortest_hook.py": 1,
+   "tests/test_w2_beispiele.py": 1,
+   "tests/test_w4_konzept_planform.py": 1,
+   "tests/test_w6_doppelpr_beispiele.py": 1,
+   "tests/test_w6_einreih_fix2_beispiele.py": 1,
+   "tests/test_w7_prozess_papier_beispiele.py": 1,
+   "tests/test_w8_starts_senken.py": 1,
+   "tests/test_w_abbau_10_namen.py": 1,
+   "tests/test_w_abbau_11_sets.py": 1,
+   "tests/test_w_agy_erlaubnis_beispiele.py": 1,
+   "tests/test_w_agy_erlaubnis_haken_datei.py": 1,
+   "tests/test_w_agy_git_haertung.py": 1,
+   "tests/test_w_agy_neon_reihenfolge.py": 1,
+   "tests/test_w_graph3_crash.py": 1,
+   "tests/test_w_haerte_a_papiere_umzug.py": 1,
+   "tests/test_w_haerte_b_pruef_runden.py": 1,
+   "tests/test_w_kont4_integ.py": 1,
+   "tests/test_w_prf_ablauf_beispiel2.py": 1,
+   "tests/test_w_prf_ablauf_beispiele.py": 1,
+   "tests/test_w_prf_freigabe_beispiele.py": 1,
+   "tests/test_w_rg_9_beispiele.py": 1,
+   "tests/test_wackler_w1_beispiele.py": 1,
+   "tests/test_wackler_w2_beispiele.py": 1,
+   "tests/test_wackler_w4_beispiele.py": 1,
+   "tests/test_wackler_w5_beispiele.py": 1,
+   "tests/test_wackler_w7a_beispiele.py": 2,
+   "tests/test_wackler_w7a_nachbesserung.py": 1,
+   "tests/test_wackler_w8_beispiele.py": 1,
+   "tests/test_wartet_liste.py": 1,
+   "tests/test_wartet_marke.py": 1,
+   "tests/test_wartezeit_auswertung.py": 1,
+   "tests/test_welle_bilanz.py": 2,
+   "tests/test_welle_merge_publish_deadline.py": 1,
+   "tests/test_wht6_beispiele.py": 1,
+   "tests/test_wieder_melder.py": 1,
+   "tests/test_worker_ablage.py": 1,
+   "tests/test_worker_automationen.py": 1,
+   "tests/test_worker_deadcode.py": 1,
+   "tests/test_worker_neuerungen.py": 1,
+   "tests/test_worker_neuerungen_beispiele.py": 1,
+   "tests/test_worker_neuerungen_fix2_beispiele.py": 1,
+   "tests/test_worker_neuerungen_w10b_beispiele.py": 2,
+   "tests/test_worker_newsfeed.py": 1,
+   "tests/test_worker_newsfeed_auftrag.py": 1,
+   "tests/test_worker_newsfeed_stufen.py": 2,
+   "tests/test_worker_pakete.py": 2,
+   "tests/test_worker_pr_tag.py": 1,
+   "tests/test_worker_programm_liste_beispiele.py": 1,
+   "tests/test_worker_regeln.py": 2,
+   "tests/test_worker_regeln_beispiele.py": 1,
+   "tests/test_worker_runner_t3028.py": 1,
+   "tests/test_worker_start.py": 1,
+   "tests/test_worker_start_abgekoppelt_t3028.py": 1,
+   "tests/test_worker_start_ergebnis.py": 1,
+   "tests/test_worker_start_gekapselt.py": 1,
+   "tests/test_worker_start_warten.py": 1,
+   "tests/test_worker_systemzustand.py": 1,
+   "tests/test_worker_tafel.py": 1,
+   "tests/test_worker_textbericht.py": 2,
+   "tests/test_worker_urteile.py": 1,
+   "tests/test_worker_vorschlaege.py": 1,
+   "tests/test_worker_w11fix_eingeschraenkt_beispiele.py": 1,
+   "tests/test_worker_w12_ideen_beispiele.py": 1,
+   "tests/test_worker_w13_wackler_pakete_beispiele.py": 1,
+   "tests/test_worker_wackler.py": 2,
+   "tests/test_wurzeln.py": 1,
+   "tests/test_wurzeln_selbstlaufpfad.py": 1,
+   "tests/test_zeilenzeiger_w6_audit_fix.py": 1,
+   "tests/test_zeilenzeiger_w6_beispiele.py": 1,
+   "tests/test_zielfaden_w1.py": 1,
+   "tests/test_zielfaden_w3h_fest_beispiele.py": 1,
+   "tests/test_zielfaden_w4_beispiele.py": 1,
+   "tests/test_zu_hans.py": 1,
+   "tests/test_zu_hans_zaehlung.py": 3,
+   "tests/test_zu_hans_zaehlung_beispiele.py": 1,
+   "tools/cockpit/pruefen_e15.py": 1,
+   "tools/lern_vergleich/anbindung.py": 1,
+   "utils.py": 1
+  }
+ }
+}

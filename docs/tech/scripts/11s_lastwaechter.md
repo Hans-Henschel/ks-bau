@@ -1,0 +1,138 @@
+# Lastwächter — `scripts/lastwaechter.py` (GL-17C, #3458)
+
+Der Wächter macht schwere Rechenarbeit ohne passenden Platz in der Startreihe
+sichtbar. Er meldet nur: kein Abbruch, keine Prioritätsänderung, kein Einlass.
+Die Behebung bleibt bei den Startstellen (GL-17B). `11r` ist bereits durch
+`11r_mutations_start.md` belegt; deshalb steht diese Anleitung unter `11s`.
+
+## Aufruf und Verbraucher
+
+```text
+python scripts/lastwaechter.py lauf
+python scripts/lastwaechter.py status
+python scripts/lastwaechter.py schleife
+```
+
+`lauf` misst einmal und gibt Gruppen als JSON aus; für CPU-Zuwächse braucht
+derselbe Wächter mindestens eine Baseline und zwei weitere Messungen. Einzelne
+CLI-Aufrufe teilen keine CPU-Baseline. `schleife` beobachtet ohne Zeitbegrenzung.
+`status` prüft das Lebenszeichen, nicht die Vollständigkeit aller Rechnerlast.
+Exit 0 bedeutet frisch/messbar, 1 veraltet oder nicht messbar, 2 fehlt/unlesbar.
+Ein unmessbarer `lauf` endet mit Exit 2. Fehlendes psutil beendet den Start laut.
+
+Technisch: `scan()` liest mit psutil zuerst nur PID/Namen, dann Kandidaten unter
+`oneshot()`. `art_nachgeschaerft()` ergänzt `lastsicht.art_aus_befehl()` um
+`py.test`, den exakten execnet-Bootstrap und pytest-Vorfahren.
+`startkoordination.vorfahr_halter_stellen(prozess)` nimmt fremde Prozesse an und
+liefert alle Halterstellen, einschließlich des Prozesses selbst, nächster zuerst.
+Eine taktlokale Prozesssicht reicht ihr dieselbe Elternkette und Startzeiten
+weiter, cached nach PID/Startzeit; `parent()` statt wiederholtem `parents()`
+vermeidet systemweite Windows-Prozesstabellen je Kandidat. Der psutil-Iterator-
+Cache wird zwischen Takten geleert, damit wiedervergebene PIDs frisch gelesen
+werden (psutil 7.2.2 prüft das beim Iterieren nicht mehr selbst).
+pytest ist nur unter `ci`, `graph_pytest` oder `landen` geregelt; andere Arten
+unter jedem Halter. Die Quelldateien bleiben unverändert.
+
+## Werte, Grenzen und Dateien
+
+- **60 s Takt — ⚠ BAUCH**, Plan GL-17C: gemessene Kandidatenscans 0,5–8 s.
+  Folge: verzögerte Sichtbarkeit, weniger Eigenlast als der 2-s-Kurzlastbeobachter.
+  Kein paralleler Scan: dauert ein Takt länger, beginnt der nächste erst danach.
+- **1,0 Kern zweimal hintereinander — ⚠ BAUCH**, an den dauerhaften
+  Einlass-Vorgriffen orientiert. CPU-Zuwachs/monotone Messzeit, pro Prozess mit
+  PID plus Startzeit; Summe je unreguliertem Kandidatenbaum. Niedrigere und kurze
+  Last bleibt unsichtbar. Kinder von `claude` können Gruppen bilden, `claude`
+  selbst bleibt immer Container. Eigener Prozess und Vorfahren sind ausgenommen.
+- **7200 s je Zielticket — ⚠ BAUCH**, wegen der Weckwirkung des Herzschlags:
+  höchstens zwölf Sammelkommentare täglich je #1321/#867. Neue Fälle warten im
+  Speicher bis zur nächsten Sammelmeldung. Ein Fall wird je PID/Startzeit und
+  Ticket einmal gemeldet; erfolgreiche Zustellungen werden beim Neustart aus
+  dem Protokoll nachgeladen. Nach Versandfehler frühestens im übernächsten Takt.
+- **300 s Lebenszeichen-Alter**, Plan-Restlücke: `status` meldet danach veraltet.
+  Keine Stoppuhr beendet einen lebendigen Scan. Uhrabweichungen sind nicht grün.
+- Namen aus `lastsicht._MODELL_CLIS`, zusätzlich `python*`, `pytest`, `py.test`,
+  `llama-server`, `ffmpeg`. `git` fällt weg; unbekannte Namen bleiben unsichtbar.
+- Ordner: `startkoordination.ordner()`, normalerweise
+  `%ProgramData%\ks_startkoordination`. `KS_START_DIR` ausschließlich für Proben
+  im Wegwerf-Ordner, nie als zweite produktive Reihe.
+- `lastwaechter.jsonl`: Gruppen (einschließlich `skript`: geprüfter Skript-Basisname
+  oder `-m`-Modulname der Gruppenwurzel, sonst leer), unlesbare Prozesse (zählbare Einzelzeilen),
+  Fehler und Zustellbelege. `lastwaechter_lauf.json`: Zeitpunkt, reine Scan-Dauer,
+  Scan-Eigen-CPU in Sekunden, Gruppen-/Fehlerzahl und Messbarkeit.
+- Keine Befehle, Umgebungen oder Zugangsdaten in diesen Dateien oder Meldungen.
+  `skript` folgt nur der `ks_skript`-Regel der Prometheus-Vorlage: nach Python
+  erlaubte Interpreter-Optionen, dann `[A-Za-z0-9_.-]+\.py` als Basisname oder
+  nach `-m` ein Modulname `[A-Za-z0-9_.]+`; `-c` und andere Formen bleiben leer.
+  Nie Code-Text, Pfade oder weitere Argumente. Der Kommentar nennt das Etikett
+  hinter der Art; Herkunft `unbekannt` bleibt unverändert (GL-17B B9).
+  `_kommentar_senden()` nutzt nur Vormerkung und `ticket_sitzung._gh`; dessen
+  vorhandene Netzgrenze `GH_ZEITLIMIT = 60 s` bleibt unverändert. Fremdes stderr
+  in einer Ausnahme wird nicht übernommen (es könnte Geheimnisse enthalten),
+  stattdessen Fehlerkopf oder ausdrücklich unterdrückter Text plus Ausnahmetyp.
+  Der maximal 200 Zeichen lange sichere Fehlerkopf ersetzt daher bewusst den
+  ungefilterten Ausnahme-Auszug des Plans.
+
+Unlesbare Ketten erzeugen `unlesbar`, nie einen Verdacht oder eine Freigabe.
+Eine unlesbare Halterquelle verwirft den ganzen Takt einschließlich ausstehender
+Meldungen; auch der Status nennt dann „NICHT messbar“. Fehler beim Protokoll oder
+Lebenszeichen stehen auf stderr. Eine beschädigte Meldehistorie verhindert den
+Neustart laut, statt die Entprellung still zurückzusetzen.
+
+Review nach zwei Wochen anhand von Scan-Dauern, Eigen-CPU und Fehlalarmen.
+Nicht enthalten: GPU, zusätzliche Programmnamen, Prometheus-Metrik, Eingreifen,
+windows_exporter-Umstieg oder neue Prüfung der bewusst offenen Restlücken.
+
+## Handgriff für Hans: Aufgabe `\KS_lastwaechter`
+
+**Eingerichtet 2026-12-09 durch Hans**, Kontrolle über `python scripts/lastwaechter.py status`.
+Kein Bauhelfer legt diese Aufgabe an. Muster: `tools/monitoring/README.md`,
+Kurzlebig-Beobachter, S4U/BootTrigger im Benutzerkonto. Der Block verwendet den
+Hauptordner als Arbeits- und Skriptordner und einen festen Python-Pfad. Grund:
+Der Ticket-Ordner verschwindet beim Schließen des Tickets, der Hauptordner trägt
+den gelandeten Stand und wird nur gelesen und ausgeführt, nie von Hand editiert.
+Das Anlegen braucht eine Administrator-PowerShell (Aufgabe mit Start-Auslöser
+beim Hochfahren). Stand 2026-12-09: Aufgabe läuft, `status` meldet „frisch“.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$wurzel = 'G:\00_AI_Projekte\01_Bau_System\Bau_System'
+$py = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'
+$skript = Join-Path $wurzel 'scripts\lastwaechter.py'
+if (-not (Test-Path -LiteralPath $skript)) { throw 'Lastwaechter fehlt: Abbruch' }
+$action = New-ScheduledTaskAction -Execute $py -Argument "`"$skript`" schleife" -WorkingDirectory $wurzel
+$trigger = New-ScheduledTaskTrigger -AtStartup
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName 'KS_lastwaechter' -TaskPath '\' -Action $action -Trigger $trigger -Principal $principal -Settings $settings
+Start-ScheduledTask -TaskName 'KS_lastwaechter' -TaskPath '\'
+```
+
+Kein `-Force`, kein Kennwort im Block, keine Administrator-Eskalation im Bau.
+S4U kann den Netz-/Anmeldungsweg einschränken; dann steht der Versandfehler laut
+im Protokoll. Die Aufgabe greift auf dieselbe vorhandene Halterreihe zu, sie
+registriert keine eigene Last. Hans prüft anschließend unter seinem echten
+Aufgabenkonto `status` und die Fehlerzeilen. Der Router legt die Handgriff-Zeile
+ab. Der erste echte Abend bleibt als Betriebsabnahme offen: Lebenszeichen und
+Meldungen nachlesen. Ein Nachweis vollständiger CPU-Deckung ist GL18-E5, nicht
+dieser Wächter.
+
+## Probe und Rückweg
+
+Gezielt `python -m pytest tests/test_lastwaechter.py -q -s` ausführen. Die Datei
+trägt `schwer`: sie startet einen eigenen Rechenprozess und lokale gh-Attrappen.
+`KS_GH_BIN` zeigt ausschließlich auf diese Attrappen; echte Kommentare und
+Netzaufrufe gibt es nicht. Probe: Schwelle 0,2 Kern, Polltakt 2 s, zunächst ohne
+Halter (zwei Kommentare an Attrappen), anschließend unter `einlass("ci", ...)`
+(keine weiteren Kommentare). Die Probe startet den echten Interpreter
+(`sys._base_executable`), weil ein venv-Launcher unter Windows keine CPU zählt.
+Die Schwelle bleibt 0,2 Kern: Abstand zur Leerlauf-Messung 0,0 genügt für die
+Absicht „echter Prozess wird in zwei Takten erkannt“. Der ungestörte Spinner
+wurde mit rund 0,63 Kern gemessen (GL-17C, Z. 89); 0,5 ließe auf dem
+2-Kern-Runner unter `-n 2` wenig Abstand (ungemessen, daher Vorsicht).
+Die frühere Begründung „0,5 auf CI nicht gesichert“ war eine Hypothese;
+Ursache der 0,0-Messung im CI-Lauf 47705106799 war der venv-Launcher.
+Produktions-Schwelle 1,0 unverändert. Nur der gehaltene eigene Prozess wird beendet.
+
+Rückweg durch Hans: Aufgabe stoppen und deaktivieren; Protokoll bei Bedarf
+verschieben statt löschen. Kein Eingriff in fremde Prozesse. Im Bau wurden
+weder Aufgabe noch Dauerlauf installiert, noch echte Kommentare gesendet.

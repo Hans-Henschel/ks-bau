@@ -1,0 +1,20 @@
+# requirements-worker.txt — SYS-WORKER-01 W9 (Worker-Routine `deadcode`, Ticket #1904)
+# Wozu: scripts/worker_deadcode.py findet toten Code (vulture, Gegenstimme dead) und Refactor-Kandidaten (radon).
+# Fehlt eines der drei Pakete, endet der Lauf LAUT: Exit 1, "ABBRUCH: <paket> nicht installiert. Installation: ..." auf stderr;
+# der Starter schreibt den Fehler in die lokale Ablage und den Chat (kein Ersatzweg, kein Teilbericht).
+# Installation: python -m pip install -r requirements-worker.txt
+# Pins = gemessene Versionen (Messung 2026-11-14, Bauplan W9 "Paket-Pins"); neuere Fassungen erst nach Plan-Aenderung.
+vulture==2.16
+dead==2.1.0
+radon==6.0.1
+# W11 E3/E4: PyPI https://pypi.org/project/cronsim/2.8/ (Abruf 2026-11-16, Plan 2026-11-15).
+# Pin 2.8: lokale Cron-Rückwärtsrechnung inklusive DST; fehlt das Paket, Exit 1 statt Ersatzverfahren.
+cronsim==2.8
+# W12 E2 (#2621): Betriebssystem-Sperre der Ideen-Annahme (`filelock`, keine Wartezeit). Gleiche
+# Fassung wie requirements-ci-hosted.txt:46 (gemessen). Fehlt das Paket, endet `idee-annehmen` LAUT
+# mit Hinweis auf diese Datei; kein Ersatzverfahren.
+filelock==3.32.6
+# Hilfspakete laufen mit (nicht gepinnt; gemessen: dead braucht identify 2.6.20, radon braucht mando 0.7.1 und colorama 0.4.6).
+# W11 Fix 2026-11-16: zoneinfo (stdlib) braucht unter Windows die Zeitzonen-Daten aus tzdata; gemessen installiert 2026.3.
+# Fehlt es, endet worker_tafel.py laut (WorkerFehler mit Hinweis auf tzdata), kein Ausweichen auf festen Versatz.
+tzdata==2026.3

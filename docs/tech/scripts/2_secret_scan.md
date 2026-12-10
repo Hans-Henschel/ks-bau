@@ -1,0 +1,12 @@
+
+- **Zweck:** Meldet (exit 1), wenn angemeldete Änderungen ein Secret enthalten (19 Muster: AWS/GitHub/OpenAI/Anthropic/Google/Slack/Stripe/JWT/Bearer/DB-URLs/GCP-SA/Private-Keys/Provider-ENV/Replicate/HuggingFace/Supabase/Azure/SendGrid/GitLab+npm + generische Zuweisung mit Platzhalter-Unterdrückung).
+- **Reine Stdlib**, keine Installation (gitleaks/trufflehog nicht nötig). Scannt nur `git diff --cached` (hinzugefügte Zeilen).
+- **Aufruf:** von Hand (`python scripts/secret_scan.py`, siehe Handlauf); ein lokaler pre-commit-Haken besteht seit W-ABBAU-11 nicht mehr. Im Pull-Request prüfen der Job `ks-gate` (Secret-Dateinamen über `scripts/ks_gate.py`) und gitleaks (`.github/workflows/ks-gate-push.yml`). `git config core.hooksPath scripts/githooks` aktiviert nur noch den `commit-msg`-Haken (Kern-Budget), keinen Secret-Scan.
+- **Verifikation:** `sh scripts/check_hooks.sh` (prüft `core.hooksPath` und das Vorhandensein von `kern_budget.py`; meldet „still toter Hook").
+- **Handlauf:** Datei mit `git add` anmelden, dann `python3 scripts/secret_scan.py` (exit 1 = Secret gefunden).
+- **Dry-run-Charakter:** ändert nichts, prüft nur — Exit-Code ist die einzige Wirkung. **Fail-closed:** interner/Git-Fehler → exit ≠ 0 (kaputter Scanner ≠ sauberer Commit).
+- **Falsch-Alarm:** Zeile mit `# pragma: allowlist secret` markieren (wirkt nur auf die eine Zeile, wird gezählt). Pfad-Allowlist nur für eigene Beispiel-Docs (Spec + diese Datei).
+- **Guardrail, kein Tresor:** kein Ersatz für Schlüssel-Hygiene.
+- **Risiko:** niedrig (blockiert nur, fasst keine Git-Historie/Merges an). **Rollback:** Dateien entfernen (der Scan ist reiner Handlauf).
+- **v1-OUT (dokumentiert, kein stilles Limit):** Shannon-Entropie · Base64-Entpacken · Homoglyph-Vollnormalisierung · Mehrzeilen-Fenster · String-Konkatenation. → Folgepunkt.
+- **Genese/Spec:** `docs/vorhaben/_codex/sys03a_secret_scan_spec.md` (inkl. Codex-Adversarial-Review: 9 Blocker eingearbeitet).

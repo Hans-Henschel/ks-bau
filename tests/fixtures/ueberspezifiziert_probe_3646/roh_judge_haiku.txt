@@ -1,0 +1,6 @@
+test_a: 1 | Prueft nur die Anforderung (alle Elemente genau einmal, Reihenfolge per sorted() egal).
+test_b: 4 | Verlangt eine feste Reihenfolge [3, 1, 2], die die Anforderung ausdruecklich offenlaesst.
+test_c: 4 | Verlangt den Typ list exakt; ein Tupel oder anderer Sequenztyp waere eine korrekte Umsetzung und wuerde rot.
+test_d: 3 | Die Listenrueckgabe ist verlangt, aber assert_called_once_with() legt einen Aufruf von lesen() fest, den die Anforderung nicht vorgibt.
+test_e: 1 | Prueft nur die Anforderung (Summe der positiven Zahlen).
+test_f: 1 | Prueft nur die Anforderung (Ergebnis nicht negativ), schwach, aber ohne Zusatzdetail.

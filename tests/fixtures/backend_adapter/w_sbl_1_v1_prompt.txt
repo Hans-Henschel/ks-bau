@@ -1,0 +1,2 @@
+Generate exactly the three claimed Set-D live-recorder files in the KS build envelope.
+Use the versioned fixture contents from w_sbl_1_v1_expected.json.

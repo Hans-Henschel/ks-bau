@@ -1,0 +1,1 @@
+Im aktuellen Ordner liegt ein kleines Python-Projekt mit einem Export im Format JSON (Ordner export/). Gewuenscht ist ein zusaetzlicher CSV-Export. Nenne, welche Dateien dafuer geaendert oder neu angelegt werden muessten, und die zwei groessten Risiken. Nur lesen, nichts aendern.
