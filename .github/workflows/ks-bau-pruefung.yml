@@ -238,7 +238,12 @@ jobs:
           set -euo pipefail
           "$PY" -m venv "$RUNNER_TEMP/ks-venv"
           grep -v -E '^(pywin32|windows-curses)==' requirements-ci-hosted.txt > "$RUNNER_TEMP/req-linux.txt"
-          "$RUNNER_TEMP/ks-venv/bin/python" -m pip install -r "$RUNNER_TEMP/req-linux.txt"
+          # torch zuerst aus dem CPU-Index von PyTorch (gleiche Version wie der Pin): von PyPI zieht torch unter Linux
+          # die CUDA-Pakete mit, und die Platte des Rechners lief voll (Lauf 48664685020, Errno 28); unter Windows
+          # ist das PyPI-Paket ohnehin die CPU-Fassung. Danach erfuellt das installierte torch den Pin.
+          torch_pin=$(grep -E '^torch==' "$RUNNER_TEMP/req-linux.txt")
+          "$RUNNER_TEMP/ks-venv/bin/python" -m pip install --no-cache-dir "$torch_pin" --index-url https://download.pytorch.org/whl/cpu
+          "$RUNNER_TEMP/ks-venv/bin/python" -m pip install --no-cache-dir -r "$RUNNER_TEMP/req-linux.txt"
           # testgate._ks_temp_root: LOCALAPPDATA (fehlt auf Linux) sonst tempfile.gettempdir(), dann Temp/opencode.
           mkdir -p "$(python3 -c 'import tempfile;print(tempfile.gettempdir())')/Temp/opencode"
           echo "KS_PY=$RUNNER_TEMP/ks-venv/bin/python" >> "$GITHUB_ENV"
