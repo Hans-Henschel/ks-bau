@@ -14,7 +14,7 @@
 #   unveraendert. Gilt nur fuer den Vergleich; die Merge-Pruefung laeuft auf windows-latest.
 #
 # Grenzwerte (Wert | Quelle | Folge):
-# - Python 3.12.10 | ks-runner-python/action.yml (gleiche Version wie die Werkstatt-Runner) | andere Version: rot.
+# - Python 3.12.10 | Werkstatt-Aktion ks-runner-python/action.yml (gleiche Version wie die Werkstatt-Runner) | andere Version: rot.
 # - Pakete requirements-ci-hosted.txt | pip freeze des Werkstatt-Runner-venvs (Kopf der Datei) | nicht installierbar: rot.
 # - timeout-minutes 90 je Teil | uebernommen aus ks-tests-pc.yml (BAUCH, dort begruendet) | laenger: Teil rot.
 # - --timeout 900 thread | uebernommen aus ks-tests-pc.yml (BAUCH) | Haenger: Lauf rot.
@@ -58,10 +58,34 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           clean: true
 
-      - name: Umgebung (git, Python, PATH, Temp)
-        uses: ./.github/actions/ks-runner-python
+      - name: Python 3.12.10
+        id: py
+        uses: actions/setup-python@v5
         with:
-          hosted-pakete: pre-commit
+          python-version: '3.12.10'
+
+      # Umgebung wie der gehostete Zweig der Werkstatt-Aktion ks-runner-python (die Aktion ist Werkstatt-Seite und
+      # fehlt im Haus): eigenes venv in RUNNER_TEMP mit pre-commit 4.7.0, Git-usr\bin hinten im PATH, TEMP/TMP.
+      - name: Umgebung (git, Python, PATH, Temp)
+        env:
+          PY_BASIS: ${{ steps.py.outputs.python-path }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $git = Get-Command git -ErrorAction SilentlyContinue
+          if (-not $git) { Write-Host "::error::Umgebung: git fehlt im PATH"; exit 1 }
+          if (-not $env:PY_BASIS -or -not (Test-Path -LiteralPath $env:PY_BASIS)) { Write-Host "::error::Umgebung: setup-python lieferte kein Python ('$env:PY_BASIS')"; exit 1 }
+          $venv = Join-Path $env:RUNNER_TEMP 'ks-venv'
+          & $env:PY_BASIS -m venv $venv
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Umgebung: venv nicht anlegbar"; exit 1 }
+          $venvPy = Join-Path $venv 'Scripts\python.exe'
+          & $venvPy -m pip install pre-commit==4.7.0
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Umgebung: pip install pre-commit gescheitert"; exit 1 }
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "KS_PY=$venvPy`n")
+          [IO.File]::AppendAllText($env:GITHUB_PATH, "$((Split-Path -Parent $venvPy))`n")
+          $gitUsr = 'C:\Program Files\Git\usr\bin'
+          if (-not (Test-Path -LiteralPath $gitUsr)) { Write-Host "::error::Umgebung: Git-usr\bin fehlt ($gitUsr)"; exit 1 }
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "PATH=$env:PATH;$gitUsr`n")
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n")
 
       - name: pre-commit-Cache
         uses: actions/cache@v4
