@@ -1,0 +1,4 @@
+{
+  "pruefung": "gehostet",
+  "test": ["python", "-m", "pytest", "-q"]
+}

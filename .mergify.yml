@@ -1,0 +1,25 @@
+# ks-bau: Merge-Warteschlange des Hauses (SYS-KSBAU-01, W-KSBAU-5 Etappe 5.3, Ticket #3547).
+# Haus-eigen (ks-bau-haus-eigen.txt): ersetzt im Haus die Werkstatt-Datei; die Werkstatt-Jobs
+# ks-vortest und ks-papier gibt es hier nicht. Landen laeuft unveraendert ueber `@mergifyio queue`
+# (welle_merge.pr_landen); Pruefungen nur auf GitHub-Rechnern (.github/workflows/ks-bau-pruefung.yml).
+# Werte (Wert | Quelle | Folge):
+# - queue_conditions ks-gate + gitleaks am Merge-Antrag | Muster Werkstatt (dort ks-vortest) | Einreihen erst nach
+#   gruenem Gate und Geheimnis-Scan.
+# - merge_conditions ks-gate, gitleaks, ks-tests im Pruefzweig | Muster Werkstatt | ks-tests laeuft nur dort.
+# - max_parallel_checks 1, batch_size 1, merge_method merge | unveraendert aus der Werkstatt-Datei | ein PR je
+#   Pruef-Lauf; jeder Original-PR steht einzeln auf MERGED (welle_merge.py liest das).
+merge_queue:
+  max_parallel_checks: 1
+queue_rules:
+  - name: default
+    branch_protection_injection_mode: merge
+    queue_conditions:
+      - check-success = ks-gate
+      - check-success = gitleaks
+    merge_conditions:
+      - check-success = ks-gate
+      - check-success = gitleaks
+      - check-success = ks-tests
+    batch_size: 1
+    batch_max_wait_time: 30 seconds
+    merge_method: merge

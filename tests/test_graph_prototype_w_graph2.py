@@ -4255,6 +4255,38 @@ def test_test_node_ohne_projekt_datei_faehrt_pytest_wie_vor_e3(tmp_path, monkeyp
     assert "ks-projekt.json" not in capsys.readouterr().err
 
 
+def test_projekt_datei_an_der_steuer_wurzel_ist_kein_fremd_werkstueck(tmp_path, monkeypatch, capsys):
+    """Etappe 5.3 #3547 (Haus ks-bau): liegt `ks-projekt.json` in der
+    Steuer-Wurzel selbst, faehrt der Lauf ohne `--workspace-root` pytest wie im
+    Bau-System-Repo; ein anderer Arbeits-Baum mit der Datei bleibt Fremd."""
+    steuer = tmp_path / "haus"
+    steuer.mkdir()
+    (steuer / "ks-projekt.json").write_text('{"test": ["python", "-m", "pytest", "-q"]}', encoding="utf-8")
+    monkeypatch.setattr(gp, "REPO_ROOT", steuer)
+    assert gp._fremd_projekt_datei(steuer) is False
+    assert gp._uebernahme_erwartung_blockt({}, None).startswith("KEINE ERWARTUNG")
+    anders = tmp_path / "werkstueck"
+    anders.mkdir()
+    (anders / "ks-projekt.json").write_text('{"test": ["python", "x.py"]}', encoding="utf-8")
+    assert gp._fremd_projekt_datei(anders) is True
+
+    state = _fremd_state(steuer)
+    state.pop("workspace_root", None)
+    state["test_path"] = "tests/some_test.py"
+    monkeypatch.setattr(gp, "_current_head_sha", lambda cwd: "abc123")
+    calls = []
+
+    def fake_run(cmd, capture_output=True, text=True, **_kw):
+        calls.append(list(cmd))
+        return FakeCompletedProcess(returncode=0)
+
+    with patch.object(gp.subprocess, "run", side_effect=fake_run):
+        result = gp.test_node(state)
+    assert calls == [[sys.executable, "-m", "pytest", "tests/some_test.py"]]
+    assert result["test_beleg_art"] is None
+    assert "ks-projekt.json" not in capsys.readouterr().err
+
+
 def test_erwartung_pflicht_entfaellt_am_fremd_werkstueck_und_bleibt_draussen(tmp_path):
     """Vorab-Pruefung des Plans (Plan B, `:6412`): am Werkstueck mit
     ks-projekt.json entfaellt die Mindest-Erwartung, sonst bleibt sie."""

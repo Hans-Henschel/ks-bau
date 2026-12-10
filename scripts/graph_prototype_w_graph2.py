@@ -2743,6 +2743,20 @@ def arbeits_wurzel_mit_herkunft(state):
     return text, True
 
 
+def _fremd_projekt_datei(arbeitsbaum) -> bool:
+    """True = der Arbeits-Baum ist ein Fremd-Werkstueck mit `ks-projekt.json`.
+
+    Etappe 5.3 #3547: Die Steuer-Wurzel (`REPO_ROOT`) ist nie Fremd-Werkstueck,
+    auch wenn dort eine `ks-projekt.json` liegt — im Haus ks-bau steht die
+    Datei im eigenen Wurzelordner, der Graph baut sich dort aber selbst und
+    faehrt pytest wie im Bau-System-Repo. Ohne diese Abgrenzung lief im Haus
+    jeder Graph-Lauf ohne `--workspace-root` den Projekt-Befehl statt pytest.
+    """
+    if not os.path.isfile(os.path.join(str(arbeitsbaum), "ks-projekt.json")):
+        return False
+    return os.path.realpath(str(arbeitsbaum)) != os.path.realpath(str(REPO_ROOT))
+
+
 def arbeits_wurzel(state) -> str:
     """Der Baum, der GEBAUT und GEPRUEFT wird (S1-2).
 
@@ -3669,7 +3683,7 @@ def test_node(state: GraphState) -> dict:
 
     # SYS-FREMD-REPARATUR-01 W1 E3 (Plan B): Projekt-Befehl statt pytest.
     from rot_tor import rot_tor_graph
-    if os.path.isfile(os.path.join(arbeitsbaum, "ks-projekt.json")):
+    if _fremd_projekt_datei(arbeitsbaum):
         sys.stderr.write(
             "[TEST] Projekt-Datei ks-projekt.json im Arbeits-Baum: der "
             "Testbefehl des Projekts faehrt statt pytest; --test-path %r "
@@ -3900,8 +3914,7 @@ def _uebernahme_erwartung_blockt(state, erwartete) -> Optional[str]:
     bleibt die Pflicht — fail-closed.
     """
     try:
-        fremd_datei = os.path.isfile(os.path.join(
-            arbeits_wurzel(state), "ks-projekt.json"))
+        fremd_datei = _fremd_projekt_datei(arbeits_wurzel(state))
     except WurzelAngabeFehler:
         fremd_datei = False
     if fremd_datei:
