@@ -6,9 +6,11 @@
 # Jobs und Merge-Weg (Wert | Quelle | Folge):
 # - ks-gate, gitleaks: an jedem Merge-Antrag aus diesem Repo | Muster ks-gate-push.yml der Werkstatt, dort nur im
 #   Mergify-Pruefzweig | sie sind hier Einreih-Bedingung (.mergify.yml queue_conditions) und Merge-Bedingung.
-# - ks-tests-teil 1..5 + ks-tests: nur im Mergify-Pruefzweig mergify/merge-queue/* und per Handlauf |
-#   Muster ks-tests-pc.yml (Weg github: 5 Teile, -n = Kernzahl, Teilung scripts/ci_teststufe.py) | ein
-#   Lauf je Landung statt zwei; ks-tests ist Merge-Bedingung (.mergify.yml merge_conditions).
+# - ks-tests-teil 1..5 + ks-tests: an jedem Merge-Antrag aus diesem Repo (auch im Mergify-Pruefzweig) und per
+#   Handlauf | Muster ks-tests-pc.yml (Weg github: 5 Teile, -n = Kernzahl, Teilung scripts/ci_teststufe.py) |
+#   ks-tests ist Einreih- und Merge-Bedingung (.mergify.yml). Grund (Befund 144-t3547): ein Antrag auf dem Stand
+#   von main landet per Direct Merge ohne Pruefzweig; liefe ks-tests nur dort, landete er ungeprueft. Preis: ein
+#   zweiter Lauf, wenn Mergify doch einen Pruefzweig anlegt (main ist inzwischen weiter).
 # - Handlauf mit Eingabe os (windows-latest | ubuntu-latest) | Etappe 5.4 Vergleichslauf | ubuntu installiert
 #   die Pins ohne die zwei Windows-Pakete pywin32 und windows-curses (Zeilen-Filter unten); andere Pakete
 #   unveraendert. Gilt nur fuer den Vergleich; die Merge-Pruefung laeuft auf windows-latest.
@@ -172,7 +174,7 @@ jobs:
 
   ks-tests-teil:
     name: ks-tests-teil ${{ matrix.teil }}
-    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'mergify/merge-queue/'))
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ inputs.os || 'windows-latest' }}
     timeout-minutes: 90
     strategy:
@@ -282,7 +284,7 @@ jobs:
   ks-tests:
     needs: ks-tests-teil
     # always(): ein abgebrochener oder roter Teil macht ks-tests ROT statt SKIPPED (Muster ks-tests-pc.yml, Audit R2).
-    if: always() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'mergify/merge-queue/')))
+    if: always() && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
       - name: Alle Teile gruen?
