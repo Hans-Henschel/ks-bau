@@ -11,7 +11,9 @@
 #   ks-tests ist Einreih- und Merge-Bedingung (.mergify.yml). Grund (Befund 144-t3547): ein Antrag auf dem Stand
 #   von main landet per Direct Merge ohne Pruefzweig; liefe ks-tests nur dort, landete er ungeprueft. Preis: ein
 #   zweiter Lauf, wenn Mergify doch einen Pruefzweig anlegt (main ist inzwischen weiter).
-# - Handlauf mit Eingabe os (windows-latest | ubuntu-latest) | Etappe 5.4 Vergleichslauf | ubuntu installiert
+# - ubuntu-24.04 als Wahl | Lauf 48664219011: Python 3.12.10 fehlt fuer ubuntu-latest (Ubuntu 26.04) | Vergleich 5.4
+#   laeuft auf 24.04.
+# - Handlauf mit Eingabe os (windows-latest | ubuntu-24.04 | ubuntu-latest) | Etappe 5.4 Vergleichslauf | ubuntu installiert
 #   die Pins ohne die zwei Windows-Pakete pywin32 und windows-curses (Zeilen-Filter unten); andere Pakete
 #   unveraendert. Gilt nur fuer den Vergleich; die Merge-Pruefung laeuft auf windows-latest.
 #
@@ -32,7 +34,7 @@ on:
       os:
         description: "Rechner fuer den Testlauf (Vergleich Etappe 5.4)"
         type: choice
-        options: [windows-latest, ubuntu-latest]
+        options: [windows-latest, ubuntu-24.04, ubuntu-latest]
         default: windows-latest
 
 permissions:
