@@ -1,7 +1,9 @@
-# ks-bau: Pruefungen auf GitHub-Rechnern (SYS-KSBAU-01, W-KSBAU-5 Etappe 5.3, Ticket #3547).
-# Haus-eigen (ks-bau-haus-eigen.txt): ersetzt im Haus die Werkstatt-Workflows. Kein Job laeuft auf einem
-# eigenen Rechner; `self-hosted` kommt in keinem runs-on vor (Abnahme A4). Kein Rueckfall auf einen eigenen
-# Runner (Plan-Reissleine W-KSBAU-5, Kern "Keine Pflaster").
+# ks-bau: Pruefungen des Hauses (SYS-KSBAU-01, W-KSBAU-5 Etappe 5.3/5.3b, Ticket #3547).
+# Haus-eigen (ks-bau-haus-eigen.txt): ersetzt im Haus die Werkstatt-Workflows. kein eigener Rechner steht woertlich in
+# runs-on. Rechner-Wahl (Wert | Quelle | Folge): Repo-Variable KS_RUNNER (JSON-Liste der Runner-Marken der Mini-Gruppe) |
+# Etappe 5.3b, Hans' Wort "solange es noch privat ist, soll es ebenfalls ueber den mini laufen" | gesetzt: alle
+# Jobs auf den Mini-Runnern (Gruppe ks-privat, allows_public_repositories false); leer: windows-latest (Z5).
+# Vor dem Oeffentlich-Schalten wird KS_RUNNER entfernt (Etappe 7.0b, Abnahme A4). Handlauf-Eingabe os geht vor.
 #
 # Jobs und Merge-Weg (Wert | Quelle | Folge):
 # - ks-gate, gitleaks: an jedem Merge-Antrag aus diesem Repo | Muster ks-gate-push.yml der Werkstatt, dort nur im
@@ -47,7 +49,7 @@ concurrency:
 jobs:
   ks-gate:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: windows-latest
+    runs-on: ${{ fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
     env:
       PYTHONUTF8: "1"
       GIT_TERMINAL_PROMPT: "0"
@@ -138,7 +140,7 @@ jobs:
 
   gitleaks:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: windows-latest
+    runs-on: ${{ fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
     env:
       GIT_TERMINAL_PROMPT: "0"
     defaults:
@@ -177,7 +179,7 @@ jobs:
   ks-tests-teil:
     name: ks-tests-teil ${{ matrix.teil }}
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ inputs.os || 'windows-latest' }}
+    runs-on: ${{ inputs.os || fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -292,9 +294,10 @@ jobs:
     needs: ks-tests-teil
     # always(): ein abgebrochener oder roter Teil macht ks-tests ROT statt SKIPPED (Muster ks-tests-pc.yml, Audit R2).
     if: always() && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
     steps:
       - name: Alle Teile gruen?
+        shell: bash
         env:
           ERGEBNIS: ${{ needs.ks-tests-teil.result }}
         run: |
