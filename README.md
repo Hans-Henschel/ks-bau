@@ -67,7 +67,22 @@ für die OpenCode-Telemetrie; diese gehört nicht zu den Python-Paketlisten.
 
 ## Nutzung: erste Prüfungen
 
-Alle Befehle laufen aus der Repository-Wurzel. Die Sortierung benötigt nur
+Alle Befehle laufen aus der Repository-Wurzel. Eine erste Prüfung, die in
+`ks-bau` selbst läuft, ist der Konsistenz-Check (nur Python-Standardbibliothek):
+
+```sh
+python integrity_check.py --check
+```
+
+Sortierung und Probe-Export sind Werkzeuge der Quellkopie, aus der `ks-bau`
+exportiert wird: Ihre Sortier-Liste nennt auch den nicht exportierten Bestand.
+In `ks-bau` selbst fehlen diese Dateien; `pruefen` meldet sie dort als
+„Einzelzeile nicht getrackt“ und „ausschluss-Muster ohne Treffer“ und endet mit
+Exit 1 (`liste` endet dort ebenso mit Exit 1). Diese zwei Befund-Arten sind im
+exportierten Stand erwartet; jede andere
+Befund-Art bleibt ein echter Sortier-Befund.
+
+Die Sortierung benötigt nur
 Python-Standardbibliothek und Git; sie ordnet Dateien dem Produkt oder dem
 nicht exportierten Bestand zu, prüft aber keine Geheimnisse.
 
