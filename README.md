@@ -76,8 +76,10 @@ python integrity_check.py --check
 
 Sortierung und Probe-Export sind Werkzeuge der Quellkopie, aus der `ks-bau`
 exportiert wird: Ihre Sortier-Liste nennt auch den nicht exportierten Bestand.
-In `ks-bau` selbst fehlen diese Dateien; `pruefen` meldet jede davon als Befund
-und endet mit Exit 1, ohne dass etwas kaputt ist.
+In `ks-bau` selbst fehlen diese Dateien; `pruefen` meldet sie dort als
+„Einzelzeile nicht getrackt“ und „ausschluss-Muster ohne Treffer“ und endet mit
+Exit 1. Diese zwei Befund-Arten sind im exportierten Stand erwartet; jede andere
+Befund-Art bleibt ein echter Sortier-Befund.
 
 Die Sortierung benötigt nur
 Python-Standardbibliothek und Git; sie ordnet Dateien dem Produkt oder dem
