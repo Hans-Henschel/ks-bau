@@ -66,6 +66,7 @@ jobs:
 
       - name: Python 3.12.10
         id: py
+        if: runner.environment == 'github-hosted'
         uses: actions/setup-python@v5
         with:
           python-version: '3.12.10'
@@ -73,6 +74,7 @@ jobs:
       # Umgebung wie der gehostete Zweig der Werkstatt-Aktion ks-runner-python (die Aktion ist Werkstatt-Seite und
       # fehlt im Haus): eigenes venv in RUNNER_TEMP mit pre-commit 4.7.0, Git-usr\bin hinten im PATH, TEMP/TMP.
       - name: Umgebung (git, Python, PATH, Temp)
+        if: runner.environment == 'github-hosted'
         env:
           PY_BASIS: ${{ steps.py.outputs.python-path }}
         run: |
@@ -92,6 +94,38 @@ jobs:
           if (-not (Test-Path -LiteralPath $gitUsr)) { Write-Host "::error::Umgebung: Git-usr\bin fehlt ($gitUsr)"; exit 1 }
           [IO.File]::AppendAllText($env:GITHUB_ENV, "PATH=$env:PATH;$gitUsr`n")
           [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n")
+
+      # Eigener Rechner (Mini-Runner, Etappe 5.3b): Zweig wie der self-hosted-Zweig der Werkstatt-Aktion
+      # ks-runner-python. actions/setup-python scheitert dort an der Ausfuehrungsrichtlinie (Lauf 48692328386);
+      # Python ist das venv des Runners (Systemvariable KS_TEST_PYTHON, Pakete nach denselben Pins), kein pip-Lauf.
+      - name: Umgebung eigener Rechner (git, Python, PATH, Temp)
+        if: runner.environment != 'github-hosted'
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $fehler = @()
+          $git = Get-Command git -ErrorAction SilentlyContinue
+          if ($git) { Write-Host "git      : $($git.Source) -> $(git --version)" } else { $fehler += "git nicht im PATH des Dienstes" }
+          $kandidaten = @($env:KS_TEST_PYTHON, 'C:\Program Files\Python312\python.exe')
+          $imPath = Get-Command python -ErrorAction SilentlyContinue
+          if ($imPath -and $imPath.Source -notmatch 'WindowsApps') { $kandidaten += $imPath.Source }
+          $py = $kandidaten | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+          $pfadVorn = ''
+          if (-not $py) { $fehler += "Kein Python fuer den Dienst-Benutzer (KS_TEST_PYTHON fehlt)" } else {
+            $ver = (& $py -c "import sys;print('%d.%d.%d' % sys.version_info[:3])").Trim()
+            Write-Host "python   : $py -> $ver"
+            if (-not $ver.StartsWith('3.12.')) { $fehler += "Python $ver gefunden, erwartet 3.12" }
+            [IO.File]::AppendAllText($env:GITHUB_ENV, "KS_PY=$py`n")
+            $pfadVorn = (Split-Path -Parent $py) + ';'
+          }
+          $gitUsr = 'C:\Program Files\Git\usr\bin'
+          if (-not (Test-Path -LiteralPath $gitUsr)) { $fehler += "Git-usr\bin fehlt ($gitUsr)" } else {
+            [IO.File]::AppendAllText($env:GITHUB_ENV, "PATH=$pfadVorn$env:PATH;$gitUsr`n")
+          }
+          New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Temp\opencode" | Out-Null
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n")
+          if ($fehler.Count -gt 0) { $fehler | ForEach-Object { Write-Host "::error::Umgebung: $_" }; exit 1 }
+          Write-Host "Umgebung eigener Rechner ok."
 
       - name: pre-commit-Cache
         uses: actions/cache@v4
@@ -207,12 +241,13 @@ jobs:
 
       - name: Python
         id: py
+        if: runner.environment == 'github-hosted'
         uses: actions/setup-python@v5
         with:
           python-version: '3.12.10'
 
       - name: Umgebung Windows (venv, Pakete, PATH, Temp)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
         env:
           PY: ${{ steps.py.outputs.python-path }}
@@ -230,6 +265,38 @@ jobs:
           [IO.File]::AppendAllText($env:GITHUB_ENV, "KS_PY=$venvPy`n")
           [IO.File]::AppendAllText($env:GITHUB_ENV, "PATH=$((Split-Path -Parent $venvPy));$env:PATH;$gitUsr`n")
           [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n")
+
+      # Eigener Rechner (Mini-Runner, Etappe 5.3b): Zweig wie der self-hosted-Zweig der Werkstatt-Aktion
+      # ks-runner-python. actions/setup-python scheitert dort an der Ausfuehrungsrichtlinie (Lauf 48692328386);
+      # Python ist das venv des Runners (Systemvariable KS_TEST_PYTHON, Pakete nach denselben Pins), kein pip-Lauf.
+      - name: Umgebung eigener Rechner (git, Python, PATH, Temp)
+        if: runner.environment != 'github-hosted'
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $fehler = @()
+          $git = Get-Command git -ErrorAction SilentlyContinue
+          if ($git) { Write-Host "git      : $($git.Source) -> $(git --version)" } else { $fehler += "git nicht im PATH des Dienstes" }
+          $kandidaten = @($env:KS_TEST_PYTHON, 'C:\Program Files\Python312\python.exe')
+          $imPath = Get-Command python -ErrorAction SilentlyContinue
+          if ($imPath -and $imPath.Source -notmatch 'WindowsApps') { $kandidaten += $imPath.Source }
+          $py = $kandidaten | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+          $pfadVorn = ''
+          if (-not $py) { $fehler += "Kein Python fuer den Dienst-Benutzer (KS_TEST_PYTHON fehlt)" } else {
+            $ver = (& $py -c "import sys;print('%d.%d.%d' % sys.version_info[:3])").Trim()
+            Write-Host "python   : $py -> $ver"
+            if (-not $ver.StartsWith('3.12.')) { $fehler += "Python $ver gefunden, erwartet 3.12" }
+            [IO.File]::AppendAllText($env:GITHUB_ENV, "KS_PY=$py`n")
+            $pfadVorn = (Split-Path -Parent $py) + ';'
+          }
+          $gitUsr = 'C:\Program Files\Git\usr\bin'
+          if (-not (Test-Path -LiteralPath $gitUsr)) { $fehler += "Git-usr\bin fehlt ($gitUsr)" } else {
+            [IO.File]::AppendAllText($env:GITHUB_ENV, "PATH=$pfadVorn$env:PATH;$gitUsr`n")
+          }
+          New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Temp\opencode" | Out-Null
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n")
+          if ($fehler.Count -gt 0) { $fehler | ForEach-Object { Write-Host "::error::Umgebung: $_" }; exit 1 }
+          Write-Host "Umgebung eigener Rechner ok."
 
       - name: Umgebung Linux (venv, Pakete ohne Windows-Pakete)
         if: runner.os == 'Linux'
@@ -297,9 +364,10 @@ jobs:
     runs-on: ${{ fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
     steps:
       - name: Alle Teile gruen?
-        shell: bash
+        # PowerShell: laeuft auf windows-latest und auf den Mini-Runnern (dort kein bash im PATH, Lauf 48692328386).
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
         env:
           ERGEBNIS: ${{ needs.ks-tests-teil.result }}
         run: |
-          echo "ks-tests-teil: $ERGEBNIS"
-          [ "$ERGEBNIS" = "success" ] || { echo "::error::Nicht alle Testteile gruen ($ERGEBNIS)"; exit 1; }
+          Write-Host "ks-tests-teil: $env:ERGEBNIS"
+          if ($env:ERGEBNIS -cne 'success') { Write-Host "::error::Nicht alle Testteile gruen ($env:ERGEBNIS)"; exit 1 }
