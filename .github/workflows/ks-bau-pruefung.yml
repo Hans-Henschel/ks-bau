@@ -341,11 +341,16 @@ jobs:
         shell: bash
         env:
           AUSWAHL: ${{ steps.stufe.outputs.auswahl_mein_teil }}
+          KS_RECHNER: ${{ runner.environment }}
         run: |
           set -uo pipefail
           if [ -z "$AUSWAHL" ] || [ ! -f "$AUSWAHL" ]; then echo "::error::Auswahl-Datei fehlt ('$AUSWAHL')"; exit 1; fi
           n=$(nproc 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-}")
           if [ -z "$n" ]; then echo "::error::Kernzahl nicht bestimmbar"; exit 1; fi
+          # Eigener Rechner (5.3b): alle 5 Teile teilen sich einen Mini-Rechner; -n 2 je Teil = 10 Arbeiter wie die
+          # Werkstatt dort (ks-tests-pc.yml: 2 Teile je -n 5). Mit -n = Kernzahl je Teil lief der Rechner voll
+          # (Lauf 48693181862: WinError 1455 Auslagerungsdatei, Zeitueberschreitungen in 15 Faellen).
+          if [ "$KS_RECHNER" != "github-hosted" ]; then n=2; fi
           echo "Teil $KS_TEIL (${{ runner.os }}, -n $n): $(wc -l < "$AUSWAHL") Testdateien"
           start=$(date +%s)
           "$KS_PY" -X utf8 -m pytest "@$AUSWAHL" -p no:cacheprovider -n "$n" --dist=worksteal \
