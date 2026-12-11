@@ -154,10 +154,17 @@ def test_waiter_retries_failed_first_fetch_with_remaining_budget(world, monkeypa
 
 
 def test_twelve_slow_fetches_are_bounded(world, monkeypatch):
+    # Bezugslauf (#3547, Etappe 5.4): dieselben 12 Prozesse mit sofort scheiterndem Abruf messen den Grundaufwand
+    # von `wieder` auf diesem Rechner unter derselben Last (Start, Importe, uebrige Zeilen). Behauptet wird, dass
+    # ein haengender Abruf hoechstens das Budget dazulegt; ein fester Rest von 5 s riss auf gehosteten Rechnern
+    # (13,4 s und 13,3 s gegen 13 s, ks-bau Lauf 48665452463). 2 s Spiel fuer die Streuung zwischen zwei Wellen.
+    monkeypatch.setenv("GL26_MODE", "fail")
+    grund = max(elapsed for _, elapsed in _wave(world, 12))
+    assert not (world[2] / "wieder_tafel_1894.json").exists()
     monkeypatch.setenv("GL26_MODE", "slow")
     results = _wave(world, 12)
     assert all("Halte-Tafel: nicht lesbar, alle an" in text for text, _ in results)
-    assert max(elapsed for _, elapsed in results) <= ts.WIEDER_TAFEL_BUDGET + 5
+    assert max(elapsed for _, elapsed in results) <= ts.WIEDER_TAFEL_BUDGET + grund + 2
     assert not (world[2] / "wieder_tafel_1894.json").exists()
 
 
