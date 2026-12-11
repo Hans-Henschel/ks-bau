@@ -114,7 +114,7 @@ jobs:
           if (-not $py) { $fehler += "Kein Python fuer den Dienst-Benutzer (KS_TEST_PYTHON fehlt)" } else {
             $ver = (& $py -c "import sys;print('%d.%d.%d' % sys.version_info[:3])").Trim()
             Write-Host "python   : $py -> $ver"
-            if (-not $ver.StartsWith('3.12.')) { $fehler += "Python $ver gefunden, erwartet 3.12" }
+            if ($ver -cne '3.12.10') { $fehler += "Python $ver gefunden, erwartet 3.12.10 (gleiche Version wie gehostet)" }
             [IO.File]::AppendAllText($env:GITHUB_ENV, "KS_PY=$py`n")
             $pfadVorn = (Split-Path -Parent $py) + ';'
           }
@@ -289,7 +289,7 @@ jobs:
           if (-not $py) { $fehler += "Kein Python fuer den Dienst-Benutzer (KS_TEST_PYTHON fehlt)" } else {
             $ver = (& $py -c "import sys;print('%d.%d.%d' % sys.version_info[:3])").Trim()
             Write-Host "python   : $py -> $ver"
-            if (-not $ver.StartsWith('3.12.')) { $fehler += "Python $ver gefunden, erwartet 3.12" }
+            if ($ver -cne '3.12.10') { $fehler += "Python $ver gefunden, erwartet 3.12.10 (gleiche Version wie gehostet)" }
             [IO.File]::AppendAllText($env:GITHUB_ENV, "KS_PY=$py`n")
             $pfadVorn = (Split-Path -Parent $py) + ';'
           }
@@ -377,7 +377,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
     steps:
       - name: Alle Teile gruen?
-        # PowerShell: laeuft auf windows-latest und auf den Mini-Runnern (dort kein bash im PATH, Lauf 48692328386).
+        # PowerShell: laeuft auf windows-latest und auf den Mini-Runnern (dort kein bash im PATH, Lauf 48692713488).
         shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
         env:
           ERGEBNIS: ${{ needs.ks-tests-teil.result }}
