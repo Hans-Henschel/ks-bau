@@ -95,7 +95,7 @@ jobs:
           [IO.File]::AppendAllText($env:GITHUB_ENV, "PATH=$env:PATH;$gitUsr`n")
           [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n")
 
-      # Eigener Rechner (Mini-Runner, Etappe 5.3b): Zweig wie der self-hosted-Zweig der Werkstatt-Aktion
+      # Eigener Rechner (Mini-Runner, Etappe 5.3b): Zweig wie der Eigen-Rechner-Zweig der Werkstatt-Aktion
       # ks-runner-python. actions/setup-python scheitert dort an der Ausfuehrungsrichtlinie (Lauf 48692328386);
       # Python ist das venv des Runners (Systemvariable KS_TEST_PYTHON, Pakete nach denselben Pins), kein pip-Lauf.
       - name: Umgebung eigener Rechner (git, Python, PATH, Temp)
@@ -266,7 +266,7 @@ jobs:
           [IO.File]::AppendAllText($env:GITHUB_ENV, "PATH=$((Split-Path -Parent $venvPy));$env:PATH;$gitUsr`n")
           [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n")
 
-      # Eigener Rechner (Mini-Runner, Etappe 5.3b): Zweig wie der self-hosted-Zweig der Werkstatt-Aktion
+      # Eigener Rechner (Mini-Runner, Etappe 5.3b): Zweig wie der Eigen-Rechner-Zweig der Werkstatt-Aktion
       # ks-runner-python. actions/setup-python scheitert dort an der Ausfuehrungsrichtlinie (Lauf 48692328386);
       # Python ist das venv des Runners (Systemvariable KS_TEST_PYTHON, Pakete nach denselben Pins), kein pip-Lauf.
       - name: Umgebung eigener Rechner (git, Python, PATH, Temp)
