@@ -78,7 +78,8 @@ Sortierung und Probe-Export sind Werkzeuge der Quellkopie, aus der `ks-bau`
 exportiert wird: Ihre Sortier-Liste nennt auch den nicht exportierten Bestand.
 In `ks-bau` selbst fehlen diese Dateien; `pruefen` meldet sie dort als
 „Einzelzeile nicht getrackt“ und „ausschluss-Muster ohne Treffer“ und endet mit
-Exit 1. Diese zwei Befund-Arten sind im exportierten Stand erwartet; jede andere
+Exit 1 (`liste` endet dort ebenso mit Exit 1). Diese zwei Befund-Arten sind im
+exportierten Stand erwartet; jede andere
 Befund-Art bleibt ein echter Sortier-Befund.
 
 Die Sortierung benötigt nur
