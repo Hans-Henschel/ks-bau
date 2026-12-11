@@ -121,6 +121,10 @@ jobs:
           $gitUsr = 'C:\Program Files\Git\usr\bin'
           if (-not (Test-Path -LiteralPath $gitUsr)) { $fehler += "Git-usr\bin fehlt ($gitUsr)" } else {
             [IO.File]::AppendAllText($env:GITHUB_ENV, "PATH=$pfadVorn$env:PATH;$gitUsr`n")
+            # shell: bash sucht der Runner nur ueber GITHUB_PATH, nicht ueber PATH aus GITHUB_ENV (Lauf 48692713488:
+            # "bash: command not found"). Git\bin enthaelt nur bash, sh und git und verdeckt keine Windows-Befehle.
+            $gitBin = 'C:\Program Files\Git\bin'
+            if (Test-Path -LiteralPath (Join-Path $gitBin 'bash.exe')) { [IO.File]::AppendAllText($env:GITHUB_PATH, "$gitBin`n") } else { $fehler += "bash fehlt ($gitBin)" }
           }
           New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Temp\opencode" | Out-Null
           [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n")
@@ -292,6 +296,10 @@ jobs:
           $gitUsr = 'C:\Program Files\Git\usr\bin'
           if (-not (Test-Path -LiteralPath $gitUsr)) { $fehler += "Git-usr\bin fehlt ($gitUsr)" } else {
             [IO.File]::AppendAllText($env:GITHUB_ENV, "PATH=$pfadVorn$env:PATH;$gitUsr`n")
+            # shell: bash sucht der Runner nur ueber GITHUB_PATH, nicht ueber PATH aus GITHUB_ENV (Lauf 48692713488:
+            # "bash: command not found"). Git\bin enthaelt nur bash, sh und git und verdeckt keine Windows-Befehle.
+            $gitBin = 'C:\Program Files\Git\bin'
+            if (Test-Path -LiteralPath (Join-Path $gitBin 'bash.exe')) { [IO.File]::AppendAllText($env:GITHUB_PATH, "$gitBin`n") } else { $fehler += "bash fehlt ($gitBin)" }
           }
           New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Temp\opencode" | Out-Null
           [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n")
