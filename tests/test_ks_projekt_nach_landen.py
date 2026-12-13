@@ -11,6 +11,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from scripts.start_hilfe import verborgen_kwargs
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="nach_landen startet git als echte Kindprozesse gegen ein tmp-Repo; ohne den Start ist der Nachzug nicht belegt",
+    zustaendig="ticket-4329",
+)
+
 WURZEL = Path(__file__).resolve().parent.parent
 GIT_ID = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
 
@@ -25,19 +34,24 @@ def _befehl():
 
 
 def _git(*args, cwd):
-    subprocess.run(["git", *GIT_ID, *args], cwd=cwd, check=True, capture_output=True, text=True)
+    subprocess.run(
+        ["git", *GIT_ID, *args], cwd=cwd, check=True, capture_output=True, text=True, **verborgen_kwargs()
+    )
 
 
 def _kopf(ordner):
     out = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=ordner, check=True, capture_output=True, text=True
+        ["git", "rev-parse", "HEAD"], cwd=ordner, check=True, capture_output=True, text=True,
+        **verborgen_kwargs(),
     )
     return out.stdout.strip()
 
 
 def test_nach_landen_ohne_ort_scheitert_laut(tmp_path):
     env = {k: v for k, v in os.environ.items() if k != "KS_SYSTEM_ORT"}
-    res = subprocess.run(_befehl(), cwd=tmp_path, env=env, capture_output=True, text=True)
+    res = subprocess.run(
+        _befehl(), cwd=tmp_path, env=env, capture_output=True, text=True, **verborgen_kwargs()
+    )
     assert res.returncode != 0
     assert "KS_SYSTEM_ORT" in res.stderr
 
@@ -62,6 +76,8 @@ def test_nach_landen_zieht_kopie_nach(tmp_path):
     assert _kopf(kopie) != neu
 
     env = dict(os.environ, KS_SYSTEM_ORT=str(tmp_path))
-    res = subprocess.run(_befehl(), cwd=tmp_path, env=env, capture_output=True, text=True)
+    res = subprocess.run(
+        _befehl(), cwd=tmp_path, env=env, capture_output=True, text=True, **verborgen_kwargs()
+    )
     assert res.returncode == 0, res.stderr
     assert _kopf(kopie) == neu
