@@ -1,4 +1,5 @@
 {
   "pruefung": "gehostet",
-  "test": ["python", "-m", "pytest", "-q"]
+  "test": ["python", "-m", "pytest", "-q"],
+  "nach_landen": ["python", "-c", "import os,subprocess,sys; o=os.environ.get('KS_SYSTEM_ORT','').strip(); sys.exit('nach_landen: KS_SYSTEM_ORT fehlt - ks-bau-installiert nicht nachgezogen') if not o else sys.exit(subprocess.call(['git','-C',os.path.join(o,'ks-bau-installiert'),'pull','--ff-only']))"]
 }
