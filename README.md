@@ -121,3 +121,5 @@ Freigabe einer vollständigen Installation. Details und Exit-Codes:
 Die [LICENSE](LICENSE) enthält einen MIT-Entwurf. Der Inhabername ist sichtbar
 offen und muss vor einer Veröffentlichung entschieden werden;
 der Entwurf ist keine abgeschlossene rechtliche Freigabe.
+
+Hinweis: Tickets landen in zwei Läufen, erst der Code, dann das Papier (Probe B'4.6).
