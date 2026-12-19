@@ -31,7 +31,7 @@ def test_echte_aussen_lesenaht_bis_prozessgrenze(tmp_path, monkeypatch, befehl):
     import subprocess
     aufrufe = []
 
-    def lauf(argv, cwd, eingabe=None):
+    def lauf(argv, cwd, eingabe=None, *, env=None):
         aufrufe.append((argv, cwd))
         return subprocess.CompletedProcess(argv, 0, json.dumps([[{
             "tag_name": "rust-v1.2.3", "body": "hook fix", "prerelease": False
@@ -47,7 +47,7 @@ def test_echte_aussen_lesenaht_bis_prozessgrenze(tmp_path, monkeypatch, befehl):
 def test_echte_aussen_lesefehler_bleiben_laut(tmp_path, monkeypatch):
     import subprocess
     monkeypatch.setenv("KS_GH_BIN", "test-gh")
-    monkeypatch.setattr(ws, "_lauf", lambda argv, cwd: subprocess.CompletedProcess(
+    monkeypatch.setattr(ws, "_lauf", lambda argv, cwd, eingabe=None, *, env=None: subprocess.CompletedProcess(
         argv, 1, "", "HTTP 503"))
     with pytest.raises(wn.QuelleFehler, match="HTTP 503") as fehler:
         wn.Quellen(tmp_path).holen("codex")

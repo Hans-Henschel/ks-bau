@@ -16,6 +16,9 @@ import fnmatch
 import re
 import subprocess
 import sys
+from collections import Counter
+
+import verschiebung_erkennen as ve
 
 # Wert 100 Zeilen: dieselbe Regel wie die fruehere Foto-Pruefung (integrity_check.py check_drift, Commit 23a4b7bf8).
 SCHRUMPF_MIN_ALT = 100
@@ -93,6 +96,58 @@ def lies_ausnahmen(bereich):
     return ausnahmen
 
 
+class _Weggezogen:
+    """Ticket #4260 (E25.6): Zeilen, die beim Aufteilen nur in eine andere Datei gezogen sind (lazy gelesen).
+
+    Je echtem Umzug (Funktion unveraendert, Ursprung fehlt im Kopf) in eine ANDERE Datei als die geschrumpfte
+    gilt: jede Kopf-Fundstelle deckt ueber den ganzen Lauf (alle Dateien des Bereichs, in fester Pfad-Reihenfolge)
+    genau eine Basis-Fundstelle (Multimenge; eine Kopie zaehlt nicht, ueberzaehlige Fundstellen bleiben Schrumpf;
+    eine im Kopf schon an anderer Stelle stehende Fundstelle deckt genau eine Loeschung). Angerechnet werden nur die tatsaechlich erhaltenen Zeilen: die Zeilen der
+    Basis-Funktion, die als identische Zeile (Text ohne Rand-Leerraum, Multimengen-Abgleich) in der Kopf-Funktion
+    stehen, denn der Hash ignoriert Kommentare und Leerzeilen; geloeschte oder ersetzte Kommentare zaehlen als
+    Schrumpf. Nicht angerechnet wird Nicht-Funktions-Inhalt (Konstanten, Kommentare, Imports) einer geteilten Datei."""
+
+    def __init__(self, aenderungen, basis_stand, kopf_stand):
+        self.pfade = sorted({p for alt, neu, _b in aenderungen for p in (alt, neu) if p.endswith(".py")})
+        self.stand = (basis_stand, kopf_stand)
+        self._sicht = None
+        self._texte = {}
+        self._belegt: set[str] = set()   # ueber den ganzen Lauf: jede Kopf-Fundstelle deckt hoechstens eine Basis-Fundstelle
+
+    def _lade(self):
+        if self._sicht is None:
+            basis = ve.lies_funktionen(".", self.stand[0], self.pfade)
+            kopf = ve.lies_funktionen(".", self.stand[1], self.pfade)
+            self._sicht = (basis, kopf, ve.verschoben(basis, kopf).weggezogen)
+        return self._sicht
+
+    def _zeilen(self, seite, pfad):
+        if (seite, pfad) not in self._texte:
+            self._texte[(seite, pfad)] = ve.lies_texte(".", self.stand[seite], [pfad]).get(pfad, "").splitlines()
+        return self._texte[(seite, pfad)]
+
+    def gutschrift(self, alt_pfad, neu_pfad):
+        if not alt_pfad.endswith(".py"):
+            return 0
+        basis, kopf, weggezogen = self._lade()
+        summe = 0
+        belegt = self._belegt
+        for ursprung, ziele in sorted(weggezogen.items()):
+            if ve.datei_von(ursprung) != alt_pfad:
+                continue
+            frei = [z for z in ziele if z not in belegt
+                    and ve.datei_von(z) not in (neu_pfad, alt_pfad)]
+            if not frei:
+                continue
+            kopf_schluessel = frei[0]
+            belegt.add(kopf_schluessel)
+            b, k = basis.funktionen[ursprung], kopf.funktionen[kopf_schluessel]
+            alt_zeilen = Counter(z.strip() for z in self._zeilen(0, alt_pfad)[b.von - 1:b.bis])
+            neu_zeilen = Counter(z.strip() for z in self._zeilen(1, ve.datei_von(kopf_schluessel))[k.von - 1:k.bis])
+            summe += sum((alt_zeilen & neu_zeilen).values())
+        return summe
+
+
 def pruefe(bereich, ohne_index=False):
     """Returns (rc, ausgabezeilen)."""
     aus = []
@@ -107,6 +162,8 @@ def pruefe(bereich, ohne_index=False):
         aenderungen = lies_aenderungen(vergleich)
         ausnahmen = lies_ausnahmen(bereich)
         verstoesse, genutzt = [], []
+        weggezogen = _Weggezogen(aenderungen, *((ve.Ref(vergleich[0]), ve.Ref(vergleich[1])) if vergleich
+                                               else (ve.Ref("HEAD"), ve.INDEX)))
         for alt_pfad, neu_pfad, binaer in aenderungen:
             if not (im_umfang(alt_pfad) or im_umfang(neu_pfad)):
                 continue
@@ -127,12 +184,17 @@ def pruefe(bereich, ohne_index=False):
             else:
                 continue                     # neue Datei: nichts, was schrumpfen koennte
             if alt > SCHRUMPF_MIN_ALT and neu < alt * SCHRUMPF_FAKTOR:
+                gut = weggezogen.gutschrift(alt_pfad, neu_pfad)
+                if neu + gut >= alt * SCHRUMPF_FAKTOR:
+                    aus.append(f"Aufteilung: {alt_pfad} ({alt} -> {neu} Zeilen) "
+                               f"({gut} Zeilen als verschoben-unveraendert gerechnet)")
+                    continue                # Aufteilung: das Weggezogene steht unveraendert in anderen Dateien
                 if neu_pfad in ausnahmen or alt_pfad in ausnahmen:
                     key = neu_pfad if neu_pfad in ausnahmen else alt_pfad
                     genutzt.append((key, ausnahmen[key], alt, neu))
                 else:
                     verstoesse.append((alt_pfad, alt, neu))
-    except (GitFehler, OSError, ValueError, IndexError) as e:
+    except (GitFehler, OSError, ValueError, IndexError, ve.VerschiebungsFehler) as e:
         aus.append(f"ROT (fail-closed): git nicht lesbar: {e}")
         return 1, aus
     for pfad, grund, alt, neu in genutzt:

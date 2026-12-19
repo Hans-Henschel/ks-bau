@@ -1,6 +1,6 @@
 ---
 name: project-writers-room-ordner-kein-ks
-description: "G:/00_AI_Projekte/_Archiv/03_Writers_Room/ (ab 2026-10-21) ist Hans' eigener separater Ordner — bleibt bestehen, gehört NICHT zu KS, nie löschen/anfassen; KS muss unabhängig davon laufen."
+description: "`G:/00_AI_Projekte/_Archiv/03_Writers_Room/` ist Hans' eigener Ordner: gehört nicht zu KS, nie löschen oder anfassen; KS muss unabhängig davon laufen."
 lagen:
   - Bei Werkzeug-, Shell- und Git-Nutzung
 bindung: P2

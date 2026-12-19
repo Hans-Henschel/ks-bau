@@ -35,9 +35,9 @@ def als_orca_wecker(soll, bot_kennung="bot-1"):
     """Orcas Speicherform (Quelle im Modul-Kopf: stablyai/orca, Abruf 2026-11-29)."""
     return {"id": "a-" + soll["name"], "name": soll["name"], "rrule": soll["cron"],
             "timezone": soll["zeitzone"], "prompt": soll["prompt"], "enabled": False,
-            "precheck": {"command": soll["precheck"], "timeoutSeconds": 60},
+            "precheck": {"command": soll["precheck"], "timeoutSeconds": soll["precheck_timeout_s"] if soll["precheck_timeout_s"] is not None else 60},
             "missedRunGraceMinutes": soll["nachhol"],
-            "bot": {"botId": bot_kennung, "runsIn": "new",
+            "bot": {"botId": bot_kennung, "runsIn": soll["runs_in"],
                     "agentSetup": {"agent": soll["agent"], "launch": {"model": soll["modell"]}}}}
 
 
@@ -53,6 +53,12 @@ class Orca:
             ergebnis = {"automations": self.wecker}
         else:
             assert argv[:2] == ["automations", "create"], argv
+            # Orca-Vertrag, Live-Ablehnung 2026-12-13 (#4085 E5a).
+            if "--runs-in" in argv and wert(argv, "--runs-in") == "chat" and (
+                "--model" in argv or "--effort" in argv
+                or ("--agent" in argv and wert(argv, "--agent") != "bot")
+            ):
+                return 1, "{}", CHAT_VERTRAG
             return self.create_rc, "{}", "abgelehnt" if self.create_rc else ""
         return 0, json.dumps({"id": "r", "ok": True, "result": ergebnis}), ""
 
@@ -73,6 +79,60 @@ def lauf(funktion, *args, **kwargs):
 
 def wert(argv, schalter):
     return argv[argv.index(schalter) + 1]
+
+
+CHAT_VERTRAG = ("A run in a chat continues on that chat's agent, so --agent, --model "
+                "and --effort need --runs-in new.")
+
+
+def chef_soll(plan, runs_in="chat"):
+    r = dict(next(w for w in plan["wachen"] if w["wache"] == "chef-wache"), runs_in=runs_in)
+    return wau.soll_wecker(plan, r, *HAIKU, main_root="X")
+
+
+# Fehler: Chat-Wecker setzt bisher ein von Orca verbotenes eigenes Modell.
+def test_create_argv_chat_ohne_agent_und_modell(plan):
+    s = chef_soll(plan)
+    argv = wau.create_argv(s)
+    assert s["agent"] is None and s["modell"] is None
+    assert wert(argv, "--runs-in") == "chat"
+    assert "--agent" not in argv and "--model" not in argv
+
+
+# Absicherung: die Chat-Korrektur darf das eigene Setup des new-Pfads nicht entfernen.
+def test_create_argv_new_mit_agent_und_modell(plan):
+    s = chef_soll(plan, "new")
+    argv = wau.create_argv(s)
+    assert wert(argv, "--runs-in") == "new"
+    assert wert(argv, "--agent") == s["agent"] == HAIKU[0]
+    assert wert(argv, "--model") == s["modell"]
+    assert s["modell"] is not None
+
+
+# Fehler: unbekannte Chat-agentSetup-Form wird als Modell-/Agent-Drift gemeldet.
+def test_vergleichen_chat_meldet_kein_modell_soll(plan):
+    s = chef_soll(plan)
+    for setup in ({"agent": "beliebig", "launch": {"model": "fremd"}}, None, {}):
+        ist = als_orca_wecker(s)
+        if setup is None:
+            del ist["bot"]["agentSetup"]
+        else:
+            ist["bot"]["agentSetup"] = setup
+        assert wau.vergleichen(s, ist, "bot-1") == []
+        ist["bot"]["runsIn"] = "new"
+        assert any("Läuft in" in z for z in wau.vergleichen(s, ist, "bot-1"))
+
+
+# Fehler: permissive Attrappe verdeckt Orcas Ablehnung bis zur Live-Umstellung.
+def test_attrappen_orca_lehnt_chat_mit_modell_ab(plan):
+    argv = wau.create_argv(chef_soll(plan))
+    orca = Orca()
+    assert orca(argv)[0] == 0
+    for zusatz in (["--agent", "claude"], ["--model", HAIKU[1]], ["--effort", "high"]):
+        rc, _, err = orca(argv + zusatz)
+        assert rc != 0 and err == CHAT_VERTRAG
+    assert orca(argv + ["--agent", "bot"])[0] == 0
+    assert orca(wau.create_argv(chef_soll(plan, "new")))[0] == 0
 
 
 def test_kein_bot_name_im_skript():
@@ -103,6 +163,49 @@ def test_batch_huelle_verweigert_veraenderbare_argumente(monkeypatch):
     monkeypatch.setattr(wau.subprocess, "run", lambda *a, **k: pytest.fail("darf nicht starten"))
     with pytest.raises(WorkerFehler, match="Batch"):
         wau.orca_lauf(["automations", "create", "--prompt", 'a "b"'])
+
+
+class _Lauf:
+    returncode, stdout, stderr = 0, "ok", ""
+
+
+def test_orca_lauf_nimmt_ks_orca_bin(monkeypatch, tmp_path):
+    exe = tmp_path / "orca.exe"
+    exe.write_text("", encoding="utf-8")
+    gerufen = []
+    monkeypatch.setenv("KS_ORCA_BIN", str(exe))
+    monkeypatch.setattr(wau.shutil, "which", lambda name: pytest.fail("PATH darf nicht gefragt werden"))
+    monkeypatch.setattr(wau.subprocess, "run", lambda cmd, **k: gerufen.append(cmd) or _Lauf())
+    assert wau.orca_lauf(["x", "y"]) == (0, "ok", "")
+    assert gerufen == [[str(exe), "x", "y"]]
+
+
+def test_orca_lauf_ks_orca_bin_fehlt_laut(monkeypatch, tmp_path):
+    weg = str(tmp_path / "gibt_es_nicht.exe")
+    monkeypatch.setenv("KS_ORCA_BIN", weg)
+    # Stiller Rueckfall auf PATH waere der Fehler: which liefert hier ein Orca, das NICHT genommen werden darf.
+    monkeypatch.setattr(wau.shutil, "which", lambda name, **k: "C:/pfad/orca.exe" if name == "orca" else None)
+    monkeypatch.setattr(wau.subprocess, "run", lambda *a, **k: pytest.fail("darf nicht starten"))
+    with pytest.raises(WorkerFehler, match="KS_ORCA_BIN.*gibt_es_nicht"):
+        wau.orca_lauf(["x"])
+
+
+def test_orca_lauf_ohne_env_nimmt_which(monkeypatch):
+    gerufen = []
+    monkeypatch.delenv("KS_ORCA_BIN", raising=False)
+    monkeypatch.setattr(wau.shutil, "which", lambda name, **k: "C:/pfad/orca.exe")
+    monkeypatch.setattr(wau.subprocess, "run", lambda cmd, **k: gerufen.append(cmd) or _Lauf())
+    wau.orca_lauf(["x"])
+    assert gerufen == [["C:/pfad/orca.exe", "x"]]
+
+
+def test_batch_huelle_gilt_auch_fuer_ks_orca_bin(monkeypatch, tmp_path):
+    exe = tmp_path / "orca.cmd"
+    exe.write_text("", encoding="utf-8")
+    monkeypatch.setenv("KS_ORCA_BIN", str(exe))
+    monkeypatch.setattr(wau.subprocess, "run", lambda *a, **k: pytest.fail("darf nicht starten"))
+    with pytest.raises(WorkerFehler, match="Batch"):
+        wau.orca_lauf(["a", 'b "c"'])
 
 
 def test_soul_angleichen(tmp_path):

@@ -294,12 +294,11 @@ def test_ohne_registrierten_ordner_tor_vor_protokoll(welt, monkeypatch, lesend):
     welt.ziele = []
     welt.st = "aus"
     welt.kommentare = []
-    monkeypatch.setattr(ot, "agenten_aus", lambda *a: [])
     original = welt.orca
 
     def orca(*args, **kwargs):
         if args[:2] == ("agent", "list"):
-            return {}
+            return {"agents": [], "truncated": False, "hostScope": {"omittedHostIds": []}}
         return original(*args, **kwargs)
 
     monkeypatch.setattr(welt, "orca", orca)
@@ -324,6 +323,8 @@ def test_ohne_registrierten_ordner_tor_vor_protokoll(welt, monkeypatch, lesend):
 def test_landen_dispatch_nur_landed(tmp_path, monkeypatch, capsys,
                                   status, fremd, probe, dateien, erwartet, praxis_exit):
     ts = _modul()
+    # B'4: Bestandsvertrag Alt-/Fremd-Weg; kein Zugriff auf den echten ks-bau-Klon.
+    monkeypatch.setattr(ts, "_ist_ks_bau_ordner", lambda o: False)
 
     aufrufe = []
     monkeypatch.setattr(ts, "_landeordner_suchen", lambda *a: tmp_path)
@@ -464,3 +465,69 @@ def test_praxis_freigabe_ohne_marke_aus_frischem_prozess():
     assert grund.startswith("Praxis-Lauf: keine Marke; im Ticket-Ordner: "
                             "python scripts/praxis_lauf.py 2118")
     assert "--art papier" in grund
+
+
+def _ordnerlos(welt, monkeypatch):
+    """Ordnerloses Ticket wie #3072: kein Ordner, kein Eintrag, `ende` ueber den echten Weg."""
+    welt.entry = False
+    welt.ziele = []
+    welt.st = "aus"
+    original = welt.orca
+
+    def orca(*args, **kwargs):
+        if args[:2] == ("agent", "list"):
+            return {"agents": [], "truncated": False, "hostScope": {"omittedHostIds": []}}
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(welt, "orca", orca)
+
+
+def test_4324_ordnerlos_ohne_pr_ohne_marke_schliesst(welt, monkeypatch):
+    # Faengt: ordnerloses Ticket ohne gemergten PR und ohne Marke blieb unschliessbar.
+    _ordnerlos(welt, monkeypatch)
+    welt.kommentare = []
+    welt.prs = []
+    welt.branch = False
+    text = ot.ohne_ordner_beenden(welt, "2118", "ja", False)
+    assert "Praxis-Tor entfaellt" in text
+    assert welt.state == "CLOSED"
+    assert ("gh", "issue", "close", "2118", "--comment", "ja") in welt.effects
+
+
+def test_4324_ordnerlos_mit_pr_ohne_marke_sperrt(welt, monkeypatch):
+    _ordnerlos(welt, monkeypatch)
+    welt.kommentare = []  # welt.prs enthaelt einen gemergten Ticket-PR
+    with pytest.raises(ot.Abbruch, match="keine Marke"):
+        ot.ohne_ordner_beenden(welt, "2118", "ja", False)
+    assert welt.state == "OPEN" and welt.effects == []
+
+
+def test_4324_ordnerlos_rote_marke_ohne_pr_sperrt(welt, monkeypatch):
+    _ordnerlos(welt, monkeypatch)
+    welt.kommentare = [kommentar("ROT")]
+    welt.prs = []
+    with pytest.raises(ot.Abbruch, match="Marke rot"):
+        ot.ohne_ordner_beenden(welt, "2118", "ja", False)
+    assert welt.state == "OPEN" and welt.effects == []
+
+
+def test_4324_ordner_weg_ohne_marke_sperrt_weiter(welt):
+    # Ohne `ohne_ordner` bleibt das Tor auch ohne PR und ohne Marke zu.
+    welt.kommentare = []
+    welt.prs = []
+    frei, grund = ot.praxis_freigabe(welt, "2118")
+    assert not frei and "keine Marke" in grund
+    assert not any(c[:3] == ("gh", "pr", "list") for c in welt.calls)
+
+
+def test_praxis_nach_landung_exit3_behauptet_keine_akte_aussage(tmp_path, monkeypatch, capsys):
+    """#4204 Audit R2: Exit 3 = Auftraggeber beendet; ein Befund-Kanal kann gestartet sein."""
+    ts = _modul()
+    monkeypatch.setattr(ts.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=3))
+    ts._praxis_nach_landung(tmp_path, 42, "papier")
+    ausgabe = capsys.readouterr().out
+    assert "Praxis-Lauf ABGEBROCHEN (Auftraggeber beendet) — keine Marke" in ausgabe
+    # Text bewusst geaendert (Audit R3): Raeumen und Akte qualifiziert, nicht pauschal.
+    assert "ob Arbeitskopie geraeumt und ob eine Befund-Akte entstand, steht in der Ausgabe oben" in ausgabe
+    assert "keine Akte geschrieben" not in ausgabe
+    assert "python scripts/praxis_lauf.py 42 --art papier" in ausgabe

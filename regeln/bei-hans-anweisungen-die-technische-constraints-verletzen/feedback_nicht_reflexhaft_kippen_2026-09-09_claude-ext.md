@@ -7,7 +7,7 @@ bindung: P2
 maschinell geprüft: ""
 ---
 
-**Spezialfall der Widerspruchspflicht (kanonisch: AGENTS.md P0 „Hans' Wort ist Hypothese").** Belegte Position halten statt reflexhaft mitschwingen: Prüfen heißt NICHT kippen (die Gegen-Gefahr zur Widerspruchspflicht). Grenze nach dem Kern (`AGENTS.md:70`): bei Pushback einmal halten, dann den Entscheid annehmen.
+**Spezialfall der Widerspruchspflicht (kanonisch: AGENTS.md P0 „Hans' Wort ist Hypothese").** Belegte Position halten statt reflexhaft mitschwingen: Prüfen heißt NICHT kippen (die Gegen-Gefahr zur Widerspruchspflicht). Grenze nach dem Kern (`AGENTS.md` §„Hans' Wort ist Hypothese, nicht automatisch Direktive“): bei Pushback einmal halten, dann den Entscheid annehmen.
 
 **Why:** Reflexhaftes Mitkippen mit jedem Kommentar = Unzuverlässigkeit. Hans will eine begründete, gehaltene Position, nicht Gefälligkeit.
 
@@ -18,4 +18,4 @@ In der W-Schau-S6b-Planung war ich „extrem unzuverlässig" (Hans-Wortlaut 2026
 Aus der Why-Zeile des Regelteils hierher verschoben: „Sein enger Punkt (Frontend) war NICHT „verwirf das ganze Backend-Design" — ich hatte über-extrapoliert.“
 Aus dem Regelteil hierher verschoben (W7-E1 2026-12-01, Produkt-Projekt-Rest; `dop` und die Kanäle S1/S6a gibt es im Repo nicht, `grep -rw dop scripts`: 0 Treffer): „(3) Strukturierte Kanäle nur für EXTRAHIERTE Daten (wie S6a-Geometrie); Regie-Prosa folgt dem S1-Beschreibungs-Muster — ABER für `dop` (twostep, kein Verbatim-Enforcer) verdient ein diskreter Fakt wie Figur-Position doch einen strukturierten Kanal."
 Abgelöst am 2026-12-01 (W7-E3 F3), Grund: Der erste Satz des Regelteils sagt, was gilt (Schreibregel `regel_regeln_schreiben_kopf_kern_aufnahme…:24`); alter Wortlaut des ersten Satzes: „Diese Datei ist die GEGEN-Gefahr: Prüfen heißt NICHT kippen — belegte Position halten statt reflexhaft mitschwingen.“
-Ergänzt am 2026-12-02 (W8), kein Wortlaut ersetzt: der Satz „Belegte Position halten“ nannte nicht die Grenze der Quelle (Kern `AGENTS.md:70`: „bei Pushback einmal halten, dann den Entscheid annehmen“).
+Ergänzt am 2026-12-02 (W8), kein Wortlaut ersetzt: der Satz „Belegte Position halten“ nannte nicht die Grenze der Quelle (Kern `AGENTS.md` §„Hans' Wort ist Hypothese, nicht automatisch Direktive“: „bei Pushback einmal halten, dann den Entscheid annehmen“).

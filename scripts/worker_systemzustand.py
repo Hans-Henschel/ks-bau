@@ -39,6 +39,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from start_hilfe import verborgen_kwargs
+import laufwerke
 import wurzeln
 
 # --------------------------------------------------------------------------- #
@@ -52,10 +53,12 @@ LANGSAM_S = 2.0                   # Bestand lastsicht.py HTTP_TIMEOUT_SEKUNDEN
 LIMIT_ANTEIL = 0.8                # 99-%-Scrape-Dauer ab 80 % des gelesenen scrape_timeout (BAUCH)
 PLATTE_HINWEIS_PROZENT = 15.0     # (BAUCH)
 PLATTE_DRINGEND_PROZENT = 5.0     # (BAUCH)
-# C: (Systemplatte; Bestand lastsicht.py:407) und das Laufwerk des System-Orts
-# (wurzeln.systemorte(); ohne Laufwerksbuchstaben, z. B. POSIX, nur C:).
-LAUFWERKE = tuple(lw for lw in dict.fromkeys(
-    ("C:", os.path.splitdrive(wurzeln.systemorte().system_ort)[0].upper())) if lw)
+# Eine Quelle für die überwachten Laufwerke: C: (Systemplatte; Bestand
+# lastsicht.py:407), das Laufwerk des System-Orts (wurzeln.systemorte(); ohne
+# Laufwerksbuchstaben, z. B. POSIX, nur C:) und die Zusatz-Laufwerke aus
+# laufwerke.py (Wert-Quelle-Konsequenz dort; ein fehlendes Laufwerk liefert in
+# Prometheus nur keine Reihe, pruefe_platten meldet es als nicht messbar).
+LAUFWERKE = laufwerke.laufwerke_fuer(wurzeln.systemorte().system_ort)
 HTTP_ZEIT_S = 5.0                 # Zeitgrenze je HTTP-Abruf (BAUCH, 2,5-fach ueber LANGSAM_S)
 DOCKER_ZEIT_S = 60                # Bestand langfuse_verlust_bericht.DOCKER_TIMEOUT_S
 SC_ZEIT_S = 10                    # lokale Abfrage ohne Netz (BAUCH; E1-Probe: 0,27 s)
@@ -147,13 +150,33 @@ def abfrage_text(namen):
     )
 
 
+# Ein Dach E3: zweiter fester Lese-Text. Takt ausschliesslich aus Triggers,
+# keine Namensparameter und keine Schreib-Verben. JSON-Tiefe 6 umfasst Trigger.
+AUFGABEN_LISTE_PS = (
+    "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+    "$r=@(Get-ScheduledTask|Where-Object{$_.TaskName -match '^(KS|KS_|PO-)'}|ForEach-Object{"
+    "$t=$_;$i=Get-ScheduledTaskInfo -InputObject $t;"
+    "$l=$null;$n=$null;"
+    "if($i.LastRunTime -and $i.LastRunTime.Year -gt 2000){$l=$i.LastRunTime.ToUniversalTime().ToString('s')+'Z'};"
+    "if($i.NextRunTime -and $i.NextRunTime.Year -gt 2000){$n=$i.NextRunTime.ToUniversalTime().ToString('s')+'Z'};"
+    "[ordered]@{name=$t.TaskName;pfad=$t.TaskPath;status='ok';zustand=[string]$t.State;"
+    "aktiv=[bool]$t.Settings.Enabled;letzte=$l;naechste=$n;ergebnis=[int64]$i.LastTaskResult;"
+    "takt=@($t.Triggers|ForEach-Object{[ordered]@{art=$_.CimClass.CimClassName;"
+    "intervall=$_.Repetition.Interval;start=$_.StartBoundary;aktiv=$_.Enabled}})}});"
+    "@{aufgaben=$r}|ConvertTo-Json -Depth 6 -Compress"
+)
+
+
 def _ps_argv(namen):
     return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", abfrage_text(namen)]
 
 
 def nur_lesen(argv):
-    """Schreibgrenze fuer Kindprozesse: nur `docker ps|inspect`, `sc query` und genau ein fester PowerShell-Aufruf
-    (Argumentliste gleich `_ps_argv` der Namen aus WINDOWS_AUFGABEN, Gleichheit Zeichen fuer Zeichen). Alles andere ist ein Programmfehler."""
+    """Schreibgrenze fuer Kindprozesse: `docker ps|inspect`, `sc query`, die unten
+    festgelegten `schtasks /query`-Aufrufe und zwei feste PowerShell-Formen:
+    `_ps_argv` mit den Namen aus WINDOWS_AUFGABEN und die feste Listenform
+    AUFGABEN_LISTE_PS fuer Praefixe KS, KS_, PO- (jeweils Argumentgleichheit
+    Zeichen fuer Zeichen). Alles andere ist ein Programmfehler."""
     programm = os.path.basename(str(argv[0])).lower()
     verb = str(argv[1]) if len(argv) > 1 else ""
     if programm in ("docker", "docker.exe") and verb in ERLAUBTE_DOCKER:
@@ -164,7 +187,9 @@ def nur_lesen(argv):
             ["/query", "/tn", "KS_cockpit_glance"], ["/query", "/tn", "KS_cockpit_takt"]):
         return
     if programm in ("powershell", "powershell.exe") and len(argv) == 5 and \
-            [str(a) for a in argv[1:]] == _ps_argv([a["name"] for a in WINDOWS_AUFGABEN])[1:]:
+            [str(a) for a in argv[1:]] in (
+                _ps_argv([a["name"] for a in WINDOWS_AUFGABEN])[1:],
+                ["-NoProfile", "-NonInteractive", "-Command", AUFGABEN_LISTE_PS]):
         return
     raise ValueError("nicht lesender Aufruf abgelehnt: %s" % " ".join(map(str, argv[:3])))
 

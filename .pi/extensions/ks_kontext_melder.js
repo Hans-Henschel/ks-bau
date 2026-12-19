@@ -139,6 +139,60 @@ export default function ksKontextMelder(pi) {
   let meldeMarkiert = false;   // Melde-Schwelle schon gemeldet
   let halteMarkiert = false;   // Halte-Schwelle schon gemeldet
   let fehlerGemeldet = false;  // Schwellen-Abruf-Fehler schon gemeldet (eine Zeile je Fehlerlauf)
+  // #4033 E7/E7b: gemeinsamer Speicher mit ks_bericht.js (ob beide im selben Host-Prozess laufen, ist ungemessen).
+  // Eintrag je Sitzung: {text, zugestellt, weg, lauf, prozent}; Zaehlerlogik und Schleifenschutz bleiben in nachzug.py.
+  const hinweisSpeicher = (globalThis.__ksHinweis ??= new Map());
+
+  // EIN nachzug-Aufruf; loest immer auf (nie ein Wurf). `timeoutMs` nur beim Zug-Ende (Restfrist).
+  function nachzugLauf(repoStamm, args, timeoutMs, eingabe) {
+    return new Promise((aufloesen) => {
+      const optionen = { windowsHide: true, encoding: "utf8", maxBuffer: 1024 * 1024,
+        env: { ...process.env, PYTHONIOENCODING: "utf-8" } };
+      if (timeoutMs !== undefined) optionen.timeout = Math.max(1, Math.floor(timeoutMs));
+      const kind = execFile(KS_PYTHON, [pathmod.join(repoStamm, "scripts", "nachzug.py"), ...args], optionen,
+        (fehler, stdout, stderr) => aufloesen({ fehler, stdout: String(stdout || ""), stderr: String(stderr || "") }));
+      kind.stdin?.end(eingabe);
+    });
+  }
+
+  function messArgs(sid, f, cwd) {
+    return ["--fuellstand", "--werkzeug", "pi", "--tokens", String(f.tokens), "--fenster", String(f.fenster),
+      "--prozent", String(f.prozent), "--gemessen", String(Date.now()), "--sitzung", sid, "--cwd", cwd];
+  }
+
+  // Die Ausgabe des Kerns ist der Hinweistext (eine Textquelle: nachzug.py); Fehler bleiben laut.
+  function ergebnisText(ctx, { fehler, stdout, stderr }) {
+    if (fehler || stderr.trim()) {
+      const text = "Kontext: " + (stderr.trim() || fehler.message);
+      if (ctx?.ui?.notify) ctx.ui.notify(text, "warning");
+      else console.error(text);
+    }
+    return fehler ? "" : stdout.trim();
+  }
+
+  // Nur das Messprotokoll (`ereignis=zugestellt`); nie ein Wurf, Fehler laut.
+  function zugestelltMelden(ctx, sid, weg) {
+    const repoStamm = repoStammAb((ctx && ctx.cwd) || process.cwd());
+    if (repoStamm === null) return;
+    nachzugLauf(repoStamm, ["--zugestellt", "--werkzeug", "pi", "--sitzung", sid, "--cwd", ctx.cwd, "--weg", weg])
+      .then(({ fehler, stderr }) => {
+        if (fehler || stderr.trim()) console.error("Zustellung: " + (stderr.trim() || fehler.message));
+      });
+  }
+
+  // Zug-Ende (E7b): frische Messung ueber `getContextUsage()`, auch unter der Schwelle; die Restfrist kommt aus der
+  // Gesamtfrist des Aufrufers (ks_bericht.js). Liefert den Hinweistext oder "".
+  // `letzteAntwort` (Audit #4033): geht als Hook-Eingabe an nachzug.py, damit dessen FERTIG-Schranke greift.
+  hinweisSpeicher.messeFrisch = async (sid, ctx, restMs, letzteAntwort) => {
+    if (process.env[STILL_ENV] === "1") return "";      // stiller Lauf schweigt, wie bei der Anfrage
+    const f = fuellstandAus(nutzung(ctx));
+    if (!f.messbar) return "";
+    const repoStamm = repoStammAb((ctx && ctx.cwd) || process.cwd());
+    if (repoStamm === null) return "";
+    return ergebnisText(ctx, await nachzugLauf(repoStamm, messArgs(sid, f, ctx.cwd), restMs,
+      JSON.stringify({ last_assistant_message: String(letzteAntwort || "") })));
+  };
+  hinweisSpeicher.meldeZugestellt = (sid, weg, ctx) => zugestelltMelden(ctx, sid, weg);
 
   // Werkzeug: Gegenstueck zu get_usage. Ohne Zahl "nicht messbar" mit Ursache, nie ein Schaetzwert.
   pi.registerTool({
@@ -167,19 +221,19 @@ export default function ksKontextMelder(pi) {
     if (typeof sid === "string" && sid) {
       // Keine neue Stoppuhr (M48 offen): der Kern begrenzt Sperre 4 s und Versand 3 s.
       // 1 MiB = expliziter Node-Standardpuffer; Überlauf wird laut, keine stille Kappung.
-      const kind = execFile(KS_PYTHON, [pathmod.join(repoStamm, "scripts", "nachzug.py"),
-        "--fuellstand", "--werkzeug", "pi", "--tokens", String(f.tokens),
-        "--fenster", String(f.fenster), "--prozent", String(f.prozent),
-        "--gemessen", String(Date.now()), "--sitzung", sid, "--cwd", ctx.cwd],
-      { windowsHide: true, encoding: "utf8", maxBuffer: 1024 * 1024,
-        env: { ...process.env, PYTHONIOENCODING: "utf-8" } }, (fehler, _stdout, stderr) => {
-        if (fehler || stderr?.trim()) {
-          const text = "Kontext: " + (stderr?.trim() || fehler.message);
-          if (ctx?.ui?.notify) ctx.ui.notify(text, "warning");
-          else console.error(text);
-        }
-      });
-      kind.stdin?.end();
+      // #4033: stdout (der Hinweistext) wird gemerkt und bei der naechsten Anfrage genau einmal ausgegeben.
+      const eintrag = hinweisSpeicher.get(sid) || { text: "", zugestellt: false, weg: null, lauf: null, prozent: 0 };
+      hinweisSpeicher.set(sid, eintrag);
+      // Audit #4033 Runde 5: der neueste vorhandene Text gewinnt (Lauf-Nummer); ein Lauf ohne Text loescht keinen.
+      const nr = (eintrag.laufNr = (eintrag.laufNr || 0) + 1);
+      const lauf = nachzugLauf(repoStamm, messArgs(sid, f, ctx.cwd))
+        .then((antwort) => ergebnisText(ctx, antwort))
+        .then((text) => {
+          if (eintrag.lauf === lauf) eintrag.lauf = null;
+          if (text && nr > (eintrag.textNr || 0)) Object.assign(eintrag, { text, textNr: nr, zugestellt: false, weg: null, prozent: f.prozent });
+          return text;
+        });
+      eintrag.lauf = lauf;
     } else {
       console.error("Kontext: Sitzungs-Kennung fehlt, Starter-Meldung nicht möglich");
     }
@@ -191,7 +245,7 @@ export default function ksKontextMelder(pi) {
     const kopf = "Kontext " + info.kennung + ": " + f.tokens + " von " + f.fenster + " (" + Math.round(f.prozent) + " %)";
     if (halteUeber && !halteMarkiert) {
       halteMarkiert = true;
-      zeilen.push(kopf + " - Schwelle erreicht, Halt an der naechstmoeglichen Etappe");
+      zeilen.push(kopf + " - Schwelle erreicht");   // #4033: die Anweisung kommt aus nachzug.py
     } else if (!halteUeber && halteMarkiert) {
       halteMarkiert = false; // erneutes Melden bei neuer Ueberschreitung
     }
@@ -227,6 +281,15 @@ export default function ksKontextMelder(pi) {
       } else {
         fehlerGemeldet = false;
         zeilen = fuellstandZeilen(ctx, info, repoStamm);
+      }
+      // #4033: ein noch nicht zugestellter Hinweistext aus nachzug.py geht genau einmal an die Sitzung.
+      const sid = ctx?.sessionManager?.getSessionId?.();
+      const wartend = typeof sid === "string" ? hinweisSpeicher.get(sid) : null;
+      if (wartend && wartend.text && !wartend.zugestellt) {
+        wartend.zugestellt = true;
+        wartend.weg = "vor-anfrage";
+        zeilen.push(wartend.text);
+        zugestelltMelden(ctx, sid, "vor-anfrage");
       }
       if (zeilen.length === 0) return undefined;
       const messages = Array.isArray(event && event.messages) ? event.messages : null;

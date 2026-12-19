@@ -21,6 +21,7 @@ SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 from start_hilfe import verborgen_kwargs
+import verschiebung_erkennen as ve  # noqa: E402  (Ticket #4260: Merkmal "verschoben, unveraendert")
 
 # 300 seconds per test command: same value as the measured N.2/N.4 runs in
 # Beleg sys-test-reno-01, vergleich_rotgruen_praxislauf_2026-12-01.
@@ -32,6 +33,18 @@ EXEMPTION = re.compile(r"^\s*Verhaltensgleich:\s*(\S.*?)\s*$")
 
 class NotCheckable(RuntimeError):
     """An external input or tool cannot support a red/green verdict."""
+
+
+class BelegMangel(RuntimeError):
+    """A checkable defect in the build rather than infrastructure."""
+
+    def __init__(self, art, message):
+        super().__init__(message)
+        self.art = art
+
+
+class KopfUebersprungen(NotCheckable):
+    art = "kopf-uebersprungen"
 
 
 def _run(argv, cwd):
@@ -126,6 +139,28 @@ def _discover(repo, base, head, files):
     return groups
 
 
+def _drop_moved(repo, base, head, files, discovered):
+    """Ticket #4260 (E25): nimmt echte Umzuege (Funktion unveraendert in andere Datei/Klasse verschoben, der
+    Ursprung fehlt im Kopf) aus `discovered`; eine Kopie bleibt Kandidat. Rueckgabe: (Zahl der Namen, die
+    `_discover` als neu lieferte und die herausfallen, Menge `datei::Name`). Kein Hash-Lauf ohne neue Namen
+    und ohne geaenderte `.py` unter tests/. Strenger oder gleich: es faellt nur heraus, was beweisbar gleich ist."""
+    if not discovered or not any(file.startswith("tests/") and file.endswith(".py") for file in files):
+        return 0, set()
+    try:
+        umzuege = ve.verschoben_stand(repo, ve.Ref(base), ve.Ref(head), unter="tests/").umzuege
+    except ve.VerschiebungsFehler as exc:
+        raise NotCheckable(f"Verschiebungs-Merkmal nicht lesbar: {exc}") from exc
+    dropped = set()
+    for file in list(discovered):
+        for name in sorted(discovered[file]):
+            if f"{file}::{name}" in umzuege:
+                discovered[file].discard(name)
+                dropped.add(f"{file}::{name}")
+        if not discovered[file]:
+            del discovered[file]
+    return len(dropped), dropped
+
+
 def _program():
     if "KS_REPROCHECK" in os.environ:
         path = Path(os.environ["KS_REPROCHECK"]).resolve()
@@ -146,12 +181,24 @@ def _program():
     return [npx, "--yes", "@reneturcios/reprocheck@0.2.0"]
 
 
+def _sammelfehler(tail, file):
+    path = re.escape(file)
+    return any(re.fullmatch(rf"[ _]*ERROR collecting {path}[ _]*", line)
+               or re.fullmatch(rf"ERROR {path}(?: - .*)?", line)
+               for line in tail.splitlines())
+
+
+def _skip_zeilen(tail):
+    return [line for line in tail.splitlines()
+            if re.fullmatch(r"SKIPPED \[\d+\] .+:\d+: .+", line)]
+
+
 def _check_file(program, checkout, base, head, file, names):
     # The selector whitelist does not cover this separate shell input. Reject
     # expansion/metacharacters even inside quotes (notably cmd.exe's % and !).
     if not re.fullmatch(r"[A-Za-z0-9_./\\: -]+", sys.executable):
         raise NotCheckable("Interpreter-Pfad nicht sicher uebergebbar")
-    argv = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+    argv = [sys.executable, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
             *(f"{file}::{name}" for name in sorted(names))]
     command = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
     if os.name == "nt":
@@ -180,6 +227,17 @@ def _check_file(program, checkout, base, head, file, names):
     verdict = report.get("verdict")
     if not isinstance(verdict, str):
         raise NotCheckable(f"{file}: reprocheck verdict ist kein String")
+    if verdict in {"STILL-FAILING", "BROKEN-BY-HEAD"}:
+        head_data = report.get("head")
+        if (isinstance(head_data, dict) and head_data.get("timedOut") is False
+                and type(head_data.get("exitCode")) is int
+                and isinstance(head_data.get("outputTail"), str)):
+            head_exit, tail = head_data["exitCode"], head_data["outputTail"]
+            _, counts = _pytest_summary(tail)
+            if ((head_exit == 1 and any(counts.get(k, 0) for k in ("failed", "error", "errors")))
+                    or (head_exit in (2, 4) and _sammelfehler(tail, file)
+                        and any(counts.get(k, 0) for k in ("error", "errors")))):
+                raise BelegMangel("kopf-rot", f"Bau-Mangel (kopf-rot): {file}: {tail}")
     if verdict not in {"VERIFIED", "NOT-REPRODUCED"}:
         raise NotCheckable(f"{file}: reprocheck {verdict}: {json.dumps(report)}")
     for phase in ("base", "head"):
@@ -194,10 +252,9 @@ def _check_file(program, checkout, base, head, file, names):
     # module. Unlike a usage error, it must name this exact file as collecting
     # in error, and still needs the error summary and green head below.
     if report["base"]["exitCode"] == 4 and not (
-            verdict == "VERIFIED" and any(
-                re.fullmatch(rf"[ _]*ERROR collecting {re.escape(file)}[ _]*", line)
-                for line in report["base"]["outputTail"].splitlines())):
-        raise NotCheckable(f"{file}: Basis Exit 4 ohne passenden Sammelfehler: {report}")
+            verdict == "VERIFIED" and _sammelfehler(report["base"]["outputTail"], file)):
+        raise NotCheckable(f"{file}: Basis Exit 4 ohne passenden Sammelfehler: "
+                           f"kein Sammelfehler dieser Datei: {report}")
     # Accept pytest's collection exits only with an error summary below.
     expected_base = (1, 2, 4) if verdict == "VERIFIED" else (0,)
     expected_rc = 0 if verdict == "VERIFIED" else 1
@@ -205,6 +262,14 @@ def _check_file(program, checkout, base, head, file, names):
             or result.returncode != expected_rc):
         raise NotCheckable(f"{file}: widerspruechliches Urteil/Exit-Code: {report}")
     head_summary, head_counts = _pytest_summary(report["head"]["outputTail"])
+    if (head_counts.get("skipped", 0) > 0
+            and not any(head_counts.get(k, 0) for k in ("failed", "error", "errors"))):
+        skips = _skip_zeilen(report["head"]["outputTail"])
+        detail = ("\n".join(skips) if skips else
+                  "mögliche Ursache: eine fehlende Umgebungs-Variable, z. B. KS_COCKPIT_BROWSER")
+        raise KopfUebersprungen(
+            f"Kopf nicht gruen ausgefuehrt: {head_counts['skipped']} übersprungen; {detail}; "
+            "Variablen setzen, graph_starter.py --von test oder ticket_sitzung.py landen")
     if (head_counts.get("passed", 0) < 1
             or any(head_counts.get(outcome, 0) for outcome in
                    ("skipped", "xfailed", "xpassed", "failed", "error", "errors"))):
@@ -230,6 +295,11 @@ def _pytest_summary(tail):
     return "keine pytest-Zusammenfassung", {}
 
 
+def _sicherungskopien(repo, head, files):
+    return [file for file in files if file.endswith(".prev.py")
+            and _git(repo, "ls-tree", "--name-only", head, "--", file).strip()]
+
+
 def _evaluate(args, results, comparison):
     repo = Path(args.repo).resolve()
     base = _git(repo, "rev-parse", "--verify", "--end-of-options",
@@ -245,6 +315,9 @@ def _evaluate(args, results, comparison):
     comparison["base"] = base
     files = _git(repo, "diff", "--name-only", "--no-renames", "-z", base, head).split("\0")
     files = [file for file in files if file]
+    kopien = _sicherungskopien(repo, head, files)
+    if kopien:
+        raise BelegMangel("sicherungskopie", "Bau-Mangel (sicherungskopie): " + ", ".join(kopien))
     code = any(not file.startswith(("tests/", "docs/")) for file in files)
     if not code:
         return 0, "keine Verhaltensaenderung (nur tests/ und docs/)"
@@ -256,6 +329,8 @@ def _evaluate(args, results, comparison):
     if reasons:
         return 0, "Verhaltensgleich: " + "; ".join(reasons)
     discovered = _discover(repo, base, head, files)
+    moved, moved_names = _drop_moved(repo, base, head, files, discovered)
+    note = (f" ({moved} verschobene unveraenderte Tests uebersprungen)" if moved else "")
     if args.tests is None:
         groups = discovered
     else:
@@ -264,12 +339,13 @@ def _evaluate(args, results, comparison):
         for value in args.tests:
             file, name = _selector(value)
             if name.partition("[")[0] not in discovered.get(file, set()):
-                not_new.append(value)
+                not_new.append(value + (" (verschoben, unveraendert)"
+                                        if f"{file}::{name.partition('[')[0]}" in moved_names else ""))
             groups.setdefault(file, set()).add(name)
         if not_new:
             return 2, "nicht neu: " + ", ".join(not_new)
     if not groups:
-        return 2, "kein neuer Test"
+        return 2, "kein neuer Test" + note
     program = _program()
     # Own disposable head checkout supplies reprocheck's --test-file source.
     # TemporaryDirectory and git worktree remove only remove our own scratch.
@@ -278,18 +354,26 @@ def _evaluate(args, results, comparison):
         try:
             _git(repo, "-c", "core.hooksPath=", "worktree", "add", "--detach",
                  str(checkout), head)
+            # Feste Pfad-Reihenfolge; ein Beleg genuegt (Ticket #4260, Ziel 2): nach dem ersten VERIFIED
+            # wird keine weitere Datei geprueft, auch keine spaeter liegende nicht pruefbare.
             for file, names in sorted(groups.items()):
                 if not (checkout / file).is_file():
                     raise NotCheckable(f"Kopf-Testdatei fehlt: {file}")
                 results.append(_check_file(program, checkout, base, head, file, names))
+                if results[-1]["report"]["verdict"] == "VERIFIED":
+                    break
         finally:
             if checkout.exists():
                 _git(repo, "worktree", "remove", "--force", str(checkout))
     if any(item["report"]["verdict"] == "VERIFIED" for item in results):
-        return 0, "VERIFIED: mindestens ein neuer Test rot auf der Basis und gruen auf dem Kopf"
+        unchecked = len(groups) - len(results)
+        tail = (f" ({len(results)} Datei(en) geprueft, {unchecked} nach dem ersten Beleg nicht mehr geprueft)"
+                if unchecked else "")
+        return 0, ("VERIFIED: mindestens ein neuer Test rot auf der Basis und gruen auf dem Kopf"
+                   + tail + note)
     listing = ", ".join(f"{file}::{name}" for file, names in sorted(groups.items())
                         for name in sorted(names))
-    return 2, "nicht rot auf der Basis: " + listing
+    return 2, "nicht rot auf der Basis: " + listing + note
 
 
 def main(argv=None):
@@ -302,11 +386,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
     results = []
     comparison = {}
+    art = None
     try:
         code, message = _evaluate(args, results, comparison)
+    except BelegMangel as exc:
+        code, message, art = 2, str(exc), exc.art
     except (NotCheckable, OSError, subprocess.SubprocessError) as exc:
         code, message = 3, f"nicht pruefbar: {exc}"
+        art = getattr(exc, "art", None)
     payload = {"exit_code": code, "message": message, "files": results, **comparison}
+    if art is not None:
+        payload["art"] = art
     if args.json:
         print(json.dumps(payload, ensure_ascii=True))
     else:

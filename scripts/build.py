@@ -298,8 +298,12 @@ def format_instruction(out_dir):
         "im Text als \\\" und einen Zeilenumbruch als \\n maskieren, z. B. so:\n"
         "{\"files\":[{\"path\":\"relativer/pfad.py\"}],\"bericht\":"
         "\"Zeile 1\\nZeile 2 mit \\\"Zitat\\\"\"}\n"
-        "Ist nichts zu aendern oder der Auftrag nicht erfuellbar, gib "
-        "\"files\": [] aus und begruende das im Feld \"bericht\" (dann Pflicht).\n"
+        "Ist nichts zu aendern, der Auftrag erfuellt und nichts offen, gib "
+        "\"files\": [], \"meldung_art\": \"leer\" aus und begruende das "
+        "im Feld \"bericht\" (Pflicht).\n"
+        "Ist der Auftrag nicht erfuellbar, etwas blockiert oder bestehen Zweifel, gib "
+        "\"files\": [], \"meldung_art\": \"blockiert\" aus und begruende das "
+        "im Feld \"bericht\" (Pflicht). Im Zweifel \"blockiert\".\n"
         "Pfade IMMER relativ zu %s. Eine Erklaerung gehoert in das Feld "
         "\"bericht\" INNERHALB der Marker — nicht davor und nicht danach."
         % (out_dir, BUILD_BEGIN, BUILD_END, out_dir)
@@ -644,10 +648,30 @@ def _envelope_dict(raw_output):
     """
     if not raw_output:
         return None, "leere Modell-Ausgabe"
-    # Mehrdeutigkeit fail-closed: mehr als EIN BEGIN-Marker => nicht still den
-    # ersten nehmen, sondern ablehnen (welches Envelope gilt, ist nicht bestimmbar).
-    if raw_output.count(BUILD_BEGIN) > 1:
-        return None, "mehrdeutig: mehrere Envelopes (%s mehrfach)" % BUILD_BEGIN
+    # Nicht still den ersten nehmen (da33fa7cd1): ungleiche oder defekte
+    # Envelopes bleiben fail-closed; nur ganz gleiche JSON-Werte sind eindeutig.
+    anzahl = raw_output.count(BUILD_BEGIN)
+    if anzahl > 1:
+        mehrdeutig = "mehrdeutig: mehrere Envelopes (%s mehrfach)" % BUILD_BEGIN
+        objekte = []
+        position = 0
+        for _ in range(anzahl):
+            start = raw_output.find(BUILD_BEGIN, position)
+            if start == -1:
+                return None, mehrdeutig
+            end = raw_output.find(BUILD_END, start + len(BUILD_BEGIN))
+            if end == -1:
+                return None, mehrdeutig
+            inner = raw_output[start + len(BUILD_BEGIN):end].strip()
+            try:
+                obj = json.loads(inner)
+            except ValueError:
+                return None, mehrdeutig
+            if objekte and obj != objekte[0]:
+                return None, mehrdeutig
+            objekte.append(obj)
+            position = end + len(BUILD_END)
+        return objekte[0], ""
     start = raw_output.find(BUILD_BEGIN)
     if start == -1:
         return None, "Marker %s fehlt in der Ausgabe" % BUILD_BEGIN
@@ -710,6 +734,22 @@ def extract_meldung(raw_output):
             return ""
         b = obj.get("bericht")
         return b.strip() if isinstance(b, str) and b.strip() else ""
+    except Exception:  # noqa: BLE001 — Beigabe, nie ein Tor
+        return ""
+
+
+def extract_meldung_art(raw_output):
+    """#4779: optionale Meldungs-Art aus dem Umschlag; unbekannt bleibt leer.
+
+    Beigabe wie extract_meldung: Alt-Umschlaege bleiben gueltig, aber ohne
+    explizites 'leer' gibt es im Graphen keinen Nachbau-leer-Sonderweg.
+    """
+    try:
+        obj, _err = _envelope_dict(raw_output)
+        if not isinstance(obj, dict):
+            return ""
+        art = obj.get("meldung_art")
+        return art if isinstance(art, str) and art in ("leer", "blockiert") else ""
     except Exception:  # noqa: BLE001 — Beigabe, nie ein Tor
         return ""
 
@@ -2318,6 +2358,7 @@ def _cmd_build_inner(args, task_text, out_dir, welle_id, set_id, main_root,
                              % (status, detail, pfad_txt))
             args._bericht_quittung = True
             print(json.dumps({"gemeldet": [], "meldung": meldung,
+                              "meldung_art": extract_meldung_art(roh),
                               "cli": args.cli, "model": args.model},
                              ensure_ascii=False))
             return EX_ENVELOPE
@@ -2417,6 +2458,13 @@ def _cmd_build_inner(args, task_text, out_dir, welle_id, set_id, main_root,
                          "(Befund nach dem Schreiben des Modells; build.py hat selbst "
                          "nichts geschrieben): %s\n" % path_verstoss)
         return EX_PATH
+
+    # Erst nach erfolgreicher Envelope- und Pfadpruefung einmal je Bau-Lauf
+    # melden. Der geteilte Parser bleibt rein: mehrere Aufrufer loggen nicht
+    # mehrfach (Audit #4778, Korrektur 1).
+    anzahl = res["raw_output"].count(BUILD_BEGIN)
+    if anzahl > 1:
+        sys.stderr.write("[build] %d gleiche Berichte — einer gilt\n" % anzahl)
 
     args._bericht_pfade = gemeldet
 

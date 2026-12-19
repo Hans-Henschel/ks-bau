@@ -1086,14 +1086,25 @@ def test_fix7_nur_1a_zaehlt_jeder_halt_dessen_klasse_allein_auf_1_oder_a_beruht(
     assert _halt(zaehle1(t), 9)["nur_1a"] is False
 
 
-def test_fix7_berichtspunkt_1_zaehlt_antwort_eintraege_nicht_bloss_chat_nennungen():
+@pytest.mark.parametrize("quelle", ["Chat", "Mini", "Planer"])
+def test_fix7_berichtspunkt_1_zaehlt_antwort_eintraege_nicht_bloss_chat_nennungen(quelle):
     frage = _frage(7)
     nur_nennung = _k("2026-11-06T10:00:00Z", "Hans hat im Mini #903 nichts gesagt, siehe Chat #903.", 2, 7)
     uebernahme = _k("2026-11-06T10:05:00Z", "Hans' Antwort auf #903: „Ja, alle drei“", 3, 7)
-    antwort = _k("2026-11-06T10:10:00Z", "Hans 2026-11-06 (Chat #903): „Go“", 4, 7)
+    antwort = _k("2026-11-06T10:10:00Z", f"Hans 2026-11-06 ({quelle} #903): „Go“", 4, 7)
     erg = zaehle1(_t(7, [frage, nur_nennung, uebernahme, antwort]))
     assert erg["stat"]["anderer_chat"] == 2                              # Uebernahme und Antwort-Eintrag, nicht die Nennung
     assert "2 Kommentare nennen den Chat eines anderen Tickets" in zz.bericht_text(erg)
+
+
+def test_bericht_nennt_planer_ohne_alten_rollennamen():
+    import re
+
+    # A4: Der echte Bericht darf den historischen Rollennamen nicht ausgeben;
+    # die Erkennung alter Kommentare bleibt im benachbarten Test abgesichert.
+    text = zz.bericht_text(zaehle1(_t(7, [_frage(7)])))
+    assert "Planer" in text
+    assert not re.search(r"\b(?:Minis?|Chef)\b", text)
 
 
 def test_fix7_berichtspunkt_6_nennt_die_verworfene_weite_fassung():
@@ -1142,8 +1153,11 @@ def test_fix8_frage_zitat_in_einfachen_anfuehrungszeichen_ist_nicht_hans_wortlau
     assert zz._genannte_frage(k["body"], zz._M1.search(k["body"])) == "Gibst Du das Go für E6?"
 
 
-def test_fix8_hans_im_chat_von_ticket_ist_uebernahme_903_24():
-    body = "Übergabe. Hans im Chat von #817, wörtlich: „ich denke selbstlauf als Schalter ist mir lieber“"
+@pytest.mark.parametrize("quelle", ["Hans im Chat von", "\nWortlaut Hans im Mini", "\nWortlaut Hans im Planer"])
+def test_fix8_hans_im_chat_von_ticket_ist_uebernahme_903_24(quelle):
+    # V7: Zusatzfaelle tragen die bestehende Hans-Wortlaut-Form; nacktes 'Hans im Mini' ist keine Antwortform.
+    # Der bisherige Chat-von-Fall bleibt unveraendert und alle Urteils-Assertions bleiben bestehen.
+    body = f"Übergabe. {quelle} #817, wörtlich: „ich denke selbstlauf als Schalter ist mir lieber“"
     kom = {"createdAt": "2026-11-06T10:00:00Z", "body": body}
     assert zz.antwort_eintrag(kom, 903) is None
     assert zz._pruefe_eintrag(kom, 903) == (None, True)

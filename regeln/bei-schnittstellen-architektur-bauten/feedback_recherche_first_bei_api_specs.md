@@ -1,6 +1,6 @@
 ---
 name: Recherche-First bei externen API-Specs
-description: Bei jedem Mapping/Adapter/Constraint-Bau gegen externe API erst offizielle Doku per WebFetch oder WebSearch konsultieren bevor Brief rausgeht. Annahmen über akzeptierte Werte/Formate sind die häufigste Pflaster-Quelle.
+description: "Bei jedem Mapping/Adapter/Constraint-Bau gegen externe API erst die offizielle Doku konsultieren, bevor der Brief rausgeht; Annahmen sind Pflaster-Quelle."
 type: feedback
 lagen:
   - Bei Schnittstellen-/Architektur-Bauten
@@ -28,7 +28,7 @@ Bei jedem Bau der gegen externe API-Werte/Strings/Formate arbeitet (image_size, 
 **Bot-Block ist Stop, kein Mirror-Ausweich:**
 - Bei HTTP 446 / Cloudflare-Wall / JS-Wall / Login-Wall: Recherche-Ergebnis ist „Quelle nicht erreichbar"
 - Subagent meldet das wörtlich, schlägt KEINEN Mirror als Ersatz vor
-- Router legt die Handgriff-Zeile ab (`halte_tafel.py handgriff`, Kern `AGENTS.md:28`): Hans liefert die manuelle Browser-Kopie nach `docs/referenz/REFERENZ_<system>_official_api_doc.md`; die Sitzung arbeitet an allem weiter, was nicht daran hängt
+- Router legt die Handgriff-Zeile ab (`halte_tafel.py handgriff`, Kern `AGENTS.md` §„Halte-Liste“): Hans liefert die manuelle Browser-Kopie nach `docs/referenz/REFERENZ_<system>_official_api_doc.md`; die Sitzung arbeitet an allem weiter, was nicht daran hängt
 - Erst nach Doku-Lieferung: Konzept-Skizze + Bau-Plan
 - **Kein Mirror-Ausweich. Kein Wrapper-SDK-README als Schema-Quelle. Niemals.**
 
@@ -71,6 +71,6 @@ Bei jedem Bau der gegen externe API-Werte/Strings/Formate arbeitet (image_size, 
 - Nachzug 2026-09-09 (claude-ext-Übernahme W-NEUTRAL-M1BC-1, Quelle: `feedback_api_docs_autoritaet_lesesubs`)
 Alter Wortlaut des Ablageorts (W6-E3b 2026-11-30; ⚠ Ermessen: der Ordner `01_Agent/refs/` gibt es in diesem Repo nicht, Dauerwissen liegt nach `regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md` in `docs/referenz/`): „Router fragt Hans nach manueller Browser-Kopie nach `01_Agent/refs/<system>_official_api_doc.md`“
 Aus dem Regelteil hierher verschoben (W7-E2 2026-12-01): „`docs.kie.ai`, `runwayml.com/docs`, `elevenlabs.io/docs`, `suno.com/docs`“ (Anbieter-Adressen ohne Bezug im Repo, Beispiele der Liste, Ausnahme (c)) · „[[feedback_modellkarte_einzige_faehigkeits_quelle]] · [[feedback_kartenwerte_doppelt_belegt]]“ (Verweise auf archivierte Regeln unter `regeln/_archive/`, Ausnahme (c)) · „Modellkarte (`video_capabilities.py`)“ (die Datei gibt es im Repo nicht; jetzt „Fähigkeits-Tabelle (Modellkarte)“, Ausnahme (c)) · „`refs/`“ (der Ordner gibt es im Repo nicht; Ablage jetzt `docs/referenz/`, Ausnahme (c)) · Beschriftung „Hans-Direktive:“ vor „Die API-Docs sind die Autorität.“ (Hans-Etikett, Datum steht in der Liste oben; Ausnahme (a)).
-Abgelöst am 2026-12-01, Grund: Kern `AGENTS.md:28` (Handgriff-Zeile statt Frage an Hans), alter Wortlaut: „Router fragt Hans nach manueller Browser-Kopie nach `docs/referenz/REFERENZ_<system>_official_api_doc.md`“.
+Abgelöst am 2026-12-01, Grund: Kern `AGENTS.md:28 @ 3a426e31ef` (Handgriff-Zeile statt Frage an Hans), alter Wortlaut: „Router fragt Hans nach manueller Browser-Kopie nach `docs/referenz/REFERENZ_<system>_official_api_doc.md`“.
 Abgelöst am 2026-12-01, Grund: widerspricht `regeln/bei-werkzeug-shell-und-git-nutzung/feedback_parallel_tool_calls.md` (Bash-Cross-Checks in eine Message) und ist nicht belegt, alter Wortlaut: „**Code-Verifikation per Read/Grep-Tool, nicht per bash-grep im Mehrfach-Bündel.** Parallele bash-greps canceln sich/liefern Teilausgaben → falsche Schlüsse. Ein sauberer `Read` des Funktions-Körpers schlägt zehn flaky greps.“
 Zusatz am 2026-12-02 (W8), Grund: `.opencode/agent/ks-recon-api.md:29-31` prüft den lokalen Stand gegen die Live-Doku mit Diff und Frische-Flag („lokal veraltet / deckungsgleich“); die Überschrift „die API-Doc ist die EINZIGE Wahrheit“ sagt das nicht, eine im Repo liegende Doku-Datei ist ein Snapshot (:57 derselben Datei nennt das für die Notizen)

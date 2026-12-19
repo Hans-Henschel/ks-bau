@@ -80,6 +80,276 @@ def lauf(root, *argv):
     return pu.main([argv[0], "--root", str(root), *argv[1:]])
 
 
+# --- Siegel (#4766): nur echte Bindungen schuetzen ----------------------------
+
+def _siegel_plan(root, rel, pfade):
+    import gate_vorflug as gv
+
+    zeilen = []
+    for pfad in pfade:
+        datei = Path(pfad.replace("\\", "/"))
+        if not datei.is_absolute():
+            datei = Path(root) / datei
+        # Fehlende/Projekt-Dateien sind absichtliche Eingaben von T6.
+        text = datei.read_text(encoding="utf-8") if datei.is_file() else ""
+        ziffer = gv._beispiel_ziffer(text)
+        zeilen.append(f"**Test:** {pfad} · Prüfziffer {ziffer}\n")
+    schreibe(root, rel, "# Plan\n\n### Beispiele zur Abnahme\n\n1. Unberuehrt.\n\n" + "".join(zeilen))
+
+
+@pytest.mark.parametrize("schalter", ["--eigene-verweise", "--mit-archiv-verweisen"])
+def test_siegel_neue_pfade_bei_eigener_umzug_quelle(repo, tmp_path, monkeypatch, capsys, schalter):
+    # Fangt anders als T3: die gebundene Datei ist selbst Quelle des Umzugs.
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    alt = "tests/test_umziehend.py"
+    neu = f"{BELEGE}/siegel/test_umziehend.py"
+    schreibe(repo, alt, f'"""Plan: {BAUPLAN}"""\r\n')
+    _siegel_plan(repo, "docs/BAUPLAN_Bindung.md", [alt])
+    commit(repo)
+    vorher = (repo / alt).read_bytes()
+    li = liste(tmp_path, f"{alt}\t{neu}", f"{BAUPLAN}\t{ZIEL_NEU}")
+    assert lauf(repo, "eigener-umzug", "--liste", li, schalter) == 0
+    assert not (repo / alt).exists()
+    assert (repo / neu).read_bytes() == vorher
+    assert git(repo, "diff", "--cached", "--", neu).endswith(
+        f'+"""Plan: {BAUPLAN}"""\n')
+    assert neu in capsys.readouterr().out
+
+
+def test_siegel_nicht_umziehender_plan_bindet(repo, tmp_path, monkeypatch, capsys):
+    # T3: anders als T1 bindet NICHT der umziehende Plan die betroffene Datei.
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    rel = "tests/test_gebunden.py"
+    schreibe(repo, rel, f'"""Plan: {BAUPLAN}"""\n')
+    _siegel_plan(repo, "docs/BAUPLAN_Bindung.md", [rel])
+    commit(repo)
+    vorher = (repo / rel).read_bytes()
+    li = liste(tmp_path, f"{BAUPLAN}\t{ZIEL_ARCHIV}")
+    assert lauf(repo, "archivieren", "--liste", li, "--mit-archiv-verweisen") == 0
+    assert (repo / rel).read_bytes() == vorher
+    assert rel in capsys.readouterr().out
+
+
+def test_siegel_archiv_plan_bindet(repo, tmp_path, monkeypatch):
+    # T4: der Sammler muss auch nicht mehr lebende Plaene sehen.
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    rel = "tests/test_archiv_gebunden.py"
+    schreibe(repo, rel, f'"""Plan: {BAUPLAN}"""\n')
+    _siegel_plan(repo, f"{ARCHIV}/BAUPLAN_Bindung.md", [rel])
+    commit(repo)
+    vorher = (repo / rel).read_bytes()
+    li = liste(tmp_path, f"{BAUPLAN}\t{ZIEL_ARCHIV}")
+    assert lauf(repo, "archivieren", "--liste", li) == 0
+    assert (repo / rel).read_bytes() == vorher
+
+
+def test_ungebundene_py_wird_umgebogen_trocken_nennt_siegel(repo, tmp_path, monkeypatch, capsys):
+    # T5: kein Pauschal-Ausschluss von Python; Zaun/HTML sind keine Bindungen.
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    import gate_vorflug as gv
+
+    fest, frei = "tests/test_fest.py", "tests/test_frei.py"
+    for rel in (fest, frei):
+        schreibe(repo, rel, f'"""Plan: {BAUPLAN}"""\n')
+    _siegel_plan(repo, "docs/BAUPLAN_Bindung.md", [fest])
+    ziffer = gv._beispiel_ziffer((repo / frei).read_text(encoding="utf-8"))
+    with (repo / "docs/BAUPLAN_Bindung.md").open("a", encoding="utf-8") as f:
+        f.write(f"\n```\n**Test:** {frei} · Prüfziffer {ziffer}\n```\n"
+                f"<!--\n**Test:** {frei} · Prüfziffer {ziffer}\n-->\n")
+    commit(repo)
+    vorher = (repo / fest).read_bytes()
+    li = liste(tmp_path, f"{BAUPLAN}\t{ZIEL_ARCHIV}")
+    assert lauf(repo, "archivieren", "--liste", li, "--trocken") == 0
+    out = capsys.readouterr().out
+    assert f"Siegel: 1 versiegelte Testdatei(en) unberührt (Prüfziffer-gebunden): {fest}" in out
+    assert git(repo, "status", "--porcelain") == ""
+    assert lauf(repo, "archivieren", "--liste", li) == 0
+    assert (repo / fest).read_bytes() == vorher
+    assert (repo / frei).read_text(encoding="utf-8") == f'"""Plan: {ZIEL_ARCHIV}"""\n'
+
+
+def test_siegel_projektform_und_fehlende_datei_werfen_nichts(repo, monkeypatch):
+    # T6: Projekt-Form ist KEIN relativer Schutzpfad in diesem Repo.
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    _siegel_plan(repo, "docs/BAUPLAN_Bindung.md", ["proj:tests/x.py", "tests/fehlt.py", "tests/untracked.py"])
+    schreibe(repo, "tests/untracked.py", "# nicht verfolgt\n")
+    git(repo, "add", "docs/BAUPLAN_Bindung.md")
+    git(repo, "commit", "-qm", "Bindungen")
+    assert pu.gebundene_testdateien(repo) == set()
+
+
+def test_siegel_absoluter_pfad_unter_root_und_ausserhalb(repo, tmp_path, monkeypatch):
+    # T6b: absolut innen schuetzt; absolut aussen darf keinen Schutzpfad liefern.
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    rel = "tests/test_absolut.py"
+    schreibe(repo, rel, f'"""Plan: {BAUPLAN}"""\n')
+    aussen = tmp_path / "aussen.py"
+    aussen.write_text("# aussen\n", encoding="utf-8")
+    _siegel_plan(repo, "docs/BAUPLAN_Bindung.md", [str(repo / rel), str(aussen)])
+    commit(repo)
+    assert pu.gebundene_testdateien(repo) == {rel}
+    vorher = (repo / rel).read_bytes()
+    li = liste(tmp_path, f"{BAUPLAN}\t{ZIEL_ARCHIV}")
+    assert lauf(repo, "archivieren", "--liste", li) == 0
+    assert (repo / rel).read_bytes() == vorher
+
+
+def test_siegel_docmv_attrappe_stellt_datei_zurueck(repo, tmp_path, monkeypatch, capsys):
+    # T6c / V4: nur docmv ist Attrappe; Umzug, Umbieger und Git-Index bleiben echt.
+    import sys
+
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    # Die Attrappe prueft Byte-Schutz, nicht docmvs Markdown-Link-Umbieger.
+    schreibe(repo, BAUPLAN, "# Plan ohne Links\n")
+    schreibe(repo, REGEL, "# Regel ohne Links\n")
+    rel = "tests/test_docmv_gebunden.py"
+    schreibe(repo, rel, f'"""Plan: {BAUPLAN}"""\r\n')
+    _siegel_plan(repo, "docs/BAUPLAN_Bindung.md", [rel])
+    commit(repo)
+    vorher = (repo / rel).read_bytes()
+    fake = tmp_path / "fake" / "docmv"
+    fake.mkdir(parents=True)
+    (fake / "__init__.py").write_text("", encoding="utf-8")
+    (fake / "__main__.py").write_text(
+        "import subprocess, sys\nfrom pathlib import Path\n"
+        "def git(*args):\n"
+        "    subprocess.run(['git', *args], check=True, stdin=subprocess.DEVNULL, timeout=120)\n"
+        "git('mv', *sys.argv[-2:])\n"
+        f"p = Path({rel!r})\np.write_bytes(b'# docmv hat geaendert\\n')\n"
+        f"git('add', '--', {rel!r})\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(fake.parent))
+    monkeypatch.setattr(pu, "_docmv_pruefen", lambda exe: None)
+    li = liste(tmp_path, f"{BAUPLAN}\t{ZIEL_NEU}")
+    assert lauf(repo, "umziehen", "--liste", li, "--docmv", sys.executable) == 0
+    assert (repo / rel).read_bytes() == vorher
+    assert git(repo, "diff", "--cached", "--", rel) == ""
+    assert f"Siegel: {rel} von docmv verändert, zurückgesetzt" in capsys.readouterr().out
+
+
+def test_siegel_docmv_attrappe_stellt_index_her(repo, tmp_path, monkeypatch, capsys):
+    # V4: Fremd-CLI als Attrappe, echter Umzug und Index; nur der Index bleibt veraendert.
+    import sys
+
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    schreibe(repo, BAUPLAN, "# Plan ohne Links\n")
+    schreibe(repo, REGEL, "# Regel ohne Links\n")
+    rel = "tests/test_index_gebunden.py"
+    schreibe(repo, rel, f'"""Plan: {BAUPLAN}"""\r\n')
+    _siegel_plan(repo, "docs/BAUPLAN_Bindung.md", [rel])
+    commit(repo)
+    vorher = (repo / rel).read_bytes()
+    index_vorher = git(repo, "rev-parse", f":{rel}").strip()
+    umbiegen = pu.umbiegen_lauf
+
+    def nach_docmv(*args, **kwargs):
+        # Vor dem allgemeinen git add pruefen: dessen Nebenwirkung verdeckt sonst den Fehler.
+        if kwargs.get("links") is False:
+            assert (repo / rel).read_bytes() == vorher
+            assert git(repo, "rev-parse", f":{rel}").strip() == index_vorher
+        return umbiegen(*args, **kwargs)
+
+    monkeypatch.setattr(pu, "umbiegen_lauf", nach_docmv)
+    fake = tmp_path / "fake_index" / "docmv"
+    fake.mkdir(parents=True)
+    (fake / "__init__.py").write_text("", encoding="utf-8")
+    (fake / "__main__.py").write_text(
+        "import subprocess, sys\nfrom pathlib import Path\n"
+        "def git(*args):\n"
+        "    subprocess.run(['git', *args], check=True, stdin=subprocess.DEVNULL, timeout=120)\n"
+        "git('mv', *sys.argv[-2:])\n"
+        f"p = Path({rel!r})\nvorher = p.read_bytes()\n"
+        "p.write_bytes(b'# nur im Index veraendert\\n')\n"
+        f"git('add', '--', {rel!r})\n"
+        "p.write_bytes(vorher)\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(fake.parent))
+    monkeypatch.setattr(pu, "_docmv_pruefen", lambda exe: None)
+    li = liste(tmp_path, f"{BAUPLAN}\t{ZIEL_NEU}")
+    assert lauf(repo, "umziehen", "--liste", li, "--docmv", sys.executable) == 0
+    assert (repo / rel).read_bytes() == vorher
+    assert git(repo, "rev-parse", f":{rel}").strip() == index_vorher
+    assert git(repo, "diff", "--cached", "--", rel) == ""
+    assert f"Siegel: {rel} von docmv verändert, zurückgesetzt" in capsys.readouterr().out
+
+
+def _docmv_verschiebe_attrappe(tmp_path, monkeypatch, nach_umzug=""):
+    import sys
+
+    fake = tmp_path / "fake_verschiebe" / "docmv"
+    fake.mkdir(parents=True)
+    (fake / "__init__.py").write_text("", encoding="utf-8")
+    (fake / "__main__.py").write_text(
+        "import subprocess, sys\nfrom pathlib import Path\n"
+        "subprocess.run(['git', 'mv', *sys.argv[-2:]], check=True,\n"
+        "               stdin=subprocess.DEVNULL, timeout=120)\n" + nach_umzug,
+        encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(fake.parent))
+    monkeypatch.setattr(pu, "_docmv_pruefen", lambda exe: None)
+    return sys.executable
+
+
+def test_siegel_docmv_quelle_gebunden_ziel_wird_nachgefuehrt(repo, tmp_path, monkeypatch):
+    # Fangt anders als eigener-umzug: die docmv-Sicherung darf die Quelle nicht wiederbeleben.
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    # docmv verschiebt nur Markdown; auch eine .md-Datei kann per **Test:** gebunden sein.
+    alt, neu = "docs/referenz/test_umziehend.md", f"{BELEGE}/siegel/test_umziehend.md"
+    schreibe(repo, BAUPLAN, "# Plan ohne Links\n")
+    schreibe(repo, REGEL, "# Regel ohne Links\n")
+    schreibe(repo, alt, f'"""Quelle: {alt}"""\r\n')
+    _siegel_plan(repo, "docs/BAUPLAN_Bindung.md", [alt])
+    commit(repo)
+    vorher = (repo / alt).read_bytes()
+    exe = _docmv_verschiebe_attrappe(
+        tmp_path, monkeypatch,
+        "Path(sys.argv[-1]).write_bytes(b'# docmv veraendert am Ziel\\n')\n")
+    umbiegen = pu.umbiegen_lauf
+
+    def nach_docmv(*args, **kwargs):
+        if kwargs.get("links") is False:
+            assert not (repo / alt).exists(), "Sicherung hat die alte Quelle wieder angelegt"
+            assert (repo / neu).read_bytes() == vorher
+            assert neu in kwargs["siegel"]
+        return umbiegen(*args, **kwargs)
+
+    monkeypatch.setattr(pu, "umbiegen_lauf", nach_docmv)
+    li = liste(tmp_path, f"{alt}\t{neu}")
+    assert lauf(repo, "umziehen", "--liste", li, "--docmv", exe) == 0
+    assert not (repo / alt).exists()
+    assert (repo / neu).read_bytes() == vorher
+    assert git(repo, "rev-parse", f":{neu}").strip() == git(repo, "rev-parse", f"HEAD:{alt}").strip()
+
+
+def test_siegel_docmv_index_vergleich_autocrlf_keine_fehlmeldung(repo, tmp_path, monkeypatch, capsys):
+    # Anders als T6c sind LF-Index und CRLF-Arbeitsdatei absichtlich verschieden, aber unveraendert.
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    git(repo, "config", "core.autocrlf", "true")
+    schreibe(repo, BAUPLAN, "# Plan ohne Links\n")
+    schreibe(repo, REGEL, "# Regel ohne Links\n")
+    rel = "tests/test_crlf_gebunden.py"
+    schreibe(repo, rel, f'"""Plan: {BAUPLAN}"""\r\n')
+    _siegel_plan(repo, "docs/BAUPLAN_Bindung.md", [rel])
+    commit(repo)
+    vorher = (repo / rel).read_bytes()
+    blob_vorher = git(repo, "rev-parse", f":{rel}").strip()
+    assert b"\r\n" in vorher
+    assert git(repo, "ls-files", "--eol", "--", rel).startswith("i/lf    w/crlf")
+    exe = _docmv_verschiebe_attrappe(tmp_path, monkeypatch)
+    echt_git = pu._git
+    adds = []
+
+    def git_beobachten(root, *args, **kwargs):
+        if args[0] == "add" and rel in args:
+            adds.append(args)
+        return echt_git(root, *args, **kwargs)
+
+    monkeypatch.setattr(pu, "_git", git_beobachten)
+    li = liste(tmp_path, f"{BAUPLAN}\t{ZIEL_NEU}")
+    assert lauf(repo, "umziehen", "--liste", li, "--docmv", exe) == 0
+    assert (repo / rel).read_bytes() == vorher
+    assert git(repo, "rev-parse", f":{rel}").strip() == blob_vorher
+    assert "von docmv verändert, zurückgesetzt" not in capsys.readouterr().out
+    assert adds == [], "Unveraenderter Index darf kein git add fuer die Siegel-Datei ausloesen"
+
+
 # --- liste-pruefen -----------------------------------------------------------
 
 def test_liste_sauber(repo, tmp_path, capsys):

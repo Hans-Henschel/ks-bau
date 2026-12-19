@@ -1,6 +1,6 @@
 ---
 name: feedback_legitime_abhaengigkeit_voraussetzen
-description: "Bevor du einen Notweg für ein fehlendes Programm baust — prüfen ob das System es ohnehin schon zwingend braucht; dann ist Voraussetzen die Wurzel, nicht ein Sonderweg."
+description: "Vor einem Notweg für ein fehlendes Programm prüfen, ob das System es ohnehin zwingend braucht; dann ist Voraussetzen die Wurzel, kein Sonderweg."
 lagen:
   - Bei Skript- und Prüfer-Bau
   - Bei Werkzeug-, Shell- und Git-Nutzung

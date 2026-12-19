@@ -24,8 +24,9 @@ import graph_prototype_w_graph2 as gp  # noqa: E402
 import start_hilfe  # noqa: E402  (Fenster-Verbot)
 
 pytestmark = pytest.mark.schwer(
-    warum_nicht_leichter=("die Knoten-Tests brauchen ein echtes Wegwerf-Git-Repo, damit "
-                          "pruefen_node() den echten Diff baut (nur der gegencheck-Aufruf ist abgefangen)"),
+    warum_nicht_leichter=("die Einheits-Tests auf _auftrag_mit_diff() bauen ein echtes "
+                          "Wegwerf-Git-Repo (git als Kindprozess), damit der echte Diff "
+                          "entsteht; die Knoten-Tests fangen git und den gegencheck-Aufruf ab"),
     zustaendig="E23 #3646",
 )
 

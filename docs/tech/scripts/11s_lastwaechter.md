@@ -33,6 +33,8 @@ werden (psutil 7.2.2 prüft das beim Iterieren nicht mehr selbst).
 pytest ist nur unter `ci`, `graph_pytest` oder `landen` geregelt; andere Arten
 unter jedem Halter. Die Quelldateien bleiben unverändert.
 
+Der Chef liest die Übergabe-Kommentare an `ZIELE` über `chef_lage.py` und bildet bei wiederholtem Fund einen Kandidaten (#4085). GL-43: Schlüssel in `chef_lage` unverändert (Rechner, Programm, Art, Skript); das Suffix hinter Herkunft wird beim Lesen ignoriert.
+
 ## Werte, Grenzen und Dateien
 
 - **60 s Takt — ⚠ BAUCH**, Plan GL-17C: gemessene Kandidatenscans 0,5–8 s.
@@ -44,7 +46,8 @@ unter jedem Halter. Die Quelldateien bleiben unverändert.
   Last bleibt unsichtbar. Kinder von `claude` können Gruppen bilden, `claude`
   selbst bleibt immer Container. Eigener Prozess und Vorfahren sind ausgenommen.
 - **7200 s je Zielticket — ⚠ BAUCH**, wegen der Weckwirkung des Herzschlags:
-  höchstens zwölf Sammelkommentare täglich je #1321/#867. Neue Fälle warten im
+  höchstens zwölf Sammelkommentare täglich an das Sammel-Ticket #4101
+  (`ZIELE`; Herkunft: #4102, Übergabe vom Chef #867; früher #1321/#867). Neue Fälle warten im
   Speicher bis zur nächsten Sammelmeldung. Ein Fall wird je PID/Startzeit und
   Ticket einmal gemeldet; erfolgreiche Zustellungen werden beim Neustart aus
   dem Protokoll nachgeladen. Nach Versandfehler frühestens im übernächsten Takt.
@@ -55,22 +58,93 @@ unter jedem Halter. Die Quelldateien bleiben unverändert.
 - Ordner: `startkoordination.ordner()`, normalerweise
   `%ProgramData%\ks_startkoordination`. `KS_START_DIR` ausschließlich für Proben
   im Wegwerf-Ordner, nie als zweite produktive Reihe.
+- **Vorfahren-Tiefe 6 — ⚠ BAUCH**, GL-43: in einer Stichprobe mit 45 Prozessen
+  hatten 43 höchstens sechs Vorfahren. Folge: höchstens sechs normalisierte
+  Programmnamen, nächster zuerst; tiefere Ketten werden abgeschnitten. Nur noch
+  lebende Eltern sind sichtbar: eine leere Liste belegt keinen fehlenden Starter.
 - `lastwaechter.jsonl`: Gruppen (einschließlich `skript`: geprüfter Skript-Basisname
   oder `-m`-Modulname der Gruppenwurzel, sonst leer), unlesbare Prozesse (zählbare Einzelzeilen),
-  Fehler und Zustellbelege. `lastwaechter_lauf.json`: Zeitpunkt, reine Scan-Dauer,
+  Fehler und Zustellbelege. Nur Fund-Zeilen (`schwer: true`) tragen `vorfahren`,
+  `gesamtlast` und bei Zuordnung `testdateien`. `vorfahren` ist die Namensliste
+  der Gruppenwurzel; `gesamtlast` ist die Gesamt-CPU des Rechners in Prozent,
+  auf eine Nachkommastelle gerundet (`host_cpu_prozent`, Prometheus-1m-Rate über
+  `lastsicht.ressourcen_lesen()`, vorhandene Abfragegrenze 2,0 s). Nur Takte mit
+  mindestens einer schweren Gruppe fragen einmal nach dem Scan ab. Quellfehler:
+  `gesamtlast: null` plus eine Fehlerzeile `quelle: gesamtlast`, nie ein erfundener
+  Nullwert. Standard `Waechter(last=None)` fragt nicht ins Netz und setzt kein
+  Feld; `schleife()` und `main()` übergeben ausdrücklich `gesamtlast_lesen`.
+  `testdateien` zählt verschiedene Testdateien nach der Riegel-Regel; ohne
+  zugeordnete Laufzeile fehlt das Feld (kein `null`, keine erfundene `0`). Bei
+  mehreren zugeordneten Gruppenmitgliedern gilt das Maximum, nicht die Summe.
+  Die Rückgabe von `schritt()` enthält Vorfahren bei jeder Gruppe, Testdateien
+  nur bei Zuordnung, Gesamtlast nur im Takt einer Lastabfrage (dann auch in
+  nicht schweren Gruppen). `lauf` ist ein einzelner, nie schwerer Takt und
+  enthält daher kein `gesamtlast`. `lastwaechter_lauf.json`: Zeitpunkt, reine Scan-Dauer,
   Scan-Eigen-CPU in Sekunden, Gruppen-/Fehlerzahl und Messbarkeit.
 - Keine Befehle, Umgebungen oder Zugangsdaten in diesen Dateien oder Meldungen.
+  Die Kopfzeile nennt den Rechner (`rechner()`, Hostname; bei leerem Ergebnis oder
+  Fehler `unbekannt`); der Hostname ist kein Befehl, keine Umgebung, kein Zugangsdatum.
+  Alt-Einträge des Protokolls an andere Tickets (#1321/#867) überspringt der Neustart.
   `skript` folgt nur der `ks_skript`-Regel der Prometheus-Vorlage: nach Python
   erlaubte Interpreter-Optionen, dann `[A-Za-z0-9_.-]+\.py` als Basisname oder
   nach `-m` ein Modulname `[A-Za-z0-9_.]+`; `-c` und andere Formen bleiben leer.
   Nie Code-Text, Pfade oder weitere Argumente. Der Kommentar nennt das Etikett
   hinter der Art; Herkunft `unbekannt` bleibt unverändert (GL-17B B9).
+  Vorfahren sind ausschließlich geprüfte Programmnamen: `name_normal()` nimmt
+  den Basisnamen, schreibt klein und entfernt `.exe`; danach gilt fest
+  `[a-z0-9_.-]{1,24}`, sonst `?` (24 als Puffer über dem gemessenen längsten
+  Namen 18: ⚠ BAUCH). Höchstens sechs, nächster zuerst, nie Pfade, Befehlstext
+  oder Argumente. Der Kommentar hängt in derselben Zeile hinter Herkunft
+  `, Vorfahren bash>claude>orca` an (leere Liste: `Vorfahren -`), danach
+  `, Gesamtlast 91.2 %` und nur bei pytest `, Testdateien 4`; unbekannte Werte
+  erscheinen als `Gesamtlast ?` bzw. `Testdateien ?`.
   `_kommentar_senden()` nutzt nur Vormerkung und `ticket_sitzung._gh`; dessen
   vorhandene Netzgrenze `GH_ZEITLIMIT = 60 s` bleibt unverändert. Fremdes stderr
   in einer Ausnahme wird nicht übernommen (es könnte Geheimnisse enthalten),
   stattdessen Fehlerkopf oder ausdrücklich unterdrückter Text plus Ausnahmetyp.
   Der maximal 200 Zeichen lange sichere Fehlerkopf ersetzt daher bewusst den
   ungefilterten Ausnahme-Auszug des Plans.
+
+### Anhänge-Datei der kleinen pytest-Läufe (GL-43 E4)
+
+`scripts/pytest_lastriegel.py` hängt im selben Ordner an `pytest_laeufe.jsonl`
+je regulärem lokalem seriellem Kleinlauf (höchstens 20 verschiedene Testdateien)
+eine Zeile an, höchstens einmal am Riegel des Prozesses. **Nur Zahlen**:
+`pid`, Prozess-Startzeit `start`, `dateien`, `crc`. Sammlung und Entscheidung
+verwenden dieselbe einmal materialisierte Dateimenge, auch beim Generator aus
+`conftest.py`. Keine Zeile bei Komplettlauf (Halter `ci`), CI/Worker,
+Informationsaufruf, leerer Sammlung, `KS_START_KOORDINATION=aus`, nicht ladbarem
+Tor oder bestehendem Ticket. Schreibfehler bleiben laut (`[lastriegel]`), ohne
+den Lauf abzubrechen. **Nie gelöscht oder überschrieben**, auch nicht beim
+Freigeben; keine Rotation. Vergleichsmessung im GL-43-Plan: rund 77 Bytes und
+0,140 ms mittleres Anhängen je Zeile (Wegwerf-Ordner, keine Garantie), rund
+27 KB/Tag bei der abgeleiteten Untergrenze von 350 Läufen/Tag.
+
+Die Prüfsumme ist `zlib.crc32(f"{pid}:{start!r}:{dateien}".encode("ascii"))`.
+Der Wächter nimmt nur genau diese vier Schlüssel und Zahlen an (`bool` ist
+keine Zahl), mit nicht negativer ganzzahliger Dateizahl und stimmender CRC.
+Gleichzeitiges Anhängen ist unter Windows nicht verlustfrei: zerstörte oder
+fehlende Zeilen führen zu `Testdateien ?`. Eine Mischzeile mit falscher oder
+fehlender Prüfsumme wird verworfen; Restfall ist eine zufällige 32-Bit-Kollision
+(rund 2⁻³² je Mischzeile, Annahme gleichverteilter Prüfsummen, kein Schutz gegen
+absichtliche Fälschung).
+
+Nur bei pytest liest `laeufe_lesen()` die letzten **65536 Bytes** (⚠ BAUCH:
+rund 851 Zeilen, bei 350 Läufen/Tag rund 2,4 Tage); eine angeschnittene erste
+Zeile wird ohne Zählung verworfen. Ältere Zeilen sind nicht zuordenbar.
+Gleiche Identität mehrfach: letzte gültige Zeile gilt. Zuordnung nur bei gleicher
+PID und Startzeit-Differenz unter `START_TOLERANZ = 0,01 s` (vorhandene Regel
+in `startkoordination`), über jedes Gruppenmitglied. Unlesbare Zeilen werden
+nur gezählt: höchstens eine Zeile `ereignis: unlesbar`, `quelle: pytest_laeufe`,
+`anzahl` je Takt. Fehlende Datei ist normal; andere Lesefehler ergeben leeres
+Ergebnis und eine Fehlerzeile mit Ausnahmetyp, niemals fremden Text.
+
+B8-Lesehilfe: Ein Fund mit höchstens 20 Testdateien, mindestens 1 Kern und
+Gesamtlast ab 80 % belegt den Auslöser gemessen statt abgeleitet. `Testdateien ?`
+ist nicht „klein“: Sammlung noch offen, Ausschalter, fehlendes Tor, anderer
+Aufrufweg, verlorene/ungültige Zeile oder außerhalb des Fensters. Review
+2026-12-30 liest die `unlesbar`-Zähler mit. Die Ausnahme kleiner Läufe bleibt;
+GL-43 misst nur und ändert weder Einlass noch Schwellen.
 
 Unlesbare Ketten erzeugen `unlesbar`, nie einen Verdacht oder eine Freigabe.
 Eine unlesbare Halterquelle verwirft den ganzen Takt einschließlich ausstehender

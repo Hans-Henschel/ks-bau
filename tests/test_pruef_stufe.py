@@ -271,7 +271,9 @@ def test_vorschlagen_datei_nicht_lesbar_exit2(welt, capsys, tmp_path):
 
 # --- setzen -----------------------------------------------------------------------------------------------
 
-def test_setzen_hoch_erlaubt_erste_zeile_genau(welt, capsys):
+def test_setzen_hoch_erlaubt_erste_zeile_genau(welt, capsys, monkeypatch):
+    # Neuer Vertrag W9.7, Plan-Gegencheck W9 R5 E4, keine Abschwaechung.
+    monkeypatch.delenv('ORCA_AGENT_SESSION_ID', raising=False)
     welt.kommentar("Prüf-Stufe: leicht · Grund: Start")
     rc, out, _ = welt.lauf(capsys, "setzen", TICKET, "--stufe", "mittel", "--grund", "Loeschungs-Tor beruehrt")
     assert rc == 0
@@ -279,6 +281,23 @@ def test_setzen_hoch_erlaubt_erste_zeile_genau(welt, capsys):
     _, eingabe = welt.aufrufe[-1]
     assert eingabe == "Prüf-Stufe: mittel · Grund: Loeschungs-Tor beruehrt"
     assert "geschrieben: mittel" in out
+
+
+def test_setzen_mit_kennung_sendet_marke_vormerkung_markenfrei(welt, capsys, monkeypatch, tmp_path):
+    import absender_vormerkung as av
+    from herzschlag import marke_abtrennen
+
+    monkeypatch.setenv(av.SESSION_ENV, 'test-pruef-stufe')
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    rc, _, _ = welt.lauf(capsys, 'setzen', TICKET, '--stufe', 'mittel', '--grund', 'Test')
+    assert rc == 0
+    _, text = welt.aufrufe[-1]
+    rest, sitzung = marke_abtrennen(text)
+    assert rest == 'Prüf-Stufe: mittel · Grund: Test'
+    assert sitzung == 'test-pruef-stufe'
+    assert text == rest + '\n\n<!-- ks-sitzung test-pruef-stufe -->'
+    # W10.3: Marke unveraendert, Merkzettel abgeschafft.
+    assert not list(tmp_path.rglob('absender.json'))
 
 
 def test_setzen_ohne_bestehende_stufe_erlaubt(welt, capsys):
@@ -367,7 +386,9 @@ def test_herabsetzen_ohne_grund_exit2_ohne_schreiben(welt, capsys):
     assert welt.schreibend() == []
 
 
-def test_herabsetzen_mit_grund_schreibt_zusatz(welt, capsys):
+def test_herabsetzen_mit_grund_schreibt_zusatz(welt, capsys, monkeypatch):
+    # Neuer Vertrag W9.7, Plan-Gegencheck W9 R5 E4, keine Abschwaechung.
+    monkeypatch.delenv('ORCA_AGENT_SESSION_ID', raising=False)
     welt.kommentar("Prüf-Stufe: schwer · Grund: Start")
     rc, out, _ = welt.lauf(capsys, "herabsetzen", TICKET, "--stufe", "leicht", "--grund", "nur eine Datei")
     assert rc == 0

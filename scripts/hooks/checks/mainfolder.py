@@ -45,16 +45,24 @@ BAU_SYSTEM_MAIN_SEGMENT = "bau_system"  # Bau-System-main am NEUEN Ort (W-BAUSYS
 # auch wenn die Tabelle unlesbar ist. Dass jeder Register-main_root hier steht, prueft
 # tests/test_namensliste_register_konsistenz.py (ein vergessener Standort faellt im Test auf).
 MAIN_SEGMENTE = (MAIN_SEGMENT, BAU_SYSTEM_MAIN_SEGMENT)
+# B′6 E14: Quelle der ks-bau-Ticket-Baeume, deshalb wie der bisherige Hauptordner geschuetzt.
+GRUNDKOPIE_PAARE = (("ks-bau", "_haupt"),)
 
 
 def is_main_path(path):
     """True, wenn 'path' ein Verzeichnis-Segment EXAKT '01_Agent', 'Bau_System' hat (Liste MAIN_SEGMENTE) (case-insensitiv). Segment-basiert (keine FS-Aufloesung) - fuer roh-Argumente (Shell-Kanal) +
     als Kern der aufgeloesten Pruefung. `Bau_System.worktrees` -> Segment
     'bau_system.worktrees' != 'bau_system' -> False. Ein Segment direkt hinter einem Segment, das auf
-    '.worktrees' endet, zaehlt nicht (Orca nestWorkspaces: `<X>.worktrees/<Repo>/<nr>`, #3202)."""
+    '.worktrees' endet, zaehlt nicht (Orca nestWorkspaces: `<X>.worktrees/<Repo>/<nr>`, #3202).
+    Zusaetzlich schuetzt GRUNDKOPIE_PAARE die Quelle der ks-bau-Ticket-Baeume:
+    direkte Segmentpaare, roh und normiert, damit auch Umwege gesperrt bleiben."""
     if not path:
         return False
     norm = str(path).replace("\\", "/")
+    for form in (norm, posixpath.normpath(norm)):
+        teile = [p.casefold() for p in form.split("/") if p]
+        if any(paar in GRUNDKOPIE_PAARE for paar in zip(teile, teile[1:])):
+            return True
     segs = [p.lower() for p in norm.split("/") if p and p not in (".", "..")]
     if not any(seg in MAIN_SEGMENTE for seg in segs):
         return False
@@ -174,4 +182,3 @@ def pruefe_shell(befehl, base=None):
     if _shell_scanner().writes(befehl):
         return PruefUrteil(True, SHELL_GRUND, "hauptordner")
     return PruefUrteil(False)
-

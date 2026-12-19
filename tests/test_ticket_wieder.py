@@ -21,6 +21,39 @@ NOTIZ_ZEIT = "2026-11-02T10:00:00Z"
 NOTIZ_EPOCHE = 1793613600            # 2026-11-02T10:00:00Z in Sekunden
 
 
+def test_wieder_melder_meldet_im_ks_bau_ordner(tmp_path, monkeypatch, capsys):
+    """B′6 Test 40: JSON-Nutzlast durch echten Melder, Textbeschaffung an Systemgrenze ersetzt."""
+    import io
+    from scripts import set_schalter, wurzeln
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path))
+    monkeypatch.delenv("KS_TICKET_WORKTREES", raising=False)
+    monkeypatch.delenv("KS_WIEDER_STILL", raising=False)
+    monkeypatch.setattr(wurzeln, "DEFAULT_MAIN_ROOT", str(tmp_path / "ks-bau/_haupt"))
+    spec = importlib.util.spec_from_file_location("ksbau_wieder_schalter", set_schalter.__file__)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    spec = importlib.util.spec_from_file_location("ksbau_wieder_melder", SKRIPTE / "hooks/wieder_melder.py")
+    melder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(melder)
+    monkeypatch.setattr(melder, "ticket_kennung_aus_cwd", probe.ticket_kennung_aus_cwd)
+    monkeypatch.delenv(melder.STILL_ENV, raising=False)
+    aufrufe = []
+    def hole_text(cwd):
+        aufrufe.append(cwd)
+        return "Wieder: Probe 9102"
+    monkeypatch.setattr(melder, "hole_text", hole_text)
+    cwd = str(tmp_path / "Bau_System.worktrees/9102")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps({"cwd": cwd}).encode())))
+    assert melder.main([]) == 0
+    assert aufrufe == [cwd]
+    assert "Wieder: Probe 9102" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(
+        json.dumps({"cwd": str(tmp_path / "fremd")}).encode())))
+    assert melder.main([]) == 0
+    assert aufrufe == [cwd]
+    assert capsys.readouterr().out == ""
+
+
 def _modul():
     spec = importlib.util.spec_from_file_location("ticket_sitzung_wieder_test", SKRIPTE / "ticket_sitzung.py")
     modul = importlib.util.module_from_spec(spec)
@@ -97,10 +130,10 @@ def welt(tmp_path, monkeypatch):
 # --- Form und Grundverhalten ------------------------------------------------------------------------------
 
 def test_erste_marke_rolle_und_ordner(welt, capsys):
-    welt.rolle("mini")
+    welt.rolle("planer")
     rc, out = welt.lauf(capsys, "--kurz")
     assert rc == 0
-    assert out.startswith("Wieder: ticket-42 · Rolle dieses Ordners: Mini\n") and "Selbstlauf" not in out
+    assert out.startswith("Wieder: ticket-42 · Rolle dieses Ordners: Planer\n") and "Selbstlauf" not in out
     assert "Ordner: 2 Dateien geändert · 2 Commits vor origin/main · 4 hinter" in out
     assert "Lesepflicht vor der ersten Antwort: .opencode/agent/ks-steuer.md, dann python scripts/ticket_sitzung.py wieder" in out
 
@@ -114,16 +147,16 @@ def test_lesepflicht_je_rolle(welt, monkeypatch, capsys):
     assert ("Lesepflicht vor der ersten Antwort: .opencode/agent/ks-ticket.md, "
             "dann python scripts/ticket_sitzung.py wieder") in out
     assert "ks-steuer" not in out and "Als Erstes" not in out
-    welt.rolle("chef")
+    welt.rolle("manager")
     out = welt.lauf(capsys, "--kurz")[1]
     assert kurz in out and "Als Erstes" not in out
-    welt.rolle("mini")
+    welt.rolle("planer")
     out = welt.lauf(capsys, "--kurz")[1]
     assert kurz in out and "Als Erstes" not in out
     monkeypatch.setattr(welt.ts, "_lage_text", lambda nr: ("l", None))
     monkeypatch.setattr(welt.ts, "_hans_punkte", lambda: ("Nichts", None))
     monkeypatch.setattr(welt.ts, "_park_lauf", lambda: ("Park: nichts faellig", None))
-    for rolle in ("mini", "chef"):
+    for rolle in ("planer", "manager"):
         welt.rolle(rolle)
         zeilen = welt.lauf(capsys)[1].splitlines()
         assert zeilen.index(voll) < zeilen.index("Lage:")
@@ -156,7 +189,7 @@ def test_schreibt_nichts_und_liest_den_stand_mit_einer_gh_abfrage(welt, capsys):
 
 
 def test_vollform_gh_abfrage_ohne_8s_grenze(welt, monkeypatch, capsys):
-    welt.rolle("chef")
+    welt.rolle("manager")
     monkeypatch.setattr(welt.ts, "_lage_text", lambda nr: ("l", None))
     monkeypatch.setattr(welt.ts, "_hans_punkte", lambda: ("Nichts", None))
     monkeypatch.setattr(welt.ts, "_park_lauf", lambda: ("Park: nichts faellig", None))
@@ -190,24 +223,24 @@ def test_a2_quelle_nennt_die_loesch_liste_nicht():
 def test_a2_laeuft_bei_gesperrtem_import_des_frueheren_orient_skripts(welt, monkeypatch, capsys):
     for name in ("reno" + "_orient", "session_briefing", "session_bausteine"):
         monkeypatch.setitem(sys.modules, name, None)       # `import <name>` wirft ImportError
-    welt.rolle("mini")
+    welt.rolle("planer")
     rc, out = welt.lauf(capsys, "--kurz")
-    assert rc == 0 and out.startswith("Wieder: ticket-42 · Rolle dieses Ordners: Mini")
+    assert rc == 0 and out.startswith("Wieder: ticket-42 · Rolle dieses Ordners: Planer")
 
 
 def test_a2_ausfall_der_park_zeile_wird_laut_genannt_und_wieder_laeuft_weiter(welt, monkeypatch, capsys):
-    welt.rolle("chef")
+    welt.rolle("manager")
     monkeypatch.setattr(welt.ts, "_lage_text", lambda nr: ("lage-zeilen", None))
     monkeypatch.setattr(welt.ts, "_hans_punkte", lambda: ("#7 Frage", None))
     monkeypatch.setattr(welt.ts, "_park_lauf", lambda: (None, "park_wiedervorlage.py fehlt"))
     rc, out = welt.lauf(capsys)
-    assert rc == 0 and out.startswith("Wieder: ticket-42 · Rolle dieses Ordners: Chef")
+    assert rc == 0 and out.startswith("Wieder: ticket-42 · Rolle dieses Ordners: Manager")
     assert "Park-Wiedervorlage: nicht gelesen (park_wiedervorlage.py fehlt) - wieder läuft weiter." in out
     assert "Lage:\nlage-zeilen" in out and "#7 Frage" in out
 
 
 def test_vollform_mini_liest_lage_der_eigenen_nummer(welt, monkeypatch, capsys):
-    welt.rolle("mini")
+    welt.rolle("planer")
     nummern = []
     monkeypatch.setattr(welt.ts, "_lage_text", lambda nr: (nummern.append(nr), ("baum", None))[1])
     monkeypatch.setattr(welt.ts, "_park_lauf", lambda: ("ok", None))
@@ -217,7 +250,7 @@ def test_vollform_mini_liest_lage_der_eigenen_nummer(welt, monkeypatch, capsys):
 
 # --- A4: fehlende Stand-Notiz, Commit-Warnung ---------------------------------------------------------------
 
-@pytest.mark.parametrize("rolle", ["chef", "mini", "ticket"])
+@pytest.mark.parametrize("rolle", ["manager", "planer", "ticket"])
 def test_a4_ohne_notiz_steht_die_zeile_auf_jeder_ebene_auch_ohne_commits(welt, capsys, rolle):
     welt.rolle(rolle)
     welt.zaehlung = "0\t0\n"
@@ -235,7 +268,7 @@ def test_a4_commit_warnung_nur_in_der_ticket_sitzung_nach_committer_datum(welt, 
     out = welt.lauf(capsys, "--kurz")[1]
     assert "⚠ 2 Commits nach der letzten Stand-Notiz; der Stand kann veraltet sein." in out
     assert "keine Stand-Notiz am Ticket" not in out
-    for rolle in ("chef", "mini"):
+    for rolle in ("manager", "planer"):
         welt.rolle(rolle)
         assert "⚠" not in welt.lauf(capsys, "--kurz")[1]
 
@@ -275,7 +308,7 @@ def test_wartet_auf_hans_aus_dem_text(welt, capsys):
 
 # --- A5: Rolle, nie geraten --------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("rolle,name", [("chef", "Chef"), ("mini", "Mini"), ("ticket", "Ticket-Sitzung")])
+@pytest.mark.parametrize("rolle,name", [("manager", "Manager"), ("planer", "Planer"), ("ticket", "Ticket-Sitzung")])
 def test_a5_rolle_wird_aus_dem_abschnitt_gelesen(welt, capsys, rolle, name):
     welt.rolle(rolle)
     assert "Rolle dieses Ordners: %s" % name in welt.lauf(capsys, "--kurz")[1]
@@ -285,8 +318,26 @@ def test_a5_ohne_abschnitt_rolle_nicht_eingetragen_mit_befehl_ohne_geratene_roll
     welt.rolle(None)
     out = welt.lauf(capsys, "--kurz")[1]
     assert out.startswith("Wieder: ticket-42 · Rolle nicht eingetragen\n") and "Selbstlauf" not in out
-    assert "python scripts/orca_ticket.py auf 42 --rolle chef|mini|ticket" in out
+    assert "python scripts/orca_ticket.py auf 42 --rolle manager|planer|ticket" in out
+    assert "(alt: chef, mini — weiter angenommen)" in out
     assert "Rolle dieses Ordners" not in out and "Als Erstes" not in out and "Lesepflicht" not in out and "⚠" not in out
+
+
+def test_t9_hinweis_rolle_nachtragen_neue_werte(welt, capsys):
+    """T9: der Hinweis nennt nur die neuen Werte als Auswahl; die alten stehen nur im Zusatz."""
+    welt.rolle(None)
+    out = welt.lauf(capsys, "--kurz")[1]
+    assert "--rolle manager|planer|ticket (alt: chef, mini — weiter angenommen)" in out
+    assert "--rolle chef|mini" not in out
+
+
+def test_t8_alte_rollen_zeile_wird_planer(welt, capsys):
+    """T8/B1: eine Auftragsdatei mit der alten Zeile "Mini: ..." (Form echter Dateien) zeigt Planer; "Chef:" Manager."""
+    for anfang, name in (("Mini:", "Planer"), ("Chef:", "Manager")):
+        (welt.ordner / "Auftrag.md").write_text(
+            "# Auftrag zu Ticket #%s: T\n\n## Rolle\n%s Du führst dieses Ticket ... `gh issue view 1321 --comments`\n"
+            "\n## Ziel\nx\n" % (NR, anfang), encoding="utf-8")
+        assert "Rolle dieses Ordners: %s" % name in welt.lauf(capsys, "--kurz")[1]
 
 
 def test_a5_ohne_auftragsdatei_ebenso(welt, capsys):
@@ -298,12 +349,12 @@ def test_a5_ohne_auftragsdatei_ebenso(welt, capsys):
 
 @pytest.mark.parametrize("fehler", ["zeit", "no route to host"])
 def test_beispiel5_netz_weg_rolle_und_ordner_kommen_trotzdem(welt, capsys, fehler):
-    welt.rolle("mini")
+    welt.rolle("planer")
     welt.gh_fehler = fehler
     rc, out = welt.lauf(capsys, "--kurz")
     assert rc == 0
     assert "Ticket nicht lesbar" in out
-    assert "Rolle dieses Ordners: Mini" in out and "Ordner: 2 Dateien geändert" in out
+    assert "Rolle dieses Ordners: Planer" in out and "Ordner: 2 Dateien geändert" in out
     assert "keine Stand-Notiz am Ticket" not in out        # unlesbar ist nicht "keine Notiz"
     assert "Traceback" not in out
 
@@ -404,14 +455,14 @@ def test_vollform_park_und_hans_punkte_nur_fuer_chef(welt, monkeypatch, capsys):
     monkeypatch.setattr(welt.ts, "_lage_text", lambda nr: (aufrufe.append(("lage", nr)), ("l", None))[1])
     monkeypatch.setattr(welt.ts, "_hans_punkte", lambda: (aufrufe.append("hans"), ("Nichts", None))[1])
     monkeypatch.setattr(welt.ts, "_park_lauf", lambda: (aufrufe.append("park"), ("p", None))[1])
-    welt.rolle("mini")
+    welt.rolle("planer")
     welt.lauf(capsys)
     assert aufrufe == [("lage", NR)]
     aufrufe.clear()
     welt.rolle("ticket")
     welt.lauf(capsys)
     assert aufrufe == []
-    welt.rolle("chef")
+    welt.rolle("manager")
     welt.lauf(capsys)
     assert aufrufe == [("lage", None), "hans", "park"]
 
@@ -679,3 +730,6 @@ def test_starter_zeile_liest_was_auf_schreibt(welt, capsys):
     ot.starter_ticket_setzen(datei, "2847")
     assert datei.read_text(encoding="utf-8").count("Starter") == 2
     assert "Starter: #2847 (orca_session_id:abc-2)" in welt.lauf(capsys, "--kurz")[1].splitlines()
+
+# #4834 (E1d): Parameter-IDs der Rollen-Tests tragen seit E1d die neuen Werte manager/planer statt chef/mini
+# (alte IDs per Commit-Zeile Test-entfernt abgemeldet; die Faelle selbst bestehen weiter).

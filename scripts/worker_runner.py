@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""#3028 Welle 1: Runner-Ausfälle und wartende Prüfläufe beobachten.
+"""#3028 Welle 1: wartende Prüfläufe und ihre passenden Rechner beobachten.
+
+W11.2b: Repo-Rechnerliste bleibt fuer die Schlangen-Passung, kein eigener Rechner-Alarm.
 
 Nur GET bei GitHub, nur list/runs bei Orca; keine Tickets, kein Mergify-Schlüssel.
 Der Starter speichert melden. Hier liegen nur Episoden und das quittierte Schließen.
@@ -143,35 +145,8 @@ def beobachte(leser):
         labels(r)
         if not isinstance(r.get("status"), str) or type(r.get("busy")) is not bool:
             raise WorkerFehler("runner-api-abgelehnt: Zustand unlesbar")
-    herz = [r for r in repo_runner if "ks-herzschlag" in labels(r)]
-    laeufe = leser.liste(REPO + "actions/workflows/ks-herzschlag.yml/runs", "workflow_runs", fenster=True)
     queue = leser.liste(REPO + "actions/workflows/ks-tests-pc.yml/runs", "workflow_runs", fenster=True)
     bedingungen = {}
-    if not herz or any(r["status"] != "online" for r in herz):
-        text = ("nicht registriert" if not herz else "; ".join(
-            "%s: %s, busy=%s" % (r["name"], r["status"], r["busy"]) for r in herz))
-        bedingungen[(0, "herzschlag-runner-offline")] = {
-            "text": "Herzschlag-Rechner: %s. Der Meldeweg über Orca und Chef-Bot hängt nicht am Runner." % text}
-    wartend = []
-    laufend = []
-    for lauf in laeufe:
-        status = lauf["status"]
-        if not isinstance(status, str):
-            raise WorkerFehler("runner-lesefehler: Laufstatus fehlt")
-        if status == "queued":
-            wartend.append((leser.jetzt - zeit(lauf["created_at"]), lauf))
-        if status == "in_progress":
-            seit = lauf["run_started_at"]
-            laufend.append({"seit": seit, "minuten": (leser.jetzt - zeit(seit)).total_seconds() / 60,
-                            "lauf_url": lauf["html_url"]})
-    if wartend and max(a.total_seconds() for a, _ in wartend) > SCHWELLE_S:
-        alter = max(a.total_seconds() for a, _ in wartend)
-        bedingungen[(0, "herzschlag-stau")] = {
-            "text": "%d Herzschlag-Läufe warten; ältester %.1f Minuten. Runner busy: %s. "
-                    "Laufende Läufe seit: %s. Befund, keine Ursachenbehauptung." % (
-                        len(wartend), alter / 60, [r["busy"] for r in herz], laufend),
-            "wartende": len(wartend), "alter_s": alter, "laufend": laufend,
-            "lauf_links": [r["html_url"] for _, r in wartend]}
     schlangen = [r for r in queue if r["status"] != "completed"
                  and (r["head_branch"] or "").startswith("mergify/merge-queue/")]
     # Org-Rechner nur nötig zur Negativ-Aussage „kein freier passender Rechner“;

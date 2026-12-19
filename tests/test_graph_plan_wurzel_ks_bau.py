@@ -1,0 +1,173 @@
+"""B′6.9 Tests 51/52/54: echte Wegwerf-Repos, kein Graph-/Modell-Lauf.
+
+Faengt Wurzel-/Zweiglogik und Test-Pruefziffern, nicht echte Hosts oder Export B′7.
+60s Git-Zeitgrenze aus dem gemeinsamen Wegwerf-Helfer, nur Haengerschutz.
+"""
+from pathlib import Path
+
+import pytest
+
+import graph_prototype_w_graph2 as g
+import graph_starter as starter
+import gate_vorflug as gv
+from tests.test_wurzeln_ticket_papier import welt as _welt, baum, repo, git, echt_run
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="importiert die Wegwerf-Git-Helfer, die je Test echte Git-Repos als Kindprozess starten, weil Wurzel- und Zweiglogik nur an echten Git-Baeumen belegt ist",
+    zustaendig="W-KSBAU-6-B6",
+)
+
+welt = _welt
+
+
+@pytest.mark.parametrize("aenderung", ["papier_entfernt", "papier_zweig", "ticket_zweig"])
+def test_plan_cache_prueft_geaenderten_git_zustand(welt, aenderung):
+    """Audit Runde 2: faengt veralteten Erfolg, nicht parallele Aenderungen beim Lesen."""
+    baum(welt.haupt, welt.papier)
+    state = {"workspace_root": str(welt.ticket)}
+    assert Path(g.plan_wurzel(state)) == welt.papier
+    if aenderung == "papier_entfernt":
+        welt.papier.rename(welt.papier.with_name("verschoben"))
+    else:
+        root = welt.papier if aenderung == "papier_zweig" else welt.ticket
+        git(root, "checkout", "-b", "anderer-zweig")
+    with pytest.raises(g._wurzeln.WurzelFehler):
+        g.plan_wurzel(state)
+
+
+def test_plan_alt_braucht_keinen_git_prozess(welt, monkeypatch):
+    """Audit Runde 2: reine Alt-Adressen duerfen fremde Prozess-Fakes nicht treffen."""
+    alt = baum(welt.haupt, welt.ort / "alt/9102")
+    def verboten(*args, **kwargs):
+        pytest.fail("Alt-Plan-Adresse darf keinen Git-Prozess starten")
+    monkeypatch.setattr(g.subprocess, "run", verboten)
+    assert Path(g.plan_wurzel({"workspace_root": str(alt)})) == alt
+
+
+def test_plan_nicht_existierendes_werkstueck_bleibt_adresse(tmp_path, monkeypatch):
+    """FK2-Bestand: faengt neue Existenzpflicht, nicht spaetere Plan-Lesefehler."""
+    monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    ziel = str(tmp_path / "werkstueck")
+    assert g.plan_wurzel({"workspace_root": ziel}) == ziel
+
+
+def test_plan_umgebungsziel_nach_erfolg_entfernt_bleibt_laut(tmp_path, monkeypatch):
+    """Faengt veraltete Umgebungs-Erfolge, nicht Aenderungen zwischen Pruefung und Lesen."""
+    papier = tmp_path / "papier"
+    papier.mkdir()
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
+    state = {"workspace_root": str(tmp_path)}
+    assert Path(g.plan_wurzel(state)) == papier
+    papier.rename(tmp_path / "verschoben")
+    with pytest.raises(g._wurzeln.WurzelFehler):
+        g.plan_wurzel(state)
+
+
+@pytest.mark.parametrize("fall", list("abcdef"))
+def test_plan_wurzel_ks_bau_ticket_ist_papier_ordner_test_basis_ist_ticket_ordner(
+        welt, monkeypatch, capsys, fall):
+    """51: getrennte Wurzeln, laute Fehler, Starter und nur erfolgreiche Aufloesung merken."""
+    monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    if fall not in ("b", "d"):
+        baum(welt.haupt, welt.papier)
+    state = {"workspace_root": str(welt.ticket)}
+    if fall == "b":
+        alt = baum(welt.haupt, welt.ort / "alt/9102")
+        state["workspace_root"] = str(alt)
+        assert Path(g.plan_wurzel(state)) == alt
+        assert Path(g.plan_test_basis(state)) == alt
+    elif fall == "d":
+        for _ in range(2):
+            with pytest.raises(g._wurzeln.WurzelFehler):
+                g.plan_wurzel(state)
+    elif fall == "f":
+        calls = []
+        echt = echt_run
+        def protokoll(cmd, **kwargs):
+            calls.append(cmd)
+            return echt(cmd, **kwargs)
+        monkeypatch.setattr(g._wurzeln.subprocess, "run", protokoll)
+        g.plan_wurzel(state)
+        g.plan_wurzel(state)
+        assert len(calls) <= 5
+    else:
+        if fall in ("c", "e"):
+            monkeypatch.setattr(g, "REPO_ROOT", welt.ticket)
+            state["plan_im_steuerordner"] = True
+        if fall == "e":
+            args = starter.build_parser().parse_args(["--workspace-root", str(welt.ticket)])
+            args.welle_id = "TEST-9102"
+            args.set_id = "ticket-9102"
+            cmd = starter._graph_kommando(args)
+            assert "--plan-im-steuerordner" in cmd
+            flags = ["--workspace-root", cmd[cmd.index("--workspace-root") + 1],
+                     "--plan-im-steuerordner", "--welle-id", "TEST-9102",
+                     "--set-id", "ticket-9102"]
+            state = vars(g._build_arg_parser().parse_args(flags))
+        assert Path(g.plan_wurzel(state)) == welt.papier
+        assert Path(g.plan_test_basis(state)) == welt.ticket
+    assert capsys.readouterr() == ("", "")
+
+
+def test_beispiel_block_liest_plan_im_papier_und_testdatei_im_ticket_ordner(welt):
+    """52: dieselbe Wurzel fuer Papier und Test wuerde eine falsche Pruefziffer liefern."""
+    baum(welt.haupt, welt.papier)
+    tests = welt.ticket / "tests/test_probe.py"
+    tests.parent.mkdir()
+    tests.write_text("def test_probe():\n    assert True\n", encoding="utf-8")
+    ziffer = gv._beispiel_ziffer(tests.read_text(encoding="utf-8"))
+    text = ("# Plan\n\n### Beispiele zur Abnahme\n\n1. Ein Beispiel.\n\n"
+            f"**Test:** tests/test_probe.py · Prüfziffer {ziffer}\n")
+    (welt.papier / "plan.md").write_text(text, encoding="utf-8")
+    state = {"workspace_root": str(welt.ticket)}
+    blocks = g._beispiel_plan_bloecke(g.plan_wurzel(state), ["plan.md"],
+                                     basis_ordner=str(welt.ticket))
+    assert len(blocks) == 1
+    assert blocks[0][1]["test_zeilen"][0]["abweichung"] is None
+    assert g._beispiel_lauf_erkennen(g.plan_wurzel(state), ["plan.md"], None,
+                                    test_basis=g.plan_test_basis(state))
+
+
+@pytest.mark.parametrize("fall", ["alt", "fremd", "haupt", "steuer", "umgebung"])
+def test_plan_leser_ohne_papier_ordner_unveraendert(welt, monkeypatch, fall):
+    """54: Nicht-ks-bau bleibt unveraendert; gesetztes papier_root gewinnt."""
+    import holdout_probe as h
+    monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    root = welt.haupt
+    if fall == "alt":
+        root = baum(welt.haupt, welt.ort / "alt/9102")
+    elif fall == "fremd":
+        root = repo(welt.ort / "fremd/9102")
+    state = {"workspace_root": str(root)}
+    if fall == "steuer":
+        monkeypatch.setattr(g, "REPO_ROOT", welt.haupt)
+        state["plan_im_steuerordner"] = True
+    if fall == "umgebung":
+        monkeypatch.setenv("KS_PAPIER_ROOT", str(welt.ort))
+        assert Path(g.plan_wurzel(state)) == welt.ort
+        return
+    assert Path(g.plan_wurzel(state)) == root
+    (root / "plan.md").write_text("Alttext", encoding="utf-8")
+    git(root, "add", "plan.md")
+    git(root, "-c", "user.name=Probe", "-c", "user.email=probe@example.invalid",
+        "commit", "-m", "Plan")
+    hinweise = []
+    assert h._lies_papiere(root, "HEAD", ["plan.md"], hinweise) == (
+        [("plan.md", "Alttext")], "ausgangs_commit")
+    assert hinweise == []
+
+
+def test_plan_wurzel_relative_arbeits_wurzel_wie_vorher(tmp_path, monkeypatch):
+    """B'6.9 Queue-Lauf: relative Arbeits-Wurzel '.' brach plan_wurzel mit WurzelFehler.
+
+    Faengt: relative Wurzel bricht plan_wurzel. Faengt nicht: andere relative
+    Aufrufer von papier_basis ausserhalb des Graphen.
+    """
+    baum_ohne_papier = tmp_path / "kein_ticket"
+    baum_ohne_papier.mkdir()
+    monkeypatch.chdir(baum_ohne_papier)
+    for k in g._wurzeln.ENV_PAPIER_ROOT:
+        monkeypatch.delenv(k, raising=False)
+    state = {"workspace_root": "."}
+    assert g.plan_wurzel(state) == "."
+    assert g.plan_test_basis(state) == "."

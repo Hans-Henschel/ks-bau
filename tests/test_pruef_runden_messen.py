@@ -28,6 +28,62 @@ def huelle(pid, art="plan", **meta):
     return {"extra": {"metadata": dict(meta, pruefung_id=pid, pruef_art=art)}}
 
 
+def test_runden_je_plan_zaehlt_fassungen(welt):
+    """W10 H2: jede Freigabe endet eine Kette, offene/Test-Ketten nicht im Mittel.
+
+    Nächster Test test_audit_schreibt_messzeile_ohne_warnrunde zählt Läufe,
+    nicht Fassungen/Ketten. Fängt wiederholte Freigaben desselben Papiers.
+    """
+    for i, go in enumerate((False, False, True, False, True, False)):
+        b = welt(str(i))
+        b.eintrag.update(hash=str(i), start=f'2026-11-19T00:0{i}:00+00:00')
+        b.beenden(0 if go else 2, [{'adapter_exit': 0, 'returncode': 0,
+            'verdict': 'GO' if go else 'NO-GO', 'model': 'fixture'}])
+    test = welt('test')
+    test.eintrag['plan_doc'] = '../../pytest-of-fixture/PLAN.md'
+    test.beenden(0, [{'adapter_exit': 0, 'returncode': 0, 'verdict': 'GO', 'model': 'fixture'}])
+    d = pr.runden_je_plan()
+    assert d['runden'] == [3, 2]
+    assert d['mittel'] == d['median'] == 2.5
+    assert d['freigegeben'] == 2 and d['offen'] == 1
+    assert d['beginn'].startswith('2026-11-19')
+
+
+def test_runden_je_plan_mehrpapier_laeufe_bleiben_eine_kette(welt):
+    """Audit Runde 3: je (Ticket, Plan-Papier), nicht je Papiermenge.
+
+    Nächster Test test_runden_je_plan_zaehlt_fassungen hat nur Einzelpapier;
+    dieser fängt die künstliche offene Kette bei wechselnden Begleitpapieren.
+    """
+    for i, go in enumerate((False, False, True)):
+        b = welt(f'mehrpapier-{i}')
+        b.eintrag.update(hash=str(i), start=f'2026-11-19T00:0{i}:00+00:00')
+        if i == 0:
+            b.eintrag['kette']['papiere'].append('ENTWURF_Karte.md')
+        b.beenden(0 if go else 2, [{'adapter_exit': 0, 'returncode': 0,
+            'verdict': 'GO' if go else 'NO-GO', 'model': 'fixture'}])
+    d = pr.runden_je_plan()
+    assert d['runden'] == [3]
+    assert d['mittel'] == d['median'] == 3
+    assert d['freigegeben'] == 1 and d['offen'] == 0
+
+
+def test_runden_je_plan_beginn_auch_ohne_ticket(welt):
+    """Audit Runde 3: „Gezählt seit“ = frühester Buch-Eintrag überhaupt.
+
+    Nächster Test test_runden_je_plan_zaehlt_fassungen hat nur Ticket-Einträge;
+    dieser fängt ein fälschlich auf den ersten Ticket-Lauf verkürztes Datum.
+    """
+    alt = welt('buchbeginn', art='kontra', ticket=None)
+    alt.eintrag['start'] = '2026-11-12T16:17:30+00:00'
+    alt.schreiben()
+    b = welt('plan-spaeter')
+    b.beenden(0, [{'adapter_exit': 0, 'returncode': 0, 'verdict': 'GO', 'model': 'fixture'}])
+    d = pr.runden_je_plan()
+    assert d['beginn'] == alt.eintrag['start']
+    assert d['runden'] == [1] and d['offen'] == 0
+
+
 def test_audit_schreibt_messzeile_ohne_warnrunde(welt):
     for nr in range(4):
         b = welt(str(nr), "audit")

@@ -296,6 +296,64 @@ def test_einordnen_maskierung_bleibt():
         assert nachher == vorher.replace("| ? |", "| A |")
 
 
+def _vermerk_vorlage():
+    """Offene Zeile mit Beleg, dessen Wortlaut schon einen Werkzeug-Zusatz traegt."""
+    text = _offene_vorlage().replace(
+        "| grund a |", "| rate limit exceeded (429) · Klasse: Limit |")
+    return text.replace("**B · Prozess startet nicht.** Text.",
+                        "**B · Prozess startet nicht.** Text.\n\n**H · Kontingent erschoepft.** Text.")
+
+
+def test_einordnen_vermerk_haengt_an_beleg():
+    # T1: Vermerk nur in Zelle 5, Bild H, Datum/Modell/Set und Wortlaut-Praefix bytegleich.
+    with Fall(ausfall=_vermerk_vorlage()) as f:
+        nr, vorher = next((n, z) for n, z in befunde.reihe(befunde.lies(f.ausfall))[2] if "`m1`" in z)
+        vermerk = "Einordnung: W-FIX-6 klasse"
+        assert lauf(_einordnen_args(f, bild="H") + ["--vermerk", vermerk])[0] == 0
+        nachher = next(z for n, z in befunde.reihe(befunde.lies(f.ausfall))[2] if n == nr)
+        cv, cn = befunde.zellen(vorher), befunde.zellen(nachher)
+        assert len(cn) == 5
+        assert cn[3] == "H"
+        assert cn[:3] == cv[:3]
+        assert cn[4] == cv[4] + " · " + vermerk
+        assert cn[4].startswith(cv[4])
+        assert lauf(["check"])[0] == 0
+
+
+def test_einordnen_vermerk_ungueltig_bricht_ab():
+    # T3: Freitext darf keine Spalte verschieben; Zeile bleibt unveraendert.
+    schlecht = ["a|b", "zeile1\nzeile2", "zeile1\rzeile2", "x" * 81, "", "   "]
+    with Fall(ausfall=_vermerk_vorlage()) as f:
+        for v in schlecht:
+            vorher = f.ausfall.read_bytes()
+            code, out = lauf(_einordnen_args(f, bild="H") + ["--vermerk", v])
+            assert code == 3 and "vermerk" in out.lower(), (v, code, out)
+            assert f.ausfall.read_bytes() == vorher
+        # Grenze: genau 80 Zeichen sind erlaubt.
+        assert lauf(_einordnen_args(f, bild="H") + ["--vermerk", "x" * 80])[0] == 0
+
+
+def test_einordnen_vermerk_probelauf_schreibt_nicht():
+    # T4: --dry-run zeigt Nachher mit Vermerk, schreibt nichts.
+    with Fall(ausfall=_vermerk_vorlage()) as f:
+        vorher = f.ausfall.read_bytes()
+        code, out = lauf(_einordnen_args(f, bild="H") + ["--vermerk", "Einordnung: W-FIX-6 klasse", "--dry-run"])
+        assert code == 0 and "Probelauf" in out
+        nachher_zeile = next(z for z in out.splitlines() if z.strip().startswith("Nachher:"))
+        assert "Einordnung: W-FIX-6 klasse" in nachher_zeile
+        assert f.ausfall.read_bytes() == vorher
+
+
+def test_check_gruen_mit_vermerk_zeile():
+    # T7: eine Zeile mit Vermerk behaelt 5 Spalten; check bleibt gruen.
+    with Fall(ausfall=_vermerk_vorlage()) as f:
+        assert lauf(_einordnen_args(f, bild="H") + ["--vermerk", "Einordnung: W-FIX-6 wortlaut"])[0] == 0
+        zeile = next(z for n, z in befunde.reihe(befunde.lies(f.ausfall))[2] if "`m1`" in z)
+        assert befunde.spaltenzahl(zeile) == befunde.SPALTEN + 1
+        code, out = lauf(["check"])
+        assert code == 0, out
+
+
 def test_offene_fragezeichen_zaehlt_set_und_unbekannt():
     text = _offene_vorlage().replace("| **B** |", "| — |")
     text = text.replace("| 2026-08-12 | " + ALT_8 + "", "| 2026-08-12 | set-?")

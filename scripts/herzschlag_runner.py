@@ -1,39 +1,26 @@
 #!/usr/bin/env python3
-"""SYS-WORKER-01 #3119 - Startskript des Herzschlag-Runners (Wahl A aus W0 plus Wiederanlauf).
+"""SYS-WORKER-01 #3119 - Anmeldestart des Herzschlag-Dauerprozesses.
 
-Zwei Modi:
+`anmelden` wird von docs/worker/herzschlag_anmeldung.task.xml bei Anmeldung und alle
+5 Minuten unter pythonw.exe aufgerufen. Nach der Lastsperre: Orca oeffnen, auf die
+Runtime warten, Terminal-Liste einmal lesen und den freigegebenen Dauerprozess
+bei Bedarf im Terminal starten. Titel allein beweist keinen lebenden Prozess.
 
-  anmelden  Die Windows-Anmelde-Aufgabe (docs/worker/herzschlag_anmeldung.task.xml) ruft dies nach
-            der Anmeldung: `orca open`, warten bis `orca status --json` die Runtime als erreichbar
-            meldet, dann per `orca terminal create` das Orca-Terminal `KS-Herzschlag-Runner` mit
-            Modus `schleife` anlegen. Steht das Terminal schon, wird nichts getan (Doppelstart).
-  schleife Laeuft IM Orca-Terminal: Schleife um run.cmd. Endet der Runner, wartet es kurz, startet
-            ihn neu und schreibt je Lauf eine Zeile ins Protokoll (Wiederanlauf nach dem in W0
-            beobachteten stillen Ende).
+Protokoll: %LOCALAPPDATA%/ks-bau/herzschlag_runner.jsonl (ablage_zustand.py,
+ausserhalb jedes Arbeitsbaums). Unter pythonw.exe kann stderr None sein; das
+Protokoll bleibt die verlaessliche Fehlerspur. Orca-Hilfsprozesse sind verborgen,
+der Dauerprozess erbt das Terminal mit python.exe statt pythonw.exe.
 
-Warum Python und nicht PowerShell: gleiche Sprache und Pruefwerkzeuge wie die uebrigen Skripte
-(py_compile, ruff), die Naht zu `orca` bleibt eine gewoehnliche Prozessgrenze, und der Weg laesst
-sich im Test ohne echtes Orca fahren. Das Terminal oeffnet im Hauptordner (Plan W1) - nur als
-Ort; die Schleife schreibt nichts dorthin.
-
-Protokoll: %LOCALAPPDATA%/ks-bau/herzschlag_runner.jsonl (ueber scripts/ablage_zustand.py, ausserhalb
-jedes Arbeitsbaums). Orca-Hilfsprozesse verborgen; run.cmd erbt das sichtbare Orca-Terminal. Kein Fallback
-innerhalb der Pipeline: orca/status/terminal-Fehler enden laut mit Exit 1 und Grund.
-
-Seit W7a (Bruecke) loest die Anmelde-Aufgabe zusaetzlich alle 5 Minuten aus und ruft `anmelden`
-unsichtbar unter pythonw.exe: dort ist sys.stderr None, `_fehlerzeile()` schreibt dann nichts und
-das Protokoll bleibt die verlaessliche Spur. Die Schleife im Terminal startet ausdruecklich
-python.exe (geerbte Konsole; Plan W7a.1 (0), Gegencheck W7a R1).
-
-Test-Naehte: `--orca-bin` (Programmpfad oder JSON-Liste, wie scripts/nachzug.py), KS_ABLAGE_ORDNER
-(Ort des Protokolls), _jetzt/_warte (Zeit als Abhaengigkeit).
+Test-Naehte: --orca-bin (Programmpfad oder JSON-Liste), KS_ABLAGE_ORDNER,
+_jetzt/_warte (Zeit als Abhaengigkeit). Dateiname bleibt als Konsumentenvertrag.
 """
 import argparse
 import ctypes
 import datetime
 import json
 import math
-import os
+import ntpath
+import re
 import subprocess
 import sys
 import time
@@ -47,19 +34,20 @@ import ablage_zustand                      # noqa: E402
 from start_hilfe import verborgen_kwargs   # noqa: E402
 
 ORCA_BIN_ENV = "KS_ORCA_BIN"
-# Wert: KS-Herzschlag-Runner · Quelle: Plan W0/W1 (Titel fuer die Doppelstart-Pruefung) ·
-# Folge: die Anmelde-Aufgabe findet genau dieses Terminal und legt kein zweites an.
-TITEL = "KS-Herzschlag-Runner"
-# Wert: C:\\ks-runner\\herzschlag\\run.cmd · Quelle: Plan W0/W1 (eingerichteter Runner vom
-# 2026-11-30) · Folge: ein anderer Ort braucht --run-cmd; fehlt die Datei, endet die Schleife laut.
-RUN_CMD_VORGABE = r"C:\ks-runner\herzschlag\run.cmd"
+# Wert: KS-Herzschlag-Dauer; Quelle: W9 Pipeline Dauer-Terminal-Titel;
+# Folge: eigener Wiederanlauf des Dauerprozesses.
+TITEL_DAUER = "KS-Herzschlag-Dauer"
+# W9.8 (2): nur Python-Prozesse, lesbare Befehlszeile als Prozessbeleg.
+# ENDE beweist die vollstaendige Antwort; Grenze bleibt PROZESS_SEKUNDEN (20 s).
+PROZESS_FRAGE_DAUER = ("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+    "$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process | "
+    "Where-Object { $_.Name -like 'python*' } | "
+    "ForEach-Object { if ($null -eq $_.CommandLine) { 'UNLESBAR:' + $_.ProcessId } "
+    "else { 'BEFEHL64:' + [Convert]::ToBase64String("
+    "[Text.Encoding]::UTF8.GetBytes($_.CommandLine)) } }; 'ENDE'")
 # Terminal-Ort ohne --worktree: der Hauptordner aus wurzeln.systemorte() (Plan W1: nicht ein
 # Ticket-Ordner; dort wird nichts geschrieben); bei fehlendem Ordner endet `orca terminal create`
 # laut.
-# Wert: 10 s · Quelle: eigene Wahl, ⚠ BAUCH (Plan verlangt Pausenwert mit Quelle) · Folge: ein
-# sofort sterbender Runner wird hoechstens alle 10 s neu gestartet (bis 12 Protokollzeilen je Minute);
-# laengere Pause verzoegert die Zustellung nach einem Absturz weiter.
-PAUSE_VORGABE_S = 10
 # Wert: 180 s · Quelle: Plan W0/W1 "⚠ BAUCH 3 Minuten"; W0 gemessen 11 s bis online ·
 # Folge: meldet orca nach 3 Minuten keine erreichbare Runtime, endet die Anmeldung laut (Exit 1),
 # die Aufgabe bleibt rot sichtbar statt still zu warten.
@@ -75,14 +63,6 @@ ORCA_SEKUNDEN = 60
 # Folge: ein haengendes PowerShell endet laut (keine Neuanlage, naechste 5-min-Wiederholung
 # fragt neu), kein stilles Weiterlaufen.
 PROZESS_SEKUNDEN = 20
-# Wert: PowerShell `Get-Process … Path` · Quelle: Plan W7a.3, gemessen 2026-12-08 0,44 s/0,46 s
-# (`tasklist` ohne Pfad, `Get-CimInstance` 1,19 s, `wmic` fehlt) · Folge: Prozesse in Session 0
-# (Dienste der anderen Runner) liefern keinen Pfad und zaehlen nicht; der Herzschlag-Runner
-# startet im Terminal des Benutzers und ist lesbar.
-PROZESS_FRAGE = ("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                 "Get-Process -Name Runner.Listener -ErrorAction SilentlyContinue | "
-                 "ForEach-Object { 'PFAD:' + $_.Path }; 'ENDE'")
-
 # Wert: 300 s · Quelle: GL-27, Messung 09.12. Lastbeginn nach 162 s, Rundung ⚠ BAUCH ·
 # Folge: kein Orca-Start vor 5 min; Lauf endet sofort, naechster 5-min-Takt versucht neu.
 MINDEST_LAUFZEIT_S = 300
@@ -129,16 +109,6 @@ def _systemorte():
         return wurzeln.systemorte()
     except RuntimeError as exc:
         raise RunnerFehler("Ort nicht bestimmbar: %s" % exc) from None
-
-
-def _runner_umgebung():
-    """Umgebung fuer run.cmd; die Jobs erben sie. Die Teil-Kopie im Job kann die Lage des
-    Hauptordners nicht ableiten, deshalb gibt der Start das Arbeitsordner-Dach mit, wenn weder
-    KS_WORKTREES_ROOT noch KS_SYSTEM_ORT gesetzt ist."""
-    env = dict(os.environ)
-    if not any((env.get(n) or "").strip() for n in ("KS_WORKTREES_ROOT", "KS_SYSTEM_ORT")):
-        env["KS_WORKTREES_ROOT"] = _systemorte().arbeitsordner_dach
-    return env
 
 
 def _protokoll_schreiben(zeile):
@@ -246,76 +216,162 @@ def _terminale(daten):
     return liste
 
 
-def _titel_vorhanden(terminale, titel):
-    """(vorhanden, unbrauchbar): vorhanden, wenn ein Terminal mit dem Titel verbunden und nicht
-    verwaist ist; unbrauchbar, wenn es mindestens einen Treffer mit dem Titel gibt, der getrennt
-    oder verwaist ist (W7a.3: dann fragt `cmd_anmelden` den Runner-Prozess, bevor es anlegt). Ein
-    unbrauchbarer Treffer steht laut in Protokoll und stderr; fehlen `connected`/`orphaned` als
-    bool, ist das ein Fehler."""
-    # Grenze: Ein verbundenes Terminal mit passendem Titel beweist nicht, dass die
-    # Schleife darin laeuft; Neustart/Doppelstart ist in W2, Beispiel 6, offen.
-    vorhanden = False
-    unbrauchbar = False
+def _dauer_prozess_laeuft():
+    """W9.8: vollstaendige CIM-Antwort; kein PowerShell-Selbsttreffer."""
+    import base64
+    import binascii
+
+    try:
+        p = subprocess.run([*PROZESS_FRAGE_DAUER], capture_output=True, text=True,
+                           encoding="ascii", errors="strict", stdin=subprocess.DEVNULL,
+                           timeout=PROZESS_SEKUNDEN, **verborgen_kwargs())
+    except subprocess.TimeoutExpired:
+        raise RunnerFehler("Dauer-Prozess-Abfrage ohne Antwort nach %d s"
+                           % PROZESS_SEKUNDEN) from None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RunnerFehler("Dauer-Prozess-Abfrage scheitert: %s: %s"
+                           % (type(exc).__name__, exc)) from None
+    if p.returncode != 0:
+        raise RunnerFehler("Dauer-Prozess-Abfrage endet mit %d: %s"
+                           % (p.returncode, (p.stderr or p.stdout or "(keine Ausgabe)").strip()))
+    zeilen = [z for z in (p.stdout or "").splitlines() if z.strip()]
+    if (not zeilen or zeilen[-1] != "ENDE"
+            or any(not (z.startswith("BEFEHL64:") or re.fullmatch(r"UNLESBAR:[0-9]+", z))
+                   for z in zeilen[:-1])):
+        raise RunnerFehler("Dauer-Prozess-Abfrage: Ausgabe unbrauchbar "
+                           "(BEFEHL64:/UNLESBAR:<pid>/ENDE erwartet)")
+    gefunden = False
+    unlesbare_pids = []
+    for zeile in zeilen[:-1]:
+        if zeile.startswith("UNLESBAR:"):
+            unlesbare_pids.append(int(zeile[len("UNLESBAR:"):]))
+            continue
+        try:
+            befehl = base64.b64decode(zeile[len("BEFEHL64:"):], validate=True).decode(
+                "utf-8", errors="replace").strip()
+        except (binascii.Error, ValueError):
+            raise RunnerFehler("Dauer-Prozess-Abfrage: kaputtes Base64") from None
+        if not befehl:
+            raise RunnerFehler("Dauer-Prozess-Abfrage: leere Befehlszeile")
+        teile = [t.strip('"') for t in re.findall(r'"[^"\r\n]*"|\S+', befehl)]
+        if not teile or not ntpath.basename(teile[0]).lower().startswith("python"):
+            continue
+        # Nur Interpreter-Schalter ohne Folgewert ueberspringen. -c/-m sind
+        # kein Skript-Start und duerfen einen erwaehnten Dateinamen nicht zaehlen.
+        index = 1
+        while index < len(teile) and teile[index] in ("-B", "-u", "-O", "-OO", "-I", "-E", "-s", "-S"):
+            index += 1
+        if (index + 1 < len(teile)
+                and ntpath.basename(teile[index]).lower() == "herzschlag_dauer.py"
+                and teile[index + 1] in ("schleife", "lauf")):
+            gefunden = True
+    if unlesbare_pids:
+        _log("anmelden_dauer_unlesbar", pids=unlesbare_pids)
+    return gefunden
+
+
+def _dauer_befehl(orca_bin, wurzel=None):
+    """W9.8/W9.10: PowerShell-Literale fuer den Dauerprozess."""
+    def quote(wert):
+        return "'" + str(wert).replace("'", "''") + "'"
+    env = "$env:KS_ORCA_BIN=%s; " % quote(orca_bin)
+    if wurzel is not None:
+        env += "$env:KS_WORKTREES_ROOT=%s; " % quote(wurzel)
+    return env + "& %s -B %s schleife" % (
+        quote(_schleifen_interpreter()), quote(Path(__file__).resolve().with_name("herzschlag_dauer.py")))
+
+
+def _tote_terminals_schliessen(orca_bin, terminale, titel, nach_anlage=False):
+    """Schliesst Terminals mit exakt diesem Titel, die getrennt sind (`connected` false).
+    Ohne `nach_anlage` nur, wenn in `terminale` ein Terminal mit exakt diesem Titel verbunden
+    und nicht verwaist ist; nach erfolgreicher Neuanlage (`nach_anlage=True`) genuegt diese.
+    Ein verbundenes Terminal bleibt unangetastet, auch wenn es verwaist ist (W7a.3).
+    Fehlende/nicht-boolesche Felder sind ein lauter Fehler wie in `_titel_vorhanden`. Ein
+    gescheiterter Close und ein fehlendes/leeres Handle werden laut protokolliert und die
+    Schleife geht weiter; Erfolg steht gesammelt als `anmelden_tote_terminals_geschlossen`
+    (Titel, Anzahl, Handles) im Protokoll."""
+    lebendes = False
+    tot = []
     for t in terminale:
-        if (t.get("title") or "").strip() != titel:
+        if t.get("title") != titel:
             continue
         verbunden = t.get("connected")
         verwaist = t.get("orphaned")
         if not isinstance(verbunden, bool) or not isinstance(verwaist, bool):
             raise RunnerFehler("orca terminal list: Terminal %r ohne bool-Felder connected/orphaned"
                                % titel)
-        if verbunden and not verwaist:
-            vorhanden = True
+        if verbunden is True and verwaist is False:
+            lebendes = True
+        elif verbunden is False:
+            tot.append(t)
+    if not (nach_anlage or lebendes):
+        return
+    geschlossen = []
+    for t in tot:
+        handle = t.get("handle")
+        if not isinstance(handle, str) or not handle:
+            _log("anmelden_tote_terminals_schliessen_fehler", titel=titel, handle=handle,
+                 grund="handle fehlt")
+            _fehlerzeile("WARNUNG: Terminal %r (%r) nicht geschlossen: handle fehlt\n"
+                         % (titel, handle))
             continue
-        unbrauchbar = True
-        _log("anmelden_terminal_unbrauchbar", titel=titel, handle=t.get("handle"),
-             connected=verbunden, orphaned=verwaist)
-        _fehlerzeile("WARNUNG: Terminal %r (%s) zaehlt nicht: connected=%s orphaned=%s\n"
-                     % (titel, t.get("handle"), verbunden, verwaist))
-    return vorhanden, unbrauchbar
+        try:
+            _orca(orca_bin, ["terminal", "close", "--terminal", handle])
+        except RunnerFehler as exc:
+            _log("anmelden_tote_terminals_schliessen_fehler", titel=titel, handle=handle,
+                 grund=str(exc))
+            _fehlerzeile("WARNUNG: Terminal %r (%s) nicht geschlossen: %s\n"
+                         % (titel, handle, exc))
+            continue
+        geschlossen.append(handle)
+    if geschlossen:
+        _log("anmelden_tote_terminals_geschlossen", titel=titel, anzahl=len(geschlossen),
+             handles=geschlossen)
 
 
-def _pfad_unter_ordner(pfad_zeile, runner_ordner):
-    """Reine Pfad-Pruefung (W7a.3): wahr, wenn pfad_zeile ein Pfad UNTER runner_ordner ist -
-    Vergleich mit normcase/normpath und Trennzeichen am Ende, damit ein gleichanfangender
-    Nachbar-Ordner (`...herzschlag2`) nicht zaehlt; leere Zeilen sind kein Treffer."""
-    text = (pfad_zeile or "").strip()
-    if not text:
-        return False
-    ordner = os.path.normpath(str(runner_ordner))
-    if not ordner.endswith(os.sep):
-        ordner += os.sep
-    return os.path.normcase(os.path.normpath(text)).startswith(os.path.normcase(ordner))
 
-
-def _runner_prozess_laeuft(runner_ordner):
-    """W7a.3: True, wenn ein Runner.Listener-Prozess aus dem Runner-Ordner laeuft. PowerShell
-    `Get-Process … Path` (PROZESS_FRAGE, verborgen wie `_orca`, Timeout PROZESS_SEKUNDEN);
-    wahr bei einem Pfad unter `runner_ordner`. Scheitert die Abfrage (Exit != 0, Zeitablauf,
-    powershell.exe fehlt, unlesbare Ausgabe oder Formatfehler), ist das ein lauter Runner-Fehler - keine Neuanlage,
-    die naechste 5-min-Wiederholung fragt neu (Plan W7a.3, Fallback)."""
+def _dauer_zweig(args, terminale):
+    """Freigabe zuerst; Titel allein beweist keinen laufenden Dauerprozess."""
+    def melden(text):
+        _log("anmelden_dauer_sperre_fehler", grund=text)
+        _fehlerzeile("FEHLER: %s\n" % text)
     try:
-        p = subprocess.run([*PROZESS_FRAGE], capture_output=True, text=True, encoding="utf-8",
-                           stdin=subprocess.DEVNULL, timeout=PROZESS_SEKUNDEN,
-                           **verborgen_kwargs())
-    except subprocess.TimeoutExpired:
-        raise RunnerFehler("Prozess-Abfrage (powershell.exe) ohne Antwort nach %d s"
-                           % PROZESS_SEKUNDEN) from None
-    except (OSError, UnicodeDecodeError) as exc:
-        raise RunnerFehler("Prozess-Abfrage scheitert: %s: %s"
-                           % (type(exc).__name__, exc)) from None
-    if p.returncode != 0:
-        zeilen = (p.stderr or p.stdout or "").strip().splitlines()
-        raise RunnerFehler("Prozess-Abfrage endet mit %d: %s"
-                           % (p.returncode, zeilen[0][:300] if zeilen else "(keine Ausgabe)"))
-    # Erst die gesamte Antwort pruefen: ein Treffer vor Muell/Abbruch ist kein Beweis
-    # fuer eine erfolgreiche Abfrage. ENDE muss genau einmal und am Schluss stehen.
-    zeilen = [z for z in (p.stdout or "").splitlines() if z.strip()]
-    if not zeilen or zeilen[-1] != "ENDE":
-        raise RunnerFehler("Prozess-Abfrage: Ausgabe unbrauchbar (ENDE fehlt am Schluss)")
-    if any(not z.startswith("PFAD:") for z in zeilen[:-1]):
-        raise RunnerFehler("Prozess-Abfrage: Ausgabe unbrauchbar (erwartet PFAD: und genau ein ENDE)")
-    return any(_pfad_unter_ordner(z[len("PFAD:"):], runner_ordner) for z in zeilen[:-1])
+        import herzschlag_dauer
+    except ImportError as exc:
+        melden("Dauer-Modul nicht importierbar; gesperrt: %s" % exc)
+        gesperrt = True
+    else:
+        gesperrt = herzschlag_dauer.ist_gesperrt(melder=melden)
+    if gesperrt:
+        _log("anmelden_dauer_gesperrt")
+        return
+    treffer = [t for t in terminale if (t.get("title") or "").strip() == TITEL_DAUER]
+    vorhanden = bool(treffer)
+    lebendes = False
+    for t in treffer:
+        verbunden = t.get("connected")
+        verwaist = t.get("orphaned")
+        if not isinstance(verbunden, bool) or not isinstance(verwaist, bool):
+            raise RunnerFehler("orca terminal list: Terminal %r ohne bool-Felder connected/orphaned"
+                               % TITEL_DAUER)
+        if verbunden and not verwaist:
+            lebendes = True
+    if vorhanden:
+        if _dauer_prozess_laeuft():
+            _log("anmelden_dauer_vorhanden", titel=TITEL_DAUER)
+            if lebendes:
+                _tote_terminals_schliessen(args.orca_bin, terminale, TITEL_DAUER)
+            return
+        _log("anmelden_dauer_verwaist", titel=TITEL_DAUER)
+        _fehlerzeile("WARNUNG: anmelden_dauer_verwaist: %s ohne Dauerprozess; neues Terminal\n"
+                     % TITEL_DAUER)
+    worktree = args.worktree or _systemorte().hauptordner
+    _orca_json(args.orca_bin, ["terminal", "create", "--worktree", "path:" + worktree,
+                               "--title", TITEL_DAUER, "--shell", "powershell.exe",
+                               "--command", _dauer_befehl(args.orca_bin, args.worktrees_wurzel),
+                               "--keep-open", "--json"], "orca terminal create")
+    _log("anmelden_dauer_angelegt", titel=TITEL_DAUER, worktree=worktree)
+    _tote_terminals_schliessen(args.orca_bin, terminale, TITEL_DAUER, nach_anlage=True)
 
 
 def _schleifen_interpreter():
@@ -331,14 +387,6 @@ def _schleifen_interpreter():
         raise RunnerFehler("python.exe fehlt neben %s; die Schleife braucht die geerbte "
                            "Konsole, Start verweigert" % exe)
     return kandidat
-
-
-def _schleifen_befehl(run_cmd, pause):
-    """Terminal-Befehl fuer Modus `schleife` (Pfade in Anfuehrungszeichen)."""
-    def quote(wert):
-        return "'" + str(wert).replace("'", "''") + "'"
-    return "& %s -B %s schleife --run-cmd %s --pause %d" % (
-        quote(_schleifen_interpreter()), quote(Path(__file__).resolve()), quote(run_cmd), pause)
 
 
 def _laufzeit_seit_boot_s():
@@ -421,9 +469,8 @@ def _lastsperre(args):
 
 
 def cmd_anmelden(args):
-    """orca open, warten bis bereit, Terminal mit der Schleife anlegen (kein Doppelstart)."""
-    _log("anmelden_start", orca_bin=args.orca_bin, titel=args.titel)
-    worktree = args.worktree or _systemorte().hauptordner
+    """orca open, warten bis bereit, freigegebenen Dauerprozess wiederanlaufen lassen."""
+    _log("anmelden_start", orca_bin=args.orca_bin)
     if not _lastsperre(args):
         return 0
     _orca(args.orca_bin, ["open"])
@@ -436,59 +483,8 @@ def cmd_anmelden(args):
         _warte(args.takt)
     terminale = _terminale(_orca_json(args.orca_bin, ["terminal", "list", "--json"],
                                       "orca terminal list"))
-    vorhandener, unbrauchbar = _titel_vorhanden(terminale, args.titel)
-    if vorhandener:
-        _log("anmelden_vorhanden", titel=args.titel)
-        print("anmelden: Terminal %r steht schon; nichts angelegt" % args.titel)
-        return 0
-    if unbrauchbar and _runner_prozess_laeuft(Path(args.run_cmd).parent):
-        # W7a.3: Verwaist/getrennt heisst nicht "Runner tot"; laeuft der Prozess aus dem
-        # Runner-Ordner, wird nichts angelegt (sonst Doppel-Fenster und Verdraengen, Beleg
-        # 12-06: 5 Doppelte, 72 Verdraenge-Neustarts). Kein Titel-Treffer: keine Abfrage.
-        _log("anmelden_vorhanden", titel=args.titel, grund="prozess")
-        print("anmelden: Runner laeuft, Terminal gilt als verwaist; nichts angelegt")
-        return 0
-    befehl = _schleifen_befehl(args.run_cmd, args.pause)
-    _orca_json(args.orca_bin, ["terminal", "create", "--worktree", "path:" + worktree,
-                               "--title", args.titel, "--shell", "powershell.exe",
-                               "--command", befehl, "--keep-open",
-                               "--json"], "orca terminal create")
-    _log("anmelden_angelegt", titel=args.titel, worktree=worktree)
-    print("anmelden: Terminal %r angelegt (run.cmd %s)" % (args.titel, args.run_cmd))
+    _dauer_zweig(args, terminale)
     return 0
-
-
-def cmd_schleife(args):
-    """Schleife um run.cmd: endet der Runner, Pause, Protokollzeile, Neustart."""
-    if not Path(args.run_cmd).is_file():
-        grund = "Runner-Startdatei fehlt oder ist keine Datei: %s" % args.run_cmd
-        _log("schleife_fehler", grund=grund, run_cmd=args.run_cmd)
-        _fehlerzeile("FEHLER: %s\n" % grund)
-        return 1
-    try:
-        umgebung = _runner_umgebung()
-    except RunnerFehler as exc:
-        _log("schleife_fehler", grund=str(exc), run_cmd=args.run_cmd)
-        raise
-    _log("schleife_start", run_cmd=args.run_cmd, pause_s=args.pause)
-    print("Herzschlag-Runner-Schleife: %s (Pause %d s)" % (args.run_cmd, args.pause))
-    comspec = (os.environ.get("COMSPEC") or "").strip() or "cmd.exe"
-    try:
-        while True:
-            _log("lauf_start")
-            try:
-                # Der Runner muss dieselbe Konsole wie das Orca-Terminal erben: Ausgabe und
-                # Terminalbindung waeren mit CREATE_NO_WINDOW unsichtbar bzw. getrennt.
-                rc = subprocess.run([comspec, "/c", args.run_cmd], env=umgebung).returncode
-            except OSError as exc:
-                rc = "%s: %s" % (type(exc).__name__, exc)
-            _log("lauf_ende", exit=rc)
-            print("Runner endete (%s); Neustart in %d s" % (rc, args.pause))
-            _warte(args.pause)
-    except KeyboardInterrupt:
-        _log("schleife_ende", grund="KeyboardInterrupt")
-        print("Herzschlag-Runner-Schleife beendet")
-        return 0
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -501,25 +497,27 @@ class _ArgumentParser(argparse.ArgumentParser):
         self.exit(2)
 
 
+def _nicht_leere_wurzel(wert):
+    if not wert.strip():
+        raise argparse.ArgumentTypeError("--worktrees-wurzel darf nicht leer sein")
+    return wert
+
+
 def _parser():
     # Unterparser erben diese Parser-Klasse und damit denselben Fehlerpfad.
     parser = _ArgumentParser(
         prog="herzschlag_runner.py",
-        description="Startskript des Herzschlag-Runners #3119 (Anmeldung und Wiederanlauf-Schleife).")
+        description="Anmeldestart des Herzschlag-Dauerprozesses #3119.")
     sub = parser.add_subparsers(dest="befehl", required=True)
     p_an = sub.add_parser("anmelden", help="orca open, auf Bereitschaft warten, Terminal anlegen")
     p_an.add_argument("--orca-bin", required=True,
                       help="Pfad zum orca-Programm (die Anmelde-Aufgabe laeuft ausserhalb Orcas)")
-    p_an.add_argument("--titel", default=TITEL, help="Terminal-Titel fuer den Doppelstart-Schutz")
     p_an.add_argument("--worktree", default=None, help="Ort des Terminals (Vorgabe: Hauptordner)")
-    p_an.add_argument("--run-cmd", default=RUN_CMD_VORGABE, help="Runner-Startdatei")
-    p_an.add_argument("--pause", type=int, default=PAUSE_VORGABE_S, help="Pause der Schleife in s")
+    p_an.add_argument("--worktrees-wurzel", default=None, type=_nicht_leere_wurzel,
+                      help="KS_WORKTREES_ROOT im Dauer-Terminal (Pfad auf dessen Rechner)")
     p_an.add_argument("--wartezeit", type=int, default=WARTE_VORGABE_S,
                       help="Sekunden bis orca bereit sein muss (Vorgabe %d)" % WARTE_VORGABE_S)
     p_an.add_argument("--takt", type=int, default=TAKT_VORGABE_S, help="Sekunden je Statusabfrage")
-    p_sch = sub.add_parser("schleife", help="Schleife um run.cmd (laeuft im Orca-Terminal)")
-    p_sch.add_argument("--run-cmd", default=RUN_CMD_VORGABE, help="Runner-Startdatei")
-    p_sch.add_argument("--pause", type=int, default=PAUSE_VORGABE_S, help="Pause zwischen Laeufen in s")
     return parser
 
 
@@ -527,12 +525,6 @@ def main(argv=None):
     args = _parser().parse_args(argv)
     # Ungueltige Werte sind ein Aufruf-Fehler: die Protokollzeile ist Pflicht, weil unter
     # pythonw.exe sys.stderr None ist und `_fehlerzeile()` dort nichts schreibt (W7a R1).
-    if getattr(args, "pause", PAUSE_VORGABE_S) < 1:
-        grund = "--pause muss mindestens 1 sein"
-        _log("aufruf_fehler", befehl=args.befehl, grund=grund,
-             wert="--pause=%s" % getattr(args, "pause", None))
-        _fehlerzeile("FEHLER: %s\n" % grund)
-        return 2
     if getattr(args, "wartezeit", WARTE_VORGABE_S) < 1 or getattr(args, "takt", TAKT_VORGABE_S) < 1:
         grund = "--wartezeit und --takt muessen mindestens 1 sein"
         _log("aufruf_fehler", befehl=args.befehl, grund=grund,
@@ -541,7 +533,7 @@ def main(argv=None):
         _fehlerzeile("FEHLER: %s\n" % grund)
         return 2
     try:
-        return {"anmelden": cmd_anmelden, "schleife": cmd_schleife}[args.befehl](args)
+        return cmd_anmelden(args)
     except RunnerFehler as exc:
         if args.befehl == "anmelden":
             _log("anmelden_fehler", grund=str(exc))

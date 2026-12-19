@@ -15,7 +15,7 @@ stdout, stderr und den Exit-Code des Ziel-Skripts unveraendert durch (keine eige
 
 BAU-SYSTEM-BEDINGUNG: Der Sitzungs-`cwd` (aus dem stdin-JSON, sonst Prozess-cwd) ergibt per
 `git rev-parse --show-toplevel` / `--git-common-dir` ein gemeinsames Git-Verzeichnis; nur wenn es dem
-des eigenen Bau-System-Ordners gleicht, laeuft das Ziel. So deckt ein Eintrag Hauptordner UND alle
+ des eigenen Ordners, Hauptordners oder ks-bau-Klons gleicht, laeuft das Ziel. So deckt ein Eintrag Hauptordner UND alle
 Ticket-Worktrees ab, fremde Repos und Nicht-Git-Ordner bleiben still.
 
 ZIEL-TABELLE (kanonische Liste, Quelle .codex/hooks.json vor E7.12a-2):
@@ -51,6 +51,7 @@ from pathlib import Path
 # Ziel-Tabelle: Name -> (Art, Skript relativ zum Toplevel, Argumente). Siehe Modul-Docstring.
 ZIELE = {
     "gate": ("python", "scripts/hooks/codex_gate_adapter.py", ()),
+    "marke": ("python", "scripts/hooks/absender_marke_adapter.py", ("--werkzeug", "codex")),
     "helferstart": ("bash", "scripts/hooks/helferstart_erinnerung.sh", ("--werkzeug", "codex")),
     "wieder": ("bash", "scripts/hooks/wieder_melder.sh", ("--werkzeug", "codex")),
     "nachzug-start": ("bash", "scripts/hooks/nachzug_melder.sh", ("--start",)),
@@ -64,6 +65,8 @@ ZIELE = {
 # Der eigene Bau-System-Ordner (Skript liegt in <ordner>/scripts/hooks/); sein gemeinsames
 # Git-Verzeichnis ist der Massstab fuer "Bau-System". Nicht hart kodiert (Worktree-fest).
 EIGEN_ORDNER = Path(__file__).resolve().parents[2]
+# Eigenwert aus WERKZEUG_PROJEKT/GRUNDKOPIE; kein Import der Ticket-Mechanik.
+KLON_PAAR = ("ks-bau", "_haupt")
 
 
 def _cwd(rohdaten):
@@ -117,6 +120,21 @@ def _git_pfad(basis, *argumente):
         return None
 
 
+def _erlaubte_git_verzeichnisse():
+    """E15: eigene Quelle, Hauptordner und Werkzeug-Klon als echte Repo-Wurzeln."""
+    skripte = str(EIGEN_ORDNER / "scripts")
+    if skripte not in sys.path:
+        sys.path.insert(0, skripte)
+    import wurzeln
+    orte = wurzeln.systemorte()
+    kandidaten = (EIGEN_ORDNER, Path(orte.hauptordner),
+                  Path(orte.fremd_ordner).joinpath(*KLON_PAAR))
+    # Git sucht sonst im Elternordner weiter und erlaubte damit ein fremdes Repo.
+    return {pfad for ort in kandidaten if ort.is_dir()
+            if _git_pfad(ort, "rev-parse", "--show-toplevel") == ort.resolve()
+            if (pfad := _git_pfad(ort, "rev-parse", "--git-common-dir")) is not None}
+
+
 def main():
     if len(sys.argv) < 2 or sys.argv[1] not in ZIELE:
         ziel = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -127,11 +145,13 @@ def main():
     rohdaten = sys.stdin.buffer.read()
     cwd = _cwd(rohdaten)
 
-    # Bau-System-Bedingung: gemeinsames Git-Verzeichnis des Sitzungs-Ordners == das eigene.
+    # Nur die drei ausdruecklich erlaubten Repos, nie ein fremdes Repo.
     toplevel = _git_pfad(cwd, "rev-parse", "--show-toplevel")
     gemeinsam = _git_pfad(cwd, "rev-parse", "--git-common-dir")
     eigen_gemeinsam = _git_pfad(EIGEN_ORDNER, "rev-parse", "--git-common-dir")
-    if toplevel is None or gemeinsam is None or eigen_gemeinsam is None or gemeinsam != eigen_gemeinsam:
+    if toplevel is None or gemeinsam is None:
+        return 0  # Nicht-Git bleibt still, ohne Orts-Aufloesung.
+    if gemeinsam != eigen_gemeinsam and gemeinsam not in _erlaubte_git_verzeichnisse():
         return 0  # kein Git, fremdes Repo, Fehler: still durchlassen
 
     art, skript_rel, argumente = ZIELE[ziel]

@@ -2,7 +2,7 @@
 """oc_sitzung_art — EINE Quelle fuer die OpenCode-Sitzungs-Marke (W-OC-TITEL-SOFORT-1, E6).
 
 `KS_OC_SITZUNG_ART=sub` kennzeichnet einen von KS gestarteten OpenCode-Lauf als
-Sub-Sitzung; das Plugin `.opencode/plugins/ks_session_title.js` liest sie und
+Sub-Sitzung; das Plugin `.opencode/plugins/ks_session_title/index.js` liest sie und
 fasst solche Sitzungen NICHT an (Hans-Entscheid H2, Bauplan §B3/E6). Diese
 Datei ist der einzige Ort, der Name+Wert definiert; jede KS-Startstelle
 (S-A cli_adapter `_spawn` · S-B/S-C/S-D Benches · S-E canary-Shell) bezieht

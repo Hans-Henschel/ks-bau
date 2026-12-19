@@ -16,3 +16,13 @@ Artefakt je Lauf-Id einmal (`cockpit_quellen.mutation_trend(lauf_id=…)`) und s
 Abbruch nur nach `created_at` des letzten Laufs, nie nach `updated_at`.
 Re-runs mit altem `created_at` sind eine bekannte Grenze (Plan: 0 von 2298 in
 30 Tagen); Seiten, Re-runs und Job-Labels werden je Takt gezählt.
+
+Nachbesserung #3028 W2 (E8): (R30) die Wartezeit eines wartenden Laufs mit `run_attempt > 1` zählt ab
+`run_started_at` (GitHub: „Resets on re-run“), Erstläufe ab `created_at`; (R33) `beobachte()` verwirft
+nur aus der Herzschlag-Liste Läufe mit `created_at` älter als 24 Stunden (`FENSTER_H`), die Grenzseite
+der Schlangen-Prüfläufe (`ks-tests-pc.yml`) bleibt ungefiltert, `Leser.liste()` ist unverändert.
+Ein über 24 Stunden alter Re-run bleibt damit unsichtbar (Hans-Entscheid B=1, 2026-12-10).
+
+Schwesterroutine `schlange` (E3, Auftrag `docs/worker/schlange.md`, Skript `scripts/worker_schlange.py`,
+Zeitplan `*/30`, `aktiv: false`): liest die Mergify-Schnittstelle; ihre Fälle zeigt `lage --kurz` wie die
+von `runner` (`KURZ_FALL_ROUTINEN`).

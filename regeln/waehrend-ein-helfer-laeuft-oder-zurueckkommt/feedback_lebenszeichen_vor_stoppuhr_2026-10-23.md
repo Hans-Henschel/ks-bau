@@ -1,6 +1,6 @@
 ---
 name: lebenszeichen-vor-stoppuhr
-description: "[P0-Detail] Läufe mit Lebenszeichen enden über die Lebenszeichen-Erkennung, nicht über eine Stoppuhr; eine Stoppuhr braucht einen belegten Schaden, ein offen als ⚠ BAUCH genanntes Limit genügt nicht."
+description: "[P0-Detail] Läufe mit Lebenszeichen enden über die Lebenszeichen-Erkennung, nicht über eine Stoppuhr; eine Stoppuhr braucht einen belegten Schaden."
 type: feedback
 lagen:
   - Während ein Helfer läuft oder zurückkommt

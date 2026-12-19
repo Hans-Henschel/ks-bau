@@ -670,8 +670,11 @@ def test_w4_kommentar_stdin_grenze_ohne_echten_prozess(ort, monkeypatch, zeichen
         assert len(aufrufe) == 1
         argv, kw = aufrufe[0]
         assert argv == ["fake-gh", "issue", "comment", "2670", "--body-file", "-"]
+        # V7: B′3 fuegt nur die feste Ticket-Umgebung hinzu; stdin/Grenze bleiben unveraendert.
+        from welle_merge import gh_umgebung
         assert kw == {"capture_output": True, "text": True, "encoding": "utf-8",
                       "cwd": str(ort), "input": text, "timeout": ws.SCHREIB_ZEIT, "check": False,
+                      "env": gh_umgebung(["issue", "comment", "2670"]),
                       **ws.verborgen_kwargs()}
 
 
@@ -797,6 +800,189 @@ def test_t5_start_marke_kaputt_ist_lauter_fehler(ort, monkeypatch):
     assert rc == ws.EXIT_FEHLSCHLAG and "Ablage nicht beschreibbar" in ausgabe
 
 
+# --- #3028 W2 E1: Zusammenfassung der Meldung nach `gruppe`, Raeumungszeile, Schliessen/Marke -----------------
+K1 = "tests/t.py::test_a|2026-12-10T00:05:00+00:00"
+K2 = "tests/t.py::test_b|2026-12-10T00:05:00+00:00"
+GRUPPEN_TEXT = "Gruppe aus drei PRs zu tests/t.py::test_a (ab 00:05 UTC): #11, #12, #13; alle auf Rechner ks-pc-2"
+
+
+def _e1_fall(nr, gruppe=None, meldung=None):
+    fall = {"kennung": "austritt:%d:e%d" % (nr, nr), "nr": nr,
+            "grund": "gemeinsame-ursache" if gruppe else "einzel", "detail": "Austritt PR %d" % nr}
+    # wie das Skript `schlange`: jeder Fall traegt beide Felder, ohne Gruppe leer
+    fall.update(gruppe=gruppe or [], meldung=meldung if gruppe else {})
+    return fall
+
+
+def _e1_daten(melden, geraeumt=()):
+    return dict(SKRIPT_AUS, melden=melden, geraeumt=list(geraeumt), uebersprungen=[], warnungen=[])
+
+
+def _e1_text(melden, geraeumt=()):
+    return ws.klartext_bericht(_e1_daten(melden, geraeumt), melden, 0).splitlines()
+
+
+def test_e1_klartext_gruppe_und_schliessen(ort):
+    gruppe3 = [_e1_fall(n, [K1], {K1: GRUPPEN_TEXT}) for n in (11, 12, 13)]
+    einzel = _e1_fall(7)
+    einzel_zeile = "- #7 einzel: Austritt PR 7"
+
+    # (a) drei neue Faelle gleicher Kette -> genau eine Zeile (ein Fall je PR bleibt in melden)
+    zeilen = _e1_text(gruppe3)
+    assert zeilen == ["Ungelöst, bitte ansehen (neu):", "- " + GRUPPEN_TEXT, "Nichts geräumt."]
+
+    # (b) Fall ohne `gruppe`: Zeile wie bisher (alter Wortlaut)
+    assert _e1_text([einzel]) == ["Ungelöst, bitte ansehen (neu):", einzel_zeile, "Nichts geräumt."]
+
+    # (c) gemischt: Reihenfolge der Faelle bleibt, Gruppe nur einmal
+    assert _e1_text([gruppe3[0], einzel, *gruppe3[1:]])[1:3] == ["- " + GRUPPEN_TEXT, einzel_zeile]
+
+    # (d) zwei Ketten gleichen Anzeigetexts, verschiedenes `gruppe` -> zwei Zeilen
+    zwei = [_e1_fall(21, [K1], {K1: "Gruppe aus zwei PRs (gekuerzt)"}),
+            _e1_fall(22, [K2], {K2: "Gruppe aus zwei PRs (gekuerzt)"})]
+    assert _e1_text(zwei)[1:3] == ["- Gruppe aus zwei PRs (gekuerzt)"] * 2
+
+    # (e) ein Fall in zwei Ketten steht in zwei Zeilen
+    beide = _e1_fall(31, [K1, K2], {K1: "Kette X", K2: "Kette Y"})
+    assert _e1_text([beide])[1:3] == ["- Kette X", "- Kette Y"]
+
+    # (f) Fall mit `gruppe`, aber ohne Text zur Kennung, wird nie still weggelassen
+    kaputt = _e1_fall(41, [K1], {})
+    assert _e1_text([kaputt])[1] == "- #41 gemeinsame-ursache: Austritt PR 41"
+
+    # (g) `nr: 0` mit `kennung` (Stau, Vollstaendigkeit): Zeile wie bisher, kein Fehler
+    voll = {"kennung": "schlange-vollstaendigkeit:2026-12-09T00:00:00+00:00", "nr": 0, "gruppe": [], "meldung": {},
+            "grund": "schlange-vollstaendigkeit-unbekannt", "detail": "Nachholfenster ab 2026-12-09"}
+    assert _e1_text([voll])[1] == "- #0 schlange-vollstaendigkeit-unbekannt: Nachholfenster ab 2026-12-09"
+
+    # (h) Raeumungszeile hoechstens 300 Zeichen, Rest gezaehlt; kurze Zeile unveraendert
+    viele = [{"nr": 1000 + i} for i in range(200)]
+    # gekuerzt wird nur in Berichten mit den neuen Fall-Feldern, daher steht ein solcher Fall dabei
+    raeumung = [z for z in _e1_text([einzel], viele) if z.startswith("Geräumt:")]
+    assert len(raeumung) == 1 and len(raeumung[0]) <= ws.RAEUMUNG_ZEICHEN == 300
+    gezeigt = raeumung[0].count("#")
+    assert raeumung[0].endswith("… und %d weitere." % (200 - gezeigt)) and gezeigt > 20
+    assert _e1_text([], [{"nr": 5}, {"nr": 6}]) == ["Geräumt: #5, #6."]
+
+    # (i) 9d, voller Starter-Pfad: viele Schliessungen + neue Gruppe im selben Takt -> die Gruppenzeile
+    # steht im ERGEBNIS-Block (nicht in der "weggelassen"-Zaehlung); Raeumungszeile im Bericht <= 300.
+    f = Fake(ort, modell="nein", skript=_e1_daten(gruppe3, viele))
+    rc, ausgabe = lauf(ort, f)
+    assert rc == 0
+    block = ausgabe[ausgabe.index("ERGEBNIS · "):].splitlines()
+    assert "- " + GRUPPEN_TEXT in block
+    assert block.index("- " + GRUPPEN_TEXT) < next(i for i, z in enumerate(block) if z.startswith("Geräumt:"))
+    gespeichert = [z for z in f.laeufe[0]["body"].splitlines() if z.startswith("Geräumt:")]
+    assert len(gespeichert) == 1 and len(gespeichert[0]) <= 300
+    assert f.laeufe[0]["body"].count("Gruppe aus drei PRs") == 1
+    assert "melden 3" in f.laeufe[0]["body"]          # gezaehlt werden Faelle, nicht Zeilen
+
+
+def test_e1_klartext_alte_routinen_unveraendert():
+    """Bericht ohne `gruppe`/`meldung`: alte Reihenfolge, ungekuerzte Raeumungszeile (Stand 4e8a149150)."""
+    nummern = range(1000, 1100)
+    neue = [{"nr": 7, "grund": "ungesichert", "detail": "1 fremde Datei"}]
+    daten = dict(SKRIPT_AUS, melden=neue, geraeumt=[{"nr": n} for n in nummern],
+                 uebersprungen=[{"nr": 1301, "grund": "offen"}], warnungen=[{"nr": 8, "text": "w"}])
+    assert ws.klartext_bericht(daten, neue, 2) == "\n".join([
+        "Geräumt: " + ", ".join("#%d" % n for n in nummern) + ".",
+        "Übersprungen (kein Handlungsbedarf): #1301 offen.",
+        "Ungelöst, bitte ansehen (neu):",
+        "- #7 ungesichert: 1 fremde Datei",
+        "Bereits im letzten Bericht gemeldet (nicht erneut): 2 Fall/Fälle bleiben offen.",
+        "Warnungen: #8 w."])
+
+
+class SchlangeFake(Fake):
+    """Starter-Fake, dessen festes Skript das echte `worker_schlange` gegen eine Fake-Welt rechnet."""
+
+    def __init__(self, root, welt):
+        super().__init__(root, modell="nein")
+        self.welt, self.jetzt = welt, None
+
+    def git(self, *args):
+        if args[:1] == ("show",):
+            auftrag = Path(__file__).resolve().parents[1] / "docs" / "worker" / "schlange.md"
+            return auftrag.read_text(encoding="utf-8")
+        return super().git(*args)
+
+    def festes_skript(self, skript_pfad, nur_pruefen):
+        import test_worker_schlange as welt_tests
+        assert Path(skript_pfad).name == "worker_schlange.py"
+        bericht = welt_tests.takt(self.welt, self.jetzt, nur_pruefen)
+        return json.loads(json.dumps(dict(bericht, nur_pruefen=nur_pruefen)))
+
+
+def test_e1_prueflauf_ueber_starter_merkmal_stabil(ort):
+    """Echter Lauf, Prueflauf, echter Lauf ueber `starten`: das Faelle-Merkmal des Pruefberichts gleicht dem des
+    Vorberichts, der naechste echte Lauf meldet nur den neuen Austritt."""
+    import test_worker_schlange as sw
+    import worker_ablage
+    (ort / "scripts" / "worker_schlange.py").write_text("# x", encoding="utf-8")
+    welt = sw.Welt()
+    fake = SchlangeFake(ort, welt)
+
+    def starte(jetzt, nur_pruefen=False):
+        fake.jetzt, ausgabe = jetzt, []
+        rc = ws.starten("schlange", False, root=ort, main_root=ort, aussen=fake, heute=HEUTE,
+                        ausgabe=ausgabe.append, nur_pruefen=nur_pruefen)
+        assert rc == 0, ausgabe
+        body = fake.laeufe[-1]["body"]
+        return body, re.findall(r"<!-- worker-faelle: schlange .*? -->", body)
+
+    welt.austritt(3358, sw.JETZT - 20 * sw.MIN)
+    _, vor_merkmal = starte(sw.JETZT)
+    marke = worker_ablage.marke_lesen()
+    welt.austritt(3359, sw.JETZT + 10 * sw.MIN, tests=("tests/test_neu.py::test_n",))
+    pruef, pruef_merkmal = starte(sw.JETZT + 30 * sw.MIN, nur_pruefen=True)
+    assert len(vor_merkmal) == 1 and "austritt:3358:" in vor_merkmal[0]
+    assert pruef_merkmal == vor_merkmal
+    assert " · melden 0 · " in pruef and worker_ablage.marke_lesen() == marke
+    echt, echt_merkmal = starte(sw.JETZT + 60 * sw.MIN)
+    assert " · melden 1 · " in echt and "austritt:3358:" in echt_merkmal[0] and "austritt:3359:" in echt_merkmal[0]
+
+
+def test_e1_pruefe_ergebnis_neue_felder():
+    ok = _e1_daten([_e1_fall(1, [K1], {K1: "x"})])
+    ws.pruefe_ergebnis(dict(ok, schliessen=["a"], marke_bis="2026-12-10T10:00:00Z"))
+    ws.pruefe_ergebnis(ok)
+    for schlecht in ({"schliessen": "a"}, {"schliessen": [""]}, {"schliessen": [1]},
+                     {"marke_bis": "2026-12-10T10:00:00"}, {"marke_bis": "gestern"}, {"marke_bis": 5}):
+        with pytest.raises(ws.WorkerFehler):
+            ws.pruefe_ergebnis(dict(ok, **schlecht))
+    for schlecht in ({"gruppe": "K1"}, {"gruppe": [""]}, {"meldung": "text"}):
+        with pytest.raises(ws.WorkerFehler):
+            ws.pruefe_ergebnis(dict(ok, melden=[dict(_e1_fall(1), **schlecht)]))
+
+
+def test_e1_schliessen_und_marke_gehen_nur_im_bericht_pfad_in_die_ablage(ort):
+    import worker_ablage
+    offen = {"kennung": "stau:S1:2026-12-10T00:00:00+00:00", "nr": 0, "grund": "stau", "detail": "6 PRs"}
+    assert lauf(ort, Fake(ort, modell="nein", skript=_e1_daten([offen])))[0] == 0
+    assert worker_ablage.marke_lesen() is None
+    zu = dict(_e1_daten([]), schliessen=[offen["kennung"]], marke_bis="2026-12-10T10:00:00Z")
+    # Trockenlauf und Skriptfehler: keine Marke, keine Schliessung.
+    assert lauf(ort, Fake(ort, modell="nein", skript=dict(zu)), trocken=True)[0] == 0
+    assert lauf(ort, Fake(ort, modell="nein", skript=ws.WorkerFehler("kaputt")))[0] == ws.EXIT_FEHLSCHLAG
+    assert worker_ablage.marke_lesen() is None
+    assert [f["offen"] for f in worker_ablage.faelle_lesen("aufraeumen")] == [1]
+    # Echter Bericht: beides atomar mit der Ablage; die Felder stehen nicht im Klartext-Bericht.
+    f = Fake(ort, modell="nein", skript=dict(zu))
+    assert lauf(ort, f)[0] == 0
+    assert worker_ablage.marke_lesen() == "2026-12-10T10:00:00+00:00"
+    assert [x["offen"] for x in worker_ablage.faelle_lesen("aufraeumen")] == [0]
+    assert "marke_bis" not in f.laeufe[0]["body"] and "schliessen" not in f.laeufe[0]["body"]
+
+
+@pytest.mark.parametrize("text", ["MERGIFY_KEY=ATTRAPPE-KEIN-SCHLUESSEL-ATTRAPPE-KEIN-SCHLUESSEL",
+                                  "Fehler: MERGIFY_KEY: abc123",
+                                  "Bearer ATTRAPPE-KEIN-SCHLUESSEL-ATTRAPPE-KEIN-SCHLUESSEL"])
+def test_e1_fehlertext_schwaerzt_mergify_schluessel(text):
+    ausgabe, n = ws.fehlertext_schwaerzen("HTTP 401\n" + text + "\nEnde")
+    assert n >= 1 and "abc" not in ausgabe and "HTTP 401" in ausgabe and "Ende" in ausgabe
+    assert ws.fehlertext_schwaerzen("MERGIFY_KEY fehlt in der Umgebung") == ("MERGIFY_KEY fehlt in der Umgebung", 0)
+
+
 def test_w13_runde4_rueckfall_steht_vor_langem_modelltext():
     daten = {"melden": [{"nr": 0, "grund": "wackler-rueckfall", "detail": "t::a", "fix_commit": "abcdef123456",
                          "rueckfall_am": "2026-11-20T00:00:00Z", "lauf": 5},
@@ -807,3 +993,28 @@ def test_w13_runde4_rueckfall_steht_vor_langem_modelltext():
     assert zeilen[0].startswith("Rückfall nach Fix: t::a") and "Wiederholt rot" in zeilen[1]
     assert "Rückfall nach Fix" not in ws.feste_hinweise(daten, ohne_wackler=True)
     assert "Rückfall nach Fix" in ws.feste_hinweise(daten)
+
+
+def test_langfuse_sicherung_aufraeumen_null_anzahl_zwei(monkeypatch):
+    """#4402 E4: wochentlicher Takt -> Alters-Aufraeumen aus (0), nur die Anzahl-Regel (2) raeumt; Ablage fest G:."""
+    import shutil
+    import ks_paths
+    aufrufe = []
+
+    class Aussen:
+        letzte_zeilen = []
+        aeltere_zeilen = 0
+
+        def durchreichen(self, argv):
+            aufrufe.append(list(argv))
+            return 0
+
+    monkeypatch.delenv("KS_LANGFUSE_ABLAGE", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: "PWSH")
+    monkeypatch.setattr(ws, "_lauf_eintragen", lambda *a, **k: 0)
+    assert ws.langfuse_sicherung(Aussen()) == 0
+    aufruf = next(a for a in aufrufe if str(a[0]) == "PWSH")
+    assert aufruf[aufruf.index("-AufraeumenTage") + 1] == "0"
+    assert aufruf[aufruf.index("-AufbewahrenAnzahl") + 1] == "2"
+    assert aufruf[aufruf.index("-Ablage") + 1] == "G:/Sicherungen/langfuse" == ks_paths.langfuse_sicherung_ablage()
+

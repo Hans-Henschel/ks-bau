@@ -401,6 +401,36 @@ def test_dead_absturz_ist_laut_funde_nicht():
     lauf(Welt(rc_dead=1, err_dead=""))        # Exit 1 ohne stderr = Funde: normal
 
 
+SYNTAXWARNUNG = ("docs/x/scan2.py:4: SyntaxWarning: invalid escape sequence '\\{'\n"
+                 "  LIT = re.compile(SEP)\n"
+                 "docs/x/y.py:24: SyntaxWarning: invalid escape sequence '\\s'\n"
+                 "  print(1)\n")
+
+
+def test_dead_syntaxwarnung_ist_warnung():
+    b = lauf(Welt(rc_dead=1, err_dead=SYNTAXWARNUNG))
+    texte = [w["text"] for w in b["warnungen"]]
+    assert any("scan2.py:4: SyntaxWarning" in t for t in texte) and "  print(1)" in texte
+
+
+def test_dead_fremder_stderr_bleibt_abbruch():
+    with pytest.raises(wd.Abbruch, match="dead endete mit Exit 1"):
+        lauf(Welt(rc_dead=1, err_dead=SYNTAXWARNUNG + "Traceback (most recent call last):\n"))
+    with pytest.raises(wd.Abbruch, match="dead endete mit Exit 2"):
+        lauf(Welt(rc_dead=2, err_dead=SYNTAXWARNUNG))
+
+
+def test_dead_schliesst_docs_aus():
+    w = Welt()
+    lauf(w)
+    a = next(a for a in w.aufrufe if "dead" in a)
+    rx = re.compile(a[a.index("--exclude") + 1])
+    for pfad in ("docs/x/a.py", "tests/fixtures/c.py", _ARCHIV + "/d.py", "scripts/" + _ARCHIV + "/e.py"):
+        assert rx.search(pfad), pfad
+    for pfad in ("scripts/worker_deadcode.py", "tests/test_x.py", "scripts/docs_tool.py"):
+        assert not rx.search(pfad), pfad
+
+
 def test_dead_unlesbare_zeile_wird_warnung():
     b = lauf(Welt(dead=fix("dead.txt") + "etwas Unerwartetes\n"))
     assert {"text": "etwas Unerwartetes"} in b["warnungen"]

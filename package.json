@@ -1,8 +1,6 @@
 {
   "name": "ks-bau-werkzeuge",
   "private": true,
-  "description": "Nur Werkzeug-Abhaengigkeiten des Bau-Systems (kein Anwendungs-Code). Das opencode-Plugin schreibt Modell-Laeufe mit — ohne Installation greift der plugin-Eintrag in opencode.json wirkungslos.",
-  "dependencies": {
-    "@devtheops/opencode-plugin-otel": "^1.5.1"
-  }
+  "description": "Werkzeug-Manifest fuer den Paket-Pruefer. OpenCode 2.4.4 KS-Plugins laden SDK-frei. OTEL 1.5.1 und sein vollstaendiger V1-Paketbaum sind unter _archive/opencode-plugins-v1/ erhalten.",
+  "dependencies": {}
 }

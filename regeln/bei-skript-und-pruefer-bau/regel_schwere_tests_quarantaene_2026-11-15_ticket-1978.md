@@ -1,6 +1,6 @@
 ---
 name: Schwere Tests und Quarantäne — messen statt verbieten
-description: "[P2] Wer einen Test baut, nennt die Gesamtzeit; schwere Tests tragen eine Begründungs-Marke; was wir bewusst nicht tun (keine Pflicht-Listen, kein Laufzeit-Tor, kein Coverage-Zielwert)."
+description: "[P2] Wer einen Test baut, nennt die Gesamtzeit; schwere Tests tragen eine Begründungs-Marke; keine Pflicht-Listen, kein Laufzeit-Tor, kein Coverage-Zielwert."
 type: regel
 lagen:
   - Bei Skript- und Prüfer-Bau

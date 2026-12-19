@@ -1,6 +1,6 @@
 ---
 name: feedback-codex-baut-regel-war-plugin-regel
-description: "Es gibt keine Direktive „Codex darf nicht bauen“; nur der Plugin-/Subagent-Pfad wird nicht zum Bauen genutzt. Gebaut wird über den Bau-Adapter mit einem Werkzeug aus `CLIS`."
+description: "Es gibt keine Direktive „Codex darf nicht bauen\"; nur der Plugin-/Subagent-Pfad wird nicht zum Bauen genutzt, gebaut wird über den Bau-Adapter aus `CLIS`."
 metadata: 
   node_type: memory
   type: feedback

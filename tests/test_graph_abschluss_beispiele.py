@@ -67,6 +67,7 @@ _TESTS = str(Path(__file__).resolve().parent)
 if _TESTS not in sys.path:
     sys.path.insert(0, _TESTS)
 
+from _prozess import schreibe_bau_auftrag  # noqa: E402
 import graph_prototype_w_graph2 as gp  # noqa: E402
 import graph_starter as gs  # noqa: E402
 import ticket_sitzung as ts  # noqa: E402
@@ -332,7 +333,7 @@ def _graph_exit(umg, final_state, tmp_path):
 
     umg.mp.setattr(gp, "run", fake_run)
     task = tmp_path / "t_auftrag.md"
-    task.write_text("Auftrag", encoding="utf-8")
+    schreibe_bau_auftrag(task)
     prompt = tmp_path / "t_pruef.md"
     prompt.write_text("Pruefung", encoding="utf-8")
     argv = ["--welle-id", final_state["welle_id"], "--set-id", final_state["set_id"],
@@ -399,7 +400,7 @@ def _basis_starter_argv(tmp_path, ohne_claim=True):
     bau = tmp_path / "baum"
     (bau / "tests").mkdir(parents=True, exist_ok=True)
     task = tmp_path / "auftrag.md"
-    task.write_text("Auftrag", encoding="utf-8")
+    schreibe_bau_auftrag(task)
     prompt = tmp_path / "pruef.md"
     prompt.write_text("Pruefung", encoding="utf-8")
     # SYS-HELFER-FREIGABE-01 B.5 (E2): freigegebenes Bau-Modell (CLI opencode);

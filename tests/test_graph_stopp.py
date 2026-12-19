@@ -5,6 +5,7 @@ sich nicht durch einen einzigen Hüllen-Test belegen. Kein produktiver Lauf.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -477,6 +478,115 @@ def _ereignis_diagnose(pfade, erzeuger, pk):
     return "\n".join(zeilen)
 
 
+def _spur_diagnose(ordner, eltern, pk, signale):
+    """b6-Messspur und Prozesszustände, niemals ein Dateierzeuger-Beweis."""
+    zeilen = []
+
+    def fehler(schritt, exc):
+        zeilen.append(f"{schritt}: nicht lesbar ({type(exc).__name__}: {exc})")
+
+    try:
+        zeilen.append("Signal-Datei noch vorhanden" if (ordner / "spawn").exists()
+                      else "Signal-Datei nicht mehr vorhanden")
+    except Exception as exc:
+        fehler("Signal-Datei", exc)
+    try:
+        pid, handle, ticks = eltern
+        kopf = f"Eltern-Programm Ebene 1 PID {pid}: "
+        if ticks is None or pk._win_start_filetime(handle) != ticks:
+            zeilen.append(kopf + "nicht lesbar (Startidentität nicht bestätigt)")
+        else:
+            wert = pk._win_api()["k"].WaitForSingleObject(handle, 0)
+            zustand = {pk._WAIT_OBJECT_0: "beendet", pk._WAIT_TIMEOUT: "lebt"}.get(wert)
+            zeilen.append(kopf + (zustand + " (Startidentität bestätigt)" if zustand
+                                  else f"nicht lesbar (Warteergebnis {wert})"))
+    except Exception as exc:
+        fehler("Eltern-Programm Ebene 1", exc)
+
+    spur = ordner / "1.spur"
+    try:
+        eintraege = spur.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        eintraege = []
+        zeilen.append("Spur leer: Ebene 1 hat nichts aufgezeichnet (Datei fehlt)")
+    except Exception as exc:
+        fehler(str(spur), exc)
+        zeilen.append("Spur lückenhaft oder leer: Aufzeichnung nicht verfügbar")
+        return "\n".join(zeilen)
+    else:
+        if not eintraege:
+            zeilen.append("Spur leer: Ebene 1 hat nichts aufgezeichnet")
+    # Plan W14: 20 Anzeigezeilen (Eigenwert); alle Einträge zur Identität lesen.
+    jetzt = time.time()
+    kinder = {}
+    schritte = ("Signal gesehen", "Signal entfernt", "Kindstart angefordert", "gestartete Nummer")
+    gruppen = {signal: set() for signal in range(1, signale + 1)}
+    for index, eintrag in enumerate(eintraege):
+        signal = re.search(r"; Signal (\d+)$", eintrag)
+        if signal and int(signal[1]) in gruppen:
+            for schritt in schritte:
+                if re.match(r"\S+ 1 " + re.escape(schritt) + r"\b", eintrag):
+                    gruppen[int(signal[1])].add(schritt)
+        if index < 20:
+            try:
+                alter = jetzt - float(eintrag.split()[0])
+                zeilen.append(f"{eintrag} (Alter ungefähr {alter:.3f} s)")
+            except (ValueError, IndexError) as exc:
+                zeilen.append(eintrag)
+                fehler("Spur-Zeitstempel", exc)
+        treffer = re.search(r"gestartete Nummer (\d+) \(Starter oder Kind, Zuordnung offen\) gestartet; FILETIME (\d+|unbekannt)", eintrag)
+        if treffer:
+            pid = int(treffer[1])
+            kinder[pid] = int(treffer[2]) if treffer[2] != "unbekannt" else None
+    if len(eintraege) > 20:
+        zeilen.append(f"… {len(eintraege) - 20} weitere Zeilen nicht gezeigt")
+    for signal, vorhanden in gruppen.items():
+        fehlend = [schritt for schritt in schritte if schritt not in vorhanden]
+        if fehlend:
+            gruppe = "Signal-Gruppe fehlt; " if not vorhanden else ""
+            zeilen.append(f"Spur lückenhaft oder leer: Signal {signal}: {gruppe}"
+                          + "fehlende Schritte: " + ", ".join(fehlend))
+    for pid, ticks in kinder.items():
+        kopf = f"gestartete Nummer {pid} (Starter oder Kind, Zuordnung offen): "
+        if ticks is None:
+            zeilen.append(kopf + "Kind-Identität unbekannt")
+            continue
+        handle = None
+        try:
+            api = pk._win_api()
+            # Nur der folgende Öffnungsversuch darf den Diagnosefehler liefern;
+            # ein fehlender Griff ohne API-Fehler erbt keinen alten LastError.
+            api["c"].set_last_error(0)
+            handle = pk._win_handle(pid, pk._PROCESS_QUERY_LIMITED_INFORMATION | pk._SYNCHRONIZE)
+            code = api["c"].get_last_error() if not handle else None
+            if not handle:
+                if code not in (0, 87):
+                    zeilen.append(kopf + f"nicht abfragbar (Win32-Fehler {code})")
+                else:
+                    zeilen.append(kopf + "Prozess nicht mehr vorhanden; frühere Identität nicht erneut prüfbar")
+                continue
+            frisch = pk._win_start_filetime(handle)
+            if frisch is None:
+                zeilen.append(kopf + "nicht lesbar (Startzeit nicht verfügbar)")
+            elif frisch != ticks:
+                zeilen.append(kopf + "Nummer neu vergeben (Startzeit weicht ab)")
+            else:
+                wert = api["k"].WaitForSingleObject(handle, 0)
+                zustand = {pk._WAIT_OBJECT_0: "beendet (per Handle bestätigt)",
+                           pk._WAIT_TIMEOUT: "lebt (Startzeit passt)"}.get(wert)
+                zeilen.append(kopf + (zustand or f"nicht lesbar (Warteergebnis {wert})"))
+        except Exception as exc:
+            fehler(f"gestartete Nummer {pid} (Starter oder Kind, Zuordnung offen)", exc)
+        finally:
+            if handle:
+                try:
+                    if not api["k"].CloseHandle(handle):
+                        zeilen.append(kopf + f"CloseHandle nicht lesbar (Win32-Fehler {api['c'].get_last_error()})")
+                except Exception as exc:
+                    fehler(f"gestartete Nummer {pid} (Starter oder Kind, Zuordnung offen) CloseHandle", exc)
+    return "\n".join(zeilen)
+
+
 def _warte(funktion, diagnose=None):
     ende = time.perf_counter() + _TEST_KAPPE_S
     while True:
@@ -820,15 +930,52 @@ def test_b6_kinder_waehrend_stopp(dummy, monkeypatch, record_property):
     # zuverlässig NACH den Snapshot, aber VOR den ersten Kill (kein Schlaf-Raten).
     quelle = _DUMMY.replace(
         "while True:\n    print",
-        """zaehler = 3
+        """def _spur(text):
+    try:
+        with (ordner / (str(ebene) + '.spur')).open('a', encoding='utf-8') as f:
+            f.write(f'{time.time():.3f} {ebene} {text}; Signal {zaehler - 2}\\n')
+    except OSError:
+        # Systemgrenze: fehlende Schritte meldet die Test-Auswertung ausdrücklich.
+        pass
+
+zaehler = 3
 while True:
     if ebene == 1 and (ordner / 'spawn').exists():
-        (ordner / 'spawn').unlink()
-        subprocess.Popen([sys.executable, __file__, str(ordner), str(zaehler), sys.argv[3]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        _spur('Signal gesehen')
+        try:
+            (ordner / 'spawn').unlink()
+        except Exception as exc:
+            _spur(f'entfernen: {type(exc).__name__}: {exc}; winerror {getattr(exc, "winerror", None)}')
+            raise
+        _spur('Signal entfernt')
+        _spur('Kindstart angefordert')
+        try:
+            kind = subprocess.Popen([sys.executable, __file__, str(ordner), str(zaehler), sys.argv[3]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        except Exception as exc:
+            _spur(f'Kind starten: {type(exc).__name__}: {exc}; winerror {getattr(exc, "winerror", None)}')
+            raise
+        if kind is None:
+            del kind
+            _spur('Kind starten: kein Prozess-Objekt, keine Kind-Nummer')
+        else:
+            pid = kind.pid
+            ticks = None
+            grund = ''
+            try:
+                ticks = pk._win_start_filetime(int(kind._handle))
+                if ticks is None:
+                    grund = '; Kind-Identität unbekannt: Startzeit nicht lesbar'
+            except Exception as exc:
+                grund = f'; Kind-Identität unbekannt: {type(exc).__name__}: {exc}'
+            finally:
+                del kind
+            _spur(f'gestartete Nummer {pid} (Starter oder Kind, Zuordnung offen) gestartet; FILETIME {ticks if ticks is not None else "unbekannt"}{grund}')
         zaehler += 1
     print""")
     (dummy.tmp / "dummy.py").write_text(quelle, encoding="utf-8")
-    _q, pfad, _ebenen = dummy.starten()
+    _q, pfad, ebenen = dummy.starten()
+    eltern_pid = ebenen[1]["pid"]
+    eltern_handle, eltern_ticks = dummy.handles[eltern_pid]
     original = dummy.pk._win_prozessliste
     erster = True
 
@@ -847,7 +994,9 @@ while True:
                         return None
 
                 kind = _warte(bereit, lambda: _ereignis_diagnose(
-                    [dummy.tmp / f"{nummer}.json"], {}, dummy.pk))
+                    [dummy.tmp / f"{nummer}.json"], {}, dummy.pk) + "\n" + _spur_diagnose(
+                        dummy.tmp, (eltern_pid, eltern_handle, eltern_ticks), dummy.pk,
+                        nummer - 2))
                 dummy.festhalten(kind["pid"], kind["start"])
         return liste
 

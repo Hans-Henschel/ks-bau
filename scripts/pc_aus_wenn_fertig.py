@@ -55,6 +55,11 @@ SITZUNGSALTER = 60 * 60
 # mit diesem Namensteil ist ein Wegwerf-Lauf (Headless-Läufe in AppData\Local\Temp); er schreibt
 # keine Fertig-Marke und zählt nicht als Sitzung. Laufende Starter blockieren über ARBEIT.
 WEGWERF_TEIL = '-appdata-local-temp-'
+# E5b (BAUPLAN GL-19, Bau-Schritt 1): liegt TEMP auf D:\Temp, heisst der Projektordner eines Wegwerf-Laufs
+# `D--Temp-...` (Claude kodiert den Pfad mit `--` fuer `:\`). Wert `d--temp-` nur am Namensanfang
+# (kleingeschrieben verglichen) · Quelle: Plan E5b und Muster `C--Users-x-AppData-Local-Temp-...` in den Tests ·
+# Konsequenz: Laeufe unter D:\Temp zaehlen nicht als Sitzung; echte Repos auf D: (`D--00-AI-...`) bleiben Sitzungen.
+WEGWERF_ANFANG = ('d--temp-',)
 # E1c (Plan-Beleg): gobias_messung.py (ks_pr2m/ks_pruefreihe2) und holdout_probe.py (ks_holdout)
 # starten Wegwerf-Läufe ohne eigenen gegencheck.py-Prozess; sie blockieren, solange sie laufen.
 TOLERANZ = 5  # 5 s · T, M1 0 s + BAUCH-Puffer · spätere Aktivität blockiert.
@@ -123,7 +128,7 @@ class Verlaeufe(list):
 def verlaeufe_finden(ordner):
     """Nur projects/<projekt>/*.jsonl und <sid>/subagents/*.jsonl; nur Metadaten.
 
-    Wegwerf-Ordner (Name enthält WEGWERF_TEIL) liefern nichts und werden gezählt.
+    Wegwerf-Ordner (Name enthält WEGWERF_TEIL oder beginnt mit WEGWERF_ANFANG) liefern nichts und werden gezählt.
     aktivitaet_mtime = max(Hauptdatei, Subagent-Dateien); haupt_mtime allein für die
     Regel „Haupt-Verlauf später als Marke + T“.
     """
@@ -132,7 +137,8 @@ def verlaeufe_finden(ordner):
         for projekt in projekte:
             if not projekt.is_dir(follow_symlinks=False):
                 continue
-            if WEGWERF_TEIL in projekt.name.lower():
+            name = projekt.name.lower()
+            if WEGWERF_TEIL in name or name.startswith(WEGWERF_ANFANG):
                 ergebnis.uebersprungen += 1
                 continue
             with os.scandir(projekt.path) as dateien:

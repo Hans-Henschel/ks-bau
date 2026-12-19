@@ -14,6 +14,8 @@
 # schreibt; die Langfuse-Strecke liest sie und kopiert sie nach `langfuse.*`
 # (Abbau dieses Namensraums nur ueber Weg H2, geparkt).
 # Kein Eigenbau — eine Konfigurationsdatei fuer ein fremdes Programm.
+# Jede Spur traegt ausserdem den Rechnernamen (`host.name`, GL-21 W2), damit
+# Spuren von mehreren Rechnern im selben Langfuse unterscheidbar sind.
 #
 # WER SIE LIEST: das installierte Programm
 #   otelcol-contrib v0.158.0; scripts/otel_collector.py _exe() loest den
@@ -209,6 +211,47 @@ processors:
         from_attribute: langsmith.metadata.anlass
         action: upsert
 
+  # E2 (#3583): einheitlicher Listenpreis-Gegenwert statt Plugin-Kosten.
+  # Quelle: installiertes opencode-plugin-otel 1.5.1, dist/index.js
+  # :71235/:71241 (llm.cost.total, cost_usd), :71058 (session.total_cost_usd),
+  # nachgemessen in docs/belege/3583/e2_vorab_messung.md. Erst sichern, dann
+  # entfernen; Langfuse rechnet aus E1-Definitionen. Rueckweg: Regel entfernen
+  # (auch aus der Strecke), wenn Live-Abnahme die Reissleine ausloest.
+  transform/opencode_kosten:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["langfuse.observation.metadata.plugin_kosten"], span.attributes["llm.cost.total"]) where IsMatch(span.name, "^opencode\\.") and span.attributes["llm.cost.total"] != nil
+      - set(span.attributes["langfuse.observation.metadata.plugin_kosten"], span.attributes["session.total_cost_usd"]) where IsMatch(span.name, "^opencode\\.") and span.attributes["llm.cost.total"] == nil and span.attributes["session.total_cost_usd"] != nil
+      - set(span.attributes["langfuse.observation.metadata.plugin_kosten"], span.attributes["cost_usd"]) where IsMatch(span.name, "^opencode\\.") and span.attributes["llm.cost.total"] == nil and span.attributes["session.total_cost_usd"] == nil and span.attributes["cost_usd"] != nil
+      - delete_key(span.attributes, "llm.cost.total") where IsMatch(span.name, "^opencode\\.")
+      - delete_key(span.attributes, "cost_usd") where IsMatch(span.name, "^opencode\\.")
+      - delete_key(span.attributes, "session.total_cost_usd") where IsMatch(span.name, "^opencode\\.")
+      # Plugin 1.5.1 :71183/:71228-71232: prompt ist OHNE Cache,
+      # prompt_details.cache_read/cache_write sind eigene Zahlen. Langfuse
+      # usage.rs zieht beide von input ab: vorher die volle Eingabe bilden.
+      # Nur bei allen drei Werten, keine Naeherung bei fehlenden Angaben.
+      # Keine gen_ai-Kopie: Langfuse liest diese OpenInference-Namen direkt.
+      - set(span.attributes["llm.token_count.prompt"], span.attributes["llm.token_count.prompt"] + span.attributes["llm.token_count.prompt_details.cache_read"] + span.attributes["llm.token_count.prompt_details.cache_write"]) where IsMatch(span.name, "^opencode\\.") and span.attributes["llm.token_count.prompt"] != nil and span.attributes["llm.token_count.prompt_details.cache_read"] != nil and span.attributes["llm.token_count.prompt_details.cache_write"] != nil
+
+  # E2: pi meldet input bereits INKLUSIVE Cache. Numerische SDK-Metadaten
+  # statt input_token_details (Python-dict als Text, kein JSON). Langfuse
+  # usage.rs GENERIC_USAGE/normalize_generic_usage liest diese gen_ai-Arten
+  # und zieht sie von input ab. Kein weiterer Aufschlag fuer pi.
+  transform/pi_cache:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["gen_ai.usage.cache_read_input_tokens"], span.attributes["langsmith.metadata.ks_cache_read"]) where span.name == "cli_adapter.verbrauch" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "pi" and span.attributes["langsmith.metadata.ks_cache_read"] != nil
+      - set(span.attributes["gen_ai.usage.cache_creation_input_tokens"], span.attributes["langsmith.metadata.ks_cache_creation"]) where span.name == "cli_adapter.verbrauch" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "pi" and span.attributes["langsmith.metadata.ks_cache_creation"] != nil
+
+  # Welle D: Adapter meldet opencode-Eingabe bereits INKLUSIVE Cache.
+  # Nur die neue Verbrauchs-Generation; Plugin-, Claude- und pi-Spuren
+  # bleiben unveraendert. Kein erneuter Eingabe-Aufschlag.
+  transform/opencode_cache:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["gen_ai.usage.cache_read_input_tokens"], span.attributes["langsmith.metadata.ks_cache_read"]) where span.name == "cli_adapter.verbrauch" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "opencode" and span.attributes["langsmith.metadata.ks_cache_read"] != nil
+      - set(span.attributes["gen_ai.usage.cache_creation_input_tokens"], span.attributes["langsmith.metadata.ks_cache_creation"]) where span.name == "cli_adapter.verbrauch" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "opencode" and span.attributes["langsmith.metadata.ks_cache_creation"] != nil
+
   # E1d (W-LANGSTACK-E1D): RESOURCE-Merkmale an die Spuren heften. Die Regie-
   # Sitzung im opencode-Zweig setzt `ks.set`/`ks.rolle` per
   # OTEL_RESOURCE_ATTRIBUTES am Sitzungs-Prozess — ein attributes-Prozessor
@@ -304,13 +347,28 @@ processors:
 
   # E4 (W-LANGFUSE-DOPPEL-1): Langfuse zieht Cache von `input` ab, Claude meldet
   # `input` OHNE Cache (Bauplan B3:349) -> Eingabe erschiene als 0. Deshalb
-  # `input = input + cache_read + cache_creation`, NUR in der Strecke `traces/langfuse`.
+  # `input = input + cache_read + cache_creation`, NUR fuer claude_code.*
+  # in der Strecke `traces/langfuse`; pi meldet input bereits inklusive Cache.
   # Nur wenn alle drei Werte da sind; fehlt einer, bleibt die rohe Zahl
   # stehen (keine stille Naeherung).
   transform/cache_input:
     error_mode: ignore
     trace_statements:
-      - set(span.attributes["gen_ai.usage.input_tokens"], span.attributes["gen_ai.usage.input_tokens"] + span.attributes["gen_ai.usage.cache_read_input_tokens"] + span.attributes["gen_ai.usage.cache_creation_input_tokens"]) where span.attributes["gen_ai.usage.input_tokens"] != nil and span.attributes["gen_ai.usage.cache_read_input_tokens"] != nil and span.attributes["gen_ai.usage.cache_creation_input_tokens"] != nil
+      - set(span.attributes["gen_ai.usage.input_tokens"], span.attributes["gen_ai.usage.input_tokens"] + span.attributes["gen_ai.usage.cache_read_input_tokens"] + span.attributes["gen_ai.usage.cache_creation_input_tokens"]) where IsMatch(span.name, "^claude_code\\.") and span.attributes["gen_ai.usage.input_tokens"] != nil and span.attributes["gen_ai.usage.cache_read_input_tokens"] != nil and span.attributes["gen_ai.usage.cache_creation_input_tokens"] != nil
+
+  # GL-21 W2 (Ticket #3586): Rechner-Kennung. Jede Spur, die ueber den Sammler
+  # laeuft, bekommt als Resource-Merkmal `host.name` den Namen des Rechners.
+  # Wert: `detectors: [system]` + `hostname_sources: [os]` · Quelle: Vergleichslauf
+  # 2026-12-10 mit otelcol-contrib v0.158.0 (`host.name` = Betriebssystem-Name,
+  # unabhaengig von DNS/Tailscale; `otelcol validate` rc 0) · Konsequenz: ein vom
+  # Sender gesetzter `host.name` wird ueberschrieben (gewollt: der Rechner ist die
+  # Wahrheit). Langfuse zeigt ihn unter `metadata.resourceAttributes`, laut
+  # Langfuse-Doku nicht filterbar. Bau-Graph und Experimente senden direkt und
+  # laufen nicht ueber den Sammler.
+  resource_detection/rechner:
+    detectors: [system]
+    system:
+      hostname_sources: [os]
 
   # Vorgabewerte — buendelt die Spuren zu Sende-Bloecken.
   batch: {}
@@ -361,5 +419,5 @@ service:
       # Baum); Huellen-Umschreiben MUSS VOR `attributes/langfuse_ks` stehen
       # (Vertrags-Reihenfolge). `transform/waise` bleibt nur fuer Spuren
       # ohne Faden.
-      processors: [attributes/gen_ai, attributes/ks, transform/ks_resource, transform/huelle, transform/baum, transform/waise, attributes/langfuse_ks, transform/cache_input, batch]
+      processors: [attributes/gen_ai, attributes/ks, transform/ks_resource, transform/huelle, transform/baum, transform/waise, attributes/langfuse_ks, transform/opencode_kosten, transform/pi_cache, transform/opencode_cache, transform/cache_input, resource_detection/rechner, batch]
       exporters: [otlphttp/langfuse]

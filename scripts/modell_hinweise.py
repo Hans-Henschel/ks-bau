@@ -1,7 +1,8 @@
 """W3-E2 (#3451): nur Anzeige, nie Umordnung oder Ausschluss; E6 bleibt ausser Umfang.
 
 Ablage: modell_hinweise.json ueber ablage_zustand (Schloss, atomar, fail-soft).
-Schema der eintraege: stand, lauf_um, von, bis, min_faelle, hinweise. Jeder Hinweis enthaelt
+Schema der eintraege: stand, lauf_um, von, bis, min_faelle, hinweise, optional zellen.
+Zellen enthalten modell, rolle, engine_rolle, aufgabenart, k, n, von, bis. Jeder Hinweis enthaelt
 art, modell, rolle, engine_rolle, aufgabenart, k, n, von, bis und gegen (Liste aus
 modell, quote, von, bis, n). Jeder Schreiblauf ersetzt den gesamten Inhalt.
 """
@@ -53,9 +54,23 @@ def berechne(zellen, min_faelle):
     return hinweise
 
 
-def schreibe(hinweise, stand, von, bis, min_faelle, melder=None, lauf_um=None):
+def zellen_fuer_datei(zellen):
+    """E19c 11.14.2: alle bewerteten Pruefer-Zellen, auch unter min_faelle.
+
+    Wilson-Bereiche unveraendert aus dem Bericht; ohne Fall keine Quote.
+    """
+    return [{"modell": z["modell"], "rolle": z["rolle"],
+             "engine_rolle": ENGINE_ROLLE[z["rolle"]], "aufgabenart": z["aufgabenart"],
+             **{f: z["trefferquote"][f] for f in ("k", "n", "von", "bis")}}
+            for z in sorted(zellen, key=lambda z: (z["rolle"], z["aufgabenart"], z["modell"]))
+            if z["rolle"] in ENGINE_ROLLE and z["trefferquote"]["n"] >= 1]
+
+
+def schreibe(hinweise, stand, von, bis, min_faelle, melder=None, lauf_um=None, zellen=None):
     """Ersetzt alle Eintraege unter dem Ablage-Schloss; Schreibfehler bleiben laut.
 
+    zellen (E19c): optional additive Liste; None schreibt wie bisher ohne Feld.
+    Jeder Lauf ersetzt auch alte Zellen, statt sie zu uebernehmen.
     lauf_um (#3483) | Wert: ISO-Zeitpunkt mit Zone, ohne Parameter
     datetime.now(timezone.utc) auf Sekunden | Quelle: Cockpit braucht die Lauf-Uhrzeit fuer
     das Alter der Datei | Folge: `stand` bleibt das Datum der Hinweis-Zeile, `lauf_um` kommt
@@ -65,7 +80,8 @@ def schreibe(hinweise, stand, von, bis, min_faelle, melder=None, lauf_um=None):
         lauf_um = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return ablage_zustand.aendere(
         DATEI, lambda _alt: {"stand": stand, "lauf_um": lauf_um, "von": von, "bis": bis,
-                             "min_faelle": min_faelle, "hinweise": hinweise}, melder)
+                             "min_faelle": min_faelle, "hinweise": hinweise,
+                             **({"zellen": zellen} if zellen is not None else {})}, melder)
 
 
 def _quote(q):

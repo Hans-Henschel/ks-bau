@@ -1,6 +1,6 @@
 ---
 name: Plan-Doc-Skelett erst ziehen — grüne Tore heißen nicht formgerecht
-description: Pläne (Hauptplan, Wellen-Bauplan) werden NIE freihand geschrieben — erst `gate_vorflug.py skelett` ziehen und die Form beim Schreiben nach der Vorlage abarbeiten, Form-Quelle ist `regeln/vorlage_bauplan_header.md`; die automatischen Prüfer (Bau-Start-Gate, Doc-Tor, Plan-Wächter) prüfen nur einen Teil der Form.
+description: "Haupt- und Wellen-Pläne nie freihand: erst `gate_vorflug.py skelett` ziehen, Form nach `regeln/vorlage_bauplan_header.md`; Prüfer prüfen nur Teile der Form."
 lagen:
   - Bei Plan-Doc-Pflege (Bauplan, Konzept, Memo)
 bindung: P1

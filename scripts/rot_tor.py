@@ -36,8 +36,9 @@ def rot_tor_pruefen(repo, base, head):
                      basis.stdout.strip(), str(head)], repo)
         if diff.returncode != 0:
             return 3, f"Infrastruktur: nicht pruefbar: git diff: {diff.stdout} {diff.stderr}"
-        if not any(path and not path.startswith(("tests/", "docs/"))
-                   and Path(path).suffix != ".md"
+        if not any(path and (path.endswith(".prev.py") or
+                            (not path.startswith(("tests/", "docs/"))
+                             and Path(path).suffix != ".md"))
                    for path in diff.stdout.split("\0")):
             return 0, "Rot-Tor: nur Papier (.md) geändert, nicht anwendbar"
         result = _run([
@@ -59,12 +60,14 @@ def rot_tor_pruefen(repo, base, head):
             or type(report.get("exit_code")) is not int
             or report["exit_code"] != result.returncode
             or not isinstance(report.get("message"), str)
-            or not report["message"].strip()):
+            or not report["message"].strip()
+            or ("art" in report and not isinstance(report["art"], str))):
         return 3, f"Infrastruktur: nicht pruefbar: widerspruechlicher Rot-Pruefer-Bericht: {report!r}"
     message = report["message"]
     if result.returncode == 3:
-        message = "Infrastruktur: nicht pruefbar: " + message.removeprefix("nicht pruefbar: ")
-    elif result.returncode == 2:
+        prefix = "Umgebung" if report.get("art") == "kopf-uebersprungen" else "Infrastruktur"
+        message = prefix + ": nicht pruefbar: " + message.removeprefix("nicht pruefbar: ")
+    elif result.returncode == 2 and report.get("art") not in {"kopf-rot", "sicherungskopie"}:
         message += "; Ausnahme bei gleichem Verhalten: Verhaltensgleich: <Grund> in einer Commit-Nachricht"
     return result.returncode, message
 

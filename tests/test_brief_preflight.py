@@ -213,6 +213,7 @@ def test_brief_skelett_eight_sections():
 
 _GOOD_BRIEF = (
     bp.PI_HELFER_STARTSATZ + "\n\n"
+    "Rechnerlast/Zeit: entfällt, weil Form-Fixture ohne Rechenlauf\n"
     "Testliste: entfällt, weil Form-Fixture\n"
     "Testgrenzen: entfällt, weil kein Bau\n"
     "## Auftrag\nX\n\n## CWD-Konvention\nY\n\n## Kontext\nZ\n\n"
@@ -438,6 +439,7 @@ def test_brief_skelett_traegt_beispiel_block_und_satz():
 # blockt ohne Beispiel-Block UND ohne Ausnahme-Zeile mit Grund.
 _GOOD_E5_BRIEF = (
     bp.PI_HELFER_STARTSATZ + "\n\n"
+    "Rechnerlast/Zeit: entfällt, weil Form-Fixture ohne Rechenlauf\n"
     "Testliste: entfällt, weil Form-Fixture\n"
     "Testgrenzen: entfällt, weil kein Bau\n"
     "## CWD-Konvention\nCWD = der Welle-Worktree, im Bericht bestaetigt.\n\n"
@@ -985,6 +987,7 @@ def _p19_brief_text(block_zeilen=None, entfaellt=None, satz=True):
     teile = [
         bp.PI_HELFER_STARTSATZ + "\n\n",
         "## Auftrag\nX\n\n",
+        "Rechnerlast/Zeit: entfällt, weil Form-Fixture ohne Rechenlauf\n",
         "Testliste: entfällt, weil Form-Fixture\n",
         "Testgrenzen: entfällt, weil kein Bau\n",
         "## CWD-Konvention\nY\n\n",
@@ -1458,3 +1461,35 @@ def test_ort_mockup_check_sucht_unter_papier_root(tmp_path, monkeypatch):
     modul = frisch(monkeypatch, "scripts/brief_preflight.py")
     rc, text = modul.mockup_check(str(code), "W-ORT-1", None)
     assert rc == 0 and "FOUND" in text and "W-ORT-1_shoot.md" in text
+
+
+# --- GL-37 #4261: Pflichtzeile Rechnerlast/Zeit ---
+def test_bauer_slices_rechnerlast_zeit_nicht_im_bericht_format():
+    """Das Feld gehoert zur Gruppe Auftrag; ein Bericht traegt es nicht."""
+    assert bp.TEST_PFLICHT_FELDER[-1] == "Rechnerlast/Zeit"
+    bericht = ("Testliste: entfällt, weil kein neuer Test\n"
+               "Testgrenzen: entfällt, weil kein Verhalten\n"
+               "Nicht belegt: keine\n"
+               "Nächstliegender vorhandener Test: entfällt, weil kein neuer Test\n"
+               "Rückverfolgung: entfällt, weil kein neuer Test\n")
+    rc, errors = bp.bericht_check(bericht)
+    assert rc == 0, errors
+    auftrag = ("## Auftrag\nTestliste: entfällt, weil x\nTestgrenzen: entfällt, weil x\n"
+               "Rückverfolgung: entfällt, weil x\n\n## Bericht-Format\n"
+               "Nicht belegt: keine\nTestliste: entfällt, weil x\nTestgrenzen: entfällt, weil x\n"
+               "Nächstliegender vorhandener Test: entfällt, weil x\n"
+               "Rückverfolgung: entfällt, weil x\n")
+    fehler = bp._brief_test_feld_fehler(auftrag)
+    assert any("Auftrag: Pflichtzeile fehlt oder leer: Rechnerlast/Zeit:" in e for e in fehler)
+    assert not any(e.startswith("Bericht-Format:") and "Rechnerlast" in e for e in fehler)
+    mit = auftrag.replace("## Auftrag\n", "## Auftrag\nRechnerlast/Zeit: entfällt, weil kein Rechenlauf\n")
+    assert bp._brief_test_feld_fehler(mit) == []
+    platz = auftrag.replace("## Auftrag\n", "## Auftrag\nRechnerlast/Zeit: <Wert>\n")
+    assert any("Rechnerlast/Zeit" in e for e in bp._brief_test_feld_fehler(platz))
+
+
+def test_bauer_selftest_fixture_values_traegt_rechnerlast_zeit(capsys):
+    """Der Selbsttest laeuft mit dem neuen Feld gruen (kein Geruest-Platzhalter im guten Brief)."""
+    assert "Rechnerlast/Zeit:" in bp.BRIEF_SKELETT_SEKTIONEN
+    rc = bp.run_selftest()
+    assert rc == 0, capsys.readouterr().out

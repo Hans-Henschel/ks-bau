@@ -1,6 +1,6 @@
 # ruff: noqa: F811  (Fixture `lauf` kommt per Import, Tests nennen sie als Argument)
-"""SYS-EINWAND-TRIAGE-01 W2-1: der Graph endet bei offenen Pruef-Hinweisen als
-Teil-Ende vor `abschluss_node` (Exit 0, kein Halt) und landet nicht selbst.
+"""SYS-PRUEFER-LANDESICHTUNG: Hinweise sichern, dann landen; unlesbar sperrt.
+Hans-Entscheid 2026-12-10 (#575 Punkt 2) loest W2-1 ab.
 
 Plan-Tests (a)-(g) aus `BAUPLAN_SYS-EINWAND-TRIAGE-01.md` (Archiv), Abschnitt W2-1.
 Echte `gp.main`-Laeufe im Wegwerf-Ticket-Ordner; Modelle/Pruefer sind Attrappe.
@@ -66,16 +66,59 @@ def _teil_ende_vor_landung(rig, code, meldung, spur):
     assert "--von landung" in meldung
 
 
-# (a) GO mit Hinweisen -> Teil-Ende, Exit 0, nicht gelandet
-def test_a_hinweise_offen_endet_vor_abschluss(lauf, tmp_path, monkeypatch, spur,
-                                              capsys):
+@pytest.fixture(autouse=True)
+def _hinweis_versand_grenze(monkeypatch, tmp_path):
+    """Nur gh und Lauf-Identitaet attrappieren, Text und Datei-Versand bleiben echt."""
+    # Die Lauf-ID nur fuer den neuen Schreiber injizieren: andere Stationen
+    # behalten den Direktlauf-Vertrag des vorhandenen Rigs. Kein fremdes Tor
+    # wird ersetzt. Auf dem RED-Stand fehlt der Schreiber noch.
+    if hasattr(gp, "_hinweis_kommentar_schreiben"):
+        echt = gp._hinweis_kommentar_schreiben
+
+        def mit_lauf(state):
+            with monkeypatch.context() as m:
+                m.setattr(gp._pruef_zeilen, "lauf_aus_stdout", lambda stream:
+                          ("lauf-test", str(tmp_path / "lauf.log")))
+                return echt(state)
+
+        monkeypatch.setattr(gp, "_hinweis_kommentar_schreiben", mit_lauf)
+        return echt
+
+
+
+# T2: GO mit Hinweisen -> bestaetigter Kommentar VOR Landung
+# Hans-Entscheid 2026-12-10 (#575 Punkt 2) loest W2-1 ab.
+def test_a_hinweise_gesichert_landet(lauf, tmp_path, monkeypatch, spur,
+                                    capsys):
+    """Beispiel 1 (Bauplan SYS-PRUEFER-LANDESICHTUNG): Audit GO mit Hinweisen landet nach bestätigtem Kommentar."""
     stdout = _audit_stdout(router_lektuere_noetig=True)
     daten = json.loads(stdout)
-    daten["findings"][0]["hinweise"] = ["Rand-Hinweis eins"]
-    rig, code, meldung = _voll_lauf(tmp_path, monkeypatch, spur, capsys,
-                                    json.dumps(daten))
-    _teil_ende_vor_landung(rig, code, meldung, spur)
-    assert "Hinweise offen: 1" in rig.final[0]["hinweis_teil_ende"]
+    from pathlib import Path
+    import ticket_sitzung
+    daten["findings"][0]["hinweise"] = ["Rand-Hinweis eins", "Rand-Hinweis zwei"]
+    kommentare = []
+    echt_gh = ticket_sitzung._gh
+
+    def gh(*args):
+        if args[:2] != ("issue", "comment") or "--body-file" not in args:
+            return echt_gh(*args)
+        text = Path(args[-1]).read_text(encoding="utf-8")
+        if not text.startswith("Prüfer-Hinweise ungesichtet"):
+            return echt_gh(*args)
+        kommentare.append(text)
+        spur.aufrufe.append(("hinweis-kommentar", args))
+        return "https://github.com/test/repo/issues/4711#issuecomment-123"
+
+    monkeypatch.setattr(ticket_sitzung, "_gh", gh)
+    rig = _rig(tmp_path, monkeypatch, spur, antwort=_mit_audit(json.dumps(daten)))
+    code = gp.main(_argv(rig, "--konzept-doc", PLAN_DOC,
+                         "--hauptplan-doc", PLAN_DOC, "--uebergabe-schreiben"))
+    meldung = _stderr(capsys)
+    assert code == 0, meldung
+    assert rig.final[0]["abschluss_ergebnis"] == "gelandet"
+    assert spur.etiketten().index("hinweis-kommentar") < spur.etiketten().index("landen")
+    assert len(kommentare) == 1
+    assert "Hinweis 2/2" in kommentare[0]
 
 
 # (b) GO ohne Hinweise -> Landung wie heute
@@ -120,7 +163,7 @@ def test_e_unlesbarer_bericht_endet_vor_abschluss(lauf, tmp_path, monkeypatch,
 @pytest.mark.parametrize("report", [None, "text", ["liste"], 0])
 def test_e_route_bericht_fehlt_oder_kein_dict(report):
     st = _bereit_state(pruefen_report=report)
-    assert gp._hinweise_offen(st) is True
+    assert gp._hinweise_unlesbar(st) is True
     assert gp.route_nach_pruefung(st) == gp.END
 
 
@@ -135,7 +178,7 @@ def test_f_bericht_ohne_feld_endet_vor_abschluss(lauf, tmp_path, monkeypatch,
 
 def test_f_route_bericht_ohne_feld():
     st = _bereit_state(pruefen_report={"exit_verdict": "GO"})
-    assert gp._hinweise_offen(st) is True
+    assert gp._hinweise_unlesbar(st) is True
     assert gp.route_nach_pruefung(st) == gp.END
 
 
@@ -148,17 +191,17 @@ def test_route_ohne_hinweise_geht_zu_abschluss(monkeypatch):
                         lambda wurzel: {"fehler": None, "treffer": [],
                                         "diff": ""})
     st = _bereit_state(pruefen_report={"router_lektuere_noetig": False})
-    assert gp._hinweise_offen(st) is False
     assert gp.route_nach_pruefung(st) == "abschluss_node"
     st = _bereit_state(pruefen_report={"router_lektuere_noetig": True})
-    assert gp.route_nach_pruefung(st) == gp.END
+    # T1: Hans-Entscheid 2026-12-10 (#575 Punkt 2) loest W2-1 ab.
+    assert gp.route_nach_pruefung(st) == "abschluss_node"
 
 
 def test_pruefung_nicht_im_teil_hat_nichts_zu_triagieren():
     st = _bereit_state(pruefen_report=None,
                        teil={"laeuft": ("landung",), "von": "landung",
                              "bis": "landung"})
-    assert gp._hinweise_offen(st) is False
+    assert gp._hinweise_unlesbar(st) is False
 
 
 def _bereit_state(**ov):
@@ -245,7 +288,7 @@ def test_lauf_zeile_teil_von_ohne_bis_behaelt_hinweis_zusatz(monkeypatch,
     text = _lauf_zeile_text(monkeypatch, tmp_path, teil)
     assert text.startswith("Graph-Lauf lauf-1: Teil fertig · von bau bis ")
     assert "ausgelassen: plan, kontra" in text
-    assert text.endswith(" · Ende vor abschluss_node (Prüf-Hinweise offen)")
+    assert text.endswith(" · Ende vor abschluss_node (Prüf-Bericht nicht lesbar)")
 
 
 def test_lauf_zeile_teil_ohne_hinweis_bleibt_wie_heute(monkeypatch, tmp_path):
@@ -281,20 +324,357 @@ def _status_hinweis_stub(monkeypatch, tmp_path, welle, werte):
 
 def test_status_voll_lauf_hinweis_teilende_nennt_teil_ende(tmp_path, capsys,
                                                            monkeypatch):
-    werte = _bereit_state(pruefen_report={"router_lektuere_noetig": True})
+    # T13: Hans-Entscheid 2026-12-10 (#575 Punkt 2) loest W2-1 ab.
+    werte = _bereit_state(pruefen_report={})
     rc = _status_hinweis_stub(monkeypatch, tmp_path, "ticket-92", werte)
     out = capsys.readouterr().out
     assert rc == 0, out
     assert "Teil-Ende vor abschluss_node" in out, out
-    assert "Prüf-Hinweise offen" in out, out
+    assert "Prüf-Bericht nicht lesbar" in out, out
     assert "sein Ende erreicht" not in out, out
 
 
-def test_status_voll_lauf_ohne_hinweise_meldet_ende_erreicht(tmp_path, capsys,
-                                                             monkeypatch):
-    werte = _bereit_state(pruefen_report={"router_lektuere_noetig": False},
+def test_status_voll_lauf_mit_hinweisen_meldet_ende_erreicht(tmp_path, capsys,
+                                                            monkeypatch):
+    """Beispiel 1/12 (Bauplan SYS-PRUEFER-LANDESICHTUNG): status meldet das Ende mit Hinweisen ohne Teil-Ende."""
+    # T13: Nach gesicherter Landung sind Hinweise kein Teil-Ende mehr (#575 Punkt 2).
+    werte = _bereit_state(pruefen_report={"router_lektuere_noetig": True},
                           abschluss_ergebnis="gelandet")
     rc = _status_hinweis_stub(monkeypatch, tmp_path, "ticket-93", werte)
     out = capsys.readouterr().out
     assert rc == 0, out
     assert "der Graph hat sein Ende erreicht" in out, out
+
+
+def _hinweis_state(tmp_path, **ov):
+    return _bereit_state(
+        workspace_root=str(tmp_path), uebergabe_lauf=True, produktiv=True,
+        pruefen_report={"router_lektuere_noetig": True, "findings": [
+            {"cli": "opencode", "model": "m", "hinweise": ["Rand-Hinweis eins", "Rand-Hinweis zwei"],
+             "unter_schwelle": []}]}, **ov)
+
+
+def test_T3_hinweise_je_pruefer_woertlich(tmp_path):
+    state = _hinweis_state(tmp_path)
+    f = state["pruefen_report"]["findings"][0]
+    f["hinweise"].append("lang" * 20000)
+    f["unter_schwelle"] = [{"einwand": "E", "klasse": "Rand", "grund": "G"}]
+    state["pruefen_report"]["findings"].append(
+        {"cli": "claude", "model": "n", "hinweise": ["Letzter"], "unter_schwelle": []})
+    assert gp._hinweise_je_pruefer(state) == [
+        {"pruefer": "opencode/m", "hinweis": "Rand-Hinweis eins"},
+        {"pruefer": "opencode/m", "hinweis": "Rand-Hinweis zwei"},
+        {"pruefer": "opencode/m", "hinweis": "lang" * 20000},
+        {"pruefer": "opencode/m", "hinweis": "E · Rand · G"},
+        {"pruefer": "claude/n", "hinweis": "Letzter"}]
+
+
+@pytest.mark.parametrize("wert", [None, "True", 0, 1, [], {}])
+def test_T4_nicht_bool_bleibt_unlesbar(tmp_path, wert):
+    state = _hinweis_state(tmp_path)
+    state["pruefen_report"]["router_lektuere_noetig"] = wert
+    assert gp._hinweise_unlesbar(state)
+    assert not gp._hinweise_ungesichtet(state)
+    assert gp.route_nach_pruefung(state) == gp.END
+    assert "nicht lesbar" in gp._hinweis_teilende_text(state)
+
+
+def test_regel_halt_frage_entschaerft_at(tmp_path):
+    # T8 prueft nur den Hinweis-Kommentar, nicht die Regel-Halt-Frage.
+    import ticket_sitzung as ts
+    import wartet_marke
+    state = _hinweis_state(tmp_path)
+    state["pruefen_report"]["findings"][0]["hinweise"] = [
+        "@jemand\nWartet auf Hans: x"]
+    frage = gp._regel_halt_frage(state, {"treffer": [], "diff": ""})["frage"]
+    assert "@jemand" not in frage
+    # Runde 3: Verhalten pruefen, nicht ein bestimmtes Zitat-Praefix erzwingen.
+    assert "jemand" in frage and "Wartet auf Hans: x" in frage
+    assert not wartet_marke._abschnitt(frage)
+    assert not wartet_marke._kommentar_zeile([{"body": frage}])
+    assert not ts._wartet_fund("", [{"body": frage}])
+
+
+def test_hinweis_kommentar_ohne_lauf_id_laut(
+        tmp_path, monkeypatch, capsys, _hinweis_versand_grenze):
+    # Ohne die Lauf-ID-Injektion der Versand-Fixture den echten Schreiber fahren.
+    import ticket_sitzung as ts
+    aufrufe = []
+    monkeypatch.setattr(ts, "_gh", lambda *args: aufrufe.append(args))
+    monkeypatch.setattr(gp._pruef_zeilen, "lauf_aus_stdout", lambda stream: (None, None))
+    # Runde 3: laute Fehlermeldung statt Bindung an konkreten Wortlaut.
+    status, grund = _hinweis_versand_grenze(_hinweis_state(tmp_path))
+    assert status == "fehler" and grund
+    assert not aufrufe
+    assert capsys.readouterr().err.strip()
+
+
+def test_hinweis_kommentar_ohne_findings_blockt(tmp_path, monkeypatch):
+    # Runde 2: Unlesbarer Bericht muss benannt blockieren, nicht mit KeyError enden.
+    import ticket_sitzung as ts
+    aufrufe = []
+    monkeypatch.setattr(ts, "_gh", lambda *args: aufrufe.append(args))
+    state = _hinweis_state(tmp_path)
+    del state["pruefen_report"]["findings"]
+    status, grund = gp._hinweis_kommentar_schreiben(state)
+    assert status == "fehler" and "findings" in grund
+    assert not aufrufe
+
+
+def test_T8_kommentar_entschaerft_alle_zeilen(tmp_path, monkeypatch):
+    from pathlib import Path
+    import ticket_sitzung as ts
+    import wartet_marke
+    state = _hinweis_state(tmp_path)
+    state["pruefen_report"]["findings"][0]["hinweise"] = [
+        "@jemand", "Wartet auf Hans: eins", "Erste Zeile\nWartet auf Hans: zwei\n---\n## Wartet auf Hans"]
+    texte = []
+
+    def gh(*args):
+        assert args[:3] == ("issue", "comment", "4711")
+        assert args[-2] == "--body-file"
+        texte.append(Path(args[-1]).read_text(encoding="utf-8"))
+        return "https://github.com/t/r/issues/4711#issuecomment-99"
+
+    monkeypatch.setattr(ts, "_gh", gh)
+    monkeypatch.setattr(gp, "ticket_nr_aus_ordner", lambda w: ("4711", None))
+    assert gp._hinweis_kommentar_schreiben(state) == ("bestaetigt", None)
+    text = texte[0]
+    assert text.startswith("Prüfer-Hinweise ungesichtet · Graph-Lauf lauf-test · Sichtung A/B/C/D nach der Landung · 3")
+    assert "Hinweis 3/3 · opencode/m:" in text
+    assert "> · @\u200bjemand" in text and "@jemand" not in text
+    for zeile in ["Wartet auf Hans: eins", "Erste Zeile", "Wartet auf Hans: zwei", "---", "## Wartet auf Hans"]:
+        assert "\n> · " + zeile in text
+    assert not wartet_marke._kommentar_zeile([{"body": text}])
+    assert not wartet_marke._abschnitt(text)
+    assert not ts._wartet_fund("", [{"body": text}])
+    assert not gs.re.search(r"(?m)^Stopp \(", text)
+
+
+@pytest.mark.parametrize("fehlt", ["lauf_id", "findings", "uebergabe_lauf", "versand"])
+def test_hinweis_sicherung_unvollstaendig_blockt_abschluss(
+        request, tmp_path, monkeypatch, _hinweis_versand_grenze, fehlt):
+    request.getfixturevalue("lauf")
+    from test_graph_steuer_profil import _produktiv, _ECHTE_RUN
+    import ticket_sitzung as ts
+    state = _hinweis_state(tmp_path)
+    _produktiv(state, tmp_path, monkeypatch)
+    if fehlt == "lauf_id":
+        monkeypatch.setattr(gp, "_hinweis_kommentar_schreiben", _hinweis_versand_grenze)
+        monkeypatch.setattr(gp._pruef_zeilen, "lauf_aus_stdout", lambda stream: (None, None))
+    elif fehlt == "findings":
+        del state["pruefen_report"]["findings"]
+    elif fehlt == "uebergabe_lauf":
+        state["uebergabe_lauf"] = False
+    if fehlt == "versand":
+        def gh(*a):
+            raise SystemExit("gh offline")
+        monkeypatch.setattr(ts, "_gh", gh)
+    else:
+        monkeypatch.setattr(ts, "_gh", lambda *a: pytest.fail("gh trotz fehlender Sicherungsdaten"))
+
+    def runner(cmd, **kw):
+        if cmd[0] == "git":
+            return _ECHTE_RUN(cmd, **kw)
+        pytest.fail("landen trotz fehlender Sicherungsdaten")
+
+    monkeypatch.setattr(gp.subprocess, "run", runner)
+    out = gp.abschluss_node(state)
+    grund = out["abschluss_block_grund"]
+    assert "nicht gesichert" in grund
+    assert "erst nachtragen, dann --von landung" in grund
+    dateien = list(gp.Path(gp.arbeits_wurzel(state)).glob("_runtime/hinweise_*.md"))
+    assert len(dateien) == 1
+    if fehlt != "findings":
+        assert "Rand-Hinweis eins" in dateien[0].read_text(encoding="utf-8")
+    else:
+        assert "findings" in grund
+    assert "--body-file" in grund and str(dateien[0]) in grund
+    assert not out.get("abschluss_ergebnis")
+
+
+@pytest.mark.parametrize("link", ["", "https://github.com/t/r/issues/4711"])
+def test_T9_unbestaetigt_blockt_vor_landen(lauf, tmp_path, monkeypatch, link):
+    import ticket_sitzung as ts
+    state = _hinweis_state(tmp_path)
+    from test_graph_steuer_profil import _produktiv
+    _produktiv(state, tmp_path, monkeypatch)
+    monkeypatch.setattr(ts, "_gh", lambda *a: link)
+    from test_graph_steuer_profil import _ECHTE_RUN
+
+    def runner(cmd, **kw):
+        if cmd[0] == "git":
+            return _ECHTE_RUN(cmd, **kw)
+        pytest.fail("landen vor Bestaetigung")
+
+    monkeypatch.setattr(gp.subprocess, "run", runner)
+    out = gp.abschluss_node(state)
+    assert "nicht bestätigt" in out["abschluss_block_grund"]
+
+
+def test_T10_kommentar_systemexit_blockt_mit_datei(lauf, tmp_path, monkeypatch):
+    from pathlib import Path
+    import ticket_sitzung as ts
+    state = _hinweis_state(tmp_path)
+    from test_graph_steuer_profil import _produktiv
+    _, ticket = _produktiv(state, tmp_path, monkeypatch)
+
+    def gh(*a):
+        raise SystemExit("gh offline")
+
+    monkeypatch.setattr(ts, "_gh", gh)
+    from test_graph_steuer_profil import _ECHTE_RUN
+
+    def runner(cmd, **kw):
+        if cmd[0] == "git":
+            return _ECHTE_RUN(cmd, **kw)
+        pytest.fail("landen trotz gh Fehler")
+
+    monkeypatch.setattr(gp.subprocess, "run", runner)
+    out = gp.abschluss_node(state)
+    grund = out["abschluss_block_grund"]
+    datei = ticket / "_runtime" / "hinweise_lauf-test.md"
+    assert datei.exists()
+    assert "Rand-Hinweis eins" in datei.read_text(encoding="utf-8")
+    assert "gh offline" in grund and "Rand-Hinweis zwei" in grund
+    assert str(datei) in grund and "gh issue comment 4711 --body-file" in grund
+    assert "--von landung" in grund
+    assert not list(Path(tmp_path).glob("hinweise*.md"))
+
+
+@pytest.mark.parametrize("fehler", [False, True])
+@pytest.mark.parametrize("bis", [None, "pruefung"])
+def test_T10_T14_sichert_oder_exit_1(lauf, tmp_path, monkeypatch, spur, capsys, fehler, bis):
+    import ticket_sitzung as ts
+    from pathlib import Path
+    kommentare = []
+    echt_gh = ts._gh
+
+    def gh(*a):
+        if a[:2] != ("issue", "comment") or "--body-file" not in a:
+            return echt_gh(*a)
+        text = Path(a[-1]).read_text(encoding="utf-8")
+        if not text.startswith("Prüfer-Hinweise ungesichtet"):
+            return echt_gh(*a)
+        kommentare.append(text)
+        if fehler:
+            raise SystemExit("gh offline")
+        return "https://github.com/t/r/issues/4711#issuecomment-11"
+
+    monkeypatch.setattr(ts, "_gh", gh)
+    daten = json.loads(_audit_stdout(router_lektuere_noetig=True))
+    daten["findings"][0]["hinweise"] = ["Teil-Hinweis"]
+    rig = _rig(tmp_path, monkeypatch, spur, antwort=_mit_audit(json.dumps(daten)))
+    extra = ["--bis", bis] if bis else []
+    code = gp.main(_argv(rig, "--konzept-doc", PLAN_DOC,
+                         "--hauptplan-doc", PLAN_DOC, "--uebergabe-schreiben", *extra))
+    captured = capsys.readouterr()
+    text = captured.err + captured.out
+    assert code == (1 if fehler else 0), text
+    assert len(kommentare) == 1 and "Teil-Hinweis" in kommentare[0]
+    assert bool(spur.von("landen")) is (not fehler and bis is None)
+    if fehler:
+        assert "⛔" in text and "gh issue comment" in text
+        assert (rig.ticket / "_runtime" / "hinweise_lauf-test.md").exists()
+    else:
+        assert not (rig.ticket / "_runtime" / "hinweise_lauf-test.md").exists()
+
+
+@pytest.mark.parametrize("rot", ["test_returncode", "build_returncode", "pruefen_returncode"])
+def test_T6_rote_tests_oder_bau_keine_sicherung_keine_landung(
+        lauf, tmp_path, monkeypatch, rot):
+    import ticket_sitzung as ts
+    from test_graph_steuer_profil import _produktiv, _ECHTE_RUN
+    state = _hinweis_state(tmp_path)
+    _, ticket = _produktiv(state, tmp_path, monkeypatch)
+    state[rot] = 1
+    # Den echten Abschluss-Eingang mit bereits vorliegenden roten Ergebnissen
+    # fahren, statt einen zweiten Modell-Bau zu simulieren (V1: kleinste Naht).
+    monkeypatch.setattr(ts, "_gh", lambda *a: pytest.fail("Kommentar trotz rotem Tor"))
+
+    def runner(cmd, **kw):
+        if cmd[0] == "git":
+            return _ECHTE_RUN(cmd, **kw)
+        pytest.fail("landen trotz rotem Tor")
+
+    monkeypatch.setattr(gp.subprocess, "run", runner)
+    out = gp.abschluss_node(state)
+    assert "Abschluss nicht bereit" in out["abschluss_block_grund"]
+    assert not out.get("abschluss_ergebnis")
+    assert not (ticket / "_runtime" / "hinweise_lauf-test.md").exists()
+
+
+def test_T11_kommentar_vor_fehlgeschlagener_landung(lauf, tmp_path, monkeypatch):
+    import ticket_sitzung as ts
+    from types import SimpleNamespace
+    state = _hinweis_state(tmp_path)
+    reihenfolge = []
+    from test_graph_steuer_profil import _produktiv
+    _produktiv(state, tmp_path, monkeypatch)
+    monkeypatch.setattr(gp, "_uebergabe_schreiben", lambda s: None)
+    monkeypatch.setattr(gp, "_halt_spur_schreiben", lambda *a, **k: None)
+    monkeypatch.setattr(ts, "_gh", lambda *a: reihenfolge.append("kommentar") or
+                        "https://github.com/t/r/issues/4711#issuecomment-99")
+    from test_graph_steuer_profil import _ECHTE_RUN
+
+    def runner(cmd, **kw):
+        if cmd[0] == "git":
+            return _ECHTE_RUN(cmd, **kw)
+        reihenfolge.append("landen")
+        return SimpleNamespace(returncode=3)
+
+    monkeypatch.setattr(gp.subprocess, "run", runner)
+    out = gp.abschluss_node(state)
+    assert reihenfolge == ["kommentar", "landen"]
+    assert out["abschluss_exit"] == 3
+    assert "sonstiger Halt" in out["abschluss_block_grund"]
+    assert not list(tmp_path.rglob("hinweise_*.md"))
+
+
+@pytest.mark.parametrize("aenderung", [
+    {"pruefen_verdict": "NO-GO"}, {"pruefen_returncode": 1},
+    {"pruefen_report": {"router_lektuere_noetig": False}},
+    {"teil": {"laeuft": ("landung",), "von": "landung", "bis": "landung"}},
+])
+def test_T15_kein_kommentar_ausserhalb_bedingungen(tmp_path, monkeypatch, aenderung):
+    import ticket_sitzung as ts
+    state = _hinweis_state(tmp_path)
+    state.update(aenderung)
+    monkeypatch.setattr(ts, "_gh", lambda *a: pytest.fail("unerlaubter Kommentar"))
+    assert gp._hinweis_kommentar_schreiben(state) == ("nicht_noetig", None)
+    assert not list(tmp_path.rglob("hinweise_*.md"))
+
+
+@pytest.mark.parametrize("kaputt", [
+    {}, {"findings": None}, {"findings": [None]},
+    {"findings": [{"model": "m", "hinweise": ["x"]}]},
+    {"findings": [{"cli": "c", "hinweise": ["x"]}]},
+    {"findings": [{"cli": None, "model": "m", "hinweise": ["x"]}]},
+    {"findings": [{"cli": "c", "model": [], "hinweise": ["x"]}]},
+])
+def test_hinweis_findings_kaputt_an_beiden_aufrufern_benannt(
+        tmp_path, monkeypatch, kaputt):
+    # Fehler: der Regel-Halt-Aufrufer stuerzte ohne findings/cli/model ab.
+    import ticket_sitzung as ts
+    state = _hinweis_state(tmp_path)
+    state["pruefen_report"] = {"router_lektuere_noetig": True, **kaputt}
+    monkeypatch.setattr(ts, "_gh", lambda *a: pytest.fail("gh trotz kaputtem Bericht"))
+    frage = gp._regel_halt_frage(state, {"treffer": [], "diff": ""})["frage"]
+    assert "nicht lesbar" in frage and "findings" in frage
+    status, grund = gp._hinweis_kommentar_schreiben(state)
+    assert status == "fehler" and "findings" in grund
+    assert "--body-file" in grund
+
+
+def test_hinweis_ohne_ticket_lauf_blockt_mit_hand_akte(tmp_path, monkeypatch):
+    # Fehler: offene Hinweise wurden ausserhalb ticket-Namensraum still uebergangen.
+    import ticket_sitzung as ts
+    state = _hinweis_state(tmp_path, welle_id="W-kein-ticket")
+    monkeypatch.setattr(ts, "_gh", lambda *a: pytest.fail("gh ohne Ticket-Lauf"))
+    status, grund = gp._hinweis_kommentar_schreiben(state)
+    assert status == "fehler" and "kein Ticket-Lauf" in grund
+    dateien = list(tmp_path.glob("_runtime/hinweise_*.md"))
+    assert len(dateien) == 1
+    assert "Rand-Hinweis eins" in dateien[0].read_text(encoding="utf-8")
+    assert "gh issue comment <nr> --body-file" in grund
+    assert "erst nachtragen, dann --von landung" in grund

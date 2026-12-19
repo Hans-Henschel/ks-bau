@@ -69,7 +69,7 @@ _SCRIPTS = str(REPO_ROOT / "scripts")
 if _SCRIPTS not in sys.path:
     sys.path.insert(0, _SCRIPTS)
 
-from _prozess import (LEBT, TOT, UNBESTIMMBAR,  # noqa: E402
+from _prozess import (schreibe_bau_auftrag, LEBT, TOT, UNBESTIMMBAR,  # noqa: E402
                       griffe_bis_testende, halte)
 import wurzeln  # noqa: E402  (der EINE Wegwerf-Ort: `_runtime/` am Wurzel-Ordner)
 from _ort_hilfe import wurzeln as _ort_wurzeln  # noqa: E402
@@ -367,7 +367,7 @@ class _Umg:
         bau = self.tmp / "baum"
         (bau / "tests").mkdir(parents=True, exist_ok=True)
         task = self.tmp / "auftrag.md"
-        task.write_text("Auftrag", encoding="utf-8")
+        schreibe_bau_auftrag(task)
         prompt = self.tmp / "pruef.md"
         prompt.write_text("Pruefung", encoding="utf-8")
         # W-GRAPH-ABSCHLUSS-KNOTEN-1 E2: ohne --set-id/--welle-id/--files/

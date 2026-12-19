@@ -1,6 +1,6 @@
 ---
 name: Hans-Welle-Bilanz Pflicht-Format am Welle-Ende
-description: Am Ende jeder Welle (Etappe) MUSS ein Hans-Welle-Bilanz-Block in Laien-Sprache an Hans gehen (Form und Felder laut Pflicht-Template in regel_welle_bilanz_stopp_inhalt) — er ist die Stopp-Zusammenfassung am Welle-Ende, kein zusätzlicher Block. Den Tatsachen-Teil (Was wurde gebaut / Warum) liefert, wer die Welle fuhr; der Router schreibt die zwei Absichts-Sätze (Was ändert sich für Dich / Was jetzt bei Dir liegt) und legt den Block vor. Tech-Dokumentation allein reicht nicht.
+description: "Der Hans-Bilanz-Block in Laien-Sprache entsteht erst am Stopp am Welle-Ende (Form: regel_welle_bilanz_stopp_inhalt) und ist die Stopp-Zusammenfassung."
 type: feedback
 lagen:
   - Bei Stopp-Zusammenfassung / Welle-Bilanz an Hans
@@ -16,7 +16,7 @@ Die Bilanz ist die Stopp-Zusammenfassung am Welle-Ende (Kern „Antwort-Diszipli
 
 **Pflicht-Felder, immer gleich, immer in Laien-Sprache.** Form (Blockkopf `**Hans-Welle-Bilanz:**`), die vier Feldnamen und die feste fünfte Zeile „Modelle je Rolle“ stehen allein im Pflicht-Template `regeln/bei-stopp-zusammenfassung-welle-bilanz-an-hans/regel_welle_bilanz_stopp_inhalt_2026-11-15_ticket-1978.md`, Abschnitt „Hans-Welle-Bilanz — Pflicht-Template“; diese Datei führt keine eigene Form, nur die Schreibhinweise je Feld.
 
-Am Welle-Ende ist dieser Block die **Stopp-Zusammenfassung am Welle-Ende**, kein zusätzlicher Block (Kern „Antwort-Disziplin"). Den Tatsachen-Teil („Was wurde gebaut" / „Warum") liefert, wer die Welle fuhr; der Router schreibt die zwei Absichts-Sätze („Was ändert sich für Dich" / „Was jetzt bei Dir liegt") und legt den Block vor. Der Block entsteht am Stopp (Kern „Stopp-Zusammenfassung“, `AGENTS.md:116-117`: alles steht, der Router wartet); dazwischen höchstens eine Zeile je Anstoß.
+Am Welle-Ende ist dieser Block die **Stopp-Zusammenfassung am Welle-Ende**, kein zusätzlicher Block (Kern „Antwort-Disziplin"). Den Tatsachen-Teil („Was wurde gebaut" / „Warum") liefert, wer die Welle fuhr; der Router schreibt die zwei Absichts-Sätze („Was ändert sich für Dich" / „Was jetzt bei Dir liegt") und legt den Block vor. Der Block entsteht am Stopp (Kern „Stopp-Zusammenfassung“, `AGENTS.md` §„Ein Stopp“ und `AGENTS.md` §„Stopp-Zusammenfassung“: alles steht, der Router wartet); dazwischen höchstens eine Zeile je Anstoß.
 
 ```
 Schreibhinweise je Feld (Blockkopf und Feldliste: Pflicht-Template)
@@ -71,7 +71,7 @@ Bei „nein" auf eine Frage → Block noch nicht klar, neu formulieren bevor an 
 
 **Was-ändert-sich-Feld:**
 - Innen-Tech-Erklärung („Der Eintrag steht jetzt im JSON")
-- Welle-übergreifende Folge-Initiative-Hinweise (gehören nicht in dieses Feld; in einer Ticket-Sitzung nennen die Folge-Optionen am Stopp-Ende keine anderen Tickets und keinen Weiterweg mit anderen Tickets, `AGENTS.md:120`)
+- Welle-übergreifende Folge-Initiative-Hinweise (gehören nicht in dieses Feld; in einer Ticket-Sitzung nennen die Folge-Optionen am Stopp-Ende keine anderen Tickets und keinen Weiterweg mit anderen Tickets, `AGENTS.md` §„Stopp-Zusammenfassung“)
 - „Nichts" ohne Begründung warum nichts (bei reiner Plan-Doc-Welle: ehrlich „nichts mechanisch, diese Welle war Diagnose")
 
 **Was-jetzt-bei-Dir-liegt-Feld:**
@@ -118,6 +118,6 @@ Hans-Diagnose 2026-05-28 abends nach W-Disz-Hart-Diag: „Diagnose passt" → Pf
 Vorher-Wortlaut zu Form und Feldzahl (W6-E1b 2026-11-30; das Pflicht-Template `regeln/bei-stopp-zusammenfassung-welle-bilanz-an-hans/regel_welle_bilanz_stopp_inhalt_2026-11-15_ticket-1978.md` hat den Blockkopf `**Hans-Welle-Bilanz:**` und fünf Zeilen inklusive „Modelle je Rolle“): Beschreibung „… MUSS ein 4-Felder-Hans-Welle-Bilanz-Block in Laien-Sprache an Hans gehen …“ · „**Vier Pflicht-Felder, immer gleich, immer in Laien-Sprache.**“ · Blockkopf im Codeblock „## Hans-Welle-Bilanz <welle-id>“.
 
 Vorher-Wortlaut Wartung Schritt 1 (W6-E3b 2026-11-30; der Hook-Kern trägt die Welle-Bilanz-Zeile inzwischen, ein Park-Artefakt für die Folge-Welle ist nicht belegt): „1. Hook-Skript `~/.claude/disziplin_hook_ks.sh` Disziplin-Kern ggf. ergänzen falls Welle-Bilanz dort hartcodiert werden soll (W-Disz-Hart-Mech-Folge-Welle, Cleanup-Stapel-Kandidat)“
-Aus dem Regelteil hierher verschoben (W7-E2 2026-12-01): description-Ende „Hans hantiert mit 6 Chats parallel und braucht Gedankenstützen“ (Hans-Wortlaut steht oben im Block; die Wirkung „Gedankenstützen“ bleibt im Abschnitt „Warum“) · Rollenwort „Drehbuchautor“ (der Kern kennt Hans als Bauherrn, `AGENTS.md:8`; jetzt „Hans“, Ausnahme (a)) · Beispiele `_build_specialist_system_prompt` und `regie_state.py:36-48` (gibt es im Repo nicht, jetzt `_pr_text` und `ticket_sitzung.py:1193`, Ausnahme (c)) · „verschärft auf Welle-Ende-spezifisch“ (Ausnahme (a)).
-Zusatz am 2026-12-02 (W8), Grund: F1: die Pflicht „am Ende jeder Welle“ nennt nicht die Bedingung des Kerns: Zusammengefasst wird nur am Stopp (`AGENTS.md:116-117`)
-Abgelöst am 2026-12-02 (W8), Grund: F4: der Kern (`AGENTS.md:120`, Abschnitt Stopp-Zusammenfassung) lässt in einer Ticket-Sitzung keine Folge-Optionen mit anderen Tickets zu, die Klammer wies Folge-Initiative-Hinweise dorthin; alter Wortlaut: „- Welle-übergreifende Folge-Initiative-Hinweise (gehört in Folge-Schritt-Optionen)“
+Aus dem Regelteil hierher verschoben (W7-E2 2026-12-01): description-Ende „Hans hantiert mit 6 Chats parallel und braucht Gedankenstützen“ (Hans-Wortlaut steht oben im Block; die Wirkung „Gedankenstützen“ bleibt im Abschnitt „Warum“) · Rollenwort „Drehbuchautor“ (der Kern kennt Hans als Bauherrn, `AGENTS.md` §„Projekt“; jetzt „Hans“, Ausnahme (a)) · Beispiele `_build_specialist_system_prompt` und `regie_state.py:36-48` (gibt es im Repo nicht, jetzt `_pr_text` und `ticket_sitzung.py:1193`, Ausnahme (c)) · „verschärft auf Welle-Ende-spezifisch“ (Ausnahme (a)).
+Zusatz am 2026-12-02 (W8), Grund: F1: die Pflicht „am Ende jeder Welle“ nennt nicht die Bedingung des Kerns: Zusammengefasst wird nur am Stopp (`AGENTS.md` §„Ein Stopp“ und `AGENTS.md` §„Stopp-Zusammenfassung“)
+Abgelöst am 2026-12-02 (W8), Grund: F4: der Kern (`AGENTS.md:120 @ 94aa922d12`, Abschnitt Stopp-Zusammenfassung) lässt in einer Ticket-Sitzung keine Folge-Optionen mit anderen Tickets zu, die Klammer wies Folge-Initiative-Hinweise dorthin; alter Wortlaut: „- Welle-übergreifende Folge-Initiative-Hinweise (gehört in Folge-Schritt-Optionen)“

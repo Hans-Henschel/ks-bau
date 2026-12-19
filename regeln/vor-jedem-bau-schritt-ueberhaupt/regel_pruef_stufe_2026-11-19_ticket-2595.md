@@ -1,6 +1,6 @@
 ---
 name: Prüf-Stufe — Einstufung, Klassen, Schwelle und Tore je Stufe
-description: "[P1] Jedes Ticket mit Bau-Arbeit trägt eine Prüf-Stufe (leicht, mittel, schwer) nach zwei Fragen (rückholbar? Reichweite?); sie bestimmt Prüferzahl und welche Einwand-Klassen aufhalten, nie die Runden und nie einen festen Halt."
+description: "[P1] Jedes Bau-Ticket trägt eine Prüf-Stufe (leicht, mittel, schwer) nach Rückholbarkeit und Reichweite; sie bestimmt Prüferzahl und Einwände, nicht Runden."
 metadata:
   type: regel
 lagen:
@@ -36,7 +36,7 @@ Die Größe der Arbeit zählt nicht. **Untergrenze schwer:** Eine Änderung an R
 - **Vorschlag am Start:** Das Set schlägt die Stufe mit Grund vor (`python scripts/pruef_stufe.py vorschlagen`); die Start-Meldung nennt sie. Hans' Wort zur Stufe gilt sofort; herunter setzt er sie selbst (siehe „Herunter").
 - **Hoch:** Das Set darf jederzeit hochstufen (`setzen`), mit Grund-Zeile am Ticket. Berührt die Arbeit unterwegs Nicht-Rückholbares, stuft es hoch.
 - **Herunter:** Nur Hans, als Handgriff im eigenen Terminal (`pruef_stufe.py herabsetzen --grund …`). Der Sperr-Eintrag in `scripts/hooks/deny_policy.json` verbietet dem Set diesen Aufruf; es legt Hans die Handgriff-Zeile vor (`halte_tafel.py handgriff`). Wo die Sperre nicht gilt (OpenCode-Rollen mit eigener Bash-Freigabe, dort überstimmt die Freigabe den Deny), setzt das Set nie herab (Regel, nicht Mechanik).
-- **Nie von der Stufe abhängig:** feste Halte, nicht Rückholbares, Zugangsdaten, Löschungs-Tor, Draft-first, Ziel-Karten-Abnahme. Kein Halt der Halte-Liste liest die Stufe. Es gibt keinen Runden-Deckel; kein Lauf hält an, weil er „zu oft“ lief (Halt (5) nach Gewicht, `regel_plan_gegencheck_dreizehn_regeln` Nr. 9).
+- **Nie von der Stufe abhängig:** die festen Grenzen des Kerns (Klassen der Prüffrage in `regel_hinweis_statt_grenze`, Halte-Liste in `AGENTS.md`). Kein Halt der Halte-Liste liest die Stufe. Es gibt keinen Runden-Deckel; kein Lauf hält an, weil er „zu oft“ lief (Halt (5) nach Gewicht, `regel_plan_gegencheck_dreizehn_regeln` Nr. 9).
 
 ## Klassen und Schwelle
 

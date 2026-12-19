@@ -323,7 +323,14 @@ FAKE_ORCA = (
     "with open(os.environ['KS_FAKE_ORCA_SPUR'], 'a', encoding='utf-8') as fh:\n"
     "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
 )
-FAKE_GH = "import sys\nsys.exit(1)\n"
+FAKE_GH = '''import json, sys
+if sys.argv[1:3] == ["repo", "view"]:
+    print(json.dumps({"nameWithOwner": "test/repo"}))
+    sys.exit(0)
+if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
+    print(json.dumps({"message": "No parent issue found", "status": "404"}))
+sys.exit(1)
+'''
 
 
 class Stop:

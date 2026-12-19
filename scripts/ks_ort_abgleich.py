@@ -41,6 +41,7 @@ except ImportError:  # Aufruf als `python scripts/ks_ort_abgleich.py`
     from scripts import wurzeln
     from scripts import ks_ort_git as og
     from scripts import ks_aussen_bindungen as ab
+from scripts import laufwerke  # noqa: E402  (eine Quelle der ueberwachten Laufwerke, #4205)
 from scripts.start_hilfe import verborgen_kwargs  # noqa: E402
 
 PLATZHALTER_ORT = "{KS_SYSTEM_ORT}"     # Aufgaben-Vorlagen (Ort, ohne `Bau_System`)
@@ -52,13 +53,19 @@ PROM_REGELN_REL = "tools/monitoring/prometheus/ks_gruppen.rules.yml"
 GRUNDKOPIE = "_haupt"                    # Quelle: scripts/ticket_sitzung.py GRUNDKOPIE
 PROJEKT_DATEI = "ks-projekt.json"        # Quelle: scripts/ticket_sitzung.py PROJEKT_DATEI
 # Quelle: docs/worker/newsfeed.md:54 (`KS-Worker-<name>`) und Bauplan 8.3 (`KS-Herzschlag-Anmeldung`).
-AUFGABEN_NAMEN = {"herzschlag_anmeldung": "KS-Herzschlag-Anmeldung"}
+AUFGABEN_NAMEN = {
+    "herzschlag_anmeldung": "KS-Herzschlag-Anmeldung",
+    "modell_hinweise": "KS-Modell-Hinweise",
+}
 # Quelle: Messung 8.0 (i) (Ticket #3608): `uv` 3-6x schneller bei gleichen Paketen. Konsequenz: das Rezept nennt
 # `uv` zuerst und `venv` + `pip` darunter als Rueckfall (Systemgrenze neuer Rechner ohne `uv`); die Wahl trifft
 # der Benutzer beim Ausfuehren, das Skript fragt den Rechner nicht ab (Dateien bleiben ortsgleich, A11).
 _CODEX_ZEIT = 60    # Wartezeit lokaler Aufruf ohne Netz, kein Produkt-Limit (⚠ BAUCH)
 _PROTOKOLL = "protokoll.jsonl"
 _HANDGRIFF_DATEI = "handgriffe.md"
+# Wert · Quelle: BAUPLAN_SYS-KSBAU-01, W-KSBAU-6 Etappe 6.1 (K1-A).
+# Folge: main dieses Repos wird installiert; Tests ersetzen die URL per Parameter/CLI.
+KS_BAU_URL = "https://github.com/Hans-Henschel/ks-bau.git"
 
 
 class AbgleichFehler(RuntimeError):
@@ -219,7 +226,8 @@ def registrierte_dateien(xmls: dict, ort: str, alt: list, vorlagen_namen: set) -
 
 REGELN_ERZEUGT_REL = "ueberwachung/ks_gruppen.rules.yml"
 # Quelle: `tools/monitoring/prometheus/ks_gruppen.rules.yml` (Laufwerks-Filter der Latenzregeln) und
-# `worker_systemzustand.LAUFWERKE` (C: + Laufwerk des Orts). Konsequenz: die erzeugte Regeldatei traegt genau diese Buchstaben.
+# `laufwerke.laufwerke_fuer` (C: + Laufwerk des Orts + Zusatz). Konsequenz: die erzeugte Regeldatei
+# traegt genau diese Buchstaben (Vorlage darf eine Obermenge tragen; regeln_text ersetzt sie ganz).
 VOLUME_FILTER_RE = re.compile(r'volume=~"\[([A-Za-z]+)\]:"')
 
 
@@ -578,17 +586,20 @@ class Plan:
         self.registriert: list = []   # [(relpfad, name)] registrierte Aufgaben ohne Vorlage
         self.registriert_status: dict = {}   # {name: umzustellen | im Soll}
         self.schritt0: list = []      # [(pfad, fremd)] Grundkopien mit Arbeitsordnern fuer Schritt 0 am alten Ort
+        self.install_url: str = KS_BAU_URL
 
 
-def plane(ort: str, repo: str, *, alt: list, haupt: str | None = None, codex_datei=None, registriert: dict | None = None) -> Plan:
+def plane(ort: str, repo: str, *, alt: list, haupt: str | None = None, codex_datei=None,
+          registriert: dict | None = None, install_url: str | None = None) -> Plan:
     """Rechnet alles aus dem EINEN Ort aus; schreibt nichts."""
     so = wurzeln.systemorte(system_ort=ort, env={})
     haupt = haupt or so.hauptordner
     p = Plan()
+    p.install_url = KS_BAU_URL if install_url is None else install_url
     p.ableitung = {"system_ort": so.system_ort, "hauptordner": haupt, "arbeitsordner_dach": so.arbeitsordner_dach,
-                   "fremd_ordner": so.fremd_ordner,
-                   # Quelle: `worker_systemzustand.LAUFWERKE` (dort aus demselben Ort abgeleitet): C: + Laufwerk des Orts
-                   "laufwerke": [x for x in dict.fromkeys(("C:", os.path.splitdrive(so.system_ort)[0].upper())) if x]}
+                   "fremd_ordner": so.fremd_ordner, "installierte_kopie": so.installierte_kopie,
+                   # Quelle: `laufwerke.laufwerke_fuer` (C: + Laufwerk des Orts + Zusatz, #4205)
+                   "laufwerke": list(laufwerke.laufwerke_fuer(so.system_ort))}
     p.dateien.update(aufgaben_dateien(repo, ort))
     p.dateien.update(ueberwachung_dateien(ort, repo, p.ableitung["laufwerke"]))
     p.dateien["benutzer/benutzer_hooks.ps1"] = benutzer_hooks_text(ort, haupt)
@@ -663,8 +674,10 @@ def _inhalt(p: Plan, rel: str, ziel: str) -> str:
 
 
 def schreibpfad(wurzel: str, rel: str) -> str:
-    """EINE Pruef-Funktion fuer JEDEN Schreibzugriff des Skripts: der aufgeloeste Pfad (Verweise/Junctions
-    aufgeloest) muss unter `--ziel` liegen, sonst Abbruch."""
+    """Pruefung fuer erzeugte Dateien und Protokoll: der aufgeloeste Pfad (Verweise/Junctions
+    aufgeloest) muss unter `--ziel` liegen, sonst Abbruch. Ausnahme: die installierte Kopie
+    `<Ort>/ks-bau-installiert` entsteht ausserhalb von `--ziel`; sie ist durch `_install_schutz`
+    und die Ueberlappungspruefung gesichert. Die Git-Schicht hat ihren eigenen Schutz."""
     ziel_pfad = os.path.realpath(os.path.join(wurzel, *rel.split("/")))
     if not ziel_pfad.startswith(wurzel.rstrip("\\/") + os.sep):
         raise AbgleichFehler("Schreiben ausserhalb --ziel verweigert: %s" % rel)
@@ -694,6 +707,9 @@ def erzeuge(p: Plan, ziel: str) -> list:
 def abweichungen(p: Plan, ziel: str, soll: str, alt: list) -> tuple:
     """(abweichungen, nicht_messbar) Soll gegen Ist, nur lesend."""
     abw, nm = [], []
+    zustand, grund = installierte_pruefen(p)
+    if zustand != "passt":
+        abw.append("Installierte Kopie %s: %s" % (p.ableitung["installierte_kopie"], grund))
     wurzel = os.path.realpath(ziel)
     for rel in sorted(p.dateien):
         pfad = os.path.join(wurzel, *rel.split("/"))
@@ -716,11 +732,81 @@ def abweichungen(p: Plan, ziel: str, soll: str, alt: list) -> tuple:
     return abw, nm
 
 
+def installierte_pruefen(p: Plan, pfad: str | None = None) -> tuple:
+    """(fehlt | passt | abweichung, Grund), ausschliesslich lokale Lese-Aufrufe."""
+    pfad = p.ableitung["installierte_kopie"] if pfad is None else pfad
+    if not os.path.lexists(pfad):
+        return "fehlt", "fehlt"
+    if not os.path.isdir(pfad) or not os.path.isdir(os.path.join(pfad, ".git")):
+        return "abweichung", "kein Git-Klon mit eigenem .git-Verzeichnis"
+    try:
+        top = og.git_lauf(["rev-parse", "--show-toplevel"], pfad)
+        if top.returncode or og._norm(top.stdout.strip()) != og._norm(pfad):
+            return "abweichung", "kein Git-Arbeitsbaum an diesem Pfad"
+        origin = og.git_lauf(["config", "--local", "--get-all", "remote.origin.url"], pfad)
+        if origin.returncode or origin.stdout.strip() != p.install_url:
+            return "abweichung", "origin fehlt, ist mehrdeutig oder stimmt nicht mit der Herkunft ueberein"
+        branch = og.git_lauf(["symbolic-ref", "--quiet", "HEAD"], pfad)
+        if branch.returncode or branch.stdout.strip() != "refs/heads/main":
+            return "abweichung", "nicht auf main (oder abgeloester HEAD)"
+        commit = og.git_lauf(["rev-parse", "--verify", "HEAD^{commit}"], pfad)
+        if commit.returncode:
+            return "abweichung", "main hat keinen lesbaren Commit"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "abweichung", "Git-Pruefung nicht ausfuehrbar: %s" % exc
+    return "passt", ""
+
+
+def _install_schutz(p: Plan, ja_echt: bool) -> None:
+    # Eigener Schutz: auch ohne .git im Hauptordner darf am echten Ort kein Klon entstehen.
+    haupt = p.ableitung["hauptordner"]
+    if not ja_echt and og._norm(haupt) in _echter_haupt():
+        raise og.OrtGitFehler("Installierte Kopie am echten Ort nur mit --ja-echt")
+
+
 def git_anwenden(p: Plan, ja_echt: bool) -> list:
+    _install_schutz(p, ja_echt)
     schritte = []
+    zustand, grund = installierte_pruefen(p)
+    if zustand == "abweichung":
+        raise AbgleichFehler("Installierte Kopie: %s; bleibt unberuehrt" % grund)
     for ordner, hooks in p.git_ziele:
         for s in og.anwenden(ordner, ja_echt=ja_echt, hooks=hooks):
             schritte.append("%s: %s" % (ordner, s))
+    if zustand == "fehlt":
+        pfad = p.ableitung["installierte_kopie"]
+        # Git legt den Geschwister-Ordner selbst an und raeumt ihn bei Klon-Fehler weg.
+        # Ein vorhandener Pfad (auch leer oder ein defekter Verweis) bleibt unberuehrt.
+        geschwister = "%s.anlage-%d" % (pfad, os.getpid())
+        if os.path.lexists(geschwister):
+            raise AbgleichFehler("Abweichung: Anlage-Pfad existiert bereits: %s; bleibt unberuehrt" % geschwister)
+        try:
+            # Wert None · Quelle: Kern, Lebenszeichen vor Stoppuhr.
+            # Folge: Netz-Klon ohne willkuerliche Stoppuhr; lokale Pruefungen behalten og-Vorgabe.
+            klon = og.git_lauf(["clone", "--branch", "main", p.install_url, geschwister],
+                               p.ableitung["system_ort"], timeout=None)
+        except (OSError, subprocess.SubprocessError) as exc:
+            rest = ("; Anlage-Pfad bleibt zur Pruefung stehen: %s; Entfernen nur auf Hans' Wort" % geschwister
+                    if os.path.lexists(geschwister) else "")
+            raise AbgleichFehler("Klon fehlgeschlagen: %s%s" % (exc, rest)) from exc
+        if klon.returncode:
+            rest = ("; Anlage-Pfad bleibt zur Pruefung stehen: %s; Entfernen nur auf Hans' Wort" % geschwister
+                    if os.path.lexists(geschwister) else "")
+            raise AbgleichFehler("Klon fehlgeschlagen (Exit %d): %s%s"
+                                 % (klon.returncode, klon.stderr.strip(), rest))
+        rest, grund = installierte_pruefen(p, geschwister)
+        if rest != "passt":
+            raise AbgleichFehler("Installierte Kopie nach Klon: %s; Anlage-Pfad bleibt stehen: %s; "
+                                 "Entfernen nur auf Hans' Wort" % (grund, geschwister))
+        try:
+            if os.path.lexists(pfad):
+                raise FileExistsError("Ziel existiert inzwischen: %s" % pfad)
+            os.rename(geschwister, pfad)
+        except OSError as exc:
+            raise AbgleichFehler("Abweichung beim Umbenennen: %s; Ziel bleibt unberuehrt; "
+                                 "Anlage-Pfad bleibt stehen: %s; Entfernen nur auf Hans' Wort"
+                                 % (exc, geschwister)) from exc
+        schritte.append("%s: git clone --branch main (geprueft und umbenannt aus %s)" % (pfad, geschwister))
     return schritte
 
 
@@ -755,6 +841,7 @@ def main(argv=None) -> int:
                         help="statt Abfrage: Ordner mit <Name>.xml (Ausgabe von schtasks /query /tn <Name> /xml)")
     ap.add_argument("--ja-echt", action="store_true", help="anwenden auch gegen den echten Hauptordner (echter Umzug: #3517)")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--ks-bau-url", default=None, help="Herkunft des main-Klons; Testnaht fuer lokales bare-Repo")
     a = ap.parse_args(argv)
     try:
         repo = a.repo or _repo_vorgabe()
@@ -770,7 +857,7 @@ def main(argv=None) -> int:
                                  % (a.hauptordner, abgeleitet))
         registriert = (registrierte_abfragen() if a.aufgaben_abfragen
                        else registrierte_aus_ordner(a.aufgaben_xml_ordner) if a.aufgaben_xml_ordner else None)
-        p = plane(ort, repo, alt=alt, codex_datei=a.codex_datei, registriert=registriert)
+        p = plane(ort, repo, alt=alt, codex_datei=a.codex_datei, registriert=registriert, install_url=a.ks_bau_url)
         ergebnis = {"modus": a.modus, "ort": ort, "ziel": ziel, "ableitung": p.ableitung, "hinweise": p.hinweise,
                     "handgriffe": handgriffe(ort, ziel, vorlagen_namen(p), p.ableitung["hauptordner"],
                                              alt=alt[0] if alt else ALT_PLATZHALTER, registriert=p.registriert,
@@ -785,6 +872,19 @@ def main(argv=None) -> int:
             ergebnis.update(abweichungen=abw, nicht_messbar=nm)
             code = 1 if abw else 0
         else:
+            kopie = p.ableitung["installierte_kopie"]
+            if og._unter(ziel, kopie) or og._unter(kopie, ziel):
+                raise AbgleichFehler("--ziel und installierte Kopie duerfen sich nicht ueberlappen")
+            if a.modus == "anwenden":
+                _install_schutz(p, a.ja_echt)
+                zustand, grund = installierte_pruefen(p)
+                if zustand == "abweichung":
+                    ergebnis.update(abweichungen=["Installierte Kopie %s: %s; bleibt unberuehrt" % (kopie, grund)])
+                    if a.json:
+                        print(json.dumps(ergebnis, ensure_ascii=True, indent=1))
+                    else:
+                        print(ergebnis["abweichungen"][0])
+                    return 1
             geaendert = erzeuge(p, ziel)
             schritte = git_anwenden(p, a.ja_echt) if a.modus == "anwenden" else []
             ergebnis.update(geaendert=geaendert, git_schritte=schritte)

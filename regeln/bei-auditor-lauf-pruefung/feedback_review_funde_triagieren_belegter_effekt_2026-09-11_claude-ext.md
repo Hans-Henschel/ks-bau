@@ -1,6 +1,6 @@
 ---
 name: feedback-review-funde-triagieren-belegter-effekt
-description: "Zeiger auf `WFB-AUDIT-00` (`regeln/bei-auditor-lauf-pruefung/regel_audit_tor_landung_abschluss_2026-11-15_ticket-1978.md`): Die Triage von Prüfer-Einwänden und Hinweisen steht dort und gilt; diese Datei zeigt nur darauf (Ursprungsfassung: Codex-/Review-Sicherheitsfunde nur mit belegtem realem Effekt in den Bau)"
+description: "Zeiger auf WFB-AUDIT-00: dort gilt die Triage von Prüfer-Einwänden, fehlende Messung schließt nie still aus; „belegter Effekt“ ist nur Herkunft."
 metadata: 
   node_type: memory
   type: feedback

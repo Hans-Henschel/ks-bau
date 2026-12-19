@@ -65,8 +65,8 @@ GEMESSENE_AGENTEN = {"claude": re.compile(r"claude-(?:haiku|sonnet)-[0-9]+(?:-[0
 NACHHOL_MINUTEN = 525600
 # "new". Quelle: Orca-Hilfe 2026-11-29. Folge: jeder Lauf ist ein neuer Chat des Bots.
 RUNS_IN = "new"
-# `--results-to` und `--precheck-timeout` bleiben Orca-Standard (Quelle: Hilfe "keep the default"; Precheck 60 s).
-# Folge: ein `fetch` ueber dem Standard-Limit ergibt `skipped_precheck`; Dauer ungemessen (M5).
+# Routinen behalten Orcas Precheck-Standard (60 s); Wachen können ihr Zeitlimit
+# ausdrücklich setzen (#4085: Chef-Tor 180 s, Quelle B4/Orca-Hilfe).
 PROMPT_VORLAGE = ("Führe genau diesen einen Befehl unverändert in der Shell aus und tue sonst nichts: "
                   "kein GitHub-Schreiben, keine Nachricht, keine Datei außer dem, was der Befehl selbst "
                   "schreibt. Melde danach den Exit-Code und gib den letzten Block der Ausgabe, der mit "
@@ -82,6 +82,7 @@ PROMPT_ABGEKOPPELT = (
     "Kein GitHub-Schreiben, keine Nachricht nach außen, keine Datei außer dem, was der Befehl selbst schreibt.")
 BOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 # Zeichen, die cmd.exe beim Durchreichen an eine .cmd/.bat-Huelle veraendert.
+ORCA_BIN_ENV = "KS_ORCA_BIN"  # wie herzschlag.ORCA_BIN_ENV
 CMD_SONDERZEICHEN = '"%&|<>^\r\n'
 
 
@@ -97,11 +98,20 @@ def precheck_befehl(main_root=None):
 def orca_lauf(argv):
     """Ein `orca <argv>`-Aufruf; Rueckgabe (returncode, stdout, stderr). Tests ersetzen diese Funktion.
 
+    Programm: ist `KS_ORCA_BIN` gesetzt (einfacher Pfad, wie ihn `cockpit_takt_start.orca_fuer_kind`
+    setzt; Systemgrenze: Windows-Aufgaben ohne Orca im PATH), wird genau dieses genommen; fehlt die
+    Datei, ist das ein lauter Fehler, kein Rueckfall auf den PATH. Ohne Variable gilt `which orca`.
     Keine Stoppuhr: kein belegter Schaden durch einen haengenden Aufruf.
     """
-    programm = shutil.which("orca")
-    if programm is None:
-        raise WorkerFehler("`orca` nicht im PATH gefunden")
+    vorgabe = (os.environ.get(ORCA_BIN_ENV) or "").strip()
+    if vorgabe:
+        programm = vorgabe if Path(vorgabe).is_file() else None
+        if programm is None:
+            raise WorkerFehler("%s zeigt auf keine vorhandene Datei: %r" % (ORCA_BIN_ENV, vorgabe))
+    else:
+        programm = shutil.which("orca")
+        if programm is None:
+            raise WorkerFehler("`orca` nicht im PATH gefunden")
     if programm.lower().endswith((".cmd", ".bat")):
         heikel = [a for a in argv if any(z in a for z in CMD_SONDERZEICHEN)]
         if heikel:
@@ -195,7 +205,7 @@ def plan_lesen(pfad=None):
     pflicht = {"wache", "bot", "cron", "modell", "auftrag"}
     jetzt = worker_tafel.lokale_zeit(None, plan["zeitzone"])
     for w in wachen:
-        if not isinstance(w, dict) or not pflicht <= w.keys() or w.keys() - (pflicht | {"aktiv"}):
+        if not isinstance(w, dict) or not pflicht <= w.keys() or w.keys() - (pflicht | {"aktiv", "runs_in", "precheck", "precheck_timeout_s"}):
             raise WorkerFehler("Zeitplan · wachen: Objekt mit wache, bot, cron, modell, auftrag "
                                "und optional aktiv erwartet")
         if not isinstance(w["wache"], str) or not re.fullmatch(r"[a-z0-9_-]+", w["wache"]):
@@ -214,6 +224,12 @@ def plan_lesen(pfad=None):
                                % w["wache"])
         if not isinstance(w["auftrag"], str) or not w["auftrag"].strip():
             raise WorkerFehler("Zeitplan · %s · auftrag fehlt" % w["wache"])
+        if "runs_in" in w and w["runs_in"] not in ("new", "chat"):
+            raise WorkerFehler("Zeitplan · runs_in muss new oder chat sein")
+        if "precheck" in w and w["precheck"] != "chef-tor":
+            raise WorkerFehler("Zeitplan · precheck muss chef-tor sein")
+        if "precheck_timeout_s" in w and (type(w["precheck_timeout_s"]) is not int or w["precheck_timeout_s"] <= 0):
+            raise WorkerFehler("Zeitplan · precheck_timeout_s muss eine positive ganze Zahl sein")
         if type(w.get("aktiv", True)) is not bool:
             raise WorkerFehler("Zeitplan · %s · aktiv muss bool sein" % w["wache"])
     return plan
@@ -270,18 +286,32 @@ def soll_wecker(plan, r, agent, modell, main_root=None):
             ende = befehl.rindex("worker_start.py") + len("worker_start.py")
             ende += 1 if befehl[ende:ende + 1] == '"' else 0  # schliessendes Anfuehrungszeichen gehoert zum Starter
             prompt = PROMPT_ABGEKOPPELT % (befehl, befehl[:ende] + " warten " + r["routine"])
+    precheck = precheck_befehl(main_root)
+    if "wache" in r and r.get("precheck") == "chef-tor":
+        wurzel = Path(main_root).as_posix() if main_root else wecker_hauptordner()
+        precheck = "python %s precheck" % shlex.quote("%s/scripts/chef_lage.py" % wurzel)
+    runs_in = r.get("runs_in", RUNS_IN)
+    if runs_in == "chat":
+        # Orca-Vertrag E5a: der feste Chat traegt Agent und Modell des Bots.
+        agent = modell = None
     return {"name": NAMENS_VORSATZ + wecker_name(r), "cron": r["cron"], "zeitzone": plan["zeitzone"],
             "bot": r["bot"], "agent": agent, "modell": modell, "prompt": prompt,
-            "precheck": precheck_befehl(main_root), "nachhol": NACHHOL_MINUTEN}
+            "runs_in": runs_in, "precheck_timeout_s": r.get("precheck_timeout_s"),
+            "precheck": precheck, "nachhol": NACHHOL_MINUTEN}
 
 
 def create_argv(soll):
     """Argumente nach `orca`; immer ausgeschaltet (E11: kein Doppellauf bis T6)."""
-    return ["automations", "create", "--name", soll["name"], "--bot", soll["bot"],
+    argv = ["automations", "create", "--name", soll["name"], "--bot", soll["bot"],
             "--trigger", soll["cron"], "--timezone", soll["zeitzone"],
-            "--agent", soll["agent"], "--model", soll["modell"], "--runs-in", RUNS_IN,
+            "--runs-in", soll["runs_in"],
             "--missed-run-grace-minutes", str(soll["nachhol"]), "--precheck", soll["precheck"],
             "--disabled", "--prompt", soll["prompt"], "--json"]
+    if soll["runs_in"] == "new":
+        argv.extend(["--agent", soll["agent"], "--model", soll["modell"]])
+    if soll["precheck_timeout_s"] is not None:
+        argv.extend(["--precheck-timeout", str(soll["precheck_timeout_s"])])
+    return argv
 
 
 def befehlstext(argv):
@@ -348,13 +378,18 @@ def vergleichen(soll, wecker, soll_bot_id):
         ("Cron", soll["cron"], ("rrule",)),
         ("Zeitzone", soll["zeitzone"], ("timezone",)),
         ("Bot", soll_bot_id, ("bot", "botId")),
-        ("Agent", soll["agent"], ("bot", "agentSetup", "agent")),
-        ("Modell (Drift gegen Soll)", soll["modell"], ("bot", "agentSetup", "launch", "model")),
-        ("Läuft in", RUNS_IN, ("bot", "runsIn")),
+        ("Läuft in", soll["runs_in"], ("bot", "runsIn")),
         ("Prompt", soll["prompt"], ("prompt",)),
         ("Precheck", soll["precheck"], ("precheck", "command")),
         ("Nachholfrist", soll["nachhol"], ("missedRunGraceMinutes",)),
     )
+    if soll["runs_in"] == "new":
+        pruefungen += (
+            ("Agent", soll["agent"], ("bot", "agentSetup", "agent")),
+            ("Modell (Drift gegen Soll)", soll["modell"], ("bot", "agentSetup", "launch", "model")),
+        )
+    if soll["precheck_timeout_s"] is not None:
+        pruefungen += (("Precheck-Zeitlimit", soll["precheck_timeout_s"], ("precheck", "timeoutSeconds")),)
     unterschiede = []
     for titel, erwartet, pfad in pruefungen:
         da, ist = _feld(wecker, *pfad)

@@ -658,8 +658,8 @@ def test_lastsicht_mini_paar_vollstaendig():
     (("ks-pc",), "unvollständig"),                                   # ein einzelner Runner ist gueltig (GL11-E2)
     (("ks-razer-test-1", "ks-razer-test-2"), "unvollständig"),       # Razer-Paar
     (("ks-razer-test-2",), "unvollständig"),
-    (("ks-pc", "ks-razer-test-1"), "unvollständig"),                 # bis zu zwei Test-Runner
-    (("ks-pc", "ks-pc-2", "ks-razer-test-1"), "unbekannt"),          # mehr als zwei
+    (("ks-pc", "ks-razer-test-1"), "unvollständig"),                 # zwei Test-Runner, Grenze ist sechs (#4128)
+    (("ks-pc", "ks-pc-2", "ks-razer-test-1"), "unvollständig"),      # drei Namen: noch unter der Grenze 6 (#4128)
     (("ks-fremd-1",), "unbekannt"),                          # Name nicht in der Quelle
     (("ks-mini-test-1", "ks-mini-test-2"), "unvollständig"),         # Mini-Paar (GL25-R1)
 ])
@@ -672,3 +672,44 @@ def test_testbaum_runner_je_rechner_nach_namensquelle(namen, zustand):
         assert "tests_baum_kerne" not in befund["werte"]
     else:
         assert befund["werte"]["tests_baum_kerne"] == pytest.approx(0.3 * len(namen))
+
+
+@pytest.mark.parametrize("namen, zustand", [
+    (("ks-mini-test-1", "ks-mini-test-2", "ks-mini-test-3", "ks-mini-test-4",
+      "ks-mini-test-5", "ks-mini-test-6"), "unvollständig"),         # 6 Mini-Runner gueltig (#4128)
+    (("ks-mini-test-1", "ks-mini-test-2", "ks-mini-test-3", "ks-mini-test-4",
+      "ks-mini-test-5", "ks-mini-test-6", "ks-pc"), "unbekannt"),    # 7 > Grenze 6 (#4128)
+])
+def test_testbaum_mini_sechs_test_runner_grenze(namen, zustand):
+    befund = lastsicht.ressourcen_lesen(
+        oeffner=lambda *a, **k: _prom_antwort(_testbaum_reihen(runner_namen=namen)))
+    status = befund["tests_baum_status"]
+    assert status["zustand"] == zustand
+    if zustand == "unbekannt":
+        assert "tests_baum_kerne" not in befund["werte"]
+    else:
+        assert befund["werte"]["tests_baum_kerne"] == pytest.approx(0.3 * len(namen))
+
+
+# --- Laufwerks-Filter aus der EINEN Quelle LAUFWERKE (#4205) -----------------
+
+def test_t4205_2_datentraeger_warteschlange_filtert_genau_laufwerke(monkeypatch):
+    """Faengt: der Datentraeger-Warteschlangen-Ausdruck blieb auf `[CG]` fest
+    verdrahtet; ein neu ueberwachtes Laufwerk (D:) fehlte in der Lastsicht."""
+    import wurzeln  # noqa: PLC0415
+    # D: als System-Ort; Buchstaben sortiert, Zusatz dabei. Erwartung fest gepinnt statt aus der
+    # Produktions-Konstante gebaut (Audit Runde 3, #4205); das Zusatz-Laufwerk G: ist als ausgewiesene
+    # Restzeile im Register (Wurzel-Vertrag 7.2, Fuenfte Restzeile).
+    monkeypatch.setattr(wurzeln, "systemorte",
+                        lambda *a, **k: type("O", (), {"system_ort": "D:/x"})())
+    erwartet = "CDG"
+    abfrage = lastsicht.ressourcen_abfrage()
+    assert 'windows_logical_disk_requests_queued{volume=~"[%s]:"}' % erwartet in abfrage
+    assert lastsicht._LAUFWERKS_MARKE not in abfrage  # Platzhalter ist nie in der Anfrage (erst danach: Aufbau)
+    # Ort ohne Laufwerksbuchstaben (POSIX): nur C: + Zusatz.
+    monkeypatch.setattr(wurzeln, "systemorte",
+                        lambda *a, **k: type("O", (), {"system_ort": "/srv/x"})())
+    erwartet = "CG"  # fest gepinnt: C: plus das ausgewiesene Zusatz-Laufwerk G: (Audit Runde 3, #4205)
+    abfrage = lastsicht.ressourcen_abfrage()
+    assert 'windows_logical_disk_requests_queued{volume=~"[%s]:"}' % erwartet in abfrage
+    assert lastsicht._LAUFWERKS_MARKE not in abfrage

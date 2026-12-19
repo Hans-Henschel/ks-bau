@@ -40,6 +40,8 @@ ANLAUF_STILLE_MAX = 1800
 # Ausnahme, ebenfalls #1846: stand im ersten Versuch ein Kontingent-Signal
 # (Konto-Achse), wird das ganze Konto hart ausgeschlossen und ohne Kandidat auf
 # einem anderen Konto gibt es KEINEN zweiten Versuch (Leerlauf auf leerem Konto).
+# #4497 E1: bei Anbieter-Ausfall ohne Kontingent/Modell-Zugangs-Signal nimmt
+# Versuch 2 ein anderes Konto, bevorzugt andere CLI; ohne Ersatz wie bisher.
 # Kein dritter Versuch, dadurch keine zusaetzliche Modell-Zahl.
 VERSUCHE = 2
 
@@ -154,7 +156,7 @@ def kontingent_merken(res, merker):
 
 
 def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
-                   gesperrte_konten=(), konten_hart=False):
+                   gesperrte_konten=(), konten_hart=False, bevorzugte_cli_nicht=None):
     """Erstes freigegebenes Nachpruefer-Modell fremder Familie.
 
     `ausgeschlossen` nennt Modellnamen (`k["model"]`), die in diesem Fall schon
@@ -163,6 +165,8 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
     schon ein Kontingent-Signal stand: weich (`konten_hart=False`) werden ihre
     Kandidaten nur hinten angestellt, hart (`konten_hart=True`, nach einem
     Kontingent-Ausfall im selben Fall) ganz uebersprungen.
+    `bevorzugte_cli_nicht` stellt freie Kandidaten dieser CLI zurueck, noch vor
+    Kandidaten auf weich gesperrten Konten; None laesst die Reihenfolge unberuehrt.
     Standard `()`/`konten_hart=False` = Auswahl wie bisher (byte-gleich fuer
     go_sichtung und Tests).
     Die Freigabe-Liste wird nicht umgangen: der Kandidat laeuft weiter durch alle
@@ -181,6 +185,7 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
     # Zurueckgestellter Kandidat auf einem leeren Konto (weiche Stellung): erst
     # nehmen, wenn kein Kandidat auf einem freien Konto mehr uebrig ist.
     zurueck = None
+    gleiche_cli = None
     for k in liste:
         paar = (k["cli"], k["model"])
         if k["model"] in ausgeschlossen:
@@ -209,14 +214,21 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
         kto = gc.konto(k["model"], cli=k["cli"])
         if kto and kto in gesperrte_konten:
             if konten_hart:
-                melden("ausgeschlossen %s/%s: Konto %s leer (Kontingent-Signal im Lauf)" %
-                       (*paar, kto))
+                grund = ("nach Anbieter-Ausfall ausgeschlossen" if bevorzugte_cli_nicht is not None
+                         else "leer (Kontingent-Signal im Lauf)")
+                melden("ausgeschlossen %s/%s: Konto %s %s" % (*paar, kto, grund))
                 continue
             if zurueck is None:
                 zurueck = k
                 melden("zurueckgestellt %s/%s: Konto %s leer" % (*paar, kto))
             continue
+        if bevorzugte_cli_nicht is not None and k["cli"] == bevorzugte_cli_nicht:
+            if gleiche_cli is None:
+                gleiche_cli = k
+            continue
         return k
+    if gleiche_cli is not None:
+        return gleiche_cli
     if zurueck is not None:
         melden("alle zulaessigen Kandidaten stehen auf leeren Konten; erster wird "
                "trotzdem versucht")
@@ -256,6 +268,24 @@ def schlusszeile(text):
     return treffer[1]
 
 
+def ausfall_grund(res, exc, kandidat):
+    """Voller Grund an der Adapter-Grenze; vor Rueckgabe kommt die Identitaet aus k."""
+    if res is None:
+        cli, model = kandidat["cli"], kandidat["model"]
+        art, meldung = "kein-adapter-ergebnis", str(exc)
+    else:
+        cli, model = res.get("cli", kandidat["cli"]), res.get("model", kandidat["model"])
+        art = res.get("strukturierter_fehler_art") or "-"
+        if art == "-":
+            meldung = "Formatfehler: " + str(exc)
+        else:
+            meldung = (res.get("strukturierter_fehler_text")
+                       or res.get("abbruch_grund") or str(exc))
+    # Mehrzeilige Anbietertexte vollstaendig, aber in genau einer Log-Zeile.
+    grund = f"cli={cli} model={model} art={art} meldung={meldung}"
+    return grund.replace("\r", r"\r").replace("\n", r"\n")
+
+
 def fall_pruefen(fall, register, pool_hole=None, konten=None):
     # Merker je Lauf: `nachpruefen()` reicht einen gemeinsamen herein; ein
     # Einzelaufruf ohne Argument bekommt einen eigenen (nie Modul-Zustand).
@@ -274,11 +304,12 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None):
     # Modellnamen (nicht CLI+Modell) der bisherigen Versuche: dasselbe Modell ueber
     # die andere CLI gilt nicht als Wechsel (SYS-WORKER-01 P-DAEMON, #1846).
     bisher = [k["model"]]
-    # Konto, dessen Kontingent-Signal im laufenden Versuch stand; nur dann wird
-    # im zweiten Versuch hart nach Konto ausgeschlossen. Wert 2 Versuche, harter
-    # Konto-Ausschluss nur bei Signal | Quelle Plan BAUPLAN_SYS-WORKER-01_P-DAEMON
-    # E1 | Konsequenz: ohne Signal bleibt es beim Modellname-Ausschluss wie heute.
+    # Kontingent bleibt ein laufweiter Merker. Anbieter-Ausfall (#4497 E1)
+    # meidet das Konto dagegen nur im zweiten Versuch dieses Falls.
     ausfall_konto = None
+    anbieter_ausfall = False
+    ausfall_cli = fehl_konto = None
+    gruende = []
     lauf_id = uuid.uuid4().hex[:12]  # Format wie gegencheck.cmd_check, keine Mengenbegrenzung.
     for nr in range(VERSUCHE):
         if register.abbruch_laeuft():
@@ -286,9 +317,21 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None):
         if nr:
             # Modellwechsel je Versuch: der erste Ausfall kann Modell-Streuung sein.
             try:
-                neu = modell_waehlen(m["model"], ausgeschlossen=tuple(bisher),
-                                     gesperrte_konten=konten.konten(),
-                                     konten_hart=ausfall_konto is not None)
+                if anbieter_ausfall:
+                    try:
+                        neu = modell_waehlen(
+                            m["model"], ausgeschlossen=tuple(bisher),
+                            gesperrte_konten=konten.konten() | ({fehl_konto} if fehl_konto else set()),
+                            konten_hart=True, bevorzugte_cli_nicht=ausfall_cli)
+                    except ValueError:
+                        melden("Fall %s/%d: kein Pruefer auf anderem Konto; Wiederholung wie bisher" %
+                               (pid, platz))
+                        neu = modell_waehlen(m["model"], ausgeschlossen=tuple(bisher),
+                                             gesperrte_konten=konten.konten(), konten_hart=False)
+                else:
+                    neu = modell_waehlen(m["model"], ausgeschlossen=tuple(bisher),
+                                         gesperrte_konten=konten.konten(),
+                                         konten_hart=ausfall_konto is not None)
             except ValueError as exc:
                 if ausfall_konto is not None:
                     # Ein leeres Konto heilt nicht in Sekunden: derselbe Versuch
@@ -296,6 +339,9 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None):
                     melden("Fall %s/%d: Konto %s leer, kein Pruefer auf anderem Konto; "
                            "kein zweiter Versuch (Leerlauf auf leerem Konto)" %
                            (pid, platz, ausfall_konto))
+                    gruende.append("V2 nicht versucht (Konto %s leer, kein Pruefer auf anderem Konto)" %
+                                   ausfall_konto)
+                    melden("OHNE WERT Fall %s: %s" % (pid, "; ".join(gruende)))
                     return False
                 melden("Fall %s/%d: kein zweites zulaessiges Modell (%s); Wiederholung mit %s" %
                        (pid, platz, exc, k["model"]))
@@ -305,6 +351,8 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None):
                 k = neu
                 bisher.append(k["model"])
         ausfall_konto = None
+        anbieter_ausfall = False
+        res = None  # Kein Adapter-Ergebnis aus dem vorherigen Versuch uebernehmen.
         basis = gc._blind_basis_anlegen(lauf_id)
         slot = "%s:%d" % (lauf_id, nr)
         try:
@@ -347,6 +395,17 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None):
                 # damit der zweite Versuch ein anderes Konto nimmt und spaetere
                 # Faelle desselben Laufs das leere Konto hinten anstellen.
                 ausfall_konto = kontingent_merken(res, konten)
+                anbieter_ausfall = (ausfall_konto is None
+                                    and res.get("strukturierter_fehler_art") == "provider"
+                                    and not gc.ist_modell_zugang_fehlt(res)[0]
+                                    # Auch bei unbekanntem Konto bleibt Kontingent unveraendert.
+                                    and not gc.ist_wechsel_fall(res)[0])
+                if anbieter_ausfall:
+                    ausfall_cli = res.get("cli")
+                    fehl_konto = gc.konto(res.get("model"), cli=ausfall_cli)
+                    if not fehl_konto:
+                        melden("KONTO unbekannt: %s/%s; nur Schiene wird gemieden" %
+                               (ausfall_cli, res.get("model")))
                 raise ValueError("Lauf-Ausfall: " + json.dumps(res, ensure_ascii=True))
             proof = res["lese_nachweis"]
             melden("Fall %s/%d: lese_nachweis=%s; fremd_versucht=%s; Dauer=%.3fs" %
@@ -355,6 +414,7 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None):
                 raise ValueError("ohne sauberen Lese-Nachweis: " + proof["zustand"])
             urteil = schlusszeile(res["raw_output"])
         except (ValueError, OSError, subprocess.SubprocessError, gc.BlindFehler) as exc:
+            gruende.append("V%d %s" % (nr + 1, ausfall_grund(res, exc, k)))
             melden("AUSFALL %s/%d Versuch %d/%d: %s; %s" %
                    (pid, platz, nr + 1, VERSUCHE, exc,
                     "einmalige Wiederholung" if nr + 1 < VERSUCHE else "ohne Wert"))
@@ -375,6 +435,7 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None):
         melden("Fall %s/%d: Nachpruefer=%s; BELEG-Zeilen=%d" %
                (pid, platz, k["model"], sum(z.startswith("BELEG:") for z in res["raw_output"].splitlines())))
         return True
+    melden("OHNE WERT Fall %s: %s" % (pid, "; ".join(gruende)))
     return False
 
 

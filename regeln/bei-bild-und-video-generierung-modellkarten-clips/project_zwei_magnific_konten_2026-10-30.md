@@ -1,6 +1,6 @@
 ---
 name: project_zwei_magnific_konten
-description: "Hans hat zwei Magnific-Konten; das Skript `zeit_kosten.py` (Plugin Produktions-Ordnung, nicht in diesem Repo; Beleg: Bauplan W-PO-48) liest nur eines, also sind Zeit und Kosten bei Jobs über beide Konten Untergrenzen."
+description: "Hans hat zwei Magnific-Konten; `zeit_kosten.py` liest nur eines, also sind Zeit und Kosten bei Jobs über beide Konten Untergrenzen."
 metadata:
   type: project
 lagen:

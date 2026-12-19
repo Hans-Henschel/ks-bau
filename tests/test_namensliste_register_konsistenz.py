@@ -43,6 +43,20 @@ def test_hauptordner_namen_sind_alt_und_neu():
     assert _hauptordner_namen() == {"01_agent", "bau_system"}
 
 
+def test_grundkopie_paar_namen_gleich_den_konstanten():
+    """B′6 Test 45: B′8.1 muss beide Listen beim Hauptordner-Umzug gleichzeitig umstellen."""
+    import ticket_sitzung
+    assert (ticket_sitzung.WERKZEUG_PROJEKT.casefold(),
+            ticket_sitzung.GRUNDKOPIE) in mainfolder.GRUNDKOPIE_PAARE
+    assert wurzeln.KLON_PAAR == (ticket_sitzung.WERKZEUG_PROJEKT.casefold(),
+                                ticket_sitzung.GRUNDKOPIE)
+    import codex_user_einstieg
+    assert codex_user_einstieg.KLON_PAAR == (ticket_sitzung.WERKZEUG_PROJEKT.casefold(),
+                                             ticket_sitzung.GRUNDKOPIE)
+    assert ticket_sitzung.PAPIER_PROJEKT == wurzeln.PAPIER_ORDNERNAME
+    assert set(mainfolder.MAIN_SEGMENTE) == {"01_agent", "bau_system"}
+
+
 def test_wurzeln_findet_den_ort_und_liest_ihn_nicht_aus_der_tabelle():
     ort = wurzeln._finde_bau_system_standort()[0]
     assert wurzeln.DEFAULT_MAIN_ROOT == ort

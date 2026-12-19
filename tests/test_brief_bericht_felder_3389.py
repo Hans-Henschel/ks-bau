@@ -28,6 +28,7 @@ def load_bp():
 
 
 FIELDS = (
+    "Rechnerlast/Zeit: entfällt, weil reiner Leseauftrag\n"
     "Testliste: entfällt, weil reiner Leseauftrag\n"
     "Testgrenzen: entfällt, weil kein Verhalten gebaut wird\n"
     "Nicht belegt: keine offenen Belege\n"
@@ -44,7 +45,7 @@ def brief(fields=FIELDS):
     auftrag = []
     bericht = []
     for line in fields.splitlines():
-        target = auftrag if line.startswith(("Testliste:", "Testgrenzen:")) else bericht
+        target = auftrag if line.startswith(("Rechnerlast/Zeit:", "Testliste:", "Testgrenzen:")) else bericht
         target.append(line)
     return BRIEF.replace("## Bericht-Format\n", "\n".join(auftrag)
                          + "\n## Bericht-Format\n") + "\n".join(bericht)

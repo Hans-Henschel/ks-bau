@@ -22,6 +22,8 @@ Wiederverwendung statt zweiter Pruefer-Implementierung (Bauplan A1 = A):
   - R13  Kopf-Laenge aus Check K (`K-hinweis`) + Kurzfeld-/Zell-Laenge neu
   - R14  verworfen (Router-Entscheid nach Handprobe: 20 von 20 Fehlalarme); kein Emitter,
          Messlauf weist den Status in `regel_status` aus
+  - R16  E4-Nachbesserung (#4809, Hans 2026-12-18): je offener Etappe (Kennung der Tabellenzeile)
+         fehlt im Ebene-B-Abschnitt die Zeile `**Passt in eine Sitzung:**`; nur Hinweis, hält nie (nicht in `HALT_FREIGABE`)
 R15 ist nicht freigegeben und nicht Teil dieses Moduls. Reha SYS-SCHLANK-01
 E2b (Hans 2026-11-07, „1 A“): R2, R3, R5b, R5c, R8, R9 und R13 kehren zurück;
 R5a bleibt allein bei Check 24 (D3), Zuordnung Kernziel → Welle kommt nicht
@@ -483,6 +485,79 @@ def _r13_felder(text, pfad):
     return out
 
 
+_GROESSE_ZEILE_RE = re.compile(r"\*\*passt in eine sitzung:\*\*", re.IGNORECASE)
+
+
+_KENNUNG_VORNE_RE = re.compile(r"^[A-Z]{1,4}[\w.\-]*\d[\w.\-]*(?=\s|—|$)")
+_OFFEN_STATUS = ("🔜", "📋", "🔶")
+
+
+def _etappen_kennung(zelle):
+    """Kennung einer Tabellenzeile: führende Kennung (`E4 — …`, `W3-1 …`) oder Inhalt der LETZTEN runden
+    Klammer der ersten Zelle (`<Klartext-Name> (W-X-1)`, Vorlage). Keins von beiden: None (nicht geprüft)."""
+    z = re.sub(r"[*_`]", "", zelle).strip()
+    m = _KENNUNG_VORNE_RE.match(z)
+    if m:
+        return m.group(0)
+    klammern = re.findall(r"\(([^()]*)\)", z)
+    return klammern[-1].strip() if klammern and klammern[-1].strip() else None
+
+
+def _ebene_b_abschnitte(text, kennung):
+    """Abschnitte der Ebene B (ab der Überschrift mit „EBENE B“, sonst ganzes Papier), deren Überschrift mit
+    der Kennung als ganzem Wort BEGINNT oder `(Kennung)` trägt: Liste (Anfang, Ende). Ein Abschnitt endet an
+    der nächsten Überschrift gleicher oder höherer Ebene. Bloße Erwähnungen zählen nicht."""
+    kopf = [(m.start(), len(m.group(1)), re.sub(r"[*_`]", "", m.group(2)).strip())
+            for m in re.finditer(r"^(#{1,6})\s+(.*)$", text, re.MULTILINE)
+            if not hc.in_code_block(text, m.start())]
+    start = next((i for i, (_p, _e, t) in enumerate(kopf) if "EBENE B" in t.upper()), 0)
+    beginn = re.compile(r"^%s(?![\w.\-])" % re.escape(kennung))
+    klammer = "(%s)" % kennung
+    out = []
+    for i in range(start, len(kopf)):
+        pos, ebene, titel = kopf[i]
+        if not (beginn.match(titel) or klammer in titel):
+            continue
+        ende = next((p2 for p2, e2, _t in kopf[i + 1:] if e2 <= ebene), len(text))
+        out.append((pos, ende))
+    return out
+
+
+def _r16(text, pfad):
+    """R16 (Hinweis, hält nie): je offener, geprüfter Etappe ohne Zeile `**Passt in eine Sitzung:**` im
+    eigenen Ebene-B-Abschnitt ein Hinweis (Erkennungs-Vertrag #4809).
+
+    Geprüft wird eine Tabellenzeile nur, wenn sie eine Kennung trägt (`_etappen_kennung`), ihr Status 🔜/📋/🔶
+    zeigt (✅, ⏸, ⭕, leer, unbekannt: nicht geprüft) und sie keinen Link auf eine `BAUPLAN_*.md`-Datei (Wellen-Bauplan) hat
+    (die Etappe steht im verlinkten Papier; andere Links zählen nicht). Plan ohne Wellen-Tabelle: kein Hinweis. Grenze: Zeilen ohne Kennung bleiben
+    ungeprüft."""
+    _bereich, tabellen = _wellen_tabellen(text)
+    out = []
+    groessen = [m.start() for m in _GROESSE_ZEILE_RE.finditer(text)
+                if not hc.in_code_block(text, m.start())]
+    for t in tabellen:
+        spalten = _spalten_norm(t["header_cols"])
+        idx = spalten.index("status") if "status" in spalten else len(spalten) - 1
+        erste = _zeile_bei(text, t["header_start"])
+        for i, zeile in enumerate(text[t["header_start"]:t["body_end"]].split("\n")[2:], start=2):
+            zellen = [c.strip() for c in zeile.strip().strip("|").split("|")]
+            if len(zellen) <= idx or not any(zellen):
+                continue
+            if not any(x in zellen[idx] for x in _OFFEN_STATUS):
+                continue
+            if any(re.search(r"(^|/)BAUPLAN_[^/]*\.md(#[^)]*)?$", m.group(2).strip())
+                   for m in _LINK_RE.finditer(zeile)):
+                continue
+            kennung = _etappen_kennung(zellen[0])
+            if not kennung:
+                continue
+            if not any(a <= g < e for a, e in _ebene_b_abschnitte(text, kennung) for g in groessen):
+                out.append(_befund("R16", pfad, erste + i,
+                                   "Etappe %s: Zeile `**Passt in eine Sitzung:**` fehlt" % kennung,
+                                   "hinweis", etappe=kennung))
+    return out
+
+
 def _r6(text, pfad):
     """R6: der Kopf-Link `Hauptplan:` führt nicht auf einen vorhandenen Hauptplan
     in voller Form (dieselbe Prüfung wie in `pruefe_plan`)."""
@@ -514,6 +589,7 @@ def pruefe_plan(text, pfad):
     out += _r11(text, pfad)
     out += _r12(text, pfad, False)
     out += _r13_felder(text, pfad)
+    out += _r16(text, pfad)
     return _sortiert(out)
 
 
@@ -762,8 +838,7 @@ def _notiz_schreiben(main_root, set_id, welle_id, papiere, grund):
             % (welle_id or "vor-anmeldung", set_id, grund, ", ".join(papiere)))
     try:
         import absender_vormerkung
-        absender_vormerkung.vormerken(nr, text)
-        ticket_sitzung._gh("issue", "comment", nr, "--body", text)
+        ticket_sitzung._gh("issue", "comment", nr, "--body", absender_vormerkung.mit_sitzungsmarke(text))
     except SystemExit as exc:
         print("%s Kommentar am Ticket #%s nicht geschrieben: %s"
               % (ANZEIGE_PRAEFIX, nr, exc), file=sys.stderr)

@@ -1,6 +1,6 @@
 ---
 name: Bauphase-Rehydrate-Pflicht — KONZEPT/BAUPLAN/MEMO selektiv nachladen nach Compact + Phasenwechsel
-description: Nach /compact mit aktiver Bauphase, bei Phasen-Wechsel und bei längerer Pause innerhalb einer Phase MUSS der Router die Initiative-Dokumente selektiv nachladen (Sektions-Index + aktiver Block + Anti-Halluzinations-Sektionen) bevor der erste Brief / Codex-Dispatch / Plan-Edit dieser Phase passiert. Den Sektions-Index zieht der Router selbst (Überschriften per Grep), die Lage der Ticket-Sitzung nennt `python scripts/ticket_sitzung.py wieder`; die selektive Lesung bleibt Router-Arbeit.
+description: "Nach /compact mit Bauphase, Phasen-Wechsel, langer Pause in einer Phase oder Hans' rehydrate lädt der Router Initiative-Docs nach, vor Brief/Dispatch/Plan-Edit."
 type: feedback
 originSessionId: 2026-05-15-block-b
 lagen:
@@ -21,7 +21,7 @@ Nach jedem `/compact` mit aktiver Bauphase + bei jedem Phasen-Wechsel + bei Wied
    - Wiederaufnahme nach > 1 h Pause (⚠ BAUCH) innerhalb einer Phase
    - Hans sagt „rehydrate" / „frisch starten" / „Plan neu aufbauen"
 
-2. **`python scripts/ticket_sitzung.py wieder` für die Lage, Sektions-Index per Grep auf die Überschriften; der Router liest selektiv nach (Bulk-Lesen geht an read-only Helfer, Kern `AGENTS.md:80`; punktuelles Lesen zur eigenen Entscheidung bleibt beim Router, `AGENTS.md:8`):**
+2. **`python scripts/ticket_sitzung.py wieder` für die Lage, Sektions-Index per Grep auf die Überschriften; der Router liest selektiv nach (Bulk-Lesen geht an read-only Helfer, Kern `AGENTS.md` §„Der Router erzeugt nichts“; punktuelles Lesen zur eigenen Entscheidung bleibt beim Router, `AGENTS.md` §„Projekt“):**
    - Stand am Issue → aktive Initiative
    - `KONZEPT_<Initiative>.md`: Sektions-Index + §§ des aktiven Blocks
    - `BAUPLAN_<Initiative>.md`: Block-Übersicht + aktiver Block volltext, andere Blocks nur Index

@@ -6,6 +6,7 @@ Ablauf ueber main([...]): Exit-Code, orca-Aufrufe, Protokollzeile.
 """
 import datetime
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -21,6 +22,22 @@ pytestmark = pytest.mark.schwer(
     warum_nicht_leichter="Die Teil-Kopie-Pruefung (ohne wurzeln.py) laeuft nur in einem frischen Python-Kindprozess im kopierten Ordner; im Prozess saehe der Aufruf wurzeln.py im Modul-Cache und belegte den Fall nicht",
     zustaendig="ticket-3544",
 )
+
+def test_w11_protokoll_bestandsvertrag(tmp_path, monkeypatch):
+    """Plan W11.3.4 (6): echter gemeinsamer Schreibweg und Fehler-Praefix."""
+    ziel = tmp_path / 'ablage_zustand'
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(ziel))
+    hz._protokoll_schreiben({'text': '\u00e4'})
+    import os
+    assert (ziel / hz.PROTOKOLL_NAME).read_bytes() == (
+        b'{"text": "\\u00e4"}' + os.linesep.encode('ascii'))
+    # Echter Ordnerfehler, kein Ersatz des zu pruefenden Schreibers.
+    blockiert = ziel / 'datei'
+    blockiert.write_text('kein Ordner', encoding='utf-8')
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(blockiert))
+    with pytest.raises(hz.HerzschlagFehler, match='Protokoll nicht geschrieben:'):
+        hz._protokoll_schreiben({'text': 'x'})
+
 
 WORKFLOW = REPO / ".github" / "workflows" / "ks-herzschlag.yml"
 AGENTEN_BELEG = Path(_ort_wurzeln.papier_basis()) / _ort_wurzeln.REL_BELEGE / "3119-zuordnung" / "agent_list.json"
@@ -40,11 +57,6 @@ if sys.argv[1:3] == ["agent", "list"]:
 elif os.environ.get("FAKE_ORCA_SENDEFEHLER"):
     sys.stderr.write(os.environ["FAKE_ORCA_SENDEFEHLER"] + "\\n")
     sys.exit(1)
-"""
-
-GH_FAKE = """\
-import os, sys
-sys.stdout.write(open(os.environ["FAKE_GH_LAEUFE"], encoding="utf-8").read())
 """
 
 ARBEITEND = [{"orcaSessionId": "ses-1", "state": "working", "updatedAt": 1795975977908}]
@@ -354,6 +366,64 @@ def test_b5_rueckstau_jeder_kommentar_einzeln_in_reihenfolge(welt):
 # ---------------------------------------------------------------- Sitzungswahl
 
 
+def _alt_chat_welt(welt):
+    ordner = welt.worktrees / "3119"
+    (ordner / "Auftrag.md").write_text("Alt-Chat: orca_session_id:s-alt\n", encoding="utf-8")
+    welt.agenten([{"orcaSessionId": "s-alt", "state": "done", "updatedAt": 99},
+                  {"orcaSessionId": "s-neu", "state": "done", "updatedAt": 1}])
+    return ordner
+
+
+def test_sitzung_alt_chat_aus_auftrag_uebersprungen(welt):
+    # Fehler (Beispiel 2): ein erneut geweckter Alt-Chat gewinnt nach updatedAt.
+    _alt_chat_welt(welt)
+    assert hz.main(["ereignis"]) == 0
+    assert welt.gesendet()[0]["--to"] == "orca_session_id:s-neu"
+
+
+def test_alt_chat_zeile_form_wie_orca_ticket(welt):
+    # Fehler: der Runner liest die vom Neustart geschriebene Alt-Chat-Spur nicht.
+    import orca_ticket as ot
+    ordner = _alt_chat_welt(welt)
+    (ordner / "Auftrag.md").write_text("## Erster Schritt\n", encoding="utf-8")
+    ot.alt_chat_setzen(ordner, "s-alt")
+    assert ot.alt_chats_lesen(ordner) == {"s-alt"}
+    assert hz.main(["ereignis"]) == 0
+    assert welt.gesendet()[0]["--to"] == "orca_session_id:s-neu"
+
+
+def test_sitzung_nur_alt_chat_bleibt_ziel(welt):
+    # Schutz: einziger Kandidat wird nicht still verworfen.
+    _alt_chat_welt(welt)
+    welt.agenten([{"orcaSessionId": "s-alt", "state": "done", "updatedAt": 99}])
+    assert hz.main(["ereignis"]) == 0
+    assert welt.gesendet()[0]["--to"] == "orca_session_id:s-alt"
+
+
+def test_sitzung_titel_allein_ist_kein_alt_chat(welt):
+    # Schutz: veraenderlicher Titel ist keine Alt-Chat-Erkennung.
+    welt.agenten([{"orcaSessionId": "s-alt", "title": "alt – nicht benutzen · X",
+                   "state": "done", "updatedAt": 99},
+                  {"orcaSessionId": "s-neu", "state": "done", "updatedAt": 1}])
+    assert hz.main(["ereignis"]) == 0
+    assert welt.gesendet()[0]["--to"] == "orca_session_id:s-alt"
+
+
+@pytest.mark.parametrize("fehler", [PermissionError("gesperrt"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "kaputt")])
+def test_alt_chat_lesefehler_laut(welt, monkeypatch, fehler, capsys):
+    # Fehler: unlesbare Steuerdatei darf nicht wie eine fehlende Spur behandelt werden.
+    ordner = _alt_chat_welt(welt)
+    original = Path.read_text
+    def lesen(pfad, *args, **kwargs):
+        if pfad == ordner / "Auftrag.md":
+            raise fehler
+        return original(pfad, *args, **kwargs)
+    monkeypatch.setattr(Path, "read_text", lesen)
+    assert hz.main(["ereignis"]) != 0
+    assert welt.gesendet() == []
+    assert "Auftrag.md" in capsys.readouterr().err
+
+
 def test_sitzung_nicht_done_vor_neuerem_done(welt):
     welt.agenten([
         {"orcaSessionId": "s-done", "state": "done", "updatedAt": 1795975919014},
@@ -432,9 +502,78 @@ def test_orca_path_wird_genutzt_und_protokolliert(welt):
     assert welt.zeilen()[0]["orca_bin"] == sys.executable
 
 
+def test_orca_quelle_installation_im_protokoll(welt):
+    # Fehler: der Installationsweg wird im echten Ereignis-Protokoll als PATH ausgegeben.
+    # Naechster Bestandstest prueft nur PATH, nicht den Rueckfall ohne PATH.
+    welt.mp.delenv("KS_ORCA_BIN")
+    welt.mp.setattr(hz.shutil, "which", lambda programm: None)
+    welt.mp.setenv("LOCALAPPDATA", str(welt.tmp))
+    installation = welt.tmp / "Programs" / "orca" / "resources" / "bin" / "orca.exe"
+    installation.parent.mkdir(parents=True)
+    installation.touch()
+    # Ein gefiltertes Ereignis protokolliert die Aufloesung ohne echten Orca-Versand.
+    welt.kommentar("")
+
+    assert hz.main(["ereignis"]) == 0
+    [zeile] = welt.zeilen()
+    assert zeile["ergebnis"] == "gefiltert"
+    assert zeile["orca_bin"] == str(installation)
+    assert zeile["orca_quelle"] == "INSTALLATION"
+    assert welt.aufrufe() == []
+
+
+def test_orca_weg_ohne_path_nimmt_installationsort(tmp_path, monkeypatch):
+    monkeypatch.delenv("KS_ORCA_BIN", raising=False)
+    monkeypatch.setattr(hz.shutil, "which", lambda programm: None)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    installation = tmp_path / "Programs" / "orca" / "resources" / "bin" / "orca.exe"
+    installation.parent.mkdir(parents=True)
+    installation.touch()
+
+    assert hz._orca_weg() == [str(installation)]
+
+
+def test_orca_weg_ohne_path_und_ohne_datei_bleibt_orca(tmp_path, monkeypatch):
+    monkeypatch.delenv("KS_ORCA_BIN", raising=False)
+    monkeypatch.setattr(hz.shutil, "which", lambda programm: None)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert hz._orca_weg() == ["orca"]
+
+    # Auch ein gleichnamiger Ordner ist keine ausfuehrbare Datei.
+    installation = tmp_path / "Programs" / "orca" / "resources" / "bin" / "orca.exe"
+    installation.mkdir(parents=True)
+    assert hz._orca_weg() == ["orca"]
+
+    monkeypatch.delenv("LOCALAPPDATA")
+    assert hz._orca_weg() == ["orca"]
+
+
+def test_orca_weg_path_und_naht_vor_installationsort(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    installation = tmp_path / "Programs" / "orca" / "resources" / "bin" / "orca.exe"
+    installation.parent.mkdir(parents=True)
+    installation.touch()
+    path_orca = str(tmp_path / "path-orca.exe")
+    monkeypatch.setattr(hz.shutil, "which", lambda programm: path_orca if programm == "orca" else None)
+    monkeypatch.delenv("KS_ORCA_BIN", raising=False)
+    assert hz._orca_weg() == [path_orca]
+
+    naht = str(tmp_path / "naht-orca.exe")
+    monkeypatch.setenv("KS_ORCA_BIN", naht)
+    assert hz._orca_weg() == [naht]
+    monkeypatch.setenv("KS_ORCA_BIN", json.dumps([naht, "--test-argument"]))
+    assert hz._orca_weg() == [naht, "--test-argument"]
+
+    # Eine explizite, nicht auffindbare Naht darf auch ohne PATH nicht ausweichen.
+    monkeypatch.setattr(hz.shutil, "which", lambda programm: None)
+    assert hz._orca_weg() == [naht, "--test-argument"]
+
+
 def test_orca_weder_variable_noch_path_exit1(welt, capsys):
     welt.mp.delenv("KS_ORCA_BIN")
     welt.mp.setenv("PATH", str(welt.tmp))
+    # Absichtlich nichts auffindbar, unabhaengig von der echten Installation.
+    welt.mp.setenv("LOCALAPPDATA", str(welt.tmp))
     assert hz.main(["ereignis"]) == 1
     assert "scheitert" in capsys.readouterr().err
     assert welt.zeilen()[0]["orca_quelle"] == "PATH"
@@ -458,85 +597,42 @@ def test_trocken_sendet_und_protokolliert_nicht(welt, capsys):
     assert welt.gesendet() == [] and welt.zeilen() == []
 
 
-def test_lage_zeigt_wartende_laeufe_und_tickets_ohne_sitzung(welt, capsys):
+def test_lage_ohne_workflow_abfrage_exit0(welt, capsys):
+    # W10.1: abgeschalteter Workflow darf keine Abfrage/Exit 1 mehr ausloesen.
     welt.agenten([])
     assert hz.main(["ereignis"]) == 0
     capsys.readouterr()
-    laeufe = welt.tmp / "laeufe.json"
-    laeufe.write_text(json.dumps([{"databaseId": 1, "status": "queued", "url": "https://x/1",
-                                   "createdAt": "2026-11-30T20:00:00Z"}]), encoding="utf-8")
-    skript = welt.tmp / "fake_gh.py"
-    skript.write_text(GH_FAKE, encoding="utf-8")
-    welt.mp.setenv("FAKE_GH_LAEUFE", str(laeufe))
-    welt.mp.setenv("KS_GH_BIN", json.dumps([sys.executable, str(skript)]))
+    def kein_fremdaufruf(*args, **kwargs):
+        pytest.fail("lage darf weder gh run list noch andere Fremdprogramme aufrufen")
+    welt.mp.setattr(hz.subprocess, "Popen", kein_fremdaufruf)
+    welt.mp.setattr(hz.subprocess, "run", kein_fremdaufruf)
     assert hz.main(["lage"]) == 0
-    text = capsys.readouterr().out
+    ausgabe = capsys.readouterr()
+    text = ausgabe.out
     assert "Ohne Sitzung (letzte 24 h, nicht nachgeliefert): #3119" in text
-    assert "Wartende Laeufe: 1" in text and "https://x/1" in text
-    assert "HINWEIS: 1 Lauf(e)" in text
+    assert "Protokoll:" in text
+    assert "Eigen (letzte 24 h, ausserhalb des Messgroessen-Nenners): 0" in text
+    assert "Wartende Laeufe:" not in text
+    assert ausgabe.err == ""
 
 
 # ---------------------------------------------------------------- W4
 
 
-def _vormerken(welt, text, sitzung="ses-1", delta=0):
-    av = hz.absender_vormerkung
-    welt.mp.setenv(av.SESSION_ENV, sitzung)
-    welt.mp.setattr(av.time, "time", lambda: ERSTELLT.timestamp() + delta)
-    assert av.vormerken("3119", text)
-    welt.mp.setattr(av.time, "time", lambda: ERSTELLT.timestamp() + 17.4)
-
-
-def test_w4_eigen_kein_versand_mit_sitzung_und_kommentar(welt):
-    _vormerken(welt, "Stand\r\nZweite Zeile\r\n")
-    welt.kommentar("Stand\nZweite Zeile")
-    assert hz.main(["ereignis"]) == 0
-    assert welt.gesendet() == []
+# W10.3 / Hans-Go G2: Abgleich-, Fenster- und Verbrauchstests entfallen;
+# einzig die Sitzungsmarke entscheidet, kein zeitlicher Merkzettel mehr.
+@pytest.mark.parametrize('kennung', ['ses-1', 'ses-2', None])
+def test_marke_allein_entscheidet_ohne_vormerkung(welt, kennung):
+    """Fehler: eigene Marke braucht einen Merkzettel oder fremde/fehlende Marke stellt still."""
+    from absender_vormerkung import sitzungsmarke
+    welt.kommentar('Stand' + sitzungsmarke(kennung if kennung else ''))
+    assert not Path(hz.ablage_zustand.pfad('absender.json')).exists()
+    erwartet = 'eigen' if kennung == 'ses-1' else 'gesendet'
+    assert hz.kommentar_zustellen(**hz._ereignis_felder()) == (0, erwartet)
     [zeile] = welt.zeilen()
-    assert (zeile["ergebnis"], zeile["sitzung"], zeile["kommentar_id"]) == ("eigen", "ses-1", "111")
-    assert hz.ablage_zustand.lies("absender.json") == {}
-    # Ein Zettel gilt genau einmal, der zweite gleiche Kommentar weckt.
-    assert hz.main(["ereignis"]) == 0
-    assert len(welt.gesendet()) == 1
-
-
-def test_w4_fremde_sitzung_bleibt_unberuehrt_auch_mit_zwei_agenten(welt):
-    welt.agenten([*ARBEITEND, {"orcaSessionId": "ses-2", "state": "done", "updatedAt": 9999999999999}])
-    _vormerken(welt, "Stand", "ses-2")
-    vorher = hz.ablage_zustand.lies("absender.json")
-    welt.kommentar("Stand")
-    assert hz.main(["ereignis"]) == 0
-    assert len(welt.gesendet()) == 1
-    assert welt.gesendet()[0]["--to"] == "orca_session_id:ses-1"
-    assert hz.ablage_zustand.lies("absender.json") == vorher
-
-
-@pytest.mark.parametrize("delta", [-601, 121, -86401])
-def test_w4_ausserhalb_fenster_oder_verfallen_weckt(welt, delta):
-    _vormerken(welt, "Stand", delta=delta)
-    welt.kommentar("Stand")
-    assert hz.main(["ereignis"]) == 0
-    assert len(welt.gesendet()) == 1
-
-
-@pytest.mark.parametrize("text", ["Anders", "Stand  hier", "Stand \nhier"])
-def test_w4_anderer_text_und_innerer_leerraum_weckt(welt, text):
-    _vormerken(welt, "Stand hier")
-    welt.kommentar(text)
-    assert hz.main(["ereignis"]) == 0
-    assert len(welt.gesendet()) == 1
-
-
-def test_w4_kaputte_ablage_weckt_mit_grund(welt):
-    p = Path(hz.ablage_zustand.pfad("absender.json"))
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("{kaputt", encoding="utf-8")
-    assert hz.main(["ereignis"]) == 0
-    assert len(welt.gesendet()) == 1
-    fehler, gesendet = welt.zeilen()
-    assert fehler["ergebnis"] == "vormerkung_fehler" and fehler["grund"]
-    assert fehler["kommentar_id"] == "111" and fehler["sitzung"] == "ses-1"
-    assert gesendet["ergebnis"] == "gesendet"
+    assert (zeile['ergebnis'], zeile['grund']) == (erwartet, 'marke' if erwartet == 'eigen' else None)
+    assert len(welt.gesendet()) == (0 if erwartet == 'eigen' else 1)
+    assert not Path(hz.ablage_zustand.pfad('absender.json')).exists()
 
 
 def test_r4_nicht_schreibbare_ablage_weckt_vor_protokollfehler(welt, capsys):
@@ -550,97 +646,100 @@ def test_r4_nicht_schreibbare_ablage_weckt_vor_protokollfehler(welt, capsys):
     assert 'FEHLER' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize('protokoll_kaputt', [False, True])
-def test_r4_verbrauche_und_protokollfehler_verhindern_versand_nicht(
-        welt, capsys, protokoll_kaputt):
-    def abgleich_wirft(*args, **kwargs):
-        raise OSError('gestellter Ablagefehler')
-
-    original = hz._protokoll_schreiben
-    versucht = []
-
-    def protokoll(zeile):
-        # Explizite Reihenfolge: Versand ist bereits an der Orca-Naht belegt.
-        assert len(welt.gesendet()) == 1
-        versucht.append(zeile['ergebnis'])
-        if protokoll_kaputt and zeile['ergebnis'] == 'vormerkung_fehler':
-            raise OSError('gestellter Protokollfehler')
-        original(zeile)
-
-    welt.mp.setattr(hz.absender_vormerkung, 'verbrauche', abgleich_wirft)
-    welt.mp.setattr(hz, '_protokoll_schreiben', protokoll)
-    assert hz.main(['ereignis']) == (1 if protokoll_kaputt else 0)
-    assert len(welt.gesendet()) == 1
-    assert versucht == ['vormerkung_fehler', 'gesendet']
-    if protokoll_kaputt:
-        assert 'vormerkung_fehler nicht protokolliert' in capsys.readouterr().err
-    assert welt.zeilen()[-1]['ergebnis'] == 'gesendet'
-
-
 def test_w4_trocken_zeigt_eigen_ohne_verbrauch(welt, capsys):
-    _vormerken(welt, "Stand")
-    welt.kommentar("Stand")
-    vorher = Path(hz.ablage_zustand.pfad("absender.json")).read_bytes()
+    # W10.3: Marke statt des abgebauten Merkzettels; Trockenlauf bleibt schreibfrei.
+    welt.kommentar("Stand\n\n<!-- ks-sitzung ses-1 -->")
     assert hz.main(["trocken"]) == 0
     assert "eigen" in capsys.readouterr().out
-    assert Path(hz.ablage_zustand.pfad("absender.json")).read_bytes() == vorher
+    assert not Path(hz.ablage_zustand.pfad("absender.json")).exists()
     assert welt.gesendet() == [] and welt.zeilen() == []
 
 
-def test_w4_b8_identischer_fremder_text_ist_offenes_restrisiko(welt):
-    _vormerken(welt, "Stand")
-    welt.kommentar("Stand", autor="browser-test")
-    assert hz.main(["ereignis"]) == 0
-    assert welt.gesendet() == []
-    assert welt.zeilen()[0]["ergebnis"] == "eigen"
-    assert welt.zeilen()[0]["autor"] == "browser-test"
-
-
-def test_w4_umgekehrter_rueckstau_beide_eigen(welt):
-    _vormerken(welt, "Stand", delta=0)
-    _vormerken(welt, "Stand", delta=500)
-    welt.kommentar("Stand")
-    for sekunden in (501, 1):
-        welt.mp.setenv("KS_KOMMENTAR_ZEIT", (ERSTELLT + datetime.timedelta(seconds=sekunden)).isoformat())
-        assert hz.main(["ereignis"]) == 0
-    assert welt.gesendet() == []
-    assert [z["ergebnis"] for z in welt.zeilen()] == ["eigen", "eigen"]
-    assert hz.ablage_zustand.lies("absender.json") == {}
-
-
-def test_w4_zwei_sitzungen_gleicher_text_nur_ziel_verbraucht(welt):
-    _vormerken(welt, "Stand", "ses-2")
-    _vormerken(welt, "Stand", "ses-1")
-    welt.kommentar("Stand")
-    assert hz.main(["ereignis"]) == 0
-    assert welt.gesendet() == []
-    rest = hz.ablage_zustand.lies("absender.json")
-    assert len(rest) == 1 and next(iter(rest)).startswith("3119:ses-2:")
-
-
 def test_w4_lage_zaehlt_eigen_getrennt(welt, capsys):
-    _vormerken(welt, "Stand")
-    welt.kommentar("Stand")
+    # W10.3: dieselbe Lage-Zusicherung, jetzt allein ueber die Marke.
+    welt.kommentar("Stand\n\n<!-- ks-sitzung ses-1 -->")
     assert hz.main(["ereignis"]) == 0
-    welt.mp.setattr(hz, "_wartende_laeufe", lambda: [])
     assert hz.main(["lage"]) == 0
     assert "Eigen (letzte 24 h, ausserhalb des Messgroessen-Nenners): 1" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------- Ort-Einstellung (#3544, 2.2-A)
 
-def test_ohne_einstellung_kommt_das_dach_aus_der_lage(welt):
-    """Faengt: Rueckfall auf eine eingebaute Ordner-Vorgabe statt wurzeln.systemorte()."""
-    import wurzeln
+# RV-3 (#4645): ersetzt test_ohne_einstellung_kommt_das_dach_aus_der_lage und test_worktrees_vorgabe_liegt_auf_d_nicht_auf_g (fester D:-Rueckfall entfernt).
+@pytest.mark.parametrize("anzahl", [1, 0, 2])
+def test_dach_ohne_einstellung_aus_orca_repo(welt, anzahl):
+    """Faengt: Runner-Checkout statt Orca-Hauptordner; 0/2 Treffer muessen laut enden.
+    Faengt nicht: die echte Repo-Registrierung am Runner oder Razer (RV-8).
+    """
     welt.mp.delenv("KS_WORKTREES_ROOT")
     welt.mp.delenv("KS_TICKET_WORKTREES", raising=False)
-    welt.mp.setattr(wurzeln, "systemorte",
-                    lambda: type("O", (), {"arbeitsordner_dach": str(welt.tmp / "lage")})())
-    assert hz._arbeitsordner_dach() == str(welt.tmp / "lage")
+    kennung = {"canonicalKey": "github.com/Hans-Henschel/kalter-stern"}
+    haupt = welt.tmp / "registriert" / "Bau_System"
+    pfade = [str(haupt), str(welt.tmp / "zweiter" / "Bau_System")][:anzahl]
+    repos = [{"path": p, "gitRemoteIdentity": kennung} for p in pfade]
+    repos += [{"path": str(haupt) + ".worktrees/123", "gitRemoteIdentity": kennung},
+              {"path": str(welt.tmp / "fremd"),
+               "gitRemoteIdentity": {"canonicalKey": "github.com/anders/repo"}}]
+    skript = welt.tmp / "repo_orca.py"
+    skript.write_text(
+        "import json, sys\nassert sys.argv[1:] == ['repo', 'list', '--json']\n"
+        + "print(" + repr(json.dumps({"repos": repos})) + ")\n", encoding="utf-8")
+    welt.mp.setenv("KS_ORCA_BIN", json.dumps([sys.executable, str(skript)]))
+    if anzahl == 1:
+        assert Path(hz._arbeitsordner_dach()) == Path(str(haupt) + ".worktrees")
+    else:
+        with pytest.raises(hz.AufrufFehler) as fehler:
+            hz._arbeitsordner_dach()
+        assert "%d Treffer" % anzahl in str(fehler.value)
+        assert all(p in str(fehler.value) for p in pfade)
 
 
-# Begruendung (V7): ersetzt `test_teil_kopie_ohne_einstellung_endet_laut`. Router-Urteil Runde 3
-# (#3544): ks-herzschlag.yml checkt ohne wurzeln.py aus und setzt keine Einstellung; das laute
-# Ende haette dort jede Zustellung verhindert. Aufloesung der Restzeile: W-KSBAU-8.
+def test_uebergabe_zeile_ist_keine_maschinenzeile():
+    """T13 (GL-31): der Uebergabe-Kommentar der Fern-Sitzung am Starter-Ticket ist keine Maschinenzeile,
+    der Herzschlag filtert die Rueckmeldung nicht weg."""
+    assert hz._ist_maschine("Übergabe von ticket-4031 (hans-mini) an ticket-867: FERTIG — gebaut") is False
+    assert hz._ist_maschine("Übergabe von ticket-4031 (hans-mini) an den Starter: kein Weckruf: Starter-Ticket "
+                            "unbekannt — FERTIG — x") is False
 
 
+# --- #3517: G:-Rueckfaelle nach dem Umzug G:->D: -------------------------------------------------------------
+# Rueckverfolgung: Fundstelle scripts/herzschlag.py:57 | .github/workflows/ks-tests-pc.yml:292+904 |
+# opencode.json:55-57 | scripts/hooks/deny_policy.json:58 (Uebergabe #4125 an #3517).
+# Das alte Laufwerk wird hier aus Teilen gebaut, damit die Messlatte (test_ks_bau_lauf_messung) keinen
+# festen Altwert in dieser Datei zaehlt.
+ALTES_LAUFWERK = "G" + ":"
+
+
+def test_runner_sperrprobe_rueckfall_der_workflows_liegt_auf_d():
+    """Faengt: einen festen Altlaufwerk-Wert im letzten Glied der Kette KS_RUNNER_SPERRPFAD > KS_SYSTEM_ORT >
+    fest in ks-tests-pc.yml (beide Stellen; die Sperrprobe wuerde nach dem Loeschen des alten Laufwerks rot).
+    Faengt nicht: Beschreibungen des alten Laufwerks in Doku oder Historie."""
+    text = (REPO / ".github" / "workflows" / "ks-tests-pc.yml").read_text(encoding="utf-8")
+    zeilen = [z for z in text.splitlines() if z.lstrip().startswith("$probeOrdner = if ($env:KS_RUNNER_SPERRPFAD)")]
+    assert len(zeilen) == 2
+    for z in zeilen:
+        assert z.rstrip().endswith(r"else { 'D:\00_AI_Projekte\01_Bau_System' }"), z
+        assert ALTES_LAUFWERK not in z
+
+
+# RV-3 (#4645): ersetzt test_hauptordner_schreibsperre_deckt_d_und_opencode_erlaubt_d (Laufwerks-Zeilen entfernt).
+def test_hauptordner_schreibsperre_laufwerksfrei_und_opencode_ohne_festlaufwerk():
+    """Faengt: eine Edit-Sperre, die ein festes Laufwerk nennt (RV-3: eine laufwerksfreie Zeile), und opencode-
+    `external_directory`-Zeilen mit festem Laufwerk (das `"*": "allow"` deckt sie ab; Doku-Beleg im RV-3-Bericht).
+    Faengt nicht: ob das Werkzeug das Muster `//**/...` am Hauptordner greift (die harte Schranke
+    checks/mainfolder.py ist segment-basiert, laufwerksunabhaengig; eigene Tests) und die Schluesseldatei-Sperre."""
+    sperre = "Edit(//**/01_Bau_System/Bau_System/**)"
+    policy = json.loads((REPO / "scripts" / "hooks" / "deny_policy.json").read_text(encoding="utf-8"))
+    [eintrag] = [e for e in policy["resources"] if e.get("id") == "mainfolder-write"]
+    assert eintrag["claude_deny"] == [sperre]
+    settings = json.loads((REPO / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert sperre in settings["permissions"]["deny"]
+    assert not [z for z in settings["permissions"]["deny"]
+                if re.match(r"Edit\(//[a-z]/00_AI_Projekte/", z, re.IGNORECASE)]
+    ext = json.loads((REPO / "opencode.json").read_text(encoding="utf-8"))["permission"]["external_directory"]
+    assert ext.get("*") == "allow"
+    assert not [k for k in ext if "00_AI_Projekte" in k]
+
+
+# W10.1 (Ticket #3119, Hans-Go G1 2026-12-15, Kommentar 7718144775): Tests zu Wartenden Laeufen
+# und herzschlag-stau entfielen mit dem abgeschalteten Workflow ks-herzschlag; Abmeldung im Commit-Trailer.

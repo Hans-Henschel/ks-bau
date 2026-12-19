@@ -616,15 +616,79 @@ def zaehl_dateien(root, mit_archiv=False):
                   if p.endswith(".md") and (mit_archiv or AUSSCHLUSS_SEGMENT not in p.split("/")))
 
 
-def umbiegen_lauf(root, mapping, links, ausser=(), schreiben=True, mit_archiv=False, eigene=False):
+def gebundene_testdateien(root):
+    """Repo-relative, existierende Testdateien aller verfolgten BAUPLAN-Papiere.
+
+    Auch Archiv-Plaene binden. Projekt-Form und repo-fremde absolute Pfade
+    schuetzen hier nichts; es wird kein fremdes Projekt aufgeloest oder gelesen.
+    Code-Zaun/HTML und Test-Zeilen-Syntax stammen aus dem Beispiel-Pruefer.
+    Ohne verfolgte BAUPLAN-Papiere gibt es keine Bindungen und keinen Parser-Bedarf
+    (auch eigenstaendige Kopien der Umzugs-Skripte bleiben so nutzbar).
+    """
+    root = Path(root).resolve()
+    root_norm = os.path.normcase(str(root))
+    verfolgt = _tracked(root)
+    plaene = sorted(rel for rel in verfolgt
+                    if posixpath.basename(rel).startswith("BAUPLAN_") and rel.endswith(".md"))
+    if not plaene:
+        return set()
+    # Der Nachbar-Suchpfad ist oben auf __file__ verankert. Den Parser erst bei
+    # Bedarf laden, auch ausserhalb von regeln_index ohne pyc-Schreibwirkung.
+    # Ein fehlender Parser bei vorhandenen Plaenen bleibt ein lauter ImportError.
+    alt = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        import gate_vorflug
+    finally:
+        sys.dont_write_bytecode = alt
+    orte = {os.path.normcase(str(root / rel)): rel for rel in verfolgt}
+    siegel = set()
+    for rel in plaene:
+        papier = root / rel
+        if not papier.is_file():
+            continue  # verfolgter, im Arbeitsstand bereits entfernter Plan
+        try:
+            text = papier.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise Abbruch(f"Siegel: Plan {rel} nicht lesbar: {exc}") from exc
+        sauber = gate_vorflug._HTML_KOMMENTAR_RE.sub("", gate_vorflug._text_ohne_code_fences(text))
+        for zeile in sauber.splitlines():
+            treffer = gate_vorflug._BEISPIEL_TEST_ZEILE_RE.match(zeile)
+            if treffer is None:
+                continue
+            pfad = treffer.group("pfad").replace("\\", "/")
+            if not os.path.isabs(pfad) and gate_vorflug._BEISPIEL_PROJEKT_FORM_RE.match(pfad):
+                continue
+            ort = Path(pfad) if os.path.isabs(pfad) else root / pfad
+            ort = ort.resolve()
+            norm = os.path.normcase(str(ort))
+            if (Path(norm).is_relative_to(root_norm)
+                    and norm in orte and ort.is_file()):
+                siegel.add(orte[norm])
+    return siegel
+
+
+def _siegel_melden(uebersprungen):
+    pfade = sorted(set(uebersprungen))
+    if pfade:
+        print(f"Siegel: {len(pfade)} versiegelte Testdatei(en) unberührt (Prüfziffer-gebunden): "
+              + ", ".join(pfade))
+
+
+def umbiegen_lauf(root, mapping, links, ausser=(), schreiben=True, mit_archiv=False, eigene=False,
+                  siegel=None, uebersprungen=None):
     """Biegt in allen lebenden Dateien um. -> {rel: anzahl}.
     Es wird ZUERST alles gelesen und berechnet, erst dann geschrieben. Eine nicht lesbare
     versionierte Datei (OSError) oder eine Nicht-UTF-8-Datei, die den Namen eines umzuziehenden
     Papiers enthaelt, bricht mit Exit 2 ab, bevor irgendetwas geschrieben wird. Echte Binaerdateien
     ohne diese Namen werden uebersprungen (keine Verweise darin). `eigene=True` (E5c/E5d, Modus
     "eigener Umzug") zieht zusaetzlich die EIGENEN relativen Verweise der umgezogenen .md-Dateien
-    nach, ohne den Archiv-Bereich anzufassen (mit_archiv=False bleibt)."""
+    nach, ohne den Archiv-Bereich anzufassen (mit_archiv=False bleibt).
+    `siegel=None` sammelt die Bindungen selbst; eine vorberechnete Menge vermeidet
+    Mehrfach-Scans. `uebersprungen` erhaelt nur versiegelte Dateien mit Aenderungsbedarf."""
     root = Path(root)
+    if siegel is None:
+        siegel = gebundene_testdateien(root)
     marken = {m for q in mapping for m in (q.encode("utf-8"), posixpath.basename(q).encode("utf-8"))}
     geaendert, schreibplan, unlesbar = {}, {}, []
     # WG-2: W-HAERTE-A A2: nur mit Schalter auch Archiv und eigene relative Ziele;
@@ -647,6 +711,10 @@ def umbiegen_lauf(root, mapping, links, ausser=(), schreiben=True, mit_archiv=Fa
         neuer_rel = mapping.get(alt_rel) if eigene_nachziehen else None
         neu, n = text_umbiegen(text, alt_rel, mapping, links, neuer_rel)
         if n and neu != text:
+            if rel in siegel:
+                if uebersprungen is not None:
+                    uebersprungen.append(rel)
+                continue
             geaendert[rel] = n
             schreibplan[rel] = neu
     if unlesbar:
@@ -894,20 +962,25 @@ def cmd_umziehen(args):
     _, dirty, _ = _git(root, "status", "--porcelain", "--untracked-files=no")
     if dirty.strip():
         raise Abbruch("Git-Stand nicht sauber (docmv verlangt das); erst committen:\n" + dirty.rstrip())
-    umbiegen_lauf(root, {q: z for _, q, z in zeilen}, links=True, schreiben=False)  # vorab lesen, Exit 2
+    siegel = gebundene_testdateien(root)
+    uebersprungen = []
+    umbiegen_lauf(root, {q: z for _, q, z in zeilen}, links=True, schreiben=False,
+                  siegel=siegel, uebersprungen=uebersprungen)  # vorab lesen, Exit 2
+    _siegel_melden(uebersprungen)
     tot_vorher = tote_links(root)
     lo, hi = DOCMV_LAUFZEIT_RICHTWERT_S
     if args.trocken:
         print(f"papier_umzug umziehen --trocken: {len(zeilen)} Schritt(e), docmv {DOCMV_VERSION} ok, Stand sauber.")
         for nr, q, z in zeilen:
-            n = sum(umbiegen_lauf(root, {q: z}, links=False, ausser=(q,), schreiben=False).values())
+            n = sum(umbiegen_lauf(root, {q: z}, links=False, ausser=(q,), schreiben=False,
+                                  siegel=siegel).values())
             print(f"  Zeile {nr}: docmv apply {q} {z}  (+ {n} Pfad-Nennung(en) umbiegen; je Schritt ca. {lo}-{hi} s)")
         return EX_OK
     untracked_vorher = frozenset(
         p for p in _git(root, "ls-files", "-z", "--others", "--exclude-standard")[1].split("\0") if p)
     fertig = []  # (quelle, ziel, commit) der schon abgeschlossenen Schritte
     try:
-        return _umziehen_schritte(root, zeilen, exe, args, tot_vorher, untracked_vorher, fertig)
+        return _umziehen_schritte(root, zeilen, exe, args, tot_vorher, untracked_vorher, fertig, siegel)
     except Abbruch as exc:
         if fertig:
             liste = "\n".join(f"  - {q} -> {z}" + (f" (Commit {c})" if c else " (nicht committet)")
@@ -918,7 +991,24 @@ def cmd_umziehen(args):
         raise
 
 
-def _umziehen_schritte(root, zeilen, exe, args, tot_vorher, untracked_vorher, fertig):
+def _siegel_index(root, pfade):
+    """Blob-IDs der Siegel-Dateien; Arbeitsbaum-Zeilenenden sind kein Index-Massstab."""
+    if not pfade:
+        return {}
+    _, eintraege, _ = _git(root, "ls-files", "-s", "-z", "--", *sorted(pfade))
+    blobs = {}
+    for eintrag in eintraege.split("\0"):
+        if not eintrag:
+            continue
+        kopf, rel = eintrag.split("\t", 1)
+        _, blob, stufe = kopf.split()
+        if stufe != "0":
+            raise Abbruch(f"Siegel: {rel} hat unaufgeloeste Index-Konflikte", EX_FEHLER)
+        blobs[rel] = blob
+    return blobs
+
+
+def _umziehen_schritte(root, zeilen, exe, args, tot_vorher, untracked_vorher, fertig, siegel):
     lo, hi = DOCMV_LAUFZEIT_RICHTWERT_S
     for schritt, (nr, q, z) in enumerate(zeilen, 1):
         print(f"[{schritt}/{len(zeilen)}] docmv apply {q} -> {z}  (ca. {lo}-{hi} s)", flush=True)
@@ -927,7 +1017,28 @@ def _umziehen_schritte(root, zeilen, exe, args, tot_vorher, untracked_vorher, fe
         if args.low_confidence_ok:
             cmd.append("--allow-low-confidence")
         cmd += [q, z]
-        proc = subprocess.run(cmd, cwd=str(root), capture_output=True, env={**os.environ, **_GIT_LONGPATHS_ENV})
+        index_vorher = _siegel_index(root, siegel)
+        sicherung = {rel: ((root / rel).read_bytes(), index_vorher[rel]) for rel in sorted(siegel)}
+        try:
+            proc = subprocess.run(cmd, cwd=str(root), capture_output=True,
+                                  env={**os.environ, **_GIT_LONGPATHS_ENV}, **verborgen_kwargs())
+        finally:
+            # Auch ein fehlgeschlagener Fremdaufruf darf kein Siegel brechen.
+            # Auch bei einem gescheiterten Aufruf dem tatsaechlich ausgefuehrten Umzug folgen.
+            if q in siegel and not (root / q).exists() and (root / z).is_file():
+                siegel.remove(q)
+                siegel.add(z)
+                sicherung[z] = sicherung.pop(q)
+            index_nachher = _siegel_index(root, siegel)
+            for rel, (roh, blob_vorher) in sicherung.items():
+                datei = root / rel
+                index_gleich = index_nachher.get(rel) == blob_vorher
+                datei_gleich = datei.exists() and datei.read_bytes() == roh
+                if not datei_gleich or not index_gleich:
+                    datei.parent.mkdir(parents=True, exist_ok=True)
+                    datei.write_bytes(roh)
+                    _git(root, "add", "--", rel)
+                    print(f"Siegel: {rel} von docmv verändert, zurückgesetzt")
         out = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
         if proc.returncode == 2:
             raise Abbruch(
@@ -937,7 +1048,7 @@ def _umziehen_schritte(root, zeilen, exe, args, tot_vorher, untracked_vorher, fe
         if proc.returncode != 0:
             raise Abbruch(f"docmv scheiterte bei Zeile {nr} ({q}), Exit {proc.returncode}. Stand pruefen "
                           f"(git status):\n{out.rstrip()}", EX_FEHLER)
-        n = sum(umbiegen_lauf(root, {q: z}, links=False).values())
+        n = sum(umbiegen_lauf(root, {q: z}, links=False, siegel=siegel).values())
         betroffen = _status_pfade(root, untracked_vorher)
         im_index = _tracked(root)
         # Schon gestagete Loeschung (docmv --stage = git mv): Pfad weder auf Platte noch im Index.
@@ -1003,6 +1114,8 @@ def _archiv_zug(root, zeilen, *, trocken, mit_archiv, befehl, ausser=(), eigene=
     und bytegleich, A5 laeuft ohne Archiv."""
     root = Path(root)
     mapping = {q: z for _, q, z in zeilen}
+    siegel = gebundene_testdateien(root)
+    uebersprungen = []
     if mit_archiv or eigene:
         ausser = tuple(ausser)
     else:
@@ -1015,7 +1128,9 @@ def _archiv_zug(root, zeilen, *, trocken, mit_archiv, befehl, ausser=(), eigene=
         for _, q, z in zeilen:
             print(f"  {q} -> {z}")
         geaendert = umbiegen_lauf(root, mapping, links=True, ausser=ausser, schreiben=False,
-                                 mit_archiv=mit_archiv, eigene=eigene)
+                                 mit_archiv=mit_archiv, eigene=eigene,
+                                 siegel=siegel, uebersprungen=uebersprungen)
+        _siegel_melden(uebersprungen)
         print(f"  eingehende Verweise: {sum(geaendert.values())} in {len(geaendert)} Datei(en):")
         for rel, n in sorted(geaendert.items()):
             print(f"    {rel}: {n}")
@@ -1025,7 +1140,8 @@ def _archiv_zug(root, zeilen, *, trocken, mit_archiv, befehl, ausser=(), eigene=
         raise Abbruch("Git-Stand nicht sauber; erst committen (sonst gerieten fremde Aenderungen "
                       "in dieselben Dateien in den Index):\n" + dirty.rstrip())
     umbiegen_lauf(root, mapping, links=True, ausser=ausser, schreiben=False,
-                  mit_archiv=mit_archiv, eigene=eigene)  # vorab lesen, Exit 2
+                  mit_archiv=mit_archiv, eigene=eigene, siegel=siegel,
+                  uebersprungen=uebersprungen)  # vorab lesen, Exit 2
     tot_vorher = tote_links(root, mit_archiv)
     summen = {q: _sha(root / q) for q in mapping}
     for _, q, z in zeilen:
@@ -1033,9 +1149,12 @@ def _archiv_zug(root, zeilen, *, trocken, mit_archiv, befehl, ausser=(), eigene=
         _git(root, "mv", q, z)
         if _sha(root / z) != summen[q]:
             raise Abbruch(f"Pruefsumme nach git mv verschieden: {q} -> {z}", EX_FEHLER)
+    # Das Siegel folgt mitgezogenen Dateien, bevor der Umbieger am neuen Ort liest.
+    siegel.update(mapping[q] for q in siegel.copy() if q in mapping)
     # WG-6: docmv-Pin unveraendert; archivieren benutzt nur git mv und den Eigenbestand.
     geaendert = umbiegen_lauf(root, mapping, links=True, ausser=ausser, mit_archiv=mit_archiv,
-                              eigene=eigene)
+                              eigene=eigene, siegel=siegel, uebersprungen=uebersprungen)
+    _siegel_melden(uebersprungen)
     if geaendert:
         _git(root, "add", "-A", "--", *sorted(geaendert))
     rot, tot_nachher = _tote_pruefen(root, tot_vorher, mapping, mit_archiv)

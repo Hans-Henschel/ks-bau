@@ -4,12 +4,15 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import json
+import math
 import ntpath
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import time
+import zlib
 
 try:
     import psutil
@@ -17,7 +20,7 @@ except ImportError as exc:
     raise SystemExit("lastwaechter: psutil fehlt; keine Messung moeglich") from exc
 
 import startkoordination
-from lastsicht import _MODELL_CLIS, art_aus_befehl
+from lastsicht import _MODELL_CLIS, _cpu_wert, art_aus_befehl, ressourcen_lesen
 
 # Werte/Quelle/Folge: gepruefter GL-17C-Plan, Pipeline-Werte (BAUCH).
 TAKT = 60.0  # Kandidaten-Scan 0,5..8 s; keine Ueberlappung.
@@ -27,7 +30,12 @@ VERALTET = 300.0  # Plan: Lebenszeichen aelter als 5 min ist veraltet.
 KIND_KREIS = ("ci", "graph_pytest", "landen")
 ZUSATZ = ("llama-server", "ffmpeg")
 EXECNET = "import sys;exec(eval(sys.stdin.readline()))"
-ZIELE = (1321, 867)
+# GL-43: 45-Prozess-Stichprobe, 43 mit Tiefe <=6; Grenze/24-Zeichen-Puffer BAUCH.
+VORFAHREN_TIEFE = 6
+FUND_FELDER = ("vorfahren", "gesamtlast", "testdateien")
+# GL-43: 2^16 Bytes ~851 Zeilen, BAUCH; aeltere Laeufe bleiben unbekannt.
+LAEUFE_FENSTER = 65536
+ZIELE = (4101,)  # Sammel-Ticket fuer Funde; Quelle: #4102 (Uebergabe vom Chef #867).
 
 
 def name_normal(name):
@@ -96,6 +104,7 @@ class Messung:
     container: str
     geregelt: bool
     skript: str
+    vorfahren: tuple[str, ...] = ()
 
 
 class _ProzessSicht:
@@ -187,9 +196,12 @@ def scan(*, prozesse=psutil, halter=startkoordination.vorfahr_halter_stellen,
                     if name_normal(name) not in ZUSATZ:
                         continue
                     art = name_normal(name)
+                namen = tuple(name_normal(v.name()) for v in eltern[:VORFAHREN_TIEFE])
+                namen = tuple(n if re.fullmatch(r"[a-z0-9_.-]{1,24}", n) else "?"
+                              for n in namen)
                 m = Messung((p.pid, start), name_normal(name), art,
                             cpu.user + cpu.system, uhr(), ident_eltern,
-                            container, geregelt(art, stellen), skript_aus_befehl(befehl))
+                            container, geregelt(art, stellen), skript_aus_befehl(befehl), namen)
                 messungen[m.ident] = m
             except prozesse.Error as exc:
                 fehler.append({"ereignis": "unlesbar", "pid": p.pid,
@@ -202,7 +214,52 @@ def scan(*, prozesse=psutil, halter=startkoordination.vorfahr_halter_stellen,
     return messungen, fehler
 
 
-def gruppieren(messungen, vorher):
+def laeufe_lesen(ordner):
+    """Begrenztes Dateiende: nur vier Zahlen mit stimmender CRC uebernehmen."""
+    try:
+        with (ordner / "pytest_laeufe.jsonl").open("rb") as f:
+            ende = f.seek(0, os.SEEK_END)
+            anfang = max(0, ende - LAEUFE_FENSTER)
+            f.seek(anfang)
+            zeilen = f.read(LAEUFE_FENSTER).splitlines()
+        if anfang:
+            zeilen = zeilen[1:]  # Anschnitt nie als kaputte Zeile zaehlen.
+    except FileNotFoundError:
+        return {}, 0
+    except OSError as exc:
+        protokoll(ordner, ereignis="fehler", quelle="pytest_laeufe", typ=type(exc).__name__)
+        return {}, 0
+    laeufe, unlesbar = {}, 0
+    for zeile in zeilen:
+        try:
+            z = json.loads(zeile.decode("utf-8"))
+            if not isinstance(z, dict) or set(z) != {"pid", "start", "dateien", "crc"}:
+                raise ValueError("Aufbau")
+            if (any(type(z[k]) is not int for k in ("pid", "dateien", "crc"))
+                    or type(z["start"]) not in (int, float) or z["dateien"] < 0
+                    or not math.isfinite(z["start"])):
+                raise ValueError("Zahl")
+            crc = zlib.crc32(f"{z['pid']}:{z['start']!r}:{z['dateien']}".encode("ascii"))
+            if z["crc"] != crc:
+                raise ValueError("Pruefsumme")
+            laeufe[(z["pid"], z["start"])] = z["dateien"]
+        except (ValueError, UnicodeError, OverflowError):
+            unlesbar += 1
+    return laeufe, unlesbar
+
+
+def gesamtlast_lesen(oeffner=None):
+    """Eine vorhandene Prometheus-Lesung, keine Grundlinie/eigene Zeitgrenze."""
+    befund = ressourcen_lesen(oeffner=oeffner)
+    if befund["zustand"] != "gelesen":
+        raise OSError(befund["grund"])
+    wert, grund = _cpu_wert(befund["werte"].get("host_cpu_prozent"))
+    if wert is None:
+        raise OSError(grund)
+    return wert
+
+
+def gruppieren(messungen, vorher, laeufe=None):
     """CPU-Deltas je Identitaet, nicht nach PID; Container trennen Baeume."""
     gruppen = {}
     for ident, m in messungen.items():
@@ -217,7 +274,13 @@ def gruppieren(messungen, vorher):
         g = gruppen.setdefault(wurzel.ident, {
             "pid": wurzel.ident[0], "start": wurzel.ident[1],
             "programm": wurzel.programm, "art": wurzel.art, "skript": wurzel.skript,
-            "herkunft": wurzel.container, "kerne": 0.0})
+            "herkunft": wurzel.container, "vorfahren": list(wurzel.vorfahren), "kerne": 0.0})
+        if laeufe is not None and g["art"] == "pytest":
+            zahlen = [n for (pid, start), n in laeufe.items()
+                      if pid == ident[0]
+                      and abs(start - ident[1]) < startkoordination.START_TOLERANZ]
+            if zahlen:
+                g["testdateien"] = max(g.get("testdateien", 0), *zahlen)
         alt = vorher.get(ident)
         if alt is not None and m.zeit > alt.zeit:
             g["kerne"] += max(0.0, m.cpu - alt.cpu) / (m.zeit - alt.zeit)
@@ -247,8 +310,7 @@ def _kommentar_senden(nr, text, *, ordner=None, uhr=time.time):
     try:
         import absender_vormerkung
         import ticket_sitzung
-        absender_vormerkung.vormerken(nr, text)
-        ticket_sitzung._gh("issue", "comment", str(nr), "--body", text)
+        ticket_sitzung._gh("issue", "comment", str(nr), "--body", absender_vormerkung.mit_sitzungsmarke(text))
         return True
     except (SystemExit, Exception) as exc:
         # _gh haengt fremdes stderr an SystemExit an: kann Befehl/Secrets
@@ -271,23 +333,36 @@ def _kommentar_senden(nr, text, *, ordner=None, uhr=time.time):
         return False
 
 
+def rechner():
+    """Hostname des Rechners; nie Befehl, Umgebung oder Zugangsdatum."""
+    try:
+        return socket.gethostname().strip() or "unbekannt"
+    except Exception:
+        return "unbekannt"
+
+
 def kommentar(nr, gruppen):
-    zeilen = [f"Übergabe von lastwaechter (#3458) an ticket-{nr}: {len(gruppen)} schwere "
+    zeilen = [f"Übergabe von lastwaechter (#3458) an ticket-{nr} (Rechner {rechner()}): "
+              f"{len(gruppen)} schwere "
               "Prozesse ohne Platz in der Startkoordination; erwartet: Ursache klären "
               "(Startstelle anschließen oder mit Grund ausnehmen, Welle GL-17B)."]
     for g in gruppen:
+        last = "?" if g.get("gesamtlast") is None else f"{g['gesamtlast']:.1f} %"
+        tests = f", Testdateien {g.get('testdateien', '?')}" if g["art"] == "pytest" else ""
         zeilen.append(f"{g['programm']}, Art {g['art']}, Skript {g['skript']}, {g['kerne']:.2f} Kerne, "
-                      f"Dauer {g['dauer']:.1f} s, Herkunft {g['herkunft']}")
+                      f"Dauer {g['dauer']:.1f} s, Herkunft {g['herkunft']}, "
+                      f"Vorfahren {'>'.join(g.get('vorfahren', ())) or '-'}, Gesamtlast {last}{tests}")
     return "\n".join(zeilen)
 
 
 class Waechter:
     def __init__(self, *, ordner=None, scanner=scan, uhr=time.time,
                  monoton=time.monotonic, eigen_cpu=time.process_time,
-                 sender=_kommentar_senden, schwelle=SCHWELLE):
+                 sender=_kommentar_senden, schwelle=SCHWELLE, last=None):
         self.ordner = Path(ordner) if ordner is not None else startkoordination.ordner()
         self.scanner, self.uhr, self.monoton = scanner, uhr, monoton
         self.eigen_cpu, self.sender, self.schwelle = eigen_cpu, sender, schwelle
+        self.last = last
         self.vorher, self.folge, self.erste, self.offen = {}, {}, {}, {}
         self.gemeldet = {nr: set() for nr in ZIELE}
         self.letzte = {nr: float("-inf") for nr in ZIELE}
@@ -304,6 +379,8 @@ class Waechter:
                     eintrag = json.loads(zeile)
                     if eintrag.get("ereignis") == "gemeldet":
                         nr = eintrag["ticket"]
+                        if nr not in ZIELE:
+                            continue  # Alt-Ziele (#1321/#867) sind kein Fehler.
                         self.letzte[nr] = max(self.letzte[nr], eintrag["zeit"])
                         self.gemeldet[nr].update(tuple(i) for i in eintrag["wurzeln"])
         except FileNotFoundError:
@@ -321,14 +398,33 @@ class Waechter:
         self.takt += 1
         for f in fehler:
             protokoll(self.ordner, zeit=jetzt, **f)
-        gruppen = gruppieren(messungen, self.vorher)
+        laeufe = None
+        if any(m.art == "pytest" for m in messungen.values()):
+            laeufe, unlesbar = laeufe_lesen(self.ordner)
+            if unlesbar:
+                protokoll(self.ordner, ereignis="unlesbar", quelle="pytest_laeufe",
+                          anzahl=unlesbar)
+        gruppen = gruppieren(messungen, self.vorher, laeufe)
         folge = {}
         for ident, g in gruppen.items():
             self.erste.setdefault(ident, jetzt)
             g["dauer"] = max(0, jetzt - self.erste[ident])
             folge[ident] = self.folge.get(ident, 0) + 1 if g["kerne"] >= self.schwelle else 0
             g["schwer"] = folge[ident] >= 2
-            protokoll(self.ordner, zeit=jetzt, ereignis="gruppe", **g)
+        last_gelesen = self.last is not None and any(g["schwer"] for g in gruppen.values())
+        if last_gelesen:
+            try:
+                gesamtlast = round(self.last(), 1)
+            except (OSError, ValueError) as exc:
+                gesamtlast = None
+                protokoll(self.ordner, ereignis="fehler", quelle="gesamtlast",
+                          typ=type(exc).__name__)
+        for ident, g in gruppen.items():
+            if last_gelesen:
+                g["gesamtlast"] = gesamtlast
+            eintrag = g if g["schwer"] else {k: v for k, v in g.items()
+                                                  if k not in FUND_FELDER}
+            protokoll(self.ordner, zeit=jetzt, ereignis="gruppe", **eintrag)
             if g["schwer"]:
                 self.offen[ident] = dict(g)
         self.folge, self.vorher = folge, messungen
@@ -367,7 +463,7 @@ class Waechter:
 
 
 def schleife(waechter=None, *, takt=TAKT, schlafen=time.sleep, weiter=lambda: True):
-    waechter = Waechter() if waechter is None else waechter
+    waechter = Waechter(last=gesamtlast_lesen) if waechter is None else waechter
     while weiter():
         start = waechter.monoton()
         waechter.schritt()
@@ -401,7 +497,7 @@ def main(argv=None):
     if args.modus == "schleife":
         schleife()
     else:
-        waechter = Waechter()
+        waechter = Waechter(last=gesamtlast_lesen)
         gruppen = waechter.schritt()
         print(json.dumps({"gruppen": gruppen}, ensure_ascii=True), flush=True)
         return 0 if waechter.messbar else 2

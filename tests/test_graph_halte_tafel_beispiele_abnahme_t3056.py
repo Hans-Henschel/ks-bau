@@ -110,6 +110,7 @@ pytestmark = pytest.mark.schwer(
 
 from subprocess import run as _echt_run  # noqa: E402  (vom spaeteren monkeypatch auf subprocess.run unberuehrt)
 from _ort_hilfe import wurzeln as _ort_wurzeln  # noqa: E402
+from _prozess import schreibe_bau_auftrag  # noqa: E402
 
 _REL_VORHABEN = _ort_wurzeln.REL_VORHABEN
 
@@ -700,7 +701,7 @@ def _starte_umgebung(tmp_path, monkeypatch, plan_text="# Plan\n"):
     bau = tmp_path / "baum"
     (bau / "tests").mkdir(parents=True)
     task = tmp_path / "auftrag.md"
-    task.write_text("Auftrag", encoding="utf-8")
+    schreibe_bau_auftrag(task)
     prompt = tmp_path / "pruef.md"
     prompt.write_text("Pruefung", encoding="utf-8")
     argv = ["--plan-doc", _PLAN_DOC, "--plan-modell", "m",
@@ -1117,7 +1118,7 @@ def test_beispiel_11_semi_vorlaeufig_und_frage_nennt_befehl(monkeypatch):
 
 def _main_zum_beispiel_halt(tmp_path, monkeypatch, halte_beispiele):
     task = tmp_path / "auftrag.md"
-    task.write_text("Fixture-Bau", encoding="utf-8")
+    schreibe_bau_auftrag(task, "Fixture-Bau")
     frage = {"anlass": gp.BEISPIEL_HALT_ANLASS, "frage": "Abnehmen?"}
     final = {"welle_id": "ticket-3056",
              "halte_beispiele": halte_beispiele,
@@ -1201,6 +1202,10 @@ def test_beispiel_13_detail_regel_traegt_den_absatz_zu_h4():
             "ausgewiesen (Bilanz/Pull-Request), ohne Hans-Go") in abschnitt
     assert ("Löschung statt Verschiebung und Schnitt über 50 % bleiben in jeder "
             "Stellung Halt (Löschungs-Tor)") in abschnitt
+    # B1 (#4395): die feste Löschungsausnahme hängt nicht an der Tafel-Stellung.
+    assert ("ausgenommen von der Löschung sind die Fälle der Halte-Liste (2): "
+            "eigene, nie versionierte Wegwerf-Dateien im eigenen Ticket-Ordner "
+            "und die Räum-Orte laut `regel_raeum_orte`") in abschnitt
 
 
 # --------------------------------------------------------------------------- #

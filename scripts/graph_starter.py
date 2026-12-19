@@ -54,7 +54,8 @@ Vorflug-Kontrolle weist benannt ab, BEVOR der Graph laeuft:
     die Bau-Freigabe des Graphen bindet den Pruefwert genau dieser Dokumente.
   - --build-cli ist ein schreibfaehiger Zweig (LIVE aus build.py).
   - Auftrags- und Prueftext existieren (werden nie erzeugt).
-  - Bau-Auftrag nennt kein mit --plan-doc gebundenes Plan-Papier (#1863).
+  - Bau-Auftrag fuehrt kein mit --plan-doc gebundenes Plan-Papier als
+    Schreib-Ziel im Block `Beruehrte Dateien` (#1863, #4379; lesende Nennung frei).
   - Test-Pfad liegt im Bau-Ordner (Aufruf-Vorlage §4).
   - --plan-auftrag (W-b7): Datei existiert (gelesen/veraendert wird sie nicht).
   - kein lebender Lauf derselben Kennung (Starter-Wache).
@@ -77,7 +78,6 @@ Nachbesserung 1 (W-GRAPH-LAUF-UEBERLEBT-1, Code-Audit Runde 1):
 import argparse
 import json
 import os
-import posixpath
 import re
 import runpy
 import shlex
@@ -167,6 +167,8 @@ _LAUF_INTERN = "--lauf-intern"
 #:   KS_TEST_ROOT      wurzeln.py:112
 #:   KS_FAKE_CLI       build.py:1724 (Unterprozess des Graphen; cli_adapter.py:3426)
 #:   KS_FAKE_CLI_ARGS  cli_adapter.py:3429 (Unterprozess von build.py)
+#:   KS_COCKPIT_BROWSER tests/test_cockpit_seite.py:329
+#:   KS_COCKPIT_GLANCE_EXE tests/test_cockpit_seite.py:1055
 #:
 #: Nachbesserung 2 (Audit R2, Hinweis beider Pruefer) ergaenzt die Telemetrie-
 #: Lesestellen von cli_adapter.py — nicht-geheime Schalter, deren Wert sonst nur
@@ -182,6 +184,7 @@ _STEUER_ENV = (
     "KS_MAIN_ROOT", "MAIN_ROOT", "REPO_ROOT", "KS_TEST_ROOT",
     "KS_FAKE_CLI", "KS_FAKE_CLI_ARGS",
     "KS_OTEL_COLLECTOR_ENDPOINT", "KS_SPUREN_AN",
+    "KS_COCKPIT_BROWSER", "KS_COCKPIT_GLANCE_EXE",
     "PATH",
 )
 
@@ -658,8 +661,8 @@ def _ticket_identitaet():
     if nr is None:
         raise TicketOrdnerFehler(
             f"kein Ticket-Ordner ({grund}). Der Graph laeuft nur im Ticket-Ordner: "
-            f"erst `python scripts/orca_ticket.py auf <nr>` (aus einer Chef- oder "
-            f"Mini-Sitzung in Orca; der alte Weg ticket_sitzung auf <nr> ist seit E7.11d archiviert), "
+            f"erst `python scripts/orca_ticket.py auf <nr>` (aus einer Manager- oder "
+            f"Planer-Sitzung in Orca; der alte Weg ticket_sitzung auf <nr> ist seit E7.11d archiviert), "
             f"dann den Starter dort aufrufen. Nichts gestartet.")
     return nr, f"ticket-{nr}"
 
@@ -1465,7 +1468,7 @@ def _lauf_zeile_schreiben(nr, lauf_id, code, log, teil=None,
 
     Fall `hinweis_teilende` (Exit 0, Graph endete nach der Pruefung vor
     `abschluss_node`, WFB-AUDIT-00): `Teil fertig` und der Zusatz
-    ` · Ende vor abschluss_node (Prüf-Hinweise offen)`, auch hinter dem
+    ` · Ende vor abschluss_node (Prüf-Bericht nicht lesbar)`, auch hinter dem
     Teil-Text bei `--von` ohne `--bis`.
 
     E6 (#2225, `zusatz` aus `_lauf_zusatz_im_log`): Lande-Exit 4 bei Exit 0 heisst
@@ -1502,7 +1505,7 @@ def _lauf_zeile_schreiben(nr, lauf_id, code, log, teil=None,
             text = (f"Graph-Lauf {lauf_id}: {wort} · von {teil['von']} bis "
                     f"{teil['bis']} · ausgelassen: {teil['ausgelassen_text']}")
         if hinweis_teilende and code == 0:
-            text += " · Ende vor abschluss_node (Prüf-Hinweise offen)"
+            text += " · Ende vor abschluss_node (Prüf-Bericht nicht lesbar)"
         text += felder
         for eintrag in zusatz.get("unter_schwelle", []):
             text += "\nEinwand · {einwand} · {klasse} · {grund}".format(**eintrag)
@@ -1516,8 +1519,9 @@ def _lauf_zeile_schreiben(nr, lauf_id, code, log, teil=None,
             return
         if _SCRIPTS_DIR not in sys.path:
             sys.path.insert(0, _SCRIPTS_DIR)
+        import absender_vormerkung
         import ticket_sitzung  # noqa: E402  (nur Aufruf; Datei unveraendert)
-        ticket_sitzung._gh("issue", "comment", nr, "--body", text)
+        ticket_sitzung._gh("issue", "comment", nr, "--body", absender_vormerkung.mit_sitzungsmarke(text))
     except (SystemExit, Exception) as exc:  # noqa: BLE001 — darf den Exit nie aendern
         print(f"[graph-starter] ⚠ gh: Lauf-Zeile an Ticket {nr} fehlgeschlagen: {exc}",
               file=log, flush=True)
@@ -1794,6 +1798,13 @@ def _neulauf_befehl(angaben):
             + " --halt-verwerfen --von gegencheck --bis gegencheck")
 
 
+def _abs(pfad):
+    """Pfad-Angabe fuer den geloesten Graph-Prozess absolut machen: er startet
+    mit anderem Arbeitsordner (`os.path.dirname(_SCRIPTS_DIR)`) und fand einen
+    relativen Pfad dort nicht (Befund 159-t3399). None bleibt None."""
+    return None if pfad is None else os.path.abspath(pfad)
+
+
 def _graph_kommando(args) -> list:
     """Die gekapselte Kommandozeile aus Aufruf-Vorlage §2 — Schalter-Stellungen
     fest auf `scharf`/`on`. `args.build_cli` ist zu diesem Zeitpunkt bereits
@@ -1813,19 +1824,19 @@ def _graph_kommando(args) -> list:
     # Die Mitgaben, die der gewaehlte Teil nicht braucht, fehlen (Tafel
     # `graph_teile`); im Voll-Lauf sind alle da, die Reihenfolge bleibt.
     for flag, wert in (("--build-model", args.build_model),
-                       ("--build-task-file", args.build_task_file),
-                       ("--build-out-dir", args.build_out_dir)):
+                       ("--build-task-file", _abs(args.build_task_file)),
+                       ("--build-out-dir", _abs(args.build_out_dir))):
         if wert is not None:
             cmd += [flag, wert]
     if args.test_path is not None:
         for pfad in args.test_path:
-            cmd += ["--test-path", pfad]
+            cmd += ["--test-path", _abs(pfad)]
     cmd += ["--native", args.native]
     # 65-t1124 / 65-t1136: ausdrueckliches Paar unveraendert weiterreichen.
     for wert in getattr(args, "pruefer_override", None) or []:
         cmd += ["--pruefer-override", wert]
     if args.prompt_file is not None:
-        cmd += ["--prompt-file", args.prompt_file]
+        cmd += ["--prompt-file", _abs(args.prompt_file)]
     cmd += [
         "--produktiv",
         "--plan-tor", "scharf",
@@ -1838,12 +1849,16 @@ def _graph_kommando(args) -> list:
     # Plan-Doc-Liste (genau EINE Quelle — die Vorflug-Kontrolle hat XOR
     # erzwungen). Wiederholbares `--plan-doc` wird zur Graph-Planliste
     # (`--plan-docs`); die Listendatei geht als `--plan-docs-from` durch.
+    # Bewusst RELATIV (T4209-B3): der Graph loest Plan-Dokumente gegen die
+    # Plan-Wurzel auf (`plan_wurzel(state)`, graph_prototype_w_graph2.py:2761;
+    # `_vorfeld_plan_doc_pfade` :5912, `treue_node` :6509-6517) und
+    # plan_fingerprint nimmt nur repo-relative Pfade — nicht gegen den cwd.
     if args.plan_doc:
         cmd += ["--plan-docs"] + list(args.plan_doc)
     if args.plan_docs_from:
-        cmd += ["--plan-docs-from", args.plan_docs_from]
+        cmd += ["--plan-docs-from", _abs(args.plan_docs_from)]
     if args.state_out:
-        cmd += ["--state-out", args.state_out]
+        cmd += ["--state-out", _abs(args.state_out)]
     # Halt-/Fortsetz-/Checkpoint-Parameter NUR durchreichen, wenn gesetzt — sonst
     # gilt R4 im Graphen: Vorfeld an und ausdrueckliche Papier-Angaben Pflicht.
     # Der Starter erzeugt keinen Go-Wert und keinen impliziten Alias.
@@ -1876,12 +1891,14 @@ def _graph_kommando(args) -> list:
     # Bau-Lauf unanfechtbar; `aus` bricht im Graphen laut ab, wenn er bauen kann).
     if args.vorfeld_tor is not None:
         cmd += ["--vorfeld-tor", args.vorfeld_tor]
+    # Bewusst RELATIV (T4209-B3): beide gegen `plan_wurzel(state)` aufgeloest
+    # (graph_prototype_w_graph2.py:6509-6517, `basis / p`); "keins" ist kein Pfad.
     for flag, wert in (("--konzept-doc", args.konzept_doc),
                        ("--hauptplan-doc", args.hauptplan_doc)):
         if wert is not None:
             cmd += [flag, wert]
     if args.plan_auftrag is not None:
-        cmd += ["--plan-auftrag", args.plan_auftrag]
+        cmd += ["--plan-auftrag", _abs(args.plan_auftrag)]
     for feld, flag in _tafel().PLAN_MODELL_MITGABE:
         wert = getattr(args, feld, None)
         if wert is not None:
@@ -1890,7 +1907,12 @@ def _graph_kommando(args) -> list:
         wert = getattr(args, flag[2:].replace("-", "_"), None)
         if wert is not None:
             for einzeln in wert if isinstance(wert, list) else [wert]:
-                cmd += [flag, einzeln]
+                # Der Auftrag wird vom Starter relativ zum Aufrufer geprueft,
+                # der Graph liest ihn aus anderem Arbeitsordner (T4209-B2).
+                # `--beispiel-test` bleibt bewusst RELATIV (T4209-B3): der Graph
+                # lehnt absolute Werte ab und verlangt `tests/test_*.py` unter
+                # REPO_ROOT (graph_prototype_w_graph2.py:6925-6930).
+                cmd += [flag, _abs(einzeln) if flag == "--beispiel-auftrag" else einzeln]
     # SYS-GRAPH-PFLEGE-01 E3: der Teil und der Halt-Wurf nur, wenn gesetzt —
     # die Voll-Lauf-Kommandozeile bleibt byte-gleich.
     if args.von is not None:
@@ -1902,12 +1924,15 @@ def _graph_kommando(args) -> list:
     if args.fortsetzen is not None:
         cmd += ["--fortsetzen", args.fortsetzen]
     if args.checkpoint_db is not None:
-        cmd += ["--checkpoint-db", args.checkpoint_db]
+        cmd += ["--checkpoint-db", _abs(args.checkpoint_db)]
     # W-FREMDKOPIE-2: Werkstueck ausserhalb des Ticket-Ordners. Der Graph baut
     # und prueft dort, liest die Plan-Papiere aber weiter aus dem Steuer-Ordner
     # — darum reist der Wahrheitswert mit. Ohne Schalter byte-gleich.
     if getattr(args, "workspace_root", None) is not None:
-        cmd += ["--workspace-root", args.workspace_root,
+        # Leerer Wert bleibt leer: der Graph meldet ihn laut (WurzelAngabeFehler,
+        # graph_prototype_w_graph2.py:2738); _abs("") waere der cwd (T4209-B3).
+        wurzel = args.workspace_root
+        cmd += ["--workspace-root", _abs(wurzel) if str(wurzel).strip() else wurzel,
                 "--plan-im-steuerordner"]
     # E5 (#2224): nur der Starter schaltet das Schreiben der Uebergabe ein (immer, Start und
     # Fortsetzen); der Graph schreibt ohne diese Angabe nie.
@@ -2066,13 +2091,14 @@ def _vorflug_beispiel_auftrag_plan(args, teil):
 
 
 def _vorflug_bau_auftrag_plan(args, teil):
-    """Fehlertext oder None (Ticket #1863): der Bau-Auftrag (`--build-task-file`)
-    darf ein gebundenes Plan-Papier nicht nennen — der Bau koennte es aendern,
-    dann reisst die Bau-Freigabe (v) nach dem Bau, vor Commit und Test. Geprueft
-    wird nur, wenn die Station `bau` laeuft, ein Auftrag und Plan-Papiere
-    gebunden sind. Keine Unterscheidung „liest“/„aendert“: jede Nennung weist ab.
-    Treffer: der kanonische Schluessel (Pfad) oder der Dateiname als eigenes
-    Wort, ohne Gross-/Kleinschreibung und mit `/` statt `\\`."""
+    """Fehlertext oder None (Ticket #1863, #4379): der Bau-Auftrag
+    (`--build-task-file`) darf ein gebundenes Plan-Papier nicht als Schreib-Ziel
+    fuehren — der Bau koennte es aendern, dann reisst die Bau-Freigabe (v) nach
+    dem Bau, vor Commit und Test. Eine lesende Nennung im Fliesstext ist frei.
+    Geprueft wird nur, wenn die Station `bau` laeuft, ein Auftrag und
+    Plan-Papiere gebunden sind. Das Urteil kommt aus `plan_bindung.urteil()`
+    (dieselbe Funktion wie Self-Check Punkt 24): Block `Beruehrte Dateien` da:
+    nur ein Block-Eintrag sperrt; ohne Block sperrt jede Nennung."""
     if not (teil is None or "bau" in teil["laeuft"]):
         return None
     if args.build_task_file is None:
@@ -2091,25 +2117,43 @@ def _vorflug_bau_auftrag_plan(args, teil):
                 f"({exc}). Abbruch vor dem Graph-Start.")
     if _SCRIPTS_DIR not in sys.path:
         sys.path.insert(0, _SCRIPTS_DIR)
-    import plan_fingerprint  # noqa: E402
-    norm = text.replace("\\", "/").casefold()
-    for roh in docs:
-        schluessel, _voll, _grund = plan_fingerprint._plan_doc_kanonisch(
-            REPO_ROOT, roh)
-        if schluessel is None:
-            continue  # die Form meldet _vorflug_plan_docs
-        name = posixpath.basename(schluessel).casefold()
-        wort = re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(name)
-                          + r"(?![A-Za-z0-9_])")
-        if schluessel.casefold() in norm or wort.search(norm):
-            return (f"--build-task-file {args.build_task_file!r} nennt das mit "
-                    f"--plan-doc gebundene Plan-Papier {roh!r}. Grund: das "
-                    f"gebundene Plan-Papier darf der Bau nicht aendern; sonst "
-                    f"bricht der Lauf nach dem Bau, vor Commit und Test, an der "
-                    f"Bau-Freigabe (v) ab. Ausweg: das Papier im Auftrag nicht "
-                    f"nennen; benoetigte Inhalte woertlich in den Auftrag setzen; "
-                    f"Plan-Papier/Statuszeile zieht ein Helfer nach Commit und "
-                    f"Test nach. Abbruch vor dem Graph-Start.")
+    import plan_bindung  # noqa: E402
+    treffer = plan_bindung.urteil(REPO_ROOT, text, docs)
+    if not treffer:
+        return None
+    return (plan_bindung.meldung(
+        treffer, f"--build-task-file {args.build_task_file!r}")
+        + " Abbruch vor dem Graph-Start.")
+
+
+def _vorflug_rechnerlast_zeit(args, teil):
+    """Fehlertext oder None (GL-37 #4261): jeder Bau-Auftrag (`--build-task-file`)
+    traegt die Pflichtzeile `Rechnerlast/Zeit` (Wert/Quelle/Konsequenz oder
+    `entfällt, weil <Grund>`). Geprueft wird nur, wenn die Station `bau` laeuft
+    und ein Auftrag da ist; kein Filter auf Brief-Sektionen. Die Pruefung ist
+    die vorhandene Feldpruefung von `brief_preflight` (Praesenz, kein Platzhalter),
+    nicht die Guete des Werts. Kein Starter-Override."""
+    if not (teil is None or "bau" in teil["laeuft"]):
+        return None
+    if args.build_task_file is None:
+        return None
+    try:
+        with open(args.build_task_file, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        return (f"--build-task-file {args.build_task_file!r} nicht lesbar "
+                f"({exc}). Abbruch vor dem Graph-Start.")
+    if _SCRIPTS_DIR not in sys.path:
+        sys.path.insert(0, _SCRIPTS_DIR)
+    import brief_preflight  # noqa: E402
+    feld = "Rechnerlast/Zeit"
+    fehler = brief_preflight._test_feld_fehler(
+        {feld: brief_preflight._test_felder(text)[feld]})
+    if fehler:
+        return (f"--build-task-file {args.build_task_file!r}: {'; '.join(fehler)}. "
+                f"Der Bau-Auftrag traegt je Etappe die Zeile `{feld}: <Wert + "
+                f"Quelle + Konsequenz> | entfällt, weil <Grund>` (Regel "
+                f"regel_rechnerlast_zeit_pflichtfrage). Abbruch vor dem Graph-Start.")
     return None
 
 
@@ -2529,6 +2573,9 @@ def starte(args) -> int:
                          f"weder Auftrags- noch Prueftext, er verlangt beide als "
                          f"Eingabe (Aufruf-Vorlage §1 Schritt 4).")
     fehler = _vorflug_bau_auftrag_plan(args, teil)
+    if fehler:
+        return _fail(fehler)
+    fehler = _vorflug_rechnerlast_zeit(args, teil)
     if fehler:
         return _fail(fehler)
     fehler = _vorflug_beispiel_auftrag_plan(args, teil)
@@ -2966,8 +3013,8 @@ def stopp(args) -> int:
 
 
 def _hinweis_teilende_im_faden(gp, werte) -> bool:
-    """Endete der Faden als Hinweis-Teil-Ende (Graph endete nach der Pruefung mit
-    offenen Hinweisen, `abschluss_node` lief nicht)? Gleiche Bedingung wie in
+    """Endete der Faden mit unlesbarem Pruef-Bericht vor `abschluss_node`?
+    Lesbare Hinweise sperren die Landung nicht. Gleiche Bedingung wie in
     `graph_prototype_w_graph2.main()`, nur aus den Faden-Werten gelesen —
     bis auf `not _naechste` (kein Knoten mehr offen): das muss der Aufrufer
     selbst sichern, heute durch den Guard `stand["ende"]` in `status`."""
@@ -2977,7 +3024,7 @@ def _hinweis_teilende_im_faden(gp, werte) -> bool:
         and w.get("pruefen_verdict") == "GO"
         and w.get("pruefen_returncode") == 0
         and gp._teile.station_lief(w.get("teil"), "pruefung")
-        and gp._abschluss_bereit(w) and gp._hinweise_offen(w))
+        and gp._abschluss_bereit(w) and gp._hinweise_unlesbar(w))
 
 
 def status(args) -> int:
@@ -3136,10 +3183,9 @@ def status(args) -> int:
         if eigener_stand and stand["ende"]:
             if not steuere["fehler"] and _hinweis_teilende_im_faden(
                     gp, steuere.get("werte")):
-                # Hinweis-Teil-Ende (WFB-AUDIT-00): derselbe Zustand wie das
-                # Ende der Pruefung mit offenen Hinweisen, kein Abschluss.
+                # Fail-closed (WFB-AUDIT-00): unlesbarer Bericht, kein Abschluss.
                 _status_zeile("Zustand: fertig — Teil-Ende vor abschluss_node "
-                              "(Prüf-Hinweise offen); nach der Triage "
+                              "(Prüf-Bericht nicht lesbar); nach Lesen des Rohbefunds "
                               "`--von landung`.")
                 _reibung_zeile()
                 return 0
@@ -3205,8 +3251,11 @@ def build_parser() -> argparse.ArgumentParser:
                         "Pruef-Stationen des Teils (Tafel `scripts/graph_teile.py`), "
                         "XOR --plan-docs-from; bei `--von bau` optional, bindet dann "
                         "den Pruefwert gegen Aenderung im Lauf. Der Bau-Auftrag "
-                        "(--build-task-file) darf ein gebundenes Plan-Papier nicht "
-                        "nennen; der Starter weist ihn vorab ab.")
+                        "(--build-task-file) darf ein gebundenes Plan-Papier als "
+                        "Schreib-Ziel nicht fuehren: steht es im Block "
+                        "'Beruehrte Dateien', weist der Starter ihn vorab ab; "
+                        "ohne Block weist jede Nennung ab (ein leerer Block "
+                        "genuegt); eine lesende Nennung im Fliesstext ist frei.")
     p.add_argument("--plan-docs-from", dest="plan_docs_from", default=None,
                    help="Datei mit einem Plan-Doc-Pfad je Zeile (Alternative zu "
                         "--plan-doc) — an den Graphen als --plan-docs-from.")
@@ -3220,8 +3269,8 @@ def build_parser() -> argparse.ArgumentParser:
                          "(Start-Angaben kommen aus der Quittung). Erste Station "
                          "des Teils (%s; Vorgabe plan) — an den "
                         "Graphen durchgereicht, wenn gesetzt. Nach einem "
-                        "Hinweis-Teil-Ende (Pruef-Hinweise offen, Ende vor "
-                        "abschluss_node) startet der Router nach der Triage "
+                        "Teil-Ende (Pruef-Bericht nicht lesbar, Ende vor "
+                        "abschluss_node) startet der Router nach Lesen des Rohbefunds "
                         "mit `--von landung`."
                         % " ".join(_tafel().STATIONEN))
     p.add_argument("--bis", default=None, choices=_tafel().STATIONEN,
@@ -3229,8 +3278,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Letzte Station des Teils (Vorgabe landung) — an den "
                         "Graphen durchgereicht, wenn gesetzt; das Teil-Ende ist "
                         "kein Halt (Exit 0). Auch ein Voll-Lauf endet bei "
-                        "offenen Pruef-Hinweisen oder fehlendem/unlesbarem "
-                        "Bericht als Teil-Ende vor abschluss_node (Station "
+                        "fehlendem/unlesbarem Pruef-Bericht als Teil-Ende "
+                        "vor abschluss_node (Station "
                         "landung); dann `--von landung`.")
     p.add_argument("--halt-verwerfen", dest="halt_verwerfen", action="store_true",
                    help="Einen wartenden Halt derselben Kennung ausdruecklich "

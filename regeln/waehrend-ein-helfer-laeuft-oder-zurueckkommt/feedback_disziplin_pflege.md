@@ -1,6 +1,6 @@
 ---
 name: Disziplin-Pflege — 9 Punkte aktiv halten
-description: "Träger: situatives Nachladen aus `regeln/`; der Skill ks-brief-build ist nur ein Zeiger ohne Hook-Abschnitt, und die `UserPromptSubmit`-Hooks in `.claude/settings.json` lesen die Datei nicht. Umfasst Bericht-Stil + Codex-Filterung + Plan-Doc-Pflege + Welle-durchziehen + Anti-Pop-Up + Mockups + Sub-Befund-Realismus + Sycophancy-Verteidigung."
+description: "Träger: Nachladen aus `regeln/` (Skill, Hooks lesen nicht). Umfasst Bericht-Stil, Plan-Doc, Welle-durchziehen, Anti-Pop-up, Mockups, Sub-Befund, Sycophancy"
 lagen:
   - Während ein Helfer läuft oder zurückkommt
   - Bei Konzept- und Planungsarbeit
@@ -23,11 +23,11 @@ Kontra-/Gegencheck-/Sub-Output ist Befundmaterial, nicht Hans-Präsentation. Rou
 
 ### Punkt 3 - Prüfer-Befunde filtern bevor Plan-Korrektur (Konzept-Verifikation)
 
-Jeden Prüfer-Befund gegen Konzept-Volltext prüfen; KEIN Befund wandert ungeprüft als Plan-Korrektur in die Hans-Präsentation. Detail: `feedback_konzept_durchdringung_vor_brief.md`.
+Damit keine falsche Plan-Korrektur bei Hans landet, wird jeder Prüfer-Befund im Regelfall gegen den Konzept-Volltext geprüft, bevor er als Plan-Korrektur in die Hans-Präsentation geht. Detail: `feedback_konzept_durchdringung_vor_brief.md`.
 
 ### Punkt 4 - Plan-Docs sauber pflegen, separater Tech-Block von Hans-Hauptchat
 
-Welle-Abschluss-Pflicht: Bauplan-Status, MEMO-Klaerungs-Wartestube, Ticket-Stand am Issue synchron. Hans-lesbare Schnellref-Tabelle oben, Tech-Detail in separatem Block. Detail: `regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md` und `regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_pflicht_dokupflege_nicht_optional_2026-09-09_claude-ext.md`.
+Bei Welle-Abschluss werden Bauplan-Status, MEMO-Klaerungs-Wartestube und Ticket-Stand am Issue im Regelfall synchron gehalten, damit niemand mit altem Stand weiterarbeitet. Hans-lesbare Schnellref-Tabelle oben, Tech-Detail in separatem Block. Detail: `regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md` und `regeln/bei-plan-doc-pflege-bauplan-konzept-memo/feedback_pflicht_dokupflege_nicht_optional_2026-09-09_claude-ext.md`.
 
 ### Punkt 5 - Welle-Disziplin: eine Welle durchziehen statt hoppen
 
@@ -45,7 +45,7 @@ Detail: `regeln/bei-konzept-und-planungsarbeit/feedback_standalone_mockups_self_
 
 ### Punkt 8 - Sub-Befund-Realismus-Check vor Konsequenz-Kette
 
-Bei jedem Sub-Befund der Welle-Hochstufung, Welle-Splitt oder "Architektur-Bruecke" suggeriert: VOR Konsequenz-Formulierung einmal die genannte Code-Stelle aufmachen + in einem Satz Realismus-Urteil schreiben ("sind das zwei Schichten oder zwei Verzeichnisse?" / "sind das vier Architektur-Stellen oder vier Files mit einem Datenfluss?"). Erst danach Konsequenz.
+Damit aus einem Sub-Befund keine überzogene Konsequenz-Kette wird: Bei einem Sub-Befund, der Welle-Hochstufung, Welle-Splitt oder "Architektur-Bruecke" suggeriert, wird im Regelfall einmal die genannte Code-Stelle aufgemacht und in einem Satz ein Realismus-Urteil geschrieben ("sind das zwei Schichten oder zwei Verzeichnisse?" / "sind das vier Architektur-Stellen oder vier Files mit einem Datenfluss?"). Danach folgt die Konsequenz-Formulierung.
 
 ### Punkt 9 - Sycophancy + Disziplin-Verzehr aktiv verteidigen
 
@@ -60,6 +60,8 @@ Zwei Sycophancy-Muster aktiv abwehren:
 - Bei geprüfter neuer Erkenntnis: eigene Datei in `regeln/` mit Datum und Sitzungs-Kennung (`ticket-<nr>`); `AGENTS.md` ist kanonischer Kern (Claude-Teil: Abschnitt `## Claude Code` darin).
 - Die Index-Zeile in `regeln/MEMORY.md` wird nicht getippt: `python scripts/regeln_index.py erzeugen` schreibt sie aus dem Datei-Kopf (`regeln/MEMORY.md`, Kopf)
 - Bei Punkt-Erweiterung > Punkt 9: Konsolidierungs-Frage stellen (sind 10+ Punkte noch mental haltbar?) - sonst aufteilen in zwei Memos
+
+Abweichung vom Regelfall der Punkte 3, 4 und 8 mit Grund offen ausweisen (`regel_hinweis_statt_grenze`); Punkt 1, Punkt 6, der Absatz „Regel:“ in Punkt 9 und die Muster SC.3 und SC.4 bleiben wörtlich.
 
 **Herkunft (Entscheidung mit Begründung, 2026-05-24):**
 Punkt 8 (neu 2026-05-24); Punkt 9 (neu 2026-05-25).

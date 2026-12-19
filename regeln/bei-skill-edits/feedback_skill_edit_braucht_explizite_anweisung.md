@@ -1,6 +1,6 @@
 ---
 name: Skill-/Agent-Edit folgt h4; bei an explizite Hans-Anweisung
-description: "Skill-/Agent-Datei editieren folgt der Tafel-Zeile h4: bei `an` (oder wo die Tafel nicht gilt) verlangt es einen ausdrücklichen Hans-Satz, der die Aktion benennt (in drei belegten Versuchen am 2026-06-14 genügte eine Menü-Wahl nicht), bei `semi`/`aus` entscheidet das Set wie bei Regel-Entwürfen; nie via Bash umgehen. Realer Skill-Ort: Repo-`.claude/`."
+description: "Skill-/Agent-Edit folgt h4: bei `an` nennt ein Hans-Satz die Aktion (historisch 3 Versuche 2026-06-14, heute ungemessen); `semi`/`aus` Set; nie per Bash."
 type: feedback
 originSessionId: e8a71f57-3636-455e-b847-0fb30ebb8c89
 lagen:

@@ -305,10 +305,36 @@ def natural(value):
     return type(value) is int and value >= 0
 
 
-def claude(root, session_id, schalter, env):
+def projekt_ordner_name(cwd):
+    """Claude-Code-Kodierung eines Arbeitspfads zum Projekt-Ordnernamen (jedes Nicht-Alphanumerische -> '-')."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+
+
+def _ordner_schluessel(cwd):
+    """Vergleichsform: Windows-Pfade sind case-insensitiv; Schluss-Trenner entfällt (vor der Kodierung)."""
+    text = str(cwd).replace("\\", "/").rstrip("/")
+    return projekt_ordner_name(text).casefold()
+
+
+def eindeutiger_pfad(pfade, cwd):
+    """Mehrere Projekt-Ordner (z. B. G:- und D:-Ordner nach Umzug): nur der Ordner des CWD löst auf.
+    Nie die jüngste Datei wählen (Messweg-Regel); ohne eindeutigen CWD-Treffer bleibt es mehrdeutig."""
+    if len(pfade) == 1:
+        return pfade[0]
+    if cwd is not None:
+        eigener = _ordner_schluessel(cwd)
+        passend = [f for f in pfade if f.parent.name.casefold() == eigener]
+        if len(passend) == 1:
+            return passend[0]
+    raise Unmeasurable("mehrdeutig: Sitzungsdateien in mehreren Projekt-Ordnern, keiner passt eindeutig zum CWD")
+
+
+def claude(root, session_id, schalter, env, cwd=None):
     pfade = list(root.glob(f"*/{session_id}.jsonl"))
     if not pfade:
         raise Unmeasurable("Sitzungsdatei fehlt")
+    # Auswahl vor dem Lesen: nur die gewählte Datei wird ausgewertet (eine Lücke in der Altdatei darf nicht stören).
+    pfade = [eindeutiger_pfad(pfade, cwd)]
     funde = []
     for pfad in pfade:
         info, zeilen = rueckwaerts_zeilen(pfad)
@@ -347,8 +373,6 @@ def claude(root, session_id, schalter, env):
         if not identifiziert:
             raise Unmeasurable("Identität der Sitzungsdatei fehlt")
         funde.append((pfad, letzte))
-    if len(funde) != 1:
-        raise Unmeasurable("mehrdeutig: Sitzungsdateien in mehreren Projekt-Ordnern")
     pfad, letzte = funde[0]
     schwelle, bezug_quelle = schwelle_und_quelle(schalter, env, letzte[2])
     return letzte[0], schwelle, bezug_quelle, letzte[1], pfad, letzte[2]
@@ -470,7 +494,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--schwellen", action="store_true",
                         help="Kontext-Schwellen und Kennung ausgeben (statt zu messen)")
-    parser.add_argument("--cwd", help="Arbeitsverzeichnis für die Kennung (nur --schwellen)")
+    parser.add_argument("--cwd", help="Arbeitsverzeichnis: Kennung (--schwellen) bzw. Vorrang-Projektordner der Claude-Zuordnung (Standard: aktuelles Verzeichnis)")
     parser.add_argument("--session-id")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--window",
@@ -519,7 +543,8 @@ def main(argv=None):
             root = (args.claude_root if args.claude_root is not None
                     else Path(ks_paths.claude_projects_dir()))
             tokens, bezug, bezug_quelle, timestamp, quelle, modell = claude(
-                root, session_id, args.window, env)
+                root, session_id, args.window, env,
+                cwd=args.cwd if args.cwd else Path.cwd())
         elif harness == "antigravity":
             root = (args.agy_root if args.agy_root is not None
                     else Path(env.get("ANTIGRAVITY_APP_DATA_DIR")

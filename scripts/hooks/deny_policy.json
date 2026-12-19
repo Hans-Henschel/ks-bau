@@ -55,9 +55,9 @@
     {
       "id": "mainfolder-write",
       "category": "mainfolder-write",
-      "_note": "W-R7-UMZUG-REST-1: nur der neue Bau-System-Hauptordner G:/00_AI_Projekte/01_Bau_System/Bau_System. Laut Claude-Dokumentation (https://code.claude.com/docs/en/permissions) deckt die Edit-Regel alle eingebauten Datei-Schreibwerkzeuge ab. Diese Zeilen sind nur der kooperative Defense-in-Depth-Spiegel; die harte Schranke bleibt checks/mainfolder.py (segment-basiert, is_main_target).",
+      "_note": "RV-3: laufwerksfreier kooperativer Defense-in-Depth-Spiegel fuer den Bau-System-Hauptordner. Laut Claude-Dokumentation (https://code.claude.com/docs/en/permissions) deckt die Edit-Regel alle eingebauten Datei-Schreibwerkzeuge ab. Die harte Schranke bleibt checks/mainfolder.py (segment-basiert, is_main_target).",
       "claude_deny": [
-        "Edit(//g/00_AI_Projekte/01_Bau_System/Bau_System/**)"
+        "Edit(//**/01_Bau_System/Bau_System/**)"
       ],
       "opencode_edit_deny": [
         "*/Bau_System/*"

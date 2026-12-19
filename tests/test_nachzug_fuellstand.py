@@ -34,6 +34,19 @@ def welt(tmp_path, monkeypatch):
         encoding="utf-8")
     monkeypatch.setenv(nachzug.MERK_ORDNER_ENV, str(tmp_path / "merker"))
     monkeypatch.delenv(nachzug.STILL_ENV, raising=False)
+    # Eltern-Abfrage an der Systemgrenze ersetzen, auch fuer die Prozess-Proben unten.
+    gh = tmp_path / "gh_fake.py"
+    gh.write_text('''import json, sys
+if sys.argv[1:3] == ["repo", "view"]:
+    print(json.dumps({"nameWithOwner": "test/repo"}))
+    sys.exit(0)
+if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
+    print(json.dumps({"message": "No parent issue found", "status": "404"}))
+    sys.exit(1)
+sys.exit(2)
+''', encoding="utf-8")
+    monkeypatch.setenv("KS_GH_BIN", json.dumps([sys.executable, str(gh)]))
+    monkeypatch.setattr(nachzug, "_melde_ziel", lambda *a: (None, "kein GitHub-Eltern", None))
     aufrufe = []
     monkeypatch.setattr(nachzug, "_orca_senden", lambda *a: aufrufe.append(a))
     return cwd, aufrufe
@@ -43,6 +56,11 @@ def messen(welt, prozent=70, zeit=1000, **extra):
     cwd, _ = welt
     daten = dict(cwd=str(cwd), session_id="probe", last_assistant_message="ZWISCHENSTAND: Test", **extra)
     nachzug._fuellstand_verarbeiten(daten, (prozent * 10, 1000, prozent, zeit))
+
+
+def fuellstand_zeilen():
+    zeilen = Path(nachzug.merk_ordner(), nachzug.MESS_LOG).read_text().splitlines()
+    return [z for z in zeilen if json.loads(z)["ereignis"] == "fuellstand"]
 
 
 def stand(welt):
@@ -137,7 +155,9 @@ def test_abbruch_nach_verbrauchter_wiederholung(welt, monkeypatch):
     messen(welt, zeit=1200)
 
 
-@pytest.mark.parametrize("art", ["fertig", "sub", "still", "ohne_starter"])
+# Schweigen ohne Starter war der Fehler (#4033); Starter ist optional, die Zeile `ohne_starter` ist durch
+# test_ohne_starter_misst_und_weist_an (T2.1) ersetzt (Abmeldung per Commit-Trailer `Test-entfernt`). FERTIG: fertige Sitzung braucht keine Nachfolge (#4033).
+@pytest.mark.parametrize("art", ["fertig", "sub", "still"])
 def test_schweigen(welt, monkeypatch, capsys, art):
     daten = dict(cwd=str(welt[0]), session_id="probe", last_assistant_message="ZWISCHENSTAND: x")
     if art == "fertig":
@@ -146,12 +166,10 @@ def test_schweigen(welt, monkeypatch, capsys, art):
         daten["agent_id"] = "kind"
     elif art == "still":
         monkeypatch.setenv(nachzug.STILL_ENV, "1")
-    else:
-        (welt[0] / "Auftrag.md").write_text("## Rolle\nTicket-Sitzung: x\n", encoding="utf-8")
     nachzug._fuellstand(daten, ())
     assert welt[1] == []
     assert not Path(nachzug._fuellstand_pfad("probe", str(welt[0]))).exists()
-    if art in ("sub", "ohne_starter"):
+    if art == "sub":
         assert capsys.readouterr().err
 
 
@@ -190,8 +208,8 @@ def test_claude_echte_datei_hook_sitzung_statt_umgebung(welt, monkeypatch, tmp_p
     datei(700)
     nachzug._fuellstand(daten)
     assert len(welt[1]) == 2
-    log = Path(nachzug.merk_ordner(), nachzug.MESS_LOG).read_text().splitlines()
-    assert len(log) == 4
+    # Abweichung (#4033, E2): gezaehlt wird `fuellstand`; `hinweis`/`zugestellt` stehen jetzt daneben.
+    assert len(fuellstand_zeilen()) == 4
     vorher = stand(welt)
     pfad.rename(projekt / "nicht-probe.jsonl")
     nachzug._fuellstand(daten)
@@ -216,7 +234,10 @@ def test_cli_werte_und_ungueltige_zahlen(welt, monkeypatch, capsys):
         assert nachzug.main(basis + ["--prozent", str(wert), "--tokens", str(wert * 10),
                                    "--fenster", "1000", "--gemessen", str(zeit)]) == 0
     assert len(welt[1]) == 2
-    assert len(Path(nachzug.merk_ordner(), nachzug.MESS_LOG).read_text().splitlines()) == 4
+    # Abweichung (#4033, E2): das Messprotokoll fuehrt jetzt auch `hinweis`/`zugestellt`; gezaehlt wird `fuellstand`.
+    # Die dritte Messung (70 %, Zeit 1200) sendet jetzt die eine Wiederholung des Hinweises (Zaehler `selbst`) und
+    # schreibt dafuer eine `Hinweis`-Zeile: 4 Zeilen von frueher + 1.
+    assert len(fuellstand_zeilen()) == 5
     vorher = stand(welt)
     assert nachzug.main(basis + ["--prozent", "nan", "--tokens", "700", "--fenster", "1000",
                                "--gemessen", "1500"]) == 0
@@ -245,6 +266,9 @@ with open(os.environ['PROBE_ORCA_LOG'], 'a', encoding='utf-8') as f:
     # sofort), daher CPU-Schleife als gezielt nicht antwortender Naht-Ersatz, nie ein echter Orca.
     fake.write_text("while True: pass\n", encoding="utf-8")
     monkeypatch.setattr(nachzug, "ORCA_SEKUNDEN", 0.05)
+    # Melde-Weg-2: V3-Zeitskalierung auch fuer die neue Untergrenze, sonst startet die
+    # absichtlich kurze Timeout-Probe gar nicht. Erwartungen und Timeout bleiben unveraendert.
+    monkeypatch.setattr(nachzug, "MIN_AUFRUF_SEKUNDEN", 0.01)
     messen(welt, 20, 1200)
     messen(welt, zeit=1300)
     assert stand(welt)["versand"] == "ungewiss"

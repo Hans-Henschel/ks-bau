@@ -116,7 +116,10 @@ def test_fingerabdruck_und_rueckgabe_unveraendert(monkeypatch, capsys):
     assert set(rueck) == {
         "test_returncode", "test_commit_sha", "test_output_tail", "rot_tor_exit",
         "test_gelaufen_anzahl", "test_uebersprungen_anzahl",
-        "test_beleg_art", "letzte_quelle"}
+        "test_beleg_art", "letzte_quelle", "test_rot_namen"}
+    # #4779 W-FIX-2: eindeutige IDs aus FAILED-/ERROR-Zeilen (stdout dann stderr),
+    # Text nach " - " abgeschnitten; stderr "ERROR tests/b.py" -> "tests/b.py".
+    assert rueck["test_rot_namen"] == ["tests/a.py::test_x", "tests/b.py"]
     assert rueck["rot_tor_exit"] is None  # pytest schon rot: kein Rot-Beleg-Aufruf
 
 

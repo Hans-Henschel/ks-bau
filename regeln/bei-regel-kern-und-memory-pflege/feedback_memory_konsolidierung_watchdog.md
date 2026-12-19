@@ -1,6 +1,6 @@
 ---
 name: Memory-Konsolidierung-Watchdog
-description: Bevor eine neue Erkenntnis als eigene Datei in regeln/ angelegt wird, pruefen ob dieselbe Erkenntnis schon vorhanden ist (dann keine Dublette). Verhindert Memory-Inflation.
+description: "Vor einer neuen Erkenntnis-Datei in regeln/ prüfen, ob dieselbe Erkenntnis schon vorhanden ist (dann keine Dublette) — verhindert Memory-Inflation."
 type: feedback
 originSessionId: cf83e0c3-235f-40f1-9238-c8fbcafc9678
 lagen:
@@ -10,7 +10,7 @@ maschinell geprüft: ""
 ---
 Bevor eine geprüfte neue Erkenntnis als eigene Datei in `regeln/` festgehalten wird, bestehende Einträge auf Dopplung prüfen. Der externe Claude-Auto-Memory-Ordner ist eingefroren und kein Schreibziel.
 
-**Why:** Memory-Inflation macht Memories schwerer auffindbar, und jede neue Regel-Datei fügt dem Wegweiser ihrer Lage eine Zeile hinzu, den jede Router-Sitzung liest (Kern `AGENTS.md:135`: `gilt-immer.md` und die Wegweiser der Lage; den Index `regeln/MEMORY.md` holt eine Sitzung nur bei Bedarf). Konsolidierung statt Inflation.
+**Why:** Memory-Inflation macht Memories schwerer auffindbar, und jede neue Regel-Datei fügt dem Wegweiser ihrer Lage eine Zeile hinzu, den jede Router-Sitzung liest (Kern `AGENTS.md` §„Gedächtnis“: `gilt-immer.md` und die Wegweiser der Lage; den Index `regeln/MEMORY.md` holt eine Sitzung nur bei Bedarf). Konsolidierung statt Inflation.
 
 **How to apply:**
 
@@ -30,4 +30,4 @@ Hans-Direktive 2026-05-07 nach W-A-Effizienz-Eval: in einer Welle wurden 4 neue 
 **Materialisiert 2026-05-17 via W-PC-Stab1 Bewegung 2** (vorher nur als Auto-Memory existent; Brief-Build-Skill referenzierte ins Leere - Befund D4 aus W-PC-Stab0).
 Alter Wortlaut (W6-E3b 2026-11-30): Ende der description „ Hans-Direktive 2026-05-07.“ (Datum und Direktive stehen im Kopf dieses Blocks). Aus dem Regelteil hierher verschoben, Stand-Beispiel zur Konsolidierungs-Welle: „Beispiele aktuell mergebar: zwei Compact-Memories (Compact-Disziplin + Compact-proaktiv), zwei Zwei-Ebenen-Memories (Plan-/Diagnose-zwei-Ebenen + Hauptchat-zwei-Ebenen).“
 Aus dem Regelteil hierher verschoben (W7-E2 2026-12-01): „Diese Memory macht die Pflicht-Pruefung sichtbar im Workflow + setzt Mess-Stab.“ (Selbstbeschreibung der Datei, Entstehung) · „durch Hans-Ruege-Verarbeitung“ (Ende der description, Anlass: die Rüge steht im Kopf dieses Blocks) · Formulierung in der Ich-Form „Wenn ich in einer Session >2 neue Memories anlege“ (Ausnahme (a), jetzt „Legt ein Set …“) · „Index-Lauf pruefen“ (jetzt „den Index `regeln/MEMORY.md` durchgehen“, Ausnahme (e)).
-Abgelöst am 2026-12-02 (W8), Grund: Kern-Abschnitt Gedächtnis (`AGENTS.md:135`: „Kein Werkzeug lädt Regeln beim Start automatisch mit … `regeln/MEMORY.md` (ganz) holt sie nur bei Bedarf“); die Wegweiser führen je Regel-Datei eine Zeile (`grep -c "^- \[P" regeln/_wegweiser/*.md`); alter Wortlaut: „Memory-Inflation kostet Hauptchat-Tokens (Index in jeder Session geladen) und macht Memories schwerer auffindbar.“ · Beschreibung: „Bevor neue Memory geschrieben wird, pruefen ob existierende erweitert werden kann.“ (widersprach dem Regelteil: keine datierten Nachsätze in fremden Dateien, eigene neue Datei bei neuer Erkenntnis).
+Abgelöst am 2026-12-02 (W8), Grund: Kern-Abschnitt Gedächtnis (`AGENTS.md:135 @ 104cba8e03`: „Kein Werkzeug lädt Regeln beim Start automatisch mit … `regeln/MEMORY.md` (ganz) holt sie nur bei Bedarf“); die Wegweiser führen je Regel-Datei eine Zeile (`grep -c "^- \[P" regeln/_wegweiser/*.md`); alter Wortlaut: „Memory-Inflation kostet Hauptchat-Tokens (Index in jeder Session geladen) und macht Memories schwerer auffindbar.“ · Beschreibung: „Bevor neue Memory geschrieben wird, pruefen ob existierende erweitert werden kann.“ (widersprach dem Regelteil: keine datierten Nachsätze in fremden Dateien, eigene neue Datei bei neuer Erkenntnis).

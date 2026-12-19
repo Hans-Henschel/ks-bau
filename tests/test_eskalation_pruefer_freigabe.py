@@ -53,12 +53,15 @@ def _fall(situation):
         S.PRUEF_UNPARSBAR: (0, "", 1), S.PRUEF_INFRA_TIMEOUT: (4, "", 1),
         S.PRUEF_INFRA_SONST: (1, "", None), S.PRUEF_INFRA_SERVER: (1, "UnknownError", 1),
         S.PRUEF_LEERLAUF: (0, "", 1), S.PRUEF_INFRA_TRANSIENT: (1, "connection reset", 1),
+        S.PRUEF_ANTWORT_ZU_LANG: (1, "", 1),
     }[situation]
     rep = {"exit_code": 4 if situation is S.PRUEF_UNPARSBAR else 1, "findings": [
         dict(ALT, adapter_exit=adapter_exit, returncode=returncode, verdict=None,
              stderr_tail=stderr, raw_output=""),
         dict(GEGEN, adapter_exit=0, returncode=0, verdict="GO", stderr_tail="", raw_output="GO"),
     ]}
+    if situation is S.PRUEF_ANTWORT_ZU_LANG:
+        rep["findings"][0]["abbruch_grund"] = "pi_antwort_zu_lang"
     state = dict(native="claude", build_returncode=0, test_returncode=0, stufe=2,
                  fingerprint_historie=[], versuche_infra=0, versuche_inhalt=0)
     return state, rep

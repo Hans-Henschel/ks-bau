@@ -119,6 +119,8 @@ class Situation(str, Enum):
     BAU_MELDUNG          — build_returncode == 3 UND `bau_meldung` gesetzt: der
                            Bauer hat regelgerecht ohne Dateien gemeldet (#1528);
                            terminal, kein Werkzeug-Fehler
+    NACHBAU_LEER         — Bauer-Meldung `files: []` im Nachbau nach TEST_ROT oder BAU_FEHLER (Quelle test);
+                           entschieden am Ergebnis des Wiederholungs-Tests
     BAU_KONTINGENT       — build_returncode == 7 (build.EX_KONTINGENT): belegtes
                            Kontingent-Ende des Bau-Laufs — Infra-Lage (leeres
                            Konto), VOR dem BAU_FEHLER-Zweig, kein Baufehler
@@ -136,6 +138,8 @@ class Situation(str, Enum):
     # ist ein Pruefer-Ausfall, kein Befund ueber den Code.
     PRUEF_NO_GO_UNBELEGT = "PRUEF_NO_GO_UNBELEGT"
     PRUEF_UNPARSBAR = "PRUEF_UNPARSBAR"
+    # #4822: Modell-Ausgabe ueberschreitet den Adapter-Vertrag, keine Infra-Panne.
+    PRUEF_ANTWORT_ZU_LANG = "PRUEF_ANTWORT_ZU_LANG"
     PRUEF_INFRA_TIMEOUT = "PRUEF_INFRA_TIMEOUT"
     PRUEF_INFRA_FEHLT = "PRUEF_INFRA_FEHLT"
     PRUEF_INFRA_LIMIT = "PRUEF_INFRA_LIMIT"
@@ -151,6 +155,7 @@ class Situation(str, Enum):
     BAU_FEHLER = "BAU_FEHLER"
     BAU_ENVELOPE = "BAU_ENVELOPE"
     BAU_MELDUNG = "BAU_MELDUNG"
+    NACHBAU_LEER = "NACHBAU_LEER"
     BAU_KONTINGENT = "BAU_KONTINGENT"
     BAU_SECRET = "BAU_SECRET"
     BAU_KEIN_MODELL = "BAU_KEIN_MODELL"
@@ -232,6 +237,12 @@ DEFAULT_REAKTIONEN = {
         dict(ziel="pruefen", achse="effort", slot="pruefer", zaehler="inhalt",
              terminal=False, richtung="hoch"),
         dict(ziel="pruefen", achse="modell", slot="pruefer", zaehler="inhalt",
+             terminal=False, richtung=""),
+    ],
+    # #4822 W-FIX-12: dasselbe Modell erneut starten verbraucht nur Infra.
+    # Direkt tauschen, ohne Infra-Anrechnung; max_modell_wechsel bleibt wirksam.
+    "PRUEF_ANTWORT_ZU_LANG": [
+        dict(ziel="pruefen", achse="modell", slot="pruefer", zaehler="",
              terminal=False, richtung=""),
     ],
     # Belegte Gegenevidenz gegen blindes Hochschalten: gpt-5.4-mini lief bei
@@ -355,6 +366,11 @@ DEFAULT_REAKTIONEN = {
     "BAU_MELDUNG": [
         dict(ziel="ende", achse="keine", slot="", zaehler="",
              terminal=True, richtung=""),
+    ],
+    # W-FIX-2 #4779: bereits gelaufenen Test werten, kein zweiter Testlauf.
+    "NACHBAU_LEER": [
+        dict(ziel="ende", achse="keine", slot="", zaehler="",
+             terminal=False, richtung=""),
     ],
     "BAU_KEIN_MODELL": [
         dict(ziel="ende", achse="keine", slot="", zaehler="",
@@ -1185,10 +1201,27 @@ def _adapter_exits(report):
 #   * W7 E1: MEMO_Pruefer-Ausfaelle.md:1161,1164-1165 belegt NUR Wochen-/
 #     Monats-Limit Exhausted. Enger Treffer verhindert "token/context limit
 #     exhausted" als Konto-Sperre; Treffer wechselt Konto und merkt es 3 h.
+#   * W-FIX-5 (d): `limit is used up` aufgenommen — belegter Wortlaut "Your
+#     OpenCode Go limit is used up. Extra usage is on, but your balance is
+#     empty." (402), Ausfall-Akte t3660_*/t3586_* (2026-12-04, opencode-go,
+#     insgesamt 31 Zeilen laut Sichtung 17.12.). `insufficient credits` (commandcode
+#     429) und `quota reached` (agy) trafen schon `insufficient`/`quota`.
 _MUSTER_LIMIT = re.compile(
     r"rate.?limit|quota|insufficient|429|too many requests|usage limit|billing"
+    r"|limit is used up"
     r"|(?:weekly|monthly)(?:/(?:weekly|monthly))?\s+limit\s+exhausted",
     re.IGNORECASE)
+#: W-FIX-5 (d): die BELEGTEN Absage-Wortlaute, die als Anbieter-Antwort zaehlen
+#: (Akte MEMO_Pruefer-Ausfaelle, Einzeldateien t3340/t1887/t3660/t3586): commandcode
+#: `You have insufficient credits to make this request` (429), OpenCode Go
+#: `Your OpenCode Go limit is used up` (402). Teilmenge von `_MUSTER_LIMIT` — EINE
+#: Signal-Menge fuer Wechsel und Sperre. AUSNAHME belegt: commandcode (400)
+#: `insufficient credits ... while your other requests are still running` ist
+#: eine Gleichzeitigkeits-Bremse, kein leeres Konto (MEMO t4684, 2026-12-17).
+_MUSTER_ABSAGE_BELEGT = re.compile(
+    r"insufficient credits|limit is used up", re.IGNORECASE)
+_MUSTER_ABSAGE_GLEICHZEITIG = re.compile(
+    r"while your other requests are still running", re.IGNORECASE)
 _MUSTER_SERVER = re.compile(r"UnknownError|5\d\d|err_", re.IGNORECASE)
 _MUSTER_PRUEFBLOCKADE = re.compile(
     r"Prüfblockade|Pruefblockade|Werkzeug[- ]?Ausfall|kein\w*\s+Ausf(ü|ue)hrungswerkzeug\w*",
@@ -1281,7 +1314,7 @@ def _rohtext_beleg(finding) -> bool:
     return bool(text) and not _MUSTER_PRUEFBLOCKADE.search(text)
 
 
-def _nogo_belegt(finding) -> bool:
+def einwand_belegt(finding) -> bool:
     """Strukturierter Einwand, Alt-Beleg (blockers/note) oder Begruendungstext
     im Rohtext (E2 #2221). Reines Parser-NO-GO ohne Text zaehlt nicht."""
     if not isinstance(finding, dict):
@@ -1292,9 +1325,7 @@ def _nogo_belegt(finding) -> bool:
     einwaende = finding.get("einwaende")
     if (isinstance(einwaende, list)
             and any(isinstance(e, str) and e.strip() for e in einwaende)):
-        # Die Schwelle bewertet vorhandene Einwaende, ersetzt aber keinen
-        # Beleg. Ein nacktes NO-GO bleibt Pruefer-Tausch statt Neubau.
-        return finding["bindend"] if isinstance(finding.get("bindend"), bool) else True
+        return True
     blockers = finding.get("blockers")
     texte = list(blockers) if isinstance(blockers, list) else []
     texte.append(finding.get("note"))
@@ -1302,6 +1333,17 @@ def _nogo_belegt(finding) -> bool:
            for text in map(_text, texte)):
         return True
     return _rohtext_beleg(finding)
+
+
+def _nogo_belegt(finding) -> bool:
+    """Beleg und Bindung fuer die Eskalation; Sichtbarkeit fragt nur den Beleg."""
+    if not einwand_belegt(finding):
+        return False
+    einwaende = finding.get("einwaende")
+    if (isinstance(einwaende, list)
+            and any(isinstance(e, str) and e.strip() for e in einwaende)):
+        return finding["bindend"] if isinstance(finding.get("bindend"), bool) else True
+    return True
 
 
 def _ist_fehlschlag(f):
@@ -1420,6 +1462,28 @@ def bau_ergebnis_vorhanden(state):
     return bau_ergebnis_ohne_quittung(state) or bau_ergebnis_trotz_stille(state)
 
 
+def nachbau_leer_lage(state):
+    """#4779: leerer Nachbau nach Test-Rot mit aussagekraeftigem Test.
+
+    Vorrunde: TEST_ROT oder BAU_FEHLER mit Quelle test. Der Test ist in der
+    Graph-Kette bereits erneut gelaufen. Nur die strukturierte Art entscheidet,
+    nie der freie Bericht. Alt-Umschlaege schreibt build_node als Art "".
+    Nur handgebaute/alte Zustaende ohne Schluessel gelten laut Korrektur 2
+    als leer (unveraenderte Abnahme-Beispiele); build_node setzt ihn immer.
+    """
+    log = state.get("eskalation_log") or []
+    return (state.get("build_returncode") == BAU_EX_ENVELOPE
+            and bool(state.get("bau_meldung"))
+            and state.get("bau_meldung_art", "leer") == "leer"
+            and int(state.get("versuche_inhalt") or 0) > 0
+            and bool(log) and (log[-1].get("situation") == "TEST_ROT"
+                               or (log[-1].get("situation") == "BAU_FEHLER"
+                                   and log[-1].get("quelle") == "test"))
+            and not bau_ergebnis_vorhanden(state)
+            and state.get("test_returncode") is not None
+            and not _test_infra(state) and not _test_stale(state))
+
+
 def classify(state, pruef_report=None, quelle="pruefung"):
     """Zustand -> Situations-Art. Praezedenz strikt in Tabellen-Reihenfolge.
 
@@ -1457,6 +1521,8 @@ def classify(state, pruef_report=None, quelle="pruefung"):
         ohne_quittung = bau_ergebnis_vorhanden(state)
         if state.get("build_returncode") == BAU_EX_ENVELOPE:
             if state.get("bau_meldung"):
+                if quelle == "test" and nachbau_leer_lage(state):
+                    return Situation.NACHBAU_LEER
                 return Situation.BAU_MELDUNG
             if not ohne_quittung:
                 return Situation.BAU_ENVELOPE
@@ -1529,6 +1595,12 @@ def classify(state, pruef_report=None, quelle="pruefung"):
             return Situation.PRUEF_INFRA_TIMEOUT
         if 5 in exits:
             return Situation.PRUEF_INFRA_FEHLT
+        if any(_ist_fehlschlag(f)
+               and f.get("abbruch_grund") == "pi_antwort_zu_lang"
+               for f in report.get("findings") or []):
+            # #4822: benannter Adapter-Grund, unabhaengig von Kind-stderr/rc.
+            # Vor dem stderr-Standardpfad, aber hinter Secret/Limit/Timeout/Fehlt.
+            return Situation.PRUEF_ANTWORT_ZU_LANG
         if report.get("findings"):
             # W2/S2.1+S2.2: nach GRUND aufgeteilt. LIMIT hat seit S5.6b/
             # ROUTE-01 eine eigene Reaktion (sofortiger Wechsel, kein Infra-
@@ -1951,6 +2023,29 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                    "Erfolg." % (quelle, stufe)),
         )
 
+    # #4779: keine Budget-/Fingerabdruck-Stufe und keine Rueckstufung;
+    # erst das gruene Pruef-Urteil gilt als Erfolg.
+    if sit is Situation.NACHBAU_LEER:
+        rot = state.get("test_returncode") != 0
+        if rot:
+            # Schema-optionales Feld: Alt-Checkpoints/Fremd-Befehl ohne IDs.
+            namen = state.get("test_rot_namen") or []
+            if namen:
+                testtext = ", ".join(namen)
+            else:
+                tail = state.get("test_output_tail") or []
+                letzte = tail[-1] if tail else "keine Ausgabe vorhanden"
+                testtext = ("Testname nicht ermittelbar (letzte Ausgabezeile: %s)"
+                            % letzte)
+            grund = ("NACHBAU_LEER (Quelle: test) ist terminal: Nachbau ohne "
+                     "Änderung, Test weiter rot: %s." % testtext)
+        else:
+            grund = ("NACHBAU_LEER (Quelle: test): Nachbau ohne Änderung, "
+                     "Wiederholungs-Test grün, weiter zur Prüfung.")
+        grund += " Bauer-Meldung (wörtlich): %s" % state.get("bau_meldung")
+        return _ent(ziel="ende", achse="keine", neue_stufe=stufe,
+                    fingerprint=fp, situation=sit, abbruch=rot, grund=grund)
+
     reihe = tabelle[sit]
     zaehler = reihe[0].zaehler
 
@@ -2358,8 +2453,10 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
 
 _TERMINAL_GRUND = {
     Situation.PRUEF_INFRA_ROT_TOR: (
-        "Rot-Tor nicht pruefbar (Exit 3) — Infrastruktur-Ausfall, kein roter "
-        "Test und kein Neubau; Git/Node/Pruefer-Bericht pruefen, ein Mensch entscheidet"),
+        "Rot-Tor nicht pruefbar (Exit 3) — Infrastruktur-Ausfall oder übersprungene Tests "
+        "(mögliche Ursache: Umgebungs-Variable fehlt); Git/Node/Pruefer-Bericht pruefen "
+        "oder Variablen setzen, graph_starter.py --von test neu oder ticket_sitzung.py landen; "
+        "kein roter Test und kein Neubau; ein Mensch entscheidet"),
     Situation.BAU_KEIN_MODELL: (
         "der Normalbetrieb (build.py --modellwahl bauer) fand kein freies, fuer "
         "den Bau freigegebenes Modell und hat bewusst kein Modell gestartet — "

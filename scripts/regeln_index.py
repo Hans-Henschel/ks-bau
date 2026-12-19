@@ -1439,18 +1439,56 @@ def _lage_slug(lage, belegt):
     return kandidat + ".md"
 
 
+def _wegweiser_text(lage, dateien, regeln, orte=None):
+    """Text eines Wegweisers: erste Zeile `# <Lage>`, je Regel Bindung, Name, Beschreibung, Pfad ab regeln/."""
+    zeilen = ["# " + lage, "", "<!-- " + ERZEUGT_MARKE + " -->", ""]
+    for datei in dateien:
+        kopf = regeln[datei]
+        zeilen.append("- [%s] %s — %s (`%s`)" % (
+            kopf["bindung"], _einzeilig(kopf["name"]), _einzeilig(kopf["description"]),
+            (orte or {}).get(datei, datei)))
+    return "\n".join(zeilen) + "\n"
+
+
 def _wegweiser_texte(lagen_regeln, regeln, orte=None):
-    """{dateiname: text}; erste Zeile `# <Lage>`, je Regel Bindung, Name, Beschreibung, Pfad ab regeln/."""
+    """{dateiname: text}; eine Lage je Wegweiser (`_wegweiser_text`), Namen ueber `_lage_slug`."""
     belegt, aus = set(), {}
     for lage, dateien in lagen_regeln.items():
-        zeilen = ["# " + lage, "", "<!-- " + ERZEUGT_MARKE + " -->", ""]
-        for datei in dateien:
-            kopf = regeln[datei]
-            zeilen.append("- [%s] %s — %s (`%s`)" % (
-                kopf["bindung"], _einzeilig(kopf["name"]), _einzeilig(kopf["description"]),
-                (orte or {}).get(datei, datei)))
-        aus[_lage_slug(lage, belegt)] = "\n".join(zeilen) + "\n"
+        aus[_lage_slug(lage, belegt)] = _wegweiser_text(lage, dateien, regeln, orte)
     return aus
+
+
+# Beschreibungs-Budget je Regel in einem Wegweiser. Wert 160 Zeichen; Quelle: PO-Plugin
+# `po_regeln.py` (Konstante fuer die Kurzbeschreibung) und Memo „PO-Mechanik", uebernommen im
+# BAUPLAN SYS-REGELORDNER-01 O3. Konsequenz: nur die Warnzeile unten — kein Abbruch, und der
+# Erzeuger kuerzt keinen Text; die Lage bleibt unveraendert geschrieben.
+BESCHREIBUNG_BUDGET = 160
+
+
+def _groessen_warnungen(lagen_regeln, regeln, orte=None):
+    """Warnzeilen je Lage ueber ihrer Warn-Schwelle (Lage, Ist-Wert, Schwelle); kuerzt nie.
+
+    Schwelle = Darstellungs-Untergrenze der Lage + `BESCHREIBUNG_BUDGET` je Regel. Die
+    Untergrenze ist die gemessene Groesse des Wegweisers mit leeren Beschreibungen (Namen, Pfade,
+    Bindungen — nicht festgeschrieben, sondern im Lauf gerechnet), damit nur die Beschreibungen
+    gegen das Budget zaehlen. Weil die Untergrenze in Ist und Schwelle gleich eingeht, prueft die
+    Schwelle den Mittelwert der Beschreibungslaenge einer Lage gegen das Budget; eine Lage mit
+    wenigen sehr langen Beschreibungen faellt damit genauso auf wie eine mit vielen etwas zu
+    langen. Rechnung in Zeichen (wie die Wegweiser-Zeile), nicht in Bytes (Umlaute).
+    """
+    ohne_beschreibung = {datei: dict(kopf, description="") for datei, kopf in regeln.items()}
+    warnungen = []
+    for lage, dateien in lagen_regeln.items():
+        ist = len(_wegweiser_text(lage, dateien, regeln, orte))
+        untergrenze = len(_wegweiser_text(lage, dateien, ohne_beschreibung, orte))
+        schwelle = untergrenze + BESCHREIBUNG_BUDGET * len(dateien)
+        if ist > schwelle:
+            warnungen.append(
+                "WARNUNG: Lage `%s` ist %s Zeichen gross, ihre Warn-Schwelle ist %s "
+                "(Darstellungs-Untergrenze %s + %s Zeichen fuer jede der %s Regeln). "
+                "Nur eine Warnung — nichts gekuerzt, nichts abgebrochen."
+                % (lage, ist, schwelle, untergrenze, BESCHREIBUNG_BUDGET, len(dateien)))
+    return warnungen
 
 
 def _uebersicht_text(wurzel, regeln, papiere, lagen_regeln, kanten, stempel=None):
@@ -1755,6 +1793,12 @@ def cmd_erzeugen(args):
           "%s Datei(en) %s." % (len(regeln), len(papiere), len(lagen_regeln), len(kanten),
                                len(geaendert), "wuerden geaendert" if args.dry_run
                                else "geschrieben"))
+    # Die Groessen-Warnung gehoert zum Wegweiser-Schreiben: im eingeschraenkten Lauf
+    # (`--nur-nicht-eingecheckt`, von `stelle_erzeugnisse_bereit` bei veraltetem Stempel) schreibt
+    # niemand Wegweiser und seine Ausgabe wird ohnehin verworfen — dort wird sie nicht gerechnet.
+    if not nur_nicht_eingecheckt:
+        for zeile in _groessen_warnungen(lagen_regeln, regeln, erg["orte"]):
+            print(zeile)
     for pfad in geaendert:
         print("  ~ %s" % pfad)
     return EX_SAUBER
@@ -1894,14 +1938,22 @@ def cmd_ordnen(args):
         ausser = sorted(p for p in tracked if not in_lebender_zone(p))
         # Verschobene Dateien gehen NICHT durch den Umbieger der anderen Dateien: ihre eigenen
         # relativen Links loest er gegen den neuen Ort auf. Sie bekommen beide Nachzuege selbst.
+        siegel = pu.gebundene_testdateien(root)
+        uebersprungen = []
         eingehend = pu.umbiegen_lauf(root, mapping, links=True, ausser=ausser + list(mapping),
-                                     schreiben=False)
+                                     schreiben=False, siegel=siegel, uebersprungen=uebersprungen)
         neue_texte, ausgehend = {}, {}
         for alt, neu in sorted(mapping.items()):
             text, n_links = pu.text_ausgehend_umbiegen(_gelesen(root, alt), alt, neu, mapping)
             text, n_nenn = pu.text_umbiegen(text, neu, mapping, links=False)
+            if alt in siegel or neu in siegel:
+                if text != _gelesen(root, alt):
+                    uebersprungen.append(alt)
+                text, n_links, n_nenn = _gelesen(root, alt), 0, 0
             neue_texte[alt] = text
             ausgehend[alt] = (n_links, n_nenn)
+        if not args.ausfuehren:
+            pu._siegel_melden(uebersprungen)
         print("regeln_index ordnen — %s Datei(en) %s:" % (len(mapping), "per git mv" if args.ausfuehren
                                                           else "wuerden per git mv verschoben (Vorschau)"))
         for alt, neu in sorted(mapping.items()):
@@ -1927,9 +1979,14 @@ def cmd_ordnen(args):
             if pu._sha(root / neu) != summen[alt]:
                 sys.stderr.write("FEHLER: Pruefsumme nach git mv verschieden: %s -> %s\n" % (alt, neu))
                 return EX_FEHLER
-        geaendert = pu.umbiegen_lauf(root, mapping, links=True, ausser=ausser + list(mapping.values()))
+        siegel.update(mapping[alt] for alt in siegel.copy() if alt in mapping)
+        geaendert = pu.umbiegen_lauf(root, mapping, links=True, ausser=ausser + list(mapping.values()),
+                                    siegel=siegel, uebersprungen=uebersprungen)
+        pu._siegel_melden(uebersprungen)
         angefasst = set(geaendert)
         for alt, neu in mapping.items():
+            if alt in siegel or neu in siegel:
+                continue
             if neue_texte[alt] != _gelesen(root, neu):
                 (root / neu).write_bytes(neue_texte[alt].encode("utf-8"))
                 angefasst.add(neu)

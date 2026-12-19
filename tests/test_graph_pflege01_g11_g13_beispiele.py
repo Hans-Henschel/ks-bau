@@ -37,7 +37,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import graph_prototype_w_graph2 as gp
 import graph_starter as gs
 import pruef_runden as pr
-from _prozess import griffe_bis_testende, tote_nummer_mit_griff
+from _prozess import (RECHNERLAST_ZEIT_ZEILE, griffe_bis_testende,
+                      schreibe_bau_auftrag, tote_nummer_mit_griff)
 
 _STARTE_ECHT = gs.starte
 KENNUNG = "ticket-9001"
@@ -80,7 +81,7 @@ class StarterWelt:
         t = tmp_path / "ticket"
         self.t = t
         for rel, text in {
-                "auftrag.md": "Bau-Auftrag ohne Papier-Nennung\n",
+                "auftrag.md": "Bau-Auftrag ohne Papier-Nennung\n" + RECHNERLAST_ZEIT_ZEILE + "\n",
                 "pruef.md": "Audit-Pruefung\n", "P.md": "# Plan P\n", "H.md": "# Haupt\n",
                 "plan.md": "Plan-Auftrag\n", "x.md": "anderer Plan-Auftrag\n",
                 "neu.md": "# Plan neu\n", "a.md": "# Plan a\n",
@@ -209,7 +210,7 @@ class GraphWelt:
     def __init__(self, wurzel, monkeypatch, capsys, welle="TEST-erbe"):
         self.w, self.mp, self.capsys, self.welle = wurzel, monkeypatch, capsys, welle
         for rel, text in {"docs/plan_erbe.md": "Fassung X\n",
-                          "auftrag.md": "ORIGINAL-AUFTRAG\n",
+                          "auftrag.md": "ORIGINAL-AUFTRAG\n" + RECHNERLAST_ZEIT_ZEILE + "\n",
                           "prompt.md": "Pruefe den Bau.\n",
                           "planauftrag.md": "Schreibe den Plan.\n",
                           "tests/t_probe.py": "x = 1\n"}.items():
@@ -747,7 +748,7 @@ def test_beispiel_10_auftrag_wird_aus_aktuellem_original_neu_abgeleitet(welt):
     # ihn ab, bekommt der Bauer nichts (kein build.py), statt still weiterzubauen.
     g = welt()
     g.lauf1()
-    (g.w / "auftrag.md").write_text("NEUER-AUFTRAG\n", encoding="utf-8")
+    schreibe_bau_auftrag(g.w / "auftrag.md", "NEUER-AUFTRAG\n")
     g.preflight_rc = 1
     ab = len(g.ereignisse)
     with pytest.raises(RuntimeError, match="Rundenbrief blockiert"):

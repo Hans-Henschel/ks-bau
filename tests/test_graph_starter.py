@@ -34,7 +34,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
                                 "scripts"))
 import graph_starter as gs  # noqa: E402
 import start_hilfe  # noqa: E402
-from _prozess import (LEBT, TOT, griffe_bis_testende,  # noqa: E402
+from _prozess import (schreibe_bau_auftrag, LEBT, TOT, griffe_bis_testende,  # noqa: E402
                       halte_kopie, tote_nummer_mit_griff)
 from _warten import warte_bis
 from _ort_hilfe import PROBE_HAUPT, PROBE_LAUFWERK as _L, wurzeln as _ort_wurzeln  # noqa: E402
@@ -275,6 +275,20 @@ def _treue_faehigkeit_cache_leeren():
 
 
 @pytest.fixture(autouse=True)
+def _gate_loader_boundary(monkeypatch):
+    """#575 (OpenCode 2): `cli_adapter._opencode_v2_gate` startet vor jedem
+    opencode-Lauf eine echte Node-Ladeprobe ueber `subprocess.run`. Diese Datei
+    ersetzt `subprocess.run` an der Gegencheck-Grenze durch Attrappen; die Probe
+    traefe sie und liesse den opencode-Prueferplatz als Lauf-Fehler ausfallen
+    ('1 von 2'). Der echte Lader gehoert `tests/test_oc_gate_v2.py` und dem
+    Live-Test; gleiche Grenze wie `tests/test_kontra.py`, `tests/test_cli_adapter.py`."""
+    import cli_adapter as ca
+    repo = Path(__file__).resolve().parent.parent
+    monkeypatch.setattr(ca, "_opencode_v2_gate",
+                        lambda: (repo / ".opencode/plugins/ks_gate_hook").resolve())
+
+
+@pytest.fixture(autouse=True)
 def _ticket_kennung_fest(monkeypatch):
     """W-GRAPH-ABSCHLUSS-KNOTEN-1 E2: der Starter laeuft nur im Ticket-Ordner und
     leitet die Kennung `ticket-<nr>` aus dem Zweig ab. Der Zweig ist hier NICHT
@@ -362,7 +376,7 @@ def _basis_args(tmp_path, **overrides):
     testdir = bau / "tests"
     testdir.mkdir(exist_ok=True)
     task = tmp_path / "auftrag.md"
-    task.write_text("Auftrag", encoding="utf-8")
+    schreibe_bau_auftrag(task)  # GL-37 #4261: Pflichtzeile Rechnerlast/Zeit
     prompt = tmp_path / "pruef.md"
     prompt.write_text("Pruefung", encoding="utf-8")
     argv = [
@@ -688,7 +702,7 @@ def test_produktiv_halt_ueber_den_startknopf_echter_graph(
     bau = tmp_path / "baum"
     (bau / "tests").mkdir(parents=True)
     task = tmp_path / "auftrag.md"
-    task.write_text("Auftrag", encoding="utf-8")
+    schreibe_bau_auftrag(task)  # GL-37 #4261: Pflichtzeile Rechnerlast/Zeit
     prompt = tmp_path / "pruef.md"
     prompt.write_text("Pruefung\n\n## Ziel-Karte\n\nentfällt, Stufe klein, weil Test-Welle\n", encoding="utf-8")
 
@@ -2892,6 +2906,17 @@ def test_lauf_zeile_nummer_aus_argumenten_oder_quittung(rest, quittung, erwartet
     assert gs._ticket_nr_des_laufs(rest, quittung) == erwartet
 
 
+def test_T11_laufzeile_lande_exit_3_bleibt_sonstiger_halt(monkeypatch, tmp_path):
+    import ticket_sitzung as ts
+    kommentare = []
+    monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("42", "ticket-42"))
+    monkeypatch.setattr(ts, "_gh", lambda *a: kommentare.append(a))
+    with (tmp_path / "lauf.log").open("w", encoding="utf-8") as log:
+        gs._lauf_zeile_schreiben("42", "lauf-test", 1, log, zusatz={"lande_exit": 3})
+    assert kommentare[0][-1] == "Graph-Lauf lauf-test: sonstiger Halt · landen Exit 3"
+    assert "gelandet" not in kommentare[0][-1]
+
+
 def test_lauf_zeile_schreibt_nie_aus_einem_fremden_ordner(monkeypatch, tmp_path):
     """Ein Probe-Lauf mit `ticket-43` ausserhalb von Ordner 43 darf kein echtes
     Ticket anschreiben, auch nicht im losgeloesten Kind, das keine Attrappe kennt."""
@@ -2952,6 +2977,81 @@ def _fk2_kommando(*extra):
     return cmd[:-1]
 
 
+def test_t4209_b1_relative_eingabe_pfade_kommen_absolut_im_graph_kommando_an():
+    """T4209-B1: der geloeste Graph-Prozess hat einen anderen Arbeitsordner;
+    relative --prompt-file/--build-task-file muessen absolut ankommen."""
+    cmd = _fk2_kommando()
+    for flag, name in (("--prompt-file", "pr.md"), ("--build-task-file", "t.md")):
+        wert = cmd[cmd.index(flag) + 1]
+        assert os.path.isabs(wert), (flag, wert)
+        assert wert == os.path.abspath(name)
+
+
+def test_t4209_b2_relative_checkpoint_db_und_plan_docs_from_kommen_absolut_an():
+    """T4209-B2: --checkpoint-db und --plan-docs-from duerfen nicht roh
+    durchgereicht werden (Starter und Graph lasen sonst verschiedene Dateien)."""
+    argv = [a for a in _fk2_argv() if a != "--plan-doc" and a != "p.md"]
+    parsed = gs.build_parser().parse_args(
+        argv + ["--plan-docs-from", "liste.txt", "--checkpoint-db", "cp.sqlite"])
+    parsed.welle_id = parsed.set_id = "ticket-42"
+    cmd = gs._graph_kommando(parsed)
+    for flag, name in (("--plan-docs-from", "liste.txt"),
+                       ("--checkpoint-db", "cp.sqlite")):
+        wert = cmd[cmd.index(flag) + 1]
+        assert os.path.isabs(wert), (flag, wert)
+        assert wert == os.path.abspath(name)
+
+
+def test_t4209_b2_relative_auftragsdateien_kommen_absolut_an():
+    """T4209-B2: --plan-auftrag/--beispiel-auftrag werden vom Starter relativ
+    geprueft; der Graph im anderen Arbeitsordner findet sie sonst nicht."""
+    parsed = gs.build_parser().parse_args(
+        _fk2_argv() + ["--plan-auftrag", "pa.md", "--beispiel-auftrag", "ba.md"])
+    parsed.welle_id = parsed.set_id = "ticket-42"
+    cmd = gs._graph_kommando(parsed)
+    for flag, name in (("--plan-auftrag", "pa.md"), ("--beispiel-auftrag", "ba.md")):
+        wert = cmd[cmd.index(flag) + 1]
+        assert os.path.isabs(wert), (flag, wert)
+        assert wert == os.path.abspath(name)
+
+
+def test_t4209_b3_jedes_pfad_flag_kommt_absolut_oder_ausdruecklich_wurzel_relativ_an():
+    """T4209-B3: alle Pfad-Flags mit relativen Werten; je Flag absolut, oder
+    ausdruecklich wurzel-relativ (Graph loest gegen Plan-/Repo-Wurzel auf, nicht
+    gegen den cwd: graph_prototype_w_graph2.py:6509-6517, :5912, :6925-6930)."""
+    absolut = {"--prompt-file": "pr.md", "--build-task-file": "t.md",
+               "--build-out-dir": "ausgabe", "--test-path": "tests/t.py",
+               "--plan-auftrag": "pa.md", "--beispiel-auftrag": "ba.md",
+               "--checkpoint-db": "cp.sqlite", "--state-out": "st.json",
+               "--workspace-root": "../werkstueck", "--plan-docs-from": "liste.txt"}
+    wurzel_relativ = {"--konzept-doc": "k.md", "--hauptplan-doc": "h.md",
+                      "--beispiel-test": "tests/test_x.py"}
+    argv = ["--konzept-doc", "k.md", "--hauptplan-doc", "h.md",
+            "--build-model", "m", "--prompt-file", "pr.md",
+            "--build-task-file", "t.md", "--build-out-dir", "ausgabe",
+            "--test-path", "tests/t.py", "--plan-auftrag", "pa.md",
+            "--beispiel-auftrag", "ba.md", "--beispiel-test", "tests/test_x.py",
+            "--beispiel-cli", "c", "--beispiel-model", "bm",
+            "--checkpoint-db", "cp.sqlite", "--state-out", "st.json",
+            "--workspace-root", "../werkstueck",
+            "--plan-docs-from", "liste.txt"]
+    parsed = gs.build_parser().parse_args(argv)
+    parsed.welle_id = parsed.set_id = "ticket-42"
+    cmd = gs._graph_kommando(parsed)
+    for flag, name in absolut.items():
+        assert flag in cmd, flag
+        wert = cmd[cmd.index(flag) + 1]
+        assert os.path.isabs(wert), (flag, wert)
+        assert wert == os.path.abspath(name), (flag, wert)
+    for flag, name in wurzel_relativ.items():
+        assert cmd[cmd.index(flag) + 1] == name, flag
+    # Plan-Dokumente (wiederholbar) bleiben ebenfalls wurzel-relativ.
+    parsed = gs.build_parser().parse_args(_fk2_argv())
+    parsed.welle_id = parsed.set_id = "ticket-42"
+    cmd = gs._graph_kommando(parsed)
+    assert cmd[cmd.index("--plan-docs") + 1] == "p.md"
+
+
 def test_e5_starter_gibt_uebergabe_schreiben_immer_mit():
     parsed = gs.build_parser().parse_args(_fk2_argv())
     parsed.welle_id = parsed.set_id = "ticket-42"
@@ -2970,7 +3070,7 @@ def test_fk2_starter_mit_schalter_haengt_beides_an():
     cmd = _fk2_kommando("--workspace-root", "/tmp/werk")
     ohne = _fk2_kommando()
     assert cmd[:len(ohne)] == ohne
-    assert cmd[len(ohne):] == ["--workspace-root", "/tmp/werk",
+    assert cmd[len(ohne):] == ["--workspace-root", os.path.abspath("/tmp/werk"),
                                "--plan-im-steuerordner"]
 
 
@@ -2985,9 +3085,15 @@ _VOLL_LAUF_KOMMANDO_E3 = [
     gs._GRAPH,
     "--welle-id", "ticket-42", "--set-id", "ticket-42",
     "--build-cli", "pi", "--build-model", "m",
-    "--build-task-file", "t.md", "--build-out-dir", "/tmp/o",
-    "--test-path", "/tmp/o/t.py", "--native", "claude",
-    "--prompt-file", "pr.md", "--produktiv",
+    # T4209-B1/B2: Datei-Eingabe-Pfade (--build-task-file, --build-out-dir,
+    # --test-path, --prompt-file, --state-out, --plan-docs-from, --checkpoint-db,
+    # --plan-auftrag, --beispiel-auftrag) reisen absolut (der Graph-Prozess hat
+    # anderen cwd). Bewusst relativ bleiben --plan-docs und --hauptplan-doc
+    # dieses Kommandos (z. B. `p.md`, `h.md`): der Graph loest sie wurzel-relativ auf.
+    "--build-task-file", os.path.abspath("t.md"),
+    "--build-out-dir", os.path.abspath("/tmp/o"),
+    "--test-path", os.path.abspath("/tmp/o/t.py"), "--native", "claude",
+    "--prompt-file", os.path.abspath("pr.md"), "--produktiv",
     "--plan-tor", "scharf", "--test-tor", "scharf", "--eskalation", "on",
     "--e2-rueckkanal", "scharf", "--e1-bau-ausgabe", "scharf",
     "--e3-laufzeit-melder", "scharf",
@@ -3486,9 +3592,7 @@ _PLAN_1863 = _REL_VORHABEN + "/bau-system/2022-sys-schlank-01-e4-rest/BAUPLAN_SY
 
 
 def _auftrag_mit(tmp_path, text):
-    pfad = tmp_path / "auftrag.md"
-    pfad.write_text(text, encoding="utf-8")
-    return pfad
+    return schreibe_bau_auftrag(tmp_path / "auftrag.md", text)
 
 
 # W-KSBAU-2 (#3544): Test-IDs ortsneutral, die alten IDs mit festem Werkstatt-Pfad sind per `Test-entfernt:` abgemeldet; die Faelle bleiben.
@@ -3508,7 +3612,7 @@ def test_vorflug_bau_auftrag_nennt_gebundenes_plan_papier_bricht_ab(
     err = _vorflug_abgelehnt(monkeypatch, capsys, argv, "--build-task-file",
                              "--plan-doc", "auftrag.md", _PLAN_1863,
                              "nicht aendern", "Bau-Freigabe (v)",
-                             "nicht nennen", "nach Commit und Test nach")
+                             "Block", "nach Commit und Test durch einen Helfer")
     assert "ohne --plan-doc" not in err
 
 
@@ -3553,7 +3657,7 @@ def test_vorflug_bau_auftrag_plan_docs_from_treffer_auf_zweiter_zeile(
 
 def test_vorflug_plan_doc_hilfetext_nennt_bau_auftrag_verbot():
     hilfe = " ".join(gs.build_parser().format_help().split())
-    assert "darf ein gebundenes Plan-Papier nicht nennen" in hilfe
+    assert "darf ein gebundenes Plan-Papier als Schreib-Ziel nicht fuehren" in hilfe
 
 
 @pytest.mark.parametrize("station", [None, "kontra", "treue", "gegencheck"])
@@ -3722,3 +3826,28 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(tmp_path
     assert _wert(cmd, "--von") == "bau" and "--fortsetzen" not in cmd
     assert _wert(cmd, "--build-task-file") == _wert(erster.call_for("graph"), "--build-task-file")
     assert "--plan-modell" not in cmd
+
+
+def test_bauer_vorflug_rechnerlast_zeit_nur_bei_station_bau(tmp_path, monkeypatch):
+    _modell_ok(monkeypatch)
+    args = gs.build_parser().parse_args(_basis_args(tmp_path))
+    pfad = tmp_path / "auftrag.md"
+    pfad.write_text("Auftrag ohne Pflichtzeile", encoding="utf-8")  # kein Brief-Filter
+    assert gs._vorflug_rechnerlast_zeit(args, {"laeuft": ("test",)}) is None
+    for teil in (None, {"laeuft": ("bau", "test")}):
+        fehler = gs._vorflug_rechnerlast_zeit(args, teil)
+        assert fehler and "Rechnerlast/Zeit" in fehler and "Abbruch vor dem Graph-Start" in fehler
+    pfad.write_text("Auftrag\nRechnerlast/Zeit: <Wert>\n", encoding="utf-8")
+    assert gs._vorflug_rechnerlast_zeit(args, None) is not None
+    pfad.write_text("Auftrag\nRechnerlast/Zeit: 2 Testdateien, Plan E3, kein neuer Lauf\n",
+                    encoding="utf-8")
+    assert gs._vorflug_rechnerlast_zeit(args, None) is None
+    pfad.write_text("Auftrag\nRechnerlast/Zeit: entfällt, weil kein Rechenlauf\n", encoding="utf-8")
+    assert gs._vorflug_rechnerlast_zeit(args, None) is None
+
+
+def test_bauer_vorflug_rechnerlast_zeit_bricht_in_starte_ab(tmp_path, monkeypatch, capsys):
+    _modell_ok(monkeypatch)
+    argv = _basis_args(tmp_path)
+    (tmp_path / "auftrag.md").write_text("Auftrag", encoding="utf-8")
+    _vorflug_abgelehnt(monkeypatch, capsys, argv, "Rechnerlast/Zeit")

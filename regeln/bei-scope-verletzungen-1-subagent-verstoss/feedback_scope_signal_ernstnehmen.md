@@ -1,6 +1,6 @@
 ---
 name: Scope-Signal ernstnehmen — mehrere Verstöße deuten auf zu großen Brief
-description: Macht ein Subagent in einem Brief >1 Regelverstoß, ist der Scope vermutlich zu groß (Ursache nicht gemessen). Nicht Router-Reparieren und weitermachen — abbrechen, kleiner schneiden, neu briefen.
+description: "Macht ein Subagent in einem Brief mehr als einen Regelverstoß, ist der Scope vermutlich zu groß: abbrechen, kleiner schneiden, neu briefen — nicht reparieren."
 type: feedback
 originSessionId: 0032c231-e8fe-423e-b96a-b24ec860b13a
 lagen:

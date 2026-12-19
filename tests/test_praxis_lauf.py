@@ -53,6 +53,7 @@ def cli_welt(tmp_path, monkeypatch):
 
     monkeypatch.setattr(pl, "_git", git)
     monkeypatch.setattr(pl, "_klon_anlegen", lambda *a, **k: (klon, basis, "a" * 40))
+    monkeypatch.setattr(pl, "eltern_python", lambda pid: None)   # deterministisch
     return klon, basis
 
 
@@ -134,6 +135,15 @@ def test_papier_nur_grundlauf_und_rein(tmp_path):
     assert schritte[2].erwartete_exits == frozenset({0})
     assert schritte[2].argv[-2:] == [str(klon.parent), "--papier"]
     assert not klon.exists() and list(tmp_path.iterdir()) == []
+
+
+def test_praxis_gegencheck_laeuft_ueber_pi_nicht_opencode():
+    # Pannenhilfe #1839: Pruefer ueber pi, nie ueber gesperrtes OpenCode (#575).
+    schritte = pl.schritte_fuer("code", 3393, Path("klon"), Path("basis"))
+    argv = next(s for s in schritte if s.name == "gegencheck").argv
+    assert argv[argv.index("--pruefer-override") + 1] == "0=" + pl.PRAXIS_PI_PRUEFER
+    assert pl.PRAXIS_PI_PRUEFER.startswith("pi:")
+    assert not any(str(a).startswith("opencode") for a in argv)
 
 
 def test_code_waehlt_alle_gemessenen_schritte():
@@ -602,3 +612,592 @@ def test_ort_gegencheck_prompt_liegt_im_wegwerf_ort_aus_wurzeln(monkeypatch):
     monkeypatch.setattr(pl.wurzeln, "RUNTIME_ORDNER", "_probe_runtime")
     schritte = pl.schritte_fuer("code", 3393, Path("klon"), Path("basis"))
     assert str(Path("klon/_probe_runtime/gegencheck.txt")) in schritte[3].argv
+
+
+# ---------------------------------------------------------------------------
+# #4204: Auftraggeber, Aufraeumen, Reste. Echte Kinder/Prozesse; nur die
+# Git-/Netz-Grenze und die Prozess-Auskunft im Fake-Kettentest sind ersetzt.
+# Nicht gefangen: das echte Beenden von claude.exe (ungemessen, Ersatz-Exe).
+# ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _auftraggeber_sauber():
+    pl._ag_setzen(None)
+    yield
+    pl._ag_setzen(None)
+
+
+def _lebender_auftraggeber():
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                            stdin=subprocess.DEVNULL, creationflags=flags_verborgen())
+    start = pl.pk._pid_start_time_iso(proc.pid)
+    assert start is not None
+    return proc, {"pid": proc.pid, "start": start, "name": "probe", "weg": "test"}
+
+
+def _toter_auftraggeber():
+    proc, ag = _lebender_auftraggeber()
+    proc.kill()
+    proc.wait(timeout=15)
+    return ag
+
+
+def _tot_warten(pid, sekunden=10):
+    """Test-Sicherheitsgrenze (kein Produkt-Limit): Prozess-Ende ist asynchron."""
+    ende = time.monotonic() + sekunden
+    while time.monotonic() < ende:
+        if pl.pk._pid_alive(pid) is False:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_auftraggeber_finden_ueberspringt_shells(monkeypatch, tmp_path):
+    """Faengt: Auftraggeber = erste Shell/python-Ebene statt des echten Vorfahren;
+    stiller Rueckfall; ungueltiges --auftraggeber-pid."""
+    # pid -> (eltern, name, start); Vorfahren starten frueher als ihre Kinder.
+    welt = {10: (20, "python", 5), 20: (30, "bash", 4), 30: (40, "claude", 3),
+            40: (50, "orca", 2), 50: (None, "explorer", 1)}
+
+    def iso(nummer):
+        return f"2026-12-12T10:00:0{nummer}+00:00" if nummer else None
+
+    monkeypatch.setattr(pl.pk, "_eltern_pid", lambda p: (welt.get(p) or (None,))[0])
+    monkeypatch.setattr(pl.pk, "_bildname", lambda p: welt[p][1] if p in welt else None)
+    monkeypatch.setattr(pl.pk, "_pid_start_time_iso",
+                        lambda p: iso(welt[p][2]) if p in welt else None)
+    ag = pl.auftraggeber_finden(10)
+    assert (ag["pid"], ag["name"]) == (30, "claude") and "Rueckfall" not in ag["weg"]
+    # Nur Shell-Namen: Rueckfall auf den Elternprozess, laut im Weg.
+    nur_shells = {10: (20, "python", 5), 20: (30, "bash", 4), 30: (None, "sh", 3)}
+    welt.clear()
+    welt.update(nur_shells)
+    ag = pl.auftraggeber_finden(10)
+    assert ag["pid"] == 20 and "Rueckfall auf Elternprozess" in ag["weg"]
+    # Elternprozess startete NACH dem Kind (PID-Wiederverwendung): Kette endet dort.
+    welt.clear()
+    welt.update({10: (20, "python", 3), 20: (30, "claude", 4), 30: (None, "orca", 1)})
+    assert pl.auftraggeber_finden(10) is None
+    # Ohne jeden Elternprozess gibt es keinen Auftraggeber.
+    welt.clear()
+    welt[10] = (None, "python", 5)
+    assert pl.auftraggeber_finden(10) is None
+    monkeypatch.undo()
+    # --auftraggeber-pid auf toten Prozess: Funktion wirft, main endet mit Exit 2.
+    tot = _toter_auftraggeber()
+    with pytest.raises(ValueError, match="lebt nicht"):
+        pl.auftraggeber_finden(10, tot["pid"])
+    lebend, ag_lebt = _lebender_auftraggeber()
+    try:
+        assert pl.auftraggeber_finden(10, lebend.pid)["pid"] == lebend.pid
+    finally:
+        lebend.kill()
+    cli_welt(tmp_path, monkeypatch)
+    assert pl.main(["3393", "--auftraggeber-pid", str(tot["pid"])]) == 2
+
+
+def test_auftraggeber_lebt_drosselung_und_zustaende(monkeypatch):
+    """Faengt: Abbruch aus Unsicherheit (unknown) und Pruefung bei jedem 0,1-s-Poll."""
+    aufrufe = []
+    antwort = ["same"]
+    monkeypatch.setattr(pl.pk, "_pid_identitaet",
+                        lambda pid, start: aufrufe.append(pid) or antwort[0])
+    uhr = [100.0]
+    ag = {"pid": 4242, "start": "x", "name": "probe"}
+    assert pl.auftraggeber_lebt(uhr=lambda: uhr[0])      # kein Auftraggeber gesetzt
+    assert aufrufe == []
+    pl._ag_setzen(ag)
+    assert pl.auftraggeber_lebt(uhr=lambda: uhr[0]) and len(aufrufe) == 1
+    uhr[0] += pl.AUFTRAGGEBER_TAKT_S / 2
+    antwort[0] = "dead"                       # innerhalb des Takts: nicht geprueft
+    assert pl.auftraggeber_lebt(uhr=lambda: uhr[0]) and len(aufrufe) == 1
+    uhr[0] += pl.AUFTRAGGEBER_TAKT_S
+    assert not pl.auftraggeber_lebt(uhr=lambda: uhr[0]) and len(aufrufe) == 2
+    assert not pl.auftraggeber_lebt(uhr=lambda: uhr[0] + 99) and len(aufrufe) == 2  # bleibt tot
+    for zustand, lebt in (("dead", False), ("reused", False), ("unknown", True), ("same", True)):
+        pl._ag_setzen(ag)
+        antwort[0] = zustand
+        assert pl.auftraggeber_lebt(uhr=lambda: 0.0) is lebt, zustand
+
+
+def test_fuehre_schritt_bricht_bei_totem_auftraggeber_ab(monkeypatch, capsys):
+    """Faengt: Lauf bleibt nach Tod des Auftraggebers in einem langen Schritt haengen."""
+    monkeypatch.setattr(pl, "AUFTRAGGEBER_TAKT_S", 0.0)
+    ag_proc, ag = _lebender_auftraggeber()
+    pl._ag_setzen(ag)
+    threading.Timer(2.0, ag_proc.kill).start()
+    try:
+        start = time.monotonic()
+        e = pl.praxis_lauf(3393, [kind("import os,time; print(os.getpid(), flush=True); "
+                                       "time.sleep(60)", "schlaf")],
+                           commit="a" * 40, art="code", heute="2026-12-12",
+                           kommentar_fn=lambda *a: None, befund_fn=lambda *a: None)
+        assert time.monotonic() - start < 30
+    finally:
+        ag_proc.kill()
+    assert not e.gruen and "AuftraggeberTot" in e.protokoll
+    zahlen = [int(z) for z in capsys.readouterr().out.split() if z.isdigit()]
+    assert zahlen, "Schlaf-Kind hat seine PID nicht gemeldet"
+    assert _tot_warten(zahlen[0]), "Schlaf-Kind lebt nach dem Abbruch"
+
+
+def test_git_poll_bricht_bei_totem_auftraggeber_ab(monkeypatch, tmp_path):
+    """Faengt: Aufbau-git (clone/fetch) blockiert nach Tod des Auftraggebers weiter."""
+    monkeypatch.setattr(pl, "AUFTRAGGEBER_TAKT_S", 0.0)
+    monkeypatch.setattr(pl, "GIT_PROGRAMM", [sys.executable, "-c",
+        "import os,sys,time; open('pid.txt','w').write(str(os.getpid())); time.sleep(60)"])
+    ag_proc, ag = _lebender_auftraggeber()
+    pl._ag_setzen(ag)
+    threading.Timer(2.0, ag_proc.kill).start()
+    try:
+        start = time.monotonic()
+        with pytest.raises(pl.AuftraggeberTot):
+            pl._git(tmp_path, "fetch")
+        assert time.monotonic() - start < 30
+    finally:
+        ag_proc.kill()
+    assert _tot_warten(int((tmp_path / "pid.txt").read_text())), "git-Kind lebt weiter"
+
+
+def _arbeitskopie(basis):
+    """Echte Struktur: schreibgeschuetzte .git-Datei und tiefer Pfad."""
+    import os
+    import stat
+    haupt = basis / "haupt"
+    dach = basis / "haupt.worktrees"
+    tief = dach / "3393"
+    for teil in ("a" * 40, "b" * 40, "c" * 40, "d" * 40):
+        tief = tief / teil
+    tief.mkdir(parents=True)
+    (tief / "datei.txt").write_text("x", encoding="utf-8")
+    objekt = haupt / ".git" / "objects" / "pack"
+    objekt.mkdir(parents=True)
+    (objekt / "pack-1.idx").write_text("x", encoding="utf-8")
+    os.chmod(objekt / "pack-1.idx", stat.S_IREAD)
+    return [haupt, dach]
+
+
+def test_raeumen_entfernt_nur_arbeitskopie(tmp_path, monkeypatch):
+    """Faengt: rmtree scheitert an schreibgeschuetzten .git-Objekten; Logs werden
+    mitgeloescht; fremde Pfade werden geloescht; Fehler bleibt still."""
+    basis = tmp_path / "lauf"
+    basis.mkdir()
+    arbeit = _arbeitskopie(basis)
+    for name in ("ausgabe.log", "protokoll.txt", "befund.md", "pong.txt", "besitzer.json"):
+        (basis / name).write_text("log", encoding="utf-8")
+    fremd = tmp_path / "fremd"
+    fremd.mkdir()
+    (fremd / "wichtig.txt").write_text("bleibt", encoding="utf-8")
+    geraeumt, dauer, fehler = pl.raeumen({"basis": basis, "arbeit": arbeit})
+    assert fehler == [] and geraeumt == ["haupt", "haupt.worktrees"] and dauer >= 0
+    assert sorted(p.name for p in basis.iterdir()) == [
+        "ausgabe.log", "befund.md", "besitzer.json", "pong.txt", "protokoll.txt"]
+    # Pfad ausserhalb von basis oder mit anderem Namen: nie geloescht, laut gemeldet.
+    _g, _d, fehler = pl.raeumen({"basis": basis, "arbeit": [fremd, basis / "ausgabe.log"]})
+    assert len(fehler) == 2 and (fremd / "wichtig.txt").exists() and (basis / "ausgabe.log").exists()
+    # Erzwungener rmtree-Fehler: ROT-Fehler, Pfad bleibt.
+    arbeit = _arbeitskopie(basis)
+
+    def kaputt(pfad, onexc=None):
+        raise OSError("Probe: Handle gehalten")
+
+    monkeypatch.setattr(pl.shutil, "rmtree", kaputt)
+    geraeumt, _d, fehler = pl.raeumen({"basis": basis, "arbeit": arbeit})
+    assert geraeumt == [] and len(fehler) == 2 and "bleibt liegen" in fehler[0]
+
+
+def _lauf_mit_arbeitskopie(monkeypatch):
+    """main-Welt: cli_welt plus ein _klon_anlegen, das echte Arbeitskopien anlegt."""
+    laeufe = []
+
+    def anlegen(ticket, nr, *, stand=None):
+        basis = ticket / "_runtime" / "praxis_lauf" / f"lauf{len(laeufe)}"
+        arbeit = _arbeitskopie(basis)
+        klon = arbeit[1] / str(nr)
+        stand["basis"] = basis
+        stand["arbeit"] = arbeit
+        laeufe.append(basis)
+        return klon, basis, "a" * 40
+
+    monkeypatch.setattr(pl, "_klon_anlegen", anlegen)
+    return laeufe
+
+
+def test_main_raeumt_und_abgebrochen_ohne_marke(tmp_path, monkeypatch, capsys):
+    """Faengt: Kopie bleibt nach gruenem/rotem Lauf liegen; Auftraggeber-Tod wird
+    ROT-Marke/Kommentar/Befund (blockiert praxis_freigabe) statt Exit 3."""
+    import signal
+    cli_welt(tmp_path, monkeypatch)
+    laeufe = _lauf_mit_arbeitskopie(monkeypatch)
+    monkeypatch.setattr(pl, "auftraggeber_finden", lambda pid, vorgabe=None: None)
+    vorher = {n: signal.getsignal(n) for n in (signal.SIGTERM, getattr(signal, "SIGBREAK", signal.SIGTERM))}
+
+    def verboten(*a, **k):
+        pytest.fail("ABGEBROCHEN darf weder Kommentar noch Befund senden")
+
+    # 1) gruen: Arbeitskopie weg, Logs bleiben, Raeum-Dauer im Protokoll.
+    monkeypatch.setattr(pl, "schritte_fuer", lambda *a, **k: [kind("print('ok')")])
+    assert pl.main(["3393", "--kein-kommentar", "--kein-befund"]) == 0
+    basis = laeufe[0]
+    assert not (basis / "haupt").exists() and not (basis / "haupt.worktrees").exists()
+    assert (basis / "ausgabe.log").exists()
+    assert "Aufgeraeumt: haupt, haupt.worktrees in " in (basis / "protokoll.txt").read_text(encoding="utf-8")
+    # 2) rot: ebenfalls geraeumt.
+    monkeypatch.setattr(pl, "schritte_fuer", lambda *a, **k: [kind("raise SystemExit(3)")])
+    assert pl.main(["3393", "--kein-kommentar", "--kein-befund"]) == 1
+    assert not (laeufe[1] / "haupt").exists() and (laeufe[1] / "protokoll.txt").exists()
+    # 3) Raeum-Fehler: laute ROT-Zeile, Lauf nicht gruen.
+    monkeypatch.setattr(pl, "schritte_fuer", lambda *a, **k: [kind("print('ok')")])
+    echt_raeumen = pl.raeumen
+    monkeypatch.setattr(pl, "raeumen", lambda stand: ([], 0.0, ["Probe: bleibt liegen"]))
+    assert pl.main(["3393", "--kein-kommentar", "--kein-befund"]) == 1
+    assert "versand_aufraeumen" in (laeufe[2] / "protokoll.txt").read_text(encoding="utf-8")
+    monkeypatch.setattr(pl, "raeumen", echt_raeumen)
+    # 4) Auftraggeber tot: Exit 3, ABGEBROCHEN, keine Marke, nie Kommentar/Befund.
+    tot = _toter_auftraggeber()
+    monkeypatch.setattr(pl, "auftraggeber_finden", lambda pid, vorgabe=None: tot)
+    monkeypatch.setattr(pl, "schritte_fuer", lambda *a, **k: [
+        kind("import time; time.sleep(60)", "schlaf")])
+    monkeypatch.setattr(pl, "_kommentar", verboten)
+    monkeypatch.setattr(pl, "_befund", verboten)
+    assert pl.main(["3393"]) == 3
+    basis = laeufe[3]
+    text = (basis / "protokoll.txt").read_text(encoding="utf-8")
+    assert text.startswith("PRAXIS-LAUF ABGEBROCHEN") and pl.marke_lesen(text) is None
+    assert not (basis / "haupt").exists() and (basis / "ausgabe.log").exists()
+    assert "PRAXIS-LAUF ABGEBROCHEN" in capsys.readouterr().out
+    assert pl._AG["pid"] is None
+    for nummer, handler in vorher.items():
+        assert signal.getsignal(nummer) == handler
+
+
+def test_reste_suchen_eigen_und_fremd(tmp_path, monkeypatch, capsys):
+    """Faengt: Loeschen fremder Ticket-Ordner, Loeschen lebender Laeufe, Raeumen
+    ohne Marke ohne --raeumen."""
+    import json
+    cli_welt(tmp_path, monkeypatch)
+    eigen, fremd = tmp_path / "3393", tmp_path / "4000"
+    eigene_pid = __import__("os").getpid()
+    tot = _toter_auftraggeber()
+    pk = pl.pk
+    marken = {"lebt": {"pid": eigene_pid, "start": pk._pid_start_time_iso(eigene_pid)},
+              "tot": {"pid": tot["pid"], "start": tot["start"]},
+              "ohne": None}
+    for ordner in (eigen, fremd):
+        for name, marke in marken.items():
+            basis = ordner / "_runtime" / "praxis_lauf" / name
+            (basis / "haupt" / ".git").mkdir(parents=True)
+            (basis / "ausgabe.log").write_text("log", encoding="utf-8")
+            if marke:
+                (basis / "besitzer.json").write_text(json.dumps(marke), encoding="utf-8")
+    reste = pl.reste_suchen(tmp_path, eigen)
+    status = {(r["ordner"], r["basis"].name): r["status"] for r in reste}
+    assert status[("3393", "lebt")] == "lebt" and status[("3393", "tot")] == "verwaist"
+    assert status[("3393", "ohne")] == "unbekannt" and status[("4000", "tot")] == "verwaist"
+    assert sum(r["eigen"] for r in reste) == 3
+    # Automatisch: nur eigen + verwaist.
+    geraeumt, fehler = pl._reste_raeumen(reste)
+    assert fehler == [] and len(geraeumt) == 1
+    existiert = lambda o, n: (o / "_runtime/praxis_lauf" / n / "haupt").exists()  # noqa: E731
+    assert not existiert(eigen, "tot") and existiert(eigen, "lebt") and existiert(eigen, "ohne")
+    assert all(existiert(fremd, n) for n in marken)
+    # --reste --raeumen: zusaetzlich eigene ohne Marke; lebende und fremde bleiben.
+    assert pl.main(["3393", "--reste", "--raeumen"]) == 0
+    assert not existiert(eigen, "ohne") and existiert(eigen, "lebt")
+    assert all(existiert(fremd, n) for n in marken)
+    assert (eigen / "_runtime/praxis_lauf/ohne/ausgabe.log").exists()
+    assert "fremd, verwaist" in capsys.readouterr().out
+    # --reste ohne --raeumen loescht nichts; --raeumen allein ist ein Aufruffehler.
+    assert pl.main(["3393", "--reste"]) == 0 and existiert(eigen, "lebt")
+    with pytest.raises(SystemExit) as raus:
+        pl.main(["3393", "--raeumen"])
+    assert raus.value.code == 2
+
+
+_MEHREBENEN_PROBE = '''
+import json, os, subprocess, sys, time
+from pathlib import Path
+rolle, ziel, repo, python = sys.argv[1], Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+if rolle == "auftraggeber":
+    # PYTHONHOME galt nur fuer diese Ersatz-Exe; die Kinder sind das echte (ggf. venv-)Python.
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONHOME"}
+    subprocess.Popen([python, __file__, "zwischen", str(ziel), repo, python], env=env)
+    time.sleep(120)
+elif rolle == "zwischen":
+    # Eigene PID melden: unter venv ist getppid() des Kindes nur der Starter.
+    (ziel / "zwischen.pid").write_text(str(os.getpid()))
+    subprocess.Popen([python, __file__, "kind", str(ziel), repo, python]); time.sleep(1.0)
+else:
+    sys.path[:0] = [repo, repo + "/scripts"]
+    from scripts import praxis_lauf as pl
+    from scripts import prozess_kennung as pk
+    pl.AUFTRAGGEBER_TAKT_S = 0
+    ag = pl.auftraggeber_finden(os.getpid())
+    (ziel / "ag.json").write_text(json.dumps(ag))
+    pl._ag_setzen(ag)
+    zwischen = int((ziel / "zwischen.pid").read_text())
+    weg, danach, tod = False, False, False
+    ende = time.time() + 40
+    while time.time() < ende:
+        if not weg and pk._pid_alive(zwischen) is False:
+            weg = True
+        if not pl.auftraggeber_lebt():
+            tod = True
+            break
+        danach |= weg
+        time.sleep(0.2)
+    (ziel / "urteil.json").write_text(json.dumps(
+        {"zwischen_beendet": weg, "lebte_nach_zwischen": danach, "tod_erkannt": tod}))
+'''
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Ersatz-Exe = Kopie von python.exe; "
+                    "Prozess-Identitaet ueber die Windows-Prozessliste")
+def test_auftraggeber_mehrebenen_echt(tmp_path):
+    """Faengt: Wahl der Zwischen-Shell als Auftraggeber (Lauf endet mit ihr) und
+    verpasste Tod-Erkennung ueber mehrere echte Prozess-Ebenen. Ersatz-Exe statt
+    claude.exe: das echte Beenden von claude.exe bleibt ungemessen."""
+    import json
+    import shutil
+    probe = tmp_path / "probe.py"
+    probe.write_text(_MEHREBENEN_PROBE, encoding="utf-8")
+    # Ersatz-Exe aus dem BASIS-Interpreter: ein venv-Starter laeuft ohne pyvenv.cfg
+    # daneben nicht ("No pyvenv.cfg file", CI-Beleg #4204). Dessen DLLs liegen daneben,
+    # Standardbibliothek ueber PYTHONHOME.
+    basis_exe = Path(getattr(sys, "_base_executable", sys.executable))
+    exe = tmp_path / "auftrag_probe.exe"
+    shutil.copy(basis_exe, exe)
+    for muster in ("python3*.dll", "vcruntime*.dll"):
+        for dll in basis_exe.parent.glob(muster):
+            shutil.copy(dll, tmp_path / dll.name)
+    env = {**__import__("os").environ, "PYTHONHOME": sys.base_prefix}
+    ziel = tmp_path / "ziel"
+    ziel.mkdir()
+    repo = str(Path(__file__).resolve().parents[1])
+
+    def warten(datei):
+        ende = time.monotonic() + 40    # Test-Sicherheitsgrenze, kein Produkt-Limit
+        while time.monotonic() < ende:
+            if datei.exists() and datei.read_text(encoding="utf-8").strip().endswith("}"):
+                return json.loads(datei.read_text(encoding="utf-8"))
+            time.sleep(0.2)
+        fehler = (ziel / "auftraggeber.err").read_text(encoding="utf-8", errors="replace")
+        raise AssertionError(f"{datei.name} fehlt; Ersatz-Exe stderr: {fehler.strip()!r}")
+
+    fehlerdatei = (ziel / "auftraggeber.err").open("wb")
+    auftraggeber = subprocess.Popen(
+        [str(exe), str(probe), "auftraggeber", str(ziel), repo, sys.executable],
+        stdin=subprocess.DEVNULL, stderr=fehlerdatei, env=env, creationflags=flags_verborgen())
+    try:
+        gefunden = warten(ziel / "ag.json")
+        assert gefunden["pid"] == auftraggeber.pid and gefunden["name"] == "auftrag_probe"
+        time.sleep(3)    # Zwischenprozess endet nach 1 s regulaer: Kind darf nicht enden
+        assert not (ziel / "urteil.json").exists()
+        auftraggeber.kill()
+        urteil = warten(ziel / "urteil.json")
+    finally:
+        auftraggeber.kill()
+        fehlerdatei.close()
+    assert urteil == {"zwischen_beendet": True, "lebte_nach_zwischen": True,
+                      "tod_erkannt": True}
+
+
+def test_pid_identitaet_zustaende():
+    """Faengt: Tod-Entscheidung aus _marker_target_status (reused und unknown teilen
+    sich dort `unsafe`, 30 s Toleranz) statt vier getrennter Zustaende."""
+    import os
+    from datetime import datetime, timedelta
+    pk = pl.pk
+    eigene = os.getpid()
+    start = pk._pid_start_time_iso(eigene)
+    assert pk._pid_identitaet(eigene, start) == "same"
+    spaeter = (datetime.fromisoformat(start) + timedelta(seconds=30)).isoformat()
+    assert pk._pid_identitaet(eigene, spaeter) == "reused"
+    assert pk._pid_identitaet(eigene, None) == "unknown"
+    assert pk._pid_identitaet(2_000_000_000, start) == "dead"     # nie vergeben
+    tot = _toter_auftraggeber()
+    assert pk._pid_identitaet(tot["pid"], tot["start"]) in ("dead", "reused")
+    # Hilfsfunktionen: eigener Bildname und Eltern-PID sind lesbar.
+    assert pk._bildname(eigene).startswith(("python", "pytest")) or pk._bildname(eigene)
+    assert pk._eltern_pid(eigene) == os.getppid()
+    assert pk._eltern_pid(-1) is None and pk._bildname(0) is None
+
+
+def _verknuepfung(ziel, quelle):
+    """Echte Junction (Windows) bzw. Symlink: `ziel` zeigt auf `quelle`."""
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(quelle), str(ziel))
+    else:
+        import os
+        os.symlink(quelle, ziel, target_is_directory=True)
+
+
+def test_verknuepfung_auf_fremden_ordner_wird_nie_geloescht(tmp_path, monkeypatch):
+    """Audit R1: eine Junction unter dem eigenen Ticket auf ein fremdes Lauf-Verzeichnis
+    galt lexikalisch als eigen. Faengt Loeschen fremder Arbeitskopien ueber Links."""
+    cli_welt(tmp_path, monkeypatch)
+    eigen = tmp_path / "3393"
+    fremd_lauf = tmp_path / "9999" / "_runtime" / "praxis_lauf" / "run"
+    (fremd_lauf / "haupt" / ".git").mkdir(parents=True)
+    (fremd_lauf / "haupt" / "wichtig.txt").write_text("bleibt", encoding="utf-8")
+    wurzel = eigen / "_runtime" / "praxis_lauf"
+    wurzel.mkdir(parents=True)
+    _verknuepfung(wurzel / "x", fremd_lauf)
+    # Fall B: basis echt, aber `haupt` ist eine Verknuepfung auf fremdes Verzeichnis.
+    echt = wurzel / "y"
+    echt.mkdir()
+    fremd_haupt = tmp_path / "9999" / "haupt_fremd"
+    fremd_haupt.mkdir(parents=True)
+    (fremd_haupt / "wichtig2.txt").write_text("bleibt", encoding="utf-8")
+    _verknuepfung(echt / "haupt", fremd_haupt)
+    reste = pl.reste_suchen(tmp_path, eigen)
+    nach_name = {r["basis"].name: r for r in reste if r["ordner"] == "3393"}
+    assert not nach_name["x"]["eigen"] and not nach_name["y"]["eigen"]
+    geraeumt, fehler = pl._reste_raeumen(reste, auch_unbekannt=True, wurzel=eigen)
+    assert geraeumt == [] and fehler == []
+    # Direkter Aufruf mit Verknuepfung: Fehlerzeile statt Loeschen.
+    _g, _d, fehler = pl.raeumen({"basis": wurzel / "x", "arbeit": [wurzel / "x" / "haupt"],
+                                 "wurzel": eigen})
+    assert len(fehler) == 1 and "nicht geloescht" in fehler[0]
+    _g, _d, fehler = pl.raeumen({"basis": echt, "arbeit": [echt / "haupt"], "wurzel": eigen})
+    assert len(fehler) == 1 and "nicht geloescht" in fehler[0]
+    assert (fremd_lauf / "haupt" / "wichtig.txt").exists()
+    assert (fremd_haupt / "wichtig2.txt").exists()
+    # --reste --raeumen ueber main: ebenfalls nichts Fremdes.
+    assert pl.main(["3393", "--reste", "--raeumen"]) == 0
+    assert (fremd_lauf / "haupt" / "wichtig.txt").exists()
+    assert (fremd_haupt / "wichtig2.txt").exists()
+
+
+@pytest.mark.parametrize("signalname", ["SIGTERM", "SIGBREAK"])
+def test_main_signal_raeumt_arbeitskopie(tmp_path, monkeypatch, signalname):
+    """Audit R1 Punkt 2 (Testplan 5): echter Signalpfad (raise_signal im Prozess)
+    waehrend des Laufs -> roter Schritt UND Arbeitskopie geraeumt. Nicht gefangen:
+    TerminateProcess/CTRL_CLOSE (nicht abfangbar, dafuer `--reste`)."""
+    import signal
+    if not hasattr(signal, signalname):
+        pytest.skip(f"{signalname} gibt es auf dieser Plattform nicht")  # Plattform, kein Gruen-Trick
+    cli_welt(tmp_path, monkeypatch)
+    laeufe = _lauf_mit_arbeitskopie(monkeypatch)
+    monkeypatch.setattr(pl, "auftraggeber_finden", lambda pid, vorgabe=None: None)
+    monkeypatch.setattr(pl, "schritte_fuer", lambda *a, **k: [kind("", "signal_probe")])
+    monkeypatch.setattr(pl, "fuehre_schritt",
+                        lambda *a: signal.raise_signal(getattr(signal, signalname)))
+    assert pl.main(["3393", "--kein-kommentar", "--kein-befund"]) == 1
+    assert "Signal" in (laeufe[0] / "protokoll.txt").read_text(encoding="utf-8")
+    assert not (laeufe[0] / "haupt").exists() and not (laeufe[0] / "haupt.worktrees").exists()
+
+
+def test_abgebrochen_im_versand_nennt_gestarteten_befund_kanal(tmp_path, monkeypatch, capsys):
+    """Audit R1 Punkt 3: stirbt der Auftraggeber waehrend/nach dem Befund-Kanal, darf
+    der Text nicht 'kein Befund' behaupten."""
+    cli_welt(tmp_path, monkeypatch)
+    laeufe = _lauf_mit_arbeitskopie(monkeypatch)
+    monkeypatch.setattr(pl, "auftraggeber_finden", lambda pid, vorgabe=None: None)
+    monkeypatch.setattr(pl, "schritte_fuer", lambda *a, **k: [kind("raise SystemExit(3)")])
+    monkeypatch.setattr(pl, "_befund", lambda *a, **k: pl._AG.update(pid=1, name="x", tot=True))
+
+    def verboten(*a, **k):
+        pytest.fail("nach Tod kein Kommentar")
+
+    monkeypatch.setattr(pl, "_kommentar", verboten)
+    assert pl.main(["3393"]) == 3
+    text = (laeufe[0] / "protokoll.txt").read_text(encoding="utf-8")
+    assert text.startswith("PRAXIS-LAUF ABGEBROCHEN") and "evtl. angelegt" in text
+    assert "kein Befund." not in text and pl.marke_lesen(text) is None
+
+
+def test_reste_oserror_ist_eine_zeile(tmp_path, monkeypatch, capsys):
+    """Audit R1 Punkt 4: --reste mit Lesefehler -> eine ROT-Zeile, Exit 1, kein Traceback."""
+    cli_welt(tmp_path, monkeypatch)
+
+    def kaputt(*a):
+        raise PermissionError("Probe: kein Zugriff")
+
+    monkeypatch.setattr(pl, "reste_suchen", kaputt)
+    assert pl.main(["3393", "--reste"]) == 1
+    fehler = capsys.readouterr().err.strip().splitlines()
+    assert len(fehler) == 1 and "Reste-Suche: PermissionError" in fehler[0]
+
+
+def test_python_elternprozess_wird_mitbeobachtet(monkeypatch):
+    """Audit R2 Punkt 1: ein Python-Aufrufer (landen) ist kein Auftraggeber, aber sein
+    Tod beendet den Lauf. Gefaelschte Kette; Shell-Eltern werden nicht beobachtet."""
+    # pid -> (eltern, eigener Name, Start)
+    welt = {10: (20, "python", 5), 20: (30, "python3.12", 4), 30: (40, "claude", 3),
+            40: (None, "orca", 1)}
+    monkeypatch.setattr(pl.pk, "_eltern_pid", lambda p: (welt.get(p) or (None,))[0])
+    monkeypatch.setattr(pl.pk, "_bildname", lambda p: welt[p][1] if p in welt else None)
+    monkeypatch.setattr(pl.pk, "_pid_start_time_iso",
+                        lambda p: f"2026-12-12T10:00:0{welt[p][2]}+00:00" if p in welt else None)
+    zusatz = pl.eltern_python(10)
+    assert (zusatz["pid"], zusatz["name"]) == (20, "python3.12")
+    assert pl.auftraggeber_finden(10)["name"] == "claude"     # Auftraggeber bleibt claude
+    welt[20] = (30, "bash", 4)
+    assert pl.eltern_python(10) is None                   # Shell-Eltern: nicht beobachtet
+    welt[20] = (30, "python", 6)                          # Eltern juenger als Kind: PID-Reuse
+    assert pl.eltern_python(10) is None
+    welt[20] = (30, "python", 4)
+    # Tod nur des Python-Elternprozesses -> Abbruch, Auftraggeber lebt.
+    zustand = {30: "same", 20: "same"}
+    monkeypatch.setattr(pl.pk, "_pid_identitaet", lambda pid, start: zustand[pid])
+    pl._ag_setzen({"pid": 30, "start": "x", "name": "claude",
+                   "zusatz": {"pid": 20, "start": "y", "name": "python"}})
+    assert pl.auftraggeber_lebt(uhr=lambda: 0.0)
+    zustand[20] = "dead"
+    assert not pl.auftraggeber_lebt(uhr=lambda: 99.0)
+    assert "python (pid 20)" in pl._ag_text()
+
+
+def test_signal_waehrend_raeumen_bricht_nicht_ab(tmp_path, monkeypatch):
+    """Audit R2 Punkt 2: SIGTERM/SIGBREAK waehrend raeumen() wird nur vermerkt;
+    die Arbeitskopie ist trotzdem weg und die alten Handler sind zurueck."""
+    import signal
+    cli_welt(tmp_path, monkeypatch)
+    laeufe = _lauf_mit_arbeitskopie(monkeypatch)
+    monkeypatch.setattr(pl, "auftraggeber_finden", lambda pid, vorgabe=None: None)
+    monkeypatch.setattr(pl, "schritte_fuer", lambda *a, **k: [kind("print('ok')")])
+    vorher = signal.getsignal(signal.SIGTERM)
+    echt = pl.shutil.rmtree
+
+    def mit_signal(pfad, onexc=None):
+        signal.raise_signal(signal.SIGTERM)
+        echt(pfad, onexc=onexc)
+
+    monkeypatch.setattr(pl.shutil, "rmtree", mit_signal)
+    assert pl.main(["3393", "--kein-kommentar", "--kein-befund"]) == 0
+    assert not (laeufe[0] / "haupt").exists() and not (laeufe[0] / "haupt.worktrees").exists()
+    assert signal.getsignal(signal.SIGTERM) == vorher
+
+
+def test_tod_vor_kommentar_startet_keinen_kanal(tmp_path, monkeypatch):
+    """Audit R2 Punkt 3: Tod des Auftraggebers zwischen Protokoll und Kommentar wird
+    ungedrosselt erkannt (Takt-Wert 1e9 s waere sonst stumm); kein Kommentar."""
+    cli_welt(tmp_path, monkeypatch)
+    laeufe = _lauf_mit_arbeitskopie(monkeypatch)
+    tot = _toter_auftraggeber()
+    lebend, lebt = _lebender_auftraggeber()
+    zustand = {"ag": lebt}
+    monkeypatch.setattr(pl, "auftraggeber_finden", lambda pid, vorgabe=None: zustand["ag"])
+    monkeypatch.setattr(pl, "AUFTRAGGEBER_TAKT_S", 1e9)    # Drosselung wuerde blind machen
+    monkeypatch.setattr(pl, "schritte_fuer", lambda *a, **k: [kind("print('ok')")])
+    echt = pl._schreiben
+
+    def schreiben(pfad, text):
+        echt(pfad, text)
+        if Path(pfad).name == "protokoll.txt":
+            lebend.kill()
+            lebend.wait(timeout=15)
+
+    def verboten(*a, **k):
+        pytest.fail("Kommentar startete nach dem Tod des Auftraggebers")
+
+    monkeypatch.setattr(pl, "_schreiben", schreiben)
+    monkeypatch.setattr(pl, "_kommentar", verboten)
+    try:
+        assert pl.main(["3393"]) == 3
+    finally:
+        lebend.kill()
+    assert (laeufe[0] / "protokoll.txt").read_text(encoding="utf-8").startswith(
+        "PRAXIS-LAUF ABGEBROCHEN")
+    assert tot["pid"]

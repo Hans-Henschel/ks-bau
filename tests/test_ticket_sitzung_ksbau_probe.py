@@ -1,4 +1,6 @@
-"""W-KSBAU-4: ks-bau ist ein normales Fremd-Projekt, ganz ohne GitHub-Repo.
+"""W-KSBAU-4 (umgestellt in W-KSBAU-6 B'1.3): Fremd-Mechanik mit einem nicht reservierten Probe-Namen, ganz ohne
+GitHub-Repo. Der Name `ks-bau` ist seit B'1.3 reserviert (Werkzeug ist Werkstueck, kein dritter Ordner); der
+KS-Bau-Fall selbst steht in test_werkstueck_starten_ks_bau_legt_nichts_an und test_cmd_werkstueck_ks_bau_legt_nichts_an.
 
 Git bleibt echt; gh clone wird durch den vorhandenen Fake auf ein lokales bare-Repo gelenkt.
 """
@@ -10,20 +12,20 @@ welt = f.welt
 integritaet_im_main = f.integritaet_im_main
 
 pytestmark = pytest.mark.schwer(
-    warum_nicht_leichter="Beweist Anlage und zwei echte Git-Landungen mit ks-bau, lokalen bare-Repos und gh-Attrappe.",
+    warum_nicht_leichter="Beweist Anlage und zwei echte Git-Landungen mit dem Probe-Projekt ks-fremd-probe (nicht reserviert), lokalen bare-Repos und gh-Attrappe.",
     zustaendig="#3546",
 )
 
 
 @pytest.fixture
 def w(welt, tmp_path_factory, monkeypatch):
-    monkeypatch.setattr(f, "PROJEKT", "ks-bau")
-    monkeypatch.setattr(f, "MARKE", "projekt:ks-bau")
+    monkeypatch.setattr(f, "PROJEKT", "ks-fremd-probe")
+    monkeypatch.setattr(f, "MARKE", "projekt:ks-fremd-probe")
     return f._fremd_aufbauen(welt, tmp_path_factory)
 
 
 def anlegen(w):
-    f.ticket_setzen(w, "projekt:ks-bau")
+    f.ticket_setzen(w, "projekt:ks-fremd-probe")
     p = f.auf_ersatz(w)
     assert p.returncode == 0, p.stdout + p.stderr
     f.uebergabe_schreiben(w)
@@ -43,8 +45,8 @@ def code(w):
 
 def test_ksbau_probe_werkstueck_anlage_ohne_github_repo(w):
     anlegen(w)
-    assert w["stueck"] == w["tmp"] / "ablage" / "ks-bau" / "42"
-    assert w["haupt"] == w["tmp"] / "ablage" / "ks-bau" / "_haupt"
+    assert w["stueck"] == w["tmp"] / "ablage" / "ks-fremd-probe" / "42"
+    assert w["haupt"] == w["tmp"] / "ablage" / "ks-fremd-probe" / "_haupt"
     assert (w["stueck"] / "ks-projekt.json").is_file()
     assert f.ort(f.git(w["haupt"], "remote", "get-url", "origin").stdout.strip()) == f.ort(w["origin_fremd"])
     assert f.git(w["haupt"], "rev-parse", "HEAD").stdout == f.git(w["origin_fremd"], "rev-parse", "main").stdout
@@ -52,7 +54,7 @@ def test_ksbau_probe_werkstueck_anlage_ohne_github_repo(w):
     assert p.returncode == 0, p.stdout + p.stderr
     clones = f.aufrufe(w, "repo", "clone")
     assert len(clones) == 1
-    assert clones[0]["argv"][:3] == ["repo", "clone", "Hans-Henschel/ks-bau"]
+    assert clones[0]["argv"][:3] == ["repo", "clone", "Hans-Henschel/ks-fremd-probe"]
     assert w["env"]["KS_FAKE_FREMD_ORIGIN"] == str(w["origin_fremd"])
     assert w["env"]["GH_HOST"] == "blocked.invalid"
 

@@ -20,6 +20,8 @@ import json
 import os
 import re
 
+from absender_vormerkung import sitzungsmarke
+
 #: Schnittstelle fuer E5 (#2224): die offene Fuellstand-Marke, wie sie in der
 #: Fuellstand-Zeile steht: `Füllstand: offen (Router misst am Stopp)`.
 FUELLSTAND_OFFEN = "offen (Router misst am Stopp)"
@@ -31,6 +33,11 @@ ZITAT = "> · "
 _KOPF_RE = re.compile(
     r"^KS-PRUEFUNG v1 · station=(?P<station>%s) · pruefung=(?P<pruefung>\S+)"
     r" · fassung=(?P<fassung>[0-9a-f]{12})$" % "|".join(STATIONEN))
+# Quelle: absender_vormerkung.sitzungsmarke(); Absatz wie beim Versand zwingend.
+_MARKEN_PRAEFIX, _MARKEN_SUFFIX = sitzungsmarke("X").split("X")
+_SITZUNGSMARKE_RE = re.compile(
+    r"\r?\n\r?\n" + re.escape(_MARKEN_PRAEFIX.removeprefix("\n\n"))
+    + r"([^\s<>]+)" + re.escape(_MARKEN_SUFFIX) + r"\s*\Z")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _PLAN_PFAD_RE = re.compile(r"^Plan-Pfad: (?P<pfad>.+) · (?P<hash>[0-9a-f]{64})$")
 _URTEIL_RE = re.compile(r"^Prüfer: .+ · Urteil: .+$")
@@ -240,6 +247,7 @@ def lies_kommentar(body):
     """None, wenn die erste Zeile `KS-PRUEFUNG` nicht enthaelt (kein Pruef-
     Kommentar); sonst die Felder. Ein Pruef-Kommentar, der die Form nicht
     erfuellt, ist nicht lesbar: PruefZeilenFehler."""
+    body = _SITZUNGSMARKE_RE.sub("", str(body or ""))
     zeilen = _zeilen(body)
     if KOPF_WORT not in zeilen[0]:
         return None

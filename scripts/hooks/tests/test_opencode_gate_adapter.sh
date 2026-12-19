@@ -1,6 +1,6 @@
 #!/bin/sh
 # SYS-NEUTRAL-01 W-NEU-5 - Golden fuer scripts/hooks/opencode_gate_adapter.py.
-# Synthetische stdin-JSON-Payloads (wie der echte .opencode/plugins/ks_gate_hook.js sie baut:
+# Synthetische stdin-JSON-Payloads (wie der echte .opencode/plugins/ks_gate_hook/index.js sie baut:
 # {"tool","args","cwd"}), dieselben Block-/Durchlass-Faelle wie die bestehenden Claude-Golden-
 # Tests (Hauptordner-Schreiben, harmlose Edits/Bash-Befehle als Durchlass-Kontrolle).
 # W-SPERRABRISS-E1A: die Secret-Suche-Faelle belegen jetzt den Durchlass (Suchen sind frei).

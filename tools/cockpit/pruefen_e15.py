@@ -32,13 +32,23 @@ from datetime import UTC, datetime, timedelta, timezone
 from itertools import pairwise
 from pathlib import Path
 from urllib.error import URLError
+from urllib.parse import urlsplit
 from urllib.request import urlopen
+from uuid import uuid4
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from start_hilfe import verborgen_kwargs
+from cockpit_quellen import KARTE_ZEIT_S
 
-# V2: 120 s je Quelle; V3: vier Wellen, maximal 480 s Sammler.
+# Plan E21 §8(d): vollstaendige harte Ersatzskript-Matrix; d6-Haenger separat.
+ROUTINEN_FAELLE = frozenset(('d1', 'd1a', 'd1c', 'd2', 'd3', 'd4-fehler',
+    'd4-unbekannt', 'd5', 'd7', 'd1b-exit', 'd1b-muell', 'd1b-leer',
+    'd1b-form', 'd1b-typ', 'd1b-fehlend', 'd2-ueberlappung'))
+
+# V2: 120 s je Quelle; V3-E19: 17 Quellen, fünf zugleich, vier Wellen, maximal 480 s Sammler.
 V2, WELLEN = 120, 4
 # V5/V15: echte Zeit, keine Browser-Uhr-Attrappe.
 V5, V15 = 300, 60
@@ -48,42 +58,108 @@ V13 = 3
 FRISCHE = 21 * 60 + 20
 # Technische Bereitschaft 0,1 s pollen (Messwahl, keine Sollgrenze).
 POLL = 0.1
+# Cockpit-Skript ist mit ?v=<hash> versioniert (#2818): Praefix statt exakter URL.
+COCKPIT_SKRIPT_SELEKTOR = 'script[src^="/assets/cockpit.js"]'
 # Runde 5: 10 s Abtastung bei search-Fenstern von ca. 60 s laut
 # resources.search.reset (GitHub REST rate-limit); mehrere Lesungen je Fenster.
 # 60 s ist die Fensterbreite, kein Sammler-Abbruch: größere Messlücken sind
 # nicht auswertbar. GET /rate_limit belastet search nicht (GitHub REST-Doku).
 RATE_TAKT_S, SEARCH_FENSTER_S = 10, 60
 KENNUNGEN = ('P-Z2', 'P-Ampel', 'P-Test', 'P-Z5', 'P-Ausfall', 'P-Treue',
-             'P-Reload', 'P-Browser', 'P-145', 'P-Esc', 'P-Chip', 'P-gh-Last', 'P-Herzschlag',
-             'P-Mutation')
+             'P-Reload', 'P-Browser', 'P-145', 'P-Esc', 'P-Chip', 'P-gh-Last', 'P-Herzschlag', 'P-Routinen',
+             'P-Mutation', 'P-Hinweise', 'P-LB')
 PRUEFPLAN = {
+    'P-LB': ('11.15.9(a)-(i): offene Zahlen/Zeilen, Balken, Tabellen, Raster, Frische, Fenster und Gestaltung',
+             'unabhaengige Rohtext-/Ticket-Klammer A/B, Probe-Huellen und Edge bei 1600 px; Hoehenanker sind Messwerte'),
+    'P-Hinweise': ('E19c/A3: 11.12(a)-(i), 11.14(l) Modell-/Paar-Gleichheit und (m) Zeilenzahl/Höhe, Ausfallisolation, 47/49 h, 57 Teile/Chips, lesende Quelle; (j)/(k) bleiben offen',
+                   'echte Hinweis-Datei, Probe-Ablage, echter Sammler und Edge/Glance; fuenf Quelllaeufe, HTTP-Linkprobe'),
+    'P-Routinen': ('E21: Zeilen, Abgleich, Ampel und Ausfall wie §8 P-Routinen',
+                   'Karten-/Tafel-Klammer, KS_KARTE_SKRIPT, Probe-Hüllen und DOM; echte Orca-Schließung bleibt Messweg fehlt'),
     'P-Z2': ('Abweichung 0 für vier Kopfzahlen', 'V13: direkte Quelle A → Sammler → B → DOM'),
     'P-Ampel': ('Listen und handgerechnete Ampel gleich', 'V13: worker_tafel lage A/B, JSON und DOM'),
     'P-Test': ('Einträge/Lauf gleich; Alter ≤1280 s; CI-Laufzeit gleich A und Laufalter wächst', 'V13: Quarantänedatei/gh A/B, Hüllen und DOM; CI-Alter zweimal'),
     'P-Z5': ('0 Browser-/Python-Schreibaufrufe und 0 Schaltflächen mit Systemwirkung', 'statische Muster, getrennte Dateiarten; alle Schaltflächen mit Fund-/Handlerzeile und Einordnung'),
-    'P-Ausfall': ('f1–f8: nur eigene Kacheln; vergessen bleibt bei Wiedervorlagen-Ausfall ok; bei Ausfall `halte`: roter Hinweis ‚Grundstellung nicht lesbar‘, kein Wert, kein Alter', 'Probe-Hüllen, Edge-DOM; f3 ≥120 s; f7 Exit/f8 echter V2-Hänger'),
+    'P-Ausfall': ('f1–f8: nur eigene Kacheln; vergessen bleibt bei Wiedervorlagen-Ausfall ok; bei Ausfall `halte`: nolese-Kasten ‚Zum Abhaken nicht lesbar‘, keine alten Zahlen/Zeilen; unabhängige Tafel bleibt sichtbar', 'Probe-Hüllen, Edge-DOM; f3 ≥120 s; f7 Exit/f8 echter V2-Hänger'),
     'P-Treue': ('12 Bereiche, 57 Teile', 'DOM zählen; Hans-Abnahme bleibt außerhalb der Zählung'),
     'P-Reload': ('a/c1/c2 und wachsende Uhr; BAUCH 305s/5s/75s', 'Edge, wirkliche V5/V15-Zeit, performance.timeOrigin'),
     'P-Browser': ('geänderter Wert im DOM gleich Probe-Quelle', 'DOM nach wirklichem Auto-Erneuern'),
     'P-145': ('N_F=N_erwartet; alle auf/zu; BAUCH load ≤5s', 'Zeilen aus Hüllen, DOM, jedes Fenster, Navigation Timing'),
     'P-Esc': ('alle Fenster Esc/Tab/Fokusrückkehr', 'jedes echte DOM-Fenster öffnen, Tastaturereignisse'),
     'P-Chip': ('57 Chips alle an/aus, Auswahl nach manuell/auto gleich', 'DOM-Klicks, localStorage und Auswahl-DOM'),
-    'P-Herzschlag': ('E18: Runner, Warteschlange, Protokollzahlen gleich den Quellen (A=B); Ausfall-, Datei-, Zeilen-, Grenz-, Empfangs- und Färbefälle wie im Plan, nur eigene Kachel betroffen', 'echte Quelle gegen unabhängige Lesung; Attrappen über KS_GH_BIN/KS_ORCA_BIN/KS_ABLAGE_ORDNER nur im Probe-Ordner; DOM der Kachel'),
+    'P-Herzschlag': ('E18: Runner, Protokollzahlen gleich den Quellen (A=B); Ausfall-, Datei-, Zeilen-, Grenz-, Empfangs- und Färbefälle wie im Plan, nur eigene Kachel betroffen', 'echte Quelle gegen unabhängige Lesung; Attrappen über KS_GH_BIN/KS_ORCA_BIN/KS_ABLAGE_ORDNER nur im Probe-Ordner; DOM der Kachel'),
     'P-Mutation': ('E20: Kachel gleich der Tabelle aus `zeigen` (A = B, Abweichung 0); neun Ausfallfälle mit Grund und letzter guter Zahl, Verlauf-, Status-, Delta-, Fenster- und Alterfälle wie im Plan, 0 Schwellen, echter Holweg einmal (core <= 4, graphql <= 1, search = 0 nur unter Ruhe)', 'echte Quelle gegen `mutation_trend.py zeigen`; Attrappen über KS_GH_BIN/KS_COCKPIT_ORDNER nur im Probe-Ordner; DOM der Kachel'),
     'P-gh-Last': ('search=0; BAUCH core/graphql je ≤125', 'rate_limit vor/nach und alle 10 s während eines Sammler-Laufs; Abfragen belasten search nicht'),
 }
 LISTEN = (('routinen', 'routinen'), ('graph', 'laeufe'),
     ('tests_quarantaene', 'datei_zeilen'), ('tests_quarantaene', 'test_zeilen'),
-    ('wiedervorlagen', 'eintraege'), ('modelle', 'matrix'), ('hooks_skripte', 'hooks'),
-    ('halte', 'handgriffe'), ('halte', 'protokolle'), ('tickets', 'zuletzt'))
+    ('modelle', 'matrix'), ('hooks_skripte', 'hooks'), ('tickets', 'zuletzt'))
+BEREICH1 = frozenset(('w_kpi', 'h_kpi', 'wv_kpi', 'hp_kpi', 'w_tab', 'hg_tab',
+                      'hz_halt', 'hz_alter', 'hz_prot', 'wv_tab', 'wv_art'))
+
+
+def halte_nicht_geschlossen(halte, tickets_roh):
+    """P-Z2/P-LB: nur belegt CLOSED ausschliessen; Limit ist kein Beleg.
+
+    500 entspricht dem lesenden Quellaufruf (11.15.9). Bei voller Liste
+    oder ungueltiger Antwort gilt wie in der Anzeige: alle Zeilen zaehlen.
+    """
+    try:
+        tickets = json.loads(tickets_roh)
+    except (ValueError, TypeError):
+        tickets = None
+    lesbar = (isinstance(tickets, list) and len(tickets) < 500
+              and all(isinstance(t, dict) and type(t.get('number')) is int
+                      and t.get('state') in ('OPEN', 'CLOSED') for t in tickets))
+    geschlossen = {t['number'] for t in tickets if t['state'] == 'CLOSED'} if lesbar else set()
+    return {k: [z for z in halte[k] if z['nr'] not in geschlossen]
+            for k in ('handgriffe', 'protokolle')}
+
+
+def pid_bereit(pfad):
+    """Zeilenende ist Publikationsmarker: auch ein Ziffernpraefix ist nicht bereit."""
+    try:
+        text = pfad.read_text(encoding='ascii')
+    except FileNotFoundError:
+        return None
+    return int(text) if re.fullmatch(r'[1-9][0-9]*\n', text) else None
 
 
 def fenster_erwartet(huellen):
-    """P-145: Datenzeilen plus sechs feste Hinweisfenster, keine 145er-Kappe."""
+    """W10: Top 5 plus acht gemessene Hinweisfenster (3 lf + 5 ke)."""
     for q, _ in LISTEN:
         if huellen[q]['daten'] is None:
             raise ValueError('P-145 ohne Daten nicht auswertbar: ' + q)
-    return 6 + sum(len(huellen[q]['daten'][k]) for q, k in LISTEN)
+    # Quelle der Grenze 5: BAUPLAN W8 §2; te_quar teilt sie über beide Gruppen.
+    quar = huellen['tests_quarantaene']['daten']
+    return (8 + min(5, len(quar['datei_zeilen']) + len(quar['test_zeilen']))
+            + sum(min(5, len(huellen[q]['daten'][k])) for q, k in LISTEN
+                  if q != 'tests_quarantaene'))
+
+
+def tabellensatz_messen(page):
+    """W9 C/D: echte Browser-Geometrie bei 1600 px (Plan C Testgrenzen).
+
+    Ellipse ist erlaubt: scrollWidth ist deshalb kein Ueberlauf-Beweis.
+    Gemessen werden Zellhoehe und der geometrische Rand zur Kachel.
+    Andere Fensterbreiten und Farbwirkung bleiben ungemessen.
+    """
+    return page.evaluate('''() => {
+      const mehrzeilig = [], ueberlauf = [];
+      let zellen = 0;
+      document.querySelectorAll('.ber .tbl td').forEach(n => {
+        const r = n.getBoundingClientRect();
+        if (!r.width || !r.height) return;
+        zellen++;
+        const s = getComputedStyle(n), panel = n.closest('.teil').getBoundingClientRect();
+        // 2 px = bestehende G1-Messtoleranz fuer Subpixel/Tabellenraender.
+        const hoehe = parseFloat(s.lineHeight) + parseFloat(s.paddingTop) + parseFloat(s.paddingBottom) + 2;
+        const id = n.closest('.teil').dataset.id;
+        if (r.height > hoehe) mehrzeilig.push({id, text:n.textContent, ist:r.height, soll:hoehe});
+        if (r.right > panel.right + 2 || r.left < panel.left - 2) ueberlauf.push({id, rechts:r.right, panel:panel.right});
+      });
+      return {breite:innerWidth, zellen, mehrzeilig, ueberlauf,
+        kopf:[...document.querySelectorAll('.ber>summary .kz b')].map(n => getComputedStyle(n).fontSize)};
+    }''')
 
 
 def norm(text):
@@ -95,6 +171,358 @@ def norm(text):
 
 def dom_text(text):
     return ' '.join(norm(text).split())
+
+
+def langfuse_zahlen_vergleich(page, huelle):
+    """W9 G/Z2: sichtbare Texte/Originalwerte gegen jeden Quellblock.
+
+    Keine Probe-Konstanten und kein stilles Auslassen fehlender Zahlen.
+    Rechenregeln aus Rohzeilen werden separat in den Quelltests geprueft.
+    """
+    if huelle['zustand'] != 'ok' or huelle['daten'] is None:
+        return {'ke_woche': {'ok': False, 'grund': 'Langfuse-Quelle nicht auswertbar'}}
+    daten = huelle['daten']
+    if not daten['angeschlossen']:
+        # Gruppe g12 ist zugeklappt: inner_text liefert dann '', text_content nicht.
+        return {'ke_woche': {'ok': 'nicht angeschlossen' in page.locator('#p-ke_woche').text_content(),
+                        'grund': 'ohne Zugang: keine Zahlen erwartet'}}
+    if 'kacheln' not in daten:
+        return {'ke_woche': {'ok': False, 'grund': 'angeschlossen ohne Zahlen-Kacheln'}}
+    def anzeige_text(text):
+        # Bestehender G1-Vertrag cockpit.js kurzDatum: nur Datums-Schreibweise,
+        # keine Zahlen-/Quote-Toleranz. Betrifft Tageslabels und Pruefstand.
+        text = re.sub(r'(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?',
+                      lambda m: f'{m[3]}.{m[2]}. {m[4]}:{m[5]}', text)
+        return dom_text(re.sub(r'\b\d{4}-(\d{2})-(\d{2})\b', lambda m: f'{m[2]}.{m[1]}.', text))
+    befunde = {}
+    for ident, k in daten['kacheln'].items():
+        panel = page.locator('#p-' + ident)
+        # Bereiche sind initial zugeklappt; textContent prueft auch B7,
+        # ohne eine leere innerText-Antwort als Quellenfehler zu verwechseln.
+        text = dom_text(panel.text_content())
+        soll = 'nicht abgerufen: ' + k['fehler'] if k['fehler'] else k['text']
+        zeilen = []
+        for row in k['zeilen']:
+            if 'fehler' in row:
+                wert = 'nicht abgerufen: ' + row['fehler']
+            elif 'wert' in row:
+                wert = w8_text(row['wert'])
+            else:
+                wert = w8_text(row['anzahl'])
+            zeilen.append(dom_text(row['name'] + ': ' + wert
+                          + (f' (n {row["n"]})' if 'n' in row else '')))
+        ist = [dom_text(s) for s in panel.locator('.ks-lf-werte>li').all_text_contents()]
+        befunde[ident] = {'ok': anzeige_text(soll) in anzeige_text(text)
+                          and list(map(anzeige_text, zeilen)) == list(map(anzeige_text, ist)),
+                          'soll': [soll, *zeilen], 'ist': [text, *ist]}
+    return befunde
+
+
+def fenster_werte_vergleich(page, huelle):
+    """W10 H3: eigene Fensterlisten exakt gegen Quelle, keine Kachel-Kollision."""
+    if huelle['zustand'] != 'ok' or huelle['daten'] is None:
+        return {'ke_woche': {'ok': False, 'grund': 'Langfuse-Quelle nicht auswertbar'}}
+    if not huelle['daten']['angeschlossen']:
+        return {}
+    befunde = {}
+    for ident, feld in [('ke_woche', 'fenster_tage'), ('ke_modelle', 'fenster_modelle')]:
+        k = huelle['daten']['kacheln'][ident]
+        if k['fehler']:
+            befunde[ident] = {'ok': 'nicht abgerufen' in page.locator('#p-' + ident).text_content(), 'grund': k['fehler']}
+            continue
+        soll = [dom_text(r['name'] + ': ' + w8_text(r['wert'])) for r in k[feld]]
+        ist = [dom_text(s) for s in page.locator('#m-' + ident + ' .ks-fenster-werte>li').all_text_contents()]
+        befunde[ident] = {'ok': soll == ist, 'soll': soll, 'ist': ist}
+    return befunde
+
+
+def w8_pfad(obj, pfad):
+    """Kleine, explizite Lesemenge der Anzeige-Pfade; unbekannt bleibt ein Fehler."""
+    if pfad.startswith('[') and pfad.endswith(']|@flatten'):
+        return [v for p in pfad[1:-10].split(',') for v in w8_pfad(obj, p)]
+    for key in pfad.split('.'):
+        if key == '#':
+            obj = len(obj)
+        else:
+            obj = obj[key]
+    return obj
+
+
+def w8_text(wert):
+    if wert is None or wert == '':
+        return 'Quelle liefert dazu nichts'
+    if isinstance(wert, bool):
+        return str(wert).lower()
+    if isinstance(wert, float) and wert.is_integer():
+        return str(int(wert))
+    if isinstance(wert, (dict, list)):
+        return json.dumps(wert, ensure_ascii=False, separators=(',', ':'))
+    return dom_text(str(wert))
+
+
+def w8_kv(row):
+    return dom_text(' '.join(str(k) + ' ' + ('Original öffnen ↗' if k == 'url' and v
+                                          else w8_text(v)) for k, v in row.items()))
+
+
+def w8_zeilen_soll(widget, huellen, *, alle=False):
+    """W8 §2: unabhängige Projektion der sichtbaren Top 5, keine Fensterzählung.
+
+    Inhalt und Reihenfolge stammen aus der vollständigen Quell-Hülle. Die
+    Detail-Prüfungen bleiben zusätzlich bestehen. Rang ohne Altersfeld bleibt
+    Quellrang; keine neue Grenze auf der Detail-Seite.
+    """
+    o = widget['options']
+    ident, art = o['teil'], o.get('art', 'werte')
+    q = widget['url'].rsplit('/', 1)[-1].removesuffix('.json')
+    huelle = huellen[q]
+    rows = []
+    if ident == 'ht_tafel':
+        # W9-A/R3: zwei Quellen, sieben Schalter ohne Top-5-Kappung;
+        # die Detailseite zeigt dagegen alle halte-Zeilen samt Lesebefehl.
+        halte = huellen['halte']['daten']
+        if alle:
+            for r in halte['handgriffe'] + halte['protokolle']:
+                match = re.search(r'issuecomment-([0-9]+)', r['url'])
+                zeile = match[1] if match else ''  # URL ohne Kommentar-ID, wie Vorlage.
+                unbekannt = ' · Zustand unbekannt' if r['ticket_offen'] is None else ''
+                # text/frage/wahl sind nach Zeilenart optionale Schemafelder.
+                rows.append([dom_text(f"#{r['nr']} · Original · " + r.get('text', '')
+                    + r.get('frage', '') + ' · ' + r.get('wahl', '') + unbekannt
+                    + f' python scripts/halte_tafel.py abhaken --ticket {r["nr"]}'
+                    + f' --zeile {zeile} --wortlaut "…"'
+                    + ' (nur Befehlstext, ID und Wortlaut am Original prüfen)')])
+            return rows, 0
+        symbole = {'an': '✓', 'semi': '◐', 'aus': '○'}
+        for r in huelle['daten']['stellungen']:
+            rows.append([r['schluessel'], r['bezeichnung'],
+                         symbole[r['stellung']] + ' ' + r['stellung'], r['herkunft']])
+        for r in halte['kurzliste']:
+            unbekannt = ' Zustand unbekannt' if r['ticket_offen'] is None else ''
+            rows.append([dom_text(f"#{r['nr']} · {r['art']} · {r['kurztext']}" + unbekannt)])
+        return rows, halte['weitere']
+    if alle and ident in {'w_kpi', 'h_kpi', 'hp_kpi', 'wv_kpi'}:
+        feld = {'w_kpi': 'eintraege', 'h_kpi': 'handgriffe', 'hp_kpi': 'protokolle', 'wv_kpi': 'eintraege'}[ident]
+        rows = [[w8_kv(r)] for r in huelle['daten'][feld]]
+    elif alle and ident == 'mo_hinweis':
+        for p in huelle['daten']['paare']:
+            rows.append([dom_text(f'{p["satz"]} schwächer: {p["schwaecher"]["treffer"]}'
+                                  f' · stärker: {p["staerker"]["treffer"]}')])
+    elif alle and ident == 'te_mut':
+        for ziel in huelle['daten']['ziele']:
+            for r in ziel['eintraege']:
+                zahlen = ['–' if r[k] is None else str(int(r[k])) for k in
+                          ('mutanten', 'getoetet', 'ueberlebt', 'zeitueberschreitung', 'fehler')]
+                dauer = '–' if r['dauer_s'] is None else format(r['dauer_s'], '.0f')
+                rows.append([r['datum'], r['commit'], r['status'], *zahlen,
+                             r['quote_text'], r['delta_text'], dauer])
+    elif art == 'tabelle':
+        daten = list(w8_pfad(huelle, o['reihe']))
+        sortierung = {'w_tab': ('alter_tage', True), 'hg_tab': ('alter_tage', True),
+                      'hz_prot': ('alter_tage', False), 'wv_tab': ('tage_ueber', True),
+                      'gl_tab': ('juengster_start', True), 'ro_tab': ('letzter_lauf', True)}
+        if ident in sortierung:
+            feld, reverse = sortierung[ident]
+            daten.sort(key=lambda r: r.get(feld) or 0 if feld in {'alter_tage', 'tage_ueber'}
+                       else r.get(feld) or '', reverse=reverse)
+        if ident == 'sk_tab':
+            daten.sort(key=lambda r: r.get('zweck') == 'Zweck nicht dokumentiert')
+        for row in daten:
+            zellen = []
+            for f in o['felder']:
+                v = row.get(f['pfad'])
+                if ident == 'mo_matrix' and f['pfad'] == 'rollen' and not alle:
+                    # W9 C: fuenf Punkte-Spalten laut Plan C / Entwurf 5a.
+                    # Unabhaengige Projektion direkt aus den Quell-Rollen;
+                    # Detail bleibt der vollstaendige Rollen-Wortlaut.
+                    text = ''.join('●' if rolle in v else '–' for rolle in
+                                   ('pruefung', 'bau', 'bau-aufsicht', 'recon', 'routing'))
+                elif f.get('typ') == 'liste':
+                    text = ' '.join(map(str, v or []))
+                elif f['pfad'] in {'nr', 'ticket'} and v is not None and v != '':
+                    text = '#' + str(v)
+                else:
+                    text = w8_text(v)
+                zellen.append(dom_text(text))
+            rows.append(zellen)
+            if alle:
+                for feld in o.get('details', []):
+                    # K7: Zusatz bleibt beim Hauptdatensatz (inkl. Kennung),
+                    # nicht als unabhängiges Element der Multimenge.
+                    rows[-1].append(dom_text(feld['titel'] + ': ' + w8_text(row.get(feld['pfad']))))
+    elif ident == 'ro_alle':
+        # E21 an W8: Felder der Kachel plus Dauer und Grund wie im Template.
+        for row in huelle['daten']['alle_routinen']:
+            zellen = [dom_text(w8_text(row.get(f['pfad'])) if row.get(f['pfad']) not in (None, '') else '–')
+                      for f in o['felder']]
+            zellen.append('–' if row.get('dauer_ms') in (None, '') else f"{row['dauer_ms'] / 1000:.0f} s")
+            zellen.append('–' if row.get('grund') in (None, '') else dom_text(str(row['grund'])))
+            rows.append(zellen)
+    elif art == 'tickets':
+        for row in sorted(huelle['daten']['zuletzt'], key=lambda r: r['zuletzt_aktiv'], reverse=True):
+            rows.append(['#' + str(row['nr']), dom_text(row['titel']),
+                         dom_text(' '.join(row['marken'])), row['zuletzt_aktiv']])
+            if alle:
+                # Entspricht den sichtbaren Absätzen, einschließlich Hinweis;
+                # kein w8_text-Fülltext für einen leeren Tickettext im Template.
+                absatz = [row['text']]
+                if 'kommentare_hinweis' in row:
+                    absatz.append(row['kommentare_hinweis'])
+                absatz.extend(k['zeit'] + ' · ' + k['autor'] + ': ' + k['text']
+                              for k in row['kommentare'])
+                rows[-1].append(dom_text(' '.join(absatz)))
+    elif art == 'gruppen':
+        daten = w8_pfad(huelle, o['reihe'])
+        feld = o['gruppe']
+        gruppen = list(dict.fromkeys(r.get(feld) for r in daten))
+        if ident == 'hz_alter':
+            gruppen.sort(key=lambda v: v or 0, reverse=True)
+        rows = [[w8_text(g), str(sum(r.get(feld) == g for r in daten))] for g in gruppen]
+        if ident == 'hz_halt':
+            rows.append(['Handgriffe', str(len(huelle['daten']['handgriffe']))])
+    elif art == 'quarantaene':
+        rows = [[w8_kv(r) if alle else dom_text(r['pfad'] + ' · ' + r['grund'])]
+                for g in o['gruppen'] for r in w8_pfad(huelle, g['pfad'])]
+    elif art == 'einordnung':
+        rows = [[dom_text(k + ': ' + str(v))] for g in o['gruppen']
+                for k, v in huelle['daten']['marken_zaehlung'].items() if re.search(g['muster'], k)]
+    else:
+        # Kennzahl-Kacheln haben keine Listen; deren Zahlenverträge bleiben separat.
+        for f in o.get('felder', []) + o.get('zusatz', []):
+            typ = f.get('typ')
+            if typ not in {'liste', 'zeilen', 'objekt'}:
+                continue
+            value = w8_pfad(huelle, f['pfad'])
+            if typ == 'objekt':
+                rows.extend([[str(k), 'Original öffnen ↗' if alle and k == 'url' and v else w8_text(v)] for k, v in value.items()])
+            elif ident == 'sy_top5':
+                for r in value:
+                    feld, einheit = ('kerne', 'Kerne') if 'kerne' in r else ('gb', 'GB')
+                    rows.append([f"{r['gruppe']}: {r[feld]:.2f} {einheit}"])
+            else:
+                rows.extend([[w8_kv(r) if typ == 'zeilen' else w8_text(r)] for r in value])
+    # Auch Tabellen-Zusatzlisten teilen das Budget; keine fünf je Unterliste.
+    if art in {'tabelle', 'gruppen', 'tickets', 'quarantaene', 'einordnung'}:
+        for f in o.get('zusatz', []):
+            v = w8_pfad(huelle, f['pfad'])
+            if f.get('typ') == 'objekt':
+                rows.extend([[str(k), 'Original öffnen ↗' if alle and k == 'url' and x else w8_text(x)] for k, x in v.items()])
+            elif f.get('typ') == 'zeilen':
+                rows.extend([[w8_kv(r)] for r in v])
+    return (rows, 0) if alle else (rows[:5], max(0, len(rows) - 5))
+
+
+def w8_zeilen_gleich(widget, huellen, ist, weitere):
+    soll, rest = w8_zeilen_soll(widget, huellen)
+    return ist == soll and weitere == rest
+
+
+def w8_g1_text(text, label=''):
+    """Unabhängige R1/R3/R4/R6-Anzeigeprojektion; Volltext bleibt Detailvertrag."""
+    from decimal import Decimal, ROUND_HALF_UP
+    text = dom_text(text)
+    voll = text
+    # G2 R10: unabhängig aus der Quelle abgeleiteter sichtbarer Plaintext.
+    text = re.sub(r'\[([^\]]+)\]\([^)]*\)', r'\1', text)
+    text = re.sub(r'\*\*|`+', '', text)
+    text = re.sub(r'(^|\s)#{2,6}\s*', r'\1', text)
+    if text in {'Quelle liefert dazu nichts', 'Zweck nicht dokumentiert'}:
+        return '—'
+    text = re.sub(r'(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?',
+                  lambda m: f'{m[3]}.{m[2]}. {m[4]}:{m[5]}', text)
+    text = re.sub(r'\b\d{4}-(\d{2})-(\d{2})\b', lambda m: f'{m[2]}.{m[1]}.', text)
+    if re.search(r'hülle|skript|pfad|datei|beleg', label, re.I):
+        match = re.search(r'''([^/\\\s"']+\.(?:sh|py|md|json|jsonl|yml))(?=["'\s:]|$)''', voll)
+        if match:
+            return match[1]
+    if re.fullmatch(r'-?\d+(?:\.\d+)?', text) and label.lower() not in {'nr', 'ticket'}:
+        zahl = Decimal(text)
+        stellen = 1 if re.search('gb', label, re.I) else 0 if re.search('prozent|percent|%|cpu|gesamt-last', label, re.I) else 0 if zahl == int(zahl) else 1
+        wert = zahl.quantize(Decimal(10) ** -stellen, rounding=ROUND_HALF_UP)
+        # DOM-Projektion normalisiert alle Leerraumarten, einschließlich R3 U+202F.
+        return dom_text(format(wert, f',.{stellen}f').replace(',', '\u202f').replace('.', ','))
+    return text
+
+
+def w8_g2_label(text):
+    """R9: Quellschlüssel in Kategorienbeschriftungen, keine Datenwert-Umdeutung."""
+    namen = {'review_faellig': 'Review fällig', 'messweg_fehlt': 'Messweg fehlt',
+             'review_fehlt': 'Review fehlt', 'review_unlesbar': 'Review unlesbar',
+             'ohne_ende_ungeprueft': 'Ohne Ende (ungeprüft)',
+             'ausloeser_fehlt': 'Auslöser fehlt', 'messweg_unlesbar': 'Messweg unlesbar',
+             'messweg_ungemessen': 'Messweg ungemessen'}
+    if text in namen:
+        return namen[text]
+    return text.replace('_', ' ').capitalize() if re.fullmatch(r'[a-zäöü]+(?:_[a-zäöü0-9]+)+', text) else text
+
+
+def w8_g1_zeilen_soll(widget, huellen, *, budget=5):
+    """G1 migriert die Start-Anzeige, nie die vollständigen Detail-Verträge."""
+    o = widget['options']
+    ident, art = o['teil'], o.get('art', 'werte')
+    q = widget['url'].rsplit('/', 1)[-1].removesuffix('.json')
+    h = huellen[q]
+    alt, rest = w8_zeilen_soll(widget, huellen)
+    if ident == 'ht_tafel':
+        return alt, rest  # W9-A: eigene Darstellung, keine G1-Kuerzung/Top-5 auf Schalter.
+    if art in {'tabelle', 'tickets', 'gruppen', 'quarantaene'} or ident == 'ro_alle':
+        labels = [f['titel'] for f in o.get('felder', [])]
+        if ident == 'ro_alle':
+            labels += ['Dauer', 'Grund']
+        if art == 'tickets':
+            labels = ['Ticket', 'Titel', 'Marken', 'Zuletzt aktiv']
+        if art == 'gruppen':
+            labels = [o['gruppentitel'], 'Anzahl']
+        basis_widget = dict(widget, options=dict(o, zusatz=[]))
+        basis, _ = w8_zeilen_soll(basis_widget, huellen)
+        rows = [[w8_g1_text(v, labels[i] if i < len(labels) else '') for i, v in enumerate(row)] for row in basis]
+        if art == 'gruppen':
+            rows = [[w8_g2_label(row[0]), *row[1:]] for row in rows]
+        if o.get('zusatz'):
+            zusatz_widget = dict(widget, options=dict(o, art='werte', felder=[]))
+            weitere, _ = w8_g1_zeilen_soll(zusatz_widget, huellen, budget=max(0, 5 - len(basis)))
+            rows.extend(weitere)
+        return rows, rest
+    if art == 'einordnung':
+        return [[w8_g2_label(key), wert] for row in alt for key, wert in [row[0].rsplit(': ', 1)]], rest
+    rows = []
+    gesehen = 0
+    # Dieselbe feste Grenze 5 wie W8 §2, aber eigener Quell-/Formabgleich.
+    for feld in o.get('felder', []) + o.get('zusatz', []):
+        typ = feld.get('typ')
+        if typ not in {'liste', 'zeilen', 'objekt'}:
+            continue
+        wert = w8_pfad(h, feld['pfad'])
+        if typ == 'objekt':
+            paare = list(wert.items())[:max(0, budget - gesehen)]
+            gesehen += len(paare)
+            if paare and all(isinstance(v, (int, float)) and not isinstance(v, bool) for _, v in paare):
+                rows.extend([[w8_g2_label(str(k)), w8_g1_text(w8_text(v), str(k))] for k, v in paare])
+            elif paare:
+                rows.append([w8_g1_text('Original öffnen ↗' if k == 'url' and v else w8_text(v), str(k)) for k, v in paare])
+        else:
+            auswahl = wert[:max(0, budget - gesehen)]
+            gesehen += len(auswahl)
+            if ident == 'sy_top5':
+                for r in auswahl:
+                    key, unit = ('kerne', 'Kerne') if 'kerne' in r else ('gb', 'GB')
+                    rows.append([r['gruppe'], w8_g1_text(f'{r[key]:.2f}', unit) + ' ' + unit])
+            elif typ == 'zeilen':
+                keys = list(dict.fromkeys(k for r in auswahl for k in r))
+                if ident == 'vg_ideen':
+                    keys = ['nr', 'titel', 'alter_tage']
+                for r in auswahl:
+                    row = [w8_g1_text('Original öffnen ↗' if k == 'url' and r.get(k) else w8_text(r.get(k)), k) for k in keys]
+                    if ident == 'vg_ideen':
+                        # K11: Original-Ziel aus der Quelle, nicht nur Linkvorhandensein.
+                        row.append(r.get('url') or '')
+                    rows.append(row)
+            else:
+                for v in auswahl:
+                    text = w8_text(v)
+                    match = re.fullmatch(r'(.+):\s*(\d+)', text)
+                    rows.append([match[1], match[2]] if match else [w8_g1_text(text)])
+    return rows, rest
 
 
 def routine_namen():
@@ -110,13 +538,13 @@ def ampel_mehrdeutig(daten, namen):
     return [f'Eintrag {i}, Zeile {j}: {z}'
             for i, e in enumerate(daten['handlung'], 1)
             for j, z in enumerate(e['text'].splitlines()[1:], 2)
-            if routine_kopf(z, namen) or z in ('HANDLUNGSBEDARF', 'AUSGEBLIEBEN', 'VERSPÄTET', 'LÄUFT')]
+            if routine_kopf(z, namen) or z in ('HANDLUNGSBEDARF', 'AUSGEBLIEBEN', 'VERSPÄTET (NICHT BESTÄTIGT)', 'LÄUFT')]
 
 
 def ampel_text(text, namen=None):
     """Unabhängige E4-Handrechnung aus dem Text, nicht aus dessen JSON-Ampel."""
-    listen = {k: [] for k in ('handlungsbedarf', 'ausgeblieben', 'verspaetet', 'laeuft')}
-    koepfe = dict(zip(('HANDLUNGSBEDARF', 'AUSGEBLIEBEN', 'VERSPÄTET', 'LÄUFT'), listen))
+    listen = {k: [] for k in ('handlungsbedarf', 'ausgeblieben', 'verspaetet_offen', 'laeuft')}
+    koepfe = dict(zip(('HANDLUNGSBEDARF', 'AUSGEBLIEBEN', 'VERSPÄTET (NICHT BESTÄTIGT)', 'LÄUFT'), listen))
     gruppe = None
     if namen is None:
         namen = routine_namen()
@@ -148,12 +576,36 @@ def ampel_text(text, namen=None):
     rot = any(re.match(r'^\S+ · (?:FEHLER|gestartet, kein Ergebnis) · ', z.splitlines()[0])
               for z in listen['handlungsbedarf'])
     ampel = 'rot' if rot else ('gelb' if any(listen[k] for k in
-              ('handlungsbedarf', 'ausgeblieben', 'verspaetet')) else 'gruen')
+              ('handlungsbedarf', 'ausgeblieben', 'verspaetet_offen')) else 'gruen')
     return {'listen': listen, 'ampel': ampel}
 
 
+def ampel_abgleich(rechnung, tafel, karte):
+    """E21: unabhaengige Handrechnung; niemals die Quellen-Ampel uebernehmen."""
+    def minute(iso):
+        t = datetime.fromisoformat(iso.replace('Z', '+00:00'))
+        if t.utcoffset() is None:
+            raise ValueError('P-Ampel: Termin ohne Zone')
+        return t.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    belegt = set()
+    if karte['zustand'] == 'gelesen' and karte['routinen'] is not None:
+        belegt = {(r['name'], minute(t['termin'])) for r in karte['routinen'] if 'termine' in r
+                  for t in r['termine'] if t['zustand'] == 'nachgeholt'}
+    liste = rechnung['listen']['verspaetet_offen']
+    if len(liste) != len(tafel['verspaetet_offen_termine']):
+        raise ValueError('P-Ampel: Tafel-Termine nicht parallel zur Textliste')
+    listen = dict(rechnung['listen'])
+    listen['verspaetet_offen'] = [z for z, t in zip(liste, tafel['verspaetet_offen_termine'])
+        if (t['routine'], minute(t['faellig'])) not in belegt]
+    ampel = ('rot' if rechnung['ampel'] == 'rot' else 'gelb' if any(listen[k] for k in
+             ('handlungsbedarf', 'ausgeblieben', 'verspaetet_offen')) else 'gruen')
+    return dict(listen=listen, ampel=ampel)
+
+
 def wertung(hart, messbefunde):
-    return {'status': 'bestanden' if hart else 'verfehlt',
+    return {'status': ('unvollständig' if any(str(b).startswith(
+                       ('Offen: P-Routinen (', 'Messweg fehlt: P-Routinen ('))
+                       for b in messbefunde) else 'bestanden') if hart else 'verfehlt',
             'komplett': bool(hart and not messbefunde), 'messbefunde': messbefunde}
 
 
@@ -273,7 +725,7 @@ def quar_dom_gleich(quar, zeilen):
 def ampel_dom_gleich(erwartet, fakten):
     """Exakte Listen, einschließlich leerer Listen und ihrer Zuordnung."""
     titel = {'handlungsbedarf': 'Handlungsbedarf', 'ausgeblieben': 'Ausgeblieben',
-             'verspaetet': 'Verspätet', 'laeuft': 'Läuft'}
+             'verspaetet_offen': 'Verspätet, nicht bestätigt', 'laeuft': 'Läuft'}
     ist = {}
     form_ok = True
     for k, name in titel.items():
@@ -486,11 +938,15 @@ class Probe:
 
     def huellen(self):
         return {q: json.loads((self.ziel / 'assets/daten' / (q + '.json')).read_text(encoding='utf-8'))
-                for q in self.ce.QUELLEN}
+                for q in (*self.ce.QUELLEN, 'tafel')}
 
     def sammler(self, name):
         self.aufruf([sys.executable, 'scripts/cockpit_erzeuger.py', *self.ce.QUELLEN],
                      'P-gh-Last', name, WELLEN * V2 + V2)
+        # W9-A: fuer die isolierte E15-Probe auch den unabhaengigen Einstieg
+        # einmal fahren; der Gesamtlauf selbst schreibt weiterhin nie tafel.json.
+        self.aufruf([sys.executable, 'scripts/cockpit_erzeuger.py', '--tafel'],
+                     'P-gh-Last', name + '-tafel', V2)
         # Auftrag 3e: kein stiller sofortiger Voll-Retry bei GitHub-5xx.
         # Nur betroffene Prüfungen später mit --nur wiederholen (≥5 min,
         # höchstens drei Wiederholungen, BAUCH); das steuert der Aufrufer.
@@ -515,10 +971,12 @@ class Probe:
         return {r['titel']: r for r in rows}
 
     def direkt(self, suffix):
-        anfang = {}
+        anfang, snapshots = {}, {}
         commands = {
             'wartende': [sys.executable, 'scripts/wartet_liste.py'],
             'halte': [sys.executable, 'scripts/halte_tafel.py', 'offen'],
+            'halte_tickets': ['gh', 'issue', 'list', '--label', 'halte-offen', '--state', 'all',
+                              '--limit', '500', '--json', 'number,state'],
             'wiedervorlagen': [sys.executable, 'scripts/park_wiedervorlage.py', '--json', '--alle'],
             'routinen': [sys.executable, 'scripts/worker_tafel.py', 'lage'],
             'tests_ci': ['gh', 'run', 'list', '--workflow', 'ks-tests-pc.yml', '--limit', '10',
@@ -528,13 +986,29 @@ class Probe:
             q, cmd = item
             try:
                 anfang[q] = time.time()
-                return q, self.aufruf(cmd, 'P-Z2' if q in ('wartende', 'halte', 'wiedervorlagen')
+                if q == 'routinen':
+                    json_cmd = [*cmd, '--json']
+                    vorher = self.aufruf(json_cmd, 'P-Ampel', suffix + '-tafel-vorher')
+                    text = self.aufruf(cmd, 'P-Ampel', suffix + '-routinen')
+                    nachher = self.aufruf(json_cmd, 'P-Ampel', suffix + '-tafel-nachher')
+                    if vorher != nachher:
+                        raise ValueError('P-Ampel: JSON-Klammer geaendert, nicht auswertbar')
+                    tafel = json.loads(vorher)
+                    funde = ampel_mehrdeutig(tafel, routine_namen())
+                    if funde:
+                        raise ValueError('P-Ampel: mehrdeutige Folgezeile: ' + '; '.join(funde))
+                    karte = json.loads(self.aufruf([sys.executable, 'scripts/routinen_karte.py'],
+                        'P-Ampel', suffix + '-karte'))
+                    snapshots.update(routinen_json=tafel, routinen_karte=karte)
+                    return q, text
+                return q, self.aufruf(cmd, 'P-Z2' if q in ('wartende', 'halte', 'halte_tickets', 'wiedervorlagen')
                     else ('P-Ampel' if q == 'routinen' else 'P-Test'), suffix + '-' + q)
-            except (OSError, subprocess.SubprocessError) as exc:
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 # Ein externer Leser-Ausfall ist kein Beweis einer DOM-Abweichung.
                 return q, {'fehler': f'{type(exc).__name__}: {exc}'}
         with ThreadPoolExecutor(max_workers=4) as pool:  # V3: schonender Fächer
             daten = dict(pool.map(lesen, commands.items()))
+        daten.update(snapshots)
         daten['beginn_epoch'] = anfang['routinen']
         daten['quarantaene'] = (ROOT / 'scripts/testgate_ausnahmen.txt').read_text(encoding='utf-8')
         self.speichern('P-Test', suffix + '-quarantaene.txt', daten['quarantaene'])
@@ -614,8 +1088,158 @@ class Probe:
         page.wait_for_function("document.querySelectorAll('.teil').length>=57 && document.querySelector('#ks-kopfzahlen .k')", timeout=V2 * 1000)
         return page.evaluate('performance.now()/1000')  # inklusive dynamischem DOM
 
+    @contextmanager
+    def detailseite(self, page, kennung):
+        """W8: vollständiger Quellvertrag am echten Detail-Konsumenten.
+
+        Separater Tab lässt die Startseite für Fenster-/Ausfallprüfungen stehen.
+        V2 unverändert; kein neues Zeitbudget.
+        """
+        detail = page.context.browser.new_page()
+        try:
+            basis = urlsplit(page.url)
+            detail.goto(basis.scheme + '://' + basis.netloc + '/' + kennung + '-detail',
+                        wait_until='load', timeout=V2 * 1000)
+            detail.locator('#p-' + kennung).wait_for(state='attached', timeout=V2 * 1000)
+            yield detail
+        finally:
+            detail.close()
+
+    def ro_alle_zeilen(self, page, js):
+        """E21 an W8: die Startseite zeigt von ro_alle nur Top 5; alle Zeilen stehen auf der Detail-Seite."""
+        # Die Detail-Seite hat einen eigenen 1-s-Glance-Cache: auf die Huelle der
+        # Startseite warten (Ereignis), nicht auf die Uhr; sonst stehen Zeilen des Vorfalls.
+        soll = page.locator('#p-ro_alle').get_attribute('data-erzeugt')
+        with self.detailseite(page, 'ro_alle') as detail:
+            ende = time.monotonic() + V2
+            while detail.locator('#p-ro_alle').get_attribute('data-erzeugt') != soll:
+                if time.monotonic() >= ende:
+                    raise ValueError('Routinen-Huelle nicht auf der Detail-Seite angekommen')
+                time.sleep(POLL)
+                detail.reload(wait_until='load', timeout=V2 * 1000)
+                detail.locator('#p-ro_alle').wait_for(state='attached', timeout=V2 * 1000)
+            return detail.locator('#p-ro_alle tbody tr').evaluate_all(js)
+
+    def vollstaendige_fakten(self, page, kennung):
+        with self.detailseite(page, kennung) as detail:
+            return self.fakten(detail, '#p-' + kennung)
+
+    def detailseiten_vollstaendig(self, page, h, *, kennungen=None):
+        """K3: jede konfigurierte Detailseite, Zahl UND Identität der Datensätze.
+
+        Soll aus Quell-JSON/YAML, Ist aus sichtbaren DOM-Zeilen, nie aus einer
+        versteckten JSON-Kopie. Hauptzellen (inkl. Datensatz-Kennung) und
+        zugehörige Zusätze bilden gemeinsam einen Multimengen-Eintrag;
+        auch doppelte Kennungen bleiben erhalten. Sortierung ist separat.
+        """
+        from collections import Counter
+        cfg = yaml.safe_load((ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8').replace('@@PORT@@', '8081'))
+        befunde = {}
+        for seite in cfg['pages'][2:]:
+            widget = seite['columns'][0]['widgets'][0]
+            ident = widget['options']['teil']
+            # Gezielte Mutationsprobe: nur das veränderte Ziel erneut laden;
+            # normaler Prüflauf (None) prüft weiterhin sämtliche Detailseiten.
+            if kennungen is not None and ident not in kennungen:
+                continue
+            q = widget['url'].rsplit('/', 1)[-1].removesuffix('.json')
+            if q not in h or h[q].get('zustand') != 'ok':
+                befunde[seite['slug']] = {'ok': False, 'grund': 'Quelle nicht auswertbar'}
+                continue
+            soll, _ = w8_zeilen_soll(widget, h, alle=True)
+            with self.detailseite(page, ident) as detail:
+                ist = detail.locator('#p-' + ident).evaluate(r'''(n,ident)=>{
+                    const c=n.cloneNode(true);
+                    c.querySelectorAll('.mdl').forEach(x=>x.remove());
+                    c.querySelectorAll('.gh').forEach(x=>{
+                      if(x.textContent.trim().startsWith('#')) x.textContent=x.textContent.replace(/\s*↗$/, '');
+                      else x.remove();
+                    });
+                    c.querySelectorAll('li dt,.detail-zusatz p').forEach(x=>x.append(' '));
+                    c.querySelectorAll('.ks-modell-paar>small').forEach(x=>x.prepend(' '));
+                    // W9-A: Blockabsatz vor dem Befehl trennt sichtbare Texte.
+                    c.querySelectorAll('li>p').forEach(x=>x.prepend(' '));
+                    const norm=x=>x.textContent.trim().replace(/\s+/g,' ');
+                    const sel=['w_kpi','h_kpi','hp_kpi','wv_kpi'].includes(ident)
+                      ? '.w8-quellzeilen>li' : 'tbody tr,ul.top5>li,ol.top5>li,dl.kv.top5>dt';
+                    // Einordnung benutzt einfache Listen; Zusatz-Auswertungen
+                    // stehen als Absätze und werden nicht als Datensatz gezählt.
+                    const selector=ident==='mo_hinweis' ? '.ks-modell-paare>li' :
+                      (['ti_notw','ht_tafel'].includes(ident) ? 'li' : sel);
+                    const rows=[];
+                    for(const r of c.querySelectorAll(selector)) {
+                      if(r.tagName==='TR') {
+                        const zellen=[...r.children].map(norm);
+                        // K7: die unmittelbar folgende Zusatzzeile gehört zur
+                        // Hauptzeile mit Kennung, nicht in eine lose Menge.
+                        if(r.classList.contains('detail-zusatz') && rows.length)
+                          rows[rows.length-1].push(...zellen);
+                        else rows.push(zellen);
+                      } else if(r.tagName==='DT') {
+                        rows.push([norm(r),norm(r.nextElementSibling)]);
+                      } else rows.push([norm(r)]);
+                    }
+                    return rows.filter(r=>r.length===0 || !r[0].startsWith('Keine Einträge'));
+                }''', ident)
+            befunde[seite['slug']] = {'ok': Counter(map(tuple, soll)) == Counter(map(tuple, ist)),
+                                      'anzahl_soll': len(soll), 'anzahl_ist': len(ist),
+                                      'soll': soll, 'ist': ist}
+        return befunde
+
+    def startseite_top5(self, page, h):
+        """K2: echte angezeigte Zeilen gegen Quell-Top-5, nicht nur Details."""
+        cfg = yaml.safe_load((ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8').replace('@@PORT@@', '8081'))
+        # G ist trotz bisheriger art=hinweis eine echte lesende Zahlenquelle.
+        befunde = langfuse_zahlen_vergleich(page, h['langfuse']) if 'langfuse' in h else {}
+        if 'langfuse' in h:
+            befunde.update({'fenster-' + k: v for k, v in fenster_werte_vergleich(page, h['langfuse']).items()})
+        for widget in cfg['pages'][0]['columns'][0]['widgets']:
+            o = widget['options']
+            ident = o['teil']
+            if o['art'] == 'hinweis' or ident in BEREICH1 | {'te_ci', 'te_mut', 'ro_herz', 'mo_hinweis'}:
+                continue
+            q = widget['url'].rsplit('/', 1)[-1].removesuffix('.json')
+            if q not in h or h[q].get('zustand') != 'ok':
+                befunde[ident] = {'ok': False, 'grund': 'Quelle nicht auswertbar'}
+                continue
+            kompakt = 'ks-kompakt' in (page.locator('#p-' + ident).get_attribute('class') or '')
+            ist = page.locator('#p-' + ident).evaluate('''n=>{
+                const c=n.cloneNode(true);
+                c.querySelectorAll('.mdl,.gh').forEach(x=>x.remove());
+                // D2(6): fuenf Fund-Kennzahlen sind jetzt Ampel-Zeilen statt
+                // facts-Kaesten, bleiben aber Kennzahlen, keine Top-5-Eintraege.
+                // Zahlen/Grund/Pille separat im echten test_d2_vergessen_*.
+                c.querySelectorAll('.vergessen').forEach(x=>x.remove());
+                c.querySelectorAll('li dt').forEach(x=>x.append(' '));
+                const norm=x=>x.textContent.trim().replace(/\\s+/g,' ');
+                const rows=[...c.querySelectorAll('tbody tr,li,dl.kv.top5>dt,.g1-objekt>div,.balken')].map(r=>{
+                  if(r.matches('.balken')) return [norm(r.querySelector('.balken-label')),norm(r.querySelector('.num'))];
+                  if(r.matches('.g1-objekt>div')) return [norm(r.querySelector('span')),norm(r.querySelector('b'))];
+                  if(r.tagName==='TR') {
+                    const cells=[...r.children].filter(x=>!x.querySelector('a.mo:not(.tk)')).map(norm);
+                    if(c.dataset.id==='vg_ideen' && c.classList.contains('ks-kompakt')) {
+                      cells.push(r.querySelector('td:first-child a[href]')?.getAttribute('href') || '');
+                    }
+                    return cells;
+                  }
+                  if(r.tagName==='DT') return [norm(r),norm(r.nextElementSibling)];
+                  return [norm(r)];
+                }).filter(r=>!r[0].startsWith('Keine Einträge'));
+                const mehr=c.querySelector('.mehr');
+                const m=mehr&&mehr.textContent.match(/weitere\\s+(\\d+)/);
+                // K12: Der Detailweg gehört auch ohne Restmenge zum Vertrag.
+                const detailLinks=[...c.querySelectorAll('a[href]')].map(a=>a.getAttribute('href'));
+                return {rows,weitere:m?Number(m[1]):0,detailLinks};
+            }''')
+            soll, rest = w8_g1_zeilen_soll(widget, h) if kompakt else w8_zeilen_soll(widget, h)
+            detail_ok = ident != 'vg_ideen' or '/' + ident + '-detail' in ist['detailLinks']
+            befunde[ident] = {'ok': ist['rows'] == soll and ist['weitere'] == rest and detail_ok,
+                              'soll': soll, 'ist': ist, 'weitere_soll': rest,
+                              'detail_ok': detail_ok}
+        return befunde
+
     def vergleich(self, page, a, b, h):
-        gruppen = {'P-Z2': ('wartende','halte','wiedervorlagen'),
+        gruppen = {'P-Z2': ('wartende','halte','halte_tickets','wiedervorlagen'),
                    'P-Ampel': ('routinen',), 'P-Test': ('tests_ci','tests_quarantaene')}
         for k, quellen in gruppen.items():
             if k in self.ergebnisse:
@@ -630,7 +1254,7 @@ class Probe:
             if fehler:
                 self.offen(k, '; '.join(fehler))
         def zahlen(d):
-            halte = self.cq.halte_parse(d['halte'])
+            halte = halte_nicht_geschlossen(self.cq.halte_parse(d['halte']), d['halte_tickets'])
             return [len(json.loads(d['wartende'])), len(halte['handgriffe']),
                 sum(e['art'] == 'review_faellig' for e in json.loads(d['wiedervorlagen'])['eintraege']), len(halte['protokolle'])]
         if 'P-Z2' not in self.ergebnisse:
@@ -651,11 +1275,17 @@ class Probe:
                 self.offen('P-Ampel', 'E207: Frische-Nachweis nicht lesbar: ' + str(exc))
         ra = ampel_text(a['routinen']) if 'P-Ampel' not in self.ergebnisse else None
         rb = ampel_text(b['routinen']) if 'P-Ampel' not in self.ergebnisse else None
+        if ra is not None and rb is not None:
+            # Ohne offene Verspaetung ist der Abgleich die Identitaet.
+            for rechnung, roh in ((ra, a), (rb, b)):
+                if rechnung['listen']['verspaetet_offen']:
+                    abgeglichen = ampel_abgleich(rechnung, roh['routinen_json'], roh['routinen_karte'])
+                    rechnung.update(abgeglichen)
         if 'P-Ampel' not in self.ergebnisse and ra == rb:
             d = h['routinen']['daten']
             listen = {k: [norm(e['text'] if k == 'handlungsbedarf' else e) for e in d[k]] for k in ra['listen']}
             dom = page.locator('#ks-ampel').inner_text()
-            fakten = self.fakten(page, '#p-ro_meld')
+            fakten = self.vollstaendige_fakten(page, 'ro_meld')
             dom_listen, ist = ampel_dom_gleich(ra['listen'], fakten)
             self.ergebnis('P-Ampel', listen == ra['listen'] and d['gesamt_ampel'] == ra['ampel']
                 and ra['ampel'].upper() in dom and dom_listen,
@@ -671,12 +1301,13 @@ class Probe:
             quar = h['tests_quarantaene']['daten']
             defekte = h['tests_quarantaene']['defekte_anzahl']
             ages = page.locator('#p-te_ci,#p-te_quar').evaluate_all('(ns)=>ns.map(n=>(Date.now()-Date.parse(n.dataset.erzeugt))/1000)')
-            ci_fakten = self.fakten(page, '#p-te_ci')
+            ci_fakten = self.vollstaendige_fakten(page, 'te_ci')
             dom_ci = ci_dom_gleich(ci, ci_fakten)
             ci_alter = self.ci_alter(page, ci)
-            zeilen = page.locator('.mdl[id^="m-q-"] .mdl-body > dl.kv').evaluate_all('''ns=>ns.map(n=>
-                Object.fromEntries([...n.querySelectorAll('dt')].map(d=>[d.textContent.trim(),
-                d.nextElementSibling.textContent.trim().replace(/\\s+/g,' ')])))''')
+            with self.detailseite(page, 'te_quar') as detail:
+                zeilen = detail.locator('#p-te_quar .detail-zeile > dl.kv').evaluate_all('''ns=>ns.map(n=>
+                    Object.fromEntries([...n.querySelectorAll('dt')].map(d=>[d.textContent.trim(),
+                    d.nextElementSibling.textContent.trim().replace(/\\s+/g,' ')])))''')
             dom_quar = quar_dom_gleich(quar, zeilen)
             hinweise = page.locator('#p-te_quar .ks-fehler').all_text_contents()
             defekte_sichtbar = defekte == 0 or (
@@ -696,6 +1327,8 @@ class Probe:
     def fenster_chips(self, page, h):
         dom_ladezeit = self.laden(page)
         actual, expected = page.locator('.mdl').count(), fenster_erwartet(h)
+        top5 = self.startseite_top5(page, h)
+        details = self.detailseiten_vollstaendig(page, h)
         ladezeit = page.evaluate('performance.getEntriesByType("navigation")[0].loadEventEnd/1000')
         rows = page.evaluate('''() => {
           document.querySelectorAll('.ber').forEach(n=>n.open=true);
@@ -713,8 +1346,9 @@ class Probe:
             return {id:m.id,offen,fokus,tab,ruecktab,zu:!m.classList.contains('open'),zurueck:document.activeElement===a};
           });}''')
         self.speichern('P-145', 'fenster.json', rows)
-        self.ergebnis('P-145', actual == expected and all(r.get('offen') and r.get('zu') for r in rows),
-            {'N_F': actual, 'N_erwartet': expected, 'ladezeit_s': ladezeit,
+        self.ergebnis('P-145', actual == expected and all(r.get('offen') and r.get('zu') for r in rows)
+            and all(b['ok'] for b in top5.values()) and all(b['ok'] for b in details.values()),
+            {'N_F': actual, 'N_erwartet': expected, 'top5': top5, 'details': details, 'ladezeit_s': ladezeit,
              'dynamisches_dom_bereit_s': dom_ladezeit,
              'hinweis': 'load misst das HTML-Skelett; dynamisches DOM separat gemessen'},
             [] if ladezeit <= 5 else [f'§8 BAUCH: load {ladezeit} s > 5 s'])
@@ -951,17 +1585,8 @@ cfg = json.load(open(os.environ['KS_HERZ_ATTRAPPE'], encoding='utf-8'))
 rolle, a = sys.argv[1], sys.argv[2:]
 with open(os.environ['KS_HERZ_ATTRAPPE'] + '.aufrufe', 'a', encoding='utf-8') as log:
     log.write(json.dumps([rolle, *a]) + '\\n')
-if rolle == 'gh':
-    if cfg.get('schlaeft'):
-        time.sleep(cfg['schlaeft'])
-    if cfg.get('gh_exit'):
-        print('Attrappe: gh scheitert', file=sys.stderr); raise SystemExit(cfg['gh_exit'])
-    if a[0] == 'api':
-        print(json.dumps({'total_count': len(cfg['runner']), 'runners': cfg['runner']}))
-    else:
-        print(json.dumps(cfg['wartend']))
-else:
-    print(json.dumps({'id': 'x', 'ok': True, 'result': {'messages': cfg['postfach']}}))
+assert rolle == 'orca', 'Nur Postfach-Lesung erlaubt'
+print(json.dumps({'id': 'x', 'ok': True, 'result': {'messages': cfg['postfach']}}))
 '''
 
     def herz_fall(self, name, ordner, cfg, zeilen=None, *, roh=None, mtime_alter=None, orca_fehlt=False):
@@ -986,8 +1611,18 @@ else:
                 os.utime(prot, (t, t))
         elif prot.exists():
             prot.unlink()
+        # Dauer-Stempel statt externer Rechnerliste; ausschliesslich eigener Probeordner.
+        from herzschlag_dauer import STEMPEL_NAME
+        status = cfg.get('dauer_status', 'online')
+        stempel = ablage / STEMPEL_NAME
+        if status != 'fehlt':
+            zeit = (datetime.now(timezone.utc) - timedelta(seconds=120 if status == 'veraltet' else 0)).isoformat()
+            self.ce.json_schreiben(stempel, {'schema': 1, 'eintraege': {
+                'zeit': zeit if status != 'unlesbar' else 'kaputt', 'pid': 1234,
+                'letzter_kommentar_id': None}})
+        elif stempel.exists():
+            stempel.unlink()
         neu = {'KS_HERZ_ATTRAPPE': str(konfig), 'KS_ABLAGE_ORDNER': str(ablage),
-               'KS_GH_BIN': json.dumps([sys.executable, str(skript), 'gh']),
                'KS_ORCA_BIN': str(ordner / 'orca-gibt-es-nicht.exe') if orca_fehlt
                               else json.dumps([sys.executable, str(skript), 'orca'])}
         alt = {k: os.environ.get(k) for k in neu}
@@ -1029,8 +1664,7 @@ else:
               erzeugt:n.dataset.erzeugt||null,rot:n.classList.contains('ks-rot'),
               text:n.textContent.replace(/\\s+/g,' ').trim(),alter:n.querySelector('.ks-alter')?.textContent||null,
               rotzeilen:[...n.querySelectorAll('.ks-fehler')].map(e=>e.textContent.replace(/\\s+/g,' ').trim()),
-              laufzeiten:[...n.querySelectorAll('.ks-laufalter')].map(e=>({zeit:e.dataset.laufzeit,text:e.textContent.trim()})),
-              runner:[...n.querySelectorAll('li')].map(e=>e.textContent.replace(/\\s+/g,' ').trim())})''')
+              laufzeiten:[...n.querySelectorAll('.ks-laufalter')].map(e=>({zeit:e.dataset.laufzeit,text:e.textContent.trim()}))})''')
             uebernommen = (wert['erzeugt'] == h['erzeugt_um']) if h['erzeugt_um'] is not None else (marke is None or marke in wert['text'])
             if uebernommen and wert['zustand'] == h['zustand'] and (h['erzeugt_um'] is None or wert['alter']):
                 break
@@ -1063,12 +1697,6 @@ else:
                         'orca_quelle': 'PATH', 'ergebnis': erg, 'grund': None, 'sitzung': sitzung,
                         'verzug_s': verzug if erg == 'gesendet' else None}
 
-            def runner(status='online', busy=False, label='ks-herzschlag', name='ks-herzschlag'):
-                return {'name': name, 'status': status, 'busy': busy, 'labels': [{'name': label}]}
-
-            def lauf(vor):
-                return {'databaseId': 1, 'createdAt': iso(vor), 'status': 'queued', 'url': 'u'}
-
             def url(z):
                 return f"https://github.com/Hans-Henschel/kalter-stern/issues/{z['ticket']}#issuecomment-{z['kommentar_id']}"
 
@@ -1081,7 +1709,7 @@ else:
                 return [zeile(vor=ab - 100 * i, ticket=str(100 + i), kid=str(9000 + i), sitzung=f'S-{i}') for i in range(5)]
 
             fuenf = fuenf_zeilen()
-            gesund = {'runner': [runner()], 'wartend': [], 'postfach': [post(z) for z in fuenf]}
+            gesund = {'postfach': [post(z) for z in fuenf]}
             z0 = fuenf[0]
             kaputt = (json.dumps(fuenf[0]) + '\n{kaputt\n' + ''.join(json.dumps(z) + '\n' for z in fuenf[1:])).encode('utf-8')
             halb = (''.join(json.dumps(z) + '\n' for z in fuenf) + '{"zeit": "halb').encode('utf-8')
@@ -1093,24 +1721,19 @@ else:
             # (Fallname, Konfiguration, Protokollzeilen, Optionen, Prüfung(Hülle, DOM)) in der Reihenfolge des Plans §8 P-Herzschlag.
             faelle = [
                 ('d2-datei-fehlt', gesund, None, {}, lambda h, d: h['zustand'] == 'ok' and h['daten']['protokoll']['vorhanden'] is False
-                    and 'Protokoll fehlt (' in d['text'] and 'ks-herzschlag: online' in d['text'] and 'noch keine Zeilen' not in d['text']
+                    and 'Protokoll fehlt (' in d['text'] and 'Dauerprozess: online' in d['text'] and 'noch keine Zeilen' not in d['text']
                     and any(r.startswith('Protokoll fehlt') for r in d['rotzeilen'])),
                 ('d2-datei-leer', gesund, [], {}, lambda h, d: h['daten']['protokoll']['zeilen'] == 0 and 'noch keine Zeilen' in d['text']
                     and 'Protokoll fehlt' not in d['text']),
-                ('d3-100-jung', dict(gesund, wartend=[lauf(60)] * 100), fuenf, {}, lambda h, d: 'mindestens 100 wartend, gekürzt' in d['text']
-                    and 'ältester gelesener' in d['text'] and d['ausfall'] == 'true' and len([a for a in self.herz_aufrufe if a[0] == 'gh']) == 2),
-                ('d3-100-alt', dict(gesund, wartend=[lauf(13 * 3600)] + [lauf(60)] * 99), fuenf, {}, lambda h, d: 'mindestens 100 wartend, gekürzt' in d['text'] and d['ausfall'] == 'true'),
-                ('d3-99-jung', dict(gesund, wartend=[lauf(60)] * 99), fuenf, {}, lambda h, d: d['ausfall'] == 'false' and 'gekürzt' not in d['text']),
                 ('d4a-endzeile-jung', gesund, None, {'roh': halb, 'mtime_alter': 10},
                     lambda h, d: h['daten']['protokoll']['unlesbar'] == 0 and h['daten']['protokoll']['endzeile_unvollstaendig_seit_s'] is None and rot_keine(d)),
                 ('d4c-endzeile-alt', gesund, None, {'roh': halb, 'mtime_alter': 300},
                     lambda h, d: h['daten']['protokoll']['unlesbar'] == 0 and any('unvollständig seit' in r for r in d['rotzeilen'])),
                 ('d4b-beschaedigt', gesund, None, {'roh': kaputt},
                     lambda h, d: h['zustand'] == 'ok' and h['daten']['protokoll']['unlesbar'] == 1 and 'unlesbare Protokollzeilen: 1' in d['rotzeilen']),
-                ('d7-status-unbekannt', dict(gesund, runner=[runner('unbekannt')]), fuenf, {}, lambda h, d: h['daten']['runner'][0]['status'] == 'unbekannt' and d['ausfall'] == 'true'),
-                ('d7-status-ausserhalb', dict(gesund, runner=[runner('merkwuerdig')]), fuenf, {}, lambda h, d: h['daten']['runner'][0]['status'] == 'unbekannt' and d['ausfall'] == 'true'),
-                ('d7-gemischt', dict(gesund, runner=[runner(), runner('offline', name='zweiter')]), fuenf, {}, lambda h, d: len(h['daten']['runner']) == 2
-                    and 'ks-herzschlag: online' in d['text'] and 'zweiter: offline' in d['text'] and d['ausfall'] == 'true'),
+                ('dauer-veraltet', dict(gesund, dauer_status='veraltet'), fuenf, {}, lambda h, d: h['daten']['dauer']['status'] == 'veraltet' and d['ausfall'] == 'true'),
+                ('dauer-fehlt', dict(gesund, dauer_status='fehlt'), fuenf, {}, lambda h, d: h['daten']['dauer']['status'] == 'fehlt' and d['ausfall'] == 'true'),
+                ('dauer-unlesbar', dict(gesund, dauer_status='unlesbar'), fuenf, {}, lambda h, d: h['daten']['dauer']['status'] == 'unlesbar' and d['ausfall'] == 'true'),
                 ('d8-1-angekommen', gesund, fuenf, {}, lambda h, d: 'angekommen 5 von 5 · gelesen 5' in d['text'] and rot_keine(d) and d['ausfall'] == 'false'),
                 ('d8-2-nicht-im-postfach', dict(gesund, postfach=gesund['postfach'][:4]), fuenf, {},
                     lambda h, d: 'angekommen 4 von 5' in d['text'] and 'nicht prüfbar (nicht im Postfach): 1' in d['text'] and rot_keine(d)),
@@ -1123,8 +1746,6 @@ else:
                 ('d8-2c2-fehler-neben-erfolg', gesund, fuenf_zeilen(7200) + [zeile('fehler', vor=600, ticket='321')], {},
                     lambda h, d: 'angekommen 5 von 5' in d['text'] and any(r.startswith('nicht zugestellt: 1 (fehler)') and '#321' in r for r in d['rotzeilen'])),
                 ('d8-2c3-keine-sitzung-neutral', gesund, fuenf + [zeile('keine_sitzung', vor=600)], {}, lambda h, d: 'ohne Sitzung: 1 (3 h)' in d['text'] and rot_keine(d)),
-                ('d8-2c4-vormerkung-plus-gesendet', gesund, fuenf + [zeile('vormerkung_fehler', vor=400), zeile('gesendet', vor=399, ticket='100', kid='9000', sitzung='S-0')], {},
-                    lambda h, d: 'Vormerkung gescheitert: 1 (3 h)' in d['text'] and rot_keine(d)),
                 ('d8-2d-keine-zustellung-24h', gesund, [zeile(vor=25 * 3600)], {}, lambda h, d: 'keine Zustellung in 24 h – Empfang nicht geprüft' in d['text'] and rot_keine(d)),
                 ('d8-2e-ohne-zustellmarke-alt', dict(gesund, postfach=[post(z0, vor=400, geliefert=False)] + gesund['postfach'][1:]), fuenf, {},
                     lambda h, d: any('im Postfach, nicht zugestellt: #100' in r for r in d['rotzeilen'])),
@@ -1144,39 +1765,19 @@ else:
                     lambda h, d: 'nicht prüfbar (an Lauf adressiert): 1' in d['text'] and rot_keine(d)),
                 ('d8-4-orca-fehlt', gesund, fuenf, {'orca_fehlt': True},
                     lambda h, d: h['zustand'] == 'ok' and 'Empfang nicht prüfbar:' in d['text'] and rot_keine(d) and '5 versendet' in d['text']),
-                ('e-kein-runner', dict(gesund, runner=[runner(label='anderes')]), fuenf, {}, lambda h, d: h['daten']['runner'] == [] and d['ausfall'] == 'true'),
-                ('e-runner-offline', dict(gesund, runner=[runner('offline')]), fuenf, {}, lambda h, d: 'ks-herzschlag: offline' in d['text'] and d['ausfall'] == 'true'),
-                ('e-12h-1min', dict(gesund, wartend=[lauf(12 * 3600 + 60)]), fuenf, {}, lambda h, d: d['ausfall'] == 'true'),
-                ('e-11h-59min', dict(gesund, wartend=[lauf(11 * 3600 + 3540)]), fuenf, {}, lambda h, d: d['ausfall'] == 'false'),
                 ('e-eintrag-30h', gesund, [zeile(vor=30 * 3600)], {}, lambda h, d: d['ausfall'] == 'false' and rot_keine(d)),
             ]
             return {'faelle': faelle, 'gesund': gesund, 'fuenf': fuenf, 'kaputt': kaputt}
 
         ergebnisse = []
 
-        def ausfall_mit_guter_zahl(name, art_text, cfg_aus):
-            """(d)/(d5): erst ein guter Sammler-Lauf im selben Fallordner, danach der Ausfall; letzte gute Zahl bleibt."""
-            frisch = bauen()
-            gut = self.herz_fall(name + '-gut', basis / name, frisch['gesund'], frisch['fuenf'])
-            beginn = time.monotonic()
-            aus = self.herz_fall(name, basis / name, dict(frisch['gesund'], **cfg_aus), frisch['fuenf'])
-            dauer = time.monotonic() - beginn
-            dom = self.herz_dom(page, aus)
-            ok = (gut['zustand'] == 'ok' and aus['zustand'] == 'ausgefallen' and aus['fehler']['art'] == 'exit' and art_text in aus['fehler']['text']
-                  and aus['daten'] == gut['daten'] and aus['erzeugt_um'] == gut['erzeugt_um']
-                  and f"Quelle ausgefallen: exit · Exit 1: FEHLER: {art_text}" in dom['text']
-                  and 'ks-herzschlag: online' in dom['text'] and dom['alter'] is not None
-                  and abs(minuten(dom['alter']) - (datetime.now(timezone.utc) - datetime.fromisoformat(gut['erzeugt_um'])).total_seconds() / 60) <= 2
-                  and set(dom['andere_rot']) == andere_vorher)
-            return {'fall': name, 'ok': ok, 'zustand': aus['zustand'], 'dauer_s': dauer, 'alter_dom': dom['alter'], 'dom': dom}
         try:
-            ergebnisse.append(ausfall_mit_guter_zahl('d-gh-exit-mit-letzter-guter-zahl', 'gh api endet mit 1', {'gh_exit': 1}))
-            ergebnisse.append(ausfall_mit_guter_zahl('d5-haengt-mit-letzter-guter-zahl', 'gh api ohne Antwort nach 30 s', {'schlaeft': 75}))
             for nr in range(len(bauen()['faelle'])):
                 name, cfg, zeilen, opt, pruefung = bauen()['faelle'][nr]
                 h = self.herz_fall(name, basis / name, cfg, zeilen, **opt)
                 dom = self.herz_dom(page, h)
-                ergebnisse.append({'fall': name, 'ok': bool(pruefung(h, dom)), 'zustand': h['zustand'], 'dom': dom})
+                ergebnisse.append({'fall': name, 'ok': bool(pruefung(h, dom)) and set(dom['andere_rot']) == andere_vorher,
+                                   'zustand': h['zustand'], 'dom': dom})
             # (d4b) Quelle `ok` auch im zweiten Lauf bei dauerhaft beschädigter Zeile.
             frisch = bauen()
             zweiter = self.herz_fall('d4b-zweiter-lauf', basis / 'd4b-beschaedigt', frisch['gesund'], None, roh=frisch['kaputt'])
@@ -1210,16 +1811,16 @@ else:
         return {'fall': 'd8-4-orca-dauer', 'ok': max(dauern) < 8, 'dauer_s': dauern}
 
     PLANFAELLE = {
-        'd': 'd-gh-exit-mit-letzter-guter-zahl', 'd2': 'd2-datei-fehlt, d2-datei-leer', 'd3': 'd3-100-jung, d3-100-alt, d3-99-jung',
+        'd2': 'd2-datei-fehlt, d2-datei-leer',
         'd4a': 'd4a-endzeile-jung', 'd4b': 'd4b-beschaedigt, d4b-zweiter-lauf', 'd4c': 'd4c-endzeile-alt',
-        'd5': 'd5-haengt-mit-letzter-guter-zahl', 'd7': 'd7-status-unbekannt, d7-status-ausserhalb, d7-gemischt',
+        'dauer': 'dauer-veraltet, dauer-fehlt, dauer-unlesbar',
         'd8-1': 'd8-1-angekommen', 'd8-2': 'd8-2-nicht-im-postfach', 'd8-2b': 'd8-2b-fenster-deckt-nicht',
         'd8-2c': 'd8-2c-unzugestellt-3h, d8-2c-unzugestellt-aelter-3h', 'd8-2c2': 'd8-2c2-fehler-neben-erfolg',
-        'd8-2c3': 'd8-2c3-keine-sitzung-neutral', 'd8-2c4': 'd8-2c4-vormerkung-plus-gesendet', 'd8-2d': 'd8-2d-keine-zustellung-24h',
+        'd8-2c3': 'd8-2c3-keine-sitzung-neutral', 'd8-2d': 'd8-2d-keine-zustellung-24h',
         'd8-2e': 'd8-2e-ohne-zustellmarke-alt, d8-2e-offen-jung-ab-created_at', 'd8-2f': 'd8-2f-ungelesen',
         'd8-2g': 'd8-2g-url-praefix', 'd8-2h': 'd8-2h-id-nur-im-vorschautext', 'd8-2i': 'd8-2i-zwei-treffer',
         'd8-2j': 'd8-2j-andere-sitzung', 'd8-2k': 'd8-2k-nur-run-adresse', 'd8-4': 'd8-4-orca-fehlt, d8-4-orca-dauer',
-        'e': 'e-kein-runner, e-runner-offline, e-12h-1min, e-11h-59min, e-eintrag-30h', 'a-c': 'a-c-echt (echter Sammler-Lauf A–B)',
+        'e': 'e-eintrag-30h', 'a-c': 'a-c-echt (echter Sammler-Lauf A–B)',
     }
 
     @staticmethod
@@ -1248,44 +1849,22 @@ else:
                 'verspaetet': sum(z['ergebnis'] == 'gesendet' and (z.get('verzug_s') or 0) > 120 for z in frisch)}
 
     def herz_unabhaengig(self):
-        """Eine unabhängige Lesung: Runner (dieselbe vollständige Lesung `Leser.liste`), `lage`, Protokoll.
-
-        `lage` scheitert oder liefert keine auswertbare Zeile -> Grund statt Zahl (nie als 0 gewertet).
-        """
+        """Unabhängige Lesung von `lage` und Protokoll; lage-Fehler sind keine Zahlen."""
         import herzschlag as hz
-        import worker_runner as wr
         jetzt = datetime.now(timezone.utc)
-
-        def gh(*x):
-            return subprocess.run(['gh', *x], capture_output=True, text=True, encoding='utf-8', check=True,
-                                  **verborgen_kwargs()).stdout
-        runner = [(r['name'], r['status'] if r['status'] in ('online', 'offline') else 'unbekannt', r['busy'])
-                  for r in wr.Leser(gh, jetzt).liste('repos/{owner}/{repo}/actions/runners', 'runners')
-                  if 'ks-herzschlag' in wr.labels(r)]
         p = subprocess.run([sys.executable, 'scripts/herzschlag.py', 'lage'], cwd=ROOT, capture_output=True,
                            text=True, encoding='utf-8', **verborgen_kwargs())
-        treffer = re.search(r'^Wartende Laeufe: (keine|\d+)', p.stdout, re.M)
-        wartend, aeltester, grund = None, None, None
+        grund = None
         if p.returncode != 0:
             grund = f'`herzschlag.py lage` Exit {p.returncode}: {(p.stderr or p.stdout).strip()[:200]}'
-        elif not treffer:
-            grund = '`herzschlag.py lage` ohne auswertbare Zeile „Wartende Laeufe:“'
-        else:
-            wartend = 0 if treffer[1] == 'keine' else int(treffer[1])
-            if wartend:
-                zeiten = re.findall(r'^\s+\S+ h \| (\S+) \|', p.stdout, re.M)
-                if not zeiten:
-                    grund = '`herzschlag.py lage` nennt Läufe ohne lesbares createdAt'
-                else:
-                    aeltester = jetzt.timestamp() - min(datetime.fromisoformat(z.replace('Z', '+00:00')).timestamp() for z in zeiten)
-        return {'jetzt': jetzt.timestamp(), 'runner': runner, 'wartend': wartend, 'aeltester_s': aeltester, 'lage_grund': grund,
+        return {'jetzt': jetzt.timestamp(), 'lage_grund': grund,
                 'protokoll': self.herz_protokoll_unabhaengig(hz._protokoll_pfad(), jetzt.timestamp())}
 
     def herz_echt(self, page, huellen):
         """(a)-(c) mit V13-Klammer A–Sammler–B: unabhängige Lesung vor und nach dem Lauf der echten Quelle.
 
         Stabil (A = B, sonst Wiederholung, höchstens 3) muss die Hülle UND der DOM der Kachel feldweise gleich sein:
-        Runner (Status, busy), Warteschlange (Zahl, ältester innerhalb 120 s, Leerfall), Protokoll (Zeilen, letzter
+        Protokoll (Zeilen, letzter
         Eintrag, letzter Versand mit Verzug, Zählung je Ergebnis, verspätet) und der Alterstext beider Zeilen.
         """
         versuche = []
@@ -1305,8 +1884,7 @@ else:
             if a['lage_grund'] or b['lage_grund']:
                 versuch['nicht_auswertbar'] = a['lage_grund'] or b['lage_grund']
                 continue
-            stabil = (a['runner'] == b['runner'] and a['wartend'] == b['wartend']
-                      and a['protokoll']['zeilen'] == b['protokoll']['zeilen']
+            stabil = (a['protokoll']['zeilen'] == b['protokoll']['zeilen']
                       and a['protokoll']['zaehlung'] == b['protokoll']['zaehlung'])
             if not stabil:
                 versuch['instabil'] = True
@@ -1320,13 +1898,6 @@ else:
                 return abs(minuten(eintrag['text']) - soll_min) <= 2
 
             felder = {
-                'runner_huelle': [(r['name'], r['status'], r['busy']) for r in h['runner']] == a['runner'],
-                'runner_dom': dom['runner'][:len(a['runner'])] == [f"{r[0]}: {r[1]}, {'busy' if r[2] else 'frei'}" for r in a['runner']],
-                'wartend_huelle': h['wartende']['anzahl'] == a['wartend'],
-                'wartend_dom': (('keine wartenden' in dom['text']) if a['wartend'] == 0
-                                else (f"{a['wartend']} wartend" in dom['text'] or f"mindestens {a['wartend']} wartend" in dom['text'])),
-                'aeltester': (h['wartende']['aeltester_s'] is None and a['wartend'] == 0)
-                             or (a['aeltester_s'] is not None and abs(h['wartende']['aeltester_s'] - a['aeltester_s']) <= V2),
                 'zeilen': pq['zeilen'] == pa['zeilen'] and pq['unlesbar'] == pa['unlesbar'],
                 'letzter_eintrag': (pq['letzter_eintrag'] is None) == (pa['letzter'] is None)
                                    and (pa['letzter'] is None or abs(datetime.fromisoformat(pq['letzter_eintrag']).timestamp() - pa['letzter']) < 0.01),
@@ -1344,7 +1915,7 @@ else:
                 return {'fall': 'a-c-echt', 'ok': True, 'versuche': n, 'felder': felder}
         grund = next((v['nicht_auswertbar'] for v in reversed(versuche) if 'nicht_auswertbar' in v), None)
         if grund is None and all(v.get('instabil') for v in versuche):
-            grund = 'V13: nach drei Klammern kein stabiles A = B (Runner, Warteschlange oder Protokoll wechselten)'
+            grund = 'V13: nach drei Klammern kein stabiles A = B (Protokoll wechselte)'
         letzter = versuche[-1]
         return {'fall': 'a-c-echt', 'ok': False, 'nicht_auswertbar': grund, 'versuche': len(versuche),
                 'felder': letzter.get('felder'), 'letzter_versuch': {k: v for k, v in letzter.items() if k != 'dom'}}
@@ -1420,7 +1991,10 @@ else:
         ende = time.monotonic() + V2
         while True:
             self.laden(page)
-            wert = page.locator('#p-te_mut').evaluate('''n=>({zustand:n.dataset.zustand,ausfall:n.dataset.dienstAusfall||null,
+            # W8: Tabellen-/Verlaufsvertrag auf Details, Ausfallisolation
+            # weiterhin auf der unveränderten Startseite prüfen.
+            with self.detailseite(page, 'te_mut') as detail:
+                wert = detail.locator('#p-te_mut').evaluate('''n=>({zustand:n.dataset.zustand,ausfall:n.dataset.dienstAusfall||null,
               erzeugt:n.dataset.erzeugt||null,rot:n.classList.contains('ks-rot'),
               text:n.textContent.replace(/\\s+/g,' ').trim(),alter:n.querySelector('.ks-alter')?.textContent||null,
               rotzeilen:[...n.querySelectorAll('.ks-fehler')].map(e=>e.textContent.replace(/\\s+/g,' ').trim()),
@@ -1565,10 +2139,17 @@ else:
         mit derselben Funktion `z5_funde` über beide Python-Dateien wiederholt (Fundstellen im Beleg).
         """
         quelle = quelle_text if quelle_text is not None else (ROOT / 'scripts/cockpit_quellen.py').read_text(encoding='utf-8')
-        code = ' '.join(z for z in quelle[quelle.index('MUTATION_GH_SEKUNDEN = '):quelle.index('LESER = {')].splitlines()
-                        if not z.lstrip().startswith('#'))
+        # K3/E: der Prüfbereich gehört zur Mutation, nicht zu nachfolgenden
+        # Quellen. AST-Ende statt 'alles bis LESER' verhindert Fremd-Treffer,
+        # ohne Schwellen-/Schreibmuster im Mutations-Leser auszunehmen.
+        import ast
+        funktion = next(n for n in ast.parse(quelle).body
+                        if isinstance(n, ast.FunctionDef) and n.name == 'mutation_trend')
+        block = '\n'.join(quelle.splitlines()[:funktion.end_lineno])
+        block = block[block.index('MUTATION_GH_SEKUNDEN = '):]
+        code = ' '.join(z for z in block.splitlines() if not z.lstrip().startswith('#'))
         yml = yml_text if yml_text is not None else (ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8')
-        anfang = yml.find('{{ if eq $id "te_mut" }}')
+        anfang = yml.find('{{ if and $detail (eq $id "te_mut") }}')
         ende = yml.find('{{/* E18', anfang) if anfang >= 0 else -1
         baustein = yml[anfang:ende] if anfang >= 0 and ende > anfang else ''
         merkmal = '<table class="tbl dense">' in baustein and 'ks-mutation-trend.yml' in baustein
@@ -1721,7 +2302,7 @@ else:
     }
 
     def ausfall_halte(self, page):
-        """D13: ht_tafel ist ein Hinweis, kein letzter Messwert mit Alter."""
+        """W9-A: halte-Ausfall betrifft Zahlen/Zeilen, nicht die eigene Tafel-Quelle."""
         pfad = self.ziel / 'assets/daten/halte.json'
         original = json.loads(pfad.read_text(encoding='utf-8'))
         try:
@@ -1730,25 +2311,25 @@ else:
             ende = time.monotonic() + V2  # E219/V2: 120 s Übernahme, wie f7/f8.
             while True:
                 self.laden(page)
-                # glance.yml:60,65: eigener Hinweis ohne data-quelle="halte";
-                # andere Halte-Widgets belegen seine Übernahme nicht.
+                # W9-A/R3: ht_tafel liest tafel.json und halte als Subrequest.
+                # Nur dessen nolese-Kasten belegt die Übernahme; Tafel-Stand
+                # und Tafel-Alter dürfen bei einem halte-Ausfall weiterleben.
                 tafel = page.locator('#p-ht_tafel').evaluate('''n=>{
-                const h=n.querySelector('.ks-fehler'), ref=document.createElement('span');
-                ref.style.color='var(--bad)';n.appendChild(ref);
-                const rot=!!h&&!!getComputedStyle(ref).getPropertyValue('--bad').trim()
-                    &&getComputedStyle(h).color===getComputedStyle(ref).color;
-                ref.remove();return ({rot:rot, text:n.textContent,
-                hinweis:n.querySelector('.ks-fehler')?.textContent,
-                alter:n.querySelectorAll('.ks-alter').length,
-                letzte:n.querySelectorAll('[data-erzeugt]').length + Number(n.hasAttribute('data-erzeugt'))});}''')
-                if (tafel['rot'] and tafel['hinweis'] is not None
-                        and 'Grundstellung nicht lesbar' in tafel['hinweis']):
+                const h=[...n.querySelectorAll('.nolese')].find(
+                    h=>h.textContent.includes('Zum Abhaken nicht lesbar'));
+                return ({nolese:!!h, hinweis:h?h.textContent:null,
+                zaehler:n.querySelectorAll('.ks-tafel-zaehler').length,
+                zeilen:n.querySelectorAll('.ks-abhaken').length,
+                alter:n.querySelectorAll('.ks-tafel-zaehler .ks-alter').length,
+                letzte:n.querySelectorAll('.ks-tafel-zaehler[data-erzeugt]').length});}''')
+                if (tafel['nolese'] and tafel['hinweis'] is not None
+                        and 'Zum Abhaken nicht lesbar' in tafel['hinweis']):
                     break
                 if time.monotonic() >= ende:
                     raise ValueError('V8: Halte-Ausfall nicht übernommen')
-            ok = (tafel['rot'] and tafel['hinweis'] is not None
-                  and 'Grundstellung nicht lesbar' in tafel['hinweis']
-                  and 'Grundstellung:' not in tafel['text'] and 'Fest an:' not in tafel['text']
+            ok = (tafel['nolese'] and tafel['hinweis'] is not None
+                  and 'Zum Abhaken nicht lesbar' in tafel['hinweis']
+                  and tafel['zaehler'] == 0 and tafel['zeilen'] == 0
                   and tafel['alter'] == 0 and tafel['letzte'] == 0)
             row = {'fall': 'ht_tafel', 'ok': ok, 'kacheln': [], 'tafel': tafel}
             self.speichern('P-Ausfall', 'ht_tafel.json', row)
@@ -1849,7 +2430,7 @@ raise SystemExit(cq.main([sys.argv[1], *sys.argv[3:]]))
 
     # Quellen, die nachweislich kein gh aufrufen (Quelltext von cockpit_quellen.py gelesen); jede andere, auch eine neue,
     # zählt als gh-Quelle: ein Lauf ohne ihre Hülle ist unvollständig (Audit R3, vorher feste Liste ohne herzschlag, mutation_trend).
-    KEIN_GH = ('routinen', 'tests_quarantaene', 'system', 'leistung', 'graph', 'modelle', 'hooks_skripte')
+    KEIN_GH = ('routinen', 'tests_quarantaene', 'system', 'leistung', 'graph', 'modelle', 'hooks_skripte', 'modell_hinweise')
 
     @classmethod
     def gh_quellen(cls):
@@ -1924,6 +2505,12 @@ raise SystemExit(cq.main([sys.argv[1], *sys.argv[3:]]))
                         self.herzschlag(page, h)
                     if 'P-Mutation' in ausgewaehlt:
                         self.mutation(page, h)
+                    if 'P-Hinweise' in ausgewaehlt:
+                        self.hinweise(page)
+                    if 'P-LB' in ausgewaehlt:
+                        self.bereich1(page)
+                    if 'P-Routinen' in ausgewaehlt:
+                        self.routinen(page)
                     if ausgewaehlt & {'P-145','P-Esc','P-Chip','P-Reload','P-Browser'}:
                         try:
                             chip = self.fenster_chips(page,h)
@@ -1935,6 +2522,998 @@ raise SystemExit(cq.main([sys.argv[1], *sys.argv[3:]]))
                                     self.offen(k,str(exc))
                 finally:
                     br.close()
+
+    def bereich1(self, page):
+        """11.15.9: eigene stabile Klammer, niemals fehlende Messung als Gruen."""
+        from collections import Counter
+        k = 'P-LB'
+        try:
+            for n in range(1, V13 + 1):
+                a = self.direkt(f'LB-A{n}')
+                h = self.sammler(f'LB-sammler{n}')
+                b = self.direkt(f'LB-B{n}')
+                quellen = ('halte', 'halte_tickets', 'wartende', 'wiedervorlagen')
+                if any(isinstance(d[q], dict) for d in (a, b) for q in quellen):
+                    raise ValueError('Messweg fehlt: direkte Quelle/Ticket-Zustaende nicht lesbar')
+                if all(a[q] == b[q] for q in quellen):
+                    break
+            else:
+                raise ValueError('Messweg fehlt: V13 nach drei Klammern kein stabiles A=B')
+            for q in ('halte', 'wartende', 'wiedervorlagen'):
+                if h[q]['zustand'] != 'ok' or h[q]['daten'] is None:
+                    raise ValueError('Messweg fehlt: Quelle ' + q + ' nicht ok')
+            d = h['halte']['daten']
+            offen = halte_nicht_geschlossen(self.cq.halte_parse(a['halte']), a['halte_tickets'])
+            zeilen = offen['handgriffe'] + offen['protokolle']
+            zahlen = {'w_kpi': len(json.loads(a['wartende'])),
+                      'h_kpi': len(offen['handgriffe']), 'hp_kpi': len(offen['protokolle']),
+                      'wv_kpi': sum(e['art'] == 'review_faellig' for e in json.loads(a['wiedervorlagen'])['eintraege'])}
+            page.set_viewport_size({'width': 1600, 'height': 3400})
+            self.laden(page)
+            page.evaluate("document.querySelectorAll('.ber').forEach(n=>n.open=true)")
+            ist = page.evaluate('''() => {
+              const text=n=>n.textContent.trim().replace(/\\s+/g,' ');
+              const r=n=>n.getBoundingClientRect();
+              const sichtbar=n=>r(n).width>0 && r(n).height>0 && getComputedStyle(n).visibility==='visible';
+              const out={};
+              for(const id of ['w_kpi','h_kpi','hp_kpi','wv_kpi','w_tab','hg_tab','hz_prot','wv_tab','hz_halt','hz_alter','wv_art']) {
+                const p=document.querySelector('#p-'+id), pr=r(p);
+                const cells=[...p.querySelectorAll('.b1-zelle')];
+                const bars=[...p.querySelectorAll('.balken')];
+                const num=p.querySelector('.big.num');
+                out[id]={zahl:num?text(num):null, text:text(p),
+                  kaesten:[...p.querySelectorAll('.facts .num')].map(text),
+                  rows:[...p.querySelectorAll('tbody tr')].map(n=>[...n.cells].map(c=>c.querySelectorAll('.pill').length?[...c.querySelectorAll('.pill')].map(text).join(' '):text(c))),
+                  tickets:[...p.querySelectorAll('tbody tr td:first-child a')].map(n=>Number(text(n).match(/\\d+/)[0])),
+                  alter_hinweise:[...p.querySelectorAll('p.b1-dim')].filter(sichtbar).map(text),
+                  balken:bars.filter(sichtbar).map(n=>[text(n.querySelector('.balken-label')),Number(text(n.querySelector('.num')))]),
+                  geometrie:{hoehe:pr.height,breite:pr.width,x:pr.x,y:pr.y,span:getComputedStyle(p.closest('.ks-widget')).gridColumnStart},
+                  zellen:cells.length, verlaeufe:cells.filter(n=>n.scrollHeight>n.clientHeight).length,
+                  fehler:cells.filter(n=>r(n).height>36.01 || getComputedStyle(n).textOverflow==='ellipsis' || getComputedStyle(n.parentElement).textOverflow==='ellipsis' || r(n).right>pr.right+1 || r(n).left<pr.left-1).map(text),
+                  fenster:p.querySelectorAll('.mdl,a.mo').length,
+                  mechanik:bars.map(n=>{const f=n.querySelector('.spur .fuellung');
+                    return {klassen:!!n.closest('.verteilung') && !!n.querySelector('.balken-label') && !!f,
+                      farbe:f&&getComputedStyle(f).backgroundColor,schrift:getComputedStyle(n).fontSize,
+                      hoehe:r(n).height-parseFloat(getComputedStyle(n).paddingTop)-parseFloat(getComputedStyle(n).paddingBottom)-parseFloat(getComputedStyle(n).borderTopWidth)-parseFloat(getComputedStyle(n).borderBottomWidth),spur:r(n.querySelector('.spur')).height};})};
+              }
+              const t=document.querySelector('#p-te_ci .balken'),f=t&&t.querySelector('.fuellung');
+              return {kacheln:out,fenster:document.querySelectorAll('.mdl').length,
+                bereich:r(document.querySelector('#g1')).height,
+                referenz:t?{farbe:getComputedStyle(f).backgroundColor,schrift:getComputedStyle(t).fontSize,
+                  hoehe:r(t).height-parseFloat(getComputedStyle(t).paddingTop)-parseFloat(getComputedStyle(t).paddingBottom)-parseFloat(getComputedStyle(t).borderTopWidth)-parseFloat(getComputedStyle(t).borderBottomWidth),spur:r(t.querySelector('.spur')).height}:null,
+                info:getComputedStyle(document.documentElement).getPropertyValue('--info').trim()};
+            }''')
+            dom = ist['kacheln']
+            checks = {f'zahl-{i}': dom[i]['zahl'] == str(v) for i, v in zahlen.items()}
+            checks['offene-zeilen'] = dom['hz_halt']['kaesten'] == [str(len(zeilen))]
+            alter = [z['alter_tage'] for z in zeilen if z['alter_tage'] is not None]
+            checks['aelteste'] = dom['hz_alter']['kaesten'] == ([f'{max(alter)} Tage'] if alter else ['Alter unbekannt'])
+            for liste, ident, juengste in [('handgriffe', 'hg_tab', False), ('protokolle', 'hz_prot', True)]:
+                def rang(z, juengste=juengste):
+                    tage = z['alter_tage']
+                    return (tage is None, (tage if juengste else -tage) if tage is not None else 0, z['nr'])
+                soll = [z['nr'] for z in sorted(offen[liste], key=rang)[:5]]
+                checks[ident] = dom[ident]['tickets'] == soll
+            halt = Counter(z['halt'] for z in offen['protokolle'])
+            halt_ist = {wort.split(' · ')[0]: zahl for wort, zahl in dom['hz_halt']['balken']}
+            checks['halt'] = halt_ist == dict(halt, Handgriffe=len(offen['handgriffe']))
+            checks['halt-summe'] = sum(halt_ist.values()) == len(zeilen)
+            baender = [('heute', 0, 0), ('1 Tag', 1, 1), ('2–3 Tage', 2, 3), ('4–7 Tage', 4, 7),
+                       ('8–14 Tage', 8, 14), ('15–21 Tage', 15, 21), ('22 Tage und älter', 22, float('inf'))]
+            stufen = [[name, sum(lo <= t <= hi for t in alter)] for name, lo, hi in baender]
+            checks['stufen'] = dom['hz_alter']['balken'] == stufen
+            # P-LB(c) prueft die Anzeige gegen sich UND die unabhaengige Quelle:
+            # kein Soll+Soll-Vergleich, der einen verschwundenen Hinweis verschweigt.
+            hinweise = dom['hz_alter']['alter_hinweise']
+            unbekannt = (re.fullmatch(r'(\d+) Zeilen mit unbekanntem Alter', hinweise[0])
+                         if len(hinweise) == 1 else None)
+            unbekannt_ist = int(unbekannt[1]) if unbekannt else (0 if not hinweise else None)
+            gesamt = dom['hz_halt']['kaesten']
+            gesamt_ist = int(gesamt[0]) if len(gesamt) == 1 and re.fullmatch(r'\d+', gesamt[0]) else None
+            stufen_summe = sum(v for _, v in dom['hz_alter']['balken'])
+            checks['stufen-summe'] = (len(dom['hz_alter']['balken']) == 7
+                and unbekannt_ist is not None and gesamt_ist is not None
+                and unbekannt_ist == len(zeilen) - len(alter)
+                and stufen_summe + unbekannt_ist == gesamt_ist)
+            gruende = {}
+            if not checks['stufen-summe']:
+                gruende['stufen-summe'] = (f'Anzeige widerspruechlich: Stufen {stufen_summe}, '
+                    f'angezeigtes unbekanntes Alter {unbekannt_ist} (Hinweise: {hinweise!r}), '
+                    f'angezeigte offene Zeilen {gesamt_ist}; '
+                    f'Quelle: {len(zeilen) - len(alter)} unbekannt, {len(zeilen)} offen.')
+            w, wv = h['wartende']['daten'], h['wiedervorlagen']['daten']
+            w_rows = sorted(w['eintraege'], key=lambda z: -(z['alter_tage'] or 0))[:5]
+            checks['wartende'] = dom['w_tab']['tickets'] == [z['nr'] for z in w_rows]
+            def lesetext(text):
+                text = re.sub(r'\[([^\]]+)\]\([^)]*\)', r'\1', str(text))
+                text = re.sub(r'(^|\s)#{2,6}\s*', r'\1', text.replace('**', '').replace('`', ''))
+                return dom_text(text)
+            w_soll = [[f"#{z['nr']} ↗", lesetext(z['titel']), lesetext(z['frage']),
+                       ' '.join(m for m in z['marken'] if m != 'wartet-auf-hans'),
+                       f"{z['alter_tage']} Tage" if z['alter_tage'] is not None else 'Alter unbekannt'] for z in w_rows]
+            checks['wartende-zeilen'] = dom['w_tab']['rows'] == w_soll if w_soll else 'Keine Einträge im Schnappschuss.' in dom['w_tab']['text']
+            wv_alter = wv['laengste_ueberfaelligkeit_tage']
+            wv_alter_text = f'längste {wv_alter} Tage fällig' if wv_alter is not None else 'kein Alter bekannt'
+            checks['wv-kpi-unterzeile'] = f"von {wv['gesamt']} geparkten Einträgen · {wv_alter_text}" in dom['wv_kpi']['text']
+            wv_rows = sorted(wv['eintraege'], key=lambda z: -z['tage_ueber'])[:5]
+            def datum(z):
+                return datetime.strptime(z['review'], '%Y-%m-%d').strftime('%d.%m.%Y') if z['review'] else 'Quelle fehlt: Review-Datum'
+            erwartet = [[z['id'], datum(z), f"{z['tage_ueber']} Tage", re.split(r'[/\\\\]', z['datei'])[-1],
+                          'Zeile ' + (str(z['zeile']) if z['zeile'] is not None else ''),
+                          z['ausloeser'].removeprefix('⏸ Auslöser: ') if z['ausloeser'] else 'Quelle fehlt: Auslöser'] for z in wv_rows]
+            erwartet = [[lesetext(wert) for wert in row] for row in erwartet]
+            checks['wiedervorlagen-zeilen'] = (dom['wv_tab']['rows'] == erwartet if erwartet else 'Keine Einträge im Schnappschuss.' in dom['wv_tab']['text'])
+            checks['herkunft'] = dom['wv_art']['kaesten'] == [str(wv['nach_quelle'][q]) for q in ('bauplan', 'ticket', 'register')]
+            woerter = {'review_faellig': 'Review-Datum erreicht', 'review_fehlt': 'Review-Datum fehlt',
+                       'ausloeser_fehlt': 'Auslöser fehlt', 'review_unlesbar': 'Review-Datum unlesbar',
+                       'messweg_fehlt': 'Messweg fehlt', 'messweg_unlesbar': 'Messweg unlesbar', 'messweg_ungemessen': 'Messweg ungemessen'}
+            checks['befunde'] = dom['wv_art']['balken'] == [[woerter[q], v] for q, v in wv['nach_art'].items()]
+            checks['befund-kopf'] = f"Befund-Art ({sum(wv['nach_art'].values())} Befunde bei {wv['gesamt']} geparkten Einträgen)" in dom['wv_art']['text']
+            checks['tabellen-geometrie'] = all(not dom[i]['fehler'] for i in ('w_tab', 'hg_tab', 'hz_prot', 'wv_tab'))
+            checks['spannen'] = all(dom[i]['geometrie']['span'] == 'span 6' for i in ('w_tab', 'hg_tab', 'hz_prot'))
+            checks['balken-spannen'] = all(dom[i]['geometrie']['span'] == 'span 3' for i in ('hz_halt', 'hz_alter'))
+            checks['wv-verhaeltnis'] = abs(dom['wv_tab']['geometrie']['breite'] - 2 * dom['wv_art']['geometrie']['breite']) <= 1
+            for links, rechts in [('hz_halt', 'hz_alter'), ('wv_tab', 'wv_art')]:
+                l, r = dom[links]['geometrie'], dom[rechts]['geometrie']
+                checks['paar-' + links] = abs(l['hoehe'] - r['hoehe']) <= 1 and abs(l['y'] - r['y']) <= 1 and l['x'] < r['x']
+            alter_s = {q: (datetime.now(UTC) - datetime.fromisoformat(h[q]['erzeugt_um'])).total_seconds() for q in ('halte', 'wartende', 'wiedervorlagen')}
+            checks['frische'] = all(0 <= v <= 28 * 60 for v in alter_s.values()) and d['ticketzustand_fehler'] is None
+            checks['fenster'] = ist['fenster'] == fenster_erwartet(h) and all(dom[i]['fenster'] == 0 for i in ('hg_tab', 'hz_prot', 'wv_tab'))
+            # Farbe gegen berechnetes --info (nicht gegen te_ci-Nth-child-Farbe).
+            info = page.evaluate('''() => {const n=document.createElement('span');n.style.color='var(--info)';document.body.append(n);const c=getComputedStyle(n).color;n.remove();return c;}''')
+            ref = ist['referenz']
+            if ref is None:
+                self.speichern(k, 'teilmessung.json', ist)
+                raise ValueError('Referenz-Balken te_ci fehlt fuer die Gestaltungs-Messung')
+            checks['mechanik'] = all(m['klassen'] and m['farbe'] == info and all(abs(m[z] - ref[z]) <= 1 for z in ('hoehe', 'spur')) and m['schrift'] == ref['schrift'] for i in ('hz_halt', 'hz_alter', 'wv_art') for m in dom[i]['mechanik'])
+            css = (ROOT / 'tools/cockpit/assets/cockpit.css').read_text(encoding='utf-8')
+            neu = css.split('/* E22', 1)[-1]
+            checks['namensraum'] = not re.search(r'\.(?:c2|mono|num|k)(?![\w-])|mo_hinweis', neu)
+            self.ergebnis(k, all(checks.values()), {'ok': all(checks.values()),
+                'gruende': gruende, 'checks': checks, 'dom': ist, 'alter_s': alter_s,
+                'zahlen_soll': zahlen, 'stufen_soll': stufen, 'w_zeilen_soll': w_soll, 'wv_zeilen_soll': erwartet,
+                'hoehenanker': {'entwurf': 2273, 'ist_vorher': 2072, 'abweichung_entwurf': ist['bereich'] / 2273 - 1,
+                                'mehr_als_15_prozent': abs(ist['bereich'] / 2273 - 1) > .15}})
+        except (OSError, ValueError, KeyError, TypeError, self.pw_error) as exc:
+            self.offen(k, 'Messweg fehlt: ' + str(exc))
+
+    def hinweise_dom(self, page, huelle):
+        """E19: erst die vom echten Sammler publizierte Huelle im Browser lesen."""
+        ende = time.monotonic() + V2
+        while True:
+            self.laden(page)
+            page.locator('#p-mo_hinweis').evaluate("n=>{n.closest('.ber').open=true}")
+            kompakt = page.locator('#p-mo_hinweis').evaluate(r'''n=>({
+              erzeugt:n.dataset.erzeugt||null,hoehe:n.getBoundingClientRect().height,
+              zeilen:[...n.querySelectorAll('.balken.mh-zeile')].map(r=>({
+                name:r.querySelector('.balken-label').textContent.trim(),
+                farbe:[...r.querySelector('.fuellung').classList].find(c=>c.startsWith('mh-')),
+                zahl:r.querySelector('.num').textContent.trim(),tipp:r.title})),
+              gruppen:[...n.querySelectorAll('.mh-titel')].map(r=>r.textContent.trim()),
+              kennzahlen:[...n.querySelectorAll('.facts.kennzahlen .k b')].map(r=>r.textContent.trim()),
+              legende:[...n.querySelectorAll('.mh-farben>span,.mh-achse,.mh-zaehlzeile')].map(r=>r.textContent.replace(/\s+/g,' ').trim()).join(' · ')||null})''')
+            with self.detailseite(page, 'mo_hinweis') as detail:
+                wert = detail.locator('#p-mo_hinweis').evaluate(r'''n=>({
+                  zustand:n.dataset.zustand, erzeugt:n.dataset.erzeugt||null,
+                  rot:n.classList.contains('ks-rot'), text:n.textContent.replace(/\s+/g,' ').trim(),
+                  zeilen:[...n.querySelectorAll('.ks-modell-paare>li')].map(r=>({
+                    kopf:r.querySelector('span').textContent.replace(/\s+/g,' ').trim(),
+                    fach:r.querySelector('small').textContent.replace(/\s+/g,' ').trim()})),
+                  alter:n.querySelector('.ks-laufalter')?.textContent||null,
+                  lauf:n.querySelector('[data-laufzeit]')?.dataset.laufzeit||null,
+                  warn:!!n.querySelector('.warn>.ks-laufalter'),
+                  anzahl:n.querySelector('.facts b.num')?.textContent.trim()||null,
+                  links:[...n.querySelectorAll('a[href]')].map(a=>a.href).filter(h=>!h.startsWith(location.origin))})''')
+            if (wert['zustand'] == huelle['zustand'] and wert['erzeugt'] == huelle['erzeugt_um']
+                    and kompakt['erzeugt'] == huelle['erzeugt_um']
+                    and (huelle['daten'] is None or wert['lauf'] == huelle['daten']['lauf_um'])):
+                wert['kompakt'] = kompakt
+                return wert
+            if time.monotonic() >= ende:
+                raise ValueError('V8: Hinweis-Huelle nicht im Probe-DOM uebernommen')
+            time.sleep(POLL)
+
+    def hinweise(self, page):
+        """P-Hinweise 11.12(a)-(i); (j) erst nach Landung, (k) Router nach 24 h.
+
+        Ausschliesslich die Probe-Ablage veraendern. Dauer/Bytes sind Messwerte,
+        keine neuen Abbruchgrenzen (5 s / 64 KB sind Messbefund-Soll aus (h)).
+        """
+        import ast
+
+        import ablage_zustand
+        import modell_hinweise as mh
+
+        k = 'P-Hinweise'
+        original = self.ziel / 'assets/daten/modell_hinweise.json'
+        gesichert = original.read_bytes() if original.exists() else None
+        echte_datei = Path(ablage_zustand.pfad(mh.DATEI))
+        if not echte_datei.is_file():
+            self.offen(k, '11.12(a): echte Hinweis-Datei fehlt; keine Attrappe als Gleichheitsbeleg')
+            return
+        roh = echte_datei.read_bytes()
+        eintraege = json.loads(roh)['eintraege']
+        probe_ablage = self.ziel / 'hinweise-ablage'
+        probe_ablage.mkdir(parents=True, exist_ok=True)
+        datei = probe_ablage / mh.DATEI
+        datei.write_bytes(roh)
+        alt = self.env.get('KS_ABLAGE_ORDNER')
+        messung = {'j': 'offen: gruener Workflow-Lauf nach Landung',
+                   'k': 'offen: Router misst mindestens 24 h echten Takt nach Landung'}
+
+        def sammeln(name):
+            self.aufruf([sys.executable, 'scripts/cockpit_erzeuger.py', 'modell_hinweise'], k, name)
+            return json.loads(original.read_text(encoding='utf-8'))
+
+        def nachbarn():
+            return page.locator('.teil:not(#p-mo_hinweis)').evaluate_all(
+                'ns=>Object.fromEntries(ns.map(n=>[n.dataset.id,n.classList.contains("ks-rot")]))')
+
+        def sollzeilen(daten):
+            # (l) Unabhängige Nachrechnung aus Ablage-Rohdaten, nicht aus Quell-Sätzen.
+            auswahl, paare, namen, arten = [], {}, {}, {}
+            woerter = {'pruefer-audit': 'Audit-Prüfung', 'pruefer-plan': 'Plan-Prüfung',
+                       'kontra': 'Kontra-Prüfung', 'treue': 'Treue-Prüfung', 'pruefer': 'Prüfung'}
+            # Auch graue und zu kleine Zellen bestimmen Eindeutigkeit und Art-Suffix.
+            for z in daten['zellen']:
+                namen.setdefault(z['rolle'], {})[z['modell']] = z['modell'].rsplit('/', 1)[-1]
+                arten.setdefault(z['rolle'], set()).add(z['aufgabenart'])
+            for h in daten['hinweise']:
+                auswahl.extend(mh._zeilen(dict(daten, hinweise=[h]), {h['modell']}, h['engine_rolle'], ''))
+                rolle, art = h['rolle'], h['aufgabenart']
+                for g in h['gegen']:
+                    selbst = dict(h, quote=h['k'] / h['n'])
+                    s, w = (g, selbst) if h['art'] == 'abfall' else (selbst, g)
+                    paare.setdefault((rolle, art, s['modell'], w['modell']), (s, w))
+            zeilen = []
+            for r in dict.fromkeys(h['rolle'] for h in daten['hinweise']):
+                ns = namen[r]
+                for (rolle, art, _, _), (s, w) in paare.items():
+                    if rolle != r:
+                        continue
+                    # Eigener Code: Endteil -> Anbieter/Endteil -> voller Pfad.
+                    kandidat = {n: '/'.join((n.split('/')[0], ende)) if '/' in n else n
+                                for n, ende in ns.items()}
+                    anzeige = {}
+                    for n, ende in ns.items():
+                        if sum(v == ende for v in ns.values()) == 1:
+                            anzeige[n] = ende
+                        elif sum(v == kandidat[n] for v in kandidat.values()) == 1:
+                            anzeige[n] = kandidat[n]
+                        else:
+                            anzeige[n] = n
+                    sn, wn = [anzeige[m['modell']] for m in (s, w)]
+                    p, q = s['quote'] * 100, w['quote'] * 100
+                    stellen = 1 if f'{p:.0f}' == f'{q:.0f}' else 0
+                    wort = woerter.get(r, r) + (f' ({art})' if len(arten[r]) > 1 else '')
+                    zeilen.append({'kopf': f'{wort}: {sn} wurde öfter bestätigt als {wn} '
+                        f'({p:.{stellen}f} % gegen {q:.{stellen}f} % bestätigte Funde).',
+                        'fach': f'schwächer: {mh._quote(w)} · stärker: {mh._quote(s)}'})
+            return zeilen, auswahl
+
+        try:
+            # (g)/(h): echte Datei lesen, nicht die Probe-Kopie als Echtheitsbeleg.
+            self.env.pop('KS_ABLAGE_ORDNER', None)
+            laeufe = [sammeln('echt-' + str(n)) for n in range(5)]  # 11.12(h): genau 5.
+            messung['g'] = {'ok': echte_datei.read_bytes() == roh,
+                            'lauf_um': eintraege['lauf_um']}
+            gut = laeufe[-1]
+            messung['h'] = {'ok': all(h['zustand'] == 'ok' for h in laeufe),
+                            'dauer_s': [h['dauer_s'] for h in laeufe],
+                            'max_dauer_s': max(h['dauer_s'] for h in laeufe),
+                            'bytes': original.stat().st_size}
+            if not messung['h']['ok']:
+                self.speichern(k, 'teilmessungen.json', messung)
+                self.offen(k, 'Echte Hinweis-Quelle nicht ok, siehe teilmessungen.json')
+                return
+            dom = self.hinweise_dom(page, gut)
+            zeilen, auswahl = sollzeilen(eintraege)
+            vorbehalt = ('Fassungen und Aufgaben nicht herausgerechnet. Auswahl-Verzerrung: '
+                        'nur beanstandete Fälle, verschiedene Aufgaben; Vorschlag zum Hinsehen, kein Urteil.')
+            messung['a'] = {'ok': (dom['zeilen'] == zeilen and dom['lauf'] == eintraege['lauf_um']
+                and gut['daten']['anzahl'] == len(eintraege['hinweise'])
+                and gut['daten']['anzahl_paare'] == len(zeilen)
+                and dom['anzahl'] == str(len(zeilen))
+                and f'Fenster {eintraege["von"]} bis {eintraege["bis"]}' in dom['text']
+                and all(vorbehalt in z for z in auswahl) and vorbehalt in dom['text']),
+                'dom': dom, 'soll': zeilen, 'auswahl_zeilen': auswahl}
+            # A3: kompakte Modellzeilen unabhängig aus Datei-Zellen vergleichen.
+            import math
+            from fractions import Fraction
+            gezeigt = [z for z in eintraege['zellen'] if z['n'] >= eintraege['min_faelle']]
+            gezeigt.sort(key=lambda z: (z['rolle'], z['aufgabenart'], -Fraction(z['k'], z['n']), z['modell']))
+            soll_zahlen = [f"{z['k']/z['n']*100:.0f} % · {z['k']}/{z['n']}" for z in gezeigt]
+            kompakt = dom['kompakt']
+            def farbe(z):
+                ps = [p for p in gut['daten']['paare'] if (p['rolle'], p['aufgabenart']) == (z['rolle'], z['aufgabenart'])]
+                s = any(p['staerker']['modell'] == z['modell'] for p in ps)
+                w = any(p['schwaecher']['modell'] == z['modell'] for p in ps)
+                return 'mh-je' if s and w else 'mh-st' if s else 'mh-sc' if w else 'mh-gr'
+
+            modellgleich = ([z['zahl'] for z in kompakt['zeilen']] == soll_zahlen
+                and all(z['modell'] in r['tipp'] and r['farbe'] == farbe(z)
+                        for z, r in zip(gezeigt, kompakt['zeilen'], strict=True)))
+            quoten = [z['k']/z['n']*100 for z in gezeigt] or [0]
+            lo, hi = min(quoten), max(quoten)
+            spanne = f'{lo:.0f}' + (f'–{hi:.0f}' if lo != hi else '') + ' %'
+            soll_kaesten = [str(len(zeilen)), str(len({(z['rolle'], z['aufgabenart']) for z in gezeigt})), spanne]
+            # 11.14.4: gemeinsame Achse exakt aus gezeigten Zellen, nie Quell-Kennzahl.
+            q = min((Fraction(z['k'] * 100, z['n']) for z in gezeigt), default=Fraction(0))
+            achse = max(0, min(90, 10 * math.ceil(q / 10) - 10))
+            soll_legende = ('nur stärker · nur schwächer · je nach Paar · kein deutlicher Unterschied · '
+                f'Balken: {achse} % bis 100 % bestätigt · '
+                f'{len(eintraege["zellen"]) - len(gezeigt)} weitere Modelle '
+                f'mit unter {eintraege["min_faelle"]} Fällen → Detail-Seite')
+            legendegleich = kompakt['legende'] == soll_legende
+            messung['a'].update(achse_ab_soll=achse, legende_soll=soll_legende,
+                                legende_ok=legendegleich)
+            if not legendegleich:
+                messung['a']['grund'] = ('11.14.4: Legende/gemeinsame Achse weicht von Zellen ab; '
+                    f'erwartet {soll_legende!r}, gelesen {kompakt["legende"]!r}')
+            messung['a']['ok'] = (messung['a']['ok'] and modellgleich
+                and kompakt['kennzahlen'] == soll_kaesten and legendegleich)
+            messung['l'] = {'ok': dom['zeilen'] == zeilen and modellgleich,
+                            'paare': len(zeilen), 'modellzeilen_soll': soll_zahlen,
+                            'kompakt': kompakt, 'quelle': 'unabhängig aus Hinweis-Datei, §11.14.4/5'}
+            messung['m'] = {'ok': len(kompakt['zeilen']) == len(gezeigt) and kompakt['hoehe'] > 0,
+                            'zeilen': len(kompakt['zeilen']), 'hoehe_px': kompakt['hoehe'],
+                            'quelle': '11.14.4: 705 px bei 19 Zeilen/3 Gruppen, BAUCH; keine Höhengrenze'}
+            # (b)/(i): nur in der Probe-Ablage umbenennen, vorher guten Lauf setzen.
+            self.env['KS_ABLAGE_ORDNER'] = str(probe_ablage)
+            gut = sammeln('probe-gut')
+            self.hinweise_dom(page, gut)
+            vorher = nachbarn()
+            weg = datei.with_suffix('.weg')
+            datei.rename(weg)
+            try:
+                fehler = sammeln('probe-fehlt')
+                ausfall = self.hinweise_dom(page, fehler)
+                nachher = nachbarn()
+            finally:
+                weg.rename(datei)
+            wieder = sammeln('probe-zurueck')
+            gesund = self.hinweise_dom(page, wieder)
+            messung['b'] = {'ok': (fehler['zustand'] == 'ausgefallen' and ausfall['rot']
+                and 'Quelle ausgefallen: exit' in ausfall['text']
+                and 'modell_hinweise.json fehlt' in ausfall['text'] and bool(ausfall['alter'])
+                and fehler['daten'] == gut['daten'] and fehler['erzeugt_um'] == gut['erzeugt_um']
+                and ausfall['zeilen'] == zeilen and wieder['zustand'] == 'ok' and not gesund['rot']),
+                'ausfall': ausfall, 'wieder': gesund}
+            messung['i'] = {'ok': vorher == nachher, 'vorher': vorher, 'nachher': nachher}
+            # (c): echte Browser-Uhr, keine Test-Uhr; 47/49 h gemaess 11.12(c).
+            farben = []
+            for stunden in (47, 49):
+                d = dict(eintraege, lauf_um=(datetime.now(UTC) - timedelta(hours=stunden)).isoformat())
+                datei.write_text(json.dumps({'schema': 1, 'eintraege': d}), encoding='utf-8')
+                h = sammeln('alter-' + str(stunden))
+                wert = self.hinweise_dom(page, h)
+                farben.append({'stunden': stunden, 'dom': wert,
+                               'ok': wert['warn'] == (stunden == 49)
+                                     and wert['alter'] == f'vor {stunden} h 0 min'})
+            messung['c'] = {'ok': all(f['ok'] for f in farben), 'faelle': farben}
+            self.laden(page)
+            zahlen = {'bereiche': page.locator('.ber').count(), 'teile': page.locator('.teil').count()}
+            self.laden(page, 'mein-dashboard')
+            page.wait_for_function("document.querySelectorAll('.chip').length===57", timeout=V2 * 1000)
+            zahlen['chips'] = page.locator('.chip').count()
+            self.laden(page)
+            messung['d'] = {'ok': zahlen == {'bereiche': 12, 'teile': 57, 'chips': 57}, **zahlen}
+            links = []
+            for url in dom['links']:
+                try:
+                    with urlopen(url, timeout=V2) as antwort:
+                        links.append({'url': url, 'status': antwort.status, 'ok': 200 <= antwort.status < 400})
+                except (URLError, OSError) as exc:
+                    links.append({'url': url, 'ok': False, 'nicht_messbar': str(exc)})
+            messung['e'] = {'ok': len(links) == 3 and all(l['ok'] for l in links), 'links': links}
+            quelle = (ROOT / 'scripts/cockpit_quellen.py').read_text(encoding='utf-8')
+            funktion = next(n for n in ast.parse(quelle).body if isinstance(n, ast.FunctionDef) and n.name == 'modell_hinweise')
+            code = ast.get_source_segment(quelle, funktion)
+            yml = (ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8')
+            start = yml.index('{{ if eq $id "mo_hinweis" }}', yml.index('{{ if eq $id "mo_hinweis" }}') + 1)
+            block = yml[start:yml.index('{{/* E20:', start)]
+            muster = r'fetch\s*\(|\bPOST\b|\bDELETE\b|<button\b|<form\b|\.write_|\bschreibe\b|\baendere\b'
+            funde = re.findall(muster, code + '\n' + block, re.IGNORECASE)
+            messung['f'] = {'ok': not funde, 'funde': funde,
+                            'quelle_zeile': funktion.lineno, 'kachel_zeile': yml[:start].count('\n') + 1}
+            self.speichern(k, 'teilmessungen.json', messung)
+            befunde = []
+            if messung['h']['max_dauer_s'] >= 5 or messung['h']['bytes'] >= 64 * 1024:
+                befunde.append('11.12(h) BAUCH: Dauer >= 5 s oder Huelle >= 64 KB')
+            # Fehlender Dienst ist keine erfolgreiche Linkpruefung.
+            if not messung['e']['ok']:
+                self.offen(k, '11.12(e) Links nicht vollstaendig messbar/erreichbar; Einzelmessungen in teilmessungen.json')
+            else:
+                self.ergebnis(k, all(messung[b]['ok'] for b in 'abcdefghilm'), messung, befunde)
+        finally:
+            if alt is None:
+                self.env.pop('KS_ABLAGE_ORDNER', None)
+            else:
+                self.env['KS_ABLAGE_ORDNER'] = alt
+            if gesichert is not None:
+                self.ce.atomar(original, gesichert.decode('utf-8'))
+            self.laden(page)
+
+    @staticmethod
+    def routinen_statisch(yml_text=None, quelle_text=None):
+        """P-Routinen (k): 0 Schreibmuster/Zahlenvergleiche, alle Routinen-Helfer.
+
+        AST statt fester Zeilenausschnitt: auch spaeter angehaengte Helfer
+        zaehlen mit. Zahlenvergleiche werden konservativ vollstaendig gemeldet;
+        V6-Abholalter liegt ausserhalb dieser zwei Daten-Bausteine.
+        """
+        import ast
+        quelle = quelle_text if quelle_text is not None else (ROOT / 'scripts/cockpit_quellen.py').read_text(encoding='utf-8')
+        yml = yml_text if yml_text is not None else (ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8')
+        funktionen = [n for n in ast.parse(quelle).body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                      and (n.name == 'routinen' or n.name.startswith('_routinen_'))]
+        if not any(n.name == 'routinen' for n in funktionen) or not any(n.name.startswith('_routinen_') for n in funktionen):
+            raise ValueError('Routinen-Quelltext nicht vollstaendig ausgeschnitten')
+        bausteine = {}
+        for ident in ('ro_alle', 'ro_nachholen'):
+            start = yml.index('{{ if eq $id "' + ident + '" }}')
+            # Die naechste id-Bedingung beendet den jeweiligen Daten-Baustein,
+            # nicht ein inneres end einer Schleife oder Farb-Bedingung.
+            ende = yml.index('{{ if eq $id "', start + len('{{ if eq $id "'))
+            bausteine[ident] = yml[start:ende]
+            if 'daten.' not in bausteine[ident]:
+                raise ValueError('Routinen-Baustein ohne Daten: ' + ident)
+        schreib, schwellen = [], []
+        muster = (r'\bStart-ScheduledTask\b', r'\bRegister-ScheduledTask\b',
+                  r'\bgh\s+workflow\s+run\b', r'\borca\s+automations\s+(?:create|update|run|delete)\b',
+                  r'\.(?:write_text|write_bytes|unlink|remove|rmdir)\s*\(')
+        for node in funktionen:
+            # Kommentare fallen im AST weg; konstante Texte werden konservativ
+            # mitgezaehlt, auch argv-Listen statt einem Shell-String.
+            texte = [n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+            code = ast.unparse(node)
+            inhalt = code + '\n' + ' '.join(texte)
+            for pattern in muster:
+                schreib.extend(node.name + ': ' + m.group() for m in re.finditer(pattern, inhalt, re.I))
+            for n in ast.walk(node):
+                if isinstance(n, ast.Compare) and any(isinstance(c, ast.Constant) and type(c.value) in (int, float)
+                                                     for c in ast.walk(n)):
+                    schwellen.append(node.name + ': ' + ast.unparse(n))
+        for ident, text in bausteine.items():
+            for pattern in muster:
+                schreib.extend(ident + ': ' + m.group() for m in re.finditer(pattern, text, re.I))
+            for action in re.findall(r'{{(.*?)}}', text, re.S):
+                # Zahlen in Feldnamen/String-Literalen sind keine Schwellen.
+                code = re.sub(r'"[^"\\]*(?:\\.[^"\\]*)*"', '""', action)
+                if re.search(r'\b(?:eq|ne|gt|ge|lt|le)\b', code) and re.search(r'(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])', code):
+                    schwellen.append(ident + ': ' + action.strip())
+        # Hart-Kriterium 0 aus §8(k); jeder Treffer verfehlt, kein BAUCH-Limit.
+        treffer = len(schreib) + len(schwellen)
+        return dict(ok=treffer == 0, treffer=treffer, schreibmuster=schreib,
+                    schwellen=schwellen, funktionen=[n.name for n in funktionen],
+                    bausteine={k: len(v) for k, v in bausteine.items()})
+
+    def routinen(self, page):
+        """P-Routinen: echter Karten-/Sammler-/DOM-Pfad, fehlende Betriebsbelege laut."""
+        k = 'P-Routinen'
+        karte_cmd = [sys.executable, 'scripts/routinen_karte.py']
+        tafel_cmd = [sys.executable, 'scripts/worker_tafel.py', 'lage', '--json']
+        try:
+            a = json.loads(self.aufruf(karte_cmd, k, 'karte-A'))
+            tafel_a = json.loads(self.aufruf(tafel_cmd, k, 'tafel-A'))
+            # V31: erster Lauf darf Alt-Huelle verwerfen, zweiter muss lesbar sein.
+            cmd = [sys.executable, 'scripts/cockpit_erzeuger.py', 'routinen']
+            self.aufruf(cmd, k, 'sammler-1')
+            self.aufruf(cmd, k, 'sammler-2')
+            b = json.loads(self.aufruf(karte_cmd, k, 'karte-B'))
+            tafel_b = json.loads(self.aufruf(tafel_cmd, k, 'tafel-B'))
+            def stabil(karte):
+                # P-Routinen (a): nur diese zwei wandernden Angaben ausblenden.
+                return {**karte, 'routinen': None if karte['routinen'] is None else [
+                    {name: wert for name, wert in r.items() if name not in (
+                        'nächster_lauf', 'kosten_usd_7d')} for r in karte['routinen']]}
+            # seit wandert im Kartenprozess ebenfalls; die Termine bleiben erhalten.
+            aa, bb = stabil(a), stabil(b)
+            aa.pop('seit', None); bb.pop('seit', None)
+            if aa != bb or tafel_a != tafel_b:
+                self.offen(k, 'V13: Karte/Tafel zwischen A und B geaendert; erneut messen')
+                return
+            huelle = json.loads((self.ziel / 'assets/daten/routinen.json').read_text(encoding='utf-8'))
+            self.ce.schema_pruefen('routinen', huelle['daten'])
+            d = huelle['daten']
+            self.laden(page)
+            daten_rows = d['alle_routinen']
+            dom_rows = self.ro_alle_zeilen(page, 'ns=>ns.map(n=>[...n.cells].map(c=>c.textContent.trim()))')
+            nachholen = page.locator('#p-ro_nachholen').text_content().strip()
+            ids = [r['id'] for r in daten_rows]
+            messung = dict(huelle=huelle, dom=dom_rows, nachholen=nachholen,
+                           grenzen='Attrappen pruefen keinen echten geschlossenen Orca-Status und keine echte gh-Last')
+            ok = huelle['zustand'] == 'ok' and len(ids) == len(set(ids)) and len(dom_rows) == len(daten_rows)
+            # Jede sichtbare Spalte direkt mit der Huelle vergleichen (kein Ersatz-DOM).
+            felder = ('welt', 'name', 'bot', 'takt', 'zustand', 'ergebnis',
+                      'naechster_lauf', 'letzter_lauf', 'dauer_ms', 'grund')
+            for row, dom in zip(daten_rows, dom_rows):
+                erwartet = [str(row[f]) if row[f] is not None else '–' for f in felder]
+                if row['dauer_ms'] is not None:
+                    erwartet[8] = f'{row["dauer_ms"] / 1000:.0f} s'
+                ok = ok and dom == erwartet
+            if a['routinen'] is None:
+                ok = ok and d['nachholen_7d'] is None and '7 Tage: nicht messbar' in nachholen
+            else:
+                counts = {z: sum(t['zustand'] == z for r in a['routinen'] if 'termine' in r
+                                 for t in r['termine']) for z in (
+                                 'puenktlich', 'nachgeholt', 'uebersprungen', 'fehlgeschlagen', 'nicht_messbar')}
+                unbewertbar = [f'{r["name"]}: {r["grund"]}' for r in a['routinen'] if 'termine' not in r]
+                if unbewertbar:
+                    # M15/M12: bekannte Termine separat nachzaehlen; unbekannte
+                    # Termin-Anzahl bleibt null, niemals eine vermeintliche 0.
+                    ok = ok and d['nachholen_7d'] is None and d['orca_grund'] == (
+                        '7-Tage-Zählung unvollständig: ' + '; '.join(unbewertbar))
+                    ok = ok and '7 Tage: nicht messbar' in nachholen
+                else:
+                    ok = ok and d['nachholen_7d'] == counts
+                messung['zaehlung_unabhaengig'] = counts
+            from worker_tafel import zeitplan_lesen
+            plan = zeitplan_lesen()
+            weg2 = self.routinen_weg2(page, a, d, plan)
+            messung['weg2_karte'] = weg2
+            ok = ok and weg2['ok']
+            soll = self.routinen_soll(a, plan)
+            # M16 / P-Routinen (c): die Karte selbst kann Wecker/Inventar
+            # unterschlagen. Deshalb den Rohbestand unabhaengig davon lesen.
+            bestand = self.routinen_bestand()
+            orca_rows = [r for r in daten_rows if r['welt'] == 'orca']
+            aussen_ids = [r['id'] for r in daten_rows if r['welt'] != 'orca'
+                          and r['zustand'] != 'unbekannte Aufgabe']
+            unbekannt = sum(r['zustand'] == 'unbekannte Aufgabe' for r in daten_rows if r['welt'] != 'orca')
+            anzahl_soll = bestand['orca'] + len(bestand['ausserhalb']) + unbekannt
+            ok = ok and len(orca_rows) == bestand['orca'] and sorted(aussen_ids) == sorted(bestand['ausserhalb'])
+            ok = ok and len(dom_rows) == anzahl_soll
+            messung['vollstaendigkeit'] = dict(karte=len(soll), daten=len(daten_rows), dom=len(dom_rows),
+                bestand=bestand, unbekannte_aufgaben=unbekannt, soll=anzahl_soll)
+            vergleichsfelder = ('welt', 'name', 'takt', 'zustand', 'ergebnis',
+                                'naechster_lauf', 'letzter_lauf', 'dauer_ms', 'grund')
+            ist = [{f: row[f] for f in vergleichsfelder} for row in daten_rows]
+            messung['quellen_soll'] = soll
+            ok = ok and len(dom_rows) == len(soll) and ist == soll
+            messung['A'] = a
+            messung['faelle'] = self.routinen_faelle(page, tafel_a)
+            messung['haenger'] = self.routinen_haenger(page, tafel_a)
+            ok = ok and messung['haenger']['ok'] and set(messung['faelle']) == ROUTINEN_FAELLE and all(
+                fall['ok'] for fall in messung['faelle'].values())
+            messung['statisch'] = self.routinen_statisch()
+            ok = ok and messung['statisch']['ok']
+            # Keine schein-gruene Gesamtabnahme: diese Betriebswege sind separat zu messen.
+            self.ergebnis(k, ok, messung, [
+                'Offen: P-Routinen (h/i) dreifache Quell-Dauer und getrennte gh-Last unter Ruhe',
+                'Offen: P-Routinen (j/m) echter Takt-PATH und Konfigurations-Neulesen ohne Neustart',
+                'Messweg fehlt: P-Routinen (n) echtes orca status --json bei von Hans geschlossener App'])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            self.offen(k, 'Konsumenten-Pfad nicht auswertbar: ' + str(exc))
+
+    @staticmethod
+    def ro_meld_detail_warten(detail, soll):
+        """Eigener Detail-Cache: erst die Huelle der gelesenen Startkachel lesen."""
+        ende = time.monotonic() + V2
+        while detail.locator('#p-ro_meld').get_attribute('data-erzeugt') != soll:
+            if time.monotonic() >= ende:
+                raise ValueError('Meldungs-Hülle nicht auf der Detail-Seite angekommen')
+            time.sleep(POLL)
+            detail.reload(wait_until='load', timeout=V2 * 1000)
+            detail.locator('#p-ro_meld').wait_for(state='attached', timeout=V2 * 1000)
+
+    @staticmethod
+    def ro_meld_nachgeholt(page):
+        """E21 an W8: die Nachgeholt-Liste teilt auf der Startseite das Top-5-Budget; vollständig steht sie auf der Detail-Seite.
+
+        Nach der G1-Verdichtung (cockpit.js) liegt jede Liste als .datenblock mit Label .mini vor.
+        """
+        soll = page.locator('#p-ro_meld').get_attribute('data-erzeugt')
+        detail = page.context.browser.new_page()
+        try:
+            basis = urlsplit(page.url)
+            detail.goto(basis.scheme + '://' + basis.netloc + '/ro_meld-detail', wait_until='load', timeout=V2 * 1000)
+            detail.locator('#p-ro_meld').wait_for(state='attached', timeout=V2 * 1000)
+            Probe.ro_meld_detail_warten(detail, soll)
+            return detail.locator('#p-ro_meld .facts > div, #p-ro_meld .datenblock').evaluate_all('''ns=>ns
+                .filter(n=>n.querySelector(':scope > span')?.textContent.trim()==='Nachgeholt')
+                .flatMap(n=>[...n.querySelectorAll('ul > li')].map(li=>li.textContent.trim()))''')
+        finally:
+            detail.close()
+
+    @staticmethod
+    def routinen_weg2(page, karte, daten, plan):
+        """P-Routinen (e/f): ganze Nachholliste und jede sichtbare 7-Tage-Zahl.
+
+        Unabhaengig vom Quellen-Parser: Termine der Karte sind bereits ueber
+        scheduledFor zugeordnet und auf V29 (7 Tage) begrenzt. Kein zweites
+        Zeitfenster und keine Naeherung ueber Start-/Abschlusszeiten einfuehren.
+        """
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo(plan['zeitzone'])
+        def lokal(iso):
+            return datetime.fromisoformat(iso.replace('Z', '+00:00')).astimezone(zone).strftime('%Y-%m-%d %H:%M')
+        liste, schluessel, unbewertbar = [], [], []
+        counts = dict.fromkeys(('puenktlich', 'nachgeholt', 'uebersprungen',
+                                'fehlgeschlagen', 'nicht_messbar'), 0)
+        for r in karte['routinen'] or []:
+            if 'termine' not in r:
+                unbewertbar.append(f'{r["name"]}: {r["grund"]}')
+                continue
+            for t in r['termine']:
+                if t['zustand'] in counts:
+                    counts[t['zustand']] += 1
+                if t['zustand'] == 'nachgeholt':
+                    schluessel.append([r['name'], t['termin']])
+                    liste.append(f'{r["name"]} · Termin {lokal(t["termin"])} · gestartet '
+                                 f'{lokal(t["start"])} · nachgeholt, Erfolg belegt')
+        dom_liste = Probe.ro_meld_nachgeholt(page)
+        # Leere Liste hat im echten Widget genau diesen Platzhalter.
+        erwartet_dom = liste if liste else ['Keine Einträge.']
+        messbar = karte['routinen'] is not None and not unbewertbar
+        if messbar:
+            zeile = (f'7 Tage: {counts["puenktlich"]} pünktlich · {counts["nachgeholt"]} nachgeholt · '
+                     f'{counts["uebersprungen"]} übersprungen · {counts["fehlgeschlagen"]} fehlgeschlagen '
+                     f'(ohne ausstehende, laufende, ausgebliebene und {counts["nicht_messbar"]} nicht messbare Termine)')
+        else:
+            zeile = '7 Tage: nicht messbar'
+        dom_zeilen = page.locator('#p-ro_nachholen p').evaluate_all('''ns=>ns
+            .map(n=>n.textContent.trim()).filter(t=>t.startsWith('7 Tage:'))''')
+        grund_ok = not unbewertbar or daten['orca_grund'] == (
+            '7-Tage-Zählung unvollständig: ' + '; '.join(unbewertbar))
+        ok = (sorted(daten['nachgeholt']) == sorted(liste)
+              and sorted(dom_liste) == sorted(erwartet_dom)
+              and daten['nachholen_7d'] == (counts if messbar else None)
+              and [dom_text(t) for t in dom_zeilen] == [zeile] and grund_ok)
+        return dict(ok=ok, schluessel=schluessel, nachgeholt_soll=liste,
+                    nachgeholt_daten=daten['nachgeholt'], nachgeholt_dom=dom_liste,
+                    zaehlung=counts, zeile_soll=zeile, zeilen_dom=dom_zeilen)
+
+    def routinen_bestand(self):
+        """P-Routinen (c): echte lesende Orca-Liste + versioniertes Inventar."""
+        from worker_automationen import orca_lauf, wecker_lesen
+        from worker_ablage import WorkerFehler
+        try:
+            wecker = wecker_lesen(orca_lauf)
+        except WorkerFehler as exc:
+            raise ValueError('Vollstaendigkeit nicht messbar: ' + str(exc)) from exc
+        inventar = json.loads((ROOT / 'docs/worker/routinen_ausserhalb.json').read_text(encoding='utf-8'))
+        if not isinstance(inventar, list) or not all(isinstance(r, dict) and isinstance(r.get('id'), str) for r in inventar):
+            raise ValueError('Vollstaendigkeit nicht messbar: Außerhalb-Inventar unlesbar')
+        return dict(orca=len(wecker), ausserhalb=[r['id'] for r in inventar])
+
+    def routinen_faelle(self, page, tafel):
+        """P-Routinen d1-d5/d7: feste Karten durch echte Prozessnaht und Glance."""
+        from worker_tafel import zeitplan_lesen
+        plan = zeitplan_lesen()
+        name = plan['routinen'][0]['routine']
+        zeit = '2026-12-10T10:00:00+00:00'
+        termin = dict(termin=zeit, start=zeit, zustand='nachgeholt',
+                      ergebnis='gelungen', grund=None, dauer_ms=4100)
+        aussen = [dict(id=w+':probe', welt=w, name=w+'-probe', takt_text='täglich',
+                      zustand='gelungen', grund=None) for w in ('windows', 'github', 'dienst')]
+        basis = dict(zustand='gelesen', grund=None, erreichbar=True,
+            routinen=[dict(name=name, nächster_lauf=None, kosten_usd_7d=None, termine=[termin])],
+            ausserhalb=dict(routinen=aussen))
+        def kopie(obj):
+            return json.loads(json.dumps(obj))
+        faelle = {}
+        for kennung, erreichbar in (('d1', False), ('d1a', True), ('d1c', None)):
+            karte = kopie(basis)
+            karte.update(zustand='nicht_messbar', erreichbar=erreichbar, routinen=None,
+                         grund='Orca nicht erreichbar: automations ist keine Objektliste')
+            faelle[kennung] = karte
+        faelle['d2'] = kopie(basis)
+        karte = kopie(basis)
+        karte['routinen'][0]['termine'][0].update(zustand='uebersprungen', ergebnis='unbekannt',
+            grund='Hauptordner steht nicht auf origin/main')
+        karte['routinen'][0]['termine'].append(dict(termin, termin='2026-12-10T11:00:00+00:00',
+            zustand='puenktlich'))
+        faelle['d3'] = karte
+        for kennung, ergebnis in (('d4-fehler', 'gescheitert'), ('d4-unbekannt', 'unbekannt')):
+            karte = kopie(basis)
+            karte['routinen'][0]['termine'][0].update(ergebnis=ergebnis,
+                zustand='fehlgeschlagen' if ergebnis == 'gescheitert' else 'nicht_messbar')
+            faelle[kennung] = karte
+        karte = kopie(basis)
+        karte['ausserhalb']['routinen'][0].update(zustand='unbekannte Aufgabe')
+        faelle['d5'] = karte
+        karte = kopie(basis)
+        karte['ausserhalb']['routinen'][0].update(zustand='nicht_messbar', grund='Windows unlesbar')
+        faelle['d7'] = karte
+        # K1: keine Uhr abwarten, wenn Exit/Form allein der Ausloeser ist.
+        skripte = {k: 'print('+repr(json.dumps(v))+')\n' for k, v in faelle.items()}
+        skripte.update({'d1b-exit': 'raise SystemExit(1)\n', 'd1b-muell': 'print("muell")\n',
+            'd1b-leer': '', 'd1b-form': 'print("[]")\n', 'd1b-typ': 'print("null")\n'})
+        karte = kopie(basis)
+        karte.pop('erreichbar')
+        skripte['d1b-fehlend'] = 'print('+repr(json.dumps(karte))+')\n'
+        # P-Routinen (e), Weg 2: Rohlaeufe statt vorbewerteter Termine.
+        # Die festen Zeiten bilden zwei ueberlappende Laeufe derselben Routine;
+        # nur scheduledFor des zweiten Laufs traegt einen Erfolgsnachweis.
+        t = datetime.fromisoformat(zeit)
+        termine = [t, t + timedelta(hours=1)]
+        laeufe = [dict(scheduledFor=s.timestamp() * 1000,
+            startedAt=(t + timedelta(hours=1, minutes=20+n)).timestamp() * 1000,
+            completedAt=(t + timedelta(hours=2, minutes=n)).timestamp() * 1000,
+            status='completed', outputSnapshot=dict(content=
+                f'ERGEBNIS · {name} · Exit {1-n} · ' + ('FEHLER' if n == 0 else 'OK')))
+            for n, s in enumerate(termine)]
+        karte = kopie(basis)
+        karte['routinen'][0]['termine'] = [dict(termin,
+            termin=s.isoformat(), start=(t + timedelta(hours=1, minutes=20+n)).isoformat(),
+            zustand='fehlgeschlagen' if n == 0 else 'nachgeholt',
+            ergebnis='gescheitert' if n == 0 else 'gelungen', dauer_ms=None,
+            grund=f'ERGEBNIS · {name} · Exit {1-n} · ' + ('FEHLER' if n == 0 else 'OK'))
+            for n, s in enumerate(termine)]
+        faelle['d2-ueberlappung'] = karte
+        skripte['d2-ueberlappung'] = (
+            'import sys, json\nfrom datetime import datetime\n'
+            f'sys.path.insert(0, {str(ROOT / "scripts")!r})\n'
+            'from routinen_karte import termine_bewerten\n'
+            f'karte=json.loads({json.dumps(karte)!r})\n'
+            f'laeufe=json.loads({json.dumps(laeufe)!r})\n'
+            f'termine=[datetime.fromisoformat(s) for s in {[s.isoformat() for s in termine]!r}]\n'
+            f'karte["routinen"][0]["termine"]=termine_bewerten({{"name": {name!r}}}, '
+            f'termine, laeufe, [], datetime.fromisoformat({(t + timedelta(hours=3)).isoformat()!r}))\n'
+            'print(json.dumps(karte, default=lambda d:d.isoformat()))\n')
+        ueberlapp_tafel = dict(tafel, gesamt_ampel='gelb', handlung=[], ausgeblieben=[],
+            verspaetet_offen=[name+' · frueher verspaetet', name+' · spaeter verspaetet'],
+            verspaetet_offen_termine=[dict(routine=name, faellig=s.isoformat()) for s in termine])
+        pfad = self.ziel / 'assets/daten/routinen.json'
+        vorher = pfad.read_bytes()
+        resultate = {}
+        try:
+            for kennung, code in skripte.items():
+                fall_tafel = ueberlapp_tafel if kennung == 'd2-ueberlappung' else tafel
+                ordner = self.ziel / 'e21-faelle' / kennung
+                ordner.mkdir(parents=True, exist_ok=True)
+                ersatz = ordner / 'karte.py'
+                ersatz.write_text(code, encoding='utf-8')
+                quelle = ordner / 'quelle.py'
+                quelle.write_text('import sys, os, json\n'
+                    f'sys.path.insert(0, {str(ROOT / "scripts")!r})\nimport cockpit_quellen as cq\n'
+                    f'os.environ["KS_KARTE_SKRIPT"]={str(ersatz)!r}\n'
+                    'echt=cq.aufruf\n'
+                    f'tafel=json.loads({json.dumps(fall_tafel)!r})\n'
+                    'def aufruf(args, **kw):\n'
+                    ' if "worker_tafel.py" in args[1]: return json.dumps(tafel)\n'
+                    ' return echt(args, **kw)\n'
+                    'cq.aufruf=aufruf\nprint(json.dumps(cq.routinen(), ensure_ascii=True))\n', encoding='utf-8')
+                h = self.ce.sammeln_quelle('routinen', [sys.executable, str(quelle)], ordner)
+                pfad.write_text(json.dumps(h), encoding='utf-8')
+                self.routinen_laden(page, h)
+                d = h['daten']
+                text = page.locator('#p-ro_nachholen').text_content()
+                rows = self.ro_alle_zeilen(page, 'ns=>ns.map(n=>({text:n.textContent, rot:n.classList.contains("ks-fehler"), '
+                                                 'grau:n.classList.contains("nolese")}))')
+                ok = h['zustand'] == 'ok' and d['gesamt_ampel'] == fall_tafel['gesamt_ampel']
+                ok = ok and all(d[f] == fall_tafel[f] for f in ('ausgeblieben', 'laeuft', 'routinen'))
+                ok = ok and d['handlungsbedarf'] == fall_tafel['handlung']
+                if kennung == 'd2-ueberlappung':
+                    # Genau der belegte Termin faellt aus der Ampel; der fruehere
+                    # Fehlversuch bleibt gelb. Soll unabhaengig vom Karten-Kern.
+                    ok = ok and d['verspaetet_offen'] == [name+' · frueher verspaetet']
+                    ok = ok and d['nachholen_7d'] == dict(puenktlich=0, nachgeholt=1,
+                        uebersprungen=0, fehlgeschlagen=1, nicht_messbar=0)
+                else:
+                    ok = ok and d['verspaetet_offen'] == fall_tafel['verspaetet_offen']
+                orca = [r for r in d['alle_routinen'] if r['welt'] == 'orca']
+                if kennung.startswith('d1'):
+                    erreichbar = faelle[kennung]['erreichbar'] if kennung in faelle else None
+                    erwartet = 'wartet_auf_orca' if erreichbar is False else 'nicht_messbar'
+                    ok = ok and d['orca_erreichbar'] is erreichbar and d['nachholen_7d'] is None
+                    ok = ok and all(r['zustand'] == erwartet for r in orca)
+                    ok = ok and '7 Tage: nicht messbar' in text and all(r['grau'] for r in rows[:len(orca)])
+                    ok = ok and (('Orca: nicht erreichbar' in text) if erreichbar is False else
+                                 ('Karte nicht lesbar' in text and 'Orca: nicht erreichbar' not in text))
+                    if kennung in faelle:
+                        ok = ok and [r['zustand'] for r in d['alle_routinen'][-3:]] == ['gelungen'] * 3
+                    else:
+                        ok = ok and d['orca_grund'].startswith('Karte:') and d['nachgeholt'] == []
+                        ok = ok and all(r['zustand'] == 'nicht_messbar' and r['grund']
+                                        for r in d['alle_routinen'])
+                elif kennung == 'd2':
+                    ok = ok and len(d['nachgeholt']) == 1 and '2026-12-10' in d['nachgeholt'][0]
+                    ok = ok and '1 nachgeholt' in text and 'nachgeholt' in rows[0]['text']
+                elif kennung == 'd3':
+                    ok = ok and 'Hauptordner steht nicht auf origin/main' in orca[0]['grund']
+                    ok = ok and '4 s' in orca[0]['grund'] and orca[0]['dauer_ms'] == 4100
+                    ok = ok and 'Hauptordner steht nicht auf origin/main' in rows[0]['text']
+                elif kennung.startswith('d4'):
+                    erwartet = 'gescheitert' if kennung == 'd4-fehler' else 'unbekannt'
+                    ok = ok and orca[0]['ergebnis'] == erwartet and rows[0]['rot'] == (erwartet == 'gescheitert')
+                elif kennung == 'd5':
+                    ok = ok and d['drift'] == ['windows-probe · unbekannte Aufgabe']
+                    ok = ok and any('windows-probe' in r['text'] and r['rot'] for r in rows)
+                elif kennung == 'd7':
+                    ok = ok and [r['zustand'] for r in d['alle_routinen'][-3:]] == ['nicht_messbar', 'gelungen', 'gelungen']
+                    ok = ok and rows[-3]['grau'] and not any(r['grau'] for r in rows[-2:])
+                weg2 = self.routinen_weg2(page, faelle[kennung], d, plan) if kennung in faelle else None
+                if weg2 is not None:
+                    ok = ok and weg2['ok']
+                resultate[kennung] = dict(ok=ok, huelle=h, dom=text, zeilen=rows, weg2=weg2)
+                self.speichern('P-Routinen', kennung+'.json', resultate[kennung])
+            return resultate
+        finally:
+            pfad.write_bytes(vorher)
+            self.routinen_laden(page, json.loads(vorher))
+
+    def routinen_laden(self, page, huelle):
+        # V2: Bestandsbudget fuer die konkrete Huelle, kein blindes Cache-Warten.
+        ende = time.monotonic() + V2
+        self.laden(page)
+        while True:
+            fehlen = [ident for ident in ('ro_alle', 'ro_meld', 'ro_nachholen')
+                      if page.locator('#p-' + ident).get_attribute('data-erzeugt') != huelle['erzeugt_um']]
+            if not fehlen:
+                return
+            if time.monotonic() >= ende:
+                raise ValueError('Routinen-Huelle nicht im DOM angekommen: ' + ', '.join(fehlen))
+            time.sleep(POLL)
+            self.laden(page)
+
+    @staticmethod
+    def routinen_soll(karte, plan):
+        """P-Routinen a-c: eigene Rechnung aus Rohkarte, nie Quellen-Helfer aufrufen."""
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo(plan['zeitzone'])
+        def zeit(iso):
+            return datetime.fromisoformat(iso.replace('Z', '+00:00'))
+        def lokal(iso):
+            return zeit(iso).astimezone(zone).strftime('%Y-%m-%d %H:%M')
+        plaene = {r['routine']: r for r in plan['routinen']}
+        plaene.update({r['wache']: r for r in plan['wachen']})
+        rows = []
+        orca = karte['routinen']
+        for r in orca if orca is not None else [dict(name=n) for n in plaene]:
+            p = plaene.get(r['name'])
+            row = dict(welt='orca', name=r['name'], takt=p['cron'] if p else None,
+                zustand='nicht_messbar', ergebnis='unbekannt', naechster_lauf=None,
+                letzter_lauf=None, dauer_ms=None, grund=None)
+            if orca is None:
+                row.update(grund=karte['grund'], zustand='wartet_auf_orca'
+                           if karte['erreichbar'] is False else 'nicht_messbar')
+            elif 'termine' not in r:
+                row['grund'] = r['grund']
+            else:
+                termine = sorted(r['termine'], key=lambda t: zeit(t['termin']))
+                starts = [t['start'] for t in termine if t['start'] is not None]
+                row.update(naechster_lauf=r['nächster_lauf'],
+                           letzter_lauf=max(starts, key=zeit) if starts else None)
+                if termine:
+                    t = termine[-1]
+                    row.update(zustand=t['zustand'], ergebnis=t['ergebnis'] or 'unbekannt',
+                               dauer_ms=t['dauer_ms'], grund=t['grund'])
+                    alt = [v for v in termine[:-1] if v['zustand'] in
+                           ('uebersprungen', 'fehlgeschlagen', 'nachgeholt', 'ausgeblieben')]
+                    if t['zustand'] == 'puenktlich' and alt:
+                        v = alt[-1]
+                        dauer = 'Dauer nicht messbar' if v['dauer_ms'] is None else f'{v["dauer_ms"] // 1000} s'
+                        row['grund'] = (f'zuletzt pünktlich; {lokal(v["termin"])} {v["zustand"]} '
+                                        f'nach {dauer}: {v["grund"] or v["zustand"]}')
+                else:
+                    row['zustand'] = 'ausgeschaltet' if p and p.get('aktiv') is False else 'kein_termin_im_fenster'
+            rows.append(row)
+        aussen = karte['ausserhalb']
+        if aussen['routinen'] is None:
+            rows.append(dict(welt='karte', name='Außerhalb-Karte', takt=None,
+                zustand='nicht_messbar', ergebnis=None, naechster_lauf=None,
+                letzter_lauf=None, dauer_ms=None, grund=aussen['grund']))
+        else:
+            for r in aussen['routinen']:
+                rows.append(dict(welt=r['welt'], name=r['name'], takt=r.get('takt_text'),
+                    zustand=r['zustand'], ergebnis=None, naechster_lauf=r.get('naechster_lauf'),
+                    letzter_lauf=r.get('letzter_lauf'), dauer_ms=None,
+                    grund=r['grund'] or f'Außerhalb Orca: {r["zustand"]}; kein Orca-ERGEBNIS-Vertrag'))
+        return rows
+
+    def routinen_haenger(self, page, tafel):
+        """P-Routinen d6: echte Naht, echtes Timeout, Enkel am gehaltenen Griff beobachten."""
+        # M14: jeder Lauf hat eigene Bereitschafts-/Stoppdateien; alte
+        # PID oder gesetztes Stoppsignal duerfen den Folgelauf nicht beeinflussen.
+        ordner = self.ziel / 'e21-haenger' / uuid4().hex
+        ordner.mkdir(parents=True)
+        piddatei, stopp = ordner / 'enkel.pid', ordner / 'enkel.stopp'
+        # V27: im Messlauf echte 90 s; nur pytest setzt die Modul-Konstante kurz.
+        # 2*V27 Schlaf prueft Ueberschreiten; Enkel endet nach 2*V2 auch bei Probe-Abbruch.
+        enkel = ("import time\nfrom pathlib import Path\n"
+                 f"ende=time.monotonic()+{2 * V2!r}\n"
+                 f"while not Path({str(stopp)!r}).exists() and time.monotonic()<ende:\n"
+                 f" time.sleep({POLL!r})\n")  # Bereitschaftspollen, bestehende Probe-Konstante.
+        karte = ordner / 'karte.py'
+        karte.write_text('import sys, subprocess, time\nfrom pathlib import Path\n'
+            f'sys.path.insert(0, {str(ROOT / "scripts")!r})\n'
+            'from start_hilfe import verborgen_kwargs\n'
+            f'p=subprocess.Popen([sys.executable,"-c",{enkel!r}], stdin=subprocess.DEVNULL, '
+            'stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **verborgen_kwargs())\n'
+            f'Path({str(piddatei)!r}).write_text(str(p.pid) + "\\n", encoding="ascii")\n'
+            f'time.sleep({2 * KARTE_ZEIT_S!r})\n', encoding='utf-8')
+        quelle = ordner / 'quelle.py'
+        # Nur Tafel-Systemgrenze einfrieren: d6 muss exakt deren alte Felder erhalten.
+        quelle.write_text('import sys, os, json\n'
+            f'sys.path.insert(0, {str(ROOT / "scripts")!r})\nimport cockpit_quellen as cq\n'
+            f'os.environ["KS_KARTE_SKRIPT"]={str(karte)!r}\n'
+            f'cq.KARTE_ZEIT_S={KARTE_ZEIT_S!r}\n'
+            'echt=cq.aufruf\n'
+            f'tafel=json.loads({json.dumps(tafel)!r})\n'
+            'def aufruf(args, **kw):\n'
+            ' if "worker_tafel.py" in args[1]: return json.dumps(tafel)\n'
+            ' return echt(args, **kw)\n'
+            'cq.aufruf=aufruf\nprint(json.dumps(cq.routinen(), ensure_ascii=True))\n', encoding='utf-8')
+        sammler = ordner / 'sammler.py'
+        sammler.write_text('import sys, json\n'
+            f'sys.path.insert(0, {str(ROOT / "scripts")!r})\nimport cockpit_erzeuger as ce\n'
+            f'h=ce.sammeln_quelle("routinen", [sys.executable,{str(quelle)!r}], {str(self.ziel)!r})\n'
+            'print(json.dumps(h, ensure_ascii=True))\n', encoding='utf-8')
+        # M6: Probe-Huelle nur voruebergehend zeigen; P-145/P-Esc lesen danach
+        # wieder exakt den Stand, aus dem ihre Erwartung berechnet wurde.
+        huellenpfad = self.ziel / 'assets/daten/routinen.json'
+        vorher = huellenpfad.read_bytes() if huellenpfad.exists() else None
+        handle = None
+        def zustand():
+            if os.name == 'nt':
+                import _winapi
+                wert = _winapi.WaitForSingleObject(handle, 0)
+                return 'tot' if wert == _winapi.WAIT_OBJECT_0 else 'lebt' if wert == _winapi.WAIT_TIMEOUT else 'unbestimmbar'
+            import select
+            return 'tot' if select.select([handle], [], [], 0)[0] else 'lebt'
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                lauf = pool.submit(self.aufruf, [sys.executable, str(sammler)], 'P-Routinen', 'haenger', V2)
+                # Ereignis statt Blindschlaf; V2 ist Bestandsgrenze fuer fehlende Bereitschaft.
+                ende = time.monotonic() + V2
+                pid = pid_bereit(piddatei)
+                while pid is None and not lauf.done() and time.monotonic() < ende:
+                    time.sleep(POLL)
+                    pid = pid_bereit(piddatei)
+                if pid is None:
+                    raise ValueError('Enkel-PID nicht vollstaendig und parsebar publiziert')
+                if os.name == 'nt':
+                    import _winapi
+                    handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+                else:
+                    handle = os.pidfd_open(pid)
+                huelle = json.loads(lauf.result())
+                beobachtung = zustand()  # Messwert ohne Soll: Enkel darf leben oder beendet sein.
+            d = huelle['daten']
+            self.routinen_laden(page, huelle)
+            # Bereich 3 darf zugeklappt sein: textContent liest den gerenderten
+            # Vertrag auch dann, innerText waere leer und kein Quellenbefund.
+            text = page.locator('#p-ro_nachholen').text_content().strip()
+            alt_gleich = (d['gesamt_ampel'] == tafel['gesamt_ampel']
+                and d['handlungsbedarf'] == tafel['handlung']
+                and all(d[f] == tafel[f] for f in ('ausgeblieben', 'verspaetet_offen', 'laeuft', 'routinen'))
+                and d['anzahl_routinen'] == len(tafel['routinen'])
+                and d['faelle'] == [dict(routine=f['routine'], seit=f['seit'],
+                    text=' · '.join(f'{k}: {v}' for k, v in f['text'].items())) for f in tafel['faelle']])
+            ok = (huelle['zustand'] == 'ok' and alt_gleich and d['orca_erreichbar'] is None
+                and d['nachholen_7d'] is None and d['nachgeholt'] == []
+                and all(r['zustand'] == 'nicht_messbar' for r in d['alle_routinen'])
+                and f'timed out after {KARTE_ZEIT_S} seconds' in d['orca_grund']
+                and KARTE_ZEIT_S <= huelle['dauer_s'] < V2
+                and 'Karte nicht lesbar' in text and d['orca_grund'] in text
+                and 'Orca: nicht erreichbar' not in text and beobachtung != 'unbestimmbar')
+            messung = dict(ok=ok, grenze_s=KARTE_ZEIT_S, dauer_s=huelle['dauer_s'],
+                enkel_nach_abbruch=beobachtung, alte_felder_gleich=alt_gleich, huelle=huelle, dom=text)
+            self.speichern('P-Routinen', 'haenger-messung.json', messung)
+            return messung
+        finally:
+            # Erst Attrappe beenden, auch wenn der DOM-Rueckbau spaeter scheitert.
+            stopp.touch()
+            try:
+                if handle is not None:
+                    try:
+                        ende = time.monotonic() + V2
+                        while zustand() == 'lebt' and time.monotonic() < ende:
+                            time.sleep(POLL)
+                        if zustand() != 'tot':
+                            raise ValueError('Haenger-Enkel nach Aufraeumen nicht nachweislich beendet')
+                    finally:
+                        if os.name == 'nt':
+                            import _winapi
+                            _winapi.CloseHandle(handle)
+                        else:
+                            os.close(handle)
+            finally:
+                if vorher is not None:
+                    huellenpfad.write_bytes(vorher)
+                    self.routinen_laden(page, json.loads(vorher))
 
     def dienstluecke(self,page,prozess,glance):
         """Nicht bindender Audit-Hinweis: echter Serverausfall beim V5-Neuladen."""
@@ -1957,7 +3536,7 @@ raise SystemExit(cq.main([sys.argv[1], *sys.argv[3:]]))
             # ohne cockpit.js (also ohne V5-Intervall). Kein neuer Fallback gebaut.
             self.speichern('Audit-Dienstausfall','wieder_oben.json',{
                 'url':page.url,'teile':page.locator('.teil').count(),
-                'cockpit_skript':page.locator('script[src="/assets/cockpit.js"]').count(),
+                'cockpit_skript':page.locator(COCKPIT_SKRIPT_SELEKTOR).count(),
                 'befund':'C: Browser-Fehlerseite ohne eigenen Neuversuch' if fehlerseite else 'Ausfall nicht eingetreten'})
 
     def offen(self,k,grund):

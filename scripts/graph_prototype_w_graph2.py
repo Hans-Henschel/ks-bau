@@ -19,9 +19,10 @@ SCOPE-GRENZE (wortwoertlich, nicht nur sinngemaess):
     Knotenfolge endet nach der Pruefung. Massgeblich fuer die Knotenkette ist
     `build_graph()`.
 
-(b2) `route_nach_pruefung` ist das Hinweis-Tor: bei offenen Pruef-Hinweisen oder
-    fehlendem/unlesbarem Bericht (fail-closed, `_hinweise_offen`) endet der
-    Graph als Teil-Ende vor `abschluss_node` (Exit 0, kein Halt, WFB-AUDIT-00).
+(b2) `route_nach_pruefung` sperrt bei fehlendem/unlesbarem Pruef-Bericht
+    (fail-closed, `_hinweise_unlesbar`): Teil-Ende vor `abschluss_node`
+    (Exit 0, kein Halt). Lesbare Hinweise werden vor der Landung gesichert;
+    der Router sichtet danach (WFB-AUDIT-00, Hans-Entscheid #575 Punkt 2).
 
 (c) `--state-out` schreibt den Zustand laufend nach jedem Graph-Schritt
     atomar und am Ende mit den endgueltigen Halt-/Teil-Feldern. Nur Zustand,
@@ -771,7 +772,7 @@ class GraphState(TypedDict):
     build_returncode: Optional[int]
     test_path: Union[str, list]
     test_returncode: Optional[int]
-    rot_tor_exit: Optional[int]  # #3236: 3 = Infrastruktur, kein TEST_ROT
+    rot_tor_exit: Optional[int]  # 2 = Beweis-/Bau-Mangel, 3 = nicht pruefbar
     test_commit_sha: Optional[str]
     native: str
     prompt_file: str
@@ -839,6 +840,7 @@ class GraphState(TypedDict):
     naechstes_ziel: str         # was der Eskalations-Knoten entschieden hat
     test_gate_ok: Optional[bool]  # Ergebnis _check_test_gate (braucht git)
     test_output_tail: list      # letzte nicht-leere pytest-Zeilen
+    test_rot_namen: list        # #4779: pytest-IDs; optional in Alt-Checkpoints
     # --- SYS-GRAPH-STUFE1 E2, rein ADDITIV: scharfes Test-Tor (opt-in). Fehlt
     #     das Feld (Alt-Aufrufer), gilt es als warn (falsy) — konservativ. ---
     test_tor_scharf: bool       # True = rotes/veraltetes Gate blockt den Exit
@@ -922,7 +924,7 @@ class GraphState(TypedDict):
     # Ende seines Teils vor diesem Knoten — kein Halt, Exit 0.
     teil_ende_vor: Optional[str]
     # Nur Ausgangs-Kennung (SYS-EINWAND-TRIAGE-01 W2-1): Klartext, warum der
-    # Voll-Lauf vor `abschluss_node` endete (Hinweise offen / Bericht unlesbar).
+    # Voll-Lauf vor `abschluss_node` endete (Bericht unlesbar).
     hinweis_teil_ende: Optional[str]
     # Nur Ausgangs-Kennung: der Teil war vor dem Lauf nicht fahrbar (Tafel-
     # Pruefung, `--von` beim Fortsetzen, `--vorfeld-tor aus` mit `--von`).
@@ -1072,6 +1074,7 @@ class GraphState(TypedDict):
     bau_start_head: Optional[str]           # HEAD beim Eintritt der laufenden Bau-Runde; None = nicht gemessen
     bau_commits_vor_runde: Optional[int]    # #1528: `bau_commits` beim Eintritt der Bau-Runde; None = nicht gemessen
     bau_meldung: Optional[str]              # #1528: Bauer-Meldung (files [] + Bericht, build.py Exit 3); None = keine
+    bau_meldung_art: Optional[str]          # #4779: leer/blockiert/""; fehlender Schluessel = Zustand vor dem Feld
     bau_adapter_abbruch: Optional[str]      # #3340: Adapter-Abbruchgrund dieser Runde; None = unbekannt
     bau_start_stand: Optional[dict]         # #1861: {Pfad: Fingerabdruck} der beim Bau-Start schon geaenderten Pfade; None = nicht gemessen
     umfang_erststand: Optional[dict]        # W2: Block-Pfade am Anfang der ersten Runde dieser Welle
@@ -1984,6 +1987,16 @@ def build_node(state: GraphState) -> dict:
             name = os.path.basename(plan_papier.replace("\\", "/"))
             if name.startswith("BAUPLAN_") and name.endswith(".md"):
                 preflight_cmd += ["--plan-papier", plan_papier]
+        # #4379: jedes gebundene Papier (kein BAUPLAN-Filter) fuer Punkt 24,
+        # repo-relativ wie `_pruef_kommentar_senden`.
+        for plan_doc in state.get("plan_docs") or []:
+            if os.path.isabs(plan_doc):
+                try:
+                    plan_doc = os.path.relpath(
+                        plan_doc, plan_wurzel(state)).replace("\\", "/")
+                except ValueError:
+                    pass  # anderes Laufwerk: Self-Check meldet den Formgrund
+            preflight_cmd += ["--plan-doc", plan_doc]
         preflight = subprocess.run(
             preflight_cmd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", **start_hilfe.verborgen_kwargs())
@@ -2148,8 +2161,12 @@ def build_node(state: GraphState) -> dict:
             meldung = obj["meldung"]
     if meldung.strip():
         updates["bau_meldung"] = meldung
+        updates["bau_meldung_art"] = (
+            obj["meldung_art"] if isinstance(obj.get("meldung_art"), str)
+            and obj["meldung_art"] in ("leer", "blockiert") else "")
     elif state.get("bau_meldung"):
         updates["bau_meldung"] = None
+        updates["bau_meldung_art"] = None
     if (result.returncode == eskalation.BAU_EX_RUN_ERROR
             and obj is not None and isinstance(obj.get("abbruch_grund"), str)):
         updates["bau_adapter_abbruch"] = obj["abbruch_grund"]
@@ -2316,7 +2333,7 @@ def e3_beispiele_block(state) -> str:
     if not docs:
         return ("Beispiele: entfällt — kein Plan-Papier im Lauf gebunden. "
                 + E3_MESSSATZ_OHNE_BEISPIEL)
-    basis = plan_wurzel(state)
+    basis = plan_test_basis(state)
     # WFB-BEISPIELE-01: nur Beispiele des geprueften Schritts. Eigene Ticket-
     # Nummer aus Laufkennung oder Ticket-Zweig; sonst keine Filterung.
     eigene_nr = _beispiel_ticket_nr(state.get("welle_id"))
@@ -2772,17 +2789,91 @@ def arbeits_wurzel(state) -> str:
     return arbeits_wurzel_mit_herkunft(state)[0]
 
 
+_PLAN_WURZEL_CACHE = {}
+
+
+def _plan_git_stand(basis):
+    """Git-Metadaten lesen, ohne einen Prozess fuer die Adressbildung zu starten.
+
+    Inhalt statt mtime: auch zwei Zweigwechsel im selben Uhr-Takt entwerten
+    den Cache. Fehlende Dateien sind Zustand, andere Lesefehler bleiben laut.
+    """
+    baum = Path(basis)
+    stand = [baum.is_dir()]
+
+    def lesen(pfad):
+        try:
+            text = pfad.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            text = None
+        stand.append((str(pfad), text))
+        return text
+
+    marker = baum / ".git"
+    if marker.is_dir():
+        git_dir = marker
+        stand.append((str(marker), "Verzeichnis"))
+    else:
+        text = lesen(marker)
+        if text is None:
+            return None, tuple(stand)
+        if not text.startswith("gitdir: "):
+            raise _wurzeln.WurzelFehler("Unlesbarer Git-Verweis: %s" % marker)
+        git_dir = (baum / text[8:].strip()).resolve()
+    common_text = lesen(git_dir / "commondir")
+    common = git_dir if common_text is None else (git_dir / common_text.strip()).resolve()
+    lesen(git_dir / "HEAD")
+    stand.append((str(common), common.is_dir()))
+    return common, tuple(stand)
+
+
 def plan_wurzel(state) -> str:
     """Der Baum, aus dem die PLAN-Papiere gelesen werden (W-FREMDKOPIE-2).
 
-    Mit `--plan-im-steuerordner` ist das die Steuer-Wurzel `REPO_ROOT`: die
-    Plan-Papiere liegen im Bau-System, das Werkstueck hat sie nicht, und
-    `plan_fingerprint` nimmt nur repo-relative Pfade unter seiner Wurzel an.
-    Ohne den Schalter (auch Alt-Zustaende ohne das Feld) gilt `arbeits_wurzel`.
+    `--plan-im-steuerordner` waehlt `REPO_ROOT`, sonst `arbeits_wurzel`.
+    Werkzeug-Tickets werden ueber papier_basis aufgeloest. Reine
+    Alt-Adressen behalten den FK2-Vertrag ohne Existenz-/Git-Prozesspflicht.
+    Test-Dateien bleiben bei plan_test_basis.
     """
-    if state.get("plan_im_steuerordner"):
-        return str(REPO_ROOT)
-    return arbeits_wurzel(state)
+    basis = str(REPO_ROOT) if state.get("plan_im_steuerordner") else arbeits_wurzel(state)
+    # B'6.9: papier_basis lehnt relative Werte laut ab; ohne Papier-Ordner
+    # bleibt der urspruengliche (ggf. relative) Wert die Rueckgabe.
+    absolut = os.path.abspath(basis)
+    # Nur Erfolge merken; Git-Verweise und Zweige gehoeren zum Schluessel.
+    # Fehler werden nie gemerkt.
+    namen = (_wurzeln.ENV_PAPIER_ROOT + _wurzeln.ENV_SYSTEM_ORT
+             + _wurzeln.ENV_FREMD_ORDNER + _wurzeln.ENV_STATE_ROOT
+             + _wurzeln.ENV_ARBEITSORDNER_DACH)
+    einstellungen = tuple((k, os.environ.get(k)) for k in namen)
+    # Explizite Papier-Orte jedes Mal pruefen; auch leere Werte behalten die
+    # Warnung der Wurzel-Kette. Kein Cache fuer entfernte Umgebungs-Ziele.
+    if any(k in os.environ for k in _wurzeln.ENV_PAPIER_ROOT):
+        papier = _wurzeln.papier_basis(workspace_root=absolut)
+        return basis if Path(papier) == Path(absolut) else papier
+    if not Path(basis).exists():
+        return basis  # FK2: Adresse eines noch nicht angelegten Werkstuecks.
+    if re.fullmatch(r"[0-9]+", Path(basis).name) is None:
+        papier = _wurzeln.papier_basis(workspace_root=absolut)
+        return basis if Path(papier) == Path(absolut) else papier
+    common, git_stand = _plan_git_stand(basis)
+    if (common is not None
+            and tuple(p.casefold() for p in common.parent.parts[-2:]) != _wurzeln.KLON_PAAR):
+        return basis  # Bewiesen anderes Repo: keine Ticket-Papier-Suche.
+    orte = _wurzeln.systemorte()
+    papier = Path(orte.fremd_ordner) / _wurzeln.PAPIER_ORDNERNAME / Path(basis).name
+    key = (basis, einstellungen, git_stand,
+           _plan_git_stand(papier)[1], _plan_git_stand(orte.hauptordner)[1])
+    if key not in _PLAN_WURZEL_CACHE:
+        papier = _wurzeln.papier_basis(workspace_root=absolut)
+        _PLAN_WURZEL_CACHE[key] = basis if Path(papier) == Path(absolut) else papier
+    return _PLAN_WURZEL_CACHE[key]
+
+
+def plan_test_basis(state) -> str:
+    """Test-Dateien bleiben im Werkstueck, Papier kann daneben liegen."""
+    plan = plan_wurzel(state)
+    basis = str(REPO_ROOT) if state.get("plan_im_steuerordner") else arbeits_wurzel(state)
+    return arbeits_wurzel(state) if Path(plan) != Path(basis) else plan
 
 
 def _test_pfade(state) -> list[str]:
@@ -3562,6 +3653,7 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
             "test_returncode": returncode,
             "test_commit_sha": commit_sha,
             "test_output_tail": zeilen[-TEST_TAIL_ZEILEN:],
+            "test_rot_namen": [],  # Fremd-Befehl liefert keine pytest-IDs.
             "test_gelaufen_anzahl": anzahl,
             "test_uebersprungen_anzahl": None,
             "test_beleg_art": "exit-code",
@@ -3596,6 +3688,26 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
         zeilen.extend(z.strip() for z in mangel.splitlines() if z.strip())
         return rueck(ergebnis.returncode or 1, zeilen, anzahl)
     return rueck(ergebnis.returncode, zeilen, anzahl)
+
+
+def _test_rot_namen(stdout, stderr) -> list[str]:
+    """#4779: eindeutige pytest-IDs, nicht Teil des Fehler-Fingerabdrucks."""
+    namen = []
+    gesehen = set()
+    for text in (stdout, stderr):
+        for zeile in (text or "").splitlines():
+            zeile = zeile.strip()
+            if zeile.startswith(("FAILED ", "ERROR ")):
+                name = zeile.split(" ", 1)[1].split(" - ", 1)[0].strip()
+                if name and name not in gesehen:
+                    gesehen.add(name)
+                    namen.append(name)
+    # Wert 50, Quelle TEST_LOG_FEHLER_MAX (Fehlerzeilen im Lauf-Log).
+    # Konsequenz: erste 50 IDs, Restzahl explizit statt stiller Kuerzung.
+    if len(namen) > TEST_LOG_FEHLER_MAX:
+        return namen[:TEST_LOG_FEHLER_MAX] + [
+            "… und %d weitere" % (len(namen) - TEST_LOG_FEHLER_MAX)]
+    return namen
 
 
 def _test_rot_log_zeilen(returncode, stdout, stderr) -> list[str]:
@@ -3769,6 +3881,8 @@ def test_node(state: GraphState) -> dict:
         "test_returncode": result.returncode,
         "test_commit_sha": commit_sha,
         "test_output_tail": zeilen[-TEST_TAIL_ZEILEN:],
+        "test_rot_namen": (_test_rot_namen(result.stdout, result.stderr)
+                           if result.returncode != 0 else []),
         "test_gelaufen_anzahl": anzahl,
         "test_uebersprungen_anzahl": uebersprungen,
         # SYS-FREMD-REPARATUR-01 W1 E3: pytest-Zeile mit Zaehlbericht; der
@@ -4436,16 +4550,18 @@ def halt_stopp_marke(anlass) -> str:
 #: Situationen, in denen das Werkzeug (Bau-/Pruef-Modell, Konto, Anbieter) ohne
 #: Ausweg ausfiel: Halte-Liste (5) „Werkzeug-Ausfall nach einer Wiederholung ohne
 #: Ausweg“. Vollstaendig aus `eskalation.Situation`: PRUEF_INFRA_TIMEOUT/FEHLT/
-#: LIMIT/SERVER/TRANSIENT/SONST, PRUEF_LEERLAUF, TEST_INFRA, BAU_KONTINGENT, BAU_KEIN_MODELL.
+#: LIMIT/SERVER/TRANSIENT/SONST/ROT_TOR, PRUEF_LEERLAUF, PRUEF_ANTWORT_ZU_LANG
+#: (Pruefer-Antwort nicht auswertbar), TEST_INFRA, BAU_KONTINGENT, BAU_KEIN_MODELL.
 #: Bewusst NICHT hier: GRUEN, PRUEF_NO_GO(_UNBELEGT)/PRUEF_UNPARSBAR (Inhalt bzw.
 #: Parser, kein Ausfall), TEST_ROT/TEST_STALE, BAU_FEHLER/BAU_ENVELOPE/
-#: BAU_MELDUNG (Inhalt des Baus), UNBEKANNT; BAU_SECRET/PRUEF_SECRET gehen an
+#: BAU_MELDUNG/NACHBAU_LEER (Inhalt des Baus), UNBEKANNT; BAU_SECRET/PRUEF_SECRET gehen an
 #: den Geheimnis-Riegel.
 _WERKZEUG_AUSFALL_SITUATIONEN = frozenset(
     getattr(eskalation.Situation, name).value for name in (
         "PRUEF_INFRA_TIMEOUT", "PRUEF_INFRA_FEHLT", "PRUEF_INFRA_LIMIT",
         "PRUEF_INFRA_SERVER", "PRUEF_LEERLAUF", "PRUEF_INFRA_TRANSIENT",
-        "PRUEF_INFRA_SONST", "PRUEF_INFRA_ROT_TOR", "TEST_INFRA", "BAU_KONTINGENT", "BAU_KEIN_MODELL"))
+        "PRUEF_INFRA_SONST", "PRUEF_INFRA_ROT_TOR", "PRUEF_ANTWORT_ZU_LANG",
+        "TEST_INFRA", "BAU_KONTINGENT", "BAU_KEIN_MODELL"))
 
 #: Anfaenge des Grundes, an denen eine WIRKLICH gerissene Obergrenze der
 #: Eskalation erkennbar ist (`eskalation.py`: „Grenze max_...“, „Obergrenze
@@ -4535,6 +4651,8 @@ def _halt_spur_schreiben(state, grund, substanz, anlass=None, abschnitt=True) ->
             kommentar += "\nWartet auf Hans: [halt-%s] %s" % (stamp, kurz)
         if rest:
             kommentar += "\n" + rest
+        import absender_vormerkung
+        kommentar = absender_vormerkung.mit_sitzungsmarke(kommentar)
         _gh_mit_textdatei(ts._gh, kommentar, "issue", "comment", nr)
         if abschnitt:
             kommentare = json.loads(ts._gh("issue", "view", nr, "--json", "comments"))["comments"]
@@ -4921,8 +5039,8 @@ def route_nach_pruefung(state: GraphState) -> str:
         # SYS-EINWAND-TRIAGE-01 W2-1 (E2): der Weg nach dem Audit-GO als
         # gemeinsamer Ausgang; das Tor sitzt NUR hier, nicht in
         # `_abschluss_bereit` (`--von landung` am frischen Zustand betritt
-        # diese Stelle nie). SYS-GRAPH-PFLEGE-01 E1: der Regel-Halt (4) greift
-        # erst, wenn die Hinweise triagiert sind; er deckt dann auch den Weg
+        # diese Stelle nie). Regel-Halt (4) gilt auch bei ungesichteten
+        # Hinweisen; die Frage zeigt deren Wortlaut. Er deckt auch den Weg
         # `--von landung` (dort prueft `route_nach_plan`).
         weg = _audit_go_weg(state)
         if weg == "abschluss_node" and _regel_diff_blockt(state):
@@ -4934,59 +5052,155 @@ def route_nach_pruefung(state: GraphState) -> str:
 def _audit_go_weg(state) -> str:
     """Rein: der Weg nach einem Audit-GO (Abschluss oder Ende).
 
-    SYS-EINWAND-TRIAGE-01 W2-1: offene Pruef-Hinweise (oder unlesbarer
-    Bericht) enden den Lauf als Teil-Ende vor `abschluss_node`; das Tor
-    sitzt NUR hier, nicht in `_abschluss_bereit` (`--von landung` am
-    frischen Zustand betritt diese Stelle nie). Eine Quelle fuer den Weg nach
-    dem Audit-GO und fuer `go` am Audit-Halt (E2 #2221)."""
+    Nur unlesbare Berichte enden als Teil-Ende vor `abschluss_node`.
+    Ungesichtete Hinweise werden vor dem Landen gesichert und danach gesichtet.
+    Das Tor sitzt NUR hier, nicht in `_abschluss_bereit` (`--von landung`
+    am frischen Zustand betritt diese Stelle nie)."""
     return ("abschluss_node"
-            if _abschluss_bereit(state) and not _hinweise_offen(state)
+            if _abschluss_bereit(state) and not _hinweise_unlesbar(state)
             else END)
 
 
-def _hinweise_offen(state) -> bool:
-    """Rein und nur lesend: Muss der Router nach dem Audit erst triagieren?
-
-    Eine maßgebliche Bedingung: `pruefen_report["router_lektuere_noetig"]`
-    (gegencheck.py). Fail-closed: fehlt der Bericht, ist er kein dict oder fehlt
-    das Feld, gilt das als offen (Hinweise nicht prüfbar). Lief die Station
-    `pruefung` im Teil nicht, gibt es nichts zu triagieren."""
+def _hinweise_unlesbar(state) -> bool:
+    """Fail-closed: eine gelaufene Pruefung braucht ein echtes bool im Bericht."""
     if not _teile.station_lief(state.get("teil"), "pruefung"):
         return False
     report = state.get("pruefen_report")
-    if not isinstance(report, dict) or "router_lektuere_noetig" not in report:
-        return True
-    return report["router_lektuere_noetig"] is not False
+    return (not isinstance(report, dict)
+            or "router_lektuere_noetig" not in report
+            or not isinstance(report["router_lektuere_noetig"], bool))
+
+
+def _hinweise_ungesichtet(state) -> bool:
+    """Lesbare offene Hinweise sind kein Lande-Tor (Hans, #575 Punkt 2)."""
+    report = state.get("pruefen_report")
+    return (_teile.station_lief(state.get("teil"), "pruefung")
+            and isinstance(report, dict)
+            and report.get("router_lektuere_noetig") is True)
 
 
 def _hinweis_teilende_text(state) -> str:
-    """Klartext-Grund fuer die Meldung beim Hinweis-Teil-Ende.
+    """Der verbliebene Teil-Ende-Grund: Bericht/Feld fehlt oder ist unlesbar."""
+    return ("Prüf-Bericht nicht lesbar, Hinweise nicht prüfbar; Router liest "
+            "state/Log, dann --von landung")
 
-    SYS-GRAPH-PFLEGE-01 E1 (b1): jeder Hinweis steht je Pruefer WOERTLICH und
-    ungekuerzt in der Meldung (die Anzahl allein reicht dem Router nicht; er
-    liest hier, nicht das Log)."""
+
+def _hinweise_je_pruefer(state) -> list:
+    """Gleiche Quelle/Reihenfolge wie bisher, ohne Zeichen- oder Anzahl-Limit.
+
+    Quelle: bisheriger Hinweis-Teil-Ende-Text; Konsequenz: auch lange Texte
+    bleiben vollstaendig. Findings haben laut gegencheck-Bericht hinweise
+    und optional unter_schwelle; letztere folgen den Hinweisen ihres Pruefers.
+    """
     report = state.get("pruefen_report")
-    if not isinstance(report, dict) or "router_lektuere_noetig" not in report:
-        return ("Prüf-Bericht nicht lesbar, Hinweise nicht prüfbar; Router liest "
-                "state/Log, dann --von landung")
-    n = 0
+    if not isinstance(report, dict) or not isinstance(report.get("findings"), list):
+        raise ValueError("findings fehlt oder ist keine Liste")
     je_pruefer = []
-    for f in report.get("findings") or []:
-        if not isinstance(f, dict) or not isinstance(f.get("hinweise"), list):
+    for i, f in enumerate(report["findings"]):
+        # gegencheck._judge liefert hinweise als Liste, cli/model als Identitaet.
+        if not isinstance(f, dict):
+            raise ValueError("findings[%d] ist kein Objekt" % i)
+        # Historische/ausgefallene Findings ohne Hinweis-Liste sind wie bisher
+        # keine Wortlaut-Quelle; ein vorhandenes kaputtes Feld ist ein Fehler.
+        if "hinweise" not in f:
             continue
+        if not isinstance(f["hinweise"], list):
+            raise ValueError("findings[%d].hinweise ist keine Liste" % i)
+        for feld in ("cli", "model"):
+            if not isinstance(f.get(feld), str) or not f[feld].strip():
+                raise ValueError("findings[%d].%s fehlt oder ist kein lesbarer Name" % (i, feld))
         hinweise = [str(h) for h in f["hinweise"]]
-        hinweise += ["{einwand} · {klasse} · {grund}".format(**e)
-                     for e in f.get("unter_schwelle", [])]
-        n += len(hinweise)
-        if hinweise:
-            je_pruefer.append("%s/%s: %s" % (f.get("cli") or "?",
-                                             f.get("model") or "?",
-                                             " | ".join(hinweise)))
-    grund = "Hinweise offen: %d" % n
-    if je_pruefer:
-        grund += "; je Prüfer wörtlich: " + "; ".join(je_pruefer)
-    return (grund + "; Router triagiert A/B/C/D in Uebergabe.md "
-            "(Werkzeug-Funde), dann --von landung")
+        unter_schwelle = f.get("unter_schwelle", [])  # optional laut _judge
+        if not isinstance(unter_schwelle, list):
+            raise ValueError("findings[%d].unter_schwelle ist keine Liste" % i)
+        for e in unter_schwelle:
+            if not isinstance(e, dict) or not all(k in e for k in ("einwand", "klasse", "grund")):
+                raise ValueError("findings[%d].unter_schwelle ist unvollstaendig" % i)
+            hinweise.append("{einwand} · {klasse} · {grund}".format(**e))
+        je_pruefer.extend({"pruefer": "%s/%s" % (f["cli"], f["model"]),
+                           "hinweis": h} for h in hinweise)
+    return je_pruefer
+
+
+def _hinweis_kommentar_schreiben(state):
+    """Wortlaut sichern: (bestaetigt | nicht_noetig | fehler, Block-Grund).
+
+    gh ist die Systemgrenze: keine Wiederholung (Hand-Nachtrag ist die eine
+    Wiederholung), keine Kuerzung/Teilung. Versand per Body-Datei nach dem
+    vorhandenen _halt_spur_schreiben-Muster, nicht als Kommandozeilen-Text.
+    Es gilt unveraendert ticket_sitzung.GH_ZEITLIMIT (60 s, Quelle: dessen
+    _gh-Netzgrenze); Fehler blockieren. Body-Datei statt --body vermeidet
+    CreateProcessW-lpCommandLine (32.767 Zeichen inkl. NUL, Microsoft Learn:
+    windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw).
+    Eine vom Server abgewiesene Ueberlaenge wird nie still gekuerzt.
+    """
+    if (state.get("pruefen_verdict") != "GO"
+            or state.get("pruefen_returncode") != 0
+            or not _hinweise_ungesichtet(state)):
+        return "nicht_noetig", None
+    welle = state["welle_id"]
+    wurzel = arbeits_wurzel(state)
+    nr_ordner, ordner_grund = ticket_nr_aus_ordner(wurzel)
+    ist_ticket = re.fullmatch(r"ticket-\d+", welle)
+    nr = welle.removeprefix("ticket-") if ist_ticket else nr_ordner
+    lauf_id, _log = _pruef_zeilen.lauf_aus_stdout(sys.stdout)
+    # Ohne Lauf-ID ist der Zeitstempel die ausdruecklich benannte Hand-Akte,
+    # keine erfundene Lauf-Identitaet fuer einen Versand.
+    akte = lauf_id if lauf_id is not None else datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    zeilen = ["Prüfer-Hinweise ungesichtet · Graph-Lauf %s · Sichtung A/B/C/D nach der Landung"
+              % (_pruef_zeilen._einzeilig(lauf_id) if lauf_id is not None else "ohne Lauf-ID")]
+    bericht_fehler = None
+    try:
+        hinweise = _hinweise_je_pruefer(state)
+    except ValueError as exc:
+        bericht_fehler = "Prüf-Bericht nicht lesbar: %s" % exc
+        zeilen.append(bericht_fehler)
+        # Kaputter Bericht: vollstaendige Rohquelle fuer den Hand-Nachtrag,
+        # niemals einen leeren/teilweisen Kommentar als Sicherung bestaetigen.
+        zeilen.extend(_pruef_zeilen._zitat([
+            json.dumps(state["pruefen_report"], ensure_ascii=False, indent=2)], ""))
+    else:
+        zeilen[0] += " · %d" % len(hinweise)
+        for i, h in enumerate(hinweise, 1):
+            zeilen.append("Hinweis %d/%d · %s:" % (
+                i, len(hinweise), _pruef_zeilen._einzeilig(h["pruefer"])))
+            zeilen.extend(_pruef_zeilen._zitat([h["hinweis"]], ""))
+    import absender_vormerkung
+    text = absender_vormerkung.mit_sitzungsmarke("\n".join(zeilen))
+    try:
+        if bericht_fehler:
+            raise ValueError(bericht_fehler)
+        if not ist_ticket:
+            raise ValueError("kein Ticket-Lauf mit Hinweisen: %s" % welle)
+        if state.get("uebergabe_lauf") is False:
+            raise ValueError("uebergabe_lauf=False: Hinweis-Kommentar nicht freigegeben")
+        if lauf_id is None:
+            raise ValueError("keine Lauf-ID (Direktlauf ohne Starter)")
+        if nr_ordner != nr:
+            raise ValueError("Ticket-Ordner passt nicht zu %s: %s" % (welle, ordner_grund))
+        import ticket_sitzung as ts
+        link = _gh_mit_textdatei(ts._gh, text, "issue", "comment", nr)
+        if not ts._kommentar_id(link):
+            raise ValueError("Kommentar nicht bestätigt: Link mit #issuecomment-<id> fehlt")
+    except (SystemExit, Exception) as exc:  # Systemgrenze gh; auch dessen SystemExit blockiert
+        pfad = Path(wurzel) / "_runtime" / ("hinweise_%s.md" % akte)
+        grund = "Prüfer-Hinweise nicht gesichert (%s): %s" % (type(exc).__name__, exc)
+        try:
+            from utils import atomic_write_text
+            pfad.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(str(pfad), text, caller_hint="graph-hinweise")
+        except OSError as datei_fehler:
+            grund += "; Textdatei nicht schreibbar: %s" % datei_fehler
+        hand_nr = nr if nr is not None else "<nr>"
+        grund = ("%s\n%s\nTextdatei: %s\nNachtragen von Hand: gh issue comment %s --body-file \"%s\"\n"
+                 "erst nachtragen, dann --von landung: "
+                 "python scripts/graph_starter.py --von landung. "
+                 "Scheitert auch die Wiederholung: Halt (5), Werkzeug-Ausfall ohne Ausweg."
+                 % (grund, text, pfad, hand_nr, pfad))
+        sys.stderr.write("[HINWEISE] %s\n" % grund)
+        return "fehler", grund
+    sys.stderr.write("[HINWEISE] Kommentar bestätigt: %s\n" % link.strip())
+    return "bestaetigt", None
 
 
 def route_nach_eskalation(state: GraphState) -> str:
@@ -5012,6 +5226,25 @@ def _router_urteil_bindet_nicht(state) -> bool:
             and bool(state.get("audit_urteil_vermerk")))
 
 
+def _bau_ok(state) -> bool:
+    """#4779: gemeinsamer Bau-Beleg fuer Abschluss-Route und Lauf-Exit.
+
+    Ein leerer Nachbau hat keinen neuen Commit. Hier traegt ausschliesslich
+    die letzte erfolgreiche Bau/Test-Entscheidung NACHBAU_LEER, nicht eine
+    beliebige Bauer-Meldung oder ein aelterer Erfolg vor einem neuen Fehler.
+    Audit-Eintraege lassen diesen Beleg unveraendert.
+    """
+    if (state.get("build_returncode") == 0
+            or eskalation.bau_ergebnis_vorhanden(state)):
+        return True
+    log = [e for e in state.get("eskalation_log") or []
+           if e.get("quelle") in ("bau", "test")]
+    return (state.get("build_returncode") == eskalation.BAU_EX_ENVELOPE
+            and state.get("test_returncode") == 0
+            and bool(log) and log[-1].get("situation") == "NACHBAU_LEER"
+            and log[-1].get("abbruch") is False)
+
+
 def _abschluss_bereit(state) -> bool:
     """Rein und nur lesend, eine Quelle fuer Route und Knoten: Darf gelandet werden?
 
@@ -5019,9 +5252,7 @@ def _abschluss_bereit(state) -> bool:
     Station im Teil lief (ohne Teil: alle). Abbruch und `commit_block_grund`
     gelten immer."""
     teil = state.get("teil")
-    bau_ok = (not _teile.station_lief(teil, "bau")
-              or state.get("build_returncode") == 0
-              or eskalation.bau_ergebnis_vorhanden(state))
+    bau_ok = not _teile.station_lief(teil, "bau") or _bau_ok(state)
     test_ok = (not _teile.station_lief(teil, "test")
                or (state.get("test_returncode") == 0
                    and state.get("test_gate_ok") is True
@@ -5120,6 +5351,10 @@ def abschluss_node(state: GraphState) -> dict:
             protokoll_felder["regel_protokoll_geschrieben"] = True
             protokoll_felder["regel_protokoll_fp"] = protokoll_fp
 
+    # Nach Halt (4), vor Uebergabe und Landen: Wortlaut-Sicherung, kein Sichtungs-Tor.
+    hinweis_status, hinweis_fehler = _hinweis_kommentar_schreiben(state)
+    if hinweis_status == "fehler":
+        return block(hinweis_fehler, **protokoll_felder)
     # E5 (#2224): VOR dem `landen`-Aufruf
     _uebergabe_schreiben(state)
     griff = _lauf_log_griff()
@@ -6892,13 +7127,14 @@ def _beispiel_bau_ziel(state):
     return "build_node"
 
 
-def _beispiel_plan_bloecke(wurzel, docs, welle_id=None):
+def _beispiel_plan_bloecke(wurzel, docs, welle_id=None, basis_ordner=None):
     import gate_vorflug
     eigene_nr = _beispiel_ticket_nr(welle_id)
     bloecke = []
     for doc in docs or []:
         text = (Path(wurzel) / doc).read_text(encoding="utf-8")
-        for block in gate_vorflug.beispiel_bloecke(text, str(wurzel)):
+        for block in gate_vorflug.beispiel_bloecke(
+                text, str(wurzel if basis_ordner is None else basis_ordner)):
             _, nummern = _beispiel_block_zuordnung(text, block)
             if _beispiel_block_ist_fremd(eigene_nr, nummern):
                 continue
@@ -6906,13 +7142,15 @@ def _beispiel_plan_bloecke(wurzel, docs, welle_id=None):
     return bloecke
 
 
-def _beispiel_lauf_erkennen(plan_wurzel, plan_docs, beispiel_auftrag, welle_id=None) -> bool:
+def _beispiel_lauf_erkennen(plan_wurzel, plan_docs, beispiel_auftrag, welle_id=None,
+                            test_basis=None) -> bool:
     import gate_vorflug
     if beispiel_auftrag:
         return True
     try:
         return any(b["test_zeilen"] and gate_vorflug.beispiel_block_klassifizieren(b) in ("entwurf", "gueltig", "abweichung")
-                   for _, b in _beispiel_plan_bloecke(plan_wurzel, plan_docs, welle_id))
+                   for _, b in _beispiel_plan_bloecke(
+                       plan_wurzel, plan_docs, welle_id, basis_ordner=test_basis))
     except (OSError, UnicodeError) as exc:
         # Ein Lesefehler belegt keinen Beispiel-Entwurf. Die bestehenden
         # Plan-/Freigabe-Tore bleiben fuer unlesbare Plaene zustaendig;
@@ -7005,7 +7243,8 @@ def beispiel_node(state: GraphState) -> dict:
     try:
         wurzel = Path(arbeits_wurzel(state))
         bloecke = _beispiel_plan_bloecke(plan_wurzel(state), state.get("plan_docs"),
-                                        state.get("welle_id"))
+                                        state.get("welle_id"),
+                                        basis_ordner=plan_test_basis(state))
         auftrag = state.get("beispiel_auftrag")
         abweichende = [doc for doc, b in bloecke if b["test_zeilen"]
                       and gate_vorflug.beispiel_block_klassifizieren(b) == "abweichung"]
@@ -7354,6 +7593,18 @@ def _regel_halt_frage(state, befund) -> dict:
                       "Löschung/Schnitt muss der Wortlaut 'Löschung <pfad>' "
                       "bzw. 'Schnitt <pfad>' enthalten."
                       % (", ".join(t["pfad"] for t in treffer), extra))
+    if _hinweise_ungesichtet(state):
+        frage_text += ("\nOffene Prüfer-Hinweise (ungesichtet, Bindung noch ungeprüft; "
+                       "Sichtung nach der Landung):")
+        try:
+            hinweise = _hinweise_je_pruefer(state)
+        except ValueError as exc:
+            frage_text += "\nPrüf-Bericht nicht lesbar: %s" % exc
+        else:
+            for h in hinweise:
+                frage_text += "\n%s:\n%s" % (
+                    _pruef_zeilen._einzeilig(h["pruefer"]),
+                    "\n".join(_pruef_zeilen._zitat([h["hinweis"]], "")))
     return {
         "anlass": REGEL_HALT_ANLASS,
         "frage": frage_text,
@@ -7906,7 +8157,8 @@ def plandoc_node(state: GraphState) -> dict:
                        _beispiel_lauf_erkennen(plan_wurzel(state),
                                               state.get("plan_docs"),
                                               state.get("beispiel_auftrag"),
-                                              state.get("welle_id"))}
+                                              state.get("welle_id"),
+                                              test_basis=plan_test_basis(state))}
     if result.returncode != 0:
         zeilen = [z.strip() for z in (result.stderr or "").splitlines()
                   if z.strip()]
@@ -9204,6 +9456,10 @@ def run(state_in: GraphState, state_out_path: Optional[str] = None,
                 # raeumt ihn ohne --halt-verwerfen).
                 final_state = dict(final_state)
                 final_state["teil_ende_vor"] = teil_faden["ende_vor"]
+                if not _teile.station_lief(final_state.get("teil"), "landung"):
+                    hinweis_status, hinweis_fehler = _hinweis_kommentar_schreiben(final_state)
+                    if hinweis_status == "fehler":
+                        final_state["abschluss_block_grund"] = hinweis_fehler
                 _uebergabe_schreiben(final_state)
                 # Neutral: das Urteil (✅/⛔) steht nur einmal, in main().
                 sys.stderr.write(
@@ -9217,9 +9473,9 @@ def run(state_in: GraphState, state_out_path: Optional[str] = None,
                     and final_state.get("pruefen_returncode") == 0
                     and _teile.station_lief(final_state.get("teil"), "pruefung")
                     and _abschluss_bereit(final_state)
-                    and _hinweise_offen(final_state)):
-                # SYS-EINWAND-TRIAGE-01 W2-1: Graph endete wegen offener Hinweise
-                # vor `abschluss_node` — dasselbe Teil-Ende, kein Halt.
+                    and _hinweise_unlesbar(final_state)):
+                # Fehlender/unlesbarer Bericht bleibt fail-closed vor der Landung;
+                # lesbare Hinweise werden gesichert und sperren nicht.
                 final_state = dict(final_state)
                 final_state["teil_ende_vor"] = "abschluss_node"
                 _uebergabe_schreiben(final_state)    # E5: auch das Teil-Ende schreibt
@@ -9326,10 +9582,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--bis", default=None, choices=_teile.STATIONEN, metavar="STATION",
         help="Letzte Station des Teils (Vorgabe: landung). Das Ende ist kein "
-             "Halt: Exit 0, ein neuer Lauf räumt den Faden. Bei offenen "
-             "Prüf-Hinweisen (oder fehlendem/unlesbarem Bericht) endet der "
-             "Lauf nach `pruefung` als Teil-Ende vor abschluss_node; nach der "
-             "Triage `--von landung` (WFB-AUDIT-00).")
+             "Halt: Exit 0, ein neuer Lauf räumt den Faden. Bei fehlendem/"
+             "unlesbarem Prüf-Bericht endet der Lauf nach `pruefung` als "
+             "Teil-Ende vor abschluss_node; nach Lesen des Rohbefunds "
+             "`--von landung`. Offene Hinweise werden vor der Landung "
+             "gesichert und danach gesichtet (WFB-AUDIT-00).")
     parser.add_argument("--state-out", default=None)
     # W-GRAPH-KNOTEN-STEUERUNG-1 E1: das Steuer-Profil (das Stellrad, Z8) —
     # Name aus config/steuer_profil.json; ohne Namen gilt `standard` (R1).
@@ -9705,6 +9962,7 @@ def main(argv: Optional[list] = None) -> int:
         "naechstes_ziel": "",
         "test_gate_ok": None,
         "test_output_tail": [],
+        "test_rot_namen": [],
         # SYS-GRAPH-STUFE1 E2: scharfes Test-Tor (opt-in) am Tor aufgeloest.
         "test_tor_scharf": _test_tor_scharf_aktiv(
             args.test_tor, profil_test_tor=lies_test_tor_policy()
@@ -9853,7 +10111,7 @@ def main(argv: Optional[list] = None) -> int:
         return 1
     initial_state["beispiel_lauf"] = _beispiel_lauf_erkennen(
         plan_wurzel(initial_state), initial_state["plan_docs"], args.beispiel_auftrag,
-        initial_state["welle_id"])
+        initial_state["welle_id"], test_basis=plan_test_basis(initial_state))
 
     # W-GRAPH-B7: --plan-auftrag wird VOR dem Lauf geprueft — ein von vornherein
     # ungueltiger Aufruf darf keinen Schreib-Lauf kosten und nie still ignoriert
@@ -10044,8 +10302,7 @@ def main(argv: Optional[list] = None) -> int:
         for eintrag in final_state.get("eskalation_log") or []:
             print(f"  Stufe {eintrag.get('stufe')}: {eintrag.get('grund')}")
 
-    build_ok = (final_state.get("build_returncode") == 0
-                or eskalation.bau_ergebnis_vorhanden(final_state))
+    build_ok = _bau_ok(final_state)
     pruefen_ok = (final_state.get("pruefen_returncode") == 0
                   or _router_urteil_bindet_nicht(final_state))
     # ROUTER-NACHTRAG N3: ein abgebrochener Lauf darf sich NIE als Erfolg

@@ -29,8 +29,11 @@ if __package__ in (None, ""):
 
 from scripts import wurzeln
 
-# Ticket-Sitzungen laufen in Ordnern ohne Set-Kennung unter diesem Dach (Bauplan E1.1).
-TICKET_DACH = (wurzeln.DEFAULT_MAIN_ROOT + ".worktrees").replace("\\", "/").rstrip("/") + "/"
+# Dieselbe Vorgabe wie ticket_sitzung._standard_ort("STANDARD_BASIS").
+# Spezifische Dach-Variablen liest _ticket_daecher selbst, nicht systemorte.
+TICKET_DACH = wurzeln.systemorte(
+    env={k: v for k, v in os.environ.items() if k in wurzeln.ENV_SYSTEM_ORT}
+).arbeitsordner_dach.replace("\\", "/").rstrip("/") + "/"
 if os.name == "nt":
     TICKET_DACH = TICKET_DACH.lower()
 

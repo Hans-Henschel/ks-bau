@@ -2,7 +2,7 @@
 """langfuse_modell_bericht — stehender Modell-Bericht aus Langfuse (W3-E1, #1506).
 
 Zelle = Modell x Rolle x Aufgabenart (`pruef_art/anlass`). Je Zelle: Laeufe, Urteile,
-Trefferquote (`fund_bestaetigt`), Quote uebersehen, Erstrunden-GO (`audit_go_runde1`),
+Trefferquote (`fund_bestaetigt`), Quote uebersehen, Audit bestanden (`audit_go_runde1`),
 Einigkeit (`urteil_stimmt_mit_zweitpruefer`), mittlere Dauer, Kosten; jede Quote mit
 Fallzahl und 95-%-Wilson-Bereich (`scipy`, keine eigene Formel). Unter 30 Faellen steht
 „zu wenig Faelle“. Nur lesende GETs ueber `spuren_backend._anfrage`.
@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
 import sys
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
@@ -31,6 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import modell_hinweise  # noqa: E402
+from langfuse_bewertung import AUDIT_ZUORDNUNG_MARKE, go_scores_lesen, urteil_verwertbar  # noqa: E402
 import spuren_backend as sb  # noqa: E402
 from scipy.stats import binomtest  # noqa: E402
 
@@ -146,6 +149,17 @@ def _score_abfrage(view: str, wert_feld: str, namen: tuple):
 def scores_holen(namen_kat: tuple, namen_bool: tuple, von: datetime, bis: datetime) -> list:
     """Score-Zeilen {name, wert, obs, tag, anzahl}; BOOLEAN ueber `scores-boolean` (Reissleine)."""
     out: list = []
+    if N_ERST_GO in namen_bool:
+        # Metrics aggregiert ohne Kommentar; v3 liefert die Zuordnungsmarke.
+        # Vorhandener Cursor-Leser: 100 je Seite (API-Maximum), keine Gesamtgrenze.
+        for s in go_scores_lesen(N_ERST_GO):
+            tag = s["timestamp"][:10]
+            if von.date().isoformat() <= tag < bis.date().isoformat():
+                subject = s.get("subject")
+                if subject is not None and subject.get("kind") == "observation":
+                    out.append(dict(name=N_ERST_GO, wert=s["value"], obs=subject["id"],
+                                    tag=tag, anzahl=1, kommentar=s.get("comment")))
+        namen_bool = tuple(n for n in namen_bool if n != N_ERST_GO)
     for namen, view, feld in ((namen_kat, "scores-categorical", "stringValue"),
                               (namen_bool, "scores-boolean", "booleanValue")):
         if not namen:
@@ -163,7 +177,9 @@ def huellen_holen(von: datetime, bis: datetime) -> list:
     huellen: list = []
     cursor = None
     for _seite in range(HUELLEN_MAX_SEITEN):
-        params = {"fields": "core,basic,time,metadata", "limit": sb.SEITE_LIMIT,
+        # io liefert input/output: Langfuse v2 Observations, Feldgruppen-Doku
+        # (Plan E5, Abruf 2026-12-10); ohne io fehlt der Laufstatus.
+        params = {"fields": "core,basic,time,metadata,io", "limit": sb.SEITE_LIMIT,
                   "fromStartTime": _iso(von), "toStartTime": _iso(bis),
                   "filter": json.dumps([{"type": "string", "column": "name",
                                          "operator": "=", "value": HUELLE}])}
@@ -223,6 +239,31 @@ def quote(k: int, n: int) -> dict:
     return {"k": k, "n": n, "quote": k / n, "von": ci.low, "bis": ci.high, "zu_wenig": n < MIN_FAELLE}
 
 
+def ausgabe_von(h: dict) -> dict | None:
+    """API-Grenze: JSON-Text oder bytesValue/Node-Buffer, strikt UTF-8.
+
+    Keine Rohtexte erfinden: die Huelle liefert nur die Laufdaten des Adapters.
+    None bedeutet nicht lesbar, niemals einen erfolgreichen oder leeren Lauf.
+    """
+    out = h.get("output")
+    try:
+        if isinstance(out, str):
+            out = json.loads(out)
+        if isinstance(out, dict) and "bytesValue" in out:
+            buffer = out["bytesValue"]
+            if not isinstance(buffer, dict) or buffer.get("type") != "Buffer":
+                return None
+            data = buffer.get("data")
+            if not isinstance(data, list) or not all(type(b) is int for b in data):
+                return None
+            out = json.loads(bytes(data).decode("utf-8"))
+        if isinstance(out, dict) and isinstance(out.get("run_status"), str):
+            return out
+    except (ValueError, TypeError, UnicodeError):
+        pass
+    return None
+
+
 def _meta(h: dict) -> dict:
     m = h.get("metadata")
     return m if isinstance(m, dict) else {}
@@ -242,7 +283,7 @@ def fassung_von(h: dict) -> str:
 
 def _leer() -> dict:
     return {"laeufe": 0, "dauer": [], "kosten": [], "urteile": defaultdict(int),
-            "fassungen": defaultdict(int), "fund": [0, 0], "stimmt": [0, 0], "erst_go": [0, 0],
+            "fassungen": defaultdict(int), "verwertbar": [0, 0], "fund": [0, 0], "stimmt": [0, 0], "erst_go": [0, 0],
             "go_nenner": 0, "go_w2": 0, "go_w8": 0, "go_w8b": 0, "go_union": 0,
             "hinweis": 0, "bestaetigt": 0, "verworfen": 0, "unentscheidbar": 0}
 
@@ -257,11 +298,34 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
     """Bericht-Struktur aus Huellen (alle) + Scores. `im_fenster` = IDs der Huellen im Fenster."""
     nach_id = {h["id"]: h for h in huellen}
     zellen: dict = defaultdict(_leer)
-    warn = {"ohne_huelle": defaultdict(int), "ohne_landedatum": 0, "zu_jung": 0}
+    warn = {"ohne_huelle": defaultdict(int), "ohne_landedatum": 0, "zu_jung": 0,
+            "nicht_lesbar": 0}
+    urteile_je_lauf = defaultdict(set)
+    # Nenner sind Laufstarts im Fenster. Ein spaeter angehaengtes Urteil
+    # darf nicht allein wegen seines Score-Datums als fehlend gelten.
+    for s in scores.get(N_URTEIL, []) + nachlauf.get(N_URTEIL, []):
+        urteile_je_lauf[s["obs"]].add(s["wert"])
+    ok_gesamt = ok_nicht_verwertbar = 0
     for h in huellen:
         if h["id"] in im_fenster:
             z = zellen[zelle_von(h)]
             z["laeufe"] += 1
+            out = ausgabe_von(h)
+            if out is None:
+                warn["nicht_lesbar"] += 1
+            meta = _meta(h)
+            art = meta.get("pruef_art")
+            if (meta.get("anlass") == "pruefung"
+                    and (art in ("plan", "audit", "kontra", "treue")
+                         or str(art).startswith("go_"))):
+                werte = urteile_je_lauf[h["id"]]
+                wert = next(iter(werte)) if len(werte) == 1 else None
+                status = out.get("run_status") if out is not None else None
+                verwertbar = urteil_verwertbar(art, wert, status, out)
+                _zaehle(z["verwertbar"], verwertbar, 1)
+                if status == "ok":
+                    ok_gesamt += 1
+                    ok_nicht_verwertbar += not verwertbar
             z["fassungen"][fassung_von(h)] += 1
             if h.get("latency") is not None:
                 z["dauer"].append(float(h["latency"]))
@@ -274,9 +338,36 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
         if h is not None and s["wert"] is True and _meta(h).get("welle_id"):
             w = _meta(h)["welle_id"]
             landung[w] = max(landung.get(w, ""), s["tag"])
+    # Audit-Kennzahl zaehlt Laeufe, nicht alte und neue Score-IDs. Bei
+    # widerspruechlichen Altwerten bleibt der Lauf unbekannt (nicht nein).
+    audit_werte = defaultdict(set)
+    # Wie bei verwertbaren Urteilen entscheidet das Laufdatum; spaete
+    # Audit-Scores bis zum Auswertetag gehoeren zum Bau im Berichtsfenster.
+    for s in scores.get(N_ERST_GO, []) + nachlauf.get(N_ERST_GO, []):
+        if s["obs"] in im_fenster:
+            markiert = AUDIT_ZUORDNUNG_MARKE in (s.get("kommentar") or "").split("; ")
+            audit_werte[s["obs"]].add(s["wert"] if markiert else None)
+    # Die Zuordnung wird beim Schreiben mit lokalem Rundenbuch geprueft.
+    # Der Bericht (auch im CI-Checkout ohne Buch) uebernimmt gespeicherte
+    # markierte BOOLEAN-Werte, statt sie mit unvollstaendiger Evidenz neu zu bewerten.
+    audit_unbekannt = set()
+    for oid, werte in audit_werte.items():
+        if len(werte) != 1 or type(next(iter(werte))) is not bool:
+            audit_unbekannt.add(oid)
+            sys.stderr.write("[modell_bericht] Audit unbekannt: %s "
+                             "(fehlende Zuordnungsmarke oder unbekannter/widerspruechlicher gespeicherter Wert)\n" % oid)
+    warn["audit_unbekannt"] = len(audit_unbekannt)
+    warn["ohne_audit"] = sum(
+        h["id"] in im_fenster and _meta(h).get("anlass") == "bau"
+        and h["id"] not in audit_werte for h in huellen)
+    if warn["ohne_audit"]:
+        sys.stderr.write("[modell_bericht] ohne Audit: %d Bau-Läufe ohne Audit-Wert (auch nicht bewertet)\n"
+                         % warn["ohne_audit"])
+    audit_eindeutig = [dict(obs=oid, wert=next(iter(werte)), anzahl=1)
+                       for oid, werte in audit_werte.items() if oid not in audit_unbekannt]
     # Normale Scores (Fenster)
     for name, paarname in ((N_FUND, "fund"), (N_STIMMT, "stimmt"), (N_ERST_GO, "erst_go")):
-        for s in scores.get(name, []):
+        for s in (audit_eindeutig if name == N_ERST_GO else scores.get(name, [])):
             h = nach_id.get(s["obs"])
             if h is None:
                 warn["ohne_huelle"][name] += s["anzahl"]
@@ -354,6 +445,7 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
             "laeufe": z["laeufe"], "urteile": dict(z["urteile"]),
             "trefferquote": quote(*z["fund"]), "einigkeit": quote(*z["stimmt"]),
             "erstrunden_go": quote(*z["erst_go"]),
+            "verwertbar": quote(*z["verwertbar"]),
             "nachpruefung": {"hinweis_ungesichtet": z["hinweis"], "bestaetigt": z["bestaetigt"],
                              "verworfen": z["verworfen"], "unentscheidbar": z["unentscheidbar"],
                              "praezision": quote(z["bestaetigt"], z["bestaetigt"] + z["verworfen"])},
@@ -365,6 +457,9 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
             "kosten_usd": sum(z["kosten"]) / len(z["kosten"]) if z["kosten"] else None,
             "kosten_n": len(z["kosten"])})
     fund_alle = sum(z["fund"][1] for z in zellen.values())
+    if warn["nicht_lesbar"]:
+        sys.stderr.write("[modell_bericht] nicht lesbar: %d/%d Hüllen im Fenster\n"
+                         % (warn["nicht_lesbar"], len(im_fenster)))
     return {"fenster": {"von": von.isoformat(), "bis": bis.isoformat(), "heute": heute.isoformat()},
             "pruef_urteil_gesamt": gesamt_urteile,
             "huellen_im_fenster": len(im_fenster),
@@ -375,7 +470,15 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
                          "fehler_uebersehen": sum(s["anzahl"] for s in nachlauf.get(N_UEBERSEHEN, [])),
                          "landen_tests_gruen": sum(s["anzahl"] for s in nachlauf.get(N_LANDEN, []))},
             "router_urteile_je_woche": fund_n / wochen, "prognose": prognose,
-            "warnungen": {"ohne_huelle": dict(warn["ohne_huelle"]),
+            # Schwellen Plan E5/E3, beide BAUCH: nur lauter Befund/Halt,
+            # niemals den Parser lockern oder eine Huelle abschneiden.
+            "reissleine": {"nicht_lesbar": bool(im_fenster) and warn["nicht_lesbar"] / len(im_fenster) > 0.05,
+                           "verwertbar": bool(ok_gesamt) and ok_nicht_verwertbar / ok_gesamt > 1 / 3},
+            "ok_ohne_verwertbares_urteil": {"k": ok_nicht_verwertbar, "n": ok_gesamt},
+            "warnungen": {"nicht_lesbar": warn["nicht_lesbar"],
+                          "audit_unbekannt": warn["audit_unbekannt"],
+                          "ohne_audit": warn["ohne_audit"],
+                          "ohne_huelle": dict(warn["ohne_huelle"]),
                           "go_ohne_landedatum": warn["ohne_landedatum"],
                           "go_zu_jung": warn["zu_jung"]},
             "zellen": zeilen}
@@ -395,13 +498,16 @@ def _q(q: dict, vorhanden: bool = True) -> str:
 def text(b: dict) -> str:
     f, h, w = b["fenster"], b["herkunft"], b["warnungen"]
     z = ["# Modell-Bericht · %s bis %s (UTC, bis inklusive) · Stand %s" % (f["von"], f["bis"], f["heute"]),
+         "nicht lesbar: %d/%d Hüllen im Fenster" % (w["nicht_lesbar"], b["huellen_im_fenster"]),
+         "Audit bestanden: %d Hüllen mit fehlender Zuordnungsmarke oder unbekannten/widersprüchlichen gespeicherten Werten (unbekannt, nicht gezählt)" % w["audit_unbekannt"],
+         "ohne Audit: %d Bau-Läufe ohne Audit-Wert (auch nicht bewertet)" % w["ohne_audit"],
          "pruef_urteil im Fenster: %d Werte (Hüllen im Fenster: %d)" % (b["pruef_urteil_gesamt"],
                                                                       b["huellen_im_fenster"]),
          "",
          "| Modell | Rolle | Aufgabenart | Prompt-Fassung | Läufe | Trefferquote (Router-Urteil, ungeeicht) "
          "| Übersehen (W2 `fehler_uebersehen` + W8 Paar-Signal + W8b bestaetigt, ungeeicht) "
          "| Hinweis (ungesichtet) | bestätigt | verworfen | Präzision | unentscheidbar "
-         "| Erstrunden-GO | Einigkeit | Ø Dauer s | Ø Kosten USD |",
+         "| Audit bestanden | Einigkeit | Ø Dauer s | Ø Kosten USD |",
          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in b["zellen"]:
         u = r["uebersehen"]
@@ -418,11 +524,20 @@ def text(b: dict) -> str:
             n["hinweis_ungesichtet"], n["bestaetigt"], n["verworfen"], _q(n["praezision"]), n["unentscheidbar"],
             _q(r["erstrunden_go"]), _q(r["einigkeit"]),
             "%.0f" % r["dauer_s"] if r["dauer_s"] is not None else "keine Werte", kosten))
+    z += ["", "## Urteil verwertbar je Prüfart (Nenner: Prüf-Läufe im Fenster)",
+          "| Modell | Rolle | Prüfart/Anlass | verwertbar |", "|---|---|---|---|"]
+    for r in b["zellen"]:
+        if r["verwertbar"]["n"]:
+            z.append("| %s | %s | %s | %s |" % (r["modell"], r["rolle"],
+                     r["aufgabenart"], _q(r["verwertbar"])))
+    for art, aktiv in b["reissleine"].items():
+        if aktiv:
+            z.append("⚠ Reissleine %s (Schwelle Plan E3/E5, BAUCH): Befund erforderlich." % art)
     z += ["", "## Herkunft und Fallzahl",
           "- `go_nachpruefung` = Hintergrund-Urteil, ungeeicht (%d Faelle); `go_sichtung` = Router-Sichtung (%d Faelle). "
           "Ungesichtete Hinweise sind keine Fehlurteile; Praezision = bestaetigt je gesichtet, ohne unentscheidbar."
           % (h["go_nachpruefung"], h["go_sichtung"]),
-          "- Kosten-Legende: Claude = Listenpreis-Gegenwert (keine Rechnung); OpenCode = echte Betraege des Anbieters; Nachpruefer laufen ueber opencode (echte Betraege).",
+          "- Kosten-Legende: Claude, pi und OpenCode = Listenpreis-Gegenwert (keine Rechnung): Tokens mal Anbieter-Listenpreis des Tages, Command Code mit Moat-Preis; Nachpruefer ueber opencode ebenfalls Listenpreis-Gegenwert. Ohne Preis: Preis fehlt, nicht 0 Dollar.",
           "- Auswahl-Verzerrung durch Hilfsdatei-Filter: nur eigenstaendige Papiere ohne _runtime/, "
           "Bau_System.worktrees/ oder Bau_System.fremd werden nachgeprueft.",
           "- Auswahl-Verzerrung durch Landungs-Filter: kanonischer Ticket-PR-Merge ab Commit-Datum plus gleiche Patch-ID (--verbatim) eines eingebrachten Commits; Aenderungs-Nachweis, kein identischer Gesamtstand. Leere oder beim Rebase veraenderte Patches sowie Laeufe ausserhalb des Ticket-Wegs fallen heraus.",
@@ -469,7 +584,8 @@ def bericht(von: date, bis: date, heute: date | None = None, kosten_lesen: bool 
     huellen = huellen_holen(t_von - timedelta(days=HUELLEN_VORLAUF_TAGE), t_heute)
     im_fenster = {h["id"] for h in huellen if t_von <= _hstart(h) < t_bis}
     fenster = scores_holen(KATEGORIE_NAMEN[:1], (N_FUND, N_STIMMT, N_ERST_GO), t_von, t_bis)
-    nachlauf = scores_holen((N_PAAR, N_NACHPRUEFUNG, N_SICHTUNG), (N_LANDEN, N_UEBERSEHEN), t_von, t_heute)
+    nachlauf = scores_holen((N_URTEIL, N_PAAR, N_NACHPRUEFUNG, N_SICHTUNG),
+                            (N_LANDEN, N_UEBERSEHEN, N_ERST_GO), t_von, t_heute)
     kosten = kosten_holen([h for h in huellen if h["id"] in im_fenster]) if kosten_lesen else {}
     gruppiert: dict = defaultdict(list)
     for s in fenster:
@@ -480,7 +596,281 @@ def bericht(von: date, bis: date, heute: date | None = None, kosten_lesen: bool 
     return rechne(huellen, im_fenster, gruppiert, spaet, kosten, von, bis, heute)
 
 
+def _e7_zahl(wert):
+    return type(wert) in (int, float) and math.isfinite(wert) and wert >= 0
+
+
+def _e7_dauern(werte):
+    """E7c: h=(n-1)*q, q=0.5/0.9 (Bauplan Vertrag); keine Produktionsprognose."""
+    werte = sorted(werte)
+
+    def quantil(q):
+        if not werte:
+            return None
+        h = (len(werte) - 1) * q
+        lo, hi = math.floor(h), math.ceil(h)
+        return werte[lo] + (werte[hi] - werte[lo]) * (h - lo)
+
+    return {'n': len(werte), 'median_s': quantil(0.5), 'p90_s': quantil(0.9)}
+
+
+def e7_bericht(manifest, journal, *, messung_leser=None, versuch=1,
+               beobachtungen_leser=None, beobachtungsfenster=None):
+    """Offline E7 join, no implicit network or model call.
+
+    messung_leser(slot) supplies the E7b observation join (all matching envelopes).
+    Each row needs huelle_id/trace_id and generationen_vollstaendig=True plus ALL
+    generations (v2 observations: id, totalCost, usageDetails.total). A caller can
+    obtain those with langfuse_modelle.beobachtungen_holen; this process never
+    obtains credentials. Flat E7b trace costs alone do NOT prove completeness.
+    Only the explicitly selected attempt enters independent quality statistics;
+    every attempt remains in resource/outage totals and raw provenance.
+    """
+    from scripts.bench.gobias.gobias_messung import pr2_endgueltig, pr2_vergleich
+
+    if type(versuch) is not int or versuch < 1:
+        raise BerichtFehler('E7: Versuch muss positiv sein')
+    root = None
+    if not isinstance(manifest, dict):
+        import hashlib
+        path = Path(manifest)
+        root = path.parent
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != (root / 'manifest.sha256').read_text(encoding='ascii').strip():
+            raise BerichtFehler('E7: Hashabweichung Manifest')
+        manifest = json.loads(data)
+    else:
+        digest = journal['kopf']['manifest_sha256'] if isinstance(journal, dict) else None
+    if not isinstance(journal, dict):
+        path = Path(journal)
+        journal = json.loads((path / 'journal.json' if path.is_dir() else path).read_bytes())
+    if digest != journal['kopf']['manifest_sha256']:
+        raise BerichtFehler('E7: fremdes Manifest im Journal')
+    model = journal['kopf']['modell']
+    cases = {f['fall']: f for f in manifest['faelle']}
+    warnings, raw, groups = [], [], defaultdict(list)
+    selected_roles = journal['kopf'].get('rollen', list(manifest['rollen']))
+    for role in selected_roles:
+        for harness in ('pi', 'opencode'):
+            groups[(model, role, harness)] = []
+    identities, generation_ids = defaultdict(list), defaultdict(int)
+    measurements = {}
+    observations = None
+    if beobachtungen_leser is not None:
+        # Same signature/iterator contract as beobachtungen_holen(von, bis).
+        # Exhaust it once: an unfinished cursor read never proves completeness.
+        if beobachtungsfenster is None:
+            raise BerichtFehler('E7: Beobachtungsfenster muss ausdruecklich gesetzt sein')
+        observations = list(beobachtungen_leser(*beobachtungsfenster))
+    for index, slot in enumerate(journal['slots']):
+        rows = messung_leser(dict(slot)) if messung_leser else slot.get('messung', [])
+        if observations is not None:
+            huelle_ids = {r.get('huelle_id') for r in rows if r.get('huelle_id')}
+            envelopes = [o for o in observations if o.get('id') in huelle_ids]
+            rows = []
+            for o in envelopes:
+                trace = o.get('traceId')
+                gens = [g for g in observations if g.get('type') == 'GENERATION'
+                        and trace and g.get('traceId') == trace]
+                rows.append({'huelle_id': o.get('id'), 'trace_id': trace,
+                             'generationen': gens, 'generationen_vollstaendig': True,
+                             'preisquelle': 'Langfuse observations.totalCost (Listenpreis-Gegenwert)',
+                             'warnungen': [], 'beobachtung': o})
+        measurements[index] = rows
+        for row in rows:
+            identities[('huelle', row.get('huelle_id'))].append(slot)
+            identities[('trace', row.get('trace_id'))].append(slot)
+            for g in row.get('generationen') or []:
+                generation_ids[g.get('id')] += 1
+    seen = defaultdict(int)
+    for s in journal['slots']:
+        seen[(s['fall'], s['harness'], s['versuch'])] += 1
+    for index, slot in enumerate(journal['slots']):
+        fid, harness, role = slot['fall'], slot['harness'], slot['rolle']
+        label = f"{fid}/{harness}/v{slot['versuch']}"
+        case = cases.get(fid)
+        if (case is None or case['rolle'] != role or harness not in ('pi', 'opencode')
+                or slot.get('manifest_sha256') != digest):
+            warnings.append(label + ': fremder Slot/Manifest/Rolle')
+            continue
+        envelope = slot.get('adapter_huelle')
+        if envelope is None and slot.get('roh_datei') and Path(slot['roh_datei']).exists():
+            envelope = json.loads(Path(slot['roh_datei']).read_bytes()).get('huelle')
+        meta = (envelope or {}).get('meta') or {}
+        result = slot.get('ergebnis') or {}
+        status = meta.get('run_status')
+        duration = meta.get('duration_s')
+        verdict = meta.get('urteil', result.get('predicted'))
+        if role in ('kontra', 'treue') and verdict not in ('GO', 'NO-GO', 'BEFUND'):
+            from kontra import hat_zaehlende_zeile
+            if hat_zaehlende_zeile((envelope or {}).get('raw_output') or ''):
+                verdict = 'BEFUND'
+        usable = urteil_verwertbar(role, verdict, status, meta)
+        rows = measurements[index]
+        linked = (len(rows) == 1 and rows[0].get('huelle_id') and rows[0].get('trace_id')
+                  and len(identities[('huelle', rows[0]['huelle_id'])]) == 1
+                  and len(identities[('trace', rows[0]['trace_id'])]) == 1
+                  and slot.get('huelle_id', rows[0]['huelle_id']) == rows[0]['huelle_id']
+                  and slot.get('trace_id', rows[0]['trace_id']) == rows[0]['trace_id'])
+        if not linked:
+            warnings.append(label + ': fehlende/doppelte Huelle oder fremder Trace')
+        row = rows[0] if linked else {}
+        observation = row.get('beobachtung')
+        if observation is not None:
+            identity_meta = observation.get('metadata') or {}
+            if any(str(identity_meta.get(k)) != str(slot.get(k))
+                   for k in ('pruefung_id',)):
+                linked = False
+                warnings.append(label + ': fremde Beobachtungsidentitaet')
+                row = {}
+        gens = row.get('generationen')
+        complete = (row.get('generationen_vollstaendig') is True and isinstance(gens, list)
+                    and bool(gens) and all(g.get('id') for g in gens)
+                    and len({g['id'] for g in gens}) == len(gens)
+                    and all(generation_ids[g['id']] == 1 for g in gens)
+                    and all(g.get('traceId', row.get('trace_id')) == row.get('trace_id') for g in gens))
+        costs = tokens = None
+        if complete:
+            # v2 observations uses costDetails.total; older snapshots expose
+            # totalCost. Select ONE total, never add either to trace metrics.
+            cs = [(g['costDetails'].get('total') if isinstance(g.get('costDetails'), dict)
+                   else g.get('totalCost')) for g in gens]
+            ts = [(g.get('usageDetails') or {}).get('total') for g in gens]
+            costs = sum(cs) if all(_e7_zahl(c) for c in cs) else None
+            tokens = sum(ts) if all(_e7_zahl(t) for t in ts) else None
+        if not complete or costs is None or tokens is None:
+            warnings.append(label + ': unvollstaendige Generationen/Kosten/Tokens')
+        reference = case.get('referenz')
+        quality = (status == 'ok' and usable and linked and slot['status'] == 'abgeschlossen'
+                   and slot['versuch'] == versuch and role not in ('treue', 'bau')
+                   and reference in ('GO', 'NO-GO')
+                   and seen[(fid, harness, slot['versuch'])] == 1
+                   and result.get('kat') not in ('stelle_pruefen', 'zugriff_aussen',
+                                                 'spur_fehlt', 'betrieb', 'lauf_fehler')
+                   and (result.get('kat') != 'unparsbar' or (role == 'kontra' and verdict == 'BEFUND'))
+                   and result.get('soll', reference) == reference)
+        hit = verdict == reference
+        if role == 'kontra':
+            # A binary historical score is NOT an identified finding reference.
+            ref = case.get('befundreferenz')
+            answer_ref = meta.get('befundreferenz')
+            quality = quality and bool(ref) and bool(answer_ref)
+            hit = answer_ref == ref
+        if not quality and role not in ('treue', 'bau'):
+            warnings.append(label + ': kein eindeutiger verwertbarer Referenzfall im gewaehlten Versuch')
+        if not _e7_zahl(duration):
+            warnings.append(label + ': Adapterdauer fehlt/unlesbar')
+        expected = case.get('expected')
+        if root and case.get('item_datei'):
+            import hashlib
+            data = (root / case['item_datei']).read_bytes()
+            if hashlib.sha256(data).hexdigest() != case['item_sha256']:
+                raise BerichtFehler('E7: Hashabweichung Item ' + fid)
+            expected = json.loads(data)['expected']
+        audit = None
+        if role == 'bau':
+            scores = row.get('audit_scores', [])
+            values = {s.get('value') for s in scores if s.get('name') == N_ERST_GO
+                      and (s.get('subject') or {}).get('id') == row.get('huelle_id')
+                      and (s.get('subject') or {}).get('kind') == 'observation'
+                      and AUDIT_ZUORDNUNG_MARKE in (s.get('comment') or '').split('; ')}
+            if len(scores) == 1 and len(values) == 1 and type(next(iter(values))) is bool:
+                audit = next(iter(values))
+            else:
+                warnings.append(label + ': Erstaudit fehlt/mehrdeutig, E7d-Anschluss nicht belegt')
+        entry = {'fall': fid, 'harness': harness, 'rolle': role, 'versuch': slot['versuch'],
+                 'dauer': duration if _e7_zahl(duration) else None, 'status': status,
+                 'gestartet': slot['status'] != 'reserviert', 'huelle': bool(linked),
+                 'verwertbar': usable, 'qualitaet': bool(quality), 'treffer': hit,
+                 'referenz': reference, 'kosten': costs, 'tokens': tokens,
+                 'expected': expected, 'router_korrektur': case.get('wertung'),
+                 'antwort': (envelope or {}).get('raw_output'), 'urteil': verdict,
+                 'pr2_original': result, 'preisquelle': row.get('preisquelle'),
+                 'warnungen': row.get('warnungen', []), 'audit': audit}
+        raw.append(entry)
+        groups[(model, role, harness)].append(entry)
+    cells = []
+    for (model, role, harness), entries in sorted(groups.items()):
+        quality = [e for e in entries if e['qualitaet']]
+        independent = [e for e in entries if e['versuch'] == versuch
+                       and seen[(e['fall'], harness, versuch)] == 1]
+        ds = [e['dauer'] for e in entries if e['dauer'] is not None]
+        okds = [e['dauer'] for e in entries if e['dauer'] is not None and e['status'] == 'ok']
+        cs = [e['kosten'] for e in entries if e['kosten'] is not None]
+        ts = [e['tokens'] for e in entries if e['tokens'] is not None]
+        audits = [e['audit'] for e in independent if role == 'bau' and type(e['audit']) is bool]
+        cells.append({'modell': model, 'rolle': role, 'harness': harness,
+                      'sollfaelle': len(manifest['rollen'][role]['reihenfolge']),
+                      'reservierungen': len(entries), 'starts': sum(e['gestartet'] for e in entries),
+                      'huellen': sum(e['huelle'] for e in entries),
+                      'dauer_gesamt': _e7_dauern(ds), 'dauer_ok': _e7_dauern(okds),
+                      'kosten_usd': sum(cs) if cs else None, 'kosten_n': len(cs),
+                      'tokens': sum(ts) if ts else None, 'tokens_n': len(ts),
+                      'ausfall_alle': {'k': sum(e['status'] != 'ok' for e in entries if e['gestartet']),
+                                       'n': sum(e['gestartet'] for e in entries)},
+                      'ausfall': quote(sum(e['status'] != 'ok' for e in independent if e['gestartet']),
+                                       sum(e['gestartet'] for e in independent)),
+                      'verwertbarkeit': quote(sum(e['verwertbar'] for e in independent), len(independent)),
+                      'referenztreffer': quote(sum(e['treffer'] for e in quality), len(quality)),
+                      'audit_bestanden': quote(sum(audits), len(audits))})
+    pairs = []
+    for role in sorted(selected_roles):
+        arms = {h: {e['fall']: e for e in raw if e['rolle'] == role and e['harness'] == h
+                    and e['qualitaet']} for h in ('pi', 'opencode')}
+        common = set(arms['pi']) & set(arms['opencode'])
+        for fid in manifest['rollen'][role]['reihenfolge']:
+            if fid not in common and role not in ('treue', 'bau'):
+                warnings.append(f'{role}/{fid}: halbes oder ungueltiges Paar')
+        common = sorted(f for f in common if arms['pi'][f]['referenz'] == arms['opencode'][f]['referenz'])
+        projected = {}
+        for h in ('pi', 'opencode'):
+            # Reference equality only; no invented PR2 hint/erkannt score. The
+            # original PR2 sentence above retains its meaning and open fields.
+            projected[h] = [{'satz': 'aufruf', 'fall': f, 'wdh': 1, 'endgueltig': True,
+                             'soll': arms[h][f]['referenz'], 'predicted': arms[h][f]['urteil'],
+                             'kat': 'treffer' if arms[h][f]['treffer'] else 'daneben'} for f in common]
+            projected[h] = list(pr2_endgueltig(projected[h]).values())
+        diffs = [arms['pi'][f]['dauer'] - arms['opencode'][f]['dauer'] for f in common
+                 if arms['pi'][f]['dauer'] is not None and arms['opencode'][f]['dauer'] is not None]
+        # Difference can be negative, unlike a measured duration.
+        difference = _e7_dauern(diffs)
+        pairs.append({'rolle': role, 'n': len(common), 'versuch': versuch,
+                      'statistik': pr2_vergleich(projected['pi'], projected['opencode']),
+                      'pr2_saetze': projected, 'dauer_differenz': difference,
+                      'mass': 'Referenzgleichheit (PR2 blockiert); erkannt bleibt separat, keine Rundenpflicht'})
+    return {'modus': 'e7', 'versuch': versuch, 'messluecken': warnings,
+            'zellen': cells, 'paare': pairs, 'rohwerte': raw}
+
+
+def e7_text(b):
+    lines = ['# E7 Harness-Vergleich', '', '## Messluecken']
+    lines += ['- ' + w for w in b['messluecken']] or ['keine']
+    lines += ['', 'Kleine Probe: keine belastbare Produktions-p90. Kosten: Listenpreis-Gegenwert, keine Rechnung.',
+              'Dauer in Sekunden; Differenz pi minus opencode. Wiederholungen sind keine neuen Qualitaetsfaelle.']
+    for cell in b['zellen']:
+        lines += ['', f"## {cell['modell']} / {cell['rolle']} / {cell['harness']}"]
+        for key in ('referenztreffer', 'ausfall', 'verwertbarkeit', 'audit_bestanden'):
+            q = cell[key]
+            value = 'zu wenig Fälle' if q['zu_wenig'] else q['quote']
+            lines.append(f"{key}: {value} ({q['k']}/{q['n']}; Wilson 95% {q['von']}..{q['bis']})")
+        lines.append(json.dumps({k: v for k, v in cell.items() if not isinstance(v, dict)}, ensure_ascii=False))
+        lines.append(f"Dauer gesamt/ok: {cell['dauer_gesamt']} / {cell['dauer_ok']}")
+    lines += ['', '## Gueltige Paare', json.dumps(b['paare'], ensure_ascii=False)]
+    return '\n'.join(lines)
+
+
+def _fehlende_stroeme_ersetzen() -> None:
+    # Systemgrenze: unter pythonw.exe (Windows-Aufgabe ohne Konsolenfenster) sind
+    # sys.stdout/sys.stderr None; der erste Schreibzugriff wuerde den Lauf mit Exit 1 beenden.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115 - Strom muss offen bleiben
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115 - Strom muss offen bleiben
+
+
 def main(argv: list | None = None) -> int:
+    _fehlende_stroeme_ersetzen()
     heute = datetime.now(timezone.utc).date()
     p = argparse.ArgumentParser(description="Modell-Bericht aus Langfuse (nur lesend).")
     p.add_argument("--von", help="erster Tag YYYY-MM-DD (UTC); Vorgabe: --bis minus %d Tage, also ein Fenster von %d Tagen"
@@ -490,7 +880,31 @@ def main(argv: list | None = None) -> int:
     p.add_argument("--ohne-kosten", action="store_true", help="Kosten-Abfragen auslassen (schneller)")
     p.add_argument("--hinweise-schreiben", action="store_true",
                    help="schreibt Vorschläge nach %%LOCALAPPDATA%%/ks-bau/modell_hinweise.json (Standard aus)")
+    p.add_argument('--e7', type=Path, help='Offline E7-Journal (explizit, kein Langfuse-Aufruf)')
+    p.add_argument('--e7-manifest', type=Path, help='Eingefrorenes Manifest zum E7-Journal')
+    p.add_argument('--e7-versuch', type=int, default=1, help='Expliziter Qualitaetsversuch; Standard 1, kein best-of')
+    p.add_argument('--e7-beobachtungen', type=Path,
+                   help='Vollstaendiger Offline-Schnappschuss von beobachtungen_holen (JSON-Liste)')
     a = p.parse_args(argv)
+    if a.e7:
+        if not a.e7_manifest or a.hinweise_schreiben or a.von or a.bis or a.ohne_kosten:
+            p.error('--e7 braucht --e7-manifest und ist nicht mit Standardbericht/Hinweisexport kombinierbar')
+        try:
+            observations = json.loads(a.e7_beobachtungen.read_bytes()) if a.e7_beobachtungen else None
+            if observations is not None and not isinstance(observations, list):
+                raise BerichtFehler('E7: Beobachtungs-Schnappschuss braucht vollstaendige Liste')
+            b = e7_bericht(a.e7_manifest, a.e7, versuch=a.e7_versuch,
+                           beobachtungen_leser=(lambda von, bis: observations) if observations is not None else None,
+                           beobachtungsfenster=(None, None) if observations is not None else None)
+        except (BerichtFehler, OSError, ValueError, KeyError) as exc:
+            sys.stderr.write(f'[modell_bericht] E7 FEHLER: {exc}\n')
+            return 1
+        if hasattr(sys.stdout, 'reconfigure'):
+            sys.stdout.reconfigure(encoding='utf-8')
+        print(json.dumps(b, ensure_ascii=False, indent=1) if a.json else e7_text(b))
+        return 1 if b['messluecken'] else 0
+    if a.e7_manifest or a.e7_beobachtungen:
+        p.error('--e7-manifest/--e7-beobachtungen brauchen --e7')
     try:
         bis = _parse_tag(a.bis) if a.bis else heute
         von = _parse_tag(a.von) if a.von else bis - timedelta(days=STANDARD_FENSTER_TAGE - 1)
@@ -501,13 +915,28 @@ def main(argv: list | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")      # Windows-Konsole: cp1252 kennt „–“/„≥“ nicht
     sys.stdout.write((json.dumps(b, ensure_ascii=False, indent=1) if a.json else text(b)) + "\n")
+    # Reissleine ist zusaetzliche Berichts-Diagnostik; der Hinweis-Vertrag
+    # benoetigt nur zellen und fenster. Vorhandene Diagnostik bleibt bindend.
+    if "reissleine" in b and any(b["reissleine"].values()):
+        sys.stderr.write("[modell_bericht] Reissleine (Plan E3/E5, BAUCH): "
+                         "nicht lesbar %d/%d (Grenze >5%%), "
+                         "ok ohne verwertbares Urteil %d/%d (Grenze >1/3); "
+                         "Befund ueber scripts/befunde.py erforderlich, Parser pruefen, "
+                         "keine Modell-Hinweise geschrieben.\n" % (
+                             b["warnungen"]["nicht_lesbar"], b["huellen_im_fenster"],
+                             b["ok_ohne_verwertbares_urteil"]["k"],
+                             b["ok_ohne_verwertbares_urteil"]["n"]))
+        return 1
     if a.hinweise_schreiben:
         hinweise = modell_hinweise.berechne(b["zellen"], MIN_FAELLE)
         f = b["fenster"]
-        geschrieben = modell_hinweise.schreibe(hinweise, f["heute"], f["von"], f["bis"], MIN_FAELLE)
-        sys.stderr.write("[modell_bericht] Hinweise: %d %s nach %s\n" % (
+        zellen = modell_hinweise.zellen_fuer_datei(b["zellen"])
+        geschrieben = modell_hinweise.schreibe(hinweise, f["heute"], f["von"], f["bis"], MIN_FAELLE, zellen=zellen)
+        sys.stderr.write("[modell_bericht] Hinweise: %d %s nach %s; %d Zellen\n" % (
             len(hinweise), "geschrieben" if geschrieben else "NICHT geschrieben",
-            modell_hinweise.ablage_zustand.pfad(modell_hinweise.DATEI)))
+            modell_hinweise.ablage_zustand.pfad(modell_hinweise.DATEI), len(zellen)))
+        if not geschrieben:
+            return 1
     return 0
 
 

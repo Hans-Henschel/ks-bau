@@ -379,8 +379,7 @@ def _grund_satz(rueckholbar, reichweite, tabelle, ug, treffer, anzahl_dateien):
 def _schreiben(nr, text):
     """Kommentar schreiben (Naht `halte_tafel._gh`): (True, None) oder (False, Grund). Keine Wiederholung."""
     import absender_vormerkung
-    absender_vormerkung.vormerken(nr, text)
-    _, grund = ht._gh(["issue", "comment", str(nr), "--body-file", "-"], ht.SCHREIB_ZEIT, eingabe=text)
+    _, grund = ht._gh(["issue", "comment", str(nr), "--body-file", "-"], ht.SCHREIB_ZEIT, eingabe=absender_vormerkung.mit_sitzungsmarke(text))
     return (True, None) if grund is None else (False, grund)
 
 

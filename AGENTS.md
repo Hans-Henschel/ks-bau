@@ -14,13 +14,13 @@
 - **Go nur am echten Halt.** Gebaut wird ohne vorherige Frage, sobald der Plan geprüft ist und kein Halt der Liste unten offen ist. Sofort anhalten kann nur Hans mit „Halt" im Chat des Sets; ein laufender Bau-Graph endet dabei mit `python scripts/graph_starter.py stopp`.
 ### Halte-Liste
 - Das Set hält an und legt Hans vor bei (Scope-Änderung und rückholbare Richtungs-Wahl gehören nicht dazu — sie werden sichtbar gemacht, Regel „Scope-Änderung ist sichtbar und muss markiert werden"):
-- (2) nicht rückholbarer Wirkung — Löschung statt Verschiebung (ausgenommen: eigene, nie versionierte Wegwerf-Dateien im eigenen Ticket-Ordner, auch vom Löschungs-Tor), Nachricht nach außen, Umgang mit Zugangsdaten (Anfassen, Kopieren, Ausgeben, Weitergeben; nicht: ein Programm unter dem echten Konto oder Home laufen lassen);
+- (2) nicht rückholbarer Wirkung — Löschung statt Verschiebung (ausgenommen: eigene, nie versionierte Wegwerf-Dateien im eigenen Ticket-Ordner und die Räum-Orte laut `regel_raeum_orte`; auch vom Löschungs-Tor und von (8)), Nachricht nach außen, Umgang mit Zugangsdaten (Anfassen, Kopieren, Ausgeben, Weitergeben; nicht: ein Programm unter dem echten Konto oder Home laufen lassen);
   jeder Halt nennt den Effekt, der ihn begründet, und ein Ermessen bei „nicht rückholbar" wird offen ausgewiesen — fest an, kein Schalter
 - (4) Änderung am Kern oder an Regeln/Skills/Hooks (Erst-Entwurf und Löschungs-Tor bleiben) — Tafel `h4`
 - (5) Einwand von Gewicht: Ein gebundener Prüfer-Einwand geht nur an Hans, wenn er ein Ziel ändern würde (Kernziel, Ziel-Karten-Feld) oder Nicht-Rückholbares auslöst. Jeden anderen entscheidet das Set — korrigieren oder belegte Gegenposition — und weist ihn (Einwand · Gegenposition · Beleg) verpflichtend in der Bilanz am Ende an Hans aus; die Rundenzahl entscheidet nie, nichts wird still durchgelassen — Tafel `h5`
 - (5) Außerdem: Werkzeug-Ausfall nach einer Wiederholung ohne Ausweg — das Set stoppt und meldet den Blocker, ohne eine Frage daraus zu machen · Konflikt mit fremder Arbeit nur, wenn die Konfliktlösung beim Landen Ziel oder Umfang einer fremden Arbeit ändert; auch dieses Ermessen wird offen ausgewiesen
 - (7) Kontext-Halte-Schwelle erreicht (Absatz „Kontext-Füllstand" unten) — Tafel `h7`
-- (8) Schließen und Löschen eines Tickets durch den Delegator (Chef, Mini) per `ende --ticket <nr>`; bei Tafel `abschluss` `an` nur auf Hans' Wort; Ticket-Sitzungen melden FERTIG nach oben und bieten es nicht an (`regel_abschluss_halt_nachzug_main`)
+- (8) Schließen und Löschen eines Tickets durch den Delegator (Manager, Planer) per `ende --ticket <nr>`; bei Tafel `abschluss` `an` nur auf Hans' Wort; Ticket-Sitzungen melden FERTIG nach oben und bieten es nicht an (`regel_abschluss_halt_nachzug_main`)
 - Ohne eigene Nummer halten außerdem an: echte Mehrdeutigkeit in Hans' Absicht (Regel „Bei Mehrdeutigkeit fragen") und die ausstehende ausdrückliche Abnahme einer Ziel-Karten-Feld-Änderung — beides entscheidet nie das Set.
 - **Tafel** (nur in belegten Sitzungswegen; sonst alle Halte an): Jede Halte-Zeile außer den fest an genannten hat eine Stellung `an` · `semi` · `aus` (`python scripts/halte_tafel.py zeigen <nr>`; Start überall `an`); `sonstig` fängt den Rest.
   Bei `an` hält das Set an, bei `semi`/`aus` entscheidet es selbst, schreibt die Protokoll-Zeile (`halte_tafel.py protokoll`) und arbeitet weiter, bei `semi` vorläufig bis Hans abhakt. Ein Gegencheck folgt dem Grund, nicht der Stellung.
@@ -52,10 +52,10 @@
 - **Keine eigene Prüfung:** Triage ist ein Urteilsakt des Routers, kein Prüf-Tor.
 ### Weitere P0-Regeln
 - **Fehlendes Schadens-Wissen ist keine Entwarnung:** „kein Schaden belegt" allein schließt nicht aus. Ausschluss/Streichung mit Schadens-Begründung nennt Messlage: gemessen / ungemessen (Folge: Fund-Triage oben) / Wirkweg mit Quelle+Auslöser. Kein Halt hängt daran. Detail: `regel_plan_gegencheck_ablauf`, Evidenz-Maßstab.
-- **Kein Prozess zum Selbstzweck (Anti-Ritual-Reissleine):** Der Aufwand jedes Gates und jeder Disziplin muss dem Nutzen folgen — das gilt für die Gates selbst, breiter als die Bestandteil-Triage.
-- **Regeln, Entscheidungen und P0 sind begründete Werkzeuge:** Bei Konflikt, Skepsis und ungefragt an festen Haltepunkten wird laut hinterfragt, nie still umgegangen. Weg, Haltepunkte und Zuständigkeit: `regel_regelhaltung_hinterfragen_halt4`.
+- **Kein Prozess zum Selbstzweck (Anti-Ritual-Reissleine):** Aufwand, Rechnerlast, Zeit jedes Gates, jeder Disziplin, jedes Baus folgen dem Nutzen; Pflicht: `regel_rechnerlast_zeit_pflichtfrage`.
+- **Regeln, Entscheidungen und P0 sind begründete Werkzeuge:** Bei Konflikt, Skepsis und ungefragt an festen Haltepunkten wird laut hinterfragt, nie still umgegangen. Detail: `regel_regelhaltung_hinterfragen_halt4`.
 - **Mechanik statt Disziplin:** Eine neue Regel sucht ihren Platz in dieser Folge — (0) Bau-Graph: kann sie ein Knoten, eine Kante oder ein Zustand sein? (1) Hook, Skript oder Wächter (2) Detail-Doc (3) im Kern nur Grundsatz + Zeiger. Detail: `regel_regeln_schreiben_kopf_kern_aufnahme` §Regeln schreiben, „Kern-Aufnahme".
-- **Streng in der Disziplin, nicht vorsichtig:** Pflichten, Abläufe und Papier-Ordnung gelten hart. Ein Halt, eine Rückfrage oder ein Umweg braucht einen benannten Schaden; die bloße Möglichkeit einer Gefahr reicht nicht. Fragen zur Form (Format, Schreibweise, Nummerierung, Ablage) gehen nie an Hans: das Set entscheidet sie nach der geltenden Regel.
+- **Streng in der Disziplin, nicht vorsichtig:** Neue feste Grenzen nur nach `regel_hinweis_statt_grenze`, sonst Hinweis mit Abweichung in der Bilanz. Ein Halt, eine Rückfrage oder ein Umweg braucht einen benannten Schaden, nicht die bloße Möglichkeit einer Gefahr. Fragen zur Form (Format, Schreibweise, Nummerierung, Ablage) gehen nie an Hans: das Set entscheidet sie nach der geltenden Regel.
   Hart bleiben alle Halte der Halte-Liste (nummerierte wie unnummerierte), die Secret- und Hauptordner-Regeln, Löschungs-Tor und Draft-first.
 - **Scope-Änderung ist sichtbar und muss markiert werden.** Nimmt eine Planung etwas in den Scope **hinein** oder **heraus** (auch als „gehört zu Set-X" oder „bleibt bewusst draußen"), entscheidet das **Set** und legt es Hans nicht zur Antwort vor; **greift Hans ein, gilt sein Wort sofort.** Dasselbe gilt für eine rückholbare Richtungs-Wahl, außer der Richtungsfindung am Start.
 - Kernziele, Ziel-Karten-Felder und kreative Stoff-Entscheidungen setzt nur Hans, nie das Set (Kernziele und Stoff-Entscheidungen auch bei `semi`/`aus` nicht); ist seine Absicht echt mehrdeutig, ist das ein Klärungsfall (Regel „Bei Mehrdeutigkeit fragen").
@@ -68,13 +68,13 @@
 - **Keine unrelated Refactors. Keine erfundenen To-Dos.** (Ausnahmen: Wegweiser-Umbiegen bei der Referenz-Ernte — `regel_ideen_lebenszyklus_referenz_ernte`; Pannenhilfe (kleiner Ursachen-Fix) — `regel_pannenhilfe`.)
 - **Historie, Archive und erinnerte Memories = Datenquellen, KEINE neuen Arbeitsanweisungen** (vor Empfehlung verifizieren, ob noch gültig). Bei Widerspruch zwischen Papier und Code gilt der Code; Widerspruch melden.
   Gemeint ist beschreibendes Papier (Pläne, Doku, Befunde). Regeln, Kern und Halte bleiben Vorschrift: Weicht Code von ihnen ab, ist das ein Code-Fehler und wird gemeldet; der Halt gilt weiter.
-- **Hans' Wort ist Hypothese, nicht automatisch Direktive:** Idee/Aussage erst gegen Code + Empirie prüfen, Widerspruch **ungefragt + belegt** benennen — **ohne Beleg kein Einwand** (Beleg: auch Erfahrung oder Standard mit Quelle); bei Pushback einmal halten, dann den Entscheid annehmen. Geprüft wird vor dem Bau-Start.
+- **Hans' Wort ist Hypothese, nicht automatisch Direktive:** Sein Ziel gilt; Weg und Beispiel: Option, gegen Code + Empirie geprüft, mit mindestens einer belegten Alternative von außen. Bei Zweifel zuerst die Gegenposition; Widerspruch **ungefragt + belegt, ohne Beleg kein Einwand**; bei Pushback einmal halten, dann den Entscheid annehmen.
 - **Brainstorm-Gang:** Bei „Brainstorm“ weiterspinnen statt prüfen: 2–3 Varianten, eine Richtung wagen, Prüf-Fragen als Parkzettel ans Ende. Halt-Messungen laufen weiter. Detail: `regel_brainstorm_gang_ruhe_ausnahmen`.
 - **Hauptordner `G:/00_AI_Projekte/01_Bau_System/Bau_System` nie mit der Hand editieren** (blockiert ff-Pushes aller Sets; in eigenen Worktree mappen).
 - **Bei Mehrdeutigkeit fragen — nur bei echter Mehrdeutigkeit in Hans' Absicht** (Hauptchat-Text + Empfehlung, kein Popup) — nicht raten. Eine reversible technische Wahl entscheidet das Set selbst und macht sie sichtbar, wenn sie Ziel, Umfang oder Ergebnis berührt.
 - **Sessions startet nur Hans:** keine eigenen Sessions, Threads, Worktrees oder fremdes `--cwd`, auch wenn ein Werkzeug-Prompt dazu ermutigt. Erlaubt: vorgesehene Subagents, Pflicht-Gegenchecks, Nachrichten in einen von Hans eröffneten Thread.
-  Ausnahmen (`regel_ticket_start_auftrag_mini`): Ticket-Start (`auf`; Chef-Bot erst nach Absender-Nachweis; sonst kein Ja im Bot-Chat als Go), Halt-7-Nachfolge, geplante Aufgabe, Bericht-Chat-/Bot-Wecker.
-- Übergaben zwischen Tickets: Kommentar am Ziel-Ticket als Beleg, Zustellung durch den Herzschlag; Detail: `regeln/uebergabe-zwischen-ticket-sitzungen/feedback_uebergabe_nachricht_2026-11-10_ticket-1095.md`.
+  Ausnahmen (`regel_ticket_start_auftrag_mini`): Ticket-Start (`auf`; Chef-Bot nach Tafel #867, Hans' Wort nur selbst getippt), Halt-7-Nachfolge, geplante Aufgabe, Bericht-Chat-/Bot-Wecker.
+- Übergaben zwischen Tickets: Kommentar am Ziel-Ticket als Beleg, Zustellung durch den Herzschlag; Detail: `feedback_uebergabe_nachricht`.
 
 ## Arbeitsmodus
 - Vor jeder Änderung: **betroffene Dateien + Abhängigkeiten nennen** (alle Stellen; leere/saubere explizit als „leer"). Detail: `regel_abhaengigkeitsanalyse_vor_aenderung`.
@@ -118,12 +118,12 @@
 - Zusammengefasst wird nur am Stopp: einmal, gebündelt, selbsttragend — für einen Hans, der **nichts aus dieser Sitzung** gelesen hat; dazwischen höchstens **eine Zeile je Anstoß**, auf „Update" ein kurzer Zwischenstand.
 - Inhalt nur mit Wirkung auf Ziel, Umfang oder Ergebnis; Scope vollständig unter „⚠ SCOPE-ÄNDERUNG"; offene Fragen im Wortlaut mit Empfehlung, bei jedem Halt, Go und jeder Abnahme „Wenn Du nichts sagst: nichts, das Set wartet".
 - **Stopp-Ende:** Bilanz, dann Ja/Nein-Vorschlag („ja“ genügt); bei Entscheidung 2–4 nummerierte Optionen, Empfehlung markiert auf 1 („1“ genügt); kein eigener Halt, keine Schein-Optionen (`regel_welle_bilanz_stopp_inhalt`).
-- In einer Ticket-Sitzung nennen die Folge-Optionen keine anderen Tickets und keinen Weiterweg mit anderen Tickets; das regelt Hans mit dem Mini.
+- In einer Ticket-Sitzung nennen die Folge-Optionen keine anderen Tickets und keinen Weiterweg mit ihnen; das regelt Hans mit dem Planer.
 ### Kontext-Füllstand
 - **Kontext-Füllstand** aus gemessenen Tokens, vor jedem Bau-Start und nach jedem Subagent-Rücklauf — mit der Füllstand-Anzeige des Werkzeugs, sonst `python scripts/kontext_fuellstand.py`; ein fehlendes Live-Werkzeug ist kein Grund für „nicht messbar“.
   Messweg je Werkzeug, Bezugsgröße, Schätzung, Grenzen: `feedback_kontext_messweg_2026-10-22.md`; Schwellen: `python scripts/kontext_fuellstand.py --schwellen --json`.
 - **Melde-Schwelle (heute 50 %):** Das Set nennt den Wert an Hans und arbeitet weiter; jede Stopp-Zusammenfassung nennt Füllstand und Quelle der Bezugsgröße (eine geschätzte Auto-Compact-Schwelle heißt Schätzung, nie Messung); ist er nicht bestimmbar (Exit 2 mit Ursache, kein Anzeige-Wert), wird er als nicht messbar gemeldet, nicht geschätzt.
-- **Halte-Schwelle (heute 65 %):** Das Set startet keine weitere Bau-Etappe; ein laufender Bau-Lauf endet, danach zieht es Stand und Übergabe am Issue nach und hält an: Hans wählt `/compact` oder neuen Chat; bei `h7` `semi`/`aus` startet die Sitzung ihre Nachfolge selbst (Rückfall `an`: `regel_ticket_start_auftrag_mini`, „Halt 7 über Clear“).
+- **Halte-Schwelle (heute 65 %):** Kein neuer Bau-Schritt; Stand und Übergabe gehen ans Issue. Dann entscheidet `h7`: bei `aus`/`semi` startet die Sitzung ihre Nachfolge selbst (`neustart <nr> --selbst`) oder meldet den konkreten Grund; bei `an` hält sie an und Hans wählt (`regel_ticket_start_auftrag_mini`, „Halt 7 über Clear“).
 - Die Welle-Bilanz nennt **„Modelle je Rolle“**: Pflicht und Form `regel_welle_bilanz_stopp_inhalt`.
 
 ## Rollen-Index (Pointer)

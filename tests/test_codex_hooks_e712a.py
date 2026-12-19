@@ -139,7 +139,18 @@ def test_bericht_durchlass_aktiver_weg_schreibt_nichts_auf_stdout(tmp_path):
     _auftrag(tmp_path, "ticket", starter="mini-1")
     marker, orca_bin = _fake_orca(tmp_path)
     eingabe = _stop_eingabe(tmp_path, "FERTIG: ok\nErgebnis: x\nBefunde: keine\nBelege: https://github.com/Hans-Henschel/kalter-stern/pull/1")
-    p = _lauf(NACHZUG, ["--bericht"], tmp_path, eingabe, {"KS_ORCA_BIN": orca_bin})
+    gh = tmp_path / "fake_gh.py"
+    gh.write_text('''import json, sys
+if sys.argv[1:3] == ["repo", "view"]:
+    print(json.dumps({"nameWithOwner": "test/repo"}))
+    sys.exit(0)
+if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
+    print(json.dumps({"message": "No parent issue found", "status": "404"}))
+    sys.exit(1)
+sys.exit(2)
+''', encoding="utf-8")
+    p = _lauf(NACHZUG, ["--bericht"], tmp_path, eingabe,
+              {"KS_ORCA_BIN": orca_bin, "KS_GH_BIN": json.dumps([sys.executable, str(gh)])})
     assert p.returncode == 0
     assert p.stdout == b"", "Codex-Stop vertraegt keinen Klartext auf stdout"
     assert marker.is_file(), "Bericht-Weg nicht erreicht (kein Versand an den Mini)"

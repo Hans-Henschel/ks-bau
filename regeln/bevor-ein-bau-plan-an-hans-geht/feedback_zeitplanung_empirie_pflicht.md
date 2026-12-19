@@ -1,6 +1,6 @@
 ---
 name: Zeitplanung mit Empirie-Beleg — Pflicht
-description: Jede Zeit-/Dauer-Aussage an Hans braucht im selben Satz einen Empirie-Beleg aus geschlossenen Tickets, Altbestand unter `_archive/plan/fahrplan/` (sonst „2-3 Wochen"-Aufpumpen). AGENTS.md Prozess-Gate „Empirie-Beleg nennen oder ⚠ BAUCH".
+description: "Zeit-/Dauer-Aussage an Hans: Quelle ist das Tempo-Werkzeug, wo es misst, sonst Empirie-Beleg aus geschlossenen Tickets; ⚠ BAUCH nur ohne Vergleichswert."
 lagen:
   - Bevor ein Bau-Plan an Hans geht
 bindung: P1
@@ -10,7 +10,7 @@ maschinell geprüft: ""
 
 ## Regel
 
-**Jede Zeit- oder Dauer-Aussage an Hans braucht im selben Satz einen Empirie-Beleg aus geschlossenen Tickets.** Grund: Ein Beleg verhindert aufgepumpte Dauer-Schätzungen ohne Messgrundlage (`description`). Ohne Vergleichswert steht an dieser Stelle **⚠ BAUCH** statt des Belegs (Kern `AGENTS.md:92`, Format unten); für laufende Welle-Updates gilt die Ausnahme unter „Wann diese Regel greift“. Quelle ist, wo das Tempo-Werkzeug (unten) keinen Wert liefert:
+**Jede Zeit- oder Dauer-Aussage an Hans braucht im selben Satz einen Empirie-Beleg aus geschlossenen Tickets.** Grund: Ein Beleg verhindert aufgepumpte Dauer-Schätzungen ohne Messgrundlage (`description`). Ohne Vergleichswert steht an dieser Stelle **⚠ BAUCH** statt des Belegs (Kern `AGENTS.md` §„Prozess-Gates (P1 — zwingend am Trigger; Skript-Moment siehe Skript-Kette unten)“, Format unten); für laufende Welle-Updates gilt die Ausnahme unter „Wann diese Regel greift“. Quelle ist, wo das Tempo-Werkzeug (unten) keinen Wert liefert:
 - Welle-Counts pro Klasse aus geschlossenen Tickets (Altbestand: `_archive/plan/fahrplan/Kalter_Stern_Erledigt_Archiv.md`)
 - Durchlaufzeit geschlossener Tickets: `createdAt` ↔ `closedAt` am Issue (so rechnet `scripts/tempo_ableitung.py`, `_dauern`)
 - Vergleich mit ähnlichen Initiativen (gleiche Klasse-Verteilung, ähnliches File-Volumen)
@@ -57,6 +57,6 @@ Pro Initiative-Hochrechnung: Wellen-Bauch / 125 = grobe Zyklen-Zahl = grobe Kale
 **Herkunft (ungeprüfte Praxis, 2026-05-31):** Vorher-Wortlaut der überholten Wege (W6-E2 2026-11-30; der Fahrplan liegt seit #1289 im Archiv, den Verlauf tragen Git und PR-Text, den Status das Issue): „`completed_at` ↔ `started_at` Differenzen aus PROT/Lock-File (ab 2026-05-31 systematisch)“ · Beispiel „(PROT 2026-05-28..30)“.
 
 Alter Wortlaut (W6-E3b 2026-11-30): „- AGENTS.md Prozess-Gate „Zeitangaben“ (Regel eingefügt 2026-05-31): kanonische Verankerung dieser Disziplin.“
-Abgelöst am 2026-12-02 (W8), Grund: F1/F6: „Jede Zeit- oder Dauer-Aussage … braucht … einen Empirie-Beleg“ ließ die Alternative des Kerns aus („Bei Zeitangaben: Empirie-Beleg nennen oder ⚠ BAUCH markieren“, `AGENTS.md:92`; dieselbe Datei nennt sie unter „Pflicht-Format“ und „Wann diese Regel greift“ mit der Nicht-Pflicht für laufende Welle-Updates), und „Quelle ist immer:“ widersprach der Zeile „Das Tempo-Werkzeug ist die Quelle“ (`scripts/tempo_ableitung.py` hat die Unterbefehle `messen`, `datum`, `pruefen`, `stand`); alter Wortlaut: „Quelle ist immer:“
+Abgelöst am 2026-12-02 (W8), Grund: F1/F6: „Jede Zeit- oder Dauer-Aussage … braucht … einen Empirie-Beleg“ ließ die Alternative des Kerns aus („Bei Zeitangaben: Empirie-Beleg nennen oder ⚠ BAUCH markieren“, `AGENTS.md:92 @ f1df21055f`; dieselbe Datei nennt sie unter „Pflicht-Format“ und „Wann diese Regel greift“ mit der Nicht-Pflicht für laufende Welle-Updates), und „Quelle ist immer:“ widersprach der Zeile „Das Tempo-Werkzeug ist die Quelle“ (`scripts/tempo_ableitung.py` hat die Unterbefehle `messen`, `datum`, `pruefen`, `stand`); alter Wortlaut: „Quelle ist immer:“
 Abgelöst am 2026-12-02 (W8), Grund: F2: ein Lock-File mit `completed_at`/`started_at` liest kein Ticket-Skript (`grep -rln completed_at scripts/*.py` trifft nur `ci_testweg.py`, `schlank_messung.py`, `welle_merge.py`, dort Felder von CI-Läufen); die Durchlaufzeit geschlossener Tickets rechnet `scripts/tempo_ableitung.py` aus `createdAt` und `closedAt` der Issues (`_dauern`, :123-136, Abruf :101); alter Wortlaut: „`completed_at` ↔ `started_at` Differenzen aus Lock-File und Ticket-Stand am Issue (ab 2026-05-31 systematisch)“
 Zusatz am 2026-12-02 (W8), Grund: F5: der Messfall „83 Bau-Wellen = 65% Wochenlimit“ ist ein einzelner Wert; eine Quelle dazu ist nicht auffindbar (`grep -rn "83 Bau" _archive regeln` trifft nur diese Zeile), die Hochrechnung „~125 Wellen pro Vollzyklus“ ist deshalb als ⚠ BAUCH gekennzeichnet; der datierte Satz bleibt wörtlich

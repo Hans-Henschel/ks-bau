@@ -14,7 +14,7 @@ Vertrag, den der Bau erfuellen muss:
     von `selbstlauf` (Beispiel 9).
   * `python scripts/kontext_fuellstand.py --schwellen --json [--cwd <pfad>]`
     -> {"melden": 50, "halten": 65, "kennung": "<kennung>"}; Melder heissen
-    `.opencode/plugins/ks_kontext_melder.js` und `.pi/extensions/ks_kontext_melder.js`
+    `.opencode/plugins/ks_kontext_melder/index.js` und `.pi/extensions/ks_kontext_melder.js`
     und brauchen weder `selbstlauf.json` noch `scripts/selbstlauf.py` (Beispiel 10).
 
 Audit-Runde 2 (Einwand: nur Quelltext-Pruefung) ergaenzt Lauf-Belege: Beispiel 9 faehrt
@@ -265,8 +265,9 @@ def test_beispiel_10_schwellen_ohne_selbstlauf(tmp_path):
     assert json.loads(lauf.stdout) == {"melden": 50, "halten": 65, "kennung": "ticket-8802"}
 
 
+# OpenCode 2 (#575): Plugin liegt unter V2 als Verzeichnis .opencode/plugins/ks_kontext_melder/index.js; der Parameter [.opencode\\plugins\\ks_kontext_melder.js] entfaellt (umbenannt).
 MELDER = (
-    os.path.join(".opencode", "plugins", "ks_kontext_melder.js"),
+    os.path.join(".opencode", "plugins", "ks_kontext_melder", "index.js"),
     os.path.join(".pi", "extensions", "ks_kontext_melder.js"),
 )
 ALTE_MELDER = (
@@ -283,9 +284,10 @@ def test_beispiel_10_melder_ohne_selbstlauf_quelle(rel):
     assert "selbstlauf.json" not in text
     assert "kontext_fuellstand.py" in text
     assert "--schwellen" in text
-    # Halte-Zeile wie heute (Wortlaut der heutigen Melder; im OC-Melder ueber zwei Literale verteilt).
-    assert "Schwelle erreicht, Halt an der" in text
-    assert "naechstmoeglichen Etappe" in text
+    # Abweichung (#4033, E7, T7.3): die Anweisung wandert aus dem Plugin in `nachzug.py` (eine Textquelle); die
+    # feste Halte-Zeile nennt nur noch die Messung und "Schwelle erreicht".
+    assert "Schwelle erreicht" in text
+    assert "naechstmoeglichen Etappe" not in text
 
 
 # Lauf-Beleg zu Beispiel 10 (Audit-Einwand: bisher nur Text-Suche im Plugin). Der Melder wird per
@@ -303,7 +305,7 @@ _STAMM_DATEIEN = (
     os.path.join("scripts", "code_root.py"),
     os.path.join("scripts", "hooks", "checks", "__init__.py"),
     os.path.join("scripts", "hooks", "checks", "mainfolder.py"),
-) + MELDER
+) + MELDER + (os.path.join('.opencode', 'lib', 'events.js'),)
 
 
 def _stamm_kopie(tmp_path):
@@ -328,6 +330,7 @@ def _stamm_kopie(tmp_path):
     gefunden = [str(p) for p in stamm.rglob("selbstlauf*")]
     assert gefunden == [], gefunden
     env = dict(os.environ, KS_SELBSTLAUF_MELDER_CACHE_MS="0")
+    env['KS_TEST_V2_FIXTURE'] = __import__('pathlib').Path(_REPO_ROOT, 'tests/oc_v2_fixture.mjs').as_uri()
     for still in ("KS_OC_SITZUNG_ART", "KS_SELBSTLAUF_STILL"):
         env.pop(still, None)
     env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")  # Melder rufen `python`
@@ -348,9 +351,10 @@ def _node_lauf(stamm, env, code):
 
 _TREIBER_OC = r"""
 const stamm = process.argv[2];
-const url = "file:///" + (stamm + "/.opencode/plugins/ks_kontext_melder.js").replace(/\\/g, "/");
-const { KsKontextMelder } = await import(url);
-const h = await KsKontextMelder({ directory: stamm, worktree: stamm });
+const url = "file:///" + (stamm + "/.opencode/plugins/ks_kontext_melder/index.js").replace(/\\/g, "/");
+const { default: plugin } = await import(url);
+const { fixtureFactory } = await import(process.env.KS_TEST_V2_FIXTURE);
+const h = await fixtureFactory(plugin)({ directory: stamm, worktree: stamm });
 await h.event({ event: { type: "message.part.updated", properties: { part: {
   type: "step-finish", sessionID: "s66",
   tokens: { input: 560, output: 0, reasoning: 0, cache: { read: 100, write: 0 } } } } } });
@@ -374,15 +378,15 @@ console.log(JSON.stringify(r ? r.messages.slice(1).map((m) => m.content) : null)
 def test_beispiel_10_oc_melder_lauf_66_prozent_halte_zeile_ohne_selbstlauf(tmp_path):
     stamm, env = _stamm_kopie(tmp_path)
     zeilen = _node_lauf(stamm, env, _TREIBER_OC)
-    assert zeilen == ["Kontext ticket-8802: 660 von 1000 (66 %) - Schwelle erreicht, Halt an der "
-                      "naechstmoeglichen Etappe"], zeilen
+    # Abweichung (#4033, E7, T7.3): feste Zeile ohne Anweisung (die kommt aus nachzug.py).
+    assert zeilen == ["Kontext ticket-8802: 660 von 1000 (66 %) - Schwelle erreicht"], zeilen
 
 
 def test_beispiel_10_pi_melder_lauf_65_prozent_halte_zeile_ohne_selbstlauf(tmp_path):
     stamm, env = _stamm_kopie(tmp_path)
     zeilen = _node_lauf(stamm, env, _TREIBER_PI)
-    assert zeilen == ["Kontext ticket-8802: 650 von 1000 (65 %) - Schwelle erreicht, Halt an der "
-                      "naechstmoeglichen Etappe"], zeilen
+    # Abweichung (#4033, E7, T7.3): feste Zeile ohne Anweisung (die kommt aus nachzug.py).
+    assert zeilen == ["Kontext ticket-8802: 650 von 1000 (65 %) - Schwelle erreicht"], zeilen
 
 
 @pytest.mark.parametrize("rel", ALTE_MELDER)

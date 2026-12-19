@@ -1,0 +1,503 @@
+# temp_aufraeumen_lib.ps1 - Bibliothek des Temp-Aufraeumers (Ticket #3516, E1). NUR Funktionen, keine Test-Eingriffe.
+# Wird von scripts/temp_aufraeumen.ps1 per Dot-Sourcing geladen; die Tests laden sie ebenso in einem eigenen pwsh-Lauf und
+# veraendern den Zustand ZWISCHEN den Funktionsaufrufen selbst (Zeitstempel, Junction, ACL). Die Zugriffszeit-Erkennung
+# (Get-ZugriffszeitWert) ist eine eigene Funktion, die der Test ersetzt.
+# Regeln: Alter 7 Tage an der juengsten Datei der Einheit (Hans' Wort 11.12., Ticket-Kommentar 7606542074); keine
+# Mengen-Schwelle, keine Stoppuhr; Lebenszeichen alle 100.000 Dateien. Sitzungsschutz wird unmittelbar vor jeder
+# Sitzungseinheit neu geprueft: Verlaufsdatei direkt neu gelesen, Prozessliste neu geholt, wenn der Schnappschuss aelter als
+# 60 s ist (Wert 60 s: Abwaegung Laufzeit Get-CimInstance ca. 1 s je Abruf gegen ca. 23.000 Einheiten je Lauf). Restfenster:
+# ein in diesen <= 60 s neu gestarteter Prozess ohne Verlaufsaenderung wird nicht gesehen. TempRoot und alle uebergeordneten
+# Pfad-Teile duerfen kein Reparse-Punkt sein (sonst Abbruch); vor jedem Loeschen wird der konkrete Pfad physisch geprueft.
+# Kompatibel mit Windows PowerShell 5.1 und PowerShell 7.
+
+if (-not ('KsTmpWalk' -as [type])) {
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+public class KsFInfo { public string Path; public long Len; public long Ticks; public long ATicks; }
+public class KsDInfo { public string Path; public long Ticks; }
+public class KsTmpWalk {
+  public List<KsFInfo> Files = new List<KsFInfo>();
+  public List<KsDInfo> Dirs = new List<KsDInfo>();
+  public int Reparse = 0; public int ScanSkipped = 0;
+  public long MaxTicks = 0;
+  public void Scan(string root) {
+    Stack<string> st = new Stack<string>(); st.Push(root);
+    while (st.Count > 0) {
+      string d = st.Pop();
+      DirectoryInfo di = new DirectoryInfo(d);
+      IEnumerable<FileSystemInfo> en;
+      try { en = di.EnumerateFileSystemInfos(); } catch { ScanSkipped++; continue; }
+      try {
+        foreach (FileSystemInfo e in en) {
+          if ((e.Attributes & FileAttributes.ReparsePoint) != 0) { Reparse++; continue; }
+          if ((e.Attributes & FileAttributes.Directory) != 0) {
+            KsDInfo k = new KsDInfo(); k.Path = e.FullName; k.Ticks = e.LastWriteTimeUtc.Ticks; Dirs.Add(k); st.Push(e.FullName);
+          } else {
+            FileInfo f = (FileInfo)e; long t = f.LastWriteTimeUtc.Ticks; long l = 0;
+            try { l = f.Length; } catch {}
+            KsFInfo x = new KsFInfo(); x.Path = f.FullName; x.Len = l; x.Ticks = t; x.ATicks = f.LastAccessTimeUtc.Ticks;
+            Files.Add(x);
+            if (t > MaxTicks) MaxTicks = t;
+          }
+        }
+      } catch { ScanSkipped++; }
+    }
+  }
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern IntPtr CreateFile(string n, uint acc, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern uint GetFinalPathNameByHandle(IntPtr h, StringBuilder sb, uint len, uint flags);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr h);
+  // Aufgeloester Endpfad (folgt allen Junctions/Symlinks); null bei Fehler.
+  public static string FinalPath(string p) {
+    IntPtr h = CreateFile(p, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+    if (h == new IntPtr(-1)) return null;
+    try {
+      StringBuilder sb = new StringBuilder(4096);
+      uint n = GetFinalPathNameByHandle(h, sb, 4096, 0);
+      if (n == 0 || n >= 4096) return null;
+      string r = sb.ToString();
+      if (r.StartsWith(@"\\?\UNC\")) r = @"\\" + r.Substring(8);
+      else if (r.StartsWith(@"\\?\")) r = r.Substring(4);
+      return r.TrimEnd('\\');
+    } finally { CloseHandle(h); }
+  }
+  public static bool DelFile(string p) {
+    try { try { File.SetAttributes(p, FileAttributes.Normal); } catch {} File.Delete(p); return true; } catch { return false; }
+  }
+  public static bool DelDir(string p) { try { Directory.Delete(p, false); return true; } catch { return false; } }
+}
+'@
+}
+
+function Log([string]$s) {
+  $l = "{0:yyyy-MM-dd HH:mm:ss} [{1}] {2}" -f (Get-Date), $script:mode, $s
+  Add-Content -Path $script:Protokoll -Value $l
+  Write-Host $l
+}
+
+function Test-Verboten([string]$p) {
+  foreach ($f in $script:forbidden) { if ($p.StartsWith($f, [StringComparison]::OrdinalIgnoreCase)) { return $f } }
+  return $null
+}
+function Check-Path([string]$p) {
+  if (-not $p.StartsWith($script:tempRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "ABBRUCH: Pfad ausserhalb der Wurzel: $p" }
+  $v = Test-Verboten $p
+  if ($v) { throw "ABBRUCH: verbotene Wurzel '$v' in: $p" }
+}
+function GA([string]$p) { try { return [IO.File]::GetAttributes($p) } catch { return $null } }
+function Test-Reparse($a) { return ($null -eq $a) -or (($a -band [IO.FileAttributes]::ReparsePoint) -ne 0) }
+
+# Setzt die Konfiguration (Skript-Variablen des Aufrufers) und prueft Wurzel: verboten / Reparse / aufgeloester Endpfad.
+function Initialize-TempAufraeumen {
+  param(
+    [switch]$Ausfuehren,
+    [Parameter(Mandatory)][string]$TempRoot,
+    [Parameter(Mandatory)][string[]]$VerlaufWurzeln,
+    [Parameter(Mandatory)][string]$Protokoll,
+    [string]$PytestOrdner = "pytest-of-$env:USERNAME",
+    [int]$ProzessMaxAlterSek = 60
+  )
+  $script:mode = if ($Ausfuehren) { 'ECHT' } else { 'PROBE' }
+  $script:Ausfuehren = [bool]$Ausfuehren
+  $script:TAGE = 7
+  $script:Protokoll = $Protokoll
+  $script:VerlaufWurzeln = $VerlaufWurzeln
+  $script:PytestOrdner = $PytestOrdner
+  $script:ProzessMaxAlterSek = $ProzessMaxAlterSek
+  $script:guidExact = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+  $script:guidFind = [regex]'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+
+  $logDir = Split-Path -Parent $Protokoll
+  if ($logDir -and -not (Test-Path -LiteralPath $logDir)) { [void](New-Item -ItemType Directory -Path $logDir -Force) }
+
+  $script:tempRoot = [IO.Path]::GetFullPath($TempRoot).TrimEnd('\')
+  $home_ = [Environment]::GetFolderPath('UserProfile')
+  if ($script:tempRoot.Length -lt 4 -or $script:tempRoot -match '^[A-Za-z]:$') { throw "ABBRUCH: Temp-Wurzel unzulaessig: $($script:tempRoot)" }
+  $script:forbidden = @("$home_\.claude\projects", "$home_\AppData\Roaming\orca\claude-profiles", "$home_\.local\share\opencode",
+                        "$home_\tools\langfuse", "$home_\AppData\Local\Docker", "$home_\AppData\Local\Packages")
+  $v = Test-Verboten $script:tempRoot
+  if ($v) { throw "ABBRUCH: verbotene Wurzel '$v' in: $($script:tempRoot)" }
+
+  # Physische Pruefung der Wurzel selbst: weder TempRoot noch ein uebergeordneter Pfad-Teil darf ein Reparse-Punkt sein.
+  $cur = $script:tempRoot
+  while ($cur -and ($cur.Length -gt 3)) {
+    $a = $null; try { $a = [IO.File]::GetAttributes($cur) } catch { throw "ABBRUCH: Temp-Wurzel/Pfad-Teil nicht lesbar: $cur" }
+    if (($a -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "ABBRUCH: Temp-Wurzel oder Pfad-Teil ist ein Reparse-Punkt: $cur (Wurzel: $($script:tempRoot))" }
+    $cur = [IO.Path]::GetDirectoryName($cur)
+  }
+  $script:tempFinal = [KsTmpWalk]::FinalPath($script:tempRoot)
+  if (-not $script:tempFinal) { throw "ABBRUCH: aufgeloester Endpfad der Temp-Wurzel nicht bestimmbar: $($script:tempRoot)" }
+  if ($script:tempFinal -ine $script:tempRoot) { throw "ABBRUCH: Temp-Wurzel loest zu anderem Pfad auf (Reparse-Punkt/Alias): $($script:tempRoot) -> $($script:tempFinal)" }
+
+  $cutoff = (Get-Date).ToUniversalTime().AddDays(-$script:TAGE)
+  $script:cutTicks = $cutoff.Ticks
+  Log "Start Modus=$($script:mode) Grenze(UTC)=$($cutoff.ToString('s')) Temp=$($script:tempRoot)"
+  $script:freiVor = $null
+  try { $script:freiVor = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($script:tempRoot)).AvailableFreeSpace; Log ("Laufwerk frei vorher: {0:N1} GB" -f ($script:freiVor/1GB)) } catch { Log "Laufwerk frei: nicht lesbar ($_)" }
+  $script:wurzelOk = $false
+  $script:frischZaehler = @{ Geweckt = 0; Reparse = 0; Schutz = 0 }
+}
+
+# ---- Sitzungsschutz: Verlauf <uuid>.jsonl und laufende Prozesse -------------------------------------------------------
+function Update-Schutz {
+  $script:verlauf = @{}; $script:verlaufFehler = $false; $script:verlaufDirs = New-Object System.Collections.Generic.List[string]
+  foreach ($pat in $script:VerlaufWurzeln) {
+    $dirs = @()
+    try { $dirs = @(Get-ChildItem -Path $pat -Directory -Force -ErrorAction Stop) }
+    catch [System.Management.Automation.ItemNotFoundException] { continue }
+    catch { $script:verlaufFehler = $true; Log "Verlauf-Abfrage fehlgeschlagen ($pat): $($_.Exception.Message)"; continue }
+    foreach ($d in $dirs) {
+      $script:verlaufDirs.Add($d.FullName)
+      try {
+        foreach ($f in [IO.Directory]::EnumerateFiles($d.FullName, '*.jsonl')) {
+          $id = [IO.Path]::GetFileNameWithoutExtension($f).ToLowerInvariant()
+          $t = [IO.File]::GetLastWriteTimeUtc($f).Ticks
+          if (-not $script:verlauf.ContainsKey($id) -or $script:verlauf[$id] -lt $t) { $script:verlauf[$id] = $t }
+        }
+      } catch { $script:verlaufFehler = $true; Log "Verlauf-Ordner nicht lesbar ($($d.FullName)): $($_.Exception.Message)" }
+    }
+  }
+  Update-Prozesse
+}
+# Prozess-UUIDs neu holen (Restfenster siehe Kopf).
+function Update-Prozesse {
+  $script:prozIds = New-Object 'System.Collections.Generic.HashSet[string]'
+  $script:prozFehler = $false
+  try {
+    foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Property CommandLine -ErrorAction Stop)) {
+      if ($p.CommandLine) { foreach ($m in $script:guidFind.Matches($p.CommandLine)) { [void]$script:prozIds.Add($m.Value.ToLowerInvariant()) } }
+    }
+  } catch { $script:prozFehler = $true; Log "Prozess-Abfrage fehlgeschlagen: $($_.Exception.Message)" }
+  $script:prozZeit = [DateTime]::UtcNow
+}
+
+# Schutzgrund einer Sitzungs-UUID aus dem Schnappschuss ('' = ungeschuetzt). Abfragefehler = geschuetzt (fail-closed).
+function Get-Schutzgrund([string]$name) {
+  if ($script:prozFehler -or $script:verlaufFehler) { return 'fehler' }
+  if ($name -notmatch $script:guidExact) { return '' }
+  if ($script:prozIds.Contains($name)) { return 'prozess' }
+  if ($script:verlauf.ContainsKey($name) -and $script:verlauf[$name] -ge $script:cutTicks) { return 'verlauf' }
+  return ''
+}
+
+# Unmittelbar vor dem Loeschen einer Sitzungseinheit: Verlaufsdatei-Zeitstempel direkt neu lesen (kein Zwischenspeicher),
+# Prozess-Schnappschuss neu holen, wenn aelter als ProzessMaxAlterSek. Fehler = geschuetzt (fail-closed).
+function Get-SchutzgrundFrisch([string]$name) {
+  if ($name -notmatch $script:guidExact) { return '' }
+  if (([DateTime]::UtcNow - $script:prozZeit).TotalSeconds -gt $script:ProzessMaxAlterSek) { Update-Prozesse }
+  if ($script:prozFehler) { return 'fehler' }
+  if ($script:prozIds.Contains($name)) { return 'prozess' }
+  # "fehlt" gilt nur, wenn der Elternordner lesbar aufgezaehlt werden konnte und die Datei darin nicht vorkommt.
+  foreach ($d in $script:verlaufDirs) {
+    $f = Join-Path $d "$name.jsonl"
+    try {
+      $gefunden = $false
+      foreach ($x in [IO.Directory]::EnumerateFiles($d, "$name.jsonl")) { $gefunden = $true }
+      if ($gefunden) {
+        $fi = [IO.FileInfo]::new($f); $fi.Refresh()
+        if (-not $fi.Exists) { return 'fehler' }
+        if ($fi.LastWriteTimeUtc.Ticks -ge $script:cutTicks) { return 'verlauf' }
+      }
+    } catch { return 'fehler' }
+  }
+  if ($script:verlaufFehler) { return 'fehler' }
+  return ''
+}
+
+# ---- Zugriffszeit (nur fuer Temp\opencode) ----------------------------------------------------------------------------
+# Liefert den fsutil-Wert disablelastaccess (0..3) oder $null (nicht lesbar). Eigene Funktion: der Test ersetzt sie.
+function Get-ZugriffszeitWert {
+  try {
+    $o = (& fsutil behavior query disablelastaccess 2>&1 | Out-String)
+    if ($LASTEXITCODE -eq 0) { $m = [regex]::Match($o, '=\s*(\d+)'); if ($m.Success) { return [int]$m.Groups[1].Value } }
+  } catch { }
+  return $null
+}
+
+# ---- Einheiten sammeln ---------------------------------------------------------------------------------------------------
+# Einheit = Ordner: loeschbar, wenn die juengste Datei aelter als die Grenze ist und der Scan vollstaendig war.
+function Add-TreeUnit([string]$name, [string]$path) {
+  try {
+    $w = New-Object KsTmpWalk; $w.Scan($path)
+    $script:stat[$name].Reparse += $w.Reparse
+    if ($w.ScanSkipped -gt 0) { $script:stat[$name].Schutz_Fehler++; return }
+    $max = if ($w.Files.Count -gt 0) { $w.MaxTicks } else { (Get-Item -LiteralPath $path -Force).LastWriteTimeUtc.Ticks }
+    if ($max -lt $script:cutTicks) { $script:posten[$name].Add(@{ Path = $path; Walk = $w; Kind = 'tree' }) } else { $script:stat[$name].Zu_jung++ }
+  } catch { $script:stat[$name].Schutz_Fehler++ }
+}
+function Add-FileUnit([string]$name, [string]$path) {
+  try {
+    $fi = [IO.FileInfo]::new($path)
+    if ($fi.LastWriteTimeUtc.Ticks -lt $script:cutTicks) {
+      $w = New-Object KsTmpWalk
+      $x = New-Object KsFInfo; $x.Path = $path; $x.Len = $fi.Length; $x.Ticks = $fi.LastWriteTimeUtc.Ticks
+      $w.Files.Add($x)
+      $script:posten[$name].Add(@{ Path = $path; Walk = $w; Kind = 'tree' })
+    } else { $script:stat[$name].Zu_jung++ }
+  } catch { $script:stat[$name].Schutz_Fehler++ }
+}
+
+# Sammelt alle loeschbaren Einheiten in $script:posten (nichts wird geloescht). Zaehler in $script:stat.
+function Invoke-Sammeln {
+  $atimeWert = Get-ZugriffszeitWert
+  $script:atimeAktiv = ($atimeWert -eq 0 -or $atimeWert -eq 2)
+  Log ("Zugriffszeit (fsutil disablelastaccess): {0} -> {1}" -f $(if ($null -eq $atimeWert) { 'nicht lesbar' } else { $atimeWert }), $(if ($script:atimeAktiv) { 'aktiv' } else { 'NICHT aktiv: in Temp\opencode wird nichts geloescht' }))
+
+  Update-Schutz
+  Log ("Sitzungsschutz: Verlaufsdateien={0} Verlauf-Fehler={1}; Prozess-UUIDs={2} Prozess-Fehler={3}" -f $script:verlauf.Count, $script:verlaufFehler, $script:prozIds.Count, $script:prozFehler)
+
+  $script:posten = [ordered]@{}; $script:stat = @{}
+  foreach ($n in 'E1a-Temp-claude', 'E1b-Temp-opencode', 'E1c-Temp-rest', 'E1d-pytest') {
+    $script:posten[$n] = New-Object System.Collections.Generic.List[object]
+    $script:stat[$n] = @{ Zu_jung = 0; Schutz_Verlauf = 0; Schutz_Prozess = 0; Schutz_Fehler = 0; Reparse = 0; Opencode_jung = 0; Atime_inaktiv = 0 }
+  }
+  $tempRoot = $script:tempRoot
+
+  # E1a: Temp\claude\<hash>\<uuid>; die Wurzel selbst wird vor dem Aufzaehlen auf Reparse geprueft
+  $cl = Join-Path $tempRoot 'claude'
+  $script:cl = $cl
+  $stichprobe = New-Object System.Collections.Generic.List[string]
+  $script:clOk = $false
+  if (Test-Path -LiteralPath $cl) {
+    if (Test-Reparse (GA $cl)) { $script:stat['E1a-Temp-claude'].Reparse++; Log "Wurzel $cl ist ein Reparse-Punkt (oder nicht lesbar): wird nicht verfolgt, E1a ausgesetzt" }
+    else { $script:clOk = $true }
+  }
+  if ($script:clOk) {
+    foreach ($proj in [IO.Directory]::EnumerateDirectories($cl)) {
+      if (Test-Reparse (GA $proj)) { continue }
+      foreach ($ses in [IO.Directory]::EnumerateDirectories($proj)) {
+        if (Test-Reparse (GA $ses)) { continue }
+        $name = [IO.Path]::GetFileName($ses).ToLowerInvariant()
+        if ($name -match $script:guidExact) { $stichprobe.Add($name) }
+        $g = Get-Schutzgrund $name
+        if ($g -eq 'fehler') { $script:stat['E1a-Temp-claude'].Schutz_Fehler++; continue }
+        if ($g -eq 'prozess') { $script:stat['E1a-Temp-claude'].Schutz_Prozess++; continue }
+        if ($g -eq 'verlauf') { $script:stat['E1a-Temp-claude'].Schutz_Verlauf++; continue }
+        Add-TreeUnit 'E1a-Temp-claude' $ses
+      }
+    }
+  }
+  # Messweg Zuordnung UUID <-> Verlauf: 20 Zufallsordner, Trefferquote ins Protokoll
+  if ($stichprobe.Count -gt 0) {
+    $zufall = @($stichprobe | Get-Random -Count ([Math]::Min(20, $stichprobe.Count)))
+    $treffer = @($zufall | Where-Object { $script:verlauf.ContainsKey($_) }).Count
+    Log ("Stichprobe Verlauf-Zuordnung: {0} von {1} Zufallsordnern haben eine <uuid>.jsonl" -f $treffer, $zufall.Count)
+  }
+  Log "Scan E1a fertig: Einheiten=$($script:posten['E1a-Temp-claude'].Count)"
+
+  # E1b: Temp\opencode, nur Dateien; LastWrite UND LastAccess aelter als die Grenze. Zugriffszeit inaktiv: gar nichts
+  # loeschen (auch keine leeren Ordner); die Dateien zaehlen im eigenen Zaehler Atime_inaktiv, nicht als Schutz-Fehler.
+  $oc = Join-Path $tempRoot 'opencode'
+  if ((Test-Path -LiteralPath $oc) -and -not (Test-Reparse (GA $oc))) {
+    $w = New-Object KsTmpWalk; $w.Scan($oc)
+    $script:stat['E1b-Temp-opencode'].Reparse += $w.Reparse
+    $old = New-Object System.Collections.Generic.List[object]
+    if ($script:atimeAktiv) {
+      foreach ($f in $w.Files) { if ($f.Ticks -lt $script:cutTicks -and $f.ATicks -lt $script:cutTicks) { $old.Add($f) } else { $script:stat['E1b-Temp-opencode'].Opencode_jung++ } }
+    } else { $script:stat['E1b-Temp-opencode'].Atime_inaktiv = $w.Files.Count; $w.Dirs.Clear() }
+    $script:posten['E1b-Temp-opencode'].Add(@{ Path = $oc; Walk = $w; Kind = 'files'; Old = $old })
+  }
+  Log "Scan E1b fertig"
+
+  # E1c: Temp-Rest; E1d: pytest-of-<Benutzer> (fest, Plan: pytest-of-hansh)
+  $ausgenommen = @('claude', 'opencode')
+  foreach ($e in [IO.Directory]::EnumerateFileSystemEntries($tempRoot)) {
+    $n = [IO.Path]::GetFileName($e)
+    if ($ausgenommen -contains $n) { continue }
+    $attr = GA $e
+    if (Test-Reparse $attr) { continue }
+    $istDir = ($attr -band [IO.FileAttributes]::Directory) -ne 0
+    if ($n -ieq $script:PytestOrdner) {
+      if (-not $istDir) { continue }
+      foreach ($e2 in [IO.Directory]::EnumerateFileSystemEntries($e)) {
+        $a2 = GA $e2
+        if (Test-Reparse $a2) { continue }
+        if (($a2 -band [IO.FileAttributes]::Directory) -ne 0) { Add-TreeUnit 'E1d-pytest' $e2 } else { Add-FileUnit 'E1d-pytest' $e2 }
+      }
+      continue
+    }
+    if ($istDir) { Add-TreeUnit 'E1c-Temp-rest' $e } else { Add-FileUnit 'E1c-Temp-rest' $e }
+  }
+  Log "Scan E1c/E1d fertig: Einheiten rest=$($script:posten['E1c-Temp-rest'].Count) pytest=$($script:posten['E1d-pytest'].Count)"
+}
+
+# ---- Summen + Pfad-Pruefung (Probe-Ausgabe) ----------------------------------------------------------------------------------
+function Write-Probe {
+  $sum = 0L
+  foreach ($name in $script:posten.Keys) {
+    $cnt = 0L; $bytes = 0L
+    foreach ($u in $script:posten[$name]) {
+      Check-Path $u.Path
+      $files = if ($u.Kind -eq 'files') { $u.Old } else { $u.Walk.Files }
+      foreach ($f in $files) { $cnt++; $bytes += $f.Len }
+    }
+    foreach ($u in $script:posten[$name]) {
+      $files = if ($u.Kind -eq 'files') { $u.Old } else { $u.Walk.Files }
+      $i = 0; foreach ($f in $files) { if (($i++ % 200) -eq 0) { Check-Path $f.Path } }
+    }
+    $s = $script:stat[$name]
+    $sum += $bytes
+    Log ("Probe {0}: Einheiten={1} Dateien={2} GB={3:N2} Reparse-uebersprungen={4} zu-jung={5} Schutz-Verlauf={6} Schutz-Prozess={7} Schutz-Fehler={8} opencode-jung={9} uebersprungen_zugriffszeit_inaktiv={10}" -f `
+      $name, $script:posten[$name].Count, $cnt, ($bytes/1GB), $s.Reparse, $s.Zu_jung, $s.Schutz_Verlauf, $s.Schutz_Prozess, $s.Schutz_Fehler, $s.Opencode_jung, $s.Atime_inaktiv)
+  }
+  Log ("Probe SUMME = {0:N2} GB" -f ($sum/1GB))
+}
+
+# ---- Loeschen ------------------------------------------------------------------------------------------------------------------
+# TempRoot selbst und alle Eltern bis zum Laufwerk: kein Reparse-Punkt, und der aufgeloeste Endpfad ist gleich dem beim
+# Start aufgeloesten. Wird je Einheit neu bestimmt ($script:wurzelOk), nicht je Datei (Laufzeit).
+function Test-Wurzel {
+  $cur = $script:tempRoot
+  while ($cur -and ($cur.Length -gt 3)) {
+    if (Test-Reparse (GA $cur)) { return $false }
+    $cur = [IO.Path]::GetDirectoryName($cur)
+  }
+  $fp = [KsTmpWalk]::FinalPath($script:tempRoot)
+  return [bool]($fp -and ($fp -ieq $script:tempFinal))
+}
+# Physische Pruefung: kein Bestandteil des Pfads zwischen Temp-Wurzel und Ziel (Ziel eingeschlossen) ist ein Reparse-Punkt
+# oder nicht lesbar; damit ist der aufgeloeste Endpfad der textuelle Pfad und liegt unter der geprueften Temp-Wurzel.
+# Rueckgabe: 'ok' | 'reparse' (Reparse-Punkt oder nicht lesbar) | 'fehlt' (Pfad existiert nicht mehr - kein Reparse-Fall).
+function Get-Physisch([string]$p) {
+  if (-not $script:wurzelOk) { return 'reparse' }
+  # Bei JEDEM Aufruf frisch: Attribute der Temp-Wurzel und ihrer Eltern-Teile (ein Abruf je Teil) - Reparse-Punkt/unlesbar -> 'reparse'.
+  $w = $script:tempRoot
+  while ($w -and ($w.Length -gt 3)) {
+    if (Test-Reparse (GA $w)) { return 'reparse' }
+    $w = [IO.Path]::GetDirectoryName($w)
+  }
+  $cur = $p
+  while ($cur -and $cur.Length -gt $script:tempRoot.Length) {
+    $a = GA $cur
+    if ($null -eq $a) {
+      if (-not ([IO.File]::Exists($cur) -or [IO.Directory]::Exists($cur))) { return 'fehlt' }
+      return 'reparse'
+    }
+    if (Test-Reparse $a) { return 'reparse' }
+    $cur = [IO.Path]::GetDirectoryName($cur)
+  }
+  return 'ok'
+}
+function Test-Physisch([string]$p) { return ((Get-Physisch $p) -eq 'ok') }
+# Unmittelbar vor dem Loeschen einer Einheit: Alter/Sitzungsschutz erneut pruefen (frischer Scan).
+# Rueckgabe: $null = loeschen verboten (Grund im Zaehler), sonst die frische Walk-Struktur.
+function Get-Frisch($u, [string]$name) {
+  $ph = Get-Physisch $u.Path
+  if ($ph -eq 'fehlt') { return $null }
+  if ($ph -ne 'ok') { $script:frischZaehler.Reparse++; return $null }
+  if ($name -eq 'E1a-Temp-claude') {
+    $g = Get-SchutzgrundFrisch ([IO.Path]::GetFileName($u.Path).ToLowerInvariant())
+    if ($g) { $script:frischZaehler.Schutz++; return $null }
+  }
+  $w = New-Object KsTmpWalk
+  if ((GA $u.Path) -band [IO.FileAttributes]::Directory) {
+    $w.Scan($u.Path)
+    if ($w.ScanSkipped -gt 0) { $script:frischZaehler.Schutz++; return $null }
+    $max = if ($w.Files.Count -gt 0) { $w.MaxTicks } else { [IO.Directory]::GetLastWriteTimeUtc($u.Path).Ticks }
+    if ($max -ge $script:cutTicks) { $script:frischZaehler.Geweckt++; return $null }
+  } else {
+    $fi = [IO.FileInfo]::new($u.Path)
+    if ($fi.LastWriteTimeUtc.Ticks -ge $script:cutTicks) { $script:frischZaehler.Geweckt++; return $null }
+    $x = New-Object KsFInfo; $x.Path = $u.Path; $x.Len = $fi.Length; $x.Ticks = $fi.LastWriteTimeUtc.Ticks
+    $w.Files.Add($x)
+  }
+  return $w
+}
+
+# Loeschphase vorbereiten: frischer Schutz-Stand. Je Sitzungseinheit wird zusaetzlich neu gelesen (Get-SchutzgrundFrisch).
+function Start-Loeschphase {
+  Update-Schutz
+  Log "Loeschphase beginnt; Restfenster fuer neu gestartete Prozesse ohne Verlaufsaenderung: hoechstens $($script:ProzessMaxAlterSek) s"
+}
+
+# Loescht einen Ordner nur, wenn er leer ist (ein Ordner mit Rest-Inhalt ist kein Fehler); Rueckgabe von DelDir wird ausgewertet:
+# gescheitertes Loeschen -> Zaehler Fail und Protokollzeile mit Pfad.
+function Remove-Leer([string]$p, $acc) {
+  $ph = Get-Physisch $p
+  if ($ph -eq 'fehlt') { return }
+  if ($ph -ne 'ok') { $script:frischZaehler.Reparse++; return }
+  try { $en = [IO.Directory]::EnumerateFileSystemEntries($p).GetEnumerator(); $leer = -not $en.MoveNext(); $en.Dispose() }
+  catch { $acc.Fail++; Log "FEHLGESCHLAGEN Ordner (nicht lesbar): $p ($($_.Exception.Message))"; return }
+  if (-not $leer) { return }
+  if (-not [KsTmpWalk]::DelDir($p)) {
+    if ([IO.Directory]::Exists($p)) { $acc.Fail++; Log "FEHLGESCHLAGEN Ordner loeschen: $p" }
+  }
+}
+
+# Loescht eine Einheit. $acc = @{ F; B; Fail; Next } wird fortgeschrieben (Lebenszeichen alle 100.000 Dateien).
+function Remove-Einheit($u, [string]$name, $acc) {
+  $script:wurzelOk = Test-Wurzel
+  if (-not $script:wurzelOk) { $script:frischZaehler.Reparse++; return }
+  if ($u.Kind -eq 'files') {
+    $ph = Get-Physisch $u.Path
+    if ($ph -eq 'fehlt') { return }
+    if ($ph -ne 'ok') { $script:frischZaehler.Reparse++; return }
+    $files = $u.Old
+    $dirs = @($u.Walk.Dirs | Sort-Object { $_.Path.Length } -Descending)
+  } else {
+    $fw = Get-Frisch $u $name
+    if ($null -eq $fw) { return }
+    $files = $fw.Files
+    $dirs = @($fw.Dirs | Sort-Object { $_.Path.Length } -Descending)
+  }
+  foreach ($f in $files) {
+    Check-Path $f.Path
+    # Unmittelbar vor jedem Loeschen: kein Pfad-Teil zwischen Temp-Wurzel und Ziel ist ein Reparse-Punkt.
+    $ph = Get-Physisch $f.Path
+    if ($ph -eq 'fehlt') { continue }
+    if ($ph -ne 'ok') { $script:frischZaehler.Reparse++; continue }
+    if ($u.Kind -eq 'files') {   # opencode: Schreib- UND Zugriffszeit unmittelbar vor dem Loeschen erneut lesen
+      try { $fi = [IO.FileInfo]::new($f.Path); if ($fi.LastWriteTimeUtc.Ticks -ge $script:cutTicks -or $fi.LastAccessTimeUtc.Ticks -ge $script:cutTicks) { $script:frischZaehler.Geweckt++; continue } } catch { continue }
+    }
+    if ([KsTmpWalk]::DelFile($f.Path)) { $acc.F++; $acc.B += $f.Len }
+    elseif ([IO.File]::Exists($f.Path)) { $acc.Fail++; Log "FEHLGESCHLAGEN Datei loeschen (gesperrt/sonstig): $($f.Path)" }
+    else { $acc.F++; $acc.B += $f.Len }
+    if (($acc.F + $acc.Fail) -ge $acc.Next) {
+      Log ('  Lebenszeichen {0}: Dateien geloescht={1} GB={2:N1} fehlgeschlagen={3}' -f $name, $acc.F, ($acc.B/1GB), $acc.Fail)
+      $acc.Next += 100000
+    }
+  }
+  # leere Ordner, tiefste zuerst; in Temp\opencode nur Ordner, die schon vor dem Lauf alt waren (Zugriffszeit inaktiv: $dirs leer)
+  foreach ($d in $dirs) {
+    if ($u.Kind -eq 'files' -and $d.Ticks -ge $script:cutTicks) { continue }
+    Check-Path $d.Path
+    Remove-Leer $d.Path $acc
+  }
+  # abschliessender Ordner-Loeschaufruf der Einheit (nur wenn die Einheit ein Ordner ist; eine Einzeldatei ist schon geloescht)
+  if ($u.Kind -eq 'tree' -and [IO.Directory]::Exists($u.Path)) {
+    $script:wurzelOk = Test-Wurzel
+    Remove-Leer $u.Path $acc
+  }
+}
+
+# Fuehrt die Loeschphase aus (nach Start-Loeschphase). Rueckgabe: geloeschte Bytes.
+function Invoke-Loeschphase {
+  $sumDel = 0L; $sumFail = 0L
+  foreach ($name in $script:posten.Keys) {
+    $acc = @{ F = 0L; B = 0L; Fail = 0L; Next = 100000L }
+    $nUnit = 0
+    foreach ($u in $script:posten[$name]) {
+      $nUnit++
+      Remove-Einheit $u $name $acc
+      if (($nUnit % 200) -eq 0) { Log ("  Lebenszeichen {0}: Einheit {1}/{2} Dateien={3} GB={4:N1} fehlgeschlagen={5}" -f $name, $nUnit, $script:posten[$name].Count, $acc.F, ($acc.B/1GB), $acc.Fail) }
+    }
+    $script:wurzelOk = Test-Wurzel
+    if ($name -eq 'E1a-Temp-claude' -and $script:clOk -and $script:wurzelOk -and -not (Test-Reparse (GA $script:cl))) {
+      foreach ($proj in [IO.Directory]::EnumerateDirectories($script:cl)) { Remove-Leer $proj $acc }
+    }
+    $sumDel += $acc.B; $sumFail += $acc.Fail
+    Log ("ECHT {0}: Einheiten={1} Dateien geloescht={2} GB={3:N2} fehlgeschlagen={4}" -f $name, $nUnit, $acc.F, ($acc.B/1GB), $acc.Fail)
+  }
+  $z = $script:frischZaehler
+  Log ("Nachpruefung vor dem Loeschen: wieder-aktiv(uebersprungen)={0} Reparse-Pfad(uebersprungen)={1} Schutz/Scan-Fehler(uebersprungen)={2}; Loeschen fehlgeschlagen gesamt={3}" -f $z.Geweckt, $z.Reparse, $z.Schutz, $sumFail)
+  try {
+    $freiNach = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($script:tempRoot)).AvailableFreeSpace
+    Log ("Laufwerk frei nachher: {0:N1} GB (vorher {1:N1} GB, Differenz {2:N1} GB); geloescht laut Zaehlung {3:N1} GB" -f ($freiNach/1GB), ($script:freiVor/1GB), (($freiNach - $script:freiVor)/1GB), ($sumDel/1GB))
+  } catch { Log "Laufwerk frei nachher: nicht lesbar ($_)" }
+}

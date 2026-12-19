@@ -21,12 +21,23 @@ pytestmark = [pytest.mark.rot_tor_echt, pytest.mark.schwer(
 )]
 
 
+# B'4: die Beispiel-Welt ersetzt ebenfalls das Tor. Die gemeinsame autouse-
+# Isolation kann beim Rueckbau deren Stub stehen lassen; hier muss ausdruecklich
+# das echte Tor laufen, nicht ein gruener Stub eines vorherigen Tests (H4/V7).
+with pytest.MonkeyPatch.context() as _import_patch:
+    from pathlib import Path
+    _import_patch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    _ECHTES_ROT_TOR = importlib.import_module("rot_tor").rot_tor_pruefen
+
+
 @pytest.fixture
 def tor(monkeypatch):
     # Canonical import also used by the local imports at both consumer seams.
     from pathlib import Path
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    return importlib.import_module("rot_tor")
+    modul = importlib.import_module("rot_tor")
+    monkeypatch.setattr(modul, "rot_tor_pruefen", _ECHTES_ROT_TOR)
+    return modul
 
 
 def _git(repo, *args):
@@ -320,6 +331,8 @@ def test_project_graph_path_excludes_red_proof(tor, monkeypatch, tmp_path, capsy
 
 def _landen_setup(monkeypatch, tmp_path):
     ts = importlib.import_module("ticket_sitzung")
+    # B'4: diese Bestandsfaelle pruefen den Alt-/Fremd-Weg, nicht den lokalen ks-bau-Klon.
+    monkeypatch.setattr(ts, "_ist_ks_bau_ordner", lambda o: False)
     events = []
     args = SimpleNamespace(nr="3388", beispiele_hans_go=None, nur_pruefen=False,
                            tests=[], papier=False, zustand=[])

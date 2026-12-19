@@ -393,6 +393,18 @@ def test_start_nutzt_den_anlage_kern(ts_welt, monkeypatch):
     assert aufrufe == ["6"]
 
 
+@pytest.mark.parametrize("anfang, erwartet", [
+    ("Mini:", "planer"), ("Planer:", "planer"),
+    ("Chef:", "manager"), ("Manager:", "manager"),
+    ("Ticket-Sitzung:", "ticket"),
+])
+def test_rolle_alt_und_neu_ticket_sitzung(tmp_path, anfang, erwartet):
+    """E1b: Wiederaufnahme liest Bestandsdateien und neue Rollen-Namen."""
+    ts = _modul()
+    (tmp_path / "Auftrag.md").write_text("## Rolle\n%s Test\n" % anfang, encoding="utf-8")
+    assert ts._rolle_lesen(tmp_path) == erwartet
+
+
 def test_rollen_abschnitt_braucht_keine_rollen_datei():
     """W-WIEDEREINSTIEG-1: der Rollen-Abschnitt ist Text; keine Stelle liest `.opencode/agent/ks-steuer.md`."""
     wurzel = SKRIPTE.parent
@@ -409,6 +421,43 @@ def test_rollen_abschnitt_braucht_keine_rollen_datei():
 
 
 SKRIPTE = Path(__file__).resolve().parents[1] / "scripts"
+
+
+# Nachfolger von test_landen_gesperrt_fuer_ks_bau_ordner (B′2.4-Sperre): B′4.4 ersetzt die Sperre
+# durch die Rollenwahl `_landeziel` (Ticket #4607; Verhalten in tests/test_wksbau6_b4_landung.py).
+def test_landen_rolle_fuer_ks_bau_ordner(tmp_path, monkeypatch):
+    """B'2.4/28 -> B'4 L1: echte Repo-Identitaet waehlt Code statt der alten Sperre.
+    V7: Der Plan ersetzt ausdruecklich die B'2.4-Sperre; die Identitaetspruefung bleibt echt.
+    """
+    ts = _modul()
+    klon = tmp_path / "ks-bau" / "_haupt"
+    klon.mkdir(parents=True)
+    def git(pfad, *args):
+        return subprocess.run(["git", *args], cwd=str(pfad), capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=120, check=True,
+                              creationflags=subprocess.CREATE_NO_WINDOW)
+    # Zeitgrenze 120 s: vorhandener Git-Helfer tests/test_schlank_w3_beispiele.py, H6.
+    git(klon, "init", "-b", "main")
+    git(klon, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "seed")
+    ordner = tmp_path / "9102"
+    git(klon, "worktree", "add", "-b", "ticket/9102-x", str(ordner))
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path))
+    monkeypatch.setattr(ts, "_gh", lambda *a: pytest.fail("Rollenwahl liest kein gh"))
+    assert ts._ist_ks_bau_ordner(ordner) is True
+    for nur_pruefen in (False, True):
+        args = SimpleNamespace(nr="9102", beispiele_hans_go=None, nur_pruefen=nur_pruefen,
+                               tests=None, papier=False)
+        ziel = ts._landeziel(args, "9102", ordner, {"projekt": None})
+        assert (ziel.rolle, ziel.ordner, ziel.steuer, ziel.projekt) == ("code", ordner, ordner, "ks-bau")
+    assert not (klon / ".git" / "FETCH_HEAD").exists()
+    assert not (klon / ".git" / "rebase-merge").exists()
+    fremd = tmp_path / "anderes"
+    fremd.mkdir()
+    git(fremd, "init", "-b", "main")
+    assert ts._ist_ks_bau_ordner(fremd) is False
+    assert ts._ist_ks_bau_ordner(tmp_path / "fehlt") is False
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "kein-klon"))
+    assert ts._ist_ks_bau_ordner(ordner) is False
 
 
 def _modul():
@@ -538,6 +587,10 @@ def test_e710e_beispiel13_landen_refs_ohne_abschluss(tmp_path, monkeypatch, caps
     """
     ts = _modul()
     import welle_merge as wm
+    # B'2 E10 / V7: hermetischer Nicht-ks-bau-Fall; kein Zugriff auf den echten Klon.
+    # Abschluss-/Refs-Erwartungen unveraendert, die neue Repo-Sperre prueft Test 28 mit echtem Git.
+    (tmp_path / "ablage").mkdir()
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "ablage"))
     texte = []
     geschlossen = []
 
@@ -923,6 +976,71 @@ def test_abbau10_verschiebung_papier_und_manifest(tmp_path, monkeypatch, geaende
     if geaendert:
         assert neu in papier[0]
     assert ts._beispiele_verschiebungen(r, basis) == {alt: (neu, not geaendert)}
+
+
+def test_beispiele_verschiebungen_zweig_umzug_kette_loeschung(tmp_path, monkeypatch):
+    """T7: anders als Abbau10 liegt der Plan NICHT schon an der Basis."""
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    ts = _modul()
+    r, basis = _repo_mit_basis(tmp_path)
+    landen_git(r, "update-ref", "refs/remotes/origin/main", basis)
+    a, b, c = "docs/BAUPLAN_K.md", "docs/eins/BAUPLAN_K.md", "docs/zwei/BAUPLAN_K.md"
+    weg = "docs/BAUPLAN_L.md"
+    (r / a).parent.mkdir(parents=True)
+    for rel, text in ((a, "# Kette\n" + "unveraenderte Zeile\n" * 20),
+                      (weg, "# Wirklich geloescht\n" + "andere Zeile\n" * 20)):
+        (r / rel).write_text(text, encoding="utf-8")
+    landen_git(r, "add", ".")
+    landen_git(r, "commit", "-m", "Plaene im Zweig angelegt")
+    (r / b).parent.mkdir(parents=True)
+    landen_git(r, "mv", a, b)
+    landen_git(r, "commit", "-m", "a nach b")
+    assert ts._beispiele_verschiebungen(r, basis) == {a: (b, False)}
+    assert ts._beispiele_manifest(r, basis) == [weg, b]
+    (r / c).parent.mkdir(parents=True)
+    landen_git(r, "mv", b, c)
+    landen_git(r, "commit", "-m", "b nach c")
+    landen_git(r, "rm", weg)
+    landen_git(r, "commit", "-m", "echte Loeschung")
+    assert ts._beispiele_verschiebungen(r, basis) == {a: (c, False), b: (c, False)}
+    assert ts._beispiele_manifest(r, basis) == [weg, c]
+
+
+@pytest.mark.parametrize("ziel", ["docs/MEMO_K.md", "docs/BAUPLAN_K.txt"])
+def test_beispiele_verschiebungen_ziel_kein_bauplan_bleibt_im_manifest(tmp_path, monkeypatch, capsys, ziel):
+    # Anders als T7: Umbenennung verlaesst die BAUPLAN_*.md-Pruefmenge.
+    import gate_vorflug as gv
+
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    ts = _modul()
+    r, basis = _repo_mit_basis(tmp_path)
+    landen_git(r, "update-ref", "refs/remotes/origin/main", basis)
+    monkeypatch.setattr(ts, "_hauptordner", lambda o: str(o))
+    monkeypatch.setattr(ts, "_beispiele_sitzung_pruefen", lambda *a: (False, []))
+    alt = "docs/BAUPLAN_K.md"
+    test_rel = "tests/test_gebunden.py"
+    (r / test_rel).parent.mkdir(parents=True)
+    test_text = "def test_beispiel():\n    assert True\n"
+    (r / test_rel).write_text(test_text, encoding="utf-8")
+    test_ziffer = gv._beispiel_ziffer(test_text)
+    plan = ("# Plan\n\n### Beispiele zur Abnahme\n\n1. Das Beispiel bleibt erhalten.\n\n"
+            f"**Test:** {test_rel} · Prüfziffer {test_ziffer}\n")
+    ziffer = gv.beispiel_bloecke(plan, str(r))[0]["abnahme_ziffer"]
+    plan += ("**Abnahme:** Sitzung 2026-12-17 · Halte-Tafel beispiele=aus · Zeile 1 · "
+             f"Prüfziffer {ziffer}\n")
+    (r / alt).parent.mkdir(parents=True)
+    (r / alt).write_text(plan, encoding="utf-8")
+    landen_git(r, "add", ".")
+    landen_git(r, "commit", "-m", "Plan im Zweig")
+    rc, text = ts._beispiele_pruefen(r, None, "4766", schreiben=False)
+    assert rc == 0, capsys.readouterr().out + text
+    landen_git(r, "mv", alt, ziel)
+    landen_git(r, "commit", "-m", "Plan verlaesst Pruefmenge")
+    assert ts._beispiele_manifest(r, basis) == [alt]
+    assert alt not in ts._beispiele_verschiebungen(r, basis)
+    rc, text = ts._beispiele_pruefen(r, None, "4766", schreiben=False)
+    assert rc == 2, text
+    assert "fehlt" in capsys.readouterr().out + text
 
 
 def test_l5_manifest_unlesbare_basis_ist_valueerror(tmp_path):
@@ -2963,3 +3081,6 @@ def test_ort_unbrauchbar_bricht_erst_beim_gebrauch_mit_exit_2(monkeypatch, tmp_p
     monkeypatch.setattr(modul, "cmd_start", lambda args: modul.basis(args))
     assert modul.main(["start", "1"]) == 2
     assert "KS_SYSTEM_ORT" in capsys.readouterr().err
+
+# #4834 (E1d): Parameter-IDs der Rollen-Tests tragen seit E1d die neuen Werte manager/planer statt chef/mini
+# (alte IDs per Commit-Zeile Test-entfernt abgemeldet; die Faelle selbst bestehen weiter).

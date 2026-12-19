@@ -99,7 +99,7 @@ Dein Anliegen: das **starre, stumpfe Hans-Go** analysieren. In 9 von 10 Fällen 
 | Push nach main/origin | nein (draußen) | Gate nötig |
 | Gesendeter Handoff / Nachricht nach außen | nein | Gate nötig |
 | Externer API-/Generierungslauf (Kosten/Wirkung) | nein | Gate nötig |
-| Löschung statt Verschiebung | teils | Gate nötig |
+| Löschung statt Verschiebung | teils | Gate nötig; ausgenommen eigene, nie versionierte Wegwerf-Dateien im eigenen Ticket-Ordner und Räum-Orte laut `regel_raeum_orte` (Halte-Liste (2)) |
 
 **Saubere Achse:** *Gate nur noch dort, wo Wirkung nicht rückholbar ist; alles Rückrollbare läuft ohne Vorlage.* Das deckt deine 9-von-10-Beobachtung, ohne die Sicherheits-P0 zu brechen. **Wo genau die Linie liegt, ist dein Entscheid** — und wäre eine Scope-/Regel-Änderung am Kern (vorlagepflichtig, betrifft alle Bau-Sets A–F + Reno).
 

@@ -11,9 +11,10 @@ einen Verdacht, der nie gemeldet wird.
 Aufruf: python scripts/worker_wackler.py [--tage N] [--json] [--nur-pruefen]
 `--nur-pruefen` wird angenommen und aendert nichts (das Skript liest ohnehin nur: nur `gh api` mit GET, keine
 Datei, kein git). Mit --json genau ein JSON-Objekt auf stdout; Meldungen auf stderr.
-Exit 0 = Lauf durchgelaufen (auch mit Warnungen oder null Faellen); Exit 1 nur bei Lauf-Fehler: jeder gh-Fehler
-ausser HTTP 410/404 bei Job-Log und Artefakt (Aufbewahrung abgelaufen), eine zu volle Suche, unbrauchbare Antworten.
-Kein Wiederholen, kein Ersatzweg, kein Teilbericht aus halben Daten.
+Exit 0 = Lauf durchgelaufen (auch mit Warnungen oder null Faellen); Exit 1 bei fehlendem tenacity,
+harten gh-Fehlern, einer zu vollen Suche oder unbrauchbaren Antworten. Lesende HTTP 500/502/503/504 werden
+nach 5 s einmal wiederholt; erschoepfte Job-Logs bleiben sichtbare Luecken. HTTP 410/404 bei Log und Artefakt
+bedeutet Aufbewahrung abgelaufen. Kein Ersatzweg, kein Teilbericht aus halben Grunddaten.
 
 Die gh-Aufrufe sind einspritzbar (`gh`, `gh_bin`); die Tests nutzen Fakes, kein Netz.
 """
@@ -25,12 +26,14 @@ import math
 import re
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ticket_sitzung as ts
+from start_hilfe import verborgen_kwargs
 
 # --- Pipeline-Werte (Wert · Quelle · Konsequenz) ---------------------------------------------------------
 # Zeitfenster 7 Tage. Quelle: JUnit-Artefakt wird 7 Tage aufbewahrt (ks-tests-pc.yml:101 Kommentar, :1042 `retention-days: 7`); der Lauf geschieht
@@ -66,7 +69,7 @@ ROT_ANTEIL_MAX = 0.5
 IRRTUM = 0.05
 # Untergrenze 20 gruene Laeufe: BAUCH (wirkt nur bei p ueber 14 %).
 M_MINDEST = 20
-# Keine eigene Stoppuhr; bestehend sind die 60 s je gh-Aufruf in ts._gh (GH_ZEITLIMIT, ticket_sitzung.py:227).
+# Keine eigene Stoppuhr; bestehend sind die 60 s je gh-Aufruf in ts._gh (GH_ZEITLIMIT, ticket_sitzung.py:260).
 # `nr` der melden-Eintraege ist 0 (ein Test hat keine Ticket-Nummer); Schluessel (0, "wackler", "<pfad::testname>").
 NR_TEST = 0
 
@@ -74,6 +77,11 @@ WORKFLOW = "ks-tests-pc.yml"
 REPO = "repos/{owner}/{repo}/"
 JQ_LAEUFE = ".workflow_runs[] | {id, run_attempt, head_sha, conclusion, event, created_at, html_url}"
 ABGELAUFEN = (404, 410)
+# W17/F13: zwei Gesamtversuche, einmal 5 s wie zu_hans.gh; Dauer fuer Erholung ist BAUCH,
+# kein Heilungsbeweis. Nur diese Servercodes; keine neue Gesamt-Stoppuhr.
+SERVERFEHLER = (500, 502, 503, 504)
+WIEDERHOL_VERSUCHE = 2
+WIEDERHOL_PAUSE_S = 5
 # JUnit-Beleg hoechstens 7 Tage alt. Quelle: Aufbewahrung der Artefakte 7 Tage (ks-tests-pc.yml:101 Kommentar, :1042 `retention-days: 7`). Folge: ein aelterer
 # gruener Lauf gilt als "JUnit nicht lesbar" (Verdacht oder unbestaetigt), auch wenn das Artefakt noch nicht als abgelaufen markiert ist.
 JUNIT_TAGE = 7
@@ -139,7 +147,7 @@ def gh_bin_standard(*args):
     import welle_merge as wm
     try:
         p = subprocess.run([*wm._gh_befehl(), *args], capture_output=True, timeout=ts.GH_ZEITLIMIT,
-                           cwd=str(ts.SKRIPTE))
+                           cwd=str(ts.SKRIPTE), env=wm.gh_umgebung(args), **verborgen_kwargs())
     except FileNotFoundError:
         raise GhFehler(None, "`gh` nicht gefunden") from None
     except subprocess.TimeoutExpired:
@@ -154,7 +162,13 @@ class _Lauf:
     """Zustand eines Auswerte-Laufs: Einspritzung, Zwischenspeicher, Sammelstellen."""
 
     def __init__(self, gh, gh_bin, fortschritt=None):
+        try:
+            import tenacity
+        except ImportError as exc:
+            raise WacklerFehler("tenacity nicht installiert. Installation: python -m pip install -r requirements-worker.txt") from exc
+        self.tenacity = tenacity
         self.nicht_ausgewertet = {}
+        self.log_fehler, self.vorlaeufig = {}, set()
         self.gh, self.gh_bin = gh, gh_bin
         self.jobs, self.logs, self.junit, self.baeume = {}, {}, {}, {}
         self.uebersprungen, self.warnungen = [], []
@@ -165,8 +179,37 @@ class _Lauf:
         self.einheiten = []               # W13: alle Versuche mit Ausgang success/failure (von wechsel_finden)
         self.vergleiche = {}              # W13: {(fix_commit, sha): True|False|None}
 
+    def lesen(self, transport, *args):
+        """Ein logischer GET, einschliesslich kompletter --paginate-Ausgabe; Parsing bleibt ausserhalb."""
+        t = self.tenacity
+        endpunkt = " ".join(args)
+
+        def vor_pause(zustand):
+            exc = zustand.outcome.exception()
+            self.fortschritt("[wackler] %s: HTTP %s, Versuch %d/%d; Pause %s s, Wiederholung"
+                             % (endpunkt, exc.status, zustand.attempt_number, WIEDERHOL_VERSUCHE,
+                                WIEDERHOL_PAUSE_S))
+
+        wiederholung = t.Retrying(
+            stop=t.stop_after_attempt(WIEDERHOL_VERSUCHE), wait=t.wait_fixed(WIEDERHOL_PAUSE_S),
+            retry=t.retry_if_exception(lambda exc: isinstance(exc, GhFehler) and exc.status in SERVERFEHLER),
+            reraise=True, sleep=lambda sekunden: time.sleep(sekunden), before_sleep=vor_pause)
+        try:
+            wert = wiederholung(transport, *args)
+        except GhFehler as exc:
+            if wiederholung.statistics["attempt_number"] > 1:
+                self.fortschritt("[wackler] %s: Versuch 2/2 fehlgeschlagen, HTTP %s: %s"
+                                 % (endpunkt, exc.status, exc.text))
+            raise
+        if wiederholung.statistics["attempt_number"] > 1:
+            self.fortschritt("[wackler] %s: Versuch 2/2 erfolgreich" % endpunkt)
+        return wert
+
     def api(self, pfad, *extra):
-        return self.gh("api", REPO + pfad, *extra)
+        return self.lesen(self.gh, "api", REPO + pfad, *extra)
+
+    def binaer(self, pfad):
+        return self.lesen(self.gh_bin, "api", REPO + pfad)
 
     def json(self, pfad):
         text = self.api(pfad)
@@ -320,15 +363,35 @@ def _jobs(ctx, einheit):
 
 
 def _log(ctx, job_id):
-    """Job-Log oder None (HTTP 404/410: Aufbewahrung abgelaufen). Jeder andere Fehler bricht den Lauf ab."""
+    """Job-Log oder Luecke mit strukturiertem Grund: Aufbewahrung oder erschoepfter Serverfehler."""
     if job_id not in ctx.logs:
         try:
             ctx.logs[job_id] = ctx.api("actions/jobs/%s/logs" % job_id)
         except GhFehler as exc:
-            if exc.status not in ABGELAUFEN:
+            if exc.status not in (*ABGELAUFEN, *SERVERFEHLER):
                 raise
+            ctx.log_fehler[job_id] = exc
             ctx.logs[job_id] = None
     return ctx.logs[job_id]
+
+
+def _log_grund(ctx, job):
+    return "log-serverfehler" if ctx.log_fehler[job["id"]].status in SERVERFEHLER else "log-unlesbar"
+
+
+def _server_luecke(ctx, r, job, quelle, tests=None):
+    """Quellversuch und abhaengigen roten Versuch nicht als abschliessend bekannt exportieren."""
+    exc = ctx.log_fehler[job["id"]]
+    ctx.vorlaeufig.update(((r["run"], r["attempt"]), (quelle["run"], quelle["attempt"])))
+    ctx.nicht_ausgewertet.setdefault(quelle["run"], set()).add(job["id"])
+    text = ("Serverfehler nach Wiederholung: Lauf %d, Versuch %d, Job %s (%s), %s; "
+            "HTTP %s nach 2 Versuchen: %s; Auswertung eingeschränkt; Testnamen/Beleg unbekannt"
+            % (quelle["run"], quelle["attempt"], job["id"], job.get("name"), quelle["url"],
+               exc.status, exc.text))
+    ctx.eintrag(r, "log-serverfehler", text, tests, job=[quelle["run"], job["id"]], warnung=text)
+    if (quelle["run"], job["id"]) not in ctx.log_gemeldet:
+        ctx.log_gemeldet.add((quelle["run"], job["id"]))
+        ctx.warne(text)
 
 
 def _name_und_text(rest):
@@ -396,6 +459,9 @@ def klassifizieren(ctx, r):
             continue
         log = _log(ctx, j["id"])
         if log is None:
+            if _log_grund(ctx, j) == "log-serverfehler":
+                _server_luecke(ctx, r, j, r)
+                continue
             ctx.nicht_ausgewertet.setdefault(r["run"], set()).add(j["id"])
             warnung = "Lauf %d, Job %s: Log nicht mehr lesbar (HTTP 404/410), Testnamen unbekannt" % (r["run"], j["name"])
             ctx.eintrag(r, "log-unlesbar", "Job-Log von %s nicht mehr lesbar (Aufbewahrung abgelaufen)" % j["name"],
@@ -500,7 +566,7 @@ def junit_lesen(ctx, einheit):
             return None
         faelle = {}
         for a in je_name.values():
-            roh = ctx.gh_bin("api", REPO + "actions/artifacts/%s/zip" % a["id"])
+            roh = ctx.binaer("actions/artifacts/%s/zip" % a["id"])
             try:
                 with zipfile.ZipFile(io.BytesIO(roh)) as z:
                     xmls = [n for n in z.namelist() if n.lower().endswith(".xml")]
@@ -601,7 +667,7 @@ def gegenprobe(ctx, r, name, roh, gs):
     sr, sg = stufe_lesen(ctx, r), stufe_lesen(ctx, g)
     for s in (sr, sg):
         if s is not None and s[0] == "log":
-            return ("log-unlesbar", s[1], s[2])
+            return (_log_grund(ctx, s[1]), s[1], s[2])
     if sr is not None and sr == sg and datei not in sr[1]:
         return ("verdacht",)
     return ("unbestaetigt", "JUnit nicht lesbar, Teststufe nicht gleich oder nicht lesbar oder Datei ausgelassen")
@@ -899,6 +965,11 @@ def _auswerten(ctx, tage, von, bis, gedaechtnis):
                         "test": beleg_name, "lauf_id": g["run"], "versuch": g["attempt"], "ergebnis": "gruen",
                         "quelle": "junit", "einziger": False}
                     break
+        elif urteil[0] == "log-serverfehler":
+            # Die Gegenprobe ist fuer alle Gegenstuecke offen, auch wenn die Luecke im bekannten Rot liegt.
+            # Sonst verhindert ein als bekannt exportiertes Gruen im Folgelauf die erneute Pruefung.
+            ctx.vorlaeufig.update((g["run"], g["attempt"]) for _, g in gs)
+            _server_luecke(ctx, r, urteil[1], urteil[2], [name])
         elif urteil[0] == "log-unlesbar":
             _, job, einh = urteil
             ctx.nicht_ausgewertet.setdefault(einh["run"], set()).add(job["id"])
@@ -963,6 +1034,10 @@ def _auswerten(ctx, tage, von, bis, gedaechtnis):
         neue_tests += [{"test": n, "lauf_id": u["run"], "versuch": u["attempt"], "ergebnis": "rot", "quelle": "log",
                         "einziger": len(namen) == 1} for n in namen]
     neue_tests += [neue_gruen[k] for k in sorted(neue_gruen)]
+    # W17: unvollstaendige Versuche weder fuer Wiederkehrer/Nachmessung noch als Known-Shortcut verwenden.
+    # Bereits gespeicherte Beobachtungen bleiben unveraendert.
+    neue_zeilen = [z for z in neue_zeilen if (z["lauf_id"], z["versuch"]) not in ctx.vorlaeufig]
+    neue_tests = [z for z in neue_tests if (z["lauf_id"], z["versuch"]) not in ctx.vorlaeufig]
     # Gesamtbild = Gedaechtnis plus neue Zeilen (je Versuch eine Zeile).
     alle_laeufe = {k: dict(z) for k, z in ctx.bekannt.items()}
     alle_laeufe.update({(z["lauf_id"], z["versuch"]): z for z in neue_zeilen})
@@ -1003,6 +1078,7 @@ def _auswerten(ctx, tage, von, bis, gedaechtnis):
                      "wackler_tests": wackler_zahl, "infrastruktur": zahl("infrastruktur"),
                      "massstab": zahl("massstab"), "umgebung": zahl("umgebung"), "verdacht": zahl("verdacht"),
                      "unbestaetigt": zahl("unbestaetigt"), "log_unlesbar": zahl("log-unlesbar"),
+                     "log_serverfehler": zahl("log-serverfehler"),
                      "unbenannt": zahl("unbenannt"), "rot_ohne_gegenstueck": ohne,
                      "wackler_verdacht": len(verdacht), "dauerhaft_rot": len(dauerhaft),
                      "nachmessung": {s: sum(1 for n in nachmessung if n["stand"] == s)

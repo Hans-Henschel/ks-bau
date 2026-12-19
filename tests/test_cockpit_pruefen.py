@@ -12,6 +12,13 @@ from _ort_hilfe import wurzeln as _ort_wurzeln  # noqa: E402
 
 _REL_BELEGE = _ort_wurzeln.REL_BELEGE
 
+# Importiert test_cockpit_seite (Glance-Start, echte Kindprozesse) und legt den
+# echten DOM-Vertrag an Glance und Browser an; Attrappen prüfen das nicht.
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Importiert test_cockpit_seite und startet Glance samt Browser-CDP für echte Seiten-Verträge; echte Glance-Instanz, Edge headless und echte Karten-Kindprozesse inkl. 1-s-Haenger (P-Routinen); Attrappen prüfen weder Glance-Rendering noch Browser-Verhalten.",
+    zustaendig="Ticket #4052 / SYS-COCKPIT-01 und #2818 (SYS-COCKPIT-01 W3)",
+)
+
 
 @pytest.fixture
 def pruefer():
@@ -22,12 +29,169 @@ def pruefer():
     return mod
 
 
+def test_t_mh_p1_detailvertrag_zaehlt_hinweise_und_gegenmodelle(pruefer):
+    """T-MH-P1: 11.12(a): fehlende/umgeordnete Hinweis-Detailzeilen.
+
+    Faengt nicht Browserdarstellung oder echte Ablage; diese misst P-Hinweise.
+    Naechster Test: T-MH-S2 rendert Glance, prueft nicht den Pruefer-Sollvertrag.
+    """
+    widget = {'options': {'teil': 'mo_hinweis'}, 'url': '/modell_hinweise.json'}
+    # §11.13.6/V7: dieselben Fachwerte im neuen Paar-Detailvertrag, keine Kürzung.
+    satz = 'Audit-Prüfung: b wurde öfter bestätigt als a (75 % gegen 30 % bestätigte Funde).'
+    h = {'modell_hinweise': {'daten': {'paare': [
+        {'satz': satz, 'schwaecher': {'treffer': '30 % [18–45] n=40'},
+         'staerker': {'treffer': '75 % [60–86] n=40'}}]}}}
+    rows, _ = pruefer.w8_zeilen_soll(widget, h, alle=True)
+    assert rows == [[satz + ' schwächer: 30 % [18–45] n=40 · stärker: 75 % [60–86] n=40']]
+
+
+@pytest.fixture
+def p_hinweise_messung(pruefer, tmp_path, monkeypatch):
+    """Echter hinweise()-Ablauf; nur Datei-/Sammler-/DOM-/Netz-Grenzen ersetzt.
+
+    Betroffen: Probe.hinweise -> (a)/(l), Rohzellen -> Paar-Namen/Achse.
+    Quelle und Kachel nur Konsumenten-Vertrag; neue Schreib-/Netzwege: leer.
+    """
+    import ablage_zustand
+    import modell_hinweise as mh
+
+    def messen(extras=(), legende=None):
+        def zelle(modell, k, n, art='code'):
+            return {'modell': modell, 'rolle': 'pruefer-audit', 'engine_rolle': 'audit',
+                    'aufgabenart': art, 'k': k, 'n': n, 'von': 0, 'bis': 1}
+
+        # K3: drei Pfadteile machen die Kürzung in der unabhängigen Rechnung messbar.
+        stark = zelle('anbieter1/vendor/deepseek-x', 30, 40)
+        schwach = zelle('anbieter2/model-y', 24, 40)
+        zellen = [stark, schwach] + [zelle(*z) for z in extras]
+        e = {'lauf_um': '2026-12-15T00:00:00+00:00', 'stand': '2026-12-15',
+             'von': '2026-12-01', 'bis': '2026-12-15', 'min_faelle': 30, 'zellen': zellen,
+             'hinweise': [dict(stark, art='heraus', gegen=[{
+                 'modell': schwach['modell'], 'quote': 0.6, 'n': 40, 'von': 0, 'bis': 1}])]}
+        echte_datei = tmp_path / 'echt.json'
+        echte_datei.write_text(json.dumps({'eintraege': e}), encoding='utf-8')
+        monkeypatch.setattr(ablage_zustand, 'pfad', lambda _: str(echte_datei))
+        probe = pruefer.Probe.__new__(pruefer.Probe)
+        probe.ziel = tmp_path / 'probe'
+        original = probe.ziel / 'assets/daten/modell_hinweise.json'
+        original.parent.mkdir(parents=True, exist_ok=True)
+        probe.env = {}
+        messungen = {}
+        probe.laden = lambda *a: None
+        probe.offen = lambda *a: None
+        probe.speichern = lambda k, name, daten: messungen.update(daten)
+        probe.ce = SimpleNamespace(atomar=lambda p, s: p.write_text(s, encoding='utf-8'))
+        paar = {'staerker': stark, 'schwaecher': schwach,
+                'rolle': stark['rolle'], 'aufgabenart': 'code'}
+
+        def sammeln(argv, k, name):
+            original.write_text(json.dumps({'zustand': 'ok', 'erzeugt_um': e['lauf_um'],
+                'dauer_s': 0.001, 'daten': {'anzahl': 1, 'anzahl_paare': 1, 'paare': [paar]}}),
+                encoding='utf-8')
+
+        probe.aufruf = sammeln
+        # Erwartete Darstellung bewusst nicht aus cockpit_quellen importiert.
+        kollidiert = any(z['modell'].endswith('/deepseek-x') and
+                         z['modell'] != stark['modell'] for z in zellen)
+        # K3: bei Endteil-Kollision reicht Anbieter/Modell; Mittelteile entfallen.
+        sn = 'anbieter1/deepseek-x' if kollidiert else 'deepseek-x'
+        if any(z['modell'] == 'anbieter1/andere/deepseek-x' for z in zellen):
+            sn = stark['modell']
+        wort = 'Audit-Prüfung' + (' (code)' if any(z['aufgabenart'] != 'code' for z in zellen) else '')
+        zeilen = [{'kopf': (f'{wort}: {sn} wurde öfter bestätigt als model-y '
+                           '(75 % gegen 60 % bestätigte Funde).'),
+                   'fach': 'schwächer: 60 % [0–100] n=40 · stärker: 75 % [0–100] n=40'}]
+        gezeigt = sorted([z for z in zellen if z['n'] >= 30],
+                         key=lambda z: (z['rolle'], z['aufgabenart'], -z['k']/z['n'], z['modell']))
+        # K2: Zählzeile separat; die Nachrechnung verbindet ihre Texte kanonisch.
+        kompakt = {'hoehe': 200, 'zeilen': [{
+            'zahl': f"{z['k']/z['n']*100:.0f} % · {z['k']}/{z['n']}", 'tipp': z['modell'],
+            'farbe': 'mh-st' if z == stark else 'mh-sc' if z == schwach else 'mh-gr'} for z in gezeigt],
+            'kennzahlen': ['1', str(len({z['aufgabenart'] for z in gezeigt})),
+                          '60–98 %' if any(z['k'] == 39 for z in gezeigt) else '60–75 %'],
+            'legende': legende if legende is not None else (
+                'nur stärker · nur schwächer · je nach Paar · kein deutlicher Unterschied · '
+                f'Balken: 50 % bis 100 % bestätigt · {len(zellen)-len(gezeigt)} weitere Modelle '
+                'mit unter 30 Fällen → Detail-Seite')}
+        vorbehalt = ('Fassungen und Aufgaben nicht herausgerechnet. Auswahl-Verzerrung: '
+                     'nur beanstandete Fälle, verschiedene Aufgaben; Vorschlag zum Hinsehen, kein Urteil.')
+
+        def dom(page, huelle):
+            datei = probe.ziel / 'hinweise-ablage' / mh.DATEI
+            fehlt = not datei.exists()
+            stunden = 47 if huelle.get('alter') == 47 else 49
+            return {'zeilen': zeilen, 'lauf': e['lauf_um'], 'anzahl': '1', 'kompakt': kompakt,
+                'text': f'Fenster {e["von"]} bis {e["bis"]} {vorbehalt} '
+                     + ('Quelle ausgefallen: exit modell_hinweise.json fehlt' if fehlt else ''),
+                'rot': fehlt, 'alter': f'vor {stunden} h 0 min', 'warn': stunden == 49, 'links': []}
+
+        probe.hinweise_dom = dom
+        locator = SimpleNamespace(count=lambda: 12, evaluate_all=lambda _: {})
+        page = SimpleNamespace(locator=lambda selector: SimpleNamespace(count=lambda: 60)
+                               if selector == '.teil' else locator,
+                               wait_for_function=lambda *a, **kw: None)
+        probe.hinweise(page)
+        return messungen
+
+    return messen
+
+
+def test_p_hinweise_kurzname_aus_zellen(p_hinweise_messung):
+    """Fängt falsche Namens-/Aufgabenart-Grundmenge; fängt nicht Browserfehler.
+
+    Nächster: test_t_mh_p1_detailvertrag_zaehlt_hinweise_und_gegenmodelle
+    prüft w8_zeilen_soll, nicht die Nachrechnung in Probe.hinweise.
+    """
+    for extras in [(('anbieter3/deepseek-x', 0, 12),),
+                   (('anbieter3/deepseek-x', 39, 40, 'papier'),),
+                   (('anbieter1/andere/deepseek-x', 0, 12),)]:
+        # K3: zusätzlich Kollision von Anbieter/Endteil -> voller Name.
+        messung = p_hinweise_messung(extras)
+        assert messung['a']['ok'], messung['a']
+        assert messung['l']['ok'], messung['l']
+
+
+def test_p_hinweise_legende_achse_verglichen(p_hinweise_messung):
+    """Fängt falsche Achse/Legende; fängt nicht Balkenfarben (T-MH-S12).
+
+    Nächster: test_T_MH_29_a3 prüft die Quell-Achse, nicht P-Hinweise.
+    Exakt 60 % muss A=50 ergeben; eine Zelle 0/12 gehört nicht zur Achse.
+    """
+    extras = (('anbieter3/klein', 0, 12),)
+    assert p_hinweise_messung(extras)['a']['ok']
+    richtig = ('nur stärker · nur schwächer · je nach Paar · kein deutlicher Unterschied · '
+               'Balken: 50 % bis 100 % bestätigt · 1 weitere Modelle '
+               'mit unter 30 Fällen → Detail-Seite')
+    for legende in ['', richtig.replace('50 %', '60 %'), richtig.replace('50 %', '0 %'),
+                    richtig.replace('kein deutlicher Unterschied', 'gut'),
+                    richtig.replace('1 weitere', '0 weitere')]:
+        messung = p_hinweise_messung(extras, legende)
+        assert not messung['a']['ok'], messung['a']
+        assert 'Legende' in messung['a']['grund'], messung['a']
+
+
+def test_t_mh_p2_pid_bereitschaft_erfordert_vollstaendigen_inhalt(pruefer, tmp_path):
+    """T-MH-P2: E21 P-Routinen(d6), eigener PID-Publikationswettlauf.
+
+    Faengt fehlende/leere/teilgeschriebene PID; nicht Prozessende (Bestandstest).
+    Naechster Test: test_p_routinen_haenger_echter_kindprozess_mit_enkel;
+    dieser erzwingt kein leeres Zeitfenster zwischen Anlegen und Schreiben.
+    """
+    datei = tmp_path / 'enkel.pid'
+    assert pruefer.pid_bereit(datei) is None
+    for text in ('', '12', '12x\n', '\n', '0\n', '-1\n'):
+        datei.write_text(text, encoding='ascii')
+        assert pruefer.pid_bereit(datei) is None
+    datei.write_text('123\n', encoding='ascii')
+    assert pruefer.pid_bereit(datei) == 123
+
+
 def test_ampel_fall_ist_nie_gruen_und_minuten_driften_nicht(pruefer, monkeypatch):
     monkeypatch.setattr(pruefer, 'routine_namen', lambda: {'aufraeumen', 'suche', 'foo'})
     text = 'HANDLUNGSBEDARF\naufraeumen · kennung: A · seit gestern\nFall bearbeitet? Schließen mit `python scripts/worker_tafel.py fall-erledigt ROUTINE\nAUSGEBLIEBEN\nsuche · letzter Lauf gestern · fällig heute\naufraeumen · letzter Lauf gestern · bericht · Exit 0\nRest-Risiko: Ende'
     a = pruefer.ampel_text(text)
     assert a == {'ampel':'gelb','listen':{'handlungsbedarf':['aufraeumen · kennung: A · seit gestern'],
-        'ausgeblieben':['suche · letzter Lauf gestern · fällig heute'],'verspaetet':[],'laeuft':[]}}
+        'ausgeblieben':['suche · letzter Lauf gestern · fällig heute'],'verspaetet_offen':[],'laeuft':[]}}
     assert pruefer.ampel_text('HANDLUNGSBEDARF\nfoo · FEHLER · defekt')['ampel'] == 'rot'
     assert pruefer.ampel_text('HANDLUNGSBEDARF\nfoo · gestartet, kein Ergebnis · seit 10 min ohne Ablage-Zeile') == pruefer.ampel_text('HANDLUNGSBEDARF\nfoo · gestartet, kein Ergebnis · seit 11 min ohne Ablage-Zeile')
     assert pruefer.ampel_text('Kein Handlungsbedarf, nichts ausgeblieben.\nLÄUFT\nfoo · läuft · Start jetzt')['ampel'] == 'gruen'
@@ -37,9 +201,16 @@ def test_fensterzahl_folgt_daten_ohne_145er_limit(pruefer):
     h = {}
     for q,k in pruefer.LISTEN:
         h.setdefault(q,{'daten':{}})['daten'][k] = list(range(30))
-    assert pruefer.fenster_erwartet(h) == 306
+    # E22: 6 Kacheln * 5 + 8 gemessene Hinweisfenster; die beiden
+    # Quarantäne-Gruppen teilen eine Grenze. Vollständigkeit liegt im Detail.
+    assert pruefer.fenster_erwartet(h) == 38
     h['tickets']['daten']['zuletzt'].append({})
-    assert pruefer.fenster_erwartet(h) == 307
+    assert pruefer.fenster_erwartet(h) == 38
+    h['tickets']['daten']['zuletzt'] = [{}, {}]
+    assert pruefer.fenster_erwartet(h) == 35
+    h['tests_quarantaene']['daten']['datei_zeilen'] = [{}]
+    h['tests_quarantaene']['daten']['test_zeilen'] = [{}]
+    assert pruefer.fenster_erwartet(h) == 32
     del h['tickets']['daten']['zuletzt']
     with pytest.raises(KeyError):
         pruefer.fenster_erwartet(h)
@@ -48,10 +219,340 @@ def test_fensterzahl_folgt_daten_ohne_145er_limit(pruefer):
         pruefer.fenster_erwartet(h)
 
 
+def test_w8_startseite_zeilen_gleich_top5_der_quelle(pruefer, tmp_path):
+    """K2: gleich viele Fenster sind kein Inhalts-/Reihenfolgen-Beleg."""
+    h = {'warte': {'daten': {'eintraege': [
+        {'nr': i, 'titel': f'Ticket {i}', 'alter_tage': i} for i in range(8)]}}}
+    widget = {'url': '/warte.json', 'options': {'teil': 'w_tab', 'art': 'tabelle',
+        'reihe': 'daten.eintraege', 'felder': [{'pfad': 'nr'}, {'pfad': 'titel'}]}}
+    soll = [['#7', 'Ticket 7'], ['#6', 'Ticket 6'], ['#5', 'Ticket 5'],
+            ['#4', 'Ticket 4'], ['#3', 'Ticket 3']]
+    assert pruefer.w8_zeilen_soll(widget, h) == (soll, 3)
+    assert pruefer.w8_zeilen_gleich(widget, h, soll, 3)
+    for falsch in [soll[::-1], soll[:-1], [['#99', 'veraltet']] + soll[1:]]:
+        assert not pruefer.w8_zeilen_gleich(widget, h, falsch, 3)
+    assert not pruefer.w8_zeilen_gleich(widget, h, soll, 2)
+    # Echter Konsumentenpfad einschließlich YAML, DOM-Projektion und Mutationen;
+    # der reine Listenvergleich würde einen nicht verdrahteten Prüfer übersehen.
+    from playwright.sync_api import sync_playwright
+    from test_cockpit_seite import glance_starten, http, warte_auf
+    import cockpit_erzeuger as ce
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    if not browser:
+        pytest.skip('bewusst: Echter Browser nur mit explizitem KS_COCKPIT_BROWSER')
+    with glance_starten(tmp_path / 'glance', True) as (url, ziel):
+        # E22 Router-Entscheid B3 / V7: Bereich 1 hat mit P-LB einen eigenen
+        # Vertrag. Den Top5-Konsumenten weiter echt und mit denselben vier
+        # Fehlermutationen prüfen, jetzt an ro_tab außerhalb von Bereich 1.
+        pfad = ziel / 'assets/daten/routinen.json'
+        huelle = json.loads(pfad.read_text(encoding='utf-8'))
+        muster = huelle['daten']['routinen'][0]
+        # 32 Zeilen / vier Gleichstandsgruppen provozieren Glances instabile
+        # sort.Slice-Permutation; innerhalb gleichen Datums gilt Quellrang.
+        huelle['daten']['routinen'] = [dict(muster, routine=f'Routine {i}',
+            letzter_lauf=f'2026-11-{20 + i % 4:02d}T12:00:00Z') for i in range(32)]
+        ce.json_schreiben(pfad, huelle)
+        content = warte_auf(lambda: (s if 'Routine 19' in (s := http(url + '/api/pages/uebersicht/content/')) else None), 'Top5-Probe nicht übernommen')
+        huellen = {p.stem: json.loads(p.read_text(encoding='utf-8'))
+                   for p in (ziel / 'assets/daten').glob('*.json') if p.stem != 'index'}
+        probe = pruefer.Probe.__new__(pruefer.Probe)
+        with sync_playwright() as pw:
+            br = pw.chromium.launch(executable_path=browser, headless=True)
+            try:
+                page = br.new_page()
+                page.set_content(content)
+                befunde = probe.startseite_top5(page, huellen)
+                assert befunde and all(b['ok'] for b in befunde.values()), {k: b for k, b in befunde.items() if not b['ok']}
+                assert not (pruefer.BEREICH1 & befunde.keys())
+                assert befunde['ro_tab']['ok']
+                for mutation in [
+                    "const b=document.querySelector('#p-ro_tab tbody'); b.prepend(b.lastElementChild)",
+                    "document.querySelector('#p-ro_tab tbody td').textContent='Fremde Routine'",
+                    "document.querySelector('#p-ro_tab tbody tr').remove()",
+                    "document.querySelector('#p-ro_tab .mehr').textContent='weitere 999 · mehr'",
+                ]:
+                    page.set_content(content)
+                    page.evaluate('() => {' + mutation + '}')
+                    assert not probe.startseite_top5(page, huellen)['ro_tab']['ok']
+                # G1: set_content fuehrt weder Cockpit-JS noch CSS aus. Deshalb
+                # zusaetzlich den echten Konsumenten nach der Anzeige-Umformung
+                # pruefen; gleich strenger Inhalts-/Reihenfolgenvertrag.
+                page.goto(url + '/uebersicht')
+                page.wait_for_selector('.ber .ks-kompakt')
+                page.evaluate("document.querySelectorAll('.ber').forEach(n=>n.open=true)")
+                befunde = probe.startseite_top5(page, huellen)
+                assert all(b['ok'] for b in befunde.values()), {k: b for k, b in befunde.items() if not b['ok']}
+                assert not (pruefer.BEREICH1 & befunde.keys())
+                page.locator('#p-ro_tab tbody td').first.evaluate("n=>n.textContent='Fremde Routine'")
+                assert not probe.startseite_top5(page, huellen)['ro_tab']['ok']
+            finally:
+                br.close()
+
+
+def test_w8_ideen_soll_prueft_link(pruefer, tmp_path):
+    """K10: Linkverlust darf im echten Startseiten-Abgleich nicht grün sein.
+
+    Nächster Bestand test_w8_startseite_zeilen_gleich_top5_der_quelle
+    mutiert nur Text/Reihenfolge/Menge; hier bleibt beim Entlinken der Text
+    gleich. Fängt fehlende Links, nicht falsche URL-Inhalte.
+    """
+    from playwright.sync_api import sync_playwright
+    from test_cockpit_seite import glance_starten
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    if not browser:
+        pytest.skip('bewusst: Echter Browser nur mit explizitem KS_COCKPIT_BROWSER')
+    with glance_starten(tmp_path / 'ideen', True) as (url, ziel):
+        h = {p.stem: json.loads(p.read_text(encoding='utf-8'))
+             for p in (ziel / 'assets/daten').glob('*.json') if p.stem != 'index'}
+        probe = pruefer.Probe.__new__(pruefer.Probe)
+        with sync_playwright() as pw:
+            br = pw.chromium.launch(executable_path=browser, headless=True)
+            try:
+                page = br.new_page()
+                page.goto(url + '/uebersicht')
+                page.wait_for_selector('#p-vg_ideen.ks-kompakt', state='attached')
+                assert probe.startseite_top5(page, h)['vg_ideen']['ok']
+                page.locator('#p-vg_ideen tbody').evaluate('''n=>{
+                    n.querySelectorAll('a').forEach(a=>a.replaceWith(...a.childNodes));
+                }''')
+                assert not probe.startseite_top5(page, h)['vg_ideen']['ok'], 'Ideen ohne Link bleiben grün'
+            finally:
+                br.close()
+
+
+def test_w8_ideen_soll_linkziel_und_detaillink(pruefer, tmp_path):
+    """K11/K12: falsche nichtleere URL und verlorener Detailweg.
+
+    Nächster Bestand test_w8_ideen_soll_prueft_link entfernt Original-Anker;
+    nur hier bleiben beim falschen Ziel alle Texte und Anker vorhanden.
+    Fängt nicht die Erreichbarkeit der GitHub-Seite.
+    """
+    from playwright.sync_api import sync_playwright
+    from test_cockpit_seite import glance_starten, http, warte_auf
+    import cockpit_erzeuger as ce
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    if not browser:
+        pytest.skip('bewusst: Echter Browser nur mit explizitem KS_COCKPIT_BROWSER')
+    uebersehen = []
+    with glance_starten(tmp_path / 'ideen-ziele', True) as (url, ziel):
+        pfad = ziel / 'assets/daten/vergessen.json'
+        h = {p.stem: json.loads(p.read_text(encoding='utf-8'))
+             for p in (ziel / 'assets/daten').glob('*.json') if p.stem != 'index'}
+        muster = h['vergessen']['daten']['ideen'][0]
+        probe = pruefer.Probe.__new__(pruefer.Probe)
+        with sync_playwright() as pw:
+            br = pw.chromium.launch(executable_path=browser, headless=True)
+            try:
+                page = br.new_page()
+                for anzahl in (0, 1, 5, 8):
+                    h['vergessen']['daten'].update(
+                        ideen=[dict(muster, nr=8800+i, titel=f'K11-{anzahl}-{i}',
+                                    url=f'https://github.com/probe/ideen/issues/{8800+i}')
+                               for i in range(anzahl)], ideen_offen=anzahl,
+                        aelteste_idee_tage=muster['alter_tage'] if anzahl else None)
+                    ce.json_schreiben(pfad, h['vergessen'])
+                    erwartet = f'{anzahl} Ideen offen' if anzahl else 'keine offenen Ideen'
+                    warte_auf(lambda: (s if erwartet in
+                              (s := http(url + '/api/pages/uebersicht/content/')) else None),
+                              'Ideen-Probe nicht übernommen')
+                    page.goto(url + '/uebersicht')
+                    page.wait_for_selector('#p-vg_ideen.ks-kompakt', state='attached')
+                    assert probe.startseite_top5(page, h)['vg_ideen']['ok'], anzahl
+                    kachel = page.locator('#p-vg_ideen')
+                    original = kachel.inner_html()
+                    mutationen = [
+                        ('Detail fehlt', 'n=>n.querySelectorAll(\'a[href="/vg_ideen-detail"]\').forEach(a=>a.remove())'),
+                        ('Detail falsch', 'n=>n.querySelectorAll(\'a[href="/vg_ideen-detail"]\').forEach(a=>a.setAttribute("href","/falsch-detail"))'),
+                    ]
+                    if anzahl:
+                        mutationen.append(('Original falsch', '''n=>n.querySelector('tbody td:first-child a').setAttribute('href','https://github.com/probe/falsch/issues/999')'''))
+                    for name, mutation in mutationen:
+                        kachel.evaluate('(n,html)=>n.innerHTML=html', original)
+                        kachel.evaluate(mutation)
+                        if probe.startseite_top5(page, h)['vg_ideen']['ok']:
+                            uebersehen.append((anzahl, name))
+                    kachel.evaluate('(n,html)=>n.innerHTML=html', original)
+                    assert probe.startseite_top5(page, h)['vg_ideen']['ok'], anzahl
+            finally:
+                br.close()
+    assert not uebersehen, f'Falsche Ideen-Navigation bleibt grün: {uebersehen}'
+
+
+def test_w8_detailseiten_vollstaendig_generisch(pruefer, tmp_path):
+    """K3: jeder konfigurierte Detail-Konsument, Verlust UND falsche Kennung."""
+    from playwright.sync_api import sync_playwright
+    from test_cockpit_seite import glance_starten
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    if not browser:
+        pytest.skip('bewusst: Echter Browser nur mit explizitem KS_COCKPIT_BROWSER')
+    with glance_starten(tmp_path / 'glance', True) as (url, ziel):
+        huellen = {p.stem: json.loads(p.read_text(encoding='utf-8'))
+                   for p in (ziel / 'assets/daten').glob('*.json') if p.stem != 'index'}
+        probe = pruefer.Probe.__new__(pruefer.Probe)
+        with sync_playwright() as pw:
+            br = pw.chromium.launch(executable_path=browser, headless=True)
+            try:
+                page = br.new_page()
+                page.goto(url + '/uebersicht')
+                assert hasattr(probe, 'detailseiten_vollstaendig'), 'Generischer Detail-Vertrag fehlt'
+                befunde = probe.detailseiten_vollstaendig(page, huellen)
+                import yaml
+                cfg = yaml.safe_load((pruefer.ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8').replace('@@PORT@@', '8081'))
+                assert set(befunde) == {p['slug'] for p in cfg['pages'][2:]}
+                assert all(b['ok'] for b in befunde.values()), json.dumps({k: v for k, v in befunde.items() if not v['ok']}, ensure_ascii=False, indent=2)
+                # Mutationen am echten DOM nach Navigation: nicht am Soll oder an der Quelle.
+                original = probe.detailseite
+                from contextlib import contextmanager
+                for mutation in ('n.remove()', "n.textContent='VERAENDERTE-KENNUNG'"):
+                    @contextmanager
+                    def manipuliert(start, ident, mutation=mutation):
+                        with original(start, ident) as detail:
+                            detail.locator('#p-' + ident).evaluate('''(p,mutation)=>{
+                              const n=p.querySelector('.w8-quellzeilen>li') || p.querySelector('tbody tr:not(.detail-zusatz),li,dl.kv.top5>dt');
+                              if(n) { if(mutation==='n.remove()') n.remove(); else n.textContent='VERAENDERTE-KENNUNG'; }
+                            }''', mutation)
+                            yield detail
+                    probe.detailseite = manipuliert
+                    falsch = probe.detailseiten_vollstaendig(page, huellen)
+                    assert all(not b['ok'] for b in falsch.values()), falsch
+            finally:
+                br.close()
+
+
+def test_w8_detailvergleich_zusatz_und_alle_zellen(pruefer, tmp_path):
+    """K6: nächster Bestand verändert nur Hauptzeilen, keine Zusatzinhalte.
+
+    Echter Glance -> DOM -> generischer Prüfer; Sortierung nicht geprüft.
+    """
+    from contextlib import contextmanager
+    from playwright.sync_api import sync_playwright
+    from test_cockpit_seite import glance_starten
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    if not browser:
+        pytest.skip('bewusst: Echter Browser nur mit explizitem KS_COCKPIT_BROWSER')
+    with glance_starten(tmp_path / 'glance', True) as (url, ziel):
+        huellen = {p.stem: json.loads(p.read_text(encoding='utf-8'))
+                   for p in (ziel / 'assets/daten').glob('*.json') if p.stem != 'index'}
+        # Eigenen Hinweis in Quelle setzen, damit auch dieser Zusatzvertrag
+        # nicht von zufälliger Fixture-Belegung abhängt.
+        import cockpit_erzeuger as ce
+        huellen['tickets']['daten']['zuletzt'][0]['kommentare_hinweis'] = 'K6: Kommentare eingeschränkt'
+        ce.json_schreiben(ziel / 'assets/daten/tickets.json', huellen['tickets'])
+        probe = pruefer.Probe.__new__(pruefer.Probe)
+        with sync_playwright() as pw:
+            br = pw.chromium.launch(executable_path=browser, headless=True)
+            try:
+                page = br.new_page()
+                page.goto(url + '/uebersicht')
+                gut = probe.detailseiten_vollstaendig(page, huellen)
+                assert all(b['ok'] for b in gut.values()), gut
+                original = probe.detailseite
+                # Tickettext, Kommentare, Hinweis, Handgriff-Befehl und jede
+                # Mutationszelle nach Datum/Commit/Status müssen wirksam sein.
+                faelle = [('ti_zuletzt', '.detail-zusatz .txt:first-child'),
+                          ('ti_zuletzt', '.detail-zusatz .txt:last-child'),
+                          ('ti_zuletzt', '.detail-zusatz .nolese'),
+                          ('hg_tab', '.detail-zusatz td')]
+                faelle += [('te_mut', f'tbody tr td:nth-child({i})') for i in range(4, 12)]
+                fehler = []
+                for ident, selector, mutation in [(i, s, m) for i, s in faelle
+                                                  for m in ('aendern', 'entfernen')]:
+                    @contextmanager
+                    def manipuliert(start, kennung):
+                        with original(start, kennung) as detail:
+                            if kennung == ident:
+                                loc = detail.locator('#p-' + ident + ' ' + selector).first
+                                assert loc.count(), (ident, selector)
+                                if mutation == 'entfernen':
+                                    loc.evaluate('n=>n.remove()')
+                                else:
+                                    loc.evaluate("n=>n.textContent='VERAENDERT-K6'")
+                            yield detail
+                    probe.detailseite = manipuliert
+                    # G2: Baseline prüft alle Seiten; pro Mutation derselbe
+                    # Ziel-/Zellvergleich ohne unveränderte Seiten neu zu laden.
+                    falsch = probe.detailseiten_vollstaendig(page, huellen, kennungen={ident})
+                    if falsch[ident + '-detail']['ok']:
+                        fehler.append((ident, selector, mutation))
+                assert not fehler, f'Datenverlust bleibt gruen: {fehler}'
+            finally:
+                br.close()
+
+
+def test_w8_detailvergleich_zusatz_zuordnung(pruefer, tmp_path):
+    """K7: unveränderte Zusatztexte beim falschen Ticket/Handgriff sind rot.
+
+    Nächster Test: test_w8_detailvergleich_zusatz_und_alle_zellen ändert oder
+    entfernt Text; nur dieser vertauscht vollständige Zusätze bei gleicher Menge.
+    Fängt Zuordnung, nicht Sortierung. V2: eigener Glance-Aufbau ist nötig,
+    weil dieser Test gezielt unterscheidbare Quelldatensätze einsetzt.
+    """
+    from contextlib import contextmanager
+    from playwright.sync_api import sync_playwright
+    from test_cockpit_seite import glance_starten
+    import cockpit_erzeuger as ce
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    if not browser:
+        pytest.skip('bewusst: Echter Browser nur mit explizitem KS_COCKPIT_BROWSER')
+    with glance_starten(tmp_path / 'glance', True) as (url, ziel):
+        huellen = {p.stem: json.loads(p.read_text(encoding='utf-8'))
+                   for p in (ziel / 'assets/daten').glob('*.json') if p.stem != 'index'}
+        # Zwei absichtlich verschiedene Kennungen und Zusätze; keine zufällige
+        # Gleichheit der Fixture darf den Vertauschungsfehler verdecken.
+        for quelle, feld in [('tickets', 'zuletzt'), ('halte', 'handgriffe')]:
+            muster = huellen[quelle]['daten'][feld][0]
+            huellen[quelle]['daten'][feld] = [dict(muster,
+                **({'nr': 8700 + i, 'text': f'K7 Tickettext {i}',
+                    'kommentare_hinweis': f'K7 Hinweis {i}',
+                    'kommentare': [dict(muster['kommentare'][0], text=f'K7 Kommentar {i}')]}
+                   if quelle == 'tickets' else
+                   {'nr': 8800 + i, 'befehl': f'K7 Befehl {i}'})) for i in range(2)]
+            ce.json_schreiben(ziel / f'assets/daten/{quelle}.json', huellen[quelle])
+        probe = pruefer.Probe.__new__(pruefer.Probe)
+        with sync_playwright() as pw:
+            br = pw.chromium.launch(executable_path=browser, headless=True)
+            try:
+                page = br.new_page()
+                page.goto(url + '/uebersicht')
+                gut = probe.detailseiten_vollstaendig(page, huellen)
+                assert all(b['ok'] for b in gut.values()), gut
+                original = probe.detailseite
+                uebersehen = []
+                for ident in ('ti_zuletzt', 'hg_tab'):
+                    @contextmanager
+                    def manipuliert(start, kennung):
+                        with original(start, kennung) as detail:
+                            if kennung == ident:
+                                detail.locator('#p-' + ident).evaluate('''p=>{
+                                  const z=[...p.querySelectorAll('.detail-zusatz')];
+                                  if(z.length!==2 || z[0].textContent===z[1].textContent)
+                                    throw new Error('K7 braucht zwei verschiedene Zusätze');
+                                  const a=z[0].innerHTML;
+                                  z[0].innerHTML=z[1].innerHTML;
+                                  z[1].innerHTML=a;
+                                }''')
+                            yield detail
+                    probe.detailseite = manipuliert
+                    # G2: vollständige Baseline oben, danach das mutierte Ziel.
+                    falsch = probe.detailseiten_vollstaendig(page, huellen, kennungen={ident})
+                    if falsch[ident + '-detail']['ok']:
+                        uebersehen.append(ident)
+                assert not uebersehen, f'Vertauschte Zusatzzuordnung bleibt gruen: {uebersehen}'
+            finally:
+                br.close()
+
+
 def test_bauch_nicht_hart_rot_aber_nicht_komplett(pruefer):
     assert pruefer.wertung(True,[]) == {'status':'bestanden','komplett':True,'messbefunde':[]}
     assert pruefer.wertung(True,['6 s']) == {'status':'bestanden','komplett':False,'messbefunde':['6 s']}
     assert pruefer.wertung(False,[])['status'] == 'verfehlt'
+
+
+@pytest.mark.parametrize('hart,status', [(True, 'unvollständig'), (False, 'verfehlt')])
+def test_wertung_offene_routinen_pflichtprobe_nie_bestanden(pruefer, hart, status):
+    befunde = ['Offen: P-Routinen (d6): Hänger-Probe fehlt']
+    assert pruefer.wertung(hart, befunde) == dict(
+        status=status, komplett=False, messbefunde=befunde)
 
 
 def test_dom_whitespace_ist_keine_fachabweichung(pruefer):
@@ -167,7 +668,7 @@ def test_v13_stabiler_fehlschlag_wird_nicht_ueberschrieben(pruefer, monkeypatch)
     monkeypatch.setattr(p, 'speichern', lambda *args: None)
     zahlen = ['falsch']
     page = SimpleNamespace(locator=lambda _: SimpleNamespace(all_text_contents=lambda: zahlen))
-    a = {'halte': '', 'wartende': '[]', 'wiedervorlagen': json.dumps({'eintraege': []}),
+    a = {'halte': '', 'halte_tickets': '[]', 'wartende': '[]', 'wiedervorlagen': json.dumps({'eintraege': []}),
          'routinen': '', 'tests_ci': '[]', 'quarantaene': ''}
     p.vergleich(page, a, a, {})
     assert p.ergebnisse['P-Z2']['status'] == 'verfehlt'
@@ -251,7 +752,7 @@ def test_vergleich_misst_exakte_gerenderte_listen_und_ci(pruefer, monkeypatch, t
     ci = cq.ci_parse(json.loads(a['tests_ci']))
     quar = cq.quarantaene_parse('', None)
     ro = {'gesamt_ampel': 'rot', 'handlungsbedarf': [{'art': 'fehler', 'text': meldung}],
-          'ausgeblieben': [], 'verspaetet': [], 'laeuft': []}
+          'ausgeblieben': [], 'verspaetet_offen': [], 'laeuft': []}
     h = {k: {'zustand': 'ok', 'daten': v} for k,v in
           [('routinen', ro), ('tests_ci', ci), ('tests_quarantaene', quar)]}
     h['tests_quarantaene']['defekte_anzahl'] = 0
@@ -264,7 +765,7 @@ def test_vergleich_misst_exakte_gerenderte_listen_und_ci(pruefer, monkeypatch, t
     html = '<div class="ks-sammler" data-sammler="'+stand+'"></div>'
     html += '<div id="ks-ampel">Gesamt-Ampel: ROT</div><section id="p-ro_meld"><div class="facts">'
     html += feld('Handlungsbedarf', '<ul><li>'+dl(ro['handlungsbedarf'][0])+'</li></ul>')
-    html += ''.join(feld(t, '<ul><li>Keine Einträge.</li></ul>') for t in ['Ausgeblieben','Verspätet','Läuft'])
+    html += ''.join(feld(t, '<ul><li>Keine Einträge.</li></ul>') for t in ['Ausgeblieben','Verspätet, nicht bestätigt','Läuft'])
     html += '</div></section><section id="p-te_ci"><div class="facts">'
     html += feld('Zehn Läufe (V12)', dl(ci['zaehlung']))
     html += feld('Jüngster abgeschlossener nicht übersprungener Lauf', dl(ci['letzter_aussagekraeftiger']))
@@ -290,6 +791,9 @@ def test_vergleich_misst_exakte_gerenderte_listen_und_ci(pruefer, monkeypatch, t
                 page.locator('#p-te_ci .facts > div').nth(feld_index).evaluate('''(n,key)=>{
                     const dt=[...n.querySelectorAll('dt')].find(t=>t.textContent===key);
                     dt.nextElementSibling.textContent='FALSCH';}''', key)
+            # W8: vollständige Detail-DOMs sind hier bewusst gesetzte
+            # Eingaben; Navigation wird separat gegen echte Endpunkte geprüft.
+            monkeypatch.setattr(p, 'detailseite', lambda page, kennung: nullcontext(page))
             p.vergleich(page, a, a, h)
             assert p.ergebnisse['P-Ampel']['status'] == ('verfehlt' if mutation in ('zusatz','falsche_liste','fehlt') else 'bestanden')
             assert p.ergebnisse['P-Test']['status'] == ('verfehlt' if mutation.startswith('ci_') else 'bestanden')
@@ -315,6 +819,8 @@ def test_p_test_rohzaehlung_unabhaengig_vom_produkt_parser(
     p.cq = cq
     p.ce, p.stand = ce, {'pruefer.py': 'selbst-gesetzt'}
     monkeypatch.setattr(p, 'ci_alter', lambda *args: {'ok': True})
+    # W8: dieser Test misst den Vergleich, nicht den HTTP-Seitenwechsel.
+    monkeypatch.setattr(p, 'detailseite', lambda page, kennung: nullcontext(page))
     p.ziel, p.belege = tmp_path / 'probe', tmp_path / 'belege'
     p.ergebnisse = {'P-Z2': {}, 'P-Ampel': {}}
     def verboten(*args):
@@ -337,7 +843,7 @@ def test_p_test_rohzaehlung_unabhaengig_vom_produkt_parser(
         if selector == '#p-te_quar .ks-fehler':
             return SimpleNamespace(all_text_contents=lambda: [
                 f'Quarantäne unvollständig: {defekte} defekte Zeilen.'] if sichtbar else [])
-        assert selector == '.mdl[id^="m-q-"] .mdl-body > dl.kv'
+        assert selector == '#p-te_quar .detail-zeile > dl.kv'
         return SimpleNamespace(evaluate_all=lambda _: zeilen)
     p.vergleich(SimpleNamespace(locator=locator), a, a, h)
     r = p.ergebnisse['P-Test']
@@ -359,7 +865,10 @@ def test_sammler_wiederholt_5xx_nicht_still_sofort(pruefer, monkeypatch):
     monkeypatch.setattr(p, 'huellen', lambda: h)
     monkeypatch.setattr(p, 'speichern', lambda *args: belege.append(args))
     assert p.sammler('probe') == h
-    assert len(aufrufe) == 1
+    # V7/W9-A: ein Gesamtlauf plus der getrennte Tafel-Lauf, kein Retry.
+    assert len(aufrufe) == 2
+    assert aufrufe[0][0] == [pruefer.sys.executable, 'scripts/cockpit_erzeuger.py', 'wartende']
+    assert aufrufe[1][0] == [pruefer.sys.executable, 'scripts/cockpit_erzeuger.py', '--tafel']
     assert belege == []
 
 
@@ -512,7 +1021,7 @@ def test_beleg_bleibt_klein_rohdaten_vollstaendig_urteil_unveraendert(
     p.ziel, p.belege = tmp_path / 'probe', tmp_path / '_runtime/belege'
     # Quellen-/DOM-Text wächst unbegrenzt; keine feste Abschneide-Grenze im Code.
     listen = {'handlungsbedarf': ['Rohtext' * 10000] * 5,
-              'ausgeblieben': [], 'verspaetet': [], 'laeuft': []}
+              'ausgeblieben': [], 'verspaetet_offen': [], 'laeuft': []}
     messung = {'A': {'ampel': 'gelb', 'listen': listen},
               'B': {'ampel': 'gelb', 'listen': listen}, 'datei_listen': listen,
               'dom_ist': listen, 'dom_listen': True, 'kopf': 'GELB'}
@@ -609,8 +1118,9 @@ def test_ampel_zaehlt_mehrzeilige_eintraege_statt_zeilen(pruefer, art, ampel):
     assert r['listen']['handlungsbedarf'] == [text]
 
 
+# E21 (#2818): ersetzt tests/test_cockpit_pruefen.py::test_ampel_kollision_json_nur_zur_erkennung_einmal[VERSP\xc4TET]
 @pytest.mark.parametrize('folge', ['go-nachpruefung · FEHLER · Beispiel',
-                                  'AUSGEBLIEBEN', 'VERSPÄTET', 'LÄUFT', 'HANDLUNGSBEDARF'])
+                                  'AUSGEBLIEBEN', 'VERSPÄTET (NICHT BESTÄTIGT)', 'LÄUFT', 'HANDLUNGSBEDARF'])
 def test_ampel_kollision_json_nur_zur_erkennung_einmal(pruefer, monkeypatch, folge):
     p = pruefer.Probe.__new__(pruefer.Probe)
     p.ergebnisse = {}
@@ -686,14 +1196,19 @@ def test_ausfall_halte_prueft_roten_hinweis_ohne_altwert_und_stellt_zurueck(
     def laden(page):
         assert json.loads(pfad.read_text(encoding='utf-8'))['zustand'] == 'ausgefallen'
     monkeypatch.setattr(p, 'laden', laden)
-    snap = {'rot': True, 'text': 'Grundstellung nicht lesbar', 'hinweis': 'Grundstellung nicht lesbar',
-            'alter': 0, 'letzte': 0}
+    # W9-A/R3: nur die halte-Zahlen fallen aus, nicht die getrennte Tafel.
+    # Naechster Bestand: derselbe Test band bisher den alten Hinweis-Vertrag.
+    snap = {'hinweis': 'Zum Abhaken nicht lesbar · Quelle halte ausgefallen · Stand alt',
+            'zaehler': 0, 'zeilen': 0, 'alter': 0, 'letzte': 0, 'nolese': True,
+            'rot': False, 'text': 'h4 aus · Zum Abhaken nicht lesbar'}
     if mutation == 'alt':
-        snap['text'] += ' Grundstellung: an'
+        snap['zaehler'] = 1
+        snap['zeilen'] = 5
     elif mutation == 'alter':
         snap['alter'] = 1
+        snap['letzte'] = 1
     elif mutation == 'nicht_rot':
-        snap['rot'] = False
+        snap['nolese'] = False
     elif mutation == 'kein_hinweis':
         snap['hinweis'] = None
     uhr = iter([0, pruefer.V2 + 1])
@@ -724,11 +1239,12 @@ def test_e16_halte_wartet_auf_tatsaechliche_uebernahme(pruefer, tmp_path, monkey
     monkeypatch.setattr(p, 'speichern', lambda *args: None)
     uhr = iter([0, pruefer.V2 + 1] if timeout else [0, 1])
     monkeypatch.setattr(pruefer.time, 'monotonic', lambda: next(uhr))
-    snap = {'rot': True, 'text': 'Grundstellung nicht lesbar', 'hinweis': 'Grundstellung nicht lesbar',
-            'alter': 0, 'letzte': 0}
+    snap = {'hinweis': 'Zum Abhaken nicht lesbar · Quelle halte ausgefallen · Stand alt',
+            'zaehler': 0, 'zeilen': 0, 'alter': 0, 'letzte': 0, 'nolese': True,
+            'rot': False, 'text': 'h4 aus · Zum Abhaken nicht lesbar'}
     def tafel(_):
         if timeout or len(aufrufe) == 1:
-            return dict(snap, rot=False, text='Grundstellung: an', hinweis=None)
+            return dict(snap, nolese=False, hinweis=None, zaehler=1)
         return snap
     def locator(selector):
         if selector == '.teil[data-quelle="halte"]':
@@ -817,6 +1333,8 @@ def test_ampel_vergleich_verlangt_frischen_gekoppelten_stand_und_normiert_eintra
         pruefer, tmp_path, monkeypatch, trenner, versatz, abgekoppelt, status):
     p = pruefer.Probe.__new__(pruefer.Probe)
     p.ziel, p.ergebnisse = tmp_path, {'P-Z2': {}, 'P-Test': {}}
+    # HTTP-Grenze ersetzt, vollständiger Fachvergleich unverändert.
+    monkeypatch.setattr(p, 'detailseite', lambda page, kennung: nullcontext(page))
     monkeypatch.setattr(p, 'speichern', lambda *args: None)
     monkeypatch.setattr(pruefer, 'routine_namen', lambda: {'job'})
     zeit_a = pruefer.datetime.fromisoformat('2026-12-03T10:00:00+00:00')
@@ -829,9 +1347,9 @@ def test_ampel_vergleich_verlangt_frischen_gekoppelten_stand_und_normiert_eintra
     a = {'routinen': 'HANDLUNGSBEDARF' + trenner + text + trenner + 'LÄUFT',
          'beginn_epoch': zeit_a.timestamp()}
     daten = {'gesamt_ampel': 'gelb', 'handlungsbedarf': [{'art': 'bericht', 'text': text}],
-             'ausgeblieben': [], 'verspaetet': [], 'laeuft': []}
+             'ausgeblieben': [], 'verspaetet_offen': [], 'laeuft': []}
     fakten = {titel: {'texte': [], 'zeilen': []} for titel in
-              ('Handlungsbedarf', 'Ausgeblieben', 'Verspätet', 'Läuft')}
+              ('Handlungsbedarf', 'Ausgeblieben', 'Verspätet, nicht bestätigt', 'Läuft')}
     fakten['Handlungsbedarf']['zeilen'] = [{'art': 'bericht', 'text': text}]
     monkeypatch.setattr(p, 'fakten', lambda *args: fakten)
     def locator(selector):
@@ -853,35 +1371,77 @@ def test_ampel_vergleich_verlangt_frischen_gekoppelten_stand_und_normiert_eintra
 # ---------------------------------------------------------------- E18: Gegenprobe P-Herzschlag
 
 def _herz_probe(pruefer, tmp_path, monkeypatch, lage):
-    """Probe-Hülle ohne echtes gh: Runner-Lesung und `herzschlag.py lage` sind Attrappen."""
+    """Probe-Hülle mit hermetischer `herzschlag.py lage`-Lesung und Test-Protokoll."""
     import herzschlag as hz
-    import worker_runner as wr
     monkeypatch.setattr(hz, '_protokoll_pfad', lambda: tmp_path / 'herzschlag.jsonl')
-    monkeypatch.setattr(wr.Leser, 'liste', lambda self, pfad, feld, **kw: [
-        {'name': 'ks-herzschlag', 'status': 'online', 'busy': True, 'labels': [{'name': 'ks-herzschlag'}]}])
     monkeypatch.setattr(pruefer.subprocess, 'run', lambda *a, **k: lage)
     return pruefer.Probe.__new__(pruefer.Probe)
 
 
 @pytest.mark.parametrize('lage', [
-    SimpleNamespace(returncode=1, stdout='', stderr='FEHLER: gh run list endet mit 1'),
-    SimpleNamespace(returncode=0, stdout='Protokoll: x (noch keine Zeilen)\n', stderr=''),
+    # W10.1: fehlende Wartende-Zeile ist erlaubt, echte lage-Fehler bleiben rot.
+    SimpleNamespace(returncode=1, stdout='', stderr='FEHLER: Protokoll nicht lesbar'),
 ])
 def test_herz_vergleich_ohne_auswertbare_lage_zeile_ist_nie_null_und_nie_uebereinstimmung(pruefer, tmp_path, monkeypatch, lage):
     p = _herz_probe(pruefer, tmp_path, monkeypatch, lage)
     wert = p.herz_unabhaengig()
-    assert wert['wartend'] is None and wert['lage_grund'] and 'lage' in wert['lage_grund']
-    assert wert['runner'] == [('ks-herzschlag', 'online', True)]
+    assert wert['lage_grund'] and 'lage' in wert['lage_grund']
+    assert 'runner' not in wert
 
 
-def test_herz_lage_keine_ist_null_und_mit_zeile_wird_das_aelteste_createdat_gelesen(pruefer, tmp_path, monkeypatch):
-    p = _herz_probe(pruefer, tmp_path, monkeypatch, SimpleNamespace(returncode=0, stderr='', stdout='Wartende Laeufe: keine\n'))
-    assert p.herz_unabhaengig()['wartend'] == 0
+def test_pruefen_e15_lage_ohne_wartende_zeile(pruefer, tmp_path, monkeypatch):
     lage = SimpleNamespace(returncode=0, stderr='', stdout=(
-        'Wartende Laeufe: 2 (hoechstens 100 je Abruf angezeigt)\n'
-        '  5.0 h | 2000-01-01T00:00:00Z | u\n  1.0 h | 2000-01-01T04:00:00Z | u\n'))
+        'Protokoll: x (noch keine Zeilen)\n'
+        'Eigen (letzte 24 h, ausserhalb des Messgroessen-Nenners): 0\n'
+        'Ohne Sitzung (letzte 24 h): keine\n'))
     wert = _herz_probe(pruefer, tmp_path, monkeypatch, lage).herz_unabhaengig()
-    assert wert['wartend'] == 2 and wert['aeltester_s'] > 20 * 365 * 24 * 3600
+    assert wert['lage_grund'] is None
+    assert 'wartend' not in wert and 'aeltester_s' not in wert
+    assert 'wartende_pruefung' not in wert
+    assert 'runner' not in wert
+    assert wert['protokoll']['zeilen'] == 0
+
+
+@pytest.mark.parametrize('abweichung', [None, 'zeilen', 'zaehlung'])
+def test_herz_echt_stabil_ohne_wartend(pruefer, tmp_path, monkeypatch, abweichung):
+    # W11.2b Neu (6): echte Stabilitaetspruefung ohne entfernte Pflichtfelder.
+    # W11.1 Neu (5): faehrt herz_echt, nicht nur den unabhaengigen Leser.
+    from copy import deepcopy
+    p = pruefer.Probe.__new__(pruefer.Probe)
+    p.ziel = tmp_path
+    zeit = '2026-12-01T12:00:00+00:00'
+    epoch = pruefer.datetime.fromisoformat(zeit).timestamp()
+    namen = ('gesendet', 'eigen', 'gefiltert', 'keine_sitzung', 'unzugestellt', 'fehler', 'sonstige')
+    zaehlung = dict.fromkeys(namen, 0)
+    a = {'lage_grund': None, 'protokoll': {
+        'zeilen': 1, 'unlesbar': 0, 'letzter': epoch, 'versand': epoch,
+        'verzug': 10, 'zaehlung': zaehlung, 'verspaetet': 0}}
+    b = deepcopy(a)
+    if abweichung == 'zeilen':
+        b['protokoll']['zeilen'] = 2
+    elif abweichung == 'zaehlung':
+        b['protokoll']['zaehlung']['gesendet'] = 1
+    lesungen = iter([a, b] * pruefer.V13)
+    monkeypatch.setattr(p, 'herz_unabhaengig', lambda: next(lesungen))
+    h = {'zustand': 'ok', 'daten': {
+        'protokoll': {'zeilen': 1, 'unlesbar': 0, 'letzter_eintrag': zeit,
+            'letzte_zustellung': {'zeit': zeit, 'verzug_s': 10},
+            'zaehlung_24h': zaehlung, 'verspaetet_24h': 0}}}
+    pfad = tmp_path / 'assets/daten/herzschlag.json'
+    pfad.parent.mkdir(parents=True)
+    # Sammler-Prozess und DOM sind Systemgrenzen; Stabilitaetslogik bleibt echt.
+    p.ce = SimpleNamespace(sammeln=lambda *args: pfad.write_text(json.dumps(h), encoding='utf-8'))
+    alter = (pruefer.datetime.now(pruefer.timezone.utc).timestamp() - epoch) / 60
+    monkeypatch.setattr(p, 'herz_dom', lambda *args, **kw: {
+        'text': '0 versendet · 0 eigen · 0 gefiltert · 0 ohne Sitzung · 0 unzugestellt · 0 Fehler · 0 sonstige · davon verspätet: 0',
+        'laufzeiten': [{'zeit': zeit, 'text': f'vor {int(alter)} min'}] * 2})
+    ergebnis = p.herz_echt(None, {})
+    assert ergebnis['ok'] is (abweichung is None)
+    assert ergebnis['versuche'] == (1 if abweichung is None else pruefer.V13)
+    if abweichung is not None:
+        assert ergebnis['letzter_versuch']['instabil'] is True
+    else:
+        assert all(ergebnis['felder'].values())
 
 
 def test_herz_protokoll_unabhaengig_zaehlt_eigen_nicht_mit_der_funktion_der_quelle(pruefer, tmp_path):
@@ -901,8 +1461,9 @@ def test_herz_protokoll_unabhaengig_zaehlt_eigen_nicht_mit_der_funktion_der_quel
 
 
 def test_herz_fallliste_deckt_jeden_planfall_und_jeder_name_steht_im_werkzeug(pruefer):
-    """Plan §8 P-Herzschlag: d, d2, d3, d4a/b/c, d5, d7, d8 mit allen Unterfällen, e; jeder Fallname existiert als Quelltext."""
-    plan = {'d', 'd2', 'd3', 'd4a', 'd4b', 'd4c', 'd5', 'd7', 'd8-1', 'd8-2', 'd8-2b', 'd8-2c', 'd8-2c2', 'd8-2c3', 'd8-2c4',
+    """Plan §8 P-Herzschlag: d, d2, d4a/b/c, d5, d7, d8 mit allen Unterfällen, e; jeder Fallname existiert als Quelltext."""
+    # W11.2b: reine Rechnerlisten-/gh-Ausfallfaelle entfallen, Dauerfaelle treten hinzu.
+    plan = {'d2', 'd4a', 'd4b', 'd4c', 'dauer', 'd8-1', 'd8-2', 'd8-2b', 'd8-2c', 'd8-2c2', 'd8-2c3',
             'd8-2d', 'd8-2e', 'd8-2f', 'd8-2g', 'd8-2h', 'd8-2i', 'd8-2j', 'd8-2k', 'd8-4', 'e', 'a-c'}
     assert set(pruefer.Probe.PLANFAELLE) == plan
     quelle = (Path(__file__).resolve().parents[1] / 'tools/cockpit/pruefen_e15.py').read_text(encoding='utf-8')
@@ -971,7 +1532,24 @@ def test_mutation_statische_pruefung_wird_rot_bei_eingebauter_faerbung_schwelle_
         pruefer.Probe.mut_statisch(yml_text=yml.replace('eq $id "te_mut"', 'eq $id "te_xyz"'))
 
 
-def test_treue_zaehlt_57_teile_nach_e20(pruefer):
+def test_ampel_text_verspaetet_nicht_bestaetigt_ist_gelb_und_kopf_neu(pruefer):
+    d = pruefer.ampel_text('VERSPÄTET (NICHT BESTÄTIGT)\nprobe · gestartet spät', {'probe'})
+    assert d['ampel'] == 'gelb'
+    assert d['listen']['verspaetet_offen'] == ['probe · gestartet spät']
+    tafel = {'verspaetet_offen_termine': [{'routine': 'probe', 'faellig': '2026-12-11T10:00:00Z'}]}
+    karte = {'zustand': 'gelesen', 'routinen': [{'name': 'probe', 'termine': [
+        {'termin': '2026-12-11T11:00:00+01:00', 'zustand': 'nachgeholt'}]}]}
+    assert pruefer.ampel_abgleich(d, tafel, karte)['ampel'] == 'gruen'
+    karte['routinen'][0]['termine'][0]['termin'] = '2026-12-10T10:00:00Z'
+    assert pruefer.ampel_abgleich(d, tafel, karte)['ampel'] == 'gelb'
+    karte.update(zustand='nicht_messbar', routinen=None)
+    assert pruefer.ampel_abgleich(d, tafel, karte)['ampel'] == 'gelb'
+
+
+# W10: 60-Teile-Test durch test_treue_zaehlt_57_teile_nach_w10 ersetzt; Abmeldung im Commit-Trailer.
+# E21 (#2818): ersetzt tests/test_cockpit_pruefen.py::test_treue_zaehlt_57_teile_nach_e20
+# E19 (#2818): Stand-Nachzug E19 2026-12-13, vorher test_treue_zaehlt_59_teile_nach_e21 (prüft 60)
+def test_treue_zaehlt_57_teile_nach_w10(pruefer):
     assert "12 Bereiche, 57 Teile" == pruefer.PRUEFPLAN['P-Treue'][0]
     assert pruefer.PRUEFPLAN['P-Chip'][0].startswith('57 Chips')
 
@@ -1027,3 +1605,433 @@ def test_mutation_last_nicht_auswertbar_steht_mit_grund_da_nie_als_bestanden(pru
     p.ergebnisse = {'P-gh-Last': {'status': 'bestanden', 'messung': {'core': 9, 'graphql': 1, 'search': 0}}}
     r = p.mut_last(echt)
     assert r['ok'] is True and 'nicht_auswertbar' not in r and r['gesamtlauf'] == {'core': 9, 'graphql': 1, 'search': 0}
+
+
+def test_w21_ro_meld_nachgeholt_wartet_auf_detail_stempel(pruefer):
+    """W21-A2: M2 ersetzt ro_meld_nachgeholt; hier laeuft die echte Methode."""
+    class Detail:
+        def __init__(self):
+            self.neuladungen = 0
+            self.geschlossen = False
+
+        def goto(self, url, **kwargs):
+            assert url == 'http://attrappe/ro_meld-detail'
+            assert kwargs == {'wait_until': 'load', 'timeout': pruefer.V2 * 1000}
+
+        def reload(self, **kwargs):
+            assert kwargs == {'wait_until': 'load', 'timeout': pruefer.V2 * 1000}
+            self.neuladungen += 1
+
+        def locator(self, sel):
+            assert sel in ('#p-ro_meld', '#p-ro_meld .facts > div, #p-ro_meld .datenblock')
+            return self
+
+        def wait_for(self, **kwargs):
+            assert kwargs == {'state': 'attached', 'timeout': pruefer.V2 * 1000}
+
+        def get_attribute(self, name):
+            assert name == 'data-erzeugt'
+            return 'neu' if self.neuladungen >= 2 else 'alt'
+
+        def evaluate_all(self, js):
+            assert 'Nachgeholt' in js
+            return ['neuer Fall'] if self.neuladungen >= 2 else ['voriger Fall']
+
+        def close(self):
+            self.geschlossen = True
+
+    detail = Detail()
+
+    def locator(sel):
+        assert sel == '#p-ro_meld'
+        def stempel(name):
+            assert name == 'data-erzeugt'
+            return 'neu'
+        return SimpleNamespace(get_attribute=stempel)
+
+    page = SimpleNamespace(url='http://attrappe/uebersicht', locator=locator,
+                           context=SimpleNamespace(browser=SimpleNamespace(new_page=lambda: detail)))
+    assert pruefer.Probe.ro_meld_nachgeholt(page) == ['neuer Fall']
+    assert detail.neuladungen == 2
+    assert detail.geschlossen
+
+
+def test_w21_routinen_laden_wartet_auf_alle_stempel(pruefer, monkeypatch):
+    """W21-A2: M2-Attrappe unten ersetzt den Waiter, erzwingt keinen Versatz."""
+    ladungen = []
+    gelesen = []
+
+    def locator(sel):
+        def stempel(name):
+            assert name == 'data-erzeugt'
+            gelesen.append(sel)
+            return 'neu' if sel == '#p-ro_alle' or len(ladungen) >= 3 else 'alt'
+        return SimpleNamespace(get_attribute=stempel)
+
+    p = pruefer.Probe.__new__(pruefer.Probe)
+    page = SimpleNamespace(locator=locator)
+    monkeypatch.setattr(p, 'laden', lambda seite: ladungen.append(seite))
+    p.routinen_laden(page, {'erzeugt_um': 'neu'})
+    assert len(ladungen) == 3
+    assert set(gelesen) == {'#p-ro_alle', '#p-ro_meld', '#p-ro_nachholen'}
+    assert all(page.locator(sel).get_attribute('data-erzeugt') == 'neu'
+               for sel in ('#p-ro_alle', '#p-ro_meld', '#p-ro_nachholen'))
+
+
+@pytest.mark.parametrize('defekt', ['keiner', 'zeit', 'grund', 'fehlt', 'aussen_zeit', 'aussen_grund', 'takt', 'haenger_falsch', 'fall_fehlt', 'fall_falsch',
+    'unbewertbar', 'unbewertbar_ohne_grund', 'unbewertbar_mit_zahl',
+    'orca_bestand_fehlend', 'aussen_bestand_fehlend', 'orca_nicht_aufrufbar',
+    'liste_daten_falsch', 'liste_dom_falsch', 'liste_daten_fehlt', 'liste_dom_doppelt',
+    *['dom_' + z for z in ('puenktlich', 'nachgeholt', 'uebersprungen', 'fehlgeschlagen', 'nicht_messbar')],
+    'dom_unvollstaendig_falsche_zahl', 'statisch_schreib', 'statisch_schwelle'])
+def test_p_routinen_vergleicht_zeiten_grund_und_vollstaendigkeit(pruefer, monkeypatch, tmp_path, defekt):
+    """M2: Ein intern stimmiger DOM darf eine falsche Quellen-Uebersetzung nicht bestaetigen."""
+    p = _routinen_vergleich_messen(pruefer, monkeypatch, tmp_path, defekt)
+    erwartet = ('nicht auswertbar' if defekt == 'orca_nicht_aufrufbar' else
+                # P10: Harte Proben bestanden, Betriebsnachweise bleiben offen.
+                'unvollständig' if defekt in ('keiner', 'unbewertbar') else 'verfehlt')
+    assert p.ergebnisse['P-Routinen']['status'] == erwartet
+    if defekt == 'unbewertbar':
+        assert p.ergebnisse['P-Routinen']['messung']['zaehlung_unabhaengig']['puenktlich'] == 1
+
+
+def test_wertung_routinen_echte_offen_meldungen_unvollstaendig(pruefer, monkeypatch, tmp_path):
+    """P10: Echte routinen()-Befunde statt des alten synthetischen (d)-Praefixes.
+
+    Faengt Praefix-Drift fuer (h/i), (j/m), (n), nicht kuenftige andere Pruefungen.
+    """
+    p = _routinen_vergleich_messen(pruefer, monkeypatch, tmp_path, 'keiner')
+    r = p.ergebnisse['P-Routinen']
+    befunde = r['messbefunde']
+    assert len(befunde) == 3
+    for kennung, befund in zip(('(h/i)', '(j/m)', '(n)'), befunde):
+        assert kennung in befund
+        assert pruefer.wertung(True, [befund]) == dict(
+            status='unvollständig', komplett=False, messbefunde=[befund])
+        assert pruefer.wertung(False, [befund])['status'] == 'verfehlt'
+    assert pruefer.wertung(True, befunde)['status'] == 'unvollständig'
+    assert r['status'] == 'unvollständig'
+    # Andere Pruefungen ohne explizite P-Routinen-Zuordnung bleiben unveraendert.
+    for befund in ('Offen: andere Pruefung', 'Messweg fehlt: andere Pruefung'):
+        assert pruefer.wertung(True, [befund])['status'] == 'bestanden'
+
+
+def _routinen_vergleich_messen(pruefer, monkeypatch, tmp_path, defekt):
+    """Gemeinsamer echter routinen()-Pfad; Systemgrenzen bleiben lokal ersetzt."""
+    import cockpit_quellen as cq
+    import worker_tafel
+    t = '2026-12-11T10:00:00+00:00'
+    plan = dict(zeitzone='Europe/Berlin', routinen=[dict(
+        routine='probe', cron='0 11 * * *', bot='chef', aktiv=True)], wachen=[])
+    karte = dict(zustand='gelesen', grund=None, erreichbar=True,
+        routinen=[dict(name='probe', nächster_lauf=t, kosten_usd_7d=None, termine=[dict(
+            termin=t, start=t, zustand='puenktlich', ergebnis='gelungen', grund='gut', dauer_ms=1000)])],
+        ausserhalb=dict(routinen=[dict(id='windows:x', welt='windows', name='x',
+            takt_text='täglich', naechster_lauf=t, letzter_lauf=t, grund='gut', zustand='gelungen')]))
+    # Weg 2 braucht mehr als einen Nachholtermin und jeden Zaehler:
+    # auch ein einzelner falscher Eintrag hinter einem richtigen muss auffallen.
+    for i, z in enumerate(('nachgeholt', 'nachgeholt', 'uebersprungen', 'fehlgeschlagen', 'nicht_messbar')):
+        karte['routinen'][0]['termine'].insert(i, dict(
+            termin=f'2026-12-10T0{i}:00:00+00:00', start=f'2026-12-10T0{i}:20:00+00:00',
+            zustand=z, ergebnis='gelungen' if z == 'nachgeholt' else 'unbekannt',
+            grund=None, dauer_ms=1000))
+    unvollstaendig = defekt.startswith('unbewertbar') or defekt == 'dom_unvollstaendig_falsche_zahl'
+    if unvollstaendig:
+        karte['routinen'].append(dict(name='unlesbar', grund='Historie fehlt'))
+    d, nachgeholt, _ = cq._routinen_karte(karte, plan)
+    d['nachgeholt'] = list(nachgeholt)
+    dom_liste = list(nachgeholt)
+    if defekt == 'liste_daten_falsch':
+        d['nachgeholt'][1] = d['nachgeholt'][1].replace('02:00', '03:00')
+    elif defekt == 'liste_daten_fehlt':
+        d['nachgeholt'].pop()
+    elif defekt == 'liste_dom_falsch':
+        dom_liste[1] = dom_liste[1].replace('02:00', '03:00')
+    elif defekt == 'liste_dom_doppelt':
+        dom_liste.append(dom_liste[0])
+    if defekt == 'unbewertbar_ohne_grund':
+        d['orca_grund'] = None
+    elif defekt == 'unbewertbar_mit_zahl':
+        d['nachholen_7d'] = dict(puenktlich=1, nachgeholt=0, uebersprungen=0,
+                                fehlgeschlagen=0, nicht_messbar=0)
+    if defekt == 'fehlt':
+        d['alle_routinen'].pop(0)
+        karte['routinen'].append(dict(karte['routinen'][0], name='zweite'))
+    elif defekt in ('zeit', 'grund', 'aussen_zeit', 'aussen_grund', 'takt'):
+        row = d['alle_routinen'][int(defekt.startswith('aussen'))]
+        row[{'zeit': 'letzter_lauf', 'grund': 'grund', 'aussen_zeit': 'naechster_lauf',
+             'aussen_grund': 'grund', 'takt': 'takt'}[defekt]] = 'falsch'
+    p = pruefer.Probe.__new__(pruefer.Probe)
+    p.ziel = tmp_path
+    p.ergebnisse = {}
+    p.ce = SimpleNamespace(schema_pruefen=lambda *a: None)
+    monkeypatch.setattr(worker_tafel, 'zeitplan_lesen', lambda: plan)
+    monkeypatch.setattr(p, 'aufruf', lambda args, *a: json.dumps(karte if 'routinen_karte' in args[1] else {}))
+    def bestand():
+        if defekt == 'orca_nicht_aufrufbar':
+            raise OSError('orca nicht im PATH')
+        return dict(orca=len(karte['routinen']) + (defekt == 'orca_bestand_fehlend'),
+                    ausserhalb=['windows:x'] + (['windows:fehlt'] if defekt == 'aussen_bestand_fehlend' else []))
+    monkeypatch.setattr(p, 'routinen_bestand', bestand, raising=False)
+    monkeypatch.setattr(p, 'laden', lambda page: None)
+    # Attrappen-Seite hat keinen Browser-Kontext: ro_alle-Zeilen direkt aus der Attrappe lesen.
+    monkeypatch.setattr(p, 'ro_alle_zeilen', lambda page, js: page.locator('#p-ro_alle tbody tr').evaluate_all(js), raising=False)
+    monkeypatch.setattr(pruefer.Probe, 'ro_meld_nachgeholt', staticmethod(lambda page: page.locator('#p-ro_meld .facts > div').evaluate_all('js')))
+    monkeypatch.setattr(p, 'speichern', lambda *a: None)
+    # M2 isoliert; M1/M4 haben eigene echte Prozess-/DOM-Tests.
+    faelle = {k: {'ok': True} for k in pruefer.ROUTINEN_FAELLE}
+    if defekt == 'fall_fehlt':
+        faelle.pop('d7')
+    elif defekt == 'fall_falsch':
+        faelle['d7']['ok'] = False
+    monkeypatch.setattr(p, 'routinen_faelle', lambda *a: faelle)
+    monkeypatch.setattr(p, 'routinen_haenger', lambda *a: {'ok': defekt != 'haenger_falsch'}, raising=False)
+    ziel = tmp_path / 'assets/daten/routinen.json'
+    ziel.parent.mkdir(parents=True)
+    ziel.write_text(json.dumps(dict(zustand='ok', daten=d)), encoding='utf-8')
+    felder = ('welt', 'name', 'bot', 'takt', 'zustand', 'ergebnis',
+              'naechster_lauf', 'letzter_lauf', 'dauer_ms', 'grund')
+    dom = [[('1 s' if f == 'dauer_ms' and r[f] is not None else
+             str(r[f]) if r[f] is not None else '–') for f in felder] for r in d['alle_routinen']]
+    counts = dict(puenktlich=1, nachgeholt=2, uebersprungen=1, fehlgeschlagen=1, nicht_messbar=1)
+    if defekt.startswith('dom_') and defekt[4:] in counts:
+        counts[defekt[4:]] += 1
+    nachholen_text = ('Orca: offen 7 Tage: nicht messbar' if unvollstaendig else
+        f'Orca: offen 7 Tage: {counts["puenktlich"]} pünktlich · {counts["nachgeholt"]} nachgeholt · '
+        f'{counts["uebersprungen"]} übersprungen · {counts["fehlgeschlagen"]} fehlgeschlagen '
+        f'(ohne ausstehende, laufende, ausgebliebene und {counts["nicht_messbar"]} nicht messbare Termine)')
+    if defekt == 'dom_unvollstaendig_falsche_zahl':
+        nachholen_text += ' · 0 nachgeholt'
+    page = SimpleNamespace(locator=lambda selector: SimpleNamespace(
+        evaluate_all=lambda js: (dom_liste if selector == '#p-ro_meld .facts > div' else
+            ['7 Tage:' + nachholen_text.split('7 Tage:', 1)[1]] if selector == '#p-ro_nachholen p' else dom),
+        text_content=lambda: nachholen_text, inner_text=lambda: nachholen_text))
+    if defekt.startswith('statisch_'):
+        yml = (pruefer.ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8')
+        zusatz = ('gh workflow run probe' if defekt == 'statisch_schreib' else
+                  '{{ if gt (.JSON.Int "daten.nachholen_7d.fehlgeschlagen") 3 }}ks-fehler{{ end }}')
+        yml = yml.replace('{{ if eq $id "ro_nachholen" }}',
+                          '{{ if eq $id "ro_nachholen" }}' + zusatz)
+        monkeypatch.setattr(p, 'routinen_statisch', lambda: pruefer.Probe.routinen_statisch(yml_text=yml), raising=False)
+    p.routinen(page)
+    return p
+
+
+@pytest.mark.parametrize('mutation', ['keine', 'helfer_schreibt', 'quelle_faerbt', 'ro_alle_schreibt', 'ro_nachholen_faerbt'])
+def test_p_routinen_statisch_zaehlt_schreibwege_und_zahlenschwellen(pruefer, mutation):
+    quelle = (pruefer.ROOT / 'scripts/cockpit_quellen.py').read_text(encoding='utf-8')
+    yml = (pruefer.ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8')
+    if mutation == 'helfer_schreibt':
+        quelle += '\n\ndef _routinen_mutation():\n    aufruf(["orca", "automations", "update", "probe"])\n'
+    elif mutation == 'quelle_faerbt':
+        quelle += '\n\ndef _routinen_mutation(zustand):\n    return "rot" if zustand > 3 else "gruen"\n'
+    elif mutation == 'ro_alle_schreibt':
+        yml = yml.replace('{{ if eq $id "ro_alle" }}', '{{ if eq $id "ro_alle" }}Start-ScheduledTask')
+    elif mutation == 'ro_nachholen_faerbt':
+        yml = yml.replace('{{ if eq $id "ro_nachholen" }}', '{{ if eq $id "ro_nachholen" }}{{ if gt (.JSON.Int "daten.nachholen_7d.fehlgeschlagen") 3 }}ks-fehler{{ end }}')
+    r = pruefer.Probe.routinen_statisch(yml_text=yml, quelle_text=quelle)
+    assert r['ok'] is (mutation == 'keine')
+    assert r['treffer'] == len(r['schreibmuster']) + len(r['schwellen'])
+    assert (r['treffer'] == 0) is (mutation == 'keine')
+    assert set(r['bausteine']) == {'ro_alle', 'ro_nachholen'}
+    assert '_routinen_karte' in r['funktionen']
+
+
+def test_p_routinen_ersatzskripte_und_folgefenster_echter_dom(pruefer, monkeypatch, tmp_path):
+    """M4/M6: echte Naht und Glance/Edge; danach P-145/P-Esc im selben Lauf.
+
+    V1: Kindprozesse sind hier das Pruefziel; nur Tafel/Orca-Systemgrenzen
+    werden eingefroren. V3: Timeout-Mechanik kurz, 90-s-Messung separat.
+    """
+    from playwright.sync_api import sync_playwright
+    import cockpit_erzeuger as ce
+    import cockpit_quellen as cq
+    import worker_tafel
+    from test_cockpit_seite import glance_starten
+    karte = dict(zustand='gelesen', grund=None, erreichbar=True,
+        routinen=[dict(name=worker_tafel.zeitplan_lesen()['routinen'][0]['routine'],
+            nächster_lauf=None, kosten_usd_7d=None, termine=[dict(
+                termin='2026-12-10T10:00:00Z', start='2026-12-10T10:00:00Z',
+                zustand='puenktlich', ergebnis='gelungen', grund=None, dauer_ms=1000)])],
+        ausserhalb=dict(routinen=[]))
+    tafel = dict(gesamt_ampel='gruen', handlung=[], ausgeblieben=[], verspaetet_offen=[],
+                 verspaetet_offen_termine=[], laeuft=[], routinen=[], faelle=[])
+    d = dict(cq._routinen_karte(karte, worker_tafel.zeitplan_lesen())[0],
+             gesamt_ampel='gruen', handlungsbedarf=[], anzahl_routinen=0,
+             ausgeblieben=[], verspaetet_offen=[], nachgeholt=[], laeuft=[], routinen=[], faelle=[])
+    p = pruefer.Probe.__new__(pruefer.Probe)
+    p.ziel = tmp_path
+    p.ce = ce
+    p.env = dict(os.environ, KS_COCKPIT_ORDNER=str(tmp_path), PYTHONIOENCODING='utf-8')
+    p.ergebnisse = {}
+    monkeypatch.setattr(p, 'speichern', lambda *a: None)
+    monkeypatch.setattr(pruefer, 'KARTE_ZEIT_S', 1)
+    echt = p.aufruf
+    def aufruf(args, *a):
+        if args[1] == 'scripts/routinen_karte.py':
+            return json.dumps(karte)
+        if args[1] == 'scripts/worker_tafel.py':
+            return json.dumps(tafel)
+        if args[1] == 'scripts/cockpit_erzeuger.py':
+            return ''  # Huelle der festen Karte liegt schon im Probe-Ort.
+        return echt(args, *a)
+    monkeypatch.setattr(p, 'aufruf', aufruf)
+    monkeypatch.setattr(p, 'routinen_bestand', lambda: dict(orca=1, ausserhalb=[]), raising=False)
+    with glance_starten(tmp_path, True, port=8081):
+        pfad = tmp_path / 'assets/daten/routinen.json'
+        h = json.loads(pfad.read_text(encoding='utf-8'))
+        h['daten'] = d
+        ce.json_schreiben(pfad, h)
+        original = pfad.read_bytes()
+        with sync_playwright() as pw:
+            with pw.chromium.launch(executable_path=os.environ['KS_COCKPIT_BROWSER'], headless=True) as browser:
+                page = browser.new_page()
+                p.routinen_laden(page, h)
+                p.routinen(page)
+                r = p.ergebnisse['P-Routinen']
+                assert r['status'] == 'bestanden', {
+                    'faelle': {k: v for k, v in r['messung']['faelle'].items() if not v['ok']},
+                    'haenger': r['messung']['haenger'], 'voll': r['messung']['vollstaendigkeit']}
+                assert len(r['messung']['faelle']) == 16
+                assert all(f['ok'] for f in r['messung']['faelle'].values())
+                assert pfad.read_bytes() == original
+                p.fenster_chips(page, p.huellen())
+                assert p.ergebnisse['P-145']['status'] == 'bestanden'
+                assert p.ergebnisse['P-Esc']['status'] == 'bestanden'
+
+
+@pytest.mark.parametrize('falsche_zuordnung', [False, True])
+def test_p_routinen_ueberlappende_laeufe_durch_kartenprozess_erkennt_falsche_zuordnung(
+        pruefer, monkeypatch, tmp_path, falsche_zuordnung):
+    """M21: vorhandene Quellenprobe faehrt nicht die P-Routinen-Prozessnaht.
+
+    V1: Kartenprozess und echtes Glance-Rendering sind hier das Pruefziel.
+    Fehler: die Probe bestaetigt einen fremden Termin derselben Routine.
+    """
+    from playwright.sync_api import sync_playwright
+    import cockpit_erzeuger as ce
+    from test_cockpit_seite import glance_starten
+    p = pruefer.Probe.__new__(pruefer.Probe)
+    p.ziel = tmp_path
+    monkeypatch.setattr(p, 'speichern', lambda *a: None)
+    def sammeln(quelle, cmd, ordner):
+        h = ce.sammeln_quelle(quelle, cmd, ordner)
+        if ordner.name == 'd2-ueberlappung' and falsche_zuordnung:
+            # Mutant nach echtem Karten-/Quellenprozess: Daten und DOM stimmen
+            # intern ueberein, aber der Erfolg ist dem falschen Termin zugeordnet.
+            d = h['daten']
+            d['nachgeholt'] = [s.replace('12-10 12:00', '12-10 11:00') for s in d['nachgeholt']]
+            d['verspaetet_offen'] = [s.replace('frueher', 'spaeter') for s in d['verspaetet_offen']]
+        return h
+    p.ce = SimpleNamespace(sammeln_quelle=sammeln)
+    tafel = dict(gesamt_ampel='gruen', handlung=[], ausgeblieben=[], verspaetet_offen=[],
+                 verspaetet_offen_termine=[], laeuft=[], routinen=[], faelle=[])
+    with glance_starten(tmp_path, True, port=8081):
+        with sync_playwright() as pw:
+            with pw.chromium.launch(executable_path=os.environ['KS_COCKPIT_BROWSER'], headless=True) as browser:
+                r = p.routinen_faelle(browser.new_page(), tafel)
+    assert 'd2-ueberlappung' in r, 'P-Routinen muss den Karten-Ueberlappungsfall selbst fahren'
+    fall = r['d2-ueberlappung']
+    assert fall['ok'] is (not falsche_zuordnung), fall
+    if not falsche_zuordnung:
+        d = fall['huelle']['daten']
+        assert len(d['nachgeholt']) == 1 and '12-10 12:00' in d['nachgeholt'][0]
+        assert d['verspaetet_offen'] == ['' + d['alle_routinen'][0]['name'] + ' · frueher verspaetet']
+        assert d['gesamt_ampel'] == 'gelb'
+        assert fall['weg2']['ok']
+    script = (tmp_path / 'e21-faelle/d2-ueberlappung/karte.py').read_text(encoding='utf-8')
+    assert 'termine_bewerten' in script and 'scheduledFor' in script
+
+
+@pytest.mark.parametrize('modus', ['ok', 'orca_fehlt', 'orca_exit', 'inventar_defekt'])
+def test_p_routinen_bestand_liest_orca_und_ausseninventar_unabhaengig(pruefer, monkeypatch, tmp_path, modus):
+    """M16: Rohbestand statt der moeglicherweise schon unvollstaendigen Karte."""
+    import worker_automationen
+    inventar = tmp_path / 'docs/worker/routinen_ausserhalb.json'
+    inventar.parent.mkdir(parents=True)
+    inventar.write_text(json.dumps(None if modus == 'inventar_defekt' else
+        [dict(id='windows:x'), dict(id='github:y')]), encoding='utf-8')
+    monkeypatch.setattr(pruefer, 'ROOT', tmp_path)
+    aufrufe = []
+    def orca(args):
+        aufrufe.append(args)
+        if modus == 'orca_fehlt':
+            from worker_ablage import WorkerFehler
+            raise WorkerFehler('`orca` nicht im PATH gefunden')
+        if modus == 'orca_exit':
+            return 1, '', 'Orca nicht aufrufbar'
+        return 0, json.dumps(dict(ok=True, result=dict(automations=[dict(name='eins'), dict(name='zwei')]))), ''
+    monkeypatch.setattr(worker_automationen, 'orca_lauf', orca)
+    p = pruefer.Probe.__new__(pruefer.Probe)
+    if modus == 'ok':
+        assert p.routinen_bestand() == dict(orca=2, ausserhalb=['windows:x', 'github:y'])
+    else:
+        with pytest.raises(ValueError, match='Vollstaendigkeit nicht messbar'):
+            p.routinen_bestand()
+    assert aufrufe == [['automations', 'list', '--json']]
+
+
+def test_wertung_offene_harte_routinenfaelle_nie_bestanden(pruefer):
+    assert pruefer.wertung(True, ['Offen: P-Routinen (d1-d5/d7)'])['status'] != 'bestanden'
+
+
+def test_p_routinen_haenger_echter_kindprozess_mit_enkel(pruefer, monkeypatch, tmp_path):
+    """V1-Abweichung: die Prozessgrenze ist das Pruefziel, nicht als Timeout-Exception fingieren."""
+    import cockpit_erzeuger as ce
+    p = pruefer.Probe.__new__(pruefer.Probe)
+    p.ziel = tmp_path
+    p.env = dict(os.environ, KS_COCKPIT_ORDNER=str(tmp_path), PYTHONIOENCODING='utf-8')
+    p.ce = ce
+    monkeypatch.setattr(p, 'speichern', lambda *a: None)
+    # V3: nur der pytest setzt kurz; P-Routinen verwendet unveraendert V27 = 90 s.
+    monkeypatch.setattr(pruefer, 'KARTE_ZEIT_S', 1, raising=False)
+    tafel = dict(gesamt_ampel='gelb', handlung=[], ausgeblieben=['fehlt'],
+        verspaetet_offen=[], verspaetet_offen_termine=[], laeuft=[], routinen=[], faelle=[])
+    page = SimpleNamespace(locator=lambda s: SimpleNamespace(
+        get_attribute=lambda attr: json.loads((tmp_path / 'assets/daten/routinen.json').read_text(
+            encoding='utf-8'))['erzeugt_um'], text_content=lambda:
+        'Karte nicht lesbar · ' + json.loads((tmp_path / 'assets/daten/routinen.json').read_text(
+            encoding='utf-8'))['daten']['orca_grund']))
+    monkeypatch.setattr(p, 'laden', lambda page: None)
+    ziel = tmp_path / 'assets/daten/routinen.json'
+    ziel.parent.mkdir(parents=True)
+    import cockpit_quellen as cq
+    import worker_tafel
+    neu = cq._routinen_karte(dict(zustand='gelesen', grund=None, erreichbar=True,
+        routinen=[], ausserhalb=dict(routinen=[])), worker_tafel.zeitplan_lesen())[0]
+    original_daten = dict(neu, gesamt_ampel='gelb', handlungsbedarf=[], anzahl_routinen=0,
+        ausgeblieben=['fehlt'], verspaetet_offen=[], nachgeholt=[], laeuft=[], routinen=[], faelle=[])
+    original = json.dumps(dict(schema=1, quelle='routinen', erzeugt_um='2026-12-10T10:00:00Z',
+        versuch_um='2026-12-10T10:00:00Z', zustand='ok', dauer_s=0.1, fehler=None,
+        daten=original_daten)).encode('utf-8')
+    ziel.write_bytes(original)
+    for _ in range(2):  # M14: derselbe Probe-Ort, Alt-PID/Stoppsignal duerfen nicht wirken.
+        result = p.routinen_haenger(page, tafel)
+        assert ziel.read_bytes() == original, 'M6: Folgepruefungen muessen dieselbe Huelle sehen'
+        assert result['ok'], result
+        assert result['grenze_s'] == 1 and result['dauer_s'] >= 1
+        assert result['enkel_nach_abbruch'] in ('lebt', 'tot')
+        assert result['huelle']['zustand'] == 'ok'
+        assert result['huelle']['daten']['ausgeblieben'] == ['fehlt']
+    assert len(list(tmp_path.glob('e21-haenger/*/enkel.pid'))) == 2
+
+
+def test_cockpit_skript_selektor_trifft_versioniertes_skript(pruefer):
+    """Audit-Einwand #2818: Belegwert cockpit_skript darf nach ?v=<hash> nicht still 0 werden."""
+    from playwright.sync_api import sync_playwright
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    if not browser:
+        pytest.skip('bewusst: Echter Browser nur mit explizitem KS_COCKPIT_BROWSER')
+    html = '<html><head><script src="/assets/cockpit.js?v=abc123def456" defer></script></head><body></body></html>'
+    with sync_playwright() as pw:
+        br = pw.chromium.launch(executable_path=browser, headless=True)
+        try:
+            page = br.new_page()
+            page.set_content(html)
+            assert page.locator(pruefer.COCKPIT_SKRIPT_SELEKTOR).count() == 1
+        finally:
+            br.close()
+
+
+# W10.1 (Ticket #3119, Hans-Go G1 2026-12-15, Kommentar 7718144775): Tests zu Wartenden Laeufen
+# und herzschlag-stau entfielen mit dem abgeschalteten Workflow ks-herzschlag; Abmeldung im Commit-Trailer.

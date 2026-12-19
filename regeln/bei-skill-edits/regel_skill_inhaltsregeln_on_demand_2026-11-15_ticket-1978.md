@@ -1,6 +1,6 @@
 ---
 name: Skill- und Agent-Pfade, Skill-Inhaltsregeln
-description: "[P2] Wo Skills und Rollen-Adapter im Repo liegen und was in einen operativen Skill-/Agent-Body gehört (schlank: Ziel, Trigger, Ablauf, Stop-Regeln, Output, Checks; Mechanik bleibt als Zeiger draußen)."
+description: "[P2] Wo Skills und Rollen-Adapter liegen und was in einen operativen Body gehört (Ziel, Trigger, Ablauf, Stop-Regeln, Output, Checks); Mechanik als Zeiger."
 metadata:
   type: regel
 lagen:

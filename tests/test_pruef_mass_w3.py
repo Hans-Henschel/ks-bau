@@ -117,8 +117,9 @@ def test_beispiel_4_luecke_leicht_bindet_nicht_steht_in_bilanz(lauf, art):
     else:
         assert audit_werten(code, report) is eskalation.Situation.GRUEN
         state = {"pruefen_report": report}
-        assert gp._hinweise_offen(state)
-        assert "Lücke" in gp._hinweis_teilende_text(state)
+        assert gp._hinweise_ungesichtet(state)
+        assert not gp._hinweise_unlesbar(state)
+        assert any("Lücke" in h["hinweis"] for h in gp._hinweise_je_pruefer(state))
         spur = gp._unter_schwelle_uebernehmen({}, report)
     text = wb.erzeuge_bilanz({"unter_schwelle": spur})["text"]
     for eintrag in report["unter_schwelle"]:
@@ -294,7 +295,8 @@ def test_graph_knoten_reicht_stufe_weiter_und_sichert_spur(lauf, monkeypatch, tm
         out = gp.pruefen_node(state)
         assert out["pruefen_returncode"] == 0
         assert out["pruefen_verdict"] == "GO"
-        assert gp._hinweise_offen({**state, **out})
+        assert gp._hinweise_ungesichtet({**state, **out})
+        assert not gp._hinweise_unlesbar({**state, **out})
     assert out["unter_schwelle"] == report["unter_schwelle"]
     pruefaufrufe = [cmd for cmd in argv if str(gp.GEGENCHECK_SCRIPT) in cmd]
     assert len(pruefaufrufe) == 1

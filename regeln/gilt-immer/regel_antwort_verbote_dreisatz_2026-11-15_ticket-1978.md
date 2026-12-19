@@ -1,6 +1,6 @@
 ---
 name: Antwort-Disziplin — was wegfällt, Floskel-Verbote, eigener Fehler
-description: "[P1] Kürzeste Fassung, die die Frage beantwortet: was in jeder Antwort wegfällt, welche Floskeln verboten sind und wie ein eigener Fehler benannt wird (ein Satz, bei Selbstanklage der Dreisatz)."
+description: "[P1] Kürzeste Fassung: was wegfällt, welche Floskeln verboten sind, eigener Fehler (ein Satz; Dreisatz nur bei Selbstanklage oder zutreffender Kritik)."
 metadata:
   type: regel
 lagen:

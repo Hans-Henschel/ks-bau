@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -31,7 +32,9 @@ ALLE_ZEILEN = ["S", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "10b", "O
 
 
 def git(cwd, *args):
-    p = subprocess.run(["git", *_ID, *args], cwd=str(cwd), capture_output=True, text=True, env=og.git_umgebung(), **verborgen_kwargs())
+    # 120 s: bestehende Git-Testgrenze (ks_ort_git); ein Haenger wird rot.
+    p = subprocess.run(["git", *_ID, *args], cwd=str(cwd), capture_output=True, text=True, env=og.git_umgebung(),
+                       timeout=120, stdin=subprocess.DEVNULL, **verborgen_kwargs())
     assert p.returncode == 0, (args, p.stderr)
     return p
 
@@ -525,3 +528,55 @@ def test_umgebung_bauen_setzt_zwischenspeicher_und_temp_unter_den_wegwerf_ort(tm
     env = gesehen[0]
     for var in ("UV_CACHE_DIR", "PIP_CACHE_DIR", "TEMP", "TMP"):
         assert up._unter(env[var], str(wurzel / "_cache")) and os.path.isdir(env[var]), var
+
+
+# Betroffene Stellen und Abhaengigkeiten (Audit-Nachbesserung 6.1):
+# oa._install_schutz -> Plan.ableitung["hauptordner"]; up.probe -> lokales
+# bare-Repo -> oa.main/installierte_pruefen -> zeile_1_2. Beide Testdateien,
+# Doku 11v/11x. Weitere Konfiguration, Hooks, Kern, neue Schalter: leer.
+# Gefangener Fehler: Die Umzugs-Probe klont die installierte Kopie heute aus dem Netz.
+def test_t61_7_probe_nutzt_lokales_bare_repo_und_pruefen_rc_0(tmp_path, monkeypatch, capsys):
+    """Audit 3: lauf_gruen prueft bisher nicht gezielt Herkunft und rc der Zeile 1.
+
+    Fremdprozesse am Abgleich-Einstieg werden im Prozess gefahren; andere
+    Probe-Zeilen und Paketinstallation liegen ausserhalb dieser Testgrenze.
+    """
+    s = baue_system(tmp_path)
+    repo = tmp_path / "vorlagen"
+    shutil.copytree(os.path.join(REPO, "tests", "fixtures", "worker_vorlagen"), repo)
+    (repo / "scripts").mkdir()
+    shutil.copy(os.path.join(REPO, "scripts", "codex_haken_einrichten.py"), repo / "scripts")
+    shutil.copy(os.path.join(REPO, "utils.py"), repo)
+    prom = repo / up.oa.PROM_REGELN_REL
+    prom.parent.mkdir(parents=True)
+    shutil.copy(os.path.join(REPO, up.oa.PROM_REGELN_REL), prom)
+    w = tmp_path / "wegwerf"
+    gesehen = []
+
+    def kind(skript, args, env):
+        assert "--ks-bau-url" in args, "Netz-Klon: --ks-bau-url fehlt"
+        quelle = args[args.index("--ks-bau-url") + 1]
+        assert up._unter(quelle, str(w)) and os.path.isdir(quelle)
+        assert git(quelle, "rev-parse", "--is-bare-repository").stdout.strip() == "true"
+        for name in ("scripts", "agents"):
+            assert git(quelle, "ls-tree", "--name-only", "main", name).stdout.strip() == name
+        rc = up.oa.main(args)
+        out = capsys.readouterr().out
+        gesehen.append((args[0], rc, quelle))
+        return SimpleNamespace(returncode=rc, stdout=out, stderr="")
+
+    monkeypatch.setattr(up, "_kind", kind)
+    monkeypatch.setattr(up, "baue_umgebung", lambda *a: {"ok": True, "text": "ausserhalb Testgrenze"})
+    for nr in ("3", "4", "7", "8", "9", "10", "10b"):
+        monkeypatch.setattr(up, "zeile_" + nr, lambda *a, nr=nr: up._zeile(nr, True, 0, "ausserhalb Testgrenze"))
+    monkeypatch.setattr(up, "zeile_5", lambda *a: (up._zeile("5", True, 0, "ausserhalb Testgrenze"), {}))
+    args = SimpleNamespace(quelle_haupt=str(s["haupt"]), alt_ort=[str(s["ort"])], repo=str(repo),
+                           arbeitsordner=list(map(str, s["arbeit"])), fremd_probe=str(s["fremd"]),
+                           wegwerf_ort=str(w), venv_weg="venv", claude_projekte=str(s["claude"]))
+    zeilen, _ = up.probe(args)
+    assert [(modus, rc) for modus, rc, _ in gesehen] == [("anwenden", 0), ("pruefen", 0)]
+    assert gesehen[0][2] == gesehen[1][2]
+    z1 = next(z for z in zeilen if z["nr"] == "1")
+    assert z1["status"] == "ja" and "pruefen rc=0" in z1["text"], z1
+    kopie = w / up.wurzeln.INSTALLIERT_NAME
+    assert git(kopie, "remote", "get-url", "origin").stdout.strip() == gesehen[0][2]

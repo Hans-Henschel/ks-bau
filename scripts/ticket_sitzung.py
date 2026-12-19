@@ -56,6 +56,8 @@
                            oder --tests zusammen: Exit 2. Eine gueltige Sitzungs-Abnahme (siehe unten)
                            wertet der Probelauf wie die Landung, ohne etwas zu schreiben.
                            Fehlende Werkzeuge: laut "nicht geprueft", kein Mangel, auch im Endsatz.
+                           --ohne-projekt uebergeht die Projekt-Marke mit sichtbarer Probe-Zeile;
+                           nur mit --nur-pruefen im Probe-Klon unter _runtime/praxis_lauf/ erlaubt.
   landen <nr> mit Marke projekt:<name>
                            landet das Werkstueck <Ablage>/<projekt>/<nr> (ein mitgegebenes --worktrees-dir gewinnt),
                            Uebergabe.md aus dem Steuer-Ordner, Fremd-Pruefreihe: Ticket, Uebergabe, Beispiele,
@@ -125,6 +127,7 @@ from pathlib import Path
 SKRIPTE = Path(__file__).resolve().parent
 if str(SKRIPTE) not in sys.path:
     sys.path.insert(0, str(SKRIPTE))
+from welle_merge import TICKET_REPO
 import git_lesen
 import board_abgleich
 import halte_tafel
@@ -135,6 +138,8 @@ import testgate_klassen
 import startkoordination
 import wartet_marke
 import wurzeln
+from sitzung_rolle import (ROLLE_MANAGER, ROLLE_PLANER, ROLLE_TICKET, ROLLEN, ROLLEN_DELEGATOR,
+                           rolle_aus_auftragstext)
 from start_hilfe import verborgen_kwargs
 
 # STANDARD_BASIS (Arbeitsordner-Dach) und STANDARD_ABLAGE (Ablage der Fremd-Projekte, ausserhalb jedes
@@ -144,6 +149,15 @@ ARCHIV_VORHABEN_REL = wurzeln.ARCHIV_ORDNER + "/" + wurzeln.REL_VORHABEN.rsplit(
 GRUNDKOPIE = "_haupt"              # beginnt nicht mit Ziffer: kollidiert nie mit einer Ticket-Nummer
 PROJEKT_DATEI = "ks-projekt.json"  # Projekt-Wurzel: `pruefung` (lokal/gehostet), lokal braucht `test`
 MARKE_PROJEKT = "projekt:"         # Marke am Ticket: projekt:<name>; <name> wird Repo-Name und Ordner
+# W-KSBAU-6 B'1.1 (Plan Festlegung a/c): Papier-Rolle `<Ablage>/kalter-stern/<nr>`; Name ist als projekt:-Marke gesperrt.
+# Eigenwert, der Konstanten-Name ist Festlegung des Plans (Quelle der Pfadform: Hauptplan B'2); ein Ordnername, kein Pfad.
+PAPIER_PROJEKT = wurzeln.PAPIER_ORDNERNAME
+# Werkzeug und Werkstueck sind bei `ks-bau`-Tickets derselbe Ordner (Plan Festlegung c, Quelle der Marke: Hauptplan B'6).
+WERKZEUG_PROJEKT = "ks-bau"
+# Plan B'2 E1: Vorgabe erst in B'7 umlegen; leerer externer Schalter nutzt diese Vorgabe.
+TICKET_WEG_VORGABE = "alt"
+ROLLE_PAPIER = "papier"
+ROLLE_WERKSTUECK = "werkstueck"
 ZWEIG_PRAEFIX = "ticket/"         # Zweige der Ticket-Sitzung: ticket/<nr>-<kurz> (auch von der Abschluss-Sperre L1 genutzt)
 LABEL_WEG = "weg:schlank"          # Ticket-Ordner = schlanker Weg (E3.3)
 LABEL_HALT = "wartet-auf-hans"
@@ -191,6 +205,38 @@ def basis(args):
 def _ablage():
     """Wurzel der Fremd-Projekte, IMMER absolut: Umgebung KS_FREMD_ABLAGE > STANDARD_ABLAGE."""
     return Path(os.environ.get("KS_FREMD_ABLAGE") or _standard_ort("STANDARD_ABLAGE")).resolve()
+
+
+def ticket_weg():
+    """Externer Schalter (Plan B'2 E1): unbekannt ist ein Fehler, nie ein Ersatzweg."""
+    wert = os.environ.get("KS_TICKET_WEG") or TICKET_WEG_VORGABE
+    if wert not in ("alt", "ks-bau"):
+        sys.exit("ABBRUCH: KS_TICKET_WEG=%r; erlaubt sind alt und ks-bau." % wert)
+    return wert
+
+
+def ticket_projekt_pruefen(projekt, weg):
+    """E6: Werkzeug und Werkstueck sind nur im ks-bau-Weg dasselbe Repo."""
+    if projekt is not None and _ist_reserviert(projekt, WERKZEUG_PROJEKT) and weg == "alt":
+        sys.exit("ABBRUCH: projekt:ks-bau braucht KS_TICKET_WEG=ks-bau; nichts angelegt.")
+
+
+def grundkopie_von(projekt):
+    """Eine Quelle fuer Grundkopien; Papier nutzt die vorhandene Kopie (E4)."""
+    if _ist_reserviert(projekt, PAPIER_PROJEKT):
+        return Path(wurzeln.hauptordner_ort())
+    return _ablage() / projekt / GRUNDKOPIE
+
+
+def ks_bau_klon():
+    """Vor jeder Anlage: kein Auto-Klon, kein Rueckfall auf das Papier-Repo (E3)."""
+    haupt = grundkopie_von(WERKZEUG_PROJEKT)
+    if haupt.is_dir() and (haupt / ".git").exists():
+        kopf = git("rev-parse", "--abbrev-ref", "HEAD", cwd=str(haupt), check=False)
+        if kopf.returncode == 0 and kopf.stdout.strip() == "main":
+            return haupt
+    sys.exit("ABBRUCH: ks-bau-Klon fehlt oder ist unbrauchbar (kein Git-Ordner auf main): %s; "
+             "Handgriff: gh repo clone Hans-Henschel/ks-bau \"%s\"" % (haupt, haupt))
 
 
 def nr_pruefen(nr):
@@ -287,18 +333,28 @@ PRUEF_STUFE_SATZ = (
     "(`python scripts/halte_tafel.py handgriff`). Feste Halte lesen die Stufe nie; sie gelten in "
     "jeder Stufe gleich."
 )
+# Ziel und Weg (SYS-REGELN-RICHTUNG-01, W3, #4848): Abschnitt `## Ziel und Weg` in Auftrag.md; reiner Text,
+# kein gh-Aufruf, kein Platzhalter. Hinweis statt Pruefung: `landen` liest ihn nicht.
+ZIEL_WEG_SATZ = (
+    "Das Ziel im Ticket-Text gilt; ein dort genannter Weg oder ein Beispiel ist eine Option unter mehreren. "
+    "Die Sitzung nennt in ihrer ersten Antwort an Hans `Ziel:` und `Weg/Beispiel (Option):` und trägt beide "
+    "direkt unter diesem Abschnitt in ihre `Auftrag.md` ein; `Alternative von außen:` reicht sie nach der "
+    "Recherche nach, spätestens vor dem Bau (ohne Warten, ohne Frage). Nennt der Ticket-Text keinen Weg, "
+    "entfallen die zweite und die dritte Zeile. Quelle: `AGENTS.md` §„Hans' Wort ist Hypothese, nicht "
+    "automatisch Direktive“."
+)
 # Rolle des Ordners (W-WIEDEREINSTIEG-1 E1, Plan B6/Anhang): Abschnitt `## Rolle` in Auftrag.md, gesetzt von
-# `orca_ticket.py auf <nr> --rolle chef|mini|ticket`; Vorgabe `ticket`. `wieder` liest ihn, raet nie.
-ROLLEN = ("chef", "mini", "ticket")
+# `orca_ticket.py auf <nr> --rolle manager|planer|ticket (alt: chef, mini — weiter angenommen)`; Vorgabe
+# `ticket`. `wieder` liest ihn, raet nie. Werte und Anfang-Tabelle: scripts/sitzung_rolle.py (E1d, #4834).
 ROLLE_ANFANG = {
-    "chef": "Chef: Du führst alle Wurzel-Tickets als Delegator, delegierst nur und baust und planst nie selbst. "
+    ROLLE_MANAGER: "Manager: Du führst alle Wurzel-Tickets als Delegator, delegierst nur und baust und planst nie selbst. "
             "Lies `.opencode/agent/ks-steuer.md` und `gh issue view %s --comments`.",
-    "mini": "Mini: Du führst dieses Ticket als Delegator, delegierst nur und baust und planst nie selbst. "
+    ROLLE_PLANER: "Planer: Du führst dieses Ticket als Delegator, delegierst nur und baust und planst nie selbst. "
             "Lies `.opencode/agent/ks-steuer.md` und `gh issue view %s --comments`.",
-    "ticket": "Ticket-Sitzung: Du arbeitest dieses Ticket ab. Lies `.opencode/agent/ks-ticket.md` und "
+    ROLLE_TICKET: "Ticket-Sitzung: Du arbeitest dieses Ticket ab. Lies `.opencode/agent/ks-ticket.md` und "
               "`gh issue view %s --comments`.",
 }
-ROLLE_ANFANG_NAME = (("Chef:", "Chef"), ("Mini:", "Mini"), ("Ticket-Sitzung:", "Ticket-Sitzung"))
+ROLLE_ANFANG_NAME = (("Manager:", "Manager"), ("Planer:", "Planer"), ("Ticket-Sitzung:", "Ticket-Sitzung"))
 LESEPFLICHT = "Lesepflicht vor der ersten Antwort: .opencode/agent/ks-steuer.md"
 LESEPFLICHT_TICKET = "Lesepflicht vor der ersten Antwort: .opencode/agent/ks-ticket.md"
 LESEPFLICHT_WIEDER = ", dann python scripts/ticket_sitzung.py wieder"
@@ -330,9 +386,9 @@ def _gh(*args, zeit=None):
              "Werkstueck nicht angelegt." if args[0] == "repo" else "Nichts angelegt.")
     import welle_merge as wm                 # EINE gh-Naht (KS_GH_BIN), auch fuer Unterprozesse in Tests
     try:
-        # cwd fest: Ticket-Aufrufe sprechen immer mit dem Repo des Bau-Systems, egal wo der Aufrufer steht.
+        # Tickets fest an TICKET_REPO; PR/CI/repo folgen weiter dem Skript-Ordner.
         p = subprocess.run([*wm._gh_befehl(), *args], capture_output=True, text=True, encoding="utf-8",
-                           timeout=zeit, cwd=str(SKRIPTE))
+                           timeout=zeit, cwd=str(SKRIPTE), env=wm.gh_umgebung(args), **verborgen_kwargs())
     except FileNotFoundError:
         sys.exit("ABBRUCH: `gh` nicht gefunden - Ticket-Verwaltung nicht erreichbar. %s"
                  % (folge if edit else "Nichts angelegt."))
@@ -455,14 +511,25 @@ def _issue_anlegen(titel, ziel, dringlichkeit=None, projekt=None, eltern=None):
             "url": url[-1].strip(), "labels": [{"name": MARKE_PROJEKT + projekt}] if projekt else []}
 
 
+def _ist_reserviert(projekt, name):
+    """Kanonischer Namensvergleich fuer die reservierten Namen (`PAPIER_PROJEKT`, `WERKZEUG_PROJEKT`): ohne
+    Gross-/Kleinschreibung und ohne Punkt/Leerzeichen am Ende (Windows ignoriert beides; `<Ablage>/KS-Bau/<nr>` und
+    `<Ablage>/ks-bau/<nr>` sind derselbe Ordner)."""
+    return projekt.rstrip(". ").casefold() == name.rstrip(". ").casefold()
+
+
 def _projekt_aus_marken(namen, nr):
     """Projekt-Name aus den Marken-Namen eines Tickets, None ohne Marke. Zwei `projekt:`-Marken oder ein
     Name, der kein Repo- und Ordnername sein kann: ValueError."""
     treffer = [n[len(MARKE_PROJEKT):] for n in namen if n.startswith(MARKE_PROJEKT)]
     if len(treffer) > 1:
         raise ValueError("Ticket #%s traegt mehrere projekt:-Marken (%s)" % (nr, ", ".join(treffer)))
-    if treffer and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", treffer[0]):
+    # Letztes Zeichen nie `.`: ein Punkt am Ende ist unter Windows kein Ordnername (`ks-bau.` = `ks-bau`).
+    if treffer and not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?", treffer[0]):
         raise ValueError("Marke an Ticket #%s nennt keinen gueltigen Projekt-Namen: %r" % (nr, treffer[0]))
+    if treffer and _ist_reserviert(treffer[0], PAPIER_PROJEKT):
+        raise ValueError("Marke an Ticket #%s: %r ist der Papier-Name und kann kein Fremd-Projekt sein"
+                         % (nr, treffer[0]))
     return treffer[0] if treffer else None
 
 
@@ -487,11 +554,8 @@ def _ticket_projekt(nr):
 
 
 def _bau_repo():
-    """`<owner>/<name>` des Bau-System-Repos, aus `gh` (cwd von `_gh`)."""
-    try:
-        return json.loads(_gh("repo", "view", "--json", "nameWithOwner"))["nameWithOwner"]
-    except (ValueError, KeyError, TypeError) as exc:
-        sys.exit("ABBRUCH: Name des Bau-System-Repos nicht lesbar (`gh repo view`): %r." % (exc,))
+    """Ticket-Repo, unabhaengig vom Repo des Skript-Ordners (B′3 E15)."""
+    return TICKET_REPO
 
 
 def _projekt_repo(projekt):
@@ -513,6 +577,69 @@ def _projekt_repo_erreichbar(projekt):
 
 def _werkstueck_pfad(projekt, nr):
     return _ablage() / projekt / nr
+
+
+def papier_pfad(nr):
+    """Papier-Ordner des Tickets `<Ablage>/kalter-stern/<nr>`; Delegation, damit es nur EINE Pfadform gibt."""
+    return _werkstueck_pfad(PAPIER_PROJEKT, nr)
+
+
+def papier_ordner_von(ordner):
+    """L6 (B'4.2): Papier-Ordner eines Ticket-Ordners — die EINE Aufloesungsstelle.
+
+    Ordner aus `kalter-stern`: unveraendert der Ordner selbst. Fuer `ks-bau`
+    gilt `wurzeln.papier_basis` einschliesslich `KS_PAPIER_ROOT` (B'6.8).
+    Auch ein Umgebungswert muss ein eigener Arbeitsbaum des Papier-Repos
+    auf demselben Ticket-Zweig sein; Fehler enden laut, ohne Rueckfall."""
+    ordner = Path(ordner)
+    if not _ist_ks_bau_ordner(ordner):
+        return ordner
+    zweig = git("rev-parse", "--abbrev-ref", "HEAD", cwd=str(ordner), check=False)
+    name = zweig.stdout.strip() if zweig.returncode == 0 else ""
+    treffer = re.fullmatch(re.escape(ZWEIG_PRAEFIX) + r"(\d+)-.+", name)
+    nr = treffer.group(1) if treffer is not None else None
+    if nr is None or _ticket_ordner_zweig(ordner, nr) is None:
+        sys.exit("ABBRUCH: ks-bau-Ordner %s traegt keinen Ticket-Zweig %s<nr>-...; "
+                 "Papier-Ordner nicht bestimmbar." % (ordner, ZWEIG_PRAEFIX))
+    try:
+        pfad = Path(wurzeln.papier_basis(workspace_root=str(ordner.resolve())))
+        haupt = wurzeln.systemorte().hauptordner
+    except wurzeln.WurzelFehler as exc:
+        sys.exit("ABBRUCH: Papier-Ordner zu Ticket #%s (KS_PAPIER_ROOT/papier_root): %s "
+                 "(erwarteter Papier-Ordner %s)" % (nr, exc, papier_pfad(nr)))
+    # E11 prueft die Auto-Erkennung. Umgebungswerte haben dort Vorrang und
+    # brauchen hier zusaetzlich denselben Repo-/Zweig-Vertrag fuer die Landung.
+    if _ticket_ordner_zweig(pfad, nr) != name:
+        befund = git("rev-parse", "--abbrev-ref", "HEAD", cwd=str(pfad), check=False)
+        zweig_name = befund.stdout.strip() if befund.returncode == 0 else ""
+        sys.exit("ABBRUCH: KS_PAPIER_ROOT/papier_root: Papier-Ordner %s zu %s (Ticket #%s) "
+                 "steht auf Zweig %s statt %s; erwarteter Papier-Ordner %s; "
+                 "fremde Papiere werden nicht geprueft." % (
+                      pfad, ordner, nr, zweig_name or "(kein Git-Arbeitsordner)", name,
+                      papier_pfad(nr)))
+    befund = git("rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel",
+                 cwd=str(pfad), check=False)
+    daten = befund.stdout.strip().splitlines() if befund.returncode == 0 else []
+    repo = git("rev-parse", "--path-format=absolute", "--git-common-dir",
+               cwd=str(haupt), check=False)
+    if (len(daten) != 2 or repo.returncode != 0 or not repo.stdout.strip()
+            or _norm_ort(daten[0]) != _norm_ort(repo.stdout.strip())
+            or _norm_ort(daten[1]) != _norm_ort(pfad)
+            or _norm_ort(pfad) == _norm_ort(ordner)):
+        sys.exit("ABBRUCH: KS_PAPIER_ROOT/papier_root: Papier-Ordner %s zu %s gehoert "
+                 "nicht zum erwarteten Papier-Repo %s (erwarteter Papier-Ordner %s); nichts gelandet." % (
+                     pfad, ordner, haupt, papier_pfad(nr)))
+    return pfad
+
+
+def _norm_ort(pfad):
+    return os.path.normcase(os.path.realpath(str(pfad)))
+
+
+def rolle_von_pfad(nr, pfad):
+    """Aufgabe eines Fundes zu Ticket `nr`, allein aus dem normierten Pfad: gleich `papier_pfad(nr)` heisst
+    `papier`, jeder andere Fund `werkstueck` (Plan Festlegung b)."""
+    return ROLLE_PAPIER if _norm_ort(pfad) == _norm_ort(papier_pfad(nr)) else ROLLE_WERKSTUECK
 
 
 def _exclude_pfad(ordner):
@@ -554,6 +681,13 @@ def _werkstueck_abschnitt(projekt, nr, verweis):
             % (pfad, _projekt_repo(projekt), pfad, pfad, pfad / "tests", verweis))
 
 
+def _papier_abschnitt(nr, zweig, pfad):
+    """Plan B'2.2: Papier-Ort und ehrliche Landungsgrenze im Auftrag."""
+    return ("## Papier\nPapier zu Ticket #%s: `%s`, Repo `Hans-Henschel/kalter-stern`, "
+            "Zweig `%s`.\nLandung des Papiers: B′4; bis dahin nicht landen\n\n"
+            % (nr, pfad, zweig))
+
+
 def _rolle_block(rolle, nr):
     """Abschnitt `## Rolle` samt Leerzeile danach (Wortlaut Plan W-WIEDEREINSTIEG-1, Anhang)."""
     return "## Rolle\n%s%s\n\n" % (ROLLE_ANFANG[rolle] % nr, ROLLE_SCHLUSS)
@@ -577,7 +711,7 @@ def _rolle_setzen(ordner, nr, rolle):
 
 
 def _auftrag_schreiben(ordner, issue, args):
-    """Sieben Felder (Ziel, Kontext, Landen, Form-Routine, Pruef-Stufe, Rolle, erster Schritt), je mit
+    """Acht Felder (Ziel, Ziel und Weg, Kontext, Landen, Form-Routine, Pruef-Stufe, Rolle, erster Schritt), je mit
     Verweis aufs Ticket; der genannte `landen`-Befehl kommt aus `_befehl` (traegt die gewaehlte
     Wurzel mit); das Feld „Selbstlauf“ ist mit W-RG-9 gefallen. Der Ordnername
     steht in der worktree-gemeinsamen Ausschlussliste `info/exclude`: die Datei bleibt untracked
@@ -591,11 +725,13 @@ def _auftrag_schreiben(ordner, issue, args):
     rolle = "" if gewaehlt is None else _rolle_block(gewaehlt, nr)
     # Statischer Text (kein gh): die Stufe wird beim Start vorgeschlagen und am Ticket festgehalten.
     pruef_stufe = "## Prüf-Stufe\n%s\n(%s)\n\n" % (PRUEF_STUFE_SATZ % (nr, nr), verweis)
-    text = ("# Auftrag zu Ticket #%s: %s\n\n## Ziel\n%s\n\n(%s)\n\n## Kontext\nTicket-Titel: %s\n"
+    text = ("# Auftrag zu Ticket #%s: %s\n\n## Ziel\n%s\n\n(%s)\n\n## Ziel und Weg\n%s\n(%s)\n\n"
+            "## Kontext\nTicket-Titel: %s\n"
             "Arbeitsordner ist ein Wegwerf-Ordner; gelandet wird per `%s`.\n%s\n(%s)\n\n"
             "## Landen\n%s\n(%s)\n\n## Form-Routine\n%s\n(%s)\n\n%s%s%s"
             "## Erster Schritt\n%s\n(%s)\n"
-            % (nr, issue["title"], ziel, verweis, issue["title"], _befehl(args, "landen", nr),
+            % (nr, issue["title"], ziel, verweis, ZIEL_WEG_SATZ, verweis,
+               issue["title"], _befehl(args, "landen", nr),
                SPERR_SATZ, verweis,
                LANDEN_SATZ % _befehl(args, "landen", nr), verweis,
                FORM_SATZ, verweis, werkstueck, pruef_stufe, rolle, ERSTER_SCHRITT, verweis))
@@ -676,7 +812,13 @@ def _grundkopie_holen(projekt, haupt):
 
 def _werkstueck_anlegen(nr, projekt, zweig):
     """Grundkopie + Werkstueck des Tickets; Zweig wie im Steuer-Ordner. Wiederholbar: Fertiges wird
-    uebersprungen, ein unbrauchbarer Rest endet laut. Kein Aufraeumen, kein Ersatzweg."""
+    uebersprungen, ein unbrauchbarer Rest endet laut. Kein Aufraeumen, kein Ersatzweg.
+
+    W-KSBAU-6 B'1.3: gemeinsamer Anlege-Punkt aller Eintritte (CLI `werkstueck`, `Naht.werkstueck_anlegen`,
+    `werkstueck_starten`); bei `ks-bau` ist das Werkzeug das Werkstueck, ein dritter Ordner entsteht nie."""
+    if _ist_reserviert(projekt, WERKZEUG_PROJEKT):
+        sys.exit("ABBRUCH: Werkzeug ist Werkstück (Projekt %r ist das Werkzeug-Repo); kein Ordner unter %s angelegt."
+                 % (projekt, _ablage()))
     werkstueck = _werkstueck_pfad(projekt, nr)
     if _ticket_ordner_zweig(werkstueck, nr):
         print("Werkstueck: %s (stand schon)" % werkstueck)
@@ -684,8 +826,15 @@ def _werkstueck_anlegen(nr, projekt, zweig):
     if werkstueck.exists():
         sys.exit("Unbrauchbarer Rest statt Werkstueck: %s (kein Ordner auf ticket/%s-*) - von Hand pruefen."
                  % (werkstueck, nr))
-    haupt = werkstueck.parent / GRUNDKOPIE
-    _grundkopie_holen(projekt, haupt)
+    haupt = grundkopie_von(projekt)
+    if _ist_reserviert(projekt, PAPIER_PROJEKT):
+        kopf = git("rev-parse", "--abbrev-ref", "HEAD", cwd=str(haupt), check=False) if haupt.is_dir() else None
+        if (not (haupt / ".git").exists() or kopf is None
+                or kopf.returncode != 0 or kopf.stdout.strip() != "main"):
+            sys.exit("Unbrauchbarer Rest statt Papier-Grundkopie: %s (kein Git-Ordner auf main) "
+                     "- von Hand pruefen." % haupt)
+    else:
+        _grundkopie_holen(projekt, haupt)
     kurz = zweig[len("%s%s-" % (ZWEIG_PRAEFIX, nr)):]
     rc = _unterlauf(haupt, "start", nr, kurz, "--worktrees-dir", str(werkstueck.parent))
     if rc != 0:
@@ -1114,15 +1263,16 @@ def _papier_pruefen(ordner):
 
 # --- L5: Beispiel-Vergleich vor dem Landungs-Antrag ---------------------------------------------
 
-def _beispiele_manifest(ordner, basis_sha):
+def _beispiele_manifest(ordner, basis_sha, *, zweig_umzuege=True):
     """BAUPLAN_*.md, die IRGENDEIN Commit des Tickets seit der Abzweig-Basis beruehrt hat (alle Status,
-    auch geloeschte/umbenannte - nicht der Netto-Diff). Fehler: ValueError."""
+    auch geloeschte/umbenannte - nicht der Netto-Diff). Fehler: ValueError.
+    zweig_umzuege=False bewahrt fuer brief_preflight (Z10) fehlende alte Zweig-Pfade."""
     p = git("-c", "core.quotePath=false", "log", "--no-renames", "--name-only", "--format=",
             "%s..HEAD" % basis_sha, cwd=str(ordner), check=False)
     if p.returncode != 0:
         raise ValueError("Commit-Verlauf nicht lesbar: %s" % (p.stderr or p.stdout).strip())
     namen = {z.strip() for z in p.stdout.splitlines() if z.strip()}
-    verschoben = _beispiele_verschiebungen(ordner, basis_sha)
+    verschoben = _beispiele_verschiebungen(ordner, basis_sha, zweig_umzuege=zweig_umzuege)
     for alt, (neu, exakt) in verschoben.items():
         namen.discard(alt)
         if exakt:
@@ -1133,8 +1283,9 @@ def _beispiele_manifest(ordner, basis_sha):
                   if os.path.basename(n).startswith("BAUPLAN_") and n.endswith(".md"))
 
 
-def _beispiele_verschiebungen(ordner, basis_sha):
-    """Netto-Zuordnung alt -> (neu, inhaltsgleich), Fehler bleiben laut."""
+def _beispiele_verschiebungen(ordner, basis_sha, *, zweig_umzuege=True):
+    """Netto- und Zweig-Umzuege alt -> (neu, inhaltsgleich), Fehler bleiben laut.
+    zweig_umzuege=False liest fuer brief_preflight (Z10) nur Netto-Umzuege."""
     # W2: -l 20000 aus Auftrag #1008; auch die grosse Ordner-Verschiebung
     # bekommt die vollstaendige Rename-Suche statt Gits kleinerem Standardlimit.
     p = git("-c", "core.quotePath=false", "diff", "--name-status", "-M", "-l", "20000",
@@ -1146,7 +1297,33 @@ def _beispiele_verschiebungen(ordner, basis_sha):
         teile = zeile.split("\t")
         if teile[0].startswith("R"):
             status, alt, neu = teile
-            ergebnis[alt] = (neu, status == "R100")
+            if os.path.basename(neu).startswith("BAUPLAN_") and neu.endswith(".md"):
+                ergebnis[alt] = (neu, status == "R100")
+    if not zweig_umzuege:
+        return ergebnis
+    verlauf = git("-c", "core.quotePath=false", "log", "--reverse", "-M", "--name-status",
+                  "--diff-filter=R", "--format=", f"{basis_sha}..HEAD",
+                  cwd=str(ordner), check=False)
+    if verlauf.returncode != 0:
+        raise ValueError(f"Verschiebungs-Verlauf nicht lesbar: {(verlauf.stderr or verlauf.stdout).strip()}")
+    ketten = {}
+    for zeile in verlauf.stdout.splitlines():
+        teile = zeile.split("\t")
+        if teile[0].startswith("R"):
+            _, alt, neu = teile
+            for anfang, ende in list(ketten.items()):
+                if ende == alt:
+                    ketten[anfang] = neu
+            ketten[alt] = neu
+    if ketten:
+        head = git("ls-tree", "-r", "--name-only", "-z", "HEAD", cwd=str(ordner), check=False)
+        if head.returncode != 0:
+            raise ValueError(f"HEAD-Pfade nicht lesbar: {(head.stderr or head.stdout).strip()}")
+        vorhanden = set(head.stdout.split("\0"))
+        for alt, neu in ketten.items():
+            if (alt not in vorhanden and neu in vorhanden and alt not in ergebnis
+                    and os.path.basename(neu).startswith("BAUPLAN_") and neu.endswith(".md")):
+                ergebnis[alt] = (neu, False)
     return ergebnis
 
 
@@ -1159,8 +1336,7 @@ def _issue_kommentar(nr, text, kopf="BEISPIEL-VERGLEICH HANS-ABNAHME: ", name="b
     Exit 2; bei der Lande-Telemetrie (`cmd_landen`) bleibt es ohne Folge, die Landung laeuft weiter."""
     try:
         import absender_vormerkung
-        absender_vormerkung.vormerken(nr, kopf + text)
-        _gh("issue", "comment", str(nr), "--body", kopf + text)
+        _gh("issue", "comment", str(nr), "--body", absender_vormerkung.mit_sitzungsmarke(kopf + text))
     except SystemExit as exc:
         print("[%s] Kommentar am Ticket #%s nicht geschrieben: %s" % (name, nr, exc), file=sys.stderr)
         return False
@@ -1220,7 +1396,7 @@ def _beispiele_sitzung_pruefen(nr, ort_abnahmen, tafel_gilt=False):
 # --- Pruef-Kommentare am Ticket (#3187 W5) -----------------------------------------------------------
 # Versand und Nachtrag laufen ueber `_gh` (Zeitgrenze GH_ZEITLIMIT, lauter Abbruch ohne Wiederholung).
 # Der Text geht ueber eine Datei (Windows begrenzt die Befehlszeile); nichts wird gekuerzt oder geteilt.
-PRUEF_KOMMENTAR_API = "repos/{owner}/{repo}/issues/comments/%s"   # {owner}/{repo} fuellt gh aus dem Repo (cwd)
+PRUEF_KOMMENTAR_API = "repos/" + TICKET_REPO + "/issues/comments/%s"
 
 
 def _gh_mit_datei(inhalt, schalter, *args):
@@ -1269,7 +1445,9 @@ def pruefung_senden(nr, text):
         vorhanden = k
     if vorhanden is not None:
         return "schon vorhanden, nicht erneut gesendet", _kommentar_id(vorhanden.get("url"))
-    return "gesendet", _kommentar_id(_gh_mit_datei(text, "--body-file", "issue", "comment", str(nr)))
+    import absender_vormerkung
+    return "gesendet", _kommentar_id(_gh_mit_datei(
+        absender_vormerkung.mit_sitzungsmarke(text), "--body-file", "issue", "comment", str(nr)))
 
 
 def _kommentar_id(link):
@@ -1374,20 +1552,32 @@ def _beispiele_pruefen(ordner, hans_go, nr, schreiben=True, tafel_gilt=False):
     Vergleich den Sitzungs-Weg (`_beispiele_sitzung_pruefen`); `tafel_gilt` = `landen --tafel-gilt`."""
     ordner = Path(ordner)
     try:
-        b = git("merge-base", "origin/main", "HEAD", cwd=str(ordner), check=False)
+        papier = papier_ordner_von(ordner)
+        zwei_wurzeln = _norm_ort(papier) != _norm_ort(ordner)
+        if zwei_wurzeln:
+            # B'4.2 (L6): vor der Manifest-Lesung im Papier-Ordner den Stand holen;
+            # hoechstens ein lesendes `git fetch origin` je Pruefung, kein Fehlerabbruch.
+            f = git("fetch", "origin", cwd=str(papier), check=False)
+            if f.returncode != 0:
+                print("[beispiele] Hinweis: git fetch origin im Papier-Ordner %s gescheitert: %s — "
+                      "origin/main bleibt lokaler Stand."
+                      % (papier, (f.stderr or f.stdout).strip()), file=sys.stderr)
+        b = git("merge-base", "origin/main", "HEAD", cwd=str(papier), check=False)
         if b.returncode != 0 or not b.stdout.strip():
             return 2, "Werkzeugfehler: Abzweig-Basis gegen origin/main nicht bestimmbar: %s" % (
                 (b.stderr or b.stdout).strip())
         basis_sha = b.stdout.strip()
-        manifest = _beispiele_manifest(ordner, basis_sha)
+        manifest = _beispiele_manifest(papier, basis_sha)
         verschiebungen = {alt: neu for alt, (neu, exakt)
-                         in _beispiele_verschiebungen(ordner, basis_sha).items() if not exakt}
+                         in _beispiele_verschiebungen(papier, basis_sha).items() if not exakt}
         import beispiel_vergleich as bv
         ns = argparse.Namespace(beispiele_hans_go=hans_go)
         weg = {}
         if hans_go is None:     # mit Hans' Wort gilt der Hans-Weg, der Sitzungs-Weg wird nicht angeboten
             weg["sitzung"] = lambda ort_abnahmen: _beispiele_sitzung_pruefen(nr, ort_abnahmen, tafel_gilt)
-        rc = bv._beispiel_vergleich(ns, str(ordner), _hauptordner(ordner), manifest, basis_sha,
+        if zwei_wurzeln:
+            weg["test_ordner"] = str(ordner)   # L7: Test-Dateien im Ticket-Ordner
+        rc = bv._beispiel_vergleich(ns, str(papier), _hauptordner(papier), manifest, basis_sha,
                                     execute=schreiben, verschiebungen=verschiebungen,
                                     notiz=(lambda text: _issue_kommentar(nr, text)) if schreiben else None,
                                     **weg)
@@ -1554,6 +1744,12 @@ def _offene_marken_maengel(steuer, ordner, plan_namen, kommentare, nr):
             for marke, ausweg in ((MARKE_URTEIL_OFFEN, "Zeile ersetzen durch `<id> <platz> stimmte|stimmte-nicht [Grund]`"),
                                   (MARKE_FUELLSTAND_VOLL, "gemessenen Füllstand eintragen")):
                 if marke in zeile:
+                    teile = re.sub(r"^\s*[-*+]\s+", "", zeile).split()
+                    if (marke == MARKE_URTEIL_OFFEN and len(teile) >= 2
+                            and _ist_abgeloester_versuch(teile[0])):
+                        ausweg = ("Zeile ersetzen durch `%s %s beobachtung|stimmte|stimmte-nicht "
+                                  "[Grund]` (Kennung samt ~v behalten; fuer abgeloeste Versuche "
+                                  "wird kein Wert geschrieben)" % (teile[0], teile[1]))
                     maengel.append("ABBRUCH: offene Marke `%s` in %s Zeile %d - %s." % (marke, pfad, zeilen_nr, ausweg))
     for name in plan_namen:
         p = Path(ordner) / name
@@ -2397,7 +2593,10 @@ def _nach_landen(ordner, hauptordner, res):
     print("nach_landen: %s" % text, flush=True)
     try:
         with startkoordination.einlass("landen", None, set_ordner=str(ordner)):
-            rc = subprocess.run(befehl, cwd=str(hauptordner), **verborgen_kwargs()).returncode
+            # Ohne stdin erbt das Kind die Eingabe der Sitzung; unter CREATE_NO_WINDOW scheiterte so
+            # `git pull` (Fetch Exit 128, Nachlauf Exit 1, #4329). Nachlauf liest nie Eingabe.
+            rc = subprocess.run(befehl, cwd=str(hauptordner), stdin=subprocess.DEVNULL,
+                                **verborgen_kwargs()).returncode
     except (OSError, ValueError) as exc:
         print("nach_landen: nicht startbar: %s - Landung steht." % exc, file=sys.stderr, flush=True)
         return EXIT_NACHZUG_OFFEN
@@ -2483,6 +2682,11 @@ def _nativer_bau_text(zweig, commits=None):
     return "keine Bau-Hülle: nativer Bau (%s)" % ", ".join(modelle)
 
 
+def _ist_abgeloester_versuch(pruefung_id):
+    """Kennung der Uebergabe fuer einen ersetzten Versuch (auch fehlende Nummer)."""
+    return re.search(r"~v(?:[0-9]+|fehlt)$", pruefung_id) is not None
+
+
 def _vermerke_schreiben(vermerke, schreiben):
     """W1b-E1: die zwei schreibenden NO-GO-Vermerke als `fund_bestaetigt` senden.
     `stimmte` -> 1, `stimmte-nicht` -> 0, `beobachtung` -> kein Wert (W-BEWERTUNG B1).
@@ -2508,6 +2712,10 @@ def _vermerke_schreiben(vermerke, schreiben):
               file=sys.stderr)
         return bewertet
     for pruefung_id, platz, urteil, grund in vermerke:
+        if _ist_abgeloester_versuch(pruefung_id):
+            print("NO-GO-Vermerk %s Platz %d: abgelöster Versuch, kein Wert; "
+                  "Router-Urteil im Grund vermerkt" % (pruefung_id, platz))
+            continue
         if urteil == "beobachtung":
             print("NO-GO-Vermerk %s Platz %d: beobachtung, kein Wert"
                   % (pruefung_id, platz))
@@ -2562,6 +2770,15 @@ def _fehlende_vermerke(nr, vermerke):
               "abgeschnitten - die Liste kann Luecken uebersehen" % sb.LANGFUSE_MAX_LAUFE,
               file=sys.stderr)
     vorhanden = {(pruefung_id, platz) for pruefung_id, platz, _u, _g in vermerke}
+    hoechste_versuche = {}
+    for huelle in huellen:
+        meta = lb._metadaten(huelle)
+        roh_id = meta.get(sb.MERKMAL_PRUEFUNG)
+        roh_platz = meta.get(sb.MERKMAL_PRUEF_PLATZ)
+        if isinstance(roh_id, str) and roh_id.strip() and str(roh_platz) in ("0", "1"):
+            paar = (roh_id.strip(), int(str(roh_platz)))
+            hoechste_versuche[paar] = max(hoechste_versuche.get(paar, lb._versuch(meta)),
+                                         lb._versuch(meta))
     fehlend = set()
     ohne_kennung = 0
     for huelle in huellen:
@@ -2575,9 +2792,18 @@ def _fehlende_vermerke(nr, vermerke):
                   % lb._huellen_id(huelle), file=sys.stderr)
             ohne_kennung += 1
             continue
-        if (roh_id.strip(), int(str(roh_platz))) not in vorhanden:
-            fehlend.add((roh_id.strip(), int(str(roh_platz))))
+        pruefung_id = roh_id.strip()
+        platz = int(str(roh_platz))
+        if lb._versuch(meta) < hoechste_versuche[(pruefung_id, platz)]:
+            versuch = meta.get(sb.MERKMAL_PRUEF_VERSUCH)
+            pruefung_id += "~v%s" % (versuch if versuch is not None else "fehlt")
+        if (pruefung_id, platz) not in vorhanden:
+            fehlend.add((pruefung_id, platz))
     for pruefung_id, platz in sorted(fehlend):
+        if _ist_abgeloester_versuch(pruefung_id):
+            print("FEHLENDER NO-GO-VERMERK Ticket #%s: %s %d beobachtung <Grund>"
+                  % (nr, pruefung_id, platz), file=sys.stderr)
+            continue
         print("FEHLENDER NO-GO-VERMERK Ticket #%s: %s %d stimmte|stimmte-nicht|beobachtung "
               "<Grund>" % (nr, pruefung_id, platz), file=sys.stderr)
     nogo = sum(1 for h in huellen if lb._auswertbares_urteil(h) == lb.NO_GO)
@@ -2971,7 +3197,7 @@ def _zustand_landen(ordner, nr, stand):
     return zeilen
 
 
-def _landen_zeile(nr, res, stand, fremd_link=None):
+def _landen_zeile(nr, res, stand, fremd_link=None, landestand=None):
     """W1a-E1/E2: die Zeile am Issue — Testergebnis (gruen/rot, Testanzahl, Dauer), PR
     (normaler Weg; im Fremd-Weg traegt die Zeile den Link selbst ueber `fremd_link`) und der
     Stand beider Werte-Schreibungen (Abschluss-Baustein, `landen_tests_gruen`).
@@ -2993,8 +3219,12 @@ def _landen_zeile(nr, res, stand, fremd_link=None):
              % (nr, test, stand["abschluss_baustein"], tests_stand))
     pr = " PR #%s." % res.pr if res.pr else " Kein neuer PR (Commit war schon gelandet)."
     if stand["fremd"]:
-        return zeile + (" PR/Landung: %s." % fremd_link if fremd_link else "")
-    return zeile + pr
+        zeile += (" PR/Landung: %s." % fremd_link if fremd_link else "")
+    else:
+        zeile += pr
+    if landestand is not None:
+        zeile += "\nSeite %s\n%s" % (stand["rolle"], landestand)
+    return zeile
 
 
 def _eigene_papiere(ordner, nr, plaene=None):
@@ -3024,9 +3254,11 @@ def _eigene_papiere(ordner, nr, plaene=None):
     zustaende = {}
     for n in sorted({n for _, ns in kandidaten for n in ns if n != int(nr)}):
         # WG-1: Plan WG-1: keine Frist und kein Zaehllimit; Prozessende ist die Grenze.
-        p = subprocess.run(wm._gh_befehl() + ["issue", "view", str(n), "--json", "state"],
+        args = ["issue", "view", str(n), "--json", "state"]
+        p = subprocess.run(wm._gh_befehl() + args,
                            cwd=str(root), capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", stdin=subprocess.DEVNULL)
+                           errors="replace", stdin=subprocess.DEVNULL, env=wm.gh_umgebung(args),
+                           **verborgen_kwargs())
         if p.returncode != 0:
             raise ValueError("Ticket #%s nicht abfragbar: %s" % (n, (p.stderr + p.stdout).strip()))
         antwort = json.loads(p.stdout)
@@ -3298,7 +3530,8 @@ def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
         yield meldung
 
     def beispiele():
-        rc, meldung = _beispiele_pruefen(ordner, args.beispiele_hans_go, nr, schreiben=False,
+        beispiel_ordner = steuer if stand.get("rolle") == "papier" else ordner
+        rc, meldung = _beispiele_pruefen(beispiel_ordner, args.beispiele_hans_go, nr, schreiben=False,
                                          tafel_gilt=getattr(args, "tafel_gilt", False))
         if rc != 0:
             yield ("ABBRUCH: Beispiel-Vergleich nicht bestanden - nicht gelandet.\n%s\n"
@@ -3416,6 +3649,10 @@ def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
             mangel = _fremd_tests(ordner)
         if mangel:
             yield mangel
+        if not nur_pruefen and stand.get("rolle") == "code" and args.beispiele_hans_go is not None:
+            rc, meldung = _beispiele_pruefen(ordner, args.beispiele_hans_go, nr)
+            if rc != 0:
+                yield "ABBRUCH: Beispiel-Vergleich nicht bestanden - nicht gelandet.\n%s" % meldung
         if not nur_pruefen:
             _landen_sichtung(nr, ordner, schreiben=True)
         return
@@ -3502,9 +3739,82 @@ def _landeordner_pruefen(args, ordner, nr):
     return zweig
 
 
+@dataclass(frozen=True)
+class Landeziel:
+    rolle: str
+    ordner: Path
+    steuer: Path
+    projekt: object
+
+
+def _landeziel(args, nr, ordner, stand, *, ks_bau=None):
+    """L1: Papier vor Fremd-Marke vor Repo; optional bereits gelesene Repo-Identitaet.
+    Der Aufrufer kann die Identitaetslesung wiederverwenden, nie KS_TICKET_WEG.
+    """
+    if ks_bau is None:
+        ks_bau = _ist_ks_bau_ordner(ordner)
+    projekt = stand["projekt"]
+    if ks_bau and args.papier:
+        return Landeziel("papier", papier_ordner_von(ordner), ordner, projekt)
+    if (projekt is not None and not args.papier
+            and not any(_ist_reserviert(projekt, n) for n in (WERKZEUG_PROJEKT, PAPIER_PROJEKT))):
+        werk, steuer = _fremd_orte(args, nr, projekt, ordner)
+        return Landeziel("werkstueck", werk, steuer, projekt)
+    if ks_bau:
+        return Landeziel("code", ordner, ordner, WERKZEUG_PROJEKT)
+    return Landeziel("alt", ordner, ordner, projekt)
+
+
+def _seitenstand(wm, ordner, *, holen=True):
+    """L3: eigene Commits, gemergter Kopf oder leer; Probelauf liest lokal ohne fetch."""
+    if holen:
+        fetch = git("fetch", "origin", cwd=str(ordner), check=False)
+        if fetch.returncode != 0:
+            raise ValueError("git fetch origin in %s: Exit %s, %s - Seitenstand UNBEKANNT; "
+                             "Abbruch statt Lesung veralteter origin/main"
+                             % (ordner, fetch.returncode, (fetch.stderr + fetch.stdout).strip()))
+    anzahl = int(git("rev-list", "--count", "origin/main..HEAD", cwd=str(ordner)).stdout.strip())
+    if anzahl:
+        return "OFFEN"
+    kopf = git("rev-parse", "HEAD", cwd=str(ordner)).stdout.strip()
+    zweig = git("rev-parse", "--abbrev-ref", "HEAD", cwd=str(ordner)).stdout.strip()
+    daten, grund = wm._gh_json(["pr", "view", zweig, "--json", "number,state,headRefOid"], str(ordner))
+    if daten == []:
+        return "LEER"
+    if not isinstance(daten, dict):
+        if "no pull requests found" in str(grund):
+            return "LEER"
+        raise ValueError("PR-Stand in %s nicht lesbar: %s - kein Leer-Beleg" % (ordner, grund))
+    if "state" not in daten or (daten["state"] == "MERGED" and "headRefOid" not in daten):
+        raise ValueError("PR-Antwort unvollstaendig in %s: state oder headRefOid fehlt - "
+                         "Seitenstand UNBEKANNT, kein Leer-Beleg" % ordner)
+    if daten["state"] not in ("OPEN", "CLOSED", "MERGED"):
+        raise ValueError("PR-Antwort ungueltig in %s: state=%r - "
+                         "Seitenstand UNBEKANNT, kein Leer-Beleg" % (ordner, daten["state"]))
+    if daten["state"] == "MERGED":
+        if not isinstance(daten["headRefOid"], str) or not daten["headRefOid"].strip():
+            raise ValueError("PR-Antwort ungueltig in %s: headRefOid=%r - "
+                             "Seitenstand UNBEKANNT, kein Leer-Beleg"
+                             % (ordner, daten["headRefOid"]))
+        if daten["headRefOid"] == kopf:
+            return "GELANDET"
+    # L3: 0 eigene Commits und lesbar, aber kein passender Merge-Beleg.
+    return "LEER"
+
+
+def _landestand_zeile(seiten, seite=None, pr=None):
+    """Ein Text fuer stdout und Telemetrie; PR nur fuer die gerade gelandete Seite."""
+    werte = dict(seiten)
+    if seite is not None and pr is not None and werte[seite] == "GELANDET":
+        werte[seite] += " (PR #%s)" % pr
+    return "Landestand: code=%s papier=%s" % (werte["code"], werte["papier"])
+
+
 def _fremd_orte(args, nr, projekt, ordner):
     """(Werkstueck, Steuer-Ordner) der Fremd-Landung. Mitgegebenes --worktrees-dir gewinnt (Graph-Pfad):
     <ordner> ist dann schon das Werkstueck, der Steuer-Ordner der Ordner dieses Skripts."""
+    if _ist_reserviert(projekt, WERKZEUG_PROJEKT):
+        return ordner, ordner
     if args.worktrees_dir:
         return ordner, SKRIPTE.parent
     return _werkstueck_pfad(projekt, nr), ordner
@@ -3553,26 +3863,59 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, **kw):
     `pr_landen`), darum haengt sie als Vorstufe am Einreihen: `wm._pr_einreihen` wird nur fuer
     diesen Aufruf umhuellt. Roter/nicht lesbarer Vortest -> BLOCKED wie bisher, ohne Einreihen
     und ohne Ausreihen. Ist nach dem Einreihen der Merge-Ausgang BLOCKED (Einreihen gescheitert
-    oder Warteschlange verlassen), reiht der Aufrufer aus; ein Fehlschlag steht auf stderr."""
+    oder Warteschlange verlassen), reiht der Aufrufer aus; ein Fehlschlag steht auf stderr.
+    SYS-FIXDIENST-01 W2 E1/E2: der Wrapper nimmt den wartenden gh-Aufrufer der
+    Beobachtung an und reicht ihn ans echte `_pr_einreihen` durch (Neu-Einreihen
+    am Limit wartet). E2 (Reparatur nach Audit R2): ebenso wird `wm._warteschlange_abwarten`
+    nur fuer diesen Aufruf umhuellt — `unbekannt` wird hier gemerkt und `pr_landen`
+    als `tot` durchgereicht (alter Pfad); nach `pr_landen` wird der unbekannte
+    Stand als eigene `PrLandung` mit `stand_unbekannt=True` zurueckgegeben, ohne
+    Ausreihen und ohne falsche „eingereiht“-Meldung (nur eine Hinweiszeile auf stderr)."""
     vorpruefung = {}
+    unbekannt = {}
     einreihen = wm._pr_einreihen
+    beobachtung = wm._warteschlange_abwarten
 
-    def einreihen_nach_vortest(repo_, nummer, kopf):
+    def einreihen_nach_vortest(repo_, nummer, kopf, gh=None):
         grund = wm._vortest_vorpruefung(repo_, nummer, kopf)
         if grund:
             vorpruefung["grund"], vorpruefung["nummer"] = grund, nummer
             return grund
-        return einreihen(repo_, nummer, kopf)
+        return einreihen(repo_, nummer, kopf, gh)
+
+    def beobachtung_merken(*a, **k):
+        # SYS-FIXDIENST-01 W2 E2: `unbekannt` wird hier gemerkt; `pr_landen`
+        # (unveraendert, W-ABBAU-3) kennt nur merged/raus/tot und bekommt den
+        # Grund als `tot` — sein alter BLOCKED-Pfad bleibt, das Ergebnis
+        # ersetzt der Aufrufer unten durch die `stand_unbekannt`-Landung.
+        ende, grund = beobachtung(*a, **k)
+        if ende == "unbekannt":
+            unbekannt["grund"] = grund
+            return "tot", grund
+        return ende, grund
 
     wm._pr_einreihen = einreihen_nach_vortest
+    wm._warteschlange_abwarten = beobachtung_merken
     try:
         res = wm.pr_landen(repo, hauptordner, zweig, commit, **kw)
     finally:
         wm._pr_einreihen = einreihen
+        wm._warteschlange_abwarten = beobachtung
     if vorpruefung:
         return wm.PrLandung("BLOCKED", "%s — PR #%s bleibt offen, main unberuehrt"
                             % (vorpruefung["grund"], vorpruefung["nummer"]), vorpruefung["nummer"],
                             kopf=commit)
+    if unbekannt:
+        # SYS-FIXDIENST-01 W2 E2: Stand unbekannt — der PR bleibt in der
+        # Schlange, kein `@mergifyio dequeue`, keine falsche Meldung.
+        print(f"PR #{res.pr} bleibt in der Schlange, Stand unbekannt; erneut "
+              f"landen oder `gh pr view {res.pr}` pruefen", file=sys.stderr, flush=True)
+        return wm.PrLandung("BLOCKED",
+                            f"{unbekannt['grund']} — PR #{res.pr}: Stand unbekannt, "
+                            f"in der Schlange belassen; erneut `landen` oder "
+                            f"`gh pr view {res.pr}`",
+                            res.pr, merge_gestartet=True, kopf=commit,
+                            stand_unbekannt=True)
     if res.status == "BLOCKED" and res.merge_gestartet:
         wm._vortest_ausreihen(repo, res.pr)
     return res
@@ -3597,16 +3940,71 @@ def _praxis_nach_landung(ordner, nr, art):
               "ohne gruene Marke; ob Marke und Befund-Akte geschrieben wurden, steht in der "
               "Ausgabe von praxis_lauf.py oben; sonst Handgriff: im Ticket-Ordner "
               f"`python scripts/praxis_lauf.py {nr} --art {art}`", flush=True)
+    elif rc == 3:
+        # #4204: praxis_lauf endete mit seinem Auftraggeber; ein Befund-Kanal kann
+        # schon gestartet sein, darum keine Aussage "keine Akte".
+        print("[landen] Praxis-Lauf ABGEBROCHEN (Auftraggeber beendet) — keine Marke; "
+              "ob Arbeitskopie geraeumt und ob eine Befund-Akte entstand, steht in der Ausgabe oben; "
+              f"Handgriff: im Ticket-Ordner `python scripts/praxis_lauf.py {nr} --art {art}`",
+              flush=True)
     else:
         print(f"[landen] Praxis-Lauf ABBRUCH (Exit {rc}) — keine Marke, keine Akte geschrieben; "
               f"Handgriff: im Ticket-Ordner `python scripts/praxis_lauf.py {nr} --art {art}`", flush=True)
 
 
+def _ist_ks_bau_ordner(ordner):
+    """E10: Repo-Identitaet statt Ordnername; fehlende Orte bleiben beim bisherigen Fehlerweg."""
+    klon = grundkopie_von(WERKZEUG_PROJEKT)
+    if not Path(ordner).is_dir() or not klon.is_dir():
+        return False
+    verzeichnisse = []
+    for pfad in (ordner, klon):
+        p = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=str(pfad), check=False)
+        if p.returncode != 0:
+            return False
+        verzeichnisse.append(_norm_ort(p.stdout.strip()))
+    return verzeichnisse[0] == verzeichnisse[1]
+
+
 def cmd_landen(args):
+    """Oeffentliche Naht: jeder Zwei-Seiten-Lauf endet mit seinem Landestand (L4)."""
+    lauf = {}
+    try:
+        return _cmd_landen(args, lauf)
+    except (SystemExit, ValueError, OSError) as exc:
+        if not lauf:
+            raise
+        print("ABBRUCH: %s" % exc, file=sys.stderr)
+        if "UNBEKANNT" in lauf["seiten"].values():
+            print("Landestand nicht vollstaendig bestimmbar; nicht gelesene Seiten bleiben UNBEKANNT.",
+                  file=sys.stderr)
+        return 2
+    finally:
+        if "seiten" in lauf:
+            seiten, seite = lauf["seiten"], lauf["seite"]
+            zeile = _landestand_zeile(seiten, seite, lauf.get("pr"))
+            unbestimmt = "UNBESTIMMT" in seiten.values()
+            andere = "papier" if seite == "code" else "code"
+            if seiten[andere] == "OFFEN":
+                print("HINWEIS: zweite Seite offen", file=sys.stderr)
+            if unbestimmt:
+                print("WRITE-STOPP: Merge-Ausgang UNBESTIMMT; Antrag zuerst lesend pruefen, "
+                      "nicht erneut landen.", file=sys.stderr)
+            elif "OFFEN" in seiten.values():
+                offen = "code" if seiten["code"] == "OFFEN" else "papier"
+                print("  landen %s%s" % (args.nr, " --papier" if offen == "papier" else ""))
+            print(zeile)
+
+
+def _cmd_landen(args, lauf):
     """Öffentliche CLI-/In-Prozess-Naht. `args.zustand` ist eine optionale
     Eingabe; ohne sie gibt es keine ausdrückliche Zustandswahl (kein erratener
     Zustand und kein Ersatz für ein fehlendes Feld im erzeugten `stand`)."""
     nr = nr_pruefen(args.nr)
+    ohne_projekt = getattr(args, "ohne_projekt", False)
+    if ohne_projekt and not args.nur_pruefen:
+        print("ABBRUCH: --ohne-projekt ist nur mit --nur-pruefen erlaubt.", file=sys.stderr)
+        return 2
     if args.beispiele_hans_go is not None and not args.beispiele_hans_go.strip():
         print("ABBRUCH: --beispiele-hans-go braucht Hans' Wortlaut (Datum + Fundort/Wortlaut), nicht leer.",
               file=sys.stderr)
@@ -3623,7 +4021,17 @@ def cmd_landen(args):
         print("ABBRUCH: --papier gilt dem Steuer-Ordner, --worktrees-dir zeigt ins Werkstueck.", file=sys.stderr)
         return 2
     ordner = _landeordner_suchen(args, nr)
-    zweig = _landeordner_pruefen(args, ordner, nr)
+    if ohne_projekt and not any(
+            os.path.normcase(eltern.name) == os.path.normcase(wurzeln.PRAXIS_LAUF_ORDNER)
+            and os.path.normcase(eltern.parent.name) == os.path.normcase(wurzeln.RUNTIME_ORDNER)
+            for eltern in ordner.resolve().parents):
+        print("ABBRUCH: --ohne-projekt ist nur im Probe-Klon unter %s/%s/ erlaubt."
+              % (wurzeln.RUNTIME_ORDNER, wurzeln.PRAXIS_LAUF_ORDNER), file=sys.stderr)
+        return 2
+    ks_bau = _ist_ks_bau_ordner(ordner)
+    # Alt-Weg behaelt seine Vorbedingungen/Reihenfolge. Zwei Seiten werden erst
+    # lesend eingeordnet, damit auch ein frueher Abbruch beide Seiten ausweist.
+    zweig = None if ks_bau else _landeordner_pruefen(args, ordner, nr)
 
     sys.path.insert(0, str(SKRIPTE))
     import welle_merge as wm                 # EINE Landungs-Funktion (E2.1), keine Ersatzlogik
@@ -3631,14 +4039,69 @@ def cmd_landen(args):
     # Eigene Startwerte des Lande-Laufs (kein Rückfall für fehlende Produzenten).
     stand = {"projekt": None, "papiere": {}, "plaene": {}}
     stand["abschluss"], stand["lage_rc"] = _ticket_lage(wm, ordner, nr, stand)
+    if ohne_projekt and stand["projekt"] is not None:
+        print("Probe: Projekt-Marke projekt:%s nicht beachtet" % stand["projekt"])
+        stand["projekt"] = None
+    # Vor der Papier-Aufloesung initialisieren: auch ein fehlender Ordner muss
+    # einen ehrlichen Landestand liefern. Fremd-Werkstuecke/Alt bleiben unberuehrt.
     projekt = stand["projekt"]
-    stand["fremd"] = projekt is not None and not args.papier
+    if ks_bau and (args.papier or projekt is None or any(
+            _ist_reserviert(projekt, n) for n in (WERKZEUG_PROJEKT, PAPIER_PROJEKT))):
+        lauf.update(seite="papier" if args.papier else "code",
+                    seiten={"code": "UNBEKANNT", "papier": "UNBEKANNT"})
+    ziel = _landeziel(args, nr, ordner, stand, ks_bau=ks_bau)
+    stand["rolle"] = ziel.rolle
+    projekt = ziel.projekt
+    stand["projekt"] = projekt
+    stand["fremd"] = ziel.rolle in ("code", "werkstueck")
+    if ziel.rolle in ("code", "papier"):
+        seiten = lauf["seiten"]
+        # Probelauf: Lage nur lokal lesen. B'4.2 holt beim Beispielvergleich
+        # weiterhin ausschliesslich im Papier-Ordner, nie im Code-Ordner.
+        papier = ziel.ordner if ziel.rolle == "papier" else papier_ordner_von(ordner)
+        for seite, ort in (("code", ordner), ("papier", papier)):
+            if args.nur_pruefen:
+                print("HINWEIS: Seite %s: lokal, ungeholt (origin/main in %s)."
+                      % (seite, ort), file=sys.stderr)
+            try:
+                seiten[seite] = _seitenstand(wm, ort, holen=not args.nur_pruefen)
+            except (ValueError, OSError, SystemExit) as exc:
+                if not args.nur_pruefen:
+                    raise
+                print("HINWEIS: Seite %s UNBEKANNT: %s; Probelauf setzt Formpruefung fort."
+                      % (seite, exc), file=sys.stderr)
+        if stand["lage_rc"] != 0:
+            return 2
+        if args.papier and args.beispiele_hans_go is not None:
+            print("ABBRUCH: --beispiele-hans-go gilt nicht im Papier-Lauf.", file=sys.stderr)
+            return 2
+        offen = _uncommittet(ordner)
+        if offen:
+            print("ABBRUCH: uncommittete Aenderungen in %s:\n%s\nErst committen, dann `landen %s`."
+                  % (ordner, "\n".join(offen), nr), file=sys.stderr)
+            return 2
+        if not args.nur_pruefen and ziel.rolle == "papier" and seiten["code"] == "OFFEN":
+            print("ABBRUCH: Code noch nicht gelandet - zuerst `landen %s`." % nr, file=sys.stderr)
+            return 2
+        # Auch eine leere Seite darf keine ungesicherten Dateien verschweigen.
+        zweig = _landeordner_pruefen(args, ziel.ordner, nr)
+        if not args.nur_pruefen and seiten[ziel.rolle] == "LEER":
+            if all(s == "LEER" for s in seiten.values()):
+                print("ABBRUCH: nichts zu landen - Zweig %s hat 0 eigene Commits vor origin/main "
+                      "und kein gemergter PR belegt. Arbeit committen, dann `landen %s` erneut."
+                      % (zweig, nr), file=sys.stderr)
+                return 2
+            print("Seite %s: nichts zu landen (LEER)" % ziel.rolle)
+            return 0
+        if not args.nur_pruefen and seiten[ziel.rolle] == "GELANDET":
+            print("Seite %s: bereits gelandet, kein neuer Antrag." % ziel.rolle)
+            return 0
     # SYS-FREMD-REPARATUR-01 W1 E2 (Abschnitt A c): die Sperre gilt loudly im
     # FREMD-Weg (`stand["fremd"]`) statt an der Marke. Im Papier-Weg fuehrt
     # `landen` die normale Bau-System-Reihe und schreibt dort den Vermerk am
     # Issue (`_pruefreihe`); die Fremd-Reihe endet vor dieser Stelle und
     # koennte den Vermerk nicht schreiben — dort bleibt die Sperre.
-    if stand["fremd"] and args.beispiele_hans_go is not None:
+    if stand["fremd"] and ziel.rolle != "code" and args.beispiele_hans_go is not None:
         print("ABBRUCH: --beispiele-hans-go gilt nicht im Fremd-Weg (Marke %s%s) - nichts gelandet."
               % (MARKE_PROJEKT, projekt), file=sys.stderr)
         return 2
@@ -3646,12 +4109,12 @@ def cmd_landen(args):
         print("ABBRUCH: --tests gilt nicht im Fremd-Weg, der Testbefehl steht in %s - nichts gelandet."
               % PROJEKT_DATEI, file=sys.stderr)
         return 2
-    if args.papier:
-        stand["abschluss"] = False          # Papier ist nie abschliessend, auch nicht ohne Marke
-    steuer, ticket_repo, projekt_repo = ordner, "", ""
+    if args.papier and ziel.rolle != "papier":
+        stand["abschluss"] = False          # Alter Fremd-Papier-Weg bleibt unveraendert
+    ordner, steuer = ziel.ordner, ziel.steuer
+    ticket_repo, projekt_repo = "", ""
     if stand["fremd"]:
         try:
-            ordner, steuer = _fremd_orte(args, nr, projekt, ordner)
             if not ordner.is_dir():
                 sys.exit("ABBRUCH: Werkstueck fehlt: %s - zuerst `%s`." % (ordner, _befehl(args, "werkstueck", nr)))
             zweig = _landeordner_pruefen(args, ordner, nr)
@@ -3687,7 +4150,8 @@ def cmd_landen(args):
         return 2
     if args.nur_pruefen:
         maengel.extend(reihe)
-        _ersatz_landen(ordner, nr, stand, nur_pruefen=True)
+        if ziel.rolle != "code":
+            _ersatz_landen(ordner, nr, stand, nur_pruefen=True)
         for text in maengel:
             if text:
                 print(text)
@@ -3715,11 +4179,13 @@ def cmd_landen(args):
     if konflikt:
         _konfig(ordner, zweig, "ks-konflikt", "")
 
-    mangel = _papiere_landen(ordner, nr, stand)
-    if mangel:
-        print(mangel, file=sys.stderr)
-        return 2
-    ersatz = _ersatz_landen(ordner, nr, stand)
+    ersatz = []
+    if ziel.rolle != "code":
+        mangel = _papiere_landen(ordner, nr, stand)
+        if mangel:
+            print(mangel, file=sys.stderr)
+            return 2
+        ersatz = _ersatz_landen(ordner, nr, stand)
     # Erst hier: Sichtung und Papiere-Umzug koennen selbst den Commit erzeugen, der landet.
     mangel = _landestand_mangel(wm, ordner, zweig)[0]
     if mangel:
@@ -3729,7 +4195,7 @@ def cmd_landen(args):
         return 2
 
     # #3236: after rebase/paper commits, before any push or PR mutation.
-    if stand["fremd"]:
+    if stand["fremd"] and ziel.rolle != "code":
         print("Rot-Tor: Fremd-Projekt, nicht im Umfang (nur pytest im KS-Repo)", file=sys.stderr)
     else:
         from rot_tor import rot_tor_pruefen
@@ -3764,6 +4230,12 @@ def cmd_landen(args):
     res = _pr_landen_mit_vortest(wm, str(ordner), _hauptordner(ordner), zweig, commit,
                                  titel="Ticket #%s: %s" % (nr, kurz), text=text, labels=labels)
     print("[landen] %s: %s" % (res.status, res.message))
+    if "seiten" in lauf and res.status == "INDETERMINATE":
+        lauf["seiten"][ziel.rolle] = "UNBESTIMMT"
+        return 3  # PUBLISH_INDETERMINATE: keine weiteren Schreibwirkungen, auch keine Halt-Marken.
+    if "seiten" in lauf and res.status in ("LANDED", "NACHZUG_OFFEN"):
+        lauf["seiten"][ziel.rolle] = "GELANDET"
+        lauf["pr"] = res.pr
     if stand["fremd"] and res.status in ("LANDED", "NACHZUG_OFFEN"):
         # W1a R5 (Audit 2): nach erfolgreicher Landung steht die Telemetrie-Zeile
         # in JEDEM Weg genau einmal als eigener Kommentar am Issue (`landen` schliesst
@@ -3771,13 +4243,22 @@ def cmd_landen(args):
         # (`_issue_kommentar`), die Landung laeuft weiter.
         link = ("https://github.com/%s/pull/%s" % (projekt_repo, res.pr) if res.pr
                 else "https://github.com/%s/commit/%s" % (projekt_repo, commit))
-        _issue_kommentar(nr, _landen_zeile(nr, res, stand, fremd_link=link),
-                         kopf="", name="landen")
+        if "seiten" in lauf:
+            text = _landen_zeile(nr, res, stand, fremd_link=link,
+                                landestand=_landestand_zeile(lauf["seiten"], ziel.rolle, res.pr))
+        else:
+            text = _landen_zeile(nr, res, stand, fremd_link=link)
+        # Vor dem Praxis-Lauf: orca_ticket._letzte_landung vergleicht die Zeitstempel.
+        _issue_kommentar(nr, text, kopf="", name="landen")
     elif not stand["fremd"] and res.status in ("LANDED", "NACHZUG_OFFEN"):
         # W1a-E1/E2: Lande-Telemetrie-Zeile als eigener Kommentar (kein Praefix, kein
         # zweiter Kommentar im Fremd-Weg); ein Fehlschlag wird laut, bricht nicht ab.
         zustand = _zustand_landen(ordner, nr, stand)
-        text = _landen_zeile(nr, res, stand)
+        if "seiten" in lauf:
+            text = _landen_zeile(nr, res, stand,
+                                landestand=_landestand_zeile(lauf["seiten"], ziel.rolle, res.pr))
+        else:
+            text = _landen_zeile(nr, res, stand)
         if zustand:
             text += "\n" + "\n".join(zustand)
         _issue_kommentar(nr, text, kopf="", name="landen")
@@ -3789,18 +4270,22 @@ def cmd_landen(args):
     nach_rc = 0
     if stand["fremd"] and res.status in ("LANDED", "NACHZUG_OFFEN"):
         nach_rc = _nach_landen(ordner, _hauptordner(ordner), res)   # E1 #2069: Projekt-Nachlauf
-    if res.status in ("LANDED", "NACHZUG_OFFEN") and abschluss and stand.get("aktivierung"):
+    letzte_seite = "seiten" not in lauf or "OFFEN" not in lauf["seiten"].values()
+    if (res.status in ("LANDED", "NACHZUG_OFFEN") and letzte_seite
+            and abschluss and stand.get("aktivierung")):
         _aktivierung_abnehmen(nr)
     if res.status == "LANDED":
-        if stand["fremd"]:
-            # #3236: Projekt-Code landet extern; im Steuer-Ordner gilt der Grund-Lauf der Kette.
+        if stand["fremd"] or ziel.rolle == "papier":
+            # #3236/B'4: die Skripte und die Uebergabe liegen im Steuer-Ordner.
             _praxis_nach_landung(steuer, nr, "papier")
         else:
             _praxis_nach_landung(ordner, nr, praxis_art)
-        _board_abgleich()
+        if letzte_seite:
+            _board_abgleich()
         return nach_rc
     if res.status == "NACHZUG_OFFEN":
-        _board_abgleich()
+        if letzte_seite:
+            _board_abgleich()
         print("HINWEIS: Landung steht, aber der Nachzug des Hauptordners ist offen (Exit %d) - "
               "nachziehen, bevor weitergearbeitet wird." % EXIT_NACHZUG_OFFEN, file=sys.stderr)
         return EXIT_NACHZUG_OFFEN
@@ -4573,20 +5058,13 @@ def _wieder_git(wo, *args):
 
 
 def _rolle_lesen(wurzel):
-    """Rolle aus dem Abschnitt `## Rolle` der Auftragsdatei: 'chef'|'mini'|'ticket' oder None (nicht eingetragen).
-    Es wird nie eine Rolle geraten."""
+    """Rolle aus dem Abschnitt `## Rolle` der Auftragsdatei: 'manager'|'planer'|'ticket' oder None (nicht
+    eingetragen); alte Anfaenge (Chef:, Mini:) werden mitgelesen. Es wird nie eine Rolle geraten."""
     try:
         text = (wurzel / AUFTRAG).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
-    treffer = re.search(r"^## Rolle\n(.*)$", text.replace("\r\n", "\n"), re.MULTILINE)
-    if not treffer:
-        return None
-    zeile = treffer.group(1).strip()
-    for rolle, (anfang, _name) in zip(ROLLEN, ROLLE_ANFANG_NAME):
-        if zeile.startswith(anfang):
-            return rolle
-    return None
+    return rolle_aus_auftragstext(text)
 
 
 def _wieder_ticket_lesen(nr, kurz):
@@ -4865,14 +5343,14 @@ def _wieder_vollform(rolle, nr):
     """Zusatz ohne --kurz: Chef `lage`, Hans-Punkte und Park-Wiedervorlage; Mini nur `lage <nr>`; Ticket-Sitzung nichts.
     Jeder Ausfall wird laut genannt, `wieder` laeuft weiter."""
     zeilen = []
-    if rolle in ("chef", "mini"):
-        text, grund = _lage_text(None if rolle == "chef" else nr)
+    if rolle in ROLLEN_DELEGATOR:
+        text, grund = _lage_text(None if rolle == ROLLE_MANAGER else nr)
         zeilen.append("Lage:\n%s" % text if grund is None else "Lage: nicht gelesen (%s)" % grund)
-    if rolle == "chef":
+    if rolle == ROLLE_MANAGER:
         text, grund = _hans_punkte()
         zeilen.append("Wartet auf Hans (Marke %s): %s" % (LABEL_HALT, text) if grund is None
                       else "Hans-Punkte: nicht gelesen (%s)" % grund)
-    if rolle == "chef":
+    if rolle == ROLLE_MANAGER:
         text, grund = _park_lauf()
         zeilen.append("Park-Wiedervorlage:\n%s" % text if grund is None
                       else "Park-Wiedervorlage: nicht gelesen (%s) - wieder läuft weiter." % grund)
@@ -5030,8 +5508,9 @@ def _wieder_text(args, cwd):
     zeilen = ["Wieder: ticket-%s · %s"
               % (nr, "Rolle dieses Ordners: " + name if name else "Rolle nicht eingetragen")]
     if name is None:
-        zeilen.append("Rolle nachtragen: python scripts/orca_ticket.py auf %s --rolle chef|mini|ticket (aus einer "
-                      "Chef- oder Mini-Sitzung in Orca; startet eine Sitzung, wenn im Ordner keine laeuft)" % nr)
+        zeilen.append("Rolle nachtragen: python scripts/orca_ticket.py auf %s --rolle manager|planer|ticket "
+                      "(alt: chef, mini — weiter angenommen) (aus einer Manager- oder Planer-Sitzung in Orca; "
+                      "startet eine Sitzung, wenn im Ordner keine laeuft)" % nr)
     tafel = _tafel_lesen_parallel(args.kurz)          # laeuft neben dem Ticket-Abruf: Netzzeit bleibt bei einem Limit
     daten, grund = _wieder_ticket_lesen(nr, args.kurz)
     notiz = None
@@ -5073,12 +5552,12 @@ def _wieder_text(args, cwd):
         elif zahl:
             zeilen.append("⚠ %d Commit%s nach der letzten Stand-Notiz; der Stand kann veraltet sein."
                           % (zahl, "" if zahl == 1 else "s"))
-    if rolle in ("ticket", "mini"):
+    if rolle in (ROLLE_TICKET, ROLLE_PLANER):
         zeilen.extend(_plan_alter_zeilen(wurzel, nr, daten, args.kurz))
     zeilen.append(_wieder_ordner_zeile(wurzel))
     zeilen.append(_wieder_starter_zeile(wurzel))
-    if rolle in ("chef", "mini", "ticket"):
-        pflicht = LESEPFLICHT_TICKET if rolle == "ticket" else LESEPFLICHT
+    if rolle in ROLLEN:
+        pflicht = LESEPFLICHT_TICKET if rolle == ROLLE_TICKET else LESEPFLICHT
         zeilen.append(pflicht + (LESEPFLICHT_WIEDER if args.kurz else ""))
     if not args.kurz:
         zeilen += _wieder_vollform(rolle, nr)
@@ -5223,6 +5702,9 @@ def main(argv=None):
             sp.add_argument("--nur-pruefen", action="store_true",
                             help="alle Pruefungen fahren, alle Maengel zeigen, nichts schreiben "
                                  "(kein fetch, Rebase, PR); Exit 2 bei Maengeln, 0 ohne Maengel")
+            sp.add_argument("--ohne-projekt", action="store_true",
+                            help="Projekt-Marke in der Probe nicht beachten; nur mit --nur-pruefen "
+                                 "im Probe-Klon unter _runtime/praxis_lauf/")
             sp.add_argument("--papier", action="store_true",
                             help="Bau-System-Reihe im Steuer-Ordner, immer Refs (Papier eines Tickets mit Marke)")
             sp.add_argument("--tests", nargs="*", help="Testdateien fuer den Pflicht-Testlauf "

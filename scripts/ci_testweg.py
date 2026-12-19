@@ -44,8 +44,8 @@ Werte (Wert | Quelle | Folge):
   Budgetschwelle 90 % | Plan "Werte und Grenzen" (⚠ BAUCH, angelehnt an GitHubs
     Hinweise 90/100 %) | Laeufe bleiben lokal, bis der Monat wechselt oder Hans das
     Budget erhoeht.
-  Stand-Fenster 3 Artefakte | ⚠ BAUCH: max_parallel_checks heute 1 (.mergify.yml:20),
-    im Burst 3 (Plan "Werte und Grenzen") | bei mehr als 3 gleichzeitig schreibenden
+  Stand-Fenster 3 Artefakte | ⚠ BAUCH: max_parallel_checks heute 1 (.mergify.yml:28),
+    im Burst 2 (Plan "Werte und Grenzen") | bei mehr als 3 gleichzeitig schreibenden
     Laeufen kann ein Eintrag fehlen; der Stand zaehlt dann zu wenig (steht im Bericht).
   Artefakt-Aufbewahrung 35 Tage | ein Monat plus 4 Tage (⚠ BAUCH) | der Stand ueberlebt
     den Monatswechsel; ein Monat ohne jeden Lauf ergibt "kein Stand".

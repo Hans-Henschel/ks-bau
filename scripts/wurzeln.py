@@ -40,8 +40,8 @@ was der Aufloeser bemerkt, aber nicht entscheiden darf, steht in ``meldungen``.
 Ein ausdruecklich gesetzter Wert (Parameter/Umgebung), der kein Verzeichnis ist,
 bricht laut ab — geraten wird nie.
 
-ZIRKEL-FREI: haengt nur an stdlib + ``code_root`` (das seinerseits nur stdlib
-haengt). Kein Konsument wird von hier importiert.
+ZIRKEL-FREI: haengt nur an stdlib + ``code_root`` (haengt seinerseits nur
+an stdlib). Kein Konsument wird von hier importiert.
 """
 from __future__ import annotations
 
@@ -53,6 +53,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _HIER = os.path.dirname(os.path.abspath(__file__))
+
+# CREATE_NO_WINDOW wie scripts/start_hilfe.py:44; stdlib + code_root bleiben
+# die einzigen Abhaengigkeiten auch in kopierten Baeumen. POSIX braucht {}.
+_GIT_FENSTERLOS = {"creationflags": 0x08000000} if os.name == "nt" else {}
 
 
 def _lade_code_root():
@@ -119,6 +123,9 @@ DACH_ENDUNG = ".worktrees"
 FREMD_ENDUNG = ".fremd"
 # Wert: ks-bau-installiert · Quelle: Plan K1-A/K6 · Folge: liegt immer unter dem Ort.
 INSTALLIERT_NAME = "ks-bau-installiert"
+# B′6 E11: feste Rollen-Namen, eine Quelle fuer Papier und den Klon-Erkenner.
+PAPIER_ORDNERNAME = "kalter-stern"
+KLON_PAAR = ("ks-bau", "_haupt")
 # Nicht gelesen, sondern BEWACHT: wer das setzt, meint den verworfenen Weg.
 ENV_CONTROL_ROOT_VERBOTEN = ("KS_CONTROL_ROOT", "CONTROL_ROOT")
 
@@ -126,6 +133,7 @@ QUELLE_PARAMETER = "parameter"
 QUELLE_UMGEBUNG = "umgebung"
 QUELLE_VORGABE = "vorgabe"
 QUELLE_SYSTEM_ORT = "system_ort"      # aus KS_SYSTEM_ORT / --system-ort abgeleitet
+QUELLE_TICKET_PAPIER = "ticket_papier"
 
 WURZEL_NAMEN = ("control_root", "workspace_root", "test_root", "state_root",
                 "papier_root")
@@ -290,7 +298,7 @@ def arbeitsbaum(*, workspace_root=None, env=None, cwd=None) -> str:
 
 
 def papier_basis(*, workspace_root=None, env=None, cwd=None) -> str:
-    """`papier_root` allein: `KS_PAPIER_ROOT`, sonst `workspace_root`
+    """`papier_root` allein: `KS_PAPIER_ROOT` > Ticket-Papier > `workspace_root`
     (:func:`arbeitsbaum`) — nie der Code-Baum aus ``__file__``.
 
     `workspace_root` ist der Parameter der Kette, fuer Skripte mit
@@ -303,9 +311,90 @@ def papier_basis(*, workspace_root=None, env=None, cwd=None) -> str:
     wert, name = _aus_umgebung(ENV_PAPIER_ROOT, env, meldungen, "papier_root")
     _warne(meldungen)
     if wert is None:
-        return arbeitsbaum(workspace_root=workspace_root, env=env, cwd=cwd)
+        baum = arbeitsbaum(workspace_root=workspace_root, env=env, cwd=cwd)
+        papier = ticket_papier_ordner(baum, env=env)
+        return baum if papier is None else papier
     _pruefe_wert("papier_root", wert, "Umgebung %s" % name)
     return wert
+
+
+def _ticket_git(baum, *argumente):
+    """Git-Systemgrenze; fehlender Bestand ist None, Ausfuehrungsfehler bleiben laut.
+
+    Zeitgrenze: GIT_FINDE_TIMEOUT (bestehende Standort-Findung), keine neue Grenze.
+    """
+    umgebung = _git_umgebung()
+    # Nur diese Systemgrenze wertet Git-Fehlertext aus (Nicht-Git ist None).
+    umgebung.update(LC_ALL="C", LANGUAGE="C")
+    try:
+        lauf = subprocess.run(
+            ["git", "-C", str(baum), *argumente],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL, timeout=GIT_FINDE_TIMEOUT,
+            env=umgebung, **_GIT_FENSTERLOS)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise WurzelFehler("Ticket-Papier: Git in %s nicht ausfuehrbar: %s" % (baum, exc)) from exc
+    if lauf.returncode != 0:
+        if "not a git repository" in lauf.stderr.lower():
+            return None
+        raise WurzelFehler("Ticket-Papier: Git in %s scheitert: %s" % (baum, lauf.stderr.strip()))
+    return lauf.stdout.strip()
+
+
+def ticket_papier_ordner(workspace_root, fremd_ordner=None, *, env=None, system_ort=None):
+    """E11: Papier nur fuer echte ks-bau-Ticket-Baeume, sonst None.
+
+    Ein erkannter ks-bau-Baum ohne passendes Papier bricht mit Grund UND
+    Abhilfe ab. Maximal fuenf Git-Aufrufe, vor Ziffern-Pruefung keiner.
+    """
+    baum = _norm(workspace_root)
+    nr = os.path.basename(baum)
+    if re.fullmatch(r"[0-9]+", nr) is None:
+        return None
+    gemeinsame = ("rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel")
+    ticket_daten = _ticket_git(baum, *gemeinsame)
+    if ticket_daten is None:
+        return None  # kein Git-Baum, damit kein erkannter ks-bau-Ticket-Baum
+    zeilen = ticket_daten.splitlines()
+    if len(zeilen) != 2:
+        raise WurzelFehler("Ticket-Papier: unlesbare Git-Wurzeln in %s" % baum)
+    common, toplevel = map(_norm, zeilen)
+    klon = _norm(os.path.dirname(common))
+    if tuple(klon.casefold().split("/")[-2:]) != KLON_PAAR:
+        return None  # Fremd-Werkstueck/alt/Frischklon: Papier-Regel gilt nicht
+    orte = systemorte(system_ort=system_ort, fremd_ordner=fremd_ordner, env=env)
+    papier = _ort_pfad(_ort_pfad(orte.fremd_ordner, PAPIER_ORDNERNAME), nr)
+
+    def fehler(grund):
+        return WurzelFehler(
+            "Ticket-Papier %s unbrauchbar: %s. Abhilfe: passenden Papier-Arbeitsbaum "
+            "auf demselben Ticket-Zweig dort anlegen; KS_SYSTEM_ORT und "
+            "KS_FREMD_ABLAGE pruefen oder KS_PAPIER_ROOT=<Papier-Ordner> setzen."
+            % (papier, grund))
+
+    try:
+        if not os.path.isdir(papier):
+            raise WurzelFehler("Papier-Ordner fehlt")
+        if _vergleichsform(toplevel) != _vergleichsform(baum):
+            raise WurzelFehler("Ticket-Ordner ist nicht der Kopf seines Arbeitsbaums")
+        zweig = _ticket_git(baum, "rev-parse", "--abbrev-ref", "HEAD")
+        if not zweig or re.fullmatch(r"ticket/" + re.escape(nr) + r"-.+", zweig) is None:
+            raise WurzelFehler("Ticket-Baum steht nicht auf ticket/%s-..." % nr)
+        papier_daten = _ticket_git(papier, *gemeinsame)
+        daten = [] if papier_daten is None else papier_daten.splitlines()
+        if len(daten) != 2 or _vergleichsform(daten[1]) != _vergleichsform(papier):
+            raise WurzelFehler("Papier-Ordner ist kein eigener Git-Arbeitsbaum")
+        papier_zweig = _ticket_git(papier, "rev-parse", "--abbrev-ref", "HEAD")
+        if papier_zweig != zweig:
+            raise WurzelFehler("Papier-Baum steht auf anderem Zweig (%s statt %s)" % (papier_zweig, zweig))
+        haupt_common = _ticket_git(orte.hauptordner, "rev-parse", "--path-format=absolute",
+                                  "--git-common-dir")
+        if haupt_common is None or _vergleichsform(daten[0]) != _vergleichsform(haupt_common):
+            raise WurzelFehler("Papier-Baum gehoert nicht zum Papier-Repo")
+    except WurzelFehler as exc:
+        # Auch Git-Ausfaelle im erkannten Baum tragen erwarteten Pfad und Abhilfe.
+        raise fehler(str(exc)) from exc
+    return papier
 
 
 def _warne(meldungen: list) -> None:
@@ -317,7 +406,7 @@ def _git_toplevel(cwd: str):
     """Oberste Ebene des Git-Baums um `cwd` — oder None (kein Repo/kein git)."""
     try:
         out = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, timeout=15)
+                             capture_output=True, text=True, timeout=15, **_GIT_FENSTERLOS)
     except (OSError, subprocess.SubprocessError):
         return None
     if out.returncode != 0 or not out.stdout.strip():
@@ -520,6 +609,11 @@ def aufloesen(start_file: str, *, control_root=None, workspace_root=None,
         quelle_vorgabe=(QUELLE_SYSTEM_ORT
                         if herkunft["workspace_root"] == QUELLE_SYSTEM_ORT
                         else QUELLE_VORGABE))
+    if herkunft["papier_root"] not in (QUELLE_PARAMETER, QUELLE_UMGEBUNG):
+        papier = ticket_papier_ordner(w_root, env=env, system_ort=system_ort)
+        if papier is not None:
+            p_root = papier
+            herkunft["papier_root"] = QUELLE_TICKET_PAPIER
     if (ort is not None and herkunft["papier_root"] == QUELLE_UMGEBUNG
             and not _liegt_im_ort(p_root, ort)):
         _melde_widerspruch("papier_root", env, ENV_PAPIER_ROOT, p_root, ort,
@@ -629,7 +723,7 @@ def _finde_bau_system_standort(start_file=__file__):
             ["git", "-C", eigener, "rev-parse", "--path-format=absolute",
              "--git-common-dir", "--show-toplevel"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=GIT_FINDE_TIMEOUT, env=_git_umgebung())
+            timeout=GIT_FINDE_TIMEOUT, env=_git_umgebung(), **_GIT_FENSTERLOS)
     except (OSError, subprocess.SubprocessError) as exc:
         raise StandortRegisterFehler(
             "Hauptordner nicht bestimmbar: git nicht ausfuehrbar (%s: %s) - "
@@ -878,6 +972,7 @@ def ist_produktions_main_root(main_root: str | None) -> str | None:
 # Stellen dezentral verankert. Grund (Plan E5d): `plan/` verschwindet aus dem
 # versionierten Baum — ein ignorierter Ordner darin zoege den alten Pfad-Zweig mit.
 RUNTIME_ORDNER = "_runtime"
+PRAXIS_LAUF_ORDNER = "praxis_lauf"
 
 
 def runtime_pfad(workspace_root, *teile) -> Path:

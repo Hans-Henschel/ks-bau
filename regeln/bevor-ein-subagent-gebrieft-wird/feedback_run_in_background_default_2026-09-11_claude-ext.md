@@ -1,6 +1,6 @@
 ---
 name: run_in_background als Default für Subagent-Dispatches
-description: Helfer laufen parallel, Wellen eines Sets nacheinander; Helfer immer, über scripts/cli_adapter.py bzw. scripts/build.py oder den eingebauten Helfer (gleichberechtigt, Modell ausdrücklich gesetzt); Papier-Pflege ist Helfer-Arbeit, nicht Router-Eigenarbeit
+description: "Helfer standardmäßig mit run_in_background: true; Versand über build.py/cli_adapter.py oder eingebauten Helfer (Modell ausdrücklich); Papier ist Helfer-Arbeit."
 type: feedback
 originSessionId: fa535e37-de7d-440d-a706-a33567320e76
 lagen:
@@ -8,7 +8,7 @@ lagen:
 bindung: P2
 maschinell geprüft: ""
 ---
-Helfer werden immer eingesetzt und standardmäßig mit `run_in_background: true` gestartet — auch wenn der Router das Ergebnis für den nächsten Schritt braucht. `scripts/cli_adapter.py` (für Datei-Bau `scripts/build.py`) und der eingebaute Helfer des Werkzeugs stehen gleichberechtigt in der Kandidaten-Menge (Kern `AGENTS.md:82`); beim eingebauten Helfer wird das Modell immer ausdrücklich gesetzt. Papier-Pflege ist Helfer-Arbeit, nicht Router-Eigenarbeit (Kern `AGENTS.md:81`, `AGENTS.md:83`).
+Helfer werden immer eingesetzt und standardmäßig mit `run_in_background: true` gestartet — auch wenn der Router das Ergebnis für den nächsten Schritt braucht. `scripts/cli_adapter.py` (für Datei-Bau `scripts/build.py`) und der eingebaute Helfer des Werkzeugs stehen gleichberechtigt in der Kandidaten-Menge (Kern `AGENTS.md` §„Arbeitsmodus“); beim eingebauten Helfer wird das Modell immer ausdrücklich gesetzt. Papier-Pflege ist Helfer-Arbeit, nicht Router-Eigenarbeit (Kern `AGENTS.md` §„Helfer und Modell“, `AGENTS.md` §„Papier läuft beständig im Hintergrund mit“).
 
 **How to apply:**
 - Default-Modus für jeden Helfer-Aufruf: `run_in_background: true`
@@ -21,5 +21,5 @@ Helfer werden immer eingesetzt und standardmäßig mit `run_in_background: true`
 **Herkunft (Entscheidung mit Begründung, 2026-05-03):** Hans-Direktive 2026-05-03.
 
 Alter Wortlaut (W6-E3b 2026-11-30): Beginn der Beschreibung „Hans-Direktive 2026-05-03 — Helfer laufen parallel, Wellen eines Sets nacheinander; …“
-Abgelöst am 2026-12-01, Grund: Kern `AGENTS.md:82` („das Kommandozeilen-Programm des Herstellers steht gleichberechtigt in der Kandidaten-Menge“), alter Wortlaut: „Bevorzugter Weg ist `scripts/cli_adapter.py`, für Datei-Bau `scripts/build.py`; der eingebaute Helfer des Werkzeugs ist ebenso erlaubt, sein Modell wird dabei immer ausdrücklich gesetzt.“ · Beschreibung: „bevorzugt über scripts/cli_adapter.py bzw. scripts/build.py, der eingebaute Helfer erlaubt mit ausdrücklich gesetztem Modell“.
+Abgelöst am 2026-12-01, Grund: Kern `AGENTS.md:82 @ 5858d81034` („das Kommandozeilen-Programm des Herstellers steht gleichberechtigt in der Kandidaten-Menge“), alter Wortlaut: „Bevorzugter Weg ist `scripts/cli_adapter.py`, für Datei-Bau `scripts/build.py`; der eingebaute Helfer des Werkzeugs ist ebenso erlaubt, sein Modell wird dabei immer ausdrücklich gesetzt.“ · Beschreibung: „bevorzugt über scripts/cli_adapter.py bzw. scripts/build.py, der eingebaute Helfer erlaubt mit ausdrücklich gesetztem Modell“.
 Zahl (W7-E2 2026-12-01): „unter 30s“ trägt jetzt ⚠ BAUCH (kein Messweg).

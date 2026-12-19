@@ -424,3 +424,14 @@ def tote_nummern_ohne_griff(start_lesen, anzahl=5):
                                  "Griff: " + griff.meldung())
         kandidaten.append(ToterKandidat(griff, start))
     return kandidaten
+
+
+#: GL-37 #4261: Pflichtzeile jedes Bau-Auftrags; Vorflug und Self-Check #22 verlangen sie.
+RECHNERLAST_ZEIT_ZEILE = "Rechnerlast/Zeit: entfällt, weil Test-Fixture ohne Rechenlauf"
+
+
+def schreibe_bau_auftrag(pfad, text="Auftrag"):
+    """Schreibt einen Bau-Auftrag mit der Pflichtzeile `Rechnerlast/Zeit` (UTF-8)."""
+    pfad.write_text(text.rstrip("\n") + "\n" + RECHNERLAST_ZEIT_ZEILE + "\n",
+                    encoding="utf-8")
+    return pfad

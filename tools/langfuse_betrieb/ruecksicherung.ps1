@@ -3,7 +3,7 @@
 # -LangfuseDir: Ordner mit docker-compose.yml und .env (Vorgabe %USERPROFILE%\tools\langfuse). MinIO: minio.tar.gz (neu) oder Ordner minio\ (Altstaende).
 # Beruehrt die Produktiv-Instanz ks-langfuse nie. Liest keine .env-Werte (Datei wird nur kopiert).
 # Ablauf: Probe hochfahren (Migrationen legen Schemas an) -> web/worker stoppen -> Postgres (pg_restore --clean),
-#         ClickHouse (je Tabelle leeren + Native einlesen), MinIO (mc mirror) -> web/worker starten -> HTTP-Status.
+#         ClickHouse (je Tabelle leeren + *.native.zst bzw. *.native einlesen), MinIO (mc mirror) -> web/worker starten -> HTTP-Status.
 param([Parameter(Mandatory=$true)][string]$Sicherung,
       [string]$LangfuseDir = (Join-Path $env:USERPROFILE 'tools\langfuse'),
       [string]$Ablage = (Join-Path $LangfuseDir 'sicherungen'),
@@ -54,27 +54,40 @@ Dc stop langfuse-web langfuse-worker
 Dc cp (Join-Path $Sicherung "postgres.dump") postgres:/tmp/pg.dump
 # pg_restore: Exit 1 = einzelne Fehler wurden uebergangen (laut warnen, weitermachen); Exit > 1 = Abbruch.
 'pg_restore -U postgres -d postgres --clean --if-exists --no-owner /tmp/pg.dump; rc=$?; rm -f /tmp/pg.dump; exit $rc' |
-    & docker compose -p $Probe --env-file (Join-Path $Dir "probe.env") exec -T postgres sh -c "tr -d '' | sh -s"
+    & docker compose -p $Probe --env-file (Join-Path $Dir "probe.env") exec -T postgres sh -c "tr -d '\r' | sh -s"
 if ($LASTEXITCODE -eq 1) { Write-Warning "pg_restore Exit 1: einzelne Fehler beim Wiederherstellen wurden ignoriert, Ausgabe pruefen." }
 elseif ($LASTEXITCODE -gt 1) { throw "pg_restore -> Exit $LASTEXITCODE" }
-# ClickHouse
-Dc cp (Join-Path $Sicherung "clickhouse") clickhouse:/tmp/chb
-InContainer clickhouse @'
+# ClickHouse (#4402 E3): neues Format *.native.zst (zstd, per INSERT ... FROM INFILE ... COMPRESSION 'zstd') und
+# Alt-Format *.native (roh) gleichermassen. Ein kurzlebiger Client-Container (compose run, Probe-Projekt) liest den Stand
+# nur lesend (/in:ro); nichts wird in den Server-Container kopiert. Alt-Staende auf C:/D: bleiben lesbar (keine Frist).
+$ChStand = Join-Path $Sicherung "clickhouse"
+$chSkript = @'
 set -e
-CH="clickhouse-client --user $CLICKHOUSE_USER --password $CLICKHOUSE_PASSWORD"
+CH="clickhouse-client --host clickhouse --user $CLICKHOUSE_USER --password $CLICKHOUSE_PASSWORD"
 # Ziel-Tabellen von Materialized Views (z.B. events_core) NICHT einlesen: der Insert in die Quelltabelle (events_full)
 # fuellt sie selbst; ein zweites Einlesen verdoppelt die Zeilen (ReplacingMergeTree dedupliziert erst beim Merge).
-MVT=" $($CH -q "SELECT DISTINCT extract(create_table_query, 'TO default[.]([A-Za-z0-9_]+)') FROM system.tables WHERE engine='MaterializedView'" | tr '
+MVT=" $($CH -q "SELECT DISTINCT extract(create_table_query, 'TO default[.]([A-Za-z0-9_]+)') FROM system.tables WHERE engine='MaterializedView'" </dev/null | tr '
 ' ' ') "
-for f in /tmp/chb/*.native; do
-  [ -s "$f" ] || continue   # leere Tabelle: Native-Datei hat 0 Byte, INSERT wuerde Code 108 werfen
-  t=$(basename $f .native)
+for f in /in/*.native.zst /in/*.native; do
+  [ -e "$f" ] || continue
+  case "$f" in
+    *.native.zst) t=$(basename "$f" .native.zst); comp="COMPRESSION 'zstd' "
+      zeilen=$(clickhouse-local -q "SELECT count() FROM file('$f', 'Native')" </dev/null 2>/dev/null || true)
+      if [ -z "$zeilen" ]; then   # leere Tabelle: nur gueltig, wenn der zstd-Strom 0 Byte Inhalt hat
+        roh=$(clickhouse-local -q "SELECT max(length(raw_blob)) FROM file('$f', 'RawBLOB')" </dev/null 2>/dev/null || true)
+        if [ "$roh" = "0" ]; then zeilen=0; else echo "FEHLER: $f nicht lesbar" >&2; exit 1; fi
+      fi ;;
+    *) t=$(basename "$f" .native); if [ -s "$f" ]; then zeilen=1; else zeilen=0; fi; comp="" ;;
+  esac
+  [ "$zeilen" -gt 0 ] || continue   # leere Tabelle: INSERT aus leerer Datei wuerde Code 108 werfen
   case "$MVT" in *" $t "*) continue;; esac
-  $CH -q "TRUNCATE TABLE default.\`$t\`"
-  $CH -q "INSERT INTO default.\`$t\` FORMAT Native" < $f
+  $CH -q "TRUNCATE TABLE default.\`$t\`" </dev/null
+  $CH -q "INSERT INTO default.\`$t\` FROM INFILE '$f' ${comp}FORMAT Native" </dev/null
 done
-rm -rf /tmp/chb || true   # docker cp legt die Dateien als root an; Aufraeumen darf scheitern (nur /tmp im Container)
 '@
+$chSkript = $chSkript.Replace("`r`n", "`n")
+$chSkript | & docker compose -p $Probe --env-file (Join-Path $Dir "probe.env") run --rm --no-deps -T -v "${ChStand}:/in:ro" --entrypoint sh clickhouse -c "tr -d '\r' | sh -s"
+if ($LASTEXITCODE -ne 0) { throw "ClickHouse-Einlesen (Client-Container) -> Exit $LASTEXITCODE" }
 # MinIO
 if (Test-Path -LiteralPath $MinioArchiv) {
     # Archiv: Probe-MinIO stoppen, per Wegwerf-Container ins Probe-Volume entpacken, MinIO wieder starten

@@ -6,4 +6,4 @@ providers:
     disableDeletion: true
     allowUiUpdates: false
     options:
-      path: G:/00_AI_Projekte/01_Bau_System/Bau_System/tools/monitoring/grafana/dashboards
+      path: D:/00_AI_Projekte/01_Bau_System/Bau_System/tools/monitoring/grafana/dashboards

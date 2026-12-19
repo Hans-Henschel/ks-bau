@@ -26,10 +26,16 @@ def test_jede_messung_startet_kern_auch_ohne_rueckkehr(tmp_path, werkzeug):
     (tmp_path / "scripts").mkdir()
     (tmp_path / "AGENTS.md").touch()
     (tmp_path / "scripts/wurzeln.py").touch()
-    ordner = tmp_path / (".opencode/plugins" if werkzeug == "opencode" else ".pi/extensions")
+    rel = '.opencode/plugins/ks_kontext_melder' if werkzeug == 'opencode' else '.pi/extensions'
+    ordner = tmp_path / rel
     ordner.mkdir(parents=True)
-    quelle = ROOT / (".opencode/plugins" if werkzeug == "opencode" else ".pi/extensions") / "ks_kontext_melder.js"
-    src = quelle.read_text(encoding="utf-8").replace('from "node:child_process"', 'from "../../fake.mjs"')
+    quelle = ROOT / rel / ('index.js' if werkzeug == 'opencode' else 'ks_kontext_melder.js')
+    fake = '../../../fake.mjs' if werkzeug == 'opencode' else '../../fake.mjs'
+    src = quelle.read_text(encoding='utf-8').replace('from "node:child_process"', f'from "{fake}"')
+    if werkzeug == 'opencode':
+        (tmp_path / '.opencode/lib').mkdir()
+        (tmp_path / '.opencode/lib/events.js').write_text((ROOT / '.opencode/lib/events.js').read_text(encoding='utf-8'), encoding='utf-8')
+        (tmp_path / 'package.json').write_text('{"type":"module"}', encoding='utf-8')
     modul = ordner / "ks_kontext_melder.mjs"
     modul.write_text(src, encoding="utf-8")
     (tmp_path / "fake.mjs").write_text('''export const calls = [];
@@ -49,7 +55,8 @@ const m = await import(process.argv[2]);
 const cwd = process.cwd();
 let lines = [], hooks = {}, wert = 0;
 if (process.argv[3] === 'opencode') {
-  const h = await m.KsKontextMelder({directory:cwd});
+  const {fixtureFactory} = await import(process.env.KS_TEST_V2_FIXTURE);
+  const h = await fixtureFactory(m.default)({directory:cwd});
   for (const n of [200,700,700,200]) {
     await h.event({event:{type:'message.part.updated', properties:{part:{type:'step-finish',sessionID:'probe',tokens:{input:n,cache:{read:0,write:0}}}}}});
     const out = {system:[]};
@@ -72,6 +79,7 @@ if (process.argv[3] === 'opencode') {
 process.stdout.write(JSON.stringify({calls,lines}));
 ''', encoding="utf-8")
     env = dict(os.environ)
+    env['KS_TEST_V2_FIXTURE'] = (ROOT / 'tests/oc_v2_fixture.mjs').as_uri()
     env.pop("KS_SELBSTLAUF_STILL", None)
     env.pop("KS_OC_SITZUNG_ART", None)
     r = subprocess.run(["node", str(driver), modul.as_uri(), werkzeug], cwd=tmp_path,
@@ -89,4 +97,5 @@ process.stdout.write(JSON.stringify({calls,lines}));
         assert float(args[args.index("--gemessen") + 1]) > 0
         werte.append(float(args[args.index("--tokens") + 1]))
     assert werte == [200, 700, 700, 200]
-    assert sum("Schwelle erreicht, Halt" in s for s in result["lines"]) == 1
+    # Abweichung (#4033, E7, T7.3): feste Zeile ohne Anweisung (die kommt aus nachzug.py, eine Textquelle).
+    assert sum(s.endswith("- Schwelle erreicht") for s in result["lines"]) == 1

@@ -702,7 +702,20 @@ def probe(a) -> tuple:
     env["KS_SYSTEM_ORT"] = wegwerf         # NUR in der Umgebung der Kindprozesse (nie im Elternprozess)
     if sicher_ok:
         abgl = os.path.join(repo, "scripts", "ks_ort_abgleich.py")
-        basis = ["--ort", wegwerf, "--ziel", ziel, "--repo", repo, "--hauptordner", w_haupt, "--codex-datei", codex]
+        # Eigene lokale Herkunft: die Installations-Probe braucht weder Netz
+        # noch Anmeldung und kopiert keinen Inhalt aus der privaten Herkunft.
+        seed = pruefe_schreibpfad(os.path.join(probe_dir, "ks-bau-quelle"), wegwerf)
+        quelle = pruefe_schreibpfad(os.path.join(probe_dir, "ks-bau.git"), wegwerf)
+        os.makedirs(seed)
+        _git(["init", "-q", "-b", "main"], seed, pruefen=True)
+        for name in ("scripts", "agents"):
+            os.makedirs(os.path.join(seed, name))
+            _schreibe_zeile(os.path.join(seed, name, "probe.txt"), "Lokales Probe-Material\n", wegwerf)
+        _git(["add", "."], seed, pruefen=True)
+        _git(_GIT_ID + ["commit", "-q", "-m", "Lokale Installations-Probe"], seed, pruefen=True)
+        _git(["clone", "--bare", seed, quelle], probe_dir, pruefen=True)
+        basis = ["--ort", wegwerf, "--ziel", ziel, "--repo", repo, "--hauptordner", w_haupt, "--codex-datei", codex,
+                 "--ks-bau-url", quelle]
         for x in alt:
             basis += ["--alt-ort", x]
         k1 = _kind(abgl, ["anwenden"] + basis + ["--ja-echt", "--json"], env)

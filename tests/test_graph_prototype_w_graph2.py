@@ -29,6 +29,97 @@ from _ort_hilfe import PROBE_LAUFWERK as _L, wurzeln as _ort_wurzeln  # noqa: E4
 _REL_VORHABEN = _ort_wurzeln.REL_VORHABEN
 
 
+def test_wfix12_antwort_zu_lang_ist_werkzeug_ausfall():
+    """W-FIX-12: ein ausgefallener Pruefer bleibt am Modell-Deckel Halt 5."""
+    grund = "Grenze max_modell_wechsel=3 erreicht"
+    anlass = gp._abbruch_anlass(
+        gp.eskalation.Situation.PRUEF_ANTWORT_ZU_LANG.value, grund)
+    assert anlass == "werkzeug_ausfall"
+    assert gp.halt_stopp_grund(anlass)[0] == "5"
+    # Inhaltliche Befunde sind auch am Modell-Deckel kein Werkzeug-Ausfall.
+    for situation in (gp.eskalation.Situation.PRUEF_NO_GO,
+                      gp.eskalation.Situation.BAU_MELDUNG):
+        assert gp._abbruch_anlass(situation.value, grund) == "eskalation_obergrenze"
+
+
+def test_wfix2_gruener_nachbau_audit_go_erreicht_abschluss_und_exit0(monkeypatch, tmp_path):
+    # Systemgrenzen: Testbeleg und run-Ergebnis; Entscheidungen/Routen bleiben echt.
+    monkeypatch.setattr(gp, "_check_test_gate", lambda s: (True, "frisch"))
+    monkeypatch.setattr(gp, "e4_testbeleg_fehlt", lambda s: None)
+    state = dict(_base_state(), build_returncode=3, bau_meldung="nichts zu ändern",
+                 versuche_inhalt=1, bau_commits=1, bau_commits_vor_runde=1,
+                 test_returncode=0, test_gate_ok=True, eskalation_aktiv=True,
+                 letzte_quelle="test", eskalation_log=[{"situation": "TEST_ROT"}])
+    state.update(gp.eskalation_node(state))
+    assert state["eskalation_log"][-1]["situation"] == "NACHBAU_LEER"
+    assert gp.route_nach_test(state) == "pruefen_node"
+    # Das externe Audit liefert GO; dessen Eskalations-Verbuchung ist echt.
+    state.update(pruefen_returncode=0, pruefen_verdict="GO",
+                 pruefen_report={"verdict": "GO", "exit_code": 0,
+                                 "router_lektuere_noetig": False}, letzte_quelle="pruefung")
+    state.update(gp.eskalation_node(state))
+    assert state["eskalation_log"][-1]["situation"] == "GRUEN"
+    state["welle_id"] = "ticket-4779-wfix2"
+    assert gp.route_nach_pruefung(state) == "abschluss_node"
+    assert gp._abschluss_bereit(state) is True
+    # Landen ist eine externe Wirkung und wird nicht real gestartet.
+    state["abschluss_ergebnis"] = "gelandet"
+    monkeypatch.setattr(gp, "run", lambda *a, **k: state)
+    plan = tmp_path / "plan.md"
+    plan.write_text("# Plan\n", encoding="utf-8")
+    assert gp.main([
+        "--welle-id", state["welle_id"], "--set-id", "ticket-4779", "--produktiv",
+        "--build-cli", "opencode", "--build-model", "m",
+        "--build-task-file", "t.md", "--build-out-dir", "out",
+        "--test-path", "tests/x.py", "--native", "claude",
+        "--prompt-file", "p.md", "--konzept-doc", "keins",
+        "--hauptplan-doc", str(plan),
+    ]) == 0
+    # Kein vergangenes Gruen darf einen spaeteren blockierten Bau freigeben.
+    state["eskalation_log"].append({"quelle": "test", "situation": "BAU_MELDUNG",
+                                    "ziel": "ende", "abbruch": True})
+    assert gp._abschluss_bereit(state) is False
+
+
+def test_wfix2_bau_fehler_vorrunde_gruener_nachbau_audit_go_erreicht_abschluss(monkeypatch):
+    monkeypatch.setattr(gp, "_check_test_gate", lambda s: (True, "frisch"))
+    monkeypatch.setattr(gp, "e4_testbeleg_fehlt", lambda s: None)
+    state = dict(_base_state(), build_returncode=3, bau_meldung="Schon erfüllt",
+                 bau_meldung_art="leer", versuche_inhalt=1,
+                 bau_commits=1, bau_commits_vor_runde=1, test_returncode=0,
+                 test_gate_ok=True, eskalation_aktiv=True, letzte_quelle="test",
+                 eskalation_log=[{"situation": "BAU_FEHLER", "quelle": "test"}])
+    state.update(gp.eskalation_node(state))
+    assert state["eskalation_log"][-1]["situation"] == "NACHBAU_LEER"
+    assert gp.route_nach_test(state) == "pruefen_node"
+    state.update(pruefen_returncode=0, pruefen_verdict="GO",
+                 pruefen_report={"verdict": "GO", "exit_code": 0,
+                                 "router_lektuere_noetig": False}, letzte_quelle="pruefung")
+    state.update(gp.eskalation_node(state))
+    state["welle_id"] = "ticket-4779-wfix2"
+    assert gp.route_nach_pruefung(state) == "abschluss_node"
+    assert gp._abschluss_bereit(state) is True
+
+
+@pytest.mark.parametrize("art", ["leer", "blockiert", "", None, "Leer", 1, []])
+def test_wfix2_build_node_traegt_meldung_art_im_zustand(monkeypatch, art):
+    obj = {"gemeldet": [], "meldung": "Begründung"}
+    if art is not None:
+        obj["meldung_art"] = art
+    monkeypatch.setattr(gp.subprocess, "run", lambda cmd, **kw:
+                        subprocess.CompletedProcess(cmd, 3, json.dumps(obj), ""))
+    monkeypatch.setattr(gp, "_current_head_sha", lambda *a: "abc")
+    state = dict(_base_state(), bau_meldung="alte Meldung", bau_meldung_art="leer")
+    updates = gp.build_node(state)
+    assert updates["bau_meldung"] == "Begründung"
+    assert updates["bau_meldung_art"] == (art if art in ("leer", "blockiert") else "")
+    monkeypatch.setattr(gp.subprocess, "run", lambda cmd, **kw:
+                        subprocess.CompletedProcess(cmd, 0, "{}", ""))
+    updates = gp.build_node(state)
+    assert updates["bau_meldung"] is None
+    assert updates["bau_meldung_art"] is None
+
+
 def test_router_urteil_bindet_nicht_zaehlt_als_audit_ok():
     """E2 #2221 Runde 3: `go` am Audit-Halt = Audit-ok (Abschluss und Exit-Code)."""
     assert gp._router_urteil_bindet_nicht(
@@ -807,6 +898,32 @@ def test_current_head_sha_raises_runtime_error_on_empty_stdout():
             gp._current_head_sha(Path("."))
 
 
+def test_wfix2_test_rot_namen_aus_pytest_ausgabe():
+    assert gp._test_rot_namen("gruen", "Diagnose") == []
+    assert gp._test_rot_namen(
+        "FAILED tests/x.py::test_a - AssertionError\nERROR tests/y.py::test_b - Sammlung\n",
+        "FAILED tests/x.py::test_a - doppelt\nERROR tests/z.py::test_c") == [
+            "tests/x.py::test_a", "tests/y.py::test_b", "tests/z.py::test_c"]
+    namen = [f"tests/x.py::test_{i}" for i in range(gp.TEST_LOG_FEHLER_MAX + 3)]
+    assert gp._test_rot_namen("\n".join("FAILED " + n for n in namen), "") == (
+        namen[:gp.TEST_LOG_FEHLER_MAX] + ["… und 3 weitere"])
+
+
+@pytest.mark.parametrize("rc", [0, 1])
+def test_wfix2_test_node_traegt_test_rot_namen_im_zustand(monkeypatch, rc):
+    monkeypatch.setattr(gp, "_current_head_sha", lambda cwd: "abc123")
+    monkeypatch.setattr(gp, "_fremd_projekt_datei", lambda cwd: False)
+    calls = []
+    def fake_run(*args, **kwargs):
+        calls.append(args)
+        return FakeCompletedProcess(rc, "FAILED tests/x.py::test_rot - Fehler")
+    monkeypatch.setattr(gp.subprocess, "run", fake_run)
+    state = dict(_base_state(), test_rot_namen=["tests/alt.py::test_alt"])
+    result = gp.test_node(state)
+    assert len(calls) == 1
+    assert result["test_rot_namen"] == (["tests/x.py::test_rot"] if rc else [])
+
+
 def test_test_node_writes_returncode_and_commit_sha(monkeypatch):
     state = _base_state()
     monkeypatch.setattr(gp, "_current_head_sha", lambda cwd: "abc123")
@@ -829,6 +946,8 @@ def test_test_node_writes_returncode_and_commit_sha(monkeypatch):
         "rot_tor_exit": 0,  # #3236: zentrale Attrappe, echter Graph-Wrapper
         "test_commit_sha": "abc123",
         "test_output_tail": [],
+        # #4779: additiver Zustandsvertrag, gruener Lauf leert alte Namen.
+        "test_rot_namen": [],
         "test_gelaufen_anzahl": None,
         # Fassung 10: uebersprungene Faelle werden getrennt gefuehrt; bei
         # abgeschaltetem Tor wird auch dieser Wert nicht erhoben.

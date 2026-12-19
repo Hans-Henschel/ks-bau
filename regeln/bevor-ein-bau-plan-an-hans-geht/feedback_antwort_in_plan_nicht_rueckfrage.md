@@ -1,6 +1,6 @@
 ---
 name: Wenn ich die Antwort weiß, in den Plan schreiben — nicht als Rückfrage
-description: Hans will keine unnötigen Rückfragen am Planende zu Dingen die ich selbst entscheiden könnte. Wenn ich eine Empfehlung habe, gehört sie in den Bauplan. Hans korrigiert wenn nötig.
+description: "Hans will keine unnötigen Rückfragen am Planende zu Dingen, die das Set selbst entscheiden könnte: die Empfehlung gehört in den Bauplan, Hans korrigiert."
 type: feedback
 originSessionId: 4a153f72-a063-45b1-84a8-b47436c63328
 lagen:

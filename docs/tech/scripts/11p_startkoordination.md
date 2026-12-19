@@ -58,6 +58,22 @@ stehen laut in stderr und im Ergebnis (`alles_ok`), der Exit bleibt 0.
   frische Einlässe zählen 75 s (E0),
   auch nach Freigabe. Jede Stelle setzt Marken und Vorgriffe, kein Helfer-Sonderweg.
 - `ZYKLUS_SEKUNDEN = 15.0`: Prometheus-Scrape-Intervall; keine Warte-Frist.
+- `_atomar()` wiederholt nur das Ersetzen bei `PermissionError` (einschließlich
+  WinError 5/32): `_ERSETZ_PAUSE_S = 0.02` s, höchstens bis zur Restfrist;
+  `_ERSETZ_KAPPE_S = 10.0` s ab erstem Ersetzversuch, mit unabhängig von der
+  Rang-Testuhr gebundener monotoner Uhr. Quelle: Bauplan SYS-WACKLER-01, W12,
+  Bestandsmuster `_schreibe_json_atomar()` in `scripts/graph_starter.py`;
+  beide Werte **⚠ BAUCH**, echte Sperrdauer ungemessen. Konsequenz: kurze
+  Leser-Konflikte brechen den Schreiber nicht sofort ab; dauerhafte Konflikte
+  verzögern ihn bis zur Kappe (gegebenenfalls unter der Einlass-Sperre), danach
+  wird derselbe zuletzt gefangene Fehler weitergereicht, kein weiterer Versuch.
+  OS-/Schedulerzeit ist keine harte Echtzeitgarantie. Kleinere Pausen erzeugen
+  mehr Versuche und Meldungen, größere mehr Start-Latenz. Die vollständig
+  vorbereitete Hilfsdatei wird nur einmal geschrieben; Leser sehen alt oder neu,
+  nie Teilinhalt. Konfliktversuche, Kappe und Erfolg nach Konflikten werden über
+  `_meldung()` sichtbar. Andere Fehler und Vorbereitungsfehler bleiben sofort
+  hart; Aufräumfehler verdecken den Originalfehler nicht. Freier Erfolg bleibt
+  ohne Pause und Zusatzmeldung; Rang-/Einlassregeln sind unverändert.
 - Zustand: `%ProgramData%\ks_startkoordination`; `KS_START_DIR` nur für Tests
   auf einen Wegwerf-Ordner setzen, nie für eine zweite produktive Reihe.
 - `zaehler.json` bleibt für alte Leser unverändert. `zaehler_zusatz.json`
@@ -67,6 +83,16 @@ stehen laut in stderr und im Ergebnis (`alles_ok`), der Exit bleibt 0.
   `prometheus_fehlt` bei echter Messung. Log-Form 2 bleibt unverändert.
 - Grafana: `ks_start_queue.prom` im vorhandenen `KS_TOR_TEXTFILE_DIR`;
   ohne Teilnehmer steht nur der letzte Stand, Stand-Alter mitlesen.
+
+## Kleine lokale pytest-Läufe (GL-43)
+
+Die Ausnahme bleibt: höchstens 20 verschiedene Testdateien ohne xdist fragen
+nicht am Tor an. Der Riegel hängt bei regulärem Kleinlauf lediglich eine
+Zahlenzeile (`pid`, `start`, `dateien`, `crc`) an `pytest_laeufe.jsonl` im selben
+Ordner an, nie gelöscht oder überschrieben. Keine Zeile bei `aus`, fehlendem
+Tor, CI/Worker oder Komplettlauf. Der Lastwächter ordnet die Zahl per PID,
+Startzeit und Prüfsumme zu; fehlender Beleg heißt `Testdateien ?`, nicht „klein“.
+Felder, Lesefenster und Grenzen: [Lastwächter](11s_lastwaechter.md#anhänge-datei-der-kleinen-pytest-läufe-gl-43-e4).
 
 ## Auswertung (GL-7b)
 

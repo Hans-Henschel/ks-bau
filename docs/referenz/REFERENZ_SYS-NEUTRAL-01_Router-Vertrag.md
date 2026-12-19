@@ -2,13 +2,15 @@
 
 # Router-Vertrag (harness-neutral) — SYS-NEUTRAL-01
 
-> **Geltung:** **Dieses Papier gilt für die Router-Rolle insgesamt.** Es trägt (Teil A) die P0-Regel *„Der Router erzeugt nichts"* mit ihren Grenzfällen und (Teil B) die harness-neutralen Mindestpflichten jedes Routers. Es ist das **Detail-Doc**, das `agents/_kernel.md:33` und `:76` aus einer **P0-Regel** heraus mit der Auflage *„Vor Anwendung das Detail-Doc öffnen — diese Kurzfassung ist nicht vollständig"* verlangen. **Geltender, anzuwendender Text — kein Entwurf und kein Zwischenstand.**
+> **Geltung:** **Dieses Papier gilt für die Router-Rolle insgesamt.** Es trägt (Teil A) die P0-Regel *„Der Router erzeugt nichts"* mit ihren Grenzfällen und (Teil B) die harness-neutralen Mindestpflichten jedes Routers. Es ist das **Detail-Doc**, auf das `AGENTS.md` im Abschnitt „Arbeitsmodus“ mit *„Vor Anwendung das Detail-Doc öffnen: `docs/referenz/REFERENZ_SYS-NEUTRAL-01_Router-Vertrag.md`“* verweist; die Regel *„Der Router erzeugt nichts“* steht dort im selben Abschnitt. **Geltender, anzuwendender Text — kein Entwurf und kein Zwischenstand.**
 > **Zweck:** Definiert, was **jeder** Router erfüllen muss — egal ob Claude, Codex oder GLM-über-OpenCode ihn führt. Wer diesen Vertrag erfüllt, IST ein gültiger KS-Router; das Modell ist austauschbar.
 > **Stand:** 2026-08-28 · **Substanz-Herkunft Teil A:** gerettet aus `docs/renovation/konzepte/KONZEPT_SYS-ROUTER-ROLLE-01.md`, Abschnitte §1 (`:48-68`) · §2 (`:71-104`) · §4 (`:135-151`) · §5 (`:155-261`) · §5a (`:262-292`) — **dieses Konzept wird in Welle R der Initiative `SYS-DOCARCHIV-01` archiviert; die Substanz lebt hier weiter, nicht dort.** Der Selbst-Vorbehalt des Konzepts (`:6`, `:116` — *„verbindlich ist woanders"*) ist beim Auszug **aufgelöst und nicht mitkopiert** worden; jede Aussage unten steht aus eigener Kraft. **Substanz-Herkunft Teil B:** Doc vom 2026-07-09 (`SYS-NEUTRAL-01`), unverändert geltend, an zwei Stellen berichtigt (siehe „Änderungen 2026-08-28").
 
-## Wegweiser — wo die drei vom Kern namentlich verlangten Abschnitte stehen
+## Wegweiser — wo die drei vom früheren Kern (`agents/_kernel.md`) namentlich verlangten Abschnitte stehen
 
-| `agents/_kernel.md:33`/`:76` verlangt | steht hier in |
+Heute verweist `AGENTS.md` „Arbeitsmodus“ nur auf das ganze Papier; die drei Abschnitte verlangte der frühere Kern namentlich.
+
+| früherer Kern (`agents/_kernel.md:33`/`:76`) verlangte | steht hier in |
 |---|---|
 | **§1 Verben-Tabelle** | **A1** — die Tabelle selbst, plus A2 (was schon vorher galt) |
 | **§5 Grenzfälle** | **A5** — inklusive der Grenzfälle-Übersicht (Tabelle in A5) |
@@ -18,9 +20,9 @@
 
 **Router = KS-Rolle, nicht Modellmarke.** Modell und Runtime sind Eingaben, nicht die Regelquelle.
 
-**Der Router erzeugt nichts** (Hans-Entscheid **2026-08-16**, `agents/_kernel.md:33`). Bei ihm bleiben **anstoßen · überwachen · entscheiden · mit Hans sprechen**; **planen · recherchieren · prüfen · bauen** gehen **ausnahmslos** an einen Subagent — egal wie klein, Bulk-Lesen/Audits/Reviews an read-only Subagents. **Werkzeuge bedienen ist Anstoßen, kein Erzeugen** (Abschluss, Merge, Skript-Läufe).
+**Der Router erzeugt nichts** (Hans-Entscheid **2026-08-16**, `AGENTS.md` „Arbeitsmodus“). Bei ihm bleiben **anstoßen · überwachen · entscheiden · mit Hans sprechen**; **planen · recherchieren · prüfen · bauen** gehen **ausnahmslos** an einen Subagent — egal wie klein, Bulk-Lesen/Audits/Reviews an read-only Subagents. **Werkzeuge bedienen ist Anstoßen, kein Erzeugen** (Abschluss, Merge, Skript-Läufe).
 
-Die **Spuren-Arbeit** geht an einen Helfer (K1/K2 der Papier-Hintergrund-Regel): einfache Lese- und Nachzug-Aufgaben fahren mit kleinen, schnellen Modellen, bevorzugt über `scripts/cli_adapter.py`, für Datei-Bau `scripts/build.py`; Papier wird beständig im Hintergrund mitgezogen, nicht als Aufräum-Welle am Ende. Detail: `regeln/feedback_papier_hintergrund_kleine_modelle_2026-10-10_set-r-6.md`.
+Die **Spuren-Arbeit** geht an einen Helfer (K1/K2 der Papier-Hintergrund-Regel): einfache Lese- und Nachzug-Aufgaben fahren mit kleinen, schnellen Modellen, bevorzugt über `scripts/cli_adapter.py`, für Datei-Bau `scripts/build.py`; Papier wird beständig im Hintergrund mitgezogen, nicht als Aufräum-Welle am Ende. Detail: `regeln/bei-modell-runner-und-pruefer-wahl/feedback_papier_hintergrund_kleine_modelle_2026-10-10.md`.
 
 > ⚠ **Abgelöste Fassung, hier nur zur Einordnung:** Bis zum 2026-08-16 stand an dieser Stelle *„Der Router plant, ordnet ein, brieft Subs, prüft, merged und verantwortet die Rückmeldung an Hans — er baut selbst nichts"*. Diese engere Fassung ist durch den Hans-Entscheid **ausdrücklich abgelöst** (`agents/_kernel.md:33`: *„löst die engere Fassung ‚Autonomer Bau-Modus / baut selbst NICHTS' ab"*). Sie wies dem Router mit *„plant"* und *„prüft"* zwei Verben zu, die die geltende Regel ausdrücklich **rausgibt**. **Nicht mehr anwenden.**
 
@@ -102,7 +104,7 @@ Die Regel hat dauerhaft **zwei Durchsetzungs-Wege**, und keiner ersetzt den ande
 
 ## A6 · Die Regel-Zeile im Volltext (= §5a des Kern-Verweises)
 
-Der geltende Wortlaut, wie er in `agents/_kernel.md` (Abschnitt „Arbeitsmodus") steht:
+Frühere Fassung dieser Regel-Zeile, wie sie im damaligen `agents/_kernel.md` (Abschnitt „Arbeitsmodus") stand, hier als Herleitung der Grenzfälle erhalten. **Der geltende Wortlaut steht in `AGENTS.md` (Abschnitt „Arbeitsmodus") und geht vor:**
 
 ```
 - **Der Router erzeugt nichts.** Anstoßen · überwachen · entscheiden · mit Hans sprechen
@@ -119,11 +121,11 @@ Der geltende Wortlaut, wie er in `agents/_kernel.md` (Abschnitt „Arbeitsmodus"
   Disziplin und, wo der Graph fährt, als Mechanik.
 ```
 
-> **Hinweis (SYS-PAPIERLAST-01):** Der oben zitierte Kern-Satz ist mit **K1/K2** der Papier-Hintergrund-Regel präzisiert — die **Spuren-Arbeit geht an einen Hintergrund-Helfer** (kleine, schnelle Modelle; laufend mitgezogen, nicht als Aufräum-Welle am Ende), Absichts-Sätze bleiben beim Router. **Geltender Wortlaut:** `agents/_kernel.md` (Arbeitsmodus) und `regeln/feedback_papier_hintergrund_kleine_modelle_2026-10-10_set-r-6.md`; **dieses Papier führt bewusst keine zweite Volltext-Kopie.**
+> **Hinweis (SYS-PAPIERLAST-01):** Der oben zitierte Kern-Satz ist mit **K1/K2** der Papier-Hintergrund-Regel präzisiert — die **Spuren-Arbeit geht an einen Hintergrund-Helfer** (kleine, schnelle Modelle; laufend mitgezogen, nicht als Aufräum-Welle am Ende), Absichts-Sätze bleiben beim Router. **Geltender Wortlaut:** `AGENTS.md` (Arbeitsmodus) und `regeln/bei-modell-runner-und-pruefer-wahl/feedback_papier_hintergrund_kleine_modelle_2026-10-10.md`; **dieses Papier führt bewusst keine zweite Volltext-Kopie.**
 
 **Warum der Satz „Werkzeuge bedienen ist Anstoßen" drinsteht:** genau daran ist die Fassung von 2026-06 zerbrochen (A3). Ohne ihn verbietet die Regel dem Router, den Abschluss zu fahren.
 
-**Warum „jede mit ihrem Grund im Text" drinsteht:** ohne diesen Halbsatz erbt die Regel zwei Ausnahmen, deren Berechtigung niemand mehr nachprüfen kann — und produziert damit genau das Muster, das sie an anderer Stelle als Fehler benennt.
+**Warum „jede mit ihrem Grund im Text" drinsteht** (bezieht sich auf die frühere Fassung oben; der heutige Wortlaut in `AGENTS.md` „Arbeitsmodus“ führt diese Ausnahmen nicht mehr): ohne diesen Halbsatz erbt die Regel zwei Ausnahmen, deren Berechtigung niemand mehr nachprüfen kann — und produziert damit genau das Muster, das sie an anderer Stelle als Fehler benennt.
 
 ## A7 · Keine Set-Ausnahme
 
@@ -138,7 +140,7 @@ Der geltende Wortlaut, wie er in `agents/_kernel.md` (Abschnitt „Arbeitsmodus"
 | Quelle | Warum | Kanonisch heute |
 |---|---|---|
 | Neutraler Kernel (Rollen-Index + No-Go-Vertrag) | Rollen, Sets, harte Verbote | `AGENTS.md` |
-| Disziplin-Kern (P0/P1) | Verhaltens-Pflichten, zwei-Ebenen-Sprache | `agents/_kernel.md` — **die einzige editierbare Substanz-Quelle** (`:3`), harness-neutral |
+| Disziplin-Kern (P0/P1) | Verhaltens-Pflichten, zwei-Ebenen-Sprache | `AGENTS.md` — **die einzige editierbare Substanz-Quelle**, harness-neutral |
 | Bau-Regeln vor Code-Write | Brief-Pflicht, Ein-Werkzeug, Symmetrie | `agents/_subagent_briefing_reminder.md` |
 | Dieser Router-Vertrag | die Regel aus Teil A + die neutralen Pflichten selbst | (dieses Doc) |
 
@@ -151,7 +153,7 @@ Der geltende Wortlaut, wie er in `agents/_kernel.md` (Abschnitt „Arbeitsmodus"
 
 ## B3 · Was der Router FRAGEN muss
 
-- **Go-Linie.** Go-Linie: maßgeblich ist der Kern (`agents/_kernel.md`, P0 „Go nur am echten Halt"): gebaut wird ohne vorherige Frage, sobald der Plan geprüft ist und kein Halt der Halte-Liste offen ist. Also: Plan → Prüfen → Bauen.
+- **Go-Linie.** Go-Linie: maßgeblich ist der Kern (`AGENTS.md`, P0 „Go nur am echten Halt"): gebaut wird ohne vorherige Frage, sobald der Plan geprüft ist und kein Halt der Halte-Liste offen ist. Also: Plan → Prüfen → Bauen.
 - Bei **Mehrdeutigkeit fragen** (Hauptchat-Text + Empfehlung), nicht raten.
 - Hans' Wort ist **Hypothese, nicht automatisch Direktive** — erst gegen Code/Empirie prüfen, belegt widersprechen; ohne Beleg kein Einwand.
 
@@ -163,7 +165,7 @@ Der geltende Wortlaut, wie er in `agents/_kernel.md` (Abschnitt „Arbeitsmodus"
 
 ## B5 · Enforcement-Pflichten (harness-übergreifend)
 
-- Vor einem Schreib-/riskanten Akt prüft der **neutrale Prüfer** (Kern `scripts/hooks/checks/`), wo die Runtime einen harten Vor-Hook hat: Claude (PreToolUse: `mainfolder_protect_block`, `stash_block`, `einordnung_waechter`, `popup_block`, `helferstart_erinnerung` in `.claude/settings.json`), OpenCode (`.opencode/plugins/ks_gate_hook.js`), Pi (`.pi/extensions/ks_gate.js`), Codex (`.codex/hooks.json`, nach Landkarte nur teilweise hart). Secret-Datei- und Schrumpf-Schutz: Pull-Request-Job `ks-gate`. Kern-Budget `AGENTS.md`: zusätzlich lokal `scripts/githooks/commit-msg`. Persona-Schutz und Claim-Gate gibt es nicht mehr.
+- Vor einem Schreib-/riskanten Akt prüft der **neutrale Prüfer** (Kern `scripts/hooks/checks/`), wo die Runtime einen harten Vor-Hook hat: Claude (PreToolUse: `mainfolder_protect_block`, `stash_block`, `einordnung_waechter`, `popup_block`, `helferstart_erinnerung` in `.claude/settings.json`), OpenCode (`.opencode/plugins/ks_gate_hook/index.js`), Pi (`.pi/extensions/ks_gate.js`), Codex (`.codex/hooks.json`, nach Landkarte nur teilweise hart). Secret-Datei- und Schrumpf-Schutz: Pull-Request-Job `ks-gate`. Kern-Budget `AGENTS.md`: zusätzlich lokal `scripts/githooks/commit-msg`. Persona-Schutz und Claim-Gate gibt es nicht mehr.
 - **Wo die Runtime keinen harten Vor-Hook bietet** (siehe [CLI-Landkarte](./REFERENZ_SYS-NEUTRAL-01_CLI-Landkarte.md)), gilt: read-only ODER der Pull-Request-Job `ks-gate` fängt den Stand. **Es gibt keinen lokalen Commit-Backstop mehr**: ein Commit ohne harten Vor-Hook ist lokal ungeprüft (Schutzlücke bis zum Pull-Request).
 - Ein Router-Modell, das die KS-Disziplin **nicht stabil hält**, bleibt Sub/Reviewer, wird nicht Router (Vertrauensstufen: lesen → planen → klein bauen → review → Router).
 

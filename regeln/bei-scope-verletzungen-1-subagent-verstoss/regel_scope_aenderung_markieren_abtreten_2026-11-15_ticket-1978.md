@@ -1,6 +1,6 @@
 ---
 name: Scope-Änderung — markieren, Werte, Übernahme und Abtretung
-description: "[P0] Das Set entscheidet Scope-Änderungen und macht sie sichtbar; Hans' Wort gilt sofort. Pflichten (melden, markieren), die drei Werte rein/verworfen/geparkt, Übernahme und Abtretungs-Abwägung."
+description: "[P0] Das Set entscheidet Scope-Änderungen und macht sie sichtbar; Hans' Wort gilt sofort. Pflicht (melden, markieren), Werte rein/verworfen/geparkt, Abtretung."
 type: regel
 lagen:
   - Bei Scope-Verletzungen / >1 Subagent-Verstoß
@@ -31,7 +31,7 @@ Gilt für Konzepte, Baupläne, Wellen-Zuschnitte und Ticket-Schnitte gleicherma�
 
 **`verworfen`** — fällt weg und kommt **nicht** wieder. Felder: was · Grund.
 
-**`geparkt`** — bleibt Arbeit, nur nicht jetzt. Dieser Wert löst die Park-Regel des Kerns aus (`AGENTS.md`, Abschnitt „Fund-Triage und Parken"); damit gilt deren voller Feld-Satz — Grund · Nutzen · Risiko-wenn-nicht · Trigger · Messweg des Triggers · Review-Datum (`AGENTS.md:48`). Das Review-Datum ist kein Gefühlswert: Der Abstand kommt aus dem Tempo-Werkzeug (`python scripts/tempo_ableitung.py datum --von <Park-Tag>` schlägt es vor, `pruefen --datum <Datum>` prüft ein genanntes); Regeltext nennt dafür keine feste Zahl.
+**`geparkt`** — bleibt Arbeit, nur nicht jetzt. Dieser Wert löst die Park-Regel des Kerns aus (`AGENTS.md`, Abschnitt „Fund-Triage und Parken"); damit gilt deren voller Feld-Satz — Grund · Nutzen · Risiko-wenn-nicht · Trigger · Messweg des Triggers · Review-Datum (`AGENTS.md` §„Fund-Triage und Parken“). Das Review-Datum ist kein Gefühlswert: Der Abstand kommt aus dem Tempo-Werkzeug (`python scripts/tempo_ableitung.py datum --von <Park-Tag>` schlägt es vor, `pruefen --datum <Datum>` prüft ein genanntes); Regeltext nennt dafür keine feste Zahl.
 
 **Die Pflicht, die dieser Wert erzeugt: ein Park-Artefakt.** Entweder ein **eigenes Ticket** oder eine **benannte Welle in einer bestehenden Initiative**. Nur im Chat oder nur in einer Zusammenfassung geparkt gibt es nicht.
 
@@ -70,5 +70,5 @@ Die Regel gilt für **alle Sitzungen** gleich. Die vier Punkte fangen die häufi
 Die Rangfolge der vier Ursachen ist vermutet, nicht gemessen — läuft eine Frage im Betrieb leer, wird sie gestrichen.
 
 **Herkunft (ungeprüfte Praxis, 2026-11-15):** Datum aus dem Dateinamen; erste Aufnahme unter diesem Namen `afcc2b36e0` (2026-11-15).
-Abgelöst am 2026-12-01, Grund: Kern `AGENTS.md:48` (Park-Felder einschließlich „Messweg des Triggers“), alter Wortlaut: „damit gilt deren voller Feld-Satz — Grund · Nutzen · Risiko-wenn-nicht · Trigger · Review-Datum.“ · „Die übrigen vier Park-Felder (Grund · Nutzen · Risiko-wenn-nicht · Review-Datum) stehen **im Artefakt**“.
+Abgelöst am 2026-12-01, Grund: Kern `AGENTS.md:48 @ 85375dc621` (Park-Felder einschließlich „Messweg des Triggers“), alter Wortlaut: „damit gilt deren voller Feld-Satz — Grund · Nutzen · Risiko-wenn-nicht · Trigger · Review-Datum.“ · „Die übrigen vier Park-Felder (Grund · Nutzen · Risiko-wenn-nicht · Review-Datum) stehen **im Artefakt**“.
 Abgelöst am 2026-12-01, Grund: Eine „benannte Ausnahmen-Liste“ der Sperren gibt es im Repo nicht (`grep -rn "Ausnahmen-Liste" regeln scripts/hooks AGENTS.md` ohne Archiv: 0 Treffer), gesperrt ist, was Kern oder Werkzeug sperren (`AGENTS.md`, „Weitere P0-Regeln“); alter Wortlaut: „Gesperrt ist nur, was eine Sperre der benannten Ausnahmen-Liste hält; es gibt keinen Gebiets- oder Initiativen-Besitz.“

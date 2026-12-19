@@ -7,7 +7,7 @@ maschinell geprüft: ""
 # Vorlage — Plan-Form (zwei Kopier-Gerüste: Hauptplan · Wellen-Bauplan)
 
 > Die **eine Kopier-Quelle** für neue Pläne. Der Vertrag (Namen, Reihenfolge, Zell-Disziplin) steht in `regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md` §Plan-Form; diese Datei trägt nur die Gerüste und die Zeichen-Liste.
-> Durchsetzung: `scripts/papier_check.py` Check D (Hans-Übersicht, Vision-Anker; neue Papiere: Ziel-Karte und `**Ticket:**`) · Docwacht `scripts/docwacht_bauplan_waechter.py` R2/R3/R4/R5b/R5c/R6/R7/R8/R9/R13 (R8: Abweichung zwischen Hauptplan-Zeile und Wellen-Bauplan, nur Hinweis ohne Halt; Geltung am Ticket) · `scripts/hygiene_checks.py` Check 24 · beim Landen `ticket_sitzung.py landen` (Docwacht und `papier_check --gate`).
+> Durchsetzung: `scripts/papier_check.py` Check D (Hans-Übersicht, Vision-Anker; neue Papiere: Ziel-Karte und `**Ticket:**`) · Docwacht `scripts/docwacht_bauplan_waechter.py` R2/R3/R4/R5b/R5c/R6/R7/R8/R9/R13/R16 (R8: Abweichung zwischen Hauptplan-Zeile und Wellen-Bauplan, nur Hinweis ohne Halt; Geltung am Ticket) · `scripts/hygiene_checks.py` Check 24 · beim Landen `ticket_sitzung.py landen` (Docwacht und `papier_check --gate`).
 > **Bearbeiter** nennt das Set, das gerade daran arbeitet, keinen Besitzer; Übernahme folgt `regeln/bei-scope-verletzungen-1-subagent-verstoss/regel_scope_aenderung_markieren_abtreten_2026-11-15_ticket-1978.md` §3.
 > **Werkzeug-Stand:** `gate_vorflug.py skelett --doc-typ hauptplan|wellenbauplan` liefert die zwei Gerüste (`bauplan` bleibt der Hauptplan-Alias); der Wellen-Bauplan verlangt `--hauptplan <Pfad>`. Platzhalter müssen vor dem Landen ausgefüllt werden.
 > **Verweise** in Ebene B: `<symbol>() in <datei> @ <commit>`, Zeile nur Zusatz (§Verweisform in `regel_plan_doc_ablage_namen_schichten`).
@@ -94,6 +94,10 @@ Welches Gerüst: **Hauptplan** je Initiative (immer, die einzige Quelle; Konzept
 **Vorhandenes — prüfe, ob es taugt:** <Fundstellen in Verweisform oder „keins gefunden“>; der Bauer nutzt, verbessert oder baut neu und begründet jede dieser Wahlen im Feld `bericht`, nicht nur den Neubau; ein begründetes „taugt nicht“ geht in die Fund-Triage A–D.
 **Bauweise vorgegeben (Auftrag/Router):** ja: <welche> | nein
 
+#### <Klartext-Name> (W-X-1)
+
+**Passt in eine Sitzung:** <ja/nein, Grund; bei nein Teilung oder Begründung>
+
 ← Technik zu offenen kleinen Wellen: Dateien/Pfade · Abhängigkeiten · Reißleine · 1-Zeilen-Laiennotiz je Welle. Bei substanzieller Plan-Arbeit Kontra (`WFB-KONTRA-01`), Treue-Prüfung (`WFB-TREUE-01`) und Plan-Gegencheck (`WFB-PLAN-01`). Prüf-Ergebnisse stehen am Ticket; `## Fremdlösung` bleibt eigener Abschnitt (Form: `regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md`, `## Prüfspur am Ticket`).
 ```
 
@@ -166,6 +170,10 @@ Gültig nur, wenn der Hauptplan die volle Pflichtform trägt (Ziel-Karte, Vision
 **Vorhandenes — prüfe, ob es taugt:** <Fundstellen in Verweisform oder „keins gefunden“>; der Bauer nutzt, verbessert oder baut neu und begründet jede dieser Wahlen im Feld `bericht`, nicht nur den Neubau; ein begründetes „taugt nicht“ geht in die Fund-Triage A–D.
 **Bauweise vorgegeben (Auftrag/Router):** ja: <welche> | nein
 
+#### <Klartext-Name> (W-X-1)
+
+**Passt in eine Sitzung:** <ja/nein, Grund; bei nein Teilung oder Begründung>
+
 ← Prüf-Ergebnisse stehen am Ticket; `## Fremdlösung` bleibt eigener Abschnitt.
 ```
 
@@ -196,6 +204,7 @@ Gültig nur, wenn der Hauptplan die volle Pflichtform trägt (Ziel-Karte, Vision
 - **Spalten:** `Welle · Was sie tut (in einfach) · notwendigkeit · Status`; optional `Hängt ab von` rechts nach `Status`. Keine weiteren Spalten ohne Regel-Deckung.
 - **Welle-Zelle:** Klartext-Name, Kennung in Klammern. Hat die Welle einen eigenen Wellen-Bauplan, steht in der Klammer die exakte Kennung **und** der Link (`(W-X-2, [Wellen-Bauplan](…))`) — ein Link-Dateiname allein trägt keine Kennung, und die Abhak-Funktion liest die Kennung. Offene Entscheidungen stehen kurz nummeriert unter „Bei Dir", nicht in der Tabelle.
 - **`notwendigkeit`** klein, ohne Doppelpunkt (Kernel-Vokabel `SYS-TRIAGE-01`): `muss` → bauen · `soll` → parken mit Trigger (Park-Form) · `kann` → verworfen, nur mit klarem Trigger geparkt · `—` = kein Bau-Bestandteil.
+- **Größe je Etappe (Ebene B):** je Etappe die Größenprüfung „passt in eine Sitzung“ als Zeile `**Passt in eine Sitzung:** ja/nein, Grund`; bei „nein“ steht dort die Teilung oder die begründete Mehrsitzungs-Größe, das Maß ist ⚠ BAUCH und wird offen ausgewiesen. *Grund:* Hans sieht die Größe, bevor das Ticket startet.
 - **Zell-Disziplin:** eine Zelle trägt ein Label oder einen Marker — kein Absatz, keine Wellen-Historie, kein Ablauf, kein Datum (Ausnahme: das `Review` im Park-Marker). Historie gehört in git und den PR-Text oder in Ebene B.
 - **Hans-Spalte:** ein Satz Laien-Sprache, kein Variablen-Name, kein Code-Pfad, kein Tech-Vokabular ohne Übersetzung (Mess-Stab: versteht ein Drehbuchautor ohne Code-Kenntnis das?).
 - **Maße:** Kopfzeile höchstens 250 sichtbare Zeichen (Hinweis, kein Stopp) · Als Nächstes und Zuletzt geändert höchstens 3 kurze Zeilen · Bei Dir ausgenommen: je offener Entscheidung eine kurze nummerierte Zeile, ohne feste Zeilenzahl · Zelle = ein Satz.

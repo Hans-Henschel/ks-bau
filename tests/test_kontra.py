@@ -27,6 +27,53 @@ from pathlib import Path
 
 import pytest
 
+
+@pytest.mark.parametrize("art,roh,erwartet", [
+    ("treue", "Eine auswertbare Antwort ohne Verdikt", "BEFUND"),
+    ("kontra", "## KONTRA-BEFUND\nBauteil A -> streichen - Beleg: scripts/a.py:10", "BEFUND"),
+    ("kontra", "Bauteil A -> streichen - Beleg: scripts/a.py:10", "UNPARSBAR"),
+    ("kontra", "", "UNPARSBAR"),
+    ("treue", "  ", "UNPARSBAR"),
+])
+def test_kontra_lauf_haengt_pruef_urteil_an(monkeypatch, art, roh, erwartet):
+    # Echter Kindprozess-Anhaengeweg, nur Langfuse-Netzgrenze ersetzt.
+    import gegencheck as gc
+    import spuren_backend as sb
+    meta = {"pruefung_id": "p", "pruef_platz": "0", "pruef_versuch": "1",
+            "pruef_art": art}
+    run = {"id": "o", "extra": {"metadata": meta}}
+    monkeypatch.setattr(sb, "huellen_zu_pruefung", lambda *a, **k: [run])
+    posts = []
+    monkeypatch.setattr(sb, "urteil_anhaengen", lambda *a, **k: posts.append((a, k)))
+    f = {"pruef_platz": "0", "pruef_versuch": "1", "adapter_exit": 0,
+         "returncode": 0, "verdict": None, "run_status": "ok", "raw_output": roh}
+    gc._urteil_anhaengen_mit([f], [], "p")
+    assert len(posts) == 1
+    assert posts[0][0][1] == erwartet
+    if erwartet == "BEFUND":
+        assert "befundzeilen=" in posts[0][0][2]
+
+
+@pytest.mark.parametrize("grund,erwartet", [
+    ("opencode_unbekanntes_ereignis", "BEFUND"),
+    ("kontingent_erschoepft", "LAUF-FEHLER"),
+])
+def test_treue_adapter_ende_schreibt_genau_ein_format_urteil(monkeypatch, grund, erwartet):
+    # E3: vorhandenes ist_auswertbar gilt auch beim benannten Adapter-Ende.
+    import gegencheck as gc
+    import spuren_backend as sb
+    run = {"id": "o", "extra": {"metadata": {
+        "pruefung_id": "p", "pruef_platz": "0", "pruef_versuch": "1",
+        "pruef_art": "treue"}}}
+    monkeypatch.setattr(sb, "huellen_zu_pruefung", lambda *a, **k: [run])
+    posts = []
+    monkeypatch.setattr(sb, "urteil_anhaengen", lambda *a, **k: posts.append(a))
+    f = _adapter_ende(grund=grund, pruef_platz="0", pruef_versuch="1")
+    gc._urteil_anhaengen_mit([f], [], "p")
+    assert len(posts) == 1
+    assert posts[0][1] == erwartet
+
+
 _REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO))
 sys.path.insert(0, str(_REPO / "scripts"))
@@ -35,6 +82,14 @@ import kontra  # noqa: E402
 from _ort_hilfe import wurzeln as _ort_wurzeln  # noqa: E402
 
 _REL_VORHABEN = _ort_wurzeln.REL_VORHABEN
+
+
+@pytest.fixture(autouse=True)
+def _gate_loader_boundary(monkeypatch):
+    # This file replaces subprocess.run/Popen to drive the motor; the real Node
+    # loader belongs to test_oc_gate_v2.py (and the real-host live test).
+    import cli_adapter as ca
+    monkeypatch.setattr(ca, "_opencode_v2_gate", lambda: (_REPO / ".opencode/plugins/ks_gate_hook").resolve())
 
 
 def test_w5a_schablonen_fassung_im_befehl():
@@ -720,18 +775,22 @@ def _papier_motor_naht(monkeypatch, tmp_path, version="1.19.0"):
         return [argv[i + 1] for i, token in enumerate(argv) if token == flag]
 
     def spawn(argv, prompt_text, timeout, **kwargs):
-        ws = Path(values(argv, "--dir")[0])
-        assert Path(kwargs["cwd"]) == ws
+        ws = Path(kwargs["cwd"])
+        assert "--dir" not in argv
+        assert "--standalone" in argv
         assert values(argv, "--agent") == ["ks-pruefer"] and "--pure" not in argv
         assert gc._git_baum_von(ws, runner=original_run) is None
         overlay = json.loads(kwargs["extra_env"][ca.DIENST_SPERRE_ENV])
         rights = overlay["permission"]
         assert rights == overlay["agent"]["ks-pruefer"]["permission"]
         assert rights["*"] == "deny" and rights["read"]["*"] == "deny"
-        allowed = {str(p.relative_to(p.anchor)) for p in ws.glob("*.md")}
+        allowed = {p.relative_to(ws).as_posix() for p in ws.glob("*.md")}
         assert len(allowed) == 2 and set(rights["read"]) == {"*"} | allowed
         assert all(rights["read"][p] == "allow" for p in allowed)
-        assert any(p.endswith("/ks_gate_hook.js") for p in overlay["plugin"])
+        assert overlay["plugins"] == [str((_REPO / '.opencode/plugins' / name).resolve()) for name in (
+            'ks_gate_hook', 'ks_disziplin_reminder', 'ks_kontext_melder',
+            'ks_wieder', 'ks_session_title', 'ks_bericht')]
+        assert "plugin" not in overlay
         assert not any(p.read_text(encoding="utf-8") in prompt_text for p in ws.glob("*.md"))
         spawned.append((list(argv), str(ws)))
         return raw, "", 0
@@ -1429,3 +1488,19 @@ def test_ort_plan_doc_und_konzept_kommen_aus_papier_root(monkeypatch, tmp_path):
         rc = kontra.run(args)
     assert rc == 1, err.getvalue()
     assert gesehen == [[str(plan.resolve())]], err.getvalue()
+
+
+def test_bauer_pflichtfrage_rechnerlast_zeit_neben_angemessener_weg():
+    schablone = "Rolle\n\nSuchauftrag: {{SUCHAUFTRAG}}\n"
+    for auftrag in (None, "eigener Suchauftrag"):
+        prompt = kontra.baue_prompt(schablone, [("p.md", "x")], auftrag)
+        assert kontra.PFLICHTFRAGE_RECHNERLAST_ZEIT in prompt
+        assert prompt.index(kontra.PFLICHTFRAGE_ANGEMESSENER_WEG) < prompt.index(
+            kontra.PFLICHTFRAGE_RECHNERLAST_ZEIT)
+    echt = kontra.SCHABLONE_PATH.read_text(encoding="utf-8")
+    assert kontra.PFLICHTFRAGE_RECHNERLAST_ZEIT in kontra.baue_prompt(echt, [("p.md", "x")])
+    text = " ".join(kontra.PFLICHTFRAGE_RECHNERLAST_ZEIT.split())
+    for wort in ("## Pflichtfrage: Rechnerlast und Zeit", "keine neue Messung",
+                 "keine Grenzwert-Prüfung", "leichteren Weg konkret nennt",
+                 "Ziel dabei gleich erreicht", "Bauteil -> streichen"):
+        assert wort in text, wort

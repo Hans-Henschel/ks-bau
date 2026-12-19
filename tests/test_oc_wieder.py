@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Tests fuer SYS-DELEGATOR-START-01 W-WIEDEREINSTIEG-1 Etappe E5 — OpenCode-Wieder-Plugin.
 
-Laedt `.opencode/plugins/ks_wieder.js` mit `node` und treibt die Hooks mit gestellten
+Laedt `.opencode/plugins/ks_wieder/index.js` mit `node` und treibt die Hooks mit gestellten
 Eingaben. Das Ticket-Skript wird ueber die Naht `KS_WIEDER_SKRIPT` durch ein Ersatz-
 Skript ersetzt (kein `gh` noetig); die Zeitgrenze kommt aus `KS_WIEDER_TIMEOUT_MS`.
 Das Ersatz-Skript liest seinen Modus aus `modus.txt` neben sich, zaehlt jeden Aufruf
@@ -26,7 +26,7 @@ import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.normpath(os.path.join(HERE, ".."))
-PLUGIN = os.path.join(REPO_ROOT, ".opencode", "plugins", "ks_wieder.js")
+PLUGIN = os.path.join(REPO_ROOT, ".opencode", "plugins", "ks_wieder", "index.js")
 
 NODE = shutil.which("node")
 require_node = pytest.mark.skipif(NODE is None, reason="node nicht im PATH")
@@ -67,7 +67,9 @@ else:
 
 TREIBER = r"""
 const pluginUrl = "file:///" + process.argv[2].replace(/\\/g, "/");
-const { KsWieder } = await import(pluginUrl);
+const { default: plugin } = await import(pluginUrl);
+const { fixtureFactory } = await import(process.env.KS_TEST_V2_FIXTURE);
+const KsWieder = fixtureFactory(plugin);
 const fs = await import("node:fs");
 
 const WERK = process.argv[3];   // Ordner mit Ersatz-Skript, modus.txt, aufrufe.log
@@ -380,6 +382,7 @@ def _treiber_lauf(tmp_path):
     driver = tmp_path / "driver.mjs"
     driver.write_text(TREIBER, encoding="utf-8")
     env = dict(os.environ, KS_WIEDER_SKRIPT=str(werk / "ersatz.py"))
+    env['KS_TEST_V2_FIXTURE'] = __import__('pathlib').Path(REPO_ROOT, 'tests/oc_v2_fixture.mjs').as_uri()
     # Der Test-Prozess selbst kann eine KS-Untersitzung sein — Ausgangszustand frei.
     env.pop("KS_OC_SITZUNG_ART", None)
     env.pop("KS_SELBSTLAUF_STILL", None)
@@ -494,9 +497,9 @@ def test_node_check_plugin():
 def test_plugin_form_und_verbote():
     with open(PLUGIN, encoding="utf-8") as fh:
         src = fh.read()
-    for pflicht in ("experimental.chat.system.transform", "output.system.push",
+    for pflicht in ('ctx.session.hook("context"', "output.system.push",
                     "wieder", "--kurz", "windowsHide", "KS_SELBSTLAUF_STILL",
-                    "KS_OC_SITZUNG_ART", "session.compacted"):
+                    "KS_OC_SITZUNG_ART", "session.compaction.ended"):
         assert pflicht in src, "Pflicht-Baustein fehlt im Plugin: %r" % pflicht
     assert "providers(" not in src, "Plugin darf client.config.providers() nie aufrufen"
     assert "console." not in src, "Plugin darf im Normalbetrieb nichts loggen"

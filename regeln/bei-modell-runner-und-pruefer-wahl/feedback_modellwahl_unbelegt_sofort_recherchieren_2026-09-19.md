@@ -1,6 +1,6 @@
 ---
 name: feedback_modellwahl_unbelegt_sofort_recherchieren
-description: Trifft ein Set/Router ein Modell ohne belegten Hersteller (laute Meldung „Modell(e) ohne belegten Hersteller“), wird im selben Zug recherchiert und mit Quelle in HERSTELLER_BELEGT eingetragen — kein stiller Dauer-Ausschluss.
+description: "Meldet das System ein Modell ohne belegten Hersteller, wird sofort recherchiert und mit Quelle in HERSTELLER_BELEGT eingetragen — kein stiller Ausschluss."
 metadata:
   type: feedback
 lagen:
@@ -11,7 +11,7 @@ maschinell geprüft: ""
 
 **[P1] Unbelegtes Modell → im selben Zug recherchieren + mit Quelle eintragen.**
 
-Trifft ein Set oder der Router ein Modell, dessen Hersteller-Haus nicht belegt ist, meldet die Auswahl-Maschine das bereits **laut** — sie fällt nicht still aus. Die Regel schließt die Handlungs-Lücke danach: Wer die Meldung sieht, lässt **sofort** das Hersteller-Haus recherchieren (die Recherche geht an einen Helfer, Kern `AGENTS.md:80`) und trägt es **mit Quelle** in `model_registry.HERSTELLER_BELEGT` ein (die `regeln/`- bzw. Quellen-Konvention wie bei jedem bestehenden Eintrag). Nicht auf „später" schieben — sonst bleibt das Modell Lauf für Lauf draußen: ein **stiller Dauer-Ausschluss** trotz lauter Meldung. Der Eintrag in `HERSTELLER_BELEGT` (`scripts/model_registry.py:140`) ist eine Skript-Änderung und geht wie die Recherche an einen Helfer (Kern `AGENTS.md:80`).
+Trifft ein Set oder der Router ein Modell, dessen Hersteller-Haus nicht belegt ist, meldet die Auswahl-Maschine das bereits **laut** — sie fällt nicht still aus. Die Regel schließt die Handlungs-Lücke danach: Wer die Meldung sieht, lässt **sofort** das Hersteller-Haus recherchieren (die Recherche geht an einen Helfer, Kern `AGENTS.md` §„Der Router erzeugt nichts“) und trägt es **mit Quelle** in `model_registry.HERSTELLER_BELEGT` ein (die `regeln/`- bzw. Quellen-Konvention wie bei jedem bestehenden Eintrag). Nicht auf „später" schieben — sonst bleibt das Modell Lauf für Lauf draußen: ein **stiller Dauer-Ausschluss** trotz lauter Meldung. Der Eintrag in `HERSTELLER_BELEGT` (`scripts/model_registry.py:140`) ist eine Skript-Änderung und geht wie die Recherche an einen Helfer (Kern `AGENTS.md` §„Der Router erzeugt nichts“).
 
 **Warum:** Eine reine Empfehlung verhallt — die Prüfer-Ausfall-Akte belegt am 2026-08-15, dass Ausschluss-Empfehlungen aus drei Sets die Auswahl nicht erreichten (`docs/befunde/MEMO_Pruefer-Ausfaelle.md:461/:462`). Deshalb hängt die Regel an einem **konkreten Auslöser** statt an gutem Willen.
 
@@ -36,4 +36,4 @@ Verweis auf eine archivierte Regel (c), aus dem Regelteil hierher verschoben (W7
 Abgelöst am 2026-12-02 (W8), Grund: Die HINWEISE in `scripts/eskalation.py:880` und `scripts/gegencheck.py:887` tragen den Text „Modell(e) ohne belegten Hersteller“; der Text „RECHERCHE NOETIG“ steht nur in `recherche_meldung` (`scripts/model_registry.py:671`, von keinem Skript aufgerufen), `grep -rn "RECHERCHE-NOETIG" scripts` ist leer; alter Wortlaut (description): „(lauter RECHERCHE-NOETIG-HINWEIS)“
 Abgelöst am 2026-12-02 (W8), Grund: `docs/befunde/MEMO_Pruefer-Ausfaelle.md:461` nennt zwei Sets, `:462` „Ausschluss-Empfehlungen aus drei Sets erreichen die Auswahl nicht“ (Stand 2026-08-15); von Aufnahme-Hinweisen und „nie“ steht dort nichts; alter Wortlaut: „Eine reine Empfehlung verhallt — die Prüfer-Ausfall-Akte belegt dreifach, dass Ausschluss-/Aufnahme-Hinweise aus mehreren Sets die Auswahl nie erreichten (`docs/befunde/MEMO_Pruefer-Ausfaelle.md:461/:462`).“
 Abgelöst am 2026-12-02 (W8), Grund: Fundstellen verrutscht (`sed -n 880p scripts/eskalation.py` und `sed -n 887p scripts/gegencheck.py` zeigen die `melder`-Aufrufe der HINWEISE; `:741` und `:878` zeigen andere Zeilen); alter Wortlaut: „gefeuert an `scripts/eskalation.py:741` (Bauer-Weg) und `scripts/gegencheck.py:878` (Prüfer-Weg, Sammel-HINWEIS).“
-Zusatz am 2026-12-02 (W8), Grund: „trägt es ein“ nannte keinen Täter (Kern `AGENTS.md:80`) und die Aufrufbeziehung von `recherche_meldung` war nicht belegt; zwei Ergänzungen, kein Satz ersetzt.
+Zusatz am 2026-12-02 (W8), Grund: „trägt es ein“ nannte keinen Täter (Kern `AGENTS.md` §„Der Router erzeugt nichts“) und die Aufrufbeziehung von `recherche_meldung` war nicht belegt; zwei Ergänzungen, kein Satz ersetzt.

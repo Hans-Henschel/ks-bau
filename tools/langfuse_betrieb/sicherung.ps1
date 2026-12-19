@@ -1,7 +1,8 @@
-# Sicherung der Langfuse-Daten (Postgres, ClickHouse, MinIO) nach .\sicherungen\<Zeitstempel>\
+# Sicherung der Langfuse-Daten (Postgres, ClickHouse, MinIO) nach <Ablage>\<Zeitstempel>\ (Zeitplan: G:\Sicherungen\langfuse, woechentlich)
 # Aufruf:  pwsh -NoProfile -ExecutionPolicy Bypass -File sicherung.ps1 [-Projekt ks-langfuse] [-AufraeumenTage 0] [-AufbewahrenAnzahl 2] [-LangfuseDir <Ordner>] [-Ablage <Ordner>]
 # -LangfuseDir: Ordner mit docker-compose.yml und .env (Vorgabe %USERPROFILE%\tools\langfuse); Compose und Zugangsdaten bleiben dort.
 # -Ablage: Ziel der Staende (Vorgabe <LangfuseDir>\sicherungen).
+# ClickHouse (#4402): gepackt (zstd) per Wegwerf-Client ueber stdout (pwsh >= 7.4, `>` Bytes unveraendert) ins Ziel, ohne Mount, mit Log-Treiber none (kein json-log in der vhdx), ohne /tmp im Server-Container; Zeilenzahl-Pruefung je Tabelle vor dem Manifest.
 # MinIO: ein Archiv minio.tar.gz (rohes Volume, Wegwerf-Container) statt ~778.000 Einzeldateien.
 # NICHT unter Windows PowerShell 5.1 (powershell.exe): es stellt dem Text an Docker ein BOM voran -> sh Exit 127.
 # Liest keine .env. Passwoerter werden nur INNERHALB der Container aus deren Umgebung genommen.
@@ -57,25 +58,63 @@ try {
     Dc cp postgres:/tmp/pg.dump (Join-Path $Ziel "postgres.dump")
     InContainer postgres 'rm -f /tmp/pg.dump'
 
-    # 2) ClickHouse: je MergeTree-Tabelle der DB default ein Native-Export + Schema (SHOW CREATE)
-    InContainer clickhouse @'
-set -e
-rm -rf /tmp/chb; mkdir -p /tmp/chb
-CH="clickhouse-client --user $CLICKHOUSE_USER --password $CLICKHOUSE_PASSWORD"
-tabs=$($CH -q "SELECT name FROM system.tables WHERE database='default' AND engine LIKE '%MergeTree%' AND NOT is_temporary ORDER BY name")
-if [ -z "$tabs" ]; then echo "FEHLER: ClickHouse-Tabellenliste ist leer" >&2; exit 1; fi
-n=0
-for t in $tabs; do
-  $CH -q "SELECT * FROM default.\`$t\` FORMAT Native" > /tmp/chb/$t.native
-  $CH -q "SHOW CREATE TABLE default.\`$t\` FORMAT TSVRaw" > /tmp/chb/$t.sql
-  n=$((n+1))
-done
-c=$(ls /tmp/chb/*.native | wc -l)
-if [ "$c" -ne "$n" ]; then echo "FEHLER: $c Native-Dateien fuer $n Tabellen" >&2; exit 1; fi
-echo "ClickHouse: $n Tabellen exportiert"
-'@
-    Dc cp clickhouse:/tmp/chb (Join-Path $Ziel "clickhouse")
-    InContainer clickhouse 'rm -rf /tmp/chb'
+    # 2) ClickHouse (#4402 E2): je MergeTree-Tabelle der DB default ein gepackter Native-Export (zstd, Stufe 3) + Schema (SHOW CREATE).
+    #    Ein kurzlebiger Client-Container (compose run, KEIN Mount) schreibt `INTO OUTFILE '/dev/stdout' TRUNCATE COMPRESSION 'zstd'`
+    #    auf seinen Standardausgabe-Strom; pwsh >= 7.4 leitet die Bytes unveraendert per `>` in die Datei auf dem Ziel-Laufwerk.
+    #    Grund (Messung 2026-12-15): Schreiben ueber den Docker-Bind-Mount nach G: scheiterte sporadisch mit errno 12 (3 von 3 Handlaeufen);
+    #    der Weg ueber stdout lief dreimal hintereinander fehlerfrei (events_full, ca. 858 MB, 50 bis 60 s). Nichts landet in /tmp
+    #    des Server-Containers oder in der Docker-Platte (vhdx). Zugang: Umgebung des Compose-Dienstes, .env wird hier nie gelesen.
+    #    Pruefung im Lauf (roh gegen roh, ohne FINAL): count() vorher <= Zeilen der Datei <= count() nachher; sonst Abbruch, KEIN Manifest.
+    if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw "pwsh >= 7.4 noetig (unveraenderte Bytes bei Umleitung nativer Programme), gefunden: $($PSVersionTable.PSVersion)" }
+    # Log-Treiber none nur fuer diese Wegwerf-Laeufe (Compose-Override als Temp-Datei, Produktiv-Compose unveraendert): sonst legt Docker den
+    # stdout-Strom (Messung 2026-12-15: ca. 2,9 GB Spitze bei events_full) in /var/lib/docker/containers/.../*-json.log ab, also in die vhdx.
+    $ChOverride = Join-Path ([IO.Path]::GetTempPath()) "ks_langfuse_log_none_$PID.yml"
+    Set-Content -Encoding ASCII -LiteralPath $ChOverride -Value @("services:", "  clickhouse:", "    logging:", "      driver: none")
+    $ChCompose = @('-f', (Join-Path $Dir 'docker-compose.yml'), '-f', $ChOverride, '-p', $Projekt)
+    $ChDir = Join-Path $Ziel "clickhouse"
+    New-Item -ItemType Directory -Force -Path $ChDir | Out-Null
+    $chKopf = 'CH="clickhouse-client --host clickhouse --user $CLICKHOUSE_USER --password $CLICKHOUSE_PASSWORD"'
+    function ChSkript([string]$Befehl) { return ($chKopf + "`n" + $Befehl).Replace("`r`n", "`n") }
+    # kleine Textabfragen (nur lesend) ueber denselben Wegwerf-Client
+    function ChAbfrage([string]$Sql) {
+        $o = (ChSkript ('$CH -q "' + $Sql + '" </dev/null')) | & docker compose @ChCompose run --rm --no-deps -T --entrypoint sh clickhouse -c "tr -d '\r' | sh -s"
+        if ($LASTEXITCODE -ne 0) { throw "ClickHouse-Abfrage -> Exit $LASTEXITCODE : $Sql" }
+        return $o | Where-Object { $_ -ne '' }   # Aufrufer klammern mit @(...): ein Einzelwert wird sonst zur Zeichenkette und [0] liefert das erste Zeichen
+    }
+    $tabs = @(ChAbfrage "SELECT name FROM system.tables WHERE database='default' AND engine LIKE '%MergeTree%' AND NOT is_temporary ORDER BY name")
+    if ($tabs.Count -eq 0) { throw "FEHLER: ClickHouse-Tabellenliste ist leer" }
+    foreach ($tab in $tabs) {
+        if ($tab -notmatch '^[A-Za-z0-9_]+$') { throw "FEHLER: unerwarteter Tabellenname: $tab" }
+        $datei = Join-Path $ChDir "$tab.native.zst"
+        $vor = [long]@(ChAbfrage ('SELECT count() FROM default.\`' + $tab + '\`'))[0]
+        $exp = ChSkript ('$CH -q "SELECT * FROM default.\`' + $tab + '\` INTO OUTFILE ''/dev/stdout'' TRUNCATE COMPRESSION ''zstd'' LEVEL 3 FORMAT Native" </dev/null')
+        $exp | & docker compose @ChCompose run --rm --no-deps -T --entrypoint sh clickhouse -c "tr -d '\r' | sh -s" > $datei
+        if ($LASTEXITCODE -ne 0) { throw "ClickHouse-Export (Client-Container) $tab -> Exit $LASTEXITCODE (kein Manifest)" }
+        $sql = ChSkript ('$CH -q "SHOW CREATE TABLE default.\`' + $tab + '\` FORMAT TSVRaw" </dev/null')
+        $sql | & docker compose @ChCompose run --rm --no-deps -T --entrypoint sh clickhouse -c "tr -d '\r' | sh -s" > (Join-Path $ChDir "$tab.sql")
+        if ($LASTEXITCODE -ne 0) { throw "ClickHouse-Schema $tab -> Exit $LASTEXITCODE (kein Manifest)" }
+        $nach = [long]@(ChAbfrage ('SELECT count() FROM default.\`' + $tab + '\`'))[0]
+        # Datei lesen (Mount nur lesend): Zeilenzahl; leere Tabelle: Native liefert ohne Zeilen keine Struktur -> gueltiger zstd-Strom mit 0 Byte Inhalt (RawBLOB)
+        $lies = @'
+f="/in/__T__.native.zst"
+d=$(clickhouse-local -q "SELECT count() FROM file('$f', 'Native')" </dev/null 2>/dev/null || true)
+if [ -z "$d" ]; then
+  r=$(clickhouse-local -q "SELECT max(length(raw_blob)) FROM file('$f', 'RawBLOB')" </dev/null 2>/dev/null || true)
+  if [ "$r" = "0" ]; then d=0; fi
+fi
+echo "${d:-unlesbar}"
+'@.Replace('__T__', $tab).Replace("`r`n", "`n")
+        $dz = ($lies | & docker compose @ChCompose run --rm --no-deps -T -v "${ChDir}:/in:ro" --entrypoint sh clickhouse -c "tr -d '\r' | sh -s" | Select-Object -Last 1)
+        if ($LASTEXITCODE -ne 0) { throw "ClickHouse-Pruefung $tab -> Exit $LASTEXITCODE (kein Manifest)" }
+        if ($dz -notmatch '^\d+$' -or [long]$dz -lt $vor -or [long]$dz -gt $nach) {
+            throw "FEHLER: Zeilenzahl $tab : vorher=$vor Datei=$dz nachher=$nach (kein Manifest)"
+        }
+        Write-Host "ClickHouse ${tab}: vorher=$vor Datei=$dz nachher=$nach"
+    }
+    $nZst = @(Get-ChildItem -LiteralPath $ChDir -Filter *.native.zst).Count
+    if ($nZst -ne $tabs.Count) { throw "FEHLER: $nZst Dateien fuer $($tabs.Count) Tabellen" }
+    Write-Host "ClickHouse: $($tabs.Count) Tabellen exportiert"
+    Remove-Item -LiteralPath $ChOverride -Force -ErrorAction SilentlyContinue
 
     # 3) MinIO: rohes Volume als ein Archiv (Wegwerf-Container, Volume nur lesend), danach gzip-Pruefung
     if ($AlpineImage -match 'DIGEST_EINTRAGEN') { throw "AlpineImage ist nicht auf einen Digest gesetzt (Kopf von sicherung.ps1)." }
@@ -96,7 +135,7 @@ echo "ClickHouse: $n Tabellen exportiert"
     # Manifest (keine Geheimnisse)
     $imgs = (& docker compose -p $Projekt images --format json | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) { throw "docker compose images -> Exit $LASTEXITCODE" }
-    @("zeit=$(Get-Date -Format s)", "projekt=$Projekt", "langfuse=v4.62.0 (Digest-Pin im Compose)", "minio=minio.tar.gz (rohes Volume-Archiv; Ruecksicherung braucht denselben MinIO-Release, Digest siehe compose images)", $imgs) | Set-Content -Encoding UTF8 (Join-Path $Ziel "manifest.txt")
+    @("zeit=$(Get-Date -Format s)", "projekt=$Projekt", "langfuse=v4.62.0 (Digest-Pin im Compose)", "clickhouse=Native+zstd (clientseitig, ohne Zwischenablage im Container; *.native.zst + *.sql)", "minio=minio.tar.gz (rohes Volume-Archiv; Ruecksicherung braucht denselben MinIO-Release, Digest siehe compose images)", $imgs) | Set-Content -Encoding UTF8 (Join-Path $Ziel "manifest.txt")
     $mb = [math]::Round(((Get-ChildItem $Ziel -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB, 2)
     Write-Host "Sicherung fertig: $Ziel ($mb MB)"
     Protokoll "Groesse: $mb MB"
@@ -116,6 +155,7 @@ echo "ClickHouse: $n Tabellen exportiert"
     Protokoll "Ende: OK"
     exit 0
 } catch {
+    if ($ChOverride) { Remove-Item -LiteralPath $ChOverride -Force -ErrorAction SilentlyContinue }
     $m = $_.Exception.Message
     [Console]::Error.WriteLine("FEHLER: $m")
     try { Protokoll "Ende: FEHLER: $m" } catch { [Console]::Error.WriteLine("Protokoll nicht schreibbar: $($_.Exception.Message)") }

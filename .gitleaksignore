@@ -12,3 +12,4 @@ e3168c75b98d8d1ac079c6192b4fb98531347ef2:tests/test_graph_steuer_profil.py:gener
 tests/fixtures/zaehlung_tickets.json:generic-api-key:118
 # 2026-11-08 ticket-1009 / W-ABBAU-11: Fund in tests/test_docwacht_bw5_verdrahtung.py:37 ist ein Testwert, kein Schluessel; Hans 2026-11-08 im Kommentar am Ticket #1009 bestaetigt (https://github.com/Hans-Henschel/kalter-stern/issues/1009#issuecomment-6724174910, "Alle drei frei"). gitleaks generic-api-key.
 a8df02f80f48225fc8a72b5a2d1f84931fb5631d:tests/test_docwacht_bw5_verdrahtung.py:generic-api-key:37
+tests/test_cockpit_quellen.py:generic-api-key:227

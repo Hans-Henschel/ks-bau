@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.start_hilfe import verborgen_kwargs
+
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter="ruft die Hook- und Adapter-Skripte als Kindprozess mit JSON auf stdin auf, weil die Hauptordner-Sperre ueber alle vier Kanaele nur am echten Skript-Einstieg belegt ist; ein Funktionsaufruf liesse genau diesen Einstieg aus",
     zustaendig="W-BAUSYS-UMZUG-A",
@@ -33,6 +35,25 @@ _spec.loader.exec_module(mainfolder)
 MAIN = "Bau_System"
 SET_R = "Bau_System_set-r"
 MAIN_RIEGEL_TEXT = "Hauptordner eines Projekts"
+
+
+def test_pruefe_edit_und_hook_blocken_klon_nicht_ticket_ordner(tmp_path):
+    """B′6 Test 42: der Zielpfad entscheidet, nicht cwd."""
+    cwd = str(tmp_path / "Bau_System.worktrees" / "9102")
+    for rel, blockiert in (("ks-bau/_haupt/scripts/x.py", True),
+                           ("Bau_System.worktrees/9102/x", False),
+                           ("kalter-stern/9102/x", False)):
+        ziel = (tmp_path / rel).as_posix()
+        assert mainfolder.pruefe_edit(ziel, cwd).blockiert is blockiert
+        # _run mischt stderr und stdout; deny-JSON steht ausschliesslich auf stdout.
+        lauf = subprocess.run(
+            [sys.executable, str(HOOKS / "mainfolder_protect_block.py")],
+            input=json.dumps({"tool_name": "Write", "tool_input": {"file_path": ziel},
+                              "cwd": cwd}),
+            capture_output=True, text=True, timeout=60, **verborgen_kwargs())
+        assert lauf.returncode == (2 if blockiert else 0), lauf.stderr
+        if blockiert:
+            assert json.loads(lauf.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def _p(*teile):

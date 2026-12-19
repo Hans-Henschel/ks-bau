@@ -97,16 +97,16 @@ Schlüsselbegriffen der Regel in allen drei Texten gesucht (`grep`, 2026-11-30);
 
 | Aufgabe | Gruppe | entfernte Träger (Datei:Zeile) | Treffer, bewusst nicht entfernt |
 |---|---|---|---|
-| A01 | stopp_zwischenstand | `AGENTS.md:117,118,119`, Titel 2 (`disziplin_kern_titel.txt:6`) | `AGENTS.md:34` (Stopp-Vermerk am Issue), `:125` (Melde-Schwelle), Titel 3: andere Regeln |
-| A02 | floskel | `AGENTS.md:114` samt Folgezeile `:115`, Titel 10 (`:14`), `gilt-immer.md:6` | Titel 9 und `AGENTS.md:113` (Antwort-Kürze, andere Regel) |
-| A03 | fund_triage | `AGENTS.md:48` | `AGENTS.md:55` (Schadens-Wissen, verweist nur auf die Fund-Triage) |
-| A04 | bestandteil_triage | `AGENTS.md:51,52,53` | `AGENTS.md:56` (Anti-Ritual, andere Regel) |
-| A05 | stopp_ende | `AGENTS.md:119,120`, Titel 2 (`:6`), Titel 5 (`:9`), `gilt-immer.md:7` | `AGENTS.md:125` (Füllstand in der Stopp-Zusammenfassung) |
-| A06 | hans_wort | `AGENTS.md:71`, Titel 7 (`:11`) | `AGENTS.md:72` (Brainstorm-Gang, eigene Regel) |
-| A07 | zeitangabe | `AGENTS.md:92` | kein weiterer Träger gefunden |
+| A01 | stopp_zwischenstand | `AGENTS.md:117,118,119 @ 8559b2ce72`, Titel 2 (`disziplin_kern_titel.txt:6`) | `AGENTS.md:34 @ 8559b2ce72` (Stopp-Vermerk am Issue), `AGENTS.md:125 @ 8559b2ce72` (Melde-Schwelle), Titel 3: andere Regeln |
+| A02 | floskel | `AGENTS.md:114 @ 8559b2ce72` samt Folgezeile `AGENTS.md:115 @ 8559b2ce72`, Titel 10 (`:14`), `gilt-immer.md:6` | Titel 9 und `AGENTS.md:113 @ 8559b2ce72` (Antwort-Kürze, andere Regel) |
+| A03 | fund_triage | `AGENTS.md:48 @ 8559b2ce72` | `AGENTS.md:55 @ 8559b2ce72` (Schadens-Wissen, verweist nur auf die Fund-Triage) |
+| A04 | bestandteil_triage | `AGENTS.md:51,52,53 @ 8559b2ce72` | `AGENTS.md:56 @ 8559b2ce72` (Anti-Ritual, andere Regel) |
+| A05 | stopp_ende | `AGENTS.md:119,120 @ 8559b2ce72`, Titel 2 (`:6`), Titel 5 (`:9`), `gilt-immer.md:7` | `AGENTS.md:125 @ 8559b2ce72` (Füllstand in der Stopp-Zusammenfassung) |
+| A06 | hans_wort | `AGENTS.md:71 @ 8559b2ce72`, Titel 7 (`:11`) | `AGENTS.md:72 @ 8559b2ce72` (Brainstorm-Gang, eigene Regel) |
+| A07 | zeitangabe | `AGENTS.md:92 @ 8559b2ce72` | kein weiterer Träger gefunden |
 | A08 | tageszeit | Titel 4 (`:8`), `gilt-immer.md:5` | kein weiterer Träger gefunden |
-| A09 | zwei_ebenen | `AGENTS.md:46`, Titel 1 (`:5`) | `AGENTS.md:113`, Titel 5 (`:9`) und Titel 9 (`:13`) nennen die zwei Ebenen im Satz mit anderer Regel (gemischt, nicht trennbar) |
-| A10 | stille_limits | `AGENTS.md:68` | kein weiterer Träger gefunden |
+| A09 | zwei_ebenen | `AGENTS.md:46 @ 8559b2ce72`, Titel 1 (`:5`) | `AGENTS.md:113 @ 8559b2ce72`, Titel 5 (`:9`) und Titel 9 (`:13`) nennen die zwei Ebenen im Satz mit anderer Regel (gemischt, nicht trennbar) |
+| A10 | stille_limits | `AGENTS.md:68 @ 8559b2ce72` | kein weiterer Träger gefunden |
 | (Kontrolle) | k0 | Kontroll-Regel `KONTROLLE-7:` (kein Datei-Träger, wird im Kopf angehängt) | — |
 
 Der genaue Anker (erste 40 Zeichen der Zeile, literal) steht in `regelstaende.py`. Jeder Aufruf von `regeltext()` prüft für jeden Stand
@@ -115,8 +115,8 @@ mit `regelstaende.py` ab (je Anker genau ein Gruppen-Anker) und prüft Zeilennum
 
 ### Grenzen der Gruppen
 
-- **Gekoppelte Gruppen:** Titel 2 (`disziplin_kern_titel.txt:6`) und `AGENTS.md:119` gehören zu `stopp_zwischenstand` (A01) **und** `stopp_ende` (A05). Wer eine der beiden ausschaltet, schaltet diese Zeilen für beide ab; ein Ergebnis gilt für das Paar, nicht für eine Gruppe allein.
-- **Rest-Träger bei A09:** Die zwei Ebenen stehen auch in `AGENTS.md:113`, Titel 5 und Titel 9, jeweils im selben Satz mit anderen Regeln. Sie bleiben im Stand `ohne_zwei_ebenen` stehen; ein "kein Abfall" bei A09 kann daher teils an diesen Resten liegen.
+- **Gekoppelte Gruppen:** Titel 2 (`disziplin_kern_titel.txt:6`) und `AGENTS.md:119 @ 8559b2ce72` gehören zu `stopp_zwischenstand` (A01) **und** `stopp_ende` (A05). Wer eine der beiden ausschaltet, schaltet diese Zeilen für beide ab; ein Ergebnis gilt für das Paar, nicht für eine Gruppe allein.
+- **Rest-Träger bei A09:** Die zwei Ebenen stehen auch in `AGENTS.md:113 @ 8559b2ce72`, Titel 5 und Titel 9, jeweils im selben Satz mit anderen Regeln. Sie bleiben im Stand `ohne_zwei_ebenen` stehen; ein "kein Abfall" bei A09 kann daher teils an diesen Resten liegen.
 - Regeln, die die Suche nicht über Schlüsselbegriffe findet (Umschreibungen), bleiben unentdeckt; die Liste ist belegt, nicht bewiesen vollständig.
 
 ## Bewusste Abweichung vom Plan (A09)

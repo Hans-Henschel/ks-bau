@@ -1,6 +1,6 @@
 ---
 name: Echte Schemas vor dem Bau und begrenzter Prüf-Maßstab
-description: Greift, sobald ein Bau die Aufrufe oder Eingaben eines fremden Werkzeugs (MCP-Server, API, Kommandozeile) liest, erkennt, prüft oder erzeugt — echte Eingabe-Schemas vor dem Bau belegen, die Probe am echten Aufrufweg vor der letzten Prüfrunde fahren, ein Prüf-NO-GO nur an realistischen Eingaben oder an einem benannten Schaden festmachen.
+description: "Fremdwerkzeug-Aufrufe/-Eingaben: Schemas vor dem Bau belegen, echten Weg vor letzter Prüfrunde proben, NO-GO nur bei realistischer Eingabe oder Schaden"
 type: feedback
 lagen:
   - Bei Schnittstellen-/Architektur-Bauten

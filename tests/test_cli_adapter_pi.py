@@ -384,12 +384,13 @@ def test_pi_argv_complete_tools_and_kernel_and_guard(tmp_path):
     argv_guard = ca._pi_argv("pi", "openai/gpt-6.1-sol", "max")
     assert argv_guard[argv_guard.index("--extension") + 1] == str(
         ROOT / ".pi" / "extensions" / "ks_gate.js")
-    # Ticket #867: genau eine weitere Erweiterung, der commandcode-Provider.
+    # Ticket #867/#4894: bei commandcode/ zwei weitere Erweiterungen, der Provider und die Session-Bruecke.
     wachter = str(ROOT / ".pi" / "extensions" / "ks_gate.js")
     erw = lambda a: [a[i + 1] for i, x in enumerate(a) if x == "--extension"]
     assert erw(argv_guard) == [wachter]  # Nicht-commandcode: nur der Waechter
     argv_cc = ca._pi_argv("pi", "commandcode/z-ai/glm-5.3-flash", "max")
-    assert erw(argv_cc) == [wachter, ca.PI_COMMANDCODE_ERWEITERUNG]
+    bruecke = str(ROOT / ".pi" / "extensions" / "ks_commandcode_session.js")
+    assert erw(argv_cc) == [wachter, ca.PI_COMMANDCODE_ERWEITERUNG, bruecke]
     assert ca.PI_COMMANDCODE_ERWEITERUNG == "npm:pi-commandcode-provider"
     with pytest.raises(ValueError):
         ca._pi_argv("pi", "openai/gpt-6.1-sol", "invented")
@@ -434,6 +435,56 @@ def test_pi_guard_extension_follows_control_root_and_fails_loud(tmp_path):
     ca._pi_temp_aufraeumen()
 
 
+def test_pi_argv_commandcode_session_bruecke(tmp_path):
+    """#4894: fuer `commandcode/`-Modelle laedt die Session-Bruecke als dritte
+    Erweiterung, aus derselben Pfad-Quelle wie der Waechter; andere Provider
+    bekommen sie nicht."""
+    wachter = str(ROOT / ".pi" / "extensions" / "ks_gate.js")
+    bruecke = ROOT / ".pi" / "extensions" / "ks_commandcode_session.js"
+    erw = lambda a: [a[i + 1] for i, x in enumerate(a) if x == "--extension"]
+    assert bruecke.is_file(), bruecke
+    argv_cc = ca._pi_argv("pi", "commandcode/z-ai/glm-5.3-flash", "max")
+    assert erw(argv_cc) == [wachter, ca.PI_COMMANDCODE_ERWEITERUNG, str(bruecke)]
+    assert erw(ca._pi_argv("pi", "openai/gpt-6.1-sol", "max")) == [wachter]
+    ca._pi_temp_aufraeumen()
+    # Abweichender Kontrollordner: die Bruecke kommt DORT her, nicht aus dem Repo.
+    import shutil
+    control = tmp_path / "kontrolle"
+    (control / ".pi" / "extensions").mkdir(parents=True)
+    (control / "AGENTS.md").write_text("# Kontrolle\n", encoding="utf-8")
+    for name in ("ks_gate.js", "ks_commandcode_session.js"):
+        shutil.copyfile(ROOT / ".pi" / "extensions" / name,
+                        control / ".pi" / "extensions" / name)
+    argv = ca._pi_argv("pi", "commandcode/z-ai/glm-5.3-flash", None,
+                       control_root=str(control))
+    assert erw(argv) == [str(control / ".pi" / "extensions" / "ks_gate.js"),
+                         ca.PI_COMMANDCODE_ERWEITERUNG,
+                         str(control / ".pi" / "extensions" / "ks_commandcode_session.js")]
+    ca._pi_temp_aufraeumen()
+
+
+def test_pi_argv_commandcode_session_bruecke_fehlt_laut(tmp_path):
+    """#4894: fehlt die Bruecke im Kontrollordner, bricht `_pi_argv()` fuer ein
+    `commandcode/`-Modell laut mit dem Pfad ab — kein stiller Verzicht und kein
+    Rueckfall auf die Repo-Datei."""
+    import shutil
+    control = tmp_path / "kontrolle"
+    (control / ".pi" / "extensions").mkdir(parents=True)
+    (control / "AGENTS.md").write_text("# Kontrolle\n", encoding="utf-8")
+    shutil.copyfile(ROOT / ".pi" / "extensions" / "ks_gate.js",
+                    control / ".pi" / "extensions" / "ks_gate.js")
+    fehlend = control / ".pi" / "extensions" / "ks_commandcode_session.js"
+    with pytest.raises(ValueError) as fehler:
+        ca._pi_argv("pi", "commandcode/z-ai/glm-5.3-flash", "max",
+                    control_root=str(control))
+    assert str(fehlend) in str(fehler.value)
+    # Andere Provider brauchen die Bruecke nicht und laufen weiter.
+    argv = ca._pi_argv("pi", "openai/gpt-6.1-sol", "max", control_root=str(control))
+    assert [argv[i + 1] for i, x in enumerate(argv) if x == "--extension"] == [
+        str(control / ".pi" / "extensions" / "ks_gate.js")]
+    ca._pi_temp_aufraeumen()
+
+
 def test_pi_read_role_is_explicit_complete_replacement():
     argv = ca._pi_argv("pi", "openai/gpt-6-luna", "low", "ks-recon-existenz", workspace_root=str(ROOT))
     assert argv[argv.index("--tools") + 1] == "read,grep,find,ls"
@@ -441,13 +492,22 @@ def test_pi_read_role_is_explicit_complete_replacement():
     ca._pi_temp_aufraeumen()
 
 
-def test_pi_role_text_is_a_temp_file_not_argv():
-    """D1: Rollenkoerper als Datei; argv traegt nur den Pfad (Plan :182)."""
-    rolle = ROOT / ".opencode" / "agent" / "ks-code-auditor.md"
-    koerper = rolle.read_text(encoding="utf-8").split("---", 2)[2].strip()
+def test_pi_role_text_is_a_temp_file_not_argv(tmp_path):
+    """D1: Rollenkoerper als Datei; argv traegt nur den Pfad (Plan :182).
+
+    Fixture synthetisch seit #4089 (O9 kuerzte ks-code-auditor)."""
+    ws = tmp_path / "work"
+    (ws / ".opencode" / "agent").mkdir(parents=True)
+    zeile = "Pruefpunkt: Rollentext fuer den langen Prueffall, nur Fuelltext.\n"
+    text = ("---\ndescription: lange Pruefrolle\ntools:\n  write: false\n  edit: false\n"
+            "permission:\n  edit: deny\n  bash: deny\n---\n# lange-rolle\n\n"
+            + zeile * (20000 // len(zeile) + 1))
+    (ws / ".opencode/agent/lange-rolle.md").write_text(text, encoding="utf-8")
+    koerper = text.split("---", 2)[2].strip()
     assert len(koerper) > 16000, "Prueffall braucht den langen Rollentext"
-    argv = ca._pi_argv("pi", "openai/gpt-6.1-sol", "max", "ks-code-auditor",
-                       workspace_root=str(ROOT))
+    assert len(koerper) > ca.PI_CMD_ARGV_MAX, "Koerper muss die argv-Grenze sprengen"
+    argv = ca._pi_argv("pi", "openai/gpt-6.1-sol", "max", "lange-rolle",
+                       workspace_root=str(ws))
     pfade = [argv[i + 1] for i, a in enumerate(argv[:-1])
              if a == "--append-system-prompt"]
     assert len(pfade) == 2 and pfade[0].endswith("AGENTS.md")

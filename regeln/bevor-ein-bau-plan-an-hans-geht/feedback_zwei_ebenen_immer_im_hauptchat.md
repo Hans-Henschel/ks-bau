@@ -1,6 +1,6 @@
 ---
 name: Zwei-Ebenen-Sprache gilt für JEDEN Hauptchat-Output
-description: Die Zwei-Ebenen-Pflicht gilt nicht nur für Plan/Diagnose, sondern für JEDEN Hauptchat-Text — Status-Updates, Codex-Bericht-Zusammenfassungen, Welle-Bilanzen, Briefing-Antworten.
+description: "Die Zwei-Ebenen-Pflicht gilt für jeden Hauptchat-Text, nicht nur für Plan und Diagnose: Status-Updates, Bericht-Zusammenfassungen, Welle-Bilanzen."
 type: feedback
 lagen:
   - Bevor ein Bau-Plan an Hans geht
@@ -32,7 +32,7 @@ maschinell geprüft: ""
 
 ## Rückspiegeln vor Deuten; Hans-Wiederholung = vorige Lesart falsch
 
-1. **Bei Hans-Worten, die vage klingen:** erst zurückspiegeln in eigenen Worten („du meinst X — also wenn Y, dann Z?"), dann die Lesart fragen — nicht annehmen und bauen. Gefragt wird nur bei echter Mehrdeutigkeit in Hans' Absicht (Kern `AGENTS.md:73`); eine reversible technische Wahl entscheidet das Set selbst.
+1. **Bei Hans-Worten, die vage klingen:** erst zurückspiegeln in eigenen Worten („du meinst X — also wenn Y, dann Z?"), dann die Lesart fragen — nicht annehmen und bauen. Gefragt wird nur bei echter Mehrdeutigkeit in Hans' Absicht (Kern `AGENTS.md` §„Weitere P0-Regeln“); eine reversible technische Wahl entscheidet das Set selbst.
 2. **Bei Hans-Wiederholung:** schreibt Hans dasselbe zweimal oder öfter, war die vorige Lesart falsch — die Worte ernst nehmen, nicht nochmal anders deuten; `feedback_anti_raten.md` greift hart.
 
 **Herkunft (Entscheidung mit Begründung, 2026-04-28):** **Kanonische Quelle nach Stab3d-Konsolidierung 2026-05-18.** Vereint Hans-Rüge 2026-05-07 (Verallgemeinerung auf alle Hauptchat-Texte). Vorgeschichte: `_archive/feedback_gemeinsames_verstaendnis_zwei_ebenen.md` (2026-04-28, Plan-/Diagnose-Spezialfall; seit W3 Etappe 1c, 2026-09-27, archiviert — die zwei geltenden Aufgriffs-Regeln stehen unten im Nachzug 2026-09-27).
@@ -44,5 +44,5 @@ Alter Wortlaut der Überschrift des Abschnitts „Rückspiegeln vor Deuten“: #
 Alter Wortlaut des Verweises im Absatz zur archivierten Vorgänger-Regel: „die geltenden Aufgriffs-Regeln tragen wir seit dem Nachzug 2026-09-27 unten“
 
 Alter Wortlaut (W6-E3b 2026-11-30): Ende der Beschreibung „… Welle-Bilanzen, Briefing-Antworten. Hans-Rüge 2026-05-07 nach „Showstopper/Whitelist/Pfad-B"-Briefing.“ · Zeile zur archivierten Vorgänger-Regel: „— war als Plan-/Diagnose-Spezialfall Snapshot; archiviert (W3 Etappe 1c, 2026-09-27), diese Memory ist die Verallgemeinerung.“
-Aus dem Regelteil hierher verschoben (W7-E2 2026-12-01): description „Verschärfung der Zwei-Ebenen-Memory.“ und „Diese Memory verschärft:“ (Ausnahme (a)) · Verweis auf die archivierte Vorgänger-Regel `_archive/feedback_gemeinsames_verstaendnis_zwei_ebenen.md` in Absatz und Aufzählung (Ausnahme (c)) · Rollenwörter „Drehbuchautor“, „Regisseur“ (Kern: Bauherr, `AGENTS.md:8`, Ausnahme (a)) · Produkt-Beispiele „Persona-Loader“, „Mode-Override“, „Doppel-Persona-Aufruf … fal_i2v.py:179 … seedance“, „Multi-Shot-Video mit Seedance“, „Video-Persona“, „Reasoning-Schritt“, `build_video_prompt`, „Backend-Grep“ (gibt es im Repo nicht, Ausnahme (c)).
-Zusatz am 2026-12-02 (W8), Grund: K/F1: „Bei Hans-Worten, die vage klingen … dann die Lesart fragen“ ist weiter als der Kern, der nur bei echter Mehrdeutigkeit in Hans' Absicht fragen lässt und eine reversible technische Wahl dem Set überlässt (`AGENTS.md:73`); ein Satz ergänzt, der alte bleibt wörtlich
+Aus dem Regelteil hierher verschoben (W7-E2 2026-12-01): description „Verschärfung der Zwei-Ebenen-Memory.“ und „Diese Memory verschärft:“ (Ausnahme (a)) · Verweis auf die archivierte Vorgänger-Regel `_archive/feedback_gemeinsames_verstaendnis_zwei_ebenen.md` in Absatz und Aufzählung (Ausnahme (c)) · Rollenwörter „Drehbuchautor“, „Regisseur“ (Kern: Bauherr, `AGENTS.md` §„Projekt“, Ausnahme (a)) · Produkt-Beispiele „Persona-Loader“, „Mode-Override“, „Doppel-Persona-Aufruf … fal_i2v.py:179 … seedance“, „Multi-Shot-Video mit Seedance“, „Video-Persona“, „Reasoning-Schritt“, `build_video_prompt`, „Backend-Grep“ (gibt es im Repo nicht, Ausnahme (c)).
+Zusatz am 2026-12-02 (W8), Grund: K/F1: „Bei Hans-Worten, die vage klingen … dann die Lesart fragen“ ist weiter als der Kern, der nur bei echter Mehrdeutigkeit in Hans' Absicht fragen lässt und eine reversible technische Wahl dem Set überlässt (`AGENTS.md` §„Weitere P0-Regeln“); ein Satz ergänzt, der alte bleibt wörtlich

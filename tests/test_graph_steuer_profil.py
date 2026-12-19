@@ -19,6 +19,7 @@ from _pruef_ticket import pruef_ticket_attrappe
 from test_graph_prototype_w_graph2 import (
     _e2_state, _e2_fake_run, _treue_bau_report, gp,
 )
+from _prozess import schreibe_bau_auftrag  # noqa: E402
 import graph_starter as gs
 from _ort_hilfe import wurzeln as _ort_wurzeln  # noqa: E402
 VORHABEN = _ort_wurzeln.REL_VORHABEN
@@ -53,7 +54,7 @@ def _produktiv(state, tmp_path, monkeypatch):
     import wurzeln
     monkeypatch.setattr(wurzeln, "porcelain_dirty_paths", lambda out: [])
     task = tmp_path / "auftrag.md"
-    task.write_text("Fixture-Bau", encoding="utf-8")
+    schreibe_bau_auftrag(task, "Fixture-Bau")
     pruef = tmp_path / "pruef.md"
     pruef.write_text("Pruefung", encoding="utf-8")
     fp, grund, _anzeige = gp._plan_pruefwert(str(ticket), [PLAN_DOC])
@@ -77,7 +78,7 @@ def _starter_argv(tmp_path, **overrides):
     bau = tmp_path / "baum"
     (bau / "tests").mkdir(parents=True, exist_ok=True)
     task = tmp_path / "auftrag.md"
-    task.write_text("Auftrag", encoding="utf-8")
+    schreibe_bau_auftrag(task)
     prompt = tmp_path / "pruef.md"
     prompt.write_text("Pruefung", encoding="utf-8")
     argv = [

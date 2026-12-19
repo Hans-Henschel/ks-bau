@@ -5,6 +5,7 @@ cockpit_erzeuger --ausloeser takt; Konsument: spätere Windows-Aufgabe, Test mit
 Graph-Import, Ziel-Schalter, Aufgaben-Anlage und neue Zeitgrenzen: leer.
 Der Skriptort ist der installierte Repo-Ordner, nicht das CWD der Aufgabe.
 """
+import argparse
 import os
 import shutil
 import subprocess
@@ -34,7 +35,14 @@ def orca_fuer_kind(env):
     return str(datei) if datei.is_file() else None
 
 
-def main():
+def main(argv=()):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--tafel', action='store_true',
+        help='W9-A: fuer eigene Windows-Aufgabe jede 1 Minute; keine Aufgaben-Anlage')
+    args = parser.parse_args(argv)
+    # W9-A notwendigkeit: muss. Vorbereiteter Befehl fuer den Router:
+    # python scripts/cockpit_takt_start.py --tafel (Aufgabe jede 1 Minute).
+    # Quelle: W9-A W1; Gesamtaufgabe bleibt im 15-Minuten-Takt unveraendert.
     python = Path(sys.executable)
     if python.name.lower() == "pythonw.exe":
         python = python.with_name("python.exe")
@@ -63,11 +71,14 @@ def main():
     if orca:
         env["KS_ORCA_BIN"] = orca
     start = cockpit_erzeuger.jetzt_iso()
-    with open(ausgabe / f"takt_ausgabe_{start[:7]}.log", "ab") as log:
-        log.write(f"{start} START ausloeser=takt\n".encode("utf-8"))
+    prefix = 'tafel_takt_ausgabe' if args.tafel else 'takt_ausgabe'
+    schalter = ['--tafel'] if args.tafel else []
+    with open(ausgabe / f"{prefix}_{start[:7]}.log", "ab") as log:
+        kennung = ' tafel=True' if args.tafel else ''
+        log.write(f"{start} START ausloeser=takt{kennung}\n".encode("utf-8"))
         log.flush()
         code = subprocess.run([str(python), str(root / "scripts/cockpit_erzeuger.py"),
-                               "--ausloeser", "takt"], cwd=root, check=False, env=env,
+                               "--ausloeser", "takt", *schalter], cwd=root, check=False, env=env,
                               stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                               **verborgen_kwargs()).returncode
         log.write(f"{cockpit_erzeuger.jetzt_iso()} ENDE exit={code}\n".encode("utf-8"))
@@ -75,4 +86,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

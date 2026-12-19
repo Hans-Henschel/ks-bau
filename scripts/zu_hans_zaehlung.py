@@ -87,10 +87,10 @@ _FRAGE_ZITAT = re.compile(
     r"(?:[„\"“]([^„\"“”]*)[“”\"]|(?<!\w)'([^'\n]*)'(?!\w))")
 _DATUM = re.compile(r"\b(20\d\d)-(\d\d)-(\d\d)\b")
 # Uebernahme: Hans-Wort aus dem Chat eines anderen Tickets ("Wortlaut Hans in #1289", "Hans im Mini #817")
-_UEBERNAHME = re.compile(r"\bHans\b[^„\"“\n]{0,60}?(?:\bin|Mini|Chat|\bauf)(?:\s+von)?\s+#(\d+)")
+_UEBERNAHME = re.compile(r"\bHans\b[^„\"“\n]{0,60}?(?:\bin|Mini|Planer|Chat|\bauf)(?:\s+von)?\s+#(\d+)")
 # Satzmitte: "Hans, 2026-11-05, wörtlich: „…“" (Hans, optional Datum, optional "wörtlich"/"Wortlaut", dann das Zitat)
 _S_ZITAT = re.compile(r"\bHans,?\s*(?:20\d\d-\d\d-\d\d,?\s*)?(?:wörtlich|Wortlaut)?\s*:?\s*(?:[„\"“]|(?<!\w)')")
-_ANDERER_CHAT = re.compile(r"(?:Mini|Chat)(?:\s+von)?\s+#(\d+)")
+_ANDERER_CHAT = re.compile(r"(?:Mini|Planer|Chat)(?:\s+von)?\s+#(\d+)")
 _ANTWORT_AUF_TICKET = re.compile(r"(?i)Antwort\s+auf\s+(?:\w+\s+)?#(\d+)")
 _FREMD = re.compile(r"#(\d+)")
 
@@ -799,7 +799,7 @@ def nicht_erfasst_absatz(erg):
         konto = "Konto der Kommentare in den Daten nicht angegeben, nicht prüfbar"
     zeilen = [
         KOPF_NICHT_ERFASST, "",
-        "1. *%s* — %d Kommentare nennen den Chat eines anderen Tickets (Näherung am Muster `Mini|Chat #<andere Nr>`); "
+        "1. *%s* — %d Kommentare nennen den Chat eines anderen Tickets (Näherung: Planer-/Chat-Verweise auf `#<andere Nr>`, einschließlich historischer Rollennamen); "
         "eine Antwort an anderer Stelle wird nie einem Halt zugeordnet. Halte mit dem Ende „beantwortet ohne "
         "Wortlaut“ (Marke entfernt, Zeile „Nichts“ oder Ticket geschlossen, am Ticket kein Wort von Hans): %d."
         % (PUNKTE[0], st.get("anderer_chat", 0), erg["ohne_wortlaut"]),

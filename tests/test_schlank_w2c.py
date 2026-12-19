@@ -93,17 +93,15 @@ def test_g_frei_waehrend_ks_gate_warten_und_gehalten_beim_merge(welt, monkeypatc
     st = welt.gh_state()
     st["ks_gate"] = "IN_PROGRESS"
     welt.state.write_text(json.dumps(st), encoding="utf-8")
-    # Name historisch: seit W6 B3 gibt es kein ks-gate-Warten am PR, seit W6-W5
-    # auch kein Ruleset-Lesen mehr; geprueft wird, dass beides ausbleibt und G
-    # beim Einreihen und Warten frei, beim Nachzug gehalten ist.
-    beob = {"ruleset": [], "einreihen": [], "schlange": [], "nachzug": []}
+    # Name historisch: seit W6 B3 gibt es kein ks-gate-Warten vor dem Einreihen,
+    # seit W6-W5 auch kein Ruleset-Lesen mehr; G ist beim Einreihen und Warten
+    # frei, beim Nachzug gehalten.
+    beob = {"ruleset": [], "einreihen": [], "schlange": [], "nachzug": [], "aufrufe": []}
     echt = welle_merge._gh
     echt_nachzug = welle_merge._hauptordner_nachziehen
 
     def _gh(args_list, cwd):
-        if args_list[:2] == ["pr", "view"] and "statusCheckRollup" in args_list[-1]:
-            # W6 B3: am PR wird nicht mehr auf Pruefungen gewartet.
-            beob["pruefungen_gelesen"] = True
+        beob["aufrufe"].append(list(args_list))
         if args_list[:1] == ["api"] and args_list[1].endswith("/rules/branches/main"):
             # W6-W5: das Ruleset wird nicht mehr abgefragt.
             beob["ruleset"].append(list(args_list))
@@ -127,7 +125,12 @@ def test_g_frei_waehrend_ks_gate_warten_und_gehalten_beim_merge(welt, monkeypatc
                               _git(a, "rev-parse", "HEAD"), titel="W-A")
     assert r.status == "LANDED", r.message
     assert beob["ruleset"] == []                      # kein Ruleset-Lesen (W6-W5)
-    assert "pruefungen_gelesen" not in beob           # kein Pruef-Warten am PR (W6 B3)
+    # B'4.1 (L8): Rollup erst beim Warten in der Schlange lesen, nie davor;
+    # wie W2b Beispiel 11: kein Pruef-Lesen vor dem Einreihen, nicht pauschal nie.
+    einreihen = next(i for i, c in enumerate(beob["aufrufe"])
+                     if c[:2] == ["pr", "comment"] and "@mergifyio queue" in c)
+    assert not [c for c in beob["aufrufe"][:einreihen]
+                if c[:2] == ["pr", "view"] and "statusCheckRollup" in c[-1]]
     assert beob["einreihen"] == ["G-ERWORBEN"]        # G frei beim Einreihen
     assert beob["schlange"] and set(beob["schlange"]) == {"G-ERWORBEN"}  # frei beim Warten
     assert beob["nachzug"] == ["G-BELEGT"]            # G gehalten beim Nachzug

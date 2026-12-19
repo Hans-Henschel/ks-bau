@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 from _ort_hilfe import PROBE_HAUPT  # noqa: E402
+from start_hilfe import verborgen_kwargs  # noqa: E402
 
 _REPO = Path(__file__).resolve().parents[1]
 _EXT = _REPO / ".pi" / "extensions"
@@ -59,6 +60,27 @@ def _fahre(tmp_path, szenario, **opt):
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
+def test_werkzeugtexte_nennen_manager_statt_chef(tmp_path):
+    """E1b/A4: Auch gebeugte Rollennamen in registrierten Tool-Texten verschwinden."""
+    ordner = _arbeitsordner(tmp_path)
+    p = subprocess.run(
+        ["node", "--input-type=module", "-e", """
+import ksSitzung from './.pi/extensions/ks_sitzung.js';
+const werkzeuge = [];
+ksSitzung({on: () => {}, registerTool: (tool) => werkzeuge.push({name: tool.name, description: tool.description})});
+console.log(JSON.stringify(werkzeuge));
+"""],
+        cwd=ordner, capture_output=True, text=True, encoding="utf-8",
+        stdin=subprocess.DEVNULL, timeout=120, env=_umgebung(),
+        **verborgen_kwargs(),
+    )
+    assert p.returncode == 0, p.stderr
+    werkzeuge = {tool["name"]: tool["description"] for tool in json.loads(p.stdout)}
+    assert "Erster Schritt des Managers." in werkzeuge["ks_pi_fassung"]
+    for name, text in werkzeuge.items():
+        assert "Chef" not in text and "Mini" not in text, (name, text)
+
+
 # ---------------------------------------------------------------- Beispiel 1
 def test_b1_start_traegt_ordner_ein_und_startet_mit_genau_dem_modell(tmp_path):
     r = _fahre(tmp_path, "start", ticket=900, rolle="mini", modell="mock/mock-a")
@@ -70,6 +92,30 @@ def test_b1_start_traegt_ordner_ein_und_startet_mit_genau_dem_modell(tmp_path):
     assert "Rolle `ks-steuer`" in eing["prompt"] and "Auftrag.md" in eing["prompt"]
     text = r["r"]["text"]
     assert "Sitzung sid-" in text and "Modell mock/mock-a" in text and "Laufbeleg: ja" in text
+
+
+def test_t12_planer_und_mini_starten_gleichen_auftrag(tmp_path):
+    """E1d T12/B5. Faengt: der neue Name `planer` scheitert am harten Wert-Vergleich im Werkzeug, oder der
+    Alt-Wert `mini` wird nicht mehr angenommen / als `mini` zurueckgegeben. Die Fixtures (rolle "mini")
+    bleiben unveraendert und sind der Alt-Wert-Beleg."""
+    planer = _fahre(tmp_path / "a", "start", ticket=900, rolle="planer", modell="mock/mock-a")
+    mini = _fahre(tmp_path / "b", "start", ticket=900, rolle="mini", modell="mock/mock-a")
+    assert planer["r"]["ok"], planer["r"]
+    assert mini["r"]["ok"], mini["r"]
+    assert planer["startEingabe"]["inp"]["prompt"] == mini["startEingabe"]["inp"]["prompt"]
+    assert "Rolle `ks-steuer`" in planer["startEingabe"]["inp"]["prompt"]
+    for r in (planer, mini):
+        assert r["r"]["details"]["rolle"] == "planer"
+        assert "Rolle planer" in r["r"]["text"] and "Rolle mini" not in r["r"]["text"]
+
+
+@pytest.mark.parametrize("rolle", ["chef", "manager"])
+def test_t12_chef_und_manager_werden_abgelehnt(tmp_path, rolle):
+    """E1d T12/B5: das Werkzeug startet keinen Manager; kein stiller Ersatz, nichts wird gestartet."""
+    r = _fahre(tmp_path, "start", ticket=900, rolle=rolle, modell="mock/mock-a")
+    assert not r["r"]["ok"]
+    assert "rolle ist Pflicht: planer, mini oder ticket" in r["r"]["fehler"]
+    assert r["startThread"] == 0 and r["addWorkspace"] == 0
 
 
 def test_b1_ordner_steht_schon_in_der_seitenleiste_ohne_sitzung(tmp_path):
@@ -307,7 +353,7 @@ def test_melden_gibt_an_geladene_sitzung_weiter_und_verweigert_den_rest_laut(tmp
 def test_melden_nach_neustart_sagt_laut_nicht_geladen(tmp_path):
     r = _fahre(tmp_path, "melden", miniGeschlossen=True)
     assert not r["geschlossen"]["ok"]
-    assert "nicht geladen" in r["geschlossen"]["fehler"] and "Hans stößt den Mini an" in r["geschlossen"]["fehler"]
+    assert "nicht geladen" in r["geschlossen"]["fehler"] and "Hans stößt den Planer an" in r["geschlossen"]["fehler"]
 
 
 def test_zeigen_nennt_sitzung_zustand_modell(tmp_path):
@@ -402,7 +448,8 @@ def test_e2_melde_und_halte_zeile_je_wechsel_eine_zeile_mit_ruecksetzen(tmp_path
     s = _fahre(tmp_path, "melder", usages=u)["schritte"]
     assert s[0] is None and s[2] is None and s[4] is None
     assert s[1] == ["Kontext ticket-971: 55000 von 100000 (55 %) - Melde-Schwelle erreicht"]
-    assert len(s[3]) == 1 and "Schwelle erreicht, Halt an der naechstmoeglichen Etappe" in s[3][0] and "70 %" in s[3][0]
+    # Abweichung (#4033, E7, T7.3): feste Zeile ohne Anweisung (die kommt aus nachzug.py, eine Textquelle).
+    assert len(s[3]) == 1 and s[3][0].endswith("- Schwelle erreicht") and "70 %" in s[3][0]
     assert s[5] is None                       # Unterschreiten setzt zurueck, keine Zeile
     assert len(s[6]) == 1 and "Melde-Schwelle" in s[6][0]  # neue Ueberschreitung meldet wieder
     assert s[7] is None                       # nach Verdichtung: nicht messbar, Melder schweigt
@@ -412,7 +459,8 @@ def test_e2_melde_und_halte_zeile_je_wechsel_eine_zeile_mit_ruecksetzen(tmp_path
 def test_e2_schwellen_nur_aus_dem_schwellen_modus(tmp_path):
     _repo_mit_zeigen(tmp_path, kontext={"melden": 20, "halten": 30})
     s = _fahre(tmp_path, "melder", usages=[_usage(25000), _usage(35000)])["schritte"]
-    assert "Melde-Schwelle" in s[0][0] and "Halt" in s[1][0]
+    # Abweichung (#4033, E7, T7.3): die feste Halte-Zeile trägt keine Anweisung mehr („Halt…“ steht in nachzug.py).
+    assert "Melde-Schwelle" in s[0][0] and s[1][0].endswith("- Schwelle erreicht")
 
 
 _LAUT_OHNE_SCHWELLEN = ("Kontext ticket-971: Schwellen nicht lesbar (Schwellen fehlen oder sind ungueltig)"
@@ -450,6 +498,7 @@ def test_e2_schwellen_abruf_scheitert_laute_zeile_mit_grund_ohne_ersatzzahl(tmp_
 def test_e2_keine_stellungs_zeile_nur_die_fuellstands_zeile(tmp_path):
     _repo_mit_zeigen(tmp_path, kontext={"melden": 50, "halten": 65})
     s = _fahre(tmp_path, "melder", usages=[_usage(70000), _usage(70000)])["schritte"]
-    assert len(s[0]) == 1 and s[0][0].startswith("Kontext ticket-971: ") and "Halt" in s[0][0]
+    # Abweichung (#4033, E7, T7.3): die feste Halte-Zeile trägt keine Anweisung mehr („Halt…“ steht in nachzug.py).
+    assert len(s[0]) == 1 and s[0][0].startswith("Kontext ticket-971: ") and s[0][0].endswith("- Schwelle erreicht")
     assert not any("Selbstlauf" in z for z in s[0])
     assert s[1] is None

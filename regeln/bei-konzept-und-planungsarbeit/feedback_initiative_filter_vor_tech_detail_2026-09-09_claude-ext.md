@@ -1,6 +1,6 @@
 ---
 name: Initiative-Filter VOR Tech-Detail bei jedem Bauschritt
-description: Bei Welle-Aufteilung, Wellen-Reihenfolge, Bauplan-Struktur, Sub-Brief und Konzept-Patch zuerst gegen Hans-Direktive prüfen. Tech-Detail verbirgt Konzept-Drift, Hans bemerkt es erst spät — systemisches Router-Problem.
+description: "Bei Welle-Aufteilung, Reihenfolge, Bauplan-Struktur, Sub-Brief und Konzept-Patch zuerst gegen Hans-Direktive prüfen; Tech-Detail verbirgt Konzept-Drift."
 lagen:
   - Bei Konzept- und Planungsarbeit
 bindung: P2
@@ -22,7 +22,7 @@ Bei jedem Bauschritt — Welle-Aufteilung, Wellen-Reihenfolge, Bauplan-Struktur,
 
 **Why:** Tech-Detail zuerst verbirgt Konzept-Drift; Hans bemerkt sie meist zu spät, das Problem ist systemisch beim Router.
 
-**How to apply:** Bei JEDEM Bau-/Plan-/Brief-Schritt der zu Hans geht, vorher 4-Schritt-Check durchlaufen. Wenn der Check zeigt dass das geparkte Thema in Top-Position steht: STOP, neu sortieren, dann erst Hans (Selbstkorrektur, kein Halt der Halte-Liste, Kern `AGENTS.md:14`). Verwandt zu — aber breiter als — `feedback_sub_konsolidierung_initiative_filter` (Sub-Befund-Spezialfall), `feedback_zwei_ebenen_immer_im_hauptchat` (Laien-Sprache als Drift-Aufdecker), `feedback_gross_zu_klein` (Architektur-Reihenfolge). Diese Memory ist die Generalisierung über alle Router-Bauschritte.
+**How to apply:** Bei JEDEM Bau-/Plan-/Brief-Schritt der zu Hans geht, vorher 4-Schritt-Check durchlaufen. Wenn der Check zeigt dass das geparkte Thema in Top-Position steht: STOP, neu sortieren, dann erst Hans (Selbstkorrektur, kein Halt der Halte-Liste, Kern `AGENTS.md` §„Go nur am echten Halt“). Verwandt zu — aber breiter als — `feedback_sub_konsolidierung_initiative_filter` (Sub-Befund-Spezialfall), `feedback_zwei_ebenen_immer_im_hauptchat` (Laien-Sprache als Drift-Aufdecker), `feedback_gross_zu_klein` (Architektur-Reihenfolge). Diese Memory ist die Generalisierung über alle Router-Bauschritte.
 
 **Herkunft (Entscheidung mit Begründung, 2026-05-19):**
 Hans-Wortlaut 2026-05-19 (Why-Zeile der Regel). Zwei dokumentierte Vorfälle am selben Tag:

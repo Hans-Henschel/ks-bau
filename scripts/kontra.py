@@ -79,6 +79,19 @@ PFLICHTFRAGE_ANGEMESSENER_WEG = (
     "kein Angriff‘: `streichen` heißt hier, der breitere Teil ist entbehrlich, "
     "weil der benannte angemessenere Weg ihn ersetzt."
 )
+# GL-37 #4261: Pflichtfrage Rechnerlast und Zeit; wie die Frage oben in JEDEM Auftrag.
+PFLICHTFRAGE_RECHNERLAST_ZEIT = (
+    "## Pflichtfrage: Rechnerlast und Zeit\n\n"
+    "Falls gebaut werden muss: Was kostet der vorgesehene Weg an Rechnerlast und "
+    "Zeit (Bau, Test, Betrieb; Wert und Quelle nur aus dem Plan oder vorhandenen "
+    "Messakten, keine neue Messung), und genügt ein leichterer Weg demselben Ziel? "
+    "Das ist keine Grenzwert-Prüfung. Ein Einwand ist nur ein Angriff, wenn er den "
+    "leichteren Weg konkret nennt (was entfällt, was stattdessen genügt, grobe "
+    "Ersparnis mit Quelle) und das Ziel dabei gleich erreicht bleibt; schreibe ihn "
+    "als `Bauteil -> streichen`. Ein Weg, der Last spart, aber das Ziel verfehlt, "
+    "ist kein leichterer Weg („zu knapp“). Fehlt im Plan der Wert, nenne die "
+    "Lücke, aber eine Lücke allein ist kein Angriff."
+)
 WARNUNG = (
     "Der Exit-Code sagt nur, ob ein Angriff vorliegt - nicht, ob etwas zu "
     "streichen ist. Das steht in der Liste. Wer nur den Exit-Code liest, "
@@ -176,7 +189,7 @@ def baue_prompt(
 
     auftrag = suchauftrag if suchauftrag is not None else VORGABE_SUCHAUFTRAG
     teile = [schablone.replace(SUCHAUFTRAG_PLATZHALTER, auftrag).rstrip(),
-             PFLICHTFRAGE_ANGEMESSENER_WEG]
+             PFLICHTFRAGE_ANGEMESSENER_WEG, PFLICHTFRAGE_RECHNERLAST_ZEIT]
     for name, _volltext in plan_dokumente:
         teile.append(f"# Vorgelegter Plan: {name}\n\nLies dieses Papier vollständig mit dem Lesewerkzeug.")
     return "\n\n---\n\n".join(teile) + "\n"

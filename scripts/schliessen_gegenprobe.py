@@ -118,7 +118,7 @@ _ABSCHLUSS_FORMEN = [re.compile(p, re.IGNORECASE) for p in (
     r"archivieren",
     r"weg #?\d+(?: aus anderem Ordner)?",
     r"(?:Ticket )?schließen(?: und archivieren)?",
-    r"(?:Hans|Mini)(?: #\d+)? entscheidet(?: den)? Abschluss",
+    r"(?:Hans|Mini|Planer)(?: #\d+)? entscheidet(?: den)? Abschluss",
 )]
 # Zusatz-Sperren in "Als Naechstes" (R2): Kennung, Bau-Verb, Messung, Termin, sobald, Warten, Datum, Klammer.
 _SPERR_WORTE = re.compile(

@@ -10,6 +10,9 @@ radon==6.0.1
 # W11 E3/E4: PyPI https://pypi.org/project/cronsim/2.8/ (Abruf 2026-11-16, Plan 2026-11-15).
 # Pin 2.8: lokale Cron-Rückwärtsrechnung inklusive DST; fehlt das Paket, Exit 1 statt Ersatzverfahren.
 cronsim==2.8
+# W17/F13 (#2670): begrenzte Wiederholung lesender gh-Aufrufe der wackler-Routine.
+# Pin wie requirements-stack.txt; fehlt tenacity: Exit 1 mit Installationshinweis, kein Ersatzweg.
+tenacity==9.1.4
 # W12 E2 (#2621): Betriebssystem-Sperre der Ideen-Annahme (`filelock`, keine Wartezeit). Gleiche
 # Fassung wie requirements-ci-hosted.txt:46 (gemessen). Fehlt das Paket, endet `idee-annehmen` LAUT
 # mit Hinweis auf diese Datei; kein Ersatzverfahren.

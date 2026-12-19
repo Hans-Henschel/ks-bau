@@ -1,5 +1,7 @@
 """E2: echte Dateihüllen und echte isolierte Python-Attrappen, niemals Netz/gh."""
+import hashlib
 import json
+import shutil
 import os
 import subprocess
 import sys
@@ -20,8 +22,220 @@ ZEIT = "2026-11-29T12:00:00+01:00"
 QUELLE = Path(__file__).resolve().parents[1] / "scripts" / "cockpit_quellen.py"
 
 
+def test_schema_herzschlag_ohne_wartende():
+    # W11.1 Neu (2): echte gesunde Daten, ohne einen Pflichtblock aus dem Schema zu erzeugen.
+    daten = {
+        "dauer": {"status": "online", "alter_s": 1.5, "pid": 123, "letzter_kommentar_id": None},
+        "empfang": {"geprueft": 0, "angekommen": 0, "gelesen": 0,
+            "nicht_zugestellt_im_postfach": [], "offen_jung": 0, "ungelesen": 0,
+            "nicht_im_postfach": 0, "an_lauf_adressiert": 0,
+            "nicht_pruefbar": {"anzahl": 0, "grund": None},
+            "nicht_zugestellt": {"anzahl": 0, "arten": {}, "juengstes_ticket": None},
+            "ohne_sitzung_3h": 0},
+        "protokoll": {"vorhanden": False, "pfad": "probe.jsonl", "zeilen": None,
+            "unlesbar": None, "endzeile_unvollstaendig_seit_s": None, "letzter_eintrag": None,
+            "letzte_zustellung": None, "zaehlung_24h": None, "verspaetet_24h": None},
+    }
+    ce.schema_pruefen("herzschlag", daten)
+    assert "wartende" not in ce.SCHEMATA["herzschlag"]
+    assert "vormerkung_" + "gescheitert_3h" not in ce.SCHEMATA["herzschlag"]["empfang"][0]
+
+
+def test_g_langfuse_optionale_zahlen_schema():
+    # Plan G: 'SCHEMATA["langfuse"] ... optionalen Block zahlen'.
+    # Naechster Bestand: Quelltest test_langfuse_quelle_ohne_zugang_kein_zugriff
+    # prueft nur W8-Pflichtfelder; neu: kaputter optionaler Block wird verworfen.
+    # Faengt Sammler-Grenze / faengt nicht geaenderte Fremd-API oder Darstellung.
+    d = dict(angeschlossen=False, hinweis='nicht angeschlossen', datenstand=None,
+             alter_s=None, veraltet=False)
+    ce.schema_pruefen('langfuse', d)
+    d['zahlen'] = {'kosten_je_tag_14d': {'daten': 'keine Liste'}}
+    with pytest.raises(ValueError, match='langfuse.*zahlen'):
+        ce.schema_pruefen('langfuse', d)
+
+
+def _w9_tafel_prozess(monkeypatch, *, diagnose=None, stellung='aus', zeitgrenze=False):
+    import cockpit_quellen as cq
+    import halte_tafel as ht
+    def run(args, **kw):
+        assert kw['timeout'] == 20  # W9-A: 2 x 8 s gh plus 4 s Startreserve.
+        if zeitgrenze:
+            raise subprocess.TimeoutExpired(args, kw['timeout'])
+        # Prozess-Grenze des Erzeugers: Quelle/Parser selbst laufen echt.
+        def zeigen(cmd, **opts):
+            text = '\n'.join(f'{s}: {stellung} (Ticket)' for s in ht.SCHLUESSEL)
+            return subprocess.CompletedProcess(cmd, 0, text, '' if diagnose is None else diagnose)
+        with monkeypatch.context() as m:
+            m.setattr(cq.subprocess, 'run', zeigen)
+            try:
+                daten = cq.LESER['tafel']()
+            except cq.TafelLesefehler as exc:
+                kw['stdout'].write(json.dumps({'art': exc.art, 'text': str(exc)}).encode())
+                return subprocess.CompletedProcess(args, 1)
+        kw['stdout'].write(json.dumps(daten).encode())
+        return subprocess.CompletedProcess(args, 0)
+    monkeypatch.setattr(ce, 'quellprozess', run)
+
+
+def _w9_tafel_datei(ziel):
+    return json.loads((ziel / 'assets/daten/tafel.json').read_text(encoding='utf-8'))
+
+
+def test_tafel_nicht_lesbar_kein_alle_an(tmp_path, monkeypatch):
+    _w9_tafel_prozess(monkeypatch, diagnose='Tafel nicht lesbar, alle an (X)')
+    ce.tafel_lauf(tmp_path, uhr=lambda: ZEIT)
+    h = _w9_tafel_datei(tmp_path)
+    assert h['zustand'] == 'ausgefallen' and h['fehler']['art'] == 'tafel'
+    assert h['fehler']['text'] == 'X' and h['erzeugt_um'] == ZEIT
+    assert h['daten'] is None
+
+
+def test_ticket_nicht_lesbar_bei_lesbarer_tafel(tmp_path, monkeypatch):
+    _w9_tafel_prozess(monkeypatch, diagnose='Ticket nicht lesbar, alle an (X)')
+    ce.tafel_lauf(tmp_path, uhr=lambda: ZEIT)
+    h = _w9_tafel_datei(tmp_path)
+    assert h['zustand'] == 'ausgefallen' and h['fehler']['art'] == 'ticket'
+    assert h['daten'] is None
+
+
+def test_tafel_frische_quelle_tafel(tmp_path, monkeypatch):
+    assert 'tafel' not in ce.QUELLEN and 'tafel' in ce.SCHEMATA
+    for stellung, zeit in [('aus', ZEIT), ('semi', '2026-11-29T12:01:00+01:00')]:
+        _w9_tafel_prozess(monkeypatch, stellung=stellung)
+        ce.tafel_lauf(tmp_path, uhr=lambda: zeit)
+        h = _w9_tafel_datei(tmp_path)
+        assert h['erzeugt_um'] == zeit and h['zustand'] == 'ok'
+        assert all(r['stellung'] == stellung for r in h['daten']['stellungen'])
+
+
+def test_tafel_lauf_laesst_index_unberuehrt(tmp_path, monkeypatch):
+    _w9_tafel_prozess(monkeypatch)
+    index = tmp_path / 'assets/daten/index.json'
+    ce.json_schreiben(index, {'sammler_lauf_um': ZEIT})
+    vorher = index.read_bytes()
+    monkeypatch.setenv('KS_COCKPIT_ORDNER', str(tmp_path))
+    assert ce.main(['--tafel']) == 0
+    assert index.read_bytes() == vorher
+    assert not list(tmp_path.glob('laeufe*'))
+    assert (tmp_path / 'tafel.lock').is_file()
+    assert len(list(tmp_path.glob('tafel_laeufe_*.jsonl'))) == 1
+    assert _w9_tafel_datei(tmp_path)['zustand'] == 'ok'
+
+
+def test_tafel_lauf_zeitgrenze(tmp_path, monkeypatch):
+    _w9_tafel_prozess(monkeypatch)
+    ce.tafel_lauf(tmp_path, uhr=lambda: ZEIT)
+    _w9_tafel_prozess(monkeypatch, zeitgrenze=True)
+    ce.tafel_lauf(tmp_path, uhr=lambda: ZEIT)
+    h = _w9_tafel_datei(tmp_path)
+    assert h['zustand'] == 'ausgefallen' and h['daten'] is None
+    assert h['fehler']['art'] == 'zeitgrenze' and h['fehler']['text'] == 'Zeitgrenze 20 s'
+    assert 'Zeitgrenze 20 s' in (tmp_path / 'tafel_laeufe_2026-11.jsonl').read_text(encoding='utf-8')
+
+
+def test_gesamtlauf_schreibt_tafel_json_nie(tmp_path, monkeypatch):
+    def run(args, **kw):
+        kw['stdout'].write(json.dumps(muster(ce.SCHEMATA[args[-1]])).encode())
+        return subprocess.CompletedProcess(args, 0)
+    monkeypatch.setattr(ce, 'quellprozess', run)
+    monkeypatch.setenv('KS_COCKPIT_ORDNER', str(tmp_path))
+    # Beide Faelle treiben main mit allen Quellen; kein isolierter Tupel-Test.
+    pfad = tmp_path / 'assets/daten/tafel.json'
+    assert ce.main([]) == 0
+    assert not pfad.exists()
+    ce.atomar(pfad, 'UNVERAENDERT')
+    assert ce.main([]) == 0
+    assert pfad.read_bytes() == b'UNVERAENDERT'
+
+
+def test_ticket_offen_nullable_schema():
+    import cockpit_quellen as cq
+    d = muster(ce.SCHEMATA['halte'])
+    d['offen_gesamt'] = 2
+    d['nicht_lesbar'] = []
+    for key in ('handgriffe', 'protokolle'):
+        d[key][0]['ticket_offen'] = None
+    cq.halte_auswahl(d)  # E22 F2: Projektion folgt den mutierten Rohzeilen.
+    ce.schema_pruefen('halte', d)
+    d['handgriffe'][0]['ticket_offen'] = 'x'
+    with pytest.raises(ValueError):
+        ce.schema_pruefen('halte', d)
+
+
+@pytest.mark.parametrize('fall', ['exit', 'schema', 'start'])
+def test_tafel_lauf_fehler_ersetzt_alte_stellungen(tmp_path, monkeypatch, fall):
+    # Naechster Bestand test_huelle_letzte_gute_zahl_und_seit behaelt absichtlich
+    # Altwerte. Nur tafel muss sie bei JEDEM Fehler entfernen (W9-A Beispiel 3).
+    _w9_tafel_prozess(monkeypatch)
+    ce.tafel_lauf(tmp_path, uhr=lambda: ZEIT)
+    def run(args, **kw):
+        if fall == 'start':
+            raise FileNotFoundError('Probe-Programm fehlt')
+        kw['stdout'].write(b'{"stellungen":[],"fest_an":[]}')
+        return subprocess.CompletedProcess(args, 2 if fall == 'exit' else 0)
+    monkeypatch.setattr(ce, 'quellprozess', run)
+    h = ce.tafel_lauf(tmp_path, uhr=lambda: ZEIT)
+    assert h['zustand'] == 'ausgefallen' and h['daten'] is None
+    assert h['fehler']['art'] == ('ungueltig' if fall == 'schema' else 'exit')
+    assert _w9_tafel_datei(tmp_path) == h
+
+
+def test_tafel_starter_waehlt_nur_teillauf(tmp_path, monkeypatch):
+    # Naechster Bestand test_e16_main_ausloeser_standard_und_argument prueft
+    # den Sammler, nicht den Aufruf aus der separaten Minuten-Aufgabe.
+    import cockpit_takt_start as starter
+    monkeypatch.setattr(starter.cockpit_erzeuger, 'ausgabeort', lambda: tmp_path)
+    monkeypatch.setattr(starter, 'orca_fuer_kind', lambda env: None)
+    befehle = []
+    def run(args, **kw):
+        befehle.append(args)
+        assert kw['stdin'] == subprocess.DEVNULL
+        assert kw['env']['KS_COCKPIT_ORDNER'] == str(tmp_path.resolve())
+        return subprocess.CompletedProcess(args, 0)
+    monkeypatch.setattr(starter.subprocess, 'run', run)
+    assert starter.main(['--tafel']) == 0
+    assert befehle[0][-3:] == ['--ausloeser', 'takt', '--tafel']
+    assert list(tmp_path.glob('tafel_takt_ausgabe_*.log'))
+    assert not list(tmp_path.glob('takt_ausgabe_*.log'))
+    # Bestehender programmatischer main()-Aufruf bleibt ohne CLI-Argumente.
+    assert starter.main() == 0
+    assert befehle[1][-2:] == ['--ausloeser', 'takt']
+    assert '--tafel' not in befehle[1]
+
+
 def protokoll(ziel, monat="2026-11"):
     return [json.loads(z) for z in (ziel / f"laeufe_{monat}.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("letzte_gute_daten", [False, True])
+def test_laufprotokoll_traegt_dauer_je_quelle(tmp_path, monkeypatch, letzte_gute_daten):
+    """W8 Beispiel 3: Projektion behält die Dauer jeder Hülle, auch im Ausfall.
+
+    Die Messgenauigkeit von monotonic() ist nicht Gegenstand dieses Vertrags.
+    Die Quellgrenze wird ersetzt; Sammlung, Projektion und Monatsdatei sind echt.
+    """
+    fehler = {"art": "zeitgrenze", "text": "Quellprobe", "seit": ZEIT}
+    huellen = {
+        "gesund": {"quelle": "gesund", "zustand": "ok", "fehler": None,
+                   "dauer_s": 0.125, "daten": {"anzahl": 1}},
+        "ausfall": {"quelle": "ausfall", "zustand": "ausgefallen", "fehler": fehler,
+                    "dauer_s": 120.375,
+                    "daten": {"anzahl": 2} if letzte_gute_daten else None},
+    }
+    monkeypatch.setattr(ce, "sammeln_quelle", lambda q, *a, **kw: huellen[q])
+    for _ in range(2):
+        ce.sammeln(tmp_path, {q: ["attrappe"] for q in huellen}, uhr=lambda: ZEIT)
+    zeilen = protokoll(tmp_path)
+    assert len(zeilen) == 2
+    for zeile in zeilen:
+        assert set(zeile["quellen"]) == set(huellen)
+        for q, h in huellen.items():
+            teil = zeile["quellen"][q]
+            assert teil["dauer_s"] == h["dauer_s"]
+            assert isinstance(teil["dauer_s"], (int, float))
+            assert teil["zustand"] == h["zustand"]
+            assert teil.get("fehler") == h["fehler"]
+            assert ("fehler" in teil) is (h["fehler"] is not None)
 
 
 @pytest.mark.parametrize("ausloeser,erwartet", [("takt", "takt"), ("hand", "hand"), ("unbekannt", "hand")])
@@ -35,8 +249,14 @@ def test_e16_protokoll_anhaengen_und_monatswechsel(tmp_path, monkeypatch, ausloe
         assert index["hinweise"] == []
     zeilen = protokoll(tmp_path)
     assert len(zeilen) == 2
-    assert all(z["ausloeser"] == erwartet and z["quellen"] == {"test": {"zustand": "ok"}}
+    # W8 C1: exakter Quellvertrag um die schon gemessene Dauer erweitert;
+    # Monatswechsel, Auslöser, Zustand und Fehlerfreiheit bleiben Pflicht.
+    assert all(z["ausloeser"] == erwartet and z["quellen"] == {
+                   "test": {"zustand": "ok", "dauer_s": z["quellen"]["test"]["dauer_s"]}}
+               and isinstance(z["quellen"]["test"]["dauer_s"], (int, float))
+               and z["quellen"]["test"]["dauer_s"] >= 0
                and z["start"] == z["ende"] == ZEIT and z["dauer_s"] >= 0 for z in zeilen)
+    assert zeilen[-1]["quellen"]["test"]["dauer_s"] == lesen(tmp_path)["dauer_s"]
     alt = (tmp_path / "laeufe_2026-11.jsonl").read_bytes()
     # Lokaler Startmonat, auch wenn das Ende bereits im nächsten Monat liegt.
     uhr = iter(["2026-11-30T23:59:59+01:00", "2026-12-01T00:00:01+01:00"])
@@ -163,6 +383,62 @@ def lesen(ziel, quelle="test"):
     return json.loads((ziel / "assets" / "daten" / (quelle + ".json")).read_text(encoding="utf-8"))
 
 
+def test_routinen_alte_huelle_alten_vertrags_ist_ein_takt_ausfall_dann_ok(tmp_path, monkeypatch):
+    alt = dict(gesamt_ampel='gruen', anzahl_routinen=0, handlungsbedarf=[],
+               ausgeblieben=[], verspaetet=[], offen_chats=[], laeuft=[], routinen=[], faelle=[])
+    neu = {k: v for k, v in alt.items() if k not in ('verspaetet', 'offen_chats')}
+    neu.update(verspaetet_offen=[], nachgeholt=[], orca_erreichbar=None,
+               orca_grund='Karte: Probe', alle_routinen=[], nachholen_7d=None, drift=[])
+    pfad = tmp_path / 'assets/daten/routinen.json'
+    ce.json_schreiben(pfad, dict(schema=1, quelle='routinen', erzeugt_um=ZEIT,
+        versuch_um=ZEIT, zustand='ok', dauer_s=0.1, fehler=None, daten=alt))
+    aufrufe = []
+    def run(args, **kw):
+        aufrufe.append(args)
+        kw['stdout'].write(json.dumps(neu).encode('utf-8'))
+        return subprocess.CompletedProcess(args, 0)
+    monkeypatch.setattr(ce, 'quellprozess', run)
+    eins = ce.sammeln_quelle('routinen', ['Karten-Attrappe'], tmp_path, uhr=lambda: ZEIT)
+    assert eins['zustand'] == 'ausgefallen' and eins['fehler']['art'] == 'ungueltig'
+    assert eins['fehler']['text'].startswith('Alte Hülle nicht lesbar')
+    assert eins['daten'] is None and aufrufe == []
+    zwei = ce.sammeln_quelle('routinen', ['Karten-Attrappe'], tmp_path, uhr=lambda: ZEIT)
+    assert zwei['zustand'] == 'ok' and zwei['daten'] == neu and len(aufrufe) == 1
+    # K7: Schemafehler behaelt den letzten belegten Stand, nie ein Gruen-Ersatz.
+    neu['gesamt_ampel'] = 'gelb'
+    drei = ce.sammeln_quelle('routinen', ['Karten-Attrappe'], tmp_path, uhr=lambda: ZEIT)
+    assert drei['zustand'] == 'ausgefallen' and drei['fehler']['art'] == 'ungueltig'
+    assert drei['daten'] == zwei['daten'] and drei['erzeugt_um'] == zwei['erzeugt_um']
+
+
+def test_routinen_nicht_messbar_ist_pflichtfeld():
+    daten = dict(gesamt_ampel='gruen', anzahl_routinen=0, handlungsbedarf=[],
+        ausgeblieben=[], verspaetet_offen=[], nachgeholt=[], laeuft=[], routinen=[],
+        faelle=[], orca_erreichbar=True, orca_grund=None, alle_routinen=[], drift=[],
+        nachholen_7d=dict(puenktlich=0, nachgeholt=0, uebersprungen=0, fehlgeschlagen=0))
+    with pytest.raises(ValueError):
+        ce.schema_pruefen('routinen', daten)
+    daten['nachholen_7d']['nicht_messbar'] = 7
+    ce.schema_pruefen('routinen', daten)
+
+
+@pytest.mark.parametrize('gelesen', [False, True])
+def test_routinen_orca_falsch_verlangt_grund(gelesen):
+    daten = dict(gesamt_ampel='gruen', anzahl_routinen=0, handlungsbedarf=[],
+        ausgeblieben=[], verspaetet_offen=[], nachgeholt=[], laeuft=[], routinen=[],
+        faelle=[], orca_erreichbar=False, orca_grund=None, alle_routinen=[], drift=[],
+        nachholen_7d=dict(puenktlich=0, nachgeholt=0, uebersprungen=0,
+                        fehlgeschlagen=0, nicht_messbar=7) if gelesen else None)
+    with pytest.raises(ValueError, match='Karten-Zustand/Grund'):
+        ce.schema_pruefen('routinen', daten)
+    daten['orca_grund'] = 'Orca nicht erreichbar: runtime.reachable != true'
+    if gelesen:
+        with pytest.raises(ValueError, match='Karten-Zustand/Grund'):
+            ce.schema_pruefen('routinen', daten)
+    else:
+        ce.schema_pruefen('routinen', daten)
+
+
 def test_huelle_letzte_gute_zahl_und_seit(tmp_path):
     # Testbau V1-Abweichung: Prozess-Isolation und Abschuss sind hier das Prüfziel.
     gut = ce.sammeln_quelle("test", befehl("gut"), tmp_path, uhr=lambda: ZEIT)
@@ -256,13 +532,49 @@ def test_nullable_system_und_prometheus_ausfall(tmp_path):
 
 
 def test_schema_alle_quellen_und_tiefe():
-    assert set(ce.QUELLEN) == set(ce.SCHEMATA) - {"test"}
+    # W9-A: tafel hat ein Schema, aber genau einen separaten Schreiber.
+    assert set(ce.QUELLEN) == set(ce.SCHEMATA) - {"test", "tafel"}
     with pytest.raises(ValueError, match="Zeitzone"):
         ce.pruefe("2026-11-29T12:00:00", ce.ISO)
     with pytest.raises(ValueError):
         ce.pruefe(float("nan"), ce.ZAHL)
     with pytest.raises(ValueError):
         ce.pruefe({"a": "keine Zahl"}, {str: int})
+
+
+def test_vorlage_versioniert_assets_mit_inhalts_hash(tmp_path):
+    """Fehler: unveränderte Asset-URL lässt alte Browser-Kopien zu.
+
+    test_probe_v9_vorlagen prüft Port/Pfade, nicht die Inhalts-Versionierung.
+    Echte Vorlage und Kopierweg; kein Nachweis des Edge-Zwischenspeichers.
+    """
+    vorlage = tmp_path / "vorlage"
+    shutil.copytree(ce.ROOT / "tools/cockpit", vorlage)
+    ziel = tmp_path / "ausgabe"
+
+    def kopie():
+        assert ce.vorlagen_kopieren(ziel, vorlage, 8081) == {}
+        config = (ziel / "glance/glance.yml").read_text(encoding="utf-8")
+        assert "@@" not in config
+        versionen = {}
+        for name in ("cockpit.js", "cockpit.css"):
+            inhalt = (ziel / "assets" / name).read_bytes()
+            assert inhalt == (vorlage / "assets" / name).read_bytes()
+            versionen[name] = hashlib.sha256(inhalt).hexdigest()[:12]
+            assert f"/assets/{name}?v={versionen[name]}" in config
+        return versionen
+
+    alt = kopie()
+    assert kopie() == alt
+    for name in ("cockpit.js", "cockpit.css"):
+        pfad = vorlage / "assets" / name
+        pfad.write_bytes(pfad.read_bytes() + b"\n/* geaendert */\n")
+        neu = kopie()
+        assert neu[name] != alt[name]
+        anderer = "cockpit.css" if name == "cockpit.js" else "cockpit.js"
+        assert neu[anderer] == alt[anderer]
+        assert kopie() == neu
+        alt = neu
 
 
 def test_probe_v9_vorlagen(tmp_path, monkeypatch):

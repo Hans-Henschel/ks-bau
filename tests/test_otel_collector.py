@@ -160,7 +160,9 @@ def test_yaml_gueltig_und_nur_traces_pipeline():
         "traces/langfuse": [
             "attributes/gen_ai", "attributes/ks", "transform/ks_resource",
             "transform/huelle", "transform/baum", "transform/waise",
-            "attributes/langfuse_ks", "transform/cache_input", "batch"],
+            "attributes/langfuse_ks", "transform/opencode_kosten",
+            "transform/pi_cache", "transform/opencode_cache", "transform/cache_input",
+            "resource_detection/rechner", "batch"],
     }
     for name in STRECKEN:
         strecke = pipelines[name]
@@ -171,6 +173,140 @@ def test_yaml_gueltig_und_nur_traces_pipeline():
             "%s: Prozessor-Reihenfolge weicht ab: %s"
             % (name, strecke["processors"]))
     assert pipelines["traces/langfuse"]["exporters"] == ["otlphttp/langfuse"]
+
+
+def test_opencode_plugin_kosten_vor_langfuse_entfernt_und_als_plugin_kosten_erhalten():
+    """Belegte Plugin-Attribute und Reihenfolge, nicht Live-Langfuse-Rechnung."""
+    doc = _config()
+    name = "transform/opencode_kosten"
+    strecke = doc["service"]["pipelines"]["traces/langfuse"]["processors"]
+    assert strecke.index(name) < strecke.index("batch")
+    assert all(name not in p["processors"] for n, p in doc["service"]["pipelines"].items()
+               if n != "traces/langfuse")
+    block = doc["processors"][name]
+    assert block["error_mode"] == "ignore"
+    statements = block["trace_statements"]
+    kopie = 'set(span.attributes["langfuse.observation.metadata.plugin_kosten"], span.attributes["llm.cost.total"])'
+    loeschen = 'delete_key(span.attributes, "llm.cost.total")'
+    assert statements[0].startswith(kopie)
+    assert any(s.startswith(loeschen) for s in statements[1:])
+    assert any('span.attributes["session.total_cost_usd"]' in s and
+               'span.attributes["llm.cost.total"] == nil' in s for s in statements)
+    for key in ("llm.cost.total", "cost_usd", "session.total_cost_usd"):
+        assert any(s.startswith('delete_key(span.attributes, "%s")' % key)
+                   for s in statements)
+
+
+def test_kostenregel_trifft_nur_opencode_spuren():
+    """Jede einzelne Aktion ist namensgebunden, auch bei Kosten=0."""
+    import re
+    statements = _config()["processors"]["transform/opencode_kosten"]["trace_statements"]
+    for statement in statements:
+        # Der echte OTTL-Text muss alle Aktionen unter dieselbe Namensbedingung
+        # stellen. Collector-Ausfuehrung ist gesonderte Runtime-Probe.
+        guard = statement.split(" where ", 1)[1]
+        prefix = 'IsMatch(span.name, "^opencode\\\\.")'
+        assert guard.startswith(prefix)
+        regex = re.search(r'IsMatch\(span.name, "(.+?)"\)', guard).group(1).replace('\\\\', '\\')
+        for name in ("opencode.llm", "opencode.session"):
+            assert re.search(regex, name)
+        for name in ("claude_code.llm_request", "cli_adapter.verbrauch", "other", "opencodex.llm"):
+            assert re.search(regex, name) is None
+
+
+def test_opencode_cache_eingabe_ist_basis_plus_cache_ohne_doppelzaehlung():
+    """Wertet den konfigurierten arithmetischen OTTL-Griff aus, kein Langfuse.
+
+    Naechster Test: test_kostenregel_trifft_nur_opencode_spuren prueft nur
+    die Namensgrenze; hier wird erstmals die Eingabe mit Cache geprueft.
+    Der echte Collector-Lauf bleibt die zusaetzliche Runtime-Probe.
+    """
+    import re
+
+    statements = _config()["processors"]["transform/opencode_kosten"]["trace_statements"]
+    additions = [s for s in statements if s.startswith(
+        'set(span.attributes["llm.token_count.prompt"],')]
+    assert len(additions) == 1, "opencode-Eingabe ohne Cache-Aufschlag"
+    statement = additions[0]
+    action, guard = statement.split(" where ", 1)
+    expression = action.split(", ", 1)[1][:-1]
+
+    def apply(name, attributes):
+        attrs = dict(attributes)
+        # Nur die hier benoetigte OTTL-Teilmenge: numerische Addition,
+        # nil- und Namensbedingungen. Kein Nachbau der Cache-Formel.
+        def translate(text):
+            text = re.sub(r'span.attributes\["([^"]+)"\]',
+                          lambda m: 'attrs.get(%r)' % m.group(1), text)
+            return text.replace("span.name", "name").replace("nil", "None")
+
+        scope = {"attrs": attrs, "name": name, "IsMatch":
+                 lambda value, pattern: re.search(pattern, value) is not None}
+        if eval(translate(guard), {"__builtins__": {}}, scope):
+            attrs["llm.token_count.prompt"] = eval(
+                translate(expression), {"__builtins__": {}}, scope)
+        return attrs
+
+    base = {"llm.token_count.prompt": 100,
+            "llm.token_count.prompt_details.cache_read": 600,
+            "llm.token_count.prompt_details.cache_write": 200}
+    for name in ("opencode.llm", "opencode.session"):
+        result = apply(name, base)
+        assert result["llm.token_count.prompt"] == 900
+        # Langfuse normalisiert die volle Eingabe durch Abzug beider Arten.
+        assert (result["llm.token_count.prompt"]
+                - result["llm.token_count.prompt_details.cache_read"]
+                - result["llm.token_count.prompt_details.cache_write"]) == 100
+    for name in ("claude_code.llm_request", "cli_adapter.verbrauch", "other"):
+        assert apply(name, base) == base
+    for missing in base:
+        incomplete = {k: v for k, v in base.items() if k != missing}
+        assert apply("opencode.llm", incomplete) == incomplete
+    zeros = dict.fromkeys(base, 0)
+    assert apply("opencode.llm", zeros) == zeros
+
+
+def test_opencode_verbrauch_cache_regel_ist_begrenzt_und_ohne_aufschlag():
+    """Naechster: test_opencode_cache_eingabe_ist_basis_plus_cache_ohne_doppelzaehlung.
+    Faengt neue Generation ohne numerische Cache-Arten / Eingabe doppelt;
+    faengt nicht echte Langfuse-Rechnung. Konfigurierten OTTL-Griff auswerten.
+    """
+    import re
+    doc = _config()
+    name = "transform/opencode_cache"
+    pipelines = doc["service"]["pipelines"]
+    assert name in pipelines["traces/langfuse"]["processors"]
+    assert all(name not in p["processors"] for n, p in pipelines.items() if n != "traces/langfuse")
+    block = doc["processors"][name]
+    assert block["error_mode"] == "ignore"
+    statements = block["trace_statements"]
+    assert len(statements) == 2
+
+    def apply(span_name, cli):
+        attrs = {"langsmith.metadata.ks_verbrauch_cli": cli,
+                 "langsmith.metadata.ks_cache_read": 30,
+                 "langsmith.metadata.ks_cache_creation": 20,
+                 "gen_ai.usage.input_tokens": 100}
+        before = dict(attrs)
+        for statement in statements:
+            action, guard = statement.split(" where ", 1)
+            translated = re.sub(r'span.attributes\["([^"]+)"\]',
+                                lambda m: 'attrs.get(%r)' % m.group(1), guard)
+            translated = translated.replace("span.name", "span_name").replace("nil", "None")
+            match = re.fullmatch(r'set\(span.attributes\["([^"]+)"\], span.attributes\["([^"]+)"\]\)', action)
+            assert match, action
+            if eval(translated, {"__builtins__": {}}, {"attrs": attrs, "span_name": span_name}):
+                attrs[match[1]] = attrs[match[2]]
+        return before, attrs
+
+    _, result = apply("cli_adapter.verbrauch", "opencode")
+    assert result["gen_ai.usage.cache_read_input_tokens"] == 30
+    assert result["gen_ai.usage.cache_creation_input_tokens"] == 20
+    assert result["gen_ai.usage.input_tokens"] == 100
+    for span_name, cli in (("cli_adapter.verbrauch", "pi"), ("claude_code.llm_request", "opencode"),
+                           ("opencode.llm", "opencode"), ("cli_adapter.verbrauch", "claude")):
+        before, after = apply(span_name, cli)
+        assert before == after
 
 
 def test_telemetry_log_level_info():
@@ -322,11 +458,13 @@ def test_langfuse_bauteile_nur_in_der_langfuse_strecke():
     pipelines = _config()["service"]["pipelines"]
     prozessoren = pipelines["traces/langfuse"]["processors"]
     for teil in ("attributes/langfuse_ks", "transform/cache_input",
+                 "transform/opencode_kosten", "transform/pi_cache", "transform/opencode_cache",
                  "transform/huelle", "transform/baum", "transform/waise"):
         assert teil in prozessoren, "fehlt in traces/langfuse: %s" % teil
         assert prozessoren.index(teil) < prozessoren.index("batch"), (
             "%s muss in traces/langfuse VOR batch laufen: %s"
             % (teil, prozessoren))
+    assert prozessoren.index("transform/pi_cache") < prozessoren.index("transform/cache_input")
     # BAUM-1 Vertrags-Reihenfolge: Huellen-Umschreiben VOR attributes/langfuse_ks.
     assert prozessoren.index("transform/huelle") \
         < prozessoren.index("attributes/langfuse_ks"), (
@@ -842,6 +980,120 @@ def test_platten_puffer_uebersteht_neustart(collector_exe, tmp_path):
             if prozess is not None and prozess.poll() is None:
                 prozess.kill()
                 prozess.wait(timeout=10)
+
+
+# --- 6b: GL-21 W2 — Rechner-Kennung (`host.name`) in jeder Spur ------------- #
+
+def test_rechner_kennung_vor_batch():
+    """Test 10: `resource_detection/rechner` steht in der Langfuse-Strecke vor `batch`."""
+    prozessoren = DOC["service"]["pipelines"]["traces/langfuse"]["processors"]
+    assert "resource_detection/rechner" in prozessoren, (
+        "Prozessor fehlt in der Strecke: %r" % prozessoren)
+    assert prozessoren.index("resource_detection/rechner") < prozessoren.index("batch"), (
+        "Prozessor steht nicht vor batch: %r" % prozessoren)
+    block = DOC["processors"]["resource_detection/rechner"]
+    assert block["detectors"] == ["system"]
+
+
+@pytest.mark.nur_lokal("Collector im Benutzerprofil; KS_OTELCOL_EXE bleibt Ausweg")
+def test_rechner_kennung_kommt_an(collector_exe, tmp_path):
+    """Test 11: echter Sammler, Attrappen-Empfaenger: `host.name` = Rechner-Name,
+    auch wenn der Sender einen eigenen Wert setzt."""
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+        ExportTraceServiceRequest,
+    )
+
+    reserviert = [socket.socket() for _ in range(3)]
+    try:
+        for sock in reserviert:
+            sock.bind(("127.0.0.1", 0))
+        grpc, http, ziel = [s.getsockname()[1] for s in reserviert]
+    finally:
+        for sock in reserviert:
+            sock.close()
+
+    doc = _config()
+    doc["extensions"]["file_storage/spur_puffer"]["directory"] = str(tmp_path / "puffer")
+    proto = doc["receivers"]["otlp"]["protocols"]
+    proto["grpc"]["endpoint"] = "127.0.0.1:%d" % grpc
+    proto["http"]["endpoint"] = "127.0.0.1:%d" % http
+    doc["service"]["telemetry"]["metrics"] = {"level": "none"}
+    doc["exporters"]["otlphttp/langfuse"]["endpoint"] = "http://127.0.0.1:%d/api/public/otel" % ziel
+    config = tmp_path / "collector.yaml"
+    config.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    env = os.environ.copy()
+    env["LF_BASIC"] = "ATTRAPPE"
+    log = tmp_path / "collector.log"
+    ressourcen = {}  # Spur-Name -> Resource-Merkmale
+
+    class Empfaenger(BaseHTTPRequestHandler):
+        def do_POST(self):
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.headers.get("Content-Encoding") == "gzip":
+                data = gzip.decompress(data)
+            request = ExportTraceServiceRequest.FromString(data)
+            for resource in request.resource_spans:
+                merkmale = {a.key: a.value.string_value for a in resource.resource.attributes}
+                for scope in resource.scope_spans:
+                    for span in scope.spans:
+                        ressourcen[span.name] = merkmale
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    def warte(predicate, meldung, prozess):
+        ende = time.monotonic() + 60
+        while time.monotonic() < ende:
+            if predicate():
+                return
+            if prozess.poll() is not None:
+                break
+            time.sleep(0.1)
+        pytest.fail(meldung + "\n" + log.read_text(encoding="utf-8", errors="replace"))
+
+    def senden(name, nummer, resource_attribute):
+        resource = {"attributes": resource_attribute} if resource_attribute else {}
+        body = {"resourceSpans": [{"resource": resource, "scopeSpans": [{"spans": [{
+            "traceId": "%032x" % nummer, "spanId": "%016x" % nummer,
+            "name": name, "startTimeUnixNano": "1700000000000000000",
+            "endTimeUnixNano": "1700000000000000001"}]}]}]}
+        req = urllib.request.Request("http://127.0.0.1:%d/v1/traces" % http,
+            json.dumps(body).encode(), {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as response:
+            assert response.status == 200
+
+    server = ThreadingHTTPServer(("127.0.0.1", ziel), Empfaenger)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    prozess = None
+    with log.open("w", encoding="utf-8") as ausgabe:
+        try:
+            prozess = subprocess.Popen([str(collector_exe), "--config", str(config)],
+                                       stdin=subprocess.DEVNULL, stdout=ausgabe,
+                                       stderr=subprocess.STDOUT, env=env,
+                                       **verborgen_kwargs())
+            warte(lambda: oc.erreichbar("127.0.0.1", http, timeout=0.1),
+                  "Sammler startete nicht", prozess)
+            senden("ohne-host", 1, None)
+            senden("mit-sender-host", 2, [
+                {"key": "host.name", "value": {"stringValue": "SENDER-WERT"}}])
+            warte(lambda: len(ressourcen) == 2,
+                  "Nicht beide Spuren am Attrappen-Empfaenger angekommen", prozess)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=10)
+            if prozess is not None and prozess.poll() is None:
+                prozess.kill()
+                prozess.wait(timeout=10)
+
+    rechner = ressourcen["ohne-host"].get("host.name", "")
+    assert rechner, "host.name fehlt in der Nutzlast: %r" % ressourcen["ohne-host"]
+    assert ressourcen["mit-sender-host"].get("host.name") == rechner, (
+        "Sender-Wert nicht durch den Rechner-Namen ersetzt: %r" % ressourcen["mit-sender-host"])
+    assert ressourcen["mit-sender-host"]["host.name"] != "SENDER-WERT"
 
 
 # --- 7: E1B-2 — ensure, Erreichbarkeits-Pruefung, Adapter-Warnung ----------- #

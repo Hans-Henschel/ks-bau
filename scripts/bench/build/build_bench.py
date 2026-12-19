@@ -20,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Eine Quelle: scripts/oc_sitzung_art.py — hier nur Import + env= am Popen.
 sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..")))
 from oc_sitzung_art import mit_sub_marke  # noqa: E402
+from opencode_gate_canary import pruefe_start
 import startkoordination
 import set_schalter
 import ks_paths
@@ -208,11 +209,10 @@ def build_cmd(cli, spec, tier):
         # --output-format json -> liefert result(=Code) + usage(tokens) + total_cost_usd
         return [CLAUDE, "-p", "--model", spec, "--effort", eff, "--output-format", "json"], eff
     if cli == "opencode":
-        argv = [OPENCODE, "run", "-m", spec, "--format", "json"]   # JSONL: text + step_finish.tokens
-        if tier == "T2":
-            argv += ["--variant", "high"]; lab = "high"
-        else:
-            lab = "default"
+        # OpenCode 2.4.4: Variante im Modellnamen (provider/model#variant), kein --variant mehr.
+        model = spec + "#high" if tier == "T2" else spec
+        argv = [OPENCODE, "run", "--standalone", "-m", model, "--format", "json"]   # JSONL: text + step_finish.tokens
+        lab = "high" if tier == "T2" else "default"
         return argv, lab                       # Spec-arg haengt run() an
     if cli == "agy":
         name = spec[0] if tier == "T1" else spec[1]
@@ -287,6 +287,7 @@ def _run_eingelassen(argv_base, feed, task, tmo):
     stdin_arg = subprocess.PIPE if feed == "stdin" else subprocess.DEVNULL
     argv = argv_base if feed == "stdin" else (argv_base + [SPEC_ONELINE[task]])
     try:
+        pruefe_start(argv)  # #575 E4: fail closed before direct OpenCode spawn
         p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              stdin=stdin_arg, text=True, encoding="utf-8", errors="replace", cwd=CLEAN,
                              env=mit_sub_marke(), **verborgen_kwargs())

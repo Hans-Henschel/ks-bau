@@ -1,30 +1,53 @@
-"""Runner-Namen der Pruef-Rechner an EINER Stelle (SYS-PCLAST-01 GL11-E2).
+"""Runner-Namen aus config/rechner.json (RV-3).
 
-Laien-Ebene: Welche Namen die selbst gehosteten GitHub-Runner tragen, steht nur hier.
-Ein neuer Rechner (heute Haupt-PC und Razer-Laptop) braucht einen Eintrag in diesem
-Modul; Erfassung, Lastsicht und Weg-Messung lesen die Namen von hier.
-
-Form: Modul-Konstanten (Tupel). Grund: alle Leser sind Python-Skripte im selben Ordner;
-eine Konfig-Datei braeuchte ein Lesen mit Fehlerweg ohne Gewinn. Das Rechenregel-YAML
-(``tools/monitoring/prometheus/ks_gruppen.rules.yml``) kann kein Python lesen: es traegt
-den Regex ``erfassung_regex()`` als Text; ``tests/test_runner_namen.py`` sichert den Gleichlauf.
+Laien-Ebene: Neue Rechner und deren Runner werden in den Rechner-Daten eingetragen.
+Die oeffentlichen Tupel bleiben die Schnittstelle fuer Erfassung, Lastsicht und Weg-Messung.
+Das Prometheus-YAML kann kein Python lesen: tests/test_runner_namen.py sichert den
+Gleichlauf seiner zweiten Schreibung mit erfassung_regex().
 """
 from __future__ import annotations
 
-# ks-test-Runner (zwei je Rechner, je Runner eine eigene Messreihe) · Hans 2026-11-19 GL5-E3;
-# Razer-Namen: Plan GL-11 E2. Alt-Namen bleiben gueltig (Haupt-PC).
-NAMEN_TEST = ("ks-pc", "ks-pc-2", "ks-razer-test-1", "ks-razer-test-2",
-              "ks-mini-test-1", "ks-mini-test-2")  # Mini: Plan GL-25 R1
-# ks-vortest-Runner · Plan GL-11 E2, Mini: Plan GL-25 R1.
-NAMEN_VORTEST = ("ks-vortest-1", "ks-vortest-2", "ks-razer-vortest-1", "ks-razer-vortest-2",
-                 "ks-mini-vortest-1", "ks-mini-vortest-2")
-# ks-gate-Runner des Razers (der Haupt-PC-Gate-Name beginnt mit "ks-pc", siehe EIGENE_PRAEFIXE).
-NAMEN_GATE_RAZER = ("ks-razer-gate-1", "ks-razer-gate-2", "ks-razer-gate-3")
-# Runner mit CI-Lasterfassung (Textfile ks_testbaum_<runner>.prom).
+import json
+from pathlib import Path
+
+RECHNER_DATEI = Path(__file__).resolve().parents[1] / "config" / "rechner.json"
+
+
+def lade_rechner(pfad=None) -> dict:
+    """Rechner-Daten an der Dateigrenze lesen; Fehler laut, niemals Festwert-Ersatz.
+
+    klon und fern_zugang sind optionale Rechner-Besonderheiten. Unbekannte
+    Orca-Umgebungen duerfen ohne Eintrag per Orca ermittelt werden.
+    """
+    quelle = RECHNER_DATEI if pfad is None else Path(pfad)
+    try:
+        daten = json.loads(quelle.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Rechner-Daten nicht lesbar ({quelle}): {type(exc).__name__}") from exc
+    if not isinstance(daten, dict) or not isinstance(daten.get("_zweck"), str) or not daten["_zweck"].strip():
+        raise ValueError(f"Rechner-Daten ungueltig ({quelle}): _zweck fehlt")
+    rechner = daten.get("rechner")
+    if not isinstance(rechner, dict) or not rechner:
+        raise ValueError(f"Rechner-Daten ungueltig ({quelle}): rechner muss ein nichtleeres Objekt sein")
+    for name, eintrag in rechner.items():
+        if not isinstance(name, str) or not name or not isinstance(eintrag, dict):
+            raise ValueError(f"Rechner-Daten ungueltig ({quelle}): Rechner-Eintrag")
+        for feld in ("runner_praefix", "klon", "fern_zugang"):
+            if feld == "runner_praefix" or feld in eintrag:
+                if not isinstance(eintrag.get(feld), str) or not eintrag[feld].strip():
+                    raise ValueError(f"Rechner-Daten ungueltig ({quelle}): {name}.{feld}")
+        for feld in ("runner_test", "runner_vortest", "runner_gate"):
+            werte = eintrag.get(feld)
+            if not isinstance(werte, list) or any(not isinstance(w, str) or not w.strip() for w in werte):
+                raise ValueError(f"Rechner-Daten ungueltig ({quelle}): {name}.{feld}")
+    return rechner
+
+
+_RECHNER = lade_rechner()
+NAMEN_TEST = tuple(n for r in _RECHNER.values() for n in r["runner_test"])
+NAMEN_VORTEST = tuple(n for r in _RECHNER.values() for n in r["runner_vortest"])
 NAMEN_ERFASSUNG = NAMEN_TEST + NAMEN_VORTEST
-# Ein Lauf auf eigenem Runner gilt als eigen, wenn der Runner-Name so beginnt (Haupt-PC: ks-pc,
-# ks-pc-2, ks-pc-gate-...; Razer: ks-razer-...). Neuer Rechner = neuer Praefix hier.
-EIGENE_PRAEFIXE = ("ks-pc", "ks-razer-", "ks-mini-")  # ks-mini-gate-* deckt dieser Praefix (GL-25 R1)
+EIGENE_PRAEFIXE = tuple(r["runner_praefix"] for r in _RECHNER.values())
 
 
 def ist_eigener_runner(name: str) -> bool:
@@ -32,5 +55,5 @@ def ist_eigener_runner(name: str) -> bool:
 
 
 def erfassung_regex() -> str:
-    """Prometheus-Regex (voll verankert) ueber alle Erfassungs-Runner, wie in ks_gruppen.rules.yml."""
-    return "|".join(NAMEN_ERFASSUNG)  # feste Namen mit Bindestrich, kein Escape noetig
+    """Prometheus-Regex ueber alle Erfassungs-Runner, wie in ks_gruppen.rules.yml."""
+    return "|".join(NAMEN_ERFASSUNG)

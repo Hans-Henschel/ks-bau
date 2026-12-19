@@ -2,6 +2,7 @@
   "enabledMcpjsonServers": [
     "context7"
   ],
+  "disableClaudeAiConnectors": true,
   "permissions": {
     "allow": [
       "Bash(agy:*)"
@@ -15,7 +16,7 @@
       "Read(**/*.key)",
       "Read(//g/config.txt)",
       "Read(~/.pi/agent/auth.json)",
-      "Edit(//g/00_AI_Projekte/01_Bau_System/Bau_System/**)",
+      "Edit(//**/01_Bau_System/Bau_System/**)",
       "Bash(*pruef_stufe.py herabsetzen*)",
       "Bash(*pruef_stufe herabsetzen*)"
     ]
@@ -43,6 +44,11 @@
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/absender_vormerker.sh\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/uebergabe_waechter.sh\"",
             "timeout": 10
           }
         ]

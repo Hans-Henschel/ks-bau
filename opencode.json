@@ -51,10 +51,7 @@
       "*": "allow",
       "**/AppData/Local/Temp/opencode/**": "allow",
       "**/.local/share/opencode/tool-output/**": "allow",
-      "**/site-packages/**": "allow",
-      "G:/00_AI_Projekte/01_Bau_System/Bau_System/*": "allow",
-      "G:/00_AI_Projekte/01_Bau_System/Bau_System_set-r/*": "allow",
-      "G:/00_AI_Projekte/01_Bau_System/Bau_System_set-r-*/*": "allow"
+      "**/site-packages/**": "allow"
     },
     "doom_loop": "allow",
     "task": "deny",
@@ -64,7 +61,5 @@
     "question": false
   },
   "small_model": "commandcode/deepseek/deepseek-v4.1-flash",
-  "plugin": [
-    "@devtheops/opencode-plugin-otel"
-  ]
+  "plugins": []
 }

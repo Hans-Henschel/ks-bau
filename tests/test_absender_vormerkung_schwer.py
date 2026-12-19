@@ -9,7 +9,6 @@ import pytest
 
 from start_hilfe import verborgen_kwargs
 from _werkzeug_probe import erste_startbare
-import ablage_zustand as az
 import absender_vormerkung as av
 
 pytestmark = pytest.mark.schwer(
@@ -42,16 +41,23 @@ def test_hook_huelle_exit_null_kein_stdout(tmp_path, kaputt):
     script = Path(__file__).resolve().parents[1] / 'scripts/hooks/absender_vormerker.sh'
     env = {k: v for k, v in os.environ.items() if not k.startswith('ORCA_')}
     env[av.SESSION_ENV] = 'test-hook-prozess'
+    env['KS_ABLAGE_ORDNER'] = os.environ['KS_ABLAGE_ORDNER']
     daten = {'tool_name': 'Bash', 'tool_input': {'command': 'gh issue comment 3119 --body x'},
              'cwd': str(tmp_path)}
     p = subprocess.run([bash, str(script)], input='{kaputt' if kaputt else json.dumps(daten),
                        capture_output=True, text=True, encoding='utf-8', env=env,
                        timeout=60, **verborgen_kwargs())
     assert p.returncode == 0
-    assert p.stdout == ''
+    # Neuer Vertrag W9.6, Plan-Gegencheck W9 R5 E3: nur gueltige Kommentare liefern JSON.
     if kaputt:
+        assert p.stdout == ''
         assert p.stderr.count('\n') == 1 and 'vormerkung_fehler' in p.stderr
-        assert az.lies(av.DATEI) == {}
+        assert not list(tmp_path.rglob('absender.json'))
     else:
+        neu = json.loads(p.stdout)['hookSpecificOutput']['updatedInput']['command']
+        from test_absender_vormerkung_hook import hook
+        assert list(hook.kommentare(neu, str(tmp_path))) == [
+            ('3119', 'x\n\n<!-- ks-sitzung test-hook-prozess -->')]
         assert p.stderr == ''
-        assert av.verbrauche('3119', 'x', 'test-hook-prozess', av.time.time())
+        # W10.3: die Marke ist die einzige Absender-Erkennung.
+        assert not list(tmp_path.rglob('absender.json'))

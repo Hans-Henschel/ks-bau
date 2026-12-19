@@ -67,6 +67,7 @@ _VOLLER_AUFTRAG = (
     "Wegweiser deiner Lage in regeln/_wegweiser/ (Kern-Abschnitt Gedaechtnis) und "
     "daraus die Regel-Datei.\n\n"
     "## Auftrag\nBau bitte X.\n\n"
+    "Rechnerlast/Zeit: entfällt, weil synthetischer Brief ohne Rechenlauf\n"
     "Testliste: entfällt, weil synthetischer Brief fuer den Graph-Test\n"
     "Testgrenzen: fängt Brief-Weitergabe / fängt nicht Produktverhalten\n"
     "## CWD-Konvention\nCWD = Ticket-Ordner.\n\n"

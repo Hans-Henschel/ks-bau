@@ -50,8 +50,10 @@ jeweils mit Grund im Klartext, nie eine 0, mehrere Gruende werden alle
 genannt. Nie „Pruefrunden gesamt“.
 
 Zusatzwert-Regeln (§7.6): ein Urteil ist unklar, wenn pruef_urteil etwas
-anderes als GO traegt (GO|NO-GO|LAUF-FEHLER|SECRET|UNPARSBAR, gegencheck.py
-:146-152) — so ein Anlauf ist schlicht nicht gruen und verschwindet nicht.
+anderes als GO traegt (GO|NO-GO|BEFUND|LAUF-FEHLER|SECRET|UNPARSBAR;
+gegencheck.py: EXIT_VERDICT_LABEL und _urteil_anhaengen_mit) — so ein Anlauf
+ist schlicht nicht gruen und verschwindet nicht. BEFUND ist ein Format-Urteil
+fuer Kontra/Treue, kein gruener Audit-Anlauf.
 Ein Lauf OHNE Urteil gilt weder als gruen noch als nicht vorhanden: liegt er
 zeitlich vor oder in dem ersten vollstaendig gruenen Anlauf, ist der Zusatzwert
 nicht bestimmbar; liegt er danach, bleibt er gueltig. Gibt es gar keinen

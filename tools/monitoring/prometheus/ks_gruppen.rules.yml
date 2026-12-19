@@ -208,21 +208,21 @@ groups:
     # W-TESTGATE-LASTSICHT-1 (M1). 15 s Auswertung wie oben; Raten ueber 1m wie
     # ks:gruppe_cpu_kerne (4 Stichproben, glaettet Spitzen). Keine neuen Collector-
     # oder Scrape-Ziele; nur Verbindungen vorhandener Reihen. Keine unbegrenzten
-    # Labels: set (Sets), core (logische CPUs), volume (C:/G:).
+    # Labels: set (Sets), core (logische CPUs), volume (C:/D:/G:).
     rules:
       # Auslastung je logischer CPU (0..1), 1m-Rate.
       - record: ks:cpu_kern_auslastung
         expr: 1 - sum by (core) (rate(windows_cpu_time_total{mode="idle"}[1m]))
-      # Mittlere Latenz je Lese-/Schreibzugriff (Sekunden) auf C:/G:, 1m-Fenster.
+      # Mittlere Latenz je Lese-/Schreibzugriff (Sekunden) auf C:/D:/G:, 1m-Fenster.
       # Zaehler-Quotient: Mittelwert, kein Quantil; nicht je Testprozess.
       - record: ks:datentraeger_lese_latenz_sekunden
         expr: |
-          rate(windows_logical_disk_read_latency_seconds_total{volume=~"[CG]:"}[1m])
-          / (rate(windows_logical_disk_reads_total{volume=~"[CG]:"}[1m]) > 0)
+          rate(windows_logical_disk_read_latency_seconds_total{volume=~"[CDG]:"}[1m])
+          / (rate(windows_logical_disk_reads_total{volume=~"[CDG]:"}[1m]) > 0)
       - record: ks:datentraeger_schreib_latenz_sekunden
         expr: |
-          rate(windows_logical_disk_write_latency_seconds_total{volume=~"[CG]:"}[1m])
-          / (rate(windows_logical_disk_writes_total{volume=~"[CG]:"}[1m]) > 0)
+          rate(windows_logical_disk_write_latency_seconds_total{volume=~"[CDG]:"}[1m])
+          / (rate(windows_logical_disk_writes_total{volume=~"[CDG]:"}[1m]) > 0)
 
   - name: ks_testbaum
     # E1: zuerst Einzelrate, dann Modes summieren. Kein Prozessinfo-Join.
@@ -234,7 +234,7 @@ groups:
         # sichert den Gleichlauf. Konsequenz: ihr Lauf deckt ks:testlauf_aktiv.
         expr: |
           sum by (job, instance, ursprung, runner) (
-            rate(ks_testbaum_cpu_seconds_total{ursprung="ci",runner=~"ks-pc|ks-pc-2|ks-razer-test-1|ks-razer-test-2|ks-mini-test-1|ks-mini-test-2|ks-vortest-1|ks-vortest-2|ks-razer-vortest-1|ks-razer-vortest-2|ks-mini-vortest-1|ks-mini-vortest-2",mode=~"user|kernel"}[1m])
+            rate(ks_testbaum_cpu_seconds_total{ursprung="ci",runner=~"ks-pc|ks-pc-2|ks-razer-test-1|ks-razer-test-2|ks-mini-test-1|ks-mini-test-2|ks-mini-test-3|ks-mini-test-4|ks-mini-test-5|ks-mini-test-6|ks-vortest-1|ks-vortest-2|ks-razer-vortest-1|ks-razer-vortest-2|ks-mini-vortest-1|ks-mini-vortest-2",mode=~"user|kernel"}[1m])
           )
           and on (job, instance, ursprung, runner)
           (ks_testbaum_generation_zeitpunkt_seconds <= time() - 60)

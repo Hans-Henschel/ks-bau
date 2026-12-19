@@ -51,6 +51,9 @@ import os
 import re
 import subprocess
 import sys
+import time
+
+from start_hilfe import verborgen_kwargs
 from pathlib import Path
 
 SKRIPTE = Path(__file__).resolve().parent
@@ -136,7 +139,8 @@ def _gh(args, zeit, eingabe=None):
     import welle_merge as wm
     try:
         p = subprocess.run([*wm._gh_befehl(), *args], capture_output=True, text=True, encoding="utf-8",
-                           timeout=zeit, cwd=str(SKRIPTE), input=eingabe)
+                           timeout=zeit, cwd=str(SKRIPTE), input=eingabe, env=wm.gh_umgebung(args),
+                           **verborgen_kwargs())
     except subprocess.TimeoutExpired:
         return None, "gh ohne Antwort nach %d s" % zeit
     except (OSError, ValueError) as exc:
@@ -256,10 +260,23 @@ def _schluessel_pruefen(roh):
     return s, None
 
 
-def stellung(nr, schluessel):
-    """Wirksame Stellung eines Schluessels: (stellung, herkunft, meldungen). Unlesbar -> ("an", ..., [Meldung]) (S2)."""
-    tafel, tafel_grund = tafel_lesen()
-    ticket, ticket_grund = ticket_lesen(nr)
+def stellung(nr, schluessel, zeit=None):
+    """Wirksame Stellung eines Schluessels: (stellung, herkunft, meldungen). Unlesbar -> ("an", ..., [Meldung]) (S2).
+
+    `zeit` (#4033, E2; Vorgabe None = unveraendert, je Lesung `LESE_ZEIT`): eine Gesamt-Grenze in Sekunden fuer
+    beide gh-Lesungen zusammen. Die erste bekommt `zeit`, die zweite die Restzeit (Uhr: `time.monotonic()`);
+    ist sie aufgebraucht, entfaellt die zweite mit der Meldung "Zeitgrenze erreicht" (Folge: Stellung `an`, S2)."""
+    if zeit is None:
+        tafel, tafel_grund = tafel_lesen()
+        ticket, ticket_grund = ticket_lesen(nr)
+    else:
+        ende = time.monotonic() + zeit
+        tafel, tafel_grund = tafel_lesen(zeit)
+        rest = ende - time.monotonic()
+        if rest <= 0:
+            ticket, ticket_grund = None, "Zeitgrenze erreicht"
+        else:
+            ticket, ticket_grund = ticket_lesen(nr, rest)
     erg, meldungen = wirksam(ticket, tafel, ticket_grund, tafel_grund)
     return erg[schluessel][0], erg[schluessel][1], meldungen
 
@@ -369,8 +386,7 @@ def cmd_setzen(args):
         print("DRY-RUN: Kommentar an Ticket #%s%s:\n%s" % (ziel, "" if ticket else " (Tafel, global)", text))
         return 0
     import absender_vormerkung
-    absender_vormerkung.vormerken(ziel, text)
-    _, grund = _gh(["issue", "comment", ziel, "--body-file", "-"], SCHREIB_ZEIT, eingabe=text)
+    _, grund = _gh(["issue", "comment", ziel, "--body-file", "-"], SCHREIB_ZEIT, eingabe=absender_vormerkung.mit_sitzungsmarke(text))
     if grund:
         print("FEHLER: Kommentar an #%s nicht geschrieben: %s" % (ziel, grund), file=sys.stderr)
         return 1
@@ -420,10 +436,10 @@ STICHWORTE = (("mehrdeutig", FEST), ("ziel-karte", FEST), ("zielkarte", FEST),
               ("schließen", "abschluss"), ("archiv", "abschluss"), ("kontext", "h7"), ("compact", "h7"),
               ("kern", "h4"), ("regel", "h4"), ("start", "start"))
 SONSTIG = "sonstig"
-_FELD = re.compile(r"^(Frage|Wahl|Grund|Rückholweg|Gegencheck|Verworfen|Zustand|Handgriff|Vorbereitet|Warum nur Hans):\s*(.*)$")
+_FELD = re.compile(r"^(Frage|Wahl|Grund|Rückholweg|Gegencheck|Verworfen|Zustand|Handgriff|Vorbereitet|Warum nur Hans|Herkunft):\s*(.*)$")
 _KOPF_PROTOKOLL = re.compile(r"^## Halt-Protokoll (\d{4}-\d{2}-\d{2}) \(ticket-(\d+)\) — (\S+) · (semi|aus)\s*$")
 _KOPF_HANDGRIFF = re.compile(r"^## Handgriff-Vorbereitung (\d{4}-\d{2}-\d{2}) \(ticket-(\d+)\)\s*$")
-_KOPF_ABHAKEN = re.compile(r"^## Halt-Abhaken \d{4}-\d{2}-\d{2} \(ticket-(\d+)\) — Zeile (\d+) · (abgehakt|zurückgeholt)\s*$")
+_KOPF_ABHAKEN = re.compile(r"^## Halt-Abhaken \d{4}-\d{2}-\d{2} \(ticket-(\d+)\) — Zeile (\d+) · (abgehakt|zurückgeholt|mitgeschlossen|weitergereicht an #\d+)\s*$")
 # `Stopp (N)` und die echte Korpus-Form `Stopp (4)+(5)` (beliebig viele `+(N)`): Gruppe 1 = alle Klammern zusammen.
 _STOPP = re.compile(r"^[\s>*_-]*Stopp (\([^)\n]+\)(?:\s*\+\s*\([^)\n]+\))*)", re.M)
 _KLAMMER = re.compile(r"\(([^)\n]+)\)")
@@ -446,9 +462,10 @@ def _erste_zeile(body):
 def _kommentare_lesen(nr, zeit=LESE_ZEIT, repo=""):
     """Alle Kommentare eines Tickets seitenweise (`gh api --paginate --slurp`): (liste, None) oder (None, Grund).
     Eintrag: {id, createdAt, body, url}. Ein nicht lesbarer Teil macht das ganze Ticket nicht lesbar (nie eine Teilmenge).
-    `repo` = `owner/name` eines fremden Ticket-Repos; leer = Repo des Projekts."""
+    `repo` = `owner/name` eines fremden Ticket-Repos; leer = festes Ticket-Repo."""
     import json
-    ziel = repo if repo else "{owner}/{repo}"
+    from welle_merge import TICKET_REPO
+    ziel = repo if repo else TICKET_REPO
     roh, grund = _gh(["api", "repos/%s/issues/%s/comments?per_page=100" % (ziel, nr), "--paginate", "--slurp"], zeit)
     if roh is None:
         return None, grund
@@ -489,8 +506,10 @@ def _ticket_liste(label=None):
     Vollstaendigkeits-Muster): totalCount auf allen Seiten gleich, Nummern eindeutig, gelesen >= totalCount,
     letzte Seite hasNextPage false - sonst nie eine Teilliste."""
     import json
+    from welle_merge import TICKET_REPO
+    owner, name = TICKET_REPO.split("/")
     marken_filter = ",labels:[%s]" % json.dumps(label) if label else ""
-    roh, grund = _gh(["api", "graphql", "--paginate", "--slurp", "-F", "owner={owner}", "-F", "name={repo}",
+    roh, grund = _gh(["api", "graphql", "--paginate", "--slurp", "-F", "owner=" + owner, "-F", "name=" + name,
                       "-f", "query=" + _TICKET_ABFRAGE % marken_filter], SCHREIB_ZEIT)
     if roh is None:
         return None, grund
@@ -629,8 +648,7 @@ def _schreiben_mit_marke(nr, text, beschreibung, ausgabe=None):
     """Kommentar schreiben, dann Marke `halte-offen` setzen. 0 = beides; 1 = Kommentar nicht geschrieben;
     MARKE_FEHLT (3) = Kommentar geschrieben, Marke nicht gesetzt (Meldung sagt, was fehlt)."""
     import absender_vormerkung
-    absender_vormerkung.vormerken(nr, text)
-    antwort, grund = _gh(["issue", "comment", nr, "--body-file", "-"], SCHREIB_ZEIT, eingabe=text)
+    antwort, grund = _gh(["issue", "comment", nr, "--body-file", "-"], SCHREIB_ZEIT, eingabe=absender_vormerkung.mit_sitzungsmarke(text))
     if grund:
         print("FEHLER: Kommentar an #%s nicht geschrieben: %s" % (nr, grund), file=sys.stderr)
         return 1
@@ -743,12 +761,16 @@ def cmd_abhaken(args):
     urteil = "zurückgeholt" if args.zurueckgeholt else "abgehakt"
     text = "## Halt-Abhaken %s (ticket-%s) — Zeile %s · %s\nWortlaut: „%s“" % (datetime.date.today().isoformat(), nr, zeile, urteil, wortlaut)
     import absender_vormerkung
-    absender_vormerkung.vormerken(nr, text)
-    ausgabe, grund = _gh(["issue", "comment", nr, "--body-file", "-"], SCHREIB_ZEIT, eingabe=text)
+    ausgabe, grund = _gh(["issue", "comment", nr, "--body-file", "-"], SCHREIB_ZEIT, eingabe=absender_vormerkung.mit_sitzungsmarke(text))
     if grund:
         print("FEHLER: Kommentar an #%s nicht geschrieben: %s" % (nr, grund), file=sys.stderr)
         return 1
     print("Halt-Abhaken an #%s geschrieben (Zeile %s · %s): %s" % (nr, zeile, urteil, (ausgabe or "").strip()))
+    return marke_nach_abhaken(nr)
+
+
+def marke_nach_abhaken(nr):
+    """Frisch lesen, Marke entfernen und den Wettlauf durch Nachlesen schliessen."""
     frisch, grund = _kommentare_lesen(nr, SCHREIB_ZEIT)
     if frisch is None:
         print("FEHLER: Kommentar steht, aber die Kommentare von #%s sind nicht frisch lesbar (%s). Marke %s bleibt stehen "
@@ -784,6 +806,275 @@ def cmd_abhaken(args):
         print("WARNUNG: Nach dem Entfernen stand an #%s eine neue offene Zeile (anderer Lauf gleichzeitig); Marke %s wieder gesetzt."
               % (nr, MARKE), file=sys.stderr)
     return 0
+
+
+def offene_zeilen(nr, arten=("handgriff",), repo="", zeit=LESE_ZEIT):
+    """Offene Journal-Zeilen; Lesefehler ist nie eine leere Liste."""
+    kommentare, grund = _kommentare_lesen(nr, zeit, repo)
+    if kommentare is None:
+        return None, grund
+    zeilen, geschlossen = _zeilen_aus(kommentare)
+    return [_handgriff_daten(z) for z in zeilen
+            if z["art"] in arten and z["k"]["id"] not in geschlossen], None
+
+
+def _handgriff_daten(z):
+    k = z["k"]
+    return {"id": k["id"], "url": k["url"], "felder": _felder(k["body"]),
+            "datum": _KOPF_HANDGRIFF.match(_erste_zeile(k["body"])).group(1)
+            if z["art"] == "handgriff" else z["datum"]}
+
+
+def entscheid_lesen(alle=None, zeilen=(), grund=""):
+    """CLI-Form in einen wirkungsfreien Entscheid uebersetzen."""
+    einzel = {}
+    for roh in zeilen:
+        k, sep, wert = roh.partition("=")
+        if not sep or not k.isdigit() or k in einzel:
+            raise ValueError("--zeile/--handgriff erwartet eindeutiges K=mit|weiter:Z")
+        einzel[k] = wert
+    for wert in [alle, *einzel.values()]:
+        if wert is not None and wert != "mit" and not re.fullmatch(r"weiter:[1-9][0-9]*", wert):
+            raise ValueError("Entscheid erwartet mit oder weiter:<Zahl>")
+    if "mit" in [alle, *einzel.values()] and not _einzeilig(grund):
+        raise ValueError("mit verlangt --grund/--handgriffe-grund")
+    return {"alle": alle, "zeilen": einzel, "grund": grund}
+
+
+def _ticket_zustand(nr):
+    import json
+    roh, grund = _gh(["issue", "view", str(nr), "--json", "state"], LESE_ZEIT)
+    if grund:
+        raise RuntimeError(grund)
+    try:
+        zustand = json.loads(roh)["state"]
+        if zustand not in ("OPEN", "CLOSED"):
+            raise ValueError("ungueltiger Zustand")
+        return zustand
+    except (ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError("Ticket #%s nicht lesbar: %s" % (nr, exc)) from exc
+
+
+def _ziel_pruefen(nr, ziel):
+    if not str(ziel).isdigit() or int(ziel) <= 0 or int(ziel) == int(nr):
+        raise ValueError("Ziel muss eine Ticket-Zahl ungleich Quelle sein")
+    if _ticket_zustand(ziel) != "OPEN":
+        raise ValueError("Ziel #%s ist nicht offen" % ziel)
+
+
+def _quellzeilen(nr, arten=("handgriff",)):
+    kommentare, grund = _kommentare_lesen(nr)
+    if kommentare is None:
+        raise RuntimeError(grund)
+    zeilen, _ = _zeilen_aus(kommentare)
+    return {z["k"]["id"]: _handgriff_daten(z) for z in zeilen if z["art"] in arten
+            and re.search(r"\(ticket-%s\)" % re.escape(str(nr)), _erste_zeile(z["k"]["body"]))}
+
+
+def entscheide_pruefen(nr, offen, entscheide, grund=None, arten=("handgriff",)):
+    """Gesamten Entscheid vor der ersten Wirkung pruefen; erledigte IDs sind wiederholbar."""
+    e = entscheide or {}
+    einzel = e.get("zeilen", {})
+    if einzel:
+        bekannt = _quellzeilen(nr, arten)
+        for kid in einzel:
+            if kid not in bekannt:
+                raise ValueError("Zeile %s ist an #%s kein Handgriff" % (kid, nr))
+    plan, ziele = [], set()
+    for z in offen:
+        wert = einzel.get(z["id"], e.get("alle"))
+        g = e.get("gruende", {}).get(z["id"], e.get("grund", "") if grund is None else grund)
+        if wert is None:
+            raise ValueError("Offene Handgriffe: %s. Entscheid mit --handgriffe mit|weiter:Z oder "
+                             "--handgriff K=mit|weiter:Z; alternativ halte_tafel.py handgriffe-erledigen."
+                             % ", ".join("Zeile %s: %s (%s)" % (x["id"], x["felder"].get("Handgriff", ""), x["url"]) for x in offen))
+        ziel = None
+        if wert == "mit":
+            if not _einzeilig(g):
+                raise ValueError("mit verlangt --grund/--handgriffe-grund")
+        elif re.fullmatch(r"weiter:[1-9][0-9]*", wert):
+            ziel = wert.split(":")[1]
+            if ziel not in ziele:
+                _ziel_pruefen(nr, ziel)
+                ziele.add(ziel)
+        else:
+            raise ValueError("Entscheid erwartet mit oder weiter:<Zahl>")
+        plan.append({"zeile": z, "zustand": wert, "grund": g, "ziel": ziel})
+    return plan
+
+
+def ziel_zeile_anlegen(quelle_nr, zeile, ziel):
+    """Herkunft ist der Wiederholungs-Schluessel; auch vorhandene Zeilen bekommen ihre Marke."""
+    import datetime
+    ziel = str(ziel)
+    _ziel_pruefen(quelle_nr, ziel)
+    kommentare, grund = _kommentare_lesen(ziel)
+    if kommentare is None:
+        raise RuntimeError(grund)
+    for k in kommentare:
+        if (_KOPF_HANDGRIFF.match(_erste_zeile(k["body"]))
+                and zeile["url"] in _felder(k["body"]).get("Herkunft", "").split()):
+            _, grund = _gh(["issue", "edit", ziel, "--add-label", MARKE], SCHREIB_ZEIT)
+            if grund:
+                raise RuntimeError("Ziel-Zeile steht, Marke fehlt: " + grund)
+            return k["url"]
+    f = zeile["felder"]
+    if not all(f.get(name) for _, name in HANDGRIFF_FELDER):
+        raise ValueError("Quell-Handgriff hat unlesbare Felder")
+    text = "## Handgriff-Vorbereitung %s (ticket-%s)\n" % (datetime.date.today().isoformat(), ziel)
+    text += "\n".join("%s: %s" % (name, f[name]) for _, name in HANDGRIFF_FELDER)
+    text += "\nHerkunft: #%s · %s · angelegt %s" % (quelle_nr, zeile["url"], zeile["datum"])
+    ausgabe = {}
+    rc = _schreiben_mit_marke(ziel, text, "Handgriff-Vorbereitung", ausgabe)
+    if rc:
+        raise RuntimeError("Ziel-Zeile/Marke nicht vollstaendig geschrieben (Exit %s)" % rc)
+    if "kommentar_nr" not in ausgabe:
+        raise RuntimeError("Ziel-Zeile geschrieben, Kommentar-Link nicht lesbar; erneut versuchen")
+    return zeile["url"].split("/issues/")[0] + "/issues/%s#issuecomment-%s" % (ziel, ausgabe["kommentar_nr"])
+
+
+def zeile_erledigen(nr, zeile, zustand, grund, ziel=None):
+    import datetime
+    import absender_vormerkung
+    urteil = "mitgeschlossen" if zustand == "mit" else "weitergereicht an #%s" % zustand.split(":")[1]
+    text = "## Halt-Abhaken %s (ticket-%s) — Zeile %s · %s" % (datetime.date.today().isoformat(), nr, zeile["id"], urteil)
+    if ziel:
+        text += "\nZiel-Zeile: " + ziel
+    if grund:
+        text += "\nGrund: „%s“" % _einzeilig(grund)
+    _, fehler = _gh(["issue", "comment", str(nr), "--body-file", "-"], SCHREIB_ZEIT,
+                    eingabe=absender_vormerkung.mit_sitzungsmarke(text))
+    if fehler:
+        raise RuntimeError(fehler)
+    return urteil
+
+
+def handgriffe_erledigen(nr, entscheide, grund="", arten=("handgriff",)):
+    """Gemeinsame Wirkung fuer ende, Einzel-CLI und Altbestand; Abbruch beim ersten Fehler."""
+    offen, fehler = offene_zeilen(nr, arten)
+    if offen is None:
+        raise RuntimeError(fehler)
+    if entscheide.get("nur_genannte"):
+        offen = [z for z in offen if z["id"] in entscheide["zeilen"]]
+    plan = entscheide_pruefen(nr, offen, entscheide, grund or None, arten)
+    ergebnis = []
+    try:
+        for p in plan:
+            link = ziel_zeile_anlegen(nr, p["zeile"], p["ziel"]) if p["ziel"] else None
+            urteil = zeile_erledigen(nr, p["zeile"], p["zustand"], p["grund"], link)
+            ergebnis.append((p["zeile"]["id"], urteil, link))
+        if marke_nach_abhaken(str(nr)):
+            raise RuntimeError("Marken-Nachzug gescheitert")
+    except (RuntimeError, ValueError) as exc:
+        raise RuntimeError("teilweise erledigt (%s); erneut versuchen: %s" % (ergebnis, exc)) from exc
+    return ergebnis
+
+
+def cmd_handgriffe_erledigen(args):
+    try:
+        if not _nr_pruefen(args.ticket):
+            raise ValueError("--ticket muss eine Zahl sein")
+        e = entscheid_lesen(args.alle, args.zeile, args.grund)
+        offen, grund = offene_zeilen(args.ticket)
+        if offen is None:
+            raise RuntimeError(grund)
+        plan = entscheide_pruefen(args.ticket, offen, e)
+        if args.trockenlauf:
+            for p in plan:
+                print("#%s Zeile %s: %s" % (args.ticket, p["zeile"]["id"], p["zustand"]))
+        else:
+            for k, zustand, link in handgriffe_erledigen(args.ticket, e):
+                print("#%s Zeile %s: %s %s" % (args.ticket, k, zustand, link or ""))
+        return 0
+    except ValueError as exc:
+        return _formfehler([str(exc)])
+    except RuntimeError as exc:
+        print("FEHLER: " + str(exc), file=sys.stderr)
+        return 1
+
+
+def cmd_handgriff_wiederherstellen(args):
+    try:
+        if not _nr_pruefen(args.ticket):
+            raise ValueError("--ticket muss eine Zahl sein")
+        zeilen = _quellzeilen(args.ticket)
+        if args.zeile not in zeilen:
+            raise ValueError("Zeile ist kein Handgriff des Tickets")
+        print(ziel_zeile_anlegen(args.ticket, zeilen[args.zeile], args.ziel))
+        return 0
+    except ValueError as exc:
+        return _formfehler([str(exc)])
+    except RuntimeError as exc:
+        print("FEHLER: " + str(exc), file=sys.stderr)
+        return 1
+
+
+def cmd_handgriffe_altbestand(args):
+    import shlex
+    from contextlib import contextmanager
+
+    @contextmanager
+    def schreibpause():
+        # 1 s laut Pipeline-Werte #4632 (GitHub content-generating requests).
+        original = globals()["_gh"]
+        geschrieben = False
+
+        def gebremst(argv, zeit, eingabe=None):
+            nonlocal geschrieben
+            schreibt = argv[:2] in (["issue", "comment"], ["issue", "edit"])
+            if schreibt:
+                if geschrieben:
+                    time.sleep(args.pause)
+                geschrieben = True
+            return original(argv, zeit, eingabe)
+
+        globals()["_gh"] = gebremst
+        try:
+            yield
+        finally:
+            globals()["_gh"] = original
+
+    try:
+        if args.pause < 0:
+            raise ValueError("--pause muss >= 0 sein")
+        gruppen = {}
+        for n, roh in enumerate(Path(args.liste).read_text(encoding="utf-8").splitlines(), 1):
+            if not roh.strip():
+                continue
+            teile = shlex.split(roh)
+            if len(teile) not in (3, 4) or not all(x.isdigit() for x in teile[:2]):
+                raise ValueError("Liste Zeile %s: Ticket Kommentar-Nr Entscheid [Grund] erwartet" % n)
+            nr, kid, wert = teile[:3]
+            g = teile[3] if len(teile) == 4 else ""
+            entscheid_lesen(None, [kid + "=" + wert], g)
+            e = gruppen.setdefault(nr, {"zeilen": {}, "gruende": {}})
+            if kid in e["zeilen"]:
+                raise ValueError("Doppelte Zeile %s an #%s" % (kid, nr))
+            e["zeilen"][kid], e["gruende"][kid] = wert, g
+        with schreibpause():
+            for nr, e in gruppen.items():
+                print("Altbestand #%s ..." % nr, file=sys.stderr, flush=True)
+                if _ticket_zustand(nr) == "OPEN":
+                    print("#%s OPEN: uebersprungen" % nr)
+                    continue
+                offen, grund = offene_zeilen(nr)
+                if offen is None:
+                    raise RuntimeError(grund)
+                auswahl = [z for z in offen if z["id"] in e["zeilen"]]
+                plan = entscheide_pruefen(nr, auswahl, e)
+                for kid in e["zeilen"]:
+                    if not any(z["id"] == kid for z in auswahl):
+                        print("#%s Zeile %s: schon erledigt, uebersprungen" % (nr, kid))
+                for p in plan:
+                    print("#%s Zeile %s: %s" % (nr, p["zeile"]["id"], p["zustand"]))
+                if args.ausfuehren:
+                    handgriffe_erledigen(nr, {**e, "nur_genannte": True})
+        return 0
+    except (ValueError, OSError) as exc:
+        return _formfehler([str(exc)])
+    except RuntimeError as exc:
+        print("FEHLER: Altbestand abgebrochen, Stand bleibt wiederholbar: " + str(exc), file=sys.stderr)
+        return 1
 
 
 def _alter(createdat):
@@ -1048,6 +1339,22 @@ def main(argv=None):
         ab.add_argument("--" + n)
     ab.add_argument("--zurueckgeholt", action="store_true")
     ab.set_defaults(fn=cmd_abhaken)
+    er = sub.add_parser("handgriffe-erledigen", help="Handgriffe mitschliessen oder weiterreichen")
+    er.add_argument("--ticket", required=True)
+    er.add_argument("--alle")
+    er.add_argument("--zeile", action="append", default=[])
+    er.add_argument("--grund", default="")
+    er.add_argument("--trockenlauf", action="store_true")
+    er.set_defaults(fn=cmd_handgriffe_erledigen)
+    wh = sub.add_parser("handgriff-wiederherstellen", help="Handgriff am offenen Ziel wiederherstellen")
+    for n in ("ticket", "zeile", "ziel"):
+        wh.add_argument("--" + n, required=True)
+    wh.set_defaults(fn=cmd_handgriff_wiederherstellen)
+    alt = sub.add_parser("handgriffe-altbestand", help="Entscheidungsliste fuer geschlossene Tickets")
+    alt.add_argument("--liste", required=True)
+    alt.add_argument("--ausfuehren", action="store_true")
+    alt.add_argument("--pause", type=float, default=1.0, help="Sekunden zwischen Schreibaufrufen (GitHub: 1 s)")
+    alt.set_defaults(fn=cmd_handgriffe_altbestand)
     of = sub.add_parser("offen", help="alle offenen Zeilen ueber alle Tickets (Abhak-Ansicht)")
     of.set_defaults(fn=cmd_offen)
     me = sub.add_parser("messen", help="Messgroesse der Ziel-Karte seit einem Datum")

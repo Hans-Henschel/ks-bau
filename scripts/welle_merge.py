@@ -78,8 +78,8 @@ def _git(args_list, cwd=None) -> subprocess.CompletedProcess:
 # Main-Transaktions-Schloss (W-SKILLS-4 Delta 2 + Delta-1-Atomarität)
 #
 # Prozess-übergreifendes OS-File-Lock um main-berührende Sequenzen, damit die
-# Worktrees NICHT gleichzeitig den Hauptordner nachziehen. Seit W-ABBAU-4C nur
-# noch im Nachzug von `pr_landen` (`_pr_nachzug_unter_g`, „Sperre G").
+# Worktrees NICHT gleichzeitig den Hauptordner nachziehen. Im Nachzug von
+# `pr_landen` und im Hintergrund-Nachzug `chef_lage.py nachziehen` (Sperre G).
 # Lock-Datei liegt im GEMEINSAMEN git-common-dir (git rev-parse --git-common-dir),
 # NICHT im per-Worktree .git — nur so kontendieren alle Worktrees auf DERSELBEN
 # Datei. KEIN Zeit-TTL: Freigabe erst beim Kontext-Ende.
@@ -327,8 +327,12 @@ MERGIFY_NEU_EINREIHEN_MAX = 1
 # „auto") endet dort als Austritt. Waehrend des Wartens haelt der Lauf G nicht
 # (`pr_landen`).
 #
-# WERT: 15 s zwischen zwei Abfragen. QUELLE: ⚠ BAUCH; Kontingent gemessen
-# 2026-10-27 (`gh api rate_limit`: REST 5000/h, GraphQL 5000/h).
+# WERT: 15 s zwischen zwei Abfragen. QUELLE: ⚠ BAUCH. Der fruehere Beleg
+# (`gh api rate_limit`: REST 5000/h) zeigt den Zaehler des Vortest-Abrufs nicht:
+# GitHub fuehrt zwei core-Zaehler; `rate_limit` zeigt A, die Abrufe auf
+# `repos/{owner}/{repo}`, check-runs, actions/runs und issues liegen in B
+# (gemessen 2026-12-17, docs/vorhaben/bau-system/4767-sys-fixdienst-01/MEMO_SYS-FIXDIENST-01_diagnose-abruflimit.md; B mit `gh api -i repos/{owner}/{repo}`
+# messen).
 # W6 E5b (Warten auf Mergify, derselbe Takt): je Takt `gh pr view` + Check-Run
 # MERGIFY_CHECK_RUN am Kopf (der Titel steht nicht in `statusCheckRollup`) =
 # 480/h je wartendem Set; solange ein Label `dequeued` steht, dazu die
@@ -346,6 +350,29 @@ KS_GATE_FEHLABFRAGEN = 3
 # Ableitung, der fruehere Warter-Report SYS-PUBLISHLOCK-01 W1.
 # KONSEQUENZ: nur Anzeige; ein Warten, das nie endet, bleibt sichtbar.
 KS_GATE_LEBENSZEICHEN_SECONDS = 180.0
+# WERT: 60 s Schlafabstand zwischen zwei Versuchen, solange gh eine Limit-Meldung
+# liefert (`_vortest_vorpruefung`). QUELLE: ⚠ BAUCH (Fenster des Limits ungemessen).
+# KONSEQUENZ: Wiederaufnahme nach dem Reset = Restfenster + bis 60 s + Abrufdauer;
+# hoechstens 60 Wiederholungs-Abrufe/h je wartender Landung; keine Frist, kein
+# Abbruch am Limit (Lebenszeichen-Zeile je Takt zeigt die Dauer).
+KS_LIMIT_TAKT_SECONDS = 60
+_LIMIT_MUSTER = re.compile(r"rate limit (already )?exceeded|secondary rate limit", re.I)
+
+
+# WERT: Hans-Henschel/kalter-stern. QUELLE: SYS-KSBAU-01 B′3 E11,
+# HERZSCHLAG_REPO/BAUSYSTEM_REPO/REPO_VOLL/KS_KENNUNG und Herzschlag-Workflow.
+# KONSEQUENZ: Ticket-Repo unabhaengig vom cwd; bei Repo-Umzug hier aendern.
+TICKET_REPO = "Hans-Henschel/kalter-stern"
+
+
+def gh_umgebung(args) -> dict[str, str]:
+    """Tickets fest binden; PR, CI und repo folgen ohne geerbte GH_REPO dem cwd."""
+    env = dict(os.environ)
+    if args and args[0] == "issue":
+        env["GH_REPO"] = TICKET_REPO
+    else:
+        env.pop("GH_REPO", None)
+    return env
 
 
 def _gh_befehl() -> list[str]:
@@ -379,12 +406,63 @@ def _gh(args_list: list[str], cwd: str) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(befehl, cwd=cwd, capture_output=True, text=True,
                               encoding="utf-8", errors="replace",
-                              timeout=GH_TIMEOUT_SECONDS, input=eingabe, **verborgen_kwargs())
+                              timeout=GH_TIMEOUT_SECONDS, input=eingabe,
+                              env=gh_umgebung(args_list), **verborgen_kwargs())
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(
             befehl, 124, "", f"gh-Aufruf nach {GH_TIMEOUT_SECONDS:.0f}s abgebrochen")
     except OSError as exc:
         return subprocess.CompletedProcess(befehl, 127, "", f"gh nicht startbar: {exc}")
+
+
+def _gh_ueber(gh, args, repo):
+    """gh ist hier _gh oder die _mit_limit_warten-Huelle um _gh.
+
+    _gh versteckt das Prozessfenster mit verborgen_kwargs() beim subprocess.run.
+    Die Huelle wiederholt nur denselben Aufruf und startet keinen eigenen Prozess.
+    """
+    return gh(args, repo)
+
+
+def _limit_erkannt(text: str) -> bool:
+    """GitHub-Abruflimit-Meldung (REST „rate limit exceeded“, GraphQL „already
+    exceeded“, Sekundaerlimit). Nur auf den rohen gh-Fehler anwenden."""
+    return bool(_LIMIT_MUSTER.search(text or ""))
+
+
+def _mit_limit_warten(aufruf: Callable, schlafen: Callable, uhr: Callable,
+                      takt: float = KS_LIMIT_TAKT_SECONDS):
+    """Ruft `aufruf()` (liefert ein gh-Ergebnis) und wiederholt ihn im festen Takt,
+    solange rc≠0 und dessen stderr/stdout eine Limit-Meldung traegt. Jeder andere
+    Ausgang (rc 0, anderer Fehler) geht unveraendert zurueck. Keine Frist."""
+    beginn = None
+    while True:
+        out = aufruf()
+        if out.returncode == 0:
+            return out
+        text = f"{out.stderr or ''}\n{out.stdout or ''}".strip()
+        if not _limit_erkannt(text):
+            return out
+        jetzt = uhr()
+        beginn = jetzt if beginn is None else beginn
+        print(f"[pr-landen] GitHub-Abruflimit: wartet seit {jetzt - beginn:.0f} s, "
+              f"Takt {takt:.0f} s, letzter Grund: {gekappt(text, 200)}", flush=True)
+        schlafen(takt)
+
+
+def _gh_wartend(schlafen: Callable[[float], None], uhr: Callable[[], float],
+                takt: float | None = None) -> Callable:
+    """SYS-FIXDIENST-01 W2 E1 — wartender gh-Aufrufer: wiederholt den Aufruf im
+    festen Takt (KS_LIMIT_TAKT_SECONDS), solange rc≠0 und stderr/stdout eine
+    Limit-Meldung traegt; jeder andere Ausgang geht roh zurueck. Herausgezogen
+    aus dem Lambda in `_vortest_vorpruefung` (Verhalten unveraendert); `wm._gh`
+    wird zur Laufzeit nachgeschlagen (kein Modul-Tausch)."""
+
+    def wartend(args_list: list[str], cwd: str) -> subprocess.CompletedProcess:
+        return _mit_limit_warten(lambda: _gh(args_list, cwd), schlafen, uhr,
+                                 KS_LIMIT_TAKT_SECONDS if takt is None else takt)
+
+    return wartend
 
 
 @dataclass
@@ -399,12 +477,18 @@ class PrLandung:
     origin_main: str = ""
     merge_gestartet: bool = False
     kopf: str = ""          # gepushter Kopf des PR-Zweigs (Vorhabens-Zweig)
+    # SYS-FIXDIENST-01 W2 E2: die Warteschlangen-Beobachtung konnte nach 3
+    # anderen Fehlern in Folge den PR-Stand nicht lesen — das ist nicht "tot"
+    # (Merge unmöglich) und nicht "raus" (Mergify hat ihn entfernt): der PR
+    # bleibt in der Schlange, der Aufrufer reiht nicht aus.
+    stand_unbekannt: bool = False
 
 
 
-def _gh_json(args_list: list[str], cwd: str) -> tuple[object | None, str]:
-    """Ein lesender gh-Aufruf mit JSON-Antwort: (Daten, '') oder (None, Grund)."""
-    out = _gh(args_list, cwd)
+def _gh_json(args_list: list[str], cwd: str, gh=None) -> tuple[object | None, str]:
+    """Ein lesender gh-Aufruf mit JSON-Antwort: (Daten, '') oder (None, Grund).
+    `gh` ist der gh-Aufrufer (Vorgabe: Modul-`_gh`, zur Laufzeit nachgeschlagen)."""
+    out = _gh_ueber(_gh if gh is None else gh, args_list, cwd)
     if out.returncode != 0:
         return None, f"gh {' '.join(args_list[:2])} gescheitert: {gekappt(out.stderr.strip(), 200)}"
     try:
@@ -496,15 +580,17 @@ def _hauptordner_nachziehen(hauptordner: str) -> tuple[bool, str]:
     return True, "nachgezogen"
 
 
-def _mergify_lauf(repo: str, kopf: str) -> tuple[dict | None, str]:
+def _mergify_lauf(repo: str, kopf: str, gh=None) -> tuple[dict | None, str]:
     """W6 E5b — juengster Check-Run MERGIFY_CHECK_RUN am Kopf `kopf`.
     Liefert (Lauf, '') | (None, '') = keiner vorhanden | (None, Grund) =
     Lesefehler. Der Titel (`output.title`) steht nur hier, nicht im
     `statusCheckRollup` von `gh pr view` (E5.0: Austritt nur am Titel-Praefix
-    MERGIFY_AUSTRITT_PRAEFIX erkennbar, `conclusion` allein reicht nicht)."""
+    MERGIFY_AUSTRITT_PRAEFIX erkennbar, `conclusion` allein reicht nicht).
+    SYS-FIXDIENST-01 W2 E1: `gh` ist der wartende gh-Aufrufer (None = Modul-
+    `_gh`), damit die Beobachtung am Limit wartet statt zu scheitern."""
     name = MERGIFY_CHECK_RUN.replace(" ", "%20")
     daten, grund = _gh_json(["api", f"repos/{{owner}}/{{repo}}/commits/{kopf}/check-runs"
-                             f"?check_name={name}"], repo)
+                             f"?check_name={name}"], repo, gh)
     if daten is None:
         return None, grund
     if not isinstance(daten, dict) or not isinstance(daten.get("check_runs"), list):
@@ -557,12 +643,15 @@ def _austritt_text(lauf: dict) -> str:
     return f"Mergify hat den PR aus der Warteschlange genommen ({titel or schluss})"
 
 
-def _dequeued_zeiten(repo: str, nummer: str) -> tuple[list[str] | None, str]:
+def _dequeued_zeiten(repo: str, nummer: str,
+                     gh=None) -> tuple[list[str] | None, str]:
     """W6 E6 — `created_at` aller Ereignisse `labeled dequeued` des PR (alle
-    Seiten, `issues/<nr>/events`): (Zeiten, '') oder (None, Grund)."""
+    Seiten, `issues/<nr>/events`): (Zeiten, '') oder (None, Grund).
+    SYS-FIXDIENST-01 W2 E1: `gh` ist der wartende gh-Aufrufer (None = Modul-
+    `_gh`), damit die Beobachtung am Limit wartet statt zu scheitern."""
     seiten, grund = _gh_json(["api", "--paginate", "--slurp",
                               f"repos/{{owner}}/{{repo}}/issues/{nummer}/events"
-                              f"?per_page=100"], repo)
+                              f"?per_page=100"], repo, gh)
     if not isinstance(seiten, list):
         return None, grund or "Ereignis-Liste: Antwort ist keine Liste"
     return [str(e.get("created_at") or "") for seite in seiten if isinstance(seite, list)
@@ -578,7 +667,7 @@ def _lauf_veraltet(lauf: dict, dequeued: list[str]) -> bool:
     return any(z > beginn for z in dequeued)
 
 
-def _pr_einreihen(repo: str, nummer: str, commit: str) -> str:
+def _pr_einreihen(repo: str, nummer: str, commit: str, gh=None) -> str:
     """W6 E5b (1) — Einreihen ohne G. Der Befehl wird IMMER gepostet (Fix
     W-SCHLANK-W6-EINREIH-FIX-1): Mergify ignoriert einen zweiten Einreih-Befehl
     (Doku), ein doppelter Kommentar ist harmlos. Die fruehere Erkennung „schon
@@ -593,8 +682,11 @@ def _pr_einreihen(repo: str, nummer: str, commit: str) -> str:
     bricht Mergify den Befehl wegen des EIGENEN Pushs ab (Kommentar „… cancelled:
     new commits were pushed", PR #568/#596/#589), erkennt `_warteschlange_abwarten`
     das und reiht einmal neu ein (EINREIH-FIX-2). Leer = eingereiht, sonst der
-    Grund."""
-    out = _gh(["pr", "comment", nummer, "--body", MERGIFY_EINREIHEN], repo)
+    Grund. SYS-FIXDIENST-01 W2 E1: `gh` ist der wartende gh-Aufrufer (None =
+    Modul-`_gh`), damit das Neu-Einreihen in der Beobachtung am Limit wartet
+    statt zu scheitern; das ERSTE Einreihen in `pr_landen` bleibt roh (F3)."""
+    out = _gh_ueber(_gh if gh is None else gh,
+                    ["pr", "comment", nummer, "--body", MERGIFY_EINREIHEN], repo)
     if out.returncode != 0:
         return f"Einreihen gescheitert (gh pr comment): {gekappt(out.stderr.strip(), 300)}"
     print(f"[pr-landen] PR #{nummer} eingereiht ({MERGIFY_EINREIHEN}) fuer "
@@ -602,12 +694,46 @@ def _pr_einreihen(repo: str, nummer: str, commit: str) -> str:
     return ""
 
 
+# L8 (B'4.1, Befund 17-t4422): Zustaende eines Eintrags im `statusCheckRollup`
+# von `gh pr view` (Quelle: GitHub-Doku check-run conclusion/status, gehalten an
+# den Fake-Datensaetzen der Tests 29/30 und Beispiel 5). Wert/Rolle: nur
+# `_ROLLUP_ROT` beendet das Warten als rot; erfolgreiche oder laufende Laeufe
+# gleichen Namens halten es offen (Wiederholung); `CANCELLED` und fehlende
+# Eintraege warten mit Lebenszeichen weiter (ein ueberholter Kopf wird durch
+# `cancel-in-progress` abgebrochen, .github/workflows/ks-bau-pruefung.yml:46-47).
+_ROLLUP_ROT = ("FAILURE", "TIMED_OUT", "STARTUP_FAILURE")
+_ROLLUP_ERFOLG_ODER_LAUFEND = ("SUCCESS", "NEUTRAL", "SKIPPED", "PENDING",
+                               "EXPECTED", "IN_PROGRESS", "QUEUED", "REQUESTED", "WAITING")
+
+
+def _rollup_rot(daten: dict, name: str) -> bool:
+    """L8: Pflicht-Check `name` ist rot, wenn ein Lauf gleichen Namens
+    FAILURE/TIMED_OUT/STARTUP_FAILURE meldet und KEIN Lauf gleichen Namens
+    erfolgreich oder laufend ist (Wiederholung wartet weiter)."""
+    rot = False
+    erfolg_oder_laufend = False
+    for eintrag in daten.get("statusCheckRollup") or []:
+        if not isinstance(eintrag, dict):
+            continue
+        eintrag_name = str(eintrag.get("name") or eintrag.get("context") or "")
+        if eintrag_name != name:
+            continue
+        zustand = str(eintrag.get("conclusion") or eintrag.get("status")
+                      or eintrag.get("state") or "").upper()
+        if zustand in _ROLLUP_ROT:
+            rot = True
+        elif zustand in _ROLLUP_ERFOLG_ODER_LAUFEND:
+            erfolg_oder_laufend = True
+    return rot and not erfolg_oder_laufend
+
+
 def _warteschlange_abwarten(repo: str, nummer: str, kopf: str, *, zweig: str = "",
                             takt: float | None = None,
                             schlafen: Callable[[float], None] = time.sleep,
                             uhr: Callable[[], float] = time.monotonic) -> tuple[str, str]:
     """W6 E5b (2) / E6 — wartet ohne G und OHNE Gesamt-Frist, bis Mergify den
-    PR zusammenfuehrt oder herausnimmt. Liefert ('merged'|'raus'|'tot', Grund).
+    PR zusammenfuehrt oder herausnimmt. Liefert ('merged'|'raus'|'tot'|'unbekannt',
+    Grund).
 
     Je Takt (KS_GATE_TAKT_SECONDS): `gh pr view` (state, mergeable,
     headRefOid, labels, comments), dann der Check-Run MERGIFY_CHECK_RUN am
@@ -636,12 +762,22 @@ def _warteschlange_abwarten(repo: str, nummer: str, kopf: str, *, zweig: str = "
         -> 'raus' mit `_austritt_text`;
       - Ereignis `labeled dequeued` NEUER als der Einreih-Kommentar -> 'raus'
         (ein aelteres Label ist veraltet, E5.0 (v));
-      - KS_GATE_FEHLABFRAGEN Fehlabfragen in Folge -> 'tot' „GitHub nicht
-        erreichbar" (mit dem Hinweis, dass der eingereihte PR spaeter landen
-        kann).
+      - KS_GATE_FEHLABFRAGEN Fehlabfragen in Folge -> 'unbekannt' „GitHub nicht
+        erreichbar" — der PR war zuletzt eingereiht und ist NICHT ausgereiht
+        worden (Stand seitdem unbekannt); der Aufrufer laesst ihn in der
+        Schlange und reiht nicht aus (SYS-FIXDIENST-01 W2 E2).
+    Alle gh-Abrufe laufen über einen wartenden Aufrufer (`_gh_wartend`): eine
+    Limit-Meldung wartet im Takt KS_LIMIT_TAKT_SECONDS und verbraucht keinen
+    Fehlabfragen-Zaehler; jeder andere Fehler zaehlt weiter gegen
+    KS_GATE_FEHLABFRAGEN (SYS-FIXDIENST-01 W2 E1).
     Bei rotem Vortest veranlasst der Aufrufer das Ausreihen. Fehlt eine
     Mergify-Rueckmeldung, ist das KEIN Todeszeichen: die Lebenszeichen-Zeile
-    nennt Dauer und Rueckweg. Lebenszeichen alle KS_GATE_LEBENSZEICHEN_SECONDS."""
+    nennt Dauer und Rueckweg. Lebenszeichen alle KS_GATE_LEBENSZEICHEN_SECONDS.
+    L8 (B'4.1, Befund 17-t4422): `statusCheckRollup` wird im selben `gh pr
+    view` mitgelesen (kein zusaetzlicher Aufruf je Takt); ist ein Pflicht-Check
+    aus den `queue_conditions` (`_queue_pflicht_checks`) rot, endet das Warten
+    mit `('raus', „Pflicht-Check <Name> rot am Kopf <12>“)` — keine neue Frist,
+    kein Timeout (Kern „Keine stillen Limits“, Lebenszeichen vor Stoppuhr)."""
     takt = KS_GATE_TAKT_SECONDS if takt is None else takt
     start = uhr()
     naechste_zeile = start
@@ -653,6 +789,7 @@ def _warteschlange_abwarten(repo: str, nummer: str, kopf: str, *, zweig: str = "
     # nicht ein zweites Mal).
     neu_eingereiht = 0
     behandelt = ""
+    wartend = _gh_wartend(schlafen, uhr)
 
     def _lebenszeichen(text: str, *, zwischen: bool = False) -> None:
         # Eine Pruefstelle fuer alle Lebenszeichen-Zeilen (Audit R2 E3b.4a).
@@ -669,15 +806,20 @@ def _warteschlange_abwarten(repo: str, nummer: str, kopf: str, *, zweig: str = "
         _lebenszeichen(f"Abfrage gescheitert ({fehlschlaege}/"
                        f"{KS_GATE_FEHLABFRAGEN} in Folge): {text}")
         if fehlschlaege >= KS_GATE_FEHLABFRAGEN:
-            return "tot", (f"GitHub nicht erreichbar: {fehlschlaege} Abfragen in Folge "
-                           f"gescheitert (zuletzt: {text}) — PR #{nummer} ist eingereiht "
-                           f"und kann spaeter ohne Nachzug landen (dann Hauptordner "
-                           f"nachziehen, NACHZUG_OFFEN-Fall)")
+            # SYS-FIXDIENST-01 W2 E2: der Zustand ist unbekannt, nicht tot —
+            # der PR bleibt in der Schlange, kein Ausreihen, keine falsche
+            # „ist eingereiht"-Meldung.
+            return "unbekannt", (f"GitHub nicht erreichbar: {fehlschlaege} Abfragen in Folge "
+                                 f"gescheitert (zuletzt: {text}) — PR #{nummer} war zuletzt "
+                                 f"eingereiht und ist nicht ausgereiht worden (Stand seitdem "
+                                 f"unbekannt); kann spaeter ohne Nachzug landen (dann "
+                                 f"Hauptordner nachziehen, NACHZUG_OFFEN-Fall)")
         return None
 
     while True:
         daten, grund = _gh_json(["pr", "view", nummer, "--json",
-                                 "state,mergeable,headRefOid,labels,comments"], repo)
+                                 "state,mergeable,headRefOid,labels,comments,"
+                                 "statusCheckRollup"], repo, wartend)
         if not isinstance(daten, dict):
             ende = _fehlschlag(grund or "gh pr view: Antwort ist kein Objekt")
             if ende:
@@ -715,11 +857,22 @@ def _warteschlange_abwarten(repo: str, nummer: str, kopf: str, *, zweig: str = "
         namen = {str(lab.get("name")) for lab in daten.get("labels") or []
                  if isinstance(lab, dict)}
         if _vortest_pflicht(repo) and NOTWEG_LABEL not in namen:
-            vortest, vgrund = _vortest_zustand(repo, kopf)
+            vortest, vgrund = _vortest_zustand(repo, kopf, wartend)
             if vgrund:
                 _lebenszeichen(f"Vortest nicht lesbar: {vgrund}")
             elif vortest in ("failure", "cancelled"):
                 return "raus", f"ks-vortest rot nach dem Einreihen am Kopf {kopf[:12]}{VORTEST_ROT_HINWEIS}"
+        # L8 (B'4.1): jeder Pflicht-Check aus den queue_conditions, nicht nur
+        # ks-vortest; rot ohne erfolgreichen/laufenden Lauf gleichen Namens beendet
+        # das Warten mit Namen und Kopf (Befund 17-t4422). Das Notweg-Label
+        # `ks-notweg` wirkt nur, wo die `.mergify.yml` eine Alternative
+        # `label = ks-notweg` fuehrt (Form `kalter-stern`) und nur so weit, wie
+        # dieser Regelzweig reicht; Form `ks-bau` kennt keinen Notweg fuer
+        # `ks-tests` (Nachbesserung Runde 2).
+        for pflicht_name in _queue_pflicht_checks(repo,
+                                                   notweg_label=NOTWEG_LABEL in namen):
+            if _rollup_rot(daten, pflicht_name):
+                return "raus", f"Pflicht-Check {pflicht_name} rot am Kopf {kopf[:12]}"
         kommentare = [k for k in daten.get("comments") or [] if isinstance(k, dict)]
         bezug = _einreih_zeit(kommentare)
         for k in kommentare:
@@ -737,7 +890,7 @@ def _warteschlange_abwarten(repo: str, nummer: str, kopf: str, *, zweig: str = "
         abbruch = abbrueche[0] if abbrueche else None
         if str(daten.get("mergeable") or "").upper() == "CONFLICTING":
             return "raus", "rebase noetig: Mergify meldet Konflikt"
-        lauf, lgrund = _mergify_lauf(repo, kopf)
+        lauf, lgrund = _mergify_lauf(repo, kopf, wartend)
         if lgrund:
             ende = _fehlschlag(lgrund)
             if ende:
@@ -767,7 +920,7 @@ def _warteschlange_abwarten(repo: str, nummer: str, kopf: str, *, zweig: str = "
                 continue
             print(f"[pr-landen] Warteschlange PR #{nummer} ({kopf[:12]}): Mergify hat die "
                   f"Einreihung verworfen ({kurz}) — reihe einmal neu ein", flush=True)
-            ein_grund = _pr_einreihen(repo, nummer, kopf)
+            ein_grund = _pr_einreihen(repo, nummer, kopf, wartend)
             if ein_grund:
                 return "tot", ein_grund
             neu_eingereiht += 1
@@ -784,7 +937,7 @@ def _warteschlange_abwarten(repo: str, nummer: str, kopf: str, *, zweig: str = "
             not bezug or str(lauf.get("started_at") or "") < bezug)
         dequeued: list[str] = []
         if (bezug and MERGIFY_AUSTRITT_LABEL in namen) or alt_offen:
-            gelesen, egrund = _dequeued_zeiten(repo, nummer)
+            gelesen, egrund = _dequeued_zeiten(repo, nummer, wartend)
             if gelesen is None:
                 ende = _fehlschlag(egrund)
                 if ende:
@@ -880,13 +1033,14 @@ def _pr_nachzug_unter_g(repo: str, hauptordner: str, nummer: str, commit: str, *
 
 
 def labels_setzen(repo: str, nummer: str, add: Sequence[str] = (),
-                  entfernen: Sequence[str] = ()) -> str:
+                  entfernen: Sequence[str] = (), *, gh=None) -> str:
     """W3 (E3.2): Labels an einem PR setzen/entfernen — EINE Stelle (`_gh`).
     Fehlende Labels werden vorher mit `gh label create --force` angelegt (sonst
     scheitert `--add-label` auf einem frischen Repo). Leer = ok, sonst der Grund
-    (nie still; der Aufrufer meldet ihn)."""
+    (nie still; der Aufrufer meldet ihn). `gh`: gh-Aufrufer (Vorgabe Modul-`_gh`)."""
+    gh = _gh if gh is None else gh
     for name in add:
-        anl = _gh(["label", "create", name, "--force"], repo)
+        anl = _gh_ueber(gh, ["label", "create", name, "--force"], repo)
         if anl.returncode != 0:
             return f"gh label create {name} gescheitert: {gekappt(anl.stderr.strip(), 200)}"
     args = ["pr", "edit", nummer]
@@ -896,20 +1050,37 @@ def labels_setzen(repo: str, nummer: str, add: Sequence[str] = (),
         args += ["--remove-label", name]
     if len(args) == 3:
         return ""
-    out = _gh(args, repo)
+    out = _gh_ueber(gh, args, repo)
     if out.returncode != 0:
         return f"gh pr edit (Labels) gescheitert: {gekappt(out.stderr.strip(), 200)}"
     return ""
 
 
-def _vortest_pflicht(repo: str) -> bool:
-    """Nur Queue-Bedingungen im Arbeitsbaum aktivieren die Vorpruefung."""
+def _queue_conditions_regeln(repo: str) -> list[list[str]]:
+    """Liest die direkten Listen-Eintraege jeder `queue_conditions`-Regel der
+    `.mergify.yml` des Ordners (eine Regel = ein Block).
+
+    Einfacher Zeilen-Leser wie das fruehere `_vortest_pflicht` (Plan B'4.1,
+    Testgrenze Parser): direkte Eintraege mit und ohne Anfuehrungszeichen und
+    Zeilen-Kommentar; verschachtelte Bloecke (`or:`/`and:`) werden uebersprungen.
+    Fehlende oder unlesbare Datei -> `[]` mit lauter Meldung auf stderr (Pfad,
+    Grund, Konsequenz; Audit-Nachbesserung Runde 1, Router-Gegenposition Runde 2:
+    Warten laeuft mit ausgewiesener Konsequenz weiter)."""
+    pfad = os.path.join(repo, ".mergify.yml")
     try:
-        with open(os.path.join(repo, ".mergify.yml"), encoding="utf-8") as datei:
+        with open(pfad, encoding="utf-8") as datei:
             zeilen = datei.readlines()
-    except (OSError, UnicodeError):
-        return False
+    except (OSError, UnicodeError) as exc:
+        print(f"[pr-landen] .mergify.yml nicht lesbar: {pfad} ({exc}) — "
+              f"Pflicht-Checks nicht ueberwacht (Wert: 0 Pflicht-Check-Namen; "
+              f"Quelle: Datei fehlt oder ist nicht lesbar; Konsequenz: ein roter "
+              f"Pflicht-Check beendet das Warten nicht, es laeuft mit Lebenszeichen "
+              f"ohne Frist weiter)", file=sys.stderr, flush=True)
+        return []
+    regeln: list[list[str]] = []
+    aktuell: list[str] | None = None
     einzug = None
+    block_einzug = None
     for zeile in zeilen:
         inhalt = zeile.strip()
         if not inhalt or inhalt.startswith("#"):
@@ -917,16 +1088,102 @@ def _vortest_pflicht(repo: str) -> bool:
         tiefe = len(zeile) - len(zeile.lstrip())
         if einzug is not None and tiefe <= einzug:
             einzug = None
-        if einzug is not None and re.fullmatch(
-                r"-\s*['\"]?check-success\s*=\s*ks-vortest['\"]?\s*(?:#.*)?", inhalt):
-            return True
-        if re.fullmatch(r"queue_conditions\s*:\s*(?:#.*)?", inhalt):
-            einzug = tiefe
-    return False
+            block_einzug = None
+            aktuell = None
+        if einzug is None:
+            if re.fullmatch(r"queue_conditions\s*:\s*(?:#.*)?", inhalt):
+                einzug = tiefe
+                aktuell = []
+                regeln.append(aktuell)
+            continue
+        if block_einzug is not None:
+            if tiefe > block_einzug:
+                continue
+            block_einzug = None
+        if inhalt.endswith(":"):
+            # Verschachtelter Block (`or:`/`and:` oder ein Mapping-Eintrag):
+            # seine tieferen Zeilen sind Bedingungen eigener Art (Testgrenze
+            # Parser, L8) und werden uebersprungen.
+            block_einzug = tiefe
+            continue
+        if inhalt.startswith("-"):
+            rest = inhalt[1:].strip()
+            zitat = re.fullmatch(r"(['\"])(.*?)\1\s*(?:#.*)?", rest)
+            if zitat:
+                kern = zitat.group(2).strip()
+            else:
+                kern = re.split(r"\s+#", rest, maxsplit=1)[0].strip()
+            if aktuell is not None:
+                aktuell.append(kern)
+    return regeln
 
 
-def _vortest_schalter(repo: str) -> tuple[str | None, str]:
-    out = _gh(["variable", "get", "KS_VORTEST"], repo)
+def _wert_entquoten(wert: str) -> str:
+    wert = wert.strip()
+    if len(wert) >= 2 and wert[0] in "'\"" and wert[-1] == wert[0]:
+        return wert[1:-1].strip()
+    return wert
+
+
+def _queue_pflicht_checks(repo: str, *, notweg_label: bool = False) -> list[str]:
+    """L8 (B'4.1): Namen aller Pflicht-Checks aus den direkten
+    `- check-success = <Name>`-Zeilen der `queue_conditions` der
+    `.mergify.yml` des Ordners, in Lesereihenfolge, ohne Doppelte.
+
+    Einfacher Zeilen-Leser (Testgrenze Parser): erfasst `check-success = Name`
+    in direkter Liste, mit und ohne Anfuehrungszeichen und Zeilen-Kommentar;
+    NICHT ausgewertet werden `or:`-Bloecke, `label = …`-Bedingungen und alles in
+    `merge_conditions` (dort wartet `landen` weiter mit Lebenszeichen, kein
+    stiller Ausstieg).
+
+    `notweg_label=True` (PR traegt `ks-notweg`): das Label wirkt nur, wenn die
+    `queue_conditions` eine Alternative `label = ks-notweg` enthalten (Form
+    `kalter-stern`, Nachbesserung Runde 2) — und dann nur so weit, wie dieser
+    Regelzweig reicht (die Check-Namen der Notweg-Regel; hat sie keinen, none).
+    Ohne diese Alternative (Form `ks-bau`) bleibt die volle Namen-Liste: ein
+    Label schaltet dort keinen Pflicht-Check ab.
+
+    Wert `[]` bei fehlender oder unlesbarer Datei (Quelle: Plan-Abschnitt B'4.1
+    und Test 33). Das ist NICHT still (Audit-Nachbesserung Runde 1): Pfad und
+    Grund gehen auf stderr, und das Warten laeuft nur mit ausgewiesener
+    Konsequenz weiter — Wert: 0 Pflicht-Check-Namen; Quelle: `.mergify.yml`
+    fehlt oder ist nicht lesbar; Konsequenz: ein roter Pflicht-Check kann das
+    Warten nicht beenden, es laeuft mit Lebenszeichen und ohne Frist weiter
+    (nie still gruen).
+
+    Ein Name darf Leerzeichen tragen (`check-success = build and test`, bis
+    Zeilenende bzw. bis zum schliessenden Anfuehrungszeichen), siehe Test 33."""
+    regeln = _queue_conditions_regeln(repo)
+    if notweg_label:
+        notweg_regeln = [regel for regel in regeln
+                         if any(_ist_notweg_label(eintrag) for eintrag in regel)]
+        if notweg_regeln:
+            regeln = notweg_regeln
+    namen: list[str] = []
+    for regel in regeln:
+        for eintrag in regel:
+            treffer = re.fullmatch(r"check-success\s*=\s*(.+)", eintrag)
+            if not treffer:
+                continue
+            name = _wert_entquoten(treffer.group(1))
+            if name and name not in namen:
+                namen.append(name)
+    return namen
+
+
+def _ist_notweg_label(eintrag: str) -> bool:
+    treffer = re.fullmatch(r"label\s*=\s*(.+)", eintrag)
+    return bool(treffer) and _wert_entquoten(treffer.group(1)) == NOTWEG_LABEL
+
+
+def _vortest_pflicht(repo: str) -> bool:
+    """Nur Queue-Bedingungen im Arbeitsbaum aktivieren die Vorpruefung (L8:
+    Spezialfall von `_queue_pflicht_checks`)."""
+    return "ks-vortest" in _queue_pflicht_checks(repo)
+
+
+def _vortest_schalter(repo: str, gh=None) -> tuple[str | None, str]:
+    out = _gh_ueber(_gh if gh is None else gh, ["variable", "get", "KS_VORTEST"], repo)
     if out.returncode:
         # gh variable get meldet: "variable NAME was not found" (Probe #2683).
         fehler = out.stderr.strip()
@@ -939,9 +1196,9 @@ def _vortest_schalter(repo: str) -> tuple[str | None, str]:
     return None, f"KS_VORTEST hat ungueltigen Wert: {wert!r}"
 
 
-def _vortest_zustand(repo: str, kopf: str) -> tuple[str, str]:
+def _vortest_zustand(repo: str, kopf: str, gh=None) -> tuple[str, str]:
     daten, grund = _gh_json(["api", f"repos/{{owner}}/{{repo}}/commits/{kopf}/check-runs"
-                             f"?check_name={VORTEST_CHECK}"], repo)
+                             f"?check_name={VORTEST_CHECK}"], repo, gh)
     if not isinstance(daten, dict) or not isinstance(daten.get("check_runs"), list):
         return "", grund or "Vortest-Check-Runs unlesbar"
     laeufe = [lauf for lauf in daten["check_runs"]
@@ -963,19 +1220,29 @@ def _vortest_zustand(repo: str, kopf: str) -> tuple[str, str]:
     return "", f"Unbekannter Vortest-Zustand: {status!r}, {lauf.get('conclusion')!r}"
 
 
-def _vortest_vorpruefung(repo, nummer, kopf, *, takt=None, schlafen=time.sleep) -> str:
+def _vortest_vorpruefung(repo, nummer, kopf, *, takt=None, schlafen=time.sleep,
+                         uhr=time.monotonic) -> str:
+    """Alle gh-Abrufe der Vorpruefung warten bei Limit-Meldung im festen Takt
+    (KS_LIMIT_TAKT_SECONDS) statt BLOCKED; jeder andere Fehler bleibt sofort Grund.
+    Der wartende gh-Aufrufer wird einmal gebaut und durchgereicht; `wm._gh` bleibt
+    unberuehrt (kein Modul-Tausch, Audit Runde 1)."""
+    wartend = _gh_wartend(schlafen, uhr)
+    return _vortest_vorpruefung_innen(repo, nummer, kopf, takt, schlafen, wartend)
+
+
+def _vortest_vorpruefung_innen(repo, nummer, kopf, takt, schlafen, gh) -> str:
     if not _vortest_pflicht(repo):
         return ""
-    schalter, grund = _vortest_schalter(repo)
+    schalter, grund = _vortest_schalter(repo, gh)
     if schalter is None:
         return grund
     if schalter == "aus":
-        grund = labels_setzen(repo, nummer, add=[NOTWEG_LABEL])
+        grund = labels_setzen(repo, nummer, add=[NOTWEG_LABEL], gh=gh)
         if grund:
             return grund
         print("[pr-landen] Vortest-Schalter aus: Notweg-Label gesetzt, Vortest wird nicht ausgewertet", flush=True)
         return ""
-    grund = labels_setzen(repo, nummer, entfernen=[NOTWEG_LABEL])
+    grund = labels_setzen(repo, nummer, entfernen=[NOTWEG_LABEL], gh=gh)
     if grund and not (NOTWEG_LABEL in grund.lower() and "not found" in grund.lower()):
         return grund
     takt = KS_GATE_TAKT_SECONDS if takt is None else takt
@@ -985,7 +1252,7 @@ def _vortest_vorpruefung(repo, nummer, kopf, *, takt=None, schlafen=time.sleep) 
     anleitung = ('neuen Commit pushen (z. B. leerer Commit „vortest neu“) und erneut landen, '
                  'oder Hans setzt KS_VORTEST=aus (Notweg)')
     while True:
-        zustand, grund = _vortest_zustand(repo, kopf)
+        zustand, grund = _vortest_zustand(repo, kopf, gh)
         print(f"[pr-landen] Vortest {kopf[:12]}: {zustand or grund}; Takt {takt}s", flush=True)
         if grund:
             return grund
@@ -996,7 +1263,7 @@ def _vortest_vorpruefung(repo, nummer, kopf, *, takt=None, schlafen=time.sleep) 
         if zustand in ("skipped", "fehlt"):
             if not neu:
                 laeufe, grund = _gh_json(["run", "list", "--workflow", VORTEST_WORKFLOW,
-                                          "--commit", kopf, "--json", "databaseId,status,conclusion", "--limit", "1"], repo)
+                                          "--commit", kopf, "--json", "databaseId,status,conclusion", "--limit", "1"], repo, gh)
                 if grund or not isinstance(laeufe, list):
                     return f"Vortest-Lauf nicht lesbar oder fehlt ({grund}): {anleitung}"
                 if not laeufe:
@@ -1015,7 +1282,7 @@ def _vortest_vorpruefung(repo, nummer, kopf, *, takt=None, schlafen=time.sleep) 
                     continue
                 if lauf.get("status") != "completed":
                     return f"Vortest-Lauf hat unbekannten Status {lauf.get('status')!r}: {anleitung}"
-                out = _gh(["run", "rerun", str(laeufe[0]["databaseId"])], repo)
+                out = _gh_ueber(gh, ["run", "rerun", str(laeufe[0]["databaseId"])], repo)
                 if out.returncode:
                     return f"Vortest-Neustart gescheitert ({out.stderr.strip()}): {anleitung}"
                 neu = True
@@ -1031,7 +1298,10 @@ def _vortest_vorpruefung(repo, nummer, kopf, *, takt=None, schlafen=time.sleep) 
 
 
 def _vortest_ausreihen(repo: str, nummer: str) -> None:
-    if _vortest_pflicht(repo):
+    """L8 (B'4.1): ausreihen bei JEDER `queue_conditions`-Regel mit Check-Namen
+    (`_queue_pflicht_checks`), nicht nur bei `ks-vortest` — sonst bleibt ein
+    roter, eingereihter Antrag in der Schlange von `ks-bau` stehen."""
+    if _queue_pflicht_checks(repo):
         aus = _gh(["pr", "comment", nummer, "--body", MERGIFY_AUSREIHEN], repo)
         if aus.returncode:
             print(f"[pr-landen] Ausreihen gescheitert: {aus.stderr.strip()}", file=sys.stderr, flush=True)

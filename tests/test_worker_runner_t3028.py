@@ -23,7 +23,7 @@ def stamp(minuten=0):
     return wa.utc_text(JETZT - timedelta(minutes=minuten))
 
 
-def runner(nr=1, name="herz", status="online", busy=False, labels=(EIGEN_LABEL, "ks-herzschlag")):
+def runner(nr=1, name="probe", status="online", busy=False, labels=(EIGEN_LABEL, "unpassend")):
     return {"id": nr, "name": name, "status": status, "busy": busy,
             "labels": [{"name": label} for label in labels]}
 
@@ -82,35 +82,17 @@ def orca_mit(status="completed", *, start=None):
     return orca
 
 
-@pytest.mark.parametrize("runners,wort", [([runner(status="offline")], "offline"), ([], "nicht registriert")])
-def test_23_offline_ohne_wartezeit(runners, wort):
-    daten = wr.auswerten(gh=Github(runners=runners), jetzt=JETZT)
-    assert len(daten["melden"]) == 1
-    fall = daten["melden"][0]
-    assert fall["grund"] == "herzschlag-runner-offline" and fall["nr"] == 0
-    assert wort in fall["text"] and "hängt nicht am Runner" in fall["text"]
-    speichern(daten)
-    assert json.loads(wa.faelle_lesen("runner")[0]["text"]) == fall
-
-
-def test_24_stau_elf_minuten_busy_laufzeit_und_links():
-    gh = Github(runners=[runner(busy=True)], herz=[lauf(2, 11), lauf(3, 17, "in_progress")])
-    daten = wr.auswerten(gh=gh, jetzt=JETZT)
-    fall = daten["melden"][0]
-    assert fall["grund"] == "herzschlag-stau"
-    assert fall["wartende"] == 1 and fall["alter_s"] == 660
-    assert fall["laufend"][0]["minuten"] == 17
-    assert fall["lauf_links"] == ["https://runs/2"] and "True" in fall["text"]
-    ws.pruefe_ergebnis(daten)
-
-
-@pytest.mark.parametrize("minuten", [0, 9, 10])
-def test_25_keine_meldung_bis_einschliesslich_zehn(minuten):
-    assert wr.auswerten(gh=Github(herz=[lauf(minuten=minuten)]), jetzt=JETZT)["melden"] == []
+@pytest.mark.parametrize("runners", [[], [runner(status="offline", labels=("ks-herzschlag",))],
+                                       [runner(labels=("ks-herzschlag",))]])
+def test_w112b_beobachte_ohne_herzschlag_bedingung(runners):
+    gh = Github(runners=runners)
+    leser = wr.Leser(gh, JETZT)
+    assert wr.beobachte(leser) == {}
+    assert len(gh.aufrufe) == 2  # Repo-Rechner und Schlangenlauf bleiben gelesen.
 
 
 def test_26_wiederholung_und_27_neue_episode():
-    gh = Github(runners=[runner(status="offline")])
+    gh = schlangen_gh()
     erster = wr.auswerten(gh=gh, jetzt=JETZT)
     speichern(erster)
     zweiter = wr.auswerten(gh=gh, jetzt=JETZT + timedelta(minutes=10))
@@ -127,7 +109,7 @@ def test_26_wiederholung_und_27_neue_episode():
 
 
 def test_kein_gemeldet_marker_vor_starter_ablage():
-    gh = Github(runners=[])
+    gh = schlangen_gh()
     a = wr.auswerten(gh=gh, jetzt=JETZT)
     assert wa.faelle_lesen("runner") == []
     b = wr.auswerten(gh=gh, jetzt=JETZT + timedelta(minutes=10))
@@ -136,7 +118,7 @@ def test_kein_gemeldet_marker_vor_starter_ablage():
 
 
 def test_ereignis_zwischen_skript_und_starter_abgebrochen_auch_nach_ende_nachreichen():
-    erster = wr.auswerten(gh=Github(runners=[]), jetzt=JETZT)  # Kein Starter-Upsert.
+    erster = wr.auswerten(gh=schlangen_gh(), jetzt=JETZT)  # Kein Starter-Upsert.
     naechster = wr.auswerten(gh=Github(), jetzt=JETZT + timedelta(minutes=10))
     assert len(naechster["melden"]) == 1
     assert wa.fall_schluessel(naechster["melden"][0]) == wa.fall_schluessel(erster["melden"][0])
@@ -170,7 +152,7 @@ def schlangen_gh(*, minuten=12, frei=False, branch="mergify/merge-queue/hash", o
     gate = runner(2, "ks-pc-gate", busy=not frei, labels=(EIGEN_LABEL, "ks-gate"))
     org = [runner(3, "ks-pc-2", status="online" if org_frei else "offline",
                   labels=(EIGEN_LABEL, "ks-gate"))]
-    return Github(runners=[runner(), gate], queue=queue, jobs=jobs, org=org)
+    return Github(runners=[gate], queue=queue, jobs=jobs, org=org)
 
 
 def test_31_schlange_befund_mit_beiden_rechnern_und_pr():
@@ -182,7 +164,8 @@ def test_31_schlange_befund_mit_beiden_rechnern_und_pr():
     assert fall["rechner"] == [{"name": "ks-pc-gate", "status": "online", "busy": True},
                                {"name": "ks-pc-2", "status": "offline", "busy": False}]
     assert daten["zaehler"]["job_labels"] == [[EIGEN_LABEL, "ks-gate"]]
-    assert daten["zaehler"]["github_aufrufe"] == 5
+    # W10.1: eine Workflow-Lesung entfaellt; alle Merge-Queue-Pruefungen bleiben.
+    assert daten["zaehler"]["github_aufrufe"] == 4
 
 
 @pytest.mark.parametrize("optionen", [{"minuten": 9}, {"minuten": 10}, {"frei": True},
@@ -193,7 +176,7 @@ def test_31_keine_falschmeldung(optionen):
 
 def test_31_kein_passender_rechner():
     gh = schlangen_gh()
-    gh.runners, gh.org = [runner()], []
+    gh.runners, gh.org = [], []
     fall = wr.auswerten(gh=gh, jetzt=JETZT)["melden"][0]
     assert "kein Rechner mit diesen Labels" in fall["text"]
 
@@ -211,7 +194,7 @@ def test_org_recht_fehlt_keine_falsche_entwarnung():
 
 @pytest.mark.parametrize("status,geschlossen", [("completed", True), ("skipped_precheck", False), ("failed", False)])
 def test_33_36_zweistufig_schliessen(status, geschlossen):
-    start = wr.auswerten(gh=Github(runners=[]), jetzt=JETZT)
+    start = wr.auswerten(gh=schlangen_gh(), jetzt=JETZT)
     speichern(start)
     ende_zeit = JETZT + timedelta(minutes=10)
     ende = wr.auswerten(gh=Github(), jetzt=ende_zeit)
@@ -227,7 +210,7 @@ def test_33_36_zweistufig_schliessen(status, geschlossen):
 
 
 def beendet_vorbereiten():
-    speichern(wr.auswerten(gh=Github(runners=[]), jetzt=JETZT))
+    speichern(wr.auswerten(gh=schlangen_gh(), jetzt=JETZT))
     speichern(wr.auswerten(gh=Github(), jetzt=JETZT + timedelta(minutes=10)))
 
 
@@ -238,9 +221,9 @@ def test_alte_wache_schliesst_nicht():
 
 
 def test_audit_b_wache_zwischen_messung_und_ablage_schliesst_nicht():
-    speichern(wr.auswerten(gh=Github(runners=[]), jetzt=JETZT))
+    speichern(wr.auswerten(gh=schlangen_gh(), jetzt=JETZT))
     letzte = JETZT + timedelta(minutes=5)
-    speichern(wr.auswerten(gh=Github(runners=[]), jetzt=letzte), letzte)
+    speichern(wr.auswerten(gh=schlangen_gh(), jetzt=letzte), letzte)
     messzeit = JETZT + timedelta(minutes=10)
     ende = wr.auswerten(gh=Github(), jetzt=messzeit)
     assert "beendet zwischen %s und %s" % (wa.utc_text(letzte), wa.utc_text(messzeit)) in ende["melden"][0]["text"]
@@ -282,7 +265,7 @@ def test_trocken_keine_schreiboperation_auch_nicht_schliessen(monkeypatch, modus
 
 
 def test_trocken_erzeugt_keine_ablage():
-    daten = wr.auswerten(gh=Github(runners=[]), jetzt=JETZT, nur_pruefen=True)
+    daten = wr.auswerten(gh=schlangen_gh(), jetzt=JETZT, nur_pruefen=True)
     assert len(daten["melden"]) == 1
     assert not Path(wa.ablage_zustand.pfad("worker.sqlite")).exists()
 
@@ -309,7 +292,7 @@ def test_schliessfehler_laut_und_transaktion_zurueck(monkeypatch):
 
 
 def test_geschlossener_schluessel_wird_nie_wieder_ausgegeben():
-    gh = Github(runners=[])
+    gh = schlangen_gh()
     daten = wr.auswerten(gh=gh, jetzt=JETZT)
     speichern(daten)
     wa.fall_erledigt("runner", daten["melden"][0])
@@ -329,41 +312,47 @@ def test_paginierung_runner_und_jobs_alle_seiten():
 
 def test_fenster_nur_created_trotz_jungem_updated_auf_seitenende():
     alt = [lauf(n, 2000, "completed") for n in range(99)]
-    gh = Github(herz=[*alt, lauf(100, 2000, "completed", updated_at=stamp(5)),
+    gh = Github(queue=[*alt, lauf(100, 2000, "completed", updated_at=stamp(5)),
                       lauf(101, 2001, run_attempt=2, run_started_at=stamp(11), updated_at=stamp(2))])
     daten = wr.auswerten(gh=gh, jetzt=JETZT)
     assert daten["melden"] == []  # Alter Re-run auf Folgeseite: bekannte Grenze.
     assert daten["zaehler"]["reruns"] == 0
-    assert daten["zaehler"]["seiten"][wr.REPO + "actions/workflows/ks-herzschlag.yml/runs"] == 1
+    assert daten["zaehler"]["seiten"][wr.REPO + "actions/workflows/ks-tests-pc.yml/runs"] == 1
 
 
 def test_audit_a_rerun_am_alten_seitenende_aendert_abbruch_nicht():
-    gh = Github(herz=[*[lauf(n, 2000, "completed") for n in range(99)],
+    gh = Github(queue=[*[lauf(n, 2000, "completed") for n in range(99)],
                       lauf(100, 2000, "completed", run_attempt=2, updated_at=stamp(2)),
                       lauf(101, 2001, run_attempt=2, run_started_at=stamp(11), updated_at=stamp(1))])
     daten = wr.auswerten(gh=gh, jetzt=JETZT)
-    assert daten["zaehler"]["seiten"][wr.REPO + "actions/workflows/ks-herzschlag.yml/runs"] == 1
+    assert daten["zaehler"]["seiten"][wr.REPO + "actions/workflows/ks-tests-pc.yml/runs"] == 1
     assert daten["zaehler"]["reruns"] == 1
     assert daten["melden"] == []
 
 
-def test_wartealter_auch_beim_rerun_nach_created():
-    r = lauf(minuten=2000, run_attempt=2, run_started_at=None, updated_at=stamp(11))
-    assert wr.auswerten(gh=Github(herz=[r]), jetzt=JETZT)["melden"][0]["alter_s"] == 2000 * 60
+def test_e8_24h_filter_nur_herzschlag():
+    # W10.1: Herzschlag entfaellt; R33-Schutz fuer alte Schlangen-Laeufe bleibt.
+    gh = schlangen_gh()
+    # Schlangen-Prüflauf (ks-tests-pc.yml) auf der Grenzseite, 30 h alt, bleibt erfasst.
+    gh.queue = [lauf(17, 1800, head_branch="mergify/merge-queue/hash", pull_requests=[{"number": 4711}])]
+    melden = wr.auswerten(gh=gh, jetzt=JETZT)["melden"]
+    assert [f["nr"] for f in melden if f["grund"] == "schlange-wartet-auf-runner"] == [4711]
 
 
 def test_junges_created_altes_updated_bricht_nicht_ab():
-    gh = Github(herz=[*[lauf(n, 5, "completed", updated_at=stamp(2000)) for n in range(100)],
-                      lauf(101, 11)])
+    # Fenster-Mechanik bleibt fuer die Merge-Queue aktiv, nicht fuer den Herzschlag.
+    gh = schlangen_gh()
+    gh.queue = [*[lauf(n, 5, "completed", updated_at=stamp(2000)) for n in range(100)],
+                lauf(17, 11, head_branch="mergify/merge-queue/hash", pull_requests=[{"number": 4711}])]
     daten = wr.auswerten(gh=gh, jetzt=JETZT)
-    assert daten["zaehler"]["seiten"][wr.REPO + "actions/workflows/ks-herzschlag.yml/runs"] == 2
-    assert daten["melden"][0]["alter_s"] == 660
+    assert daten["zaehler"]["seiten"][wr.REPO + "actions/workflows/ks-tests-pc.yml/runs"] == 2
+    assert daten["melden"][0]["alter_s"] == 720
 
 
 def test_20_seiten_unvollstaendig_kein_episodenende():
-    speichern(wr.auswerten(gh=Github(runners=[]), jetzt=JETZT))
+    speichern(wr.auswerten(gh=schlangen_gh(), jetzt=JETZT))
     vorher = wr.episoden_lesen()
-    gh = Github(herz=[lauf(n, 1, "completed") for n in range(2001)])
+    gh = Github(queue=[lauf(n, 1, "completed") for n in range(2001)])
     with pytest.raises(wa.WorkerFehler, match="runner-liste-unvollstaendig"):
         wr.auswerten(gh=gh, jetzt=JETZT)
     assert len(gh.aufrufe) == 21  # Runner plus exakt 20 Seiten; kein 21. Workflow-Aufruf.
@@ -372,13 +361,13 @@ def test_20_seiten_unvollstaendig_kein_episodenende():
 
 def test_sortierungsannahme_wird_geprueft():
     with pytest.raises(wa.WorkerFehler, match="nicht absteigend"):
-        wr.auswerten(gh=Github(herz=[lauf(1, 20), lauf(2, 10)]), jetzt=JETZT)
+        wr.auswerten(gh=Github(queue=[lauf(1, 20), lauf(2, 10)]), jetzt=JETZT)
 
 
 def test_fenster_ende_erspart_aeltere_seiten():
-    gh = Github(herz=[lauf(n, 1500 + n, "completed") for n in range(200)])
+    gh = Github(queue=[lauf(n, 1500 + n, "completed") for n in range(200)])
     daten = wr.auswerten(gh=gh, jetzt=JETZT)
-    assert daten["zaehler"]["seiten"][wr.REPO + "actions/workflows/ks-herzschlag.yml/runs"] == 1
+    assert daten["zaehler"]["seiten"][wr.REPO + "actions/workflows/ks-tests-pc.yml/runs"] == 1
 
 
 # ---------------------------------------------------------------- #3028 W3-E12: Mutations-Trend als externer Eintrag
@@ -549,3 +538,7 @@ def test_e12_ohne_externe_bleibt_alles_wie_bisher():
     daten = wr.auswerten(gh=gh, jetzt=MT_JETZT)
     assert daten["melden"] == [] and wa.workflow_pruefung_lesen(MT_FLOW) == []
     assert not any(MT_FLOW in a[1] for a in gh.aufrufe)
+
+
+# W10.1 (Ticket #3119, Hans-Go G1 2026-12-15, Kommentar 7718144775): Tests zu Wartenden Laeufen
+# und herzschlag-stau entfielen mit dem abgeschalteten Workflow ks-herzschlag; Abmeldung im Commit-Trailer.

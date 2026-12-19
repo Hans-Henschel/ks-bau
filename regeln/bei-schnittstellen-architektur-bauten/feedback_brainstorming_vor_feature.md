@@ -1,6 +1,6 @@
 ---
 name: Brainstorming vor Feature-Bauten
-description: Bei neuen Features oder offenen Ideen erst gemeinsam durchdenken (Vision, Modell, Grundsätze). Dann erst Plan, danach gilt die Go-Linie des Kerns. Keine schematische Umsetzung grob formulierter Ideen.
+description: "Bei neuen Features oder offenen Ideen erst gemeinsam durchdenken (Vision, Modell, Grundsätze), dann Plan; keine schematische Umsetzung grober Ideen."
 type: feedback
 originSessionId: c26de471-e24d-4a83-9230-61f2be2baab6
 lagen:

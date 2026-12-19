@@ -102,6 +102,139 @@ def _bau_frei(monkeypatch, freigaben):
 S = es.Situation
 
 
+# W-FIX-2: Meldung nach TEST_ROT darf den bereits gelaufenen Test nicht verdecken.
+@pytest.mark.parametrize("vorrunde", [None, "GRUEN", "PRUEF_NO_GO", "BAU_FEHLER", "TEST_STALE", "TEST_ROT"])
+def test_wfix2_vorrunde_ist_pflicht_nur_nach_test_rot_wird_nachbau_leer(vorrunde):
+    st = _state(build_returncode=3, bau_meldung="nichts zu ändern",
+                versuche_inhalt=1, bau_commits=1, bau_commits_vor_runde=1,
+                eskalation_log=[] if vorrunde is None else [{"situation": vorrunde}])
+    expected = "NACHBAU_LEER" if vorrunde == "TEST_ROT" else "BAU_MELDUNG"
+    assert es.classify(st, None, "test").value == expected
+    assert es.classify(st, None, "bau") is S.BAU_MELDUNG
+    for aenderung in ({"versuche_inhalt": 0}, {"bau_commits": 2},
+                      {"build_returncode": 0}, {"bau_meldung": ""}):
+        assert es.classify(dict(st, **aenderung), None, "test").value != "NACHBAU_LEER"
+
+
+@pytest.mark.parametrize("aenderung", [
+    {"test_returncode": None},
+    *({"test_returncode": rc} for rc in es.TEST_INFRA_CODES),
+    {"test_gate_ok": False},
+])
+def test_wfix2_wiederholungstest_nicht_aussagekraeftig_bleibt_bau_meldung(aenderung):
+    st = _state(build_returncode=3, bau_meldung="nichts zu ändern",
+                versuche_inhalt=1, eskalation_log=[{"situation": "TEST_ROT"}])
+    st.update(aenderung)
+    ent = es.entscheide(st, None, "test")
+    assert ent.situation is S.BAU_MELDUNG and ent.abbruch
+
+
+@pytest.mark.parametrize("rc", [0, 1])
+def test_wfix2_hoechstens_ein_wiederholungstest_keine_schleife(rc):
+    st = _state(build_returncode=3, bau_meldung="nichts zu ändern",
+                versuche_inhalt=1, eskalation_log=[{"situation": "TEST_ROT"}],
+                test_returncode=rc, test_rot_namen=["tests/x.py::test_rot"], stufe=2)
+    ent = es.entscheide(st, None, "test")
+    assert ent.situation.value == "NACHBAU_LEER"
+    assert ent.ziel == "ende" and ent.abbruch is (rc != 0)
+    assert not ent.ruecksetzen and ent.neue_stufe == 2
+    assert ent.zaehler == ""
+    assert "Bauer-Meldung (wörtlich): nichts zu ändern" in ent.grund
+    if rc == 0:
+        assert "grün" in ent.grund and "Prüfung" in ent.grund
+    st["eskalation_log"].append({"situation": ent.situation.value})
+    naechste = es.entscheide(st, None, "test")
+    assert naechste.situation is S.BAU_MELDUNG
+    assert naechste.ziel == "ende" and naechste.abbruch
+
+
+@pytest.mark.parametrize("namen", [None, []])
+def test_wfix2_abbruch_grund_ohne_namensfeld_sagt_es_laut(namen):
+    st = _state(build_returncode=3, bau_meldung="nichts zu ändern",
+                versuche_inhalt=1, eskalation_log=[{"situation": "TEST_ROT"}],
+                test_returncode=1, test_output_tail=["vorher", "Fehler im Fremdbefehl"])
+    if namen is not None:
+        st["test_rot_namen"] = namen
+    ent = es.entscheide(st, None, "test")
+    assert ent.abbruch and ent.situation.value == "NACHBAU_LEER"
+    assert "Testname nicht ermittelbar (letzte Ausgabezeile: Fehler im Fremdbefehl)" in ent.grund
+    assert "Bauer-Meldung (wörtlich): nichts zu ändern" in ent.grund
+
+
+@pytest.mark.parametrize("meldung", [
+    "Beispiel 2 nicht erfüllbar",
+    "nichts zu ändern; Beispiel 2 nicht erfüllbar",
+    "Nicht nichts zu ändern",
+    "Keine Änderung möglich: Zugang fehlt",
+])
+@pytest.mark.parametrize("rc", [0, 1])
+def test_wfix2_blockade_meldung_nach_test_rot_bleibt_terminal(meldung, rc):
+    st = _state(build_returncode=3, bau_meldung=meldung,
+                bau_meldung_art="blockiert",
+                versuche_inhalt=1, eskalation_log=[{"situation": "TEST_ROT"}],
+                test_returncode=rc)
+    ent = es.entscheide(st, None, "test")
+    assert ent.situation is S.BAU_MELDUNG and ent.abbruch
+    assert meldung in ent.grund
+
+
+@pytest.mark.parametrize("meldung", [
+    "nichts zu ändern", "Nichts zu ändern.", " nichts zu aendern! ",
+    "Nichts zu ändern: Der Auftrag ist bereits im Commit abc erfüllt",
+    "Ich habe in dieser Runde nichts geändert, der Auftrag ist erfüllt",
+])
+@pytest.mark.parametrize("rc", [0, 1])
+def test_wfix2_leer_wird_am_feld_erkannt_nicht_am_wortlaut(meldung, rc):
+    # Korrektur 2: strukturierte Art ersetzt den bisherigen Textvergleich.
+    st = _state(build_returncode=3, bau_meldung=meldung, bau_meldung_art="leer",
+                versuche_inhalt=1, eskalation_log=[{"situation": "TEST_ROT"}],
+                test_returncode=rc, test_rot_namen=["tests/x.py::test_rot"])
+    ent = es.entscheide(st, None, "test")
+    assert ent.situation is S.NACHBAU_LEER and ent.abbruch is (rc != 0)
+
+
+@pytest.mark.parametrize("meldung", ["nichts zu ändern", "BLOCKIERT: Beispiel nicht erfüllbar"])
+@pytest.mark.parametrize("rc", [0, 1])
+def test_wfix2_blockiert_mit_leer_aehnlichem_text_bleibt_bau_meldung(meldung, rc):
+    st = _state(build_returncode=3, bau_meldung=meldung, bau_meldung_art="blockiert",
+                versuche_inhalt=1, eskalation_log=[{"situation": "TEST_ROT"}],
+                test_returncode=rc)
+    ent = es.entscheide(st, None, "test")
+    assert ent.situation is S.BAU_MELDUNG and ent.abbruch
+
+
+@pytest.mark.parametrize("art", ["", None, "Leer", 1])
+def test_wfix2_alt_umschlag_leerer_art_string_bleibt_bau_meldung(art):
+    st = _state(build_returncode=3, bau_meldung="nichts zu ändern", bau_meldung_art=art,
+                versuche_inhalt=1, eskalation_log=[{"situation": "TEST_ROT"}])
+    ent = es.entscheide(st, None, "test")
+    assert ent.situation is S.BAU_MELDUNG and ent.abbruch
+
+
+@pytest.mark.parametrize("quelle", ["test", "bau", None])
+@pytest.mark.parametrize("rc", [0, 1])
+def test_wfix2_vorrunde_bau_fehler_quelle_test_wird_nachbau_leer(quelle, rc):
+    eintrag = {"situation": "BAU_FEHLER"}
+    if quelle is not None:
+        eintrag["quelle"] = quelle
+    st = _state(build_returncode=3, bau_meldung="Schon erfüllt", bau_meldung_art="leer",
+                versuche_inhalt=1, eskalation_log=[eintrag], test_returncode=rc)
+    ent = es.entscheide(st, None, "test")
+    assert ent.situation is (S.NACHBAU_LEER if quelle == "test" else S.BAU_MELDUNG)
+    assert ent.abbruch is (quelle != "test" or rc != 0)
+
+
+def test_wfix2_nachbau_leer_hat_zeile_in_reaktions_tabelle():
+    tabelle = es._baue_reaktionen(es.DEFAULT_REAKTIONEN)
+    assert {s.value for s in tabelle} == {s.value for s in S}
+    assert "NACHBAU_LEER" in {s.value for s in tabelle}
+    reihe = tabelle[S("NACHBAU_LEER")]
+    assert len(reihe) == 1
+    assert reihe[0].ziel == "ende" and reihe[0].achse == "keine"
+    assert reihe[0].zaehler == "" and reihe[0].slot == ""
+    assert not reihe[0].terminal and reihe[0].richtung == ""
+
+
 def _state(**kw):
     st = {
         "welle_id": "TEST-eskalation",
@@ -361,6 +494,51 @@ def test_classify_transient_ist_der_rest_mit_text():
     assert es.classify(_state(), rep, "pruefung") is S.PRUEF_INFRA_TRANSIENT
 
 
+@pytest.mark.parametrize('returncode,stderr_tail,raw_output', [
+    (0, '', ''),
+    (1, '', ''),
+    (0, '', 'Partial answer'),
+    (0, 'provider retry diagnostic', ''),
+])
+@pytest.mark.parametrize('infra_budget', ['frisch', 'angebrochen', 'erschoepft'])
+@pytest.mark.parametrize('modell_budget_erschoepft', [False, True])
+def test_wfix12_pi_antwort_zu_lang_fuehrt_zu_pruefer_wechsel(
+        monkeypatch, returncode, stderr_tail, raw_output, infra_budget,
+        modell_budget_erschoepft):
+    # Nearest: classify_transient_ist_der_rest_mit_text never drives replacement.
+    # Adapter cmd_run prints its own diagnostic to process stderr, but envelope
+    # stderr_tail contains only CHILD stderr and may be empty (cli_adapter.py).
+    # abbruch_beleg contains the oversized JSONL prefix, not that diagnostic.
+    monkeypatch.setattr(gc, 'kandidaten_pruefer', lambda *a, **kw: [
+        {'cli': 'opencode', 'model': 'openai/gpt-6.1-sol', 'familie': 'openai'},
+    ])
+    failed = _finding(adapter_exit=1, returncode=returncode, verdict=None, cli='pi',
+                      model='anthropic/claude-sonnet-5-5',
+                      stderr_tail=stderr_tail, raw_output=raw_output)
+    failed.update(abbruch_grund='pi_antwort_zu_lang', run_status='run_error',
+                  abbruch_beleg='unauswertbare Zeile: art=pi_antwort_zu_lang '
+                                'type=message_end subtype=- bytes=1049600 '
+                                'anfang={"type":"message_end","message":{')
+    # The child can exit normally; adapter_exit still makes this a failed slot.
+    rep = _report(1, [failed, _finding(
+        cli='opencode', model='zai-coding-plan/glm-5.2')])
+    # Nearest budget tests cover generic infra exhaustion / content NO-GO,
+    # not a model's oversized answer with an already consumed infra budget.
+    infra_max = es.DEFAULT_POLICY['max_infra_versuche']
+    infra = {'frisch': 0, 'angebrochen': infra_max - 1,
+             'erschoepft': infra_max}[infra_budget]
+    state = _state(versuche_infra=infra, modell_wechsel=(
+        es.DEFAULT_POLICY['max_modell_wechsel'] if modell_budget_erschoepft else 0))
+    decision = _ent(state, rep)  # Drives classify() and the real decision path.
+    if modell_budget_erschoepft:
+        assert decision.ziel == 'ende' and decision.abbruch, decision
+        assert 'max_modell_wechsel' in decision.grund
+    else:
+        assert decision.ziel == 'pruefen' and not decision.abbruch, decision
+        assert decision.achse == 'modell' and decision.slot == 'pruefer', decision
+        assert decision.zaehler != 'infra'  # The graph must not charge infra.
+
+
 def test_classify_muster_schlaegt_leerlauf():
     """Reihenfolge-Zusicherung: erkannter Grund vor der spurlosen Lage."""
     rep = _report(1, [
@@ -454,7 +632,9 @@ def test_alle_situationen_haben_eine_reaktion():
     22 -> 23 mit #3388: nicht pruefbares Rot-Tor (`PRUEF_INFRA_ROT_TOR`) ist terminale Infrastruktur.
     """
     assert set(es.REAKTIONEN) == set(S)
-    assert len(es.REAKTIONEN) == 23
+    # #4822: 24 = zusaetzlich Modell-Antwort zu lang, ohne Infra-Anrechnung.
+    # #4779: Schema erweitert, nicht abgeschwaecht: NACHBAU_LEER kommt hinzu (24 -> 25).
+    assert len(es.REAKTIONEN) == 25
 
 
 # =========================================================================== #
@@ -470,6 +650,7 @@ ERWARTETE_REAKTIONEN = {
                             ("pruefen", "modell", "pruefer", "infra", False)],
     S.PRUEF_UNPARSBAR: [("pruefen", "effort", "pruefer", "inhalt", False),
                         ("pruefen", "modell", "pruefer", "inhalt", False)],
+    S.PRUEF_ANTWORT_ZU_LANG: [("pruefen", "modell", "pruefer", "", False)],
     S.PRUEF_INFRA_TIMEOUT: [("pruefen", "effort", "pruefer", "infra", False),
                             ("pruefen", "modell", "pruefer", "infra", False)],
     S.PRUEF_INFRA_FEHLT: [("ende", "keine", "", "infra", True)],
@@ -500,6 +681,8 @@ ERWARTETE_REAKTIONEN = {
     S.BAU_KONTINGENT: [("bauen", "modell", "bauer", "kontingent", False)],
     S.BAU_SECRET: [("ende", "keine", "", "", True)],
     S.BAU_MELDUNG: [("ende", "keine", "", "", True)],
+    # #4779: neue Art explizit pruefen; bestehende Reaktionen unveraendert.
+    S.NACHBAU_LEER: [("ende", "keine", "", "", False)],
     S.BAU_KEIN_MODELL: [("ende", "keine", "", "", True)],
     S.UNBEKANNT: [("ende", "keine", "", "", True)],
 }

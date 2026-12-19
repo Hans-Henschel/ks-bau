@@ -46,6 +46,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic as _ersetz_monotonic
 
 import psutil
 
@@ -156,6 +157,15 @@ ZYKLUS_SEKUNDEN = 15.0
 LEBENSZEICHEN_S = 300.0
 # Zeitgleichheit zweier create_time()-Werte desselben Prozesses (Sekunden).
 START_TOLERANZ = 0.01
+# W12 #2670: Bestandswerte aus graph_starter._schreibe_json_atomar(),
+# Bauplan SYS-WACKLER-01, W12. Beide BAUCH, echte Sperrdauer ungemessen.
+# 0,02 s: kurze Pause statt heisser Schleife; kleiner = mehr Versuche/Log,
+# groesser = mehr Start-Latenz. Am Fristende nur die verbleibende Zeit warten.
+_ERSETZ_PAUSE_S = 0.02
+# 10,0 s ab erstem Ersetzversuch: Reissleine gegen dauerhaftes Haengen,
+# ggf. mit gehaltener Einlass-Sperre; danach Originalfehler statt Erfolg.
+# Kein Start-Gesamtlimit und keine harte Echtzeitgarantie des OS/Schedulers.
+_ERSETZ_KAPPE_S = 10.0
 
 ENV_DIR = "KS_START_DIR"            # NUR Test-Ueberschreibung; sonst entstuenden zwei Reihen
 ENV_AUS = "KS_START_KOORDINATION"   # Wert "aus" = Ausschalter je Prozess
@@ -290,7 +300,29 @@ def _atomar(pfad: Path, text: str, kodierung: str = "ascii") -> None:
     try:
         with open(tmp, "w", encoding=kodierung, newline="\n") as fh:
             fh.write(text)
-        os.replace(tmp, pfad)
+        # Unabhaengig von der simulierten Rang-Wanduhr (time ohne monotonic).
+        beginn = _ersetz_monotonic()
+        versuch = 0
+        while True:
+            versuch += 1
+            try:
+                os.replace(tmp, pfad)
+                break
+            except PermissionError as exc:
+                dauer = _ersetz_monotonic() - beginn
+                _meldung(f"Ersetzen {pfad}: Konflikt (Versuch {versuch}, "
+                         f"{exc}), {dauer:.2f} s.")
+                rest = _ERSETZ_KAPPE_S - dauer
+                if rest > 0:
+                    time.sleep(min(_ERSETZ_PAUSE_S, rest))
+                dauer = _ersetz_monotonic() - beginn
+                if dauer >= _ERSETZ_KAPPE_S:
+                    _meldung(f"Ersetzen {pfad}: Kappe {_ERSETZ_KAPPE_S} s erreicht "
+                             f"(Versuch {versuch}, {exc}), {dauer:.2f} s -- gebe auf.")
+                    raise
+        if versuch > 1:
+            _meldung(f"Ersetzen {pfad}: gelang nach {versuch} Versuchen, "
+                     f"{_ersetz_monotonic() - beginn:.2f} s.")
     except OSError:
         with contextlib.suppress(OSError):
             os.unlink(tmp)

@@ -942,6 +942,160 @@ def test_nicht_pruefbar_kein_zweiter_versuch_kein_modellwechsel(fall, monkeypatc
     assert "Modellwechsel" not in capsys.readouterr().out
 
 
+# --- SYS-WORKER-01 Nachpruefung-Ersatz (#4497) ---
+# Gefangener Fehler: provider-Ausfall wiederholt Konto/CLI; ohne Wert fehlen
+# beide vollstaendigen Gruende. Naechste Alt-Tests pruefen nur Kontingent oder Exit.
+
+
+def _ersatz_welt(monkeypatch, tmp_path, modelle, fehler):
+    _konten_welt(monkeypatch, modelle)
+    monkeypatch.setattr(gn.gc, "treue_faehig", lambda *a: (True, "Test-Profil"))
+    ordner, aufrufe, werte = _welt(monkeypatch, tmp_path)
+    # Rollen-Dateien sind eine Dateigrenze; kein echtes CLI-Profil erforderlich.
+    monkeypatch.setattr(gn.gc, "_papier_rolle_anlegen", lambda *a, **kw: None)
+    sperren = _sperren_fake(monkeypatch)
+    merker = gn.KontoMerker()
+    monkeypatch.setattr(gn, "KontoMerker", lambda: merker)
+
+    def adapter(cli, model, prompt, timeout, **kw):
+        aufrufe.append((cli, model))
+        assert timeout is None
+        assert kw["pruef_art"] == "go_nachpruefung"
+        assert (kw["stille_max"], kw["anlauf_stille_max"]) == (900, 1800)
+        res = sauber()
+        if len(aufrufe) <= len(fehler):
+            res = _ausfall_wert(model, "sonstiges")
+            res["strukturierter_fehler_text"] = fehler[len(aufrufe) - 1]
+        res.update(cli=cli, model=model)
+        return res
+
+    monkeypatch.setattr(gn.gc, "run_adapter", adapter)
+    return ordner, aufrufe, werte, sperren, merker
+
+
+def test_verbindungsfehler_zweiter_versuch_andere_cli_anderes_konto(
+        fall, monkeypatch, tmp_path, capsys):
+    modelle = [("pi", "kontoa/m1"), ("opencode", "kontoa/m2"),
+               ("pi", "kontob/m3"), ("opencode", "kontob/m3")]
+    ordner, aufrufe, werte, sperren, merker = _ersatz_welt(
+        monkeypatch, tmp_path, modelle, ["Connection error."])
+    assert gn.nachpruefen([fall]) == 0
+    assert aufrufe == [("pi", "kontoa/m1"), ("opencode", "kontob/m3")]
+    assert len(werte) == 1 and "Nachpruefer=opencode/kontob/m3" in werte[0][0][3]
+    assert not sperren and not merker.konten()
+    assert "OHNE WERT Fall" not in capsys.readouterr().out
+    assert all(not p.exists() for p in ordner)
+
+
+def test_verbindungsfehler_keine_andere_cli_dann_anderes_konto_gleiche_cli(
+        fall, monkeypatch, tmp_path):
+    modelle = [("pi", "kontoa/m1"), ("pi", "kontoa/m2"), ("pi", "kontob/m3")]
+    _, aufrufe, werte, sperren, merker = _ersatz_welt(
+        monkeypatch, tmp_path, modelle, ["Connection error."])
+    assert gn.nachpruefen([fall]) == 0
+    assert aufrufe == [("pi", "kontoa/m1"), ("pi", "kontob/m3")]
+    assert len(werte) == 1 and not sperren and not merker.konten()
+
+
+@pytest.mark.parametrize("nur_ein_modell", [False, True])
+def test_verbindungsfehler_nur_gleiches_konto_wie_heute(
+        fall, monkeypatch, tmp_path, capsys, nur_ein_modell):
+    modelle = [("pi", "kontoa/m1")]
+    if not nur_ein_modell:
+        modelle.append(("pi", "kontoa/m2"))
+    _, aufrufe, werte, sperren, merker = _ersatz_welt(
+        monkeypatch, tmp_path, modelle, ["Connection error."])
+    assert gn.nachpruefen([fall]) == 0
+    assert aufrufe == [modelle[0], modelle[-1]]
+    assert "kein Pruefer auf anderem Konto; Wiederholung wie bisher" in capsys.readouterr().out
+    assert len(werte) == 1 and not sperren and not merker.konten()
+
+
+@pytest.mark.parametrize("meldung", ["Anbieterfehler " + "vollstaendig " * 100,
+                                    "Anbieterfehler\r\nzweite Zeile"])
+def test_verbindungsfehler_beide_ausfall_ohne_wert_zeile(
+        fall, monkeypatch, tmp_path, capsys, meldung):
+    modelle = [("pi", "kontoa/m1"), ("opencode", "kontob/m3")]
+    gruende = ["Connection error.", meldung]
+    _, aufrufe, werte, sperren, merker = _ersatz_welt(monkeypatch, tmp_path, modelle, gruende)
+    assert gn.nachpruefen([fall]) == 1
+    assert aufrufe == modelle and not werte and not sperren and not merker.konten()
+    text = capsys.readouterr().out
+    zeilen = [z for z in text.splitlines() if z.startswith("OHNE WERT Fall")]
+    assert zeilen == ["OHNE WERT Fall original-id: V1 cli=pi model=kontoa/m1 art=provider "
+                      "meldung=" + gruende[0] + "; V2 cli=opencode model=kontob/m3 "
+                      "art=provider meldung=" + meldung.replace("\r", r"\r").replace("\n", r"\n")]
+    assert text.count("AUSFALL original-id/1 Versuch") == 2
+
+
+def test_ausfall_grund_ohne_adapter_ergebnis(fall, monkeypatch, tmp_path, capsys):
+    _, aufrufe, werte, _, _ = _ersatz_welt(
+        monkeypatch, tmp_path, [("pi", "kontoa/m1"), ("opencode", "kontob/m3")], [])
+
+    def export_fehler(*a):
+        raise gn.gc.BlindFehler("Stand fehlt")
+
+    monkeypatch.setattr(gn.gc, "_stand_exportieren", export_fehler)
+    assert gn.nachpruefen([fall]) == 1
+    assert not aufrufe and not werte
+    zeilen = [z for z in capsys.readouterr().out.splitlines() if z.startswith("OHNE WERT Fall")]
+    assert zeilen == [("OHNE WERT Fall original-id: V1 cli=pi model=kontoa/m1 "
+                       "art=kein-adapter-ergebnis meldung=Stand fehlt; V2 cli=opencode "
+                       "model=kontob/m3 art=kein-adapter-ergebnis meldung=Stand fehlt")]
+
+
+def test_kontingent_fruehabbruch_hat_ohne_wert_zeile(fall, monkeypatch, tmp_path, capsys):
+    _, aufrufe, werte, sperren, merker = _ersatz_welt(
+        monkeypatch, tmp_path, [("pi", "kontoa/m1"), ("pi", "kontoa/m2")],
+        ["insufficient credits insufficient_quota"])
+    assert gn.fall_pruefen(fall, gn.gc._ProzessRegister(), konten=merker) is False
+    assert aufrufe == [("pi", "kontoa/m1")] and not werte and len(sperren) == 1
+    zeilen = [z for z in capsys.readouterr().out.splitlines() if z.startswith("OHNE WERT Fall")]
+    assert zeilen == [("OHNE WERT Fall original-id: V1 cli=pi model=kontoa/m1 art=provider "
+                       "meldung=insufficient credits insufficient_quota; "
+                       "V2 nicht versucht (Konto kontoa leer, kein Pruefer auf anderem Konto)")]
+
+
+@pytest.mark.parametrize("art", ["local", ""])
+def test_art_local_ausfall_wie_heute(fall, monkeypatch, tmp_path, capsys, art):
+    modelle = [("pi", "kontoa/m1"), ("pi", "kontoa/m2"), ("opencode", "kontob/m3")]
+    _, aufrufe, werte, sperren, merker = _ersatz_welt(
+        monkeypatch, tmp_path, modelle, ["internal error"])
+    adapter = gn.gc.run_adapter
+
+    def local(*a, **kw):
+        res = adapter(*a, **kw)
+        res["strukturierter_fehler_art"] = art
+        return res
+
+    monkeypatch.setattr(gn.gc, "run_adapter", local)
+    assert gn.nachpruefen([fall]) == 0
+    assert aufrufe == modelle[:2]
+    assert len(werte) == 1 and not sperren and not merker.konten()
+    assert "OHNE WERT Fall" not in capsys.readouterr().out
+
+
+def test_ausfall_grund_formatfehler_nach_rueckgabe(fall, monkeypatch, tmp_path, capsys):
+    modelle = [("pi", "kontoa/m1"), ("opencode", "kontob/m3")]
+    _, aufrufe, werte, _, _ = _ersatz_welt(monkeypatch, tmp_path, modelle, [])
+    adapter = gn.gc.run_adapter
+
+    def ohne_schluss(*a, **kw):
+        res = adapter(*a, **kw)
+        res["raw_output"] = "BELEG: kein Urteil"
+        return res
+
+    monkeypatch.setattr(gn.gc, "run_adapter", ohne_schluss)
+    assert gn.nachpruefen([fall]) == 1
+    assert aufrufe == modelle and not werte
+    zeilen = [z for z in capsys.readouterr().out.splitlines() if z.startswith("OHNE WERT Fall")]
+    assert zeilen == [("OHNE WERT Fall original-id: V1 cli=pi model=kontoa/m1 art=- "
+                       "meldung=Formatfehler: fehlende oder ungueltige Schlusszeile; "
+                       "V2 cli=opencode model=kontob/m3 art=- "
+                       "meldung=Formatfehler: fehlende oder ungueltige Schlusszeile")]
+    assert "kein-adapter-ergebnis" not in zeilen[0]
+
+
 # --- SYS-WORKER-01 P-DAEMON (#1846): leeres Anbieter-Konto meiden ---
 # Ein Kontingent-Signal trifft das KONTO (alle Modelle desselben Abos), nicht nur
 # den Modellnamen. Ausfall-Dict wie gemessen (CLI pi); Familienfilter, Konto-Achse
@@ -1043,7 +1197,11 @@ def test_ausfall_ohne_kontingent_signal_wie_heute(fall, monkeypatch, tmp_path, c
 
     def erster_ohne_limit(cli, model, prompt, timeout, **kw):
         res = basis_adapter(cli, model, prompt, timeout, **kw)
-        return _ausfall_wert(model, "sonstiges") if len(aufrufe) == 1 else res
+        if len(aufrufe) == 1:
+            res = _ausfall_wert(model, "sonstiges")
+            # Art local = kein Anbieter-Fehler; Weg wie heute, E1 greift nur bei Art provider, #4497.
+            res["strukturierter_fehler_art"] = "local"
+        return res
 
     monkeypatch.setattr(gn.gc, "run_adapter", erster_ohne_limit)
     assert gn.nachpruefen([fall]) == 0

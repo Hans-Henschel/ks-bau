@@ -12,7 +12,7 @@ Wenn Hans fremde Referenz-Doku (API-Specs, System-Verträge, externe Fach-Doku) 
 
 **Why:** Kostet Doppelarbeit (Neu-Beschaffung) und riskiert, dass Roh-Wissen ganz verloren geht.
 
-**How to apply:** Bei jeder eingepasteten/hochgeladenen Doku: sofort im selben Turn als Repo-Datei sichern (Quelle + Abrufdatum + "belegt"), dann erst inhaltlich nutzen (das Schreiben der Datei geht an einen Helfer, Kern `AGENTS.md:80`, angestoßen im selben Turn). Die gesicherte Doku ist danach vollständig zu lesen, nicht aus Schnipseln zu raten: [[feedback_recherche_first_bei_api_specs]].
+**How to apply:** Bei jeder eingepasteten/hochgeladenen Doku: sofort im selben Turn als Repo-Datei sichern (Quelle + Abrufdatum + "belegt"), dann erst inhaltlich nutzen (das Schreiben der Datei geht an einen Helfer, Kern `AGENTS.md` §„Der Router erzeugt nichts“, angestoßen im selben Turn). Die gesicherte Doku ist danach vollständig zu lesen, nicht aus Schnipseln zu raten: [[feedback_recherche_first_bei_api_specs]].
 
 **Herkunft (Entscheidung mit Begründung, 2026-07-11):**
 2026-07-11 stellte sich heraus, dass Hans gelieferte Doku in zwei früheren Sessions nur in den Chat geladen hatte — dort im Kontext genutzt, aber nie als Repo-Datei gesichert; das Wissen steckte nur noch in zwei archivierten Transkripten.

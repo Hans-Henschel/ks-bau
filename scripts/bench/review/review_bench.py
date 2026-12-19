@@ -16,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Eine Quelle: scripts/oc_sitzung_art.py — hier nur Import + env= am Popen.
 sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..")))
 from oc_sitzung_art import mit_sub_marke  # noqa: E402
+from opencode_gate_canary import pruefe_start
 import startkoordination
 import set_schalter
 import ks_paths
@@ -58,7 +59,7 @@ PROMPT = (
 # (cli, label, argv, feed)  feed: 'stdin' | 'arg'
 def build_set(which):
     codex = lambda m: [CODEX, "exec", "--skip-git-repo-check", "-c", 'sandbox_mode="read-only"', "-c", f'model="{m}"']
-    oc    = lambda m: [OPENCODE, "run", "-m", m, PROMPT]
+    oc    = lambda m: [OPENCODE, "run", "--standalone", "-m", m, PROMPT]
     agy   = lambda m: [AGY, "--model", m, "-p", PROMPT]
     cl    = lambda m: [CLAUDE, "-p", PROMPT, "--model", m]
     FULL = [
@@ -95,6 +96,7 @@ def _run_eingelassen(cmd, feed):
     t = time.time()
     stdin_arg = subprocess.PIPE if feed == "stdin" else subprocess.DEVNULL
     try:
+        pruefe_start(cmd)  # #575 E4: fail closed before direct OpenCode spawn
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              stdin=stdin_arg, text=True, encoding="utf-8", errors="replace", cwd=HERE,
                              env=mit_sub_marke(), **verborgen_kwargs())

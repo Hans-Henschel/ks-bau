@@ -33,11 +33,123 @@ sys.path.insert(0, str(_REPO / "scripts"))
 
 import regeln_index as ri  # noqa: E402
 from _ort_hilfe import ohne_orte  # noqa: E402
+from start_hilfe import verborgen_kwargs  # noqa: E402
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="startet echte git-Kindprozesse (git init/commit in Wegwerf-Repos)",
+    zustaendig="ticket-4766",
+)
 
 
 # W-RK-1: echter check-Pfad auf eigenen Dateien; Index/Regeln byte-treu pruefen.
 FORM_KOPF = ('---\nname: Probe\ndescription: Eine Regel.\n'
              'maschinell geprüft: ""\nlagen: [Bau]\nbindung: P2\n---\nRegel.\n')
+
+
+@pytest.mark.schwer(warum_nicht_leichter="ordnen mit echtem Git-Index und versiegelter Testdatei",
+                     zustaendig="ticket-4766")
+@pytest.mark.parametrize("ausfuehren", [False, True])
+def test_ordnen_meldet_uebersprungene_siegel_dateien(tmp_path, monkeypatch, capsys, ausfuehren):
+    # Fangt anders als die W-RK-5-Beispiele: stilles Auslassen einer gebundenen Testdatei.
+    import subprocess
+
+    import gate_vorflug as gv
+
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    ohne_orte(monkeypatch)
+    root = tmp_path / "repo"
+    regeln = root / "regeln"
+    regeln.mkdir(parents=True)
+    monkeypatch.setattr(ri, "REPO_ROOT", root)
+    monkeypatch.setattr(ri, "REGELN", regeln)
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True,
+                              stdin=subprocess.DEVNULL, timeout=120, **verborgen_kwargs())
+
+    git("init", "-q")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "t@example.org")
+    git("config", "core.autocrlf", "false")
+    (regeln / "probe.md").write_bytes(FORM_KOPF.encode("utf-8"))
+    rel = "tests/test_gebunden.py"
+    datei = root / rel
+    datei.parent.mkdir()
+    vorher = b'"""Regel: regeln/probe.md"""\r\n'
+    datei.write_bytes(vorher)
+    ziffer = gv._beispiel_ziffer(vorher.decode("utf-8"))
+    plan = root / "docs/BAUPLAN_Bindung.md"
+    plan.parent.mkdir()
+    plan.write_text("# Plan\n\n### Beispiele zur Abnahme\n\n1. Unberuehrt.\n\n"
+                    f"**Test:** {rel} · Prüfziffer {ziffer}\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "Bindung")
+    argv = ["ordnen", *(["--ausfuehren"] if ausfuehren else [])]
+    assert ri.main(argv) == 0
+    assert datei.read_bytes() == vorher
+    assert git("diff", "--cached", "--", rel).stdout == b""
+    assert (regeln / "bau/probe.md").exists() is ausfuehren
+    assert (regeln / "probe.md").exists() is not ausfuehren
+    assert (f"Siegel: 1 versiegelte Testdatei(en) unberührt (Prüfziffer-gebunden): {rel}"
+            in capsys.readouterr().out)
+
+
+@pytest.mark.schwer(warum_nicht_leichter="ordnen mit echtem Git-Umzug einer gebundenen Regeldatei",
+                     zustaendig="ticket-4766")
+@pytest.mark.parametrize("ausfuehren", [False, True])
+@pytest.mark.parametrize("gebunden", [False, True])
+def test_ordnen_eigene_verweise_versiegelte_regeldatei_unberuehrt(
+        tmp_path, monkeypatch, capsys, ausfuehren, gebunden):
+    # Fangt die eigene Umschreibung ausserhalb von umbiegen_lauf, nicht dessen Fremdverweise.
+    import subprocess
+
+    import gate_vorflug as gv
+
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    ohne_orte(monkeypatch)
+    root = tmp_path / "repo"
+    regeln = root / "regeln"
+    regeln.mkdir(parents=True)
+    monkeypatch.setattr(ri, "REPO_ROOT", root)
+    monkeypatch.setattr(ri, "REGELN", regeln)
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True,
+                              stdin=subprocess.DEVNULL, timeout=120, **verborgen_kwargs())
+
+    git("init", "-q")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "t@example.org")
+    git("config", "core.autocrlf", "false")
+    alt, neu = "regeln/probe.md", "regeln/bau/probe.md"
+    vorher = (FORM_KOPF + f"\n[Ziel](ziel.txt)\n\nEigener Pfad: `{alt}`.\n").encode("utf-8")
+    (root / alt).write_bytes(vorher)
+    (regeln / "ziel.txt").write_bytes(b"Ziel\n")
+    # Beide Orte haben das Linkziel: dieser Test prueft das Siegel, nicht neue tote Links.
+    (regeln / "bau").mkdir()
+    (regeln / "bau/ziel.txt").write_bytes(b"Ziel\n")
+    plan = root / "docs/BAUPLAN_Bindung.md"
+    plan.parent.mkdir()
+    ziffer = gv._beispiel_ziffer(vorher.decode("utf-8"))
+    bindung = f"**Test:** {alt} · Prüfziffer {ziffer}\n" if gebunden else ""
+    plan.write_text("# Plan\n\n### Beispiele zur Abnahme\n\n1. Unberuehrt.\n\n" + bindung,
+                    encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "Eigene Verweise mit optionaler Bindung")
+
+    assert ri.main(["ordnen", *(["--ausfuehren"] if ausfuehren else [])]) == 0
+    ausgabe = capsys.readouterr().out
+    datei = root / (neu if ausfuehren else alt)
+    assert datei.exists()
+    assert (root / alt).exists() is not ausfuehren
+    assert (root / neu).exists() is ausfuehren
+    if gebunden or not ausfuehren:
+        assert datei.read_bytes() == vorher
+    else:
+        assert datei.read_bytes() == vorher.replace(b"(ziel.txt)", b"(../ziel.txt)").replace(
+            alt.encode("utf-8"), neu.encode("utf-8"))
+    meldung = ("Siegel: 1 versiegelte Testdatei(en) unberührt (Prüfziffer-gebunden): " + alt)
+    assert (meldung in ausgabe) is gebunden
 
 
 def _form_baum(tmp_path, monkeypatch, text, name="probe.md"):
@@ -230,10 +342,10 @@ def test_form_doc_haelt_typen_werte_und_zusatzvertrag_fest():
         '`lagen` ist eine Liste mit mindestens einer nicht-leeren Zeichenkette',
         '`P0`, `P1`, `P2`, `P3`', '`^[a-z][a-z0-9_]*$`',
         'oder ist leer (`""`)', '`art` ist eine Zeichenkette',
-        '`vorlage`, `chronik`, `regelwerk`', '`lagen` und `bindung` verboten',
-        'ein aktiver Verzeichnis-Eintrag ist nicht erlaubt',
-        'Weitere Felder bleiben erlaubt', 'keinen zusätzlichen Treffer',
-        'Feldnamen dürfen im Kopf nicht doppelt vorkommen',
+        '`vorlage`, `chronik`, `regelwerk`', '`check` die Felder `lagen` und `bindung`',
+        'einen aktiven Verzeichnis-Eintrag',
+        'Weitere Felder bleiben erlaubt', 'einen zusätzlichen Treffer des Rückverweis-Suchmusters',
+        '`check` meldet einen doppelten Feldnamen im Kopf',
         'einer unzitierten Kennung',
     ):
         assert aussage in absatz
@@ -931,3 +1043,116 @@ def test_ort_lebende_zone_erkennt_das_archiv_aus_wurzeln(monkeypatch):
     monkeypatch.setattr(ri.wurzeln, "ARCHIV_ORDNER", "_probe_archiv")
     assert ri.in_lebender_zone("regeln/_probe_archiv/alt.md") is False
     assert ri.in_lebender_zone("regeln/neu.md") is True
+
+
+# ---------------------------------------------------------------------------
+# O3 (#4093): Groessen-Warnung je Lage im Erzeuger — Warnung, Exit 0, nichts gekuerzt.
+# Die Proben sind eigene Wegwerf-Lagen in einer kleinen Regel-Welt, weil die echten Lagen
+# nach dem Kuerzen unter der Schwelle liegen (Nachher-Zustand, nicht pruefbar als Rot-Fall).
+# ---------------------------------------------------------------------------
+def _o3_welt(tmp_path, monkeypatch, lagen):
+    """Kleine eigene Regel-Welt: `lagen` = {lage: [(name, description), ...]}.
+
+    Kopiert nur die zwei Kopf-/Archiv-Quellen und die Nachschlage-Tabelle aus dem Repo, damit
+    die Probe nicht am Zustand der echten `regeln/` haengt (Groesse der echten Lagen wechselt).
+    """
+    import shutil
+    regeln = tmp_path / "regeln"
+    regeln.mkdir()
+    nr = 0
+    for lage, eintraege in lagen.items():
+        for name, beschreibung in eintraege:
+            nr += 1
+            (regeln / ("probe_regel_%s.md" % nr)).write_text(
+                '---\nname: "%s"\ndescription: "%s"\nmaschinell geprüft: ""\nlagen: ["%s"]\n'
+                'bindung: P2\n---\nRegel.\n' % (name, beschreibung, lage), encoding="utf-8")
+    (tmp_path / "scripts").mkdir()
+    shutil.copyfile(_REPO / "scripts" / "regeln_lookup.json",
+                    tmp_path / "scripts" / "regeln_lookup.json")
+    shutil.copytree(_REPO / "scripts" / "regeln_quellen", tmp_path / "scripts" / "regeln_quellen")
+    (tmp_path / "docs" / "referenz").mkdir(parents=True)
+    monkeypatch.setattr(ri, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(ri, "REGELN", regeln)
+    monkeypatch.setattr(ri, "INDEX", regeln / "MEMORY.md")
+    monkeypatch.setattr(ri, "LOOKUP_TABELLE", tmp_path / "scripts" / "regeln_lookup.json")
+    monkeypatch.setattr(ri, "WEGWEISER_ORDNER", regeln / "_wegweiser")
+    return regeln
+
+
+def _o3_warnzeilen(text, lage):
+    """Die Warnzeilen des Laufs, die `lage` nennen (eine Zeile je Lage, O3)."""
+    return [z for z in text.splitlines() if lage in z and "Warn-Schwelle" in z]
+
+
+def _o3_lang(zeichen, stamm="Beschreibung"):
+    """Eine Beschreibung mit genau `zeichen` Zeichen (kein Zeilenumbruch, kein Anfuehrungszeichen)."""
+    return (stamm + " ").ljust(zeichen, "x")[:zeichen]
+
+
+def test_o3_warnung_lage_ueber_schwelle(tmp_path, monkeypatch, capsys):
+    """Faengt: fehlende Warnung, Warnung ohne Ist-Wert/Schwelle, Abbruch statt Warnung, stilles Kuerzen.
+
+    Gegeben eine Lage ueber der Warn-Schwelle, wenn die Uebersicht erzeugt wird, dann nennt die
+    Warnung Lage, Ist-Wert und Schwelle und der Lauf endet mit Exit 0.
+    """
+    lang = _o3_lang(400)
+    regeln = _o3_welt(tmp_path, monkeypatch, {"Probe-Warnlage": [("Probe Warnregel", lang)]})
+    assert ri.main(["erzeugen"]) == 0
+    aus = capsys.readouterr()
+    lage_text = (regeln / "_wegweiser" / "probe-warnlage.md").read_text(encoding="utf-8")
+    # Nichts wird still gekuerzt: die lange Beschreibung steht vollstaendig im Wegweiser.
+    assert lang in lage_text
+    ist = len(lage_text)
+    schwelle = ist - len(lang) + 160  # Untergrenze = Ist minus Beschreibung; + 160 je Regel
+    zeilen = _o3_warnzeilen(aus.out + aus.err, "Probe-Warnlage")
+    assert len(zeilen) == 1, aus.out + aus.err
+    assert str(ist) in zeilen[0]
+    assert str(schwelle) in zeilen[0]
+    assert ist > schwelle
+
+
+def test_o3_keine_warnung_kurze_beschreibung(tmp_path, monkeypatch, capsys):
+    """Faengt: Warnung ohne Ueberschreitung (Dauer-Alarm) und einen Wegweiser, der die
+    Beschreibung nicht woertlich traegt (Zeilen-Zerlegung/Umformung beim Erzeugen).
+
+    Gegeben eine Regel mit gekuerzter Beschreibung, wenn die Uebersicht erzeugt wird, dann steht
+    die kurze Beschreibung in der Uebersicht und die Lage liegt unter der Warn-Schwelle.
+    """
+    kurz = "Kurz: traegt die Regel in einem Satz."
+    genau = _o3_lang(160)
+    regeln = _o3_welt(tmp_path, monkeypatch, {"Probe-Kurzlage": [("Probe Kurz", kurz),
+                                                               ("Probe Genau", genau)]})
+    assert ri.main(["erzeugen"]) == 0
+    aus = capsys.readouterr()
+    lage_text = (regeln / "_wegweiser" / "probe-kurzlage.md").read_text(encoding="utf-8")
+    assert "- " in lage_text and kurz in lage_text
+    assert genau in lage_text
+    assert len(kurz) <= 160 and len(genau) == 160
+    assert _o3_warnzeilen(aus.out + aus.err, "Probe-Kurzlage") == []
+
+
+def test_o3_schwelle_rechnung(tmp_path, monkeypatch, capsys):
+    """Faengt: eine Schwelle ohne das Budget je Regel (nur Untergrenze), eine Schwelle ohne die
+    Regel-Zahl (Lage mit wenigen, langen Beschreibungen kaeme ungewarnt durch) und ein `>=`
+    statt `>` an der Grenze.
+
+    Ebene B O3 Was: Schwelle = Darstellungs-Untergrenze der Lage + 160 Zeichen je Regel. Weil die
+    Untergrenze in Ist und Schwelle gleich eingeht, entscheidet allein die Summe der
+    Beschreibungslaengen gegen 160 x Regeln — reine Zeichen-Groessen, kein Format-Wissen.
+    """
+    regeln = _o3_welt(tmp_path, monkeypatch, {
+        # genau an der Schwelle: 2 x 160 = 320 = 160 x 2 -> keine Warnung
+        "Probe-Grenze": [("Probe A", _o3_lang(160)), ("Probe B", _o3_lang(160))],
+        # ein Zeichen darueber -> Warnung
+        "Probe-Drueber": [("Probe C", _o3_lang(160)), ("Probe D", _o3_lang(161))],
+        # gleiche Zeichen-Summe wie Probe-Grenze, aber nur EINE Regel -> Warnung (Faktor Regeln)
+        "Probe-Eine-Lang": [("Probe E", _o3_lang(320))],
+    })
+    assert ri.main(["erzeugen"]) == 0
+    aus = capsys.readouterr()
+    text = aus.out + aus.err
+    assert _o3_warnzeilen(text, "Probe-Grenze") == []
+    assert len(_o3_warnzeilen(text, "Probe-Drueber")) == 1
+    assert len(_o3_warnzeilen(text, "Probe-Eine-Lang")) == 1
+    # Der Erzeuger kuerzt nie: die 320-Zeichen-Beschreibung steht vollstaendig im Wegweiser.
+    assert _o3_lang(320) in (regeln / "_wegweiser" / "probe-eine-lang.md").read_text(encoding="utf-8")

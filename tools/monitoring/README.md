@@ -2,7 +2,7 @@
 
 ## Ebene A – für Hans
 
-Unter `http://localhost:3000` zeigt **KS – Last & Tor**, wie viel Rechenkraft und Speicher OpenCode, Claude, weitere Modell-Programme, Tests/Python, Virenschutz, WSL/Docker, Git/Shell (einschließlich OpenConsole), Windows-System, Browser & App-Oberflächen, Monitoring (Messung selbst) und der Rest belegen. Git/Shell macht die Git-Arbeit des Veröffentlichungstors sichtbar, statt sie im Rest zu verstecken. Auch freier Speicher, die Datenträger C:/G: und die zehn rechenstärksten Programmnamen sind zu sehen. Prozessstarts, CPU und Speicher je Set legt `scripts/tor_metrik.py` als kleine Textdatei (`ks_last_<set>.prom`) ab, die der Exporter mit einsammelt — dafür ist einmalig der Admin-Block „Etappe 2 – Textfile einschalten“ unten nötig. Die Ansicht wird aus der veröffentlichten Repo-Fassung geladen, nicht aus diesem Worktree.
+Unter `http://localhost:3000` zeigt **KS – Last & Tor**, wie viel Rechenkraft und Speicher OpenCode, Claude, weitere Modell-Programme, Tests/Python, Virenschutz, WSL/Docker, Git/Shell (einschließlich OpenConsole), Windows-System, Browser & App-Oberflächen, Monitoring (Messung selbst) und der Rest belegen. Git/Shell macht die Git-Arbeit des Veröffentlichungstors sichtbar, statt sie im Rest zu verstecken. Auch freier Speicher, die Datenträger C:, D: und G: und die zehn rechenstärksten Programmnamen sind zu sehen. Prozessstarts, CPU und Speicher je Set legt `scripts/tor_metrik.py` als kleine Textdatei (`ks_last_<set>.prom`) ab, die der Exporter mit einsammelt — dafür ist einmalig der Admin-Block „Etappe 2 – Textfile einschalten“ unten nötig. Die Ansicht wird aus der veröffentlichten Repo-Fassung geladen, nicht aus diesem Worktree.
 
 In den Gruppen und in der Top-10-Liste wird Leerlauf (`Idle`) nicht gezählt.
 
@@ -161,7 +161,7 @@ Abnahme Etappe 2 (nach dem Block, in einem frisch geöffneten PowerShell-Fenster
 | Reihe | Art | Labels | Quelle / Bedeutung |
 |---|---|---|---|
 | `ks:cpu_kern_auslastung` | Regel | `core` | Auslastung je logischer CPU, **1m**-Rate |
-| `ks:datentraeger_{lese,schreib}_latenz_sekunden` | Regel | `volume` (C:/G:) | mittlere Latenz je Zugriff über **1m** (Zähler-Quotient, kein Quantil, nicht je Prozess) |
+| `ks:datentraeger_{lese,schreib}_latenz_sekunden` | Regel | `volume` (C:/D:/G:) | mittlere Latenz je Zugriff über **1m** (Zähler-Quotient, kein Quantil, nicht je Prozess) |
 | `ks_prozessstart_total` | Zähler | `set`, `art`, `ergebnis` | Startversuche an instrumentierten KS-Stellen (`scripts/lastsicht.py`), Textfile `ks_last_<set>.prom`; `art` ∈ git/python/pytest/modell_cli/ks_werkzeug/andere, `ergebnis` ∈ erfolg/fehler/unbekannt |
 | `ks_prozessstart_startspanne_sekunden_summe_total` · `…_anzahl_total` | Zähler | `set`, `art` | Startspanne = Aufruf der Popen-Fabrik bis Rückkehr mit Handle oder Startfehler, an **allen** instrumentierten Stellen (R1: auch die früheren `subprocess.run`-Stellen laufen über `lastsicht.run(subprocess.Popen, …)`); weder Laufzeit noch Bereitschaft |
 | `ks_prozessstart_laufzeit_sekunden_summe_total` · `…_anzahl_total` | Zähler | `set`, `art` | Laufzeit = Rückkehr mit Handle bis Prozessende (`communicate`/`wait`), getrennt gemessen, nur an `run`-Stellen |
@@ -349,7 +349,7 @@ Dieser Pilotanspruch entfällt. Es gibt daraus keine Toleranz, keinen neuen
 Schwellwert, Retry oder Wartezeit; kein vierter Fix und kein Planwechsel.
 W3-A4/E1-A bleiben bis zur echten Gegenprobe offen.
 
-**Reihen:** `ks_testbaum_cpu_seconds_total{ursprung="ci",runner="ks-pc|ks-pc-2|ks-razer-test-1|ks-razer-test-2|ks-mini-test-1|ks-mini-test-2|ks-vortest-1|ks-vortest-2|ks-razer-vortest-1|ks-razer-vortest-2|ks-mini-vortest-1|ks-mini-vortest-2",mode="user|kernel"}`
+**Reihen:** `ks_testbaum_cpu_seconds_total{ursprung="ci",runner="ks-pc|ks-pc-2|ks-razer-test-1|ks-razer-test-2|ks-mini-test-1|ks-mini-test-2|ks-mini-test-3|ks-mini-test-4|ks-mini-test-5|ks-mini-test-6|ks-vortest-1|ks-vortest-2|ks-razer-vortest-1|ks-razer-vortest-2|ks-mini-vortest-1|ks-mini-vortest-2",mode="user|kernel"}`
 ist der laufübergreifende Zähler in CPU-s (Windows-Ticks / **10000000**, 100 ns).
 Gauges mit denselben Kanal-Labels ohne Mode:
 `ks_testbaum_erfasst_zeitpunkt_seconds` (letzte erfolgreiche Accounting-Abfrage),
@@ -712,17 +712,17 @@ Danach Prometheus neu starten: den **Admin-PowerShell-Block** im Abschnitt „Eb
   - starten: `docker compose -p ks-langfuse up -d`
   - stoppen (Daten bleiben): `docker compose -p ks-langfuse stop`
   - prüfen: `docker compose -p ks-langfuse ps`
-- **Sichern:** `pwsh -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\tools\langfuse\sicherung.ps1"` legt einen Zeitstempel-Ordner unter `sicherungen\` an. **Interpreter: `pwsh` (PowerShell 7), nicht `powershell.exe`:** Windows PowerShell 5.1 stellt dem Skript-Text beim Weitergeben an Docker ein Byte-Order-Zeichen voran, `sh` bricht dann mit Exit 127 ab (gemessen 2026-11-15, Lauf `20261115-231003`). Neu seit 2026-11-15 (W7-E2, #1509): **Lauf-Protokoll** `sicherungen\sicherung.log` (je Lauf Start, Ziel, freier Platz, Größe, Ende „OK“ oder „FEHLER: <Meldung>“; Fehler zusätzlich auf stderr, Exit 1) und Parameter **`-AufraeumenTage <N>`**, Vorgabe `0` = **aus**. Bei N > 0 löscht ein erfolgreicher Lauf Ordner mit Zeitstempel-Namen, die älter als N Tage sind (Plan-Wert 7); einschalten nur auf Hans' ausdrückliches Go (Halt 2, Löschung), bisher nie ausgeführt. Aufräumen löscht nur Ordner mit Zeitstempel-Namen, die zusätzlich `manifest.txt` enthalten, nie den gerade erzeugten. Eine leere ClickHouse-Tabellenliste oder eine abweichende Dateizahl bricht den Lauf mit FEHLER ab (geprüft mit falschem Passwort: Exit 4; leere Liste: Exit 1). Rückweg für das Skript: `sicherung.ps1.vor-w7-20261115`. **Platzbedarf (gemessen 2026-11-15):** ein Stand ≈ 17,3 GB (17 267 MB: Postgres, ClickHouse, MinIO), Lauf-Dauer ≈ 40 min; im Oktober waren es 0,4–0,5 MB je Stand (455–481 KB). Bei täglicher Sicherung ohne Aufräumen wachsen die Stände um ≈ 17 GB je Tag (freier Platz C: damals 797 GB). Eine **geplante Aufgabe gibt es noch nicht** (fertiger Befehl in `plan/_runtime/t1509_w7_messung.md`, „Messung 3 / Bau E2“; Anlegen nur durch Hans). Rückspielen nur in eine leere Probe: `ruecksicherung.ps1 -Sicherung <voller Pfad>\sicherungen\<Zeitstempel> -Probe <neuer Name>` (Web `127.0.0.1:3101`, die Probe muss leer sein). **Rückprobe 2026-11-15:** Stand `20261115-231042` in `ks-langfuse-probe6` zurückgespielt, Exit 0 (≈ 1 h 10 min); bekannte Spur `54f8ed674b8b4939bbd95d5acbe751be` in `events_core`: 208 Zeilen (208 verschiedene `span_id`) im Original wie in der Probe, Port 3101 antwortet 200. Frühere Probe: Test-Spur `dienst-1-rueckprobe` am 2026-10-19 bestanden. Probe-Reste (gestoppt, Daten bleiben) liegen in den Docker-Projekten `ks-langfuse-probe` bis `-probe6`; Abbau nur auf Hans' Wort. Der Ordner `20261115-231003` ist ein unvollständiger Rest des Fehlstarts (nur Postgres-Dump), nicht gelöscht.
+- **Sichern:** Skripte im Repo `tools/langfuse_betrieb/` (seit #3698, 2026-12-10); Aufruf z. B. `pwsh -NoProfile -ExecutionPolicy Bypass -File tools/langfuse_betrieb/sicherung.ps1 -Ablage <Ordner>` legt einen Zeitstempel-Ordner unter der Ablage an (Vorgabe ohne `-Ablage`: `sicherungen\` im Benutzerordner). Der Zeitplan ruft seit #4402 wöchentlich (Sonntag 21:00) mit `-AufraeumenTage 0 -AufbewahrenAnzahl 2 -Ablage <ks_paths.langfuse_sicherung_ablage()>`: fest Laufwerk G, Ordner `Sicherungen/langfuse`, Override `KS_LANGFUSE_ABLAGE`; ClickHouse wird gepackt (`*.native.zst`) ohne Zwischenablage im Container geschrieben. MinIO wird als ein Archiv `minio.tar.gz` gesichert, nicht mehr als Einzeldateien. Die folgenden Messwerte stammen aus der Zeit vor #3698. **Interpreter: `pwsh` (PowerShell 7), nicht `powershell.exe`:** Windows PowerShell 5.1 stellt dem Skript-Text beim Weitergeben an Docker ein Byte-Order-Zeichen voran, `sh` bricht dann mit Exit 127 ab (gemessen 2026-11-15, Lauf `20261115-231003`). Neu seit 2026-11-15 (W7-E2, #1509): **Lauf-Protokoll** `sicherungen\sicherung.log` (je Lauf Start, Ziel, freier Platz, Größe, Ende „OK“ oder „FEHLER: <Meldung>“; Fehler zusätzlich auf stderr, Exit 1) und Parameter **`-AufraeumenTage <N>`**, Vorgabe `0` = **aus**. Bei N > 0 löscht ein erfolgreicher Lauf Ordner mit Zeitstempel-Namen, die älter als N Tage sind (Plan-Wert 7); einschalten nur auf Hans' ausdrückliches Go (Halt 2, Löschung), bisher nie ausgeführt. Aufräumen löscht nur Ordner mit Zeitstempel-Namen, die zusätzlich `manifest.txt` enthalten, nie den gerade erzeugten. Eine leere ClickHouse-Tabellenliste oder eine abweichende Dateizahl bricht den Lauf mit FEHLER ab (geprüft mit falschem Passwort: Exit 4; leere Liste: Exit 1). Rückweg für das Skript: `sicherung.ps1.vor-w7-20261115`. **Platzbedarf (gemessen 2026-11-15):** ein Stand ≈ 17,3 GB (17 267 MB: Postgres, ClickHouse, MinIO), Lauf-Dauer ≈ 40 min; im Oktober waren es 0,4–0,5 MB je Stand (455–481 KB). Bei täglicher Sicherung ohne Aufräumen wachsen die Stände um ≈ 17 GB je Tag (freier Platz C: damals 797 GB). Eine **geplante Aufgabe gibt es noch nicht** (fertiger Befehl in `plan/_runtime/t1509_w7_messung.md`, „Messung 3 / Bau E2“; Anlegen nur durch Hans). Rückspielen nur in eine leere Probe: `ruecksicherung.ps1 -Sicherung <voller Pfad>\sicherungen\<Zeitstempel> -Probe <neuer Name>` (Web `127.0.0.1:3101`, die Probe muss leer sein). **Rückprobe 2026-11-15:** Stand `20261115-231042` in `ks-langfuse-probe6` zurückgespielt, Exit 0 (≈ 1 h 10 min); bekannte Spur `54f8ed674b8b4939bbd95d5acbe751be` in `events_core`: 208 Zeilen (208 verschiedene `span_id`) im Original wie in der Probe, Port 3101 antwortet 200. Frühere Probe: Test-Spur `dienst-1-rueckprobe` am 2026-10-19 bestanden. Probe-Reste (gestoppt, Daten bleiben) liegen in den Docker-Projekten `ks-langfuse-probe` bis `-probe6`; Abbau nur auf Hans' Wort. Der Ordner `20261115-231003` ist ein unvollständiger Rest des Fehlstarts (nur Postgres-Dump), nicht gelöscht.
 - **Konto:** von Hans am 2026-10-19 angelegt, Schlüssel liegen in seiner Windows-Benutzer-Umgebung. **Test-Instanz** `langfuse-test` (Port 3001): gestoppt am 2026-10-19 (nicht gelöscht), Stand siehe Bauplan B4 DIENST-1 „Teil B“.
 - **Nicht lesen lassen:** die Datei `.env` im Langfuse-Ordner enthält alle Passwörter und Schlüssel. Kein Agent liest oder kopiert sie. Dasselbe gilt für `probe.env` im Langfuse-Ordner: eine Kopie der Geheimnis-Werte, die die Rücksicherung anlegt. Sie wird nur auf Dein Wort gelöscht. `probe.env` wird bei jedem Rückspiel-Lauf überschrieben.
 
 ### Ebene B – Technik
-- **Ordner** (außerhalb des Repos): `%USERPROFILE%\tools\langfuse\` mit `docker-compose.yml`, `.env` (Geheimnis, per `erzeuge_geheimnisse.py` mit `secrets` erzeugt, überschreibt nie), `sicherung.ps1`, `ruecksicherung.ps1`, `sicherungen\`, `probe.env` (von der Rücksicherung angelegt, Kopie der Geheimnis-Werte; nicht lesen, nur auf Hans' Wort löschen). Compose-Projekt `ks-langfuse`, Volumes `ks-langfuse_langfuse_*`, getrennt vom Probelauf `langfuse-test` (Ablösung: Stopp, Volumes bleiben bis Hans' Wort).
+- **Ordner** (außerhalb des Repos): `%USERPROFILE%\tools\langfuse\` mit `docker-compose.yml`, `.env` (Geheimnis, per `erzeuge_geheimnisse.py` mit `secrets` erzeugt, überschreibt nie), `probe.env` (von der Rücksicherung angelegt, Kopie der Geheimnis-Werte; nicht lesen, nur auf Hans' Wort löschen). Die Skripte `sicherung.ps1`/`ruecksicherung.ps1` liegen seit #3698 im Repo (`tools/langfuse_betrieb/`), die Stände in der Ablage (Werkstatt-Laufwerk `Sicherungen/langfuse`). Compose-Projekt `ks-langfuse`, Volumes `ks-langfuse_langfuse_*`, getrennt vom Probelauf `langfuse-test` (Ablösung: Stopp, Volumes bleiben bis Hans' Wort).
 - **Ports** (alle `127.0.0.1`, per `netstat`/`Get-NetTCPConnection` belegt): Web 3100 · Worker 23030 · Postgres 25432 · Redis 26379 · ClickHouse 28123/29000 · MinIO 29090 (API)/29091 (Konsole). Quelle: freie Ports gegen Probelauf (3001, 13030, 15432, 16379, 18123, 19000, 19090, 19091), Grafana 3000, Prometheus 9090. Folge: Rückspiel-Probe nutzt eigene Ports (3101 usw. in `ruecksicherung.ps1`).
 - **Images** auf Digest gepinnt (Quelle: `docker image inspect` der im Test laufenden Images, 2026-10-19; Langfuse v4.62.0). Folge: kein stilles Update, Update = bewusste Welle.
 - **Werte:** `TELEMETRY_ENABLED=false`, `restart: unless-stopped`, keine Memory-Limits, Aufbewahrung unbegrenzt (Hans-Entscheid steht aus). `LANGFUSE_INIT_*` nicht gesetzt.
 - **Bindungs-Beleg:** `Get-NetTCPConnection -State Listen` zeigt alle acht Ports nur an `127.0.0.1`. Kein Test von einem fremden Rechner.
-- **Sicherung:** Postgres `pg_dump -Fc` im Container; ClickHouse je MergeTree-Tabelle `FORMAT Native` plus `SHOW CREATE TABLE`; MinIO `mc mirror` des Buckets `langfuse`. Läuft bei laufendem Dienst (für exakt konsistenten Stand vorher `stop langfuse-web langfuse-worker`). Ziel `sicherungen\<Zeitstempel>\`, keine automatische Löschung alter Sicherungen. Belege (abgerufen 2026-10-19): langfuse.com/self-hosting/deployment/infrastructure/clickhouse (ClickHouse-Kopie mit ClickHouse-eigener Methode, Langfuse-Version festhalten, Ingestion pausieren), langfuse.com/changelog/2024-12-09-Langfuse-v3-stable-release (Blob-Speicher als zusätzlicher Stand). Die Doku-Seite „Backup Strategies“ war unter der geratenen URL nicht abrufbar (404).
+- **Sicherung:** Postgres `pg_dump -Fc` im Container; ClickHouse je MergeTree-Tabelle `FORMAT Native` mit zstd gepackt (`*.native.zst`, per Wegwerf-Client direkt ins Ziel, Zeilenzahl-Prüfung je Tabelle vor dem Manifest) plus `SHOW CREATE TABLE`; MinIO als ein Archiv `minio.tar.gz` (rohes Volume, Wegwerf-Container). Läuft bei laufendem Dienst (für exakt konsistenten Stand vorher `stop langfuse-web langfuse-worker`). Ziel `<Ablage>\<Zeitstempel>\`; alte Stände räumt nur `-AufbewahrenAnzahl N` (Zeitplan: 2; `-AufraeumenTage` im Zeitplan 0). Belege (abgerufen 2026-10-19): langfuse.com/self-hosting/deployment/infrastructure/clickhouse (ClickHouse-Kopie mit ClickHouse-eigener Methode, Langfuse-Version festhalten, Ingestion pausieren), langfuse.com/changelog/2024-12-09-Langfuse-v3-stable-release (Blob-Speicher als zusätzlicher Stand). Die Doku-Seite „Backup Strategies“ war unter der geratenen URL nicht abrufbar (404).
 - **Stand:** `sicherung.ps1` Exit 0; `ruecksicherung.ps1` mit echter Test-Spur (Trace `e4d4af2f50fa4f05f051564a29c4675a`, 3 Beobachtungen, 1 Score) Exit 0, in der Probe dieselben IDs. In Langfuse v4 (`events_only`) liefern `/api/public/scores` und `/traces` 404; Beobachtungen über `/api/public/v2/observations`.
 - **Kein Wächter-Automatismus** (analog Collector-Entscheid 2026-08-14).
 
@@ -736,6 +736,14 @@ ungefähr innerhalb von 30 Sekunden nachgeliefert (Wiederholabstand maximal
 Der Puffer fasst 1000 Sende-Blöcke; ist er voll, gehen neue Spuren verloren.
 Wird der Ordner gelöscht, sind wartende Spuren weg. Ein falscher Schlüssel
 führt zum Verwerfen der Spuren, nicht zu endlosem Wiederholen.
+Jede Spur, die über den Sammler läuft, trägt den Namen des Rechners; laut
+Langfuse-Doku steht er in den Metadaten der Spur (`resourceAttributes`); in der
+Oberfläche noch nicht geprüft.
+Ohne den Schalter `KS_SPUREN_AN` entstehen keine Spuren; die Python-Pakete
+müssen dem Repo-Stand entsprechen, sonst kann ein Teil der Spuren an einen
+fremden Cloud-Dienst gehen statt an Langfuse.
+Nach dem Setzen der Werte die Orca-App am Rechner neu starten, sonst sendet der
+Sammler mit altem Schlüssel und Langfuse verwirft die Spuren.
 
 **Ebene B – Technik.** Auf dem zweiten Rechner `LANGFUSE_BASE_URL` auf
 `http://<MagicDNS-Name des Haupt-PCs>:3100` setzen. `LF_BASIC` richtet nur Hans
@@ -743,6 +751,33 @@ in der Benutzer-Umgebung ein; das Set fasst den Schlüssel nicht an. Das
 Programm `otelcol-contrib` v0.158.0 liegt unter `~/tools/otelcol/`;
 `KS_OTELCOL_EXE` kann seinen Ort vorgeben, `KS_MAIN_ROOT` den Repo-Ordner mit
 der Konfiguration. Start im Repo: `python scripts/otel_collector.py ensure`.
+Rechner-Kennung: Prozessor `resource_detection/rechner` (vor `batch`) setzt das
+Resource-Merkmal `host.name` auf den Betriebssystem-Namen und überschreibt einen
+vom Sender gesetzten Wert; in Langfuse unter `metadata.resourceAttributes`, laut
+Langfuse-Doku nicht filterbar. Wirkt erst nach Neustart des Sammlers aus einer
+neuen Sitzung: `python scripts/otel_collector.py stop`, dann `ensure`.
+
+**Umgebung in Orca-Fenstern (gemessen Mini, 2026-12-12/13):** Orca und jedes
+daraus gestartete Fenster erben die Umgebung vom Start der Orca-App, nicht die
+später gesetzten Benutzer-Variablen; `ensure_dienst` in `scripts/cli_adapter.py`
+startet einen fehlenden Sammler aus genau dieser Umgebung. Ein Sammler aus einem
+Fenster mit veraltetem `LF_BASIC` bekam von Langfuse 401 und verwarf 2 Spuren
+(Log `_runtime/temp_reports/otelcol.log`: „not retryable … 401“). Abhilfe: nach
+dem Setzen von `LF_BASIC`/`LANGFUSE_BASE_URL`/`KS_SPUREN_AN` die Orca-App neu
+starten (oder den Rechner neu anmelden). Danach bestand der Ausfall-Versuch:
+drei Läufe bei abgeschalteter Freigabe und hartem Sammler-Neustart, alle drei
+17 s nach Rückkehr der Freigabe in Langfuse.
+
+**Zwei Einrichtungsschritte je zweitem Rechner, vor dem Neustart des Sammlers:**
+1. Benutzer-Variable setzen: `[Environment]::SetEnvironmentVariable('KS_SPUREN_AN','1','User')`.
+   Ohne sie erzeugt `scripts/cli_adapter.py` keine Spur (Aus-Weiche,
+   `cli_adapter.py:310`, `TRACE_SCHALTER_VAR` :330); am Haupt-PC ist sie gesetzt.
+2. Im Repo-Ordner `python -m pip install -r requirements-stack.lock.txt`.
+   Grund: `langsmith` muss 0.10.10 sein (`requirements-stack.lock.txt:26`); mit
+   0.16.12 gemessen (Mini, 2026-12-12): die Spuren-Hülle sendete an
+   `api.smith.langchain.com` statt an den Sammler (Antwort 401). Kontrolle:
+   `python -c "import langsmith;print(langsmith.__version__)"` muss `0.10.10`
+   ausgeben.
 
 **H1, Haupt-PC:** `tailscale serve --bg --tcp=3100 tcp://localhost:3100`;
 zurück mit `tailscale serve --tcp=3100 off`. Rückfall: Firewall-Regel nur für

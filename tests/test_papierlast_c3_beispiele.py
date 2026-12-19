@@ -45,6 +45,7 @@ _KEIN_LOCK = "kein Lock-Entry"
 # Sonst formvollstaendiger Brief (Muster _GOOD_BRIEF aus test_brief_preflight.py).
 _GUTER_BRIEF = (
     "## Auftrag\nX\n\n"
+    "Rechnerlast/Zeit: entfällt, weil reiner Leseauftrag\n"
     "Testliste: entfällt, weil reiner Leseauftrag\n"
     "Testgrenzen: entfällt, weil kein Verhalten gebaut wird\n"
     "## CWD-Konvention\nY\n\n## Kontext\nZ\n\n"

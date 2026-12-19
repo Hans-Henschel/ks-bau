@@ -183,9 +183,10 @@ def test_fall_1966_stand_landungsbereit_dann_telemetrie_durch():
     assert _urteil(stand, TELEMETRIE) == ("durch", "")
 
 
-def test_fall_1588_klammer_und_kennung_gesperrt_fail_closed():
+@pytest.mark.parametrize("rolle", ["Mini", "Planer"])
+def test_fall_1588_klammer_und_kennung_gesperrt_fail_closed(rolle):
     stand = ("## Stand 2026-11-13 (ticket-1588)\nFertig: angehalten.\nWartet auf Hans: Nichts\n"
-             "Als Nächstes: Mini #1358 entscheidet Abschluss (Antrag mit Refs, E12/E13 liegen bei #1358), danach archivieren und `weg 1588`\n")
+             f"Als Nächstes: {rolle} #1358 entscheidet Abschluss (Antrag mit Refs, E12/E13 liegen bei #1358), danach archivieren und `weg 1588`\n")
     assert _urteil(stand)[0] == "gesperrt"
 
 

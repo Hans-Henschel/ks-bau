@@ -1,0 +1,508 @@
+"""Tests fuer scripts/temp_aufraeumen.ps1 + scripts/temp_aufraeumen_lib.ps1 (Ticket #3516, E1): Wegwerf-Baum in tmp_path,
+nie das echte %TEMP%.
+
+Die Bibliothek wird von einem Treiber-Skript (vom Test in tmp_path geschrieben) per Dot-Sourcing geladen. Zustandswechsel
+zwischen den Funktionsaufrufen (Zeitstempel, Junction, ACL) macht der Test selbst, waehrend der Treiber wartet; das
+Produktiv-Skript enthaelt keine Test-Eingriffe. Die Zugriffszeit-Erkennung (Get-ZugriffszeitWert) ersetzt der Treiber.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from start_hilfe import verborgen_kwargs
+
+SKRIPT = Path(__file__).resolve().parent.parent / "scripts" / "temp_aufraeumen.ps1"
+LIB = SKRIPT.with_name("temp_aufraeumen_lib.ps1")
+PS = shutil.which("pwsh") or shutil.which("powershell")
+
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "win32" or PS is None, reason="PowerShell unter Windows noetig"),
+    pytest.mark.schwer(
+        warum_nicht_leichter="prueft das echte PowerShell-Skript als Kindprozess (Dateisystem, Junction, Prozessliste)",
+        zustaendig="#3516 E1"),
+]
+
+# Je Testlauf eigene UUIDs: Prozesse anderer Tests/Laeufe (auch parallel) tragen sonst dieselbe UUID in der Kommandozeile
+# und schuetzen fremde Einheiten (Ursache des Wackelns, Audit-Einwand 20).
+U1, U2, U3, U4, U5 = (str(uuid.uuid4()) for _ in range(5))
+TAG = 86400
+PYT = "pytest-of-" + os.environ.get("USERNAME", "x")   # Bibliotheks-Vorgabe: pytest-of-$env:USERNAME
+
+TREIBER = r"""
+param([string]$Temp, [string]$Log, [string]$VerlaufMuster, [int]$Atime, [string]$Pause, [int]$ProzMax, [string]$Schalter, [switch]$Ausfuehren)
+$ErrorActionPreference = 'Stop'
+. '@@LIB@@'
+# Zugriffszeit-Erkennung ersetzt der Test (eigene Funktion der Bibliothek, kein Parameter im Produktiv-Skript)
+function Get-ZugriffszeitWert { if ($Atime -lt 0) { return $null }; return $Atime }
+if ($Schalter) {
+  # Test-Eingriff: Attribut der Temp-Wurzel kippt auf ReparsePoint, sobald die Schalter-Datei existiert; Test-Wurzel (Einheiten-Pruefung) bleibt 'ok'
+  $script:SchalterPfad = $Schalter
+  function Test-Wurzel { return $true }
+  function GA([string]$p) {
+    if ((Test-Path -LiteralPath "$script:SchalterPfad") -and ($p -ieq $script:tempRoot)) { return [IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint }
+    try { return [IO.File]::GetAttributes($p) } catch { return $null }
+  }
+}
+Initialize-TempAufraeumen -Ausfuehren:$Ausfuehren -TempRoot $Temp -VerlaufWurzeln @($VerlaufMuster) -Protokoll $Log -ProzessMaxAlterSek $ProzMax
+Invoke-Sammeln
+Write-Probe
+if (-not $Ausfuehren) { Log 'Probe fertig, nichts geloescht.'; exit 0 }
+Start-Loeschphase
+if ($Pause) {
+  Set-Content -LiteralPath "$Pause.bereit" -Value 'x'
+  while (-not (Test-Path -LiteralPath "$Pause.weiter")) { Start-Sleep -Milliseconds 100 }
+}
+Invoke-Loeschphase
+exit 0
+"""
+
+
+def _zeit(pfad, tage):
+    t = time.time() - tage * TAG
+    os.utime(pfad, (t, t))
+
+
+def _datei(pfad, tage_w=10, tage_a=None, inhalt="x"):
+    pfad = Path(pfad)
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.write_text(inhalt)
+    t_w = time.time() - tage_w * TAG
+    t_a = time.time() - (tage_w if tage_a is None else tage_a) * TAG
+    os.utime(pfad, (t_a, t_w))
+    return pfad
+
+
+def _altern_ordner(wurzel, tage=10):
+    """Alle Ordner unter (und inkl.) wurzel auf alt setzen, tiefste zuerst (Dateien setzen die Aufrufer selbst)."""
+    ordner = [p for p in Path(wurzel).rglob("*") if p.is_dir() and not p.is_symlink()] + [Path(wurzel)]
+    for p in sorted(ordner, key=lambda q: len(str(q)), reverse=True):
+        _zeit(p, tage)
+
+
+def _pwsh_argv():
+    argv = [PS, "-NoProfile", "-NonInteractive"]
+    if Path(PS).name.lower().startswith("powershell"):
+        argv += ["-ExecutionPolicy", "Bypass"]
+    return argv
+
+
+def _lauf(tmp, ausfuehren, atime=2, verlauf=None, temp=None, tausch=None, proz_max=60, schalter=None):
+    """Treiber-Lauf: laedt die Bibliothek per Dot-Sourcing; mit tausch() haelt er nach Start-Loeschphase an, der Test
+    veraendert den Zustand selbst (Zeitstempel, Junction, ACL) und gibt ihn frei. Rueckgabe (Ergebnis, Protokolltext)."""
+    treiber = tmp / "treiber.ps1"
+    treiber.write_text(TREIBER.replace("@@LIB@@", str(LIB)), encoding="utf-8")
+    log = tmp / "logs" / "temp_aufraeumen.log"
+    pause = tmp / "pause"
+    argv = _pwsh_argv() + ["-File", str(treiber), "-Temp", str(temp or tmp / "Temp"), "-Log", str(log),
+                           "-VerlaufMuster", str(verlauf or (tmp / "verlauf" / "*")), "-Atime", str(atime),
+                           "-ProzMax", str(proz_max)]
+    if schalter:
+        argv += ["-Schalter", str(schalter)]
+    if tausch:
+        argv += ["-Pause", str(pause)]
+    if ausfuehren:
+        argv.append("-Ausfuehren")
+    kind = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                            **verborgen_kwargs())
+    try:
+        if tausch:
+            ende = time.time() + 60
+            while time.time() < ende and kind.poll() is None and not Path(f"{pause}.bereit").exists():
+                time.sleep(0.1)
+            assert Path(f"{pause}.bereit").exists(), "Treiber wurde nicht bereit"
+            try:
+                tausch()
+            finally:
+                Path(f"{pause}.weiter").write_text("x")
+        out, _ = kind.communicate(timeout=300)
+    finally:
+        if kind.poll() is None:
+            kind.kill()
+    text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+    return SimpleNamespace(returncode=kind.returncode, stdout=out, stderr=""), text
+
+
+@pytest.fixture
+def baum(tmp_path):
+    temp = tmp_path / "Temp"
+    # claude\<hash>\<uuid>
+    for u in (U1, U2, U3, U4):
+        _datei(temp / "claude" / "aaaa" / u / "scratch" / "a.txt")
+        _datei(temp / "claude" / "aaaa" / u / "b.txt")
+    _datei(temp / "claude" / "aaaa" / U5 / "alt.txt")
+    _datei(temp / "claude" / "aaaa" / U5 / "jung.txt", tage_w=1)   # juengste Datei < 7 Tage: Einheit bleibt
+    for u in (U1, U2, U3, U4, U5):
+        _altern_ordner(temp / "claude" / "aaaa" / u)
+    # Verlauf: U2 frisch (bleibt), U3 alt (7-Tage-Regel allein)
+    _datei(tmp_path / "verlauf" / "proj" / f"{U2}.jsonl", tage_w=1)
+    _datei(tmp_path / "verlauf" / "proj" / f"{U3}.jsonl", tage_w=10)
+    # opencode
+    _datei(temp / "opencode" / "alt.txt", tage_w=10)
+    _datei(temp / "opencode" / "sub" / "alt2.txt", tage_w=10)
+    _datei(temp / "opencode" / "gelesen.txt", tage_w=10, tage_a=0)   # alt geschrieben, jung gelesen
+    _datei(temp / "opencode" / "jung.txt", tage_w=1)
+    _altern_ordner(temp / "opencode" / "sub")
+    # Temp-Rest
+    _datei(temp / "rest_alt" / "f.txt")
+    _altern_ordner(temp / "rest_alt")
+    _datei(temp / "rest_jung" / "f.txt", tage_w=1)
+    _datei(temp / "alt_datei.txt")
+    _datei(temp / "jung_datei.txt", tage_w=1)
+    # pytest (feste Wurzel pytest-of-<Benutzer>)
+    _datei(temp / PYT / "pytest-1" / "x.txt")
+    _altern_ordner(temp / PYT / "pytest-1")
+    _datei(temp / PYT / "pytest-9" / "x.txt", tage_w=1)
+    return tmp_path
+
+
+def _bleibt(tmp):
+    t = tmp / "Temp"
+    return [t / "claude" / "aaaa" / U2, t / "claude" / "aaaa" / U4, t / "claude" / "aaaa" / U5,
+            t / "opencode" / "gelesen.txt", t / "opencode" / "jung.txt", t / "rest_jung", t / "jung_datei.txt",
+            t / PYT / "pytest-9"]
+
+
+def _geht(tmp):
+    t = tmp / "Temp"
+    return [t / "claude" / "aaaa" / U1, t / "claude" / "aaaa" / U3, t / "opencode" / "alt.txt",
+            t / "opencode" / "sub" / "alt2.txt", t / "rest_alt", t / "alt_datei.txt", t / PYT / "pytest-1"]
+
+
+def _prozess_mit_uuid(uuid_text):
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", uuid_text], **verborgen_kwargs())
+
+
+def _beenden(p):
+    p.kill()
+    p.wait(timeout=30)   # erst weiter, wenn der Prozess aus der Prozessliste verschwunden ist
+
+
+def _junction(link, ziel):
+    r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(ziel)], capture_output=True, text=True,
+                       errors="replace", **verborgen_kwargs())
+    if r.returncode != 0:
+        pytest.skip("Junction nicht anlegbar: " + r.stdout + r.stderr)
+
+
+def test_probe_loescht_nichts_und_zaehlt(baum):
+    p = _prozess_mit_uuid(U4)
+    try:
+        time.sleep(1.0)
+        r, log = _lauf(baum, ausfuehren=False)
+    finally:
+        _beenden(p)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Probe fertig, nichts geloescht" in log
+    for pfad in _bleibt(baum) + _geht(baum):
+        assert pfad.exists(), pfad
+    assert "Probe E1a-Temp-claude: Einheiten=2 " in log          # U1, U3
+    assert "Schutz-Verlauf=1" in log and "Schutz-Prozess=1" in log   # U2 / U4
+    assert "Stichprobe Verlauf-Zuordnung" in log
+
+
+def test_ausfuehren_loescht_nur_das_erlaubte(baum):
+    p = _prozess_mit_uuid(U4)
+    try:
+        time.sleep(1.0)
+        r, log = _lauf(baum, ausfuehren=True)
+    finally:
+        _beenden(p)
+    assert r.returncode == 0, r.stdout + r.stderr
+    for pfad in _geht(baum):
+        assert not pfad.exists(), pfad
+    for pfad in _bleibt(baum):
+        assert pfad.exists(), pfad
+    assert "ECHT E1a-Temp-claude" in log and "Laufwerk frei nachher" in log
+
+
+def test_zugriffszeit_inaktiv_loescht_in_opencode_nichts(baum):
+    r, log = _lauf(baum, ausfuehren=True, atime=1)
+    assert r.returncode == 0, r.stdout + r.stderr
+    t = baum / "Temp"
+    assert (t / "opencode" / "alt.txt").exists() and (t / "opencode" / "sub" / "alt2.txt").exists()
+    assert "NICHT aktiv" in log
+    assert not (t / "rest_alt").exists()          # andere Wurzeln laufen weiter
+
+
+def test_zugriffszeit_unlesbar_loescht_in_opencode_nichts(baum):
+    r, log = _lauf(baum, ausfuehren=True, atime=-1)   # die ersetzte Funktion liefert $null
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (baum / "Temp" / "opencode" / "alt.txt").exists()
+    assert "nicht lesbar -> NICHT aktiv" in log
+
+
+def test_inaktive_zugriffszeit_eigener_zaehler_kein_schutz_fehler(baum):
+    """Rueckverfolgung: Audit-Einwand 15 | Runde 5 | eigener Zaehler uebersprungen_zugriffszeit_inaktiv."""
+    r, log = _lauf(baum, ausfuehren=False, atime=1)
+    assert r.returncode == 0, r.stdout + r.stderr
+    zeile = next(z for z in log.splitlines() if "Probe E1b-Temp-opencode" in z)
+    assert "Schutz-Fehler=0" in zeile
+    assert "uebersprungen_zugriffszeit_inaktiv=4" in zeile   # alt.txt, sub\alt2.txt, gelesen.txt, jung.txt
+
+
+def test_opencode_leere_alte_ordner_bleiben_bei_inaktiver_zugriffszeit(baum):
+    """Rueckverfolgung: Audit-Einwand 3 | Auftrag, Bauen Punkt 1 | "Zugriffszeit inaktiv/unlesbar -> nichts loeschen"."""
+    leer = baum / "Temp" / "opencode" / "leer"
+    leer.mkdir()
+    _altern_ordner(leer)
+    r, log = _lauf(baum, ausfuehren=True, atime=3)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert leer.exists()
+    assert (baum / "Temp" / "opencode" / "sub").exists()
+
+
+def test_reparse_punkt_wird_nicht_verfolgt(baum):
+    extern = baum / "extern"
+    _datei(extern / "keep.txt", tage_w=10)
+    einheit = baum / "Temp" / "rest_link"
+    _datei(einheit / "alt.txt")
+    _junction(einheit / "link", extern)
+    _altern_ordner(einheit)
+    res, log = _lauf(baum, ausfuehren=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (extern / "keep.txt").exists()
+    assert not (einheit / "alt.txt").exists()
+
+
+def test_junction_als_wurzel_claude_wird_nicht_verfolgt(tmp_path):
+    """Rueckverfolgung: Audit-Einwand 1 | Auftrag, Bauen Punkt 1 | "Reparse-Punkte nie folgen/loeschen"."""
+    temp = tmp_path / "Temp"
+    temp.mkdir()
+    extern = tmp_path / "extern"
+    _datei(extern / "aaaa" / U1 / "keep.txt", tage_w=10)
+    _altern_ordner(extern / "aaaa" / U1)
+    _junction(temp / "claude", extern)
+    res, log = _lauf(tmp_path, ausfuehren=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (extern / "aaaa" / U1 / "keep.txt").exists()
+    assert (extern / "aaaa" / U1).exists()
+
+
+def test_einheit_nach_dem_sammeln_aufgeweckt_bleibt(baum):
+    """Rueckverfolgung: Audit-Einwand 2/13 | Auftrag, Bauen Punkt 1 | "7-Tage-Regel an der juengsten Datei der Einheit"."""
+    ziel = baum / "Temp" / "rest_alt" / "f.txt"
+    r, log = _lauf(baum, ausfuehren=True, tausch=lambda: os.utime(ziel, None))   # der Test weckt die Einheit selbst
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert ziel.exists() and ziel.parent.exists()
+    assert not (baum / "Temp" / "alt_datei.txt").exists()
+
+
+def test_temp_wurzel_als_junction_bricht_ab(tmp_path):
+    """Rueckverfolgung: Audit-Einwand 7 | Auftrag, Bauen Punkt 1 | "Reparse-Punkte nie folgen/loeschen"."""
+    extern = tmp_path / "extern"
+    _datei(extern / "keep.txt", tage_w=10)
+    _datei(extern / "claude" / "aaaa" / U1 / "keep2.txt", tage_w=10)
+    link = tmp_path / "TempLink"
+    _junction(link, extern)
+    res, _log = _lauf(tmp_path, ausfuehren=True, temp=link)
+    assert res.returncode != 0
+    assert "Reparse" in (res.stdout + res.stderr)
+    assert (extern / "keep.txt").exists() and (extern / "claude" / "aaaa" / U1 / "keep2.txt").exists()
+
+
+def test_eltern_teil_der_temp_wurzel_als_junction_bricht_ab(tmp_path):
+    """Rueckverfolgung: Audit-Einwand 7 | Auftrag, Bauen Punkt 1 | "Reparse-Punkte nie folgen/loeschen"."""
+    extern = tmp_path / "extern"
+    _datei(extern / "Temp" / "alt.txt", tage_w=10)
+    link = tmp_path / "ElternLink"
+    _junction(link, extern)
+    res, _log = _lauf(tmp_path, ausfuehren=True, temp=link / "Temp")
+    assert res.returncode != 0
+    assert (extern / "Temp" / "alt.txt").exists()
+
+
+def test_verlauf_nach_dem_sammeln_angefasst_bleibt(baum):
+    """Rueckverfolgung: Audit-Einwand 8 | Auftrag, Bauen Punkt 1 | "Sitzungsschutz ... Verlauf in 7 Tagen geaendert"."""
+    verlauf = baum / "verlauf" / "proj" / f"{U3}.jsonl"   # U3: Verlauf alt, Einheit wird gesammelt
+    r, log = _lauf(baum, ausfuehren=True, tausch=lambda: os.utime(verlauf, None))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (baum / "Temp" / "claude" / "aaaa" / U3).exists()
+    assert not (baum / "Temp" / "claude" / "aaaa" / U1).exists()
+    assert "Restfenster" in log
+
+
+def test_prozess_nach_dem_schutz_update_gestartet_bleibt(baum):
+    """Rueckverfolgung: Audit-Einwand 8 | Auftrag, Bauen Punkt 1 | "Prozess mit UUID in der Kommandozeile -> bleibt"."""
+    proz = []
+
+    def tausch():
+        proz.append(_prozess_mit_uuid(U1))   # nach dem Schutz-Update gestartet: nur die Neu-Pruefung je Einheit sieht ihn
+        time.sleep(2.5)                      # Schnappschuss aelter als ProzessMaxAlterSek (1 s): wird neu geholt
+
+    try:
+        r, log = _lauf(baum, ausfuehren=True, tausch=tausch, proz_max=1)
+    finally:
+        for p in proz:
+            _beenden(p)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (baum / "Temp" / "claude" / "aaaa" / U1).exists()
+
+
+def test_opencode_ordner_nach_dem_sammeln_zur_junction_ziel_bleibt(baum):
+    """Rueckverfolgung: Audit-Einwand 9/11 | Auftrag, Bauen Punkt 1 | "Reparse-Punkte nie folgen/loeschen"."""
+    extern = baum / "extern"
+    _datei(extern / "alt2.txt", tage_w=10)
+    sub = baum / "Temp" / "opencode" / "sub"
+
+    def tausch():
+        shutil.rmtree(sub)
+        _junction(sub, extern)
+
+    r, log = _lauf(baum, ausfuehren=True, tausch=tausch)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (extern / "alt2.txt").exists()
+    assert not (baum / "Temp" / "opencode" / "alt.txt").exists()   # echte alte Datei ohne Junction geht weiter
+
+
+def test_einheit_nach_dem_sammeln_zur_junction_ziel_und_link_bleiben(baum):
+    """Rueckverfolgung: Audit-Einwand 14 | Runde 5 | Ordner-Loeschaufruf je Einheit geht durch Test-Physisch."""
+    extern = baum / "extern"
+    _datei(extern / "keep.txt", tage_w=10)
+    einheit = baum / "Temp" / "rest_alt"
+
+    def tausch():
+        shutil.rmtree(einheit)
+        _junction(einheit, extern)
+
+    r, log = _lauf(baum, ausfuehren=True, tausch=tausch)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (extern / "keep.txt").exists()
+    assert einheit.exists()   # der Junction-Ordner selbst wird nicht geloescht
+
+
+def test_temp_wurzel_nach_dem_sammeln_zur_junction_nichts_geloescht(baum):
+    """Rueckverfolgung: Audit-Einwand 12 | Auftrag, Bauen Punkt 1 | "Reparse-Punkte nie folgen/loeschen"."""
+    extern = baum / "extern"
+    _datei(extern / "claude" / "aaaa" / U1 / "keep.txt", tage_w=10)
+    _datei(extern / "alt_datei.txt", tage_w=10)
+    _datei(extern / "opencode" / "alt.txt", tage_w=10)
+    echt = baum / "Temp_echt"
+
+    def tausch():
+        os.rename(baum / "Temp", echt)
+        _junction(baum / "Temp", extern)
+
+    r, log = _lauf(baum, ausfuehren=True, tausch=tausch)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (extern / "claude" / "aaaa" / U1 / "keep.txt").exists()
+    assert (extern / "alt_datei.txt").exists() and (extern / "opencode" / "alt.txt").exists()
+    assert (echt / "alt_datei.txt").exists() and (echt / "claude" / "aaaa" / U1).exists()   # auch das echte Ziel unberuehrt
+
+
+@pytest.mark.nur_lokal("ACL-Sperre greift nur ohne Admin-Recht des Kontos")
+def test_unlesbare_verlaufsdatei_einheit_bleibt(baum):
+    """Rueckverfolgung: Audit-Einwand 10 | Auftrag, Bauen Punkt 1 | "Abfrage nicht moeglich -> nicht loeschen"."""
+    verlaufdir = baum / "verlauf" / "proj"
+    user = os.environ.get("USERNAME", "")
+
+    wirksam = {}
+
+    def sperren():
+        subprocess.run(["icacls", str(verlaufdir), "/deny", f"{user}:(RD)"], capture_output=True, **verborgen_kwargs())
+        try:
+            os.listdir(verlaufdir)
+            wirksam["ja"] = False   # Konto mit Sicherungs-/Admin-Recht: die Sperre greift nicht
+        except PermissionError:
+            wirksam["ja"] = True
+
+    try:
+        r, log = _lauf(baum, ausfuehren=True, tausch=sperren)
+    finally:   # Ruecknahme der Sperre im Test
+        subprocess.run(["icacls", str(verlaufdir), "/remove:d", user], capture_output=True, **verborgen_kwargs())
+    assert wirksam.get("ja", False), "ACL-Sperre wirkt fuer dieses Konto nicht - Test nur lokal ohne Admin-Recht"
+    assert r.returncode == 0, r.stdout + r.stderr
+    t = baum / "Temp" / "claude" / "aaaa"
+    assert (t / U1).exists() and (t / U3).exists()   # Verlauf nicht mehr pruefbar -> fail-closed
+
+
+def test_produktiv_skripte_ohne_test_eingriffe():
+    """Rueckverfolgung: Audit-Einwand 13 | Runde 5 | keine Test-Parameter, kein icacls, kein -ZugriffszeitWert."""
+    for pfad in (SKRIPT, LIB):
+        text = pfad.read_text(encoding="utf-8")
+        assert not re.search(r"\$Test[A-Z]|-Test[A-Z]", text), pfad
+        assert "icacls" not in text.lower(), pfad
+        assert "ZugriffszeitWert" not in text.replace("Get-ZugriffszeitWert", ""), pfad
+    assert "function " not in SKRIPT.read_text(encoding="utf-8")   # Hauptskript ruft nur auf
+
+
+def test_hauptskript_probe_ruft_bibliothek(baum):
+    """Das echte Hauptskript (Dot-Sourcing der Bibliothek) laeuft als Probe gegen den Wegwerf-Baum."""
+    log = baum / "logs" / "haupt.log"
+    argv = _pwsh_argv() + ["-File", str(SKRIPT), "-TempRoot", str(baum / "Temp"), "-Protokoll", str(log),
+                           "-VerlaufWurzeln", str(baum / "verlauf" / "*")]
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=300, **verborgen_kwargs())
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Probe fertig, nichts geloescht" in log.read_text(encoding="utf-8", errors="replace")
+    for pfad in _geht(baum):
+        assert pfad.exists(), pfad
+
+
+def test_verbotene_wurzel_bricht_ab(tmp_path):
+    verboten = Path(os.path.expanduser("~")) / ".claude" / "projects" / "ks_test_nicht_vorhanden"  # benutzerpfad-ok: geprüft wird gerade die Sperre echter Verlaufs-Wurzeln; der Ordner wird nie angelegt
+    assert not verboten.exists()
+    r, _log = _lauf(tmp_path, ausfuehren=True, temp=verboten)
+    assert r.returncode != 0
+    assert "verbotene Wurzel" in (r.stdout + r.stderr)
+    assert not verboten.exists()
+
+
+def test_hauptskript_ohne_protokoll_legt_vorgabe_log_an(baum):
+    """Rueckverfolgung: Audit-Einwand 16 | Runde 6 | Vorgabe -Protokoll = <USERPROFILE>/logs/temp_aufraeumen.log (kein TAB)."""
+    profil = baum / "profil"
+    profil.mkdir()
+    env = dict(os.environ, USERPROFILE=str(profil), APPDATA=str(baum / "appdata"))
+    argv = _pwsh_argv() + ["-File", str(SKRIPT), "-TempRoot", str(baum / "Temp"),
+                           "-VerlaufWurzeln", str(baum / "verlauf" / "*")]
+    r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=300, env=env, **verborgen_kwargs())
+    assert r.returncode == 0, r.stdout + r.stderr
+    log = profil / "logs" / "temp_aufraeumen.log"
+    assert log.exists(), r.stdout
+    assert "Probe fertig, nichts geloescht" in log.read_text(encoding="utf-8", errors="replace")
+    assert "	" not in SKRIPT.read_text(encoding="utf-8")
+
+
+def test_wurzel_attribut_waehrend_der_einheit_umgeschaltet_nichts_geloescht(baum):
+    """Rueckverfolgung: Audit-Einwand 17 | Runde 6 | Test-Physisch liest Attribute der Temp-Wurzel bei jedem Aufruf frisch."""
+    schalter = baum / "wurzel_kippt"
+
+    def kippen():
+        schalter.write_text("x")
+
+    r, log = _lauf(baum, ausfuehren=True, tausch=kippen, schalter=schalter)
+    assert r.returncode == 0, r.stdout + r.stderr
+    for pfad in _geht(baum):
+        assert pfad.exists(), pfad
+
+
+def test_normaler_lauf_zaehlt_keinen_reparse_uebersprung(baum):
+    """Rueckverfolgung: Audit-Einwand 18 | Runde 7 | fehlender Pfad (Einzeldatei nach dem Loeschen) ist kein Reparse."""
+    r, log = _lauf(baum, ausfuehren=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not (baum / "Temp" / "alt_datei.txt").exists()
+    assert "Reparse-Pfad(uebersprungen)=0" in log
+    assert "fehlgeschlagen gesamt=0" in log
+
+
+def test_gesperrter_ordner_zaehlt_fehlgeschlagen_mit_protokollzeile(baum):
+    """Rueckverfolgung: Audit-Einwand 19 | Runde 7 | Rueckgabe von DelDir/DelFile wird ausgewertet."""
+    ordner = baum / "Temp" / "rest_alt"
+    halter = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], cwd=ordner, **verborgen_kwargs())
+    try:
+        time.sleep(1.0)
+        r, log = _lauf(baum, ausfuehren=True)
+    finally:
+        _beenden(halter)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not (ordner / "f.txt").exists()   # Datei war frei, nur der Ordner ist durch den Prozess gehalten
+    assert "fehlgeschlagen gesamt=1" in log
+    zeilen = [z for z in log.splitlines() if "FEHLGESCHLAGEN" in z]
+    assert len(zeilen) == 1 and str(ordner) in zeilen[0], zeilen
+    assert "Reparse-Pfad(uebersprungen)=0" in log

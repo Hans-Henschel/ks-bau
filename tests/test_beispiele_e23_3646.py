@@ -71,7 +71,8 @@ def test_beispiel_7_self_check_auftrag_ohne_rueckverfolgung_exit_2(tmp_path):
             "Fehler, den nur der neue fängt: Zeile fehlt\n")
 
     def brief(rueck):
-        return ("## Auftrag\nTest bauen\n" + felder + rueck + "## CWD-Konvention\nWegwerf-Ort\n"
+        return ("## Auftrag\nTest bauen\nRechnerlast/Zeit: entfällt, weil Fixture ohne Rechenlauf\n"
+                + felder + rueck + "## CWD-Konvention\nWegwerf-Ort\n"
                 "## Harte Regeln\nNur Tests\n## Bericht-Format\n" + rest)
 
     datei = tmp_path / "brief.md"

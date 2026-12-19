@@ -342,12 +342,17 @@ def test_beispiel_9_abgelaufenes_log(status, capsys):
     capsys.readouterr()
 
 
-def test_beispiel_9_anderer_log_fehler_bricht_ab():
+def test_beispiel_9_log_serverfehler_bleibt_sichtbare_luecke(monkeypatch):
     w = Welt()
     job = gleicher_baum(w)
     w.fehler["actions/jobs/%d/logs" % job] = ww.GhFehler(500, "HTTP 500")
-    with pytest.raises(ww.WacklerFehler):
-        auswerten(w)
+    pausen = []
+    monkeypatch.setattr(ww.time, "sleep", pausen.append)
+    # W17: erschoepftes Einzel-Log ist nun eine sichtbare Luecke, kein Gesamtabbruch; kein Gruen ohne Beleg.
+    b = auswerten(w)
+    assert b["melden"] == [] and [e["grund"] for e in b["uebersprungen"]] == ["log-serverfehler"]
+    assert b["zaehlung"]["log_serverfehler"] == 1 and b["eingeschraenkt"] and b["warnungen"]
+    assert w.aufrufe.count("actions/jobs/%d/logs" % job) == 2 and pausen == [5]
 
 
 # --- Beispiel 10 --------------------------------------------------------------------------------
@@ -1244,3 +1249,47 @@ def test_w13_runde7_rot_anteil_genau_an_der_grenze_ist_kein_verdacht():
     laeufe[(200, 1)] = _zeile(200, 1, "2026-11-11T12:00:00Z", "success")
     verdacht, dauerhaft = ww.verdacht_pruefen(laeufe, tests, [], [])
     assert [v["detail"] for v in verdacht] == ["t"] and dauerhaft == []
+
+
+# --- W17 Audit-Nachbesserung ------------------------------------------------------------------
+def test_w17_serverluecke_gegenstueck_bleibt_vorlaeufig(monkeypatch):
+    """Faengt: neue gruene Gegenstuecke sperren nach 502 die Nachpruefung. Nicht: echte gh-/Schlafdauer."""
+    monkeypatch.setattr(ww.time, "sleep", lambda sekunden: None)
+    w = Welt()
+    w.lauf(101, "aaa101", "failure", ROT_ZEIT, baum="T1")
+    job = w.jobs_aus(101, 1, "jobs_testlauf_rot.json")
+    w.logs[job] = fix("log_beispiel1.txt")
+    erst = auswerten(w)
+    gedaechtnis = {"laeufe": erst["beobachtungen"]["laeufe"], "tests": erst["beobachtungen"]["tests"],
+                   "fixes": [], "abschluesse": []}
+    # Mehr als ein Gegenstueck: keines darf die vorlaeufige Gegenprobe als erledigt speichern.
+    for nr in (102, 103):
+        w.lauf(nr, "bbb%d" % nr, "success", GRUEN_ZEIT, baum="T1")
+        w.jobs_aus(nr, 1, "jobs_gruen.json")
+        w.junit(nr, ablauf=True)
+    pfad = "actions/jobs/%d/logs" % (101 * 10000 + 2001)
+    w.fehler[pfad] = ww.GhFehler(502, "HTTP 502")
+    w.aufrufe.clear()
+    zweit = ww.auswerten(7, JETZT, w.gh, w.gh_bin, gedaechtnis=gedaechtnis)
+    assert w.aufrufe.count(pfad) == 2
+    assert zweit["eingeschraenkt"] and zweit["zaehlung"]["log_serverfehler"]
+    assert zweit["beobachtungen"]["laeufe"] == []
+    assert zweit["beobachtungen"]["tests"] == []
+    gedaechtnis["laeufe"] += zweit["beobachtungen"]["laeufe"]
+    gedaechtnis["tests"] += zweit["beobachtungen"]["tests"]
+    del w.fehler[pfad]
+    w.aufrufe.clear()
+    dritt = ww.auswerten(7, JETZT, w.gh, w.gh_bin, gedaechtnis=gedaechtnis)
+    assert w.aufrufe.count(pfad) == 1                     # erneute echte Gegenprobe trotz bekanntem Rot
+    assert dritt["eingeschraenkt"] == []
+    assert {z["lauf_id"] for z in dritt["beobachtungen"]["laeufe"]} == {102, 103}
+
+
+def test_w17_serverluecke_warnung_einmal():
+    """Faengt: doppelte Detail-Zeilen im Starter-Bericht. Nicht: Versand oder Chat-Kuerzung."""
+    daten = {"routine": "wackler", "melden": [], "uebersprungen": [
+        {"grund": "log-serverfehler", "detail": "Luecke A"},
+        {"grund": "log-serverfehler", "detail": "Luecke A"},
+        {"grund": "log-serverfehler", "detail": "Luecke B"},
+        {"grund": "log-unlesbar", "detail": "Keine Serverluecke"}]}
+    assert ws.feste_hinweise(daten).splitlines() == ["WARNUNG: Luecke A", "WARNUNG: Luecke B"]

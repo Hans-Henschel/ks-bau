@@ -1794,6 +1794,13 @@ _BAUPLAN_BAUWEISE = (
     "**Bauweise vorgegeben (Auftrag/Router):** ja: <welche> | nein\n"
 )
 
+# Etappen-Zeile unter Etappen-Ueberschrift `<Klartext-Name> (Kennung)` (Docwacht R16 ordnet sie dem
+# Tabellen-Platzhalter `<Klartext-Name> (W-X-1)` zu); je offener Etappe einen solchen Abschnitt anlegen.
+_BAUPLAN_ETAPPE = (
+    "#### <Klartext-Name> (W-X-1)\n\n"
+    "**Passt in eine Sitzung:** <ja/nein, Grund; bei nein Teilung oder Begründung>\n"
+)
+
 
 def _rendere_skelett(doc_typ, titel, stand, header_body,
                      hauptplan=None, uebersicht=None, ticket=None, code_stand="<Code-Stand>"):
@@ -1873,7 +1880,7 @@ def _rendere_skelett(doc_typ, titel, stand, header_body,
                 "### Offene Entscheidungen bei Dir\n\n### Karte der Welle\n\n### Beispiele zur Abnahme\n\n"
                 + _BEISPIELE_HINWEIS + "\n"
                 "## EBENE B — Tech-Details\n\n### Technik\n\n"
-                + _BAUPLAN_BAUWEISE)
+                + _BAUPLAN_BAUWEISE + "\n" + _BAUPLAN_ETAPPE)
     return (
         rueck + "> 🧭 **Konzept:** keines · **Memo:** [M](…)\n\n"
         f"# BAUPLAN — {titel}\n\n"
@@ -1896,7 +1903,8 @@ def _rendere_skelett(doc_typ, titel, stand, header_body,
         "## EBENE B — Tech-Details\n\n"
         "### Alternativen und Entscheid\n\n<Warum in Hans-Sprache>\n\n"
         f"{_BAUPLAN_BAUWEISE}\n"
-        "<Technik zu offenen kleinen Wellen: Dateien/Pfade · Abhängigkeiten · Reißleine · 1-Zeilen-Laiennotiz je Welle. Eigener Abschnitt `## Fremdlösung`.>\n"
+        "<Technik zu offenen kleinen Wellen: Dateien/Pfade · Abhängigkeiten · Reißleine · 1-Zeilen-Laiennotiz je Welle. Eigener Abschnitt `## Fremdlösung`.>\n\n"
+        f"{_BAUPLAN_ETAPPE}"
     )
 
 

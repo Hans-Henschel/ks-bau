@@ -47,6 +47,11 @@ Das stdout-JSON traegt zusaetzlich das Feld "exit_verdict" mit dem Klartext
 ("GO"|"NO-GO"|"SECRET"|"LAUF-FEHLER"|"UNPARSBAR"), damit ein Leser Exit-Code
 und JSON gegeneinander abgleichen kann.
 
+Kontingent-Mangel (#3839 E10b): scheitert ein Lauf (Exit 1) NUR daran, dass die
+geforderte Prueferzahl wegen erschoepftem Kontingent nicht erreicht wird, traegt
+das JSON zusaetzlich "nicht_pruefbar": "kontingent" (und "kontingent_bis", wenn
+bekannt). Der Exit-Code bleibt 1; jede andere Ursache setzt das Feld nicht.
+
 Jedes finding traegt zusaetzlich "raw_output" (voller Pruefer-Rohtext) und
 "raw_output_truncated" (bool). Damit ist ein UNPARSBAR-Verdikt (Exit 4) kein
 Datenverlust mehr — der Router muss den bezahlten Lauf nicht wiederholen. Der
@@ -424,31 +429,31 @@ def _blind_basis_anlegen(pruefung_id, tempdir=None, runner=None):
 
 
 def _blind_plugin_eintrag(projekt_json=None):
-    """W6 (#1508) E1: der Schluessel `plugin` aus der Projekt-`opencode.json`
-    (EINE Quelle, nicht hart kodiert) als `{"plugin": [...]}` — sonst `{}`.
+    """2.4.4 (#575 E3): `plugins` aus der Projekt-opencode.json, auch leer.
+    EINE Quelle, nicht hart kodiert; alter V1-Schluessel wird nicht uebernommen.
 
-    Warum: der blinde Ordner liegt ausserhalb jedes Git-Baums und findet die
-    Projekt-Datei nicht; ohne `plugin` laedt opencode das Mitschrift-Plugin
-    nicht, und der Treue-Lauf hat keine Token-Zahlen in Langfuse. Aufgeloest
-    wird das npm-Plugin aus dem Nutzer-Cache (`~/.cache/opencode/packages/`),
-    nicht aus dem Arbeitsordner. NUR dieser Schluessel — keine Rechte,
-    Werkzeuge oder MCP-Eintraege. Fehlt Datei/Schluessel: laut auf stderr,
-    Lauf geht ohne Plugin weiter (Systemgrenze, nicht still).
+    Der blinde Ordner liegt ausserhalb jedes Git-Baums und findet die
+    Projekt-Datei nicht. Aktuell gilt `plugins: []`, OTEL ist aus; diese
+    Funktion schaltet weder Mitschrift noch Token-Versand ein. Lokale
+    V2-Verzeichnis-Plugins werden gesondert vom Adapter eingerichtet.
+    NUR `plugins` — keine Rechte, Werkzeuge oder MCP-Eintraege.
+    Fehlt Datei/Schluessel: laut auf stderr, Lauf geht ohne diesen Eintrag
+    weiter (Systemgrenze, nicht still).
     """
     quelle = Path(projekt_json) if projekt_json else _HERE.parent / "opencode.json"
     try:
-        plugin = json.loads(quelle.read_text(encoding="utf-8")).get("plugin")
+        plugin = json.loads(quelle.read_text(encoding="utf-8")).get("plugins")
     except (OSError, ValueError, AttributeError) as exc:
         sys.stderr.write("[gegencheck] WARNUNG: Projekt-opencode.json nicht lesbar "
                          "(%s: %s) — blinder Ordner ohne Plugin, keine Token-Zahlen "
                          "fuer diesen Lauf.\n" % (type(exc).__name__, exc))
         return {}
-    if not isinstance(plugin, list) or not plugin:
-        sys.stderr.write("[gegencheck] WARNUNG: Schluessel `plugin` fehlt in %s — "
+    if not isinstance(plugin, list):
+        sys.stderr.write("[gegencheck] WARNUNG: Schluessel `plugins` fehlt in %s — "
                          "blinder Ordner ohne Plugin, keine Token-Zahlen fuer diesen "
                          "Lauf.\n" % quelle)
         return {}
-    return {"plugin": plugin}
+    return {"plugins": plugin}
 
 
 def _stand_exportieren(commit, arbeitsordner, repo=None):
@@ -925,6 +930,14 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     zulaessig, unbelegt, ohne_freigabe, bau_gesperrt = [], [], 0, []
     ausgeschlossen = []
     cli_urteile = {}
+    import pruefer_rotation                                  # noqa: PLC0415
+    # SYS-KONTINGENT-SPERRE-01: die Sperren werden gelesen, bevor die Kandidaten
+    # laufen — nur die Pruef-Art `smoke` schliesst gesperrte Konten aus (#3839 E10b,
+    # unten); fuer alle anderen Arten sortieren sie nur (nach dem Loop).
+    sperren = pruefer_rotation.lies_sperren(rotation_pfad)
+    smoke_ausschluss = pruef_art == "smoke" and bool(sperren)
+    kontingent_aus = []          # (cli, model, familie, bis) der ausgeschlossenen
+    kontingent_gemeldet = set()
     erlaubte_clis = _erlaubte_lese_clis(pruef_art, cli_filter, wahl=True)
     sperr_nr = {}
     for k in roh:
@@ -975,6 +988,21 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
                     melder("[gegencheck] HINWEIS: %s" % cli_urteile[cli][1])
             # W-PRF-Z1 E2: capability is diagnostic, never an eligibility gate.
             # The adapter reports an actual start failure on the selected path.
+        if smoke_ausschluss:
+            # #3839 E10b: der Praxis-Lauf (smoke) zieht kein Konto mit
+            # unabgelaufener Kontingent-Sperre — ein Lauf auf ein nachweislich
+            # leeres Konto ist bezahlter Leerlauf. Das Ergebnis ist dann sichtbar
+            # NICHT-PRUEFBAR (cmd_check/praxis_lauf) und gibt das Schliessen nie frei.
+            kto = konto(model, cli=cli)
+            if kto and kto in sperren:
+                bis = _iso_kurz(sperren[kto].get("bis"))
+                if kto not in kontingent_gemeldet:
+                    kontingent_gemeldet.add(kto)
+                    melder("[gegencheck] ausgeschlossen (smoke): %s Kontingent bis %s"
+                           % (kto, bis))
+                ausgeschlossen.append((cli, model, "Kontingent bis %s" % bis))
+                kontingent_aus.append((cli, model, fam, bis))
+                continue
         eintrag = dict(k)
         eintrag["familie"] = fam
         # SYS-KONTINGENT-ROUTE-01: das Konto (Route/Wallet) mittragen — GEKOPPELT
@@ -1003,6 +1031,9 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
         # den Bau-Ausschluss nennen; hier die Buchfuehrung dazu.
         statistik["bau_ausgeschlossen"] = list(bau_gesperrt)
         statistik["bau_basis"] = sorted(bau_basis)
+        # #3839 E10b: nur Kontingent-Ausschluesse (smoke) — Grundlage fuer
+        # `nicht_pruefbar` im Bericht.
+        statistik["kontingent_ausgeschlossen"] = list(kontingent_aus)
 
     if unbelegt:
         gezeigt = ", ".join(sorted(unbelegt)[:RECHERCHE_MELDUNG_MAX])
@@ -1013,23 +1044,31 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
                % (len(unbelegt), gezeigt,
                   " (+%d weitere)" % rest if rest else ""))
 
-    import pruefer_rotation                                  # noqa: PLC0415
     # SYS-KONTINGENT-SPERRE-01: gesperrte Familien werden ans Ende sortiert,
     # NICHT ausgeschlossen — sonst koennte die Sperre die fail-closed-Paarbildung
     # aushebeln und die Pflichtpruefung ganz verhindern. Faellt der Vermerk aus,
     # ist die Menge leer und alles bleibt wie vorher (fail-soft).
-    sperren = pruefer_rotation.lies_sperren(rotation_pfad)
-    if sperren:
+    # BENANNTE AUSNAHME (#3839 E10b): bei `pruef_art == "smoke"` (Praxis-Lauf, kein
+    # Urteil ueber Code) schliesst die Wahl gesperrte Konten aus (Schleife oben);
+    # das Ergebnis ist dann sichtbar NICHT-PRUEFBAR und gibt das Schliessen nie frei,
+    # es wird also keine Pflichtpruefung verhindert. plan und audit bleiben beim Sortieren.
+    hinten = {k: v for k, v in sperren.items()
+              if not (smoke_ausschluss and any(
+                  konto(m, cli=c) == k for c, m, _f, _b in kontingent_aus))}
+    if hinten:
         melder("[gegencheck] HINWEIS: %d Konto/Route(n) mit Kontingent-Sperre "
                "stehen HINTEN, nicht draussen: %s"
-               % (len(sperren), ", ".join(sorted(sperren))))
+               % (len(hinten), ", ".join(sorted(hinten))))
     if sortier_fn:
         geordnet = sortier_fn(zulaessig)
     else:
         geordnet = pruefer_rotation.sortiere(zulaessig, gesperrt=sperren)
     import modell_hinweise                                   # noqa: PLC0415
     modell_hinweise.melde(geordnet, "pruefer", "[gegencheck]", melder)
-    return pruefer_rotation.reihum(geordnet, zuletzt or [])
+    rotiert = pruefer_rotation.reihum(geordnet, zuletzt or [])
+    # #4034: reihum darf nie-benutzte gesperrte Konten nicht vor freie heben.
+    # Stabil: innerhalb beider Gruppen bleibt die Rotation erhalten; kein Ausschluss.
+    return sorted(rotiert, key=lambda k: k.get("konto") in sperren)
 
 
 def pruefer_zahl(pruef_art=None, pruef_stufe=None):
@@ -2267,7 +2306,7 @@ Nachweis fuer neu gebaute Faehigkeiten. Den Vergleichslauf eines Werkzeug-
 Ausschlusses fordern beide; ein fehlender Lauf ist ein einziges NO-GO, nicht zwei.
 Ein begruendetes NO-GO zu Frage 3 bindet wie jeder Einwand nach WFB-PLAN-01
 Regel 4/5.
-4. Ist das ein angemessener Weg zum Ziel? Das gilt ausdruecklich auch fuer Bauweisen, die Auftrag oder Router selbst vorgeben. Pruefe beide Richtungen mit gleichem Gewicht: zu viel (Ueberbau, Verkopfen, unnoetige Abstraktionen, Abhaengigkeiten oder Parallelwege, Vorhandenes ohne Grund neu gebaut) oder zu knapp (Abkuerzung, Weglassen, bruechige Vereinfachung, Schwaches weitergetragen). Weniger ist kein Ziel und nicht besser. Ein Einwand „zu viel“ oder „zu knapp“ mit konkret benanntem angemesseneren Weg (was entfaellt oder was hinzukommen muss) ist ein begruendeter Einwand der Klasse Pflichtfrage und bindet wie jeder andere Einwand nach WFB-PLAN-01 Regel 4/5; ohne benannten Weg ist es kein Einwand. Der Plan muss die Frage seines Anlasses treffen und darf keine Voraussetzung des Anlasses unbelegt als gegeben nehmen; ein Einwand dazu ist begruendet (Klasse Pflichtfrage), wenn er bei verfehlter Frage die Anlassfrage, die Abweichung und den Schaden nennt, bei unbelegter Voraussetzung diese, den fehlenden Beleg und den Schaden.
+4. Ist das ein angemessener Weg zum Ziel? Das gilt ausdruecklich auch fuer Bauweisen, die Auftrag oder Router selbst vorgeben. Pruefe beide Richtungen mit gleichem Gewicht: zu viel (Ueberbau, Verkopfen, unnoetige Abstraktionen, Abhaengigkeiten oder Parallelwege, Vorhandenes ohne Grund neu gebaut) oder zu knapp (Abkuerzung, Weglassen, bruechige Vereinfachung, Schwaches weitergetragen). Weniger ist kein Ziel und nicht besser. Ein Einwand „zu viel“ oder „zu knapp“ mit konkret benanntem angemesseneren Weg (was entfaellt oder was hinzukommen muss) ist ein begruendeter Einwand der Klasse Pflichtfrage und bindet wie jeder andere Einwand nach WFB-PLAN-01 Regel 4/5; ohne benannten Weg ist es kein Einwand. Der Plan muss die Frage seines Anlasses treffen und darf keine Voraussetzung des Anlasses unbelegt als gegeben nehmen; ein Einwand dazu ist begruendet (Klasse Pflichtfrage), wenn er bei verfehlter Frage die Anlassfrage, die Abweichung und den Schaden nennt, bei unbelegter Voraussetzung diese, den fehlenden Beleg und den Schaden. Rechnerlast und Zeit ergaenzen „zu viel“, sie ersetzen nichts und schwaechen „zu knapp“ nicht (ein „zu knapp“ mit benannter notwendiger Ergaenzung bleibt bindend): Traegt der Plan fuer seinen Weg und fuer jede Bau-Etappe die Zeile `Rechnerlast/Zeit` (Wert, Quelle, Konsequenz oder entfaellt mit Grund), und gibt es einen leichteren Weg zum selben Ziel? Das betrifft das Gewicht des eigenen Baus und die Zahl der Laeufe, nicht den Ausschluss einer Fremdloesung; dafuer gilt Frage 2/3 unveraendert. Kein Grenzwert; ein Einwand „zu viel“ zaehlt nur mit konkret benanntem leichteren Weg und gleich erreichtem Ziel (Klasse Pflichtfrage).
 """
 
 
@@ -2383,12 +2422,25 @@ def _naechste_lauf_nr():
     Modul-global und NICHT je Aufruf zurueckgesetzt: zwei `cmd_check`-Laeufe
     im selben Prozess (z. B. in den Tests) wuerden sonst denselben Namen
     bilden, und `open(..., "x")` scheiterte am Rest des vorigen Laufs.
-    Zusammen mit der PID ist der Name auch ueber parallele Prozesse eindeutig.
+    Der Zaehler allein genuegt NICHT fuer prozessuebergreifende Eindeutigkeit
+    (Windows vergibt PIDs wieder; eine liegengebliebene Datei eines frueheren
+    Prozesses mit gleicher PID und gleichem Zaehler liesse `open(..., "x")`
+    scheitern) — den Namen macht `_lauf_prompt_name` mit Zufallsteil eindeutig.
     """
     global _lauf_nr
     with _lauf_nr_lock:
         _lauf_nr += 1
         return _lauf_nr
+
+
+def _lauf_prompt_name():
+    """Dateiname des Lauf-Prompts: PID + Zaehler + Zufallsteil je Lauf.
+
+    Der PID-Praefix bleibt (Test-Globs je Prozess); der Zufallsteil schliesst
+    Kollisionen mit Resten frueherer Prozesse derselben PID aus.
+    """
+    return "gegencheck_prompt_%d_%d_%s.md" % (
+        os.getpid(), _naechste_lauf_nr(), uuid.uuid4().hex[:12])
 
 
 # --------------------------------------------------------------------------- #
@@ -3135,9 +3187,22 @@ def _urteil_anhaengen_mit(findings, verworfen, pruefung_id):
         run = gefunden.get(paar)
         if run is None:
             continue
+        extra = (run.get("extra") if isinstance(run, dict)
+                 else getattr(run, "extra", None))
+        meta = extra.get("metadata", {}) if isinstance(extra, dict) else {}
+        art = meta.get("pruef_art")
+        # Treue kennt genau ein auswertbares Adapter-Fehlerende. Die
+        # Entscheidung bleibt beim vorhandenen Formatpruefer, vor dem
+        # allgemeinen Adapter-Exit-Zweig; SECRET hat weiterhin Vorrang.
+        import kontra
+        treue_ende = art == "treue" and kontra.ist_adapter_ende_mit_antwort(finding)
         if finding.get("adapter_exit") == _ADAPTER_EXIT_SECRET:
             value = EXIT_VERDICT_LABEL[EX_SECRET]
             comment = ""
+        elif treue_ende:
+            value = "BEFUND"
+            comment = "befundzeilen=%d; auswertbar=ja" % len(
+                kontra.angriffs_zeilen(finding["raw_output"]))
         elif finding.get("adapter_exit") != 0:
             value = EXIT_VERDICT_LABEL[EX_RUN_ERROR]
             comment = adapter_puls.grund_text(finding)
@@ -3150,6 +3215,17 @@ def _urteil_anhaengen_mit(findings, verworfen, pruefung_id):
         elif finding.get("verdict") is None:
             value = EXIT_VERDICT_LABEL[EX_UNPARSED]
             comment = finding.get("note") or ""
+            # BEFUND ist ein Score-Wert, KEIN neuer Exit-Code. Genau der
+            # vorhandene Formatpruefer entscheidet; kein zweiter Parser und
+            # kein zweites Urteil aus dem kontra-Elternprozess (E3 #3583).
+            if art in ("kontra", "treue") and finding.get("run_status") == "ok":
+                roh = finding.get("raw_output") or ""
+                anzahl = len(kontra.angriffs_zeilen(roh))
+                formgerecht = (kontra.hat_zaehlende_zeile(roh) if art == "kontra"
+                               else kontra.ist_auswertbar(finding))
+                if formgerecht:
+                    value = "BEFUND"
+                    comment = "befundzeilen=%d; auswertbar=ja" % anzahl
         else:
             value = finding["verdict"]
             comment = ""
@@ -3248,6 +3324,11 @@ def ist_wechsel_fall(finding):
     art = finding.get("strukturierter_fehler_art") or ""
     if art == "provider" and isinstance(text, str) and muster.search(text):
         return True, "Kontingent/Anmeldung erkannt (Anbieter-Fehler-Text)"
+    # #3839 B2-fix: agy-Kontingent ohne ein `_MUSTER_LIMIT`-Wort (nur `RESOURCE_
+    # EXHAUSTED`/429) — dieselbe Signal-Menge wie die Adapter-Typisierung.
+    if (art == "provider" and finding.get("cli") == "agy"
+            and adapter_puls.agy_ist_kontingent(text)):
+        return True, "Kontingent erkannt (agy-Anbieter-Fehler-Text)"
     # Zweiter Zweig UNVERAENDERT: der Notbetriebs-Pfad fuer nicht-strukturierte
     # CLIs, deren Adapter den Grund selbst als `kontingent…` benennt.
     if str(finding.get("abbruch_grund") or "").startswith("kontingent"):
@@ -3376,6 +3457,57 @@ def _ist_ersetzbar(finding):
 #: zeilen, davon 6 mit beiden Merkmalen (echte Absage) und 8 ohne (das eigene
 _ANBIETER_KANAL = adapter_puls._ANBIETER_KANAL
 
+#: #3839 E10b: der Anbieter-Kanal je CLI. agy schreibt die Absage nicht im
+#: opencode-Format, sondern als stderr-Zeile `AGY_ERROR: {...,"status":
+#: "RESOURCE_EXHAUSTED","error_code":429,...}` (Befund-Akten t3806_*). Die Zeile
+#: gilt mit `AGY_ERROR` UND dem Kontingent-Signal aus `adapter_puls.agy_ist_
+#: kontingent` (EINE Signal-Menge, B2-fix). Andere CLIs behalten `_ANBIETER_KANAL`.
+_STATUS_ABSAGE = re.compile(r"\b(?:402|429)\b")
+
+
+def ist_belegte_absage_zeile(zeile):
+    """W-FIX-5 (d): belegter Absage-Wortlaut MIT Status 402/429 in derselben Zeile
+    (Anbieter-Antwort, kein bloss zitiertes Wort), nicht die Gleichzeitigkeits-
+    Bremse. Dieselbe Signal-Menge wie `eskalation._MUSTER_LIMIT`."""
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    import eskalation                                        # noqa: PLC0415
+    return (isinstance(zeile, str)
+            and eskalation._MUSTER_ABSAGE_BELEGT.search(zeile) is not None
+            and eskalation._MUSTER_ABSAGE_GLEICHZEITIG.search(zeile) is None
+            and _STATUS_ABSAGE.search(zeile) is not None)
+
+
+def _ist_anbieter_zeile(finding, zeile, wortlaut=True):
+    """Gilt diese Zeile als Anbieter-Antwort fuer die CLI des Befunds?
+
+    `wortlaut=False` schaltet den W-FIX-5-(d)-Wortlaut-Zweig ab: das Feld `note`
+    kann Modelltext tragen und darf ohne Kanal-Merkmale nie sperren (Runde 2, E3)."""
+    if finding.get("cli") == "agy":
+        return adapter_puls.agy_ist_anbieter_zeile(zeile)
+    return (all(m in zeile for m in _ANBIETER_KANAL)
+            or (wortlaut and ist_belegte_absage_zeile(zeile)))
+
+
+def _anbieter_zeilen(finding):
+    """Alle Zeilen der belegten Felder, die als Anbieter-Antwort gelten.
+
+    EINE Feldliste fuer Absage-Erkennung (`ist_anbieter_absage`) und Dauer-
+    Sammelstelle (`_merke_kontingent_sperren`), Runde 3 R3-4: der Wortlaut-Zweig
+    gilt nie fuer `note` (kann Modelltext tragen), nur fuer `abbruch_beleg`,
+    `stderr_tail`, `model_error` und den getypten `strukturierter_fehler_text`."""
+    felder = [("abbruch_beleg", True), ("stderr_tail", True), ("model_error", True),
+              ("note", False)]
+    if finding.get("strukturierter_fehler_art") == "provider":
+        felder.append(("strukturierter_fehler_text", True))   # W-FIX-5 (d)
+    for feld, wortlaut in felder:
+        text = finding.get(feld) or ""
+        if not isinstance(text, str):
+            continue
+        for zeile in text.splitlines():
+            if _ist_anbieter_zeile(finding, zeile, wortlaut=wortlaut):
+                yield zeile
+
 
 def ist_anbieter_absage(finding):
     """(ja, beleg) — soll dieser Ausfall UEBER Laeufe hinweg als Konto-Sperre
@@ -3398,17 +3530,27 @@ def ist_anbieter_absage(finding):
     Damit persistiert jeder breit erkannte Kontingent-Wechsel auf der Konto-Achse
     — unabhaengig vom konkreten `abbruch_grund`-Wort.
 
+    OpenCode 2.4.4: ein nativ getypter provider-Limit-Stopp des Adapters
+    (`kontingent_erschoepft` plus provider-Text) ersetzt den V1-stderr-Beleg.
+    Modell-/Werkzeugtext und lokale Fehler koennen diesen Stopp nicht setzen.
+
     Die MODELL-Achse (b, "access not included") persistiert NIE: dort gibt
     `_ist_ersetzbar` `achse == "modell"` zurueck und faellt hier durch die
     Konto-Bedingung. Harte W-KONT-1-Regel — ein nicht-enthaltenes Modell sperrt
     nie das ganze Konto.
 
-    WO DIE GRENZE BLEIBT (Fehlalarm-Schutz, NICHT aufgeweicht): Stufe 2 — der
-    Herkunftsfilter `_ANBIETER_KANAL` — bleibt unveraendert. Breiter ausloesen
+    WO DIE GRENZE BLEIBT (Fehlalarm-Schutz, NICHT aufgeweicht): Ohne nativen
+    V2-Limit-Stopp bleibt Stufe 2 — `_ANBIETER_KANAL` — unveraendert. Breiter ausloesen
     heisst NICHT, jeden beliebigen Limit-Text zu persistieren: es muss weiterhin
     mindestens eine Belegzeile aus dem echten Anbieter-Kanal vorliegen
-    (`level=ERROR` + `error.error=`). Ein bloss ZITIERtes Limit-Wort (Selbst-
-    treffer, Rechte-Meldung) traegt diese Merkmale nicht und persistiert nie.
+    (`level=ERROR` + `error.error=`; bei agy die stderr-Zeile `AGY_ERROR` mit
+    Kontingent-Signal, `_ist_anbieter_zeile`, #3839 E10b). Ein bloss
+    ZITIERtes Limit-Wort (Selbst-treffer, Rechte-Meldung) traegt diese Merkmale
+    nicht und persistiert nie.
+    W-FIX-5 (d) ergaenzt EINEN zweiten Weg (`ist_belegte_absage_zeile`): belegter
+    Anbieter-Wortlaut MIT Status 402/429 in derselben Zeile, nur in `abbruch_beleg`,
+    `stderr_tail`, `model_error` und dem getypten `strukturierter_fehler_text` —
+    nie in `note` (kann Modelltext tragen).
     Der Unterschied zu `ist_wechsel_fall` bleibt damit gewahrt — der Ersatz IM
     Lauf darf grosszuegig ausloesen (er kostet einen Wechsel), der Merker UEBER
     Laeufe braucht zusaetzlich den Anbieter-Beleg (er kostet Stunden).
@@ -3416,24 +3558,52 @@ def ist_anbieter_absage(finding):
     ja, achse, _grund = _ist_ersetzbar(finding)
     if not ja or achse != "konto":
         return False, ""
-    for feld in ("abbruch_beleg", "stderr_tail", "model_error", "note"):
-        text = finding.get(feld) or ""
-        if not isinstance(text, str):
-            continue
-        for zeile in text.splitlines():
-            if all(m in zeile for m in _ANBIETER_KANAL):
-                return True, zeile.strip()[:400]
+    # V2 stdout has no V1 level=ERROR/error.error= stderr signature. The
+    # adapter's native provider-limit stop is the equivalent provenance proof
+    # (typed provider error + quota/rate_limit or HTTP 429; never model text).
+    if (finding.get("strukturierter_fehler_art") == "provider"
+            and finding.get("abbruch_grund") == "kontingent_erschoepft"
+            and finding.get("strukturierter_fehler_text")):
+        return True, finding["strukturierter_fehler_text"][:400]
+    for zeile in _anbieter_zeilen(finding):
+        return True, zeile.strip()[:400]
     return False, ""
 
 
+#: W-FIX-5 (a): Protokollzeile des Werkzeugs (`... level=INFO|DEBUG ...`, meist
+#: mit `timestamp=`) ist kein Abbruchgrund. Nur diese Form; neue Protokoll-Formen
+#: anderer Werkzeuge bleiben als Rohtext sichtbar (bekannte Grenze).
+_PROTOKOLLZEILE = re.compile(r"\blevel=(?:INFO|DEBUG)\b")
+#: Fehler-Merkmal in derselben Zeile (Runde 3 R3-5): dann ist es KEIN reines
+#: Protokoll und bleibt als Rohtext stehen. Der `timestamp=`-Wert wird vorher
+#: entfernt (Millisekunden wie `.503` sind keine Statuszahl).
+_FEHLER_MERKMAL = re.compile(r"error|fail|\b[45]\d\d\b", re.I)
+_ZEITSTEMPEL = re.compile(r"\btimestamp=\S+")
+
+
+def _ist_protokollzeile(zeile):
+    return (_PROTOKOLLZEILE.search(zeile) is not None
+            and _FEHLER_MERKMAL.search(_ZEITSTEMPEL.sub("", zeile)) is None)
+
+
+def _ohne_protokoll(text):
+    return "\n".join(z for z in ohne_hinweise(text).splitlines()
+                     if not _ist_protokollzeile(z)).strip()
+
+
 def ausfall_rohtext(finding):
-    """Anbieter-Text vor gedeutetem Grund; Original im Befund bleibt unberuehrt."""
+    """Anbieter-Text vor gedeutetem Grund; Original im Befund bleibt unberuehrt.
+
+    W-FIX-5 (a): Protokollzeilen des Werkzeugs zaehlen nicht; bleibt nichts, gilt
+    der Reihe nach `abbruch_beleg`, `error`, `abbruch_grund`, `note`."""
     teile = [str(finding.get(k) or "") for k in
              ("stderr_tail", "strukturierter_fehler_text")]
-    text = ohne_hinweise("\n".join(dict.fromkeys(t for t in teile if t)))
+    text = _ohne_protokoll("\n".join(dict.fromkeys(t for t in teile if t)))
     if not text:
-        text = ohne_hinweise(finding.get("abbruch_beleg") or finding.get("error")
-                             or finding.get("note") or "")
+        for k in ("abbruch_beleg", "error", "abbruch_grund", "note"):
+            text = _ohne_protokoll(finding.get(k) or "")
+            if text:
+                break
     return text
 
 
@@ -3544,9 +3714,7 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
             info = {}
             # Fuer die Dauer den UNGEKUERZTEN belegten Kanal verwenden; die
             # vorhandene Absage-Funktion liefert absichtlich nur 400 Zeichen.
-            text = "\n".join(z for k in ("abbruch_beleg", "stderr_tail", "model_error", "note")
-                             for z in str(f.get(k) or "").splitlines()
-                             if all(m in z for m in _ANBIETER_KANAL))
+            text = "\n".join(_anbieter_zeilen(f))
             dauer = adapter_puls.reset_dauer_s(text)
             ok, bis = pruefer_rotation.merke_sperre(
                 kto, grund="kontingent_erschoepft", beleg=beleg,
@@ -3578,6 +3746,43 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
                "der Befund bleibt unberuehrt, das Verhalten ist wie bisher."
                % (type(exc).__name__, exc))
     return meldungen
+
+
+def _nicht_pruefbar_ausschluss(statistik, anzahl):
+    """Frueheste Freigabe-Zeit (Text), wenn die geforderte Prueferzahl NUR am
+    smoke-Kontingent-Ausschluss scheitert, sonst `None`. Gegenprobe: waeren die
+    ausgeschlossenen Familien dabei, kaeme die Zahl zusammen; fehlt auch dann
+    etwas (andere Ursache), bleibt es ein echter Fehler (kein Feld)."""
+    aus = statistik.get("kontingent_ausgeschlossen") or []
+    if not aus:
+        return None
+    frei = set(statistik.get("familien") or ())
+    if len(frei) >= anzahl or len(frei | {f for _c, _m, f, _b in aus}) < anzahl:
+        return None
+    return min(b for _c, _m, _f, b in aus)
+
+
+def _nicht_pruefbar_nach_lauf(findings):
+    """Frei-ab-Text, wenn jeder gescheiterte Pruefer ein BELEGTER Kontingent-Ausfall
+    war (Ersatz-Kette erschoepft), sonst `None` — jede andere Ursache bleibt ROT.
+
+    Zwei Bedingungen (B2-fix): (1) ein auswertbares Urteil des anderen Prueferes
+    (NO-GO oder unparsbar) gewinnt immer — es wird nie als Kontingent verdeckt;
+    (2) der Ausfall braucht einen ausdruecklichen Kontingent-Beleg
+    (`ist_anbieter_absage`: Anbieter-Kanal), nicht bloss die Konto-Achse von
+    `_ist_ersetzbar` (die auch billing/insufficient/rate limit traegt)."""
+    gescheitert = [f for f in findings
+                   if f.get("adapter_exit") != 0 or f.get("returncode") != 0]
+    if not gescheitert:
+        return None
+    if any(f.get("verdict") in (None, "NO-GO")
+           for f in findings if f not in gescheitert):
+        return None
+    if not all(ist_anbieter_absage(f)[0] for f in gescheitert):
+        return None
+    bis = [str(f.get("fenster_ende")) for f in gescheitert
+           if f.get("fenster_ende") not in (None, "", "unbekannt")]
+    return min(bis) if bis else "unbekannt"
 
 
 def _iso_kurz(stempel):
@@ -3725,13 +3930,16 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
                     ausschluss_gruende[name] = {"modell": name, "grund": sperrgrund}
                     continue
             if k.get("familie") in andere or k.get("konto") in konto_gesperrt:
+                # Eigener Name: `grund` traegt den Wechsel-Grund des AUSGEFALLENEN
+                # Pruefers (Meldung/`wechsel_historie`) und darf hier nicht
+                # ueberschrieben werden (B2-fix, Vorbefund 194ed80d14b).
                 if k.get("konto") in konto_gesperrt:
-                    grund = "Konto %s gesperrt" % k["konto"]
+                    skip_grund = "Konto %s gesperrt" % k["konto"]
                 elif len(findings) == 1 and getattr(args, "pruef_art", None) == "plan":
-                    grund = "Native-Familie %s im Plan-Modus gesperrt" % NATIVE_FAMILIE[native_key]
+                    skip_grund = "Native-Familie %s im Plan-Modus gesperrt" % NATIVE_FAMILIE[native_key]
                 else:
-                    grund = _gleiche_familie_grund(k, [f for j, f in enumerate(findings) if j != idx])
-                ausschluss_gruende[name] = {"modell": name, "grund": grund}
+                    skip_grund = _gleiche_familie_grund(k, [f for j, f in enumerate(findings) if j != idx])
+                ausschluss_gruende[name] = {"modell": name, "grund": skip_grund}
                 # Fuer DIESEN Slot unbrauchbar, fuer einen spaeteren evtl. nicht
                 # — deshalb zurueck in die Reserve statt weggeworfen.
                 uebersprungen.append(k)
@@ -4096,7 +4304,8 @@ def _papier_rolle_anlegen(ordner, pfade, stand_ordner=None):
     Keine tools:false-Mischung, die granulare Read-Rechte überschreiben könnte.
     Inline-Agentprofil wird im Adapter zuletzt mit derselben Permission ergänzt.
     """
-    rechte = papier_rechte_opencode(pfade, stand_ordner=stand_ordner)
+    rechte = papier_rechte_opencode(pfade, stand_ordner=stand_ordner,
+                                    workspace_root=ordner)
     rolle = ordner / ".opencode" / "agent" / (PRUEFER_ROLLE + ".md")
     rolle.parent.mkdir(parents=True, exist_ok=False)
     # JSON ist gültiges YAML und bewahrt die Reihenfolge deny -> exact allow.
@@ -4389,8 +4598,18 @@ def cmd_check(args, register=None):
     if not ok:
         keine_zweite_familie = _ausschluss_eintraege(statistik.get("ausgeschlossen", []))
         grund += "; " + zweite_familie_text(keine_zweite_familie)
-        print(json.dumps({"findings": [], "keine_zweite_familie": keine_zweite_familie,
-                          "exit_verdict": "LAUF-FEHLER"}, ensure_ascii=True))
+        sperr_bericht = {"findings": [], "keine_zweite_familie": keine_zweite_familie,
+                         "exit_verdict": "LAUF-FEHLER"}
+        # #3839 E10b: fehlt die zweite Familie NUR wegen des smoke-Ausschlusses
+        # gesperrter Konten, sagt der Bericht es maschinenlesbar (Exit bleibt 1).
+        kontingent_bis = _nicht_pruefbar_ausschluss(
+            statistik, pruefer_zahl(getattr(args, "pruef_art", None),
+                                    getattr(args, "pruef_stufe", None)))
+        if kontingent_bis is not None:
+            sperr_bericht["nicht_pruefbar"] = "kontingent"
+            sperr_bericht["kontingent_bis"] = kontingent_bis
+            grund += "; nicht pruefbar: Kontingent (frei ab %s)" % kontingent_bis
+        print(json.dumps(sperr_bericht, ensure_ascii=True))
         sys.stderr.write("FEHLER (Paar-/Freigabe-Sperre): %s\n" % grund)
         return EX_RUN_ERROR
     pruefer_familien = [familie(model) for _cli, model in pairing]
@@ -4496,11 +4715,11 @@ def cmd_check(args, register=None):
             # Pflichtfragen und endet mit vollem Auftrag im Rueckfall oder
             # benanntem Lauf-Fehler, nie mit ungefragtem Rohtext, statt in
             # eine fremde Datei zu
-            # schreiben. Der Name traegt PID + Zaehler, damit parallele Laeufe
-            # und die zwei Pruefer-Slots sich nicht ins Gehege kommen.
+            # schreiben. Der Name traegt PID + Zaehler + Zufallsteil, damit
+            # parallele Laeufe, die zwei Pruefer-Slots und wiederverwendete
+            # PIDs mit liegengebliebenen Dateien sich nicht ins Gehege kommen.
             basis = prompt_path.parent if plan_rueckfall else Path(tempfile.gettempdir())
-            eigene = basis / (
-                "gegencheck_prompt_%d_%d.md" % (os.getpid(), _naechste_lauf_nr()))
+            eigene = basis / _lauf_prompt_name()
             format_datei = eigene
             with open(eigene, "x", encoding="utf-8") as fh:
                 # Ab hier ist die Datei nachweislich UNSERE (das exklusive
@@ -4928,14 +5147,25 @@ def cmd_check(args, register=None):
         # bewusst KEIN aggregiertes Auto-Urteil: Befund an den Router.
         "hinweis": "Aggregation = Befundmaterial; der Router entscheidet (kein Auto-Urteil).",
         # SYS-URTEIL-HINWEIS-01 W1 (additiv, WFB-AUDIT-02): True = ein GO traegt
-        # nicht-bindende Hinweise -> der Router liest findings[].hinweise[] und
-        # triagiert, bevor er zu ABSCHLUSS geht. Kein neuer Exit-Zustand.
+        # Ungesichtete Hinweise -> der Router liest findings[].hinweise[] und
+        # triagiert nach der Landung. Vorher sichern Graph/Hand-Router den
+        # Wortlaut am Ticket. Kein neuer Exit-Zustand.
         "router_lektuere_noetig": router_lektuere_noetig,
         # E23 T5: war der Rueckverfolgungs-Zusatz im Auftrag? Immer vorhanden (true/false).
         "rueckverfolgung_zusatz": mit_rueckverfolgung,
     }
     if keine_zweite_familie:
         report["keine_zweite_familie"] = keine_zweite_familie
+    # #3839 E10b: Kontingent-Mangel maschinenlesbar vom echten Fehler trennen —
+    # nur wenn JEDER gescheiterte Pruefer ein Konto-Kontingent-Ausfall ist und die
+    # Ersatz-Kette ihn nicht heilen konnte. Exit-Code bleibt unveraendert.
+    if code == EX_RUN_ERROR:
+        kontingent_bis = _nicht_pruefbar_nach_lauf(findings)
+        if kontingent_bis is not None:
+            report["nicht_pruefbar"] = "kontingent"
+            report["kontingent_bis"] = kontingent_bis
+            sys.stderr.write("[gegencheck] nicht pruefbar: Kontingent (frei ab %s)\n"
+                             % kontingent_bis)
     if findings and all(f["adapter_exit"] in (2, 5) and f["returncode"] is None
                         for f in findings):
         gruende = ["Platz %s %s/%s: %s" % (i, f["cli"], f["model"], f["note"])
@@ -5008,7 +5238,7 @@ def cmd_check(args, register=None):
         # SYS-URTEIL-HINWEIS-01 W1: nicht-bindende Hinweise sichtbar machen,
         # damit der Router sie liest (Audit-Tor-Riegel) statt sie zu uebersehen.
         if f.get("hinweise"):
-            _befund("      %d Hinweis-Zeile(n) (nicht-bindend, Router triagiert):\n"
+            _befund("      %d Hinweis-Zeile(n) (ungesichtet, Bindung noch ungeprüft; Router triagiert):\n"
                     % len(f["hinweise"]))
             for h in f["hinweise"][:8]:
                 _befund("      ~ %s\n" % h)
@@ -5047,8 +5277,9 @@ def cmd_check(args, register=None):
                    w["ersetzt"]["cli"], w["ersetzt"]["model"],
                    w["ersatz"]["cli"], w["ersatz"]["model"], w["grund"]))
     if router_lektuere_noetig:
-        _befund("  >> ROUTER-LEKTUERE NOETIG: ein GO traegt nicht-bindende "
-                "Hinweise — vor ABSCHLUSS lesen und triagieren (A/B/C/D). "
+        _befund("  >> ROUTER-LEKTUERE NOETIG: ein GO traegt ungesichtete "
+                "Hinweise, Bindung noch ungeprüft — Sichtung A/B/C/D nach der Landung; "
+                "die Wortlaut-Sicherung leistet der Graph, im Handweg der Router. "
                 "WFB-AUDIT-02 / SYS-URTEIL-HINWEIS-01.\n")
     _befund("=== Befund an den Router (kein Auto-Urteil) ===\n")
     _befund("Exit-Code: %d (%s)\n" % (code, label))

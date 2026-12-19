@@ -1,0 +1,60 @@
+"""C2: Eintrag C2 (`D:/Temp`) in `scripts/raeum_orte.json` und Spiegel gegen C1 (nur Textdateien, kein PowerShell)."""
+
+# Rückverfolgung: test_c2_liste_ids_o1_c1_c2 | https://github.com/Hans-Henschel/kalter-stern/issues/4425#issuecomment-7753432404 | „`D:\Temp` (Ziel der Benutzer-Variable TEMP, keine Junction) wird als Eintrag C2 der Räum-Liste aufgenommen“
+# Rückverfolgung: test_c2_inhalt | https://github.com/Hans-Henschel/kalter-stern/issues/4425#issuecomment-7753432404 | „Deckt genau die 7-Tage-Regel mit Sitzungsschutz, nichts darüber hinaus.“
+# Rückverfolgung: test_c2_spiegelt_c1_schutz_nie_quelle | regeln/bei-regel-kern-und-memory-pflege/regel_raeum_orte_2026-12-13_ticket-4395.md Abschnitt C:-Temp | „ein Spiegel-Test hält Liste und Mechanik gleich“
+
+import json
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LISTE = ROOT / "scripts" / "raeum_orte.json"
+
+C2_GO = "https://github.com/Hans-Henschel/kalter-stern/issues/4425#issuecomment-7753432404"
+MUSTER_EINHEIT = r"E1[a-z]-\w+(?:-\w+)*"
+
+
+def _orte():
+    return json.loads(LISTE.read_text(encoding="utf-8"))["orte"]
+
+
+def _eintrag(eid):
+    orte = {e["id"]: e for e in _orte()}
+    assert eid in orte, f"{eid} fehlt in scripts/raeum_orte.json; vorhanden: {sorted(orte)}"
+    return orte[eid]
+
+
+def test_c2_liste_ids_o1_c1_c2():
+    # Fehler: C2 fehlt, steht nicht direkt nach C1, oder ein weiterer D:-Eintrag außer O1/C2 steht in der Liste.
+    # C2 ist Hans' Freigabe vom 2026-12-16 fuer D:\Temp (Ziel der Benutzer-Variable TEMP): https://github.com/Hans-Henschel/kalter-stern/issues/4425#issuecomment-7753432404
+    # Fängt nicht: die Wirkung des Eintrags.
+    orte = _orte()
+    assert [e["id"] for e in orte] == ["O1", "C1", "C2"]
+    assert {e["id"] for e in orte if e["laufwerk"] == "D:"} == {"O1", "C2"}
+
+
+def test_c2_inhalt():
+    # Fehler: C2 hat falsche Wurzel, falsches Laufwerk, falsche Mechanik, falsches Alter, falsche Stellung oder einen anderen Go-Beleg als Hans' Kommentar 7753432404.
+    # Fängt nicht: ob scripts/temp_aufraeumen.ps1 auf D:\Temp richtig zaehlt.
+    c2 = _eintrag("C2")
+    assert c2["laufwerk"] == "D:"
+    assert c2["wurzel"] == "D:/Temp"
+    assert c2["einheit"] == "ordner"
+    assert c2["mechanik"] == "ps1-kindprozess"
+    assert c2["alter_tage"] == 7
+    assert c2["stellung"] == "raeumen"
+    assert c2["go"] == C2_GO
+
+
+def test_c2_spiegelt_c1_schutz_nie_quelle():
+    # Fehler: C2 weicht in `schutz`, `nie`, `alter_tage` oder den Einheiten E1a-E1d der `quelle` von C1 ab (Liste und Mechanik laufen auseinander).
+    # Fängt nicht: echtes Loesch-Verhalten.
+    c1 = _eintrag("C1")
+    c2 = _eintrag("C2")
+    assert c2["schutz"] == c1["schutz"]
+    assert c2["nie"] == c1["nie"]
+    assert c2["alter_tage"] == c1["alter_tage"]
+    c1_einheiten = set(re.findall(MUSTER_EINHEIT, c1["quelle"]))
+    assert len(c1_einheiten) == 4
+    assert set(re.findall(MUSTER_EINHEIT, c2["quelle"])) == c1_einheiten

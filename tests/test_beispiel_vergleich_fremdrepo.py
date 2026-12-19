@@ -633,3 +633,34 @@ def test_fremd_form_veraltete_lokale_grundkopie_ist_rot(welt, capsys, monkeypatc
     rc, ausgabe = welt.vergleich(capsys)
     assert rc == 2, ausgabe
     assert "veraltet" in ausgabe, ausgabe
+
+
+def test_alt_block_testzeile_ohne_ziffer_behaelt_pfad(welt, capsys):
+    """Pannenhilfe #4194: Alt-Block mit Test-Zeile ohne Prüfziffer behält den Pfad als Schlüssel."""
+    welt.set_test("tests/test_eigen.py")
+    kopf = ("# Fixture\n\n### Beispiele zur Abnahme\n\n"
+            "1. **Gegeben** %s, **wenn** er fehlt, **dann** Stopp.\n")
+    alt = (kopf % "alt" + "**Test:** tests/test_eigen.py\n"
+           "**Abnahme:** Hans 2026-10-25 · ja · Prüfziffer 3e1173a84fd9\n")
+    _schreibe(welt.set_root / PAPIER, alt.encode("utf-8"))
+    _git(welt.set_root, "add", "--", PAPIER)
+    _git(welt.set_root, "commit", "-m", "Alt-Block ohne Ziffer")
+    welt.claim_base = _git(welt.set_root, "rev-parse", "HEAD")
+    zt = _ziffer(welt.set_root / "tests/test_eigen.py")
+    neu = kopf % "neu" + f"**Test:** tests/test_eigen.py · Prüfziffer {zt}\n"
+    z = gv.beispiel_bloecke(neu, str(welt.set_root))[0]["abnahme_ziffer"]
+    neu += (f"**Abnahme:** Sitzung 2026-11-20 · Halte-Tafel beispiele=semi · Zeile 7"
+            f" · Prüfziffer {z} · vorläufig\n")
+    _schreibe(welt.set_root / PAPIER, neu.encode("utf-8"))
+    _git(welt.set_root, "add", "--", PAPIER)
+    _git(welt.set_root, "commit", "-m", "Nachfolger")
+    gesehen = []
+    args = argparse.Namespace(beispiele_hans_go=None, set_id="ticket-9001",
+                              welle_id="W-FREMD-TEST", execute=True)
+    rc = bv._beispiel_vergleich(args, str(welt.set_root), str(welt.set_root), [PAPIER],
+                                welt.claim_base, True, alte_notiz=lambda *a, **k: True,
+                                sitzung=lambda o: gesehen.append(o) or (True, []))
+    erfasst = capsys.readouterr()
+    assert rc == 0, erfasst.out + erfasst.err
+    assert {(zi, tuple(p)) for _, _, _, alte in gesehen[0] for zi, p in alte} == {
+        ("3e1173a84fd9", ("tests/test_eigen.py",))}

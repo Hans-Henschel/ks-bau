@@ -12,7 +12,7 @@ Hans bevorzugt das Groß-zu-Klein-Prinzip: erst den Grundbau sauber stellen, dan
 
 **Why:** Zu viele Minifeatures im ersten Architektur-Bau lassen die Arbeit auseinanderlaufen und führen zu Über-Engineering.
 
-**How to apply:** Bei Architektur-Wahl im Brainstorming die einfachere/kleinere Variante anbieten und empfehlen wenn sie den Kern abdeckt. Side-Features als „später ggf. eigener Tab" markieren (als Parken zählt das nur mit Park-Artefakt und Trigger, sonst verwerfen, Kern `AGENTS.md:48`) — nicht in den Grundbau ziehen.
+**How to apply:** Bei Architektur-Wahl im Brainstorming die einfachere/kleinere Variante anbieten und empfehlen wenn sie den Kern abdeckt. Side-Features als „später ggf. eigener Tab" markieren (als Parken zählt das nur mit Park-Artefakt und Trigger, sonst verwerfen, Kern `AGENTS.md` §„Fund-Triage und Parken“) — nicht in den Grundbau ziehen.
 
 **Mess-Stab beim Plan-Aufstellen:** Wenn die kleinere Variante 80% (⚠ BAUCH, Faustwert ohne Messweg) des Use-Case abdeckt und das fehlende 20% als getrenntes Feature später nachbaubar ist → kleinere Variante vorschlagen + empfehlen. Hans korrigiert wenn er das fehlende 20% sofort braucht.
 

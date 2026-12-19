@@ -1,6 +1,6 @@
 ---
 name: feedback_hans_vorlage_einschaetzung_statt_diff
-description: "Entscheidungsvorlagen zu Regel-, Rollen- und Plan-Texten: zwei bis drei Laien-Sätze, Router-Einschätzung und Risiko statt eines Diffs zum Bewerten; Wortlaut und Diff bleiben verlinkt."
+description: "Entscheidungsvorlagen zu Regel-, Rollen- und Plan-Texten: zwei bis drei Laien-Sätze, Einschätzung und Risiko statt Diff; Wortlaut und Diff bleiben verlinkt."
 metadata:
   type: feedback
 lagen:
@@ -33,4 +33,4 @@ Nachweis
 
 - Hans 2026-10-07: „das kann ich niemals alles lesen. Das gerade total viel und für mich schlecht vergleichbar“ — [Protokoll, Zweite Sitzung — Ziel-Abnahme](../../_archive/plan/protokolle/PROT_2026-10-07_set-r-6.md), Hans-Steuerung zur Ziel-Abnahme.
 - Hans 2026-10-08: „kannst du das für mich lesbarer machen, besser zusammenfassen. Die meisten Regeln kann ich nicht wirklich bewerten, sondern brauche einfach diene kurze Meinung dazu“ — [Protokoll, Hans-Steuerung](../../_archive/plan/protokolle/PROT_2026-10-08_set-r-6.md); Operator-Wortlaut des Routers `claude-opus-5-5`.
-Aus dem Regelteil hierher verschoben (W7-E2 2026-12-01): Rollenwort „Regisseur“ (der Kern kennt Hans als Bauherrn, `AGENTS.md:8`; Ausnahme (a)).
+Aus dem Regelteil hierher verschoben (W7-E2 2026-12-01): Rollenwort „Regisseur“ (der Kern kennt Hans als Bauherrn, `AGENTS.md` §„Projekt“; Ausnahme (a)).

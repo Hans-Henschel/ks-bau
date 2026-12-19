@@ -45,6 +45,7 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 
+import verschiebung_erkennen as ve
 from start_hilfe import verborgen_kwargs
 from testgate_klassen import PROZESS_AUFRUFE
 
@@ -570,9 +571,33 @@ class Analyse:
         return auswerten(b.knoten.value, bind_scope, ctx, tiefe + 1), bind_scope
 
     # ---- Auswertung von creationflags -----------------------------------------------------
+    def _plattform_weiche(self, e, scope, ctx, tiefe, *, dict_form=False):
+        """Nur Windows -> Schutz, sonst exakt {} bzw. 0 (Entscheid E)."""
+        test = e.test
+        if not (isinstance(test, ast.Compare) and len(test.ops) == 1
+                and isinstance(test.ops[0], ast.Eq) and len(test.comparators) == 1
+                and isinstance(test.comparators[0], ast.Constant)
+                and (self.herkunft(test.left, scope), test.comparators[0].value)
+                in (("os.name", "nt"), ("sys.platform", "win32"))):
+            raise Unbeweisbar("keine eindeutige Windows-Plattform-Weiche")
+        nein = e.orelse
+        if dict_form:
+            neutral = isinstance(nein, ast.Dict) and not nein.keys
+        else:
+            neutral = isinstance(nein, ast.Constant) and type(nein.value) is int and nein.value == 0
+        if not neutral:
+            raise Unbeweisbar("Plattform-Weiche ohne neutralen Nein-Zweig")
+        auswerten = self.kw_wert if dict_form else self.wert
+        ja = auswerten(e.body, scope, ctx, tiefe + 1)
+        if not ja & NO_WINDOW or ja & UNVERTRAEGLICH:
+            raise Unbeweisbar("Plattform-Weiche ohne geschuetzten Ja-Zweig")
+        return ja
+
     def wert(self, e, scope, ctx, tiefe=0):
         if tiefe > _TIEFE_MAX:
             raise Unbeweisbar("Ausdruck zu tief verschachtelt")
+        if isinstance(e, ast.IfExp):
+            return self._plattform_weiche(e, scope, ctx, tiefe)
         if isinstance(e, ast.Constant):
             if type(e.value) is int:
                 return e.value
@@ -642,6 +667,8 @@ class Analyse:
         """creationflags-Wert eines `**`-Ausdrucks (Dict-Literal, dict(...), Hilfe-Aufruf, Variable)."""
         if tiefe > _TIEFE_MAX:
             raise Unbeweisbar("Ausdruck zu tief verschachtelt")
+        if isinstance(e, ast.IfExp):
+            return self._plattform_weiche(e, scope, ctx, tiefe, dict_form=True)
         if isinstance(e, ast.Call):
             if self._hilfe(e.func, scope) == "verborgen_kwargs":
                 return NO_WINDOW
@@ -935,13 +962,88 @@ def _ascii(text):
     return text.encode("ascii", "backslashreplace").decode("ascii")
 
 
+class _Umzug:
+    """Ticket #4260 (E25.5): echte Umzuege unveraenderter Funktionen (HEAD = Basis, Index = Kopf), lazy gelesen.
+
+    Nur Funktionen aus `umzuege` (der Ursprung fehlt im Kopf; eine Kopie bleibt gezaehlt) UND nur bei gleicher
+    Import-Bindung: jeder Start-Name der Prozessstart-Aufrufe der Funktion (die die Wache selbst findet, z. B.
+    `subprocess`, `run`; andere Namen der Funktion zaehlen nicht), ist in Kopf- und
+    Ursprungs-Datei gleich gebunden (gleiche Import-Anweisung bzw. gleiche Zuweisung/Definition, als Syntaxbaum
+    ohne Positionen, samt der Namen in diesen Bindungen). Sonst bleibt die Stelle gezaehlt. Grenze: eine
+    Funktion, die ein Alias in einem anderen Modul bindet, sieht der Vergleich nicht (nur diese zwei Dateien)."""
+
+    def __init__(self, eintraege):
+        self.pfade = sorted({p for _s, a, n in eintraege for p in (a, n) if im_umfang(p)})
+        self._sicht = None
+        self._baeume = {}
+        self._texte = None
+
+    def _lade(self):
+        if self._sicht is None:
+            try:
+                kopf = ve.lies_funktionen(".", ve.INDEX, self.pfade)
+                basis = ve.lies_funktionen(".", ve.Ref("HEAD"), self.pfade)
+            except ve.VerschiebungsFehler as e:
+                raise GitFehler(str(e)) from e
+            self._sicht = (kopf, ve.verschoben(basis, kopf).umzuege)
+        return self._sicht
+
+    def _basis_baum(self, pfad):
+        if pfad not in self._baeume:
+            if self._texte is None:  # ein einziger Lesegang fuer alle Diff-Pfade statt ein Git-Start je Datei
+                try:
+                    self._texte = ve.lies_texte(".", ve.Ref("HEAD"), self.pfade)
+                except ve.VerschiebungsFehler as e:
+                    raise GitFehler(str(e)) from e
+            text = self._texte.get(pfad)
+            try:
+                self._baeume[pfad] = ast.parse(text) if text is not None else None
+            except (SyntaxError, ValueError, RecursionError):
+                self._baeume[pfad] = None
+        return self._baeume[pfad]
+
+    @staticmethod
+    def _start_namen(analyse, funktion, von, bis):
+        """Start-Namen der Prozessstart-Aufrufe, die die Wache in der Funktion findet (`subprocess`, `run`).
+        None, wenn ein Fund nicht auf einen solchen Aufruf zurueckgeht (dann vergleicht die Bindung streng
+        jeden Aufruf-Wurzelnamen)."""
+        funde = analyse.funde(set(range(von, bis + 1)))
+        namen = set()
+        for fund in funde:
+            treffer = {ve.call_wurzel(n.func) for n in ast.walk(funktion)
+                       if isinstance(n, ast.Call) and n.lineno == fund.zeile and analyse.start_art(n.func) is not None}
+            treffer.discard(None)
+            if not treffer:
+                return None
+            namen |= treffer
+        return namen
+
+    def zeilen(self, neu, analyse):
+        """Zeilen der echt umgezogenen, unveraenderten Funktionen mit gleicher Bindung in `neu`."""
+        kopf_baum = analyse.baum
+        kopf, umzuege = self._lade()
+        knoten = dict(ve.durchlaufe(kopf_baum, neu))
+        aus = set()
+        for schluessel, funktion in kopf.funktionen.items():
+            if ve.datei_von(schluessel) != neu or schluessel not in umzuege or schluessel not in knoten:
+                continue
+            basis_baum = self._basis_baum(ve.datei_von(umzuege[schluessel]))
+            namen = self._start_namen(analyse, knoten[schluessel], funktion.von, funktion.bis)
+            if basis_baum is not None and ve.gleiche_bindung(basis_baum, kopf_baum, knoten[schluessel], namen):
+                aus.update(range(funktion.von, funktion.bis + 1))
+        return aus
+
+
 def pruefe(bereich):
     """Returns (rc, ausgabezeilen)."""
     aus = []
     verstoesse, genutzt = [], []
+    uebergangen = 0
     try:
         ausnahmen = lies_ausnahmen(bereich)
-        for status, alt, neu in lies_dateien():
+        eintraege = lies_dateien()
+        umzug = _Umzug(eintraege)
+        for status, alt, neu in eintraege:
             if not im_umfang(neu):
                 continue
             binaer, zeilen = lies_hunks(alt, neu)
@@ -952,7 +1054,15 @@ def pruefe(bereich):
                 continue                     # reine Umbenennung, Moduswechsel: nichts Neues
             try:
                 quelle = _git("show", f":{neu}").decode("utf-8-sig")
-                funde = pruefe_quelle(quelle, zeilen)
+                analyse = Analyse(quelle)
+                funde = analyse.funde(set(zeilen))
+                if funde:
+                    # E25.5: nur echt umgezogene, unveraenderte Funktionen mit gleicher Bindung fallen heraus.
+                    uebrig = set(zeilen) - umzug.zeilen(neu, analyse)
+                    if uebrig != set(zeilen):
+                        rest = analyse.funde(uebrig)
+                        uebergangen += len(funde) - len(rest)
+                        funde = rest
             except UnicodeDecodeError as e:
                 verstoesse.append((neu, Fund(1, "-", f"Datei nicht als UTF-8 lesbar ({e.reason})")))
                 continue                     # Lese-/Parse-Fehler: nie per Ausnahme unterdrueckbar
@@ -970,6 +1080,8 @@ def pruefe(bereich):
         return 1, [f"ROT (fail-closed): git nicht lesbar: {_ascii(str(e))}"]
     for pfad, grund, n in genutzt:
         aus.append(_ascii(f"Ausnahme genutzt: {pfad} ({n} Stelle(n)) - {grund}"))
+    if uebergangen:
+        aus.append(f"{uebergangen} Stelle(n) als verschoben-unveraendert uebergangen")
     for pfad, f in verstoesse:
         aus.append(_ascii(f"ROT: {pfad}:{f.zeile}: {f.aufruf} - {f.grund}"))
     if verstoesse:

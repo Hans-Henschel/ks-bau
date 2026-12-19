@@ -120,7 +120,8 @@ def test_b3_ticketbrief_erkennt_bestehenden_weg(orte):
 
 def test_b3_reiner_leselauf_bleibt_bedingt(orte):
     text = "## CWD-Konvention\n## Harte Regeln\n"
-    text += ("Testliste: entfällt, weil reiner Leseauftrag\n"
+    text += ("Rechnerlast/Zeit: entfällt, weil reiner Leseauftrag\n"
+             "Testliste: entfällt, weil reiner Leseauftrag\n"
              "Testgrenzen: entfällt, weil kein Verhalten gebaut wird\n"
              "## Bericht-Format\n"
              "Nicht belegt: keine offenen Belege im Testbrief\n"

@@ -29,6 +29,21 @@ def test_lesen_erzeugt_nichts(ablage):
     assert not ablage.exists()
 
 
+def test_chef_tabellen_additiv_und_lesen_schreibt_nicht(ablage):
+    assert wa.chef_gemeldet_lesen() == {}
+    assert wa.chef_nachzug_lesen() is None
+    assert wa.chef_weckbefund_lesen() == []
+    assert not ablage.exists()
+    schreibe()
+    with sqlite3.connect(ablage) as db:
+        namen = {z[0] for z in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert {"chef_gemeldet", "chef_nachzug", "chef_weckbefund"} <= namen
+        assert db.execute("PRAGMA user_version").fetchone()[0] == wa.SCHEMA
+    vorher = wa.gedaechtnis_export()
+    wa.chef_vermerken("probe", "Ausfall", "fehler", "gemeldet", "tafel")
+    assert wa.gedaechtnis_export() == vorher
+
+
 def test_fall_fortschreiben_schliessen_und_fehler(ablage):
     a, b = {"nr": 1, "grund": "offen"}, {"kennung": "b"}
     eins = schreibe([a, b])
@@ -223,6 +238,109 @@ def test_t5_start_marke_additiv_und_anlage_beim_ersten_schreiben(ablage):
         wa.start_schreiben("test", gestartet="2026-11-16T03:00:00")      # Zeit ohne Zeitzone bleibt laut
 
 
+# --- #3028 W2 E1: Schliessen und Marke atomar mit dem Bericht ---------------------------------------------
+def _e1_offen(ablage, routine="schlange"):
+    with sqlite3.connect(ablage) as db:
+        return dict(db.execute("SELECT schluessel, offen FROM faelle WHERE routine=?", (routine,)).fetchall())
+
+
+def _e1_zahl(ablage, tabelle):
+    with sqlite3.connect(ablage) as db:
+        return db.execute("SELECT COUNT(*) FROM %s" % tabelle).fetchone()[0]
+
+
+def test_e1_lauf_schreiben_schliessen_marke(ablage):
+    a, b = {"kennung": "a", "nr": 0}, {"kennung": "b", "nr": 0}
+    wa.lauf_schreiben("schlange", "bericht", "b0", [a, b], True)
+    assert wa.marke_lesen() is None
+    schluessel_a = '["a", "", ""]'
+    assert _e1_offen(ablage) == {schluessel_a: 1, '["b", "", ""]': 1}
+    laeufe = _e1_zahl(ablage, "laeufe")
+
+    # Fehlerlauf: schliesst nichts, setzt keine Marke, ist vor jedem Schreiben laut abgewiesen.
+    for kw in ({"schliessen": ["a"]}, {"marke_bis": "2026-12-10T10:00:00Z"}):
+        with pytest.raises(wa.WorkerFehler):
+            wa.lauf_schreiben("schlange", "fehler", "f", [], True, exit_code=1, **kw)
+    assert _e1_zahl(ablage, "laeufe") == laeufe and _e1_offen(ablage)[schluessel_a] == 1
+    assert wa.marke_lesen() is None
+    wa.lauf_schreiben("schlange", "fehler", "f", [], True, exit_code=1, schliessen=[], marke_bis=None)
+    assert _e1_offen(ablage)[schluessel_a] == 1 and wa.marke_lesen() is None
+
+    # Ungueltige Felder sind laut, ohne Schreibvorgang.
+    for kw in ({"schliessen": "a"}, {"schliessen": [""]}, {"schliessen": [3]}, {"marke_bis": "2026-12-10T10:00:00"}):
+        with pytest.raises(wa.WorkerFehler):
+            wa.lauf_schreiben("schlange", "bericht", "x", [], False, **kw)
+    assert _e1_zahl(ablage, "laeufe") == laeufe + 1
+
+    # Erfolgreicher Lauf: Fall a zu, Fall b offen (neu gemeldet), Marke gesetzt, alles unter einer lauf_id.
+    lauf = wa.lauf_schreiben("schlange", "bericht", "b1", [b], True,
+                             schliessen=["a"], marke_bis="2026-12-10T10:00:00Z")
+    assert _e1_offen(ablage) == {schluessel_a: 0, '["b", "", ""]': 1}
+    assert wa.marke_lesen() == "2026-12-10T10:00:00+00:00"
+    with sqlite3.connect(ablage) as db:
+        assert db.execute("SELECT lauf_id FROM schlange_marke").fetchall() == [(lauf,)]
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2     # additiv, keine Schema-Anhebung
+    assert wa.berichte("schlange")[-1]["body"] == "b1"
+
+    # Schon geschlossen: No-op ohne Hinweis. Unbekannt: Hinweiszeile im Bericht, Lauf erfolgreich.
+    wa.lauf_schreiben("schlange", "bericht", "b2", [b], True, schliessen=["a"])
+    assert wa.berichte("schlange")[-1]["body"] == "b2" and _e1_offen(ablage)[schluessel_a] == 0
+    wa.lauf_schreiben("schlange", "bericht", "b3", [b], True, schliessen=["gibt-es-nicht"])
+    assert wa.berichte("schlange")[-1]["body"] == (
+        "b3\nHinweis: schliessen-Schlüssel gibt-es-nicht unbekannt, nichts geschlossen")
+    assert _e1_offen(ablage) == {schluessel_a: 0, '["b", "", ""]': 1}
+    assert wa.marke_lesen() == "2026-12-10T10:00:00+00:00"     # ohne marke_bis rueckt die Marke nicht
+
+    # Lauf ohne neue Faelle setzt die Marke ebenfalls; die Zeile mit hoechster lauf_id gilt.
+    wa.lauf_schreiben("schlange", "bericht", "b4", [], False, marke_bis="2026-12-10T10:30:00+00:00")
+    assert wa.marke_lesen() == "2026-12-10T10:30:00+00:00"
+
+    # Fremde Routine: gleiche kennung wird nicht geschlossen.
+    wa.lauf_schreiben("andere", "bericht", "x", [{"kennung": "b", "nr": 0}], True)
+    wa.lauf_schreiben("schlange", "bericht", "b5", [], False, schliessen=["b"])
+    assert _e1_offen(ablage, "andere") == {'["b", "", ""]': 1}
+    assert _e1_offen(ablage)['["b", "", ""]'] == 0
+
+    # Scheiternde Ablage (Fall ohne Schluessel): alles zurueckgerollt, Marke und Schliessung bleiben stehen.
+    c = {"kennung": "c", "nr": 0}
+    wa.lauf_schreiben("schlange", "bericht", "b6", [c], True)
+    vorher = (_e1_zahl(ablage, "laeufe"), _e1_zahl(ablage, "schlange_marke"), wa.marke_lesen())
+    with pytest.raises(KeyError):
+        wa.lauf_schreiben("schlange", "bericht", "b7", [{"unfug": 1}], True,
+                          schliessen=["c"], marke_bis="2026-12-11T00:00:00Z")
+    assert (_e1_zahl(ablage, "laeufe"), _e1_zahl(ablage, "schlange_marke"), wa.marke_lesen()) == vorher
+    assert _e1_offen(ablage)['["c", "", ""]'] == 1
+
+
+def test_e1_marke_lesen_ohne_tabelle_und_datei(ablage):
+    assert wa.marke_lesen() is None and not ablage.exists()      # Lesen erzeugt nichts
+    wa.lauf_schreiben("schlange", "bericht", "b", [], False, marke_bis="2026-12-10T10:00:00Z")
+    with sqlite3.connect(ablage) as db:
+        db.execute("PRAGMA journal_mode=DELETE")
+        db.execute("DROP TABLE schlange_marke")
+    assert wa.marke_lesen() is None                               # aeltere Datei ohne die Tabelle
+
+
+def test_e1_aeltester_start_vor(ablage):
+    assert wa.aeltester_start("r") is None and not ablage.exists()
+    wa.start_schreiben("r", gestartet="2026-12-10T09:00:00Z")
+    wa.start_schreiben("r", gestartet="2026-12-10T08:00:00Z")
+    wa.start_schreiben("fremd", gestartet="2026-12-10T07:00:00Z")
+    assert wa.aeltester_start("r") == "2026-12-10T08:00:00+00:00"
+    assert wa.aeltester_start("ohne-eintrag") is None
+    # `vor`: nur Starts strikt davor; der eigene laufende Lauf zaehlt nicht mit.
+    assert wa.aeltester_start("r", vor="2026-12-10T08:00:00Z") is None
+    assert wa.aeltester_start("r", vor="2026-12-10T09:00:00+00:00") == "2026-12-10T08:00:00+00:00"
+    assert wa.aeltester_start("r", vor="2026-12-10T10:00:00+02:00") is None    # 08:00 UTC, nicht strikt davor
+    # Fehlerlauf in `laeufe` zaehlt mit (Start-Marke kann dort fehlen).
+    wa.lauf_schreiben("r", "fehler", "f", [], True, exit_code=1, gestartet="2026-12-09T20:00:00Z")
+    assert wa.aeltester_start("r") == "2026-12-09T20:00:00+00:00"
+    assert wa.aeltester_start("r", vor="2026-12-09T20:00:00Z") is None
+    assert wa.aeltester_start("r", vor="2026-12-09T21:00:00Z") == "2026-12-09T20:00:00+00:00"
+    with pytest.raises(wa.WorkerFehler):
+        wa.aeltester_start("r", vor="2026-12-09T21:00:00")                      # Zeit ohne Zeitzone bleibt laut
+
+
 # --- W13 (#2807): Wackler-Gedaechtnis, additiv, Schema bleibt 2 ------------------------------------------
 def _w13_lauf(nr, ergebnis="failure", versuch=1):
     return {"lauf_id": nr, "versuch": versuch, "head_sha": "s%d" % nr, "baum": "b%d" % nr,
@@ -266,3 +384,13 @@ def test_w13_fall_fix_unbekannter_commit_ist_laut(monkeypatch):
     with pytest.raises(wa.WorkerFehler, match="unbekannt"):
         wa.fall_fix("t::a", "abc")
     assert wa.gedaechtnis_export()["fixes"] == []
+
+
+def test_e1_aeltester_start_eigenen_ausnehmen(ablage):
+    # Die neueste Start-Marke ohne danach beendeten Lauf ist die des laufenden Takts und zählt nicht (R56, Prüfung R1).
+    wa.start_schreiben("r", gestartet="2026-12-10T08:00:00Z")
+    assert wa.aeltester_start("r", eigenen_ausnehmen=True) is None
+    wa.start_schreiben("r", gestartet="2026-12-10T09:00:00Z")
+    assert wa.aeltester_start("r", eigenen_ausnehmen=True) == "2026-12-10T08:00:00+00:00"
+    wa.lauf_schreiben("r", "bericht", "b", [], False, gestartet="2026-12-10T09:00:00Z", beendet="2026-12-10T09:05:00Z")
+    assert wa.aeltester_start("r", eigenen_ausnehmen=True) == "2026-12-10T08:00:00+00:00"
