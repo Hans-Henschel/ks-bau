@@ -198,6 +198,44 @@ def test_fern_weg_mit_alt_reicht_den_schalter_an_den_fern_rechner(monkeypatch):
     assert gesperrt.befehle == []
 
 
+class _FernNahtTerminalFehler(_FernNaht):
+    """Wie `_FernNaht`, aber die Terminal-Anlage scheitert laut (Abbruch): `fern_beenden` druckt dann den Ersatz-Befehl."""
+
+    def orca(self, *args):
+        if args[:2] == ("terminal", "create"):
+            self.befehle.append(args[args.index("--command") + 1])
+            raise ot.Abbruch("Terminal-Anlage gescheitert")
+        return super().orca(*args)
+
+
+def test_fern_ersatz_befehle_tragen_den_schalter(monkeypatch):
+    """T7-29 (R3-Fund cr-8, Plan Beispiel 2: „dann entsteht ein Ordner aus `kalter-stern` wie vor B′7 und kein
+    Papier-Ordner“). Gefangen: die drei gedruckten Ersatz-Befehle (`fern_beenden`, beide Fassungen von `fern_ersatz`)
+    tragen den Schalter nicht; am Fern-Rechner (Vorgabe `ks-bau`) legte der von Hand ausgefuehrte Befehl ein
+    ks-bau-Ticket an, obwohl `alt` verlangt war."""
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")
+    # (1) lokal angemeldet: PowerShell
+    monkeypatch.setattr(ot, "lade_rechner", lambda pfad=None: {})
+    lokal = ot.fern_ersatz("9", "sess-1", None, "razer", "C:/fern/klon")
+    zuweisung = "$env:KS_TICKET_WEG = 'alt'; "
+    assert zuweisung + "python scripts/orca_ticket.py auf 9" in lokal, lokal
+    # (2) ssh: cmd.exe, kein Leerzeichen vor `&&` (sonst trueg der Wert ein Leerzeichen)
+    monkeypatch.setattr(ot, "lade_rechner", lambda pfad=None: {"razer": {"fern_zugang": "u@h"}})
+    ssh = ot.fern_ersatz("9", "sess-1", None, "razer", "C:/fern/klon")
+    assert 'ssh u@h "set KS_TICKET_WEG=alt&& cd C:/fern/klon && python scripts/orca_ticket.py auf 9' in ssh, ssh
+    # (3) `fern_beenden`
+    monkeypatch.setattr(ot, "agenten_aus", lambda *a, **k: None)
+    monkeypatch.setattr(ot, "klon_pfad", lambda naht, umgebung: "C:/fern/klon")
+    args = ot.argparse.Namespace(rechner="razer", ticket="9506", hans_wort="schliessen", pruefen=False)
+    with pytest.raises(ot.Abbruch) as fehler:
+        ot.fern_beenden(_FernNahtTerminalFehler(), args)
+    text = str(fehler.value)
+    assert zuweisung + "python scripts/orca_ticket.py ende --ticket 9506" in text, text
+    # der Wert folgt dem gepruefen Schalter, nicht einer Festschreibung
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    assert "KS_TICKET_WEG=ks-bau&& cd" in ot.fern_ersatz("9", "sess-1", None, "razer", "C:/fern/klon")
+
+
 def _liest_umgebung(pfad):
     """Alle Stellen, die `KS_TICKET_WEG` aus der Umgebung lesen (kein Text in Meldungen)."""
     muster = re.compile(r"(environ\.get|getenv|environ\[|environ\.pop|environ\.setdefault)\s*\(?\s*[\"']KS_TICKET_WEG")
@@ -284,6 +322,39 @@ def test_a2_workflow_auswertung_verschluckt_keinen_exit(tmp_path):
         assert gut.returncode != 0, name
         schlecht = subprocess.run([bash, "-c", text], env=env, capture_output=True)
         assert schlecht.returncode == 0, name                   # Gegenprobe: ohne pipefail ginge der Fehlercode verloren
+
+
+def _erlaubt_werte(schritt):
+    return re.findall(r'--erlaubt\s+"([^"]+)"', schritt["run"])
+
+
+def test_a2_workflow_erlaubt_nur_klon_beispiel_und_eigene_werkzeug_venvs():
+    """T7-28 (R3-Fund cr-7, Plan E7-6: „das Nullkriterium wird nicht abgeschwaecht“). `langsmith` im Test-venv traegt
+    `_runtime` im Dateinamen; die Teilwort-Muster des Auswerters treffen es. Gefangen: kein ausdrueckliches `--erlaubt`
+    fuer die im Job angelegten Werkzeug-venvs; oder zu weit (`$RUNNER_TEMP`, der Koeder); oder die Muster geaendert."""
+    daten = yaml.safe_load(_workflow_text())
+    klon, beispiel = "$GITHUB_WORKSPACE/klon", "$RUNNER_TEMP/beispiel"
+    soll = {"mess": {klon, beispiel, "$RUNNER_TEMP/ks-venv", "$RUNNER_TEMP/semgrep-venv", "$RUNNER_TEMP/semgrep-bin"},
+            "koeder": {klon, "$RUNNER_TEMP/semgrep-venv", "$RUNNER_TEMP/semgrep-bin"}}
+    for job, erwartet in soll.items():
+        schritt = next(s for s in daten["jobs"][job]["steps"] if s.get("name") == "Auswertung")
+        werte = _erlaubt_werte(schritt)
+        assert set(werte) == erwartet and len(werte) == len(erwartet), (job, werte)
+        assert not any(w.rstrip("/") in ("$RUNNER_TEMP", "$GITHUB_WORKSPACE", "$HOME", "/") for w in werte), (job, werte)
+        assert "$KOEDER" not in " ".join(werte)
+        angelegt = "\n".join(s.get("run", "") for s in daten["jobs"][job]["steps"])
+        for w in werte:
+            if w.endswith(("-venv", "-bin")):
+                assert 'mkdir -p "%s"' % w in angelegt or 'venv "%s"' % w in angelegt, (job, w)   # nur Eigenes
+    # Die Muster bleiben, der Auswerter wertet unveraendert: ohne `--erlaubt` trifft das Paket, mit ihm nicht.
+    assert "_runtime" in aw.STANDARD_MUSTER and "kalter-stern" in aw.STANDARD_MUSTER
+    venv = "/home/runner/work/_temp/ks-venv"
+    zeile = ('4711 openat(AT_FDCWD</>, "%s/lib/python3.12/site-packages/langsmith/_runtime/x.py", O_RDONLY) = 3<%s/x>'
+             % (venv, venv))
+    ohne = aw.auswerten(iter([zeile]), ["/home/runner/work/ks/klon"], aw.STANDARD_MUSTER, "/ks-koeder-werkstatt-abcd")
+    assert len(ohne["treffer"]) == 1 and ohne["exit_code"] == 1
+    mit = aw.auswerten(iter([zeile]), ["/home/runner/work/ks/klon", venv], aw.STANDARD_MUSTER, "/ks-koeder-werkstatt-abcd")
+    assert mit["treffer"] == [] and mit["exit_code"] == 0
 
 
 def test_a2_workflow_installiert_test_pakete_und_legt_papiere_im_papier_ort_ab(tmp_path):
@@ -388,7 +459,7 @@ def test_messlauf_ruft_jeden_konfigurierten_hook_mit_argumenten_und_ereignis_jso
 
     def runner(probe, env):
         gestartet.append((probe, env))
-        return 0
+        return probe["erwartet"]                              # R3: der Popup-Waechter lehnt mit Exit 2 ab (erwartet)
     assert a2.lauf("koeder", klon, koeder=a2.koeder_pfad("abcd1234"), runner=runner, settings=SETTINGS,
                    semgrep_pruefer=lambda: None, ergebnis=tmp_path / "e.json") == 0
     assert json.loads((tmp_path / "e.json").read_text(encoding="utf-8"))["exit"] == 0
@@ -400,7 +471,7 @@ def test_messlauf_ruft_jeden_konfigurierten_hook_mit_argumenten_und_ereignis_jso
     assert all(p["cwd"] == klon for p, _e in gestartet)
     # eine rote Messlatte macht den Lauf rot (Hook-Exit != 0: test_messlauf_hook_fehler_ist_nie_gruen)
     assert a2.lauf("koeder", klon, koeder=a2.koeder_pfad("abcd1234"), settings=SETTINGS, semgrep_pruefer=lambda: None,
-                   runner=lambda p, e: 1 if p["art"] == "messlatte" else 0) == 1
+                   runner=lambda p, e: 1 if p["art"] == "messlatte" else p["erwartet"]) == 1
     # eine Ereignisart ohne Beispiel-Eingabe ist ein lauter Fehler, nie ein Weglassen
     fremd = tmp_path / "settings.json"
     fremd.write_text(json.dumps({"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "x"}]}]}}),
@@ -428,7 +499,7 @@ def test_messlauf_hook_fehler_ist_nie_gruen(tmp_path):
                 if isinstance(rc_hook, BaseException):
                     raise rc_hook
                 return rc_hook
-            return 0
+            return probe["erwartet"]
         pfad = tmp_path / ("e%s.json" % len(list(tmp_path.glob("e*.json"))))
         code = a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
                        runner=runner, ergebnis=pfad)
@@ -445,6 +516,103 @@ def test_messlauf_hook_fehler_ist_nie_gruen(tmp_path):
     assert code == 1
     assert a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
                    runner=lambda p, e: 127 if p["name"] == ziel else 2 if p["art"] == "hook" else 0) == 2
+
+
+def _hook_probe(klon, koeder, teil):
+    return next(p for p in a2.proben("koeder", klon, koeder=koeder, settings=SETTINGS)
+                if p["art"] == "hook" and teil in p["argv"][-1])
+
+
+def test_messlauf_erwartete_waechter_ablehnung_ist_kein_befund(tmp_path):
+    """T7-26 (R3-Fund cr-1, Plan E7-6: „einer passenden Ereignis-Eingabe je Hook-Art“). `popup_block.sh` lehnt
+    `AskUserQuestion` absichtlich mit Exit 2 ab; der Vergleich auf Exit 0 machte jeden Messlauf rot. Gefangen: kein
+    `erwartet` je Aufruf, oder ein Vergleich, der die Ablehnung (2) und ein durchgewinktes Popup (0) nicht trennt."""
+    klon = str(tmp_path / "klon")
+    koeder = a2.koeder_pfad("abcd1234")
+    menge = a2.proben("koeder", klon, koeder=koeder, settings=SETTINGS)
+    haken = [p for p in menge if p["art"] == "hook"]
+    assert all("erwartet" in p for p in menge)
+    assert {p["erwartet"] for p in menge if p["art"] != "hook"} == {0}
+    ausnahmen = [p for p in haken if p["erwartet"] != 0]
+    assert len(ausnahmen) == 1 and ausnahmen[0]["erwartet"] == 2 and "popup_block.sh" in ausnahmen[0]["argv"][-1]
+    assert a2.ERWARTETER_EXIT_AUSNAHMEN["popup_block.sh"][1]               # benannte Ausnahme mit Grund im Code
+    # Die Beispiel-Eingabe der Gruppe ist wirklich ein Popup; der echte Pruefkern lehnt sie mit 2 ab, `git status` nicht.
+    popup = _hook_probe(klon, koeder, "popup_block.sh")
+    assert json.loads(popup["eingabe"])["tool_name"] == "AskUserQuestion"
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT))
+    kern = ROOT / "scripts" / "hooks" / "popup_block.py"
+    echt = subprocess.run([sys.executable, str(kern)], input=popup["eingabe"], text=True, env=env, capture_output=True)
+    assert echt.returncode == 2, echt.stderr
+    bash_eingabe = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}})
+    assert subprocess.run([sys.executable, str(kern)], input=bash_eingabe, text=True, env=env,
+                          capture_output=True).returncode == 0
+
+    def lauf(rc_popup, rc_stash=0):
+        def runner(probe, env):
+            if "popup_block.sh" in probe["argv"][-1]:
+                return rc_popup
+            if "stash_block.sh" in probe["argv"][-1]:
+                return rc_stash
+            return probe["erwartet"]
+        return a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
+                       runner=runner, ergebnis=tmp_path / "e.json")
+    assert lauf(2) == 0                                           # erwartete Ablehnung: kein Befund
+    assert lauf(0) == 1                                           # durchgewinktes Popup: Befund
+    assert lauf(1) == 1 and lauf(3) == 1                          # jeder andere Exit: Befund
+    assert lauf(2, rc_stash=2) == 1                               # Exit 2 ist nur beim Popup-Waechter erwartet
+    assert lauf(127) == 2                                         # lief nicht: weiter nicht messbar
+    daten = json.loads((tmp_path / "e.json").read_text(encoding="utf-8"))
+    assert [z["erwartet"] for z in daten["proben"] if z["name"] == popup["name"]] == [2]
+
+
+def test_messlauf_abgestuerzter_hook_hinter_huelle_ist_ein_befund(tmp_path, capsys):
+    """T7-27 (R3-Fund cr-5, Plan E7-6: „Exit != 0 eines Hook-Skripts ist kein Treffer, aber ein Befund, nie gruen
+    durch Weglassen“). Die Shell-Huellen enden bei Python-Fehlern mit 0. Gefangen: ein Traceback oder eine
+    Durchlass-Meldung der Huelle mit Exit 0 liess den Lauf gruen (Messlatte ohne Befund, Hook nie gelaufen)."""
+    klon = str(tmp_path / "klon")
+    koeder = a2.koeder_pfad("abcd1234")
+    ziel = _hook_probe(klon, koeder, "stash_block.sh")["name"]
+
+    def lauf(antwort):
+        def runner(probe, env):
+            return antwort if probe["name"] == ziel else probe["erwartet"]
+        pfad = tmp_path / "e.json"
+        code = a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
+                       runner=runner, ergebnis=pfad)
+        return code, json.loads(pfad.read_text(encoding="utf-8"))
+    assert lauf((0, ""))[0] == 0 and lauf(0)[0] == 0
+    assert lauf((0, "freie Meldung ohne Fehler\n"))[0] == 0
+    for text in ("Traceback (most recent call last):\n  File x\nValueError: y\n",
+                 "[helferstart_erinnerung.sh] Pruefkern nicht gefunden (x) - Durchlass\n",
+                 "[helferstart_erinnerung.sh] kein Python gefunden (python3/python/py) - Durchlass\n",
+                 '{"systemMessage":"Uebergabe-Waechter: Pruefung nicht gestartet (Python fehlt oder brach ab)"}\n',
+                 "vormerkung_fehler: Hook nicht gestartet; weckt wie bisher\n"):
+        code, daten = lauf((0, text))
+        assert code == 2, text                                    # nicht gelaufen, nie gruen
+        zeile = next(z for z in daten["proben"] if z["name"] == ziel)
+        assert zeile["nicht_gelaufen"] is True and zeile["exit"] == 0
+        assert len(daten["proben"]) == len(a2.proben("koeder", klon, koeder=koeder, settings=SETTINGS))
+    # Die Marke gilt nur fuer Hooks; eine andere Probe mit solchem Text bleibt, was ihr Exit sagt.
+    assert a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
+                   runner=lambda p, e: (p["erwartet"], "Traceback (most recent call last)" if p["art"] == "git" else "")
+                   ) == 0
+    # Systemgrenze `_starte`: nimmt stderr eines Hooks auf und reicht es weiter.
+    capsys.readouterr()
+    haken = dict(_hook_probe(klon, koeder, "stash_block.sh"), cwd=str(tmp_path),
+                 argv=[sys.executable, "-c", "import sys; sys.stderr.write('Traceback (most recent call last)\\n')"],
+                 eingabe="{}")
+    rc, ausgabe = a2._starte(haken, dict(os.environ))
+    assert rc == 0 and "Traceback (most recent call last)" in ausgabe
+    assert "Traceback (most recent call last)" in capsys.readouterr().err        # weitergereicht
+    code = a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
+                   runner=lambda p, e: a2._starte(haken, e) if p["name"] == ziel else p["erwartet"])
+    assert code == 2
+    # Grenze benannt (Docstring und Workflow-Kopf): Huellen, die stderr selbst verwerfen
+    kopf = _workflow_text().split("\njobs:")[0]
+    import ks_bau_a2_lauf as modul
+    for name in ("einordnung_waechter.sh", "ruhig_marke.sh"):
+        assert name in modul.__doc__ and name in kopf, name
+        assert "2>/dev/null" in (ROOT / "scripts" / "hooks" / name).read_text(encoding="utf-8")
 
 
 def test_messlauf_bricht_ohne_semgrep_laut_ab(tmp_path, monkeypatch, capsys):

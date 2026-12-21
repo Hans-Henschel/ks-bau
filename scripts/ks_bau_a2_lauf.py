@@ -25,8 +25,19 @@ Exit-Codes von `lauf` (Plan E7-6: „Exit != 0 eines Hook-Skripts ist kein Treff
 Weglassen“; Plan B′7.4: „`messen` ohne roten Befund“ gehoert zu „A2 gruen“):
   0 alle Proben Exit 0 · 1 mindestens eine Probe (auch ein Hook) mit Exit != 0, das ist ein Befund ·
   2 nicht messbar: semgrep fehlt, Argumente, 0 Probe-Papiere, oder eine Probe lief nicht (Exit 126/127, negativ,
-  nicht startbar). Alle Proben laufen trotzdem zu Ende; das Ergebnis-JSON wird nach den Proben immer geschrieben.
-  Rangfolge: 2 vor 1 vor 0.
+  nicht startbar, bei einem Hook auch: Traceback oder Durchlass-Meldung der Huelle in der Ausgabe). Alle Proben laufen
+  trotzdem zu Ende; das Ergebnis-JSON wird nach den Proben immer geschrieben. Rangfolge: 2 vor 1 vor 0.
+
+Erwarteter Exit (`erwartet` je Probe): Vorgabe 0; verglichen wird exakt (`ERWARTETER_EXIT_AUSNAHMEN`). Einzige Ausnahme:
+`popup_block.sh` lehnt `AskUserQuestion` absichtlich mit Exit 2 ab (am Pruefkern gemessen 2026-12-21); ein
+durchgewinktes Popup (Exit 0) ist ein Befund, ebenso jeder andere Exit.
+
+Abstuerze hinter den Huellen: die Shell-Huellen enden bei Python-Fehlern mit 0. Der Messlauf nimmt Standardausgabe und
+Fehlerausgabe jedes Hooks auf, reicht sie weiter und wertet `ABSTURZ_MARKEN` als „nicht gelaufen“ (Exit 2).
+GRENZE (nicht erkennbar, steht nicht in der Aussage „kein Hook stuerzt ab“): `einordnung_waechter.sh` und
+`ruhig_marke.sh` verwerfen stderr selbst (`2>/dev/null`); `einordnung_waechter.sh` protokolliert einen Absturz nur in
+einer Datei. Huellen, die bei fehlendem Skript oder Python stumm mit 0 enden (`nachzug_melder.sh`, `wieder_melder.sh`,
+`selbstanklage_waechter.sh`, `stash_block.sh`, `mainfolder_protect_block.sh`, `popup_block.sh`), melden das nicht.
 """
 from __future__ import annotations
 
@@ -52,6 +63,17 @@ JOBS = ("mess", "koeder")
 # Wert: 126, 127 | Quelle: POSIX-Shell-Vertrag (126 = gefunden, nicht ausfuehrbar; 127 = nicht gefunden) | Folge: die
 # Probe lief nicht, Gesamt-Exit 2 (nicht messbar); ein negativer Exit (Signal) und ein Startfehler zaehlen ebenso.
 NICHT_GELAUFEN_EXIT = (126, 127)
+# Wert: je Hook-Skript ein erwarteter Exit != 0 | Quelle: `popup_block.sh` reicht Exit 2 des Pruefkerns durch, wenn der
+# Werkzeug-Name ein Popup ist (Kopf der Huelle); gemessen 2026-12-21 mit der Eingabe dieses Skripts: AskUserQuestion
+# -> 2, Bash -> 0. Die uebrigen PreToolUse-Gruppen (Hauptordner-Sperre, Stash-Sperre, Uebergabe-Waechter, Einordnung,
+# Absender-Vormerker, Helfer-Erinnerung, Melder) lassen die Beispiel-Eingabe durch: Exit 0 | Folge: nur dieser Hook
+# bekommt `erwartet` 2; jede Abweichung (auch ein durchgewinktes Popup mit 0) ist ein Befund.
+ERWARTETER_EXIT_AUSNAHMEN = {"popup_block.sh": (2, "lehnt AskUserQuestion absichtlich ab")}
+# Ausgabe-Stuecke, an denen ein Hook-Absturz hinter der Huelle erkannt wird (Huelle endet mit 0): Python-Traceback und
+# die Durchlass-Meldungen der Huellen (helferstart_erinnerung.sh: Pruefkern/Python fehlt; uebergabe_waechter.sh und
+# absender_vormerker.sh: Pruefung nicht gestartet).
+ABSTURZ_MARKEN = ("Traceback (most recent call last)", "Pruefkern nicht gefunden", "kein Python gefunden",
+                  "Pruefung nicht gestartet", "Hook nicht gestartet")
 # Gleichschritt mit `ks_bau_lauf_messung.SMALL_TESTS` (Test T7-18 prueft es); hier nicht importiert, damit das Skript
 # nur die Standardbibliothek und den Auswerter braucht.
 PYTEST_AUSWAHL = ("tests/test_ks_paths.py", "tests/test_doc_paths.py", "tests/test_cli_adapter_envelope.py")
@@ -121,6 +143,19 @@ def _pre_tool_eingabe(matcher):
     return "Bash", _WERKZEUG_EINGABE["Bash"]
 
 
+def erwarteter_exit(befehl):
+    """Erwarteter Exit eines Hook-Befehls: Vorgabe 0, benannte Ausnahme aus `ERWARTETER_EXIT_AUSNAHMEN`."""
+    for skript, (code, _grund) in ERWARTETER_EXIT_AUSNAHMEN.items():
+        if "/" + skript in befehl:
+            return code
+    return 0
+
+
+def absturz_marke(ausgabe):
+    """Erste Absturz-Marke in der Ausgabe eines Hooks, sonst None."""
+    return next((m for m in ABSTURZ_MARKEN if m in (ausgabe or "")), None)
+
+
 def hook_aufrufe(settings_pfad):
     """Jeder in der Einstellungs-Datei konfigurierte Hook-Aufruf -> [{ereignis, matcher, befehl, eingabe}].
     `befehl` ist der Befehl wie konfiguriert (mit Argumenten, `$CLAUDE_PROJECT_DIR` bleibt stehen);
@@ -150,14 +185,16 @@ def proben(job, klon, beispiel=None, koeder=None, python=None, settings=None):
     skripte = str(Path(klon) / "scripts")
 
     def probe(name, art, argv, **mehr):
-        return dict({"name": name, "art": art, "argv": argv, "cwd": klon, "eingabe": None, "ereignis": None}, **mehr)
+        return dict({"name": name, "art": art, "argv": argv, "cwd": klon, "eingabe": None, "ereignis": None,
+                     "erwartet": 0}, **mehr)
 
     messlatte = str(Path(skripte) / "ks_bau_lauf_messung.py")
     liste = [probe("messen", "messlatte", [python, messlatte, "messen", "--repo-root", klon]) if job == "mess"
              else probe("zaehler", "messlatte", [python, messlatte, "zaehler", "--wurzel", klon])]
     for nr, hook in enumerate(hook_aufrufe(settings or Path(klon) / ".claude" / "settings.json"), 1):
         liste.append(probe("hook-%02d-%s" % (nr, hook["ereignis"]), "hook", ["bash", "-c", hook["befehl"]],
-                           eingabe=hook["eingabe"], ereignis=hook["ereignis"]))
+                           eingabe=hook["eingabe"], ereignis=hook["ereignis"],
+                           erwartet=erwarteter_exit(hook["befehl"])))
     # --no-optional-locks: lesender Aufruf nimmt keine Index-Sperre (Wächter tests/test_git_ohne_sperre.py)
     liste.append(probe("git-status", "git", ["git", "--no-optional-locks", "status", "--short"]))
     liste.append(probe("git-log", "git", ["git", "log", "-1", "--format=%H"]))
@@ -208,7 +245,14 @@ def semgrep_pruefen(which=shutil.which, run=subprocess.run):
 
 
 def _starte(probe, env):
-    """Systemgrenze: startet eine Probe, Standardausgabe wird durchgereicht; gibt den Exit-Code zurueck."""
+    """Systemgrenze: startet eine Probe. Hook: Standard- und Fehlerausgabe werden aufgenommen, durchgereicht und mit dem
+    Exit-Code als (Exit, Ausgabe) zurueckgegeben (Absturz-Erkennung in `lauf`); jede andere Probe: nur der Exit-Code."""
+    if probe["art"] == "hook":
+        lauf = subprocess.run(probe["argv"], input=probe["eingabe"], text=True, encoding="utf-8", errors="replace",
+                              env=env, cwd=probe["cwd"], capture_output=True)
+        sys.stdout.write(lauf.stdout or "")
+        sys.stderr.write(lauf.stderr or "")
+        return lauf.returncode, (lauf.stdout or "") + (lauf.stderr or "")
     lauf = subprocess.run(probe["argv"], input=probe["eingabe"], text=True, env=env, cwd=probe["cwd"],
                           stdin=None if probe["eingabe"] is not None else subprocess.DEVNULL)
     return lauf.returncode
@@ -244,19 +288,26 @@ def lauf(job, klon, *, beispiel=None, koeder=None, runner=None, ergebnis=None, s
     zeilen, code = [], 0
     for probe in menge:
         try:
-            rc = runner(probe, env)
+            antwort = runner(probe, env)
         except OSError as exc:
             print("Befund: Probe %s nicht startbar: %s" % (probe["name"], exc))
-            rc = None
-        nicht_gelaufen = rc is None or rc in NICHT_GELAUFEN_EXIT or rc < 0
-        zeilen.append({"name": probe["name"], "art": probe["art"], "exit": rc, "nicht_gelaufen": nicht_gelaufen})
-        if nicht_gelaufen:
-            print("Befund: %s %s lief nicht (Exit %s): nicht messbar" % (
-                "Hook" if probe["art"] == "hook" else "Probe", probe["name"], rc))
+            antwort = None
+        rc, ausgabe = antwort if isinstance(antwort, tuple) else (antwort, "")
+        wort = "Hook" if probe["art"] == "hook" else "Probe"
+        marke = absturz_marke(ausgabe) if probe["art"] == "hook" and rc is not None else None
+        nicht_gelaufen = rc is None or rc in NICHT_GELAUFEN_EXIT or rc < 0 or marke is not None
+        erwartet = probe.get("erwartet", 0)
+        zeilen.append({"name": probe["name"], "art": probe["art"], "exit": rc, "erwartet": erwartet,
+                       "nicht_gelaufen": nicht_gelaufen})
+        if marke is not None:
+            print("Befund: %s %s lief nicht (Absturz hinter der Huelle: %r, Exit %s): nicht messbar" % (
+                wort, probe["name"], marke, rc))
             code = 2
-        elif rc != 0:
-            print("Befund: %s %s endete mit Exit %s" % (
-                "Hook" if probe["art"] == "hook" else "Probe", probe["name"], rc))
+        elif nicht_gelaufen:
+            print("Befund: %s %s lief nicht (Exit %s): nicht messbar" % (wort, probe["name"], rc))
+            code = 2
+        elif rc != erwartet:
+            print("Befund: %s %s endete mit Exit %s (erwartet %s)" % (wort, probe["name"], rc, erwartet))
             code = max(code, 1)
     if ergebnis:
         Path(ergebnis).write_text(json.dumps({"job": job, "proben": zeilen, "exit": code}, ensure_ascii=True,

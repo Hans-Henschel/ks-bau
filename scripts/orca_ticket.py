@@ -4482,12 +4482,16 @@ def fern_weg_zuweisung():
     """PowerShell-Zuweisung des geprueften Wertes von `KS_TICKET_WEG` fuer den Fern-Rechner (R2-Fund: dort ist kuenftig
     `ks-bau` die Vorgabe; ohne ausdrueckliche Weitergabe laeuft ein Fern-Ticket bei `alt` am Fern-Rechner als `ks-bau`).
     Der Wert kommt nur aus `ticket_weg()`, dem einzigen Leser der Umgebung (Test T7-5)."""
+    return "$env:KS_TICKET_WEG = '" + fern_weg_wert() + "'; "
+
+
+def fern_weg_wert():
+    """Der gepruefte Wert von `KS_TICKET_WEG` (nur aus `ticket_weg()`, Test T7-5), fuer jede Schreibweise der Zuweisung."""
     from ticket_sitzung import ticket_weg
     try:
-        weg = ticket_weg()
+        return ticket_weg()
     except SystemExit as exc:
         raise Abbruch(str(exc.code)) from exc
-    return "$env:KS_TICKET_WEG = '" + weg + "'; "
 
 
 def fern_beenden(naht, args, handgriffe=None):
@@ -4501,7 +4505,8 @@ def fern_beenden(naht, args, handgriffe=None):
     klon = klon_pfad(naht, umgebung)  # vor jeder Aenderung; bei Zweifel lauter Abbruch
     ort = ort_name(umgebung)
     ersatz = (f'Ersatz: am {ort} im Klon {klon} als Planer/Manager '
-              f'`python scripts/orca_ticket.py ende --ticket {nr}` mit demselben Hans-Wort '
+              f'`{fern_weg_zuweisung()}python scripts/orca_ticket.py ende --ticket {nr}` (PowerShell, mit dem '
+              'Schalter wie der Fern-Befehl) mit demselben Hans-Wort '
               'ausfuehren; zuvor Orca dort starten bzw. Verbindung pruefen')
     handle, ausgabe, ergebnis_text, fehler, fehlergrund, vorher = None, [], None, None, None, None
     fernzustand = None
@@ -4816,13 +4821,15 @@ def fern_ersatz(nr, sitzung, rolle=None, rechner=None, klon=None, starter_ticket
     rollen_arg = f" --rolle {rolle}" if rolle else ""
     ticket_arg = f" --starter-ticket {starter_ticket}" if starter_ticket else ""
     danach = f"danach `orca agent launch --environment {rechner} --surface chat ...` von Hand"
+    # Schalter wie im Fern-Befehl (R3-Fund: ohne ihn legte der Ersatz am Fern-Rechner ein Ticket nach dessen Vorgabe an).
+    # ssh: Windows-OpenSSH-Standard-Shell cmd.exe (`set X=v&& ...`, kein Leerzeichen vor `&&`); lokal angemeldet: PowerShell.
     if rechner in daten and "fern_zugang" in daten[rechner]:
         zugang = daten[rechner]["fern_zugang"]
-        return (f'Ersatz: ssh {zugang} "cd {klon} && python scripts/orca_ticket.py '
+        return (f'Ersatz: ssh {zugang} "set KS_TICKET_WEG={fern_weg_wert()}&& cd {klon} && python scripts/orca_ticket.py '
                 f'auf {nr} --starter orca_session_id:{sitzung} --ohne-start{rollen_arg}{ticket_arg}" '
                 f'und {danach}')
-    return (f'Ersatz: am Rechner {rechner} lokal angemeldet im Klon {klon} '
-            f'`python scripts/orca_ticket.py auf {nr} --starter orca_session_id:{sitzung} '
+    return (f'Ersatz: am Rechner {rechner} lokal angemeldet (PowerShell) im Klon {klon} '
+            f'`{fern_weg_zuweisung()}python scripts/orca_ticket.py auf {nr} --starter orca_session_id:{sitzung} '
             f'--ohne-start{rollen_arg}{ticket_arg}` ausfuehren und {danach}')
 
 

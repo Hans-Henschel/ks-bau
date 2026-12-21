@@ -7817,7 +7817,7 @@ def test_razer_klon_und_ssh_aus_rechner_daten_ohne_abfrage():
     assert ot.klon_pfad(naht, "razer") == RAZER_KLON_DATEN
     assert naht.aufrufe == []
     text = ot.fern_ersatz("9", "sess-1", None, "razer", RAZER_KLON_DATEN)
-    assert text == (f'Ersatz: ssh {RAZER_SSH_DATEN} "cd {RAZER_KLON_DATEN} && python scripts/orca_ticket.py '
+    assert text == (f'Ersatz: ssh {RAZER_SSH_DATEN} "set KS_TICKET_WEG={ot.fern_weg_wert()}&& cd {RAZER_KLON_DATEN} && python scripts/orca_ticket.py '
                     'auf 9 --starter orca_session_id:sess-1 --ohne-start" und danach '
                     '`orca agent launch --environment razer --surface chat ...` von Hand')   # GL-31: kein worker-start
 
@@ -7838,10 +7838,11 @@ def test_fern_ersatz_ssh_aus_daten(monkeypatch):
     """Faengt: ssh-Ziel (Benutzer@Host) wieder im Code. Ohne `fern_zugang` in den Daten kommt der Lokal-Text,
     mit `fern_zugang` genau dieses Ziel. Faengt nicht: ob der ssh-Zugang am echten Razer funktioniert."""
     monkeypatch.setattr(ot, "lade_rechner", lambda pfad=None: {"x": {"fern_zugang": "u@h"}})
-    assert 'Ersatz: ssh u@h "cd K && ' in ot.fern_ersatz("1", "s", None, "x", "K")
+    # R3: der Ersatz traegt den Schalter (cmd-Schreibweise); Einzelheiten: test_wksbau6_b7.py
+    assert 'Ersatz: ssh u@h "set KS_TICKET_WEG=%s&& cd K && ' % ot.fern_weg_wert() in ot.fern_ersatz("1", "s", None, "x", "K")
     monkeypatch.setattr(ot, "lade_rechner", lambda pfad=None: {"x": {}})
     text = ot.fern_ersatz("1", "s", None, "x", "K")
-    assert "ssh" not in text and "am Rechner x lokal angemeldet im Klon K" in text
+    assert "ssh" not in text and "am Rechner x lokal angemeldet (PowerShell) im Klon K" in text
     src = Path(ot.__file__).read_text(encoding="utf-8")
     assert "hansh@razer" not in src and "RAZER_KLON" not in src
 
