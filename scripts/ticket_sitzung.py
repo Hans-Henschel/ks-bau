@@ -139,7 +139,7 @@ import startkoordination
 import wartet_marke
 import wurzeln
 from sitzung_rolle import (ROLLE_MANAGER, ROLLE_PLANER, ROLLE_TICKET, ROLLEN, ROLLEN_DELEGATOR,
-                           rolle_aus_auftragstext)
+                           rolle_aus_auftragstext, rolle_veraltet_aus_auftragstext, veraltet_zeile)
 from start_hilfe import verborgen_kwargs
 
 # STANDARD_BASIS (Arbeitsordner-Dach) und STANDARD_ABLAGE (Ablage der Fremd-Projekte, ausserhalb jedes
@@ -320,18 +320,22 @@ FORM_SATZ = ("Schreibweise, Formbefunde der Prüfungen und ähnliche Formsachen 
 ERSTER_SCHRITT = ("Überblick lesen. Bei einer Initiative, neuen Fähigkeit oder grob formulierten Idee zuerst "
                   "Richtung und offene Fragen mit Hans klären, erst dann planen. Das entfällt bei Reparatur "
                   "mit klarem Ziel, bei einem Unter-Ticket eines geprüften Plans und bei einem Plan-Ticket "
-                  "mit abgenommener Ziel-Karte im Ticket-Text.")
+                  "mit abgenommener Ziel-Karte im Ticket-Text (Hans oder Review-Bot mit Beleg und "
+                  "vertretung=an zur Entstehungszeit; die geschuetzte Datei ist massgeblich).")
 # Pruef-Stufe (SYS-PRUEF-MASS-01, W1): Abschnitt `## Pruef-Stufe` in Auftrag.md; reiner Text, kein gh-Aufruf.
-# %s = Ticket-Nummer (zweimal). Werkzeug: scripts/pruef_stufe.py (allein pruefbar).
+# %s = Anlass-Teil, dann Ticket-Nummer (zweimal). Werkzeug: scripts/pruef_stufe.py (allein pruefbar).
+# W6: gemessene Titel-Marke; kein neuer gh-Aufruf und keine Ableitung aus Labels/Body.
+PRUEF_ANLASS_TITEL = re.compile(r"(?:^|[\s-])(?:PLAN|Plan):")
 PRUEF_STUFE_SATZ = (
     "Stufe beim Start vorschlagen (schreibt nichts): `python scripts/pruef_stufe.py vorschlagen "
-    "--rueckholbar ja|nein --reichweite kaum|initiative|uebergreifend --dateien-aus Auftrag.md`; "
+    "--rueckholbar ja|nein --reichweite kaum|initiative|uebergreifend%s --dateien-aus Auftrag.md`; "
     "festhalten mit `python scripts/pruef_stufe.py setzen %s --stufe <stufe> --grund \"<Grund>\"`. "
     "Die Start-Meldung nennt Stufe und Grund. Hochstufen jederzeit mit Grund-Zeile; herabsetzen nur "
     "Hans im eigenen Terminal (`python scripts/pruef_stufe.py herabsetzen %s --stufe <stufe> "
     "--grund \"<Grund>\"`) — dafür legt die Sitzung eine Handgriff-Zeile ab "
     "(`python scripts/halte_tafel.py handgriff`). Feste Halte lesen die Stufe nie; sie gelten in "
-    "jeder Stufe gleich."
+    "jeder Stufe gleich. Den Anlass (`--anlass ziel-karte|initiative|neue-faehigkeit|reparatur`) "
+    "ergänzt die Sitzung selbst, wenn das Ticket eine Initiative, Ziel-Karte oder neue Fähigkeit ist."
 )
 # Ziel und Weg (SYS-REGELN-RICHTUNG-01, W3, #4848): Abschnitt `## Ziel und Weg` in Auftrag.md; reiner Text,
 # kein gh-Aufruf, kein Platzhalter. Hinweis statt Pruefung: `landen` liest ihn nicht.
@@ -344,7 +348,7 @@ ZIEL_WEG_SATZ = (
     "automatisch Direktive“."
 )
 # Rolle des Ordners (W-WIEDEREINSTIEG-1 E1, Plan B6/Anhang): Abschnitt `## Rolle` in Auftrag.md, gesetzt von
-# `orca_ticket.py auf <nr> --rolle manager|planer|ticket (alt: chef, mini — weiter angenommen)`; Vorgabe
+# `orca_ticket.py auf <nr> --rolle manager|planer|ticket`; Vorgabe
 # `ticket`. `wieder` liest ihn, raet nie. Werte und Anfang-Tabelle: scripts/sitzung_rolle.py (E1d, #4834).
 ROLLE_ANFANG = {
     ROLLE_MANAGER: "Manager: Du führst alle Wurzel-Tickets als Delegator, delegierst nur und baust und planst nie selbst. "
@@ -375,6 +379,14 @@ def kurzname(titel):
     return t or "ticket"
 
 
+class GitHubAbfrageFehler(SystemExit):
+    """gh-Fehler mit optionalen HTTP-Headern fuer den Audit-Limitweg."""
+
+    def __init__(self, text, header):
+        super().__init__(text)
+        self.header = header
+
+
 def _gh(*args, zeit=None):
     """gh-Aufruf an der Systemgrenze (Netz): jeder Fehler endet laut, ohne Wiederholung oder Ersatzweg.
     `zeit` = Zeitgrenze in Sekunden; ohne Angabe gilt GH_ZEITLIMIT (nur `wieder --kurz` setzt sie, W-WIEDEREINSTIEG-1)."""
@@ -385,6 +397,9 @@ def _gh(*args, zeit=None):
              "Ticket unveraendert." if edit else
              "Werkstueck nicht angelegt." if args[0] == "repo" else "Nichts angelegt.")
     import welle_merge as wm                 # EINE gh-Naht (KS_GH_BIN), auch fuer Unterprozesse in Tests
+    antwort_header = {}
+    # gh api --include liefert Header auch bei HTTP-Fehlern. Nur der
+    # Audit-Leser fordert sie an; keine Aenderung anderer gh-Verbraucher.
     try:
         # Tickets fest an TICKET_REPO; PR/CI/repo folgen weiter dem Skript-Ordner.
         p = subprocess.run([*wm._gh_befehl(), *args], capture_output=True, text=True, encoding="utf-8",
@@ -394,9 +409,25 @@ def _gh(*args, zeit=None):
                  % (folge if edit else "Nichts angelegt."))
     except subprocess.TimeoutExpired:
         sys.exit("ABBRUCH: `gh %s` ohne Antwort nach %d s (Netz?). %s" % (" ".join(args[:2]), zeit, folge))
+    if "--include" in args:
+        def header_entnehmen(treffer):
+            antwort_header.clear()
+            for zeile in treffer.group(0).splitlines()[1:]:
+                if ":" in zeile:
+                    name, wert = zeile.split(":", 1)
+                    antwort_header[name.lower()] = wert.strip()
+            return ""
+        # Bei --slurp steht '[' vor dem ersten und Zeilenumbruch+Komma vor jedem
+        # weiteren HTTP-Kopf (echte Form: _runtime/b6_probe_inc.txt); nur die
+        # Koepfe entfernen, die JSON-Seitenliste unveraendert lassen.
+        # antwort_header behaelt die Koepfe der letzten Seite.
+        p.stdout = re.sub(r"(?m)(?:^|(?<=\A\[)|(?<=\n,))HTTP/\d[^\r\n]*\r?\n(?:[^\r\n]+\r?\n)*\r?\n",
+                          header_entnehmen, p.stdout)
     if p.returncode != 0:
-        sys.exit("ABBRUCH: `gh %s` fehlgeschlagen: %s %s"
-                 % (" ".join(args[:2]), (p.stderr or p.stdout).strip(), folge))
+        raise GitHubAbfrageFehler(
+            "ABBRUCH: `gh %s` fehlgeschlagen: %s %s"
+            % (" ".join(args[:2]), (p.stderr or p.stdout).strip(), folge),
+            antwort_header)
     return p.stdout
 
 
@@ -710,6 +741,14 @@ def _rolle_setzen(ordner, nr, rolle):
     datei.write_text(neu, encoding="utf-8")
 
 
+def _pruef_anlass(issue):
+    """Optionale Titel-Marke PLAN:/Plan: ergibt initiative, sonst keinen Anlass (W6)."""
+    titel = issue.get("title")
+    if titel is None:
+        return None
+    return "initiative" if PRUEF_ANLASS_TITEL.search(titel) else None
+
+
 def _auftrag_schreiben(ordner, issue, args):
     """Acht Felder (Ziel, Ziel und Weg, Kontext, Landen, Form-Routine, Pruef-Stufe, Rolle, erster Schritt), je mit
     Verweis aufs Ticket; der genannte `landen`-Befehl kommt aus `_befehl` (traegt die gewaehlte
@@ -724,7 +763,9 @@ def _auftrag_schreiben(ordner, issue, args):
     gewaehlt = getattr(args, "rolle", None)        # ohne Angabe (Nachhol-Weg): kein Abschnitt, keine geratene Rolle
     rolle = "" if gewaehlt is None else _rolle_block(gewaehlt, nr)
     # Statischer Text (kein gh): die Stufe wird beim Start vorgeschlagen und am Ticket festgehalten.
-    pruef_stufe = "## Prüf-Stufe\n%s\n(%s)\n\n" % (PRUEF_STUFE_SATZ % (nr, nr), verweis)
+    anlass = _pruef_anlass(issue)
+    anlass_teil = "" if anlass is None else " --anlass " + anlass
+    pruef_stufe = "## Prüf-Stufe\n%s\n(%s)\n\n" % (PRUEF_STUFE_SATZ % (anlass_teil, nr, nr), verweis)
     text = ("# Auftrag zu Ticket #%s: %s\n\n## Ziel\n%s\n\n(%s)\n\n## Ziel und Weg\n%s\n(%s)\n\n"
             "## Kontext\nTicket-Titel: %s\n"
             "Arbeitsordner ist ein Wegwerf-Ordner; gelandet wird per `%s`.\n%s\n(%s)\n\n"
@@ -868,13 +909,28 @@ def _werkstuecke(nr):
 # Wert: Praefixe/Komponenten/Dateinamen unten; Quelle: Messung 2026-11-13 an den 14 raeumbaren Ordnern und
 # docs/tech/LIESMICH_runtime.md "Wegwerf-Ort"; Konsequenz: ein ignorierter Pfad ausserhalb der Liste (z. B.
 # refs/locations/bild.png) blockiert das Raeumen, weil `worktree remove` ihn sonst mit loeschte.
+# Nachtrag #5153: genau fuenf Formen Kosten-/Zaehl-Telemetrie des Claude-Code-Plugins mtk: `.mtk/metrics/costs.jsonl`,
+# `.mtk/metrics/.costs.lock`, `.mtk/metrics/sessions/<id>.json`, `.mtk/sessions/<id>/telemetry.json`, `.claude/analytics.json`
+# (Schreiber: cost-tracker.sh, session_store.py, context-guard.sh). Wert + Quelle: Messung 2026-12-20 ueber 26 Ticket-Ordner
+# (analytics.json 22x, costs.jsonl/.costs.lock 26x, metrics/sessions/<id>.json 31x, sessions/<id>/telemetry.json 31x), nur diese
+# fuenf Formen kommen vor; kein Konsument im Repo; das Plugin liest sie nur fuer den Ordner, in dem es laeuft (session-cost.sh,
+# cost-tracker.sh) - mit dem geschlossenen Ordner endet dieser Nutzen. Konsequenz: Ordner mit nur dieser Telemetrie bleiben
+# nicht mehr stehen.
+# Bewusst nicht: `.mtk/workflows`, `.mtk/config-guard-allow`, `.mtk/sessions/*/compact-*.md` (Inhalt mit Wert); uebrige Dateien
+# unter `.mtk/metrics/` (z. B. enforcement-shadow.jsonl, .analytics-error), `.mtk/lessons/`, `.claude/observability/`
+# (in keinem Ordner gemessen; bleiben unbekannt).
 WEG_WEGWERF_PRAEFIXE = (wurzeln.RUNTIME_ORDNER, ".opencode/node_modules")
 WEG_WEGWERF_KOMPONENTEN = ("__pycache__", ".pytest_cache", ".ruff_cache")
 WEG_WEGWERF_DATEIEN = (".opencode/package.json", ".opencode/package-lock.json", ".opencode/.gitignore",
-                       "Auftrag.md", "Uebergabe.md")
+                       "Auftrag.md", "Uebergabe.md", ".claude/analytics.json",
+                       ".mtk/metrics/costs.jsonl", ".mtk/metrics/.costs.lock")
 WEG_WEGWERF_NAMEN = (".write.lock",)
 # Endungen: `.prev.md`/`.prev.json` = Laufzeit-Backup, kein Versions-Material, kein Konsument (.gitignore:140-150)
 WEG_WEGWERF_ENDUNGEN = (".prev.md", ".prev.json")
+# Eine Konstante, beide enge Muster, nur mit Sitzungs-Id in UUID-Form (8-4-4-4-12 Hex, klein; alle 62 gemessenen Faelle):
+# `.mtk/sessions/<uuid>/telemetry.json` und `.mtk/metrics/sessions/<uuid>.json` (Pfad vorher normalisiert, fullmatch).
+_UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+WEG_WEGWERF_MTK_TELEMETRIE = re.compile(r"\.mtk/(?:sessions/%s/telemetry\.json|metrics/sessions/%s\.json)" % (_UUID, _UUID))
 
 
 def _weg_ist_wegwerf(pfad):
@@ -883,7 +939,8 @@ def _weg_ist_wegwerf(pfad):
     return (any(p == x or p.startswith(x + "/") for x in WEG_WEGWERF_PRAEFIXE)
             or any(t in WEG_WEGWERF_KOMPONENTEN for t in teile)
             or p in WEG_WEGWERF_DATEIEN or teile[-1] in WEG_WEGWERF_NAMEN
-            or teile[-1].endswith(WEG_WEGWERF_ENDUNGEN))
+            or teile[-1].endswith(WEG_WEGWERF_ENDUNGEN)
+            or WEG_WEGWERF_MTK_TELEMETRIE.fullmatch(p) is not None)
 
 
 # --- landen -----------------------------------------------------------------
@@ -1598,17 +1655,17 @@ NO_GO_FUND = {"stimmte": "bestaetigt", "stimmte-nicht": "verworfen"}
 schreibt keinen Wert."""
 
 UEBERGABE = "Uebergabe.md"
-# Wert: 9 Pflicht-Abschnitte; Quelle: .github/pull_request_template.md (E2b, W1b-E1).
+# Wert: 10 Pflicht-Abschnitte; Quelle: .github/pull_request_template.md (#3236 E9.4).
 # Folge: jede fehlende oder leere Ueberschrift blockiert, keine Inhaltsbewertung.
 UEBERGABE_PFLICHT_ABSCHNITTE = (
     "Was und warum", "Abweichungen vom Plan", "Werkzeug-Funde",
     "Offen bei Hans + n\u00e4chste Schritte", "\u26a0 SCOPE-\u00c4NDERUNG",
-    "Modelle je Rolle", NO_GO_UEBERSCHRIFT, FOLGE_UEBERSCHRIFT,
+    "Modelle je Rolle", NO_GO_UEBERSCHRIFT, "Prüf-Funde", FOLGE_UEBERSCHRIFT,
     "Kontext-F\u00fcllstand",
 )
 # Wert: 1 bedingter Vorlage-Abschnitt; Quelle: .github/pull_request_template.md, Plan E-2 (W-HAERTE-A).
 # Folge: steht in der Vorlage, ist aber nur bei eigenen Papieren Pflicht (`_dauerwissen_pruefen`),
-# nicht Teil der festen 9; ein Test haelt Vorlage = 9 Pflicht + dieser Abschnitt.
+# nicht Teil der festen 10; ein Test haelt Vorlage = 10 Pflicht + dieser Abschnitt.
 UEBERGABE_BEDINGTE_ABSCHNITTE = ("Dauerwissen",)
 
 
@@ -1630,6 +1687,238 @@ def _abschnitte_zerlegen(text):
                 continue
             abschnitte[kopf].append(zeile)
     return abschnitte
+
+
+def _audit_kommentare_lesen(nr):
+    """Alle REST-Seiten, keine feste Kommentar-/Laufobergrenze (#3236).
+
+    Quelle der Schalter: https://cli.github.com/manual/gh_api (2026-12-19).
+    --paginate folgt bis zur letzten Seite; --slurp erhaelt deren Grenzen.
+    """
+    # Systemgrenze GitHub, nicht interner Ersatzweg. Werte/Quelle/Folge:
+    # 60 s Mindestpause, danach Faktor 2: GitHub REST-Doku, "Exceeding the
+    # rate limit" (Abruf 2026-12-19):
+    # https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+    # Kein erneutes
+    # Anfragen waehrend retry-after bzw. leerem Kontingent vor Header-Reset.
+    # Endgrenze: erster fehlgeschlagener Versuch NACH resources.core.reset,
+    # Router-Entscheid Runde 6; keine feste Versuchszahl und keine Modell-Uhr.
+    reset, pause, versuch = None, 60, 0
+    while True:
+        gestartet = time.time()
+        try:
+            seiten = json.loads(_gh(
+                "api", "repos/%s/issues/%s/comments" % (TICKET_REPO, nr),
+                "--paginate", "--slurp", "--include"))
+            break
+        except (ValueError, SystemExit) as exc:
+            text = str(exc).casefold()
+            limit = isinstance(exc, SystemExit) and any(w in text for w in (
+                "rate limit", "rate-limit", "abuse detection"))
+            if not limit:
+                raise pruef_zeilen.PruefZeilenFehler(
+                    "Audit-Kommentare nicht lesbar (kein Null-Fund-Ergebnis): %s" % exc) from exc
+            header = exc.header if isinstance(exc, GitHubAbfrageFehler) else {}
+            if reset is not None and gestartet > reset:
+                raise pruef_zeilen.PruefZeilenFehler(
+                    "Audit-Kommentare: Abfragelimit auch nach stuendlichem Reset "
+                    "(kein Null-Fund-Ergebnis): %s" % exc) from exc
+            if reset is None:
+                try:
+                    reset = float(json.loads(_gh("api", "rate_limit"))["resources"]["core"]["reset"])
+                    if reset <= gestartet:
+                        raise ValueError("core.reset liegt nicht in der Zukunft")
+                except (ValueError, KeyError, TypeError, SystemExit) as reset_fehler:
+                    raise pruef_zeilen.PruefZeilenFehler(
+                        "Audit-Abfragelimit: naechster Reset nicht lesbar: %s" % reset_fehler
+                    ) from reset_fehler
+            jetzt = time.time()
+            # Keine Kuerzung der exponentiellen Pause am Reset. 1 s nach
+            # Header-Reset: UTC-Sekundenaufloesung des Servers; Konsequenz:
+            # der Versuch liegt strikt hinter der Server-Grenze.
+            warten = pause
+            try:
+                if "retry-after" in header:
+                    warten = max(warten, float(header["retry-after"]))
+                if header.get("x-ratelimit-remaining") == "0" and "x-ratelimit-reset" in header:
+                    warten = max(warten, float(header["x-ratelimit-reset"]) + 1 - jetzt)
+            except ValueError as header_fehler:
+                raise pruef_zeilen.PruefZeilenFehler(
+                    "Audit-Abfragelimit: Server-Wartevorgabe unlesbar") from header_fehler
+            versuch += 1
+            print("Audit-Abfragelimit · Lebenszeichen · Wiederholung %d in %.1f s "
+                  "· Reset %.0f · %s" % (versuch, warten, reset, exc),
+                  file=sys.stderr, flush=True)
+            time.sleep(warten)
+            pause *= 2
+    if not isinstance(seiten, list) or not all(isinstance(s, list) for s in seiten):
+        raise pruef_zeilen.PruefZeilenFehler("Audit-Kommentarseiten nicht lesbar")
+    kommentare = [k for seite in seiten for k in seite]
+    if not _kommentare_lesbar(kommentare):
+        raise pruef_zeilen.PruefZeilenFehler("Audit-Kommentare nicht lesbar")
+    return kommentare
+
+
+def audit_inventar_sichern(nr, daten, urteile):
+    """Ein Kommentar ab erster Quelle; monotone Nachtraege, kein Neuversand.
+
+    Getrennt von pruefung_senden(): dessen Urteils-Doppelschutz bleibt unveraendert.
+    Resume liest das schon gesicherte Inventar derselben Laufkennung.
+    """
+    pruef_zeilen.audit_inventar_pruefen(daten, nr)
+    kommentare = _audit_kommentare_lesen(nr)
+    treffer = []
+    for k in kommentare:
+        alt = pruef_zeilen.audit_inventar_lesen(k["body"], nr)
+        if alt is not None and alt["lauf"] == daten["lauf"]:
+            treffer.append(k)
+    if len(treffer) > 1:
+        raise pruef_zeilen.PruefZeilenFehler("Audit: mehrere Kommentare derselben Laufkennung")
+    if treffer:
+        k = treffer[0]
+        body = pruef_zeilen.audit_inventar_ergaenzen(k["body"], daten)
+        alt = pruef_zeilen.lies_kommentar(k["body"])
+        neue_urteile = ["Prüfer: %s · Urteil: %s" % (
+            pruef_zeilen._einzeilig(n), pruef_zeilen._einzeilig(u)) for n, u in urteile]
+        if not set(alt["urteile"]).issubset(neue_urteile):
+            raise pruef_zeilen.PruefZeilenFehler("Audit: gesicherte Urteile entfernt/geaendert")
+        # Nur die Urteil-Zeilen ergaenzen; Antwort-/Fuellstand-Nachtraege erhalten.
+        zeilen = body.splitlines()
+        start = next(i for i, z in enumerate(zeilen) if z.startswith("Prüfer: "))
+        ende = start
+        while ende < len(zeilen) and zeilen[ende].startswith("Prüfer: "):
+            ende += 1
+        body = "\n".join(zeilen[:start] + neue_urteile + zeilen[ende:])
+        if body != k["body"]:
+            _gh_mit_datei(json.dumps({"body": body}, ensure_ascii=False), "--input",
+                          "api", "--method", "PATCH", PRUEF_KOMMENTAR_API % k["id"])
+        return str(k["id"])
+    text = pruef_zeilen.baue_kommentar(
+        station="audit", pruef_kennung=daten["lauf"], fingerabdruck=daten["fingerabdruck"],
+        plan_paare=daten["plan_paare"], urteile=urteile, fundstelle="; ".join(
+            q["bericht"] for q in daten["quellen"].values()),
+        einwaende=[], antwort=[pruef_zeilen.audit_inventar_text(daten)])
+    import absender_vormerkung
+    link = _gh_mit_datei(absender_vormerkung.mit_sitzungsmarke(text), "--body-file",
+                         "issue", "comment", str(nr))
+    kommentar_id = _kommentar_id(link)
+    if kommentar_id is None:
+        raise pruef_zeilen.PruefZeilenFehler("Audit-Inventar gesendet, Kommentar-ID fehlt")
+    return kommentar_id
+
+
+def _audit_eigener_patch(ordner, bereich):
+    """#3236: gleicher Code-/Test-Bereich fuer Aktualitaet und Auditfreiheit."""
+    def lesen(*args):
+        res = git(*args, cwd=str(ordner), check=False)
+        if res.returncode:
+            raise pruef_zeilen.PruefZeilenFehler(
+                "Audit-Patch nicht lesbar: " + res.stderr.strip())
+        return res.stdout
+
+    basis = lesen("merge-base", "origin/main", "HEAD").strip()
+    pfade = [*bereich, ":(exclude,icase)*.md"]
+    # 0 Kontextzeilen: Quelle eigener Ticket-Patch (#3236), Konsequenz keine
+    # fremden main-Zeilen im Abdruck; auch Git-Konfiguration aendert das nicht.
+    optionen = ("--binary", "--full-index", "--no-color", "--no-ext-diff",
+                "--no-textconv", "--no-renames", "--unified=0", "--inter-hunk-context=0")
+    # Im Normalfall genau der gepruefte Commit-Bereich. Ein schmutziger
+    # Arbeitsbaum wird dagegen als effektiver Gesamt-Patch ab Basis erfasst,
+    # damit git add/commit denselben Inhalt nicht kuenstlich altern lassen.
+    schmutzig = lesen("diff", "--name-only", "HEAD", "--", *pfade).strip()
+    ziel = basis if schmutzig else basis + "..HEAD"
+    diff = lesen("diff", *optionen, ziel, "--", *pfade)
+    dateien = lesen("ls-files", "--others", "--exclude-standard",
+                   "-z", "--", *pfade)
+    return diff, sorted(set(dateien.split("\0")) - {""})
+
+
+def _audit_baum(ordner, bereich):
+    """Eigener Ticket-Patch, ohne fremden main-Inhalt und Markdown-Nachtraege.
+
+    #3236: patch-id --verbatim erhaelt Python-Einrueckung und impliziert
+    stabile Dateireihenfolge (Git >= 2.39, git help patch-id / git-scm.com/docs/git-patch-id).
+    Ein sauberer Rebase bleibt gleich, geaenderte eigene Zeilen nicht.
+    Uncommittierte Aenderungen sind eingeschlossen; kontext() lehnt sie vor
+    dem Review ab. Nur Lesen, kein Index-Schreiben/Modell/Rebase.
+    """
+    import hashlib
+    diff, dateien = _audit_eigener_patch(ordner, bereich)
+    patch = subprocess.run(
+        ["git", "patch-id", "--verbatim"], cwd=str(ordner), input=diff,
+        capture_output=True, text=True, encoding="utf-8", check=False,
+        env=git_lesen.lese_umgebung(), timeout=15, **verborgen_kwargs())
+    # 15 s: technische Git-Systemgrenze wie audit_code_review._git, kein
+    # Modell-Limit; Ueberschreitung bricht laut ab, nie mit einem Ersatzwert.
+    if patch.returncode:
+        raise pruef_zeilen.PruefZeilenFehler(
+            "Audit patch-id fehlgeschlagen: " + patch.stderr.strip())
+    ids = [zeile.split()[0] for zeile in patch.stdout.splitlines()]
+    if len(ids) != (1 if diff else 0):
+        raise pruef_zeilen.PruefZeilenFehler("Audit patch-id: unerwartete Ausgabe")
+    baum = hashlib.sha256()
+    baum.update(pruef_zeilen.AUDIT_BAUM_VERTRAG.encode("ascii") + b"\0")
+    baum.update("\n".join(ids).encode("ascii") + b"\0")
+    for relativ in dateien:
+        if relativ.lower().endswith(".md"):
+            continue
+        pfad = Path(ordner) / relativ
+        try:
+            if pfad.is_symlink():
+                art = b"symlink"
+                inhalt = os.fsencode(os.readlink(pfad))
+            else:
+                art = b"datei"
+                inhalt = pfad.read_bytes()
+        except FileNotFoundError:
+            # ls-files --cached enthaelt auch inzwischen geloeschte Dateien.
+            continue
+        except OSError as exc:
+            raise pruef_zeilen.PruefZeilenFehler(
+                "Audit-Baum nicht lesbar (%s): %s" % (relativ, exc)) from exc
+        for teil in (relativ.encode("utf-8"), art, inhalt):
+            # Dezimale Laenge ist Rahmung, kein Groessenlimit.
+            baum.update(str(len(teil)).encode("ascii") + b":" + teil)
+    return baum.hexdigest()
+
+
+def _audit_funde_maengel(ordner, nr, uebergabe, kommentare):
+    """Form-Abgleich vor fetch/Rebase/PR; Wahrheit der Triage bleibt E24."""
+    if uebergabe is None:
+        # Datei fehlt/nicht lesbar: `_uebergabe_lesen` meldet das schon (Mangel "Uebergabe fehlt");
+        # ein zweiter Mangel aus demselben Grund zaehlte doppelt (Praxis-Lauf erwartet genau einen).
+        return []
+    abschnitte = _abschnitte_zerlegen(uebergabe)
+    if "Prüf-Funde" not in abschnitte:
+        return ["Prüf-Funde: Pflichtabschnitt fehlt"]
+    if len(re.findall(r"^##\s+Prüf-Funde\s*$", uebergabe or "", re.MULTILINE)) != 1:
+        return ["Prüf-Funde: Pflichtabschnitt doppelt"]
+    try:
+        maengel, inventare = pruef_zeilen.audit_fund_abgleich(
+            kommentare, nr, "\n".join(abschnitte["Prüf-Funde"]))
+        if not inventare:
+            # Der reine Kommentarparser kann den Ticket-Patch nicht kennen.
+            # Eine behauptete Papier-Ausnahme ist erst mit diesem Nachweis
+            # gueltig; Bereich identisch zum Aktualitaetsnachweis bei kontext().
+            from audit_code_review import QUELLBEREICH
+            diff, neu = _audit_eigener_patch(ordner, QUELLBEREICH)
+            if diff or neu:
+                maengel.append("Audit: Code-Bau ohne Audit-Inventar")
+        else:
+            letztes = inventare[-1]
+            if not letztes["abgeschlossen"]:
+                maengel.append("Audit: letzter gelieferter Lauf nicht abgeschlossen")
+            elif "code-review" not in letztes["quellen"]:
+                maengel.append("Audit: zweiter Bericht code-review fehlt")
+            elif letztes.get("baum_vertrag") != pruef_zeilen.AUDIT_BAUM_VERTRAG:
+                # Alte Inventare bleiben Fund-Historie, nicht Aktualitaetsbeleg.
+                maengel.append("Audit: Abdruckvertrag veraltet; neues Audit erforderlich (%s)" %
+                               pruef_zeilen.AUDIT_BAUM_VERTRAG)
+            elif _audit_baum(ordner, letztes["bereich"]) != letztes["baum"]:
+                maengel.append("Audit: Code-/Test-Baum seit der Prüfung geändert")
+        return maengel
+    except pruef_zeilen.PruefZeilenFehler as exc:
+        return ["Audit-Vertragsfehler: %s" % exc]
 
 
 _SCHLIESS_REFERENZ = re.compile(
@@ -3514,6 +3803,35 @@ def _ersatz_kommentare(auftraege):
             zustaende[datei] = wert
 
 
+def _landen_park_hinweis(ordner):
+    """R17 nur fuer geaenderte Bauplaene; kein Mangel und kein Landungs-Halt."""
+    try:
+        # Drei-Punkt-Bereich = Diff ab der Abzweig-Basis gegen origin/main (merge-base)
+        diff = git("-c", "core.quotePath=false", "diff", "--name-status",
+                   "--find-renames=100%", "--diff-filter=ACMR",
+                   "origin/main...HEAD", cwd=str(ordner), check=False)
+        if diff.returncode != 0:
+            raise ValueError("Abzweig-Basis oder Diff gegen origin/main nicht lesbar: %s"
+                             % diff.stderr.strip())
+        pfade = []
+        for zeile in diff.stdout.splitlines():
+            status, rel = zeile.split("\t", 1)
+            if status.startswith("R"):
+                continue
+            if rel.endswith(".md") and _bauplan_papier(rel):
+                pfade.append(rel)
+        if not pfade:
+            return []
+        from docwacht_bauplan_waechter import park_datum_hinweise
+        return park_datum_hinweise(pfade, root=str(ordner))
+    except Exception as exc:  # noqa: BLE001 -- E8: Git-/Dateisystemgrenze, Hinweis haelt nie
+        try:
+            grund = " ".join(str(exc).split())
+        except Exception:  # noqa: BLE001 -- auch Fehlertexte sind Teil der Systemgrenze
+            grund = type(exc).__name__
+        return [f"Park-Datum nicht geprüft: {grund} (ungemessen)"]
+
+
 def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
     """Eine Reihe: Formblock bis FORM_ENDE sammeln, dann Rebase und Vergleich.
     Probelauf: dieselben Formpruefungen und Vergleich, ohne Fetch/Rebase/Schreiben.
@@ -3565,6 +3883,9 @@ def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
         # `ks-tests` der Warteschlange (`ks-tests-pc.yml:567-640`), nicht in `ks-vortest`; hier startet `landen`
         # davon nichts mehr (Hans 2026-11-24 "landen prueft lokal nichts mehr vorab").
         yield from _papiere_form(ordner, nr, stand, nur_pruefen)
+        for zeile in _landen_park_hinweis(ordner):
+            # Pfade/Fehlertexte koennen Zeichen ausserhalb der Windows-Konsole tragen.
+            print(zeile.encode("cp1252", "backslashreplace").decode("cp1252"))
 
     yield from formblock()
     # E5 (#2224): offene Marken (Router-Urteil / Fuellstand) sind ein gesammelter Mangel (Exit 2).
@@ -3580,6 +3901,13 @@ def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
     for marken_mangel in _offene_marken_maengel(steuer, ordner, plan_namen, stand.get("kommentare"), nr):
         print(marken_mangel, file=sys.stderr)    # auch im Probelauf auf stderr; der leere Eintrag zaehlt als Mangel
         yield ""
+    # #3236 E9.4: auch --nur-pruefen liest alle Seiten. Nie Modellaufrufe.
+    try:
+        audit_kommentare = _audit_kommentare_lesen(nr)
+    except pruef_zeilen.PruefZeilenFehler as exc:
+        yield "Audit-Vertragsfehler: %s" % exc
+    else:
+        yield from _audit_funde_maengel(ordner, nr, uebergabe, audit_kommentare)
     yield FORM_ENDE
 
     # W1b-E1: die zwei Uebergabe-Abschnitte nach erfolgreicher Formpruefung lesen; hier
@@ -3894,6 +4222,12 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, **kw):
             return "tot", grund
         return ende, grund
 
+    # SYS-FIXDIENST-01 E1 (#4768): Kern-Schalter-Pruefung am Eingang der Landung, VOR
+    # `pr_landen` (das unveraendert bleibt, W-ABBAU-3): kein `_current_branch`, kein `status`,
+    # kein Fetch, kein Push bei gesetztem/unbestimmbarem Schalter.
+    schalter = wm._haupt_kern_schalter(hauptordner)
+    if schalter:
+        return wm.PrLandung("BLOCKED", schalter)
     wm._pr_einreihen = einreihen_nach_vortest
     wm._warteschlange_abwarten = beobachtung_merken
     try:
@@ -4933,6 +5267,22 @@ def _angebote_orca_zustand(eltern, angebote, spur=None):
     return neu, fehler
 
 
+def cmd_luecke(args):
+    """Nur lesend (#5107): Anker und Luecke des Tickets fuer die Gegenprobe des Schliessen-Angebots. Gibt Anker-Urteil,
+    ungeklaerte Kommentare mit URL und Vorlagen fuer `Geklärt:`/`Erledigt:` aus (gleiche Funktion wie die Gegenprobe),
+    die die Sitzung in den FERTIG-Bericht uebernimmt. Ein gh-Lesen, schreibt nichts. Exit 2 bei Lesefehler."""
+    try:
+        ticket = _lage_gh_json("issue", "view", str(args.nr), "--json", GEGENPROBE_FELDER)
+        zeilen = schliessen_gegenprobe.luecke_vorlagen(ticket, datetime.date.today())
+    except (SystemExit, ValueError) as exc:
+        grund = str(exc.code if isinstance(exc, SystemExit) else exc)
+        print("ABBRUCH: luecke #%s nicht lesbar: %s" % (args.nr, re.sub(r"^ABBRUCH:\s*", "", grund)), file=sys.stderr)
+        return 2
+    for zeile in zeilen:
+        print(zeile)
+    return 0
+
+
 def cmd_lage(args):
     """Liest nur: `gh issue list|view`, `gh repo view`, `gh api graphql` (PRs der Tickets). Erst dann wird ausgegeben -
     ein Fehler (Exit 2) hinterlaesst nie eine Teil-Ausgabe, die vollstaendig aussaehe.
@@ -5059,12 +5409,22 @@ def _wieder_git(wo, *args):
 
 def _rolle_lesen(wurzel):
     """Rolle aus dem Abschnitt `## Rolle` der Auftragsdatei: 'manager'|'planer'|'ticket' oder None (nicht
-    eingetragen); alte Anfaenge (Chef:, Mini:) werden mitgelesen. Es wird nie eine Rolle geraten."""
+    eingetragen). Es wird nie eine Rolle geraten."""
     try:
         text = (wurzel / AUFTRAG).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
     return rolle_aus_auftragstext(text)
+
+
+def _rolle_veraltet(wurzel):
+    """Gemeinsame Meldezeile statt Nachtrag-Hinweis fuer eine veraltete Rollen-Zeile."""
+    datei = wurzel / AUFTRAG
+    try:
+        alt = rolle_veraltet_aus_auftragstext(datei.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+    return veraltet_zeile(*alt, datei) if alt else None
 
 
 def _wieder_ticket_lesen(nr, kurz):
@@ -5505,11 +5865,12 @@ def _wieder_text(args, cwd):
     wurzel = Path(oben) if oben else Path(cwd)
     rolle = _rolle_lesen(wurzel)
     name = dict(zip(ROLLEN, (n[1] for n in ROLLE_ANFANG_NAME))).get(rolle)
+    veraltet = _rolle_veraltet(wurzel) if name is None else None
     zeilen = ["Wieder: ticket-%s · %s"
-              % (nr, "Rolle dieses Ordners: " + name if name else "Rolle nicht eingetragen")]
-    if name is None:
+              % (nr, "Rolle dieses Ordners: " + name if name else veraltet or "Rolle nicht eingetragen")]
+    if name is None and not veraltet:
         zeilen.append("Rolle nachtragen: python scripts/orca_ticket.py auf %s --rolle manager|planer|ticket "
-                      "(alt: chef, mini — weiter angenommen) (aus einer Manager- oder Planer-Sitzung in Orca; "
+                      "(aus einer Manager- oder Planer-Sitzung in Orca; "
                       "startet eine Sitzung, wenn im Ordner keine laeuft)" % nr)
     tafel = _tafel_lesen_parallel(args.kurz)          # laeuft neben dem Ticket-Abruf: Netzzeit bleibt bei einem Limit
     daten, grund = _wieder_ticket_lesen(nr, args.kurz)
@@ -5666,6 +6027,10 @@ def main(argv=None):
                          "jeder Stand einmal; schreibt nur die Merk-Datei unter _runtime/")
     sp.add_argument("--worktrees-dir", help="Basisordner der Ticket-Ordner (nur fuer --angebote: Abraeum-Pruefung)")
     sp.set_defaults(fn=cmd_lage)
+    sp = sub.add_parser("luecke", help="nur lesend: Anker und Luecke fuer die Schliessen-Gegenprobe, mit Vorlagen "
+                        "fuer `Geklärt:`/`Erledigt:` im FERTIG-Bericht")
+    sp.add_argument("nr", help="Issue-Nummer")
+    sp.set_defaults(fn=cmd_luecke)
     sp = sub.add_parser("wieder", help="nur lesend: Rolle, Stand, Kommentare und Ordner-Stand fuer den "
                         "Wiedereinstieg; immer Exit 0")
     sp.add_argument("--kurz", action="store_true",

@@ -37,6 +37,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     # davon — sie darf nur nicht an einem unbekannten Argument sterben, sonst
     # scheitert die Absturzprobe aus einem Grund, den sie gar nicht misst.
     parser.add_argument("--bau-modell", dest="bau_modell", default=None)
+    # #3236 E9.3: Graph uebergibt den Audit-Vertrag auch an die Prozessattrappe.
+    # Diese prueft Absturz/Persistenz, nicht Audit; unbekannte Optionen bleiben Fehler.
+    parser.add_argument("--audit-workspace-root")
+    parser.add_argument("--audit-ticket")
+    parser.add_argument("--audit-plan-doc", action="append")
+    parser.add_argument("--audit-lauf")
     parser.add_argument(
         "--started-marker",
         required=False,

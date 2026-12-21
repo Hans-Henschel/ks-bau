@@ -1,0 +1,992 @@
+"""E1/E2: echte Ordner/Sperren/Prozesse; Versand ausschliesslich Test-Naht.
+
+V1-Abweichung: Prozessende, ruhende Aufrufe und Prozessketten sind das Testziel.
+V3: Nur Test-Takt 0.2 s / Puls 0.08 s (Takt-Zyklustest 0.4/0.2 s) statt 5/300 s,
+damit dieselbe Lebenszeichen- und Taktformel ohne minutenlangen Test beobachtbar
+ist. Kein Produkt-Timer; die echten Konstanten 5 s / 300 s pinnt
+test_produktwerte_takt_und_lebenszeichen.
+V5: Nachbardatei/Lastprobe bleibt dem Delegator; Auftrag erlaubt nur diese Datei.
+Vorab gefangene Fehler T1-T16: siehe TESTLISTE; kein vorhandener Bauplatz-Test.
+Runde 3: Bereinigung durch einen weiter Wartenden hielt die "frei"-Zeile bis
+zum Verlassen der Warteschleife zurueck (spaeter-Liste); erwartet wird die Zeile
+im selben Takt. Langsamer Erstversand beim Anstellen darf die Uebernahme im
+naechsten Takt nicht verhindern.
+Suchbeleg: grep -rl bauplatz tests/ -> test_graph_stufe1_e4_invarianten.py,
+test_graph_teile_beispiele.py (Graph-Bauplatz, keine Sitzungs-Platz-Sperre).
+Nachbesserung Pruefrunde 1: erzwungener Eingriff gegen einen Warteplatz bleibt
+im Protokoll und zaehlt in auswerten; eine eigene Belegung vor einer aktiven
+mess-Spitze ist Exit 2 statt eines unendlichen Selbst-Staus.
+Merge-Queue PR #5092: Ursache des Wacklers war nicht der Versand-Beginn (die
+Test-Versandfunktion schreibt die Zeile erst nach der Barriere, die Fertig-Marke
+jetzt zusaetzlich danach), sondern ein ungesperrter Lese-Handle des Tests auf
+zustand.json waehrend os.replace des Produkts (Windows WinError 5 -> Exit 1).
+Der Test liest zustand.json jetzt unter derselben kurzen Ordner-Sperre wie das
+Produkt und wartet die Fertig-Marke des Anstell-Versands ab, bevor das Netz
+blockiert.
+"""
+import json
+import os
+import statistics
+import subprocess
+import sys
+import time
+from itertools import pairwise
+from pathlib import Path
+
+import psutil
+import pytest
+from filelock import FileLock
+from start_hilfe import verborgen_kwargs
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "bauplatz.py"
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter='Echte Prozess-Lebensdauer, FIFO und prozessuebergreifende FileLock-Sperre',
+    zustaendig='Ticket #4833',
+)
+TESTLISTE = {
+    "T1": "Ausschluss und gedrosselte Lebenszeichen",
+    "T2": "toter Sitzungs-Halter wird frei",
+    "T3": "FIFO B C D",
+    "T4": "Exit 3 und persistente Nummer",
+    "T5": "mess gegen bau/gui und Vorrang",
+    "T6": "Exit 4 und Ereignis statt zweitem Eintrag",
+    "T7": "ohne Agent-Kette Exit 2",
+    "T8": "JSON zeigt Halter und Wartende",
+    "T9": "fremde Tot-Freigabe mit Aufrufer",
+    "T10": "Versandfehler laut im Aufruf und gezaehlt, Sperre bleibt",
+    "T11": "kaputte Ablage fail-closed",
+    "T12": "Warteplatz gehoert der Sitzung (Uebergabe an lebende Sitzung, tote faellt weg)",
+    "T13": "PID mit falscher Startzeit ist tot",
+    "T14": "zwei Helfer derselben obersten Sitzung",
+    "T15": "lebender fremder Halter geschuetzt, Zwang mit Grund",
+    "T16": "Wochen/Intervalle/Exit4/Zwang/seit/offene Intervalle",
+    "T17": "Beispiel 14: Uebergabe an ruhenden Wartenden, C wartet, B Exit 4",
+}
+# Jeder Aufruf bleibt ein echter Python-Unterprozess. Nur der Bildname an der
+# OS-Grenze wird fuer die echten langlebigen Python-Sitzungen als Agent benannt;
+# Elternkette, PID, create_time, FileLock und Ordner bleiben echt.
+RUNNER = r'''
+import json, os, subprocess, sys, time
+# T14: echter Zwischen-Helfer als tieferer Agent; der aeussere Agent muss gewinnen.
+if '__nested__' in json.loads(sys.argv[2]):
+    names = json.loads(sys.argv[2])
+    del names['__nested__']
+    names[str(os.getpid())] = 'codex.exe'
+    command = [sys.executable, '-c', sys.argv[5], sys.argv[1], json.dumps(names),
+               sys.argv[3], sys.argv[4], sys.argv[5]]
+    sys.exit(subprocess.run(command, stdin=subprocess.DEVNULL, timeout=15).returncode)
+sys.path.insert(0, sys.argv[1])
+import bauplatz as b
+import psutil
+names = json.loads(sys.argv[2])
+original = psutil.Process.name
+psutil.Process.name = lambda p: names.get(str(p.pid), original(p))
+# Lebensdauer-Proben nutzen den echten externen Sitzungs-Prozess; T7/T14
+# treiben dagegen die echte Elternsuche (inklusive oberstem Agenten).
+if len(names) == 1:
+    session_pid = int(next(iter(names)))
+    b._sitzung = lambda: b._ident(session_pid)
+b.WARTETAKT_S = .2
+b.LEBENSZEICHEN_S = .08
+original_output = b._ausgabe
+def output(text, *, fehler=False):
+    if str(text).startswith('Lebenszeichen:'):
+        print('PULS-MONO:' + str(time.monotonic()), file=sys.stderr, flush=True)
+    original_output(text, fehler=fehler)
+b._ausgabe = output
+sent = []
+def send(nr, text):
+    if sys.argv[3] == 'fail':
+        raise OSError('simulierter Netzausfall')
+    if (b.ordner().parent / 'netz-block').exists():
+        (b.ordner().parent / 'netz-begonnen').touch()
+        # Barriere statt Stoppuhr: nur der Test gibt die Netzantwort frei.
+        while not (b.ordner().parent / 'netz-frei').exists():
+            time.sleep(.01)
+    with open(sys.argv[3], 'a', encoding='utf-8') as f:
+        f.write(json.dumps({'nr': nr, 'text': text}) + '\n')
+    # Fertig-Marke: der Send-Aufruf ist durch (nicht nur begonnen); die Zeile
+    # selbst entsteht erst nach der netz-block-Barriere.
+    with open(b.ordner().parent / 'versand-fertig.jsonl', 'a', encoding='utf-8') as f:
+        f.write(json.dumps({'nr': nr, 'text': text}) + '\n')
+b._kommentar_senden = send
+sys.exit(b.main(json.loads(sys.argv[4])))
+'''
+
+
+def _lesen_text(path, *, fehlt_ok=False):
+    # Audit Runde 1 (Rand): das Produkt tauscht zustand.json und ereignisse.jsonl
+    # per os.replace aus; ein ungesperrter Leser trifft unter Windows auf
+    # PermissionError. Kurz wiederholen statt zu flaken (kein Abschwaechen:
+    # der Inhalt selbst wird unveraendert geprueft).
+    ende = time.monotonic() + 2
+    while True:
+        try:
+            return path.read_text(encoding='utf-8')
+        except FileNotFoundError:
+            if fehlt_ok:
+                return None
+            raise
+        except PermissionError:
+            if time.monotonic() > ende:
+                raise
+            time.sleep(.005)
+
+
+def until(fn, message):
+    # 10 s Test-Deckel (H2/H6), kein Ablauf-Timer fuer Belegungen.
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        value = fn()
+        if value:
+            return value
+        time.sleep(.01)
+    pytest.fail(message)
+
+
+class Welt:
+    def __init__(self, path):
+        self.path = path
+        self.store = path / 'ablage'
+        self.sent = path / 'versand.jsonl'
+        self.processes = []
+
+    def session(self):
+        p = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'],
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, **verborgen_kwargs())
+        self.processes.append(p)  # Popen haelt den Prozessgriff bis zum Teardown.
+        return p
+
+    def start(self, session, *args, ticket=4567, send='ok', names=None, runner=None):
+        env = dict(os.environ, KS_BAUPLATZ_TEST_DIR=str(self.store))
+        if names is None:
+            names = {str(session.pid): 'claude.exe'} if session else {}
+        argv = list(args) + ['--ticket', str(ticket)]
+        p = subprocess.Popen([sys.executable, '-c', runner or RUNNER,
+                              str(ROOT / 'scripts'), json.dumps(names),
+                              str(self.sent) if send == 'ok' else send,
+                              json.dumps(argv), runner or RUNNER],
+                             cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, encoding='utf-8', **verborgen_kwargs())
+        self.processes.append(p)
+        return p
+
+    def run(self, session, *args, **kw):
+        p = self.start(session, *args, **kw)
+        out, err = p.communicate(timeout=15)
+        return p.returncode, out, err
+
+    def show(self):
+        rc, out, err = self.run(None, 'zeigen', '--json')
+        assert rc == 0, (out, err)
+        return json.loads(out)
+
+    def sent_lines(self):
+        text = _lesen_text(self.sent, fehlt_ok=True)
+        if text is None:
+            return []
+        return [json.loads(x)['text'] for x in text.splitlines()]
+
+    def fertig_lines(self):
+        text = _lesen_text(self.path / 'versand-fertig.jsonl', fehlt_ok=True)
+        if text is None:
+            return []
+        return [json.loads(x)['text'] for x in text.splitlines()]
+
+    def zustand(self):
+        # Windows: ein offener Lese-Handle auf zustand.json verweigert dem
+        # Produkt os.replace (WinError 5, Exit 1). Wie das Produkt unter der
+        # kurzen Ordner-Sperre lesen.
+        if not self.store.exists():
+            return None
+        with FileLock(str(self.store / 'kurz.lock')):
+            text = _lesen_text(self.store / 'zustand.json', fehlt_ok=True)
+        if text is None:
+            return None
+        return json.loads(text)
+
+    def events(self):
+        text = _lesen_text(self.store / 'ereignisse.jsonl', fehlt_ok=True)
+        if text is None:
+            return []
+        return [json.loads(x) for x in text.splitlines()]
+
+    def queue(self, count):
+        return until(lambda: (s if len(s['bau']['wartende']) == count else None)
+                     if (s := self.show()) else None,
+                     'Warte-Reihe nicht erreicht')
+
+    def stop(self, p):
+        p.kill()
+        p.wait(timeout=10)
+        assert p.poll() is not None
+
+    def close(self):
+        (self.path / 'netz-frei').touch()
+        for p in reversed(self.processes):
+            if p.poll() is None:
+                p.kill()
+            p.communicate(timeout=10)
+
+
+@pytest.fixture
+def w(tmp_path):
+    world = Welt(tmp_path)
+    try:
+        yield world
+    finally:
+        world.close()
+
+
+def acquired(p):
+    out, err = p.communicate(timeout=15)
+    assert p.returncode == 0, (out, err)
+    return out, err
+
+
+def test_T1(w):
+    a, b = w.session(), w.session()
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    waiter = w.start(b, 'belegen', 'bau', ticket=4505)
+    w.queue(1)
+    assert waiter.poll() is None
+    # Diese Wartezeit IST das Gepruefte: Pulse werden ueber 0.25 s gedrosselt.
+    time.sleep(.25)
+    assert waiter.poll() is None
+    assert w.run(a, 'freigeben', 'bau')[0] == 0
+    _, err = acquired(waiter)
+    pulses = [x for x in err.splitlines() if 'Lebenszeichen' in x]
+    # V7-Begruendung: feste Zahl 5 unterstellte konstante Python-Startzeit;
+    # stattdessen staerker den tatsaechlichen Mindestabstand jedes Pulses pruefen.
+    stamps = [float(x.split(':', 1)[1]) for x in err.splitlines() if x.startswith('PULS-MONO:')]
+    assert len(pulses) == len(stamps) and len(pulses) >= 1, err
+    assert all(b - a >= .08 for a, b in pairwise(stamps)), err
+    assert all('Platz' in x for x in pulses)
+    assert w.show()['bau']['halter']['ticket'] == 4505
+    # Wartende senden "wartet" genau einmal beim Anstellen, nie im Takt.
+    assert sum(' Stelle bau wartet ' in t for t in w.sent_lines()) == 1, w.sent_lines()
+
+
+def test_T2(w):
+    # V3-Begruendung: verkuerzter Takt 0.2 s statt 5 s, weil dieselbe
+    # Taktformel laeuft und test_wartetakt_zyklus_start_zu_start die
+    # Start-zu-Start-Zusage misst; test_produktwerte_takt_und_lebenszeichen
+    # pinnt die echten Produktwerte 5 s / 300 s.
+    a, b = w.session(), w.session()
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    waiter = w.start(b, 'belegen', 'bau')
+    w.queue(1)
+    start = time.monotonic()
+    if os.name == 'nt':
+        # Verlangter echter Windows-Abschusspfad, kein Ersatz durch kill().
+        result = subprocess.run(['taskkill', '/F', '/PID', str(a.pid)],
+                                check=False, stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=10, **verborgen_kwargs())
+        assert result.returncode == 0, result.stderr
+        a.wait(timeout=10)
+    else:
+        w.stop(a)  # POSIX-Abnahme ergaenzt, ersetzt nicht den Windows-Pfad.
+    acquired(waiter)
+    assert time.monotonic() - start < 5
+    assert any(e['ereignis'] == 'tot-frei' for e in w.events())
+    assert 'Sitzung beendet' in w.sent.read_text(encoding='utf-8')
+    assert any(' Stelle bau belegt ' in t for t in w.sent_lines())
+
+
+def test_T3(w):
+    a = w.session()
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    waiting = []
+    for i in range(3):
+        s = w.session()
+        waiting.append((s, w.start(s, 'belegen', 'bau', ticket=4500+i)))
+        w.queue(i+1)
+    assert w.run(a, 'freigeben', 'bau')[0] == 0
+    for i, (s, p) in enumerate(waiting):
+        acquired(p)
+        assert all(q.poll() is None for _, q in waiting[i+1:])
+        assert w.run(s, 'freigeben', 'bau')[0] == 0
+    assert [e['ticket'] for e in w.events() if e['ereignis'] == 'belegt'] == [4567, 4500, 4501, 4502]
+
+
+def test_T4(w):
+    a, b = w.session(), w.session()
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    rc, out, _ = w.run(b, 'belegen', 'bau', '--nicht-warten', ticket=4505)
+    assert rc == 3 and 'Halter' in out and 'Platz' in out
+    nr = w.show()['bau']['wartende'][0]['nr']
+    assert w.run(b, 'belegen', 'bau', '--nicht-warten', ticket=4505)[0] == 3
+    assert w.show()['bau']['wartende'][0]['nr'] == nr
+    assert len([e for e in w.events() if e['ereignis'] == 'wartet']) == 1
+    assert w.run(a, 'freigeben', 'bau')[0] == 0
+    # E1b: der Warteplatz gehoert der lebenden Sitzung; die Freigabe uebergibt
+    # B den Platz mit derselben Nummer. Ein spaeterer neuer belegen-Aufruf ist
+    # Exit 4 (Beispiel 6/13/14), nicht noch einmal Erfolg.
+    view = w.show()['bau']
+    assert view['halter']['ticket'] == 4505 and view['halter']['nr'] == nr
+    assert view['wartende'] == []
+    rc, out, _ = w.run(b, 'belegen', 'bau', ticket=4505)
+    assert rc == 4 and 'schon von dieser Sitzung belegt' in out
+
+
+def test_T5(w):
+    a, gui, m, b = [w.session() for _ in range(4)]
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    assert w.run(gui, 'belegen', 'gui')[0] == 0
+    mp = w.start(m, 'belegen', 'mess')
+    until(lambda: w.show()['mess']['wartende'], 'mess fehlt')
+    bp = w.start(b, 'belegen', 'bau')
+    w.queue(1)
+    assert w.run(a, 'freigeben', 'bau')[0] == 0
+    assert mp.poll() is None and bp.poll() is None
+    assert w.run(gui, 'freigeben', 'gui')[0] == 0
+    acquired(mp)
+    assert bp.poll() is None
+    assert w.run(gui, 'belegen', 'gui', '--nicht-warten')[0] == 3
+    assert w.run(m, 'freigeben', 'mess')[0] == 0
+    acquired(bp)
+    # E1b: auch der ruhende gui-Wartende (Sitzung lebt) erhaelt die freie Stelle.
+    assert w.show()['gui']['halter']['halter']['pid'] == gui.pid
+    rc, out, _ = w.run(gui, 'belegen', 'gui')
+    assert rc == 4 and 'schon von dieser Sitzung belegt' in out
+
+
+def test_T6(w):
+    a = w.session()
+    assert w.run(a, 'belegen', 'bau', '--paket', 'P1')[0] == 0
+    rc, out, _ = w.run(a, 'belegen', 'bau')
+    assert rc == 4 and 'schon von dieser Sitzung belegt' in out
+    assert 'P1' in out
+    assert not w.show()['bau']['wartende']
+    assert len([e for e in w.events() if e['ereignis'] == 'schon-belegt']) == 1
+
+
+def test_T7(w):
+    # Alle echten Vorfahren an der Namensgrenze neutralisieren: unabhaengig vom Harness.
+    names = {str(p.pid): 'python' for p in psutil.Process().parents() + [psutil.Process()]}
+    rc, out, err = w.run(None, 'belegen', 'bau', names=names)
+    assert rc == 2 and 'kein Sitzungs-Prozess gefunden' in out + err
+    assert w.show()['bau']['halter'] is None
+
+
+def test_T8(w):
+    a, b = w.session(), w.session()
+    assert w.run(a, 'belegen', 'bau', '--paket', 'P')[0] == 0
+    assert w.run(b, 'belegen', 'bau', '--nicht-warten', ticket=4505)[0] == 3
+    s = w.show()['bau']
+    assert s['halter']['ticket'] == 4567 and s['halter']['paket'] == 'P'
+    assert s['halter']['halter']['pid'] == a.pid
+    assert s['halter']['alter_s'] >= 0 and s['halter']['lebt'] is True
+    assert s['wartende'][0]['ticket'] == 4505 and s['wartende'][0]['nr'] > 0
+
+
+def test_T9(w):
+    a, planner = w.session(), w.session()
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    w.stop(a)
+    assert w.run(planner, 'freigeben', 'bau', '--fuer', '4567', ticket=1358)[0] == 0
+    e = next(e for e in w.events() if e['ereignis'] == 'fremd-frei')
+    assert e['aufrufer_ticket'] == 1358 and e['grund'] == 'Halter tot'
+    assert w.show()['bau']['halter'] is None
+    assert any('frei (Halter tot)' in t for t in w.sent_lines())
+
+
+def test_T10(w):
+    a, b = w.session(), w.session()
+    rc, out, err = w.run(a, 'belegen', 'bau', send='fail')
+    assert rc == 0 and 'belegt' in out
+    # Beispiel 10: laute Meldung im ausloesenden Aufruf, Fehler gezaehlt.
+    assert 'Zeile an #1358 nicht geschrieben' in err
+    assert not w.sent.exists()
+    assert w.run(b, 'belegen', 'bau', '--nicht-warten')[0] == 3
+    assert w.show()['bau']['halter']['halter']['pid'] == a.pid
+    errors = [json.loads(x) for x in (w.store / 'fehler.jsonl').read_text().splitlines()]
+    assert len(errors) == 1 and errors[0]['ereignis'] == 'versand-fehler'
+
+
+def test_T11(w):
+    a = w.session()
+    w.store.mkdir()
+    (w.store / 'zustand.json').write_text('unlesbares JSON', encoding='utf-8')
+    rc, _, err = w.run(a, 'belegen', 'bau')
+    assert rc == 1 and 'Ablage' in err
+    assert (w.store / 'zustand.json').read_text() == 'unlesbares JSON'
+    assert not w.sent.exists()
+
+
+def test_zustand_fehlt_trotz_protokoll_fail_closed(w):
+    # Fehler: fehlendes zustand.json wurde als leere Ablage neu angelegt und
+    # das vorhandene Ereignis-Protokoll still ueberschrieben.
+    w.store.mkdir()
+    log = w.store / 'ereignisse.jsonl'
+    log.write_text('{"alt": 1}\n', encoding='utf-8')
+    a = w.session()
+    rc, _, err = w.run(a, 'belegen', 'bau')
+    assert rc == 1 and 'zustand.json fehlt' in err
+    assert log.read_text(encoding='utf-8') == '{"alt": 1}\n'
+    assert not (w.store / 'zustand.json').exists()
+    assert not w.sent.exists()
+
+
+def test_T12(w):
+    # E1b (Befund 184): Warteplatz gehoert der Sitzung, nicht dem Warte-Aufruf.
+    # Wartender B mit beendetem Aufruf und lebender Sitzung erhaelt bei A's
+    # Freigabe den Platz vor dem spaeter anfragenden C; Ereignis uebergeben,
+    # Zeile belegt (#B). Ein Wartender mit toter Sitzung faellt weg.
+    a, dead, b, c = [w.session() for _ in range(4)]
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    assert w.run(dead, 'belegen', 'bau', '--nicht-warten', ticket=4504)[0] == 3
+    waiter = w.start(b, 'belegen', 'bau', ticket=4505)
+    w.queue(2)
+    nr_b = next(e['nr'] for e in w.show()['bau']['wartende'] if e['ticket'] == 4505)
+    w.stop(dead)
+    w.stop(waiter)
+    s = until(lambda: next((e for e in w.show()['bau']['wartende']
+                            if e['ticket'] == 4505 and e['aktiv']), None),
+              'Warteplatz der lebenden Sitzung nicht aktiv')
+    assert s['nr'] == nr_b
+    assert not any(e['ticket'] == 4504 for e in w.show()['bau']['wartende'])
+    e = next(e for e in w.events() if e['ereignis'] == 'warte-ende')
+    assert e['ticket'] == 4504 and e['grund'] == 'Sitzung beendet'
+    assert w.run(a, 'freigeben', 'bau')[0] == 0
+    view = w.show()['bau']
+    assert view['halter']['ticket'] == 4505 and view['halter']['nr'] == nr_b
+    assert view['halter']['halter']['pid'] == b.pid
+    assert view['wartende'] == []
+    handed = next(e for e in w.events()
+                  if e['ereignis'] == 'belegt' and e.get('uebergeben'))
+    assert handed['ticket'] == 4505 and handed['halter']['pid'] == b.pid
+    assert any(' Stelle bau belegt (#4505)' in t for t in w.sent_lines())
+    assert w.run(c, 'belegen', 'bau', '--nicht-warten', ticket=4506)[0] == 3
+    view = w.show()['bau']
+    assert view['halter']['ticket'] == 4505 and view['wartende'][0]['ticket'] == 4506
+    assert view['wartende'][0]['nr'] > nr_b
+    # Laeuft der Warte-Aufruf noch, endet er bei der Uebergabe mit Exit 0
+    # (kein Exit 4); Exit 4 gilt nur fuer einen spaeteren, neuen Aufruf.
+    p, q = w.session(), w.session()
+    assert w.run(p, 'belegen', 'gui')[0] == 0
+    running = w.start(q, 'belegen', 'gui', ticket=4510)
+    until(lambda: any(e['ticket'] == 4510 for e in w.show()['gui']['wartende']),
+          'gui-Wartender fehlt')
+    assert w.run(p, 'freigeben', 'gui')[0] == 0
+    out, err = running.communicate(timeout=10)
+    assert running.returncode == 0, (out, err)
+    assert 'belegt gui' in out
+    assert not any(e['ereignis'] == 'schon-belegt' and e['ticket'] == 4510
+                   for e in w.events())
+    assert w.show()['gui']['halter']['ticket'] == 4510
+
+
+def test_T13(w):
+    a, b = w.session(), w.session()
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    path = w.store / 'zustand.json'
+    state = json.loads(path.read_text())
+    state['eintraege'][0]['halter']['start'] -= 100
+    path.write_text(json.dumps(state), encoding='utf-8')
+    assert w.run(b, 'belegen', 'bau')[0] == 0
+    assert any(e['ereignis'] == 'tot-frei' for e in w.events())
+
+
+def test_T14(w):
+    # Helfer sind echte Kinder dieser Test-Sitzung; ein tieferer Agent darf
+    # nicht gewinnen. Namen der echten Kette werden allein am OS-Rand gesetzt.
+    names = {str(p.pid): 'python' for p in psutil.Process().parents()}
+    names[str(os.getpid())] = 'opencode.exe'
+    names['__nested__'] = True
+    assert w.run(None, 'belegen', 'bau', names=names)[0] == 0
+    rc, out, _ = w.run(None, 'belegen', 'bau', names=names)
+    assert rc == 4 and 'schon von dieser Sitzung belegt' in out
+    assert w.show()['bau']['halter']['halter']['pid'] == os.getpid()
+    assert not w.show()['bau']['wartende']
+    assert any(e['ereignis'] == 'schon-belegt' for e in w.events())
+
+
+def test_T15(w):
+    a, planner = w.session(), w.session()
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    rc, out, _ = w.run(planner, 'freigeben', 'bau', '--fuer', '4567', ticket=1358)
+    assert rc == 5 and 'Halter lebt (Sitzung' in out
+    assert w.show()['bau']['halter']['halter']['pid'] == a.pid
+    assert w.run(planner, 'freigeben', 'bau', '--fuer', '4567', '--erzwingen', ticket=1358)[0] == 2
+    assert w.run(planner, 'freigeben', 'bau', '--fuer', '4567', '--erzwingen', '--grund', 'bewusst', ticket=1358)[0] == 0
+    e = next(e for e in w.events() if e['ereignis'] == 'erzwungen')
+    assert e['grund'] == 'bewusst' and e['halter_lebte'] is True and e['aufrufer_ticket'] == 1358
+    assert 'frei (erzwungen: bewusst)' in w.sent.read_text(encoding='utf-8')
+    assert w.show()['bau']['halter'] is None
+
+
+@pytest.mark.parametrize(('held', 'requested'),
+                         [('bau', 'mess'), ('gui', 'mess'), ('mess', 'bau'), ('mess', 'gui')])
+def test_eigene_inkompatible_belegung_wartet_nicht_auf_sich_selbst(w, held, requested):
+    # Fehler: mess/bau/gui der eigenen Sitzung warten unendlich aufeinander.
+    a = w.session()
+    assert w.run(a, 'belegen', held)[0] == 0
+    rc, out, _ = w.run(a, 'belegen', requested)
+    assert rc == 2 and 'eigene Belegung' in out
+    view = w.show()
+    assert view[held]['halter']['halter']['pid'] == a.pid
+    assert view[requested]['halter'] is None and not view[requested]['wartende']
+
+
+def test_langsamer_versand_verzoegert_uebernahme_nicht(w):
+    # Fehler: Netzhaenger verzoegert die Uebernahme; Zustand muss vor der Zeile
+    # festgeschrieben sein, die Zeile selbst bleibt synchron (Beispiel 10).
+    a, b = w.session(), w.session()
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    waiter = w.start(b, 'belegen', 'bau')
+    w.queue(1)
+    # Warte-Zeile ist synchron durch, bevor das Netz blockiert: B ist in der
+    # Warteschleife, nicht mehr im Anstellen-Versand.
+    until(lambda: any(' Stelle bau wartet ' in t for t in w.sent_lines()),
+          'wartet-Zeile nicht gesendet')
+    # Versand-ENDE abwarten (Fertig-Marke der Test-Versandfunktion), bevor das
+    # Netz blockiert; die Zeile allein belegt nur, dass sie geschrieben ist.
+    until(lambda: any(' Stelle bau wartet ' in t for t in w.fertig_lines()),
+          'wartet-Versand nicht beendet')
+    (w.path / 'netz-block').touch()
+    w.stop(a)
+    # Zustand unter der kurzen Ordner-Sperre lesen: zeigen wuerde beim
+    # Bereinigen selbst eine Zeile senden wollen und am Netzblocker haengen
+    # (synchroner Versand); ungesperrt droht Windows WinError 5 auf os.replace.
+    def uebernahme():
+        state = w.zustand()
+        if state is None:
+            return None
+        return next((e for e in state['eintraege']
+                     if e['zustand'] == 'belegt' and e['halter']['pid'] == b.pid), None)
+    until(uebernahme, 'Uebernahme nicht festgeschrieben')
+    assert (w.path / 'netz-begonnen').exists()
+    assert waiter.poll() is None  # haengt im synchronen Versand nach dem Commit
+    (w.path / 'netz-frei').touch()
+    out, err = waiter.communicate(timeout=10)
+    assert waiter.returncode == 0, (out, err)
+    texts = w.sent_lines()
+    assert any('Sitzung beendet' in t for t in texts) and any(' Stelle bau belegt ' in t for t in texts)
+
+
+def test_eigener_warteplatz_freigeben_ohne_frei_zeile(w):
+    # Fehler: Freigabe eines eigenen Warteplatzes schrieb eine falsche
+    # "frei"-Zeile an #1358, obwohl die Stelle weiter belegt ist.
+    a, b = w.session(), w.session()
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    waiter = w.start(b, 'belegen', 'bau')
+    w.queue(1)
+    w.stop(waiter)
+    before = w.sent_lines()
+    assert any(' Stelle bau wartet ' in t for t in before)
+    rc, out, _ = w.run(b, 'freigeben', 'bau')
+    assert rc == 0 and 'Warteplatz freigegeben' in out
+    e = next(e for e in w.events() if e['ereignis'] == 'warte-ende')
+    assert e['grund'] == 'freigegeben'
+    assert w.sent_lines() == before
+    assert w.show()['bau']['halter']['halter']['pid'] == a.pid
+    assert not w.show()['bau']['wartende']
+
+
+@pytest.mark.parametrize('operation', ['belegen', 'freigeben'])
+def test_protokollfehler_nach_commit_exit_folgt_sperrzustand(w, operation):
+    # Fehler: Protokoll-Schreibfehler nach Zustands-Commit meldete Exit 1,
+    # obwohl der Platz gehalten bzw. freigegeben war.
+    a = w.session()
+    if operation == 'freigeben':
+        assert w.run(a, 'belegen', 'bau')[0] == 0
+    runner = RUNNER.replace('sent = []', '''
+original_replace = b.os.replace
+def replace(src, dst):
+    if str(dst).endswith('ereignisse.jsonl'):
+        raise OSError('Protokoll absichtlich gestoert')
+    return original_replace(src, dst)
+b.os.replace = replace
+sent = []''')
+    env = dict(os.environ, KS_BAUPLATZ_TEST_DIR=str(w.store))
+    p = subprocess.run([sys.executable, '-c', runner, str(ROOT / 'scripts'),
+                        json.dumps({str(a.pid): 'claude.exe'}), str(w.sent),
+                        json.dumps([operation, 'bau', '--ticket', '4567']), runner],
+                       check=False, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=15, **verborgen_kwargs())
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    assert 'Ereignis-Protokoll nicht geschrieben' in p.stderr
+    errors = [json.loads(x) for x in (w.store / 'fehler.jsonl').read_text().splitlines()]
+    assert any(e['ereignis'] == 'protokoll-fehler' for e in errors)
+    if operation == 'belegen':
+        assert w.show()['bau']['halter']['halter']['pid'] == a.pid
+    else:
+        assert w.show()['bau']['halter'] is None
+
+
+@pytest.mark.parametrize('tot', [True, False])
+def test_fremdfreigabe_bevorzugt_halter_vor_ruhendem_ticket(w, tot):
+    # Fehler: --fuer waehlt alten Warteplatz statt spaeterem Halter desselben Tickets.
+    holder, dormant, planner = [w.session() for _ in range(3)]
+    assert w.run(holder, 'belegen', 'bau')[0] == 0
+    assert w.run(dormant, 'belegen', 'bau', '--nicht-warten')[0] == 3
+    if tot:
+        w.stop(holder)
+        assert w.run(planner, 'freigeben', 'bau', '--fuer', '4567', ticket=1358)[0] == 0
+        kind = 'fremd-frei'
+    else:
+        rc, out, _ = w.run(planner, 'freigeben', 'bau', '--fuer', '4567', ticket=1358)
+        assert rc == 5 and str(holder.pid) in out
+        assert w.show()['bau']['halter']['halter']['pid'] == holder.pid
+        assert w.run(planner, 'freigeben', 'bau', '--fuer', '4567', '--erzwingen',
+                     '--grund', 'bewusst', ticket=1358)[0] == 0
+        kind = 'erzwungen'
+    event = next(e for e in w.events() if e['ereignis'] == kind)
+    assert event['halter']['pid'] == holder.pid
+    # E1b: der freigewordene Platz geht an den aeltesten Wartenden mit lebender
+    # Sitzung (dormant), nicht an einen spaeteren Aufruf.
+    assert w.show()['bau']['halter']['halter']['pid'] == dormant.pid
+
+
+@pytest.mark.parametrize('operation', ['belegen', 'freigeben'])
+def test_ereignis_nicht_vor_zustandscommit(w, operation):
+    # Fehler: os.replace scheitert, aber das Log behauptet Belegung/Freigabe.
+    a = w.session()
+    if operation == 'freigeben':
+        assert w.run(a, 'belegen', 'bau')[0] == 0
+    path = w.store / 'zustand.json'
+    log = w.store / 'ereignisse.jsonl'
+    before_state = path.read_bytes() if path.exists() else None
+    before_log = log.read_text() if log.exists() else ''
+    before_sent = w.sent.read_text() if w.sent.exists() else ''
+    runner = RUNNER.replace('sent = []', '''
+original_replace = b.os.replace
+def replace(src, dst):
+    if str(dst).endswith('zustand.json'):
+        raise OSError('Commit absichtlich gestoert')
+    return original_replace(src, dst)
+b.os.replace = replace
+sent = []''')
+    env = dict(os.environ, KS_BAUPLATZ_TEST_DIR=str(w.store))
+    p = subprocess.run([sys.executable, '-c', runner, str(ROOT / 'scripts'),
+                        json.dumps({str(a.pid): 'claude.exe'}), str(w.sent),
+                        json.dumps([operation, 'bau', '--ticket', '4567']), runner],
+                       check=False, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=15, **verborgen_kwargs())
+    assert p.returncode == 1, (p.stdout, p.stderr)
+    assert (log.read_text() if log.exists() else '') == before_log
+    assert (path.read_bytes() if path.exists() else None) == before_state
+    assert (w.sent.read_text() if w.sent.exists() else '') == before_sent
+
+
+def test_abbruch_nach_commit_stellt_protokoll_wieder_her(w):
+    # Fehler: Zustand ist schon ersetzt, JSONL fehlt nach Prozessabbruch.
+    # Die Zeile ging mit dem Abbruch vor dem synchronen Versand verloren;
+    # keine Doppelzeile, keine Doppelzaehlung (dokumentierte Grenze).
+    a = w.session()
+    runner = RUNNER.replace('sent = []', '''
+original_replace = b.os.replace
+def replace(src, dst):
+    original_replace(src, dst)
+    if str(dst).endswith('zustand.json'):
+        os._exit(91)
+b.os.replace = replace
+sent = []''')
+    p = subprocess.run([sys.executable, '-c', runner, str(ROOT / 'scripts'),
+                        json.dumps({str(a.pid): 'claude.exe'}), str(w.sent),
+                        json.dumps(['belegen', 'bau', '--ticket', '4567']), runner],
+                       check=False, cwd=ROOT, env=dict(os.environ, KS_BAUPLATZ_TEST_DIR=str(w.store)),
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+                       **verborgen_kwargs())
+    assert p.returncode == 91
+    assert not w.sent.exists()
+    assert w.show()['bau']['halter']['halter']['pid'] == a.pid
+    assert [e['ereignis'] for e in w.events()] == ['belegt']
+    assert not w.sent.exists()
+    assert len(w.events()) == 1
+
+
+def test_gleichzeitiger_start_auf_leerem_platz(w):
+    # Fehler: zwei leere Zustandslesungen ohne gemeinsamen atomaren Einlass.
+    # Beide echte Aufrufe warten an derselben Start-Barriere, kein sleep-Start.
+    a, b = w.session(), w.session()
+    gate = w.path / 'start-frei'
+    runner = RUNNER.replace('sys.exit(b.main(json.loads(sys.argv[4])))', '''
+if json.loads(sys.argv[4])[0] != '_versand':
+    (b.ordner().parent / ('bereit-' + str(os.getpid()))).touch()
+    while not (b.ordner().parent / 'start-frei').exists():
+        time.sleep(.01)
+sys.exit(b.main(json.loads(sys.argv[4])))''')
+    processes = []
+    for session in (a, b):
+        p = subprocess.Popen([sys.executable, '-c', runner, str(ROOT / 'scripts'),
+                              json.dumps({str(session.pid): 'claude.exe'}), str(w.sent),
+                              json.dumps(['belegen', 'bau', '--nicht-warten', '--ticket', '4567']), runner],
+                             cwd=ROOT, env=dict(os.environ, KS_BAUPLATZ_TEST_DIR=str(w.store)),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             **verborgen_kwargs())
+        w.processes.append(p)
+        processes.append(p)
+    until(lambda: len(list(w.path.glob('bereit-*'))) == 2, 'Start-Barriere nicht erreicht')
+    gate.touch()
+    for p in processes:
+        p.communicate(timeout=15)
+    assert sorted(p.returncode for p in processes) == [0, 3]
+    view = w.show()['bau']
+    assert view['halter'] is not None and len(view['wartende']) == 1
+    assert len([e for e in w.events() if e['ereignis'] == 'belegt']) == 1
+
+
+def test_produktwerte_takt_und_lebenszeichen():
+    # Die verkuerzten Test-Takte ersetzen nicht die echten Produktwerte.
+    p = subprocess.run([sys.executable, '-c',
+                        ('import sys; sys.path.insert(0, sys.argv[1]); import bauplatz as b; '
+                         'print(b.WARTETAKT_S, b.LEBENSZEICHEN_S)'),
+                        str(ROOT / 'scripts')],
+                       check=False, cwd=ROOT, capture_output=True, text=True, timeout=15,
+                       **verborgen_kwargs())
+    assert p.returncode == 0, p.stderr
+    assert p.stdout.split() == ['5.0', '300.0']
+
+
+def test_wartetakt_zyklus_start_zu_start(w):
+    # V3-Begruendung: verkuerzter Takt 0.4 s statt 5 s, weil im Produkt dieselbe
+    # Formel rest = WARTETAKT_S - Verarbeitung laeuft; 0.2 s Verarbeitung macht
+    # den Unterschied zwischen vollem Schlaf (0.6+ s) und Taktgrenze (0.4 s)
+    # messbar, ohne 5-s-Zyklen abzuwarten.
+    a, b = w.session(), w.session()
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    runner = RUNNER.replace('b.WARTETAKT_S = .2', 'b.WARTETAKT_S = .4')
+    runner = runner.replace('sys.exit(b.main(json.loads(sys.argv[4])))', r'''
+import contextlib
+original_einlass = b._einlass
+def delayed_einlass(entries, own):
+    time.sleep(.2)
+    return original_einlass(entries, own)
+b._einlass = delayed_einlass
+original_transaktion = b._transaktion
+@contextlib.contextmanager
+def timed_transaktion(*args, **kwargs):
+    with open(b.ordner().parent / 'zyklus.log', 'a', encoding='utf-8') as f:
+        f.write(str(time.monotonic()) + '\n')
+    with original_transaktion(*args, **kwargs) as state:
+        yield state
+b._transaktion = timed_transaktion
+sys.exit(b.main(json.loads(sys.argv[4])))''')
+
+    def cycles():
+        p = w.path / 'zyklus.log'
+        return len(p.read_text(encoding='utf-8').splitlines()) if p.exists() else 0
+
+    waiter = w.start(b, 'belegen', 'bau', runner=runner)
+    until(lambda: cycles() >= 6, 'Wartetakt-Zyklen nicht beobachtet')
+    w.stop(a)
+    acquired(waiter)
+    stamps = [float(x) for x in (w.path / 'zyklus.log').read_text(encoding='utf-8').splitlines()]
+    diffs = [b - a for a, b in pairwise(stamps)]
+    # Median statt Maximum: eine einzelne Betriebssystem-Pause soll die
+    # Zusage "Takt Start-zu-Start" nicht schein-rot machen; voller Schlaf
+    # (Takt + Verarbeitung) laege in allen Zyklen ueber der Schwelle.
+    assert len(diffs) >= 4, stamps
+    assert statistics.median(diffs) <= .5, diffs
+
+
+def test_T17(w):
+    # Beispiel 14: A haelt bau, B wartet, B's Warte-Aufruf endet, B's Sitzung
+    # lebt; A gibt frei, danach fragt C an. B erhaelt den Platz (Zeile belegt
+    # (#B), zeigen Halter B), C wartet hinter B, B's naechstes belegen Exit 4.
+    a, b, c = [w.session() for _ in range(3)]
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    waiter = w.start(b, 'belegen', 'bau', ticket=4505)
+    nr_b = w.queue(1)['bau']['wartende'][0]['nr']
+    w.stop(waiter)
+    assert w.run(a, 'freigeben', 'bau')[0] == 0
+    view = w.show()['bau']
+    assert view['halter']['ticket'] == 4505 and view['halter']['nr'] == nr_b
+    assert view['halter']['halter']['pid'] == b.pid and view['wartende'] == []
+    event = next(e for e in w.events()
+                 if e['ereignis'] == 'belegt' and e.get('uebergeben'))
+    assert event['ticket'] == 4505 and event['halter']['pid'] == b.pid
+    assert any(' Stelle bau belegt (#4505)' in t for t in w.sent_lines())
+    cp = w.start(c, 'belegen', 'bau', ticket=4506)
+    until(lambda: any(e['ticket'] == 4506 for e in w.show()['bau']['wartende']),
+          'C wartet nicht hinter B')
+    assert cp.poll() is None
+    view = w.show()['bau']
+    assert view['halter']['ticket'] == 4505
+    assert view['wartende'][0]['ticket'] == 4506 and view['wartende'][0]['nr'] > nr_b
+    rc, out, _ = w.run(b, 'belegen', 'bau', ticket=4505)
+    assert rc == 4 and 'schon von dieser Sitzung belegt' in out
+    assert w.show()['bau']['halter']['ticket'] == 4505
+    assert len(w.show()['bau']['wartende']) == 1
+
+
+def test_T16(w):
+    w.store.mkdir()
+    events = []
+
+    def ev(day, kind, nr, **kw):
+        events.append(dict(zeit=f'2026-12-{day}', ereignis=kind, stelle='bau',
+                           rechner='testrechner', nr=nr, **kw))
+
+    ev('07T10:00:00+00:00', 'belegt', 1)
+    ev('07T11:00:00+00:00', 'belegt', 2)
+    ev('07T12:00:00+00:00', 'frei', 1)
+    ev('07T13:00:00+00:00', 'erzwungen', 2, halter_lebte=True)
+    ev('07T14:00:00+00:00', 'schon-belegt', 2)
+    ev('08T10:00:00+00:00', 'belegt', 3)
+    ev('08T11:00:00+00:00', 'erzwungen', 3, halter_lebte=False)
+    ev('14T10:00:00+00:00', 'belegt', 4)
+    ev('14T11:00:00+00:00', 'frei', 4)
+    ev('14T12:00:00+00:00', 'belegt', 5)  # offen bis jetzt
+    log = w.store / 'ereignisse.jsonl'
+    log.write_text(''.join(json.dumps(e)+'\n' for e in events), encoding='utf-8')
+    rc, out, err = w.run(None, 'auswerten', '--seit', '2026-12-07', '--json')
+    assert rc == 0, err
+    rows = json.loads(out)
+    week = {r['woche']: r for r in rows}
+    assert week['2026-W50']['ueberlappungen'] == 1
+    assert week['2026-W51']['ueberlappungen'] == 0
+    assert week['2026-W50']['exit4'] == 1
+    assert week['2026-W50']['erzwungen'] == 2
+    assert week['2026-W50']['doppelbelegungen'] == 2
+    assert week['2026-W51']['doppelbelegungen'] == 0
+    rc, out, _ = w.run(None, 'auswerten', '--seit', '2026-12-14', '--json')
+    assert rc == 0 and all(r['woche'] >= '2026-W51' for r in json.loads(out))
+    # Ein vor --seit begonnenes, noch offenes Intervall bleibt wirksam.
+    ev('14T13:00:00+00:00', 'belegt', 6)
+    log.write_text(''.join(json.dumps(e)+'\n' for e in events), encoding='utf-8')
+    rc, out, _ = w.run(None, 'auswerten', '--seit', '2026-12-15', '--json')
+    assert rc == 0 and any(r['ueberlappungen'] == 1 for r in json.loads(out))
+    assert w.run(None, 'auswerten', '--seit', 'kein-datum')[0] == 2
+    log.write_text('kaputt', encoding='utf-8')
+    assert w.run(None, 'auswerten', '--seit', '2026-12-07')[0] == 1
+
+
+def test_bereinigung_durch_weiteren_wartenden_sendet_frei_im_selben_takt(w):
+    # Audit Runde 3 (pi/Einwand 2): ein weiter Wartender bereinigt einen toten
+    # Halter einer anderen Stelle; dessen "frei"-Zeile muss im selben Takt
+    # raus, nicht erst beim Verlassen der Warteschleife (alte spaeter-Liste).
+    # Begruendung verkuerzter Takt 0.2 s: dieselbe Taktformel, s. test_T2.
+    a, d, c = [w.session() for _ in range(3)]
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    assert w.run(d, 'belegen', 'gui')[0] == 0
+    waiter = w.start(c, 'belegen', 'bau')
+    w.queue(1)
+    until(lambda: any(' Stelle bau wartet ' in t for t in w.sent_lines()),
+          'wartet-Zeile nicht gesendet')
+    w.stop(d)
+    # Kein zeigen dazwischen: die Zeile muss aus dem Wartetakt selbst kommen.
+    until(lambda: any(' Stelle gui frei (Sitzung beendet)' in t for t in w.sent_lines()),
+          'frei-Zeile der Bereinigung nicht im selben Takt gesendet')
+    assert waiter.poll() is None
+    assert w.show()['gui']['halter'] is None
+    assert w.show()['bau']['halter']['halter']['pid'] == a.pid
+    assert w.run(a, 'freigeben', 'bau')[0] == 0
+    acquired(waiter)
+
+
+def test_langsamer_erstversand_wartet_uebernahme_im_naechsten_takt(w):
+    # Audit Runde 3 (pi/Einwand 1): der "wartet"-Versand des ersten Takts ist
+    # synchron, aber der Zustand ist vorher festgeschrieben. Haengt das Netz
+    # beim Anstellen und endet der Halter waehrenddessen, geht die Uebernahme
+    # nicht verloren: nach der Netzantwort uebernimmt der naechste Takt
+    # (Begruendung verkuerzter Takt 0.2 s, wie in test_T2).
+    a, b = w.session(), w.session()
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    (w.path / 'netz-block').touch()
+    waiter = w.start(b, 'belegen', 'bau')
+    until(lambda: (w.path / 'netz-begonnen').exists(), 'Erstversand nicht begonnen')
+
+    def stand():
+        state = w.zustand()
+        if state is None:
+            return None
+        entries = state['eintraege']
+        a_entry = next((e for e in entries if e['halter']['pid'] == a.pid), None)
+        b_entry = next((e for e in entries if e['halter']['pid'] == b.pid), None)
+        return a_entry, b_entry
+
+    def wartet_stand():
+        s = stand()
+        if (s and s[0] and s[0]['zustand'] == 'belegt'
+                and s[1] and s[1]['zustand'] == 'wartet'):
+            return s
+        return None
+
+    def uebernommen():
+        s = stand()
+        if s and s[0] is None and s[1] and s[1]['zustand'] == 'belegt':
+            return s
+        return None
+
+    # Zustand VOR der Netzantwort festgeschrieben: A haelt, B wartet.
+    until(wartet_stand, 'Zustand nicht vor der Netzantwort festgeschrieben')
+    assert waiter.poll() is None
+    w.stop(a)
+    # Waehrend der blockierte Erstversand laeuft, gibt es keine Uebernahme.
+    assert stand()[0]['halter']['pid'] == a.pid and stand()[0]['zustand'] == 'belegt'
+    (w.path / 'netz-frei').touch()
+    start = time.monotonic()
+    until(uebernommen, 'Uebernahme im naechsten Takt fehlt')
+    assert time.monotonic() - start < 2
+    out, err = waiter.communicate(timeout=10)
+    assert waiter.returncode == 0, (out, err)
+    texts = w.sent_lines()
+    # "wartet" genau einmal beim Anstellen, nie im Takt.
+    assert sum(' Stelle bau wartet ' in t for t in texts) == 1, texts
+    assert any(' Stelle bau frei (Sitzung beendet)' in t for t in texts)
+    assert any(' Stelle bau belegt ' in t for t in texts)
+
+
+def test_nicht_warten_exit_steht_vor_dem_versand(w):
+    # Audit Runde 3: bei --nicht-warten steht der Exit-Entscheid (3) vor dem
+    # Versand fest; ein Versandfehler wird laut gemeldet und gezaehlt, aendert
+    # den Exit-Code nicht.
+    a, b = w.session(), w.session()
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    rc, out, err = w.run(b, 'belegen', 'bau', '--nicht-warten', ticket=4505, send='fail')
+    assert rc == 3 and 'Halter' in out and 'Platz' in out
+    assert 'Zeile an #1358 nicht geschrieben' in err
+    assert w.show()['bau']['wartende'][0]['ticket'] == 4505
+    errors = [json.loads(x) for x in
+              _lesen_text(w.store / 'fehler.jsonl').splitlines()]
+    assert any(e['ereignis'] == 'versand-fehler' for e in errors)
+
+
+def test_erzwungener_eingriff_gegen_warteplatz_bleibt_im_protokoll(w):
+    # Einwand Pruefrunde 1 (claude): freigeben --fuer --erzwingen --grund gegen
+    # einen nur wartenden, lebenden Eintrag verlor Aufrufer-Ticket, "erzwungen"
+    # und den Grund im Protokoll und wurde in auswerten nicht gezaehlt.
+    a, c, planner = [w.session() for _ in range(3)]
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    assert w.run(c, 'belegen', 'bau', '--nicht-warten', ticket=4505)[0] == 3
+    rc, out, err = w.run(planner, 'freigeben', 'bau', '--fuer', '4505', '--erzwingen',
+                         '--grund', 'bewusst', ticket=1358)
+    assert rc == 0, (out, err)
+    e = next(e for e in w.events() if e['ereignis'] == 'erzwungen')
+    assert e['aufrufer_ticket'] == 1358 and e['grund'] == 'bewusst'
+    assert e['halter_lebte'] is True and e['von_warteplatz'] is True
+    assert not w.show()['bau']['wartende']
+    assert w.show()['bau']['halter']['halter']['pid'] == a.pid
+    # Der Warteplatz war kein Halter: keine falsche "frei"-Zeile, keine
+    # Doppelbelegung, aber der bewusste Eingriff ist gezaehlt.
+    assert not any(' Stelle bau frei' in t for t in w.sent_lines())
+    rc, out, err = w.run(None, 'auswerten', '--seit', '2000-01-01', '--json')
+    assert rc == 0, err
+    rows = json.loads(out)
+    assert sum(r['erzwungen'] for r in rows) == 1
+    assert sum(r['doppelbelegungen'] for r in rows) == 0
+
+
+def test_halterin_bekommt_kein_zweites_belegen_im_selbststau_mit_mess_vorwart(w):
+    # Einwand Pruefrunde 1 (claude): haelt eine Sitzung bau und wartet eine
+    # fremde Sitzung vorne auf mess, wartete ein weiteres belegen gui derselben
+    # Sitzung endlos auf sich selbst (mess wartet auf ihr bau).
+    a, m = w.session(), w.session()
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    mp = w.start(m, 'belegen', 'mess', ticket=4505)
+    until(lambda: w.show()['mess']['wartende'], 'mess wartet nicht')
+    p = w.start(a, 'belegen', 'gui')
+    out, err = p.communicate(timeout=10)
+    assert p.returncode == 2, (out, err)
+    assert 'eigene Belegung' in out
+    assert w.show()['gui']['halter'] is None and not w.show()['gui']['wartende']
+    assert w.show()['bau']['halter']['halter']['pid'] == a.pid
+    assert mp.poll() is None
+    assert w.run(a, 'freigeben', 'bau')[0] == 0
+    acquired(mp)

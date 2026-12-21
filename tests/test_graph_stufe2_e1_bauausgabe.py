@@ -99,14 +99,17 @@ def test_aus_gibt_returncode_und_planstand_ohne_ausgabe_zurueck(tmp_path, monkey
     st = _build_state(tmp_path)          # Feld fehlt ganz = Alt-Aufrufer
     out, _ = _run_build_node(
         monkeypatch, st, _Result(rc=1, out="Zeile A\n\nZeile B\n"))
-    assert out == {"build_returncode": 1, "plan_fp_bau": None}
+    # #3236 E9.2: Audit-Bericht reist auch ohne die E1-Diagnosefelder.
+    assert out == {"build_returncode": 1, "plan_fp_bau": None,
+                   "bau_bericht": "Zeile A\n\nZeile B\n\n"}
     assert "build_output_tail" not in out
 
 
 def test_aus_explizit_falsy_gibt_returncode_und_planstand(tmp_path, monkeypatch):
     st = _build_state(tmp_path, e1_bau_ausgabe_scharf=False)
     out, _ = _run_build_node(monkeypatch, st, _Result(rc=1, out="x\n"))
-    assert out == {"build_returncode": 1, "plan_fp_bau": None}
+    # #3236 E9.2: neuer Bericht, unveraenderte E1-Reissleine.
+    assert out == {"build_returncode": 1, "plan_fp_bau": None, "bau_bericht": "x\n\n"}
 
 
 @pytest.mark.parametrize("schalter", [{}, {"e1_bau_ausgabe_scharf": False,
@@ -120,12 +123,13 @@ def test_3473_planstand_bei_jedem_bau_auch_ohne_ausgabe_und_rueckkanal(
     fp, _, _ = g._plan_pruefwert(g.plan_wurzel(st), st["plan_docs"])
     assert fp
     out, _ = _run_build_node(monkeypatch, st, _Result(rc=0))
-    assert out == {"build_returncode": 0, "plan_fp_bau": fp}
+    # #3236 E9.2: leerer Bau-Umschlag wird neben der Plan-Fassung transportiert.
+    assert out == {"build_returncode": 0, "plan_fp_bau": fp, "bau_bericht": "\n"}
     # Ein fehlender Plan muss auch eine alte Marke ausdruecklich entwerten.
     st["plan_fp_bau"] = fp
     plan.unlink()
     out, _ = _run_build_node(monkeypatch, st, _Result(rc=0))
-    assert out == {"build_returncode": 0, "plan_fp_bau": None}
+    assert out == {"build_returncode": 0, "plan_fp_bau": None, "bau_bericht": "\n"}
     assert "Plan-Stand nicht vergleichbar" in capsys.readouterr().err
 
 
@@ -626,7 +630,8 @@ def test_build_node_fuellt_beide_felder_nur_bei_scharf(tmp_path, monkeypatch):
     assert an["build_output_tail"] and an["build_fehlergrund"]
     aus, _ = _run_build_node(
         monkeypatch, _build_state(tmp_path), _Result(rc=1, err=roh))
-    assert aus == {"build_returncode": 1, "plan_fp_bau": None}
+    # #3236 E9.2: Audit-Bericht ja, die beiden E1-Diagnosefelder weiterhin nein.
+    assert aus == {"build_returncode": 1, "plan_fp_bau": None, "bau_bericht": "\n" + roh}
 
 
 # --------------------------------------------------------------------------- #

@@ -8,6 +8,15 @@ import re
 SESSION_ENV = "ORCA_AGENT_SESSION_ID"
 # Quelle: Repository des Herzschlag-Workflows .github/workflows/ks-herzschlag.yml.
 HERZSCHLAG_REPO = "Hans-Henschel/kalter-stern"
+# Wert/Quelle: Bauplan W9.2, Endmarke ohne Doppelpunkt; nur die letzte Marke
+# wird entfernt, samt angehaengtem Absatztrenner. Sonst bleibt der Text bytegleich.
+SITZUNGSMARKE_RE = re.compile(r"(?:\r?\n\r?\n)?<!-- ks-sitzung ([^\s<>]+) -->\s*\Z")
+
+
+def marke_abtrennen(text):
+    """(Text ohne letzte Endmarke, Sitzungs-ID oder None); keine Marken-Erzeugung."""
+    treffer = SITZUNGSMARKE_RE.search(text)
+    return (text[:treffer.start()], treffer.group(1)) if treffer else (text, None)
 
 
 def sitzungsmarke(sitzung=None) -> str:
@@ -15,7 +24,7 @@ def sitzungsmarke(sitzung=None) -> str:
     try:
         if sitzung is None:
             sitzung = os.environ.get(SESSION_ENV)
-        # Eigenes Muster vermeidet den Zirkel mit herzschlag.marke_abtrennen().
+        # Eigenes ID-Muster; dieses schlanke Modul importiert herzschlag nicht.
         if not isinstance(sitzung, str) or re.fullmatch(r'[^\s<>]+', sitzung) is None:
             return ''
         return f'\n\n<!-- ks-sitzung {sitzung} -->'

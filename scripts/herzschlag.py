@@ -83,18 +83,11 @@ KEINE_SITZUNG_FENSTER_S = 24 * 3600
 # auf der Liste steht, weckt (Plan "Maschinenzeilen-Liste ist abschliessend").
 MASCHINEN_ANFAENGE = tuple(schliessen_gegenprobe.MASCHINEN_ANFAENGE) + ("@mergifyio",)
 LAUFKOPF_RE = re.compile(worker_start.KOPF_ROUTINE_RE % r"[^\s\u00b7]+")
-# Wert/Quelle: Bauplan W9.2, Endmarke ohne Doppelpunkt; nur die letzte Marke
-# wird entfernt, samt angehaengtem Absatztrenner. Sonst bleibt der Text bytegleich.
-SITZUNGSMARKE_RE = re.compile(r"(?:\r?\n\r?\n)?<!-- ks-sitzung ([^\s<>]+) -->\s*\Z")
+from absender_vormerkung import SITZUNGSMARKE_RE, marke_abtrennen  # noqa: F401
+
 # Wert True · Quelle: W10.3, Ziel-Karte Absender-Marke (Hans 7716575574).
 # Folge: Allein die Marke der gefundenen eigenen Sitzung stellt still; kein Abgleich.
 MARKE_EIGEN_STILL = True
-
-
-def marke_abtrennen(text):
-    """(Text ohne letzte Endmarke, Sitzungs-ID oder None); keine Marken-Erzeugung."""
-    treffer = SITZUNGSMARKE_RE.search(text)
-    return (text[:treffer.start()], treffer.group(1)) if treffer else (text, None)
 
 
 class HerzschlagFehler(RuntimeError):

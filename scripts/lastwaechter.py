@@ -36,6 +36,16 @@ FUND_FELDER = ("vorfahren", "gesamtlast", "testdateien")
 # GL-43: 2^16 Bytes ~851 Zeilen, BAUCH; aeltere Laeufe bleiben unbekannt.
 LAEUFE_FENSTER = 65536
 ZIELE = (4101,)  # Sammel-Ticket fuer Funde; Quelle: #4102 (Uebergabe vom Chef #867).
+# GL-45 (#4951): Namen der Engine-Prozesse, exakt (nicht Praefix: "unityhub", "clang" zaehlen nicht).
+# Quelle: RTS-BR w0.py :1593 unity, :325 unrealeditor, :2848 unrealeditor-cmd, :2904 shadercompileworker,
+# :2906 cl/link/lib/rc/mt/ispc (nicht live gemessen; unbekannte Namen wie UBT/UnrealTraceServer sind
+# Nachtrag nach dem ersten echten Lauf). Konsequenz: mehr teure Lesungen je Takt (Plan N3; Reissleine 30 s ist NICHT gebaut, nur Reaktion nach dem ersten echten Engine-Lauf, siehe 11s).
+ENGINE_NAMEN = ("unity", "unrealeditor", "unrealeditor-cmd", "shadercompileworker", "unrealpak",
+                "cl", "link", "lib", "rc", "mt", "ispc")
+# Editor ohne diese Batch-Marke = Hans' interaktive Arbeit (Ziel-Karte Rang 1): nur Protokoll, nie Kommentar.
+# Quelle: w0.py :1615 (-batchmode bei Unity), :2909 (-unattended bei Unreal).
+EDITOR_BATCH_MARKE = {"unity": "-batchmode", "unrealeditor": "-unattended"}
+GIB = 1024 ** 3  # Anzeige des Speichers im Fund-Kommentar
 
 
 def name_normal(name):
@@ -46,7 +56,7 @@ def name_normal(name):
 def kandidat(name):
     name = name_normal(name)
     return (name.startswith("python") or name in ("pytest", "py.test")
-            or name in _MODELL_CLIS or name in ZUSATZ)
+            or name in _MODELL_CLIS or name in ZUSATZ or name in ENGINE_NAMEN)
 
 
 def art_nachgeschaerft(cmdline, vorfahren=()):
@@ -105,6 +115,11 @@ class Messung:
     geregelt: bool
     skript: str
     vorfahren: tuple[str, ...] = ()
+    # GL-45: Speicher (Bytes) nur fuer Engine-Namen gelesen, sonst None; rss = Arbeitssatz, vms = privater Commit.
+    rss: int | None = None
+    vms: int | None = None
+    engine: bool = False
+    interaktiv: bool = False  # Editor (unity/unrealeditor) ohne Batch-Marke
 
 
 class _ProzessSicht:
@@ -180,6 +195,8 @@ def scan(*, prozesse=psutil, halter=startkoordination.vorfahr_halter_stellen,
                     start = v.create_time()
                     cpu = p.cpu_times()
                     p.ppid()
+                    engine = name_normal(name) in ENGINE_NAMEN
+                    speicher = p.memory_info() if engine else None
                     befehl = v.cmdline()
                     eltern = v.parents()
                     ident_eltern = tuple((v.pid, v.create_time()) for v in eltern)
@@ -193,15 +210,19 @@ def scan(*, prozesse=psutil, halter=startkoordination.vorfahr_halter_stellen,
                 if name_normal(name) == "claude" or art == "git":
                     continue
                 if art == "andere":
-                    if name_normal(name) not in ZUSATZ:
+                    if name_normal(name) not in ZUSATZ and not engine:
                         continue
                     art = name_normal(name)
+                marke = EDITOR_BATCH_MARKE.get(name_normal(name))
+                interaktiv = bool(marke) and marke not in [str(t).lower() for t in befehl]
                 namen = tuple(name_normal(v.name()) for v in eltern[:VORFAHREN_TIEFE])
                 namen = tuple(n if re.fullmatch(r"[a-z0-9_.-]{1,24}", n) else "?"
                               for n in namen)
                 m = Messung((p.pid, start), name_normal(name), art,
                             cpu.user + cpu.system, uhr(), ident_eltern,
-                            container, geregelt(art, stellen), skript_aus_befehl(befehl), namen)
+                            container, geregelt(art, stellen), skript_aus_befehl(befehl), namen,
+                            speicher.rss if engine else None, speicher.vms if engine else None,
+                            engine, interaktiv)
                 messungen[m.ident] = m
             except prozesse.Error as exc:
                 fehler.append({"ereignis": "unlesbar", "pid": p.pid,
@@ -263,18 +284,24 @@ def gruppieren(messungen, vorher, laeufe=None):
     """CPU-Deltas je Identitaet, nicht nach PID; Container trennen Baeume."""
     gruppen = {}
     for ident, m in messungen.items():
-        if m.geregelt:
+        # GL-45: geregelte Engine-Prozesse bleiben in der Speicher-Sicht (nur Protokoll, kein Fund).
+        if m.geregelt and not m.engine:
             continue
         wurzel = m
         for eltern_ident in m.eltern:
             v = messungen.get(eltern_ident)
-            if v is None or v.geregelt:
+            if v is None or (v.geregelt and not v.engine):
                 break
             wurzel = v
         g = gruppen.setdefault(wurzel.ident, {
             "pid": wurzel.ident[0], "start": wurzel.ident[1],
             "programm": wurzel.programm, "art": wurzel.art, "skript": wurzel.skript,
-            "herkunft": wurzel.container, "vorfahren": list(wurzel.vorfahren), "kerne": 0.0})
+            "herkunft": wurzel.container, "vorfahren": list(wurzel.vorfahren), "kerne": 0.0,
+            "geregelt": wurzel.geregelt, "interaktiv": wurzel.interaktiv, "mitglieder": []})
+        g["mitglieder"].append(ident)
+        if m.engine:
+            g["rss_summe"] = g.get("rss_summe", 0) + m.rss
+            g["vms_summe"] = g.get("vms_summe", 0) + m.vms
         if laeufe is not None and g["art"] == "pytest":
             zahlen = [n for (pid, start), n in laeufe.items()
                       if pid == ident[0]
@@ -285,6 +312,24 @@ def gruppieren(messungen, vorher, laeufe=None):
         if alt is not None and m.zeit > alt.zeit:
             g["kerne"] += max(0.0, m.cpu - alt.cpu) / (m.zeit - alt.zeit)
     return gruppen
+
+
+def fund_gueltig(fund, messungen):
+    """GL-45: Darf ein vorgemerkter Engine-Fund noch gesendet werden? (False = verwerfen)
+
+    Prueft gegen die aktuellen Prozesse, nicht gegen die Gruppen-Wurzel allein: erwirbt eine
+    Python-Wurzel einen Platz, verschwindet ihre Gruppe, die Engine-Kinder bilden andere Gruppen.
+    ``interaktiv`` zaehlt nur an der Gruppenwurzel, ``geregelt`` an jeder gespeicherten Identitaet
+    (pid, create_time). Eine Identitaet, die nicht mehr gelesen wird, entscheidet nichts. Funde ohne
+    Engine-Mitglied (kein ``rss_summe``) bleiben unveraendert gueltig (Nicht-Engine: altes Verhalten).
+    """
+    if "rss_summe" not in fund:
+        return True
+    lebend = [messungen[i] for i in map(tuple, fund.get("mitglieder", ())) if i in messungen]
+    wurzel = messungen.get((fund["pid"], fund["start"]))
+    if wurzel is not None and wurzel.interaktiv:
+        return False
+    return not any(m.geregelt for m in lebend)
 
 
 def _laut(text):
@@ -341,6 +386,10 @@ def rechner():
         return "unbekannt"
 
 
+def _gib(byte):
+    return f"{byte / GIB:.1f}".replace(".", ",")
+
+
 def kommentar(nr, gruppen):
     zeilen = [f"Übergabe von lastwaechter (#3458) an ticket-{nr} (Rechner {rechner()}): "
               f"{len(gruppen)} schwere "
@@ -351,7 +400,9 @@ def kommentar(nr, gruppen):
         tests = f", Testdateien {g.get('testdateien', '?')}" if g["art"] == "pytest" else ""
         zeilen.append(f"{g['programm']}, Art {g['art']}, Skript {g['skript']}, {g['kerne']:.2f} Kerne, "
                       f"Dauer {g['dauer']:.1f} s, Herkunft {g['herkunft']}, "
-                      f"Vorfahren {'>'.join(g.get('vorfahren', ())) or '-'}, Gesamtlast {last}{tests}")
+                      f"Vorfahren {'>'.join(g.get('vorfahren', ())) or '-'}, Gesamtlast {last}{tests}"
+                      + (f", Speicher privat {_gib(g['vms_summe'])} GiB, Arbeitssatz {_gib(g['rss_summe'])} GiB"
+                         if "rss_summe" in g else ""))
     return "\n".join(zeilen)
 
 
@@ -422,15 +473,19 @@ class Waechter:
         for ident, g in gruppen.items():
             if last_gelesen:
                 g["gesamtlast"] = gesamtlast
-            eintrag = g if g["schwer"] else {k: v for k, v in g.items()
-                                                  if k not in FUND_FELDER}
+            # "mitglieder" nur im Speicher von offen (fund_gueltig), nie im Protokoll.
+            eintrag = {k: v for k, v in g.items() if k != "mitglieder"
+                       and (g["schwer"] or k not in FUND_FELDER)}
             protokoll(self.ordner, zeit=jetzt, ereignis="gruppe", **eintrag)
-            if g["schwer"]:
+            # GL-45: geregelte Engine-Gruppen und Editor-Wurzeln unter Hans' Hand: nur Protokoll.
+            if g["schwer"] and not g["geregelt"] and not g["interaktiv"]:
                 self.offen[ident] = dict(g)
         self.folge, self.vorher = folge, messungen
         self.erste = {i: self.erste[i] for i in gruppen}
         # Halterquelle kaputt: auch alte wartende Verdachte nicht senden.
         if self.messbar:
+            # GL-45: vorgemerkte Funde gegen die aktuellen Prozesse pruefen, im selben Takt wie das Senden.
+            self.offen = {i: g for i, g in self.offen.items() if fund_gueltig(g, messungen)}
             self._melden(jetzt)
         self.offen = {i: g for i, g in self.offen.items()
                       if not all(i in self.gemeldet[nr] for nr in ZIELE)}

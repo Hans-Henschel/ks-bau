@@ -455,6 +455,33 @@ def test_classify_infra_sonst():
 # Die REAKTION bleibt bei allen vier identisch (Hans-Entscheid, Bauplan Frage 1);
 # geprueft wird sie in ERWARTETE_REAKTIONEN weiter unten.
 # --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("text", [
+    "usage limit reached", "level=ERROR error.error=usage limit reached",
+    "Internal Server Error", "connection reset by peer",
+])
+def test_leerlauf_vor_limit_muster(text):
+    f = dict(_finding(adapter_exit=1, verdict=None, stderr_tail=text), run_status="empty")
+    assert es.classify(_state(), _report(1, [f]), "pruefung") is S.PRUEF_LEERLAUF
+
+
+def test_kontingent_befund_bleibt_limit():
+    leer = dict(_finding(adapter_exit=1, verdict=None, stderr_tail="usage limit reached"),
+                run_status="empty")
+    konto = dict(_finding(adapter_exit=1, returncode=1, verdict=None),
+                 run_status="abgebrochen", abbruch_grund="kontingent_erschoepft")
+    for befunde in ([leer, konto], [konto, leer]):
+        assert es.classify(_state(), _report(1, befunde), "pruefung") is S.PRUEF_INFRA_LIMIT
+
+
+def test_run_error_limit_bleibt_limit():
+    f = dict(_finding(adapter_exit=1, returncode=1, verdict=None,
+                      stderr_tail="usage limit reached"), run_status="run_error")
+    assert es.classify(_state(), _report(1, [f]), "pruefung") is S.PRUEF_INFRA_LIMIT
+    # Derselbe leere run_error ohne Limit-Spur muss in der Bilanz sichtbar bleiben.
+    f["stderr_tail"] = ""
+    assert es.pruef_urteile(_report(1, [f]), [])["anzeigen"] is True
+
+
 def test_classify_limit_aus_stderr():
     for text in ("Weekly/Monthly usage limit reached", "HTTP 429 too many requests",
                  "insufficient quota", "billing cycle exhausted"):

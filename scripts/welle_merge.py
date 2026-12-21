@@ -536,9 +536,33 @@ def _gh_pr_lesen(cwd: str, auswahl: str) -> dict | None:
 HAUPTORDNER_REF_LOCK_TIMEOUT_MS = 2000
 
 
+def _haupt_kern_schalter(hauptordner: str) -> str:
+    """SYS-FIXDIENST-01 E1 (#4768): Block-Grund, wenn die gemeinsame Config des Hauptordners
+    `core.worktree` gesetzt oder `core.bare` ungleich false hat (oder nicht lesbar/bestimmbar ist);
+    leer = in Ordnung. Wortlaut M5 im Bauplan. Der Hauptordner ist per Definition ein Repository:
+    jede Nicht-Bestimmbarkeit blockiert. Kein Selbst-Heilen, kein Schreiben."""
+    try:
+        try:
+            from scripts import ks_ort_git
+        except ImportError:  # Aufruf als scripts/welle_merge.py: Wurzel nicht auf sys.path
+            import ks_ort_git
+        return "; ".join(ks_ort_git.kern_blockgruende(hauptordner))
+    except Exception as exc:  # noqa: BLE001 — Unbestimmbar heisst Block, nie Durchlass
+        return (f"Kern-Schalter nicht bestimmbar: {type(exc).__name__}: "
+                f"{gekappt(str(exc), 200)} — Änderungsstand unbekannt, nichts überschrieben")
+
+
 def _hauptordner_nachziehen(hauptordner: str) -> tuple[bool, str]:
     """fetch origin + merge --ff-only origin/main im Hauptordner. Getrackt dirty
-    oder nicht vorspulbar -> (False, Grund), nichts ueberschrieben."""
+    oder nicht vorspulbar -> (False, Grund), nichts ueberschrieben.
+
+    SYS-FIXDIENST-01 E1: die Kern-Schalter-Pruefung laeuft AM EINGANG, vor Fetch und jeder
+    fruehen Rueckgabe, unabhaengig vom Status-Exit (Beleg K7neu: bei einem sauberen falschen
+    Arbeitsbaum meldete der alte Code Erfolg und schrieb in den falschen Ordner)."""
+    schalter = _haupt_kern_schalter(hauptordner)
+    if schalter:
+        return False, schalter
+
     def ref_lesen() -> subprocess.CompletedProcess:
         return lastsicht.run(
             subprocess.Popen,
@@ -569,7 +593,11 @@ def _hauptordner_nachziehen(hauptordner: str) -> tuple[bool, str]:
         versuch += 1
         print(f"Stand verschoben — Hauptordner-Nachzug: Versuch {versuch}")
     status = _git(["-C", hauptordner, "status", "--porcelain", "--untracked-files=no"])
-    if status.returncode != 0 or status.stdout.strip():
+    if status.returncode != 0:
+        return False, ("git status nicht lesbar: "
+                       f"{gekappt(status.stderr.strip(), 200)} — Änderungsstand unbekannt, "
+                       "nichts überschrieben")
+    if status.stdout.strip():
         return False, ("Hauptordner hat getrackte lokale Aenderungen — nicht "
                        "vorspulbar, nichts ueberschrieben")
     if _current_branch(hauptordner) != "main":
@@ -995,8 +1023,11 @@ def _pr_nachziehen_und_nachweisen(repo: str, hauptordner: str, nummer: str,
     gelandet = bool(origin_main) and _git(
         ["-C", hauptordner, "merge-base", "--is-ancestor", commit, origin_main]).returncode == 0
     if not gelandet:
+        # SYS-FIXDIENST-01 E1 (6b): der Nachzug kann am Kern-Schalter vor dem Fetch geblockt haben,
+        # dann fehlt/veraltet origin/main — der Grund reist mit statt unterzugehen.
+        zusatz = "" if ok else f" — Hauptordner-Nachzug: {grund}"
         return PrLandung("INDETERMINATE", f"{bezug} gemerged gemeldet, aber "
-                         f"{commit[:12]} ist kein Vorfahre von origin/main", nummer,
+                         f"{commit[:12]} ist kein Vorfahre von origin/main{zusatz}", nummer,
                          origin_main, merge_gestartet=True)
     if not ok:
         return PrLandung("NACHZUG_OFFEN", f"{bezug} auf origin/main gelandet "

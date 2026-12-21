@@ -3,7 +3,7 @@
 Nur das Blatt-Modul `scripts/sitzung_rolle.py` und die zwei Auftrags-Leser; Schalter, Wechsel-Datei, Draht und
 Hook stehen in den Testdateien ihrer Skripte. Alles unter tmp_path, kein Prozess, keine Wartezeit.
 """
-import argparse
+import re
 from pathlib import Path
 
 import pytest
@@ -14,28 +14,26 @@ import ticket_sitzung
 
 ROOT = Path(__file__).resolve().parents[1]
 
-ANFAENGE = [("Manager:", "manager"), ("Chef:", "manager"), ("Planer:", "planer"), ("Mini:", "planer"),
+# E1e: Alt-Wert entfernt, Gegentest T2: alte Anfaenge sind keine Rollen.
+ANFAENGE = [("Manager:", "manager"), ("Chef:", None), ("Planer:", "planer"), ("Mini:", None),
             ("Ticket-Sitzung:", "ticket")]
 
 
 @pytest.mark.parametrize("wert, erwartet", [
-    ("chef", "manager"), ("mini", "planer"),
     ("manager", "manager"), ("planer", "planer"), ("ticket", "ticket"),
     (None, None),
 ])
 def test_t1_rolle_normalisieren_alt_und_neu(wert, erwartet):
-    """Faengt: vertauschte oder fehlende Alias-Zeile (chef<->mini), None wird nicht zur Rolle."""
+    """E1e: Alt-Wert entfernt, Gegentest T1 unten; neue Werte und None unveraendert."""
     assert sr.rolle_normalisieren(wert) == erwartet
 
 
-@pytest.mark.parametrize("wert", ["ja", "", "Mini", "Planer", "xyz"])
+@pytest.mark.parametrize("wert", ["chef", "mini", "ja", "", "Mini", "Planer", "xyz"])
 def test_t1_unbekannte_rolle_ist_laut(wert):
-    """Faengt: stilles Durchlassen eines Unbekannten (auch Gross-/Kleinschreibung); der Schalter meldet laut."""
-    with pytest.raises(ValueError):
+    """E1e: Alt-Wert entfernt, Gegentest T1. Schaltergrenze: test_orca_ticket T4/T5."""
+    with pytest.raises(ValueError) as exc:
         sr.rolle_normalisieren(wert)
-    with pytest.raises(argparse.ArgumentTypeError) as exc:
-        sr.rolle_normalisieren_schalter(wert)
-    assert "manager" in str(exc.value) and "planer" in str(exc.value) and "ticket" in str(exc.value)
+    assert "manager, planer, ticket" in str(exc.value)
 
 
 @pytest.mark.parametrize("anfang, erwartet", ANFAENGE)
@@ -72,11 +70,31 @@ def test_t3_nur_eine_anfang_tabelle():
     assert treffer == ["scripts/sitzung_rolle.py"]
 
 
-def test_t10_rolle_draht_alt_und_neu():
-    """Die EINE Rueck-Uebersetzung fuer den Draht zu einem anderen Rechner: nimmt alt und neu."""
-    assert sr.rolle_draht("manager") == "chef" and sr.rolle_draht("chef") == "chef"
-    assert sr.rolle_draht("planer") == "mini" and sr.rolle_draht("mini") == "mini"
-    assert sr.rolle_draht("ticket") == "ticket"
-    assert sr.rolle_draht(None) is None
-    with pytest.raises(ValueError):
-        sr.rolle_draht("xyz")
+def test_e1e_t3_keine_rollen_alias_oder_draht_tabelle():
+    """E1e: Alt-Wert entfernt, Gegentest T3 statt altem Draht-Test. Modell-Aliase sind ausgenommen."""
+    for datei in ("scripts/sitzung_rolle.py", "scripts/orca_ticket.py", ".pi/extensions/ks_sitzung.js"):
+        text = (ROOT / datei).read_text(encoding="utf-8")
+        assert not any(wort in text for wort in ("_DRAHT", "rolle_draht", "ROLLE_ALIAS")), datei
+        assert not re.search(r'''['"](?:chef|mini)['"]''', text), datei
+        if datei == "scripts/sitzung_rolle.py":
+            assert not re.search(r"\bALIASE\b", text)
+
+
+@pytest.mark.parametrize("ende", ["\n", "\r\n"])
+@pytest.mark.parametrize("anfang, erwartet", [
+    ("Mini:", ("Mini:", "Planer:")), ("Chef:", ("Chef:", "Manager:")),
+    ("Manager:", None), ("Planer:", None), ("Ticket-Sitzung:", None), ("Unbekannt:", None),
+])
+def test_e1e_t17_waechter_ist_kein_alias(tmp_path, ende, anfang, erwartet):
+    """T17: erkennt nur die erste Rollen-Zeile, CRLF und LF; alte Anfaenge bleiben rollenlos."""
+    text = ende.join(["# Auftrag", "## Rolle", anfang + " Test", ""])
+    assert sr.rolle_veraltet_aus_auftragstext(text) == erwartet
+    assert sr.rolle_veraltet_aus_auftragstext("## Ziel" + ende + anfang) is None
+    assert sr.rolle_veraltet_aus_auftragstext("## Rolle\nPlaner: x\nMini: x") is None
+    if erwartet:
+        assert sr.rolle_aus_auftragstext(text) is None
+        pfad = tmp_path / "mit Leerzeichen" / "Auftrag.md"
+        zeile = sr.veraltet_zeile(*erwartet, pfad)
+        assert "Rollen-Zeile veraltet: ‚%s‘ → ‚%s‘" % erwartet in zeile
+        assert "sed -b -i '/^## Rolle\\r\\?$/{n;s/^%s/%s/}'" % erwartet in zeile
+        assert str(pfad) in zeile

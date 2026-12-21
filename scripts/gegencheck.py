@@ -184,6 +184,7 @@ EXIT_VERDICT_LABEL = {
 
 # cli_adapter-Exit, der einen Geheimnis-Riegel bedeutet (cli_adapter.py:51).
 _ADAPTER_EXIT_SECRET = 3
+_ADAPTER_EXIT_RUN_ERROR = 1
 
 # --------------------------------------------------------------------------- #
 # SYS-ZIELFADEN-01 W5 (Fassung 11) — Pruef-Art -> Verhalten, an EINER Stelle.
@@ -233,12 +234,15 @@ PRUEF_ART_VERHALTEN = {
                     "lese_menge": "papiere_und_stand"},
     "beispiel": {"freigabe": STANDARD_FREIGABE, "blind": False,
                  "rohtext_ungekuerzt": False, "begrenztes_lesen": False, "lese_menge": None},
+    # #3236 / Auftrag Runde 12: ticketlose Einzel-Fundbestaetigung, kein Bau-Audit.
+    "holdout": {"freigabe": STANDARD_FREIGABE, "blind": False,
+               "rohtext_ungekuerzt": False, "begrenztes_lesen": False, "lese_menge": None},
 }
 # Router-Entscheid #3299: Guete-Freigabe je Leseweise, Smoke nur Adapter-Probe.
 FREIGABE_PRUEF_ART = {
     "audit": "audit", "treue": "treue", "plan": "plan", "kontra": "plan",
     "go_nachpruefung": "plan", "go_sichtung": "plan", "beispiel": "plan",
-    "smoke": None,
+    "smoke": None, "holdout": "audit",
 }
 if tuple(art for art, verhalten in PRUEF_ART_VERHALTEN.items()
          if verhalten["begrenztes_lesen"]) != BEGRENZTES_LESEN_PRUEF_ARTEN:
@@ -1271,6 +1275,15 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
                 (k["cli"], k["model"], "Native-Familie %s im Plan-Modus gesperrt" % NATIVE_FAMILIE[key])
                 for k in geordnet if k.get("familie") == NATIVE_FAMILIE[key])
             geordnet = [k for k in geordnet if k.get("familie") != NATIVE_FAMILIE[key]]
+        if anzahl == 1 and pruef_art == "audit":
+            # #3236 Z3: im Audit ist der Bauer, nicht der Router, der Bezug.
+            # Nur der leichte Audit-Slot; andere Auswahlregeln bleiben gleich.
+            bau_hersteller, _grund = bau_familie(bau_modell)
+            if bau_hersteller is not None:
+                statistik["ausgeschlossen"].extend(
+                    (k["cli"], k["model"], "Bau-Hersteller %s im Audit gesperrt" % bau_hersteller)
+                    for k in geordnet if k.get("familie") == bau_hersteller)
+                geordnet = [k for k in geordnet if k.get("familie") != bau_hersteller]
         # Gesetzte Slots duerfen den Belegfilter der Kandidaten nicht umgehen.
         if pruefer_override:
             karte = _pruefkarte(karte_fn)
@@ -2367,6 +2380,36 @@ PROMPT_KLASSEN_FORMAT_BLOCK = PROMPT_FORMAT_BLOCK.replace(
     "(im Audit: wegen eines Fundes mit Wirkung Kern)", "(mit klassifiziertem Einwand)")
 
 
+PROMPT_AUDIT_TESTFRAGE = """
+
+## Testfrage im Audit (Pruef-Auftrag, nicht Pruefstoff)
+
+Für jeden neuen Test: Nenne den nächstliegenden vorhandenen Test und den
+Fehler, den nur der neue fängt. Prüfe das Pflichtfeld im Bau-Bericht.
+Fehlt es oder findet sich kein Unterschied zum vorhandenen Test, lehne im
+Audit-Tor mit einer begründeten EINWAND-Zeile und NO-GO ab.
+Nenne konkrete Test-ID, Quelle, Ausloeser und Folge. Doppelung verletzt Z5
+(KLASSE: Kern); ein fehlendes Pflichtfeld ist KLASSE: Pflichtfrage.
+Keine pauschale Ablehnung grüner Absicherungstests: der zusätzliche Fehler
+entscheidet. Fehlt Prüfmaterial, melde PRUEFBLOCKADE statt erfundenem GO.
+
+Prüfmaterial-Vertrag für Graph und Hand-Weg: Bau-Bericht, neue Tests und
+vorhandene Nachbartests müssen erreichbar sein. Der --prompt-file-Auftrag
+benennt Basis, Kopf, Bericht-Fundort und Plan-Abgrenzung; der Graph hängt
+den Bau-Bericht und Diff an. Lies die Nachbartests im Werkstück.
+"""
+
+PROMPT_HOLDOUT_FUNDBESTAETIGUNG = """
+
+## Holdout-Fundbestätigung (Pruef-Auftrag, nicht Pruefstoff)
+Dies ist kein Bau-Audit und erzeugt kein Ticket-Fund-Inventar.
+Bestätige oder widerlege nur den einzelnen Holdout-Fall anhand der
+gelieferten Vorher-/Nachher-Belege und seines Orakels. Nenne fehlende
+Prüfbelege als PRUEFBLOCKADE, niemals als GO. Ein bestätigter Fehler
+erhält NO-GO mit konkretem Beleg; ein widerlegter Fehler GO mit Begründung.
+"""
+
+
 def _vorlagen_bloecke(pruef_art, mit_rueckverfolgung=False):
     """Eine Block-Auswahl fuer gesendeten Auftrag UND Fingerabdruck.
 
@@ -2376,11 +2419,14 @@ def _vorlagen_bloecke(pruef_art, mit_rueckverfolgung=False):
     """
     pflicht = PROMPT_PLAN_PFLICHTFRAGEN if pruef_art == "plan" else ""
     if pruef_art == "audit":
-        pflicht = PROMPT_AUDIT_EINWAND_BLOCK + PROMPT_AUDIT_WEG_ZEILE
+        pflicht = (PROMPT_AUDIT_EINWAND_BLOCK + PROMPT_AUDIT_WEG_ZEILE
+                   + PROMPT_AUDIT_TESTFRAGE)
         if mit_rueckverfolgung:
             pflicht += PROMPT_AUDIT_UEBERSPEZ_ZEILE
     elif pruef_art == "beispiel":
         pflicht = PROMPT_BEISPIEL_PFLICHTFRAGEN
+    elif pruef_art == "holdout":
+        pflicht = PROMPT_HOLDOUT_FUNDBESTAETIGUNG
     if pruef_art in ("plan", "audit"):
         pflicht += PROMPT_EINWAND_KLASSEN
         # Der alte generische Format-Block bleibt fuer andere Arten bytegleich.
@@ -2394,7 +2440,7 @@ def vorlagen_text(pruef_art, zusatz_fassung=None, mit_rueckverfolgung=False):
     """Feste Bloecke ohne Pruefstoff; ggf. Kennung der Aufrufer-Vorlage.
 
     Hasht genau den gesendeten Text: mit T5-Zusatz nur bei gesetztem Schalter,
-    ohne Schalter byte-gleich wie vor E23 T5."""
+    ohne Schalter ohne T5; der Audit-Basistext enthaelt die Testfrage (#3236)."""
     text = "".join(_vorlagen_bloecke(pruef_art, mit_rueckverfolgung))
     if zusatz_fassung is not None:
         text += "\nvorlage-fassung:" + prompt_fassung_argument(zusatz_fassung)
@@ -2473,6 +2519,7 @@ LAUF_ROLLE_JE_PRUEF_ART = {
     "treue": "treue",
     "smoke": "smoke",
     "beispiel": "pruefer-beispiel",
+    "holdout": "pruefer-audit",
     "go_nachpruefung": "go_nachpruefung",
     "go_sichtung": "go_sichtung",
 }
@@ -2507,13 +2554,35 @@ def _adapter_fehler_grund(stderr):
     text = (stderr or "").strip()
     if not text:
         return ""
-    fehler = [z.strip() for z in text.splitlines() if z.startswith("FEHLER")]
+    # SYS-FIXDIENST-01 E2 (Pruef-Lauf-Kanal, #4768): Zeilen mit der Marke des Kern-Schalter-Wächters
+    # kommen IMMER in den Grund, zusaetzlich zu den FEHLER-Zeilen (auch ohne FEHLER-Zeile und hinter
+    # beliebig vielen Hinweiszeilen). Gleiche Marke wie `build.py` (`ks_ort_git.KERN_SCHALTER_MARKE`).
+    try:
+        from scripts import ks_ort_git
+    except ImportError:
+        import ks_ort_git
+    marke = ks_ort_git.KERN_SCHALTER_MARKE
+    zeilen = text.splitlines()
+    marken = [z.strip() for z in zeilen if z.startswith(marke)]
+    fehler = [z.strip() for z in zeilen if z.startswith("FEHLER")]
     if fehler:
-        return " ".join(fehler)
-    text = ohne_hinweise(text)
-    if not text:
+        return " ".join(marken + fehler)
+    rest = ohne_hinweise("\n".join(z for z in zeilen if not z.startswith(marke)))
+    if marken:
+        return " ".join(marken + ([rest[-STDERR_GRUND_MAX:]] if rest else []))
+    if not rest:
         return "nur Hinweiszeilen, kein Fehlertext"
-    return text[-STDERR_GRUND_MAX:]
+    return rest[-STDERR_GRUND_MAX:]
+
+
+def _waechter_zeilen(stderr):
+    """Zeilen des Kern-Schalter-Waechters aus dem Adapter-stderr (Befund-Marke, WARNUNG/HINWEIS)."""
+    try:
+        from scripts import ks_ort_git
+    except ImportError:
+        import ks_ort_git
+    praefixe = (ks_ort_git.KERN_SCHALTER_MARKE, "WARNUNG (Kern-Wächter)", "HINWEIS (Kern-Wächter)")
+    return [z.strip() for z in (stderr or "").splitlines() if z.startswith(praefixe)]
 
 
 def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
@@ -2900,6 +2969,13 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
         res["error"] = "Adapter-Ausgabe nicht als JSON lesbar."
     elif rc != 0:
         res["error"] = _adapter_fehler_grund(stderr)
+    # SYS-FIXDIENST-01 E2 (Nachbesserung Audit): Waechter-Zeilen (Befund-Marke, WARNUNG/HINWEIS Kern-Waechter)
+    # gehen auch bei Adapter-Exit 0 ins Ergebnis. Der Exit bleibt unberuehrt: Befund macht der Adapter selbst
+    # rot, eine Warnung ist nur sichtbar.
+    waechter = _waechter_zeilen(stderr)
+    if waechter:
+        res["kern_schalter_zeilen"] = waechter
+        sys.stderr.write("\n".join(waechter) + "\n")
     # S1.2 — Modell-Fehler getrennt fuehren. `error` haengt am ADAPTER-rc; im
     # Leerlauf ist der 0 und nur der MODELL-rc != 0, weshalb `error` dort leer
     # blieb und der Fehlschlag stumm war. Der Adapter-Pfad oben bleibt
@@ -3401,8 +3477,8 @@ def ist_pruefer_leerlauf(finding):
     """Ein sauberer leerer Lauf ohne Rechte-Meldung ist ersetzbar."""
     if finding.get("adapter_exit") == _ADAPTER_EXIT_SECRET:
         return False, ""
-    if (finding.get("adapter_exit") != 0 or finding.get("returncode") != 0
-            or finding.get("run_status") != "empty"):
+    if (finding.get("adapter_exit") not in (0, _ADAPTER_EXIT_RUN_ERROR)
+            or finding.get("returncode") != 0 or finding.get("run_status") != "empty"):
         return False, ""
     if str(finding.get("raw_output") or "").strip():
         return False, ""
@@ -3411,7 +3487,7 @@ def ist_pruefer_leerlauf(finding):
     import eskalation  # noqa: PLC0415
     if eskalation._MUSTER_RECHTE.search(str(finding.get("stderr_tail") or "")):
         return False, ""
-    return True, "Leerlauf: Rückgabewert 0, leere Ausgabe (run_status empty)"
+    return True, "Leerlauf: Rückgabewert 0 oder Lauf-Fehler-Exit, leere Ausgabe (run_status empty)"
 
 
 def _ist_ersetzbar(finding):
@@ -4382,13 +4458,50 @@ def _docwacht_tor_sicher(*args, **kwargs):
         f"({_grund}) — kein Halt"]
 
 
+def _audit_start(args, pruefung_id, pairing):
+    """#3236: Pflichtanschluss, unabhaengig vom Graph-/Hand-Aufrufer."""
+    if getattr(args, "pruef_art", None) != "audit":
+        return None
+    import audit_code_review
+    import pruef_zeilen
+    bau, grund = bau_familie(getattr(args, "bau_modell", None))
+    if grund is not None or bau is None:
+        raise pruef_zeilen.PruefZeilenFehler(
+            "Audit: Bau-Modell/Hersteller fehlt oder unbekannt; Bau-Bericht klaeren")
+    if not any(familie(m) is not None and familie(m) != bau for _, m in pairing):
+        raise pruef_zeilen.PruefZeilenFehler(
+            "Audit: kein anderer Hersteller als der Bauer; Pruefer-Override setzen")
+    repo = Path(getattr(args, "audit_workspace_root", None) or Path.cwd()).resolve()
+    ticket = getattr(args, "audit_ticket", None)
+    if ticket is None:
+        kennung = getattr(args, "welle_id", None) or getattr(args, "set_id", None)
+        if isinstance(kennung, str) and re.fullmatch(r"ticket-\d+", kennung):
+            ticket = kennung.removeprefix("ticket-")
+    if ticket is None:
+        raise pruef_zeilen.PruefZeilenFehler("Audit: Ticket fehlt (--audit-ticket)")
+    docs = getattr(args, "audit_plan_doc", None)
+    if not docs:
+        docs = getattr(args, "ketten_papier", None) or []
+    # #3236: Plan liegt im Steuerordner, nicht zwingend im Werkstueck.
+    # Ohne bezeichneten Plan laut abbrechen; der Temp-Pruefauftrag ist kein Plan.
+    return audit_code_review.AuditLauf(
+        repo, ticket, pruefung_id, docs, plan_wurzel=_HERE.parent)
+
+
 def cmd_check(args, register=None):
     """`register` ist eine Test-Naht (Default: frisches, lauf-lokales Register).
 
     Prozess-global wird NICHTS gehalten — das Register lebt genau einen Aufruf
     lang, wie die Puls-Dateien.
     """
-    pruefung_id = uuid.uuid4().hex[:12]
+    pruefung_id = getattr(args, "audit_lauf", None)
+    if pruefung_id is not None:
+        if (getattr(args, "pruef_art", None) != "audit"
+                or not re.fullmatch(r"[A-Za-z0-9_-]+", pruefung_id)):
+            sys.stderr.write("FEHLER: --audit-lauf nur im Audit, als pfadsichere Laufkennung.\n")
+            return EX_RUN_ERROR
+    else:
+        pruefung_id = uuid.uuid4().hex[:12]
     pruef_runde = getattr(args, "pruef_runde", None) or "unbekannt"
     # E23 T5: der Schalter ist die einzige Quelle; er gilt nur im Audit.
     mit_rueckverfolgung = bool(getattr(args, "mit_rueckverfolgung", False)
@@ -4613,6 +4726,12 @@ def cmd_check(args, register=None):
         sys.stderr.write("FEHLER (Paar-/Freigabe-Sperre): %s\n" % grund)
         return EX_RUN_ERROR
     pruefer_familien = [familie(model) for _cli, model in pairing]
+    import pruef_zeilen
+    try:
+        audit_lauf = _audit_start(args, pruefung_id, pairing)
+    except (pruef_zeilen.PruefZeilenFehler, OSError, ValueError) as exc:
+        sys.stderr.write("FEHLER (Audit-Vertrag): %s\n" % exc)
+        return EX_RUN_ERROR
 
     # --- A3.3: Effort pro Slot (Default = globaler --effort wie heute) ------
     try:
@@ -4871,11 +4990,9 @@ def cmd_check(args, register=None):
                                    cli, model, effs[i], plaetze[i], versuche[i]))
                        for i, (cli, model) in enumerate(paar)]
             offen = {f for _cli, _model, f in futures}
-            while offen:
-                _fertig, offen = concurrent.futures.wait(
-                    offen, timeout=ABBRUCH_WACH_TAKT_S)
-            ergebnisse = []
-            for cli, model, f in futures:
+            ergebnisse = {}
+
+            def geliefert(cli, model, f, idx):
                 try:
                     result = f.result()
                     # Die Adapter-Grenze muss einen auswertbaren Lauf-Umschlag
@@ -4886,14 +5003,28 @@ def cmd_check(args, register=None):
                         raise ValueError("unvollstaendiger Adapter-Umschlag")
                     if (result["cli"], result["model"]) != (cli, model):
                         raise ValueError("Adapter-Umschlag nennt anderen Pruefer")
-                    ergebnisse.append(result)
                 except Exception as exc:  # Worker-Absturz -> Lauf-Fehler-Befund statt Crash
                     if isinstance(exc, PapierFassungFehler):
                         raise
-                    ergebnisse.append({"cli": cli, "model": model, "adapter_exit": 1,
-                                       "raw_output": "", "returncode": None,
-                                       "error": "Adapter-Aufruf abgestuerzt: %s" % exc})
-            return ergebnisse
+                    result = {"cli": cli, "model": model, "adapter_exit": 1,
+                              "raw_output": "", "returncode": None,
+                              "error": "Adapter-Aufruf abgestuerzt: %s" % exc}
+                if audit_lauf is not None:
+                    # Sofort sichern, auch solange der andere Slot noch laeuft.
+                    # Identitaet aus Slot/Versuch, nicht aus Fertig-Reihenfolge.
+                    audit_lauf.sichern(
+                        _judge(result, rohtext_ungekuerzt=True),
+                        nummer="r%s-s%s-v%s" % (runde_nr, plaetze[idx], versuche[idx]))
+                ergebnisse[f] = result
+
+            while offen:
+                _fertig, offen = concurrent.futures.wait(
+                    offen, timeout=ABBRUCH_WACH_TAKT_S,
+                    return_when=concurrent.futures.FIRST_COMPLETED)
+                for idx, (cli, model, f) in enumerate(futures):
+                    if f in _fertig:
+                        geliefert(cli, model, f, idx)
+            return [ergebnisse[f] for _cli, _model, f in futures]
         except BaseException:
             # BaseException, nicht Exception: KeyboardInterrupt und SystemExit sind
             # GENAU die Faelle, um die es geht (Wortlaut/Begruendung wie
@@ -5021,6 +5152,9 @@ def cmd_check(args, register=None):
             rohtext_ungekuerzt=_roh_voll,
             ausgeschlossen=statistik.get("ausgeschlossen", []),
             bilanz_out=keine_zweite_familie)
+    except pruef_zeilen.PruefZeilenFehler as exc:
+        sys.stderr.write("FEHLER (Audit-Inventar): %s\n" % exc)
+        return EX_RUN_ERROR
     except PapierSecretFehler as exc:
         sys.stderr.write("GEHEIMNIS-RIEGEL: %s\n" % exc)
         return EX_SECRET
@@ -5148,12 +5282,21 @@ def cmd_check(args, register=None):
         "hinweis": "Aggregation = Befundmaterial; der Router entscheidet (kein Auto-Urteil).",
         # SYS-URTEIL-HINWEIS-01 W1 (additiv, WFB-AUDIT-02): True = ein GO traegt
         # Ungesichtete Hinweise -> der Router liest findings[].hinweise[] und
-        # triagiert nach der Landung. Vorher sichern Graph/Hand-Router den
+        # ordnet vor dem Landen in ## Pruef-Funde ein. Graph/Hand sichern den
         # Wortlaut am Ticket. Kein neuer Exit-Zustand.
         "router_lektuere_noetig": router_lektuere_noetig,
         # E23 T5: war der Rueckverfolgungs-Zusatz im Auftrag? Immer vorhanden (true/false).
         "rueckverfolgung_zusatz": mit_rueckverfolgung,
     }
+    if audit_lauf is not None:
+        try:
+            report.update(audit_lauf.abschliessen())
+        except (pruef_zeilen.PruefZeilenFehler, OSError, ValueError, SystemExit) as exc:
+            sys.stderr.write("FEHLER (Audit-Abschluss): %s\n" % exc)
+            return EX_RUN_ERROR
+        report["router_lektuere_noetig"] = bool(
+            router_lektuere_noetig or any(
+                q["fund_ids"] for q in report["audit_inventar"]["quellen"].values()))
     if keine_zweite_familie:
         report["keine_zweite_familie"] = keine_zweite_familie
     # #3839 E10b: Kontingent-Mangel maschinenlesbar vom echten Fehler trennen —
@@ -5276,9 +5419,10 @@ def cmd_check(args, register=None):
                 % (w.get("herkunft") or "unbekannt",
                    w["ersetzt"]["cli"], w["ersetzt"]["model"],
                    w["ersatz"]["cli"], w["ersatz"]["model"], w["grund"]))
-    if router_lektuere_noetig:
-        _befund("  >> ROUTER-LEKTUERE NOETIG: ein GO traegt ungesichtete "
-                "Hinweise, Bindung noch ungeprüft — Sichtung A/B/C/D nach der Landung; "
+    if report["router_lektuere_noetig"]:
+        _befund("  >> ROUTER-LEKTUERE NOETIG: ungesichtete Hinweise/Funde, "
+                "Bindung noch ungeprüft — vor dem Landen in `## Prüf-Funde` einordnen "
+                "(A/B/C/D); "
                 "die Wortlaut-Sicherung leistet der Graph, im Handweg der Router. "
                 "WFB-AUDIT-02 / SYS-URTEIL-HINWEIS-01.\n")
     _befund("=== Befund an den Router (kein Auto-Urteil) ===\n")
@@ -5479,7 +5623,16 @@ def main(argv=None):
                              "das Modell, das gebaut hat, prueft nicht mit: es faellt "
                              "aus der Pruefer-Wahl, und das Schloss verweigert ein "
                              "Paar, das es traegt (vergleicht ueber das Karten-"
-                             "Basismodell, schliesst eine Firma nicht aus).")
+                              "Basismodell, schliesst eine Firma nicht aus).")
+    parser.add_argument("--audit-workspace-root", default=None,
+                        help="#3236: Werkstueck des Audit-Baus (Handweg: CWD)")
+    parser.add_argument("--audit-ticket", default=None,
+                        help="#3236: Ticket des Audit-Baus")
+    parser.add_argument("--audit-plan-doc", action="append", default=None,
+                        help="#3236: Plan-Papier fuer den Audit-Kommentar, wiederholbar")
+    parser.add_argument("--audit-lauf", default=None,
+                        help="#3236: vorhandene Laufkennung beim expliziten Resume; "
+                             "regulaeres neues Audit ohne diesen Schalter")
     parser.add_argument("--effort", default=None, help="Denkstufe an die Pruefer (CLI-abhaengig).")
     # A3.1 (W-GRAPH-5, beide optional): ohne sie ist das Verhalten unveraendert.
     parser.add_argument("--pruefer-override", action="append", default=None,

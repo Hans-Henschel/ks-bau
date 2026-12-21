@@ -54,10 +54,43 @@ def _umgebung():
 
 def _fahre(tmp_path, szenario, **opt):
     ordner = _arbeitsordner(tmp_path)
+    # E1e: Ohne explizite Rolle wird der echte Treiber-Default geprueft.
     p = subprocess.run(["node", "treiber.mjs", json.dumps(dict(opt, szenario=szenario))], cwd=ordner,
-                       capture_output=True, text=True, encoding="utf-8", timeout=120, env=_umgebung())
+                       capture_output=True, text=True, encoding="utf-8", timeout=120, env=_umgebung(),
+                       stdin=subprocess.DEVNULL, **verborgen_kwargs())
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_e1e_t7_treiber_default_startet_planer(tmp_path):
+    """E1e T7/Fixture-Absatz: kein verdeckter Alt-Wert im Standard-Aufruf."""
+    r = _fahre(tmp_path, "start")
+    assert r["r"]["ok"], r["r"]
+    assert r["r"]["details"]["rolle"] == "planer"
+    assert r["startThread"] == 1
+
+
+def test_e1e_t7_gui_rezepte_senden_planer():
+    """E1e T7/Fixture-Absatz: echte Rezept-Ausgabe statt nur expliziter Testparameter."""
+    p = subprocess.run(
+        ["node", "-e", """
+const {decide} = require('./tests/fixtures/pi_gui_lauf/rules.js');
+const namen = ['chefB1', 'chefB2', 'chefB3', 'chefB5', 'chefB6', 'chefZeit', 'chefB4'];
+console.log(JSON.stringify(namen.map(name => ({name, antwort: decide({
+  tools: [{name: 'ks_sitzung_start'}],
+  messages: [{role: 'user', content: `[[S:${name}]]`}]
+}, null, 'C:/probe')}))));
+"""], cwd=_REPO, capture_output=True, text=True, encoding="utf-8",
+        stdin=subprocess.DEVNULL, timeout=120, env=_umgebung(),
+        **verborgen_kwargs(),
+    )
+    assert p.returncode == 0, p.stderr
+    for rezept in json.loads(p.stdout):
+        aufrufe = rezept["antwort"]["tool_calls"]
+        assert aufrufe, rezept
+        for aufruf in aufrufe:
+            assert aufruf["name"] == "ks_sitzung_start", rezept
+            assert aufruf["args"]["rolle"] == "planer", rezept
 
 
 def test_werkzeugtexte_nennen_manager_statt_chef(tmp_path):
@@ -83,7 +116,8 @@ console.log(JSON.stringify(werkzeuge));
 
 # ---------------------------------------------------------------- Beispiel 1
 def test_b1_start_traegt_ordner_ein_und_startet_mit_genau_dem_modell(tmp_path):
-    r = _fahre(tmp_path, "start", ticket=900, rolle="mini", modell="mock/mock-a")
+    # E1e: Alt-Wert entfernt; Negativfaelle in T7 unten.
+    r = _fahre(tmp_path, "start", ticket=900, rolle="planer", modell="mock/mock-a")
     assert r["r"]["ok"], r["r"]
     assert r["aufrufe"] == ["addWorkspacePath", "startThread"]  # nur Schreib-/Startaufrufe sind protokolliert
     assert r["addPfad"]["p"].endswith("900") and "Bau.worktrees" in r["addPfad"]["p"]
@@ -95,26 +129,27 @@ def test_b1_start_traegt_ordner_ein_und_startet_mit_genau_dem_modell(tmp_path):
 
 
 def test_t12_planer_und_mini_starten_gleichen_auftrag(tmp_path):
-    """E1d T12/B5. Faengt: der neue Name `planer` scheitert am harten Wert-Vergleich im Werkzeug, oder der
-    Alt-Wert `mini` wird nicht mehr angenommen / als `mini` zurueckgegeben. Die Fixtures (rolle "mini")
-    bleiben unveraendert und sind der Alt-Wert-Beleg."""
+    """E1e: Alt-Wert entfernt, Gegentest T7: mini abgelehnt, planer startet unveraendert."""
     planer = _fahre(tmp_path / "a", "start", ticket=900, rolle="planer", modell="mock/mock-a")
     mini = _fahre(tmp_path / "b", "start", ticket=900, rolle="mini", modell="mock/mock-a")
     assert planer["r"]["ok"], planer["r"]
-    assert mini["r"]["ok"], mini["r"]
-    assert planer["startEingabe"]["inp"]["prompt"] == mini["startEingabe"]["inp"]["prompt"]
+    assert not mini["r"]["ok"], mini["r"]
+    assert "rolle ist Pflicht: planer oder ticket" in mini["r"]["fehler"]
+    assert mini["startThread"] == 0 and mini["addWorkspace"] == 0
     assert "Rolle `ks-steuer`" in planer["startEingabe"]["inp"]["prompt"]
-    for r in (planer, mini):
-        assert r["r"]["details"]["rolle"] == "planer"
-        assert "Rolle planer" in r["r"]["text"] and "Rolle mini" not in r["r"]["text"]
+    assert planer["r"]["details"]["rolle"] == "planer"
+    assert "Rolle planer" in planer["r"]["text"] and "Rolle mini" not in planer["r"]["text"]
+    quelle = (_REPO / ".pi/extensions/ks_sitzung.js").read_text(encoding="utf-8")
+    assert 'enum: ["planer", "ticket"]' in quelle
+    assert '"mini"' not in quelle
 
 
-@pytest.mark.parametrize("rolle", ["chef", "manager"])
+@pytest.mark.parametrize("rolle", ["mini", "chef", "manager"])
 def test_t12_chef_und_manager_werden_abgelehnt(tmp_path, rolle):
     """E1d T12/B5: das Werkzeug startet keinen Manager; kein stiller Ersatz, nichts wird gestartet."""
     r = _fahre(tmp_path, "start", ticket=900, rolle=rolle, modell="mock/mock-a")
     assert not r["r"]["ok"]
-    assert "rolle ist Pflicht: planer, mini oder ticket" in r["r"]["fehler"]
+    assert "rolle ist Pflicht: planer oder ticket" in r["r"]["fehler"]
     assert r["startThread"] == 0 and r["addWorkspace"] == 0
 
 
@@ -151,9 +186,9 @@ def test_b3_unbekanntes_modell_meldet_app_fehler_wortlich_ohne_ersatz(tmp_path):
 
 def test_b3_modell_ist_pflicht_und_kein_standardmodell(tmp_path):
     r = _fahre(tmp_path, "eingaben", faelle={
-        "ohne": {"ticket": 900, "rolle": "mini"},
-        "leer": {"ticket": 900, "rolle": "mini", "modell": ""},
-        "ohne_id": {"ticket": 900, "rolle": "mini", "modell": "mock/"},
+        "ohne": {"ticket": 900, "rolle": "planer"},
+        "leer": {"ticket": 900, "rolle": "planer", "modell": ""},
+        "ohne_id": {"ticket": 900, "rolle": "planer", "modell": "mock/"},
         "ohne_rolle": {"ticket": 900, "modell": "mock/mock-a"},
     })
     for k, v in r["out"].items():
@@ -194,8 +229,9 @@ def test_a2_gegenprobe_ohne_fassungspruefung_ist_der_test_rot(tmp_path):
     marke = "if (!fassung.ok) throw new Error(fassung.text); // FASSUNGS-PRUEFUNG"
     assert marke in text, "Pruef-Zeile fehlt oder wurde umbenannt"
     datei.write_text(text.replace(marke, "// Pruefung entfernt (Gegenprobe)"), encoding="utf-8")
-    p = subprocess.run(["node", "treiber.mjs", json.dumps({"szenario": "start", "version": "9.9.9"})], cwd=ordner,
-                       capture_output=True, text=True, encoding="utf-8", timeout=120, env=_umgebung())
+    p = subprocess.run(["node", "treiber.mjs", json.dumps({"szenario": "start", "version": "9.9.9", "rolle": "planer"})], cwd=ordner,
+                       capture_output=True, text=True, encoding="utf-8", timeout=120, env=_umgebung(),
+                       **verborgen_kwargs())
     assert p.returncode == 0, p.stderr
     r = json.loads(p.stdout.strip().splitlines()[-1])
     assert r["startThread"] == 1  # der Start passiert wirklich
@@ -279,8 +315,8 @@ def test_rueckmeldung_gilt_fuer_eine_meldung_keine_kaskade_kein_pingpong(tmp_pat
 
 
 def test_modell_fehlt_oder_unbekannt_verweist_auf_zeigen_statt_konfig_dateien(tmp_path):
-    r = _fahre(tmp_path, "eingaben", faelle={"ohne": {"ticket": 900, "rolle": "mini"},
-                                             "falsch": {"ticket": 900, "rolle": "mini", "modell": "mock/nope"}})
+    r = _fahre(tmp_path, "eingaben", faelle={"ohne": {"ticket": 900, "rolle": "planer"},
+                                             "falsch": {"ticket": 900, "rolle": "planer", "modell": "mock/nope"}})
     for k in ("ohne", "falsch"):
         assert not r["out"][k]["ok"]
         assert "ks_sitzung_zeigen" in r["out"][k]["fehler"] and "nie Konfig-Dateien lesen" in r["out"][k]["fehler"]
@@ -368,11 +404,11 @@ def test_zeigen_nennt_sitzung_zustand_modell(tmp_path):
 
 def test_nur_ticket_nummern_keine_freien_pfade_und_auftrag_pflicht(tmp_path):
     r = _fahre(tmp_path, "eingaben", ohneAuftrag=["902"], faelle={
-        "pfad": {"ticket": "..\\..\\Bau_System", "rolle": "mini", "modell": "mock/mock-a"},
-        "hauptordner": {"ticket": PROBE_HAUPT, "rolle": "mini", "modell": "mock/mock-a"},
-        "wort": {"ticket": "abc", "rolle": "mini", "modell": "mock/mock-a"},
-        "ohne_auftrag": {"ticket": 902, "rolle": "mini", "modell": "mock/mock-a"},
-        "fehlt": {"ticket": 12345, "rolle": "mini", "modell": "mock/mock-a"},
+        "pfad": {"ticket": "..\\..\\Bau_System", "rolle": "planer", "modell": "mock/mock-a"},
+        "hauptordner": {"ticket": PROBE_HAUPT, "rolle": "planer", "modell": "mock/mock-a"},
+        "wort": {"ticket": "abc", "rolle": "planer", "modell": "mock/mock-a"},
+        "ohne_auftrag": {"ticket": 902, "rolle": "planer", "modell": "mock/mock-a"},
+        "fehlt": {"ticket": 12345, "rolle": "planer", "modell": "mock/mock-a"},
     })
     for k, v in r["out"].items():
         assert not v["ok"], k

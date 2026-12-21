@@ -58,6 +58,17 @@ def _sichern():
         _j.dump(_s, _f)
 _s.setdefault("orte", []).append({"argv": _a, "cwd": _o.getcwd()})
 _sichern()
+if (_a[:1] == ["api"] and len(_a) > 1
+        and _a[1].endswith("/issues/42/comments") and "--slurp" in _a):
+    # #3236: reale Huelle behaelt __main__; nur GitHub liefert Testdaten.
+    from pathlib import Path as _Path
+    _root = _Path(_o.environ["KS_E9_TEST_ROOT"])
+    _y.path[:0] = [str(_root), str(_root / "scripts"), str(_root / "tests")]
+    import ticket_sitzung as _ts
+    from _e9_testwelt import inventar_kommentar as _inventar
+    _werk = _Path(_o.environ["KS_FREMD_ABLAGE"]) / "ks-fremd-probe" / "42"
+    print(_j.dumps([[{"id": 99, "body": _inventar(_ts, _werk, "42")}]]))
+    _y.exit(0)
 if _a[:2] == ["repo", "view"]:
     if _a[2] == "--json":
         print(_j.dumps({"nameWithOwner": "Hans-Henschel/kalter-stern"}))
@@ -135,6 +146,7 @@ def _fremd_aufbauen(welt, tmp_path_factory):
         leck.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         leck.chmod(0o755)
     welt["env"].update(KS_TICKET_WORKTREES=str(welt["wt"]), KS_FREMD_ABLAGE=str(tmp / "ablage"),
+                       KS_E9_TEST_ROOT=str(WURZEL),
                        KS_FAKE_FREMD_ORIGIN=str(origin), GH_HOST="blocked.invalid", GH_TOKEN="gesperrt-im-test",
                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
                        GIT_COMMITTER_EMAIL="t@t",
@@ -166,7 +178,10 @@ def ticket_setzen(w, *marken, nr="42", **felder):
 
 def uebergabe_schreiben(w):
     text = (w["klon"] / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
-    text = "\n".join(z + ("\nkeine" if z.startswith("## ") else "") for z in text.splitlines()[1:]) + "\n"
+    # #3236 E9.4: explizite leere Fundliste statt der alten allgemeinen Leerform.
+    text = "\n".join(z + ("\nkeine Funde" if z == "## Prüf-Funde" else
+                         "\nkeine" if z.startswith("## ") else "")
+                     for z in text.splitlines()[1:]) + "\n"
     (w["steuer"] / "Uebergabe.md").write_text(text, encoding="utf-8")
 
 
@@ -982,6 +997,10 @@ def _landen_mit(w, monkeypatch, status="LANDED"):
     monkeypatch.setattr(ts, "_board_abgleich", lambda: None)
     import welle_merge as wm
     monkeypatch.setattr(wm, "pr_landen", lambda *a, **k: types.SimpleNamespace(status=status, message="m", pr=7))
+    # SYS-FIXDIENST-01 (#4768): Der Aufrufer prueft den Kern-Schalter des Hauptordners vor pr_landen
+    # (echter git-Aufruf im Fremd-Haupt, der hier die Aufruf-Zaehlung im _haupt verfaelschen wuerde);
+    # pr_landen ist ersetzt, daher nur diese Eingangs-Pruefung ersetzen; Prüfung selbst in tests/test_welle_merge_kern_schalter.py
+    monkeypatch.setattr(wm, "_haupt_kern_schalter", lambda *_: "")
     echt = subprocess.run
     aufr = []
 

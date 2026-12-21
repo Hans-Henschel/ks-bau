@@ -386,6 +386,28 @@ def test_cli_repo_fuer_graphql_ueber_umgebung_und_view_ueber_flag(monkeypatch):
     assert aufrufe[1][0][-2:] == ['--repo', 'beispiel/repo']
 
 
+def test_gh_cli_fehler_ohne_ausgabe_nennt_exit_code(monkeypatch):
+    def run(args, **kwargs):
+        return wm.subprocess.CompletedProcess(args, 1, stdout='', stderr='')
+    monkeypatch.setattr(wm.subprocess, 'run', run)
+    with pytest.raises(SystemExit) as exc:
+        wm._gh_cli('beispiel/repo')('api', 'graphql')
+    assert str(exc.value.code).endswith('fehlgeschlagen: Exit 1, keine Ausgabe')
+    def run_mit_text(args, **kwargs):
+        return wm.subprocess.CompletedProcess(args, 1, stdout='', stderr='Netz weg ')
+    monkeypatch.setattr(wm.subprocess, 'run', run_mit_text)
+    with pytest.raises(SystemExit) as exc:
+        wm._gh_cli('beispiel/repo')('api', 'graphql')
+    assert str(exc.value.code).endswith('fehlgeschlagen: Netz weg')
+    # #5140 Audit: leeres stderr (nur Zeilenumbruch) darf eine Ursache in stdout nicht verdecken
+    def run_stdout(args, **kwargs):
+        return wm.subprocess.CompletedProcess(args, 1, stdout='Ursache im stdout', stderr='\n')
+    monkeypatch.setattr(wm.subprocess, 'run', run_stdout)
+    with pytest.raises(SystemExit) as exc:
+        wm._gh_cli('beispiel/repo')('api', 'graphql')
+    assert str(exc.value.code).endswith('fehlgeschlagen: Ursache im stdout')
+
+
 def test_widerspruch_wird_gemeldet(frei):
     gh = Gh(liste=[_t(1, body="## Wartet auf Hans\nFrage\n", comments=["Wartet auf Hans: Nichts"], labels=[M])])
     erg = wm.abgleichen(gh)

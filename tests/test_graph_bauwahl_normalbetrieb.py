@@ -529,12 +529,15 @@ def test_fester_bau_ohne_alte_lage_rueckgabe_ohne_wahlfelder():
         return _Fertig(0)
 
     with patch.object(subprocess, "run", side_effect=fake_run):
-        assert gp.build_node(_state()) == {"build_returncode": 0, "plan_fp_bau": None}
+        # #3236 E9.2: Audit-Bericht neu, weiterhin keine Wahlfelder.
+        assert gp.build_node(_state()) == {
+            "build_returncode": 0, "plan_fp_bau": None, "bau_bericht": "\n"}
 
     st_ohne_feld = _state()
     st_ohne_feld.pop("bau_wahl_lage")
     with patch.object(subprocess, "run", side_effect=fake_run):
-        assert gp.build_node(st_ohne_feld) == {"build_returncode": 0, "plan_fp_bau": None}
+        assert gp.build_node(st_ohne_feld) == {
+            "build_returncode": 0, "plan_fp_bau": None, "bau_bericht": "\n"}
     # Der feste Bau bleibt fest: kein --modellwahl/--wahl-bericht in der argv.
     assert "--modellwahl" not in calls[0]
     assert "--wahl-bericht" not in calls[0]
@@ -783,7 +786,9 @@ def test_f4_fester_bau_legt_keinen_bericht_an_und_liest_keinen():
 
         with patch.object(subprocess, "run", side_effect=fake_run):
             updates = gp.build_node(_state())
-        assert updates == {"build_returncode": rc, "plan_fp_bau": None}, updates
+        # #3236 E9.2: Bau-Anzeige reist unabhaengig von der Modellwahl.
+        assert updates == {
+            "build_returncode": rc, "plan_fp_bau": None, "bau_bericht": "\n"}, updates
         assert "--wahl-bericht" not in calls[0]
 
     with patch.object(subprocess, "run", side_effect=fake_run):
@@ -812,8 +817,11 @@ def test_f4_graph_importiert_build_nicht(monkeypatch):
         with patch.object(subprocess, "run", side_effect=fake_run):
             return gp.build_node(_state(**state_over))
 
-    assert _node(7, None) == {"build_returncode": 7, "plan_fp_bau": None}
-    assert _node(0, None) == {"build_returncode": 0, "plan_fp_bau": None}
+    # #3236 E9.2: Der Berichtstransport importiert build weiterhin nicht.
+    assert _node(7, None) == {
+        "build_returncode": 7, "plan_fp_bau": None, "bau_bericht": "\n"}
+    assert _node(0, None) == {
+        "build_returncode": 0, "plan_fp_bau": None, "bau_bericht": "\n"}
     wechsel = _node(0, _gezogen(), bau_wechsel_ausschluss={
         "art": "konto", "cli": "opencode", "model": "start-modell"})
     assert wechsel["bau_wahl_lage"] == "gezogen"

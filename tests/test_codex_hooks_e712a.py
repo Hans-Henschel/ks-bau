@@ -88,8 +88,9 @@ def test_adapter_laesst_git_status_durch(tmp_path):
 def _auftrag(tmp_path, rolle, starter=None):
     """Ticket-Ordner fuer `nachzug._rolle`; `.git` stoppt die Aufwaerts-Suche nach Auftrag.md."""
     (tmp_path / ".git").mkdir(exist_ok=True)
+    # E1e: Alt-Wert entfernt, neue Rollen-Zeilen; alte Fallnamen sind nur Fixture-Selektoren.
     zeilen = ["# Auftrag zu Ticket #9:", "", "## Rolle",
-              {"ticket": "Ticket-Sitzung: #9", "mini": "Mini: #9", "chef": "Chef: #9"}[rolle]]
+              {"ticket": "Ticket-Sitzung: #9", "mini": "Planer: #9", "chef": "Manager: #9"}[rolle]]
     if starter:
         zeilen += ["", "Starter: orca_session_id:" + starter]
     (tmp_path / "Auftrag.md").write_text("\n".join(zeilen) + "\n", encoding="utf-8")
@@ -147,12 +148,19 @@ if sys.argv[1:3] == ["repo", "view"]:
 if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
     print(json.dumps({"message": "No parent issue found", "status": "404"}))
     sys.exit(1)
+if sys.argv[1:3] == ["issue", "comment"]:   # #5107 E1: Auto-Stand bei FERTIG
+    open(sys.argv[0] + ".spur", "a", encoding="utf-8").write(json.dumps(sys.argv[1:]) + "\\n")
+    print("https://github.com/test/repo/issues/9#issuecomment-1")
+    sys.exit(0)
 sys.exit(2)
 ''', encoding="utf-8")
     p = _lauf(NACHZUG, ["--bericht"], tmp_path, eingabe,
               {"KS_ORCA_BIN": orca_bin, "KS_GH_BIN": json.dumps([sys.executable, str(gh)])})
     assert p.returncode == 0
     assert p.stdout == b"", "Codex-Stop vertraegt keinen Klartext auf stdout"
+    spur = (tmp_path / "fake_gh.py.spur").read_text(encoding="utf-8").splitlines()
+    assert len(spur) == 1 and json.loads(spur[0])[2] == "9"       # genau ein Auto-Stand am eigenen Ticket (E1)
+    assert "Quelle: FERTIG-Meldung (nachzug)" in json.loads(spur[0])[json.loads(spur[0]).index("--body") + 1].split("\n")
     assert marker.is_file(), "Bericht-Weg nicht erreicht (kein Versand an den Mini)"
 
 

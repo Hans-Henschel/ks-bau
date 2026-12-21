@@ -20,6 +20,196 @@ import halte_tafel as ht
 import start_hilfe
 
 
+# W12 E1: Quellen bleiben Rohdaten; nur zusaetzliche numerische Reihen.
+# Naechste Tests: test_prometheus_schemafehler_laut (nur Instant),
+# test_ke_merge_erstlauf_je_ticket (keine Tagesgruppen),
+# test_langfuse_zahlen_aus_antwort (keine taeglichen Scores).
+# Faengt API-Form/Rechnung/Ausfall auf Attrappen, nicht Live-API/Browser.
+@pytest.mark.parametrize('typ,werte', [('matrix', [[1, '12.5']]), ('vector', []),
+    ('matrix', [[1, 'NaN']]), ('matrix', [[1, 'Inf']]),
+    ('matrix', [['NaN', '1']]), ('matrix', [[1]]), ('matrix', [[1, True]])])
+def test_prom_query_range_matrix_und_fehlerfaelle(monkeypatch, typ, werte):
+    # Plan E1: "prueft resultType == matrix und endliche Werte".
+    def get(url):
+        p = parse_qs(urlparse(url).query)
+        assert urlparse(url).path == '/api/v1/query_range'
+        assert p == dict(query=['probe'], start=['start'], end=['ende'], step=['86400'])
+        return 200, json.dumps(dict(status='success', data=dict(resultType=typ,
+            result=[dict(metric={}, values=werte)]))).encode()
+    monkeypatch.setattr(cq, 'http_get', get)
+    if typ == 'matrix' and werte == [[1, '12.5']]:
+        assert cq.prom_query_range('probe', 'start', 'ende', 86400) == [dict(metric={}, values=werte)]
+    else:
+        with pytest.raises(ValueError):
+            cq.prom_query_range('probe', 'start', 'ende', 86400)
+
+
+def test_merge_tagesreihe_aus_vorhandenen_zeilen(ke):
+    # Plan E1: "Merge-Tagesreihe ... aus den Zeilen von _lf_merge_scores()".
+    # Faengt taegliche Laufquote statt Ticket-Erstlaufquote und UTC-Grenzen.
+    ke.scores = [_ke_score(1, 1, False, '2026-12-11T12:00:00Z'),
+                 _ke_score(1, 2, True, '2026-12-11T13:00:00Z'),
+                 _ke_score(2, 3, True, '2026-12-12T00:30:00+02:00'),
+                 _ke_score(3, 4, True, '2026-11-28T00:00:00Z')]
+    k = ke.kacheln()['ke_merge']
+    assert k['verlauf'] == dict(fehler='', punkte=[dict(tag='2026-12-11', wert=100 * 2 / 3)])
+    assert 'prozent_je_lauf' not in k
+    assert any(z['name'] == 'Je Lauf gerechnet' for z in k['zeilen'])
+
+
+def test_pruefer_reihe_nur_fund_bestaetigt(lf_g, monkeypatch):
+    # Plan E1: "Pruefer-Tagesreihe nur fuer fund_bestaetigt".
+    def get(*args):
+        q = json.loads(args[2]['query'])
+        if q.get('timeDimension') == {'granularity': 'day'} and q['view'] == 'scores-numeric':
+            assert q['filters'][0]['value'] == 'fund_bestaetigt'
+            assert q['fromTimestamp'] == '2026-11-29T00:00:00+00:00'
+            assert q['toTimestamp'] == lf_g.jetzt.isoformat()
+            return {'data': [dict(time_dimension='2026-12-12T00:00:00Z', avg_value=0.75, count_count=4)]}
+        return lf_g.anfrage(*args)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', get)
+    d = cq.langfuse(jetzt=lf_g.jetzt)
+    assert d['kacheln']['lf3']['verlauf'] == dict(fehler='', punkte=[dict(tag='2026-12-12', wert=75.0)])
+    assert not any('zweitpruefer' in k and '14d' in k for k in d['zahlen'])
+    assert len(lf_g.queries) + 1 == 10  # vorher neun Metrics-GETs inkl. Frische, jetzt genau einer mehr
+
+
+def test_kosten_verlauf_rohwerte_ohne_erfundene_nulltage(ke):
+    # W12-A2: "stimmen mit ihren Quellen ueberein". Naechster
+    # test_ke_woche_fenster_deutsche_kosten_ohne_lf0_aenderung prueft Anzeige,
+    # nicht fehlende Messpunkte der neuen Reihe. Absicherung ohne neues RED.
+    ke.tage = [dict(time_dimension='2026-12-11T00:00:00Z', sum_totalCost=1.234567,
+                    sum_totalTokens=3, count_count=2),
+               dict(time_dimension='2026-12-12T00:00:00Z', sum_totalCost=0,
+                    sum_totalTokens=0, count_count=0)]
+    k = ke.kacheln()['ke_woche']
+    assert k['verlauf'] == dict(fehler='', punkte=[dict(tag='2026-12-11', wert=ke.tage[0]['sum_totalCost'])])
+
+
+@pytest.mark.parametrize('zeit,fehler', [
+    ('2026-12-12', False),
+    ('2026-12-12T00:00:00Z', False),
+    ('2026-12-13T00:30:00+02:00', False),
+    ('2026-12-12T00:00:00', True),
+])
+def test_w12_kosten_verlauf_datumsbucket_und_zeitzonen(ke, zeit, fehler):
+    # Lauf 26: "nimmt reine Datumswerte ... und Zeitstempel mit Zone ... an".
+    # Naechster: test_kosten_verlauf_rohwerte_ohne_erfundene_nulltage;
+    # dort nur Z-Zeitstempel, kein echtes Langfuse-Datumsbucket (Probe W9).
+    # Faengt Datums-/UTC-Zuordnung und naive Zeitstempel, nicht Live-API-Drift.
+    ke.tage = [dict(time_dimension=zeit, sum_totalCost=1.234567,
+                    sum_totalTokens=3, count_count=2)]
+    d = cq.langfuse(jetzt=ke.lf.jetzt)
+    ce.schema_pruefen('langfuse', d)
+    r = d['kacheln']['ke_woche']['verlauf']
+    assert bool(r['fehler']) == fehler
+    assert r['punkte'] == ([] if fehler else [dict(tag='2026-12-12', wert=ke.tage[0]['sum_totalCost'])])
+    assert d['zahlen']['kosten_je_tag_14d']['daten'] == ke.tage
+
+
+@pytest.mark.parametrize('zeit,fehler', [
+    ('2026-12-12', False),
+    ('2026-12-12T00:00:00Z', False),
+    ('2026-12-13T00:30:00+02:00', False),
+    ('2026-12-12T00:00:00', True),
+])
+def test_w12_fund_verlauf_datumsbucket_und_zeitzonen(lf_g, monkeypatch, zeit, fehler):
+    # Lauf 26: "ein Zeitstempel ohne Zone und ohne reines Datumsformat bleibt ein Fehler".
+    # Naechster: test_pruefer_reihe_nur_fund_bestaetigt; nur Z-Zeitstempel.
+    # Faengt Datum/UTC/Fehler im echten Sammlerweg, nicht Live-API-Drift.
+    row = dict(time_dimension=zeit, avg_value=0.75, count_count=4)
+    def get(*args):
+        q = json.loads(args[2]['query'])
+        if q.get('timeDimension') == {'granularity': 'day'} and q['view'] == 'scores-numeric':
+            assert q['filters'][0]['value'] == 'fund_bestaetigt'
+            return {'data': [dict(row)]}
+        return lf_g.anfrage(*args)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', get)
+    d = cq.langfuse(jetzt=lf_g.jetzt)
+    ce.schema_pruefen('langfuse', d)
+    r = d['kacheln']['lf3']['verlauf']
+    assert bool(r['fehler']) == fehler
+    assert r['punkte'] == ([] if fehler else [dict(tag='2026-12-12', wert=100 * row['avg_value'])])
+    assert d['zahlen']['fund_bestaetigt_je_tag_14d']['daten'] == [row]
+
+
+@pytest.mark.parametrize('wert,n,fehler', [(None, 0, False), (0.0, 2, False),
+    (float('nan'), 2, True), (1.1, 2, True)])
+def test_fund_verlauf_null_und_ungueltiger_wert(lf_g, monkeypatch, wert, n, fehler):
+    # E1: "kein Verlauf, nie 0" bei Fehler; nur eine gemessene Null ist Null.
+    # Naechster test_pruefer_reihe_nur_fund_bestaetigt hat nur positive Werte.
+    # Absicherung: echte API-Grenze bis zur Kachel, kein Test der Hilfsfunktion allein.
+    def get(*args):
+        q = json.loads(args[2]['query'])
+        if q.get('timeDimension') == {'granularity': 'day'} and q['view'] == 'scores-numeric':
+            return {'data': [dict(time_dimension='2026-12-12T00:00:00Z', avg_value=wert, count_count=n)]}
+        return lf_g.anfrage(*args)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', get)
+    r = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']['lf3']['verlauf']
+    assert bool(r['fehler']) == fehler
+    assert r['punkte'] == ([dict(tag='2026-12-12', wert=0.0)] if n and not fehler else [])
+
+
+@pytest.mark.parametrize('zustand', ['leer', 'fehler', 'ungueltig', 'alt'])
+def test_verlaufsreihen_langfuse_je_quelle(lf_g, monkeypatch, zustand):
+    # Plan E1: "Quellausfall (je Quelle, vorhandenes Muster der Seite)".
+    # Naechster test_block_fehler_sichtbar prueft nicht alle drei Reihen.
+    def get(*args):
+        q = json.loads(args[2]['query'])
+        if q.get('timeDimension') == {'granularity': 'day'}:
+            if zustand == 'fehler':
+                raise lf_g.sb.SpurenBackendFehler('Attrappe')
+            if zustand == 'ungueltig':
+                return {'data': [{'time_dimension': 'kaputt'}]}
+            return {'data': []}
+        if zustand == 'alt' and q.get('timeDimension') == {'granularity': 'minute'}:
+            return {'data': [dict(time_dimension='2026-12-13T10:00:00Z', count_count=1)]}
+        return lf_g.anfrage(*args)
+    import langfuse_bewertung as lb
+    if zustand in ('fehler', 'ungueltig'):
+        def scores(name):
+            raise ValueError('Scorequelle ausgefallen')
+        monkeypatch.setattr(lb, 'go_scores_lesen', scores)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', get)
+    d = cq.langfuse(jetzt=lf_g.jetzt)
+    ce.schema_pruefen('langfuse', d)
+    for ident in ('ke_woche', 'ke_merge', 'lf3'):
+        r = d['kacheln'][ident]['verlauf']
+        assert r['punkte'] == []
+        assert bool(r['fehler']) == (zustand in ('fehler', 'ungueltig'))
+    assert d['veraltet'] == (zustand == 'alt')
+
+
+@pytest.mark.parametrize('zustand', ['gut', 'leer', 'fehler', 'typ', 'mehrere'])
+def test_cpu_tagesmittel_reihe_und_ausfall(prometheus, monkeypatch, zustand):
+    # Plan E1: "CPU-Tagesmittel ... SYSTEM_QUERIES bleibt Instant".
+    # Naechster test_system_und_leistung_fehlende_reihe_kein_nullwert hat keine Matrix.
+    original = cq.http_get
+    def get(url, **kwargs):
+        if '/query_range?' not in url:
+            return original(url, **kwargs)
+        p = parse_qs(urlparse(url).query)
+        assert p['query'] == ['avg_over_time(ks:host_cpu_prozent[1d])']
+        assert p['step'] == ['86400']
+        start, ende = (datetime.fromisoformat(p[k][0]) for k in ('start', 'end'))
+        assert (ende - start).days == 13
+        assert ende.hour == start.hour == 0
+        if zustand == 'fehler':
+            raise URLError('Attrappe')
+        rows = [] if zustand == 'leer' else [dict(metric={}, values=[[ende.timestamp(), '23.5']])]
+        if zustand == 'mehrere':
+            rows *= 2
+        return 200, json.dumps(dict(status='success', data=dict(
+            resultType='vector' if zustand == 'typ' else 'matrix', result=rows))).encode()
+    monkeypatch.setattr(cq, 'http_get', get)
+    d = cq.system(zeit=ZEIT)
+    ce.schema_pruefen('system', d)
+    r = d['cpu_je_tag_14d']
+    assert bool(r['fehler']) == (zustand in ('fehler', 'typ', 'mehrere'))
+    assert r['punkte'] == ([dict(tag='2026-11-28', wert=23.5)] if zustand == 'gut' else [])
+    assert d['cpu_prozent'] == 12.5
+
+
 @pytest.mark.parametrize('quelle,daten,feld,erwartet', [
     ('wartende', {'eintraege': [{'alter_tage': 3}, {'alter_tage': 3}, {'alter_tage': None}]},
      'mini_balken', {'w_kpi': {'3 Tage': 2, 'Alter unbekannt': 1}}),
@@ -61,7 +251,10 @@ def test_d2_sammler_anteile_aus_rohquellen(monkeypatch, capsys, quelle, daten, f
 
 # W9-A: Prozess-/gh-Grenze ersetzt, echte Parser/Filter; keine Netzaufrufe.
 def _w9_zeigen(stellung="aus"):
-    return "\n".join(f"{s}: {stellung if s != 'abschluss' else 'an'} (Ticket)" for s in ht.SCHLUESSEL)
+    # B2/S1: echte neue CLI-Form statt einer erfundenen Halt-Zeile fuer vertretung.
+    return "\n".join(f"{s}: {stellung if s != 'abschluss' else 'an'} "
+                     + ("(Anzeige, nicht wirksam)" if s == 'vertretung' else "(Ticket)")
+                     for s in ht.SCHLUESSEL)
 
 
 def test_bezeichnung_gleich_schluessel():
@@ -219,6 +412,8 @@ def ke(lf_g, monkeypatch):
     def anfrage(*args):
         q = json.loads(args[2]['query'])
         lf_g.queries.append(q)
+        if q.get('timeDimension') == {'granularity': 'day'} and q['view'] == 'scores-numeric':
+            return {'data': []}  # W12 E1: keine Score-Tagespunkte in dieser Kosten-Attrappe
         if q.get('timeDimension') == {'granularity': 'day'}:
             return {'data': deepcopy(state.tage)}
         if q['view'] == 'observations' and not q['dimensions'] and 'timeDimension' not in q:
@@ -520,6 +715,8 @@ def lf_g(monkeypatch):
         queries.append(q)
         if q.get('timeDimension') == {'granularity': 'minute'}:
             return {'data': [{'time_dimension': '2026-12-13T13:31:00Z', 'count_count': 7}]}
+        if q.get('timeDimension') == {'granularity': 'day'} and q['view'] == 'scores-numeric':
+            return {'data': []}  # W12: Probe enthaelt nur die bisherigen 30d-Scores
         if q.get('timeDimension') == {'granularity': 'day'}:
             key = 'kosten_je_tag_14d'
         elif q['view'] == 'scores-categorical':
@@ -723,7 +920,9 @@ def test_from_mitternacht_utc(lf_g):
 
 def test_abfrage_budget(lf_g, monkeypatch):
     cq.langfuse(jetzt=lf_g.jetzt)
-    assert len(lf_g.queries) == 9  # W10 H2: drei Metrics-Abfragen entfallen.
+    # W12 E1 verlangt exakt einen neuen Metrics-GET fuer fund_bestaetigt.
+    # V7: fachliche Erweiterung, keine Budget-/Fristlockerung (unten weiter <=9).
+    assert len(lf_g.queries) == 10
     tick = [0.0]
     monkeypatch.setattr(cq, '_lf_uhr', lambda: tick[0])
     def langsam(*args):

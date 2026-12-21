@@ -233,6 +233,9 @@
         Array.from(facts.children).forEach(n => n.classList.add('k'));
         const stand = pb.querySelector(':scope > .ds');
         if (stand) stand.after(facts);
+        // W12 Lauf22(c): der Stand zog in den Kopf. Die Fakten behalten
+        // ihre alte Position vor Datenbloecken, nicht hinter der Tabelle.
+        else if (teil.querySelector('.ph > .kopfstand')) pb.prepend(facts);
       } else facts.remove();
     }
     teil.querySelectorAll('.pb p, .pb > h3, .datenblock > .mini').forEach(function (n) {
@@ -300,6 +303,23 @@
       }
       teil.querySelectorAll('.pb td, .pb th, .pb p, .pb li, .pb .facts span, .pb .facts b, .pb .ds, .pb .nolese > span, .pb .nolese > b').forEach(function (n) {
         if (n.closest('.mdl')) return;
+        // W12 E2: strukturierte Meldungen und Original-Tooltips stammen aus
+        // dem Template. Nicht erneut beschriften, als Pfad kürzen oder glätten.
+        if (n.closest('[data-w12-meldungen]')) {
+          if (n.matches('td')) n.title = n.textContent.trim();
+          return;
+        }
+        // W12 Lauf 11: Bereich-7-Label/Wert und Original-title kommen
+        // aus dem Template; kein erneutes Zusammenziehen ohne Doppelpunkt.
+        if (n.closest('[data-w12-werte]')) return;
+        // Template-Koepfe behalten den bisherigen Quellschluessel im Tooltip.
+        if (n.matches('th') && n.closest('[data-w12-listen]')) return;
+        // Lauf 12: System-Ranglisten sind Template-Tabellen. Dieselbe
+        // Anzeige wie die bisherige ol-Umwandlung, Original bleibt im title.
+        if (n.matches('td[data-w12-zahl]')) {
+          n.textContent = formatiereZahl(n.dataset.w12Zahl, n.dataset.w12Einheit) + ' ' + n.dataset.w12Einheit;
+          return;
+        }
         if (n.closest('.b1-tab, .b1-bal')) {
           // E22/LB9: nur Markdown entfernen, Volltext-title und Köpfe behalten.
           const walker = d.createTreeWalker(n, NodeFilter.SHOW_TEXT);

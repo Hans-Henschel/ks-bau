@@ -19,8 +19,9 @@ import json
 import re
 import sys
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -937,3 +938,101 @@ def pruefe_ablage(bericht_pfad, erg):
             if fehlt:
                 maengel.append("Ablage unvollständig: %s Zeile %d ohne %s" % (fa.name, n, ", ".join(fehlt)))
     return maengel
+
+
+# ------------------------------------------------------------------ Wartestunden je Woche und Grund (SYS-REVIEWBOT-01 B1, #4978)
+
+# Woche = ISO-Woche in Europe/Berlin | Quelle: Plan E7 (`BAUPLAN_SYS-REVIEWBOT-01.md`) | Folge: die Wochengrenze liegt
+# bei Montag 00:00 Berliner Ortszeit, Sommerzeit ueber ZoneInfo abgebildet (nicht fest verdrahtet).
+STUNDEN_ZONE = "Europe/Berlin"
+# Stunden-Genauigkeit 2 Nachkommastellen | Quelle: eigene Wahl (1 s = 0,000278 h) | Folge: Anzeige in 0,01-h-Schritten;
+# verteilt wird vorher exakt in Sekunden, jede Zeile ist gerundet, die Zeilensumme kann um Rundungsreste abweichen.
+STUNDEN_RUNDUNG = 2
+STUNDEN_GRUND_ZIELKARTE, STUNDEN_GRUND_ADMIN, STUNDEN_GRUND_SONST = "zielkarte", "admin", "sonst"
+STUNDEN_GRUENDE = (STUNDEN_GRUND_ZIELKARTE, STUNDEN_GRUND_ADMIN, STUNDEN_GRUND_SONST)
+
+# Zuordnung Kennung -> Grund | Quelle: E1-Leselauf 2026-12-19 ueber das Fenster ab MESSBEGINN (856 Tickets, 1370
+# Halte; 370 mit Kennung, 1000 ohne). Gefundene Kennungen mit Halt-Zahl:
+#   zielkarte 6: zielkarte 1, zielkarte-4125 1, zielkarte-4565 1, zielkarte-4767 1, zielkarte-final-4125 1,
+#     w6-zielkarte 1
+#   handgriff 4 (Handgriff-Ablage, `halte_tafel.cmd_handgriff`): handgriff-4829 2, handgriff-4086 1, handgriff-4894 1
+#   halt-<Stempel> 322 (Abbruch-Halt aus `graph_prototype_w_graph2.py`) -> sonst
+#   schliessen 17 (schliessen 4 + schliessen-<nr> 13; Halt 8, Schliessen von Tickets) -> sonst
+#   uebrige 21: richtung-* 4, e9-regelfrage 2, je 1 g-loeschen-4125, g-los-4125, sectoken, umzug-4125,
+#     mini-offline-20261215, b0-ineinander, e5c, fremdloesung-b4, halt-3360-audit-r8, halteprotokolle-4632,
+#     landung-4894, probe-4614, w8-abschluss, w8-e5-abnahme, w8-vortest-blocker -> sonst
+# Folge: die zwei Muster unten sind die ganze Zuordnung; jede andere Kennung und jede Zeile ohne Kennung zaehlt "sonst"
+# und wird nie weggelassen (Plan B1 Beispiel 3). "schliessen" bleibt "sonst", weil Schliessen von Tickets ein Halt bei
+# Hans' Wort ist und nicht zum Bot-Weg gehoert (Plan B3); "handgriff" ist die Ablage des Handgriffs (Administrator-Weg).
+STUNDEN_ZUORDNUNG = (
+    (re.compile(r"zielkarte", re.IGNORECASE), STUNDEN_GRUND_ZIELKARTE),
+    (re.compile(r"^handgriff(?:-|$)", re.IGNORECASE), STUNDEN_GRUND_ADMIN),
+)
+
+
+def kennung_von(text):
+    """Kennung einer Wartet-Zeile (`[kennung] ...`, Muster `wartet_marke._GRUND`) oder None."""
+    m = wartet_marke._GRUND.match((text or "").strip())
+    return m.group(1) if m else None
+
+
+def grund_von(kennung):
+    """Grund zu einer Kennung: zielkarte | admin | sonst (unbekannte Kennung und keine Kennung -> sonst)."""
+    for muster, grund in STUNDEN_ZUORDNUNG:
+        if kennung and muster.search(kennung):
+            return grund
+    return STUNDEN_GRUND_SONST
+
+
+def _utc(zeit):
+    return datetime.strptime(zeit, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def _wochen_schnitte(von, bis, zone):
+    """(woche, sekunden) fuer [von, bis) (datetime, UTC), geteilt an jedem Montag 00:00 Ortszeit `zone`.
+    `bis` <= `von` (Dauer 0) ergibt einen Schnitt von 0 s in der Woche von `von`: der Halt bleibt als Fall sichtbar."""
+    if bis <= von:
+        j, w = von.astimezone(zone).isocalendar()[:2]
+        return [("%04d-W%02d" % (j, w), 0.0)]
+    schnitte = []
+    while von < bis:
+        lokal = von.astimezone(zone)
+        montag = lokal.date() + timedelta(days=7 - lokal.weekday())
+        grenze = datetime(montag.year, montag.month, montag.day, 0, 0, tzinfo=zone).astimezone(timezone.utc)
+        ende = min(bis, grenze)
+        j, w = lokal.isocalendar()[:2]
+        schnitte.append(("%04d-W%02d" % (j, w), (ende - von).total_seconds()))
+        von = ende
+    return schnitte
+
+
+def stunden_je_woche(halte, jetzt=None):
+    """Wartestunden je ISO-Woche (Europe/Berlin) und Grund; reine Funktion, kein Netz, kein gh.
+
+    `halte` = Liste der Halte aus `zaehle()` (Anker = Setzen der Marke `wartet-auf-hans`, Ende laut `_ende_von()`
+    oder None = offen). `jetzt` = Zaehlzeitpunkt (ISO UTC "...Z", Vorgabe = aktuelle Zeit); ein offener Halt zaehlt
+    von seinem Anker bis `jetzt` und ist in seiner Zeile als offen gezaehlt (`offen`). Grund aus der Kennung der
+    Wartet-Zeile (`kennung_von`/`grund_von`, unbekannt -> sonst). Ein Halt ueber eine Wochengrenze wird anteilig
+    nach Sekunden auf beide Wochen verteilt. `faelle` = Zahl der Halte mit Anteil in dieser Woche (ein Halt ueber
+    zwei Wochen zaehlt in beiden), `offen` = davon die noch offenen. Rueckgabe: Zeilen mit genau den Schluesseln
+    woche, grund, stunden, faelle, offen; sortiert nach Woche, dann Grund (zielkarte, admin, sonst).
+    """
+    zone = ZoneInfo(STUNDEN_ZONE)
+    ende_jetzt = _utc(jetzt or _jetzt())
+    sekunden, faelle, offen = {}, {}, {}
+    for nr, h in enumerate(halte):
+        von = _utc(h["anker"])
+        ist_offen = h.get("ende") is None
+        bis = ende_jetzt if ist_offen else _utc(h["ende"])
+        grund = grund_von(kennung_von(h.get("wartet_zeile")))
+        for woche, sek in _wochen_schnitte(von, bis, zone):
+            k = (woche, grund)
+            sekunden[k] = sekunden.get(k, 0.0) + sek
+            faelle.setdefault(k, set()).add(nr)
+            if ist_offen:
+                offen[k] = offen.get(k, 0) + 1
+    zeilen = []
+    for k in sorted(sekunden, key=lambda x: (x[0], STUNDEN_GRUENDE.index(x[1]))):
+        zeilen.append({"woche": k[0], "grund": k[1], "stunden": round(sekunden[k] / 3600.0, STUNDEN_RUNDUNG),
+                       "faelle": len(faelle[k]), "offen": offen.get(k, 0)})
+    return zeilen

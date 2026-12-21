@@ -790,16 +790,23 @@ def treue_ersatzgrundlage(text: str) -> str:
     """F-3: abgenommener Ziel-Karten-Block samt Kernzielen im Wortlaut.
 
     Abnahmeform aus BAUPLAN_SYS-KONTINGENT-ROBUST-01, Ziel-Karte:
-    **Von Hans abgenommen am JJJJ-MM-TT**. Kein Konzept wird behauptet.
+    **Von Hans abgenommen am JJJJ-MM-TT**, daneben S4: Review-Bot nur mit
+    lokalem Beleg und vertretung=an zur Entstehung. Kein Konzept wird behauptet.
     Block-/Fence-/Kommentar-Schnitt bleibt beim vorhandenen Form-Leser.
     """
-    gate = _gate_vorflug()
-    sauber = gate._HTML_KOMMENTAR_RE.sub("", gate._text_ohne_code_fences(text))
-    block = gate._ziel_karte_block(sauber)
+    import vertretung_schalter as vs
+    block = vs.ziel_karte_block(text)
     if block is None:
         raise KontraFehler("Kein Konzept: Ziel-Karte fehlt — keine Prüfung (braucht genau ein Konzept oder abgenommene Ziel-Karte).")
     abnahme = re.search(r"^\*\*Von Hans abgenommen am \d{4}-\d{2}-\d{2}\*\*", block, re.MULTILINE)
     if not abnahme:
+        # S4-Schnitt und Hash einschliesslich Abnahme-Filter (#4980) zentral;
+        # Hans-Zeile bleibt ohne Beleg-/Schalter-Lesung gueltig.
+        bot = vs.BOT_ZEILE.search(block)
+        abnahme = bot is not None and vs.bot_abnahme_gilt(bot.group(1), vs.karte_sha12(block))
+    if not abnahme:
+        # Historischer Fehlertext bleibt API-kompatibel (B2-Beispieltests);
+        # er bedeutet auch: keine gueltige belegte Vertretungs-Abnahme.
         raise KontraFehler("Kein Konzept: Ziel-Karte nicht von Hans abgenommen — keine Prüfung (braucht genau ein Konzept oder abgenommene Ziel-Karte).")
     start = re.search(r"^\s*-\s*\*\*Z\d+\b", block, re.MULTILINE)
     if start is None:

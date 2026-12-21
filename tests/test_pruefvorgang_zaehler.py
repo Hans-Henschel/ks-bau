@@ -1018,3 +1018,17 @@ def test_langfuse_modus_langsmith_entfernt_nicht_bestimmbar(monkeypatch):
     assert z.kernwert is None
     assert "KS_SPUREN_BACKEND" in z.gruende[0]
     assert "Modus entfernt" in z.gruende[0]
+
+
+def test_trace_pruef_arten_alle_im_zaehler():
+    """#3392 S51: Jede Art in `TRACE_PRUEF_ARTEN` (cli_adapter) steht in der
+    Zaehler-Menge (Topf B ausser `audit`); sonst landet ein getraceter Lauf der
+    neuen Art in Topf D und macht den Kernwert grundlos „nicht bestimmbar“."""
+    import cli_adapter as ca
+    bekannt = set(pz._GESCHLOSSENE_PRUEF_ARTEN)
+    fehlend = [a for a in ca.TRACE_PRUEF_ARTEN if a not in bekannt]
+    assert fehlend == [], fehlend
+    ohne_kern = set(pz.AUSGELASSENE_PRUEF_ARTEN)
+    ungeordnet = [a for a in ca.TRACE_PRUEF_ARTEN
+                  if a != "audit" and a not in ohne_kern]
+    assert ungeordnet == [], ungeordnet

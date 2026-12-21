@@ -1,0 +1,603 @@
+"""Sitzungs-Platz-Sperre je Rechner, SYS-BAUPLATZ-01 E1/E2 (#4833).
+
+Kein Ablaufdatum: PID UND Startzeit des obersten Agenten halten den Platz.
+FileLock schuetzt nur die kurzen lokalen Transaktionen, nie den schweren Lauf.
+"""
+import argparse
+import json
+import os
+import socket
+import sys
+import time
+from contextlib import contextmanager
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import psutil
+from filelock import FileLock
+
+# Wert / Quelle / Konsequenz: Plan "Werte", Praxis #1358 seit 2026-12-16;
+# bau bewusst 1 statt Papierwert 2; gui/mess laut Paketplan je 1, je Rechner.
+STELLEN = {'bau': 1, 'gui': 1, 'mess': 1}
+# 5 s / Plan: BAUCH, kuerzester schwerer Lauf 11.4 s / max. 5 s Leerlauf
+# Start-zu-Start (Schlaf = Takt minus Verarbeitung), 12 Lesungen pro Minute und
+# Wartendem; niemals eine Ablauf-Frist.
+WARTETAKT_S = 5.0
+# 300 s / startkoordination.LEBENSZEICHEN_S / max. 12 Pulse pro Stunde.
+LEBENSZEICHEN_S = 300.0
+# 0.01 s / startkoordination._lebt / PID-Wiedervergabe erkennen (OS-Aufloesung).
+START_TOLERANZ = .01
+# 1358 / Q1 "einen Leseort" / beide Rechner bleiben fuer den Planer sichtbar.
+ZIEL_TICKET = 1358
+# Nur Tests / Plan "Ablage" / Tests schreiben nie nach ProgramData.
+TEST_DIR_ENV = 'KS_BAUPLATZ_TEST_DIR'
+
+
+def _ausgabe(text, *, fehler=False):
+    print(str(text).encode('ascii', 'backslashreplace').decode('ascii'),
+          file=sys.stderr if fehler else sys.stdout, flush=True)
+
+
+def _ident(pid=None):
+    p = psutil.Process(pid)
+    return {'pid': p.pid, 'start': p.create_time()}
+
+
+def _lebt(ident):
+    # Muster startkoordination._lebt: nur PID plus create_time (Toleranz).
+    # Kein status()-Aufruf: psutil.Process.status() kostet unter Windows
+    # gemessen 15-47 ms je Aufruf (proc_is_suspended), create_time 0 ms;
+    # unter der kurzen Ordner-Sperre wird _lebt je Transaktion mehrfach
+    # gerufen. NoSuchProcess/ZombieProcess belegen den Tod.
+    try:
+        p = psutil.Process(ident['pid'])
+        return abs(p.create_time() - ident['start']) < START_TOLERANZ
+    except (psutil.NoSuchProcess, psutil.ZombieProcess):
+        return False
+    except psutil.AccessDenied:
+        return True  # Unlesbar ist kein Todesbeweis.
+
+
+def _sitzung():
+    agent = None
+    # Nur Bildnamen, nie cmdline/Umgebung (kann Zugangsdaten enthalten).
+    for p in psutil.Process().parents():
+        try:
+            if p.name().lower().removesuffix('.exe') in ('claude', 'codex', 'opencode'):
+                agent = _ident(p.pid)
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.AccessDenied as exc:
+            raise ValueError('Sitzungs-Prozesskette nicht lesbar') from exc
+    if agent is None:
+        raise ValueError('kein Sitzungs-Prozess gefunden')
+    return agent
+
+
+def ordner():
+    if os.environ.get(TEST_DIR_ENV):
+        return Path(os.environ[TEST_DIR_ENV])
+    # ProgramData / Muster startkoordination.ordner / kontenuebergreifende Reihe.
+    return Path(os.environ.get('ProgramData', r'C:\ProgramData')) / 'ks_bauplatz'
+
+
+def _zeit():
+    return datetime.now(UTC).isoformat()
+
+
+def _lesen(p):
+    return json.loads(p.read_text(encoding='utf-8'))
+
+
+def _schreiben(p, value):
+    tmp = p.with_suffix('.tmp')
+    tmp.write_text(json.dumps(value, ensure_ascii=True), encoding='utf-8')
+    os.replace(tmp, p)
+
+
+def _log(root, name, event):
+    with (root / name).open('a', encoding='utf-8') as f:
+        f.write(json.dumps(event, ensure_ascii=True) + '\n')
+
+
+def _protokoll_fehler(root, exc):
+    # Nach festgeschriebenem Zustand: laut melden + zaehlen, aber der
+    # Exit-Code spiegelt den wirklichen Sperrzustand (kein Exit 1).
+    _ausgabe(f'Ereignis-Protokoll nicht geschrieben: {type(exc).__name__}: {exc}; '
+             'Zustand gilt trotzdem', fehler=True)
+    try:
+        _log(root, 'fehler.jsonl', {'zeit': _zeit(), 'ereignis': 'protokoll-fehler',
+                                    'typ': type(exc).__name__})
+    except OSError:
+        _ausgabe('Protokollfehler NICHT gezaehlt: Fehlerprotokoll unlesbar', fehler=True)
+
+
+@contextmanager
+def _transaktion(root, pending=None, ohne=False):
+    root.mkdir(parents=True, exist_ok=True)
+    # Ohne Frist / filelock Vergleich S1,S2 / toter Lock-Halter gibt frei;
+    # nur Lesen/Schreiben lokal, kein Warten/Netz innerhalb der Sperre.
+    with FileLock(str(root / 'kurz.lock')):
+        path = root / 'zustand.json'
+        if path.exists():
+            state = _lesen(path)
+            # Eigene persistente Form muss vollstaendig sein, kein leerer Ersatz.
+            if (not isinstance(state, dict) or set(state) != {'nummern', 'eintraege', 'ereignisse'}
+                    or set(state['nummern']) != set(STELLEN)
+                    or not isinstance(state['eintraege'], list)
+                    or not isinstance(state['ereignisse'], list)):
+                raise ValueError('ungueltiges Zustandsformat')
+            for e in state['eintraege']:
+                if (e['stelle'] not in STELLEN or e['zustand'] not in ('belegt', 'wartet')
+                        or not isinstance(e['halter']['start'], (int, float))):
+                    raise ValueError('ungueltiger Eintrag')
+        else:
+            # Fail-closed: zustand.json fehlt, aber andere Ablage-Dateien liegen
+            # (z. B. ereignisse.jsonl): niemals ueberschreiben, Exit 1.
+            # Nur eine ganz leere Ablage (ggf. mit eigenem kurz.lock) neu anlegen.
+            andere = [p.name for p in root.iterdir() if p.name != 'kurz.lock']
+            if andere:
+                raise ValueError('zustand.json fehlt bei vorhandenen Ablage-Dateien: '
+                                 + ', '.join(sorted(andere)))
+            state = {'nummern': dict.fromkeys(STELLEN, 0), 'eintraege': [], 'ereignisse': []}
+        vorher = json.dumps(state, ensure_ascii=True)
+        # Zustand UND Ereignisse haben genau einen Commit-Punkt (os.replace).
+        # JSONL ist nur die atomar erneuerbare Sicht; kein Vorab-Anhaengen.
+        if path.exists():
+            _protokoll_exportieren(root, state)
+        yield state
+        for event in pending or []:
+            if ohne:
+                event.pop('zeile', None)
+            state['ereignisse'].append(event)
+        # Unveraenderter Wartetakt-Zyklus schreibt nichts: kein Leerlauf-I/O und
+        # keine langen Lock-Haltezeiten, die andere Aufrufe aushungern koennten.
+        if json.dumps(state, ensure_ascii=True) == vorher:
+            return
+        _schreiben(path, state)
+        try:
+            _protokoll_exportieren(root, state)
+        except OSError as exc:
+            _protokoll_fehler(root, exc)
+
+
+def _protokoll_exportieren(root, state):
+    path = root / 'ereignisse.jsonl'
+    text = ''.join(json.dumps(e, ensure_ascii=True) + '\n' for e in state['ereignisse'])
+    if path.exists() and path.read_text(encoding='utf-8') == text:
+        return
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(text, encoding='utf-8')
+    os.replace(tmp, path)
+
+
+def _kommentar_senden(nr, text):
+    # Versandmuster lastwaechter; Imports erst an der echten Netz-Grenze.
+    import absender_vormerkung
+    import ticket_sitzung
+    ticket_sitzung._gh('issue', 'comment', str(nr), '--body',
+                      absender_vormerkung.mit_sitzungsmarke(text))
+
+
+def _ereignis(root, pending, entry, kind, **extra):
+    event = {**entry, 'zeit': _zeit(), 'ereignis': kind,
+             'rechner': socket.gethostname(), **extra}
+    pending.append(event)
+    if kind in ('belegt', 'wartet', 'frei', 'fremd-frei', 'tot-frei', 'erzwungen'):
+        status = kind if kind in ('belegt', 'wartet') else 'frei'
+        if kind == 'tot-frei':
+            status += ' (Sitzung beendet)'
+        elif kind == 'erzwungen':
+            status += f" (erzwungen: {extra['grund']})"
+        elif kind == 'fremd-frei':
+            status += f" ({extra['grund']})"
+        paket = f", {entry['paket']}" if entry['paket'] else ''
+        if extra.get('von_warteplatz'):
+            # Pruefrunde 1: erzwungener Eingriff gegen einen Warteplatz gibt
+            # keine Stelle frei; Protokoll ja, aber keine falsche "frei"-Zeile.
+            return
+        event['zeile'] = (f"Rechner {event['rechner']} Stelle {entry['stelle']} {status} "
+                          f"(#{entry['ticket']}{paket}) \u2014 bauplatz")
+
+
+def _versenden(root, pending, ohne):
+    # E2: synchron im ausloesenden Aufruf, aber erst NACH festgeschriebenem
+    # Zustand und Protokoll. Ein Fehler wird laut gemeldet und gezaehlt; der
+    # Exit-Code folgt dem Sperrzustand, nicht dem Netz.
+    if ohne or not pending:
+        return
+    for event in pending:
+        line = event.get('zeile')
+        if not line:
+            continue
+        try:
+            _kommentar_senden(ZIEL_TICKET, line)
+        except (Exception, SystemExit):  # noqa: BLE001 - nur Versandgrenze
+            _ausgabe('Zeile an #1358 nicht geschrieben; Sperre wirkt trotzdem', fehler=True)
+            try:
+                with FileLock(str(root / 'kurz.lock')):
+                    _log(root, 'fehler.jsonl', {'zeit': _zeit(),
+                                              'ereignis': 'versand-fehler',
+                                              'ticket': ZIEL_TICKET})
+            except OSError:
+                _ausgabe('Versandfehler NICHT gezaehlt: Fehlerprotokoll unlesbar', fehler=True)
+
+
+def _bereinigen(root, state, pending, ausnahme=None):
+    for e in list(state['eintraege']):
+        if e is ausnahme:
+            continue
+        if not _lebt(e['halter']):
+            if e['zustand'] == 'belegt':
+                _ereignis(root, pending, e, 'tot-frei', grund='Sitzung beendet')
+            else:
+                _ereignis(root, pending, e, 'warte-ende', grund='Sitzung beendet')
+            state['eintraege'].remove(e)
+
+
+def _aktiv(e):
+    # E1b (Befund 184): Warteplatz gehoert der Sitzung, nicht dem einzelnen
+    # Warte-Aufruf; auch ein beendeter Aufruf zaehlt, solange die Sitzung lebt.
+    return e['zustand'] == 'wartet' and _lebt(e['halter'])
+
+
+def _vorn(entries, stelle):
+    active = [e for e in entries if e['stelle'] == stelle and _aktiv(e)]
+    return min(active, key=lambda e: e['nr']) if active else None
+
+
+def _einlass(entries, own):
+    if _vorn(entries, own['stelle']) is not own:
+        return False
+    if sum(e['stelle'] == own['stelle'] and e['zustand'] == 'belegt'
+           for e in entries) >= STELLEN[own['stelle']]:
+        return False
+    # mess / K-mess Paketplan / Maschine exklusiv, beide Richtungen;
+    # aktive mess-Spitze sperrt auch neue bau/gui-Anfragen (kein Verhungern).
+    if own['stelle'] == 'mess':
+        return not any(e['zustand'] == 'belegt' for e in entries)
+    return (not any(e['stelle'] == 'mess' and e['zustand'] == 'belegt' for e in entries)
+            and _vorn(entries, 'mess') is None)
+
+
+def _vergeben(root, entries, pending, ausnahme=None):
+    # E1b: Wird eine Stelle frei (Freigabe, Planer-Freigabe, Tot-Bereinigung),
+    # erhaelt sie der aelteste Wartende mit lebender Sitzung, auch wenn sein
+    # Warte-Aufruf nicht laeuft; der vergebende Aufruf setzt den Eintrag auf
+    # belegt und schreibt Ereignis belegt mit Vermerk uebergeben. Tote Sitze
+    # sind vorher durch _bereinigen entfernt; _vorn prueft _lebt(halter).
+    for stelle in STELLEN:
+        while True:
+            front = _vorn(entries, stelle)
+            if front is None or front is ausnahme or not _einlass(entries, front):
+                break
+            front['zustand'] = 'belegt'
+            front['seit'] = _zeit()
+            _ereignis(root, pending, front, 'belegt', uebergeben=True)
+
+
+def _belegen(root, args, halter):
+    last_pulse = time.monotonic()
+    new = False
+    aufruf = _ident()
+    while True:
+        zyklus_start = time.monotonic()
+        pending = []
+        with _transaktion(root, pending, args.ohne_zeile) as state:
+            _bereinigen(root, state, pending)
+            entries = state['eintraege']
+            own = next((e for e in entries if e['stelle'] == args.stelle
+                        and e['halter'] == halter), None)
+            # Jeder bereinigende Aufruf vergibt eine freie Stelle an aeltere
+            # Wartende mit lebender Sitzung; own uebernimmt seine Stelle unten
+            # selbst (laufender Warte-Aufruf endet mit Exit 0, nicht 4).
+            _vergeben(root, entries, pending, ausnahme=own)
+            if own and own['zustand'] == 'belegt':
+                if own.get('aufruf') == aufruf:
+                    # Uebergabe an diesen noch laufenden Warte-Aufruf: belegt,
+                    # Exit 0; Exit 4 gilt nur einem spaeteren neuen Aufruf.
+                    result = 0
+                    message = f"belegt {args.stelle} Platz {own['nr']}"
+                else:
+                    _ereignis(root, pending, own, 'schon-belegt')
+                    result = 4
+                    message = (f"schon von dieser Sitzung belegt (seit {own['seit']}, "
+                               f"Paket {own['paket']})")
+            elif any(e['halter'] == halter and e['zustand'] == 'belegt'
+                     and (args.stelle == 'mess' or e['stelle'] == 'mess') for e in entries):
+                # Eigene inkompatible Plaetze koennen nie von selbst frei werden:
+                # Eingabefehler statt eines unendlich auf sich selbst Wartenden.
+                result = 2
+                message = 'eigene Belegung zuerst freigeben (mess schliesst bau/gui aus)'
+            elif (args.stelle in ('bau', 'gui')
+                  and any(e['halter'] == halter and e['zustand'] == 'belegt' for e in entries)
+                  and _vorn(entries, 'mess') is not None):
+                # Pruefrunde 1: eigene Belegung blockiert die aktive mess-Spitze,
+                # die ihrerseits jede neue bau/gui-Anfrage sperrt. Ein weiteres
+                # belegen wartete endlos auf sich selbst: Eingabefehler statt Stau.
+                result = 2
+                message = 'eigene Belegung zuerst freigeben (mess wartet)'
+            else:
+                new = own is None
+                if new:
+                    state['nummern'][args.stelle] += 1
+                    own = {'nr': state['nummern'][args.stelle], 'stelle': args.stelle,
+                           'ticket': args.ticket, 'paket': args.paket, 'halter': halter,
+                           'aufruf': aufruf, 'seit': _zeit(), 'zustand': 'wartet'}
+                    entries.append(own)
+                own['aufruf'] = aufruf
+                if _einlass(entries, own):
+                    own['zustand'] = 'belegt'
+                    own['seit'] = _zeit()
+                    _ereignis(root, pending, own, 'belegt')
+                    result, message = 0, f"belegt {args.stelle} Platz {own['nr']}"
+                else:
+                    if new:
+                        _ereignis(root, pending, own, 'wartet')
+                    holders = [f"#{e['ticket']} Sitzung {e['halter']['pid']}"
+                               for e in entries if e['zustand'] == 'belegt']
+                    result = 3
+                    message = f"wartet {args.stelle} Platz {own['nr']}; Halter: {', '.join(holders)}"
+        # Reihenfolge je Takt (Audit Runde 3): (1) Sperre, bereinigen,
+        # Uebernahme pruefen und Zustand festschreiben, (2) Sperre loesen,
+        # (3) erst dann alle anstehenden Zeilen synchron senden. Keine Zeile
+        # wird bis zum Verlassen der Warteschleife zurueckgehalten; "wartet"
+        # entsteht nur beim ersten Anstellen (new), nie im Takt. Der
+        # Exit-Entscheid steht vor dem Versand fest; ein Versandfehler wird
+        # laut gemeldet und gezaehlt, aendert den Exit-Code nicht.
+        _versenden(root, pending, args.ohne_zeile)
+        if result != 3 or args.nicht_warten:
+            _ausgabe(message)
+            return result
+        now = time.monotonic()
+        if new:
+            _ausgabe(message, fehler=True)
+        if now - last_pulse >= LEBENSZEICHEN_S:
+            _ausgabe('Lebenszeichen: ' + message, fehler=True)
+            # Abstand ab ausgegebener Zeile: langsame Ausgabe darf nicht zu
+            # zwei kurz aufeinanderfolgenden Lebenszeichen fuehren.
+            last_pulse = time.monotonic()
+        # Zyklus Start-zu-Start hoechstens WARTETAKT_S: Schlaf = Takt minus
+        # bisheriger Verarbeitungszeit in diesem Zyklus.
+        rest = WARTETAKT_S - (time.monotonic() - zyklus_start)
+        if rest > 0:
+            time.sleep(rest)
+
+
+def _freigeben(root, args, halter):
+    pending = []
+    with _transaktion(root, pending, args.ohne_zeile) as state:
+        candidates = [e for e in state['eintraege'] if e['stelle'] == args.stelle
+                      and (e['ticket'] == args.fuer if args.fuer is not None
+                           else e['halter'] == halter)]
+        # --fuer bezeichnet zuerst den gehaltenen Platz, nicht eine aeltere
+        # ruhende Nummer einer anderen Sitzung desselben Tickets.
+        target = min(candidates, key=lambda e: (e['zustand'] != 'belegt', e['nr']), default=None)
+        # Fremde Tot-Freigabe muss vor automatischem Bereinigen belegt werden.
+        _bereinigen(root, state, pending, ausnahme=target)
+        if target is None:
+            result, message = 2, 'kein eigener/fremder Eintrag gefunden'
+        else:
+            alive = _lebt(target['halter'])
+            if args.fuer is not None and alive and not args.erzwingen:
+                result = 5
+                message = f"Halter lebt (Sitzung {target['halter']['pid']}, seit {target['seit']})"
+            else:
+                kind, extra = 'frei', {}
+                if target['zustand'] == 'wartet':
+                    if args.fuer is not None and args.erzwingen:
+                        # Pruefrunde 1: der bewusste Eingriff gegen einen
+                        # Warteplatz bleibt im Protokoll (Aufrufer, erzwungen,
+                        # Grund) und zaehlt in auswerten als erzwungen; kein
+                        # Halter, also kein Doppelbelegungs-Fall und keine
+                        # falsche "frei"-Zeile an #1358.
+                        kind = 'erzwungen'
+                        extra = {'aufrufer_ticket': args.ticket, 'halter_lebte': alive,
+                                 'grund': args.grund, 'von_warteplatz': True}
+                    elif args.fuer is not None:
+                        kind = 'warte-ende'
+                        extra = {'aufrufer_ticket': args.ticket,
+                                 'grund': 'Halter tot' if not alive else 'freigegeben'}
+                    else:
+                        # Eigener Warteplatz: warte-ende, keine falsche "frei"-Zeile
+                        # an #1358 (die Stelle bleibt ggf. von anderer Sitzung belegt).
+                        kind, extra = 'warte-ende', {'grund': 'freigegeben'}
+                elif args.fuer is not None:
+                    kind = 'erzwungen' if args.erzwingen else 'fremd-frei'
+                    extra = {'aufrufer_ticket': args.ticket, 'halter_lebte': alive,
+                             'grund': args.grund if args.erzwingen else 'Halter tot'}
+                _ereignis(root, pending, target, kind, **extra)
+                state['eintraege'].remove(target)
+                result, message = 0, ('Warteplatz freigegeben'
+                                      if kind == 'warte-ende' or extra.get('von_warteplatz')
+                                      else 'frei')
+            # Auch eine beim Bereinigen frei gewordene Stelle geht an den
+            # aeltesten Wartenden mit lebender Sitzung (E1b).
+            _vergeben(root, state['eintraege'], pending)
+    _versenden(root, pending, args.ohne_zeile)
+    _ausgabe(message)
+    return result
+
+
+def _zeigen(root, args):
+    pending = []
+    with _transaktion(root, pending, args.ohne_zeile) as state:
+        _bereinigen(root, state, pending)
+        _vergeben(root, state['eintraege'], pending)
+        out = {s: {'halter': None, 'wartende': []} for s in STELLEN}
+        for e in sorted(state['eintraege'], key=lambda e: e['nr']):
+            view = {**e, 'alter_s': max(0, time.time() - datetime.fromisoformat(e['seit']).timestamp()),
+                    'lebt': _lebt(e['halter']), 'aktiv': _aktiv(e)}
+            if e['zustand'] == 'belegt':
+                out[e['stelle']]['halter'] = view
+            else:
+                out[e['stelle']]['wartende'].append(view)
+    _versenden(root, pending, args.ohne_zeile)
+    if args.json:
+        _ausgabe(json.dumps(out))
+    else:
+        for s, group in out.items():
+            _ausgabe(f"{s}: Halter {json.dumps(group['halter'])}; Wartende {json.dumps(group['wartende'])}")
+    return 0
+
+
+def _datum(iso):
+    dt = datetime.fromisoformat(iso)
+    if dt.tzinfo is None:
+        raise ValueError('Zeitstempel ohne Zeitzone')
+    return dt.astimezone(UTC)
+
+
+def _auswerten(root, args):
+    since = datetime.combine(date.fromisoformat(args.seit), datetime.min.time(), UTC)
+    now = datetime.now(UTC)
+    rows, intervals, opened = {}, [], {}
+
+    def row(machine, station, dt):
+        year, week, _ = dt.isocalendar()
+        key = (machine, station, f'{year}-W{week:02}')
+        if key not in rows:
+            rows[key] = {'rechner': machine, 'stelle': station, 'woche': key[2],
+                         'ueberlappungen': 0, 'exit4': 0, 'erzwungen': 0, 'doppelbelegungen': 0}
+        return rows[key]
+
+    # Fehlendes/unlesbares Protokoll ist Fehler 1, niemals erfundene Null.
+    with FileLock(str(root / 'kurz.lock')):
+        if (root / 'zustand.json').exists():
+            _protokoll_exportieren(root, _lesen(root / 'zustand.json'))
+        events = [json.loads(line) for line in (root / 'ereignisse.jsonl').read_text(encoding='utf-8').splitlines()]
+    for event in sorted(events, key=lambda e: _datum(e['zeit'])):
+        dt = _datum(event['zeit'])
+        machine, station = event['rechner'], event['stelle']
+        key = (machine, station, event['nr'])
+        kind = event['ereignis']
+        if kind == 'belegt':
+            if key in opened:
+                raise ValueError('doppelter Intervall-Anfang')
+            opened[key] = dt
+        elif kind in ('frei', 'tot-frei', 'fremd-frei', 'erzwungen') and key in opened:
+            intervals.append((key, opened.pop(key), dt))
+        if since <= dt <= now:
+            r = row(machine, station, dt)
+            if kind == 'schon-belegt':
+                r['exit4'] += 1
+            if kind == 'erzwungen':
+                r['erzwungen'] += 1
+                # Ein erzwungener Eingriff gegen einen Warteplatz hatte keinen
+                # Halter (kein Lauf kann weiterlaufen): zaehlt als erzwungen,
+                # nicht als Doppelbelegung.
+                if event.get('halter_lebte') and not event.get('von_warteplatz'):
+                    r['doppelbelegungen'] += 1
+    intervals.extend((key, start, now) for key, start in opened.items())
+
+    def weeks(start, end):
+        cursor = max(start, since)
+        end = min(end, now)
+        while cursor < end:
+            yield cursor
+            monday = cursor.date() - timedelta(days=cursor.weekday())
+            cursor = datetime.combine(monday + timedelta(days=7), datetime.min.time(), UTC)
+
+    for key, start, end in intervals:
+        for dt in weeks(start, end):
+            row(key[0], key[1], dt)
+    # Paarweise Schnittmenge je Stelle/Rechner; halboffene Intervalle [belegt,frei).
+    for i, (key, start, end) in enumerate(intervals):
+        for other, start2, end2 in intervals[i+1:]:
+            if key[:2] == other[:2]:
+                for dt in weeks(max(start, start2), min(end, end2)):
+                    r = row(key[0], key[1], dt)
+                    r['ueberlappungen'] += 1
+                    r['doppelbelegungen'] += 1
+    result = [rows[k] for k in sorted(rows)]
+    _ausgabe(json.dumps(result) if args.json else '\n'.join(str(r) for r in result))
+    return 0
+
+
+def _parser():
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest='befehl', required=True)
+    for name in ('belegen', 'freigeben', 'zeigen', 'auswerten'):
+        q = sub.add_parser(name)
+        q.add_argument('--ticket', type=int)
+        q.add_argument('--ohne-zeile', action='store_true', help='nur fuer Tests')
+        if name in ('belegen', 'freigeben'):
+            q.add_argument('stelle', choices=STELLEN)
+        if name == 'belegen':
+            q.add_argument('--paket', default='')
+            q.add_argument('--nicht-warten', action='store_true')
+        if name == 'freigeben':
+            q.add_argument('--fuer', type=int)
+            q.add_argument('--erzwingen', action='store_true')
+            q.add_argument('--grund')
+        if name in ('zeigen', 'auswerten'):
+            q.add_argument('--json', action='store_true')
+        if name == 'auswerten':
+            q.add_argument('--seit', required=True)
+    return p
+
+
+def main(argv=None):
+    try:
+        args = _parser().parse_args(argv)
+        if args.befehl == 'auswerten':
+            try:
+                date.fromisoformat(args.seit)
+            except ValueError:
+                _ausgabe('Datum ungueltig: JJJJ-MM-TT erwartet', fehler=True)
+                return 2
+        if args.befehl == 'freigeben':
+            if args.erzwingen and (args.fuer is None or not args.grund or not args.grund.strip()):
+                _ausgabe('--erzwingen braucht --fuer und --grund', fehler=True)
+                return 2
+            if args.grund and not args.erzwingen:
+                _ausgabe('--grund braucht --erzwingen', fehler=True)
+                return 2
+        if args.befehl in ('belegen', 'freigeben'):
+            try:
+                halter = _sitzung()
+                if args.ticket is None:
+                    from set_schalter import ticket_kennung_aus_cwd
+                    ticket = ticket_kennung_aus_cwd(str(Path.cwd()))
+                    if ticket is None:
+                        raise ValueError('Ticket nicht erkannt; --ticket angeben')
+                    args.ticket = int(ticket.removeprefix('ticket-'))
+                if args.ticket <= 0 or (args.befehl == 'freigeben' and args.fuer is not None and args.fuer <= 0):
+                    raise ValueError('Ticket muss positiv sein')
+            except (ValueError, psutil.Error) as exc:
+                _ausgabe(str(exc), fehler=True)
+                return 2
+        root = ordner()
+        errors = root / 'fehler.jsonl'
+        if errors.exists():
+            with FileLock(str(root / 'kurz.lock')):
+                failures = sum(json.loads(line)['ereignis'] in ('versand-fehler', 'versandstart-fehler')
+                               for line in errors.read_text(encoding='utf-8').splitlines())
+            if failures:
+                _ausgabe(f'Zeile an #1358 nicht geschrieben: {failures} protokollierte '
+                         f'Versandfehler; siehe {errors}', fehler=True)
+        if args.befehl == 'belegen':
+            return _belegen(root, args, halter)
+        if args.befehl == 'freigeben':
+            return _freigeben(root, args, halter)
+        if args.befehl == 'zeigen':
+            return _zeigen(root, args)
+        return _auswerten(root, args)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        _ausgabe(f'Ablage gestoert: {type(exc).__name__}: {exc}', fehler=True)
+        try:
+            root = ordner()
+            with FileLock(str(root / 'kurz.lock')):
+                _log(root, 'fehler.jsonl', {'zeit': _zeit(), 'ereignis': 'ablage-fehler',
+                                          'typ': type(exc).__name__})
+        except OSError:
+            _ausgabe('Ablagefehler NICHT gezaehlt: Fehlerprotokoll unlesbar', fehler=True)
+        return 1
+    except KeyboardInterrupt:
+        # Nummer bleibt ruhend; kein stilles Zuteilen an beendete Aufrufe.
+        _ausgabe('Aufruf beendet; Warteplatz bleibt ruhend', fehler=True)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

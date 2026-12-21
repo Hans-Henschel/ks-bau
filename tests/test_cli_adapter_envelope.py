@@ -48,7 +48,7 @@ def _args(prompt_file, cli="opencode", model="opencode-go/glm-5.3-flash",
                                  effort=effort, timeout=timeout)
 
 
-def _run(monkeypatch, capsys, tmp_path, spawn_ret, prompt="hallo"):
+def _run(monkeypatch, capsys, tmp_path, spawn_ret, prompt="hallo", stderr_erwartet=None):
     """cmd_run mit gemocktem _spawn + Binary laufen lassen; Envelope zurueckgeben.
 
     spawn_ret = (stdout, stderr, returncode). Gibt (exit_code, envelope_or_None)."""
@@ -57,7 +57,10 @@ def _run(monkeypatch, capsys, tmp_path, spawn_ret, prompt="hallo"):
     monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
     monkeypatch.setattr(ca, "_spawn", lambda argv, text, timeout, **kw: spawn_ret)
     exit_code = ca.cmd_run(_args(pf))
-    out = capsys.readouterr().out.strip()
+    ausgabe = capsys.readouterr()
+    if stderr_erwartet is not None:
+        assert stderr_erwartet in ausgabe.err
+    out = ausgabe.out.strip()
     env = json.loads(out) if out else None
     return exit_code, env
 
@@ -75,8 +78,9 @@ def test_run_status_ok(monkeypatch, capsys, tmp_path):
 
 def test_run_status_empty_leerer_lauf(monkeypatch, capsys, tmp_path):
     # OpenCode-Leerlauf: rc=0, aber nichts geliefert. Muss 'empty' sein, nicht 'ok'.
-    code, env = _run(monkeypatch, capsys, tmp_path, ("", "nur diagnose auf stderr", 0))
-    assert code == ca.EX_OK
+    code, env = _run(monkeypatch, capsys, tmp_path, ("", "nur diagnose auf stderr", 0),
+                     stderr_erwartet="AUSFALL: leere Modell-Antwort (run_status=empty) - kein Erfolg")
+    assert code == ca.EX_RUN_ERROR
     assert env["meta"]["run_status"] == "empty"
     assert env["meta"]["stderr_tail"] == "nur diagnose auf stderr"
 
@@ -85,11 +89,27 @@ def test_run_status_run_error_traegt_grund(monkeypatch, capsys, tmp_path):
     # Kimi-Fall: Provider-Serverfehler. Frueher sah der Aufrufer nur ''+rc=1 OHNE
     # Warum. Jetzt muss der Grund im stderr_tail ankommen.
     reason = 'Error: {"name":"UnknownError","data":{"ref":"err_0a8ce813"}}'
-    code, env = _run(monkeypatch, capsys, tmp_path, ("", reason, 1))
-    assert code == ca.EX_OK
+    code, env = _run(monkeypatch, capsys, tmp_path, ("", reason, 1),
+                     stderr_erwartet="AUSFALL: Lauf-Fehler (run_status=run_error, returncode=1)")
+    assert code == ca.EX_RUN_ERROR
     assert env["meta"]["run_status"] == "run_error"
     assert env["meta"]["returncode"] == 1
     assert "UnknownError" in env["meta"]["stderr_tail"], "Fehlergrund ging verloren"
+
+
+def test_run_error_mit_teilantwort_bleibt_exit_0(monkeypatch, capsys, tmp_path):
+    pf = tmp_path / "prompt.txt"
+    pf.write_text("hallo", encoding="utf-8")
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
+    monkeypatch.setattr(ca, "_spawn", lambda *a, **kw: ("Teil-Antwort", "Fehler", 1))
+    assert ca.cmd_run(_args(pf)) == ca.EX_OK
+    ausgabe = capsys.readouterr()
+    env = json.loads(ausgabe.out)
+    assert env["meta"]["run_status"] == "run_error"
+    assert env["meta"]["returncode"] == 1
+    assert env["raw_output"] == "Teil-Antwort"
+    assert env["meta"]["stderr_tail"] == "Fehler"
+    assert "AUSFALL:" not in ausgabe.err
 
 
 # --- (B) stderr verschmutzt den Verdikt-Kanal NICHT ------------------------

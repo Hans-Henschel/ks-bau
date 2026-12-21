@@ -19,6 +19,7 @@ Annahmen an den Bauer (Naehte, im Bericht genannt):
   - Aufrufe der Hook-Logik an gh/orca/git laufen ueber `subprocess.run(..., timeout=...)` (wie heute).
 """
 # Fassung 9 (#4403 Welle 2): T6, T7 und T11 umbenannt (Starter-Ticket vor GitHub-Eltern).
+import datetime
 import inspect
 import io
 import json
@@ -185,9 +186,26 @@ class Welt:
         return [k[2] for k in self.kommentare()]
 
     def komm_text(self, nr):
-        texte = [k[k.index("--body") + 1] for k in self.kommentare() if k[2] == nr]
+        """Der Melde-Kommentar an #nr (ohne den Auto-Stand, den prueft `auto_stand_pruefen` getrennt)."""
+        texte = [k[k.index("--body") + 1] for k in self.kommentare() if k[2] == nr
+                 and not k[k.index("--body") + 1].startswith("## Stand ")]
         assert len(texte) == 1, f"erwartet genau einen Kommentar an #{nr}, gefunden {len(texte)}"
         return texte[0]
+
+    def auto_staende(self):
+        """Alle Kommentare mit Stand-Kopf (Nummer, Text), egal an welchem Ticket."""
+        return [(k[2], k[k.index("--body") + 1]) for k in self.kommentare()
+                if k[k.index("--body") + 1].startswith("## Stand ")]
+
+    def auto_stand_pruefen(self):
+        """#5107 E1: bei FERTIG genau ein Auto-Stand am EIGENEN Ticket, mit Kopf und Quellzeile woertlich."""
+        staende = self.auto_staende()
+        assert len(staende) == 1, f"erwartet genau einen Auto-Stand, gefunden {len(staende)}"
+        nr, text = staende[0]
+        assert nr == self.nr                                        # eigenes Ticket, nicht Starter/Eltern
+        assert _kopf(text) == f"## Stand {datetime.date.today().isoformat()} (ticket-{self.nr}) — fertig gemeldet"
+        assert "Quelle: FERTIG-Meldung (nachzug)" in text.split("\n")
+        return text
 
     def eltern_lesungen(self):
         return [k for k in self._spur(self.gh_spur) if k[:1] == ["api"] and k[1].endswith("/parent")]
@@ -218,6 +236,7 @@ def test_t1_kindlauf_meldet_nichts(tmp_path, monkeypatch, capsys, text):
     out2, err2 = welt.hook(capsys, text, transcript=kind, aktiv=True)
     assert out1 == "" and out2 == ""                              # kein Neuschreib-Auftrag
     assert welt.kommentare() == [] and welt.sendungen() == []     # kein Kommentar, keine Orca-Nachricht
+    assert welt.auto_staende() == []                              # Kindlauf: auch kein Auto-Stand (E1)
     for err in (err1, err2):
         assert f"Kindlauf, abgeleitet von {ELTERN_ID}: keine Meldung" in err
 
@@ -241,7 +260,8 @@ def test_t3_haupt_sitzung_meldet_weiter(tmp_path, monkeypatch, capsys):
     haupt = transcript_schreiben(tmp_path / "haupt.jsonl", via=None)
     out, err = welt.hook(capsys, FERTIG, transcript=haupt)
     assert out == ""
-    assert welt.komm_nrs() == ["872"] and welt.sendungen() == []
+    assert welt.komm_nrs() == ["872", "2678"] and welt.sendungen() == []   # Meldung am Starter + Auto-Stand (E1)
+    welt.auto_stand_pruefen()
     assert "Kindlauf" not in err
 
 
@@ -252,7 +272,9 @@ def test_t4a_ohne_transcript_pfad_wie_heute_ohne_zeile(tmp_path, monkeypatch, ca
     out, err = welt.hook(capsys, FERTIG)                          # kein transcript_path
     assert out == "" and err == ""
     ruf, = welt.sendungen()
-    assert ruf[:2] == ["orchestration", "send"] and welt.kommentare() == []
+    assert ruf[:2] == ["orchestration", "send"]
+    assert welt.komm_nrs() == ["2678"]                            # kein Melde-Kommentar; nur der Auto-Stand (E1)
+    welt.auto_stand_pruefen()
 
 
 @pytest.mark.parametrize("zustand", ["fehlt", "kaputt", "leer"])
@@ -267,7 +289,9 @@ def test_t4b_transcript_nicht_lesbar_wie_heute_mit_zeile(tmp_path, monkeypatch, 
         pfad.write_bytes(b"")                                       # gesetzter Pfad, 0 Byte: keine Herkunft lesbar
     out, err = welt.hook(capsys, FERTIG, transcript=pfad)
     assert out == ""
-    assert len(welt.sendungen()) == 1 and welt.kommentare() == []   # Meldung geht wie heute hinaus
+    assert len(welt.sendungen()) == 1                               # Meldung geht wie heute hinaus
+    assert welt.komm_nrs() == ["2678"]                              # kein Melde-Kommentar; nur der Auto-Stand (E1)
+    welt.auto_stand_pruefen()
     assert "Herkunft nicht lesbar" in err
 
 
@@ -293,9 +317,10 @@ def test_t6_starter_ticket_gewinnt_gegen_eltern(tmp_path, monkeypatch, capsys):
     out, err = welt.hook(capsys, FERTIG)
     assert err == ""                                              # Erfolg: keine Protokollzeile
     assert out == ""
-    assert welt.komm_nrs() == ["3023"] and welt.sendungen() == []
+    assert welt.komm_nrs() == ["3023", "3517"] and welt.sendungen() == []   # Meldung an 3023 + Auto-Stand am eigenen 3517
     kopf = _kopf(welt.komm_text("3023"))
     assert kopf.startswith("Übergabe von ticket-3517 (") and "an ticket-3023: FERTIG" in kopf, kopf
+    welt.auto_stand_pruefen()
     assert welt.auftrag.read_text(encoding="utf-8") == welt.auftrag_text      # Auftrag.md unveraendert
 
 
@@ -305,7 +330,8 @@ def test_t7_starter_ticket_ohne_eltern_leise_ohne_zusatz(tmp_path, monkeypatch, 
     # Faengt: Hinweis-Zusatz und Eltern-Aufruf im Normalweg.
     welt = Welt(tmp_path, monkeypatch, starter_ticket="3023", parent="keins")
     _, err = welt.hook(capsys, FERTIG)
-    assert welt.komm_nrs() == ["3023"] and welt.sendungen() == []
+    assert welt.komm_nrs() == ["3023", "2678"] and welt.sendungen() == []   # Meldung + Auto-Stand (E1)
+    welt.auto_stand_pruefen()
     assert "kein GitHub-Eltern" not in _kopf(welt.komm_text("3023"))
     assert "kein GitHub-Eltern" not in err and err == ""                       # keine Protokollzeile
     assert welt.eltern_lesungen() == []
@@ -322,7 +348,8 @@ def test_t8_kein_eltern_nur_starter_orca_nachricht_wie_heute(tmp_path, monkeypat
     ruf, = welt.sendungen()
     assert ruf[ruf.index("--to") + 1] == "orca_session_id:mini-1"
     assert ruf[ruf.index("--subject") + 1] == "FERTIG ticket-2678 — Meldung, keine Antwort nötig"
-    assert welt.kommentare() == []
+    assert welt.komm_nrs() == ["2678"]                            # kein Melde-Kommentar; nur der Auto-Stand (E1)
+    welt.auto_stand_pruefen()
 
 
 def test_t8b_meldeweg_kommentar_ohne_eltern_und_ohne_starter_ticket(tmp_path, monkeypatch, capsys):
@@ -331,7 +358,8 @@ def test_t8b_meldeweg_kommentar_ohne_eltern_und_ohne_starter_ticket(tmp_path, mo
     welt = Welt(tmp_path, monkeypatch, meldeweg="kommentar", parent="keins")
     out, err = welt.hook(capsys, FERTIG)
     assert welt.sendungen() == []
-    assert welt.komm_nrs() == ["2678"]
+    assert welt.komm_nrs() == ["2678", "2678"]                    # Melde-Kommentar + Auto-Stand (E1), beide am eigenen Ticket
+    welt.auto_stand_pruefen()
     assert "kein Weckruf: Starter-Ticket unbekannt" in welt.komm_text("2678")
     assert "kein Weckruf" in out + err
 
@@ -348,6 +376,7 @@ def test_t9_lesefehler_ersten_durchlauf_block_kein_starter(tmp_path, monkeypatch
     assert block is not None, f"erwartet einen Block, stdout={out!r}"
     assert "Eltern-Ticket nicht lesbar" in block["reason"] and "noch nicht zugestellt" in block["reason"]
     assert welt.kommentare() == [] and welt.sendungen() == []
+    assert welt.auto_staende() == []                              # nicht zugestellt: kein Auto-Stand (E1)
 
 
 def test_t9b_lesefehler_zweiter_durchlauf_eigenes_ticket_mit_hinweis(tmp_path, monkeypatch, capsys):
@@ -364,6 +393,7 @@ def test_t9b_lesefehler_zweiter_durchlauf_eigenes_ticket_mit_hinweis(tmp_path, m
     assert "Ergebnis: alles grün" in body                         # die Meldung selbst steht da
     assert "Eltern" in body and "nicht lesbar" in body            # Hinweis-Zeile
     assert "Eltern" in err2                                       # Protokollzeile
+    assert welt.auto_staende() == []                              # Zustellung gescheitert (Ausweg-Kommentar): kein Auto-Stand (E1)
 
 
 def test_t9c_lesefehler_zweiter_durchlauf_gelingt_kommentar_am_eltern(tmp_path, monkeypatch, capsys):
@@ -375,7 +405,8 @@ def test_t9c_lesefehler_zweiter_durchlauf_gelingt_kommentar_am_eltern(tmp_path, 
     welt.parent("eltern:1321")
     out2, _ = welt.hook(capsys, FERTIG, aktiv=True)
     assert _block(out2) is None
-    assert welt.komm_nrs() == ["1321"] and welt.sendungen() == []
+    assert welt.komm_nrs() == ["1321", "2678"] and welt.sendungen() == []   # Meldung am Eltern + Auto-Stand (E1)
+    welt.auto_stand_pruefen()
 
 
 def test_t10_eltern_geschlossen_kommentar_mit_hinweis(tmp_path, monkeypatch, capsys):
@@ -383,7 +414,8 @@ def test_t10_eltern_geschlossen_kommentar_mit_hinweis(tmp_path, monkeypatch, cap
     # Faengt: fehlender Hinweis.
     welt = Welt(tmp_path, monkeypatch, parent="eltern:1321:closed")
     welt.hook(capsys, FERTIG)
-    assert welt.komm_nrs() == ["1321"]
+    assert welt.komm_nrs() == ["1321", "2678"]                    # Meldung am Eltern + Auto-Stand (E1)
+    welt.auto_stand_pruefen()
     assert "Eltern #1321 geschlossen, kein Weckruf" in _kopf(welt.komm_text("1321"))
 
 
@@ -418,9 +450,10 @@ def test_t12_eltern_ohne_starter_zeile_kommentar_statt_orca(tmp_path, monkeypatc
     out, err = welt.hook(capsys, FERTIG, transcript=haupt)
     assert err == ""                                              # Erfolg: keine Protokollzeile
     assert out == ""
-    assert welt.komm_nrs() == ["1321"] and welt.sendungen() == []
+    assert welt.komm_nrs() == ["1321", "2678"] and welt.sendungen() == []   # Meldung am Eltern + Auto-Stand (E1)
     kopf = _kopf(welt.komm_text("1321"))
     assert kopf.startswith("Übergabe von ticket-2678 (") and "an ticket-1321: FERTIG" in kopf, kopf
+    welt.auto_stand_pruefen()
 
 
 # --- Fuellstand-Pfad: Herkunfts-Sperre (T14) ----------------------------------------------------------------------
@@ -746,7 +779,8 @@ def test_t16_starter_vor_eltern_abnahme_mini(tmp_path, monkeypatch, capsys):
     # Faengt: Eltern wird trotz Starter-Zeile gelesen / ueberstimmt (Spur enthaelt `api …/parent`).
     welt = Welt(tmp_path, monkeypatch, nr="3517", starter_ticket="3023", parent="eltern:1321")
     welt.hook(capsys, FERTIG)
-    assert welt.komm_nrs() == ["3023"]
+    assert welt.komm_nrs() == ["3023", "3517"]                     # Meldung an 3023 + Auto-Stand am eigenen 3517 (E1)
+    welt.auto_stand_pruefen()
     assert welt.eltern_lesungen() == []                            # keine gh-Spur `api …/parent`
     assert welt.auftrag.read_text(encoding="utf-8") == welt.auftrag_text
 
@@ -757,7 +791,8 @@ def test_t16b_starter_eltern_netzfehler_kein_block(tmp_path, monkeypatch, capsys
     welt = Welt(tmp_path, monkeypatch, starter_ticket="3023", parent="netz")
     out, err = welt.hook(capsys, FERTIG)
     assert _block(out) is None and out == ""
-    assert welt.komm_nrs() == ["3023"] and welt.sendungen() == []
+    assert welt.komm_nrs() == ["3023", "2678"] and welt.sendungen() == []   # Meldung + Auto-Stand (E1)
+    welt.auto_stand_pruefen()
     assert err == ""                                               # Lesefehler gibt es mit Starter-Zeile nicht
     assert welt.eltern_lesungen() == []
 
@@ -780,6 +815,7 @@ def test_t17_worker_mit_starter_beleg_kopie(tmp_path, monkeypatch, capsys):
     welt = Welt(tmp_path, monkeypatch, starter_ticket="3023", meldeweg="worker", parent="eltern:1321")
     out, _ = welt.hook(capsys, FERTIG)
     assert out == ""
-    assert welt.komm_nrs() == ["2678"] and welt.sendungen() == []   # nur Beleg-Kopie am eigenen Ticket
+    assert welt.komm_nrs() == ["2678", "2678"] and welt.sendungen() == []   # Beleg-Kopie + Auto-Stand (E1), nur eigenes Ticket
+    welt.auto_stand_pruefen()
     assert "Worker-Bericht" in welt.komm_text("2678")
     assert welt.eltern_lesungen() == []

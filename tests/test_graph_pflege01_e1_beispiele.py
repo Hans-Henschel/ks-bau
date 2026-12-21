@@ -44,6 +44,20 @@ from test_graph_starter import (  # noqa: F401,E402
 _REGEL_DATEI = "docs/rules/extra.md"
 
 
+def _nach_e9_sichtung(rig, spur, capsys, *args):
+    """#3236 E9.4: erst Router-Teil-Ende, dann separater Einstieg zur Landung.
+
+    Die Landung ist in diesem Regelhalt-Rig bereits die Systemgrenzen-Attrappe;
+    der echte Fund-Abgleich wird in test_audit_code_review geprueft.
+    """
+    code = gp.main(_argv(rig, *args))
+    meldung = _stderr(capsys)
+    assert code == 0, meldung
+    assert rig.final[-1]["hinweis_teil_ende"]
+    assert not spur.von("landen")
+    return gp.main(_argv(rig, "--von", "landung", *args))
+
+
 def test_T7_regel_halt_mit_hinweisen_und_regel_go(lauf, tmp_path, monkeypatch, spur, capsys):
     # Hans-Entscheid 2026-12-10 (#575 Punkt 2) loest W2-1 ab.
     daten = json.loads(_audit_stdout(router_lektuere_noetig=True))
@@ -51,15 +65,18 @@ def test_T7_regel_halt_mit_hinweisen_und_regel_go(lauf, tmp_path, monkeypatch, s
     rig = _rig(tmp_path, monkeypatch, spur, antwort=_mit_audit(json.dumps(daten)))
     _regel_datei_im_zweig(rig)
     # Runde 3: bestaetigte Sicherung braucht den Starter-Schreibauftrag.
-    code = gp.main(_argv(rig, "--konzept-doc", PLAN_DOC, "--hauptplan-doc", PLAN_DOC,
-                         "--uebergabe-schreiben"))
+    code = _nach_e9_sichtung(rig, spur, capsys, "--konzept-doc", PLAN_DOC,
+                            "--hauptplan-doc", PLAN_DOC, "--uebergabe-schreiben")
     text = _stderr(capsys)
     assert code == 2, text
     frage = rig.final[-1]["__interrupt__"][0].value["frage"]
-    assert "ungesichtet, Bindung noch ungeprüft" in frage
-    # Hinweise sind jetzt zeilenweise zitiert; beide Textzeilen bleiben erhalten.
-    assert "> · Rand-Hinweis eins" in frage
-    assert "> · Erste Zeile\n> · Zweite Zeile" in frage
+    # #3236 E9.4: Hinweise liegen bereits im vorangehenden Router-Teil-Ende;
+    # der frische Lande-Einstieg hat keinen zweiten Audit-Fragetext.
+    # Beide Hinweise einschliesslich Zeilenumbruch bleiben im ersten Befund.
+    assert gp._hinweise_je_pruefer(rig.final[0]) == [
+        {"pruefer": "opencode/m", "hinweis": "Rand-Hinweis eins"},
+        {"pruefer": "opencode/m", "hinweis": "Erste Zeile\nZweite Zeile"}]
+    assert "Halt (4) vor der Landung" in frage
     assert not spur.von("landen")
     code = gp.main(_argv(rig, "--fortsetzen", "go", "--regel-go", "2026-12-10 Hans-Test-Wortlaut",
                          "--uebergabe-schreiben"))
@@ -108,8 +125,8 @@ def test_T16_tafel_hinweise_protokoll_oder_loeschungshalt(
         return "https://github.com/t/r/issues/4711#issuecomment-99"
 
     monkeypatch.setattr(ts, "_gh", gh)
-    code = gp.main(_argv(rig, "--konzept-doc", PLAN_DOC,
-                         "--hauptplan-doc", PLAN_DOC, "--uebergabe-schreiben"))
+    code = _nach_e9_sichtung(rig, spur, capsys, "--konzept-doc", PLAN_DOC,
+                            "--hauptplan-doc", PLAN_DOC, "--uebergabe-schreiben")
     assert code == (2 if loeschung else 0), _stderr(capsys)
     if loeschung:
         assert not spur.von("landen") and not protokoll
@@ -174,11 +191,12 @@ def test_beispiel_1_hinweis_teil_ende_nennt_hinweise_woertlich(
                          "--hauptplan-doc", PLAN_DOC, "--uebergabe-schreiben"))
     err = _stderr(capsys)
     assert code == 0, err
-    # Hans-Entscheid 2026-12-10 (#575 Punkt 2) loest W2-1 ab.
+    # #3236 E9.4 ersetzt Sichtung nach Landung: Wortlaut bleibt erhalten.
     hinweise = gp._hinweise_je_pruefer(rig.final[0])
     assert hinweise == [{"pruefer": "opencode/m", "hinweis": "Rand-Hinweis eins"},
                         {"pruefer": "opencode/m", "hinweis": "Rand-Hinweis zwei"}]
-    assert "abschluss_node" in spur.knoten and spur.von("landen")
+    assert "abschluss_node" not in spur.knoten and not spur.von("landen")
+    assert rig.final[0]["hinweis_teil_ende"]
 
 
 def test_beispiel_1_leerer_hinweisstand_zaehlt_ohne_pruefer_liste(
@@ -190,9 +208,10 @@ def test_beispiel_1_leerer_hinweisstand_zaehlt_ohne_pruefer_liste(
                          "--hauptplan-doc", PLAN_DOC, "--uebergabe-schreiben"))
     err = _stderr(capsys)
     assert code == 0, err
-    # Hans-Entscheid 2026-12-10 (#575 Punkt 2) loest W2-1 ab.
+    # #3236 E9.4: ein gesetzter Lektuere-Auftrag bleibt vor der Landung offen.
     assert gp._hinweise_je_pruefer(rig.final[0]) == []
-    assert spur.von("landen")
+    assert not spur.von("landen")
+    assert rig.final[0]["hinweis_teil_ende"]
 
 
 # --------------------------------------------------------------------------- #
@@ -395,10 +414,10 @@ def test_beispiel_4_hinweise_ohne_regeldatei_teil_ende_dann_von_landung(
                          "--hauptplan-doc", PLAN_DOC, "--uebergabe-schreiben"))
     err = _stderr(capsys)
     assert code == 0, err
-    # Hans-Entscheid 2026-12-10 (#575 Punkt 2) loest W2-1 ab.
-    assert not rig.final[0].get("hinweis_teil_ende")
+    # #3236 E9.4: erst einordnen, danach separater Lande-Einstieg.
+    assert rig.final[0]["hinweis_teil_ende"]
     assert gp._hinweise_je_pruefer(rig.final[0])[0]["hinweis"] == "Nur ein Werkzeug-Hinweis"
-    assert spur.von("landen") and "abschluss_node" in spur.knoten
+    assert not spur.von("landen") and "abschluss_node" not in spur.knoten
     # Frischer Einstieg landet ebenfalls; --regel-go aendert nichts
     spur.knoten.clear()
     code = gp.main(_argv(rig, "--von", "landung", "--regel-go",

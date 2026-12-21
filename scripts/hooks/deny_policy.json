@@ -42,7 +42,7 @@
     {
       "id": "schluessel-orte",
       "category": "secret-location",
-      "_note": "W-SPERRABRISS-E1A (E2a): Schluessel-Orte nach PFAD, nicht nach Dateiname (CLI-Anmeldung, G:/config.txt). Eigene Kategorie, damit checks/secret.py (_load_secret_patterns liest nur secret-read) keinen basename_regex erwartet.",
+      "_note": "W-SPERRABRISS-E1A (E2a): Schluessel-Orte nach PFAD, nicht nach Dateiname (CLI-Anmeldung, G:/config.txt). Eigene Kategorie, damit checks/secret.py (_load_secret_patterns liest nur secret-read) keinen basename_regex erwartet. G:/config.txt ist laut Hans (2026-12-18) laengst geloescht; der Eintrag bleibt als Schutz, falls sie wieder entsteht.",
       "claude_deny": [
         "Read(//g/config.txt)",
         "Read(~/.pi/agent/auth.json)"
@@ -61,6 +61,23 @@
       ],
       "opencode_edit_deny": [
         "*/Bau_System/*"
+      ]
+    },
+    {
+      "id": "vertretung-stellen",
+      "category": "vertretung-bash",
+      "_note": "Zusatz, nicht tragend (Bauplan E1). Nur Hans im eigenen Terminal; Umwege werden nicht gefangen. UAC und geschuetzte Datei tragen den Schutz.",
+      "claude_deny": [
+        "Bash(*vertretung_schalter.py an*)",
+        "Bash(*vertretung_schalter.py aus*)",
+        "Bash(*vertretung_schalter an*)",
+        "Bash(*vertretung_schalter aus*)"
+      ],
+      "opencode_bash_deny": [
+        "*vertretung_schalter.py an*",
+        "*vertretung_schalter.py aus*",
+        "*vertretung_schalter an*",
+        "*vertretung_schalter aus*"
       ]
     },
     {

@@ -29,6 +29,167 @@ def pruefer():
     return mod
 
 
+@pytest.mark.parametrize('status', ['online', 'veraltet', 'fehlt', 'unlesbar'])
+def test_w12_e4_herz_konsument_liest_wort_und_original(pruefer, tmp_path, monkeypatch, status):
+    """Plan E4/Beispiel5: Wörter statt Rohtext, Original im Tooltip.
+
+    Nächster: Seiten-Test test_ro_herz_dauerprozess_anzeige_und_ausfall
+    liest nicht den echten Prüferpfad herz_dom. Fängt dessen veraltete
+    Rohtext-Erwartung; nicht Live-Herzschlag oder Empfangs-Zustellung.
+    """
+    from playwright.sync_api import sync_playwright
+    import cockpit_erzeuger as ce
+    from test_cockpit_seite import glance_starten, herz_daten
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    # H8 / Lauf27: CI ohne Browser prueft weiter die reinen Sollrechnungen;
+    # dieser Konsumenten-Vertrag braucht echtes Glance und Browser.
+    if not (browser and os.environ.get('KS_COCKPIT_GLANCE_EXE')):
+        pytest.skip('bewusst: Herz-Konsument braucht KS_COCKPIT_BROWSER und KS_COCKPIT_GLANCE_EXE')
+    with glance_starten(tmp_path / 'herz-konsument', True) as (url, ziel):
+        probe = pruefer.Probe.__new__(pruefer.Probe)
+        probe.ziel, probe.ce = ziel, ce
+        # Nur die feste Portgrenze von laden umlenken; herz_dom bleibt echt.
+        monkeypatch.setattr(probe, 'laden', lambda page: page.goto(url + '/uebersicht', wait_until='networkidle'))
+        h = json.loads((ziel / 'assets/daten/herzschlag.json').read_text(encoding='utf-8'))
+        h['daten'] = herz_daten(dauer__status=status)
+        with sync_playwright() as pw:
+            with pw.chromium.launch(executable_path=browser, headless=True) as br:
+                page = br.new_page()
+                d = probe.herz_dom(page, h)
+                # E4: JS ergänzt kennzahlen/k; auch danach keine schmalen
+                # Zahlkästchen für Protokoll- und Empfangstext (echter Konsument).
+                page.eval_on_selector('#g3', 'n=>n.open=true')
+                layout = page.locator('#p-ro_herz .herz-fakten').evaluate('''n=>({
+                    display:getComputedStyle(n).display, richtung:getComputedStyle(n).flexDirection,
+                    begrenzt:[...n.children].some(c=>getComputedStyle(c).maxWidth!=='none')})''')
+                assert layout == {'display': 'flex', 'richtung': 'column', 'begrenzt': False}
+        assert d['dauer_original'] == 'Original: ' + status
+        assert 'Dauerprozess: ' + ('läuft' if status == 'online' else status) in d['text']
+        assert d['ausfall'] == str(status != 'online').lower()
+
+
+@pytest.mark.parametrize('exit_code', ['-1', 'None'])
+def test_w12_pruefer_routine_exit_negativ_oder_none(pruefer, exit_code):
+    """Lauf 5(c): Prüfer und Template kürzen auch negative/fehlende Exits.
+
+    Nächster Test: Seiten-Test test_w12_routine_status_negativer_oder_fehlender_exit
+    prüft das Rendering, nicht die unabhängige Sollrechnung des Prüfers.
+    """
+    assert pruefer.w12_wort_soll(
+        'runner · letzter Lauf 2026-12-18 · fehler · Exit ' + exit_code
+    ) == '● Fehler · Exit ' + exit_code
+
+
+@pytest.mark.parametrize('ident', ['ht_tafel', 'ro_alle'])
+def test_w12_pruefer_spaltenfolge_bereich2_3_echter_dom(pruefer, tmp_path, ident):
+    """Lauf 5(b), Cross-Cut: Prüfer darf die neue Rangfolge nicht verwerfen.
+
+    Nächster Test test_w8_startseite_zeilen_gleich_top5_der_quelle nutzt ro_tab,
+    nicht die eigens gerenderten Tafel-/Alle-Routinen-Zweige.
+    """
+    from bs4 import BeautifulSoup
+    from test_cockpit_seite import glance_starten, http, config_lesen, teile
+    with glance_starten(tmp_path / 'glance', True) as (url, ziel):
+        huellen = {p.stem: json.loads(p.read_text(encoding='utf-8'))
+                   for p in (ziel / 'assets/daten').glob('*.json') if p.stem != 'index'}
+        dom = BeautifulSoup(http(url + '/api/pages/uebersicht/content/'), 'html.parser')
+        widget = next(w for w in teile(config_lesen()) if w['options']['teil'] == ident)
+        erwartet, _ = pruefer.w8_zeilen_soll(widget, huellen)
+        zeilen = [[c.get_text(' ', strip=True) for c in r.select('td')]
+                  for r in dom.select('#p-' + ident + ' table tbody tr')]
+        assert zeilen == erwartet[:len(zeilen)], ident
+
+
+@pytest.mark.parametrize('kompakt', [False, True], ids=['template', 'browser'])
+def test_w12_konsument_bereiche2_bis11_template_und_browser(pruefer, tmp_path, kompakt):
+    """W12 Lauf14: Quell-Soll folgt den gebauten Tabellen, nicht umgekehrt.
+
+    Rückverfolgung: Plan E3 | „Spaltenreihenfolge“; Lauf14(a) |
+    „Prüfe dabei alle Bereiche 2 bis 11 auf weitere solche Abweichungen“.
+    Nächster Test: test_w8_startseite_zeilen_gleich_top5_der_quelle prüft
+    alle Kacheln, mutiert aber nur ro_tab. Hier werden die fünf betroffenen
+    Tabellen in beiden echten Konsumentenphasen auf Zellverlust geprüft.
+    Fängt falsche Spaltenfolge, falschen Zelltext und Zeilenverlust;
+    fängt nicht Live-Quellformen, Lesbarkeit oder die Erreichbarkeit von Links.
+    """
+    from playwright.sync_api import sync_playwright
+    from test_cockpit_seite import glance_starten, http
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    if not browser:
+        pytest.skip('bewusst: Echter Konsumentenpfad braucht KS_COCKPIT_BROWSER')
+    with glance_starten(tmp_path / 'konsument', True) as (url, ziel):
+        huellen = {p.stem: json.loads(p.read_text(encoding='utf-8'))
+                   for p in (ziel / 'assets/daten').glob('*.json') if p.stem != 'index'}
+        probe = pruefer.Probe.__new__(pruefer.Probe)
+        with sync_playwright() as pw:
+            with pw.chromium.launch(executable_path=browser, headless=True) as br:
+                page = br.new_page()
+                if kompakt:
+                    page.goto(url + '/uebersicht')
+                    page.wait_for_selector('.ber .ks-kompakt')
+                else:
+                    page.set_content(http(url + '/api/pages/uebersicht/content/'))
+                befunde = probe.startseite_top5(page, huellen)
+                assert befunde and all(b['ok'] for b in befunde.values()), {
+                    k: b for k, b in befunde.items() if not b['ok']}
+                for ident in ('sy_top5', 'sy_kenn', 'sy_dienste', 'ti_zuletzt', 'vg_ideen'):
+                    kachel = page.locator('#p-' + ident)
+                    original = kachel.inner_html()
+                    for mutation in (
+                        "n=>n.querySelector('tbody td').textContent='Fremder Wert'",
+                        "n=>n.querySelector('tbody tr').remove()",
+                    ):
+                        kachel.evaluate(mutation)
+                        assert not probe.startseite_top5(page, huellen)[ident]['ok'], (ident, mutation)
+                        kachel.evaluate('(n,html)=>n.innerHTML=html', original)
+                    assert probe.startseite_top5(page, huellen)[ident]['ok'], ident
+
+
+@pytest.mark.parametrize('kompakt', [False, True], ids=['template', 'browser'])
+def test_w12_pruefer_ticket_marken_uebersetzt_echter_dom(pruefer, tmp_path, kompakt):
+    """Lauf15(c): „Soll über dieselbe Wort-Tabelle wie `w12_wort_soll()`“.
+
+    Naechster Test konsument_bereiche2_bis11 verwendet unveraenderte Marken.
+    Faengt falsch-positive Meldung bei laeuft und Verlust einer echten Marke;
+    faengt nicht Live-Tickets oder unbekannte zukuenftige Uebersetzungen.
+    """
+    from playwright.sync_api import sync_playwright
+    from test_cockpit_seite import glance_starten, http, warte_auf, ce
+    from bs4 import BeautifulSoup
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    if not browser:
+        pytest.skip('bewusst: Ticket-Marken-Konsumentenpfad braucht KS_COCKPIT_BROWSER')
+    with glance_starten(tmp_path / 'marken', True) as (url, ziel):
+        pfad = ziel / 'assets/daten/tickets.json'
+        h = json.loads(pfad.read_text(encoding='utf-8'))
+        h['daten']['zuletzt'][0]['marken'] = ['laeuft', 'notwendigkeit:muss', 'fehler']
+        h['erzeugt_um'] = '2026-12-19T12:00:00+00:00'
+        ce.json_schreiben(pfad, h)
+        def bereit():
+            v = http(url + '/api/pages/uebersicht/content/')
+            panel = BeautifulSoup(v, 'html.parser').select_one('#p-ti_zuletzt')
+            return v if panel['data-erzeugt'] == h['erzeugt_um'] else None
+        content = warte_auf(bereit, 'Ticket-Fixture nicht uebernommen')
+        huellen = {p.stem: json.loads(p.read_text(encoding='utf-8'))
+                   for p in (ziel / 'assets/daten').glob('*.json') if p.stem != 'index'}
+        probe = pruefer.Probe.__new__(pruefer.Probe)
+        with sync_playwright() as pw:
+            with pw.chromium.launch(executable_path=browser, headless=True) as br:
+                page = br.new_page()
+                if kompakt:
+                    page.goto(url + '/uebersicht')
+                    page.wait_for_selector('#p-ti_zuletzt.ks-kompakt', state='attached')
+                    page.locator('#g10').evaluate('n=>n.open=true')
+                else:
+                    page.set_content(content)
+                befund = probe.startseite_top5(page, huellen)['ti_zuletzt']
+                assert befund['ok'], befund
+                pill = page.locator('#p-ti_zuletzt .pill').filter(has_text='läuft').first
+                assert pill.get_attribute('title') == 'Original: laeuft'
+                pill.evaluate("n=>n.textContent='falsch'")
+                assert not probe.startseite_top5(page, huellen)['ti_zuletzt']['ok']
+
+
 def test_t_mh_p1_detailvertrag_zaehlt_hinweise_und_gegenmodelle(pruefer):
     """T-MH-P1: 11.12(a): fehlende/umgeordnete Hinweis-Detailzeilen.
 
@@ -268,6 +429,9 @@ def test_w8_startseite_zeilen_gleich_top5_der_quelle(pruefer, tmp_path):
                 for mutation in [
                     "const b=document.querySelector('#p-ro_tab tbody'); b.prepend(b.lastElementChild)",
                     "document.querySelector('#p-ro_tab tbody td').textContent='Fremde Routine'",
+                    # W12 E2: Original-Tooltip allein darf falschen Sichttext
+                    # nicht verdecken; der Prüfer rechnet aus Quell-JSON.
+                    "document.querySelector('#p-ro_tab .ks-wort').textContent='falsch'",
                     "document.querySelector('#p-ro_tab tbody tr').remove()",
                     "document.querySelector('#p-ro_tab .mehr').textContent='weitere 999 · mehr'",
                 ]:

@@ -116,7 +116,8 @@ EINSCHWING_SEKUNDEN = 75.0
 VORGRIFF_SEKUNDEN = EINSCHWING_SEKUNDEN
 # Raenge 2..6 · Hans 2026-11-24, #1321/7117133428 · kein Altern, Helfer zuerst.
 RANG_JE_STELLE = {"helfer": 2, "landen": 3, "gegencheck": 4, "build": 5,
-                  "cli_adapter": 5, "ci": 6, "graph_pytest": 6, "wecker": 6}
+                  "cli_adapter": 5, "ci": 6, "graph_pytest": 6, "wecker": 6,
+                  "engine": 5}  # GL-45: Rang 5 (BAUCH) · Ziel-Karte Rang 5 "Bau-Laeufe", Hans "beim Bauen".
 # 0/75 s · GL-2e Rang-Tabelle, Nah-Regel #1672 · Rang 2/3/4 ohne Pause.
 RANG_SPERRE_SEKUNDEN = {2: 0.0, 3: 0.0, 4: 0.0,
                         5: EINSCHWING_SEKUNDEN, 6: EINSCHWING_SEKUNDEN}
@@ -130,6 +131,7 @@ _KERNE_JE_STELLE = {
     "graph_pytest": 1,  # 1 Kern · #1671 Median -0.25/p90 +3.2 · Vorgriff.
     "helfer": 0.7,  # 0,7 Kerne · Messung #1671/7115623796 (hoechstens) · 75 s Vorgriff.
     "wecker": 2,  # GL-17B B6: F1 Spitze 1,72 Kerne; BAUCH, 8,3 Punkte/24 Kerne fuer 75 s.
+    "engine": 6,  # GL-45: 6 Kerne (BAUCH) · Compile 6..8 von 24 (w0.py:2881), F4b 5,18 · 25 Punkte/75 s.
 }
 
 
@@ -177,7 +179,7 @@ ENV_VORRANG = "KS_START_VORRANG"  # Grund-Text · Hans/Memo · sofort, laut und 
 LOG_FORM = 2  # Memo Log Form 2 · Einlass und Laufzeit separat fuer GL-6a/7b.
 GRUENDE_EINLASS_RANG = ("vorrang",)  # Memo Versions-Mischung · nie in einlass_total.
 
-STELLEN = ("cli_adapter", "build", "gegencheck", "graph_pytest", "ci", "helfer", "landen", "wecker")
+STELLEN = ("cli_adapter", "build", "gegencheck", "graph_pytest", "ci", "helfer", "landen", "wecker", "engine")
 # GL-17B B6: sechs Modell-Kinder einer Routine fragen weiter einzeln an.
 KINDER_NICHT_BEFREIT = ("wecker",)
 # Gruende, die im Zaehler "Einlass nach Grund" stehen (kind wird nicht gezaehlt).

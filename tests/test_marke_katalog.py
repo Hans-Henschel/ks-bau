@@ -260,6 +260,14 @@ def treiber_lastwaechter(monkeypatch, tmp_path):
     assert lw._kommentar_senden('3119', 'Text')
 
 
+def treiber_bauplatz(monkeypatch, tmp_path):
+    # #4833: der echte Schreibweg `_kommentar_senden` (Zeile an #1358) mit gh-Attrappe an der Naht.
+    import bauplatz as bp
+    import ticket_sitzung as ts
+    monkeypatch.setattr(ts, '_gh', lambda *a: melden(a[2], a[4]) or '')
+    bp._kommentar_senden('1358', 'Text')
+
+
 def _nachzug_prozess(repo):
     def prozess(args, **kwargs):
         assert args[1:3] == ['issue', 'comment']
@@ -306,6 +314,8 @@ DIREKT_LEICHT = [
     ('orca_ticket_ruhe_vermerk', ('scripts/orca_ticket.py', '_ruhe_vermerk'), treiber_orca_ticket_ruhe_vermerk),
     ('docwacht', ('scripts/docwacht_bauplan_waechter.py', '_notiz_schreiben'), treiber_docwacht),
     ('lastwaechter', ('scripts/lastwaechter.py', '_kommentar_senden'), treiber_lastwaechter),
+    # #4833: +_kommentar_senden (scripts/bauplatz.py): Katalog 20 -> 21, Aufrufe 21 -> 22.
+    ('bauplatz', ('scripts/bauplatz.py', '_kommentar_senden'), treiber_bauplatz),
     ('nachzug', ('scripts/nachzug.py', '_ticket_kommentar'), treiber_nachzug),
     ('pruef_stufe', ('scripts/pruef_stufe.py', '_schreiben'), treiber_pruef_stufe),
 ]
@@ -377,6 +387,7 @@ SKRIPT_SCHREIBER = [
     ('orca_starter', ('scripts/orca_ticket.py', 'selbst_melden')),
     ('praxis', ('scripts/praxis_lauf.py', '_kommentar')),
     ('pruefung', ('scripts/ticket_sitzung.py', 'pruefung_senden')),
+    ('audit_inventar', ('scripts/ticket_sitzung.py', 'audit_inventar_sichern')),
     ('worker', ('scripts/worker_start.py', 'ticket_kommentieren')),
     ('park', ('scripts/park_neutaktung.py', 'lauf')),
 ]
@@ -452,6 +463,18 @@ def _skript_senden(name, monkeypatch, tmp_path, *, gh_fehler=False):
             plan_paare=[('plan.md', 'b' * 64)], urteile=[('test', 'GO')],
             fundstelle='test', einwaende=[])
         assert ts.pruefung_senden('3119', text) == ('gesendet', '99')
+    elif name == 'audit_inventar':
+        # #3236 E9.4: eigener Erstversand, nicht pruefung_senden als Stellvertreter.
+        daten = dict(
+            schema=1, ticket='3119', lauf='testinventar', basis='a' * 40,
+            kopf='b' * 40, bereich=['.'], baum='c' * 64,
+            baum_vertrag=ts.pruef_zeilen.AUDIT_BAUM_VERTRAG,
+            abgeschlossen=True, fingerabdruck='a' * 64,
+            plan_paare=[('plan.md', 'b' * 64)],
+            quellen={'code-review': dict(
+                status='erfolgreich', bericht='test.md', fund_ids=[])})
+        monkeypatch.setattr(ts, '_audit_kommentare_lesen', lambda nr: [])
+        assert ts.audit_inventar_sichern('3119', daten, [('test', 'GO')]) == '99'
     elif name == 'worker':
         import worker_start as ws
 
@@ -569,14 +592,16 @@ def test_katalog_deckt_jede_marken_stelle():
     # Aufrufe in EINER Funktion. Der Hook ruft sitzungsmarke(), nicht mit_sitzungsmarke().
     # #4632: +zeile_erledigen (scripts/halte_tafel.py): Katalog 18 -> 19, Aufrufe 19 -> 20.
     # #4649: +_ruhe_vermerk (scripts/orca_ticket.py): Katalog 19 -> 20, Aufrufe 20 -> 21.
-    assert len(katalog) == 20
+    # #4833: +_kommentar_senden (scripts/bauplatz.py): Katalog 20 -> 21, Aufrufe 21 -> 22.
+    # #3236 E9.4: ein zusaetzlicher echter Inventar-Erstversand.
+    assert len(katalog) == 22
     assert set(stellen) == katalog, f'fehlend: {set(stellen) - katalog}; verwaist: {katalog - set(stellen)}'
     aufrufe = sum(sum(isinstance(k, ast.Call) and isinstance(k.func, ast.Attribute)
                       and isinstance(k.func.value, ast.Name)
                       and k.func.value.id == 'absender_vormerkung'
                       and k.func.attr == 'mit_sitzungsmarke'
                       for k in ast.walk(ast.parse(q))) for q in stellen.values())
-    assert aufrufe == 21
+    assert aufrufe == 23
 
 
 # --------------------------------------------------------------------------- W10.3: keine Vormerkung

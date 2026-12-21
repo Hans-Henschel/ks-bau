@@ -1,0 +1,231 @@
+[
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "rohwert",
+    "alt": "true",
+    "neu": "ja"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "rohwert",
+    "alt": "false",
+    "neu": "nein"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "rohwert",
+    "alt": "laeuft",
+    "neu": "läuft"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "rohwert",
+    "alt": "fehler",
+    "neu": "Fehler"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "rohwert",
+    "alt": "beendet",
+    "neu": "beendet"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "rohwert",
+    "alt": "kein_termin_im_fenster",
+    "neu": "kein Termin"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "rohwert",
+    "alt": "nicht_messbar",
+    "neu": "nicht messbar"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "rohwert",
+    "alt": "uebersprungen",
+    "neu": "übersprungen"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "rohwert",
+    "alt": "unbekannt",
+    "neu": "unbekannt"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "rohwert",
+    "alt": "up",
+    "neu": "oben"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "rohwert",
+    "alt": "down",
+    "neu": "unten"
+  },
+  {
+    "bereich": 3,
+    "kachel": "ro_tab",
+    "art": "pille",
+    "alt": "re:\\S+ · letzter Lauf .+ · fehler · Exit (-?[0-9]+|None)",
+    "neu": "re:(?:● )?Fehler · Exit (-?[0-9]+|None)"
+  },
+  {
+    "bereich": 3,
+    "kachel": "ro_tab",
+    "art": "pille",
+    "alt": "re:\\S+ · letzter Lauf .+ · bericht · Exit (-?[0-9]+|None)",
+    "neu": "re:(?:● )?ok · Exit (-?[0-9]+|None)"
+  },
+  {
+    "bereich": 3,
+    "kachel": "ro_tab",
+    "art": "pille",
+    "alt": "re:\\S+ · letzter Lauf .+ · eingeschränkt · Exit (-?[0-9]+|None)",
+    "neu": "re:(?:● )?eingeschränkt · Exit (-?[0-9]+|None)"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "tooltip_praefix",
+    "alt": "re:[\\s\\S]+",
+    "neu": "re:Original: [\\s\\S]+"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "kopfzahl",
+    "alt": "",
+    "neu": "re:(?i:zeilen gesamt)\\s*[0-9]+"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "spaltenfolge",
+    "alt": "re:[^|]+(?: \\| [^|]+)*",
+    "neu": "re:[^|]+(?: \\| [^|]+)*"
+  },
+  {
+    "bereich": 3,
+    "kachel": "ro_meld",
+    "art": "spalte",
+    "alt": "re:(?i)art \\| text",
+    "neu": "re:(?i)art \\| routine \\| grund \\| datei \\| funktion \\| zeile \\| vertrauen"
+  },
+  {
+    "bereich": 7,
+    "kachel": "ke_woche",
+    "art": "reihe",
+    "alt": "",
+    "neu": "re:Verlauf · Tag \\(UTC\\) ?(?:[0-9]{2}\\.[0-9]{2}\\. ?14 Tage ?[0-9]{2}\\.[0-9]{2}\\.|— · keine Daten im Zeitraum|nicht abgerufen: .+)"
+  },
+  {
+    "bereich": 7,
+    "kachel": "ke_merge",
+    "art": "reihe",
+    "alt": "",
+    "neu": "re:Verlauf · Tag \\(UTC\\) ?(?:[0-9]{2}\\.[0-9]{2}\\. ?14 Tage ?[0-9]{2}\\.[0-9]{2}\\.|— · keine Daten im Zeitraum|nicht abgerufen: .+)"
+  },
+  {
+    "bereich": 8,
+    "kachel": "sy_tacho",
+    "art": "reihe",
+    "alt": "",
+    "neu": "re:Verlauf · Tag \\(UTC\\) ?(?:[0-9]{2}\\.[0-9]{2}\\. ?14 Tage ?[0-9]{2}\\.[0-9]{2}\\.|— · keine Daten im Zeitraum|nicht abgerufen: .+)"
+  },
+  {
+    "bereich": 12,
+    "kachel": "lf3",
+    "art": "reihe",
+    "alt": "",
+    "neu": "re:Verlauf · Tag \\(UTC\\) ?(?:[0-9]{2}\\.[0-9]{2}\\. ?14 Tage ?[0-9]{2}\\.[0-9]{2}\\.|— · keine Daten im Zeitraum|nicht abgerufen: .+)"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "zahlformat",
+    "alt": "re:-?[0-9]+(?:\\.[0-9]+)?",
+    "neu": "re:-?[0-9]+(?:\\.[0-9]+)?"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "doppelpunkt",
+    "alt": "re:[^:]+:",
+    "neu": "re:[^:]+"
+  },
+  {
+    "bereich": "*",
+    "kachel": "*",
+    "art": "stand",
+    "alt": "",
+    "neu": "re:Stand .+"
+  },
+  {
+    "bereich": 9,
+    "kachel": "ho_kenn",
+    "art": "E4-Zusatz",
+    "alt": "",
+    "neu": "Konfiguration gelesen; ob die Hooks feuern, ist nicht gemessen",
+    "herkunft": "fa103ac091",
+    "plan": "E4(4)"
+  },
+  {
+    "bereich": 4,
+    "kachel": "mo_konto",
+    "art": "E4-Zusatz",
+    "alt": "",
+    "neu": "KONTEN 7",
+    "herkunft": "fa103ac091",
+    "plan": "E4(4)"
+  },
+  {
+    "bereich": 4,
+    "kachel": "mo_konto",
+    "art": "E4-Zusatz",
+    "alt": "",
+    "neu": "Abrufnamen je Konto; kein Kontingent- oder Kostenstand.",
+    "herkunft": "fa103ac091",
+    "plan": "E4(4)"
+  },
+  {
+    "bereich": 11,
+    "kachel": "vg_liste",
+    "art": "E4-Zusatz",
+    "alt": "",
+    "neu": "KATEGORIEN 5",
+    "herkunft": "fa103ac091",
+    "plan": "E4(3)"
+  },
+  {
+    "bereich": 11,
+    "kachel": "vg_liste",
+    "art": "E4-Zusatz",
+    "alt": "",
+    "neu": "▲",
+    "herkunft": "abd9487bac",
+    "plan": "E3"
+  },
+  {
+    "bereich": 11,
+    "kachel": "vg_liste",
+    "art": "E4-Zusatz",
+    "alt": "",
+    "neu": "○",
+    "herkunft": "abd9487bac",
+    "plan": "E3"
+  }
+]

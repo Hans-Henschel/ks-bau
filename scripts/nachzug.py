@@ -14,7 +14,7 @@ Aufrufe (Details: docs/tech/SCRIPTS.md):
                        FERTIG/BLOCKER/ENTSCHEIDUNG gehen ans Starter-Ticket; nur ohne Starter-Zeile wird GitHub-Eltern gelesen
 Funktion fuer den Melder: pruefe(cwd, session_id, erinnern=False) -> Text oder None.
 
-Wer: nur Ordner, deren Auftrag.md unter `## Rolle` Manager oder Planer traegt (auch alte Rollen-Anfaenge). Es schweigt ohne diese Rolle, bei
+Wer: nur Ordner, deren Auftrag.md unter `## Rolle` Manager oder Planer traegt. Es schweigt ohne diese Rolle, bei
 KS_SELBSTLAUF_STILL=1 und bei agent_id (ausser --werkzeug). Die Rolle liest nur Auftrag.md (eigene Leseroutine, kein Import von ticket_sitzung); eine
 Ticket-Sitzung zahlt damit kein Git.
 
@@ -45,7 +45,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ruhe  # noqa: E402  (SYS-RUHE-01: Marken-Leser)
-from sitzung_rolle import ROLLE_PLANER, ROLLEN_DELEGATOR, rolle_aus_auftragstext  # noqa: E402
+from sitzung_rolle import (ROLLE_PLANER, ROLLEN_DELEGATOR, rolle_aus_auftragstext,
+                          rolle_veraltet_aus_auftragstext, veraltet_zeile)  # noqa: E402
 from start_hilfe import verborgen_kwargs  # noqa: E402
 try:
     import git_lesen
@@ -165,8 +166,8 @@ def _auftrag_ordner(cwd):
 
 
 def _rolle(cwd):
-    """'manager'|'planer'|'ticket'|None aus dem Abschnitt `## Rolle` der Auftrag.md; alte Anfaenge (Chef:,
-    Mini:) werden mitgelesen (Tabelle: sitzung_rolle.ANFAENGE, E1d). Bewusst ohne `import ticket_sitzung`:
+    """'manager'|'planer'|'ticket'|None aus dem Abschnitt `## Rolle` der Auftrag.md.
+    Bewusst ohne `import ticket_sitzung`:
     dessen Import ruft Git auf (wurzeln), eine Ticket-Sitzung zahlt aber kein Git (Plan B7 E8)."""
     ordner = _auftrag_ordner(cwd)
     if ordner is None:
@@ -176,6 +177,19 @@ def _rolle(cwd):
     except (OSError, UnicodeDecodeError):
         return None
     return rolle_aus_auftragstext(text)
+
+
+def _veraltet(cwd):
+    """Meldezeile fuer eine alte Auftrag.md, nie ein Rollenwert."""
+    ordner = _auftrag_ordner(cwd)
+    if ordner is None:
+        return None
+    datei = ordner / "Auftrag.md"
+    try:
+        alt = rolle_veraltet_aus_auftragstext(datei.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+    return veraltet_zeile(*alt, datei) if alt else None
 
 
 def _aktiv(cwd):
@@ -621,7 +635,10 @@ def _lesen_und_melden(daten):
             alter = _abruf_alter(cwd)
             if alter is None or alter > ABRUF_ALTER_SEKUNDEN:
                 _abruf_holen(cwd, ABRUF_SYNC_SEKUNDEN)
-    teile = [pruefe(cwd, sid, erinnern=erinnern)]
+    teile = []
+    if os.environ.get(STILL_ENV) != "1":
+        teile.append(_veraltet(cwd))
+    teile.append(pruefe(cwd, sid, erinnern=erinnern))
     nachmerken = []
     abschluss = []
     if _aktiv(cwd) and _rolle(cwd) == ROLLE_PLANER and ist_orca_post(prompt):
@@ -796,11 +813,21 @@ def _bericht(daten, *, start=None):
             _bericht_formfehler(daten, cwd, m, text,
                                 "FERTIG: Belege: braucht mindestens einen dauerhaften Link oder Pfad auf origin/main.")
             return
+    if m == "FERTIG":
+        for hinweis in _geklaert_hinweise(text):      # laut, kein Block: der Stand geht trotzdem raus (#5107 E1)
+            _protokoll_zeile(_einzeilig("Hinweis Geklärt-Zeile im FERTIG-Bericht: %s; Gegenprobe wuerde sperren" % hinweis))
     if m in MELDE_MARKEN:
         try:
             _bericht_melden(daten, cwd, m, text)
         except Exception as exc:                         # Systemgrenze: der Mini-Fehler bleibt sichtbar, nie still
             _bericht_hook_fehler(daten, cwd, m, text, exc)
+
+
+def _geklaert_hinweise(text):
+    """Form-Maengel der `Geklärt:`-Zeilen des Berichts (Form, Satz, GitHub-Beleg-Link); [] = in Ordnung. Die Zuordnung
+    zu Anker/Luecke prueft erst die Gegenprobe (sie kennt die Kommentare)."""
+    import schliessen_gegenprobe
+    return schliessen_gegenprobe.geklaert_form_hinweise("\n".join(_uebernommene_zeilen(text, ("Geklärt",))))
 
 
 def _bericht_block(daten, grund):
@@ -1072,8 +1099,8 @@ def _mini_melden(cwd, session, marke, text, zweiter):
         return "zeile", _einzeilig("Meldung an Planer nicht gesendet: %s — Planer nicht erreichbar; Kommentar am "
                                    "Ticket steht schon, kein zweiter Versuch" % gemerkt[len(MELDUNG_SPERRE):])
     stand = hashlib.sha256((betreff + "\n" + koerper).encode("utf-8")).hexdigest()
-    if gemerkt == stand:
-        return None                              # derselbe Bericht war schon beim Mini
+    if gemerkt == stand:                         # derselbe Bericht war schon beim Mini
+        return _abschluss_stand(ordner, cwd, merk, text) if marke == "FERTIG" else None
     try:
         weg = _meldeweg(ordner)
     except (OSError, UnicodeDecodeError, ValueError) as exc:
@@ -1111,15 +1138,92 @@ def _mini_melden(cwd, session, marke, text, zweiter):
         fehler = _orca_senden(starter, betreff, koerper)
         if fehler is not None:
             return "fehler", _versand_gescheitert(ordner, cwd, merk, betreff, koerper, fehler)
+    rueck = None
     if not _merk_schreiben(os.path.dirname(merk), merk, stand):
         if weg == "kommentar":
-            return "zeile", "Übergabe-Kommentar geschrieben, Merker nicht geschrieben (Doppelkommentar möglich)"
-        if worker:
-            return "zeile", "Worker-Beleg geschrieben, Merker nicht geschrieben (Doppelkommentar möglich)"
-        return "zeile", "Meldung an Planer gesendet, Merker nicht geschrieben (Doppelsendung möglich)"
-    if hinweis:
-        return "zeile", "Meldung als Kommentar am Ticket #%s geschrieben, %s" % (ziel or _ticket_nr(ordner, cwd), hinweis)
-    return None
+            rueck = "zeile", "Übergabe-Kommentar geschrieben, Merker nicht geschrieben (Doppelkommentar möglich)"
+        elif worker:
+            rueck = "zeile", "Worker-Beleg geschrieben, Merker nicht geschrieben (Doppelkommentar möglich)"
+        else:
+            rueck = "zeile", "Meldung an Planer gesendet, Merker nicht geschrieben (Doppelsendung möglich)"
+    elif hinweis:
+        rueck = "zeile", "Meldung als Kommentar am Ticket #%s geschrieben, %s" % (ziel or _ticket_nr(ordner, cwd), hinweis)
+    if marke != "FERTIG":
+        return rueck
+    auto = _abschluss_stand(ordner, cwd, merk, text)      # #5107 E1: erst nach erfolgreicher Zustellung
+    if auto is None or rueck is None:
+        return auto or rueck
+    return ("fehler" if "fehler" in (auto[0], rueck[0]) else "zeile"), rueck[1] + " | " + auto[1]
+
+
+# --- #5107 E1: Auto-Stand bei FERTIG -----------------------------------------------------------------------------
+# Kopf und Quellzeile des Abschluss-Stands am eigenen Ticket; die Gegenprobe (`schliessen_gegenprobe`) und die
+# Wartet-Marke (`wartet_marke.ist_auto_stand`) erkennen ihn nur an genau dieser Form (Vertragstest test_5107_t15).
+AUTO_STAND_KOPF = "## Stand %s (ticket-%s) — fertig gemeldet"
+AUTO_STAND_QUELLE = "Quelle: FERTIG-Meldung (nachzug)"
+# Zeilen, die der Bericht der Sitzung selbst traegt und die wörtlich in den Auto-Stand gehen: die Gegenprobe prueft
+# sie (Geklaert/Erledigt klaeren Anker und Luecke, Offen/Als Naechstes muessen S3/S4 sehen koennen, R3-H2).
+_UEBERNAHME = re.compile(r"^(?:Geklärt|Erledigt|Offen|Als Nächstes):")
+_FOLGE = re.compile(r"^\s+\S|^\s*[-*+][ \t]+\S")
+
+
+def _uebernommene_zeilen(text, namen):
+    """Zeilen des Berichts, die mit einem der `namen` (`Geklärt:`...) beginnen, wörtlich; bei `Offen:`/`Als Nächstes:`
+    samt eingerueckten oder Listen-Folgezeilen (sonst saehe die Gegenprobe nur den Kopf)."""
+    zeilen, aus = text.replace("\r\n", "\n").split("\n"), []
+    i = 0
+    while i < len(zeilen):
+        z = zeilen[i].rstrip()
+        m = _UEBERNAHME.match(z)
+        if m and m.group(0)[:-1] in namen:
+            aus.append(z)
+            while m.group(0) in ("Offen:", "Als Nächstes:") and i + 1 < len(zeilen) and _FOLGE.match(zeilen[i + 1]):
+                i += 1
+                aus.append(zeilen[i].rstrip())
+        i += 1
+    return aus
+
+
+def _abschluss_stand_text(ordner, cwd, text):
+    """Kommentartext des Auto-Stands aus dem FERTIG-Bericht; ValueError bei fehlender Ticket-Nummer/Pflichtzeile."""
+    nr = _ticket_nr(ordner, cwd)
+    if not nr:
+        raise ValueError("keine Ticket-Nummer erkennbar")
+    belege = _beleg_eintraege(_bericht_feld(text, "Belege"))
+    zeilen = [AUTO_STAND_KOPF % (datetime.date.today().isoformat(), nr), AUTO_STAND_QUELLE,
+              "Fertig: " + _bericht_feld(text, "Ergebnis"),
+              "Belege: " + ", ".join(belege),
+              "Befunde: " + _bericht_feld(text, "Befunde")]
+    zeilen += _uebernommene_zeilen(text, ("Geklärt", "Erledigt", "Offen", "Als Nächstes"))
+    zeilen.append("Wartet auf Hans: Nichts")
+    return "\n".join(zeilen)
+
+
+def _abschluss_stand(ordner, cwd, merk, text):
+    """Schreibt den Auto-Stand ans EIGENE Ticket (ein gh-Schreibaufruf, `GH_SEKUNDEN` in der Hook-Frist). Nur FERTIG,
+    nur nach erfolgreicher Zustellung. Rueckgabe None (geschrieben oder schon da) oder ("fehler", Satz) — laut, nie
+    still; ohne Stand bleibt die Gegenprobe bei S5 (fail-closed). Merker gegen Doppel: je Bericht-Hash eine Datei;
+    nach ungewisser Zustellung kein zweiter Versuch (sonst Doppelkommentar)."""
+    try:
+        koerper = _abschluss_stand_text(ordner, cwd, text)
+    except ValueError as exc:
+        return "fehler", "FERTIG zugestellt, aber Abschluss-Stand am Ticket nicht geschrieben (%s); Gegenprobe bleibt S5" % exc
+    merk_auto = merk[:-len(".meldung.json")] + ".autostand.json"
+    schluessel = hashlib.sha256(koerper.encode("utf-8")).hexdigest()
+    if (_merk_lesen(merk_auto) or "") == schluessel:
+        return None
+    status = _ticket_kommentar(ordner, cwd, "", koerper, kopf="")
+    if status == "geschrieben" or status == KOMMENTAR_UNGEWISS:
+        gemerkt = _merk_schreiben(os.path.dirname(merk_auto), merk_auto, schluessel)
+        if status == KOMMENTAR_UNGEWISS:
+            return "fehler", ("FERTIG zugestellt, Abschluss-Stand am Ticket: %s; `gh issue view` prüfen, bei Fehlen "
+                              "den Stand von Hand nachtragen, sonst bleibt die Gegenprobe S5" % status)
+        if not gemerkt:
+            return "zeile", "Abschluss-Stand geschrieben, Merker nicht geschrieben (Doppelkommentar möglich)"
+        return None
+    return "fehler", ("FERTIG zugestellt, aber Abschluss-Stand am Ticket %s; Gegenprobe bleibt S5 "
+                      "(Stand von Hand nachtragen: Kopf `%s` + Zeile `%s`)" % (status, AUTO_STAND_KOPF % ("<Datum>", "<nr>"),
+                                                                              AUTO_STAND_QUELLE))
 
 
 def _merk_schreiben_oder_melden(merk, stand):
@@ -1329,7 +1433,8 @@ def _ticket_kommentar(ordner, cwd, betreff, koerper, fehler=None, *, kopf=None, 
         repo = _bau_repo(gh, cwd)
         if kopf is None:
             kopf = "Meldung an Planer nicht gesendet: %s" % fehler
-        kommentar = "%s\n\n%s\n\n%s" % (kopf, betreff, koerper)
+        # kopf="" und betreff="": der Koerper IST der Kommentar (Auto-Stand muss mit `## Stand` beginnen, #5107).
+        kommentar = koerper if (kopf == "" and betreff == "") else "%s\n\n%s\n\n%s" % (kopf, betreff, koerper)
         import absender_vormerkung
         if repo.casefold() == absender_vormerkung.HERZSCHLAG_REPO.casefold():
             kommentar = absender_vormerkung.mit_sitzungsmarke(kommentar)
@@ -1370,6 +1475,8 @@ def _zug(daten):
     if not _aktiv(cwd):
         grund = "Fremd-CLI-Lauf" if os.environ.get(STILL_ENV) == "1" else (_rolle(cwd) or "nicht eingetragen")
         sys.stdout.write("nachzug --zug: nicht zuständig (Rolle %s)" % grund + chr(10))
+        if os.environ.get(STILL_ENV) != "1" and (hinweis := _veraltet(cwd)):
+            sys.stdout.write(hinweis + "\n")
         return
     if not _abruf_holen(cwd, ABRUF_SYNC_SEKUNDEN):
         sys.stdout.write("Abruf gescheitert; es gilt der bekannte Stand origin/main.\n")
@@ -1588,8 +1695,11 @@ def _fuellstand_verarbeiten(daten, werte, start=None):
         return
     cwd = _cwd(daten)
     ordner = _auftrag_ordner(cwd)
-    # Schranke (#4033, E2): nur Sitzungen mit Ticket-, Chef- oder Mini-Ordner (`## Rolle` lesbar). Nicht die
-    # Schranke von `_bericht()` (nur `ticket`): sie sperrte Chef und Mini aus. Hauptordner-Chats: kein Merker.
+    # Schranke (#4033, E2): Ticket-, Manager- oder Planer-Ordner (`## Rolle` lesbar).
+    # Nicht die Schranke von `_bericht()` (nur `ticket`). Hauptordner-Chats: kein Merker.
+    if ordner is not None and (hinweis := _veraltet(cwd)):
+        _hinweis_ausgeben(hinweis, werte)
+        return
     if ordner is None or _rolle(cwd) is None:
         _protokoll_zeile("Füllstand: kein Ordner mit lesbarer Rolle — kein Hinweis, keine Messung")
         return

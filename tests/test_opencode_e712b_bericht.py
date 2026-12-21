@@ -305,7 +305,13 @@ def echt(tmp_path):
     def execute(zuege):
         out = node_lauf(tmp_path, zuege, REPO / PLUGIN, ordner, env)
         out["sends"] = zeilen(tmp_path / "orca.jsonl")
-        assert zeilen(tmp_path / "gh.jsonl") == []
+        # #5107 E1: bei zugestelltem FERTIG schreibt nachzug den Auto-Stand ans eigene Ticket; sonst kein gh-Schreiben.
+        out["gh"] = zeilen(tmp_path / "gh.jsonl")
+        for a in out["gh"]:
+            assert a[:3] == ["issue", "comment", "2982"]
+            kopf, quelle = a[a.index("--body") + 1].split("\n")[:2]
+            assert kopf.startswith("## Stand ") and kopf.endswith("(ticket-2982) — fertig gemeldet")
+            assert quelle == "Quelle: FERTIG-Meldung (nachzug)"
         return out
 
     return execute
@@ -321,6 +327,7 @@ def test_gueltiges_fertig_echter_kern_genau_eine_sendung(echt):
     ]]
     assert out["sends"][0][5].startswith("FERTIG ticket-2982")
     assert "ausgefallen" not in out["stderr"]
+    assert len(out["gh"]) == 1                      # genau ein Auto-Stand, nicht doppelt (E1)
 
 
 def test_echter_kern_marken_block_dann_korrektur_eine_sendung(echt):
@@ -328,6 +335,7 @@ def test_echter_kern_marken_block_dann_korrektur_eine_sendung(echt):
     assert out["schritte"] == [1, 0], out["stderr"]
     assert "FERTIG:, BLOCKER:" in out["prompts"][0]["text"]
     assert len(out["sends"]) == 1
+    assert len(out["gh"]) == 1                      # genau ein Auto-Stand (E1)
 
 
 def test_echter_kern_selbstanklage_sendet_erst_nach_korrektur(echt):
@@ -335,4 +343,5 @@ def test_echter_kern_selbstanklage_sendet_erst_nach_korrektur(echt):
     assert out["schritte"] == [1, 0], out["stderr"]
     assert "Selbstanklage erkannt" in out["prompts"][0]["text"]
     assert len(out["sends"]) == 1
+    assert len(out["gh"]) == 1                      # genau ein Auto-Stand (E1)
     assert out["sends"][0][-1] == FERTIG_KURZ

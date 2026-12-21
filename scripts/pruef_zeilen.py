@@ -50,6 +50,216 @@ class PruefZeilenFehler(Exception):
     """Benanntes Ende ohne Bindung (Text steht im Meldungswort)."""
 
 
+# #3236 E9.4: ein Inventar im vorhandenen Antwort-Block, kein zweites Register.
+AUDIT_INVENTAR_MARKE = "E9-AUDIT-INVENTAR v1"
+AUDIT_INVENTAR_ENDE = "E9-AUDIT-INVENTAR ENDE"
+AUDIT_BAUM_VERTRAG = "E9-TICKET-PATCH-v4"
+
+
+def audit_inventar_pruefen(daten, ticket=None):
+    """Strenger Datenvertrag; ein kaputtes Inventar ist nie eine leere Menge."""
+    def fehler(grund):
+        raise PruefZeilenFehler("Audit-Inventar: " + grund)
+
+    if not isinstance(daten, dict):
+        fehler("kein Objekt")
+    if daten.get("schema") != 1:
+        fehler("Schema fehlt oder unbekannt")
+    # Historische Inventare ohne Kennung bleiben fuer die Fund-Sollmenge
+    # lesbar; als Aktualitaetsnachweis akzeptiert landen nur die neue Fassung.
+    if "baum_vertrag" in daten and (
+            not isinstance(daten["baum_vertrag"], str) or not daten["baum_vertrag"].strip()):
+        fehler("Abdruckvertrag unlesbar")
+    for feld in ("ticket", "lauf", "basis", "kopf", "baum"):
+        if not isinstance(daten.get(feld), str) or not daten[feld].strip():
+            fehler("Pflichtfeld %s fehlt" % feld)
+    if not daten["ticket"].isdigit() or (ticket is not None and daten["ticket"] != str(ticket)):
+        fehler("fremdes oder ungueltiges Ticket")
+    for feld in ("basis", "kopf", "baum"):
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", daten[feld]):
+            fehler("ungueltiger %s" % feld)
+    bereich = daten.get("bereich")
+    if not isinstance(bereich, list) or not bereich or not all(
+            isinstance(p, str) and p.strip() for p in bereich):
+        fehler("Quellbereich fehlt")
+    if not isinstance(daten.get("abgeschlossen"), bool):
+        fehler("Abschlussstatus fehlt")
+    quellen = daten.get("quellen")
+    if not isinstance(quellen, dict) or not quellen:
+        fehler("Quellen fehlen")
+    for quelle, q in quellen.items():
+        if not isinstance(quelle, str) or not quelle.strip() or not isinstance(q, dict):
+            fehler("Quell-Eintrag unlesbar")
+        if q.get("status") not in ("erfolgreich", "ausfall", "nicht anwendbar"):
+            fehler("Quellenstatus fehlt: " + quelle)
+        if not isinstance(q.get("bericht"), str) or not q["bericht"].strip():
+            fehler("Bericht-Fundstelle fehlt: " + quelle)
+        ids = q.get("fund_ids")
+        if not isinstance(ids, list) or not all(
+                isinstance(i, str) and i.strip() and daten["lauf"] in i for i in ids):
+            fehler("Fund-IDs fehlen oder tragen keine Laufkennung: " + quelle)
+        if len(set(ids)) != len(ids):
+            fehler("doppelte Fund-ID: " + quelle)
+        # #3236 E9.4/F1: ein ausgefallener Pruefer kann zuvor Funde liefern.
+        # Nur ein ausdruecklich nicht anwendbarer Lauf hat keine Fundliste.
+        if q["status"] == "nicht anwendbar" and ids:
+            fehler("nicht anwendbar ist keine Fundliste: " + quelle)
+        if q["status"] == "ausfall" and (
+                not isinstance(q.get("akte"), str) or not q["akte"].strip()):
+            fehler("Aktenstatus fehlt: " + quelle)
+        if q["status"] != "erfolgreich" and (
+                not isinstance(q.get("grund"), str) or not q["grund"].strip()):
+            fehler("Grund fehlt: " + quelle)
+    return daten
+
+
+def audit_inventar_text(daten):
+    audit_inventar_pruefen(daten)
+    return "\n".join((AUDIT_INVENTAR_MARKE,
+                      # JSON-Escapes schuetzen @ vor der Zitat-Entschaerfung,
+                      # ohne irgendeinen Wert beim Ein-/Auslesen zu veraendern.
+                      json.dumps(daten, ensure_ascii=True, sort_keys=True).replace("@", r"\u0040"),
+                      AUDIT_INVENTAR_ENDE))
+
+
+def audit_inventar_lesen(body, ticket=None):
+    """None ohne Inventar; vorhandene kaputte Pflichtdaten werfen laut."""
+    if AUDIT_INVENTAR_MARKE not in str(body):
+        return None
+    gelesen = lies_kommentar(body)
+    if gelesen is None or gelesen["station"] != "audit":
+        return None
+    zeilen = [z.removeprefix(ZITAT) for z in gelesen["antwort"]]
+    if AUDIT_INVENTAR_MARKE not in zeilen:
+        return None
+    if zeilen.count(AUDIT_INVENTAR_MARKE) != 1 or zeilen.count(AUDIT_INVENTAR_ENDE) != 1:
+        raise PruefZeilenFehler("Audit-Inventar: Block fehlt oder doppelt")
+    start, ende = zeilen.index(AUDIT_INVENTAR_MARKE), zeilen.index(AUDIT_INVENTAR_ENDE)
+    try:
+        daten = json.loads("\n".join(zeilen[start + 1:ende]))
+    except ValueError as exc:
+        raise PruefZeilenFehler("Audit-Inventar: JSON unlesbar") from exc
+    audit_inventar_pruefen(daten, ticket)
+    if daten["lauf"] != gelesen["pruefung"]:
+        raise PruefZeilenFehler("Audit-Inventar: Lauf passt nicht zum Kommentar")
+    return daten
+
+
+def audit_inventar_ergaenzen(body, daten):
+    """Quellen nur additiv; Resume behaelt IDs, Abschluss darf nichts verlieren."""
+    alt = audit_inventar_lesen(body, daten["ticket"])
+    audit_inventar_pruefen(daten)
+    if alt is not None:
+        if alt.get("baum_vertrag") != daten.get("baum_vertrag"):
+            raise PruefZeilenFehler("Audit-Inventar: widerspruechlicher Abdruckvertrag")
+        for feld in ("ticket", "lauf", "basis", "kopf", "baum", "bereich"):
+            if alt[feld] != daten[feld]:
+                raise PruefZeilenFehler("Audit-Inventar: widerspruechlicher Nachtrag " + feld)
+        if alt["abgeschlossen"] and alt != daten:
+            raise PruefZeilenFehler("Audit-Inventar: abgeschlossenen Lauf nicht ersetzen")
+        for quelle, q in alt["quellen"].items():
+            if quelle not in daten["quellen"]:
+                raise PruefZeilenFehler("Audit-Inventar: gesicherte Quelle entfernt/geaendert")
+            neu = daten["quellen"][quelle]
+            if neu == q:
+                continue
+            # #3236 E9.4: ein weiterer Versuch desselben Pflichtpruefers
+            # ergaenzt die Quelle, statt einen zweiten Quellnamen zu erfinden.
+            # Nur mit NEUEM Rohbeleg; alte IDs und Berichtpfade bleiben in
+            # ihrer Reihenfolge erhalten. Abschluss bleibt oben unveraenderlich.
+            vorher = q["bericht"].split("; ")
+            nachher = neu["bericht"].split("; ")
+            if (neu["fund_ids"][:len(q["fund_ids"])] != q["fund_ids"]
+                    or nachher[:len(vorher)] != vorher
+                    or len(nachher) <= len(vorher)
+                    or len(set(nachher)) != len(nachher)):
+                raise PruefZeilenFehler("Audit-Inventar: gesicherte Quelle entfernt/geaendert")
+    gelesen = lies_kommentar(body)
+    antwort = [z.removeprefix(ZITAT) for z in gelesen["antwort"]]
+    if alt is not None:
+        start = antwort.index(AUDIT_INVENTAR_MARKE)
+        ende = antwort.index(AUDIT_INVENTAR_ENDE)
+        del antwort[start:ende + 1]
+    # ersetze_antwort behaelt alte Inventare; hier ersetzen wir bewusst nur
+    # den vorab auf Monotonie geprueften Block.
+    zeilen = _zeilen(body)
+    start = zeilen.index("Antwort:")
+    text = "\n".join(zeilen[:start + 1] + _zitat(
+        antwort + [audit_inventar_text(daten)], "offen"))
+    marke = _SITZUNGSMARKE_RE.search(str(body))
+    if marke is not None:
+        text += marke.group(0)
+    return text
+
+
+def audit_fund_abgleich(kommentare, ticket, abschnitt):
+    """Vereinigung ALLER gelieferten Inventare, getrennt von Bau-Aktualitaet.
+
+    Rueckgabe (Maengel, Inventare); nie Modelle oder Netz aus diesem Modul.
+    Die Belege werden formal, nicht auf inhaltliche Wahrheit geprueft.
+    Ohne Inventar muss der Aufrufer zusaetzlich den eigenen Ticket-Patch
+    als codefrei nachweisen; dieser reine Parser hat keinen Git-Zugriff.
+    """
+    if not isinstance(kommentare, list) or not all(
+            isinstance(k, dict) and isinstance(k.get("body"), str) for k in kommentare):
+        raise PruefZeilenFehler("Audit: Kommentar-Liste nicht lesbar")
+    soll, inventare, laeufe = set(), [], set()
+    hat_audit = False
+    for kommentar in kommentare:
+        gelesen = lies_kommentar(kommentar["body"])
+        if gelesen is not None and gelesen["station"] == "audit":
+            hat_audit = True
+        inventar = audit_inventar_lesen(kommentar["body"], ticket)
+        if inventar is None:
+            continue
+        if inventar["lauf"] in laeufe:
+            raise PruefZeilenFehler("Audit: mehrere Inventare fuer dieselbe Laufkennung")
+        laeufe.add(inventar["lauf"])
+        inventare.append(inventar)
+        soll.update((quelle, fund) for quelle, q in inventar["quellen"].items()
+                    for fund in q["fund_ids"])
+    maengel, gesehen = [], set()
+    auditfrei_begruendet = False
+    for zeile in abschnitt.splitlines():
+        z = zeile.strip()
+        if not z or z.startswith("<!--"):
+            continue
+        if z == "keine Funde":
+            if soll:
+                maengel.append("Pruef-Funde: keine Funde widerspricht dem Ticket-Inventar")
+            continue
+        if z.casefold().startswith(("entfällt, weil ", "entfaellt, weil ")):
+            if hat_audit:
+                maengel.append("Audit-Pruefung vorhanden: entfaellt ersetzt keine Einordnungen")
+            elif z.split(" ", 2)[2].strip():
+                auditfrei_begruendet = True
+            else:
+                maengel.append("Pruef-Funde: entfaellt ohne Grund")
+            continue
+        teile = [t.strip() for t in z.split(" · ", 3)]
+        if len(teile) != 4 or teile[2] not in ("A", "B", "C", "D") or not teile[3]:
+            maengel.append("Pruef-Funde: unlesbare Zeile " + z)
+            continue
+        schluessel = tuple(teile[:2])
+        if schluessel not in soll:
+            maengel.append("Pruef-Funde: unbekannter Fund " + repr(schluessel))
+        if schluessel in gesehen:
+            maengel.append("Pruef-Funde: doppelte Einordnung " + repr(schluessel))
+        gesehen.add(schluessel)
+        beleg = teile[3].casefold()
+        if teile[2] == "A" and (re.search(r"\boffen\b", beleg) or not any(
+                w in beleg for w in ("behoben", "commit", "prüf", "pruef"))):
+            maengel.append("Pruef-Funde: A ohne Behebungsbeleg " + repr(schluessel))
+        if teile[2] == "B" and not all(w in beleg for w in (
+                "park", "grund", "nutzen", "risiko", "trigger", "review")):
+            maengel.append("Pruef-Funde: B ohne vollstaendigen Parkbeleg " + repr(schluessel))
+    maengel.extend("Pruef-Funde: fehlende Einordnung " + repr(k)
+                   for k in sorted(soll - gesehen))
+    if not inventare and not auditfrei_begruendet:
+        maengel.append("Audit: kein Inventar und kein begruendeter auditfreier Stand-Nachzug")
+    return maengel, inventare
+
+
 # --------------------------------------------------------------------------- #
 # Werte aus Lauf und Befunden
 # --------------------------------------------------------------------------- #
@@ -311,11 +521,17 @@ def ersetze_fuellstand(body, wert) -> str:
 
 def ersetze_antwort(body, antwort) -> str:
     """Nachtrag: aendert nur den Antwort-Block."""
+    inventar = audit_inventar_lesen(body)
     lies_kommentar(body)
     if not any(str(t).strip() for t in antwort):
         raise PruefZeilenFehler("leerer Antwort-Text")
     zeilen = _zeilen(body)
     start = zeilen.index("Antwort:")
+    antwort = list(antwort)
+    if inventar is not None:
+        if any(AUDIT_INVENTAR_MARKE in str(t) for t in antwort):
+            raise PruefZeilenFehler("Antwortnachtrag darf das Audit-Inventar nicht ersetzen")
+        antwort.append(audit_inventar_text(inventar))
     return "\n".join(zeilen[:start + 1] + _zitat(antwort, "offen"))
 
 

@@ -20,3 +20,18 @@ def test_wegwerf_liste_pfade():
         assert ts._weg_ist_wegwerf(ja), ja
     for nein in ("refs/locations/bild.png", "x.prev.txt", "prev.md", "docs/Auftrag.md", ".opencode/other.json", "plan/x.log"):
         assert not ts._weg_ist_wegwerf(nein), nein
+
+
+def test_wegwerf_mtk_werkzeug_dateien():
+    """#5153: Telemetrie des mtk-Plugins ist Wegwerf; Dateien mit Wert (workflows, compact-*.md) bleiben bekannt-unbekannt."""
+    import ticket_sitzung as ts
+    sid = "4f9ae105-3f27-4725-981e-facb092895ae"
+    for ja in (".mtk/metrics/costs.jsonl", ".mtk/metrics/.costs.lock", ".mtk/metrics/sessions/%s.json" % sid,
+               ".mtk/sessions/%s/telemetry.json" % sid, ".claude/analytics.json"):
+        assert ts._weg_ist_wegwerf(ja), ja
+    for nein in (".mtk/workflows/x.json", ".mtk/config-guard-allow", ".mtk/sessions/abc/compact-1.md",
+                 ".mtk/sessions/telemetry.json", "docs/.claude/analytics.json", ".claude/settings.local.json",
+                 "x/.mtk/metrics/costs.jsonl", ".mtk/metrics/enforcement-shadow.jsonl", ".mtk/metrics/.analytics-error",
+                 ".mtk/metrics/sessions/a/b.json", ".mtk/metrics/sessions/x.txt", ".mtk/lessons/state.json",
+                 ".claude/observability/x.json", ".mtk/metrics/sessions/index.json", ".mtk/sessions/abc/telemetry.json"):
+        assert not ts._weg_ist_wegwerf(nein), nein

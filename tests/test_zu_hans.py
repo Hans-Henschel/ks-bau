@@ -182,3 +182,37 @@ def test_wartet_leser_liest_html_kommentar_im_ticket_kommentar_als_zeile():
                 comments=["<!--\nWartet auf Hans: Versteckte Frage?\n-->"])
     zustand, _ort, inhalt = wartet_marke.wartet_zeile(t["body"], t["comments"])
     assert zustand == wartet_marke.OFFEN and inhalt == "Versteckte Frage?"
+
+
+# ---- SYS-REVIEWBOT-01 B1 (#4978): Schalter --stunden bis zur JSONL-Ausgabe (kein Netz) ----
+
+def test_stunden_cli_ende_zu_ende(monkeypatch, capsys, tmp_path):
+    t0, t1 = "2026-11-10T08:00:00Z", "2026-11-10T13:00:00Z"
+    node = {"number": 4978, "state": "OPEN", "closedAt": None, "createdAt": t0, "updatedAt": t1, "body": "",
+            "labels": {"nodes": []},
+            "comments": {"totalCount": 2, "pageInfo": {"hasNextPage": False},
+                         "nodes": [{"url": "https://github.com/x/y/issues/4978#issuecomment-1",
+                                    "createdAt": t0, "body": "Wartet auf Hans: [zielkarte] Ziel-Karte so?",
+                                    "author": {"login": "set"}},
+                                   {"url": "https://github.com/x/y/issues/4978#issuecomment-2",
+                                    "createdAt": t1, "body": "Wartet auf Hans: Nichts",
+                                    "author": {"login": "set"}}]},
+            "timelineItems": {"totalCount": 0, "pageInfo": {"hasNextPage": False}, "nodes": []}}
+    antwort = json.dumps({"data": {"repository": {"issues": {
+        "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [node]}}}})
+    gerufen = []
+
+    def fake_gh(*args):
+        gerufen.append(args)
+        return antwort
+
+    monkeypatch.setattr(zu_hans.wartet_marke, "_gh_cli", lambda repo=None: fake_gh)
+    monkeypatch.setattr(zu_hans, "lies_start_halte", lambda pfad=None: [])
+    ziel = tmp_path / "B1_vorher.jsonl"
+    code = zu_hans.main(["--stunden", "--seit", "2026-11-05T16:19:13Z", "--bericht", str(ziel)])
+    out = capsys.readouterr()
+    assert code == 0
+    zeilen = [json.loads(z) for z in out.out.splitlines() if z.strip()]
+    assert zeilen == [{"woche": "2026-W46", "grund": "zielkarte", "stunden": 5.0, "faelle": 1, "offen": 0}]
+    assert json.loads(ziel.read_text(encoding="utf-8").strip()) == zeilen[0]
+    assert len(gerufen) == 1 and "mutation" not in " ".join(gerufen[0]).lower()

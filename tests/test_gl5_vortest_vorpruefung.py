@@ -92,6 +92,10 @@ def test_fehlender_check_auf_lauf_warten(umgebung, monkeypatch, laeufe):
 
 def test_warteschlange_rot_reiht_aus(umgebung, monkeypatch):
     repo, calls, waits, labels = umgebung
+    # SYS-FIXDIENST-01 E1 (#4768): Der Aufrufer prueft den Kern-Schalter des Hauptordners vor pr_landen;
+    # dieser Test nutzt einen Schein-Hauptordner ("main", kein Repository) und ersetzt nur diese Eingangs-
+    # Pruefung. Keine Assertion geaendert; die Pruefung selbst deckt tests/test_welle_merge_kern_schalter.py.
+    monkeypatch.setattr(wm, "_haupt_kern_schalter", lambda *a: "")
     monkeypatch.setattr(wm, "_current_branch", lambda *a: "main")
     monkeypatch.setattr(wm, "_zweig_schloss", lambda *a: nullcontext())
     monkeypatch.setattr(wm, "_oid", lambda *a: "origin")
@@ -143,6 +147,10 @@ def test_check_runs_juengster(monkeypatch):
 
 def test_landen_vorpruefung_blockiert(monkeypatch):
     calls = []
+    # SYS-FIXDIENST-01 E1 (#4768): Der Aufrufer prueft den Kern-Schalter des Hauptordners vor pr_landen;
+    # dieser Test nutzt einen Schein-Hauptordner ("main", kein Repository) und ersetzt nur diese Eingangs-
+    # Pruefung. Keine Assertion geaendert; die Pruefung selbst deckt tests/test_welle_merge_kern_schalter.py.
+    monkeypatch.setattr(wm, "_haupt_kern_schalter", lambda *a: "")
     monkeypatch.setattr(wm, "_current_branch", lambda *a: "main")
     monkeypatch.setattr(wm, "_zweig_schloss", lambda *a: nullcontext())
     monkeypatch.setattr(wm, "_oid", lambda *a: "origin")
@@ -163,6 +171,10 @@ def test_landen_vorpruefung_blockiert(monkeypatch):
 @pytest.mark.parametrize("pflicht", [True, False])
 def test_landen_einreihen_fehler_ausreihen(monkeypatch, pflicht):
     calls = []
+    # SYS-FIXDIENST-01 E1 (#4768): Der Aufrufer prueft den Kern-Schalter des Hauptordners vor pr_landen;
+    # dieser Test nutzt einen Schein-Hauptordner ("main", kein Repository) und ersetzt nur diese Eingangs-
+    # Pruefung. Keine Assertion geaendert; die Pruefung selbst deckt tests/test_welle_merge_kern_schalter.py.
+    monkeypatch.setattr(wm, "_haupt_kern_schalter", lambda *a: "")
     monkeypatch.setattr(wm, "_current_branch", lambda *a: "main")
     monkeypatch.setattr(wm, "_zweig_schloss", lambda *a: nullcontext())
     monkeypatch.setattr(wm, "_oid", lambda *a: "origin")

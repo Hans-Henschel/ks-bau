@@ -319,25 +319,29 @@ def test_a5_ohne_abschnitt_rolle_nicht_eingetragen_mit_befehl_ohne_geratene_roll
     out = welt.lauf(capsys, "--kurz")[1]
     assert out.startswith("Wieder: ticket-42 · Rolle nicht eingetragen\n") and "Selbstlauf" not in out
     assert "python scripts/orca_ticket.py auf 42 --rolle manager|planer|ticket" in out
-    assert "(alt: chef, mini — weiter angenommen)" in out
+    assert "alt: chef, mini" not in out
     assert "Rolle dieses Ordners" not in out and "Als Erstes" not in out and "Lesepflicht" not in out and "⚠" not in out
 
 
 def test_t9_hinweis_rolle_nachtragen_neue_werte(welt, capsys):
-    """T9: der Hinweis nennt nur die neuen Werte als Auswahl; die alten stehen nur im Zusatz."""
+    """E1e T8: der Hinweis nennt nur die neuen Werte, kein alter Zusatz."""
     welt.rolle(None)
     out = welt.lauf(capsys, "--kurz")[1]
-    assert "--rolle manager|planer|ticket (alt: chef, mini — weiter angenommen)" in out
+    assert "--rolle manager|planer|ticket" in out
+    assert "alt: chef, mini" not in out
     assert "--rolle chef|mini" not in out
 
 
 def test_t8_alte_rollen_zeile_wird_planer(welt, capsys):
-    """T8/B1: eine Auftragsdatei mit der alten Zeile "Mini: ..." (Form echter Dateien) zeigt Planer; "Chef:" Manager."""
+    """E1e: Alt-Wert entfernt, Gegentest T15: Waechter statt irrefuehrendem Nachtrag-Hinweis."""
     for anfang, name in (("Mini:", "Planer"), ("Chef:", "Manager")):
         (welt.ordner / "Auftrag.md").write_text(
             "# Auftrag zu Ticket #%s: T\n\n## Rolle\n%s Du führst dieses Ticket ... `gh issue view 1321 --comments`\n"
             "\n## Ziel\nx\n" % (NR, anfang), encoding="utf-8")
-        assert "Rolle dieses Ordners: %s" % name in welt.lauf(capsys, "--kurz")[1]
+        out = welt.lauf(capsys, "--kurz")[1]
+        assert "Rollen-Zeile veraltet: ‚%s‘ → ‚%s:‘" % (anfang, name) in out
+        assert "sed -b -i" in out and str(welt.ordner / "Auftrag.md") in out
+        assert "Rolle nicht eingetragen" not in out and "Rolle nachtragen:" not in out
 
 
 def test_a5_ohne_auftragsdatei_ebenso(welt, capsys):

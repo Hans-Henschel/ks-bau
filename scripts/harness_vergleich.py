@@ -2,8 +2,8 @@
 
 Snapshot schema: items (beispiele_lesen output), scores (go_scores_lesen
 output), huellen (historical observations, including extra.metadata).
-The CLI NEVER fetches data. A starter may use schnappschuss_lesen with its
-own readers/account. E7b reuses PR2's single-attempt runner with frozen bytes,
+Only the explicit schnappschuss command fetches data through existing readers.
+Manifest admission and execution consume frozen local files. E7b reuses PR2's single-attempt runner with frozen bytes,
 not its retry loop or prompt wrapper/line-ending conversion.
 """
 from __future__ import annotations
@@ -13,11 +13,13 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import sys
+import tempfile
 import uuid
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 if __name__ == '__main__':
@@ -73,6 +75,86 @@ def schnappschuss_lesen(datensaetze, huellen_lesen, *, beispiel_leser=None, scor
              if isinstance(i.get('created_at'), datetime) else i for i in items]
     return {'items': items, 'scores': [s for n in SCORE_NAMEN for s in score_leser(n)],
             'huellen': huellen_lesen(items)}
+
+
+def schnappschuss_schreiben(datensaetze, ausgabe, *, beispiel_leser=None,
+                            score_leser=None, huellen_leser=None):
+    """Freeze existing readers' full observation pools; no latest-only lookup."""
+    from scripts import spuren_backend
+
+    # Source: cr-1, E7d export/rights proof is absent; no build reader is supported.
+    datensaetze = list(datensaetze)
+    if 'ks-bau-aufgaben' in datensaetze:
+        raise ValueError('Bau-Datensatz gesperrt: Export-/Rechtenachweis fehlt (E7d)')
+    target = Path(ausgabe)
+    if target.exists() or target.is_symlink():
+        raise FileExistsError('Schnappschussziel existiert bereits: ' + str(target))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    ausgeschlossen = []
+
+    if huellen_leser is None:
+        huellen_leser = spuren_backend.huellen_zu_pruefung
+
+    def huellen(items):
+        cache = {}
+        for item in items:
+            meta = item.get('metadata')
+            if not isinstance(meta, dict):
+                ausgeschlossen.append({'item_id': item.get('id'),
+                                      'grund': 'Metadaten fehlen oder sind kein Objekt'})
+                continue
+            pid = meta.get('pruefung_id')
+            if not isinstance(pid, str) or not pid.strip():
+                ausgeschlossen.append({'item_id': item.get('id'),
+                                      'grund': 'pruefung_id fehlt oder ist ungueltig'})
+                continue
+            if pid not in cache:
+                # Source: existing backend page size; vollstaendig rejects truncation.
+                cache[pid] = huellen_leser(
+                    pid, spuren_backend.LANGFUSE_MAX_LAUFE, vollstaendig=True)
+        return [h for pool in cache.values() for h in pool]
+
+    def datum(value):
+        if isinstance(value, (datetime, date)):
+            return value.isoformat()
+        raise TypeError('Nicht serialisierbarer Schnappschusswert: ' + type(value).__name__)
+
+    # Source: cr-3/cr-6: test local writability before readers, publish complete bytes.
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=target.name + '.',
+                                     suffix='.tmp', delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        snapshot = schnappschuss_lesen(datensaetze, huellen, beispiel_leser=beispiel_leser,
+                                      score_leser=score_leser)
+        if ausgeschlossen:
+            snapshot['ausgeschlossen'] = ausgeschlossen
+        data = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, indent=2,
+                          default=datum).encode('utf-8')
+        temporary.write_bytes(data)
+        if target.exists() or target.is_symlink():
+            raise FileExistsError('Schnappschussziel existiert bereits: ' + str(target))
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    if ausgeschlossen:
+        print(f'Schnappschuss: {len(ausgeschlossen)} Ausschluesse im Huellenpool', file=sys.stderr)
+        for entry in ausgeschlossen:
+            print(f"{entry['item_id']}: {entry['grund']}", file=sys.stderr)
+    return snapshot
+
+
+def _fallauswahl(values):
+    """CLI role counts are explicit, positive and unique (E7 probe contract)."""
+    result = {}
+    for value in values:
+        role, sep, count = value.partition('=')
+        if not sep or role not in ROLLEN or role in result:
+            raise argparse.ArgumentTypeError('Fallauswahl braucht eindeutige bekannte ROLLE=N')
+        # Source: cr-5, explicit positive ASCII decimal syntax, no int extensions.
+        if re.fullmatch(r'[1-9][0-9]*', count) is None:
+            raise argparse.ArgumentTypeError('Fallzahl muss eine positive ASCII-Dezimalzahl sein')
+        result[role] = int(count)
+    return result
 
 
 def prompt_bauen(item):
@@ -471,7 +553,7 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
          harness_paar=('pi', 'opencode'), modell, effort, versionen,
          steuercommit, versuch=1, adapter=None, sitzung_leser=None,
          messung_leser=None, prozess_leser=None, arbeitsbasis=None, rollen=None,
-         freigaben=None):
+         freigaben=None, faelle_je_rolle=None):
     """Serial E7 reservation/resume; injected readers never start a model.
 
     Journal directory defaults at the CLI to _runtime/3583/e7/. A missing
@@ -499,9 +581,23 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
     if mh != (root / 'manifest.sha256').read_text(encoding='ascii').strip():
         raise ValueError('Hashabweichung: Manifest')
     manifest = json.loads(data)
-    selected = list(manifest['rollen']) if rollen is None else list(rollen)
+    # Source: E7e probe selection; omitted switch retains the complete role set.
+    if faelle_je_rolle is not None:
+        if not faelle_je_rolle or any(r not in manifest['rollen'] for r in faelle_je_rolle):
+            raise ValueError('Fallauswahl: unbekannte Rolle oder leere Auswahl')
+        for role, count in faelle_je_rolle.items():
+            if (type(count) is not int or count < 1
+                    or count > len(manifest['rollen'][role]['reihenfolge'])):
+                raise ValueError('Fallauswahl: Fallzahl ungueltig oder zu gross fuer ' + role)
+        if rollen is not None and set(rollen) != set(faelle_je_rolle):
+            raise ValueError('Fallauswahl und Rollen muessen uebereinstimmen')
+    selected = (list(faelle_je_rolle) if faelle_je_rolle is not None else
+                list(manifest['rollen'])) if rollen is None else list(rollen)
     if not selected or len(selected) != len(set(selected)) or any(r not in manifest['rollen'] for r in selected):
         raise ValueError('Rollen fehlen oder sind nicht eindeutig im Manifest')
+    if faelle_je_rolle is not None:
+        # Source: cr-4; selection is a set, canonical role order must survive resume.
+        selected = [r for r in ROLLEN if r in selected]
     if not all(manifest['rollen'][r]['startbar'] for r in selected):
         raise ValueError('Zulassungsluecke: Manifest nicht startbar')
     # E7d owns the write/worktree/diff contract; never run build as a reviewer.
@@ -518,6 +614,8 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
                 'steuercommit': steuercommit, 'nebenlaeufigkeit': E7_NEBENLAEUFIGKEIT,
                 'timeout_s': E7_TIMEOUT_S, 'vergleich_s': E7_VERGLEICH_S,
                 'arbeitsbasis': str(Path(arbeitsbasis).resolve()) if arbeitsbasis else None}
+        if faelle_je_rolle is not None:
+            kopf['faelle_je_rolle'] = dict(faelle_je_rolle)
         state = json.loads(jp.read_bytes()) if jp.exists() else {'kopf': kopf, 'slots': []}
         if state['kopf'] != kopf:
             raise ValueError('Journal gehoert zu anderen Bedingungen')
@@ -576,7 +674,10 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
         by_id = {f['fall']: f for f in manifest['faelle']}
         for role in selected:
             status = manifest['rollen'][role]
-            for i, fid in enumerate(status['reihenfolge']):
+            order = status['reihenfolge']
+            if faelle_je_rolle is not None:
+                order = order[:faelle_je_rolle[role]]
+            for i, fid in enumerate(order):
                 paar = harness_paar if i % 2 == 0 else harness_paar[::-1]
                 for harness in paar:
                     key = _sha(_json_bytes([mh, fid, harness, versuch]))
@@ -845,6 +946,10 @@ def baupaar(*, ticket, laufwurzel, vorher_commit, auftrag, modell, bauer_familie
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
+    snapshot = sub.add_parser('schnappschuss', help='Bestandsleser einmal lesen und als UTF-8 einfrieren')
+    snapshot.add_argument('--datensatz', action='append', required=True,
+                          help='Nur ausdruecklich genannte Pruefdatensaetze lesen; Bau gesperrt (E7d)')
+    snapshot.add_argument('--ausgabe', type=Path, required=True)
     manifest = sub.add_parser('manifest', help='Offline-Schnappschuss zulassen und PR2-Vertrag exportieren')
     manifest.add_argument('--schnappschuss', type=Path, required=True)
     manifest.add_argument('--ausgabe', type=Path, required=True)
@@ -856,6 +961,8 @@ def main(argv=None):
     runner.add_argument('--harness-paar', nargs=2, default=['pi', 'opencode'])
     runner.add_argument('--rollen', nargs='+', choices=ROLLEN,
                         help='Explizite Rollenauswahl; Bau bleibt ohne Export-/Rechtenachweis gesperrt')
+    runner.add_argument('--faelle-je-rolle', nargs='+', metavar='ROLLE=N',
+                        help='Nur die ersten N zugelassenen Faelle je genannter Rolle; im Journal eingefroren')
     runner.add_argument('--modell', required=True)
     runner.add_argument('--effort', required=True)
     runner.add_argument('--pi-version', required=True)
@@ -868,7 +975,15 @@ def main(argv=None):
                         help='PR2-Tempbasis auf Nicht-Repo-Laufwerk; PR2-Abdichtung unveraendert')
     runner.add_argument('--messungen', type=Path, help='Offline-Join: Kennung -> Liste eindeutiger Messungen')
     args = parser.parse_args(argv)
+    if args.command == 'schnappschuss':
+        schnappschuss_schreiben(args.datensatz, args.ausgabe)
+        return 0
     if args.command == 'lauf':
+        try:
+            auswahl = _fallauswahl(args.faelle_je_rolle) if args.faelle_je_rolle is not None else None
+        except argparse.ArgumentTypeError as exc:
+            parser.error(str(exc))
+
         def messungen(slot):
             # Re-read per completion/resume: ingestion enrichment is not a spawn.
             return json.loads(args.messungen.read_bytes()).get(slot['kennung'], []) if args.messungen else []
@@ -878,7 +993,7 @@ def main(argv=None):
                      versionen={'pi': args.pi_version, 'opencode': args.opencode_version},
                      steuercommit=args.steuercommit, versuch=args.versuch, messung_leser=messungen,
                      arbeitsbasis=args.arbeitsbasis, rollen=args.rollen,
-                     freigaben=dict(args.freigabe or []))
+                     freigaben=dict(args.freigabe or []), faelle_je_rolle=auswahl)
         print(json.dumps({'stoppgrund': state['stoppgrund'], 'kosten_fehlend': state['kosten_fehlend'],
                           'vergleich_s': E7_VERGLEICH_S}))
         return 2 if state['stoppgrund'] else 0

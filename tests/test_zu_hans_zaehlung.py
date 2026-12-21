@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -319,13 +320,13 @@ def test_21_zweiter_aufruf_innerhalb_24_stunden_ist_uebersprungen_protokoll_unve
     assert not any(w for _t, w in dritt)                    # 25 h < 48 h: keine Ausfall-Warnung
 
 
-def test_21b_ausfall_nach_48_stunden_oder_ohne_zaehlzeile_meldet_warnung(frei, monkeypatch, tmp_path):
+def test_21b_erster_lauf_ohne_zaehlzeile_und_gelungene_zaehlung_ohne_warnung(frei, monkeypatch, tmp_path):
+    # #5140: umbenannt (vorher ..._meldet_warnung): bei gelungener Zaehlung ohne fruehere Erfolgszeile keine Warnung
+    # mehr (war Fehlalarm); der Ausfall-Fall mit scheiternder Zaehlung steht in test_23b3, die Luecke in test_21c.
     monkeypatch.setattr(zu_hans, "gh", FakeGh())
     p = tmp_path / "p.jsonl"
     erst = zu_hans.taeglich(str(p), jetzt=_aufrufzeit())
-    assert any(w and "bisher nicht gelaufen" in t for t, w in erst)
-    spaet = zu_hans.taeglich(str(p), jetzt=_aufrufzeit(52))
-    assert ("WARNUNG: Zu-Hans-Lauf seit 52 h nicht gelaufen", True) in spaet
+    assert not any(w for _t, w in erst)
 
 
 def _hauptordner_auf(monkeypatch, ordner):
@@ -389,6 +390,112 @@ def test_23b2_fehlerzeilen_zaehlen_nicht_als_erfolg_fuer_die_48_h_warnung(frei, 
     assert ("WARNUNG: Zu-Hans-Lauf seit 76 h nicht gelaufen", True) in zeilen
     assert len(gh.aufrufe) > vorher                                      # Versuchs-Merker (26 h) abgelaufen
     assert [d["art"] for d in _zeilen(p)] == ["zaehlung"] + ["zaehlung_fehler"] * 3
+
+
+def _graphql_faellt_aus(args):
+    raise SystemExit("ABBRUCH: `gh api` fehlgeschlagen: Netz weg")
+
+
+def test_21c_erfolg_nach_luecke_meldet_nachgeholt_mit_letztem_fehlversuch(frei, monkeypatch, tmp_path):
+    # #5140 Audit: umbenannt (vorher ..._ohne_ausfall_warnung); Luecke > 48 h bleibt laut, aber wahrheitsgemaess.
+    p = tmp_path / "p.jsonl"
+    monkeypatch.setattr(zu_hans, "gh", FakeGh())
+    zu_hans.taeglich(str(p), jetzt=_aufrufzeit())                        # Erfolg bei T0
+    zeilen = zu_hans.taeglich(str(p), jetzt=_aufrufzeit(55))             # Luecke > 48 h, Zaehlung gelingt
+    assert zeilen[0] == ("WARNUNG: Zu-Hans-Lauf hatte 55 h keine Zaehlzeile, jetzt nachgeholt", True)
+    assert not any("seit 55 h nicht gelaufen" in t for t, _w in zeilen)
+    assert [d["art"] for d in _zeilen(p)] == ["zaehlung", "zaehlung"]
+    # mit Fehlversuch dazwischen: dessen Ursache steht in der Warnung
+    q = tmp_path / "q.jsonl"
+    zu_hans.taeglich(str(q), jetzt=_aufrufzeit())
+    monkeypatch.setattr(zu_hans, "gh", FakeGh(reaktion={"graphql": _graphql_faellt_aus}))
+    zu_hans.taeglich(str(q), jetzt=_aufrufzeit(30))
+    monkeypatch.setattr(zu_hans, "gh", FakeGh())
+    mit = zu_hans.taeglich(str(q), jetzt=_aufrufzeit(55))
+    assert mit[0][1] and mit[0][0].startswith("WARNUNG: Zu-Hans-Lauf hatte 55 h keine Zaehlzeile, jetzt nachgeholt (letzter Fehlversuch: ")
+    assert "Netz weg" in mit[0][0]
+
+
+def test_21d_nachgeholt_nur_wenn_zaehlzeile_geschrieben_wurde(frei, monkeypatch, tmp_path):
+    # #5140 Audit: scheitert das Schreiben, bleibt die Luecke offen -> alte Warnung plus Schreib-Warnung.
+    import builtins
+    p = tmp_path / "p.jsonl"
+    monkeypatch.setattr(zu_hans, "gh", FakeGh())
+    zu_hans.taeglich(str(p), jetzt=_aufrufzeit())
+    echt = builtins.open
+
+    def nur_lesen(datei, mode="r", *a, **k):
+        if "a" in mode:
+            raise OSError("Platte voll")
+        return echt(datei, mode, *a, **k)
+    monkeypatch.setattr(builtins, "open", nur_lesen)
+    zeilen = zu_hans.taeglich(str(p), jetzt=_aufrufzeit(55))
+    assert ("WARNUNG: Zu-Hans-Lauf seit 55 h nicht gelaufen", True) in zeilen
+    assert any(w and "Zaehlzeile nicht geschrieben" in t for t, w in zeilen)
+    assert not any("nachgeholt" in t for t, _w in zeilen)
+
+
+def test_21e_erste_zaehlzeile_nach_nur_fehlversuchen_meldet_nachgeholt(frei, monkeypatch, tmp_path):
+    # #5140 Review 1: ohne Erfolgszeile, aber mit frueheren Fehlzeilen, ist die Luecke real.
+    p = tmp_path / "p.jsonl"
+    monkeypatch.setattr(zu_hans, "gh", FakeGh(reaktion={"graphql": _graphql_faellt_aus}))
+    zu_hans.taeglich(str(p), jetzt=_aufrufzeit())
+    monkeypatch.setattr(zu_hans, "gh", FakeGh())
+    zeilen = zu_hans.taeglich(str(p), jetzt=_aufrufzeit(30))
+    assert zeilen[0][1] and zeilen[0][0].startswith("WARNUNG: Zu-Hans-Lauf hatte bisher keine Zaehlzeile, jetzt nachgeholt (letzter Fehlversuch: ")
+    assert "Netz weg" in zeilen[0][0]
+
+
+def test_21f_nicht_geschrieben_ohne_erfolgszeile_behaelt_bisher_nicht_gelaufen(frei, monkeypatch, tmp_path):
+    # #5140 Review 2: Fallback auch ohne Erfolgszeile (nur Fehlzeilen vorhanden).
+    import builtins
+    p = tmp_path / "p.jsonl"
+    monkeypatch.setattr(zu_hans, "gh", FakeGh(reaktion={"graphql": _graphql_faellt_aus}))
+    zu_hans.taeglich(str(p), jetzt=_aufrufzeit())
+    monkeypatch.setattr(zu_hans, "gh", FakeGh())
+    echt = builtins.open
+
+    def nur_lesen(datei, mode="r", *a, **k):
+        if "a" in mode:
+            raise OSError("Platte voll")
+        return echt(datei, mode, *a, **k)
+    monkeypatch.setattr(builtins, "open", nur_lesen)
+    zeilen = zu_hans.taeglich(str(p), jetzt=_aufrufzeit(30))
+    assert ("WARNUNG: Zu-Hans-Lauf bisher nicht gelaufen (keine Zaehlzeile im Protokoll)", True) in zeilen
+    assert not any("nachgeholt" in t for t, _w in zeilen)
+
+
+def test_21g_ursache_in_nachgeholt_warnung_nur_erste_zeile_hoechstens_200_zeichen(frei, monkeypatch, tmp_path):
+    # #5140 Review 5: Wert 200 (Quelle Code-Review), Rest bleibt im Protokoll.
+    p = tmp_path / "p.jsonl"
+    monkeypatch.setattr(zu_hans, "gh", FakeGh())
+    zu_hans.taeglich(str(p), jetzt=_aufrufzeit())
+
+    def lang(args):
+        raise SystemExit("A" * 300 + chr(10) + "zweite Zeile")
+    monkeypatch.setattr(zu_hans, "gh", FakeGh(reaktion={"graphql": lang}))
+    zu_hans.taeglich(str(p), jetzt=_aufrufzeit(30))
+    monkeypatch.setattr(zu_hans, "gh", FakeGh())
+    text = zu_hans.taeglich(str(p), jetzt=_aufrufzeit(55))[0][0]
+    ursache = text.split("(letzter Fehlversuch: ", 1)[1][:-1]
+    assert len(ursache) == 200 and chr(10) not in text
+    assert "zweite Zeile" not in text
+    assert "zweite Zeile" in _zeilen(p)[1]["fehler_zaehlung"]
+
+
+def test_23b3_ausfall_warnung_nur_wenn_versuch_scheitert(frei, monkeypatch, tmp_path):
+    p = tmp_path / "p.jsonl"
+    monkeypatch.setattr(zu_hans, "gh", FakeGh())
+    zu_hans.taeglich(str(p), jetzt=_aufrufzeit())                        # Erfolg bei T0
+    monkeypatch.setattr(zu_hans, "gh", FakeGh(reaktion={"graphql": _graphql_faellt_aus}))
+    zeilen = zu_hans.taeglich(str(p), jetzt=_aufrufzeit(55))
+    assert ("WARNUNG: Zu-Hans-Lauf seit 55 h nicht gelaufen", True) in zeilen
+    assert any(w and "Zaehlung nicht gelaufen" in t for t, w in zeilen)
+    # ohne jede Erfolgszeile: gleiche Regel
+    q = tmp_path / "q.jsonl"
+    leer = zu_hans.taeglich(str(q), jetzt=_aufrufzeit())
+    assert any(w and "bisher nicht gelaufen" in t for t, w in leer)
+    assert any(w and "Zaehlung nicht gelaufen" in t for t, w in leer)
 
 
 def test_23c_genau_eine_zaehlzeile_keine_filter_zeilen(frei, monkeypatch, tmp_path):
@@ -1220,3 +1327,75 @@ def test_r3_nichts_neues_ist_kein_m2_und_der_halt_bleibt_offen():
                     _k("2026-11-06T10:00:00Z", "Hans 2026-11-06: „Alle drei ja“\n\n" + zeile, 2, 20)])
         h = _halt(zaehle1(t), 20)
         assert (h["klasse"], h["bezug_merkmal"]) == (klasse, merkmal)
+
+
+# ---- SYS-REVIEWBOT-01 B1 (#4978): Wartestunden je ISO-Woche und Grund ----
+
+def test_stunden_b1_beispiel1_zielkarte():
+    # Beispiel 1: 5 Stunden auf eine Ziel-Karten-Antwort -> Grund zielkarte, nicht admin.
+    t0, t1 = "2026-11-10T08:00:00Z", "2026-11-10T13:00:00Z"        # Dienstag, Europe/Berlin
+    t = _t(901, [_k(t0, "Wartet auf Hans: [zielkarte] Ziel-Karte so?", 1, 901),
+                 _k(t1, "Wartet auf Hans: Nichts", 2, 901)], labels=())
+    erg = zz.zaehle([t], start_halte=(), seit=SEIT, mess_ende="2026-11-20T00:00:00Z")
+    assert len(erg["halte"]) == 1 and erg["halte"][0]["ende"] == t1
+    zeilen = zz.stunden_je_woche(erg["halte"], jetzt="2026-11-20T00:00:00Z")
+    assert zeilen == [{"woche": "2026-W46", "grund": "zielkarte", "stunden": 5.0, "faelle": 1, "offen": 0}]
+    assert all(z["grund"] != "admin" for z in zeilen)
+
+
+def test_stunden_b1_beispiel2_offen():
+    # Beispiel 2: offener Halt zaehlt bis zum Zaehlzeitpunkt und ist als offen gekennzeichnet.
+    t0, ende = "2026-11-12T10:00:00Z", "2026-11-12T14:00:00Z"
+    t = _t(902, [_k(t0, "Wartet auf Hans: [handgriff-4711] Windows-Aufgabe anlegen", 1, 902)])
+    erg = zz.zaehle([t], start_halte=(), seit=SEIT, mess_ende=ende)
+    assert [h["ende"] for h in erg["halte"]] == [None]
+    zeilen = zz.stunden_je_woche(erg["halte"], jetzt=ende)
+    assert zeilen == [{"woche": "2026-W46", "grund": "admin", "stunden": 4.0, "faelle": 1, "offen": 1}]
+    spaeter = zz.stunden_je_woche(erg["halte"], jetzt="2026-11-12T16:00:00Z")
+    assert spaeter == [{"woche": "2026-W46", "grund": "admin", "stunden": 6.0, "faelle": 1, "offen": 1}]
+
+
+def test_stunden_b1_beispiel3_sonst():
+    # Beispiel 3: unbekannte Kennung landet unter sonst und wird nicht weggelassen.
+    t0, t1 = "2026-11-10T06:00:00Z", "2026-11-10T08:00:00Z"
+    t = _t(903, [_k(t0, "Wartet auf Hans: [e9-regelfrage] Frage ohne Zuordnung?", 1, 903),
+                 _k(t1, "Wartet auf Hans: Nichts", 2, 903)], labels=())
+    erg = zz.zaehle([t], start_halte=(), seit=SEIT, mess_ende="2026-11-20T00:00:00Z")
+    zeilen = zz.stunden_je_woche(erg["halte"], jetzt="2026-11-20T00:00:00Z")
+    assert zeilen == [{"woche": "2026-W46", "grund": "sonst", "stunden": 2.0, "faelle": 1, "offen": 0}]
+
+
+def test_stunden_wochengrenze_berlin():
+    # Sonntag 22:30 bis Montag 00:30 Europe/Berlin: 1,5 h in W46, 0,5 h in W47.
+    t0, t1 = "2026-11-15T21:30:00Z", "2026-11-15T23:30:00Z"
+    t = _t(904, [_k(t0, "Wartet auf Hans: [zielkarte-4125] Ziel-Karte abnehmen", 1, 904)],
+           labels=(MARKE,),
+           events=[{"typ": "LABELED", "createdAt": t0}, {"typ": "UNLABELED", "createdAt": t1}])
+    erg = zz.zaehle([t], start_halte=(), seit=SEIT, mess_ende="2026-11-20T00:00:00Z")
+    assert [h["ende"] for h in erg["halte"]] == [t1]
+    zeilen = zz.stunden_je_woche(erg["halte"], jetzt="2026-11-20T00:00:00Z")
+    assert zeilen == [
+        {"woche": "2026-W46", "grund": "zielkarte", "stunden": 1.5, "faelle": 1, "offen": 0},
+        {"woche": "2026-W47", "grund": "zielkarte", "stunden": 0.5, "faelle": 1, "offen": 0},
+    ]
+
+
+def test_stunden_ausgabe_schema():
+    a0, a1 = "2026-11-10T08:00:00Z", "2026-11-10T09:00:00Z"
+    a = _t(905, [_k(a0, "Wartet auf Hans: [zielkarte] Ziel-Karte so?", 1, 905),
+                 _k(a1, "Wartet auf Hans: Nichts", 2, 905)], labels=())
+    b0 = "2026-11-10T08:00:00Z"
+    b = _t(906, [_k(b0, "Wartet auf Hans: [handgriff-1] Handgriff vorbereiten", 1, 906)])
+    ende = "2026-11-10T10:00:00Z"
+    erg = zz.zaehle([a, b], start_halte=(), seit=SEIT, mess_ende=ende)
+    zeilen = zz.stunden_je_woche(erg["halte"], jetzt=ende)
+    assert len(zeilen) == 2
+    for z in zeilen:
+        assert set(z) == {"woche", "grund", "stunden", "faelle", "offen"}
+        assert re.fullmatch(r"\d{4}-W\d{2}", z["woche"])
+        assert z["grund"] in ("zielkarte", "admin", "sonst")
+        assert isinstance(z["stunden"], (int, float)) and not isinstance(z["stunden"], bool) and z["stunden"] >= 0
+        assert isinstance(z["faelle"], int) and isinstance(z["offen"], int)
+        assert 0 <= z["offen"] <= z["faelle"]
+    assert [(z["grund"], z["stunden"], z["faelle"], z["offen"]) for z in zeilen] == [
+        ("zielkarte", 1.0, 1, 0), ("admin", 2.0, 1, 1)]

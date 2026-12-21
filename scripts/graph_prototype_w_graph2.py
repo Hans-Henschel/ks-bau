@@ -830,6 +830,7 @@ class GraphState(TypedDict):
     # dem Lauf zurueck; None = der naechste Bau ist fest.
     bau_wechsel_ausschluss: Optional[dict]
     pruefen_report: Optional[dict]
+    audit_lauf_id: Optional[str]  # #3236: explizites Resume einer gesicherten Audit-Kennung
     eskalation_log: list
     abbruch_grund: Optional[str]
     lauf_start_ts: float
@@ -893,6 +894,7 @@ class GraphState(TypedDict):
     #     der Schwanz nicht leer ist). ---
     e1_bau_ausgabe_scharf: bool   # True = build_node hebt den Ausgabe-Schwanz auf
     build_output_tail: list       # letzte nicht-leere Zeilen aus stdout+stderr von build.py
+    bau_bericht: str              # #3236 E9.2: volle Bau-Ausgabe fuer die Testfrage
     # --- SYS-GRAPH-STUFE2 E1b: ZWEI Felder, ZWEI Zwecke. `build_output_tail`
     #     oben bleibt die ungefilterte Roh-Sicht FUER MENSCHEN (sie nennt den
     #     echten Sicherungspfad und den Puls). `build_fehlergrund` ist die
@@ -2185,6 +2187,7 @@ def build_node(state: GraphState) -> dict:
             result.stdout, result.stderr
         )
     return dict(e2_updates, **e1_updates, **updates, **marke_updates,
+                bau_bericht=result.stdout + "\n" + result.stderr,
                 build_returncode=result.returncode)
 
 
@@ -2407,7 +2410,8 @@ def rueckverfolgung_block(state: GraphState) -> str:
 
 def _auftrag_mit_diff(prompt_file: str, wurzel: str,
                       beispiele_text: str = "",
-                      rueckverfolgung_text: str = "") -> str:
+                      rueckverfolgung_text: str = "",
+                      bau_bericht: str = "") -> str:
     """Temp-Kopie des Pruef-Auftrags mit dem Bau-Diff des Werkstuecks (E10).
 
     Haengt `git -C <wurzel> diff origin/main...HEAD` ungekuerzt an (E3: in
@@ -2427,15 +2431,33 @@ def _auftrag_mit_diff(prompt_file: str, wurzel: str,
             "[PRUEFEN] Hinweis: Bau-Diff ist gross (%d Zeichen, Schwelle %d, "
             "Quelle: im Bau gesetzt, E3_DIFF_GROSS_ZEICHEN); er geht "
             "ungekuerzt an die Pruefer.\n"
-            % (len(result.stdout), E3_DIFF_GROSS_ZEICHEN))
+             % (len(result.stdout), E3_DIFF_GROSS_ZEICHEN))
+    bereich = []
+    for git_args in (["merge-base", "origin/main", "HEAD"], ["rev-parse", "HEAD"]):
+        stand = subprocess.run(
+            ["git", "-C", str(wurzel), *git_args], capture_output=True,
+            text=True, encoding="utf-8", errors="strict",
+            stdin=subprocess.DEVNULL, timeout=15,  # vorhandene Git-Systemgrenze
+            **start_hilfe.verborgen_kwargs())
+        if stand.returncode != 0 or not stand.stdout.strip():
+            raise RuntimeError("Audit-Bereich nicht lesbar: " + stand.stderr.strip())
+        bereich.append(stand.stdout.strip())
     with open(prompt_file, "r", encoding="utf-8") as f:
         auftrag = f.read()
     fd, pfad = tempfile.mkstemp(prefix="pruef_auftrag_", suffix=".md")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(auftrag)
+            f.write("\n\n## Audit-Bereich (#3236)\n\n"
+                    "Basis: %s\nKopf: %s\nWerkstueck: %s\n"
+                    "Bericht-Fundort: build-Anzeige im folgenden Block (ggf. Auszug); "
+                    "bei Kappung steht der Volltext-Fundort dort hinter 'Volltext:'.\n"
+                    % (bereich[0], bereich[1], wurzel))
             f.write("\n\n## Bau-Diff des Werkstuecks (git diff origin/main...HEAD)\n\n")
             f.write(result.stdout)
+            f.write("\n\n## Bau-Bericht (build-Anzeige, ggf. Auszug; #3236)\n\n")
+            f.write(bau_bericht if bau_bericht.strip() else
+                    "PRUEFBLOCKADE: Bau-Bericht fehlt; Pflichtfeld nicht pruefbar.")
             if beispiele_text:
                 f.write("\n\n" + beispiele_text + "\n")
             if rueckverfolgung_text:
@@ -2460,7 +2482,8 @@ def pruefen_node(state: GraphState) -> dict:
     # steht genau dann im Aufruf, wenn der Block angehaengt wurde.
     _rv_block = rueckverfolgung_block(state)
     temp_auftrag = _auftrag_mit_diff(state["prompt_file"], _wurzel,
-                                     e3_beispiele_block(state), _rv_block)
+                                     e3_beispiele_block(state), _rv_block,
+                                     state.get("bau_bericht", ""))
     auftrag = temp_auftrag
 
     cmd = [
@@ -2473,6 +2496,18 @@ def pruefen_node(state: GraphState) -> dict:
         "--pruef-art",
         "audit",
     ]
+    # #3236: Graph und Hand verwenden denselben cmd_check-Abschluss.
+    cmd += ["--audit-workspace-root", str(_wurzel)]
+    if state.get("audit_lauf_id"):
+        cmd += ["--audit-lauf", state["audit_lauf_id"]]
+    for doc in state.get("plan_docs") or []:
+        pfad = Path(doc) if os.path.isabs(doc) else Path(plan_wurzel(state)) / doc
+        cmd += ["--audit-plan-doc", str(pfad)]
+    nr = _ticket_nr_aus_kennung(state)
+    if nr is None:
+        nr, _nr_grund = ticket_nr_aus_ordner(_wurzel)
+    if nr is not None:
+        cmd += ["--audit-ticket", str(nr)]
     if _rv_block:
         cmd += ["--mit-rueckverfolgung"]
     if state.get("pruef_stufe"):
@@ -5052,12 +5087,13 @@ def route_nach_pruefung(state: GraphState) -> str:
 def _audit_go_weg(state) -> str:
     """Rein: der Weg nach einem Audit-GO (Abschluss oder Ende).
 
-    Nur unlesbare Berichte enden als Teil-Ende vor `abschluss_node`.
-    Ungesichtete Hinweise werden vor dem Landen gesichert und danach gesichtet.
+    #3236 E9.4: unlesbare Berichte und noch nicht eingeordnete Hinweise
+    enden vor `abschluss_node`; der Router ordnet vor dem Landen ein.
     Das Tor sitzt NUR hier, nicht in `_abschluss_bereit` (`--von landung`
     am frischen Zustand betritt diese Stelle nie)."""
     return ("abschluss_node"
-            if _abschluss_bereit(state) and not _hinweise_unlesbar(state)
+            if (_abschluss_bereit(state) and not _hinweise_unlesbar(state)
+                and not _hinweise_ungesichtet(state))
             else END)
 
 
@@ -5072,15 +5108,32 @@ def _hinweise_unlesbar(state) -> bool:
 
 
 def _hinweise_ungesichtet(state) -> bool:
-    """Lesbare offene Hinweise sind kein Lande-Tor (Hans, #575 Punkt 2)."""
+    """#3236: offene Hinweise verlangen Router-Einordnung vor der Landung."""
     report = state.get("pruefen_report")
-    return (_teile.station_lief(state.get("teil"), "pruefung")
-            and isinstance(report, dict)
-            and report.get("router_lektuere_noetig") is True)
+    offen = (_teile.station_lief(state.get("teil"), "pruefung")
+             and isinstance(report, dict)
+             and report.get("router_lektuere_noetig") is True)
+    if not offen or "audit_inventar" not in report:
+        return offen
+    import ticket_sitzung as ts
+    try:
+        wurzel = Path(arbeits_wurzel(state))
+        text = (wurzel / "Uebergabe.md").read_text(encoding="utf-8")
+        nr = report["audit_inventar"]["ticket"]
+        kommentare = ts._audit_kommentare_lesen(nr)
+        return bool(ts._audit_funde_maengel(wurzel, nr, text, kommentare))
+    except FileNotFoundError:
+        return True  # noch keine Einordnungen: regulaeres Router-Teil-Ende
+    except (OSError, UnicodeError, _pruef_zeilen.PruefZeilenFehler) as exc:
+        sys.stderr.write("[PRUEF-FUNDE] Einordnungen nicht lesbar: %s\n" % exc)
+        return True
 
 
 def _hinweis_teilende_text(state) -> str:
     """Der verbliebene Teil-Ende-Grund: Bericht/Feld fehlt oder ist unlesbar."""
+    if _hinweise_ungesichtet(state):
+        return ("Prüf-Funde vor Landung in Uebergabe.md einordnen; "
+                "Router liest state/Log, dann --von landung")
     return ("Prüf-Bericht nicht lesbar, Hinweise nicht prüfbar; Router liest "
             "state/Log, dann --von landung")
 
@@ -5147,7 +5200,7 @@ def _hinweis_kommentar_schreiben(state):
     # Ohne Lauf-ID ist der Zeitstempel die ausdruecklich benannte Hand-Akte,
     # keine erfundene Lauf-Identitaet fuer einen Versand.
     akte = lauf_id if lauf_id is not None else datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    zeilen = ["Prüfer-Hinweise ungesichtet · Graph-Lauf %s · Sichtung A/B/C/D nach der Landung"
+    zeilen = ["Prüfer-Hinweise ungesichtet · Graph-Lauf %s · Einordnung A/B/C/D vor der Landung"
               % (_pruef_zeilen._einzeilig(lauf_id) if lauf_id is not None else "ohne Lauf-ID")]
     bericht_fehler = None
     try:
@@ -6342,6 +6395,11 @@ def _pruef_kommentar_senden(state, station, erwarteter_pruefwert, laeufe=()):
     Jeder Fehler (Ticket, Kennung, Text, Lesen, Senden, Plan seit dem Pruef-Start
     geaendert) reist als Ausnahme weiter — der Knoten blockt benannt, nie ein
     Rueckfall in den Plan."""
+    audit_report = state.get("pruefen_report")
+    if (station == "audit" and isinstance(audit_report, dict)
+            and audit_report.get("audit_kommentar_id")):
+        # Der gemeinsame Audit-Abschluss hat alle Quellen bereits gesichert.
+        return audit_report["audit_kommentar_id"]
     nr, nr_grund = ticket_nr_aus_ordner(arbeits_wurzel(state))
     if nr is None:
         raise _pruef_zeilen.PruefZeilenFehler(nr_grund)
@@ -7595,7 +7653,7 @@ def _regel_halt_frage(state, befund) -> dict:
                       % (", ".join(t["pfad"] for t in treffer), extra))
     if _hinweise_ungesichtet(state):
         frage_text += ("\nOffene Prüfer-Hinweise (ungesichtet, Bindung noch ungeprüft; "
-                       "Sichtung nach der Landung):")
+                       "Einordnung vor der Landung):")
         try:
             hinweise = _hinweise_je_pruefer(state)
         except ValueError as exc:
@@ -9473,11 +9531,15 @@ def run(state_in: GraphState, state_out_path: Optional[str] = None,
                     and final_state.get("pruefen_returncode") == 0
                     and _teile.station_lief(final_state.get("teil"), "pruefung")
                     and _abschluss_bereit(final_state)
-                    and _hinweise_unlesbar(final_state)):
-                # Fehlender/unlesbarer Bericht bleibt fail-closed vor der Landung;
-                # lesbare Hinweise werden gesichert und sperren nicht.
+                    and (_hinweise_unlesbar(final_state)
+                         or _hinweise_ungesichtet(final_state))):
+                # #3236: Wortlaut sichern; der Router ordnet vor der Landung ein.
                 final_state = dict(final_state)
                 final_state["teil_ende_vor"] = "abschluss_node"
+                if _hinweise_ungesichtet(final_state):
+                    hinweis_status, hinweis_fehler = _hinweis_kommentar_schreiben(final_state)
+                    if hinweis_status == "fehler":
+                        final_state["abschluss_block_grund"] = hinweis_fehler
                 _uebergabe_schreiben(final_state)    # E5: auch das Teil-Ende schreibt
                 final_state["hinweis_teil_ende"] = _hinweis_teilende_text(
                     final_state)

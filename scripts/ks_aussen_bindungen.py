@@ -76,7 +76,7 @@ ZUGANGS_AUSSCHLUESSE = tuple(
     ":(exclude,glob,icase)**/" + n for n in (_VERBOTEN_NAMEN + tuple(p + "*" for p in _VERBOTEN_PRAEFIX)
                                              + tuple("*" + t + "*" for t in _VERBOTEN_TEILE)
                                              + tuple("*" + e for e in _VERBOTEN_ENDUNGEN))
-) + (":(exclude,glob,icase)**/g/config.txt",)    # K4-Schutzpfad-Datei, falls versioniert
+) + (":(exclude,glob,icase)**/g/config.txt",)    # K4-Schutzpfad-Datei, laut Hans (2026-12-18) laengst geloescht; Ausschluss bleibt als Schutz, falls sie wieder entsteht
 # Quelle: Wurzel-Vertrag §7.3 (Klasse Rechner-Pfad) + Bauplan 8.1 K2: nur Existenz.
 RECHNER_ABLAGEN = (("LOCALAPPDATA", "ks-bau"), ("~", ".orca/bots"))
 NICHT_MESSBAR_RUNNER ="nicht messbar, Handgriff (Zugangsdaten, Zahl der Zeilen mit altem Ort liefert Hans)"

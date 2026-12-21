@@ -57,9 +57,10 @@ Datenverlust an genau der Stelle, an der niemand mehr hinschaut.
 
 KEIN utils-IMPORT
 -----------------
-`utils.py` zieht beim Import `config.txt` mit — das ist eine Datei der
-P0-Geheimnisliste (AGENTS.md). Dieses Modul bleibt deshalb bewusst
-abhaengigkeitsfrei (nur Standardbibliothek).
+Dieses Modul bleibt bewusst abhaengigkeitsfrei (nur Standardbibliothek),
+damit hier nie Geheimnis-Zugaenge mitlaufen — Schluessel stehen heute in
+Benutzer-Umgebungsvariablen bzw. CLI-Anmeldungen im Home (``config.txt``
+ist laut Hans (2026-12-18) laengst geloescht).
 
 Aufruf als Werkzeug:
     python scripts/pfadliste.py selftest

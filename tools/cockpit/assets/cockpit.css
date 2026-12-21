@@ -280,6 +280,184 @@ svg text.c2{font-size:9px;fill:var(--muted);font-family:inherit}
 .ks-kompakt .gauge-label{order:2;white-space:normal;overflow:visible;text-overflow:clip;text-align:center}
 @media(max-width:1100px){.ks-kpi-reihe{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:1100px){.ks-paar{grid-template-columns:1fr}.grid>.ks-widget:has(.teil){grid-column:span 6}}
+/* W12 Lauf 5/9/11/12/13, Quelle: entwurf_bestand2/assets/lesbar3.css, Gruppen
+   Bereichskopf, Kachel, Kopfzahl, Tabellen, Pillen, Karten, Raster,
+   Kopf-/Tabellen-Feinschliff. Selektorlisten um g4/g5/g6/g7/g8/g9/g10/g11/g12 erweitert (:is),
+   gleiche ID-Spezifitaet; lokale Variablen, kein anderer Bereich erbt sie.
+   Lauf16/E3: gemeinsame Kachel-Regeln auch in #dgrid; keine 12er-Spannen
+   oder Bereichskoepfe dort. Das vorhandene auto-fit-Raster bleibt bestehen. */
+/* Lauf22 / A3: die Bereich-1-Klone sind eine Scope-Grenze, wie #g1.
+   Auch vererbte W12-Variablen bleiben deshalb an den anderen Panels. */
+@scope (:root) to (.panel[data-area="1"]) {
+body #dgrid{grid-auto-flow:row dense;align-items:stretch}
+body #dgrid .panel:not([data-area="1"]){--rad:10px;--zeile:#1a2330;--kopf:#8a9bb0}
+/* Dashboard ohne Bereichs-1-Umbruch: E3 Lauf16 verlangt einzeilige Zellen.
+   Die Originale bleiben wie im gemeinsamen Template als title erreichbar. */
+body #dgrid .panel table td{white-space:nowrap!important}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12){--rad:10px;--zeile:#1a2330;--kopf:#8a9bb0;border-radius:12px;border-left-width:4px;background:#0f151d;margin-bottom:14px}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)[data-ampel=ok]{border-left-color:var(--ok)}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)[data-ampel=bad]{border-left-color:var(--bad)}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)[data-ampel=warn]{border-left-color:var(--warn)}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)[data-ampel=info]{border-left-color:var(--info)}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>summary{padding:12px 16px;gap:16px;border-radius:12px 12px 0 0;background:linear-gradient(180deg,#161e28,#121a23)}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>summary h2{flex:0 0 250px;font-size:14px;letter-spacing:.09em;font-weight:650}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>summary .nr{width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;border-radius:7px;font-size:12.5px}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>summary .pill{flex:0 0 74px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;padding:2px 0}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>summary .kz{flex:0 0 250px;align-items:baseline}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>summary .kz b{font-size:30px;font-weight:700;letter-spacing:-.01em}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)[data-ampel=ok]>summary .kz b{color:var(--ok)}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)[data-ampel=bad]>summary .kz b{color:var(--bad)}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)[data-ampel=warn]>summary .kz b{color:var(--warn)}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>summary .kz span{font-size:12px;color:var(--kopf)}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>summary .satz{font-size:13px;color:var(--text)}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>summary .stand{font-size:11.5px;color:var(--kopf);font-variant-numeric:tabular-nums}
+/* Lauf27: Raster-Grundvertrag start (E22 S10); gleich hohe W12-Karten
+   werden an den direkten Rasterkindern ausgerichtet, nicht global vererbt. */
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>.grid{padding:14px;display:grid!important;grid-template-columns:repeat(12,minmax(0,1fr))!important;grid-auto-flow:row dense;align-items:start;gap:12px}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>.grid>*{align-self:stretch}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel{border-radius:var(--rad);border:1px solid var(--line);background:linear-gradient(180deg,#131a23,#10161e);position:relative;overflow:hidden}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel[data-zustand=ausgefallen]{border-color:var(--bad-bd);box-shadow:inset 0 2px 0 var(--bad)}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .ph{padding:10px 14px;border-bottom:1px solid var(--zeile);background:transparent;gap:9px;flex-wrap:wrap;row-gap:2px}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .ph h2{font-size:12px;letter-spacing:.1em;color:#c3cfdd;font-weight:650;margin:0;min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .ph .nr{width:20px;height:20px;font-size:11px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .pb{padding:12px 14px;gap:8px;flex:1}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .pb>.ds:first-child{position:absolute;top:11px;right:46px;margin:0;font-size:11px;color:var(--kopf);white-space:nowrap}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .ph .x{order:6;margin-left:0}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .ds{color:var(--kopf);font-size:11.5px}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .erklaerung,body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel p.ds{color:#7f90a5;font-size:11.5px}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) a.mehr{font-size:12px;margin-top:6px;display:inline-block}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .kopfzahl{display:flex;align-items:baseline;gap:8px;margin:0 0 6px}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .kopfzahl b{font-size:28px;font-weight:700;color:var(--info);letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .kopfzahl span{font-size:11.5px;color:var(--kopf);text-transform:uppercase;letter-spacing:.07em}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;table-layout:auto}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel table th{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--kopf);font-weight:650;text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel table td{padding:7px 8px;border-bottom:1px solid var(--zeile);vertical-align:middle;font-size:12.5px;line-height:1.4;height:30px}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel table tbody tr:hover td{background:#18212c}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel table .zahl{text-align:right;white-space:nowrap}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel table td.zahl{font-weight:600;color:#e3ebf5}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .ks-kompakt .tbl td{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;max-width:none}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .ks-kompakt .facts b,body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .ks-kompakt .mini,body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .ks-kompakt .erklaerung{white-space:normal;overflow:visible;text-overflow:clip}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .pill{font-size:11px;padding:1px 9px;border-radius:999px;letter-spacing:.02em}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .tz,body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .nolese{border-radius:8px}
+/* Lauf27: Modell-Balken behalten die Basis-Masse von te_ci (E19 S16),
+   keinen zusaetzlichen W12-Zeilenrahmen und damit keine Extra-Hoehe. */
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel:not([data-art=tabelle]):not([data-art=quarantaene]):not([data-art=routinen]) .pb>.ds:first-child{position:static}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .pill{max-width:none!important;white-space:normal!important;overflow:visible!important;text-overflow:clip!important;border-radius:8px;line-height:1.3}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .ks-kompakt .tbl td .pill{display:inline-block}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .tz,body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .tz *{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;max-width:none!important}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .tzs{grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .tz{max-height:150px;overflow:auto}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel svg.donut{float:left;margin:2px 20px 8px 0}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .ds.erklaerung{clear:both}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel a.mo,body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel table th:last-child{white-space:nowrap}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>.grid>.ks-widget{grid-column:span 6;margin:0!important;display:flex;align-self:stretch!important}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>.grid>.ks-kpi-reihe{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:0!important}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>.grid>.ks-kpi-reihe>.ks-widget{margin:0!important;grid-column:auto!important}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12) .ks-widget .widget-content,body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12) .ks-widget .panel{height:100%;width:100%}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12) .ks-widget .widget-content{display:flex}
+body #g2>.grid>.ks-widget:has(#p-ht_tafel),body #g3>.grid>.ks-widget:has(#p-ro_meld),body #g3>.grid>.ks-widget:has(#p-ro_alle),body #g4>.grid>.ks-widget:has(#p-mo_kenn),body #g4>.grid>.ks-widget:has(#p-mo_hinweis),body #g5>.grid>.ks-widget:has(#p-gl_tab){grid-column:span 12!important}
+body #g3>.grid>.ks-widget:has(#p-ro_tab),body #g4>.grid>.ks-widget:has(#p-mo_matrix){grid-column:span 8!important}
+body #g3>.grid>.ks-widget:has(#p-ro_herz),body #g3>.grid>.ks-widget:has(#p-ro_nachholen),body #g5>.grid>.ks-widget:has(#p-gl_aus){grid-column:span 6!important}
+body #g3>.grid>.ks-widget:has(#p-ro_faelle),body #g4>.grid>.ks-widget:has(#p-mo_kz){grid-column:span 4!important}
+/* Lauf 10: lesbar3.css:192-197/206 trennt Haupt- und Paar-Raster.
+   Nur direkte Kinder erhalten 12er-Spannen; Paar-Kinder bleiben auto
+   im 2:1-Unterraster. Konto 8 + Kennzahlen 4 fuellen die naechste Reihe. */
+body #g4>.grid>.ks-widget:has(#p-mo_konto){grid-column:span 8!important}
+body #g4>.grid>.ks-widget:has(#p-mo_prog),body #g5>.grid>.ks-widget:has(#p-gl_zahlen){grid-column:span 12!important}
+/* lesbar3.css:200: Kennzahlen-Streifen, nur neu gebaute Bereiche. */
+body :is(#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .facts.kennzahlen{grid-template-columns:repeat(auto-fill,minmax(120px,170px))!important}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>.grid>.ks-paar{grid-column:1/-1!important;display:grid!important;align-items:stretch!important;grid-template-columns:minmax(0,2fr) minmax(0,1fr)!important;gap:12px}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12) .ks-paar>.ks-widget{display:flex;grid-column:auto!important}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12) .ks-widget .widget-content>.panel{align-self:stretch}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .ph .kopfstand{position:static!important;flex:none;order:5;margin:0 4px 0 0!important;font-size:10.5px;color:var(--kopf);white-space:nowrap}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel td.lang,body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel th.lang{max-width:0;width:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .ks-kompakt .tbl td.lang{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:0}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel td.kurz,body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel th.kurz{width:1%;white-space:nowrap;padding-right:14px}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel td.kurz{max-width:240px;overflow:hidden;text-overflow:ellipsis}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel td .pill{max-width:26ch!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;display:inline-block;vertical-align:middle}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .pill[data-z]::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:currentColor;vertical-align:baseline}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .ks-abhaken,body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .top5 li{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel table.fest{table-layout:fixed;width:100%}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel table.fest td.kurz,body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel table.fest th.kurz{width:auto;max-width:none;overflow:hidden;text-overflow:ellipsis}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel table.fest td.lang{max-width:none}
+/* W12 Lauf 8(c): feste Tabelle Schalter/Stellung/Wofuer/Herkunft.
+   Die drei kurzen Spalten behalten die Inhaltsbreiten aus w12-breite
+   (umbau3.py: min 70/max 230 px); Wofuer bekommt den verbleibenden Platz
+   statt ebenfalls gedeckelt/proportional verteilt zu werden. Kein Umbruch,
+   keine kleinere Schrift; echte Abschneide-Messung im Tafel-Browser-Test. */
+body :is(#g2 #p-ht_tafel,#dgrid [data-id="ht_tafel"]) .ks-tafel col:nth-child(3){width:auto!important}
+body :is(#g2 #p-ht_tafel,#dgrid [data-id="ht_tafel"]) .ks-tafel tbody td:nth-child(3){white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal}
+/* 64 px nur Ergebnis, statisch: umbau3.py Zeilen 96-103. */
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel td.leer,body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel th.leer{color:#6f8196;font-size:11.5px;width:64px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel td .pill.mute{color:#9aa8b8}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .pill.sym::before{display:none!important}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .facts.kennzahlen{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .panel .legend{min-width:0}
+body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) svg.gauge .num,body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) svg.gauge text{font-variant-numeric:tabular-nums}
+/* Ergebnis bleibt 64 px (umbau3.py), aber der volle Kopf muss lesbar
+   bleiben: kein Innenabstand im Kopf statt Abschneiden des Wortes. */
+body :is(#g3,#dgrid) .panel th.leer{padding-left:0;padding-right:0}
+/* Lauf 11: lesbar3.css:137-138/154-159, nur direkte Rasterkinder. */
+body #g6>.grid>.ks-widget:has(#p-te_quar),body #g6>.grid>.ks-widget:has(#p-te_ci),body #g6>.grid>.ks-widget:has(#p-te_mut),body #g7>.grid>.ks-widget:has(#p-ke_woche),body #g7>.grid>.ks-widget:has(#p-ke_modelle),body #g7>.grid>.ks-widget:has(#p-ke_nein){grid-column:span 4!important}
+body #g7>.grid>.ks-widget:has(#p-ke_merge),body #g7>.grid>.ks-widget:has(#p-ke_runden){grid-column:span 6!important}
+/* lesbar3.css:69-77/98-104: Hauptzahl, Label/Wert, Verlauf mit Achse. */
+body :is(#g7,#g12,#dgrid) .ks-lf-text.kurz{font-size:34px!important;font-weight:700;color:var(--info)!important;letter-spacing:-.01em;margin:0 0 2px;line-height:1.1;font-variant-numeric:tabular-nums}
+body :is(#g7,#g12,#dgrid) .ks-lf-text.lang{font-size:12.5px!important;color:#aeb9c7!important;font-weight:400;line-height:1.45}
+body :is(#g7,#g12,#dgrid) .ks-lf-werte{list-style:none;margin:6px 0;padding:0;overflow:hidden}
+body :is(#g7,#g12,#dgrid) .ks-lf-werte li{display:flex;justify-content:space-between;gap:16px;padding:6px 0;border-bottom:1px solid var(--zeile);font-size:12.5px;flex-wrap:nowrap;white-space:nowrap;min-width:0}
+body :is(#g7,#g12,#dgrid) .ks-lf-werte li .lw-l{color:var(--kopf);overflow:hidden;text-overflow:ellipsis;min-width:0}
+body :is(#g7,#g12,#dgrid) .ks-lf-werte li b{font-weight:650;font-variant-numeric:tabular-nums;color:#e3ebf5;text-align:right;overflow:hidden;text-overflow:ellipsis;min-width:0}
+body :is(#g7,#g8,#g12,#dgrid) .verlauf{margin:6px 0 4px;color:var(--info)}
+body :is(#g7 #p-ke_merge,#dgrid [data-id="ke_merge"]) .verlauf{color:var(--warn)}
+body :is(#g7,#g8,#g12,#dgrid) .verlauf .achse{display:flex;justify-content:space-between;color:var(--kopf);font-size:10.5px;margin-top:2px}
+
+/* Lauf 12: lesbar3.css:115-118/127-128/139-140. Nur direkte
+   Rasterkinder; System 5+7, Dienste/Kennzahlen/Hooks/Skripte volle Reihe. */
+body #g8>.grid>.ks-widget:has(#p-sy_tacho){grid-column:span 5!important}
+body #g8>.grid>.ks-widget:has(#p-sy_top5){grid-column:span 7!important}
+body #g8>.grid>.ks-widget:has(#p-sy_dienste),body #g8>.grid>.ks-widget:has(#p-sy_kenn),body #g9>.grid>.ks-widget:has(#p-ho_tab),body #g9>.grid>.ks-widget:has(#p-sk_tab){grid-column:span 12!important}
+body #g9>.grid>.ks-widget:has(#p-ho_kenn),body #g9>.grid>.ks-widget:has(#p-ho_ev){grid-column:span 6!important}
+
+/* Lauf 13: entwurf_bestand2/assets/lesbar3.css:124-125,141-142,160-161.
+   Direkte Rasterkinder: Notwendigkeit 8 + Zahlen 4; Tickets/Marken sind
+   das bereits bestehende 2:1-Paar (192-194), dessen Kinder auto bleiben. */
+body #g10>.grid>.ks-widget:has(#p-ti_notw),body #g10>.grid>.ks-widget:has(#p-ti_zuletzt){grid-column:span 8!important}
+body #g10>.grid>.ks-widget:has(#p-ti_zahlen),body #g10>.grid>.ks-widget:has(#p-ti_marken){grid-column:span 4!important}
+body #g11>.grid>.ks-widget:has(#p-vg_liste),body #g11>.grid>.ks-widget:has(#p-vg_ideen){grid-column:span 6!important}
+
+/* Lauf15: entwurf_bestand2/assets/lesbar3.css:143-150,199.
+   Bereich12: acht Halbbreiten, Kostenkasten drei Rasterzeilen hoch.
+   Nur direkte Kinder; keine Auswirkung auf Bereich1..11/Mein Dashboard. */
+body #g12>.grid>.ks-widget:has(#p-le_tacho),body #g12>.grid>.ks-widget:has(#p-le_kenn),body #g12>.grid>.ks-widget:has(#p-le_dienste),body #g12>.grid>.ks-widget:has(#p-le_tor),body #g12>.grid>.ks-widget:has(#p-lf0),body #g12>.grid>.ks-widget:has(#p-lf1),body #g12>.grid>.ks-widget:has(#p-lf3),body #g12>.grid>.ks-widget:has(#p-lf_weg){grid-column:span 6!important}
+body #g12>.grid>.ks-widget:has(#p-lf0){grid-row:span 3}
+/* Bestehender Ohne-Anschluss-Vertrag: das neue !important-Flexraster darf
+   die von lf0 ausgeblendeten Reserven nicht wieder sichtbar machen. */
+body #g12>.grid>.ks-widget:has(.ks-lf-reserve:not(.ks-lf-angeschlossen)){display:none!important}
+
+/* W12 E4 / Fotos Bereich02/11: Befehle und Gründe lesbar, Zahlkarten
+   statt dünner Textzeilen. Abstände/Radien aus den E3-Bausteinen oben;
+   keine neue Schwelle, keine Daten-/Zeilengrenze. Auch Dashboard-Klone. */
+body :is(#g2,#dgrid) [data-id="ht_tafel"] .ks-abhaken{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;padding-block:6px;border-bottom:1px solid var(--zeile)}
+body :is(#g3,#dgrid) [data-id="ro_herz"] .facts.herz-fakten{display:flex;flex-direction:column}
+body :is(#g3,#dgrid) [data-id="ro_herz"] .facts.herz-fakten>.herz-block.k{flex:auto;min-width:0;max-width:none}
+body :is(#g3,#dgrid) [data-id="ro_herz"] .herz-block>span{white-space:normal;overflow:visible;text-overflow:clip}
+body :is(#g3,#dgrid) [data-id="ro_herz"] .herz-block p{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+body :is(#g3,#dgrid) [data-id="ro_herz"] .herz-dauer .pill{color:var(--info)}
+body :is(#g3,#dgrid) [data-id="ro_herz"] .herz-dauer .pill.bad{color:var(--bad)}
+body :is(#g4,#g9,#dgrid) :is([data-id="mo_konto"],[data-id="ho_kenn"]) .e4-einordnung{white-space:normal;overflow:visible;text-overflow:clip}
+body :is(#g9,#dgrid) [data-id="ho_kenn"] .facts.kennzahlen{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+body :is(#g9,#dgrid) [data-id="ho_kenn"] .facts.kennzahlen b.num{font-size:26px}
+body :is(#g11,#dgrid) [data-id="vg_liste"]{display:flex;flex-direction:column}
+body :is(#g11,#dgrid) [data-id="vg_liste"] .vergessen.kennzahlen{display:grid;flex:1;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+/* Ungerade Kategorienzahl: letzte Karte füllt die Reihe, kein leeres Rasterfach. */
+body :is(#g11,#dgrid) [data-id="vg_liste"] .vergessen.kennzahlen>li:last-child:nth-child(odd){grid-column:1/-1}
+body :is(#g11,#dgrid) [data-id="vg_liste"] .vergessen.kennzahlen>li{padding:8px 10px;border:1px solid var(--zeile);border-radius:8px;background:#161e28}
+body :is(#g11,#dgrid) [data-id="vg_liste"] .vergessen.kennzahlen b{display:block;font-size:12.5px}
+body :is(#g11,#dgrid) [data-id="vg_liste"] .fund-titel{font-size:12.5px}
+body :is(#g11,#dgrid) [data-id="vg_liste"] .vergessen.kennzahlen .num{display:block;font-size:26px;font-variant-numeric:tabular-nums;line-height:1.3}
+body :is(#g11,#dgrid) [data-id="vg_liste"] .vergessen.kennzahlen .fund-grund{white-space:normal;overflow:visible;text-overflow:clip}
+} /* W12-Scope: Bereich 1 bleibt auch im Dashboard unverändert. */
+
 /* E22: Bereich 1 nach dem abgenommenen Entwurf; Basis-Balken bleiben gleich. */
 #g1>summary .kz b{color:var(--text)}
 #g1>.grid{align-items:stretch}

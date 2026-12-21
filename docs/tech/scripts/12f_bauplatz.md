@@ -1,0 +1,218 @@
+# Bau-Platz-Sperre — `scripts/bauplatz.py`
+
+Herkunft: SYS-BAUPLATZ-01, #4833, E1/E2. Bauplan:
+[`BAUPLAN_SYS-BAUPLATZ-01.md`](../../vorhaben/bau-system/4833-sys-bauplatz-01/BAUPLAN_SYS-BAUPLATZ-01.md).
+
+## Zweck
+
+Vergibt auf diesem Rechner `bau`, `gui` und `mess` an jeweils eine Sitzung.
+Eine zweite Sitzung wartet in ihrer Reihe; endet die Halter-Sitzung, bereinigt
+spätestens der nächste Aufruf deren Platz. Keine Ablauf-Frist und kein Dienst.
+Ein Warteplatz gehört der Sitzung, nicht dem einzelnen Aufruf (E1b): auch ein
+beendeter Warte-Aufruf zählt weiter, solange die Sitzung lebt.
+`mess` schließt `bau` und `gui` beidseitig aus; eine aktiv wartende Mess-Spitze
+sperrt neue Bau-/GUI-Belegungen. Bau und GUI dürfen sonst gleichzeitig laufen.
+
+Halter ist der **oberste** Elternprozess mit Bildname `claude`, `codex` oder
+`opencode` (auch `.exe`), identifiziert durch PID **und** Startzeit. Der aufrufende
+Befehl darf enden, ohne die Belegung zu verlieren. Ein zweiter Helfer derselben
+Sitzung erhält Exit 4, nicht noch einmal Erfolg. Unlesbare Prozess-Identitäten
+werden nicht als tot behandelt. Das Programm startet und beendet keine Engines.
+
+## Befehle
+
+```text
+python scripts/bauplatz.py belegen bau [--nicht-warten] [--paket ID] [--ticket NR]
+python scripts/bauplatz.py belegen gui
+python scripts/bauplatz.py belegen mess
+python scripts/bauplatz.py freigeben bau [--ticket NR]
+python scripts/bauplatz.py freigeben bau --fuer NR [--ticket PLANER_NR]
+python scripts/bauplatz.py freigeben bau --fuer NR --erzwingen --grund "Text" [--ticket PLANER_NR]
+python scripts/bauplatz.py zeigen [--json]
+python scripts/bauplatz.py auswerten --seit JJJJ-MM-TT [--json]
+```
+
+Ticket aus `ticket_kennung_aus_cwd()`; außerhalb eines Ticket-Ordners explizit
+`--ticket NR`. Optionen stehen hinter dem Unterbefehl. `--help` erläutert die
+Befehle, `<befehl> --help` die Optionen. `zeigen`/`auswerten` brauchen keine
+Agent-Kette. `--erzwingen` braucht `--fuer` und einen nicht leeren `--grund`.
+Eine eigene Bau-/GUI-Belegung vor `belegen mess` (oder eine eigene
+Mess-Belegung vor `belegen bau/gui`) ist ein Eingabefehler, Exit 2 mit
+„eigene Belegung zuerst freigeben“. Es entsteht kein auf sich selbst wartender
+Eintrag; Bau und GUI derselben Sitzung bleiben miteinander vereinbar. Ebenso
+Exit 2, wenn eine eigene Belegung eine aktiv wartende Mess-Spitze blockiert und
+dieselbe Sitzung ein weiteres `belegen bau/gui` ruft (sonst wartete sie endlos
+auf sich selbst).
+
+`--nicht-warten` lässt bei Besetzung die eigene Nummer zurück. Ein Warteplatz
+gehört der Sitzung: aktiv ist er, solange die Halter- bzw. Sitzungs-Kennung
+lebt, auch wenn der Warte-Aufruf (z. B. am Werkzeug-Zeitlimit) beendet ist.
+Wird eine Stelle frei (Freigabe, Planer-Freigabe, Tot-Bereinigung), erhält der
+älteste Wartende **mit lebender Sitzung** den Platz, auch ohne laufenden
+Aufruf. Der vergebende Aufruf setzt den Eintrag auf `belegt`, schreibt das
+Ereignis `belegt` mit Vermerk `uebergeben: true` und die Zeile `belegt (#<nr>)`
+an #1358. Ein neuer Aufruf reiht sich immer hinter alle Wartenden mit lebender
+Sitzung; ein Wartender mit toter Sitzung fällt wie bisher weg (Ereignis
+`warte-ende`). Lief der Warte-Aufruf noch, endet er nach der Übergabe mit
+Exit 0 (belegt); Exit 4 gilt für einen späteren, neuen `belegen`-Aufruf
+derselben Sitzung. `freigeben` entfernt auch einen eigenen Warteplatz
+(Ereignis `warte-ende`, **keine** „frei“-Zeile an #1358, da die Stelle weiter
+belegt sein kann).
+Ein fremder lebender Eintrag bleibt ohne erzwungene Freigabe geschützt.
+Bei mehreren Sitzungen desselben Tickets wählt `--fuer` zuerst den belegten
+Platz; erst ohne Halter wird der älteste Warteplatz gewählt.
+
+## Exit-Codes
+
+- **0:** belegt/freigegeben/angezeigt/ausgewertet.
+- **1:** Ablage oder Ereignis-Protokoll gestört; niemals als „frei“ behandeln.
+- **2:** Eingabe-, Ticket- oder Halter-Fehler, kein eigener Eintrag bei Freigabe,
+  ungültiges Datum bzw. erzwungene Freigabe ohne Pflicht-Grund.
+- **3:** wartet (`--nicht-warten`); Nummer bleibt erhalten.
+- **4:** schon von dieser Sitzung belegt; seit/Paket werden ausgegeben, Fall gezählt.
+- **5:** fremder Halter lebt; ohne `--erzwingen` keine Freigabe.
+
+## Ablage, Werte und Ereignisse
+
+`%ProgramData%\ks_bauplatz` ist die gemeinsame Ablage aller Konten dieses
+Rechners (Muster Startkoordination). `KS_BAUPLATZ_TEST_DIR` lenkt **nur Tests** in
+einen Wegwerf-Ordner um. `--ohne-zeile` unterdrückt **nur für Tests** den Versand;
+auch Test-Aufrufe von `zeigen` brauchen diesen Schalter, da sie bereinigen können.
+
+- `zustand.json`: fortlaufende Nummer je Stelle, Halter, Warteplätze **und die
+  festgeschriebenen Ereignisse**. Genau ein atomarer Austausch unter
+  `filelock.FileLock` (`kurz.lock`) schreibt Zustand und Ereignisse gemeinsam
+  fest. Die kurze Sperre hat keine Frist. Kein Vorab-Anhängen einer Belegung,
+  deren Zustandsaustausch anschließend scheitern könnte. Ein Wartetakt-Zyklus
+  ohne Zustandsänderung schreibt nichts (kein Leerlauf-I/O, kurze Lock-Haltezeit).
+  Fehlt `zustand.json`, während andere Ablage-Dateien (z. B. `ereignisse.jsonl`)
+  liegen, endet der Aufruf mit Exit 1 und überschreibt nichts (fail-closed); nur
+  eine ganz leere Ablage (ggf. mit `kurz.lock`) wird neu angelegt.
+- `ereignisse.jsonl`: atomar erneuerte Sicht der festgeschriebenen Ereignisse:
+  `belegt` (Übergaben zusätzlich mit `uebergeben: true`), `wartet`, `frei`,
+  `fremd-frei`, `tot-frei`, `erzwungen`, `schon-belegt`, `warte-ende`, mit
+  Rechner, UTC-Zeit und Identität. Ein
+  erzwungener Eingriff gegen einen nur wartenden Eintrag (`--fuer --erzwingen
+  --grund`) trägt `aufrufer_ticket`, `erzwungen`, `grund` und `von_warteplatz`;
+  er zählt in `auswerten` als erzwungen, nicht als Doppelbelegung, und sendet
+  keine falsche „frei“-Zeile (die Stelle bleibt vergeben). Abbruch nach
+  dem Zustands-Commit und vor dem Export: der nächste Zustands-Aufruf oder
+  `auswerten` stellt die Sicht aus dem Commit wieder her, ohne Doppelzählung.
+  Scheitert der Protokoll-Export **nach** dem Zustands-Commit, meldet das
+  Programm laut, zählt in `fehler.jsonl` (`protokoll-fehler`) und der Exit-Code
+  folgt dem wirklichen Sperrzustand (kein Exit 1 bei gehaltenem/freigegebenem
+  Platz). Beide Dateien behalten die vollständige Historie ohne stilles Limit;
+  Lesen/Schreiben wächst daher linear mit der Ereigniszahl.
+- `fehler.jsonl`: Versand-/Protokoll-/Ablagefehler, soweit die Ablage noch
+  schreibbar ist; andernfalls laute Meldung, dass auch das Zählen nicht gelungen
+  ist.
+
+Werte (Wert · Quelle · Konsequenz):
+
+- **1 je Stelle** · Plan „Werte“, Praxis an #1358 seit 2026-12-16; GUI/Mess aus
+  Paketplan · `bau` bewusst 1 statt älterem Papierwert 2; keine Doppelbelegung.
+- **5 s Wartetakt** · ⚠ BAUCH, Planbezug kürzester schwerer Lauf 11,4 s ·
+  Start-zu-Start höchstens 5 s (Schlafzeit = Takt minus Verarbeitungszeit),
+  höchstens ein Takt Leerlauf, zwölf lokale Lesungen pro Minute je Wartendem.
+- **300 s Lebenszeichen** · `startkoordination.LEBENSZEICHEN_S` · höchstens
+  zwölf Puls-Zeilen pro Stunde auf stderr; keine Wartefrist.
+- **0,01 s Startzeit-Toleranz** · `startkoordination._lebt` · PID-Wiedergabe
+  erkennen, `AccessDenied` bleibt vorsichtig „lebt“. Die Lebend-Prüfung nutzt
+  nur PID plus `create_time`, **kein** `psutil.Process.status()`: unter Windows
+  gemessen 15–47 ms je `status()`-Aufruf gegen 0 ms für `create_time`; unter der
+  kurzen Ordner-Sperre läuft die Prüfung je Transaktion mehrfach, deshalb kurze
+  Lock-Haltezeit.
+- **1358 Ziel-Ticket** · Q1 „einen Leseort“ · je Zustandswechsel eine Zeile,
+  kein periodischer Netz-Herzschlag.
+
+Versand über `ticket_sitzung._gh()` und `absender_vormerkung.mit_sitzungsmarke()`:
+`Rechner <Name> Stelle <Stelle> belegt|wartet|frei (#<NR>[, <Paket>]) — bauplatz`.
+„wartet“ nur beim ersten Anstellen, nie in der Warteschleife; Tot-Freigaben
+nennen „Sitzung beendet“, erzwungene Freigaben den Grund, `warte-ende` (eigener
+Warteplatz) sendet keine Zeile. **Versand ist synchron im auslösenden Aufruf,
+aber erst nach dem festgeschriebenen Zustand** (Zustand → Protokoll → Zeile).
+In jedem Wartetakt gilt die Reihenfolge: (1) Sperre, bereinigen, Übernahme
+prüfen und Zustand festschreiben, (2) Sperre lösen, (3) erst dann alle
+anstehenden Zeilen synchron senden (eigenes „wartet“ beim ersten Takt, „frei“
+für bereinigte tote Halter, eigenes „belegt“ nach Übernahme). Keine Zeile wird
+bis zum Verlassen der Warteschleife zurückgehalten: bereinigt ein weiter
+Wartender einen toten Halter, geht dessen „frei“-Zeile im selben Takt raus.
+Ein langsamer Erstversand beim Anstellen blockiert den laufenden Takt, der
+Zustand ist aber vorher festgeschrieben; die Übernahme folgt im nächsten Takt.
+Bei `--nicht-warten` steht der Exit-Entscheid vor dem Versand fest.
+Ein Fehler wird laut als „Zeile an #1358 nicht geschrieben“ gemeldet und in
+`fehler.jsonl` gezählt; der Exit-Code folgt dem Sperrzustand (kein Exit 1 bei
+gehaltenem/freigegebenem Platz, kein Exit-Wechsel durch einen Versandfehler).
+Die lokale Sperre wirkt unabhängig vom Netz.
+Keine automatische Wiederholung bei bekanntem Netzfehler. Abbruch zwischen
+Zustands-Commit und Zeile kann diese eine Zeile verlieren (keine
+Exactly-once-/Resend-Garantie); Belegung und Messgröße bleiben eindeutig, das
+Protokoll wird beim nächsten Zustands-Aufruf oder `auswerten` aus dem Commit
+wiederhergestellt. stdout/stderr sind ASCII-sicher, Unicode wird escaped.
+
+`auswerten` liest nur das lokale Ereignis-Protokoll. Ausgabe je Rechner, Stelle
+und ISO-Kalenderwoche: `ueberlappungen`, `exit4`, `erzwungen`,
+`doppelbelegungen`. Doppelbelegungen = paarweise überlappende halboffene
+Halter-Intervalle plus erzwungene Freigaben mit `halter_lebte: true`.
+Offene Intervalle reichen bis jetzt; `--seit` schneidet die Auswertung, nicht
+die zur Rekonstruktion nötigen älteren Anfänge ab. UTC-Wochengrenzen.
+Eine erzwungene Freigabe bei totem Halter zählt nicht als Doppelbelegung.
+Fehlendes oder unlesbares Protokoll ist Fehler 1, keine erfundene Null.
+
+## Dry-run, Risiko und Reißleine
+
+- **Dry-run:** kein allgemeiner Dry-run für Belegungen. `auswerten` liest nur;
+  `zeigen` zeigt den Zustand, bereinigt dabei aber tote Einträge und kann deshalb
+  eine „frei“-Zeile senden. Für isolierte Proben immer Test-Ablage **und**
+  `--ohne-zeile` verwenden.
+- **Risiko:** Belegung gilt für die ganze Sitzung, nicht einen einzelnen Befehl.
+  Ein lebender Halter, der die Freigabe vergisst, hält weiter. Erzwungene Freigabe
+  kann einen noch laufenden schweren Lauf mit dem nächsten überlappen lassen;
+  Pflicht-Grund, Planer-Ticket und `halter_lebte` bleiben im Ereignis sichtbar.
+  Das Programm verhindert keinen Engine-Start ohne vorherige Belegung.
+- **Rollback/Reißleine:** Aufrufe einstellen; `%ProgramData%\ks_bauplatz` nach
+  `%ProgramData%\ks_bauplatz_archiv\<Datum>` **verschieben, niemals löschen**.
+  Vorher sicherstellen, dass keine Sitzung den alten Platz noch nutzt; sonst
+  verliert der nächste Aufruf die Sicht auf die noch laufende Belegung.
+- **Beispiel:** Sitzung ruft `belegen bau --paket E-W3-6` auf, prüft Exit 0,
+  führt ihre Befehle aus und ruft anschließend `freigeben bau` auf.
+
+## Testgrenzen
+
+`tests/test_bauplatz.py`, T1–T17 und Regressionen aus Prüfrunde 1/2: echte kurze
+Python-Prozesse, echte Ordner und FileLock; Sitzungs-Lebensdauer mit echtem
+Python-Halter, Agent-Bildnamen bzw. Halter-Suche an der OS-Grenze ersetzt. T12
+prüft die Übergabe an die lebende Sitzung eines ruhenden Wartenden (Vermerk
+`uebergeben`, Zeile `belegt (#Nr)`), das Wegfallen einer toten Sitzung und den
+Exit 0 des noch laufenden Warte-Aufrufs; T17 prüft Beispiel 14 (C wartet hinter
+B, B's nächstes `belegen` endet mit Exit 4). T14
+treibt eine echte verschachtelte Elternkette mit synthetischen
+Codex-/opencode-Namen. Versand ist ausschließlich eine austauschbare Funktion,
+kein echter GitHub-Aufruf. T2 führt unter Windows ausdrücklich
+`taskkill /F /PID` aus; auf POSIX wird der dortige harte Prozessabbruch geprüft.
+Zusätzliche Regressionen: langsamer Versand (Zustand/Übernahme sind vor der
+Netzantwort festgeschrieben; der Test liest `zustand.json` unter derselben
+kurzen Ordner-Sperre wie das Produkt und wartet die Fertig-Marke des
+Anstell-Versands ab, bevor er das Netz blockiert — ein ungesperrter
+Lese-Handle verweigert dem Produkt unter Windows `os.replace`, WinError 5,
+Merge-Queue PR #5092), langsamer Erstversand beim Anstellen mit Ende des
+Halters währenddessen (Übernahme im nächsten Takt), Bereinigung durch einen
+weiter Wartenden mit „frei“-Zeile im selben Takt, `--nicht-warten` mit
+Versandfehler (Exit-Entscheid 3 steht fest, Fehler laut und gezählt),
+Versandfehler laut im auslösenden Aufruf,
+fehlgeschlagener Zustandsaustausch ohne falsches Ereignis, Protokollfehler nach
+Commit mit Exit-Code des Sperrzustands, fehlendes `zustand.json` bei liegendem
+Protokoll (Exit 1), Abbruch nach Commit mit Wiederherstellung, gleichzeitiger
+Start auf leerer Ablage, Ticket-Kollision bei totem wie lebendem Halter,
+Warteplatz-Freigabe ohne „frei“-Zeile, Start-zu-Start-Taktzyklus und die echten
+Produktwerte 5 s / 300 s.
+
+Fängt Ausschluss-, Reihenfolge-, Tot-Halter-, Übergabe-/Ruheplatz-,
+Exit-Code- und Auswertungsfehler. Fängt **nicht** echte Claude/Codex/opencode-
+Ketten auf Hans02/hans-mini, kontenübergreifende Rechte der ProgramData-Ablage
+oder echte GitHub-Zeilen (E4, Beispiel 12). Test-Takte 0,2/0,08 s (Takt-Zyklustest
+0,4/0,2 s) statt 5/300 s sind nur die Test-Uhr-Naht, keine Produkt-Einstellung;
+die echten Konstanten pinnt ein eigener Test. Rechnerlast-Bezug:
+Vergleichslauf 27–43 s für vier Szenarien; Ziel für diese Testdatei unter 60 s
+(⚠ BAUCH, keine Laufzeit-Abnahme, keine Startkoordination nötig). Stand des
+Laufs: 39 Tests in 41,6 s auf Hans02.

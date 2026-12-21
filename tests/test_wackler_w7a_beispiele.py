@@ -272,8 +272,8 @@ def beobachte_main(monkeypatch, w):
 def test_bsp01_cli_genau_eine_zeile_keine_commits_echter_main(welt, monkeypatch):
     w = welt()
     _, tests = beobachte_main(monkeypatch, w)
-    assert w.m.q.TICKET == 2670 and w.m.q.FRIST_TAGE == 7
-    assert w.m.q.ZUSTAENDIG == "Ticket-Sitzung #2670"
+    assert w.m.q.TICKET == 4565 and w.m.q.FRIST_TAGE == 7
+    assert w.m.q.ZUSTAENDIG == "Ticket-Sitzung #4565"
     assert w.m.q.frist() == date(2026, 12, 8)
     assert w.cli() == 0
     daten = (w.root / LISTE).read_bytes()
@@ -283,7 +283,7 @@ def test_bsp01_cli_genau_eine_zeile_keine_commits_echter_main(welt, monkeypatch)
     spalten = [s.strip() for s in neu[0].split("|")]
     assert len(spalten) == 5 and all(spalten)
     assert spalten[0] == KENNUNG
-    assert spalten[3:] == ["Ticket-Sitzung #2670", "bis 2026-12-08"]
+    assert spalten[3:] == ["Ticket-Sitzung #4565", "bis 2026-12-08"]
     assert re.search(r"\b2026-12-08\b", spalten[4])
     for nr in (20, 21):
         assert re.search(rf"\b{nr}\b", spalten[1])
@@ -508,8 +508,8 @@ def test_bsp09_regel_e_sitzung_befehl_bedingungen_fristsache():
     assert re.search(r"(?:Warteschlange|Pull-Request)[^.\n]*(?:hinaus|raus|abgewiesen|wirft)", e, re.I)
     assert re.search(r"rot\w*\s+Test|Test[^.\n]*rot", e, re.I)
     assert re.search(r"nicht[^.\n]*geändert|unverändert|unberührt", e, re.I)
-    assert "Ticket-Sitzung #2670" in e and re.search(r"\b7\s+Tage\b", e)
-    assert re.search(r"meld[^.\n]*(?:an|am)[^.\n]*#2670", e, re.I)
+    assert "Ticket-Sitzung #4565" in e and re.search(r"\b7\s+Tage\b", e)
+    assert re.search(r"meld[^.\n]*(?:an|am)[^.\n]*#4565", e, re.I)
     assert re.search(r"(?:kein[^.\n]*Wort[^.\n]*Hans|ohne[^.\n]*(?:Hans|Rückfrage))", e, re.I)
     assert "nur auf Hans' Wort" not in e
     assert not re.search(r"automatisch[^.\n]*\blanden\b|\blanden\b[^.\n]*automatisch", e, re.I)

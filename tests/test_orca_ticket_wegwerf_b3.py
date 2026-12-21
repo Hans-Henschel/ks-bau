@@ -470,7 +470,8 @@ def test_b3_eigener_ordner_uebersprungen(welt, capsys, monkeypatch):
     # Fehler: der Ordner der laufenden Sitzung (cwd) wird geräumt.
     eigener = welt.ticket(1501)
     fremd = welt.ticket(1502)
-    (eigener / "Auftrag.md").write_text("## Rolle\nMini: Test\n", encoding="utf-8")
+    # E1e: Alt-Wert entfernt; Negativfaelle in test_orca_ticket T16.
+    (eigener / "Auftrag.md").write_text("## Rolle\nPlaner: Test\n", encoding="utf-8")
     monkeypatch.chdir(eigener)
     rc, _, _ = lauf_json(welt, capsys, "--ausfuehren")
     assert rc == 0 and eigener.is_dir() and not fremd.exists() and len(welt.rm_calls()) == 1

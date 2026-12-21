@@ -295,7 +295,8 @@ def test_echte_dateien_fixdienst(ws):
     plan = wt.zeitplan_lesen(REPO / "docs/worker/zeitplan.json")
     r = next(r for r in plan["routinen"] if r["routine"] == "fixdienst")
     assert r["cron"] == "30 6 * * *" and r["gruppe"] == "system" and r["aktiv"] is True
-    assert "bot" not in r and r["befehl"].endswith('worker_start.py" fixdienst')
+    # #5064: Orca-Bot statt Windows-Aufgabe; Zuordnung jetzt explizit pruefen.
+    assert r["bot"] == "ks-waechter" and r["befehl"].endswith('worker_start.py" fixdienst')
 
 
 def test_task_xml_fixdienst():

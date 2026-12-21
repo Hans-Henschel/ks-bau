@@ -67,7 +67,29 @@ def welt(monkeypatch):
 
 TABELLE = "| Schlüssel | Haltegrund | Stellung |\n|---|---|---|\n" + "".join(
     "| %s | Grund %s | an |\n" % (s, s)
-    for s in ("h4", "h5", "h7", "start", "beispiele", "abschluss", "sonstig"))
+    for s in ("h4", "h5", "h7", "start", "beispiele", "abschluss", "sonstig", "vertretung"))
+
+
+def test_vertretung_anzeige_nicht_setzbar_nicht_wirksam(welt, capsys):
+    ht = welt.ht
+    assert "vertretung" in ht.SCHLUESSEL
+    assert "zielkarte" in ht.FESTE_SCHLUESSEL
+    assert welt.lauf(capsys, "zeigen", "1844", "vertretung")[1].strip() == "aus"
+    welt.tickets[TAFEL]["comments"] = [_k("Halte-Tafel: vertretung=an")]
+    welt.tickets["1844"]["comments"] = [_k("Halte-Tafel: vertretung=aus")]
+    assert welt.lauf(capsys, "zeigen", "1844", "vertretung")[1].strip() == "an"
+    erg, _ = ht.wirksam(welt.tickets["1844"], welt.tickets[TAFEL])
+    assert "vertretung" not in erg
+    assert set(erg) == set(ht.HALTE_SCHLUESSEL)
+    zeit = "2026-11-14T00:00:00Z"
+    assert "vertretung" not in ht._juengster_stand(welt.tickets[TAFEL]["comments"], zeit)
+    with pytest.raises(ValueError, match="kein Halt-Schalter"):
+        ht._stellung_zum_zeitpunkt("vertretung", zeit, [], [])
+    with pytest.raises(ValueError, match="kein Halt-Schalter"):
+        ht.stellung("1844", "vertretung")
+    rc, _, err = welt.lauf(capsys, "setzen", "vertretung=an", "--wortlaut", "x", "--fundort", "Chat")
+    assert rc == 2 and "vertretung_schalter.py" in err
+    assert welt.schreibend() == []
 
 
 # --- Lesen ------------------------------------------------------------------------------------------------
@@ -130,7 +152,9 @@ def test_ungueltige_werte_und_schluessel_werden_ignoriert_und_gemeldet(welt, cap
     assert "h5: an (Grundstellung)" in out and "h4: semi (Tafel)" in out
     for wort in ("h5=ausgeschaltet", "h2=aus", "gibtsnicht=an", "h7"):
         assert wort in err
-    assert "aus" not in [z.split(": ")[1].split(" ")[0] for z in out.splitlines()]
+    # B2/S1: sieben Halte bleiben gleich; achte Zeile ist reine Anzeige (Grund aus).
+    assert "aus" not in [z.split(": ")[1].split(" ")[0] for z in out.splitlines()[:-1]]
+    assert out.splitlines()[-1] == "vertretung: aus (Anzeige, nicht wirksam)"
 
 
 def test_ticket_vor_tafel_vor_grundstellung(welt, capsys):
@@ -145,7 +169,9 @@ def test_tafel_nicht_lesbar_alle_an_exit_0_mit_grund(welt, capsys):
     welt.tickets["1844"]["comments"] = [_k("Halte-Tafel: h5=aus")]
     rc, out, err = welt.lauf(capsys, "zeigen", "1844")
     assert rc == 0 and "Tafel nicht lesbar, alle an (gh ohne Antwort nach 8 s)" in err
-    assert all(z.split(": ")[1].startswith("an ") for z in out.splitlines()) and len(out.splitlines()) == 7
+    # B2/S1: Anzeige aus ist kein Halt; alle sieben echten Halte bleiben an.
+    assert all(z.split(": ")[1].startswith("an ") for z in out.splitlines()[:-1]) and len(out.splitlines()) == 8
+    assert out.splitlines()[-1] == "vertretung: aus (Anzeige, nicht wirksam)"
 
 
 def test_tafel_antwort_unlesbar_ist_nicht_lesbar(welt, monkeypatch, capsys):
@@ -162,7 +188,9 @@ def test_tafel_antwort_kein_objekt_ist_nicht_lesbar(welt, monkeypatch, capsys, a
     monkeypatch.setattr(welt.ht, "_gh", lambda a, z, eingabe=None: (antwort, None))
     rc, out, err = welt.lauf(capsys, "zeigen", "1844")
     assert rc == 0 and "Tafel nicht lesbar, alle an" in err
-    assert len(out.splitlines()) == 7 and all(z.split(": ")[1].startswith("an ") for z in out.splitlines())
+    # B2/S1: die neue Anzeige aendert keinen der sieben Halte.
+    assert len(out.splitlines()) == 8 and all(z.split(": ")[1].startswith("an ") for z in out.splitlines()[:-1])
+    assert out.splitlines()[-1] == "vertretung: aus (Anzeige, nicht wirksam)"
 
 
 @pytest.mark.parametrize("antwort", NICHT_OBJEKT)
@@ -212,8 +240,10 @@ def test_ticket_nicht_lesbar_alle_an_auch_gegen_globales_aus(welt, capsys):
     welt.tickets[TAFEL]["comments"] = [_k("Halte-Tafel: h5=aus h4=semi")]
     rc, out, err = welt.lauf(capsys, "zeigen", "1844")
     assert rc == 0 and "Ticket nicht lesbar, alle an (kaputt)" in err
-    assert len(out.splitlines()) == 7 and all(z.endswith(": an (Grundstellung)") or ": an (Grundstellung)" in z
-                                              for z in out.splitlines())
+    # B2/S1: alle sieben Halte unveraendert an, zusaetzlich globale Anzeige.
+    assert len(out.splitlines()) == 8 and all(z.endswith(": an (Grundstellung)")
+                                              for z in out.splitlines()[:-1])
+    assert out.splitlines()[-1] == "vertretung: aus (Anzeige, nicht wirksam)"
 
 
 def test_unbekannter_schluessel_und_h2_exit_2(welt, capsys):

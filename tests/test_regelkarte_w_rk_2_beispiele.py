@@ -74,7 +74,7 @@ BESCHREIBUNGEN = {
     "feedback_helper_skript_encoding_konvention.md":
         "Helper-Skripte und atomic_write_json caller_hint nur mit ASCII printen: Zeichen außerhalb cp1252 werfen unter Windows-cmd UnicodeEncodeError.",
     "feedback_kein_git_restore_bei_fehler.md":
-        "Bei AST-Parse-Fail: STOP, NIEMALS `git restore`/`checkout`/`reset --hard`/`stash` (zerst\u00f6rt uncommittete Working-Tree-Bauten). Sofort an Router eskalieren.",
+        "Bei AST-Parse-Fail: NIEMALS `git restore`/`checkout`/`reset --hard`/`stash` (zerst\u00f6rt uncommittete Working-Tree-Bauten). Im Regelfall anhalten und an den Router eskalieren.",
     "feedback_keine_tageszeit_vorschlaege.md":
         "Nie „spät\"/Pause/Schluss wegen Uhrzeit: Hans arbeitet oft nach Mitternacht; der Router antwortet tageszeit-blind.",
     "feedback_spawn_task_verbot.md":

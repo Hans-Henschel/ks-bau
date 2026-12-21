@@ -667,7 +667,7 @@ garantieren (Grep, dann AST), sind in den Gegencheck-Runden 1 und 2 an den
 gemischten Pfad-Bauformen der Aufrufer gescheitert und wurden gestrichen."""
 
 
-TRACE_PRUEF_ARTEN = ("plan", "audit", "kontra", "smoke", "treue", "beispiel", "go_nachpruefung", "go_sichtung")
+TRACE_PRUEF_ARTEN = ("plan", "audit", "kontra", "smoke", "treue", "beispiel", "go_nachpruefung", "go_sichtung", "holdout")
 """E11b-0 — WELCHE Art Pruefung gefahren wurde.
 
 GESCHLOSSENE Wertemenge neben `anlass`: `anlass` erklaert den Verbrauch
@@ -1513,7 +1513,7 @@ def _claude_fremd_stellung(workspace_root):
 def _claude_argv(exe, model, effort=None, rolle=None, prompt_text=None,
                  timeout=None, workspace_root=None, control_root=None,
                  bau_modus=False, werkzeuge=None, freigaben=None,
-                 profil=None):
+                 profil=None, setting_sources=None, code_review=False):
     """Claude Code headless: -p/--print = nicht-interaktiv, Antwort ausgeben + Exit.
 
     `claude --help`: "use -p/--print for non-interactive output". Modell via --model
@@ -1615,12 +1615,29 @@ def _claude_argv(exe, model, effort=None, rolle=None, prompt_text=None,
     argv = [exe, "-p", "--model", model,
             "--output-format", "stream-json", "--verbose",
             "--strict-mcp-config", "--mcp-config",
-            str(_REPO_ROOT / ".mcp.json")]
+             str(_REPO_ROOT / ".mcp.json")]
+    # #3236 E9.1: explizite Quellenwahl; CLI-Hilfe 2026-12-19.
+    # user schliesst Projekt-/Local-Einstellungen aus, nicht Benutzer-Hooks.
+    if setting_sources is not None:
+        if not isinstance(setting_sources, str) or not all(
+                q in ("user", "project", "local") for q in setting_sources.split(",")):
+            raise ValueError("--setting-sources: erwartet user, project oder local (kommagetrennt)")
+        argv += ["--setting-sources", setting_sources]
+    if code_review:
+        # #3236 E9.0 Runde 2: zusammengesetzte lesende Bash-Aufrufe.
+        # Kein --fix/--comment; gleicher Rechte-Satz wie im gemessenen Lauf.
+        if bau_modus or profil is not None or werkzeuge is not None or freigaben is not None:
+            raise ValueError("code-review: widersprechender Werkzeug-Satz")
+        argv += ["--forward-subagent-text", "--permission-mode", "dontAsk",
+                 "--allowedTools", "Bash", "Read", "Grep", "Glob", "Agent", "Skill",
+                 "--disallowedTools", "Edit", "Write", "NotebookEdit", "Bash(gh:*)",
+                 "Bash(git push:*)", "Bash(git commit:*)", "Bash(git checkout:*)",
+                 "Bash(git reset:*)", "Bash(rm:*)"]
     if profil is not None:
         if bau_modus or werkzeuge is not None or freigaben is not None:
             raise ValueError("werkzeuge_ablehnung: claude: widersprechender Werkzeug-Satz")
         eintrag = PROFILE[profil]["claude"]
-        argv[-1] = str((_REPO_ROOT / eintrag["mcp_config"]).resolve())
+        argv[argv.index("--mcp-config") + 1] = str((_REPO_ROOT / eintrag["mcp_config"]).resolve())
         argv += eintrag["argv"]
         # #2395: Freigabe- und Sperrliste des Profils (leer = Pfad wie #2171).
         if eintrag.get("erlaubt"):
@@ -3822,8 +3839,13 @@ def _profil_pruefen(args):
                 "nichts gesendet." % (args.cli, gewaehlt[0][1], gewaehlt[1][1]))
     profil, profil_schalter = gewaehlt[0]
     if args.cli not in PROFILE[profil]:
+        ausweg = "--cli claude"
+        if args.cli in ("opencode", "pi"):
+            ausweg += ", oder Lauf mit Werkzeugen über eine Rollendatei mit `permission:`"
         return ("werkzeuge_ablehnung: %s: kein Nachweis der wirksamen "
-                "Werkzeugliste für %s" % (args.cli, args.cli))
+                "Werkzeugliste für %s; im Adapter ist für %s kein Nachweis "
+                "implementiert; PROFILE nur claude. Ausweg: %s; nichts gesendet."
+                % (args.cli, args.cli, args.cli, ausweg))
     for feld, schalter in (
             ("claude_werkzeuge", "--claude-werkzeuge"),
             ("claude_freigabe", "--claude-freigabe"),
@@ -4086,6 +4108,10 @@ def _spawn(argv, prompt_text, timeout, puls=None,
     #    geparst ist -> der Lauf ist SOFORT stoppbar (Hauptschleife killt den
     #    Baum), statt bis zum Stille-Budget zu warten.
     _jsonl_rest = {"stdout": ""}
+    # #3236 E9.3: Der Review-Beleg ist vollstaendig (Plan: keine gekappte
+    # Fundliste), ohne Zeilengrenze. Der Puls-Parser behaelt seinen bestehenden
+    # JSONL_RESTPUFFER_MAX; dessen Verwerfen darf den Beleg nicht veraendern.
+    _review_rest = {"stdout": ""}
     _pi_zeilen_schwanz = {"aktiv": False}
     _strukturierter_fehler = {"treffer": False}
     # W-KONT-ADAPTER-1 S2-L Weg (ii) + SYS-GRAPH-PFLEGE-02 E2: Zustand der
@@ -4258,6 +4284,10 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         gehalten, nie geraten). Deckel: JSONL_RESTPUFFER_MAX, fuer Pi
         PI_ZEILE_MAX (ganze Antwort in einer Zeile, D5). Der Zeilentyper wird per
         CLI gewaehlt (`_ereignis_aus_zeile`), die Verbuchung ist CLI-neutral."""
+        if puls is not None and hasattr(puls, "code_review_stream"):
+            review_zeilen = (_review_rest["stdout"] + text).split("\n")
+            _review_rest["stdout"] = review_zeilen.pop()
+            puls.code_review_stream.extend(z for z in review_zeilen if z.strip())
         if _pi_zeilen_schwanz["aktiv"]:
             # Discard only until THIS line ends; never parse a payload fragment
             # as a new event (also applies to a rejected overlong answer).
@@ -4446,6 +4476,10 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                 pass
             # Lauf-Ende: ein unvollstaendig gebliebener JSONL-Rest ist nicht sicher
             # auswertbar -> fail-closed als `unknown` (nie als halbe Modellantwort).
+            if jsonl and puls is not None and hasattr(puls, "code_review_stream"):
+                if _review_rest["stdout"].strip():
+                    puls.code_review_stream.append(_review_rest["stdout"])
+                _review_rest["stdout"] = ""
             if jsonl and _jsonl_rest["stdout"].strip():
                 if stdin_stufen is not None:
                     # Ohne Zeilenende kein belastbarer Proben-Nachweis.
@@ -4639,8 +4673,11 @@ def _werkzeug_satz_pruefen(args):
     Schalter angegeben ist — sonst None. Laut statt still ignoriert
     (Modellkarten-Regel: kann nicht -> laut melden)."""
     gesetzt = [n for n, w in (("--claude-werkzeuge", getattr(args, "claude_werkzeuge", None)),
-                              ("--claude-freigabe", getattr(args, "claude_freigabe", None)))
+                              ("--claude-freigabe", getattr(args, "claude_freigabe", None)),
+                              ("--claude-setting-sources", getattr(args, "claude_setting_sources", None)))
                if w is not None and w != []]
+    if getattr(args, "claude_code_review", False):
+        gesetzt.append("--claude-code-review")
     if gesetzt and getattr(args, "cli", None) != "claude":
         return ("%s gilt nur fuer --cli claude; fuer %r ist kein Werkzeug-"
                 "Schalter gemessen — es wird keiner erfunden."
@@ -5066,8 +5103,21 @@ def cmd_run(args):
             return EX_RUN_ERROR
     begrenztes_lesen = getattr(args, "pruef_art", None) in BEGRENZTES_LESEN_PRUEF_ARTEN
     lese_grenze_warnung = None
-    prompt_text = auftrag_mit_startsatz(prompt_text, getattr(args, "pruef_art", None),
-                                        getattr(args, "lauf_rolle", None))
+    if getattr(args, "claude_code_review", False):
+        # #3236: der gemessene Slash-Aufruf muss am Anfang von stdin stehen.
+        # Nur die belegte lokale Syntax, keine allgemeinen Prompt-Ausnahmen.
+        if (args.cli != "claude"
+                or getattr(args, "lauf_rolle", None) != "pruefer-audit"
+                or getattr(args, "claude_setting_sources", None) != "user"
+                or re.fullmatch(r"/code-review medium --max-findings all "
+                                r"[0-9a-f]{40,64}\.\.[0-9a-f]{40,64}\s*",
+                                prompt_text) is None):
+            sys.stderr.write("FEHLER: code-review erwartet lokalen Slash-Aufruf, "
+                             "pruefer-audit und Quellenwahl user.\n")
+            return EX_USAGE
+    else:
+        prompt_text = auftrag_mit_startsatz(prompt_text, getattr(args, "pruef_art", None),
+                                            getattr(args, "lauf_rolle", None))
     stand_ordner = getattr(args, "stand_ordner", None)
     if stand_ordner is not None and getattr(args, "pruef_art", None) not in ("go_nachpruefung", "go_sichtung"):
         sys.stderr.write("FEHLER: --stand-ordner nur fuer go_nachpruefung oder go_sichtung.\n")
@@ -5282,6 +5332,10 @@ def cmd_run(args):
             if args.cli == "agy":
                 zusatz["angelegte_dateien"] = angelegte_dateien
             if args.cli == "claude":
+                if getattr(args, "claude_setting_sources", None) is not None:
+                    zusatz["setting_sources"] = args.claude_setting_sources
+                if getattr(args, "claude_code_review", False):
+                    zusatz["code_review"] = True
                 if profil_name:
                     zusatz["profil"] = profil_name
                 if getattr(args, "claude_werkzeuge", None) is not None:
@@ -5344,6 +5398,8 @@ def cmd_run(args):
     # aus den (optionalen) CLI-Argumenten; fehlen sie (Alt-Aufrufer/Tests), gelten
     # die Modul-Standardwerte.
     puls = adapter_puls.puls_aus_args(args)
+    if args.cli == "claude" and getattr(args, "claude_code_review", False):
+        puls.code_review_stream = []
     if args.cli == "pi":
         puls.pi_werkzeug_spur = PiWerkzeugSpur()
         puls.pi_verbrauch = PiVerbrauch()
@@ -5790,6 +5846,8 @@ def cmd_run(args):
             "adapter_dateien": angelegte_dateien,
         },
     }
+    if hasattr(puls, "code_review_stream"):
+        envelope["meta"]["code_review_stream"] = puls.code_review_stream
     if werkzeug_probe is not None:
         if werkzeug_probe.name == "ohne-werkzeuge":
             envelope["meta"]["ohne_werkzeuge"] = werkzeug_probe.spur
@@ -5867,6 +5925,15 @@ def cmd_run(args):
         # sein (drei moegliche Quellen: Puls-Riegel, getyptes Fehlerereignis,
         # unauswertbares Ereignis - am Zeitpunkt aendert das nichts, NACH).
         return EX_RUN_ERROR        # Zustands-Abbruch = Lauf-Fehler (D5, kein neuer Code)
+    # D5 / #5111: kein neuer Exit-Code; ohne Antwort ist der Lauf kein Erfolg.
+    # Die Huelle steht schon auf stdout. run_error MIT Antwort bleibt Exit 0.
+    if run_status == "empty":
+        sys.stderr.write("AUSFALL: leere Modell-Antwort (run_status=empty) - kein Erfolg\n")
+        return EX_RUN_ERROR
+    if run_status == "run_error" and not stdout.strip():
+        sys.stderr.write("AUSFALL: Lauf-Fehler (run_status=run_error, returncode=%s)\n"
+                         % returncode)
+        return EX_RUN_ERROR
     # SYS-ADAPTER-ZEITPUNKT-01: NACH dem Senden - das Modell ist gelaufen.
     return EX_OK
 
@@ -5897,6 +5964,58 @@ def _auto_welle_id():
     """
     import set_schalter
     return set_schalter.ticket_kennung_aus_cwd(os.getcwd())
+
+
+def _kern_waechter_ziel(args):
+    """Ziel des Kern-Schalter-Wächters (SYS-FIXDIENST-01 E2 (b)): genau die Wurzel-Logik von `cmd_run`
+    (`wurzeln.aufloesen`); ausdruecklich genannt (Parameter oder Umgebung) -> `workspace_root`, sonst
+    das Arbeitsverzeichnis. `WurzelFehler` -> None (der Lauf meldet den Fehler selbst wie bisher)."""
+    try:
+        w = wurzeln.aufloesen(
+            __file__,
+            workspace_root=getattr(args, "workspace_root", None),
+            control_root=getattr(args, "control_root", None))
+    except wurzeln.WurzelFehler:
+        return None
+    if w.herkunft["workspace_root"] in (wurzeln.QUELLE_PARAMETER, wurzeln.QUELLE_UMGEBUNG):
+        return w.workspace_root
+    return os.getcwd()
+
+
+def _mit_kern_waechter(fn, args):
+    """Kern-Schalter-Wächter um `fn(args)` (SYS-FIXDIENST-01 E2 (b), Ticket #4768): liest `core.worktree`
+    und `core.bare` der gemeinsamen Git-Config des Lauf-Ziels vor dem Lauf und vergleicht danach. Befund:
+    Zeile `KERN-SCHALTER-BEFUND:` sofort auf stderr; ein sonst gruener Exit 0 wird `EX_RUN_ERROR`, jeder
+    andere Exit bleibt. Eine Ausnahme des Laufs wird nie verdraengt (der Vergleich laeuft im finally in
+    eigenem try/except). Kein Selbst-Heilen, nur der Befehl wird gedruckt."""
+    waechter = None
+    try:
+        ziel = _kern_waechter_ziel(args)
+        if ziel is not None:
+            try:
+                from scripts import ks_ort_git
+            except ImportError:
+                import ks_ort_git
+            waechter = ks_ort_git.kern_waechter(ziel)
+    except Exception as exc:  # noqa: BLE001 — Systemgrenze: der Wächter ist Beigabe, kein Tor
+        sys.stderr.write("WARNUNG (Kern-Wächter): nicht angelegt — %s: %s\n"
+                         % (type(exc).__name__, exc))
+        waechter = None
+    try:
+        rc = fn(args)
+    finally:
+        if waechter is not None:
+            try:
+                waechter.nachher_vergleich()
+            except Exception as exc:  # noqa: BLE001 — Melden, nie die Ausnahme des Laufs verdraengen
+                try:
+                    sys.stderr.write("WARNUNG (Kern-Wächter): Nachher-Vergleich ausgefallen — %s: %s\n"
+                                     % (type(exc).__name__, exc))
+                except Exception:  # noqa: BLE001
+                    pass
+    if waechter is not None and waechter.befund_zeilen and not rc:
+        return EX_RUN_ERROR
+    return rc
 
 
 def main(argv=None):
@@ -6039,6 +6158,12 @@ def main(argv=None):
                     help="NUR --cli claude, wiederholbar: Rechte-Regel, die "
                          "ohne Rueckfrage laeuft (-> claude --allowedTools), "
                          "z.B. 'Bash(python rag_suche.py search *)'.")
+    pr.add_argument("--claude-code-review", action="store_true",
+                    help="#3236: gemessene Review-Rechte und vollstaendiger zugeordneter Stream")
+    pr.add_argument("--claude-setting-sources", default=None,
+                    help="NUR --cli claude: Quellenliste user,project,local fuer "
+                         "--setting-sources. Ohne Angabe unveraendert; "
+                         "user schliesst Projektquellen aus, nicht Benutzer-Hooks.")
     pr.add_argument("--prompt-fassung", type=prompt_fassung_argument, default=None,
                     help="W5a: 12-stellige Hex-Kennung der Prompt-Vorlage (optional)")
     pr.add_argument("--pruef-art", default=None, choices=TRACE_PRUEF_ARTEN,
@@ -6085,7 +6210,8 @@ def main(argv=None):
         # S1a-1: die Huelle sitzt HIER, nicht an cmd_run — cmd_run bleibt damit
         # unveraendert aufrufbar (Tests/Fixtures, die es direkt rufen, merken
         # nichts). Ohne KS_SPUREN_AN ist das ein reiner Durchreicher.
-        return _mit_trace(cmd_run, args)
+        # SYS-FIXDIENST-01 E2 (b): Kern-Schalter-Wächter um den ganzen Lauf (alle Startwege ueber `main`).
+        return _mit_kern_waechter(lambda args: _mit_trace(cmd_run, args), args)
     parser.print_help()
     # SYS-ADAPTER-ZEITPUNKT-01: VOR dem Senden - kein Lauf wurde je gestartet.
     return EX_RUN_ERROR

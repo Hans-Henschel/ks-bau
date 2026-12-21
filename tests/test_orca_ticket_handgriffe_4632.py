@@ -114,9 +114,27 @@ def test_o7(welt, capsys):
     ["--alle-pruefen"], ["--sammel-wort", "ja"], ["--tickets", "900"],
     ["--pruefen"], ["--rechner", "razer"],
 ])
-def test_o8(welt, capsys, extra):
+def test_o8(welt, capsys, extra, monkeypatch):
+    # #4763 W3 ersetzt die alte Rechner-Sperre durch Entscheid-Transport.
+    # V7: Keine Sperr-Pruefung entfaellt: extra4 prueft jetzt ausdruecklich
+    # Annahme UND vollstaendigen Transport; die uebrigen Kombinationen bleiben gesperrt.
+    fern = []
+    if "--rechner" in extra:
+        def fern_beenden(naht, args, handgriffe=None):
+            fern.append((naht, args.rechner, args.ticket, handgriffe))
+            return "Fern-Abschluss (Attrappe)"
+        monkeypatch.setattr(ot, "fern_beenden", fern_beenden)
     rc, out = ende(welt, capsys, *MIT, *extra)
-    assert rc == 2, out
+    if "--rechner" in extra:
+        assert rc == 0, out
+        assert fern == [(welt, "razer", 900, {
+            "alle": "mit", "zeilen": {}, "grund": "ueberholt",
+            "protokolle": None, "standard": True,
+        })]
+        assert "Fern-Abschluss (Attrappe)" in out
+    else:
+        assert rc == 2, out
+        assert fern == []
     nichts_geschrieben(welt)
     rc, out = ende(welt, capsys, "--hans-wort", "ja", "--handgriffe", "mit")
     assert rc == 2 and "grund" in out

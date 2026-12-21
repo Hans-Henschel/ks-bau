@@ -72,12 +72,12 @@ def welt(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("anfang, erwartet", [
-    ("Mini:", "planer"), ("Planer:", "planer"),
-    ("Chef:", "manager"), ("Manager:", "manager"),
+    ("Mini:", None), ("Planer:", "planer"),
+    ("Chef:", None), ("Manager:", "manager"),
     ("Ticket-Sitzung:", "ticket"),
 ])
 def test_rolle_alt_und_neu_nachzug(tmp_path, anfang, erwartet):
-    """E1b: alte und neue Rollen-Zeilen behalten denselben internen Wert."""
+    """E1e: Alt-Wert entfernt, Gegentest T2/T12: alte Zeilen bleiben rollenlos."""
     auftrag(tmp_path, rolle=anfang)
     assert nachzug._rolle(str(tmp_path)) == erwartet
 
@@ -128,7 +128,8 @@ def claude(welt, monkeypatch, tmp_path):
 
 # --- T2.1 ---------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("rolle", ["Ticket-Sitzung:", "Mini:", "Chef:"])
+# E1e: Alt-Wert entfernt, alter Füllstand-Weg separat in T18 unten.
+@pytest.mark.parametrize("rolle", ["Ticket-Sitzung:", "Planer:", "Manager:"])
 def test_ohne_starter_misst_und_weist_an(welt, claude, capsys, rolle):
     """T2.1 (Beispiel 1). Fängt: fehlende Messung, fehlenden Hinweis, Aussperren von Chef/Mini.
     Fängt nicht: wie Claude Code den Text im echten Zug behandelt."""
@@ -315,14 +316,14 @@ def test_hook_prozess_stdout_ist_json_exit_0(tmp_path):
 # --- E1d (#4834): alte Auftragsdateien und der echte Hook-Aufruf --------------------------------------------
 
 def test_t8_alter_auftrag_ist_aktiv(welt):
-    """T8/B1. Faengt: Rueckfall, der die 18 laufenden alten Auftragsdateien ("Mini:"/"Chef:") nicht mehr liest.
-    Die Rolle-Zeile ist die Form einer echten Datei (Ticket 1321). Faengt nicht: die echten 18 Dateien (D1)."""
+    """E1e: Alt-Wert entfernt, Gegentest T2/T12: alte Zeile wird nicht mehr still aktiv."""
     zeile = ("Mini: Du führst dieses Ticket als Delegator, delegierst nur und baust und planst nie selbst. "
              "Lies `.opencode/agent/ks-steuer.md` und `gh issue view 1321 --comments`.")
     (welt.cwd / "Auftrag.md").write_text("# Auftrag zu Ticket #1321: x\n\n## Rolle\n%s\n\n## Ziel\ny\n" % zeile,
                                          encoding="utf-8")
-    assert nachzug._rolle(str(welt.cwd)) == "planer"
-    assert nachzug._aktiv(str(welt.cwd)) is True
+    assert nachzug._rolle(str(welt.cwd)) is None
+    assert nachzug._aktiv(str(welt.cwd)) is False
+    assert "Rollen-Zeile veraltet" in nachzug._veraltet(str(welt.cwd))
 
 
 @pytest.mark.parametrize("anfang", ["Mini:", "Planer:", "Chef:", "Manager:"])
@@ -348,7 +349,89 @@ def test_t14_hook_stop_liest_alte_und_neue_anfaenge(tmp_path, anfang):
     assert p.returncode == 0, p.stderr
     assert p.stdout == b"", p.stdout
     zustaende = [json.loads(f.read_text(encoding="utf-8")) for f in (tmp_path / "merk").glob("*.ruhe.json")]
-    assert zustaende and zustaende[0]["zustand"] == "ruhig", p.stderr
+    # E1e: Alt-Wert entfernt, Gegentest T9: kein Ruhe-Zustand mit alter Zeile.
+    if anfang in ("Mini:", "Chef:"):
+        assert zustaende == []
+    else:
+        assert zustaende and zustaende[0]["zustand"] == "ruhig", p.stderr
+
+
+# --- E1e: Waechter T13/T14/T18 (keine Rollenfunktion bei alter Zeile) --------------------------------------
+
+@pytest.mark.parametrize("anfang", ["Mini:", "Chef:", "Planer:", "Manager:", "Ticket-Sitzung:"])
+@pytest.mark.parametrize("unterdrueckt", [None, "agent_id", "still"])
+def test_e1e_t13_eingabe_waechter(welt, monkeypatch, capsys, anfang, unterdrueckt):
+    """T13: echte Leser-Ausgabe; alt laut mit gezieltem Befehl, neue Rollen und Helfer ohne Warnung."""
+    auftrag(welt.cwd, anfang)
+    daten = dict(cwd=str(welt.cwd), session_id="waechter", prompt="weiter", hook_event_name="UserPromptSubmit")
+    if unterdrueckt == "agent_id":
+        daten["agent_id"] = "helfer"
+    if unterdrueckt == "still":
+        monkeypatch.setenv(nachzug.STILL_ENV, "1")
+    nachzug._lesen_und_melden(daten)
+    out = capsys.readouterr().out
+    if anfang in ("Mini:", "Chef:") and unterdrueckt is None:
+        text = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        assert nachzug._veraltet(welt.cwd) in text
+        assert "sed -b -i" in text and str(welt.cwd / "Auftrag.md") in text
+        assert nachzug._rolle(welt.cwd) is None and not nachzug._aktiv(welt.cwd)
+    else:
+        assert "Rollen-Zeile veraltet" not in out
+        if unterdrueckt:
+            assert out == ""
+    assert welt.orca == []
+
+
+@pytest.mark.parametrize("schalter", [None, "--start", "--stop"])
+def test_e1e_t14_echter_hook_waechter(tmp_path, schalter):
+    """T14: echter Anlasser, JSON am Prompt, Start/Stop bleiben stumm. Fängt nicht: echte Harness-App."""
+    assert BASH, "bash fehlt: echter Hook-Weg nicht pruefbar"
+    (tmp_path / ".git").mkdir()
+    auftrag(tmp_path, "Mini:")
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=ROOT.as_posix(), PYTHONIOENCODING="utf-8",
+               **{nachzug.MERK_ORDNER_ENV: str(tmp_path / "merk")})
+    env.pop(nachzug.STILL_ENV, None)
+    argv = [BASH, str(ROOT / "scripts/hooks/nachzug_melder.sh")] + ([schalter] if schalter else [])
+    eingabe = dict(cwd=str(tmp_path), session_id="waechter", prompt="weiter", hook_event_name="UserPromptSubmit")
+    p = subprocess.run(argv, input=json.dumps(eingabe).encode("utf-8"), capture_output=True,
+                       env=env, timeout=60, cwd=tmp_path, **verborgen_kwargs())
+    assert p.returncode == 0, p.stderr
+    if schalter is None:
+        text = json.loads(p.stdout.decode("utf-8"))["hookSpecificOutput"]["additionalContext"]
+        assert nachzug._veraltet(tmp_path) in text
+    else:
+        assert p.stdout == b""
+    assert not list((tmp_path / "merk").glob("*.ruhe.json"))
+
+
+@pytest.mark.parametrize("weg", ["opencode", "claude"])
+@pytest.mark.parametrize("anfang", ["Mini:", "Chef:", "Planer:"])
+def test_e1e_t18_fuellstand_waechter(welt, claude, capsys, weg, anfang):
+    """T18: echter CLI-Parser (OpenCode/Pi) bzw. Claude-Eingang, alt ohne Messung/Versand.
+    Faengt nicht: die echte App-Konfiguration ausserhalb des Repos."""
+    auftrag(welt.cwd, anfang)
+    claude(100)  # neuer Planer bleibt unter der Meldeschwelle; echte Messung erlaubt.
+    if weg == "opencode":
+        assert nachzug.main(["--fuellstand", "--werkzeug", "opencode", "--tokens", "100", "--fenster", "1000",
+                             "--prozent", "10", "--gemessen", "1000", "--sitzung", "probe",
+                             "--cwd", str(welt.cwd)]) in (None, 0)
+    else:
+        nachzug._fuellstand(dict(cwd=str(welt.cwd), session_id="probe"))
+    out = capsys.readouterr().out
+    if anfang != "Planer:":
+        text = json.loads(out)["hookSpecificOutput"]["additionalContext"] if weg == "claude" else out
+        assert nachzug._veraltet(welt.cwd) in text and "sed -b -i" in text
+        assert welt.orca == [] and mess(welt) == []
+        assert not Path(nachzug._fuellstand_pfad("probe", str(welt.cwd))).exists()
+    else:
+        assert "Rollen-Zeile veraltet" not in out
+
+
+def test_e1e_zug_waechter(welt, capsys):
+    """S5b-Folgestelle: --zug meldet alt statt Git-Nachzug auszufuehren."""
+    auftrag(welt.cwd, "Mini:")
+    nachzug._zug(dict(cwd=str(welt.cwd)))
+    assert nachzug._veraltet(welt.cwd) in capsys.readouterr().out
 
 
 # --- T2.8 / T2.9 -------------------------------------------------------------------------------------------

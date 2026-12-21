@@ -16,6 +16,30 @@ def _plan():
     return worker_tafel.zeitplan_lesen(ROOT / "docs/worker/zeitplan.json")
 
 
+def _aktive_ohne_bot(plan):
+    return [r["routine"] for r in plan["routinen"]
+            if r.get("aktiv", True) and not r.get("bot")]
+
+
+def test_jede_aktive_routine_traegt_bot():
+    """T1: echter Zeitplan ohne Bot ist nicht per erzeugen --bot weckbar.
+
+    Nachbar test_echter_zeitplan_beide_zweige_ohne_ausnahme prueft nur die
+    Cockpit-Projektion, nicht die Vollstaendigkeit der Bot-Zuordnung.
+    """
+    fehlend = _aktive_ohne_bot(_plan())
+    assert not fehlend, (f"Aktive Routinen ohne bot: {', '.join(fehlend)}; "
+                         "Bot zuordnen und worker_automationen.py erzeugen --bot <bot> pruefen")
+
+
+def test_aktive_ohne_bot_negativprobe():
+    """T1-Gegenprobe: nur aktive fehlende/leere Zuordnungen werden gemeldet."""
+    assert _aktive_ohne_bot({"routinen": [
+        {"routine": "fehlt"}, {"routine": "leer", "bot": "", "aktiv": True},
+        {"routine": "aus", "aktiv": False}, {"routine": "ok", "bot": "probe"},
+    ]}) == ["fehlt", "leer"]
+
+
 def _karte(routinen=None):
     return {"zustand": "nicht_messbar" if routinen is None else "gelesen",
             "grund": "Offline-Probe" if routinen is None else None,
@@ -86,14 +110,16 @@ def test_echter_zeitplan_beide_zweige_ohne_ausnahme():
 
     plan = _plan()
     fixdienst = next(r for r in plan["routinen"] if r["routine"] == "fixdienst")
-    assert "bot" not in fixdienst
+    # #5064: fixdienst hat jetzt einen Bot; optionale Bots pruefen N1/N2 synthetisch.
+    assert fixdienst["bot"] == "ks-waechter"
     eintraege = {r["routine"]: r for r in plan["routinen"]}
     eintraege.update({r["wache"]: r for r in plan["wachen"]})
     for karte in (_karte(), _karte([_orca_zeile(name) for name in eintraege])):
         daten, nachgeholt, _ = cockpit_quellen._routinen_karte(karte, plan)
         zeilen = {r["name"]: r for r in daten["alle_routinen"]}
         assert set(zeilen) == set(eintraege)
-        assert zeilen["fixdienst"]["bot"] is None
+        # #5064: beide Cockpit-Zweige muessen die neue Zuordnung durchreichen.
+        assert zeilen["fixdienst"]["bot"] == "ks-waechter"
         for name, routine in eintraege.items():
             assert zeilen[name]["bot"] == routine.get("bot")
             assert zeilen[name]["takt"] == routine["cron"]

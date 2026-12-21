@@ -331,5 +331,5 @@ Zuordnung der weiteren Restzeilen, je Liste richtig genannt: `self_hosted` (Runn
 | Basis-Interpreter `home` | Rechner-Pfad | `pyvenv.cfg` |
 | `%LOCALAPPDATA%/ks-bau` | Rechner-Pfad | `scripts/ablage_zustand.py:13,45` |
 | `~/.orca/bots` | Rechner-Pfad | `scripts/worker_automationen.py:406` |
-| `G:/config.txt` samt `_note` | Schutzpfad (K4): nicht gezählt, nicht migriert, Schutz unverändert | `scripts/hooks/deny_policy.json:45,47,51` |
+| `G:/config.txt` samt `_note` | Schutzpfad (K4): nicht gezählt, nicht migriert, Schutz unverändert (Datei laut Hans (2026-12-18) längst gelöscht; der Schutz bleibt, falls sie wieder entsteht) | `scripts/hooks/deny_policy.json:45,47,51` |
 | `Edit(//g/…/Bau_System/**)` (Hauptordner-Schutz) | systemort-abhängig (K1): zieht mit dem Ort (2.2/2.4 und Abgleich; Hook-Policy ist Halt 4, Diff zuerst) | `scripts/hooks/deny_policy.json:60`, `.claude/settings.json:18` |

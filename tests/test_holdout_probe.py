@@ -18,6 +18,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 import gate_vorflug as gv  # noqa: E402
 import holdout_probe as hp  # noqa: E402
 from _ort_hilfe import wurzeln as _ort_wurzeln  # noqa: E402
+from start_hilfe import verborgen_kwargs  # noqa: E402
 
 _REL_VORHABEN = _ort_wurzeln.REL_VORHABEN
 
@@ -385,6 +386,36 @@ def test_parse_gegencheck_einzelurteile():
     assert [(u["modell"], u["verdikt"]) for u in urteile] == [
         ("opencode/openai/gpt-x", "GO"), ("opencode/zai/glm-y", "NO-GO"),
         ("agy/gemini-z", "AUSFALL")]
+
+
+def test_r12_bestaetiger_ohne_ticket_ist_benannte_holdoutpruefung(
+        monkeypatch, tmp_path, capsys):
+    """#3236 E9.3: Nachbar test_parse_gegencheck_einzelurteile prueft nur
+    Antwortlesen; hier muss der echte Aufrufer den Nicht-Audit-Vertrag senden."""
+    gesehen = {}
+
+    def run(argv, **kw):
+        gesehen["argv"] = argv
+        gesehen["auftrag"] = Path(
+            argv[argv.index("--prompt-file") + 1]).read_text(encoding="utf-8")
+        return _Cp("=== Gegencheck-Befund ===\n"
+                   "[opencode/openai/x] Verdikt: GO\n")
+
+    monkeypatch.setattr(hp.subprocess, "run", run)
+    ergebnis = hp._echter_bestaetiger(tmp_path, "claude")("Fund mit Beleg")
+    assert gesehen["argv"][gesehen["argv"].index("--pruef-art") + 1] == "holdout"
+    assert "Holdout-Fundbestätigung" in gesehen["auftrag"]
+    assert "kein Bau-Audit" in gesehen["auftrag"]
+    assert "ohne Ticket-Fund-Inventar" in capsys.readouterr().err
+    assert ergebnis["urteile"][0]["verdikt"] == "GO"
+    assert "--audit-ticket" not in gesehen["argv"]
+    import gegencheck as gc
+    from types import SimpleNamespace
+    assert gc._audit_start(SimpleNamespace(pruef_art="holdout"), "fall", []) is None
+    prompt = gc.prompt_mit_format(gesehen["auftrag"], pruef_art="holdout")
+    assert gc.PROMPT_HOLDOUT_FUNDBESTAETIGUNG in prompt
+    assert gc.PROMPT_AUDIT_TESTFRAGE not in prompt
+    assert gc.FREIGABE_PRUEF_ART["holdout"] == "audit"
 
 
 # --- Unparsbare Modell-Antwort ----------------------------------------------
@@ -773,3 +804,29 @@ def test_arbeitsordner_rest_bleibt_laut(probe, monkeypatch):
     assert any("Arbeitsordner nicht vollständig entfernt" in z for z in hp.meldezeilen(e))
 
 # W-ABBAU-11 (#1009): Tests dieser Datei abgemeldet, Grund in der Commit-Zeile `Test-entfernt:`.
+
+
+def test_echter_bestaetiger_import_ohne_conftest_pfad(tmp_path):
+    """#3392 S48: Im echten Aufruf (`python scripts/holdout_probe.py`) steht nur
+    scripts/ auf sys.path; tests/conftest.py legt die Repo-Wurzel zusaetzlich
+    hinein und verdeckte so das fehlende `utils`. Der Unterprozess hat bewusst
+    nur scripts/ (`-I`: weder CWD noch PYTHONPATH); nur das Modell-Kommando
+    wird ersetzt, der Import von utils und der Auftrag laufen echt."""
+    skripte = Path(hp.__file__).resolve().parent
+    code = (
+        "import sys, subprocess\n"
+        "sys.path.insert(0, %r)\n"
+        "import holdout_probe as hp\n"
+        "class Cp:\n"
+        "    returncode = 0\n"
+        "    stdout = '=== Gegencheck-Befund ===\\n[opencode/openai/x] Verdikt: GO\\n'\n"
+        "    stderr = ''\n"
+        "hp.subprocess.run = lambda argv, **kw: Cp()\n"
+        "e = hp._echter_bestaetiger(%r, 'claude')('Fund mit Beleg')\n"
+        "print(e['urteile'][0]['verdikt'])\n"
+    ) % (str(skripte), str(tmp_path))
+    cp = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                        text=True, encoding="utf-8", errors="replace",
+                        cwd=str(tmp_path), **verborgen_kwargs())
+    assert cp.returncode == 0, cp.stderr
+    assert cp.stdout.strip().splitlines()[-1] == "GO", cp.stdout + cp.stderr

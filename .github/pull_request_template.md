@@ -41,6 +41,16 @@ Closes #
      (platz = Prüfplatz 0 oder 1, Merkmal `pruef_platz`). Gab es kein NO-GO: "keine NO-GO".
      Beispiel (Form, nicht abschreiben): `<pruefung_id> 1 stimmte-nicht Befund war schon im Test abgedeckt` -->
 
+## Prüf-Funde
+<!-- Pflicht (#3236). Vor dem Landen jeden Fund aller Audit-Läufe genau einmal:
+     `<quelle> · <fund-id> · <einordnung A|B|C|D> · <beleg>`
+     Quellen: code-review oder cli/modell; die IDs stammen aus den Audit-Inventaren am Ticket.
+     A: behoben mit Commit/Prüfbeleg. B: Park-Artefakt, Grund, Nutzen, Risiko, Trigger, Review.
+     C: Messlage/Wirkweg. D: begründet verworfen, auch "behoben in <commit>" für frühere Funde.
+     Kein Fund: "keine Funde" nur bei entsprechendem Inventar.
+     Auditfreier Stand-Nachzug: "entfällt, weil <belegter Grund>".
+     Ein neuer leerer oder ausgefallener Review schließt frühere Funde nicht. -->
+
 ## Folge von
 <!-- Pflicht. Räumt dieses Ticket einen früheren Fehler auf: eine Zeile je Quelle,
      `PR #N uebersehen|umfeld` oder `Ticket #N uebersehen|umfeld`. Sonst: "keins".

@@ -131,6 +131,9 @@ def _landungs_welt(monkeypatch, tmp_path, aufrufe=None):
         return _rc(args, 0, "{}")
 
     monkeypatch.setattr(wm, "_gh", gh)
+    # SYS-FIXDIENST-01 (#4768): Schein-Hauptordner (tmp_path, kein Repository); nur die Eingangs-Pruefung
+    # des Aufrufers ersetzen; Prüfung selbst in tests/test_welle_merge_kern_schalter.py
+    monkeypatch.setattr(wm, "_haupt_kern_schalter", lambda *_: "")
     monkeypatch.setattr(wm, "_current_branch", lambda *a: "main")
     monkeypatch.setattr(wm, "_zweig_schloss", lambda *a, **k: nullcontext())
     monkeypatch.setattr(wm, "_oid", lambda *a: "origin")

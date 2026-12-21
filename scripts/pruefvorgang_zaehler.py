@@ -122,15 +122,19 @@ PRUEF_URTEIL_KEY = "pruef_urteil"
 
 URTEIL_GO = "GO"
 
-AUSGELASSENE_PRUEF_ARTEN = ("plan", "kontra", "smoke", "treue", "beispiel", "go_nachpruefung", "go_sichtung")
+AUSGELASSENE_PRUEF_ARTEN = ("plan", "kontra", "smoke", "treue", "beispiel", "go_nachpruefung", "go_sichtung", "holdout")
 """Topf B (§7.1): Prüfarten, die bewusst nicht in den Kernwert gehen. Wert ·
 Quelle: geschlossene Liste TRACE_PRUEF_ARTEN in cli_adapter.py minus
 "audit" · Konsequenz: solche Laeufe zaehlen nicht, werden aber als Nebenzahl
 mit Aufschluesselung ausgewiesen — spurloses Verschwinden ist rot (§9/A2).
 `treue` (Treue-Pruefung, SYS-ZIELFADEN-01 W5) zaehlt wie Plan und Kontra
-nicht in den Kernwert."""
+nicht in den Kernwert.
+`holdout` (#3392 S51: Einzelfall-Bestaetigung der Hold-Out-Probe, kein
+Bau-Audit) zaehlt ebenfalls nicht in den Kernwert; ohne Eintrag fiele ein
+getraceter Holdout-Lauf in Topf D und machte den Kernwert grundlos
+„nicht bestimmbar“."""
 
-_GESCHLOSSENE_PRUEF_ARTEN = ("plan", "audit", "kontra", "smoke", "treue", "beispiel", "go_nachpruefung", "go_sichtung")
+_GESCHLOSSENE_PRUEF_ARTEN = ("plan", "audit", "kontra", "smoke", "treue", "beispiel", "go_nachpruefung", "go_sichtung", "holdout")
 
 STATUS_ZAHL = "zahl"
 STATUS_KEINER = "keiner"

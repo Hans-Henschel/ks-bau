@@ -34,8 +34,10 @@ pytestmark = pytest.mark.schwer(
 class Fake:
     def __init__(self, tmp_path, monkeypatch):
         self.caller = tmp_path / "mini"
-        self.caller.mkdir()
-        (self.caller / "Auftrag.md").write_text("## Rolle\nMini: Test\n", encoding="utf-8")
+        # B10 uebergibt eine verschachtelte Wegwerf-Wurzel; Aufbau bleibt in dieser Fake-Grenze.
+        self.caller.mkdir(parents=True)
+        # E1e: Alt-Wert entfernt; Negativfaelle in T16.
+        (self.caller / "Auftrag.md").write_text("## Rolle\nPlaner: Test\n", encoding="utf-8")
         monkeypatch.chdir(self.caller)
         self.target = tmp_path / "beliebiger alter Ort"
         self.target.mkdir()
@@ -93,6 +95,9 @@ class Fake:
 
     def rolle(self, cwd):
         return nachzug._rolle(cwd)
+
+    def rolle_veraltet(self, cwd):
+        return nachzug._veraltet(cwd)
 
     def grundkopie_pfad(self, projekt):
         assert projekt == "ks-bau"
@@ -1459,7 +1464,7 @@ def test_fehlender_worktree_ist_keine_freigabe_fuer_offenes_ticket(welt):
 
 
 def test_chef_ist_erlaubter_delegator(welt):
-    (welt.caller / "Auftrag.md").write_text("## Rolle\nChef: Test\n", encoding="utf-8")
+    (welt.caller / "Auftrag.md").write_text("## Rolle\nManager: Test\n", encoding="utf-8")
     assert run(welt, "--hans-wort", "ja") == 0
 
 
@@ -2093,7 +2098,7 @@ def test_3202_laufende_worker_sitzung_behaelt_auftrag(auf_welt, capsys):
     vorher = datei.read_bytes()
     capsys.readouterr()
     w.laufende = [{"orcaSessionId": "kind-1", "state": "working"}]
-    argumente = ["--starter", "orca_session_id:anderer-mini", "--ohne-start", "--rolle", "mini"]
+    argumente = ["--starter", "orca_session_id:anderer-mini", "--ohne-start", "--rolle", "planer"]
     assert ot.main(["auf", "2700", *argumente], naht=w) == 1
     assert datei.read_bytes() == vorher
     assert len(orca_calls(w, "agent", "launch")) == 1
@@ -2611,15 +2616,15 @@ def test_gl31_fern_ersatz_nennt_starter_ticket(auf_welt, capsys, starter_bekannt
     w.installierte = []
     if not starter_bekannt:
         w.starter_agenten = []
-    assert ot.main(["auf", "2700", "--rechner", "razer", "--rolle", "mini"], naht=w) == 1
+    assert ot.main(["auf", "2700", "--rechner", "razer", "--rolle", "planer"], naht=w) == 1
     capture = capsys.readouterr()
     assert not capture.out
     assert "in Orca nicht installiert" in capture.err
     ersatz = capture.err.split("Ersatz: ", 1)[1]
     assert f"ssh {RAZER_SSH_DATEN}" in ersatz
-    assert "--starter orca_session_id:sess-mini-1 --ohne-start --rolle mini" in ersatz
+    assert "--starter orca_session_id:sess-mini-1 --ohne-start --rolle planer" in ersatz
     if starter_bekannt:
-        assert '--rolle mini --starter-ticket 872"' in ersatz
+        assert '--rolle planer --starter-ticket 872"' in ersatz
     else:
         assert "--starter-ticket" not in ersatz
         assert "Starter-Ticket nicht eingetragen (kein Weckruf des Starters bei FERTIG)" in capture.err
@@ -2629,7 +2634,7 @@ def test_gl31_fern_ersatz_nennt_starter_ticket(auf_welt, capsys, starter_bekannt
 
 
 def test_3202_ersatz_behaelt_rolle():
-    assert "--ohne-start --rolle mini" in ot.fern_ersatz("2700", "mini", "mini", "razer", RAZER_KLON_DATEN)
+    assert "--ohne-start --rolle planer" in ot.fern_ersatz("2700", "mini", "planer", "razer", RAZER_KLON_DATEN)
 
 
 # GL-31 (#4046): Nachfolger von test_3202_rechner_terminal_und_worker[ok-ready|bestaetigung-starting]; Chat-Zustaende working/blocked statt Worker ready/starting.
@@ -3387,18 +3392,18 @@ def test_auf_board_fehler_ist_nur_warnung(auf_welt, capsys):
 
 
 def test_auf_schreibt_planer_zeile(auf_welt, capsys):
-    """E1b: --rolle mini bleibt gueltig, neue Dateien und Rollen-Wechsel schreiben Planer/Manager."""
+    """E1e: Alt-Wert entfernt (Gegentest T4); neue Dateien und Rollen-Wechsel schreiben Planer/Manager."""
     w = auf_welt
-    assert ot.main(["auf", "2700", "--rolle", "mini"], naht=w) == 0
+    assert ot.main(["auf", "2700", "--rolle", "planer"], naht=w) == 0
     datei = w.basis_dir / "2700" / "Auftrag.md"
     text = datei.read_text(encoding="utf-8")
     assert "## Rolle\nPlaner: Du führst dieses Ticket als Delegator" in text
     assert "## Rolle\nMini:" not in text
     # Bestandsdatei: auch der alte Anfang muss beim Rollen-Wechsel ersetzt werden.
     datei.write_text(text.replace("Planer:", "Mini:"), encoding="utf-8")
-    assert ot.main(["auf", "2700", "--rolle", "chef"], naht=w) == 0
+    assert ot.main(["auf", "2700", "--rolle", "manager"], naht=w) == 0
     assert "## Rolle\nManager:" in datei.read_text(encoding="utf-8")
-    assert ot.main(["auf", "2700", "--rolle", "mini"], naht=w) == 0
+    assert ot.main(["auf", "2700", "--rolle", "planer"], naht=w) == 0
     assert "## Rolle\nPlaner:" in datei.read_text(encoding="utf-8")
     assert "Rolle gesetzt, Auftrag.md blieb sonst unverändert" in capsys.readouterr().out
 
@@ -3407,12 +3412,12 @@ def test_auf_vorhandener_ordner_rolle_laeuft_schon_meldet_ohne_start(auf_welt, c
     """Einwand 3: Bestandsordner mit voller Auftragsdatei - `--rolle` ersetzt NUR den Rollen-Abschnitt;
     laeuft schon eine Sitzung, meldet es das und startet nicht nochmal."""
     w = auf_welt
-    assert ot.main(["auf", "2700", "--rolle", "mini"], naht=w) == 0
+    assert ot.main(["auf", "2700", "--rolle", "planer"], naht=w) == 0
     capsys.readouterr()
     w.laufende = [{"orcaSessionId": "kind-1", "state": "working"}]
     datei = w.basis_dir / "2700" / "Auftrag.md"
     vorher = datei.read_text(encoding="utf-8")
-    assert ot.main(["auf", "2700", "--rolle", "chef"], naht=w) == 0
+    assert ot.main(["auf", "2700", "--rolle", "manager"], naht=w) == 0
     out = capsys.readouterr().out
     assert "Rolle gesetzt, Auftrag.md blieb sonst unverändert" in out
     assert "Sitzung kind-1 ist erreichbar (working); nichts gestartet" in out
@@ -3432,7 +3437,7 @@ def test_auf_vorhandener_ordner_rolle_gesetzt_und_startet_ohne_laufende(auf_welt
     capsys.readouterr()
     datei = w.basis_dir / "2700" / "Auftrag.md"
     vorher = datei.read_text(encoding="utf-8")
-    assert ot.main(["auf", "2700", "--rolle", "mini"], naht=w) == 0
+    assert ot.main(["auf", "2700", "--rolle", "planer"], naht=w) == 0
     out = capsys.readouterr().out
     assert "Rolle gesetzt, Auftrag.md blieb sonst unverändert" in out and "Sitzung gestartet (neu-1)" in out
     danach = datei.read_text(encoding="utf-8")
@@ -3494,7 +3499,7 @@ def test_auf_m5_warnung_wenn_ordner_nicht_unter_basis(auf_welt, tmp_path, capsys
 
 def test_auf_titel_legt_ticket_an_und_rolle_mini(auf_welt, capsys):
     assert ot.main(["auf", "--titel", "Anderer Bau", "--ziel", "Z", "--dringlichkeit", "d2",
-                    "--rolle", "mini", "--eigenstaendig"], naht=auf_welt) == 0
+                    "--rolle", "planer", "--eigenstaendig"], naht=auf_welt) == 0
     # Vor dem Ticket nur die Lese-Aufrufe der Eltern-Bestimmung (E7.11a).
     assert next(c for c in auf_welt.log if c[0] != "orca") == ("ticket", None, "Anderer Bau", "Z", "d2")
     text = (auf_welt.basis_dir / "2701" / "Auftrag.md").read_text(encoding="utf-8")
@@ -3694,7 +3699,7 @@ def test_auf_wiederholungsbefehl_traegt_rolle_mit(auf_welt, capsys):
     """Runde 4: der ausgegebene Wiederholungsbefehl behaelt `--rolle`, sonst greift `ticket`."""
     w = auf_welt
     w.repo_fehler = True
-    assert ot.main(["auf", "--titel", "Anderer Bau", "--rolle", "mini", "--eigenstaendig"], naht=w) == 1
+    assert ot.main(["auf", "--titel", "Anderer Bau", "--rolle", "planer", "--eigenstaendig"], naht=w) == 1
     assert "auf 2701 --rolle planer`" in capsys.readouterr().err
 
 
@@ -3991,6 +3996,29 @@ def test_naht_auftrag_schreiben_echte_legacy_form(tmp_path, monkeypatch):
     assert text.startswith("# Auftrag zu Ticket #2700: Legacy Form")
     assert "## Rolle\nPlaner: Du führst dieses Ticket als Delegator" in text
     assert "## Erster Schritt" in text
+    assert "/Auftrag.md" in exclude.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("titel,mit_anlass", [("X PLAN: Y", True), ("Legacy Form", False)])
+def test_w6_naht_auftrag_schreiben_plan_titel_traegt_anlass(tmp_path, monkeypatch, titel, mit_anlass):
+    # Bestand: test_naht_auftrag_schreiben_echte_legacy_form prueft nur Rolle/Exclude,
+    # nicht den fehlenden Anlass am echten Normalweg fuer PLAN-Titel (W6 E1b).
+    n = ot.Naht()
+    monkeypatch.setattr(n.legacy, "_issue_projekt", lambda issue: None)
+    exclude = tmp_path / "info" / "exclude"
+    monkeypatch.setattr(n.legacy, "git", lambda *a, **k: SimpleNamespace(stdout=str(exclude)))
+    ordner = tmp_path / "ordner"
+    ordner.mkdir()
+    issue = {"number": 2700, "title": titel, "url": "https://x/y/2700", "body": "Zieltext"}
+    n.auftrag_schreiben(ordner, issue, "planer")
+    text = (ordner / "Auftrag.md").read_text(encoding="utf-8")
+    abschnitt = text.split("\n## Prüf-Stufe\n", 1)[1].split("\n## ", 1)[0]
+    if mit_anlass:
+        assert abschnitt.count("--anlass initiative --dateien-aus Auftrag.md") == 1
+    else:
+        assert not re.search(r"--anlass (ziel-karte|initiative|neue-faehigkeit|reparatur) --dateien-aus",
+                             abschnitt)
+    assert "## Rolle\nPlaner:" in text
     assert "/Auftrag.md" in exclude.read_text(encoding="utf-8")
 
 
@@ -8984,17 +9012,21 @@ def _auftrag_auf(tmp_path, monkeypatch, name, rolle):
 
 
 def test_t4_auf_rolle_neu_und_alt_gleiche_bytes(tmp_path, monkeypatch):
-    """T4/B2. Faengt: Alias fehlt am Schalter (`planer`/`manager` abgelehnt) oder der Alt-Wert schreibt anders."""
+    """E1e: Alt-Wert entfernt, Gegentest T4/T12: alt Exit 2, neu schreibt unveraendert."""
     planer = _auftrag_auf(tmp_path, monkeypatch, "a", "planer")
-    mini = _auftrag_auf(tmp_path, monkeypatch, "b", "mini")
     manager = _auftrag_auf(tmp_path, monkeypatch, "c", "manager")
-    chef = _auftrag_auf(tmp_path, monkeypatch, "d", "chef")
+    for wert in ("mini", "chef"):
+        with pytest.raises(SystemExit) as exc:
+            _auftrag_auf(tmp_path, monkeypatch, "alt-" + wert, wert)
+        assert exc.value.code == 2
+        assert not (tmp_path / ("alt-" + wert) / "worktrees" / "2700").exists()
     assert "## Rolle\nPlaner: Du führst dieses Ticket als Delegator" in planer
     assert "## Rolle\nManager: Du führst alle Wurzel-Tickets als Delegator" in manager
-    assert mini == planer and chef == manager and planer != manager
+    assert planer != manager
 
 
-@pytest.mark.parametrize("wert", ["xyz", "Mini", "ja"])
+# E1e: Alt-Wert entfernt, Gegentest T1/T4: echte argparse-Grenze, keine Seiteneffekte.
+@pytest.mark.parametrize("wert", ["mini", "chef", "xyz", "Mini", "ja"])
 @pytest.mark.parametrize("befehl", ["auf", "neustart"])
 def test_t5_rolle_unbekannt_exit2_nichts_angelegt(auf_welt, capsys, befehl, wert):
     """T5/B7. Faengt: ein unbekannter Rollenwert wird still durchgelassen; Exit 2 mit der Liste, kein Ordner,
@@ -9003,14 +9035,25 @@ def test_t5_rolle_unbekannt_exit2_nichts_angelegt(auf_welt, capsys, befehl, wert
         ot.main([befehl, "2700", "--rolle", wert], naht=auf_welt)
     assert exc.value.code == 2
     err = capsys.readouterr().err
-    assert "manager, planer, ticket" in err
+    assert "manager, planer, ticket" in err and "invalid choice" in err
     assert auf_welt.log == [] and auf_welt.calls == [] and auf_welt.effects == []
     assert not (auf_welt.basis_dir / "2700").exists()
 
 
+@pytest.mark.parametrize("befehl", ["auf", "neustart"])
+def test_e1e_t8_hilfe_ohne_alt_zusatz(auf_welt, capsys, befehl):
+    """T8: echte CLI-Hilfe nennt nur neue Rollen, kein veralteter Hinweis."""
+    with pytest.raises(SystemExit) as exc:
+        ot.main([befehl, "--help"], naht=auf_welt)
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "{manager,planer,ticket}" in out
+    assert "chef" not in out and "mini" not in out
+    assert auf_welt.log == [] and auf_welt.calls == [] and auf_welt.effects == []
+
+
 def test_t6_wechseldatei_alt_gelesen_neu_geschrieben(selbst_welt, monkeypatch):
-    """T6/B3/B4. Faengt: eine alte Wechsel-Datei (`"rolle": "mini"`) startet die Nachfolge mit dem Alt-Wert
-    (oder bricht mit KeyError); eine neue Datei traegt wieder den Alt-Wert statt `planer`.
+    """E1e: Alt-Wert entfernt, Gegentest T5/T12: alte Wechsel-Datei fehler, kein Start; neue traegt planer.
     Faengt nicht: einen echten Warte-Prozess (hier Fake-Naht)."""
     w = selbst_welt
     # (a) Schreibteil: `neustart --selbst` aus einer Planer-Sitzung schreibt `planer`.
@@ -9018,7 +9061,7 @@ def test_t6_wechseldatei_alt_gelesen_neu_geschrieben(selbst_welt, monkeypatch):
     assert ot.main(["neustart", w.nr, "--selbst"], naht=w) == 0
     assert ot.selbst_lesen(w.merker)["rolle"] == "planer"
     w.merker.unlink()
-    # (b) Leseteil: eine Datei mit dem Alt-Wert (von einem alten Anmelde-Prozess geschrieben) startet normal.
+    # (b) Leseteil: eine alte Datei endet laut, ohne Nachfolge.
     rollen = []
     echt = ot.sitzung_launchen
     monkeypatch.setattr(ot, "sitzung_launchen", lambda *a, **k: (rollen.append(k["rolle"]), echt(*a, **k))[1])
@@ -9028,10 +9071,12 @@ def test_t6_wechseldatei_alt_gelesen_neu_geschrieben(selbst_welt, monkeypatch):
     assert ot.selbst_lesen(w.merker)["rolle"] == "mini"
     w.pid = 202
     assert ot.main(["neustart", w.nr, "--selbst-lauf", str(w.merker), "--zeichen", daten["zeichen"]],
-                   naht=w) == 0
-    assert ot.selbst_lesen(w.merker)["zustand"] == "erledigt"
-    assert rollen == ["planer"]
-    assert ".opencode/agent/ks-steuer.md" in orca_calls(w, "agent", "launch")[0][-1]
+                   naht=w) == 1
+    danach = ot.selbst_lesen(w.merker)
+    assert danach["zustand"] == "fehler"
+    assert "mini" in danach["grund"] and "manager, planer, ticket" in danach["grund"]
+    assert rollen == []
+    assert not orca_calls(w, "agent", "launch")
 
 
 def test_t6_wechseldatei_rolle_null_ist_laut(selbst_welt, monkeypatch):
@@ -9056,7 +9101,9 @@ def test_t6_wechseldatei_rolle_null_ist_laut(selbst_welt, monkeypatch):
 WEITER = "ROLLEN-PRUEFUNG-BESTANDEN"
 
 
-@pytest.mark.parametrize("anfang, erlaubt", [("Planer:", True), ("Manager:", True), ("Ticket-Sitzung:", False)])
+# E1e: Alt-Wert entfernt, Gegentest T16: jeder Delegator-Abbruch nennt den Grund.
+@pytest.mark.parametrize("anfang, erlaubt", [("Planer:", True), ("Manager:", True), ("Ticket-Sitzung:", False),
+                                            ("Mini:", False), ("Chef:", False)])
 @pytest.mark.parametrize("befehl", ["auf", "ruhen", "neustart", "ende"])
 def test_t7_delegator_pruefung_neue_werte(tmp_path, monkeypatch, capsys, befehl, anfang, erlaubt):
     """T7. Faengt: ein Vergleich gegen den alten Wert bleibt stehen (dann scheitert der Planer/Manager an der
@@ -9082,17 +9129,21 @@ def test_t7_delegator_pruefung_neue_werte(tmp_path, monkeypatch, capsys, befehl,
         assert "nur Manager oder Planer" not in err
     else:
         assert rc == 1 and "nur Manager oder Planer" in err
+        if anfang in ("Mini:", "Chef:"):
+            assert nachzug._veraltet(w.caller) in err
+        else:
+            assert "Rollen-Zeile veraltet" not in err
 
 
-@pytest.mark.parametrize("rolle, draht", [("planer", "mini"), ("mini", "mini"), ("manager", "chef"),
-                                          ("chef", "chef"), ("ticket", "ticket")])
-def test_t10_fern_draht_traegt_alt_wert_fuer_mini_und_planer(fern_3202, rolle, draht):
-    """T10/R1. Faengt: der neue Wert geht an einen Klon in unbekannter (evtl. alter) Fassung; ein Ersatz-Befehl und
-    der echte Aufruf am Fern-Rechner (Terminal-Befehl) tragen den Alt-Wert. Faengt nicht: einen echten alten Klon."""
+# E1e: Alt-Wert entfernt, Gegentest T6/T12: kein Rueckuebersetzen am Draht.
+@pytest.mark.parametrize("rolle, draht", [("planer", "planer"), ("manager", "manager"), ("ticket", "ticket")])
+@pytest.mark.parametrize("rechner", ["razer", "mini"])
+def test_t10_fern_draht_traegt_alt_wert_fuer_mini_und_planer(fern_3202, rolle, draht, rechner):
+    """E1e T6: Ersatz und Terminal-Befehl tragen die neue Rolle. Faengt nicht: echte Klone."""
     w, spur = fern_3202
-    for rechner, klon in (("razer", RAZER_KLON_DATEN), ("mini", "D:/ks/Bau_System")):
-        assert "--ohne-start --rolle %s" % draht in ot.fern_ersatz("2700", "s", rolle, rechner, klon)
-    assert ot.main(["auf", "2700", "--rechner", "razer", "--rolle", rolle], naht=w) == 0
+    for ziel, klon in (("razer", RAZER_KLON_DATEN), ("mini", "D:/ks/Bau_System")):
+        assert "--ohne-start --rolle %s" % draht in ot.fern_ersatz("2700", "s", rolle, ziel, klon)
+    assert ot.main(["auf", "2700", "--rechner", rechner, "--rolle", rolle], naht=w) == 0
     calls = [json.loads(z) for z in spur.read_text(encoding="utf-8").splitlines()]
     create = next(c for c in calls if c[:2] == ["terminal", "create"])
     assert "'--rolle' '%s'" % draht in create[create.index("--command") + 1]

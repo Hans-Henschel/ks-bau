@@ -38,6 +38,10 @@ _HERE = Path(__file__).resolve().parent
 _REPO = _HERE.parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
+# #3392 S48: `utils` liegt im Repo-Wurzelordner, nicht in scripts/; im echten
+# Aufruf `python scripts/holdout_probe.py` steht nur scripts/ auf sys.path.
+if str(_REPO) not in sys.path:
+    sys.path.insert(0, str(_REPO))
 
 from start_hilfe import verborgen_kwargs  # noqa: E402  (Fenster-Verbot)
 import wurzeln  # noqa: E402  (der EINE Wegwerf-Ort: `_runtime/` am Wurzel-Ordner)
@@ -754,15 +758,34 @@ def _native_fuer(bau_modelle, bau_familien, hinweise):
 
 
 def _echter_bestaetiger(arbeit, native):
+    """Einzelnen Holdout-Fall bestaetigen, nicht das Bau-Audit ersetzen.
+
+    #3236: Dieser Aufrufer kennt nur Fundbericht/native, kein Audit-Ticket,
+    konkretes Bau-Modell oder Plan-Papier. native ist bloss die Auswahlfamilie
+    (_native_fuer), kein belegter Bauer. Deshalb der eigene Pruefweg
+    holdout, ausdruecklich ohne Audit-Inventar; kein erfundenes Ticket/Modell.
+    """
     def bestaetiger(fund_bericht):
         arbeit_b = Path(arbeit) / "bestaetigung"
         arbeit_b.mkdir(parents=True, exist_ok=True)
         datei = arbeit_b / ("fund_%d.md" % len(list(arbeit_b.glob("fund_*.md"))))
-        datei.write_text(fund_bericht, encoding="utf-8")
+        auftrag = ("# Holdout-Fundbestätigung\n\n"
+                   "Prüfweg: Holdout-Prüfung eines einzelnen Falls; "
+                   "kein Bau-Audit, ohne Ticket-Fund-Inventar. "
+                   "Ticket, konkretes Bau-Modell und Plan-Papier sind diesem "
+                   "Aufrufer nicht übergeben. Bestätige oder widerlege nur "
+                   "den folgenden Fall anhand seiner Belege.\n\n" + fund_bericht)
+        from utils import atomic_write_text, validate_code_write  # noqa: PLC0415
+        atomic_write_text(str(datei), auftrag, caller_hint="holdout-bestaetigung")
+        validierung = validate_code_write(str(datei))
+        if not validierung["ok"]:
+            raise RuntimeError("Holdout-Auftrag unlesbar: %s" % validierung)
+        sys.stderr.write("[holdout-probe] Holdout-Fundbestätigung: Prüf-Art holdout, "
+                         "kein Bau-Audit, ohne Ticket-Fund-Inventar.\n")
         # `--timeout 0` = keine Frist des Aufrufers (gegencheck DEFAULT_TIMEOUT 0);
         # der Lauf endet durch sein Lauf-Ende oder den Adapter-Riegel.
         argv = [sys.executable, str(_HERE / "gegencheck.py"), "--native", native,
-                "--prompt-file", str(datei), "--pruef-art", "audit",
+                "--prompt-file", str(datei), "--pruef-art", "holdout",
                 "--timeout", "0"]
         start = time.monotonic()
         cp = subprocess.run(argv, cwd=str(_REPO), capture_output=True, text=True,

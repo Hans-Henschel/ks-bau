@@ -346,4 +346,7 @@ def test_adapter_nutzt_den_wurzel_aufloeser_statt_einer_zweitkette():
     """Es darf keine zweite Vorrang-Kette im Adapter entstehen."""
     quelle = (_REPO / "scripts" / "cli_adapter.py").read_text(encoding="utf-8")
     assert "wurzeln.aufloesen(" in quelle
-    assert quelle.count("wurzeln.aufloesen(") == 1
+    # SYS-FIXDIENST-01 E2 (b), Ticket #4768: genau zwei Aufrufstellen — `cmd_run` und `_kern_waechter_ziel`
+    # (der Kern-Schalter-Wächter muss dasselbe Ziel wie `cmd_run` wählen und ruft deshalb denselben
+    # Aufloeser mit denselben Parametern; eine Zweitkette ist es nicht). Eine dritte Stelle bleibt gesperrt.
+    assert quelle.count("wurzeln.aufloesen(") == 2

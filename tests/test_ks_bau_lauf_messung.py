@@ -1578,7 +1578,9 @@ RESTZEILEN_2_3_FIXTURES = {
 
 _RESTZEILEN_2_3_C12_TEST = {
     "C3": {"tests/test_agy_hooks_e712d.py": 1},
-    "C5": {"tests/fixtures/bauplaene_testdaten/liste_w-abbau-11.txt": 7,
+    # #3392 r17: 9 statt 7 - die Liste fuehrt seit E9.4 zwei Ausfall-Akten-Pfade
+    # (t3392_...md, woertlicher Audit-Ausfall) als bewusste Reste (Kommentar in der Liste, Teil 2).
+    "C5": {"tests/fixtures/bauplaene_testdaten/liste_w-abbau-11.txt": 9,
            "tests/fixtures/worker_deadcode/dead.txt": 2},
     "SH": {"tests/_ort_hilfe.py": 1,
            "tests/fixtures/ci_testweg/run42498213290_jobs.json": 1,
@@ -1732,7 +1734,10 @@ RESTZEILEN_2_4_DX = {
 TEILBAUM_2_4_KR = _teilbaum_dateien("2.4-K", "2.4-R1", "2.4-R2", "2.4-R3", "2.4-R4")
 
 # Begruendung (V7), Restzeilen je Datei: (S) Schutzpfad auf festen Ort, der Hook `.claude/settings.json`
-# schuetzt genau ihn: `AGENTS.md` (Schluessel-Datei und Hauptordner, 2), Wegweiser `bei-werkzeug-shell-und-git-nutzung`
+# schuetzt genau ihn: `AGENTS.md` (Hauptordner, 1; das Schluessel-Datei-Literal config.txt (Schutzpfad K4)
+# entfiel mit Ticket #4936 — Datei laut Hans (2026-12-18) laengst geloescht, der Schutz bleibt in
+# `scripts/hooks/deny_policy.json` (schluessel-orte), dessen Sync `test_generate_deny_policy.sh` prueft),
+# Wegweiser `bei-werkzeug-shell-und-git-nutzung`
 # (Writers-Room-Ordner, 1), `feedback_hauptordner_nie_handedit.md` (Kern-Regel und Herkunfts-/Abloese-Zeilen, 12).
 # Die gekuerzte Beschreibung (O3, #4093) traegt keinen Pfad-Literal mehr, auch nicht im Wegweiser.
 # `reference_ks_enforcement_surface` (Sperrliste, 1), `regel_session_start_ende_
@@ -1745,7 +1750,7 @@ TEILBAUM_2_4_KR = _teilbaum_dateien("2.4-K", "2.4-R1", "2.4-R2", "2.4-R3", "2.4-
 RESTZEILEN_2_4_KR = {
     "C3": {
         ".opencode/agent/ks-code-auditor.md": 2,
-        "AGENTS.md": 2,
+        "AGENTS.md": 1,
         "agents/_subagent_briefing_reminder.md": 1,
         "regeln/_wegweiser/bei-werkzeug-shell-und-git-nutzung.md": 1,
         "regeln/bei-orientierung-im-projekt-setup-strategie-hintergrund/project_kalter_stern_setup.md": 4,
@@ -1771,11 +1776,13 @@ def test_zaehler_teilbaum_2_4_kr_nur_ausgewiesene_restzeilen():
         if treffer:
             funde[name] = treffer
     assert funde == RESTZEILEN_2_4_KR
-    # Die Zahl allein genuegt nicht: der Kern-Schutzpfad und der Pfad-Formen-Hinweis bleiben woertlich stehen.
-    # (Die Zeichenketten werden zusammengesetzt, sonst traefe die Messlatte ihren eigenen Test.)
+    # Die Zahl allein genuegt nicht: der Pfad-Formen-Hinweis bleibt woertlich stehen.
+    # (Die Zeichenkette wird zusammengesetzt, sonst traefe die Messlatte ihren eigenen Test.)
+    # V7-Abweichung: das fruehere Literal-Assert auf config.txt (Schutzpfad K4) im Kern entfaellt mit Ticket #4936
+    # (Datei laut Hans (2026-12-18) laengst geloescht; der Schutz liegt in deny_policy.json/settings.json und
+    # wird von test_generate_deny_policy.sh gesichert, nicht mehr durch Kern-Prosa).
     kern = (wurzel / "AGENTS.md").read_text(encoding="utf-8")
     laufwerk = "G" + ":"
-    assert f"`{laufwerk}/config.txt`" in kern
     assert f"`{laufwerk}/00_AI_Projekte/01_Bau_System/Bau_System` nie mit der Hand" in kern
 
 

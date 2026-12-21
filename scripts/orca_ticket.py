@@ -51,7 +51,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from sitzung_rolle import ROLLEN, ROLLEN_DELEGATOR, rolle_draht, rolle_normalisieren, rolle_normalisieren_schalter
+from sitzung_rolle import ROLLEN, ROLLEN_DELEGATOR, rolle_normalisieren
 from start_hilfe import verborgen_kwargs
 from runner_namen import lade_rechner
 
@@ -372,6 +372,9 @@ class Naht:
     def rolle(self, cwd):
         return self.nachzug._rolle(cwd)
 
+    def rolle_veraltet(self, cwd):
+        return self.nachzug._veraltet(cwd)
+
     @staticmethod
     def halter_messen(pfad):
         """GL-39 N1, nur lesend: wer haelt den Ordner? V3 = Prozesse mit cwd/exe/cmdline unter dem Pfad plus
@@ -554,12 +557,18 @@ class Naht:
         """Lesender Vorab-Plan unter derselben gh-Bindung wie protokoll."""
         try:
             with self.gebunden():
-                offen, grund = self.tafel.offene_zeilen(nr)
+                entscheid = entscheid or self.tafel.entscheid_lesen(standard=True)
+                if entscheid.get("abschluss_stellung") == "semi":
+                    wert = entscheid.get("protokolle")
+                    if not wert or not wert.startswith("weiter:"):
+                        raise ValueError("abschluss semi: --protokolle weiter:<Z> erforderlich; nichts geaendert")
+                    self.tafel._ziel_pruefen(nr, wert.split(":")[1])
+                offen, grund = self.tafel.offene_zeilen(nr, self.tafel.ARTEN_ALLE)
                 if offen is None:
                     raise Abbruch("Handgriffe nicht lesbar: " + str(grund))
                 if not offen:
-                    return None
-                self.tafel.entscheide_pruefen(nr, offen, entscheid)
+                    return entscheid if entscheid.get("protokolle") is not None else None
+                self.tafel.entscheide_pruefen(nr, offen, entscheid, arten=self.tafel.ARTEN_ALLE)
             return entscheid
         except (ValueError, RuntimeError) as exc:
             raise Abbruch(str(exc)) from exc
@@ -567,7 +576,7 @@ class Naht:
     def handgriffe_wirken(self, nr, plan):
         try:
             with self.gebunden():
-                return self.tafel.handgriffe_erledigen(nr, plan)
+                return self.tafel.handgriffe_erledigen(nr, plan, arten=self.tafel.ARTEN_ALLE)
         except (ValueError, RuntimeError, Abbruch) as exc:
             raise Abbruch("Handgriffe teilweise erledigt; erneut versuchen: " + str(exc)) from exc
 
@@ -2233,17 +2242,29 @@ def _verworfen_marken(kommentare, nr):
             if (m := re.fullmatch(muster, k["body"].split("\n", 1)[0].rstrip("\r")))]
 
 
-def handgriffe_vorab(naht, nr, entscheid=None):
+def handgriffe_vorab(naht, nr, entscheid=None, stellung=None):
+    if stellung == "semi":
+        import halte_tafel
+        entscheid = {**(entscheid or halte_tafel.entscheid_lesen(standard=True)),
+                      "abschluss_stellung": stellung}
     return naht.handgriffe_offen(nr, entscheid)
 
 
-def handgriffe_wirken(naht, nr, plan):
-    if plan is not None:
-        for kid, zustand, link in naht.handgriffe_wirken(nr, plan):
-            print("#%s Handgriff Zeile %s: %s %s" % (nr, kid, zustand, link or ""))
+def handgriffe_wirken(naht, nr, plan, erzwingen=False):
+    if plan is not None or erzwingen:
+        import halte_tafel
+        plan = plan or halte_tafel.entscheid_lesen(standard=True)
+        ergebnisse = naht.handgriffe_wirken(nr, plan)
+        for kid, zustand, link in ergebnisse:
+            print("#%s Zeile %s: %s %s" % (nr, kid, zustand, link or ""))
+        if ergebnisse:
+            print("#%s: %s Zeilen mitgeschlossen, %s weitergereicht" %
+                  (nr, sum(z == "mitgeschlossen" for _, z, _ in ergebnisse),
+                   sum(z.startswith("weitergereicht") for _, z, _ in ergebnisse)))
 
 
-def verworfen_ablegen(naht, nr, zweige, wort, tor, *, remote_only=False, handgriff_plan=None):
+def verworfen_ablegen(naht, nr, zweige, wort, tor, *, remote_only=False, handgriff_plan=None,
+                      stellung="an", herkunft=""):
     """Alle Sicherungen vor genau einem Verweis/Schliessen, beide wiederholbar."""
     if remote_only:
         sicherungen = []
@@ -2264,7 +2285,14 @@ def verworfen_ablegen(naht, nr, zweige, wort, tor, *, remote_only=False, handgri
         return [], False
     paare = {f"{s.zweig}@{s.sha}" for s in sicherungen}
     try:
-        handgriffe_wirken(naht, nr, handgriff_plan)
+        zustand = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
+        if zustand not in ("OPEN", "CLOSED"):
+            raise Abbruch(f"Ticket-Zustand unlesbar: {zustand}")
+        geschlossen = zustand == "OPEN"
+        if geschlossen:
+            if stellung in ("semi", "aus"):
+                naht.protokoll(nr, stellung, herkunft)
+            handgriffe_wirken(naht, nr, handgriff_plan, erzwingen=stellung in ("semi", "aus"))
         kommentare = _verworfen_kommentare(naht, nr)
         if not any(paare <= m for m in _verworfen_marken(kommentare, nr)):
             text = f"<!-- ks-verworfen #{nr} {' '.join(sorted(paare))} -->\n"
@@ -2275,10 +2303,6 @@ def verworfen_ablegen(naht, nr, zweige, wort, tor, *, remote_only=False, handgri
                          f"Wiederherstellung: git fetch origin {s.zweig}\n"
                          f"git worktree add <ordner> -b {s.zweig} origin/{s.zweig}\n")
             naht.gh("issue", "comment", nr, "--body", text)
-        zustand = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
-        if zustand not in ("OPEN", "CLOSED"):
-            raise Abbruch(f"Ticket-Zustand unlesbar: {zustand}")
-        geschlossen = zustand == "OPEN"
         if geschlossen:
             naht.gh("issue", "close", nr, "--reason", "not planned")
         nach = json.loads(naht.gh("issue", "view", nr, "--json", "state,stateReason"))
@@ -2383,9 +2407,11 @@ def _verworfen_ohne_ordner(naht, nr, wort, *, ziel=None, handgriffe=None):
         pruefziel = Ziel(Path(eintrag["path"]) if eintrag else None,
                          zweige[0][0] if zweige else f"ticket/{nr}-ordnerlos")
     tor = verworfen_vorpruefung(naht, pruefziel, nr, daten=daten)
-    handgriff_plan = handgriffe_vorab(naht, nr, handgriffe) if zustand == "OPEN" else None
+    st, herkunft = naht.stellung(nr)
+    handgriff_plan = handgriffe_vorab(naht, nr, handgriffe, st) if zustand == "OPEN" else None
     sicherungen, geschlossen = verworfen_ablegen(naht, nr, zweige, wort, tor,
-                                                 remote_only=not zweige, handgriff_plan=handgriff_plan)
+                                                 remote_only=not zweige, handgriff_plan=handgriff_plan,
+                                                 stellung=st, herkunft=herkunft)
     if not sicherungen and not fortsetzung:
         raise Abbruch("kein Zweig, kein Ordner: nichts zu sichern; --verworfen schliesst nicht blind")
     if not sicherungen and not zweige and eintrag is None:
@@ -2426,9 +2452,10 @@ def verwerfen(naht, ziel, wort, repo_wurzeln, handgriffe=None):
     tor = verworfen_vorpruefung(naht, ziel, ziel.nr)
     ign, teil = ordner_sauber_pruefen(naht, ziel)
     zweige = _ticket_zweige(naht, ziel.nr)
-    handgriff_plan = handgriffe_vorab(naht, ziel.nr, handgriffe) if b.zustand == "OPEN" else None
+    handgriff_plan = handgriffe_vorab(naht, ziel.nr, handgriffe, b.stellung) if b.zustand == "OPEN" else None
     sicherungen, geschlossen = verworfen_ablegen(naht, ziel.nr, zweige, wort, tor,
-                                                handgriff_plan=handgriff_plan)
+                                                handgriff_plan=handgriff_plan,
+                                                stellung=b.stellung, herkunft=b.herkunft)
     if not sicherungen:
         raise Abbruch("Sicherung nicht belegt; nichts geraeumt")
     kopf = next(s.sha for s in sicherungen if s.zweig == ziel.zweig)
@@ -2687,7 +2714,8 @@ def ruhen(naht, args):
     bleibt unberuehrt (es schliesst das Ticket). Derselbe Befehl setzt eine halbe Raeumung fort."""
     nr, wort = str(args.ticket), args.hans_wort
     if naht.rolle(Path.cwd()) not in ROLLEN_DELEGATOR:                              # P1
-        raise Abbruch("nur Manager oder Planer")
+        hinweis = naht.rolle_veraltet(Path.cwd())
+        raise Abbruch("nur Manager oder Planer" + ("\n" + hinweis if hinweis else ""))
     ziele = [z for z in worktrees(naht) if z.nr == nr]                              # P2
     if len(ziele) > 1:
         raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
@@ -3011,6 +3039,10 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
     nr, pfad = b.ziel.nr, b.ziel.pfad
     if sammel and b.zustand != "CLOSED":
         return offen_uebersprungen(nr)
+    # Bereits CLOSED: ohne Weitergabeziel bleibt die neue semi-Zeile fuer Hans offen.
+    # Das bisherige Nachzug-/Sammel-Raeumen wird dadurch nicht gesperrt (Router Runde 5).
+    semi_wartet = (b.zustand == "CLOSED" and b.stellung == "semi"
+                   and not ((handgriffe or {}).get("protokolle") or "").startswith("weiter:"))
     if b.zustand != "CLOSED":
         frei, grund = praxis_freigabe(naht, nr, zwei_ordner=b.ziel.repo is not None)
         if not frei:
@@ -3049,7 +3081,10 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
         if not sammel:
             text += "; erst fertig werden lassen, dann `ende` erneut"
         raise KindArbeitet(text)
-    handgriff_plan = handgriffe_vorab(naht, nr, handgriffe) if b.zustand != "CLOSED" and not sammel else None
+    handgriff_plan = (handgriffe_vorab(naht, nr, handgriffe, b.stellung)
+                     if not semi_wartet and ((b.zustand != "CLOSED" and not sammel)
+                                             or b.stellung in ("semi", "aus"))
+                     else None)
     if b.urteil == VERKNUEPFUNG_URTEIL:
         # GL-39 N6: einzige Stelle, die `<ordner>/.git` schreibt. Nur wenn die folgende Loeschung freigegeben waere
         # (dieselbe `loeschfreigabe`, keine neue Freigabe); das Schreiben ist rueckholbar und loescht nichts.
@@ -3072,7 +3107,7 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
         if nach.urteil not in ("raeumbar", UNBEKANNT_BLEIBT, REST_URTEIL):
             raise Abbruch(ergebnis(nr, "zu", "noch da", "noch da", "noch da", len(b.ignoriert),
                                    f"Verknüpfung hergestellt, danach: {urteil_text(nach)}; nichts geloescht"))
-        fertig = beenden(naht, nach, wort, sammel=sammel)
+        fertig = beenden(naht, nach, wort, sammel=sammel, handgriffe=handgriffe)
         if b.rest_zusatz and isinstance(fertig, str):
             fertig += f" · {b.rest_zusatz}"
         return fertig
@@ -3100,7 +3135,7 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
         if nach.urteil not in ("raeumbar", UNBEKANNT_BLEIBT):
             raise Abbruch(ergebnis(nr, "zu", "noch da", "noch da", "noch da", len(b.ignoriert),
                                    f"Rest-Zustand nach Wiederherstellung: {urteil_text(nach)}; nichts geloescht"))
-        fertig = beenden(naht, nach, wort, sammel=sammel)
+        fertig = beenden(naht, nach, wort, sammel=sammel, handgriffe=handgriffe)
         if b.rest_zusatz and isinstance(fertig, str):
             fertig += f" · {b.rest_zusatz}"
         return fertig
@@ -3146,9 +3181,12 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
     try:
         if b.stellung in ("semi", "aus"):
             naht.protokoll(nr, b.stellung, b.herkunft)
+        if semi_wartet:
+            print(f"semi-Zeile an #{nr} wartet auf Abhaken")
+        else:
+            handgriffe_wirken(naht, nr, handgriff_plan, erzwingen=b.stellung in ("semi", "aus"))
         if zustand != "zu":
             beleg = wort if wort else f"Halte-Tafel abschluss={b.stellung} ({b.herkunft})"
-            handgriffe_wirken(naht, nr, handgriff_plan)
             zustand = "unklar (Schliessen angefordert)"
             naht.gh("issue", "close", nr, "--comment", beleg)
             zustand = "zu"
@@ -3297,7 +3335,7 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
         return "; ".join(filter(None, (
             f"#{nr}: kein registrierter Ticket-Worktree{ort_text}; Ticket OPEN; nur geprueft", tor, hinweis)))
     warnung = ""
-    handgriff_plan = handgriffe_vorab(naht, nr, handgriffe) if not lesend and zustand == "OPEN" else None
+    handgriff_plan = handgriffe_vorab(naht, nr, handgriffe, st) if not lesend and zustand == "OPEN" else None
     if not lesend:
         if klon_zweige:
             naht.git("fetch", "origin", cwd=klon)
@@ -3316,7 +3354,7 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
             if st in ("semi", "aus"):
                 naht.protokoll(nr, st, herkunft)
             beleg = wort if wort else f"Halte-Tafel abschluss={st} ({herkunft})"
-            handgriffe_wirken(naht, nr, handgriff_plan)
+            handgriffe_wirken(naht, nr, handgriff_plan, erzwingen=st in ("semi", "aus"))
             naht.gh("issue", "close", nr, "--comment", beleg)
         for zweig in zweige:
             restzweig_entfernen(naht, zweig)
@@ -4354,7 +4392,7 @@ def sitzung_starten(naht, *, modell=None, **parameter):
         raise
 
 
-def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None):
+def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None):
     """Laeuft im Ziel-Klon: dieselben Git-/Datei-/Werkstueck-Sicherungen wie lokal.
 
     Am Ziel lokal, deshalb ohne --environment. Die Funktion wird als Quelltext
@@ -4392,7 +4430,7 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None):
         if len(ziele) > 1:
             raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
         if not ziele:
-            return ohne_ordner_beenden(naht, nr, wort, lesend, ort=ort)
+            return ohne_ordner_beenden(naht, nr, wort, lesend, ort=ort, handgriffe=handgriffe)
         orca_eintraege(naht, lokaler_pfad=ziele[0].pfad)
         # Mit Ordner bleibt auch die Sitzungslesung an dessen lokalen Beleg gebunden.
         start_agenten(naht, naht.orca("agent", "list"), "nichts geschlossen oder geraeumt",
@@ -4416,12 +4454,12 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None):
             return f"{ziel.pfad}: {urteil_text(b)} · Ticket {b.zustand}{ursache_text(b)}; nur geprueft"
         if b.urteil not in ("raeumbar", UNBEKANNT_BLEIBT, REST_URTEIL, VERKNUEPFUNG_URTEIL):
             raise Abbruch(f"{ziel.pfad}: {b.urteil}{ursache_text(b)}; nichts geschlossen oder geraeumt")
-        return beenden(naht, b, wort)
+        return beenden(naht, b, wort, handgriffe=handgriffe)
     finally:
         naht.orca = original
 
 
-def fern_beenden(naht, args):
+def fern_beenden(naht, args, handgriffe=None):
     """Expliziter Fernweg; Terminal-Schema und Lebenszeichen wie bei fern_starten.
 
     Wert: FERN_LESEPAUSE_S=0.5 s, Quelle: bestehender #3202-Fernweg; Konsequenz:
@@ -4492,7 +4530,7 @@ try:
                                      + inspect.getsource(fern_beenden_vor_ort)) + ")\n"
                 + "    _ks_pfade.update(_ks_ticket_pfade())\n"
                 + "    ergebnis = fern_beenden_vor_ort(Naht(), " + repr(nr) + ", "
-                + repr(args.hans_wort) + ", " + repr(args.pruefen) + ", " + repr(ort) + ")\n"
+                + repr(args.hans_wort) + ", " + repr(args.pruefen) + ", " + repr(ort) + ", " + repr(handgriffe) + ")\n"
                 + "    print('KS_ENDE_RESULT ' + json.dumps(ergebnis, ensure_ascii=True))\n"
                 + '''except BaseException as exc:
     print('KS_ENDE_FEHLER ' + json.dumps(type(exc).__name__ + ': ' + str(exc), ensure_ascii=True))
@@ -4741,7 +4779,8 @@ def fern_ersatz(nr, sitzung, rolle=None, rechner=None, klon=None, starter_ticket
     if not rechner or not klon:
         raise ValueError("fern_ersatz braucht Rechner und Klon des Ziel-Aufrufs")
     daten = lade_rechner()
-    rollen_arg = f" --rolle {rolle_draht(rolle)}" if rolle else ""
+    # E1e: Rollenwert am Draht unveraendert; ein veralteter Klon scheitert laut.
+    rollen_arg = f" --rolle {rolle}" if rolle else ""
     ticket_arg = f" --starter-ticket {starter_ticket}" if starter_ticket else ""
     danach = f"danach `orca agent launch --environment {rechner} --surface chat ...` von Hand"
     if rechner in daten and "fern_zugang" in daten[rechner]:
@@ -4873,7 +4912,7 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
 
     argumente = ["auf", args.nr, "--starter", starter, "--ohne-start"]
     if args.rolle:
-        argumente += ["--rolle", rolle_draht(args.rolle)]       # Systemgrenze, Alt-Wert (E1d, R1)
+        argumente += ["--rolle", args.rolle]
     if starter_ticket is not None:
         argumente += ["--starter-ticket", str(starter_ticket)]
     befehl = ("& { $ksExit = 1; try { "
@@ -5100,7 +5139,8 @@ def starten(naht, args):
         if not sitzung:
             raise Abbruch(f"{SESSION_VAR} fehlt: der Start laeuft nur aus einer Orca-Planer-Sitzung; nichts geaendert")
         if naht.rolle(Path.cwd()) not in ROLLEN_DELEGATOR:
-            raise Abbruch("nur Manager oder Planer")
+            hinweis = naht.rolle_veraltet(Path.cwd())
+            raise Abbruch("nur Manager oder Planer" + ("\n" + hinweis if hinweis else ""))
     # E7.12-0: das gewuenschte Werkzeug gegen die installierten pruefen, VOR jeder Aenderung -
     # ein Weg fuer alle Werte, auch fuer die Vorgabe `claude` (kein stiller Rueckfall).
     werkzeug = args.agent
@@ -5727,7 +5767,8 @@ def neustart(naht, args):
             raise Abbruch(f"{SESSION_VAR} fehlt: der Neustart laeuft nur aus einer Orca-Planer-Sitzung; "
                           "nichts geaendert")
         if naht.rolle(Path.cwd()) not in ROLLEN_DELEGATOR:
-            raise Abbruch("nur Manager oder Planer")
+            hinweis = naht.rolle_veraltet(Path.cwd())
+            raise Abbruch("nur Manager oder Planer" + ("\n" + hinweis if hinweis else ""))
     if args.pruefen:
         plan = None
         try:
@@ -6101,7 +6142,7 @@ def selbst_warten(naht, pfad, zeichen):
                 return 1
             if not plan["startbar"]:
                 raise Abbruch("; ".join(plan["fehler"]), code=plan["fehler_codes"][0])
-            # Einlese-Grenze Wechsel-Datei (E1d): eine alte Datei traegt noch chef/mini; unlesbar -> ValueError
+            # Einlese-Grenze Wechsel-Datei (E1e): alter oder unbekannter Wert -> ValueError
             # -> bestehender Fehlerweg (laut, Nachfolge nicht gestartet).
             # `null` ist keine gueltige Rolle der Datei (die Anmeldung schreibt immer einen Wert): laut, nie "ticket".
             if daten["rolle"] is None:
@@ -6480,9 +6521,8 @@ def main(argv=None, *, naht=None):
     auf.add_argument("--trotz", metavar="<nr>[,<nr>...]",
                      help="alle gezeigten Treffer-Tickets nennen, die uebergangen werden (nur mit "
                           "--eltern/--eigenstaendig)")
-    auf.add_argument("--rolle", type=rolle_normalisieren_schalter, choices=ROLLEN,
-                     help="Rolle des Ordners (Vorgabe: ticket; Manager startet Planer mit --rolle planer; "
-                          "alt: chef, mini — weiter angenommen)")
+    auf.add_argument("--rolle", choices=ROLLEN,
+                     help="Rolle des Ordners (Vorgabe: ticket; Manager startet Planer mit --rolle planer)")
     auf.add_argument("--rechner", help="Orca-Umgebung fuer die Fern-Sitzung als Chat (z.B. razer)")
     auf.add_argument("--starter", help="Fern-Starter orca_session_id:<id>, nur mit --ohne-start")
     auf.add_argument("--starter-ticket", dest="starter_ticket", metavar="<nr>",
@@ -6508,6 +6548,8 @@ def main(argv=None, *, naht=None):
     ende.add_argument("--handgriffe", help="mit oder weiter:<Z> fuer alle offenen Handgriffe")
     ende.add_argument("--handgriff", action="append", default=[], help="K=mit|weiter:<Z>, wiederholbar")
     ende.add_argument("--handgriffe-grund", default="", help="Grund beim Mitschliessen")
+    ende.add_argument("--protokolle", help="mit (nur aus) oder weiter:<Z> (semi)")
+    ende.add_argument("--protokoll", action="append", default=[], help="K=mit|weiter:<Z>, wiederholbar")
     ende.add_argument("--sammel-wort", help="raeumt nur bereits geschlossene, gelandete, saubere Listeneintraege; "
                       "aus mit unbekannten Dateien bleibt ohne Einzelwort stehen")
     ende.add_argument("--tickets", help="freigegebene Nummern aus der Vorschau, kommagetrennt")
@@ -6524,9 +6566,8 @@ def main(argv=None, *, naht=None):
     neustart_parser = sub.add_parser(
         "neustart", help="ruhenden Chat markieren und im selben Ordner frisch starten (E7.11h)")
     neustart_parser.add_argument("nr", help="Ticket-Nummer")
-    neustart_parser.add_argument("--rolle", type=rolle_normalisieren_schalter, choices=ROLLEN,
-                                 help="Rolle des Ordners (Vorgabe: ticket; wie bei auf; "
-                                      "alt: chef, mini — weiter angenommen)")
+    neustart_parser.add_argument("--rolle", choices=ROLLEN,
+                                 help="Rolle des Ordners (Vorgabe: ticket; wie bei auf)")
     neustart_parser.add_argument("--agent", default=None,
                                  help="Werkzeug der neuen Sitzung (Vorgabe: das Feld `agent` des "
                                       "alten Chats); die erlaubten Werte liest der Lauf aus "
@@ -6675,14 +6716,17 @@ def main(argv=None, *, naht=None):
             print("ABBRUCH: " + str(exc), file=sys.stderr)
             return 1
     handgriff_entscheid = None
-    if args.handgriffe is not None or args.handgriff or args.handgriffe_grund:
+    if (args.handgriffe is not None or args.handgriff or args.handgriffe_grund
+            or args.protokolle is not None or args.protokoll):
         if (args.ticket is None or args.alle_pruefen or args.sammel_wort is not None
-                or args.tickets is not None or args.pruefen or args.rechner is not None):
-            parser.error("Handgriff-Schalter nur mit --ticket, nicht mit Sammel-/Pruef-/Fern-Weg; "
-                         "fuer --rechner vorher halte_tafel.py handgriffe-erledigen")
+                or args.tickets is not None or args.pruefen):
+            parser.error("Handgriff-/Protokoll-Schalter nur mit --ticket, nicht mit Sammel-/Pruef-Weg")
+    if args.ticket is not None:
         import halte_tafel
         try:
-            handgriff_entscheid = halte_tafel.entscheid_lesen(args.handgriffe, args.handgriff, args.handgriffe_grund)
+            handgriff_entscheid = halte_tafel.entscheid_lesen(
+                args.handgriffe, [*args.handgriff, *args.protokoll], args.handgriffe_grund,
+                protokolle=args.protokolle, standard=True)
         except ValueError as exc:
             parser.error(str(exc))
     if args.verworfen:
@@ -6717,9 +6761,10 @@ def main(argv=None, *, naht=None):
     try:
         n = Naht() if naht is None else naht
         if n.rolle(Path.cwd()) not in ROLLEN_DELEGATOR:
-            raise Abbruch("nur Manager oder Planer")
+            hinweis = n.rolle_veraltet(Path.cwd())
+            raise Abbruch("nur Manager oder Planer" + ("\n" + hinweis if hinweis else ""))
         if args.rechner is not None:
-            print(fern_beenden(n, args))
+            print(fern_beenden(n, args, handgriffe=handgriff_entscheid))
             return 0
         ziele = worktrees(n)
         wort = args.sammel_wort if args.alle_pruefen else args.hans_wort

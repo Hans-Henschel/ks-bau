@@ -1923,7 +1923,12 @@ def test_ba1_h_ohne_beide_angaben_byte_gleich_und_keine_datei():
     assert lauf["ohne_felder"] == lauf["felder_none"], lauf
     assert lauf["ohne_felder"][0] == 0, lauf
     assert "Ausschluss" not in lauf["ohne_felder"][3], lauf
-    assert "HINWEIS" not in lauf["ohne_felder"][3], lauf
+    # SYS-FIXDIENST-01 (#4768): das Ziel dieses Tests ist ein Ordner ohne Repository, der Kern-Wächter meldet
+    # dort genau seine eine Auslassungs-Zeile (M3). Gemeint ist hier der Hinweis zu den beiden Schaltern;
+    # nur diese eine bekannte Zeile wird ausgenommen, jeder andere HINWEIS faellt weiter auf.
+    stderr_ohne_waechter = lauf["ohne_felder"][3].replace(
+        "HINWEIS (Kern-Wächter): ausgelassen — kein Repository\n", "")
+    assert "HINWEIS" not in stderr_ohne_waechter, lauf
 
 
 def test_ba1_i_fehlformen_geben_exit_2_ueber_main():

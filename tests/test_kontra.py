@@ -232,7 +232,10 @@ def test_run_erbt_stderr_statt_zu_puffern(monkeypatch, tmp_path):
     gesehen_kwargs = []
 
     def fake_run(befehl, **kwargs):
-        gesehen_kwargs.append(kwargs)
+        # B2-Regressionslauf: Docwacht liest vorher git-Metadaten. Dieser Test
+        # sichert die Puls-Durchreichung des Motors, nicht git capture_output.
+        if any(Path(str(arg)).name == "gegencheck.py" for arg in befehl):
+            gesehen_kwargs.append(kwargs)
         return _FakeErgebnis()
 
     monkeypatch.setattr(kontra.subprocess, "run", fake_run)
@@ -254,7 +257,7 @@ def test_run_erbt_stderr_statt_zu_puffern(monkeypatch, tmp_path):
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
         rc = kontra.run(args)
     assert rc == 0
-    assert gesehen_kwargs, "subprocess.run wurde nicht gerufen"
+    assert len(gesehen_kwargs) == 1, "gegencheck.py muss genau einmal laufen"
     kwargs = gesehen_kwargs[0]
     assert kwargs.get("capture_output") is not True, kwargs
     assert kwargs.get("stderr") is None, kwargs
@@ -470,6 +473,43 @@ def test_treue_f3_reale_abnahmeform_kernziele_und_laute_grenze(monkeypatch, tmp_
         code, cmds, report, err, _prompt = _treue_lauf(monkeypatch, tmp_path, ["keins", plan])
         assert code == 1 and cmds == [] and report is None
         assert erwartet in err
+
+
+def _bot_treue_welt(tmp_path, monkeypatch, stand="an", mit_beleg=True):
+    import vertretung_schalter as vs
+    url = "https://github.com/Hans-Henschel/kalter-stern/issues/4979#issuecomment-900001"
+    text = ("## Ziel-Karte\n\n**Vom Review-Bot abgenommen am 2026-12-20** · Beleg " + url
+            + "\n\n- **Z1 — Test:** Zusage.\n\n## Ende\n")
+    gate = kontra._gate_vorflug()
+    block = gate._ziel_karte_block(text)
+    monkeypatch.setenv("KS_FREIGABE_WURZEL", str(tmp_path))
+    (tmp_path / "vertretung.json").write_text(json.dumps({"version": 1, "verlauf": [
+        {"zeit": "2026-12-20T09:00:00Z", "stand": stand},
+        {"zeit": "2026-12-20T11:00:00Z", "stand": "aus" if stand == "an" else "an"}]}), encoding="utf-8")
+    (tmp_path / "abnahmen").mkdir()
+    if mit_beleg:
+        (tmp_path / "abnahmen/4979-test.json").write_text(json.dumps({"version": 1,
+            "antrag_id": "4979-test", "ticket": 4979, "zeit": "2026-12-20T10:00:00Z",
+            "kommentar_url": url, "karte_sha12": vs.karte_sha12(block)}), encoding="utf-8")
+    monkeypatch.setattr(vs, "oeffne_standard", lambda p: vs.OffeneDatei(p.read_bytes(), vs.BOT_KONTO, False, 1))
+    return text, block
+
+
+def test_treue_bot_abnahme_gilt_bei_an_zur_entstehung(tmp_path, monkeypatch):
+    text, block = _bot_treue_welt(tmp_path, monkeypatch)
+    assert kontra.treue_ersatzgrundlage(text) == block.strip() + "\n"
+
+
+def test_treue_bot_abnahme_bei_aus_zur_entstehung_gilt_nicht(tmp_path, monkeypatch):
+    text, _ = _bot_treue_welt(tmp_path, monkeypatch, stand="aus")
+    with pytest.raises(kontra.KontraFehler, match="nicht von Hans abgenommen"):
+        kontra.treue_ersatzgrundlage(text)
+
+
+def test_treue_bot_zeile_ohne_beleg_gilt_nicht(tmp_path, monkeypatch):
+    text, _ = _bot_treue_welt(tmp_path, monkeypatch, mit_beleg=False)
+    with pytest.raises(kontra.KontraFehler, match="nicht von Hans abgenommen"):
+        kontra.treue_ersatzgrundlage(text)
 
 
 def test_treue_nur_bauplan_bricht_ab(monkeypatch, tmp_path):

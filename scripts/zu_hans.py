@@ -5,6 +5,10 @@
   python scripts/zu_hans.py --zaehlen [--seit ISO] [--bericht DATEI] [--korrektur faelle.jsonl]
                                                   Zaehlung aus dem Kommentar-Verlauf: nur lesen, schreibt
                                                   hoechstens die Ablage
+  python scripts/zu_hans.py --stunden [--seit ISO] [--bericht DATEI.jsonl]
+                                                  Wartestunden je ISO-Woche (Europe/Berlin) und Grund
+                                                  (zielkarte|admin|sonst) als JSONL: nur lesen, schreibt
+                                                  hoechstens die Ablage
 
 Der Tageslauf (`taeglich`, gerufen von `ticket_sitzung._zu_hans_abgleich`) haengt hoechstens einmal je 24 h eine
 Zaehlzeile an `<Hauptordner>/einordnung_protokoll.jsonl`. Setzt keine Marke, schreibt keinen Kommentar, kein
@@ -107,6 +111,8 @@ VERSCHACHTELT_GRENZE = 100
 # Genauigkeitsmessung: der Verlauf macht die Zaehlung abstandsunabhaengig) | Folge: hoechstens 1 Lauf je Tag.
 PAUSE_STUNDEN = 24
 AUSFALL_STUNDEN = 48
+# #5140: Die Ausfall-Meldung bleibt laut, kommt aber erst nach der Zaehlung: scheitert sie, die alte Warnung;
+# gelingt sie nach einer Luecke > 48 h, eine Warnung "nachgeholt" (mit letztem Fehlversuch), nur bei geschriebener Zeile.
 
 QUERY = """
 query($owner: String!, $name: String!, $since: DateTime!, $endCursor: String) {
@@ -245,6 +251,20 @@ def zaehlen(seit=None, jetzt=None, korrektur=None, gh_fn=None, start_halte=None)
     return zz.zaehle(tickets, start_halte=start, seit=seit, mess_ende=jetzt, korrektur=kor)
 
 
+def stunden(seit=None, jetzt=None, gh_fn=None, start_halte=None):
+    """Wartestunden je ISO-Woche (Europe/Berlin) und Grund (nur lesen). -> Ergebnis von `zz.stunden_je_woche` mit
+    Fenstergrenzen und Halt-Zahl: {"zeilen", "seit", "mess_ende", "halte"}. Wirft NichtMessbar (Lesen)."""
+    seit = seit or zz.MESSBEGINN
+    try:
+        start = start_halte if start_halte is not None else lies_start_halte()
+    except (OSError, ValueError) as exc:
+        raise NichtMessbar(NICHT_MESSBAR + "Start-Halte nicht lesbar: %s" % exc)
+    tickets = lies_verlauf(seit, gh_fn=gh_fn)
+    erg = zz.zaehle(tickets, start_halte=start, seit=seit, mess_ende=jetzt)
+    return {"zeilen": zz.stunden_je_woche(erg["halte"], jetzt=erg["mess_ende"]),
+            "seit": erg["seit"], "mess_ende": erg["mess_ende"], "halte": erg["N"]}
+
+
 def zaehl_zeile(erg, jetzt, fehler_zaehlung=None):
     """Die Zaehlzeile im Protokoll (`art` = zaehlung): Merker fuer die 24 h und Ausfallsicht."""
     z = {"art": "zaehlung", "zeit": jetzt, "fehler_zaehlung": fehler_zaehlung,
@@ -278,6 +298,26 @@ def _juengste_zaehlzeile(protokoll):
     return datetime.strptime(letzte, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
+def _letzter_fehlversuch(protokoll, seit):
+    """`fehler_zaehlung` (ggf. "") der juengsten `zaehlung_fehler`-Zeile nach `seit` (datetime; None = alle)
+    oder None, wenn es keine solche Zeile gibt (#5140)."""
+    if not os.path.isfile(protokoll):
+        return None
+    letzter = None
+    with open(protokoll, encoding="utf-8") as f:
+        for zeile in f:
+            if '"zaehlung_fehler"' not in zeile:
+                continue
+            try:
+                d = json.loads(zeile)
+                zeit = datetime.strptime(d["zeit"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                continue
+            if d.get("art") == "zaehlung_fehler" and (seit is None or zeit > seit):
+                letzter = str(d.get("fehler_zaehlung") or "")
+    return letzter
+
+
 def _juengster_versuch(protokoll):
     """Zeit (datetime, UTC) des juengsten Zaehl-Versuchs (`art` zaehlung oder zaehlung_fehler) oder None.
     Traegt nur die 24-h-Pause; ob eine Zaehlung GELUNGEN ist, sagt allein `_juengste_zaehlzeile`."""
@@ -303,8 +343,10 @@ def _juengster_versuch(protokoll):
 def taeglich(protokoll, jetzt=None):
     """Einstieg fuer den Ausloeser (`ticket_sitzung._zu_hans_abgleich`): hoechstens ein Versuch je 24 h, die
     Zaehlung, danach genau eine Protokollzeile (`zaehlung` bei Erfolg, sonst `zaehlung_fehler`). Die 48-h-Warnung
-    rechnet nur mit der juengsten Erfolgszeile. -> Liste (Text, ist_warnung). Ein Fehler ist eine Warnung, kein
-    Abbruch. Wirft ValueError nur bei gesetzter Sperre (Testlauf)."""
+    rechnet nur mit der juengsten Erfolgszeile; scheitert der Versuch, kommt "seit N h nicht gelaufen", gelingt
+    er nach einer Luecke > 48 h, kommt "jetzt nachgeholt" (mit letztem Fehlversuch, nur bei geschriebener
+    Zaehlzeile; sonst bleibt die Luecke offen, #5140). -> Liste (Text, ist_warnung). Ein Fehler ist
+    eine Warnung, kein Abbruch. Wirft ValueError nur bei gesetzter Sperre (Testlauf)."""
     if os.environ.get(SPERR_VARIABLE):
         raise ValueError("Zu-Hans-Lauf gesperrt (Umgebungsvariable %s gesetzt, Testlauf) - nichts gelesen"
                          % SPERR_VARIABLE)
@@ -320,26 +362,50 @@ def taeglich(protokoll, jetzt=None):
         alter = (jetzt - versuch).total_seconds() / 3600
         if alter < PAUSE_STUNDEN:
             return [("Zu-Hans: uebersprungen, letzter Lauf vor %d h" % alter, False)]
+    # #5140: die Ausfall-Meldung entsteht erst nach der Zaehlung (Misserfolg: Warnung; Erfolg: "nachgeholt").
     if erfolg is None:
-        zeilen.append(("WARNUNG: Zu-Hans-Lauf bisher nicht gelaufen (keine Zaehlzeile im Protokoll)", True))
+        ausfall = ("WARNUNG: Zu-Hans-Lauf bisher nicht gelaufen (keine Zaehlzeile im Protokoll)", True)
+        luecke = None
     else:
-        alter = (jetzt - erfolg).total_seconds() / 3600
-        if alter > AUSFALL_STUNDEN:
-            zeilen.append(("WARNUNG: Zu-Hans-Lauf seit %d h nicht gelaufen" % alter, True))
+        luecke = (jetzt - erfolg).total_seconds() / 3600
+        ausfall = ("WARNUNG: Zu-Hans-Lauf seit %d h nicht gelaufen" % luecke, True) if luecke > AUSFALL_STUNDEN else None
     erg = None
     try:
         erg = zaehlen(jetzt=iso)
     except (NichtMessbar, ValueError, SystemExit, OSError) as exc:
         fehler = str(exc.code if isinstance(exc, SystemExit) else exc)
+        if ausfall:
+            zeilen.append(ausfall)
         zeilen.append(("WARNUNG: Zu-Hans-Zaehlung nicht gelaufen: %s" % fehler, True))
         merker = {"art": "zaehlung_fehler", "zeit": iso, "fehler_zaehlung": fehler}
     else:
         merker = zaehl_zeile(erg, iso)
+    geschrieben = False
     try:
         with open(protokoll, "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(merker, ensure_ascii=False) + "\n")
+        geschrieben = True
     except OSError as exc:
         zeilen.append(("WARNUNG: Zu-Hans-Zaehlzeile nicht geschrieben: %s" % exc, True))
+    if erg is not None and (ausfall or erfolg is None):
+        # Luecke > 48 h (oder nur Fehlversuche bisher): nur mit geschriebener Zeile "nachgeholt", sonst bleibt
+        # sie offen. Allererster Lauf (keine fruehere Zeile) und Erfolg: keine Warnung.
+        try:
+            ursache = _letzter_fehlversuch(protokoll, erfolg)
+        except (OSError, ValueError):
+            ursache = None
+        if erfolg is not None or ursache is not None:
+            if geschrieben:
+                text = ("WARNUNG: Zu-Hans-Lauf hatte %d h keine Zaehlzeile, jetzt nachgeholt" % luecke
+                        if erfolg is not None else
+                        "WARNUNG: Zu-Hans-Lauf hatte bisher keine Zaehlzeile, jetzt nachgeholt")
+                # Wert 200 Zeichen: Quelle Code-Review #5140; Folge: der Rest steht weiter im Protokoll.
+                kurz = (ursache or "").strip().splitlines()[:1]
+                if kurz and kurz[0]:
+                    text += " (letzter Fehlversuch: %s)" % kurz[0][:200]
+                zeilen.insert(0, (text, True))
+            else:
+                zeilen.insert(0, ausfall)
     if erg is not None:
         zeilen.append(("Zu-Hans: %d Halte, durchgewinkt %d-%d, geaendert %d, offen %d" % (
             erg["N"], erg["a"], erg["a"] + erg["u"], erg["b"], erg["o"]), False))
@@ -375,20 +441,59 @@ def _zaehlen_main(a):
     return code
 
 
+def _stunden_main(a):
+    """`--stunden`: JSONL je Zeile `{"woche","grund","stunden","faelle","offen"}` auf stdout (und in `--bericht`);
+    Zusammenfassung und Dauer auf stderr. Jede Abfrage-Obergrenze (`lies_verlauf`: SEITEN_MAX Seiten, fehlende
+    Nachlese) wirft NichtMessbar: dann steht "unvollstaendig" auf stderr, Exit 2 und keine gekuerzte Zahl."""
+    t0 = time.monotonic()
+    try:
+        erg = stunden(seit=a.seit)
+    except NichtMessbar as exc:
+        print("%s - unvollstaendig, keine gekuerzte Zahl" % exc, file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print("ABBRUCH: %s" % exc, file=sys.stderr)
+        return 2
+    zeilen = erg["zeilen"]
+    text = "".join(json.dumps(z, ensure_ascii=False) + "\n" for z in zeilen)
+    if a.bericht:
+        p = Path(a.bericht)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8", newline="\n")
+        print("Ablage: %s (%d Zeilen)" % (p, len(zeilen)), file=sys.stderr)
+    sys.stdout.write(text)
+    summe = {}
+    for z in zeilen:
+        summe[z["grund"]] = round(summe.get(z["grund"], 0.0) + z["stunden"], zz.STUNDEN_RUNDUNG)
+    print("Wartestunden seit %s bis %s: Halte=%d, Zeilen=%d, Summe je Grund: %s" % (
+        erg["seit"], erg["mess_ende"], erg["halte"], len(zeilen),
+        ", ".join("%s=%.2f h" % (g, summe.get(g, 0.0)) for g in zz.STUNDEN_GRUENDE)), file=sys.stderr)
+    print("Dauer: %.1f s" % (time.monotonic() - t0), file=sys.stderr)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--zaehlen", action="store_true", help="Zaehlung aus dem Kommentar-Verlauf (nur lesen)")
-    ap.add_argument("--seit", metavar="ISO", help="Messbeginn fuer --zaehlen (Vorgabe: %s)" % zz.MESSBEGINN)
-    ap.add_argument("--bericht", metavar="DATEI", help="Bericht, .json und faelle_<Datum>.jsonl schreiben (mit --zaehlen)")
+    ap.add_argument("--stunden", action="store_true", help="Wartestunden je Woche und Grund als JSONL (nur lesen)")
+    ap.add_argument("--seit", metavar="ISO", help="Messbeginn fuer --zaehlen und --stunden (Vorgabe: %s)" % zz.MESSBEGINN)
+    ap.add_argument("--bericht", metavar="DATEI", help="mit --zaehlen: Bericht, .json und faelle_<Datum>.jsonl; "
+                                                    "mit --stunden: JSONL-Datei")
     ap.add_argument("--korrektur", metavar="FAELLE", help="faelle_<Datum>.jsonl mit hans_korrektur (mit --zaehlen)")
     a = ap.parse_args(argv)
-    if not a.zaehlen:
-        ap.error("--zaehlen fehlt (--seit, --bericht und --korrektur gehoeren zu --zaehlen)")
+    if a.zaehlen and a.stunden:
+        ap.error("--zaehlen und --stunden gehen nicht zusammen")
+    if not a.zaehlen and not a.stunden:
+        ap.error("--zaehlen oder --stunden fehlt (--seit und --bericht gehoeren dazu, --korrektur zu --zaehlen)")
+    if a.stunden and a.korrektur:
+        ap.error("--korrektur gehoert zu --zaehlen, nicht zu --stunden")
     try:
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
     except (AttributeError, ValueError):
         pass
+    if a.stunden:
+        return _stunden_main(a)
     return _zaehlen_main(a)
 
 if __name__ == "__main__":

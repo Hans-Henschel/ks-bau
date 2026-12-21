@@ -514,3 +514,637 @@ def test_runde6_kennung_mit_schraegstrich_ohne_endung_ist_kein_pfad():
 @pytest.mark.parametrize("fertig", ["weitergemessen", "die abgelesenen Werte", "Werte abgelesen"])
 def test_runde7_messung_als_teilwort_sperrt_s4(fertig):
     assert _urteil("## Stand 1\nFertig: %s\nWartet auf Hans: Nichts\n" % fertig) == ("gesperrt", "S4")
+
+
+# --- #5107: Auto-Stand (FERTIG-Meldung), Anker, Luecke, Geklaert/Erledigt -----------------------------------------
+# Plan `_runtime/5107/BAUPLAN_5107.md` §6. Reine Objekt-Eingabe; nachzug nur ueber die gefaelschte gh-Naht
+# `_ticket_kommentar` (kein Netz, kein echtes gh). Testgrenze: gefangen wird Form/Zuordnung, nicht die inhaltliche
+# Wahrheit eines Geklaert-Satzes (Erklaerung der Sitzung, wie ein Hand-Stand heute).
+
+REPO5107 = "https://github.com/Hans-Henschel/kalter-stern"
+PR5107 = REPO5107 + "/pull/5027"
+NR5107 = 5107
+HEUTE5107 = datetime.date(2026, 12, 19)
+
+
+def _u5107(nr, cid):
+    return "%s/issues/%s#issuecomment-%s" % (REPO5107, nr, cid)
+
+
+def _k5107(cid, body):
+    return {"body": body, "url": _u5107(NR5107, cid)}
+
+
+def _auto5107(cid, extra=(), befunde="keine"):
+    zeilen = ["## Stand 2026-12-19 (ticket-%d) — fertig gemeldet" % NR5107, "Quelle: FERTIG-Meldung (nachzug)",
+              "Fertig: Reparatur gelandet.", "Belege: " + PR5107, "Befunde: " + befunde]
+    zeilen += list(extra)
+    zeilen.append("Wartet auf Hans: Nichts")
+    return _k5107(cid, "\n".join(zeilen))
+
+
+def _hand5107(cid, koerper):
+    return _k5107(cid, "## Stand 2026-12-19 (ticket-%d)\n%s" % (NR5107, koerper))
+
+
+def _gk5107(cid, satz, nr=NR5107):
+    return "Geklärt: %s · %s" % (_u5107(nr, cid), satz)
+
+
+def _v5107(*kommentare):
+    ticket = {"number": NR5107, "title": "T", "body": "", "labels": [], "state": "OPEN",
+              "comments": list(kommentare)}
+    urteil, kennung, _ = gp.gegenprobe(ticket, HEUTE5107)
+    return urteil, kennung
+
+
+HINWEIS5107 = "Hinweis vom Planer (#4565): Tests rot."
+GRUEN5107 = ("PRAXIS-LAUF GRUEN commit=" + "b" * 40 + " datum=2026-12-19 art=code\n"
+             "- tests · exit 0 · 1.000 s · gruen\nGesamtdauer: 1.000 s")
+LANDE5107 = "LANDE-TELEMETRIE Ticket #5107: gelandet in " + PR5107 + "."
+
+
+def test_5107_t1_praxis_gruen_nach_handstand():
+    # Fehler, den nur dieser Test faengt: PRAXIS-LAUF GRUEN hinter dem Hand-Stand war Traeger und sperrte S5 (Plan §2).
+    assert _v5107(_hand5107(1, "Wartet auf Hans: Nichts"), _k5107(2, GRUEN5107)) == ("durch", "")
+
+
+def test_5107_t2_hinweis_vor_landung_sperrt():
+    # K1: der Auto-Stand ueberdeckte den freien Hinweis "Tests rot" (heute durch); neu bleibt er eine offene Luecke.
+    assert _v5107(_k5107(1, HINWEIS5107), _k5107(2, LANDE5107), _auto5107(3)) == ("gesperrt", "S5")
+
+
+def test_5107_t3_offener_anker_sperrt():
+    # K2: `Offen:` im Hand-Stand wurde vom Auto-Stand ueberdeckt (heute durch); neu sperrt der Anker mit S3.
+    assert _v5107(_hand5107(1, "Offen: Fehlerbehebung\nWartet auf Hans: Nichts"), _auto5107(2)) == ("gesperrt", "S3")
+
+
+def test_5107_t4_geklaert_hinweis_durch():
+    assert _v5107(_k5107(1, HINWEIS5107), _k5107(2, LANDE5107),
+                  _auto5107(3, [_gk5107(1, "Fix in PR #5027 gelandet: " + PR5107)])) == ("durch", "")
+
+
+def test_5107_t5_geklaert_anker_durch():
+    assert _v5107(_hand5107(1, "Offen: Fehlerbehebung\nWartet auf Hans: Nichts"),
+                  _auto5107(2, [_gk5107(1, "Fehlerbehebung gelandet in " + PR5107)])) == ("durch", "")
+
+
+def test_5107_t6_s2_anker_nicht_klaerbar():
+    assert _v5107(_hand5107(1, "Wartet auf Hans: Frage?"),
+                  _auto5107(2, [_gk5107(1, "beantwortet in " + PR5107)])) == ("gesperrt", "S2")
+
+
+def test_5107_t7_erledigt_benannter_grund():
+    stopp = _k5107(1, "Stopp (5): Tests rot im Tor.\nWartet auf Hans: [halt-x] Tests rot")
+    assert _v5107(stopp, _auto5107(2)) == ("gesperrt", "S2")
+    assert _v5107(stopp, _auto5107(3, ["Erledigt: halt-x"])) == ("durch", "")
+
+
+def test_5107_t8_geklaert_falsche_url():
+    hinweis = _k5107(1, HINWEIS5107)
+    satz = "Fix in " + PR5107
+    fremd = _auto5107(2, [_gk5107(1, satz, nr=9999)])                       # fremdes Ticket
+    unbekannt = _auto5107(2, [_gk5107(777, satz)])                          # keine Kommentar-ID dieses Tickets
+    leer = _auto5107(2, ["Geklärt: %s · " % _u5107(NR5107, 1)])             # leerer Satz
+    unlesbar = _auto5107(2, ["Geklärt: kein Link · " + satz])
+    for auto in (fremd, unbekannt, leer, unlesbar):
+        assert _v5107(hinweis, auto) == ("gesperrt", "S5")
+
+
+def test_5107_t9_pruefer_hinweis_link():
+    pruefer = _k5107(1, "Prüfer-Hinweise ungesichtet · Graph-Lauf L · A: Form · 3")
+    assert _v5107(pruefer, _auto5107(2, [_gk5107(1, "gesichtet")])) == ("gesperrt", "S3")
+    assert _v5107(pruefer, _auto5107(3, [_gk5107(1, "Sichtung C/C/D in " + REPO5107 + "/pull/4843")])) == ("durch", "")
+
+
+def test_5107_t10_halt_protokoll_stellungen():
+    kopf = "## Halt-Protokoll 2026-12-19 (ticket-5107) — sitzung · "
+    abhaken = "## Halt-Abhaken 2026-12-19 (ticket-5107) — Zeile 50 · "
+    semi, aus = _k5107(50, kopf + "semi"), _k5107(50, kopf + "aus")
+    assert _v5107(semi, _auto5107(2)) == ("gesperrt", "S5")
+    assert _v5107(semi, _k5107(3, abhaken + "abgehakt"), _auto5107(4)) == ("durch", "")
+    assert _v5107(semi, _k5107(3, abhaken + "mitgeschlossen"), _auto5107(4)) == ("durch", "")
+    assert _v5107(semi, _k5107(3, abhaken + "weitergereicht an #12"), _auto5107(4)) == ("gesperrt", "S5")
+    assert _v5107(aus, _auto5107(2)) == ("durch", "")
+    assert _v5107(aus, _k5107(3, abhaken + "zurückgeholt"), _auto5107(4)) == ("gesperrt", "S5")
+    # Abhaken einer ANDEREN Zeile klaert das semi nicht.
+    assert _v5107(semi, _k5107(3, abhaken.replace("Zeile 50", "Zeile 51") + "abgehakt"), _auto5107(4)) == ("gesperrt", "S5")
+
+
+def test_5107_t11_geklaert_satz_wortsperre():
+    hinweis = _k5107(1, HINWEIS5107)
+    assert _v5107(hinweis, _auto5107(2, [_gk5107(1, "Stopp war Infrastruktur, " + PR5107)])) == ("gesperrt", "S2")
+    assert _v5107(hinweis, _auto5107(3, [_gk5107(1, "behoben sobald gemergt: " + PR5107)])) == ("gesperrt", "S4")
+
+
+def test_5107_t12_handstand_hinter_hinweis():
+    # Absicherung (gruen auch alt): ohne Auto-Stand bleibt der Hand-Stand Traeger, S1-S4 nicht weicher.
+    assert _v5107(_k5107(1, HINWEIS5107), _hand5107(2, "Wartet auf Hans: Nichts")) == ("durch", "")
+    assert _v5107(_k5107(1, HINWEIS5107), _hand5107(2, "Offen: X\nWartet auf Hans: Nichts")) == ("gesperrt", "S3")
+
+
+# --- nachzug (E1): Schreibweg mit gefaelschter gh-Naht; echte GitHub-Latenz bleibt ungemessen ------------------------
+
+def _nachzug_welt(tmp_path, monkeypatch, antwort="geschrieben"):
+    import types
+    import datetime as datetime_mod
+    import nachzug
+
+    class _Datum(datetime_mod.date):
+        @classmethod
+        def today(cls):        # V3-Uhr: Kopf-Datum = HEUTE5107; sonst rotiert Mitternacht den Test (H3, Assert auf reale Uhr)
+            return datetime_mod.date(2026, 12, 19)
+
+    uhr = types.ModuleType("datetime_test")
+    uhr.__dict__.update(datetime_mod.__dict__)
+    uhr.date = _Datum
+    monkeypatch.setattr(nachzug, "datetime", uhr)
+    ordner = tmp_path / "5107"
+    ordner.mkdir()
+    (ordner / "Auftrag.md").write_text("# Auftrag zu Ticket #5107: Probe\n\n## Erster Schritt\nStarter-Ticket: #4565\n",
+                                       encoding="utf-8")
+    monkeypatch.setenv(nachzug.MERK_ORDNER_ENV, str(tmp_path / "merk"))
+    ruefe = []
+
+    def fake(ordner_, cwd, betreff, koerper, fehler=None, *, kopf=None, nr=None):
+        ruefe.append({"nr": nr, "betreff": betreff, "koerper": koerper, "kopf": kopf})
+        return antwort if nr is None else "geschrieben"        # nur der Auto-Stand (eigenes Ticket) scheitert
+
+    monkeypatch.setattr(nachzug, "_ticket_kommentar", fake)
+    return nachzug, ordner, ruefe
+
+
+def _bericht5107(extra=""):
+    return ("FERTIG: Reparatur gelandet.\nErgebnis: Gegenprobe sperrt gelandete Tickets nicht mehr.\n"
+            "Befunde: keine\nBelege: " + PR5107 + "\n" + extra)
+
+
+def test_5107_t13_nachzug_fertig_auto_stand(tmp_path, monkeypatch):
+    nachzug, ordner, ruefe = _nachzug_welt(tmp_path, monkeypatch)
+    geklaert = _gk5107(1, "Fix in " + PR5107)
+    bericht = _bericht5107(geklaert + "\nErledigt: halt-x\nOffen: nichts mehr\n")
+    assert nachzug._mini_melden(ordner, "s-t13", "FERTIG", bericht, False) is None
+    auto = [r for r in ruefe if r["koerper"].startswith("## Stand ")]
+    assert len(auto) == 1 and auto[0]["nr"] is None and auto[0]["kopf"] == "" and auto[0]["betreff"] == ""
+    text = auto[0]["koerper"]
+    assert "Quelle: FERTIG-Meldung (nachzug)" in text and "Wartet auf Hans: Nichts" in text
+    assert geklaert in text and "Erledigt: halt-x" in text and "Offen: nichts mehr" in text
+    # Merker gegen Doppel: derselbe Bericht noch einmal schreibt keinen zweiten Auto-Stand.
+    assert nachzug._mini_melden(ordner, "s-t13", "FERTIG", bericht, True) is None
+    assert len([r for r in ruefe if r["koerper"].startswith("## Stand ")]) == 1
+    # Nur FERTIG schreibt: BLOCKER/ENTSCHEIDUNG/ZWISCHENSTAND nicht.
+    ruefe.clear()
+    for marke in ("BLOCKER", "ENTSCHEIDUNG", "ZWISCHENSTAND"):
+        nachzug._mini_melden(ordner, "s-t13-" + marke, marke, marke + ": Text.", False)
+    assert not [r for r in ruefe if "Quelle: FERTIG-Meldung (nachzug)" in r["koerper"]]
+    assert "ZWISCHENSTAND" not in nachzug.MELDE_MARKEN
+
+
+def test_5107_t13_nachzug_schreibfehler_laut(tmp_path, monkeypatch):
+    nachzug, ordner, ruefe = _nachzug_welt(tmp_path, monkeypatch, antwort="nicht geschrieben (gh endet mit 1)")
+    art, inhalt = nachzug._mini_melden(ordner, "s-t13b", "FERTIG", _bericht5107(), False)
+    assert art == "fehler" and "Abschluss-Stand" in inhalt and "S5" in inhalt
+
+
+def test_5107_t13_nachzug_geklaert_form_hinweis(tmp_path, monkeypatch):
+    nachzug, ordner, ruefe = _nachzug_welt(tmp_path, monkeypatch)
+    schlecht = "Geklärt: %s · gesichtet" % _u5107(NR5107, 1)
+    bericht = _bericht5107(schlecht + "\n")
+    assert nachzug._geklaert_hinweise(bericht) and "Beleg-Link" in nachzug._geklaert_hinweise(bericht)[0]
+    assert nachzug._geklaert_hinweise(_bericht5107(_gk5107(1, "Fix " + PR5107) + "\n")) == []
+    assert nachzug._mini_melden(ordner, "s-t13c", "FERTIG", bericht, False) is None       # Hinweis, kein Block
+    assert schlecht in [r for r in ruefe if r["koerper"].startswith("## Stand ")][0]["koerper"]
+
+
+def test_5107_t14_luecke_liest_nur(monkeypatch, capsys):
+    import types
+    import ticket_sitzung as ts
+    ticket = {"number": NR5107, "title": "T", "body": "", "labels": [], "state": "OPEN",
+              "comments": [_k5107(11, HINWEIS5107), _k5107(12, "Stopp (5): X.\nWartet auf Hans: [halt-y] offen")]}
+    aufrufe = []
+    monkeypatch.setattr(ts, "_lage_gh_json", lambda *a: aufrufe.append(a) or ticket)
+    monkeypatch.setattr(ts, "_gh", lambda *a, **k: pytest.fail("luecke darf nicht ueber _gh schreiben"))
+    assert ts.cmd_luecke(types.SimpleNamespace(nr="5107")) == 0
+    ausgabe = capsys.readouterr().out
+    assert len(aufrufe) == 1 and aufrufe[0][:2] == ("issue", "view")
+    assert "Geklärt: %s · " % _u5107(NR5107, 11) in ausgabe
+    assert "Erledigt: halt-y" in ausgabe and "Anker: Ticket-Beginn" in ausgabe
+
+
+def test_5107_t15_vertrag_kopfmuster(tmp_path, monkeypatch):
+    import halte_tafel
+    import wartet_marke as wm
+    assert gp._KOPF_PROTOKOLL.pattern == halte_tafel._KOPF_PROTOKOLL.pattern
+    assert gp._KOPF_ABHAKEN.pattern == halte_tafel._KOPF_ABHAKEN.pattern
+    nachzug, ordner, _ = _nachzug_welt(tmp_path, monkeypatch)
+    text = nachzug._abschluss_stand_text(ordner, ordner, _bericht5107())
+    assert wm.ist_auto_stand(text)
+    assert not wm.ist_auto_stand(text.replace("Quelle: FERTIG-Meldung (nachzug)", "Quelle: Hand"))
+    assert _v5107({"body": text, "url": _u5107(NR5107, 1)}) == ("durch", "")      # Ausgabe wird als Auto-Stand gelesen
+
+
+def test_5107_t16_wartet_marke_bleibt():
+    import wartet_marke as wm
+    kommentare = [_hand5107(1, "Wartet auf Hans: Soll X?"), _auto5107(2)]
+    zustand, _, inhalt = wm.wartet_zeile("", kommentare)
+    assert zustand == wm.OFFEN and "Soll X?" in inhalt
+    assert wm.soll(zustand, True) is None
+    assert _v5107(*kommentare) == ("gesperrt", "S2")
+
+
+def test_5107_t17_anker_ticket_beginn():
+    assert _v5107(_k5107(1, LANDE5107), _auto5107(2)) == ("durch", "")
+    assert _v5107(_auto5107(1)) == ("durch", "")
+
+
+def test_5107_t18_geklaert_ohne_link():
+    anker = _hand5107(1, "Offen: Fehlerbehebung\nWartet auf Hans: Nichts")
+    assert _v5107(anker, _auto5107(2, [_gk5107(1, "Fehlerbehebung gelandet")])) == ("gesperrt", "S3")
+
+
+def test_5107_t19_offen_zeile_uebernommen(tmp_path, monkeypatch):
+    nachzug, ordner, _ = _nachzug_welt(tmp_path, monkeypatch)
+    text = nachzug._abschluss_stand_text(ordner, ordner, _bericht5107("Offen: Nachtrag X\n  zweite Zeile\n"))
+    assert "Offen: Nachtrag X" in text and "  zweite Zeile" in text
+    assert _v5107({"body": text, "url": _u5107(NR5107, 1)}) == ("gesperrt", "S3")
+
+
+# --- Nachbesserung Audit-NO-GO zu 7546bd5e1b (#5107): sechs belegte Fehler der Gegenprobe -------------------------
+# je Fehler ein Test; Testgrenze: faengt Fehlurteile der Gegenprobe bei diesen Kommentarfolgen, nicht die
+# inhaltliche Wahrheit eines Geklaert-Satzes.
+
+def test_5107_audit_gruen_mehrzeilig_offen():
+    # Audit-Befund 5107-bau (A1, gpt-6.1-terra, schliessen_gegenprobe.py:259): gültiger GRUEN-Kopf mit zweiter Zeile
+    # "Tests rot" wurde als ganze Praesenz ausgefiltert; alt "durch", neu S5.
+    gruen = "PRAXIS-LAUF GRUEN commit=" + "c" * 64 + " datum=2026-12-19 art=code\nTests rot"
+    assert _v5107(_auto5107(1), _k5107(2, gruen)) == ("gesperrt", "S5")
+
+
+def test_5107_audit_erlaubte_form_nur_ganzer_kommentar():
+    # Audit-Befund 5107-bau (Sonnet-Hinweis:385-388): Pruef-Stufe/Halt-Abhaken mit Zusatzzeile freien Inhalts wurde
+    # nur an der ersten Zeile gemessen; alt "durch", neu S5.
+    pruef = "Prüf-Stufe: mittel · Grund: Fix am Ticket\nTests rot"
+    abhaken = "## Halt-Abhaken 2026-12-19 (ticket-%d) — Zeile 50 · abgehakt\nTests rot" % NR5107
+    assert _v5107(_auto5107(1), _k5107(2, pruef)) == ("gesperrt", "S5")
+    assert _v5107(_auto5107(3), _k5107(4, abhaken)) == ("gesperrt", "S5")
+
+
+def test_5107_audit_erledigt_klaert_nur_grund():
+    # Audit-Befund 5107-bau (A2:564): `Erledigt: h` klaerte den GANZEN Luecken-Kommentar, auch seine ungesichteten
+    # Pruefer-Hinweise; alt "durch", neu S5 ohne Geklaert, durch mit Geklaert+Beleg-Link.
+    gemischt = _k5107(1, "Stopp (5): Tests rot im Tor.\nWartet auf Hans: [halt-h] Tests rot\n"
+                         "Prüfer-Hinweise ungesichtet · Graph-Lauf L · A: Form · 3")
+    assert _v5107(gemischt, _auto5107(2, ["Erledigt: halt-h"])) == ("gesperrt", "S5")
+    assert _v5107(gemischt, _auto5107(3, ["Erledigt: halt-h",
+                                          _gk5107(1, "Prüfer-Hinweise gesichtet: C/C/D in " + PR5107)])) == ("durch", "")
+
+
+def test_5107_audit_semi_nicht_per_geklaert():
+    # Audit-Befund 5107-bau (A3:564): `Halt-Protokoll ... semi` ohne Abhaken wurde per gewoehnlicher Geklaert-Zeile
+    # akzeptiert; alt "durch", neu S5. Abhaken (eigenes Ticket, richtige Zeile) klaert weiter.
+    protokoll = _k5107(50, "## Halt-Protokoll 2026-12-19 (ticket-%d) — sitzung · semi" % NR5107)
+    assert _v5107(protokoll, _auto5107(2, [_gk5107(50, "erledigt in " + PR5107)])) == ("gesperrt", "S5")
+    abhaken = _k5107(3, "## Halt-Abhaken 2026-12-19 (ticket-%d) — Zeile 50 · abgehakt" % NR5107)
+    assert _v5107(protokoll, abhaken, _auto5107(4)) == ("durch", "")
+
+
+def test_5107_audit_anker_s2_per_erledigt():
+    # Audit-Befund 5107-bau (Sonnet-Kern:465-468): die Anker-Probe sah `Erledigt: halt-x` im Auto-Stand nicht und
+    # sperrte S2; alt S2 auch mit Erledigt, neu durch mit Erledigt (ohne weiter S2).
+    anker = _k5107(1, "## Stand 2026-12-18 (ticket-%d)\nStopp (5): Tests rot.\n"
+                      "Wartet auf Hans: [halt-x] Tests rot" % NR5107)
+    assert _v5107(anker, _auto5107(2)) == ("gesperrt", "S2")
+    assert _v5107(anker, _auto5107(3, ["Erledigt: halt-x"])) == ("durch", "")
+
+
+def test_5107_audit_abhaken_fremdes_ticket():
+    # Audit-Befund 5107-bau (Sonnet-Hinweis:395-400): Halt-Abhaken mit fremder Ticket-Nummer klaerte das eigene
+    # semi-Protokoll; alt "durch", neu S5.
+    protokoll = _k5107(50, "## Halt-Protokoll 2026-12-19 (ticket-%d) — sitzung · semi" % NR5107)
+    fremd = _k5107(3, "## Halt-Abhaken 2026-12-19 (ticket-805) — Zeile 50 · abgehakt")
+    assert _v5107(protokoll, fremd, _auto5107(4)) == ("gesperrt", "S5")
+
+
+# --- Nachbesserung Audit-NO-GO Runde 2 zu 3ddc340319 (#5107): zwei belegte Kern-Fehler ----------------------------
+# Testgrenze: faengt Fehlurteile bei diesen Kommentarfolgen, nicht die inhaltliche Wahrheit eines Geklaert-Satzes.
+
+def test_5107_audit2_erledigt_nur_eigene_zeile():
+    # Audit-Befund 5107-fix Runde 2 (gpt-6.1-sol, schliessen_gegenprobe.py:450-459): `Erledigt: halt-x` hob im
+    # Träger ALLE Sperr-Treffer auf, auch den unabhängigen `Blocker:`; alt "durch", neu gesperrt - `Erledigt:` hebt
+    # nur die Wartet-Zeile des genannten Grundes auf (Hand-Anker + Wartet-Zeile + Blocker, dann Auto-Stand).
+    anker = _hand5107(1, "Wartet auf Hans: [halt-x] Tests rot\nBlocker: Freigabe fehlt")
+    assert _v5107(anker, _auto5107(2)) == ("gesperrt", "S2")
+    ticket = {"number": NR5107, "title": "T", "body": "", "labels": [], "state": "OPEN",
+              "comments": [anker, _auto5107(3, ["Erledigt: halt-x"])]}
+    urteil, kennung, beleg = gp.gegenprobe(ticket, HEUTE5107)
+    assert (urteil, kennung) == ("gesperrt", "S2") and "Blocker" in beleg
+
+
+def test_5107_audit3_stopp_zeile_rest_sperrt():
+    # Audit-Befund 5107-fix2 Runde 3: Erledigt entfernt nur den Stopp-Kopf, nicht den Blocker dahinter.
+    # Naechster Test audit2_erledigt_nur_eigene_zeile prueft den Blocker auf einer separaten Zeile.
+    # Faengt Sperrtext hinter aufgehobenem Stopp-Kopf, nicht die Wahrheit des Erledigt-Vermerks.
+    for kopf in ("Stopp (5)", "Stopp (5):", "> Stopp (5) + (2):"):
+        anker = _hand5107(1, "Wartet auf Hans: [halt-x] Tests rot\n" + kopf + " Blocker: Freigabe fehlt")
+        ticket = {"number": NR5107, "title": "T", "body": "", "labels": [], "state": "OPEN",
+                  "comments": [anker, _auto5107(2, ["Erledigt: halt-x"])]}
+        urteil, kennung, beleg = gp.gegenprobe(ticket, HEUTE5107)
+        assert (urteil, kennung) == ("gesperrt", "S2"), (kopf, urteil, kennung, beleg)
+        assert "Blocker" in beleg
+
+
+# --- Nachbesserung Audit-NO-GO Runde 4 zu 8b0ba626ca (#5107): `Erledigt:` verschluckt nie Text ------------------------
+# Testgrenze: fangen Sperrtext neben erledigten Marken in Anker und Luecke; nicht die Wahrheit eines Erledigt-Vermerks.
+
+def _ticket5107(*kommentare):
+    return {"number": NR5107, "title": "T", "body": "", "labels": [], "state": "OPEN", "comments": list(kommentare)}
+
+
+def test_5107_audit4_luecke_blocker_hinter_stopp():
+    # Audit-Befund 5107-fix3 Runde 4 (schliessen_gegenprobe.py:613): Luecken-Kommentar `Wartet auf Hans: [halt-x] ...`
+    # + `Stopp (5): Blocker: ...` galt wegen `Erledigt: halt-x` als geklaert; alt "durch", neu gesperrt (S2), bis
+    # eine Geklaert-Zeile mit Beleg-Link ihn klaert. Sauberer Rest ohne Sperrtext bleibt durch.
+    anker = _hand5107(1, "Nichts offen.\nWartet auf Hans: Nichts")
+    for rest in ("Blocker: Freigabe fehlt", "sobald Hans antwortet", "Stopp: Freigabe"):
+        luecke = _k5107(2, "Wartet auf Hans: [halt-x] Tests rot\nStopp (5): " + rest)
+        urteil, kennung, beleg = gp.gegenprobe(_ticket5107(anker, luecke, _auto5107(3, ["Erledigt: halt-x"])), HEUTE5107)
+        assert urteil == "gesperrt" and kennung in ("S2", "S4"), (rest, urteil, kennung, beleg)
+    luecke = _k5107(2, "Wartet auf Hans: [halt-x] Tests rot\nStopp (5): Blocker: Freigabe fehlt")
+    geklaert = _auto5107(4, ["Erledigt: halt-x", _gk5107(2, "Freigabe erteilt in " + PR5107)])
+    assert _v5107(anker, luecke, geklaert) == ("durch", "")
+    sauber = _k5107(2, "Wartet auf Hans: [halt-x] Tests rot\nStopp (5): Tests rot.")
+    assert _v5107(anker, sauber, _auto5107(3, ["Erledigt: halt-x"])) == ("durch", "")
+    assert _v5107(anker, sauber, _auto5107(3)) == ("gesperrt", "S2")
+
+
+def test_5107_audit4_anker_blocker_in_wartet_zeile():
+    # Audit-Befund 5107-fix3 Runde 4 (schliessen_gegenprobe.py:462): `Wartet auf Hans: [halt-x] ...; Blocker: ...`
+    # auf EINER Zeile wurde mit `Erledigt: halt-x` ganz entfernt; alt "durch", neu S2 (S4 bei `sobald`). Nur das
+    # Praefix `Wartet auf Hans: [halt-x]` faellt weg, der Rest-Text bleibt in der Sperrprobe.
+    for zusatz, erwartet in (("; Blocker: Freigabe fehlt", "S2"), (" - sobald Hans antwortet", "S4"),
+                             ("; Stopp (5): Freigabe fehlt", "S2")):
+        anker = _hand5107(1, "Wartet auf Hans: [halt-x] Tests rot" + zusatz)
+        urteil, kennung, beleg = gp.gegenprobe(_ticket5107(anker, _auto5107(2, ["Erledigt: halt-x"])), HEUTE5107)
+        assert (urteil, kennung) == (("gesperrt", erwartet)), (zusatz, urteil, kennung, beleg)
+    ok = _hand5107(1, "**Wartet auf Hans:** [halt-x] Tests rot")
+    assert _v5107(ok, _auto5107(2, ["Erledigt: halt-x"])) == ("durch", "")
+
+
+def test_5107_audit2_handstand_wie_main():
+    # Audit-Befund 5107-fix Runde 2: einzelner Hand-Stand mit Grund, Blocker und `Erledigt: halt-x` im selben
+    # Kommentar; auf main (3907ef5926) S2 - ohne Auto-Stand urteilt der Hand-Stand exakt wie vorher (dort S2).
+    assert _v5107(_hand5107(1, "Wartet auf Hans: [halt-x] Tests rot\nBlocker: Freigabe fehlt\nErledigt: halt-x")) \
+        == ("gesperrt", "S2")
+
+
+def test_5107_audit2_semi_kopf_mit_zusatz():
+    # Audit-Befund 5107-fix Runde 2 (schliessen_gegenprobe.py:549-551/:660-664): `## Halt-Protokoll ... · semi` mit
+    # Zusatzzeile war nicht als semi erkennbar und liess sich per gewöhnlicher Geklärt-Zeile klären; alt "durch",
+    # neu S5 - semi wird am Kopf erkannt und löst nur Abhaken, nie Geklärt.
+    protokoll = _k5107(50, "## Halt-Protokoll 2026-12-19 (ticket-%d) — sitzung · semi\nTests rot" % NR5107)
+    assert _v5107(protokoll, _auto5107(2, [_gk5107(50, "erledigt in " + PR5107)])) == ("gesperrt", "S5")
+
+
+# --- Nachbesserung Audit-NO-GO Runde 5 zu ec2051be93 (#5107): Rest durch die volle Hand-Stand-Pruefung ----------
+# Testgrenze: fangen Sperrinhalt neben erledigten Marken in Anker, Luecke und Auto-Stand ueber die volle
+# Hand-Stand-Pruefung; fangen nicht `Offen:` mitten in einer Zeile (sperrt wie auf main nicht).
+
+def test_5107_audit5_anker_offen_hinter_marke():
+    # Audit-Befund 5107-fix4 Runde 5 (schliessen_gegenprobe.py:527, gpt-6.1-sol): Anker `## Stand 2026-12-19
+    # (ticket-5107)` + `Wartet auf Hans: [halt-x] Offen: Fehlerbehebung` wurde mit `Erledigt: halt-x` im Auto-Stand
+    # durch gelassen; alt "durch", neu S3 (der Rest `Offen: ...` steht als eigene Zeile im synthetischen Hand-Stand).
+    anker = _k5107(1, "## Stand 2026-12-19 (ticket-%d)\nWartet auf Hans: [halt-x] Offen: Fehlerbehebung" % NR5107)
+    urteil, kennung, beleg = gp.gegenprobe(_ticket5107(anker, _auto5107(2, ["Erledigt: halt-x"])), HEUTE5107)
+    assert (urteil, kennung) == ("gesperrt", "S3"), (urteil, kennung, beleg)
+    assert _v5107(anker, _auto5107(2)) == ("gesperrt", "S2")
+
+
+def test_5107_audit5_luecke_bleibt_offen():
+    # Audit-Befund 5107-fix4 Runde 5 (schliessen_gegenprobe.py:485, gpt-6.1-sol): Luecken-Kommentar
+    # `Wartet auf Hans: [halt-x] bleibt offen` galt per `Erledigt: halt-x` als geklaert, weil der Rest-Pruefung das
+    # R4 fehlte; alt "durch", neu S2 (`bleibt offen` im synthetischen Hand-Stand).
+    anker = _hand5107(1, "Nichts offen.\nWartet auf Hans: Nichts")
+    luecke = _k5107(2, "Wartet auf Hans: [halt-x] bleibt offen")
+    urteil, kennung, beleg = gp.gegenprobe(_ticket5107(anker, luecke, _auto5107(3, ["Erledigt: halt-x"])), HEUTE5107)
+    assert (urteil, kennung) == ("gesperrt", "S2"), (urteil, kennung, beleg)
+
+
+def test_5107_audit5_stopp_klammer_mit_sperrtext():
+    # Audit-Befund 5107-fix4 Runde 5 (schliessen_gegenprobe.py:456): der Stopp-Kopf entfernte beliebigen
+    # Klammerinhalt samt Sperrtext; alt "durch", neu gesperrt - die Klammer ist kein Kopf und bleibt ganzer Text.
+    anker = _hand5107(1, "Nichts offen.\nWartet auf Hans: Nichts")
+    for inhalt in ("Blocker: Freigabe fehlt", "Messung offen", "Termin 2026-12-25", "Offen: Freigabe fehlt"):
+        luecke = _k5107(2, "Wartet auf Hans: [halt-x] Tests rot\nStopp (5: %s)" % inhalt)
+        urteil, kennung, beleg = gp.gegenprobe(
+            _ticket5107(anker, luecke, _auto5107(3, ["Erledigt: halt-x"])), HEUTE5107)
+        assert (urteil, kennung) == ("gesperrt", "S2"), (inhalt, urteil, kennung, beleg)
+
+
+def test_5107_audit5_echte_stopp_form_bleibt():
+    # Audit-Befund 5107-fix4 Runde 5 (Absicherung): Luecken-Kommentar `Stopp (4)+(5): Tests rot.` + `Wartet auf
+    # Hans: [halt-x] Tests rot`, Auto-Stand mit `Erledigt: halt-x` -> durch (echte Korpus-Form bleibt Kopf).
+    luecke = _k5107(1, "Stopp (4)+(5): Tests rot.\nWartet auf Hans: [halt-x] Tests rot")
+    urteil, kennung, beleg = gp.gegenprobe(_ticket5107(luecke, _auto5107(2, ["Erledigt: halt-x"])), HEUTE5107)
+    assert (urteil, kennung) == ("durch", ""), (urteil, kennung, beleg)
+    assert _v5107(luecke, _auto5107(2)) == ("gesperrt", "S2")
+
+
+def test_5107_audit5_anker_als_naechstes_hinter_marke():
+    # Selbst-Gegenprobe (gleiche Klasse, R2): `Als Nächstes: W3 bauen` unmittelbar hinter erledigter Marke wurde im
+    # Anker nicht gelesen (R2 lief nur auf dem Original-Text, wo der Zeilenanfang fehlte); alt "durch", neu S3.
+    anker = _hand5107(1, "Wartet auf Hans: [halt-x] Als Nächstes: W3 bauen")
+    urteil, kennung, beleg = gp.gegenprobe(_ticket5107(anker, _auto5107(2, ["Erledigt: halt-x"])), HEUTE5107)
+    assert (urteil, kennung) == ("gesperrt", "S3"), (urteil, kennung, beleg)
+
+
+def test_5107_audit5_anker_offen_bold_hinter_marke():
+    # Selbst-Gegenprobe (gleiche Klasse): fette Wartet-Zeile `**Wartet auf Hans:** [halt-x] Offen: ...` - das
+    # Praefix wird ebenso entfernt, der Rest `Offen:` steht am Zeilenanfang; alt "durch", neu S3.
+    anker = _hand5107(1, "**Wartet auf Hans:** [halt-x] Offen: Fehlerbehebung")
+    urteil, kennung, beleg = gp.gegenprobe(_ticket5107(anker, _auto5107(2, ["Erledigt: halt-x"])), HEUTE5107)
+    assert (urteil, kennung) == ("gesperrt", "S3"), (urteil, kennung, beleg)
+
+
+def test_5107_audit5_luecke_bleibt_offen_hinter_stopp():
+    # Selbst-Gegenprobe (gleiche Klasse, Luecke): `bleibt offen` hinter echtem Stopp-Kopf (`Stopp (5):`) - der Kopf
+    # wird entfernt, der Rest sperrt ueber R4 im synthetischen Hand-Stand; alt "durch", neu S2.
+    anker = _hand5107(1, "Nichts offen.\nWartet auf Hans: Nichts")
+    luecke = _k5107(2, "Wartet auf Hans: [halt-x] Tests rot\nStopp (5): bleibt offen")
+    urteil, kennung, beleg = gp.gegenprobe(_ticket5107(anker, luecke, _auto5107(3, ["Erledigt: halt-x"])), HEUTE5107)
+    assert (urteil, kennung) == ("gesperrt", "S2"), (urteil, kennung, beleg)
+
+
+def test_5107_audit6_rest_wartet_zeile_sperrt():
+    # Fehler: der Rest hinter dem Stopp-Kopf wurde als Wartet-Wert nicht geprueft.
+    luecke = _k5107(1, "Wartet auf Hans: [halt-x] Tests rot\nStopp (5): Wartet auf Hans: Freigabe fehlt")
+    assert _v5107(luecke, _auto5107(2, ["Erledigt: halt-x"])) == ("gesperrt", "S2")
+
+
+def test_5107_audit6_anker_rest_wartet_zeile_sperrt():
+    # Fehler: eine zweite, unbenannte Wartet-Zeile darf im Anker nicht verschwinden.
+    anker = _hand5107(1, "Wartet auf Hans: [halt-x] Tests rot\nWartet auf Hans: Freigabe fehlt")
+    assert _v5107(anker, _auto5107(2, ["Erledigt: halt-x"])) == ("gesperrt", "S2")
+
+
+def test_5107_audit6_rest_r2b_hinter_marke():
+    # Absicherung: die entfernte Marke darf eine offene Etappenkennung nicht verdecken.
+    luecke = _k5107(1, "Wartet auf Hans: [halt-x] E12 baue noch")
+    assert _v5107(luecke, _auto5107(2, ["Erledigt: halt-x"])) == ("gesperrt", "S1")
+
+
+def test_5107_audit5_auto_stand_offen_hinter_marke():
+    # Selbst-Gegenprobe (gleiche Klasse, Auto-Stand): `Wartet auf Hans: [halt-x] Offen: Fehlerbehebung` im
+    # Auto-Stand selbst, `Erledigt: halt-x` als spaeterer Kommentar; der Rest steht am Zeilenanfang -> S3
+    # (alt sperrte erst die Luecke mit S5).
+    auto = _k5107(1, "## Stand 2026-12-19 (ticket-%d) — fertig gemeldet\nQuelle: FERTIG-Meldung (nachzug)\n"
+                     "Fertig: Reparatur gelandet.\nBelege: %s\nBefunde: keine\n"
+                     "Wartet auf Hans: [halt-x] Offen: Fehlerbehebung" % (NR5107, PR5107))
+    urteil, kennung, beleg = gp.gegenprobe(_ticket5107(auto, _k5107(2, "Erledigt: halt-x")), HEUTE5107)
+    assert (urteil, kennung) == ("gesperrt", "S3"), (urteil, kennung, beleg)
+
+
+# --- Nachbesserung Audit-NO-GO Runde 7 zu 092e0f564c (#5107): Stopp-Kopf nur bei gueltiger Ganzkette ---------------
+# Testgrenze: fangen halbgültige Stopp-Köpfe; fangen nicht `Offen:` mitten in einer Zeile (wie main).
+
+def test_5107_audit7_stopp_kopf_nur_ganz():
+    # Audit-Befund 5107-fix6 Runde 7 (schliessen_gegenprobe.py:464, gpt-6.1-sol): `_STOPP_KOPF` entfernte bei
+    # `Stopp (5)+(5: Offen: Freigabe fehlt)` nur den gültigen Anfang `Stopp (5)`; der Rest `+(5: Offen: ...)` war
+    # Text ohne Sperrwort und liess den Kommentar mit `Erledigt: halt-x` durch. Neu bleibt die GANZE Zeile Text,
+    # das Wort `Stopp` sperrt wie im Hand-Stand (S2) - in beiden Lagen (Anker und Luecke).
+    anker = _hand5107(1, "Wartet auf Hans: [halt-x] Tests rot\nStopp (5)+(5: Offen: Freigabe fehlt)")
+    urteil, kennung, beleg = gp.gegenprobe(_ticket5107(anker, _auto5107(2, ["Erledigt: halt-x"])), HEUTE5107)
+    assert (urteil, kennung) == ("gesperrt", "S2"), (urteil, kennung, beleg)
+    luecke = _k5107(1, "Wartet auf Hans: [halt-x] Tests rot\nStopp (5)+(5: Offen: Freigabe fehlt)")
+    assert _v5107(luecke, _auto5107(2, ["Erledigt: halt-x"])) == ("gesperrt", "S2")
+
+
+def test_5107_audit7_stopp_kopf_kette_ohne_trennung():
+    # Absicherung: Kette ohne Trenner direkt gefolgt (`Stopp (5)Tests ...`) ist kein Kopf - die GANZE Zeile bleibt
+    # Text und `Stopp` sperrt; der gueltige Kopf `Stopp (4)+(5):` (bestehender Test) bleibt gruen.
+    luecke = _k5107(1, "Wartet auf Hans: [halt-x] Tests rot\nStopp (5)Tests rot im Tor")
+    assert _v5107(luecke, _auto5107(2, ["Erledigt: halt-x"])) == ("gesperrt", "S2")
+
+
+def test_5107_audit8_stopp_kopf_leerraum_plus():
+    # Audit R8: anders als audit7_stopp_kopf_nur_ganz steht Leerraum vor der ungueltigen Fortsetzung.
+    # Faengt halbgultige Ketten in Anker UND Luecke; nicht Offen: mitten in einer Zeile (wie main).
+    for kopf in ("Stopp (5) + (5: Offen: Freigabe fehlt)",
+                 "Stopp (5)  +x Offen: Freigabe fehlt",
+                 "Stopp (5)\t(5: Offen: Freigabe fehlt)",
+                 "Stopp (4) + (5)  + (6: Offen: Freigabe fehlt)",
+                 "Stopp (4) + (5)  (6: Offen: Freigabe fehlt)"):
+        body = "Wartet auf Hans: [halt-x] Tests rot\n" + kopf
+        for kommentar in (_hand5107(1, body), _k5107(1, body)):
+            urteil, kennung, beleg = gp.gegenprobe(
+                _ticket5107(kommentar, _auto5107(2, ["Erledigt: halt-x"])), HEUTE5107)
+            assert (urteil, kennung) == ("gesperrt", "S2"), (kopf, urteil, kennung, beleg)
+    # Echte Koepfe bleiben abtrennbar; ihr Inhalt wird weiterhin voll geprueft.
+    for kopf, erwartet in (("Stopp (5): Tests rot", ("durch", "")),
+                           ("Stopp (4)+(5): Tests rot", ("durch", "")),
+                           ("Stopp (4) + (5): Tests rot", ("durch", "")),
+                           ("Stopp (5) Blocker: Freigabe fehlt", ("gesperrt", "S2"))):
+        body = "Wartet auf Hans: [halt-x] Tests rot\n" + kopf
+        for kommentar in (_hand5107(1, body), _k5107(1, body)):
+            assert _v5107(kommentar, _auto5107(2, ["Erledigt: halt-x"])) == erwartet, kopf
+
+
+# --- Nachtrag nach Landung PR #5118 (Ticket #5107): echter Praxis-Lauf-Kommentar -------------------------------
+# Live-Konsumenten-Lauf `ticket_sitzung.py lage 4565 --angebote` zeigte, dass `_praxis_gruen()` die echte
+# Schreiberform aus `scripts/praxis_lauf.py` (:572, :628, :1009, :1047-1055) ablehnte. Fixture = Inhalt von
+# `_runtime/5107/praxis_body.txt` woertlich.
+PRAXIS_BODY_5107 = (
+    "PRAXIS-LAUF GRUEN commit=4f709fdc3a46f85ee5fa9a9157b4339a67bb6507 datum=2026-12-20 art=code\n"
+    "- wieder · exit 0 · 3.797 s · gruen\n"
+    "- lage · exit 0 · 6.297 s · gruen\n"
+    "- landen · exit 2 · 7.766 s · gruen\n"
+    "- gegencheck · exit 0 · 102.062 s · gruen\n"
+    "- cli_pong · exit 0 · 22.078 s · gruen\n"
+    "- adapter_smoke · exit 0 · 1.281 s · gruen\n"
+    "Aufgeraeumt: haupt, haupt.worktrees in 19.6 s; Logs bleiben: "
+    "D:\\00_AI_Projekte\\01_Bau_System\\Bau_System.worktrees\\5107\\_runtime\\praxis_lauf\\"
+    "20261220T023342.194609Z\n"
+    "Gesamtdauer: 143.281 s\n"
+    "\n"
+    "<!-- ks-sitzung b4f2cf70-0a7b-45a6-91de-37ea1748cfbe -->\n"
+)
+PRAXIS_ABGEWAEHLT_5107 = (
+    "PRAXIS-LAUF GRUEN commit=" + "d" * 40 + " datum=2026-12-20 art=code\n"
+    "- wieder · exit 0 · 3.797 s · gruen\n"
+    "- adapter_smoke · exit 0 · 0.000 s · ABGEWAEHLT: --ohne-adapter-smoke\n"
+    "Gesamtdauer: 3.797 s\n"
+)
+
+
+def test_5107_live_praxis_gruen_echter_kommentar():
+    # Fehler, den nur dieser Test faengt: der echte GRUEN-Kommentar hatte `exit 2`, eine Aufgeraeumt-Zeile und
+    # eine Sitzungs-Endmarke; die Ganzform-Pruefung kannte nur `exit 0` + `gruen` + `Gesamtdauer` und lehnte ihn ab
+    # (Hand-Stand -> Kommentar -> S5 statt durch).
+    assert gp._praxis_gruen(PRAXIS_BODY_5107) is True
+    assert _v5107(_hand5107(1, "Wartet auf Hans: Nichts"), _k5107(2, PRAXIS_BODY_5107)) == ("durch", "")
+    assert _v5107(_auto5107(1), _k5107(2, PRAXIS_BODY_5107)) == ("durch", "")
+
+
+def test_5107_live_praxis_gruen_abgewaehlt():
+    # Fehler, den nur dieser Test faengt: die Abwahl-Form `ABGEWAEHLT: --ohne-adapter-smoke` (praxis_lauf.py :628,
+    # :1009) war keine bekannte Urteil-Form und machte den GRUEN-Kommentar zur offenen Luecke.
+    assert gp._praxis_gruen(PRAXIS_ABGEWAEHLT_5107) is True
+    assert _v5107(_hand5107(1, "Wartet auf Hans: Nichts"), _k5107(2, PRAXIS_ABGEWAEHLT_5107)) == ("durch", "")
+    assert _v5107(_auto5107(1), _k5107(2, PRAXIS_ABGEWAEHLT_5107)) == ("durch", "")
+
+
+def test_5107_live_praxis_gruen_fremde_zeile_offen():
+    # Fehler, den nur dieser Test faengt: eine zusaetzliche freie Zeile `Tests rot` an JEDER Stelle der GRUEN-Form
+    # darf nicht als Form durchgehen; jede Unklarheit bleibt offen (S5, fail-closed).
+    for zerlegt in (
+        PRAXIS_BODY_5107.replace("\n- wieder", "\nTests rot\n- wieder", 1),
+        PRAXIS_BODY_5107.replace("\nGesamtdauer", "\nTests rot\nGesamtdauer", 1),
+        PRAXIS_BODY_5107.replace("\n\n<!--", "\nTests rot\n\n<!--", 1),
+        PRAXIS_ABGEWAEHLT_5107.replace("\nGesamtdauer", "\nTests rot\nGesamtdauer", 1),
+    ):
+        assert gp._praxis_gruen(zerlegt) is False
+        assert _v5107(_auto5107(1), _k5107(2, zerlegt)) == ("gesperrt", "S5")
+
+
+def test_5107_live_praxis_gruen_vertrag_schreiber(tmp_path, monkeypatch):
+    # Vertragstest gegen den Schreiber (ohne Netz, ohne echten Lauf): `praxis_lauf.main` erzeugt einen echten
+    # GRUEN-Kommentar mit `exit 2`, Abwahl-Urteil, Aufgeraeumt-Zeile und Gesamtdauer; genau diese Ausgabe muss
+    # `_praxis_gruen()` als Ganzform annehmen. Faengt kuenftige Formaenderungen in praxis_lauf.py.
+    from scripts import praxis_lauf as pl
+
+    ticket = tmp_path / "5107"
+    ticket.mkdir()
+    basis = ticket / "_runtime" / "5107"
+    basis.mkdir(parents=True)
+    klon = basis / "klon"
+    klon.mkdir()
+    monkeypatch.chdir(ticket)
+
+    def git(repo, *args):
+        if args == ("rev-parse", "--show-toplevel"):
+            return str(ticket)
+        if args == ("branch", "--show-current"):
+            return "ticket/5107-probe"
+        return "a" * 40
+
+    monkeypatch.setattr(pl, "_git", git)
+    monkeypatch.setattr(pl, "_klon_anlegen", lambda *a, **k: (klon, basis, "a" * 40))
+    monkeypatch.setattr(pl, "eltern_python", lambda pid: None)
+    monkeypatch.setattr(pl, "auftraggeber_finden", lambda pid, vorgabe=None: None)
+    monkeypatch.setattr(pl, "_reste_beim_start", lambda t: None)
+    monkeypatch.setattr(pl, "schritte_fuer", lambda *a, **k: [
+        pl.Schritt("landen", []),
+        pl.Schritt("adapter_smoke", [], abwahl="ABGEWAEHLT: --ohne-adapter-smoke")])
+    echt = pl.fuehre_schritt
+
+    def fuehre(schritt, *, stille_max=pl.STILLE_MAX):
+        if schritt.abwahl:
+            return echt(schritt, stille_max=stille_max)
+        return pl.SchrittErgebnis(schritt.name, 2, 1.25, True, "")
+
+    monkeypatch.setattr(pl, "fuehre_schritt", fuehre)
+    monkeypatch.setattr(pl, "raeumen", lambda stand: (["haupt", "haupt.worktrees"], 19.6, []))
+    assert pl.main(["5107", "--kein-kommentar", "--kein-befund"]) == 0
+    text = (basis / "protokoll.txt").read_text(encoding="utf-8")
+    assert "Aufgeraeumt: haupt, haupt.worktrees in 19.6 s; Logs bleiben: " in text
+    assert gp._praxis_gruen(text) is True
+    assert gp._praxis_gruen(text.rstrip("\n") + "\n\n<!-- ks-sitzung probe123 -->\n") is True

@@ -238,12 +238,9 @@ export function baueSitzung(naht = {}) {
 
   async function starte(ctx, p) {
     const electron = await mitFassung(ctx);
-    // Einlese-Grenze Pi (E1d): der Alt-Wert `mini` wird gelesen, ausgegeben wird nur `planer`/`ticket`;
-    // `chef`/`manager` werden abgelehnt (das Werkzeug startet keinen Manager). Rueckbau des Alias: E1e.
-    const ROLLE_ALIAS = { mini: "planer" };
-    const rolleRoh = p && p.rolle;
-    const rolle = Object.prototype.hasOwnProperty.call(ROLLE_ALIAS, rolleRoh) ? ROLLE_ALIAS[rolleRoh] : rolleRoh;
-    if (rolle !== "planer" && rolle !== "ticket") throw new Error("rolle ist Pflicht: planer, mini oder ticket");
+    // Dieses Werkzeug startet Planer oder Ticket-Sitzungen, keinen Manager.
+    const rolle = p && p.rolle;
+    if (rolle !== "planer" && rolle !== "ticket") throw new Error("rolle ist Pflicht: planer oder ticket");
     const modell = modellZerlegen(p.modell);
     const { nr, ordner, dach } = geschwisterOrdner(ctx, p.ticket);
     if (!fs.existsSync(ordner) || !fs.existsSync(pathmod.join(ordner, AUFTRAG_DATEI))) {
@@ -484,7 +481,7 @@ export function baueSitzung(naht = {}) {
         type: "object",
         properties: {
           ticket: { type: "integer", description: "Ticket-Nummer des Ordners" },
-          rolle: { type: "string", enum: ["planer", "mini", "ticket"], description: "planer = Delegator am Ticket (alt: mini, weiter angenommen), ticket = Child (meldet Lauf-Ende an den Starter)" },
+          rolle: { type: "string", enum: ["planer", "ticket"], description: "planer = Delegator am Ticket, ticket = Child (meldet Lauf-Ende an den Starter)" },
           modell: { type: "string", description: "<anbieter>/<id>, Pflicht, kein Standardmodell" },
           denken: { type: "string", description: "Denk-Stufe, optional" },
         },

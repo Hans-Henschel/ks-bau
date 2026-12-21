@@ -90,7 +90,11 @@ def _hinweis_versand_grenze(monkeypatch, tmp_path):
 # Hans-Entscheid 2026-12-10 (#575 Punkt 2) loest W2-1 ab.
 def test_a_hinweise_gesichert_landet(lauf, tmp_path, monkeypatch, spur,
                                     capsys):
-    """Beispiel 1 (Bauplan SYS-PRUEFER-LANDESICHTUNG): Audit GO mit Hinweisen landet nach bestätigtem Kommentar."""
+    """#3236 E9.4: Wortlaut-Sicherung ersetzt Einordnung vor Landung nicht.
+
+    Vertragsmigration: E9 Beispiel 5 ersetzt die alte Sichtung nach Landung.
+    Die Wortlaut-Sicherung und ihre Anzahl bleiben ausdruecklich geprueft.
+    """
     stdout = _audit_stdout(router_lektuere_noetig=True)
     daten = json.loads(stdout)
     from pathlib import Path
@@ -113,10 +117,11 @@ def test_a_hinweise_gesichert_landet(lauf, tmp_path, monkeypatch, spur,
     rig = _rig(tmp_path, monkeypatch, spur, antwort=_mit_audit(json.dumps(daten)))
     code = gp.main(_argv(rig, "--konzept-doc", PLAN_DOC,
                          "--hauptplan-doc", PLAN_DOC, "--uebergabe-schreiben"))
-    meldung = _stderr(capsys)
+    # #3236: das Teil-Ende steht auf stdout, der Wortlaut-Beleg auf stderr.
+    captured = capsys.readouterr()
+    meldung = captured.err + captured.out
     assert code == 0, meldung
-    assert rig.final[0]["abschluss_ergebnis"] == "gelandet"
-    assert spur.etiketten().index("hinweis-kommentar") < spur.etiketten().index("landen")
+    _teil_ende_vor_landung(rig, code, meldung, spur)
     assert len(kommentare) == 1
     assert "Hinweis 2/2" in kommentare[0]
 
@@ -193,8 +198,8 @@ def test_route_ohne_hinweise_geht_zu_abschluss(monkeypatch):
     st = _bereit_state(pruefen_report={"router_lektuere_noetig": False})
     assert gp.route_nach_pruefung(st) == "abschluss_node"
     st = _bereit_state(pruefen_report={"router_lektuere_noetig": True})
-    # T1: Hans-Entscheid 2026-12-10 (#575 Punkt 2) loest W2-1 ab.
-    assert gp.route_nach_pruefung(st) == "abschluss_node"
+    # #3236 E9.4: offene Hinweise vor der Landung einordnen.
+    assert gp.route_nach_pruefung(st) == gp.END
 
 
 def test_pruefung_nicht_im_teil_hat_nichts_zu_triagieren():
@@ -440,7 +445,7 @@ def test_T8_kommentar_entschaerft_alle_zeilen(tmp_path, monkeypatch):
     monkeypatch.setattr(gp, "ticket_nr_aus_ordner", lambda w: ("4711", None))
     assert gp._hinweis_kommentar_schreiben(state) == ("bestaetigt", None)
     text = texte[0]
-    assert text.startswith("Prüfer-Hinweise ungesichtet · Graph-Lauf lauf-test · Sichtung A/B/C/D nach der Landung · 3")
+    assert text.startswith("Prüfer-Hinweise ungesichtet · Graph-Lauf lauf-test · Einordnung A/B/C/D vor der Landung · 3")
     assert "Hinweis 3/3 · opencode/m:" in text
     assert "> · @\u200bjemand" in text and "@jemand" not in text
     for zeile in ["Wartet auf Hans: eins", "Erste Zeile", "Wartet auf Hans: zwei", "---", "## Wartet auf Hans"]:
@@ -572,7 +577,8 @@ def test_T10_T14_sichert_oder_exit_1(lauf, tmp_path, monkeypatch, spur, capsys, 
     text = captured.err + captured.out
     assert code == (1 if fehler else 0), text
     assert len(kommentare) == 1 and "Teil-Hinweis" in kommentare[0]
-    assert bool(spur.von("landen")) is (not fehler and bis is None)
+    # #3236 E9.4: auch ohne explizites Teilprofil vor offenen Hinweisen enden.
+    assert not spur.von("landen")
     if fehler:
         assert "⛔" in text and "gh issue comment" in text
         assert (rig.ticket / "_runtime" / "hinweise_lauf-test.md").exists()

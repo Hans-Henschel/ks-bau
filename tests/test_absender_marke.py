@@ -58,5 +58,16 @@ def test_markenform_nur_in_der_gemeinsamen_funktion():
     scripts = Path(__file__).resolve().parents[1] / 'scripts'
     funde = [p.relative_to(scripts).as_posix() for p in scripts.rglob('*.py')
              if '<!-- ks-sitzung' in p.read_text(encoding='utf-8')]
-    assert sorted(funde) == ['absender_vormerkung.py', 'herzschlag.py']
-    assert (scripts / 'absender_vormerkung.py').read_text(encoding='utf-8').count('<!-- ks-sitzung') == 1
+    # Leser-Muster mit #4984 aus herzschlag.py nach absender_vormerkung.py verlegt (Bot-Kopie ohne Repo)
+    assert funde == ['absender_vormerkung.py']
+    # genau zwei Stellen: Schreiber (sitzungsmarke) und Leser-Muster (SITZUNGSMARKE_RE)
+    assert (scripts / 'absender_vormerkung.py').read_text(encoding='utf-8').count('<!-- ks-sitzung') == 2
+
+
+def test_review_bot_marke_ueber_gemeinsame_funktion(monkeypatch):
+    # B3 (#4980): der Review-Bot baut seine Marke `bot-review-<JJJJMMTT>-<hhmm>` ueber dieselbe Funktion,
+    # unabhaengig von der Umgebung; der Leser findet sie wieder.
+    monkeypatch.delenv(av.SESSION_ENV, raising=False)
+    marke = av.sitzungsmarke('bot-review-20261219-1430')
+    assert marke == '\n\n<!-- ks-sitzung bot-review-20261219-1430 -->'
+    assert herzschlag.marke_abtrennen('Text' + marke) == ('Text', 'bot-review-20261219-1430')

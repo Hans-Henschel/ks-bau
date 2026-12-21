@@ -31,7 +31,8 @@ pytestmark = pytest.mark.schwer(
 )
 
 
-ROLLE_MINI = "## Rolle\nMini: Du führst dieses Ticket als Delegator und baust nie selbst.\n\n## Erster Schritt\nx\n"
+# E1e: Alt-Wert entfernt; Negativfaelle in test_nachzug_hinweis T13.
+ROLLE_MINI = "## Rolle\nPlaner: Du führst dieses Ticket als Delegator und baust nie selbst.\n\n## Erster Schritt\nx\n"
 ROLLE_TICKET = "## Rolle\nTicket-Sitzung: Du arbeitest dieses Ticket ab.\n\n## Erster Schritt\nx\n"
 
 
@@ -1256,6 +1257,9 @@ def test_settings_genau_zwei_neue_wege_deny_unveraendert():
     assert settings["permissions"]["deny"] == [
         "Read(.env)", "Read(**/.env)", "Read(.env.*)", "Read(**/.env.*)", "Read(*.key)", "Read(**/*.key)",
         "Read(//g/config.txt)", "Read(~/.pi/agent/auth.json)", "Edit(//**/01_Bau_System/Bau_System/**)",
+        # SYS-REVIEWBOT-01 B2 (#4979): Deny-Zusatz vertretung_schalter (Bauplan E1, Zusatz nicht tragend)
+        "Bash(*vertretung_schalter.py an*)", "Bash(*vertretung_schalter.py aus*)",
+        "Bash(*vertretung_schalter an*)", "Bash(*vertretung_schalter aus*)",
         "Bash(*pruef_stufe.py herabsetzen*)", "Bash(*pruef_stufe herabsetzen*)"]  # #2595 W2: Sperre gegen Herabsetzen
 
 
@@ -1330,10 +1334,24 @@ class Meldung:
             return []
         return [json.loads(z) for z in self.orca_spur.read_text(encoding="utf-8").splitlines() if z.strip()]
 
-    def kommentare(self):
+    def _spur(self):
         if not self.gh_spur.exists():
             return []
         return [json.loads(z) for z in self.gh_spur.read_text(encoding="utf-8").splitlines() if z.strip()]
+
+    @staticmethod
+    def _ist_auto_stand(aufruf):
+        """#5107: der Abschluss-Stand am eigenen Ticket ist ein ZUSAETZLICHER Kommentar der FERTIG-Meldung; die
+        Zustellungs-Pruefungen dieser Datei zaehlen nur die Uebergabe-/Beleg-Kommentare (siehe `auto_staende`)."""
+        return (aufruf[:2] == ["issue", "comment"] and "--body" in aufruf
+                and aufruf[aufruf.index("--body") + 1].startswith("## Stand ")
+                and "Quelle: FERTIG-Meldung (nachzug)" in aufruf[aufruf.index("--body") + 1])
+
+    def kommentare(self):
+        return [k for k in self._spur() if not self._ist_auto_stand(k)]
+
+    def auto_staende(self):
+        return [k for k in self._spur() if self._ist_auto_stand(k)]
 
     def kommentar_texte(self):
         return [k[k.index("--body") + 1] for k in self.kommentare() if k[:2] == ["issue", "comment"]]
@@ -1829,6 +1847,7 @@ def test_meldung_kommentar_an_starter_ticket(meldung, capsys):
     assert meldung.sendungen() == []
     kommentare = _issue_kommentare(meldung)
     assert len(kommentare) == 1 and kommentare[0][2] == "872"
+    assert [a[2] for a in meldung.auto_staende()] == ["2678"]       # #5107: ein Abschluss-Stand am EIGENEN Ticket
     erste = kommentare[0][kommentare[0].index("--body") + 1].split("\n", 1)[0]
     assert erste.startswith("Übergabe von ticket-2678 (") and "an ticket-872: FERTIG" in erste, erste
     meldung.bericht(capsys, FERTIG)

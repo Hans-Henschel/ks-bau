@@ -37,7 +37,7 @@ LISTE = "scripts/testgate_ausnahmen.txt"
 KENNUNG = "tests/test_a.py::test_x"
 HEUTE = date(2026, 12, 4)
 FRIST = "2026-12-11"
-ZUSTAENDIG = "Ticket-Sitzung #2670"
+ZUSTAENDIG = "Ticket-Sitzung #4565"
 ALT = (
     b"tests/test_alt_eins.py::test_alt | Bestand eins | repariert | Team eins | bis 2026-12-05\r\n"
     b"tests/test_alt_zwei.py::test_alt | Bestand zwei | repariert | Team zwei | bis 2026-12-06\r\n"

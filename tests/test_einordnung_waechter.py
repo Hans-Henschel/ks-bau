@@ -759,6 +759,87 @@ def test_ziel_karte_mit_belegtem_go_geht_durch(waechter, monkeypatch, tmp_path):
     assert WORT not in json.dumps(zeile)  # nie Inhalt im Log
 
 
+def _bot_go_welt(waechter, monkeypatch, tmp_path, *, stand="an", mit_beleg=True):
+    import vertretung_schalter as vs
+    monkeypatch.setenv("KS_FREIGABE_WURZEL", str(tmp_path))
+    (tmp_path / "vertretung.json").write_text(json.dumps({"version": 1, "verlauf": [
+        {"zeit": "2026-12-20T09:00:00Z", "stand": stand},
+        {"zeit": "2026-12-20T11:00:00Z", "stand": "aus" if stand == "an" else "an"}]}), encoding="utf-8")
+    (tmp_path / "abnahmen").mkdir()
+    sha = waechter.ziel_karte_abdruck(NEU_PAPIER)
+    eingabe = _karte(tmp_path, _go_zeile(waechter))
+    # S4: voller gate_vorflug-Schnitt, NICHT der historische Hans-Go-Abdruck.
+    import gate_vorflug as gate
+    papier = (tmp_path / "plan.md").read_text(encoding="utf-8").replace(eingabe["old_string"], eingabe["new_string"])
+    block = gate._ziel_karte_block(gate._HTML_KOMMENTAR_RE.sub("", gate._text_ohne_code_fences(papier)))
+    beleg_sha = vs.karte_sha12(block)
+    if mit_beleg:
+        (tmp_path / "abnahmen/915-test.json").write_text(json.dumps({"version": 1,
+            "antrag_id": "915-test", "ticket": 915, "zeit": "2026-12-20T10:00:00Z",
+            "kommentar_url": LINK, "karte_sha12": beleg_sha}), encoding="utf-8")
+    monkeypatch.setattr(vs, "oeffne_standard", lambda p: vs.OffeneDatei(p.read_bytes(), vs.BOT_KONTO, False, 1))
+    body = ("**Vom Review-Bot abgenommen am 2026-12-20** · Beleg " + LINK
+            + "\n" + WORT + " sha:" + sha)
+    gerufen = _kommentar(monkeypatch, (body, None))
+    return gerufen, eingabe
+
+
+def test_go_bot_abnahme_mit_beleg_und_an_gilt(waechter, monkeypatch, tmp_path):
+    gerufen, eingabe = _bot_go_welt(waechter, monkeypatch, tmp_path)
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    assert aus == "" and zeile["lage"]["ziel_karte_go"] is True
+    assert len(gerufen) == 1
+
+
+@pytest.mark.parametrize("stand,mit_beleg", [("aus", True), ("an", False)])
+def test_go_bot_abnahme_ohne_beleg_oder_bei_aus_gilt_nicht(waechter, monkeypatch, tmp_path, stand, mit_beleg):
+    gerufen, eingabe = _bot_go_welt(waechter, monkeypatch, tmp_path, stand=stand, mit_beleg=mit_beleg)
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    assert "Ziel-Karten-Feld" in _deny(aus)["permissionDecisionReason"]
+    assert zeile["lage"]["ziel_karte_go"] is False and len(gerufen) == 1
+
+
+@pytest.mark.parametrize("erwaehnung", [
+    "Die Formel Vom Review-Bot abgenommen ist hier nur erwaehnt.",
+    "> **Vom Review-Bot abgenommen am 2026-12-20** · Beleg " + LINK,
+])
+def test_hans_go_mit_bot_zitat_bleibt_gueltig(waechter, monkeypatch, erwaehnung):
+    # Hans-Go darf durch Erwaehnung/Zitat der Bot-Formel nicht ungueltig werden.
+    gerufen = _kommentar(monkeypatch, (_kommentar_text(waechter) + erwaehnung, None))
+    papier = NEU_PAPIER.replace("neu\n", "neu\n" + _go_zeile(waechter) + "\n")
+    assert waechter._go_pruefen("", papier)[0] is True
+    assert len(gerufen) == 1
+
+
+def test_go_bot_gemeinsamer_schnitt_mit_html_und_abnahme(waechter, monkeypatch, tmp_path):
+    import vertretung_schalter as vs
+    # Beleg unabhaengig vom Produktions-Hash/Schnitt bauen (S4 + #4980).
+    import hashlib
+    monkeypatch.setenv("KS_FREIGABE_WURZEL", str(tmp_path))
+    (tmp_path / "vertretung.json").write_text(json.dumps({"version": 1, "verlauf": [
+        {"zeit": "2026-12-20T09:00:00Z", "stand": "an"},
+        {"zeit": "2026-12-20T11:00:00Z", "stand": "aus"}]}), encoding="utf-8")
+    abnahme = "**Vom Review-Bot abgenommen am 2026-12-20** · Beleg " + LINK
+    inhalt = "\n- **Z1** Ziel  <!-- unsichtbar -->\n\n" + abnahme + "\n"
+    papier = "## Ziel-Karte" + inhalt + "## Andere\nx\n"
+    sha = waechter.ziel_karte_abdruck(papier)
+    go = _go_zeile(waechter, sha=sha)
+    papier = papier.replace("## Andere", go + "\n## Andere")
+    # Abnahme und HTML-Kommentar fallen weg; Go-Zeile/Leerraum bleiben in S4.
+    kanonisch = "\n- **Z1** Ziel  \n\n" + go + "\n"
+    beleg_sha = hashlib.sha256(kanonisch.encode("utf-8")).hexdigest()[:12]
+    (tmp_path / "abnahmen").mkdir()
+    (tmp_path / "abnahmen/915-schnitt.json").write_text(json.dumps({"version": 1,
+        "antrag_id": "915-schnitt", "ticket": 915, "zeit": "2026-12-20T10:00:00Z",
+        "kommentar_url": LINK, "karte_sha12": beleg_sha}), encoding="utf-8")
+    monkeypatch.setattr(vs, "oeffne_standard", lambda p: vs.OffeneDatei(p.read_bytes(), vs.BOT_KONTO, False, 1))
+    gerufen = _kommentar(monkeypatch, (abnahme + "\n" + WORT + " sha:" + sha, None))
+    assert waechter._go_pruefen("", papier)[0] is True
+    assert len(gerufen) == 1
+    import kontra
+    assert "**Z1** Ziel" in kontra.treue_ersatzgrundlage(papier)
+
+
 def test_ziel_karte_ohne_go_sperrt_weiter_und_nennt_fingerabdruck(waechter, monkeypatch, tmp_path):
     gerufen = _kommentar(monkeypatch, ("egal", None))
     aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", _karte(tmp_path), "Edit")

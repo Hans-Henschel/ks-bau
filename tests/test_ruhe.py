@@ -53,7 +53,8 @@ def ordner(tmp_path, monkeypatch):
 
         @staticmethod
         def rolle(name):
-            anfang = {"mini": "Mini: x", "ticket": "Ticket-Sitzung: x", "chef": "Chef: x"}[name]
+            # E1e: Alt-Wert entfernt; Negativfaelle in test_nachzug_hinweis T9.
+            anfang = {"mini": "Planer: x", "ticket": "Ticket-Sitzung: x", "chef": "Manager: x"}[name]
             (wo / "Auftrag.md").write_text("## Rolle\n%s\n\n## Erster Schritt\nx\n" % anfang, encoding="utf-8")
 
     O.rolle("mini")

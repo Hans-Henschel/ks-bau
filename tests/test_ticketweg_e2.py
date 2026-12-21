@@ -386,7 +386,8 @@ def test_e2b_pflicht_abschnitte_wortgleich_zur_vorlage():
     assert ts.UEBERGABE_BEDINGTE_ABSCHNITTE == ("Dauerwissen",)
     assert tuple(a for a in abschnitte if a not in ts.UEBERGABE_BEDINGTE_ABSCHNITTE) == ts.UEBERGABE_PFLICHT_ABSCHNITTE
     assert set(abschnitte) == set(ts.UEBERGABE_PFLICHT_ABSCHNITTE) | set(ts.UEBERGABE_BEDINGTE_ABSCHNITTE)
-    assert len(ts.UEBERGABE_PFLICHT_ABSCHNITTE) == 9
+    # #3236 E9.4: Pruef-Funde ist die zehnte Pflicht; Reihenfolge/Exaktheit bleiben geprueft.
+    assert len(ts.UEBERGABE_PFLICHT_ABSCHNITTE) == 10
 
 
 def test_e2b_beispiel4_leere_modelle_exit2_ausfuellen_landet(welt):

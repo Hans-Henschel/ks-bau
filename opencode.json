@@ -40,6 +40,10 @@
     },
     "bash": {
       "*": "allow",
+      "*vertretung_schalter.py an*": "deny",
+      "*vertretung_schalter.py aus*": "deny",
+      "*vertretung_schalter an*": "deny",
+      "*vertretung_schalter aus*": "deny",
       "*pruef_stufe.py herabsetzen*": "deny",
       "*pruef_stufe herabsetzen*": "deny"
     },

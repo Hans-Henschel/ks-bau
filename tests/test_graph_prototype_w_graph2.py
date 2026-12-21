@@ -42,10 +42,23 @@ def test_wfix12_antwort_zu_lang_ist_werkzeug_ausfall():
         assert gp._abbruch_anlass(situation.value, grund) == "eskalation_obergrenze"
 
 
+def _regel_diff_sauber(monkeypatch):
+    """Systemgrenze: der Regel-Halt (4) liest `git diff origin/main...HEAD` der echten
+    Steuer-Wurzel. Dort haengt das Ergebnis vom Checkout ab (fremder PR mit Regeldatei,
+    fehlendes origin/main in der Merge-Schlange); der Test prueft den Weg zum Abschluss,
+    nicht den fremden Diff. `_regel_halt_noetig` bleibt echt."""
+    monkeypatch.setattr(gp, "_regel_diff_befund",
+                        lambda wurzel: {"fehler": None, "treffer": [], "diff": ""})
+
+
 def test_wfix2_gruener_nachbau_audit_go_erreicht_abschluss_und_exit0(monkeypatch, tmp_path):
+    _regel_diff_sauber(monkeypatch)
     # Systemgrenzen: Testbeleg und run-Ergebnis; Entscheidungen/Routen bleiben echt.
     monkeypatch.setattr(gp, "_check_test_gate", lambda s: (True, "frisch"))
     monkeypatch.setattr(gp, "e4_testbeleg_fehlt", lambda s: None)
+    # Systemgrenze: der Regel-Halt (4) liest den echten Zweig-Diff; ein Zweig, der Regeldateien
+    # aendert, darf diesen Routen-Test nicht kippen (Halt 4 selbst: test_graph_halte_tafel_regel_t3056).
+    monkeypatch.setattr(gp, "_regel_diff_befund", lambda w: {"fehler": None, "treffer": [], "diff": ""})
     state = dict(_base_state(), build_returncode=3, bau_meldung="nichts zu ändern",
                  versuche_inhalt=1, bau_commits=1, bau_commits_vor_runde=1,
                  test_returncode=0, test_gate_ok=True, eskalation_aktiv=True,
@@ -82,8 +95,10 @@ def test_wfix2_gruener_nachbau_audit_go_erreicht_abschluss_und_exit0(monkeypatch
 
 
 def test_wfix2_bau_fehler_vorrunde_gruener_nachbau_audit_go_erreicht_abschluss(monkeypatch):
+    _regel_diff_sauber(monkeypatch)
     monkeypatch.setattr(gp, "_check_test_gate", lambda s: (True, "frisch"))
     monkeypatch.setattr(gp, "e4_testbeleg_fehlt", lambda s: None)
+    monkeypatch.setattr(gp, "_regel_diff_befund", lambda w: {"fehler": None, "treffer": [], "diff": ""})  # s. o.
     state = dict(_base_state(), build_returncode=3, bau_meldung="Schon erfüllt",
                  bau_meldung_art="leer", versuche_inhalt=1,
                  bau_commits=1, bau_commits_vor_runde=1, test_returncode=0,
@@ -157,6 +172,28 @@ def _base_state(welle_id="TEST-w-graph-2"):
         "pruefen_returncode": None,
         "pruefen_verdict": None,
     }
+
+
+def test_e9_pruefen_ticket_aus_zustand_ohne_git_start(monkeypatch):
+    """#3236 E9.3: Nachbar test_nodes_call_expected_scripts_with_expected_argv
+    faengt keinen unnoetigen Git-Start fuer eine schon bekannte Ticketnummer.
+    """
+    state = _base_state()
+    state["set_id"] = "ticket-9002"
+    calls = []
+
+    def run(argv, **kw):
+        calls.append(argv)
+        return FakeCompletedProcess(0, "{}")
+
+    def verboten(*args):
+        pytest.fail("Ticket steht bereits im Graph-Zustand; kein Git-Start")
+
+    monkeypatch.setattr(gp, "ticket_nr_aus_ordner", verboten)
+    monkeypatch.setattr(gp.subprocess, "run", run)
+    gp.pruefen_node(state)
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("--audit-ticket") + 1] == "9002"
 
 
 # 77-t1308 / 80-t1366: Paar-Slots und Klartext ohne echte Modellprozesse.
@@ -720,6 +757,11 @@ def test_nodes_call_expected_scripts_with_expected_argv(monkeypatch):
     assert pruefen_cmd[6:] == [
         "--pruef-art",
         "audit",
+        # #3236: neue Audit-Pflichtangaben, unveraenderter Bau-Modell-Vertrag.
+        "--audit-workspace-root",
+        str(gp.arbeits_wurzel(state)),
+        "--audit-ticket",
+        "9002",
         "--bau-modell",
         "some-model",
     ]
@@ -759,8 +801,11 @@ def test_pruefen_argv_ohne_bau_modell_ohne_bau_modell_flag(monkeypatch):
         "claude",
         "--prompt-file",
     ]
-    assert pruefen_cmd[6:] == ["--pruef-art", "audit"]
-    assert len(pruefen_cmd) == 8
+    # #3236: nur --bau-modell entfaellt; Audit-Kontext bleibt Pflicht.
+    assert pruefen_cmd[6:] == [
+        "--pruef-art", "audit", "--audit-workspace-root",
+        str(gp.arbeits_wurzel(state)), "--audit-ticket", "9002"]
+    assert len(pruefen_cmd) == 12
     # Temp-Kopie, nicht der Originalpfad. Der Auftrag stammt hier aus dem
     # conftest-Ersatz (`AUFTRAG (Test-Ersatz)`, tests/conftest.py:448).
     assert pruefen_cmd[5] != state["prompt_file"]

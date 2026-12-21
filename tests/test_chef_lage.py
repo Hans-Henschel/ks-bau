@@ -127,10 +127,13 @@ def e5c_punkte(c, wiederholer=False):
     zeiten = ("2026-12-11T04:06:41Z", "2026-12-11T10:06:44Z",
               "2026-12-12T18:03:36Z", "2026-12-13T03:02:55Z",
               "2026-12-13T07:02:56Z", "2026-12-13T08:32:58Z")
-    stoerungen = [c.kandidat(f"fall:{i}", "behoben" if i == 4 else "wiederkehrender Fehler",
+    # #5003: "behoben" steht jetzt bewusst hinter aller offenen Arbeit (eigener Rang, eigene Tests
+    # unten); diese Messattrappe prueft die Rangfolge offener Stoerungen und nimmt daher
+    # Ersatzklassen gleicher Anzahl (Wiederholer: bedingungslos bleibt als Feld bestehen).
+    stoerungen = [c.kandidat(f"fall:{i}", "Hauptordner-Rückstand" if i == 4 else "wiederkehrender Fehler",
                             "A", "wartende", seit=seit, bedingungslos=wiederholer and i == 4)
                   for i, seit in enumerate(zeiten)]
-    for klasse, anzahl in (("Ausfall", 7), ("behoben", 2), ("wiederkehrender Fehler", 4)):
+    for klasse, anzahl in (("Ausfall", 7), ("Hauptordner-Rückstand", 2), ("wiederkehrender Fehler", 4)):
         stoerungen.extend(c.kandidat(f"{klasse}:{i}", klasse, "A", "wartende")
                           for i in range(anzahl))
     rest = [c.kandidat(f"rest:{i:03}", "blockiert Hans" if i < 40 else "fällige Entscheidung",
@@ -338,6 +341,37 @@ def quelle(c, monkeypatch, punkte, gelesen=None):
 
 def vermerken(c, p, urteil="gemeldet"):
     assert c.main(["vermerken", p["schluessel"], "--stand", p["stand"], "--urteil", urteil]) == 0
+
+
+def test_vermerken_mit_stand_pruefwert(c, monkeypatch, capsys):
+    import hashlib
+    import json
+    lang = json.dumps(["austritt:3561:171135634", "x" * 40000, ""])  # laenger als die Windows-Grenze
+    p = c.kandidat("fall:schlange:" + lang[:30], "blockiert Hans", lang, "wartende", nr=7)
+    quelle(c, monkeypatch, [p])
+    assert c.main(["zeigen", "--json"]) == 0
+    k = json.loads(capsys.readouterr().out)["kandidaten"][0]
+    assert k["stand_pruefwert"] == hashlib.sha256(lang.encode("utf-8")).hexdigest()[:16]
+    assert c.main(["vermerken", p["schluessel"], "--stand-pruefwert", k["stand_pruefwert"], "--urteil", "gemeldet"]) == 0
+    assert a.chef_gemeldet_lesen()[p["schluessel"]]["stand"] == lang  # gespeichert wird der volle Stand
+    assert not c.lage()["kandidaten"]
+
+
+def test_vermerken_pruefwert_falsch_lehnt_ab(c, monkeypatch, capsys):
+    p = punkt(c)
+    quelle(c, monkeypatch, [p])
+    assert c.main(["vermerken", p["schluessel"], "--stand-pruefwert", "0" * 16, "--urteil", "gemeldet"]) == 2
+    assert "nicht gezeigt" in capsys.readouterr().out
+    assert p["schluessel"] not in a.chef_gemeldet_lesen()
+
+
+def test_zeigen_liefert_stand_pruefwert(c, monkeypatch, capsys):
+    import json
+    p = punkt(c)
+    quelle(c, monkeypatch, [p])
+    assert c.main(["zeigen", "--json"]) == 0
+    k = json.loads(capsys.readouterr().out)["kandidaten"][0]
+    assert len(k["stand_pruefwert"]) == c.STAND_PRUEFWERT_LAENGE
 
 
 def test_bekannter_lesefehler_bleibt_fail_open_ohne_neue_meldung(c, monkeypatch):
@@ -601,16 +635,69 @@ def test_ausgeblieben_und_verspaetet_sind_kandidaten(c):
     assert {x["stand"] for x in p} == {"12.12. 10:00", "2026-12-12T10:00:00+00:00"}
 
 
-@pytest.mark.parametrize("routine", ["runner", "schlange"])
-@pytest.mark.parametrize("urteil", [None, "still", "gemeldet", "erledigt"])
-def test_runner_beendeter_fall_ist_bedingungslos_behoben(c, monkeypatch, routine, urteil):
+def beendeter_fall(routine):
     d = tafel(); d["faelle"] = [{"routine": routine, "text": {"kennung": "probe", "beendet": "2026-12-12T10:00:00+00:00"}, "seit": "2026-12-11T00:00:00+00:00"}]
-    p = c.aus_quelle("tafel", d, NOW)[0]
+    return c_punkt(d)
+
+
+def c_punkt(d):
+    import chef_lage
+    return chef_lage.aus_quelle("tafel", d, NOW)[0]
+
+
+# #5003: erstes Mal wird gemeldet (Zweck aus #4085), Vermerk still/erledigt wirkt danach.
+@pytest.mark.parametrize("routine", ["runner", "schlange"])
+def test_runner_beendeter_fall_ist_behoben_und_erstmals_kandidat(c, monkeypatch, routine):
+    p = beendeter_fall(routine)
     assert p["klasse"] == "behoben"
     quelle(c, monkeypatch, [p], {"tafel"})
-    if urteil:
-        vermerken(c, p, urteil)
     assert c.main(["precheck"]) == 0
+
+
+# Fehler: ein beendeter Tafel-Fall kehrt trotz Vermerk bei jedem Lauf zurueck (#5003).
+@pytest.mark.parametrize("routine", ["runner", "schlange"])
+@pytest.mark.parametrize("urteil", ["still", "erledigt"])
+def test_behoben_tafel_fall_einmal_dann_still(c, monkeypatch, routine, urteil):
+    p = beendeter_fall(routine)
+    quelle(c, monkeypatch, [p], {"tafel"})  # vermerken prueft, dass der Punkt gezeigt wurde
+    assert [x["schluessel"] for x in c.filtern([p], {"tafel"}, {})] == [p["schluessel"]]  # erstes Mal
+    vermerken(c, p, urteil)
+    assert c.filtern([p], {"tafel"}, a.chef_gemeldet_lesen()) == []
+
+
+# Fehler: behobene Faelle stehen vor offener Arbeit und verdraengen sie aus den 3 Plaetzen (#5003).
+def test_behoben_hinter_offener_arbeit(c, monkeypatch):
+    alt = (NOW - timedelta(days=9)).isoformat()
+    behoben = [c.kandidat(f"fall:b{i}", "behoben", "A", "tafel", seit=alt) for i in range(3)]
+    offen = [c.kandidat("w:1", "blockiert Hans", "A", "wartende", seit=None),
+             c.kandidat("w:2", "fällige Entscheidung", "A", "wartende", seit=None),
+             c.kandidat("a:1", "Ausfall", "A", "tafel", seit=None)]
+    quelle(c, monkeypatch, behoben + offen, {"tafel", "wartende"})
+    zeigt = c.lage()["kandidaten"]
+    assert {p["schluessel"] for p in zeigt} == {p["schluessel"] for p in offen}
+    alle = c.lage(alle=True)["kandidaten"]
+    assert [p["klasse"] for p in alle[-3:]] == ["behoben"] * 3
+
+
+# Fehler: still-Vermerk eines behobenen Falls wirkt nicht (bedingungslos), auch nach Wochen nicht (#5003).
+def test_behoben_still_vermerk_wirkt(c, monkeypatch):
+    p = beendeter_fall("runner")
+    quelle(c, monkeypatch, [p], {"tafel"})
+    vermerken(c, p, "still")
+    monkeypatch.setattr(c, "jetzt", lambda: NOW + timedelta(days=30))
+    assert not c.lage()["kandidaten"]
+    neu = dict(p, stand=p["stand"] + "x")  # anderer Stand = neuer Befund
+    quelle(c, monkeypatch, [neu], {"tafel"})
+    assert [x["schluessel"] for x in c.lage()["kandidaten"]] == [p["schluessel"]]
+
+
+# Fehler: Vermerk "gemeldet" -> behobener Fall kam nach 24 h als Erinnerung erneut (#5003, Pruefung Runde 1).
+def test_behoben_gemeldet_keine_erinnerung(c, monkeypatch):
+    p = beendeter_fall("runner")
+    quelle(c, monkeypatch, [p], {"tafel"})
+    vermerken(c, p, "gemeldet")
+    monkeypatch.setattr(c, "jetzt", lambda: NOW + timedelta(days=30))
+    assert c.filtern([p], {"tafel"}, a.chef_gemeldet_lesen()) == []
 
 
 def test_langfuse_ohne_zugang_ist_einmal_kandidat(c, monkeypatch):

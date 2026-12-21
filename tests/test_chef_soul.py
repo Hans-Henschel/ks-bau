@@ -82,6 +82,11 @@ def test_soul_chef_wiederholt_unveraenderten_stand_nicht():
         assert wort in ablauf
 
 
+def test_soul_chef_nennt_stand_pruefwert():
+    text = SOUL.read_text(encoding="utf-8")
+    assert "--stand-pruefwert" in text and "stand_pruefwert" in text
+
+
 def test_soul_chef_pflichtsaetze_und_zitierform_unveraendert():
     text = SOUL.read_text(encoding="utf-8")
     for wort in (

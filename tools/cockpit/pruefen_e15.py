@@ -152,7 +152,19 @@ def tabellensatz_messen(page):
         zellen++;
         const s = getComputedStyle(n), panel = n.closest('.teil').getBoundingClientRect();
         // 2 px = bestehende G1-Messtoleranz fuer Subpixel/Tabellenraender.
-        const hoehe = parseFloat(s.lineHeight) + parseFloat(s.paddingTop) + parseFloat(s.paddingBottom) + 2;
+        // W12 E3: eine Pille ist ein eigener Inline-Block mit eigener
+        // Schrift/Padding/Rand. Dessen EINZEILIGE Hoehe gehoert zur Zeile;
+        // tatsaechliche Blockhoehe nicht verwenden (wuerde Umbruch erlauben).
+        const inlineHoehen = [...n.parentElement.querySelectorAll('.pill')].map(p => {
+          const ps = getComputedStyle(p);
+          return parseFloat(ps.lineHeight) + parseFloat(ps.paddingTop) + parseFloat(ps.paddingBottom)
+            + parseFloat(ps.borderTopWidth) + parseFloat(ps.borderBottomWidth);
+        });
+        // Tabellenzellen teilen sich die Zeilenhoehe. Auch eine kleinere
+        // Ergebnis-Schrift erbt die EINZEILIGE Hoehe der Nachbarzellen.
+        const zeilen = [...n.parentElement.cells].map(c => parseFloat(getComputedStyle(c).lineHeight));
+        const zeile = Math.max(...zeilen, ...inlineHoehen);
+        const hoehe = zeile + parseFloat(s.paddingTop) + parseFloat(s.paddingBottom) + 2;
         const id = n.closest('.teil').dataset.id;
         if (r.height > hoehe) mehrzeilig.push({id, text:n.textContent, ist:r.height, soll:hoehe});
         if (r.right > panel.right + 2 || r.left < panel.left - 2) ueberlauf.push({id, rechts:r.right, panel:panel.right});
@@ -211,7 +223,16 @@ def langfuse_zahlen_vergleich(page, huelle):
                 wert = w8_text(row['anzahl'])
             zeilen.append(dom_text(row['name'] + ': ' + wert
                           + (f' (n {row["n"]})' if 'n' in row else '')))
-        ist = [dom_text(s) for s in panel.locator('.ks-lf-werte>li').all_text_contents()]
+        # W12 E3: Label/Wert strukturiert lesen, nicht den weggefallenen
+        # Darstellungs-Doppelpunkt voraussetzen. Weiter dieselben Werte,
+        # Zeilen und Reihenfolge pruefen; weder Tooltip noch Quelle als Ist.
+        ist = [dom_text(s) for s in panel.locator('.ks-lf-werte>li').evaluate_all('''ns=>ns.map(n=>{
+            // Zwei aktuelle Formen: strukturierter Bereich 7 und Bereich 12.
+            if(!n.closest('[data-w12-werte]')) return n.textContent;
+            const label=n.querySelector(':scope > .lw-l');
+            const wert=n.cloneNode(true);wert.querySelector(':scope > .lw-l').remove();
+            return label.textContent.trim()+': '+wert.textContent.trim();
+        })''')]
         befunde[ident] = {'ok': anzeige_text(soll) in anzeige_text(text)
                           and list(map(anzeige_text, zeilen)) == list(map(anzeige_text, ist)),
                           'soll': [soll, *zeilen], 'ist': [text, *ist]}
@@ -265,6 +286,57 @@ def w8_kv(row):
                                           else w8_text(v)) for k, v in row.items()))
 
 
+def w12_wort_soll(text):
+    """Unabhängige E2-Anzeigeprojektion aus Plan/MAP, nie aus dem DOM-Tooltip."""
+    woerter = {'true': 'ja', 'false': 'nein', 'laeuft': 'läuft', 'fehler': 'Fehler',
+        'beendet': 'beendet', 'kein_termin_im_fenster': 'kein Termin',
+        'nicht_messbar': 'nicht messbar', 'uebersprungen': 'übersprungen',
+        'unbekannt': 'unbekannt', 'up': 'oben', 'down': 'unten'}
+    if text in woerter:
+        return woerter[text]
+    m = re.fullmatch(r'.+ · letzter Lauf .+ · (fehler|bericht|eingeschränkt) · Exit (-?[0-9]+|None)', text)
+    if m:
+        return '● ' + {'fehler': 'Fehler', 'bericht': 'ok', 'eingeschränkt': 'eingeschränkt'}[m[1]] + ' · Exit ' + m[2]
+    return text
+
+
+def w12_meldung_soll(row):
+    """E2 sieben Spalten, restlicher Originaltext steht im Zeilen-Tooltip.
+
+    Meldungsdetails sind optionale Tokens im unstrukturierten Quelltext.
+    Die leere Anzeige ist wie im Plan-Entwurf ein Strich, keine Messzahl.
+    """
+    teile = row['text'].split(' · ')
+    felder = dict(t.split(': ', 1) for t in teile[1:] if ': ' in t)
+    datei, _, funktion = felder.get('detail', '').partition('::')
+    return [w12_wort_soll(row['art']), teile[0], felder.get('grund', '—'),
+            datei if datei else '—', funktion if funktion else '—',
+            felder.get('zeile', '—'), felder.get('vertrauen', '—')]
+
+
+def w12_systemzeilen_soll(werte):
+    """W12 Lauf12/E3: System-Listen sind Tabellen bereits vor dem Cockpit-JS.
+
+    w12-listentabelle nimmt die Schluessel der ersten Quellzeile als
+    Spaltenfolge; Kerne/GB behalten die zwei Dezimalstellen des Templates.
+    Die Detailseite bleibt beim bisherigen vollstaendigen Rohtext-Vertrag.
+    """
+    if not werte:
+        return []
+    keys = list(werte[0])
+    rows = []
+    for r in werte:
+        row = []
+        for k in keys:
+            if k in {'kerne', 'gb'}:
+                text = f"{r[k]:.2f} " + ('Kerne' if k == 'kerne' else 'GB')
+            else:
+                text = w8_text(r[k])
+            row.append(dom_text(w12_wort_soll(text) if k == 'lage' else text))
+        rows.append(row)
+    return rows
+
+
 def w8_zeilen_soll(widget, huellen, *, alle=False):
     """W8 §2: unabhängige Projektion der sichtbaren Top 5, keine Fensterzählung.
 
@@ -295,8 +367,9 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
             return rows, 0
         symbole = {'an': '✓', 'semi': '◐', 'aus': '○'}
         for r in huelle['daten']['stellungen']:
-            rows.append([r['schluessel'], r['bezeichnung'],
-                         symbole[r['stellung']] + ' ' + r['stellung'], r['herkunft']])
+            # W12 E3 / umbau2.py Rang: Schalter, Stellung, Wofür, Herkunft.
+            rows.append([r['schluessel'], symbole[r['stellung']] + ' ' + r['stellung'],
+                         r['bezeichnung'], r['herkunft']])
         for r in halte['kurzliste']:
             unbekannt = ' Zustand unbekannt' if r['ticket_offen'] is None else ''
             rows.append([dom_text(f"#{r['nr']} · {r['art']} · {r['kurztext']}" + unbekannt)])
@@ -343,6 +416,8 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
                     text = '#' + str(v)
                 else:
                     text = w8_text(v)
+                if not alle and f['pfad'] in {'status', 'stand', 'lage', 'oben', 'eingeschraenkt'}:
+                    text = w12_wort_soll(text)
                 zellen.append(dom_text(text))
             rows.append(zellen)
             if alle:
@@ -351,17 +426,27 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
                     # nicht als unabhängiges Element der Multimenge.
                     rows[-1].append(dom_text(feld['titel'] + ': ' + w8_text(row.get(feld['pfad']))))
     elif ident == 'ro_alle':
-        # E21 an W8: Felder der Kachel plus Dauer und Grund wie im Template.
+        # W12 E3: Uebersicht nach Rang, Ergebnis zuletzt; Detail bleibt E21.
+        felder = o['detail_felder'] + o['details'] if alle else o['lesbar_spalten']
         for row in huelle['daten']['alle_routinen']:
-            zellen = [dom_text(w8_text(row.get(f['pfad'])) if row.get(f['pfad']) not in (None, '') else '–')
-                      for f in o['felder']]
-            zellen.append('–' if row.get('dauer_ms') in (None, '') else f"{row['dauer_ms'] / 1000:.0f} s")
-            zellen.append('–' if row.get('grund') in (None, '') else dom_text(str(row['grund'])))
+            zellen = []
+            for f in felder:
+                wert = w8_text(row.get(f['pfad'])) if row.get(f['pfad']) not in (None, '') else '–'
+                if f['pfad'] == 'dauer_ms' and row['dauer_ms'] is not None:
+                    wert = f"{row['dauer_ms'] / 1000:.0f} s"
+                if not alle and f['pfad'] in {'zustand', 'ergebnis'}:
+                    wert = w12_wort_soll(wert)
+                zellen.append(dom_text(wert))
             rows.append(zellen)
     elif art == 'tickets':
         for row in sorted(huelle['daten']['zuletzt'], key=lambda r: r['zuletzt_aktiv'], reverse=True):
-            rows.append(['#' + str(row['nr']), dom_text(row['titel']),
-                         dom_text(' '.join(row['marken'])), row['zuletzt_aktiv']])
+            if alle:
+                rows.append(['#' + str(row['nr']), dom_text(row['titel']),
+                             dom_text(' '.join(row['marken'])), row['zuletzt_aktiv']])
+            else:
+                # W12 Lauf13/E3, umbau2.py Rang: Ticket, Zeit, Titel, Marken.
+                rows.append(['#' + str(row['nr']), row['zuletzt_aktiv'],
+                             dom_text(row['titel']), dom_text(' '.join(w12_wort_soll(m) for m in row['marken']))])
             if alle:
                 # Entspricht den sichtbaren Absätzen, einschließlich Hinweis;
                 # kein w8_text-Fülltext für einen leeren Tickettext im Template.
@@ -395,10 +480,18 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
             value = w8_pfad(huelle, f['pfad'])
             if typ == 'objekt':
                 rows.extend([[str(k), 'Original öffnen ↗' if alle and k == 'url' and v else w8_text(v)] for k, v in value.items()])
+            elif not alle and ident in {'sy_top5', 'sy_kenn'} and typ == 'zeilen':
+                rows.extend(w12_systemzeilen_soll(value))
             elif ident == 'sy_top5':
                 for r in value:
                     feld, einheit = ('kerne', 'Kerne') if 'kerne' in r else ('gb', 'GB')
                     rows.append([f"{r['gruppe']}: {r[feld]:.2f} {einheit}"])
+            elif not alle and ident == 'vg_ideen' and f['pfad'] == 'daten.ideen':
+                # W12 Lauf13/E3: Nr, Alter, Titel; URL bleibt eigener Linkvertrag.
+                rows.extend([[dom_text(w8_text(r[k])) for k in ('nr', 'alter_tage', 'titel')]
+                             + [r['url']] for r in value])
+            elif not alle and ident == 'ro_meld' and f['pfad'] == 'daten.handlungsbedarf':
+                rows.extend([list(map(dom_text, w12_meldung_soll(r))) for r in value])
             else:
                 rows.extend([[w8_kv(r) if typ == 'zeilen' else w8_text(r)] for r in value])
     # Auch Tabellen-Zusatzlisten teilen das Budget; keine fünf je Unterliste.
@@ -408,7 +501,10 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
             if f.get('typ') == 'objekt':
                 rows.extend([[str(k), 'Original öffnen ↗' if alle and k == 'url' and x else w8_text(x)] for k, x in v.items()])
             elif f.get('typ') == 'zeilen':
-                rows.extend([[w8_kv(r)] for r in v])
+                if not alle and ident == 'sy_dienste':
+                    rows.extend(w12_systemzeilen_soll(v))
+                else:
+                    rows.extend([[w8_kv(r)] for r in v])
     return (rows, 0) if alle else (rows[:5], max(0, len(rows) - 5))
 
 
@@ -470,7 +566,7 @@ def w8_g1_zeilen_soll(widget, huellen, *, budget=5):
         if ident == 'ro_alle':
             labels += ['Dauer', 'Grund']
         if art == 'tickets':
-            labels = ['Ticket', 'Titel', 'Marken', 'Zuletzt aktiv']
+            labels = ['Ticket', 'Zuletzt aktiv', 'Titel', 'Marken']
         if art == 'gruppen':
             labels = [o['gruppentitel'], 'Anzahl']
         basis_widget = dict(widget, options=dict(o, zusatz=[]))
@@ -507,12 +603,20 @@ def w8_g1_zeilen_soll(widget, huellen, *, budget=5):
                 for r in auswahl:
                     key, unit = ('kerne', 'Kerne') if 'kerne' in r else ('gb', 'GB')
                     rows.append([r['gruppe'], w8_g1_text(f'{r[key]:.2f}', unit) + ' ' + unit])
+            elif ident == 'ro_meld' and feld['pfad'] == 'daten.handlungsbedarf':
+                # E2-Tabelle wird vom JS weder gekürzt noch umbeschriftet.
+                rows.extend([list(map(dom_text, w12_meldung_soll(r))) for r in auswahl])
             elif typ == 'zeilen':
                 keys = list(dict.fromkeys(k for r in auswahl for k in r))
                 if ident == 'vg_ideen':
-                    keys = ['nr', 'titel', 'alter_tage']
+                    keys = ['nr', 'alter_tage', 'titel']
                 for r in auswahl:
                     row = [w8_g1_text('Original öffnen ↗' if k == 'url' and r.get(k) else w8_text(r.get(k)), k) for k in keys]
+                    if ident == 'sy_dienste':
+                        # W12 Lauf12/E2: Prometheus-Jobs sind jetzt Template-
+                        # Tabellen mit wort-Pillen; JSON/Details bleiben roh.
+                        row = [w12_wort_soll(v) if k == 'lage' else v
+                               for k, v in zip(keys, row, strict=True)]
                     if ident == 'vg_ideen':
                         # K11: Original-Ziel aus der Quelle, nicht nur Linkvorhandensein.
                         row.append(r.get('url') or '')
@@ -1209,7 +1313,9 @@ class Probe:
                 // D2(6): fuenf Fund-Kennzahlen sind jetzt Ampel-Zeilen statt
                 // facts-Kaesten, bleiben aber Kennzahlen, keine Top-5-Eintraege.
                 // Zahlen/Grund/Pille separat im echten test_d2_vergessen_*.
-                c.querySelectorAll('.vergessen').forEach(x=>x.remove());
+                // W12 E1: Tagespunkte sind Zeitreihen, keine Top-5-Einträge;
+                // die alten Quellzeilen werden unverändert vollständig geprüft.
+                c.querySelectorAll('.vergessen,.ks-verlauf').forEach(x=>x.remove());
                 c.querySelectorAll('li dt').forEach(x=>x.append(' '));
                 const norm=x=>x.textContent.trim().replace(/\\s+/g,' ');
                 const rows=[...c.querySelectorAll('tbody tr,li,dl.kv.top5>dt,.g1-objekt>div,.balken')].map(r=>{
@@ -1217,7 +1323,9 @@ class Probe:
                   if(r.matches('.g1-objekt>div')) return [norm(r.querySelector('span')),norm(r.querySelector('b'))];
                   if(r.tagName==='TR') {
                     const cells=[...r.children].filter(x=>!x.querySelector('a.mo:not(.tk)')).map(norm);
-                    if(c.dataset.id==='vg_ideen' && c.classList.contains('ks-kompakt')) {
+                    // W12 Ideen sind schon im Template eine verlinkte Tabelle.
+                    // Das Original-Ziel gilt vor und nach der JS-Projektion.
+                    if(c.dataset.id==='vg_ideen') {
                       cells.push(r.querySelector('td:first-child a[href]')?.getAttribute('href') || '');
                     }
                     return cells;
@@ -1661,6 +1769,7 @@ print(json.dumps({'id': 'x', 'ok': True, 'result': {'messages': cfg['postfach']}
         while True:
             self.laden(page)
             wert = page.locator('#p-ro_herz').evaluate('''n=>({zustand:n.dataset.zustand,ausfall:n.dataset.dienstAusfall,
+              dauer_original:n.querySelector('[data-herz-status]')?.getAttribute('title')||null,
               erzeugt:n.dataset.erzeugt||null,rot:n.classList.contains('ks-rot'),
               text:n.textContent.replace(/\\s+/g,' ').trim(),alter:n.querySelector('.ks-alter')?.textContent||null,
               rotzeilen:[...n.querySelectorAll('.ks-fehler')].map(e=>e.textContent.replace(/\\s+/g,' ').trim()),
@@ -1721,7 +1830,9 @@ print(json.dumps({'id': 'x', 'ok': True, 'result': {'messages': cfg['postfach']}
             # (Fallname, Konfiguration, Protokollzeilen, Optionen, Prüfung(Hülle, DOM)) in der Reihenfolge des Plans §8 P-Herzschlag.
             faelle = [
                 ('d2-datei-fehlt', gesund, None, {}, lambda h, d: h['zustand'] == 'ok' and h['daten']['protokoll']['vorhanden'] is False
-                    and 'Protokoll fehlt (' in d['text'] and 'Dauerprozess: online' in d['text'] and 'noch keine Zeilen' not in d['text']
+                    and 'Protokoll fehlt (' in d['text'] and 'Dauerprozess: läuft' in d['text']
+                    # W12 E4: Wortanzeige, unveränderter Rohstatus im Tooltip.
+                    and d['dauer_original'] == 'Original: online' and 'noch keine Zeilen' not in d['text']
                     and any(r.startswith('Protokoll fehlt') for r in d['rotzeilen'])),
                 ('d2-datei-leer', gesund, [], {}, lambda h, d: h['daten']['protokoll']['zeilen'] == 0 and 'noch keine Zeilen' in d['text']
                     and 'Protokoll fehlt' not in d['text']),

@@ -323,9 +323,14 @@ FAKE_ORCA = (
     "with open(os.environ['KS_FAKE_ORCA_SPUR'], 'a', encoding='utf-8') as fh:\n"
     "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
 )
-FAKE_GH = '''import json, sys
+FAKE_GH = '''import json, os, sys
 if sys.argv[1:3] == ["repo", "view"]:
     print(json.dumps({"nameWithOwner": "test/repo"}))
+    sys.exit(0)
+if sys.argv[1:3] == ["issue", "comment"]:   # #5107 E1: Auto-Stand bei FERTIG; Spur fuer die Tests
+    with open(os.environ["KS_FAKE_GH_SPUR"], "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
+    print("https://github.com/test/repo/issues/2984#issuecomment-1")
     sys.exit(0)
 if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
     print(json.dumps({"message": "No parent issue found", "status": "404"}))
@@ -349,6 +354,7 @@ class Stop:
             "KS_ORCA_BIN": json.dumps([sys.executable, str(orca)]),
             "KS_GH_BIN": json.dumps([sys.executable, str(gh)]),
             "KS_FAKE_ORCA_SPUR": str(self.spur),
+            "KS_FAKE_GH_SPUR": str(basis / "gh.jsonl"),
             "KS_NACHZUG_MERK_ORDNER": str(basis / "merk"),
             "KS_SELBSTANKLAGE_LOG": str(basis / "waechter.log"),
             "KS_AGY_STOP_STATE_DIR": str(basis / "stop_state"),
@@ -366,6 +372,17 @@ class Stop:
         if not self.spur.exists():
             return []
         return [json.loads(z) for z in self.spur.read_text(encoding="utf-8").splitlines()]
+
+    def auto_staende(self):
+        """#5107 E1: Auto-Stand-Kommentare am eigenen Ticket; Kopf und Quellzeile werden woertlich geprueft."""
+        spur = Path(self.env["KS_FAKE_GH_SPUR"])
+        aufrufe = [json.loads(z) for z in spur.read_text(encoding="utf-8").splitlines()] if spur.exists() else []
+        for a in aufrufe:
+            assert a[2] == "2984"
+            zeilen = a[a.index("--body") + 1].split("\n")
+            assert zeilen[0].startswith("## Stand ") and zeilen[0].endswith("(ticket-2984) — fertig gemeldet")
+            assert "Quelle: FERTIG-Meldung (nachzug)" in zeilen
+        return aufrufe
 
 
 @pytest.fixture
@@ -399,12 +416,14 @@ def test_stop_selbstanklage_mit_marke_meldet_erst_im_folgelauf(stop):
     assert stop.sendungen() == [], "der Bericht-Weg laeuft in dieser Runde nicht"
     assert stop.zug(FERTIG, continuationActive=True) == {"decision": ""}
     assert len(stop.sendungen()) == 1
+    assert len(stop.auto_staende()) == 1                           # genau ein Auto-Stand (E1)
 
 
 def test_stop_fertig_sendet_genau_einmal(stop):
     assert stop.zug(FERTIG) == {"decision": ""}
     assert stop.zug(FERTIG, continuationActive=True) == {"decision": ""}
     assert len(stop.sendungen()) == 1
+    assert len(stop.auto_staende()) == 1                           # genau ein Auto-Stand, nicht doppelt (E1)
     ruf = stop.sendungen()[0]
     assert ruf[:2] == ["orchestration", "send"]
     assert ruf[ruf.index("--subject") + 1].startswith("FERTIG ticket-2984")
@@ -454,6 +473,7 @@ def test_stop_text_aus_transkript(stop, tmp_path):
     )
     assert stop.zug(transcriptPath=str(pfad)) == {"decision": ""}
     assert len(stop.sendungen()) == 1
+    assert len(stop.auto_staende()) == 1                           # genau ein Auto-Stand (E1)
 
 
 def test_transkript_ignoriert_aeltere_zuege_und_final_output_gewinnt(tmp_path):

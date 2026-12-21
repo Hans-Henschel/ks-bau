@@ -114,7 +114,9 @@ SCHEMATA = {
     "tests_ci": {"zaehlung": {"success": int, "failure": int, "skipped": int, "sonstige": int},
         "laeufe": [{"zeit": ISO, "ergebnis": str, "titel": str, "url": str}],
         "letzter_aussagekraeftiger": nullable({"zeit": ISO, "ergebnis": str, "titel": str, "url": str})},
-    "system": {"cpu_prozent": nullable(ZAHL), "zeit_ueber_90_24h_prozent": nullable(ZAHL),
+    # W12 E1: 14 volle UTC-Tage, Zahlen roh fuer spaetere Darstellung E3.
+    "system": {"cpu_je_tag_14d": {'fehler': str, 'punkte': [{'tag': TAG, 'wert': ZAHL}]},
+        "cpu_prozent": nullable(ZAHL), "zeit_ueber_90_24h_prozent": nullable(ZAHL),
         "cpu_ohne_zuordnung_prozent": nullable(ZAHL), "zeit_ueber_90_7t_prozent": nullable(ZAHL),
         "freier_ram_gb": nullable(ZAHL), "wartende_starts": nullable(ZAHL), "prometheus_serien": nullable(ZAHL),
         "laufwerke": [{"laufwerk": str, "frei_gb": ZAHL}],
@@ -230,6 +232,19 @@ def pruefe(wert, schema, ort="daten"):
         raise ValueError(f"{ort}: {schema!r} erwartet")
 
 
+def verlauf_pruefen(reihe, ort):
+    """W12 E1: Fehler und leere Messreihe sind verschieden; keine Ersatznullen."""
+    try:
+        pruefe(reihe, {'fehler': str, 'punkte': [{'tag': TAG, 'wert': ZAHL}]}, ort)
+        if reihe['fehler'] and reihe['punkte']:
+            raise ValueError('Fehler mit Messpunkten')
+        tage = [p['tag'] for p in reihe['punkte']]
+        if tage != sorted(set(tage)):
+            raise ValueError('Tage doppelt oder unsortiert')
+    except ValueError as exc:
+        raise ValueError(ort + ': ' + str(exc)) from exc
+
+
 def schema_pruefen(quelle, daten):
     if quelle == "tests_quarantaene" and "defekte_anzahl" in daten:
         pruefe(daten, {"defekte_anzahl": int, "defekte_zeilen": [int], "hinweise": [str]})
@@ -238,6 +253,8 @@ def schema_pruefen(quelle, daten):
         if daten["defekte_anzahl"] and not (daten["datei_zeilen"] or daten["test_zeilen"]):
             raise ValueError("Quarantäne: keine lesbare Zeile; " + "; ".join(daten["hinweise"]))
     pruefe(daten, SCHEMATA[quelle])
+    if quelle == 'system':
+        verlauf_pruefen(daten['cpu_je_tag_14d'], 'system.cpu_je_tag_14d.verlauf')
     if quelle == 'langfuse' and 'zahlen' in daten:
         pruefe(daten['zahlen'], dict, 'langfuse.zahlen')
         for name, block in daten['zahlen'].items():
@@ -255,6 +272,9 @@ def schema_pruefen(quelle, daten):
         for name, k in daten['kacheln'].items():
             pruefe(k, {'text': str, 'fehler': str, 'nicht_lieferbar': bool, 'zeilen': [dict]},
                    'langfuse.kacheln.' + name)
+            if name in ('ke_woche', 'ke_merge', 'lf3'):
+                pruefe(k, {'verlauf': dict}, 'langfuse.kacheln.' + name)
+                verlauf_pruefen(k['verlauf'], 'langfuse.kacheln.' + name + '.verlauf')
     if quelle == "tickets" and "kommentare_eingeschraenkt" in daten:
         pruefe(daten["kommentare_eingeschraenkt"], bool)
         if daten["kommentare_eingeschraenkt"]:

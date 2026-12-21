@@ -54,6 +54,29 @@ def test_g_langfuse_optionale_zahlen_schema():
         ce.schema_pruefen('langfuse', d)
 
 
+@pytest.mark.parametrize('reihe', [
+    {'fehler': '', 'punkte': [{'tag': '2026-12-12', 'wert': '75'}]},
+    {'fehler': '', 'punkte': [{'tag': '2026-12-12', 'wert': float('nan')}]},
+    {'fehler': '', 'punkte': [{'tag': 'ungueltig', 'wert': 75.0}]},
+    {'fehler': 'ausgefallen', 'punkte': [{'tag': '2026-12-12', 'wert': 75.0}]},
+    {'fehler': '', 'punkte': [{'tag': '2026-12-12', 'wert': True}]},
+    {'fehler': '', 'punkte': [dict(tag='2026-12-12', wert=1.0)] * 2},
+])
+def test_schema_verlaufsreihen(reihe):
+    # W12 E1: "stehen als Zahlenfelder im Schema" (W12-A2).
+    # Naechster test_g_langfuse_optionale_zahlen_schema prueft nur rohe Bloecke.
+    # Faengt ungueltige Tag/Zahl/Fehler-Kombination, nicht echte API-Antworten.
+    d = dict(angeschlossen=True, hinweis='', datenstand=None, alter_s=None, veraltet=False,
+             zahlen={}, kacheln={'lf3': dict(text='', fehler='', nicht_lieferbar=False,
+                                           zeilen=[], verlauf=reihe)})
+    with pytest.raises(ValueError, match='verlauf'):
+        ce.schema_pruefen('langfuse', d)
+    for gut in ({'fehler': '', 'punkte': []}, {'fehler': 'nicht abgerufen', 'punkte': []},
+                {'fehler': '', 'punkte': [dict(tag='2026-12-12', wert=75.0)]}):
+        d['kacheln']['lf3']['verlauf'] = gut
+        ce.schema_pruefen('langfuse', d)
+
+
 def _w9_tafel_prozess(monkeypatch, *, diagnose=None, stellung='aus', zeitgrenze=False):
     import cockpit_quellen as cq
     import halte_tafel as ht
@@ -518,7 +541,8 @@ def test_schema_und_pruefregeln(quelle, daten):
 
 
 def test_nullable_system_und_prometheus_ausfall(tmp_path):
-    daten = {"cpu_prozent": None, "zeit_ueber_90_24h_prozent": 2.0,
+    daten = {"cpu_je_tag_14d": {"fehler": "", "punkte": []},
+        "cpu_prozent": None, "zeit_ueber_90_24h_prozent": 2.0,
         "cpu_ohne_zuordnung_prozent": None, "zeit_ueber_90_7t_prozent": None,
         "freier_ram_gb": None, "wartende_starts": None, "prometheus_serien": None,
         "laufwerke": [], "prometheus_jobs": [],

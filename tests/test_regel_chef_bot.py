@@ -46,7 +46,8 @@ def test_regel_chef_bot_rechte_an_tafel_867():
     for satz in (
         "bei `start` `an` fragt er Hans vorher im Home-Chat",
         "bei `semi`/`aus` entscheidet er selbst und schreibt die Protokollzeile",
-        "im Bot-Ordner eine `Auftrag.md` mit `## Rolle` „Chef: …“",
+        # E1e: Alt-Wert entfernt, T11: Bot-Auftrag und Regel tragen Manager.
+        "im Bot-Ordner eine `Auftrag.md` mit `## Rolle` „Manager: …“",
         "fehlt sie oder bricht ein Befehl ab, schlägt er nur vor und meldet den Blocker",
         "Die Hooks-Bedingung des Bot-Ordners entfällt",
     ):

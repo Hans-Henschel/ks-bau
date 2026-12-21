@@ -1,13 +1,22 @@
 """Ticket 3291: Freigabe und ehrliche Ersatzbilanz, ohne Modell-Aufrufe."""
 from types import SimpleNamespace
 import json
+import subprocess
 
 import pytest
+import audit_code_review as cr
 import eskalation as es
 import gegencheck as gc
 import graph_starter as gs
 import model_registry as mr
 import pruefer_rotation as pr
+import ticket_sitzung as ts
+from start_hilfe import verborgen_kwargs
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Die Fixture `check` baut je Test eine echte Git-Welt (git init/commit/update-ref im tmp-Ordner), weil der Audit-Vertrag in gegencheck.cmd_check und ticket_sitzung echte Git-Aufrufe macht; ein Nachbau dieser Git-Aufrufe wuerde den Vertragstest abschwaechen, nicht ihn pruefen. Nur die Git-Systemgrenze laeuft echt (je Aufruf 30 s Hangschutz), Modell- und gh-Aufrufe sind ersetzt.",
+    zustaendig="Ticket #3392",
+)
 
 
 SOL = ("opencode", "openai/gpt-6.1-sol")
@@ -100,8 +109,41 @@ SONNET = ("claude", "claude-sonnet-5-5")
 @pytest.fixture
 def check(monkeypatch, tmp_path, capsys):
     # Dieselben Naehte wie _run_check: Adapter, Karte, Zugangsliste; Auswahl echt.
+    # #3236: Auch der Steuerordner gehoert zur hermetischen Audit-Testwelt;
+    # sonst liegt ihr Plan seit S3 ausserhalb der echten Plan-Wurzel.
+    monkeypatch.setattr(gc, "_HERE", tmp_path / "scripts")
     prompt = tmp_path / "prompt.txt"
     prompt.write_text("Bitte pruefen.\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("_runtime/\n", encoding="utf-8")
+    (tmp_path / "_runtime").mkdir()
+    # #3236: Auswahltests behalten ihre echten Auswahl-/Ersatz-Assertions.
+    # Neu ist nur die gueltige Ticket-Git-Welt fuer den Audit-Vertrag.
+    # 30 s: Git-Systemgrenze im hermetischen Test, kein Modell-Zeitlimit.
+    for argv in (["init"], ["config", "user.email", "test@example.invalid"],
+                 ["config", "user.name", "Test"], ["add", "."],
+                 ["commit", "-m", "basis"],
+                 ["update-ref", "refs/remotes/origin/main", "HEAD"]):
+        subprocess.run(["git", "-C", str(tmp_path), *argv], check=True,
+                       capture_output=True, stdin=subprocess.DEVNULL, timeout=30,
+                       **verborgen_kwargs())
+    kommentare = []
+    monkeypatch.setattr(ts, "_audit_kommentare_lesen", lambda nr: list(kommentare))
+
+    def senden(text, schalter, *args):
+        if "--method" in args:
+            kid = int(args[-1].split("/")[-1])
+            kommentare[kid - 1]["body"] = json.loads(text)["body"]
+        else:
+            kid = len(kommentare) + 1
+            kommentare.append({"id": kid, "body": text})
+        return "https://github.com/test/repo/issues/3291#issuecomment-" + str(kid)
+
+    monkeypatch.setattr(ts, "_gh_mit_datei", senden)
+    # Nur die kostenpflichtige/aeussere Prozessgrenze ist ersetzt.
+    monkeypatch.setattr(cr, "pruefen", lambda *a: dict(
+        status="nicht anwendbar", bericht="cr.md", fund_ids=[], grund="leerer Diff"))
+    monkeypatch.setattr(cr, "_lauf", lambda *a: SimpleNamespace(
+        returncode=0, stdout="Akte: docs/befunde/probe.md", stderr=""))
     monkeypatch.setattr(mr, "pruefe_modellname", lambda *a: (True, ""))
     monkeypatch.setattr(gc, "familien_drift_melder", lambda **kw: None)
     monkeypatch.setattr(gc, "_zen_reserve_default", lambda: [])
@@ -134,13 +176,20 @@ def check(monkeypatch, tmp_path, capsys):
             return {"cli": cli, "model": model, "adapter_exit": 0, "returncode": 0,
                     "raw_output": "VERDIKT: GO\n", "error": ""}
         monkeypatch.setattr(gc, "run_adapter", adapter)
+        # Der alte bau=None-Fall will SONNET als Ersatz zulassen. Ein bekannter
+        # anderer Bauer erhaelt genau diese Pruefgrenze, ohne Herkunft zu erfinden.
+        audit_bauer = GEM[1] if art == "audit" and bau is None else bau
         args = SimpleNamespace(native="claude", prompt_file=str(prompt), effort=None,
-                               timeout=None, pruef_art=art, pruef_stufe=stufe, bau_modell=bau,
+                               timeout=None, pruef_art=art, pruef_stufe=stufe, bau_modell=audit_bauer,
+                               audit_workspace_root=str(tmp_path), audit_ticket="3291",
+                               audit_plan_doc=[str(prompt)],
                                _kandidaten_fn=lambda: [{"cli": c, "model": m} for c, m in paare],
                                _freigabe_fn=lambda basis, art: (True, ""),
-                               _karte_fn=lambda: karte, _rotation_pfad=str(tmp_path / "rotation.json"))
+                               _karte_fn=lambda: karte,
+                               _rotation_pfad=str(tmp_path / "_runtime" / "rotation.json"))
         code = gc.cmd_check(args)
         out = capsys.readouterr()
+        assert out.out, out.err
         return code, json.loads(out.out), out.err, aufrufe
     return lauf
 

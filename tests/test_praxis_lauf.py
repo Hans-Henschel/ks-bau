@@ -287,6 +287,64 @@ def test_wegwerf_standort_mit_echtem_git(tmp_path, monkeypatch, unsauber):
     assert git(haupt, "worktree", "list", "--porcelain") == vorher
 
 
+@pytest.mark.parametrize("fall,veraltet", [
+    ("zweig_ohne_main_aenderung", True),      # #4191: main aenderte praxis_lauf.py, das Ticket nicht
+    ("zweig_auf_main", False),                # Ticket traegt die neue Fassung
+    ("zweig_aendert_selbst", False),          # Ticket baut praxis_lauf.py selbst um (z.B. dieses Fix-Ticket)
+])
+def test_veralteter_aufrufer_endet_vor_dem_klon_laut(tmp_path, monkeypatch, fall, veraltet):
+    """Gefangener Fehler (#5128, Befund 179-t4191): Ein Ticket-Zweig ohne die neue praxis_lauf.py von
+    main startete den Lauf mit alten Befehlen (ohne `--ohne-projekt`) gegen den neuen Klon: Fremd-Weg,
+    zweiter Mangel, Lauf rot. Naechster Test: test_wegwerf_standort_mit_echtem_git (nur Standort/Sauberkeit,
+    kein Versionsabgleich). Git bleibt echt, nur die Netzgrenze (fetch) zeigt auf den lokalen Bestand."""
+    def git(repo, *args):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=t@example.invalid",
+            *args], check=True, capture_output=True, text=True, encoding="utf-8",
+            stdin=subprocess.DEVNULL, timeout=30, creationflags=flags_verborgen()).stdout.strip()
+
+    quelle = tmp_path / "quelle"
+    quelle.mkdir()
+    git(quelle, "init", "-b", "main")
+    datei = "scripts/praxis_lauf.py"
+
+    def schreiben(wurzel, text, meldung):
+        (wurzel / datei).parent.mkdir(exist_ok=True)
+        (wurzel / datei).write_text(text, encoding="utf-8", newline="\n")
+        git(wurzel, "add", datei)
+        git(wurzel, "commit", "-m", meldung)
+
+    schreiben(quelle, "alt\n", "Basis")
+    basis_commit = git(quelle, "rev-parse", "HEAD")
+    ticket = tmp_path / "quelle.worktrees/3393"
+    git(quelle, "worktree", "add", "-b", "ticket/3393-test", str(ticket), basis_commit)
+    schreiben(quelle, "neu\n", "main aendert praxis_lauf.py")
+    main_commit = git(quelle, "rev-parse", "HEAD")
+    git(quelle, "update-ref", "refs/remotes/origin/main", main_commit)
+    if fall == "zweig_auf_main":
+        git(ticket, "merge", "--ff-only", main_commit)
+    elif fall == "zweig_aendert_selbst":
+        schreiben(ticket, "eigen\n", "Ticket baut praxis_lauf.py um")
+    echt = pl._git
+
+    def netzgrenze(repo, *args):
+        if args == ("remote", "get-url", "origin"):
+            return "https://github.com/test/probe"
+        if args == ("fetch", "origin", "main"):
+            echt(repo, "update-ref", "refs/remotes/origin/main", main_commit)
+            return ""
+        return echt(repo, *args)
+
+    monkeypatch.setattr(pl, "_git", netzgrenze)
+    if veraltet:
+        with pytest.raises(ValueError, match="veraltet.*git rebase origin/main"):
+            pl._klon_anlegen(ticket, 3393)
+        basis = next((ticket / "_runtime/praxis_lauf").iterdir())
+        assert not (basis / "haupt.worktrees").exists(), "kein Klon-Worktree vor dem Abbruch"
+    else:
+        klon, _basis, commit = pl._klon_anlegen(ticket, 3393)
+        assert commit == main_commit == git(klon, "rev-parse", "HEAD")
+
+
 def test_lande_mangel_ist_kein_gruener_abschluss(tmp_path):
     """Naechster: test_echter_prozess; nur hier wird die echte Schrittwahl geprueft."""
     schritt = pl.schritte_fuer("papier", 3393, tmp_path, tmp_path)[2]

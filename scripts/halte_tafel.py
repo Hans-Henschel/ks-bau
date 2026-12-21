@@ -60,7 +60,11 @@ SKRIPTE = Path(__file__).resolve().parent
 if str(SKRIPTE) not in sys.path:
     sys.path.insert(0, str(SKRIPTE))
 
-SCHLUESSEL = ("h4", "h5", "h7", "start", "beispiele", "abschluss", "sonstig")
+# SCHLUESSEL bleibt ein Literal: cockpit_quellen liest den Vertrag per AST.
+SCHLUESSEL = ("h4", "h5", "h7", "start", "beispiele", "abschluss", "sonstig", "vertretung")
+HALTE_SCHLUESSEL = SCHLUESSEL[:-1]
+# Bauplan E1/S1: reine globale Anzeige, bewusst Grundstellung aus statt Start an.
+VERTRETUNG_GRUND = "aus"
 # K1 (#1981, Kern-Entwurf Halte-Tafel): fest an wie Halt 2, kein Schalter; gelten vor jeder Zeile, auch vor `sonstig`.
 FESTE_SCHLUESSEL = ("mehrdeutig", "zielkarte")
 STELLUNGEN = ("an", "semi", "aus")
@@ -203,7 +207,7 @@ def wirksam(ticket_daten, tafel_daten, ticket_grund=None, tafel_grund=None):
 
     Tafel oder Ticket nicht lesbar (daten None): alle `an` (S2), mit Meldung; ein `aus`/`semi` entsteht nie aus einem Fehler."""
     meldungen = []
-    alle_an = {s: (GRUND_STELLUNG, "Grundstellung") for s in SCHLUESSEL}
+    alle_an = {s: (GRUND_STELLUNG, "Grundstellung") for s in HALTE_SCHLUESSEL}
     if tafel_daten is None:
         meldungen.append("Tafel nicht lesbar, alle an (%s)" % tafel_grund)
         return alle_an, meldungen
@@ -215,7 +219,7 @@ def wirksam(ticket_daten, tafel_daten, ticket_grund=None, tafel_grund=None):
     ticket, m = journal_lesen(ticket_daten["comments"])
     meldungen += ["Ticket: " + x for x in m]
     erg = {}
-    for s in SCHLUESSEL:
+    for s in HALTE_SCHLUESSEL:
         if s in ticket:
             erg[s] = (ticket[s], "Ticket")
         elif s in tafel:
@@ -231,7 +235,7 @@ def tafel_zeile(erg, meldungen, tafel_daten, tafel_grund):
         return "Halte-Tafel: nicht lesbar, alle an (%s)" % tafel_grund
     gruppen = []
     for st in STELLUNGEN:
-        namen = [s + (" (Ticket)" if erg[s][1] == "Ticket" else "") for s in SCHLUESSEL if erg[s][0] == st]
+        namen = [s + (" (Ticket)" if erg[s][1] == "Ticket" else "") for s in HALTE_SCHLUESSEL if erg[s][0] == st]
         if namen:
             gruppen.append("%s: %s" % (st, ", ".join(namen)))
     if all(v[0] == "an" for v in erg.values()):
@@ -253,6 +257,8 @@ def _schluessel_pruefen(roh):
     s = str(roh).strip().lower()
     if s in ("h2", "2"):
         return None, "Halt 2 hat keinen Schalter (nicht rueckholbare Wirkung bleibt immer Halt)."
+    if s == "vertretung":
+        return None, "vertretung ist nur Anzeige; stellen nur mit scripts/vertretung_schalter.py an|aus im eigenen Terminal."
     if s in FESTE_SCHLUESSEL:
         return None, "'%s' ist fest an und hat keinen Schalter (wie Halt 2; Kern, Halte-Tafel)." % s
     if s not in SCHLUESSEL:
@@ -266,6 +272,8 @@ def stellung(nr, schluessel, zeit=None):
     `zeit` (#4033, E2; Vorgabe None = unveraendert, je Lesung `LESE_ZEIT`): eine Gesamt-Grenze in Sekunden fuer
     beide gh-Lesungen zusammen. Die erste bekommt `zeit`, die zweite die Restzeit (Uhr: `time.monotonic()`);
     ist sie aufgebraucht, entfaellt die zweite mit der Meldung "Zeitgrenze erreicht" (Folge: Stellung `an`, S2)."""
+    if schluessel == "vertretung":
+        raise ValueError("vertretung ist kein Halt-Schalter; Wahrheit nur in vertretung_schalter.py")
     if zeit is None:
         tafel, tafel_grund = tafel_lesen()
         ticket, ticket_grund = ticket_lesen(nr)
@@ -316,7 +324,9 @@ def cmd_zeigen(args):
         print("FEHLER: Ticket-Nummer '%s' ist keine Zahl." % args.nr, file=sys.stderr)
         return 2
     schluessel = None
-    if args.schluessel is not None:
+    if args.schluessel == "vertretung":
+        schluessel, fehler = "vertretung", None
+    elif args.schluessel is not None:
         schluessel, fehler = _schluessel_pruefen(args.schluessel)
         if fehler:
             print("FEHLER: " + fehler, file=sys.stderr)
@@ -326,6 +336,12 @@ def cmd_zeigen(args):
     erg, meldungen = wirksam(ticket, tafel, ticket_grund, tafel_grund)
     for m in meldungen:
         print(m, file=sys.stderr)
+    # Anzeige nur vom globalen Journal; nie in wirksam()/stellung() einspeisen.
+    anzeige, _ = journal_lesen(tafel["comments"]) if tafel is not None else ({}, [])
+    wert = anzeige.get("vertretung", VERTRETUNG_GRUND)
+    if wert not in ("an", "aus"):
+        wert = VERTRETUNG_GRUND
+    erg["vertretung"] = (wert, "Anzeige, nicht wirksam")
     if schluessel is not None:
         print(erg[schluessel][0])
         return 0
@@ -345,8 +361,20 @@ def _tabelle_nachziehen(body, global_stand):
         t = _TABELLE_ZEILE.match(z)
         if t:
             gefunden.add(t.group(2))
-            zeilen[i] = t.group(1) + global_stand.get(t.group(2), GRUND_STELLUNG) + t.group(4)
+            zeilen[i] = t.group(1) + global_stand.get(t.group(2), VERTRETUNG_GRUND if t.group(2) == "vertretung" else GRUND_STELLUNG) + t.group(4)
     return "\n".join(zeilen), [s for s in SCHLUESSEL if s not in gefunden]
+
+
+def vertretung_anzeige_schreiben(stand):
+    """Nur nach bestaetigter Datei-Umstellung aufgerufen, keine Wahrheit fuer Pruefer."""
+    if stand not in ("an", "aus"):
+        raise ValueError("vertretung kennt nur an/aus")
+    text = "Halte-Tafel: vertretung=%s\nAnzeige aus geschuetzter Schalter-Datei (Bauplan S1)." % stand
+    _, grund = _gh(["issue", "comment", tafel_nr(), "--body-file", "-"], SCHREIB_ZEIT, eingabe=text)
+    if grund:
+        print("FEHLER: Schalter umgestellt, Journal-Anzeige nicht geschrieben: " + grund, file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_setzen(args):
@@ -818,14 +846,31 @@ def offene_zeilen(nr, arten=("handgriff",), repo="", zeit=LESE_ZEIT):
             if z["art"] in arten and z["k"]["id"] not in geschlossen], None
 
 
+ARTEN_ALLE = ("handgriff", "protokoll")
+AUTOMATIK_GRUND = "Ticket #%s geschlossen (ende); Stellung aus, Entscheid steht im Protokoll, kein Abhaken erwartet"
+SCHREIBZEITEN_DATEI = Path(__file__).resolve().parents[1] / "_runtime" / "halte_schreibzeiten.json"
+
+
+def arten_lesen(wert):
+    return ARTEN_ALLE if wert == "alle" else (wert,)
+
+
+def _hat_marke(nr):
+    tickets, grund = _ticket_liste(MARKE)
+    if tickets is None:
+        raise RuntimeError("Marken nicht lesbar: " + str(grund))
+    return any(str(t["number"]) == str(nr) for t in tickets)
+
+
 def _handgriff_daten(z):
     k = z["k"]
-    return {"id": k["id"], "url": k["url"], "felder": _felder(k["body"]),
+    return {"art": z["art"], "schluessel": z.get("schluessel"), "stellung": z.get("stellung"),
+            "id": k["id"], "url": k["url"], "felder": _felder(k["body"]),
             "datum": _KOPF_HANDGRIFF.match(_erste_zeile(k["body"])).group(1)
             if z["art"] == "handgriff" else z["datum"]}
 
 
-def entscheid_lesen(alle=None, zeilen=(), grund=""):
+def entscheid_lesen(alle=None, zeilen=(), grund="", protokolle=None, standard=False):
     """CLI-Form in einen wirkungsfreien Entscheid uebersetzen."""
     einzel = {}
     for roh in zeilen:
@@ -833,12 +878,13 @@ def entscheid_lesen(alle=None, zeilen=(), grund=""):
         if not sep or not k.isdigit() or k in einzel:
             raise ValueError("--zeile/--handgriff erwartet eindeutiges K=mit|weiter:Z")
         einzel[k] = wert
-    for wert in [alle, *einzel.values()]:
+    for wert in [alle, protokolle, *einzel.values()]:
         if wert is not None and wert != "mit" and not re.fullmatch(r"weiter:[1-9][0-9]*", wert):
             raise ValueError("Entscheid erwartet mit oder weiter:<Zahl>")
     if "mit" in [alle, *einzel.values()] and not _einzeilig(grund):
         raise ValueError("mit verlangt --grund/--handgriffe-grund")
-    return {"alle": alle, "zeilen": einzel, "grund": grund}
+    return {"alle": alle, "zeilen": einzel, "grund": grund,
+            "protokolle": protokolle, "standard": standard}
 
 
 def _ticket_zustand(nr):
@@ -879,15 +925,33 @@ def entscheide_pruefen(nr, offen, entscheide, grund=None, arten=("handgriff",)):
         bekannt = _quellzeilen(nr, arten)
         for kid in einzel:
             if kid not in bekannt:
-                raise ValueError("Zeile %s ist an #%s kein Handgriff" % (kid, nr))
+                raise ValueError("Zeile %s ist an #%s keine Zeile der gewaehlten Art: %s%s"
+                                 % (kid, nr, ", ".join(arten),
+                                    " (kein Handgriff)" if tuple(arten) == ("handgriff",) else ""))
     plan, ziele = [], set()
     for z in offen:
-        wert = einzel.get(z["id"], e.get("alle"))
         g = e.get("gruende", {}).get(z["id"], e.get("grund", "") if grund is None else grund)
+        if z["art"] == "protokoll":
+            wert = einzel.get(z["id"], e.get("protokolle"))
+            # Die Pauschale weiter gilt nur fuer semi; aus braucht eine Einzelwahl.
+            if z["stellung"] == "aus" and z["id"] not in einzel and e.get("standard"):
+                wert, g = "mit", AUTOMATIK_GRUND % nr
+            if wert is None and not e.get("standard"):
+                wert = e.get("alle")
+            if z["stellung"] == "semi" and (wert is None or wert == "mit"):
+                raise ValueError("Zeile %s: semi bleibt offen; --protokolle weiter:<Z> erforderlich" % z["id"])
+        else:
+            wert = einzel.get(z["id"], e.get("alle"))
         if wert is None:
+            if z["art"] == "protokoll":
+                raise ValueError("Offene Zeilen (protokoll): %s. Entscheid bei halte_tafel.py "
+                                 "handgriffe-erledigen --arten protokoll mit --alle mit|weiter:Z "
+                                 "oder --zeile K=mit|weiter:Z."
+                                 % ", ".join("Zeile %s: %s (%s)" % (x["id"], x["felder"].get("Frage", ""), x["url"])
+                                             for x in offen if x["art"] == "protokoll"))
             raise ValueError("Offene Handgriffe: %s. Entscheid mit --handgriffe mit|weiter:Z oder "
                              "--handgriff K=mit|weiter:Z; alternativ halte_tafel.py handgriffe-erledigen."
-                             % ", ".join("Zeile %s: %s (%s)" % (x["id"], x["felder"].get("Handgriff", ""), x["url"]) for x in offen))
+                             % ", ".join("Zeile %s: %s (%s)" % (x["id"], x["felder"].get("Handgriff", ""), x["url"]) for x in offen if x["art"] == "handgriff"))
         ziel = None
         if wert == "mit":
             if not _einzeilig(g):
@@ -912,20 +976,31 @@ def ziel_zeile_anlegen(quelle_nr, zeile, ziel):
     if kommentare is None:
         raise RuntimeError(grund)
     for k in kommentare:
-        if (_KOPF_HANDGRIFF.match(_erste_zeile(k["body"]))
+        if ((_KOPF_HANDGRIFF.match(_erste_zeile(k["body"]))
+             or _KOPF_PROTOKOLL.match(_erste_zeile(k["body"])))
                 and zeile["url"] in _felder(k["body"]).get("Herkunft", "").split()):
-            _, grund = _gh(["issue", "edit", ziel, "--add-label", MARKE], SCHREIB_ZEIT)
-            if grund:
-                raise RuntimeError("Ziel-Zeile steht, Marke fehlt: " + grund)
+            if not _hat_marke(ziel):
+                _, grund = _gh(["issue", "edit", ziel, "--add-label", MARKE], SCHREIB_ZEIT)
+                if grund:
+                    raise RuntimeError("Ziel-Zeile steht, Marke fehlt: " + grund)
             return k["url"]
     f = zeile["felder"]
-    if not all(f.get(name) for _, name in HANDGRIFF_FELDER):
-        raise ValueError("Quell-Handgriff hat unlesbare Felder")
-    text = "## Handgriff-Vorbereitung %s (ticket-%s)\n" % (datetime.date.today().isoformat(), ziel)
-    text += "\n".join("%s: %s" % (name, f[name]) for _, name in HANDGRIFF_FELDER)
+    protokoll = zeile["art"] == "protokoll"
+    felder = PROTOKOLL_FELDER if protokoll else HANDGRIFF_FELDER
+    if not all(f.get(name) for _, name in felder):
+        raise ValueError("Quell-Zeile hat unlesbare Felder")
+    text = "## %s %s (ticket-%s)" % ("Halt-Protokoll" if protokoll else "Handgriff-Vorbereitung",
+                                                datetime.date.today().isoformat(), ziel)
+    if protokoll:
+        text += " — %s · %s" % (zeile["schluessel"], zeile["stellung"])
+    text += "\n" + "\n".join("%s: %s" % (name, f[name]) for _, name in felder)
+    if protokoll:
+        if f.get("Verworfen"):
+            text += "\nVerworfen: " + f["Verworfen"]
+        text += "\nZustand: offen"
     text += "\nHerkunft: #%s · %s · angelegt %s" % (quelle_nr, zeile["url"], zeile["datum"])
     ausgabe = {}
-    rc = _schreiben_mit_marke(ziel, text, "Handgriff-Vorbereitung", ausgabe)
+    rc = _schreiben_mit_marke(ziel, text, "Halt-Protokoll" if protokoll else "Handgriff-Vorbereitung", ausgabe)
     if rc:
         raise RuntimeError("Ziel-Zeile/Marke nicht vollstaendig geschrieben (Exit %s)" % rc)
     if "kommentar_nr" not in ausgabe:
@@ -963,7 +1038,7 @@ def handgriffe_erledigen(nr, entscheide, grund="", arten=("handgriff",)):
             link = ziel_zeile_anlegen(nr, p["zeile"], p["ziel"]) if p["ziel"] else None
             urteil = zeile_erledigen(nr, p["zeile"], p["zustand"], p["grund"], link)
             ergebnis.append((p["zeile"]["id"], urteil, link))
-        if marke_nach_abhaken(str(nr)):
+        if (ergebnis or (not offen and _hat_marke(nr))) and marke_nach_abhaken(str(nr)):
             raise RuntimeError("Marken-Nachzug gescheitert")
     except (RuntimeError, ValueError) as exc:
         raise RuntimeError("teilweise erledigt (%s); erneut versuchen: %s" % (ergebnis, exc)) from exc
@@ -975,15 +1050,16 @@ def cmd_handgriffe_erledigen(args):
         if not _nr_pruefen(args.ticket):
             raise ValueError("--ticket muss eine Zahl sein")
         e = entscheid_lesen(args.alle, args.zeile, args.grund)
-        offen, grund = offene_zeilen(args.ticket)
+        arten = arten_lesen(args.arten)
+        offen, grund = offene_zeilen(args.ticket, arten)
         if offen is None:
             raise RuntimeError(grund)
-        plan = entscheide_pruefen(args.ticket, offen, e)
+        plan = entscheide_pruefen(args.ticket, offen, e, arten=arten)
         if args.trockenlauf:
             for p in plan:
                 print("#%s Zeile %s: %s" % (args.ticket, p["zeile"]["id"], p["zustand"]))
         else:
-            for k, zustand, link in handgriffe_erledigen(args.ticket, e):
+            for k, zustand, link in handgriffe_erledigen(args.ticket, e, arten=arten):
                 print("#%s Zeile %s: %s %s" % (args.ticket, k, zustand, link or ""))
         return 0
     except ValueError as exc:
@@ -997,9 +1073,10 @@ def cmd_handgriff_wiederherstellen(args):
     try:
         if not _nr_pruefen(args.ticket):
             raise ValueError("--ticket muss eine Zahl sein")
-        zeilen = _quellzeilen(args.ticket)
+        zeilen = _quellzeilen(args.ticket, arten_lesen(args.arten))
         if args.zeile not in zeilen:
-            raise ValueError("Zeile ist kein Handgriff des Tickets")
+            raise ValueError("Zeile %s ist an #%s keine Zeile der gewaehlten Art: %s"
+                             % (args.zeile, args.ticket, ", ".join(arten_lesen(args.arten))))
         print(ziel_zeile_anlegen(args.ticket, zeilen[args.zeile], args.ziel))
         return 0
     except ValueError as exc:
@@ -1007,6 +1084,54 @@ def cmd_handgriff_wiederherstellen(args):
     except RuntimeError as exc:
         print("FEHLER: " + str(exc), file=sys.stderr)
         return 1
+
+
+def jetzt():
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+class BudgetErreicht(Exception):
+    """Betrieblicher Teil-Lauf-Stopp, kein gh-Fehler und nicht als solcher zu verpacken."""
+
+
+def schreibplatz_reservieren(limit):
+    """Gleitende Stunde, dauerhaft VOR Wirkung; auch fehlgeschlagene Aufrufe zaehlen."""
+    import datetime
+    import json
+    import tempfile
+    if not limit:
+        return
+    datei = SCHREIBZEITEN_DATEI
+    zeit = jetzt()
+    if datei.exists():
+        try:
+            roh = json.loads(datei.read_text(encoding="utf-8"))
+            if not isinstance(roh, list) or not all(isinstance(t, str) for t in roh):
+                raise ValueError("Zeitstempel-Liste erwartet")
+            zeiten = [datetime.datetime.fromisoformat(t) for t in roh]
+            if any(t.tzinfo is None for t in zeiten):
+                raise ValueError("UTC-Zeiten erwartet")
+        except (ValueError, TypeError) as exc:
+            raise RuntimeError("Budget-Datei unlesbar: %s" % exc) from exc
+    else:
+        print("Budget-Datei fehlt; wird angelegt.", file=sys.stderr)
+        zeiten = []
+    zeiten = sorted(t for t in zeiten if zeit - t < datetime.timedelta(hours=1))
+    if len(zeiten) >= limit:
+        fruehestens = zeiten[len(zeiten) - limit] + datetime.timedelta(hours=1)
+        raise BudgetErreicht("Budget erreicht: %s Schreibaufrufe in 60 Minuten, weiter frühestens um %s"
+                             % (limit, fruehestens.astimezone(datetime.timezone.utc).strftime(
+                                 "%H:%M:%S.%f UTC am %Y-%m-%d")))
+    zeiten.append(zeit)
+    datei.parent.mkdir(parents=True, exist_ok=True)
+    # Ein Prozess je Werkzeug/Worktree (Plan: keine Parallelitaet).
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=datei.parent,
+                                     prefix=datei.name + ".", delete=False) as tmp:
+        json.dump([t.isoformat() for t in zeiten], tmp)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, datei)
 
 
 def cmd_handgriffe_altbestand(args):
@@ -1025,7 +1150,9 @@ def cmd_handgriffe_altbestand(args):
             if schreibt:
                 if geschrieben:
                     time.sleep(args.pause)
+                schreibplatz_reservieren(args.schreib_limit)
                 geschrieben = True
+                zaehler[0] += 1
             return original(argv, zeit, eingabe)
 
         globals()["_gh"] = gebremst
@@ -1034,12 +1161,14 @@ def cmd_handgriffe_altbestand(args):
         finally:
             globals()["_gh"] = original
 
+    zaehler = [0]
     try:
-        if args.pause < 0:
-            raise ValueError("--pause muss >= 0 sein")
+        if args.pause < 0 or args.schreib_limit < 0:
+            raise ValueError("--pause und --schreib-limit muessen >= 0 sein")
+        arten = arten_lesen(args.arten)
         gruppen = {}
         for n, roh in enumerate(Path(args.liste).read_text(encoding="utf-8").splitlines(), 1):
-            if not roh.strip():
+            if not roh.strip() or roh.lstrip().startswith("#"):
                 continue
             teile = shlex.split(roh)
             if len(teile) not in (3, 4) or not all(x.isdigit() for x in teile[:2]):
@@ -1051,25 +1180,39 @@ def cmd_handgriffe_altbestand(args):
             if kid in e["zeilen"]:
                 raise ValueError("Doppelte Zeile %s an #%s" % (kid, nr))
             e["zeilen"][kid], e["gruende"][kid] = wert, g
+        # Formfehler (auch semi=mit) in der gesamten Liste vor erster Schreibwirkung finden.
+        for nr, e in gruppen.items():
+            if _ticket_zustand(nr) == "OPEN":
+                continue
+            offen, fehler = offene_zeilen(nr, arten)
+            if offen is None:
+                raise RuntimeError(fehler)
+            entscheide_pruefen(nr, [z for z in offen if z["id"] in e["zeilen"]], e, arten=arten)
         with schreibpause():
             for nr, e in gruppen.items():
-                print("Altbestand #%s ..." % nr, file=sys.stderr, flush=True)
+                start = time.monotonic()
+                print("Altbestand #%s ... (Schreibaufrufe %s)" % (nr, zaehler[0]), file=sys.stderr, flush=True)
                 if _ticket_zustand(nr) == "OPEN":
                     print("#%s OPEN: uebersprungen" % nr)
                     continue
-                offen, grund = offene_zeilen(nr)
+                offen, grund = offene_zeilen(nr, arten)
                 if offen is None:
                     raise RuntimeError(grund)
                 auswahl = [z for z in offen if z["id"] in e["zeilen"]]
-                plan = entscheide_pruefen(nr, auswahl, e)
+                plan = entscheide_pruefen(nr, auswahl, e, arten=arten)
                 for kid in e["zeilen"]:
                     if not any(z["id"] == kid for z in auswahl):
                         print("#%s Zeile %s: schon erledigt, uebersprungen" % (nr, kid))
                 for p in plan:
                     print("#%s Zeile %s: %s" % (nr, p["zeile"]["id"], p["zustand"]))
                 if args.ausfuehren:
-                    handgriffe_erledigen(nr, {**e, "nur_genannte": True})
+                    handgriffe_erledigen(nr, {**e, "nur_genannte": True}, arten=arten)
+                print("Altbestand #%s: %.2f s, Schreibaufrufe %s" % (nr, time.monotonic() - start, zaehler[0]),
+                      file=sys.stderr, flush=True)
         return 0
+    except BudgetErreicht as exc:
+        print(str(exc), file=sys.stderr)
+        return 4
     except (ValueError, OSError) as exc:
         return _formfehler([str(exc)])
     except RuntimeError as exc:
@@ -1105,21 +1248,70 @@ def _parallel_lesen(nummern):
         return dict(zip(nummern, pool.map(_kommentare_lesen, nummern)))
 
 
-def cmd_offen(args):
+def _offene_sammeln():
     tickets, grund = _ticket_liste(MARKE)
     if tickets is None:
-        print("FEHLER: Ticket-Liste mit Marke %s nicht lesbar: %s" % (MARKE, grund), file=sys.stderr)
-        return 1
+        raise RuntimeError("Ticket-Liste mit Marke %s nicht lesbar: %s" % (MARKE, grund))
     nummern = [str(t["number"]) for t in tickets]
     gelesen = _parallel_lesen(nummern)
-    eintraege, nicht_lesbar = [], []
-    for nr in nummern:
+    sammlung, nicht_lesbar = [], []
+    for t in tickets:
+        nr = str(t["number"])
         kommentare, grund = gelesen[nr]
         if kommentare is None:
             nicht_lesbar.append("Ticket #%s nicht lesbar: %s" % (nr, grund))
             continue
         zeilen, geschlossen = _zeilen_aus(kommentare)
-        eintraege += [_eintrag(nr, z) for z in zeilen if z["k"]["id"] not in geschlossen]
+        sammlung.extend((nr, t["state"], z) for z in zeilen if z["k"]["id"] not in geschlossen)
+    return sammlung, nicht_lesbar
+
+
+def cmd_zaehlen(args):
+    import json
+    try:
+        sammlung, fehler = _offene_sammeln()
+        gruppen, geschlossen, liste = {}, set(), []
+        for nr, state, z in sammlung:
+            key = (z["art"], z.get("schluessel", ""), z.get("stellung", ""))
+            gruppe = gruppen.setdefault(key, {"OPEN": 0, "CLOSED": 0})
+            gruppe[state] += 1
+            if state != "CLOSED":
+                continue
+            geschlossen.add(nr)
+            daten = _handgriff_daten(z)
+            liste.append("# %s %s %s Frage: %s" % (*key, daten["felder"].get("Frage", "")))
+            wert = "?"
+            if z["art"] == "protokoll":
+                if z["stellung"] == "semi":
+                    wert = "weiter:?"
+                elif z["schluessel"] in ("abschluss", "beispiele", "h7", "start"):
+                    wert = 'mit ' + json.dumps("Altbestand #4763: Stellung aus, Entscheid steht im Protokoll, Ticket geschlossen",
+                                               ensure_ascii=False)
+            liste.append("%s %s %s" % (nr, daten["id"], wert))
+        for (art, schluessel, stellung), summen in sorted(gruppen.items()):
+            print("%s %s %s: offene Tickets %s; geschlossene Tickets %s" %
+                  ("Handgriff" if art == "handgriff" else art, schluessel, stellung, summen["OPEN"], summen["CLOSED"]))
+        print("Gesamt: %s" % len(sammlung))
+        print("Geschlossene Tickets mit offenen Zeilen: %s" % len(geschlossen))
+        for text in fehler:
+            print("FEHLER: " + text, file=sys.stderr)
+        if fehler:
+            return 1
+        if args.liste:
+            Path(args.liste).write_text("\n".join(liste) + "\n", encoding="utf-8")
+        return 0
+    except (RuntimeError, OSError) as exc:
+        print("FEHLER: " + str(exc), file=sys.stderr)
+        return 1
+
+
+def cmd_offen(args):
+    try:
+        sammlung, nicht_lesbar = _offene_sammeln()
+    except RuntimeError as exc:
+        print("FEHLER: " + str(exc), file=sys.stderr)
+        return 1
+    eintraege = [_eintrag(nr, z) for nr, state, z in sammlung]
     print("Offen in der Abhak-Ansicht: %d" % len(eintraege))
     for e in eintraege:
         print(e)
@@ -1144,12 +1336,14 @@ def _juengster_stand(kommentare, zeit):
                 continue
             paar = _PAAR.match(wort)
             schl, stl = (paar.group(1).lower(), paar.group(2).lower()) if paar else (None, None)
-            if schl in SCHLUESSEL and stl in STELLUNGEN:
+            if schl == "vertretung":
+                continue  # S1: auch historische Halt-Pruefungen lesen keine Anzeige.
+            if schl in HALTE_SCHLUESSEL and stl in STELLUNGEN:
                 stand[schl] = ("ok", stl)
             elif schl in FESTE_SCHLUESSEL:
                 continue  # K1: fest an, kein Schalter - ein alter Journal-Eintrag schaltet nichts und stoert keinen Schalter
             else:
-                ziele = [schl] if schl in SCHLUESSEL else SCHLUESSEL
+                ziele = [schl] if schl in HALTE_SCHLUESSEL else HALTE_SCHLUESSEL
                 for z in ziele:
                     stand[z] = ("schlecht", wort)
     return stand
@@ -1161,6 +1355,8 @@ def _stellung_zum_zeitpunkt(schluessel, zeit, ticket_kommentare, tafel_kommentar
     der juengste Eintrag dieses Schluessels (nicht juenger als der Halt) in einem der Journale ist ungueltig - eine spaetere
     gueltige Umschaltung gewinnt. Ungueltige Eintraege werden immer gemeldet (auch zu Fest-Schluesseln, ueber `journal_lesen`; dort schalten sie nichts).
     Nie aus dem heutigen Stand."""
+    if schluessel == "vertretung":
+        raise ValueError("vertretung ist kein Halt-Schalter")
     _, m_ticket = journal_lesen([k for k in ticket_kommentare if k["createdAt"] <= zeit])
     meldungen = ["Ticket: " + x for x in m_ticket]
     if tafel_kommentare is None:
@@ -1350,11 +1546,18 @@ def main(argv=None):
     for n in ("ticket", "zeile", "ziel"):
         wh.add_argument("--" + n, required=True)
     wh.set_defaults(fn=cmd_handgriff_wiederherstellen)
+    wh.add_argument("--arten", choices=("handgriff", "protokoll", "alle"), default="alle")
+    er.add_argument("--arten", choices=("handgriff", "protokoll", "alle"), default="handgriff")
     alt = sub.add_parser("handgriffe-altbestand", help="Entscheidungsliste fuer geschlossene Tickets")
     alt.add_argument("--liste", required=True)
     alt.add_argument("--ausfuehren", action="store_true")
     alt.add_argument("--pause", type=float, default=1.0, help="Sekunden zwischen Schreibaufrufen (GitHub: 1 s)")
     alt.set_defaults(fn=cmd_handgriffe_altbestand)
+    alt.add_argument("--arten", choices=("handgriff", "protokoll", "alle"), default="handgriff")
+    alt.add_argument("--schreib-limit", type=int, default=400, help="Schreibaufrufe je 60 Minuten; 0 nur fuer Attrappen")
+    za = sub.add_parser("zaehlen", help="Offene Zeilen nach Art und Ticket-Zustand zaehlen")
+    za.add_argument("--liste")
+    za.set_defaults(fn=cmd_zaehlen)
     of = sub.add_parser("offen", help="alle offenen Zeilen ueber alle Tickets (Abhak-Ansicht)")
     of.set_defaults(fn=cmd_offen)
     me = sub.add_parser("messen", help="Messgroesse der Ziel-Karte seit einem Datum")

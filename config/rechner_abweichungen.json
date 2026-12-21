@@ -1,0 +1,45 @@
+{
+  "_zweck": "RV-4 (#4646): Begruendete Abweichungen vom Soll (config/rechner_soll.json) je Rechner. Jeder Eintrag zeigt per id auf eine Soll-Zeile und braucht grund und quelle. Ein nicht erreichbarer Rechner (razer) ist zur Laufzeit 'nicht erreichbar', keine Abweichung. Eine unbegruendete Abweichung ist ein Fehler.",
+  "_schema": 1,
+  "rechner": {
+    "hans02": [],
+    "hans-mini": [
+      {
+        "id": "mcp:blender",
+        "ist": "fehlt",
+        "grund": "Orca ohne Anlege-Befehl, Hans-Entscheid 2026-12-18",
+        "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/4644#issuecomment-7825888585; docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Orca MCP-Dienste",
+        "bis": null
+      },
+      {
+        "id": "mcp:comfy-mcp",
+        "ist": "fehlt",
+        "grund": "Orca ohne Anlege-Befehl, Hans-Entscheid 2026-12-18",
+        "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/4644#issuecomment-7825888585; docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Orca MCP-Dienste",
+        "bis": null
+      },
+      {
+        "id": "mcp:higgsfield",
+        "ist": "fehlt",
+        "grund": "Orca ohne Anlege-Befehl, Hans-Entscheid 2026-12-18",
+        "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/4644#issuecomment-7825888585; docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Orca MCP-Dienste",
+        "bis": null
+      },
+      {
+        "id": "einstellung:autoCompactWindow",
+        "ist": "fehlt",
+        "grund": "Auf hans-mini nicht gesetzt (laut Uebergabe, hier nicht neu gemessen); RV-6 setzt die Zeile, bis dahin Abweichung.",
+        "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/4646#issuecomment-7791484735; Plan BAUPLAN_SYS-RECHNERVERBUND-01.md Karte RV-4 (c)",
+        "bis": "RV-6"
+      },
+      {
+        "id": "ablage:worktrees",
+        "ist": "scripts/raeum_orte.json:7 (O1) nennt fest D:/00_AI_Projekte/01_Bau_System/Bau_System.worktrees",
+        "grund": "Lösch-Konfiguration der Räum-Orte (Halt 2, regel_raeum_orte), nicht in RV-3 geändert; die feste O1-Wurzel gilt nur fuer Hans02, nicht fuer den Ablage-Ort dieses Rechners. RV-4 fuehrt sie als Abweichung und stellt sie nicht um; die Umstellung liegt bei #4611 B'8.1.",
+        "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md (Zeile scripts/raeum_orte.json:7); Plan BAUPLAN_SYS-RECHNERVERBUND-01.md Karte RV-4 (d)",
+        "bis": "B'8.1 (#4611)"
+      }
+    ],
+    "razer": []
+  }
+}

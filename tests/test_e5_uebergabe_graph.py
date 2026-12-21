@@ -41,7 +41,11 @@ import test_schlank_w3_landen as _landen
 
 welt = _landen.welt
 integritaet_im_main = _landen.integritaet_im_main   # autouse: sauberer Integritaets-Checker in main
-tool, ticket, gh_state = _landen.tool, _landen.ticket, _landen.gh_state
+ticket, gh_state = _landen.ticket, _landen.gh_state
+# #3236 Runde 12: Diese Git-Testwelt baut auch b.txt/Checker-Code. Derselbe
+# fundfreie HTTP-Auditbeleg wie in den Ticket-Tests statt falscher Auditfreiheit;
+# echte Marken-/Form-/Auditpruefungen und alle vorhandenen Assertions bleiben.
+from test_ticket_sitzung import tool
 git = _landen.git
 
 sys.path.insert(0, str(WURZEL / "scripts"))
@@ -49,7 +53,7 @@ import ticket_sitzung as ts  # noqa: E402
 import graph_starter as gs  # noqa: E402
 import graph_prototype_w_graph2 as gp  # noqa: E402
 import pruef_zeilen as pz  # noqa: E402
-from start_hilfe import verborgen_kwargs  # noqa: E402
+from start_hilfe import flags_verborgen, verborgen_kwargs  # noqa: E402
 
 SCHWER = pytest.mark.schwer(
     warum_nicht_leichter="faehrt `ticket_sitzung.py landen --nur-pruefen` in der Git-Welt (Wegwerf-Repo mit lokalem Bare-origin); Ordner, Zweig und Commit-Verlauf gibt es nur in einem echten git",
@@ -76,6 +80,63 @@ def ug():
     """Das neue Modul; fehlt es, wird JEDER Test, der es braucht, einzeln rot (kein Ueberspringen)."""
     import uebergabe_graph
     return uebergabe_graph
+
+
+def test_e9_uebergabe_resume_erhaelt_router_fundzeilen(tmp_path, monkeypatch):
+    """#3236 E9.4: echter Uebergabe-Schreiber darf Triage nicht ueberschreiben."""
+    modul = ug()
+    # Nur die git-info/exclude-Grenze ersetzen; die Dokumentbearbeitung bleibt echt.
+    monkeypatch.setattr(modul, "_ausschliessen", lambda ordner: None)
+    pfad = tmp_path / "Uebergabe.md"
+    routerzeile = "code-review · lauf1-f1 · D · behoben in abcdef0"
+    pfad.write_text("## Prüf-Funde\n" + routerzeile + "\n", encoding="utf-8")
+    modul.schreibe_uebergabe({}, tmp_path, audit_gelaufen=False)
+    einmal = pfad.read_text(encoding="utf-8")
+    modul.schreibe_uebergabe({}, tmp_path, audit_gelaufen=False)
+    zweimal = pfad.read_text(encoding="utf-8")
+    assert einmal == zweimal
+    assert zweimal.count(routerzeile) == 1
+    assert zweimal.count("## Prüf-Funde") == 1
+
+
+def test_fk2_e9_audit_knoten_transportiert_bau_bericht(tmp_path, monkeypatch):
+    """#3236 E9.2: echter Knoten und Diff-Anhang, nur Modellprozess ersetzt.
+
+    Nachbar: test_beispiel_4_landen_nur_pruefen_exit_2_bis_ersetzt prueft
+    Uebergabe-Marken, nicht den an die Testfrage gelieferten Bau-Bericht.
+    """
+    import json
+    repo = tmp_path / "werk"
+    repo.mkdir()
+    from subprocess import run as echt_run
+    for args in (["init"], ["-c", "user.name=Test", "-c", "user.email=t@example.invalid",
+                            "commit", "--allow-empty", "-m", "basis"],
+                 ["branch", "origin/main"]):
+        echt_run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+                 stdin=subprocess.DEVNULL, timeout=15, **verborgen_kwargs())
+    prompt = tmp_path / "auftrag.md"
+    prompt.write_text("Plan-Abgrenzung: E9.2\n", encoding="utf-8")
+    gesehen = []
+
+    def run(argv, **kwargs):
+        if str(gp.GEGENCHECK_SCRIPT) in argv:
+            gesehen.append(Path(argv[argv.index("--prompt-file") + 1]).read_text(
+                encoding="utf-8"))
+            return subprocess.CompletedProcess(argv, 0, json.dumps(
+                {"findings": [], "router_lektuere_noetig": False}), "")
+        return echt_run(argv, **{k: v for k, v in kwargs.items() if k != "creationflags"}, creationflags=flags_verborgen(kwargs.get("creationflags", 0)))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    st = dict(welle_id="TEST-E9", native="claude", workspace_root=str(repo),
+              prompt_file=str(prompt), bau_bericht="E9-Nachbartest und Zusatzfehler")
+    gp.pruefen_node(st)
+    assert len(gesehen) == 1
+    assert "## Bau-Bericht" in gesehen[0]
+    assert st["bau_bericht"] in gesehen[0]
+    assert "Bau-Diff" in gesehen[0]
+    del st["bau_bericht"]
+    gp.pruefen_node(st)
+    assert "PRUEFBLOCKADE: Bau-Bericht fehlt" in gesehen[1]
 
 
 def werkstatt(tmp_path):
@@ -132,11 +193,15 @@ def nogo_zeilen(text):
 
 
 def router_gefuellt(extra_abschnitte=None, **inhalte):
-    """Uebergabe wie vom Router von Hand: alle neun Abschnitte, Standard `keine`; `inhalte`
-    ueberschreiben je Abschnitt (Schluessel = Position in PFLICHT)."""
+    """Uebergabe wie vom Router von Hand: alle Pflichtabschnitte; `inhalte`
+    ueberschreiben je Abschnitt (Schluessel = Position in PFLICHT; a9 = Kontext-Fuellstand,
+    seit #3236 E9.4 steht `Prüf-Funde` an Position 7)."""
     teile = []
     for i, kopf in enumerate(PFLICHT):
-        teile.append("## %s\n%s\n\n" % (kopf, inhalte.get("a%d" % i, "keine")))
+        # #3236 E9.4: diese Testwelt erzeugt keine Audit-Inventare.
+        standard = ("entfällt, weil auditfreier Stand-Nachzug der Testwelt"
+                    if kopf == "Prüf-Funde" else "keine")
+        teile.append("## %s\n%s\n\n" % (kopf, inhalte.get("a%d" % i, standard)))
     return "".join(teile)
 
 
@@ -253,7 +318,9 @@ def test_beispiel_2_fehlt_uebergabe_wird_aus_der_vorlage_angelegt(tmp_path):
     ug().schreibe_uebergabe(zustand(), ordner, lauf_id=LAUF, log_pfad=LOG)
     text = lies(ordner)
     koepfe = re.findall(r"^##[ \t]+(.+?)\s*$", text, flags=re.MULTILINE)
-    assert all(k in koepfe for k in PFLICHT) and len(PFLICHT) == 9
+    # #3236 E9.4: neuer Pflichtabschnitt, bisherige neun bleiben geprueft.
+    assert all(k in koepfe for k in PFLICHT) and len(PFLICHT) == 10
+    assert "Prüf-Funde" in koepfe
     assert not text.startswith("Closes #")                       # erste Vorlage-Zeile weg wie `_uebergabe_lesen`
     ausschluss = (ordner / ".git" / "info" / "exclude").read_text(encoding="utf-8")
     assert "/Uebergabe.md" in ausschluss.splitlines()
@@ -280,7 +347,7 @@ def _router_datei_mit_urteil():
            "- Plan-Gegencheck: claude/p0\n- Audit: claude/a0",
         a6="aaaa11112222 0 stimmte Der Einwand war richtig\n"
            "zzzz99990000 1 stimmte-nicht schon im Test abgedeckt",
-        a8="- Wert: 41 %\n- Quelle: get_usage")
+        a9="- Wert: 41 %\n- Quelle: get_usage")
     return inhalt.encode("utf-8")
 
 
@@ -472,7 +539,7 @@ def test_beispiel_4_offenes_router_urteil_ist_ein_mangel_mit_datei_und_zeile(tmp
 
 def test_beispiel_4_offener_fuellstand_ist_ein_mangel(tmp_path):
     """Beispiel 4: jede Zeile in `Uebergabe.md` mit `Fuellstand: offen` ist ein Mangel."""
-    text = _uebergabe_text(a8="- Wert: %s\n- Quelle: fehlt: x" % MARKE_FUELLSTAND)
+    text = _uebergabe_text(a9="- Wert: %s\n- Quelle: fehlt: x" % MARKE_FUELLSTAND)
     maengel = _marken_maengel(tmp_path, text)
     assert len(maengel) == 1 and "Uebergabe.md" in maengel[0] and "Füllstand: offen" in maengel[0]
 
@@ -480,14 +547,14 @@ def test_beispiel_4_offener_fuellstand_ist_ein_mangel(tmp_path):
 def test_beispiel_4_nach_dem_ersetzen_kein_mangel_mehr(tmp_path):
     """Beispiel 4: nach `<id> <platz> stimmte|stimmte-nicht [Grund]` und gemessenem Fuellstand meldet es nichts."""
     text = _uebergabe_text(a6="aaaa11112222 0 stimmte Einwand war richtig\nbbbb33334444 1 stimmte-nicht Test deckt es",
-                           a8="- Wert: 41 %\n- Quelle: get_usage")
+                           a9="- Wert: 41 %\n- Quelle: get_usage")
     assert _marken_maengel(tmp_path, text) == []
 
 
 def test_beispiel_4_handweg_uebergabe_ohne_marke_wie_vor_e5(tmp_path):
     """Beispiel 4: eine Handweg-Uebergabe ohne Marke wird wie bisher beurteilt; `_uebergabe_lesen` und
     `_nogovermerke_lesen` liefern fuer sie dieselben Ergebnisse (auch mit Marken-Zeile: lesen bleibt gleich)."""
-    handweg = _uebergabe_text(a6="aaaa11112222 0 stimmte Grund", a8="- Wert: 41 %\n- Quelle: x")
+    handweg = _uebergabe_text(a6="aaaa11112222 0 stimmte Grund", a9="- Wert: 41 %\n- Quelle: x")
     (tmp_path / "Uebergabe.md").write_bytes(handweg.encode("utf-8"))
     ts_ausschluss = tmp_path / "exclude"
     original = ts._exclude_pfad
@@ -567,12 +634,12 @@ def test_beispiel_4_landen_nur_pruefen_exit_2_bis_ersetzt(welt):
     assert p.returncode == 0 and MARKE_URTEIL not in p.stderr, p.stdout + p.stderr     # Handweg unveraendert
     pfad.write_text(_uebergabe_text(
         a6="aaaa11112222 0 %s | Lauf x | Log y | W" % MARKE_URTEIL,
-        a8="- Wert: %s\n- Quelle: fehlt: x" % MARKE_FUELLSTAND), encoding="utf-8")
+        a9="- Wert: %s\n- Quelle: fehlt: x" % MARKE_FUELLSTAND), encoding="utf-8")
     p = tool(w, "landen", "42", "--nur-pruefen")
     assert p.returncode == 2, p.stdout + p.stderr
     assert MARKE_URTEIL in p.stderr and "Füllstand: offen" in p.stderr and str(pfad) in p.stderr
     pfad.write_text(_uebergabe_text(a6="aaaa11112222 0 stimmte Grund",
-                                    a8="- Wert: 41 %\n- Quelle: get_usage"), encoding="utf-8")
+                                    a9="- Wert: 41 %\n- Quelle: get_usage"), encoding="utf-8")
     p = tool(w, "landen", "42", "--nur-pruefen")
     assert p.returncode == 0, p.stdout + p.stderr
     assert gh_state(w)["merges"] == [] if w["state"].exists() else True
@@ -654,6 +721,10 @@ def test_beispiel_5_graph_parser_kennt_die_option():
 
 def _startzustand(monkeypatch, extra):
     """Startzustand, den `main` an `run` gibt (run ersetzt, kein Lauf)."""
+    # #3236: kontra initialisiert seine Git-Wurzel beim ersten Import. Diesen
+    # Aufbau vor der globalen Prozesssperre erledigen, damit der spaetere
+    # Kommentarformatierer nicht vom Importzustand anderer Testdateien abhaengt.
+    __import__("kontra")
     gesehen = []
 
     def run(state, *a, **k):
@@ -697,7 +768,10 @@ def _router_fuellt_rest(pfad, abschnitte):
     """Wie im Handweg: der Router schreibt `keine` in die Abschnitte, die er verantwortet."""
     text = pfad.read_text(encoding="utf-8")
     for kopf in abschnitte:
-        text = re.sub(r"(^## %s[ \t]*\n)" % re.escape(kopf), r"\1keine\n", text, count=1, flags=re.MULTILINE)
+        inhalt = ("entfällt, weil auditfreier Stand-Nachzug der Testwelt"
+                  if kopf == "Prüf-Funde" else "keine")
+        text = re.sub(r"(^## %s[ \t]*\n)" % re.escape(kopf), r"\g<1>" + inhalt + "\n",
+                      text, count=1, flags=re.MULTILINE)
     pfad.write_text(text, encoding="utf-8")
 
 
@@ -715,7 +789,7 @@ def test_beispiel_5_sauberes_go_mit_fuellstand_ohne_marken_mangel(welt):
                     fuellstand="41 % · get_usage")
     ug().schreibe_uebergabe(state, ordner, lauf_id=LAUF, log_pfad=LOG)
     _router_fuellt_rest(pfad, ["Was und warum", "Abweichungen vom Plan", "Werkzeug-Funde",
-                               "Offen bei Hans + nächste Schritte", "⚠ SCOPE-ÄNDERUNG", "Folge von"])
+                                "Offen bei Hans + nächste Schritte", "⚠ SCOPE-ÄNDERUNG", "Folge von", "Prüf-Funde"])
     p = tool(w, "landen", "42", "--nur-pruefen")
     assert p.returncode == 0, p.stdout + p.stderr
     assert "Füllstand: offen" not in p.stderr and MARKE_URTEIL not in p.stderr
@@ -723,7 +797,7 @@ def test_beispiel_5_sauberes_go_mit_fuellstand_ohne_marken_mangel(welt):
     pfad.unlink()
     ug().schreibe_uebergabe(dict(state, fuellstand=None), ordner, lauf_id=LAUF, log_pfad=LOG)
     _router_fuellt_rest(pfad, ["Was und warum", "Abweichungen vom Plan", "Werkzeug-Funde",
-                               "Offen bei Hans + nächste Schritte", "⚠ SCOPE-ÄNDERUNG", "Folge von"])
+                                "Offen bei Hans + nächste Schritte", "⚠ SCOPE-ÄNDERUNG", "Folge von", "Prüf-Funde"])
     p = tool(w, "landen", "42", "--nur-pruefen")
     assert p.returncode == 2 and "Füllstand: offen" in p.stderr, p.stdout + p.stderr
 

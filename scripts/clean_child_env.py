@@ -3,9 +3,10 @@
 
 SYS-NEUTRAL-01 Bau-Linie 1a (Env-Scrub, [DESIGN Rev.4] K-Rev4-3/-4).
 
-Problem: KS laedt seine App-Keys in ``os.environ`` — Hauptquelle ``config.py``
-liest die Geheimnis-Datei ``config.txt`` zeilenweise nach ``os.environ`` (plus
-extern gesetzte ``ANTHROPIC_API_KEY`` u.a.). Ein Router-Kindprozess (heute
+Problem: KS laedt seine App-Keys in ``os.environ`` — heute aus Benutzer-
+Umgebungsvariablen (``LANGFUSE_*``, ``ANTHROPIC_API_KEY`` u.a.); die fruehere
+Quelle ``config.txt`` ist laut Hans (2026-12-18) laengst geloescht. Ein Router-Kindprozess
+(heute
 ``codex`` in ``codex_review_adapter``), der per ``Popen`` OHNE ``env=`` startet,
 erbt damit das volle ``os.environ`` inkl. dieser Keys und kann sie ueber seinen
 eigenen Env-Block / Netz abfliessen lassen (K-Rev4-4-(b)).
@@ -28,7 +29,7 @@ Windows-realistische Basis (Codex-Pre-Welle 2026-07-11, empirisch gemessen):
 codex braucht KEINEN Modell-Key aus dem Env (nutzt die gespeicherte CLI-Auth).
 
 REST-KANAELE (ehrlich, keine stillen Limits):
-  * Datei-Direkt-Lesen: laeuft das Kind im Repo-cwd, kann es ``config.txt``/``.env``
+  * Datei-Direkt-Lesen: laeuft das Kind im Repo-cwd, kann es ``.env``
     weiterhin DIREKT lesen — das schliesst erst Bau-Linie 1b (OS-User/ACL).
   * Proxy: ``HTTP_PROXY``/``HTTPS_PROXY``/``NO_PROXY`` sind BEWUSST NICHT
     allowlisted — sie koennen Credentials tragen. Auf dieser Maschine kein Proxy

@@ -562,6 +562,10 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
            "strukturierter_fehler_text": "",
            "strukturierter_fehler_art": ""}
     res["stderr_tail"] = stderr or ""
+    # SYS-FIXDIENST-01 E2 (a): eigener Kanal fuer die Marken-Zeilen des Kern-Schalter-Wächters aus dem
+    # VOLLEN Adapter-stderr. `res["stderr_tail"]` taugt nicht (unten durch den Kind-CLI-Auszug
+    # `meta["stderr_tail"]` ueberschrieben), `res["error"]` ist auf 500 Zeichen gekappt (Beleg K16).
+    res["kern_schalter_befund"] = _kern_befund_zeilen(stderr)
     envelope = None
     if stdout and stdout.strip():
         try:
@@ -2121,8 +2125,75 @@ def _dateistand(out_dir):
     return stand
 
 
+def _kern_waechter_modul():
+    """Das Wächter-Modul `ks_ort_git` (SYS-FIXDIENST-01): mit Paketpfad, sonst flach (scripts/ auf sys.path)."""
+    try:
+        from scripts import ks_ort_git
+    except ImportError:
+        import ks_ort_git
+    return ks_ort_git
+
+
+def _kern_befund_zeilen(stderr):
+    """Zeilen mit der Marke `KERN-SCHALTER-BEFUND:` am Zeilenanfang (Meldungsvertrag M1)."""
+    try:
+        marke = _kern_waechter_modul().KERN_SCHALTER_MARKE
+    except Exception as exc:  # noqa: BLE001 — Systemgrenze: Wächter-Modul nicht ladbar, laut
+        sys.stderr.write("WARNUNG (Kern-Wächter): Marke nicht ladbar — %s: %s\n"
+                         % (type(exc).__name__, exc))
+        return []
+    # Befund-Marke UND Warnzeilen des Wächters im Adapter-Ziel (Auflösungs-/Lesefehler): letztere
+    # ändern den Exit nicht, werden aber sichtbar gemeldet (Router-Festlegung Runde 2).
+    return [z.strip() for z in (stderr or "").splitlines()
+            if z.startswith(marke) or z.startswith("WARNUNG (Kern-Wächter)")]
+
+
+def _kern_waechter_anlegen(ziel):
+    """Wächter fuer `ziel` anlegen; ein Ausfall des Wächters verdraengt nie den Lauf (laut, nicht still)."""
+    try:
+        return _kern_waechter_modul().kern_waechter(ziel)
+    except Exception as exc:  # noqa: BLE001 — Systemgrenze: der Wächter ist Beigabe, kein Tor
+        sys.stderr.write("WARNUNG (Kern-Wächter): nicht angelegt — %s: %s\n"
+                         % (type(exc).__name__, exc))
+        return None
+
+
+def _kern_waechter_nachher(waechter):
+    """Nachher-Vergleich im eigenen try/except: eine Ausnahme des Laufs wird nie verdraengt."""
+    if waechter is None:
+        return
+    try:
+        waechter.nachher_vergleich()
+    except Exception as exc:  # noqa: BLE001 — Melden, nie das Raise des Laufs verdraengen
+        try:
+            sys.stderr.write("WARNUNG (Kern-Wächter): Nachher-Vergleich ausgefallen — %s: %s\n"
+                             % (type(exc).__name__, exc))
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _cmd_build_inner(args, task_text, out_dir, welle_id, set_id, main_root,
                      vorgaenger=None, kontext=None):
+    """Kern-Schalter-Wächter um einen Modell-Lauf (SYS-FIXDIENST-01 E2 (a), Ticket #4768).
+
+    Liest `core.worktree`/`core.bare` der gemeinsamen Git-Config des Ziels `out_dir` vor dem Lauf und
+    vergleicht danach (Plan: Abschnitt E2). Ein Befund (Meldung M1 auf stderr, Marke
+    `KERN-SCHALTER-BEFUND:`) kehrt NICHT vorzeitig zurueck: der innere Lauf wertet unveraendert aus; nur
+    ein sonst gruener Exit 0 oder `EX_KONTINGENT` wird `EX_RUN_ERROR` (kein Weiterziehen); jeder andere
+    Nicht-0-Exit (`EX_PATH`, `EX_SECRET`, ...) bleibt stehen. Kein Selbst-Heilen."""
+    waechter = _kern_waechter_anlegen(out_dir)
+    rc = _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
+                               vorgaenger, kontext, waechter)
+    if waechter is not None and (waechter.befund_zeilen or waechter.warn_zeilen):
+        for zeile in list(waechter.befund_zeilen) + list(waechter.warn_zeilen):
+            sys.stderr.write(zeile + "\n")          # Wiederholung in der Abschlussmeldung
+        if waechter.befund_zeilen and rc in (EX_OK, EX_KONTINGENT):
+            rc = EX_RUN_ERROR
+    return rc
+
+
+def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
+                          vorgaenger=None, kontext=None, waechter=None):
     """Ein Modell-Lauf (W-KONT-BAUSCHLEIFE-1: optionaler Schleifen-Anschluss;
     der feste Weg gibt beides nicht mit und bleibt unveraendert).
 
@@ -2203,6 +2274,14 @@ def _cmd_build_inner(args, task_text, out_dir, welle_id, set_id, main_root,
                 os.unlink(tmp)
             except OSError:
                 pass
+        # SYS-FIXDIENST-01 E2 (a): Nachher-Vergleich des Ziels `out_dir` — auch bei Ausnahme des Laufs.
+        _kern_waechter_nachher(waechter)
+
+    # SYS-FIXDIENST-01 E2 (a): Befund aus dem ADAPTER-Ziel (Kanal `res["kern_schalter_befund"]`,
+    # gefuellt aus dem vollen Adapter-stderr) SOFORT melden und im Wächter merken — vor dem
+    # Nachvergleich, damit er auch nach einem fruehen EX_PATH-Ruecksprung bekannt ist.
+    if waechter is not None and isinstance(res, dict):
+        waechter.eintragen(res.get("kern_schalter_befund"))
 
     # Ed: ALWAYS compare after dispatch, including error/empty-output paths;
     # claimed receipts cannot hide additional writes. Same seam for EVERY CLI.

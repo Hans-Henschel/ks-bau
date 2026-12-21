@@ -55,6 +55,30 @@ Der Chef liest die Übergabe-Kommentare an `ZIELE` über `chef_lage.py` und bild
   Keine Stoppuhr beendet einen lebendigen Scan. Uhrabweichungen sind nicht grün.
 - Namen aus `lastsicht._MODELL_CLIS`, zusätzlich `python*`, `pytest`, `py.test`,
   `llama-server`, `ffmpeg`. `git` fällt weg; unbekannte Namen bleiben unsichtbar.
+- **Engine-Prozesse und Speicher (GL-45, #4951):** zusätzliche Kandidaten (exakte Namen,
+  `ENGINE_NAMEN`): `unity`, `unrealeditor`, `unrealeditor-cmd`, `shadercompileworker`,
+  `unrealpak`, `cl`, `link`, `lib`, `rc`, `mt`, `ispc` (aus RTS-BR `w0.py`, nicht live
+  gemessen). Offen: UBT-Prozess, `UnrealTraceServer`, Unity-Hilfsprozesse; eine Gruppe aus
+  lauter unbekannten Namen bleibt unsichtbar, bis der Name nachgetragen ist.
+  `Messung` trägt `rss` (Arbeitssatz) und `vms` (privater Commit) in Bytes
+  (`psutil.memory_info()`, nur für Engine-Namen), `engine` und `interaktiv`; Gruppen
+  tragen `rss_summe`/`vms_summe` (Momentwert je Takt), `geregelt` und `interaktiv`
+  (Wert der Gruppenwurzel) im Protokoll `gruppe`. Der Fund-Kommentar nennt bei
+  Engine-Gruppen „Speicher privat X,X GiB, Arbeitssatz Y,Y GiB“; Melde-Kriterium bleibt
+  CPU (kein Speicher-Tor, keine Speicher-Grenze; geparkt P1/P2).
+- **Batch-Marke:** `interaktiv` = Programm `unity`/`unrealeditor` ohne `-batchmode`/
+  `-unattended`: nur Protokoll, nie Kommentar (Hans' Editor). Alle anderen Engine-Gruppen
+  (auch `cl`/`link` ohne Marke) werden gemeldet; ein von Hand gestarteter IDE-/UBT-Bau
+  kann dadurch gemeldet werden, der Kommentar bremst nie.
+- **Geregelte Engine-Gruppen** (Halter `engine`) werden gemessen und protokolliert, kommen
+  aber nie in `offen` und nie in den Kommentar. Vorgemerkte Funde prüft `fund_gueltig()` in
+  jedem Takt vor dem Senden gegen die aktuellen Prozesse (Mitglieder-Identitäten
+  `(pid, create_time)`; `interaktiv` nur an der Wurzel, `geregelt` an jeder Identität;
+  nur Funde mit Engine-Mitglied). **Reißleine (Plan, NICHT gebaut):** liest der Wächter `cmdline` weiterhin
+  für jeden Kandidaten. Der Plan sieht als Reaktion vor: übersteigt `scan_dauer` (aus
+  `lastwaechter_lauf.json`) beim ersten echten Engine-Lauf 30 s, wird `cmdline` danach nur noch
+  für `unity`/`unrealeditor*` gelesen, nicht für `cl`/`link` — dann nachbauen. Ungemessen mit
+  echtem Engine-Lauf.
 - Ordner: `startkoordination.ordner()`, normalerweise
   `%ProgramData%\ks_startkoordination`. `KS_START_DIR` ausschließlich für Proben
   im Wegwerf-Ordner, nie als zweite produktive Reihe.

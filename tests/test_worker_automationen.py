@@ -1,9 +1,13 @@
 """#3028 T2-A: Bot-Wecker aus dem Zeitplan. Orca ist immer eine Attrappe (kein echter Aufruf)."""
+import contextlib
 import datetime
 import io
 import json
+import os
 import re
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -306,7 +310,7 @@ def test_precheck(ursprung, erwartet):
         aufrufe.append(args)
         return {"HEAD": "abc", "origin/main": ursprung}.get(args[-1], "")
 
-    assert wau.precheck("X", git=git, ausgabe=lambda z: None) == erwartet
+    assert wau.precheck("X", git=git, ausgabe=lambda z: None, kind=lambda *_: (1, "x")) == erwartet
     assert aufrufe[0] == ("fetch", "origin")
 
 
@@ -370,15 +374,542 @@ def test_precheck_exit_und_vergleich_unveraendert(monkeypatch, capsys, fall, erw
                 "abcdef123456" if fall == "gleich" else "defabc456789"}.get(args[-1], "")
 
     original = wau.precheck
-    monkeypatch.setattr(wau, "precheck", lambda: original("X", git=git))
+    monkeypatch.setattr(wau, "precheck", lambda: original("X", git=git, kind=lambda *_: (1, "x")))
     assert wau.main(["precheck"]) == erwartet
-    assert aufrufe == [("X", ("fetch", "origin"))] + ([] if fall == "fetch-fehler" else [
+    erwartete_aufrufe = [("X", ("fetch", "origin"))] + ([] if fall == "fetch-fehler" else [
         ("X", ("rev-parse", "HEAD")), ("X", ("rev-parse", "origin/main"))])
+    if fall == "abweichend":
+        erwartete_aufrufe += [("X", ("rev-parse", "HEAD")), ("X", ("rev-parse", "origin/main"))]
+    assert aufrufe == erwartete_aufrufe
     assert capsys.readouterr().out.splitlines()[-1] == {
         "gleich": "precheck · ok abcdef123",
-        "abweichend": "precheck · Hauptordner abcdef123 steht nicht auf origin/main defabc456",
+        "abweichend": "precheck · Hauptordner abcdef123 steht nicht auf origin/main defabc456 · x",
         "fetch-fehler": "FEHLER · fetch kaputt",
     }[fall]
+
+
+def _zustand_git(zustand, erste_head=None):
+    """Attrappe fuer HEAD/origin/main; optional weicht der erste HEAD-Aufruf ab (b11)."""
+    gelesen = {"erste": False}
+
+    def git(wurzel, *args):
+        zustand.setdefault("aufrufe", []).append(args)
+        if args[0] == "fetch":
+            return ""
+        if args[-1] == "HEAD":
+            if erste_head is not None and not gelesen["erste"]:
+                gelesen["erste"] = True
+                return erste_head
+            return zustand["head"]
+        if args[-1] in ("origin/main", "refs/remotes/origin/main"):
+            return zustand["origin"]
+        raise AssertionError("unerwarteter git-Aufruf: %r" % (args,))
+
+    return git
+
+
+def _schloss_attrappe(monkeypatch, *, timeout_error=False):
+    import welle_merge
+
+    protokoll = {"enter": [], "exit": []}
+
+    class Schloss:
+        def __init__(self, wurzel, timeout=180.0):
+            protokoll["enter"].append((wurzel, timeout))
+
+        def __enter__(self):
+            if timeout_error:
+                raise TimeoutError("belegt")
+            protokoll["aktiv"] = True
+            return self
+
+        def __exit__(self, *exc):
+            protokoll["exit"].append(True)
+            protokoll["aktiv"] = False
+            return False
+
+    monkeypatch.setattr(welle_merge, "MainTxnLock", Schloss)
+    return protokoll
+
+
+def _baustein_attrappe(monkeypatch, funktion):
+    import welle_merge
+
+    aufrufe = []
+
+    def baustein(wurzel):
+        aufrufe.append(wurzel)
+        return funktion(wurzel)
+
+    monkeypatch.setattr(welle_merge, "_hauptordner_nachziehen", baustein)
+    return aufrufe
+
+
+def _kind_ausfuehren(monkeypatch, git_fake):
+    monkeypatch.setattr(wau, "_git", git_fake)
+    strom = io.StringIO()
+    with contextlib.redirect_stdout(strom):
+        rc = wau.nachziehen_kind("X")
+    zeilen = [z for z in strom.getvalue().splitlines() if z.strip()]
+    return rc, (zeilen[-1] if zeilen else "")
+
+
+def test_precheck_b01_ok_ohne_kind(monkeypatch):
+    monkeypatch.delitem(sys.modules, "welle_merge", raising=False)
+    zustand = {"head": "abc123456", "origin": "abc123456"}
+    git = _zustand_git(zustand)
+    starts = []
+
+    def kind(*args, **kwargs):
+        starts.append(args)
+        raise AssertionError("kein Kind bei Gleichstand")
+
+    zeilen = []
+    rc = wau.precheck("X", git=git, kind=kind, uhr=lambda: 0.0, ausgabe=zeilen.append)
+    assert rc == 0
+    assert starts == []
+    assert "welle_merge" not in sys.modules
+    assert zeilen[-1] == "precheck · ok abc123456"
+
+
+def test_precheck_b02_hinter_nachgezogen(monkeypatch):
+    zustand = {"head": "aaa111111", "origin": "bbb222222"}
+    git = _zustand_git(zustand)
+    schloss = _schloss_attrappe(monkeypatch)
+
+    def ziehen(wurzel):
+        zustand["head"] = zustand["origin"]
+        return True, "nachgezogen"
+
+    baustein = _baustein_attrappe(monkeypatch, ziehen)
+    starts = []
+
+    def kind(wurzel, rest):
+        starts.append((wurzel, rest))
+        return _kind_ausfuehren(monkeypatch, git)
+
+    zeilen = []
+    rc = wau.precheck("X", git=git, kind=kind, uhr=lambda: 0.0, ausgabe=zeilen.append)
+    assert rc == 0
+    assert starts == [("X", 45)]
+    assert schloss["enter"] == [("X", wau.PRECHECK_SPERRE_S)]
+    assert schloss["exit"] == [True]
+    assert baustein == ["X"]
+    assert zeilen[-1].startswith("precheck · ok bbb222222") and "nachgezogen" in zeilen[-1]
+
+
+def test_precheck_b03_schmutzig_grund(monkeypatch):
+    grund = "Hauptordner hat getrackte lokale Aenderungen — nicht vorspulbar, nichts ueberschrieben"
+    zustand = {"head": "aaa111111", "origin": "bbb222222", "branch": "main"}
+    git = _zustand_git(zustand)
+    schloss = _schloss_attrappe(monkeypatch)
+    baustein = _baustein_attrappe(monkeypatch, lambda _w: (False, grund))
+
+    def kind(wurzel, rest):
+        return _kind_ausfuehren(monkeypatch, git)
+
+    zeilen = []
+    rc = wau.precheck("X", git=git, kind=kind, uhr=lambda: 0.0, ausgabe=zeilen.append)
+    assert rc == 1
+    assert baustein == ["X"]
+    assert schloss["exit"] == [True]
+    assert zeilen[-1].endswith(grund)
+    assert zustand["head"] == "aaa111111" and zustand["branch"] == "main"
+    assert not any(a[0] in ("merge", "reset", "checkout") for a in zustand["aufrufe"])
+
+
+def test_precheck_b04_sperre_belegt(monkeypatch):
+    zustand = {"head": "aaa111111", "origin": "bbb222222"}
+    git = _zustand_git(zustand)
+    schloss = _schloss_attrappe(monkeypatch, timeout_error=True)
+    baustein = _baustein_attrappe(monkeypatch, lambda _w: (_ for _ in ()).throw(AssertionError("kein ff")))
+
+    def kind(wurzel, rest):
+        return _kind_ausfuehren(monkeypatch, git)
+
+    zeilen = []
+    rc = wau.precheck("X", git=git, kind=kind, uhr=lambda: 0.0, ausgabe=zeilen.append)
+    assert rc == 1
+    assert baustein == []
+    assert schloss["enter"] == [("X", wau.PRECHECK_SPERRE_S)]
+    assert zeilen[-1].endswith("Sperre G nach 20 s nicht frei")
+
+
+def test_precheck_b05_head_voraus(monkeypatch):
+    zustand = {"head": "aaa111111", "origin": "bbb222222"}
+    git = _zustand_git(zustand)
+    _schloss_attrappe(monkeypatch)
+    baustein = _baustein_attrappe(monkeypatch, lambda _w: (True, "Already up to date."))
+
+    def kind(wurzel, rest):
+        return _kind_ausfuehren(monkeypatch, git)
+
+    zeilen = []
+    rc = wau.precheck("X", git=git, kind=kind, uhr=lambda: 0.0, ausgabe=zeilen.append)
+    assert rc == 1
+    assert baustein == ["X"]
+    assert "steht nicht auf origin/main" in zeilen[-1]
+
+
+def test_precheck_b06_divergent(monkeypatch):
+    grund = "nicht vorspulbar: nicht fast-forward"
+    zustand = {"head": "aaa111111", "origin": "bbb222222", "branch": "main"}
+    git = _zustand_git(zustand)
+    schloss = _schloss_attrappe(monkeypatch)
+    baustein = _baustein_attrappe(monkeypatch, lambda _w: (False, grund))
+
+    def kind(wurzel, rest):
+        return _kind_ausfuehren(monkeypatch, git)
+
+    zeilen = []
+    rc = wau.precheck("X", git=git, kind=kind, uhr=lambda: 0.0, ausgabe=zeilen.append)
+    assert rc == 1
+    assert baustein == ["X"]
+    assert schloss["exit"] == [True]
+    assert zeilen[-1].endswith(grund)
+    assert zustand["head"] == "aaa111111" and zustand["branch"] == "main"
+
+
+def test_precheck_b07_nicht_main_kernschalter(monkeypatch):
+    grund = "Hauptordner steht nicht auf main — nicht vorspulbar"
+    zustand = {"head": "aaa111111", "origin": "bbb222222", "branch": "feature"}
+    git = _zustand_git(zustand)
+    _schloss_attrappe(monkeypatch)
+    baustein = _baustein_attrappe(monkeypatch, lambda _w: (False, grund))
+
+    def kind(wurzel, rest):
+        return _kind_ausfuehren(monkeypatch, git)
+
+    zeilen = []
+    rc = wau.precheck("X", git=git, kind=kind, uhr=lambda: 0.0, ausgabe=zeilen.append)
+    assert rc == 1
+    assert baustein == ["X"]
+    assert zeilen[-1].endswith(grund)
+
+
+def test_precheck_b08_chef_tor_unveraendert(plan, monkeypatch):
+    s = chef_soll(plan)
+    assert "scripts/chef_lage.py precheck" in s["precheck"]
+    assert "worker_automationen" not in s["precheck"]
+
+    import chef_lage
+
+    def verboten(*args, **kwargs):
+        raise AssertionError("chef_lage.precheck darf worker_automationen.precheck nicht rufen")
+
+    monkeypatch.setattr(wau, "precheck", verboten)
+    monkeypatch.setattr(chef_lage, "lage", lambda **kwargs: {"kandidaten": [], "quellenfehler": []})
+    monkeypatch.setattr(chef_lage.ablage, "chef_weckbefund_schreiben", lambda *a, **k: None)
+    monkeypatch.setattr(chef_lage, "nachzug_starten", lambda: True)
+    assert chef_lage.precheck() == 1
+
+
+def test_precheck_b09_budget_ablauf_kein_kill(monkeypatch):
+    zustand = {"head": "aaa111111", "origin": "bbb222222"}
+    git = _zustand_git(zustand)
+
+    def kind(wurzel, rest):
+        raise subprocess.TimeoutExpired(["python", "nachziehen-kind"], rest)
+
+    import adapter_puls
+
+    def kill_verboten(*args, **kwargs):
+        raise AssertionError("kein kill_baum im precheck")
+
+    def start_verboten(*args, **kwargs):
+        raise AssertionError("kein Prozessstart oder taskkill im precheck")
+
+    monkeypatch.setattr(adapter_puls, "kill_baum", kill_verboten)
+    monkeypatch.setattr(wau.subprocess, "run", start_verboten)
+    monkeypatch.setattr(wau.subprocess, "Popen", start_verboten)
+    zeilen = []
+    rc = wau.precheck("X", git=git, kind=kind, uhr=lambda: 0.0, ausgabe=zeilen.append)
+    assert rc == 1
+    assert any("Nachzug laeuft noch, nicht mehr abgewartet" in z for z in zeilen)
+    assert sum(1 for a in zustand["aufrufe"] if a[-1] == "HEAD") == 2
+    assert zeilen[-1].startswith("precheck · Hauptordner aaa111111 steht nicht auf origin/main bbb222222")
+
+
+def test_precheck_b10_sperre_belegt_andere_zog_nach(monkeypatch):
+    zustand = {"head": "aaa111111", "origin": "bbb222222"}
+    git = _zustand_git(zustand)
+    _schloss_attrappe(monkeypatch, timeout_error=True)
+    baustein = _baustein_attrappe(monkeypatch, lambda _w: (_ for _ in ()).throw(AssertionError("kein ff")))
+
+    def kind(wurzel, rest):
+        ergebnis = _kind_ausfuehren(monkeypatch, git)
+        assert ergebnis[0] == 2 and ergebnis[1] == "Sperre G nach 20 s nicht frei"
+        zustand["head"] = zustand["origin"]
+        return ergebnis
+
+    zeilen = []
+    rc = wau.precheck("X", git=git, kind=kind, uhr=lambda: 0.0, ausgabe=zeilen.append)
+    assert rc == 0
+    assert baustein == []
+    assert zeilen[-1].startswith("precheck · ok bbb222222") and "nachgezogen" in zeilen[-1]
+
+
+def test_precheck_b11_zwei_gleichzeitig(monkeypatch):
+    """Beispiel 11: zwei Precheck echt parallel (Barrier zum gleichzeitigen Start), gemeinsame
+    Sperren-Attrappe mit echtem gegenseitigem Ausschluss (threading.Lock), gemeinsamer Attrappen-Repo-Zustand
+    (HEAD/origin/main), Kind-Attrappe mit der echten nachziehen-kind-Logik in-process. Faengt fehlende
+    Serialisierung/Doppel-ff bei echt parallelem Ablauf mit exklusiver Sperre; faengt kein
+    OS-Dateischloss-Verhalten. Rueckverfolgung: BAUPLAN_5072.md Beispiel 11."""
+    import welle_merge
+    zustand = {"head": "aaa111111", "origin": "bbb222222"}
+    zaehler = threading.Lock()  # Zaehler-Sperre: Protokoll ist fadensicher, nicht die Sperre selbst
+    protokoll = {"enter": [], "exit": 0, "aktiv": 0, "max_aktiv": 0}
+    echtes_schloss = threading.Lock()  # echtes gegenseitiges Ausschliessen
+
+    class Schloss:
+        def __init__(self, wurzel, timeout=180.0):
+            with zaehler:
+                protokoll["enter"].append((wurzel, timeout))
+
+        def __enter__(self):
+            if not echtes_schloss.acquire(timeout=wau.PRECHECK_SPERRE_S):
+                raise TimeoutError("belegt")
+            with zaehler:
+                protokoll["aktiv"] += 1
+                protokoll["max_aktiv"] = max(protokoll["max_aktiv"], protokoll["aktiv"])
+            return self
+
+        def __exit__(self, *exc):
+            with zaehler:
+                protokoll["aktiv"] -= 1
+            echtes_schloss.release()
+            with zaehler:
+                protokoll["exit"] += 1
+            return False
+
+    monkeypatch.setattr(welle_merge, "MainTxnLock", Schloss)
+
+    baustein_aufrufe = []
+
+    def ziehen(wurzel):
+        baustein_aufrufe.append(wurzel)
+        zustand["head"] = zustand["origin"]  # der echte ff: HEAD spulbar auf origin/main
+        return True, "nachgezogen"
+
+    monkeypatch.setattr(welle_merge, "_hauptordner_nachziehen", ziehen)
+
+    def kind_git(wurzel, *args):  # Kind liest den gemeinsamen Attrappen-Repo-Zustand live
+        if args[0] == "fetch":
+            return ""
+        if args[-1] == "HEAD":
+            return zustand["head"]
+        if args[-1] in ("origin/main", "refs/remotes/origin/main"):
+            return zustand["origin"]
+        raise AssertionError("unerwarteter git-Aufruf: %r" % (args,))
+
+    monkeypatch.setattr(wau, "_git", kind_git)
+
+    class FadenStdout:
+        """Faengt print() des Kindes fadensicher (threading.local), statt redirect_stdout global zu tauschen."""
+
+        def __init__(self):
+            self.lokal = threading.local()
+
+        def write(self, text):
+            puffer = getattr(self.lokal, "puffer", None)
+            if puffer is not None:
+                puffer.append(text)
+            return len(text)
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(sys, "stdout", FadenStdout())
+
+    def precheck_git():
+        """Jeder Precheck sieht beim ersten Vergleich den Abweichungs-Stand des Starts (beide starten gleichzeitig)."""
+        erste = {"gelesen": False}
+
+        def git(wurzel, *args):
+            if args[0] == "fetch":
+                return ""
+            if args[-1] == "HEAD":
+                if not erste["gelesen"]:
+                    erste["gelesen"] = True
+                    return "aaa111111"
+                return zustand["head"]
+            if args[-1] == "origin/main":
+                return zustand["origin"]
+            raise AssertionError("unerwarteter git-Aufruf: %r" % (args,))
+
+        return git
+
+    barrier = threading.Barrier(2)
+    ergebnisse = [None, None]
+
+    def precheck_faden(nr):
+        sys.stdout.lokal.puffer = []
+        barrier.wait()  # gleichzeitiger Start beider Prechecks
+        zeilen = []
+        kind_grund = []
+
+        def kind(wurzel, rest):  # echte nachziehen-kind-Logik, in-process
+            rc = wau.nachziehen_kind(wurzel)
+            kind_zeilen = [z for z in "".join(sys.stdout.lokal.puffer).splitlines() if z.strip()]
+            kind_grund.append(kind_zeilen[-1] if kind_zeilen else "")
+            return rc, kind_grund[-1]
+
+        rc = wau.precheck("X", git=precheck_git(), kind=kind, uhr=lambda: 0.0, ausgabe=zeilen.append)
+        ergebnisse[nr] = {"rc": rc, "zeilen": zeilen, "kind_grund": kind_grund[-1] if kind_grund else None}
+
+    faden_a = threading.Thread(target=precheck_faden, args=(0,))
+    faden_b = threading.Thread(target=precheck_faden, args=(1,))
+    faden_a.start()
+    faden_b.start()
+    faden_a.join(60)
+    faden_b.join(60)
+    assert not faden_a.is_alive() and not faden_b.is_alive(), "Precheck-Faden haengt"
+
+    for ergebnis in ergebnisse:
+        assert ergebnis["rc"] == 0, ergebnis["zeilen"]
+        assert ergebnis["zeilen"][-1].startswith("precheck · ok bbb222222"), ergebnis["zeilen"]
+        assert "nachgezogen" in ergebnis["zeilen"][-1], ergebnis["zeilen"]
+    assert baustein_aufrufe == ["X"]  # _hauptordner_nachziehen genau einmal: kein Doppel-ff
+    assert sorted(e["kind_grund"] for e in ergebnisse) == ["nachgezogen", "schon aktuell"]
+    assert protokoll["max_aktiv"] == 1  # Sperre nie von zwei gleichzeitig gehalten
+    assert protokoll["enter"] == [("X", wau.PRECHECK_SPERRE_S)] * 2 and protokoll["exit"] == 2
+    assert zustand["head"] == "bbb222222"
+
+
+def test_precheck_b17_neuvergleich_zeitgrenze(monkeypatch):
+    """S1: haengt der Neuvergleich-git nach dem Kind, endet der Elternprozess selbst — Exit 1,
+    Grund nennt die Zeitgrenze, Gesamtdauer der Attrappen-Uhr unter Orcas 60 s. Faengt die fehlende
+    Zeitgrenze im Neuvergleich; faengt nicht: einen haengenden ersten fetch (vorbestehend, ausserhalb
+    des Plans). Rueckverfolgung: BAUPLAN_5072.md Abschnitt S1."""
+    zustand = {"head": "aaa111111", "origin": "bbb222222"}
+
+    # 1) Precheck-Ebene: Kind zieht nach, dann haengt der Neuvergleich — der Precheck endet selbst (Exit 1).
+    kind_git = _zustand_git(zustand)
+    _schloss_attrappe(monkeypatch)
+    _baustein_attrappe(monkeypatch, lambda _w: (True, "nachgezogen"))
+
+    gelesen = {"head": 0}
+
+    def git(wurzel, *args):
+        if args[0] == "fetch":
+            return ""
+        if args[-1] == "HEAD":
+            gelesen["head"] += 1
+            if gelesen["head"] >= 2:  # Neuvergleich: wie der echte _git mit Zeitgrenze (WorkerFehler)
+                raise WorkerFehler("git rev-parse HEAD ueberschritt Zeitgrenze 5 s")
+            return "aaa111111"
+        if args[-1] == "origin/main":
+            return "bbb222222"
+        raise AssertionError("unerwarteter git-Aufruf: %r" % (args,))
+
+    kind_starts = []
+
+    def kind(wurzel, rest):
+        kind_starts.append(wurzel)
+        return _kind_ausfuehren(monkeypatch, kind_git)
+
+    zeilen = []
+    beginn = time.monotonic()
+    rc = wau.precheck("X", git=git, kind=kind, ausgabe=zeilen.append)
+    dauer = time.monotonic() - beginn
+    assert rc == 1, zeilen
+    assert kind_starts == ["X"]
+    assert "Neuvergleich" in zeilen[-1] and "Zeitgrenze 5 s" in zeilen[-1], zeilen
+    assert dauer < 60, dauer  # Orcas taskkill /t /f trifft den Elternprozess nicht mehr
+
+    # 2) _git-Ebene: ein haengender Aufruf (Subprocess-Timeout) wird in WorkerFehler mit Zeitgrenze umgewandelt.
+    def haengt(*args, **kwargs):
+        raise subprocess.TimeoutExpired(["git", "rev-parse"], 5)
+
+    monkeypatch.setattr(wau.subprocess, "run", haengt)
+    with pytest.raises(WorkerFehler, match="Zeitgrenze 5 s"):
+        wau._ECHTES_GIT("X", "rev-parse", "HEAD", timeout=wau.PRECHECK_VERGLEICH_TIMEOUT_S)
+
+
+def test_precheck_b12_kind_unterbefehl(monkeypatch):
+    alt = {k: os.environ.get(k) for k in ("GIT_HTTP_LOW_SPEED_LIMIT", "GIT_HTTP_LOW_SPEED_TIME")}
+    try:
+        gesetzte_umgebung = []
+
+        def git(gleich, bricht_ab=False):
+            def lauf(wurzel, *args):
+                gesetzte_umgebung.append((os.environ.get("GIT_HTTP_LOW_SPEED_LIMIT"),
+                                         os.environ.get("GIT_HTTP_LOW_SPEED_TIME")))
+                if args[-1] == "HEAD":
+                    return "aaa111111"
+                return "aaa111111" if gleich else "bbb222222"
+
+            return lauf
+
+        # HEAD == origin/main unter G: Exit 0, „schon aktuell“, kein ff.
+        protokoll = _schloss_attrappe(monkeypatch)
+        baustein = _baustein_attrappe(monkeypatch, lambda _w: (_ for _ in ()).throw(AssertionError("kein ff")))
+        rc, zeile = _kind_ausfuehren(monkeypatch, git(gleich=True))
+        assert rc == 0 and zeile == "schon aktuell"
+        assert baustein == []
+        assert protokoll["enter"] == [("X", wau.PRECHECK_SPERRE_S)] and protokoll["exit"] == [True]
+        assert gesetzte_umgebung and all(p == ("1000", "20") for p in gesetzte_umgebung)
+
+        # Abweichung: Baustein einmal, Erfolg -> Exit 0, Grundzeile = Ergebnis.
+        protokoll = _schloss_attrappe(monkeypatch)
+        baustein = _baustein_attrappe(monkeypatch, lambda _w: (True, "nachgezogen"))
+        rc, zeile = _kind_ausfuehren(monkeypatch, git(gleich=False))
+        assert rc == 0 and zeile == "nachgezogen"
+        assert baustein == ["X"] and protokoll["exit"] == [True]
+
+        # Baustein lehnt ab -> Exit 1, letzte Zeile = Grund.
+        protokoll = _schloss_attrappe(monkeypatch)
+        baustein = _baustein_attrappe(monkeypatch, lambda _w: (False, "nicht vorspulbar: x"))
+        rc, zeile = _kind_ausfuehren(monkeypatch, git(gleich=False))
+        assert rc == 1 and zeile == "nicht vorspulbar: x"
+        assert baustein == ["X"] and protokoll["exit"] == [True]
+
+        # Sperre G belegt -> Exit 2, letzte Zeile = Sperre-Grund, kein ff.
+        protokoll = _schloss_attrappe(monkeypatch, timeout_error=True)
+        baustein = _baustein_attrappe(monkeypatch, lambda _w: (_ for _ in ()).throw(AssertionError("kein ff")))
+        rc, zeile = _kind_ausfuehren(monkeypatch, git(gleich=False))
+        assert rc == 2 and zeile == "Sperre G nach 20 s nicht frei"
+        assert baustein == []
+
+        # Ausnahme unter G -> Exit 1 und Schloss wieder frei.
+        protokoll = _schloss_attrappe(monkeypatch)
+        _baustein_attrappe(monkeypatch, lambda _w: (_ for _ in ()).throw(RuntimeError("kaputt")))
+        rc, zeile = _kind_ausfuehren(monkeypatch, git(gleich=False))
+        assert rc == 1 and zeile == "Nachzug abgelehnt: kaputt"
+        assert protokoll["exit"] == [True]
+    finally:
+        for k, wert in alt.items():
+            if wert is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = wert
+
+
+def test_precheck_b15_restbudget_unter_r(monkeypatch):
+    zustand = {"head": "aaa111111", "origin": "bbb222222"}
+    git = _zustand_git(zustand)
+    takte = iter([0.0, 36.0])
+    starts = []
+
+    def kind(*args, **kwargs):
+        starts.append(args)
+        raise AssertionError("kein Kind unter Restbudget")
+
+    zeilen = []
+    rc = wau.precheck("X", git=git, kind=kind, uhr=lambda: next(takte), ausgabe=zeilen.append)
+    assert rc == 1
+    assert starts == []
+    assert "Restbudget 9 s, Nachzug nicht gestartet" in zeilen[-1]
+
+
+def test_precheck_b16_doku_wortlaut():
+    doku = (REPO / "docs/tech/scripts/11h_worker_start.md").read_text(encoding="utf-8")
+    assert "Exit 0 nur bei `HEAD == origin/main`" not in doku
+    zeile = next(z for z in doku.splitlines()
+                 if z.startswith("  - Precheck `python <Hauptordner>/scripts/worker_automationen.py precheck`"))
+    assert "Nachzug" in zeile and "Budget" in zeile and "45" in zeile
+    # Plan-Papier-Teil entfaellt: Plan-Papiere ziehen ins Archiv um; ihr Wortlaut ist
+    # einmalige Abnahme (BAUPLAN_5072 Beispiel 16), kein Dauertest-Gegenstand.
 
 
 @pytest.fixture

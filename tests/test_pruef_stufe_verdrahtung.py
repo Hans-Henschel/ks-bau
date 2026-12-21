@@ -13,6 +13,7 @@ Beispiel 5 (Absenkung ohne Hans' Wort wird nicht angenommen) traegt das Werkzeug
 """
 import inspect
 import json
+import re
 import types
 from pathlib import Path
 
@@ -86,6 +87,82 @@ def test_auftrag_hat_abschnitt_pruef_stufe_mit_ticket_nummer(tmp_path, monkeypat
     # nur EIN Abschnitt, und der Rollen-Leser bleibt unberuehrt
     assert text.count("\n## Prüf-Stufe\n") == 1
     assert "## Erster Schritt" in text
+
+
+# --- W6: Anlass im echten erzeugten Auftrag, kein zusaetzlicher Stufen-Import ---
+# Gefangene Fehler: PLAN-Ableitung fehlt/ist zu weit, Bedienzeile oder Formatierung fehlen.
+# Bestand: test_auftrag_hat_abschnitt_pruef_stufe_mit_ticket_nummer prueft nur Titel T,
+# weder Anlass-Befehl noch Titel-Muster oder Bedienzeile.
+
+_W6_BEDIENZEILE = (
+    "Den Anlass (`--anlass ziel-karte|initiative|neue-faehigkeit|reparatur`) ergänzt die Sitzung selbst, "
+    "wenn das Ticket eine Initiative, Ziel-Karte oder neue Fähigkeit ist."
+)
+_W6_ANLASS_BEFEHL = r"--anlass (ziel-karte|initiative|neue-faehigkeit|reparatur) --dateien-aus"
+
+
+def _w6_auftrag_abschnitt(tmp_path, monkeypatch, titel):
+    monkeypatch.delenv("KS_TICKET_WORKTREES", raising=False)
+    monkeypatch.setattr(ts, "_datei_ausschliessen", lambda ordner, name: None)
+    args = types.SimpleNamespace(rolle=None, worktrees_dir=None)
+    issue = {"number": TICKET, "title": titel, "body": "Ziel", "url": "u/issues/" + TICKET,
+             "labels": []}
+    ts._auftrag_schreiben(tmp_path, issue, args)
+    text = (tmp_path / "Auftrag.md").read_text(encoding="utf-8")
+    assert text.count("\n## Prüf-Stufe\n") == 1
+    return text.split("\n## Prüf-Stufe\n", 1)[1].split("\n## ", 1)[0]
+
+
+def test_w6_auftrag_titel_mit_plan_traegt_anlass_initiative(tmp_path, monkeypatch):
+    abschnitt = _w6_auftrag_abschnitt(tmp_path, monkeypatch, "SYS-X-01 PLAN: Hauptplan")
+    assert abschnitt.count("--anlass initiative --dateien-aus Auftrag.md") == 1
+    assert "pruef_stufe.py vorschlagen" in abschnitt
+
+
+@pytest.mark.parametrize("titel", ["SYS-X-01 W6: Aufwand als Hinweis",
+    "SYS-FIXDIENST-01: Verweise auf … ziehen", "T"])
+def test_w6_auftrag_titel_ohne_plan_hat_keinen_anlass_im_befehl(tmp_path, monkeypatch, titel):
+    abschnitt = _w6_auftrag_abschnitt(tmp_path, monkeypatch, titel)
+    assert not re.search(_W6_ANLASS_BEFEHL, abschnitt)
+    assert "--reichweite kaum|initiative|uebergreifend --dateien-aus Auftrag.md" in abschnitt
+    assert "Hinweis:" not in abschnitt
+
+
+def test_w6_auftrag_initiative_ohne_plan_titel_hat_bedienzeile_aber_kein_anlass(tmp_path, monkeypatch):
+    abschnitt = _w6_auftrag_abschnitt(
+        tmp_path, monkeypatch, "SYS-PRUEFER-PLAN-01: Hauptplan Prüfer-Wahl und -Messung")
+    assert not re.search(_W6_ANLASS_BEFEHL, abschnitt)
+    assert _W6_BEDIENZEILE in abschnitt
+
+
+@pytest.mark.parametrize("titel,erwartet", [
+    ("SYS-REGELN-RICHTUNG-01 PLAN: Hauptplan …", "initiative"),
+    ("SYS-REVIEWBOT-01 Plan: Hauptplan Review-Bot", "initiative"),
+    ("RTS-BR S3-PLAN: Paralleler Bau …", "initiative"),
+    ("SYS-KONTOWECHSEL-02-PLAN: Hauptplan Kontowechsel", "initiative"),
+    ("SYS-FIXDIENST-01: Beispiel-Prüfung von landen folgt dem Plan-Umzug nicht", None),
+    ("SYS-HALTE-TAFEL-01: Hauptplan-Nachzug Tafel-Stand", None),
+    ("SYS-SICHTBARKEIT-01: Hauptplan prüfen und abschließen", None),
+    ("BAUPLAN_X", None), ("planen", None), ("", None), (None, None),
+])
+def test_w6_anlass_muster_trifft_nur_plan_titel_mit_doppelpunkt(titel, erwartet):
+    assert ts._pruef_anlass({"title": titel}) == erwartet
+    assert ts._pruef_anlass({}) is None
+
+
+def test_w6_abgeleiteter_anlass_ist_ein_gueltiger_wert_von_pruef_stufe():
+    import pruef_stufe as ps
+
+    assert ts._pruef_anlass({"title": "X PLAN: Y"}) in ps.ANLAESSE
+    assert "import pruef_stufe" not in inspect.getsource(ts)
+
+
+def test_w6_auftrag_traegt_den_satz_zum_anlass_ohne_neues_prozentzeichen(tmp_path, monkeypatch):
+    abschnitt = _w6_auftrag_abschnitt(tmp_path, monkeypatch, "T")
+    assert _W6_BEDIENZEILE in abschnitt
+    assert "%" not in abschnitt
+    assert "pruef_stufe.py setzen %s " % TICKET in abschnitt
+    assert "pruef_stufe.py herabsetzen %s " % TICKET in abschnitt
 
 
 # --- 2: der Starter reicht --pruef-stufe durch -------------------------------

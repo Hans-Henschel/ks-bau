@@ -1602,8 +1602,9 @@ def _opencode_generation_lauf(monkeypatch, tmp_path, capsys, tokens, newline=Tru
         yield types.SimpleNamespace(end=lambda outputs: kw.update(outputs=outputs))
         generationen.append(kw)
 
-    zeilen = [json.dumps({"type": "step_finish", "part": {"reason": "stop", "tokens": t}})
-              for t in tokens]
+    zeilen = [json.dumps({"type": "text", "part": {"text": "OK"}})]
+    zeilen += [json.dumps({"type": "step_finish", "part": {"reason": "stop", "tokens": t}})
+               for t in tokens]
     roh = ("\n".join(zeilen) + ("\n" if newline else "")).encode()
     proc = types.SimpleNamespace(pid=123456, stdin=io.BytesIO(), stdout=io.BytesIO(roh),
                                  stderr=io.BytesIO(), returncode=0, poll=lambda: 0,

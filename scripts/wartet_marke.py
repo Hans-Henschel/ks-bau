@@ -69,6 +69,10 @@ _ZEILE = re.compile(r"^\s*\**\s*Wartet auf Hans\**\s*:\s*\**\s*(.*?)\s*$", re.IG
 _TRENNER = re.compile(r"^\s*-{3,}\s*$")
 _GRUND = re.compile(r"^\[([A-Za-z0-9_.:-]+)\]\s*(.*)$")
 _ALT_HALT = re.compile(r"^Graph-Abbruch (\S+):\s*(.*)$")
+# E2b (#5107): Auto-Stand der FERTIG-Meldung (`nachzug._abschluss_stand`): Kopf + Quelle-Zeile. Kopie der Form in
+# `nachzug.AUTO_STAND_KOPF`/`AUTO_STAND_QUELLE` (Vertragstest `test_5107_t15`); gefaelschte Form gilt als Hand-Stand.
+_AUTO_KOPF = re.compile(r"^## Stand \d{4}-\d{2}-\d{2} \(ticket-\d+\) — fertig gemeldet\s*$")
+_AUTO_QUELLE = "Quelle: FERTIG-Meldung (nachzug)"
 _GRUND_STATUS = re.compile(r"^\s*(Erledigt|Wieder offen):\s*([A-Za-z0-9_.:-]+(?:\s*,\s*[A-Za-z0-9_.:-]+)*)\s*$", re.IGNORECASE)
 
 OFFEN = "offen"
@@ -76,6 +80,24 @@ NICHTS = "nichts"
 
 ORT_KOMMENTAR = "juengster Kommentar mit Wartet-Zeile"
 ORT_ABSCHNITT = "Abschnitt 'Wartet auf Hans' im Ticket-Text"
+
+
+def ist_auto_stand(body):
+    """True: erste Zeile = Auto-Stand-Kopf und zweite Zeile = `Quelle: FERTIG-Meldung (nachzug)`."""
+    zeilen = _zeilen((body or "").lstrip())
+    return (len(zeilen) >= 2 and _AUTO_KOPF.match(zeilen[0]) is not None
+            and zeilen[1].strip() == _AUTO_QUELLE)
+
+
+def grund_kennungen(body):
+    """Kennungen der benannten Gruende (`Wartet auf Hans: [kennung] ...`) in EINEM Kommentartext."""
+    kennungen = []
+    for z in _zeilen(body):
+        m = _ZEILE.match(z)
+        grund = _GRUND.match(m.group(1).strip("* ").strip()) if m else None
+        if grund:
+            kennungen.append(grund.group(1))
+    return kennungen
 
 
 def _zustand(inhalt):
@@ -88,8 +110,10 @@ def _zeilen(text):
 
 def _kommentar_zeile(kommentare):
     """(Inhalt) der ersten Wartet-Zeile im juengsten Kommentar, der eine traegt; None = kein Kommentar traegt eine.
-    `kommentare` kommt alt -> neu (wie von gh)."""
+    `kommentare` kommt alt -> neu (wie von gh). Auto-Staende (E2b) zaehlen nicht."""
     for k in reversed(list(kommentare or [])):
+        if ist_auto_stand((k or {}).get("body")):
+            continue
         for z in _zeilen((k or {}).get("body")):
             m = _ZEILE.match(z)
             if not m:
@@ -152,8 +176,13 @@ def _gruende_lesen(body, kommentare):
         if not isinstance(k, dict) or (k.get("body") is not None and not isinstance(k["body"], str)):
             raise ValueError("Kommentar ohne lesbaren Text")
         hat_stand = False
+        # E2b: ein Auto-Stand ersetzt nie einen offenen Wartet-Stand (seine Zeile "Nichts" ist maschinell, nicht
+        # die Antwort auf die offene Frage); benannte Gruende und `Erledigt:` im Auto-Stand gelten weiter.
+        auto_ueberspringt = ist_auto_stand(k.get("body")) and stand is not None and _zustand(stand[1]) == OFFEN
         for z in _zeilen(k.get("body")):
             m = _ZEILE.match(z)
+            if m and auto_ueberspringt:
+                m = None
             if m:
                 inhalt = m.group(1).strip("* ").strip()
                 if not inhalt:
@@ -437,7 +466,9 @@ def _gh_cli(repo=None):
         except subprocess.TimeoutExpired:
             sys.exit("ABBRUCH: `gh %s` ohne Antwort nach %d s (Netz?)." % (" ".join(args[:2]), GH_ZEITLIMIT))
         if p.returncode != 0:
-            sys.exit("ABBRUCH: `gh %s` fehlgeschlagen: %s" % (" ".join(args[:2]), (p.stderr or p.stdout).strip()))
+            # #5140: leere Ausgabe nannte keine Ursache; jetzt steht wenigstens der Exit-Code da.
+            ursache = (p.stderr or "").strip() or (p.stdout or "").strip() or "Exit %d, keine Ausgabe" % p.returncode
+            sys.exit("ABBRUCH: `gh %s` fehlgeschlagen: %s" % (" ".join(args[:2]), ursache))
         return p.stdout
     return gh
 

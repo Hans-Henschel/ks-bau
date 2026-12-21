@@ -36,8 +36,8 @@ import testgate_klassen as tk
 from start_hilfe import verborgen_kwargs
 
 # --- Pipeline-Werte (Wert · Quelle · Konsequenz) ---------------------------------------------------------
-# Zustaendiger und Meldeziel fest #2670, nie das gerade landende Ticket. Quelle: Plan W7.
-TICKET = 2670
+# Zustaendiger und Meldeziel fest #4565 (seit #4993; vorher #2670), nie das gerade landende Ticket. Quelle: Plan W7.
+TICKET = 4565
 ZUSTAENDIG = "Ticket-Sitzung #%d" % TICKET
 # Frist heute plus 7 Tage. Quelle: Plan W7. Folge: danach zaehlt der Test wieder voll.
 FRIST_TAGE = 7

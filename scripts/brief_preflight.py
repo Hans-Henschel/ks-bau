@@ -1104,7 +1104,7 @@ def _p20_docwacht(entry: dict | None, repo_root: str | None, main_root: str,
     if ergebnis == "nicht_geprueft":
         return _SC_BEDINGT, (" | ".join(zeilen) if zeilen
                              else "Wächter nicht geprüft — kein Halt")
-    return _SC_GREEN, zeilen[-1]
+    return _SC_GREEN, " | ".join([z for z in zeilen[:-1] if " R17 " in z] + [zeilen[-1]])
 
 
 def _p24_plan_bindung(brief_text, wurzel, plan_docs):

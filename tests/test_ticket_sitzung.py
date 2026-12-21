@@ -22,9 +22,137 @@ from _ort_hilfe import frisch, ohne_orte
 from _pr_gh_fake import _pr_antwort, _pr_seiten  # noqa: F401  (prozessfrei geteilt mit test_worker_vorschlaege)
 from test_schlank_w3_beispiele import SKRIPT, git, ts_argv
 from _ort_hilfe import wurzeln as _ort_wurzeln  # noqa: E402
+from start_hilfe import verborgen_kwargs  # noqa: E402
 
 _REL_BEFUNDE = _ort_wurzeln.REL_BEFUNDE
 _REL_VORHABEN = _ort_wurzeln.REL_VORHABEN
+
+
+@pytest.fixture
+def r17_landen(umgebung, monkeypatch, capsys):
+    """E8: echter cmd-Lese-/Formweg und Git; externe Nachbarn schon gruen.
+
+    V4: PR-Transport und unabhaengige Formtore sind nicht Gegenstand dieses Tests.
+    """
+    import datetime as datum
+    import docwacht_bauplan_waechter as dw
+    import tempo_ableitung
+    import welle_merge as wm
+    from test_docwacht_r17_park_datum import HEUTE, _datei, _park
+
+    ts = _modul()
+    repo = umgebung["klon"]
+    git(repo, "checkout", "-b", "ticket/42-r17")
+    aufrufe = []
+    fehler = []
+
+    class Uhr(datum.date):
+        @classmethod
+        def today(cls):
+            return HEUTE
+
+    monkeypatch.setattr(dw, "datetime", SimpleNamespace(date=Uhr, timedelta=datum.timedelta))
+    monkeypatch.setattr(dw, "_R17_MESSUNG", None)
+
+    def abstand(heute=None):
+        aufrufe.append(heute)
+        assert heute == HEUTE
+        if fehler:
+            raise RuntimeError("Testmessfehler")
+        return 15, "Testmessung"
+
+    monkeypatch.setattr(tempo_ableitung, "abstand_grenze", abstand)
+    monkeypatch.setattr(ts, "_landeordner_suchen", lambda *a: repo)
+    monkeypatch.setattr(ts, "_ist_ks_bau_ordner", lambda *a: False)
+    monkeypatch.setattr(ts, "_ticket_lage", lambda *a: (False, 0))
+    # #3236 E9.4: R17 prueft Park-Hinweise, nicht den Audit-Transport.
+    # Nur die Netzgrenze ersetzen; der echte Fund-Abgleich bleibt aktiv.
+    # #3236 Runde 12: Auch der R17-Fall ohne Plan baut neu.py. Die externe
+    # Audit-Antwort muss daher den aktuellen Testbau belegen, nicht entfallen.
+    monkeypatch.setattr(ts, "_audit_kommentare_lesen",
+                        lambda nr: [_e9_testbau_kommentar(ts, repo, nr)])
+    monkeypatch.setattr(ts, "_uebergabe_lesen", lambda *a: (
+        "## Prüf-Funde\nkeine Funde\n", None))
+    monkeypatch.setattr(ts, "_beispiele_pruefen", lambda *a, **k: (0, "ok"))
+    monkeypatch.setattr(ts, "_papiere_form", lambda *a: iter(()))
+    monkeypatch.setattr(ts, "_offene_marken_maengel", lambda *a: [])
+    monkeypatch.setattr(ts, "_landen_vermerke", lambda *a, **k: [])
+    monkeypatch.setattr(ts, "_ersatz_landen", lambda *a, **k: [])
+    monkeypatch.setattr(ts, "_papiere_landen", lambda *a: None)
+    monkeypatch.setattr(ts, "_abschluss_baustein",
+                        lambda nr, stand, *a: stand.update(abschluss_baustein="ohne Bau-Huelle"))
+    monkeypatch.setattr(ts, "_landen_sichtung", lambda *a, **k: None)
+    monkeypatch.setattr(ts, "_praxis_nach_landung", lambda *a: None)
+    monkeypatch.setattr(ts, "_pr_lesen", lambda *a: None)
+    monkeypatch.setattr(ts, "_halte_zeilen_text", lambda *a: "")
+    monkeypatch.setattr(ts, "_offene_prs_nachziehen", lambda *a: 0)
+    monkeypatch.setattr(ts, "_hauptordner", lambda *a: repo)
+    monkeypatch.setattr(ts, "_issue_kommentar", lambda *a, **k: None)
+    monkeypatch.setattr(ts, "_folge_uebersehen_schreiben", lambda *a: None)
+    monkeypatch.setattr(ts, "_merge_nachlese", lambda *a: None)
+    monkeypatch.setattr(ts, "_board_abgleich", lambda: None)
+    monkeypatch.setattr(wm, "pr_landen", lambda *a, **k: SimpleNamespace(
+        status="LANDED", message="gelandet", pr="17"))
+    monkeypatch.setattr(ts, "_gh", lambda *a: pytest.fail("kein Netz"))
+
+    def vorbereiten(bauplan=True, messfehler=False):
+        if bauplan:
+            _datei(repo, _park("2027-03-18"), _park("2027-04-18"))
+        else:
+            (repo / "neu.py").write_text("x = 1\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "-m", "R17 Test")
+        if messfehler:
+            fehler.append(True)
+
+    def laufen(nur_pruefen=False):
+        args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=nur_pruefen,
+                               tests=None, papier=False)
+        rc = ts.cmd_landen(args)
+        return rc, capsys.readouterr().out
+
+    return SimpleNamespace(ts=ts, vorbereiten=vorbereiten, laufen=laufen, aufrufe=aufrufe)
+
+
+def test_landen_zeigt_park_hinweis_exit_unveraendert(r17_landen, monkeypatch):
+    welt = r17_landen
+    welt.vorbereiten()
+    rc, text = welt.laufen()
+    assert "R17" in text and "Vorschlag 2027-01-02" in text
+    assert "R16" not in text and "R10" not in text
+    assert len(welt.aufrufe) == 1
+    monkeypatch.setattr(welt.ts, "_landen_park_hinweis", lambda *a, **k: [])
+    ohne_rc, ohne_text = welt.laufen()
+    assert rc == ohne_rc == 0
+    assert "R17" not in ohne_text
+
+
+def test_landen_park_messfehler_eine_zeile(r17_landen, monkeypatch):
+    welt = r17_landen
+    welt.vorbereiten(messfehler=True)
+    rc, text = welt.laufen()
+    assert text.count("Park-Datum nicht geprüft: Testmessfehler (ungemessen)") == 1
+    assert len(welt.aufrufe) == 1
+    monkeypatch.setattr(welt.ts, "_landen_park_hinweis", lambda *a, **k: [])
+    assert rc == welt.laufen()[0] == 0
+
+
+def test_landen_ohne_bauplan_kein_abstand_abruf(r17_landen):
+    welt = r17_landen
+    welt.vorbereiten(bauplan=False)
+    rc, text = welt.laufen()
+    assert rc == 0
+    assert welt.aufrufe == []
+    assert "R17" not in text and "Park-Datum" not in text
+
+
+def test_landen_nur_pruefen_zeigt_park_hinweis(r17_landen):
+    welt = r17_landen
+    welt.vorbereiten()
+    rc, text = welt.laufen(nur_pruefen=True)
+    assert rc == 0
+    assert "R17" in text and "Vorschlag 2027-01-02" in text
+    assert len(welt.aufrufe) == 1
 
 # Git-Welt `umgebung` (bare origin + Klon auf main, Sperrtafel) aus der Vorlage
 # (SYS-TESTBAU-01 W-TESTBAU-LEICHT-1, Richtlinie V2): einmal je Test-Prozess mit dem
@@ -82,6 +210,7 @@ def test_e4b_lande_reihe_sichtung_nach_vermerken_nie_im_probelauf(
     import go_sichtung_lauf as gs
     import befunde
     ts = _modul()
+    _auditfreie_issue_http(monkeypatch, ts)
     events = []
     monkeypatch.setattr(befunde, "REPO", tmp_path)
     monkeypatch.setattr(befunde, "AUSFALL", tmp_path / "ausfall.md")
@@ -95,11 +224,16 @@ def test_e4b_lande_reihe_sichtung_nach_vermerken_nie_im_probelauf(
             raise RuntimeError("Programmierfehler sichtbar")
 
     monkeypatch.setattr(gs, "sichten", sichten)
-    monkeypatch.setattr(ts, "_uebergabe_lesen", lambda *a: ("Uebergabe", None))
+    # #3236 E9.4: diese Testwelt hat keinen Audit-Lauf; neues Pflichtfeld
+    # ausfuellen, die vorhandenen Sichtungs-/Reihenfolge-Assertions bleiben.
+    monkeypatch.setattr(ts, "_uebergabe_lesen", lambda *a: (
+        "## Prüf-Funde\nentfällt, weil auditfreier Stand-Nachzug der Testwelt\n", None))
     monkeypatch.setattr(ts, "_beispiele_pruefen", lambda *a, **kw: (0, "ok"))
     monkeypatch.setattr(ts, "_gitleaks_pruefen", lambda *a, **kw: iter(()))
     monkeypatch.setattr(ts, "git", lambda *a, **kw: SimpleNamespace(
-        returncode=0, stdout="" if a[0] == "status" else str(tmp_path), stderr=""))
+        # #3236: codefreie Fake-Git-Welt; diff/ls-files liefern keine Quellen.
+        returncode=0, stdout="" if a[0] in ("status", "diff", "ls-files")
+        else str(tmp_path), stderr=""))
     monkeypatch.setattr(ts, "_konfig", lambda *a: "")
     monkeypatch.setattr(ts, "_landen_vermerke", lambda *a, **kw: events.append("vermerke") or [])
     monkeypatch.setattr(ts, "_fremd_tests", lambda *a: events.append("tests") or None)
@@ -133,11 +267,12 @@ def test_e4b_rebase_vor_sichtung_akte_commit_und_alter_stand(
     import befunde
     ts = _modul()
     repo = umgebung["klon"]
+    _auditfreie_issue_http(monkeypatch, ts)
     monkeypatch.setattr(befunde, "REPO", repo)
     monkeypatch.setattr(befunde, "AUSFALL", repo / f"{_REL_BEFUNDE}/MEMO_Pruefer-Ausfaelle.md")
     git(repo, "checkout", "-b", "ticket/1510-x")
-    (repo / "hinweis.txt").write_text("alter Stand", encoding="utf-8")
-    git(repo, "add", "hinweis.txt")
+    (repo / "hinweis.md").write_text("alter Stand", encoding="utf-8")
+    git(repo, "add", "hinweis.md")
     git(repo, "commit", "-m", "Hinweis-Stand")
     alt = git(repo, "rev-parse", "HEAD").stdout.strip()
     git(repo, "checkout", "main")
@@ -156,7 +291,9 @@ def test_e4b_rebase_vor_sichtung_akte_commit_und_alter_stand(
         return echtes_git(*a, **kw)
 
     monkeypatch.setattr(ts, "git", beobachtet)
-    monkeypatch.setattr(ts, "_uebergabe_lesen", lambda *a: ("Uebergabe", None))
+    # #3236 E9.4: dieselbe auditfreie Testwelt wie im Sichtungs-Reihentest.
+    monkeypatch.setattr(ts, "_uebergabe_lesen", lambda *a: (
+        "## Prüf-Funde\nentfällt, weil auditfreier Stand-Nachzug der Testwelt\n", None))
     monkeypatch.setattr(ts, "_integritaet_pruefen", lambda *a: (True, "ok"))     # ohne Produktions-Aufrufer (E11-Folge)
     monkeypatch.setattr(ts, "_papier_pruefen", lambda *a: ("ok", "ok"))
     monkeypatch.setattr(ts, "_beispiele_pruefen", lambda *a, **kw: (0, "ok"))
@@ -165,7 +302,7 @@ def test_e4b_rebase_vor_sichtung_akte_commit_und_alter_stand(
 
     def vermerke(*a, **kw):
         if unsauber:
-            (repo / "hinweis.txt").write_text("uncommittet", encoding="utf-8")
+            (repo / "hinweis.md").write_text("uncommittet", encoding="utf-8")
         return []
 
     monkeypatch.setattr(ts, "_landen_vermerke", vermerke)
@@ -183,7 +320,7 @@ def test_e4b_rebase_vor_sichtung_akte_commit_und_alter_stand(
         archiv = tmp_path / "alter-stand.tar"
         git(repo, "archive", "--format=tar", "--output=" + str(archiv), alt)
         with tarfile.open(archiv) as baum:
-            assert baum.extractfile("hinweis.txt").read() == b"alter Stand"
+            assert baum.extractfile("hinweis.md").read() == b"alter Stand"
             assert "main-neu.txt" not in baum.getnames()
         pfad = repo / akte
         pfad.parent.mkdir(parents=True, exist_ok=True)
@@ -394,12 +531,12 @@ def test_start_nutzt_den_anlage_kern(ts_welt, monkeypatch):
 
 
 @pytest.mark.parametrize("anfang, erwartet", [
-    ("Mini:", "planer"), ("Planer:", "planer"),
-    ("Chef:", "manager"), ("Manager:", "manager"),
+    ("Mini:", None), ("Planer:", "planer"),
+    ("Chef:", None), ("Manager:", "manager"),
     ("Ticket-Sitzung:", "ticket"),
 ])
 def test_rolle_alt_und_neu_ticket_sitzung(tmp_path, anfang, erwartet):
-    """E1b: Wiederaufnahme liest Bestandsdateien und neue Rollen-Namen."""
+    """E1e: Alt-Wert entfernt, Gegentest T2/T12: Bestandsdateien liefern keine Rolle."""
     ts = _modul()
     (tmp_path / "Auftrag.md").write_text("## Rolle\n%s Test\n" % anfang, encoding="utf-8")
     assert ts._rolle_lesen(tmp_path) == erwartet
@@ -460,6 +597,22 @@ def test_landen_rolle_fuer_ks_bau_ordner(tmp_path, monkeypatch):
     assert ts._ist_ks_bau_ordner(ordner) is False
 
 
+def _auditfreie_issue_http(monkeypatch, ts):
+    """#3236 E9.4: nur HTTP ersetzen, Pagination und Formpruefung bleiben echt.
+
+    Die alten Sichtungs-Tests hatten vor E9 keinen Issue-Leseweg. Ihre leere
+    Testhistorie darf nicht vom echten Ticket oder API-Kontingent abhaengen.
+    """
+    def gh(*args):
+        # #3236 E9.4 Runde 6: Header fuer dokumentierte Limit-Wartevorgaben;
+        # Pagination und exakter HTTP-Endpunkt bleiben weiterhin Pflicht.
+        assert args == ("api", "repos/%s/issues/1510/comments" % ts.TICKET_REPO,
+                        "--paginate", "--slurp", "--include")
+        return "[[]]"
+
+    monkeypatch.setattr(ts, "_gh", gh)
+
+
 def _modul():
     spec = importlib.util.spec_from_file_location("ticket_sitzung_auf_test", SKRIPTE / "ticket_sitzung.py")
     modul = importlib.util.module_from_spec(spec)
@@ -501,8 +654,59 @@ def board_leer(args):
 # --- Pflicht-Pruefung vor jeder Landung (W-TS-2) -----------------------------------------------
 
 welt = _landen.welt
-tool, ticket, gh_state = _landen.tool, _landen.ticket, _landen.gh_state
+gh_state = _landen.gh_state
 origin_main_aendern, landen_git = _landen.origin_main_aendern, _landen.git
+
+
+def _e9_testbau_kommentar(ts, ordner, nr):
+    """#3236: HTTP-Testantwort eines abgeschlossenen, fundfreien Test-Audits.
+
+    Andere Tore sind hier der Pruefgegenstand; das echte Audit-Tor bleibt an.
+    Nur die externe Inventar-Antwort wird passend zur Git-Testwelt geliefert.
+    """
+    daten = _e9_inventar("testbau", ())
+    daten.update(ticket=str(nr), bereich=["."],
+                 baum=ts._audit_baum(ordner, ["."]))
+    return {"body": _e9_kommentar(daten), "id": 123}
+
+
+def tool(w, *argumente, echt=False):
+    # #3236 Runde 12: Die alten Landetests bauen auch Nicht-Markdown-Dateien.
+    # Ihre bisherige auditfrei-Behauptung war falsch. Vor dem Landetest wird
+    # jetzt ein fundfreier Audit-Beleg an der HTTP-Grenze bereitgestellt.
+    # Keine Audit-Pruefung wird ersetzt; gezielte E9-Gegentests nutzen nicht tool().
+    if argumente[0] == "landen":
+        ordner = w["wt"] / argumente[1]
+        pfad = ordner / "Uebergabe.md"
+        text = pfad.read_text(encoding="utf-8")
+        ausnahme = "entfällt, weil auditfreier Stand-Nachzug der Testwelt"
+        if ausnahme in text:
+            pfad.write_text(text.replace(ausnahme, "keine Funde"), encoding="utf-8")
+        # Die gecachte Start-Fixture kann noch ohne angelegte Fake-GH-Datei
+        # kommen; das sind exakt dessen drei initialen Listen.
+        if w["state"].exists():
+            stand = gh_state(w)
+        else:
+            stand = {"prs": [], "calls": [], "merges": []}
+        stand["ticket_kommentare"] = [
+            _e9_testbau_kommentar(_modul(), ordner, argumente[1])]
+        w["state"].write_text(json.dumps(stand), encoding="utf-8")
+    return _landen.tool(w, *argumente, echt=echt)
+
+
+def ticket(*args, **kwargs):
+    """#3236 E9.4: Ausgangspapier der bestehenden, auditfreien Testwelt migrieren.
+
+    Nur die Fixture wird befuellt, bevor der Test beginnt. Absichtliche
+    Papierfehler im Test und alle bisherigen Assertions bleiben wirksam.
+    """
+    ordner = _landen.ticket(*args, **kwargs)
+    pfad = ordner / "Uebergabe.md"
+    text = pfad.read_text(encoding="utf-8")
+    text = text.replace("## Prüf-Funde\nkeine\n",
+                        "## Prüf-Funde\nentfällt, weil auditfreier Stand-Nachzug der Testwelt\n", 1)
+    pfad.write_text(text, encoding="utf-8")
+    return ordner
 
 _INTEGRITAET_GRUEN = "print(' Summe: 0 WARN, 0 FAIL')\n"
 _INTEGRITAET_ROT = ("print('\\U0001F534 scripts/kaputt.py: Syntaxfehler Zeile 3')\n"
@@ -631,6 +835,10 @@ def test_e710e_beispiel13_landen_refs_ohne_abschluss(tmp_path, monkeypatch, caps
         return SimpleNamespace(status=status, message="gelandet", pr="17")
 
     monkeypatch.setattr(wm, "pr_landen", landen)
+    # SYS-FIXDIENST-01 (#4768): Der Aufrufer prueft den Kern-Schalter des Hauptordners vor pr_landen;
+    # hier ist der Hauptordner ein Schein-Ordner (tmp_path, kein Repository) und pr_landen ersetzt.
+    # Nur diese Eingangs-Pruefung wird ersetzt; Prüfung selbst in tests/test_welle_merge_kern_schalter.py
+    monkeypatch.setattr(wm, "_haupt_kern_schalter", lambda *_: "")
     args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=False,
                            tests=None, papier=False)
     assert ts.cmd_landen(args) == erwartet
@@ -2012,6 +2220,9 @@ def _vermerk_uebergabe(no_go="keine NO-GO", folge="keins"):
             inhalt = no_go
         elif kopf == ts.FOLGE_UEBERSCHRIFT:
             inhalt = folge
+        elif kopf == "Prüf-Funde":
+            # #3236 E9.4: NO-GO-Vermerke testen eine andere Spur als Inventare.
+            inhalt = "entfällt, weil auditfreier Stand-Nachzug der Testwelt"
         else:
             inhalt = "keine"
         teile.append("## %s\n%s\n\n" % (kopf, inhalt))
@@ -3084,3 +3295,298 @@ def test_ort_unbrauchbar_bricht_erst_beim_gebrauch_mit_exit_2(monkeypatch, tmp_p
 
 # #4834 (E1d): Parameter-IDs der Rollen-Tests tragen seit E1d die neuen Werte manager/planer statt chef/mini
 # (alte IDs per Commit-Zeile Test-entfernt abgemeldet; die Faelle selbst bestehen weiter).
+def _e9_inventar(lauf="lauf1", funde=("lauf1-f1",), status="erfolgreich"):
+    """#3236 E9.4: Quell-Inventar, nicht aus Router-Einordnungen abgeleitet."""
+    q = {"status": status, "bericht": "bericht.md", "fund_ids": list(funde)}
+    if status == "ausfall":
+        q.update(grund="Adapter-Ausfall", akte="Schreibversuch fehlgeschlagen: OSError")
+    return {"schema": 1, "ticket": "3392", "lauf": lauf, "basis": "a" * 40,
+            "kopf": "b" * 40, "baum": "c" * 64, "bereich": ["scripts", "tests"],
+            "baum_vertrag": "E9-TICKET-PATCH-v4",
+            "abgeschlossen": True, "quellen": {"code-review": q}}
+
+
+def _e9_kommentar(daten):
+    import pruef_zeilen as pz
+    return pz.baue_kommentar(
+        station="audit", pruef_kennung=daten["lauf"], fingerabdruck="d" * 64,
+        plan_paare=[("plan.md", "e" * 64)], urteile=[("fremd/modell", "GO")],
+        fundstelle="bericht.md", einwaende=["keine"],
+        antwort=[pz.audit_inventar_text(daten)])
+
+
+def test_e9_fundmenge_alle_laeufe_auch_verschwundener_fund():
+    """#3236 E9.4 F1: ein leerer neuer Lauf darf einen alten Fund nicht heilen."""
+    import pruef_zeilen as pz
+    kommentare = [{"body": _e9_kommentar(_e9_inventar())},
+                  {"body": _e9_kommentar(_e9_inventar("lauf2", ()))}]
+    maengel, _ = pz.audit_fund_abgleich(kommentare, "3392", "")
+    assert any("fehlende Einordnung" in m and "lauf1-f1" in m for m in maengel)
+    assert not pz.audit_fund_abgleich(
+        kommentare, "3392", "code-review · lauf1-f1 · D · behoben in abcdef0")[0]
+    kommentare.append({"body": _e9_kommentar(_e9_inventar("lauf3", ("lauf3-f1",)))})
+    assert any("lauf3-f1" in m for m in pz.audit_fund_abgleich(
+        kommentare, "3392", "code-review · lauf1-f1 · D · behoben in abcdef0")[0])
+
+
+@pytest.mark.parametrize("zeile,erwartet", [
+    ("code-review · lauf1-f1 · A · offen", "A ohne"),
+    ("code-review · lauf1-f1 · B · später", "Parkbeleg"),
+    ("code-review · fremd · C · Messlage", "unbekannter"),
+    ("code-review · lauf1-f1 · X · Grund", "unlesbare"),
+    ("code-review · lauf1-f1 · D · ", "unlesbare"),
+    ("code-review · lauf1-f1 · C · gemessen\ncode-review · lauf1-f1 · D · Grund", "doppelte"),
+])
+def test_e9_fundzeilen_fehler(zeile, erwartet):
+    """#3236 E9.4 F2: bloesse Zeilenanzahl genuegt nicht."""
+    import pruef_zeilen as pz
+    fehler, _ = pz.audit_fund_abgleich(
+        [{"body": _e9_kommentar(_e9_inventar())}], "3392", zeile)
+    assert any(erwartet in f for f in fehler)
+
+
+@pytest.mark.parametrize("klasse,beleg", [
+    ("A", "behoben in Commit abcdef0; Prüfbeleg pytest"),
+    ("B", "Park #123; Grund g; Nutzen n; Risiko r; Trigger t; Review 2027-01-15"),
+    ("C", "ungemessen, Wirkweg im Bericht"),
+    ("D", "verworfen: nicht im geprüften Bereich, Beleg bericht.md"),
+])
+def test_e9_vier_einordnungen(klasse, beleg):
+    """#3236 E9.4: alle vier vereinbarten Klassen sind erreichbar."""
+    import pruef_zeilen as pz
+    assert not pz.audit_fund_abgleich([{"body": _e9_kommentar(_e9_inventar())}],
+        "3392", "code-review · lauf1-f1 · %s · %s" % (klasse, beleg))[0]
+
+
+def test_e9_ausfall_loescht_keine_historischen_funde():
+    """#3236 E9.4: Ausfall ist weder null Funde noch Einordnung D."""
+    import pruef_zeilen as pz
+    neu = _e9_inventar("lauf2", (), "ausfall")
+    kommentare = [{"body": _e9_kommentar(_e9_inventar())},
+                  {"body": _e9_kommentar(neu)}]
+    assert pz.audit_fund_abgleich(kommentare, "3392", "")[0]
+    assert not pz.audit_fund_abgleich(
+        kommentare, "3392", "code-review · lauf1-f1 · D · behoben in abcdef0")[0]
+    assert not pz.audit_fund_abgleich([{"body": _e9_kommentar(neu)}], "3392", "")[0]
+
+
+def test_e9_nachtrag_erhaelt_inventar_und_routerantwort():
+    """#3236 E9.4: Antwort-/Quellnachtrag darf gesicherte IDs nie entfernen."""
+    import copy
+    import pruef_zeilen as pz
+    alt = _e9_inventar()
+    alt["abgeschlossen"] = False
+    body = _e9_kommentar(alt)
+    body = pz.ersetze_antwort(body, ["Router: D mit Beleg"])
+    assert pz.audit_inventar_lesen(body) == alt
+    neu = copy.deepcopy(alt)
+    neu["quellen"]["pi/fremd"] = {
+        "status": "erfolgreich", "bericht": "audit.md", "fund_ids": ["lauf1-fremd1"]}
+    neu["abgeschlossen"] = True
+    body = pz.audit_inventar_ergaenzen(body, neu)
+    assert "Router: D mit Beleg" in body
+    assert pz.audit_inventar_lesen(body) == neu
+    with pytest.raises(pz.PruefZeilenFehler, match="abgeschlossenen"):
+        pz.audit_inventar_ergaenzen(body, alt)
+
+
+def test_e9_kaputtes_inventar_und_fremdes_ticket_sperren():
+    """#3236 E9.4: ein spaeterer leerer Lauf heilt keine kaputten Pflichtdaten."""
+    import pruef_zeilen as pz
+    body = _e9_kommentar(_e9_inventar())
+    with pytest.raises(pz.PruefZeilenFehler, match="Ticket"):
+        pz.audit_fund_abgleich([{"body": body}], "999", "")
+    kaputt = body.replace('"basis": "' + "a" * 40 + '"', '"basis": ""')
+    with pytest.raises(pz.PruefZeilenFehler, match="basis"):
+        pz.audit_fund_abgleich([{"body": kaputt},
+            {"body": _e9_kommentar(_e9_inventar("lauf2", ()))}], "3392", "")
+
+
+@pytest.mark.parametrize("nur_pruefen", [False, True])
+def test_e9_pruefreihe_liests_alle_seiten_vor_fetch(tmp_path, monkeypatch, nur_pruefen):
+    """#3236 E9.4 F2: echter Formblock, alter Fund erst auf weiterer API-Seite."""
+    from types import SimpleNamespace
+    import itertools
+    import ticket_sitzung as ts
+    inventar = _e9_inventar()
+    seiten = [[{"body": "normaler Kommentar"}],
+              [{"body": _e9_kommentar(inventar)}]]
+    gh_rufe, git_rufe = [], []
+
+    def gh(*args, **kwargs):
+        gh_rufe.append(args)
+        assert "--paginate" in args and "--slurp" in args
+        return json.dumps(seiten)
+
+    def git_fake(*args, **kwargs):
+        git_rufe.append(args)
+        assert args[0] != "fetch"
+        return SimpleNamespace(returncode=1, stdout="", stderr="kein Manifest")
+
+    monkeypatch.setattr(ts, "_gh", gh)
+    monkeypatch.setattr(ts, "git", git_fake)
+    monkeypatch.setattr(ts, "_uebergabe_lesen",
+                        lambda *a: ("## Prüf-Funde\ncode-review · lauf1-f1 · C · Messlage\n", None))
+    monkeypatch.setattr(ts, "_beispiele_pruefen", lambda *a, **k: (0, ""))
+    monkeypatch.setattr(ts, "_papiere_form", lambda *a: iter(()))
+    monkeypatch.setattr(ts, "_offene_marken_maengel", lambda *a: [])
+    # Nur die Git-Systemgrenze; der Inventar-/Einordnungs-Abgleich bleibt echt.
+    monkeypatch.setattr(ts, "_audit_baum", lambda *a: "c" * 64)
+    args = SimpleNamespace(beispiele_hans_go=None, tafel_gilt=False, nr="3392")
+    stand = {"fremd": False, "lage_rc": 0}
+    mangel = list(itertools.takewhile(lambda z: z is not ts.FORM_ENDE,
+        ts._pruefreihe(args, tmp_path, "ticket/3392-x", "3392", tmp_path,
+                      stand, nur_pruefen=nur_pruefen)))
+    assert mangel == [], mangel
+    assert len(gh_rufe) == 1
+    # Neue Runde ohne F1 ersetzt weder alte Sollmenge noch API-Seiten.
+    seiten.append([{"body": _e9_kommentar(_e9_inventar("lauf2", ()))}])
+    monkeypatch.setattr(ts, "_uebergabe_lesen", lambda *a: ("## Prüf-Funde\nkeine Funde\n", None))
+    mangel = list(itertools.takewhile(lambda z: z is not ts.FORM_ENDE,
+        ts._pruefreihe(args, tmp_path, "ticket/3392-x", "3392", tmp_path,
+                      dict(stand), nur_pruefen=nur_pruefen)))
+    assert any("lauf1-f1" in z for z in mangel)
+    assert all(r[0] != "fetch" for r in git_rufe)
+
+
+def test_ohne_uebergabe_nur_ein_mangel(tmp_path):
+    """#3392 r19: fehlt die Uebergabe (None), ist das schon als "Uebergabe fehlt" gemeldet.
+    Faengt: zweiter Mangel "Pruef-Funde: Pflichtabschnitt fehlt" (landen --nur-pruefen zaehlt 2 statt 1,
+    Praxis-Lauf `praxis_lauf.py` erwartet genau einen). Absicherung: vorhandene, abschnittslose Uebergabe
+    meldet den Pflichtabschnitt weiter."""
+    import ticket_sitzung as ts
+    assert ts._audit_funde_maengel(tmp_path, "3392", None, []) == []
+    assert ts._audit_funde_maengel(tmp_path, "3392", "", []) == ["Prüf-Funde: Pflichtabschnitt fehlt"]
+    assert ts._audit_funde_maengel(tmp_path, "3392", "## Anderes\nx\n", []) == [
+        "Prüf-Funde: Pflichtabschnitt fehlt"]
+
+
+def test_gh_include_slurp_mehrere_seiten_kopf_entfernt(monkeypatch):
+    """#3236 E9: gh api --paginate --slurp --include setzt den Kopf der Seite 2+ hinter "\n,".
+    Faengt: Kopf bleibt im JSON stehen (json.loads: Expecting value); Header der letzten Seite bleiben lesbar."""
+    from types import SimpleNamespace
+    import ticket_sitzung as ts
+    kopf = "HTTP/2.0 200 OK\nContent-Type: application/json; charset=utf-8\nX-Ratelimit-Remaining: %s\n\n"
+    # Echte Form (_runtime/b6_probe_inc.txt): "[" Kopf1 Seite1 "\n," Kopf2 Seite2 "\n," Kopf3 Seite3 "]"
+    roh = ("[" + kopf % 11 + '[{"body":"HTTP/1.1 im Text: a"}]\n,'
+           + kopf % 7 + '[{"body":"b"}]\n,' + kopf % 3 + '[{"body":"c"}]]')
+    monkeypatch.setattr(ts.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=0, stdout=roh, stderr=""))
+    seiten = json.loads(ts._gh("api", "repos/x/issues/1/comments", "--paginate", "--slurp", "--include"))
+    assert [s[0]["body"] for s in seiten] == ["HTTP/1.1 im Text: a", "b", "c"]
+    # Fehlerweg: Header der LETZTEN Seite stehen in GitHubAbfrageFehler.header.
+    monkeypatch.setattr(ts.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=1, stdout=roh, stderr="rate limit"))
+    with pytest.raises(ts.GitHubAbfrageFehler) as exc:
+        ts._gh("api", "repos/x/issues/1/comments", "--paginate", "--slurp", "--include")
+    assert exc.value.header["x-ratelimit-remaining"] == "3"
+
+
+def test_e9_api_ausfall_ist_keine_leere_sollmenge(monkeypatch):
+    """#3236 E9.4 F2: Lesefehler statt Erfolg ohne Funde."""
+    import pruef_zeilen as pz
+    import ticket_sitzung as ts
+    def kaputt(*args, **kwargs):
+        raise SystemExit("API nicht erreichbar")
+    monkeypatch.setattr(ts, "_gh", kaputt)
+    with pytest.raises(pz.PruefZeilenFehler, match="kein Null-Fund"):
+        ts._audit_kommentare_lesen("3392")
+
+
+def test_e9_bau_aktualitaet_getrennt_von_papiernachtrag(tmp_path):
+    """#3236 E9.4: Quellaenderung sperrt, reiner Papiernachtrag nicht."""
+    import ticket_sitzung as ts
+    import subprocess
+    repo = tmp_path / "werk"
+    repo.mkdir()
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test",
+            "-c", "user.email=t@example.invalid", *args], check=True,
+            capture_output=True, stdin=subprocess.DEVNULL, timeout=15,
+            **verborgen_kwargs())
+    git("init")
+    (repo / "code.py").write_text("a = 1\n", encoding="utf-8")
+    (repo / "notiz.md").write_text("Papier\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "basis")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    inventar = _e9_inventar("lauf1", ())
+    inventar["bereich"] = ["."]
+    inventar["baum"] = ts._audit_baum(repo, ["."])
+    kommentare = [{"body": _e9_kommentar(inventar)}]
+    uebergabe = "## Prüf-Funde\nkeine Funde\n"
+    assert not ts._audit_funde_maengel(repo, "3392", uebergabe, kommentare)
+    (repo / "notiz.md").write_text("Papiernachtrag\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "nur Papier")
+    assert not ts._audit_funde_maengel(repo, "3392", uebergabe, kommentare)
+    (repo / "code.py").write_text("a = 2\n", encoding="utf-8")
+    assert any("Baum" in m for m in ts._audit_funde_maengel(
+        repo, "3392", uebergabe, kommentare))
+
+
+def test_e9_bau_snapshot_unabhaengig_von_staging_und_commit(tmp_path):
+    """#3236 E9.4: gleicher Bau darf durch git add/commit nicht veralten.
+
+    Fehler vorab: HEAD-Blobliste plus Diff hasht denselben Inhalt vor und
+    nach dessen Commit verschieden. Der Papiernachtrag-Test deckt nur einen
+    unveraenderten, bereits committierten Code-Baum ab.
+    """
+    import subprocess
+    import ticket_sitzung as ts
+    repo = tmp_path / "werk"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=Test",
+             "-c", "user.email=t@example.invalid", *args],
+            check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=15,
+            **verborgen_kwargs())
+
+    git("init")
+    (repo / "code.py").write_text("a = 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "basis")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    (repo / "code.py").write_text("a = 2\n", encoding="utf-8")
+    geprueft = ts._audit_baum(repo, ["."])
+    git("add", ".")
+    assert ts._audit_baum(repo, ["."]) == geprueft
+    git("commit", "-m", "gepruefter Bau")
+    assert ts._audit_baum(repo, ["."]) == geprueft
+
+
+def test_e9_bau_snapshot_erfasst_unversionierte_quellen(tmp_path):
+    """#3236 E9.4: eine neue Quelldatei darf das Aktualitaetstor nicht umgehen.
+
+    Fehler vorab: ls-tree HEAD und git diff HEAD erfassen keine unversionierte
+    Datei. Der vorhandene Aktualitaetstest aendert nur eine versionierte Datei.
+    """
+    import subprocess
+    import ticket_sitzung as ts
+    repo = tmp_path / "werk"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=Test",
+             "-c", "user.email=t@example.invalid", *args],
+            check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=15,
+            **verborgen_kwargs())
+
+    git("init")
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "code.py").write_text("a = 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "basis")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    geprueft = ts._audit_baum(repo, ["scripts"])
+    (repo / "ausserhalb.py").write_text("nicht im Quellbereich\n", encoding="utf-8")
+    (repo / "scripts" / "notiz.md").write_text("Papier\n", encoding="utf-8")
+    assert ts._audit_baum(repo, ["scripts"]) == geprueft
+    neu = repo / "scripts" / "neu.py"
+    neu.write_text("b = 2\n", encoding="utf-8")
+    assert ts._audit_baum(repo, ["scripts"]) != geprueft
+    neu.unlink()  # eigene, unversionierte Wegwerf-Datei im tmp_path
+    assert ts._audit_baum(repo, ["scripts"]) == geprueft

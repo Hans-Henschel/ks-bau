@@ -168,7 +168,7 @@ def test_beispiel_2_kommentar_nennt_fehlenden_job_mit_lauf_link_status_und_grund
     assert rc == 0
     assert len(fake.ticket_kommentare) == 1, fake.ticket_kommentare
     nr, text = fake.ticket_kommentare[0]
-    assert nr == "2670"
+    assert nr == "4565"
     assert "101" in text and "https://x/runs/101" in text and "502" in text
     assert "Serverfehler nach Wiederholung" in text and "Aufbewahrung" not in text
 

@@ -336,6 +336,35 @@ def _id_spalte(kopf):
     return 0
 
 
+def park_zeilen_im_text(text):
+    """Park-Zellen der Hans-Übersicht als Liste: zeile, id, zelle, review, art.
+
+    `review` ist date oder None; `art` ist die vorhandene Review-Leseart
+    (review_fehlt/review_unlesbar) oder None. Keine Fälligkeitsentscheidung.
+    """
+    bereich = _hans_uebersicht_bereich(text)
+    if bereich is None:
+        return []
+    out = []
+    zeilen = text.splitlines()
+    von = text[:bereich[0]].count("\n")
+    bis = text[:bereich[1]].count("\n") + 1
+    for blk in _sektion_tabellen(zeilen, von, bis):
+        sc = _status_spalte(blk["kopf"])
+        if sc is None:
+            continue
+        ic = _id_spalte(blk["kopf"])
+        for zno, cells in blk["daten"]:
+            if sc >= len(cells) or "⏸" not in cells[sc]:
+                continue  # Hybrid ✅+⏸: der ⏸-Anteil zählt
+            zelle = cells[sc]
+            eid = re.sub(r"[*_`]", "", cells[ic] if ic < len(cells) else "").strip()
+            art, review = _review_aus_feld(zelle)
+            out.append({"zeile": zno, "id": eid, "zelle": zelle,
+                        "review": review, "art": art})
+    return out
+
+
 def _bauplaene(leser, stichtag, quellen, parks=None):
     dateien = []
     out = []
@@ -353,26 +382,12 @@ def _bauplaene(leser, stichtag, quellen, parks=None):
                         "grund": grund})
         if text is None:
             continue
-        bereich = _hans_uebersicht_bereich(text)
-        if bereich is None:
-            continue
-        zeilen = text.splitlines()
-        von = text[:bereich[0]].count("\n")
-        bis = text[:bereich[1]].count("\n") + 1
-        for blk in _sektion_tabellen(zeilen, von, bis):
-            sc = _status_spalte(blk["kopf"])
-            if sc is None:
-                continue
-            ic = _id_spalte(blk["kopf"])
-            for zno, cells in blk["daten"]:
-                if sc >= len(cells) or "⏸" not in cells[sc]:
-                    continue                      # Hybrid ✅+⏸: der ⏸-Anteil zählt
-                zelle = cells[sc]
-                eid = re.sub(r"[*_`]", "", cells[ic] if ic < len(cells) else "").strip()
-                out += _eintraege_fuer(QUELLE_BAUPLAN, rel, zno, eid, zelle, stichtag,
-                                       review_regel=_review_aus_feld,
-                                       ausloeser_pruefen=True,
-                                       ausloeser=_ausloeser_text(zelle), parks=parks)
+        for park in park_zeilen_im_text(text):
+            out += _eintraege_fuer(QUELLE_BAUPLAN, rel, park["zeile"], park["id"],
+                                   park["zelle"], stichtag,
+                                   review_regel=_review_aus_feld,
+                                   ausloeser_pruefen=True,
+                                   ausloeser=_ausloeser_text(park["zelle"]), parks=parks)
     return out
 
 

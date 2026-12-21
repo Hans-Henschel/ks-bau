@@ -707,7 +707,11 @@ def pruef_urteile(bericht, eskalation_log, *, aktuell_im_log=False):
                     f.get("pruefblockade") or f.get("abbruch_grund")
                     or f.get("run_status") == "abgebrochen"
                     or gegencheck.ist_pruefer_leerlauf(f)[0]
-                    or (f.get("adapter_exit") == 0 and f.get("returncode") != 0))
+                    or (f.get("adapter_exit") == 0 and f.get("returncode") != 0)
+                    # #5111: antwortloser run_error, seit W1 Exit 1
+                    or (f.get("adapter_exit") == 1 and f.get("returncode") != 0
+                        and f.get("run_status") == "run_error"
+                        and not str(f.get("raw_output") or "").strip()))
                 name = "Slot %s %s/%s: " % (idx, f.get("cli"), f.get("model"))
                 if art == "NO-GO":
                     werte = []
@@ -1363,10 +1367,13 @@ def _ist_fehlschlag(f):
 
 
 def _stderr_tails(report):
-    """Die Fehler-Kanal-Auszuege der GESCHEITERTEN Befunde (W1/S1.1)."""
+    """Fehler-Kanal gescheiterter Befunde, ohne belegten Pruefer-Leerlauf.
+
+    #5111: Dessen stderr ist kein Konto-/Server-Beleg; andere Befunde bleiben.
+    """
     return [_text(f.get("stderr_tail"))
             for f in (report or {}).get("findings") or []
-            if _ist_fehlschlag(f)]
+            if _ist_fehlschlag(f) and not gegencheck.ist_pruefer_leerlauf(f)[0]]
 
 
 def _ohne_exporter_zeilen(text):
@@ -1378,7 +1385,9 @@ def _ohne_exporter_zeilen(text):
 def _ist_leerlauf(report):
     """W2/S2.2 — der Leerlauf: bezahlt, aber ohne jede Spur.
 
-    Drei Bedingungen ZUSAMMEN (Bauplan S2.2): Modell-Rueckgabewert != 0 UND
+    #5111: Auch ein durch gegencheck belegter Pruefer-Leerlauf zaehlt,
+    unabhaengig von dessen Diagnose-stderr (kein Konto-/Server-Beleg).
+    Sonst drei Bedingungen ZUSAMMEN (Bauplan S2.2): Modell-Rueckgabewert != 0 UND
     keine Ausgabe UND kein verwertbarer `stderr_tail`. Ein Befund genuegt —
     genau dieser Fall ist mit 2 von 3 gemessenen Faellen der Normalfall und
     hiess bisher "sonstige Panne".
@@ -1391,6 +1400,8 @@ def _ist_leerlauf(report):
     for f in (report or {}).get("findings") or []:
         if not isinstance(f, dict):
             continue
+        if gegencheck.ist_pruefer_leerlauf(f)[0]:
+            return True
         rc = f.get("returncode")
         if not isinstance(rc, int) or rc == 0:
             continue
@@ -1582,7 +1593,7 @@ def classify(state, pruef_report=None, quelle="pruefung"):
         # W7's exporter filter is reused, not relaxed. Plain model prose
         # containing 'usage limit' cannot override a time limit.
         for f in report.get("findings") or []:
-            if not _ist_fehlschlag(f):
+            if not _ist_fehlschlag(f) or gegencheck.ist_pruefer_leerlauf(f)[0]:
                 continue
             if _text(f.get("abbruch_grund")).startswith("kontingent"):
                 return Situation.PRUEF_INFRA_LIMIT

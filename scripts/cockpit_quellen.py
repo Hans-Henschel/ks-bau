@@ -89,6 +89,7 @@ HALT_BEZEICHNUNG = {
     'h4': 'Änderung an Kern, Regeln, Hooks', 'h5': 'Einwand von Gewicht',
     'h7': 'Kontext-Halte-Schwelle', 'start': 'Ticket-Start',
     'beispiele': 'Beispiel-Abnahme', 'abschluss': 'Schließen und Löschen', 'sonstig': 'Rest',
+    'vertretung': 'Review-Bot (nur Anzeige, kein Halt)',
 }
 # E22 §11.15.4: Wort und Tooltip aus Entwurf build.py, KLAR.
 HALT_KURZ = {
@@ -140,12 +141,13 @@ def tafel_lesen():
     p.check_returncode()
     stellungen = []
     for zeile in p.stdout.splitlines():
-        m = re.fullmatch(r'(\S+): (an|semi|aus) \((Ticket|Tafel|Grundstellung)\)', zeile)
+        m = re.fullmatch(r'(\S+): (an|semi|aus) \((Ticket|Tafel|Grundstellung|Anzeige, nicht wirksam)\)', zeile)
         if not m:
             raise ValueError('tafel: ungueltige zeigen-Zeile: ' + zeile)
         s, stellung, herkunft = m.groups()
         stellungen.append(dict(schluessel=s, stellung=stellung,
-            herkunft='Tafel' if herkunft == 'Ticket' else herkunft,
+            # Die reine Anzeige stammt ebenfalls nur aus dem globalen Tafel-Journal.
+            herkunft='Tafel' if herkunft in ('Ticket', 'Anzeige, nicht wirksam') else herkunft,
             bezeichnung=HALT_BEZEICHNUNG[s]))
     if [r['schluessel'] for r in stellungen] != list(k['SCHLUESSEL']):
         raise ValueError('tafel: zeigen liefert nicht genau die geordneten Schalter')
@@ -569,6 +571,70 @@ def prom_query(query, zeit):
     return reihen
 
 
+def prom_query_range(query, start, ende, schritt):
+    """W12 E1: GET-Matrix; keine Instant-Abfragen in SYSTEM_QUERIES aendern.
+
+    Vertrag: prometheus.io/docs/prometheus/latest/querying/api/#range-queries
+    und #range-vectors, abgerufen 2026-12-19 (W12-Probe im Ticket-Ordner).
+    """
+    status, body = http_get('http://127.0.0.1:9090/api/v1/query_range?' + urlencode(
+        dict(query=query, start=start, end=ende, step=schritt)))
+    try:
+        roh = json.loads(body)
+        if status != 200 or roh['status'] != 'success' or roh['data']['resultType'] != 'matrix':
+            raise ValueError('Prometheus: erfolgreiche Matrix-Antwort erwartet')
+        reihen = roh['data']['result']
+        if not isinstance(reihen, list):
+            raise ValueError('Prometheus: result ist keine Liste')
+        for r in reihen:
+            if not isinstance(r['metric'], dict) or not isinstance(r['values'], list):
+                raise ValueError('Prometheus: ungueltige Matrix-Reihe')
+            for punkt in r['values']:
+                if (not isinstance(punkt, list) or len(punkt) != 2
+                        or type(punkt[0]) not in (int, float) or not isinstance(punkt[1], str)
+                        or not all(math.isfinite(float(v)) for v in punkt)):
+                    raise ValueError('Prometheus: ungueltiger oder nicht endlicher Matrix-Punkt')
+    except (KeyError, TypeError) as exc:
+        raise ValueError('Prometheus: ungueltige Matrix-Antwort') from exc
+    for warnung in roh.get('warnings', []):  # optionales Feld der Fremd-API
+        print(f'Prometheus Warnung: {warnung}', file=sys.stderr)
+    return reihen
+
+
+def _cpu_tagesreihe(zeit):
+    from datetime import UTC, timedelta
+    jetzt = datetime.fromisoformat(zeit)
+    if jetzt.utcoffset() is None:
+        raise ValueError('CPU-Verlauf: Zeit ohne Zeitzone')
+    ende = jetzt.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    reihe = dict(fehler='', punkte=[])
+    try:
+        # E1: 14 volle Tage, ein Tagesmittel pro Tag. 86400 s = UTC-Tag;
+        # avg_over_time[1d] am Folgemorgen gehoert zum Vortag. Deshalb
+        # 14 Auswertungen von ende-13d bis ende (beide Grenzen inklusiv).
+        # Prometheus-Funktionsdoku avg_over_time, Abruf 2026-12-19.
+        start = ende - timedelta(days=13)
+        rows = prom_query_range('avg_over_time(ks:host_cpu_prozent[1d])',
+                                start.isoformat(), ende.isoformat(), 86400)
+        if len(rows) > 1:
+            raise ValueError('CPU-Verlauf: mehrere Host-Reihen')
+        punkte = []
+        for row in rows:
+            for timestamp, wert in row['values']:
+                zeitpunkt = datetime.fromtimestamp(timestamp, UTC)
+                if (not start <= zeitpunkt <= ende or zeitpunkt.hour or zeitpunkt.minute
+                        or zeitpunkt.second or zeitpunkt.microsecond):
+                    raise ValueError('CPU-Verlauf: Punkt ausserhalb des UTC-Tagesrasters')
+                punkte.append(dict(tag=(zeitpunkt - timedelta(days=1)).date().isoformat(), wert=float(wert)))
+        if len({p['tag'] for p in punkte}) != len(punkte):
+            raise ValueError('CPU-Verlauf: doppelter Tag')
+        reihe['punkte'] = sorted(punkte, key=lambda p: p['tag'])
+    except (OSError, ValueError, OverflowError) as exc:
+        # E1 Quellgrenze: kein alter Wert/keine Null; keine URLs ausgeben.
+        reihe['fehler'] = 'CPU-Tagesmittel nicht abgerufen (' + type(exc).__name__ + ')'
+    return reihe
+
+
 def einzelwert(query, zeit):
     reihen = prom_query(query, zeit)
     if not reihen:
@@ -615,6 +681,7 @@ def system(*, zeit=None):
     targets = json.loads(body)
     if status != 200 or targets["status"] != "success":
         raise ValueError("Prometheus: Targets-Antwort nicht erfolgreich")
+    daten['cpu_je_tag_14d'] = _cpu_tagesreihe(zeit)
     daten["prometheus_jobs"] = [{"job": t["labels"]["job"], "lage": t["health"],
                                 "intervall": t["scrapeInterval"], "scrape_s": t["lastScrapeDuration"],
                                 "info": t["lastError"]} for t in targets["data"]["activeTargets"]]
@@ -1697,6 +1764,13 @@ def _lf_zahlen(sb, jetzt, ende):
         'pruef_urteil_30d': query('scores-categorical', [('count', 'count')], LF_QUALITAET_TAGE,
                                 dimensions=('stringValue',), name='pruef_urteil'),
     }
+    # W12 E1: dieselben 14 vollen UTC-Tage plus heute wie Kosten, nur
+    # fund_bestaetigt. Genau ein zusaetzlicher Metrics-GET, keine zweite
+    # Tagesreihe fuer urteil_stimmt_mit_zweitpruefer.
+    fund = query('scores-numeric', [('value', 'avg'), ('count', 'count')], 14, name='fund_bestaetigt')
+    fund.update(timeDimension={'granularity': 'day'}, toTimestamp=jetzt.isoformat(),
+                orderBy=[{'field': 'time_dimension', 'direction': 'asc'}])
+    abfragen['fund_bestaetigt_je_tag_14d'] = fund
     for name in ('fund_bestaetigt', 'urteil_stimmt_mit_zweitpruefer', 'landen_tests_gruen'):
         abfragen[name + '_30d'] = query('scores-numeric', [('value', 'avg'), ('count', 'count')], LF_QUALITAET_TAGE, name=name)
     return {key: _lf_block(sb, q, ende) for key, q in abfragen.items()}
@@ -1786,6 +1860,59 @@ def _lf_merge_scores():
         if datetime.fromisoformat(r['timestamp']).utcoffset() is None:
             raise ValueError('Merge-Score ohne UTC-Zeitpunkt')
     return rows
+
+
+def _lf_verlauf(block, jetzt, art):
+    """W12 E1: numerische UTC-Tagespunkte, Luecken bleiben Luecken, nie Null.
+
+    E1-Fenster: 14 volle Tage plus heute (wie kosten_je_tag_14d).
+    Merge nutzt ausschliesslich bereits gelesene Scores, Quote je Lauf.
+    """
+    from collections import defaultdict
+    from datetime import UTC, timedelta
+    reihe = dict(fehler='', punkte=[])
+    if 'fehler' in block:
+        reihe['fehler'] = block['fehler']
+        return reihe
+    heute = jetzt.astimezone(UTC).date()
+    tage = defaultdict(list)
+    try:
+        for row in block['daten']:
+            rohzeit = row['timestamp' if art == 'merge' else 'time_dimension']
+            zeit = datetime.fromisoformat(rohzeit)
+            if art != 'merge' and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', rohzeit):
+                # Langfuse-Tagesbuckets sind UTC-Daten (Probe W9), keine Zeitstempel.
+                tag = zeit.date()
+            else:
+                if zeit.utcoffset() is None:
+                    raise ValueError('Tagespunkt ohne Zeitzone')
+                tag = zeit.astimezone(UTC).date()
+            if not heute - timedelta(days=14) <= tag <= heute:
+                continue
+            if art == 'merge':
+                wert = row['value']
+                if type(wert) not in (bool, int, float) or wert not in (0, 1):
+                    raise ValueError('Merge ohne Boolean-Wert')
+            else:
+                n = row['count_count']
+                if type(n) not in (int, float) or not math.isfinite(n) or n < 0 or int(n) != n:
+                    raise ValueError('Ungueltige Beobachtungszahl')
+                if n == 0:
+                    continue  # kein Messpunkt, auch bei avg=null niemals 0 erfinden
+                wert = row['sum_totalCost' if art == 'kosten' else 'avg_value']
+                if type(wert) not in (int, float) or not math.isfinite(wert) or wert < 0:
+                    raise ValueError('Ungueltiger Tageswert')
+                if art == 'fund' and wert > 1:
+                    raise ValueError('Fundquote ausserhalb 0..1')
+                if tage[tag]:
+                    raise ValueError('Doppelter Metrics-Tag')
+            tage[tag].append(wert)
+        reihe['punkte'] = [dict(tag=tag.isoformat(), wert=(
+            100 * sum(werte) / len(werte) if art == 'merge'
+            else 100 * werte[0] if art == 'fund' else werte[0])) for tag, werte in sorted(tage.items())]
+    except (KeyError, TypeError, ValueError, OverflowError):
+        reihe['fehler'] = 'Tagesreihe nicht abgerufen (ungueltige Quelldaten)'
+    return reihe
 
 
 def _lf_kacheln(zahlen, jetzt):
@@ -1999,6 +2126,12 @@ def _lf_kacheln(zahlen, jetzt):
             dict(name='Noch ohne Freigabe', wert=f'{r["offen"]} Prüfketten'),
             dict(name='Audit-Runden', wert='heute nicht lieferbar'),
             dict(name='Gezählt seit', wert=beginn + ' (Buch-Beginn)')])
+    # W12 E1: eigene Fehler je Verlauf, unabhaengig von Moment-/30d-Werten.
+    # Rohbloecke und bestehende Zeile "Je Lauf gerechnet" bleiben unveraendert.
+    for ident, key, art in (('ke_woche', 'kosten_je_tag_14d', 'kosten'),
+                            ('ke_merge', 'merge_scores', 'merge'),
+                            ('lf3', 'fund_bestaetigt_je_tag_14d', 'fund')):
+        kacheln[ident]['verlauf'] = _lf_verlauf(zahlen[key], jetzt, art)
     karte('lf_weg', [])['text'] = 'Nicht lieferbar: je Prüf-Art, je Modell (Qualität), je Rolle, Kosten je Set ohne kostentragende Welle-Tags; Kosten rechnerisch (Preisliste × Token, keine Rechnung).'
     return kacheln
 

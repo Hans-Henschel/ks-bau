@@ -665,6 +665,33 @@ def _git(repo, *args):
     return stdout.strip()
 
 
+def _aufrufer_veraltet_pruefen(ticket: Path, haupt: Path, commit: str) -> None:
+    """#5128: Die Schritt-Befehle baut DIESES Skript aus dem Ticket-Ordner, ausgefuehrt wird der Klon auf
+    origin/main. Hat main `scripts/praxis_lauf.py` seit dem Abzweig des Tickets geaendert und das Ticket
+    nicht, laeuft ein veralteter Aufrufer gegen neuen Klon-Code (#4191: Befehl ohne `--ohne-projekt`, dadurch
+    Fremd-Weg und zweiter Mangel). Das endet laut, vor dem ersten Klon-Schritt; ein eigener Umbau des Tickets
+    an diesem Skript gilt nicht als veraltet."""
+    rel = "scripts/praxis_lauf.py"
+    if not (ticket / rel).is_file():
+        return
+
+    def blob(rev):
+        try:
+            return _git(haupt, "rev-parse", f"{rev}:{rel}")
+        except ValueError:
+            return None    # Datei fehlt in dieser Revision: kein Vergleichswert
+
+    eigen = _git(ticket, "hash-object", rel)
+    neu = blob(commit)
+    if neu is None or eigen == neu:
+        return
+    abzweig = _git(haupt, "merge-base", _git(ticket, "rev-parse", "HEAD"), commit)
+    if eigen == blob(abzweig):
+        raise ValueError(
+            f"Ticket-Zweig ist veraltet: {rel} auf origin/main hat sich seit dem Abzweig geaendert, der "
+            "Aufrufer baute sonst Befehle fuer alten Code. Erst `git rebase origin/main`, dann neu starten.")
+
+
 def _klon_anlegen(ticket: Path, nr: int, *, stand=None):
     if re.fullmatch(rf"{nr}(?:-\d+)?", ticket.name) is None or not _git(ticket, "branch", "--show-current").startswith(f"ticket/{nr}-"):
         raise ValueError("CWD muss der eigene Ticket-Ordner auf ticket/-Zweig sein")
@@ -699,6 +726,7 @@ def _klon_anlegen(ticket: Path, nr: int, *, stand=None):
     commit = _git(haupt, "rev-parse", "refs/remotes/origin/main")
     if stand is not None:
         stand["commit"] = commit
+    _aufrufer_veraltet_pruefen(ticket, haupt, commit)
     _git(haupt, "worktree", "add", str(klon), "-b", f"ticket/{nr}-praxis", commit)
     if _git(klon, "rev-parse", "HEAD") != commit:
         raise ValueError("Klon steht nicht auf dem frisch geholten origin/main")

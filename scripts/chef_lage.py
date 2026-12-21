@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Chef-Kandidaten: lokale Rückstand-Sicht, begrenzte Leser und getrenntes Nachziehen."""
 import argparse
+import hashlib
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -26,6 +27,9 @@ STUFEN_H = (24, 72, 168)  # ⚠ BAUCH, Z2; danach alle 168 h erinnern.
 # Wert: sechs Stoerungsklassen unten. Quelle: Hans 2026-12-13, Kommentar 7674983092,
 # Entscheid 15/E5c; aus_quelle/rueckstand_lesen @ 2f85a94c74.
 # Folge: neue Stoerung vor neuem Rest, dann Stoerungs- vor Rest-Erinnerung.
+# #5003: "behoben" bleibt Stoerungsklasse (Entscheid 15/E5c), steht aber in lage() hinter
+# aller offenen Arbeit (Rang 4) und wird nur einmal gemeldet; still/erledigt nimmt es heraus
+# (vorher bedingungslos: kehrte bei jedem Lauf zurueck und verdraengte 3 Plaetze).
 STOERUNG_KLASSEN = frozenset({"Ausfall", "behoben", "wiederkehrender Fehler",
                              "Quelle nicht lesbar", "Hauptordner-Rückstand", "Hauptordner weicht ab"})
 FENSTER_H = 168  # B4, sieben Tage; ältere Wiederholungsbelege zählen nicht.
@@ -45,6 +49,10 @@ GH_ZEITLIMIT = 60  # ticket_sitzung.GH_ZEITLIMIT/B4; lokaler git-Leser begrenzt.
 from cockpit_quellen import TICKET_LIMIT
 from worker_tafel import KURZ_FALL_ROUTINEN
 
+# Prüfwert-Länge in Hex-Zeichen; Quelle #5003 (WinError 206 bei langem --stand);
+# Folge: 16 Zeichen = 64 Bit, genug gegen Verwechslung je Schlüssel, kurz auf der Befehlszeile.
+STAND_PRUEFWERT_LAENGE = 16
+
 ROOT = Path(__file__).resolve().parents[1]
 LASTWAECHTER_ZIELE = (4101,)  # lastwaechter.ZIELE/B6; Roundtrip-Test schützt Drift.
 LESER = ("wartende", "halte", "wiedervorlagen", "herzschlag", "tests_ci", "mutation_trend", "langfuse")
@@ -59,6 +67,10 @@ def datum(text):
     if d.utcoffset() is None:
         raise ValueError("Zeit ohne Zeitzone")
     return d
+
+
+def stand_pruefwert(stand):
+    return hashlib.sha256(str(stand).encode("utf-8")).hexdigest()[:STAND_PRUEFWERT_LAENGE]
 
 
 def kandidat(schluessel, klasse, stand, quelle, *, seit=None, nr=None, detail="", bedingungslos=False):
@@ -133,7 +145,7 @@ def aus_quelle(name, d, uhr):
                 # Vollständiger Befund bleibt im Detail; fachliche Felder inkl. Ende bleiben im Stand.
                 json.dumps({k: v for k, v in f.items() if k not in ("gemessen_utc", "letzte_messung_utc")},
                            ensure_ascii=False, sort_keys=True), seit=e["seit"],
-                detail=json.dumps(f, ensure_ascii=False), bedingungslos=beendet)
+                detail=json.dumps(f, ensure_ascii=False))
         for routine, zeilen in d["fruehere_fehler"].items():
             tage = {datum(e["gestartet"]).date() for e in zeilen
                     if uhr - datum(e["gestartet"]) <= timedelta(hours=FENSTER_H)}
@@ -342,10 +354,12 @@ def filtern(punkte, gelesen, gemeldet):
     keys = {p["schluessel"] for p in punkte}
     for p in punkte:
         alt = gemeldet.get(p["schluessel"])
-        neu = (alt is None or alt["stand"] != p["stand"] or alt["urteil"] == "erledigt")
+        # "erledigt" macht wiederkehrende Punkte neu; ein behobener Punkt ist damit schon erledigt (#5003).
+        neu = (alt is None or alt["stand"] != p["stand"]
+               or (alt["urteil"] == "erledigt" and p["klasse"] != "behoben"))
         if p["bedingungslos"] or neu:
             ergebnis.append(dict(p, erinnerung=False))
-        elif alt["urteil"] == "gemeldet":
+        elif alt["urteil"] == "gemeldet" and p["klasse"] != "behoben":  # #5003: Behobenes nur einmal, keine Erinnerung
             stunden = STUFEN_H[min(alt["stufe"], len(STUFEN_H) - 1)]
             if jetzt() - datum(alt["zuletzt_utc"]) >= timedelta(hours=stunden):
                 ergebnis.append(dict(p, erinnerung=True))
@@ -357,6 +371,8 @@ def filtern(punkte, gelesen, gemeldet):
 
 def lage(*, alle=False, nr=None, weckbefund=True):
     def rang(p):
+        if p["klasse"] == "behoben":
+            return 4  # #5003: Erledigtes steht hinter jeder offenen Arbeit, auch hinter Erinnerungen.
         if p["klasse"] in STOERUNG_KLASSEN:
             return 2 if p["erinnerung"] else 0
         return 3 if p["erinnerung"] else 1
@@ -374,6 +390,7 @@ def lage(*, alle=False, nr=None, weckbefund=True):
     if nr is not None:
         result = [p for p in result if p["nr"] == nr]
     weitere = 0 if alle else max(0, len(result) - MAX_PUNKTE)
+    result = [dict(p, stand_pruefwert=stand_pruefwert(p["stand"])) for p in result]  # #5003: an einer Stelle für alle Kandidaten
     return {"kandidaten": result if alle else result[:MAX_PUNKTE], "weitere": weitere,
             "quellenfehler": [p for p in punkte if p["klasse"] == "Quelle nicht lesbar"]}
 
@@ -481,7 +498,9 @@ def main(argv=None):
     sub.add_parser("precheck")
     v = sub.add_parser("vermerken")
     v.add_argument("schluessel")
-    v.add_argument("--stand", required=True)
+    gruppe = v.add_mutually_exclusive_group(required=True)
+    gruppe.add_argument("--stand")
+    gruppe.add_argument("--stand-pruefwert", dest="stand_pruefwert")  # #5003: ohne vollen Stand auf der Befehlszeile
     v.add_argument("--urteil", required=True, choices=("gemeldet", "still", "erledigt"))
     n = sub.add_parser("nachziehen")
     n.add_argument("lauf_id")
@@ -500,10 +519,12 @@ def main(argv=None):
         if args.befehl == "vermerken":
             # Erneutes Lesen erlaubt Prüfung, verändert aber ausschließlich den expliziten Schlüssel.
             kandidaten = lage(alle=True)["kandidaten"]
-            p = next((p for p in kandidaten if p["schluessel"] == args.schluessel and p["stand"] == args.stand), None)
+            p = next((p for p in kandidaten if p["schluessel"] == args.schluessel
+                      and (p["stand"] == args.stand if args.stand is not None
+                           else p["stand_pruefwert"] == args.stand_pruefwert)), None)
             if p is None:
                 raise ValueError("Punkt mit diesem Stand nicht gezeigt; erneut zeigen aufrufen")
-            ablage.chef_vermerken(args.schluessel, p["klasse"], args.stand, args.urteil, p["quelle"], zeit=jetzt())
+            ablage.chef_vermerken(args.schluessel, p["klasse"], p["stand"], args.urteil, p["quelle"], zeit=jetzt())
             return 0
         if args.befehl == "rueckstand":
             d = {"kandidaten": rueckstand_lesen()}

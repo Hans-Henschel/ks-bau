@@ -579,6 +579,36 @@ def test_happy_path_clean_json():
         os.unlink(p)
 
 
+def test_e9_quellenwahl_fremde_cli_laut_abgelehnt():
+    """#3236 E9.1: bisher prueft der Werkzeug-Riegel keine Quellenwahl."""
+    from argparse import Namespace
+    fehler = ca._werkzeug_satz_pruefen(
+        Namespace(cli="opencode", claude_setting_sources="user"))
+    assert fehler is not None
+    assert "--claude-setting-sources" in fehler
+
+
+def test_e9_quellenwahl_argv_und_validierung():
+    """#3236 E9.1: Quellenwahl ist optional, aber nie still verworfen."""
+    grund = ca._claude_argv("fake-claude", "sonnet")
+    assert ca._claude_argv("fake-claude", "sonnet", setting_sources=None) == grund
+    assert ca._claude_argv("fake-claude", "sonnet", setting_sources="user") == (
+        grund + ["--setting-sources", "user"])
+    for wert in ("", "user,", "projekt", "user, local"):
+        with pytest.raises(ValueError, match="setting-sources"):
+            ca._claude_argv("fake-claude", "sonnet", setting_sources=wert)
+
+
+def test_e9_quellenwahl_profil_erhaelt_mcp_pfad():
+    """#3236 E9.1: argv[-1] wuerde die Quellenwahl statt MCP ersetzen."""
+    profil = next(iter(ca.PROFILE))
+    argv = ca._claude_argv("fake-claude", "sonnet", profil=profil,
+                           setting_sources="user,local")
+    assert argv[argv.index("--setting-sources") + 1] == "user,local"
+    assert argv[argv.index("--mcp-config") + 1] == str(
+        (ca._REPO_ROOT / ca.PROFILE[profil]["claude"]["mcp_config"]).resolve())
+
+
 def test_claude_argv_shape():
     """claude-argv: -p/--print + --model + --output-format stream-json --verbose
     (E3 Teil 1); ohne effort kein --effort-Flag. Prompt NICHT im argv (via stdin).
@@ -3098,7 +3128,8 @@ class _MarkeProc:
     def __init__(self, *a, **k):
         self.captured_env = k.get("env")
         self.stdin = _MarkeStdin()
-        self.stdout = _MarkeStrom()
+        # #5111: Der Markentest braucht eine Antwort, keinen Leerlauf (Exit 1).
+        self.stdout = io.BytesIO(b'{"type":"text","part":{"text":"OK"}}\n')
         self.stderr = _MarkeStrom()
 
     def poll(self):
@@ -3132,6 +3163,9 @@ def test_oc_sub_marke_am_opencode_kind_ohne_mitschrift(monkeypatch):
     # Der Wurzel-Aufloeser nutzt intern subprocess.run(git); nur das Kind-CLI
     # soll von der Popen-Attrappe erfasst werden.
     monkeypatch.setattr(ca.wurzeln, "_git_toplevel", lambda cwd: cwd)
+    # #3236: Auch numerische Ticket-Ordner duerfen hier kein echtes Git ueber
+    # die Kind-CLI-Attrappe starten; die Papier-Erkennung ist nicht Testziel.
+    monkeypatch.setattr(ca.wurzeln, "_ticket_git", lambda *args: None)
     # W-ABBAU-3 E5: cmd_run schreibt keinen Sperrlisten-Abzug mehr, die
     # fruehere Attrappe darauf entfaellt.
 
@@ -3141,7 +3175,9 @@ def test_oc_sub_marke_am_opencode_kind_ohne_mitschrift(monkeypatch):
     ca._KIND_TELEMETRIE.clear()
     p = _write("Harmloser Prompt.\n")
     try:
-        code, _ = _run_capture(_args(p, cli="opencode"))
+        # #3236: Keine automatische Set-Erkennung mit weiteren Git-Aufrufen;
+        # dieser Test prueft ausschliesslich Mitschrift und Kind-Umgebung.
+        code, _ = _run_capture(_args(p, cli="opencode", set_id="3392"))
         assert code == ca.EX_OK, code
         assert ca._KIND_TELEMETRIE == {}, "Mitschrift AUS muss den Slot leer lassen"
         env = captured["env"]
@@ -3323,6 +3359,44 @@ def _werkzeug_lauf(cli, monkeypatch, tmp_path, **extra):
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
         code = ca.cmd_run(_args(str(p), cli=cli, **extra))
     return code, gesehen.get("argv"), err.getvalue()
+
+
+def test_e9_quellenwahl_run_transport(monkeypatch, tmp_path):
+    """#3236 E9.1: der echte Run-Weg muss die Option bis zum Spawn tragen."""
+    _, argv, _ = _werkzeug_lauf(
+        "claude", monkeypatch, tmp_path, model="sonnet", claude_setting_sources="user")
+    assert argv is not None
+    assert argv[argv.index("--setting-sources") + 1] == "user"
+    code, argv, err = _werkzeug_lauf(
+        "opencode", monkeypatch, tmp_path, claude_setting_sources="user")
+    assert code == ca.EX_USAGE and argv is None
+    assert "--claude-setting-sources" in err
+
+
+def test_e9_review_stdin_bleibt_slash_und_stream_im_envelope(monkeypatch, tmp_path):
+    """#3236 E9.3: ein Helfer-Startsatz wuerde den gemessenen Slash-Weg zerstoeren."""
+    monkeypatch.delenv("KS_SPUREN_AN", raising=False)
+    monkeypatch.chdir(tmp_path)
+    prompt = "/code-review medium --max-findings all " + "a" * 40 + ".." + "b" * 40 + "\n"
+    pfad = tmp_path / "prompt.txt"
+    pfad.write_text(prompt, encoding="utf-8")
+    stream = ['{"type":"assistant","parent_tool_use_id":"forked-command-code-review"}']
+    gesehen = []
+
+    def spawn(argv, stdin, timeout, **kw):
+        gesehen.append((argv, stdin))
+        kw["puls"].code_review_stream.extend(stream)
+        return "aeussere Antwort", "", 0
+
+    monkeypatch.setattr(ca, "_spawn", spawn)
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
+    code, stdout = _run_capture(_args(
+        str(pfad), cli="claude", model="claude-opus-5-5", lauf_rolle="pruefer-audit",
+        claude_code_review=True, claude_setting_sources="user"))
+    assert code == 0
+    assert gesehen[0][1] == prompt
+    assert "--forward-subagent-text" in gesehen[0][0]
+    assert json.loads(stdout)["meta"]["code_review_stream"] == stream
 
 
 def test_cmd_run_reicht_werkzeug_satz_an_claude_durch(monkeypatch, tmp_path):

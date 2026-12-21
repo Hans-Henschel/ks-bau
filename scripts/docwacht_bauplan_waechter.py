@@ -24,7 +24,9 @@ Wiederverwendung statt zweiter Pruefer-Implementierung (Bauplan A1 = A):
          Messlauf weist den Status in `regel_status` aus
   - R16  E4-Nachbesserung (#4809, Hans 2026-12-18): je offener Etappe (Kennung der Tabellenzeile)
          fehlt im Ebene-B-Abschnitt die Zeile `**Passt in eine Sitzung:**`; nur Hinweis, hält nie (nicht in `HALT_FREIGABE`)
-R15 ist nicht freigegeben und nicht Teil dieses Moduls. Reha SYS-SCHLANK-01
+   - R17  Park-Datum jenseits des gemessenen Tempo-Abstands: Vorschlagsdatum;
+          Messfehler ausdrücklich ungemessen; nur Hinweis, hält nie
+ R15 ist nicht freigegeben und nicht Teil dieses Moduls. Reha SYS-SCHLANK-01
 E2b (Hans 2026-11-07, „1 A“): R2, R3, R5b, R5c, R8, R9 und R13 kehren zurück;
 R5a bleibt allein bei Check 24 (D3), Zuordnung Kernziel → Welle kommt nicht
 zurück (D5), `check_k` bleibt ohne `papier_check --gate` (D6); die Plan-Form-
@@ -41,6 +43,7 @@ CLI:
 """
 
 import argparse
+import datetime
 import json
 import os
 import random
@@ -62,6 +65,8 @@ import gate_vorflug as gv  # noqa: E402
 import hygiene_checks as hc  # noqa: E402
 import papier_check as rdc  # noqa: E402
 import papier_pfade  # noqa: E402
+import park_wiedervorlage
+import tempo_ableitung
 from start_hilfe import verborgen_kwargs  # noqa: E402  (Fenster-Verbot: Kindprozess ohne Konsolenfenster)
 
 ARTEN = ("form", "hinweis", "paar")
@@ -558,6 +563,44 @@ def _r16(text, pfad):
     return out
 
 
+# Prozess-Memo: None = noch nicht gemessen; sonst (Ergebnis, Fehlergrund).
+# Auch ein Messfehler bleibt gespeichert: kein weiterer gh-Aufruf je Plan.
+_R17_MESSUNG = None
+
+
+def _r17(text, pfad, heute=None):
+    """Zu weite Park-Daten melden, Messung lazy einmal je Prozess; hält nie."""
+    global _R17_MESSUNG
+    if heute is None:
+        heute = datetime.date.today()
+    parks = [p for p in park_wiedervorlage.park_zeilen_im_text(text)
+             if p["review"] is not None and p["review"] > heute]
+    if not parks:
+        return []
+    if _R17_MESSUNG is None:
+        try:
+            _R17_MESSUNG = (tempo_ableitung.abstand_grenze(heute), None)
+        except Exception as exc:  # noqa: BLE001 -- Mess-Systemgrenze, E3 verlangt jeden Messfehler
+            # Systemgrenze gh/Messung: auch defektes __str__ darf nie werfen.
+            try:
+                grund = str(exc).replace("\r", " ").replace("\n", " ")
+            except Exception:  # noqa: BLE001 -- Fehlertext ist Teil derselben Systemgrenze
+                grund = type(exc).__name__
+            _R17_MESSUNG = (None, grund)
+    ergebnis, grund = _R17_MESSUNG
+    if grund is not None:
+        return [_befund("R17", pfad, parks[0]["zeile"],
+                        f"Park-Datum nicht geprüft: {grund} (ungemessen)", "hinweis")]
+    tage, herkunft = ergebnis
+    vorschlag = heute + datetime.timedelta(days=tage)
+    return [_befund(
+        "R17", pfad, p["zeile"],
+        f"Etappe {p['id']}: Review {p['review'].isoformat()} liegt "
+        f"{(p['review'] - heute).days} Tage voraus, abgeleitet höchstens {tage} Tage; "
+        f"Vorschlag {vorschlag.isoformat()} ({herkunft})", "hinweis", etappe=p["id"])
+        for p in parks if p["review"] > vorschlag]
+
+
 def _r6(text, pfad):
     """R6: der Kopf-Link `Hauptplan:` führt nicht auf einen vorhandenen Hauptplan
     in voller Form (dieselbe Prüfung wie in `pruefe_plan`)."""
@@ -571,7 +614,7 @@ def _r6(text, pfad):
 
 # --- Fassade -----------------------------------------------------------------------------------
 
-def pruefe_plan(text, pfad):
+def pruefe_plan(text, pfad, heute=None):
     """Ganzer Bauplan (beide Ordner) oder Konzept -> Liste von Befunden. Haelt nie an."""
     typ = _doc_typ(pfad)
     if typ == "konzept":
@@ -590,6 +633,7 @@ def pruefe_plan(text, pfad):
     out += _r12(text, pfad, False)
     out += _r13_felder(text, pfad)
     out += _r16(text, pfad)
+    out += _r17(text, pfad, heute=heute)
     return _sortiert(out)
 
 
@@ -758,6 +802,27 @@ def nur_ersatz_hinweis(pfad, basis="origin/main", root=None):
     except (OSError, UnicodeError, ValueError):
         return False
     return False
+
+
+def park_datum_hinweise(pfade, heute=None, root=None):
+    """Nur R17 fuer den Lese-Teil der Landung; Dateisystemfehler halten nie."""
+    try:
+        befunde = []
+        for p in pfade:
+            if "_archive" in str(p).replace("\\", "/").split("/"):
+                continue
+            pfad = _aufloesen(p, root)
+            if nur_ersatz_hinweis(pfad, root=root):
+                continue
+            befunde.extend(_r17(_lies(pfad), pfad, heute=heute))
+        # Die reine Hinweis-Fassade braucht keine zaehlende Schlusszeile.
+        return formatiere_befunde(befunde)[:-1]
+    except Exception as exc:  # noqa: BLE001 -- E8: Dateisystem-/Mess-Systemgrenze, nie Halt
+        try:
+            grund = " ".join(str(exc).split())
+        except Exception:  # noqa: BLE001 -- auch defekter Fehlertext darf nicht werfen
+            grund = type(exc).__name__
+        return [f"Park-Datum nicht geprüft: {grund} (ungemessen)"]
 
 
 def _weitergabe_kern(pfade, moment, freigabe, root=None):

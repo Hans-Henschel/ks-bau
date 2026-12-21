@@ -17,7 +17,9 @@ import model_registry as mr
 
 
 def _state(**kw):
-    state = dict(welle_id="TEST-pruefer", native="claude", build_model="b1",
+    # #3236 E9.3: Ticket steht im Zustand; kein Git-Subprozess zur Ticket-Suche.
+    state = dict(welle_id="TEST-pruefer", set_id="ticket-9001",
+                 native="claude", build_model="b1",
                  prompt_file="auftrag.md", test_gate_ok=True, stufe=0,
                  pruefer_override=[], vorfeld_tor_scharf=True,
                  plan_docs=["plan.md"], konzept_doc="konzept.md",

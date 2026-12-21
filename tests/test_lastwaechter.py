@@ -56,6 +56,7 @@ class Prozess:
         self.cmd = cmd if cmd is not None else [name, "arbeit.py"]
         self.eltern, self.cpu, self.start = list(eltern), cpu, start
         self.unlesbar = False
+        self.rss, self.vms, self.mem_unlesbar = 0, 0, False  # GL-45: Speicher-Attrappe
 
     def name(self):
         return self.info["name"]
@@ -81,6 +82,11 @@ class Prozess:
         if self.unlesbar:
             raise psutil.AccessDenied(self.pid)
         return self.eltern[0] if self.eltern else None
+
+    def memory_info(self):
+        if self.mem_unlesbar:
+            raise psutil.AccessDenied(self.pid)
+        return SimpleNamespace(rss=self.rss, vms=self.vms)
 
     def oneshot(self):
         return nullcontext()
@@ -367,7 +373,10 @@ def test_gh_fehler_ueberlebt_und_wiederholung_uebernaechster_takt(
     assert not w._kommentar_senden(4101, "NICHT_PROTOKOLLIEREN", ordner=tmp_path)
     log = (tmp_path / "lastwaechter.jsonl").read_text(encoding="utf-8")
     assert '"ereignis": "fehler"' in log
-    assert '"typ": "SystemExit"' in log
+    # #3236: _gh meldet HTTP-Fehler seit E9 als benannten GitHubAbfrageFehler;
+    # Start-/Timeout-Fehler behalten SystemExit. Geheimnis- und Retry-Pruefung bleibt.
+    erwartet = "GitHubAbfrageFehler" if modus == "fehler" else "SystemExit"
+    assert f'"typ": "{erwartet}"' in log
     assert "NICHT_PROTOKOLLIEREN" not in log
     assert "fremdes geheimnis" not in log
     u = Uhr()
@@ -785,3 +794,274 @@ def test_laufzeile_nur_zahlen_im_protokoll(tmp_path):
     assert "GEHEIMER_PFAD_UND_BEFEHL" not in (
         (tmp_path / "lastwaechter.jsonl").read_text() + w.kommentar(4101, [g]))
     assert "testdateien" not in g
+
+
+# --- GL-45 (#4951) N3/N4: Engine-Prozesse und Speicher im Waechter ------------------------
+# Rueckverfolgung (Test-ID | Plan-Abschnitt / Beispiel | "Satz woertlich" aus dem Plan):
+# test_engine_kandidat_namen | T10 | "`kandidat()` ist wahr für `Unity.exe`, `UnrealEditor-Cmd.exe`, `ShaderCompileWorker.exe`, `cl.exe`, falsch für `UnityHub.exe`, `clang.exe`"
+# test_engine_scan_speicher_und_marke | T11 | "`scan()` mit Attrappen: Engine-Prozess trägt `rss`, `vms` und `interaktiv`; Nicht-Engine-Prozess `None`"
+# test_engine_gruppe_speichersumme | T12 | "`cl`+`link` unter einer Wurzel ergeben `rss_summe`/`vms_summe` als Summe; eine Python-Gruppe trägt die Felder nicht"
+# test_editor_ohne_marke_still_mit_marke_gemeldet | T13, Beispiel 7 und 8 | "im Protokoll, nicht im Kommentar; Wurzel `UnrealEditor.exe -unattended`: im Kommentar mit Speicherangabe"
+# test_ubt_ohne_marke_gemeldet | T13b, Beispiel 8b | "Gruppe mit Wurzel `cl.exe`/`link.exe` ohne jede Marke (UBT-Bau) mit 3 Kernen zwei Takte lang und ohne Halter, dann steht sie im Fund-Kommentar"
+# test_geregelte_engine_gruppe_kein_fund | T14, Beispiel 9 | "Engine-Prozess unter Halter `engine`: `geregelt`, keine Meldung, kein Eintrag in `offen`"
+# test_geregelte_engine_gruppe_im_protokoll_mit_speicher | T14b, Beispiel 9b | "steht im Protokoll `gruppe` eine Zeile mit `geregelt: true` und der Speichersumme, aber kein Fund-Kommentar"
+# test_aufnahme_in_offen_nur_ungeregelt_nicht_interaktiv | T14c | "(a) und (b) erscheinen im Protokoll `gruppe`, aber `self.offen` bleibt leer und der Sender wird nicht gerufen, auch wenn `fund_gueltig()` ausgeschaltet ist"
+# test_memory_info_verweigert | T15 | "`memory_info()` wirft `AccessDenied`: Prozess landet unter `unlesbar`, Takt läuft weiter"
+# test_vorgemerkter_fund_wird_geregelt_oder_interaktiv | T17, Beispiel 9c | "wird beim nächsten Takt und beim Senden kein Kommentar an #4101 geschickt"
+# test_identitaetswechsel_wurzel_erwirbt_platz | T17b, Beispiel 9d | "Takt mit Sendung: **kein** Kommentar, Fund aus `offen` entfernt, obwohl die alte Wurzel-Gruppe in `gruppieren()` nicht vorkommt"
+# test_identitaetswechsel_gegenprobe_* | T17b (a), (a2), (b), (c), Beispiel 9d/9e | "Fund bleibt meldepflichtig (interaktiv zählt nur an der Gruppenwurzel)"
+GIB = 1024 ** 3
+
+
+def _engine(pid, name, cmd=None, eltern=(), rss=0, vms=0, cpu=0):
+    p = Prozess(pid, name, cmd if cmd is not None else [name], eltern, cpu=cpu)
+    p.rss, p.vms = rss, vms
+    return p
+
+
+class Lauf:
+    """Waechter mit Attrappen; ``halten`` = PIDs, die unter einem Platz der Stelle engine laufen."""
+
+    def __init__(self, tmp_path, prozesse):
+        self.u, self.prozesse, self.halten, self.gesendet = Uhr(), list(prozesse), set(), []
+        self.w = w.Waechter(ordner=tmp_path / "start", scanner=self._scan, uhr=self.u,
+                            monoton=self.u, eigen_cpu=lambda: 0, sender=self._sender)
+
+    def _scan(self):
+        return w.scan(prozesse=quelle(self.prozesse),
+                      halter=lambda v: ("engine",) if v.pid in self.halten else (), uhr=self.u)
+
+    def _sender(self, nr, text, **kwargs):
+        self.gesendet.append((nr, text))
+        return True
+
+    def takt(self, n=1, kerne=3.0):
+        for _ in range(n):
+            self.u.schlafen(60)
+            for p in self.prozesse:
+                p.cpu += kerne * 60
+            self.w.schritt()
+
+    def gruppen(self):
+        pfad = self.w.ordner / "lastwaechter.jsonl"
+        zeilen = [json.loads(z) for z in pfad.read_text(encoding="utf-8").splitlines()]
+        return [z for z in zeilen if z.get("ereignis") == "gruppe"]
+
+
+@pytest.mark.parametrize("name", ["Unity.exe", "UnrealEditor.exe", "UnrealEditor-Cmd.exe",
+                                  "ShaderCompileWorker.exe", "UnrealPak.exe", "cl.exe", "link.exe",
+                                  "lib.exe", "rc.exe", "mt.exe", "ispc.exe"])
+def test_engine_kandidat_namen(name):
+    """Faengt: Engine-Prozesse werden nie gemessen (alter Stand kennt nur python/pytest/CLIs)."""
+    assert w.kandidat(name)
+
+
+@pytest.mark.parametrize("name", ["UnityHub.exe", "clang.exe", "Unity Hub.exe", "linker.exe"])
+def test_engine_kandidat_nicht(name):
+    """Faengt: zu weite Namensregel (Praefix statt exakter Name). Faengt nicht: unbekannte Hilfsnamen."""
+    assert not w.kandidat(name)
+
+
+def test_engine_scan_speicher_und_marke():
+    """Faengt: `Messung` kennt keine Speicherfelder / keine Editor-Marke."""
+    cl = _engine(30, "cl.exe", rss=84 * 1024 ** 2, vms=int(2.36 * GIB))
+    editor = _engine(31, "Unity.exe", ["Unity.exe", "-projectPath", "x"])
+    batch = _engine(32, "Unity.exe", ["Unity.exe", "-batchmode", "-quit"])
+    unreal = _engine(33, "UnrealEditor.exe", ["UnrealEditor.exe", "-unattended"])
+    py = _engine(34, "python.exe")
+    daten, fehler = messen([cl, editor, batch, unreal, py])
+    assert not fehler
+    m = {p: daten[(p, 1)] for p in (30, 31, 32, 33, 34)}
+    assert (m[30].rss, m[30].vms, m[30].engine, m[30].interaktiv) == (84 * 1024 ** 2, int(2.36 * GIB), True, False)
+    assert m[31].interaktiv and not m[32].interaktiv and not m[33].interaktiv
+    assert (m[34].rss, m[34].vms, m[34].engine, m[34].interaktiv) == (None, None, False, False)
+
+
+def test_engine_gruppe_speichersumme():
+    """Faengt: Gruppen kennen keinen Speicher. Faengt nicht: Spitzenwerte (Momentwert je Takt)."""
+    cl = _engine(30, "cl.exe", rss=1 * GIB, vms=3 * GIB)
+    link = _engine(31, "link.exe", eltern=[cl], rss=2 * GIB, vms=4 * GIB)
+    py = _engine(40, "python.exe")
+    daten, _ = messen([cl, link, py])
+    gruppen = w.gruppieren(daten, {})
+    assert gruppen[(30, 1)]["rss_summe"] == 3 * GIB and gruppen[(30, 1)]["vms_summe"] == 7 * GIB
+    assert "rss_summe" not in gruppen[(40, 1)] and "vms_summe" not in gruppen[(40, 1)]
+    assert gruppen[(30, 1)]["geregelt"] is False and gruppen[(30, 1)]["interaktiv"] is False
+
+
+@pytest.mark.parametrize("cmd,gemeldet", [
+    (["UnrealEditor.exe", "MeinProjekt.uproject"], False),   # Hans im Editor
+    (["UnrealEditor.exe", "-unattended"], True),
+    (["UnrealEditor-Cmd.exe", "-unattended"], True),
+    (["Unity.exe", "-projectPath", "x"], False),
+    (["Unity.exe", "-batchmode", "-quit"], True),
+])
+def test_editor_ohne_marke_still_mit_marke_gemeldet(tmp_path, cmd, gemeldet):
+    """Faengt: Hans' Editor wuerde gemeldet bzw. ein Batch-Lauf bliebe still."""
+    name = cmd[0]
+    p = _engine(30, name, cmd, rss=int(2.4 * GIB), vms=int(9.1 * GIB))
+    lauf = Lauf(tmp_path, [p])
+    lauf.takt(3, kerne=3.2)
+    ziel = [g for g in lauf.gruppen() if g["pid"] == 30 and g["schwer"]]
+    assert ziel and ziel[-1]["interaktiv"] is (not gemeldet)  # immer im Protokoll
+    assert bool(lauf.gesendet) is gemeldet
+    if gemeldet:
+        text = lauf.gesendet[0][1]
+        assert name.lower().removesuffix(".exe") in text
+        assert "Speicher privat 9,1 GiB, Arbeitssatz 2,4 GiB" in text
+
+
+def test_ubt_ohne_marke_gemeldet(tmp_path):
+    """Faengt: ein ungeregelter UBT-Bau (cl/link ohne jede Marke) bliebe still (Kontra-Einwand)."""
+    cl = _engine(30, "cl.exe", ["cl.exe", "/c", "x.cpp"], rss=GIB, vms=2 * GIB)
+    link = _engine(31, "link.exe", ["link.exe"], eltern=[cl], rss=GIB, vms=2 * GIB)
+    lauf = Lauf(tmp_path, [cl, link])
+    lauf.takt(3)
+    assert len(lauf.gesendet) == 1
+    assert "Speicher privat 4,0 GiB, Arbeitssatz 2,0 GiB" in lauf.gesendet[0][1]
+
+
+def test_geregelte_engine_gruppe_kein_fund(tmp_path):
+    """Faengt: ein angeschlossener Lauf (Halter engine) wuerde gemeldet bzw. landete in offen."""
+    cl = _engine(30, "cl.exe", rss=GIB, vms=GIB)
+    lauf = Lauf(tmp_path, [cl])
+    lauf.halten = {30}
+    daten, _ = lauf._scan()
+    assert daten[(30, 1)].geregelt
+    lauf.takt(4)
+    assert lauf.gesendet == [] and lauf.w.offen == {}
+
+
+def test_geregelte_engine_gruppe_im_protokoll_mit_speicher(tmp_path):
+    """Faengt: geregelte Engine-Gruppen fallen an `if m.geregelt: continue` aus dem Protokoll;
+    ein geregelter Nicht-Engine-Prozess (Python-Helfer) bleibt weiter ausgespart."""
+    cl = _engine(30, "cl.exe", rss=int(2.4 * GIB), vms=int(9.1 * GIB))
+    link = _engine(31, "link.exe", eltern=[cl], rss=0, vms=0)
+    helfer = _engine(40, "python.exe")
+    lauf = Lauf(tmp_path, [cl, link, helfer])
+    lauf.halten = {30, 31, 40}
+    lauf.takt(3)
+    gruppen = lauf.gruppen()
+    ziel = [g for g in gruppen if g["pid"] == 30]
+    assert ziel and ziel[-1]["geregelt"] is True
+    assert ziel[-1]["vms_summe"] == int(9.1 * GIB) and ziel[-1]["rss_summe"] == int(2.4 * GIB)
+    assert not [g for g in gruppen if g["pid"] == 40]
+    assert lauf.gesendet == []
+    assert all("mitglieder" not in g for g in gruppen)  # nur im Speicher von offen
+
+
+def test_aufnahme_in_offen_nur_ungeregelt_nicht_interaktiv(tmp_path, monkeypatch):
+    """Faengt: gebaut nur mit `if g["schwer"]` landen geregelte und interaktive Gruppen in `offen`
+    und haengen allein an der zweiten Sicherung fund_gueltig() (hier ausgeschaltet)."""
+    monkeypatch.setattr(w, "fund_gueltig", lambda *a, **k: True, raising=False)
+    a = _engine(30, "cl.exe", rss=GIB, vms=11 * GIB)                                  # geregelt
+    b = _engine(31, "Unity.exe", ["Unity.exe", "-projectPath", "x"], vms=12 * GIB)    # interaktiv
+    c = _engine(32, "Unity.exe", ["Unity.exe", "-batchmode"], vms=5 * GIB)            # ungeregelt, Batch
+    lauf = Lauf(tmp_path, [a, b, c])
+    lauf.halten = {30}
+    lauf.takt(3)
+    protokoll = {g["pid"]: g for g in lauf.gruppen() if g["schwer"]}
+    assert set(protokoll) == {30, 31, 32}
+    assert len(lauf.gesendet) == 1
+    text = lauf.gesendet[0][1]
+    assert "1 schwere Prozesse" in text and "Speicher privat 5,0 GiB" in text
+    assert "11,0 GiB" not in text and "12,0 GiB" not in text
+
+
+def test_memory_info_verweigert():
+    """Faengt: ein Zugriffsfehler bei memory_info() bricht den Takt ab. Der Prozess landet unter
+    `unlesbar`, die anderen bleiben gemessen."""
+    schlecht = _engine(30, "cl.exe")
+    schlecht.mem_unlesbar = True
+    gut = _engine(31, "link.exe", rss=5, vms=6)
+    daten, fehler = messen([schlecht, gut])
+    assert [f["pid"] for f in fehler] == [30] and fehler[0]["ereignis"] == "unlesbar"
+    assert (31, 1) in daten and (30, 1) not in daten
+
+
+@pytest.mark.parametrize("wechsel", ["halter", "interaktiv"])
+@pytest.mark.parametrize("aenderung", [True, False])
+def test_vorgemerkter_fund_wird_geregelt_oder_interaktiv(tmp_path, wechsel, aenderung):
+    """Faengt: `_melden()` sendet den vorgemerkten Fund ohne Neuprüfung (lastwaechter.py:449-458).
+    Gegenprobe (aenderung=False): bleibt die Gruppe ungeregelt, geht der Kommentar raus."""
+    cl = _engine(30, "UnrealEditor.exe", ["UnrealEditor.exe", "-unattended"], vms=GIB)
+    link = _engine(31, "link.exe", eltern=[cl], vms=GIB)
+    lauf = Lauf(tmp_path, [cl, link])
+    lauf.w.letzte[4101] = lauf.u()  # Meldeabstand: Fund wird vorgemerkt, aber nicht gesendet
+    lauf.takt(3)
+    assert lauf.gesendet == [] and (30, 1) in lauf.w.offen
+    if aenderung:
+        if wechsel == "halter":
+            lauf.halten = {30, 31}
+        else:
+            cl.cmd = ["UnrealEditor.exe"]
+    lauf.u.schlafen(w.MELDE_ABSTAND)
+    lauf.takt(1)
+    if aenderung:
+        assert lauf.gesendet == [] and (30, 1) not in lauf.w.offen
+        lauf.takt(2)
+        assert lauf.gesendet == []
+    else:
+        assert len(lauf.gesendet) == 1
+
+
+def _w0_lauf(tmp_path, mit_editor_kind=False):
+    root = _engine(50, "python.exe", ["python.exe", "w0.py"])
+    cl = _engine(51, "cl.exe", eltern=[root], rss=GIB, vms=2 * GIB)
+    link = _engine(52, "link.exe", eltern=[root], rss=GIB, vms=2 * GIB)
+    prozesse = [root, cl, link]
+    if mit_editor_kind:
+        prozesse.append(_engine(53, "Unity.exe", ["Unity.exe", "-projectPath", "x"], eltern=[root]))
+    lauf = Lauf(tmp_path, prozesse)
+    lauf.w.letzte[4101] = lauf.u()  # Fund nur vormerken
+    lauf.takt(3)
+    assert lauf.gesendet == [] and (50, 1) in lauf.w.offen
+    lauf.u.schlafen(w.MELDE_ABSTAND)
+    return lauf, root, cl, link
+
+
+def test_identitaetswechsel_wurzel_erwirbt_platz(tmp_path):
+    """Faengt: der Fund haengt nur an der Wurzel-Identitaet; erwirbt die Wurzel (w0.py) den Platz,
+    verschwindet ihre Gruppe aus gruppieren() und der alte Fund bliebe versandfaehig."""
+    lauf, *_ = _w0_lauf(tmp_path)
+    lauf.halten = {50, 51, 52}
+    lauf.takt(1)
+    assert lauf.gesendet == [] and lauf.w.offen == {}
+
+
+def test_identitaetswechsel_gegenprobe_alle_beendet(tmp_path):
+    """T17b (a): alle gespeicherten Prozesse beendet -> der Fund bleibt versandfaehig."""
+    lauf, *_ = _w0_lauf(tmp_path)
+    lauf.prozesse = []
+    lauf.takt(1)
+    assert len(lauf.gesendet) == 1
+
+
+def test_identitaetswechsel_gegenprobe_interaktiv_nur_an_der_wurzel(tmp_path):
+    """T17b (a2): ein interaktives Unity-Kind unter ungeregelter Python-Wurzel verwirft den Fund
+    nicht (Faengt: `interaktiv` wuerde an jedem Mitglied statt nur an der Gruppenwurzel gelten)."""
+    lauf, *_ = _w0_lauf(tmp_path, mit_editor_kind=True)
+    lauf.takt(1)
+    assert len(lauf.gesendet) == 1
+
+
+def test_identitaetswechsel_gegenprobe_leben_ungeregelt_unter_anderer_wurzel(tmp_path):
+    """T17b (b): die Wurzel endet, cl/link leben ungeregelt unter neuer Gruppen-Wurzel -> gesendet."""
+    lauf, root, cl, link = _w0_lauf(tmp_path)
+    lauf.prozesse = [cl, link]
+    lauf.takt(1)
+    assert len(lauf.gesendet) == 1
+
+
+def test_identitaetswechsel_gegenprobe_pid_wiederverwendet(tmp_path):
+    """T17b (c): gleiche PIDs mit anderer create_time sind nicht dieselbe Identitaet; die alten
+    Prozesse sind beendet, der Fund bleibt versandfaehig (auch wenn die neuen unter Platz laufen)."""
+    lauf, *_ = _w0_lauf(tmp_path)
+    neu = [_engine(50, "python.exe", ["python.exe", "w0.py"]),
+           _engine(51, "cl.exe"), _engine(52, "link.exe")]
+    for p in neu:
+        p.start = 2
+    lauf.prozesse = neu
+    lauf.halten = {50, 51, 52}
+    lauf.takt(1)
+    assert len(lauf.gesendet) == 1

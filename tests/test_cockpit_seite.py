@@ -68,6 +68,1732 @@ IDS = (
 
 KE_IDS = ('ke_woche', 'ke_modelle', 'ke_nein', 'ke_merge', 'ke_runden')
 
+# W12 E5 / Lauf24: Zuordnung aus MEMO_SYS-COCKPIT-01_W12_Tiefe.md „Kachel → Ziel“;
+# IDs aus dem Beleg lf_dashboards.md unter REL_BELEGE/cockpit_w12,
+# unabhängig vom Template (Papier-Ort über wurzeln, kein fester Ablagepfad).
+W12_LF_BASIS = 'http://localhost:3100/project/cmvf6w9t60007qs66rx8unwdz/dashboards/'
+W12_LF_ZIELE = {
+    'ke_woche': W12_LF_BASIS + 'cmxvoktki00ofqs67iysbhtjp',
+    'ke_modelle': W12_LF_BASIS + 'cmxvoktki00ofqs67iysbhtjp',
+    'lf0': W12_LF_BASIS + 'cmxvoktki00ofqs67iysbhtjp',
+    'lf1': W12_LF_BASIS + 'cmxvoktki00ofqs67iysbhtjp',
+    'ke_nein': W12_LF_BASIS + 'cmxvoktn900opqs67sp5llpef',
+    'lf3': W12_LF_BASIS + 'cmxvoktn900opqs67sp5llpef',
+    'ke_merge': W12_LF_BASIS + 'cmxvoktrm00p1qs67c0mucepr',
+}
+
+
+def w12_e5_bestand_ohne_zusatzlinks(dom):
+    # V7 / Lauf24: nur die separat gegen e1bbdbc1a7 bewiesenen E5-Zusaetze
+    # aus historischen Gleichheits-Proben nehmen; alte hrefs bleiben geprueft.
+    for ident, href in W12_LF_ZIELE.items():
+        for a in dom.select('#p-' + ident + ' a.mehr'):
+            if a.get('href') == href and a.get_text() == 'mehr in Langfuse':
+                assert set(a.attrs) == {'class', 'href'}
+                a.decompose()
+
+
+def w12_e5_browser_ohne_zusatzlinks(page):
+    # Gleiche enge Ausnahme fuer alte Vollstil-Snapshots; keine CSS-Ausnahme.
+    page.evaluate('''ziele=>Object.entries(ziele).forEach(([id,href])=>{
+        document.querySelectorAll('#p-'+id+' a.mehr').forEach(a=>{
+            if(a.getAttribute('href')===href && a.textContent==='mehr in Langfuse') a.remove();
+        });
+    })''', W12_LF_ZIELE)
+
+
+@pytest.mark.parametrize('slug', ['uebersicht', 'mein-dashboard'])
+def test_w12_e5_dashboard_links_und_alte_href(w12_glance, tmp_path, slug):
+    """Lauf24 / Plan E5: „danach Links in den Kacheln ... setzen“.
+
+    Nächster: test_w12_mein_dashboard_gleiche_bausteine_auf_fixture vergleicht
+    zwei neue Seiten, nicht die Ziel-IDs oder alte hrefs gegen e1bbdbc1a7.
+    RED: zugeordnete Kacheln haben keinen zusätzlichen Dashboard-Link.
+    Fängt falsche/fehlende/doppelte Links und Alt-Linkverlust auf Fixture-Daten;
+    fängt nicht Anmeldung, Live-Erreichbarkeit oder Widget-Zeichnung (E6).
+    """
+    from playwright.sync_api import sync_playwright
+    from test_cockpit_vergleich import v
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    assert browser, 'Lauf24 verlangt den benannten Browser, kein Skip'
+    basis = v._export(ROOT, 'e1bbdbc1a7', tmp_path / 'alt-export')
+    ids = [t['options']['teil'] for t in teile(config_lesen())]
+    with v._glance(basis, w12_glance[1] / 'assets/daten', tmp_path / 'alt',
+                   Path(os.environ['KS_COCKPIT_GLANCE_EXE'])) as alt_url, sync_playwright() as pw:
+        br = pw.chromium.launch(executable_path=browser, headless=True)
+        try:
+            page = br.new_page()
+            page.add_init_script('localStorage.setItem("ks_w1_r5b_auswahl_v1", ' + json.dumps(json.dumps(ids)) + ')')
+            selector = '#dgrid > [data-id]' if slug == 'mein-dashboard' else '.ber .teil'
+            messungen = []
+            for url in (alt_url, w12_glance[0]):
+                page.goto(url + '/' + slug)
+                page.wait_for_function('(s)=>document.querySelectorAll(s).length===' + str(len(ids)), arg=selector)
+                messungen.append(page.locator(selector).evaluate_all('''ns=>Object.fromEntries(ns.map(n=>[n.dataset.id,{
+                    links:Array.from(n.querySelectorAll('a[href]'),a=>a.getAttribute('href')),
+                    neu:Array.from(n.querySelectorAll('a.mehr'),a=>({text:a.textContent.trim(),href:a.getAttribute('href')}))
+                        .filter(a=>a.text==='mehr in Langfuse')
+                }]))'''))
+            alt, neu = messungen
+            assert set(alt) == set(neu) == set(ids)
+            for ident in ids:
+                alte_links, links = Counter(alt[ident]['links']), Counter(neu[ident]['links'])
+                assert not alte_links - links, (slug, ident, alte_links, links)
+                if ident in W12_LF_ZIELE:
+                    assert neu[ident]['neu'] == [{'text': 'mehr in Langfuse', 'href': W12_LF_ZIELE[ident]}], (slug, ident)
+                    assert links - alte_links == Counter([W12_LF_ZIELE[ident]])
+                else:
+                    assert neu[ident]['neu'] == [], (slug, ident)
+                    assert links == alte_links, (slug, ident)
+        finally:
+            br.close()
+
+
+# W12 Lauf 3, E1: echter Glance mit eingefrorenen Quell-JSONs.
+# Nächster Bestand: test_echter_quellausfall_bleibt_lokal_und_alter_ehrlich
+# prüft nur die Hülle wartende, nicht Teilfehler/Leerstand neuer Reihen.
+W12_REIHEN = ('ke_woche', 'ke_merge', 'lf3', 'sy_tacho')
+
+
+@pytest.fixture(scope='module')
+def w12_glance(tmp_path_factory):
+    with glance_starten(tmp_path_factory.mktemp('cockpit-w12'), True) as instanz:
+        yield instanz
+
+
+# W12 E4 / Lauf17: jeder Test treibt Glance mit Fixture-JSON, keine Live-Quelle.
+# Betroffene Stellen: gemeinsames Kacheltemplate + CSS, Dashboard-Klone,
+# Herzschlag-Konsument. Sammler/Schema/JS/Slugs/Bereich1/Details: leer.
+@pytest.mark.parametrize('status,wort', [('online', 'läuft'), ('veraltet', 'veraltet'),
+                                         ('fehlt', 'fehlt'), ('unlesbar', 'unlesbar')])
+def test_w12_e4_herz_wort_original_und_drei_quellbloecke(glance_herz, status, wort):
+    """Plan E4: „Herzschlag-Kärtchen zeigt Rohtext“ (Beispiel5).
+
+    Nächster: test_ro_herz_dauerprozess_anzeige_und_ausfall prüft Ausfall,
+    nicht Wort/Original/lesbare Karten. Fängt nicht Live-Quelle/Leseeindruck.
+    RED: Status ist bislang eine rohe Textzeile ohne Original-Tooltip.
+    """
+    from bs4 import BeautifulSoup
+    panel = BeautifulSoup(herz_kachel(glance_herz, herz_daten(dauer__status=status)), 'html.parser')
+    pill = panel.select_one('[data-herz-status]')
+    assert pill is not None, 'Dauerprozess braucht Wort-Pille mit Original'
+    assert pill.text.strip() == wort and pill['title'] == 'Original: ' + status
+    assert pill['data-herz-status'] == status
+    assert len(panel.select('.herz-fakten > .herz-block')) == 3
+    assert not panel.select('.herz-block.runner'), 'Runner ist kein Feld im aktuellen Schema'
+    assert ('ks-fehler' in panel.select_one('.herz-dauer')['class']) == (status != 'online')
+    assert '120' in panel.text and 'angekommen 5 von 5' in panel.text
+
+
+def test_w12_e4_tafel_abzuhaken_volltext_statt_abschneiden(ke_browser, glance):
+    """Plan E4: „Bereich 2 (Halte-Tafel, ht_tafel)“; Foto02 Befehle abgeschnitten.
+
+    Nächster: test_w12_bereich2_kopfzahl_spalten_und_breiten schützt nur
+    Schaltersäulen, nicht Abhaktexte. Fängt nicht Hans' Eindruck/Live-Daten.
+    RED: kurztext besitzt weder Tooltip noch umbrechenden Darstellungsvertrag.
+    """
+    page, _ = ke_browser
+    page.goto(glance[0] + '/uebersicht', wait_until='networkidle')
+    page.eval_on_selector_all('details.ber', 'ns=>ns.forEach(n=>n.open=true)')
+    rows = page.locator('#p-ht_tafel .ks-abhaken')
+    daten = json.loads((glance[1] / 'assets/daten/halte.json').read_text(encoding='utf-8'))['daten']
+    assert rows.count() == len(daten['kurzliste'])
+    for i, quellzeile in enumerate(daten['kurzliste']):
+        row = rows.nth(i)
+        # cockpit.js setzt den vollständigen Zeilentext als Tooltip, samt Ticket/Art.
+        assert quellzeile['kurztext'] in row.get_attribute('title')
+        assert quellzeile['kurztext'] in row.inner_text()
+        stil = row.evaluate('n=>({wrap:getComputedStyle(n).whiteSpace,overflow:getComputedStyle(n).overflow})')
+        assert stil['wrap'] == 'normal' and stil['overflow'] == 'visible', stil
+        assert row.locator('a').get_attribute('href') == quellzeile['url']
+    assert page.locator('#p-ht_tafel .ks-feste').inner_text().startswith('fest an, kein Schalter')
+
+
+def test_w12_e4_vergessen_kategorien_mit_zahl_und_grund(w12_glance):
+    """Plan E4: „Bereich 11 („Vielleicht vergessen“)“; Foto11 dünne Textliste.
+
+    Nächster: test_d2_vergessen_ampelzeilen_mit_grund schützt Ampeln/Gründe,
+    nicht Zahlkarten/Kategorienkopf. Fängt nicht Lesbarkeit/Live-Zahlen.
+    RED: keine Kopfzahl und kein kennzahlen-Kartenraster.
+    """
+    from bs4 import BeautifulSoup
+    url, ziel = w12_glance
+    panel = BeautifulSoup(http(url + '/api/pages/uebersicht/content/'), 'html.parser').select_one('#p-vg_liste')
+    felder = next(w['options']['felder'] for w in teile(config_lesen()) if w['options']['teil'] == 'vg_liste')
+    felder = [f for f in felder if f.get('typ') != 'liste']
+    assert panel.select_one('.kopfzahl b'), 'Kategorienkopf fehlt'
+    assert int(panel.select_one('.kopfzahl b').text) == len(felder)
+    rows = panel.select('.vergessen.kennzahlen > li')
+    assert len(rows) == len(felder)
+    daten = json.loads((ziel / 'assets/daten/vergessen.json').read_text(encoding='utf-8'))['daten']
+    for row, feld in zip(rows, felder):
+        wert = daten[feld['pfad'].split('.')[-1]]
+        assert row.select_one('.num').text == ('nicht erhoben' if wert is None else str(wert))
+        assert feld['grund'] in row.select_one('.fund-grund').text
+    assert panel.select('.fund-hinweis'), 'Messlücken dürfen nicht verschwinden'
+
+
+@pytest.mark.parametrize('ident', ['mo_konto', 'ho_kenn'])
+def test_w12_e4_duenne_kacheln_mehr_aussage_aus_eigener_quelle(w12_glance, ident):
+    """Plan E4: „dünne Kacheln „Konto-Zustand“ … und „Hooks – Kennzahlen““.
+
+    Nächster: test_w12_bereich4_kopfzahl_spalten_und_breiten prüft Matrix,
+    test_w12_bereich9_kopfzahlen_spaltenfolge_und_breiten nur Tabellen.
+    Fängt fehlende Zählung/Einordnung; nicht Kontingente oder Hook-Wirkung.
+    RED: Konto ohne Kontenzahl, Hooks ohne sichtbaren Messvorbehalt.
+    """
+    from bs4 import BeautifulSoup
+    url, ziel = w12_glance
+    panel = BeautifulSoup(http(url + '/api/pages/uebersicht/content/'), 'html.parser').select_one('#p-' + ident)
+    assert panel.select_one('.kopfstand'), 'Stand bleibt sichtbar'
+    assert panel.select_one('.e4-einordnung'), 'Aussagegrenze muss sichtbar sein'
+    if ident == 'mo_konto':
+        daten = json.loads((ziel / 'assets/daten/modelle.json').read_text(encoding='utf-8'))['daten']['je_zugang']
+        assert int(panel.select_one('.kopfzahl b').text) == len(daten)
+        assert 'kein Kontingent' in panel.select_one('.e4-einordnung').text
+        assert [x.text for x in panel.select('dt')] == list(daten)[:5]
+        assert [x.text for x in panel.select('dd')] == list(map(str, daten.values()))[:5]
+    else:
+        daten = json.loads((ziel / 'assets/daten/hooks_skripte.json').read_text(encoding='utf-8'))['daten']
+        werte = [x.text for x in panel.select('.facts.kennzahlen b.num')]
+        assert werte == [str(daten['hook_eintraege']), str(daten['huellen'])]
+        assert 'ob die Hooks feuern, ist nicht gemessen' in panel.select_one('.e4-einordnung').text
+
+
+def test_w12_bereich2_kopfzahl_spalten_und_breiten(w12_glance):
+    """Lauf 5(b): fehlende Kopfzahl, Rangfolge und feste Inhaltsbreiten.
+
+    Nächster Bestand: Tafel-DOM-Tests prüfen Stellung/Abhaken, nicht Layout.
+    Fängt nicht den Leseeindruck oder Live-Daten (Fixture-JSON).
+    """
+    from bs4 import BeautifulSoup
+    url, ziel = w12_glance
+    dom = BeautifulSoup(http(url + '/api/pages/uebersicht/content/'), 'html.parser')
+    panel = dom.select_one('#p-ht_tafel')
+    tabelle = panel.select_one('table')
+    daten = json.loads((ziel / 'assets/daten/tafel.json').read_text(encoding='utf-8'))
+    assert int(panel.select_one('.kopfzahl b').text) == len(daten['daten']['stellungen'])
+    assert [th.text for th in tabelle.select('th')] == ['Schalter', 'Stellung', 'Wofür', 'Herkunft']
+    assert 'fest' in tabelle['class']
+    assert all(c.get('style', '').startswith('width:') for c in tabelle.select('col'))
+    assert all(set(c.get('class', [])) & {'kurz', 'lang'} for c in tabelle.select('th, td'))
+    assert not dom.select('#g1 .kopfzahl')
+
+
+def test_w12_bereich3_kopfzahlen_spalten_und_ergebnis_zuletzt(w12_glance):
+    """Lauf 5(b): Ergebnis statisch zuletzt, Kopfzahlen aus Fixture-Zeilen.
+
+    Nächster Bestand: E2-Meldungstest prüft sieben Zellen, nicht deren Breite;
+    Bereich-1/Detail-Vergleich schützt andere Inhalte, nicht Bereich-3-Layout.
+    """
+    from bs4 import BeautifulSoup
+    url, ziel = w12_glance
+    dom = BeautifulSoup(http(url + '/api/pages/uebersicht/content/'), 'html.parser')
+    daten = json.loads((ziel / 'assets/daten/routinen.json').read_text(encoding='utf-8'))['daten']
+    for ident, pfad in [('ro_tab', 'routinen'), ('ro_alle', 'alle_routinen'),
+                        ('ro_meld', 'handlungsbedarf')]:
+        panel = dom.select_one('#p-' + ident)
+        table = panel.select_one('table')
+        assert int(table.find_previous_sibling(class_='kopfzahl').select_one('b').text) == len(daten[pfad])
+        assert 'fest' in table['class']
+        assert all(set(c.get('class', [])) & {'kurz', 'lang', 'leer'} for c in table.select('th, td'))
+        assert len(table.select('col')) == len(table.select('th'))
+    alle = dom.select_one('#p-ro_alle table')
+    assert [t.text for t in alle.select('th')] == [
+        'Ort', 'Name', 'Zustand', 'Takt', 'Nächster Lauf', 'Letzter Lauf',
+        'Dauer', 'Bot', 'Grund', 'Ergebnis']
+    assert 'leer' in alle.select('th')[-1]['class']
+    assert '64px' in alle.select('col')[-1]['style']
+    assert all('leer' in tr.select('td')[-1]['class'] for tr in alle.select('tbody tr'))
+    assert not dom.select('#g1 .kopfzahl')
+
+
+def test_w12_bereich4_kopfzahl_spalten_und_breiten(w12_glance):
+    """Lauf 9(b), Plan E3: „je Tabelle Kopfzahl“, feste Spalten.
+
+    Naechster Test: Bereich2-Kopfzahl; faengt keine fehlende Matrix-Kopfzahl
+    oder verlorene Rollen-Kopfzeilen. Nicht: Live-Daten/Leseeindruck.
+    Verify RED: alte Matrix hat weder Kopfzahl noch table.fest.
+    """
+    from bs4 import BeautifulSoup
+    url, ziel = w12_glance
+    dom = BeautifulSoup(http(url + '/api/pages/uebersicht/content/'), 'html.parser')
+    daten = json.loads((ziel / 'assets/daten/modelle.json').read_text(encoding='utf-8'))['daten']
+    panel = dom.select_one('#p-mo_matrix')
+    table = panel.select_one('table')
+    assert panel.select_one('.kopfzahl b'), 'Matrix: Kopfzahl fehlt'
+    assert int(panel.select_one('.kopfzahl b').text) == len(daten['matrix'])
+    assert 'fest' in table['class']
+    # Rollen stammen aus der Baustein-Option, nicht aus Entwurfs-Zahlen.
+    optionen = next(w['options'] for w in teile(config_lesen())
+                    if w.get('options', {}).get('teil') == 'mo_matrix')
+    rollen = [r['titel'] for r in optionen['rollen_satz']]
+    assert [t.get_text(' ', strip=True) for t in table.select('th')] == [
+        'Modell', 'Hersteller', 'Stärke', ' '.join(rollen), 'Details']
+    assert len(table.select('col')) == len(table.select('th'))
+    assert all(set(c.get('class', [])) & {'kurz', 'lang', 'leer'} for c in table.select('th, td'))
+    for col in table.select('col[style]'):
+        breite = float(col['style'].removeprefix('width:').removesuffix('px'))
+        assert 70 <= breite <= 230
+    assert not dom.select('#g1 .kopfzahl')
+
+
+def test_w12_bereich5_kopfzahlen_spalten_und_status(w12_glance):
+    """Lauf 9(b), E3: „läuft/Fehler als Pille“, Kopfzahl aus Fixture.
+
+    Naechster Test: E2 graph_ungeprueft prueft nur einen Status, nicht
+    Graph-Kopfzahl/Spaltenfolge/Gruppentabelle. Nicht: Live/Lesbarkeit.
+    Verify RED: Graph-Tabellen haben keine Kopfzahl/festen Spalten.
+    """
+    from bs4 import BeautifulSoup
+    url, ziel = w12_glance
+    dom = BeautifulSoup(http(url + '/api/pages/uebersicht/content/'), 'html.parser')
+    daten = json.loads((ziel / 'assets/daten/graph.json').read_text(encoding='utf-8'))['daten']
+    for ident, gesamt in [('gl_tab', len(daten['laeufe'])),
+                           ('gl_aus', len({r['stand'] for r in daten['laeufe']}))]:
+        panel = dom.select_one('#p-' + ident)
+        table = panel.select_one('table')
+        assert panel.select_one('.kopfzahl b'), ident + ': Kopfzahl fehlt'
+        assert int(panel.select_one('.kopfzahl b').text) == gesamt
+        assert 'fest' in table['class']
+        assert len(table.select('col')) == len(table.select('th'))
+        assert all(set(c.get('class', [])) & {'kurz', 'lang', 'leer'} for c in table.select('th, td'))
+    table = dom.select_one('#p-gl_tab table')
+    assert [t.text for t in table.select('th')] == [
+        'Welle', 'Ticket', 'Stand', 'Jüngster Start', 'Details', 'Beleg']
+    for zelle in table.select('tbody tr td:nth-child(3)'):
+        pill = zelle.select_one('.pill[data-z]')
+        assert pill, zelle
+        rohwert = zelle.select_one('[data-stand]')['data-stand']
+        assert rohwert in {r['stand'] for r in daten['laeufe']}
+        assert pill['data-z'] == {'laeuft': 'info', 'fehler': 'bad', 'beendet': 'ok'}.get(rohwert, 'mute')
+        assert pill['title'] == 'Original: ' + rohwert
+
+
+def test_w12_bereich2_3_bestand_und_css_scope_auf_fixture(w12_glance, tmp_path, monkeypatch):
+    """Lauf 5(b): gleiche Zellen/Links trotz Rangfolge, CSS bleibt lokal.
+
+    Nächster Test test_w12_bereich1_und_alle_details_gleich_auf_fixture schützt
+    HTML, nicht berechnete Stile oder nach Kopfname zugeordnete Spalten.
+    Absicherung: kein neuer Rotlauf beansprucht. Nicht: Live-Daten/Lesbarkeit.
+    """
+    from bs4 import BeautifulSoup
+    from playwright.sync_api import sync_playwright
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    if not browser:
+        pytest.skip('bewusst: W12 CSS-Scope-Probe braucht KS_COCKPIT_BROWSER')
+    alt = tmp_path / 'alt-vorlage'
+    shutil.copytree(VORLAGE, alt)
+    # Letzter Stand vor Lauf 5; kein Checkout und kein weiterer Worktree.
+    for rel in ('glance.yml', 'assets/cockpit.css'):
+        cp = subprocess.run(['git', 'show', 'fc29f53efc:tools/cockpit/' + rel],
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            capture_output=True, check=True, stdin=subprocess.DEVNULL, timeout=BUDGET)
+        ce.atomar(alt / rel, cp.stdout.decode('utf-8'))
+    with monkeypatch.context() as m:
+        # contextmanager.__globals__ ist contextlib, nicht der Generator.
+        # Die echte Generator-Naht setzen, sonst liefen beide Seiten neu.
+        m.setitem(glance_starten.__wrapped__.__globals__, 'VORLAGE', alt)
+        with glance_starten(tmp_path / 'alt-lauf', False) as (alt_url, alt_ziel):
+            for quelle in (w12_glance[1] / 'assets/daten').glob('*.json'):
+                ce.atomar(alt_ziel / 'assets/daten' / quelle.name, quelle.read_text(encoding='utf-8'))
+            quellen = {p.stem: json.loads(p.read_text(encoding='utf-8'))['erzeugt_um']
+                       for p in (w12_glance[1] / 'assets/daten').glob('*.json') if p.stem != 'index'}
+            def gleicher_stand():
+                content = http(alt_url + '/api/pages/uebersicht/content/')
+                panels = Seite(content).teile
+                return content if panels and all(p.get('data-erzeugt') == quellen[p['data-quelle']]
+                    for p in panels if p['data-quelle']) else None
+            basis = BeautifulSoup(warte_auf(gleicher_stand, 'Lauf-5-Basis wartet auf Fixture'), 'html.parser')
+            neu = BeautifulSoup(http(w12_glance[0] + '/api/pages/uebersicht/content/'), 'html.parser')
+            # Kontroll-Mutation der Vergleichsnaht: alt muss wirklich alt sein.
+            assert not basis.select('#p-ro_tab .kopfzahl')
+            assert neu.select('#p-ro_tab .kopfzahl')
+            for ident in IDS[1].split() + IDS[2].split():
+                a, n = basis.select_one('#p-' + ident), neu.select_one('#p-' + ident)
+                assert Counter(x['href'] for x in a.select('a[href]')) == Counter(x['href'] for x in n.select('a[href]')), ident
+                at, nt = a.select('table'), n.select('table')
+                assert len(at) == len(nt), ident
+                for ta, tn in zip(at, nt, strict=True):
+                    def zeilen(t):
+                        kopf = [h.get_text(' ', strip=True) for h in t.select('thead th')]
+                        return [dict(zip(kopf, [c.get_text(' ', strip=True) for c in r.select('td')], strict=True))
+                                for r in t.select('tbody tr')]
+                    assert zeilen(ta) == zeilen(tn), ident
+                # Vorhandene Tooltips bleiben, zusaetzliche Volltexte sind erlaubt.
+                assert not (Counter(x['title'] for x in a.select('[title]')) -
+                            Counter(x['title'] for x in n.select('[title]'))), ident
+            with sync_playwright() as pw:
+                with pw.chromium.launch(executable_path=browser, headless=True) as br:
+                    snapshots = []
+                    for label, url in [('alt', alt_url), ('neu', w12_glance[0])]:
+                        # 1600 px: bestehende W9-Leseprobe, kein Produkt-Limit.
+                        page = br.new_page(viewport={'width': 1600, 'height': 1000})
+                        # Gleiche Date-Uhr fuer Alters-Texte beider Renderings;
+                        # sonst kann ein Minutenwechsel Spaltenbreiten aendern.
+                        page.clock.set_fixed_time(datetime.fromisoformat(quellen['system']))
+                        page.goto(url + '/uebersicht', wait_until='networkidle', timeout=BUDGET * 1000)
+                        page.wait_for_selector('#g3', timeout=BUDGET * 1000)
+                        page.eval_on_selector_all('details.ber', 'ns=>ns.forEach(n=>n.open=true)')
+                        snapshots.append(page.locator('details.ber:not(#g2):not(#g3):not(#g4):not(#g5):not(#g6):not(#g7):not(#g8):not(#g9):not(#g10):not(#g11):not(#g12) .panel, details.ber:not(#g2):not(#g3):not(#g4):not(#g5):not(#g6):not(#g7):not(#g8):not(#g9):not(#g10):not(#g11):not(#g12) .panel *').evaluate_all(
+                            'ns=>ns.map(n=>{const s=getComputedStyle(n);return Object.fromEntries([...s].map(k=>[k,s.getPropertyValue(k)]))})'))
+                        for bereich in (2, 3):
+                            page.locator('#g' + str(bereich)).screenshot(path=str(tmp_path / f'bereich_{bereich:02d}_{label}.png'))
+                        if label == 'neu':
+                            assert page.locator('#g2 table').evaluate('n=>getComputedStyle(n).tableLayout') == 'fixed'
+                            assert page.locator('#g3 #p-ro_alle table').evaluate('n=>getComputedStyle(n).tableLayout') == 'fixed'
+                        page.close()
+                    # V7: spaetere E3-Etappen nicht als Regression werten.
+                    # Lauf15-Parameter schuetzt 1..11 gegen 4b1c43b1ed;
+                    # historische g12-Scope-Erwartung wird dadurch ersetzt.
+                    assert snapshots[0] == snapshots[1], 'Ausserhalb Bereich 2..7: berechnete Stile veraendert'
+
+
+def test_w12_bereich4_5_bestand_und_css_scope_auf_fixture(w12_glance, tmp_path, monkeypatch):
+    """Lauf 9(a/b): Inhalte erhalten, Stile nur in 4/5 veraendern.
+
+    Naechster Test: Bereich2_3_bestand hat eine aeltere Basis und schuetzt
+    die damals gebauten Bereiche nicht. Faengt nicht Live-Daten/Lesbarkeit.
+    Absicherung auf demselben Fixture; Rotlaeufe der Kopfzahl-Tests separat.
+    """
+    from bs4 import BeautifulSoup
+    from playwright.sync_api import sync_playwright
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    if not browser:
+        pytest.skip('bewusst: W12 Lauf-9-Scope-Probe braucht KS_COCKPIT_BROWSER')
+    alt = tmp_path / 'alt-vorlage'
+    shutil.copytree(VORLAGE, alt)
+    for rel in ('glance.yml', 'assets/cockpit.css'):
+        cp = subprocess.run(['git', 'show', '219a711a64:tools/cockpit/' + rel],
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            capture_output=True, check=True, stdin=subprocess.DEVNULL, timeout=BUDGET)
+        ce.atomar(alt / rel, cp.stdout.decode('utf-8'))
+    with monkeypatch.context() as m:
+        m.setitem(glance_starten.__wrapped__.__globals__, 'VORLAGE', alt)
+        with glance_starten(tmp_path / 'alt-lauf', False) as (alt_url, alt_ziel):
+            for quelle in (w12_glance[1] / 'assets/daten').glob('*.json'):
+                ce.atomar(alt_ziel / 'assets/daten' / quelle.name, quelle.read_text(encoding='utf-8'))
+            quellen = {p.stem: json.loads(p.read_text(encoding='utf-8'))['erzeugt_um']
+                       for p in (w12_glance[1] / 'assets/daten').glob('*.json') if p.stem != 'index'}
+            def gleicher_stand():
+                content = http(alt_url + '/api/pages/uebersicht/content/')
+                panels = Seite(content).teile
+                return content if panels and all(p.get('data-erzeugt') == quellen[p['data-quelle']]
+                    for p in panels if p['data-quelle']) else None
+            basis = BeautifulSoup(warte_auf(gleicher_stand, 'Lauf-9-Basis wartet auf Fixture'), 'html.parser')
+            neu = BeautifulSoup(http(w12_glance[0] + '/api/pages/uebersicht/content/'), 'html.parser')
+            assert not basis.select('#p-mo_matrix .kopfzahl')
+            assert neu.select('#p-mo_matrix .kopfzahl')
+            for ident in IDS[3].split() + IDS[4].split():
+                a, n = basis.select_one('#p-' + ident), neu.select_one('#p-' + ident)
+                assert Counter(x['href'] for x in a.select('a[href]')) == Counter(x['href'] for x in n.select('a[href]')), ident
+                at, nt = a.select('table'), n.select('table')
+                assert len(at) == len(nt), ident
+                for ta, tn in zip(at, nt, strict=True):
+                    def zeilen(t):
+                        kopf = [h.get_text(' ', strip=True) for h in t.select('thead th')]
+                        return [dict(zip(kopf, [c.get('title', c.get_text(' ', strip=True))
+                                               for c in r.select('td')], strict=True))
+                                for r in t.select('tbody tr')]
+                    assert zeilen(ta) == zeilen(tn), ident
+                assert not (Counter(x['title'] for x in a.select('[title]')) -
+                            Counter(x['title'] for x in n.select('[title]'))), ident
+            with sync_playwright() as pw:
+                with pw.chromium.launch(executable_path=browser, headless=True) as br:
+                    snapshots = []
+                    for label, url in [('alt', alt_url), ('neu', w12_glance[0])]:
+                        # 1600 px: bestehende W9-Leseprobe, kein Produkt-Limit.
+                        page = br.new_page(viewport={'width': 1600, 'height': 1000})
+                        page.clock.set_fixed_time(datetime.fromisoformat(quellen['system']))
+                        page.goto(url + '/uebersicht', wait_until='networkidle', timeout=BUDGET * 1000)
+                        page.wait_for_selector('#g5', timeout=BUDGET * 1000)
+                        page.eval_on_selector_all('details.ber', 'ns=>ns.forEach(n=>n.open=true)')
+                        snapshots.append(# V7 E4: Bereiche2/3 sind nun absichtlich geändert; der zusätzliche
+                        # 3f0930f881-Parameter unten schützt den aktuellen E4-Scope.
+                        page.locator('details.ber:not(#g2):not(#g3):not(#g4):not(#g5):not(#g6):not(#g7):not(#g8):not(#g9):not(#g10):not(#g11):not(#g12) .panel, details.ber:not(#g2):not(#g3):not(#g4):not(#g5):not(#g6):not(#g7):not(#g8):not(#g9):not(#g10):not(#g11):not(#g12) .panel *').evaluate_all(
+                            'ns=>ns.map(n=>{const s=getComputedStyle(n);return {__node:n.closest(".panel").id+" "+n.tagName+" "+n.className,...Object.fromEntries([...s].map(k=>[k,s.getPropertyValue(k)]))}})'))
+                        ce.json_schreiben(tmp_path / f'snapshot_{label}.json', snapshots[-1])
+                        for bereich in (4, 5):
+                            page.locator('#g' + str(bereich)).screenshot(path=str(tmp_path / f'bereich_{bereich:02d}_{label}.png'))
+                        if label == 'neu':
+                            for ident in ('mo_matrix', 'gl_tab'):
+                                assert page.locator('#p-' + ident + ' table').evaluate('n=>getComputedStyle(n).tableLayout') == 'fixed'
+                            # Bestehender JS-Verbraucher verteilungen() ersetzt
+                            # die Ausgangstabelle durch Balken, kein Weglassen.
+                            assert page.locator('#p-gl_aus .verteilung .balken').count() == len(basis.select('#p-gl_aus tbody tr'))
+                            # Lauf 10: nicht CSS-Deklarationen als Ziel festschreiben,
+                            # sondern das gerenderte 2:1-Raster ohne Leerflaechen.
+                            _w12_bereich4_5_raster_pruefen(page)
+                        page.close()
+                    unterschiede = [(i, k, a[k], n[k]) for i, (a, n) in
+                        enumerate(zip(snapshots[0], snapshots[1], strict=True))
+                        for k in a if a[k] != n[k]]
+                    # V7: neue 6/7- und 8/9-Stile haben eigene Scope-Tests;
+                    # Lauf12 schuetzt auch gebaute 4/5 gegen 51c0fad89f.
+                    assert not unterschiede, ('Ausserhalb Bereich 4..7: berechnete Stile veraendert', unterschiede)
+
+
+def _w12_bereich4_5_raster_pruefen(page):
+    # Zuschnitt Lauf 10: relative Geometrie, 2:1 mit +/-10 %, Luecke <5 %.
+    # Keine Entwurfs-Pixelwerte: die aktuelle Rasterbreite ist der Massstab.
+    for bereich, links, rechts in [(4, 'mo_matrix', 'mo_prog'),
+                                    (4, 'mo_konto', 'mo_kz'),
+                                    (5, 'gl_tab', 'gl_aus')]:
+        masse = page.locator('#g' + str(bereich) + '>.grid').evaluate('''(grid, ids) => {
+            const box = n => {const r=n.getBoundingClientRect();
+                return {x:r.x, y:r.y, width:r.width, right:r.right};};
+            const a=grid.querySelector('#p-'+ids[0]).closest('.ks-widget');
+            const b=grid.querySelector('#p-'+ids[1]).closest('.ks-widget');
+            return {grid:box(grid), a:box(a), b:box(b),
+                gap:parseFloat(getComputedStyle(a.parentElement).columnGap)};
+        }''', [links, rechts])
+        a, b, grid = masse['a'], masse['b'], masse['grid']
+        assert a['width'] > 0 and b['width'] > 0, (links, rechts, masse)
+        # 1 CSS-Pixel fuer Subpixel-Rundung, kein Produkt-Limit.
+        assert abs(a['y'] - b['y']) <= 1, (links, rechts, 'nicht nebeneinander', masse)
+        assert a['right'] <= b['x'] + 1, (links, rechts, 'ueberlappen', masse)
+        assert 2 * .9 <= a['width'] / b['width'] <= 2 * 1.1, (links, rechts, masse)
+        assert abs(a['x'] - grid['x']) / grid['width'] < .05, masse
+        assert abs(b['right'] - grid['right']) / grid['width'] < .05, masse
+        assert abs(grid['width'] - a['width'] - b['width'] - masse['gap']) / grid['width'] < .05, masse
+    # Auch alle uebrigen Reihen pruefen: ein einzelnes schmales Konto oder
+    # eine verrutschte Kachel darf nicht neben sich eine halbe Reihe lassen.
+    for bereich in (4, 5):
+        reihen = page.locator('#g' + str(bereich) + '>.grid').evaluate('''grid => {
+            const rect=n=>n.getBoundingClientRect();
+            const g=rect(grid), rows=[];
+            for(const n of grid.querySelectorAll('.ks-widget')) {
+                const r=rect(n);
+                let row=rows.find(row=>Math.abs(row.top-r.top)<=1);
+                if(!row){row={top:r.top, widths:[], left:r.left, right:r.right};rows.push(row);}
+                row.widths.push(r.width);row.left=Math.min(row.left,r.left);row.right=Math.max(row.right,r.right);
+                row.gap=parseFloat(getComputedStyle(n.parentElement).columnGap);
+            }
+            return rows.map(row=>({...row, gridWidth:g.width, gridLeft:g.left, gridRight:g.right}));
+        }''')
+        assert reihen, bereich
+        for row in reihen:
+            belegt = sum(row['widths']) + (len(row['widths']) - 1) * row['gap']
+            assert abs(belegt - row['gridWidth']) / row['gridWidth'] < .05, (bereich, row)
+            assert abs(row['left'] - row['gridLeft']) / row['gridWidth'] < .05, (bereich, row)
+            assert abs(row['right'] - row['gridRight']) / row['gridWidth'] < .05, (bereich, row)
+
+
+def test_w12_bereich4_5_raster_ohne_leerflaechen_browser(w12_glance):
+    """Faengt deaktivierte Paar-Unterraster und unvollstaendige Konto-Reihen.
+
+    Naechster Bestand: test_w12_bereich4_5_bestand_und_css_scope_auf_fixture
+    pruefte nur CSS-Spannen und konnte trotz Leerflaechen gruen bleiben.
+    Faengt nicht: Lesbarkeit als Eindruck, Live-Daten oder andere Viewports.
+    Rückverfolgung: tests/test_cockpit_seite.py::test_w12_bereich4_5_raster_ohne_leerflaechen_browser | Zuschnitt Lauf 10, Test | „die Paare stehen nebeneinander (gleiche Oberkante, Breitenverhältnis etwa 2:1, Toleranz ±10 %)“.
+    """
+    from playwright.sync_api import sync_playwright
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    assert browser, 'Lauf 10 verlangt den echten Browser, kein Ueberspringen'
+    with sync_playwright() as pw:
+        with pw.chromium.launch(executable_path=browser, headless=True) as br:
+            # 1600 px: ausdrueckliche Lauf-10-Vorgabe; kein Produkt-Limit.
+            page = br.new_page(viewport={'width': 1600, 'height': 1000})
+            page.goto(w12_glance[0] + '/uebersicht', wait_until='networkidle', timeout=BUDGET * 1000)
+            page.wait_for_selector('#g5', timeout=BUDGET * 1000)
+            page.eval_on_selector_all('details.ber', 'ns=>ns.forEach(n=>n.open=true)')
+            _w12_bereich4_5_raster_pruefen(page)
+
+
+def test_w12_herz_fehlender_status_ohne_leeren_original_tooltip(w12_glance):
+    """Lauf23(a): 'wenn ja, an der Seite beheben (kein leerer Tooltip)'.
+
+    Nächster: test_w12_e4_herz_wort_original_und_drei_quellbloecke prüft
+    benannte Statuswerte, nicht den alten Fixture-Stand ohne dauer.status.
+    Fängt leeren Original:-Tooltip im echten Template; nicht Live-Daten.
+    Verify RED auf 99245c7d7a: output hat title='Original: '.
+    """
+    from bs4 import BeautifulSoup
+    url, ziel = w12_glance
+    pfad = ziel / 'assets/daten/herzschlag.json'
+    original = pfad.read_text(encoding='utf-8')
+    huelle = json.loads(original)
+    huelle['daten']['dauer'].pop('status', None)
+    huelle['erzeugt_um'] = datetime.now(timezone.utc).isoformat()
+    try:
+        ce.json_schreiben(pfad, huelle)
+        def ohne_status():
+            dom = BeautifulSoup(http(url + '/api/pages/uebersicht/content/'), 'html.parser')
+            p = dom.select_one('#p-ro_herz')
+            return p if p and p.get('data-erzeugt') == huelle['erzeugt_um'] else None
+        panel = warte_auf(ohne_status, 'Herz-Fixture ohne Status fehlt')
+        output = panel.select_one('[data-herz-status]')
+        assert output is not None
+        assert not output.has_attr('title'), str(output)
+        assert not output.get_text(strip=True), 'kein erfundener Status'
+    finally:
+        ce.atomar(pfad, original)
+
+
+def w12_e19_referenz_css(css):
+    """Lauf27/V7: historische Referenz auf den unveraenderten E19-Vertrag bringen.
+
+    S16 in test_cockpit_modell_hinweise verlangt dieselben Balkenmasse wie
+    te_ci; der W12-Zusatzrahmen verletzte das. Nur diese eine fehlerhafte
+    Regel entfernen, keine Stil-Eigenschaft aus dem Vollvergleich nehmen.
+    """
+    regel = 'body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12,#dgrid) .mh-zeile{border-bottom:1px solid var(--zeile)}'
+    assert css.count(regel) == 1, 'historische Referenzregel muss exakt belegt sein'
+    return css.replace(regel, '')
+
+
+def test_w12_bereich6_7_bestand_und_css_scope_auf_fixture(ke_browser, glance, tmp_path, monkeypatch):
+    """Lauf23: Inhalte/Links 6/7 behalten, Referenz 99245c7d7a.
+
+    V7: 99245c7d7a korrigiert Stand-Tooltips/Fakten-Reihenfolge (Lauf22),
+    3f0930f881/fa103ac091 bauen Dashboard/E4. f60bece642 enthielt das noch
+    nicht: sein Stil-Snapshot verglich in gl_zahlen am Index449 einen
+    versteckten kopfsatz-SPAN mit dem nun vorgezogenen facts-DIV.
+    Neuer Referenzstand, gleicher vollständiger Stil-/Link-/Inhaltsschutz;
+    auch die jetzt bereits vorhandene Kopfzahl wird ausdrücklich geprüft.
+
+    V7: 8/9 sind jetzt ein ausdruecklicher E3-Bau, keine Regression; der
+    eigene neue Scope-Test schuetzt dafuer auch 6/7 vollstaendig.
+
+    Naechster Bestand test_w12_bereich4_5_bestand_und_css_scope_auf_fixture
+    nutzt eine aeltere Basis; dieser schuetzt auch gebaute Bereiche 2..5.
+    Faengt nicht: Live-Daten, Leseeindruck oder E7-Gesamtabnahme.
+    """
+    from bs4 import BeautifulSoup
+    page_neu, _ = ke_browser
+    alt = tmp_path / 'alt-vorlage'
+    shutil.copytree(VORLAGE, alt)
+    for rel in ('glance.yml', 'assets/cockpit.css', 'assets/cockpit.js'):
+        cp = subprocess.run(['git', 'show', '99245c7d7a:tools/cockpit/' + rel],
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            capture_output=True, check=True, stdin=subprocess.DEVNULL, timeout=BUDGET)
+        referenz = cp.stdout.decode('utf-8')
+        # V7 Lauf27: E19-Balkenvertrag auch fuer diese historische Referenz.
+        if rel == 'assets/cockpit.css':
+            referenz = w12_e19_referenz_css(referenz)
+        ce.atomar(alt / rel, referenz)
+    with monkeypatch.context() as m:
+        m.setitem(glance_starten.__wrapped__.__globals__, 'VORLAGE', alt)
+        with glance_starten(tmp_path / 'alt-lauf', False) as (alt_url, alt_ziel):
+            for quelle in (glance[1] / 'assets/daten').glob('*.json'):
+                ce.atomar(alt_ziel / 'assets/daten' / quelle.name, quelle.read_text(encoding='utf-8'))
+            quellen = {p.stem: json.loads(p.read_text(encoding='utf-8'))['erzeugt_um']
+                       for p in (glance[1] / 'assets/daten').glob('*.json') if p.stem != 'index'}
+            def gleicher_stand():
+                content = http(alt_url + '/api/pages/uebersicht/content/')
+                panels = Seite(content).teile
+                return content if panels and all(p.get('data-erzeugt') == quellen[p['data-quelle']]
+                    for p in panels if p['data-quelle']) else None
+            basis = BeautifulSoup(warte_auf(gleicher_stand, 'Lauf-11-Basis wartet auf Fixture'), 'html.parser')
+            neu = BeautifulSoup(http(glance[0] + '/api/pages/uebersicht/content/'), 'html.parser')
+            w12_e5_bestand_ohne_zusatzlinks(neu)
+            assert basis.select('#p-te_quar .kopfzahl'), 'Referenz enthält E3-Kopfzahl'
+            assert neu.select('#p-te_quar .kopfzahl')
+            for ident in IDS[5].split() + IDS[6].split():
+                a, n = basis.select_one('#p-' + ident), neu.select_one('#p-' + ident)
+                assert Counter(x['href'] for x in a.select('a[href]')) == Counter(x['href'] for x in n.select('a[href]')), ident
+                assert len(a.select('table')) == len(n.select('table')), ident
+                if ident.startswith('ke_'):
+                    def werte(p):
+                        return [' '.join(x.get_text(' ', strip=True).replace(': ', ' ', 1).split())
+                                for x in p.select('.ks-lf-werte>li')]
+                    assert werte(a) == werte(n), ident
+                else:
+                    assert [x.get_text(' ', strip=True) for x in a.select('.top5')] == [
+                        x.get_text(' ', strip=True) for x in n.select('.top5')], ident
+                assert not (Counter(x['title'] for x in a.select('[title]')) -
+                            Counter(x['title'] for x in n.select('[title]'))), ident
+            # Die Fixture besitzt bereits den Sync-Playwright-Kontext.
+            # Keinen zweiten Eventloop ineinander starten; eigenen Page-Griff
+            # am vorhandenen Browser nutzen, nicht den Fixture-Browser schliessen.
+            br = page_neu.context.browser
+            snapshots = []
+            for label, url in [('alt', alt_url), ('neu', glance[0])]:
+                page = br.new_page(viewport={'width': 1600, 'height': 1000})
+                try:
+                    page.clock.set_fixed_time(datetime.fromisoformat(quellen['system']))
+                    page.goto(url + '/uebersicht', wait_until='networkidle', timeout=BUDGET * 1000)
+                    page.wait_for_selector('#g7', timeout=BUDGET * 1000)
+                    page.eval_on_selector_all('details.ber', 'ns=>ns.forEach(n=>n.open=true)')
+                    w12_e5_browser_ohne_zusatzlinks(page)
+                    # Lauf23: Referenz enthält E3/E4, daher kein historischer
+                    # Ausschluss anderer Bereiche mehr nötig.
+                    snapshots.append(page.locator('details.ber:not(#g6):not(#g7) .panel, details.ber:not(#g6):not(#g7) .panel *').evaluate_all(
+                        'ns=>ns.map(n=>{const s=getComputedStyle(n);return Object.fromEntries([...s].map(k=>[k,s.getPropertyValue(k)]))})'))
+                    for bereich in (6, 7):
+                        page.locator('#g' + str(bereich)).screenshot(path=str(tmp_path / f'bereich_{bereich:02d}_{label}.png'))
+                finally:
+                    page.close()
+            unterschiede = [(i, k, a[k], n[k]) for i, (a, n) in
+                enumerate(zip(snapshots[0], snapshots[1], strict=True))
+                for k in a if a[k] != n[k]]
+            assert not unterschiede, ('Ausserhalb 6..9 berechnete Stile veraendert', unterschiede)
+            # Lauf12: eigener 8/9-Scope-Test schuetzt nun auch 6/7;
+            # alle anderen bisherigen Inhaltszusicherungen bleiben bestehen.
+            # Lauf13: 10/11 jetzt eigener f470e2bb26-Vergleich (8/9-Scope-Parameter).
+            # V7 Lauf15: g12 wird nun gegen 4b1c43b1ed verglichen;
+            # dessen neuer Scope-Parameter schuetzt alle Bereiche 1..11.
+            # V7 E4: aktueller vollständiger Scope-Schutz gegen 3f0930f881
+            # im parametrisierten Bestandstest; historische Bereiche2..4 geändert.
+            for bereich in (1, 5):
+                a = basis.select(f'.panel[data-area="{bereich}"]')
+                n = neu.select(f'.panel[data-area="{bereich}"]')
+                assert a and n, bereich
+                assert list(map(str, a)) == list(map(str, n)), bereich
+            assert page_neu.locator('#g7').count() == 1
+
+
+def test_w12_bereich6_kopfzahlen_und_bestand(w12_glance):
+    """Lauf 11: fehlende Gruppen-Kopfzahlen/Stand im Kopf der Test-Kacheln.
+
+    Naechster Bestand: test_te_mut_gesund_zeigt_kopf_tabelle_je_ziel_text_fuer_text_und_ist_nicht_rot
+    schuetzt Details, nicht die Quarantaene-Gruppen oder den Uebersichtskopf.
+    Faengt nicht: Live-Daten oder Leseeindruck.
+    """
+    from bs4 import BeautifulSoup
+    url, ziel = w12_glance
+    dom = BeautifulSoup(http(url + '/api/pages/uebersicht/content/'), 'html.parser')
+    daten = json.loads((ziel / 'assets/daten/tests_quarantaene.json').read_text(encoding='utf-8'))['daten']
+    for ident in IDS[5].split():
+        panel = dom.select_one('#p-' + ident)
+        assert panel.select_one('.ph .kopfstand'), ident + ': Stand fehlt im Kopf'
+        assert panel.select_one('.ph .ks-alter')
+    panel = dom.select_one('#p-te_quar')
+    assert [int(n.text) for n in panel.select('.kopfzahl b')] == [
+        len(daten['datei_zeilen']), len(daten['test_zeilen'])]
+    # Der Entwurf hat hier Listen, keine zusaetzlich erfundenen Tabellen.
+    assert not panel.select('table')
+    assert not dom.select('#g1 .kopfzahl')
+
+
+def test_w12_bereich7_label_wert_original_und_merge_zeile(ke_browser):
+    """Lauf 11: Label/Wert getrennt; Je Lauf gerechnet bleibt voll erhalten.
+
+    Naechster Bestand test_ke_hauptzahlen_kurz_und_nicht_doppelt schuetzt
+    Zahlen, nicht Label-Spannen/Original-Tooltips. Nicht: Live/Lesbarkeit.
+    """
+    page, h = ke_browser
+    for ident in KE_IDS:
+        k = h['daten']['kacheln'][ident]
+        panel = page.locator('#p-' + ident)
+        assert panel.locator('.ks-lf-text').get_attribute('title') == k['text']
+        rows = panel.locator('.ks-lf-werte>li')
+        assert rows.count() == len(k['zeilen'])
+        for row, quelle in zip(rows.all(), k['zeilen'], strict=True):
+            assert row.locator('.lw-l').inner_text() == quelle['name']
+            assert row.locator('b').inner_text() == str(quelle['wert'])
+            assert row.get_attribute('title') == quelle['name'] + ': ' + str(quelle['wert'])
+    assert 'Je Lauf gerechnet' in page.locator('#p-ke_merge .ks-lf-werte').inner_text()
+    # Der angepasste Konsument muss echte DOM-Manipulationen weiter melden,
+    # statt den Tooltip oder die Quelle selbst als Ist-Wert zu lesen.
+    from tools.cockpit.pruefen_e15 import langfuse_zahlen_vergleich
+    assert all(v['ok'] for v in langfuse_zahlen_vergleich(page, h).values())
+    for selector in ('.lw-l', 'b'):
+        zelle = page.locator('#p-ke_merge .ks-lf-werte>li').first.locator(selector)
+        original = zelle.text_content()
+        try:
+            zelle.evaluate('(n)=>n.textContent="verfaelscht"')
+            assert not langfuse_zahlen_vergleich(page, h)['ke_merge']['ok']
+        finally:
+            zelle.evaluate('(n,t)=>n.textContent=t', original)
+    assert langfuse_zahlen_vergleich(page, h)['ke_merge']['ok']
+
+
+@pytest.mark.parametrize('punkte', [
+    [{'tag': '2026-12-10', 'wert': 2.5}, {'tag': '2026-12-11', 'wert': 3.0}, {'tag': '2026-12-13', 'wert': 7.25}],
+    [{'tag': '2026-12-10', 'wert': 0.0}],
+])
+def test_w12_bereich7_verlauf_aus_fixture_ohne_nulltage(w12_glance, punkte):
+    """Lauf 11: rohe Punkteliste statt Linie, erfundene Lueckentage/Nullen.
+
+    Naechster Bestand test_w12_reihe_leer_kein_erfundener_nullwert prueft
+    nur leere Reihen, nicht gezeichnete Originalpunkte oder Einpunkt/Null.
+    Faengt nicht: echte Quellantworten oder optische Abnahme.
+    """
+    from bs4 import BeautifulSoup
+    with w12_reihenstand(w12_glance, dict(fehler='', punkte=punkte)) as (content, _):
+        dom = BeautifulSoup(content, 'html.parser')
+        for ident in ('ke_woche', 'ke_merge'):
+            verlauf = dom.select_one('#p-' + ident + ' .ks-verlauf.verlauf')
+            assert verlauf, ident + ': gezeichneter Verlauf fehlt'
+            svg = verlauf.select_one('svg')
+            assert svg and svg.get('role') == 'img'
+            circles = svg.select('circle[data-tag][data-wert]')
+            assert [(n['data-tag'], float(n['data-wert'])) for n in circles] == [
+                (p['tag'], p['wert']) for p in punkte]
+            assert all(p['tag'] in n.select_one('title').text and
+                       float(n.select_one('title').text.split(': ', 1)[1]) == p['wert']
+                       for n, p in zip(circles, punkte, strict=True))
+            coords = [tuple(map(float, s.split(','))) for s in svg.select_one('polyline')['points'].split()]
+            assert len(coords) == len(punkte)
+            assert all(0 <= x <= 300 and 0 <= y <= 56 for x, y in coords)
+            if len(punkte) > 1:
+                assert coords[0][0] < coords[-1][0]
+                assert coords[0][1] > coords[-1][1]
+                # Datumsabstaende, nicht gleiche Luecken zwischen Beobachtungen.
+                tage = [datetime.fromisoformat(p['tag']) for p in punkte]
+                spanne = (tage[-1] - tage[0]).days
+                for (x, _), tag in zip(coords, tage, strict=True):
+                    assert abs((x - coords[0][0]) / (coords[-1][0] - coords[0][0]) -
+                               (tag - tage[0]).days / spanne) < .001  # SVG-Rundung auf 2 Dezimalstellen.
+            assert 'nan' not in str(svg).lower() and 'inf' not in str(svg).lower()
+            achse = verlauf.select_one('.achse').get_text(' ', strip=True)
+            assert '14 Tage' in achse
+            assert all(datetime.fromisoformat(p['tag']).strftime('%d.%m.') in achse
+                       for p in (punkte[0], punkte[-1]))
+            assert not verlauf.select('.ks-verlauf-punkte')
+
+
+def test_w12_bereich6_7_raster_ohne_leerflaechen_browser(ke_browser, tmp_path):
+    """Lauf 11: Tests 4+4+4, Kosten 4+4+4 / Merge+Runden 6+6.
+
+    Naechster Bestand test_w12_bereich4_5_raster_ohne_leerflaechen_browser
+    sieht keine Kachel in 6/7. Faengt nicht: Leseeindruck/andere Viewports.
+    """
+    page, _ = ke_browser
+    page.set_viewport_size({'width': 1600, 'height': 1000})
+    page.eval_on_selector_all('details.ber', 'ns=>ns.forEach(n=>n.open=true)')
+    for bereich, gruppen in [(6, [('te_quar', 'te_ci', 'te_mut')]),
+                              (7, [('ke_woche', 'ke_modelle', 'ke_nein'), ('ke_merge', 'ke_runden')])]:
+        for ids in gruppen:
+            masse = page.locator('#g' + str(bereich) + '>.grid').evaluate('''(grid, ids)=>{
+                const box=n=>{const r=n.getBoundingClientRect();return {x:r.x,y:r.y,right:r.right,width:r.width};};
+                return {grid:box(grid),gap:parseFloat(getComputedStyle(grid).columnGap),
+                    cards:ids.map(id=>box(grid.querySelector('#p-'+id).closest('.ks-widget')))};
+            }''', list(ids))
+            cards, grid = masse['cards'], masse['grid']
+            # Lauf-10-Geometrievertrag: 1px Rundung, relative Luecke <5%,
+            # gleich breite Spannen +/-10%; keine Entwurfs-Pixelwerte.
+            assert max(c['y'] for c in cards) - min(c['y'] for c in cards) <= 1, (ids, masse)
+            assert max(c['width'] for c in cards) / min(c['width'] for c in cards) <= 1.1, masse
+            assert all(a['right'] <= b['x'] + 1 for a, b in zip(cards, cards[1:])), masse
+            belegt = sum(c['width'] for c in cards) + (len(cards) - 1) * masse['gap']
+            assert abs(belegt - grid['width']) / grid['width'] < .05, masse
+            assert abs(cards[0]['x'] - grid['x']) / grid['width'] < .05, masse
+            assert abs(cards[-1]['right'] - grid['right']) / grid['width'] < .05, masse
+        page.locator('#g' + str(bereich)).screenshot(path=str(tmp_path / f'bereich_{bereich:02d}_neu.png'))
+    # Volltexte trotz einzeiliger Gestaltung: jede gekuerzte Textzelle hat
+    # ihren Originalwert; keine sichtbare Ellipse ohne Zugriff auf Volltext.
+    assert page.locator('#g6 .karte-text, #g6 .karte-meta, #g7 .ks-lf-werte>li').evaluate_all(
+        'ns=>ns.every(n=>n.title || n.querySelector("[title]"))')
+
+
+@pytest.fixture
+def w12_system_dienste(ke_browser, glance):
+    """Eingefrorene up/down-Jobs: echte Template- und Pruefer-Konsumenten."""
+    page, _ = ke_browser
+    pfad = glance[1] / 'assets/daten/system.json'
+    original = pfad.read_text(encoding='utf-8')
+    huelle = json.loads(original)
+    zeit = datetime.now(timezone.utc).isoformat()
+    huelle['erzeugt_um'] = zeit
+    huelle['daten']['prometheus_jobs'] = [
+        dict(job='Fixture-' + lage, lage=lage, intervall='15s', scrape_s=.125, info='Fixture')
+        for lage in ('up', 'down')]
+    from bs4 import BeautifulSoup
+    def stand():
+        dom = BeautifulSoup(http(glance[0] + '/api/pages/uebersicht/content/'), 'html.parser')
+        return dom.select_one('#p-sy_dienste').get('data-erzeugt')
+    try:
+        ce.json_schreiben(pfad, huelle)
+        warte_auf(lambda: stand() == zeit, 'System-Fixture fehlt')
+        page.reload(wait_until='networkidle')
+        page.wait_for_selector('#p-sy_dienste[data-erzeugt="' + zeit + '"]', state='attached')
+        yield huelle
+    finally:
+        ce.atomar(pfad, original)
+        warte_auf(lambda: stand() != zeit, 'System-Fixture nicht zurueckgebaut')
+
+
+def test_w12_bereich8_tabellen_kopfzahlen_spalten_und_pillen(ke_browser, glance, w12_system_dienste):
+    """Lauf 12: fehlende Kopfzahlen/Fixspalten und Lage ohne Farbpunkt.
+
+    Naechster Bestand test_w12_bereich7_label_wert_original_und_merge_zeile
+    sieht keine Systemtabelle. Faengt Fixture-Struktur, nicht Live/Lesbarkeit.
+    Rueckverfolgung: Plan E3 | „Kopfzahl „zeilen gesamt N“ über jeder Tabelle der Bereiche 2 bis 12“.
+    """
+    page, _ = ke_browser
+    page.locator('#g8').evaluate('n=>n.open=true')
+    daten = json.loads((glance[1] / 'assets/daten/system.json').read_text(encoding='utf-8'))['daten']
+    table = page.locator('#p-sy_dienste table').first
+    assert table.locator('thead th').all_text_contents() == ['Dienst', 'Lage', 'Info']
+    assert page.locator('#p-sy_dienste .kopfzahl b').first.inner_text() == str(len(daten['dienste']))
+    for ident in IDS[7].split():
+        for table in page.locator('#p-' + ident + ' table').all():
+            assert 'fest' in table.get_attribute('class')
+            assert table.evaluate('n=>n.previousElementSibling.classList.contains("kopfzahl")')
+            assert table.locator('col').count() == table.locator('th').count()
+            assert table.locator('th,td').evaluate_all('ns=>ns.every(n=>n.matches(".kurz,.lang,.leer"))')
+    # Die alten Header-Tooltips sind Teil von A3, nicht durch lesbare
+    # Beschriftungen ersetzen; CPU-Tabellen hatten bereits Gruppe/Wert.
+    assert page.locator('#p-sy_kenn table th').all_text_contents() == ['Laufwerk', 'Frei in GB']
+    assert page.locator('#p-sy_kenn table th').evaluate_all('ns=>ns.map(n=>n.title)') == ['laufwerk', 'frei_gb']
+    assert page.locator('#p-sy_dienste table').nth(1).locator('th').evaluate_all('ns=>ns.map(n=>n.title)') == list(w12_system_dienste['daten']['prometheus_jobs'][0])
+    assert page.locator('#p-sy_top5 table th').evaluate_all('ns=>ns.map(n=>n.title)') == ['Gruppe', 'Wert']
+    # Keine schein-gruene leere Pillen-Schleife: jede Dienst-Zeile hat Lage.
+    assert page.locator('#p-sy_dienste table').first.locator('tbody .pill[data-z]').count() == len(daten['dienste'])
+    for pill in page.locator('#p-sy_dienste tbody .pill').all():
+        assert pill.get_attribute('data-z') in ('ok', 'bad')
+        assert pill.get_attribute('title').startswith('Original: ')
+        assert pill.inner_text() in ('oben', 'unten')
+    # E2 betrifft nun auch die als Template-Tabelle gebauten Prometheus-Jobs.
+    # Der unabhaengige bestehende Seiten-Pruefer muss denselben DOM-Vertrag
+    # lesen; nicht seine alte Rohwert-Erwartung stillschweigend stehenlassen.
+    from tools.cockpit.pruefen_e15 import w8_g1_zeilen_soll
+    widget = next(w for w in teile(config_lesen()) if w['options']['teil'] == 'sy_dienste')
+    soll, _ = w8_g1_zeilen_soll(widget, {'system': w12_system_dienste})
+    ist = [[' '.join(c.inner_text().split()) for c in r.locator('td').all()]
+           for r in page.locator('#p-sy_dienste tbody tr').all()]
+    assert ist == soll
+    assert not page.locator('#g1 .kopfzahl').count()
+
+
+def test_w12_bereich9_kopfzahlen_spaltenfolge_und_breiten(ke_browser, glance):
+    """Lauf 12: Details muss vor Ausloeser/Huelle/Zweck, keine freie Tabelle.
+
+    Naechster Bestand test_w12_bereich5_kopfzahlen_spalten_und_status
+    schuetzt nur Graph. Faengt nicht Live-Daten oder E4 duenne Kennzahlen.
+    Rueckverfolgung: Plan E3 | „Spaltenreihenfolge, feste Spalten (Breite aus Inhalt, `breite()` in `umbau3.py`: min 70, max 230 px)“.
+    """
+    page, _ = ke_browser
+    page.locator('#g9').evaluate('n=>n.open=true')
+    daten = json.loads((glance[1] / 'assets/daten/hooks_skripte.json').read_text(encoding='utf-8'))['daten']
+    assert page.locator('#p-ho_tab th').all_text_contents() == ['Ereignis', 'Details', 'Auslöser', 'Hülle', 'Zweck']
+    for ident, gesamt in [('ho_tab', len(daten['hooks'])), ('sk_tab', len(daten['skripte'])),
+                           ('ho_ev', len({r['ereignis'] for r in daten['hooks']}))]:
+        assert page.locator('#p-' + ident + ' .kopfzahl b').inner_text() == str(gesamt)
+    for ident in ('ho_tab', 'sk_tab'):
+        table = page.locator('#p-' + ident + ' table')
+        assert table.evaluate('n=>getComputedStyle(n).tableLayout') == 'fixed'
+        assert table.locator('col').count() == table.locator('th').count()
+        assert table.locator('th,td').evaluate_all('ns=>ns.every(n=>n.matches(".kurz,.lang,.leer"))')
+        for col in table.locator('col[style]').all():
+            assert 70 <= col.evaluate('n=>parseFloat(n.style.width)') <= 230
+
+
+@pytest.mark.parametrize('punkte', [
+    [{'tag': '2026-12-10', 'wert': 12.5}, {'tag': '2026-12-13', 'wert': 37.25}],
+    [{'tag': '2026-12-10', 'wert': 0.0}],
+])
+def test_w12_bereich8_cpu_verlauf_aus_fixture(w12_glance, punkte):
+    """CPU bleibt sonst eine rohe Liste statt des E1-Verlaufs.
+
+    Naechster Bestand test_w12_reihe_leer_kein_erfundener_nullwert deckt
+    nur Leerstand ab; nicht gezeichnete CPU-Originalpunkte. Nicht: Live-API.
+    Rueckverfolgung: Zuschnitt Lauf12(b) | „CPU-Verlauf aus der in E1 gebauten Reihe“.
+    """
+    from bs4 import BeautifulSoup
+    with w12_reihenstand(w12_glance, dict(fehler='', punkte=punkte)) as (content, _):
+        panel = BeautifulSoup(content, 'html.parser').select_one('#p-sy_tacho')
+        reihe = panel.select_one('.ks-verlauf.verlauf')
+        assert reihe, 'CPU: gezeichneter Verlauf fehlt'
+        assert [(n['data-tag'], float(n['data-wert'])) for n in reihe.select('circle[data-tag]')] == [
+            (p['tag'], p['wert']) for p in punkte]
+        assert not reihe.select('.ks-verlauf-punkte')
+        assert '14 Tage' in reihe.select_one('.achse').text
+        assert 'nan' not in str(reihe).lower() and 'inf' not in str(reihe).lower()
+
+
+def test_w12_bereich8_9_raster_und_einzeilige_zellen_browser(ke_browser, tmp_path):
+    """Lauf12: System 5+7, Hooks-Paar 2:1 wie neu3.html.
+
+    Die halbe Kennzahlen-Kachel in g9 ist im Zielentwurf selbst duenn;
+    E4 ist explizit ausgeschlossen. Kein falsches 6+6-Ziel fuer ho_ev
+    festschreiben (das ist ein Paar-Kind, wie der Lauf10-Fix klarstellt).
+
+    Naechster Bestand Bereich6_7_raster misst andere Raster. Faengt nicht
+    Leseeindruck/andere Viewports. Toleranzen wie Lauf10, keine Ziel-Pixel.
+    Rueckverfolgung: Plan E3 | „Raster ohne Leerflächen“; Zuschnitt Lauf12(b) | „Alle Zellen einzeilig, kein sichtbares Abschneiden ohne Tooltip.“
+    """
+    page, _ = ke_browser
+    page.set_viewport_size({'width': 1600, 'height': 1000})
+    page.eval_on_selector_all('details.ber', 'ns=>ns.forEach(n=>n.open=true)')
+    for bereich, gruppen in [(8, [('sy_tacho', 'sy_top5'), ('sy_kenn',), ('sy_dienste',)]),
+                              (9, [('ho_tab', 'ho_ev'), ('sk_tab',)])]:
+        for ids in gruppen:
+            masse = page.locator('#g' + str(bereich) + '>.grid').evaluate('''(grid,ids)=>{
+                const box=n=>{const r=n.getBoundingClientRect();return {x:r.x,y:r.y,right:r.right,width:r.width};};
+                return {grid:box(grid),gap:parseFloat(getComputedStyle(grid).columnGap),
+                    cards:ids.map(id=>box(grid.querySelector('#p-'+id).closest('.ks-widget')))};
+            }''', list(ids))
+            cards, grid = masse['cards'], masse['grid']
+            assert max(c['y'] for c in cards) - min(c['y'] for c in cards) <= 1, (ids, masse)
+            assert all(a['right'] <= b['x'] + 1 for a, b in zip(cards, cards[1:])), masse
+            assert abs(sum(c['width'] for c in cards) + (len(cards)-1)*masse['gap'] - grid['width']) / grid['width'] < .05, masse
+            assert abs(cards[0]['x'] - grid['x']) / grid['width'] < .05, masse
+            assert abs(cards[-1]['right'] - grid['right']) / grid['width'] < .05, masse
+            if len(cards) == 2:
+                soll = 5/7 if bereich == 8 else 2  # lesbar3.css:127-128,192-194.
+                assert soll*.9 <= cards[0]['width']/cards[1]['width'] <= soll*1.1, masse
+        schlecht = page.locator('#g' + str(bereich) + ' td').evaluate_all('''ns=>ns.filter(n=>{
+            const s=getComputedStyle(n); return s.whiteSpace!=="nowrap" ||
+                (n.scrollWidth>n.clientWidth && !(n.title || n.querySelector('[title]')));
+        }).map(n=>n.outerHTML)''')
+        assert not schlecht, schlecht
+        page.locator('#g' + str(bereich)).screenshot(path=str(tmp_path / f'bereich_{bereich:02d}_neu.png'))
+
+
+@pytest.mark.parametrize('bereiche,basis_commit', [((8, 9), '51c0fad89f'), ((10, 11), 'f470e2bb26'), ((12,), '4b1c43b1ed'), ((2, 3, 4, 9, 11), '3f0930f881')])
+def test_w12_bereich8_9_bestand_und_css_scope_auf_fixture(ke_browser, glance, tmp_path, monkeypatch, bereiche, basis_commit):
+    """Lauf23: Strukturvergleich derselben JSONs gegen 99245c7d7a.
+
+    V7: historische Parameter benennen die ursprünglichen Bau-Etappen.
+    Ihre Referenz ist jetzt 99245c7d7a, weil dessen geprüfte Stand-Tooltip-
+    Korrektur (Lauf22) die volle HTML-Gleichheit in g5 bewusst ändert;
+    E4/Dashboard (fa103ac091/3f0930f881) sind ebenfalls gebaut. Kein
+    Normalisieren/Weglassen: ganze unveränderte Panels und ALLE Stile
+    außerhalb des jeweiligen Bereichs werden weiter exakt verglichen.
+
+    Lauf13 parametrisierte den vorhandenen Ablauf statt ihn zu kopieren:
+    10/11 damals gegen f470e2bb26; Scope-Farbmutation in g1 muss rot werden.
+    Rueckverfolgung Lauf13: Plan E3 | „Gleichheit der Elemente je Bereich (Kacheln, Tabellen, Links) **alt gegen neu auf Fixture-Daten (eingefrorener Stand)**“.
+
+    Naechster Bestand Bereich6_7_bestand hat eine aeltere Basis und schuetzt
+    6/7 nicht. Faengt nicht Live/A3-Gesamtvergleich/Sichtbarkeit nach E7.
+    Verify RED: Probe-Stoerung an Bereich1-Text oder -Farbe muss scheitern.
+    Rueckverfolgung: Plan E3 | „Gleichheit der Elemente je Bereich (Kacheln, Tabellen, Links) **alt gegen neu auf Fixture-Daten (eingefrorener Stand)**“.
+    """
+    from bs4 import BeautifulSoup
+    page_neu, _ = ke_browser
+    alt = tmp_path / 'alt-vorlage'
+    shutil.copytree(VORLAGE, alt)
+    for rel in ('glance.yml', 'assets/cockpit.css'):
+        cp = subprocess.run(['git', 'show', '99245c7d7a:tools/cockpit/' + rel],
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            capture_output=True, check=True, stdin=subprocess.DEVNULL, timeout=BUDGET)
+        referenz = cp.stdout.decode('utf-8')
+        # V7 Lauf27: exakte Referenzkorrektur, weiterhin ALLE Stile vergleichen.
+        if rel == 'assets/cockpit.css':
+            referenz = w12_e19_referenz_css(referenz)
+        ce.atomar(alt / rel, referenz)
+    with monkeypatch.context() as m:
+        m.setitem(glance_starten.__wrapped__.__globals__, 'VORLAGE', alt)
+        with glance_starten(tmp_path / 'alt-lauf', False) as (alt_url, alt_ziel):
+            for quelle in (glance[1] / 'assets/daten').glob('*.json'):
+                ce.atomar(alt_ziel / 'assets/daten' / quelle.name, quelle.read_text(encoding='utf-8'))
+            zeiten = {p.stem: json.loads(p.read_text(encoding='utf-8'))['erzeugt_um']
+                      for p in (glance[1] / 'assets/daten').glob('*.json') if p.stem != 'index'}
+            def gleicher_stand():
+                content = http(alt_url + '/api/pages/uebersicht/content/')
+                return content if all(p.get('data-erzeugt') == zeiten[p['data-quelle']]
+                    for p in Seite(content).teile if p['data-quelle']) else None
+            basis = BeautifulSoup(warte_auf(gleicher_stand, 'Lauf12: Fixture fehlt'), 'html.parser')
+            neu = BeautifulSoup(http(glance[0] + '/api/pages/uebersicht/content/'), 'html.parser')
+            w12_e5_bestand_ohne_zusatzlinks(neu)
+            # Lauf23: neue Referenz enthält auch Stand-Tooltip-Korrektur/E4.
+            # Die alten Parameter-IDs bleiben als Zuordnung zu den Etappen.
+            ausnahmen = bereiche  # Lauf23: auch alle später gebauten Bereiche schützen.
+            for bereich in (b for b in range(1, 13) if b not in ausnahmen):
+                assert list(map(str, basis.select(f'.panel[data-area="{bereich}"]'))) == list(map(str, neu.select(f'.panel[data-area="{bereich}"]'))), bereich
+            br = page_neu.context.browser
+            pages = [br.new_page(viewport={'width': 1600, 'height': 1000}) for _ in range(2)]
+            try:
+                for page, url in zip(pages, (alt_url, glance[0]), strict=True):
+                    page.clock.set_fixed_time(datetime.fromisoformat(zeiten['system']))
+                    page.goto(url + '/uebersicht', wait_until='networkidle', timeout=BUDGET*1000)
+                    page.wait_for_selector('#g9', timeout=BUDGET*1000)
+                    page.eval_on_selector_all('details.ber', 'ns=>ns.forEach(n=>n.open=true)')
+                    w12_e5_browser_ohne_zusatzlinks(page)
+                for bereich in bereiche:
+                    for ident in IDS[bereich-1].split():
+                        a, n = [p.locator('#p-'+ident) for p in pages]
+                        assert Counter(a.locator('a[href]').evaluate_all('ns=>ns.map(n=>n.getAttribute("href"))')) == Counter(n.locator('a[href]').evaluate_all('ns=>ns.map(n=>n.getAttribute("href"))')), ident
+                        at, nt = a.locator('table').all(), n.locator('table').all()
+                        assert len(at) == len(nt), ident
+                        for ta, tn in zip(at, nt, strict=True):
+                            def zeilen(t):
+                                kopf = t.locator('th').all_text_contents()
+                                # A3 vergleicht sichtbare Texte, nicht Template-Einrueckung.
+                                return [dict(zip(kopf, [' '.join(c.inner_text().split()) for c in r.locator('td').all()], strict=True)) for r in t.locator('tbody tr').all()]
+                            assert zeilen(ta) == zeilen(tn), ident
+                    for label, page in zip(('alt', 'neu'), pages, strict=True):
+                        page.locator('#g'+str(bereich)).screenshot(path=str(tmp_path / f'bereich_{bereich:02d}_{label}.png'))
+                # V7 Lauf15: g12 hat einen eigenen Vergleich gegen 4b1c43b1ed;
+                # 1..11 bleiben darin unveraendert. Alte Basen bleiben.
+                selector = 'details.ber' + ''.join(f':not(#g{b})' for b in ausnahmen) + ' .panel'
+                styles = [p.locator(selector + ', ' + selector + ' *').evaluate_all(
+                    'ns=>ns.map(n=>{const s=getComputedStyle(n);return Object.fromEntries([...s].map(k=>[k,s.getPropertyValue(k)]))})') for p in pages]
+                assert styles[0] == styles[1], 'Ausserhalb 8/9 berechnete Stile veraendert'
+            finally:
+                for page in pages:
+                    page.close()
+
+
+@pytest.fixture
+def w12_ticket_marken(ke_browser, glance):
+    """Nicht-vakuose E2-Probe in Tickets, rueckgebaut am Quellenrand."""
+    page, _ = ke_browser
+    pfad = glance[1] / 'assets/daten/tickets.json'
+    original = pfad.read_text(encoding='utf-8')
+    huelle = json.loads(original)
+    zeit = datetime.now(timezone.utc).isoformat()
+    huelle['erzeugt_um'] = zeit
+    huelle['daten']['zuletzt'][0]['marken'] = ['laeuft', 'notwendigkeit:muss']
+    def stand():
+        from bs4 import BeautifulSoup
+        dom = BeautifulSoup(http(glance[0] + '/api/pages/uebersicht/content/'), 'html.parser')
+        return dom.select_one('#p-ti_zuletzt').get('data-erzeugt')
+    try:
+        ce.json_schreiben(pfad, huelle)
+        warte_auf(lambda: stand() == zeit, 'Ticket-Fixture fehlt')
+        page.reload(wait_until='networkidle')
+        page.wait_for_selector('#p-ti_zuletzt[data-erzeugt="' + zeit + '"]', state='attached')
+        yield huelle
+    finally:
+        ce.atomar(pfad, original)
+        warte_auf(lambda: stand() != zeit, 'Ticket-Fixture nicht zurueckgebaut')
+
+
+def test_w12_bereich10_kopfzahl_spalten_pillen(ke_browser, glance, w12_ticket_marken):
+    """E3: Tickets brauchen Kopfzahl, Rangfolge und feste Inhaltsbreiten.
+
+    Naechster Test Bereich9_kopfzahlen prueft keine Tickets/Marken.
+    Faengt Fixture-DOM, nicht Live-Daten oder Leseeindruck.
+    Rueckverfolgung: Zuschnitt Lauf13(b) | „Kopfzahl „zeilen gesamt N“, feste Spalten“.
+    """
+    page, _ = ke_browser
+    page.locator('#g10').evaluate('n=>n.open=true')
+    daten = json.loads((glance[1] / 'assets/daten/tickets.json').read_text(encoding='utf-8'))['daten']
+    panel = page.locator('#p-ti_zuletzt')
+    assert panel.locator('.kopfzahl b').inner_text() == str(len(daten['zuletzt']))
+    table = panel.locator('table').first
+    assert table.locator('th').all_text_contents() == ['Ticket', 'Zuletzt aktiv', 'Titel', 'Marken']
+    assert table.evaluate('n=>getComputedStyle(n).tableLayout') == 'fixed'
+    assert table.locator('col').count() == table.locator('th').count()
+    assert table.locator('th,td').evaluate_all('ns=>ns.every(n=>n.matches(".kurz,.lang,.leer"))')
+    for col in table.locator('col[style]').all():
+        assert 70 <= col.evaluate('n=>parseFloat(n.style.width)') <= 230
+    rows = sorted(daten['zuletzt'], key=lambda r: r['zuletzt_aktiv'], reverse=True)[:5]
+    assert table.locator('tbody tr').count() == len(rows)
+    for row, tr in zip(rows, table.locator('tbody tr').all(), strict=True):
+        assert tr.locator('td').first.get_attribute('title') == f"#{row['nr']} GitHub ↗"
+        assert tr.locator('a.gh').get_attribute('href') == row['url']
+        for raw, pill in zip(row['marken'], tr.locator('td').nth(3).locator('.pill').all(), strict=True):
+            if raw == 'laeuft':
+                assert pill.inner_text() == 'läuft'
+                assert pill.get_attribute('data-z') == 'info'
+                assert pill.get_attribute('title') == 'Original: laeuft'
+            else:
+                assert pill.inner_text() == raw  # Marken-Kennungen nicht uebersetzen.
+
+
+def test_w12_bereich11_kopfzahl_spalten_und_fundpillen(ke_browser, glance):
+    """E3: Ideen Rang Nr/Alter/Titel, Original-Links und Symbolpillen.
+
+    Naechster Test Bereich10 prueft keine Ideen/Fundsymbole.
+    Faengt nicht E4-Maengel, Live-Quellen oder Hans' Lesbarkeitsurteil.
+    Rueckverfolgung: Zuschnitt Lauf13(b) | „Pillen mit `data-z`“.
+    """
+    page, _ = ke_browser
+    page.locator('#g11').evaluate('n=>n.open=true')
+    daten = json.loads((glance[1] / 'assets/daten/vergessen.json').read_text(encoding='utf-8'))['daten']
+    panel = page.locator('#p-vg_ideen')
+    assert panel.locator('.kopfzahl b').inner_text() == str(len(daten['ideen']))
+    table = panel.locator('table').first
+    assert table.locator('th').all_text_contents() == ['Nr', 'Alter', 'Titel']
+    assert table.evaluate('n=>getComputedStyle(n).tableLayout') == 'fixed'
+    assert table.locator('col').count() == table.locator('th').count()
+    assert table.locator('th,td').evaluate_all('ns=>ns.every(n=>n.matches(".kurz,.lang,.leer"))')
+    for col in table.locator('col[style]').all():
+        assert 70 <= col.evaluate('n=>parseFloat(n.style.width)') <= 230
+    # W8-Budget zaehlt nur Listenzeilen, nicht Kennzahlen.
+    rows = daten['ideen'][:5]
+    assert table.locator('tbody tr').count() == len(rows)
+    for row, tr in zip(rows, table.locator('tbody tr').all(), strict=True):
+        assert tr.locator('a').get_attribute('href') == row['url']
+        assert tr.locator('td').nth(1).get_attribute('title') == str(row['alter_tage'])
+        assert tr.locator('td').nth(2).get_attribute('title') == row['titel']
+    pills = page.locator('#p-vg_liste .vergessen .pill')
+    assert pills.count() > 0
+    assert pills.evaluate_all('ns=>ns.every(n=>n.dataset.z && n.title && n.classList.contains("sym"))')
+
+
+def test_w12_bereich10_11_raster_einzeilig_browser(ke_browser, tmp_path):
+    """E3 Raster aus lesbar3.css: Tickets 8/4 im Paar, Notw 8/Zahlen 4.
+
+    Naechster Test Bereich8_9_raster prueft andere Raster.
+    Faengt relative Geometrie/Tooltips, nicht andere Viewports/Leseeindruck.
+    Rueckverfolgung: Plan E3 | „Raster ohne Leerflächen“.
+    """
+    page, _ = ke_browser
+    page.set_viewport_size({'width': 1600, 'height': 1000})
+    page.eval_on_selector_all('details.ber', 'ns=>ns.forEach(n=>n.open=true)')
+    for bereich, gruppen in [(10, [('ti_zahlen', 'ti_notw'), ('ti_zuletzt', 'ti_marken')]),
+                              (11, [('vg_liste', 'vg_ideen')])]:
+        for ids in gruppen:
+            masse = page.locator('#g' + str(bereich) + '>.grid').evaluate('''(grid,ids)=>{
+                const box=n=>{const r=n.getBoundingClientRect();return {x:r.x,y:r.y,right:r.right,width:r.width};};
+                return {grid:box(grid),gap:parseFloat(getComputedStyle(grid).columnGap),
+                    cards:ids.map(id=>box(grid.querySelector('#p-'+id).closest('.ks-widget')))};
+            }''', list(ids))
+            cards, grid = masse['cards'], masse['grid']
+            assert max(c['y'] for c in cards) - min(c['y'] for c in cards) <= 1, (ids, masse)
+            assert all(a['right'] <= b['x'] + 1 for a, b in zip(cards, cards[1:])), masse
+            assert abs(sum(c['width'] for c in cards) + masse['gap'] - grid['width']) / grid['width'] < .05, masse
+            soll = .5 if ids[0] == 'ti_zahlen' else 2 if bereich == 10 else 1
+            assert soll*.9 <= cards[0]['width']/cards[1]['width'] <= soll*1.1, masse
+        schlecht = page.locator('#g' + str(bereich) + ' td').evaluate_all('''ns=>ns.filter(n=>{
+            const s=getComputedStyle(n); return s.whiteSpace!=="nowrap" ||
+                (n.scrollWidth>n.clientWidth && !(n.title || n.querySelector('[title]')));
+        }).map(n=>n.outerHTML)''')
+        assert not schlecht, schlecht
+        page.locator('#g' + str(bereich)).screenshot(path=str(tmp_path / f'bereich_{bereich:02d}_neu.png'))
+
+
+def test_w12_bereich12_kopfzahl_spalten_original_und_datenstand(ke_browser, glance):
+    """Plan E3: „Originalwert im Tooltip, Datenstand“ (Bereich 12).
+
+    Naechster Test Bereich10_kopfzahl prueft keine Leistungswerte/Dienste.
+    Faengt fehlende Kopfzahl, feste Spalten, Original und Farbpunkt auf Fixture;
+    faengt nicht Live-Daten oder Lesbarkeit durch Hans.
+    """
+    page, _ = ke_browser
+    page.locator('#g12').evaluate('n=>n.open=true')
+    daten = json.loads((glance[1] / 'assets/daten/leistung.json').read_text(encoding='utf-8'))
+    panel = page.locator('#p-le_dienste')
+    assert panel.locator('.kopfzahl b').inner_text() == str(len(daten['daten']['ziele']))
+    table = panel.locator('table').first
+    assert table.locator('th').all_text_contents() == ['Dienst', 'Oben']
+    assert table.evaluate('n=>getComputedStyle(n).tableLayout') == 'fixed'
+    assert table.locator('col').count() == table.locator('th').count()
+    for col in table.locator('col[style]').all():
+        assert 70 <= col.evaluate('n=>parseFloat(n.style.width)') <= 230
+    for row, tr in zip(daten['daten']['ziele'][:5], table.locator('tbody tr').all(), strict=True):
+        assert tr.locator('td').first.get_attribute('title') == row['dienst']
+        pill = tr.locator('.pill')
+        assert pill.inner_text() == ('ja' if row['oben'] else 'nein')
+        assert pill.get_attribute('title') == 'Original: ' + str(row['oben']).lower()
+        assert pill.get_attribute('data-z') == ('ok' if row['oben'] else 'mute')
+    for ident in ('le_tacho', 'le_kenn', 'le_dienste'):
+        assert page.locator('#p-' + ident + ' .kopfstand').get_attribute('title')
+    kenn = page.locator('#p-le_kenn .facts b.num')
+    assert kenn.count() == len(daten['daten'].keys() & {'freier_ram_gb', 'wartende_starts', 'aeltester_wartender_s', 'stelle', 'testlaeufe_aktiv'})
+    for z in kenn.all():
+        assert z.get_attribute('title') is not None
+    assert page.locator('#p-le_tacho svg.gauge').evaluate_all('ns=>ns.every(n=>n.getAttribute("title")===n.dataset.original)')
+
+
+@pytest.mark.parametrize('punkte', [[], [{'tag': '2026-12-01', 'wert': 0}],
+    [{'tag': '2026-12-01', 'wert': .25}, {'tag': '2026-12-04', 'wert': .75}]])
+def test_w12_bereich12_fund_verlauf_aus_fixture(w12_glance, punkte):
+    """Plan E1/E3: „Prüfer-Tagesreihe nur für `fund_bestaetigt`“.
+
+    Naechster Test Bereich8_cpu_verlauf prueft CPU, nicht lf3.
+    Faengt fehlende/falsche Punkte und erfundene Nulltage, nicht API-Formen.
+    """
+    from bs4 import BeautifulSoup
+    with w12_reihenstand(w12_glance, dict(fehler='', punkte=punkte)) as (content, _):
+        panel = BeautifulSoup(content, 'html.parser').select_one('#p-lf3')
+        assert panel.select_one('.verlauf'), 'lf3 braucht den lesbaren Verlauf-Baustein'
+        circles = panel.select('.verlauf circle[data-tag]')
+        assert [(c['data-tag'], float(c['data-wert'])) for c in circles] == [(p['tag'], p['wert']) for p in punkte]
+        if punkte:
+            assert panel.select_one('.verlauf svg[role="img"]')
+            assert all(c['title'] == str(p['wert']) for c, p in zip(circles, punkte, strict=True))
+        else:
+            assert 'keine Daten im Zeitraum' in panel.get_text()
+            assert not panel.select('.verlauf svg')
+        assert len(panel.select('.verlauf')) == 1
+        assert 'urteil_stimmt_mit_zweitpruefer' not in str(panel.select('.verlauf'))
+
+
+def test_w12_bereich12_raster_einzeilig_browser(ke_browser, tmp_path):
+    """Plan E3: „Raster ohne Leerflächen“; lesbar3.css:143-150,199.
+
+    Naechster Test Bereich10_11_raster prueft weder g12 noch lf0 rowspan3.
+    Faengt Halbbreiten/Zeilen/Tooltips bei 1600px, nicht den Leseeindruck.
+    """
+    page, _ = ke_browser
+    page.set_viewport_size({'width': 1600, 'height': 1000})
+    page.locator('#g12').evaluate('n=>n.open=true')
+    ids = IDS[11].split()
+    masse = page.locator('#g12>.grid').evaluate('''(grid,ids)=>{
+        const box=n=>{const r=n.getBoundingClientRect();return {x:r.x,y:r.y,right:r.right,width:r.width};};
+        return {grid:box(grid),gap:parseFloat(getComputedStyle(grid).columnGap),
+            cards:ids.map(id=>box(grid.querySelector('#p-'+id).closest('.ks-widget')))};
+    }''', ids)
+    cards, grid = masse['cards'], masse['grid']
+    for c in cards:
+        assert abs(2*c['width'] + masse['gap'] - grid['width']) / grid['width'] < .05, masse
+    for a, b in ((cards[0], cards[1]), (cards[2], cards[3]), (cards[4], cards[5])):
+        assert abs(a['y']-b['y']) <= 1 and a['right'] <= b['x']+1, masse
+    assert page.locator('#p-lf0').evaluate('n=>getComputedStyle(n.closest(".ks-widget")).gridRowStart') == 'span 3'
+    assert not page.locator('#g12 td').evaluate_all('''ns=>ns.filter(n=>{
+        const s=getComputedStyle(n);return s.whiteSpace!=="nowrap" ||
+            (n.scrollWidth>n.clientWidth && !(n.title || n.querySelector('[title]')));
+    }).map(n=>n.outerHTML)''')
+    page.locator('#g12').screenshot(path=str(tmp_path / 'bereich_12_neu.png'))
+
+
+@contextmanager
+def w12_reihenstand(instanz, reihe):
+    url, ziel = instanz
+    pfade = [ziel / 'assets/daten' / (q + '.json') for q in ('langfuse', 'system')]
+    originale = [p.read_text(encoding='utf-8') for p in pfade]
+    zeit = datetime.now(timezone.utc).isoformat()
+    try:
+        for p, original in zip(pfade, originale, strict=True):
+            h = json.loads(original)
+            h['erzeugt_um'] = zeit
+            if h['quelle'] == 'langfuse':
+                h['daten'].update(angeschlossen=True, datenstand=zeit, alter_s=0,
+                                  veraltet=False, hinweis='W12 Fixture')
+                h['daten']['kacheln'] = {ident: dict(text='Fixture', zeilen=[],
+                    fehler='', nicht_lieferbar=False, verlauf=reihe)
+                    for ident in W12_REIHEN if ident != 'sy_tacho'}
+            else:
+                h['daten']['cpu_je_tag_14d'] = reihe
+            ce.json_schreiben(p, h)
+        def bereit():
+            from bs4 import BeautifulSoup
+            content = http(url + '/api/pages/uebersicht/content/')
+            dom = BeautifulSoup(content, 'html.parser')
+            return content if all(dom.select_one('#p-' + ident).get('data-erzeugt') == zeit
+                                  for ident in W12_REIHEN) else None
+        yield warte_auf(bereit, 'W12 Quellstand nicht übernommen'), zeit
+    finally:
+        for p, original in zip(pfade, originale, strict=True):
+            ce.atomar(p, original)
+
+
+@pytest.mark.parametrize('ident', W12_REIHEN)
+def test_w12_reihe_fehler_ohne_verlauf_und_null(w12_glance, ident):
+    """E1: „Fehler … nicht abgerufen: <Grund> … kein Verlauf, nie ‚0‘“."""
+    from bs4 import BeautifulSoup
+    with w12_reihenstand(w12_glance, dict(fehler='Fixture-Quellausfall', punkte=[])) as (content, _):
+        panel = BeautifulSoup(kachel_html(content, ident), 'html.parser')
+        reihe = panel.select_one('.ks-verlauf')
+        assert reihe is not None, ident
+        assert reihe.select_one('.nolese').get_text(strip=True) == 'nicht abgerufen: Fixture-Quellausfall'
+        assert not reihe.select('.ks-verlauf-punkte, svg, .num')
+        assert '0' not in reihe.get_text()
+
+
+@pytest.mark.parametrize('ident', W12_REIHEN)
+def test_w12_reihe_leer_kein_erfundener_nullwert(w12_glance, ident):
+    """E1: „keine Daten im Zeitraum“, Wert „—“ (nicht Null)."""
+    from bs4 import BeautifulSoup
+    with w12_reihenstand(w12_glance, dict(fehler='', punkte=[])) as (content, _):
+        reihe = BeautifulSoup(kachel_html(content, ident), 'html.parser').select_one('.ks-verlauf')
+        assert reihe is not None, ident
+        assert 'keine Daten im Zeitraum' in reihe.get_text()
+        assert reihe.select_one('.num').get_text(strip=True) == '—'
+        assert not reihe.select('.ks-verlauf-punkte, svg')
+
+
+@pytest.mark.parametrize('ident', W12_REIHEN)
+@pytest.mark.parametrize('minuten', [35, 65])
+def test_w12_reihe_veraltet_mit_stand_und_altersmarke(w12_glance, ident, minuten):
+    """E1: „Stand <Zeit> · <Alter>“, vorhandene Altersanzeige statt Ampel."""
+    from datetime import timedelta
+    from playwright.sync_api import sync_playwright
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    if not browser:
+        pytest.skip('bewusst: W12 Altersanzeige braucht KS_COCKPIT_BROWSER')
+    punkte = [dict(tag='2026-12-17', wert=12.5)]
+    with w12_reihenstand(w12_glance, dict(fehler='', punkte=punkte)) as (_, zeit):
+        with sync_playwright() as pw:
+            br = pw.chromium.launch(executable_path=browser, headless=True)
+            try:
+                page = br.new_page()
+                page.clock.install(time=datetime.fromisoformat(zeit) + timedelta(minutes=minuten))
+                page.goto(w12_glance[0] + '/uebersicht')
+                # Page.goto endet vor dem asynchronen Glance-Inhaltsabruf.
+                page.wait_for_selector('#p-' + ident + '[data-erzeugt="' + zeit + '"]', state='attached')
+                panel = page.locator('#p-' + ident)
+                # E3 Lauf15: auch lf3 zeichnet nun denselben SVG-Vertrag.
+                selektor = 'circle[data-tag][data-wert]'
+                assert panel.locator(selektor).count() == len(punkte)
+                if ident in W12_REIHEN:
+                    assert panel.locator(selektor).first.get_attribute('data-tag') == punkte[0]['tag']
+                    assert float(panel.locator(selektor).first.get_attribute('data-wert')) == punkte[0]['wert']
+                # V7: bestehendes kurzDatum() formatiert Browser-Daten; das
+                # vollständige Original bleibt zusätzlich im Tooltip geprüft.
+                assert '17.12.' in panel.locator('.verlauf .achse').text_content()
+                assert punkte[0]['tag'] in panel.locator('circle[data-tag] title').text_content()
+                stand = panel.locator('.ds').filter(has=page.locator('.ks-alter')).first
+                assert 'Stand' in stand.text_content() and zeit in stand.get_attribute('title')
+                assert stand.locator('.ks-alter').text_content() == ('vor 35 min' if minuten == 35 else 'vor 1 h 5 min')
+                assert 'warn' in stand.get_attribute('class')
+                assert 'ks-rot' not in panel.get_attribute('class')
+            finally:
+                br.close()
+
+
+# W12 E2: nur semantische Zustände übersetzen; Namen bleiben Rohdaten.
+W12_WOERTER = [
+    ('true', 'ja', 'ok'), ('false', 'nein', 'mute'), ('laeuft', 'läuft', 'info'),
+    ('fehler', 'Fehler', 'bad'), ('beendet', 'beendet', 'ok'),
+    ('kein_termin_im_fenster', 'kein Termin', 'mute'),
+    ('nicht_messbar', 'nicht messbar', 'warn'), ('uebersprungen', 'übersprungen', 'mute'),
+    ('unbekannt', 'unbekannt', 'mute'), ('up', 'oben', 'ok'), ('down', 'unten', 'bad'),
+]
+
+
+@contextmanager
+def w12_routinenstand(instanz, **felder):
+    url, ziel = instanz
+    pfad = ziel / 'assets/daten/routinen.json'
+    original = pfad.read_text(encoding='utf-8')
+    h = json.loads(original)
+    h['erzeugt_um'] = datetime.now(timezone.utc).isoformat()
+    h['daten'].update(felder)
+    try:
+        ce.json_schreiben(pfad, h)
+        def bereit():
+            from bs4 import BeautifulSoup
+            content = http(url + '/api/pages/uebersicht/content/')
+            dom = BeautifulSoup(content, 'html.parser')
+            return content if all(dom.select_one('#p-' + ident).get('data-erzeugt') == h['erzeugt_um']
+                                  for ident in ('ro_tab', 'ro_alle', 'ro_meld')) else None
+        yield warte_auf(bereit, 'W12 Routinenstand nicht übernommen'), h
+    finally:
+        ce.atomar(pfad, original)
+
+
+@pytest.mark.parametrize('roh,wort,farbe', W12_WOERTER)
+def test_w12_wort_elf_rohwerte_farbe_tooltip_und_name(w12_glance, roh, wort, farbe):
+    """E2 „elf Rohwerte“; Bestand ro_alle prüft keine Übersetzung/Tooltip."""
+    from bs4 import BeautifulSoup
+    row = {**probedaten()['routinen']['alle_routinen'][0], 'zustand': roh, 'name': roh}
+    with w12_routinenstand(w12_glance, alle_routinen=[row]) as (content, h):
+        panel = BeautifulSoup(kachel_html(content, 'ro_alle'), 'html.parser')
+        heads = [n.get_text(strip=True) for n in panel.select('thead th')]
+        cells = panel.select('tbody tr')[0].select('td')
+        pille = cells[heads.index('Zustand')].select_one('.pill')
+        assert pille is not None, roh
+        assert pille.get_text(strip=True) == wort
+        assert farbe in pille['class']
+        assert pille['title'] == 'Original: ' + roh
+        name = cells[heads.index('Name')]
+        assert name.get_text(strip=True) == roh and not name.select('.pill')
+        assert h['daten']['alle_routinen'][0]['zustand'] == roh
+        # Gleicher Datenstand: Detail-Zustand bleibt roh, keine neue Pille.
+        def detailstand():
+            detail = BeautifulSoup(kachel_html(http(w12_glance[0] + '/api/pages/ro_alle-detail/content/'), 'ro_alle'), 'html.parser')
+            return detail if detail.select_one('section').get('data-erzeugt') == h['erzeugt_um'] else None
+        # Übersicht und Detail sind getrennte 1-s-Caches (Glance-Vertrag).
+        detail = warte_auf(detailstand, 'Detail hat noch den vorigen Fixture-Stand')
+        # W12 E3: Uebersicht wird nach Rang sortiert, Detail bleibt alt.
+        # Die fachliche Zustand-Zelle auf jeder Seite per eigenem Kopf zuordnen.
+        detail_heads = [n.get_text(strip=True) for n in detail.select('thead th')]
+        zelle = detail.select('tbody tr')[0].select('td')[detail_heads.index('Zustand')]
+        assert zelle.get_text(strip=True) == roh and not zelle.select('.pill')
+
+
+@pytest.mark.parametrize('art,wort,farbe', [('fehler', 'Fehler', 'bad'), ('bericht', 'ok', 'ok'),
+                                          ('eingeschränkt', 'eingeschränkt', 'warn')])
+def test_w12_routine_status_kurz_mit_original_und_farbpunkt(w12_glance, art, wort, farbe):
+    """E2 „Status-Pille Routinen“; Bestand prüft Farbe, nicht Kürzung/Original."""
+    from bs4 import BeautifulSoup
+    roh = 'runner · letzter Lauf 18.12. 14:41 · ' + art + ' · Exit 1'
+    row = dict(routine='runner', status=roh, letzter_lauf='2026-12-18T14:41:00Z',
+               art=art, exit=1, eingeschraenkt=art == 'eingeschränkt')
+    with w12_routinenstand(w12_glance, routinen=[row]) as (content, _):
+        panel = BeautifulSoup(kachel_html(content, 'ro_tab'), 'html.parser')
+        pille = panel.select_one('tbody .pill')
+        assert pille['title'] == 'Original: ' + roh
+        assert pille.select_one('[aria-hidden="true"]').get_text(strip=True) == '●'
+        assert pille.get_text(' ', strip=True) == '● ' + wort + ' · Exit 1'
+        assert farbe in pille['class']
+        heads = [n.get_text(strip=True) for n in panel.select('thead th')]
+        flag = panel.select('tbody tr')[0].select('td')[heads.index('Eingeschränkt')].select_one('.pill')
+        assert flag.get_text(strip=True) == ('ja' if row['eingeschraenkt'] else 'nein')
+        assert flag['title'] == 'Original: ' + str(row['eingeschraenkt']).lower()
+
+
+@pytest.mark.parametrize('code', [-1, None])
+@pytest.mark.parametrize('art,wort,farbe', [('fehler', 'Fehler', 'bad'),
+                                          ('bericht', 'ok', 'ok'),
+                                          ('eingeschränkt', 'eingeschränkt', 'warn')])
+def test_w12_routine_status_negativer_oder_fehlender_exit(w12_glance, code, art, wort, farbe):
+    """Lauf 4 Rand-Fix: „Der Fix lässt negative Codes und ‚None‘ zu“.
+
+    Nächster Test: test_w12_routine_status_kurz_mit_original_und_farbpunkt
+    verwendet nur Exit 1; er erkennt den zu engen Regex nicht.
+    """
+    from bs4 import BeautifulSoup
+    roh = f'runner · letzter Lauf 18.12. 14:41 · {art} · Exit {code}'
+    row = dict(routine='runner', status=roh, letzter_lauf='2026-12-18T14:41:00Z',
+               art=art, exit=code, eingeschraenkt=art == 'eingeschränkt')
+    with w12_routinenstand(w12_glance, routinen=[row]) as (content, h):
+        panel = BeautifulSoup(kachel_html(content, 'ro_tab'), 'html.parser')
+        heads = [n.get_text(strip=True) for n in panel.select('thead th')]
+        pille = panel.select('tbody tr')[0].select('td')[heads.index('Status')].select_one('.pill')
+        assert pille is not None, 'Status verliert seine Pille'
+        assert pille.get_text(' ', strip=True) == f'● {wort} · Exit {code}'
+        assert pille['title'] == 'Original: ' + roh
+        assert farbe in pille['class']
+        assert h['daten']['routinen'][0]['exit'] == code
+
+
+def test_w12_unbekannte_statuswerte_behalten_pille(w12_glance):
+    """Runde 2: „Status-Pillen verschwinden stillschweigend“ verhindern.
+
+    Nächster Test: test_w12_routine_status_kurz_mit_original_und_farbpunkt
+    prüft nur das übersetzbare Status-Muster, nicht „noch nie gelaufen“.
+    """
+    from bs4 import BeautifulSoup
+    roh = 'runner · noch nie gelaufen'
+    row = dict(routine='runner', status=roh, letzter_lauf=None,
+               art=None, exit=None, eingeschraenkt=False)
+    with w12_routinenstand(w12_glance, routinen=[row]) as (content, _):
+        panel = BeautifulSoup(kachel_html(content, 'ro_tab'), 'html.parser')
+        heads = [n.get_text(strip=True) for n in panel.select('thead th')]
+        pille = panel.select('tbody tr')[0].select('td')[heads.index('Status')].select_one('.pill')
+        assert pille is not None, 'Unübersetzter Routine-Status muss Pille bleiben'
+        assert pille.get_text(strip=True) == roh
+        assert 'mute' in pille['class']
+        assert pille['title'] == 'Original: ' + roh
+
+
+def test_w12_graph_ungeprueft_behaelt_pille(w12_glance):
+    """Runde 2: auch „ohne_ende_ungeprueft“ behält die bestehende Pille.
+
+    Nächster Test: test_w12_unbekannte_statuswerte_behalten_pille prüft nur
+    die Routine-Quelle; Graph benutzt einen eigenen Zellenzweig.
+    """
+    from bs4 import BeautifulSoup
+    url, ziel = w12_glance
+    pfad = ziel / 'assets/daten/graph.json'
+    original = pfad.read_text(encoding='utf-8')
+    h = json.loads(original)
+    zeit = datetime.now(timezone.utc).isoformat()
+    h['erzeugt_um'] = zeit
+    row = dict(h['daten']['laeufe'][0])
+    row['stand'] = 'ohne_ende_ungeprueft'
+    h['daten']['laeufe'] = [row]
+    try:
+        ce.json_schreiben(pfad, h)
+        def bereit():
+            panel = BeautifulSoup(kachel_html(http(url + '/api/pages/uebersicht/content/'), 'gl_tab'), 'html.parser')
+            return panel if panel.select_one('section').get('data-erzeugt') == zeit else None
+        panel = warte_auf(bereit, 'Graph-Fixture noch nicht übernommen')
+        zustand = panel.select_one('.ks-laufzustand[data-stand="ohne_ende_ungeprueft"]')
+        assert zustand is not None
+        assert 'pill' in zustand.get('class', []) or zustand.select_one('.pill') is not None
+        assert zustand.get_text(strip=True) == row['stand']
+        assert zustand.get('title') == 'Original: ' + row['stand'] or zustand.select_one('[title="Original: ohne_ende_ungeprueft"]') is not None
+    finally:
+        ce.atomar(pfad, original)
+
+
+def test_w12_meldungen_sieben_spalten_original_im_zeilentooltip(w12_glance):
+    """E2 „art plus sechs aus text“; alter Top-5-Test zählt nur Zeilen."""
+    from bs4 import BeautifulSoup
+    text = ('deadcode · nr: 0 · grund: name-in-tests · detail: scripts/x.py::funktion '
+            '· zeile: 811 · vertrauen: 60 · art: function · stimmen: 2 '
+            '· stufe: bestaetigt · hinweis: <script>kein HTML</script> · seit 2026-12-18')
+    rows = [dict(art='fehler', text=text)]
+    with w12_routinenstand(w12_glance, handlungsbedarf=rows) as (content, _):
+        panel = BeautifulSoup(kachel_html(content, 'ro_meld'), 'html.parser')
+        table = panel.select_one('table')
+        assert table is not None
+        heads = table.select('thead th')
+        assert [n.get_text(strip=True) for n in heads] == ['art', 'Routine', 'Grund', 'Datei', 'Funktion', 'Zeile', 'Vertrauen']
+        assert 'Text' in heads[1]['title']
+        tr = table.select_one('tbody tr')
+        assert [n.get_text(strip=True) for n in tr.select('td')] == ['Fehler', 'deadcode', 'name-in-tests', 'scripts/x.py', 'funktion', '811', '60']
+        assert text in tr['title']
+        assert not tr.select('script')
+
+
+@pytest.mark.parametrize('slug', ['uebersicht', 'mein-dashboard'])
+def test_w12_e2_browser_tooltips_spalten_und_dashboard(w12_glance, slug):
+    """E2 Verbraucherprobe: JS darf Original und sieben Köpfe nicht zerstören."""
+    from playwright.sync_api import sync_playwright
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    if not browser:
+        pytest.skip('bewusst: W12 Verbraucherprobe braucht KS_COCKPIT_BROWSER')
+    text = ('deadcode · nr: 0 · grund: name-in-tests · detail: scripts/x.py::funktion '
+            '· zeile: 811 · vertrauen: 60 · art: function · stimmen: 2 '
+            '· stufe: bestaetigt · hinweis: Probe · seit 2026-12-18')
+    roh = 'runner · letzter Lauf 18.12. 14:41 · fehler · Exit 1'
+    row = dict(routine='runner', status=roh, letzter_lauf='2026-12-18T14:41:00Z',
+               art='fehler', exit=1, eingeschraenkt=False)
+    with w12_routinenstand(w12_glance, routinen=[row], handlungsbedarf=[dict(art='fehler', text=text)]) as (content, h):
+        ids = [t['data-id'] for t in Seite(content).teile]
+        with sync_playwright() as pw:
+            br = pw.chromium.launch(executable_path=browser, headless=True)
+            try:
+                page = br.new_page()
+                page.add_init_script('localStorage.setItem("ks_w1_r5b_auswahl_v1", ' + json.dumps(json.dumps(ids)) + ')')
+                page.goto(w12_glance[0] + '/' + slug)
+                root = '#dgrid ' if slug == 'mein-dashboard' else ''
+                page.wait_for_selector(root + '[data-id="ro_tab"][data-erzeugt="' + h['erzeugt_um'] + '"]', state='attached')
+                panel = page.locator(root + '[data-id="ro_tab"]')
+                status = panel.locator('.ks-wort').filter(has_text='Exit')
+                assert status.get_attribute('title') == 'Original: ' + roh
+                assert status.inner_text() == '● Fehler · Exit 1'
+                table = page.locator(root + '[data-w12-meldungen]')
+                assert table.locator('thead th').all_text_contents() == ['art', 'Routine', 'Grund', 'Datei', 'Funktion', 'Zeile', 'Vertrauen']
+                assert 'Text' in table.locator('thead th').nth(1).get_attribute('title')
+                assert text in table.locator('tbody tr').get_attribute('title')
+                assert table.locator('tbody td').all_text_contents()[1:] == ['deadcode', 'name-in-tests', 'scripts/x.py', 'funktion', '811', '60']
+                if slug == 'mein-dashboard':
+                    assert page.locator('#dgrid > [data-id]').count() == len(ids)
+            finally:
+                br.close()
+
+
+def test_w12_mein_dashboard_gleiche_bausteine_auf_fixture(ke_browser, glance, tmp_path):
+    """E3: „Mein Dashboard“ nutzt dieselben CSS-Klassen und Template-Zweige.
+
+    Rückverfolgung: W12 E3 und Beispiel 6: „gleiche Pillen, Spalten, Wörter“.
+    Nächster Test: test_w12_e2_browser_tooltips_spalten_und_dashboard prüft
+    nur ro_tab/ro_meld, nicht alle Teile oder die berechneten W12-Stile.
+    Fängt fehlenden Dashboard-CSS-Scope; nicht Hans' Leseeindruck/Live-Daten.
+    """
+    page, _ = ke_browser
+    page.set_viewport_size({'width': 1600, 'height': 1000})
+    page.locator('.ber').evaluate_all('ns=>ns.forEach(n=>n.open=true)')
+    messen = '''ns=>Object.fromEntries(ns.map(n=>{
+        const texts=s=>Array.from(n.querySelectorAll(s),x=>x.textContent.trim());
+        const styles=(selector,keys)=>Array.from(n.querySelectorAll(selector),x=>{
+            const s=getComputedStyle(x);return keys.map(k=>s.getPropertyValue(k));
+        });
+        return [n.dataset.id,{
+            area:n.dataset.area,
+            heads:texts('thead th'), counts:texts('.kopfzahl'), pills:texts('.pill'),
+            links:Array.from(n.querySelectorAll('a[href]'),x=>x.getAttribute('href')),
+            titles:Array.from(n.querySelectorAll('[title]'),x=>x.title),
+            columns:Array.from(n.querySelectorAll('col'),x=>x.getAttribute('style')),
+            table:styles('table',['table-layout','border-collapse','font-variant-numeric']),
+            header:styles('.ph',['padding-top','padding-left','background-color']),
+            th:styles('th',['font-size','letter-spacing','text-transform']),
+            td:styles('td',['font-size','white-space','text-overflow']),
+            pill:styles('.pill',['font-size','border-radius','color']),
+            count:styles('.kopfzahl b',['font-size','font-weight']),
+            series:styles('.verlauf',['color','margin-top']),
+        }];
+    }))'''
+    alt = page.locator('.ber .teil').evaluate_all(messen)
+    ids = [ident for gruppe in IDS for ident in gruppe.split()]
+    assert set(alt) == set(ids)
+    # IDS ist der bestehende Teile-Vertrag, keine Zahl aus dem Entwurfsfoto.
+    assert len(ids) == len(teile(config_lesen()))
+    page.add_init_script('localStorage.setItem("ks_w1_r5b_auswahl_v1", ' + json.dumps(json.dumps(ids)) + ')')
+    page.goto(glance[0] + '/mein-dashboard')
+    page.wait_for_function('(ids)=>document.querySelectorAll("#dgrid > [data-id]").length===ids.length', arg=ids)
+    neu = page.locator('#dgrid > [data-id]').evaluate_all(messen)
+    assert set(neu) == set(alt)
+    inhalt = ('area', 'heads', 'counts', 'pills', 'links', 'titles', 'columns')
+    for ident, vorher in alt.items():
+        for feld in inhalt:
+            assert neu[ident][feld] == vorher[feld], (ident, feld, vorher, neu[ident])
+        if vorher['area'] != '1':
+            for feld in ('table', 'header', 'th', 'td', 'pill', 'count', 'series'):
+                assert neu[ident][feld] == vorher[feld], (ident, feld, vorher[feld], neu[ident][feld])
+    # Lauf22(b)/A3: nowrap ist nur E3 fuer Bereich 2–12. Bereich 1 muss
+    # seine alten Umbrueche behalten; der neue Vollstil-Vergleich prueft das.
+    assert not page.locator('#dgrid [data-area]:not([data-area="1"]) td').evaluate_all('''ns=>ns.filter(n=>{
+        const s=getComputedStyle(n);return s.whiteSpace!=="nowrap" ||
+            (n.scrollWidth>n.clientWidth && !(n.title || n.querySelector('[title]')));
+    }).map(n=>n.outerHTML)''')
+    page.locator('#dgrid').screenshot(path=str(tmp_path / 'mein_dashboard_neu.png'))
+
+
+@pytest.fixture(scope='module')
+def w12_lauf22_vergleich(w12_glance):
+    """Lauf22: derselbe eingefrorene Fixture-Stand in beiden Probe-Glances."""
+    from test_cockpit_vergleich import v
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    exe = os.environ.get('KS_COCKPIT_GLANCE_EXE')
+    assert browser and exe, 'Lauf22 braucht die im Brief benannten Programme'
+    regeln = v.ausnahmen_pruefen(json.loads(
+        (VORLAGE / 'vergleich_ausnahmen.json').read_text(encoding='utf-8')))
+    ergebnis, _ = v.laufen(ROOT, w12_glance[1] / 'assets/daten',
+                           Path(exe), Path(browser), regeln, '18549beb25',
+                           list(W12_LF_ZIELE.items()))  # Lauf24: exakt separat getestete E5-Ziele.
+    return ergebnis
+
+
+def test_w12_lauf22_dashboard_bereich1_unveraendert(w12_lauf22_vergleich):
+    """Brief Lauf22(b): „auch als Teil auf Mein Dashboard“ unverändert.
+
+    Nächster Test: test_w12_mein_dashboard_gleiche_bausteine_auf_fixture
+    nimmt Bereich 1 von der Stilprüfung aus. Hier treiben echte Renderings
+    den vollständigen A3-Vergleich (Stile, Sichtbarkeit, Texte und Zeilen).
+    Fängt Dashboard-Übergriff; fängt nicht Live-Quelldrift oder Leseeindruck.
+    """
+    ids = set(IDS[0].split())
+    for seite, kacheln in w12_lauf22_vergleich.items():
+        bereich1 = [k for k in kacheln if k['kachel'] in ids]
+        assert {k['kachel'] for k in bereich1} == ids
+        assert not [(seite, k) for k in bereich1 if k['abweichungen']]
+
+
+def test_w12_lauf22_fakten_reihenfolge_erhalten(w12_lauf22_vergleich):
+    """Lauf22(c): ungeplante Verschiebung von Fakten ist echte Seitenabweichung.
+
+    Nächster Test: test_w12_bereich4_5_bestand_und_css_scope_auf_fixture
+    vergleicht Tabellenspalten, nicht den sichtbaren Text außerhalb der Tabelle.
+    Fängt veränderte Text-/Zahlenreihenfolge durch den verschobenen Kopfstand;
+    fängt nicht subjektive Lesbarkeit oder Live-Daten.
+    """
+    ids = {'mo_prog', 'ro_meld', 'sk_tab', 'sy_kenn', 'vg_ideen'}
+    for seite, kacheln in w12_lauf22_vergleich.items():
+        for k in kacheln:
+            if k['kachel'] in ids:
+                assert not [d for d in k['abweichungen'] if not d['erlaubt']], (seite, k)
+
+
+def test_w12_lauf22_stand_tooltip_vollstaendig(w12_lauf22_vergleich):
+    """Brief Lauf22(a): „vollständigen Stand-Zeitstempel ... wiederherstellen“.
+
+    Nächster Test: test_stand_verschoben_mit_text_und_tooltip_erhalten
+    in test_cockpit_vergleich prüft nur eine HTML-Attrappe, nicht das Template.
+    Fängt verlorene Stand-Titel im echten Glance/JS; keine Live-Datenprüfung.
+    """
+    for seite, kacheln in w12_lauf22_vergleich.items():
+        for k in kacheln:
+            for d in k['abweichungen']:
+                if d['art'] == 'title' and not d['erlaubt']:
+                    alt = {t: n for t, n in d['alt'].items() if t.startswith('Stand ')}
+                    neu = {t: n for t, n in d['neu'].items() if t.startswith('Stand ')}
+                    assert alt == neu, (seite, k['kachel'], alt, neu)
+
+
+def test_w12_bereich1_und_alle_details_gleich_auf_fixture(w12_glance, tmp_path, monkeypatch):
+    """Absicherung: gleicher Quellstand gegen E1, kein Entwurfs-Zahlenwert.
+
+    Nächster Bestand test_w8_detailseite_vollstaendig zählt nur einige Details;
+    hier wird der vollständige Kachel-Inhalt aller Details/Bereich 1 verglichen.
+    """
+    # Plan-Basis des Laufs: E1 e989a38815. Nur git show, kein Checkout/Worktree.
+    cp = subprocess.run(['git', 'show', 'e989a38815:tools/cockpit/glance.yml'],
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        capture_output=True, check=True, stdin=subprocess.DEVNULL, timeout=BUDGET)
+    alt = tmp_path / 'alt-vorlage'
+    shutil.copytree(VORLAGE, alt)
+    ce.atomar(alt / 'glance.yml', cp.stdout.decode('utf-8'))
+    with monkeypatch.context() as m:
+        # Echte Generator-Naht, nicht die contextlib-Decorator-Huelle.
+        m.setitem(glance_starten.__wrapped__.__globals__, 'VORLAGE', alt)
+        with glance_starten(tmp_path / 'alt-lauf', False) as (alt_url, alt_ziel):
+            for quelle in (w12_glance[1] / 'assets/daten').glob('*.json'):
+                ce.atomar(alt_ziel / 'assets/daten' / quelle.name, quelle.read_text(encoding='utf-8'))
+            erwartete_zeiten = {p.stem: json.loads(p.read_text(encoding='utf-8'))['erzeugt_um']
+                               for p in (w12_glance[1] / 'assets/daten').glob('*.json') if p.stem != 'index'}
+            def auf_quellstand(url, slug):
+                def lesen():
+                    s = http(url + '/api/pages/' + slug + '/content/')
+                    ts = Seite(s).teile
+                    return s if ts and all(t.get('data-erzeugt') == erwartete_zeiten[t['data-quelle']]
+                        for t in ts if t['data-quelle']) else None
+                return warte_auf(lesen, 'Vergleich wartet auf identische Quell-JSONs: ' + slug)
+            neu = auf_quellstand(w12_glance[0], 'uebersicht')
+            basis = auf_quellstand(alt_url, 'uebersicht')
+            for t in Seite(neu).teile:
+                if t['data-area'] == '1':
+                    assert kachel_html(neu, t['data-id']) == kachel_html(basis, t['data-id']), t['data-id']
+            for page in config_lesen()['pages'][2:]:
+                slug = page['slug']
+                ident = page['columns'][0]['widgets'][0]['options']['teil']
+                neu = auf_quellstand(w12_glance[0], slug)
+                basis = auf_quellstand(alt_url, slug)
+                assert kachel_html(neu, ident) == kachel_html(basis, ident), slug
+
 
 def test_abschnitt_7_hat_fuenf_ke_kacheln_und_titel():
     widgets = teile(config_lesen())
@@ -110,7 +1836,8 @@ def ke_browser(glance):
             dict(providedModelName='pfad/bezahlt_b', sum_totalTokens=200, sum_totalCost=1.0)]},
         kosten_je_tagkombination_7d={'daten': []}, pruef_urteil_30d={'daten': [
             dict(stringValue='GO', count_count=3), dict(stringValue='NO-GO', count_count=2)]},
-        fund_bestaetigt_30d={'daten': []}, urteil_stimmt_mit_zweitpruefer_30d={'daten': []},
+        fund_bestaetigt_30d={'daten': []}, fund_bestaetigt_je_tag_14d={'daten': []},
+        urteil_stimmt_mit_zweitpruefer_30d={'daten': []},
         landen_tests_gruen_30d={'daten': []}, merge_scores={'daten': [
             dict(id=f'ticket-{i}-merge-{i}-1', value=gruen, timestamp='2026-12-12T12:00:00Z')
             for i, gruen in [(1, True), (2, False)]]},
@@ -163,7 +1890,9 @@ def test_ke_bereichskopf_wochenwert_ohne_ampel(ke_browser):
     kopf = page.locator('#g7 > summary')
     assert kopf.locator('.kz b').inner_text() == h['daten']['kacheln']['ke_woche']['text']
     assert kopf.locator('.satz').inner_text() == h['daten']['kacheln']['ke_woche']['zeilen'][1]['wert']
-    assert kopf.locator('.pill').inner_text() == 'info'
+    # E3 lesbar3.css setzt text-transform:uppercase; Quellwort bleibt info.
+    assert kopf.locator('.pill').text_content() == 'info'
+    assert kopf.locator('.pill').inner_text() == 'INFO'
 
 
 def test_ke_hauptzahlen_kurz_und_nicht_doppelt(ke_browser):
@@ -312,7 +2041,12 @@ def test_ke_kachel_hoechstens_fuenf_zeilen(ke_browser):
     page, _ = ke_browser
     for ident in KE_IDS:
         assert page.locator('#p-' + ident + ' .ks-lf-werte>li').count() <= 5
-        assert page.locator('#p-' + ident + ' .ks-lf-text').evaluate('n=>parseFloat(getComputedStyle(n).fontSize)') >= 22
+        # E3 umbau.py/lesbar3.css: kurze Hauptzahl gross, langer Satz klein.
+        zahl = page.locator('#p-' + ident + ' .ks-lf-text')
+        kurz = len(zahl.inner_text()) <= 14
+        assert ('kurz' if kurz else 'lang') in zahl.get_attribute('class').split()
+        assert zahl.evaluate('n=>parseFloat(getComputedStyle(n).fontSize)') == (34 if kurz else 12.5)
+        assert zahl.get_attribute('title') == zahl.inner_text()
 
 
 def test_quell_zeile_fuer_ke_kacheln(ke_browser):
@@ -321,8 +2055,10 @@ def test_quell_zeile_fuer_ke_kacheln(ke_browser):
         p = page.locator('#p-' + ident)
         assert p.get_attribute('data-erzeugt')
         assert p.locator('.ks-alter').count() > 0
-        text = p.locator('.ds').first.text_content()
+        # E3 setzt davor den Kopfstand; Datenstand/Abruf bleiben im Inhalt.
+        text = p.locator('.pb > .ds').first.text_content()
         assert 'Datenstand' in text and 'Abruf' in text
+        assert p.locator('.ph .kopfstand .ks-alter').count() == 1
         assert 'rechnerisch' not in text and 'Tag (UTC)' not in text
 
 
@@ -542,8 +2278,9 @@ def test_tafel_bereich2_gerendert_und_z2(glance, ausfall):
             assert 'Tafel nicht lesbar: Probe-Grund' in html and 'class="nolese"' in html
             assert 'ks-stellung' not in html and 'class="tz"' not in html
         else:
-            assert html.count('class="ks-schalter"') == 7
-            assert html.count('class="tz"') == 7
+            # V7 Lauf27: main ergaenzt vertretung; jede Fixture-Stellung muss bleiben.
+            assert html.count('class="ks-schalter"') == len(h['daten']['stellungen'])
+            assert html.count('class="tz"') == len(h['daten']['stellungen'])
             assert 'fest an, kein Schalter' in html
             assert 'mehrdeutig' in html and 'zielkarte' in html and 'Halt 2' in html
         halte = json.loads((ziel / 'assets/daten/halte.json').read_text(encoding='utf-8'))['daten']
@@ -638,7 +2375,7 @@ def test_tafel_halte_ausfall_e15_echter_dom(glance):
         try:
             page = br.new_page()
             page.goto(url + '/uebersicht#g2')
-            # Z2 am echten Pruefer: sieben Schalter plus separate Kurzliste,
+            # Z2 am echten Pruefer: alle Fixture-Stellungen plus separate Kurzliste,
             # nicht die generische Top-5-Projektion auf die ganze Kachel.
             page.locator('#p-ht_tafel .ks-schalter').first.wait_for(timeout=BUDGET*1000)
             huellen = {f.stem: json.loads(f.read_text(encoding='utf-8'))
@@ -652,7 +2389,8 @@ def test_tafel_halte_ausfall_e15_echter_dom(glance):
             r = p.ausfall_halte(page)
             assert r['ok']
             assert 'Zum Abhaken nicht lesbar' in r['tafel']['hinweis']
-            assert page.locator('#p-ht_tafel .ks-schalter').count() == 7
+            # V7 Lauf27: nicht sieben fest, sondern die gesamte unabhaengige Quelle.
+            assert page.locator('#p-ht_tafel .ks-schalter').count() == len(huellen['tafel']['daten']['stellungen'])
             assert page.locator('#p-ht_tafel').get_attribute('data-zustand') == 'ok'
             assert (ziel / 'assets/daten/tafel.json').read_bytes() == tafel
             assert json.loads(pfad.read_text(encoding='utf-8')) == json.loads(original)
@@ -736,7 +2474,8 @@ def test_tafel_browser_alterspille_und_getrennter_kopf(glance):
                     page.evaluate('(t)=>{window.__clock=t;window.__takte.forEach(fn=>fn());}', stand+sekunden*1000)
                     assert page.locator('#p-ht_tafel .ds').first.evaluate('(n)=>n.classList.contains("warn")') is warn
                     assert page.locator('.ks-sammler').get_attribute('data-sammler') == kopf
-                assert page.locator('#p-ht_tafel .ks-schalter').count() == 7
+                # V7 Lauf27: inklusive der auf main ergaenzten Stellung vertretung.
+                assert page.locator('#p-ht_tafel .ks-schalter').count() == len(h['daten']['stellungen'])
             finally:
                 br.close()
         assert (ziel / 'assets/daten/index.json').read_bytes() == index
@@ -919,6 +2658,9 @@ def probedaten():
         "alter_tage": 10, "url": "https://github.com/Hans-Henschel/kalter-stern/issues/7"}]
     daten["hooks_skripte"]["hooks"] *= 2
     daten["graph"]["laeufe"] *= 2
+    # W12 E1: generische Schema-Werte ergäben Fehler UND Punkte zugleich.
+    # Ein gültiger leerer Quellenstand ist Voraussetzung aller Seiten-Proben.
+    daten['system']['cpu_je_tag_14d'] = dict(fehler='', punkte=[])
     daten["system"]["cpu_prozent"] = None
     daten["system"]["speicher_commit_prozent"] = 25.891403802137713
     daten["system"]["top_cpu"] = [{"gruppe": f"CPU-{i}", "kerne": 7 - i + 0.7493490046306583}
@@ -962,7 +2704,24 @@ def test_tabelle_spaltenbreiten_colgroup(glance):
             gruppe = re.search(r'<colgroup>(.*?)</colgroup>', kachel_html(html, o['teil']), re.S)
             assert gruppe, o['teil']
             breiten = re.findall(r'width:([^";]+)', gruppe[1])
-            assert breiten[:len(o['breiten'])] == o['breiten'], (o['teil'], breiten)
+            if o['bereich'] in (3, 4, 5, 8, 9, 12):
+                # V7 Lauf15: auch Bereich12 erfuellt den Inhaltsbreitenvertrag.
+                # V7: W12 E3 baut nun auch 8/9 mit demselben Fixspalten-
+                # Vertrag; keine alte Prozentbreite als falsches Ziel behalten.
+                # W12 E3 ersetzt Prozent/ch durch Inhaltsbreiten und eine
+                # flexible Langtextspalte; gleicher echter DOM-Nachweis.
+                from bs4 import BeautifulSoup
+                table = BeautifulSoup(kachel_html(html, o['teil']), 'html.parser').select_one('table')
+                assert 'fest' in table['class']
+                assert len(table.select('col')) == len(table.select('th'))
+                for col, th in zip(table.select('col'), table.select('th'), strict=True):
+                    if 'lang' in th['class']:
+                        assert 'style' not in col
+                    else:
+                        assert re.fullmatch(r'width:\d+px', col['style'])
+                        assert 70 <= int(col['style'][6:-2]) <= 230  # umbau3.py breite()
+            else:
+                assert breiten[:len(o['breiten'])] == o['breiten'], (o['teil'], breiten)
             for f, breite in zip(o['felder'], o['breiten']):
                 if f['pfad'] in ('nr', 'ticket', 'id', 'name', 'huelle', 'ereignis', 'welle', 'datei'):
                     assert breite == '55%' or breite.endswith('ch') and float(breite[:-2]) <= 9
@@ -1033,13 +2792,13 @@ def test_karte_form_span3(w9_g1_seite):
         text.evaluate("n => n.classList.add('karte-text')")
     pruefe_kartenzeilen()
     # E22 Router-Entscheid B3 / V7: ti_zuletzt liegt im inneren Paar-Raster.
-    # te_quar bleibt eine Form-karte-Kachel direkt im Bereichsraster; dort
-    # gilt derselbe unveränderte Spannenvertrag, nicht im inneren Paar.
+    # E3 Lauf 11/lesbar3.css:154: te_quar bleibt direkt im Raster,
+    # jetzt 4 statt 3 Spalten fuer die volle Dreierreihe; Inhalte unveraendert.
     assert w9_g1_seite.locator('#p-te_quar').evaluate('''n => {
         const widget = n.closest('.ks-widget');
         return n.dataset.form === 'karte' &&
             widget.parentElement.matches('.ber > .grid') &&
-            getComputedStyle(widget).gridColumnStart === 'span 3';
+            getComputedStyle(widget).gridColumnStart === 'span 4';
     }''')
 
 
@@ -1088,12 +2847,19 @@ def test_kreis_absolute_zahlen_gleich_quelle(glance):
 
 
 def test_tafel_wofuer_lesbar_browser(tmp_path):
-    """W9 C(1)/Runde 2: 'Textspalte mindestens 55 %' auch fuer ht_tafel.
+    """W12 Lauf 8: Wofuer bleibt einzeilig und vollstaendig sichtbar.
 
     Naechster Bestand test_tafel_bereich2_gerendert_und_z2 vergleicht nur
     textContent; faengt nicht die visuelle Kuerzung der Wofuer-Beschriftung.
-    Rueckverfolgung: Plan C, Regel (1): 'Textspalte mindestens 55 % der Tabellenbreite'.
-    Verify RED: Wofuer erhaelt 9 ch, Schalter faelschlich 55 %.
+    Rueckverfolgung: Auftrag Lauf 8(a): 'keine Wofür-Zelle mit
+    scrollWidth > clientWidth oder scrollHeight > clientHeight' und
+    'jede Wofür-Zelle ist einzeilig'.
+    V7: Stilvorschriften aus Lauf 6 entfallen laut Router; Abschneiden wird
+    weiterhin direkt gemessen. Die einzeilige Zeilenhoehe beruecksichtigt
+    die vorhandene Status-Pille der Nachbarzelle wie der unveraenderte
+    test_w8_g1_keine_textzelle_ueber_grenze (kein mehrzeiliger Inhalt).
+    Verify RED fuer nowrap: vorhandener W8-Test auf Stand vor CSS-Fix;
+    Nicht-Abschneiden ist bei dieser Fixture bereits vorher gruen.
     """
     browser = os.environ.get('KS_COCKPIT_BROWSER')
     if not browser:
@@ -1119,15 +2885,41 @@ def test_tafel_wofuer_lesbar_browser(tmp_path):
                 page.evaluate("document.querySelectorAll('.ber').forEach(n => n.open = true)")
                 messung = page.locator('#p-ht_tafel .ks-tafel').evaluate('''table => {
                     const cols = Array.from(table.querySelectorAll('col'));
-                    return {breiten: cols.map(c => c.style.width),
-                        textanteil: table.rows[1].cells[1].getBoundingClientRect().width /
-                                    table.getBoundingClientRect().width,
-                        gekuerzt: Array.from(table.querySelectorAll('tbody td:nth-child(2)'))
-                            .filter(n => n.scrollWidth > n.clientWidth).map(n => n.textContent)};
+                    const index = [...table.rows[0].cells].findIndex(n => n.textContent === 'Wofür');
+                    return {breiten: cols.map(c => c.style.width), index,
+                        texte: [...table.tBodies[0].rows].map(r => ({
+                            text:r.cells[index].textContent, title:r.cells[index].title,
+                            breite:r.cells[index].getBoundingClientRect().width,
+                            scrollWidth:r.cells[index].scrollWidth,
+                            clientWidth:r.cells[index].clientWidth,
+                            scrollHeight:r.cells[index].scrollHeight,
+                            clientHeight:r.cells[index].clientHeight,
+                            // Lauf 8: Eine Zeile einschliesslich einzeiliger
+                            // Nachbar-Pillen, nicht die echte (ggf. umgebrochene)
+                            // Zeilenhoehe. clientHeight ist ganzzahlig.
+                            einzeiligMax:Math.ceil(Math.max(
+                                ...[...r.cells].map(c => parseFloat(getComputedStyle(c).lineHeight)),
+                                ...[...r.querySelectorAll('.pill')].map(p => {
+                                    const s=getComputedStyle(p);
+                                    return parseFloat(s.lineHeight)+parseFloat(s.paddingTop)
+                                        +parseFloat(s.paddingBottom)+parseFloat(s.borderTopWidth)
+                                        +parseFloat(s.borderBottomWidth);
+                                })) + parseFloat(getComputedStyle(r.cells[index]).paddingTop)
+                                + parseFloat(getComputedStyle(r.cells[index]).paddingBottom))}))};
                 }''')
-                assert messung['breiten'][1] == '55%', messung
-                assert messung['textanteil'] >= .55, messung
-                assert not messung['gekuerzt'], messung
+                # W12 Lauf 8 / Router-Entscheid (a): Stilwerte sind kein
+                # Beweis gegen Abschneiden; echte Groessen und Einzeiligkeit
+                # pruefen. Tooltip bleibt nur eine zusaetzliche Absicherung.
+                assert messung['index'] == 2, messung
+                assert 70 <= int(messung['breiten'][2][:-2]) <= 230, messung
+                assert [z['text'] for z in messung['texte']] == [r['bezeichnung'] for r in h['daten']['stellungen']]
+                assert all(z['title'] == z['text'] and z['breite'] > 0 for z in messung['texte']), messung
+                gekuerzt = [z for z in messung['texte']
+                            if z['scrollWidth'] > z['clientWidth']
+                            or z['scrollHeight'] > z['clientHeight']]
+                assert not gekuerzt, gekuerzt
+                assert all(z['clientHeight'] <= z['einzeiligMax']
+                           for z in messung['texte']), messung
             finally:
                 br.close()
 
@@ -1173,8 +2965,11 @@ def test_ampel_pille_aus_zustand(w9_g2_seite):
 def test_kopf_kennzahl_22px_browser(w9_g1_seite):
     """W9 D(3): Entwurf Runde 5a, .ber>summary .kz b = 22 px."""
     g1_seite = w9_g1_seite
-    assert g1_seite.locator('.ber > summary .kz b').evaluate_all(
-        'ns => ns.map(n => getComputedStyle(n).fontSize)') == ['22px'] * 12
+    # W12 E3: lesbar3.css setzt die gebauten Bereiche g2..g11 auf 30 px.
+    werte = g1_seite.locator('.ber > summary .kz b').evaluate_all(
+        'ns => ns.map(n => [n.closest(".ber").id, getComputedStyle(n).fontSize])')
+    assert all(wert == ('30px' if ident in ('g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8', 'g9', 'g10', 'g11', 'g12') else '22px') for ident, wert in werte)
+    assert len(werte) == len(IDS)
 
 
 def test_z5_keine_schreibwege():
@@ -1239,8 +3034,15 @@ def test_d2_routinen_bleiben_tabellenzeilen(w9_d2_seite):
     assert rows.locator('td').evaluate_all("ns => ns.every(n => getComputedStyle(n).display === 'table-cell')")
     assert 'weitere 3' in page.locator('#p-ro_alle .mehr').inner_text()
     # D2(1)/C(1): Name ist der Lesetext, nicht das kurze Quell-Ort-Kuerzel.
-    assert page.locator('#p-ro_alle col').nth(1).evaluate('n => n.style.width') == '55%'
-    assert rows.evaluate_all('ns => ns.every(n => n.getBoundingClientRect().height <= parseFloat(getComputedStyle(n.cells[0]).lineHeight) + 12)')
+    # W12 E3: Inhalt bestimmt Typ und Breite, keine feste 55%-Verteilung.
+    namen = rows.locator('td:nth-child(2)').all_text_contents()
+    mx = max([len('Name')] + [len(n.strip()) for n in namen])
+    typ = 'lang' if mx > 30 else 'kurz'  # umbau3.py Spaltentyp
+    assert typ in page.locator('#p-ro_alle th').nth(1).get_attribute('class').split()
+    soll = '' if typ == 'lang' else str(min(max(int(mx * 7.4 + 26), 70), 230)) + 'px'
+    assert page.locator('#p-ro_alle col').nth(1).evaluate('n => n.style.width') == soll
+    from tools.cockpit.pruefen_e15 import tabellensatz_messen
+    assert not [m for m in tabellensatz_messen(page)['mehrzeilig'] if m['id'] == 'ro_alle']
 
 
 def test_d2_spaltenkoepfe_ohne_abschnitt_browser(w9_d2_seite):
@@ -1270,10 +3072,12 @@ def test_d2_vier_kpi_hauptzahl_und_quelle(w9_d2_seite):
         assert k.locator('.big').get_attribute('data-zustand') == k.get_attribute('data-zustand')
 
 
-def test_d2_tafel_kopf_zaehlt_stellungen(w9_d2_seite):
+def test_d2_tafel_kopf_zaehlt_stellungen(w9_d2_seite, w9_d2_instanz):
     """D2(4): 'Kennzahl ... 6 Schalter aus · 1 an statt Noch keine ...'."""
     page = w9_d2_seite
-    assert page.locator('#g2 > summary .kz b').inner_text() == '7'
+    # V7 Lauf27: exakte Kopfzahl aus der Fixture, nicht historische Schalterzahl.
+    tafel = json.loads((w9_d2_instanz[1] / 'assets/daten/tafel.json').read_text(encoding='utf-8'))
+    assert page.locator('#g2 > summary .kz b').inner_text() == str(len(tafel['daten']['stellungen']))
     assert 'Schalter aus' in page.locator('#g2 > summary .kz span').inner_text()
     assert 'Noch keine' not in page.locator('#g2 > summary .satz').inner_text()
 
@@ -1582,8 +3386,14 @@ def test_w8_g1_keine_textzelle_ueber_grenze(g1_seite):
     fehler = g1_seite.evaluate("""() => Array.from(document.querySelectorAll('.ber .tbl td'))
           .filter(n => n.getBoundingClientRect().width > 0).filter(n => {
             const s = getComputedStyle(n), r = n.getBoundingClientRect();
+            // W12 E3: Pillen haben eigene einzeilige Inline-Boxen.
+            // Keine tatsaechliche Blockhoehe verwenden: Umbruch bleibt Fehler.
+            const pillen = [...n.parentElement.querySelectorAll('.pill')].map(p => {
+              const ps=getComputedStyle(p);return parseFloat(ps.lineHeight)+parseFloat(ps.paddingTop)+parseFloat(ps.paddingBottom)+parseFloat(ps.borderTopWidth)+parseFloat(ps.borderBottomWidth);
+            });
+            const zeilen = [...n.parentElement.cells].map(c => parseFloat(getComputedStyle(c).lineHeight));
             return s.whiteSpace !== 'nowrap' || s.textOverflow !== 'ellipsis' ||
-              r.height > parseFloat(s.lineHeight) + parseFloat(s.paddingTop) + parseFloat(s.paddingBottom) + 2;
+              r.height > Math.max(...zeilen, ...pillen) + parseFloat(s.paddingTop) + parseFloat(s.paddingBottom) + 2;
           }).map(n => [n.closest('.teil').dataset.id, n.textContent.slice(0, 50), n.getBoundingClientRect().height, getComputedStyle(n).lineHeight, getComputedStyle(n).whiteSpace, getComputedStyle(n).textOverflow])""")
     assert not fehler, fehler
     assert g1_seite.locator('.ber .tbl td:not([title])').count() == 0
@@ -1599,7 +3409,8 @@ def test_w8_g1_keine_schluessel_wert_rohliste(g1_seite):
     assert g1_seite.locator('#p-sy_top5 table thead th').count() > 0
     for text in g1_seite.locator('.ber .pb li').all_text_contents():
         assert not re.fullmatch(r'[^:]+:\s*\d+(?:[.,]\d+)?(?:\s+(?:GB|Kerne))?', text.strip()), text
-    assert [t.strip() for t in g1_seite.locator('#p-vg_ideen .g1-tabelle th').all_text_contents()] == ['Nr', 'Titel', 'Alter']
+    # W12 E3: umbau2.py Rang 2 Alter vor Rang 4 Titel; gleicher Felder-Vertrag.
+    assert [t.strip() for t in g1_seite.locator('#p-vg_ideen .g1-tabelle th').all_text_contents()] == ['Nr', 'Alter', 'Titel']
 
 
 def test_w8_g1_datenstand_lesbar(g1_seite):
@@ -1728,9 +3539,16 @@ def test_w8_top5_und_weitere_n_je_kachel(w8_glance):
         # Feldlisten: Handlungsbedarf/Ausgeblieben/Verspätet/Läuft/Chats je 1,
         # plus die acht Fälle. Insgesamt 13 statt nur fünf je Unterliste.
         meld = kachel_html(content, 'ro_meld')
-        assert len(re.findall(r'<li>', meld)) == 5
+        # W12 E2: Handlungsbedarf ist jetzt eine sieben-spaltige Tabelle;
+        # dasselbe Top-5-Budget umfasst Tabellenzeilen UND übrige Listen.
+        from bs4 import BeautifulSoup
+        meld_dom = BeautifulSoup(meld, 'html.parser')
+        assert len(meld_dom.select('tbody tr, li')) == 5
+        assert len(meld_dom.select('[data-w12-meldungen] thead th')) == 7
         assert 'weitere 8 · mehr' in meld
-        for link in re.findall(r'class="mehr" href="([^"]+)"', content):
+        # V7 / Lauf24: a.mehr umfasst jetzt auch die separat geprueften
+        # Langfuse-Ziele. Hier bleibt ausschliesslich der W8-Detail-Vertrag.
+        for link in re.findall(r'class="mehr" href="(/[^"]+-detail)"', content):
             detail = http(url + '/api/pages' + link + '/content/')
             assert 'template:' not in detail.lower(), link
 
@@ -1742,6 +3560,8 @@ def _w10_probe_zahlen(probe):
     zahlen = {key: {'daten': probe[key]['daten']} for key in keys}
     tage = zahlen['kosten_je_tag_14d']['daten']
     zahlen['gesamtkosten_7d'] = {'daten': [{'sum_totalCost': sum(r['sum_totalCost'] for r in tage[-8:-1])}]}
+    # W12 E1: neue Pflichtreihe auch in den älteren W9/W10-Fixtures.
+    zahlen['fund_bestaetigt_je_tag_14d'] = {'daten': []}
     zahlen['merge_scores'] = {'daten': []}
     zahlen['pruef_runden'] = {'daten': [dict(mittel=None, median=None, freigegeben=0, offen=0, beginn=None)]}
     return zahlen
@@ -1768,9 +3588,18 @@ def test_g_langfuse_zahlen_auf_seite(glance):
                  alter_s=0, veraltet=False, zahlen=zahlen, kacheln=cq._lf_kacheln(zahlen, jetzt))
     huelle = json.loads(original)
     huelle['daten'] = daten
+    # H2: mehrere Fixtures zeigen „Verbrauch ohne Preis“. Ein solches Wort
+    # beweist keinen Standwechsel nach ke_browser. Auf die eigene Generation
+    # aller Langfuse-Kacheln warten, nicht auf Cachezeit oder fremden Text.
+    huelle['erzeugt_um'] = datetime.now(UTC).isoformat()
     try:
         ce.json_schreiben(pfad, huelle)
-        content = warte_auf(lambda: (s if 'Verbrauch ohne Preis' in (s := http(url + '/api/pages/uebersicht/content/')) else None), 'G-Zahlen fehlen')
+        def eigener_stand():
+            from bs4 import BeautifulSoup
+            content = http(url + '/api/pages/uebersicht/content/')
+            panels = BeautifulSoup(content, 'html.parser').select('.panel[data-quelle="langfuse"]')
+            return content if panels and all(p.get('data-erzeugt') == huelle['erzeugt_um'] for p in panels) else None
+        content = warte_auf(eigener_stand, 'G-Zahlen auf eigenem Quellstand fehlen')
         for ident in (*KE_IDS, 'lf0', 'lf1', 'lf3', 'lf_weg'):
             panel = kachel_html(content, ident)
             assert daten['kacheln'][ident]['text'] in unescape(panel), ident
@@ -2075,7 +3904,13 @@ def test_w8_zielform_je_kachel(w8_glance, g_zielform):
                 if karte['nicht_lieferbar']:
                     assert 'class="nolese"' in html and not karte['zeilen'], ident
                 else:
-                    assert 'class="ks-lf-text"' in html, ident
+                    # E3 Bereich 7: gleiche Hauptzahl plus kurz/lang aus Entwurf.
+                    from bs4 import BeautifulSoup
+                    zahl = BeautifulSoup(html, 'html.parser').select_one('.ks-lf-text')
+                    assert zahl and zahl.get_text(strip=True) == karte['text'], ident
+                    if o['bereich'] == 7:
+                        assert ('kurz' if len(karte['text']) <= 14 else 'lang') in zahl['class'], ident
+                        assert zahl['title'] == karte['text'], ident
                 zeilen = re.findall(r'<li\b[^>]*>(.*?)</li>', html, re.S)
                 assert len(zeilen) == len(karte['zeilen']), ident
                 for zeile, erwartet in zip(zeilen, karte['zeilen'], strict=True):
@@ -2099,7 +3934,9 @@ def test_w8_zielform_je_kachel(w8_glance, g_zielform):
             assert 'class="ds"' in html and 'class="mini-balken"' not in html, ident
             assert not re.search(r'<(?:ul|ol|table)\b', html), ident
         elif ident in {'te_ci', 'te_mut'}:
-            assert 'class="facts"' in html and 'class="ds"' in html, ident
+            # E3 Bereich 6: Stand wurde nur in den Kopf verschoben.
+            assert 'class="facts"' in html and 'class="ds kopfstand"' in html, ident
+            assert 'title="Stand ' in html and 'class="ks-alter"' in html, ident
             assert not re.search(r'<(?:ul|ol|table)\b', html), ident
         else:
             # V7: D2(6) aendert nur die fuenf Kennzahl-Kaesten zu Ampel-Zeilen.
@@ -2107,7 +3944,9 @@ def test_w8_zielform_je_kachel(w8_glance, g_zielform):
             # in test_d2_vergessen_ampelzeilen_mit_grund, Top-5 fuer Hinweise bleibt.
             if ident == 'vg_liste':
                 assert html.count('class="fund-grund"') == 5
-                html = re.sub(r'<ul class="vergessen">.*?</ul>', '', html, flags=re.S)
+                # V7 E4: kennzahlen ist eine zusätzliche Layoutklasse; nur die
+                # separat quellgeprüften Fund-Kategorien aus dem Top5-Budget nehmen.
+                html = re.sub(r'<ul class="vergessen(?: [^"]*)?">.*?</ul>', '', html, flags=re.S)
             rows = len(re.findall(r'<tbody>.*?</tbody>', html, re.S))
             if rows:
                 rows = sum(len(re.findall(r'<tr\b', body)) for body in re.findall(r'<tbody>(.*?)</tbody>', html, re.S))
@@ -2123,7 +3962,8 @@ def test_w8_datenstand_je_kachel(w8_glance):
         if widget['options']['art'] == 'hinweis':
             continue  # Hinweis-Kacheln sind erst Gegenstand von Teil 2.
         ident = widget['options']['teil']
-        assert re.search(r'class="ds"[^>]*>.*?class="ks-alter"',
+        # W12 E3: Stand darf im Kachelkopf die zweite Klasse kopfstand tragen.
+        assert re.search(r'class="ds(?: kopfstand)?"[^>]*>.*?class="ks-alter"',
                          kachel_html(content, ident), re.S), ident
 
 
@@ -2253,9 +4093,16 @@ def test_ro_alle_dauer_und_grund_aus_details_gerendert(glance_routinen):
     daten = probedaten()['routinen']
     daten['alle_routinen'][0].update(dauer_ms=4000, grund='Messgrund aus der Karte')
     a, _ = e21_kacheln(glance_routinen, daten)
-    tr = re.findall(r'<tbody>\s*(<tr.*?</tr>)', a, re.S)[0]
-    assert '<td>4 s</td><td>Messgrund aus der Karte</td>' in tr
-    assert len(re.findall(r'<td>', tr)) == 10
+    # W12 E3: Ergebnis zuletzt, Dauer/Grund nach ihren Kopf-Namen zuordnen.
+    from bs4 import BeautifulSoup
+    table = BeautifulSoup(a, 'html.parser').select_one('table')
+    kopf = [h.get_text(strip=True) for h in table.select('th')]
+    zellen = [c.get_text(' ', strip=True) for c in table.select('tbody tr')[0].select('td')]
+    assert len(zellen) == len(kopf)
+    assert dict(zip(kopf, zellen, strict=True))['Dauer'] == '4 s'
+    assert dict(zip(kopf, zellen, strict=True))['Grund'] == 'Messgrund aus der Karte'
+    optionen = next(w['options'] for w in teile(config_lesen()) if w['options']['teil'] == 'ro_alle')
+    assert len(zellen) == len(optionen['lesbar_spalten'])
 
 
 def test_ro_nachholen_positive_siebentagezeile_mit_allen_zaehlwerten(glance_routinen):
@@ -2505,8 +4352,12 @@ def test_echte_auswertungen_listen_und_ticket_links(glance):
     ):
         html = kachel_html(content, ident)
         erwartet = Counter(str(z[feld]) for z in zeilen)
-        from html import unescape
-        erhalten = {unescape(k): int(v) for k, v in re.findall(r'<tr><td>(.*?)</td><td class="num">(\d+)</td></tr>', html)}
+        from bs4 import BeautifulSoup
+        # W12: Klassen/Tooltips aendern sich, die unabhaengige Fachzaehlung
+        # bleibt exakt; DOM statt Regex auf attributlose td-Start-Tags.
+        rows = BeautifulSoup(html, 'html.parser').select('table tbody tr')
+        erhalten = {r.select('td')[0].get_text(strip=True): int(r.select('td')[1].get_text(strip=True))
+                    for r in rows}
         assert erhalten == erwartet, ident
     # E22: unabhaengige Fachzaehlung aus Rohzeilen, nicht aus sicht.
     from html import unescape
@@ -2548,9 +4399,15 @@ def test_echte_auswertungen_listen_und_ticket_links(glance):
     assert 'data-wert="25.89"' in kachel_html(content, "sy_tacho")
     assert '>26 %</text>' in kachel_html(content, "sy_tacho")
     top = kachel_html(content, "sy_top5")
-    # W8: insgesamt fünf auf der Startseite, vollständige zwei Listen im Detail.
-    assert len(re.findall(r'<li>', top)) == 5
-    assert "CPU-4: 3.75 Kerne" in top and "RAM-4: 3.75 GB" not in top
+    # V7 / W12 E3: dieselben fuenf Quellzeilen jetzt als feste Template-
+    # Tabelle statt li; Identitaet, Einheit und Praezision bleiben geprueft.
+    # Beide vollstaendigen Listen auf der Detail-Seite bleiben unveraendert.
+    top_rows = BeautifulSoup(top, 'html.parser').select('table tbody tr')
+    assert len(top_rows) == 5
+    assert [r.select('td')[0].get_text(strip=True) for r in top_rows] == [
+        r['gruppe'] for r in daten['system']['top_cpu'][:5]]
+    assert top_rows[-1].select('td')[1].get_text(strip=True) == '3.75 Kerne'
+    assert 'RAM-4' not in top
     assert "CPU-5" not in top and "RAM-5" not in top
     detail = kachel_html(http(url + '/api/pages/sy_top5-detail/content/'), 'sy_top5')
     assert len(re.findall(r'<li>', detail)) == 14
@@ -2658,10 +4515,14 @@ def herz_text(kachel):
 
 
 def herz_rot_zeilen(kachel):
-    """Texte aller Zeilen in der Ausfall-Farbe (Klasse ks-fehler)."""
-    from html import unescape
-    return [" ".join(unescape(re.sub(r"<[^>]+>", " ", m)).split())
-            for m in re.findall(r'<(?:p|li)\b[^>]*class="ks-fehler"[^>]*>(.*?)</(?:p|li)>', kachel, re.S)]
+    """Texte aller Zeilen in der Ausfall-Farbe (Klassentoken ks-fehler).
+
+    W12 E4: zusätzliche Layoutklasse darf rote Zeilen nicht unsichtbar
+    für die Prüfung machen; CSS-Klassentoken statt exakter class-Zeichenfolge.
+    """
+    from bs4 import BeautifulSoup
+    return [' '.join(n.get_text(' ', strip=True).split())
+            for n in BeautifulSoup(kachel, 'html.parser').select('p.ks-fehler, li.ks-fehler')]
 
 
 def test_ro_herz_kachel_stand_in_bereich_3_mit_eigener_quelle():
@@ -2707,7 +4568,8 @@ def test_ro_herz_gesund_zeigt_alle_bloecke_und_ist_nicht_rot(glance_herz):
     kachel = herz_kachel(glance_herz, herz_daten())
     text = herz_text(kachel)
     assert 'data-dienst-ausfall="false"' in kachel and 'data-quelle="herzschlag"' in kachel
-    for erwartet in ("Dauerprozess: online, Stempel vor 0 s", "Zeilen: 120", "letzter Eintrag:",
+    # W12 E4: Anzeige übersetzt online, Rohstatus bleibt im Original-Tooltip.
+    for erwartet in ("Dauerprozess: läuft , Stempel vor 0 s", "Zeilen: 120", "letzter Eintrag:",
                      "letzter Versand:", "Ticket #2818", "Verzug 12.3 s", "10 versendet", "4 eigen",
                      "3 gefiltert", "2 ohne Sitzung", "davon verspätet: 1", "angekommen 5 von 5 · gelesen 5"):
         assert erwartet in text, (erwartet, text)
@@ -2725,7 +4587,11 @@ def test_ro_herz_dauerprozess_anzeige_und_ausfall(glance_herz, status, alter):
     kachel = herz_kachel(glance_herz, herz_daten(dauer__status=status, dauer__alter_s=alter))
     assert f'data-dienst-ausfall="{str(status != "online").lower()}"' in kachel
     stempel = "–" if alter is None else str(alter)
-    zeile = f"Dauerprozess: {status}, Stempel vor {stempel} s"
+    # W12 E4: derselbe Status-/Ausfallvertrag, nur online wird ein Wort.
+    wort = 'läuft' if status == 'online' else status
+    assert f'title="Original: {status}"' in kachel
+    # HTMLParser-Textprojektion trennt Inline-Pille und Komma mit Leerraum.
+    zeile = f"Dauerprozess: {wort} , Stempel vor {stempel} s"
     assert zeile in herz_text(kachel)
     assert (zeile in herz_rot_zeilen(kachel)) == (status != "online")
 
@@ -2737,7 +4603,9 @@ def test_w112b_kachel_ohne_runner_dauer_bestimmt_rot(glance_herz, status):
     kachel = herz_kachel(glance_herz, daten)
     assert f'data-dienst-ausfall="{str(status != "online").lower()}"' in kachel
     assert "Runner" not in herz_text(kachel)
-    assert f"Dauerprozess: {status}" in herz_text(kachel)
+    # W12 E4: kein neuer Runner; Dauerstatus mit Original bleibt belegt.
+    assert f'title="Original: {status}"' in kachel
+    assert f"Dauerprozess: {'läuft' if status == 'online' else status}" in herz_text(kachel)
 
 
 def test_ro_herz_alter_des_letzten_eintrags_ohne_schwelle(glance_herz):
@@ -2757,7 +4625,9 @@ def test_ro_herz_protokoll_fehlt_zeigt_runner_weiter_und_laesst_protokollwerte_w
         protokoll__verspaetet_24h=None, empfang=None))
     text = herz_text(kachel)
     assert herz_rot_zeilen(kachel) == ["Protokoll fehlt (C:/Probe/herzschlag.jsonl)"]
-    assert "Dauerprozess: online, Stempel vor 0 s" in text
+    # W12 E4: sichtbares Wort statt Rohstatus, kein Wegfall der Prozessanzeige.
+    assert "Dauerprozess: läuft , Stempel vor 0 s" in text
+    assert 'title="Original: online"' in kachel
     for weg in ("Zeilen:", "letzter Versand", "versendet", "noch keine Zeilen", "Empfang", "unlesbar"):
         assert weg not in text, weg
     assert 'data-zustand="ok"' in kachel and "Quelle ausgefallen" not in text
@@ -3839,7 +5709,9 @@ def test_konto_hinweis_bleibt_ohne_heuristische_handgriffe(glance, tmp_path,
         hinweis = kachel_html(http(url + "/api/pages/uebersicht/content/"), "ht_tafel")
         assert 'data-quelle="tafel"' in hinweis and 'data-zustand="ok"' in hinweis
         assert 'data-erzeugt=' in hinweis and 'ks-alter' in hinweis
-        assert hinweis.count('class="ks-schalter"') == 7
+        # V7 Lauf27: halte-Ausfall darf keine der eigenen Tafel-Stellungen entfernen.
+        tafel = json.loads((ziel / 'assets/daten/tafel.json').read_text(encoding='utf-8'))
+        assert hinweis.count('class="ks-schalter"') == len(tafel['daten']['stellungen'])
         warte_auf(lambda: ('Zum Abhaken nicht lesbar' in kachel_html(
             http(url + '/api/pages/uebersicht/content/'), 'ht_tafel')) == ausfall,
             'Halte-Subrequest nicht uebernommen')
@@ -3862,7 +5734,7 @@ for(const slug of ['uebersicht','mein-dashboard']){
   if(slug==='mein-dashboard')await ev(`document.querySelector('.chip[data-id="ht_tafel"]').click()`);
   const hs=slug==='uebersicht'?'#p-ht_tafel':'#dgrid [data-id="ht_tafel"]';
   assert.equal(await ev(`document.querySelector('${hs}').textContent.includes('Zum Abhaken nicht lesbar')`),__AUSFALL__);
-  assert.equal(await ev(`document.querySelectorAll('${hs} .ks-schalter').length`),7);
+  assert.equal(await ev(`document.querySelectorAll('${hs} .ks-schalter').length`),__STELLUNGEN__);
   assert.equal(await ev(`document.querySelector('${hs}').dataset.quelle`),'tafel');
   assert.equal(await ev(`document.querySelector('${hs}').dataset.zustand`),'ok');
 }
@@ -3872,7 +5744,8 @@ await cmd('Target.closeTarget',{targetId});await cmd('Browser.close');ws.close()
 """
         browser_pruefen(glance, tmp_path, probe.replace(
             "__ZUSTAND__", json.dumps({"rot": False, "gelb": False, "alter": False})).replace(
-                "__AUSFALL__", json.dumps(ausfall)))
+                "__AUSFALL__", json.dumps(ausfall)).replace(
+                    "__STELLUNGEN__", str(len(tafel['daten']['stellungen']))))
     finally:
         ce.atomar(pfad, original)
         warte_auf(lambda: all(t.get("data-erzeugt") == json.loads(original)["erzeugt_um"]

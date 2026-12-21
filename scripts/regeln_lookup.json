@@ -12,7 +12,7 @@
       "touch": "API-Anbindung / externes System",
       "match": ["api", "extern", "provider", "endpoint"],
       "ziele": ["feedback_recherche_first_bei_api_specs.md"],
-      "bullet": "feedback_recherche_first_bei_api_specs.md — Erste-Hand-Quelle Pflicht, kein Mirror"
+      "bullet": "feedback_recherche_first_bei_api_specs.md — im Regelfall Erste-Hand-Quelle statt Mirror"
     },
     {
       "touch": "Atomic-Write-Code anfasst",

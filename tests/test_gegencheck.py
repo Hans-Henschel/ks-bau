@@ -85,6 +85,17 @@ def _wegwerf_modellkatalog(tmp_path, monkeypatch):
     monkeypatch.setattr(mr, "KATALOG_PFAD", str(datei))
 
 
+@pytest.fixture(autouse=True)
+def _e9_audit_transport_isoliert(monkeypatch):
+    """#3236 E9.3: diese Unit-Tests pruefen den bestehenden Gegencheck-Vertrag.
+
+    V4: der neue gemeinsame Issue-/CR-Anschluss ist hier eine Nachbargrenze.
+    Seine echten Graph-/Hand-Verbraucher samt Hersteller-Sperre prueft
+    test_audit_code_review.py; die bisherigen Paar-/Verdikt-Assertions bleiben.
+    """
+    monkeypatch.setattr(gc, "_audit_start", lambda *args: None)
+
+
 # 80-t1365: Blockade-Parser folgt derselben Markdown-Sichtbarkeit wie EINWAND.
 @pytest.mark.parametrize("prefix", ["", "- ", "+ ", "* ", "1. ", "2) "])
 @pytest.mark.parametrize("label", ["PRUEFBLOCKADE", "**PRUEFBLOCKADE**", "_PRUEFBLOCKADE_", "__PRUEFBLOCKADE__"])
@@ -387,7 +398,8 @@ def test_claude_treue_profil_startet_bis_prozessgrenze(monkeypatch, tmp_path):
 
     def fake_spawn(argv, prompt_text, timeout, **kw):
         children.append((argv, kw))
-        return ("", "", 0)
+        return (json.dumps({"type": "assistant", "message": {"role": "assistant",
+                "content": [{"type": "text", "text": "OK"}]}}), "", 0)
 
     monkeypatch.setattr(ca, "_spawn", fake_spawn)
     # W-TESTGATE-LASTSICHT-1 R1: die Probe-Starts laufen ueber die Popen-
@@ -3675,11 +3687,29 @@ def test_plan_pflichtfragen_nur_bei_plan():
         _erwarte_keine_planfragen(text)
 
 
+@pytest.mark.parametrize("mit_t5", [False, True])
+def test_e9_testfrage_auftrag_und_fingerabdruck(mit_t5):
+    """#3236 E9.2: Pflichtfrage fehlt bisher trotz vorhandener Testnachweise."""
+    titel = "## Testfrage im Audit (Pruef-Auftrag, nicht Pruefstoff)"
+    audit = gc.prompt_mit_format("BAU-BERICHT", "audit", mit_t5)
+    vorlage = gc.vorlagen_text("audit", mit_rueckverfolgung=mit_t5)
+    assert audit.count(titel) == vorlage.count(titel) == 1
+    assert "nächstliegenden vorhandenen Test" in audit
+    assert "PRUEFBLOCKADE" in audit
+    assert "NO-GO" in audit
+    assert "Pflichtfeld" in audit
+    assert audit == (gc.PROMPT_ROLLEN_BLOCK + "BAU-BERICHT"
+                     + vorlage.removeprefix(gc.PROMPT_ROLLEN_BLOCK))
+    for art in ("plan", "kontra", "treue", "beispiel", "smoke"):
+        assert titel not in gc.prompt_mit_format("BAU", art, mit_t5)
+
+
 def test_audit_einwand_block_nur_bei_audit():
     roh = "# Auftrag\nPruefe X.\n"
     assert gc.prompt_mit_format(roh, "audit") == (
         gc.PROMPT_ROLLEN_BLOCK + roh.rstrip()
         + gc.PROMPT_AUDIT_EINWAND_BLOCK + gc.PROMPT_AUDIT_WEG_ZEILE
+        + gc.PROMPT_AUDIT_TESTFRAGE  # #3236 E9.2: neuer Audit-Auftragsblock
         + gc.PROMPT_EINWAND_KLASSEN + gc.PROMPT_KLASSEN_FORMAT_BLOCK)
     for art in (None, "plan", "kontra", "treue", "smoke"):
         assert gc.PROMPT_AUDIT_EINWAND_BLOCK not in gc.prompt_mit_format(roh, art)
@@ -5990,7 +6020,7 @@ def test_e0_opencode_overlay_bis_spawn(monkeypatch, tmp_path, pruef_art, mehrere
         assert overlay["agent"]["ks-pruefer"]["permission"] == overlay["permission"]
         assert Path(kw["cwd"]).resolve() == job
         gesehen.append(argv)
-        return "", "", 0
+        return json.dumps({"type": "text", "part": {"text": "OK"}}), "", 0
 
     monkeypatch.setattr(ca, "_spawn", spawn)
     args = types.SimpleNamespace(cli="opencode", model="fixture", prompt_file=str(p),

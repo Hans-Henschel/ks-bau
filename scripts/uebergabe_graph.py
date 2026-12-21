@@ -18,6 +18,7 @@ PFLICHT = (
     "Was und warum", "Abweichungen vom Plan", "Werkzeug-Funde",
     "Offen bei Hans + nächste Schritte", "⚠ SCOPE-ÄNDERUNG",
     "Modelle je Rolle", "NO-GO-Vermerke", "Folge von", "Kontext-Füllstand",
+    "Prüf-Funde",
 )
 NO_GO_KOPF = "NO-GO-Vermerke"
 MODELLE_KOPF = "Modelle je Rolle"

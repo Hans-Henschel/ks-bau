@@ -21,6 +21,43 @@ melden sich ebenfalls an Stelle `helfer` (Rang 2) an, im Log mit dem Zusatzfeld
 `cli_adapter`/`build` (Rang 5).
 Plan: [GL-2e Rangfolge](../../vorhaben/bau-system/1321-sys-pclast-01/BAUPLAN_SYS-PCLAST-01_GL-2e.md).
 
+Stelle `engine` (GL-45, #4951): Engine-Läufe (Unity/Unreal) eines Fremd-Projekts, Rang 5
+(⚠ BAUCH; Ziel-Karte Rang 5 „Bau-Läufe“), Vorgriff 6 Kerne = 25,0 Punkte bei 24 Kernen
+für 75 s (⚠ BAUCH; Quelle Editor-Compile 6 bis 8 von 24 Kernen, RTS-BR `w0.py:2881`,
+GL-17B F4b 5,18 Kerne). Plan: [GL-45](../../vorhaben/bau-system/1321-sys-pclast-01/BAUPLAN_SYS-PCLAST-01_GL-45.md).
+
+## Fremd-Projekte (GL-45)
+
+Ein Fremd-Projekt holt Einlass über den vorhandenen `einlass()`, per Import (kein
+Befehlszeilen-Starter; der ist als P4 geparkt). Beispiel (Python im PATH mit `psutil`):
+
+```python
+import sys
+sys.dont_write_bytecode = True            # Hauptordner wird nur gelesen
+sys.path.insert(0, r"<Bau-System>/scripts")
+import startkoordination as sk
+with sk.einlass("engine", "RTS-BR-4137"):  # um den ganzen Engine-Schritt, vor Messbeginn und Popen
+    ...  # Engine-Prozess starten, bis zum Ende abwarten
+```
+
+- Halter ist der aufrufende Prozess; seine Engine-Kinder sind Nachfahren (Grund `kind`,
+  nie erneut Wartende) und für den Lastwächter „geregelt“. Der Exit-Code des Kindes
+  bleibt beim Aufrufer. Der Platz wird im `finally` freigegeben; stirbt der Halter,
+  verschwindet er über `_bereinigen()`.
+- Wartet ohne Frist; alle 300 s (`LEBENSZEICHEN_S`) „wartet weiter auf Einlass“ auf
+  stderr des Aufrufers.
+- Fail-open: `KS_START_KOORDINATION=aus` und jeder Fehler des Zustandsordners lassen
+  den Block laut laufen, ohne Platz.
+- Bau-System finden (Vorschlag, umstellen macht das Fremd-Projekt): `KS_SYSTEM_ORT` +
+  `Bau_System`; sonst Geschwister von `Bau_System.fremd`; sonst die bisherige feste
+  Konstante (`w0.py` :5124 `LANDE_STEUER_BEWERTUNG`, Bau-System-Ordner daraus) als letzter Weg; nichts gefunden oder
+  `ImportError` (kein `psutil`): laute Warnung, Start ohne Einlass.
+- Kosten: Import 0,09 bis 0,13 s und 127 Module einmal je Prozess (Messung GL-45 Runde 2);
+  nicht Standardbibliothek: `startkoordination` selbst, `lastsicht`, `runner_namen`, `tor_metrik`, `psutil`.
+  Nicht belegt: andere Rechner, Verbraucher ohne Python/`psutil`, Strg-C-Verhalten.
+- Probe: `tests/test_startkoordination_engine.py` (Sonde aus fremdem Ordner, `KS_START_DIR`
+  im Wegwerf-Ordner, nie gegen `%ProgramData%\ks_startkoordination`).
+
 ## Befehle
 
 ```text
