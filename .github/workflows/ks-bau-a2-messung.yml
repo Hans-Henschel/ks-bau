@@ -46,6 +46,14 @@
 #   melden nichts; dafuer der Schritt „Nachweis“ (`ks_bau_a2_lauf.py nachweis`, nach dem Messlauf, `!cancelled()`): je
 #   konfiguriertem Hook-Aufruf ein gelungener `execve` seines Python-Kerns im strace-Protokoll, sonst Exit 2. GRENZE: der
 #   Nachweis belegt den Start des Kerns, nicht sein Ende (scripts/ks_bau_a2_lauf.py, Kopf).
+# - Koeder-Job mit kleinem eigenem venv ($RUNNER_TEMP/ks-venv, ohne Pakete, nur `python`/`python3` auf PATH) | die Huelle
+#   absender_vormerker.sh ruft `python` (nicht `python3`); ubuntu-latest hat dafuer ohne venv keinen Namen (UNGEMESSEN:
+#   erster Lauf B′7.4) | ohne `python` endet sie mit „Hook nicht gestartet“ und der Messlauf meldet „nicht gelaufen“; das venv
+#   steht, wie im Mess-Job, einzeln und ausdruecklich in --erlaubt (nie $RUNNER_TEMP).
+# - Spuren der zwei stummen Kerne | ruhig_marke.py schreibt Fehler als Zeile `ruhig_marke: ...` auf stderr, einordnung_waechter.py
+#   haengt `absturz` an KS_EINORDNUNG_WAECHTER_PROTOKOLL (beide enden mit 0); der Messlauf setzt KS_RUHIG_DIR und das Protokoll
+#   auf Dateien unter lauf-tmp/hook-ablage (Beispiel-Ordner bzw. Klon, beide erlaubt) | eine Fehlerzeile oder neue
+#   `absturz`-Zeile nach einem Hook ergibt „nicht gelaufen“ (Exit 2).
 # - strace -s 4096 (Vorgabe 32) | strace-Handbuch: `-s strsize` = groesste ausgegebene Zeichenkette, Vorgabe 32; Dateinamen
 #   erscheinen stets voll, `execve`-Argumente sind aber Zeichenketten | ohne die Option stuenden die Kern-Pfade gekuerzt
 #   (`"..."...`) im Protokoll und der Nachweis fande keinen Start. 4096 = Linux-PATH_MAX, laenger ist kein Pfad; der
@@ -151,6 +159,10 @@ jobs:
           ln -s "$RUNNER_TEMP/semgrep-venv/bin/semgrep" "$RUNNER_TEMP/semgrep-bin/semgrep"
           ln -s "$RUNNER_TEMP/semgrep-venv/bin/pysemgrep" "$RUNNER_TEMP/semgrep-bin/pysemgrep"
           echo "$RUNNER_TEMP/semgrep-bin" >> "$GITHUB_PATH"
+      - name: Eigenes Python-venv bereitstellen (python fuer die Huelle absender_vormerker.sh)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ks-venv"
+          echo "$RUNNER_TEMP/ks-venv/bin" >> "$GITHUB_PATH"
       - name: Koeder-Pfad bilden
         run: |
           echo "KOEDER=$(python3 klon/scripts/ks_bau_a2_lauf.py koeder)" >> "$GITHUB_ENV"
@@ -164,7 +176,7 @@ jobs:
       - name: Auswertung
         if: ${{ !cancelled() }}
         run: |
-          python3 klon/scripts/ks_bau_strace_auswertung.py --protokoll "$RUNNER_TEMP/koeder.strace" --erlaubt "$GITHUB_WORKSPACE/klon" --erlaubt "$RUNNER_TEMP/semgrep-venv" --erlaubt "$RUNNER_TEMP/semgrep-bin" --koeder "$KOEDER" | tee "$RUNNER_TEMP/koeder-auswertung.txt"
+          python3 klon/scripts/ks_bau_strace_auswertung.py --protokoll "$RUNNER_TEMP/koeder.strace" --erlaubt "$GITHUB_WORKSPACE/klon" --erlaubt "$RUNNER_TEMP/ks-venv" --erlaubt "$RUNNER_TEMP/semgrep-venv" --erlaubt "$RUNNER_TEMP/semgrep-bin" --koeder "$KOEDER" | tee "$RUNNER_TEMP/koeder-auswertung.txt"
       - name: Nachweis, dass jeder Hook-Kern gestartet wurde
         if: ${{ !cancelled() }}
         run: |
