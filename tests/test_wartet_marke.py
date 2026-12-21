@@ -524,7 +524,7 @@ def test_board_abgleich_ruft_den_marken_abgleich_zuerst(monkeypatch, capsys):
     import ticket_sitzung as ts
     folge = []
 
-    def marke(gh):
+    def marke(gh, repo=None):                     # V7 (B′7.3 (e)): der Aufrufer reicht jetzt `repo` herein
         folge.append("marke")
         return wm.Ergebnis(gesetzt=[(5, "Go?")], ohne_zeile=[6])
 
@@ -546,7 +546,7 @@ def test_fehler_im_marken_abgleich_ist_nur_warnung(monkeypatch, capsys):
     import ticket_sitzung as ts
     folge = []
 
-    def marke(gh):
+    def marke(gh, repo=None):                     # V7 (B′7.3 (e)): der Aufrufer reicht jetzt `repo` herein
         sys.exit("ABBRUCH: Netz weg")
 
     monkeypatch.setattr(wm, "abgleichen", marke)

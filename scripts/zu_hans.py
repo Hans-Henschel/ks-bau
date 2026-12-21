@@ -170,17 +170,43 @@ def ticket_aus_graphql(n):
             bool((ev.get("pageInfo") or {}).get("hasNextPage")))
 
 
-def _kommentare_nachlesen(nr, gh_fn):
-    d = wartet_marke._json(gh_fn, "issue", "view", str(nr), "--json", "comments")
+def _repo_teile(repo):
+    """`OWNER/NAME` -> (OWNER, NAME); alles andere ist ein lauter Fehler (nie ein Ersatz-Repo)."""
+    eigentuemer, trenner, name = repo.partition("/")
+    if not (eigentuemer and trenner and name) or "/" in name:
+        raise ValueError("repo muss OWNER/NAME heissen: %r" % (repo,))
+    return eigentuemer, name
+
+
+def _graphql_felder(repo):
+    """`-F`-Felder der Verlaufs-Abfrage (B'7.3 (e)). `repo=None`: Platzhalter, `gh` loest sie am Repo des cwd auf
+    (Kommandozeile, Cockpit wie bisher); sonst ausdrueckliche Werte des Ticket-Repos."""
+    if repo is None:
+        return ["-F", "owner={owner}", "-F", "name={repo}"]
+    eigentuemer, name = _repo_teile(repo)
+    return ["-F", "owner=" + eigentuemer, "-F", "name=" + name]
+
+
+def _ereignis_pfad(nr, repo):
+    """REST-Pfad der Marken-Ereignisse eines Tickets (B'7.3 (e)); `repo=None`: Platzhalter wie bisher."""
+    if repo is None:
+        return "repos/{owner}/{repo}/issues/%s/events?per_page=100" % nr
+    _repo_teile(repo)
+    return "repos/%s/issues/%s/events?per_page=100" % (repo, nr)
+
+
+def _kommentare_nachlesen(nr, gh_fn, repo=None):
+    # `issue view` loest ohne --repo am cwd auf; mit `repo` traegt der Aufruf es ausdruecklich (B'7.3 (e)).
+    ziel = [] if repo is None else ["--repo", "/".join(_repo_teile(repo))]
+    d = wartet_marke._json(gh_fn, "issue", "view", str(nr), "--json", "comments", *ziel)
     if not isinstance(d, dict) or not isinstance(d.get("comments"), list):
         raise ValueError("`gh issue view %s` lieferte keine Kommentare" % nr)
     return [_kommentar(c) for c in d["comments"]]
 
 
-def _ereignisse_nachlesen(nr, gh_fn):
+def _ereignisse_nachlesen(nr, gh_fn, repo=None):
     """Alle Seiten der Ereignisse (`--paginate --slurp`); nur die Marke. Ein Fehler auf irgendeiner Seite endet laut."""
-    seiten = wartet_marke._json(gh_fn, "api", "repos/{owner}/{repo}/issues/%s/events?per_page=100" % nr,
-                                "--paginate", "--slurp")
+    seiten = wartet_marke._json(gh_fn, "api", _ereignis_pfad(nr, repo), "--paginate", "--slurp")
     if not isinstance(seiten, list) or not all(isinstance(x, list) for x in seiten):
         raise ValueError("Ereignisse von #%s nicht lesbar (keine Seitenliste)" % nr)
     out = []
@@ -192,13 +218,15 @@ def _ereignisse_nachlesen(nr, gh_fn):
     return sorted(out, key=lambda x: x["createdAt"])
 
 
-def lies_verlauf(seit, gh_fn=None):
+def lies_verlauf(seit, gh_fn=None, repo=None):
     """Alle seit `seit` bewegten Tickets (offen und geschlossen), Seite fuer Seite. -> Liste im Zaehl-Muster.
-    Wirft NichtMessbar bei Lesefehler, unlesbarer Antwort oder mehr als SEITEN_MAX Seiten."""
+    Wirft NichtMessbar bei Lesefehler, unlesbarer Antwort oder mehr als SEITEN_MAX Seiten.
+    `repo` (OWNER/NAME, B'7.3 (e)): ausdrueckliches Repo in Abfrage, Ereignis-Nachlese und `issue view`;
+    Vorgabe None = Repo des cwd wie bisher."""
     gh_fn = gh_fn or gh
     cursor, roh = None, []
     for _seite in range(SEITEN_MAX):
-        args = ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", "since=%s" % seit]
+        args = ["api", "graphql", *_graphql_felder(repo), "-F", "since=%s" % seit]
         if cursor:
             args += ["-F", "endCursor=%s" % cursor]
         args += ["-f", "query=%s" % QUERY]
@@ -224,24 +252,24 @@ def lies_verlauf(seit, gh_fn=None):
         try:
             t, mehr_k, mehr_e = ticket_aus_graphql(n)
             if mehr_k:
-                t["comments"] = _kommentare_nachlesen(t["number"], gh_fn)
+                t["comments"] = _kommentare_nachlesen(t["number"], gh_fn, repo=repo)
             if mehr_e:
-                t["events"] = _ereignisse_nachlesen(t["number"], gh_fn)
+                t["events"] = _ereignisse_nachlesen(t["number"], gh_fn, repo=repo)
         except _LESE_FEHLER as exc:
             raise NichtMessbar(NICHT_MESSBAR + "gh-Lesefehler: %s" % wartet_marke._ursache(exc))
         tickets.append(t)
     return tickets
 
 
-def zaehlen(seit=None, jetzt=None, korrektur=None, gh_fn=None, start_halte=None):
+def zaehlen(seit=None, jetzt=None, korrektur=None, gh_fn=None, start_halte=None, repo=None):
     """Zaehlung ueber den Kommentar-Verlauf (nur lesen). -> Ergebnis von `zz.zaehle`.
-    Wirft NichtMessbar (Lesen) oder ValueError (ungueltige Korrektur)."""
+    Wirft NichtMessbar (Lesen) oder ValueError (ungueltige Korrektur). `repo`: wie `lies_verlauf`."""
     seit = seit or zz.MESSBEGINN
     try:
         start = start_halte if start_halte is not None else lies_start_halte()
     except (OSError, ValueError) as exc:
         raise NichtMessbar(NICHT_MESSBAR + "Start-Halte nicht lesbar: %s" % exc)
-    tickets = lies_verlauf(seit, gh_fn=gh_fn)
+    tickets = lies_verlauf(seit, gh_fn=gh_fn, repo=repo)
     kor = None
     if korrektur:
         try:
@@ -340,13 +368,14 @@ def _juengster_versuch(protokoll):
     return datetime.strptime(letzte, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
-def taeglich(protokoll, jetzt=None):
+def taeglich(protokoll, jetzt=None, repo=None):
     """Einstieg fuer den Ausloeser (`ticket_sitzung._zu_hans_abgleich`): hoechstens ein Versuch je 24 h, die
     Zaehlung, danach genau eine Protokollzeile (`zaehlung` bei Erfolg, sonst `zaehlung_fehler`). Die 48-h-Warnung
     rechnet nur mit der juengsten Erfolgszeile; scheitert der Versuch, kommt "seit N h nicht gelaufen", gelingt
     er nach einer Luecke > 48 h, kommt "jetzt nachgeholt" (mit letztem Fehlversuch, nur bei geschriebener
     Zaehlzeile; sonst bleibt die Luecke offen, #5140). -> Liste (Text, ist_warnung). Ein Fehler ist
-    eine Warnung, kein Abbruch. Wirft ValueError nur bei gesetzter Sperre (Testlauf)."""
+    eine Warnung, kein Abbruch. Wirft ValueError nur bei gesetzter Sperre (Testlauf).
+    `repo` (OWNER/NAME, B'7.3 (e)): nur der Aufrufer in `ticket_sitzung` setzt es (`TICKET_REPO`); None = Repo des cwd."""
     if os.environ.get(SPERR_VARIABLE):
         raise ValueError("Zu-Hans-Lauf gesperrt (Umgebungsvariable %s gesetzt, Testlauf) - nichts gelesen"
                          % SPERR_VARIABLE)
@@ -371,7 +400,7 @@ def taeglich(protokoll, jetzt=None):
         ausfall = ("WARNUNG: Zu-Hans-Lauf seit %d h nicht gelaufen" % luecke, True) if luecke > AUSFALL_STUNDEN else None
     erg = None
     try:
-        erg = zaehlen(jetzt=iso)
+        erg = zaehlen(jetzt=iso, repo=repo)
     except (NichtMessbar, ValueError, SystemExit, OSError) as exc:
         fehler = str(exc.code if isinstance(exc, SystemExit) else exc)
         if ausfall:

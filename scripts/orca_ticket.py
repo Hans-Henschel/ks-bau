@@ -4459,6 +4459,25 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None):
         naht.orca = original
 
 
+# B'7.3 (b), E7-7: Der Fern-Weg (`--rechner`) startet am anderen Rechner `orca_ticket.py auf` im festen Klon; dort
+# liefe der Skriptsatz mit seiner eigenen Vorgabe und legte ein Ticket ausserhalb von ks-bau an (Plan Z3). Bis die
+# Park-Welle P-B'3b (Klon-Suche je Rechner) gebaut ist, gibt es bei `ks-bau` keine Fern-Tickets. Die Meldung nennt
+# keinen Ausweg ueber den Schalter KS_TICKET_WEG: ein so am Fern-Rechner angelegtes Ticket widerspraeche Z3.
+FERN_SPERRE_TEXT = ("Fern-Weg (--rechner) ist fuer ks-bau-Tickets noch nicht gebaut (Park P-B′3b); "
+                    "bis dahin gibt es keine Fern-Tickets, nur lokale; nichts geaendert")
+
+
+def fern_sperre():
+    """Bricht den Fern-Weg bei der Ticket-Vorgabe `ks-bau` vor jeder Wirkung laut ab (E7-7)."""
+    from ticket_sitzung import ticket_weg
+    try:
+        weg = ticket_weg()
+    except SystemExit as exc:
+        raise Abbruch(str(exc.code)) from exc
+    if weg == "ks-bau":
+        raise Abbruch(FERN_SPERRE_TEXT)
+
+
 def fern_beenden(naht, args, handgriffe=None):
     """Expliziter Fernweg; Terminal-Schema und Lebenszeichen wie bei fern_starten.
 
@@ -4466,6 +4485,7 @@ def fern_beenden(naht, args, handgriffe=None):
     maximal zwei Leseabfragen/s, keine Laufzeitkappe und kein lokaler Ersatzpfad.
     """
     umgebung, nr = args.rechner, str(args.ticket)
+    fern_sperre()                     # B'7.3 (b): vor klon_pfad und vor jeder Wirkung
     klon = klon_pfad(naht, umgebung)  # vor jeder Aenderung; bei Zweifel lauter Abbruch
     ort = ort_name(umgebung)
     ersatz = (f'Ersatz: am {ort} im Klon {klon} als Planer/Manager '
@@ -5127,6 +5147,8 @@ def starten(naht, args):
     (`modell_aufloesen`: `opencode` ohne `--model` bekommt `OPENCODE_VORGABE_MODELL`; erlaubt ist
     nur die Freigabe `routing` der Modellkarte); die Ausgabe nennt das Modell."""
     from ticket_sitzung import ticket_weg, ks_bau_klon, ticket_projekt_pruefen, papier_pfad, _ticket_ordner_zweig
+    if args.rechner:
+        fern_sperre()                        # B'7.3 (b): vor jeder Wirkung, vor klon_pfad und vor dem ks-bau-Klon
     try:
         weg = ticket_weg()
         bau_klon = ks_bau_klon() if weg == "ks-bau" else None

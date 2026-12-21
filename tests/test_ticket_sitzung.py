@@ -3246,7 +3246,8 @@ def test_ort_einstellung_traegt_ticket_dach_ablage_und_protokoll(monkeypatch, tm
     import zu_hans
     gesehen = []
     monkeypatch.delenv(zu_hans.SPERR_VARIABLE, raising=False)
-    monkeypatch.setattr(zu_hans, "taeglich", lambda protokoll: gesehen.append(protokoll) or [])
+    # V7 (B′7.3 (e)): der Ersatz nimmt den neuen Parameter `repo` an (der Aufrufer setzt ihn jetzt); Zusicherung gleich.
+    monkeypatch.setattr(zu_hans, "taeglich", lambda protokoll, repo=None: gesehen.append(protokoll) or [])
     modul._zu_hans_abgleich()
     assert [Path(p) for p in gesehen] == [tmp_path / "Bau_System" / zu_hans.PROTOKOLL_NAME]
     # Die spezifischen Variablen gewinnen weiter, auch wenn der Ordner noch nicht existiert.
@@ -3268,7 +3269,8 @@ def test_ort_zu_hans_abgleich_laeuft_ohne_angelegtes_dach_und_ablage(monkeypatch
     import zu_hans
     gesehen = []
     monkeypatch.delenv(zu_hans.SPERR_VARIABLE, raising=False)
-    monkeypatch.setattr(zu_hans, "taeglich", lambda protokoll: gesehen.append(protokoll) or [])
+    # V7 (B′7.3 (e)): der Ersatz nimmt den neuen Parameter `repo` an (der Aufrufer setzt ihn jetzt); Zusicherung gleich.
+    monkeypatch.setattr(zu_hans, "taeglich", lambda protokoll, repo=None: gesehen.append(protokoll) or [])
     modul._zu_hans_abgleich()
     assert capsys.readouterr().err == ""
     assert [Path(p) for p in gesehen] == [tmp_path / "Bau_System" / zu_hans.PROTOKOLL_NAME]

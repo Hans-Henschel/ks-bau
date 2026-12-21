@@ -279,10 +279,13 @@ def ort(pfad):
 
 
 # B'2.1: Fehler vor Bau: ein Tippfehler darf nie still den alten Ticket-Weg waehlen.
-def test_ticket_weg_vorgabe_alt_und_unbekannter_wert_bricht_ab(monkeypatch, tmp_path):
+def test_ticket_weg_vorgabe_ks_bau_und_unbekannter_wert_bricht_ab(monkeypatch, tmp_path):
+    # V7 (B′7.3 (c)): die Vorgabe ist seit B′7.3 `ks-bau`; `alt` gilt nur noch bei ausdruecklich gesetztem Schalter.
     monkeypatch.delenv("KS_TICKET_WEG", raising=False)
-    assert ts.ticket_weg() == "alt"
+    assert ts.ticket_weg() == "ks-bau"
     monkeypatch.setenv("KS_TICKET_WEG", "")
+    assert ts.ticket_weg() == "ks-bau"
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")
     assert ts.ticket_weg() == "alt"
     monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
     assert ts.ticket_weg() == "ks-bau"

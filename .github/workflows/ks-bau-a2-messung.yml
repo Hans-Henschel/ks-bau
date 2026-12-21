@@ -1,0 +1,123 @@
+# ks-bau: A2-Messlauf (W-KSBAU-6 B′7.3/B′7.4, Plan E7-5/E7-6, Ticket #5032). Haus-eigen (ks-bau-haus-eigen.txt nennt
+# `.github/workflows/`); das Messlauf-Skript scripts/ks_bau_a2_lauf.py ist Produkt und steht in beiden Repos.
+# Messung der Abnahme A2: ein Lauf des Werkzeugs aus einem frischen Klon darf keinen Pfad der Werkstatt anfassen.
+# Ablauf je Job: frischer Klon von ks-bau main -> strace/semgrep installieren -> feste Menge unter `strace -f -y -e
+# trace=%file` -> Auswerte-Baustein scripts/ks_bau_strace_auswertung.py. Erwartet: `Treffer: 0; nicht auswertbar: 0;
+# Exit: 0` je Job und `Treffer: 1; Exit: 1` bei der Positiv-Kontrolle. Exit 2 (Protokoll leer, ptrace verweigert,
+# gekuerzter Pfad) = „nicht messbar“, nie gruen.
+#
+# Wert | Quelle | Folge:
+# - runs-on: ubuntu-latest fest, nicht vars.KS_RUNNER | A2-Wortlaut verlangt einen GitHub-Rechner, die Mini-Runner
+#   sind Windows (Plan E7-5) | auf einem Mini-Runner laeuft kein strace.
+# - Ausloeser workflow_dispatch und Push auf a2messung/** | Muster ks-bau-exportprobe.yml (Plan E7-5) | kein Lauf
+#   ohne Handgriff oder eigenen Zweig.
+# - permissions: contents: read, kein Secret | Plan E7-5 | das Artefakt traegt nur Protokoll und Ergebnis (Pfade).
+# - keine eigene timeout-minutes | Plan E7-5: es gilt die GitHub-Vorgabe von 360 Minuten je Job (GitHub-Dokumentation
+#   „Workflow syntax“, jobs.<job_id>.timeout-minutes, „Default: 360“, abgerufen 2026-12-18) | ein haengender Lauf endet am
+#   GitHub-Limit, nicht an einer Stoppuhr (Regel „Lebenszeichen vor Stoppuhr“, kein belegter Schaden).
+# - semgrep==1.190.0 | PyPI https://pypi.org/pypi/semgrep/json, `info.version` (neueste Version), hochgeladen
+#   2026-12-17, abgerufen 2026-12-21; aus dem Vergleich mit einer lokalen Messlatte NICHT belegt (lokal ist kein semgrep
+#   installiert) | ob diese Version dieselben Befunde meldet wie eine lokale, ist ungemessen (Messweg: erster Lauf B′7.4);
+#   eine andere Version bricht den Lauf ab (scripts/ks_bau_a2_lauf.py `semgrep_pruefen`).
+# - System-Python von ubuntu-latest in einem venv (kein setup-python mit fester Version) | ks-bau-pruefung.yml, Kopf:
+#   „Python 3.12.10 fehlt fuer ubuntu-latest (Ubuntu 26.04)“ (Lauf 48664219011) | die Python-Version des Messlaufs
+#   ist die des Rechners; ob die Hook-Skripte darauf sauber enden, ist ungemessen (erster Lauf).
+name: ks-bau-a2-messung
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["a2messung/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  mess:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - name: Frischer Klon von ks-bau main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: klon
+          fetch-depth: 1
+          persist-credentials: false
+      - name: strace und semgrep (feste Version) installieren
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y strace
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install semgrep==1.190.0
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Beispiel-Ordner mit Probe-Papieren bilden
+        run: |
+          cp -r klon/tests/fixtures/bauplaene_testdaten "$RUNNER_TEMP/beispiel"
+          echo "KOEDER=$(python klon/scripts/ks_bau_a2_lauf.py koeder)" >> "$GITHUB_ENV"
+      - name: Messlauf unter strace (Mess-Job)
+        run: |
+          semgrep --version
+          strace -f -y -e trace=%file -o "$RUNNER_TEMP/mess.strace" -- python klon/scripts/ks_bau_a2_lauf.py lauf --job mess --klon "$GITHUB_WORKSPACE/klon" --beispiel "$RUNNER_TEMP/beispiel" --ergebnis "$RUNNER_TEMP/mess-ergebnis.json"
+      - name: Auswertung
+        run: |
+          python klon/scripts/ks_bau_strace_auswertung.py --protokoll "$RUNNER_TEMP/mess.strace" --erlaubt "$GITHUB_WORKSPACE/klon" --erlaubt "$RUNNER_TEMP/beispiel" --koeder "$KOEDER" | tee "$RUNNER_TEMP/mess-auswertung.txt"
+      - name: Protokoll und Ergebnis ablegen (Pfade, keine Inhalte)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a2-mess
+          path: |
+            ${{ runner.temp }}/mess.strace
+            ${{ runner.temp }}/mess-ergebnis.json
+            ${{ runner.temp }}/mess-auswertung.txt
+          if-no-files-found: warn
+
+  koeder:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - name: Frischer Klon von ks-bau main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: klon
+          fetch-depth: 1
+          persist-credentials: false
+      - name: strace und semgrep (feste Version) installieren
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y strace
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install semgrep==1.190.0
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Koeder-Pfad bilden
+        run: |
+          echo "KOEDER=$(python klon/scripts/ks_bau_a2_lauf.py koeder)" >> "$GITHUB_ENV"
+      - name: Messlauf unter strace (Koeder-Job)
+        run: |
+          semgrep --version
+          strace -f -y -e trace=%file -o "$RUNNER_TEMP/koeder.strace" -- python klon/scripts/ks_bau_a2_lauf.py lauf --job koeder --klon "$GITHUB_WORKSPACE/klon" --koeder "$KOEDER" --ergebnis "$RUNNER_TEMP/koeder-ergebnis.json"
+      - name: Auswertung
+        run: |
+          python klon/scripts/ks_bau_strace_auswertung.py --protokoll "$RUNNER_TEMP/koeder.strace" --erlaubt "$GITHUB_WORKSPACE/klon" --koeder "$KOEDER" | tee "$RUNNER_TEMP/koeder-auswertung.txt"
+      - name: Positiv-Kontrolle (ein Zugriff auf den Koeder-Pfad muss Treffer 1 ergeben)
+        run: |
+          strace -f -y -e trace=%file -o "$RUNNER_TEMP/kontrolle.strace" -- python klon/scripts/ks_bau_a2_lauf.py zugriff --pfad "$KOEDER/positivkontrolle"
+          python klon/scripts/ks_bau_a2_lauf.py kontrolle --protokoll "$RUNNER_TEMP/kontrolle.strace" --koeder "$KOEDER" --erlaubt "$GITHUB_WORKSPACE/klon" | tee "$RUNNER_TEMP/kontrolle-auswertung.txt"
+      - name: Protokoll und Ergebnis ablegen (Pfade, keine Inhalte)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a2-koeder
+          path: |
+            ${{ runner.temp }}/koeder.strace
+            ${{ runner.temp }}/koeder-ergebnis.json
+            ${{ runner.temp }}/koeder-auswertung.txt
+            ${{ runner.temp }}/kontrolle.strace
+            ${{ runner.temp }}/kontrolle-auswertung.txt
+          if-no-files-found: warn

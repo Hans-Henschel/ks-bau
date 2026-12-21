@@ -1,0 +1,653 @@
+"""W-KSBAU-6 B′7.3 (Ticket #5032): Vorgabe `ks-bau`, Fern-Sperre, Messlauf-Geruest A2, Bindung der Ketten-Aufrufer.
+
+Abhaengigkeiten: scripts/ticket_sitzung.py (ticket_weg, _wartet_abgleich, _zu_hans_abgleich), scripts/orca_ticket.py
+(starten, fern_beenden), scripts/wartet_marke.py, scripts/zu_hans.py, scripts/ks_bau_a2_lauf.py,
+.github/workflows/ks-bau-a2-messung.yml, .claude/settings.json (nur gelesen).
+Neue Faehigkeiten oder Park-Punkte: leer. Netzaufrufe: leer (gh ist ein Ersatzprogramm).
+"""
+import ast
+import json
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+import ks_bau_strace_auswertung as aw
+import ticket_sitzung as ts
+import wartet_marke
+import welle_merge as wm
+import zu_hans
+from scripts import orca_ticket as ot
+from test_orca_ticket import Fake, FakeAuf, FakeB2Auf, orca_calls
+
+
+class _Messlauf:
+    """Der Import des Messlauf-Skripts geschieht erst im Test, der es braucht: fehlt es, scheitern genau diese Tests."""
+
+    def __getattr__(self, name):
+        import ks_bau_a2_lauf
+        return getattr(ks_bau_a2_lauf, name)
+
+
+a2 = _Messlauf()
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github" / "workflows" / "ks-bau-a2-messung.yml"
+SETTINGS = ROOT / ".claude" / "settings.json"
+TICKET_REPO = "Hans-Henschel/kalter-stern"
+
+
+# ------------------------------------------------------------------ (a) Vorgabe
+
+def test_vorgabe_ist_ks_bau_ohne_umgebung_und_bei_leerem_wert(monkeypatch):
+    """T7-1: ohne Schalter und bei leerem Wert gilt `ks-bau`; `alt` bleibt ausdruecklich waehlbar; Tippfehler laut."""
+    monkeypatch.delenv("KS_TICKET_WEG", raising=False)
+    assert ts.TICKET_WEG_VORGABE == "ks-bau"
+    assert ts.ticket_weg() == "ks-bau"
+    monkeypatch.setenv("KS_TICKET_WEG", "")
+    assert ts.ticket_weg() == "ks-bau"
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")
+    assert ts.ticket_weg() == "alt"
+    for falsch in ("xyz", "Ks-Bau"):
+        monkeypatch.setenv("KS_TICKET_WEG", falsch)
+        with pytest.raises(SystemExit) as exc:
+            ts.ticket_weg()
+        text = str(exc.value.code)
+        assert repr(falsch) in text and "alt" in text and "ks-bau" in text
+
+
+def test_auf_ohne_schalter_legt_ks_bau_und_papier_an(tmp_path, monkeypatch):
+    """T7-2: ohne Schalter entstehen der Ticket-Ordner aus dem Klon und der Papier-Baum; nichts aus dem Hauptordner."""
+    w = FakeB2Auf(tmp_path, monkeypatch)
+    monkeypatch.delenv("KS_TICKET_WEG", raising=False)       # nach dem Fake: er setzt `alt`, hier gilt die Vorgabe
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert w.repo_aufrufe[0] == (w.klon, True)
+    ziele = [c[c.index("--repo") + 1] for c in orca_calls(w, "worktree", "create")]
+    assert ziele == ["id:repo-ks-bau"]                       # kein create fuer das Repo des Hauptordners
+    assert [c for c in w.log if c[0] == "anlage"] == [("anlage", "kalter-stern")]
+    assert len(w.unterlaeufe) == 1 and w.unterlaeufe[0][0] == w.haupt
+    assert "## Papier" in (w.basis_dir / "2700" / "Auftrag.md").read_text(encoding="utf-8")
+    assert not (w.ablage / "ks-bau" / "2700").exists()
+
+
+def test_auf_mit_alt_ist_der_alte_pfad(tmp_path, monkeypatch):
+    """T7-3 (gruene Absicherung, kein RED): `KS_TICKET_WEG=alt` ausdruecklich gesetzt = Aufruf-Protokoll des alten Stands."""
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")
+    w = FakeAuf(tmp_path, monkeypatch)
+    repos = []
+    monkeypatch.setattr(w, "repo_id", lambda *a, **k: repos.append((a, k)) or "repo-1")
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert repos == [((), {})]
+    create = orca_calls(w, "worktree", "create")[0]
+    assert create[create.index("--repo") + 1] == "id:repo-1"
+    assert not [c for c in w.calls if c[:2] == ("git", "fetch")]
+    assert "## Papier" not in (w.basis_dir / "2700" / "Auftrag.md").read_text(encoding="utf-8")
+
+
+# ------------------------------------------------------------------ (b) Fern-Sperre
+
+def _meldung_ohne_ausweg(text):
+    assert "P-B′3b" in text
+    assert "KS_TICKET_WEG" not in text
+    assert not re.search(r"\balt\b", text)
+
+
+def test_fern_weg_bricht_bei_ks_bau_laut_ab(tmp_path, monkeypatch, capsys):
+    """T7-4: `auf --rechner` und `ende --rechner` brechen bei `ks-bau` vor jeder Wirkung ab; bei `alt` wie bisher."""
+    w = FakeB2Auf(tmp_path, monkeypatch)
+    (tmp_path / "ende").mkdir()
+    ende = Fake(tmp_path / "ende", monkeypatch)
+    monkeypatch.delenv("KS_TICKET_WEG", raising=False)       # nach den Fakes: sie setzen `alt`, hier gilt die Vorgabe
+    assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) != 0
+    _meldung_ohne_ausweg(capsys.readouterr().err)
+    assert [c for c in w.calls if c[0] in ("orca", "ssh")] == [] and w.log == []
+
+    args = ["ende", "--ticket", "2118", "--rechner", "razer", "--hans-wort", "schliessen"]
+    assert ot.main(args, naht=ende) != 0
+    _meldung_ohne_ausweg(capsys.readouterr().err)
+    assert [c for c in ende.calls if c[0] in ("orca", "ssh")] == [] and ende.effects == []
+
+    # Gesamt-Rueckweg: bei ausdruecklich `alt` greift die Sperre nicht (der Fern-Ablauf selbst: test_orca_ticket.py,
+    # Fern-Tests laufen dort mit ausdruecklichem `alt`).
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")
+    assert ot.fern_sperre() is None
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    with pytest.raises(ot.Abbruch, match="P-B′3b"):
+        ot.fern_sperre()
+
+
+def _liest_umgebung(pfad):
+    """Alle Stellen, die `KS_TICKET_WEG` aus der Umgebung lesen (kein Text in Meldungen)."""
+    muster = re.compile(r"(environ\.get|getenv|environ\[|environ\.pop|environ\.setdefault)\s*\(?\s*[\"']KS_TICKET_WEG")
+    treffer = []
+    for datei in sorted((ROOT / pfad).rglob("*")):
+        if datei.suffix not in (".py", ".sh") or "_archive" in datei.parts or "__pycache__" in datei.parts:
+            continue
+        for nr, zeile in enumerate(datei.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if muster.search(zeile):
+                treffer.append((datei.relative_to(ROOT).as_posix(), nr))
+    return treffer
+
+
+def test_umgebung_ks_ticket_weg_wird_nur_in_ticket_weg_gelesen():
+    """T7-5 (gruene Absicherung): genau ein Lese-Treffer, in `ticket_sitzung.ticket_weg()`."""
+    treffer = _liest_umgebung("scripts")
+    assert [t[0] for t in treffer] == ["scripts/ticket_sitzung.py"], treffer
+    quelle = (ROOT / "scripts" / "ticket_sitzung.py").read_text(encoding="utf-8").splitlines()
+    ab = max(i for i, z in enumerate(quelle, 1) if z.startswith("def ticket_weg"))
+    assert ab < treffer[0][1] < ab + 4
+
+
+# ------------------------------------------------------------------ (d) Messlauf-Geruest A2
+
+def _workflow_text():
+    assert WORKFLOW.is_file(), "Workflow fehlt: %s" % WORKFLOW
+    return WORKFLOW.read_text(encoding="utf-8")
+
+
+def test_a2_workflow_form():
+    """T7-6: GitHub-Linux fest, strace mit -y, nur Lese-Recht, zwei Jobs, keine eigene Stoppuhr."""
+    text = _workflow_text()
+    # Wirkung steht im Code, nicht im Kopf-Kommentar (der nennt die verbotenen Namen, um sie zu verbieten).
+    code = "\n".join(z for z in text.splitlines() if not z.lstrip().startswith("#"))
+    assert code.count("runs-on: ubuntu-latest") == 2
+    for verboten in ("self-hosted", "vars.KS_RUNNER", "timeout-minutes", "secrets."):
+        assert verboten not in code, verboten
+    assert "strace -f -y -e trace=%file" in code
+    daten = yaml.safe_load(text)
+    assert daten["permissions"] == {"contents": "read"}
+    assert set(daten["jobs"]) == {"mess", "koeder"}
+    ausloeser = daten.get("on", daten.get(True))
+    assert "workflow_dispatch" in ausloeser and ausloeser["push"]["branches"] == ["a2messung/**"]
+    for job in daten["jobs"].values():
+        assert job["runs-on"] == "ubuntu-latest"
+        schritte = "\n".join(s.get("run", "") for s in job["steps"])
+        # semgrep: feste Version, Pruefung vor dem Lauf unter strace
+        assert re.search(r"pip\"?\s+install[^\n]*semgrep==%s\b" % re.escape(a2.SEMGREP_VERSION), schritte)
+        assert schritte.index("semgrep --version") < schritte.index("strace -f -y")
+    assert "Quelle" in text.split("\njobs:")[0] and a2.SEMGREP_VERSION in text.split("\njobs:")[0]
+
+
+def test_messlauf_koeder_setzt_beide_einstellungen(tmp_path):
+    """T7-7: Koeder-Job: beide Einstellungen auf den Koeder; Mess-Job: nur der Beispiel-Ordner; Koeder nie erlaubt."""
+    klon, beispiel = str(tmp_path / "klon"), str(tmp_path / "beispiel")
+    koeder = a2.koeder_pfad("abcd1234")
+    assert koeder == "/ks-koeder-werkstatt-abcd1234"
+    zufall = a2.koeder_pfad()
+    assert re.fullmatch(r"/ks-koeder-werkstatt-[0-9a-f]{8}", zufall)
+    k = a2.umgebung("koeder", klon, koeder=koeder)
+    assert k["KS_MAIN_ROOT"] == koeder and k["KS_PAPIER_ROOT"] == koeder and k["CLAUDE_PROJECT_DIR"] == klon
+    m = a2.umgebung("mess", klon, beispiel=beispiel)
+    assert m["KS_PAPIER_ROOT"] == beispiel and m["CLAUDE_PROJECT_DIR"] == klon
+    assert m["KS_MAIN_ROOT"] is None                          # None = aus der Umgebung entfernen
+    for job, kw in (("mess", dict(beispiel=beispiel)), ("koeder", dict())):
+        erlaubt = a2.erlaubt_praefixe(job, klon, **kw)
+        assert klon in erlaubt
+        assert not any(aw.darunter(koeder, normal) or normal == koeder for normal in erlaubt)
+    with pytest.raises(ValueError):
+        a2.umgebung("koeder", klon)                           # ohne Koeder kein Koeder-Lauf
+    with pytest.raises(ValueError):
+        a2.umgebung("mess", klon)
+
+
+def test_positivkontrolle_zaehlt_ein_treffer(tmp_path):
+    """T7-8: ein Zugriff auf den Koeder-Pfad ergibt `Treffer: 1`, Exit 1; fehlt der Zugriff, bricht die Kontrolle ab."""
+    koeder = a2.koeder_pfad("abcd1234")
+    protokoll = tmp_path / "kontrolle.strace"
+    protokoll.write_text("\n".join(a2.kontrolle_zeilen(koeder)) + "\n", encoding="utf-8")
+    code, text = a2.kontrolle_bewerten(protokoll, koeder, [str(tmp_path)])
+    assert code == 0 and "Treffer: 1" in text and "Exit: 1" in text
+    leer = tmp_path / "ohne.strace"
+    leer.write_text('1 openat(AT_FDCWD</x>, "/usr/lib/x", O_RDONLY) = 3</usr/lib/x>\n', encoding="utf-8")
+    code, text = a2.kontrolle_bewerten(leer, koeder, [])
+    assert code != 0 and "Positiv-Kontrolle" in text
+
+
+def _erwartete_hooks():
+    daten = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    return sorted((ereignis, h["command"]) for ereignis, gruppen in daten["hooks"].items()
+                  for gruppe in gruppen for h in gruppe["hooks"])
+
+
+def test_messlauf_ruft_jeden_konfigurierten_hook_mit_argumenten_und_ereignis_json(tmp_path):
+    """T7-15: Aufrufliste aus `.claude/settings.json` erzeugt; CLAUDE_PROJECT_DIR = Klon; je Art eine Eingabe-JSON."""
+    klon = str(tmp_path / "klon")
+    aufrufe = a2.hook_aufrufe(SETTINGS)
+    assert sorted((a["ereignis"], a["befehl"]) for a in aufrufe) == _erwartete_hooks()
+    assert any("--werkzeug claude" in a["befehl"] for a in aufrufe) and any("--start" in a["befehl"] for a in aufrufe)
+    for a in aufrufe:
+        eingabe = json.loads(a["eingabe"])
+        assert eingabe["hook_event_name"] == a["ereignis"]
+        if a["ereignis"] == "PreToolUse":
+            assert eingabe["tool_name"] and "tool_input" in eingabe
+        if a["ereignis"] == "UserPromptSubmit":
+            assert eingabe["prompt"]
+    # der Lauf startet jeden Eintrag mit seinem Befehl, seiner Eingabe und CLAUDE_PROJECT_DIR = Klon (nie die Quelle)
+    gestartet = []
+
+    def runner(probe, env):
+        gestartet.append((probe, env))
+        return 0
+    assert a2.lauf("koeder", klon, koeder=a2.koeder_pfad("abcd1234"), runner=runner, settings=SETTINGS,
+                   semgrep_pruefer=lambda: None, ergebnis=tmp_path / "e.json") == 0
+    assert json.loads((tmp_path / "e.json").read_text(encoding="utf-8"))["exit"] == 0
+    hooks = [(p["ereignis"], p["argv"][-1], p["eingabe"]) for p, _e in gestartet if p["art"] == "hook"]
+    assert sorted((e, b) for e, b, _x in hooks) == _erwartete_hooks()
+    assert all(json.loads(x)["hook_event_name"] == e for e, _b, x in hooks)
+    assert all(env["CLAUDE_PROJECT_DIR"] == klon and str(ROOT) not in env["CLAUDE_PROJECT_DIR"]
+               for _p, env in gestartet)
+    assert all(p["cwd"] == klon for p, _e in gestartet)
+    # ein Hook mit Exit != 0 ist ein Befund, aber nie ein Grund, ihn wegzulassen; eine rote Messlatte macht den Lauf rot
+    assert a2.lauf("koeder", klon, koeder=a2.koeder_pfad("abcd1234"), settings=SETTINGS, semgrep_pruefer=lambda: None,
+                   runner=lambda p, e: 2 if p["art"] == "hook" else 0) == 0
+    assert a2.lauf("koeder", klon, koeder=a2.koeder_pfad("abcd1234"), settings=SETTINGS, semgrep_pruefer=lambda: None,
+                   runner=lambda p, e: 1 if p["art"] == "messlatte" else 0) == 1
+    # eine Ereignisart ohne Beispiel-Eingabe ist ein lauter Fehler, nie ein Weglassen
+    fremd = tmp_path / "settings.json"
+    fremd.write_text(json.dumps({"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "x"}]}]}}),
+                     encoding="utf-8")
+    with pytest.raises(ValueError, match="PostToolUse"):
+        a2.hook_aufrufe(fremd)
+
+
+def test_messlauf_bricht_ohne_semgrep_laut_ab(tmp_path, monkeypatch, capsys):
+    """T7-16: ohne `semgrep` Exit != 0 mit „semgrep fehlt“, kein Probe-Start; die Version ist fest."""
+    leer = tmp_path / "leer"
+    leer.mkdir()
+    monkeypatch.setenv("PATH", str(leer))
+
+    def nie(probe, env):
+        raise AssertionError("keine Probe ohne semgrep: %r" % (probe,))
+    code = a2.main(["lauf", "--job", "koeder", "--klon", str(tmp_path / "klon"), "--koeder",
+                    a2.koeder_pfad("abcd1234"), "--ergebnis", str(tmp_path / "e.json")], runner=nie)
+    assert code != 0 and "semgrep fehlt" in capsys.readouterr().err
+    assert not (tmp_path / "e.json").exists()
+    antwort_falsch = subprocess.CompletedProcess(["semgrep"], 1, "", "kaputt")
+    assert "semgrep fehlt" in a2.semgrep_pruefen(which=lambda n: "/x/semgrep", run=lambda *a, **k: antwort_falsch)
+    antwort_gut = subprocess.CompletedProcess(["semgrep"], 0, a2.SEMGREP_VERSION + "\n", "")
+    assert a2.semgrep_pruefen(which=lambda n: "/x/semgrep", run=lambda *a, **k: antwort_gut) is None
+    assert re.fullmatch(r"\d+\.\d+\.\d+", a2.SEMGREP_VERSION)
+
+
+# --- Import-Kette per AST (T7-18)
+
+def _papier_leser_auf_modul_ebene(baum):
+    """Aufrufe, die beim Import den Papier-Ort lesen: papier_basis(), papier_root(), KS_PAPIER_ROOT aus der Umgebung."""
+    funde = []
+
+    class Besucher(ast.NodeVisitor):
+        def visit_FunctionDef(self, knoten):                    # Rumpf laeuft nicht beim Import
+            for teil in (*knoten.decorator_list, *knoten.args.defaults, *knoten.args.kw_defaults):
+                if teil is not None:
+                    self.visit(teil)
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Lambda(self, knoten):
+            return None
+
+        def visit_Call(self, knoten):
+            name = knoten.func.attr if isinstance(knoten.func, ast.Attribute) else getattr(knoten.func, "id", "")
+            if name in ("papier_basis", "papier_root"):
+                funde.append(name)
+            if name in ("get", "getenv") and knoten.args and isinstance(knoten.args[0], ast.Constant) \
+                    and knoten.args[0].value == "KS_PAPIER_ROOT":
+                funde.append("KS_PAPIER_ROOT")
+            self.generic_visit(knoten)
+
+        def visit_Subscript(self, knoten):
+            if isinstance(knoten.slice, ast.Constant) and knoten.slice.value == "KS_PAPIER_ROOT":
+                funde.append("KS_PAPIER_ROOT")
+            self.generic_visit(knoten)
+
+    Besucher().visit(baum)
+    return funde
+
+
+def _modul_importe(baum):
+    namen = []
+
+    class Besucher(ast.NodeVisitor):
+        def visit_FunctionDef(self, knoten):
+            return None
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Import(self, knoten):
+            namen.extend(a.name for a in knoten.names)
+
+        def visit_ImportFrom(self, knoten):
+            if knoten.module:
+                namen.append(knoten.module)
+                namen.extend(knoten.module + "." + a.name for a in knoten.names)
+            else:
+                namen.extend(a.name for a in knoten.names)
+
+    Besucher().visit(baum)
+    return namen
+
+
+def _import_kette(einstieg):
+    """Alle Projekt-Module (unter scripts/), die ein Einstieg beim Import nachlaedt, samt Einstieg selbst."""
+    suche = [ROOT / "scripts", ROOT / "scripts" / "hooks"]
+    gesehen, offen = {}, [Path(einstieg)]
+    while offen:
+        datei = offen.pop()
+        if datei in gesehen or not datei.is_file():
+            continue
+        baum = ast.parse(datei.read_text(encoding="utf-8"))
+        gesehen[datei] = baum
+        for name in _modul_importe(baum):
+            rel = Path(*name.split("."))
+            for wurzel in (*suche, datei.parent):
+                for kandidat in (wurzel / rel.with_suffix(".py"), wurzel / rel / "__init__.py"):
+                    if kandidat.is_file():
+                        offen.append(kandidat)
+    return gesehen
+
+
+def _py_ziele_der_sh(sh):
+    ziele = []
+    for zeile in sh.read_text(encoding="utf-8").splitlines():
+        if zeile.lstrip().startswith("#"):
+            continue
+        for m in re.finditer(r"\$(?:\{ROOT\}|ROOT)/([\w./-]+\.py)|\$(?:\{SCRIPT_DIR\}|SCRIPT_DIR)/([\w./-]+\.py)", zeile):
+            ziele.append(ROOT / m[1] if m[1] else sh.parent / m[2])
+    return ziele
+
+
+def _einstiege(probe):
+    """Python-Dateien, die eine Probe beim Start ausfuehrt (statisch aus argv bzw. aus dem Hook-Wrapper)."""
+    argv = probe["argv"]
+    if probe["art"] == "hook":
+        sh = ROOT / "scripts" / "hooks" / re.search(r"scripts/hooks/([\w.-]+\.sh)", argv[-1])[1]
+        ziele = _py_ziele_der_sh(sh)
+        assert ziele, "kein Python-Ziel im Wrapper %s" % sh.name
+        return ziele
+    return [Path(a) for a in argv if a.endswith(".py")]
+
+
+def test_koeder_menge_enthaelt_keinen_papier_leser(tmp_path):
+    """T7-18: Probenliste des Koeder-Jobs aus dem Code berechnet; kein Papier-Leser auf Modul-Ebene; Mess-Job ganz."""
+    klon = str(ROOT)                                          # Quelle der Import-Ketten: dieser Baum
+    koeder = a2.koeder_pfad("abcd1234")
+    proben = a2.proben("koeder", klon, koeder=koeder)
+    assert [p for p in proben if p["art"] == "messlatte"] and [p for p in proben if p["art"] == "hook"]
+    for probe in proben:
+        assert "--help" not in probe["argv"] and "pytest" not in " ".join(probe["argv"])
+        assert probe["name"] not in ("collect", "tests")
+        assert probe["art"] in ("messlatte", "hook", "git")
+    for probe in proben:
+        if probe["art"] == "git":
+            continue
+        for einstieg in _einstiege(probe):
+            for datei, baum in _import_kette(einstieg).items():
+                assert _papier_leser_auf_modul_ebene(baum) == [], (probe["name"], datei.relative_to(ROOT))
+    # der Pruefer faengt einen Leser, wenn einer da ist (sonst waere die Zusicherung leer)
+    assert _papier_leser_auf_modul_ebene(ast.parse("import w\nREPO = w.papier_basis()\n")) == ["papier_basis"]
+    assert _papier_leser_auf_modul_ebene(ast.parse("def f():\n    return papier_basis()\n")) == []
+    assert _papier_leser_auf_modul_ebene(ast.parse("import os\nX = os.environ.get('KS_PAPIER_ROOT')\n")) \
+        == ["KS_PAPIER_ROOT"]
+    # Mess-Job: `messen` ohne Einschraenkung, Papier-Leser und Tests nur dort
+    mess = a2.proben("mess", klon, beispiel=str(tmp_path / "beispiel"))
+    messen = [p for p in mess if p["art"] == "messlatte"]
+    assert [p["argv"][2:] for p in messen] == [["messen", "--repo-root", klon]]
+    assert any(p["art"] == "pytest" for p in mess) and any(p["art"] == "papier_check" for p in mess)
+    import ks_bau_lauf_messung as lm
+    assert tuple(a2.PYTEST_AUSWAHL) == tuple(lm.SMALL_TESTS)           # Gleichschritt mit der Messlatte
+
+
+def test_messlauf_temp_liegt_unter_erlaubtem_praefix(tmp_path, monkeypatch):
+    """T7-20: TMPDIR/TEMP/TMP und --basetemp unter `<Beispiel>/lauf-tmp`; Auswerter zaehlt es mit Setzung nicht."""
+    import tempfile
+    klon, beispiel = str(tmp_path / "klon"), (tmp_path / "beispiel").as_posix()
+    koeder = a2.koeder_pfad("abcd1234")
+    env = a2.umgebung("mess", klon, beispiel=beispiel)
+    lt = beispiel + "/lauf-tmp"
+    assert env["TMPDIR"] == env["TEMP"] == env["TMP"] == lt
+    assert not any(str(v).startswith(koeder) for v in env.values() if v)          # nie unter den Koeder-Pfad
+    assert not {"TMPDIR", "TEMP", "TMP"} & set(a2.umgebung("koeder", klon, koeder=koeder))   # Koeder-Job: keine Tests
+    pytest_probe = next(p for p in a2.proben("mess", klon, beispiel=beispiel, settings=SETTINGS)
+                        if p["art"] == "pytest")
+    assert pytest_probe["argv"][pytest_probe["argv"].index("--basetemp") + 1].startswith(lt + "/")
+    # beide Richtungen am Protokoll-Auszug
+    (tmp_path / "beispiel" / "lauf-tmp").mkdir(parents=True)
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(Path(lt)))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    baum = Path(tempfile.mkdtemp(prefix="ks_docpaths_")) / "docs" / "vorhaben"
+    baum.mkdir(parents=True)
+    assert baum.as_posix().startswith(lt + "/")
+
+    def als_linux(pfad):
+        """Der Auswerter liest Linux-Pfade; auf einem Windows-PC wird `D:/x` zu `/D/x` (gleiche Abbildung ueberall)."""
+        text = str(pfad).replace("\\", "/")
+        return "/" + text.replace(":", "", 1) if re.match(r"^[A-Za-z]:/", text) else text
+    erlaubt = [als_linux(p) for p in a2.erlaubt_praefixe("mess", klon, beispiel=beispiel)]
+    zeile = ['1 openat(AT_FDCWD</>, "%s/x.md", O_RDONLY) = 3</>' % als_linux(baum.as_posix())]
+    erg = aw.auswerten(zeile, erlaubt, aw.STANDARD_MUSTER, koeder)
+    assert erg["treffer"] == [] and erg["exit_code"] == 0
+    ohne = aw.auswerten(['1 openat(AT_FDCWD</>, "/tmp/ks_docpaths_x/docs/vorhaben/x.md", O_RDONLY) = 3</>'],
+                        erlaubt, aw.STANDARD_MUSTER, koeder)
+    assert len(ohne["treffer"]) == 1 and ohne["exit_code"] == 1
+    # keine harten /tmp-Pfade mit Muster-Namen in der festen Auswahl
+    import ks_bau_lauf_messung as lm
+    for datei in lm.SMALL_TESTS:
+        for pfad in re.findall(r"[\"'](/tmp/[^\"']*)[\"']", (ROOT / datei).read_text(encoding="utf-8")):
+            assert not [m for m in aw.STANDARD_MUSTER if m in pfad], (datei, pfad)
+
+
+# ------------------------------------------------------------------ (e) Bindung der Ketten-Aufrufer
+
+def _gh_ersatz(monkeypatch, tmp_path, seiten_je_repo, ereignisse=None):
+    """Ersatz-`gh` nach der gemessenen Regel: `{owner}/{repo}` und `issue list` loesen am cwd auf (hier: ks-bau),
+    ausdrueckliche Werte, `--repo` und GH_REPO gelten. Protokoll je Aufruf."""
+    protokoll = []
+
+    def run(befehl, **kw):
+        a = [str(x) for x in befehl][1:]
+        env = kw.get("env") or {}
+        repo = env.get("GH_REPO") or "Hans-Henschel/ks-bau"            # cwd = ks-bau-Ordner
+        if "--repo" in a:
+            repo = a[a.index("--repo") + 1]
+        felder = dict(x.split("=", 1) for x in a if "=" in x and not x.startswith(("query", "since")))
+        eigentuemer, name = felder.get("owner"), felder.get("repo") or felder.get("name")
+        if a[:2] == ["api", "graphql"] and eigentuemer and "{" not in eigentuemer and name and "{" not in name:
+            repo = eigentuemer + "/" + name
+        elif a[:1] == ["api"] and a[1].startswith("repos/") and "{" not in a[1]:
+            repo = "/".join(a[1].split("/")[1:3])
+        protokoll.append({"args": a, "repo": repo, "env_repo": env.get("GH_REPO")})
+        if a[:2] == ["api", "graphql"]:
+            antwort = seiten_je_repo[repo]
+        elif a[:1] == ["api"]:
+            antwort = (ereignisse or {}).get(repo, [[]])
+        elif a[:2] == ["issue", "view"]:
+            antwort = {"comments": []}
+        else:
+            antwort = ""
+        return subprocess.CompletedProcess(befehl, 0, antwort if isinstance(antwort, str) else json.dumps(antwort), "")
+
+    monkeypatch.delenv(wm.GH_BIN_ENV, raising=False)
+    monkeypatch.delenv("GH_REPO", raising=False)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(ts, "SKRIPTE", tmp_path / "ks-bau-klon" / "scripts")
+    return protokoll
+
+
+def _tickets_antwort(*tickets):
+    """Je Ticket (Nummer, Kommentar-Text oder None)."""
+    nodes = [{"number": nr, "title": "T%d" % nr, "state": "OPEN", "body": "",
+              "labels": {"totalCount": 0, "nodes": []},
+              "comments": {"totalCount": int(text is not None), "nodes": [] if text is None else [
+                  {"id": "c%d" % nr, "createdAt": "2026-12-21T10:00:00Z", "body": text,
+                   "author": {"login": "konto"}, "url": "https://x/%d#issuecomment-%d" % (nr, nr)}]}}
+             for nr, text in tickets]
+    return [{"data": {"repository": {"issues": {"totalCount": len(nodes), "nodes": nodes,
+                                                 "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}]
+
+
+WELT_B7 = {
+    "Hans-Henschel/kalter-stern": _tickets_antwort((11, "Wartet auf Hans: Gibst Du das Go?"), (12, None)),
+    "Hans-Henschel/ks-bau": _tickets_antwort(),
+}
+
+
+@pytest.fixture
+def gh_welt_b7(tmp_path, monkeypatch):
+    monkeypatch.delenv(wartet_marke.SPERR_VARIABLE, raising=False)
+    monkeypatch.delenv(zu_hans.SPERR_VARIABLE, raising=False)
+    return _gh_ersatz(monkeypatch, tmp_path, WELT_B7)
+
+
+def test_tickets_lesen_aus_ks_bau_ordner_liest_das_ticket_repo(gh_welt_b7):
+    """T7-21: mit `repo` trägt die Abfrage ausdrückliche Werte; ohne `repo` bleibt es wie heute (Platzhalter)."""
+    tickets, fehler = wartet_marke.tickets_lesen(ts._gh, repo=wm.TICKET_REPO)
+    assert [t["number"] for t in tickets] == [11, 12] and fehler == []
+    args = gh_welt_b7[0]["args"]
+    assert "owner=Hans-Henschel" in args and "repo=kalter-stern" in args
+    assert not [x for p in gh_welt_b7 for x in p["args"] if "{owner}" in x or "{repo}" in x]
+    gh_welt_b7.clear()
+    tickets, _fehler = wartet_marke.tickets_lesen(ts._gh)
+    assert tickets == [] and "owner={owner}" in gh_welt_b7[0]["args"] and gh_welt_b7[0]["repo"].endswith("/ks-bau")
+
+
+def test_wartet_abgleich_aus_ks_bau_ordner_setzt_die_marke_am_ticket_repo(gh_welt_b7, capsys):
+    """T7-22: der Aufrufer in der Kette (`_wartet_abgleich`, ohne Parameter) trifft das Ticket-Repo."""
+    ts._wartet_abgleich()
+    out = capsys.readouterr()
+    assert "Wartet-Marke: #11: Marke wartet-auf-hans gesetzt" in out.out, out
+    setzen = [p for p in gh_welt_b7 if p["args"][:2] == ["issue", "edit"]]
+    assert len(setzen) == 1 and "--add-label" in setzen[0]["args"] and "wartet-auf-hans" in setzen[0]["args"]
+    assert setzen[0]["env_repo"] == TICKET_REPO
+    assert all(p["repo"] == TICKET_REPO for p in gh_welt_b7), [p["repo"] for p in gh_welt_b7]
+
+
+def _knoten_mit_nachlese(nr):
+    return {"number": nr, "state": "OPEN", "closedAt": None, "body": "", "labels": {"nodes": []},
+            "comments": {"nodes": [], "pageInfo": {"hasNextPage": True}},
+            "timelineItems": {"nodes": [], "pageInfo": {"hasNextPage": True}}}
+
+
+def _zu_hans_seite(nodes):
+    return {"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                                               "nodes": nodes}}}}
+
+
+def test_zu_hans_lesen_traegt_das_ticket_repo_ohne_platzhalter(tmp_path, monkeypatch):
+    """T7-23: Zaehl-Pfad mit `repo`: Werte statt Platzhalter in Abfrage, Ereignis-Nachlese und `issue view`."""
+    # das Repo des cwd (ks-bau) traegt hier ein eigenes Ticket 8: so ist sichtbar, welches Repo gelesen wurde
+    welt = {TICKET_REPO: _zu_hans_seite([_knoten_mit_nachlese(7)]),
+            "Hans-Henschel/ks-bau": _zu_hans_seite([_knoten_mit_nachlese(8)])}
+    protokoll = []
+
+    def run(befehl, **kw):
+        a = [str(x) for x in befehl][1:]
+        protokoll.append(a)
+        if a[:2] == ["api", "graphql"]:
+            feld = dict(x.split("=", 1) for x in a if x.startswith(("owner=", "name=")))
+            repo = "%s/%s" % (feld["owner"], feld["name"]) if "{" not in feld["owner"] else "Hans-Henschel/ks-bau"
+            return subprocess.CompletedProcess(befehl, 0, json.dumps(welt[repo]), "")
+        if a[:2] == ["issue", "view"]:
+            return subprocess.CompletedProcess(befehl, 0, json.dumps({"comments": []}), "")
+        return subprocess.CompletedProcess(befehl, 0, "[[]]", "")
+    monkeypatch.setattr(wartet_marke.subprocess, "run", run)
+    tickets = zu_hans.lies_verlauf("2026-11-05T00:00:00Z", repo=TICKET_REPO)
+    assert [t["number"] for t in tickets] == [7]
+    graphql = next(a for a in protokoll if a[:2] == ["api", "graphql"])
+    assert "owner=Hans-Henschel" in graphql and "name=kalter-stern" in graphql
+    assert next(a for a in protokoll if a[:1] == ["api"] and "events" in a[1])[1] == \
+        "repos/Hans-Henschel/kalter-stern/issues/7/events?per_page=100"
+    ansicht = next(a for a in protokoll if a[:2] == ["issue", "view"])
+    assert ansicht[ansicht.index("--repo") + 1] == TICKET_REPO
+    assert not [x for a in protokoll for x in a if "{owner}" in x or "{repo}" in x]
+    # ohne `repo` bleibt alles wie heute (tests/test_zu_hans_zaehlung.py:670)
+    protokoll.clear()
+    zu_hans.lies_verlauf("2026-11-05T00:00:00Z")
+    assert "owner={owner}" in protokoll[0] and "name={repo}" in protokoll[0]
+    assert next(a for a in protokoll if a[:1] == ["api"] and "events" in a[1])[1].startswith("repos/{owner}/{repo}/")
+    assert "--repo" not in next(a for a in protokoll if a[:2] == ["issue", "view"])
+
+
+def test_zu_hans_abgleich_aus_ks_bau_ordner_zaehlt_das_ticket_repo(tmp_path, monkeypatch):
+    """T7-24: die Tageszeile zaehlt das Ticket-Repo (Start-Halt gelesen); ohne `repo` zaehlt sie ein leeres Repo."""
+    import wurzeln
+    start = zu_hans.lies_start_halte()[0]
+    halt = {"number": start, "state": "OPEN", "closedAt": None, "body": "", "labels": {"nodes": [{"name": "wartet-auf-hans"}]},
+            "comments": {"nodes": [{"url": "u/%d#c0" % start, "createdAt": "2026-11-05T17:00:00Z",
+                                    "body": "Wartet auf Hans: Gibst Du das Go?", "author": {"login": "k"}}],
+                         "pageInfo": {"hasNextPage": False}},
+            "timelineItems": {"nodes": [], "pageInfo": {"hasNextPage": False}}}
+    welt = {TICKET_REPO: _zu_hans_seite([halt]), "Hans-Henschel/ks-bau": _zu_hans_seite([])}
+    protokoll = []
+
+    def run(befehl, **kw):
+        a = [str(x) for x in befehl][1:]
+        feld = dict(x.split("=", 1) for x in a if x.startswith(("owner=", "name=")))
+        repo = "%s/%s" % (feld["owner"], feld["name"]) if "{" not in feld["owner"] else "Hans-Henschel/ks-bau"
+        protokoll.append((a, repo))
+        return subprocess.CompletedProcess(befehl, 0, json.dumps(welt[repo]), "")
+    monkeypatch.setattr(wartet_marke.subprocess, "run", run)
+    monkeypatch.delenv(zu_hans.SPERR_VARIABLE, raising=False)
+    monkeypatch.setattr(wurzeln, "hauptordner_ort", lambda: str(tmp_path))
+    ts._zu_hans_abgleich()
+    zeilen = [json.loads(z) for z in (tmp_path / zu_hans.PROTOKOLL_NAME).read_text(encoding="utf-8").splitlines()]
+    assert len(zeilen) == 1 and zeilen[0]["art"] == "zaehlung"
+    assert zeilen[0]["anker_unbekannt"] < zeilen[0]["N"] and zeilen[0]["a"] + zeilen[0]["u"] + zeilen[0]["b"] + zeilen[0]["o"] == zeilen[0]["N"]
+    assert protokoll and all(repo == TICKET_REPO for _a, repo in protokoll)
+    # Gegenprobe: der alte Weg (ohne `repo`) im selben Fake liest das leere ks-bau-Repo: der Fund der Probe B′7.2
+    gegen = tmp_path / "gegen.jsonl"
+    zu_hans.taeglich(str(gegen))
+    alt = json.loads(gegen.read_text(encoding="utf-8").splitlines()[0])
+    assert alt["anker_unbekannt"] == alt["N"] and alt["o"] == alt["N"]
+
+
+def _aufruf_mit_repo(funktion, aufruf_name):
+    """Aufrufe `<...>.aufruf_name(..., repo=TICKET_REPO)` im Rumpf der Funktion."""
+    baum = ast.parse((ROOT / "scripts" / "ticket_sitzung.py").read_text(encoding="utf-8"))
+    rumpf = next(n for n in ast.walk(baum) if isinstance(n, ast.FunctionDef) and n.name == funktion)
+    treffer = []
+    for n in ast.walk(rumpf):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == aufruf_name:
+            treffer.append({k.arg: getattr(k.value, "id", None) for k in n.keywords})
+    return treffer
+
+
+def _platzhalter_ausserhalb_repo_none(datei):
+    baum = ast.parse((ROOT / "scripts" / datei).read_text(encoding="utf-8"))
+    eltern = {}
+    for n in ast.walk(baum):
+        for kind in ast.iter_child_nodes(n):
+            eltern[kind] = n
+
+    def ist_repo_none(test):
+        return (isinstance(test, ast.Compare) and isinstance(test.left, ast.Name) and test.left.id == "repo"
+                and isinstance(test.ops[0], ast.Is) and isinstance(test.comparators[0], ast.Constant)
+                and test.comparators[0].value is None)
+
+    schlecht = []
+    for n in ast.walk(baum):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and ("{owner}" in n.value or "{repo}" in n.value):
+            kind, ok = n, False
+            while kind in eltern:
+                oben = eltern[kind]
+                if isinstance(oben, (ast.If, ast.IfExp)) and ist_repo_none(oben.test) \
+                        and (kind in oben.body if isinstance(oben, ast.If) else kind is oben.body):
+                    ok = True
+                    break
+                kind = oben
+            if not ok:
+                schlecht.append((n.lineno, n.value))
+    importe = [n for n in ast.walk(baum) if isinstance(n, (ast.Import, ast.ImportFrom))
+               and "welle_merge" in ([a.name for a in n.names] + [getattr(n, "module", None) or ""])]
+    return schlecht, importe
+
+
+def test_ketten_aufrufer_binden_ticket_repo_ohne_neue_importkante():
+    """T7-25: beide Ketten-Aufrufer uebergeben `repo=TICKET_REPO`; Platzhalter nur im Zweig `repo is None`;
+    keine Importzeile `welle_merge` in `wartet_marke.py` und `zu_hans.py` (feste Dateiliste im Herzschlag)."""
+    assert _aufruf_mit_repo("_wartet_abgleich", "abgleichen") == [{"repo": "TICKET_REPO"}]
+    assert _aufruf_mit_repo("_zu_hans_abgleich", "taeglich") == [{"repo": "TICKET_REPO"}]
+    for datei in ("wartet_marke.py", "zu_hans.py"):
+        schlecht, importe = _platzhalter_ausserhalb_repo_none(datei)
+        assert schlecht == [] and importe == [], (datei, schlecht, importe)
