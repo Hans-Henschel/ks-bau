@@ -80,6 +80,7 @@ import sys
 from pathlib import Path
 
 import ks_bau_strace_auswertung as auswertung
+from start_hilfe import verborgen_kwargs
 
 # Wert: 1.190.0 | Quelle: PyPI-Seite https://pypi.org/pypi/semgrep/json, `info.version` = neueste Version, Dateien
 # hochgeladen 2026-12-17, `requires_python` >=3.10, abgerufen 2026-12-21 | Folge: die Messlatte
@@ -105,9 +106,11 @@ ERWARTETER_EXIT_AUSNAHMEN = {"popup_block.sh": (2, "lehnt AskUserQuestion absich
 # Ausgabe-Stuecke, an denen ein Hook-Absturz hinter der Huelle erkannt wird (Huelle endet mit 0): Python-Traceback und
 # die Durchlass-Meldungen der Huellen (helferstart_erinnerung.sh: Pruefkern/Python fehlt; uebergabe_waechter.sh und
 # absender_vormerker.sh: Pruefung nicht gestartet).
-# `ruhig_marke: ` ist die Fehlerzeile von `ruhig_marke.py` (`_hinweis`; der Kern faengt eigene Fehler ab und endet mit 0).
+# `ruhig_marke: ` ist die Fehlerzeile von `ruhig_marke.py` (`_hinweis`; der Kern faengt eigene Fehler ab und endet mit 0);
+# `vormerkung_fehler: ` die von `absender_vormerker.py` (`_fehler`; Total-Guard, Exit 0, „weckt wie bisher“): ohne `cwd`
+# in der Eingabe fiele dieser Hook still durch (gemessen 2026-12-21: `daten['cwd']` wirft KeyError -> diese Zeile).
 ABSTURZ_MARKEN = ("Traceback (most recent call last)", "Pruefkern nicht gefunden", "kein Python gefunden",
-                  "Pruefung nicht gestartet", "Hook nicht gestartet", "ruhig_marke: ")
+                  "Pruefung nicht gestartet", "Hook nicht gestartet", "ruhig_marke: ", "vormerkung_fehler: ")
 # Ablage der zwei stummen Kerne im Messlauf (Unterordner von `lauf-tmp`, schon erlaubter Praefix): Marken von
 # `ruhig_marke.py` (KS_RUHIG_DIR) und Absturz-Protokoll von `einordnung_waechter.py` (KS_EINORDNUNG_WAECHTER_PROTOKOLL).
 HOOK_ABLAGE = "hook-ablage"
@@ -246,11 +249,14 @@ def huellen_mit_verworfenem_stderr(hooks_ordner):
     return gefunden
 
 
-def hook_aufrufe(settings_pfad):
+def hook_aufrufe(settings_pfad, klon=None):
     """Jeder in der Einstellungs-Datei konfigurierte Hook-Aufruf -> [{ereignis, matcher, befehl, eingabe}].
     `befehl` ist der Befehl wie konfiguriert (mit Argumenten, `$CLAUDE_PROJECT_DIR` bleibt stehen);
-    `eingabe` die Ereignis-Eingabe als JSON-Text. Erzeugt aus der Datei, nie abgetippt."""
+    `eingabe` die Ereignis-Eingabe als JSON-Text, mit `cwd` = `klon` (Vorgabe: der Baum der Einstellungs-Datei): jeder
+    echte Hook-Aufruf traegt `cwd`, und `absender_vormerker.py`/`uebergabe_waechter.py` lesen es als Pflichtfeld.
+    Erzeugt aus der Datei, nie abgetippt."""
     daten = json.loads(Path(settings_pfad).read_text(encoding="utf-8"))
+    arbeitsordner = str(klon if klon is not None else Path(settings_pfad).parent.parent)
     aufrufe = []
     for ereignis, gruppen in daten.get("hooks", {}).items():
         if ereignis not in EREIGNIS_EINGABE:
@@ -259,7 +265,7 @@ def hook_aufrufe(settings_pfad):
             for hook in gruppe.get("hooks", []):
                 if hook.get("type") != "command":
                     raise ValueError("Hook-Typ %r in %s nicht abgedeckt" % (hook.get("type"), ereignis))
-                eingabe = dict(_BASIS_EINGABE, hook_event_name=ereignis, **EREIGNIS_EINGABE[ereignis])
+                eingabe = dict(_BASIS_EINGABE, hook_event_name=ereignis, cwd=arbeitsordner, **EREIGNIS_EINGABE[ereignis])
                 if ereignis == "PreToolUse":
                     eingabe["tool_name"], eingabe["tool_input"] = _pre_tool_eingabe(gruppe.get("matcher"))
                 aufrufe.append({"ereignis": ereignis, "matcher": gruppe.get("matcher"),
@@ -274,33 +280,33 @@ def proben(job, klon, beispiel=None, koeder=None, python=None, settings=None):
     python = python or sys.executable
     skripte = str(Path(klon) / "scripts")
 
-    def probe(name, art, argv, **mehr):
+    def probe_bilden(name, art, argv, **mehr):
         return dict({"name": name, "art": art, "argv": argv, "cwd": klon, "eingabe": None, "ereignis": None,
                      "erwartet": 0}, **mehr)
 
     messlatte = str(Path(skripte) / "ks_bau_lauf_messung.py")
-    liste = [probe("messen", "messlatte", [python, messlatte, "messen", "--repo-root", klon]) if job == "mess"
-             else probe("zaehler", "messlatte", [python, messlatte, "zaehler", "--wurzel", klon])]
+    liste = [probe_bilden("messen", "messlatte", [python, messlatte, "messen", "--repo-root", klon]) if job == "mess"
+             else probe_bilden("zaehler", "messlatte", [python, messlatte, "zaehler", "--wurzel", klon])]
     settings = Path(settings or Path(klon) / ".claude" / "settings.json")
     # Huellen-Text und Einstellungen stammen aus demselben Baum (Einstellungen -> `.claude/..` -> Baum-Wurzel).
     huellen = huellen_mit_verworfenem_stderr(settings.parent.parent / "scripts" / "hooks")
-    for nr, hook in enumerate(hook_aufrufe(settings), 1):
-        liste.append(probe("hook-%02d-%s" % (nr, hook["ereignis"]), "hook", ["bash", "-c", hook["befehl"]],
+    for nr, hook in enumerate(hook_aufrufe(settings, klon=klon), 1):
+        liste.append(probe_bilden("hook-%02d-%s" % (nr, hook["ereignis"]), "hook", ["bash", "-c", hook["befehl"]],
                            eingabe=hook["eingabe"], ereignis=hook["ereignis"],
                            erwartet=erwarteter_exit(hook["befehl"])))
         huelle = re.search(r"scripts/hooks/([\w.-]+\.sh)", hook["befehl"])
         if huelle and huelle[1] in huellen:
             kern = str(Path(skripte) / "hooks" / huellen[huelle[1]])
-            liste.append(probe("kern-%02d-%s" % (nr, hook["ereignis"]), "hook_kern", [python, kern],
+            liste.append(probe_bilden("kern-%02d-%s" % (nr, hook["ereignis"]), "hook_kern", [python, kern],
                                eingabe=hook["eingabe"], ereignis=hook["ereignis"]))
     # --no-optional-locks: lesender Aufruf nimmt keine Index-Sperre (Wächter tests/test_git_ohne_sperre.py)
-    liste.append(probe("git-status", "git", ["git", "--no-optional-locks", "status", "--short"]))
-    liste.append(probe("git-log", "git", ["git", "log", "-1", "--format=%H"]))
+    liste.append(probe_bilden("git-status", "git", ["git", "--no-optional-locks", "status", "--short"]))
+    liste.append(probe_bilden("git-log", "git", ["git", "log", "-1", "--format=%H"]))
     if job == "mess":
         basis = lauf_tmp(beispiel) + "/pytest"
-        liste.append(probe("pytest", "pytest", [python, "-m", "pytest", "-q", "--basetemp", basis,
+        liste.append(probe_bilden("pytest", "pytest", [python, "-m", "pytest", "-q", "--basetemp", basis,
                                                 *[str(Path(klon) / p) for p in PYTEST_AUSWAHL]]))
-        liste.append(probe("papier_check", "papier_check", [python, str(Path(skripte) / "papier_check.py")]))
+        liste.append(probe_bilden("papier_check", "papier_check", [python, str(Path(skripte) / "papier_check.py")]))
     return liste
 
 
@@ -325,7 +331,13 @@ def beispiel_bilden(quelle, ziel):
     return papiere_zaehlen(ziel)
 
 
-def semgrep_pruefen(which=shutil.which, run=subprocess.run):
+def _semgrep_version(programm):
+    """Systemgrenze: `<programm> --version` ohne Konsolenfenster (SYS-FENSTER-01; auf Linux ohne Wirkung)."""
+    return subprocess.run([programm, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                          **verborgen_kwargs())
+
+
+def semgrep_pruefen(which=shutil.which, run=None):
     """None, wenn `semgrep --version` die festgelegte Version nennt; sonst der Fehlertext (nie still gruen)."""
     programm = which("semgrep")
     if not programm:
@@ -333,7 +345,7 @@ def semgrep_pruefen(which=shutil.which, run=subprocess.run):
     if not which("pysemgrep"):
         return "semgrep fehlt: Schwesterprogramm pysemgrep nicht auf PATH (`semgrep scan` startet es darueber)"
     try:
-        antwort = run([programm, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        antwort = (run or _semgrep_version)(programm)
     except OSError as exc:
         return "semgrep fehlt: `semgrep --version` nicht startbar: %s" % exc
     if antwort.returncode != 0:
@@ -349,12 +361,13 @@ def _starte(probe, env):
     Exit-Code als (Exit, Ausgabe) zurueckgegeben (Absturz-Erkennung in `lauf`); jede andere Probe: nur der Exit-Code."""
     if probe["art"] in HOOK_ARTEN:
         lauf = subprocess.run(probe["argv"], input=probe["eingabe"], text=True, encoding="utf-8", errors="replace",
-                              env=env, cwd=probe["cwd"], capture_output=True)
+                              env=env, cwd=probe["cwd"], capture_output=True, **verborgen_kwargs())
         sys.stdout.write(lauf.stdout or "")
         sys.stderr.write(lauf.stderr or "")
         return lauf.returncode, (lauf.stdout or "") + (lauf.stderr or "")
     lauf = subprocess.run(probe["argv"], input=probe["eingabe"], text=True, env=env, cwd=probe["cwd"],
-                          stdin=None if probe["eingabe"] is not None else subprocess.DEVNULL)
+                          stdin=None if probe["eingabe"] is not None else subprocess.DEVNULL,
+                          **verborgen_kwargs())
     return lauf.returncode
 
 
@@ -630,8 +643,10 @@ def gelungene_execve(zeilen):
             else:
                 elemente.append(wert[1])
             pos = wert.end()
-        aufrufe.append(elemente)
-        gekuerzt += kurz
+        if kurz:                                       # gekuerzte Liste oder Zeichenkette: Argumente nicht belegt
+            gekuerzt += 1
+        else:
+            aufrufe.append(elemente)
     return aufrufe, gekuerzt
 
 

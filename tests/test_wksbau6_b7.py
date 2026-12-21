@@ -24,6 +24,7 @@ import wartet_marke
 import welle_merge as wm
 import wurzeln
 import zu_hans
+from start_hilfe import verborgen_kwargs
 from scripts import orca_ticket as ot
 from test_orca_ticket import Fake, FakeAuf, FakeB2Auf, orca_calls
 
@@ -318,9 +319,9 @@ def test_a2_workflow_auswertung_verschluckt_keinen_exit(tmp_path):
                KOEDER="/ks-koeder-werkstatt-x", KS_PY="false")
     for name, zeile in pipe_zeilen:
         text = zeile.replace("python3 ", "false ")
-        gut = subprocess.run([bash, "-eo", "pipefail", "-c", text], env=env, capture_output=True)
+        gut = subprocess.run([bash, "-eo", "pipefail", "-c", text], env=env, capture_output=True, **verborgen_kwargs())
         assert gut.returncode != 0, name
-        schlecht = subprocess.run([bash, "-c", text], env=env, capture_output=True)
+        schlecht = subprocess.run([bash, "-c", text], env=env, capture_output=True, **verborgen_kwargs())
         assert schlecht.returncode == 0, name                   # Gegenprobe: ohne pipefail ginge der Fehlercode verloren
 
 
@@ -386,7 +387,8 @@ def test_a2_workflow_installiert_test_pakete_und_legt_papiere_im_papier_ort_ab(t
     assert a2.papiere_zaehlen(str(beispiel)) == len(list(quelle.glob("*.md")))
     pruefer = subprocess.run([sys.executable, str(ROOT / "scripts" / "papier_check.py")],
                              env=dict(os.environ, KS_PAPIER_ROOT=str(beispiel), PYTHONUTF8="1", PYTHONIOENCODING="utf-8"),
-                             capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT))
+                             capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT),
+                             **verborgen_kwargs())
     assert pruefer.returncode == 0, pruefer.stdout + pruefer.stderr
     assert re.search(r"\b%d aktive Docs\b" % a2.papiere_zaehlen(str(beispiel)), pruefer.stdout), pruefer.stdout
     # 0 Papiere sind nie „bestanden“: Unterbefehl und Messlauf enden mit Exit 2, ohne eine Probe zu starten
@@ -541,11 +543,12 @@ def test_messlauf_erwartete_waechter_ablehnung_ist_kein_befund(tmp_path):
     assert json.loads(popup["eingabe"])["tool_name"] == "AskUserQuestion"
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT))
     kern = ROOT / "scripts" / "hooks" / "popup_block.py"
-    echt = subprocess.run([sys.executable, str(kern)], input=popup["eingabe"], text=True, env=env, capture_output=True)
+    echt = subprocess.run([sys.executable, str(kern)], input=popup["eingabe"], text=True, env=env, capture_output=True,
+                         **verborgen_kwargs())
     assert echt.returncode == 2, echt.stderr
     bash_eingabe = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}})
     assert subprocess.run([sys.executable, str(kern)], input=bash_eingabe, text=True, env=env,
-                          capture_output=True).returncode == 0
+                          capture_output=True, **verborgen_kwargs()).returncode == 0
 
     def lauf(rc_popup, rc_stash=0):
         def runner(probe, env):
@@ -640,7 +643,7 @@ def test_messlauf_startet_pruefkern_direkt_wenn_die_huelle_stderr_verwirft(tmp_p
     klon = str(tmp_path / "klon")
     koeder = a2.koeder_pfad("abcd1234")
     menge = a2.proben("koeder", klon, koeder=koeder, settings=SETTINGS, python="py-x")
-    aufrufe = a2.hook_aufrufe(SETTINGS)
+    aufrufe = a2.hook_aufrufe(SETTINGS, klon=klon)                 # die Eingabe traegt `cwd` = Klon
     erwartet = [(nr, h) for nr, h in enumerate(aufrufe, 1)
                 if re.search(r"scripts/hooks/([\w.-]+\.sh)", h["befehl"])[1] in echte]
     assert len(erwartet) == 4                                      # je zwei Aufrufe (Stop/Notification, PreToolUse)
@@ -856,6 +859,71 @@ def test_nachweis_zaehlt_nur_starts_mit_den_konfigurierten_argumenten(tmp_path):
         assert code == 2 and kern.rsplit("/", 1)[-1] in text, (kern, falsch, text)
 
 
+def test_nachweis_gekuerzte_argumentliste_belegt_keinen_start(tmp_path):
+    """R7-Fund (Plan E7-6: „mit **den dort konfigurierten Argumenten**“). Gefangen: `gelungene_execve` zaehlte eine
+    gekuerzte Argumentliste (`["python3", "<Kern>", ...]`) als vollstaendigen Start; stand der Kern-Pfad davor
+    vollstaendig da, galt sie als Start ohne Argumente und ersetzte einen fehlenden Hook-Aufruf ohne Argumente.
+    Ebenso zaehlt eine gekuerzte letzte Zeichenkette (`"--sta"...`) nicht."""
+    klon = "/home/runner/work/ks/klon"
+    verworfen = a2.huellen_mit_verworfenem_stderr(ROOT / "scripts" / "hooks")
+    starts = _alle_starts(a2.hook_aufrufe(SETTINGS), verworfen)
+    voll = [_execve(klon, _KERN_JE_HUELLE[h], args=args) for h, args in starts]
+
+    def bewerte(name, zeilen):
+        pfad = tmp_path / name
+        pfad.write_text("\n".join(zeilen) + "\n", encoding="utf-8")
+        return a2.nachweis_bewerten(pfad, klon, settings=SETTINGS)
+    assert bewerte("voll.strace", voll)[0] == 0
+    for kern, args in (("scripts/nachzug.py", ()), ("scripts/hooks/stash_block.py", ())):
+        ohne = list(voll)
+        _ohne_start(ohne, klon, kern, args=args)
+        # gekuerzte Liste: die Zeile traegt den Kern-Pfad vollstaendig, danach `...` (Argumente unbekannt)
+        liste = '4711 execve("/usr/bin/python3", ["python3", "%s/%s", ...], 0x7ffd1 /* 30 vars */) = 0' % (klon, kern)
+        code, text = bewerte("liste.strace", [*ohne, liste])
+        assert code == 2 and kern.rsplit("/", 1)[-1] in text and "gekuerzt" in text, (kern, text)
+        # gekuerzte letzte Zeichenkette (`"..."...`): ebenso kein Beleg
+        kurz = '4711 execve("/usr/bin/python3", ["python3", "%s/%s", "--sta"...], 0x7ffd1 /* 30 vars */) = 0' % (klon, kern)
+        code, text = bewerte("kurz.strace", [*ohne, kurz])
+        assert code == 2 and kern.rsplit("/", 1)[-1] in text, (kern, text)
+        # Gegenprobe (der Vergleich hat Zaehne): dieselbe Zeile vollstaendig ist ein Beleg
+        assert bewerte("ganz.strace", [*ohne, _execve(klon, kern)])[0] == 0
+    aufrufe, gekuerzt = a2.gelungene_execve([liste, kurz, _execve(klon, "scripts/nachzug.py", args=("--start",))])
+    assert aufrufe == [["python3", klon + "/scripts/nachzug.py", "--start"]] and gekuerzt == 2
+
+
+def test_messlauf_beispiel_eingabe_traegt_cwd_und_vormerkung_fehler_ist_absturz(tmp_path, monkeypatch, capsys):
+    """R7-Fund (Plan E7-6: „einer **passenden Ereignis-Eingabe je Hook-Art**“). Gefangen: die Beispiel-Eingabe trug kein
+    `cwd`; `absender_vormerker.py` (Pflichtfeld `daten['cwd']`) brach ab, fing den Fehler selbst, schrieb
+    `vormerkung_fehler: ` und endete mit 0, und dieses Wort stand nicht in `ABSTURZ_MARKEN`: der Messlauf blieb gruen,
+    ohne dass der Hook je rechnete. Lokal laeuft nur der Kern selbst, im Prozess, mit abgefangener Ausgabe."""
+    import importlib.util
+    klon = str(tmp_path / "klon")
+    for a in a2.hook_aufrufe(SETTINGS, klon=klon):
+        assert json.loads(a["eingabe"])["cwd"] == klon, a["ereignis"]
+    assert all(json.loads(a["eingabe"])["cwd"] == str(ROOT) for a in a2.hook_aufrufe(SETTINGS))   # Vorgabe: Baum der Einstellungen
+    menge = a2.proben("koeder", klon, koeder=a2.koeder_pfad("abcd1234"), settings=SETTINGS)
+    haken = [p for p in menge if p["art"] in a2.HOOK_ARTEN]
+    assert haken and all(json.loads(p["eingabe"])["cwd"] == klon for p in haken)
+    # das Wort ist eine Absturz-Marke, mit der echten Ausgabe des Kerns
+    assert "vormerkung_fehler: " in a2.ABSTURZ_MARKEN
+    spec = importlib.util.spec_from_file_location("absender_vormerker_b7", ROOT / "scripts" / "hooks" / "absender_vormerker.py")
+    kern = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kern)
+    eingabe = json.loads(next(a for a in a2.hook_aufrufe(SETTINGS, klon=klon)
+                              if "absender_vormerker.sh" in a["befehl"])["eingabe"])
+    monkeypatch.delenv(kern.absender_vormerkung.SESSION_ENV, raising=False)
+
+    def starte(daten):
+        import io
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(daten).encode("utf-8"))))
+        assert kern.main() == 0
+        return capsys.readouterr().err
+    assert starte(eingabe) == ""                                       # mit `cwd`: der Kern rechnet, keine Fehlerzeile
+    ohne_cwd = {k: v for k, v in eingabe.items() if k != "cwd"}
+    fehler = starte(ohne_cwd)
+    assert a2.absturz_marke(fehler) == "vormerkung_fehler: ", fehler  # ohne `cwd`: Fehlerzeile = Absturz, nie gruen
+
+
 def test_nachweis_fuegt_geteilte_execve_zeilen_je_prozess_zusammen(tmp_path):
     """R6-Fund (Plan E7-6: „jeden in `.claude/settings.json` konfigurierten Hook-Aufruf“). Gefangen: `strace -f` teilt einen
     `execve` in `... <unfinished ...>` und `<... execve resumed>) = 0`; der Nachweis las nur ganze Zeilen und fand bei
@@ -1039,7 +1107,7 @@ def test_a2_workflow_stellt_semgrep_mit_schwesterprogramm_bereit(tmp_path):
                 datei.write_text("#!/bin/sh\necho 1.190.0\n", encoding="utf-8")
                 datei.chmod(0o755)
             antwort = subprocess.run([bash, "-eo", "pipefail", "-c", vorspann], env={"PATH": ordner.as_posix()},
-                                     capture_output=True, text=True)
+                                     capture_output=True, text=True, **verborgen_kwargs())
             assert (antwort.returncode == 0) == erwartet_ok, (job, da, antwort.stderr)
             if not erwartet_ok:
                 assert "ABBRUCH" in antwort.stderr, (job, da, antwort.stderr)
