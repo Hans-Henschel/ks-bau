@@ -19,9 +19,14 @@ Feste Menge (E7-6; die Hook-Aufrufe werden aus `.claude/settings.json` erzeugt, 
          starten Skripte, die beim Import den Papier-Ort lesen (Plan E7-6); KS_MAIN_ROOT und KS_PAPIER_ROOT zeigen
          auf den Koeder, der nie erlaubt ist.
 
-Exit-Codes von `lauf`: 0 alle Nicht-Hook-Proben Exit 0 · 1 mindestens eine Nicht-Hook-Probe Exit != 0 · 2 nicht
-startbar (semgrep fehlt, Argumente, Hook nicht startbar). Ein Hook mit Exit != 0 ist ein Befund im Ergebnis, kein
-Treffer und nie ein Grund, ihn wegzulassen (PreToolUse-Hooks beenden mit Exit 2, wenn sie blockieren).
+  beispiel --quelle Q --ziel Z   legt die Probe-Papiere (`*.md` aus Q) als aktive Papiere unter dem Papier-Ort von Z ab
+
+Exit-Codes von `lauf` (Plan E7-6: „Exit != 0 eines Hook-Skripts ist kein Treffer, aber ein Befund, nie gruen durch
+Weglassen“; Plan B′7.4: „`messen` ohne roten Befund“ gehoert zu „A2 gruen“):
+  0 alle Proben Exit 0 · 1 mindestens eine Probe (auch ein Hook) mit Exit != 0, das ist ein Befund ·
+  2 nicht messbar: semgrep fehlt, Argumente, 0 Probe-Papiere, oder eine Probe lief nicht (Exit 126/127, negativ,
+  nicht startbar). Alle Proben laufen trotzdem zu Ende; das Ergebnis-JSON wird nach den Proben immer geschrieben.
+  Rangfolge: 2 vor 1 vor 0.
 """
 from __future__ import annotations
 
@@ -44,6 +49,9 @@ import ks_bau_strace_auswertung as auswertung
 SEMGREP_VERSION = "1.190.0"
 KOEDER_PRAEFIX = "/ks-koeder-werkstatt-"
 JOBS = ("mess", "koeder")
+# Wert: 126, 127 | Quelle: POSIX-Shell-Vertrag (126 = gefunden, nicht ausfuehrbar; 127 = nicht gefunden) | Folge: die
+# Probe lief nicht, Gesamt-Exit 2 (nicht messbar); ein negativer Exit (Signal) und ein Startfehler zaehlen ebenso.
+NICHT_GELAUFEN_EXIT = (126, 127)
 # Gleichschritt mit `ks_bau_lauf_messung.SMALL_TESTS` (Test T7-18 prueft es); hier nicht importiert, damit das Skript
 # nur die Standardbibliothek und den Auswerter braucht.
 PYTEST_AUSWAHL = ("tests/test_ks_paths.py", "tests/test_doc_paths.py", "tests/test_cli_adapter_envelope.py")
@@ -161,6 +169,27 @@ def proben(job, klon, beispiel=None, koeder=None, python=None, settings=None):
     return liste
 
 
+def papier_ort(beispiel):
+    """Papier-Ort im Beispiel-Ordner (Name aus `wurzeln.REL_VORHABEN`, eine Quelle, nie abgetippt)."""
+    import wurzeln
+    return str(beispiel).rstrip("/\\") + "/" + wurzeln.REL_VORHABEN
+
+
+def papiere_zaehlen(beispiel):
+    """Zahl der aktiven Probe-Papiere (flache `*.md` ohne `_`-Anfang) unter dem Papier-Ort; fehlt er, 0."""
+    ort = Path(papier_ort(beispiel))
+    return len([p for p in ort.glob("*.md") if p.is_file() and not p.name.startswith("_")]) if ort.is_dir() else 0
+
+
+def beispiel_bilden(quelle, ziel):
+    """Kopiert die `*.md` aus `quelle` als aktive Papiere unter den Papier-Ort von `ziel`; gibt ihre Zahl zurueck."""
+    ort = Path(papier_ort(ziel))
+    ort.mkdir(parents=True, exist_ok=True)
+    for datei in sorted(Path(quelle).glob("*.md")):
+        shutil.copy2(datei, ort / datei.name)
+    return papiere_zaehlen(ziel)
+
+
 def semgrep_pruefen(which=shutil.which, run=subprocess.run):
     """None, wenn `semgrep --version` die festgelegte Version nennt; sonst der Fehlertext (nie still gruen)."""
     programm = which("semgrep")
@@ -206,20 +235,29 @@ def lauf(job, klon, *, beispiel=None, koeder=None, runner=None, ergebnis=None, s
         else:
             env[name] = wert
     if job == "mess":
+        zahl = papiere_zaehlen(beispiel)
+        if zahl == 0:
+            print("ABBRUCH: 0 Probe-Papiere unter %s: nicht messbar, nie bestanden" % papier_ort(beispiel),
+                  file=sys.stderr)
+            return 2
         Path(lauf_tmp(beispiel)).mkdir(parents=True, exist_ok=True)
     zeilen, code = [], 0
     for probe in menge:
         try:
             rc = runner(probe, env)
         except OSError as exc:
-            print("ABBRUCH: Probe %s nicht startbar: %s" % (probe["name"], exc), file=sys.stderr)
-            return 2
-        zeilen.append({"name": probe["name"], "art": probe["art"], "exit": rc})
-        if rc != 0 and probe["art"] == "hook":
-            print("Befund: Hook %s (%s) endete mit Exit %s" % (probe["name"], probe["argv"][-1], rc))
+            print("Befund: Probe %s nicht startbar: %s" % (probe["name"], exc))
+            rc = None
+        nicht_gelaufen = rc is None or rc in NICHT_GELAUFEN_EXIT or rc < 0
+        zeilen.append({"name": probe["name"], "art": probe["art"], "exit": rc, "nicht_gelaufen": nicht_gelaufen})
+        if nicht_gelaufen:
+            print("Befund: %s %s lief nicht (Exit %s): nicht messbar" % (
+                "Hook" if probe["art"] == "hook" else "Probe", probe["name"], rc))
+            code = 2
         elif rc != 0:
-            print("Befund: Probe %s endete mit Exit %s" % (probe["name"], rc))
-            code = 1
+            print("Befund: %s %s endete mit Exit %s" % (
+                "Hook" if probe["art"] == "hook" else "Probe", probe["name"], rc))
+            code = max(code, 1)
     if ergebnis:
         Path(ergebnis).write_text(json.dumps({"job": job, "proben": zeilen, "exit": code}, ensure_ascii=True,
                                              indent=1) + "\n", encoding="utf-8")
@@ -256,6 +294,9 @@ def main(argv=None, runner=None, semgrep_pruefer=semgrep_pruefen):
     lauf_p.add_argument("--ergebnis", help="Ergebnis-JSON ablegen")
     zugriff = sub.add_parser("zugriff", help="einmal lesend auf einen Pfad zugreifen (Positiv-Kontrolle)")
     zugriff.add_argument("--pfad", required=True)
+    bsp = sub.add_parser("beispiel", help="Probe-Papiere als aktive Papiere ablegen")
+    bsp.add_argument("--quelle", required=True, type=Path)
+    bsp.add_argument("--ziel", required=True, type=Path)
     kontrolle = sub.add_parser("kontrolle", help="Protokoll der Positiv-Kontrolle bewerten")
     kontrolle.add_argument("--protokoll", required=True, type=Path)
     kontrolle.add_argument("--koeder", required=True)
@@ -264,6 +305,10 @@ def main(argv=None, runner=None, semgrep_pruefer=semgrep_pruefen):
     if args.aktion == "koeder":
         print(koeder_pfad())
         return 0
+    if args.aktion == "beispiel":
+        zahl = beispiel_bilden(args.quelle, args.ziel)
+        print("Probe-Papiere: %d unter %s" % (zahl, papier_ort(args.ziel)))
+        return 0 if zahl else 2
     if args.aktion == "zugriff":
         try:
             with open(args.pfad, "rb"):

@@ -7,17 +7,22 @@ Neue Faehigkeiten oder Park-Punkte: leer. Netzaufrufe: leer (gh ist ein Ersatzpr
 """
 import ast
 import json
+import os
 import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
+import ks_bau_lauf_messung as lm
 import ks_bau_strace_auswertung as aw
 import ticket_sitzung as ts
 import wartet_marke
 import welle_merge as wm
+import wurzeln
 import zu_hans
 from scripts import orca_ticket as ot
 from test_orca_ticket import Fake, FakeAuf, FakeB2Auf, orca_calls
@@ -71,18 +76,41 @@ def test_auf_ohne_schalter_legt_ks_bau_und_papier_an(tmp_path, monkeypatch):
     assert not (w.ablage / "ks-bau" / "2700").exists()
 
 
-def test_auf_mit_alt_ist_der_alte_pfad(tmp_path, monkeypatch):
-    """T7-3 (gruene Absicherung, kein RED): `KS_TICKET_WEG=alt` ausdruecklich gesetzt = Aufruf-Protokoll des alten Stands."""
-    monkeypatch.setenv("KS_TICKET_WEG", "alt")
-    w = FakeAuf(tmp_path, monkeypatch)
+def _alt_protokoll(wurzel, monkeypatch, *, konstante, umgebung):
+    """Ein `auf 2700` in eigener Wegwerf-Welt; gibt das Aufruf-Protokoll (Pfade der Welt ersetzt) und die Repo-Lesungen."""
+    wurzel.mkdir()
+    w = FakeAuf(wurzel, monkeypatch)
+    monkeypatch.setattr(ts, "TICKET_WEG_VORGABE", konstante)
+    if umgebung is None:                                     # nach dem Fake: er setzt selbst `alt`
+        monkeypatch.delenv("KS_TICKET_WEG", raising=False)
+    else:
+        monkeypatch.setenv("KS_TICKET_WEG", umgebung)
     repos = []
     monkeypatch.setattr(w, "repo_id", lambda *a, **k: repos.append((a, k)) or "repo-1")
     assert ot.main(["auf", "2700"], naht=w) == 0
+    protokoll = [tuple(str(x).replace(str(wurzel), "<welt>") for x in c) for c in (*w.calls, *w.log)]
+    return w, protokoll, repos
+
+
+def test_auf_mit_alt_ist_der_alte_pfad(tmp_path, monkeypatch):
+    """T7-3: `KS_TICKET_WEG=alt` aus der UMGEBUNG ergibt das Aufruf-Protokoll des alten Stands. Scharf gestellt (R2-Fund):
+    Konstante `ks-bau` + Umgebung `alt` ist gleich Konstante `alt` + keine Umgebung; wuerde `auf` die Umgebung
+    uebergehen oder die Konstante an anderer Stelle lesen, waeren beide Protokolle verschieden."""
+    w, mit_umgebung, repos = _alt_protokoll(tmp_path / "a", monkeypatch, konstante="ks-bau", umgebung="alt")
     assert repos == [((), {})]
     create = orca_calls(w, "worktree", "create")[0]
     assert create[create.index("--repo") + 1] == "id:repo-1"
     assert not [c for c in w.calls if c[:2] == ("git", "fetch")]
     assert "## Papier" not in (w.basis_dir / "2700" / "Auftrag.md").read_text(encoding="utf-8")
+    _w2, nur_konstante, repos2 = _alt_protokoll(tmp_path / "b", monkeypatch, konstante="alt", umgebung=None)
+    assert repos2 == repos
+    assert mit_umgebung == nur_konstante and mit_umgebung
+    # Gegenprobe (der Vergleich hat Zaehne): Konstante `ks-bau` ohne Umgebung ist ein anderer Weg
+    try:
+        _w3, ks_bau, _r3 = _alt_protokoll(tmp_path / "c", monkeypatch, konstante="ks-bau", umgebung=None)
+    except (Exception, SystemExit):                          # Abbruch des ks-bau-Wegs ohne Klon ist ebenso verschieden
+        ks_bau = None
+    assert ks_bau != mit_umgebung
 
 
 # ------------------------------------------------------------------ (b) Fern-Sperre
@@ -115,6 +143,59 @@ def test_fern_weg_bricht_bei_ks_bau_laut_ab(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
     with pytest.raises(ot.Abbruch, match="P-B′3b"):
         ot.fern_sperre()
+
+
+class _Ende(BaseException):
+    """Beendet den Fern-Ablauf am `terminal create`, nachdem der Befehl erfasst ist."""
+
+
+class _FernNaht:
+    """Erfasst den Befehl des Fern-Terminals; sonst nur das Noetigste, damit der Ablauf bis dorthin kommt."""
+
+    def __init__(self):
+        self.befehle = []
+
+    def orca(self, *args):
+        if args[:2] == ("terminal", "create"):
+            self.befehle.append(args[args.index("--command") + 1])
+            raise _Ende()
+        if args[:2] == ("worktree", "list"):
+            return {"truncated": False, "hostScope": {"omittedHostIds": []}, "worktrees": []}
+        if args[:2] == ("agent", "list"):
+            return {}                                    # `agenten_aus` ist im Test ersetzt
+        raise ot.Abbruch("nicht benoetigt: %r" % (args,))
+
+
+def test_fern_weg_mit_alt_reicht_den_schalter_an_den_fern_rechner(monkeypatch):
+    """T7-25 (R2-Fund 5, Plan Beispiel 2: Rueckweg je Aufruf). Am Fern-Rechner ist kuenftig `ks-bau` die Vorgabe; ohne
+    ausdrueckliche Weitergabe legte `auf --rechner` dort bei `KS_TICKET_WEG=alt` ein ks-bau-Ticket an (und `ende` laese
+    den falschen Weg). Gefangen: der Fern-Befehl traegt den geprueften Wert nicht."""
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")
+    monkeypatch.setattr(ot, "eltern_selektor", lambda *a, **k: (_ for _ in ()).throw(ot.Abbruch("kein Eltern-Beleg")))
+    monkeypatch.setattr(ot, "agenten_aus", lambda *a, **k: None)
+    zuweisung = "$env:KS_TICKET_WEG = 'alt'; "
+
+    starten = _FernNaht()
+    args = ot.argparse.Namespace(rechner="razer", nr="9506", rolle=None)
+    with pytest.raises(_Ende):
+        ot.fern_starten(starten, args, "sess-x", "ticket", klon="C:/fern/klon")
+    assert len(starten.befehle) == 1 and zuweisung in starten.befehle[0]
+    assert starten.befehle[0].index(zuweisung) < starten.befehle[0].index("python scripts/orca_ticket.py")
+
+    beenden = _FernNaht()
+    args = ot.argparse.Namespace(rechner="razer", ticket="9506", hans_wort="schliessen", pruefen=False)
+    monkeypatch.setattr(ot, "klon_pfad", lambda naht, umgebung: "C:/fern/klon")
+    with pytest.raises(_Ende):
+        ot.fern_beenden(beenden, args)
+    assert len(beenden.befehle) == 1 and zuweisung in beenden.befehle[0]
+    assert beenden.befehle[0].index(zuweisung) < beenden.befehle[0].index("python -c")
+
+    # Die Sperre bei `ks-bau` bleibt unveraendert (Pruefung davor, nie ein Fern-Befehl)
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    gesperrt = _FernNaht()
+    with pytest.raises(ot.Abbruch, match="P-B′3b"):
+        ot.fern_beenden(gesperrt, args)
+    assert gesperrt.befehle == []
 
 
 def _liest_umgebung(pfad):
@@ -152,7 +233,7 @@ def test_a2_workflow_form():
     # Wirkung steht im Code, nicht im Kopf-Kommentar (der nennt die verbotenen Namen, um sie zu verbieten).
     code = "\n".join(z for z in text.splitlines() if not z.lstrip().startswith("#"))
     assert code.count("runs-on: ubuntu-latest") == 2
-    for verboten in ("self-hosted", "vars.KS_RUNNER", "timeout-minutes", "secrets."):
+    for verboten in (lm.SH_MUSTER, "vars.KS_RUNNER", "timeout-minutes", "secrets."):
         assert verboten not in code, verboten
     assert "strace -f -y -e trace=%file" in code
     daten = yaml.safe_load(text)
@@ -167,6 +248,85 @@ def test_a2_workflow_form():
         assert re.search(r"pip\"?\s+install[^\n]*semgrep==%s\b" % re.escape(a2.SEMGREP_VERSION), schritte)
         assert schritte.index("semgrep --version") < schritte.index("strace -f -y")
     assert "Quelle" in text.split("\njobs:")[0] and a2.SEMGREP_VERSION in text.split("\njobs:")[0]
+
+
+def _schritt(daten, job, teil):
+    treffer = [s for s in daten["jobs"][job]["steps"] if teil in s.get("name", "")]
+    assert len(treffer) == 1, (job, teil, [s.get("name") for s in daten["jobs"][job]["steps"]])
+    return treffer[0]
+
+
+def test_a2_workflow_auswertung_verschluckt_keinen_exit(tmp_path):
+    """T7-22 (R2-Fund 1, Plan B′7.4): „bei Exit 2 (Protokoll leer, `ptrace` verweigert, gekuerzter Pfad) gilt A2 als
+    'nicht messbar', nie als gruen“. Gefangen: ein Fehlercode vor `| tee` geht unter der Standard-Shell verloren, und
+    ein roter Messlauf-Schritt liess Auswertung und Positiv-Kontrolle ausfallen."""
+    daten = yaml.safe_load(_workflow_text())
+    assert daten["defaults"]["run"]["shell"] == "bash"          # Workflow-Ebene: `bash -eo pipefail`
+    for name, job in daten["jobs"].items():
+        assert "defaults" not in job, name                      # kein Job uebersteuert die Shell
+        for schritt in job["steps"]:
+            assert "shell" not in schritt, (name, schritt.get("name"))
+    for job, teile in (("mess", ("Auswertung",)), ("koeder", ("Auswertung", "Positiv-Kontrolle"))):
+        for teil in teile:
+            assert _schritt(daten, job, teil)["if"] == "${{ !cancelled() }}", (job, teil)
+    # Nachgestellt: die Pipe-Schritte unter `bash -eo pipefail` (so ruft GitHub `shell: bash` auf), mit einem
+    # scheiternden Auswerter (`false` statt Python): der Schritt endet rot; ohne pipefail endete er gruen.
+    bash = shutil.which("bash")
+    assert bash, "Begruendung: ohne bash laesst sich das Pipe-Verhalten nicht nachstellen"
+    pipe_zeilen = [(s["name"], z) for j in daten["jobs"].values() for s in j["steps"]
+                   for z in s.get("run", "").splitlines() if "| tee" in z]
+    assert len(pipe_zeilen) == 3                                 # Mess-Auswertung, Koeder-Auswertung, Positiv-Kontrolle
+    env = dict(os.environ, RUNNER_TEMP=tmp_path.as_posix(), GITHUB_WORKSPACE=tmp_path.as_posix(),
+               KOEDER="/ks-koeder-werkstatt-x", KS_PY="false")
+    for name, zeile in pipe_zeilen:
+        text = zeile.replace("python3 ", "false ")
+        gut = subprocess.run([bash, "-eo", "pipefail", "-c", text], env=env, capture_output=True)
+        assert gut.returncode != 0, name
+        schlecht = subprocess.run([bash, "-c", text], env=env, capture_output=True)
+        assert schlecht.returncode == 0, name                   # Gegenprobe: ohne pipefail ginge der Fehlercode verloren
+
+
+def test_a2_workflow_installiert_test_pakete_und_legt_papiere_im_papier_ort_ab(tmp_path):
+    """T7-23 (R2-Funde 3 und 4, Plan E7-6: „`python scripts/papier_check.py` gegen den Beispiel-Ordner“). Gefangen: der
+    Mess-Job startet pytest ohne Test-Pakete, und die Probe-Papiere lagen nicht am Papier-Ort, sodass `papier_check.py`
+    0 Papiere pruefte und trotzdem bestand."""
+    daten = yaml.safe_load(_workflow_text())
+    mess = [s for s in daten["jobs"]["mess"]["steps"]]
+    namen = [s.get("name", "") for s in mess]
+    pakete = next(s for s in mess if "Test-Pakete" in s.get("name", ""))["run"]
+    assert "requirements-ci-hosted.txt" in pakete and "pywin32|windows-curses" in pakete
+    assert "pip" in pakete and "-r " in pakete
+    semgrep = next(s for s in mess if "semgrep" in s.get("name", ""))["run"]
+    assert 'semgrep-venv' in semgrep and 'ks-venv' not in semgrep   # semgrep verdraengt keine Paketstaende
+    assert 'ks-venv' in pakete and 'semgrep' not in pakete
+    lauf = next(i for i, s in enumerate(mess) if "Messlauf" in s.get("name", ""))
+    assert namen.index(next(n for n in namen if "Test-Pakete" in n)) < lauf
+    bilden = next(i for i, s in enumerate(mess) if "Probe-Papieren" in s.get("name", ""))
+    assert bilden < lauf and " beispiel " in mess[bilden]["run"]          # der Unterbefehl legt sie am Papier-Ort ab
+    assert "$KS_PY" in mess[lauf]["run"]                                   # der Lauf nimmt den Interpreter mit den Paketen
+    assert not [s for s in daten["jobs"]["koeder"]["steps"] if "Test-Pakete" in s.get("name", "")]
+    # Der Unterbefehl legt die Papiere dort ab, wo `papier_check.py` aktive Papiere sucht
+    quelle = ROOT / "tests" / "fixtures" / "bauplaene_testdaten"
+    assert list(quelle.glob("*.md"))
+    beispiel = tmp_path / "beispiel"
+    assert a2.main(["beispiel", "--quelle", str(quelle), "--ziel", str(beispiel)]) == 0
+    ort = beispiel / Path(wurzeln.REL_VORHABEN)
+    assert sorted(p.name for p in ort.glob("*.md")) == sorted(p.name for p in quelle.glob("*.md"))
+    assert a2.papiere_zaehlen(str(beispiel)) == len(list(quelle.glob("*.md")))
+    pruefer = subprocess.run([sys.executable, str(ROOT / "scripts" / "papier_check.py")],
+                             env=dict(os.environ, KS_PAPIER_ROOT=str(beispiel), PYTHONUTF8="1", PYTHONIOENCODING="utf-8"),
+                             capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT))
+    assert pruefer.returncode == 0, pruefer.stdout + pruefer.stderr
+    assert re.search(r"\b%d aktive Docs\b" % a2.papiere_zaehlen(str(beispiel)), pruefer.stdout), pruefer.stdout
+    # 0 Papiere sind nie „bestanden“: Unterbefehl und Messlauf enden mit Exit 2, ohne eine Probe zu starten
+    leer = tmp_path / "leer"
+    leer.mkdir()
+    assert a2.main(["beispiel", "--quelle", str(leer), "--ziel", str(tmp_path / "ohne")]) == 2
+
+    def nie(probe, env):
+        raise AssertionError("keine Probe ohne Probe-Papiere: %r" % (probe["name"],))
+    assert a2.lauf("mess", str(tmp_path / "klon"), beispiel=str(tmp_path / "ohne"), runner=nie, settings=SETTINGS,
+                   semgrep_pruefer=lambda: None, ergebnis=tmp_path / "e.json") == 2
 
 
 def test_messlauf_koeder_setzt_beide_einstellungen(tmp_path):
@@ -238,9 +398,7 @@ def test_messlauf_ruft_jeden_konfigurierten_hook_mit_argumenten_und_ereignis_jso
     assert all(env["CLAUDE_PROJECT_DIR"] == klon and str(ROOT) not in env["CLAUDE_PROJECT_DIR"]
                for _p, env in gestartet)
     assert all(p["cwd"] == klon for p, _e in gestartet)
-    # ein Hook mit Exit != 0 ist ein Befund, aber nie ein Grund, ihn wegzulassen; eine rote Messlatte macht den Lauf rot
-    assert a2.lauf("koeder", klon, koeder=a2.koeder_pfad("abcd1234"), settings=SETTINGS, semgrep_pruefer=lambda: None,
-                   runner=lambda p, e: 2 if p["art"] == "hook" else 0) == 0
+    # eine rote Messlatte macht den Lauf rot (Hook-Exit != 0: test_messlauf_hook_fehler_ist_nie_gruen)
     assert a2.lauf("koeder", klon, koeder=a2.koeder_pfad("abcd1234"), settings=SETTINGS, semgrep_pruefer=lambda: None,
                    runner=lambda p, e: 1 if p["art"] == "messlatte" else 0) == 1
     # eine Ereignisart ohne Beispiel-Eingabe ist ein lauter Fehler, nie ein Weglassen
@@ -249,6 +407,44 @@ def test_messlauf_ruft_jeden_konfigurierten_hook_mit_argumenten_und_ereignis_jso
                      encoding="utf-8")
     with pytest.raises(ValueError, match="PostToolUse"):
         a2.hook_aufrufe(fremd)
+
+
+def test_messlauf_hook_fehler_ist_nie_gruen(tmp_path):
+    """T7-24 (R2-Fund 2, Plan E7-6): „Exit != 0 eines Hook-Skripts ist kein Treffer, aber ein Befund, nie gruen durch
+    Weglassen“ (Abnahme B′7.4: „`messen` ohne roten Befund“).
+
+    Begruendungszeile V7: der bisherige Test T7-15 verlangte bei Hook-Exit 2 Gesamt-Exit 0; das verschluckte den Befund
+    und widerspricht dem Plan-Satz. Er verlangt jetzt Exit 1 (Hook Exit != 0) bzw. 2 (Hook lief nicht: 126/127, negativ,
+    nicht startbar); die Pruefung wird strenger, nicht schwaecher. Gefangen: ein Hook mit Exit != 0 liess den Lauf gruen."""
+    klon = str(tmp_path / "klon")
+    koeder = a2.koeder_pfad("abcd1234")
+
+    def lauf(rc_hook, ziel="hook-02", ergebnis=None):
+        gestartet = []
+
+        def runner(probe, env):
+            gestartet.append(probe["name"])
+            if probe["name"] == ziel:
+                if isinstance(rc_hook, BaseException):
+                    raise rc_hook
+                return rc_hook
+            return 0
+        pfad = tmp_path / ("e%s.json" % len(list(tmp_path.glob("e*.json"))))
+        code = a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
+                       runner=runner, ergebnis=pfad)
+        return code, gestartet, json.loads(pfad.read_text(encoding="utf-8"))
+    alle = [p["name"] for p in a2.proben("koeder", klon, koeder=koeder, settings=SETTINGS)]
+    ziel = next(n for n in alle if n.startswith("hook-02-"))
+    for rc_hook, erwartet in ((0, 0), (1, 1), (2, 1), (3, 1), (126, 2), (127, 2), (-9, 2), (OSError("kein bash"), 2)):
+        code, gestartet, daten = lauf(rc_hook, ziel=ziel)
+        assert code == erwartet, (rc_hook, code)
+        assert gestartet == alle, rc_hook                       # alle Proben laufen zu Ende, auch nach dem Hook
+        assert daten["exit"] == erwartet and len(daten["proben"]) == len(alle), rc_hook
+    # Rangfolge: nicht gelaufen (2) geht vor Befund (1) geht vor gruen (0), auch ueber mehrere Proben
+    code, _g, daten = lauf(1, ziel=alle[0])                     # rote Messlatte
+    assert code == 1
+    assert a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
+                   runner=lambda p, e: 127 if p["name"] == ziel else 2 if p["art"] == "hook" else 0) == 2
 
 
 def test_messlauf_bricht_ohne_semgrep_laut_ab(tmp_path, monkeypatch, capsys):
@@ -428,7 +624,7 @@ def test_messlauf_temp_liegt_unter_erlaubtem_praefix(tmp_path, monkeypatch):
     zeile = ['1 openat(AT_FDCWD</>, "%s/x.md", O_RDONLY) = 3</>' % als_linux(baum.as_posix())]
     erg = aw.auswerten(zeile, erlaubt, aw.STANDARD_MUSTER, koeder)
     assert erg["treffer"] == [] and erg["exit_code"] == 0
-    ohne = aw.auswerten(['1 openat(AT_FDCWD</>, "/tmp/ks_docpaths_x/docs/vorhaben/x.md", O_RDONLY) = 3</>'],
+    ohne = aw.auswerten(['1 openat(AT_FDCWD</>, "/tmp/ks_docpaths_x/%s/x.md", O_RDONLY) = 3</>' % wurzeln.REL_VORHABEN],
                         erlaubt, aw.STANDARD_MUSTER, koeder)
     assert len(ohne["treffer"]) == 1 and ohne["exit_code"] == 1
     # keine harten /tmp-Pfade mit Muster-Namen in der festen Auswahl

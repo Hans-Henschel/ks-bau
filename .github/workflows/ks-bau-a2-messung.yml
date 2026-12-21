@@ -19,9 +19,18 @@
 #   2026-12-17, abgerufen 2026-12-21; aus dem Vergleich mit einer lokalen Messlatte NICHT belegt (lokal ist kein semgrep
 #   installiert) | ob diese Version dieselben Befunde meldet wie eine lokale, ist ungemessen (Messweg: erster Lauf B′7.4);
 #   eine andere Version bricht den Lauf ab (scripts/ks_bau_a2_lauf.py `semgrep_pruefen`).
-# - System-Python von ubuntu-latest in einem venv (kein setup-python mit fester Version) | ks-bau-pruefung.yml, Kopf:
+# - System-Python von ubuntu-latest in venvs (kein setup-python mit fester Version) | ks-bau-pruefung.yml, Kopf:
 #   „Python 3.12.10 fehlt fuer ubuntu-latest (Ubuntu 26.04)“ (Lauf 48664219011) | die Python-Version des Messlaufs
 #   ist die des Rechners; ob die Hook-Skripte darauf sauber enden, ist ungemessen (erster Lauf).
+# - defaults.run.shell: bash (Workflow-Ebene) | GitHub-Dokumentation „Workflow syntax“, defaults.run.shell: `bash` laeuft
+#   als `bash --noprofile --norc -eo pipefail {0}` | ein Fehlercode vor einer Pipe (`| tee`) geht nicht verloren.
+# - Auswertung und Positiv-Kontrolle mit `if: ${{ !cancelled() }}` | Plan B′7.4 („Exit 2 = nicht messbar“) | sie laufen auch
+#   nach rotem Messlauf-Schritt und halten ihr Urteil fest; der Job bleibt rot, weil der rote Schritt rot bleibt.
+# - Test-Pakete: requirements-ci-hosted.txt ohne die zwei Windows-Pakete, torch zuerst aus dem CPU-Index | Muster
+#   ks-bau-pruefung.yml, Schritt „Umgebung Linux“ | nur im Mess-Job (Tests und Papier-Pruefer laufen nur dort). Der
+#   Koeder-Job braucht keine: die Hook-Kette (21 Dateien) importiert auf Modul-Ebene nur Standardbibliothek und
+#   scripts/ (statisch gemessen 2026-12-21); ein spaeter Import-Fehler waere ein Hook-Exit != 0 und damit ein Befund.
+# - semgrep in eigenem venv, nur das Programm verlinkt | semgrep darf die Paketstaende des Test-venvs nicht verdraengen.
 name: ks-bau-a2-messung
 
 on:
@@ -31,6 +40,10 @@ on:
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   mess:
@@ -50,20 +63,32 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y strace
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install semgrep==1.190.0
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-      - name: Beispiel-Ordner mit Probe-Papieren bilden
+          python3 -m venv "$RUNNER_TEMP/semgrep-venv"
+          "$RUNNER_TEMP/semgrep-venv/bin/pip" install semgrep==1.190.0
+          mkdir -p "$RUNNER_TEMP/semgrep-bin"
+          ln -s "$RUNNER_TEMP/semgrep-venv/bin/semgrep" "$RUNNER_TEMP/semgrep-bin/semgrep"
+          echo "$RUNNER_TEMP/semgrep-bin" >> "$GITHUB_PATH"
+      - name: Test-Pakete installieren (eigenes venv, ohne Windows-Pakete)
         run: |
-          cp -r klon/tests/fixtures/bauplaene_testdaten "$RUNNER_TEMP/beispiel"
-          echo "KOEDER=$(python klon/scripts/ks_bau_a2_lauf.py koeder)" >> "$GITHUB_ENV"
+          python3 -m venv "$RUNNER_TEMP/ks-venv"
+          grep -v -E '^(pywin32|windows-curses)==' klon/requirements-ci-hosted.txt > "$RUNNER_TEMP/req-linux.txt"
+          torch_pin=$(grep -E '^torch==' "$RUNNER_TEMP/req-linux.txt")
+          "$RUNNER_TEMP/ks-venv/bin/python" -m pip install --no-cache-dir "$torch_pin" --index-url https://download.pytorch.org/whl/cpu
+          "$RUNNER_TEMP/ks-venv/bin/python" -m pip install --no-cache-dir -r "$RUNNER_TEMP/req-linux.txt"
+          echo "KS_PY=$RUNNER_TEMP/ks-venv/bin/python" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/ks-venv/bin" >> "$GITHUB_PATH"
+      - name: Beispiel-Ordner mit Probe-Papieren bilden (aktive Papiere am Papier-Ort)
+        run: |
+          "$KS_PY" klon/scripts/ks_bau_a2_lauf.py beispiel --quelle klon/tests/fixtures/bauplaene_testdaten --ziel "$RUNNER_TEMP/beispiel"
+          echo "KOEDER=$("$KS_PY" klon/scripts/ks_bau_a2_lauf.py koeder)" >> "$GITHUB_ENV"
       - name: Messlauf unter strace (Mess-Job)
         run: |
           semgrep --version
-          strace -f -y -e trace=%file -o "$RUNNER_TEMP/mess.strace" -- python klon/scripts/ks_bau_a2_lauf.py lauf --job mess --klon "$GITHUB_WORKSPACE/klon" --beispiel "$RUNNER_TEMP/beispiel" --ergebnis "$RUNNER_TEMP/mess-ergebnis.json"
+          strace -f -y -e trace=%file -o "$RUNNER_TEMP/mess.strace" -- "$KS_PY" klon/scripts/ks_bau_a2_lauf.py lauf --job mess --klon "$GITHUB_WORKSPACE/klon" --beispiel "$RUNNER_TEMP/beispiel" --ergebnis "$RUNNER_TEMP/mess-ergebnis.json"
       - name: Auswertung
+        if: ${{ !cancelled() }}
         run: |
-          python klon/scripts/ks_bau_strace_auswertung.py --protokoll "$RUNNER_TEMP/mess.strace" --erlaubt "$GITHUB_WORKSPACE/klon" --erlaubt "$RUNNER_TEMP/beispiel" --koeder "$KOEDER" | tee "$RUNNER_TEMP/mess-auswertung.txt"
+          "$KS_PY" klon/scripts/ks_bau_strace_auswertung.py --protokoll "$RUNNER_TEMP/mess.strace" --erlaubt "$GITHUB_WORKSPACE/klon" --erlaubt "$RUNNER_TEMP/beispiel" --koeder "$KOEDER" | tee "$RUNNER_TEMP/mess-auswertung.txt"
       - name: Protokoll und Ergebnis ablegen (Pfade, keine Inhalte)
         if: always()
         uses: actions/upload-artifact@v4
@@ -92,23 +117,27 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y strace
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install semgrep==1.190.0
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/semgrep-venv"
+          "$RUNNER_TEMP/semgrep-venv/bin/pip" install semgrep==1.190.0
+          mkdir -p "$RUNNER_TEMP/semgrep-bin"
+          ln -s "$RUNNER_TEMP/semgrep-venv/bin/semgrep" "$RUNNER_TEMP/semgrep-bin/semgrep"
+          echo "$RUNNER_TEMP/semgrep-bin" >> "$GITHUB_PATH"
       - name: Koeder-Pfad bilden
         run: |
-          echo "KOEDER=$(python klon/scripts/ks_bau_a2_lauf.py koeder)" >> "$GITHUB_ENV"
+          echo "KOEDER=$(python3 klon/scripts/ks_bau_a2_lauf.py koeder)" >> "$GITHUB_ENV"
       - name: Messlauf unter strace (Koeder-Job)
         run: |
           semgrep --version
-          strace -f -y -e trace=%file -o "$RUNNER_TEMP/koeder.strace" -- python klon/scripts/ks_bau_a2_lauf.py lauf --job koeder --klon "$GITHUB_WORKSPACE/klon" --koeder "$KOEDER" --ergebnis "$RUNNER_TEMP/koeder-ergebnis.json"
+          strace -f -y -e trace=%file -o "$RUNNER_TEMP/koeder.strace" -- python3 klon/scripts/ks_bau_a2_lauf.py lauf --job koeder --klon "$GITHUB_WORKSPACE/klon" --koeder "$KOEDER" --ergebnis "$RUNNER_TEMP/koeder-ergebnis.json"
       - name: Auswertung
+        if: ${{ !cancelled() }}
         run: |
-          python klon/scripts/ks_bau_strace_auswertung.py --protokoll "$RUNNER_TEMP/koeder.strace" --erlaubt "$GITHUB_WORKSPACE/klon" --koeder "$KOEDER" | tee "$RUNNER_TEMP/koeder-auswertung.txt"
+          python3 klon/scripts/ks_bau_strace_auswertung.py --protokoll "$RUNNER_TEMP/koeder.strace" --erlaubt "$GITHUB_WORKSPACE/klon" --koeder "$KOEDER" | tee "$RUNNER_TEMP/koeder-auswertung.txt"
       - name: Positiv-Kontrolle (ein Zugriff auf den Koeder-Pfad muss Treffer 1 ergeben)
+        if: ${{ !cancelled() }}
         run: |
-          strace -f -y -e trace=%file -o "$RUNNER_TEMP/kontrolle.strace" -- python klon/scripts/ks_bau_a2_lauf.py zugriff --pfad "$KOEDER/positivkontrolle"
-          python klon/scripts/ks_bau_a2_lauf.py kontrolle --protokoll "$RUNNER_TEMP/kontrolle.strace" --koeder "$KOEDER" --erlaubt "$GITHUB_WORKSPACE/klon" | tee "$RUNNER_TEMP/kontrolle-auswertung.txt"
+          strace -f -y -e trace=%file -o "$RUNNER_TEMP/kontrolle.strace" -- python3 klon/scripts/ks_bau_a2_lauf.py zugriff --pfad "$KOEDER/positivkontrolle"
+          python3 klon/scripts/ks_bau_a2_lauf.py kontrolle --protokoll "$RUNNER_TEMP/kontrolle.strace" --koeder "$KOEDER" --erlaubt "$GITHUB_WORKSPACE/klon" | tee "$RUNNER_TEMP/kontrolle-auswertung.txt"
       - name: Protokoll und Ergebnis ablegen (Pfade, keine Inhalte)
         if: always()
         uses: actions/upload-artifact@v4

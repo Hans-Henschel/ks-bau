@@ -762,7 +762,7 @@ def test_gl39_n6_21_echtes_git_wegwerf_repo(tmp_path, monkeypatch, capsys, relat
     # V7 (B′7.3 (c)): kein Fake dieser Datei -> Alt-Weg ausdruecklich; die Vorgabe ist jetzt `ks-bau` (`worktrees()`
     # sucht sonst den ks-bau-Klon, der in diesem Wegwerf-Repo fehlt).
     monkeypatch.setenv("KS_TICKET_WEG", "alt")
-    assert shutil.which("git"),"Begruendung: ohne `git` im PATH laesst sich Fall 21 (echter Git-Test) nicht belegen"
+    assert shutil.which("git"), "Begruendung: ohne `git` im PATH laesst sich Fall 21 (echter Git-Test) nicht belegen"
     haupt, wt = tmp_path / "haupt", tmp_path / "wt" / "9001"
 
     def g(cwd, *args, check=True):

@@ -4478,6 +4478,18 @@ def fern_sperre():
         raise Abbruch(FERN_SPERRE_TEXT)
 
 
+def fern_weg_zuweisung():
+    """PowerShell-Zuweisung des geprueften Wertes von `KS_TICKET_WEG` fuer den Fern-Rechner (R2-Fund: dort ist kuenftig
+    `ks-bau` die Vorgabe; ohne ausdrueckliche Weitergabe laeuft ein Fern-Ticket bei `alt` am Fern-Rechner als `ks-bau`).
+    Der Wert kommt nur aus `ticket_weg()`, dem einzigen Leser der Umgebung (Test T7-5)."""
+    from ticket_sitzung import ticket_weg
+    try:
+        weg = ticket_weg()
+    except SystemExit as exc:
+        raise Abbruch(str(exc.code)) from exc
+    return "$env:KS_TICKET_WEG = '" + weg + "'; "
+
+
 def fern_beenden(naht, args, handgriffe=None):
     """Expliziter Fernweg; Terminal-Schema und Lebenszeichen wie bei fern_starten.
 
@@ -4575,7 +4587,8 @@ finally:
 
         befehl = ("& { $ksExit = 1; try { "
                   f"Set-Location -LiteralPath {ps(klon)} -ErrorAction Stop; "
-                  f"python -c {ps(python)}; $ksExit = $LASTEXITCODE "
+                  + fern_weg_zuweisung()
+                  + f"python -c {ps(python)}; $ksExit = $LASTEXITCODE "
                   "} catch { Write-Output $_; $ksExit = 1 } "
                   'finally { Write-Output ("KS_ENDE_EXIT " + $ksExit) } }')
         antwort = naht.orca("terminal", "create", "--environment", umgebung,
@@ -4937,7 +4950,8 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
         argumente += ["--starter-ticket", str(starter_ticket)]
     befehl = ("& { $ksExit = 1; try { "
               f"Set-Location -LiteralPath {ps(klon)} -ErrorAction Stop; "
-              "python scripts/orca_ticket.py " + " ".join(ps(a) for a in argumente)
+              + fern_weg_zuweisung()
+              + "python scripts/orca_ticket.py " + " ".join(ps(a) for a in argumente)
               + "; $ksExit = $LASTEXITCODE } catch { Write-Output $_; $ksExit = 1 } "
               'finally { Write-Output ("KS_AUF_ENDE " + $ksExit) } }')
     handle = None
