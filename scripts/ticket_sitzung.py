@@ -154,8 +154,9 @@ MARKE_PROJEKT = "projekt:"         # Marke am Ticket: projekt:<name>; <name> wir
 PAPIER_PROJEKT = wurzeln.PAPIER_ORDNERNAME
 # Werkzeug und Werkstueck sind bei `ks-bau`-Tickets derselbe Ordner (Plan Festlegung c, Quelle der Marke: Hauptplan B'6).
 WERKZEUG_PROJEKT = "ks-bau"
-# Plan B'2 E1: Vorgabe erst in B'7 umlegen; leerer externer Schalter nutzt diese Vorgabe.
-TICKET_WEG_VORGABE = "alt"
+# Plan B'2 E1, B'7.3 (a): Vorgabe ist `ks-bau` (Ticket-Ordner aus dem ks-bau-Klon plus Papier-Ordner); leerer oder
+# fehlender Schalter KS_TICKET_WEG nutzt diese Vorgabe, `alt` bleibt ausdruecklich waehlbar (Rueckweg je Aufruf).
+TICKET_WEG_VORGABE = "ks-bau"
 ROLLE_PAPIER = "papier"
 ROLLE_WERKSTUECK = "werkstueck"
 ZWEIG_PRAEFIX = "ticket/"         # Zweige der Ticket-Sitzung: ticket/<nr>-<kurz> (auch von der Abschluss-Sperre L1 genutzt)
@@ -208,7 +209,8 @@ def _ablage():
 
 
 def ticket_weg():
-    """Externer Schalter (Plan B'2 E1): unbekannt ist ein Fehler, nie ein Ersatzweg."""
+    """Externer Schalter (Plan B'2 E1): ohne Wert oder bei leerem Wert gilt TICKET_WEG_VORGABE (`ks-bau`);
+    unbekannt ist ein Fehler, nie ein Ersatzweg. Einziger Leser von KS_TICKET_WEG."""
     wert = os.environ.get("KS_TICKET_WEG") or TICKET_WEG_VORGABE
     if wert not in ("alt", "ks-bau"):
         sys.exit("ABBRUCH: KS_TICKET_WEG=%r; erlaubt sind alt und ks-bau." % wert)
@@ -446,9 +448,11 @@ def _laeuft_marke(nr, setzen):
 
 def _wartet_abgleich():
     """Marke wartet-auf-hans aus der juengsten Zeile "Wartet auf Hans" nachziehen (#1083, scripts/wartet_marke.py).
-    Ein Fehler (gh, JSON, Netz, Obergrenze) wird laut als WARNUNG gemeldet, bricht aber nie ab."""
+    Ein Fehler (gh, JSON, Netz, Obergrenze) wird laut als WARNUNG gemeldet, bricht aber nie ab.
+    B'7.3 (e): die Ticket-Abfrage traegt ausdruecklich TICKET_REPO (aus einem ks-bau-Ordner loest der Platzhalter
+    `{owner}/{repo}` sonst am cwd auf und liest still das leere ks-bau)."""
     try:
-        erg = wartet_marke.abgleichen(_gh)
+        erg = wartet_marke.abgleichen(_gh, repo=TICKET_REPO)
     except (SystemExit, OSError, ValueError) as exc:
         ursache = exc.code if isinstance(exc, SystemExit) else str(exc)
         print("WARNUNG: Wartet-Marken-Abgleich nicht gelaufen: %s - die Arbeit ist davon unberuehrt." % ursache,
@@ -470,7 +474,7 @@ def _zu_hans_abgleich():
         return                                       # Testlauf: kein gh-Aufruf (tests/conftest.py setzt die Sperre)
     try:
         protokoll = str(Path(wurzeln.hauptordner_ort()) / zu_hans.PROTOKOLL_NAME)
-        zeilen = zu_hans.taeglich(protokoll)
+        zeilen = zu_hans.taeglich(protokoll, repo=TICKET_REPO)     # B'7.3 (e): Zaehlung am Ticket-Repo, nie am cwd
     except (Exception, SystemExit) as exc:          # Systemgrenze (gh, JSON, Datei): nie die Arbeit abbrechen
         print("WARNUNG: Zu-Hans-Lauf nicht gelaufen: %s: %s - die Arbeit ist davon unberuehrt."
               % (type(exc).__name__, exc.code if isinstance(exc, SystemExit) else exc), file=sys.stderr)

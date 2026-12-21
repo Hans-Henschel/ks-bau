@@ -1,0 +1,200 @@
+# ks-bau: A2-Messlauf (W-KSBAU-6 B′7.3/B′7.4, Plan E7-5/E7-6, Ticket #5032). Haus-eigen (ks-bau-haus-eigen.txt nennt
+# `.github/workflows/`); das Messlauf-Skript scripts/ks_bau_a2_lauf.py ist Produkt und steht in beiden Repos.
+# Messung der Abnahme A2: ein Lauf des Werkzeugs aus einem frischen Klon darf keinen Pfad der Werkstatt anfassen.
+# Ablauf je Job: frischer Klon von ks-bau main -> strace/semgrep installieren -> feste Menge unter `strace -f -y -e
+# trace=%file` -> Auswerte-Baustein scripts/ks_bau_strace_auswertung.py. Erwartet: `Treffer: 0; nicht auswertbar: 0;
+# Exit: 0` je Job und `Treffer: 1; Exit: 1` bei der Positiv-Kontrolle. Exit 2 (Protokoll leer, ptrace verweigert,
+# gekuerzter Pfad) = „nicht messbar“, nie gruen.
+#
+# Wert | Quelle | Folge:
+# - runs-on: ubuntu-latest fest, nicht vars.KS_RUNNER | A2-Wortlaut verlangt einen GitHub-Rechner, die Mini-Runner
+#   sind Windows (Plan E7-5) | auf einem Mini-Runner laeuft kein strace.
+# - Ausloeser workflow_dispatch und Push auf a2messung/** | Muster ks-bau-exportprobe.yml (Plan E7-5) | kein Lauf
+#   ohne Handgriff oder eigenen Zweig.
+# - permissions: contents: read, kein Secret | Plan E7-5 | das Artefakt traegt nur Protokoll und Ergebnis (Pfade).
+# - keine eigene timeout-minutes | Plan E7-5: es gilt die GitHub-Vorgabe von 360 Minuten je Job (GitHub-Dokumentation
+#   „Workflow syntax“, jobs.<job_id>.timeout-minutes, „Default: 360“, abgerufen 2026-12-18) | ein haengender Lauf endet am
+#   GitHub-Limit, nicht an einer Stoppuhr (Regel „Lebenszeichen vor Stoppuhr“, kein belegter Schaden).
+# - semgrep==1.190.0 | PyPI https://pypi.org/pypi/semgrep/json, `info.version` (neueste Version), hochgeladen
+#   2026-12-17, abgerufen 2026-12-21; aus dem Vergleich mit einer lokalen Messlatte NICHT belegt (lokal ist kein semgrep
+#   installiert) | ob diese Version dieselben Befunde meldet wie eine lokale, ist ungemessen (Messweg: erster Lauf B′7.4);
+#   eine andere Version bricht den Lauf ab (scripts/ks_bau_a2_lauf.py `semgrep_pruefen`).
+# - System-Python von ubuntu-latest in venvs (kein setup-python mit fester Version) | ks-bau-pruefung.yml, Kopf:
+#   „Python 3.12.10 fehlt fuer ubuntu-latest (Ubuntu 26.04)“ (Lauf 48664219011) | die Python-Version des Messlaufs
+#   ist die des Rechners; ob die Hook-Skripte darauf sauber enden, ist ungemessen (erster Lauf).
+# - defaults.run.shell: bash (Workflow-Ebene) | GitHub-Dokumentation „Workflow syntax“, defaults.run.shell: `bash` laeuft
+#   als `bash --noprofile --norc -eo pipefail {0}` | ein Fehlercode vor einer Pipe (`| tee`) geht nicht verloren.
+# - Auswertung und Positiv-Kontrolle mit `if: ${{ !cancelled() }}` | Plan B′7.4 („Exit 2 = nicht messbar“) | sie laufen auch
+#   nach rotem Messlauf-Schritt und halten ihr Urteil fest; der Job bleibt rot, weil der rote Schritt rot bleibt.
+# - Test-Pakete: requirements-ci-hosted.txt ohne die zwei Windows-Pakete, torch zuerst aus dem CPU-Index | Muster
+#   ks-bau-pruefung.yml, Schritt „Umgebung Linux“ | nur im Mess-Job (Tests und Papier-Pruefer laufen nur dort). Der
+#   Koeder-Job braucht keine: die Hook-Kette (21 Dateien) importiert auf Modul-Ebene nur Standardbibliothek und
+#   scripts/ (statisch gemessen 2026-12-21); ein spaeter Import-Fehler waere ein Hook-Exit != 0 und damit ein Befund.
+# - semgrep in eigenem venv, nur die zwei Programme verlinkt (semgrep und pysemgrep) | semgrep darf die Paketstaende des
+#   Test-venvs nicht verdraengen; `semgrep scan` startet das Schwesterprogramm `pysemgrep` ueber PATH (R4-Fund) | beide
+#   stehen in beiden Jobs in `semgrep-bin`; vor dem Lauf bricht der Schritt laut ab, wenn eines nicht auf PATH steht
+#   (die Messlatte bricht zusaetzlich selbst ab, `semgrep_pruefen`). UNGEMESSEN: der echte Scan auf dem GitHub-Rechner.
+# - Auswertung mit ausdruecklichem --erlaubt je im Job angelegtem Werkzeug-venv ($RUNNER_TEMP/ks-venv, semgrep-venv,
+#   semgrep-bin; je genau dieser Ordner, nie $RUNNER_TEMP) | Pakete in ihnen tragen Teilwoerter der Muster im Dateinamen
+#   (z. B. `langsmith` -> `_runtime`), die der Auswerter als Treffer zaehlt; die Muster und der Auswerter bleiben
+#   unveraendert (das Nullkriterium wird nicht abgeschwaecht) | der Koeder steht nie in --erlaubt.
+# - Hook-Exit: jeder Hook-Aufruf hat einen erwarteten Exit (Vorgabe 0; popup_block.sh 2, es lehnt AskUserQuestion ab),
+#   verglichen wird exakt | ein Traceback oder eine Durchlass-Meldung der Huellen gilt als „nicht gelaufen“ (Exit 2).
+#   einordnung_waechter.sh und ruhig_marke.sh verwerfen stderr ihres Python-Kerns selbst; fuer solche Huellen (aus
+#   dem Huellen-Text ermittelt) startet die feste Menge den Python-Kern zusaetzlich direkt mit derselben Eingabe
+#   (Probe `kern-NN-...`), sein Exit und Traceback zaehlen. Huellen mit stummem Durchlass (fehlendes Skript/Python)
+#   melden nichts; dafuer der Schritt „Nachweis“ (`ks_bau_a2_lauf.py nachweis`, nach dem Messlauf, `!cancelled()`): je
+#   konfiguriertem Hook-Aufruf ein gelungener `execve` seines Python-Kerns im strace-Protokoll, sonst Exit 2. GRENZE: der
+#   Nachweis belegt den Start des Kerns, nicht sein Ende (scripts/ks_bau_a2_lauf.py, Kopf).
+# - Koeder-Job mit kleinem eigenem venv ($RUNNER_TEMP/ks-venv, ohne Pakete, nur `python`/`python3` auf PATH) | die Huelle
+#   absender_vormerker.sh ruft `python` (nicht `python3`); ubuntu-latest hat dafuer ohne venv keinen Namen (UNGEMESSEN:
+#   erster Lauf B′7.4) | ohne `python` endet sie mit „Hook nicht gestartet“ und der Messlauf meldet „nicht gelaufen“; das venv
+#   steht, wie im Mess-Job, einzeln und ausdruecklich in --erlaubt (nie $RUNNER_TEMP).
+# - Spuren der zwei stummen Kerne | ruhig_marke.py schreibt Fehler als Zeile `ruhig_marke: ...` auf stderr, einordnung_waechter.py
+#   haengt `absturz` an KS_EINORDNUNG_WAECHTER_PROTOKOLL (beide enden mit 0); der Messlauf setzt KS_RUHIG_DIR und das Protokoll
+#   auf Dateien unter lauf-tmp/hook-ablage (Beispiel-Ordner bzw. Klon, beide erlaubt) | eine Fehlerzeile oder neue
+#   `absturz`-Zeile nach einem Hook ergibt „nicht gelaufen“ (Exit 2).
+# - strace -s 4096 (Vorgabe 32) | strace-Handbuch: `-s strsize` = groesste ausgegebene Zeichenkette, Vorgabe 32; Dateinamen
+#   erscheinen stets voll, `execve`-Argumente sind aber Zeichenketten | ohne die Option stuenden die Kern-Pfade gekuerzt
+#   (`"..."...`) im Protokoll und der Nachweis fande keinen Start. 4096 = Linux-PATH_MAX, laenger ist kein Pfad; der
+#   Auswerter liest von `execve` nur das erste Argument (Pfad), die Option aendert sein Ergebnis nicht. UNGEMESSEN:
+#   strace-Ausgabe auf dem GitHub-Rechner (erster Lauf B′7.4).
+name: ks-bau-a2-messung
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["a2messung/**"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  mess:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - name: Frischer Klon von ks-bau main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: klon
+          fetch-depth: 1
+          persist-credentials: false
+      - name: strace und semgrep (feste Version) installieren
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y strace
+          python3 -m venv "$RUNNER_TEMP/semgrep-venv"
+          "$RUNNER_TEMP/semgrep-venv/bin/pip" install semgrep==1.190.0
+          mkdir -p "$RUNNER_TEMP/semgrep-bin"
+          ln -s "$RUNNER_TEMP/semgrep-venv/bin/semgrep" "$RUNNER_TEMP/semgrep-bin/semgrep"
+          ln -s "$RUNNER_TEMP/semgrep-venv/bin/pysemgrep" "$RUNNER_TEMP/semgrep-bin/pysemgrep"
+          echo "$RUNNER_TEMP/semgrep-bin" >> "$GITHUB_PATH"
+      - name: Test-Pakete installieren (eigenes venv, ohne Windows-Pakete)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ks-venv"
+          grep -v -E '^(pywin32|windows-curses)==' klon/requirements-ci-hosted.txt > "$RUNNER_TEMP/req-linux.txt"
+          torch_pin=$(grep -E '^torch==' "$RUNNER_TEMP/req-linux.txt")
+          "$RUNNER_TEMP/ks-venv/bin/python" -m pip install --no-cache-dir "$torch_pin" --index-url https://download.pytorch.org/whl/cpu
+          "$RUNNER_TEMP/ks-venv/bin/python" -m pip install --no-cache-dir -r "$RUNNER_TEMP/req-linux.txt"
+          echo "KS_PY=$RUNNER_TEMP/ks-venv/bin/python" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/ks-venv/bin" >> "$GITHUB_PATH"
+      - name: Beispiel-Ordner mit Probe-Papieren bilden (aktive Papiere am Papier-Ort)
+        run: |
+          "$KS_PY" klon/scripts/ks_bau_a2_lauf.py beispiel --quelle klon/tests/fixtures/bauplaene_testdaten --ziel "$RUNNER_TEMP/beispiel"
+          echo "KOEDER=$("$KS_PY" klon/scripts/ks_bau_a2_lauf.py koeder)" >> "$GITHUB_ENV"
+      - name: Messlauf unter strace (Mess-Job)
+        run: |
+          for programm in semgrep pysemgrep; do
+            command -v "$programm" >/dev/null || { echo "ABBRUCH: $programm nicht auf PATH (semgrep startet den Scan ueber pysemgrep)" >&2; exit 1; }
+          done
+          semgrep --version
+          strace -f -y -e trace=%file -s 4096 -o "$RUNNER_TEMP/mess.strace" -- "$KS_PY" klon/scripts/ks_bau_a2_lauf.py lauf --job mess --klon "$GITHUB_WORKSPACE/klon" --beispiel "$RUNNER_TEMP/beispiel" --ergebnis "$RUNNER_TEMP/mess-ergebnis.json"
+      - name: Auswertung
+        if: ${{ !cancelled() }}
+        run: |
+          "$KS_PY" klon/scripts/ks_bau_strace_auswertung.py --protokoll "$RUNNER_TEMP/mess.strace" --erlaubt "$GITHUB_WORKSPACE/klon" --erlaubt "$RUNNER_TEMP/beispiel" --erlaubt "$RUNNER_TEMP/ks-venv" --erlaubt "$RUNNER_TEMP/semgrep-venv" --erlaubt "$RUNNER_TEMP/semgrep-bin" --koeder "$KOEDER" | tee "$RUNNER_TEMP/mess-auswertung.txt"
+      - name: Nachweis, dass jeder Hook-Kern gestartet wurde
+        if: ${{ !cancelled() }}
+        run: |
+          "$KS_PY" klon/scripts/ks_bau_a2_lauf.py nachweis --protokoll "$RUNNER_TEMP/mess.strace" --klon "$GITHUB_WORKSPACE/klon"
+      - name: Protokoll und Ergebnis ablegen (Pfade, keine Inhalte)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a2-mess
+          path: |
+            ${{ runner.temp }}/mess.strace
+            ${{ runner.temp }}/mess-ergebnis.json
+            ${{ runner.temp }}/mess-auswertung.txt
+          if-no-files-found: warn
+
+  koeder:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - name: Frischer Klon von ks-bau main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: klon
+          fetch-depth: 1
+          persist-credentials: false
+      - name: strace und semgrep (feste Version) installieren
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y strace
+          python3 -m venv "$RUNNER_TEMP/semgrep-venv"
+          "$RUNNER_TEMP/semgrep-venv/bin/pip" install semgrep==1.190.0
+          mkdir -p "$RUNNER_TEMP/semgrep-bin"
+          ln -s "$RUNNER_TEMP/semgrep-venv/bin/semgrep" "$RUNNER_TEMP/semgrep-bin/semgrep"
+          ln -s "$RUNNER_TEMP/semgrep-venv/bin/pysemgrep" "$RUNNER_TEMP/semgrep-bin/pysemgrep"
+          echo "$RUNNER_TEMP/semgrep-bin" >> "$GITHUB_PATH"
+      - name: Eigenes Python-venv bereitstellen (python fuer die Huelle absender_vormerker.sh)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ks-venv"
+          echo "$RUNNER_TEMP/ks-venv/bin" >> "$GITHUB_PATH"
+      - name: Koeder-Pfad bilden
+        run: |
+          echo "KOEDER=$(python3 klon/scripts/ks_bau_a2_lauf.py koeder)" >> "$GITHUB_ENV"
+      - name: Messlauf unter strace (Koeder-Job)
+        run: |
+          for programm in semgrep pysemgrep; do
+            command -v "$programm" >/dev/null || { echo "ABBRUCH: $programm nicht auf PATH (semgrep startet den Scan ueber pysemgrep)" >&2; exit 1; }
+          done
+          semgrep --version
+          strace -f -y -e trace=%file -s 4096 -o "$RUNNER_TEMP/koeder.strace" -- python3 klon/scripts/ks_bau_a2_lauf.py lauf --job koeder --klon "$GITHUB_WORKSPACE/klon" --koeder "$KOEDER" --ergebnis "$RUNNER_TEMP/koeder-ergebnis.json"
+      - name: Auswertung
+        if: ${{ !cancelled() }}
+        run: |
+          python3 klon/scripts/ks_bau_strace_auswertung.py --protokoll "$RUNNER_TEMP/koeder.strace" --erlaubt "$GITHUB_WORKSPACE/klon" --erlaubt "$RUNNER_TEMP/ks-venv" --erlaubt "$RUNNER_TEMP/semgrep-venv" --erlaubt "$RUNNER_TEMP/semgrep-bin" --koeder "$KOEDER" | tee "$RUNNER_TEMP/koeder-auswertung.txt"
+      - name: Nachweis, dass jeder Hook-Kern gestartet wurde
+        if: ${{ !cancelled() }}
+        run: |
+          python3 klon/scripts/ks_bau_a2_lauf.py nachweis --protokoll "$RUNNER_TEMP/koeder.strace" --klon "$GITHUB_WORKSPACE/klon"
+      - name: Positiv-Kontrolle (ein Zugriff auf den Koeder-Pfad muss Treffer 1 ergeben)
+        if: ${{ !cancelled() }}
+        run: |
+          strace -f -y -e trace=%file -o "$RUNNER_TEMP/kontrolle.strace" -- python3 klon/scripts/ks_bau_a2_lauf.py zugriff --pfad "$KOEDER/positivkontrolle"
+          python3 klon/scripts/ks_bau_a2_lauf.py kontrolle --protokoll "$RUNNER_TEMP/kontrolle.strace" --koeder "$KOEDER" --erlaubt "$GITHUB_WORKSPACE/klon" | tee "$RUNNER_TEMP/kontrolle-auswertung.txt"
+      - name: Protokoll und Ergebnis ablegen (Pfade, keine Inhalte)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a2-koeder
+          path: |
+            ${{ runner.temp }}/koeder.strace
+            ${{ runner.temp }}/koeder-ergebnis.json
+            ${{ runner.temp }}/koeder-auswertung.txt
+            ${{ runner.temp }}/kontrolle.strace
+            ${{ runner.temp }}/kontrolle-auswertung.txt
+          if-no-files-found: warn

@@ -4459,6 +4459,41 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None):
         naht.orca = original
 
 
+# B'7.3 (b), E7-7: Der Fern-Weg (`--rechner`) startet am anderen Rechner `orca_ticket.py auf` im festen Klon; dort
+# liefe der Skriptsatz mit seiner eigenen Vorgabe und legte ein Ticket ausserhalb von ks-bau an (Plan Z3). Bis die
+# Park-Welle P-B'3b (Klon-Suche je Rechner) gebaut ist, gibt es bei `ks-bau` keine Fern-Tickets. Die Meldung nennt
+# keinen Ausweg ueber den Schalter KS_TICKET_WEG: ein so am Fern-Rechner angelegtes Ticket widerspraeche Z3.
+FERN_SPERRE_TEXT = ("Fern-Weg (--rechner) ist fuer ks-bau-Tickets noch nicht gebaut (Park P-B′3b); "
+                    "bis dahin gibt es keine Fern-Tickets, nur lokale; nichts geaendert")
+
+
+def fern_sperre():
+    """Bricht den Fern-Weg bei der Ticket-Vorgabe `ks-bau` vor jeder Wirkung laut ab (E7-7)."""
+    from ticket_sitzung import ticket_weg
+    try:
+        weg = ticket_weg()
+    except SystemExit as exc:
+        raise Abbruch(str(exc.code)) from exc
+    if weg == "ks-bau":
+        raise Abbruch(FERN_SPERRE_TEXT)
+
+
+def fern_weg_zuweisung():
+    """PowerShell-Zuweisung des geprueften Wertes von `KS_TICKET_WEG` fuer den Fern-Rechner (R2-Fund: dort ist kuenftig
+    `ks-bau` die Vorgabe; ohne ausdrueckliche Weitergabe laeuft ein Fern-Ticket bei `alt` am Fern-Rechner als `ks-bau`).
+    Der Wert kommt nur aus `ticket_weg()`, dem einzigen Leser der Umgebung (Test T7-5)."""
+    return "$env:KS_TICKET_WEG = '" + fern_weg_wert() + "'; "
+
+
+def fern_weg_wert():
+    """Der gepruefte Wert von `KS_TICKET_WEG` (nur aus `ticket_weg()`, Test T7-5), fuer jede Schreibweise der Zuweisung."""
+    from ticket_sitzung import ticket_weg
+    try:
+        return ticket_weg()
+    except SystemExit as exc:
+        raise Abbruch(str(exc.code)) from exc
+
+
 def fern_beenden(naht, args, handgriffe=None):
     """Expliziter Fernweg; Terminal-Schema und Lebenszeichen wie bei fern_starten.
 
@@ -4466,10 +4501,12 @@ def fern_beenden(naht, args, handgriffe=None):
     maximal zwei Leseabfragen/s, keine Laufzeitkappe und kein lokaler Ersatzpfad.
     """
     umgebung, nr = args.rechner, str(args.ticket)
+    fern_sperre()                     # B'7.3 (b): vor klon_pfad und vor jeder Wirkung
     klon = klon_pfad(naht, umgebung)  # vor jeder Aenderung; bei Zweifel lauter Abbruch
     ort = ort_name(umgebung)
     ersatz = (f'Ersatz: am {ort} im Klon {klon} als Planer/Manager '
-              f'`python scripts/orca_ticket.py ende --ticket {nr}` mit demselben Hans-Wort '
+              f'`{fern_weg_zuweisung()}python scripts/orca_ticket.py ende --ticket {nr}` (PowerShell, mit dem '
+              'Schalter wie der Fern-Befehl) mit demselben Hans-Wort '
               'ausfuehren; zuvor Orca dort starten bzw. Verbindung pruefen')
     handle, ausgabe, ergebnis_text, fehler, fehlergrund, vorher = None, [], None, None, None, None
     fernzustand = None
@@ -4555,7 +4592,8 @@ finally:
 
         befehl = ("& { $ksExit = 1; try { "
                   f"Set-Location -LiteralPath {ps(klon)} -ErrorAction Stop; "
-                  f"python -c {ps(python)}; $ksExit = $LASTEXITCODE "
+                  + fern_weg_zuweisung()
+                  + f"python -c {ps(python)}; $ksExit = $LASTEXITCODE "
                   "} catch { Write-Output $_; $ksExit = 1 } "
                   'finally { Write-Output ("KS_ENDE_EXIT " + $ksExit) } }')
         antwort = naht.orca("terminal", "create", "--environment", umgebung,
@@ -4783,13 +4821,15 @@ def fern_ersatz(nr, sitzung, rolle=None, rechner=None, klon=None, starter_ticket
     rollen_arg = f" --rolle {rolle}" if rolle else ""
     ticket_arg = f" --starter-ticket {starter_ticket}" if starter_ticket else ""
     danach = f"danach `orca agent launch --environment {rechner} --surface chat ...` von Hand"
+    # Schalter wie im Fern-Befehl (R3-Fund: ohne ihn legte der Ersatz am Fern-Rechner ein Ticket nach dessen Vorgabe an).
+    # ssh: Windows-OpenSSH-Standard-Shell cmd.exe (`set X=v&& ...`, kein Leerzeichen vor `&&`); lokal angemeldet: PowerShell.
     if rechner in daten and "fern_zugang" in daten[rechner]:
         zugang = daten[rechner]["fern_zugang"]
-        return (f'Ersatz: ssh {zugang} "cd {klon} && python scripts/orca_ticket.py '
+        return (f'Ersatz: ssh {zugang} "set KS_TICKET_WEG={fern_weg_wert()}&& cd {klon} && python scripts/orca_ticket.py '
                 f'auf {nr} --starter orca_session_id:{sitzung} --ohne-start{rollen_arg}{ticket_arg}" '
                 f'und {danach}')
-    return (f'Ersatz: am Rechner {rechner} lokal angemeldet im Klon {klon} '
-            f'`python scripts/orca_ticket.py auf {nr} --starter orca_session_id:{sitzung} '
+    return (f'Ersatz: am Rechner {rechner} lokal angemeldet (PowerShell) im Klon {klon} '
+            f'`{fern_weg_zuweisung()}python scripts/orca_ticket.py auf {nr} --starter orca_session_id:{sitzung} '
             f'--ohne-start{rollen_arg}{ticket_arg}` ausfuehren und {danach}')
 
 
@@ -4917,7 +4957,8 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
         argumente += ["--starter-ticket", str(starter_ticket)]
     befehl = ("& { $ksExit = 1; try { "
               f"Set-Location -LiteralPath {ps(klon)} -ErrorAction Stop; "
-              "python scripts/orca_ticket.py " + " ".join(ps(a) for a in argumente)
+              + fern_weg_zuweisung()
+              + "python scripts/orca_ticket.py " + " ".join(ps(a) for a in argumente)
               + "; $ksExit = $LASTEXITCODE } catch { Write-Output $_; $ksExit = 1 } "
               'finally { Write-Output ("KS_AUF_ENDE " + $ksExit) } }')
     handle = None
@@ -5127,6 +5168,8 @@ def starten(naht, args):
     (`modell_aufloesen`: `opencode` ohne `--model` bekommt `OPENCODE_VORGABE_MODELL`; erlaubt ist
     nur die Freigabe `routing` der Modellkarte); die Ausgabe nennt das Modell."""
     from ticket_sitzung import ticket_weg, ks_bau_klon, ticket_projekt_pruefen, papier_pfad, _ticket_ordner_zweig
+    if args.rechner:
+        fern_sperre()                        # B'7.3 (b): vor jeder Wirkung, vor klon_pfad und vor dem ks-bau-Klon
     try:
         weg = ticket_weg()
         bau_klon = ks_bau_klon() if weg == "ks-bau" else None

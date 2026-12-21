@@ -298,11 +298,24 @@ def _ticket_view(gh, nr):
     return t
 
 
-def tickets_lesen(gh, *, marke=None):
+def repo_felder(repo):
+    """`-F`-Felder fuer `gh api graphql` mit `owner` und `repo` (B'7.3 (e)). `repo=None`: die Platzhalter, die `gh`
+    am Repo des Arbeitsordners aufloest (Verhalten wie bisher fuer Kommandozeile, Workflows, Cockpit); sonst
+    `OWNER/NAME` mit ausdruecklichen Werten. Keine Importkante: das Repo reicht der Aufrufer herein."""
+    if repo is None:
+        return ['-F', 'owner={owner}', '-F', 'repo={repo}']
+    eigentuemer, trenner, name = repo.partition('/')
+    if not (eigentuemer and trenner and name) or '/' in name:
+        raise ValueError('repo muss OWNER/NAME heissen: %r' % (repo,))
+    return ['-F', 'owner=' + eigentuemer, '-F', 'repo=' + name]
+
+
+def tickets_lesen(gh, *, marke=None, repo=None):
     """E214: seitenweise Kommentare; nur >100 Kommentare seriell nachlesen.
 
     Liste-Fehler gehen an den Aufrufer; Einzel-Fehler werden gesammelt.
     Keine Kommentar-Kappe: auch eine alte Wartet-Zeile muss auffindbar bleiben.
+    `repo` (OWNER/NAME, B'7.3 (e)): ausdrueckliches Repo statt der Platzhalter; Vorgabe None = Repo des cwd.
     """
     query = '''query($owner: String!, $repo: String!, $endCursor: String) {
       repository(owner: $owner, name: $repo) {
@@ -322,7 +335,7 @@ def tickets_lesen(gh, *, marke=None):
     # url ist Pflicht für wartet_liste._kommentar_kennung (numerische ID),
     # die GraphQL-Knoten-ID allein ist nicht ordnungsfähig.
     seiten = _json(gh, 'api', 'graphql', '--paginate', '--slurp',
-                   '-F', 'owner={owner}', '-F', 'repo={repo}', '-f', 'query=' + query)
+                   *repo_felder(repo), '-f', 'query=' + query)
     if not isinstance(seiten, list) or not seiten:
         raise ValueError('E214: GraphQL-Seiten fehlen')
     liste, nummern, gesamt = [], set(), None
@@ -408,11 +421,12 @@ def _ein_ticket(gh, t, erg, nur_zeigen):
     (erg.gesetzt if aenderung == "setzen" else erg.entfernt).append((nr, inhalt))
 
 
-def abgleichen(gh, nr=None, nur_zeigen=False):
+def abgleichen(gh, nr=None, nur_zeigen=False, repo=None):
     """Werkzeug-Einstieg. `gh(*args)` liefert den Standardausgabe-Text oder endet mit SystemExit (wie
     `ticket_sitzung._gh`). Lese-Fehler der Liste (SystemExit/ValueError/OSError) und der Abbruch an der Obergrenze
     gehen an den Aufrufer, bevor etwas geaendert ist; ein unlesbares Einzel-Ticket und ein fehlgeschlagenes
-    Setzen stoppen die anderen nicht und stehen in `fehler`."""
+    Setzen stoppen die anderen nicht und stehen in `fehler`.
+    `repo` (OWNER/NAME, B'7.3 (e)): nur die Ketten-Aufrufer in `ticket_sitzung` setzen es; Vorgabe None = Repo des cwd."""
     if os.environ.get(SPERR_VARIABLE):
         raise ValueError("Wartet-Marken-Abgleich gesperrt (Umgebungsvariable %s gesetzt, Testlauf) - nichts "
                          "gelesen, nichts gesetzt" % SPERR_VARIABLE)
@@ -424,7 +438,7 @@ def abgleichen(gh, nr=None, nur_zeigen=False):
             return erg                     # geschlossenes Ticket: nichts zu tun
         _ein_ticket(gh, t, erg, nur_zeigen)
         return erg
-    tickets, erg.fehler = tickets_lesen(gh)
+    tickets, erg.fehler = tickets_lesen(gh, repo=repo)
     erg.gelesen = len(tickets)
     for t in tickets:
         _ein_ticket(gh, t, erg, nur_zeigen)

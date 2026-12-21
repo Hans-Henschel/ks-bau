@@ -485,7 +485,7 @@ def test_t22(tmp_path, monkeypatch, capsys):
 def auf_welt(tmp_path, monkeypatch):
     tmp_path.mkdir(parents=True, exist_ok=True)
     w = FakeAuf(tmp_path, monkeypatch)
-    monkeypatch.delenv("KS_TICKET_WEG", raising=False)
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")   # V7 (B′7.3 (c)): Alt-Weg ausdruecklich; die Vorgabe ist jetzt `ks-bau`
     return w
 
 

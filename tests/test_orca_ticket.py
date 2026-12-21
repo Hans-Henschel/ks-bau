@@ -33,6 +33,10 @@ pytestmark = pytest.mark.schwer(
 
 class Fake:
     def __init__(self, tmp_path, monkeypatch):
+        # V7 (B′7.3 (c), Ticket #5032): Die Vorgabe des Schalters ist jetzt `ks-bau`. Diese Fakes bilden den Alt-Weg ab
+        # (Aufruf-Protokoll des alten Stands); darum setzen sie `alt` ausdruecklich. Tests des ks-bau-Wegs setzen den
+        # Schalter nach dem Bau des Fakes selbst und uebersteuern das.
+        monkeypatch.setenv("KS_TICKET_WEG", "alt")
         self.caller = tmp_path / "mini"
         # B10 uebergibt eine verschachtelte Wegwerf-Wurzel; Aufbau bleibt in dieser Fake-Grenze.
         self.caller.mkdir(parents=True)
@@ -253,7 +257,7 @@ def test_worktrees_laesst_papier_baum_nicht_als_ticket_ordner_zu(tmp_path, monke
     """B'2.4/23: Papier ist immer ausgeschlossen, auch bei alt."""
     from scripts import ticket_sitzung as ts
     monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "ablage"))
-    monkeypatch.delenv("KS_TICKET_WEG", raising=False)
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")      # V7 (B′7.3 (c)): Alt-Weg ausdruecklich; Vorgabe ist jetzt ks-bau
     w = FakeAuf(tmp_path, monkeypatch)
     papier = ts.papier_pfad("2700")
     w.ziele = [(w.basis_dir / "2700", "ticket/2700-x"), (papier, "ticket/2700-x")]
@@ -1940,7 +1944,7 @@ class FakeB2Auf(FakeAuf):
 
 def test_auf_vorgabe_alt_aendert_nichts(tmp_path, monkeypatch):
     """B'2.3/19: alter Aufrufvertrag, kein Papier und kein Klon-Git."""
-    monkeypatch.delenv("KS_TICKET_WEG", raising=False)
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")      # V7 (B′7.3 (c)): Alt-Weg ausdruecklich; Vorgabe ist jetzt ks-bau
     w = FakeAuf(tmp_path, monkeypatch)
     repos = []
     monkeypatch.setattr(w, "repo_id", lambda *a, **k: repos.append((a, k)) or "repo-1")
@@ -7813,7 +7817,7 @@ def test_razer_klon_und_ssh_aus_rechner_daten_ohne_abfrage():
     assert ot.klon_pfad(naht, "razer") == RAZER_KLON_DATEN
     assert naht.aufrufe == []
     text = ot.fern_ersatz("9", "sess-1", None, "razer", RAZER_KLON_DATEN)
-    assert text == (f'Ersatz: ssh {RAZER_SSH_DATEN} "cd {RAZER_KLON_DATEN} && python scripts/orca_ticket.py '
+    assert text == (f'Ersatz: ssh {RAZER_SSH_DATEN} "set KS_TICKET_WEG={ot.fern_weg_wert()}&& cd {RAZER_KLON_DATEN} && python scripts/orca_ticket.py '
                     'auf 9 --starter orca_session_id:sess-1 --ohne-start" und danach '
                     '`orca agent launch --environment razer --surface chat ...` von Hand')   # GL-31: kein worker-start
 
@@ -7834,10 +7838,11 @@ def test_fern_ersatz_ssh_aus_daten(monkeypatch):
     """Faengt: ssh-Ziel (Benutzer@Host) wieder im Code. Ohne `fern_zugang` in den Daten kommt der Lokal-Text,
     mit `fern_zugang` genau dieses Ziel. Faengt nicht: ob der ssh-Zugang am echten Razer funktioniert."""
     monkeypatch.setattr(ot, "lade_rechner", lambda pfad=None: {"x": {"fern_zugang": "u@h"}})
-    assert 'Ersatz: ssh u@h "cd K && ' in ot.fern_ersatz("1", "s", None, "x", "K")
+    # R3: der Ersatz traegt den Schalter (cmd-Schreibweise); Einzelheiten: test_wksbau6_b7.py
+    assert 'Ersatz: ssh u@h "set KS_TICKET_WEG=%s&& cd K && ' % ot.fern_weg_wert() in ot.fern_ersatz("1", "s", None, "x", "K")
     monkeypatch.setattr(ot, "lade_rechner", lambda pfad=None: {"x": {}})
     text = ot.fern_ersatz("1", "s", None, "x", "K")
-    assert "ssh" not in text and "am Rechner x lokal angemeldet im Klon K" in text
+    assert "ssh" not in text and "am Rechner x lokal angemeldet (PowerShell) im Klon K" in text
     src = Path(ot.__file__).read_text(encoding="utf-8")
     assert "hansh@razer" not in src and "RAZER_KLON" not in src
 
@@ -8345,7 +8350,11 @@ def test_gl36_fern_importfehler_meldet_grund(welt, monkeypatch, tmp_path):
     assert any(z.startswith("KS_ENDE_ZUSTAND ") for z in zeilen)
 
 
-def test_gl25_fern_beenden_vor_ort_nennt_ort():
+def test_gl25_fern_beenden_vor_ort_nennt_ort(monkeypatch):
+    # V7 (B′7.3 (c)): kein Fake dieser Datei -> Alt-Weg ausdruecklich setzen; die Vorgabe ist jetzt `ks-bau`
+    # (sonst bricht `worktrees()` an einem fehlenden ks-bau-Klon ab, bevor die geprueften Meldungen entstehen).
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")
+
     class _N:
         orca = None
 
