@@ -679,6 +679,139 @@ def test_messlauf_startet_pruefkern_direkt_wenn_die_huelle_stderr_verwirft(tmp_p
     assert code == 2
 
 
+# Kern je Huelle, von Hand und unabhaengig vom Code des Messlaufs notiert (Gegenprobe zur Ermittlung aus dem Text).
+_KERN_JE_HUELLE = {
+    "mainfolder_protect_block.sh": "scripts/hooks/mainfolder_protect_block.py",
+    "stash_block.sh": "scripts/hooks/stash_block.py",
+    "einordnung_waechter.sh": "scripts/hooks/einordnung_waechter.py",
+    "absender_vormerker.sh": "scripts/hooks/absender_vormerker.py",
+    "uebergabe_waechter.sh": "scripts/hooks/uebergabe_waechter.py",
+    "popup_block.sh": "scripts/hooks/popup_block.py",
+    "helferstart_erinnerung.sh": "scripts/hooks/helferstart_erinnerung.py",
+    "nachzug_melder.sh": "scripts/nachzug.py",
+    "wieder_melder.sh": "scripts/hooks/wieder_melder.py",
+    "ruhig_marke.sh": "scripts/hooks/ruhig_marke.py",
+    "selbstanklage_waechter.sh": "scripts/hooks/selbstanklage_waechter.py",
+}
+
+
+def _execve(klon, kern, ende="= 0", pid=4711):
+    return '%d execve("/usr/bin/python3", ["python3", "%s/%s"], 0x7ffd1 /* 30 vars */) %s' % (pid, klon, kern, ende)
+
+
+def test_nachweis_verlangt_start_jedes_hook_kerns_im_protokoll(tmp_path, capsys):
+    """T7-29 (R5-Fund, Plan E7-6: „jeden in `.claude/settings.json` konfigurierten Hook-Aufruf“). Gefangen: Huellen mit
+    stummem Durchlass (fehlendes Skript/Python, Exit 0, keine Ausgabe) liessen den Messlauf gruen, auch wenn ihr Kern nie
+    gestartet wurde. Der Nachweis verlangt je Hook-Aufruf einen gelungenen `execve` des Kerns im strace-Protokoll."""
+    klon = "/home/runner/work/ks/klon"
+    aufrufe = a2.hook_aufrufe(SETTINGS)
+    huellen = [re.search(r"scripts/hooks/([\w.-]+\.sh)", a["befehl"])[1] for a in aufrufe]
+    assert set(huellen) == set(_KERN_JE_HUELLE)                      # die Von-Hand-Tabelle deckt jede konfigurierte Huelle
+    verworfen = a2.huellen_mit_verworfenem_stderr(ROOT / "scripts" / "hooks")
+    # Ermittlung aus dem Text = Von-Hand-Tabelle; der Kern existiert (auch ausserhalb von scripts/hooks/: nachzug.py)
+    for huelle, kern in _KERN_JE_HUELLE.items():
+        assert a2.kern_der_huelle(ROOT / "scripts" / "hooks" / huelle) == kern.rsplit("/", 1)[1], huelle
+        assert (ROOT / kern).is_file(), kern
+    erwartet = a2.erwartete_kern_starts(SETTINGS)
+    assert sum(len(e["aufrufe"]) for e in erwartet.values()) == len(aufrufe)
+    assert erwartet["nachzug.py"]["verlangt"] == huellen.count("nachzug_melder.sh") > 1
+    assert erwartet["ruhig_marke.py"]["verlangt"] == 2 * huellen.count("ruhig_marke.sh")      # Huelle + Kern-Probe
+    starts = huellen + [h for h in huellen if h in verworfen]        # Huellen-Aufrufe + direkte Kern-Proben
+
+    def protokoll(auslassen=None, zusatz=(), kopf=()):
+        zeilen = list(kopf) + [_execve(klon, _KERN_JE_HUELLE[h]) for h in starts]
+        if auslassen:
+            zeilen.remove(_execve(klon, auslassen))                  # genau ein Start fehlt
+        pfad = tmp_path / ("p%d.strace" % len(list(tmp_path.glob("p*.strace"))))
+        pfad.write_text("\n".join([*zeilen, *zusatz]) + "\n", encoding="utf-8")
+        return pfad
+
+    def pruefe(pfad):
+        return a2.nachweis_bewerten(pfad, klon, settings=SETTINGS)
+    code, text = pruefe(protokoll())
+    assert code == 0, text
+    assert pruefe(protokoll(kopf=['1 openat(AT_FDCWD</>, "/etc/x", O_RDONLY) = 3</etc/x>']))[0] == 0   # fremde Zeilen stoeren nicht
+    # ein fehlender Start: Exit 2, Kern und Aufruf beim Namen genannt (nachzug.py liegt ausserhalb von scripts/hooks/)
+    code, text = pruefe(protokoll(auslassen="scripts/nachzug.py"))
+    assert code == 2 and "nachzug.py" in text and re.search(r"hook-\d\d-", text), text
+    # die direkte Kern-Probe ersetzt den Huellen-Aufruf nicht: von 2 Starts fehlt einer
+    code, text = pruefe(protokoll(auslassen="scripts/hooks/einordnung_waechter.py"))
+    assert code == 2 and "einordnung_waechter.py" in text, text
+    # nichts im Protokoll: jeder Kern wird genannt
+    leer = tmp_path / "leer.strace"
+    leer.write_text("", encoding="utf-8")
+    code, text = pruefe(leer)
+    assert code == 2 and all(k in text for k in erwartet), text
+    # gescheiterter execve, Start ausserhalb des Klons und gekuerzte Argumente zaehlen nicht
+    kurz = '4711 execve("/usr/bin/python3", ["python3", "%s/scripts/hooks/stash_bl"...], 0x7ffd1 /* 30 vars */) = 0' % klon
+    for zeile in (_execve(klon, "scripts/hooks/stash_block.py", ende="= -1 ENOENT (No such file or directory)"),
+                  _execve("/anderswo/klon", "scripts/hooks/stash_block.py"), kurz,
+                  '4711 execve("/usr/bin/python3", ["python3", ...], 0x7ffd1 /* 30 vars */) = 0'):
+        code, text = pruefe(protokoll(auslassen="scripts/hooks/stash_block.py", zusatz=[zeile]))
+        assert code == 2 and "stash_block.py" in text, (zeile, text)
+    assert "gekuerzt" in pruefe(protokoll(auslassen="scripts/hooks/stash_block.py", zusatz=[kurz]))[1]
+    # Huelle ohne erkennbaren Kern: lauter Fehler, Exit 2 (Unterbefehl, nicht nur die Funktion)
+    fremd = tmp_path / "fremd"
+    (fremd / ".claude").mkdir(parents=True)
+    (fremd / "scripts" / "hooks").mkdir(parents=True)
+    (fremd / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": 'bash "$CLAUDE_PROJECT_DIR/scripts/hooks/blind.sh"'}]}]}}), encoding="utf-8")
+    (fremd / "scripts" / "hooks" / "blind.sh").write_text('#!/bin/sh\n# "$ROOT/scripts/x.py"\nexit 0\n', encoding="utf-8")
+    capsys.readouterr()
+    assert a2.main(["nachweis", "--protokoll", str(leer), "--klon", str(fremd)]) == 2
+    assert "blind.sh" in capsys.readouterr().err
+    # Unterbefehl: Exit 0 mit vollstaendigem Protokoll, 2 mit leerem oder fehlendem (echte Einstellungen und Huellen)
+    nachbau = tmp_path / "nachbau"
+    (nachbau / ".claude").mkdir(parents=True)
+    shutil.copy2(SETTINGS, nachbau / ".claude" / "settings.json")
+    shutil.copytree(ROOT / "scripts" / "hooks", nachbau / "scripts" / "hooks", ignore=shutil.ignore_patterns("tests"))
+    voll = tmp_path / "voll.strace"
+    voll.write_text("\n".join(_execve(nachbau.as_posix(), _KERN_JE_HUELLE[h]) for h in starts), encoding="utf-8")
+    assert a2.main(["nachweis", "--protokoll", str(voll), "--klon", str(nachbau)]) == 0
+    assert a2.main(["nachweis", "--protokoll", str(leer), "--klon", str(nachbau)]) == 2
+    assert a2.main(["nachweis", "--protokoll", str(tmp_path / "gibt-es-nicht"), "--klon", str(nachbau)]) == 2
+    # Beide Jobs rufen den Nachweis nach dem Messlauf, auch nach rotem Schritt; strace kuerzt Argumente nicht mehr
+    daten = yaml.safe_load(_workflow_text())
+    for job, protokoll_name in (("mess", "mess.strace"), ("koeder", "koeder.strace")):
+        namen = [s.get("name", "") for s in daten["jobs"][job]["steps"]]
+        schritt = _schritt(daten, job, "Nachweis")
+        assert schritt["if"] == "${{ !cancelled() }}"
+        assert "ks_bau_a2_lauf.py nachweis" in schritt["run"] and protokoll_name in schritt["run"]
+        assert '--klon "$GITHUB_WORKSPACE/klon"' in schritt["run"] and "| tee" not in schritt["run"]
+        assert namen.index(schritt["name"]) > next(i for i, n in enumerate(namen) if "Messlauf" in n)
+        lauf = next(s["run"] for s in daten["jobs"][job]["steps"] if "Messlauf" in s.get("name", ""))
+        assert "-e trace=%file -s 4096 " in lauf
+    import ks_bau_a2_lauf as modul
+    kopf = _workflow_text().split("\njobs:")[0]
+    assert "nachweis" in modul.__doc__ and "nachweis" in kopf
+    assert "melden nichts;" in kopf                                   # die Grenze ist berichtigt: Nachweis statt Schweigen
+
+
+def test_messlauf_nicht_messbarer_zaehler_ist_exit_2(tmp_path, capsys):
+    """T7-30 (R5-Fund, Plan B′7.4: „und das Ergebnis Exit 2, nie gruen“). Gefangen: die Messlatte endet mit Exit 2 oder 3
+    („nicht messbar“), der Messlauf wertete das als roten Befund (Gesamt-Exit 1) statt „nicht gelaufen“ (2); Exit 1 bleibt
+    ein Befund."""
+    klon = str(tmp_path / "klon")
+    koeder = a2.koeder_pfad("abcd1234")
+
+    def lauf(rc):
+        pfad = tmp_path / ("m%s.json" % rc)
+        code = a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
+                       runner=lambda p, e: rc if p["art"] == "messlatte" else p["erwartet"], ergebnis=pfad)
+        return code, json.loads(pfad.read_text(encoding="utf-8"))
+    for rc, erwartet in ((0, 0), (1, 1), (2, 2), (3, 2)):
+        code, daten = lauf(rc)
+        zeile = next(z for z in daten["proben"] if z["art"] == "messlatte")
+        assert (code, daten["exit"]) == (erwartet, erwartet), rc
+        assert zeile["nicht_gelaufen"] is (erwartet == 2) and zeile["exit"] == rc
+    assert "lief nicht (Exit 3)" in capsys.readouterr().out
+    # nur die Messlatte: dasselbe Exit 2 eines Hooks bleibt ein Befund (1), nicht „nicht gelaufen“
+    stash = next(p["name"] for p in a2.proben("koeder", klon, koeder=koeder, settings=SETTINGS)
+                 if "stash_block.sh" in p["argv"][-1])
+    assert a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
+                   runner=lambda p, e: 2 if p["name"] == stash else p["erwartet"]) == 1
+
+
 def test_messlauf_bricht_ohne_semgrep_laut_ab(tmp_path, monkeypatch, capsys):
     """T7-16: ohne `semgrep` Exit != 0 mit „semgrep fehlt“, kein Probe-Start; die Version ist fest."""
     leer = tmp_path / "leer"

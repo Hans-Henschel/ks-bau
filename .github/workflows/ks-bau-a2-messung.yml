@@ -42,8 +42,15 @@
 #   verglichen wird exakt | ein Traceback oder eine Durchlass-Meldung der Huellen gilt als „nicht gelaufen“ (Exit 2).
 #   einordnung_waechter.sh und ruhig_marke.sh verwerfen stderr ihres Python-Kerns selbst; fuer solche Huellen (aus
 #   dem Huellen-Text ermittelt) startet die feste Menge den Python-Kern zusaetzlich direkt mit derselben Eingabe
-#   (Probe `kern-NN-...`), sein Exit und Traceback zaehlen. GRENZE: Huellen mit stummem Durchlass (fehlendes
-#   Skript/Python) melden nichts (scripts/ks_bau_a2_lauf.py, Kopf).
+#   (Probe `kern-NN-...`), sein Exit und Traceback zaehlen. Huellen mit stummem Durchlass (fehlendes Skript/Python)
+#   melden nichts; dafuer der Schritt „Nachweis“ (`ks_bau_a2_lauf.py nachweis`, nach dem Messlauf, `!cancelled()`): je
+#   konfiguriertem Hook-Aufruf ein gelungener `execve` seines Python-Kerns im strace-Protokoll, sonst Exit 2. GRENZE: der
+#   Nachweis belegt den Start des Kerns, nicht sein Ende (scripts/ks_bau_a2_lauf.py, Kopf).
+# - strace -s 4096 (Vorgabe 32) | strace-Handbuch: `-s strsize` = groesste ausgegebene Zeichenkette, Vorgabe 32; Dateinamen
+#   erscheinen stets voll, `execve`-Argumente sind aber Zeichenketten | ohne die Option stuenden die Kern-Pfade gekuerzt
+#   (`"..."...`) im Protokoll und der Nachweis fande keinen Start. 4096 = Linux-PATH_MAX, laenger ist kein Pfad; der
+#   Auswerter liest von `execve` nur das erste Argument (Pfad), die Option aendert sein Ergebnis nicht. UNGEMESSEN:
+#   strace-Ausgabe auf dem GitHub-Rechner (erster Lauf B′7.4).
 name: ks-bau-a2-messung
 
 on:
@@ -101,11 +108,15 @@ jobs:
             command -v "$programm" >/dev/null || { echo "ABBRUCH: $programm nicht auf PATH (semgrep startet den Scan ueber pysemgrep)" >&2; exit 1; }
           done
           semgrep --version
-          strace -f -y -e trace=%file -o "$RUNNER_TEMP/mess.strace" -- "$KS_PY" klon/scripts/ks_bau_a2_lauf.py lauf --job mess --klon "$GITHUB_WORKSPACE/klon" --beispiel "$RUNNER_TEMP/beispiel" --ergebnis "$RUNNER_TEMP/mess-ergebnis.json"
+          strace -f -y -e trace=%file -s 4096 -o "$RUNNER_TEMP/mess.strace" -- "$KS_PY" klon/scripts/ks_bau_a2_lauf.py lauf --job mess --klon "$GITHUB_WORKSPACE/klon" --beispiel "$RUNNER_TEMP/beispiel" --ergebnis "$RUNNER_TEMP/mess-ergebnis.json"
       - name: Auswertung
         if: ${{ !cancelled() }}
         run: |
           "$KS_PY" klon/scripts/ks_bau_strace_auswertung.py --protokoll "$RUNNER_TEMP/mess.strace" --erlaubt "$GITHUB_WORKSPACE/klon" --erlaubt "$RUNNER_TEMP/beispiel" --erlaubt "$RUNNER_TEMP/ks-venv" --erlaubt "$RUNNER_TEMP/semgrep-venv" --erlaubt "$RUNNER_TEMP/semgrep-bin" --koeder "$KOEDER" | tee "$RUNNER_TEMP/mess-auswertung.txt"
+      - name: Nachweis, dass jeder Hook-Kern gestartet wurde
+        if: ${{ !cancelled() }}
+        run: |
+          "$KS_PY" klon/scripts/ks_bau_a2_lauf.py nachweis --protokoll "$RUNNER_TEMP/mess.strace" --klon "$GITHUB_WORKSPACE/klon"
       - name: Protokoll und Ergebnis ablegen (Pfade, keine Inhalte)
         if: always()
         uses: actions/upload-artifact@v4
@@ -149,11 +160,15 @@ jobs:
             command -v "$programm" >/dev/null || { echo "ABBRUCH: $programm nicht auf PATH (semgrep startet den Scan ueber pysemgrep)" >&2; exit 1; }
           done
           semgrep --version
-          strace -f -y -e trace=%file -o "$RUNNER_TEMP/koeder.strace" -- python3 klon/scripts/ks_bau_a2_lauf.py lauf --job koeder --klon "$GITHUB_WORKSPACE/klon" --koeder "$KOEDER" --ergebnis "$RUNNER_TEMP/koeder-ergebnis.json"
+          strace -f -y -e trace=%file -s 4096 -o "$RUNNER_TEMP/koeder.strace" -- python3 klon/scripts/ks_bau_a2_lauf.py lauf --job koeder --klon "$GITHUB_WORKSPACE/klon" --koeder "$KOEDER" --ergebnis "$RUNNER_TEMP/koeder-ergebnis.json"
       - name: Auswertung
         if: ${{ !cancelled() }}
         run: |
           python3 klon/scripts/ks_bau_strace_auswertung.py --protokoll "$RUNNER_TEMP/koeder.strace" --erlaubt "$GITHUB_WORKSPACE/klon" --erlaubt "$RUNNER_TEMP/semgrep-venv" --erlaubt "$RUNNER_TEMP/semgrep-bin" --koeder "$KOEDER" | tee "$RUNNER_TEMP/koeder-auswertung.txt"
+      - name: Nachweis, dass jeder Hook-Kern gestartet wurde
+        if: ${{ !cancelled() }}
+        run: |
+          python3 klon/scripts/ks_bau_a2_lauf.py nachweis --protokoll "$RUNNER_TEMP/koeder.strace" --klon "$GITHUB_WORKSPACE/klon"
       - name: Positiv-Kontrolle (ein Zugriff auf den Koeder-Pfad muss Treffer 1 ergeben)
         if: ${{ !cancelled() }}
         run: |

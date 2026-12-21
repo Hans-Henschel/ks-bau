@@ -9,6 +9,7 @@ Unterbefehle:
   lauf --job mess|koeder ...  startet die feste Menge (siehe unten), nacheinander, ohne Zeitgrenze
   zugriff --pfad P            greift einmal lesend auf P zu (die Positiv-Kontrolle laeuft es unter `strace`)
   kontrolle --protokoll P --koeder K   bewertet das Protokoll der Positiv-Kontrolle: genau `Treffer: 1`, sonst Exit 2
+  nachweis --protokoll P --klon K      verlangt je Hook-Aufruf den Start seines Python-Kerns im Protokoll, sonst Exit 2
 
 Feste Menge (E7-6; die Hook-Aufrufe werden aus `.claude/settings.json` erzeugt, nie abgetippt):
   mess   `ks_bau_lauf_messung.py messen` (alle Proben), jeder konfigurierte Hook-Aufruf mit seinen Argumenten und
@@ -39,10 +40,22 @@ ihres Python-Kerns selbst (`2>/dev/null`) und enden mit 0; ein Absturz haette do
 (erkannt am Huellen-Text: Zeile mit `"$PYBIN"` und `2>/dev/null`, Kern aus der `SCRIPT=`-Zeile, `huellen_mit_verworfenem_stderr`)
 bekommt die feste Menge zusaetzlich eine Probe `kern-NN-<Ereignis>`, die den Python-Kern direkt mit derselben Eingabe
 startet; sein Exit und sein Traceback zaehlen wie bei jedem Hook.
-GRENZE (nicht erkennbar, steht nicht in der Aussage „kein Hook stuerzt ab“): Huellen, die bei fehlendem Skript oder Python
-stumm mit 0 enden (`nachzug_melder.sh`, `wieder_melder.sh`, `selbstanklage_waechter.sh`, `stash_block.sh`,
-`mainfolder_protect_block.sh`, `popup_block.sh`), melden das nicht; `einordnung_waechter.sh` protokolliert einen Absturz
-ausserdem nur in einer Datei.
+Huellen mit stummem Durchlass (`nachzug_melder.sh`, `wieder_melder.sh`, `selbstanklage_waechter.sh`, `stash_block.sh`,
+`mainfolder_protect_block.sh`, `popup_block.sh`; sie enden bei fehlendem Skript oder Python still mit 0) meldet der
+Messlauf selbst nicht. Dafuer gibt es den positiven Nachweis (Plan E7-6: „jeden in `.claude/settings.json` konfigurierten
+Hook-Aufruf“): `nachweis --protokoll <strace> --klon <Klon>` bildet aus den Einstellungen und dem Huellen-Text je
+Hook-Aufruf den Python-Kern (auch ausserhalb von `scripts/hooks/`, z. B. `scripts/nachzug.py`) und verlangt je Aufruf einen
+gelungenen `execve` (`= 0`) mit diesem Kern als vollstaendigem Argument unter dem Klon im Protokoll; mehrere Aufrufe
+desselben Kerns brauchen entsprechend viele Starts, und die direkten Kern-Proben `kern-NN-...` zaehlen mit (sie starten
+den Kern ebenfalls), ersetzen den Huellen-Aufruf also nie. Fehlt ein Start: Name nennen, Exit 2 („nicht messbar“).
+Huelle ohne erkennbaren Kern: lauter Fehler, Exit 2. Gekuerzte `execve`-Argumente (`...`) gelten als nicht belegt; der
+Workflow setzt dafuer `strace -s 4096`.
+GRENZE (bleibt): der Nachweis belegt den START des Kerns, nicht sein Ende; stuerzt ein Kern hinter einer stummen Huelle
+nach dem Start ab, bleibt das ohne Spur (nur die zwei Huellen mit verworfenem stderr haben eine direkte Kern-Probe);
+`einordnung_waechter.sh` protokolliert einen Absturz ausserdem nur in einer Datei.
+
+Messlatte (Art `messlatte`): Exit 1 ist ihr roter Befund; Exit 2 oder 3 heisst „nicht messbar“ (Plan B′7.4: „und das
+Ergebnis Exit 2, nie gruen“) und ergibt hier „nicht gelaufen“, Gesamt-Exit 2.
 """
 from __future__ import annotations
 
@@ -69,6 +82,10 @@ JOBS = ("mess", "koeder")
 # Wert: 126, 127 | Quelle: POSIX-Shell-Vertrag (126 = gefunden, nicht ausfuehrbar; 127 = nicht gefunden) | Folge: die
 # Probe lief nicht, Gesamt-Exit 2 (nicht messbar); ein negativer Exit (Signal) und ein Startfehler zaehlen ebenso.
 NICHT_GELAUFEN_EXIT = (126, 127)
+# Wert: 2, 3 | Quelle: `ks_bau_lauf_messung.py` (Exit 1 = roter Befund, 2 = nicht_messbar, 3 = Selbsttest der Probe
+# gescheitert; Kopf dort) und Plan B′7.4 („Exit 2 = nicht messbar“) | Folge: die Messlatte mit Exit 2 oder 3 lief nicht
+# (Gesamt-Exit 2); Exit 1 bleibt ein Befund (Gesamt-Exit 1).
+MESSLATTE_NICHT_MESSBAR_EXIT = (2, 3)
 # Wert: je Hook-Skript ein erwarteter Exit != 0 | Quelle: `popup_block.sh` reicht Exit 2 des Pruefkerns durch, wenn der
 # Werkzeug-Name ein Popup ist (Kopf der Huelle); gemessen 2026-12-21 mit der Eingabe dieses Skripts: AskUserQuestion
 # -> 2, Bash -> 0. Die uebrigen PreToolUse-Gruppen (Hauptordner-Sperre, Stash-Sperre, Uebergabe-Waechter, Einordnung,
@@ -332,7 +349,8 @@ def lauf(job, klon, *, beispiel=None, koeder=None, runner=None, ergebnis=None, s
         rc, ausgabe = antwort if isinstance(antwort, tuple) else (antwort, "")
         wort = "Hook" if probe["art"] in HOOK_ARTEN else "Probe"
         marke = absturz_marke(ausgabe) if probe["art"] in HOOK_ARTEN and rc is not None else None
-        nicht_gelaufen = rc is None or rc in NICHT_GELAUFEN_EXIT or rc < 0 or marke is not None
+        nicht_gelaufen = (rc is None or rc in NICHT_GELAUFEN_EXIT or rc < 0 or marke is not None
+                          or (probe["art"] == "messlatte" and rc in MESSLATTE_NICHT_MESSBAR_EXIT))
         erwartet = probe.get("erwartet", 0)
         zeilen.append({"name": probe["name"], "art": probe["art"], "exit": rc, "erwartet": erwartet,
                        "nicht_gelaufen": nicht_gelaufen})
@@ -370,6 +388,105 @@ def kontrolle_bewerten(protokoll, koeder, erlaubt=()):
     return 2, "Positiv-Kontrolle fehlgeschlagen (erwartet: Treffer: 1; nicht auswertbar: 0; Exit: 1): " + text
 
 
+_HUELLE_KERN = re.compile(r'"\$(?:SCRIPT_DIR|ROOT)/(?:[\w.-]+/)*([\w.-]+\.py)"')
+_HUELLE_IM_BEFEHL = re.compile(r"scripts/hooks/([\w.-]+\.sh)")
+_STRING = re.compile(r'"((?:[^"\\]|\\.)*)"(\.\.\.)?')
+
+
+def kern_der_huelle(huelle):
+    """Name des Python-Kerns einer Huelle, aus ihrem Text (Zeilen ohne Kommentar, Pfad `"$SCRIPT_DIR/..."` oder
+    `"$ROOT/..."`); der Kern darf auch ausserhalb von `scripts/hooks/` liegen. Nicht eindeutig: ValueError."""
+    zeilen = [z for z in Path(huelle).read_text(encoding="utf-8", errors="replace").splitlines()
+              if not z.lstrip().startswith("#")]
+    kerne = sorted({m[1] for z in zeilen for m in _HUELLE_KERN.finditer(z)})
+    if len(kerne) != 1:
+        raise ValueError("Huelle %s: ihr Python-Kern ist nicht eindeutig erkennbar: %r" % (Path(huelle).name, kerne))
+    return kerne[0]
+
+
+def erwartete_kern_starts(settings_pfad):
+    """{Kern: {"verlangt": Zahl der Starts, "aufrufe": [Probe-Namen]}} fuer jeden konfigurierten Hook-Aufruf.
+    Je Aufruf ein Start der Huelle; hat die Huelle eine direkte Kern-Probe (`kern-NN-...`, verworfener stderr), kommt ein
+    zweiter Start dazu, denn auch sie startet den Kern: sie ersetzt den Huellen-Aufruf nie. Eine Huelle ohne erkennbaren
+    Kern oder ein Aufruf ohne Huelle `scripts/hooks/*.sh` ist ein lauter Fehler (ValueError), nie ein Weglassen."""
+    settings = Path(settings_pfad)
+    ordner = settings.parent.parent / "scripts" / "hooks"
+    verworfen = huellen_mit_verworfenem_stderr(ordner)
+    erwartet = {}
+    for nr, hook in enumerate(hook_aufrufe(settings), 1):
+        name = "hook-%02d-%s" % (nr, hook["ereignis"])
+        treffer = _HUELLE_IM_BEFEHL.search(hook["befehl"])
+        if not treffer:
+            raise ValueError("Hook-Aufruf %s: keine Huelle scripts/hooks/*.sh erkennbar: %r" % (name, hook["befehl"]))
+        huelle = ordner / treffer[1]
+        if not huelle.is_file():
+            raise ValueError("Hook-Aufruf %s: Huelle fehlt: %s" % (name, huelle))
+        eintrag = erwartet.setdefault(kern_der_huelle(huelle), {"verlangt": 0, "aufrufe": []})
+        eintrag["verlangt"] += 2 if treffer[1] in verworfen else 1
+        eintrag["aufrufe"].append(name)
+    return erwartet
+
+
+def gelungene_execve(zeilen):
+    """Je gelungenem `execve` (Rueckgabe 0) die vollstaendig belegten Argument-Strings; gekuerzte Strings (`"..."...`)
+    und eine gekuerzte Liste zaehlen nicht. Rueckgabe: ([[Argument, ...], ...], Zahl der Zeilen mit Kuerzung)."""
+    aufrufe, gekuerzt = [], 0
+    for zeile in zeilen:
+        text = zeile.rstrip()
+        start = text.find("execve(")
+        if start < 0 or not re.search(r"\)\s+=\s+0\s*$", text):
+            continue
+        pos = start + len("execve(")
+        pfad = _STRING.match(text, pos)
+        liste = re.compile(r",\s*\[").match(text, pfad.end()) if pfad else None
+        if not liste:
+            continue
+        pos, elemente, kurz = liste.end(), [], bool(pfad[2])
+        while pos < len(text):
+            while pos < len(text) and text[pos] in " ,":
+                pos += 1
+            if text.startswith("...", pos):                # gekuerzte Liste
+                kurz, pos = True, pos + 3
+                continue
+            wert = _STRING.match(text, pos)
+            if not wert:
+                break
+            if wert[2]:
+                kurz = True
+            else:
+                elemente.append(wert[1])
+            pos = wert.end()
+        aufrufe.append(elemente)
+        gekuerzt += kurz
+    return aufrufe, gekuerzt
+
+
+def nachweis_bewerten(protokoll, klon, settings=None):
+    """(Exit, Text): 0 nur, wenn jeder konfigurierte Hook-Aufruf einen gelungenen `execve` seines Python-Kerns im
+    Protokoll hat; sonst 2 mit dem Namen jedes betroffenen Aufrufs. Nie gruen durch Weglassen."""
+    klon = str(klon).replace("\\", "/").rstrip("/")
+    try:
+        erwartet = erwartete_kern_starts(settings or Path(klon) / ".claude" / "settings.json")
+        with Path(protokoll).open(encoding="utf-8", errors="surrogateescape") as strom:
+            aufrufe, gekuerzt = gelungene_execve(strom)
+    except (ValueError, OSError) as exc:
+        return 2, "Nachweis nicht messbar: %s" % exc
+    belegt = {}
+    for elemente in aufrufe:
+        for arg in elemente:
+            if arg.startswith(klon + "/") and arg.rsplit("/", 1)[-1] in erwartet:
+                kern = arg.rsplit("/", 1)[-1]
+                belegt[kern] = belegt.get(kern, 0) + 1
+    fehlen = ["Kern %s: %d Start(s) verlangt, %d belegt; Aufrufe: %s" % (
+        kern, e["verlangt"], belegt.get(kern, 0), ", ".join(e["aufrufe"]))
+        for kern, e in sorted(erwartet.items()) if belegt.get(kern, 0) < e["verlangt"]]
+    if fehlen:
+        zusatz = " (%d execve-Zeile(n) mit gekuerzten Argumenten zaehlen nicht)" % gekuerzt if gekuerzt else ""
+        return 2, "Nachweis fehlt, nicht messbar%s:\n  %s" % (zusatz, "\n  ".join(fehlen))
+    return 0, "Nachweis: %d Kern(e) fuer %d Hook-Aufrufe gestartet" % (
+        len(erwartet), sum(len(e["aufrufe"]) for e in erwartet.values()))
+
+
 def main(argv=None, runner=None, semgrep_pruefer=semgrep_pruefen):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="aktion", required=True)
@@ -389,7 +506,14 @@ def main(argv=None, runner=None, semgrep_pruefer=semgrep_pruefen):
     kontrolle.add_argument("--protokoll", required=True, type=Path)
     kontrolle.add_argument("--koeder", required=True)
     kontrolle.add_argument("--erlaubt", action="append", default=[])
+    nachweis = sub.add_parser("nachweis", help="je Hook-Aufruf den Start seines Python-Kerns im Protokoll verlangen")
+    nachweis.add_argument("--protokoll", required=True, type=Path)
+    nachweis.add_argument("--klon", required=True)
     args = parser.parse_args(argv)
+    if args.aktion == "nachweis":
+        code, text = nachweis_bewerten(args.protokoll, args.klon)
+        print(text, file=sys.stderr if code else sys.stdout)
+        return code
     if args.aktion == "koeder":
         print(koeder_pfad())
         return 0
