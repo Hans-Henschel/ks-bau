@@ -85,6 +85,17 @@ def _wegwerf_modellkatalog(tmp_path, monkeypatch):
     monkeypatch.setattr(mr, "KATALOG_PFAD", str(datei))
 
 
+@pytest.fixture(autouse=True)
+def _e9_audit_transport_isoliert(monkeypatch):
+    """#3236 E9.3: diese Unit-Tests pruefen den bestehenden Gegencheck-Vertrag.
+
+    V4: der neue gemeinsame Issue-/CR-Anschluss ist hier eine Nachbargrenze.
+    Seine echten Graph-/Hand-Verbraucher samt Hersteller-Sperre prueft
+    test_audit_code_review.py; die bisherigen Paar-/Verdikt-Assertions bleiben.
+    """
+    monkeypatch.setattr(gc, "_audit_start", lambda *args: None)
+
+
 # 80-t1365: Blockade-Parser folgt derselben Markdown-Sichtbarkeit wie EINWAND.
 @pytest.mark.parametrize("prefix", ["", "- ", "+ ", "* ", "1. ", "2) "])
 @pytest.mark.parametrize("label", ["PRUEFBLOCKADE", "**PRUEFBLOCKADE**", "_PRUEFBLOCKADE_", "__PRUEFBLOCKADE__"])
@@ -297,7 +308,10 @@ def test_e0_rechte_datei_verweigert_fremdes_ticket(tmp_path):
 
     def recht(p):
         # OpenCode wildcard: normalisierte Slashes, * -> .*, letzter Treffer gilt.
-        name = str(p.relative_to(p.anchor)).replace("\\", "/")
+        # Cross-volume paths cannot be relative; they retain their absolute
+        # name and must still hit only the default deny rule.
+        name = (p.as_posix() if p.drive.lower() != job.drive.lower()
+                else Path(os.path.relpath(p, job)).as_posix())
         ergebnis = None
         for muster, wert in rights["read"].items():
             regex = re.escape(muster.replace("\\", "/")).replace(r"\*", ".*")
@@ -339,11 +353,12 @@ def test_papier_secretname_liest_keine_bytes(tmp_path):
 def test_papier_opencode_profil_no_vcs_motorpfad(tmp_path):
     import cli_adapter as ca
     papers = [tmp_path / "a.md", tmp_path / "b.md"]
-    rights = ca.papier_rechte_opencode(papers)
+    # Drive-independent: patterns belong to the actual noVCS run workspace.
+    rights = ca.papier_rechte_opencode(papers, workspace_root=tmp_path)
     assert rights["*"] == "deny" and list(rights["read"])[0] == "*"
     assert rights["read"]["*"] == "deny"
     for p in papers:
-        assert rights["read"][str(p.relative_to(p.anchor))] == "allow"
+        assert rights["read"][Path(os.path.relpath(p, tmp_path)).as_posix()] == "allow"
     assert len(rights["read"]) == 3
 
 
@@ -383,7 +398,8 @@ def test_claude_treue_profil_startet_bis_prozessgrenze(monkeypatch, tmp_path):
 
     def fake_spawn(argv, prompt_text, timeout, **kw):
         children.append((argv, kw))
-        return ("", "", 0)
+        return (json.dumps({"type": "assistant", "message": {"role": "assistant",
+                "content": [{"type": "text", "text": "OK"}]}}), "", 0)
 
     monkeypatch.setattr(ca, "_spawn", fake_spawn)
     # W-TESTGATE-LASTSICHT-1 R1: die Probe-Starts laufen ueber die Popen-
@@ -1127,6 +1143,24 @@ def test_e11_nicht_inspizierbare_rundennaht_bricht_ersatz_nicht_ab(monkeypatch):
 # der ersten Fassung ueber den rohen Vier-Felder-Scan gruen und ist hier auf
 # den neuen Kanal UMGESTELLT (Regression, kein Verhaltens-Downgrade).
 # --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("art,grund,expected", [
+    ("provider", "kontingent_erschoepft", True),
+    ("local", "kontingent_erschoepft", False),
+    ("provider", "opencode_strukturierter_fehler", False),
+])
+def test_v244_account_marker_requires_native_limit_stop(art, grund, expected):
+    """Nearest D2 notbremse test covers V1, not V2 without stderr proof.
+
+    A provider quote alone is still insufficient for an enduring account ban.
+    """
+    finding = {
+        "abbruch_grund": grund,
+        "strukturierter_fehler_art": art,
+        "strukturierter_fehler_text": "You have insufficient credits",
+    }
+    assert gc.ist_anbieter_absage(finding)[0] is expected
+
+
 def test_d2_notbremse_mit_limit_muster_sperrt_dasselbe_konto():
     ausgefallen = {
         "cli": "opencode", "model": "opencode-go/kimi-k3", "adapter_exit": 1,
@@ -1231,6 +1265,83 @@ def test_d2_fehltreffer_geschuetzt_stderr_zitat_ist_kein_wechsel_fall():
         "abbruch_grund": "notbremse",
     }
     assert gc.ist_wechsel_fall(ausgefallen) == (False, "")
+
+
+def _4034_agy_befund():
+    import cli_adapter
+    text = ("Individual quota reached. Please upgrade your subscription to "
+            "increase your limits. Resets in 101h49m10s.")
+    # Belegter stderr-Weg aus #3812 ausgabe.log:159/161, keine result-Huelle.
+    stderr = ('AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): '
+              + text + '","status":"RESOURCE_EXHAUSTED","error_code":429,'
+              '"code_kind":"http","retryable":true,"error_id":'
+              '"63c2f71a-681b-4c8e-b6da-2c01a1f5c613-1"}\n')
+    ev = cli_adapter._agy_stderr_ereignis_aus_zeile(stderr)
+    return {
+        "cli": "agy", "model": "agy/gemini-4-neon-medium",
+        "adapter_exit": 1, "returncode": 3, "verdict": None, "raw_output": "",
+        "abbruch_grund": "agy_result_error", "strukturierter_fehler": True,
+        "strukturierter_fehler_art": ev.source,
+        "strukturierter_fehler_text": ev.text,
+        "stderr_tail": stderr,
+    }
+
+
+def test_4034_agy_kontingent_ersetzt_konto():
+    """Faengt Abbruch der Ersatz-Kette am agy-Kontingent statt Konto-Wechsel."""
+    f = _4034_agy_befund()
+    assert gc._ist_ersetzbar(f)[:2] == (True, "konto")
+    laeuft = gc._judge(_ok(_GLM, "VERDIKT: GO"))
+    gewaehlt = []
+
+    def runde_fn(paar, effs, nr, erste, *, plaetze, versuche):
+        gewaehlt.extend(paar)
+        cli, model = paar[0]
+        return [{"cli": cli, "model": model, "adapter_exit": 0,
+                 "returncode": 0, "raw_output": "VERDIKT: GO", "error": ""}]
+
+    findings, verworfen, historie = gc._ersatz_kette(
+        "claude", [(f["cli"], f["model"]), ("opencode", _GLM)],
+        [None, None], [f, laeuft], [
+            {"cli": "agy", "model": "agy/gemini-3.6-flash-low",
+             "familie": "google", "konto": gc.konto(f["model"], cli="agy")},
+            {"cli": "claude", "model": "sonnet",
+             "familie": "anthropic", "konto": "claude:anthropic"}],
+        runde_fn, types.SimpleNamespace(), melder=lambda _text: None)
+    assert gewaehlt == [("claude", "sonnet")]
+    assert findings[0]["verdict"] == "GO"
+    assert verworfen and historie
+
+
+def test_4034_agy_absage_persistiert_sperre(tmp_path):
+    """Sichert #3839-Merker mit einem ueber stderr typisierten Befund ab."""
+    import pruefer_rotation
+    f = _4034_agy_befund()
+    assert gc.ist_anbieter_absage(f)[0] is True
+    pfad = str(tmp_path / "rotation.json")
+    gc._merke_kontingent_sperren([], [f], pfad=pfad, melder=lambda _text: None)
+    assert gc.konto(f["model"], cli="agy") in pruefer_rotation.lies_sperren(pfad)
+    assert gc.ist_anbieter_absage({
+        **f, "stderr_tail": "AGY_ERROR: local quota file missing"}) == (False, "")
+
+
+@pytest.mark.parametrize("pruef_art", [None, "plan", "audit", "kontra", "treue", "smoke"])
+def test_4034_rotation_freies_konto_vor_gesperrtem_unbenutztem(tmp_path, pruef_art):
+    """Faengt reihum, das ein nie benutztes gesperrtes Konto nach vorn hebt."""
+    import pruefer_rotation
+    roh = [{"cli": "opencode", "model": _GPT},
+           {"cli": "opencode", "model": _GLM}]
+    gesperrt = gc.konto(_GPT, cli="opencode")
+    assert gesperrt != gc.konto(_GLM, cli="opencode")
+    pfad = str(tmp_path / "rotation.json")
+    assert pruefer_rotation.merke_sperre(
+        gesperrt, pfad=pfad, melder=lambda _text: None)[0]
+    kandidaten = gc.kandidaten_pruefer(
+        "claude", kandidaten_fn=lambda: roh,
+        zuletzt=[pruefer_rotation.schluessel("opencode", _GLM)],
+        rotation_pfad=pfad, melder=lambda _text: None, pruef_art=pruef_art)
+    assert [k["model"] for k in kandidaten] == (
+        [_GLM] if pruef_art == "smoke" else [_GLM, _GPT])
 
 
 def test_d2_lokaler_fehler_mit_limit_wort_ist_kein_wechsel_fall():
@@ -3576,11 +3687,29 @@ def test_plan_pflichtfragen_nur_bei_plan():
         _erwarte_keine_planfragen(text)
 
 
+@pytest.mark.parametrize("mit_t5", [False, True])
+def test_e9_testfrage_auftrag_und_fingerabdruck(mit_t5):
+    """#3236 E9.2: Pflichtfrage fehlt bisher trotz vorhandener Testnachweise."""
+    titel = "## Testfrage im Audit (Pruef-Auftrag, nicht Pruefstoff)"
+    audit = gc.prompt_mit_format("BAU-BERICHT", "audit", mit_t5)
+    vorlage = gc.vorlagen_text("audit", mit_rueckverfolgung=mit_t5)
+    assert audit.count(titel) == vorlage.count(titel) == 1
+    assert "nächstliegenden vorhandenen Test" in audit
+    assert "PRUEFBLOCKADE" in audit
+    assert "NO-GO" in audit
+    assert "Pflichtfeld" in audit
+    assert audit == (gc.PROMPT_ROLLEN_BLOCK + "BAU-BERICHT"
+                     + vorlage.removeprefix(gc.PROMPT_ROLLEN_BLOCK))
+    for art in ("plan", "kontra", "treue", "beispiel", "smoke"):
+        assert titel not in gc.prompt_mit_format("BAU", art, mit_t5)
+
+
 def test_audit_einwand_block_nur_bei_audit():
     roh = "# Auftrag\nPruefe X.\n"
     assert gc.prompt_mit_format(roh, "audit") == (
         gc.PROMPT_ROLLEN_BLOCK + roh.rstrip()
         + gc.PROMPT_AUDIT_EINWAND_BLOCK + gc.PROMPT_AUDIT_WEG_ZEILE
+        + gc.PROMPT_AUDIT_TESTFRAGE  # #3236 E9.2: neuer Audit-Auftragsblock
         + gc.PROMPT_EINWAND_KLASSEN + gc.PROMPT_KLASSEN_FORMAT_BLOCK)
     for art in (None, "plan", "kontra", "treue", "smoke"):
         assert gc.PROMPT_AUDIT_EINWAND_BLOCK not in gc.prompt_mit_format(roh, art)
@@ -4873,10 +5002,27 @@ def test_plan_fremde_dateien_an_beiden_schreiborten_bleiben(monkeypatch, tmp_pat
     for p in fremde:
         p.write_text("fremder Inhalt", encoding="utf-8")
     monkeypatch.setattr(gc.tempfile, "gettempdir", lambda: str(normal))
-    monkeypatch.setattr(gc, "_naechste_lauf_nr", lambda: 987654)
+    monkeypatch.setattr(gc, "_lauf_prompt_name", lambda: name)
     code, gesehen, ernte, err, _out = _w6_plan_lauf(monkeypatch, tmp_path)
     assert code == gc.EX_RUN_ERROR and gesehen == ernte == []
     assert "Plan-Pflichtfragen" in err
+    assert all(p.read_text(encoding="utf-8") == "fremder Inhalt" for p in fremde)
+
+
+def test_t4209_a1_alter_pid_zaehler_name_blockiert_den_lauf_nicht(monkeypatch, tmp_path):
+    """T4209-A1: Rest eines frueheren Prozesses (gleiche PID, gleicher Zaehler)
+    im Temp-Ordner und am Rueckfall-Ort laesst den Lauf nicht scheitern."""
+    normal = tmp_path / "normal"
+    normal.mkdir()
+    n = gc._lauf_nr
+    fremde = []
+    for i, ort in enumerate((normal, tmp_path)):
+        p = ort / ("gegencheck_prompt_%d_%d.md" % (os.getpid(), n + 1 + i))
+        p.write_text("fremder Inhalt", encoding="utf-8")
+        fremde.append(p)
+    monkeypatch.setattr(gc.tempfile, "gettempdir", lambda: str(normal))
+    code, gesehen, ernte, err, _out = _w6_plan_lauf(monkeypatch, tmp_path)
+    assert code == gc.EX_GO and gesehen and "Papier-Auftrag nicht anlegbar" not in err
     assert all(p.read_text(encoding="utf-8") == "fremder Inhalt" for p in fremde)
 
 
@@ -5355,7 +5501,10 @@ def test_e6_cmd_check_rohtext_limit_akte_statistik_und_meldekanal(monkeypatch, t
     assert len(reports[0]["limit_meldungen"]) == 1
     assert reports[1]["limit_meldungen"] == []
     zeilen = [z for _, _, z in befunde.ausfall_reihe()]
-    assert len(zeilen) == 2  # Ein Beleg je Ausfall, nicht je Meldung.
+    # W-FIX-5 (c), Zaehlachse belegt geaendert: eine Zeile je Meldeschluessel (Konto+Fenster)
+    # und Rechner statt je Ausfall — zwei Laeufe mit demselben Limit-Fenster ergeben eine
+    # Zeile; das Doppel steht als Zaehler `akte_unterdrueckt` im Buch (test_wfix5_ausfall_meldung).
+    assert len(zeilen) == 1
     assert all("Go usage limit exceeded" in z and "Klasse: Limit" in z
                and "Konto: openai" in z and "Fenster-Ende:" in z for z in zeilen)
 
@@ -5867,11 +6016,11 @@ def test_e0_opencode_overlay_bis_spawn(monkeypatch, tmp_path, pruef_art, mehrere
 
     def spawn(argv, prompt_text, timeout, **kw):
         overlay = json.loads(kw["extra_env"][ca.DIENST_SPERRE_ENV])
-        assert overlay["permission"] == ca.papier_rechte_opencode([p], stand_ordner=stand)
+        assert overlay["permission"] == ca.papier_rechte_opencode([p], stand_ordner=stand, workspace_root=job)
         assert overlay["agent"]["ks-pruefer"]["permission"] == overlay["permission"]
         assert Path(kw["cwd"]).resolve() == job
         gesehen.append(argv)
-        return "", "", 0
+        return json.dumps({"type": "text", "part": {"text": "OK"}}), "", 0
 
     monkeypatch.setattr(ca, "_spawn", spawn)
     args = types.SimpleNamespace(cli="opencode", model="fixture", prompt_file=str(p),
@@ -6261,16 +6410,16 @@ def test_ah_pre_im_inline_code_oeffnet_keinen_block():
 
 
 def test_w6_blinder_ordner_traegt_nur_plugin_aus_projektdatei(tmp_path):
-    """W6 E1: `opencode.json` im blinden Ordner = genau {"plugin": [...]} aus der
+    """W6 E1 / V2 E3: blinder Ordner traegt genau {"plugins": [...]} aus der
     Projekt-Datei; Rollen-Kopie unveraendert."""
     proj = tmp_path / "opencode.json"
-    proj.write_text(json.dumps({"plugin": ["@x/y"], "permission": {"edit": "allow"},
+    proj.write_text(json.dumps({"plugins": ["@x/y"], "permission": {"edit": "allow"},
                                 "mcp": {"a": {}}, "tools": {"q": False}}),
                     encoding="utf-8")
     ws = gc._blind_ordner_fuer(tmp_path / "basis", 1, 1, "opencode", "glm",
                                projekt_json=proj)
     assert json.loads((ws / "opencode.json").read_text(encoding="utf-8")) == {
-        "plugin": ["@x/y"]}
+        "plugins": ["@x/y"]}
     rolle = ws / ".opencode" / "agent" / ("%s.md" % gc.PRUEFER_ROLLE)
     assert rolle.read_text(encoding="utf-8") == gc.BLINDE_ROLLE
 
@@ -6281,7 +6430,7 @@ def test_w6_projektdatei_ohne_plugin_laut_und_ohne_datei(tmp_path, capsys):
     ws = gc._blind_ordner_fuer(tmp_path / "basis", 1, 1, "opencode", "glm",
                                projekt_json=proj)
     assert not (ws / "opencode.json").exists()
-    assert "plugin` fehlt" in capsys.readouterr().err
+    assert "plugins` fehlt" in capsys.readouterr().err
     assert gc._blind_plugin_eintrag(tmp_path / "gibt_es_nicht.json") == {}
     assert "nicht lesbar" in capsys.readouterr().err
 
@@ -6290,7 +6439,7 @@ def test_w6_echte_projektdatei_liefert_plugin():
     """Die echte Projekt-Datei ist die Quelle (nicht hart kodiert)."""
     echt = json.loads((Path(gc.__file__).resolve().parent.parent / "opencode.json")
                       .read_text(encoding="utf-8"))
-    assert gc._blind_plugin_eintrag() == {"plugin": echt["plugin"]}
+    assert gc._blind_plugin_eintrag() == {"plugins": echt["plugins"]}
 
 
 def test_w6_papier_rolle_behaelt_permission_und_bekommt_plugin(tmp_path):
@@ -6298,7 +6447,7 @@ def test_w6_papier_rolle_behaelt_permission_und_bekommt_plugin(tmp_path):
     (tmp_path / "o").mkdir()
     gc._papier_rolle_anlegen(tmp_path / "o", [str(tmp_path / "a.md")])
     cfg = json.loads((tmp_path / "o" / "opencode.json").read_text(encoding="utf-8"))
-    assert set(cfg) == {"$schema", "permission", "plugin"}
+    assert set(cfg) == {"$schema", "permission", "plugins"}
 
 
 def _projekt_mit_json(monkeypatch, tmp_path, inhalt):
@@ -6313,15 +6462,15 @@ def test_w6_papier_rolle_opencode_json_aus_projektdatei(monkeypatch, tmp_path):
     Schluessel der Projekt-Datei (mcp, tools, permission) wandern NICHT mit; die
     Rechte sind die der Papier-Rolle."""
     _projekt_mit_json(monkeypatch, tmp_path, {
-        "plugin": ["@x/y"], "permission": {"edit": "allow"},
+        "plugins": ["@x/y"], "permission": {"edit": "allow"},
         "mcp": {"a": {}}, "tools": {"q": False}})
     (tmp_path / "o").mkdir()
     pfade = [str(tmp_path / "a.md"), str(tmp_path / "b.md")]
     gc._papier_rolle_anlegen(tmp_path / "o", pfade)
     cfg = json.loads((tmp_path / "o" / "opencode.json").read_text(encoding="utf-8"))
-    assert cfg["plugin"] == ["@x/y"]
-    assert set(cfg) == {"$schema", "permission", "plugin"}
-    assert cfg["permission"] == gc.papier_rechte_opencode(pfade)
+    assert cfg["plugins"] == ["@x/y"]
+    assert set(cfg) == {"$schema", "permission", "plugins"}
+    assert cfg["permission"] == gc.papier_rechte_opencode(pfade, workspace_root=tmp_path / "o")
     assert (tmp_path / "o" / ".opencode" / "agent" / ("%s.md" % gc.PRUEFER_ROLLE)).is_file()
 
 
@@ -6332,9 +6481,9 @@ def test_w6_papier_rolle_projektdatei_ohne_plugin_laut_lauf_geht_weiter(
     _projekt_mit_json(monkeypatch, tmp_path, {"permission": {"edit": "allow"}})
     (tmp_path / "o").mkdir()
     gc._papier_rolle_anlegen(tmp_path / "o", [str(tmp_path / "a.md")])
-    assert "plugin` fehlt" in capsys.readouterr().err
+    assert "plugins` fehlt" in capsys.readouterr().err
     cfg = json.loads((tmp_path / "o" / "opencode.json").read_text(encoding="utf-8"))
-    assert "plugin" not in cfg and set(cfg) == {"$schema", "permission"}
+    assert "plugins" not in cfg and set(cfg) == {"$schema", "permission"}
     assert (tmp_path / "o" / ".opencode" / "agent" / ("%s.md" % gc.PRUEFER_ROLLE)).is_file()
 
 
@@ -6577,3 +6726,19 @@ def test_einwand_zu_knapp_mit_weg_bindet_in_jeder_stufe():
         f = gc.schwelle_anwenden({"einwaende": einwaende, "verdict": "NO-GO"}, stufe)
         assert f["bindend"] is True, stufe
         assert f["unter_schwelle"] == [], stufe
+
+
+def test_bauer_frage4_satz_ohne_fuenfte_frage():
+    text = gc.PROMPT_PLAN_PFLICHTFRAGEN
+    assert "Beantworte alle vier Fragen ausdruecklich:" in text
+    block = text.split("## Pflichtfragen an jeden Plan-Pruefer", 1)[1]
+    nummern = [z[:2] for z in block.splitlines() if z[:1].isdigit() and z[1:3] == ". "]
+    assert nummern == ["1.", "2.", "3.", "4."]
+    frage4 = block.split("\n4. ", 1)[1]
+    for wort in ("Rechnerlast/Zeit", "ergaenzen „zu viel“", "bleibt bindend",
+                 "nicht den Ausschluss einer Fremdloesung", "Frage 2/3 unveraendert",
+                 "leichteren Weg"):
+        assert wort in frage4, wort
+    frage23 = block.split("\n2. ", 1)[1].split("\n4. ", 1)[0]
+    assert "Aufwand rechtfertigt keinen Ausschluss, harte Fakten tun es." in frage23
+    assert "Rechnerlast" not in frage23

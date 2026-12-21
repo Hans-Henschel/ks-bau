@@ -272,7 +272,8 @@ def test_explicit_tests_grouped_and_parameter_suffix_preserved(world):
     quoted = ('"tests/test_red.py::test_bug[param]"' if os.name == 'nt'
               else "'tests/test_red.py::test_bug[param]'")
     interpreter = f'"{sys.executable}"' if os.name == 'nt' else shlex.quote(sys.executable)
-    assert command == (f"{interpreter} -m pytest -q -p no:cacheprovider "
+    # -rfEs preserves failure/error summaries and adds skips; selection remains checked (V7).
+    assert command == (f"{interpreter} -m pytest -q -rfEs -p no:cacheprovider "
                        f"{quoted} tests/test_red.py::test_other" + SILENCE)
 
 
@@ -301,7 +302,7 @@ def test_exact_node_does_not_run_existing_substring_test(world, monkeypatch, cap
     assert len(calls) == 1
     command = calls[0]["args"][calls[0]["args"].index("--cmd") + 1]
     interpreter = f'"{sys.executable}"' if os.name == 'nt' else shlex.quote(sys.executable)
-    assert command == (f"{interpreter} -m pytest -q -p no:cacheprovider "
+    assert command == (f"{interpreter} -m pytest -q -rfEs -p no:cacheprovider "
                        "tests/test_green.py::test_safe" + SILENCE)
 
 
@@ -326,7 +327,7 @@ def test_class_node_and_one_parameter_execute_exactly(world, monkeypatch, capsys
     quoted = ('"tests/test_green.py::TestSafe::test_safe[1]"' if os.name == 'nt'
               else "'tests/test_green.py::TestSafe::test_safe[1]'")
     interpreter = f'"{sys.executable}"' if os.name == 'nt' else shlex.quote(sys.executable)
-    assert command == f"{interpreter} -m pytest -q -p no:cacheprovider {quoted}" + SILENCE
+    assert command == f"{interpreter} -m pytest -q -rfEs -p no:cacheprovider {quoted}" + SILENCE
 
 
 @pytest.mark.parametrize("character", ['&', '%', '!', '"', "'", '$', '`', ';', '\n'])
@@ -359,7 +360,7 @@ def test_interpreter_path_with_spaces_is_quoted(world, monkeypatch):
     call = json.loads(world[2].read_text().splitlines()[0])
     command = call["args"][call["args"].index("--cmd") + 1]
     quoted = f'"{executable}"' if os.name == 'nt' else shlex.quote(executable)
-    assert command == f"{quoted} -m pytest -q -p no:cacheprovider tests/test_red.py::test_bug" + SILENCE
+    assert command == f"{quoted} -m pytest -q -rfEs -p no:cacheprovider tests/test_red.py::test_bug" + SILENCE
 
 
 def test_discovery_keeps_class_scope_for_same_method_name(world, capsys):
@@ -465,9 +466,12 @@ def test_later_head_failure_overrides_verified(world, monkeypatch, capsys):
     sha = head(world, [("tests/test_a_red.py", "def test_bug():\n    assert True\n"),
                        ("tests/test_b_red.py", "def test_other():\n    assert True\n")])
     monkeypatch.setenv("FAKE_MODE", "second_head_red")
-    assert invoke(world, sha, "--json") == 3
+    # Beauftragte Vertragsaenderung, Ticket #4260 (E25), Ziel 2 (H8/V7): Rot-Tor endet beim ersten VERIFIED in
+    # fester Pfad-Reihenfolge; eine danach liegende nicht pruefbare Datei kippt den Lauf nicht mehr
+    # (alt: Exit 3 nach 2 Aufrufen). Keine Abschwaechung fuer Gruen: ein Beleg genuegt dem Tor.
+    assert invoke(world, sha, "--json") == 0
     assert json.loads(capsys.readouterr().out)["files"][0]["report"]["verdict"] == "VERIFIED"
-    assert len(world[2].read_text().splitlines()) == 2
+    assert len(world[2].read_text().splitlines()) == 1
 
 
 def test_stderr_silenced_keeps_collecting_block_in_tail_window(tmp_path):

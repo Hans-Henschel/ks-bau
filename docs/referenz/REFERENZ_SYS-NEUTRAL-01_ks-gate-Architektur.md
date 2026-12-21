@@ -31,7 +31,7 @@
 
 ```
 [CLI-Hook-Event]                 (harness-spezifisch: Claude PreToolUse / Codex PreToolUse /
-   │                              Gemini BeforeTool / OpenCode tool.execute.before / Git pre-commit)
+   │                              Gemini BeforeTool / OpenCode ctx.tool.hook("execute.before") / Git pre-commit)
    ▼
 [Adapter pro Runtime]  ── übersetzt Payload rein + Verdikt raus (DÜNN, harness-spezifisch)
    │   normalisiert {actor,set,op,path,proposed_content}   ◄── das einzig CLI-Eigene
@@ -84,9 +84,9 @@ ks_gate.check(
 | **Claude Code** | `PreToolUse(Edit\|Write\|Bash\|Read)` | `tool_name`/`tool_input` (`file_path`,`content`,`old_string/new_string`) → {op,path,proposed} | `exit 2` + `hookSpecificOutput.permissionDecision:"deny"` (heutiger `_emit_block`) |
 | **Codex** | `PreToolUse` (hooks.json `command`) | stdin-JSON (`cwd`,`hook_event_name`, apply_patch/Edit-Args) → {op,path,proposed} | `exit 2` + `hookSpecificOutput.permissionDecision:"deny"` |
 | **Gemini** | `BeforeTool` (settings.json hook) | stdin-JSON (`cwd`,`hook_event_name`, tool-args) → {op,path,proposed} | `exit 2` + `{"decision":"deny","reason":...}` |
-| **OpenCode** | `tool.execute.before` (JS-Plugin) | JS-Shim ruft `ks_gate.py` als Subprozess mit {op,path,proposed} | bei Exit ≠ 0 → `throw new Error(reason)` |
+| **OpenCode 2.4.4** | `ctx.tool.hook("execute.before")` (Verzeichnis-Plugin) | JS-Shim ruft `opencode_gate_adapter.py` mit `{tool:event.tool,args:event.input,cwd}` (einschließlich `shell.workdir`) | bei Exit ≠ 0 → `throw new Error(reason)`; `execute` fail-closed, solange innere Schreib-/Shell-Hooks unbelegt sind |
 
-**⚠ Der Eingriffspunkt sitzt IM Werkzeug-Prozess — und ein Start-Schalter kann ihn entfernen.** *(Gerettet 2026-08-28 aus `docs/renovation/bauplaene/BAUPLAN_SYS-SEC0_waechter-wirksam.md` `:36-49`; **jenes Papier wird in Welle R / `SYS-DOCARCHIV-01` archiviert** — deshalb als Pfad-Zitat statt als Link.)* Die OpenCode-Zeile oben ist keine bloße Verdrahtungs-Variante, sondern die **Existenzbedingung** von Schicht 1 auf diesem Weg: `.opencode/plugins/ks_gate_hook.js` fängt die Tool-Aufrufe ab und ruft `scripts/hooks/opencode_gate_adapter.py`, der die Prüf-Kerne `checks/persona.py`, `checks/mainfolder.py`, `checks/git_stash.py`, `checks/secret.py` und `_shell_write_scan.py` fährt. Daraus folgen zwei dauerhaft geltende Sätze:
+**⚠ Der Eingriffspunkt sitzt IM Werkzeug-Prozess — und ein Start-Schalter kann ihn entfernen.** *(Gerettet 2026-08-28 aus `docs/renovation/bauplaene/BAUPLAN_SYS-SEC0_waechter-wirksam.md` `:36-49`; **jenes Papier wird in Welle R / `SYS-DOCARCHIV-01` archiviert** — deshalb als Pfad-Zitat statt als Link.)* Die OpenCode-Zeile oben ist keine bloße Verdrahtungs-Variante, sondern die **Existenzbedingung** von Schicht 1 auf diesem Weg: `.opencode/plugins/ks_gate_hook/index.js` fängt die Tool-Aufrufe ab und ruft `scripts/hooks/opencode_gate_adapter.py`, der die Prüf-Kerne `checks/mainfolder.py`, `checks/git_stash.py`, `checks/secret.py` und `_shell_write_scan.py` fährt (Persona-Schutz war bereits vor V2 entfernt, W-SPERRABRISS-E3A1). Daraus folgen zwei dauerhaft geltende Sätze:
 
 1. **`--pure` entfernt ALLE Plugins, auch die projekteigenen Wächter.** Ein Adapter-Startbefehl mit diesem Schalter lässt Persona-, Hauptordner-, git-stash- und Geheimnis-Schutz auf dem gesamten Adapter-Weg (jeder `gegencheck.py`- und `build.py`-Lauf) **komplett ausfallen** — still, ohne Fehler. Deshalb trägt der Startbefehl ihn nicht; die Begründung steht als Kommentar an der Stelle selbst (`scripts/cli_adapter.py:903-908`, nachgemessen 2026-08-28: kein `--pure` mehr im Startbefehl).
 2. **Der scheinbar naheliegende Aufrufer-Weg kann das nicht ersetzen.** Ruft der *Aufrufer* die Prüf-Kerne selbst auf, deckt er Eingriffe **während** des Laufs grundsätzlich nicht ab — der Eingriffspunkt sitzt im Werkzeug-Prozess, nicht im Aufrufer. Nur ein geladenes Plugin fängt die Live-Tool-Aufrufe. Ebenso unvollständig ist der reine Rechte-Weg der Runtime: er deckt Datei-Ziele, aber keine Kommandozeilen-Muster und kein `git stash`.

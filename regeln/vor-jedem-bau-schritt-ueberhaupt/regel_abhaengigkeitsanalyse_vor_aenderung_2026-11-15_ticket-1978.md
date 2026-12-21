@@ -9,6 +9,6 @@ maschinell geprüft: ""
 ---
 # Abhängigkeitsanalyse vor jeder Änderung
 
-Vor jedem Bug-Fix, Feature, Refactor: Wer liest, schreibt, verlässt sich auf die betroffene Stelle? Eigene Sektion „Betroffene Stellen und Abhängigkeiten“ im Plan. Lieber eine zu viel als eine zu wenig. Wozu: Keine betroffene Stelle soll unbemerkt bleiben (Kern `AGENTS.md:79`, „Vor jeder Änderung“).
+Vor jedem Bug-Fix, Feature, Refactor: Wer liest, schreibt, verlässt sich auf die betroffene Stelle? Eigene Sektion „Betroffene Stellen und Abhängigkeiten“ im Plan. Lieber eine zu viel als eine zu wenig. Wozu: Keine betroffene Stelle soll unbemerkt bleiben (Kern `AGENTS.md` §„Arbeitsmodus“, „Vor jeder Änderung“).
 
 **Kartier-Haltung:** System nennen und ALLE Stellen durchgehen, auch leere/saubere Felder explizit als „leer“ markieren (nicht weglassen). Eine fehlende Stelle = alles neu durchgehen, nicht nur die eine nachtragen. Mess-Stab: Nennt die Antwort auf „welche Stellen sind betroffen?“ eine einzige Stelle, ist die Karte unvollständig — erst die anderen prüfen und „nicht betroffen“ explizit dazuschreiben.

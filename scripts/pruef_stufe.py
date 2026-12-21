@@ -8,8 +8,10 @@ W3: KLASSEN_SCHWELLE und PRUEFER_ZAHL sind die gemeinsame Tabelle fuer Plan/Audi
 Aufruf:
   python scripts/pruef_stufe.py vorschlagen --rueckholbar ja|nein --reichweite kaum|initiative|uebergreifend
                                          [--datei PFAD]... [--dateien-aus DATEI] [--json]
+                                         [--anlass ziel-karte|initiative|neue-faehigkeit|reparatur]
       schreibt NICHTS, gibt Stufe + Grund-Satz aus (beide Antworten, ggf. Regel-Pfad-Treffer).
-      Ergebnis = max(Tabelle, Untergrenze der genannten Dateien).
+      Ergebnis = max(Tabelle, Untergrenze der genannten Dateien). Anlass ergaenzt nur einen Hinweis;
+      JSON traegt `hinweis` immer (Text oder null), unbekannter Anlass: stderr-Zeile, weiter Exit 0.
   python scripts/pruef_stufe.py setzen <nr> --stufe S --grund TEXT [--datei PFAD]... [--dateien-aus DATEI]
       schreibt den Kommentar `Pruef-Stufe: S · Grund: TEXT`. Erlaubt, wenn keine Stufe besteht oder
       S >= bestehende Stufe UND S >= Untergrenze der genannten Dateien; sonst Exit 2 ohne Schreiben.
@@ -88,6 +90,28 @@ def bindet(klasse, stufe) -> bool:
 
 
 REICHWEITEN = ("kaum", "initiative", "uebergreifend")
+# SYS-REGELN-RICHTUNG-01 W6: Anlass-Art, unabhaengig von Reichweite und Einstufung.
+ANLAESSE = ("ziel-karte", "initiative", "neue-faehigkeit", "reparatur")
+HINWEIS_A = (
+    "Bei Initiative oder Ziel-Karte gehört ein Blick nach außen samt Alternativen zum eigenen Weg "
+    "in aller Regel dazu, damit das Ziel nicht ohne Alternativen steht (Beispiel #3959). "
+    "Das ist eine Untergrenze, keine Obergrenze; wer ihn auslässt, sagt, warum. "
+    "Recherche ist erlaubt, sobald sie nützt."
+)
+HINWEIS_B = (
+    "Bei einer neuen Fähigkeit gehört ein Blick nach außen dazu; der Fremdlösungs-Nachweis "
+    "(WFB-FVE-01) gilt wie immer, damit nichts neu gebaut wird, was es schon gibt. "
+    "Das ist eine Untergrenze, keine Obergrenze. Mehr Recherche ist erlaubt, sobald sie nützt."
+)
+HINWEISE = {"ziel-karte": HINWEIS_A, "initiative": HINWEIS_A,
+            "neue-faehigkeit": HINWEIS_B, "reparatur": None}
+
+
+def hinweis_fuer(anlass):
+    """Optionaler Anlass an der CLI-Grenze: Text oder None, auch fuer unbekannte Werte."""
+    return HINWEISE.get(anlass)
+
+
 # Quelle der Regel-Pfadliste: scripts/graph_prototype_w_graph2.py:4204 (REGEL_PFADE).
 REGEL_QUELLE = SKRIPTE / "graph_prototype_w_graph2.py"
 # Werkzeug-Einstellung, die die Pruef-Stufen-Untergrenze zusaetzlich auf `schwer` hebt.
@@ -379,8 +403,7 @@ def _grund_satz(rueckholbar, reichweite, tabelle, ug, treffer, anzahl_dateien):
 def _schreiben(nr, text):
     """Kommentar schreiben (Naht `halte_tafel._gh`): (True, None) oder (False, Grund). Keine Wiederholung."""
     import absender_vormerkung
-    absender_vormerkung.vormerken(nr, text)
-    _, grund = ht._gh(["issue", "comment", str(nr), "--body-file", "-"], ht.SCHREIB_ZEIT, eingabe=text)
+    _, grund = ht._gh(["issue", "comment", str(nr), "--body-file", "-"], ht.SCHREIB_ZEIT, eingabe=absender_vormerkung.mit_sitzungsmarke(text))
     return (True, None) if grund is None else (False, grund)
 
 
@@ -438,12 +461,19 @@ def cmd_vorschlagen(args):
     tabelle = einstufen(rueckholbar, args.reichweite)
     stufe = max(tabelle, ug, key=stufe_index)
     grund = _grund_satz(rueckholbar, args.reichweite, tabelle, ug, treffer, len(pfade))
+    hinweis = hinweis_fuer(args.anlass)
+    if args.anlass is not None and args.anlass not in ANLAESSE:
+        print(f"Hinweis: Anlass {args.anlass!r} unbekannt (gültig: {', '.join(ANLAESSE)}); "
+              "kein Aufwand-Hinweis", file=sys.stderr)
     if args.json:
         print(json.dumps({"stufe": stufe, "grund": grund, "tabelle": tabelle, "untergrenze": ug,
-                          "treffer": treffer, "dateien": [str(p) for p in pfade]}, ensure_ascii=False))
+                          "treffer": treffer, "dateien": [str(p) for p in pfade],
+                          "hinweis": hinweis}, ensure_ascii=False))
     else:
         print("Stufe: %s" % stufe)
         print("Grund: %s" % grund)
+        if hinweis is not None:
+            print(f"Hinweis: {hinweis}")
     return 0
 
 
@@ -583,6 +613,9 @@ def main(argv=None):
     v = sub.add_parser("vorschlagen", help="Stufe vorschlagen (schreibt nichts)")
     v.add_argument("--rueckholbar", choices=("ja", "nein"), required=True)
     v.add_argument("--reichweite", choices=REICHWEITEN, required=True)
+    v.add_argument("--anlass", default=None, metavar="ANLASS",
+                   help=f"Art des Vorhabens ({'|'.join(ANLAESSE)}), nicht Reichweite; "
+                   "ergaenzt nur einen Aufwand-Hinweis")
     _argumente(v)
     v.add_argument("--json", action="store_true")
     v.set_defaults(fn=cmd_vorschlagen)

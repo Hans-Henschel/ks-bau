@@ -1,6 +1,6 @@
 ---
 name: feedback-append-tabelle-ganz-lesen
-description: "Vor ID-Vergabe in wachsenden Append-Tracker-Tabellen (PC-NN, C-NN, IDEE-NNN) bis ans Tabellenende lesen — ein Teil-Read sieht die letzten Zeilen nicht und kann eine Doppel-ID erzeugen"
+description: "Vor ID-Vergabe in wachsenden Append-Tabellen (PC-NN, C-NN, IDEE-NNN) bis ans Tabellenende lesen (Teil-Read kann Doppelvergabe ermöglichen); danach Doppel-Check"
 lagen:
   - Bei Plan-Doc-Pflege (Bauplan, Konzept, Memo)
 bindung: P2

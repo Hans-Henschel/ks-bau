@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SYS-NACHZUG-02 - Nachzug von main fuer Chef und Mini.
+"""SYS-NACHZUG-02 - Nachzug von main fuer Manager und Planer.
 
 Aufrufe (Details: docs/tech/SCRIPTS.md):
   nachzug.py           meldet nur Rueckstand (UserPromptSubmit), zieht nie;
@@ -11,10 +11,10 @@ Aufrufe (Details: docs/tech/SCRIPTS.md):
   nachzug.py --start   startup/resume/fork -> ruhig; clear -> zug (helfer bleibt); stumm
   nachzug.py --werkzeug jede Aktivitaet, auch von Helfern, erneuert zug samt Uhr; helfer bleibt
   nachzug.py --bericht Stop-Hook fuer Ticket-Sitzungen (SYS-RUHE-01 E4): Bericht muss mit einer Marke beginnen;
-                       FERTIG/BLOCKER/ENTSCHEIDUNG gehen zusaetzlich als Orca-Nachricht an den Mini (E7.10c)
+                       FERTIG/BLOCKER/ENTSCHEIDUNG gehen ans Starter-Ticket; nur ohne Starter-Zeile wird GitHub-Eltern gelesen
 Funktion fuer den Melder: pruefe(cwd, session_id, erinnern=False) -> Text oder None.
 
-Wer: nur Ordner, deren Auftrag.md unter `## Rolle` Chef oder Mini traegt. Es schweigt ohne diese Rolle, bei
+Wer: nur Ordner, deren Auftrag.md unter `## Rolle` Manager oder Planer traegt. Es schweigt ohne diese Rolle, bei
 KS_SELBSTLAUF_STILL=1 und bei agent_id (ausser --werkzeug). Die Rolle liest nur Auftrag.md (eigene Leseroutine, kein Import von ticket_sitzung); eine
 Ticket-Sitzung zahlt damit kein Git.
 
@@ -34,15 +34,19 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import math
+from time import monotonic as _uhr_monotonic
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ruhe  # noqa: E402  (SYS-RUHE-01: Marken-Leser)
+from sitzung_rolle import (ROLLE_PLANER, ROLLEN_DELEGATOR, rolle_aus_auftragstext,
+                          rolle_veraltet_aus_auftragstext, veraltet_zeile)  # noqa: E402
 from start_hilfe import verborgen_kwargs  # noqa: E402
 try:
     import git_lesen
@@ -83,7 +87,6 @@ AKTIV_SCHREIB_ABSTAND = 60
 # ohne Rotation oder stille Kappung, keine Prompt- oder Aufgaben-Inhalte; Zuordnung ueber Sitzung und Ordner.
 MESS_LOG = "nachzug_messung.jsonl"
 
-ROLLEN_AKTIV = ("chef", "mini")
 PFADE = ("AGENTS.md", "regeln/", "scripts/", ".claude/", ".pi/", ".opencode/", ".codex/")
 
 # E7.10c: nur diese Marken gehen als Meldung an den Mini; ZWISCHENSTAND bleibt im Chat (Plan, Weg 2).
@@ -97,16 +100,22 @@ MELDUNG_SPERRE = "kommentiert: "
 # ersten 400 Zeichen des Berichts). Konsequenz: der Betreff traegt Marke und Ticket, der Koerper die ersten
 # 400 Zeichen des Berichts; mehr Text bleibt am Ticket statt in der Nachricht.
 MELDUNG_ZEICHEN = 400
+# Wert 100 Zeichen; Quelle: scripts/herzschlag.py VORSCHAU_ZEICHEN = 100 (die Herzschlag-Vorschau zeigt
+# ohnehin nur die ersten 100 Zeichen der Kopfzeile). Konsequenz: laengerer Kurztext wird in der
+# Uebergabe-Kopfzeile sichtbar mit „…“ gekuerzt (nie still, Kern „keine stillen Limits“); der volle Bericht
+# steht im Kommentar-Rumpf.
+UEBERGABE_KOPF_ZEICHEN = 100
 # Wert 3 s; Quelle: der --bericht-Hook hat 10 s (`.claude/settings.json`), M14 antwortete in < 20 s.
 # Konsequenz: haengt `orca`, endet der Versand mit gemeldetem Grund, und der Hook bleibt in seiner Grenze.
 ORCA_SEKUNDEN = 3
 ORCA_UNGEWISS = "orca ohne Antwort nach %d s" % ORCA_SEKUNDEN
+KOMMENTAR_UNGEWISS = "Kommentar-Zustellung ungewiss (Zeit)"
 # E7.12g/F29: 3 s Versand plus Merker-I/O; 0,63 + 4 + 3 < 10 s Hook-Fenster.
-# Nicht erhalten: Messpunkt ausgelassen, laut, kein Versand. _Schloss taktet mit 0,05 s.
+# Nicht erhalten: Messpunkt ausgelassen, laut, kein Versand. _Schloss taktet nur ausserhalb von Windows mit 0,05 s; Windows wartet in der OS-Schlange.
 SPERRE_SEKUNDEN = 4
 KONTEXT_WIEDERHOLUNG = "(Wiederholung, Zustellung des ersten Versuchs ungewiss) "
-# Wert 3 s je gh-Aufruf; Quelle: ORCA_SEKUNDEN + zwei gh-Aufrufe (Repo-Namen, Kommentar) = 9 s unter den 10 s
-# des Hooks; ein gh-Aufruf dauert im Normalfall Sekunden. Konsequenz: der Ausweg-Kommentar endet statt zu haengen.
+# Wert 3 s je gh-Aufruf; Quelle: bisheriger GH-Wert (Repo-Namen, Kommentar).
+# Konsequenz: Obergrenze je Aufruf; die gemeinsame 9-s-Hook-Frist kappt zusaetzlich samt Folgeanteil.
 GH_SEKUNDEN = 3
 
 ZEILE_EIGENE_COMMITS = ("%d Commits hinter main, zieh nach, sobald kein Helfer läuft: `git merge origin/main`; "
@@ -156,13 +165,10 @@ def _auftrag_ordner(cwd):
     return None
 
 
-ROLLE_ANFAENGE = (("Chef:", "chef"), ("Mini:", "mini"), ("Ticket-Sitzung:", "ticket"))
-
-
 def _rolle(cwd):
-    """'chef'|'mini'|'ticket'|None aus dem Abschnitt `## Rolle` der Auftrag.md (gleiche Anfaenge wie
-    ticket_sitzung.ROLLE_ANFANG_NAME). Bewusst ohne `import ticket_sitzung`: dessen Import ruft Git auf
-    (wurzeln), eine Ticket-Sitzung zahlt aber kein Git (Plan B7 E8)."""
+    """'manager'|'planer'|'ticket'|None aus dem Abschnitt `## Rolle` der Auftrag.md.
+    Bewusst ohne `import ticket_sitzung`:
+    dessen Import ruft Git auf (wurzeln), eine Ticket-Sitzung zahlt aber kein Git (Plan B7 E8)."""
     ordner = _auftrag_ordner(cwd)
     if ordner is None:
         return None
@@ -170,20 +176,26 @@ def _rolle(cwd):
         text = (ordner / "Auftrag.md").read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
-    treffer = re.search(r"^## Rolle\n(.*)$", text.replace("\r\n", "\n"), re.MULTILINE)
-    if not treffer:
+    return rolle_aus_auftragstext(text)
+
+
+def _veraltet(cwd):
+    """Meldezeile fuer eine alte Auftrag.md, nie ein Rollenwert."""
+    ordner = _auftrag_ordner(cwd)
+    if ordner is None:
         return None
-    zeile = treffer.group(1).strip()
-    for anfang, rolle in ROLLE_ANFAENGE:
-        if zeile.startswith(anfang):
-            return rolle
-    return None
+    datei = ordner / "Auftrag.md"
+    try:
+        alt = rolle_veraltet_aus_auftragstext(datei.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+    return veraltet_zeile(*alt, datei) if alt else None
 
 
 def _aktiv(cwd):
     if os.environ.get(STILL_ENV) == "1":
         return False
-    return _rolle(cwd) in ROLLEN_AKTIV
+    return _rolle(cwd) in ROLLEN_DELEGATOR
 
 
 # --- Merk-Datei (Muster scripts/hooks/selbstlauf_melder.py: Hash im Dateinamen, Merken nur bei Erfolg) -------
@@ -623,10 +635,13 @@ def _lesen_und_melden(daten):
             alter = _abruf_alter(cwd)
             if alter is None or alter > ABRUF_ALTER_SEKUNDEN:
                 _abruf_holen(cwd, ABRUF_SYNC_SEKUNDEN)
-    teile = [pruefe(cwd, sid, erinnern=erinnern)]
+    teile = []
+    if os.environ.get(STILL_ENV) != "1":
+        teile.append(_veraltet(cwd))
+    teile.append(pruefe(cwd, sid, erinnern=erinnern))
     nachmerken = []
     abschluss = []
-    if _aktiv(cwd) and _rolle(cwd) == "mini" and ist_orca_post(prompt):
+    if _aktiv(cwd) and _rolle(cwd) == ROLLE_PLANER and ist_orca_post(prompt):
         teile.append(angebote_zeile(cwd, nachmerken, abschluss=abschluss))
     if any(teile):
         for spur, _ in abschluss:
@@ -690,18 +705,82 @@ def _werkzeug(daten):
         _zug_beginnt(sid, zustand, zeit)
 
 
-def _bericht(daten):
+# Pro Hook eine Frist und ein Repo-Name, niemals ein Eltern-Cache.
+from contextvars import ContextVar
+from functools import wraps
+
+_HOOK = ContextVar("nachzug_hook", default=None)
+MIN_AUFRUF_SEKUNDEN = 1.0  # gh 0,66 s / Orca 0,46–0,65 s gemessen, rund 50 % Spielraum
+ELTERN_SEKUNDEN = 2       # rund dreimal gemessene 0,66 s
+
+
+def _hook_frist(funktion):
+    @wraps(funktion)
+    def aufruf(*args, **kwargs):
+        start = kwargs.get("start")
+        if start is None and len(args) > 2:
+            start = args[2]
+        token = _HOOK.set({"ende": (_monotonic() if start is None else start) + HOOK_FRIST_SEKUNDEN,
+                           "repo": None})
+        try:
+            return funktion(*args, **kwargs)
+        finally:
+            _HOOK.reset(token)
+    return aufruf
+
+
+def _zeit(eigen, folge=0):
+    kontext = _HOOK.get()
+    zeit = eigen if kontext is None else min(eigen, kontext["ende"] - _monotonic()
+                                            - folge * MIN_AUFRUF_SEKUNDEN)
+    if zeit < MIN_AUFRUF_SEKUNDEN:
+        raise TimeoutError("Zeit: Hook-Frist reicht nicht fuer den Aufruf")
+    return zeit
+
+
+def _kindlauf(daten):
+    """20 Kopfzeilen: alle 477 gemessenen subprocess-Eintraege lagen in Zeile 1–5.
+    Andere Werkzeuge ohne Feld bleiben unveraendert; Lesefehler sind laut fail-open.
+    """
+    if "transcript_path" not in daten:
+        return False
+    try:
+        with open(daten["transcript_path"], encoding="utf-8") as datei:
+            gelesen = False
+            for _, zeile in zip(range(20), datei):
+                gelesen = True
+                eintrag = json.loads(zeile)
+                if not isinstance(eintrag, dict):
+                    raise TypeError("Transcript-Eintrag ist kein Objekt")
+                if eintrag.get("type") == "derived-from":
+                    for sitzung in eintrag["sessions"]:
+                        if sitzung.get("via") == "subprocess":
+                            _protokoll_zeile(f"Kindlauf, abgeleitet von {sitzung.get('id')}: keine Meldung")
+                            return True
+            if not gelesen:
+                raise ValueError("Transcript ist leer")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        _protokoll_zeile(f"Herkunft nicht lesbar: {exc}")
+    return False
+
+
+@_hook_frist
+def _bericht(daten, *, start=None):
     """SYS-RUHE-01 E4: Zug-Ende einer Ticket-Sitzung. Der Bericht muss mit einer Marke beginnen; sonst einmal
     zurueck (`stop_hook_active` laesst durch). Fail-open: nur der bewusste Block bei sicher fehlender Marke.
     E4-0: das Stop-Hook-Eingabefeld trennt Hans' getippte Zuege nicht von selbst ausgeloesten (nicht bestaetigt),
     darum traegt jeder Zug einer Ticket-Sitzung eine Marke.
 
-    E7.10c: Nach bestandener Marken-Pruefung geht FERTIG/BLOCKER/ENTSCHEIDUNG als Orca-Nachricht an den Mini
-    (Weg 2 aus der Durchsicht, Befund `e7_10_durchsicht_kommunikation`). Der
+    Nach bestandener Marken-Pruefung geht FERTIG/BLOCKER/ENTSCHEIDUNG als Kommentar ans Starter-Ticket;
+    nur ohne Starter-Zeile wird GitHub-Eltern gelesen: gefunden -> Eltern, 404 -> bisheriger Weg,
+    Lesefehler/Zeit -> laut (Melde-Weg-2, #4403). Bei `Meldeweg: worker` bleibt der Bericht eine
+    Beleg-Kopie am eigenen Ticket, sofern nicht ersatzweise GitHub-Eltern gefunden wird. Der
     Versand laeuft auch im zweiten Durchlauf (`stop_hook_active`): der erste kann nur der Marken-Block gewesen
     sein (oder der eines anderen Stop-Hooks). Ein gescheiterter Versuch wird in jedem Durchlauf laut: als Block,
     im zweiten Durchlauf als stderr-Zeile. ZWISCHENSTAND sendet nichts."""
     if "agent_id" in daten:
+        return
+    if _kindlauf(daten):
         return
     cwd = _cwd(daten)
     if os.environ.get(STILL_ENV) == "1" or _rolle(cwd) != "ticket":
@@ -722,15 +801,33 @@ def _bericht(daten):
         _bericht_formfehler(daten, cwd, m, text,
                             "FERTIG: braucht die Zeilen Ergebnis:, Befunde: und Belege: (leer: Befunde: keine).")
         return
-    if m == "FERTIG" and not any(_beleg_gueltig(cwd, b) for b in _beleg_eintraege(_bericht_feld(text, "Belege"))):
-        _bericht_formfehler(daten, cwd, m, text,
-                            "FERTIG: Belege: braucht mindestens einen dauerhaften Link oder Pfad auf origin/main.")
-        return
+    if m == "FERTIG":
+        try:
+            belegt = any(_beleg_gueltig(cwd, b) for b in _beleg_eintraege(_bericht_feld(text, "Belege")))
+        except TimeoutError as exc:
+            # Die Frist kann schon VOR dem Versand enden; nie an mains stummen Guard verlieren.
+            _bericht_fehler_ausgeben(daten, f"FERTIG: Beleg-Pruefung nicht abgeschlossen ({exc}), "
+                                     "Meldung noch nicht zugestellt")
+            return
+        if not belegt:
+            _bericht_formfehler(daten, cwd, m, text,
+                                "FERTIG: Belege: braucht mindestens einen dauerhaften Link oder Pfad auf origin/main.")
+            return
+    if m == "FERTIG":
+        for hinweis in _geklaert_hinweise(text):      # laut, kein Block: der Stand geht trotzdem raus (#5107 E1)
+            _protokoll_zeile(_einzeilig("Hinweis Geklärt-Zeile im FERTIG-Bericht: %s; Gegenprobe wuerde sperren" % hinweis))
     if m in MELDE_MARKEN:
         try:
             _bericht_melden(daten, cwd, m, text)
         except Exception as exc:                         # Systemgrenze: der Mini-Fehler bleibt sichtbar, nie still
             _bericht_hook_fehler(daten, cwd, m, text, exc)
+
+
+def _geklaert_hinweise(text):
+    """Form-Maengel der `Geklärt:`-Zeilen des Berichts (Form, Satz, GitHub-Beleg-Link); [] = in Ordnung. Die Zuordnung
+    zu Anker/Luecke prueft erst die Gegenprobe (sie kennt die Kommentare)."""
+    import schliessen_gegenprobe
+    return schliessen_gegenprobe.geklaert_form_hinweise("\n".join(_uebernommene_zeilen(text, ("Geklärt",))))
 
 
 def _bericht_block(daten, grund):
@@ -760,9 +857,6 @@ def _formfehler_melden(daten, cwd, marke, text, grund):
         return
     ordner = _auftrag_ordner(cwd)
     starter, starter_grund = _starter(ordner)
-    if starter is None and starter_grund is None:        # Legacy-Ordner wie in _mini_melden: nur die Zeile
-        _protokoll_zeile("kein Starter: — Formfehler-Meldung nicht gesendet (%s: %s)" % (marke, grund))
-        return
     voll = text.strip()
     roh = voll
     if len(roh) > MELDUNG_ZEICHEN:                       # nur die Orca-Nachricht (Melde-Grenze), sichtbar gekuerzt
@@ -775,11 +869,19 @@ def _formfehler_melden(daten, cwd, marke, text, grund):
     merk_orca, merk_komm = merk[:-len(".json")] + ".ff-orca.json", merk[:-len(".json")] + ".ff-komm.json"
     stand = hashlib.sha256((betreff + "\n" + koerper_voll).encode("utf-8")).hexdigest()   # aus dem Volltext
     try:
-        worker = _meldeweg(ordner) == "worker"
+        weg = _meldeweg(ordner)
+        ziel_info = _melde_ziel(ordner, cwd)
+        kommentar_weg = ziel_info[1] == "Lesefehler" or _kommentar_meldeweg(ordner, weg, ziel_info[0])
         weg_fehler = None
     except (OSError, UnicodeDecodeError, ValueError) as exc:
-        worker, weg_fehler = False, "Meldeweg nicht lesbar: %s" % exc
-    orca_noetig = not worker and starter is not None and not weg_fehler
+        weg, weg_fehler = None, "Meldeweg nicht lesbar: %s" % exc
+        kommentar_weg = False
+    # Erst nach der Zielwahl ist klar, ob ueberhaupt ein Orca-Starter benoetigt wird.
+    if not kommentar_weg and not weg_fehler and starter is None and starter_grund is None:
+        _protokoll_zeile("kein Starter: — Formfehler-Meldung nicht gesendet (%s: %s)" % (marke, grund))
+        return
+    worker = weg == "worker" and not kommentar_weg
+    orca_noetig = not worker and not kommentar_weg and starter is not None and not weg_fehler
     orca_fertig = (_merk_lesen(merk_orca) or "") == stand
     komm_fertig = (_merk_lesen(merk_komm) or "") == stand
     if komm_fertig and (orca_fertig or not orca_noetig) and not weg_fehler:
@@ -788,6 +890,8 @@ def _formfehler_melden(daten, cwd, marke, text, grund):
     merker_fehler = ""
     if worker:
         orca = "nicht gesendet (Meldeweg worker, der Kommentar ist der Bericht)"
+    elif kommentar_weg:
+        orca = "nicht gesendet (Meldeweg kommentar, der Kommentar am ermittelten Ziel ist der Bericht)"
     elif not orca_noetig:
         orca = "nicht gesendet (%s)" % (weg_fehler or starter_grund)
     elif orca_fertig:
@@ -804,8 +908,15 @@ def _formfehler_melden(daten, cwd, marke, text, grund):
     if komm_fertig:
         kommentar = "schon geschrieben"
     else:
-        kommentar = _ticket_kommentar(ordner, cwd, betreff, koerper_voll,
-                                      kopf="WARNUNG: Bericht mit Formfehler im zweiten Stop-Durchlauf (%s)" % grund)
+        if kommentar_weg:                                # Uebergabe ans ermittelte Ziel, Lesefehler ans eigene Ticket
+            kommentar, hinweis = _uebergabe_kommentar(
+                ordner, cwd, marke + " FORMFEHLER", betreff, koerper_voll,
+                "Bericht mit Formfehler im zweiten Stop-Durchlauf (%s)" % grund, ziel_info)
+            if hinweis:
+                merker_fehler += " | %s" % hinweis
+        else:
+            kommentar = _ticket_kommentar(ordner, cwd, betreff, koerper_voll,
+                                          kopf="WARNUNG: Bericht mit Formfehler im zweiten Stop-Durchlauf (%s)" % grund)
         if kommentar == "geschrieben":
             komm_fertig = True
             if not _merk_schreiben(os.path.dirname(merk_komm), merk_komm, stand):
@@ -870,11 +981,11 @@ def _bericht_hook_fehler(daten, cwd, marke, text, exc):
         ordner = _auftrag_ordner(cwd)
         merk = _meldung_merk_pfad(_sitzung(daten), cwd)
         if (_merk_lesen(merk) or "").startswith(MELDUNG_SPERRE):       # in dieser Kette schon kommentiert
-            inhalt = "Meldung an Mini nicht gesendet: %s; Kommentar am Ticket steht schon" % grund
+            inhalt = "Meldung an Planer nicht gesendet: %s; Kommentar am Ticket steht schon" % grund
         else:
             inhalt = _versand_gescheitert(ordner, cwd, merk, *_meldung_teile(ordner, cwd, marke, text), grund)
     except Exception as zweit:
-        inhalt = _einzeilig("Meldung an Mini nicht gesendet: %s; Kommentar am Ticket: nicht geschrieben (%s: %s)"
+        inhalt = _einzeilig("Meldung an Planer nicht gesendet: %s; Kommentar am Ticket: nicht geschrieben (%s: %s)"
                             % (grund, type(zweit).__name__, zweit))
     _bericht_fehler_ausgeben(daten, inhalt)
 
@@ -883,10 +994,11 @@ def _einzeilig(text):
     return " ".join(text.split())
 
 
-def _meldung_teile(ordner, cwd, marke, text):
-    """(Betreff, Koerper) der Meldung."""
+def _meldung_teile(ordner, cwd, marke, text, voll=False):
+    """(Betreff, Koerper) der Meldung. `voll=True` (Meldeweg `kommentar`, GL-31): voller Bericht ohne
+    Kuerzung auf MELDUNG_ZEICHEN (die Grenze gilt nur fuer Orca-Nachrichten)."""
     nr = _ticket_nr(ordner, cwd)
-    koerper = text.strip()[:MELDUNG_ZEICHEN]
+    koerper = text.strip() if voll else text.strip()[:MELDUNG_ZEICHEN]
     if marke == "FERTIG":
         ergebnis = _bericht_feld(text, "Ergebnis")
         befunde = _bericht_feld(text, "Befunde")
@@ -900,7 +1012,7 @@ def _meldung_teile(ordner, cwd, marke, text):
             return aus + ("\nBefunde: " + befunde if mit_befunden else "")
 
         koerper = bauen(True)
-        if len(koerper) > MELDUNG_ZEICHEN:
+        if len(koerper) > MELDUNG_ZEICHEN and not voll:
             # Befunde entfallen zuerst; jede Kuerzung bleibt sichtbar.
             ergebnis += "…"
             koerper = bauen()
@@ -957,7 +1069,7 @@ def _beleg_gueltig(cwd, beleg):
             or not pfad or ":" in pfad):
         return False
     # -e allein akzeptiert auch Baeume; ein Beleg muss eine Datei (blob) sein.
-    typ = _git(cwd, "cat-file", "-t", "origin/main:" + pfad, timeout=GH_SEKUNDEN)
+    typ = _git(cwd, "cat-file", "-t", "origin/main:" + pfad, timeout=_zeit(GH_SEKUNDEN, 3))
     return typ is not None and typ.strip() == "blob"
 
 
@@ -966,13 +1078,13 @@ def _versand_gescheitert(ordner, cwd, merk, betreff, koerper, fehler):
     kommentar = _ticket_kommentar(ordner, cwd, betreff, koerper, fehler)
     if kommentar == "geschrieben":
         _merk_schreiben_oder_melden(merk, MELDUNG_SPERRE + fehler)
-    return _einzeilig("Meldung an Mini nicht gesendet: %s — Mini nicht erreichbar; Meldung als Kommentar am "
+    return _einzeilig("Meldung an Planer nicht gesendet: %s — Planer nicht erreichbar; Meldung als Kommentar am "
                       "Ticket: %s" % (fehler, kommentar))
 
 
 def _mini_melden(cwd, session, marke, text, zweiter):
     """E7.10c: Meldung an den Mini. Rueckgabe (art, inhalt) oder None (schon gesendet):
-      ("zeile", text)   eine Zeile ohne Block (Legacy-Ordner ohne `Starter:`; Sperre im zweiten Durchlauf)
+      ("zeile", text)   eine Zeile ohne Block (Legacy ohne Eltern/Kommentar-Ziel/`Starter:`; Fehlersperre)
       ("fehler", text)  der Versand scheiterte in diesem Durchlauf
     Die Sperre gilt je Sitzung und Ergebnis: steht nach einem Fehlschlag der Kommentar, wird im zweiten
     Durchlauf (`zweiter`) weder gesendet noch kommentiert, auch nicht bei neuem Text.
@@ -980,38 +1092,138 @@ def _mini_melden(cwd, session, marke, text, zweiter):
     Jeder Fehler wird gemeldet, nie still (Kern: keine Pflaster, niemals still)."""
     ordner = _auftrag_ordner(cwd)
     starter, grund = _starter(ordner)
-    if starter is None and grund is None:       # Legacy-Ordner: eine Zeile, kein Block
-        return "zeile", "kein Starter: — Meldung nicht gesendet"
     betreff, koerper = _meldung_teile(ordner, cwd, marke, text)
     merk = _meldung_merk_pfad(session, cwd)
     gemerkt = _merk_lesen(merk) or ""
     if zweiter and gemerkt.startswith(MELDUNG_SPERRE):
-        return "zeile", _einzeilig("Meldung an Mini nicht gesendet: %s — Mini nicht erreichbar; Kommentar am "
+        return "zeile", _einzeilig("Meldung an Planer nicht gesendet: %s — Planer nicht erreichbar; Kommentar am "
                                    "Ticket steht schon, kein zweiter Versuch" % gemerkt[len(MELDUNG_SPERRE):])
-    if starter is None:
-        return "fehler", _versand_gescheitert(ordner, cwd, merk, betreff, koerper, grund)
     stand = hashlib.sha256((betreff + "\n" + koerper).encode("utf-8")).hexdigest()
-    if gemerkt == stand:
-        return None                              # derselbe Bericht war schon beim Mini
+    if gemerkt == stand:                         # derselbe Bericht war schon beim Mini
+        return _abschluss_stand(ordner, cwd, merk, text) if marke == "FERTIG" else None
     try:
-        worker = _meldeweg(ordner) == "worker"
+        weg = _meldeweg(ordner)
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         return "fehler", _versand_gescheitert(
             ordner, cwd, merk, betreff, koerper, "Meldeweg nicht lesbar: %s" % exc)
-    if worker:
+    ziel_info = _melde_ziel(ordner, cwd)
+    ziel, quelle, ziel_hinweis = ziel_info
+    if quelle == "Lesefehler":
+        if not zweiter:
+            return "fehler", ziel_hinweis
+        return "fehler", _versand_gescheitert(ordner, cwd, merk, betreff, koerper, ziel_hinweis)
+    # Ohne GitHub-Eltern bleibt der explizite Worker-Bericht eine Beleg-Kopie wie bisher.
+    # Nur ein ersatzweise gelesenes Eltern (ohne Starter-Ticket) ueberstimmt ihn.
+    worker = weg == "worker" and quelle != "GitHub-Eltern"
+    kommentar_weg = not worker and _kommentar_meldeweg(ordner, weg, ziel)
+    if not kommentar_weg and starter is None:
+        if grund is None:  # Kein Eltern und kein lokaler Kommentar-Weg: Legacy wie bisher.
+            return "zeile", "kein Starter: — Meldung nicht gesendet"
+        return "fehler", _versand_gescheitert(ordner, cwd, merk, betreff, koerper, grund)
+    hinweis = None
+    if kommentar_weg:
+        # Voller Bericht ans ermittelte Ziel; Repo-Name wird innerhalb des Hooks geteilt.
+        _, voll = _meldung_teile(ordner, cwd, marke, text, voll=True)
+        kurz = (_bericht_feld(text, "Ergebnis") if marke == "FERTIG" else text.strip().partition(":")[2])
+        status, hinweis = _uebergabe_kommentar(ordner, cwd, marke, betreff, voll, kurz, ziel_info)
+        if status != "geschrieben":
+            return "fehler", _versand_gescheitert(
+                ordner, cwd, merk, betreff, koerper, "Übergabe-Kommentar %s" % status)
+    elif worker:
         kommentar = _ticket_kommentar(
-            ordner, cwd, betreff, koerper, kopf="Meldung als Worker-Bericht an den Mini (Beleg-Kopie)")
+            ordner, cwd, betreff, koerper, kopf="Meldung als Worker-Bericht an den Planer (Beleg-Kopie)")
         if kommentar != "geschrieben":
             return "fehler", "Worker-Bericht: Beleg-Kopie %s" % kommentar
     else:
         fehler = _orca_senden(starter, betreff, koerper)
         if fehler is not None:
             return "fehler", _versand_gescheitert(ordner, cwd, merk, betreff, koerper, fehler)
+    rueck = None
     if not _merk_schreiben(os.path.dirname(merk), merk, stand):
-        if worker:
-            return "zeile", "Worker-Beleg geschrieben, Merker nicht geschrieben (Doppelkommentar möglich)"
-        return "zeile", "Meldung an Mini gesendet, Merker nicht geschrieben (Doppelsendung möglich)"
-    return None
+        if weg == "kommentar":
+            rueck = "zeile", "Übergabe-Kommentar geschrieben, Merker nicht geschrieben (Doppelkommentar möglich)"
+        elif worker:
+            rueck = "zeile", "Worker-Beleg geschrieben, Merker nicht geschrieben (Doppelkommentar möglich)"
+        else:
+            rueck = "zeile", "Meldung an Planer gesendet, Merker nicht geschrieben (Doppelsendung möglich)"
+    elif hinweis:
+        rueck = "zeile", "Meldung als Kommentar am Ticket #%s geschrieben, %s" % (ziel or _ticket_nr(ordner, cwd), hinweis)
+    if marke != "FERTIG":
+        return rueck
+    auto = _abschluss_stand(ordner, cwd, merk, text)      # #5107 E1: erst nach erfolgreicher Zustellung
+    if auto is None or rueck is None:
+        return auto or rueck
+    return ("fehler" if "fehler" in (auto[0], rueck[0]) else "zeile"), rueck[1] + " | " + auto[1]
+
+
+# --- #5107 E1: Auto-Stand bei FERTIG -----------------------------------------------------------------------------
+# Kopf und Quellzeile des Abschluss-Stands am eigenen Ticket; die Gegenprobe (`schliessen_gegenprobe`) und die
+# Wartet-Marke (`wartet_marke.ist_auto_stand`) erkennen ihn nur an genau dieser Form (Vertragstest test_5107_t15).
+AUTO_STAND_KOPF = "## Stand %s (ticket-%s) — fertig gemeldet"
+AUTO_STAND_QUELLE = "Quelle: FERTIG-Meldung (nachzug)"
+# Zeilen, die der Bericht der Sitzung selbst traegt und die wörtlich in den Auto-Stand gehen: die Gegenprobe prueft
+# sie (Geklaert/Erledigt klaeren Anker und Luecke, Offen/Als Naechstes muessen S3/S4 sehen koennen, R3-H2).
+_UEBERNAHME = re.compile(r"^(?:Geklärt|Erledigt|Offen|Als Nächstes):")
+_FOLGE = re.compile(r"^\s+\S|^\s*[-*+][ \t]+\S")
+
+
+def _uebernommene_zeilen(text, namen):
+    """Zeilen des Berichts, die mit einem der `namen` (`Geklärt:`...) beginnen, wörtlich; bei `Offen:`/`Als Nächstes:`
+    samt eingerueckten oder Listen-Folgezeilen (sonst saehe die Gegenprobe nur den Kopf)."""
+    zeilen, aus = text.replace("\r\n", "\n").split("\n"), []
+    i = 0
+    while i < len(zeilen):
+        z = zeilen[i].rstrip()
+        m = _UEBERNAHME.match(z)
+        if m and m.group(0)[:-1] in namen:
+            aus.append(z)
+            while m.group(0) in ("Offen:", "Als Nächstes:") and i + 1 < len(zeilen) and _FOLGE.match(zeilen[i + 1]):
+                i += 1
+                aus.append(zeilen[i].rstrip())
+        i += 1
+    return aus
+
+
+def _abschluss_stand_text(ordner, cwd, text):
+    """Kommentartext des Auto-Stands aus dem FERTIG-Bericht; ValueError bei fehlender Ticket-Nummer/Pflichtzeile."""
+    nr = _ticket_nr(ordner, cwd)
+    if not nr:
+        raise ValueError("keine Ticket-Nummer erkennbar")
+    belege = _beleg_eintraege(_bericht_feld(text, "Belege"))
+    zeilen = [AUTO_STAND_KOPF % (datetime.date.today().isoformat(), nr), AUTO_STAND_QUELLE,
+              "Fertig: " + _bericht_feld(text, "Ergebnis"),
+              "Belege: " + ", ".join(belege),
+              "Befunde: " + _bericht_feld(text, "Befunde")]
+    zeilen += _uebernommene_zeilen(text, ("Geklärt", "Erledigt", "Offen", "Als Nächstes"))
+    zeilen.append("Wartet auf Hans: Nichts")
+    return "\n".join(zeilen)
+
+
+def _abschluss_stand(ordner, cwd, merk, text):
+    """Schreibt den Auto-Stand ans EIGENE Ticket (ein gh-Schreibaufruf, `GH_SEKUNDEN` in der Hook-Frist). Nur FERTIG,
+    nur nach erfolgreicher Zustellung. Rueckgabe None (geschrieben oder schon da) oder ("fehler", Satz) — laut, nie
+    still; ohne Stand bleibt die Gegenprobe bei S5 (fail-closed). Merker gegen Doppel: je Bericht-Hash eine Datei;
+    nach ungewisser Zustellung kein zweiter Versuch (sonst Doppelkommentar)."""
+    try:
+        koerper = _abschluss_stand_text(ordner, cwd, text)
+    except ValueError as exc:
+        return "fehler", "FERTIG zugestellt, aber Abschluss-Stand am Ticket nicht geschrieben (%s); Gegenprobe bleibt S5" % exc
+    merk_auto = merk[:-len(".meldung.json")] + ".autostand.json"
+    schluessel = hashlib.sha256(koerper.encode("utf-8")).hexdigest()
+    if (_merk_lesen(merk_auto) or "") == schluessel:
+        return None
+    status = _ticket_kommentar(ordner, cwd, "", koerper, kopf="")
+    if status == "geschrieben" or status == KOMMENTAR_UNGEWISS:
+        gemerkt = _merk_schreiben(os.path.dirname(merk_auto), merk_auto, schluessel)
+        if status == KOMMENTAR_UNGEWISS:
+            return "fehler", ("FERTIG zugestellt, Abschluss-Stand am Ticket: %s; `gh issue view` prüfen, bei Fehlen "
+                              "den Stand von Hand nachtragen, sonst bleibt die Gegenprobe S5" % status)
+        if not gemerkt:
+            return "zeile", "Abschluss-Stand geschrieben, Merker nicht geschrieben (Doppelkommentar möglich)"
+        return None
+    return "fehler", ("FERTIG zugestellt, aber Abschluss-Stand am Ticket %s; Gegenprobe bleibt S5 "
+                      "(Stand von Hand nachtragen: Kopf `%s` + Zeile `%s`)" % (status, AUTO_STAND_KOPF % ("<Datum>", "<nr>"),
+                                                                              AUTO_STAND_QUELLE))
 
 
 def _merk_schreiben_oder_melden(merk, stand):
@@ -1032,7 +1244,7 @@ def _steuertext(text):
 
 
 def _meldeweg(ordner):
-    """Expliziter Transport in Auftrag.md; ohne Zeile bleibt der Direktversand unveraendert."""
+    """Lokale Transport-Wahl ohne Netz; ohne Starter-Ticket kann GitHub-Eltern den Kommentar erzwingen."""
     if ordner is None:
         return None
     try:
@@ -1041,10 +1253,98 @@ def _meldeweg(ordner):
         return None
     zeilen = [z[len("Meldeweg:"):].strip() for z in _steuertext(text).splitlines() if z.startswith("Meldeweg:")]
     if not zeilen:
-        return None
-    if zeilen[-1] != "worker":
+        return "kommentar" if _kommentar_meldeweg(ordner, None) else None
+    if zeilen[-1] not in ("worker", "kommentar"):    # worker: Altbestand; kommentar: GL-31 Fern-Sitzung
         raise ValueError("unbekannter Meldeweg: %s" % zeilen[-1])
     return zeilen[-1]
+
+
+def _kommentar_meldeweg(ordner, weg, eltern=None):
+    """Eltern als uebergebener Wert erzwingt die Uebergabe, sonst gilt die lokale Wahl.
+    Ohne eltern bleibt der Konsument der Nachfolge-Bitte in orca_ticket unveraendert.
+    """
+    return eltern is not None or weg == "kommentar" or _starter_ticket(ordner) is not None
+
+
+def _starter_ticket(ordner):
+    """Nummer aus der Zeile `Starter-Ticket: #<nr>` der Auftrag.md (Steuertext, juengste Zeile), sonst None.
+    Eine Regex-Zeile wie `ticket_sitzung._wieder_starter_zeile` (nicht importiert: `ticket_sitzung` ist gross
+    und laedt `nachzug` selbst nach)."""
+    if ordner is None:
+        return None
+    try:
+        text = (ordner / "Auftrag.md").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    zeilen = [z for z in _steuertext(text).splitlines() if z.startswith("Starter-Ticket:")]
+    treffer = re.fullmatch(r"Starter-Ticket: #([0-9]+)\s*", zeilen[-1]) if zeilen else None
+    return treffer.group(1) if treffer else None
+
+
+def _uebergabe_kurz(kurz):
+    """Kurztext der Uebergabe-Kopfzeile: sichtbar gekuerzt auf UEBERGABE_KOPF_ZEICHEN (inkl. „…“, damit der
+    Vermerk innerhalb der Herzschlag-Vorschau bleibt); nie still geschnitten (Kern „keine stillen Limits“)."""
+    einzeilig = _einzeilig(kurz)
+    if len(einzeilig) <= UEBERGABE_KOPF_ZEICHEN:
+        return einzeilig
+    return einzeilig[:UEBERGABE_KOPF_ZEICHEN - 1] + "…"
+
+
+def _uebergabe_kopf(eigene_nr, ziel_nr, marke, kurz):
+    """Erste Zeile der Uebergabe an das ermittelte Ziel (Starter, ersatzweise Eltern).
+    Der Herzschlag stellt an laufende Sitzungen zu (Uebergabe zwischen Tickets, AGENTS.md)."""
+    return "Übergabe von ticket-%s (%s) an ticket-%s: %s — %s" % (
+        eigene_nr, socket.gethostname(), ziel_nr, marke, _uebergabe_kurz(kurz))
+
+
+def _melde_ziel(ordner, cwd):
+    """Einmal je Zustellung: Starter-Ticket vor GitHub-Eltern, (Nummer, Quelle, Hinweis).
+    Ohne Starter-Ticket erlaubt nur der genaue 404-Marker den lokalen Rueckfall.
+    """
+    try:
+        starter = _starter_ticket(ordner)
+        if starter is not None:
+            return starter, "Starter-Ticket", None
+        import welle_merge as wm
+        gh = wm._gh_befehl()
+        repo = _bau_repo(gh, cwd)
+        nr = _ticket_nr(ordner, cwd)
+        if nr is None:
+            raise ValueError("keine Ticket-Nummer")
+        p = subprocess.run([*gh, "api", f"repos/{repo}/issues/{nr}/parent"],
+                           cwd=str(cwd), check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           stdin=subprocess.DEVNULL, timeout=_zeit(ELTERN_SEKUNDEN, 1), **verborgen_kwargs())
+        antwort = json.loads(p.stdout)
+        if p.returncode == 0 and type(antwort.get("number")) is int and antwort["number"] > 0 and antwort.get("state") in ("open", "closed"):
+            ziel = str(antwort["number"])
+            hinweis = f"Eltern #{ziel} geschlossen, kein Weckruf" if antwort["state"] == "closed" else None
+            return ziel, "GitHub-Eltern", hinweis
+        if p.returncode != 0 and antwort.get("status") == "404" and antwort.get("message") == "No parent issue found":
+            return None, "kein GitHub-Eltern", None
+        raise ValueError(f"ungueltige Eltern-Antwort (Exit {p.returncode}): {p.stdout[:200]}")
+    except (OSError, subprocess.SubprocessError, ValueError, ImportError, AttributeError) as exc:
+        return None, "Lesefehler", f"Eltern-Ticket nicht lesbar ({type(exc).__name__}: {exc}), Meldung noch nicht zugestellt"
+
+
+def _uebergabe_kommentar(ordner, cwd, marke, betreff, koerper_voll, kurz, ziel_info=None):
+    """Voller Bericht ans Starter-Ticket; nur ohne Starter-Zeile an GitHub-Eltern.
+    Lesefehler im zweiten Stop: eigenes Ticket mit lautem Hinweis, nie Starter.
+    """
+    eigene = _ticket_nr(ordner, cwd) or "?"
+    ziel, quelle, hinweis = _melde_ziel(ordner, cwd) if ziel_info is None else ziel_info
+    if quelle == "Lesefehler":
+        status = _ticket_kommentar(ordner, cwd, betreff, koerper_voll, kopf=hinweis)
+        return status, hinweis
+    if ziel is not None:
+        kopf = _uebergabe_kopf(eigene, ziel, marke, kurz)
+        if hinweis:
+            # Kurzfassung bleibt am Kopf-Ende; ihre sichtbare Kuerzung bleibt separat lesbar.
+            kopf = kopf.replace(" — ", " — " + hinweis + " — ", 1)
+        return _ticket_kommentar(ordner, cwd, betreff, koerper_voll, kopf=kopf, nr=ziel), hinweis
+    hinweis = "kein Weckruf: Starter-Ticket unbekannt (Meldung steht am eigenen Ticket)"
+    kopf = (f"Übergabe von ticket-{eigene} ({socket.gethostname()}) an den Starter: "
+            f"{hinweis} — {marke} — {_uebergabe_kurz(kurz)}")
+    return _ticket_kommentar(ordner, cwd, betreff, koerper_voll, kopf=kopf), hinweis
 
 
 def _starter(ordner):
@@ -1107,7 +1407,7 @@ def _orca_senden(starter, betreff, koerper):
         befehl = [*_orca_befehl(), "orchestration", "send", "--to", "orca_session_id:" + starter,
                   "--subject", betreff, "--body", koerper]
         p = subprocess.run(befehl, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           stdin=subprocess.DEVNULL, timeout=ORCA_SEKUNDEN, **verborgen_kwargs())
+                           stdin=subprocess.DEVNULL, timeout=_zeit(ORCA_SEKUNDEN, 2), **verborgen_kwargs())
     except FileNotFoundError:
         return "`orca` nicht gefunden"
     except subprocess.TimeoutExpired:
@@ -1120,10 +1420,11 @@ def _orca_senden(starter, betreff, koerper):
     return meldung[0][:300] if meldung else "orca endet mit %d" % p.returncode
 
 
-def _ticket_kommentar(ordner, cwd, betreff, koerper, fehler=None, *, kopf=None):
-    """M15-Ausweg an der Systemgrenze: der ohnehin vorgesehene Beleg als Kommentar am eigenen Ticket.
+def _ticket_kommentar(ordner, cwd, betreff, koerper, fehler=None, *, kopf=None, nr=None):
+    """M15-Ausweg an der Systemgrenze: der ohnehin vorgesehene Beleg als Kommentar am eigenen Ticket
+    (`nr`: ein anderes Ticket, Uebergabe ans Starter-Ticket oder ersatzweise Eltern).
     Rueckgabe: 'geschrieben' oder der Grund, warum nicht. Nie ein stiller Zweitweg: der Fehler steht im Block."""
-    nr = _ticket_nr(ordner, cwd)
+    nr = nr or _ticket_nr(ordner, cwd)
     if not nr:
         return "nicht geschrieben (keine Ticket-Nummer erkennbar)"
     try:
@@ -1131,14 +1432,19 @@ def _ticket_kommentar(ordner, cwd, betreff, koerper, fehler=None, *, kopf=None):
         gh = wm._gh_befehl()
         repo = _bau_repo(gh, cwd)
         if kopf is None:
-            kopf = "Meldung an Mini nicht gesendet: %s" % fehler
-        kommentar = "%s\n\n%s\n\n%s" % (kopf, betreff, koerper)
+            kopf = "Meldung an Planer nicht gesendet: %s" % fehler
+        # kopf="" und betreff="": der Koerper IST der Kommentar (Auto-Stand muss mit `## Stand` beginnen, #5107).
+        kommentar = koerper if (kopf == "" and betreff == "") else "%s\n\n%s\n\n%s" % (kopf, betreff, koerper)
         import absender_vormerkung
         if repo.casefold() == absender_vormerkung.HERZSCHLAG_REPO.casefold():
-            absender_vormerkung.vormerken(nr, kommentar)
-        p = subprocess.run([*gh, "issue", "comment", nr, "--repo", repo, "--body", kommentar],
-                           cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           stdin=subprocess.DEVNULL, timeout=GH_SEKUNDEN, **verborgen_kwargs())
+            kommentar = absender_vormerkung.mit_sitzungsmarke(kommentar)
+        try:
+            p = subprocess.run([*gh, "issue", "comment", nr, "--repo", repo, "--body", kommentar],
+                               cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               stdin=subprocess.DEVNULL, timeout=_zeit(GH_SEKUNDEN), **verborgen_kwargs())
+        except subprocess.TimeoutExpired:
+            # Nur der gestartete Schreib-Aufruf kann trotz ausbleibender Antwort zugestellt haben.
+            return KOMMENTAR_UNGEWISS
     except (OSError, subprocess.SubprocessError, ValueError, ImportError) as exc:
         return "nicht geschrieben (%s: %s)" % (type(exc).__name__, exc)
     if p.returncode != 0:
@@ -1148,16 +1454,9 @@ def _ticket_kommentar(ordner, cwd, betreff, koerper, fehler=None, *, kopf=None):
 
 
 def _bau_repo(gh, cwd):
-    """`<owner>/<name>` des Bau-System-Repos ueber die gh-Naht; scheitert der Aufruf, meldet der Kommentar-Weg."""
-    p = subprocess.run([*gh, "repo", "view", "--json", "nameWithOwner"],
-                       cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       stdin=subprocess.DEVNULL, timeout=GH_SEKUNDEN, **verborgen_kwargs())
-    if p.returncode != 0:
-        raise ValueError((p.stderr or p.stdout or "gh repo view ohne Ergebnis").strip()[:200])
-    name = json.loads(p.stdout).get("nameWithOwner")
-    if not isinstance(name, str) or "/" not in name:
-        raise ValueError("gh repo view nennt kein Repo (%r)" % (p.stdout.strip()[:120],))
-    return name
+    """Ticket-Repo fest; Signatur fuer Kommentar- und Eltern-Aufrufer unveraendert (B′3 E15)."""
+    from welle_merge import TICKET_REPO
+    return TICKET_REPO
 
 
 def _meldung_merk_pfad(session, cwd):
@@ -1176,6 +1475,8 @@ def _zug(daten):
     if not _aktiv(cwd):
         grund = "Fremd-CLI-Lauf" if os.environ.get(STILL_ENV) == "1" else (_rolle(cwd) or "nicht eingetragen")
         sys.stdout.write("nachzug --zug: nicht zuständig (Rolle %s)" % grund + chr(10))
+        if os.environ.get(STILL_ENV) != "1" and (hinweis := _veraltet(cwd)):
+            sys.stdout.write(hinweis + "\n")
         return
     if not _abruf_holen(cwd, ABRUF_SYNC_SEKUNDEN):
         sys.stdout.write("Abruf gescheitert; es gilt der bekannte Stand origin/main.\n")
@@ -1224,45 +1525,189 @@ def _fuellstand_schreiben(pfad, zustand):
     os.replace(tmp, pfad)
 
 
+def _bezug_kurz(quelle):
+    if quelle.startswith("Schwelle geschaetzt"):
+        return "Schwelle geschätzt"
+    if quelle == "aus der Umgebung":
+        return "Schwelle aus der Umgebung"
+    if quelle == "eingetippt":
+        return "Schwelle eingetippt"
+    if quelle == "Fenster des Werkzeugs":
+        return quelle
+    raise ValueError("Bezugsquelle unbekannt")
+
+
 def _fuellstand_text(nr, prozent, tokens, fenster, quelle):
     from kontext_fuellstand import HALTEN
-    if quelle.startswith("Schwelle geschaetzt"):
-        kurz = "Schwelle geschätzt"
-    elif quelle == "aus der Umgebung":
-        kurz = "Schwelle aus der Umgebung"
-    elif quelle == "eingetippt":
-        kurz = "Schwelle eingetippt"
-    elif quelle == "Fenster des Werkzeugs":
-        kurz = quelle
-    else:
-        raise ValueError("Bezugsquelle unbekannt")
-    # E7.12g: feste Kurzvorlage statt stiller Kappung; beide h7-Faelle (E7.12i: bei semi/aus startet das Kind selbst).
-    text = (f"Füllstand {prozent:g} % ({tokens:.0f} von {fenster:.0f} Tokens; {kurz}). "
-            f"Halte-Schwelle {HALTEN} % erreicht. Starter: h7 lesen (python scripts/halte_tafel.py zeigen {nr} h7). "
-            "an: Hans wählt Compact oder neuen Chat. semi/aus: das Kind startet selbst "
-            "(neustart --selbst), nichts tun.")
+    kurz = _bezug_kurz(quelle)
+    # E7.12g: feste Kurzvorlage statt stiller Kappung. #4033 (Hans 2026-12-10): die Stellung zuerst, keine Bitte:
+    # semi/aus startet das Kind selbst, bei an haelt die Sitzung an und Hans waehlt.
+    text = (f"Halte-Schwelle {HALTEN} % erreicht. Starter: h7 lesen (python scripts/halte_tafel.py zeigen {nr} h7). "
+            "semi/aus: das Kind startet selbst (neustart --selbst), nichts tun. an: Halt, Hans wählt. "
+            f"Füllstand {prozent:g} % ({tokens:.0f} von {fenster:.0f} Tokens; {kurz}).")
     if len(KONTEXT_WIEDERHOLUNG + text) > MELDUNG_ZEICHEN:
         raise ValueError("Kontext-Nachricht passt nicht in 400 Zeichen")
     return text
 
 
-def _fuellstand_verarbeiten(daten, werte):
+# --- Anweisung an die Sitzung selbst (#4033, E2) --------------------------------------------------------------
+# Drei Zweige, eine Textquelle (auch OpenCode/Pi lesen sie ueber stdout, E7). Stellung zuerst, danach der
+# Fuellstand; keine Bitte an Hans (Hans 2026-12-10), keine der Zeichenfolgen, die T1.6/T2.10 verbieten.
+FUELLSTAND_ANGABE = "Füllstand: {prozent:g} % ({tokens:.0f} von {fenster:.0f} Tokens; Bezug: {kurz})."
+HINWEIS_AN = ("`h7` steht auf `an`: Halt. Hans wählt, wie es weitergeht; melde ihm den Füllstand mit "
+              "`ZWISCHENSTAND:` und schlage nichts vor. " + FUELLSTAND_ANGABE)
+HINWEIS_SELBST = ("`h7` steht auf `{stellung}`: starte Deine Nachfolge selbst und bitte Hans um nichts. "
+                  + FUELLSTAND_ANGABE + " Beende laufende Arbeit, ziehe Stand-Notiz, Protokoll-Zeile (bei `semi` "
+                  "bleibt sie bis zu Hans' Abhaken offen) und Handgriff-Zeile nach (Regel "
+                  "`regel_ticket_start_auftrag_mini`, „Halt 7 über Clear“, Schritt 1 bis 3), rufe "
+                  "`python scripts/orca_ticket.py neustart {nr} --selbst` und beende den Zug mit `ZWISCHENSTAND:`. "
+                  "Verweigert er sich, melde mit `ZWISCHENSTAND:` den konkreten Grund aus seiner Ausgabe "
+                  "(Zeile `NACHFOLGE-GRUND:`).")
+HINWEIS_UNLESBAR = ("Tafel unlesbar: lies `python scripts/halte_tafel.py zeigen {nr} h7` selbst. Steht sie auf "
+                    "`semi` oder `aus`, starte Deine Nachfolge selbst (`neustart {nr} --selbst`) und bitte Hans um "
+                    "nichts; steht sie auf `an`, Halt, melde den Füllstand mit `ZWISCHENSTAND:`, Hans wählt. "
+                    + FUELLSTAND_ANGABE)
+
+# Wert 9 s; Quelle: Hook-Timeout 10 s (`.claude/settings.json`) minus 1 s Reserve fuers Prozessende (ungemessen).
+# Konsequenz: ohne Frist addierten sich SPERRE_SEKUNDEN 4 + h7 5 + ORCA_SEKUNDEN 3 + ~1 = 13 s; mit Frist endet der
+# Hook in jedem Fall innerhalb 9 s, Reihenfolge nach Wichtigkeit (Messen, h7, Sperre+Hinweis, Starter-Meldung).
+HOOK_FRIST_SEKUNDEN = 9
+# Wert 5 s als EINE Gesamt-Grenze fuer beide gh-Lesungen der h7-Ermittlung; Quelle: Messung 2026-12-10 (2,34/2,55/
+# 3,96 s je ganzem Aufruf). Konsequenz: dauert sie laenger, gilt Text (c) "Tafel unlesbar", nie ein Raten.
+H7_LESE_SEKUNDEN = 5
+# Wert 30 min; Quelle: Router-Entscheid (Plan, Ziel-Karte, Messgroesse); BAUCH, ungemessen. Konsequenz: zu kurz
+# zaehlt eine spaete Anmeldung nicht mit, zu lang kann eine spaetere Ueberschreitung desselben Tickets mitzaehlen.
+SELBST_QUOTE_FENSTER_MIN = 30
+# Kopie der Mengen aus `orca_ticket.py` (Test T2.9 bindet sie dort an): kein Import, weil dessen Import teuer ist.
+SELBST_AKTIV = frozenset(("anmeldung", "wartet", "startet", "starter"))
+SELBST_GESPERRT = frozenset(("unklar", "ruecknahme_offen"))
+SELBST_ENDE = frozenset(("fehler", "abgebrochen", "chat_geschlossen", "zurueckgezogen", "erledigt"))
+ORCA_SESSION_ENV = "ORCA_AGENT_SESSION_ID"   # `orca_ticket.SESSION_VAR`
+
+
+def _monotonic():
+    # Eigener Name statt `time.monotonic`: Tests ersetzen `nachzug.time` durch eine Uhr nur fuer `time.time`.
+    return _uhr_monotonic()
+
+
+def _hinweis_text(nr, stellung, prozent, tokens, fenster, quelle):
+    angabe = dict(prozent=prozent, tokens=tokens, fenster=fenster, kurz=_bezug_kurz(quelle))
+    if stellung == "an":
+        return HINWEIS_AN.format(**angabe)
+    if stellung in ("semi", "aus"):
+        return HINWEIS_SELBST.format(stellung=stellung, nr=nr, **angabe)
+    return HINWEIS_UNLESBAR.format(nr=nr, **angabe)
+
+
+def _h7_lesen(nr, zeit):
+    """(stellung, None) bei sauberer Lesung, sonst (None, Grund). Eine Gesamt-Grenze `zeit` fuer beide Lesungen
+    (`halte_tafel.stellung(..., zeit=)`); Meldungen, Ausnahme oder Zeitablauf gelten als nicht gelesen, nie als `an`."""
+    if zeit <= 0:
+        return None, "Zeitgrenze erreicht"
+    try:
+        import halte_tafel
+        stellung, _herkunft, meldungen = halte_tafel.stellung(str(nr), "h7", zeit=zeit)
+    except Exception as exc:                       # Systemgrenze: gh/Netz; laut ueber den Grund, nie ein Wurf
+        return None, "%s: %s" % (type(exc).__name__, exc)
+    if meldungen:
+        return None, _einzeilig("; ".join(meldungen))[:200]
+    if stellung not in ("an", "semi", "aus"):
+        return None, "unbekannte Stellung"
+    return stellung, None
+
+
+def _nachfolge_pfad(ordner, nr):
+    """`<Ordner>/_runtime/<nr>/neustart_selbst.json` als reiner Pfad-Join (kein `wurzeln`-Import: Git-Kosten);
+    Test T2.8 bindet ihn an `wurzeln.runtime_pfad()`."""
+    return Path(ordner) / "_runtime" / str(nr) / "neustart_selbst.json"
+
+
+def _nachfolge_laeuft(ordner, nr):
+    """True nur bei laufendem oder gesperrtem Nachfolge-Merker DER EIGENEN Sitzung. Beendete Zustaende und
+    fremde `alt` unterdruecken nichts (zwei Abloesungen hintereinander); ist die eigene Orca-Id nicht lesbar,
+    schweigt ein laufender Zustand. Unlesbarer Merker: Protokollzeile, der Hinweis geht hinaus."""
+    pfad = _nachfolge_pfad(ordner, nr)
+    try:
+        daten = json.loads(pfad.read_text(encoding="utf-8"))
+        if not isinstance(daten, dict):
+            raise ValueError("kein Objekt")
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as exc:
+        _protokoll_zeile("Füllstand: Nachfolge-Merker nicht lesbar (%s), Hinweis geht hinaus" % _einzeilig(str(exc)))
+        return False
+    if daten.get("zustand") not in SELBST_AKTIV | SELBST_GESPERRT:
+        return False
+    eigene = (os.environ.get(ORCA_SESSION_ENV) or "").strip()
+    return not eigene or daten.get("alt") == eigene
+
+
+def _hinweis_entscheiden(zustand, lesung, alt_ueber):
+    """Zaehler `selbst` (offen -> erledigt -> wiederholt): (art, stellung) oder None; setzt `selbst`/`h7_gelesen`.
+    Schleifenschutz ist allein dieser Zaehler (`stop_hook_active` schaltet nichts). Ein Wechsel der gelesenen
+    Stellung bei erschoepftem Zaehler setzt ihn zurueck (hoechstens zwei neue Hinweise, Art `wechsel`)."""
+    gelesen, _ = lesung
+    stellung = gelesen or "unbekannt"
+    stand = zustand["selbst"]
+    if stand == "wiederholt":
+        bisher = zustand.get("h7_gelesen")
+        if gelesen is None:
+            return None                           # unlesbar oder zu langsam: kein Hinweis, Feld unveraendert
+        if bisher is None:
+            zustand["h7_gelesen"] = stellung      # alter Merker ohne Feld: nur speichern
+            return None
+        if bisher == stellung:
+            return None
+        zustand.update(selbst="erledigt", h7_gelesen=stellung)
+        return "wechsel", stellung
+    if gelesen is not None or zustand.get("h7_gelesen") is None:
+        zustand["h7_gelesen"] = stellung      # eine gescheiterte Lesung ueberschreibt keine gelesene Stellung
+    if stand == "offen":
+        zustand["selbst"] = "erledigt"
+        return "erst", stellung
+    zustand["selbst"] = "wiederholt"
+    return "wiederholung", stellung
+
+
+def _hinweis_ausgeben(text, werte):
+    """Claude: Stop-Hook-Antwort `additionalContext`; OpenCode/Pi (`werte` gesetzt): reiner Text auf stdout."""
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
+    if werte is None:
+        _ausgabe_hook(text, "Stop")
+    else:
+        sys.stdout.write(text + "\n")
+    sys.stdout.flush()
+
+
+@_hook_frist
+def _fuellstand_verarbeiten(daten, werte, start=None):
     import kontext_fuellstand
     from pruefer_rotation import _Schloss
 
+    ende = (_monotonic() if start is None else start) + HOOK_FRIST_SEKUNDEN
     if "agent_id" in daten:
         _protokoll_zeile("Füllstand: Unter-Agent, kein Versand")
         return
-    if os.environ.get(STILL_ENV) == "1":
+    if _kindlauf(daten) or os.environ.get(STILL_ENV) == "1":
         return
     cwd = _cwd(daten)
     ordner = _auftrag_ordner(cwd)
-    starter, grund = _starter(ordner)
-    if starter is None:
-        _protokoll_zeile("Füllstand: " + (grund or "kein Starter: — kein Versand"))
+    # Schranke (#4033, E2): Ticket-, Manager- oder Planer-Ordner (`## Rolle` lesbar).
+    # Nicht die Schranke von `_bericht()` (nur `ticket`). Hauptordner-Chats: kein Merker.
+    if ordner is not None and (hinweis := _veraltet(cwd)):
+        _hinweis_ausgeben(hinweis, werte)
         return
+    if ordner is None or _rolle(cwd) is None:
+        _protokoll_zeile("Füllstand: kein Ordner mit lesbarer Rolle — kein Hinweis, keine Messung")
+        return
+    starter, grund = _starter(ordner)               # optional: ohne Starter-Zeile nur kein Orca-Versand
+    if grund:
+        _protokoll_zeile("Füllstand: " + grund + " — kein Versand an den Starter")
     if ruhe.marke_von(daten.get("last_assistant_message") or "") == "FERTIG":
-        return
+        return                                      # fertige Sitzung braucht keine Nachfolge (#4033)
     sid = _sitzung(daten)
     if not sid:
         raise ValueError("Sitzungs-Kennung fehlt")
@@ -1270,7 +1715,7 @@ def _fuellstand_verarbeiten(daten, werte):
         import ks_paths
         gemessen = time.time() * 1000  # E7.12g: vor dem Lesen, gleiche Einheit wie JS Date.now().
         tokens, fenster, quelle, _, _, _ = kontext_fuellstand.claude(
-            Path(ks_paths.claude_projects_dir()), sid, None, os.environ)
+            Path(ks_paths.claude_projects_dir()), sid, None, os.environ, cwd=cwd)
         if fenster is None:
             raise ValueError("Bezugsgröße unbekannt")
         prozent = tokens / fenster * 100
@@ -1283,14 +1728,25 @@ def _fuellstand_verarbeiten(daten, werte):
         raise ValueError("ungültige Messwerte")
     if not math.isclose(prozent, tokens / fenster * 100):
         raise ValueError("Prozent und Tokens/Fenster widersprechen sich")
-    nr = _ticket_nr(ordner, cwd) or "?"
+    ticket = _ticket_nr(ordner, cwd)
+    nr = ticket or "?"
     pfad = _fuellstand_pfad(sid, cwd)
     os.makedirs(os.path.dirname(pfad), exist_ok=True)
     entscheidung = ""
+    gesendet = []                                   # (art, stellung) je ausgegebenem Hinweis
     try:
-        # Bestehendes OS-Idiom direkt wiederverwendet (F29), inklusive Freigabe bei Prozess-Ende.
-        # Sidecar bleibt bestehen; Sperre umfasst Lesen, Versand und atomaren Ersatz.
-        with _Schloss(pfad, timeout=SPERRE_SEKUNDEN) as schloss:
+        ueber = prozent >= kontext_fuellstand.HALTEN
+        lesung = (None, "nicht gelesen")
+        if ueber and ticket is None:
+            _protokoll_zeile("Füllstand: Ticket-Nummer nicht bestimmbar — kein Hinweis an die Sitzung")
+        elif ueber and not _nachfolge_laeuft(ordner, ticket):
+            # Lesung ausserhalb der Sperre (rein lesend), mit der Restfrist, hoechstens H7_LESE_SEKUNDEN.
+            lesung = _h7_lesen(ticket, max(0.0, min(H7_LESE_SEKUNDEN, ende - _monotonic() - 3 * MIN_AUFRUF_SEKUNDEN)))
+            if lesung[0] is None:
+                _protokoll_zeile("Füllstand: h7 nicht lesbar (%s) — Text „Tafel unlesbar“" % lesung[1])
+        # Die Sperre dient zuerst dem lokalen Halt-7-Hinweis. Versand darf dessen Zeit nicht reservieren.
+        # Ohne Sperre geht in diesem Zug nichts hinaus.
+        with _Schloss(pfad, timeout=max(0.0, min(SPERRE_SEKUNDEN, ende - _monotonic()))) as schloss:
             if not schloss.hat:
                 entscheidung = "Sperre nicht erhalten"
                 _protokoll_zeile("Füllstand: " + entscheidung)
@@ -1307,61 +1763,168 @@ def _fuellstand_verarbeiten(daten, werte):
                 entscheidung = "älterer Messwert verworfen"
                 _protokoll_zeile("Füllstand: " + entscheidung)
                 return
-            zustand = dict(lage="unter", versand="erledigt", gemessen=gemessen, wiederholt="nein")
-            if prozent < kontext_fuellstand.HALTEN:
+            zustand = dict(lage="unter", versand="erledigt", gemessen=gemessen, wiederholt="nein", selbst="offen")
+            if not ueber:
                 entscheidung = "unter Schwelle" if alt is None or alt["lage"] != "unter" else ""
                 _fuellstand_schreiben(pfad, zustand)
                 return
             zustand["lage"] = "ueber"
-            if alt is not None and alt["lage"] == "ueber":
-                zustand.update(versand=alt["versand"], wiederholt=alt["wiederholt"])
-                if alt["versand"] == "erledigt" or alt["wiederholt"] == "ja":
-                    _fuellstand_schreiben(pfad, zustand)
-                    return
-            text = _fuellstand_text(nr, prozent, tokens, fenster, quelle)
-            wiederholung = zustand["versand"] == "ungewiss"
-            # Vor Versand konservativ ungewiss merken: ein abgebrochener Hook kann zugestellt haben.
-            zustand["versand"] = "ungewiss"
-            if wiederholung:
-                zustand["wiederholt"] = "ja"  # vor Versand; auch Prozess-Abbruch erlaubt keinen dritten Versuch
-            _fuellstand_schreiben(pfad, zustand)
-            fehler = _orca_senden(starter, f"KONTEXT ticket-{nr}{MELDUNG_KEINE_ANTWORT}",
-                                  (KONTEXT_WIEDERHOLUNG if wiederholung else "") + text)
-            zustand["versand"] = ("erledigt" if wiederholung or fehler is None else
-                                   "ungewiss" if fehler == ORCA_UNGEWISS else "offen")
-            _fuellstand_schreiben(pfad, zustand)
-            entscheidung = "Versand" if fehler is None else "Versandfehler"
-            if fehler is not None:
+            alt_ueber = alt is not None and alt["lage"] == "ueber"
+            if alt_ueber:
+                zustand.update(versand=alt["versand"], wiederholt=alt["wiederholt"], selbst=alt.get("selbst", "offen"))
+                if "h7_gelesen" in alt:
+                    zustand["h7_gelesen"] = alt["h7_gelesen"]
+            # Hinweis an die Sitzung selbst: der Zaehler entscheidet; ein laufender Merker der eigenen Sitzung
+            # (jetzt unter der Sperre erneut gelesen) schweigt von Anfang an.
+            hinweis = None
+            if ticket is not None and not _nachfolge_laeuft(ordner, ticket):
+                hinweis = _hinweis_entscheiden(zustand, lesung, alt_ueber)
+            # Starter-Ticket zuerst; nur ohne Starter-Zeile wird GitHub-Eltern als Empfaenger geprueft.
+            sende = not (alt_ueber and (alt["versand"] == "erledigt" or alt["wiederholt"] == "ja"))
+            wiederholung = sende and zustand["versand"] == "ungewiss"
+            text = _fuellstand_text(nr, prozent, tokens, fenster, quelle) if sende else ""
+            if sende:
+                # Vor Versand konservativ ungewiss merken: ein abgebrochener Hook kann zugestellt haben.
+                zustand["versand"] = "ungewiss"
                 if wiederholung:
-                    meldung = ("Zustellung ungewiss, kein weiterer Versuch" if fehler == ORCA_UNGEWISS
-                               else "Wiederholung gescheitert, kein weiterer Versuch")
+                    zustand["wiederholt"] = "ja"  # vor Versand; auch Prozess-Abbruch erlaubt keinen dritten Versuch
+            _fuellstand_schreiben(pfad, zustand)
+            # Zuerst der Hinweis an die Sitzung (Zaehler und Merker stehen schon), dann die Starter-Meldung.
+            if hinweis is not None:
+                art, stellung = hinweis
+                _hinweis_ausgeben(_hinweis_text(ticket, stellung, prozent, tokens, fenster, quelle), werte)
+                gesendet.append(hinweis)
+                entscheidung = "Hinweis"
+            if sende and ende - _monotonic() < 3 * MIN_AUFRUF_SEKUNDEN:
+                # Restfrist reicht fuer keinen Orca-Aufruf: laut uebersprungen; das naechste Zug-Ende versucht es.
+                _protokoll_zeile("Füllstand: Starter-Meldung übersprungen, Zeit")
+                if not wiederholung:
+                    zustand["versand"] = "offen"
+                    _fuellstand_schreiben(pfad, zustand)
+                entscheidung = entscheidung or "Starter-Meldung übersprungen"
+            elif sende:
+                betreff = f"KONTEXT ticket-{nr}{MELDUNG_KEINE_ANTWORT}"
+                koerper = (KONTEXT_WIEDERHOLUNG if wiederholung else "") + text
+                try:
+                    weg = _meldeweg(ordner)
+                    ziel_info = _melde_ziel(ordner, cwd)
+                    kommentar_weg = _kommentar_meldeweg(ordner, weg, ziel_info[0])
+                    weg_fehler = ziel_info[2] if ziel_info[1] == "Lesefehler" else None
+                except (OSError, UnicodeDecodeError, ValueError) as exc:
+                    weg, weg_fehler = None, "Meldeweg nicht lesbar: %s" % exc
+                    kommentar_weg = False
+                if weg_fehler:                               # laut, kein stiller Versand
+                    fehler = weg_fehler
+                elif kommentar_weg:
+                    # Starter-Ticket hat Vorrang; nur ohne die Zeile wird das Eltern gelesen.
+                    status, _ = _uebergabe_kommentar(ordner, cwd, "KONTEXT", betreff, koerper, text, ziel_info)
+                    fehler = (None if status == "geschrieben" else KOMMENTAR_UNGEWISS
+                              if status == KOMMENTAR_UNGEWISS else "Übergabe-Kommentar %s" % status)
+                elif starter is not None:
+                    fehler = _orca_senden(starter, betreff, koerper)
                 else:
-                    meldung = "Zustellung ungewiss" if fehler == ORCA_UNGEWISS else "Versand gescheitert"
-                _protokoll_zeile("Füllstand: " + meldung + " (" + fehler + ")")
+                    # Erst nach belegtem Fehlen des Eltern gilt der bisherige Weg ohne Empfaenger.
+                    _protokoll_zeile("Füllstand: kein GitHub-Eltern und kein Starter — kein Versand")
+                    fehler = grund
+                ungewiss = fehler in (ORCA_UNGEWISS, KOMMENTAR_UNGEWISS)
+                zustand["versand"] = ("erledigt" if wiederholung or fehler is None else
+                                       "ungewiss" if ungewiss else "offen")
+                _fuellstand_schreiben(pfad, zustand)
+                entscheidung = entscheidung or ("Versand" if fehler is None else "Versandfehler")
+                if fehler is not None:
+                    if wiederholung:
+                        meldung = ("Zustellung ungewiss, kein weiterer Versuch" if ungewiss
+                                   else "Wiederholung gescheitert, kein weiterer Versuch")
+                    else:
+                        meldung = "Zustellung ungewiss" if ungewiss else "Versand gescheitert"
+                    _protokoll_zeile("Füllstand: " + meldung + " (" + fehler + ")")
     finally:
         # Claude: jede Messung; Werte-Weg nur Zustandswechsel/Fehler, keine Zeile je Modell-Anfrage.
         if werte is None or entscheidung:
             _messung(cwd, sid, "fuellstand", tokens=tokens, bezug=fenster, bezug_quelle=quelle,
-                     prozent=prozent, gemessen=gemessen, entscheidung=entscheidung or "schon gemeldet")
+                     prozent=prozent, gemessen=gemessen, entscheidung=entscheidung or "schon gemeldet",
+                     stop_hook_active=daten.get("stop_hook_active") is True)
+        # Messgroesse (#4033): eine Zeile je Hinweis, bei Claude auch die Zustellung (Weg `stop-hook`).
+        for art, stellung in gesendet:
+            _messung(cwd, sid, "hinweis", ticket=ticket, stellung=stellung, art=art)
+            if werte is None:
+                _messung(cwd, sid, "zugestellt", ticket=ticket, weg="stop-hook")
 
 
-def _fuellstand(daten, argv=()):
-    """Eigene laute Systemgrenze, Exit 0; kein Berichts-Block, keine echte Tafel-Lesung im Hook."""
+def _parser_werkzeug(zugestellt=False):
+    import argparse
+    parser = argparse.ArgumentParser(exit_on_error=False)
+    parser.add_argument("--zugestellt" if zugestellt else "--fuellstand", action="store_true")
+    parser.add_argument("--werkzeug", choices=("opencode", "pi"), required=True)
+    parser.add_argument("--sitzung", required=True)
+    parser.add_argument("--cwd", required=True)
+    return parser
+
+
+def _zugestellt(argv):
+    """`--zugestellt --werkzeug opencode|pi --sitzung <id> --cwd <ordner> --weg vor-anfrage|zug-ende`: nur die
+    Messzeile `ereignis=zugestellt` (E7/E7b); keine Zaehlerlogik, die bleibt in `_fuellstand_verarbeiten()`."""
+    try:
+        parser = _parser_werkzeug(zugestellt=True)
+        parser.add_argument("--weg", choices=("vor-anfrage", "zug-ende"), required=True)
+        args = parser.parse_args(argv)
+        ordner = _auftrag_ordner(args.cwd)
+        _messung(args.cwd, args.sitzung, "zugestellt", ticket=_ticket_nr(ordner, args.cwd), weg=args.weg,
+                 werkzeug=args.werkzeug)
+    except (Exception, SystemExit) as exc:          # laut, nie ein Wurf an der Hook-Grenze
+        _protokoll_zeile(_einzeilig("Zustellung: nicht protokolliert (%s: %s)" % (type(exc).__name__, exc)))
+
+
+def _epoch(wert):
+    """Sekunden seit Epoche aus einer Zahl (Messprotokoll) oder einer ISO-Zeit (Nachfolge-Protokoll)."""
+    if isinstance(wert, (int, float)):
+        return float(wert)
+    return datetime.datetime.fromisoformat(str(wert)).timestamp()
+
+
+def selbst_quote(messzeilen, protokollzeilen, fenster_min=SELBST_QUOTE_FENSTER_MIN):
+    """Messgroesse #4033, lesend: Anteil der Hinweise bei h7 `semi`/`aus` (Art `erst`, eine je Ueberschreitung), auf die
+    binnen `fenster_min` Minuten eine Zeile des Nachfolge-Protokolls (Anmeldung oder Verweigerung) desselben Tickets
+    folgt. `messzeilen`: Zeilen von `nachzug_messung.jsonl`; `protokollzeilen`: Zeilen von
+    `_runtime/<nr>/neustart_selbst_protokoll.jsonl` (mit `ticket`; die Datei liegt je Ticket). Dazu die
+    Zustellung je Weg (`ereignis=zugestellt`): Anteil aller Hinweise, die ueber den Weg zugestellt wurden.
+    Rueckgabe: dict mit `hinweise`, `mit_folge`, `quote` (None ohne Nenner), `zustellung` {weg: Anteil}."""
+    hinweise = [z for z in messzeilen if z.get("ereignis") == "hinweis"]
+    nenner = [z for z in hinweise if z.get("art") == "erst" and z.get("stellung") in ("semi", "aus")]
+    folgen = {}
+    for z in protokollzeilen:
+        folgen.setdefault(str(z.get("ticket")), []).append(_epoch(z["zeit"]))
+    mit = 0
+    for z in nenner:
+        t0 = _epoch(z["zeit"])
+        if any(0 <= t - t0 <= fenster_min * 60 for t in folgen.get(str(z.get("ticket")), [])):
+            mit += 1
+    je_weg = {}
+    offen = list(hinweise)
+    for z in sorted((x for x in messzeilen if x.get("ereignis") == "zugestellt"), key=lambda x: _epoch(x["zeit"])):
+        passend = next((h for h in offen if str(h.get("ticket")) == str(z.get("ticket"))
+                        and h.get("session_id") == z.get("session_id") and _epoch(h["zeit"]) <= _epoch(z["zeit"])),
+                       None)
+        if passend is not None:
+            offen.remove(passend)
+            je_weg[z.get("weg")] = je_weg.get(z.get("weg"), 0) + 1
+    return {"hinweise": len(nenner), "mit_folge": mit, "quote": (mit / len(nenner)) if nenner else None,
+            "zustellung": {weg: n / len(hinweise) for weg, n in je_weg.items()}}
+
+
+def _fuellstand(daten, argv=(), start=None):
+    """Eigene laute Systemgrenze, Exit 0; kein Berichts-Block. Die h7-Lesung ist Teil von
+    `_fuellstand_verarbeiten()` (Gesamt-Frist 9 s ab `start`)."""
     try:
         werte = None
         if "--werkzeug" in argv:
-            import argparse
-            parser = argparse.ArgumentParser(exit_on_error=False)
-            parser.add_argument("--fuellstand", action="store_true")
-            parser.add_argument("--werkzeug", choices=("opencode", "pi"), required=True)
+            parser = _parser_werkzeug()
             for name in ("prozent", "tokens", "fenster", "gemessen"):
                 parser.add_argument("--" + name, type=float, required=True)
-            parser.add_argument("--sitzung", required=True)
-            parser.add_argument("--cwd", required=True)
             args = parser.parse_args(argv)
             daten = dict(daten, cwd=args.cwd, session_id=args.sitzung)
             werte = (args.tokens, args.fenster, args.prozent, args.gemessen)
-        _fuellstand_verarbeiten(daten, werte)
+        _fuellstand_verarbeiten(daten, werte, start)
     except (Exception, SystemExit) as exc:
         try:
             _protokoll_zeile(_einzeilig("Füllstand: nicht verarbeitet (%s: %s)" % (type(exc).__name__, exc)))
@@ -1370,13 +1933,16 @@ def _fuellstand(daten, argv=()):
 
 
 def main(argv=None):
+    start = _monotonic()      # Hook-Frist: feste Deadline ab Eintritt (HOOK_FRIST_SEKUNDEN)
     argv = sys.argv[1:] if argv is None else argv
     try:
         daten = {} if "--zug" in argv else _eingabe_lesen()
-        if "--fuellstand" in argv:
-            _fuellstand(daten, argv)
+        if "--zugestellt" in argv:
+            _zugestellt(argv)
+        elif "--fuellstand" in argv:
+            _fuellstand(daten, argv, start)
         elif "--bericht" in argv:
-            _bericht(daten)
+            _bericht(daten, start=start)
         elif "--stop" in argv:
             _stop(daten)
         elif "--start" in argv:

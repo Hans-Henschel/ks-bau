@@ -53,7 +53,7 @@ RANGES = {
     ("ticket_sitzung.py", "_papier_pruefen"),  # basis_sha..HEAD
     ("ticket_sitzung.py", "_beispiele_verschiebungen"),  # basis_sha..HEAD
     ("ticket_sitzung.py", "_formpruefungen"),  # caller's tree range
-    ("ticket_sitzung.py", "cmd_landen"),  # origin/main...branch
+    ("ticket_sitzung.py", "_cmd_landen"),  # origin/main...branch; aus cmd_landen verschoben, B′4.4, #4607
     ("vortest_hook.py", "geaenderte_papiere"),  # basis..kopf
     ("worker_regeln.py", "hunks"),  # self.basis, self.ref
 }
@@ -74,6 +74,9 @@ ROUTED = {
     ("langstack_ernte_urteil.py", "stand_ermitteln"): "_git_standard",
     ("orca_ticket.py", "pruefen"): "prozess",
     ("orca_ticket.py", "werkstuecke_pruefen"): "prozess",
+    ("orca_ticket.py", "rest_frisch_lesen"): "prozess",
+    ("orca_ticket.py", "verknuepfung_herstellen"): "prozess",
+    ("orca_ticket.py", "ordner_sauber_pruefen"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0
     ("worker_regeln.py", "paar_buendel_abarbeiten"): "git",
     ("worker_regeln.py", "buendel_abarbeiten"): "git",
     ("worker_regeln.py", "stand_abweichung"): "git",

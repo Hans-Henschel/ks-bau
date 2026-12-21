@@ -33,13 +33,15 @@ _GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
 
 def git(cwd, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_DIR")}
-    p = subprocess.run(["git", *_GIT_ID, *args], cwd=str(cwd), capture_output=True, text=True, env=env, **verborgen_kwargs())
+    # 120 s: bestehende Git-Testgrenze (ks_ort_git), haengender Prozess wird rot.
+    p = subprocess.run(["git", *_GIT_ID, *args], cwd=str(cwd), capture_output=True, text=True, env=env,
+                       timeout=120, stdin=subprocess.DEVNULL, **verborgen_kwargs())
     assert p.returncode == 0, (args, p.stderr)
     return p
 
 
 @pytest.fixture
-def vorlagen_repo(tmp_path):
+def vorlagen_repo(tmp_path, install_quelle):
     """Wegwerf-Repo mit den Vorlagen (Testmaterial) und dem Einrichter (Kopie, Repo-Stand)."""
     r = tmp_path / "repo"
     (r / "docs" / "worker").mkdir(parents=True)
@@ -74,7 +76,8 @@ def lauf(*args, **kw):
 
 
 def _args(modus, ort, ziel, repo, codex, alt):
-    return [modus, "--ort", ort, "--ziel", ziel, "--repo", repo, "--codex-datei", codex, "--alt-ort", alt, "--json"]
+    return [modus, "--ort", ort, "--ziel", ziel, "--repo", repo, "--codex-datei", codex, "--alt-ort", alt,
+            "--ks-bau-url", os.path.join(os.path.dirname(str(repo)), "ks-bau.git"), "--json"]
 
 
 def _baum(ordner):
@@ -184,7 +187,11 @@ def test_vorgabe_ziel_liegt_im_ort_ausserhalb_des_hauptordners_und_gilt_fuer_all
     `--ziel` suchte dort die in `erzeugen` abgelegten Dateien (Abweichung) und vom Hauptordner aus scheiterte der Aufruf
     am Schreibschutz (Exit 2) statt als No-op zu enden."""
     a, _b = _orte(tmp_path)
-    basis = ["--ort", a, "--repo", vorlagen_repo, "--codex-datei", codex_datei, "--alt-ort", tmp_path / "alt", "--json"]
+    quelle = tmp_path / "ks-bau.git"
+    # Neues Soll 6.1: fuer den alten Zielordner-Test eine passende Kopie vorhalten.
+    git(a, "clone", "--branch", "main", str(quelle), str(a / oa.wurzeln.INSTALLIERT_NAME))
+    basis = ["--ort", a, "--repo", vorlagen_repo, "--codex-datei", codex_datei, "--alt-ort", tmp_path / "alt",
+             "--ks-bau-url", quelle, "--json"]
     e = lauf("erzeugen", *basis)
     assert e.returncode == 0, e.stderr
     ziel = a / "ks_ort_abgleich"
@@ -197,6 +204,8 @@ def test_vorgabe_ziel_liegt_im_ort_ausserhalb_des_hauptordners_und_gilt_fuer_all
 
 def test_pruefen_aendert_nichts_und_meldet_dateiabweichung(tmp_path, vorlagen_repo, codex_datei):
     a, _b = _orte(tmp_path)
+    # Neues Soll 6.1: dieser Bestandstest isoliert weiterhin die erzeugten Dateien.
+    git(a, "clone", "--branch", "main", str(tmp_path / "ks-bau.git"), str(a / oa.wurzeln.INSTALLIERT_NAME))
     ziel = tmp_path / "z"
     assert lauf(*_args("erzeugen", a, ziel, vorlagen_repo, codex_datei, tmp_path / "alt")).returncode == 0
     vorher = _baum(ziel)
@@ -455,7 +464,10 @@ def test_protokoll_prueft_den_aufgeloesten_pfad_unter_ziel(tmp_path, monkeypatch
     aussen = tmp_path / "aussen"
     aussen.mkdir()
     if os.name == "nt":
-        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(ziel / "sub"), str(aussen)], capture_output=True, text=True, **verborgen_kwargs())
+        # Windows-Konsolenausgabe ist nicht zwingend cp1252 (0x81 im gemessenen Lauf).
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(ziel / "sub"), str(aussen)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=120, stdin=subprocess.DEVNULL, **verborgen_kwargs())
         assert r.returncode == 0, r.stdout + r.stderr
     else:
         os.symlink(str(aussen), str(ziel / "sub"))
@@ -705,3 +717,192 @@ def test_registrierte_aufgabe_ohne_alten_ort_bleibt_im_soll_als_ist_xml(tmp_path
     datei = tmp_path / "z" / "aufgaben_registriert" / "KS_wartezeit.xml"
     assert "Z:\\ganz\\woanders\\scripts\\kurz.cmd" in datei.read_text(encoding="utf-8")
     assert json.loads(p.stdout)["registriert_status"] == {"KS_wartezeit": "im Soll"}
+
+
+# Etappe 6.1: Gefangener Fehler vor Bau: kein Schritt legt die installierte
+# Kopie an oder prueft sie. Betroffene Stellen und Abhaengigkeiten:
+# oa.plane/abweichungen/git_anwenden/main -> wurzeln.systemorte.installierte_kopie,
+# og.git_lauf und og._echte_hauptordner; CLI/Protokoll -> Doku 11v und diese Tests.
+# Weitere Konfiguration, Hooks, Kern und Umgebungs-Schalter: leer.
+@pytest.fixture
+def install_quelle(tmp_path):
+    quelle = tmp_path / "ks-bau.git"
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    git(seed, "init", "-q", "-b", "main")
+    (seed / "inhalt.txt").write_text("ks-bau\n", encoding="utf-8")
+    git(seed, "add", ".")
+    git(seed, "commit", "-q", "-m", "testquelle")
+    git(tmp_path, "clone", "--bare", str(seed), str(quelle))
+    return quelle
+
+
+@pytest.fixture
+def install_welt(tmp_path, vorlagen_repo, codex_datei, install_quelle, monkeypatch):
+    ort, _ = _orte(tmp_path)
+    monkeypatch.setattr(oa, "KS_BAU_URL", str(install_quelle), raising=False)
+    ziel = tmp_path / "z"
+    basis = ["--ort", str(ort), "--ziel", str(ziel), "--repo", str(vorlagen_repo),
+             "--codex-datei", codex_datei, "--alt-ort", str(tmp_path / "alt"), "--json"]
+    return ort, ziel, ort / oa.wurzeln.INSTALLIERT_NAME, basis
+
+
+# Nachbesserung 3: Nach fehlgeschlagenem Klon bleibt heute ein leerer Ordner,
+# der jeden weiteren Lauf blockiert. Betroffene Stellen und Abhaengigkeiten:
+# oa.git_anwenden -> og.git_lauf, oa.installierte_pruefen, os.rename;
+# oa.main -> Ueberlappungspruefung, CLI-Fehlerausgabe, Protokoll; Doku 11v.
+# Konfiguration, Hooks, Kern und neue Umgebungs-Schalter: leer.
+# T61-9: naechster T61-1 prueft nur Erfolg; nur T61-9 faengt den Rest nach Fehler.
+# T61-10: naechster test_ziel_im_echten_hauptordner_wird_verweigert schuetzt
+# den Hauptordner, nicht die Ueberlappung von --ziel mit der installierten Kopie.
+def test_t61_9_klon_fehlschlag_ohne_rest_weiter_fehlend(install_welt, tmp_path, capsys):
+    """Faengt Klon-Fehlschlag ohne Rest, nicht Abbruch mitten im Netz-Transfer."""
+    ort, _ziel, kopie, basis = install_welt
+    # Unerreichbare lokale Herkunft: echter Git-Fehler ohne Netz oder Anmeldung.
+    args = [*basis, "--ks-bau-url", str(tmp_path / "nicht-vorhanden.git")]
+    assert oa.main(["anwenden", *args]) == 2
+    assert "Klon fehlgeschlagen" in capsys.readouterr().err
+    assert not os.path.lexists(kopie)
+    assert list(ort.glob(kopie.name + ".anlage-*")) == []
+    assert oa.main(["pruefen", *args]) == 1
+    erg = json.loads(capsys.readouterr().out)
+    kopie_befunde = [s for s in erg["abweichungen"] if s.startswith("Installierte Kopie ")]
+    assert len(kopie_befunde) == 1 and kopie_befunde[0].endswith(": fehlt")
+    assert "kein Git" not in kopie_befunde[0]
+    assert not os.path.lexists(kopie)
+
+
+def test_t61_10_ziel_unter_kopie_bricht_vor_klon_ab(install_welt, capsys):
+    """Faengt die Pfad-Ueberlappung; T61-5 prueft stattdessen den echten Ort."""
+    ort, ziel, kopie, basis = install_welt
+    vorher = _baum(ort), sorted(p.relative_to(ort).as_posix() for p in ort.rglob("*"))
+    assert oa.main(["anwenden", *basis, "--ziel", str(kopie / "unterziel")]) == 2
+    assert "--ziel und installierte Kopie duerfen sich nicht ueberlappen" in capsys.readouterr().err
+    assert not os.path.lexists(kopie) and not ziel.exists()
+    assert (_baum(ort), sorted(p.relative_to(ort).as_posix() for p in ort.rglob("*"))) == vorher
+
+
+def test_t61_1_anwenden_klont_fehlende_kopie(install_welt, install_quelle, capsys):
+    ort, ziel, kopie, basis = install_welt
+    assert oa.main(["anwenden", *basis]) == 0
+    erg = json.loads(capsys.readouterr().out)
+    assert (kopie / "inhalt.txt").read_text(encoding="utf-8") == "ks-bau\n"
+    assert git(kopie, "remote", "get-url", "origin").stdout.strip() == str(install_quelle)
+    assert git(kopie, "branch", "--show-current").stdout.strip() == "main"
+    assert any("clone" in s and kopie.as_posix() in oa.ort_slash(s) for s in erg["git_schritte"])
+    log = json.loads((ziel / "protokoll.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert log["git_schritte"] == erg["git_schritte"]
+    assert oa.ort_slash(erg["ableitung"]["installierte_kopie"]) == kopie.as_posix()
+
+
+def test_t61_2_pruefen_meldet_fehlende_kopie_ohne_schreiben(install_welt, capsys):
+    ort, ziel, kopie, basis = install_welt
+    assert oa.main(["erzeugen", *basis]) == 0
+    capsys.readouterr()
+    vorher = _baum(ort), _baum(ziel)
+    assert oa.main(["pruefen", *basis]) == 1
+    erg = json.loads(capsys.readouterr().out)
+    assert any("Installierte Kopie" in s and "fehlt" in s for s in erg["abweichungen"])
+    assert (_baum(ort), _baum(ziel)) == vorher
+    assert not kopie.exists()
+
+
+def test_t61_8_mehrdeutiger_origin_bleibt_unberuehrt(install_welt, install_quelle, capsys):
+    """Audit Runde 2: T61-4 ohne_origin faengt keine zwei origin-URLs (--get-all)."""
+    ort, ziel, kopie, basis = install_welt
+    git(ort, "clone", "--branch", "main", str(install_quelle), str(kopie))
+    # Beide URLs entsprechen dem Soll: --get allein wuerde die Mehrdeutigkeit verbergen.
+    git(kopie, "config", "--add", "remote.origin.url", str(install_quelle))
+    assert git(kopie, "config", "--local", "--get-all", "remote.origin.url").stdout.splitlines() == [
+        str(install_quelle), str(install_quelle),
+    ]
+    (kopie / "eigen.txt").write_text("bleibt", encoding="utf-8")
+    assert oa.main(["erzeugen", *basis]) == 0
+    capsys.readouterr()
+    vorher = _baum(ort), _baum(ziel)
+    assert oa.main(["pruefen", *basis]) == 1
+    erg = json.loads(capsys.readouterr().out)
+    assert any("Installierte Kopie" in s and "mehrdeutig" in s for s in erg["abweichungen"])
+    assert (_baum(ort), _baum(ziel)) == vorher
+    assert oa.main(["anwenden", *basis]) == 1
+    erg = json.loads(capsys.readouterr().out)
+    assert any("Installierte Kopie" in s and "mehrdeutig" in s for s in erg["abweichungen"])
+    assert (_baum(ort), _baum(ziel)) == vorher
+
+
+def test_t61_3_passende_kopie_idempotent(install_welt, install_quelle, capsys):
+    _ort, _ziel, kopie, basis = install_welt
+    git(kopie.parent, "clone", "--branch", "main", str(install_quelle), str(kopie))
+    vorher = _baum(kopie)
+    for _ in range(2):
+        assert oa.main(["anwenden", *basis]) == 0
+        assert json.loads(capsys.readouterr().out)["git_schritte"] == []
+        assert _baum(kopie) == vorher
+    assert oa.main(["pruefen", *basis]) == 0
+
+
+@pytest.mark.parametrize("zustand,grund", [
+    ("ohne_git", "kein Git"), ("falscher_origin", "origin"),
+    ("anderer_branch", "main"), ("detached", "main"), ("ohne_origin", "origin"),
+    ("kaputtes_git", "Git"), ("datei", "kein Git"),
+])
+def test_t61_4_abweichender_ordner_bleibt_unberuehrt(install_welt, install_quelle, capsys, zustand, grund):
+    _ort, _ziel, kopie, basis = install_welt
+    if zustand == "datei":
+        kopie.write_text("bleibt", encoding="utf-8")
+    elif zustand in ("ohne_git", "kaputtes_git"):
+        kopie.mkdir()
+        if zustand == "kaputtes_git":
+            (kopie / ".git").mkdir()
+    else:
+        git(kopie.parent, "clone", "--branch", "main", str(install_quelle), str(kopie))
+        if zustand == "falscher_origin":
+            git(kopie, "remote", "set-url", "origin", "falsch")
+        elif zustand == "anderer_branch":
+            git(kopie, "checkout", "-b", "anders")
+        elif zustand == "ohne_origin":
+            git(kopie, "remote", "remove", "origin")
+        else:
+            git(kopie, "checkout", "--detach")
+    if zustand != "datei":
+        (kopie / "eigen.txt").write_text("bleibt", encoding="utf-8")
+    def inhalt():
+        return kopie.read_bytes() if zustand == "datei" else _baum(kopie)
+    vorher = inhalt()
+    assert oa.main(["erzeugen", *basis]) == 0
+    capsys.readouterr()
+    assert oa.main(["pruefen", *basis]) == 1
+    erg = json.loads(capsys.readouterr().out)
+    assert any("Installierte Kopie" in s and grund in s for s in erg["abweichungen"])
+    assert oa.main(["anwenden", *basis]) == 1
+    assert grund in capsys.readouterr().out
+    assert inhalt() == vorher
+
+
+def test_t61_5_echter_ort_ohne_ja_echt_klont_nicht(install_welt, monkeypatch, capsys):
+    ort, _ziel, kopie, basis = install_welt
+    # Systemgrenze durch tmp ersetzen; absichtlich KEIN .git im Hauptordner:
+    # der Kopie-Schutz muss unabhaengig von vorhandenen Git-Zielen greifen.
+    monkeypatch.setattr(og, "_echte_hauptordner", lambda: {og._norm(str(ort / "Bau_System"))})
+    assert oa.main(["anwenden", *basis]) == 2
+    assert "--ja-echt" in capsys.readouterr().err
+    assert not kopie.exists()
+
+
+def test_t61_6_git_pruefung_nicht_ausfuehrbar_bleibt_unberuehrt(install_welt, install_quelle, monkeypatch, capsys):
+    """Audit 4: T61-4 prueft Git-Fehlercodes, nicht eine Ausnahme von git_lauf."""
+    ort, ziel, kopie, basis = install_welt
+    git(ort, "clone", "--branch", "main", str(install_quelle), str(kopie))
+    assert oa.main(["erzeugen", *basis]) == 0
+    capsys.readouterr()
+    vorher = _baum(ort), _baum(ziel)
+
+    def nicht_ausfuehrbar(*args, **kwargs):
+        raise OSError("Git-Testausfall")
+
+    monkeypatch.setattr(og, "git_lauf", nicht_ausfuehrbar)
+    assert oa.main(["pruefen", *basis]) == 1
+    assert "Git-Pruefung nicht ausfuehrbar: Git-Testausfall" in capsys.readouterr().out
+    assert oa.main(["anwenden", *basis]) == 1
+    assert "Git-Pruefung nicht ausfuehrbar: Git-Testausfall" in capsys.readouterr().out
+    assert (_baum(ort), _baum(ziel)) == vorher

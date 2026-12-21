@@ -83,7 +83,7 @@ kein offener Bootstrap-Wert. Probe-Pfade werden per `stat` geprüft, nie geöffn
       "tenacity": "9.1.4"
     },
     "schreibsperre": "aktive Probe im Schritt Umgebung pruefen",
-    "probe_pfade": {"G:/00_AI_Projekte/01_Bau_System": "vorhanden"}
+    "probe_pfade": {"D:/00_AI_Projekte/01_Bau_System": "vorhanden"}
   },
   "github": {
     "konto": "im ersten Lauf nachzutragen",
@@ -111,7 +111,7 @@ kein offener Bootstrap-Wert. Probe-Pfade werden per `stat` geprüft, nie geöffn
       "tenacity": "im ersten Lauf nachzutragen"
     },
     "schreibsperre": "aktive Probe im Schritt Umgebung pruefen",
-    "probe_pfade": {"G:/00_AI_Projekte/01_Bau_System": "fehlt"}
+    "probe_pfade": {"D:/00_AI_Projekte/01_Bau_System": "fehlt"}
   }
 }
 ```

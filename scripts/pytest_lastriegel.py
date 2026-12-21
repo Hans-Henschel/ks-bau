@@ -9,10 +9,14 @@ Keine pytest-Abhaengigkeit hier; nur die duenne Wurzel-Huelle kennt Hooks.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import sys
+import zlib
 
+# GL-43: eine append-only Zahlenzeile je regulaerem Kleinlauf, keine Rotation.
+LAEUFE_DATEI = "pytest_laeufe.jsonl"
 DECKEL = 5
 DATEI_SCHWELLE = 20
 KIND_VON = ("ci", "graph_pytest", "landen")
@@ -109,6 +113,7 @@ class Riegel:
     def __init__(self, umgebung=None, *, messer=None):
         self.umgebung = schnappschuss(umgebung)
         self.ticket = None
+        self.zeile_gehaengt = False
         self.koordination = None
         self.verz = None
         self.messer = messer  # CPU-Systemgrenze; anfragen/freigeben bleiben echt
@@ -145,8 +150,31 @@ class Riegel:
                 "in der Elternkette). Lokal nur ueber python scripts/mutations_start.py "
                 "--konfig <poodle.toml> --set-id <Ticket>, sonst GitHub.")
 
+    def laufzeile_anhaengen(self, anzahl):
+        """Nur Zahlen, ein write; Fehler an der Dateigrenze laut fail-open."""
+        self.zeile_gehaengt = True
+        try:
+            pid = os.getpid()
+            start = self.koordination.psutil.Process().create_time()
+            crc = zlib.crc32(f"{pid}:{start!r}:{anzahl}".encode("ascii"))
+            zeile = json.dumps(dict(pid=pid, start=start, dateien=anzahl, crc=crc)) + "\n"
+            self.verz.mkdir(parents=True, exist_ok=True)
+            with (self.verz / LAEUFE_DATEI).open("a", encoding="utf-8") as f:
+                f.write(zeile)
+        except (OSError, self.koordination.psutil.Error) as exc:
+            _meldung("Kleinlauf-Zahlenzeile NICHT geschrieben ("
+                     + type(exc).__name__ + "); Start laeuft sofort.")
+
     def einlassen(self, option, dateien=()):
-        if self.ticket is not None or not komplettlauf(option, self.umgebung, dateien):
+        if self.ticket is not None:
+            return
+        dateien = set(dateien)  # conftest reicht einen nur einmal lesbaren Generator.
+        klein = not komplettlauf(option, self.umgebung, dateien)
+        if klein:
+            if (dateien and not self.zeile_gehaengt and not frei(option, self.umgebung)
+                    and self.koordination is not None
+                    and self.umgebung.get("KS_START_KOORDINATION", "").strip().lower() != "aus"):
+                self.laufzeile_anhaengen(len(dateien))
             return
         _meldung("Komplettlauf erkannt; Warteschlange Stelle ci (pytest_lokal), Rang 6.")
         if self.koordination is None:

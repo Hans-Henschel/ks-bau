@@ -27,7 +27,7 @@ pytestmark = [
     ),
 ]
 REPO = Path(__file__).resolve().parents[1]
-PLUGIN = Path(".opencode/plugins/ks_bericht.js")
+PLUGIN = Path(".opencode/plugins/ks_bericht/index.js")
 
 STUB = r'''
 import json, pathlib, sys, time
@@ -52,25 +52,23 @@ if mode == "immer" or (mode == "block" and not data["stop_hook_active"]):
 DRIVER = r'''
 import fs from "node:fs";
 const cfg = JSON.parse(fs.readFileSync("config.json", "utf8"));
-const { KsBericht } = await import(cfg.plugin);
+const { default: plugin } = await import(cfg.plugin);
 const prompts = [], logs = [], toasts = [], abfragen = [];
-let nachrichten = [];
-const fehler = (name) => cfg.sdkFehler === name ? { error: { data: { message: name + " kaputt" } } } : null;
-const client = {
-  session: {
-    get: async (o) => { abfragen.push(["get", o]); return fehler("get")
-      || { data: { id: o.path.id, ...(cfg.parentID ? { parentID: cfg.parentID } : {}) } }; },
-    messages: async (o) => { abfragen.push(["messages", o]); return fehler("messages") || { data: nachrichten }; },
-    promptAsync: async (o) => { prompts.push(o); return fehler("promptAsync") || { data: undefined }; },
-  },
-  app: { log: async (o) => {
-    if (cfg.logWirft) throw new Error("log kaputt");
-    logs.push(o); return { data: true };
-  } },
-  tui: { showToast: async (o) => { toasts.push(o); return { data: true }; } },
+let nachrichten = [], idleHook;
+const fehler = (name) => { if (cfg.sdkFehler === name) throw Error(name + ' kaputt'); };
+const session = {
+  hook(name, fn) { if (name !== 'experimental.idle') throw Error('wrong hook'); idleHook=fn; },
+  async get(o) { abfragen.push(['get',o]); fehler('get');
+    return {id:o.sessionID,...(cfg.parentID ? {parentID:cfg.parentID} : {})}; },
+  async context(o) { abfragen.push(['context',o]); fehler('context');
+    // Convert pre-migration behavioral fixtures to the measured V2 wire form.
+    return nachrichten.map(m=>({type:m.info.role,content:m.parts,
+      ...(m.info.error ? {error:{type:m.info.error.name}} : {})})); },
+  async synthetic(o) {prompts.push(o); fehler('synthetic');},
 };
-const hooks = await KsBericht({ client, directory: cfg.directory });
-const idle = () => hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_test" } } });
+await plugin.setup({session,location:{directory:cfg.directory}});
+if (!idleHook) throw Error('idle hook not registered');
+const idle = () => idleHook({sessionID:'ses_test',background:[]});
 const schritte = [];
 for (const zug of cfg.zuege) {
   nachrichten = zug.nachrichten;
@@ -142,18 +140,16 @@ def namen(out):
 
 
 def sichtbar(out, teil):
-    """Ein Hinweis zaehlt nur, wenn er auf allen drei Wegen ankam."""
+    """V2 server has no app.log/Toast: stderr is the explicit replacement."""
     assert teil in out["stderr"]
-    assert any(teil in eintrag["body"]["message"] for eintrag in out["logs"])
-    assert any(teil in eintrag["body"]["message"] for eintrag in out["toasts"])
+    assert out['logs'] == out['toasts'] == []
 
 
 def test_selbstanklage_block_ohne_bericht_ein_prompt(run):
     out = run([zug()], selbstanklage="block", bericht="block")
     assert namen(out) == ["selbstanklage"]
     assert out["prompts"] == [{
-        "path": {"id": "ses_test"}, "query": {"directory": str(run.root)},
-        "body": {"parts": [{"type": "text", "text": "selbstanklage korrigieren: Marke zuerst"}]},
+        "sessionID": "ses_test", "text": "selbstanklage korrigieren: Marke zuerst",
     }]
 
 
@@ -171,7 +167,7 @@ def test_stdin_vertrag_und_reihenfolge(run):
 def test_markenblock_zweiter_durchlauf_ohne_schleife_dann_neue_kette(run):
     out = run([zug(), zug(), zug()], bericht="block")
     assert out["schritte"] == [1, 0, 1]
-    assert "Marke zuerst" in out["prompts"][0]["body"]["parts"][0]["text"]
+    assert "Marke zuerst" in out["prompts"][0]["text"]
     bericht = [c for c in out["calls"] if c["name"] == "bericht"]
     assert [c["data"]["stop_hook_active"] for c in bericht] == [False, True, False]
 
@@ -232,7 +228,8 @@ def test_stderr_des_kerns_sichtbar(run):
 def test_stderr_bleibt_wenn_app_log_wirft(run):
     out = run([zug()], bericht="fail", logWirft=True)
     assert "scripts/nachzug.py ausgefallen" in out["stderr"]
-    assert "app.log nicht zugestellt: log kaputt" in out["stderr"]
+    # V2 never touches the absent app.log API; the diagnostic survives on stderr.
+    assert out['logs'] == out['toasts'] == []
 
 
 @pytest.mark.parametrize("nachrichten", [
@@ -256,7 +253,8 @@ def test_abgebrochener_zug_nichts_gesendet_und_neue_kette(run):
     sichtbar(out, "MessageAbortedError")
 
 
-@pytest.mark.parametrize("name", ["get", "messages"])
+# OpenCode 2 (#575): Fall [messages] ersetzt durch [get]/[context]; das V2-Bericht-Plugin liest ueber session.context statt messages (E2).
+@pytest.mark.parametrize("name", ["get", "context"])
 def test_sdk_lesefehler_sichtbar_keine_kerne(run, name):
     out = run([zug()], sdkFehler=name)
     assert out["calls"] == []
@@ -265,8 +263,8 @@ def test_sdk_lesefehler_sichtbar_keine_kerne(run, name):
 
 
 def test_prompt_fehler_sichtbar_und_kette_beendet(run):
-    out = run([zug(), zug()], bericht="block", sdkFehler="promptAsync")
-    sichtbar(out, "promptAsync kaputt")
+    out = run([zug(), zug()], bericht="block", sdkFehler="synthetic")
+    sichtbar(out, "synthetic kaputt")
     assert [c["data"]["stop_hook_active"] for c in out["calls"] if c["name"] == "bericht"] == [False, False]
 
 
@@ -276,6 +274,13 @@ FERTIG_KURZ = ("Ergebnis: gebaut\nBelege: https://github.com/Hans-Henschel/kalte
                "Befunde: keine")
 AUFZEICHNER = r'''
 import json, pathlib, sys
+if sys.argv[1] == "gh":
+    if sys.argv[2:4] == ["repo", "view"]:
+        print(json.dumps({"nameWithOwner": "test/repo"}))
+        sys.exit(0)
+    if sys.argv[2] == "api" and sys.argv[3].endswith("/parent"):
+        print(json.dumps({"message": "No parent issue found", "status": "404"}))
+        sys.exit(1)
 with (pathlib.Path(__file__).parent / (sys.argv[1] + ".jsonl")).open("a", encoding="utf-8") as f:
     f.write(json.dumps(sys.argv[2:]) + "\n")
 '''
@@ -300,7 +305,13 @@ def echt(tmp_path):
     def execute(zuege):
         out = node_lauf(tmp_path, zuege, REPO / PLUGIN, ordner, env)
         out["sends"] = zeilen(tmp_path / "orca.jsonl")
-        assert zeilen(tmp_path / "gh.jsonl") == []
+        # #5107 E1: bei zugestelltem FERTIG schreibt nachzug den Auto-Stand ans eigene Ticket; sonst kein gh-Schreiben.
+        out["gh"] = zeilen(tmp_path / "gh.jsonl")
+        for a in out["gh"]:
+            assert a[:3] == ["issue", "comment", "2982"]
+            kopf, quelle = a[a.index("--body") + 1].split("\n")[:2]
+            assert kopf.startswith("## Stand ") and kopf.endswith("(ticket-2982) — fertig gemeldet")
+            assert quelle == "Quelle: FERTIG-Meldung (nachzug)"
         return out
 
     return execute
@@ -316,18 +327,21 @@ def test_gueltiges_fertig_echter_kern_genau_eine_sendung(echt):
     ]]
     assert out["sends"][0][5].startswith("FERTIG ticket-2982")
     assert "ausgefallen" not in out["stderr"]
+    assert len(out["gh"]) == 1                      # genau ein Auto-Stand, nicht doppelt (E1)
 
 
 def test_echter_kern_marken_block_dann_korrektur_eine_sendung(echt):
     out = echt([zug("ohne Marke"), zug(FERTIG)])
     assert out["schritte"] == [1, 0], out["stderr"]
-    assert "FERTIG:, BLOCKER:" in out["prompts"][0]["body"]["parts"][0]["text"]
+    assert "FERTIG:, BLOCKER:" in out["prompts"][0]["text"]
     assert len(out["sends"]) == 1
+    assert len(out["gh"]) == 1                      # genau ein Auto-Stand (E1)
 
 
 def test_echter_kern_selbstanklage_sendet_erst_nach_korrektur(echt):
     out = echt([zug(FERTIG + "\nDas war mein Fehler."), zug(FERTIG)])
     assert out["schritte"] == [1, 0], out["stderr"]
-    assert "Selbstanklage erkannt" in out["prompts"][0]["body"]["parts"][0]["text"]
+    assert "Selbstanklage erkannt" in out["prompts"][0]["text"]
     assert len(out["sends"]) == 1
+    assert len(out["gh"]) == 1                      # genau ein Auto-Stand (E1)
     assert out["sends"][0][-1] == FERTIG_KURZ

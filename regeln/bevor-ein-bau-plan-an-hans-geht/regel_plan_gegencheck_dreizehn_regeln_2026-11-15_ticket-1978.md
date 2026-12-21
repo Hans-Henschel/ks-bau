@@ -1,6 +1,6 @@
 ---
 name: Plan-Gegencheck — die dreizehn Regeln
-description: "[P0] Die dreizehn Regeln des Plan-Gegenchecks (WFB-PLAN-01): Schwelle und Wege-Suche, Einzel-Urteile statt Gesamt-Exit, Fassungs-Bindung, Geheimnis-Riegel, Grenze nach Gewicht statt Rundenzahl, Vermerk-Pflicht; Nummern 1-13 sind feste Anker."
+description: "[P0] Die dreizehn Regeln des Plan-Gegenchecks (WFB-PLAN-01): Schwelle und Wege-Suche, Einzel-Urteile statt Gesamt-Exit, Geheimnis-Riegel, Grenze nach Gewicht."
 metadata:
   type: regel
 lagen:
@@ -14,7 +14,7 @@ maschinell geprüft: ""
 
 Die Nummern 1-13 sind feste Anker (Kern, Gate-Meldungen und Prüf-Text verweisen auf sie). Ablauf, Stationen und Prüf-Text: Regel „Plan-Gegencheck — Ablauf".
 
-Wozu: Ein substanzieller Plan wird vor Sichtbarmachung, Vorlage oder Anwendung von Prüfern gegengelesen, statt allein vom Autor verantwortet zu werden (Kern `AGENTS.md:36-38`, „Plan-Gegencheck statt Solo-Plan").
+Wozu: Ein substanzieller Plan wird vor Sichtbarmachung, Vorlage oder Anwendung von Prüfern gegengelesen, statt allein vom Autor verantwortet zu werden (Kern `AGENTS.md` §„Plan-Gegencheck statt Solo-Plan“, „Plan-Gegencheck statt Solo-Plan").
 
 1. **Wann** — substanzielle Plan-Arbeit. Schwelle, erfüllt durch eine der fünf:
    **Klasse ≥3**, **ODER**
@@ -31,8 +31,8 @@ Wozu: Ein substanzieller Plan wird vor Sichtbarmachung, Vorlage oder Anwendung v
    Klaren Favoriten begründet wählen, unter Klasse 3 ohne Test; bei Konkurrenz entscheidet ein Praxistest. **Größerer Bau (Klasse ≥3) braucht auch mit klarem Favoriten einen Praxisbeleg**, vorhanden oder codefrei wie nachstehend; kein Zwang zu neuem Prototyp-Code.
    **Praxistest:** billig, außerhalb des Produkts, bei Variantenwahl möglichst parallel (begründet auch nacheinander); je Versuch genau eine entscheidende Frage und ein vor Start benanntes Zeitlimit.
    Ein vorhandener belastbarer Versuch zählt, wenn Aufbau, Fragestellung, relevanter Stand und Ergebnis die heutige Wahl tragen; eine codefreie Probe zählt ebenso, Doku-Lektüre allein nicht. **Das gilt auch für jeden Ausschluss eines Werkzeugs im Plan:** er steht nur mit einem der vier Ausschlusswege nach `WFB-FVE-01`, Absatz „Ausnahme — der Lauf geht (noch) nicht“; der Vergleichslauf trägt gleiche Eingabe, Zahlen nebeneinander und Fundort der Rohausgabe; ein offener Kandidat mit Handgriff-Zeile ist kein Ausschluss
-   Die Erkenntnis steht im Abschnitt **„Was der Prototyp gezeigt hat" im Konzept**, nur ohne Konzept im vorhandenen Plan; kein neues Konzept allein dafür. Dokumentierte Erkenntnis bleibt erhalten.
-   Kein Versuchs-Code wird ins Produkt übernommen; ein dauerhafter Produkttest ohne Zeitlimit erfüllt die Wegwerf-Probe nicht allein durch seinen Namen.
+   Die Erkenntnis steht im Abschnitt **„Was der Prototyp gezeigt hat" im Konzept**; gibt es kein Konzept, steht sie im vorhandenen Plan, damit kein neues Konzept allein dafür entsteht. Dokumentierte Erkenntnis bleibt erhalten.
+   Damit die Probe eine Wegwerf-Probe bleibt, geht Versuchs-Code im Regelfall nicht ins Produkt über; ein dauerhafter Produkttest ohne Zeitlimit erfüllt die Wegwerf-Probe nicht allein durch seinen Namen.
    Vor Start benennt der Plan den konkreten eigenen Versuchsordner außerhalb der Produktkomponenten und die löschbaren Prototypdateien; Produktdateien werden nicht umetikettiert.
    **Mit Abnahme dieser Regel** ist nach dem Zeitlimit nur die Löschung neu geschaffener, vorher als Prototyp benannter Dateien außerhalb des Produkts ohne Einzel-Lösch-Go freigegeben; keine Produktdateien, keine erfundene Code-Löschung bei codefreier Probe.
    **Zeitverantwortung:** Der Router setzt vor Start je Versuch Wert, Quelle/Begründung, Zeitbasis und Konsequenz des Limits; kein allgemeiner Zahlenwert und kein Timer-Dienst.
@@ -49,6 +49,8 @@ Wozu: Ein substanzieller Plan wird vor Sichtbarmachung, Vorlage oder Anwendung v
 11. **Vermerk-Pflicht bei jeder Ausnahme** — jede genutzte Ausnahme wird vermerkt: welche Runde, welche Einzel-Urteile, welcher Ausfallgrund, welcher Rest-Einwand. Kein stiller Durchmarsch. Ort: Kommentar am Issue bzw. in der PR-Beschreibung.
 12. **Mischfall** — liegen Einwand **und** Ausfall gleichzeitig vor, **zuerst den Einwand bearbeiten**; die neue Fassung geht ohnehin an alle Prüfer der Stufe (ab W3, siehe `regel_pruef_stufe` „Wirksam ab").
 13. **Schwellen-Erweiterung** — wird eine „Analyse" faktisch zur Architektur-Entscheidung, gilt dieselbe Pflicht.
+
+Abweichung vom Regelfall des Teils „Praxistest-Ausführung“ (Regel 1: Erkenntnis-Ort und Versuchs-Code) mit Grund offen ausweisen (`regel_hinweis_statt_grenze`); die Regeln 1 bis 13 mit ihren Ankern, die Prüfschwelle, das Zeitlimit je Versuch, die Zeitverantwortung und die Lösch-Freigabe bleiben wörtlich.
 
 **Herkunft (Entscheidung mit Begründung, 2026-12-03):**
 Zusatz am 2026-12-03 (#3477, K1), Grund: Hans-Wort im Kommentar 7382802547 an #3477; vorgegebene Bauweisen liefen bei #3477 und im Magnific-Fall ohne Plan-Prüfung durch. Das fünfte Kriterium schließt diese Auslöser-Lücke unabhängig von der Bauklasse, ohne reine Ziel-Aufträge einzubeziehen.

@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -115,8 +116,69 @@ def test_ambiguous(cli, tmp_path, monkeypatch):
     activate(monkeypatch)
     for project in ("one", "two"):
         write(tmp_path / f"claude/{project}/ours.jsonl", [usage(1)])
-    code, text = cli()
+        # Begruendung: gleicher mtime = echter Gleichstand; sonst waere die jüngere Datei eindeutig.
+        os.utime(tmp_path / f"claude/{project}/ours.jsonl", ns=(10**18, 10**18))
+    code, text = cli("--cwd", "X:/ganz/anderer/Ort")
     assert code == 2 and "mehrdeutig" in text
+
+
+def _umzug(tmp_path, cwd):
+    alt = tmp_path / "claude" / tool.projekt_ordner_name("G:/00_AI/Bau_System.worktrees/42")
+    neu = tmp_path / "claude" / tool.projekt_ordner_name(cwd)
+    return alt, neu
+
+
+def test_umzug_cwd_ordner_hat_vorrang(cli, tmp_path, monkeypatch):
+    """Gleiche Sitzung in G--- und D---Ordner: der Ordner des CWD gewinnt, auch wenn die G-Datei jünger ist."""
+    activate(monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1000")
+    cwd = "D:/00_AI/Bau_System.worktrees/42"
+    alt, neu = _umzug(tmp_path, cwd)
+    write(neu / "ours.jsonl", [usage(100)])
+    write(alt / "ours.jsonl", [usage(500)])
+    os.utime(neu / "ours.jsonl", ns=(10**18, 10**18))
+    os.utime(alt / "ours.jsonl", ns=(2 * 10**18, 2 * 10**18))
+    code, text = cli("--json", "--cwd", cwd)
+    assert code == 0 and json.loads(text)["tokens"] == 150
+    assert json.loads(text)["quelle"].startswith(str(neu))
+
+
+def test_umzug_altdatei_ohne_nutzungszeile_stoert_nicht(cli, tmp_path, monkeypatch):
+    """Auswahl nach CWD vor dem Lesen: die Altdatei (nur Kennung, keine Nutzungszeile) darf die gültige CWD-Datei nicht kippen."""
+    activate(monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1000")
+    cwd = "D:/00_AI/Bau_System.worktrees/42"
+    alt, neu = _umzug(tmp_path, cwd)
+    write(neu / "ours.jsonl", [usage(100)])
+    write(alt / "ours.jsonl", [{"sessionId": "ours"}])
+    code, text = cli("--json", "--cwd", cwd)
+    assert code == 0 and json.loads(text)["tokens"] == 150
+
+
+def test_umzug_ohne_cwd_treffer_bleibt_mehrdeutig(cli, tmp_path, monkeypatch):
+    """Kein Ordner passt zum CWD: nie die jüngste Datei wählen (Messweg-Regel), auch bei klar jüngerer Datei."""
+    activate(monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1000")
+    alt, neu = _umzug(tmp_path, "D:/00_AI/Bau_System.worktrees/42")
+    write(alt / "ours.jsonl", [usage(100)])
+    write(neu / "ours.jsonl", [usage(500)])
+    os.utime(alt / "ours.jsonl", ns=(10**18, 10**18))
+    os.utime(neu / "ours.jsonl", ns=(2 * 10**18, 2 * 10**18))
+    code, text = cli("--cwd", "X:/ganz/anderer/Ort")
+    assert code == 2 and "mehrdeutig" in text
+
+
+@pytest.mark.parametrize("schreibweise", ["d:/00_ai/bau_system.worktrees/42", "D:/00_AI/Bau_System.worktrees/42/",
+                                          "D:\\00_AI\\Bau_System.worktrees\\42\\"])
+def test_umzug_cwd_schreibweise_normalisiert(cli, tmp_path, monkeypatch, schreibweise):
+    """Windows-Pfade: Groß-/Kleinschreibung, Schluss-Trenner und Backslashes ändern den Treffer nicht."""
+    activate(monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1000")
+    alt, neu = _umzug(tmp_path, "D:/00_AI/Bau_System.worktrees/42")
+    write(neu / "ours.jsonl", [usage(100)])
+    write(alt / "ours.jsonl", [usage(500)])
+    code, text = cli("--json", "--cwd", schreibweise)
+    assert code == 0 and json.loads(text)["tokens"] == 150
 
 
 def event(tokens, window=1000):

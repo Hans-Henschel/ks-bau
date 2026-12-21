@@ -1,6 +1,6 @@
 ---
 name: PowerShell — laufendes Werkzeug nie mit Select-Object -First kürzen
-description: In Windows PowerShell kann `| Select-Object -First N` den vorgeschalteten nativen Prozess abbrechen, sobald N Zeilen da sind — gemessen 2026-12-02 beendet Windows PowerShell 5.1 ihn sofort (Exit -1 bzw. 255), PowerShell 7.6 lässt ihn weiterlaufen, bis er wieder schreibt, und dieser Schreibversuch scheitert dann (`$LASTEXITCODE` leer), die Ausgabe wird also nicht nur gekürzt. Bei zustandsändernden Werkzeugen (ticket_sitzung.py landen, build.py, gegencheck.py) nur `-Last N`, `Select-String` ohne `-First` oder Umleitung in eine Datei verwenden. Gilt für alle Sitzungen unter Windows.
+description: "In Windows PowerShell kann `| Select-Object -First N` den vorgeschalteten Prozess abbrechen; bei zustandsändernden Werkzeugen `-Last N` oder Datei-Umleitung."
 type: feedback
 lagen:
   - Bei Werkzeug-, Shell- und Git-Nutzung

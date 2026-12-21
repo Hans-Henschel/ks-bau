@@ -1,6 +1,7 @@
 """Tests für die BAUCH-Erkennung in scripts/tempo_ableitung.py (W-ZG-1, #1556)."""
 
 import sys
+import datetime
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,26 @@ def test_marke_in_kopfzeile_wird_ausgenommen(monkeypatch):
 def test_ein_tag_plus_mikrosekunde_wird_zwei_tage():
     tage = 1 + 1e-6 / 86400
     assert tempo_ableitung._quantil([tage])[2] == 2
+
+
+def test_abstand_grenze_gleich_messung(monkeypatch):
+    heute = datetime.date(2026, 12, 18)
+    tickets = [{"createdAt": "2026-11-25T00:00:00Z",
+                "closedAt": "2026-12-10T00:00:00Z"} for _ in range(100)]
+    aufrufe = []
+    monkeypatch.setattr(tempo_ableitung, "_tickets_holen",
+                        lambda ab: aufrufe.append(ab) or tickets)
+    messung = tempo_ableitung.Messung(heute, tickets)
+    assert tempo_ableitung.abstand_grenze(heute) == (messung.tage, messung.herkunft())
+    assert aufrufe == [heute - datetime.timedelta(days=28)]
+
+
+def test_abstand_grenze_zu_wenig_tickets_abbruch(monkeypatch):
+    tickets = [{"createdAt": "2026-11-25T00:00:00Z",
+                "closedAt": "2026-12-10T00:00:00Z"} for _ in range(99)]
+    monkeypatch.setattr(tempo_ableitung, "_tickets_holen", lambda ab: tickets)
+    with pytest.raises(tempo_ableitung.Abbruch, match="nur 99"):
+        tempo_ableitung.abstand_grenze(datetime.date(2026, 12, 18))
 
 
 @pytest.mark.parametrize("marke", ["⚠ BAUCH", "⚠️ BAUCH"])

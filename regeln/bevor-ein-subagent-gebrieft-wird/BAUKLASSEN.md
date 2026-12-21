@@ -1,6 +1,6 @@
 ---
 name: BAUKLASSEN — Master-Dokument
-description: Acht Bau-Klassen (0 Trivial-Edit bis 4 Architektur+Auditor+Brainstorming, plus R/D/C) mit Sicherheits-Mechanismen + Eskalation. Nachgeordnetes Hilfsmittel — bei Widerspruch gilt der Kern (`AGENTS.md`).
+description: "Acht Bau-Klassen (0 Trivial-Edit bis 4 Architektur+Auditor+Brainstorming, plus R/D/C) mit Sicherheits-Mechanismen und Eskalation; bei Widerspruch gilt der Kern."
 lagen:
   - Bevor ein Subagent gebrieft wird
   - Bei Konzept- und Planungsarbeit
@@ -17,7 +17,7 @@ maschinell geprüft: ""
 
 ## Bau-Klassen
 
-Die Zeilen-Schwellen und die Minuten-Werte der Klassen sind ⚠ BAUCH (kein Messweg; Kern `AGENTS.md:92`): Sie ordnen ein, sie sind keine Messwerte. Ebenso ⚠ BAUCH sind die Iterations-Schwellen (0–1, 2, ≥3) unter „Reparatur-Häufigkeit“. Beispiele zu Frontend, Vite, Persona, Knowledge und Tool-Schema stammen aus dem Produkt-Projekt (in diesem Repo: kein `vite` in `package.json`, keine Persona-Datei außerhalb von `_archive/`); für die Einstufung zählen die Merkmale (Zeilen, Files, Schnittstelle, Domain). „Auditor“ steht hier für das Audit nach dem Bau (Kern `AGENTS.md:90`): Prüfweg `WFB-AUDIT-02` (Regel „Audit-Tor, Landung und Abschluss“, Phase AUDIT-TOR), `ks-code-auditor` ist der optionale Zusatz.
+Die Zeilen-Schwellen und die Minuten-Werte der Klassen sind ⚠ BAUCH (kein Messweg; Kern `AGENTS.md` §„Prozess-Gates (P1 — zwingend am Trigger; Skript-Moment siehe Skript-Kette unten)“): Sie ordnen ein, sie sind keine Messwerte. Ebenso ⚠ BAUCH sind die Iterations-Schwellen (0–1, 2, ≥3) unter „Reparatur-Häufigkeit“. Beispiele zu Frontend, Vite, Persona, Knowledge und Tool-Schema stammen aus dem Produkt-Projekt (in diesem Repo: kein `vite` in `package.json`, keine Persona-Datei außerhalb von `_archive/`); für die Einstufung zählen die Merkmale (Zeilen, Files, Schnittstelle, Domain). „Auditor“ steht hier für das Audit nach dem Bau (Kern `AGENTS.md` §„Prozess-Gates (P1 — zwingend am Trigger; Skript-Moment siehe Skript-Kette unten)“): Prüfweg `WFB-AUDIT-02` (Regel „Audit-Tor, Landung und Abschluss“, Phase AUDIT-TOR), `ks-code-auditor` ist der optionale Zusatz.
 
 ### Klasse 0 — Trivial-Edit
 - **Schwellen:** ≤5 Zeilen, **keine Logik-Änderung**, 1 File
@@ -69,7 +69,7 @@ Die Zeilen-Schwellen und die Minuten-Werte der Klassen sind ⚠ BAUCH (kein Mess
 - **Bau-Akteur:** read-only Subagent (WebFetch / Read / Grep); der Router wertet das Befundmaterial aus und entscheidet
 - **Brief:** Kurzer Brief mit Recherche-Auftrag (was zu lesen/zu prüfen ist)
 - **Verifikation:** Quellen-Pointer im Bericht
-- **Pflicht:** Bei externen API-Specs WebFetch der offiziellen Provider-Doku **vor** jedem Mapping/Adapter-Brief
+- **Regelfall:** Bei externen API-Specs WebFetch der offiziellen Provider-Doku **vor** jedem Mapping/Adapter-Brief, damit die Felder zur echten API passen (`feedback_recherche_first_bei_api_specs`)
 
 ### Klasse D — Doku/Memory
 - **Was:** Markdown-Files (Memory, Protokoll, BAUKLASSEN, KONZEPT-Docs)
@@ -88,10 +88,10 @@ Die Zeilen-Schwellen und die Minuten-Werte der Klassen sind ⚠ BAUCH (kein Mess
 
 ---
 
-## Sicherheits-Mechanismen die IMMER greifen (jede Klasse)
+## Sicherheits-Mechanismen die IMMER greifen (jede Klasse; Punkt 2 im Regelfall)
 
 1. **Anti-Pflaster** — Wurzel statt Symptom (`feedback_keine_pflaster_niemals_still`)
-2. **Recherche-First** bei externen API-Specs vor Mapping/Adapter-Bau (`feedback_recherche_first_bei_api_specs`)
+2. **Recherche-First** bei externen API-Specs vor Mapping/Adapter-Bau, im Regelfall (`feedback_recherche_first_bei_api_specs`; Abweichung mit Grund offen ausweisen)
 3. **Pflaster-vs-Wurzel-Check** vor jedem Mapping-Brief (zwei Fragen: deckt die User-Konvention alle Provider-APIs, und ist die Lösung ein verstecktes Mapping oder ein provider-bewusstes Frontend bzw. eine Schnittstelle als Wurzel-Fix?)
 4. **Anti-Fallback-Grep** nach jedem Code-Bau (`feedback_fallback_philosophie`)
 5. **Atomarer Write + validate_code_write** für alle Code-Writes (`agents/_subagent_briefing_reminder.md` Abschnitt 1)
@@ -113,9 +113,9 @@ Die Zeilen-Schwellen und die Minuten-Werte der Klassen sind ⚠ BAUCH (kein Mess
 
 ---
 
-## Post-Bau Selbst-Evaluation (PFLICHT nach jedem Bau)
+## Post-Bau Selbst-Evaluation (Regelfall nach jedem Bau)
 
-Nach jedem Bau-Schritt — egal welche Klasse — kurze Eval als 3-Zeilen-Block ans Ende des Status:
+Nach jedem Bau-Schritt — egal welche Klasse — im Regelfall kurze Eval als 3-Zeilen-Block ans Ende des Status, damit die Klassen-Einstufung nachjustiert wird:
 
 ```
 ## Bau-Eval
@@ -154,8 +154,8 @@ Bei jeder Session-Ende-Eval die heutigen Bauten gegen Klassen-Tabelle prüfen. S
 
 **Herkunft (Entscheidung mit Begründung, 2026-04-26):** Erstellt 2026-04-26_c nach Hans-Direktive: „bei kleinen Bugs zu viel Mechanik, bei großen Bauten zu wenig Vorsicht — genau das umkehren."
 
-Abgelöst am 2026-11-30, Grund: Kern `AGENTS.md:14` („Go nur am echten Halt“: gebaut wird nach der Go-Linie des Kerns, nicht nach einer Hans-Bestätigung), alter Wortlaut (Klasse 4): „- **Brief:** `ks-brief-build`-Skill **Pflicht** + Plan-File + Hans-Bestätigung vor Bau“.
-Zusatz am 2026-12-02 (W8), Grund: F2/F4/F7: (a) die Beispiele zu Frontend, Vite, Persona, Knowledge und Tool-Schema gehören zum Produkt-Projekt (`grep -ci vite package.json` = 0; `git ls-files | grep -v _archive | grep -ic persona` = 0; kein Ordner `prompts/`); (b) „Auditor“ nannte keinen Prüfweg, der Kern kennt das Audit nach Code-Bau (`AGENTS.md:90`), Prüfweg `WFB-AUDIT-02`, `ks-code-auditor` ist der optionale Zusatz (`regeln/bei-auditor-lauf-pruefung/regel_audit_tor_landung_abschluss_2026-11-15_ticket-1978.md`, Phase AUDIT-TOR); (c) die Iterations-Schwellen unter „Reparatur-Häufigkeit“ haben keinen Messweg; Sätze bleiben wörtlich, ein Absatz ergänzt
+Abgelöst am 2026-11-30, Grund: Kern `AGENTS.md:14 @ ae52a9afad` („Go nur am echten Halt“: gebaut wird nach der Go-Linie des Kerns, nicht nach einer Hans-Bestätigung), alter Wortlaut (Klasse 4): „- **Brief:** `ks-brief-build`-Skill **Pflicht** + Plan-File + Hans-Bestätigung vor Bau“.
+Zusatz am 2026-12-02 (W8), Grund: F2/F4/F7: (a) die Beispiele zu Frontend, Vite, Persona, Knowledge und Tool-Schema gehören zum Produkt-Projekt (`grep -ci vite package.json` = 0; `git ls-files | grep -v _archive | grep -ic persona` = 0; kein Ordner `prompts/`); (b) „Auditor“ nannte keinen Prüfweg, der Kern kennt das Audit nach Code-Bau (`AGENTS.md` §„Prozess-Gates (P1 — zwingend am Trigger; Skript-Moment siehe Skript-Kette unten)“), Prüfweg `WFB-AUDIT-02`, `ks-code-auditor` ist der optionale Zusatz (`regeln/bei-auditor-lauf-pruefung/regel_audit_tor_landung_abschluss_2026-11-15_ticket-1978.md`, Phase AUDIT-TOR); (c) die Iterations-Schwellen unter „Reparatur-Häufigkeit“ haben keinen Messweg; Sätze bleiben wörtlich, ein Absatz ergänzt
 Abgelöst am 2026-12-02 (W8), Grund: F7: „Recherche-/Pflaster-Check fehlte“ setzte eine Ursache als gegeben; belegt ist nur die Zahl der Iterationen, die Deutung ist eine Heuristik (Zeile 20: Schwellen ohne Messweg); alter Wortlaut: „**≥2 Reparatur-Iterationen** an gleicher Stelle: Klasse hochstufen, Recherche-/Pflaster-Check fehlte“
 Abgelöst am 2026-12-02 (W8), Grund: F7: „hat gefehlt“ setzte eine Ursache als gegeben (Heuristik ohne Messweg, Zeile 20); alter Wortlaut: „2 Iterationen: ⚠ — Recherche- oder Pflaster-Check hat gefehlt“
 Abgelöst am 2026-12-02 (W8), Grund: F7: „Klasse falsch eingestuft, Wurzel nicht erkannt“ setzte eine Ursache als gegeben (Heuristik ohne Messweg, Zeile 20); alter Wortlaut: „≥3 Iterationen: ✗ — Klasse falsch eingestuft, Wurzel nicht erkannt“

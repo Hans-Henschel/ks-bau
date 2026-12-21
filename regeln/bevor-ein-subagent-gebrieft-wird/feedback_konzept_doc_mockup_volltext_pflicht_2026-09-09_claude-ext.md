@@ -1,6 +1,6 @@
 ---
 name: Konzept-Doc + Mockup-Vorlage volltext lesen bei konzept-getriebenen Wellen
-description: Bei jeder konzept-getriebenen Welle mit verbindlicher Mockup-Datei Konzept-Doc UND Mockup beide komplett lesen — nicht nur referenzierte Sektionen. Bauplan-Status (✅) heißt nicht Mockup-Erfüllung.
+description: "Bei einer konzept-getriebenen Welle mit verbindlicher Mockup-Datei Konzept-Doc und Mockup beide komplett lesen; Bauplan-✅ heißt nicht Mockup-Erfüllung."
 lagen:
   - Bevor ein Subagent gebrieft wird
 bindung: P2

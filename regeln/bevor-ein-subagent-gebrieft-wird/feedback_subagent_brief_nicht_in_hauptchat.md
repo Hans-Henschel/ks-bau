@@ -1,6 +1,6 @@
 ---
 name: Subagent-Brief NIEMALS volltext in Hauptchat
-description: Nach ks-brief-build im Hauptchat beim **Bau-Start** die Start-Meldung des Kerns (Plan-Kurzfassung, Scope, Entscheidungen mit Wirkung), sonst höchstens eine Zeile je Anstoß; am Stopp ein Ja/Nein-Vorschlag, bei Entscheidung Folge-Optionen mit der Empfehlung auf Platz 1, sonst kein Options-Block; bei Bau gilt die Go-Linie des Kerns. Brief-Volltext geht direkt an scripts/cli_adapter.py bzw. scripts/build.py (der eingebaute Helfer ist erlaubt, sein Modell wird immer ausdrücklich gesetzt), nicht zu Hans.
+description: "Bau-Start: Start-Meldung des Kerns, sonst eine Zeile je Anstoß; Brief-Volltext an build.py/cli_adapter.py oder eingebauten Helfer (Modell gesetzt), nie zu Hans"
 type: feedback
 lagen:
   - Bevor ein Subagent gebrieft wird
@@ -11,7 +11,7 @@ maschinell geprüft: ""
 Nach `ks-brief-build`-Skill-Lauf wird der vollständige Brief-Text **NICHT im Hauptchat ausgegeben**. Beim **Bau-Start** bleibt die Start-Meldung des Kerns (selbsttragende Kurzfassung des Plans, **keine Frage, kein Warten**); für die übrigen Anstöße (z. B. Recherche-/Prüf-Dispatch, Folge-Schritte) gilt „höchstens eine Zeile je Anstoß". Der Ja/Nein-Vorschlag bzw. die Folge-Optionen (Empfehlung auf Platz 1) gibt es nur am Stopp (Kern „Antwort-Disziplin"); ob vor dem Dispatch eines Bau-Auftrags gefragt wird: Go-Linie: maßgeblich ist der Kern (`AGENTS.md`, P0 „Go nur am echten Halt"): gebaut wird ohne vorherige Frage, sobald der Plan geprüft ist und kein Halt der Halte-Liste offen ist.
 
 **Why:**
-Brief ist **Material für den Subagent**, nicht für Hans. Hans muss den Brief nicht lesen; er wird zum Bau-Start durch die Start-Meldung informiert und entscheidet nur an einem echten Halt der Halte-Liste (Kern `AGENTS.md:14`, z. B. Regel-Draft bei `h4` = `an`), nicht vor jedem Dispatch.
+Brief ist **Material für den Subagent**, nicht für Hans. Hans muss den Brief nicht lesen; er wird zum Bau-Start durch die Start-Meldung informiert und entscheidet nur an einem echten Halt der Halte-Liste (Kern `AGENTS.md` §„Go nur am echten Halt“, z. B. Regel-Draft bei `h4` = `an`), nicht vor jedem Dispatch.
 
 Die Regeln `feedback_plan_kompaktheit.md` + `regeln/bevor-ein-bau-plan-an-hans-geht/feedback_zwei_ebenen_immer_im_hauptchat.md` regeln Pläne und Status; Subagent-Briefe deckt diese Regel ab.
 
@@ -42,7 +42,7 @@ Auch eine „Brief-Übersicht für dich"-Sektion mit Achsen-Antworten, Reisslein
 - Bilanz-Tabellen mit Token-Splits außer auf direkte Hans-Frage
 
 **Was im Chat bleibt:**
-- Stand-Update in 2-5 Zeilen (auf „Update“; dazwischen höchstens eine Zeile je Anstoß, Kern „Stopp-Zusammenfassung“, `AGENTS.md:117`)
+- Stand-Update in 2-5 Zeilen (auf „Update“; dazwischen höchstens eine Zeile je Anstoß, Kern „Stopp-Zusammenfassung“, `AGENTS.md` §„Stopp-Zusammenfassung“)
 - Kreative/architekturelle Entscheidungen die Hans als Kreativer treffen muss
 - Knappe Vor-Bau-Pläne in Laien-Sprache
 - Am Stopp ein Ja/Nein-Vorschlag für den nächsten Schritt, bei Entscheidung 2-4 nummerierte Optionen mit der Empfehlung auf Platz 1 (Kern „Antwort-Disziplin"); bei Bau gilt die Go-Linie (Go-Linie: maßgeblich ist der Kern (`AGENTS.md`, P0 „Go nur am echten Halt"): gebaut wird ohne vorherige Frage, sobald der Plan geprüft ist und kein Halt der Halte-Liste offen ist.)
@@ -71,7 +71,7 @@ Verhältnis zu anderen Memories, Mess-Stab 2026-05-14: `feedback_memory_konsolid
 Alter Wortlaut der Abgrenzungs-Zeile: „Existierende Memories `feedback_plan_kompaktheit.md` + `regeln/bevor-ein-bau-plan-an-hans-geht/feedback_zwei_ebenen_immer_im_hauptchat.md` regeln Pläne und Status, aber Subagent-Briefs waren nicht explizit abgedeckt. Lücke geschlossen.“
 Alter Wortlaut des Listenpunkts: „Subagent-Brief-Volltext (Ur-Direktive 2026-05-07)“
 Abgelöst am 2026-12-01, Grund: `scripts/gegencheck.py:81` (`wurzeln`: „der EINE Wegwerf-Ort: `_runtime/`“; eine Datei `audit_*.txt` im Repo-Wurzelordner gibt es nicht), alter Wortlaut: „Codex-/Skeptiker-Outputs → Plain-Text-Files im Repo-Root“ · „Audit-Berichte → ggf. `audit_*.txt`“.
-Aus Beschreibung und Regelteil hierher verschoben (W7-E2 2026-12-01, Ausnahme (a), Beschriftungen): Beschreibung „(Stellung + Plan-Kurzfassung)“ (der Kern nennt „Plan-Kurzfassung, Scope und Entscheidungen mit Wirkung“, `AGENTS.md:32`) · Überschrift „**Scope breiter: alle Techniker-Inhalte raus aus Chat.**“. Zahlen „~10 Zeilen“, „>20 Zeilen“ tragen jetzt ⚠ BAUCH (kein Messweg).
-Abgelöst am 2026-12-02 (W8), Grund: Kern `AGENTS.md:14` („Go nur am echten Halt“: gebaut wird ohne vorherige Frage, sobald der Plan geprüft ist und kein Halt offen ist) und diese Datei oben (Absatz 1, Schritt 3: Dispatch nach der Go-Linie); der Satz trug den abgelösten Go-vor-Dispatch; alter Wortlaut: „Hans muss den Brief nicht lesen — er muss entscheiden ob der Dispatch losgeht.“
+Aus Beschreibung und Regelteil hierher verschoben (W7-E2 2026-12-01, Ausnahme (a), Beschriftungen): Beschreibung „(Stellung + Plan-Kurzfassung)“ (der Kern nennt „Plan-Kurzfassung, Scope und Entscheidungen mit Wirkung“, `AGENTS.md` §„Halte-Liste“) · Überschrift „**Scope breiter: alle Techniker-Inhalte raus aus Chat.**“. Zahlen „~10 Zeilen“, „>20 Zeilen“ tragen jetzt ⚠ BAUCH (kein Messweg).
+Abgelöst am 2026-12-02 (W8), Grund: Kern `AGENTS.md:14 @ 104cba8e03` („Go nur am echten Halt“: gebaut wird ohne vorherige Frage, sobald der Plan geprüft ist und kein Halt offen ist) und diese Datei oben (Absatz 1, Schritt 3: Dispatch nach der Go-Linie); der Satz trug den abgelösten Go-vor-Dispatch; alter Wortlaut: „Hans muss den Brief nicht lesen — er muss entscheiden ob der Dispatch losgeht.“
 Abgelöst am 2026-12-02 (W8), Grund: Zeile :37: Rolle „Skeptiker“ abgeschafft (`git ls-files .opencode/agent .claude/agents | grep -ic skept` = 0, Rolle abgeschafft mit Commit `74d3c28cd8`); alter Wortlaut: „- Plan-Skeptiker-Output-Volltext“
 Abgelöst am 2026-12-02 (W8), Grund: Zeile :54: Rolle „Skeptiker“ abgeschafft (`git ls-files .opencode/agent .claude/agents | grep -ic skept` = 0, Rolle abgeschafft mit Commit `74d3c28cd8`); alter Wortlaut: „- Codex-/Skeptiker-Outputs → Plain-Text-Dateien unter `_runtime/` (der Wegwerf-Ort, `scripts/gegencheck.py:81`)“

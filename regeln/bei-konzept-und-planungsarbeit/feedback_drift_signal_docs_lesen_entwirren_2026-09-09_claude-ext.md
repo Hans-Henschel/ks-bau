@@ -1,6 +1,6 @@
 ---
 name: feedback-drift-signal-docs-lesen-entwirren
-description: "Wiederholte Router-Abdrifte auf einer Initiative = Signal für ein zu großes/vermischtes Plan-Doc → erst alle Primär-Docs lesen + entwirren, nicht weiter improvisieren"
+description: "Wiederholte Router-Abdrifte auf einer Initiative = Signal für ein zu großes Plan-Doc: erst alle Primär-Docs lesen und entwirren, nicht weiter improvisieren."
 lagen:
   - Bei Konzept- und Planungsarbeit
 bindung: P2
@@ -11,7 +11,7 @@ Wenn der Router auf EINER Initiative wiederholt falsche Wege nimmt, ist die Wurz
 
 **Why:** Ein vermischtes Doc bahnt die Drift; Tech-Sprache verbirgt sie.
 
-**How to apply:** Bei wiederholter Drift STOPP statt weiter-improvisieren (Selbstkorrektur des Routers, kein Halt der Halte-Liste, Kern `AGENTS.md:14`) — (1) ALLE Primär-Docs (KONZEPT + MEMO + BAUPLAN) voll lesen (Bulk-Lesen geht an einen read-only Helfer, Kern `AGENTS.md:80`) + am Code verifizieren, bevor irgendwas vorgeschlagen wird; (2) das Doc entwirren (fertig vs. offen trennen, vermischte Stränge auseinanderziehen, Historie verlustfrei ins `_archive/`) BEVOR weitergebaut wird; (3) nach jedem Umbau die Übersicht gegen den Original-Struktur-Befund gegenprüfen. Verwandt: [[feedback_menschen_lesbarkeit_erste_prio_2026-09-09_claude-ext]], [[feedback_konzept_doc_mockup_volltext_pflicht_2026-09-09_claude-ext]].
+**How to apply:** Bei wiederholter Drift STOPP statt weiter-improvisieren (Selbstkorrektur des Routers, kein Halt der Halte-Liste, Kern `AGENTS.md` §„Go nur am echten Halt“) — (1) ALLE Primär-Docs (KONZEPT + MEMO + BAUPLAN) voll lesen (Bulk-Lesen geht an einen read-only Helfer, Kern `AGENTS.md` §„Der Router erzeugt nichts“) + am Code verifizieren, bevor irgendwas vorgeschlagen wird; (2) das Doc entwirren (fertig vs. offen trennen, vermischte Stränge auseinanderziehen, Historie verlustfrei ins `_archive/`) BEVOR weitergebaut wird; (3) nach jedem Umbau die Übersicht gegen den Original-Struktur-Befund gegenprüfen. Verwandt: [[feedback_menschen_lesbarkeit_erste_prio_2026-09-09_claude-ext]], [[feedback_konzept_doc_mockup_volltext_pflicht_2026-09-09_claude-ext]].
 
 **Herkunft (ungeprüfte Praxis, 2026-06-20):**
 Hans-Wortlaut 2026-06-20: „dass du immer wieder falsche Wege nimmst. Sie ist offenbar zu groß und unübersichtlich … Dazu gibt es aber eigentlich genug Docs. Bitte nochmal alles genau anschauen."

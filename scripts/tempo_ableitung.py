@@ -37,6 +37,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import park_wiedervorlage  # noqa: E402  (Leser des Review-Datums, unverändert)
+from start_hilfe import verborgen_kwargs
 
 FENSTER_TAGE = 28
 MIN_STICHPROBE = 100
@@ -58,7 +59,7 @@ def _gh_json(args):
     """`gh <args>` ausführen, JSON-Antwort parsen. Jeder Fehler -> RuntimeError."""
     try:
         p = subprocess.run(["gh", *args], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace")
+                           encoding="utf-8", errors="replace", **verborgen_kwargs())
     except OSError as exc:
         raise RuntimeError(f"gh nicht startbar ({exc})") from exc
     if p.returncode != 0:
@@ -160,6 +161,14 @@ class Messung:
         return (f"aus Median/Quantil der Durchlaufzeit, Stand {self.heute.isoformat()}, "
                 f"Fenster {self.start.isoformat()} bis {self.heute.isoformat()} "
                 f"({FENSTER_TAGE} Tage), n={self.n}")
+
+
+def abstand_grenze(heute=None):
+    """Öffentlicher Messer: (Tage, Herkunft); ohne Messbasis laut `Abbruch`."""
+    if heute is None:
+        heute = datetime.date.today()
+    messung = Messung(heute, _tickets_holen(heute - datetime.timedelta(days=FENSTER_TAGE)))
+    return messung.tage, messung.herkunft()
 
 
 # ---------------------------------------------------------------------------

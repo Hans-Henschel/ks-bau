@@ -57,37 +57,7 @@ Für jede geänderte Datei:
 - Nebenänderungen die nicht im Auftrag standen?
 - Imports/Exports konsistent?
 
-### 3. Persona-Schutz (kritisch)
-
-Wenn `prompts/*.md` angefasst:
-- **>50% Zeilen entfernt + KEINE neue Versionsdatei** → 🔴 FAIL
-- **Beginnt neuer Inhalt mit `---` (YAML-Header)?** → sonst 🔴 FAIL
-- **Bestehende Version in-place überschrieben?** → 🔴 FAIL (außer dokumentierte Ausnahme)
-- **`regie_agent.PERSONA_FILE` auf neue Version umgestellt** (bei Regie-Persona)? → sonst 🔴 FAIL
-- **Pipeline-Referenz in `pipelines.yaml` umgestellt** (bei Pipeline-Persona)? → sonst 🟡 WARN
-
-### 4. Knowledge-Block-Diff-Pflicht
-
-Wenn `prompts/knowledge/*.md` oder `injection_registry.yaml` angefasst:
-- Builder-Bericht muss wörtlichen alt→neu-Diff enthalten (nicht „Sektion ergänzt") → sonst 🔴 FAIL
-- injection_registry.yaml-Änderung tatsächlich registriert (Eintrag vorhanden, Shorthand korrekt)?
-- Alle referenzierten Block-Dateien real existierend?
-
-### 5. Tool-Schema ↔ Handler-Konsistenz
-
-Wenn `regie_tools_schema.py` UND `regie_tool_handlers.py` gleichzeitig geändert:
-- Neues/geändertes Tool-Schema → Handler vorhanden?
-- Neuer/geänderter Handler → Schema vorhanden?
-- Parameter-Namen und -Typen konsistent?
-
-Nur eine Seite angefasst → 🔴 FAIL.
-
-### 6. Frontend ↔ Backend Konsistenz
-
-Wenn Routen geändert:
-- `client.js`-Funktion ruft die Route auf?
-- Wird die client-Funktion im Frontend benutzt?
-- Route ohne UI-Einbindung → 🟡 WARN (unsichtbares Feature)
+Checks 3,4,5,6,9,14 (entfernte App) archiviert: `_archive/opencode/agent/ks-code-auditor_entfernte-app-checks.md`, #4089
 
 ### 7. Cross-Cut-Check
 
@@ -100,23 +70,11 @@ Wenn Routen geändert:
 
 Läuft automatisch via `integrity_check.py`. Bei einzeln angefassten Dateien: `python3 -c "import ast; ast.parse(open('DATEI').read())"`.
 
-### 9. Frontend-Build
-
-Wenn `ks-frontend` angefasst:
-```bash
-cd ${CLAUDE_PROJECT_DIR}/01_Agent/ks-frontend && npm run build 2>&1
-```
-Exit 0 + „built in" im Output → 🟢. Fehler → 🔴 FAIL.
-
 ### 10. Fallback-Regel + Umbau-Regel (harte 🔴 FAIL)
 
-Regeln: `regeln/bei-skript-und-pruefer-bau/feedback_fallback_philosophie.md` (Fallback- und Umbau-Regel). Verstöße sind **harte 🔴 FAIL**, nie 🟡, auch nicht „dokumentierte Übergangs-Fallbacks".
+Fallbacks nur an echten Systemgrenzen und beim Umbau sauberer Schnitt statt Übergangs-Brücken; Verstöße bleiben **harte 🔴 FAIL**, nie 🟡, auch „dokumentierte Übergangs-Fallbacks“ oder als „zur Kompatibilität / übergangsweise“ bezeichnete Verstöße — Quellen: `regeln/bei-skript-und-pruefer-bau/feedback_fallback_philosophie.md` (Fallbacks), `agents/_subagent_briefing_reminder.md` §2.1–2.2 (Pattern-Details) und §3 (Umbau).
 
-**Verbotene Patterns (interne Pipeline-Daten, Pflichtfelder):** `field or default`, `field || default`, `field ?? default`, `.get("a") or .get("b")`, `.get("field") or fallback`, `try/except` ohne präzise Exception-Klasse, Default-`""`/`0`/`None` für eigene Pipeline, parallele Lookup-Strategien. Detail-Tabelle: Briefing-Reminder Sektion 2.1.
-
-**Zulässig (echte Systemgrenzen):** externe Provider mit `[FALLBACK_*]`-Log, Netzwerk-Retry, Drittsystem-Eigenheit, externer Request-Body-Normalisierung, Auto-Gen-ID, React-Key, Browser `onError`. Detail: Briefing-Reminder Sektion 2.2.
-
-Verstoß „dokumentiert / zur Kompatibilität / übergangsweise" → trotzdem 🔴 FAIL. Umbau-Regel verlangt sauberen Schnitt, nicht Brücken-Bau.
+**Zulässig (echte Systemgrenzen):** externe Provider mit `[FALLBACK_*]`-Log, Netzwerk-Retry, Drittsystem-Eigenheit, externer Request-Body-Normalisierung, Auto-Gen-ID, React-Key, Browser `onError`.
 
 ### 12. Runtime-Verifikation
 
@@ -148,7 +106,7 @@ Statischer Import ist NICHT ausreichend — er fängt keine dynamic imports in M
 - Skip: Variable als Default-Parameter (`def worker(x=loop_var):`) oder positional-Arg via `submit(fn, var)` / `run_in_executor(None, fn, var)`
 - Zweifel: konservativ als 🟡 WARN
 
-**12e — Test-Bau (nur bei neuen/geänderten Testdateien, `regeln/bei-skript-und-pruefer-bau/regel_testbau_harte_regeln_h1_h7_2026-11-15_ticket-1978.md`):** Testdatei gegen H1-H7 lesen — feste `sleep`-Wartezeit als Synchronisation, ungebundener Timer/`os._exit`, PID/Zeit/Zufall als erwarteter Wert, Prozess-Zustand ohne Rückbau, Schreiben außerhalb von Wegwerf-Orten, Subprozess ohne `timeout` oder mit offener Terminal-Eingabe (weder `stdin=subprocess.DEVNULL` noch vom Test gelieferte Daten über `input=…`/`stdin=subprocess.PIPE`; gezielte Testdaten sind kein Verstoß), nackte Prozess-Nummer als Lebens- oder Todesbeweis (Öffnungsfehler als „tot“ gewertet). Ein Verstoß gegen H1-H7 = 🟡 WARN mit der Pflicht „beheben oder dem Router melden“ (harte Regeln: keine Begründungs-Ausnahme). Eine Abweichung von V1-V5 ohne Ein-Zeilen-Begründung im Test = Hinweis. **Nie 🔴 FAIL, kein Tor.**
+**12e — Test-Bau (nur bei neuen/geänderten Testdateien, `regeln/bei-skript-und-pruefer-bau/regel_testbau_harte_regeln_h1_h7_2026-11-15_ticket-1978.md`):** Testdatei gegen H1-H8 lesen — feste `sleep`-Wartezeit als Synchronisation, ungebundener Timer/`os._exit`, PID/Zeit/Zufall als erwarteter Wert, Prozess-Zustand ohne Rückbau, Schreiben außerhalb von Wegwerf-Orten, Subprozess ohne `timeout` oder mit offener Terminal-Eingabe (weder `stdin=subprocess.DEVNULL` noch vom Test gelieferte Daten über `input=…`/`stdin=subprocess.PIPE`; gezielte Testdaten sind kein Verstoß), nackte Prozess-Nummer als Lebens- oder Todesbeweis (Öffnungsfehler als „tot“ gewertet), Test übersprungen, mit `skip`/`xfail` ausgenommen oder gelöscht, damit etwas grün wird (H8). Ein Verstoß gegen H1-H8 = 🟡 WARN mit der Pflicht „beheben oder dem Router melden“ (bei H5 Hauptordner und H8 keine Begründungs-Ausnahme; bei H1-H4, H6, H7 und den übrigen Teilen von H5 genügt im Regelfall eine Begründungszeile im Test, offen ausgewiesen). Eine Abweichung von V1-V8 ohne Ein-Zeilen-Begründung im Test = Hinweis. **Nie 🔴 FAIL, kein Tor.**
 
 ### 13. Post-Write-Validierung bei Projekt-Writes
 
@@ -186,23 +144,6 @@ keinen atomaren Vertrag). Für BEIDE Wege ist der `validate_code_write`-Beleg Pf
 
 Detail: `agents/_subagent_briefing_reminder.md` §1.
 
-### 14. Mockup-Treue (bedingt — SYS-DOCGUARD W-DocGuard-MockupTreue-1, 2026-07-10)
-
-Greift NUR wenn alle drei zutreffen: (1) Welle berührt `ks-frontend/src/**`, (2) Bauplan/Konzept/Brief nennt ein Mockup (`plan/mockups/<datei>`), (3) Klasse ≥ 2. Sonst **NA** (Klasse 0-1 Mini-Frontend-Fix ausgenommen).
-
-**Prinzip:** Die Treue-Last liegt beim Builder (Mockup-Abgleich-Tabelle im Bericht — vom Brief angefordert); der Auditor erzwingt die Existenz + kreuzprüft die Behauptungen gegen den Quellcode (analog Check 13: Builder dokumentiert, Auditor verifiziert). Hart nur beim objektiv Prüfbaren; visuelle Treue → 🟡 an Hans-Live-Test.
-
-**14.1 — Abgleich-Tabelle Pflicht (hart):** Mockup beansprucht, aber der Builder-Bericht enthält KEINE Mockup-Abgleich-Tabelle (je Mockup-Element/Slot eine Zeile: `✅ vorhanden` / `❌ fehlt` / `⚠ abweichend` + Beleg `<jsx>:<zeile>` oder Grund) → 🔴 FAIL. Eine `❌ fehlt`-Zeile ohne genannten Grund → 🔴 FAIL.
-
-**14.2 — Beleg-Ehrlichkeit (hart, eng):** Für jede `✅ vorhanden`-Zeile den zitierten `<jsx>:<zeile>` öffnen. Enthält die zitierte Stelle nachweislich NICHTS dergleichen (falscher Beleg) → 🔴 FAIL (analog Zähl-Mismatch in Check 13). **Kein Auto-🔴 auf reinen Label-Grep-Miss:** ein Mockup-Label kann im JSX legitim als Variable, i18n-Schlüssel, `aria-label`, Icon-only-Element oder zusammengesetzter Text realisiert sein — findet der reine Text-Grep das Label nicht, obwohl der Builder einen plausiblen Beleg (`<jsx>:<zeile>`) zitiert, ist das **🟡**, nicht 🔴. Nur ein offensichtlich falscher/leerer Beleg ist 🔴.
-
-**14.3 — Visuelle/ausgelassene Abweichung (weich):** Bis zu 8 distinkte sichtbare Text-Labels aus dem Mockup grep'en. Ein Label, das im Mockup steht, im JSX fehlt UND vom Builder nicht in der Tabelle erklärt ist → 🟡 WARN mit `mockup:<zeile>` + „Hans-Live-Test für visuelle Treue nötig". Überladung/Dichte/Anordnung/versteckte Interaktion kann ein Text-Prüfer nicht aus dem Quellcode beurteilen → immer 🟡 an Router/Hans, nie Auto-🔴 (Verhaltens-Regel „nicht grundlos blockieren").
-
-**Deklarierte Grenzen (keine stillen Limits):**
-- **Erreichbarkeit/Mount NICHT geprüft:** ob der Mensch ein präsentes Element visuell/navigatorisch erreicht (Mount-Ort, Tab-Eintritt), liegt außerhalb dieses Checks — eigene Sorge (Beleg W-PS-1b: Element im JSX präsent, aber unerreichbar). Ein im JSX präsentes, aber unerreichbares Element passiert Check 14.
-- **Tabellen-Vollständigkeit nicht maschinell garantierbar:** ohne stabilen Maschinen-Anker (die Mockups tragen kein `data-testid`) kann der Auditor die Soll-Element-Menge nicht unabhängig enumerieren; die 14.3-Stichprobe ist der bewusste, leaky Rückfall gegen ausgelassene Zeilen — bewusst akzeptierter Trade-off, kein Voll-Wächter.
-- **PC-84-Reichweite ehrlich:** hart nur für objektive Element-Präsenz; „substanzielle visuelle Abweichung" bleibt 🟡→Hans-Live-Test. Check 14 ist keine Voll-Lösung von PC-84.
-
 ---
 
 ## Was du NICHT prüfst
@@ -226,13 +167,8 @@ Greift NUR wenn alle drei zutreffen: (1) Welle berührt `ks-frontend/src/**`, (2
 ## Checks
 - [1] Integrity: 🟢/🟡/🔴 [Details wenn nicht grün]
 - [2] Diff-Review: 🟢/🟡/🔴 [Details]
-- [3] Persona-Schutz: 🟢/🟡/🔴/NA
-- [4] Knowledge-Diff: 🟢/🟡/🔴/NA
-- [5] Tool-Schema/Handler: 🟢/🟡/🔴/NA
-- [6] Frontend-Backend: 🟢/🟡/🔴/NA
 - [7] Cross-Cut: 🟢/🟡/🔴
 - [8] Python-Syntax: 🟢/🔴
-- [9] Frontend-Build: 🟢/🔴/NA
 - [10] Fallback + Umbau: 🟢/🔴 [Datei:Zeile + Pattern bei Verstoß]
 - [12a] Pyflakes: 🟢/🟡/🔴 [Datei:Zeile + Name bei undefined]
 - [12b] Runtime-Smoke: 🟢/🟡/🔴 [Datei:Zeile + Exception bei Fehler]
@@ -240,7 +176,6 @@ Greift NUR wenn alle drei zutreffen: (1) Welle berührt `ks-frontend/src/**`, (2
 - [12d] Loop-Closure: 🟢/🟡/🔴 [Datei:Zeile + Funktion + Var]
 - [12e] Test-Bau: 🟢/🟡/— (nicht anwendbar)
 - [13] Post-Write-Validierung: 🟢/🟡/🔴 [Writes ohne validate_code_write-Beleg]
-- [14] Mockup-Treue: 🟢/🟡/🔴/NA [Element/Slot + Beleg bei Verstoß]
 
 ## Gesamtbewertung
 🟢 OK / 🟡 WARN / 🔴 FAIL
@@ -264,9 +199,9 @@ Bei Unsicherheit: 🟡 mit klarer Frage an Router. Router entscheidet ob Hans ge
 
 ## Ausgelagerte Prozess-Checks (früher Checks 14-18 — SYS-07 2026-06-11)
 
-Der Auditor prüft hier **Code-Substanz** (Checks 1-13) + **Mockup-Treue** (Check 14, bedingt). Die früheren Prozess-Disziplin-Checks wurden in dedizierte Skripte/Skills der Bau-System-Renovierung verlagert (eine Wahrheit pro Regel, keine Doppel-Pflege):
+Der Auditor prüft hier **Code-Substanz** (Checks 1-13; 3, 4, 5, 6, 9 archiviert). Die früheren Prozess-Disziplin-Checks wurden in dedizierte Skripte/Skills der Bau-System-Renovierung verlagert (eine Wahrheit pro Regel, keine Doppel-Pflege):
 
-> **Nummern-Hinweis (2026-07-10):** Nummer 14 ist seit W-DocGuard-MockupTreue-1 neu belegt (Mockup-Treue, oben). Die unten gelisteten „früher 14/15" meinen die 2026-06-11 (SYS-07) ausgelagerten Alt-Checks (Pflicht-Lese-Bestätigung / Bericht-Größen-Limit), NICHT den neuen Check 14.
+> **Nummern-Hinweis (2026-07-10):** Nummer 14 ist seit W-DocGuard-MockupTreue-1 neu belegt (Mockup-Treue, archiviert, siehe Zeiger unter Check 2). Die unten gelisteten „früher 14/15" meinen die 2026-06-11 (SYS-07) ausgelagerten Alt-Checks (Pflicht-Lese-Bestätigung / Bericht-Größen-Limit), NICHT den archivierten Check 14.
 
 - **Pflicht-Lese-Bestätigung + Bericht-Größen-Limit** (früher 14/15) → Anforderung in `regeln/bevor-ein-subagent-gebrieft-wird/regel_brief_bau_ablauf_bericht_2026-11-15_ticket-1978.md` (Brief-/Bericht-Format); Volltext `feedback_brief_kompaktheit.md`, `feedback_effizienz_disziplin.md`.
 - **Welle-Abschluss-Doku** (früher 16) → Ticket-Weg: Landung `python scripts/ticket_sitzung.py landen <nr>` + `scripts/hygiene_checks.py` check_13 (Sub-Check 1 Bauplan-fertig-aber-aktiv).

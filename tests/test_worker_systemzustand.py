@@ -1216,6 +1216,26 @@ def _ps(text=None):
     return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", text if text is not None else wz.abfrage_text([PO])]
 
 
+def test_nur_lesen_listenform_und_ablehnung():
+    argv = ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', wz.AUFGABEN_LISTE_PS]
+    wz.nur_lesen(argv)
+    wz.nur_lesen(wz._ps_argv([a['name'] for a in wz.WINDOWS_AUFGABEN]))
+    assert [a['name'] for a in wz.WINDOWS_AUFGABEN] == ['PO-Ablage-Sicherung']
+    assert '.Triggers' in argv[-1] and '.Repetition.Interval' in argv[-1]
+    # Jede einzelne Zeichenposition im festen Text veraendern: keine Variante darf passieren.
+    for i, zeichen in enumerate(argv[-1]):
+        fremd = list(argv)
+        fremd[-1] = argv[-1][:i] + ('X' if zeichen != 'X' else 'Y') + argv[-1][i+1:]
+        with pytest.raises(ValueError, match='abgelehnt'):
+            wz.nur_lesen(fremd)
+    for fremd in (argv + ['extra'], argv[:3] + ['-EncodedCommand', argv[-1]],
+                  argv[:4] + [argv[-1] + '; Start-ScheduledTask KS_wartezeit'],
+                  ['powershell.exe', '-Command', argv[-1]],
+                  wz._ps_argv(['KS_wartezeit'])):
+        with pytest.raises(ValueError, match='abgelehnt'):
+            wz.nur_lesen(fremd)
+
+
 def test_w6b_nur_lesen_laesst_genau_den_einen_powershell_aufruf_durch():
     wz.nur_lesen(_ps())
     wz.nur_lesen(["PowerShell", "-NoProfile", "-NonInteractive", "-Command", wz.abfrage_text([PO])])   # Gross-/Kleinschreibung egal
@@ -1464,4 +1484,9 @@ def test_ort_laufwerke_folgen_system_ort(tmp_path, monkeypatch):
     monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path))
     modul = frisch(monkeypatch, "scripts/worker_systemzustand.py")
     lw = tmp_path.drive.upper()
-    assert modul.LAUFWERKE == tuple(x for x in dict.fromkeys(("C:", lw)) if x)
+    # Erwartung fest gepinnt statt aus der Produktions-Konstante gebaut (Audit Runde 3, #4205):
+    # C: und Laufwerk des Orts (hier das Temp-Verzeichnis) bleiben die Basis; das Zusatz-Laufwerk G:
+    # (Hans 2026-12-12, #4205) bleibt ueberwacht, solange die alte Platte steckt. Die Zeile ist als
+    # C24-Restzeile in RESTZEILEN_2_3_C34 (tests/test_ks_bau_lauf_messung.py) ausgewiesen.
+    zusatz = "G:"
+    assert modul.LAUFWERKE == tuple(x for x in dict.fromkeys(("C:", lw, zusatz)) if x)

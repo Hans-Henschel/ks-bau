@@ -348,8 +348,12 @@ def test_e6_alter_dequeued_check_run_gilt_nicht_neutral_bereit_auch_nicht(monkey
 
 def test_e5b_github_nicht_erreichbar_in_der_warteschlange(monkeypatch):
     (ende, grund), _, schlaefe = _schlange(monkeypatch, ["FEHLER"])
-    assert ende == "tot" and grund.startswith("GitHub nicht erreichbar: 3 Abfragen")
+    # SYS-FIXDIENST-01 W2 (E2.e, Abweichung vom alten `tot`): der Zustandsname
+    # aendert sich zu `unbekannt` — der PR bleibt in der Schlange, kein
+    # Ausreihen; Pruefschaerfe gleich (Praefix, Rueckweg-Hinweis, 2 Takt-Schlaefe).
+    assert ende == "unbekannt" and grund.startswith("GitHub nicht erreichbar: 3 Abfragen")
     assert "kann spaeter ohne Nachzug landen" in grund and len(schlaefe) == 2
+    assert "ist eingereiht" not in grund
 
 
 def _einreihen_mit_kommentar(monkeypatch, laeufe):
@@ -590,8 +594,12 @@ def test_w6_beispiel_11_einreihen_ohne_pruef_warten(welt, monkeypatch, stand):
     assert _api_aufrufe(welt, "rules/branches/main") == []
     assert _api_aufrufe(welt, "actions/workflows") == []
     assert _api_aufrufe(welt, "actions/runners") == []
-    # Kein Lesen der Pruefungen am PR (statusCheckRollup).
-    assert not [c for c in welt.gh_state()["calls"]
+    # Kein Lesen der Pruefungen am PR (statusCheckRollup), BEVOR eingereiht wird: erst beim
+    # Warten in der Schlange liest B'4.1 (L8) den Rollup im laufenden `pr view` mit.
+    aufrufe = welt.gh_state()["calls"]
+    einreihen = next(i for i, c in enumerate(aufrufe)
+                     if c[:2] == ["pr", "comment"] and "@mergifyio queue" in c)
+    assert not [c for c in aufrufe[:einreihen]
                 if c[:2] == ["pr", "view"] and "statusCheckRollup" in c[-1]]
 
 

@@ -1,6 +1,6 @@
 ---
 name: feedback-dossier-statt-lebende-karte
-description: Für die Planung eines Groß-Umbaus (nicht für die Pflege der Bauplan-Docs) wird die Doc-Form um Wellen-Tabelle und Bild gebaut; ein einmaliges HTML-Dossier mit vielen Schemata statt einer fortlaufend gepflegten Karte ist dafür die ungeprüfte Praxis
+description: "Groß-Umbau-Planung (nicht Bauplan-Pflege): Doc-Form um Wellen-Tabelle und Bild; einmaliges HTML-Dossier statt gepflegter Karte: ungeprüfte Praxis, kein Zwang."
 lagen:
   - Bei Konzept- und Planungsarbeit
 bindung: P2

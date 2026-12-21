@@ -22,7 +22,11 @@ Wiederverwendung statt zweiter Pruefer-Implementierung (Bauplan A1 = A):
   - R13  Kopf-Laenge aus Check K (`K-hinweis`) + Kurzfeld-/Zell-Laenge neu
   - R14  verworfen (Router-Entscheid nach Handprobe: 20 von 20 Fehlalarme); kein Emitter,
          Messlauf weist den Status in `regel_status` aus
-R15 ist nicht freigegeben und nicht Teil dieses Moduls. Reha SYS-SCHLANK-01
+  - R16  E4-Nachbesserung (#4809, Hans 2026-12-18): je offener Etappe (Kennung der Tabellenzeile)
+         fehlt im Ebene-B-Abschnitt die Zeile `**Passt in eine Sitzung:**`; nur Hinweis, hält nie (nicht in `HALT_FREIGABE`)
+   - R17  Park-Datum jenseits des gemessenen Tempo-Abstands: Vorschlagsdatum;
+          Messfehler ausdrücklich ungemessen; nur Hinweis, hält nie
+ R15 ist nicht freigegeben und nicht Teil dieses Moduls. Reha SYS-SCHLANK-01
 E2b (Hans 2026-11-07, „1 A“): R2, R3, R5b, R5c, R8, R9 und R13 kehren zurück;
 R5a bleibt allein bei Check 24 (D3), Zuordnung Kernziel → Welle kommt nicht
 zurück (D5), `check_k` bleibt ohne `papier_check --gate` (D6); die Plan-Form-
@@ -39,6 +43,7 @@ CLI:
 """
 
 import argparse
+import datetime
 import json
 import os
 import random
@@ -60,6 +65,8 @@ import gate_vorflug as gv  # noqa: E402
 import hygiene_checks as hc  # noqa: E402
 import papier_check as rdc  # noqa: E402
 import papier_pfade  # noqa: E402
+import park_wiedervorlage
+import tempo_ableitung
 from start_hilfe import verborgen_kwargs  # noqa: E402  (Fenster-Verbot: Kindprozess ohne Konsolenfenster)
 
 ARTEN = ("form", "hinweis", "paar")
@@ -483,6 +490,117 @@ def _r13_felder(text, pfad):
     return out
 
 
+_GROESSE_ZEILE_RE = re.compile(r"\*\*passt in eine sitzung:\*\*", re.IGNORECASE)
+
+
+_KENNUNG_VORNE_RE = re.compile(r"^[A-Z]{1,4}[\w.\-]*\d[\w.\-]*(?=\s|—|$)")
+_OFFEN_STATUS = ("🔜", "📋", "🔶")
+
+
+def _etappen_kennung(zelle):
+    """Kennung einer Tabellenzeile: führende Kennung (`E4 — …`, `W3-1 …`) oder Inhalt der LETZTEN runden
+    Klammer der ersten Zelle (`<Klartext-Name> (W-X-1)`, Vorlage). Keins von beiden: None (nicht geprüft)."""
+    z = re.sub(r"[*_`]", "", zelle).strip()
+    m = _KENNUNG_VORNE_RE.match(z)
+    if m:
+        return m.group(0)
+    klammern = re.findall(r"\(([^()]*)\)", z)
+    return klammern[-1].strip() if klammern and klammern[-1].strip() else None
+
+
+def _ebene_b_abschnitte(text, kennung):
+    """Abschnitte der Ebene B (ab der Überschrift mit „EBENE B“, sonst ganzes Papier), deren Überschrift mit
+    der Kennung als ganzem Wort BEGINNT oder `(Kennung)` trägt: Liste (Anfang, Ende). Ein Abschnitt endet an
+    der nächsten Überschrift gleicher oder höherer Ebene. Bloße Erwähnungen zählen nicht."""
+    kopf = [(m.start(), len(m.group(1)), re.sub(r"[*_`]", "", m.group(2)).strip())
+            for m in re.finditer(r"^(#{1,6})\s+(.*)$", text, re.MULTILINE)
+            if not hc.in_code_block(text, m.start())]
+    start = next((i for i, (_p, _e, t) in enumerate(kopf) if "EBENE B" in t.upper()), 0)
+    beginn = re.compile(r"^%s(?![\w.\-])" % re.escape(kennung))
+    klammer = "(%s)" % kennung
+    out = []
+    for i in range(start, len(kopf)):
+        pos, ebene, titel = kopf[i]
+        if not (beginn.match(titel) or klammer in titel):
+            continue
+        ende = next((p2 for p2, e2, _t in kopf[i + 1:] if e2 <= ebene), len(text))
+        out.append((pos, ende))
+    return out
+
+
+def _r16(text, pfad):
+    """R16 (Hinweis, hält nie): je offener, geprüfter Etappe ohne Zeile `**Passt in eine Sitzung:**` im
+    eigenen Ebene-B-Abschnitt ein Hinweis (Erkennungs-Vertrag #4809).
+
+    Geprüft wird eine Tabellenzeile nur, wenn sie eine Kennung trägt (`_etappen_kennung`), ihr Status 🔜/📋/🔶
+    zeigt (✅, ⏸, ⭕, leer, unbekannt: nicht geprüft) und sie keinen Link auf eine `BAUPLAN_*.md`-Datei (Wellen-Bauplan) hat
+    (die Etappe steht im verlinkten Papier; andere Links zählen nicht). Plan ohne Wellen-Tabelle: kein Hinweis. Grenze: Zeilen ohne Kennung bleiben
+    ungeprüft."""
+    _bereich, tabellen = _wellen_tabellen(text)
+    out = []
+    groessen = [m.start() for m in _GROESSE_ZEILE_RE.finditer(text)
+                if not hc.in_code_block(text, m.start())]
+    for t in tabellen:
+        spalten = _spalten_norm(t["header_cols"])
+        idx = spalten.index("status") if "status" in spalten else len(spalten) - 1
+        erste = _zeile_bei(text, t["header_start"])
+        for i, zeile in enumerate(text[t["header_start"]:t["body_end"]].split("\n")[2:], start=2):
+            zellen = [c.strip() for c in zeile.strip().strip("|").split("|")]
+            if len(zellen) <= idx or not any(zellen):
+                continue
+            if not any(x in zellen[idx] for x in _OFFEN_STATUS):
+                continue
+            if any(re.search(r"(^|/)BAUPLAN_[^/]*\.md(#[^)]*)?$", m.group(2).strip())
+                   for m in _LINK_RE.finditer(zeile)):
+                continue
+            kennung = _etappen_kennung(zellen[0])
+            if not kennung:
+                continue
+            if not any(a <= g < e for a, e in _ebene_b_abschnitte(text, kennung) for g in groessen):
+                out.append(_befund("R16", pfad, erste + i,
+                                   "Etappe %s: Zeile `**Passt in eine Sitzung:**` fehlt" % kennung,
+                                   "hinweis", etappe=kennung))
+    return out
+
+
+# Prozess-Memo: None = noch nicht gemessen; sonst (Ergebnis, Fehlergrund).
+# Auch ein Messfehler bleibt gespeichert: kein weiterer gh-Aufruf je Plan.
+_R17_MESSUNG = None
+
+
+def _r17(text, pfad, heute=None):
+    """Zu weite Park-Daten melden, Messung lazy einmal je Prozess; hält nie."""
+    global _R17_MESSUNG
+    if heute is None:
+        heute = datetime.date.today()
+    parks = [p for p in park_wiedervorlage.park_zeilen_im_text(text)
+             if p["review"] is not None and p["review"] > heute]
+    if not parks:
+        return []
+    if _R17_MESSUNG is None:
+        try:
+            _R17_MESSUNG = (tempo_ableitung.abstand_grenze(heute), None)
+        except Exception as exc:  # noqa: BLE001 -- Mess-Systemgrenze, E3 verlangt jeden Messfehler
+            # Systemgrenze gh/Messung: auch defektes __str__ darf nie werfen.
+            try:
+                grund = str(exc).replace("\r", " ").replace("\n", " ")
+            except Exception:  # noqa: BLE001 -- Fehlertext ist Teil derselben Systemgrenze
+                grund = type(exc).__name__
+            _R17_MESSUNG = (None, grund)
+    ergebnis, grund = _R17_MESSUNG
+    if grund is not None:
+        return [_befund("R17", pfad, parks[0]["zeile"],
+                        f"Park-Datum nicht geprüft: {grund} (ungemessen)", "hinweis")]
+    tage, herkunft = ergebnis
+    vorschlag = heute + datetime.timedelta(days=tage)
+    return [_befund(
+        "R17", pfad, p["zeile"],
+        f"Etappe {p['id']}: Review {p['review'].isoformat()} liegt "
+        f"{(p['review'] - heute).days} Tage voraus, abgeleitet höchstens {tage} Tage; "
+        f"Vorschlag {vorschlag.isoformat()} ({herkunft})", "hinweis", etappe=p["id"])
+        for p in parks if p["review"] > vorschlag]
+
+
 def _r6(text, pfad):
     """R6: der Kopf-Link `Hauptplan:` führt nicht auf einen vorhandenen Hauptplan
     in voller Form (dieselbe Prüfung wie in `pruefe_plan`)."""
@@ -496,7 +614,7 @@ def _r6(text, pfad):
 
 # --- Fassade -----------------------------------------------------------------------------------
 
-def pruefe_plan(text, pfad):
+def pruefe_plan(text, pfad, heute=None):
     """Ganzer Bauplan (beide Ordner) oder Konzept -> Liste von Befunden. Haelt nie an."""
     typ = _doc_typ(pfad)
     if typ == "konzept":
@@ -514,6 +632,8 @@ def pruefe_plan(text, pfad):
     out += _r11(text, pfad)
     out += _r12(text, pfad, False)
     out += _r13_felder(text, pfad)
+    out += _r16(text, pfad)
+    out += _r17(text, pfad, heute=heute)
     return _sortiert(out)
 
 
@@ -684,6 +804,27 @@ def nur_ersatz_hinweis(pfad, basis="origin/main", root=None):
     return False
 
 
+def park_datum_hinweise(pfade, heute=None, root=None):
+    """Nur R17 fuer den Lese-Teil der Landung; Dateisystemfehler halten nie."""
+    try:
+        befunde = []
+        for p in pfade:
+            if "_archive" in str(p).replace("\\", "/").split("/"):
+                continue
+            pfad = _aufloesen(p, root)
+            if nur_ersatz_hinweis(pfad, root=root):
+                continue
+            befunde.extend(_r17(_lies(pfad), pfad, heute=heute))
+        # Die reine Hinweis-Fassade braucht keine zaehlende Schlusszeile.
+        return formatiere_befunde(befunde)[:-1]
+    except Exception as exc:  # noqa: BLE001 -- E8: Dateisystem-/Mess-Systemgrenze, nie Halt
+        try:
+            grund = " ".join(str(exc).split())
+        except Exception:  # noqa: BLE001 -- auch defekter Fehlertext darf nicht werfen
+            grund = type(exc).__name__
+        return [f"Park-Datum nicht geprüft: {grund} (ungemessen)"]
+
+
 def _weitergabe_kern(pfade, moment, freigabe, root=None):
     """Prüft die Papiere einmal und entscheidet JE Papier (E1/E3). Rückgabe:
     {"haelt_an", "befunde", "gruende", "haltende_papiere"}. KernFehler /
@@ -762,8 +903,7 @@ def _notiz_schreiben(main_root, set_id, welle_id, papiere, grund):
             % (welle_id or "vor-anmeldung", set_id, grund, ", ".join(papiere)))
     try:
         import absender_vormerkung
-        absender_vormerkung.vormerken(nr, text)
-        ticket_sitzung._gh("issue", "comment", nr, "--body", text)
+        ticket_sitzung._gh("issue", "comment", nr, "--body", absender_vormerkung.mit_sitzungsmarke(text))
     except SystemExit as exc:
         print("%s Kommentar am Ticket #%s nicht geschrieben: %s"
               % (ANZEIGE_PRAEFIX, nr, exc), file=sys.stderr)

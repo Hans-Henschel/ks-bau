@@ -28,6 +28,10 @@ def bau(tmp_path, monkeypatch):
         pytest.fail("Unexpected external process/network/adapter call")
 
     monkeypatch.setattr(module, "run_adapter", forbidden)
+    # SYS-FIXDIENST-01 (#4768): der Kern-Wächter liest die Git-Config des Ziels mit einem eigenen Git-Start.
+    # Dieser Test sperrt jeden externen Prozess ausser dem einen erwarteten `git status`; der Wächter ist
+    # hier ersetzt, seine Pruefung deckt tests/test_build_core_worktree_waechter.py ab.
+    monkeypatch.setattr(module, "_kern_waechter_anlegen", lambda ziel: None)
     monkeypatch.setattr(subprocess, "run", forbidden)
     monkeypatch.setattr(subprocess, "Popen", forbidden)
     monkeypatch.setattr(socket, "create_connection", forbidden)

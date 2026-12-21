@@ -38,6 +38,10 @@ _HERE = Path(__file__).resolve().parent
 _REPO = _HERE.parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
+# #3392 S48: `utils` liegt im Repo-Wurzelordner, nicht in scripts/; im echten
+# Aufruf `python scripts/holdout_probe.py` steht nur scripts/ auf sys.path.
+if str(_REPO) not in sys.path:
+    sys.path.insert(0, str(_REPO))
 
 from start_hilfe import verborgen_kwargs  # noqa: E402  (Fenster-Verbot)
 import wurzeln  # noqa: E402  (der EINE Wegwerf-Ort: `_runtime/` am Wurzel-Ordner)
@@ -229,6 +233,7 @@ def _git(*args, cwd=None):
 
 
 def _rel(papier, worktree):
+    worktree = wurzeln.papier_basis(workspace_root=os.path.abspath(str(worktree)))
     p = Path(papier)
     if p.is_absolute():
         try:
@@ -238,20 +243,24 @@ def _rel(papier, worktree):
     return p.as_posix()
 
 
-def _lies_papiere(worktree, ausgangs_commit, papiere, hinweise):
+def _lies_papiere(worktree, ausgangs_commit, papiere, hinweise,
+                  papier_ausgangs_commit=None):
     """Papier-Texte aus dem Ausgangs-Commit (3b); fehlt eines dort, laut aus dem
     Endstand. Rückgabe: (liste[(rel, text)], quelle)."""
     texte, quelle = [], "ausgangs_commit"
+    papier_baum = Path(wurzeln.papier_basis(workspace_root=os.path.abspath(str(worktree))))
+    getrennt = papier_baum.resolve() != Path(worktree).resolve()
+    commit = papier_ausgangs_commit if getrennt else ausgangs_commit
     for papier in papiere or []:
         rel = _rel(papier, worktree)
         if rel is None:
             hinweise.append("Papier außerhalb des Worktrees übergangen: %s" % papier)
             continue
-        r = _git("-C", str(worktree), "show", "%s:%s" % (ausgangs_commit, rel))
-        if r.returncode == 0:
+        r = _git("-C", str(papier_baum), "show", "%s:%s" % (commit, rel)) if commit else None
+        if r is not None and r.returncode == 0:
             texte.append((rel, r.stdout))
             continue
-        pfad = Path(worktree) / rel
+        pfad = papier_baum / rel
         try:
             texte.append((rel, pfad.read_text(encoding="utf-8")))
         except (OSError, UnicodeDecodeError) as exc:
@@ -259,25 +268,36 @@ def _lies_papiere(worktree, ausgangs_commit, papiere, hinweise):
                             "Endstand): %s (%s)" % (rel, exc))
             continue
         quelle = "endstand"
-        hinweise.append("Papier fehlt im Ausgangs-Commit, Endstand gelesen: %s" % rel)
+        if getrennt:
+            hinweise.append("Papier-Ordner getrennt, Endstand gelesen: %s (%s)"
+                            % (rel, papier_baum))
+        else:
+            hinweise.append("Papier fehlt im Ausgangs-Commit, Endstand gelesen: %s" % rel)
     return texte, quelle
 
 
-def _lies_am_kopf(worktree, kopf_commit, rels, hinweise):
+def _lies_am_kopf(worktree, kopf_commit, rels, hinweise, papier_kopf_commit=None):
     """Papier-Texte am Welle-Kopf (Quelle der abgenommenen Beispiele, Befund 1
     Audit-Runde 1); fehlt eines dort, laut aus dem Endstand."""
     texte = []
+    papier_baum = Path(wurzeln.papier_basis(workspace_root=os.path.abspath(str(worktree))))
+    getrennt = papier_baum.resolve() != Path(worktree).resolve()
+    commit = papier_kopf_commit if getrennt else kopf_commit
     for rel in rels:
-        r = _git("-C", str(worktree), "show", "%s:%s" % (kopf_commit, rel))
-        if r.returncode == 0:
+        r = _git("-C", str(papier_baum), "show", "%s:%s" % (commit, rel)) if commit else None
+        if r is not None and r.returncode == 0:
             texte.append((rel, r.stdout))
             continue
         try:
-            texte.append((rel, (Path(worktree) / rel).read_text(encoding="utf-8")))
+            texte.append((rel, (papier_baum / rel).read_text(encoding="utf-8")))
         except (OSError, UnicodeDecodeError) as exc:
             hinweise.append("Papier am Welle-Kopf nicht lesbar: %s (%s)" % (rel, exc))
             continue
-        hinweise.append("Papier fehlt am Welle-Kopf, Endstand gelesen: %s" % rel)
+        if getrennt:
+            hinweise.append("Papier-Ordner getrennt, Endstand gelesen: %s (%s)"
+                            % (rel, papier_baum))
+        else:
+            hinweise.append("Papier fehlt am Welle-Kopf, Endstand gelesen: %s" % rel)
     return texte
 
 
@@ -310,9 +330,10 @@ def _hauptplan_pfade(texte, worktree, gv):
     ein Papier der Liste mit diesem Pfad ist Hauptplan einer anderen Welle. Ein
     Hauptplan, der selbst das Wellen-Papier ist (kein Verweis auf ihn), bleibt
     Wellen-Papier."""
+    papier_baum = Path(wurzeln.papier_basis(workspace_root=os.path.abspath(str(worktree))))
     pfade = set()
     for rel, text in texte:
-        pfad = str(Path(worktree) / rel)
+        pfad = str(papier_baum / rel)
         m = _HAUPTPLAN_LINK_RE.search(_sauber(text, gv).split("\n## ", 1)[0])
         if m:
             ziel = gv._hauptplan_link_ziel(m.group(1), pfad)
@@ -347,10 +368,11 @@ def _absicht(texte, kopf_texte, worktree, hinweise):
     import gate_vorflug as gv  # noqa: PLC0415  (lazy: schweres Modul)
 
     haupt = _hauptplan_pfade(list(texte) + list(kopf_texte), worktree, gv)
+    papier_baum = Path(wurzeln.papier_basis(workspace_root=os.path.abspath(str(worktree))))
     teile, ziel_karte, beispiele = [], False, False
     for rel, roh in texte:
         text = _sauber(roh, gv)
-        pfad = str(Path(worktree) / rel)
+        pfad = str(papier_baum / rel)
         block = gv._ziel_karte_block(text)
         if os.path.realpath(pfad) in haupt:
             if block is not None:
@@ -383,7 +405,7 @@ def _absicht(texte, kopf_texte, worktree, hinweise):
         alt_ziffern.update(b["abnahme_ziffer"] for b in gv.beispiel_bloecke(roh, str(worktree))
                            if gv.beispiel_block_klassifizieren(b) == "gueltig")
     for rel, roh in kopf_texte:
-        if os.path.realpath(str(Path(worktree) / rel)) in haupt:
+        if os.path.realpath(str(papier_baum / rel)) in haupt:
             continue
         for b in gv.beispiel_bloecke(roh, str(worktree)):
             if gv.beispiel_block_klassifizieren(b) != "gueltig":
@@ -736,15 +758,34 @@ def _native_fuer(bau_modelle, bau_familien, hinweise):
 
 
 def _echter_bestaetiger(arbeit, native):
+    """Einzelnen Holdout-Fall bestaetigen, nicht das Bau-Audit ersetzen.
+
+    #3236: Dieser Aufrufer kennt nur Fundbericht/native, kein Audit-Ticket,
+    konkretes Bau-Modell oder Plan-Papier. native ist bloss die Auswahlfamilie
+    (_native_fuer), kein belegter Bauer. Deshalb der eigene Pruefweg
+    holdout, ausdruecklich ohne Audit-Inventar; kein erfundenes Ticket/Modell.
+    """
     def bestaetiger(fund_bericht):
         arbeit_b = Path(arbeit) / "bestaetigung"
         arbeit_b.mkdir(parents=True, exist_ok=True)
         datei = arbeit_b / ("fund_%d.md" % len(list(arbeit_b.glob("fund_*.md"))))
-        datei.write_text(fund_bericht, encoding="utf-8")
+        auftrag = ("# Holdout-Fundbestätigung\n\n"
+                   "Prüfweg: Holdout-Prüfung eines einzelnen Falls; "
+                   "kein Bau-Audit, ohne Ticket-Fund-Inventar. "
+                   "Ticket, konkretes Bau-Modell und Plan-Papier sind diesem "
+                   "Aufrufer nicht übergeben. Bestätige oder widerlege nur "
+                   "den folgenden Fall anhand seiner Belege.\n\n" + fund_bericht)
+        from utils import atomic_write_text, validate_code_write  # noqa: PLC0415
+        atomic_write_text(str(datei), auftrag, caller_hint="holdout-bestaetigung")
+        validierung = validate_code_write(str(datei))
+        if not validierung["ok"]:
+            raise RuntimeError("Holdout-Auftrag unlesbar: %s" % validierung)
+        sys.stderr.write("[holdout-probe] Holdout-Fundbestätigung: Prüf-Art holdout, "
+                         "kein Bau-Audit, ohne Ticket-Fund-Inventar.\n")
         # `--timeout 0` = keine Frist des Aufrufers (gegencheck DEFAULT_TIMEOUT 0);
         # der Lauf endet durch sein Lauf-Ende oder den Adapter-Riegel.
         argv = [sys.executable, str(_HERE / "gegencheck.py"), "--native", native,
-                "--prompt-file", str(datei), "--pruef-art", "audit",
+                "--prompt-file", str(datei), "--pruef-art", "holdout",
                 "--timeout", "0"]
         start = time.monotonic()
         cp = subprocess.run(argv, cwd=str(_REPO), capture_output=True, text=True,
@@ -977,7 +1018,8 @@ def _geltung(klasse, manifest, ausgangs_commit):
 
 def _probe(e, *, worktree, main_root, ausgangs_commit, kopf_commit, papiere,
            manifest, klasse, welle_id, set_id, bau_familien, schreiber, ausfuehrer,
-           bestaetiger, kopie_bauer, fixture_bauer, arbeit):
+           bestaetiger, kopie_bauer, fixture_bauer, arbeit,
+           papier_ausgangs_commit=None, papier_kopf_commit=None):
     hinweise = e["hinweise"]
     _geltung(klasse, manifest, ausgangs_commit)
     if not kopf_commit:
@@ -986,9 +1028,10 @@ def _probe(e, *, worktree, main_root, ausgangs_commit, kopf_commit, papiere,
             raise RuntimeError("Welle-Kopf nicht lesbar: %s" % r.stderr.strip()[:200])
         kopf_commit = e["kopf_commit"] = r.stdout.strip()
     texte, e["absicht_quelle"] = _lies_papiere(worktree, ausgangs_commit, papiere,
-                                               hinweise)
+                                               hinweise,
+                                               papier_ausgangs_commit=papier_ausgangs_commit)
     kopf_texte = _lies_am_kopf(worktree, kopf_commit, [rel for rel, _t in texte],
-                               hinweise)
+                               hinweise, papier_kopf_commit=papier_kopf_commit)
     material, grund = _absicht(texte, kopf_texte, worktree, hinweise)
     if grund:
         raise _ProbeEnde("nicht_anwendbar", grund)
@@ -1077,7 +1120,8 @@ def _probe(e, *, worktree, main_root, ausgangs_commit, kopf_commit, papiere,
 def fuehre_probe(*, worktree, main_root, ausgangs_commit, kopf_commit, papiere,
                  manifest, klasse, welle_id, set_id=None, bau_familien=None,
                  schreiber=None, ausfuehrer=None, bestaetiger=None,
-                 kopie_bauer=None, fixture_bauer=None):
+                 kopie_bauer=None, fixture_bauer=None,
+                 papier_ausgangs_commit=None, papier_kopf_commit=None):
     """Hold-Out-Probe einer Welle (Vertrag `holdout_probe/1`). Wirft nie."""
     start = time.monotonic()
     e = _leeres_ergebnis(welle_id, ausgangs_commit, kopf_commit)
@@ -1093,7 +1137,9 @@ def fuehre_probe(*, worktree, main_root, ausgangs_commit, kopf_commit, papiere,
                    papiere=papiere, manifest=manifest, klasse=klasse,
                    welle_id=welle_id, set_id=set_id, bau_familien=bau_familien,
                    schreiber=schreiber, ausfuehrer=ausfuehrer, bestaetiger=bestaetiger,
-                   kopie_bauer=kopie_bauer, fixture_bauer=fixture_bauer, arbeit=arbeit)
+                   kopie_bauer=kopie_bauer, fixture_bauer=fixture_bauer, arbeit=arbeit,
+                   papier_ausgangs_commit=papier_ausgangs_commit,
+                   papier_kopf_commit=papier_kopf_commit)
     except _ProbeEnde as ende:
         e.update(status=ende.status, grund=ende.grund)
     except Exception as exc:
@@ -1135,6 +1181,13 @@ def cmd_run(args):
         worktree = args.worktree
         main_root = args.main_root or _main_root_von(worktree)
         kopf = _git("-C", worktree, "rev-parse", "HEAD").stdout.strip() or None
+        papier_baum = Path(wurzeln.papier_basis(workspace_root=os.path.abspath(str(worktree))))
+        papier_kopf = None
+        if papier_baum.resolve() != Path(worktree).resolve():
+            r = _git("-C", str(papier_baum), "rev-parse", "HEAD")
+            if r.returncode != 0:
+                raise RuntimeError("Papier-Kopf nicht lesbar: %s" % r.stderr.strip())
+            papier_kopf = r.stdout.strip()
         diff = _git("-C", worktree, "diff", "--name-only",
                     "%s..HEAD" % args.ausgangs_commit)
         manifest = [z for z in diff.stdout.splitlines() if z.strip()]
@@ -1142,7 +1195,9 @@ def cmd_run(args):
                                 ausgangs_commit=args.ausgangs_commit, kopf_commit=kopf,
                                 papiere=args.papier, manifest=manifest,
                                 klasse=args.klasse, welle_id=args.welle_id,
-                                set_id=args.set_id)
+                                set_id=args.set_id,
+                                papier_ausgangs_commit=getattr(args, "papier_ausgangs_commit", None),
+                                papier_kopf_commit=papier_kopf)
         for zeile in meldezeilen(ergebnis):
             print(zeile)
     except Exception as exc:  # Exit-Vertrag: immer 0, laut gemeldet
@@ -1157,6 +1212,7 @@ def main(argv=None):
     pr = sub.add_parser("run", help="Probe fahren und Meldezeilen drucken.")
     pr.add_argument("--worktree", required=True)
     pr.add_argument("--ausgangs-commit", required=True)
+    pr.add_argument("--papier-ausgangs-commit", default=None)
     pr.add_argument("--papier", action="append", required=True)
     pr.add_argument("--klasse", type=int, required=True)
     pr.add_argument("--welle-id", required=True)

@@ -1,6 +1,6 @@
 ---
 name: Prüfer-Familie — Router-Familie ist egal, Selbstprüfung vermeiden
-description: Prüfer mit Prüf-Freigabe nach Prüf-Stufe wählen (mittel und schwer zwei aus verschiedenen Hersteller-Familien, im Plan-Gegencheck bei leicht ein Prüfer aus anderer Familie als der Autor); Router-Familie nicht ausschließen, aber das bauende oder planende Modell nicht selbst prüfen lassen.
+description: "Prüfer nach Prüf-Stufe: mittel/schwer zwei Familien, leicht einer (im Plan-Gegencheck andere Familie als der Autor); Selbstprüfung nie, Router-Familie egal."
 lagen:
   - Bei Modell-, Runner- und Prüfer-Wahl
 bindung: P2
@@ -9,7 +9,7 @@ maschinell geprüft: ""
 
 # Prüfer-Familie — Router-Familie ist egal
 
-**Regel:** Zwei freigegebene Prüfer-Modelle aus zwei verschiedenen Familien (bei Prüf-Stufe leicht ein Prüfer, `regel_pruef_stufe`). Die Familie des Routers ist egal; ausgeschlossen ist nur das Modell, das die Arbeit gebaut oder geplant hat (Selbstprüfung). Ausnahme: Im Plan-Gegencheck bei Prüf-Stufe leicht gilt ein Prüfer aus einer anderen Familie als der Autor (Kern `AGENTS.md:38`, `regel_pruef_stufe` Tabelle „Tor“).
+**Regel:** Zwei freigegebene Prüfer-Modelle aus zwei verschiedenen Familien (bei Prüf-Stufe leicht ein Prüfer, `regel_pruef_stufe`). Die Familie des Routers ist egal; ausgeschlossen ist nur das Modell, das die Arbeit gebaut oder geplant hat (Selbstprüfung). Ausnahme: Im Plan-Gegencheck bei Prüf-Stufe leicht gilt ein Prüfer aus einer anderen Familie als der Autor (Kern `AGENTS.md` §„Plan-Gegencheck statt Solo-Plan“, `regel_pruef_stufe` Tabelle „Tor“).
 
 **Why:** Der Kern (`AGENTS.md` P0 Plan-Gegencheck) verlangt Prüfer nach Prüf-Stufe: bei mittel und schwer zwei aus zwei Hersteller-Familien, im Plan-Gegencheck bei leicht einen aus anderer Familie als der Autor — nicht fremd zum Router. `scripts/gegencheck.py:628` (`assert_pairing_fremd`) prüft Paargröße, Freigabe und verschiedene Familien; die Router-Familie ist keine Ausschlussbedingung.
 
@@ -18,6 +18,6 @@ maschinell geprüft: ""
 **Herkunft (Entscheidung mit Begründung, 2026-10-02):**
 Prüfer-Familie — Router-Familie ist egal (2026-10-02)
 Hans 2026-10-02: „Welches Modell der Router nutzt ist scheiß egal. Das blockiert nicht mehr."
-Aus dem Regelteil hierher verschoben (W7-E1 2026-12-01, Zweifel B 13, Ausnahme (d)): „bis dahin immer" hinter „ab W3" (zwei Stellen; „ab W3" selbst steht im Kern `AGENTS.md:38` und bleibt).
+Aus dem Regelteil hierher verschoben (W7-E1 2026-12-01, Zweifel B 13, Ausnahme (d)): „bis dahin immer" hinter „ab W3" (zwei Stellen; „ab W3" selbst steht im Kern `AGENTS.md` §„Plan-Gegencheck statt Solo-Plan“ und bleibt).
 Abgelöst am 2026-12-02 (W8), Grund: `grep -n "def assert_pairing_fremd" scripts/gegencheck.py` zeigt Zeile 628; alter Wortlaut: „`scripts/gegencheck.py:626` (`assert_pairing_fremd`) prüft Paargröße, Freigabe und verschiedene Familien; die Router-Familie ist keine Ausschlussbedingung.“
-Zusatz am 2026-12-02 (W8), Grund: „ausgeschlossen ist nur das Modell“ ließ die Ausnahme der Quelle aus (Kern `AGENTS.md:38`: bei leicht ein Prüfer „andere Familie als der Autor“; `regel_pruef_stufe`, Tabelle „Tor“, Zeile Plan-Gegencheck); ein Satz angefügt, kein Satz ersetzt.
+Zusatz am 2026-12-02 (W8), Grund: „ausgeschlossen ist nur das Modell“ ließ die Ausnahme der Quelle aus (Kern `AGENTS.md` §„Plan-Gegencheck statt Solo-Plan“: bei leicht ein Prüfer „andere Familie als der Autor“; `regel_pruef_stufe`, Tabelle „Tor“, Zeile Plan-Gegencheck); ein Satz angefügt, kein Satz ersetzt.

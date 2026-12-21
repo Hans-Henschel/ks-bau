@@ -1,6 +1,6 @@
 ---
 name: Wer eine Fähigkeit ergänzt, korrigiert jede Textstelle, die den alten Zustand als gewollt nennt
-description: Ein Kommentar oder Docstring, der einen überholten Zustand als Absicht ausgibt („bewusst ohne X"), beantwortet jede spätere Nachfrage im Voraus und hält die Lücke Monate am Leben. Im selben Bau alle solchen Textstellen korrigieren; ein Prüf-Text prüft die Kommentare, die er zitiert, am Code nach.
+description: "Ein Kommentar, der überholten Zustand als Absicht ausgibt, hält die Lücke offen: im selben Bau korrigieren; Prüf-Text prüft zitierte Kommentare am Code nach."
 lagen:
   - Bevor ein Subagent gebrieft wird
 bindung: P2

@@ -35,6 +35,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 "scripts"))
+from _prozess import schreibe_bau_auftrag  # noqa: E402
 import graph_starter as gs  # noqa: E402
 from _ort_hilfe import wurzeln as _ort_wurzeln  # noqa: E402
 
@@ -361,7 +362,7 @@ def _basis_args(tmp_path):
     testdir = bau / "tests"
     testdir.mkdir(exist_ok=True)
     task = tmp_path / "auftrag.md"
-    task.write_text("Auftrag", encoding="utf-8")
+    schreibe_bau_auftrag(task)
     prompt = tmp_path / "pruef.md"
     prompt.write_text("Pruefung", encoding="utf-8")
     return [

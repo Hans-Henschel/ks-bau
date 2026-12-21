@@ -130,6 +130,22 @@ def _verbindung(schreiben=False):
                 zustand TEXT NOT NULL CHECK(zustand IN ('läuft','ausgeblieben','fehlgeschlagen','artefakt-fehler','ok')),
                 lauf_id INTEGER, urteil TEXT CHECK(urteil IN ('ok','mess_job_ausgefallen')),
                 geprueft_utc TEXT NOT NULL, PRIMARY KEY(workflow, termin))""")
+            # #3028 W2: Marke "verarbeitet bis" der Routine `schlange`; additiv ohne Versionssprung,
+            # eine Zeile je Bericht-Lauf, gültig ist die Zeile mit der höchsten `lauf_id`.
+            db.execute("""CREATE TABLE IF NOT EXISTS schlange_marke(
+                lauf_id INTEGER PRIMARY KEY, bis_utc TEXT NOT NULL)""")
+            # #4085: Chef-Meldestand und Tor-Zustand, additiv ohne Versionssprung.
+            db.execute("""CREATE TABLE IF NOT EXISTS chef_gemeldet(
+                schluessel TEXT PRIMARY KEY, klasse TEXT NOT NULL, stand TEXT NOT NULL,
+                urteil TEXT NOT NULL CHECK(urteil IN ('gemeldet','still','erledigt')),
+                stufe INTEGER NOT NULL DEFAULT 0, erstmals_utc TEXT NOT NULL,
+                zuletzt_utc TEXT NOT NULL, quelle TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS chef_nachzug(
+                id INTEGER PRIMARY KEY CHECK(id=1), lauf_id TEXT, laeuft_seit_utc TEXT,
+                pid INTEGER, start_utc TEXT, zeit_utc TEXT, art TEXT, grund TEXT, ok_utc TEXT)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS chef_weckbefund(
+                schluessel TEXT PRIMARY KEY, lauf_utc TEXT NOT NULL, klasse TEXT NOT NULL,
+                stand TEXT NOT NULL, quelle TEXT NOT NULL, daten TEXT NOT NULL)""")
             if version == 1:
                 db.execute("ALTER TABLE laeufe ADD COLUMN eingeschraenkt TEXT NOT NULL DEFAULT '[]'")
             if version < SCHEMA:
@@ -147,6 +163,78 @@ def _verbindung(schreiben=False):
             db.close()
 
 
+def _chef_lesen(tabelle):
+    """Fehlende Datei/Tabelle ist der ausdrueckliche additive Erstzustand; Fehler bleiben laut."""
+    if not Path(ablage_zustand.pfad("worker.sqlite")).exists():
+        return []
+    with _verbindung() as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tabelle,)).fetchone() is None:
+            return []
+        # tabelle kommt ausschliesslich aus den drei lokalen Aufrufern, nicht aus CLI-Eingaben.
+        return [dict(z) for z in db.execute("SELECT * FROM " + tabelle)]
+
+
+def chef_gemeldet_lesen():
+    return {z["schluessel"]: z for z in _chef_lesen("chef_gemeldet")}
+
+
+def chef_vermerken(schluessel, klasse, stand, urteil, quelle, *, zeit=None):
+    if urteil not in ("gemeldet", "still", "erledigt"):
+        raise WorkerFehler("Chef: unbekanntes Urteil %r" % urteil)
+    zeit = utc_text(datetime.now(timezone.utc) if zeit is None else zeit)
+    with _verbindung(schreiben=True) as db:
+        alt = db.execute("SELECT * FROM chef_gemeldet WHERE schluessel=?", (schluessel,)).fetchone()
+        fortsetzen = alt is not None and alt["stand"] == stand and alt["urteil"] != "erledigt"
+        stufe = alt["stufe"] + 1 if fortsetzen and urteil == "gemeldet" else 0
+        erstmals = alt["erstmals_utc"] if fortsetzen else zeit
+        db.execute("""INSERT INTO chef_gemeldet VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(schluessel) DO UPDATE SET klasse=excluded.klasse, stand=excluded.stand,
+            urteil=excluded.urteil, stufe=excluded.stufe, erstmals_utc=excluded.erstmals_utc,
+            zuletzt_utc=excluded.zuletzt_utc, quelle=excluded.quelle""",
+            (schluessel, klasse, stand, urteil, stufe, erstmals, zeit, quelle))
+
+
+def chef_weckbefund_lesen():
+    return [json.loads(z["daten"]) for z in _chef_lesen("chef_weckbefund")]
+
+
+def chef_weckbefund_schreiben(punkte, *, zeit):
+    with _verbindung(schreiben=True) as db:
+        # Ersetzt nur den kurzlebigen Weckbefund, niemals chef_gemeldet.
+        db.execute("DELETE FROM chef_weckbefund")
+        db.executemany("INSERT INTO chef_weckbefund VALUES(?,?,?,?,?,?)", [
+            (p["schluessel"], utc_text(zeit), p["klasse"], p["stand"], p["quelle"],
+             json.dumps(p, ensure_ascii=False)) for p in punkte])
+
+
+def chef_nachzug_lesen():
+    zeilen = _chef_lesen("chef_nachzug")
+    return zeilen[0] if zeilen else None
+
+
+def chef_nachzug_reservieren(lauf_id, *, zeit, vor):
+    with _verbindung(schreiben=True) as db:
+        db.execute("INSERT OR IGNORE INTO chef_nachzug(id) VALUES(1)")
+        return db.execute("""UPDATE chef_nachzug SET lauf_id=?, laeuft_seit_utc=?,
+            pid=NULL, start_utc=NULL WHERE id=1 AND
+            (laeuft_seit_utc IS NULL OR laeuft_seit_utc < ?)""",
+            (lauf_id, utc_text(zeit), utc_text(vor))).rowcount == 1
+
+
+def chef_nachzug_beginn(lauf_id, *, zeit, pid):
+    with _verbindung(schreiben=True) as db:
+        return db.execute("UPDATE chef_nachzug SET start_utc=?, pid=? WHERE id=1 AND lauf_id=?",
+                          (utc_text(zeit), pid, lauf_id)).rowcount == 1
+
+
+def chef_nachzug_ende(lauf_id, art, grund, *, zeit):
+    with _verbindung(schreiben=True) as db:
+        return db.execute("""UPDATE chef_nachzug SET art=?, grund=?, zeit_utc=?,
+            ok_utc=CASE WHEN ?='ok' THEN ? ELSE ok_utc END,
+            lauf_id=NULL, laeuft_seit_utc=NULL WHERE id=1 AND lauf_id=?""",
+            (art, grund, utc_text(zeit), art, utc_text(zeit), lauf_id)).rowcount == 1
+
+
 def fall_schluessel(fall):
     if "kennung" in fall:
         return (str(fall["kennung"]), "", "")
@@ -155,13 +243,13 @@ def fall_schluessel(fall):
 
 def lauf_schreiben(routine, art, body, melden, handlung, *, lauf_datum=None,
                    gestartet=None, beendet=None, exit_code=0, modell="ohne", eingeschraenkt=None,
-                   vorschlaege=None, beobachtungen=None):
+                   vorschlaege=None, beobachtungen=None, schliessen=None, marke_bis=None):
     """Ein Lauf und seine Fälle atomar; Fehlerläufe lassen ALLE Fälle unverändert.
 
     Optionale Zeitfelder sind die öffentliche Test-/Handeintrag-Naht; ohne Angabe
     gilt der aktuelle Zeitpunkt. melden hat die bestehende Worker-Fallform.
 
-    Wer schließt wann: Starter und lauf_schreiben schließen nie einen Fall. Ein Bericht mit Fall-Liste
+    Wer schließt wann: nur über `schliessen` (hier, in derselben Transaktion) oder fall_erledigt; der Starter schließt von sich aus nie. Ein Bericht mit Fall-Liste
     (melden ist eine Liste) legt gemeldete Fälle an oder schreibt sie fort (offen=1);
     ein per fall_erledigt geschlossener Fall, der wieder gemeldet wird, öffnet sich
     erneut. Geschlossen wird nur per fall_erledigt (Tafel-Befehl fall-erledigt
@@ -182,6 +270,13 @@ def lauf_schreiben(routine, art, body, melden, handlung, *, lauf_datum=None,
     Ein Fehlerlauf (art != "bericht") mit nicht leeren Beobachtungen ist ein Fehler: er wird
     VOR jedem Schreibvorgang laut abgewiesen (WorkerFehler, keine `laeufe`-Zeile, Gedaechtnis
     unveraendert). `None`/leer bleibt erlaubt. Der Starter reicht bei Fehlerlaeufen keine durch.
+
+    #3028 W2: `schliessen` (Liste von `kennung`-Texten) schliesst die genannten OFFENEN Faelle in
+    DERSELBEN Transaktion (nach dem Upsert der Faelle); ein schon geschlossener Schluessel ist ein No-op,
+    ein unbekannter ebenfalls, wird aber als Hinweiszeile an den gespeicherten Bericht gehaengt.
+    `marke_bis` (UTC-Zeit) setzt die Marke `schlange_marke` in derselben Transaktion. Beide gelten nur
+    bei art='bericht'; bei einem Fehlerlauf mit gesetztem Feld gibt es WorkerFehler vor jedem Schreiben.
+    Ohne die Felder bleibt das Verhalten unveraendert.
     """
     eingeschraenkt = eingeschraenkt_pruefen(eingeschraenkt)
     if art == "fehler":
@@ -190,6 +285,14 @@ def lauf_schreiben(routine, art, body, melden, handlung, *, lauf_datum=None,
     beobachtungen = beobachtungen_pruefen(beobachtungen)
     if art != "bericht" and (beobachtungen["laeufe"] or beobachtungen["tests"]):
         raise WorkerFehler("Ablage: nur ein Bericht traegt Beobachtungen (art=%s)" % art)
+    if schliessen is None:
+        schliessen = []
+    if (type(schliessen) is not list
+            or any(not isinstance(k, str) or not k for k in schliessen)):
+        raise WorkerFehler("Ablage: schliessen braucht eine Liste nichtleerer Texte")
+    if art != "bericht" and (schliessen or marke_bis is not None):
+        raise WorkerFehler("Ablage: nur ein Bericht traegt schliessen/marke_bis (art=%s)" % art)
+    marke_text = None if marke_bis is None else utc_text(marke_bis)
     jetzt = datetime.now(timezone.utc)
     start = utc_text(jetzt if gestartet is None else gestartet)
     ende = utc_text(jetzt if beendet is None else beendet)
@@ -220,6 +323,17 @@ def lauf_schreiben(routine, art, body, melden, handlung, *, lauf_datum=None,
                     ON CONFLICT(routine,schluessel) DO UPDATE SET
                     text=excluded.text, zuletzt_lauf_id=excluded.zuletzt_lauf_id, offen=1""",
                            (routine, schluessel, text, lauf_id, lauf_id))
+        for kennung in schliessen:
+            schluessel = json.dumps(fall_schluessel({"kennung": kennung}), ensure_ascii=False)
+            zeile = db.execute("SELECT offen FROM faelle WHERE routine=? AND schluessel=?",
+                               (routine, schluessel)).fetchone()
+            if zeile is None:
+                db.execute("UPDATE laeufe SET body = body || ? WHERE id=?", (
+                    "\nHinweis: schliessen-Schlüssel %s unbekannt, nichts geschlossen" % kennung, lauf_id))
+            elif zeile["offen"] == 1:
+                fall_erledigt(routine, {"kennung": kennung}, db=db)
+        if marke_text is not None:
+            db.execute("INSERT INTO schlange_marke(lauf_id,bis_utc) VALUES (?,?)", (lauf_id, marke_text))
         for v in vorschlaege:
             db.execute("""INSERT OR IGNORE INTO ideen_vorschlaege
                 (schluessel,routine,titel,text,status,lauf_datum) VALUES (?,?,?,?,'offen',?)""",
@@ -410,6 +524,49 @@ def start_schreiben(routine, *, gestartet=None, kennung=None):
     with _verbindung(schreiben=True) as db:
         db.execute("INSERT INTO starts (routine,gestartet,kennung) VALUES (?,?,?)", (routine, start, kennung))
     return kennung
+
+
+def marke_lesen():
+    """#3028 W2: `bis_utc` der Marken-Zeile mit der höchsten `lauf_id`, sonst None; nur lesend."""
+    if not Path(ablage_zustand.pfad("worker.sqlite")).exists():
+        return None
+    with _verbindung() as db:
+        if not _hat_tabelle(db, "schlange_marke"):
+            return None
+        zeile = db.execute("SELECT bis_utc FROM schlange_marke ORDER BY lauf_id DESC LIMIT 1").fetchone()
+        return None if zeile is None else zeile["bis_utc"]
+
+
+def aeltester_start(routine, vor=None, eigenen_ausnehmen=False):
+    """#3028 W2: kleinstes `gestartet` der Routine aus `starts` und `laeufe` (UTC-Text), None ohne Eintrag.
+
+    Mit `vor` zählen nur Starts davor (strikt früher). Mit `eigenen_ausnehmen` zählt die neueste Start-Marke
+    nicht mit, wenn kein Lauf der Routine danach geendet hat: das ist die Marke des eigenen laufenden Laufs
+    (der Starter schreibt sie vor dem Skript; ein früherer, beendeter Lauf hat eine `laeufe`-Zeile danach).
+    """
+    if not Path(ablage_zustand.pfad("worker.sqlite")).exists():
+        return None
+    grenze = None if vor is None else datetime.fromisoformat(utc_text(vor))
+    with _verbindung() as db:
+        kandidaten, starts, enden = [], [], []
+        for tabelle in ("starts", "laeufe"):
+            if _hat_tabelle(db, tabelle):
+                zeilen = [r["gestartet"] for r in db.execute(
+                    "SELECT gestartet FROM %s WHERE routine=? AND gestartet IS NOT NULL" % tabelle, (routine,))]
+                kandidaten += zeilen
+                if tabelle == "starts":
+                    starts = zeilen
+                else:
+                    enden = [r["beendet"] for r in db.execute(
+                        "SELECT beendet FROM laeufe WHERE routine=?", (routine,))]
+    gueltig = [(datetime.fromisoformat(k), k) for k in kandidaten]
+    if eigenen_ausnehmen and starts:
+        neueste = max(datetime.fromisoformat(k) for k in starts)
+        if not any(e is not None and datetime.fromisoformat(e) >= neueste for e in enden):
+            gueltig = [g for g in gueltig if not (g[0] == neueste and g[1] in starts)]
+    if grenze is not None:
+        gueltig = [g for g in gueltig if g[0] < grenze]
+    return min(gueltig)[1] if gueltig else None
 
 
 def fall_erledigt(routine, fall, *, db=None):

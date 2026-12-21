@@ -332,3 +332,133 @@ def test_oeffentlicher_abruf_nutzt_socket_inaktivitaetsgrenze(monkeypatch):
     with pytest.raises(TimeoutError):
         m._oeffentlich_holen(m.OPENCODE_URL)
     assert aufrufe == [{"timeout": m.HTTP_ZEITGRENZE_S}]
+
+
+def test_fremde_stufe_traegt_dieselben_preis_schluessel_wie_default(monkeypatch):
+    # Naechster: test_aenderung_neue_definition_mit_start_date; nur hier
+    # fremder Schluesselsatz und Alias-Ergaenzung aus derselben Flex-Stufe.
+    name = "gpt-5.4-nano"
+    info = {"stufen": [{"name": "Standard", "bedingung": None,
+                       "preise": {"eingabe": .2, "ausgabe": 1.25, "cache_lesen": .02}}]}
+    alt = m.preis_koerper(name, info, "2026-12-01T00:00:00Z")
+    flex = {"name": "Flex", "isDefault": False, "priority": 1,
+            "conditions": [{"usageDetailPattern": "service_tier", "operator": "eq", "value": "flex"}],
+            # Synthetischer Shape-Fall, keine Live-Preisbehauptung.
+            "prices": {"input": .1e-6, "output": .625e-6,
+                       "input_cache_read": .01e-6,
+                       **{f"extra_{i}": 9e-6 for i in range(8)}}}
+    alt["pricingTiers"].append(flex)
+    alt["pricingTiers"][0]["prices"]["input"] = 99e-6
+    kopie = copy.deepcopy(alt)
+    posts = []
+    def api(verb, pfad, umg, koerper):
+        posts.append(koerper)
+        return 201, {"id": "neu"}
+    monkeypatch.setattr(m, "_anfrage", api)
+    assert m.preise_abgleichen({}, {name: info}, [alt], JETZT.isoformat()) == 1
+    default, fremd = posts[0]["pricingTiers"]
+    assert set(fremd["prices"]) == set(default["prices"])
+    assert fremd["prices"]["input_tokens"] == flex["prices"]["input"]
+    assert fremd["prices"]["cache_read_input_tokens"] == flex["prices"]["input_cache_read"]
+    assert fremd["conditions"] == flex["conditions"]
+    assert fremd["priority"] == flex["priority"]
+    assert alt == kopie
+    # Wiederholung bleibt idempotent auch mit projizierter fremder Stufe.
+    assert m.preise_abgleichen({}, {name: info}, posts, JETZT.isoformat()) == 0
+
+
+def test_koerper_mit_ungleichen_stufen_schluesseln_wird_vor_post_laut_abgelehnt(monkeypatch):
+    # Naechster: test_langfuse_schreibfehler_stoppt_sofort; hier darf selbst
+    # der erste POST nicht passieren (eigene Stufen ungleich).
+    info = copy.deepcopy(preise()["opencode/gpt-6.1-sol"])
+    info["stufen"][1]["preise"]["input_cache_creation_neu"] = 3
+    posts = []
+    monkeypatch.setattr(m, "_anfrage", lambda *a: (posts.append(a) or (201, {"id": "neu"})))
+    with pytest.raises(m.PreisAbgleichFehler, match="Preis-Schluessel"):
+        m.preise_abgleichen({}, {"opencode/gpt-6.1-sol": info}, [], JETZT.isoformat())
+    assert posts == []
+
+
+def test_fremde_stufen_bekommen_eindeutige_prioritaet_hinter_eigenen(monkeypatch):
+    # F3 / Plan E1: fehlende/abweichende Preisversionen mit startDate anlegen.
+    # Naechster: test_fremde_stufe_traegt_dieselben_preis_schluessel_wie_default;
+    # dort nur eine eigene Stufe, daher keine Prioritaetskollision.
+    info = preise()["opencode/gpt-6.1-sol"]
+    alt = m.preis_koerper("m", info, "2026-12-01T00:00:00Z")
+    eigene = len(alt["pricingTiers"])
+    for name in ("Fast mode - Large context", "Flex"):
+        fremd = copy.deepcopy(alt["pricingTiers"][1])
+        fremd.update(name=name, priority=1,
+                     conditions=[{"usageDetailPattern": "service_tier", "operator": "eq", "value": name}])
+        alt["pricingTiers"].append(fremd)
+    alt["pricingTiers"][0]["prices"]["input"] = 99
+    vorher = copy.deepcopy(alt)
+    posts = []
+    monkeypatch.setattr(m, "_anfrage", lambda *a: (posts.append(a[-1]) or (201, {"id": "neu"})))
+    assert m.preise_abgleichen({}, {"m": info}, [alt], JETZT.isoformat()) == 1
+    stufen = posts[0]["pricingTiers"]
+    assert [t["priority"] for t in stufen] == list(range(len(stufen)))
+    for erzeugt, original in zip(stufen[eigene:], vorher["pricingTiers"][eigene:]):
+        assert erzeugt == dict(original, priority=erzeugt["priority"])
+    assert alt == vorher
+    assert m.preise_abgleichen({}, {"m": info}, posts, JETZT.isoformat()) == 0
+
+
+@pytest.mark.parametrize("weg", ["taeglich", "anlegen_neu", "anlegen_version"])
+@pytest.mark.parametrize("fehler", ["priority", "name", "bedingung", "default_fehlt",
+                                    "default_doppelt", "default_priority",
+                                    "default_bedingung", "nicht_default_null"])
+def test_koerper_mit_doppelter_prioritaet_oder_name_stoppt_vor_post(monkeypatch, weg, fehler):
+    # F3 / Plan E1: Ein Schreibfehler stoppt den Abgleich vor dem naechsten POST.
+    # Naechster: test_koerper_mit_ungleichen_stufen_schluesseln_wird_vor_post_laut_abgelehnt;
+    # gleiche Schluessel genuegen nicht: Langfuse prueft auch Stufen-Metadaten.
+    info = preise()["opencode/gpt-6.1-sol"]
+    koerper = m.preis_koerper("m", info, JETZT.isoformat())
+    standard, kontext = koerper["pricingTiers"]
+    if fehler == "priority":
+        duplikat = copy.deepcopy(kontext)
+        duplikat["name"] = "Fast"
+        koerper["pricingTiers"].append(duplikat)
+    elif fehler == "name":
+        kontext["name"] = standard["name"]
+    elif fehler == "bedingung":
+        kontext["conditions"] = []
+    elif fehler == "default_fehlt":
+        standard["isDefault"] = False
+    elif fehler == "default_doppelt":
+        kontext["isDefault"] = True
+    elif fehler == "default_priority":
+        standard["priority"] = 3
+    elif fehler == "default_bedingung":
+        standard["conditions"] = copy.deepcopy(kontext["conditions"])
+    else:
+        kontext["priority"] = 0
+    posts = []
+    monkeypatch.setattr(m, "_anfrage", lambda *a: (posts.append(a) or (201, {"id": "neu"})))
+    if weg == "taeglich":
+        monkeypatch.setattr(m, "preis_koerper", lambda *a: koerper)
+        aufruf = lambda: m.preise_abgleichen({}, {"m": info}, [], JETZT.isoformat())
+    else:
+        monkeypatch.setattr(m, "_koerper", lambda *a: koerper)
+        monkeypatch.setattr(m, "_alle_definitionen", lambda *a: [] if weg == "anlegen_neu" else [{}])
+        monkeypatch.setattr(m, "_definitionen", lambda *a: [] if weg == "anlegen_neu" else [{}])
+        monkeypatch.setattr(m, "_vergleich", lambda *a: (False, []))
+        aufruf = lambda: m._anlegen({}, ["m"])
+    with pytest.raises(m.PreisAbgleichFehler):
+        aufruf()
+    assert posts == []
+
+
+def test_fremde_stufe_ohne_preis_alias_stoppt_vor_post(monkeypatch):
+    # Naechster: test_fremde_stufe_traegt_dieselben_preis_schluessel_wie_default;
+    # fehlender Alias darf keinen Default-Preis als Flex-Preis erfinden.
+    info = preise()["opencode/gpt-6.1-sol"]
+    alt = m.preis_koerper("m", info, "2026-12-01T00:00:00Z")
+    alt["pricingTiers"][0]["prices"]["input"] = 99
+    alt["pricingTiers"].append({"name": "Flex", "isDefault": False, "priority": 9,
+                                "conditions": [], "prices": {"output": 1e-6}})
+    posts = []
+    monkeypatch.setattr(m, "_anfrage", lambda *a: (posts.append(a) or (201, {"id": "neu"})))
+    with pytest.raises(m.PreisAbgleichFehler, match="Preis-Schluessel"):
+        m.preise_abgleichen({}, {"m": info}, [alt], JETZT.isoformat())
+    assert posts == []

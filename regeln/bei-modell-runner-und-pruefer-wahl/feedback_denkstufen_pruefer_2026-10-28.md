@@ -1,6 +1,6 @@
 ---
 name: feedback_denkstufen_pruefer
-description: "Prüfer- und Mess-Läufe laufen mit Denkstufe medium, DeepSeek als Ausnahme auf high; keine Oberstufen-Messungen (xhigh/high) für Top-Modelle; Abweichung nur auf Hans-Wort; ohne medium-Stufe eine Stufe höher, je Modell nur eine Stufe (Sol low)."
+description: "Prüfer-/Mess-Läufe: Stufe medium (DeepSeek high), keine Oberstufen für Top-Modelle; ohne medium eine Stufe höher; je Modell eine Stufe (Sol low); sonst Hans."
 metadata:
   type: feedback
 lagen:

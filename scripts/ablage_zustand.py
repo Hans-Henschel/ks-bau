@@ -82,6 +82,43 @@ def lies(name, melder=None):
     return {}
 
 
+def anhaengen(name, zeile, melder=None, timeout=None) -> bool:
+    """Eine ASCII-sichere JSON-Zeile, ohne Rotation, unter dem Bestandsschloss.
+
+    Ein Handle fuer Endbyte-Pruefung, Heilung und eine Schreibung. Kein Lesen
+    der ganzen Datei. Auch Fehler des Melders verlassen diese Systemgrenze nie.
+    `timeout=None` behaelt die 5,0 s des Bestandsschlosses bei.
+    """
+    melder = melder or _melde_stderr
+    try:
+        ziel = pfad(name)
+        os.makedirs(os.path.dirname(ziel), exist_ok=True)
+        rot = _rotation()
+        schloss = rot._Schloss(ziel) if timeout is None else rot._Schloss(ziel, timeout)
+        with schloss:
+            if not schloss.hat:
+                raise TimeoutError('Schloss nicht bekommen')
+            daten = (json.dumps(zeile, ensure_ascii=True) + os.linesep).encode('utf-8')
+            try:
+                fh = open(ziel, 'r+b')
+            except FileNotFoundError:
+                fh = open(ziel, 'w+b')
+            with fh:
+                if fh.seek(0, os.SEEK_END):
+                    fh.seek(-1, os.SEEK_END)
+                    if fh.read(1) != b'\n':
+                        daten = os.linesep.encode('ascii') + daten
+                fh.write(daten)
+        return True
+    except Exception as exc:
+        try:
+            melder('[ablage] WARNUNG: %s nicht geschrieben (%s).' %
+                   (name, type(exc).__name__))
+        except Exception:
+            pass
+        return False
+
+
 def aendere(name, funktion, melder=None, timeout=None):
     """Lesen-Aendern-Schreiben unter dem Schloss. `funktion(eintraege) -> eintraege` (darf
     das uebergebene dict aendern oder ein neues liefern). -> True, wenn geschrieben.

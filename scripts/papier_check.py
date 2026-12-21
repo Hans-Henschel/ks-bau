@@ -45,6 +45,11 @@ Checks:
   F6 Hinweis        — aktives Papier, dessen Kopf-Feld `**Ticket:**` nur auf GitHub
                       geschlossene Tickets nennt (`gh issue list`). Advisory, blockt nie;
                       ohne `gh`/Netz/Anmeldung „übersprungen" mit Grund, nie grün.
+  O6 Kern-Anker     — eigener Modus (`--kernanker`, Welle O6 #4090): kein Zeilen-Anker auf
+                      die Kern-Datei in lebenden Dateien (Ausnahme: auf eine Fassung gepinnt,
+                      `…:80 @ <sha>`); jeder Verweis mit Paragraphzeichen nennt einen
+                      Abschnitt, den die Kern-Datei hat. Exit 2 bei Funden. Läuft nicht im
+                      Default-Scan und nicht in `--gate`.
   E  Disziplin-Drift — eigener Modus (`--disziplin-drift`, SYS-06): Titel-Drift +
                       Parität-Canary (titel.txt == Backup == Plugin, Live-Hook-
                       Vergleich). Läuft NICHT im Default-Scan mit.
@@ -70,6 +75,7 @@ Aufruf (identisch aus jedem Ordner):
 """
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -1020,7 +1026,7 @@ TITEL_QUELLE = os.path.normpath(os.path.join(WORKSPACE_ROOT, "regeln",
                                              "disziplin_kern_titel.txt"))
 HOOK_BACKUP = os.path.join(DOCS, "_hook_backup", "disziplin_hook_ks.sh")
 OC_PLUGIN = os.path.normpath(os.path.join(CODE_ROOT, ".opencode", "plugins",
-                                          "ks_disziplin_reminder.js"))
+                                          "ks_disziplin_reminder", "index.js"))
 OC_PIN = os.path.normpath(os.path.join(CODE_ROOT, ".opencode", "plugins", "PIN"))
 # War expanduser("~") (folgt dem User) — jetzt via ks_paths, damit EINE Quelle + der
 # KS_DISZIPLIN_HOOK-Override greift (SYS-NEUTRAL-01 W-NEU-1b, Tor-5 „bewusst konfigurieren").
@@ -1239,6 +1245,8 @@ def check_disziplin_drift(*, live_hook=LIVE_HOOK, run_opencode=True):
                 lines = [ln.strip() for ln in (r.stdout or "").splitlines()
                          if ln.strip()]
                 ver = lines[0] if lines else ""
+                # 2.4.4 prints `opencode v2.4.4`; PIN stores only the version.
+                ver = re.sub(r"^opencode v", "", ver)
             if result["canary"] is None:
                 if pin is None:
                     result["canary"] = ("warn", "Parität-Canary: PIN nicht lesbar")
@@ -1466,6 +1474,125 @@ def run_gate_main(main_root, pinned, deletions, additions, files, *, _tree=None,
                 text = _main_show(main_root, pinned, rel)
             befunde.extend(check_a_deletions(abspath, text, dels))
     return befunde
+
+# ---------------------------------------------------------------------------
+# Check O6 — Kern-Anker (BAUPLAN SYS-REGELORDNER-01, Welle O6, Ticket #4090)
+#
+# Ein Verweis mit Zeilennummer (Dateiname, Doppelpunkt, Zahl) zeigt nach jeder Änderung am Kern auf die falsche
+# Zeile (4 von 5 Stichproben waren verrutscht) und wird trotzdem befolgt. Verweisform ist
+# deshalb Klartext: Dateiname, dann das Paragraphzeichen und der Name in deutschen
+# Anführungszeichen; der Name ist eine Überschrift von `AGENTS.md` ODER der fett gesetzte
+# Anfang eines Spiegelstrichs (ohne abschließendes `.`/`:`). Platzhalter in spitzen
+# Klammern (`<Name>`) sind Vorlagen und werden nicht geprüft.
+#   Teil A: Zeilen-Anker (Dateiname, Doppelpunkt, Zahl) in lebenden Dateien → Befund +
+#           Reparaturzeile. Ausgenommen ist die auf eine Fassung gepinnte Form
+#           (Zeilen-Anker, dann `@` und eine kurze sha): sie ist wahr.
+#   Teil B: Verweis mit einem Namen, den die aktuelle `AGENTS.md` nicht kennt
+#           → Befund mit den ähnlichsten gültigen Namen.
+# GRENZE: geprüft werden Form und Existenz des Abschnitts, NICHT ob der Abschnitt inhaltlich
+# noch zum Verweis passt. Eigener Modus `--kernanker`, läuft NICHT im Default-Scan/`--gate`.
+# Namen werden bei jedem Lauf aus `AGENTS.md` gelesen, nichts ist fest einprogrammiert.
+# ---------------------------------------------------------------------------
+KERNANKER_LEBEND = ("regeln", "docs/referenz", "docs/tech", "agents", "scripts",
+                    ".opencode/agent", ".claude")          # Ordner (rekursiv)
+KERNANKER_EINZELDATEIEN = ("AGENTS.md", "CLAUDE.md")        # zusätzlich, falls vorhanden
+KERNANKER_AUSGENOMMEN = ("_veraltet", "archiv", "_archiv", "_archive", "veraltet")  # Ordnernamen
+KERNANKER_SUFFIXE = (".md", ".py", ".txt", ".json", ".yml", ".yaml")
+_KERNANKER_ZEILE_RE = re.compile(r"(?<![\w-])AGENTS\.md:(\d+(?:[-–,]\d+)*)")
+_KERNANKER_PIN_RE = re.compile(r"\s*@\s*[0-9a-f]{7,40}\b", re.IGNORECASE)
+_KERNANKER_ABSCHNITT_RE = re.compile(
+    r"AGENTS\.md`?\s*§\s*„(.+?)“(?=$|[\s.,;:)\]`*])")
+
+
+def _kern_norm(name):
+    return str(name).strip().rstrip(".:").strip()
+
+
+def kernanker_namen(agents_text):
+    """Namensmenge der Verweise auf `AGENTS.md`: Überschriften (`#`–`######`) und der
+    erste fett gesetzte Text eines Spiegelstrichs (`- **…**`), jeweils ohne abschließendes
+    `.`/`:`. Wird bei jedem Lauf aus dem Text gelesen."""
+    namen = set()
+    for z in agents_text.splitlines():
+        m = re.match(r"^#{1,6}\s+(.*?)\s*$", z)
+        if m:
+            namen.add(_kern_norm(m.group(1)))
+            continue
+        m = re.match(r"^\s*-\s+\*\*(.+?)\*\*", z)    # nur der Anfang des Spiegelstrichs
+        if m:
+            namen.add(_kern_norm(m.group(1)))
+    namen.discard("")
+    return namen
+
+
+def check_kernanker(path, text, namen):
+    """Teil A + B auf EINEN Dateitext (siehe Block-Kommentar). `namen` = `kernanker_namen`."""
+    befunde = []
+    name = os.path.basename(path)
+    for zno, z in enumerate(text.splitlines(), 1):
+        for m in _KERNANKER_ZEILE_RE.finditer(z):
+            if _KERNANKER_PIN_RE.match(z[m.end():]):
+                continue                      # auf eine Fassung gepinnt → wahr, ausgenommen
+            befunde.append(_befund(
+                "O6", name, zno,
+                f"Zeilen-Anker `AGENTS.md:{m.group(1)}` verrutscht bei jeder Kern-Änderung — "
+                "Reparatur: ersetze durch `AGENTS.md` §„<Name>“ (Name = Überschrift oder fetter "
+                "Regel-Anfang in AGENTS.md); ist es ein historischer Bezug: "
+                f"`AGENTS.md:{m.group(1)} @ <kurz-sha>`"))
+        for m in _KERNANKER_ABSCHNITT_RE.finditer(z):
+            if _kern_norm(m.group(1)) in namen or m.group(1).lstrip().startswith("<"):
+                continue
+            nah = difflib.get_close_matches(_kern_norm(m.group(1)), sorted(namen), n=3, cutoff=0.0)
+            befunde.append(_befund(
+                "O6", name, zno,
+                f"Abschnitt „{m.group(1)}“ gibt es in AGENTS.md nicht — Reparatur: gültigen "
+                "Namen einsetzen; ähnlichste: " + " · ".join(f"„{n}“" for n in nah)))
+    return befunde
+
+
+def kernanker_dateien(root=None):
+    """Alle Dateien des lebenden Bereichs (ohne Archiv-/Veraltet-Ordner) unter `root`
+    (Vorgabe: Arbeitsbaum)."""
+    root = root or WORKSPACE_ROOT
+    out = []
+    for b in KERNANKER_LEBEND:
+        for d, ds, fs in os.walk(os.path.join(root, *b.split("/"))):
+            ds[:] = sorted(x for x in ds if x not in KERNANKER_AUSGENOMMEN)
+            out.extend(os.path.join(d, f) for f in sorted(fs) if f.endswith(KERNANKER_SUFFIXE))
+    out.extend(os.path.join(root, f) for f in KERNANKER_EINZELDATEIEN
+               if os.path.isfile(os.path.join(root, f)))
+    return out
+
+
+def run_kernanker(root=None):
+    """Lauf über den lebenden Bereich → (anzahl_dateien, befunde). Fehlt `AGENTS.md`,
+    wird laut `RuntimeError` geworfen (kein stilles Grün); ebenso bei unlesbaren Dateien."""
+    root = root or WORKSPACE_ROOT
+    agents = os.path.join(root, "AGENTS.md")
+    if not os.path.isfile(agents):
+        raise RuntimeError(f"AGENTS.md nicht gefunden: {agents}")
+    with open(agents, encoding="utf-8") as f:
+        namen = kernanker_namen(f.read())
+    if not namen:
+        raise RuntimeError("AGENTS.md liefert keine Abschnittsnamen — Prüfer blind")
+    dateien = kernanker_dateien(root)
+    befunde = []
+    unlesbar = []
+    for p in dateien:
+        rel = os.path.relpath(p, root).replace("\\", "/")
+        try:
+            with open(p, encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError) as e:
+            unlesbar.append(f"{rel} ({type(e).__name__})")
+            continue
+        for b in check_kernanker(p, text, namen):
+            b["datei"] = rel
+            befunde.append(b)
+    if unlesbar:    # nie als geprueft zaehlen, nie still gruen (Werkzeug-Fehler, Exit 1)
+        raise RuntimeError("Datei(en) nicht lesbar/nicht UTF-8: " + "; ".join(unlesbar))
+    return len(dateien), befunde
+
 
 # ---------------------------------------------------------------------------
 # Lauf
@@ -1914,6 +2041,26 @@ def _selftest():
         except OSError:
             pass
 
+    # --- O6 Kern-Anker (Fixtures zur Laufzeit gebaut: die Datei trägt selbst keinen Anker) ---
+    kern = "AGENTS" + ".md"
+    k_namen = kernanker_namen("# Titel\n## Halte-Liste\n- **Go nur am echten Halt.** Text\n")
+    kp = os.path.join(DOCS, "regel_x.md")
+    ck("O6: Namen = Überschriften + fette Regel-Anfänge (ohne Schluss-Punkt)",
+       k_namen == {"Titel", "Halte-Liste", "Go nur am echten Halt"})
+    ck("O6: Zeilen-Anker wird gemeldet, mit Reparaturzeile (Positiv)",
+       any(b["check"] == "O6" and b["zeile"] == 1 and "Reparatur" in b["detail"]
+           for b in check_kernanker(kp, f"siehe `{kern}:83` dort", k_namen)))
+    ck("O6: Anker mit Commit-Pin ist ausgenommen (Negativ)",
+       check_kernanker(kp, f"alt (`{kern}:83 @ b57825692b`)", k_namen) == [])
+    ck("O6: unbekannter Abschnitt wird gemeldet (Positiv)",
+       any("Gibt es nicht" in b["detail"]
+           for b in check_kernanker(kp, f"siehe `{kern}` §„Gibt es nicht“.", k_namen)))
+    ck("O6: gültiger Abschnitt (Überschrift, fetter Anfang, auch mit Punkt) bleibt still (Negativ)",
+       check_kernanker(kp, f"{kern} §„Halte-Liste“ und `{kern}` §„Go nur am echten Halt.“",
+                       k_namen) == [])
+    ck("O6: Vorlage mit spitzen Klammern wird nicht geprüft",
+       check_kernanker(kp, f"`{kern}` §„<Name>“", k_namen) == [])
+
     print(f"[selftest] {'🟢 alle gruen' if not fails else '🔴 FEHLER: ' + ', '.join(fails)}")
     return 0 if not fails else 1
 
@@ -2089,6 +2236,12 @@ def main(argv=None):
                              "titel.txt == Backup == Plugin (portabel), Live-Hook-Vergleich "
                              "(oder Skip), opencode-Version gegen PIN. exit 2 nur bei "
                              "portabler/Live-Hook-Drift; Canary/Skip = exit 0.")
+    parser.add_argument("--kernanker", action="store_true",
+                        help="Kern-Anker (O6): kein Zeilen-Anker auf AGENTS.md in lebenden "
+                             "Dateien (regeln, docs/referenz, docs/tech, agents, scripts, "
+                             ".opencode/agent, .claude), und jeder Verweis mit Paragraphzeichen "
+                             "nennt einen Abschnitt, den AGENTS.md hat. Befund mit Reparaturzeile; "
+                             "exit 2 bei Funden, 1 bei Werkzeug-Fehler.")
     parser.add_argument("--no-opencode", action="store_true",
                         help="Mit --disziplin-drift: den opencode-Canary auslassen "
                              "(reiner Text-Drift-Check, kein Subprozess).")
@@ -2137,6 +2290,22 @@ def main(argv=None):
 
     if args.selftest:
         return _selftest()
+
+    if args.kernanker:
+        try:
+            anzahl, befunde = run_kernanker()
+        except RuntimeError as e:
+            print(f"[kernanker] 🔴 Prüfer-Fehler: {e}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(befunde, ensure_ascii=False, indent=2))
+        else:
+            print(f"Kern-Anker (O6) — {anzahl} Datei(en) geprüft, {len(befunde)} Befund(e)")
+            for f in befunde:
+                print(f"  {f['datei']}:{f['zeile']}  {f['detail']}")
+            if not befunde:
+                print("  🟢 keine Zeilen-Anker, keine unbekannten Abschnitte.")
+        return 2 if befunde else 0
 
     if args.disziplin_drift:
         res = check_disziplin_drift(run_opencode=not args.no_opencode)

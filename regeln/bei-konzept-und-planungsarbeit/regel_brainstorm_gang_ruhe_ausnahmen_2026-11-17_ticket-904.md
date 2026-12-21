@@ -1,6 +1,6 @@
 ---
 name: Brainstorm-Gang — Ruhe, Ausnahmen, Parkzettel, Wechsel
-description: "[P1] Sagt Hans „Brainstorm“ oder bestätigt er den Vorschlag des Routers, ruht die fachliche Prüfung seiner Idee bis zum Wechsel „Planung“; Halt-tragende Messungen laufen weiter, es wird nichts gebaut."
+description: "[P1] Sagt Hans „Brainstorm“ oder bestätigt er den Router-Vorschlag, ruht die fachliche Prüfung seiner Idee bis „Planung“; Halt-Messungen laufen, kein Bau."
 metadata:
   type: regel
 lagen:
@@ -14,6 +14,8 @@ maschinell geprüft: ""
 Sagt Hans „Brainstorm“ oder bestätigt er den Vorschlag des Routers, gilt bis zum Wechsel: die Idee selbst bewerten, eine Richtung wagen, Varianten durchspielen; Regeln und frühere Entscheide gelten als änderbar („früher entschieden: … — wäre änderbar“, kein Einwand). Die Antwort beginnt mit „Brainstorm an.“. Der Router schlägt den Gang nur vor, wenn Hans erkennbar laut denkt (eine Idee ohne Arbeitsauftrag): in einem Satz, und er schaltet erst nach Hans' Bestätigung um. Ohne das Wort und ohne Laut-Denken gilt der normale Prüfmodus.
 
 **Was ruht:** nur die fachliche Prüfung der Idee — der Prüfstand gegen Code und Empirie (`AGENTS.md`, „Hans' Wort ist Hypothese"), IST-Grounding, Kontra, Treue, Plan-Gegencheck, der Fremdlösungs-Nachweis, die Merk-Regel „Empfehlung erst nach Grounding" und die strenge Kürze der Antwort-Disziplin (Floskel-Verbot und Laien-Sprache bleiben). Fremdes darf als Anregung genannt und gesucht werden; der Nachweis folgt in der Planung.
+
+**Ausnahme (Gewicht von Hans' Wort, Z2):** Äußert Hans im Brainstorm selbst Zweifel, kommt zuerst die Gegenposition mit Beleg; die ungefragte Prüfung seiner Idee ruht weiter.
 
 **Was weiterläuft:** jede Messung oder Prüfung, die einen Halt der Halte-Liste trägt — Kontext-Füllstand, Zugangsdaten, Nicht-Rückholbares, „Halt", Mehrdeutigkeit in Hans' Absicht. Es bleibt außerdem: nichts bauen, ändern oder veröffentlichen; keine Secrets, keine Kosten-Läufe, keine Nachricht nach außen, keine eigenen Sessions. Aus dem Gang folgt nie direkt ein Bau (Prüfstand, Kontra, Treue und Plan-Gegencheck ruhen im Gang, ein Bau daraus wäre ungeprüft): Auf „bau das gleich“ schlägt der Router den Wechsel „Planung“ vor.
 

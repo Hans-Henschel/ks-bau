@@ -260,7 +260,9 @@ def lauf(heute, schreiben=False, nur=None, ausgabe=print):
         for _t, p in plaene:                        # dann schreiben, erster Fehler bricht ab
             try:
                 if p["kommentar"] is not None:
-                    _gh_schreiben(["issue", "comment", str(p["nummer"])], p["kommentar"])
+                    import absender_vormerkung
+                    _gh_schreiben(["issue", "comment", str(p["nummer"])],
+                                  absender_vormerkung.mit_sitzungsmarke(p["kommentar"]))
                 if p["body"] is not None:
                     _gh_schreiben(["issue", "edit", str(p["nummer"])], p["body"])
             except RuntimeError as exc:

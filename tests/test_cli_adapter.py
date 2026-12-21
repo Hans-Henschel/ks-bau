@@ -33,6 +33,21 @@ from start_hilfe import verborgen_kwargs  # noqa: E402
 from _ort_hilfe import PROBE_ORT  # noqa: E402
 
 
+def _oc_v2_base():
+    return {"plugins": [str((_REPO / '.opencode/plugins' / name).resolve()) for name in (
+                'ks_gate_hook', 'ks_disziplin_reminder', 'ks_kontext_melder',
+                'ks_wieder', 'ks_session_title', 'ks_bericht')],
+            "small_model": model_registry.OPENCODE_TITEL_MODELL}
+
+
+@pytest.fixture(autouse=True)
+def _gate_loader_boundary(monkeypatch):
+    # These tests replace Popen/run at the CLI boundary. Loading Node here would
+    # hit those unrelated fakes. Real loader/registration failures are covered
+    # by test_oc_gate_v2.py and live_oc_gate_v2.py, not stubbed there.
+    monkeypatch.setattr(ca, "_opencode_v2_gate", lambda: (_REPO / ".opencode/plugins/ks_gate_hook").resolve())
+
+
 def test_3297_pruefer_pi_rollenprofil_und_kommandozeile():
     try:
         _, tools = ca._pi_rollenprofil("ks-pruefer", str(_REPO))
@@ -135,12 +150,13 @@ def test_e4b_mehrstand_rechte_und_leseprotokoll_nur_explizite_unterordner(tmp_pa
     papier = job / "auftrag.txt"
     papier.write_text("Material", encoding="utf-8")
     ca.stand_lesemenge_pruefen(staende, job)
-    rechte = ca.papier_rechte_opencode([papier], stand_ordner=staende)
+    # V2 permissions are relative to the run workspace, not pytest's repo cwd.
+    rechte = ca.papier_rechte_opencode([papier], stand_ordner=staende, workspace_root=job)
     assert rechte["*"] == "deny"
     assert rechte["read"]["*"] == "deny"
     assert len(rechte["read"]) == 4  # deny, Papier, zwei explizite stand/**.
     for p in staende:
-        assert rechte["read"][str(p.relative_to(p.anchor)) + os.sep + "**"] == "allow"
+        assert rechte["read"][Path(os.path.relpath(p, job)).as_posix() + "/**"] == "allow"
     protokoll = ca.PapierLeseProtokoll("opencode", [papier], job, stand_ordner=staende)
     for i, p in enumerate([staende[0] / "a.py", staende[1] / "b.py", job / "faelle" / "fremd" / "stand" / "c.py",
                            job / "faelle" / "0" / "nachbar.md", job / "opencode.json", job / "faelle"]):
@@ -550,8 +566,8 @@ def test_happy_path_clean_json():
         # W-NEUTRAL-M6-2 (sichtbar migriert): der rollenlose Lauf traegt jetzt
         # das Maschinen-Schild --agent ks-maschine (Default im argv-Bauer);
         # vorher stand hier das schild-lose argv der alten Welt.
-        assert captured["argv"] == ["fake-opencode", "run", "-m", "opencode-go/glm-5.3-flash",
-                                     "--print-logs", "--log-level", "DEBUG",
+        assert captured["argv"] == ["fake-opencode", "run", "--standalone", "-m", "opencode-go/glm-5.3-flash",
+                                     "--print-logs", "--log-level", "debug",
                                      "--format", "json",
                                      "--agent", ca.OC_MASCHINEN_ROLLE]
         assert "--pure" not in captured["argv"], "Sicherheitszusage: --pure deaktiviert alle Plugins und waere ein Bruch der Gate-Kette"
@@ -561,6 +577,36 @@ def test_happy_path_clean_json():
     finally:
         ca._spawn, ca._resolve_bin = orig_spawn, orig_bin
         os.unlink(p)
+
+
+def test_e9_quellenwahl_fremde_cli_laut_abgelehnt():
+    """#3236 E9.1: bisher prueft der Werkzeug-Riegel keine Quellenwahl."""
+    from argparse import Namespace
+    fehler = ca._werkzeug_satz_pruefen(
+        Namespace(cli="opencode", claude_setting_sources="user"))
+    assert fehler is not None
+    assert "--claude-setting-sources" in fehler
+
+
+def test_e9_quellenwahl_argv_und_validierung():
+    """#3236 E9.1: Quellenwahl ist optional, aber nie still verworfen."""
+    grund = ca._claude_argv("fake-claude", "sonnet")
+    assert ca._claude_argv("fake-claude", "sonnet", setting_sources=None) == grund
+    assert ca._claude_argv("fake-claude", "sonnet", setting_sources="user") == (
+        grund + ["--setting-sources", "user"])
+    for wert in ("", "user,", "projekt", "user, local"):
+        with pytest.raises(ValueError, match="setting-sources"):
+            ca._claude_argv("fake-claude", "sonnet", setting_sources=wert)
+
+
+def test_e9_quellenwahl_profil_erhaelt_mcp_pfad():
+    """#3236 E9.1: argv[-1] wuerde die Quellenwahl statt MCP ersetzen."""
+    profil = next(iter(ca.PROFILE))
+    argv = ca._claude_argv("fake-claude", "sonnet", profil=profil,
+                           setting_sources="user,local")
+    assert argv[argv.index("--setting-sources") + 1] == "user,local"
+    assert argv[argv.index("--mcp-config") + 1] == str(
+        (ca._REPO_ROOT / ca.PROFILE[profil]["claude"]["mcp_config"]).resolve())
 
 
 def test_claude_argv_shape():
@@ -610,9 +656,41 @@ def _treue_faehigkeit_cache_leeren():
     ca._treue_start_faehig.cache_clear()
 
 
+def test_e4_v244_read_proof_tracks_native_paths_and_ids(tmp_path):
+    """Nearest e4b_mehrstand test uses V1 filePath/callID, not V2 path/id.
+
+    Shape: MESSUNG_E3_roh/round3-full-boundary.log, native completed read.
+    Only paths and IDs here are test-owned; no model self-report counts.
+    """
+    paper = tmp_path / 'auftrag.txt'
+    stand = tmp_path / 'stand'
+    stand.mkdir()
+    source = stand / 'source.md'
+    outside = tmp_path / 'outside.md'
+    proof = ca.PapierLeseProtokoll('opencode', [paper], tmp_path, stand_ordner=[stand])
+
+    def emit(path, status, call):
+        proof.zeile(json.dumps({'type': 'tool_use', 'sessionID': 'test-session',
+            'part': {'type': 'tool', 'tool': 'read', 'id': call,
+                     'state': {'status': status, 'input': {'path': str(path)}}}}))
+
+    emit(paper, 'completed', 'paper-read')
+    emit(source, 'completed', 'stand-read')
+    emit(outside, 'error', 'denied-read')
+    result = proof.nachweis()
+    assert set(result['erfolgreiche_pfade']) == {str(paper.resolve()), str(source.resolve())}
+    assert result['status'] == 'belegt'
+    assert result['fremd_gelesen'] == []
+    assert result['fremd_versucht'] == [str(outside.resolve())]
+    emit(outside, 'completed', 'foreign-read')
+    assert proof.nachweis()['fremd_gelesen'] == [str(outside.resolve())]
+    emit(source, 'error', 'stand-read')
+    assert str(source.resolve()) not in proof.nachweis()['erfolgreiche_pfade']
+
+
 @pytest.mark.parametrize("version,warnung", [("1.19.0", True), ("1.19.6", False),
     ("1.19.7", True), ("1.19.9", True), ("1.19.99", True), ("1.20.0", True),
-    ("2.0.0", True)])
+    ("2.0.0", True), ("2.4.4", False), ("opencode v2.4.4", False)])
 def test_3120_treue_faehig_version_und_prozess_cache(monkeypatch, version, warnung):
     aufrufe = []
     monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fixture-opencode")
@@ -625,8 +703,8 @@ def test_3120_treue_faehig_version_und_prozess_cache(monkeypatch, version, warnu
     for _ in range(2):
         ok, grund = ca.treue_faehig("opencode")
         assert ok is True
-        # 1.19.6 steht in der belegten Liste (E6): keine Warnung. Jede andere
-        # Version ab 1.19.0 startet, aber warnt laut.
+        # E4: actual V2 --version says 'opencode v2.4.4' (go.log).
+        # Both proven versions start without warning; other versions warn.
         assert ("Lese-Grenze unbelegt" in grund) is warnung
         assert ca.treue_faehig("opencode", "papiere_und_stand")[0] is True
     assert aufrufe == [["fixture-opencode", "--version"]]
@@ -772,23 +850,22 @@ def test_opencode_argv_shape():
     der alte Weg unverändert (genannter Name statt Default).
     """
     argv = ca._opencode_argv("fake-opencode", "glm")
-    assert argv == ["fake-opencode", "run", "-m", "glm",
-                    "--print-logs", "--log-level", "DEBUG", "--format", "json",
+    assert argv == ["fake-opencode", "run", "--standalone", "-m", "glm",
+                    "--print-logs", "--log-level", "debug", "--format", "json",
                     "--agent", ca.OC_MASCHINEN_ROLLE]
     assert argv[argv.index("--agent") + 1] == "ks-maschine"
     assert "--pure" not in argv, "Sicherheitszusage: --pure ist entfernt, sonst waeren die KS-Gates auf dem Adapter ausgesetzt."
     # SYS-HERKUNFT-01 E2: --format json ist gesetzt (strukturierte Anbindung).
     assert argv[argv.index("--format") + 1] == "json"
     argv_eff = ca._opencode_argv("fake-opencode", "glm", effort="high")
-    assert argv_eff == ["fake-opencode", "run", "-m", "glm", "--print-logs",
-                        "--log-level", "DEBUG", "--format", "json",
-                        "--agent", ca.OC_MASCHINEN_ROLLE,
-                        "--variant", "high"]
+    assert argv_eff == ["fake-opencode", "run", "--standalone", "-m", "glm#high", "--print-logs",
+                        "--log-level", "debug", "--format", "json",
+                        "--agent", ca.OC_MASCHINEN_ROLLE]
     assert "--pure" not in argv_eff, "Sicherheitszusage: Variante-Pfad muss ebenfalls ohne --pure auskommen."
     # Mit genannter Rolle unverändert alt: der NAME steht im Schild, kein Default.
     argv_rolle = ca._opencode_argv("fake-opencode", "glm", rolle="ks-pruefer")
-    assert argv_rolle == ["fake-opencode", "run", "-m", "glm", "--print-logs",
-                          "--log-level", "DEBUG", "--format", "json",
+    assert argv_rolle == ["fake-opencode", "run", "--standalone", "-m", "glm", "--print-logs",
+                          "--log-level", "debug", "--format", "json",
                           "--agent", "ks-pruefer"]
 
 
@@ -1976,6 +2053,7 @@ def _spawn_opencode(stdout_text, stderr_text=""):
     proc = _FakeProcEndlich(
         stdout=_utf8_chunks(stdout_text),
         stderr=[stderr_text.encode("utf-8")] if stderr_text else [])
+    proc.returncode = 0  # poll() observes stdout EOF, not a real child's exit.
     puls = adapter_puls.Puls()
     orig_popen = ca.subprocess.Popen
     ca.subprocess.Popen = lambda *a, **k: proc
@@ -1985,6 +2063,98 @@ def _spawn_opencode(stdout_text, stderr_text=""):
     finally:
         ca.subprocess.Popen = orig_popen
     return out, err, rc, puls
+
+
+def test_wfix12_retry_dann_text_wird_gelesen():
+    # Nearest: test_e2_antwort_begonnen_nur_bei_erstem_text never sends retry;
+    # drive the answer reader too, so retry cannot poison a later model answer.
+    # Measured top-level shape: ticket-4649 log lines 363/1116 (#4822).
+    # The truncated provider error is completed synthetically, not a recording.
+    retry = json.dumps({
+        'type': 'retry', 'timestamp': 1797469745539,
+        'sessionID': 'test-session', 'messageID': 'test-message',
+        'attempt': 2, 'nextRetryAt': 1797469747518,
+        'error': {'type': 'provider.transient', 'message': 'Please retry'}})
+    raw = retry + '\n' + json.dumps({
+        'type': 'text', 'sessionID': 'test-session',
+        'part': {'text': 'Recovered answer'}}) + '\n'
+    out, _err, rc, puls = _spawn_opencode(raw)
+    assert out == 'Recovered answer'
+    assert rc == 0
+    assert puls.antwort_begonnen
+    assert not getattr(puls, 'lauf_unauswertbar', False)
+    assert not getattr(puls, 'unauswertbar_beleg', None)
+    assert puls.pruefe() is None
+
+
+@pytest.mark.parametrize("error_type,status,message", [
+    ("provider.quota", 429, "You have insufficient credits to make this request."),
+    ("provider.rate_limit", 429, "Too many requests"),
+    ("provider.quota", None, "Account unavailable"),
+    ("provider.rate_limit", None, "Request refused"),
+    ("provider.http", 429, "Request refused"),
+])
+def test_v244_provider_limit_reaches_envelope_and_account_marker(
+        monkeypatch, tmp_path, error_type, status, message):
+    """Real JSONL -> spawn -> envelope -> replacement/account classification.
+
+    Nearest: test_d2_getypter_provider_fehler_setzt_text_und_art covers only
+    V1 error.data, not V2 error.type/status/message or the account marker.
+    """
+    import gegencheck
+    raw = _fixture_text("cli_struct_v244_opencode_provider_quota.jsonl", "utf-8")
+    obj = json.loads(raw)
+    obj["error"].update(type=error_type, status=status, message=message)
+    # Deliberately omit the nested HTTP response: it is not the event schema.
+    obj["error"].pop("response", None)
+    line = json.dumps(obj) + "\n"
+    real_spawn = ca._spawn
+
+    def spawn(argv, prompt_text, timeout, puls=None, **kw):
+        proc = _FakeProcEndlich(stdout=_utf8_chunks(line), stderr=[])
+        with monkeypatch.context() as m:
+            m.setattr(ca.subprocess, "Popen", lambda *a, **k: proc)
+            return real_spawn(argv, prompt_text, timeout=timeout, puls=puls,
+                              cli="opencode")
+
+    monkeypatch.setattr(ca, "_spawn", spawn)
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-opencode")
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("Harmloser Prompt", encoding="utf-8")
+    code, out = _run_capture(_args(str(prompt)))
+    env = json.loads(out)
+    meta = env["meta"]
+    assert code == ca.EX_RUN_ERROR
+    assert env["raw_output"] == ""
+    assert meta["abbruch_grund"] == "kontingent_erschoepft", meta
+    assert meta["strukturierter_fehler_art"] == "provider"
+    assert message in meta["strukturierter_fehler_text"]
+    assert gegencheck._ist_ersetzbar(meta)[:2] == (True, "konto")
+    assert gegencheck.ist_anbieter_absage(meta)[0] is True
+
+
+@pytest.mark.parametrize("error", [
+    {"type": "provider.http", "status": 500, "message": "Server error"},
+    {"type": "local.error", "status": 429, "message": "insufficient credits"},
+    {"data": {"message": "provider.quota 429 insufficient credits"}},
+])
+def test_v244_non_limit_or_local_error_does_not_set_account_stop(error):
+    line = json.dumps({"type": "error", "error": error}) + "\n"
+    _out, _err, _rc, puls = _spawn_opencode(line)
+    assert puls.pruefe() is None
+
+
+def test_v244_quota_fixture_is_provider_not_model_or_tool_text():
+    raw = _fixture_text("cli_struct_v244_opencode_provider_quota.jsonl", "utf-8")
+    ev = ca._opencode_ereignis_aus_zeile(raw)
+    assert ev.kind == adapter_puls.KIND_PROVIDER_ERROR
+    _out, _err, _rc, puls = _spawn_opencode(raw)
+    assert puls.pruefe().grund_code == "kontingent_erschoepft"
+    obj = json.loads(raw)
+    for typ, part in (("text", {"text": raw}), ("tool_use", {"output": raw})):
+        _out, _err, _rc, puls = _spawn_opencode(json.dumps(
+            {"type": typ, "part": part, "error": obj["error"]}) + "\n")
+        assert puls.pruefe() is None
 
 
 def _text_aus_fixture(text):
@@ -2647,7 +2817,7 @@ def _spawn_agy(stdout_text, kill_mock=False, lebendig=False):
     return out, err, rc, puls, killed
 
 
-def _lauf_echt_agy_jsonl(jsonl_text):
+def _lauf_echt_agy_jsonl(jsonl_text, stderr_text=""):
     """Echten cli_adapter-Subprozess mit `--cli agy` fahren, dessen Fake-CLI
     (KS_FAKE_CLI-Naht) das gegebene stream-json byte-getreu auf stdout schreibt.
     Kein Popen-Mock -> echtes git/wurzeln/Envelope, echter agy-Parser-Pfad."""
@@ -2656,7 +2826,8 @@ def _lauf_echt_agy_jsonl(jsonl_text):
                                        encoding="utf-8")
     fake.write("import sys\n"
                "sys.stdout.reconfigure(encoding='utf-8')\n"
-               "sys.stdout.write(%r)\n" % jsonl_text)
+               "sys.stdout.write(%r)\n"
+               "sys.stderr.write(%r)\n" % (jsonl_text, stderr_text))
     fake.close()
     p = _write("Hauptstadt?\n")
     env = dict(os.environ)
@@ -2668,7 +2839,7 @@ def _lauf_echt_agy_jsonl(jsonl_text):
              "--cli", "agy", "--model", "agy/gemini-3.6-flash-low",
              "--prompt-file", p],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            env=env, timeout=60)
+            env=env, timeout=60, stdin=_sp.DEVNULL, **verborgen_kwargs())
     finally:
         os.unlink(fake.name)
         os.unlink(p)
@@ -2723,6 +2894,83 @@ def test_e3_agy_error_result_ist_local_error():
     assert ev.ist_modellantwort() is False
     assert ev.status == "ERROR"
     assert "invalid model" in ev.text
+
+
+# Woertlich aus #3812/_runtime/praxis_lauf/20261210T153327.631242Z/
+# ausgabe.log:159, nur die Warnung mit Home-Pfad weggelassen.
+# Dort ist KEIN stdout-result belegt: diese Fixture erfindet keines.
+_AGY_KONTINGENT_STDERR = (
+    'error: Individual quota reached. Please upgrade your subscription to increase '
+    'your limits. Resets in 101h49m10s.\n'
+    'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota '
+    'reached. Please upgrade your subscription to increase your limits. Resets in '
+    '101h49m10s.","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":'
+    '"http","retryable":true,"error_id":"63c2f71a-681b-4c8e-b6da-2c01a1f5c613-1"}\n'
+)
+
+
+def _agy_wechsel_befund(cp):
+    env = json.loads(cp.stdout.strip().splitlines()[-1])
+    assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-600:])
+    assert env["meta"]["run_status"] == "run_error"
+    assert env["meta"]["abbruch_grund"] == "agy_result_error"
+    assert env["raw_output"] == ""
+    return {**env["meta"], "cli": env["cli"], "adapter_exit": cp.returncode}
+
+
+def test_4034_agy_kontingent_stderr_log_end_to_end():
+    """Echter stderr-Weg statt unbelegter result-Huelle muss Wechsel liefern."""
+    import gegencheck
+
+    finding = _agy_wechsel_befund(_lauf_echt_agy_jsonl("", _AGY_KONTINGENT_STDERR))
+    assert finding["strukturierter_fehler_art"] == "provider"
+    assert finding["strukturierter_fehler_text"] == json.loads(
+        _AGY_KONTINGENT_STDERR.split("AGY_ERROR: ")[1])["short_error"]
+    assert gegencheck.ist_wechsel_fall(finding)[0] is True
+
+
+@pytest.mark.parametrize("beleg", [
+    {"status": "RESOURCE_EXHAUSTED"},
+    {"status": "ERROR", "error_code": 429},
+])
+@pytest.mark.parametrize("zeilenende", ["\n", ""])
+def test_4034_agy_stderr_status_ohne_limit_wort_wechselt(beleg, zeilenende):
+    """Status/Code bleiben ohne Limit-Wort und LF erhalten, trotz stdout-ERROR.
+
+    V1: Echter Prozess prueft die Parallelstroeme und die Envelope gemeinsam;
+    ein direkter Parser-Aufruf faengt verlorene stderr-Verbuchung nicht.
+    """
+    import gegencheck
+
+    stderr = "AGY_ERROR: " + json.dumps({**beleg, "short_error": "Request failed"})
+    finding = _agy_wechsel_befund(_lauf_echt_agy_jsonl(
+        _fixture_text(_AGY_ERROR_FIX, "utf-8"), stderr + zeilenende))
+    assert finding["strukturierter_fehler_art"] == "provider"
+    assert "Request failed" in finding["strukturierter_fehler_text"]
+    assert ("RESOURCE_EXHAUSTED" in finding["strukturierter_fehler_text"]
+            or "429" in finding["strukturierter_fehler_text"])
+    assert gegencheck.ist_wechsel_fall(finding)[0] is True
+
+
+@pytest.mark.parametrize("stderr", [
+    'error: quota file missing\nAGY_ERROR: {"status":"ERROR",'
+    '"short_error":"quota file missing"}\n',
+    'AGY_ERROR: {broken RESOURCE_EXHAUSTED\n',
+    'AGY_ERROR: ["RESOURCE_EXHAUSTED"]\n',
+    'error: RESOURCE_EXHAUSTED\n',
+])
+def test_4034_agy_nicht_success_ohne_kontingent_bleibt_local(stderr):
+    """Ohne gueltiges AGY_ERROR-Objekt mit Signal kein Anbieter-Wechsel.
+
+    V1: Echter Prozess sichert ab, dass Freitext/kaputtes JSON im stderr-Zweig
+    nicht den lokalen stdout-Fehler der echten ERROR-Fixture ueberstimmt.
+    """
+    import gegencheck
+
+    finding = _agy_wechsel_befund(_lauf_echt_agy_jsonl(
+        _fixture_text(_AGY_ERROR_FIX, "utf-8"), stderr))
+    assert finding["strukturierter_fehler_art"] == "local"
+    assert gegencheck.ist_wechsel_fall(finding)[0] is False
 
 
 def test_e3_agy_unbekannt_und_kaputt_ist_unknown():
@@ -2880,7 +3128,8 @@ class _MarkeProc:
     def __init__(self, *a, **k):
         self.captured_env = k.get("env")
         self.stdin = _MarkeStdin()
-        self.stdout = _MarkeStrom()
+        # #5111: Der Markentest braucht eine Antwort, keinen Leerlauf (Exit 1).
+        self.stdout = io.BytesIO(b'{"type":"text","part":{"text":"OK"}}\n')
         self.stderr = _MarkeStrom()
 
     def poll(self):
@@ -2914,6 +3163,9 @@ def test_oc_sub_marke_am_opencode_kind_ohne_mitschrift(monkeypatch):
     # Der Wurzel-Aufloeser nutzt intern subprocess.run(git); nur das Kind-CLI
     # soll von der Popen-Attrappe erfasst werden.
     monkeypatch.setattr(ca.wurzeln, "_git_toplevel", lambda cwd: cwd)
+    # #3236: Auch numerische Ticket-Ordner duerfen hier kein echtes Git ueber
+    # die Kind-CLI-Attrappe starten; die Papier-Erkennung ist nicht Testziel.
+    monkeypatch.setattr(ca.wurzeln, "_ticket_git", lambda *args: None)
     # W-ABBAU-3 E5: cmd_run schreibt keinen Sperrlisten-Abzug mehr, die
     # fruehere Attrappe darauf entfaellt.
 
@@ -2923,7 +3175,9 @@ def test_oc_sub_marke_am_opencode_kind_ohne_mitschrift(monkeypatch):
     ca._KIND_TELEMETRIE.clear()
     p = _write("Harmloser Prompt.\n")
     try:
-        code, _ = _run_capture(_args(p, cli="opencode"))
+        # #3236: Keine automatische Set-Erkennung mit weiteren Git-Aufrufen;
+        # dieser Test prueft ausschliesslich Mitschrift und Kind-Umgebung.
+        code, _ = _run_capture(_args(p, cli="opencode", set_id="3392"))
         assert code == ca.EX_OK, code
         assert ca._KIND_TELEMETRIE == {}, "Mitschrift AUS muss den Slot leer lassen"
         env = captured["env"]
@@ -3107,6 +3361,44 @@ def _werkzeug_lauf(cli, monkeypatch, tmp_path, **extra):
     return code, gesehen.get("argv"), err.getvalue()
 
 
+def test_e9_quellenwahl_run_transport(monkeypatch, tmp_path):
+    """#3236 E9.1: der echte Run-Weg muss die Option bis zum Spawn tragen."""
+    _, argv, _ = _werkzeug_lauf(
+        "claude", monkeypatch, tmp_path, model="sonnet", claude_setting_sources="user")
+    assert argv is not None
+    assert argv[argv.index("--setting-sources") + 1] == "user"
+    code, argv, err = _werkzeug_lauf(
+        "opencode", monkeypatch, tmp_path, claude_setting_sources="user")
+    assert code == ca.EX_USAGE and argv is None
+    assert "--claude-setting-sources" in err
+
+
+def test_e9_review_stdin_bleibt_slash_und_stream_im_envelope(monkeypatch, tmp_path):
+    """#3236 E9.3: ein Helfer-Startsatz wuerde den gemessenen Slash-Weg zerstoeren."""
+    monkeypatch.delenv("KS_SPUREN_AN", raising=False)
+    monkeypatch.chdir(tmp_path)
+    prompt = "/code-review medium --max-findings all " + "a" * 40 + ".." + "b" * 40 + "\n"
+    pfad = tmp_path / "prompt.txt"
+    pfad.write_text(prompt, encoding="utf-8")
+    stream = ['{"type":"assistant","parent_tool_use_id":"forked-command-code-review"}']
+    gesehen = []
+
+    def spawn(argv, stdin, timeout, **kw):
+        gesehen.append((argv, stdin))
+        kw["puls"].code_review_stream.extend(stream)
+        return "aeussere Antwort", "", 0
+
+    monkeypatch.setattr(ca, "_spawn", spawn)
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
+    code, stdout = _run_capture(_args(
+        str(pfad), cli="claude", model="claude-opus-5-5", lauf_rolle="pruefer-audit",
+        claude_code_review=True, claude_setting_sources="user"))
+    assert code == 0
+    assert gesehen[0][1] == prompt
+    assert "--forward-subagent-text" in gesehen[0][0]
+    assert json.loads(stdout)["meta"]["code_review_stream"] == stream
+
+
 def test_cmd_run_reicht_werkzeug_satz_an_claude_durch(monkeypatch, tmp_path):
     code, argv, _ = _werkzeug_lauf(
         "claude", monkeypatch, tmp_path, model="sonnet",
@@ -3278,6 +3570,70 @@ def test_claude_tool_progress_ist_aktivitaet_kein_unbekannt():
         adapter_puls.KIND_UNKNOWN
 
 
+_COMMAND_LIFECYCLE = {
+    "type": "command_lifecycle",
+    "command_uuid": "755ce2c3-5b78-4a2f-b2a2-fb243908036d",
+    "state": "started", "wakeup_source": "loop_wakeup",
+    "scheduled_for": 1796697480000,
+    "uuid": "09211e67-0000-4000-8000-000000000000",
+}
+
+
+@pytest.mark.parametrize("state,erwartet", [
+    ("started", "started"), ("", "command_lifecycle"),
+    (None, "command_lifecycle"), (42, "command_lifecycle"),
+])
+def test_claude_command_lifecycle_ist_aktivitaet_kein_unbekannt(state, erwartet):
+    """Befund 166-t3866/171-t3865: Status darf den Lauf nicht vergiften."""
+    obj = dict(_COMMAND_LIFECYCLE, state=state, session_id="s1")
+    ev = ca._claude_ereignis_aus_zeile(json.dumps(obj), adapter_puls.STREAM_STDERR)
+    assert ev.kind == adapter_puls.KIND_ACTIVITY
+    assert ev.source == adapter_puls.SOURCE_CLI
+    assert ev.status == erwartet
+    assert ev.session_id == "s1"
+    assert ev.stream == adapter_puls.STREAM_STDERR
+    assert ev.ist_modellantwort() is False
+
+
+def _fix1_claude_lauf(monkeypatch, tmp_path, ereignis, bericht):
+    """Echter cmd_run/Stream-Leser; nur die Fremd-CLI ist eine Attrappe."""
+    strom = "\n".join(json.dumps(obj) for obj in [
+        ereignis,
+        {"type": "assistant", "message": {"content": [
+            {"type": "text", "text": bericht}]}},
+        {"type": "result", "subtype": "success", "is_error": False},
+    ]) + "\n"
+    proc = _FakeProcEndlich(stdout=_utf8_chunks(strom))
+    proc.returncode = 0
+    monkeypatch.setattr(ca.lastsicht, "starte", lambda *a, **kw: proc)
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fixture-claude")
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("Harmloser Testauftrag.", encoding="utf-8")
+    code, out = _run_capture(_args(str(prompt), cli="claude", model="sonnet",
+                                 workspace_root=str(tmp_path), control_root=str(_REPO)))
+    return code, json.loads(out)
+
+
+def test_claude_command_lifecycle_dann_bericht_endet_ok(monkeypatch, tmp_path):
+    import build
+    bericht = (build.BUILD_BEGIN + json.dumps({"files": [{"path": "ok.py"}],
+                                              "bericht": "Fertig"}) + build.BUILD_END)
+    code, env = _fix1_claude_lauf(monkeypatch, tmp_path, _COMMAND_LIFECYCLE, bericht)
+    assert code == ca.EX_OK
+    assert env["meta"]["run_status"] == "ok"
+    assert env["meta"]["abbruch_grund"] is None
+    assert env["raw_output"] == bericht
+    files, err = build.extract_files(env["raw_output"])
+    assert err == "" and files == [{"path": "ok.py"}]
+
+
+def test_claude_erfundener_typ_bleibt_unauswertbar(monkeypatch, tmp_path):
+    code, env = _fix1_claude_lauf(monkeypatch, tmp_path, {"type": "erfunden"}, "Fertig")
+    assert code == ca.EX_RUN_ERROR
+    assert env["meta"]["run_status"] == "run_error"
+    assert env["meta"]["abbruch_grund"] == "claude_unbekanntes_ereignis"
+
+
 # --------------------------------------------------------------------------- #
 # W-LADELAST-1 — Dienst-Sperre fuer opencode-Laeufe (BAUPLAN_SYS-LADELAST-01,
 # Tests T1-T6). Heim und Projekt sind Wegwerf-Ordner; die echte globale
@@ -3362,7 +3718,7 @@ def _envelope(stdout_text):
 @pytest.mark.parametrize("sperren", [False, True])
 @pytest.mark.parametrize("mitschrift", [False, True])
 def test_3381_otel_kind_config(monkeypatch, tmp_path, sperren, mitschrift):
-    """Echter cmd_run bis Spawn: OTEL auch ohne Sperre, Eltern bleiben draussen."""
+    """Echter cmd_run bis Spawn: V2-Gate immer, V1-OTEL nicht injiziert; Eltern draussen."""
     code, out, err, gesehen = _ladelast_lauf(
         monkeypatch, tmp_path, mitschrift=mitschrift,
         global_dateien=(("opencode.jsonc", _GLOBAL_JSONC),) if sperren else (),
@@ -3370,11 +3726,9 @@ def test_3381_otel_kind_config(monkeypatch, tmp_path, sperren, mitschrift):
     assert code == ca.EX_OK, (code, err)
     erwartet = {}
     if sperren:
-        erwartet["mcp"] = {name: {"enabled": False}
-                           for name in ("context7", "fal-ai", "notion")}
-    if mitschrift:
-        erwartet["plugin"] = [ca.OPENCODE_OTEL_PLUGIN]
-    erwartet["small_model"] = model_registry.OPENCODE_TITEL_MODELL
+        erwartet["policies"] = [{"action": "mcp.use", "resource": name, "effect": "deny"}
+                                for name in ("context7", "fal-ai", "notion")]
+    erwartet.update(_oc_v2_base())
     wert = gesehen["kind_env"][_SPERR_ENV]
     assert json.loads(wert) == erwartet
     assert wert == json.dumps(erwartet)  # small_model bleibt letzter Schluessel
@@ -3402,18 +3756,23 @@ def test_3381_otel_bleibt_neben_treue_gate(monkeypatch, tmp_path, mitschrift):
         pruef_art="treue", papier_datei=[str(p) for p in papiere])
     assert code == ca.EX_OK, (code, err)
     overlay = json.loads(gesehen["kind_env"][_SPERR_ENV])
-    gates = [p.resolve().as_uri() for p in
-             sorted((ca._REPO_ROOT / ".opencode" / "plugins").glob("*.js"))]
-    assert any(p.endswith("/ks_gate_hook.js") for p in gates)
-    assert overlay["plugin"] == gates + ([ca.OPENCODE_OTEL_PLUGIN] if mitschrift else [])
-    assert overlay["plugin"].count(ca.OPENCODE_OTEL_PLUGIN) == int(mitschrift)
-    assert overlay["mcp"] == {"fal-ai": {"enabled": False}, "notion": {"enabled": False}}
+    assert overlay["plugins"] == _oc_v2_base()["plugins"]
+    assert all(Path(p).is_dir() for p in overlay["plugins"])
+    assert ca.OPENCODE_OTEL_PLUGIN not in overlay["plugins"]
+    assert "plugin" not in overlay
+    assert overlay["policies"] == [
+        {"action": "mcp.use", "resource": n, "effect": "deny"} for n in ("fal-ai", "notion")]
+    assert "mcp" not in overlay
     assert overlay["permission"] == overlay["agent"]["ks-maschine"]["permission"]
 
 
-def test_3381_otel_name_entspricht_projekt_config():
+# OpenCode 2 (#575): test_3381_otel_name_entspricht_projekt_config entfaellt, OTEL-Plugin laeuft unter OpenCode 2 nicht und ist aus opencode.json entfernt (E2).
+def test_3381_otel_v1_ist_explizit_aus_v2_config_entfernt():
+    # #575: installed 1.5.1 needs the V1 SDK. Do not silently re-enable it.
+    # Compatibility/failed plugin check evidence: MEMO_SYS-OPENCODE2-01_Messung-E2-Plugins-2.4.4.md.
     config = json.loads((ca._REPO_ROOT / "opencode.json").read_text(encoding="utf-8"))
-    assert ca.OPENCODE_OTEL_PLUGIN in config["plugin"]
+    assert 'plugin' not in config
+    assert ca.OPENCODE_OTEL_PLUGIN not in config['plugins']
 
 
 def test_3381_otel_kind_plugin_liste_wird_vereinigt(monkeypatch, tmp_path):
@@ -3423,8 +3782,7 @@ def test_3381_otel_kind_plugin_liste_wird_vereinigt(monkeypatch, tmp_path):
     def mit_plugins(*args):
         env, bericht = ableiten(*args)
         overlay = json.loads(env[_SPERR_ENV])
-        overlay["plugin"] = ["test-plugin", ca.OPENCODE_OTEL_PLUGIN,
-                             ca.OPENCODE_OTEL_PLUGIN]
+        overlay["plugins"] = ["test-plugin", "test-plugin"]
         return {_SPERR_ENV: json.dumps(overlay)}, bericht
 
     monkeypatch.setattr(ca, "_opencode_dienst_sperre", mit_plugins)
@@ -3433,21 +3791,23 @@ def test_3381_otel_kind_plugin_liste_wird_vereinigt(monkeypatch, tmp_path):
         global_dateien=(("opencode.jsonc", _GLOBAL_JSONC),))
     assert code == ca.EX_OK, (code, err)
     overlay = json.loads(gesehen["kind_env"][_SPERR_ENV])
-    assert overlay["plugin"] == ["test-plugin", ca.OPENCODE_OTEL_PLUGIN]
-    assert overlay["mcp"] == {"fal-ai": {"enabled": False}, "notion": {"enabled": False}}
+    assert overlay["plugins"] == ["test-plugin", *_oc_v2_base()["plugins"]]
+    assert "plugin" not in overlay
+    assert overlay["policies"] == [
+        {"action": "mcp.use", "resource": n, "effect": "deny"} for n in ("fal-ai", "notion")]
 
 
 def test_ladelast_t1_fremde_dienste_aus_projekt_dienst_bleibt(monkeypatch, tmp_path):
     """T1: global notion/fal-ai/context7 + Projekt context7 -> das Kind bekommt
-    `mcp.notion/fal-ai.enabled:false`, KEIN context7-Eintrag."""
+    native mcp.use-deny-Policies, KEIN context7-Eintrag (V1 enabled-only wird ausgelassen)."""
     code, out, err, gesehen = _ladelast_lauf(
         monkeypatch, tmp_path, global_dateien=(("opencode.jsonc", _GLOBAL_JSONC),))
     assert code == ca.EX_OK, (code, err)
     assert gesehen["gespawnt"]
     wert = json.loads(gesehen["extra_env"][_SPERR_ENV])
-    assert wert == {"mcp": {"fal-ai": {"enabled": False},
-                            "notion": {"enabled": False}},
-                    "small_model": model_registry.OPENCODE_TITEL_MODELL}, wert
+    assert wert == {"policies": [
+        {"action": "mcp.use", "resource": n, "effect": "deny"}
+        for n in ("fal-ai", "notion")], **_oc_v2_base()}, wert
     assert "aus: fal-ai, notion · an: context7" in err, err
     sperre = _envelope(out)["meta"]["dienst_sperre"]
     assert sperre["aus"] == ["fal-ai", "notion"] and sperre["an"] == ["context7"]
@@ -3462,7 +3822,8 @@ def test_ladelast_t2_eltern_wert_wird_nicht_durchgereicht(monkeypatch, tmp_path)
         eltern=eltern)
     assert code == ca.EX_OK, (code, err)
     kind = gesehen["kind_env"][_SPERR_ENV]
-    assert "share" not in kind and json.loads(kind)["mcp"]["notion"] == {"enabled": False}
+    assert "share" not in kind
+    assert {"action": "mcp.use", "resource": "notion", "effect": "deny"} in json.loads(kind)["policies"]
     assert "ignoriert" in err, err
     assert _envelope(out)["meta"]["dienst_sperre"]["eltern_wert"] == "ignoriert"
     for kanal in (out, err):
@@ -3474,8 +3835,8 @@ def test_ladelast_t2_ohne_fremd_kein_sperrwert_im_kind(monkeypatch, tmp_path):
     code, out, err, gesehen = _ladelast_lauf(
         monkeypatch, tmp_path, eltern='{"share":"disabled"}')
     assert code == ca.EX_OK, (code, err)
-    assert json.loads(gesehen["extra_env"][_SPERR_ENV]) == {"small_model": model_registry.OPENCODE_TITEL_MODELL}
-    assert json.loads(gesehen["kind_env"][_SPERR_ENV]) == {"small_model": model_registry.OPENCODE_TITEL_MODELL}
+    assert json.loads(gesehen["extra_env"][_SPERR_ENV]) == _oc_v2_base()
+    assert json.loads(gesehen["kind_env"][_SPERR_ENV]) == _oc_v2_base()
     assert "nichts zu sperren: keine globale Einstellung" in err, err
     assert _envelope(out)["meta"]["dienst_sperre"]["eltern_wert"] == "ignoriert"
 
@@ -3522,7 +3883,7 @@ def test_ladelast_t3d_keine_globale_datei_laeuft_ohne_sperre(monkeypatch, tmp_pa
     code, out, err, gesehen = _ladelast_lauf(monkeypatch, tmp_path)
     assert code == ca.EX_OK, (code, err)
     assert gesehen["gespawnt"]
-    assert json.loads(gesehen["extra_env"][_SPERR_ENV]) == {"small_model": model_registry.OPENCODE_TITEL_MODELL}
+    assert json.loads(gesehen["extra_env"][_SPERR_ENV]) == _oc_v2_base()
     assert "[dienst_sperre] nichts zu sperren: keine globale Einstellung" in err, err
 
 
@@ -3600,7 +3961,7 @@ def test_ladelast_t3_fehlende_projekt_datei_ist_laut_kein_abbruch(monkeypatch, t
         monkeypatch, tmp_path, global_dateien=(("opencode.jsonc", _GLOBAL_JSONC),),
         projekt_dateien=())
     assert code == ca.EX_OK, (code, err)
-    assert sorted(json.loads(gesehen["extra_env"][_SPERR_ENV])["mcp"]) == [
+    assert [p["resource"] for p in json.loads(gesehen["extra_env"][_SPERR_ENV])["policies"]] == [
         "context7", "fal-ai", "notion"]
     assert "HINWEIS: keine Projekt-opencode-Einstellung" in err, err
 
@@ -3632,7 +3993,10 @@ def test_ladelast_t5_jsonc_kommentar_und_schlusskomma(tmp_path):
     env, bericht = ca._opencode_dienst_sperre(unter, heim, False)
     assert bericht["aus"] == ["fal-ai", "klingai", "notion"], bericht
     assert bericht["an"] == ["context7"]
-    assert sorted(json.loads(env[_SPERR_ENV])["mcp"]) == ["fal-ai", "klingai", "notion"]
+    assert json.loads(env[_SPERR_ENV]) == {"policies": [
+        {"action": "mcp.use", "resource": n, "effect": "deny"}
+        for n in ("fal-ai", "klingai", "notion")]}
+    # No MCP command/header/environment values are copied into the child.
 
 
 @pytest.mark.parametrize("cli", ["claude", "agy"])
@@ -3723,8 +4087,8 @@ def test_zr4_projekt_enabled_false_zaehlt_als_aus(monkeypatch, tmp_path):
     sperre = _envelope(out)["meta"]["dienst_sperre"]
     assert sperre["aus"] == ["fal-ai", "klingai", "magnific", "notion"]
     assert sperre["an"] == ["context7"]
-    # fremd = global − Projekt = leer -> nur Titel-Modell injizieren (Projekt sperrt)
-    assert json.loads(gesehen["extra_env"][_SPERR_ENV]) == {"small_model": model_registry.OPENCODE_TITEL_MODELL}
+    # No foreign MCP overlay; mandatory V2 gate and title model remain.
+    assert json.loads(gesehen["extra_env"][_SPERR_ENV]) == _oc_v2_base()
 
 
 def test_zr4_ohne_globale_datei_projekt_schalter_bleiben_sichtbar(monkeypatch, tmp_path):
@@ -3735,8 +4099,8 @@ def test_zr4_ohne_globale_datei_projekt_schalter_bleiben_sichtbar(monkeypatch, t
         projekt_dateien=(("opencode.json", projekt),))
     assert code == ca.EX_OK, (code, err)
     assert gesehen["gespawnt"]
-    assert json.loads(gesehen["extra_env"][_SPERR_ENV]) == {"small_model": model_registry.OPENCODE_TITEL_MODELL}
-    assert json.loads(gesehen["kind_env"][_SPERR_ENV]) == {"small_model": model_registry.OPENCODE_TITEL_MODELL}
+    assert json.loads(gesehen["extra_env"][_SPERR_ENV]) == _oc_v2_base()
+    assert json.loads(gesehen["kind_env"][_SPERR_ENV]) == _oc_v2_base()
     sperre = _envelope(out)["meta"]["dienst_sperre"]
     assert sperre["aus"] == ["fal-ai", "notion"]
     assert sperre["an"] == ["context7"]

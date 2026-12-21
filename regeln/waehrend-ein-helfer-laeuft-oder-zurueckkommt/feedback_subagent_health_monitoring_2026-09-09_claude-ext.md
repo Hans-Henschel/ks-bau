@@ -1,6 +1,6 @@
 ---
 name: subagent-health-monitoring
-description: "Background-Subagents auf Hänge-Signale überwachen — eingefrorener Diff = Hänge-Frühsignal, Stand proaktiv prüfen lassen und weitergeben statt passiv \"läuft\" melden"
+description: "Subagents auf Hänge-Signale überwachen: bei Subs mit Schreibrecht ist ein eingefrorener Diff ein Frühsignal — Stand proaktiv prüfen statt passiv „läuft\" melden."
 lagen:
   - Während ein Helfer läuft oder zurückkommt
 bindung: P2

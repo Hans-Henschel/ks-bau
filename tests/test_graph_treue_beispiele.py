@@ -120,6 +120,7 @@ if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
 import graph_prototype_w_graph2 as gp  # noqa: E402
+from _prozess import schreibe_bau_auftrag  # noqa: E402
 import graph_starter as gs  # noqa: E402
 import kontra  # noqa: E402,F401  (ruft beim ersten Import git; vor dem Patch von subprocess.run laden, sonst zählt der Test diesen Aufruf mit)
 import wurzeln  # noqa: E402
@@ -1100,7 +1101,7 @@ def _starter_basis(tmp_path, **over):
     bau = tmp_path / "baum"
     (bau / "tests").mkdir(parents=True, exist_ok=True)
     task = tmp_path / "auftrag.md"
-    task.write_text("Auftrag", encoding="utf-8")
+    schreibe_bau_auftrag(task)
     prompt = tmp_path / "pruef.md"
     prompt.write_text("Pruefung", encoding="utf-8")
     argv = [

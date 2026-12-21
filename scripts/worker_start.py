@@ -81,6 +81,7 @@ def _repo():
 
 
 from worker_ablage import WorkerFehler
+import ks_paths
 import worker_ablage
 import worker_ideen as ideen
 from start_hilfe import flags_verborgen, verborgen_kwargs
@@ -213,7 +214,8 @@ class Aussen:
     # -- GitHub-Quellen (W10), unabhängig vom lokalen Bericht-Gedächtnis -----
     def gh_lesen(self, *args):
         """Lesenaht für worker_neuerungen; kein Berichtversand an Tickets."""
-        p = _lauf([*_gh_befehl(), *args], self.root)
+        import welle_merge
+        p = _lauf([*_gh_befehl(), *args], self.root, env=welle_merge.gh_umgebung(args))
         if p.returncode != 0:
             raise WorkerFehler("gh %s fehlgeschlagen: %s"
                                % (" ".join(args[:2]), (p.stderr or p.stdout).strip()))
@@ -221,6 +223,9 @@ class Aussen:
 
     def ticket_kommentieren(self, nr, text):
         """Ein Kommentar über stdin (keine Windows-Befehlszeilen-Längengrenze)."""
+        import absender_vormerkung
+        import welle_merge
+        text = absender_vormerkung.mit_sitzungsmarke(text)
         if len(text) > KOMMENTAR_ZEICHEN:
             raise WorkerFehler(f"gh issue comment: Bericht über {KOMMENTAR_ZEICHEN} Zeichen "
                                f"({len(text)}); nichts gekürzt")
@@ -228,6 +233,7 @@ class Aussen:
             p = subprocess.run([*_gh_befehl(), "issue", "comment", str(nr), "--body-file", "-"],
                                capture_output=True, text=True, encoding="utf-8",
                                cwd=str(self.root), input=text, timeout=SCHREIB_ZEIT, check=False,
+                               env=welle_merge.gh_umgebung(["issue", "comment", str(nr)]),
                                **verborgen_kwargs())
         except subprocess.TimeoutExpired as exc:
             raise WorkerFehler(f"gh issue comment ohne Antwort nach {SCHREIB_ZEIT} s") from exc
@@ -254,10 +260,12 @@ class Aussen:
 
     # -- festes Skript -----------------------------------------------------
     def festes_skript(self, skript_pfad, nur_pruefen, stand=None, *, berichte=None, fenster_stunden=None,
-                      gedaechtnis=None):
+                      gedaechtnis=None, ausfuehren=False):
         argv = [sys.executable, str(skript_pfad), "--json"]
         if nur_pruefen:
             argv.append("--nur-pruefen")
+        elif ausfuehren:
+            argv.append("--ausfuehren")
         if fenster_stunden is not None:
             argv += ["--fenster-stunden", str(int(fenster_stunden))]
         if stand is not None:
@@ -376,6 +384,8 @@ def auftrag_parsen(text, routine):
         raise WorkerFehler("Worker-Auftrag: bericht muss faelle|text sein")
     if kopf["bericht"] == "text" and kopf["modell"] != "ja":
         raise WorkerFehler("Text-Bericht braucht modell: ja")
+    if kopf.get("ausfuehren", "nein") not in ("ja", "nein"):
+        raise WorkerFehler("Worker-Auftrag: ausfuehren muss ja|nein sein, nicht %r" % kopf["ausfuehren"])
     # `urteile` fehlt = nein (W1/W7 bleiben unveraendert, der Kopf bekommt kein zusaetzliches Feld).
     if kopf.get("urteile", "nein") not in ("ja", "nein"):
         raise WorkerFehler("Worker-Auftrag: urteile muss ja|nein sein, nicht %r" % kopf["urteile"])
@@ -391,6 +401,11 @@ def auftrag_parsen(text, routine):
         raise WorkerFehler("Worker-Auftrag: ideen: ja braucht urteil_zeile: ja")
     if "meldeziel" in kopf and not re.fullmatch(r"[1-9][0-9]*", kopf["meldeziel"]):
         raise WorkerFehler("Worker-Auftrag: meldeziel muss eine positive Ticket-Nummer sein")
+    if kopf.get("wecken", "nein") not in ("ja", "nein"):
+        raise WorkerFehler("Worker-Auftrag: wecken muss ja|nein sein")
+    if kopf.get("wecken") == "ja" and (not kopf.get("meldeziel")
+            or kopf.get("urteile", "nein") == "ja" or kopf["bericht"] != "faelle"):
+        raise WorkerFehler("Worker-Auftrag: wecken: ja braucht meldeziel, bericht: faelle, urteile: nein")
     kopf["prosa"] = "\n".join(zeilen[ende + 1:]).strip()
     return kopf
 
@@ -522,6 +537,23 @@ def pruefe_ergebnis(daten, urteile=False):
         raise WorkerFehler("festes Skript: staende ist kein Werkzeug-Version-Objekt")
     if "beobachtungen" in daten and not isinstance(daten["beobachtungen"], dict):
         raise WorkerFehler("festes Skript: beobachtungen ist kein Objekt")
+    # #3028 W2: optionale Felder der Routine `schlange`; fehlen sie, aendert sich nichts.
+    if "schliessen" in daten and (not isinstance(daten["schliessen"], list) or any(
+            not isinstance(k, str) or not k for k in daten["schliessen"])):
+        raise WorkerFehler("festes Skript: schliessen ist keine Liste nichtleerer Texte")
+    if "marke_bis" in daten:
+        try:
+            if not isinstance(daten["marke_bis"], str):
+                raise ValueError("kein Text")
+            worker_ablage.utc_text(daten["marke_bis"])
+        except (ValueError, WorkerFehler) as exc:
+            raise WorkerFehler("festes Skript: marke_bis ist keine UTC-Zeit mit Zeitzone: %s" % exc) from exc
+    for f in daten["melden"]:
+        if "gruppe" in f and (not isinstance(f["gruppe"], list) or any(
+                not isinstance(k, str) or not k for k in f["gruppe"])):
+            raise WorkerFehler("festes Skript: gruppe ist keine Liste nichtleerer Texte: %r" % (f,))
+        if "meldung" in f and not isinstance(f["meldung"], dict):
+            raise WorkerFehler("festes Skript: meldung ist kein Objekt: %r" % (f,))
     if urteile:
         for v in daten["vorschlaege"]:
             if (not isinstance(v, dict) or not isinstance(v.get("nr"), int)
@@ -554,21 +586,64 @@ def kopfzeile(routine, heute, vorher, modell, daten, neue, skriptstand, nur_prue
                sum(not w.get("hinweis", False) for w in daten["warnungen"]), urteil, skriptstand))
 
 
+# Wert 300 Zeichen · Quelle: Plan #3028 W2 Schritt 5(f) (R58): der ERGEBNIS-Block hat 1500 Zeichen
+# (ERGEBNIS_ZEICHEN), die Kopfzeile belegt rund 200 davon (⚠ BAUCH, ungemessen), dieselbe Rechnung wie die
+# Gruppenzeile des Skripts · Konsequenz: die Raeumungszeile kappt auf "... und <k> weitere", viele
+# Schliessungen verdraengen keine Fall- oder Gruppenzeile.
+RAEUMUNG_ZEICHEN = 300
+
+
+def _raeumungszeile(nummern):
+    """\"Geräumt: #a, #b.\" mit hoechstens RAEUMUNG_ZEICHEN Zeichen; der Rest wird als Zahl gezaehlt."""
+    voll = "Geräumt: " + ", ".join(nummern) + "."
+    if len(voll) <= RAEUMUNG_ZEICHEN:
+        return voll
+    for n in range(len(nummern) - 1, -1, -1):
+        zeile = "Geräumt: " + ", ".join(nummern[:n] + ["… und %d weitere" % (len(nummern) - n)]) + "."
+        if len(zeile) <= RAEUMUNG_ZEICHEN:
+            return zeile
+    return "Geräumt: … und %d weitere." % len(nummern)
+
+
+def _fallzeilen(neue):
+    """Eine Zeile je neuem Fall; Faelle mit nichtleerer Liste `gruppe` ergeben je Ketten-Kennung genau
+    eine Zeile \"- <Text>\" aus dem Objekt `meldung` (Zusammenfassung nach `gruppe`, nicht nach Anzeigetext)."""
+    zeilen, gesehen = [], set()
+    for f in neue:
+        gruppe, meldung = f.get("gruppe"), f.get("meldung")
+        # Ein Fall ohne Text zu seiner Kennung wird nie still weggelassen: er faellt auf die Einzelzeile zurueck.
+        if gruppe and isinstance(meldung, dict) and all(k in meldung for k in gruppe):
+            for kennung in gruppe:
+                if kennung not in gesehen:
+                    gesehen.add(kennung)
+                    zeilen.append("- %s" % meldung[kennung])
+        else:
+            zeilen.append("- #%s %s: %s" % (f["nr"], f["grund"], f.get("detail", "")))
+    return zeilen
+
+
 def klartext_bericht(daten, neue, bekannte_zahl):
     """Bericht ohne Modell: der Starter schreibt den Text selbst."""
+    if isinstance(daten.get("klartext"), str):
+        return daten["klartext"]
     if "geraeumt" not in daten:
         return json.dumps(dict(daten, neu=neue, bereits_gemeldet=bekannte_zahl), ensure_ascii=False, indent=2)
-    z = []
+    # #3028 W2: nur Berichte mit den neuen Fall-Feldern stellen neue Fall- und Gruppenzeilen VOR die
+    # (dann gekuerzte) Raeumungszeile, damit sie im ERGEBNIS-Block (15 Zeilen, 1500 Zeichen) nicht von
+    # vielen Schliessungen verdraengt werden. Alle anderen Routinen: Ausgabe unveraendert.
+    neue_felder = any("gruppe" in f or "meldung" in f for f in [*daten.get("melden", []), *neue])
+    fall_block = ["Ungelöst, bitte ansehen (neu):", *_fallzeilen(neue)] if neue else []
+    z = list(fall_block) if neue_felder else []
     if daten["geraeumt"]:
-        z.append("Geräumt: " + ", ".join("#%s" % g["nr"] for g in daten["geraeumt"]) + ".")
+        nummern = ["#%s" % g["nr"] for g in daten["geraeumt"]]
+        z.append(_raeumungszeile(nummern) if neue_felder else "Geräumt: " + ", ".join(nummern) + ".")
     else:
         z.append("Nichts geräumt.")
     if daten["uebersprungen"]:
         z.append("Übersprungen (kein Handlungsbedarf): " + "; ".join(
             "#%s %s" % (u["nr"], u.get("grund", "")) for u in daten["uebersprungen"]) + ".")
-    if neue:
-        z.append("Ungelöst, bitte ansehen (neu):")
-        z += ["- #%s %s: %s" % (f["nr"], f["grund"], f.get("detail", "")) for f in neue]
+    if not neue_felder:
+        z += fall_block
     if bekannte_zahl:
         z.append("Bereits im letzten Bericht gemeldet (nicht erneut): %d Fall/Fälle bleiben offen." % bekannte_zahl)
     if daten["warnungen"]:
@@ -1719,8 +1794,12 @@ FALL_GRUND_KLARTEXT = {"wackler-verdacht": "Verdacht, wiederholt rot",
 
 
 def wackler_hinweise(daten):
-    """W13: feste Zeilen zu Rueckfall (je eine), Verdacht (eine Sammelzeile) und Nachmessung; sonst nichts."""
+    """W13/W17: feste Rueckfall-/Verdachtszeilen und unkuerzbare Serverfehler-Luecken."""
     zeilen = []
+    if daten.get("routine") == "wackler":
+        zeilen += list(dict.fromkeys(
+            "WARNUNG: " + e["detail"] for e in daten.get("uebersprungen", [])
+            if e.get("grund") == "log-serverfehler"))
     melden = daten.get("melden")
     if not isinstance(melden, list):
         return zeilen
@@ -1803,6 +1882,9 @@ def _kernzeilen(text, vom_ende):
     return (wahl[::-1] if vom_ende else wahl), len(alle) - len(wahl), abgeschnitten
 
 
+ZUSATZ_GEHEIMNIS = re.compile(r"MERGIFY_KEY\s*[=:]\s*\S|\bBearer\s+[A-Za-z0-9._~+/=-]{16,}")
+
+
 def geheimnisse_schwaerzen(text):
     """(Text, Zahl geschwaerzter Zeilen); Erkennung = `secret_scan.scan_text`, getroffene Zeilen fallen ganz weg.
 
@@ -1819,6 +1901,11 @@ def geheimnisse_schwaerzen(text):
             treffer.add(nr)
         if name.startswith("private-key-block"):
             anfaenge.append(nr - 1)
+    # #3028 W2 E1: secret_scan kennt weder `MERGIFY_KEY=<Wert>` noch ein nacktes `Bearer <Token>` (gemessen);
+    # der Mergify-Schluessel darf in keinen Fehlertext, daher diese zwei Muster zusaetzlich.
+    for i, z in enumerate(zeilen):
+        if ZUSATZ_GEHEIMNIS.search(z):
+            treffer.add(i)
     for a in anfaenge:
         treffer.update(range(a, next((e for e in ende if e >= a), len(zeilen) - 1) + 1))
     for e in ende:
@@ -1991,13 +2078,16 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
         if not skript.is_file():
             raise WorkerFehler("festes Skript %s fehlt" % auftrag["skript"])
         urteile = auftrag.get("urteile", "nein") == "ja"
+        ausfuehren = auftrag.get("ausfuehren", "nein") == "ja"
+        ausfuehren_extra = {"ausfuehren": True} if ausfuehren else {}
         newsfeed_text = routine == "newsfeed" and auftrag["bericht"] == "text"
         if newsfeed_text:
             kommentare = aussen.berichte(routine)
-            daten = aussen.festes_skript(skript, nur_pruefen=nur_pruefen, berichte=kommentare)
+            daten = aussen.festes_skript(skript, nur_pruefen=nur_pruefen, berichte=kommentare,
+                                          **ausfuehren_extra)
             newsfeed_stufen(aussen, daten, trocken)
         elif urteile:
-            daten = aussen.festes_skript(skript, nur_pruefen=nur_pruefen)
+            daten = aussen.festes_skript(skript, nur_pruefen=nur_pruefen, **ausfuehren_extra)
             pruefe_ergebnis(daten, True)
             import worker_vorschlaege as wv    # nur die Urteilsstufe braucht die Pruefliste (Lazy: W1 bleibt leicht)
             name, vorher, zeilen, z = urteile_lauf(
@@ -2020,9 +2110,10 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
             # W13 E3: nur die Wackler-Routine bekommt ihr Gedaechtnis (Temp-Datei `--gedaechtnis`).
             extra = {"gedaechtnis": aussen.gedaechtnis()} if routine == "wackler" else {}
             if merkstand is None:
-                daten = aussen.festes_skript(skript, nur_pruefen=nur_pruefen, **extra)
+                daten = aussen.festes_skript(skript, nur_pruefen=nur_pruefen, **ausfuehren_extra, **extra)
             else:
-                daten = aussen.festes_skript(skript, nur_pruefen=nur_pruefen, stand=merkstand, **extra)
+                daten = aussen.festes_skript(skript, nur_pruefen=nur_pruefen, stand=merkstand,
+                                              **ausfuehren_extra, **extra)
         if auftrag["bericht"] == "text":
             from worker_ablage import eingeschraenkt_pruefen
             eingeschraenkt_pruefen(daten.get("eingeschraenkt"))
@@ -2054,11 +2145,14 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
             else:
                 ausgabe(ergebnis_block(routine, 0, lauf_id, None if marke else 0))
             return 0
-        beobachtungen = None
+        beobachtungen = schliessen = marke_bis = None
         if not urteile:
             pruefe_ergebnis(daten)
             # W13 E3: Beobachtungen gehen nur in die Ablage, nie in den Modell-Prompt.
             beobachtungen = daten.pop("beobachtungen", None)
+            # #3028 W2: wie `beobachtungen` nur in die Ablage (Bericht-Pfad), nie in Fehler-Pfade oder Prompt.
+            schliessen = daten.pop("schliessen", None)
+            marke_bis = daten.pop("marke_bis", None)
             if routine == "wackler":
                 # Rueckfall zuerst, dann Wackler, dann Verdacht: so bleibt der Rueckfall im ERGEBNIS-Block.
                 daten["melden"] = sorted(daten["melden"], key=lambda f: MELDEN_RANG.get(f.get("grund"), 1))
@@ -2137,14 +2231,20 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
                     "- " + erwaehnungen_entschaerfen(html.escape(key[2] or key[0]))
                     + (" (%s)" % FALL_GRUND_KLARTEXT[key[1]] if key[1] in FALL_GRUND_KLARTEXT else "")
                     for key in sorted({_fall_schluessel(f) for f in neue}))
-                kommentar = (chat_ansicht(bericht, 0) + "\n\n" + fallliste + "\n\n"
+                kommentar = (chat_ansicht(bericht, len(neue) if auftrag.get("wecken") == "ja" else 0) + "\n\n" + fallliste + "\n\n"
                              + faelle_merkmal(routine, offene_faelle))
+                # W17: Pflichtwarnungen bleiben ganz; bei Ueberlaenge laut, auch bei eingespritztem Versand.
+                if routine == "wackler" and len(kommentar) > KOMMENTAR_ZEICHEN:
+                    raise WorkerFehler("wackler-Bericht über %d Zeichen; keine Kürzung, kein Versand"
+                                       % KOMMENTAR_ZEICHEN)
                 # Vor der Ablage senden: ein Versandfehler darf Fälle nicht als bekannt speichern.
                 aussen.ticket_kommentieren(auftrag["meldeziel"], kommentar)
             lauf_id = aussen.bericht_ablegen(routine, "bericht", bericht, offene_faelle, marke,
                                              lauf_datum=heute, gestartet=gestartet, modell=modell,
                                              eingeschraenkt=eingeschraenkt, vorschlaege=ideen_liste,
-                                             **({"beobachtungen": beobachtungen} if beobachtungen is not None else {}))
+                                             **({"beobachtungen": beobachtungen} if beobachtungen is not None else {}),
+                                             **({"schliessen": schliessen} if schliessen is not None else {}),
+                                             **({"marke_bis": marke_bis} if marke_bis is not None else {}))
         einschraenkung_ausgeben(eingeschraenkt, routine, ausgabe)
         ausgabe(chat_ansicht(bericht, handlung_zahl))
         for zeile in fortschritt:
@@ -2166,10 +2266,19 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
 # wie vorher fest aus dem Hauptordner.
 # --------------------------------------------------------------------------- #
 # Quelle beider Werte: bisheriger Befehl `langfuse-sicherung` in docs/worker/zeitplan.json (dort Quelle
-# `langfuse`, Hans-Wahl 2026-11-17). Folge: Staende aelter als 7 Tage raeumt das Sicherungs-Skript.
+# `langfuse`, Hans-Wahl 2026-11-17). #4402: Takt woechentlich; Alters-Aufraeumen AUS (0), denn 7 Tage Takt + 7 Tage
+# Alter liessen nur einen Stand uebrig; es raeumt allein die Anzahl-Regel (2 Staende, Hans-Go 2026-12-06, #3516).
 # Das Skript liegt seit #3698 im Repo (`tools/langfuse_betrieb/`); Compose und Zugangsdaten bleiben im Benutzerordner.
 SICHERUNG_PS1 = (_HERE.parent / "tools" / "langfuse_betrieb" / "sicherung.ps1").as_posix()
-SICHERUNG_AUFRAEUMEN_TAGE = "7"
+SICHERUNG_AUFRAEUMEN_TAGE = "0"
+SICHERUNG_AUFBEWAHREN_ANZAHL = "2"
+# Ablage der Staende: Hans-Ziel G: (Ticket #4402); fest in `ks_paths.langfuse_sicherung_ablage()`, getrennt von den
+# Live-Daten (Docker-Platte) auf C:.
+
+
+def sicherung_ablage():
+    """Ablage erst beim Aufruf aufloesen: ein nicht ableitbares Laufwerk stoert nur diese Routine, nicht den Import."""
+    return ks_paths.langfuse_sicherung_ablage()
 
 
 def _hauptordner_scripts():
@@ -2296,7 +2405,9 @@ def langfuse_sicherung(aussen):
     st = aussen.durchreichen([sys.executable, tafel, "start-eintragen", "langfuse-sicherung"])
     if exe:
         rc = aussen.durchreichen([exe, "-NoProfile", "-File", SICHERUNG_PS1,
-                                  "-AufraeumenTage", SICHERUNG_AUFRAEUMEN_TAGE])
+                                  "-AufraeumenTage", SICHERUNG_AUFRAEUMEN_TAGE,
+                                  "-AufbewahrenAnzahl", SICHERUNG_AUFBEWAHREN_ANZAHL,
+                                  "-Ablage", sicherung_ablage()])
         text = _ergebnis_text(aussen)
     else:
         rc, text = 127, "pwsh.exe nicht gefunden: Sicherung nicht gelaufen"

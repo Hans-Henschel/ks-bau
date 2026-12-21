@@ -349,11 +349,30 @@ def _stufe_koerper(erwartung, rang):
 _FREMD_FELDER = ("name", "isDefault", "priority", "conditions", "prices")
 
 
-def _fremde_stufe(stufe):
-    """Ein bestehender Tier, den diese Tabelle NICHT fuehrt, woertlich
-    uebernommen — Name, Bedingung, Prioritaet und Preise bleiben unveraendert."""
-    return {feld: copy.deepcopy(stufe[feld]) for feld in _FREMD_FELDER
+def _fremde_stufe(stufe, preis_schluessel=None):
+    """Fremder Tier; optional auf den Default-Schluesselsatz projiziert.
+
+    Preise nur aus derselben Stufe ableiten (bekannte Aliase), niemals aus
+    Default-Preisen. Ohne Projektion bleibt der alte Claude-Weg unveraendert.
+    """
+    tier = {feld: copy.deepcopy(stufe[feld]) for feld in _FREMD_FELDER
             if feld in stufe}
+    if preis_schluessel is not None:
+        preise = _flache_preise(stufe)
+        neu = {}
+        for key in sorted(preis_schluessel):
+            if key in preise:
+                neu[key] = preise[key]
+                continue
+            gruppe = next((g for g in PREIS_SCHLUESSEL.values() if key in g), ())
+            werte = [preise[k] for k in gruppe if k in preise]
+            if not werte or any(w != werte[0] for w in werte):
+                raise PreisAbgleichFehler(
+                    "Preis-Schluessel %s in fremder Stufe %s nicht eindeutig ableitbar; kein POST"
+                    % (key, tier.get("name")))
+            neu[key] = werte[0]
+        tier["prices"] = neu
+    return tier
 
 
 def _zuordnung(name, ist_stufen):
@@ -606,8 +625,9 @@ def _anlegen(umg, namen):
                   % (name, len(defs)))
             continue
         if not defs:
-            status, _ = _anfrage("POST", "/api/public/models", umg,
-                                 _koerper(name))
+            koerper = _koerper(name)
+            _preis_schluessel_pruefen(koerper)
+            status, _ = _anfrage("POST", "/api/public/models", umg, koerper)
             if status in (200, 201):
                 angelegt += 1
                 print("%-24s ANGELEGT" % name)
@@ -626,6 +646,7 @@ def _anlegen(umg, namen):
         # Definitionen per PUT zu veraendern. Fremde Stufen bleiben erhalten.
         koerper = _koerper(name, definition)
         koerper["startDate"] = datetime.now(timezone.utc).isoformat()
+        _preis_schluessel_pruefen(koerper)
         status, _ = _anfrage("POST", "/api/public/models", umg, koerper)
         if status in (200, 201):
             aktualisiert += 1
@@ -1022,6 +1043,40 @@ def passende_definition(name, definitionen, zeit):
                                          d.get("startDate") or ""), default=None)
 
 
+def _preis_schluessel_pruefen(koerper):
+    """Lokale Regeln aus Langfuse v4.62.0:
+    packages/shared/src/features/model-pricing/validation.ts (validatePricingTiers).
+    Gleiche usage keys, eindeutige Namen/Prioritaeten und genau ein Default.
+    Kein vollstaendiger Ersatz fuer die serverseitige Validierung.
+    """
+    stufen = koerper["pricingTiers"]
+    defaults = [t for t in stufen if t.get("isDefault")]
+    if len(defaults) != 1:
+        raise PreisAbgleichFehler("Preis-Schluessel: genau eine Default-Stufe erforderlich; kein POST")
+    default = defaults[0]
+    # Langfuse: priority 0 ist dem bedingungslosen Default vorbehalten.
+    if default.get("priority") != 0 or default.get("conditions") != []:
+        raise PreisAbgleichFehler("Preis-Stufen: Default braucht priority 0 und leere conditions; kein POST")
+    erwartet = set(default["prices"])
+    prioritaeten, namen = set(), set()
+    for tier in stufen:
+        if tier.get("priority") in prioritaeten:
+            raise PreisAbgleichFehler("Preis-Stufen: doppelte priority %s fuer %s; kein POST"
+                                     % (tier.get("priority"), koerper["modelName"]))
+        if tier.get("name") in namen:
+            raise PreisAbgleichFehler("Preis-Stufen: doppelter name %s fuer %s; kein POST"
+                                     % (tier.get("name"), koerper["modelName"]))
+        prioritaeten.add(tier.get("priority"))
+        namen.add(tier.get("name"))
+        if not tier.get("isDefault") and not tier.get("conditions"):
+            raise PreisAbgleichFehler("Preis-Stufen: Nicht-Default %s braucht eine Bedingung; kein POST"
+                                     % tier.get("name"))
+        if set(tier["prices"]) != erwartet:
+            raise PreisAbgleichFehler(
+                "Preis-Schluessel ungleich fuer %s / %s: erwartet %s, erhalten %s; kein POST"
+                % (koerper["modelName"], tier["name"], sorted(erwartet), sorted(tier["prices"])))
+
+
 def preise_abgleichen(umg, preise, definitionen, start_date):
     """Nur POST: alte Definitionen und gespeicherte Kosten bleiben unveraendert."""
     definitionen = list(definitionen)
@@ -1040,12 +1095,18 @@ def preise_abgleichen(umg, preise, definitionen, start_date):
                 # Nicht von unserer Quelle gefuehrte Stufen erhalten (Claude Fast).
                 for tier in _stufen(alt):
                     if not any(_stufe_zu_erwartung([tier], e) is not None for e in info["stufen"]):
-                        koerper["pricingTiers"].append(_fremde_stufe(tier))
+                        default = next(t for t in koerper["pricingTiers"] if t["isDefault"])
+                        fremd = _fremde_stufe(tier, set(default["prices"]))
+                        # Eigene Stufen sind ab 0 durchnummeriert. Fremde folgen
+                        # in ihrer bisherigen Reihenfolge, ohne Rang-Kollisionen.
+                        fremd["priority"] = len(koerper["pricingTiers"])
+                        koerper["pricingTiers"].append(fremd)
             soll = koerper["pricingTiers"]
             if all((t := _stufe_zu_erwartung(_stufen(alt), e)) is not None
                    and not _abweichungen(_flache_preise(t), s["prices"])
                    for e, s in zip(info["stufen"], soll)):
                 continue
+        _preis_schluessel_pruefen(koerper)
         status, antwort = _anfrage("POST", "/api/public/models", umg, koerper)
         if status not in (200, 201) or not isinstance(antwort, dict) or not antwort.get("id"):
             raise PreisAbgleichFehler("Langfuse Schreibfehler HTTP %s (%s); Halt, keine weiteren Writes" %

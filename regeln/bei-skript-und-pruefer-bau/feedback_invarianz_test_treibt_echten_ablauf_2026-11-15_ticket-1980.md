@@ -1,6 +1,6 @@
 ---
 name: Ein Test, der eine Zusicherung behauptet, treibt den echten Ablauf und prüft das Ziel ausdrücklich
-description: Ein Test, der nur den herausgelösten Ausdruck auswertet, ist schein-grün — er bleibt grün, auch wenn die Funktion die Zusicherung bricht. Der Test muss den echten Ablauf fahren und die Zielgröße ausdrücklich prüfen; ein grüner statischer Prüfer ersetzt das nicht.
+description: "Ein Test, der nur den herausgelösten Ausdruck prüft, ist schein-grün; er muss den echten Ablauf fahren und die Zielgröße ausdrücklich prüfen."
 lagen:
   - Bei Skript- und Prüfer-Bau
 bindung: P2

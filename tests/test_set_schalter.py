@@ -14,6 +14,39 @@ SET_ID = "ticket-9001"
 TICKET_BASIS = wurzeln.DEFAULT_MAIN_ROOT + ".worktrees"
 
 
+def test_kennung_im_ks_bau_baum_nutzt_ort_einstellung(tmp_path, monkeypatch):
+    """B′6 Test 37: Code-Ort darf nicht Ticket-Dach sein; spezifische Env filtern."""
+    import importlib.util
+    import ticket_sitzung
+    monkeypatch.setattr(wurzeln, "DEFAULT_MAIN_ROOT", str(tmp_path / "ks-bau" / "_haupt"))
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path))
+    monkeypatch.setenv("KS_WORKTREES_ROOT", str(tmp_path / "nicht-die-basis"))
+    monkeypatch.delenv("KS_TICKET_WORKTREES", raising=False)
+    spec = importlib.util.spec_from_file_location("ksbau_schalter_probe", ss.__file__)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)  # frischer Import statt globalem reload (H4)
+    assert probe.ticket_kennung_aus_cwd(str(tmp_path / "Bau_System.worktrees/9102")) == "ticket-9102"
+    erwartet = ticket_sitzung._standard_ort("STANDARD_BASIS").replace("\\", "/").rstrip("/") + "/"
+    assert probe.TICKET_DACH == (erwartet.lower() if os.name == "nt" else erwartet)
+
+
+def test_kennung_hauptordner_ticket_und_fremde_orte_unveraendert(tmp_path, monkeypatch):
+    """B′6 Test 38: Zusatz-Dach bleibt, fremder Ort ist kein Ticket."""
+    import importlib.util
+    monkeypatch.delenv("KS_SYSTEM_ORT", raising=False)
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    monkeypatch.setenv("KS_TICKET_WORKTREES", str(extra))
+    spec = importlib.util.spec_from_file_location("ksbau_schalter_alt", ss.__file__)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    assert probe.ticket_kennung_aus_cwd(probe.TICKET_DACH + "9102") == "ticket-9102"
+    assert probe.ticket_kennung_aus_cwd(str(extra / "9103")) == "ticket-9103"
+    assert probe.ticket_kennung_aus_cwd(str(tmp_path / "fremd")) is None
+    with pytest.raises(ValueError):
+        probe.lies_weg(None, cwd=str(tmp_path / "fremd"))
+
+
 # Parameter-IDs fest und ortsneutral (W-KSBAU-2): kein Werkstatt-Pfad im ID-Namen; Faelle unveraendert.
 @pytest.mark.parametrize("basis", [
     "/home/user/repo",

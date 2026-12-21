@@ -18,6 +18,7 @@ die Factory tatsächlich lädt.
 
 import os
 import re
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -32,7 +33,7 @@ SCRIPTS = os.path.join(REPO_ROOT, "scripts")
 TITEL_QUELLE = os.path.join(REPO_ROOT, "regeln", "disziplin_kern_titel.txt")
 HOOK_BACKUP = os.path.join(os.path.normpath(_ort_wurzeln.papier_basis()), _ort_wurzeln.REL_VORHABEN,
                            "_hook_backup", "disziplin_hook_ks.sh")
-OC_PLUGIN = os.path.join(REPO_ROOT, ".opencode", "plugins", "ks_disziplin_reminder.js")
+OC_PLUGIN = os.path.join(REPO_ROOT, ".opencode", "plugins", "ks_disziplin_reminder", "index.js")
 OC_PIN = os.path.join(REPO_ROOT, ".opencode", "plugins", "PIN")
 
 # Portable Titel-Extraktion aus papier_check wiederverwenden (Ein-Werkzeug-Prinzip).
@@ -40,6 +41,7 @@ sys.path.insert(0, SCRIPTS)
 from papier_check import extract_disziplin_titel, pruefe_titel_struktur  # noqa: E402
 from papier_check import DISZIPLIN_TITEL_ERWARTET as ERW  # noqa: E402
 from _ort_hilfe import PROBE_DACH, PROBE_HAUPT  # noqa: E402
+from start_hilfe import verborgen_kwargs  # noqa: E402
 
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter="startet echte Kindprozesse (git bzw. Python-CLI gegen Fixture-Repos); die Datei wurde in W-ABBAU-4B nur wegen geloeschter Alt-Module angefasst, ein Umbau auf In-Prozess-Laeufe gehoert nicht zu dieser Welle",
@@ -113,8 +115,8 @@ def test_spec_verbotene_tokens_nicht_als_code():
 
 def test_plugin_hat_erwartete_form():
     src = _read(OC_PLUGIN)
-    assert "export const KsDisziplinReminder" in src
-    assert "experimental.chat.system.transform" in src
+    assert 'export default { id: "ks-disziplin-reminder"' in src
+    assert 'ctx.session.hook("context"' in src
     assert "try" in src and "catch" in src, "Handler muss try/catch (fail-open) haben"
 
 
@@ -282,7 +284,7 @@ def test_pin_datei():
 @pytest.mark.skipif(shutil.which("node") is None, reason="node nicht im PATH")
 def test_node_factory_laedt_und_liefert_hook(tmp_path):
     driver = tmp_path / "driver.mjs"
-    plugin_url = OC_PLUGIN.replace("\\", "/")
+    plugin_url = os.path.join(HERE, 'oc_disziplin_fixture.mjs').replace('\\', '/')
     driver.write_text(
         "import { KsDisziplinReminder } from 'file:///" + plugin_url + "';\n"
         "const hooks = await KsDisziplinReminder({ directory: '" + PROBE_DACH + "/1009', "
@@ -305,7 +307,7 @@ def test_node_factory_laedt_und_liefert_hook(tmp_path):
 @pytest.mark.skipif(shutil.which("node") is None, reason="node nicht im PATH")
 def test_node_factory_hauptordner_traegt_reminder(tmp_path):
     driver = tmp_path / "driver_main.mjs"
-    plugin_url = OC_PLUGIN.replace("\\", "/")
+    plugin_url = os.path.join(HERE, 'oc_disziplin_fixture.mjs').replace('\\', '/')
     driver.write_text(
         "import { KsDisziplinReminder } from 'file:///" + plugin_url + "';\n"
         "const hooks = await KsDisziplinReminder({ directory: '" + PROBE_HAUPT + "', "
@@ -330,7 +332,7 @@ def test_plugin_factory_destrukturiert_defensiv():
     """Statisch: die Factory nimmt EIN Argument und destrukturiert es nicht im
     Parameter-Kopf (der würde bei undefined/null werfen)."""
     src = _read(OC_PLUGIN)
-    assert "async (ctx)" in src, \
+    assert "async setup(ctx)" in src, \
         "Factory muss ein einzelnes ctx-Argument nehmen (Param-Destructuring wirft, Fix 1)"
     # Kein Parameter-Destructuring mehr im Factory-Kopf.
     assert "KsDisziplinReminder = async ({" not in src, \
@@ -339,58 +341,62 @@ def test_plugin_factory_destrukturiert_defensiv():
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node nicht im PATH")
 def test_node_factory_wirft_nicht_bei_undefined_null(tmp_path):
-    """Fix 1: Factory mit undefined UND null aufgerufen → wirft NICHT, liefert den Hook."""
+    """Production setup fails open without a host; valid V2 ctx registers a working hook.
+
+    No V1 fixture: it normalized invalid ctx before production could see it.
+    """
     driver = tmp_path / "driver_nullctx.mjs"
-    plugin_url = OC_PLUGIN.replace("\\", "/")
+    plugin_url = Path(OC_PLUGIN).resolve().as_uri()
     driver.write_text(
-        "import { KsDisziplinReminder } from 'file:///" + plugin_url + "';\n"
-        "let ok = true, err = '';\n"
-        "for (const arg of [undefined, null]) {\n"
-        "  try {\n"
-        "    const hooks = await KsDisziplinReminder(arg);\n"
-        "    const fn = hooks && hooks['experimental.chat.system.transform'];\n"
-        "    if (typeof fn !== 'function') { ok = false; err = 'no hook for ' + String(arg); }\n"
-        "    else { const out = { system: ['base'] }; await fn({}, out); }\n"
-        "  } catch (e) { ok = false; err = 'threw for ' + String(arg) + ': ' + e; }\n"
-        "}\n"
-        "console.log(JSON.stringify({ ok, err }));\n",
+        "import plugin from " + repr(plugin_url) + ";\n"
+        "for (const ctx of [undefined, null]) await plugin.setup(ctx);\n"
+        "let hook;\n"
+        "await plugin.setup({session:{hook(name, fn){\n"
+        "  if(name !== 'context') throw Error('wrong hook'); hook=fn;\n"
+        "}}});\n"
+        "if(typeof hook !== 'function') throw Error('no production hook');\n"
+        "const event={system:[]}; await hook(event);\n"
+        "console.log(JSON.stringify(event));\n",
         encoding="utf-8")
-    r = subprocess.run(["node", str(driver)], capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0, f"node-Smoke fehlgeschlagen: {r.stderr}"
+    r = subprocess.run(["node", str(driver)], capture_output=True, text=True, timeout=60,
+                       stdin=subprocess.DEVNULL, **verborgen_kwargs())
+    assert r.returncode == 0, f"Production setup failed: {r.stderr}"
     import json
     data = json.loads(r.stdout.strip().splitlines()[-1])
-    assert data["ok"] is True, f"Factory wirft/fehlt bei undefined/null: {data['err']}"
+    assert len(data["system"]) == 1
+    assert data["system"][0]["text"].startswith("KS-DISZIPLIN-REMINDER v1")
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node nicht im PATH")
 def test_node_factory_wirft_nicht_bei_werfendem_ctx_getter(tmp_path):
-    """Fix 1 (Codex-Smoke THREW ctx-get): ein ctx, dessen `directory`-Getter wirft, darf
-    weder die Factory noch den Handler werfen lassen. Der ctx-Zugriff liegt jetzt im
-    Handler-try (fail-open) — nicht mehr im Factory-Körper."""
+    """Drive actual V2 ctx.session and event.system getters, not a fixture's ctx.
+
+    V2 never reads directory/worktree here; throwing only those would be vacuous.
+    """
     driver = tmp_path / "driver_throwctx.mjs"
-    plugin_url = OC_PLUGIN.replace("\\", "/")
+    plugin_url = Path(OC_PLUGIN).resolve().as_uri()
     driver.write_text(
-        "import { KsDisziplinReminder } from 'file:///" + plugin_url + "';\n"
-        "const ctx = {};\n"
-        "Object.defineProperty(ctx, 'directory', "
-        "{ enumerable: true, get() { throw new Error('boom-dir'); } });\n"
-        "Object.defineProperty(ctx, 'worktree', "
-        "{ enumerable: true, get() { throw new Error('boom-wt'); } });\n"
-        "let ok = true, err = '';\n"
-        "try {\n"
-        "  const hooks = await KsDisziplinReminder(ctx);\n"  # Factory darf NICHT werfen
-        "  const fn = hooks && hooks['experimental.chat.system.transform'];\n"
-        "  if (typeof fn !== 'function') { ok = false; err = 'no hook'; }\n"
-        "  else { const out = { system: ['base'] }; await fn({}, out); }\n"  # Handler auch nicht
-        "} catch (e) { ok = false; err = 'threw: ' + e; }\n"
-        "console.log(JSON.stringify({ ok, err }));\n",
+        "import plugin from " + repr(plugin_url) + ";\n"
+        "let ctxReads=0, eventReads=0, hook;\n"
+        "const ctx={get session(){ctxReads++; throw Error('boom-session');}};\n"
+        "await plugin.setup(ctx);\n"
+        "await plugin.setup({session:{hook(name, fn){\n"
+        "  if(name !== 'context') throw Error('wrong hook'); hook=fn;\n"
+        "}}});\n"
+        "if(typeof hook !== 'function') throw Error('no production hook');\n"
+        "await hook({get system(){eventReads++; throw Error('boom-system');}});\n"
+        "const event={system:[]}; await hook(event);\n"
+        "console.log(JSON.stringify({ctxReads,eventReads,event}));\n",
         encoding="utf-8")
-    r = subprocess.run(["node", str(driver)], capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0, f"node-Smoke fehlgeschlagen: {r.stderr}"
+    r = subprocess.run(["node", str(driver)], capture_output=True, text=True, timeout=60,
+                       stdin=subprocess.DEVNULL, **verborgen_kwargs())
+    assert r.returncode == 0, f"Production setup/handler failed: {r.stderr}"
     import json
     data = json.loads(r.stdout.strip().splitlines()[-1])
-    assert data["ok"] is True, \
-        f"Factory/Handler wirft bei werfendem ctx-Getter (Fix 1): {data['err']}"
+    assert data["ctxReads"] == 1
+    assert data["eventReads"] == 1
+    assert len(data["event"]["system"]) == 1
+    assert data["event"]["system"][0]["text"].startswith("KS-DISZIPLIN-REMINDER v1")
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node nicht im PATH")
@@ -398,7 +404,7 @@ def test_node_fremd_erwaehnung_haengt_reminder_an(tmp_path):
     """Fix 4 (Laufzeit): ein Fremd-Element, das den Sentinel nur erwähnt, unterdrückt den
     Reminder NICHT — er wird zusätzlich angehängt."""
     driver = tmp_path / "driver_fremd.mjs"
-    plugin_url = OC_PLUGIN.replace("\\", "/")
+    plugin_url = os.path.join(HERE, 'oc_disziplin_fixture.mjs').replace('\\', '/')
     driver.write_text(
         "import { KsDisziplinReminder } from 'file:///" + plugin_url + "';\n"
         "const hooks = await KsDisziplinReminder({ directory: '" + PROBE_HAUPT + "', "

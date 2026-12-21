@@ -128,7 +128,7 @@ def test_beispiel_4_orca_fehler_ersatz(fern, monkeypatch, capsys, rechner):
     assert "worktree list kaputt" in text
     assert "python scripts/orca_ticket.py" in text
     if rechner == "razer":
-        assert 'Ersatz: ssh hansh@razer "cd C:\\ks\\Bau_System && python scripts/orca_ticket.py auf 2700 --starter orca_session_id:sess-mini-1 --ohne-start" und danach worker-start von Hand' in text
+        assert 'Ersatz: ssh hansh@razer "cd C:\\ks\\Bau_System && python scripts/orca_ticket.py auf 2700 --starter orca_session_id:sess-mini-1 --ohne-start" und danach `orca agent launch --environment razer --surface chat ...` von Hand' in text
     else:
         assert "mini" in text.lower() and "ssh" not in text.lower()
 

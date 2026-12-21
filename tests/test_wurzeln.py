@@ -40,6 +40,99 @@ def _ohne_orts_einstellung(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+# W9.12: _git_toplevel -> workspace_root; _finde_bau_system_standort ->
+# systemorte -> herzschlag_runner; wurzeln bleibt stdlib + code_root.
+# Beruehrt: wurzeln.py, diese Tests, herzschlag_runner.py, dessen Tests und
+# docs/tech/scripts/16_herzschlag.md. Weitere Schreiber/Schema-Aenderungen: leer.
+# Verify RED: bisher fehlt CREATE_NO_WINDOW an beiden Git-Starts.
+def test_git_toplevel_startet_ohne_fenster(monkeypatch, tmp_path):
+    # Windows-Start auch auf Nicht-Windows am subprocess-Rand pruefen.
+    monkeypatch.setattr(w, "_GIT_FENSTERLOS", {"creationflags": 0x08000000})
+    aufrufe = []
+
+    def run(argv, **kwargs):
+        aufrufe.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0, stdout=str(tmp_path), stderr="")
+
+    monkeypatch.setattr(w.subprocess, "run", run)
+    assert w._git_toplevel(str(tmp_path)) == w._norm(str(tmp_path))
+    assert len(aufrufe) == 1
+    assert aufrufe[0][1].get("creationflags", 0) == 0x08000000
+
+
+def test_hauptordner_git_startet_ohne_fenster(monkeypatch, tmp_path):
+    monkeypatch.setattr(w, "_GIT_FENSTERLOS", {"creationflags": 0x08000000})
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(w.code_root, "repo_root", lambda *a: str(tmp_path))
+    aufrufe = []
+
+    def run(argv, **kwargs):
+        aufrufe.append((argv, kwargs))
+        return subprocess.CompletedProcess(
+            argv, 0, stdout=str(tmp_path / ".git") + "\n" + str(tmp_path) + "\n", stderr="")
+
+    monkeypatch.setattr(w.subprocess, "run", run)
+    assert w._finde_bau_system_standort()[0] == w._norm(str(tmp_path))
+    assert len(aufrufe) == 1
+    assert aufrufe[0][1].get("creationflags", 0) == 0x08000000
+
+
+@pytest.mark.parametrize("modul,pfad", [
+    ("wurzeln", _SCRIPTS),
+    ("scripts.wurzeln", os.path.dirname(_SCRIPTS)),
+    ("pfadgenau", os.path.join(_SCRIPTS, "wurzeln.py")),
+], ids=["wurzeln", "scripts.wurzeln", "pfadgenau"])
+def test_wurzeln_import_beide_wege(modul, pfad):
+    # V1: frische isolierte Prozesse decken drei unabhaengige Ladewege ab.
+    # Verhalten statt internem Helfer-Attribut; pfadgenau ohne scripts/ im Pfad.
+    probe = '''
+import importlib.util
+import os
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from pathlib import Path
+pfad, name = sys.argv[1:]
+if name == 'pfadgenau':
+    assert not any(Path(p).resolve() == Path(pfad).parent.resolve() for p in sys.path)
+    spec = importlib.util.spec_from_file_location('_ks_test_wurzeln', pfad)
+    m = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = m
+    spec.loader.exec_module(m)
+else:
+    sys.path.insert(0, pfad)
+    m = importlib.import_module(name)
+assert m.DEFAULT_MAIN_ROOT
+aufrufe = []
+with TemporaryDirectory() as ort:
+    Path(ort, '.git').mkdir()
+    def run(argv, **kwargs):
+        aufrufe.append(kwargs)
+        return subprocess.CompletedProcess(argv, 0, stdout=ort + '/.git\\n' + ort + '\\n', stderr='')
+    m.subprocess.run = run
+    m.code_root.repo_root = lambda *a: ort
+    assert m._git_toplevel(ort)
+    assert m._finde_bau_system_standort()[0] == m._norm(ort)
+assert len(aufrufe) == 2
+for kwargs in aufrufe:
+    assert kwargs.get('creationflags', 0) == (0x08000000 if os.name == 'nt' else 0)
+'''
+    out = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", probe, pfad, modul],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60,
+        **verborgen_kwargs())
+    assert out.returncode == 0, out.stderr
+
+
+def test_wurzeln_fenster_pruefung_gruen():
+    # Naechster Test: test_git_toplevel_startet_ohne_fenster prueft Verhalten,
+    # nicht den statischen Nachweis. RED: IfExp-Konstante ist nicht beweisbar.
+    import fenster_pruefung as fp
+
+    quelle = Path(_SCRIPTS, "wurzeln.py").read_text(encoding="utf-8")
+    assert fp.pruefe_quelle(quelle, range(1, len(quelle.splitlines()) + 1)) == []
+
+
 # --- Wegwerf-Ort `_runtime/` (SYS-SCHLANK-01 E5d-1, #1399) ------------------
 
 

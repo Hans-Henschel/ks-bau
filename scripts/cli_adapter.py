@@ -26,7 +26,7 @@ gebaut wurde — genau dort wurde er verschluckt.
   * KEINE Zeitgrenze ab Werk (Hans-Entscheid D1, 2026-07-25): DEFAULT_TIMEOUT = 0.
     Siehe Konstante unten.
   * ⚠ BELEG-LUECKE `claude` (laut vermerkt, P0 "keine stillen Limits"): fuer
-    `opencode` ist gemessen, dass `--print-logs --log-level DEBUG` den Fehlergrund
+    `opencode` ist gemessen, dass `--print-logs --log-level debug` den Fehlergrund
     vollstaendig auf stderr legt und stdout rein laesst (MESSUNG_logkanal.md, 33
     Log-Zeilen stderr / 4 Bytes stdout, auch mit `--pure` nachgemessen). Fuer
     `claude` ist KEIN aequivalenter Kanal belegt -> dort wird KEIN Diagnose-Flag
@@ -491,8 +491,9 @@ OPENCODE_TELEMETRIE_SCHALTER = {
     "OPENCODE_ENABLE_TELEMETRY": "1",          # schaltet die Mitschrift EIN
     "OPENCODE_OTLP_PROTOCOL": "http/protobuf", # derselbe Draht wie Claude-Zweig
 }
-"""E1b-1: welche Umgebungs-Variablen das opencode-Kind zur Mitschrift braucht.
-ZWEI Konstanten (diese + KIND_TELEMETRIE_SCHALTER), EIN Ursprung: beide
+"""Historisches E1b-1-Plugin-Env, seit #575 ohne aktives V1-OTEL-Plugin.
+Welle D meldet Tokens stattdessen aus step_finish als Adapter-Generation;
+dieses Env allein erzeugt keine Token-Spuren. ZWEI Konstanten (diese + KIND_TELEMETRIE_SCHALTER), EIN Ursprung: beide
 beziehen ihre Ziel-Adresse aus OTEL_COLLECTOR_ENDPOINT. BEWUSST KEIN
 `OPENCODE_OTLP_HEADERS`: derselbe Grund wie im Claude-Zweig oben — der
 Uebersetzer meldet sich selbst bei Langfuse an, das Kind braucht NIE einen
@@ -524,7 +525,9 @@ def _span_merkmal_wert(wert):
 
 
 def _opencode_kind_env(args):
-    """E1b-1: das Telemetrie-Env fuer das opencode-Kind.
+    """Historisches E1b-1-Plugin-Env fuer das opencode-Kind (Plugin deaktiviert).
+
+    Aktueller Token-Weg: OpencodeVerbrauch -> _verbrauch_in_spur, nicht Plugin.
 
     Vorbedingung (`_kind_telemetrie` garantiert): Mitschrift ist AN.
     `args` ist dasselbe Argument-Objekt, aus dem die Huelle ihre Felder fuellt
@@ -664,7 +667,7 @@ garantieren (Grep, dann AST), sind in den Gegencheck-Runden 1 und 2 an den
 gemischten Pfad-Bauformen der Aufrufer gescheitert und wurden gestrichen."""
 
 
-TRACE_PRUEF_ARTEN = ("plan", "audit", "kontra", "smoke", "treue", "beispiel", "go_nachpruefung", "go_sichtung")
+TRACE_PRUEF_ARTEN = ("plan", "audit", "kontra", "smoke", "treue", "beispiel", "go_nachpruefung", "go_sichtung", "holdout")
 """E11b-0 — WELCHE Art Pruefung gefahren wurde.
 
 GESCHLOSSENE Wertemenge neben `anlass`: `anlass` erklaert den Verbrauch
@@ -924,7 +927,7 @@ def _faden_als_otel_kontext(stapel, faden):
 
 
 def _verbrauch_in_spur(kurzname, modell, zahlen):
-    """Gemeinsamer Baustein W6: genau EINE Generation (`run_type="llm"`) unter der
+    """Gemeinsamer Baustein W6: je Aufruf EINE Generation (`run_type="llm"`) unter der
     laufenden Huelle — mit Modellname und Token-Zahlen, die das Kind-Programm
     selbst gemeldet hat.
 
@@ -944,7 +947,11 @@ def _verbrauch_in_spur(kurzname, modell, zahlen):
     (Langfuse/OpenAI-Semantik, wie der Sammel-Dienst bei Claude), ausser bei
     `cache_fehlt` (dann nur gemeldete Eingabe, Cache unbekannt); der Exporter
     verwirft `total_tokens` und bildet `input + output`, `cache_read`/
-    `cache_creation` sind nur Details (Text), nie Summanden.
+    `cache_creation` sind nie Summanden. Fuer pi und opencode gehen sie
+    zusaetzlich als numerische Metadaten `ks_cache_read`/`ks_cache_creation`
+    an den Collector; `transform/pi_cache` / `transform/opencode_cache`
+    machen daraus eigene Langfuse-Nutzungsarten. Der Claude-Aufschlag in
+    `transform/cache_input` gilt weder fuer pi noch fuer opencode.
 
     Feldnamen laut installiertem langsmith-Exporter (0.10.10,
     `_internal/otel/_otel_exporter.py`): Modell aus `metadata.ls_model_name` ->
@@ -1002,9 +1009,14 @@ def _verbrauch_in_spur(kurzname, modell, zahlen):
             if _HUELLE_FADEN.get("tp") and _faden_als_otel_kontext(
                     _stapel, _HUELLE_FADEN["tp"]):
                 _kw["parent"] = "ignore"
+            metadata = {"ls_model_name": modell, "ks_verbrauch_cli": kurzname}
+            if kurzname in ("pi", "opencode"):
+                # E2/D: Exporter 0.10.10 schreibt input_token_details nur als
+                # Text. Freie numerische Metadaten bleiben numerisch; der
+                # Collector mappt sie nach gen_ai.usage.cache_*_input_tokens.
+                metadata.update({"ks_" + k: v for k, v in details.items()})
             with _ls_trace(name=VERBRAUCH_NAME, run_type="llm",
-                           metadata={"ls_model_name": modell,
-                                     "ks_verbrauch_cli": kurzname}, **_kw
+                           metadata=metadata, **_kw
                            ) as lauf:
                 lauf.end(outputs={"usage_metadata": usage})
     except Exception as exc:
@@ -1329,7 +1341,8 @@ def _opencode_argv(exe, model, effort=None, rolle=None, prompt_text=None,
 
     Muster aus backend_adapter._opencode_argv (:180-198), ohne den
     werkzeuglosen Generator-Agent.
-    --variant = Denkstufe (opencode-Term).
+    2.4.4: Denkstufe als provider/model#variant; cwd statt entferntem --dir.
+    Quelle: MESSUNG_E3_roh/run-help.txt (#575).
     W-NEUTRAL-M6-2: rolle=None -> Default-Schild OC_MASCHINEN_ROLLE
     ("ks-maschine") im argv — kein rollenloser OC-Lauf ohne Markierung.
 
@@ -1345,7 +1358,7 @@ def _opencode_argv(exe, model, effort=None, rolle=None, prompt_text=None,
     Der Prompt steht NICHT im argv -> er kommt via stdin (mehrzeilig-sicher).
 
     KEIN --pure mehr (SYS-SEC0 / W-NEUTRAL-PURE-WAECHTER, 2026-07-31): `--pure` entfernt
-    ALLE Plugins — auch die projekteigenen KS-Waechter (.opencode/plugins/ks_gate_hook.js
+    ALLE Plugins — auch die projekteigenen KS-Waechter (.opencode/plugins/ks_gate_hook/
     -> opencode_gate_adapter.py: Persona-/Hauptordner-/git-stash-/Geheimnis-Schutz). Unter
     --pure griff auf dem Adapter-Weg (jeder gegencheck.py-/build.py-Lauf) KEINE Schranke
     (Memo Messung 2; hier 2026-07-31 frisch nachgemessen: mit --pure 0 Gate-Zeilen, ohne
@@ -1360,10 +1373,10 @@ def _opencode_argv(exe, model, effort=None, rolle=None, prompt_text=None,
     (`_opencode_dienst_sperre`): fremde Dienste `enabled:false`, Projekt-Dienste
     (context7) bleiben an.
 
-    `--print-logs --log-level DEBUG` (W-NEU-ADAPTER-ZUSTAND-1, A5): oeffnet den
+    `--print-logs --log-level debug` (W-NEU-ADAPTER-ZUSTAND-1, A5): oeffnet den
     Kanal, auf dem der Fehlergrund ueberhaupt erst sichtbar wird. Ohne die Flags
     bleibt der Limit-Fehler unsichtbar (Massstab §3b: "Fehler erscheint NUR mit
-    --print-logs --log-level DEBUG") — der Signal-Riegel haette dann nichts zu
+    --print-logs --log-level debug") — der Signal-Riegel haette dann nichts zu
     lesen.
     BELEGT ZULAESSIG: gemessen landet die Log-Flut vollstaendig auf stderr, stdout
     traegt nur die Modell-Antwort (`MESSUNG_logkanal.md`: 33 `level=`-Zeilen auf
@@ -1377,13 +1390,19 @@ def _opencode_argv(exe, model, effort=None, rolle=None, prompt_text=None,
     OpenCode regelt seine Schreibrechte ueber die eigenen Gates/Plugins, hier
     wird kein Permission-Flag angehaengt.
     """
-    argv = [exe, "run", "-m", model, "--print-logs",
-            "--log-level", "DEBUG", "--format", "json"]
-    if workspace_root:
-        # S1-1: `--dir` = "directory to run in" (gemessen `opencode run --help`,
-        # 2026-08-15). opencode loest seine Konfiguration — auch `.opencode/
-        # agent/` — gegen DIESES Verzeichnis auf, nicht gegen unsere Datei.
-        argv += ["--dir", workspace_root]
+    if effort:
+        basis, trenner, variante = model.partition("#")
+        if trenner and variante != effort:
+            raise ValueError("opencode: conflicting model variant and effort")
+        model = basis + "#" + effort
+    # 2.4.4 otherwise executes plugins in the shared background service, where
+    # per-child KS_OC_SITZUNG_ART is absent: helper completions get reported as
+    # router reports. Private server preserves the V1 child-environment contract.
+    # Source: run-help.txt, #575 E3; no new timeout or fallback.
+    argv = [exe, "run", "--standalone", "-m", model, "--print-logs",
+            "--log-level", "debug", "--format", "json"]
+    # 2.4.4 removed --dir. cmd_run already passes workspace_root to _spawn(cwd).
+    # Do not silently drop cwd there; test_cli_adapter_workspace drives that path.
     argv += _add_dir_argv("opencode", control_root)
     if rolle is None:
         # W-NEUTRAL-M6-2: rollenloser Dispatch -> Maschinen-Schild. Der Default
@@ -1399,8 +1418,6 @@ def _opencode_argv(exe, model, effort=None, rolle=None, prompt_text=None,
         # unter --pure). Der Name ist VORHER aufgeloest worden (_resolve_rolle),
         # hier wird nur durchgereicht.
         argv += ["--agent", rolle]
-    if effort:
-        argv += ["--variant", effort]  # opencode: minimal|low|high|max
     return argv
 
 
@@ -1496,18 +1513,18 @@ def _claude_fremd_stellung(workspace_root):
 def _claude_argv(exe, model, effort=None, rolle=None, prompt_text=None,
                  timeout=None, workspace_root=None, control_root=None,
                  bau_modus=False, werkzeuge=None, freigaben=None,
-                 profil=None):
+                 profil=None, setting_sources=None, code_review=False):
     """Claude Code headless: -p/--print = nicht-interaktiv, Antwort ausgeben + Exit.
 
     `claude --help`: "use -p/--print for non-interactive output". Modell via --model
     (Alias oder voller Name). Der Prompt steht NICHT im argv -> er kommt via stdin
     (mehrzeilig-sicher, analog opencode). Effort: die Claude-CLI kennt sehr wohl
     `--effort <level>` (--help geprueft) -> wird durchgereicht wenn gesetzt (analog
-    opencode --variant). Kein stiller Effort-Drop mehr (P0: keine stillen Limits).
+    opencode model#variant). Kein stiller Effort-Drop mehr (P0: keine stillen Limits).
 
     ⚠ KEIN Diagnose-Flag (W-NEU-ADAPTER-ZUSTAND-1, A5 — laut vermerkt, nicht still
     gelassen): fuer `opencode` ist gemessen, welcher Schalter den Fehler-Kanal
-    oeffnet (`--print-logs --log-level DEBUG`, MESSUNG_logkanal.md). Fuer `claude`
+    oeffnet (`--print-logs --log-level debug`, MESSUNG_logkanal.md). Fuer `claude`
     liegt KEIN aequivalenter Beleg vor, und es wird keiner erfunden.
     Konsequenz: bei `claude`-Laeufen hat der SIGNAL-Riegel weniger zu lesen — er
     sieht nur, was das CLI von sich aus auf stdout/stderr schreibt. Wiederholungs-
@@ -1598,12 +1615,29 @@ def _claude_argv(exe, model, effort=None, rolle=None, prompt_text=None,
     argv = [exe, "-p", "--model", model,
             "--output-format", "stream-json", "--verbose",
             "--strict-mcp-config", "--mcp-config",
-            str(_REPO_ROOT / ".mcp.json")]
+             str(_REPO_ROOT / ".mcp.json")]
+    # #3236 E9.1: explizite Quellenwahl; CLI-Hilfe 2026-12-19.
+    # user schliesst Projekt-/Local-Einstellungen aus, nicht Benutzer-Hooks.
+    if setting_sources is not None:
+        if not isinstance(setting_sources, str) or not all(
+                q in ("user", "project", "local") for q in setting_sources.split(",")):
+            raise ValueError("--setting-sources: erwartet user, project oder local (kommagetrennt)")
+        argv += ["--setting-sources", setting_sources]
+    if code_review:
+        # #3236 E9.0 Runde 2: zusammengesetzte lesende Bash-Aufrufe.
+        # Kein --fix/--comment; gleicher Rechte-Satz wie im gemessenen Lauf.
+        if bau_modus or profil is not None or werkzeuge is not None or freigaben is not None:
+            raise ValueError("code-review: widersprechender Werkzeug-Satz")
+        argv += ["--forward-subagent-text", "--permission-mode", "dontAsk",
+                 "--allowedTools", "Bash", "Read", "Grep", "Glob", "Agent", "Skill",
+                 "--disallowedTools", "Edit", "Write", "NotebookEdit", "Bash(gh:*)",
+                 "Bash(git push:*)", "Bash(git commit:*)", "Bash(git checkout:*)",
+                 "Bash(git reset:*)", "Bash(rm:*)"]
     if profil is not None:
         if bau_modus or werkzeuge is not None or freigaben is not None:
             raise ValueError("werkzeuge_ablehnung: claude: widersprechender Werkzeug-Satz")
         eintrag = PROFILE[profil]["claude"]
-        argv[-1] = str((_REPO_ROOT / eintrag["mcp_config"]).resolve())
+        argv[argv.index("--mcp-config") + 1] = str((_REPO_ROOT / eintrag["mcp_config"]).resolve())
         argv += eintrag["argv"]
         # #2395: Freigabe- und Sperrliste des Profils (leer = Pfad wie #2171).
         if eintrag.get("erlaubt"):
@@ -2130,6 +2164,11 @@ def auftrag_mit_startsatz(text, pruef_art, lauf_rolle=None):
 # src/runtime.ts:164) und Hooks before_agent_start (index.ts:251,293: nur
 # Hinweis-Meldungen), session_start (:262), message_end (:415: normalisiert die
 # Assistenten-Nachricht), session_shutdown (:485).
+# #4894: Uebergangs-Bruecke `.pi/extensions/ks_commandcode_session.js` — Command Code
+# verlangt ab 23.12.2026 00:00 UTC den Header `CommandCode-Session-Id` (sonst 400
+# `session_id_required`), pi-commandcode-provider 0.8.4 sendet ihn nicht (Upstream-
+# Issue patlux/pi-commandcode-provider#252, PR #253 ungemergt). Die Bruecke laedt nur
+# fuer `commandcode/`-Modelle und faellt nach dem Upstream-Release des Providers weg.
 PI_COMMANDCODE_ERWEITERUNG = "npm:pi-commandcode-provider"
 
 
@@ -2151,7 +2190,8 @@ def _pi_argv(exe, model, effort, rolle=None, prompt_text=None,
         "--no-context-files", "--no-extensions", "--no-mcp",
         "--provider", model.split("/", 1)[0], "--model", model]
     # F3a (W-PI-FREI-1): neben der abgestellten automatischen Erweiterungs-Suche
-    # (--no-extensions) laedt __genau__ die bestehende Wächter-Erweiterung —
+    # (--no-extensions) laedt sie die bestehende Wächter-Erweiterung, bei
+    # commandcode/ zusaetzlich Provider und Session-Bruecke (#4894, unten) —
     # dieselbe Pfad-Quelle wie der Kern darunter (control_root, sonst Repo).
     # Fremde Projekt-Erweiterungen bleiben aus. Wirkung des Wächters: Schreiben
     # in Hauptordner/Fremd-Sets, Stash und Lese-Sperre — kein Persona-Schutz und
@@ -2163,6 +2203,12 @@ def _pi_argv(exe, model, effort, rolle=None, prompt_text=None,
     argv += ["--extension", str(waechter)]
     if model.startswith("commandcode/"):
         argv += ["--extension", PI_COMMANDCODE_ERWEITERUNG]
+        # #4894: Bruecke aus derselben Pfad-Quelle wie der Waechter; fehlt sie,
+        # bricht der Lauf laut ab (kein stiller Verzicht auf den Pflicht-Header).
+        bruecke = rueck / ".pi" / "extensions" / "ks_commandcode_session.js"
+        if not bruecke.is_file():
+            raise ValueError("Pi-CommandCode-Session-Bruecke fehlt oder ist unlesbar: %s" % bruecke)
+        argv += ["--extension", str(bruecke)]
     # --no-context-files switches Pi's native AGENTS.md discovery off, so the one
     # explicit append of control_root's AGENTS.md below is the only load (no double).
     kern = Path(control_root) / "AGENTS.md" if control_root else _REPO_ROOT / "AGENTS.md"
@@ -2419,7 +2465,10 @@ TREUE_CLIS = ("opencode", "claude", "pi")
 # (stand/** gelesen, E abgelehnt). Konsequenz: 1.19.6 startet ohne Warnung; jede
 # andere Version ab 1.19.0 startet mit der Warnung "Lese-Grenze unbelegt".
 # Grenze: Nicht-read-Werkzeuge sind live ungemessen (Overlay `*` deny).
-OPENCODE_BELEGTE_LESEGRENZEN = frozenset({"1.19.6"})
+# #575 E3: round3-full-boundary.log proves paper + nested stand/**,
+# same-workspace, prefix-sibling and outside-workspace denials on 2.4.4.
+# Retain the historical V1 proof; it does not establish V2 compatibility.
+OPENCODE_BELEGTE_LESEGRENZEN = frozenset({"1.19.6", "2.4.4"})
 # Ticket #575: A/B gelesen, C im Job und D ausserhalb durch das Pi-Gate
 # abgelehnt. Rohbeleg neben E6: E6_lesegrenze_pi_1.4.0.txt.
 PI_BELEGTE_LESEGRENZEN = frozenset({"1.4.0"})
@@ -2445,8 +2494,12 @@ def _pi_lesegrenze_faehig():
 
 def opencode_treue_version(version):
     """Numerische Mindestversion und separat belegte Lesegrenze."""
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+    # V1 prints the bare number; V2.4.4 prints 'opencode v2.4.4'.
+    # Full match only: a suffix or unrelated diagnostic must not grant proof.
+    match = re.fullmatch(r"(?:opencode v)?([0-9]+\.[0-9]+\.[0-9]+)", version)
+    if match is None:
         return False, "OpenCode-Version nicht lesbar: %r" % version
+    version = match.group(1)
     if tuple(map(int, version.split("."))) < (1, 19, 0):
         return False, "OpenCode-Version %s unter Mindestversion 1.19.0" % version
     if version not in OPENCODE_BELEGTE_LESEGRENZEN:
@@ -2525,11 +2578,14 @@ def _opencode_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
                          `antwort_begonnen`) und wandert in `raw_output`.
       * `tool_use`    -> KIND_TOOL / SOURCE_TOOL. KEINE Modellantwort — der
                          (u.U. 54 KB grosse) Werkzeug-Block wird NICHT Modelltext.
-      * `step_start`/`step_finish` -> KIND_ACTIVITY / SOURCE_CLI (strukturell,
+      * `step_start`/`step_finish`/`background_wait` (2.4.4)/`retry` ->
+                         KIND_ACTIVITY / SOURCE_CLI (strukturell,
                          `status` = `part.reason` bei step_finish).
-      * `error`       -> Fehlerereignis, source-getypt: mit `error.data.statusCode`
-                         (Anbieter-Antwort) -> KIND_PROVIDER_ERROR / SOURCE_PROVIDER,
-                         sonst KIND_LOCAL_ERROR / SOURCE_LOCAL. `text` = die
+      * `error`       -> Fehlerereignis, source-getypt: V1 `error.data.statusCode`
+                         oder V2 `error.type=provider.*` (Anbieter-Antwort) ->
+                         KIND_PROVIDER_ERROR / SOURCE_PROVIDER, sonst lokal.
+                         V2 `error.status` (HTTP) bleibt als exit_code erhalten.
+                         `text` = die
                          Anbieter-Meldung (Diagnosebeleg, gedeckelt via `diagnose`).
 
     Fail-closed (Konzept §4/§5): beschaedigtes JSONL, Nicht-Objekt oder ein
@@ -2570,9 +2626,24 @@ def _opencode_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
     if typ == "tool_use":
         return LE(kind=adapter_puls.KIND_TOOL, source=adapter_puls.SOURCE_TOOL,
                   stream=stream, session_id=sid)
-    if typ in ("step_start", "step_finish"):
+    # 2.4.4 emits background_wait while the CLI waits for a subagent.
+    # Measured: cli_struct_v244_opencode_subagent.jsonl (#575 E3).
+    # This is liveness only, never model text or a successful child verdict.
+    if typ in ("step_start", "step_finish", "background_wait"):
         return LE(kind=adapter_puls.KIND_ACTIVITY, source=adapter_puls.SOURCE_CLI,
                   stream=stream, status=part.get("reason"), session_id=sid)
+    if typ == "retry":
+        # #4822: measured top-level retry, attempt/nextRetryAt/error.type in
+        # ticket-4649__20261216T235643-73efe154.log lines 363/1116 (prefix only).
+        # The CLI retries the provider itself; activity, never a terminal error
+        # or model text. Missing optional diagnostics do not change its kind.
+        err = obj.get("error")
+        if not isinstance(err, dict):
+            err = {}
+        return LE(kind=adapter_puls.KIND_ACTIVITY, source=adapter_puls.SOURCE_CLI,
+                  stream=stream, session_id=sid,
+                  status="retry attempt=%s %s" % (
+                      obj.get("attempt"), err.get("type") or ""))
     if typ == "error":
         err = obj.get("error")
         if not isinstance(err, dict):
@@ -2580,15 +2651,19 @@ def _opencode_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
         data = err.get("data")
         if not isinstance(data, dict):
             data = {}
-        anbieter = "statusCode" in data
+        fehler_typ = err.get("type")
+        anbieter_v2 = isinstance(fehler_typ, str) and fehler_typ.startswith("provider.")
+        anbieter = "statusCode" in data or anbieter_v2
         return LE(
             kind=(adapter_puls.KIND_PROVIDER_ERROR if anbieter
                   else adapter_puls.KIND_LOCAL_ERROR),
             source=(adapter_puls.SOURCE_PROVIDER if anbieter
                     else adapter_puls.SOURCE_LOCAL),
             stream=stream,
-            text=(data.get("message") or err.get("name") or roh),
-            status=err.get("name"), session_id=sid)
+            text=(data.get("message") or err.get("message") or err.get("name") or roh),
+            status=fehler_typ or err.get("name"),
+            exit_code=err.get("status") if anbieter_v2 else data.get("statusCode"),
+            session_id=sid)
     return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
               stream=stream, text=roh, session_id=sid)
 
@@ -2618,6 +2693,8 @@ def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
                        werden.
       * `tool_progress` -> KIND_ACTIVITY / SOURCE_CLI (Herzschlag eines laufenden
                        Werkzeugs, z.B. Bash nach 30 s; gemessen 2.1.282).
+      * `command_lifecycle` -> KIND_ACTIVITY / SOURCE_CLI (Status = `state`,
+                       sonst `command_lifecycle`; keine Modellantwort).
       * `rate_limit_event` -> STATUS-ABHAENGIG (Status in `rate_limit_info.status`),
                        taucht NUR bei `--verbose` im vollen Stream auf (Live-2.1.193,
                        2026-09-06). `status=="rejected"` = HARTES Limit ->
@@ -2752,8 +2829,21 @@ def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
         # run_error, obwohl er sauber endete.
         return LE(kind=adapter_puls.KIND_ACTIVITY, source=adapter_puls.SOURCE_CLI,
                   stream=stream, status="tool_progress", session_id=sid)
+    if typ == "command_lifecycle":
+        # Reine CLI-Aktivitaet; bisher falscher Abbruch (166-t3866/171-t3865).
+        state = obj.get("state")
+        return LE(kind=adapter_puls.KIND_ACTIVITY, source=adapter_puls.SOURCE_CLI,
+                  stream=stream, status=state if isinstance(state, str) and state
+                  else "command_lifecycle", session_id=sid)
     return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
               stream=stream, text=roh, session_id=sid)
+
+
+def _agy_ist_kontingent_text(text):
+    """Traegt der agy-Fehlertext den belegten Anbieter-Wortlaut fuer ein
+    erschoepftes Kontingent? Die Signal-Menge steht EINMAL in `adapter_puls`
+    (`agy_ist_kontingent`), dieselbe wie bei Wechsel und Merker in `gegencheck`."""
+    return adapter_puls.agy_ist_kontingent(text)
 
 
 def _agy_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
@@ -2782,9 +2872,11 @@ def _agy_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
             Modelltext, damit es die schon aus `text_delta` gebaute Antwort NICHT
             ein zweites Mal erzeugt (keine Doppel-Antwort, Bauplan E3 §4/§156).
           - `status != "SUCCESS"` (z.B. `"ERROR"`, `error`-Feld) -> Fehlerereignis
-            KIND_LOCAL_ERROR / SOURCE_LOCAL (agy liefert im Kopfmodus keinen
-            Provider-Status-Feld, das eine Anbieter-Trennung belegen wuerde -> nicht
-            geraten). `text` = `error`/`response` (Diagnosebeleg). Der Fehler ist
+            KIND_LOCAL_ERROR / SOURCE_LOCAL (agy liefert im stdout-`result` kein
+            Provider-Status-Feld -> nicht geraten). EINZIGE Ausnahme (#3839 E10b):
+            traegt der Fehlertext den belegten Anbieter-Wortlaut der Kontingent-
+            Absage ("Individual quota reached" / "RESOURCE_EXHAUSTED"), ist es
+            KIND_PROVIDER_ERROR / SOURCE_PROVIDER. `text` = `error`/`response` (Diagnosebeleg). Der Fehler ist
             KEINE Modellantwort -> nie in `raw_output`; er armiert den Fail-closed-
             Merker (`run_error`/`agy_result_error` in `cmd_run`).
 
@@ -2830,13 +2922,57 @@ def _agy_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
         sid = r.get("conversation_id") or obj.get("conversation_id")
         status = r.get("status")
         if status != "SUCCESS":
+            fehlertext = r.get("error") or r.get("response") or roh
+            # #3839 E10b: NUR der belegte Anbietertext macht aus dem agy-Fehler
+            # einen Anbieter-/Kontingent-Fehler (`provider`); alles andere bleibt
+            # `local` (z. B. "invalid model selection").
+            if _agy_ist_kontingent_text(fehlertext):
+                return LE(kind=adapter_puls.KIND_PROVIDER_ERROR,
+                          source=adapter_puls.SOURCE_PROVIDER, stream=stream,
+                          text=fehlertext, status=status, session_id=sid)
             return LE(kind=adapter_puls.KIND_LOCAL_ERROR, source=adapter_puls.SOURCE_LOCAL,
-                      stream=stream, text=(r.get("error") or r.get("response") or roh),
+                      stream=stream, text=fehlertext,
                       status=status, session_id=sid)
         return LE(kind=adapter_puls.KIND_ACTIVITY, source=adapter_puls.SOURCE_CLI,
                   stream=stream, status=status, session_id=sid)
     return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
               stream=stream, text=roh, session_id=obj.get("conversation_id"))
+
+
+def _agy_stderr_ereignis_aus_zeile(zeile):
+    """agy-eigene Fehlerstruktur, belegt in #3812 ausgabe.log:159.
+
+    Nur gueltiges AGY_ERROR-JSON traegt Herkunft, niemals stderr-Freitext.
+    Die Kontingent-Signalmenge kommt unveraendert aus #3839.
+    """
+    if not zeile.startswith("AGY_ERROR: "):
+        return None
+    try:
+        obj = json.loads(zeile[len("AGY_ERROR: "):])
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    status, code = obj.get("status"), obj.get("error_code")
+    anbieter = adapter_puls.agy_ist_anbieter_zeile("AGY_ERROR: " + json.dumps(obj))
+    text = obj.get("short_error")
+    if not isinstance(text, str):
+        text = ""
+    if anbieter:
+        belege = []
+        if isinstance(status, str) and status not in text:
+            belege.append(status)
+        if code is not None and str(code) not in text:
+            belege.append(json.dumps({"error_code": code}))
+        if belege:
+            text = "%s: %s" % (" / ".join(belege), text)
+    elif not isinstance(status, str) or status == "SUCCESS":
+        return None
+    return adapter_puls.LaufEreignis(
+        kind=(adapter_puls.KIND_PROVIDER_ERROR if anbieter
+              else adapter_puls.KIND_LOCAL_ERROR),
+        source=(adapter_puls.SOURCE_PROVIDER if anbieter else adapter_puls.SOURCE_LOCAL),
+        stream=adapter_puls.STREAM_STDERR, text=text, status=status)
 
 
 class _PiEreignis(adapter_puls.LaufEreignis):
@@ -3306,6 +3442,50 @@ class PiVerbrauch:
                 "token_vollstaendig": not any(self.daten[feld] for _, feld in luecken)}
 
 
+class OpencodeVerbrauch:
+    """Tokenzahlen je step_finish; nie Schritte zu einer Preisstufe summieren.
+
+    Fehlende Werte sind keine gemessene Null.
+
+    Semantik: e2_vorab_messung.md:232-238 (Plugin 1.5.1): input ohne Cache,
+    output ohne reasoning. Reasoning wird zur Ausgabe addiert, da der
+    bestehende SDK-Exporter keine numerische reasoning-Nutzungsart kennt.
+    """
+
+    def __init__(self):
+        self.schritte = []
+        self.unvollstaendig = False
+
+    def zeile(self, zeile):
+        try:
+            obj = json.loads(zeile)
+        except (ValueError, TypeError):
+            return
+        if not isinstance(obj, dict) or obj.get("type") != "step_finish":
+            return
+        part = obj.get("part")
+        tokens = part.get("tokens") if isinstance(part, dict) else None
+        tokens = tokens if isinstance(tokens, dict) else {}
+        cache = tokens.get("cache")
+        cache = cache if isinstance(cache, dict) else {}
+        werte = {**{k: tokens.get(k) for k in ("input", "output", "reasoning")},
+                 **{k: cache.get(k) for k in ("read", "write")}}
+        if not all(type(v) is int and v >= 0 for v in werte.values()):
+            self.unvollstaendig = True
+            return
+        self.schritte.append({
+            "input_tokens": werte["input"] + werte["read"] + werte["write"],
+            "output_tokens": werte["output"] + werte["reasoning"],
+            "cache_read": werte["read"], "cache_creation": werte["write"]})
+
+    def zahlen(self):
+        """Export je Modellaufruf; bei Luecken weiterhin keine Teilabrechnung."""
+        if self.unvollstaendig:
+            sys.stderr.write("[trace] opencode-Verbrauch unvollstaendig: step_finish ohne vollstaendige Token-Zahlen; keine Generation\n")
+            return [{"unvollstaendig": True}]
+        return self.schritte
+
+
 class AgyVerbrauch:
     """Numerische agy-Usage aus dem `result`-Ereignis (`result.usage`); nie Texte.
 
@@ -3432,9 +3612,12 @@ class PapierLeseProtokoll:
             state = part.get("state")
             if not isinstance(state, dict) or not isinstance(state.get("input"), dict):
                 return
-            pfad = self._pfad(state["input"].get("filePath"))
-            roh = state["input"].get("filePath")
-            call = part.get("callID")
+            # Native V1: filePath/callID; native V2.4.4: path/id.
+            # Proven by round3-full-boundary.log and E4 go-read.log.
+            v2 = "id" in part and "callID" not in part
+            roh = state["input"].get("path" if v2 else "filePath")
+            pfad = self._pfad(roh)
+            call = part.get("id" if v2 else "callID")
             sid = obj.get("sessionID")
             if pfad is not None and isinstance(call, str) and isinstance(sid, str):
                 if state.get("status") == "completed":
@@ -3516,6 +3699,10 @@ class PapierLeseProtokoll:
             # Pi-GO liest zusaetzlich stand/**; diese genehmigten Erfolge
             # duerfen den Nachweis der bezeichneten Papiere nicht entwerten.
             status = "belegt"
+        if (self.cli == "opencode" and self.erlaubt and self.stand_ordner
+                and self.erlaubt.issubset(pfade)):
+            # E4: OpenCode-GO may also read additional approved stand/** files.
+            status = "belegt"
         nachweis = {"status": status, "erfolgreiche_pfade": pfade}
         if self.cli in ("pi", "opencode", "claude"):
             nachweis["fremd_gelesen"] = sorted(self.fremd)
@@ -3528,29 +3715,26 @@ class PapierLeseProtokoll:
         return nachweis
 
 
-def papier_rechte_opencode(pfade, stand_ordner=None):
-    """V6/noVCS: Node win32.relative('/', absolute), NICHT relativ zum cwd.
+def papier_rechte_opencode(pfade, stand_ordner=None, workspace_root=None):
+    """2.4.4: read targets match paths relative to the noVCS workspace.
 
-    Primärquelle v1.19.0 tool/read.ts + project/project.ts. Das Profil gilt
-    ausschließlich für den zuvor belegten noVCS-Arbeitsordner.
+    E3 pattern-probe.log: only the workspace-relative pattern matched;
+    absolute, drive-relative and **/basename rejected the same local fixture.
     """
+    base = Path(workspace_root or os.getcwd()).resolve()
     read = {"*": "deny"}
     for p in pfade:
         p = Path(p).resolve()
-        if os.name == "nt":
-            # Node '/' liegt auf dem Laufwerksroot des cwd (hier Papierordner).
-            muster = str(p.relative_to(p.anchor))
-        else:
-            muster = str(p.relative_to("/"))
+        muster = Path(os.path.relpath(p, base)).as_posix()
         if any(c in muster for c in "*?[]"):
             raise ValueError("Papierpfad enthält Rechte-Musterzeichen: %s" % p)
         read[muster] = "allow"
     for p in stand_ordner_liste(stand_ordner):
-        muster = str(p.relative_to(p.anchor))
+        muster = Path(os.path.relpath(p, base)).as_posix()
         if any(c in muster for c in "*?[]") or p.name != "stand":
             raise ValueError("Stand-Lesemenge braucht einen musterfreien Unterordner stand")
         # Wert: nur stand/**; Quelle: W8b-E0; Nachbarordner bleiben gesperrt.
-        read[muster + os.sep + "**"] = "allow"
+        read[muster + "/**"] = "allow"
     return {"*": "deny", "read": read}
 
 
@@ -3655,8 +3839,13 @@ def _profil_pruefen(args):
                 "nichts gesendet." % (args.cli, gewaehlt[0][1], gewaehlt[1][1]))
     profil, profil_schalter = gewaehlt[0]
     if args.cli not in PROFILE[profil]:
+        ausweg = "--cli claude"
+        if args.cli in ("opencode", "pi"):
+            ausweg += ", oder Lauf mit Werkzeugen über eine Rollendatei mit `permission:`"
         return ("werkzeuge_ablehnung: %s: kein Nachweis der wirksamen "
-                "Werkzeugliste für %s" % (args.cli, args.cli))
+                "Werkzeugliste für %s; im Adapter ist für %s kein Nachweis "
+                "implementiert; PROFILE nur claude. Ausweg: %s; nichts gesendet."
+                % (args.cli, args.cli, args.cli, ausweg))
     for feld, schalter in (
             ("claude_werkzeuge", "--claude-werkzeuge"),
             ("claude_freigabe", "--claude-freigabe"),
@@ -3919,6 +4108,10 @@ def _spawn(argv, prompt_text, timeout, puls=None,
     #    geparst ist -> der Lauf ist SOFORT stoppbar (Hauptschleife killt den
     #    Baum), statt bis zum Stille-Budget zu warten.
     _jsonl_rest = {"stdout": ""}
+    # #3236 E9.3: Der Review-Beleg ist vollstaendig (Plan: keine gekappte
+    # Fundliste), ohne Zeilengrenze. Der Puls-Parser behaelt seinen bestehenden
+    # JSONL_RESTPUFFER_MAX; dessen Verwerfen darf den Beleg nicht veraendern.
+    _review_rest = {"stdout": ""}
     _pi_zeilen_schwanz = {"aktiv": False}
     _strukturierter_fehler = {"treffer": False}
     # W-KONT-ADAPTER-1 S2-L Weg (ii) + SYS-GRAPH-PFLEGE-02 E2: Zustand der
@@ -4091,6 +4284,10 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         gehalten, nie geraten). Deckel: JSONL_RESTPUFFER_MAX, fuer Pi
         PI_ZEILE_MAX (ganze Antwort in einer Zeile, D5). Der Zeilentyper wird per
         CLI gewaehlt (`_ereignis_aus_zeile`), die Verbuchung ist CLI-neutral."""
+        if puls is not None and hasattr(puls, "code_review_stream"):
+            review_zeilen = (_review_rest["stdout"] + text).split("\n")
+            _review_rest["stdout"] = review_zeilen.pop()
+            puls.code_review_stream.extend(z for z in review_zeilen if z.strip())
         if _pi_zeilen_schwanz["aktiv"]:
             # Discard only until THIS line ends; never parse a payload fragment
             # as a new event (also applies to a rejected overlong answer).
@@ -4125,6 +4322,8 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                     puls.pi_verbrauch.zeile(zeile)
                 if puls is not None and hasattr(puls, "agy_verbrauch"):
                     puls.agy_verbrauch.zeile(zeile)
+                if puls is not None and hasattr(puls, "opencode_verbrauch"):
+                    puls.opencode_verbrauch.zeile(zeile)
                 if puls is not None and hasattr(puls, "papier_leseprotokoll"):
                     puls.papier_leseprotokoll.zeile(zeile)
                 _verbuche_strukturiertes_ereignis(_ereignis_aus_zeile(cli, zeile))
@@ -4277,6 +4476,10 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                 pass
             # Lauf-Ende: ein unvollstaendig gebliebener JSONL-Rest ist nicht sicher
             # auswertbar -> fail-closed als `unknown` (nie als halbe Modellantwort).
+            if jsonl and puls is not None and hasattr(puls, "code_review_stream"):
+                if _review_rest["stdout"].strip():
+                    puls.code_review_stream.append(_review_rest["stdout"])
+                _review_rest["stdout"] = ""
             if jsonl and _jsonl_rest["stdout"].strip():
                 if stdin_stufen is not None:
                     # Ohne Zeilenende kein belastbarer Proben-Nachweis.
@@ -4295,6 +4498,8 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                         puls.pi_verbrauch.zeile(_jsonl_rest["stdout"])
                     if puls is not None and hasattr(puls, "agy_verbrauch"):
                         puls.agy_verbrauch.zeile(_jsonl_rest["stdout"])
+                    if puls is not None and hasattr(puls, "opencode_verbrauch"):
+                        puls.opencode_verbrauch.zeile(_jsonl_rest["stdout"])
                     if puls is not None and hasattr(puls, "papier_leseprotokoll"):
                         puls.papier_leseprotokoll.zeile(_jsonl_rest["stdout"])
                     _verbuche_strukturiertes_ereignis(_ereignis_aus_zeile(
@@ -4339,7 +4544,19 @@ def _spawn(argv, prompt_text, timeout, puls=None,
             stdin_stufen.strom_ende()
         for t in threads:
             t.join(timeout=10)
-        return "".join(puffer["stdout"]), "".join(puffer["stderr"])
+        err = "".join(puffer["stderr"])
+        if cli == "agy":
+            # Nach stdout verbuchen: ein lokales ERROR-result darf den belegten
+            # Anbieterfehler nicht durch Thread-Reihenfolge entwerten. Vorhandener
+            # stderr-Puffer, auch ohne abschliessendes LF; kein neues Limit.
+            fehler = None
+            for zeile in err.splitlines():
+                ev = _agy_stderr_ereignis_aus_zeile(zeile)
+                if ev is not None and (fehler is None
+                        or ev.kind == adapter_puls.KIND_PROVIDER_ERROR):
+                    fehler = ev
+            _verbuche_strukturiertes_ereignis(fehler)
+        return "".join(puffer["stdout"]), err
 
     def _puls_schreiben():
         if puls_datei and puls is not None:
@@ -4456,8 +4673,11 @@ def _werkzeug_satz_pruefen(args):
     Schalter angegeben ist — sonst None. Laut statt still ignoriert
     (Modellkarten-Regel: kann nicht -> laut melden)."""
     gesetzt = [n for n, w in (("--claude-werkzeuge", getattr(args, "claude_werkzeuge", None)),
-                              ("--claude-freigabe", getattr(args, "claude_freigabe", None)))
+                              ("--claude-freigabe", getattr(args, "claude_freigabe", None)),
+                              ("--claude-setting-sources", getattr(args, "claude_setting_sources", None)))
                if w is not None and w != []]
+    if getattr(args, "claude_code_review", False):
+        gesetzt.append("--claude-code-review")
     if gesetzt and getattr(args, "cli", None) != "claude":
         return ("%s gilt nur fuer --cli claude; fuer %r ist kein Werkzeug-"
                 "Schalter gemessen — es wird keiner erfunden."
@@ -4505,6 +4725,44 @@ DIENST_SPERRE_ENV = "OPENCODE_CONFIG_CONTENT"
 # Plugin-Laden darf keine Projekt-Konfig am Lauf-Ort oder im Adapter-Repo brauchen.
 OPENCODE_OTEL_PLUGIN = "@devtheops/opencode-plugin-otel"
 JSON5_INSTALL_ZEILE = "python -m pip install json5"
+
+
+def _opencode_v2_gate(root=None):
+    """Fail closed before spawning OpenCode: manifest, import and registration.
+
+    This is a local Node probe, not an OpenCode/model invocation. 30 s is the
+    existing JS gate test's hang guard; expiration refuses startup, never opens
+    the gate. The host's eventual plugin load is separately covered live.
+    """
+    root = Path(root) if root is not None else _REPO_ROOT
+    plugin = root / ".opencode" / "plugins" / "ks_gate_hook"
+    try:
+        manifest = json.loads((plugin / "package.json").read_text(encoding="utf-8"))
+        entry = plugin / "index.js"
+        if (not isinstance(manifest, dict)
+                or manifest.get("exports") != "./index.js"
+                or manifest.get("type") != "module"
+                or not entry.is_file()):
+            raise ValueError("ungueltiges V2-Manifest")
+        node = which("node")
+        if not node:
+            raise ValueError("Node fuer Gate-Ladeprobe fehlt")
+        probe = subprocess.run([
+            node, "--input-type=module", "-e",
+            'const p=(await import(process.argv[1])).default; '
+            'let registered=false; '
+            'if(p.id!=="ks-gate-hook") throw Error("gate id"); '
+            'await p.setup({location:{directory:process.argv[2]},tool:{hook:(n,f)=>{'
+            'if(n==="execute.before" && typeof f==="function") registered=true;}}}); '
+            'if(!registered) throw Error("no gate hook");',
+            entry.resolve().as_uri(), str(root)],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+            encoding="utf-8", errors="replace", **verborgen_kwargs())
+        if probe.returncode:
+            raise ValueError("V2-Gate nicht ladbar (Node Exit %s)" % probe.returncode)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise DienstSperreFehler("KS-OpenCode-Gate fehlt oder laedt nicht: %s" % exc) from None
+    return plugin.resolve()
 
 
 class DienstSperreFehler(Exception):
@@ -4714,7 +4972,13 @@ def _opencode_dienst_sperre(lauf_ort, global_dir, eltern_gesetzt):
         else:
             bericht["grund"] = "globale Einstellung ohne Dienste"
         return {}, bericht
-    sperre = {"mcp": {name: {"enabled": False} for name in fremd}}
+    # 2.4.4 drops enabled-only legacy MCP entries during translation.
+    # Native policies remove denied servers before connection, without copying
+    # commands, headers or environment values from global configuration.
+    # Source + real-host RED/GREEN: #575 MESSUNG_E3_roh/v244-mcp-schema.txt.
+    sperre = {"policies": [
+        {"action": "mcp.use", "resource": name, "effect": "deny"}
+        for name in fremd]}
     return {DIENST_SPERRE_ENV: json.dumps(sperre)}, bericht
 
 
@@ -4839,8 +5103,21 @@ def cmd_run(args):
             return EX_RUN_ERROR
     begrenztes_lesen = getattr(args, "pruef_art", None) in BEGRENZTES_LESEN_PRUEF_ARTEN
     lese_grenze_warnung = None
-    prompt_text = auftrag_mit_startsatz(prompt_text, getattr(args, "pruef_art", None),
-                                        getattr(args, "lauf_rolle", None))
+    if getattr(args, "claude_code_review", False):
+        # #3236: der gemessene Slash-Aufruf muss am Anfang von stdin stehen.
+        # Nur die belegte lokale Syntax, keine allgemeinen Prompt-Ausnahmen.
+        if (args.cli != "claude"
+                or getattr(args, "lauf_rolle", None) != "pruefer-audit"
+                or getattr(args, "claude_setting_sources", None) != "user"
+                or re.fullmatch(r"/code-review medium --max-findings all "
+                                r"[0-9a-f]{40,64}\.\.[0-9a-f]{40,64}\s*",
+                                prompt_text) is None):
+            sys.stderr.write("FEHLER: code-review erwartet lokalen Slash-Aufruf, "
+                             "pruefer-audit und Quellenwahl user.\n")
+            return EX_USAGE
+    else:
+        prompt_text = auftrag_mit_startsatz(prompt_text, getattr(args, "pruef_art", None),
+                                            getattr(args, "lauf_rolle", None))
     stand_ordner = getattr(args, "stand_ordner", None)
     if stand_ordner is not None and getattr(args, "pruef_art", None) not in ("go_nachpruefung", "go_sichtung"):
         sys.stderr.write("FEHLER: --stand-ordner nur fuer go_nachpruefung oder go_sichtung.\n")
@@ -5055,6 +5332,10 @@ def cmd_run(args):
             if args.cli == "agy":
                 zusatz["angelegte_dateien"] = angelegte_dateien
             if args.cli == "claude":
+                if getattr(args, "claude_setting_sources", None) is not None:
+                    zusatz["setting_sources"] = args.claude_setting_sources
+                if getattr(args, "claude_code_review", False):
+                    zusatz["code_review"] = True
                 if profil_name:
                     zusatz["profil"] = profil_name
                 if getattr(args, "claude_werkzeuge", None) is not None:
@@ -5117,11 +5398,15 @@ def cmd_run(args):
     # aus den (optionalen) CLI-Argumenten; fehlen sie (Alt-Aufrufer/Tests), gelten
     # die Modul-Standardwerte.
     puls = adapter_puls.puls_aus_args(args)
+    if args.cli == "claude" and getattr(args, "claude_code_review", False):
+        puls.code_review_stream = []
     if args.cli == "pi":
         puls.pi_werkzeug_spur = PiWerkzeugSpur()
         puls.pi_verbrauch = PiVerbrauch()
     if args.cli == "agy":
         puls.agy_verbrauch = AgyVerbrauch()
+    if args.cli == "opencode":
+        puls.opencode_verbrauch = OpencodeVerbrauch()
     if papier_pfade:
         puls.papier_leseprotokoll = PapierLeseProtokoll(
             args.cli, papier_pfade, w.workspace_root, stand_ordner=stand_ordner)
@@ -5237,16 +5522,12 @@ def cmd_run(args):
                 "files": [str(p) for p in papier_pfade],
                 "directories": [str(p) for p in stand_ordner_liste(stand_ordner)]})}
     if papier_pfade and begrenztes_lesen and args.cli == "opencode" and not fake_cli:
-        rechte = papier_rechte_opencode(papier_pfade, stand_ordner=stand_ordner)
+        rechte = papier_rechte_opencode(papier_pfade, stand_ordner=stand_ordner,
+                                         workspace_root=ziel)
         overlay = {}
         if DIENST_SPERRE_ENV in sperre_env:
             overlay = json.loads(sperre_env[DIENST_SPERRE_ENV])
-        plugins = sorted((_REPO_ROOT / ".opencode" / "plugins").glob("*.js"))
-        if not any(p.name == "ks_gate_hook.js" for p in plugins):
-            sys.stderr.write("FEHLER: KS-OpenCode-Gate fehlt — kein Treue-Start.\n")
-            return EX_RUN_ERROR
-        overlay.update({"permission": rechte, "agent": {rolle: {"permission": rechte}},
-                        "plugin": [p.resolve().as_uri() for p in plugins]})
+        overlay.update({"permission": rechte, "agent": {rolle: {"permission": rechte}}})
         spawn_kwargs["extra_env"] = {**sperre_env, DIENST_SPERRE_ENV: json.dumps(overlay)}
     # #3381: EIN finaler Ort, nach Dienst-Sperre, Werkzeug-Profil und Treue.
     # Nur die selbst aufgebaute Kind-Konfig lesen, NIE den Eltern-Wert (Q2).
@@ -5255,9 +5536,24 @@ def cmd_run(args):
         extra_env = spawn_kwargs.get("extra_env", {})
         overlay = (json.loads(extra_env[DIENST_SPERRE_ENV])
                    if DIENST_SPERRE_ENV in extra_env else {})
-        if _trace_an():
-            overlay["plugin"] = list(dict.fromkeys(
-                [*overlay.get("plugin", []), OPENCODE_OTEL_PLUGIN]))
+        if not fake_cli:
+            try:
+                gate = _opencode_v2_gate()
+            except DienstSperreFehler as exc:
+                sys.stderr.write("FEHLER: %s — OpenCode wird NICHT gestartet.\n" % exc)
+                return EX_RUN_ERROR
+            # V2 directory packages, same IDs/absolute paths as auto-discovery.
+            # Host deduplication is measured in live_oc_plugins_v2.py.
+            plugins = [gate, *(gate.parent / name for name in (
+                "ks_disziplin_reminder", "ks_kontext_melder", "ks_wieder",
+                "ks_session_title", "ks_bericht"))]
+            for plugin in plugins:
+                if not (plugin / "package.json").is_file() or not (plugin / "index.js").is_file():
+                    sys.stderr.write("FEHLER: KS-OpenCode-Plugin fehlt: %s — OpenCode wird NICHT gestartet.\n" % plugin)
+                    return EX_RUN_ERROR
+            overlay["plugins"] = list(dict.fromkeys([*overlay.get("plugins", []),
+                                                     *(str(p) for p in plugins)]))
+        # OTEL's V1 entry must not be injected into a V2 host until compatible.
         # Ticket #3452: Titel-Modell als Daten aus der Registry, keine Modellwahl hier.
         overlay["small_model"] = model_registry.OPENCODE_TITEL_MODELL
         spawn_kwargs["extra_env"] = {
@@ -5550,6 +5846,8 @@ def cmd_run(args):
             "adapter_dateien": angelegte_dateien,
         },
     }
+    if hasattr(puls, "code_review_stream"):
+        envelope["meta"]["code_review_stream"] = puls.code_review_stream
     if werkzeug_probe is not None:
         if werkzeug_probe.name == "ohne-werkzeuge":
             envelope["meta"]["ohne_werkzeuge"] = werkzeug_probe.spur
@@ -5594,6 +5892,10 @@ def cmd_run(args):
         _quelle = _verbrauch_in_spur("pi", args.model, _pi_zahlen)
         if _quelle == "pi" and not puls.pi_verbrauch.ergebnis()["token_vollstaendig"]:
             _LETZTER_LAUF["verbrauch_quelle"] = "pi_unvollstaendig"
+    if args.cli == "opencode":
+        # Kontext-Preisstufen gelten je Modellaufruf, nicht fuer die Lauf-Summe.
+        for _zahlen in puls.opencode_verbrauch.zahlen() or [None]:
+            _verbrauch_in_spur("opencode", args.model, _zahlen)
     if args.cli == "agy":
         envelope["meta"]["agy_verbrauch"] = puls.agy_verbrauch.ergebnis()
         _verbrauch_in_spur("agy", args.model, puls.agy_verbrauch.zahlen())
@@ -5623,6 +5925,15 @@ def cmd_run(args):
         # sein (drei moegliche Quellen: Puls-Riegel, getyptes Fehlerereignis,
         # unauswertbares Ereignis - am Zeitpunkt aendert das nichts, NACH).
         return EX_RUN_ERROR        # Zustands-Abbruch = Lauf-Fehler (D5, kein neuer Code)
+    # D5 / #5111: kein neuer Exit-Code; ohne Antwort ist der Lauf kein Erfolg.
+    # Die Huelle steht schon auf stdout. run_error MIT Antwort bleibt Exit 0.
+    if run_status == "empty":
+        sys.stderr.write("AUSFALL: leere Modell-Antwort (run_status=empty) - kein Erfolg\n")
+        return EX_RUN_ERROR
+    if run_status == "run_error" and not stdout.strip():
+        sys.stderr.write("AUSFALL: Lauf-Fehler (run_status=run_error, returncode=%s)\n"
+                         % returncode)
+        return EX_RUN_ERROR
     # SYS-ADAPTER-ZEITPUNKT-01: NACH dem Senden - das Modell ist gelaufen.
     return EX_OK
 
@@ -5653,6 +5964,58 @@ def _auto_welle_id():
     """
     import set_schalter
     return set_schalter.ticket_kennung_aus_cwd(os.getcwd())
+
+
+def _kern_waechter_ziel(args):
+    """Ziel des Kern-Schalter-Wächters (SYS-FIXDIENST-01 E2 (b)): genau die Wurzel-Logik von `cmd_run`
+    (`wurzeln.aufloesen`); ausdruecklich genannt (Parameter oder Umgebung) -> `workspace_root`, sonst
+    das Arbeitsverzeichnis. `WurzelFehler` -> None (der Lauf meldet den Fehler selbst wie bisher)."""
+    try:
+        w = wurzeln.aufloesen(
+            __file__,
+            workspace_root=getattr(args, "workspace_root", None),
+            control_root=getattr(args, "control_root", None))
+    except wurzeln.WurzelFehler:
+        return None
+    if w.herkunft["workspace_root"] in (wurzeln.QUELLE_PARAMETER, wurzeln.QUELLE_UMGEBUNG):
+        return w.workspace_root
+    return os.getcwd()
+
+
+def _mit_kern_waechter(fn, args):
+    """Kern-Schalter-Wächter um `fn(args)` (SYS-FIXDIENST-01 E2 (b), Ticket #4768): liest `core.worktree`
+    und `core.bare` der gemeinsamen Git-Config des Lauf-Ziels vor dem Lauf und vergleicht danach. Befund:
+    Zeile `KERN-SCHALTER-BEFUND:` sofort auf stderr; ein sonst gruener Exit 0 wird `EX_RUN_ERROR`, jeder
+    andere Exit bleibt. Eine Ausnahme des Laufs wird nie verdraengt (der Vergleich laeuft im finally in
+    eigenem try/except). Kein Selbst-Heilen, nur der Befehl wird gedruckt."""
+    waechter = None
+    try:
+        ziel = _kern_waechter_ziel(args)
+        if ziel is not None:
+            try:
+                from scripts import ks_ort_git
+            except ImportError:
+                import ks_ort_git
+            waechter = ks_ort_git.kern_waechter(ziel)
+    except Exception as exc:  # noqa: BLE001 — Systemgrenze: der Wächter ist Beigabe, kein Tor
+        sys.stderr.write("WARNUNG (Kern-Wächter): nicht angelegt — %s: %s\n"
+                         % (type(exc).__name__, exc))
+        waechter = None
+    try:
+        rc = fn(args)
+    finally:
+        if waechter is not None:
+            try:
+                waechter.nachher_vergleich()
+            except Exception as exc:  # noqa: BLE001 — Melden, nie die Ausnahme des Laufs verdraengen
+                try:
+                    sys.stderr.write("WARNUNG (Kern-Wächter): Nachher-Vergleich ausgefallen — %s: %s\n"
+                                     % (type(exc).__name__, exc))
+                except Exception:  # noqa: BLE001
+                    pass
+    if waechter is not None and waechter.befund_zeilen and not rc:
+        return EX_RUN_ERROR
+    return rc
 
 
 def main(argv=None):
@@ -5795,6 +6158,12 @@ def main(argv=None):
                     help="NUR --cli claude, wiederholbar: Rechte-Regel, die "
                          "ohne Rueckfrage laeuft (-> claude --allowedTools), "
                          "z.B. 'Bash(python rag_suche.py search *)'.")
+    pr.add_argument("--claude-code-review", action="store_true",
+                    help="#3236: gemessene Review-Rechte und vollstaendiger zugeordneter Stream")
+    pr.add_argument("--claude-setting-sources", default=None,
+                    help="NUR --cli claude: Quellenliste user,project,local fuer "
+                         "--setting-sources. Ohne Angabe unveraendert; "
+                         "user schliesst Projektquellen aus, nicht Benutzer-Hooks.")
     pr.add_argument("--prompt-fassung", type=prompt_fassung_argument, default=None,
                     help="W5a: 12-stellige Hex-Kennung der Prompt-Vorlage (optional)")
     pr.add_argument("--pruef-art", default=None, choices=TRACE_PRUEF_ARTEN,
@@ -5841,7 +6210,8 @@ def main(argv=None):
         # S1a-1: die Huelle sitzt HIER, nicht an cmd_run — cmd_run bleibt damit
         # unveraendert aufrufbar (Tests/Fixtures, die es direkt rufen, merken
         # nichts). Ohne KS_SPUREN_AN ist das ein reiner Durchreicher.
-        return _mit_trace(cmd_run, args)
+        # SYS-FIXDIENST-01 E2 (b): Kern-Schalter-Wächter um den ganzen Lauf (alle Startwege ueber `main`).
+        return _mit_kern_waechter(lambda args: _mit_trace(cmd_run, args), args)
     parser.print_help()
     # SYS-ADAPTER-ZEITPUNKT-01: VOR dem Senden - kein Lauf wurde je gestartet.
     return EX_RUN_ERROR

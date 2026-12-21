@@ -88,6 +88,65 @@ if str(_REPO_ROOT) not in sys.path:
 _SCRIPTS = _REPO_ROOT / "scripts"
 
 
+# #3236 E9, Runde 13: nur die alten Vertragswelten, NICHT die E9-Tests.
+# Explizite Auswahl statt pauschaler Freistellung der gesamten Testsuite.
+_E9_ALTWELTEN = {
+    "test_pruef_mass_w3", "test_ticket_sitzung_fremd",
+    "test_ticket_sitzung_fremd_gehostet", "test_ticket_sitzung_nurpruefen",
+    "test_ticketweg_e2", "test_landen_beispiele_tafel_t3177",
+    "test_schlank_w3_landen", "test_ticket_sitzung_l5",
+    "test_ticket_sitzung_ksbau_probe", "test_wksbau6_b4_landung",
+    "test_t2304_w11b_beispiele", "test_testbau_w2_beispiele",
+    "test_t2304_w14_beispiele", "test_w_haerte_a_papiere_umzug",
+    "test_w_haerte_b_pruef_runden", "test_w_abbau_11_sets",
+    "test_w3_kopf_zustand", "test_praxis_probe_projekt_marke",
+    "test_fuetterung_verweis_beispiele",
+    "test_w5_pruef_kommentar_wege",
+}
+
+
+@pytest.fixture(autouse=True)
+def _e9_altwelt_eingaben(request):
+    """Liefert Audit-Eingaben nur dort, wo ein anderer Vertrag geprueft wird."""
+    if request.module.__name__.split(".")[-1] not in _E9_ALTWELTEN:
+        yield
+        return
+    from _e9_testwelt import ticket_vorgabe, gegencheck_vorgabe
+    import importlib.machinery
+    import types
+    import ticket_sitzung
+    import gegencheck
+
+    # Eigener Rueckbau: monkeypatch.undo() in Mehrphasen-Tests darf nicht auch
+    # ihre Grundwelt entfernen. Beide Importwege (auch nicht registrierte
+    # spec_from_file_location-Module) erhalten dieselben Eingaben.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("KS_E9_TESTWELT", "1")
+
+        def belegen(modul):
+            if not isinstance(modul, types.ModuleType):
+                return
+            datei = getattr(modul, "__file__", None)
+            if datei is None:
+                return
+            if Path(datei).resolve() == _SCRIPTS / "ticket_sitzung.py":
+                ticket_vorgabe(modul, patch)
+            elif Path(datei).resolve() == _SCRIPTS / "gegencheck.py":
+                gegencheck_vorgabe(modul, patch)
+
+        for modul in {ticket_sitzung, gegencheck, *(
+                m for m in request.module.__dict__.values() if isinstance(m, types.ModuleType))}:
+            belegen(modul)
+        laden = importlib.machinery.SourceFileLoader.exec_module
+
+        def mit_eingaben(loader, modul):
+            laden(loader, modul)
+            belegen(modul)
+
+        patch.setattr(importlib.machinery.SourceFileLoader, "exec_module", mit_eingaben)
+        yield
+
+
 #: Testdateien, die Werkstatt-Daten (`docs/worker/*`) ueber die Werkstatt-Wurzel der Worker-Skripte lesen.
 _WERKSTATT_TESTS = ("test_worker_", "test_popup_block")
 
@@ -560,25 +619,32 @@ _E3_OHNE_FAKE_MODULE = ("test_graph_pflege01_e3_beispiele",
 
 
 @pytest.fixture(autouse=True)
-def _e3_auftrag_mit_diff_hermetisch(request, tmp_path_factory, monkeypatch):
+def _e3_auftrag_mit_diff_hermetisch(request, tmp_path_factory):
     if (request.node.name.startswith("test_fk2_")
             or request.module.__name__.split(".")[-1] in _E3_OHNE_FAKE_MODULE):
+        yield
         return
     gp = sys.modules.get("graph_prototype_w_graph2")
     if gp is None or not hasattr(gp, "_auftrag_mit_diff"):
+        yield
         return
 
     # EIN stabiler Pfad je Test: Tests vergleichen argv-Listen byte-genau.
     pfad = tmp_path_factory.mktemp("auftrag") / "pruef_auftrag.md"
     pfad.write_text("AUFTRAG (Test-Ersatz)\n", encoding="utf-8")
 
-    def fake(prompt_file, wurzel, beispiele_text="", rueckverfolgung_text=""):
+    def fake(prompt_file, wurzel, beispiele_text="", rueckverfolgung_text="",
+             bau_bericht=""):
         # pruefen_node loescht die Temp-Datei nach dem Lauf: neu anlegen.
         pfad.write_text("AUFTRAG (Test-Ersatz)\n", encoding="utf-8")
         return str(pfad)
 
-    monkeypatch.setattr(gp, "_auftrag_mit_diff", fake)
-    monkeypatch.setattr(gp, "e3_beispiele_block", lambda state: "")
+    # #3236: Mehrphasen-Tests rufen monkeypatch.undo(); ihre Grundwelt bleibt
+    # dennoch bis zum Testende hermetisch (wie beim vorhandenen Rot-Tor).
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(gp, "_auftrag_mit_diff", fake)
+        patch.setattr(gp, "e3_beispiele_block", lambda state: "")
+        yield
 
 
 # --- SYS-TESTBAU-01 T3-1: Temp-Reste nicht liegen lassen (nicht autouse) ------

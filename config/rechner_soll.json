@@ -1,0 +1,71 @@
+{
+  "_zweck": "RV-4 (#4646): Soll-Stand der Rechner als Daten. Jede Zeile hat id, soll und quelle. Schicht grund = fuer jeden Rechner gleich; Schicht verbund = Hans' Verbund (Router-Vorschlag); rechner.<name> = Ablage-Ort und rechner-eigene Zusaetze. Reine Daten: kein Abgleich, keine Ortsableitung (bleibt #4611 B'8.1). Wert null = ungemessen, dann beginnt die quelle mit 'ungemessen:'. Anmeldungen nur als Vorhanden-Pruefung, nie Inhalt.",
+  "_schema": 1,
+  "schichten": {
+    "grund": {
+      "programme": [
+        {"id": "programm:Git.Git", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID Git.Git, Microsoft.WinGet/Package)"},
+        {"id": "programm:GitHub.cli", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID GitHub.cli)"},
+        {"id": "programm:Python.Python.3.12", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID Python.Python.3.12)"},
+        {"id": "programm:OpenJS.NodeJS.LTS", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID OpenJS.NodeJS.LTS)"},
+        {"id": "programm:Gitleaks.Gitleaks", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID Gitleaks.Gitleaks)"}
+      ],
+      "pfade": []
+    },
+    "verbund": {
+      "mcp": [
+        {"id": "mcp:fal", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt (orca mcp list --environment local)"},
+        {"id": "mcp:blender", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt"},
+        {"id": "mcp:comfy-mcp", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt"},
+        {"id": "mcp:notion", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt"},
+        {"id": "mcp:magnific-hans", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt"},
+        {"id": "mcp:higgsfield", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt"},
+        {"id": "mcp:magnific-job", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt"}
+      ],
+      "routinen": [
+        {"id": "routine:KS-Herzschlag-Anmeldung", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt; am hans-mini ebenfalls vorhanden: docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Geplante Aufgaben"},
+        {"id": "routine:KS_windows_exporter", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt; am hans-mini ebenfalls vorhanden: docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Geplante Aufgaben"}
+      ],
+      "einstellungen": [
+        {"id": "einstellung:autoCompactWindow", "soll": 1000000, "ort": "%USERPROFILE%\\.claude\\settings.json", "quelle": "Uebergabe https://github.com/Hans-Henschel/kalter-stern/issues/4646#issuecomment-7791484735 (Wert von Hans02; Datei selbst nicht gelesen); Plan BAUPLAN_SYS-RECHNERVERBUND-01.md Karte RV-4 (c); RV-6 setzt sie"}
+      ],
+      "anmeldungen": [
+        {"id": "anmeldung:gh", "soll": "vorhanden", "pruefung": "nur Vorhanden-Pruefung (gh auth status: 'Logged in'), nie Inhalt", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.1 und 2.2 Zeile Anmeldungen"}
+      ]
+    }
+  },
+  "rechner": {
+    "hans02": {
+      "ablage_ort": [
+        {"id": "ablage:worktrees", "soll": "D:/00_AI_Projekte/01_Bau_System/Bau_System.worktrees", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.1 Zeile Orca-Projekte (Schalter KS_TICKET_WORKTREES, basis() in scripts/ticket_sitzung.py)"},
+        {"id": "ablage:fremd", "soll": "D:/00_AI_Projekte/01_Bau_System/Bau_System.fremd", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.1 Zeile Orca-Projekte"}
+      ],
+      "zusaetze": [
+        {"id": "routine:KS-Modell-Hinweise", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_cockpit_glance", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_cockpit_tafel", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_cockpit_takt", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_cswap_auto", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_kurzlebig", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_lastwaechter", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_prometheus", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_set_phase", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_wartezeit", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"}
+      ]
+    },
+    "hans-mini": {
+      "ablage_ort": [
+        {"id": "ablage:worktrees", "soll": "C:/ks/Bau_System.worktrees", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Orca-Projekte/Pfade (orca worktree list --environment hans-mini)"},
+        {"id": "ablage:fremd", "soll": "C:/ks/Bau_System.fremd", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Orca-Projekte/Pfade"}
+      ],
+      "zusaetze": []
+    },
+    "razer": {
+      "ablage_ort": [
+        {"id": "ablage:worktrees", "soll": null, "quelle": "ungemessen: orca worktree list --environment razer (Razer nicht erreichbar, B_inventur.md 2.3); Klon-Ordner C:\\ks\\Bau_System steht in config/rechner.json"},
+        {"id": "ablage:fremd", "soll": null, "quelle": "ungemessen: orca repo list --environment razer (Razer nicht erreichbar, B_inventur.md 2.3)"}
+      ],
+      "zusaetze": []
+    }
+  }
+}

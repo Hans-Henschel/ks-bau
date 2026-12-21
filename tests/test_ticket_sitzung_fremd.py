@@ -58,6 +58,17 @@ def _sichern():
         _j.dump(_s, _f)
 _s.setdefault("orte", []).append({"argv": _a, "cwd": _o.getcwd()})
 _sichern()
+if (_a[:1] == ["api"] and len(_a) > 1
+        and _a[1].endswith("/issues/42/comments") and "--slurp" in _a):
+    # #3236: reale Huelle behaelt __main__; nur GitHub liefert Testdaten.
+    from pathlib import Path as _Path
+    _root = _Path(_o.environ["KS_E9_TEST_ROOT"])
+    _y.path[:0] = [str(_root), str(_root / "scripts"), str(_root / "tests")]
+    import ticket_sitzung as _ts
+    from _e9_testwelt import inventar_kommentar as _inventar
+    _werk = _Path(_o.environ["KS_FREMD_ABLAGE"]) / "ks-fremd-probe" / "42"
+    print(_j.dumps([[{"id": 99, "body": _inventar(_ts, _werk, "42")}]]))
+    _y.exit(0)
 if _a[:2] == ["repo", "view"]:
     if _a[2] == "--json":
         print(_j.dumps({"nameWithOwner": "Hans-Henschel/kalter-stern"}))
@@ -135,6 +146,7 @@ def _fremd_aufbauen(welt, tmp_path_factory):
         leck.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         leck.chmod(0o755)
     welt["env"].update(KS_TICKET_WORKTREES=str(welt["wt"]), KS_FREMD_ABLAGE=str(tmp / "ablage"),
+                       KS_E9_TEST_ROOT=str(WURZEL),
                        KS_FAKE_FREMD_ORIGIN=str(origin), GH_HOST="blocked.invalid", GH_TOKEN="gesperrt-im-test",
                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
                        GIT_COMMITTER_EMAIL="t@t",
@@ -166,7 +178,10 @@ def ticket_setzen(w, *marken, nr="42", **felder):
 
 def uebergabe_schreiben(w):
     text = (w["klon"] / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
-    text = "\n".join(z + ("\nkeine" if z.startswith("## ") else "") for z in text.splitlines()[1:]) + "\n"
+    # #3236 E9.4: explizite leere Fundliste statt der alten allgemeinen Leerform.
+    text = "\n".join(z + ("\nkeine Funde" if z == "## Prüf-Funde" else
+                         "\nkeine" if z.startswith("## ") else "")
+                     for z in text.splitlines()[1:]) + "\n"
     (w["steuer"] / "Uebergabe.md").write_text(text, encoding="utf-8")
 
 
@@ -263,6 +278,106 @@ def ort(pfad):
     return os.path.normcase(os.path.realpath(str(pfad)))
 
 
+# B'2.1: Fehler vor Bau: ein Tippfehler darf nie still den alten Ticket-Weg waehlen.
+def test_ticket_weg_vorgabe_alt_und_unbekannter_wert_bricht_ab(monkeypatch, tmp_path):
+    monkeypatch.delenv("KS_TICKET_WEG", raising=False)
+    assert ts.ticket_weg() == "alt"
+    monkeypatch.setenv("KS_TICKET_WEG", "")
+    assert ts.ticket_weg() == "alt"
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    assert ts.ticket_weg() == "ks-bau"
+    for wert in ("xyz", "Ks-Bau"):
+        monkeypatch.setenv("KS_TICKET_WEG", wert)
+        with pytest.raises(SystemExit) as exc:
+            ts.ticket_weg()
+        assert all(w in str(exc.value) for w in (wert, "alt", "ks-bau"))
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path))
+    monkeypatch.setattr(ts.wurzeln, "hauptordner_ort", lambda: str(tmp_path / "papier-haupt"))
+    assert ts.grundkopie_von("kalter-stern") == tmp_path / "papier-haupt"
+    assert ts.grundkopie_von("hmdi") == tmp_path / "hmdi" / "_haupt"
+
+
+def test_ks_bau_klon_fehlt_oder_unbrauchbar_bricht_laut_ab(tmp_path, monkeypatch):
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path))
+    haupt = tmp_path / "ks-bau" / "_haupt"
+    calls = []
+    monkeypatch.setattr(ts, "_gh", lambda *a: calls.append(a))
+    for art in ("fehlt", "kein-git", "zweig-x"):
+        if art == "kein-git":
+            haupt.mkdir(parents=True)
+        elif art == "zweig-x":
+            git(haupt, "init", "-b", "x")
+            git(haupt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "seed")
+        with pytest.raises(SystemExit) as exc:
+            ts.ks_bau_klon()
+        assert str(haupt) in str(exc.value)
+        assert "gh repo clone Hans-Henschel/ks-bau" in str(exc.value)
+        assert calls == []
+        assert haupt.exists() == (art != "fehlt")
+    git(haupt, "branch", "-m", "main")
+    assert ts.ks_bau_klon() == haupt
+
+
+def test_papier_anlage_klont_nicht_und_merged_nicht(tmp_path, monkeypatch):
+    """B'2.2/16: Papier darf weder zweite Grundkopie noch Merge im Hauptordner erzeugen."""
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "ablage"))
+    haupt = tmp_path / "haupt"
+    haupt.mkdir()
+    (haupt / ".git").mkdir()
+    monkeypatch.setattr(ts.wurzeln, "hauptordner_ort", lambda: str(haupt))
+    calls = []
+    monkeypatch.setattr(ts, "_gh", lambda *a: calls.append(("gh", *a)) or
+                        json.dumps({"nameWithOwner": "Hans-Henschel/kalter-stern"}))
+    monkeypatch.setattr(ts, "git", lambda *a, **k: calls.append(("git", *a)) or
+                        types.SimpleNamespace(stdout="main", returncode=0))
+    monkeypatch.setattr(ts, "_ticket_ordner_zweig", lambda *a: None)
+    monkeypatch.setattr(ts, "_datei_ausschliessen", lambda *a: None)
+    monkeypatch.setattr(ts, "_unterlauf", lambda *a: calls.append(("start", *a)) or 0)
+    assert ts._werkstueck_anlegen("9001", "kalter-stern", "ticket/9001-x") == (
+        tmp_path / "ablage" / "kalter-stern" / "9001")
+    assert not [c for c in calls if c[0] == "gh" or c[:2] == ("git", "merge")]
+    assert [c for c in calls if c[0] == "start"] == [
+        ("start", haupt, "start", "9001", "x", "--worktrees-dir",
+         str(tmp_path / "ablage" / "kalter-stern"))]
+
+
+def test_papier_anlage_mit_echtem_git_laesst_hauptordner_unberuehrt(tmp_path, monkeypatch):
+    """B'2.2/17: lokale Repos, kein Netz; origin ist absichtlich einen Commit voraus (Merge-Mutante)."""
+    tmp_path = tmp_path / "papier-probe"
+    tmp_path.mkdir()
+    haupt, origin, sender = [tmp_path / n for n in ("haupt", "origin.git", "sender")]
+    haupt.mkdir()
+    git(haupt, "init", "-b", "main")
+    git(haupt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "seed")
+    p = git(tmp_path, "clone", "--bare", str(haupt), str(origin), check=False)
+    assert p.returncode == 0, p.stdout + p.stderr
+    git(haupt, "remote", "add", "origin", str(origin))
+    git(tmp_path, "clone", str(origin), str(sender))
+    (sender / "neu.txt").write_text("new", encoding="utf-8")
+    git(sender, "add", ".")
+    git(sender, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "remote ahead")
+    git(sender, "push", "origin", "main")
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "ablage"))
+    monkeypatch.setattr(ts.wurzeln, "hauptordner_ort", lambda: str(haupt))
+    monkeypatch.chdir(haupt)
+    kopf = git(haupt, "rev-parse", "HEAD").stdout
+    status = git(haupt, "status", "--porcelain").stdout
+    def start(cwd, befehl, nr, kurz, flag, dach):
+        assert cwd == haupt and befehl == "start" and flag == "--worktrees-dir"
+        ts.anlegen(types.SimpleNamespace(worktrees_dir=dach), nr, kurz)
+        return 0
+    monkeypatch.setattr(ts, "_unterlauf", start)
+    monkeypatch.setattr(ts, "_gh", lambda *a: pytest.fail("Papier darf gh nicht aufrufen"))
+    papier = ts._werkstueck_anlegen("9001", "kalter-stern", "ticket/9001-x")
+    assert papier == tmp_path / "ablage" / "kalter-stern" / "9001"
+    assert not (papier.parent / "_haupt").exists()
+    assert git(haupt, "rev-parse", "HEAD").stdout == kopf
+    assert git(haupt, "status", "--porcelain").stdout == status
+    assert git(papier, "branch", "--show-current").stdout.strip() == "ticket/9001-x"
+    assert str(papier).replace("\\", "/") in git(haupt, "worktree", "list", "--porcelain").stdout
+    assert ts._werkstueck_anlegen("9001", "kalter-stern", "ticket/9001-x") == papier
+
+
 # --- E2: Marke lesen ------------------------------------------------------------------------------
 
 def test_marke_lesen():
@@ -274,6 +389,69 @@ def test_marke_lesen():
 def test_marke_unbrauchbar_endet_mit_valueerror(namen):
     with pytest.raises(ValueError):
         ts._projekt_aus_marken(namen, "42")
+
+
+def test_papier_pfad_ist_ablage_kalter_stern_nr(tmp_path, monkeypatch):
+    """B'1.1 Test 1: eine Pfadform fuer das Papier, keine zweite Quelle neben `_werkstueck_pfad`."""
+    assert ts.papier_pfad("9001") == ts._werkstueck_pfad(ts.PAPIER_PROJEKT, "9001")
+    assert ts.PAPIER_PROJEKT == "kalter-stern"
+    anders = tmp_path / "andere-ablage"
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(anders))
+    assert ts.papier_pfad("9001") == ts._werkstueck_pfad(ts.PAPIER_PROJEKT, "9001")
+    assert ts.papier_pfad("9001") == anders.resolve() / "kalter-stern" / "9001"
+    monkeypatch.setattr(ts, "_werkstueck_pfad", lambda projekt, nr: tmp_path / "marke" / projekt / nr)
+    assert ts.papier_pfad("9001") == tmp_path / "marke" / "kalter-stern" / "9001"
+
+
+def test_rolle_von_pfad_trennt_papier_von_werkstueck(tmp_path, monkeypatch):
+    """B'1.1 Test 2: die Rolle folgt allein dem normierten Pfad und der Ticket-Nummer."""
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "ablage"))
+    ablage = ts._ablage()
+    papier = ts.papier_pfad("9001")
+    assert ts.rolle_von_pfad("9001", papier) == "papier"
+    # andere Schreibweise desselben Ordners (Rueckwaerts-Schraegstriche, Gross-/Kleinschreibung unter Windows)
+    assert ts.rolle_von_pfad("9001", str(papier).replace("\\", "/")) == "papier"
+    if os.name == "nt":
+        assert ts.rolle_von_pfad("9001", str(papier).upper()) == "papier"
+        assert ts.rolle_von_pfad("9001", str(papier).replace("/", "\\").lower()) == "papier"
+    assert ts.rolle_von_pfad("9001", ablage / "hmdi" / "9001") == "werkstueck"
+    # Papier eines ANDEREN Tickets ist nicht das Papier dieses Tickets
+    assert ts.rolle_von_pfad("9001", ablage / "kalter-stern" / "9002") == "werkstueck"
+
+
+@pytest.mark.parametrize("marke", ["projekt:kalter-stern", "projekt:Kalter-Stern", "projekt:KALTER-STERN",
+                                   "projekt:kalter-stern.", "projekt:kalter-stern ", "projekt:ks-bau."])
+def test_projekt_marke_kalter_stern_wird_abgelehnt(marke):
+    """B'1.1 Test 3: der Papier-Name ist als Fremd-Projekt gesperrt, in jeder Schreibweise; ein Punkt am
+    Ende ist kein Ordnername. Die gueltigen Namen (Ein-Zeichen-Name, Grossschreibung) bleiben unveraendert."""
+    with pytest.raises(ValueError):
+        ts._projekt_aus_marken([marke], "9001")
+    for name in ("a", "ks-bau", "KS-Bau", "hmdi", "HMDI", "RTS-BR", "Idle-AI-Doomsday"):
+        assert ts._projekt_aus_marken(["projekt:" + name], "9001") == name
+
+
+@pytest.mark.parametrize("name", ["ks-bau", "KS-Bau", "ks-bau.", "KS-Bau "])
+def test_cmd_werkstueck_ks_bau_legt_nichts_an(tmp_path, monkeypatch, name):
+    """B'1.3 Test 13: beide Eintritte am Anlege-Punkt (CLI `werkstueck` und direkter Aufruf) legen fuer
+    `ks-bau` keinen dritten Ordner an; `hmdi`/`HMDI` legen weiter an."""
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "ablage"))
+    protokoll = []
+    monkeypatch.setattr(ts, "_ticket_projekt", lambda nr: name)
+    monkeypatch.setattr(ts, "_ticket_ordner_zweig", lambda ordner, nr: None if "ablage" in str(ordner) else "ticket/9001-x")
+    monkeypatch.setattr(ts, "_projekt_repo_erreichbar", lambda projekt: "owner/" + projekt)
+    monkeypatch.setattr(ts, "_grundkopie_holen", lambda projekt, haupt: protokoll.append(("holen", projekt)))
+    monkeypatch.setattr(ts, "_unterlauf", lambda *a: protokoll.append(("unterlauf", a)) or 0)
+    args = types.SimpleNamespace(nr="9001", worktrees_dir=str(tmp_path / "basis"))
+    with pytest.raises(SystemExit) as exc:
+        ts.cmd_werkstueck(args)
+    assert "Werkzeug ist Werkstück" in str(exc.value.code)
+    with pytest.raises(SystemExit) as exc:
+        ts._werkstueck_anlegen("9001", name, "ticket/9001-x")
+    assert "Werkzeug ist Werkstück" in str(exc.value.code)
+    assert protokoll == [] and not (tmp_path / "ablage").exists()
+    for erlaubt in ("hmdi", "HMDI"):
+        ts._werkstueck_anlegen("9001", erlaubt, "ticket/9001-x")
+    assert [p[0] for p in protokoll] == ["holen", "unterlauf", "holen", "unterlauf"]
 
 
 def test_ticket_projekt_liest_die_marke(monkeypatch):
@@ -819,6 +997,10 @@ def _landen_mit(w, monkeypatch, status="LANDED"):
     monkeypatch.setattr(ts, "_board_abgleich", lambda: None)
     import welle_merge as wm
     monkeypatch.setattr(wm, "pr_landen", lambda *a, **k: types.SimpleNamespace(status=status, message="m", pr=7))
+    # SYS-FIXDIENST-01 (#4768): Der Aufrufer prueft den Kern-Schalter des Hauptordners vor pr_landen
+    # (echter git-Aufruf im Fremd-Haupt, der hier die Aufruf-Zaehlung im _haupt verfaelschen wuerde);
+    # pr_landen ist ersetzt, daher nur diese Eingangs-Pruefung ersetzen; Prüfung selbst in tests/test_welle_merge_kern_schalter.py
+    monkeypatch.setattr(wm, "_haupt_kern_schalter", lambda *_: "")
     echt = subprocess.run
     aufr = []
 
@@ -935,7 +1117,13 @@ def test_nach_landen_papier_fuehrt_nicht_aus(w):
     git(w["steuer"], "add", "antwort.txt", "scripts/praxis_lauf.py")
     git(w["steuer"], "commit", "-m", "Antworten")
     p = lauf(w, "landen", "42", "--papier")
-    assert p.returncode == 0 and "nach_landen" not in p.stdout + p.stderr
+    # H3/V7: Der Temp-Pfad enthaelt den Testnamen ("nach_landen"); er ist kein
+    # Nachlauf-Beleg. Die echten Nachlauf-Meldungen bleiben ausdruecklich verboten.
+    assert p.returncode == 0, p.stdout + p.stderr
+    ausgabe = p.stdout + p.stderr
+    assert not any(z.startswith(("nach_landen:", "nach_landen uebersprungen:", "WARNUNG nach_landen:"))
+                   for z in ausgabe.splitlines())
+    assert "print('ok')" not in ausgabe
 
 
 def test_gl26_vorwaermen_eigener_ordner_ohne_kindprozess(tmp_path, monkeypatch):
@@ -1008,3 +1196,31 @@ def test_gl26_vorwaermen_fehler_bleibt_warnung(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(ri, "stelle_erzeugnisse_bereit", fail)
     assert ts._erzeugnisse_vorwaermen(tmp_path) is False
     assert "WARNUNG" in capsys.readouterr().out
+
+
+def test_nach_landen_ausgabe_und_erfolg_unter_verborgenem_start(tmp_path, monkeypatch, capfd):
+    """#4329: Nachlauf unter CREATE_NO_WINDOW braucht gesetzte Std-Griffe (stdin=DEVNULL).
+    Eingabe der Sitzung ist hier ein offenes, leeres Rohr; das Kind liest sie und meldet nach 5 s
+    (eigene Wache im Kind, keine Test-Stoppuhr) Exit 7, wenn kein Ende der Eingabe kommt."""
+    import contextlib
+    kind = ("import os, sys, threading; print('NL-AUSGABE', flush=True); "
+            "w = threading.Timer(5, lambda: os._exit(7)); w.daemon = True; w.start(); "
+            "sys.exit(0 if sys.stdin.read() == '' else 1)")
+    (tmp_path / "ks-projekt.json").write_text(
+        json.dumps({"nach_landen": [sys.executable, "-c", kind]}), encoding="utf-8")
+    haupt = tmp_path / "haupt"
+    haupt.mkdir()
+    monkeypatch.setattr(ts.startkoordination, "einlass", lambda *a, **k: contextlib.nullcontext())
+    lese, schreibe = os.pipe()
+    os.set_inheritable(lese, True)
+    alt = os.dup(0)
+    try:
+        os.dup2(lese, 0)
+        rc = ts._nach_landen(tmp_path, haupt, types.SimpleNamespace(status="LANDED"))
+    finally:
+        os.dup2(alt, 0)
+        os.close(alt)
+        os.close(lese)
+        os.close(schreibe)
+    o = capfd.readouterr().out
+    assert "NL-AUSGABE" in o and "nach_landen: Exit 0" in o and rc == 0

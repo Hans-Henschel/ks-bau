@@ -573,6 +573,12 @@ class Server:
             return {"data": list(self.beobachtungen), "meta": {}}
         if pfad.endswith("/metrics"):
             return {"data": list(self.metriken or [])}
+        if pfad.endswith("/v3/scores"):
+            # Persistierte Scores an der HTTP-Grenze, inklusive bestehender Alt-ID.
+            aktuell = {p["id"]: p for p in self.posts}
+            return {"data": [dict(id=p["id"], subject={"kind": "observation",
+                            "id": p["observationId"]}) for p in aktuell.values()
+                            if p["name"] == params["name"]], "meta": {}}
         if self.fehler_bei_post:
             raise self.fehler_bei_post
         return {"id": body.get("id") if body else None}
@@ -876,6 +882,26 @@ def _zaehlung(kernwert=1, zusatzwert=1, status=pz.STATUS_ZAHL,
     return z
 
 
+@pytest.fixture(autouse=True)
+def audit_buch(monkeypatch, tmp_path):
+    """Echte Dateigrenze im Wegwerf-Ort statt fremdes Rundenbuch lesen.
+
+    Bestehende Einpruefer-Fixtures belegen explizit Stufe leicht; ohne
+    Buchdatei gilt der produktive Standard schwer (zwei Plaetze).
+    """
+    import pruef_runden
+    monkeypatch.setattr(pruef_runden, "git_orte", lambda: (tmp_path, tmp_path))
+
+    def leicht(*ids):
+        for pid in ids:
+            lauf = dict(pruefung_id=pid, art="audit", hash="h", plan_doc="p.md",
+                        start="2026-10-24T04:29:00+00:00", ende="", hans_go="",
+                        kette={"art": "audit", "papiere": ["p.md"]}, alle_go=True,
+                        exit=0, plaetze=[{"slot": "0", "model": "m"}], stufe="leicht")
+            (tmp_path / (pid + ".json")).write_text(json.dumps(lauf), encoding="utf-8")
+    return leicht
+
+
 def _installiere_welle(monkeypatch, huellen, abgeschnitten=False,
                        zaehlung=None, metriken=None):
     """Backend faken: Huellen lesen direkt, Zaehler fest, Schreiben ueber den
@@ -889,6 +915,113 @@ def _installiere_welle(monkeypatch, huellen, abgeschnitten=False,
     monkeypatch.setattr(pz, "zaehle_audit_pruefvorgaenge",
                         lambda *a, **k: z)
     return server
+
+
+def test_formgerechter_kontra_und_treue_befund_ohne_go_nogo_ist_verwertbar():
+    # BEFUND transportiert das Ergebnis des vorhandenen Formatpruefers.
+    for art in ("kontra", "treue"):
+        assert lb.urteil_verwertbar(art, "BEFUND", "ok")
+        for wert in ("UNPARSBAR", "LAUF-FEHLER", "SECRET", None):
+            assert not lb.urteil_verwertbar(art, wert, "ok")
+        assert not lb.urteil_verwertbar(art, "BEFUND", "aborted")
+        assert not lb.urteil_verwertbar(art, "GO", None)
+
+
+@pytest.mark.parametrize("art", ["plan", "audit", "go_nachpruefung", "go_sichtung"])
+def test_verwertbar_plan_audit_go_nur_bei_go_oder_nogo(art):
+    assert lb.urteil_verwertbar(art, "GO", "ok")
+    assert lb.urteil_verwertbar(art, "NO-GO", "ok")
+    for wert in ("BEFUND", "UNPARSBAR", "LAUF-FEHLER", "SECRET", None):
+        assert not lb.urteil_verwertbar(art, wert, "ok")
+    assert not lb.urteil_verwertbar(art, "GO", "aborted")
+
+
+@pytest.mark.parametrize("werte", [("BEFUND", "BEFUND"), ("BEFUND", "NO-GO")])
+def test_befund_zaehlt_nicht_als_einigkeits_urteil(monkeypatch, werte):
+    # Rueckverfolgung: 14a Regeln: genau zwei auswertbare Plaetze (GO oder NO-GO).
+    hs = [_lauf(i, i, urteile=(wert,)) for i, wert in enumerate(werte)]
+    for h in hs:
+        h["extra"]["metadata"]["pruef_art"] = "treue"
+    server = _installiere_welle(monkeypatch, hs)
+    lb.werte_fuer_welle(WELLE)
+    assert not [p for p in server.posts if p["name"] == lb.STIMMT_NAME]
+
+
+@pytest.mark.parametrize("erstes", ["LAUF-FEHLER", "NO-GO"])
+def test_audit_gueltiger_ersatzversuch_je_platz(monkeypatch, erstes):
+    # Ersetzter technischer Ausfall ist keine Nacharbeit; ein gueltiges
+    # NO-GO der ersten Runde bleibt dagegen Nacharbeits-Nachweis.
+    hs = [_lauf(10, anlass="bau", model="m", urteile=None, pid=None,
+                start="2026-10-24T04:00:00+00:00"),
+          _lauf(1, 0, versuch="0", urteile=(erstes,)),
+          _lauf(2, 0, versuch="1", urteile=("GO",),
+                start="2026-10-24T04:40:00+00:00"),
+          _lauf(3, 1, versuch="0", urteile=("GO",))]
+    server = _installiere_welle(monkeypatch, hs)
+    lb.werte_fuer_welle(WELLE)
+    assert [(p["observationId"], p["value"]) for p in server.posts
+            if p["name"] == lb.AUDIT_GO_NAME] == [("obs-10", int(erstes != "NO-GO"))]
+
+
+@pytest.mark.parametrize("altwert", [False, True])
+def test_audit_score_bleibt_beim_bau_wenn_weiterer_bau_hinzukommt(monkeypatch, altwert, audit_buch):
+    audit_buch("a", "b")  # Einpruefer nur mit belegter Stufe leicht.
+    hs = [_lauf(10, anlass="bau", model="m", urteile=None, pid=None,
+                start="2026-10-24T04:00:00+00:00"),
+          _lauf(1, 0, pid="a", urteile=("NO-GO",))]
+    server = _installiere_welle(monkeypatch, hs)
+    # Vorhandener Altwert muss seine Huelle behalten, nicht zum neuen Bau wandern.
+    if altwert:
+        server.aufrufe.append(("POST", "scores", None, dict(
+            id=WELLE + "-audit_go_runde1", name=lb.AUDIT_GO_NAME,
+            observationId="obs-10", value=0)))
+    lb.werte_fuer_welle(WELLE)
+    hs.extend([_lauf(11, anlass="bau", model="m", urteile=None, pid=None,
+                    start="2026-10-24T05:00:00+00:00"),
+               _lauf(2, 0, pid="b", urteile=("GO",),
+                     start="2026-10-24T05:30:00+00:00")])
+    lb.werte_fuer_welle(WELLE)
+    posts = [p for p in server.posts if p["name"] == lb.AUDIT_GO_NAME]
+    assert all(p["observationId"] == "obs-10" for p in posts
+               if p["id"] == WELLE + "-audit_go_runde1")
+    assert len({p["id"] for p in posts if p["observationId"] == "obs-10"}) == 1
+    assert {p["observationId"]: p["value"] for p in posts} == {"obs-10": 0, "obs-11": 1}
+
+
+@pytest.mark.parametrize("zustand", ["lesefehler", "konflikt", "ohne_ziel"])
+def test_audit_score_zuordnung_unklar_schreibt_nicht(monkeypatch, zustand, audit_buch):
+    audit_buch(PID)  # Sollplaetze aus echtem Buchschema, nicht aus Sichtbarkeit.
+    hs = [_lauf(10, anlass="bau", model="m", urteile=None, pid=None,
+                start="2026-10-24T04:00:00+00:00"), _lauf(1, 0)]
+    server = _installiere_welle(monkeypatch, hs)
+
+    def http(methode, pfad, params=None, body=None):
+        if pfad.endswith("/v3/scores"):
+            if zustand == "lesefehler":
+                raise sb.SpurenBackendFehler("Test: offline")
+            alte = [dict(id=WELLE + "-audit_go_runde1", subject={})]
+            if zustand == "konflikt":
+                alte = [dict(id=kennung, subject={"kind": "observation", "id": "obs-10"})
+                        for kennung in (WELLE + "-audit_go_runde1",
+                                       WELLE + "-obs-10-audit_go_runde1")]
+            return {"data": alte, "meta": {}}
+        return server(methode, pfad, params, body)
+
+    monkeypatch.setattr(sb, "_anfrage", http)
+    ergebnis = lb.werte_fuer_welle(WELLE)
+    assert not [p for p in server.posts if p["name"] == lb.AUDIT_GO_NAME]
+    assert any("unbekannt" in zeile for zeile in ergebnis.zeilen)
+    assert bool(ergebnis.ausfaelle) == (zustand == "lesefehler")
+
+
+def test_audit_fehlender_zweiter_pruefplatz_ist_nicht_bestanden(monkeypatch):
+    # Audit Runde 4: sichtbares GO ist kein Vollstaendigkeitsbeweis.
+    hs = [_lauf(10, anlass="bau", model="m", urteile=None, pid=None,
+                start="2026-10-24T04:00:00+00:00"), _lauf(1, 0)]
+    server = _installiere_welle(monkeypatch, hs)
+    ergebnis = lb.werte_fuer_welle(WELLE)
+    assert not [p for p in server.posts if p["name"] == lb.AUDIT_GO_NAME]
+    assert any("nicht bewertet" in z for z in ergebnis.zeilen)
 
 
 def test_welle_beide_urteile_gleich_schreibt_eins_an_beide(monkeypatch, capsys):
@@ -973,18 +1106,126 @@ def test_welle_abgeschnitten_kein_wert(monkeypatch, capsys):
     assert out.count("übersprungen (Abfrage abgeschnitten") == 3
 
 
-def test_welle_kernwert_none_kein_audit_runden(monkeypatch):
+def test_zwei_bau_laeufe_je_welle_bekommen_je_ihren_audit_wert(monkeypatch, audit_buch):
+    audit_buch("p1", "p2")  # Beide Audits haben belegte Stufe leicht.
+    # Produktive Bau-Huellen haben keine pruefung_id. Jeder Audit-Vorgang
+    # startet nach seinem Bau und vor dem naechsten Bau (Router-Entscheid E4).
+    hs = [_lauf(10, anlass="bau", model="m", urteile=None, pid=None,
+                start="2026-10-24T04:00:00+00:00"),
+          _lauf(11, anlass="bau", model="m", urteile=None, pid=None,
+                start="2026-10-24T05:00:00+00:00"),
+          _lauf(1, 0, pid="p1", urteile=("GO",)),
+          _lauf(2, 0, pid="p2", urteile=("NO-GO",),
+                start="2026-10-24T05:30:00+00:00")]
+    server = _installiere_welle(monkeypatch, hs)
+    lb.werte_fuer_welle(WELLE)
+    posts = [p for p in server.posts if p["name"] == lb.AUDIT_GO_NAME]
+    assert {p["observationId"]: p["value"] for p in posts} == {"obs-10": 1, "obs-11": 0}
+    # Begruendung: neue IDs muessen je Huelle stabil bleiben; eine wandernde
+    # Wellen-ID ist nach Runde 3 gerade der zu fangende Fehler (keine Schwaechung).
+    assert {p["id"] for p in posts} == {WELLE + "-obs-10-audit_go_runde1",
+                                       WELLE + "-obs-11-audit_go_runde1"}
+    lb.werte_fuer_welle(WELLE)
+    assert len({p["id"] for p in server.posts if p["name"] == lb.AUDIT_GO_NAME}) == 2
+
+
+@pytest.mark.parametrize("mehrere", [False, True])
+def test_audit_score_traegt_zeitliche_zuordnungsmarke(monkeypatch, audit_buch, mehrere):
+    audit_buch("audit1")
+    hs = [_lauf(10, anlass="bau", model="m", urteile=None, pid=None,
+                start="2026-10-24T04:00:00+00:00"),
+          _lauf(1, 0, pid="audit1", urteile=("GO",))]
+    server = _installiere_welle(monkeypatch, hs)
+    lb.werte_fuer_welle(WELLE, bau_modelle=["weiterer-bauer"] if mehrere else None)
+    post = next(p for p in server.posts if p["name"] == lb.AUDIT_GO_NAME)
+    assert post["comment"] == ("zuordnung=zeitlich; mehrere Bauer" if mehrere
+                               else "zuordnung=zeitlich")
+    assert post["value"] == 1
+    assert post["observationId"] == "obs-10"
+
+
+def test_bau_ohne_folgendes_audit_zaehlt_laut_ohne_audit(monkeypatch, capsys, audit_buch):
+    audit_buch("audit1")  # Ein sichtbarer Pruefer ist hier wirklich vollstaendig.
+    hs = [_lauf(10, anlass="bau", model="m", urteile=None, pid=None,
+                start="2026-10-24T04:00:00+00:00"),
+          _lauf(11, anlass="bau", model="m", urteile=None, pid=None,
+                start="2026-10-24T05:00:00+00:00"),
+          _lauf(1, 0, pid="audit1", urteile=("GO",))]
+    server = _installiere_welle(monkeypatch, hs)
+    ergebnis = lb.werte_fuer_welle(WELLE)
+    posts = [p for p in server.posts if p["name"] == lb.AUDIT_GO_NAME]
+    assert [(p["observationId"], p["value"]) for p in posts] == [("obs-10", 1)]
+    assert any("ohne Audit" in zeile and "obs-11" in zeile for zeile in ergebnis.zeilen)
+
+
+@pytest.mark.parametrize("spaetes_urteil", ["GO", "LAUF-FEHLER"])
+def test_erstes_audit_zaehlt_spaetere_vorgaenge_aendern_wert_nicht(monkeypatch, spaetes_urteil, audit_buch):
+    audit_buch("erstes", "spaeter")  # Einpruefer-Audits explizit leicht.
+    hs = [_lauf(10, anlass="bau", model="m", urteile=None, pid=None,
+                start="2026-10-24T04:00:00+00:00"),
+          _lauf(1, 0, pid="erstes", urteile=("NO-GO",)),
+          _lauf(2, 0, pid="spaeter", urteile=(spaetes_urteil,),
+                start="2026-10-24T05:00:00+00:00")]
+    server = _installiere_welle(monkeypatch, hs)
+    lb.werte_fuer_welle(WELLE)
+    assert [(p["observationId"], p["value"]) for p in server.posts
+            if p["name"] == lb.AUDIT_GO_NAME] == [("obs-10", 0)]
+
+
+def test_gleichzeitige_erste_audits_bleiben_unbekannt(monkeypatch):
+    hs = [_lauf(10, anlass="bau", model="m", urteile=None, pid=None,
+                start="2026-10-24T04:00:00+00:00"),
+          _lauf(1, 0, pid="a", urteile=("GO",)),
+          _lauf(2, 0, pid="b", urteile=("NO-GO",))]
+    server = _installiere_welle(monkeypatch, hs)
+    ergebnis = lb.werte_fuer_welle(WELLE)
+    assert not [p for p in server.posts if p["name"] == lb.AUDIT_GO_NAME]
+    assert any("unbekannt" in zeile for zeile in ergebnis.zeilen)
+
+
+def test_nicht_eindeutige_zuordnung_gibt_unbekannt_statt_raten(monkeypatch, capsys):
+    hs = [_lauf(10, anlass="bau", model="m", urteile=None),
+          _lauf(11, anlass="bau", model="m", urteile=None), _lauf(1, 0)]
+    server = _installiere_welle(monkeypatch, hs)
+    assert lb.main(["welle", "--welle-id", WELLE]) == 0
+    assert not [p for p in server.posts if p["name"] == lb.AUDIT_GO_NAME]
+    assert "unbekannt" in capsys.readouterr().out
+
+
+def test_audit_ausfall_ist_nicht_bewertet_statt_nein(monkeypatch, capsys):
+    # Keine erfundenen Bau-IDs/gleichzeitigen Starts: echter Zeit-Zuordnungsweg.
+    hs = [_lauf(10, anlass="bau", model="m", urteile=None, pid=None,
+                start="2026-10-24T04:00:00+00:00"),
+          _lauf(11, anlass="bau", model="m", urteile=None, pid=None,
+                start="2026-10-24T05:00:00+00:00"),
+          _lauf(1, 0, pid="p1", urteile=("LAUF-FEHLER",)),
+          _lauf(2, 0, pid="p2", urteile=("GO",),
+                start="2026-10-24T05:30:00+00:00")]
+    server = _installiere_welle(monkeypatch, hs)
+    assert lb.main(["welle", "--welle-id", WELLE]) == 0
+    assert not [p for p in server.posts if p["name"] == lb.AUDIT_GO_NAME and p["observationId"] == "obs-10"]
+    assert "nicht bewertet" in capsys.readouterr().out
+
+
+def test_welle_kernwert_none_kein_audit_runden(monkeypatch, audit_buch):
+    audit_buch(PID)  # Vollstaendiger leichter Audit, unabhaengig vom Zaehlerstub.
     huellen = [_lauf(9, model="deepseek-v4.1-flash", anlass="bau",
                      urteile=None, start="2026-10-22T16:10:00+00:00")]
+    # Der Einzelwert stammt jetzt vom folgenden Audit, nicht vom Wellenzaehler.
+    huellen.append(_lauf(1, 0, urteile=("NO-GO",)))
     z = _zaehlung(kernwert=None, zusatzwert=None, status=pz.STATUS_KEINER)
     server = _installiere_welle(monkeypatch, huellen, zaehlung=z)
     assert lb.main(["welle", "--welle-id", WELLE]) == 0
-    assert [p["id"] for p in server.posts] == ["%s-audit_go_runde1" % WELLE]
+    # Runde 3: neue Einzelwerte sind fest an die Bau-ID gebunden.
+    assert [p["id"] for p in server.posts] == ["%s-obs-9-audit_go_runde1" % WELLE]
     assert server.posts[0]["value"] == 0
 
 
 def test_welle_zusatzwert_nicht_bestimmbar_kein_audit_go(monkeypatch, capsys):
-    huellen = [_lauf(9, model="m", anlass="bau", urteile=None)]
+    # Unbestimmbares Urteil im zugeordneten Audit, nicht bloss im Wellenstub.
+    huellen = [_lauf(9, model="m", anlass="bau", urteile=None, pid=None,
+                     start="2026-10-24T04:00:00+00:00"),
+               _lauf(1, 0, urteile=("LAUF-FEHLER",))]
     z = _zaehlung(kernwert=4, zusatzwert=None,
                   status=pz.STATUS_UNBESTIMMBAR,
                   zusatz_gruende=["Urteil unklar"])
@@ -1007,11 +1248,11 @@ def test_welle_mehrere_bauer_comment_an_derselben_huellen(monkeypatch):
     z = _zaehlung(kernwert=4, zusatzwert=3, status=pz.STATUS_ZAHL)
     server = _installiere_welle(monkeypatch, huellen, zaehlung=z)
     assert lb.main(["welle", "--welle-id", WELLE]) == 0
-    assert len(server.posts) == 2
+    # E4: Ohne folgende Audits kein Einzelwert. audit_runden bleibt Wellenwert.
+    assert len(server.posts) == 1
     assert {p["observationId"] for p in server.posts} == {"obs-2"}
     assert {p["comment"] for p in server.posts} == {"mehrere Bauer"}
     assert {p["id"]: p["value"] for p in server.posts} == {
-        "%s-audit_go_runde1" % WELLE: 0,
         "%s-audit_runden" % WELLE: 4,
     }
 
@@ -1058,14 +1299,17 @@ def test_welle_kennungen_exakt(monkeypatch):
     huellen = [
         _lauf(0, 0, urteile=("GO",)),
         _lauf(1, 1, urteile=("GO",)),
-        _lauf(9, model="m", anlass="bau", urteile=None),
+        # Audit muss nach dem Bau beginnen (Router-Entscheid E4).
+        _lauf(9, model="m", anlass="bau", urteile=None, pid=None,
+              start="2026-10-24T04:00:00+00:00"),
     ]
     z = _zaehlung(kernwert=1, zusatzwert=1, status=pz.STATUS_ZAHL)
     server = _installiere_welle(monkeypatch, huellen, zaehlung=z)
     assert lb.main(["welle", "--welle-id", WELLE]) == 0
     assert [p["id"] for p in server.posts] == [
         "%s-0-stimmt" % PID, "%s-1-stimmt" % PID,
-        "%s-audit_go_runde1" % WELLE, "%s-audit_runden" % WELLE,
+        # Runde 3: feste Bau-ID statt wandernder Wellen-ID.
+        "%s-obs-9-audit_go_runde1" % WELLE, "%s-audit_runden" % WELLE,
     ]
     assert {p["name"]: p["dataType"] for p in server.posts} == {
         "urteil_stimmt_mit_zweitpruefer": "BOOLEAN",
@@ -1124,7 +1368,8 @@ def test_welle_echter_lese_weg_mit_metriken(monkeypatch):
     assert lb.main(["welle", "--welle-id", WELLE]) == 0
     assert [(p["id"], p["value"]) for p in server.posts] == [
         ("%s-0-stimmt" % PID, 0), ("%s-1-stimmt" % PID, 0),
-        ("%s-audit_go_runde1" % WELLE, 0),
+        # Runde 3: feste Bau-ID statt wandernder Wellen-ID.
+        ("%s-obs-bau-audit_go_runde1" % WELLE, 0),
         ("%s-audit_runden" % WELLE, 1),
     ]
 
@@ -1377,6 +1622,27 @@ def test_e3_luecken_zeile_zaehlt_no_go_ohne_fund(monkeypatch):
     assert abfrage["filters"] == [{"column": "name", "operator": "=",
                                    "type": "string",
                                    "value": "fund_bestaetigt"}]
+
+
+@pytest.mark.parametrize("art", ["smoke", "beispiel", "unbekannt", None])
+def test_no_go_anderer_pruefart_bleibt_in_landungs_luecke(monkeypatch, art):
+    """E3 darf die bestehende NO-GO-Landungspruefung nicht verengen."""
+    huelle = _lauf(0, 0, urteile=("NO-GO",), pruef_art=art)
+    _installiere_welle(monkeypatch, [huelle], metriken=[])
+    erg = lb.werte_fuer_welle(WELLE)
+    assert erg.luecken_zeile == "NO-GO-Läufe ohne Router-Urteil: 1"
+
+
+@pytest.mark.parametrize("art", ["smoke", "beispiel", "unbekannt", None])
+def test_urteil_abgleich_anderer_pruefart_bleibt_erhalten(monkeypatch, art):
+    """Berichts-Formatquote und bestehender Zweitpruefer-Abgleich sind getrennt."""
+    huellen = [_lauf(0, 0, urteile=("NO-GO",), pruef_art=art),
+               _lauf(1, 1, urteile=("NO-GO",), pruef_art=art)]
+    server = _installiere_welle(monkeypatch, huellen, metriken=[])
+    lb.werte_fuer_welle(WELLE)
+    posts = [p for p in server.posts if p["name"] == lb.STIMMT_NAME]
+    assert {p["observationId"]: p["value"] for p in posts} == {
+        "obs-0": 1, "obs-1": 1}
 
 
 def test_e3_leere_metrik_antwort_ist_kein_ausfall(monkeypatch):

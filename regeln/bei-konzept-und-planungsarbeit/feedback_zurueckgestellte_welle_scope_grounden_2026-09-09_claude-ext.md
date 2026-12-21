@@ -7,7 +7,7 @@ bindung: P2
 maschinell geprüft: ""
 ---
 
-Bevor eine zurückgestellte oder „spätere" Welle geöffnet wird, ihren Scope gegen den IST-Code grounden (3-5 gezielte Greps/Reads auf die Touch-Files, ⚠ BAUCH, Faustwert ohne Messweg; die Recherche geht an einen read-only Helfer, `ks-recon-*`, Kern `AGENTS.md:80`), NICHT die Bauplan-Ebene-A-Karte für bare Münze nehmen. Diese Karten werden oft VOR der Vorgänger-Welle geschrieben und überschätzen, was noch offen ist — Vorgänger-Wellen absorbieren Scope still.
+Bevor eine zurückgestellte oder „spätere" Welle geöffnet wird, ihren Scope gegen den IST-Code grounden (3-5 gezielte Greps/Reads auf die Touch-Files, ⚠ BAUCH, Faustwert ohne Messweg; die Recherche geht an einen read-only Helfer, `ks-recon-*`, Kern `AGENTS.md` §„Der Router erzeugt nichts“), NICHT die Bauplan-Ebene-A-Karte für bare Münze nehmen. Diese Karten werden oft VOR der Vorgänger-Welle geschrieben und überschätzen, was noch offen ist — Vorgänger-Wellen absorbieren Scope still.
 
 **How to apply:** Bei „nächste Welle = die zurückgestellte X": erst gegen den Code messen, dann den Scope gegen Hans-Direktiven + IST neu schneiden, DANN erst Pre-Welle/Claim. Eine legitime Antwort ist „die Welle entfällt" — als Doku-Pflege festhalten (Verlauf in Git und PR-Text, Status am Issue, jeweils mit Beleg; Ablage: `regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md`), nicht still verwerfen. Spart einen ganzen Build-Zyklus wenn die Karte stale ist.
 

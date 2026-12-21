@@ -1,6 +1,6 @@
 ---
 name: Plan-Gegencheck — Ablauf, Kontra, Treue, Evidenz-Maßstab, Prüf-Text
-description: "[P0] Reihenfolge und Stationen vor dem Bau (Plan schreiben, Kontra-Prüfung genau einmal, Treue-Prüfung bei jedem substanziellen Plan, Plan-Gegencheck), der Evidenz-Maßstab für Ausschlüsse und der Prüf-Text mit den Pflichtfragen."
+description: "[P0] Reihenfolge vor dem Bau (Plan, Kontra einmal, Treue bei jedem substanziellen Plan, Plan-Gegencheck), Evidenz-Maßstab und Prüf-Text."
 metadata:
   type: regel
 lagen:
@@ -40,7 +40,7 @@ Die Prüf-Stationen brauchen ein lesbares Plan-Doc als Eingabe. `WFB-PLAN-01` be
 
 **Graph-Knoten für das Plan-Schreiben.** Wann er läuft: `scripts/graph_prototype_w_graph2.py`, `def route_nach_plan`; Prüfung, Rückgabe und Ausgang: `def plandoc_node` und `def route_nach_plandoc`. Autoren-/Router-Arbeit bleiben Auftrag, Zuschnitt-Urteil, Absichts-Sätze und Fragen an Hans vor dem Schreiben, dazu `WFB-FVE-01` (Vollständigkeit geprüft im Plan-Gegencheck, `gegencheck_node`); `WFB-TREUE-01` fährt der Graph-Knoten `treue_node`.
 
-> **Unveröffentlichte Fremd-Unterlagen sind eine Datenquelle, nie eine geltende Regel.** Wer plant oder landet, muss oft wissen, was eine andere Ticket-Sitzung gerade an einer Regel, einem Vertrag oder einer Schicht baut. Liegen deren Unterlagen noch nicht auf `main`, **darf direkt in ihrem Zweig nachgesehen werden** — aber jede so gewonnene Angabe trägt im Plan-Doc den Vier-Feld-Vermerk **Datei · Zweig · Stand · „unveröffentlicht"**, und sie bindet niemanden: **verbindlich wird ein Text erst auf `main`.** **Kein Leseverbot** — die Zweige liegen offen auf derselben Platte; ein unhaltbares Verbot erodiert die Regeln, die halten.
+> **Unveröffentlichte Fremd-Unterlagen sind eine Datenquelle und keine geltende Regel.** Wer plant oder landet, will oft wissen, was eine andere Ticket-Sitzung gerade an einer Regel, einem Vertrag oder einer Schicht baut. Liegen deren Unterlagen noch nicht auf `main`, **darf direkt in ihrem Zweig nachgesehen werden**; damit die Herkunft nachvollziehbar bleibt, trägt jede so gewonnene Angabe im Plan-Doc im Regelfall den Vier-Feld-Vermerk **Datei · Zweig · Stand · „unveröffentlicht"**, und sie bindet niemanden: **verbindlich wird ein Text erst auf `main`.** **Kein Leseverbot** — die Zweige liegen offen auf derselben Platte; ein unhaltbares Verbot erodiert die Regeln, die halten.
 
 ### `WFB-KONTRA-01` — die Kontra-Prüfung
 
@@ -142,6 +142,8 @@ Prüfer dürfen das Repo durchsuchen: Nur so können sie bereits vorhandene Baut
 ### Werkzeug-Ausfall ist kein NO-GO
 
 Ein Werkzeug-Ausfall ohne Einwand ist kein NO-GO. Regeln 6, 9 und 10 begrenzen Wiederholung und verhindern einen Durchmarsch ohne geklärten Einwand.
+
+Abweichung vom Regelfall des Teils „Unveröffentlichte Fremd-Unterlagen“ mit Grund offen ausweisen (`regel_hinweis_statt_grenze`); die Prozess-Tore (Kontra, Treue, Plan-Gegencheck), der „Evidenz-Maßstab“ und der Absatz „Hindernis und Aufwand“ bleiben wörtlich.
 
 **Herkunft (ungeprüfte Praxis, 2026-11-28):** Alter Wortlaut des Standard-Orts in der Zeile „Versuchsobjekt“ (überholt: `plan/` abgeschafft, Konzepte liegen im Vorhaben-Ordner): „(Standard-Ort `docs/vorhaben/konzepte/KONZEPT_<ID>.md`, sonst `plan/konzepte/KONZEPT_<ID>.md`, oder `--versuchsobjekt-konzept`)“
 

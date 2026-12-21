@@ -13,8 +13,7 @@ import worker_automationen as wau
 import worker_tafel as wt
 
 
-AUFTRAG = ("Wache nach deiner Rolle: zuerst worker_tafel.py lage --kurz lesen und Ausfälle melden, "
-           "dann die Gesamtlage lesen und fällige Vorschläge nennen.")
+AUFTRAG = "Wache nach deiner Rolle."
 JETZT = datetime(2026, 11, 30, 12, tzinfo=ZoneInfo("Europe/Berlin"))
 
 
@@ -25,7 +24,8 @@ def zeitplan(tmp_path, monkeypatch):
         "zeitzone": "Europe/Berlin", "toleranz_min": 120,
         "lauf_frist_min": 240, "erneuern": "0 8 * * 1,3,5", "routinen": [],
         "wachen": [{"wache": "chef-wache", "bot": "ks-chef", "cron": "45 9 * * *",
-                    "modell": "claude-sonnet-5-5", "auftrag": AUFTRAG}],
+                    "modell": "claude-sonnet-5-5", "auftrag": AUFTRAG,
+                    "runs_in": "chat", "precheck": "chef-tor", "precheck_timeout_s": 180}],
     }
     pfad = tmp_path / "zeitplan.json"
     pfad.write_text(json.dumps(daten, ensure_ascii=False), encoding="utf-8")
@@ -44,14 +44,18 @@ def test_beispiel_10_erzeugen_wache(zeitplan):
     for schalter, erwartet in (("--name", "KS-Worker-chef-wache"),
                               ("--trigger", "45 9 * * *"),
                               ("--timezone", "Europe/Berlin"),
-                              ("--model", "claude-sonnet-5-5"),
                               ("--bot", "ks-chef"),
-                              ("--precheck", wau.precheck_befehl()),
+                              # #4085: Chef-Wache hat ein Zustandstor; Routinen-Standard wird separat geprüft.
+                              ("--precheck", "python %s/scripts/chef_lage.py precheck" % wau.wecker_hauptordner()),
+                              ("--precheck-timeout", "180"),
                               ("--prompt", AUFTRAG),
-                              ("--runs-in", "new"),
+                              ("--runs-in", "chat"),
                               ("--missed-run-grace-minutes", "525600")):
         assert argv.count(schalter) == 1
         assert argv[argv.index(schalter) + 1] == erwartet
+    # E5a: alter Modell-Sollwert widersprach Orca: "A run in a chat continues on that chat's
+    # agent, so --agent, --model and --effort need --runs-in new."
+    assert "--model" not in argv and "--agent" not in argv
     assert argv.count("--disabled") == 1
     assert "--enabled" not in argv
 

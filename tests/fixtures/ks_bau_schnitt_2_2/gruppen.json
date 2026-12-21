@@ -119,7 +119,7 @@
     "papier_verweis"
    ]
   },
-  ".opencode/plugins/ks_wieder.js": {
+  ".opencode/plugins/ks_wieder/index.js": {
    "klasse": "(iii)",
    "arten": [
     "papier_verweis"
@@ -4301,7 +4301,7 @@
     ".opencode/agent/ks-code-auditor.md",
     ".opencode/agent/ks-recon-historie.md",
     ".opencode/agent/ks-steuer.md",
-    ".opencode/plugins/ks_wieder.js",
+    ".opencode/plugins/ks_wieder/index.js",
     ".pi/extensions/ks_sitzung.js",
     "AGENTS.md",
     "agents/_subagent_briefing_reminder.md"

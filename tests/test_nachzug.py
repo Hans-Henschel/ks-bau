@@ -31,7 +31,8 @@ pytestmark = pytest.mark.schwer(
 )
 
 
-ROLLE_MINI = "## Rolle\nMini: Du führst dieses Ticket als Delegator und baust nie selbst.\n\n## Erster Schritt\nx\n"
+# E1e: Alt-Wert entfernt; Negativfaelle in test_nachzug_hinweis T13.
+ROLLE_MINI = "## Rolle\nPlaner: Du führst dieses Ticket als Delegator und baust nie selbst.\n\n## Erster Schritt\nx\n"
 ROLLE_TICKET = "## Rolle\nTicket-Sitzung: Du arbeitest dieses Ticket ab.\n\n## Erster Schritt\nx\n"
 
 
@@ -612,6 +613,11 @@ def spur_welt(tmp_path, monkeypatch):
         return json.dumps(antwort)
 
     monkeypatch.setattr(ts, "_gh", gh)
+    # W20: Orca-/Git-Systemgrenze ersetzen: hier wird die Lauf-Spur, nicht der Rechner geprueft.
+    # Wie tests/test_ticket_sitzung.py:52; ANGEBOT_WORKTREE_ZEIT bleibt unveraendert.
+    import orca_ticket
+    monkeypatch.setattr(orca_ticket, "worktrees", lambda naht, zeit=None: [])
+    monkeypatch.setattr(orca_ticket, "arbeitende_sitzungen", lambda naht, ordner, zeit=None: [])
     return ts, log, netz_schritte
 
 
@@ -1250,7 +1256,10 @@ def test_settings_genau_zwei_neue_wege_deny_unveraendert():
             command='bash "$CLAUDE_PROJECT_DIR/scripts/hooks/nachzug_melder.sh" ' + schalter)]
     assert settings["permissions"]["deny"] == [
         "Read(.env)", "Read(**/.env)", "Read(.env.*)", "Read(**/.env.*)", "Read(*.key)", "Read(**/*.key)",
-        "Read(//g/config.txt)", "Read(~/.pi/agent/auth.json)", "Edit(//g/00_AI_Projekte/01_Bau_System/Bau_System/**)",
+        "Read(//g/config.txt)", "Read(~/.pi/agent/auth.json)", "Edit(//**/01_Bau_System/Bau_System/**)",
+        # SYS-REVIEWBOT-01 B2 (#4979): Deny-Zusatz vertretung_schalter (Bauplan E1, Zusatz nicht tragend)
+        "Bash(*vertretung_schalter.py an*)", "Bash(*vertretung_schalter.py aus*)",
+        "Bash(*vertretung_schalter an*)", "Bash(*vertretung_schalter aus*)",
         "Bash(*pruef_stufe.py herabsetzen*)", "Bash(*pruef_stufe herabsetzen*)"]  # #2595 W2: Sperre gegen Herabsetzen
 
 
@@ -1269,6 +1278,10 @@ if os.environ.get("KS_FAKE_ORCA_FEHLER"):
 
 FAKE_GH_E710C = r'''
 import json, os, sys
+# Die Bestandsspur beschreibt Repo/Versand; die neue Eltern-Lesung ist kein Versand.
+if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
+    sys.stdout.write(json.dumps({"message": "No parent issue found", "status": "404"}))
+    sys.exit(1)
 with open(os.environ["KS_FAKE_GH_SPUR"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\n")
 if sys.argv[1:3] == ["repo", "view"]:
@@ -1321,10 +1334,24 @@ class Meldung:
             return []
         return [json.loads(z) for z in self.orca_spur.read_text(encoding="utf-8").splitlines() if z.strip()]
 
-    def kommentare(self):
+    def _spur(self):
         if not self.gh_spur.exists():
             return []
         return [json.loads(z) for z in self.gh_spur.read_text(encoding="utf-8").splitlines() if z.strip()]
+
+    @staticmethod
+    def _ist_auto_stand(aufruf):
+        """#5107: der Abschluss-Stand am eigenen Ticket ist ein ZUSAETZLICHER Kommentar der FERTIG-Meldung; die
+        Zustellungs-Pruefungen dieser Datei zaehlen nur die Uebergabe-/Beleg-Kommentare (siehe `auto_staende`)."""
+        return (aufruf[:2] == ["issue", "comment"] and "--body" in aufruf
+                and aufruf[aufruf.index("--body") + 1].startswith("## Stand ")
+                and "Quelle: FERTIG-Meldung (nachzug)" in aufruf[aufruf.index("--body") + 1])
+
+    def kommentare(self):
+        return [k for k in self._spur() if not self._ist_auto_stand(k)]
+
+    def auto_staende(self):
+        return [k for k in self._spur() if self._ist_auto_stand(k)]
 
     def kommentar_texte(self):
         return [k[k.index("--body") + 1] for k in self.kommentare() if k[:2] == ["issue", "comment"]]
@@ -1359,6 +1386,20 @@ def test_e710c_drei_marken_gehen_an_den_mini(meldung, capsys, marke, text):
     assert ruf[ruf.index("--body") + 1] == erwartet
 
 
+def test_meldung_an_planer_text(meldung, capsys):
+    """E1b Beispiel 2: echter FERTIG-Meldeweg nennt den Planer, nicht den alten Rollennamen."""
+    datei = meldung.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\nMeldeweg: worker\n", encoding="utf-8")
+    aus, err = meldung.bericht(capsys, FERTIG)
+    assert aus == "" and err == ""
+    kommentare = meldung.kommentar_texte()
+    assert len(kommentare) == 1
+    assert kommentare[0].startswith("Meldung als Worker-Bericht an den Planer (Beleg-Kopie)\n\n")
+    assert "Ergebnis: alles grün" in kommentare[0]
+    assert "an den Mini" not in kommentare[0]
+    assert meldung.sendungen() == []
+
+
 @pytest.mark.parametrize("text", [FERTIG, "BLOCKER: Zugang fehlt", "ENTSCHEIDUNG: Plan aendert sich"])
 def test_3202_worker_beleg_statt_direktnachricht(meldung, capsys, text):
     datei = meldung.ordner / "Auftrag.md"
@@ -1368,7 +1409,7 @@ def test_3202_worker_beleg_statt_direktnachricht(meldung, capsys, text):
     assert meldung.sendungen() == []
     kommentare = meldung.kommentar_texte()
     assert len(kommentare) == 1
-    assert kommentare[0].startswith("Meldung als Worker-Bericht an den Mini (Beleg-Kopie)\n\n")
+    assert kommentare[0].startswith("Meldung als Worker-Bericht an den Planer (Beleg-Kopie)\n\n")
     erwartet = "Ergebnis: alles grün\nBelege: https://github.com/o/r/pull/1\nBefunde: keine" if text == FERTIG else text
     assert erwartet in kommentare[0] and "nicht gesendet" not in kommentare[0]
     aus, err = meldung.bericht(capsys, text, stop_hook_active=True)
@@ -1396,7 +1437,7 @@ def test_3202_unlesbarer_meldeweg_laut_mit_ersatzkommentar(meldung, capsys):
     assert "Meldeweg nicht lesbar" in aus + err and "per Mail" in aus + err
     assert meldung.sendungen() == []
     kommentar, = meldung.kommentar_texte()
-    assert "Meldung an Mini nicht gesendet: Meldeweg nicht lesbar" in kommentar
+    assert "Meldung an Planer nicht gesendet: Meldeweg nicht lesbar" in kommentar
     assert "Ergebnis: alles grün\nBelege: https://github.com/o/r/pull/1\nBefunde: keine" in kommentar
     meldung.bericht(capsys, FERTIG, stop_hook_active=True)
     assert len(meldung.kommentar_texte()) == 1 and meldung.sendungen() == []
@@ -1516,14 +1557,15 @@ def test_e710c_fehler_als_block_und_kommentar_am_ticket(tmp_path, monkeypatch, c
     aus, _ = welt.bericht(capsys, FERTIG)
     nutz = json.loads(aus)
     assert nutz["decision"] == "block"
-    assert nutz["reason"].startswith("Meldung an Mini nicht gesendet: session_caller_not_live")
+    assert nutz["reason"].startswith("Meldung an Planer nicht gesendet: session_caller_not_live")
     assert "Meldung als Kommentar am Ticket: geschrieben" in nutz["reason"]
     aufrufe = welt.kommentare()
-    assert aufrufe[0][:2] == ["repo", "view"]
-    kommentar = aufrufe[1]
+    # V7: B′3 E15 ersetzt nur die Namensquelle; kein repo view mehr, Kommentar bleibt gebunden.
+    assert all(a[:2] != ["repo", "view"] for a in aufrufe)
+    kommentar, = aufrufe
     assert kommentar[:4] == ["issue", "comment", "2678", "--repo"]
     assert kommentar[kommentar.index("--repo") + 1] == "Hans-Henschel/kalter-stern"
-    assert "Meldung an Mini nicht gesendet: session_caller_not_live" in kommentar[kommentar.index("--body") + 1]
+    assert "Meldung an Planer nicht gesendet: session_caller_not_live" in kommentar[kommentar.index("--body") + 1]
     assert len(welt.sendungen()) == 1                        # genau ein Versandversuch
 
 
@@ -1546,7 +1588,7 @@ def test_e710c_marken_block_dann_orca_und_gh_fehler_bleibt_laut(tmp_path, monkey
     assert json.loads(aus)["decision"] == "block" and welt.sendungen() == []
     aus, err = welt.bericht(capsys, FERTIG, stop_hook_active=True)
     assert aus == ""                                         # kein erneuter Block
-    assert "Meldung an Mini nicht gesendet: session_caller_not_live" in err
+    assert "Meldung an Planer nicht gesendet: session_caller_not_live" in err
     assert "nicht geschrieben (HTTP 502)" in err
     assert len(welt.sendungen()) == 1 and len(welt.kommentar_texte()) == 1
     # weder Versand noch Kommentar gelungen: kein Merker, der naechste Durchlauf versucht es neu
@@ -1560,7 +1602,7 @@ def test_e710c_marken_block_dann_orca_fehler_kommentar_und_laute_zeile(tmp_path,
     welt.bericht(capsys, "Ich habe etwas getan.")
     aus, err = welt.bericht(capsys, FERTIG, stop_hook_active=True)
     assert aus == ""
-    assert "Meldung an Mini nicht gesendet: session_caller_not_live" in err
+    assert "Meldung an Planer nicht gesendet: session_caller_not_live" in err
     assert "Meldung als Kommentar am Ticket: geschrieben" in err
     assert len(welt.kommentar_texte()) == 1 and "Belege: https://github.com/o/r/pull/1" in welt.kommentar_texte()[0]
 
@@ -1571,7 +1613,7 @@ def test_e710c_hook_fehler_im_zweiten_durchlauf_laut_und_kommentiert(meldung, ca
     monkeypatch.setattr(nachzug, "_orca_senden", kaputt)
     aus, err = meldung.bericht(capsys, FERTIG, stop_hook_active=True)
     assert aus == ""
-    assert "Meldung an Mini nicht gesendet: Hook-Fehler RuntimeError: kaputt" in err
+    assert "Meldung an Planer nicht gesendet: Hook-Fehler RuntimeError: kaputt" in err
     assert len(meldung.kommentar_texte()) == 1 and "Belege: https://github.com/o/r/pull/1" in meldung.kommentar_texte()[0]
 
 
@@ -1583,7 +1625,7 @@ def test_e710c_nach_kommentar_kein_zweiter_versuch_bei_neuem_text(tmp_path, monk
     assert json.loads(aus)["decision"] == "block"
     aus, err = welt.bericht(capsys, "BLOCKER: Mini nicht erreichbar", stop_hook_active=True)
     assert aus == ""
-    assert len(err.splitlines()) == 1 and "Meldung an Mini nicht gesendet: session_caller_not_live" in err
+    assert len(err.splitlines()) == 1 and "Meldung an Planer nicht gesendet: session_caller_not_live" in err
     assert len(welt.sendungen()) == 1
     assert len(welt.kommentar_texte()) == 1 and "Belege: https://github.com/o/r/pull/1" in welt.kommentar_texte()[0]
     # spaeterer, regulaerer Zug mit neuer Meldung: normal gesendet
@@ -1613,7 +1655,7 @@ def test_e710c_starter_ohne_kennung_meldet_laut(tmp_path, monkeypatch, capsys):
     welt = Meldung(tmp_path, monkeypatch, starter="")
     aus, _ = welt.bericht(capsys, FERTIG)
     assert json.loads(aus)["reason"].startswith(
-        "Meldung an Mini nicht gesendet: Starter: ohne Kennung in Auftrag.md")
+        "Meldung an Planer nicht gesendet: Starter: ohne Kennung in Auftrag.md")
     assert welt.sendungen() == [] and len(welt.kommentar_texte()) == 1
 
 
@@ -1736,7 +1778,11 @@ def test_3349_formfehler_nichts_zugestellt_ist_laut(tmp_path, monkeypatch, capsy
 def test_3349_formfehler_legacy_ohne_starter_nur_zeile(tmp_path, monkeypatch, capsys):
     welt = Meldung(tmp_path, monkeypatch, starter=None)
     aus, err = welt.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
-    assert aus == "" and err.startswith("kein Starter:") and welt.sendungen() == [] and welt.kommentare() == []
+    # #4403 Entscheid B: auch ohne Starter wird das Eltern gelesen; nur dessen 404 erlaubt Legacy.
+    # V7: B′3 E15 braucht kein repo view; parent liefert weiter 404 ohne Versandspur.
+    assert aus == "" and err.startswith("kein Starter:") and welt.sendungen() == []
+    assert welt.kommentare() == []
+    assert welt.kommentar_texte() == []
 
 
 def test_3349_zweiter_durchlauf_ohne_marke_zeile_ohne_nachricht(meldung, capsys):
@@ -1775,3 +1821,255 @@ def test_e710c_orca_kopf_nur_bei_rolle_mini(welt, tmp_path, monkeypatch, capsys)
     assert capsys.readouterr().out == "" and aufrufe == []
 
 # W2 #3189: entfernte bzw. umbenannte Test-IDs sind im Commit per Test-entfernt abgemeldet (E3 Leser, E4 Halt-Spur, E2 dauerhafter Beleg).
+
+
+# --- GL-31 (Ticket #4046): Meldeweg `kommentar` -----------------------------------------------------------
+# Rueckweg der Fern-Sitzung: voller Bericht als Uebergabe-Kommentar am Starter-Ticket statt
+# `orchestration send` (scheitert am Fern-Host, M1a). Nur die Systemgrenzen (orca/gh) sind ersetzt.
+
+def _kommentar_weg(welt, starter_ticket="872"):
+    datei = welt.ordner / "Auftrag.md"
+    zusatz = "\nMeldeweg: kommentar\n" if starter_ticket is None else (
+        "\nStarter-Ticket: #%s\nMeldeweg: kommentar\n" % starter_ticket)
+    datei.write_text(datei.read_text(encoding="utf-8") + zusatz, encoding="utf-8")
+
+
+def _issue_kommentare(welt):
+    return [k for k in welt.kommentare() if k[:2] == ["issue", "comment"]]
+
+
+def test_meldung_kommentar_an_starter_ticket(meldung, capsys):
+    """T9: kein `orchestration send`; ein Kommentar an #872 mit Uebergabe-Kopf; Merker, zweiter Lauf sendet nicht."""
+    _kommentar_weg(meldung)
+    aus, err = meldung.bericht(capsys, FERTIG)
+    # #4403 F9: Starter-Ticket ohne Eltern-Aufruf
+    assert aus == "" and err == ""
+    assert meldung.sendungen() == []
+    kommentare = _issue_kommentare(meldung)
+    assert len(kommentare) == 1 and kommentare[0][2] == "872"
+    assert [a[2] for a in meldung.auto_staende()] == ["2678"]       # #5107: ein Abschluss-Stand am EIGENEN Ticket
+    erste = kommentare[0][kommentare[0].index("--body") + 1].split("\n", 1)[0]
+    assert erste.startswith("Übergabe von ticket-2678 (") and "an ticket-872: FERTIG" in erste, erste
+    meldung.bericht(capsys, FERTIG)
+    assert len(_issue_kommentare(meldung)) == 1 and meldung.sendungen() == []
+
+
+def test_meldung_kommentar_ohne_starter_ticket_laut(meldung, capsys):
+    """T10: `kommentar` ohne `Starter-Ticket:`: Kommentar am eigenen Ticket mit `kein Weckruf`, Zeile laut."""
+    _kommentar_weg(meldung, None)
+    aus, err = meldung.bericht(capsys, FERTIG)
+    assert meldung.sendungen() == []
+    kommentar, = _issue_kommentare(meldung)
+    assert kommentar[2] == "2678"
+    assert "kein Weckruf: Starter-Ticket unbekannt" in kommentar[kommentar.index("--body") + 1]
+    assert "kein Weckruf" in aus + err                       # laut, nicht still
+
+
+def test_meldung_kommentar_fehler_laut_und_wiederholbar(meldung, monkeypatch, capsys):
+    _kommentar_weg(meldung)
+    monkeypatch.setenv("KS_FAKE_GH_FEHLER", "Kommentar kaputt")
+    aus, err = meldung.bericht(capsys, FERTIG)
+    assert "Kommentar kaputt" in aus + err and meldung.sendungen() == []
+    monkeypatch.delenv("KS_FAKE_GH_FEHLER")
+    aus, err = meldung.bericht(capsys, FERTIG)
+    # #4403 F9: Starter-Ticket ohne Eltern-Aufruf
+    assert aus == "" and err == ""
+    assert any(k[2] == "872" for k in _issue_kommentare(meldung))
+
+
+def test_formfehler_meldung_kommentar(meldung, capsys):
+    """T11: dieselben Zusagen fuer `_formfehler_melden()`: Kommentar an #872, kein `orchestration send`."""
+    _kommentar_weg(meldung)
+    aus, err = meldung.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
+    assert meldung.sendungen() == []
+    kommentare = [k for k in _issue_kommentare(meldung) if k[2] == "872"]
+    assert len(kommentare) == 1
+    assert kommentare[0][kommentare[0].index("--body") + 1].startswith("Übergabe von ticket-2678 (")
+    assert "Meldeweg kommentar" in err and "NICHT ZUGESTELLT" not in err
+    meldung.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
+    assert len([k for k in _issue_kommentare(meldung) if k[2] == "872"]) == 1
+
+
+def test_meldeweg_worker_altbestand_unveraendert(meldung, capsys):
+    """T12: `worker` bleibt lesbar, `kommentar` ist neu, jeder andere Wert bleibt ein lauter Fehler
+    (die Altfaelle laufen weiter in `test_3202_worker_beleg_statt_direktnachricht` und
+    `test_3202_unlesbarer_meldeweg_laut_mit_ersatzkommentar`, unveraendert)."""
+    datei = meldung.ordner / "Auftrag.md"
+    basis = datei.read_text(encoding="utf-8")
+    for wert, erwartet in (("worker", "worker"), ("kommentar", "kommentar")):
+        datei.write_text(basis + "\nMeldeweg: %s\n" % wert, encoding="utf-8")
+        assert nachzug._meldeweg(meldung.ordner) == erwartet
+    datei.write_text(basis + "\nMeldeweg: per Mail\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        nachzug._meldeweg(meldung.ordner)
+
+
+def test_fertig_kommentar_traegt_volle_befunde(meldung, capsys):
+    """T19: voller Ergebnis- und Befundtext ohne `…`-Kuerzung im Kommentar; der Orca-Weg bleibt gekuerzt."""
+    lang = ("FERTIG: x\nErgebnis: " + "Ergebnis " * 100 + "\nBefunde: " + "Befund " * 100
+            + "\nBelege: https://github.com/o/r/pull/1")
+    _kommentar_weg(meldung)
+    meldung.bericht(capsys, lang)
+    kommentar, = _issue_kommentare(meldung)
+    koerper = kommentar[kommentar.index("--body") + 1]
+    assert "Befunde: " + "Befund " * 99 + "Befund" in koerper
+    rumpf = koerper.partition("\n\n")[2].partition("\n\n")[2]   # alles nach Kopf und Betreff
+    assert ("Ergebnis: " + "Ergebnis " * 99 + "Ergebnis") in rumpf and "…" not in rumpf
+    # Begruendung (#4046): der Uebergabe-Kopf traegt seit GL-31 den SICHTBAREN Kuerzungsvermerk „…“ bei
+    # langem Kurztext (Grenze herzschlag.VORSCHAU_ZEICHEN); die stille-Kuerzung-Pruefung gilt weiter im Rumpf.
+    assert len(koerper) > nachzug.MELDUNG_ZEICHEN
+
+
+def test_fuellstand_meldung_kommentar_an_starter_ticket(meldung, monkeypatch):
+    """T15: Fuellstand-Hook bei `kommentar`: Kommentar an #872 statt `orchestration send`; zweiter Lauf
+    desselben Zustands sendet nicht; Kommentar-Fehler -> `versand: offen`; `worker`/ohne Zeile gehen
+    mit Starter-Ticket ebenfalls als Kommentar (#4281: absichtliche Umstellung des Rueckwegs)."""
+    def lauf(zeit, prozent=70):
+        daten = dict(cwd=str(meldung.ordner), session_id="probe", last_assistant_message="ZWISCHENSTAND: x")
+        nachzug._fuellstand_verarbeiten(daten, (prozent * 10, 1000, prozent, zeit))
+
+    def stand():
+        return json.loads(Path(nachzug._fuellstand_pfad("probe", str(meldung.ordner))).read_text())
+
+    _kommentar_weg(meldung)
+    lauf(1000)
+    kommentar, = _issue_kommentare(meldung)
+    assert kommentar[2] == "872" and meldung.sendungen() == []
+    koerper = kommentar[kommentar.index("--body") + 1]
+    assert koerper.split("\n", 1)[0].startswith("Übergabe von ticket-2678 (")
+    assert "KONTEXT" in koerper and "Füllstand" in koerper
+    assert stand()["versand"] == "erledigt"
+    lauf(1100)
+    assert len(_issue_kommentare(meldung)) == 1                   # kein zweiter Versand
+    lauf(1200, 20)                                                # unter Schwelle: Zustand zurueck
+    monkeypatch.setenv("KS_FAKE_GH_FEHLER", "Kommentar kaputt")
+    lauf(1300)
+    assert stand()["versand"] == "offen"
+    monkeypatch.delenv("KS_FAKE_GH_FEHLER")
+    datei = meldung.ordner / "Auftrag.md"
+    zeit = 1400
+    for wert in ("worker", None):
+        zeit += 100
+        lauf(zeit, 20)                                            # unter Schwelle: Zustand zurueck
+        text = datei.read_text(encoding="utf-8")
+        datei.write_text(text.replace("Meldeweg: kommentar", "Meldeweg: worker")
+                         if wert else text.replace("Meldeweg: worker\n", ""), encoding="utf-8")
+        vorher = len(_issue_kommentare(meldung))
+        zeit += 100
+        lauf(zeit)
+        # #4281: bekanntes Starter-Ticket schlaegt den alten Direktweg, auch beim Worker-Fuellstand.
+        assert meldung.sendungen() == []
+        assert len(_issue_kommentare(meldung)) == vorher + 1
+        assert _issue_kommentare(meldung)[-1][2] == "872"
+
+
+def _starter_ticket_ohne_meldeweg(welt, nr="1839"):
+    datei = welt.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + f"\nStarter-Ticket: #{nr}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("text,marke", [(FERTIG, "FERTIG"), ("BLOCKER: Zugang fehlt", "BLOCKER")])
+def test_melde_weg_kommentar_ohne_meldeweg_zeile(meldung, capsys, text, marke):
+    # Fehler: lokale Kinder mit Starter-Ticket versenden noch an die feste Kennung.
+    _starter_ticket_ohne_meldeweg(meldung)
+    meldung.bericht(capsys, text)
+    assert meldung.sendungen() == []
+    kommentar, = _issue_kommentare(meldung)
+    assert kommentar[2] == "1839"
+    assert f"an ticket-1839: {marke}" in kommentar[kommentar.index("--body") + 1].splitlines()[0]
+
+
+def test_melde_weg_formfehler_und_fuellstand_kommentar(meldung, capsys):
+    # Fehler: beide Nebenwege senden ohne Meldeweg-Zeile an den alten Starter-Chat.
+    _starter_ticket_ohne_meldeweg(meldung)
+    meldung.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
+    nachzug._fuellstand_verarbeiten(
+        dict(cwd=str(meldung.ordner), session_id="probe", last_assistant_message="ZWISCHENSTAND: x"),
+        (700, 1000, 70, 1000))
+    assert meldung.sendungen() == []
+    kommentare = _issue_kommentare(meldung)
+    assert [k[2] for k in kommentare] == ["1839", "1839"]
+    koepfe = [k[k.index("--body") + 1].splitlines()[0] for k in kommentare]
+    assert "FORMFEHLER" in koepfe[0] and "KONTEXT" in koepfe[1]
+    assert all("an ticket-1839:" in k for k in koepfe)
+
+
+def test_melde_weg_fuellstand_worker_mit_starter_ticket_kommentar(meldung, capsys):
+    # Fehler: Worker-Fuellstand faellt trotz Starter-Ticket in den Direktversand.
+    _starter_ticket_ohne_meldeweg(meldung, "872")
+    datei = meldung.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "Meldeweg: worker\n", encoding="utf-8")
+    meldung.bericht(capsys, FERTIG)
+    beleg, = _issue_kommentare(meldung)
+    assert beleg[2] == "2678"  # Worker-Bericht bleibt eine einzige Beleg-Kopie.
+    nachzug._fuellstand_verarbeiten(
+        dict(cwd=str(meldung.ordner), session_id="probe", last_assistant_message="ZWISCHENSTAND: x"),
+        (700, 1000, 70, 1000))
+    assert meldung.sendungen() == []
+    beleg, kontext = _issue_kommentare(meldung)
+    assert kontext[2] == "872"
+    assert "an ticket-872: KONTEXT" in kontext[kontext.index("--body") + 1].splitlines()[0]
+
+
+def test_melde_weg_ohne_starter_ticket_direkt(meldung, capsys):
+    # Schutz: ohne Ticket-Ziel bleibt die direkte Meldung sichtbar.
+    meldung.bericht(capsys, FERTIG)
+    sendung, = meldung.sendungen()
+    assert sendung[sendung.index("--to") + 1] == "orca_session_id:mini-1"
+    assert _issue_kommentare(meldung) == []
+
+
+def test_melde_weg_kind_fertig_nach_neustart_erreicht_neuen_chat(meldung, tmp_path, monkeypatch, capsys):
+    # Beispiel 1 als Kette; nur Fremd-CLI/Netz werden ersetzt, nicht die Ziel-Auswahl.
+    import herzschlag as hz
+    _starter_ticket_ohne_meldeweg(meldung)
+    meldung.bericht(capsys, FERTIG)
+    assert meldung.sendungen() == []
+    kommentar, = _issue_kommentare(meldung)
+    eltern = tmp_path / "1839"
+    eltern.mkdir()
+    (eltern / "Auftrag.md").write_text("Alt-Chat: orca_session_id:s-alt\n", encoding="utf-8")
+    monkeypatch.setenv("KS_WORKTREES_ROOT", str(tmp_path))
+    monkeypatch.delenv("KS_SYSTEM_ORT", raising=False)
+    monkeypatch.setenv("KS_ABLAGE_ORDNER", str(tmp_path / "ablage_zustand"))
+    for key, wert in {"KS_ISSUE": kommentar[2], "KS_KOMMENTAR_ID": "111",
+                      "KS_KOMMENTAR_URL": "https://github.com/o/r/issues/1839#issuecomment-111",
+                      "KS_KOMMENTAR_ZEIT": "2026-12-01T12:00:00Z", "KS_AUTOR": "kind",
+                      "KS_KOMMENTAR_TEXT": kommentar[kommentar.index("--body") + 1]}.items():
+        monkeypatch.setenv(key, wert)
+    from types import SimpleNamespace
+    sendungen = []
+    def lauf(befehl, sekunden, was):
+        if befehl[1:3] == ["agent", "list"]:
+            return SimpleNamespace(stdout=json.dumps({"agents": [
+                {"orcaSessionId": "s-alt", "state": "done", "updatedAt": 99},
+                {"orcaSessionId": "s-neu", "state": "done", "updatedAt": 1}]}))
+        sendungen.append(befehl)
+        return SimpleNamespace(stdout="")
+    monkeypatch.setenv("KS_ORCA_BIN", json.dumps(["fixture-orca"]))
+    monkeypatch.setattr(hz, "_lauf", lauf)
+    assert hz.main(["ereignis"]) == 0
+    sendung, = sendungen
+    assert sendung[sendung.index("--to") + 1] == "orca_session_id:s-neu"
+    assert "FERTIG" in sendung[sendung.index("--subject") + 1]
+
+
+def test_gl31_uebergabe_kopf_kuerzt_mit_vermerk(meldung, capsys):
+    """GL-31/#4046: langer Kurztext wird in der Uebergabe-Kopfzeile sichtbar mit „…" gekuerzt (nie still,
+    Kern „keine stillen Limits"); der volle Bericht steht im Kommentar-Rumpf. Grenze folgt
+    herzschlag.VORSCHAU_ZEICHEN (100): die Vorschau zeigt ohnehin nur die erste Zeile bis dahin."""
+    ergebnis = "E" * 150
+    text = "FERTIG: gebaut\nErgebnis: %s\nBefunde: keine\nBelege: https://github.com/o/r/pull/1" % ergebnis
+    _kommentar_weg(meldung)
+    aus, err = meldung.bericht(capsys, text)
+    # #4403 F9: Starter-Ticket ohne Eltern-Aufruf
+    assert aus == "" and err == ""
+    assert meldung.sendungen() == []
+    kommentar, = _issue_kommentare(meldung)
+    koerper = kommentar[kommentar.index("--body") + 1]
+    kopf = koerper.split("\n", 1)[0]
+    assert "an ticket-872: FERTIG" in kopf
+    kurz_teil = kopf.rpartition(" — ")[2]
+    assert kurz_teil == "E" * 99 + "…"          # sichtbarer Kuerzungsvermerk, nie still geschnitten
+    assert len(kurz_teil) == 100
+    assert ("Ergebnis: " + ergebnis) in koerper          # voller Text im Rumpf, nicht nur im Kopf

@@ -1,0 +1,151 @@
+"""W11.3.2: wirklicher Parser und isolierte Ablage, kein Versand.
+
+RED-Erwartung (1)-(12): Adapter fehlt; (13 Rekursion): werkzeug fehlt.
+Naechster Bestand: test_absender_vormerkung_hook.py prueft Claude, nicht
+Adapter-Schema, Werkzeug-Vorgaben oder Herkunft anderer Werkzeuge.
+"""
+import importlib
+import io
+import json
+import shlex
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+BEFEHL = 'gh issue comment 3119 --body "ä x"'
+
+
+@pytest.fixture
+def welt(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / 'scripts'))
+    monkeypatch.syspath_prepend(str(REPO / 'scripts/hooks'))
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    monkeypatch.delenv('ORCA_AGENT_SESSION_ID', raising=False)
+    monkeypatch.delenv('GH_REPO', raising=False)
+    hook = importlib.import_module('absender_vormerker')
+    monkeypatch.setattr(hook.tempfile, 'tempdir', str(tmp_path))
+    return tmp_path, hook
+
+
+def lauf(welt, monkeypatch, werkzeug='pi', befehl=BEFEHL, **felder):
+    cwd, _hook = welt
+    pfad = REPO / 'scripts/hooks/absender_marke_adapter.py'
+    assert pfad.is_file(), 'RED: gemeinsamer Adapter fehlt'
+    adapter = importlib.import_module('absender_marke_adapter')
+    daten = dict(tool_name='Bash', tool_input={'command': befehl, 'extra': 42},
+                 cwd=str(cwd), sitzung='test-adapter', **felder)
+    return roh_lauf(adapter, monkeypatch, werkzeug, json.dumps(daten).encode())
+
+
+def roh_lauf(adapter, monkeypatch, werkzeug, roh):
+    aus = io.BytesIO()
+    with monkeypatch.context() as m:
+        m.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(roh), encoding='utf-8'))
+        m.setattr(sys, 'stdout', io.TextIOWrapper(aus, encoding='utf-8'))
+        assert adapter.main(['--werkzeug', werkzeug]) == 0
+        return aus.getvalue()
+
+
+def neu(roh, werkzeug='pi'):
+    daten = json.loads(roh)
+    return (daten['hookSpecificOutput']['updatedInput']['command']
+            if werkzeug == 'codex' else daten['command'])
+
+
+@pytest.mark.parametrize('form', ['literal', 'heredoc', 'datei'])
+def test_01_03_formen(welt, monkeypatch, form):
+    cwd, hook = welt
+    (cwd / 'body.md').write_text('ä x', encoding='utf-8')
+    befehl = {'literal': BEFEHL,
+              'heredoc': 'gh issue comment 3119 --body "$(cat <<\'EOF\'\nä x\nEOF\n)"',
+              'datei': 'gh issue comment 3119 --body-file body.md'}[form]
+    result = neu(lauf(welt, monkeypatch, befehl=befehl))
+    assert list(hook.kommentare(result, str(cwd))) == [
+        ('3119', 'ä x' + hook.absender_vormerkung.sitzungsmarke('test-adapter'))]
+    assert (cwd / 'body.md').read_text(encoding='utf-8') == 'ä x'
+
+
+@pytest.mark.parametrize('werkzeug,ps', [('codex', True), ('opencode', False), ('pi', False)])
+def test_04_shell_vorgabe(welt, monkeypatch, werkzeug, ps):
+    result = neu(lauf(welt, monkeypatch, werkzeug), werkzeug)
+    assert ('--body-file' in result) is ps
+    assert next(iter(welt[1].kommentare(result, str(welt[0]))))[1].endswith(
+        welt[1].absender_vormerkung.sitzungsmarke('test-adapter'))
+
+
+@pytest.mark.parametrize('kennung', [None, 'ungueltig\nkennung', '', 0, False])
+def test_05_sitzung(welt, monkeypatch, capsys, kennung):
+    # Erst lauf() fuer den expliziten RED-Nachweis des fehlenden Adapters.
+    lauf(welt, monkeypatch, befehl='echo x')
+    adapter = importlib.import_module('absender_marke_adapter')
+    daten = {'tool_name': 'Bash', 'tool_input': {'command': BEFEHL}, 'cwd': str(welt[0])}
+    if kennung is not None:
+        daten['sitzung'] = kennung
+    assert roh_lauf(adapter, monkeypatch, 'pi', json.dumps(daten).encode()) == b''
+    err = capsys.readouterr().err
+    assert ('sitzungskennung_unlesbar' in err) is (kennung is not None)
+    assert err.count('\n') == (1 if kennung is not None else 0)
+
+
+@pytest.mark.parametrize('roh', [b'{kaputt', b'{}', b'[]', b'{"tool_input":{}}'])
+def test_06_kaputte_eingabe(welt, monkeypatch, capsys, roh):
+    lauf(welt, monkeypatch, befehl='echo x')
+    adapter = importlib.import_module('absender_marke_adapter')
+    assert roh_lauf(adapter, monkeypatch, 'pi', roh) == b''
+    assert capsys.readouterr().err.count('\n') == 1
+
+
+@pytest.mark.parametrize('werkzeug', ['codex', 'opencode', 'pi'])
+def test_07_ausgabeform(welt, monkeypatch, werkzeug):
+    roh = lauf(welt, monkeypatch, werkzeug)
+    command = neu(roh, werkzeug)
+    erwartet = ({'hookSpecificOutput': {'hookEventName': 'PreToolUse',
+                 'permissionDecision': 'allow', 'updatedInput': {'command': command, 'extra': 42}}}
+                if werkzeug == 'codex' else {'command': command})
+    assert json.loads(roh) == erwartet
+    assert command != BEFEHL
+    assert lauf(welt, monkeypatch, werkzeug, befehl='echo x') == b''
+
+
+def test_08_keine_doppelte_marke(welt, monkeypatch):
+    markiert = BEFEHL[:-1] + welt[1].absender_vormerkung.sitzungsmarke('test-adapter') + '"'
+    assert lauf(welt, monkeypatch, befehl=markiert) == b''
+
+
+@pytest.mark.parametrize('werkzeug', ['codex', 'opencode', 'pi'])
+def test_09_shell_hat_vorrang(welt, monkeypatch, werkzeug):
+    ps = neu(lauf(welt, monkeypatch, werkzeug, shell='powershell'), werkzeug)
+    bash = neu(lauf(welt, monkeypatch, werkzeug, shell='bash'), werkzeug)
+    assert ps != bash
+    assert '--body-file' in ps and '--body-file' not in bash
+    assert list(welt[1].kommentare(ps, str(welt[0]))) == list(
+        welt[1].kommentare(bash, str(welt[0])))
+
+
+@pytest.mark.parametrize('werkzeug', ['codex', 'opencode', 'pi'])
+def test_10_12_herkunft(welt, monkeypatch, werkzeug):
+    lauf(welt, monkeypatch, werkzeug)
+    hook = welt[1]
+    zeilen = Path(hook.ablage_zustand.pfad(hook.PROTOKOLL_NAME)).read_text(encoding='utf-8')
+    assert [json.loads(z)['werkzeug'] for z in zeilen.splitlines()] == [werkzeug]
+
+
+def test_13_claude_bytes_und_rekursion(welt, monkeypatch):
+    cwd, hook = welt
+    monkeypatch.setenv('ORCA_AGENT_SESSION_ID', 'test-adapter')
+    daten = {'tool_name': 'Bash', 'tool_input': {'command': BEFEHL}, 'cwd': str(cwd)}
+    aus = io.BytesIO()
+    with monkeypatch.context() as m:
+        m.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(json.dumps(daten).encode())))
+        m.setattr(sys, 'stdout', io.TextIOWrapper(aus, encoding='utf-8'))
+        assert hook.main() == 0
+        erwartet = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'updatedInput': {
+            'command': 'gh issue comment 3119 --body ' + shlex.quote(
+                'ä x' + hook.absender_vormerkung.sitzungsmarke('test-adapter'))}}}
+        assert aus.getvalue() == json.dumps(erwartet, ensure_ascii=False).encode('utf-8')
+    wrapper = 'pwsh -Command \'gh issue comment 3119 --body "x"\''
+    assert hook.marke_befehl(wrapper, str(cwd), 'test-adapter', werkzeug='pi') != wrapper
+    zeilen = Path(hook.ablage_zustand.pfad(hook.PROTOKOLL_NAME)).read_text(encoding='utf-8')
+    assert [json.loads(z)['werkzeug'] for z in zeilen.splitlines()] == ['claude', 'pi']

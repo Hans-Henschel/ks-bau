@@ -48,6 +48,7 @@ sys.path.insert(0, str(PROJEKT))
 from utils import atomic_write_text  # noqa: E402
 
 KS_MARKE = "scripts/hooks/codex_user_einstieg.py"
+MARKEN_ADAPTER = "scripts/hooks/absender_marke_adapter.py"
 ORCA_MUSTER = ("orca/agent-hooks", "orca\\agent-hooks")
 VORGABE_DATEI = "~/.codex/hooks.json"
 
@@ -86,7 +87,14 @@ def ks_gruppen(einstieg_pfad):
     Eintraegen, alle uebrigen bleiben meldungslos)."""
 
     def haken(ziel, timeout=None, asynchron=False, status=None):
-        d = {"type": "command", "command": 'python "%s" %s' % (einstieg_pfad, ziel)}
+        if ziel == "marke":
+            # W11.3.2 (19): gemessen 241,2 ms fuer Einstieg + drei git +
+            # Adapter. Direktweg mit eigener Repo-Bedingung statt Grenze heben.
+            adapter = Path(einstieg_pfad).with_name("absender_marke_adapter.py")
+            befehl = f'python "{_pfad_mit_schraegstrichen(adapter)}" --werkzeug codex --bau-system'
+        else:
+            befehl = f'python "{einstieg_pfad}" {ziel}'
+        d = {"type": "command", "command": befehl}
         if timeout is not None:
             d["timeout"] = timeout
         if asynchron:
@@ -102,6 +110,7 @@ def ks_gruppen(einstieg_pfad):
             {"matcher": "spawn_agent|Agent",
              "hooks": [haken("helferstart", timeout=600,
                              status="Helfer wartet auf Einlass (Last ab 80 %)")]},
+            {"matcher": "^(Bash)$", "hooks": [haken("marke", timeout=10)]},
         ],
         "SessionStart": [
             {"matcher": "startup|resume|clear|compact", "hooks": [haken("wieder", timeout=15)]},
@@ -122,7 +131,8 @@ def _ist_ks_haken(haken):
     """KS-Haken erkennt man am Befehl (nicht an `statusMessage`: die Meldungen bleiben wortgleich)."""
     if not isinstance(haken, dict):
         return False
-    return KS_MARKE in str(haken.get("command", "")).replace("\\", "/")
+    befehl = str(haken.get("command", "")).replace("\\", "/")
+    return KS_MARKE in befehl or MARKEN_ADAPTER in befehl
 
 
 def _gruppen_befehle(gruppe):

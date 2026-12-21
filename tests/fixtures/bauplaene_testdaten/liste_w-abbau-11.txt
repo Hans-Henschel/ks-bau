@@ -75,6 +75,11 @@ docs/tech/SCRIPTS.md
 docs/tech/welle_locks_schema.md
 #
 # Teil 2 - bewusste Reste nach Hans' Entscheid 2026-11-05 (#1008): 11
+# #3236: unveraenderter historischer Plan-Pfad im woertlichen Audit-Ausfall.
+# Keine Freistellung neuer Produktnamen; die Ausfallquelle bleibt verlustfrei.
+docs/befunde/ausfaelle/t3392_20261219T213702Z_249df2.md
+# #3392 r17: zweite Ausfall-Akte mit demselben woertlichen Plan-Pfad (Audit r17), gleiche Begruendung.
+docs/befunde/ausfaelle/t3392_20261220T031143Z_8c1666.md
 tests/test_w_abbau_12_beispiele.py
 # I9, I10, I14, I15 stehen lassen:
 docs/rules/dokument_architektur.md

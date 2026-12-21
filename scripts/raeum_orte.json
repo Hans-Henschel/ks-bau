@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "orte": [
+    {
+      "id": "O1",
+      "laufwerk": "D:",
+      "wurzel": "D:/00_AI_Projekte/01_Bau_System/Bau_System.worktrees",
+      "einheit": "worktree",
+      "mechanik": "orca-worktree-rm",
+      "alter_tage": null,
+      "schutz": [
+        "S1 Ticket CLOSED",
+        "S2 git status leer",
+        "S3 Zweig in origin/main",
+        "S4 nur bekannte ignorierte Dateien",
+        "S5 keine arbeitende Sitzung",
+        "keine Orca-Repo-Wurzel",
+        "Sonderfall 1831",
+        "Fremd-Werkstueck nur Einzel-Lauf"
+      ],
+      "nie": ["Bau_System", "Bau_System.fremd", "_gesichert"],
+      "quelle": "O1, kein Alterslimit · Vorgabe B3 / Go #4220 · echtes Loeschen nur mit --ausfuehren und kern_raeum_orte_eingebaut(); Schutzkette bleibt verbindlich",
+      "stellung": "raeumen",
+      "go": "https://github.com/Hans-Henschel/kalter-stern/issues/4220#issuecomment-7660382890"
+    },
+    {
+      "id": "C1",
+      "laufwerk": "C:",
+      "wurzel": "C:/Users/hansh/AppData/Local/Temp",
+      "einheit": "ordner",
+      "mechanik": "ps1-kindprozess",
+      "alter_tage": 7,
+      "schutz": [
+        "Sitzung: Verlaufsdatei <uuid>.jsonl juenger als 7 Tage oder Prozess mit UUID (Get-Schutzgrund)",
+        "Temp\\opencode nur Dateien mit LastWrite UND LastAccess aelter als 7 Tage",
+        "Reparse-Punkte nie verfolgen, Pfad vor jedem Loeschen physisch pruefen (Get-Physisch)",
+        "Probelauf ohne -Ausfuehren loescht nichts"
+      ],
+      "nie": [
+        "~/.claude/projects",
+        "~/AppData/Roaming/orca/claude-profiles",
+        "~/.local/share/opencode",
+        "~/tools/langfuse",
+        "~/AppData/Local/Docker",
+        "~/AppData/Local/Packages"
+      ],
+      "quelle": "E1a-Temp-claude, E1b-Temp-opencode, E1c-Temp-rest, E1d-pytest · 7 Tage an der jüngsten Datei (Hans 11.12., 7606542074) · keine Mengen-Schwelle · Mechanik scripts/temp_aufraeumen.ps1 (#3516, PR #4245) · echtes Loeschen nur mit --ausfuehren und kern_raeum_orte_eingebaut(); Sitzungsschutz bleibt verbindlich",
+      "stellung": "raeumen",
+      "go": "https://github.com/Hans-Henschel/kalter-stern/issues/3516#issuecomment-7653422103"
+    },
+    {
+      "id": "C2",
+      "laufwerk": "D:",
+      "wurzel": "D:/Temp",
+      "einheit": "ordner",
+      "mechanik": "ps1-kindprozess",
+      "alter_tage": 7,
+      "schutz": [
+        "Sitzung: Verlaufsdatei <uuid>.jsonl juenger als 7 Tage oder Prozess mit UUID (Get-Schutzgrund)",
+        "Temp\\opencode nur Dateien mit LastWrite UND LastAccess aelter als 7 Tage",
+        "Reparse-Punkte nie verfolgen, Pfad vor jedem Loeschen physisch pruefen (Get-Physisch)",
+        "Probelauf ohne -Ausfuehren loescht nichts"
+      ],
+      "nie": [
+        "~/.claude/projects",
+        "~/AppData/Roaming/orca/claude-profiles",
+        "~/.local/share/opencode",
+        "~/tools/langfuse",
+        "~/AppData/Local/Docker",
+        "~/AppData/Local/Packages"
+      ],
+      "quelle": "E1a-Temp-claude, E1b-Temp-opencode, E1c-Temp-rest, E1d-pytest · D:\\Temp = Ziel der Benutzer-Variable TEMP (gemessen, keine Junction) · dieselbe gepruefte Temp-Mechanik wie C1 (#3516, PR #4245), 7-Tage-Regel mit Sitzungsschutz · echtes Loeschen nur mit --ausfuehren und kern_raeum_orte_eingebaut(); Sitzungsschutz bleibt verbindlich",
+      "stellung": "raeumen",
+      "go": "https://github.com/Hans-Henschel/kalter-stern/issues/4425#issuecomment-7753432404"
+    }
+  ]
+}

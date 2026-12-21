@@ -196,6 +196,13 @@ def _lauf_lesen(pfad):
     return lauf
 
 
+# W13: W12-Muster _atomar() in scripts/startkoordination.py; Bestandswerte
+# (BAUCH, keine gemessene Buch-Sperrdauer). Pause hoechstens bis zur Restfrist;
+# nach 10 s kein neuer Ersetzversuch, Originalfehler zum bestehenden Ausfallpfad.
+_ERSETZ_PAUSE_S = 0.02
+_ERSETZ_KAPPE_S = 10.0
+
+
 class Buch:
     def __init__(self, art, pfade, plan_doc, pruefung_id, hans_go, *, orte=None, uhr=None,
                  fassungs_papiere=None, ticket=None, stufe=None):
@@ -256,6 +263,8 @@ class Buch:
         return str(len(self.zustand["hashes"]) + (self.hash not in self.zustand["hashes"]))
 
     def schreiben(self):
+        import time
+
         # B1/WG-2: genau eine JSON-Datei je Lauf, keine Snapshot-Rotation.
         # Über einen nicht als Buch lesbaren Übergabepfad schreiben: der Helper
         # legt sonst beim Beenden eine zweite *.prev.json für denselben Lauf an.
@@ -264,7 +273,29 @@ class Buch:
         # atomic_write_json meldet auf stdout; gegencheck.stdout bleibt JSON.
         with redirect_stdout(sys.stderr):
             atomic_write_json(uebergabe, self.eintrag, label="PRUEFRUNDE")
-        os.replace(uebergabe, self.pfad)
+        beginn = time.monotonic()
+        versuch = 0
+        while True:
+            versuch += 1
+            try:
+                os.replace(uebergabe, self.pfad)
+                break
+            except PermissionError as exc:
+                dauer = time.monotonic() - beginn
+                print(f"[PRUEFRUNDE] Ersetzen {self.pfad}: Konflikt (Versuch {versuch}, "
+                      f"{exc}), {dauer:.2f} s.", file=sys.stderr)
+                rest = _ERSETZ_KAPPE_S - dauer
+                if rest > 0:
+                    time.sleep(min(_ERSETZ_PAUSE_S, rest))
+                dauer = time.monotonic() - beginn
+                if dauer >= _ERSETZ_KAPPE_S:
+                    print(f"[PRUEFRUNDE] Ersetzen {self.pfad}: Kappe {_ERSETZ_KAPPE_S} s erreicht "
+                          f"(Versuch {versuch}, {exc}), {dauer:.2f} s -- gebe auf.",
+                          file=sys.stderr)
+                    raise
+        if versuch > 1:
+            print(f"[PRUEFRUNDE] Ersetzen {self.pfad}: gelang nach {versuch} Versuchen, "
+                  f"{time.monotonic() - beginn:.2f} s.", file=sys.stderr)
 
     def beenden(self, code, findings):
         # Die wörtlichen Zeilen-Marken aus gegencheck.PROMPT_AUDIT_EINWAND_BLOCK.
@@ -297,6 +328,46 @@ class Buch:
 def _test_eintrag(lauf):
     # Beide Pfadtrenner: das gemeinsame Buch kann Windows-/POSIX-Pfade tragen.
     return any(p.startswith("pytest-of-") for p in re.split(r"[/\\]", lauf["plan_doc"]))
+
+
+def runden_je_plan():
+    """W10 H2: lesend Fassungen je Freigabekette, keine Audit-Ersatzzahl.
+
+    Platz-/GO-Regel wie stand(); wiederholte Läufe derselben Fassung werden
+    vor dem Urteil vereinigt. Fehlendes Buch ist keine gemessene Null.
+    """
+    _, ordner = git_orte()
+    if not ordner.is_dir():
+        raise FileNotFoundError('Prüf-Runden-Buch fehlt')
+    laeufe = [_lauf_lesen(p) for p in ordner.glob('*.json') if not is_backup_sibling(p)]
+    echt = [l for l in laeufe if not _test_eintrag(l) and l['ticket'] is not None]
+    gruppen = {}
+    for l in sorted(echt, key=lambda l: (l['start'], l['pruefung_id'])):
+        if l['art'] != 'plan' or not _wertbar(l):
+            continue
+        # W10 H-6: Plan-Papier ist die Identität; Begleitpapiere können wechseln.
+        papier = (l['ticket'], l['plan_doc'])
+        fassungen = gruppen.setdefault(papier, {})
+        g = fassungen.setdefault(l['hash'], {'plaetze': set(), 'go': True, 'stufe': set()})
+        g['plaetze'].update(p['slot'] for p in l['plaetze'])
+        g['go'] = g['go'] and l['alle_go']
+        # stufe ist laut _lauf_lesen optional; Alt-Buch gilt als schwer (Plan H6).
+        g['stufe'].add(l['stufe'] if l['stufe'] is not None else 'schwer')
+    runden, offen = [], 0
+    for fassungen in gruppen.values():
+        zahl = 0
+        for g in fassungen.values():
+            zahl += 1
+            benoetigt = max(PRUEFER_ZAHL[s] for s in g['stufe'])
+            if g['go'] and len(g['plaetze']) >= benoetigt:
+                runden.append(zahl)
+                zahl = 0
+        offen += int(zahl > 0)
+    return dict(runden=runden, freigegeben=len(runden), offen=offen,
+                mittel=statistics.mean(runden) if runden else None,
+                median=statistics.median(runden) if runden else None,
+                # W10 H-6: Buch-Beginn, nicht Beginn der gezählten Ticket-Pläne.
+                beginn=min((l['start'] for l in laeufe), default=None))
 
 
 def messen(ticket):

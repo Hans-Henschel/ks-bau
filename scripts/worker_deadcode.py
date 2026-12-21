@@ -7,7 +7,7 @@ Das Skript LIEST nur und meldet. Es aendert nichts im Repo, legt nichts an und r
 Vier Fremdaufrufe, alle nur lesend, alle ueber die einspritzbare Funktion `prozess` (Argumentliste, nie ueber eine Shell):
   1. vulture ueber `scripts/` (alle Treffer)              -> Liste A + B
   2. vulture ueber `scripts/ tests/` (Aufrufer aus Tests)  -> Liste A (nirgends gefunden) gegen B (Name nur in Tests)
-  3. dead im Wurzelordner (zweite Stimme)                  -> `stimmen`/`stufe`, Zusatztreffer als `dead_zusatz`
+  3. dead im Wurzelordner ohne docs/ (zweite Stimme)     -> `stimmen`/`stufe`, Zusatztreffer als `dead_zusatz`
   4. radon cc (Komplexitaet)                               -> getrennte Refactor-Liste ab Rang E
 Dazu je Fund eine Gegenprobe mit `git grep` ueber Dateien, die vulture nicht liest (Workflow, Shell, JSON ...).
 
@@ -40,10 +40,15 @@ RAENGE = "ABCDEF"
 STANDARD_RANG = "E"
 HINWEIS_LISTE_B = "Name nur in Tests gefunden, Aufruf nicht geprüft"
 GREP_DATEIEN = ("*.yml", "*.yaml", "*.sh", "*.cmd", "*.ps1", "*.json", "*.xml", "*.toml", ".claude/")
+# dead --exclude (#4456): Regex auf repo-relative Pfade; schliesst docs/ und tests/fixtures/ (Pfad-Anfang) und den
+# Archiv-Ordner (jede Tiefe) aus. Quelle: Befund #4456 (SyntaxWarning aus docs/-Dateien kippte den Lauf). Konsequenz:
+# Symbole, die nur dort definiert oder benutzt werden, zaehlen fuer dead nicht (gleicher Geltungsbereich wie GREP_AUSNAHMEN).
+DEAD_EXCLUDE = r"^(docs|tests/fixtures)/|(^|/)" + re.escape(wurzeln.ARCHIV_ORDNER) + "/"
 GREP_AUSNAHMEN = (":(exclude)tests/fixtures", ":(exclude)plan", ":(exclude)docs", ":(exclude,glob)**/" + TOP_ARCHIV + "**")
 
 VULTURE_ZEILE = re.compile(r"^(?P<datei>.+?):(?P<zeile>\d+): unused (?P<art>[a-z]+) '(?P<name>.+)' "
                            r"\((?P<n>\d+)% confidence\)$")
+PY_WARNUNG = re.compile(r"^\S.*:\d+: \w*Warning: ")
 ANDERE_ZEILE = re.compile(r"^(?P<datei>.+?):(?P<zeile>\d+): (?P<text>(?:unreachable code|unsatisfiable) .*"
                           r"\(\d+% confidence\))$")
 DEAD_ZEILE = re.compile(r"^(?P<name>\S+) is (?:never read|only referenced in tests), defined in (?P<orte>.+)$")
@@ -125,13 +130,28 @@ def vulture_lauf(prozess, root, ziele, auslassung=None):
 # --------------------------------------------------------------------------- #
 # dead
 # --------------------------------------------------------------------------- #
+def _stderr_ohne_warnungen(err):
+    """(Python-Warnungen samt eingerueckter Quelltext-Folgezeile, uebrige stderr-Zeilen)."""
+    warn, rest, zeilen, i = [], [], _zeilen(err), 0
+    while i < len(zeilen):
+        ist_warnung = bool(PY_WARNUNG.match(zeilen[i]))
+        (warn if ist_warnung else rest).append(zeilen[i])
+        i += 1
+        if ist_warnung and i < len(zeilen) and zeilen[i][:1].isspace():
+            warn.append(zeilen[i])
+            i += 1
+    return warn, rest
+
+
 def dead_lauf(prozess, root, auslassung=None):
-    """(Orte [(datei, name, zeile)], Warnungen). Exit 1 mit leerem stderr = Funde; Exit 1 mit stderr = Absturz."""
-    rc, out, err = prozess([sys.executable, "-m", "dead"], root)
+    """(Orte [(datei, name, zeile)], Warnungen). Exit 1 = Funde; Python-Warnungen auf stderr sind Warnungen,
+    uebriger stderr bei Exit 1 = Absturz."""
+    rc, out, err = prozess([sys.executable, "-m", "dead", "--exclude", DEAD_EXCLUDE], root)
     _modul_pruefen("dead", rc, err)
-    if rc not in (0, 1) or (rc == 1 and err.strip()):
+    py_warn, rest = _stderr_ohne_warnungen(err)
+    if rc not in (0, 1) or (rc == 1 and rest):
         raise Abbruch("dead endete mit Exit %s: %s" % (rc, _letzte(err, out)))
-    orte, warnungen = [], _zeilen(err)     # stderr bei Exit 0: wortlich als Warnung (Exit 1 mit stderr ist schon Abbruch)
+    orte, warnungen = [], py_warn + rest     # stderr woertlich als Warnung (Exit 1 mit Rest-stderr ist schon Abbruch)
     for z in _zeilen(out):
         m = DEAD_ZEILE.match(z)
         if not m:

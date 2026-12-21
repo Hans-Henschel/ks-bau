@@ -67,7 +67,9 @@ def _adapter_lauf(tmp_path, *extra):
 
 def test_adapter_akzeptiert_genau_die_vier_pruefarten(tmp_path, monkeypatch):
     # Seit SYS-ZIELFADEN-01 W5 fuenf Arten: `treue` (Treue-Pruefer) dazu.
-    assert cli_adapter.TRACE_PRUEF_ARTEN == ("plan", "audit", "kontra", "smoke", "treue", "beispiel", "go_nachpruefung", "go_sichtung")
+    # #3236 Runde 12: benannter ticketloser Holdout-Weg; die nachfolgende
+    # Schleife prueft auch ihn an der echten Adapter-/Fake-Prozessgrenze.
+    assert cli_adapter.TRACE_PRUEF_ARTEN == ("plan", "audit", "kontra", "smoke", "treue", "beispiel", "go_nachpruefung", "go_sichtung", "holdout")
     monkeypatch.setenv("KS_FAKE_CLI", str(_WURZEL / "tests/fixtures/fake_cli_ruhig_struct.py"))
     papiere = []
     for name in ("konzept", "bauplan"):

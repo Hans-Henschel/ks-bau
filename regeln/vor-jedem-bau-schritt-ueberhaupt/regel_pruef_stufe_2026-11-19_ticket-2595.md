@@ -1,6 +1,6 @@
 ---
 name: Prüf-Stufe — Einstufung, Klassen, Schwelle und Tore je Stufe
-description: "[P1] Jedes Ticket mit Bau-Arbeit trägt eine Prüf-Stufe (leicht, mittel, schwer) nach zwei Fragen (rückholbar? Reichweite?); sie bestimmt Prüferzahl und welche Einwand-Klassen aufhalten, nie die Runden und nie einen festen Halt."
+description: "[P1] Jedes Bau-Ticket trägt eine Prüf-Stufe (leicht, mittel, schwer) nach Rückholbarkeit und Reichweite; sie bestimmt Prüferzahl und Einwände, nicht Runden."
 metadata:
   type: regel
 lagen:
@@ -29,14 +29,26 @@ Jedes Ticket mit Bau-Arbeit trägt eine Prüf-Stufe: **leicht · mittel · schwe
 | ja | über Initiativen hinweg | **schwer** |
 | nein | egal | **schwer** |
 
-Die Größe der Arbeit zählt nicht. **Untergrenze schwer:** Eine Änderung an Regeln, Kern, Hooks, Skills oder den Einstellungen des Werkzeugs ist immer schwer (Grund: Sie wirken über Initiativen hinweg, siehe „Reichweite“ oben); das Werkzeug liest sie aus der Liste der Regel-Pfade (`REGEL_PFADE`) und der Zusatzliste `UNTERGRENZE_ZUSATZ` (`opencode.json`), das Set darf nur darüber gehen.
+Die Größe der Arbeit zählt nicht für die Stufe; für den Hinweis „Aufwand als Hinweis“ zählt die Größen-Klasse des Vorhabens. **Untergrenze schwer:** Eine Änderung an Regeln, Kern, Hooks, Skills oder den Einstellungen des Werkzeugs ist immer schwer (Grund: Sie wirken über Initiativen hinweg, siehe „Reichweite“ oben); das Werkzeug liest sie aus der Liste der Regel-Pfade (`REGEL_PFADE`) und der Zusatzliste `UNTERGRENZE_ZUSATZ` (`opencode.json`), das Set darf nur darüber gehen.
+
+## Aufwand als Hinweis
+
+Zusätzlich zur Stufe nennt `python scripts/pruef_stufe.py vorschlagen … --anlass <wert>` eine Faustregel nach der Größen-Klasse des Vorhabens, damit ein Ziel nicht ohne Alternativen steht und nichts neu gebaut wird, was es schon gibt. Die Stufe bleibt davon unberührt.
+
+| Anlass (`--anlass`) | Hinweis |
+|---|---|
+| `initiative`, `ziel-karte` | Blick nach außen samt Alternativen zum eigenen Weg |
+| `neue-faehigkeit` | Blick nach außen samt Fremdlösung (`WFB-FVE-01`) |
+| `reparatur`, Kleinkram, ohne Anlass | kein Hinweis |
+
+Der Hinweis ist eine Untergrenze und hat keine Obergrenze: Wer mehr Recherche, mehr Alternativen oder einen weiteren Außenblick für nützlich hält, tut das. **Recherche ist überall erlaubt, sobald sie nützt, auch bei einer kleinen Reparatur;** keine Stufe und kein Anlass begrenzt sie. Wer den Außenblick bei Initiative oder Ziel-Karte auslässt, sagt, warum; die Abweichung steht als Zeile in der Bilanz (`regel_hinweis_statt_grenze`, „Ausweis der Abweichung“). Bei einer neuen Fähigkeit gilt der Fremdlösungs-Nachweis `WFB-FVE-01` wie bisher verbindlich; der Hinweis ändert ihn nicht. Der Hinweis hält nichts an: kein Halt, kein Tor und kein Prüfer liest ihn. Modelle schätzen Aufwand schlecht; darum nennt der Hinweis Zweck und Anlass und gibt keine Zahl vor. Das Skript leitet den Anlass nur aus einem Titel mit „PLAN:“ ab (`scripts/ticket_sitzung.py`, `_pruef_anlass()`); jeden anderen Anlass setzt die Sitzung selbst.
 
 ## Wechsel
 
-- **Vorschlag am Start:** Das Set schlägt die Stufe mit Grund vor (`python scripts/pruef_stufe.py vorschlagen`); die Start-Meldung nennt sie. Hans' Wort zur Stufe gilt sofort; herunter setzt er sie selbst (siehe „Herunter").
+- **Vorschlag am Start:** Das Set schlägt die Stufe mit Grund vor (`python scripts/pruef_stufe.py vorschlagen`); die Start-Meldung nennt sie. Hans' Wort zur Stufe gilt sofort; herunter setzt er sie selbst (siehe „Herunter"). Bei Initiative, Ziel-Karte oder neuer Fähigkeit ergänzt das Set `--anlass <wert>` (siehe „Aufwand als Hinweis“); `Auftrag.md` trägt `--anlass initiative`, wenn der Ticket-Titel „PLAN:“ trägt.
 - **Hoch:** Das Set darf jederzeit hochstufen (`setzen`), mit Grund-Zeile am Ticket. Berührt die Arbeit unterwegs Nicht-Rückholbares, stuft es hoch.
 - **Herunter:** Nur Hans, als Handgriff im eigenen Terminal (`pruef_stufe.py herabsetzen --grund …`). Der Sperr-Eintrag in `scripts/hooks/deny_policy.json` verbietet dem Set diesen Aufruf; es legt Hans die Handgriff-Zeile vor (`halte_tafel.py handgriff`). Wo die Sperre nicht gilt (OpenCode-Rollen mit eigener Bash-Freigabe, dort überstimmt die Freigabe den Deny), setzt das Set nie herab (Regel, nicht Mechanik).
-- **Nie von der Stufe abhängig:** feste Halte, nicht Rückholbares, Zugangsdaten, Löschungs-Tor, Draft-first, Ziel-Karten-Abnahme. Kein Halt der Halte-Liste liest die Stufe. Es gibt keinen Runden-Deckel; kein Lauf hält an, weil er „zu oft“ lief (Halt (5) nach Gewicht, `regel_plan_gegencheck_dreizehn_regeln` Nr. 9).
+- **Nie von der Stufe abhängig:** die festen Grenzen des Kerns (Klassen der Prüffrage in `regel_hinweis_statt_grenze`, Halte-Liste in `AGENTS.md`). Kein Halt der Halte-Liste liest die Stufe. Es gibt keinen Runden-Deckel; kein Lauf hält an, weil er „zu oft“ lief (Halt (5) nach Gewicht, `regel_plan_gegencheck_dreizehn_regeln` Nr. 9).
 
 ## Klassen und Schwelle
 

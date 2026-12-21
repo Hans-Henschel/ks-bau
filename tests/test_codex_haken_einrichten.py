@@ -40,6 +40,7 @@ ORCA_ECKSCHRAG = {"hooks": [{"type": "command",
 ORCA_SCHRAG = {"hooks": [{"type": "command",
                           "command": "C:/orca/agent-hooks/codex-hook.cmd"}]}
 KS_MARKE = "scripts/hooks/codex_user_einstieg.py"
+MARKEN_ADAPTER = "scripts/hooks/absender_marke_adapter.py"
 
 
 def _ausgangsdatei():
@@ -91,13 +92,15 @@ def _ks(daten, ereignis):
     ergebnis = []
     for gruppe in daten["hooks"][ereignis]:
         for haken in gruppe["hooks"]:
-            if KS_MARKE in str(haken.get("command", "")).replace("\\", "/"):
+            befehl = str(haken.get("command", "")).replace("\\", "/")
+            if KS_MARKE in befehl or MARKEN_ADAPTER in befehl:
                 ergebnis.append((gruppe.get("matcher"), haken))
     return ergebnis
 
 
 def _ziele(daten, ereignis):
-    return [haken["command"].rsplit(" ", 1)[-1] for _matcher, haken in _ks(daten, ereignis)]
+    return [('marke' if MARKEN_ADAPTER in haken['command'] else
+             haken['command'].rsplit(' ', 1)[-1]) for _matcher, haken in _ks(daten, ereignis)]
 
 
 def _gruppen_index(daten, ereignis, gruppe):
@@ -111,8 +114,8 @@ def test_kanonische_liste_je_ereignis(tmp_path):
     assert _lauf(datei, "--schreiben").returncode == 0
     daten = _gelesen(datei)
 
-    assert _ziele(daten, "PreToolUse") == ["gate", "helferstart"]
-    assert [m for m, _h in _ks(daten, "PreToolUse")] == ["^(Bash|apply_patch)$", "spawn_agent|Agent"]
+    assert _ziele(daten, "PreToolUse") == ["gate", "helferstart", "marke"]
+    assert [m for m, _h in _ks(daten, "PreToolUse")] == ["^(Bash|apply_patch)$", "spawn_agent|Agent", "^(Bash)$"]
     assert _ziele(daten, "SessionStart") == ["wieder", "nachzug-start"]
     assert [m for m, _h in _ks(daten, "SessionStart")] == [
         "startup|resume|clear|compact", "startup|resume|clear|fork"]
@@ -129,6 +132,8 @@ def test_kanonische_zeitgrenzen_und_async(tmp_path):
         return _ks(daten, ereignis)[index][1]
 
     assert haken("PreToolUse", 0)["timeout"] == 10          # Quelle: .codex/hooks.json (gate)
+    assert haken("PreToolUse", 2)["timeout"] == 10
+    assert "statusMessage" not in haken("PreToolUse", 2)
     assert haken("PreToolUse", 1)["timeout"] == 600         # Quelle: .codex/hooks.json (helferstart)
     assert haken("SessionStart", 0)["timeout"] == 15        # Quelle: .codex/hooks.json (wieder)
     assert haken("SessionStart", 1)["timeout"] == 10        # Quelle: .codex/hooks.json (nachzug-start)
@@ -162,8 +167,13 @@ def test_befehle_zeigen_auf_den_einstieg_im_hauptordner(tmp_path):
     erwartet = str(ordner).replace("\\", "/") + "/scripts/hooks/codex_user_einstieg.py"
     for befehl in befehle:
         assert befehl.startswith('python "')
-        assert befehl.endswith('.py" ' + befehl.rsplit(" ", 1)[-1])
-        assert erwartet in befehl
+        if MARKEN_ADAPTER in befehl:
+            # (19): gemessene Kette zu langsam; Direktadapter mit eigener Repo-Bedingung.
+            adapter = str(ordner).replace('\\', '/') + '/' + MARKEN_ADAPTER
+            assert befehl == f'python "{adapter}" --werkzeug codex --bau-system'
+        else:
+            assert befehl.endswith('.py" ' + befehl.rsplit(" ", 1)[-1])
+            assert erwartet in befehl
 
 
 def test_referenzierte_anlasser_existieren(tmp_path):
@@ -181,7 +191,7 @@ def test_referenzierte_anlasser_existieren(tmp_path):
     einstieg = util.module_from_spec(spec)
     spec.loader.exec_module(einstieg)
     assert set(einstieg.ZIELE) == {
-        "gate", "helferstart", "wieder", "nachzug-start", "nachzug", "nachzug-abruf",
+        "gate", "marke", "helferstart", "wieder", "nachzug-start", "nachzug", "nachzug-abruf",
         "nachzug-stop", "nachzug-bericht", "selbstanklage"}
     for _art, skript_rel, _argumente in einstieg.ZIELE.values():
         assert (REPO / skript_rel).is_file(), skript_rel
@@ -213,7 +223,7 @@ def test_schreiben_legt_sicherung_an_und_ordnet_ks_vor_orca(tmp_path):
     # PreToolUse: kein Orca -> KS ans Ende, Fremdeintraege (auch die leere Gruppe) bleiben vorne.
     assert _gruppen_index(daten, "PreToolUse", FREMD_PRETOOL) == 0
     assert _gruppen_index(daten, "PreToolUse", FREMD_LEER) == 1
-    assert len(daten["hooks"]["PreToolUse"]) == 4
+    assert len(daten["hooks"]["PreToolUse"]) == 5
     # SessionStart: Orca (Backslash-Schreibweise) wird erkannt -> KS davor.
     assert _gruppen_index(daten, "SessionStart", ORCA_ECKSCHRAG) == 2
     assert _gruppen_index(daten, "SessionStart", FREMD_START) == 3

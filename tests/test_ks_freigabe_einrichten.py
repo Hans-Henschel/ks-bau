@@ -1,0 +1,253 @@
+"""S5/E9/F7/F14: installation in tmp only, ACL checker with constructed lists.
+No account/task/ACL writes, even on an elevated runner. Does not prove B5 effects.
+Nearest part-1 tests only cover wrapper input provenance, not installer contracts.
+"""
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+import pytest
+from scripts.start_hilfe import verborgen_kwargs
+from _ks_freigabe_hilfe import (REPO, ps, quell_doppel, skript_funktionen,
+                               skript_lauf, hash_von)
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter='Die Einrichtung wird mit einem echten PowerShell-Prozess gegen Testordner und ACL-Doppel geprueft.',
+    zustaendig='Ticket #4982')
+
+
+@pytest.fixture
+def quelle(tmp_path):
+    quelle = quell_doppel(tmp_path)
+    shutil.copyfile(REPO / 'scripts/absender_vormerkung.py', quelle / 'scripts/absender_vormerkung.py')
+    return quelle
+
+
+def element(tmp_path, admin=True, schutz='unbekannt'):
+    p = tmp_path / 'pruefung.ps1'
+    p.write_text('function Test-IstAdministrator { return $' + str(admin).lower() + ' }\n'
+                 'function Get-Computerschutz { return ' + ps(schutz) + ' }', encoding='ascii')
+    return p
+
+
+def installieren(tmp_path, quelle, trocken=False, admin=True, *extra):
+    return skript_lauf('einrichten_freigabe.ps1', '-Wurzel', tmp_path / 'ziel', '-Quelle', quelle,
+                      '-PruefElement', element(tmp_path, admin), *(['-Trockenlauf'] if trocken else []), *extra)
+
+
+def acl(tmp_path, zusatz='', besitzer='S-1-5-18', bereich='freigaben'):
+    writers = ['S-1-5-18', 'S-1-5-21-999'] if bereich != 'bot' else ['S-1-5-18', 'S-1-5-32-544']
+    entries = ','.join("@{sid=%s;rechte='Modify';typ='Allow'}" % ps(x) for x in writers)
+    code = ('Test-FreigabeAcl -Eintraege @(' + entries + zusatz + ') -Besitzer ' + ps(besitzer) +
+            ' -Schreiber @(' + ','.join(map(ps, writers)) + ') -Bereich ' + ps(bereich))
+    return skript_funktionen(tmp_path, 'einrichten_freigabe.ps1', code)
+
+
+# Runde 4 / F2: "Bei der echten Wurzel verweigert ... jeden Test-Parameter".
+# Naechster Test: test_testparameter_bei_der_echten_wurzel_werden_abgelehnt
+# deckt nur den Wrapper ab, nicht die drei PruefElement-Einstiege.
+@pytest.mark.parametrize('name', ['einrichten_freigabe.ps1', 'probe_konto.ps1', 'probe_nutzer.ps1'])
+def test_pruefelement_an_echter_wurzel_vor_jedem_zugriff_abgelehnt(tmp_path, name):
+    marker = tmp_path / 'doppel-geladen.txt'
+    dopp = tmp_path / 'darf-nicht-laufen.ps1'
+    dopp.write_text('Set-Content -LiteralPath ' + ps(marker) + " -Value geladen; throw 'DOPPEL-GELADEN'", encoding='ascii')
+    # Only the refusal path, before production filesystem or account access.
+    r = skript_lauf(name, '-Wurzel', r'C:\ProgramData\KS-Freigabe\.', '-PruefElement', dopp)
+    assert r.returncode != 0
+    # Write-Error may wrap its message to the console width in Windows PS 5.1.
+    assert b'Testparameter an echter Wurzel abgelehnt' in b' '.join((r.stdout + r.stderr).split())
+    assert not marker.exists()
+    assert b'DOPPEL-GELADEN' not in r.stdout + r.stderr
+
+
+# Runde 5 / F2: Test doubles must not work through a production UNC alias.
+# Nachbar test_pruefelement_an_echter_wurzel_vor_jedem_zugriff_abgelehnt tests DOS,
+# not localhost/admin-share or extended UNC. These are REFUSAL-only calls, after
+# implementing the lexical guard; never run this selection against the old guard.
+@pytest.mark.parametrize('name', ['ks_freigabe_wrapper.ps1', 'einrichten_freigabe.ps1',
+                                  'probe_konto.ps1', 'probe_nutzer.ps1'])
+@pytest.mark.parametrize('wurzel', [r'\\localhost\C$\ProgramData\KS-Freigabe',
+                                    r'\\?\UNC\localhost\C$\ProgramData\KS-Freigabe'])
+def test_unc_wurzel_wird_ohne_netzwerk_oder_doppel_abgelehnt(tmp_path, name, wurzel):
+    marker = tmp_path / 'doppel-geladen.txt'
+    dopp = tmp_path / 'doppel.ps1'
+    dopp.write_text('Set-Content -LiteralPath ' + ps(marker) + ' -Value geladen', encoding='ascii')
+    parameter = '-SystemElement' if name == 'ks_freigabe_wrapper.ps1' else '-PruefElement'
+    r = skript_lauf(name, '-Wurzel', wurzel, parameter, dopp)
+    assert r.returncode != 0
+    assert b'Wurzel abgelehnt: UNC/Geraetepfad' in b' '.join((r.stdout + r.stderr).split()), r.stderr
+    assert not marker.exists()
+
+
+def test_trockenlauf_aendert_nichts_und_nennt_alle_schritte(tmp_path, quelle):
+    r = installieren(tmp_path, quelle, True)
+    assert r.returncode == 0, r.stderr
+    assert not (tmp_path / 'ziel').exists()
+    text = r.stdout.decode(errors='replace')
+    for wort in ('Konto', 'Ordner', 'ACL', 'Dateien', 'KS-Freigabe-Lauf', 'KS-Review-Bot', 'Computerschutz'):
+        assert wort in text
+    assert 'w' in text and 'rde:' in text
+
+
+def test_trockenlauf_fragt_kein_kennwort_und_schreibt_keines(tmp_path, quelle):
+    r = installieren(tmp_path, quelle, True)
+    assert r.returncode == 0, r.stderr
+    assert not (tmp_path / 'ziel').exists()
+    assert b'SecureString' not in r.stdout
+
+
+def test_acl_pruefung_bricht_ab_wenn_authentifizierte_benutzer_noch_eingetragen_sind(tmp_path):
+    assert acl(tmp_path, ",@{sid='S-1-5-11';rechte='ReadAndExecute';typ='Allow'}").returncode != 0
+
+
+def test_acl_pruefung_bricht_ab_wenn_gruppe_benutzer_noch_eingetragen_ist(tmp_path):
+    assert acl(tmp_path, ",@{sid='S-1-5-32-545';rechte='ReadAndExecute';typ='Allow'}").returncode != 0
+
+
+def test_acl_pruefung_bricht_ab_bei_falschem_besitzer(tmp_path):
+    assert acl(tmp_path, besitzer='S-1-5-21-999').returncode != 0
+
+
+def test_acl_pruefung_gruen_beim_sollzustand(tmp_path):
+    r = acl(tmp_path)
+    assert r.returncode == 0, r.stderr
+
+
+def test_aufgaben_werden_mit_den_festen_befehlszeilen_aus_s5_geplant(tmp_path):
+    code = "Get-AufgabenPlan -Wurzel 'C:\\ProgramData\\KS-Freigabe' -Konto SYSTEM -Python 'C:\\Python\\python.exe' | ConvertTo-Json -Depth 10"
+    r = skript_funktionen(tmp_path, 'einrichten_freigabe.ps1', code)
+    assert r.returncode == 0, r.stderr
+    d = json.loads(r.stdout.decode('utf-8-sig'))
+    assert d['wrapper']['konto'] == 'SYSTEM' and d['wrapper']['parallel'] is False
+    assert d['wrapper']['argumente'].endswith('ks_freigabe_wrapper.ps1"')
+    assert '-Wurzel' not in d['wrapper']['argumente']
+    assert d['bot']['konto'] == 'ks-review' and d['bot']['minuten'] == 15 and d['bot']['parallel'] is True
+    assert d['bot']['argumente'].endswith('bot\\review_lage.py"')
+
+
+def test_aufgabe_ks_review_bot_wird_per_schtasks_xml_mit_rp_stern_registriert_und_haelt_kein_kennwort(tmp_path):
+    code = "function Invoke-Schtasks($Argumente) { $Argumente | ConvertTo-Json }; Register-BotAufgabe -Xml 'C:\\erfunden.xml'"
+    r = skript_funktionen(tmp_path, 'einrichten_freigabe.ps1', code)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout.decode()) == ['/Create', '/TN', 'KS-Review-Bot', '/XML', 'C:\\erfunden.xml', '/RU', 'ks-review', '/RP', '*']
+    text = (REPO / 'scripts/freigabe/einrichten_freigabe.ps1').read_text(encoding='utf-8-sig')
+    assert 'ConvertFrom-SecureString' not in text and 'Register-ScheduledTask -Password' not in text
+
+
+def test_parameter_konto_hat_vorgabe_system_und_nimmt_eine_alternative(tmp_path, quelle):
+    r = installieren(tmp_path, quelle, True, True, '-Konto', 'anderes-konto')
+    assert r.returncode == 0 and b'anderes-konto' in r.stdout, r.stderr
+
+
+def test_scharfer_lauf_ohne_administrator_wird_verweigert(tmp_path, quelle):
+    r = installieren(tmp_path, quelle, admin=False)
+    assert r.returncode != 0 and not (tmp_path / 'ziel').exists()
+    assert b'Administrator' in r.stderr
+
+
+def test_computerschutz_wird_gemeldet_nicht_veraendert(tmp_path, quelle):
+    r = installieren(tmp_path, quelle, True)
+    assert r.returncode == 0 and b'Computerschutz unbekannt' in r.stdout, r.stderr
+    text = (REPO / 'scripts/freigabe/einrichten_freigabe.ps1').read_text(encoding='utf-8-sig')
+    assert 'Enable-ComputerRestore' not in text and 'Disable-ComputerRestore' not in text
+
+
+def test_computerschutz_meldung_ist_dreiwertig_an_aus_unbekannt_ueber_aufrufpunkt(tmp_path, quelle):
+    for schutz in ('an', 'aus', 'unbekannt'):
+        r = skript_lauf('einrichten_freigabe.ps1', '-Wurzel', tmp_path / 'ziel', '-Quelle', quelle,
+                        '-Trockenlauf', '-PruefElement', element(tmp_path, schutz=schutz))
+        assert r.returncode == 0 and ('Computerschutz ' + schutz).encode() in r.stdout, r.stderr
+
+
+def test_installiert_wrapper_sperrliste_schreibskript_probe_skript_und_antrag_mit_gleichen_bytes(tmp_path, quelle):
+    r = installieren(tmp_path, quelle)
+    assert r.returncode == 0, r.stderr
+    for name in ('ks_freigabe_wrapper.ps1', 'sperrliste.json', 'schalter_schreiben.ps1', 'probe_skript.ps1', 'probe_antrag.json'):
+        ziel = tmp_path / 'ziel' / ('bot/probe_antrag.json' if name == 'probe_antrag.json' else name)
+        assert ziel.read_bytes() == (quelle / 'scripts/freigabe' / name).read_bytes()
+    assert hash_von(tmp_path / 'ziel/probe_skript.ps1').encode() in r.stdout
+    assert 'hash' not in (tmp_path / 'ziel/bot/probe_antrag.json').read_text().lower()
+
+
+def test_fehlende_bot_quelle_bricht_trockenlauf_und_scharfen_lauf_mit_klarer_meldung_ab(tmp_path, quelle):
+    for rel in ('scripts/review_lage.py', 'scripts/review_antrag.py', 'docs/worker/bots/ks-review.SOUL.md'):
+        datei = quelle / rel
+        backup = datei.with_suffix('.weg')
+        datei.rename(backup)
+        try:
+            for trocken in (True, False):
+                r = installieren(tmp_path, quelle, trocken)
+                assert r.returncode != 0 and not (tmp_path / 'ziel').exists()
+                assert datei.name.encode() in r.stderr and b'B3 (#4980)' in r.stderr
+        finally:
+            backup.rename(datei)
+
+
+def test_bot_kopien_review_lage_review_antrag_und_soul_vollstaendig_mit_gleichen_bytes(tmp_path, quelle):
+    r = installieren(tmp_path, quelle)
+    assert r.returncode == 0, r.stderr
+    for rel in ('scripts/review_lage.py', 'scripts/review_antrag.py', 'docs/worker/bots/ks-review.SOUL.md'):
+        assert (tmp_path / 'ziel/bot' / Path(rel).name).read_bytes() == (quelle / rel).read_bytes()
+
+
+def test_bot_kopien_allein_importierbar(tmp_path):
+    text = (REPO / 'scripts/freigabe/einrichten_freigabe.ps1').read_text(encoding='utf-8-sig')
+    copies = text.split('$copies = [ordered]@{', 1)[1].split('}', 1)[0]
+    for quelle, ziel in re.findall(r"'([^']+)'\s*=\s*'bot\\([^']+\.py)'", copies):
+        shutil.copyfile(REPO / quelle, tmp_path / ziel)
+    # V1: Echter isolierter Prozess prueft die Installation, nicht die Repo-Importumgebung.
+    code = '''import sys
+sys.path.insert(0, sys.argv[1])  # Nur Bot-Ordner zusaetzlich zur isolierten Standardbibliothek.
+import review_lage, review_antrag, absender_vormerkung
+from datetime import UTC, datetime
+assert review_antrag.kopf_parsen("X\\nA: 1", "X", ["A"]) == {"A": "1"}
+assert absender_vormerkung.sitzungsmarke("t") == "\\n\\n<!-- ks-sitzung t -->"
+u = dict(urteil="ja", grund="", begruendung="Test", rueckgaengig="")
+assert "<!-- ks-sitzung bot-review-" in review_lage._entscheid_text(
+    "4984-t", u, [], datetime(2026, 1, 1, tzinfo=UTC))
+'''
+    # H6: 30 s (grosszuegige Test-Wahl); ein haengender Import ohne Ausgabe wird rot.
+    r = subprocess.run([sys.executable, '-I', '-c', code, str(tmp_path)], cwd=tmp_path,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False, **verborgen_kwargs())
+    assert r.returncode == 0, (r.stdout, r.stderr)
+
+
+def test_alle_ordner_angelegt_bevor_eine_acl_gesetzt_wird():
+    # Statisch: PruefElement an Testwurzeln ueberspringt ACL; keine echten Rechte aendern.
+    text = (REPO / 'scripts/freigabe/einrichten_freigabe.ps1').read_text(encoding='utf-8-sig')
+    block = text.split('CreateDirectory($Wurzel)', 1)[1].split('foreach ($source in $copies.Keys)', 1)[0]
+    acls = [m.start() for m in re.finditer(r'Set-BereichAcl', block)]
+    anlagen = [m.start() for m in re.finditer(r'CreateDirectory', block)]
+    assert len(acls) == 2 and len(anlagen) == 1, 'je ein ACL-Aufruf fuer Wurzel und Unterordner, eine Anlage-Schleife'
+    wurzel_acl, unter_acl = acls
+    assert wurzel_acl < anlagen[0], 'Wurzel-ACL vor dem Anlegen der Unterordner'
+    assert anlagen[0] < unter_acl, 'alle Unterordner angelegt, bevor die erste Unterordner-ACL gesetzt wird'
+    liste = re.search(r'\$(\w+)\s*=\s*@\(([^)]*)\)', block)
+    assert liste and r'stempel\entscheide' in liste.group(2)
+    rueckwaerts = r'\$' + liste.group(1) + r'\[\(\$' + liste.group(1) + r'\.Count - 1\)\.\.0\]'
+    assert re.search(rueckwaerts, block[anlagen[0]:unter_acl]), 'Unterordner-ACLs umgekehrt (Kinder vor Eltern)'
+
+
+def test_stempel_entscheide_wird_angelegt_und_hat_die_acl_von_stempel(tmp_path, quelle):
+    r = installieren(tmp_path, quelle)
+    assert r.returncode == 0 and (tmp_path / 'ziel/stempel/entscheide').is_dir(), r.stderr
+    code = "Get-AclSchreiber -Bereich stempel -BotSid bot -HansSid hans | ConvertTo-Json; Get-AclSchreiber -Bereich 'stempel\\entscheide' -BotSid bot -HansSid hans | ConvertTo-Json"
+    r = skript_funktionen(tmp_path, 'einrichten_freigabe.ps1', code)
+    text = r.stdout.decode().strip()
+    assert r.returncode == 0 and text[:len(text)//2].strip() == text[len(text)//2:].strip(), (r.stdout, r.stderr)
+
+
+def test_acl_pruefung_bricht_ab_wenn_entscheide_fuer_andere_schreibbar_ist(tmp_path):
+    assert acl(tmp_path, ",@{sid='S-1-1-0';rechte='Modify';typ='Allow'}", bereich='stempel\\entscheide').returncode != 0
+
+
+def test_aufgabe_ks_review_bot_setzt_keine_umgebungsvariable_ks_freigabe_wurzel(tmp_path):
+    r = skript_funktionen(tmp_path, 'einrichten_freigabe.ps1', "New-BotAufgabenXml -Wurzel 'C:\\Test' -Python python")
+    assert r.returncode == 0 and b'review_lage.py' in r.stdout, r.stderr
+    assert b'KS_FREIGABE_WURZEL' not in r.stdout
+
+
+def test_einrichtung_bricht_ab_wenn_bot_ordner_fuer_nicht_administratoren_schreibbar_ist(tmp_path):
+    assert acl(tmp_path, ",@{sid='S-1-5-21-999';rechte='Modify';typ='Allow'}", bereich='bot').returncode != 0

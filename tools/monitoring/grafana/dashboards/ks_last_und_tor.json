@@ -46,10 +46,10 @@
       "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []}
     },
     {
-      "id": 6, "title": "Datenträger C: und G: – frei", "type": "timeseries",
+      "id": 6, "title": "Datenträger C:, D: und G: – frei", "type": "timeseries",
       "gridPos": {"x": 12, "y": 17, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
-      "targets": [{"expr": "windows_logical_disk_free_bytes{volume=~\"[CG]:\"}", "legendFormat": "{{volume}}", "refId": "A"}],
+      "targets": [{"expr": "windows_logical_disk_free_bytes{volume=~\"[CDG]:\"}", "legendFormat": "{{volume}}", "refId": "A"}],
       "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []}
     },
     {
@@ -93,18 +93,18 @@
       "options": {"tooltip": {"mode": "multi"}, "legend": {"displayMode": "list", "placement": "bottom", "showLegend": false}}
     },
     {
-      "id": 22, "title": "Warteschlangen: Prozessor und Datenträger C:/G: (Momentwert je Abtastung)", "type": "timeseries",
+      "id": 22, "title": "Warteschlangen: Prozessor und Datenträger C:/D:/G: (Momentwert je Abtastung)", "type": "timeseries",
       "description": "Momentwerte im 15-s-Takt; keine Tor-Wartezeit und nicht je Testprozess.",
       "gridPos": {"x": 12, "y": 63, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
       "targets": [
         {"expr": "windows_system_processor_queue_length", "legendFormat": "Prozessor", "refId": "A"},
-        {"expr": "windows_logical_disk_requests_queued{volume=~\"[CG]:\"}", "legendFormat": "Datenträger {{volume}}", "refId": "B"}
+        {"expr": "windows_logical_disk_requests_queued{volume=~\"[CDG]:\"}", "legendFormat": "Datenträger {{volume}}", "refId": "B"}
       ],
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}
     },
     {
-      "id": 23, "title": "Datenträger C:/G: – mittlere Latenz je Zugriff (1m)", "type": "timeseries",
+      "id": 23, "title": "Datenträger C:/D:/G: – mittlere Latenz je Zugriff (1m)", "type": "timeseries",
       "description": "Quotient zweier Zähler über 1 Minute: Mittelwert, kein Quantil; nicht je Testprozess.",
       "gridPos": {"x": 0, "y": 71, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
@@ -376,6 +376,501 @@
       "targets": [{"expr": "sum(increase(ks_cpu_sekunden_total[$__range])) / sum(increase(windows_cpu_time_total{mode!=\"idle\"}[$__range]))", "refId": "A", "instant": true}],
       "fieldConfig": {"defaults": {"unit": "percentunit", "decimals": 0, "min": 0, "max": 1}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}}
+    },
+    {
+      "id": 100,
+      "title": "Mini (hans-mini)",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 213,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 101,
+      "title": "Mini: CPU-Auslastung",
+      "type": "timeseries",
+      "description": "Prozent der Gesamtzeit aller Kerne, nicht im Leerlauf (1-min-Rate, wie ks:host_cpu_prozent); Job windows_mini. Mini-Entsprechung zu Panel 48 (Gesamt-CPU).",
+      "gridPos": {
+        "x": 0,
+        "y": 214,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "100 * (1 - avg(rate(windows_mini_cpu_time_total{mode=\"idle\"}[1m])))",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 102,
+      "title": "Mini: Arbeitsspeicher belegt",
+      "type": "timeseries",
+      "description": "Physischer Speicher belegt in Prozent: 1 minus verfügbar durch gesamt; Job windows_mini.",
+      "gridPos": {
+        "x": 8,
+        "y": 214,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "100 * (1 - windows_mini_memory_available_bytes / windows_mini_memory_physical_total_bytes)",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 103,
+      "title": "Mini: Platte C: frei",
+      "type": "timeseries",
+      "description": "Freier Platz auf Laufwerk C: des Mini in Byte; Job windows_mini. Mini-Entsprechung zu Panel 6.",
+      "gridPos": {
+        "x": 16,
+        "y": 214,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "windows_mini_logical_disk_free_bytes{volume=\"C:\"}",
+          "legendFormat": "{{volume}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 104,
+      "title": "Mini: Anteil Zeit über 90 % · 24 h",
+      "type": "stat",
+      "description": "Mini-Entsprechung zu Panel 49; Unteranfrage in 1-min-Schritten statt Regel ks:host_cpu_ueber_90 (keine Prometheus-Regel für den Mini). Reihe beginnt erst mit dem Messbeginn des Mini.",
+      "gridPos": {
+        "x": 0,
+        "y": 222,
+        "w": 8,
+        "h": 6
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "100 * avg_over_time((100 * (1 - avg(rate(windows_mini_cpu_time_total{mode=\"idle\"}[1m]))) > bool 90)[24h:1m])",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 105,
+      "title": "Mini: Anteil Zeit über 90 % · 7 Tage",
+      "type": "stat",
+      "description": "Mini-Entsprechung zu Panel 50; wie Panel 49 mit Unteranfrage; Mittel nur über die vorhandene Messzeit des Mini.",
+      "gridPos": {
+        "x": 8,
+        "y": 222,
+        "w": 8,
+        "h": 6
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "100 * avg_over_time((100 * (1 - avg(rate(windows_mini_cpu_time_total{mode=\"idle\"}[1m]))) > bool 90)[7d:1m])",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 106,
+      "title": "Mini: Speicher-Commit-Anteil",
+      "type": "timeseries",
+      "description": "Zugesagter Speicher / Commit-Limit, mal 100. Mini-Entsprechung zu Panel 52. Kein Anteil am physischen RAM.",
+      "gridPos": {
+        "x": 0,
+        "y": 228,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "100 * max(windows_mini_memory_committed_bytes) / max(windows_mini_memory_commit_limit)",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 107,
+      "title": "Mini: CPU je logischem Kern (1m-Rate)",
+      "type": "timeseries",
+      "description": "Mini-Entsprechung zu Panel 21; Regel ks:cpu_kern_auslastung inline für windows_mini_.",
+      "gridPos": {
+        "x": 0,
+        "y": 236,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "1 - sum by (core) (rate(windows_mini_cpu_time_total{mode=\"idle\"}[1m]))",
+          "legendFormat": "Kern {{core}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "id": 108,
+      "title": "Mini: Freier Arbeitsspeicher",
+      "type": "timeseries",
+      "description": "Mini-Entsprechung zu Panel 5.",
+      "gridPos": {
+        "x": 12,
+        "y": 236,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "windows_mini_memory_available_bytes",
+          "legendFormat": "frei",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 109,
+      "title": "Mini: Warteschlangen Prozessor und Datenträger C:",
+      "type": "timeseries",
+      "description": "Mini-Entsprechung zu Panel 22 (nur C:; das Mini hat kein G:).",
+      "gridPos": {
+        "x": 0,
+        "y": 244,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "windows_mini_system_processor_queue_length",
+          "legendFormat": "Prozessor",
+          "refId": "A"
+        },
+        {
+          "expr": "windows_mini_logical_disk_requests_queued{volume=\"C:\"}",
+          "legendFormat": "Datenträger {{volume}}",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 110,
+      "title": "Mini: Datenträger C: – mittlere Latenz je Zugriff (1m)",
+      "type": "timeseries",
+      "description": "Mini-Entsprechung zu Panel 23; Regeln ks:datentraeger_*_latenz_sekunden inline für C:.",
+      "gridPos": {
+        "x": 12,
+        "y": 244,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "rate(windows_mini_logical_disk_read_latency_seconds_total{volume=\"C:\"}[1m]) / (rate(windows_mini_logical_disk_reads_total{volume=\"C:\"}[1m]) > 0)",
+          "legendFormat": "lesen {{volume}}",
+          "refId": "A"
+        },
+        {
+          "expr": "rate(windows_mini_logical_disk_write_latency_seconds_total{volume=\"C:\"}[1m]) / (rate(windows_mini_logical_disk_writes_total{volume=\"C:\"}[1m]) > 0)",
+          "legendFormat": "schreiben {{volume}}",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 111,
+      "title": "Mini: Speicher-Auslagerung und Page Faults (je s, 1m)",
+      "type": "timeseries",
+      "description": "Mini-Entsprechung zu Panel 24.",
+      "gridPos": {
+        "x": 0,
+        "y": 252,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "rate(windows_mini_memory_swap_page_reads_total[1m])",
+          "legendFormat": "Swap-Lesevorgänge/s",
+          "refId": "A"
+        },
+        {
+          "expr": "rate(windows_mini_memory_page_faults_total[1m])",
+          "legendFormat": "Page Faults/s (inkl. weiche)",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 112,
+      "title": "Mini: CI-Testbaum – Kerne (1m-Rate)",
+      "type": "timeseries",
+      "description": "Mini-Entsprechung zu Panel 30: Regel ks:testbaum_cpu_kerne (Generationen-Sicherung 60 s) nur mit job=\"windows_mini\", dazu derselbe Ausschluss unvollständiger Kanäle wie am Haupt-PC.",
+      "gridPos": {
+        "x": 12,
+        "y": 252,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "ks:testbaum_cpu_kerne{job=\"windows_mini\"} unless on (job, instance, ursprung, runner) ((ks_testbaum_aktiv{job=\"windows_mini\"} == 1) and on (job, instance, ursprung, runner) (time() - ks_testbaum_erfasst_zeitpunkt_seconds{job=\"windows_mini\"} > 30))",
+          "legendFormat": "{{instance}} {{runner}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 113,
+      "title": "Mini: CI-Testbaum – letzte exakte CPU-Summe je Kanal",
+      "type": "timeseries",
+      "description": "Mini-Entsprechung zu Panel 31 (nur job windows_mini).",
+      "gridPos": {
+        "x": 0,
+        "y": 260,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum by (job, instance, ursprung, runner) (ks_testbaum_cpu_seconds_total{job=\"windows_mini\"})",
+          "legendFormat": "{{instance}} {{runner}} CPU-s",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 114,
+      "title": "Mini: CI-Testbaum – zuletzt veröffentlichter Erfassungsstand",
+      "type": "table",
+      "description": "Mini-Entsprechung zu Panel 32 (nur job windows_mini).",
+      "gridPos": {
+        "x": 0,
+        "y": 268,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "ks_testbaum_erfasst_zeitpunkt_seconds{job=\"windows_mini\"}",
+          "refId": "A",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "expr": "ks_testbaum_generation_zeitpunkt_seconds{job=\"windows_mini\"}",
+          "refId": "B",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "expr": "ks_testbaum_aktiv{job=\"windows_mini\"}",
+          "refId": "C",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "expr": "ks_testbaum_erfassung_vollstaendig{job=\"windows_mini\"}",
+          "refId": "D",
+          "format": "table",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
     }
   ]
 }

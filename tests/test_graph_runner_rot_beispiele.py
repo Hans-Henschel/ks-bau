@@ -33,6 +33,7 @@ import pytest
 _REPO = Path(__file__).resolve().parent.parent
 _SCRIPTS = _REPO / "scripts"
 sys.path.insert(0, str(_SCRIPTS))
+from _prozess import schreibe_bau_auftrag  # noqa: E402
 import graph_starter as gs  # noqa: E402
 import prozess_kennung as pk  # noqa: E402  (W-ABBAU-3 E2: Prozess-Helfer)
 from _prozess import (TOT, UNBESTIMMBAR, griffe_bis_testende,  # noqa: E402
@@ -129,7 +130,7 @@ def _basis_args(tmp_path, **overrides):
     testdir = bau / "tests"
     testdir.mkdir(exist_ok=True)
     task = tmp_path / "auftrag.md"
-    task.write_text("Auftrag", encoding="utf-8")
+    schreibe_bau_auftrag(task)
     prompt = tmp_path / "pruef.md"
     prompt.write_text("Pruefung", encoding="utf-8")
     argv = [

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Tests fuer den OpenCode-Kontext-Melder (W-RG-9; bis dahin `test_oc_selbstlauf_melder.py`).
 
-Laedt `.opencode/plugins/ks_kontext_melder.js` mit `node` und treibt die Hooks mit gestellten
+Laedt `.opencode/plugins/ks_kontext_melder/index.js` mit `node` und treibt die Hooks mit gestellten
 Eingaben. Das Plugin meldet keine Stellung mehr, nur die Fuellstands-Zeilen (Melde- und
 Halte-Schwelle). Schwellen und Kennung holt es mit EINEM Kindprozess
 `python scripts/kontext_fuellstand.py --schwellen --json --cwd <ort>`.
@@ -35,16 +35,17 @@ import sys
 import pytest
 
 from scripts import wurzeln
+from scripts.start_hilfe import verborgen_kwargs
 
 
 pytestmark = pytest.mark.schwer(
-    warum_nicht_leichter="Der Test startet das OpenCode-Plugin ks_kontext_melder.js in einem echten node-Prozess und treibt dessen Hooks; ohne echtes node waere die JavaScript-Grenze nicht belegt",
+    warum_nicht_leichter="Der Test startet das OpenCode-Plugin .opencode/plugins/ks_kontext_melder/index.js in einem echten node-Prozess und treibt dessen Hooks; ohne echtes node waere die JavaScript-Grenze nicht belegt",
     zustaendig="ticket-1301",
 )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.normpath(os.path.join(HERE, ".."))
-PLUGIN = os.path.join(REPO_ROOT, ".opencode", "plugins", "ks_kontext_melder.js")
+PLUGIN = os.path.join(REPO_ROOT, ".opencode", "plugins", "ks_kontext_melder", "index.js")
 
 NODE = shutil.which("node")
 require_node = pytest.mark.skipif(NODE is None, reason="node nicht im PATH")
@@ -53,8 +54,8 @@ KENNUNG = "ticket-8801"
 
 
 def _halte(prozent, tokens):
-    return ("Kontext %s: %d von 1000 (%d %%) - Schwelle erreicht, Halt an der "
-            "naechstmoeglichen Etappe" % (KENNUNG, tokens, prozent))
+    # Anweisung wandert aus dem Plugin in `nachzug.py` (#4033, eine Textquelle): die feste Zeile nennt nur noch die Messung.
+    return "Kontext %s: %d von 1000 (%d %%) - Schwelle erreicht" % (KENNUNG, tokens, prozent)
 
 
 def _melde(prozent, tokens):
@@ -64,7 +65,9 @@ def _melde(prozent, tokens):
 # Gemeinsame Helfer der beiden Treiber (je Fall eine FRISCHE Plugin-Instanz).
 KOPF = r"""
 const pluginUrl = "file:///" + process.argv[2].replace(/\\/g, "/");
-const { KsKontextMelder } = await import(pluginUrl);
+const { default: plugin } = await import(pluginUrl);
+const { fixtureFactory } = await import(process.env.KS_TEST_V2_FIXTURE);
+const KsKontextMelder = fixtureFactory(plugin);
 
 const PROJEKT = "@@PROJEKT@@";
 
@@ -325,10 +328,12 @@ def _umgebung(tmp_path):
 def _treiber_lauf(tmp_path, code, plugin, extra_arg="", name="driver.mjs"):
     driver = tmp_path / name
     driver.write_text(code, encoding="utf-8")
+    fixture_uri = __import__('pathlib').Path(REPO_ROOT, 'tests/oc_v2_fixture.mjs').as_uri()
     lauf = subprocess.run(
         [NODE, str(driver), plugin, extra_arg],
-        cwd=REPO_ROOT, env=_umgebung(tmp_path), capture_output=True, text=True,
+        cwd=REPO_ROOT, env={**_umgebung(tmp_path), 'KS_TEST_V2_FIXTURE': fixture_uri}, capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=180,
+        **verborgen_kwargs(),
     )
     assert lauf.returncode == 0, "node-Treiber scheiterte:\n" + lauf.stderr
     return json.loads(lauf.stdout.strip().splitlines()[-1])
@@ -355,8 +360,9 @@ def test_kontext_melder_faelle_echtes_skript(tmp_path):
     # 6: session.compacted setzt zurueck, erneutes Ueberschreiten meldet wieder.
     assert d["compacted"] == [_halte(65, 650), _halte(65, 650)], d["compacted"]
 
-    # 7: fehlendes limit.context -> keine Zeile.
-    assert d["fehlendes_limit"] == [], d["fehlendes_limit"]
+    # V2 resolves metadata separately: an absent window is now reported explicitly,
+    # never replaced by an invented number (stronger observability, same numeric boundary).
+    assert d["fehlendes_limit"] == ['Kontext: Modellfenster nicht bestimmbar; Fuellstand selbst messen.']
 
     # 8 + 9: Kindprozess-Fehler/Timeout -> laute Zeile mit Grund, keine Ersatz-Zahl, kein Wurf.
     f = d["kindprozess_fehler"]
@@ -379,8 +385,12 @@ def test_kontext_melder_schwellen_nur_aus_dem_skript(tmp_path):
     baum = tmp_path / "attrappe"
     (baum / ".opencode" / "plugins").mkdir(parents=True)
     (baum / "scripts").mkdir()
-    plugin = baum / ".opencode" / "plugins" / "ks_kontext_melder.js"
+    plugin = baum / ".opencode" / "plugins" / "ks_kontext_melder" / "index.js"
+    plugin.parent.mkdir()
     shutil.copyfile(PLUGIN, plugin)
+    (baum / ".opencode/lib").mkdir()
+    shutil.copyfile(os.path.join(REPO_ROOT, '.opencode/lib/events.js'), baum / '.opencode/lib/events.js')
+    (baum / 'package.json').write_text('{"type":"module"}', encoding='utf-8')
     (baum / "scripts" / "kontext_fuellstand.py").write_text(ATTRAPPE_SKRIPT, encoding="utf-8")
 
     d = _treiber_lauf(tmp_path, TREIBER_ATTRAPPE, str(plugin), name="driver_attrappe.mjs")
@@ -411,9 +421,9 @@ def test_node_check_plugin():
 def test_plugin_form_und_verbote():
     with open(PLUGIN, encoding="utf-8") as fh:
         src = fh.read()
-    for pflicht in ("experimental.chat.system.transform", "output.system.push",
+    for pflicht in ('ctx.session.hook("context"', "output.system.push",
                     "Kontext ", "KS_SELBSTLAUF_STILL", "kontext_fuellstand.py", "--schwellen",
-                    "KS_OC_SITZUNG_ART", "session.compacted", "step-finish",
+                    "KS_OC_SITZUNG_ART", "session.compaction.ended", "ctx.session.context",
                     "limit.context"):
         assert pflicht in src, "Pflicht-Baustein fehlt im Plugin: %r" % pflicht
     # Keine Stellung mehr: weder der Schalter noch seine Zeile.

@@ -249,7 +249,8 @@ def test_abgeschaltet_ist_argv_byte_gleich(tmp_path, monkeypatch):
                 e2_rueckkanal_scharf=False)
     cmd, updates = _run_build(monkeypatch, st)
     # #3473: Plan-Fassung wird unabhaengig vom Rueckkanal festgehalten.
-    assert updates == {"build_returncode": 0, "plan_fp_bau": None}
+    # #3236 E9.2: Audit-Bericht unabhaengig vom Rueckkanal; argv bleibt gleich.
+    assert updates == {"build_returncode": 0, "plan_fp_bau": None, "bau_bericht": "\n"}
     assert cmd[cmd.index("--task-file") + 1] == st["build_task_file"]
     assert not list(tmp_path.glob("*e2-runde*"))
 
@@ -259,7 +260,8 @@ def test_alt_aufrufer_ohne_e2_felder_verhaelt_sich_wie_vorher(tmp_path, monkeypa
     for feld in ("e2_rueckkanal_scharf", "e2_maengel", "e2_task_file"):
         st.pop(feld)
     cmd, updates = _run_build(monkeypatch, st)
-    assert updates == {"build_returncode": 0, "plan_fp_bau": None}
+    # #3236 E9.2: der gemeinsame Audit-Vertrag gilt auch fuer Alt-Aufrufer.
+    assert updates == {"build_returncode": 0, "plan_fp_bau": None, "bau_bericht": "\n"}
     assert cmd[cmd.index("--task-file") + 1] == st["build_task_file"]
 
 

@@ -17,6 +17,8 @@ Grenze (ehrlich benannt, Bauplan §B3/E6): Mustersuche, KEINE Datenfluss-Analyse
 — eine Startstelle in ungewohnter Form (z. B. Binärname aus Variable ohne
 `"run"`-Literal in derselben Zeile) rutscht durch; der Test fängt die vier
 heute vorhandenen Formen (S-A cli_adapter, S-B/S-C/S-D Benches).
+GL-43: auch --standalone wird zeilenweise geprueft. Mehrzeiliges Argv kann
+falsch bemaengelt ODER ganz verpasst werden; kein vollstaendiger Startschutz.
 
 Lauffaehig ohne pytest:  python tests/test_oc_startstellen_waechter.py
 """
@@ -26,6 +28,15 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+
+import pytest
+
+from start_hilfe import verborgen_kwargs
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Waechter startet echte Kindprozesse (Skript-Selbsttest), um die Sub-Marke an den Startstellen zu belegen; Mustersuche allein bewiese den Lauf nicht",
+    zustaendig="#575")
+
 
 _REPO = Path(__file__).resolve().parents[1]
 SCRIPTS_ROOT = _REPO / "scripts"
@@ -85,6 +96,39 @@ def datei_traegt_marke(scripts_root, rel_pfad):
     text = open(os.path.join(scripts_root, rel_pfad.replace("/", os.sep)),
                 encoding="utf-8", errors="replace").read()
     return any(beleg in text for beleg in _MARKE_BELEGE)
+
+
+def datei_traegt_standalone(scripts_root, rel_pfad):
+    """Jede erkannte Startzeile braucht den Schalter; Helfer mindestens einmal."""
+    text = (Path(scripts_root) / rel_pfad).read_text(encoding="utf-8")
+    muster = _SH_START if rel_pfad.endswith(".sh") else _PY_START
+    zeilen = [z for z in text.splitlines() if muster.search(z)]
+    if zeilen:
+        return all("--standalone" in z for z in zeilen)
+    return "_opencode_argv" in text and "--standalone" in text
+
+
+def test_je_startstelle_traegt_standalone(tmp_path):
+    """T1-T5: faengt fehlende Schalter in scripts/, nicht fremde/multiline Starts.
+
+    Naechster: test_je_startstelle_traegt_die_sub_marke prueft nur die Marke.
+    """
+    treffer = finde_startstellen(SCRIPTS_ROOT)
+    fehlt = [rel for rel in treffer if rel not in AUSNAHMEN
+             and not datei_traegt_standalone(SCRIPTS_ROOT, rel)]
+    assert not fehlt, "OpenCode ohne --standalone: " + ", ".join(sorted(fehlt))
+    for name, text, erwartet in [
+        ("probe.py", 'argv = [OPENCODE, "run", "-m", "glm"]', False),
+        ("probe.py", 'argv = [OPENCODE, "run", "--standalone"]', True),
+        ("probe.py", 'a = [OPENCODE, "run", "--standalone"]\nb = [OPENCODE, "run"]', False),
+        ("probe.sh", 'opencode run -m x', False),
+        ("probe.sh", 'opencode run --standalone -m x', True),
+        ("probe.py", '_opencode_argv()\nflag = "--standalone"', True),
+        ("probe.py", '_opencode_argv()', False),
+    ]:
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        assert name in finde_startstellen(tmp_path)
+        assert datei_traegt_standalone(tmp_path, name) is erwartet
 
 
 def _bemangelte():
@@ -157,6 +201,30 @@ def test_ausnahmen_sind_mit_grund_dokumentiert():
         assert grund and grund.strip(), "Ausnahme ohne Grund: %s" % rel
 
 
+def test_v2_session_title_behavior():
+    """Nearest: startstelle-marker check cannot catch a broken title plugin.
+
+    Keep the existing JS behavior suite in pytest/CI: creation, manual rename,
+    sub silence, bridge errors, races, cleanup and V2 setup subscription.
+    120 s hang guard (H6), not a product/model timeout; no npm/host required.
+    """
+    import subprocess
+    import pytest
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node required for the JS title behavior suite")
+    result = subprocess.run(
+        [node, str(_REPO / "tests/opencode_alltag.test.mjs")], cwd=_REPO,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=120,
+        **verborgen_kwargs(),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "S17 V2 setup: subscription creates title" in result.stdout
+    assert "FAIL " not in result.stdout, result.stdout
+
+
 if __name__ == "__main__":
     code = 0
     treffer, bemangelte = _bemangelte()
@@ -170,4 +238,11 @@ if __name__ == "__main__":
             print("  %s" % rel)
     else:
         print("Alle Startstellen tragen die Sub-Marke (oder dokumentierte Ausnahme).")
+    fehlt = [rel for rel in treffer if rel not in AUSNAHMEN
+             and not datei_traegt_standalone(SCRIPTS_ROOT, rel)]
+    if fehlt:
+        code = 1
+        print("BEMANGELT (ohne --standalone): " + ", ".join(sorted(fehlt)))
+    else:
+        print("Alle Startstellen tragen --standalone (oder dokumentierte Ausnahme).")
     sys.exit(code)

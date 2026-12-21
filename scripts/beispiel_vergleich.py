@@ -61,6 +61,21 @@ def _beispiele_git_text(worktree, ref, pfad):
         "utf-8", errors="strict")
 
 
+def _beispiele_test_ort_fremd(test_wurzel, worktree, pfad):
+    """Test-Ort mit der Plan-Wurzel als Vergleich fuer `fremd` (L7, B'4.3).
+
+    Die Test-Wurzel darf ein anderes Repo sein als die Plan-Wurzel (`worktree`);
+    `fremd` gilt dann auch fuer relative Pfade, die `_beispiele_test_ort` allein
+    gegen die Test-Wurzel aufloest. Zweigname nur als Hinweis, kein Fallback."""
+    repo, git_pfad, fremd, zweig = _beispiele_test_ort(test_wurzel, pfad)
+    if not fremd and (os.path.normcase(os.path.realpath(repo))
+                      != os.path.normcase(os.path.realpath(worktree))):
+        fremd = True
+        zweig = _beispiele_git(repo, ["branch", "--show-current"]).decode(
+            "utf-8", errors="strict").strip() or "HEAD losgelöst"
+    return repo, git_pfad, fremd, zweig
+
+
 def _beispiele_test_ort(worktree, pfad):
     """Absolute Test-Pfade im eigenen Git-Arbeitsbaum verorten, nie erraten.
 
@@ -174,7 +189,8 @@ def _beispiele_block_wortlaut(text, block, gv):
     return roh[roh_start:roh_ende]
 
 
-def _beispiele_historisch(worktree, papier, text, block, base, verschiebungen, gv):
+def _beispiele_historisch(worktree, papier, text, block, base, verschiebungen, gv,
+                          test_wurzel=None):
     """Unveraenderter Block und Test-Netto-Staende, danach datierte Passung.
 
     Nicht lesbare Git-/Datei-Staende werfen einen benannten Befund; nie gruen
@@ -185,6 +201,7 @@ def _beispiele_historisch(worktree, papier, text, block, base, verschiebungen, g
     abnahme = block["abnahme"]
     if abnahme["datum"] is None or abnahme["eingetragen"] is None or "anzahl" in abnahme:
         raise ValueError("keine einzelne formal lesbare Abnahme-Zeile")
+    test_wurzel = test_wurzel or worktree
     wortlaut = _beispiele_block_wortlaut(text, block, gv)
     quellen = [papier]
     if verschiebungen is not None:
@@ -198,7 +215,7 @@ def _beispiele_historisch(worktree, papier, text, block, base, verschiebungen, g
     def enthaelt(stand):
         return stand is not None and any(
             _beispiele_block_wortlaut(stand, b, gv) == wortlaut
-            for b in gv.beispiel_bloecke(stand, worktree))
+            for b in gv.beispiel_bloecke(stand, test_wurzel))
 
     if not any(enthaelt(t) for t in basis_texte) or not all(
             enthaelt(t) for t in (head, index, arbeit)):
@@ -208,7 +225,7 @@ def _beispiele_historisch(worktree, papier, text, block, base, verschiebungen, g
     for test in block["test_zeilen"]:
         if test["pfad"] is None or test["eingetragen"] is None:
             raise ValueError("Test-Zeile formal nicht lesbar")
-        repo, pfad, fremd, _ = _beispiele_test_ort(worktree, test["pfad"])
+        repo, pfad, fremd, _ = _beispiele_test_ort_fremd(test_wurzel, worktree, test["pfad"])
         test_base = base
         if fremd:
             # Erst lokale Netto-Abweichungen melden; dazu braucht es keine
@@ -335,7 +352,8 @@ def _beispiele_teststaende(worktree, pfad, gv, base_sha, abnahme_abweichung,
 
 
 def _beispiel_vergleich(args, worktree, main_root, manifest, claim_base_sha, execute, *,
-                        notiz=None, alte_notiz=None, verschiebungen=None, sitzung=None):
+                        notiz=None, alte_notiz=None, verschiebungen=None, sitzung=None,
+                        test_ordner=None):
     """F6: gemeinsamer lesender Beispiel-Vergleich vor Publish, Exit 0/2.
 
     `notiz` (nur Ticket-Weg, SYS-SCHLANK-01 L5): Schreiber `notiz(text) -> bool`; ersetzt bei
@@ -359,6 +377,9 @@ def _beispiel_vergleich(args, worktree, main_root, manifest, claim_base_sha, exe
     """
     import gate_vorflug as gv
 
+    # L7 (B'4.3): die Plan-Texte kommen aus `worktree` (Papier-Ordner), die
+    # Test-Dateien der `**Test:**`-Zeilen aus `test_ordner or worktree`.
+    test_wurzel = str(test_ordner) if test_ordner is not None else worktree
     papiere = []
     if manifest is not None:
         papiere = [p for p in manifest if os.path.basename(p).startswith("BAUPLAN_")
@@ -401,7 +422,7 @@ def _beispiel_vergleich(args, worktree, main_root, manifest, claim_base_sha, exe
                             text = fh.read().decode("utf-8", errors="strict")
                     except FileNotFoundError:
                         text = None  # F6: fehlendes Papier trägt keine Blöcke.
-                bloecke = [] if text is None else gv.beispiel_bloecke(text, worktree)
+                bloecke = [] if text is None else gv.beispiel_bloecke(text, test_wurzel)
                 endstaende[papier][stand] = set()
                 for block in bloecke:
                     klasse = gv.beispiel_block_klassifizieren(block)
@@ -411,7 +432,8 @@ def _beispiel_vergleich(args, worktree, main_root, manifest, claim_base_sha, exe
                     if klasse == "abweichung":
                         try:
                             hinweise = _beispiele_historisch(
-                                worktree, papier, text, block, base, verschiebungen, gv)
+                                worktree, papier, text, block, base, verschiebungen, gv,
+                                test_wurzel=test_wurzel)
                             historisch = True
                             historische_bloecke.add((papier, block["abnahme"]["eingetragen"]))
                             historische_hinweise.update(hinweise)
@@ -446,7 +468,7 @@ def _beispiel_vergleich(args, worktree, main_root, manifest, claim_base_sha, exe
         print(hinweis)
     for pfad in sorted(tests):
         try:
-            repo, git_pfad, fremd, zweig = _beispiele_test_ort(worktree, pfad)
+            repo, git_pfad, fremd, zweig = _beispiele_test_ort_fremd(test_wurzel, worktree, pfad)
             if fremd:
                 print(f"[beispiel-vergleich] Hinweis: Test-Datei {pfad} · "
                       f"fremdes Repo {repo} · Zweig {zweig}")
@@ -485,14 +507,16 @@ def _beispiel_vergleich(args, worktree, main_root, manifest, claim_base_sha, exe
                         text = _beispiele_git_text(worktree, oid, quelle)
                         if text is None:
                             continue
-                        for block in gv.beispiel_bloecke(text, worktree):
+                        for block in gv.beispiel_bloecke(text, test_wurzel):
                             abnahme = block["abnahme"]
                             # Formal einzelne Abnahme, unabhängig von heutiger Testdatei.
                             if abnahme is not None and abnahme["eingetragen"] is not None:
                                 traeger[abnahme["eingetragen"]] = oid
+                                # Pannenhilfe #4194: Zeile ohne Prüfziffer (pfad None) -> Pfad aus dem Wortlaut.
+                                pfade = [t["pfad"] or t["zeile"].split("**Test:**", 1)[-1].split(" · ")[0].strip()
+                                         for t in block["test_zeilen"]]
                                 alt_tests[abnahme["eingetragen"]] = [
-                                    t["pfad"] for t in block["test_zeilen"] if t["pfad"] is not None
-                                ] if block["test_zeilen"] else [papier]  # Ersatzschluessel, #2678
+                                    p for p in pfade if p] or [papier]  # Ersatzschluessel, #2678
                                 if oid == base:
                                     basis_ziffern[papier].add(abnahme["eingetragen"])
                 for ziffer, oid in traeger.items():

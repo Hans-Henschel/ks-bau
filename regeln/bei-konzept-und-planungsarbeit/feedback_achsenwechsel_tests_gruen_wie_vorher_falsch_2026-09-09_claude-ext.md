@@ -1,6 +1,6 @@
 ---
 name: feedback_achsenwechsel_tests_gruen_wie_vorher_falsch
-description: "Bei einer Welle, die die Zähl-/Semantik-Achse eines Mechanismus wechselt, ist \"Testbestand grün wie vorher\" ein falsches Abnahmekriterium — Test-Migration gehört von Anfang in den Scope."
+description: "Wechselt eine Welle die Zähl-/Semantik-Achse eines Mechanismus, ist „Testbestand grün wie vorher\" ein falsches Abnahmekriterium; Test-Migration in den Scope."
 lagen:
   - Bei Konzept- und Planungsarbeit
 bindung: P2

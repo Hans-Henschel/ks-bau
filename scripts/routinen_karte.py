@@ -9,6 +9,11 @@ import re
 import subprocess
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
+from pathlib import Path
+
+from worker_systemzustand import (AUFGABEN_LISTE_PS, Aussen, NichtMessbar, PS_ZEIT_S,
+                                 ERG_KEIN_FEHLER, ERG_LAEUFT, ERG_NIE, ERG_BEENDET,
+                                 ERG_OHNE_ZEITPLAN, aufgaben_aus_json, nur_lesen)
 
 from cronsim import CronSim, CronSimError
 from start_hilfe import verborgen_kwargs
@@ -163,14 +168,15 @@ def termine_bewerten(routine, termine, laeufe, app_fenster, jetzt):
 def _orca_json(args):
     rc, aus, fehler = orca_lauf(args)
     if rc:
-        raise WorkerFehler("Orca nicht erreichbar: " + (fehler or aus))
+        # Das oeffentliche Fehlerpraefix setzt allein karte_lesen().
+        raise WorkerFehler(fehler or aus)
     try:
         d = json.loads(aus)
         if d["ok"] is not True or not isinstance(d["result"], dict):
             raise ValueError("Orca meldet keinen Erfolg")
         return d["result"]
     except (ValueError, TypeError, KeyError) as exc:
-        raise WorkerFehler("Orca nicht erreichbar: JSON unlesbar: " + str(exc)) from exc
+        raise WorkerFehler("JSON unlesbar: " + str(exc)) from exc
 
 
 class LaufHistorie(list):
@@ -315,10 +321,13 @@ def _termine(routine, seit, jetzt):
 
 def karte_lesen(jetzt):
     seit = jetzt - timedelta(days=ZEITRAUM_TAGE)
+    erreichbar = None  # E21/D23: nur ein boolescher Check belegt Erreichbarkeit.
     try:
         status = _orca_json(["status", "--json"])
         if not isinstance(status.get("app"), dict) or not isinstance(status.get("runtime"), dict):
             raise WorkerFehler("Statusfelder app/runtime fehlen")
+        wert = status["runtime"].get("reachable")
+        erreichbar = wert if type(wert) is bool else None
         if status["runtime"].get("reachable") is not True:
             raise WorkerFehler("runtime.reachable != true")
         routinen = _orca_json(["automations", "list", "--json"])["automations"]
@@ -327,7 +336,7 @@ def karte_lesen(jetzt):
         laeufe = laeufe_lesen(seit, jetzt)
     except (WorkerFehler, KeyError, TypeError) as exc:
         return {"zustand": "nicht_messbar", "grund": "Orca nicht erreichbar: " + str(exc),
-                "routinen": None}
+                "routinen": None, "erreichbar": erreichbar}
     fenster, warnung = app_fenster_lesen(status)
     zeilen = []
     for r in routinen:
@@ -360,14 +369,205 @@ def karte_lesen(jetzt):
                                              else None), "termine": bewertung})
         except (CronSimError, ValueError, KeyError, TypeError) as exc:
             zeilen.append({"name": r.get("name"), "zustand": "nicht_messbar", "grund": str(exc)})
-    return {"zustand": "gelesen", "grund": warnung, "seit": seit, "routinen": zeilen}
+    return {"zustand": "gelesen", "grund": warnung, "seit": seit, "routinen": zeilen,
+            "erreichbar": erreichbar}
+
+
+# E1/E3: Karte -> feste lesende Quellen -> Bewertung, unabhaengig von Orca.
+# --limit 3: Plan E3; zeigt nur drei juengste GitHub-Laeufe, keine Deckungsaussage.
+KARTEN_PFAD = Path(__file__).resolve().parents[1] / 'docs/worker/routinen_ausserhalb.json'
+GITHUB_WORKFLOWS = frozenset({'ks-modell-hinweise.yml', 'ks-schwer-messung.yml',
+                              'ks-mutation-trend.yml'})
+DESKTOP_INVENTAR = frozenset({'ks-probe-worker', 'magnific-credits-taeglich',
+                             'magnific-credits-dashboard'})
+
+
+def karte_pruefen(daten):
+    """E1-Schema; lesen wird gegen die zustaendige Quelle aufloesbar geprueft.
+
+    Desktop bleibt bewusst nur Inventar (Plan: nicht anfassen, keine Live-Quelle).
+    Optionale einzige Erweiterung: angekuendigt als bool fuer Windows-Aufgaben.
+    """
+    pflicht = {'id', 'welt', 'name', 'takt_text', 'zweck', 'ticket',
+               'warum_ausserhalb', 'lesen'}
+    if not isinstance(daten, list):
+        raise ValueError('Karte ist keine Liste')
+    ids = set()
+    leseziele = set()
+    for r in daten:
+        if not isinstance(r, dict) or set(r) - (pflicht | {'angekuendigt'}):
+            raise ValueError('Unbekannte Kartenfelder')
+        if any(not isinstance(r.get(k), str) or not r[k].strip() for k in pflicht):
+            raise ValueError('Karten-Pflichtfelder fehlen oder sind leer')
+        if r['id'] in ids:
+            raise ValueError('Doppelte id: ' + r['id'])
+        ids.add(r['id'])
+        welt, ziel = r['welt'], r['lesen']
+        if (welt, ziel) in leseziele:
+            raise ValueError('Doppeltes Leseziel: ' + ziel)
+        leseziele.add((welt, ziel))
+        if 'angekuendigt' in r and (type(r['angekuendigt']) is not bool or welt != 'windows'):
+            raise ValueError('angekuendigt nur als Windows-Boolean')
+        quelle = ((welt == 'windows' and re.fullmatch(r'(?:KS|KS_|PO-)[A-Za-z0-9 ._-]*', ziel))
+                  or (welt == 'github' and ziel in GITHUB_WORKFLOWS)
+                  or (welt == 'dienst' and ziel == 'actions.runner.*')
+                  or (welt == 'claude-desktop' and ziel in DESKTOP_INVENTAR))
+        if not quelle:
+            raise ValueError('lesen ohne Quelle oder unbekannte welt: ' + welt + '/' + ziel)
+    return daten
+
+
+def _lese_prozess(argv, zeit):
+    """Systemgrenze mit Aufrufer-Zeitgrenze; Fehler werden niemals zu leeren Daten."""
+    try:
+        p = subprocess.run(argv, check=False, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, encoding='utf-8', errors='replace', timeout=zeit,
+                           **verborgen_kwargs())
+    except subprocess.TimeoutExpired as exc:
+        raise NichtMessbar(f'{argv[0]}: Zeitgrenze {zeit} s') from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise NichtMessbar(str(exc)) from exc
+    if p.returncode:
+        raise NichtMessbar(f'{argv[0]} Exit {p.returncode}: {p.stderr or p.stdout}')
+    return p.stdout.lstrip('\ufeff')
+
+
+def windows_liste_lesen():
+    argv = ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', AUFGABEN_LISTE_PS]
+    nur_lesen(argv)
+    try:
+        # 30 s: worker_systemzustand.PS_ZEIT_S (Bestand, BAUCH fuer kalten Start).
+        # Verhindert blockiertes Cockpit; Ueberschreitung wird NichtMessbar, nie [].
+        roh = _lese_prozess(argv, PS_ZEIT_S)
+        d = json.loads(roh)
+        rows = d['aufgaben']
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise ValueError('aufgaben ist keine Objektliste')
+        namen = [r['name'] for r in rows]
+        if len(set(namen)) != len(namen):
+            raise ValueError('Aufgabenname mehrdeutig (mehrere TaskPaths)')
+        if not all(isinstance(n, str) and n.startswith(('KS', 'PO-')) for n in namen):
+            raise ValueError('Aufgabe ausserhalb der Praefixe')
+        _, aufgaben = aufgaben_aus_json(roh, namen)
+        for r in aufgaben.values():
+            if (r['status'] != 'ok' or type(r['ergebnis']) is not int or
+                    type(r['aktiv']) is not bool or not isinstance(r['zustand'], str) or
+                    not isinstance(r['takt'], list)):
+                raise ValueError('Aufgabenfelder unlesbar')
+            for k in ('letzte', 'naechste'):
+                if r[k] is not None:
+                    _iso(r[k])
+        return aufgaben
+    except (ValueError, KeyError, TypeError) as exc:
+        raise NichtMessbar('Windows-Liste unlesbar: ' + str(exc)) from exc
+
+
+def github_lesen(workflow):
+    if workflow not in GITHUB_WORKFLOWS:
+        raise ValueError('Workflow ohne Quelle: ' + workflow)
+    try:
+        # 120 s: cockpit_quellen.py ZEITGRENZE_S / aufruf fuer Netz-Abfragen.
+        # Verhindert blockiertes Cockpit; Ueberschreitung wird NichtMessbar, nie [].
+        d = json.loads(_lese_prozess(['gh', 'run', 'list', '--workflow', workflow, '--limit', '3',
+                                    '--json', 'createdAt,conclusion,status,url'], 120))
+        if not isinstance(d, list) or not d:
+            raise ValueError('keine Lauf-Historie')
+        for r in d:
+            if not isinstance(r, dict) or any(not isinstance(r[k], str) for k in
+                                              ('createdAt', 'conclusion', 'status', 'url')):
+                raise ValueError('Lauffelder unlesbar')
+            _iso(r['createdAt'])
+        return d
+    except (ValueError, KeyError, TypeError) as exc:
+        raise NichtMessbar('GitHub-Antwort unlesbar: ' + str(exc)) from exc
+
+
+def _windows_bewerten(r):
+    code = r['ergebnis']
+    if not r['aktiv'] or r['zustand'] == 'Disabled':
+        return 'deaktiviert'
+    if code in ERG_OHNE_ZEITPLAN:
+        return 'ohne Zeitplan'
+    if code == ERG_NIE:
+        return 'nie gelaufen'
+    if r['zustand'] == 'Running' or code in ERG_LAEUFT:
+        return 'laeuft'
+    if code == ERG_BEENDET:
+        return 'vom Benutzer beendet'
+    if code not in ERG_KEIN_FEHLER:
+        return 'fehlgeschlagen'
+    if r['letzte'] is None:
+        return 'nicht_messbar'
+    return 'gelungen'
+
+
+def routinen_lesen(pfad=KARTEN_PFAD):
+    """E1/E3-Nachbarfunktion: Quellenfehler isoliert; keine falsche Fehl-Drift."""
+    try:
+        karte = karte_pruefen(json.loads(Path(pfad).read_text(encoding='utf-8')))
+    except (OSError, ValueError) as exc:
+        return {'zustand': 'nicht_messbar', 'grund': 'Karte: ' + str(exc), 'routinen': None}
+    zeilen = []
+    fehler = []
+    try:
+        live = windows_liste_lesen()
+    except NichtMessbar as exc:
+        live = None
+        fehler.append('Windows: ' + str(exc))
+    bekannte = {r['lesen'] for r in karte if r['welt'] == 'windows'}
+    for r in karte:
+        row = dict(r, zustand='nicht_messbar', grund=None, letzter_lauf=None,
+                   naechster_lauf=None, takt=None, ergebnis=None)
+        welt, ziel = r['welt'], r['lesen']
+        try:
+            if welt == 'windows':
+                if live is None:
+                    row['grund'] = fehler[0]
+                elif ziel not in live:
+                    row['zustand'] = ('angekündigt, fehlt' if r.get('angekuendigt') is True
+                                      else 'fehlt')
+                else:
+                    t = live[ziel]
+                    row.update(zustand=_windows_bewerten(t), letzter_lauf=t['letzte'],
+                               naechster_lauf=t['naechste'], takt=t['takt'], ergebnis=t['ergebnis'])
+                    if row['zustand'] == 'nicht_messbar':
+                        row['grund'] = 'Letzte Laufzeit nicht messbar'
+            elif welt == 'github':
+                laeufe = github_lesen(ziel)
+                t = laeufe[0]
+                if t['status'] in ('queued', 'in_progress', 'waiting', 'pending', 'requested'):
+                    status = 'laeuft' if t['status'] == 'in_progress' else 'wartet'
+                elif t['status'] == 'completed' and t['conclusion']:
+                    status = 'gelungen' if t['conclusion'] == 'success' else 'fehlgeschlagen'
+                else:
+                    raise NichtMessbar('GitHub-Status nicht bewertbar')
+                row.update(zustand=status, letzter_lauf=t['createdAt'], ergebnis=t['conclusion'],
+                           laeufe=laeufe)
+            elif welt == 'dienst':
+                dienste = Aussen().windows_dienste()
+                row.update(zustand='laeuft' if all(c == 4 for c, _ in dienste.values())
+                           else 'gestoppt', dienste=dienste)
+            else:
+                row.update(zustand='nur Inventar', grund='Claude-Desktop nur aufgelistet; nicht gemessen')
+        except NichtMessbar as exc:
+            row.update(zustand='nicht_messbar', grund=str(exc))
+            fehler.append(ziel + ': ' + str(exc))
+        zeilen.append(row)
+    if live is not None:
+        for name in sorted(set(live) - bekannte):
+            zeilen.append({'welt': 'windows', 'name': name, 'zustand': 'unbekannte Aufgabe',
+                           'grund': 'Live-Aufgabe fehlt in der Routinen-Karte', 'daten': live[name]})
+    return {'zustand': 'nicht_messbar' if fehler else 'gelesen',
+            'grund': '; '.join(fehler) if fehler else None, 'routinen': zeilen}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="JSON-Ausgabe (nur lesend)")
     parser.parse_args(argv)
-    print(json.dumps(karte_lesen(datetime.now(UTC)), ensure_ascii=True,
+    daten = karte_lesen(datetime.now(UTC))
+    daten['ausserhalb'] = routinen_lesen()
+    print(json.dumps(daten, ensure_ascii=True,
                      default=lambda d: d.isoformat(), indent=2))
     return 0
 

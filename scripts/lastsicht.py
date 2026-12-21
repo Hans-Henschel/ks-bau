@@ -743,6 +743,10 @@ def messe_prozessbaum(art: str, *, set_offen: bool = False) -> None:
 # Eine zusammengesetzte Anfrage; jede Teilreihe traegt ihr Feld im Label
 # ``ks_wert``. Quelle der Reihen: tools/monitoring/README.md und
 # ks_gruppen.rules.yml (Bestand, kein neuer Collector).
+# Laufwerks-Filter: ``@LAUFWERKE@`` wird in ``ressourcen_abfrage()`` je Aufruf
+# aus der EINEN Quelle ``laufwerke.laufwerke_fuer`` gefuellt (lazy, damit
+# der Modul-Import hier ohne den Git-Standort-Lauf der Quelle bleibt).
+_LAUFWERKS_MARKE = "@LAUFWERKE@"
 _RESSOURCEN_TEILE = (
     ("host_cpu_prozent",
      '100 * (1 - avg(rate(windows_cpu_time_total{mode="idle"}[1m])))'),
@@ -751,7 +755,7 @@ _RESSOURCEN_TEILE = (
     ("ram_frei_bytes", "sum(windows_memory_available_bytes)"),
     ("prozessor_warteschlange", "sum(windows_system_processor_queue_length)"),
     ("datentraeger_warteschlange",
-     'sum(windows_logical_disk_requests_queued{volume=~"[CG]:"})'),
+     'sum(windows_logical_disk_requests_queued{volume=~"%s:"})' % _LAUFWERKS_MARKE),
     ("tests_python_kerne", 'sum(ks:gruppe_cpu_kerne{gruppe="tests_python"})'),
     ("tests_python_prozesse", 'sum(ks:gruppe_anzahl{gruppe="tests_python"})'),
     ("python_rolle_tests_prozesse", 'sum(ks:python_rolle_anzahl{rolle="tests"})'),
@@ -760,7 +764,7 @@ _RESSOURCEN_TEILE = (
     ("exporter_probe_zeit", "max(timestamp(windows_system_processor_queue_length))"),
 )
 
-# E1: ein bis zwei Test-Runner je Rechner (runner_namen.NAMEN_TEST), getrennt von der
+# E1: bis zu sechs Test-Runner je Rechner (runner_namen.NAMEN_TEST), getrennt von der
 # Python-Prozesssicht. Rohe Status-
 # reihen bleiben je Target/Kanal zusammen, niemals letzter Runner gewinnt.
 _TESTBAUM_TEILE = (
@@ -780,8 +784,11 @@ def _testbaum_status(kanaele: dict, jetzt: float | None) -> dict:
         return status
     hosts = {key[0] for key in kanaele}
     runner = {key[1] for key in kanaele}
-    # Ein Rechner, ein oder zwei Test-Runner nach Namensmuster; ein einzelner Runner ist gueltig.
-    if len(hosts) != 1 or not 1 <= len(runner) <= 2 or not runner <= set(runner_namen.NAMEN_TEST):
+    # Ein Rechner, ein bis sechs Test-Runner nach Namensmuster; ein einzelner Runner ist gueltig.
+    # Grenzwert: 6 | Quelle: Hans 11.12. #4128 (vier weitere Mini-Runner ks-mini-test-3..6;
+    # die je Rechner eingetragenen NAMEN_TEST aus config/rechner.json grenzen weiter)
+    # | Konsequenz: ohne Anhebung zeigt die Lastsicht am Mini bei >2 aktiven Runnern "unbekannt".
+    if len(hosts) != 1 or not 1 <= len(runner) <= 6 or not runner <= set(runner_namen.NAMEN_TEST):
         return status
     for kanal in kanaele.values():
         if not {name for name, _ in _TESTBAUM_TEILE} <= kanal.keys():
@@ -803,8 +810,18 @@ def _testbaum_status(kanaele: dict, jetzt: float | None) -> dict:
     return status
 
 
+def _laufwerks_buchstaben() -> str:
+    """Laufwerks-Filter aus der EINEN Quelle ``laufwerke.laufwerke_fuer`` (System-Ort
+    aus ``wurzeln``; Buchstaben sortiert, ohne Doppelte; leer -> nur C:)."""
+    import laufwerke  # noqa: PLC0415  (lazy: Modul-Import bleibt leicht)
+    import wurzeln  # noqa: PLC0415  (lazy: Git-Standort-Lauf erst hier)
+    lws = laufwerke.laufwerke_fuer(wurzeln.systemorte().system_ort)
+    return "".join(sorted({lw.rstrip(":").upper() for lw in lws if lw})) or "C"
+
+
 def ressourcen_abfrage() -> str:
-    teile = [f'label_replace({expr}, "ks_wert", "{name}", "", "")'
+    buchstaben = _laufwerks_buchstaben()
+    teile = [f'label_replace({expr.replace(_LAUFWERKS_MARKE, "[" + buchstaben + "]")}, "ks_wert", "{name}", "", "")'
              for name, expr in _RESSOURCEN_TEILE]
     teile += [f'label_replace({expr}, "ks_wert", "testbaum_{name}", "", "")'
               for name, expr in _TESTBAUM_TEILE]

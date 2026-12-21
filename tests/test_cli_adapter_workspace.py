@@ -79,10 +79,11 @@ def _args(prompt_file, cli="opencode", **extra):
 
 # --- die drei argv-Bauer: nur der gemessene Schalter, nichts erfunden -------
 
-def test_opencode_bekommt_dir(wegwerf):
+# OpenCode 2 (#575): test_opencode_bekommt_dir und der Fall [opencode-...---dir] von test_schalter_landen_wirklich_im_argv entfallen; --dir gibt es in 2.4.4 nicht mehr, Arbeitsordner ueber Prozess-CWD (E3 Messpunkt 1).
+def test_opencode_v2_workspace_ueber_cwd_statt_entferntem_dir(wegwerf):
+    # 2.4.4 run --help: no --dir. Real wiring/cwd is asserted below.
     argv = ca._opencode_argv("fake-opencode", "glm", workspace_root=wegwerf)
-    assert "--dir" in argv
-    assert argv[argv.index("--dir") + 1] == wegwerf
+    assert "--dir" not in argv
 
 
 def test_opencode_ohne_wurzel_unveraendert():
@@ -234,7 +235,7 @@ def test_control_root_geht_nur_mit_workspace_root(prompt, wegwerf, monkeypatch):
 
 
 @pytest.mark.parametrize("cli,model,erwartet", [
-    ("opencode", "opencode-go/glm-5.3-flash", "--dir"),
+    ("opencode", "opencode-go/glm-5.3-flash", None),
     ("claude", "sonnet", "--add-dir"),
 ])
 def test_schalter_landen_wirklich_im_argv(cli, model, erwartet, prompt,
@@ -254,13 +255,13 @@ def test_schalter_landen_wirklich_im_argv(cli, model, erwartet, prompt,
     monkeypatch.setattr(ca, "_resolve_bin", lambda c: "fake-bin")
     ca.cmd_run(_args(prompt, cli=cli, workspace_root=wegwerf))
     argv = gesehen["argv"]
-    assert erwartet in argv
-    if erwartet == "--dir":
-        assert argv[argv.index("--dir") + 1] == wegwerf
+    if cli == "opencode":
+        assert "--dir" not in argv
         # W-NEUTRAL-M6-2 (sichtbar migriert): der rollenlose OC-Lauf traegt das
         # Maschinen-Schild durch die GESAMTE Verdrahtung (cmd_run -> argv-Bauer).
         assert argv[argv.index("--agent") + 1] == ca.OC_MASCHINEN_ROLLE, argv
     else:
+        assert erwartet in argv
         # `--add-dir` traegt den STEUERBAUM, nicht das Arbeitsverzeichnis.
         assert argv[argv.index("--add-dir") + 1] == wurzeln.VEROEFFENTLICHTE_FASSUNG
     assert gesehen["cwd"] == wegwerf
@@ -345,4 +346,7 @@ def test_adapter_nutzt_den_wurzel_aufloeser_statt_einer_zweitkette():
     """Es darf keine zweite Vorrang-Kette im Adapter entstehen."""
     quelle = (_REPO / "scripts" / "cli_adapter.py").read_text(encoding="utf-8")
     assert "wurzeln.aufloesen(" in quelle
-    assert quelle.count("wurzeln.aufloesen(") == 1
+    # SYS-FIXDIENST-01 E2 (b), Ticket #4768: genau zwei Aufrufstellen — `cmd_run` und `_kern_waechter_ziel`
+    # (der Kern-Schalter-Wächter muss dasselbe Ziel wie `cmd_run` wählen und ruft deshalb denselben
+    # Aufloeser mit denselben Parametern; eine Zweitkette ist es nicht). Eine dritte Stelle bleibt gesperrt.
+    assert quelle.count("wurzeln.aufloesen(") == 2

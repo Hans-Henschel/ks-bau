@@ -16,6 +16,7 @@ from start_hilfe import verborgen_kwargs
 from test_graph_starter import _steuer_ordner_mit_testpapieren  # noqa: E402,F401  (autouse: Plan-Probe statt Werkstatt-Plan-Doc, Etappe 5.1b #3547)
 from test_graph_pflege01_e1_beispiele import _regel_datei_im_zweig
 from test_graph_starter import _basis_args, _modell_ok
+from _prozess import schreibe_bau_auftrag
 from test_graph_steuer_profil import PLAN_DOC, lauf  # noqa: F401
 
 # Echte Checkpoints brauchen das bestehende Graph-Rig; keine eigene Parallelwelt.
@@ -331,6 +332,10 @@ def test_beispiel_13_detail_regel_auslegung():
     assert "**`h4` und Erst-Entwurf:**" in abschnitt
     assert "Entwurf mit sichtbarem Diff ausgewiesen (Bilanz/Pull-Request), ohne Hans-Go" in abschnitt
     assert "Löschung statt Verschiebung und Schnitt über 50 % bleiben in jeder Stellung Halt" in abschnitt
+    # B1 (#4395): die feste Löschungsausnahme hängt nicht an der Tafel-Stellung.
+    assert ("ausgenommen von der Löschung sind die Fälle der Halte-Liste (2): "
+            "eigene, nie versionierte Wegwerf-Dateien im eigenen Ticket-Ordner "
+            "und die Räum-Orte laut `regel_raeum_orte`") in abschnitt
 
 
 def test_starter_marke_fehlt_meldet_geschriebenen_kommentar(starter, tmp_path, monkeypatch):
@@ -352,8 +357,8 @@ def test_starter_hat_kein_wirkungsloses_tafel_flag():
 def test_starter_abbruch_vor_start_schreibt_kein_protokoll(starter, tmp_path, monkeypatch, capsys, abbruch):
     _modell_ok(monkeypatch)
     argv = _basis_args(tmp_path)
-    Path(argv[argv.index("--build-task-file") + 1]).write_text(
-        "<!-- reno:dateien -->\n`regeln/probe.md`\n<!-- /reno:dateien -->", encoding="utf-8")
+    schreibe_bau_auftrag(Path(argv[argv.index("--build-task-file") + 1]),
+        "<!-- reno:dateien -->\n`regeln/probe.md`\n<!-- /reno:dateien -->")
     monkeypatch.setattr(gs, "_LAUF_DIR", str(tmp_path / "laeufe"))
     if abbruch == "vorflug":
         monkeypatch.setattr(gs, "_vorflug_beispiel_auftrag_plan", lambda *a: "Abbruch Probe vor Wache")

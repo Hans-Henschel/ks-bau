@@ -52,6 +52,8 @@ Kategorien-Liste ist ueber Argumente ersetzbar, damit Tests ohne Karten-Datei
 und ohne Fremd-CLI laufen.
 """
 
+import copy
+import errno
 import json
 import math
 import os
@@ -145,7 +147,88 @@ def speicher_pfad():
 
 
 try:
+    import ctypes
+    import math
     import msvcrt
+    from ctypes import wintypes
+
+    class _OVERLAPPED(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_void_p), ("InternalHigh", ctypes.c_void_p),
+            ("Offset", wintypes.DWORD), ("OffsetHigh", wintypes.DWORD),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _ov_ptr = ctypes.POINTER(_OVERLAPPED)
+    for _name, _args, _result in [
+        ("CreateFileW", [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                         ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                         wintypes.HANDLE], wintypes.HANDLE),
+        ("CreateEventW", [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL,
+                          wintypes.LPCWSTR], wintypes.HANDLE),
+        ("LockFileEx", [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+                        wintypes.DWORD, wintypes.DWORD, _ov_ptr], wintypes.BOOL),
+        ("UnlockFileEx", [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+                          wintypes.DWORD, _ov_ptr], wintypes.BOOL),
+        ("WaitForSingleObject", [wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD),
+        ("CancelIoEx", [wintypes.HANDLE, _ov_ptr], wintypes.BOOL),
+        ("GetOverlappedResult", [wintypes.HANDLE, _ov_ptr,
+                                ctypes.POINTER(wintypes.DWORD), wintypes.BOOL], wintypes.BOOL),
+        ("CloseHandle", [wintypes.HANDLE], wintypes.BOOL),
+    ]:
+        _api = getattr(_k32, _name)
+        _api.argtypes, _api.restype = _args, _result
+
+    def _os_lock_warte(pfad, rest_sekunden):
+        """Byte 0 exklusiv: OS-Warteschlange statt konkurrierender Abfragen.
+
+        Rueckgabe besitzt Handle, Ereignis und OVERLAPPED bis zur Freigabe.
+        Nach jedem Warten das IO-Ergebnis pruefen, auch bei gesetztem Ereignis.
+        """
+        ende = time.monotonic() + rest_sekunden
+        # GENERIC_READ|WRITE, SHARE_READ|WRITE|DELETE, OPEN_ALWAYS, OVERLAPPED.
+        handle = _k32.CreateFileW(pfad, 0xC0000000, 7, None, 4, 0x40000000, None)
+        if handle == wintypes.HANDLE(-1).value:
+            return None
+        ereignis = None
+        behalten = False
+        try:
+            ereignis = _k32.CreateEventW(None, True, False, None)
+            if not ereignis:
+                return None
+            ov = _OVERLAPPED()
+            ov.hEvent = ereignis
+            ok = _k32.LockFileEx(handle, 2, 0, 1, 0, ctypes.byref(ov))
+            if not ok and ctypes.get_last_error() != 997:  # ERROR_IO_PENDING
+                return None
+            if not ok:
+                # Aufrunden auf OS-Millisekunden, keine vorzeitige Zeitgrenze.
+                rest_ms = math.ceil(max(0.0, ende - time.monotonic()) * 1000)
+                status = _k32.WaitForSingleObject(ereignis, rest_ms)
+                if status != 0:  # nicht WAIT_OBJECT_0: abbrechen und IO abwarten
+                    _k32.CancelIoEx(handle, ctypes.byref(ov))
+            anzahl = wintypes.DWORD()
+            # Auch ein asynchroner Fehler setzt das Ereignis. Im Abbruch-Rennen
+            # bedeutet Erfolg dagegen: Sperre gehoert uns, nicht verwerfen.
+            if not _k32.GetOverlappedResult(handle, ctypes.byref(ov),
+                                           ctypes.byref(anzahl), True):
+                return None
+            behalten = True
+            return handle, ereignis, ov
+        finally:
+            if not behalten:
+                if ereignis:
+                    _k32.CloseHandle(ereignis)
+                _k32.CloseHandle(handle)
+
+    def _os_lock_frei(handle):
+        datei, ereignis, ov = handle
+        try:
+            _k32.UnlockFileEx(datei, 0, 1, 0, ctypes.byref(ov))
+        finally:
+            _k32.CloseHandle(ereignis)
+            _k32.CloseHandle(datei)
 
     def _os_lock_try(fh):
         try:
@@ -196,17 +279,47 @@ class _Schloss:
         self.timeout = timeout
         self.fh = None
         self.hat = False
+        self._wartend = None
 
     def __enter__(self):
         try:
             self.fh = open(self.path, "a+")
-            if self.fh.tell() == 0:
+            if os.name == "nt":
+                # tell() kann noch EOF=0 zeigen, obwohl ein Konkurrent schon
+                # "L" geschrieben und Byte 0 gesperrt hat (Audit W11.3.4b).
+                # Ungepuffert schreiben: bei EACCES darf kein ausstehendes "L"
+                # spaeter beim seek/close erneut unter fremder Sperre landen.
+                if os.fstat(self.fh.fileno()).st_size == 0:
+                    try:
+                        os.write(self.fh.fileno(), b"L")
+                    except OSError as exc:
+                        # Nur das belegte Initialisierungsrennen: Byte ist
+                        # inzwischen vorhanden. Alle anderen Fehler bleiben
+                        # "nicht bekommen"; danach regulaer Erstversuch/Queue.
+                        if exc.errno != errno.EACCES or os.fstat(self.fh.fileno()).st_size == 0:
+                            raise
+            elif self.fh.tell() == 0:
                 self.fh.write("L")       # msvcrt braucht mind. 1 Byte zum Sperren
                 self.fh.flush()
         except OSError:
+            if os.name == "nt" and self.fh is not None:
+                try:
+                    self.fh.close()
+                except OSError:
+                    pass
             self.fh = None
             return self
         ende = time.monotonic() + self.timeout
+        if os.name == "nt":
+            if _os_lock_try(self.fh):
+                self.hat = True
+                return self
+            self.fh.close()
+            self.fh = None
+            if self.timeout > 0:
+                self._wartend = _os_lock_warte(self.path, max(0.0, ende - time.monotonic()))
+                self.hat = self._wartend is not None
+            return self
         while not _os_lock_try(self.fh):
             if time.monotonic() >= ende:
                 self.fh.close()
@@ -217,6 +330,9 @@ class _Schloss:
         return self
 
     def __exit__(self, *exc):
+        if self._wartend is not None:
+            _os_lock_frei(self._wartend)
+            self._wartend = None
         if self.fh is not None:
             _os_unlock(self.fh)
             self.fh.close()
@@ -312,7 +428,8 @@ def lies_sperren(pfad=None, jetzt=None, auch_abgelaufene=False):
         # Waechter der frueheren Wertung (`isinstance(True, int)`-Falle).
         if bis != bis or bis in (float("inf"), float("-inf")):
             continue
-        if bis <= jetzt and not (auch_abgelaufene and "gemeldet" in wert):
+        if bis <= jetzt and not (auch_abgelaufene and (
+                "gemeldet" in wert or "akte_gemeldet" in wert)):
             continue
         # Auch ein GESCHRIEBENER Wert wird beim Lesen gedeckelt: eine von Hand
         # oder von einer aelteren Fassung gesetzte Ueberlaenge laeuft trotzdem
@@ -323,7 +440,8 @@ def lies_sperren(pfad=None, jetzt=None, auch_abgelaufene=False):
             "grund": str(wert.get("grund") or ""),
             "beleg": str(wert.get("beleg") or ""),
         }
-        for feld in ("fenster_ende", "gemeldet"):
+        for feld in ("fenster_ende", "gemeldet", "akte_gemeldet", "akte_unterdrueckt",
+                     "akte_zaehler", "akte_zeit"):
             if feld in wert:
                 out[str(key)][feld] = wert[feld]
     return out
@@ -460,6 +578,125 @@ def _migriere_achse(pfad=None):
         _ablegen(pfad, ordner, lies(pfad), {}, lambda _t: None)
 
 
+#: Aufbewahrung der je Meldeschluessel gefuehrten Ausfall-Akten-Zaehler.
+#: WERT 90 Tage · QUELLE: W-FIX-7 zaehlt taeglich, der Pruef-Termin ist woechentlich
+#: (Ziel-Karte SYS-FIXDIENST-01) · KONSEQUENZ: Schluessel werden NUR nach Alter
+#: entfernt (letzte Beruehrung > 90 Tage), nie nach Stueckzahl; aeltere
+#: unterdrueckte Doppel zaehlt W-FIX-7 nicht mehr. Die Beruehrung liegt vor dem
+#: Fenster-Ende bzw. im 24-h-Zeitraum, die Frist beginnt also spaetestens dort.
+AKTE_AUFBEWAHRUNG_S = 90 * 24 * 3600
+
+
+def melde_schluessel(konto, ende, vorher, jetzt):
+    """Meldeschluessel eines Limit-Falls: `Konto|Fenster-Ende`; bei unbekanntem
+    Fenster `Konto|unbekannt|<Start>`, der Start bleibt je `MELDE_ZEITRAUM_S`
+    (24 h) stehen, danach beginnt ein neuer Zeitraum (neuer Schluessel).
+
+    EINE Bildung fuer die Kontingent-Meldung (`merke_sperre`, Marke `gemeldet`)
+    und die Ausfall-Akte (`akte_marke`, Marke `akte_gemeldet`), W-FIX-5 (c).
+    `vorher` ist der bisher unter derselben Marke abgelegte Schluessel.
+    """
+    key = str(konto or "").strip()
+    if ende == "unbekannt":
+        prefix = key + "|unbekannt|"
+        try:
+            start = float(vorher[len(prefix):]) if vorher.startswith(prefix) else None
+        except ValueError:
+            start = None
+        if start is None or jetzt >= start + MELDE_ZEITRAUM_S:
+            start = jetzt
+        return prefix + str(start)
+    return key + "|" + str(ende)
+
+
+def akte_schreibe(konto, ende, schreibe, pfad=None, melder=None, jetzt=None):
+    """W-FIX-5 (c): Prueft, markiert UND schreibt die Ausfall-Akten-Zeile in
+    EINEM Schloss-Abschnitt des Kontingent-Buchs (maschinenweit, ausserhalb jedes
+    Arbeitsbaums). -> `(geschrieben, schluessel, unterdrueckt, ergebnis)`.
+
+    `schreibe(schluessel)` legt die Zeile an und gibt deren Ergebnis zurueck; es
+    wird nur gerufen, wenn der Meldeschluessel neu ist. Scheitert es (jede
+    Ausnahme), nimmt dieser Abschnitt die Marke im selben Schloss zurueck und
+    reicht die Ausnahme weiter — so sieht kein zweiter Prozess je eine Marke ohne
+    Zeile (Runde 3, R3-1). Restrisiko: harter Prozess-Kill mitten im Abschnitt.
+
+    SCHLOSS-HALTEZEIT: ein Schreibvorgang einer Einzeldatei, Millisekunden (Quelle:
+    `SCHLOSS_TIMEOUT_S`-Begruendung, wenige hundert Byte); Wartende geben nach 5 s
+    auf und tragen wie bisher laut ein. Keine zusaetzliche Betriebslast.
+
+    Buch: `akte_gemeldet` = zuletzt eingetragener Schluessel, `akte_zaehler` =
+    Zahl unterdrueckter Doppel JE Schluessel (alle Schluessel des Kontos, Folge
+    A, B, A ergibt keine zweite A-Zeile), `akte_zeit` = letzte Beruehrung je
+    Schluessel; entfernt wird nur nach `AKTE_AUFBEWAHRUNG_S`.
+
+    Buch nicht erreichbar (Ordner, Schloss, Schreiben) -> `schreibe` laeuft ohne
+    Marke, `unterdrueckt=None`, laute Meldung: wie bisher eingetragen, nichts
+    still verschluckt.
+    """
+    melder = melder or (lambda text: sys.stderr.write(text + "\n"))
+    key = str(konto or "").strip()
+    jetzt = time.time() if jetzt is None else float(jetzt)
+    pfad = pfad or speicher_pfad()
+    ordner, ok = _ordner_bereit(pfad, melder)
+    if not ok:
+        schluessel = melde_schluessel(key, ende, "", jetzt)
+        return True, schluessel, None, schreibe(schluessel)
+    with _Schloss(pfad) as schloss:
+        if not schloss.hat:
+            melder("[pruefer-rotation] WARNUNG: Schloss fuer die Ausfall-Akten-Marke "
+                   "nicht bekommen — %s wird wie bisher eingetragen." % key)
+            schluessel = melde_schluessel(key, ende, "", jetzt)
+            return True, schluessel, None, schreibe(schluessel)
+        sperren = lies_sperren(pfad, jetzt=jetzt, auch_abgelaufene=True)
+        alt = sperren.get(key)
+        sicherung = copy.deepcopy(alt)
+        eintrag = dict(alt or {"bis": jetzt, "grund": "", "beleg": ""})
+        karte = {str(k): int(v) for k, v in
+                 (eintrag.get("akte_zaehler") or {}).items()
+                 if isinstance(v, (int, float))}
+        zeit = {str(k): float(v) for k, v in
+                (eintrag.get("akte_zeit") or {}).items()
+                if isinstance(v, (int, float))}
+        alt_g = str(eintrag.get("akte_gemeldet") or "")
+        if alt_g and alt_g not in karte:      # Stand vor Runde 3: nur ein Schluessel
+            karte[alt_g] = int(eintrag.get("akte_unterdrueckt") or 0)
+        for k in [k for k in karte if jetzt - zeit.get(k, jetzt) > AKTE_AUFBEWAHRUNG_S]:
+            karte.pop(k, None)
+            zeit.pop(k, None)
+        # Letzter unbekannt-Start dieses Kontos (ueber ALLE Schluessel, nicht nur den
+        # zuletzt gemeldeten) -> `melde_schluessel` haelt den 24-h-Zeitraum.
+        praefix = key + "|unbekannt|"
+        vorher = max((k for k in karte if k.startswith(praefix)),
+                     key=lambda k: zeit.get(k, 0.0), default="")
+        schluessel = melde_schluessel(key, ende, vorher, jetzt)
+        if schluessel in karte:
+            erlaubt = False
+            karte[schluessel] += 1
+        else:
+            erlaubt = True
+            karte[schluessel] = 0
+        zeit[schluessel] = jetzt
+        eintrag.update(akte_gemeldet=schluessel, akte_unterdrueckt=karte[schluessel],
+                       akte_zaehler=karte, akte_zeit=zeit)
+        sperren[key] = eintrag
+        if not _ablegen(pfad, ordner, lies(pfad), sperren, melder):
+            return True, schluessel, None, schreibe(schluessel)
+        if not erlaubt:
+            return False, schluessel, karte[schluessel], None
+        try:
+            ergebnis = schreibe(schluessel)
+        except BaseException:
+            if sicherung is None:
+                sperren.pop(key, None)
+            else:
+                sperren[key] = sicherung
+            if not _ablegen(pfad, ordner, lies(pfad), sperren, melder):
+                melder("[pruefer-rotation] WARNUNG: Ausfall-Akten-Marke fuer %s nach "
+                       "Schreibfehler nicht zurueckgenommen." % key)
+            raise
+    return True, schluessel, karte[schluessel], ergebnis
+
+
 def merke_sperre(konto, grund="", beleg="", dauer_s=None, pfad=None,
                  melder=None, jetzt=None, limit_info=None,
                  fenster_toleranz_s=FENSTER_TOLERANZ_MIN_S):
@@ -533,17 +770,7 @@ def merke_sperre(konto, grund="", beleg="", dauer_s=None, pfad=None,
             else:
                 ende = neu if neu is not None else "unbekannt"
             vorher = str((alt or {}).get("gemeldet") or "")
-            if ende == "unbekannt":
-                prefix = key + "|unbekannt|"
-                try:
-                    start = float(vorher[len(prefix):]) if vorher.startswith(prefix) else None
-                except ValueError:
-                    start = None
-                if start is None or jetzt >= start + MELDE_ZEITRAUM_S:
-                    start = jetzt
-                meldeschluessel = prefix + str(start)
-            else:
-                meldeschluessel = key + "|" + str(ende)
+            meldeschluessel = melde_schluessel(key, ende, vorher, jetzt)
             eintrag.update(fenster_ende=ende, gemeldet=meldeschluessel)
             info = {"fenster_ende": ende, "neu": meldeschluessel != vorher,
                     "gemeldet": meldeschluessel}

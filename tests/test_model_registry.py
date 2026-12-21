@@ -988,6 +988,19 @@ def test_e3_zen_reserve_default_liest_live(monkeypatch, katalog_datei):
     assert {k["model"] for k in kand} == {"opencode/glm-5.3-flash"}
 
 
+def test_e4_zen_reserve_requires_opencode_not_pi_inventory(katalog_datei):
+    """Nearest test_e3_zen_reserve_default_liest_live only has a healthy OC.
+
+    This catches false reserve injection when only Pi lists the Zen IDs.
+    """
+    messages = []
+    candidates = mr.zen_reserve_kandidaten(
+        namen={"opencode": [], "pi": sorted(mr.ZEN_RESERVE)},
+        katalog_pfad=katalog_datei, melder=messages.append)
+    assert candidates == []
+    assert any("REGISTRY-AUSFALL" in m and "OpenCode" in m for m in messages)
+
+
 def test_e1_e2_fehlende_erlaubte_id_wird_laut_gemeldet(katalog_datei):
     """Audit 2026-09-21: liefert ein Konto MIT Allowlist-Eintrag eine erlaubte
     Ziel-ID live GAR NICHT (hier: opencode-go liefert 0 seiner 3 erlaubten

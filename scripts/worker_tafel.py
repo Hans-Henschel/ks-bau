@@ -233,7 +233,8 @@ def lage_daten(plan, gruppe=None, jetzt=None, *, kurz=False, fenster_h=FENSTER_H
     laeufe = {l["routine"]: l for l in daten["laeufe"]}
     routinen = [r for r in plan["routinen"] if gruppe is None or r["gruppe"] == gruppe]
     namen = {r["routine"] for r in routinen}
-    handlung, ausgeblieben, verspaetet, laeuft, zeilen = [], [], [], [], []
+    handlung, ausgeblieben, verspaetet_offen, laeuft, zeilen = [], [], [], [], []
+    verspaetet_offen_termine = []
     marken = {}
     for m in daten.get("starts", []):  # fehlt nur bei fehlender Ablage-Datei (nichts gelaufen)
         marken.setdefault(m["routine"], []).append(lokal(m["gestartet"], zone).astimezone(timezone.utc))
@@ -304,8 +305,9 @@ def lage_daten(plan, gruppe=None, jetzt=None, *, kurz=False, fenster_h=FENSTER_H
                 if any(t <= fenster_ende for t in eigene) or abgelegt:
                     pass   # pünktlich gestartet; Altlauf ohne Marke zählt über die Ablage-Zeile wie bisher
                 elif eigene:
-                    verspaetet.append("%s · gestartet %s · fällig %s · kein Handlungsbedarf (App war evtl. zu)" % (
+                    verspaetet_offen.append("%s · gestartet %s · fällig %s · kein Handlungsbedarf (App war evtl. zu)" % (
                         name, zeit_text(eigene[0].astimezone(zone)), zeit_text(soll)))
+                    verspaetet_offen_termine.append({"routine": name, "faellig": soll_utc.isoformat()})
                 else:
                     letzter_text = "noch nie gelaufen" if letzter is None else "letzter Lauf " + zeit_text(letzter)
                     ausgeblieben.append("%s · %s · fällig %s" % (name, letzter_text, zeit_text(soll)))
@@ -345,13 +347,14 @@ def lage_daten(plan, gruppe=None, jetzt=None, *, kurz=False, fenster_h=FENSTER_H
                                    "art": "extern", "exit": None, "eingeschraenkt": False})
     # E4: Fälle/Berichte/Einschränkungen sind gelb, Fehler/fehlendes Ergebnis rot.
     ampel = "gruen"
-    if handlung or ausgeblieben or verspaetet:
+    if handlung or ausgeblieben or verspaetet_offen:
         ampel = "gelb"
     if any(h["art"] in ("fehler", "kein_ergebnis") for h in handlung):
         ampel = "rot"
-    return {"handlung": handlung, "ausgeblieben": ausgeblieben, "verspaetet": verspaetet,
+    return {"handlung": handlung, "ausgeblieben": ausgeblieben, "verspaetet_offen": verspaetet_offen,
+            "verspaetet_offen_termine": verspaetet_offen_termine,
             "laeuft": laeuft, "zeilen": [] if kurz else zeilen, "fall_routinen": sorted(fall_zahl),
-            "starts_tabelle": daten.get("starts_tabelle"), "offen_chats": offene_chats(plan, gruppe),
+            "starts_tabelle": daten.get("starts_tabelle"),
             "gesamt_ampel": ampel, "routinen": routinen_daten, "faelle": faelle,
             "kurz": kurz, "fall_zahl": fall_zahl, "fruehere_fehler": frueher,
             "ideen_offen": len(ablage.vorschlaege_lesen("offen"))}
@@ -359,7 +362,7 @@ def lage_daten(plan, gruppe=None, jetzt=None, *, kurz=False, fenster_h=FENSTER_H
 
 def lage_text(daten):
     handlung = [h["text"] for h in daten["handlung"]]
-    ausgeblieben, verspaetet, laeuft = (daten[k] for k in ("ausgeblieben", "verspaetet", "laeuft"))
+    ausgeblieben, verspaetet_offen, laeuft = (daten[k] for k in ("ausgeblieben", "verspaetet_offen", "laeuft"))
     fall_routinen, zeilen = daten["fall_routinen"], daten["zeilen"]
     aus = []
     if handlung:
@@ -376,14 +379,14 @@ def lage_text(daten):
     ideen_offen = daten["ideen_offen"]
     if ideen_offen:
         aus.append("IDEEN-VORSCHLÄGE · %d offen · python scripts/worker_tafel.py ideen" % ideen_offen)
-    if verspaetet:
-        aus += ["VERSPÄTET", *verspaetet]
+    if verspaetet_offen:
+        aus += ["VERSPÄTET (NICHT BESTÄTIGT)", *verspaetet_offen]
     if laeuft:
         aus += ["LÄUFT", *laeuft]
     if daten["starts_tabelle"] is False:
         aus.append("HINWEIS · Start-Marken-Tabelle fehlt noch in der Ablage (entsteht beim nächsten Lauf mit "
                    "Start-Marke); bis dahin zählt nur die Ablage-Zeile, ein Langläufer kann fälschlich als ausgeblieben erscheinen.")
-    return "\n".join([*aus, *zeilen, *daten["offen_chats"],
+    return "\n".join([*aus, *zeilen,
                        "Rest-Risiko: Ist der Chat geschlossen, feuert nichts; die Lage wird erst beim Öffnen sichtbar."])
 
 

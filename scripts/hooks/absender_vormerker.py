@@ -1,20 +1,33 @@
 #!/usr/bin/env python3
-"""PreToolUse: nur lesbare gh-Kommentare vormerken, nie Shell ausfuehren.
+"""PreToolUse: lesbare gh-Kommentare markieren, nie Shell ausfuehren (W10.3).
 
 Konservative Teilmenge: Literale, quoted cat-Heredoc, PS-Here-String,
-Dateien und direktes Heredoc-stdin. Dynamische Shell-Ausdruecke bleiben ohne Zettel.
-Fehler: eine feste Protokollzeile auf stderr; Exit immer 0, stdout leer.
+Dateien und direktes Heredoc-stdin. Dynamische Shell-Ausdruecke bleiben ohne Marke.
+Fehler: eine feste Protokollzeile auf stderr; Exit immer 0.
+W9.6: stdout traegt ausschliesslich updatedInput mit Sitzungsmarke.
 """
+from contextvars import ContextVar
+from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import absender_vormerkung  # noqa: E402
+import ablage_zustand  # noqa: E402
+
+PROTOKOLL_NAME = 'absender_hook.jsonl'
+# Wert 0 s: nicht auf ein belegtes Schloss warten. Quelle: 10 s Hook-Timeout
+# in .claude/settings.json; davon keine Wartezeit verbrauchen, ganze Reserve
+# fuer Python/Parser/Dateizugriff. Konsequenz: Konflikt meldet stderr, kein Log,
+# Kommentar laeuft unveraendert weiter. Kein neuer Poll-Takt.
+PROTOKOLL_TIMEOUT_S = 0.0
+_GRUENDE = ContextVar('absender_hook_gruende', default=None)
 
 # Wert: 1 MiB. Quelle: lokale W4-Bauentscheidung (Bauplan verlangt begrenztes
 # Dateilesen, nennt keinen Zahlenwert). Konsequenz: groessere Dateien wecken.
@@ -44,7 +57,7 @@ def _datei_sperrgrund(ziel):
     return None
 
 
-def _literale(befehl):
+def _literale(befehl, *, _abbildung=None):
     """Mehrzeilige Literale vor dem Lexen kapseln; niemals ihren Inhalt parsen."""
     texte = {}
 
@@ -80,6 +93,12 @@ def _literale(befehl):
         raise ValueError('offenes Heredoc')
 
     ausgabe = []
+    abbildung = []
+
+    def anhaengen(text, start, ende):
+        ausgabe.append(text)
+        abbildung.extend([(start, ende)] * len(text))
+
     offen = []
     quote = None
     i = 0
@@ -94,7 +113,8 @@ def _literale(befehl):
                 schluss = re.match(r'[ \t]*\)"', befehl[ende:])
                 if schluss:
                     # Command substitution entfernt alle abschliessenden LF.
-                    ausgabe.append(merken(None if text is None else text.rstrip('\n')))
+                    anhaengen(merken(None if text is None else text.rstrip('\n')),
+                              i, ende + schluss.end())
                     i = ende + schluss.end()
                     continue
         if quote is None and befehl.startswith('<<', i) and not befehl.startswith('<<<', i):
@@ -103,28 +123,30 @@ def _literale(befehl):
                 raise ValueError('unlesbarer Heredoc-Bezeichner')
             key = merken(None)
             offen.append((key, match))
-            ausgabe.append('< ' + key + ' ')
+            anhaengen('< ' + key + ' ', i, match.end())
             i = match.end()
             continue
         if (quote is None and c == '#'
                 and (i == 0 or befehl[i - 1].isspace() or befehl[i - 1] in ';&|(')):
             ende = befehl.find('\n', i)
             if ende < 0:
-                ausgabe.append(befehl[i:])
+                for j in range(i, len(befehl)):
+                    anhaengen(befehl[j], j, j + 1)
                 break
-            ausgabe.append(befehl[i:ende])
+            for j in range(i, ende):
+                anhaengen(befehl[j], j, j + 1)
             i = ende
             c = '\n'
         if c == '\n' and offen and quote is None:
-            ausgabe.append(c)
+            anhaengen(c, i, i + 1)
             i += 1
             for key, match in offen:
                 texte[key], i = inhalt(i, match)
             offen = []
             continue
-        ausgabe.append(c)
+        anhaengen(c, i, i + 1)
         if c == '\\' and quote != "'" and i + 1 < len(befehl):
-            ausgabe.append(befehl[i + 1])
+            anhaengen(befehl[i + 1], i + 1, i + 2)
             i += 2
             continue
         if c in "'\"":
@@ -143,24 +165,37 @@ def _literale(befehl):
             raise ValueError("dynamischer Here-String")
         return merken(text)
 
-    befehl = re.sub(r'''@(?P<quote>['"])\r?\n(?P<text>.*?)\r?\n(?P=quote)@''',
-                    here_string, befehl, flags=re.S)
+    muster = re.compile(r'''@(?P<quote>['"])\r?\n(?P<text>.*?)\r?\n(?P=quote)@''', re.S)
+    for match in reversed(list(muster.finditer(befehl))):
+        key = here_string(match)
+        start, ende = match.span()
+        quelle = (abbildung[start][0], abbildung[ende - 1][1])
+        befehl = befehl[:start] + key + befehl[ende:]
+        abbildung[start:ende] = [quelle] * len(key)
+    if _abbildung is not None:
+        _abbildung.extend(abbildung)
     return befehl, texte
 
 
-def _tokens(befehl):
+def _tokens(befehl, *, _spannen=None):
     """(Text, literal)-Tokens; Quotes verhindern falsche gh-Treffer im Text.
 
     Keine Interpretation von Variablen oder Unterbefehlen. Expansionen machen
     den ganzen Wert unlesbar, auch wenn sie in einem Wort eingebettet sind.
     """
+    def ausgeben(wert, sicher, start, ende):
+        if _spannen is not None:
+            _spannen.append((start, ende))
+        return wert, sicher
+
     i = 0
     while i < len(befehl):
+        start = i
         if befehl[i] in ' \t\r':
             i += 1
             continue
         if befehl[i] in ';|&\n()':
-            yield ';', True
+            yield ausgeben(';', True, i, i + 1)
             i += 1
             continue
         if befehl[i] == '#':
@@ -173,7 +208,7 @@ def _tokens(befehl):
             ende = i + 1
             if ende < len(befehl) and befehl[ende] == befehl[i]:
                 ende += 1
-            yield befehl[i:ende], False
+            yield ausgeben(befehl[i:ende], False, i, ende)
             i = ende
             continue
         wert = []
@@ -209,7 +244,7 @@ def _tokens(befehl):
                     sicher = False
                 wert.append(c)
                 i += 1
-        yield ''.join(wert), sicher
+        yield ausgeben(''.join(wert), sicher, start, i)
 
 
 def _dateiziel(pfad, cwd, *, cwd_geaendert=False):
@@ -253,7 +288,8 @@ def _datei(pfad, cwd, *, cwd_geaendert=False, schreibziele=()):
     return roh.decode('utf-8-sig')
 
 
-def _kommentar(tokens, texte, cwd, *, cwd_geaendert=False, schreibziele=()):
+def _kommentar_ticket(tokens):
+    """Kommentar-Ziel erkennen, ohne Body-Dateien zu lesen."""
     if len(tokens) < 4 or tokens[0] != ('gh', True):
         return None
     worte = [t[0] for t in tokens]
@@ -293,9 +329,20 @@ def _kommentar(tokens, texte, cwd, *, cwd_geaendert=False, schreibziele=()):
                 return None
     else:
         return None
+    return nr, start, api
+
+
+def _kommentar(tokens, texte, cwd, *, cwd_geaendert=False, schreibziele=(),
+               mit_unlesbar=False):
+    """(nr, text); mit_unlesbar liefert auch (nr, None) fuer bekannte Ziele."""
+    ziel = _kommentar_ticket(tokens)
+    if ziel is None:
+        return None
+    nr, start, api = ziel
     stdin = [texte[tokens[i + 1][0]] for i, (wort, _) in enumerate(tokens[:-1])
              if wort == '<' and tokens[i + 1][0] in texte]
     gefunden = []
+    unlesbar = False
     i = start
     while i < len(tokens):
         option, sicher = tokens[i]
@@ -311,6 +358,10 @@ def _kommentar(tokens, texte, cwd, *, cwd_geaendert=False, schreibziele=()):
             else:
                 wert = inline
             if not sicher:
+                if mit_unlesbar:
+                    unlesbar = True
+                    i += 1
+                    continue
                 return None
             if option in ('-f', '-F', '--field', '--raw-field'):
                 if not api or not wert.startswith('body='):
@@ -327,14 +378,22 @@ def _kommentar(tokens, texte, cwd, *, cwd_geaendert=False, schreibziele=()):
                 if wert == '-' and len(stdin) == 1:
                     wert = stdin[0]
                 else:
-                    wert = _datei(wert, cwd, cwd_geaendert=cwd_geaendert,
-                                  schreibziele=schreibziele)
+                    try:
+                        wert = _datei(wert, cwd, cwd_geaendert=cwd_geaendert,
+                                      schreibziele=schreibziele)
+                    except (OSError, UnicodeError, ValueError):
+                        if not mit_unlesbar:
+                            raise
+                        _fehler('datei_unlesbar_nummer_bekannt')
+                        wert = None
             elif wert in texte:
                 wert = texte[wert]
             gefunden.append(wert)
         i += 1
-    if len(gefunden) == 1 and gefunden[0] is not None:
+    if len(gefunden) == 1 and gefunden[0] is not None and not unlesbar:
         return nr, gefunden[0]
+    if mit_unlesbar and (gefunden or unlesbar):
+        return nr, None
     return None
 
 
@@ -353,34 +412,56 @@ def _schreibziele(tokens, cwd, cwd_geaendert):
             if not (sicher and (wort == '/dev/null' or wort.casefold() == 'nul'))}
 
 
-def kommentare(befehl, cwd, *, _texte=None, _cwd_geaendert=False,
+def _cd_zustand(gruppe, cwd, geaendert, trenner):
+    """Nur cd <absolutes Literal> && setzt ein bekanntes cwd.
+
+    Beide Parser nutzen dieselben Literal-Tokens und diese Zustandsfunktion;
+    Body- und Schreibziele laufen danach beide durch _dateiziel().
+    """
+    if gruppe[0][0].lower() not in ('cd', 'pushd', 'popd', 'set-location', 'sl'):
+        return cwd, geaendert
+    if (gruppe[0] == ('cd', True) and len(gruppe) == 2 and gruppe[1][1]
+            and trenner == '&&' and Path(gruppe[1][0]).is_absolute()):
+        return str(Path(gruppe[1][0]).resolve()), False
+    return cwd, True
+
+
+def kommentare(befehl, cwd, *, mit_unlesbar=False, _texte=None, _cwd_geaendert=False,
                _schon_geschrieben=()):
-    """Alle lesbaren Kommentar-Kommandos; keine Ausfuehrung und kein Netz."""
+    """Alle lesbaren Kommentar-Kommandos; keine Ausfuehrung und kein Netz.
+
+    `mit_unlesbar=True` (Uebergabe-Waechter, #4028) liefert zusaetzlich `(nr, None)`, wenn
+    nur der Text nicht lesbar ist; Standard und `main()` bleiben unveraendert.
+    """
     befehl, texte = _literale(befehl)
     if _texte is not None:
         texte.update(_texte)
     gruppe = []
     cwd_geaendert = _cwd_geaendert
     schreibziele = set(_schon_geschrieben)
-    for token in [*_tokens(befehl), (';', True)]:
+    spannen = []
+    tokens = list(_tokens(befehl, _spannen=spannen))
+    for index, token in enumerate([*tokens, (';', True)]):
         if token == (';', True):
             if gruppe:
+                trenner = befehl[spannen[index][0]:spannen[index][0] + 2] if index < len(tokens) else ''
+                cwd, cwd_geaendert = _cd_zustand(gruppe, cwd, cwd_geaendert, trenner)
                 schreibziele.update(_schreibziele(gruppe, cwd, cwd_geaendert))
                 if gruppe[0][0].lower() in ('powershell', 'powershell.exe', 'pwsh', 'pwsh.exe'):
                     for i, (wort, _) in enumerate(gruppe[:-1]):
                         if wort.lower() in ('-command', '-c'):
                             # Der Inhalt wird erneut nur als Daten geparst.
-                            yield from kommentare(gruppe[i + 1][0], cwd, _texte=texte,
+                            yield from kommentare(gruppe[i + 1][0], cwd, mit_unlesbar=mit_unlesbar,
+                                                  _texte=texte,
                                                   _cwd_geaendert=cwd_geaendert,
                                                   _schon_geschrieben=schreibziele)
                             break
                 else:
-                    if gruppe[0][0].lower() in ('cd', 'pushd', 'popd', 'set-location', 'sl'):
-                        cwd_geaendert = True
                     try:
                         treffer = _kommentar(gruppe, texte, cwd,
                                              cwd_geaendert=cwd_geaendert,
-                                             schreibziele=schreibziele)
+                                             schreibziele=schreibziele,
+                                             mit_unlesbar=mit_unlesbar)
                     except FileNotFoundError:
                         _fehler('datei_fehlt')
                     except UnicodeError:
@@ -401,8 +482,190 @@ def kommentare(befehl, cwd, *, _texte=None, _cwd_geaendert=False,
             gruppe.append(token)
 
 
+def _body_stelle(tokens):
+    """Option und Wert des bereits vom gemeinsamen Parser bestaetigten Bodys."""
+    api = tokens[1][0] == 'api'
+    for i, (wort, _) in enumerate(tokens):
+        option = wort.split('=', 1)[0]
+        if option not in ('--body', '-b', '--body-file', '-f', '-F', '--field', '--raw-field'):
+            continue
+        inline = '=' in wort
+        wert = wort.split('=', 1)[1] if inline else tokens[i + 1][0]
+        feld = option in ('-f', '-F', '--field', '--raw-field')
+        if feld and (not api or not wert.startswith('body=')):
+            continue
+        datei = option == '--body-file' or (
+            option in ('-F', '--field') and wert.startswith('body=@'))
+        return i, i if inline else i + 1, feld, datei
+    raise ValueError('bestaetigter Body ohne Quellstelle')
+
+
+def _marken_kopie(text):
+    # Quelle: W8 T1 Form 1 / W9.6. Persistente Benutzer-Temp-Kopie statt
+    # Original-Edit: gh liest erst NACH dem Hook. Kein Ablauf-/Groessenlimit neu.
+    with tempfile.NamedTemporaryFile(prefix='ks-sitzung-', suffix='.md',
+                                     delete=False) as datei:
+        datei.write(text.encode('utf-8'))
+        return Path(datei.name).as_posix()
+
+
+def _markierter_befehl(befehl, cwd, sitzung, *, powershell=False, werkzeug='claude',
+                       _cwd_geaendert=False, _schon_geschrieben=()):
+    """Gemeinsamer Parser, dazu Quellspannen; niemals die Shell ausfuehren.
+
+    Nur main nutzt die Pipe-Erweiterung. kommentare()/Waechter behalten ihren
+    Vertrag. Ersetzungen betreffen ausschliesslich bestaetigte Body-Argumente.
+    """
+    abbildung = []
+    vorbereitet, texte = _literale(befehl, _abbildung=abbildung)
+    spannen = []
+    tokens = list(_tokens(vorbereitet, _spannen=spannen))
+    aenderungen = []
+    cwd_geaendert = _cwd_geaendert
+    schreibziele = set(_schon_geschrieben)
+    vorher = []
+    pipe = False
+    anfang = 0
+
+    def quellspan(index):
+        start, ende = spannen[index]
+        return abbildung[start][0], abbildung[ende - 1][1]
+
+    def quote(text):
+        # PS-Dateipfade: keine Expansion, Apostroph verdoppeln (PS-Syntax).
+        return "'" + text.replace("'", "''") + "'" if powershell else shlex.quote(text)
+
+    for ende in range(len(tokens) + 1):
+        if ende < len(tokens) and tokens[ende] != (';', True):
+            continue
+        gruppe = tokens[anfang:ende]
+        if gruppe:
+            trenner = vorbereitet[spannen[ende][0]:spannen[ende][0] + 2] if ende < len(tokens) else ''
+            cwd, cwd_geaendert = _cd_zustand(gruppe, cwd, cwd_geaendert, trenner)
+            schreibziele.update(_schreibziele(gruppe, cwd, cwd_geaendert))
+            name = gruppe[0][0].lower()
+            gruende = []
+            kontext = _GRUENDE.set(gruende)
+            ticket = None
+            marke = False
+            try:
+                ticket = _kommentar_ticket(gruppe) if name == 'gh' else None
+                if name in ('powershell', 'powershell.exe', 'pwsh', 'pwsh.exe'):
+                    for i, (wort, _) in enumerate(gruppe[:-1]):
+                        if wort.lower() in ('-command', '-c'):
+                            start, stop = quellspan(anfang + i + 1)
+                            # Den ORIGINALEN Wrapper-Wert dekodieren, nicht die
+                            # maskierten Here-Strings der aeusseren Parser-Stufe.
+                            innen = list(_tokens(befehl[start:stop]))[0][0]
+                            neu = _markierter_befehl(
+                                innen, cwd, sitzung, powershell=True, werkzeug=werkzeug,
+                                _cwd_geaendert=cwd_geaendert,
+                                _schon_geschrieben=schreibziele)
+                            if innen != neu:
+                                aenderungen.append((start, stop, quote(neu)))
+                            break
+                elif name == 'gh':
+                    pruefgruppe = gruppe
+                    stdin_body = any(
+                        sicher and (wort in ('--body-file=-', '--field=body=@-') or
+                                    (wort in ('--body-file', '-F', '--field') and
+                                     i + 1 < len(gruppe) and gruppe[i + 1] == (
+                                         '-' if wort == '--body-file' else 'body=@-', True)))
+                        for i, (wort, sicher) in enumerate(gruppe))
+                    if stdin_body and pipe and vorher and vorher[0] == ('cat', True):
+                        # Ausschliesslich statisches cat oder cat-Heredoc.
+                        quelle = None
+                        if len(vorher) == 3 and vorher[1][0] == '<':
+                            quelle = texte.get(vorher[2][0])
+                        elif len(vorher) == 2 and vorher[1][1] and not vorher[1][0].startswith('-'):
+                            quelle = _datei(vorher[1][0], cwd,
+                                            cwd_geaendert=cwd_geaendert,
+                                            schreibziele=schreibziele)
+                        if quelle is not None:
+                            key = f'__KS_W9_PIPE_{anfang}__'
+                            if key in vorbereitet or key in texte:
+                                raise ValueError('Pipe-Marke kollidiert')
+                            texte[key] = quelle
+                            pruefgruppe = gruppe + [('<', False), (key, True)]
+                    treffer = _kommentar(pruefgruppe, texte, cwd,
+                                         cwd_geaendert=cwd_geaendert,
+                                         schreibziele=schreibziele)
+                    if treffer is not None and not sitzung:
+                        gruende.append('sitzungskennung_fehlt')
+                    if treffer is not None and sitzung:
+                        _nr, text = treffer
+                        i, j, feld, datei = _body_stelle(gruppe)
+                        markiert = text + absender_vormerkung.sitzungsmarke(sitzung)
+                        # Dateien/stdin und PS bekommen eine UTF-8-Kopie.
+                        # Das umgeht Shell-Expansionen und PS-Quote-Unterschiede.
+                        if datei or powershell:
+                            pfad = _marken_kopie(markiert)
+                            ersatz = ('-F ' + quote('body=@' + pfad) if feld
+                                      else '--body-file ' + quote(pfad))
+                        else:
+                            ersatz = ('-f ' + quote('body=' + markiert) if feld
+                                      else '--body ' + quote(markiert))
+                        start, _ = quellspan(anfang + i)
+                        _, stop = quellspan(anfang + j)
+                        aenderungen.append((start, stop, ersatz))
+                        marke = True
+            except FileNotFoundError:
+                _fehler('datei_fehlt')
+            except UnicodeError:
+                _fehler('datei_nicht_utf8')
+            except OSError:
+                _fehler('datei_lesefehler')
+            except ValueError:
+                _fehler('befehl_unlesbar')
+            except Exception:
+                # Dieselbe fail-open-Systemgrenze wie im gemeinsamen Parser.
+                _fehler('befehl_fehler')
+            finally:
+                _GRUENDE.reset(kontext)
+                if ticket is not None:
+                    _protokoll(ticket[0], marke, gruende, werkzeug=werkzeug)
+        vorher = gruppe
+        pipe = (ende < len(tokens) and vorbereitet[spannen[ende][0]:spannen[ende][1]] == '|'
+                and not (ende + 1 < len(tokens) and tokens[ende + 1] == (';', True)))
+        anfang = ende + 1
+    # Alle Vorkommen ersetzen, nicht nur den ersten gh-Aufruf. Der Regex trifft
+    # nur die vorher lexikalisch bestaetigten Spannen, nie gh-Worte im Body.
+    if not aenderungen:
+        return befehl
+    ersetzungen = {start: (stop, text) for start, stop, text in aenderungen}
+    muster = '|'.join(r'(?<=\A[\s\S]{%d})[\s\S]{%d}' % (start, stop - start)
+                      for start, stop, _ in aenderungen)
+
+    def ersetzen(match):
+        return ersetzungen[match.start()][1]
+    return re.sub(muster, ersetzen, befehl)
+
+
+def marke_befehl(befehl, cwd, sitzung, *, powershell=False, werkzeug='claude'):
+    """Oeffentlicher Zugang zum gemeinsamen Parser fuer Sitzungsmarken."""
+    return _markierter_befehl(befehl, cwd, sitzung, powershell=powershell, werkzeug=werkzeug)
+
+
+def _protokoll(ticket, marke, gruende, *, werkzeug='claude'):
+    """Nur Metadaten, keine Texte/Kennungen; Log-Ausfall aendert den Befehl nie."""
+    try:
+        zeile = {'zeit': datetime.now(timezone.utc).isoformat(), 'werkzeug': werkzeug,
+                 'ticket': ticket, 'ergebnis': 'marke' if marke else 'ohne_marke'}
+        if not marke:
+            zeile['grund'] = gruende[-1] if gruende else 'text_unlesbar'
+        if not ablage_zustand.anhaengen(
+                PROTOKOLL_NAME, zeile, melder=lambda _: _fehler('protokoll_schreibfehler'),
+                timeout=PROTOKOLL_TIMEOUT_S):
+            return
+    except Exception:
+        _fehler('protokoll_schreibfehler')
+
+
 def _fehler(grund='hook_fehler'):
     try:
+        gruende = _GRUENDE.get()
+        if gruende is not None:
+            gruende.append(grund)
         # Nur feste interne Gruende, niemals Pfad, Exception- oder Dateiinhalt.
         sys.stderr.write(f'vormerkung_fehler: {grund}; Hook ohne Vormerkung; weckt wie bisher\n')
     except Exception:
@@ -419,8 +682,18 @@ def main():
         daten = json.loads(roh)
         if daten['tool_name'] not in ('Bash', 'PowerShell'):
             return 0
-        for nr, text in kommentare(daten['tool_input']['command'], daten['cwd']):
-            absender_vormerkung.vormerken(nr, text)
+        sitzung = os.environ.get(absender_vormerkung.SESSION_ENV)
+        if sitzung and not absender_vormerkung.sitzungsmarke(sitzung):
+            _fehler('sitzungskennung_unlesbar')
+            return 0
+        befehl = daten['tool_input']['command']
+        neu = _markierter_befehl(befehl, daten['cwd'], sitzung,
+                                 powershell=daten['tool_name'] == 'PowerShell')
+        if neu != befehl:
+            ausgabe = {'hookSpecificOutput': {
+                'hookEventName': 'PreToolUse',
+                'updatedInput': {**daten['tool_input'], 'command': neu}}}
+            sys.stdout.buffer.write(json.dumps(ausgabe, ensure_ascii=False).encode('utf-8'))
     except Exception:
         # Explizite fail-open-Systemgrenze; keine Befehle/Kennungen loggen.
         _fehler()

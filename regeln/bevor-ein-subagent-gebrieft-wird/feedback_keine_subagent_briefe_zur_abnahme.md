@@ -1,6 +1,6 @@
 ---
 name: Subagent-Briefe nicht im Klartext vorlegen
-description: Router zeigt Hans nur die Entscheidungs-Essenz (Scope + harte Regeln + Verifikations-Tiefe), nicht den ausformulierten Subagent-Brief. Brief-Mechanik ist Router-intern.
+description: "Der Router zeigt Hans nur die Entscheidungs-Essenz (Scope, harte Regeln, Verifikations-Tiefe), nicht den Subagent-Brief; Volltext auf ausdrückliche Nachfrage."
 type: feedback
 originSessionId: b6052584-d5d3-4f7b-bc95-11fc6942ab69
 lagen:

@@ -20,6 +20,1005 @@ import halte_tafel as ht
 import start_hilfe
 
 
+# W12 E1: Quellen bleiben Rohdaten; nur zusaetzliche numerische Reihen.
+# Naechste Tests: test_prometheus_schemafehler_laut (nur Instant),
+# test_ke_merge_erstlauf_je_ticket (keine Tagesgruppen),
+# test_langfuse_zahlen_aus_antwort (keine taeglichen Scores).
+# Faengt API-Form/Rechnung/Ausfall auf Attrappen, nicht Live-API/Browser.
+@pytest.mark.parametrize('typ,werte', [('matrix', [[1, '12.5']]), ('vector', []),
+    ('matrix', [[1, 'NaN']]), ('matrix', [[1, 'Inf']]),
+    ('matrix', [['NaN', '1']]), ('matrix', [[1]]), ('matrix', [[1, True]])])
+def test_prom_query_range_matrix_und_fehlerfaelle(monkeypatch, typ, werte):
+    # Plan E1: "prueft resultType == matrix und endliche Werte".
+    def get(url):
+        p = parse_qs(urlparse(url).query)
+        assert urlparse(url).path == '/api/v1/query_range'
+        assert p == dict(query=['probe'], start=['start'], end=['ende'], step=['86400'])
+        return 200, json.dumps(dict(status='success', data=dict(resultType=typ,
+            result=[dict(metric={}, values=werte)]))).encode()
+    monkeypatch.setattr(cq, 'http_get', get)
+    if typ == 'matrix' and werte == [[1, '12.5']]:
+        assert cq.prom_query_range('probe', 'start', 'ende', 86400) == [dict(metric={}, values=werte)]
+    else:
+        with pytest.raises(ValueError):
+            cq.prom_query_range('probe', 'start', 'ende', 86400)
+
+
+def test_merge_tagesreihe_aus_vorhandenen_zeilen(ke):
+    # Plan E1: "Merge-Tagesreihe ... aus den Zeilen von _lf_merge_scores()".
+    # Faengt taegliche Laufquote statt Ticket-Erstlaufquote und UTC-Grenzen.
+    ke.scores = [_ke_score(1, 1, False, '2026-12-11T12:00:00Z'),
+                 _ke_score(1, 2, True, '2026-12-11T13:00:00Z'),
+                 _ke_score(2, 3, True, '2026-12-12T00:30:00+02:00'),
+                 _ke_score(3, 4, True, '2026-11-28T00:00:00Z')]
+    k = ke.kacheln()['ke_merge']
+    assert k['verlauf'] == dict(fehler='', punkte=[dict(tag='2026-12-11', wert=100 * 2 / 3)])
+    assert 'prozent_je_lauf' not in k
+    assert any(z['name'] == 'Je Lauf gerechnet' for z in k['zeilen'])
+
+
+def test_pruefer_reihe_nur_fund_bestaetigt(lf_g, monkeypatch):
+    # Plan E1: "Pruefer-Tagesreihe nur fuer fund_bestaetigt".
+    def get(*args):
+        q = json.loads(args[2]['query'])
+        if q.get('timeDimension') == {'granularity': 'day'} and q['view'] == 'scores-numeric':
+            assert q['filters'][0]['value'] == 'fund_bestaetigt'
+            assert q['fromTimestamp'] == '2026-11-29T00:00:00+00:00'
+            assert q['toTimestamp'] == lf_g.jetzt.isoformat()
+            return {'data': [dict(time_dimension='2026-12-12T00:00:00Z', avg_value=0.75, count_count=4)]}
+        return lf_g.anfrage(*args)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', get)
+    d = cq.langfuse(jetzt=lf_g.jetzt)
+    assert d['kacheln']['lf3']['verlauf'] == dict(fehler='', punkte=[dict(tag='2026-12-12', wert=75.0)])
+    assert not any('zweitpruefer' in k and '14d' in k for k in d['zahlen'])
+    assert len(lf_g.queries) + 1 == 10  # vorher neun Metrics-GETs inkl. Frische, jetzt genau einer mehr
+
+
+def test_kosten_verlauf_rohwerte_ohne_erfundene_nulltage(ke):
+    # W12-A2: "stimmen mit ihren Quellen ueberein". Naechster
+    # test_ke_woche_fenster_deutsche_kosten_ohne_lf0_aenderung prueft Anzeige,
+    # nicht fehlende Messpunkte der neuen Reihe. Absicherung ohne neues RED.
+    ke.tage = [dict(time_dimension='2026-12-11T00:00:00Z', sum_totalCost=1.234567,
+                    sum_totalTokens=3, count_count=2),
+               dict(time_dimension='2026-12-12T00:00:00Z', sum_totalCost=0,
+                    sum_totalTokens=0, count_count=0)]
+    k = ke.kacheln()['ke_woche']
+    assert k['verlauf'] == dict(fehler='', punkte=[dict(tag='2026-12-11', wert=ke.tage[0]['sum_totalCost'])])
+
+
+@pytest.mark.parametrize('zeit,fehler', [
+    ('2026-12-12', False),
+    ('2026-12-12T00:00:00Z', False),
+    ('2026-12-13T00:30:00+02:00', False),
+    ('2026-12-12T00:00:00', True),
+])
+def test_w12_kosten_verlauf_datumsbucket_und_zeitzonen(ke, zeit, fehler):
+    # Lauf 26: "nimmt reine Datumswerte ... und Zeitstempel mit Zone ... an".
+    # Naechster: test_kosten_verlauf_rohwerte_ohne_erfundene_nulltage;
+    # dort nur Z-Zeitstempel, kein echtes Langfuse-Datumsbucket (Probe W9).
+    # Faengt Datums-/UTC-Zuordnung und naive Zeitstempel, nicht Live-API-Drift.
+    ke.tage = [dict(time_dimension=zeit, sum_totalCost=1.234567,
+                    sum_totalTokens=3, count_count=2)]
+    d = cq.langfuse(jetzt=ke.lf.jetzt)
+    ce.schema_pruefen('langfuse', d)
+    r = d['kacheln']['ke_woche']['verlauf']
+    assert bool(r['fehler']) == fehler
+    assert r['punkte'] == ([] if fehler else [dict(tag='2026-12-12', wert=ke.tage[0]['sum_totalCost'])])
+    assert d['zahlen']['kosten_je_tag_14d']['daten'] == ke.tage
+
+
+@pytest.mark.parametrize('zeit,fehler', [
+    ('2026-12-12', False),
+    ('2026-12-12T00:00:00Z', False),
+    ('2026-12-13T00:30:00+02:00', False),
+    ('2026-12-12T00:00:00', True),
+])
+def test_w12_fund_verlauf_datumsbucket_und_zeitzonen(lf_g, monkeypatch, zeit, fehler):
+    # Lauf 26: "ein Zeitstempel ohne Zone und ohne reines Datumsformat bleibt ein Fehler".
+    # Naechster: test_pruefer_reihe_nur_fund_bestaetigt; nur Z-Zeitstempel.
+    # Faengt Datum/UTC/Fehler im echten Sammlerweg, nicht Live-API-Drift.
+    row = dict(time_dimension=zeit, avg_value=0.75, count_count=4)
+    def get(*args):
+        q = json.loads(args[2]['query'])
+        if q.get('timeDimension') == {'granularity': 'day'} and q['view'] == 'scores-numeric':
+            assert q['filters'][0]['value'] == 'fund_bestaetigt'
+            return {'data': [dict(row)]}
+        return lf_g.anfrage(*args)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', get)
+    d = cq.langfuse(jetzt=lf_g.jetzt)
+    ce.schema_pruefen('langfuse', d)
+    r = d['kacheln']['lf3']['verlauf']
+    assert bool(r['fehler']) == fehler
+    assert r['punkte'] == ([] if fehler else [dict(tag='2026-12-12', wert=100 * row['avg_value'])])
+    assert d['zahlen']['fund_bestaetigt_je_tag_14d']['daten'] == [row]
+
+
+@pytest.mark.parametrize('wert,n,fehler', [(None, 0, False), (0.0, 2, False),
+    (float('nan'), 2, True), (1.1, 2, True)])
+def test_fund_verlauf_null_und_ungueltiger_wert(lf_g, monkeypatch, wert, n, fehler):
+    # E1: "kein Verlauf, nie 0" bei Fehler; nur eine gemessene Null ist Null.
+    # Naechster test_pruefer_reihe_nur_fund_bestaetigt hat nur positive Werte.
+    # Absicherung: echte API-Grenze bis zur Kachel, kein Test der Hilfsfunktion allein.
+    def get(*args):
+        q = json.loads(args[2]['query'])
+        if q.get('timeDimension') == {'granularity': 'day'} and q['view'] == 'scores-numeric':
+            return {'data': [dict(time_dimension='2026-12-12T00:00:00Z', avg_value=wert, count_count=n)]}
+        return lf_g.anfrage(*args)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', get)
+    r = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']['lf3']['verlauf']
+    assert bool(r['fehler']) == fehler
+    assert r['punkte'] == ([dict(tag='2026-12-12', wert=0.0)] if n and not fehler else [])
+
+
+@pytest.mark.parametrize('zustand', ['leer', 'fehler', 'ungueltig', 'alt'])
+def test_verlaufsreihen_langfuse_je_quelle(lf_g, monkeypatch, zustand):
+    # Plan E1: "Quellausfall (je Quelle, vorhandenes Muster der Seite)".
+    # Naechster test_block_fehler_sichtbar prueft nicht alle drei Reihen.
+    def get(*args):
+        q = json.loads(args[2]['query'])
+        if q.get('timeDimension') == {'granularity': 'day'}:
+            if zustand == 'fehler':
+                raise lf_g.sb.SpurenBackendFehler('Attrappe')
+            if zustand == 'ungueltig':
+                return {'data': [{'time_dimension': 'kaputt'}]}
+            return {'data': []}
+        if zustand == 'alt' and q.get('timeDimension') == {'granularity': 'minute'}:
+            return {'data': [dict(time_dimension='2026-12-13T10:00:00Z', count_count=1)]}
+        return lf_g.anfrage(*args)
+    import langfuse_bewertung as lb
+    if zustand in ('fehler', 'ungueltig'):
+        def scores(name):
+            raise ValueError('Scorequelle ausgefallen')
+        monkeypatch.setattr(lb, 'go_scores_lesen', scores)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', get)
+    d = cq.langfuse(jetzt=lf_g.jetzt)
+    ce.schema_pruefen('langfuse', d)
+    for ident in ('ke_woche', 'ke_merge', 'lf3'):
+        r = d['kacheln'][ident]['verlauf']
+        assert r['punkte'] == []
+        assert bool(r['fehler']) == (zustand in ('fehler', 'ungueltig'))
+    assert d['veraltet'] == (zustand == 'alt')
+
+
+@pytest.mark.parametrize('zustand', ['gut', 'leer', 'fehler', 'typ', 'mehrere'])
+def test_cpu_tagesmittel_reihe_und_ausfall(prometheus, monkeypatch, zustand):
+    # Plan E1: "CPU-Tagesmittel ... SYSTEM_QUERIES bleibt Instant".
+    # Naechster test_system_und_leistung_fehlende_reihe_kein_nullwert hat keine Matrix.
+    original = cq.http_get
+    def get(url, **kwargs):
+        if '/query_range?' not in url:
+            return original(url, **kwargs)
+        p = parse_qs(urlparse(url).query)
+        assert p['query'] == ['avg_over_time(ks:host_cpu_prozent[1d])']
+        assert p['step'] == ['86400']
+        start, ende = (datetime.fromisoformat(p[k][0]) for k in ('start', 'end'))
+        assert (ende - start).days == 13
+        assert ende.hour == start.hour == 0
+        if zustand == 'fehler':
+            raise URLError('Attrappe')
+        rows = [] if zustand == 'leer' else [dict(metric={}, values=[[ende.timestamp(), '23.5']])]
+        if zustand == 'mehrere':
+            rows *= 2
+        return 200, json.dumps(dict(status='success', data=dict(
+            resultType='vector' if zustand == 'typ' else 'matrix', result=rows))).encode()
+    monkeypatch.setattr(cq, 'http_get', get)
+    d = cq.system(zeit=ZEIT)
+    ce.schema_pruefen('system', d)
+    r = d['cpu_je_tag_14d']
+    assert bool(r['fehler']) == (zustand in ('fehler', 'typ', 'mehrere'))
+    assert r['punkte'] == ([dict(tag='2026-11-28', wert=23.5)] if zustand == 'gut' else [])
+    assert d['cpu_prozent'] == 12.5
+
+
+@pytest.mark.parametrize('quelle,daten,feld,erwartet', [
+    ('wartende', {'eintraege': [{'alter_tage': 3}, {'alter_tage': 3}, {'alter_tage': None}]},
+     'mini_balken', {'w_kpi': {'3 Tage': 2, 'Alter unbekannt': 1}}),
+    ('halte', {'protokolle': [{'halt': 'h4', 'alter_tage': 1}, {'halt': 'h7', 'alter_tage': 2}],
+               'handgriffe': [{'alter_tage': 9}]}, 'anteil',
+     {'hz_halt': {'h4': 1, 'h7': 1, 'Handgriffe': 1}}),
+    ('wiedervorlagen', {'nach_art': {'review_faellig': 2, 'messweg_fehlt': 1}},
+     'anteil', {'wv_art': {'review_faellig': 2, 'messweg_fehlt': 1}}),
+    ('graph', {'laeufe': [{'stand': 'fehler'}, {'stand': 'beendet'}, {'stand': 'beendet'}]},
+     'anteil', {'gl_aus': {'fehler': 1, 'beendet': 2}}),
+    ('tickets', {'marken_zaehlung': {'notwendigkeit:muss': 3, 'notwendigkeit:soll': 1,
+                'dringlichkeit:d1': 2, 'dringlichkeit:d2': 1, 'laeuft': 999}}, 'anteil',
+     {'ti_notw': {'notwendigkeit:muss': 3, 'notwendigkeit:soll': 1},
+      'ti_dring': {'dringlichkeit:d1': 2, 'dringlichkeit:d2': 1}}),
+])
+def test_d2_sammler_anteile_aus_rohquellen(monkeypatch, capsys, quelle, daten, feld, erwartet):
+    """D2(3)/(5): 'anteil ... liefern (heute fehlt es, darum kein Kreis)'.
+
+    Naechster Test test_kreis_anteile_summe_100 faehrt nur Modell-CLI.
+    Neuer Fehler: Rohquelle ohne anteil bleibt am echten CLI-Einstieg ohne
+    Diagramm; oder Einordnungs-Kreise teilen faelschlich den Marken-Nenner.
+    Grenze: faengt Quellzahl/Anteil/CLI-Anbindung, nicht das reale Seitenbild.
+    """
+    monkeypatch.setitem(cq.LESER, quelle, lambda: daten)
+    assert cq.main([quelle]) == 0
+    ausgabe = json.loads(capsys.readouterr().out)
+    for ident, zahlen in erwartet.items():
+        segmente = ausgabe[feld][ident]
+        assert {s['name']: s['anzahl'] for s in segmente} == zahlen
+        assert sum(s['anteil'] for s in segmente) == 100
+        for s in segmente:
+            exakt = 100 * zahlen[s['name']] / sum(zahlen.values())
+            assert abs(s['anteil'] - exakt) < 1
+    if quelle == 'halte':
+        assert sum(s['anzahl'] for s in ausgabe['mini_balken']['h_kpi']) == len(daten['handgriffe'])
+    if quelle == 'wiedervorlagen':
+        assert ausgabe['mini_balken']['wv_kpi'] == ausgabe['anteil']['wv_art']
+
+
+# W9-A: Prozess-/gh-Grenze ersetzt, echte Parser/Filter; keine Netzaufrufe.
+def _w9_zeigen(stellung="aus"):
+    # B2/S1: echte neue CLI-Form statt einer erfundenen Halt-Zeile fuer vertretung.
+    return "\n".join(f"{s}: {stellung if s != 'abschluss' else 'an'} "
+                     + ("(Anzeige, nicht wirksam)" if s == 'vertretung' else "(Ticket)")
+                     for s in ht.SCHLUESSEL)
+
+
+def test_bezeichnung_gleich_schluessel():
+    # Neu gegen Grundstellungs-Test: Drift der Wofuer-Beschriftung wird laut.
+    assert set(getattr(cq, 'HALT_BEZEICHNUNG', {})) == set(ht.SCHLUESSEL)
+
+
+def test_tafel_stellungen_aus_zeigen(monkeypatch):
+    def run(args, **kw):
+        assert args[-2:] == ['zeigen', ht.TAFEL_TICKET]
+        assert kw['stdin'] == subprocess.DEVNULL
+        return subprocess.CompletedProcess(args, 0, _w9_zeigen(), '')
+    monkeypatch.setattr(cq.subprocess, 'run', run)
+    d = cq.LESER['tafel']()
+    ce.schema_pruefen('tafel', d)
+    assert [r['schluessel'] for r in d['stellungen']] == list(ht.SCHLUESSEL)
+    assert all(r['herkunft'] == 'Tafel' for r in d['stellungen'])
+    assert d['fest_an'] == list(ht.FESTE_SCHLUESSEL)
+
+
+@pytest.mark.parametrize('art', ['Tafel', 'Ticket'])
+def test_tafel_lesefehler_quelle_laut(monkeypatch, capsys, art):
+    monkeypatch.setattr(cq.subprocess, 'run', lambda args, **kw: subprocess.CompletedProcess(
+        args, 0, _w9_zeigen('an'), f'{art} nicht lesbar, alle an (X)'))
+    assert cq.main(['tafel']) == 1
+    aus = capsys.readouterr()
+    assert json.loads(aus.out) == {'art': art.lower(), 'text': 'X'}
+
+
+def test_tafel_zeigen_form_des_echten_skripts():
+    # Absicherung: CLI-Form aendert sich nicht unbemerkt unter dem Parser.
+    text = (cq.ROOT / 'scripts/halte_tafel.py').read_text(encoding='utf-8')
+    assert 'print("%s: %s (%s)" % (s, erg[s][0], erg[s][1]))' in text
+
+
+@pytest.mark.parametrize('anzahl', [0, 3, 5, 12])
+def test_offen_nach_ticketzustand(monkeypatch, anzahl):
+    hand = [f'- #{i} · Handgriff: H{i} · Befehl: `x` · Warum nur Hans: Konto · {i} Tage alt · [Link](https://example.test/{i})'
+            for i in range(anzahl + 2)]
+    text = f'Offen in der Abhak-Ansicht: {len(hand)}\n' + '\n'.join(hand)
+    states = [{'number': i, 'state': 'OPEN'} for i in range(max(0, anzahl - 1))]
+    states += [{'number': i, 'state': 'CLOSED'} for i in range(anzahl, anzahl + 2)]
+    monkeypatch.setattr(cq, 'aufruf', lambda args: json.dumps(states) if args[0] == 'gh' else text)
+    d = cq.halte()
+    assert d['geschlossen_tickets'] == {'handgriffe': 2, 'protokolle': 0}
+    assert d['offen_tickets']['handgriffe'] == max(0, anzahl - 1)
+    assert len(d['kurzliste']) == min(5, anzahl)
+    assert d['weitere'] == max(0, anzahl - 5)
+    assert all(r['ticket_offen'] is not False for r in d['kurzliste'])
+    if anzahl:
+        assert any(r['ticket_offen'] is None for r in d['kurzliste'])
+        assert [r['nr'] for r in d['kurzliste']] == list(range(anzahl - 1, max(-1, anzahl - 6), -1))
+
+
+def test_offen_protokolle_prioritaet_und_zaehlung(monkeypatch):
+    # Naechster Test test_offen_nach_ticketzustand deckt nur Handgriffe ab.
+    # Fehler: Protokoll-aus vor semi oder 414 geschlossene als offene anzeigen.
+    hand = [f'- #{i} · Handgriff: H{i} · Befehl: `x` · Warum nur Hans: Konto · {i} Tage alt · [Link](https://example.test/{i})'
+            for i in range(113)]
+    prot = [f'- #{200 if i < 414 else 201} · Halt h4 · Stellung {"semi" if i == 629 else "aus"} · {i} Tage alt · Frage: Q{i} · Wahl: W · Rückholweg: R · [Link](https://example.test/{i+200})'
+            for i in range(630)]
+    text = 'Offen in der Abhak-Ansicht: 743\n' + '\n'.join(hand + prot)
+    states = [{'number': i, 'state': 'CLOSED' if i < 69 else 'OPEN'} for i in range(113)]
+    states += [{'number': 200, 'state': 'CLOSED'}, {'number': 201, 'state': 'OPEN'}]
+    monkeypatch.setattr(cq, 'aufruf', lambda a: json.dumps(states) if a[0] == 'gh' else text)
+    d = cq.halte()
+    assert d['geschlossen_tickets'] == dict(handgriffe=69, protokolle=414)
+    assert d['offen_tickets'] == dict(handgriffe=44, protokolle=216)
+    assert len(d['kurzliste']) == 5 and d['weitere'] == 255
+    assert [r['nr'] for r in d['kurzliste']] == [112, 111, 110, 109, 108]
+    for r in d['handgriffe']:
+        r['ticket_offen'] = False
+    cq.halte_auswahl(d)
+    assert [r['kurztext'] for r in d['kurzliste']] == ['Q629', 'Q414', 'Q415', 'Q416', 'Q417']
+
+
+def test_langfuse_quelle_ohne_zugang_kein_zugriff(monkeypatch):
+    """W8 E: bei jedem fehlenden Namen kein Leser-/Netzzugriff."""
+    from datetime import UTC
+
+    import spuren_backend as sb
+    namen = ('LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY')
+    monkeypatch.setattr(sb, '_anfrage', lambda *a, **k: pytest.fail('Netz ohne vollständigen Zugang'))
+    monkeypatch.setattr(sb, '_zugang', lambda: pytest.fail('Echte Werte dürfen hier nicht gelesen werden'))
+    for fehlt in namen:
+        for name in namen:
+            monkeypatch.setenv(name, 'DUMMY-NICHT-ECHT')
+        monkeypatch.delenv(fehlt)
+        d = cq.langfuse(jetzt=datetime(2026, 12, 10, 12, tzinfo=UTC))
+        ce.schema_pruefen('langfuse', d)
+        assert not d['angeschlossen'] and d['datenstand'] is None and d['alter_s'] is None
+        assert 'Zugangsdaten fehlen (Handgriff bei Hans)' in d['hinweis']
+
+
+def test_langfuse_quelle_mit_attrappe_liest_metrics(monkeypatch):
+    """W8 E: bestehender HTTP-Leser, exakter GET-Endpunkt, Daten- statt Abrufalter."""
+    from datetime import UTC
+    from io import BytesIO
+
+    import spuren_backend as sb
+    for name in ('LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY'):
+        monkeypatch.setenv(name, 'DUMMY-NICHT-ECHT')
+    monkeypatch.setenv('LANGFUSE_BASE_URL', 'http://langfuse.invalid')
+    aufrufe = []
+    def netz(req, **kwargs):
+        assert req.get_method() == 'GET' and req.data is None
+        assert urlparse(req.full_url).path == '/api/public/v2/metrics'
+        query = json.loads(parse_qs(urlparse(req.full_url).query)['query'][0])
+        # V7-Begruendung W9-G: 11 neue GETs sind nicht die W8-Frischeprobe.
+        # Deren Inhalt prueft test_langfuse_zahlen_aus_antwort; saemtliche
+        # bestehenden Frische-Assertions und GET-Sicherungen bleiben stehen.
+        if query.get('timeDimension') != {'granularity': 'minute'}:
+            return BytesIO(b'{"data": []}')
+        # Öffentlicher API-Vertrag, Abruf 2026-12-11: W8-Beleg Etappe E.
+        assert query['view'] == 'observations'
+        assert query['dimensions'] == []
+        assert query['metrics'] == [{'measure': 'count', 'aggregation': 'count'}]
+        assert query['config'] == {'row_limit': 1}
+        assert (datetime.fromisoformat(query['toTimestamp']) -
+                datetime.fromisoformat(query['fromTimestamp'])).total_seconds() == 86400
+        assert query['timeDimension'] == {'granularity': 'minute'}
+        assert query['orderBy'] == [{'field': 'time_dimension', 'direction': 'desc'}]
+        aufrufe.append(query)
+        return BytesIO(json.dumps({'data': [{'time_dimension': '2026-12-10T11:45:00Z', 'count_count': 7}]}).encode())
+    monkeypatch.setattr(sb.urllib.request, 'urlopen', netz)
+    for minute, alter, gelb in [(59, 840, False), (0, 900, True)]:
+        jetzt = datetime(2026, 12, 10, 11 if minute else 12, minute, tzinfo=UTC)
+        d = cq.langfuse(jetzt=jetzt)
+        ce.schema_pruefen('langfuse', d)
+        assert d['angeschlossen'] and d['alter_s'] == alter and d['veraltet'] is gelb
+        assert d['datenstand'] == '2026-12-10T11:45:00+00:00'
+    assert len(aufrufe) == 2
+
+
+@pytest.fixture(autouse=True)
+def w10_quellgrenzen(tmp_path, monkeypatch):
+    # W10 H2: echtes Fixture-Buch statt gemeinsamer Buchlast; kein Score-Netz.
+    import pruef_runden as pr
+    import langfuse_bewertung as lb
+    buch = tmp_path / 'w10-buch'
+    buch.mkdir()
+    monkeypatch.setattr(pr, 'git_orte', lambda: (tmp_path, buch))
+    monkeypatch.setattr(lb, 'go_scores_lesen', lambda name: [])
+
+
+@pytest.fixture
+def ke(lf_g, monkeypatch):
+    from datetime import timedelta
+    from copy import deepcopy
+    import langfuse_bewertung as lb
+    rows = [dict(time_dimension=(lf_g.jetzt - timedelta(days=i)).isoformat(),
+                 sum_totalCost=float(16-i), sum_totalTokens=100+i, count_count=1)
+            for i in range(14, -1, -1)]
+    state = SimpleNamespace(tage=rows, modelle=[], scores=[], urteile=[], gesamt=None)
+    def anfrage(*args):
+        q = json.loads(args[2]['query'])
+        lf_g.queries.append(q)
+        if q.get('timeDimension') == {'granularity': 'day'} and q['view'] == 'scores-numeric':
+            return {'data': []}  # W12 E1: keine Score-Tagespunkte in dieser Kosten-Attrappe
+        if q.get('timeDimension') == {'granularity': 'day'}:
+            return {'data': deepcopy(state.tage)}
+        if q['view'] == 'observations' and not q['dimensions'] and 'timeDimension' not in q:
+            total = sum(r['sum_totalCost'] for r in state.tage
+                        if lf_g.jetzt.date() > datetime.fromisoformat(r['time_dimension']).date()
+                        >= (lf_g.jetzt - timedelta(days=7)).date())
+            return {'data': [{'sum_totalCost': total if state.gesamt is None else state.gesamt}]}
+        if q['dimensions'] == [{'field': 'providedModelName'}]:
+            return {'data': deepcopy(state.modelle)}
+        if q['view'] == 'scores-categorical':
+            return {'data': deepcopy(state.urteile)}
+        return lf_g.anfrage(*args)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', anfrage)
+    monkeypatch.setattr(lb, 'go_scores_lesen', lambda name: deepcopy(state.scores))
+    state.kacheln = lambda: cq.langfuse(jetzt=lf_g.jetzt)['kacheln']
+    state.lf = lf_g
+    return state
+
+
+def _ke_text(k):
+    return ' '.join([k['text'], *(str(z['name']) + ': ' + str(z['wert']) for z in k['zeilen'])])
+
+
+# Rückverfolgung aller folgenden Tests: W10 Etappe H2, Tests (Plan Z. 212).
+# Nächste Bestandstests: test_zeitfenster_15_zeilen (Tage, kein Wochentrend),
+# test_nogo_quote_rechnung (Nenner, keine fehlenden Urteile), test_abfrage_budget
+# (GET-Frist, keine Listen-Vollständigkeit). Neue Fehler jeweils im Testnamen.
+# Rückverfolgung: Foto-Sichtung W10 Runde 5, Punkt 1: „deutsch formatiert
+# wie die Kachel“, auch der offene Tag. Nächster Test: der folgende Wochen-
+# Test prüft die Wochensumme, nicht die Anzeige einzelner Tageskosten.
+def test_ke_woche_fenster_deutsche_kosten_ohne_lf0_aenderung(ke):
+    ke.tage[0]['sum_totalCost'] = 1788.275423902149
+    ke.tage[-1]['sum_totalCost'] = 1234.567
+    k = ke.kacheln()
+    tage = k['ke_woche']['fenster_tage']
+    assert tage[0]['name'] == '29.11.'
+    assert tage[0]['wert'] == '1.788 $'
+    assert tage[-1]['name'] == '13.12. · heute (angebrochen)'
+    assert tage[-1]['wert'] == '1.235 $'
+    assert k['lf0']['zeilen'][0]['wert'] == ke.tage[0]['sum_totalCost']
+    assert k['lf0']['zeilen'][0]['name'] == '2026-11-29'
+
+
+# Rückverfolgung: Foto-Sichtung W10 Runde 5, Punkt 4: Hauptzahl einmal,
+# Runden kurz; der bestehende Runden-Test prüft nur das Vorhandensein im Text.
+def test_ke_hauptzahlen_ohne_doppelte_erste_zeile(ke, monkeypatch):
+    import pruef_runden as pr
+    monkeypatch.setattr(pr, 'runden_je_plan', lambda: dict(mittel=2.5, median=2.5,
+        freigegeben=2, offen=1, beginn='2026-11-19', runden=[3, 2]))
+    ke.urteile = [dict(stringValue='GO', count_count=3), dict(stringValue='NO-GO', count_count=2)]
+    ke.scores = [_ke_score(1, 1, True, '2026-12-12T12:00:00Z'),
+                 _ke_score(2, 2, False, '2026-12-12T12:00:00Z')]
+    k = ke.kacheln()
+    assert k['ke_nein']['text'] == '40 %'
+    assert k['ke_nein']['zeilen'][0]['name'] == 'Urteile'
+    assert k['ke_merge']['text'] == '50 %'
+    assert k['ke_merge']['zeilen'][0]['name'] == 'Tickets'
+    assert k['ke_runden']['text'] == '2,5'
+    assert k['ke_runden']['zeilen'][0] == dict(name='Runden', wert='Runden bis zur Freigabe laut Buch (Plan-Prüfung)')
+
+
+def test_ke_woche_vorwoche_und_trend(ke):
+    k = ke.kacheln()['ke_woche']
+    woche = sum(r['sum_totalCost'] for r in ke.tage[7:14])
+    vor = sum(r['sum_totalCost'] for r in ke.tage[:7])
+    assert k['sieben_tage'] == woche and k['vorwoche'] == vor
+    assert k['trend'] == pytest.approx((woche / vor - 1) * 100)
+    assert cq._zahl_de(woche) in k['zeilen'][0]['wert']
+
+
+def test_ke_woche_fenster_tage_15_tage_wie_lf0(ke):
+    k = ke.kacheln()
+    # Runde 5: Fenster deutsch, lf0 bleibt roh; dieselben Kosten/Anteile.
+    for tag, roh in zip(k['ke_woche']['fenster_tage'], k['lf0']['zeilen'], strict=True):
+        assert tag['kosten'] == roh['wert']
+        assert tag['wert'] == cq._zahl_de(roh['wert']) + ' $'
+        assert tag['anteil'] == roh['anteil']
+        assert tag['fenster_anteil'] == roh['fenster_anteil']
+    assert len(k['ke_woche']['fenster_tage']) == 15
+    assert 'heute (angebrochen)' in k['ke_woche']['fenster_tage'][-1]['name']
+    assert len(k['ke_woche']['zeilen']) == 3
+
+
+def test_ke_woche_ohne_vollstaendige_vorwoche_keine_trendzahl(ke):
+    ke.tage = ke.tage[5:]
+    k = ke.kacheln()['ke_woche']
+    assert 'Vorwoche unvollständig' in _ke_text(k) and 'trend' not in k
+
+
+def test_ke_woche_mit_luecke_markiert(ke):
+    del ke.tage[8]
+    k = ke.kacheln()['ke_woche']
+    assert 'Woche mit Lücke: 1 von 7 Tagen ohne Beobachtung' in _ke_text(k)
+    assert 'trend' not in k
+    ke.gesamt = 9999
+    assert 'Tages- und Wochensumme verschieden' in ke.kacheln()['ke_woche']['fehler']
+
+
+# Rückverfolgung: Audit Runde 3, „heute ohne Bucket → ... noch keine Beobachtung“.
+# Nächster Test test_ke_woche_mit_luecke_markiert prüft nur volle Tage;
+# nur dieser unterscheidet den fehlenden offenen Tag von gemessenen Nullkosten.
+@pytest.mark.parametrize('bucket_vorhanden', [False, True])
+def test_ke_woche_heute_ohne_bucket_keine_gemessene_null(ke, bucket_vorhanden):
+    if bucket_vorhanden:
+        ke.tage[-1]['sum_totalCost'] = 0.0
+    else:
+        ke.tage.pop()
+    k = ke.kacheln()['ke_woche']
+    assert not k['fehler']
+    if bucket_vorhanden:
+        assert k['zeilen'][2] == {'name': 'heute bisher', 'wert': '0,00 $ (Tag noch offen)'}
+    else:
+        assert k['zeilen'][2] == {'name': 'heute', 'wert': 'noch keine Beobachtung'}
+
+
+def _ke_modell(name, token, kosten=0):
+    return dict(providedModelName=name, sum_totalTokens=token, sum_totalCost=float(kosten))
+
+
+def test_ke_modelle_fenster_modelle_alle_ungepreisten_namen(ke):
+    ke.modelle = [_ke_modell(f'p/m{i}', (i+1)*1000000) for i in range(7)]
+    k = ke.kacheln()['ke_modelle']
+    assert [r['name'] for r in k['fenster_modelle']] == [f'm{i}' for i in reversed(range(7))]
+    assert '+6 weitere' in _ke_text(k) and 'm6' in _ke_text(k)
+    assert len(k['zeilen']) <= 5
+
+
+def test_ke_modelle_cent_segmente_keine_riesen_zahl(ke):
+    ke.modelle = [_ke_modell('a', 100, 19.23), _ke_modell('b', 200, 3.17)]
+    # Audit Runde 3: der echte Kachelpfad muss die Cent-Segmente liefern,
+    # nicht nur die isolierte Hilfsfunktion; keine exakten internen Gewichte.
+    segmente = ke.kacheln()['ke_modelle']['segmente']
+    assert {s['name'] for s in segmente} == {'a', 'b'}
+    assert sum(s['anteil'] for s in segmente) == 100
+    assert max(s['anzahl'] for s in segmente) <= 10**9
+
+
+# Rückverfolgung: Audit Runde 3, „Alle Tageskosten ... unter 0,005 $“.
+# Nächster Test: test_ke_woche_fenster_tage_15_tage_wie_lf0 benutzt ganze
+# Dollar; nur dieser fängt den Verlust der Liste durch Cent-Rundung.
+@pytest.mark.parametrize('kosten', [0.0, 0.001, 0.0049])
+def test_ke_woche_subcent_tagesliste_bleibt_vollstaendig(ke, kosten):
+    for r in ke.tage:
+        r['sum_totalCost'] = kosten
+    k = ke.kacheln()
+    tage = k['ke_woche']['fenster_tage']
+    assert len(tage) == 15
+    # Runde 5: formatierter Fensterwert, unveränderte Rohkosten/lf0.
+    assert [r['kosten'] for r in tage] == [r['wert'] for r in k['lf0']['zeilen']] == [kosten] * 15
+    assert [r['wert'] for r in tage] == [cq._zahl_de(kosten) + ' $'] * 15
+    assert 'heute (angebrochen)' in tage[-1]['name']
+    assert all(r['fenster_anteil'] == (100 if kosten else 0) for r in tage)
+    assert all(r['anteil'] == 0 for r in tage)
+
+
+# Rückverfolgung: Audit Runde 3, „ke_modelle bekommt ... keine Kreissegmente“.
+# Nächster Test: test_ke_modelle_cent_segmente_keine_riesen_zahl hat zwei
+# Namen; hier werden Anbieterpfade addiert und ungepreiste Namen ausgeschlossen.
+def test_ke_modelle_kreis_aggregiert_pfade(ke):
+    ke.modelle = [_ke_modell('p/a', 10, 3), _ke_modell('q/a', 20, 2),
+                  _ke_modell('p/b', 30, 5), _ke_modell('p/c', 40)]
+    k = ke.kacheln()['ke_modelle']
+    assert [(s['name'], s['wert'], s['anteil']) for s in k['segmente']] == [
+        ('a', 5.0, 50), ('b', 5.0, 50)]
+    assert len(k['zeilen']) <= 5
+
+
+def test_ke_modelle_markiert_verbrauch_ohne_preis(ke):
+    ke.modelle = [_ke_modell(f'm{i}', 1, 100-i) for i in range(10)]
+    ke.modelle += [_ke_modell('p/ungepreist', 2000000), _ke_modell('q/ungepreist', 3000000)]
+    k = ke.kacheln()['ke_modelle']
+    assert 'Verbrauch ohne Preis' in _ke_text(k) and '5,0 Mio Token' in _ke_text(k)
+    q = next(q for q in ke.lf.queries if q['dimensions'] == [{'field': 'providedModelName'}])
+    assert q['config']['row_limit'] == 1000
+
+
+def test_ke_modelle_z5_summe_je_anzeigename(ke):
+    ke.modelle = [_ke_modell('p/a', 2000000), _ke_modell('q/a', 2000000),
+                  _ke_modell('r/a', 2000000), _ke_modell('b', 5000000), _ke_modell('c', 1)]
+    k = ke.kacheln()['ke_modelle']
+    assert k['fenster_modelle'][0] == {'name': 'a', 'wert': '6,0 Mio Token'}
+    assert '+2 weitere' in _ke_text(k) and '+4' not in _ke_text(k)
+
+
+def test_ke_modelle_gleicher_name_ein_pfad_ohne_preis(ke):
+    ke.modelle = [_ke_modell('p/a', 7000000, 10), _ke_modell('q/a', 2000000)]
+    k = ke.kacheln()['ke_modelle']
+    assert k['fenster_modelle'] == [{'name': 'a', 'wert': '2,0 Mio Token'}]
+    assert 'Verbrauch ohne Preis' in _ke_text(k) and 'weitere' not in _ke_text(k)
+
+
+def test_ke_modelle_abschneiden_bei_1000_zeilen_ohne_z4(ke):
+    ke.modelle = [_ke_modell(f'p{i}/a', 1, 1) for i in range(1000)]
+    text = _ke_text(ke.kacheln()['ke_modelle'])
+    assert 'Liste bei 1.000 abgeschnitten' in text and 'weitere Modelle' not in text
+
+
+@pytest.mark.parametrize('go,nein,fehler,unlesbar', [(13, 7, 3, 2), (4, 19, 8, 1)])
+def test_ke_nein_zeigt_laeufe_ohne_urteil(ke, go, nein, fehler, unlesbar):
+    # Audit Runde 3: selbst gewählte Attrappen, keine übernommenen Live-Zahlen.
+    ke.urteile = [dict(stringValue=n, count_count=v) for n, v in
+                  [('GO', go), ('NO-GO', nein), ('LAUF-FEHLER', fehler), ('UNPARSBAR', unlesbar)]]
+    k = ke.kacheln()['ke_nein']
+    ohne = fehler + unlesbar
+    prozent_ohne = round(100 * ohne / (go + nein + ohne))
+    assert k['nenner'] == go + nein
+    assert k['prozent'] == pytest.approx(100 * nein / (go + nein))
+    assert f'Prüfläufe ohne Urteil: {ohne} ({prozent_ohne} %)' in _ke_text(k)
+
+
+def _ke_score(ticket, run, wert, timestamp):
+    return dict(id=f'ticket-{ticket}-merge-{run}-1', value=wert, timestamp=timestamp)
+
+
+# Rückverfolgung: Audit Runde 3, „echten ... Werte ... sind JSON-Booleans“.
+# Nächster Test test_ke_merge_erstlauf_je_ticket hat nur int 0/1;
+# dieser fährt den Sammler samt Score-Leser mit der echten JSON-Wertform.
+def test_ke_merge_json_booleans_werden_gezaehlt(ke):
+    ke.scores = json.loads('''[
+        {"id":"ticket-71-merge-100-1","value":false,"timestamp":"2026-12-10T00:00:00Z"},
+        {"id":"ticket-71-merge-101-1","value":true,"timestamp":"2026-12-11T00:00:00Z"},
+        {"id":"ticket-72-merge-200-1","value":true,"timestamp":"2026-12-11T00:00:00Z"}
+    ]''')
+    k = ke.kacheln()['ke_merge']
+    assert not k['fehler']
+    assert k['tickets'] == 2 and k['prozent'] == 50
+    assert k['laeufe'] == 3 and '67 % (3 Läufe)' in _ke_text(k)
+
+
+def test_ke_merge_erstlauf_je_ticket(ke):
+    ke.scores = [_ke_score(1, 10, 0, '2026-12-10T00:00:00Z'),
+                 _ke_score(1, 11, 1, '2026-12-11T00:00:00Z'),
+                 _ke_score(2, 20, 1, '2026-12-11T00:00:00Z')]
+    k = ke.kacheln()['ke_merge']
+    assert k['tickets'] == 2 and k['prozent'] == 50
+    assert '67 % (3 Läufe)' in _ke_text(k)
+    ke.scores = []
+    k = ke.kacheln()['ke_merge']
+    assert 'keine Beobachtung' in _ke_text(k) and 'prozent' not in k
+
+
+def test_ke_merge_fenster_30_volle_tage_haupt_und_neben(ke):
+    ke.scores = [_ke_score(1, 10, 0, '2026-11-12T23:59:59Z'),
+                 _ke_score(1, 11, 1, '2026-11-13T00:00:00Z'),
+                 _ke_score(2, 20, 0, '2026-11-14T00:00:00Z'),
+                 _ke_score(2, 21, 1, '2026-11-13T00:00:00Z'),
+                 _ke_score(3, 30, 1, '2026-12-13T00:00:00Z')]
+    k = ke.kacheln()['ke_merge']
+    assert k['tickets'] == 1 and k['prozent'] == 0 and k['laeufe'] == 3
+    assert '67 % (3 Läufe)' in _ke_text(k)
+
+
+def test_ke_runden_bis_freigabe_aus_buch(ke, monkeypatch):
+    import pruef_runden as pr
+    monkeypatch.setattr(pr, 'runden_je_plan', lambda: dict(mittel=2.5, median=2.5,
+        freigegeben=2, offen=1, beginn='2026-11-19', runden=[3, 2]))
+    k = ke.kacheln()['ke_runden']
+    # Runde 5: Zahl und Erklärung getrennt, kein langer/doppelter Haupttext.
+    assert k['text'] == '2,5'
+    assert 'Runden bis zur Freigabe laut Buch (Plan-Prüfung)' in _ke_text(k)
+    assert 'Audit-Runden: heute nicht lieferbar' in _ke_text(k)
+
+
+def test_ke_zeilenbudget_je_kachel(ke):
+    ke.modelle = [_ke_modell(f'm{i}', 1, 10) for i in range(4)]
+    ke.modelle += [_ke_modell(f'p{i}/ungepreist', 1) for i in range(996)]
+    k = ke.kacheln()
+    assert len(k['ke_modelle']['zeilen']) == 5
+    # Runde 5 entfernt die doppelte Merge-Hauptzahl-Zeile, nicht die Inhalte.
+    assert len(k['ke_merge']['zeilen']) == 4
+    assert len(k['ke_runden']['zeilen']) == 5
+    assert all(len(k[i]['zeilen']) <= 5 for i in k if i.startswith('ke_'))
+
+
+def test_zahl_de_tausenderpunkt_und_komma():
+    assert cq._zahl_de(55493613769, token=True) == '55,5 Mrd'
+    assert cq._zahl_de(9328.68) == '9.329'
+    assert cq._zahl_de(12.5) == '12,50'
+
+
+# W9-G notwendigkeit: muss. Plan G Testliste; naechster Bestand fuer alle
+# Zahlen-Tests: test_langfuse_quelle_mit_attrappe_liest_metrics (nur Frische).
+# Gefangene neue Fehler: fehlende Zahlen, falsche Nenner/Fenster, stumme
+# Teilfehler, Kosten- statt Anzahl-Ranking und unbeschraenkte Netzwartezeit.
+# Attrappen fangen Rechnung/Form/Fristen, nicht API-Drift oder echte Preise.
+@pytest.fixture
+def lf_g(monkeypatch):
+    import spuren_backend as sb
+    from datetime import UTC
+    from copy import deepcopy
+    # V7 (Nachtrag Luecke 6 U1 #5029): Eingabe-Daten aus tests/fixtures statt docs/belege (Papier, fehlt im Export).
+    probe = json.loads((Path(__file__).parent / 'fixtures/cockpit_w9/langfuse_probe.json').read_text(encoding='utf-8'))['abfragen']
+    jetzt = datetime(2026, 12, 13, 13, 32, tzinfo=UTC)
+    queries = []
+    for name in ('LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY'):
+        monkeypatch.setenv(name, 'DUMMY-NICHT-ECHT')
+    def anfrage(methode, pfad, params):
+        assert methode == 'GET' and pfad == '/api/public/v2/metrics'
+        q = json.loads(params['query'])
+        queries.append(q)
+        if q.get('timeDimension') == {'granularity': 'minute'}:
+            return {'data': [{'time_dimension': '2026-12-13T13:31:00Z', 'count_count': 7}]}
+        if q.get('timeDimension') == {'granularity': 'day'} and q['view'] == 'scores-numeric':
+            return {'data': []}  # W12: Probe enthaelt nur die bisherigen 30d-Scores
+        if q.get('timeDimension') == {'granularity': 'day'}:
+            key = 'kosten_je_tag_14d'
+        elif q['view'] == 'scores-categorical':
+            key = 'pruef_urteil_30d'
+        elif q['view'] == 'scores-numeric':
+            key = q['filters'][0]['value'] + '_30d'
+        elif q['dimensions'] == [{'field': 'tags'}]:
+            key = 'kosten_je_tagkombination_7d'
+        elif not q['dimensions']:
+            return {'data': [{'sum_totalCost': 10000}]}
+        elif q['orderBy'][0]['field'] == 'count_count':
+            key = 'lf5_beobachtungen_je_modell'
+        else:
+            key = 'kosten_je_modell_7d'
+        return {'data': deepcopy(probe[key]['daten'])}
+    monkeypatch.setattr(sb, '_anfrage', anfrage)
+    return SimpleNamespace(jetzt=jetzt, queries=queries, anfrage=anfrage, sb=sb, probe=probe)
+
+
+def test_langfuse_zahlen_aus_antwort(lf_g):
+    d = cq.langfuse(jetzt=lf_g.jetzt)
+    ce.schema_pruefen('langfuse', d)
+    for key in ('kosten_je_tag_14d', 'kosten_je_modell_7d', 'pruef_urteil_30d', 'fund_bestaetigt_30d'):
+        assert d['zahlen'][key]['daten'] == lf_g.probe[key]['daten']
+
+
+def test_nogo_quote_rechnung(lf_g):
+    # W10: Kennung verschoben; Nenner unverändert, Ausfälle nun eigene Zeile.
+    k = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']['ke_nein']
+    assert k['nenner'] == 9814 and k['prozent'] == pytest.approx(47.48318728)
+    werte = {r['stringValue']: r['count_count'] for r in lf_g.probe['pruef_urteil_30d']['daten']}
+    # Auch die Fixture-Kategorie ohne GO/NO-GO ist ein Lauf ohne Urteil.
+    ohne = sum(v for n, v in werte.items() if n not in ('GO', 'NO-GO'))
+    # Runde 5: doppelte Hauptzahl entfällt; Quellbezug statt alter Zeilenposition.
+    zeile = next(z for z in k['zeilen'] if z['name'] == 'Prüfläufe ohne Urteil')
+    assert cq._zahl_de(ohne, stellen=0) in zeile['wert']
+
+
+def test_block_fehler_sichtbar(lf_g, monkeypatch):
+    def fehler(*args):
+        q = json.loads(args[2]['query'])
+        if q.get('timeDimension') == {'granularity': 'day'}:
+            raise lf_g.sb.SpurenBackendFehler('Attrappe HTTP 503')
+        return lf_g.anfrage(*args)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', fehler)
+    d = cq.langfuse(jetzt=lf_g.jetzt)
+    assert d['zahlen']['kosten_je_tag_14d']['fehler']
+    assert d['kacheln']['ke_woche']['fehler']
+    assert d['zahlen']['pruef_urteil_30d']['daten']
+    assert 'sieben_tage' not in d['kacheln']['ke_woche']
+
+
+# Rückverfolgung: Plan G Fehlerfall sichtbar (3): „Alle Abfragen scheitern
+# oder die Frische-Abfrage scheitert: der heutige Ausfall-Pfad der Quelle“.
+# Nächster Test test_block_fehler_sichtbar prüft nur einen Teilfehler;
+# nur dieser Test fängt einen fälschlich erfolgreichen Gesamt-Zahlen-Ausfall.
+def test_langfuse_alle_zahlen_fehlgeschlagen(lf_g, monkeypatch, capsys):
+    def fehler(*args):
+        q = json.loads(args[2]['query'])
+        if q.get('timeDimension') == {'granularity': 'minute'}:
+            return lf_g.anfrage(*args)
+        raise lf_g.sb.SpurenBackendFehler('Attrappe HTTP 503')
+    monkeypatch.setattr(lf_g.sb, '_anfrage', fehler)
+    # Echter CLI-Einstieg: Exit 1 wird vom Sammler als ausgefallen gewertet.
+    monkeypatch.setitem(cq.LESER, 'langfuse', lambda: cq.langfuse(jetzt=lf_g.jetzt))
+    assert cq.main(['langfuse']) == 1
+    ausgabe = capsys.readouterr()
+    assert ausgabe.out == ''
+    assert 'alle Zahlenabfragen fehlgeschlagen' in ausgabe.err
+    assert len(lf_g.queries) == 1  # nur die erfolgreiche Frische-Attrappe
+
+
+# Rückverfolgung: Plan G Darstellung: „Tagesreihe 15 Zeilen = 14 volle
+# UTC-Tage + heute angebrochen“; Audit Runde 4: Nulltage mit Grund sichtbar.
+# Nächster Test test_zeitfenster_15_zeilen hat positive Werte, fängt den
+# ausschließlich bei Nullsummen leeren Diagrammpfad nicht.
+@pytest.mark.parametrize('leere_antwort', [False, True])
+def test_langfuse_nulltage_bleiben_sichtbar(lf_g, monkeypatch, leere_antwort):
+    def nulltage(*args):
+        antwort = lf_g.anfrage(*args)
+        if json.loads(args[2]['query']).get('timeDimension') == {'granularity': 'day'}:
+            if leere_antwort:
+                antwort['data'] = []
+            else:
+                for row in antwort['data']:
+                    row.update(sum_totalTokens=0, sum_totalCost=0, count_count=0)
+        return antwort
+    monkeypatch.setattr(lf_g.sb, '_anfrage', nulltage)
+    kacheln = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']
+    # W10: Tokenkachel entfällt, die Tagesreihe lebt im Wochenfenster weiter.
+    # Runde 5: Fenster zeigt formatierte Dollar; Rechenprobe auf Rohkosten.
+    for ident, feld in [('ke_woche', 'kosten'), ('lf0', 'wert')]:
+        zeilen = kacheln[ident]['fenster_tage'] if ident == 'ke_woche' else kacheln[ident]['zeilen']
+        assert len(zeilen) == 15
+        assert all(z[feld] == 0 and z['anteil'] == 0 for z in zeilen)
+        assert all('keine Beobachtung' in z['name'] for z in zeilen)
+        assert 'heute (angebrochen)' in zeilen[-1]['name']
+    assert kacheln['ke_woche']['sieben_tage'] == 0
+    assert kacheln['lf0']['heute'] == kacheln['lf0']['sieben_tage'] == 0
+
+
+def test_kosten_je_set_nolese(lf_g):
+    k = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']['lf1']
+    assert k['nicht_lieferbar'] and 'welle:' in k['text'] and '0 USD' in k['text']
+    assert k['zeilen'] == []
+
+
+# Rückverfolgung: Audit terra Runde 2, cockpit_quellen.py:1773:
+# „Sind die beiden Antworten trotz weniger als 1.000 Zeilen widersprüchlich,
+# ist diese Aussage nicht belegt.“
+# Nächster Test: test_kosten_je_set_nolese prüft nur den Grund bei null
+# Welle-Kosten; neu: unabhängige Gesamtkosten nie unbelegt als ungetaggt.
+# Fängt den echten Quellen-/Kachelpfad, nicht API-Konsistenz im Echtbetrieb.
+@pytest.mark.parametrize('tagkosten', [0, 250, 10000, None])
+def test_set_nullkosten_widerspruch_sichtbar(lf_g, monkeypatch, tagkosten):
+    def tags(*args):
+        if json.loads(args[2]['query'])['dimensions'] == [{'field': 'tags'}]:
+            return {'data': [] if tagkosten is None else [
+                {'tags': ['welle:ticket-4052'], 'sum_totalCost': 0},
+                {'tags': [], 'sum_totalCost': tagkosten}]}
+        return lf_g.anfrage(*args)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', tags)
+    k = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']['lf1']
+    assert k['nicht_lieferbar'] and k['zeilen'] == []
+    assert k['getaggt'] == 0 and k['gesamt'] == 10000
+    assert 'prozent' not in k and '%' not in k['text']
+    if tagkosten == 10000:
+        assert '10000.00 USD ohne Welle-Tag' in k['text']
+        assert 'widersprechen' not in k['text']
+    else:
+        assert '10000.00 USD ohne Welle-Tag' not in k['text']
+        assert 'widersprechen' in k['text'] and 'Zuordnung unbelegt' in k['text']
+    assert 'Prüfstand' in k['text'] and 'im Takt neu geprüft' in k['text']
+
+
+def test_set_ranking_nur_mit_anteil(lf_g, monkeypatch):
+    def tags(*args):
+        q = json.loads(args[2]['query'])
+        if q['dimensions'] == [{'field': 'tags'}]:
+            return {'data': [{'tags': ['welle:ticket-4052'], 'sum_totalCost': 2500},
+                             {'tags': [], 'sum_totalCost': 7500}]}
+        return lf_g.anfrage(*args)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', tags)
+    k = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']['lf1']
+    assert k['getaggt'] == 2500 and k['gesamt'] == 10000 and k['prozent'] == 25
+    assert 'unvollständige getaggte Teilmenge' in k['text'] and 'getaggt' in k['text']
+    assert len(k['zeilen']) == 1
+
+
+def test_set_anteil_nenner_und_abschneiden(lf_g, monkeypatch):
+    rows = [{'tags': ['welle:ticket-4052'], 'sum_totalCost': 2500}]
+    def tags(*args):
+        if json.loads(args[2]['query'])['dimensions'] == [{'field': 'tags'}]:
+            return {'data': rows}
+        return lf_g.anfrage(*args)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', tags)
+    k = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']['lf1']
+    assert k['gesamt'] == 10000 and k['prozent'] == 25
+    rows[:] = [{'tags': [f'welle:ticket-{i}'], 'sum_totalCost': 1} for i in range(1000)]
+    k = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']['lf1']
+    assert 'abgeschnitten, Anteil unbelegt' in k['text'] and 'prozent' not in k
+    assert '%' not in k['text']
+
+
+def test_ohne_zugang_unveraendert(monkeypatch):
+    test_langfuse_quelle_ohne_zugang_kein_zugriff(monkeypatch)
+
+
+def test_zeitfenster_15_zeilen(lf_g):
+    k = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']
+    # W10 ersetzt Token durch Kosten; dieselbe 15-Tage-Zeitreihe bleibt geprüft.
+    reihe = k['ke_woche']['fenster_tage']
+    assert len(reihe) == 15
+    assert 'heute (angebrochen)' in reihe[-1]['name']
+    rows = lf_g.probe['kosten_je_tag_14d']['daten']
+    # Runde 5: gerundete Anzeige nicht als Rechengrundlage verwenden.
+    assert sum(r['kosten'] for r in reihe) == pytest.approx(sum(r['sum_totalCost'] for r in rows))
+    assert sum(r['anteil'] for r in reihe) == 100
+
+
+def test_heute_ohne_bucket(lf_g, monkeypatch):
+    def ohne(*args):
+        result = lf_g.anfrage(*args)
+        if json.loads(args[2]['query']).get('timeDimension') == {'granularity': 'day'}:
+            result['data'] = result['data'][:-1]
+        return result
+    monkeypatch.setattr(lf_g.sb, '_anfrage', ohne)
+    k = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']['lf0']
+    assert k['heute'] == 0 and 'heute: noch keine Beobachtung' in k['text']
+
+
+def test_from_mitternacht_utc(lf_g):
+    cq.langfuse(jetzt=lf_g.jetzt)
+    q = next(q for q in lf_g.queries if q.get('timeDimension') == {'granularity': 'day'})
+    assert datetime.fromisoformat(q['fromTimestamp']) == datetime(2026, 11, 29, tzinfo=timezone.utc)
+    assert datetime.fromisoformat(q['toTimestamp']) == lf_g.jetzt
+    for q in lf_g.queries:
+        if not q.get('timeDimension'):
+            assert datetime.fromisoformat(q['toTimestamp']) == lf_g.jetzt.replace(hour=0, minute=0)
+
+
+def test_abfrage_budget(lf_g, monkeypatch):
+    cq.langfuse(jetzt=lf_g.jetzt)
+    # W12 E1 verlangt exakt einen neuen Metrics-GET fuer fund_bestaetigt.
+    # V7: fachliche Erweiterung, keine Budget-/Fristlockerung (unten weiter <=9).
+    assert len(lf_g.queries) == 10
+    tick = [0.0]
+    monkeypatch.setattr(cq, '_lf_uhr', lambda: tick[0])
+    def langsam(*args):
+        r = lf_g.anfrage(*args)
+        tick[0] += 10
+        return r
+    monkeypatch.setattr(lf_g.sb, '_anfrage', langsam)
+    lf_g.queries.clear()
+    d = cq.langfuse(jetzt=lf_g.jetzt)
+    assert len(lf_g.queries) <= 9
+    assert d['zahlen']['kosten_je_tag_14d']['daten']
+    assert 'Budget 90 s' in d['zahlen']['merge_scores']['fehler']
+    assert 'Budget 90 s' in d['zahlen']['pruef_runden']['fehler']
+
+
+def test_haengende_abfrage(lf_g, monkeypatch):
+    import threading
+    freigabe = threading.Event()
+    fertig = threading.Event()
+    # 0.02 s ist nur die Testnaht, Produktfrist 10 s unveraendert (G).
+    monkeypatch.setattr(cq, 'LF_FRIST_S', 0.02)
+    def haengt(*args):
+        if json.loads(args[2]['query']).get('timeDimension') == {'granularity': 'day'}:
+            try:
+                freigabe.wait()
+                return {'data': []}
+            finally:
+                fertig.set()
+        return lf_g.anfrage(*args)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', haengt)
+    try:
+        d = cq.langfuse(jetzt=lf_g.jetzt)
+        assert 'nicht abgerufen (Frist' in d['zahlen']['kosten_je_tag_14d']['fehler']
+        assert d['zahlen']['pruef_urteil_30d']['daten']
+    finally:
+        freigabe.set()
+        assert fertig.wait(5), 'Haengende Test-Attrappe nicht beendet'
+
+# W10: alte Kachel-IDs (to_*, lf2/lf4/lf5) durch ke_* ersetzt; Abmeldung im Commit-Trailer.
+def test_ke_modelle_eigene_abfrage(lf_g):
+    # W10: Beobachtungszählung entfällt; vollständige Kosten/Token-Projektion.
+    k = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']['ke_modelle']
+    q = next(q for q in lf_g.queries if q['dimensions'] == [{'field': 'providedModelName'}])
+    assert q['config']['row_limit'] == 1000
+    assert q['metrics'] == [{'measure': 'totalCost', 'aggregation': 'sum'}, {'measure': 'totalTokens', 'aggregation': 'sum'}]
+    assert len(k['zeilen']) <= 5 and not k['fehler']
+    assert not any(q.get('orderBy') == [{'field': 'count_count', 'direction': 'desc'}] for q in lf_g.queries)
+
+
+# Rückverfolgung: Audit-Einwand terra Lauf 20261213T170559, Klasse Kern:
+# „Die Top-Modell-Kachel bleibt ohne Modelle und ohne Erklärung, obwohl die
+# Abfrage Daten geliefert hat.“ Nächster Test: test_langfuse_nulltage_bleiben_sichtbar
+# prüft Tagesbalken, nicht Modellnamen bei Nullkosten oder eine leere Modellantwort.
+@pytest.mark.parametrize('leere_antwort', [False, True])
+def test_ke_modelle_nullkosten_modelle_sichtbar(lf_g, monkeypatch, leere_antwort):
+    rows = [] if leere_antwort else [
+        {'providedModelName': 'modell-a', 'sum_totalCost': 0.0, 'sum_totalTokens': 100},
+        {'providedModelName': 'modell-b', 'sum_totalCost': 0.0, 'sum_totalTokens': 200},
+    ]
+
+    def modelle(*args):
+        q = json.loads(args[2]['query'])
+        if (q['dimensions'] == [{'field': 'providedModelName'}]
+                and q.get('orderBy') == [{'field': 'sum_totalCost', 'direction': 'desc'}]):
+            return {'data': rows}
+        return lf_g.anfrage(*args)
+
+    monkeypatch.setattr(lf_g.sb, '_anfrage', modelle)
+    k = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']['ke_modelle']
+    assert not k['fehler']
+    if leere_antwort:
+        assert k['zeilen'] == [] and k['fenster_modelle'] == []
+        assert 'keine Modelle im Fenster' in k['text']
+    else:
+        # W10: Nullkosten nicht als Kostenanteile, sondern alle im Fenster.
+        assert k['fenster_modelle'] == [{'name': 'modell-b', 'wert': '200 Token'}, {'name': 'modell-a', 'wert': '100 Token'}]
+        assert 'Verbrauch ohne Preis' in k['zeilen'][0]['name']
+        assert 'alle Kosten 0 USD im Fenster, keine Verteilung' in k['text']
+
+
+def test_ke_modelle_ohne_modellname_und_limit(lf_g, monkeypatch):
+    # W10: derselbe API-Grenzfall wird jetzt als Token ohne Preis ausgewiesen.
+    def viele(*args):
+        q = json.loads(args[2]['query'])
+        if q['dimensions'] == [{'field': 'providedModelName'}]:
+            return {'data': [_ke_modell(None, 3000), _ke_modell('', 2000)] +
+                    [_ke_modell(f'm{i}', 1) for i in range(998)]}
+        return lf_g.anfrage(*args)
+    monkeypatch.setattr(lf_g.sb, '_anfrage', viele)
+    k = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']['ke_modelle']
+    assert k['fenster_modelle'][0] == {'name': 'ohne Modellnamen', 'wert': '5.000 Token'}
+    assert len(k['fenster_modelle']) == 999
+    assert 'Liste bei 1.000 abgeschnitten' in _ke_text(k)
+
+
 def test_halte_beide_echten_zeilenformen(monkeypatch):
     # Echte Zeilen aus dem produktiven _eintrag, der auch `offen` formatiert.
     # _alter ist eine Uhr-Grenze; wir setzen keinen echten GitHub-Aufruf ab.
@@ -251,14 +1250,432 @@ def test_ci_zaehlung_und_aussagekraeftiger_lauf(monkeypatch):
     assert cq.ci_parse([])["letzter_aussagekraeftiger"] is None
 
 
-def test_routinen_ablage_json_nicht_textzerlegung(monkeypatch):
+@pytest.mark.parametrize('orca_pfad', ['datei', 'fehlt', 'nicht_gesetzt', 'ordner'])
+def test_routinen_karte_bekommt_orca_aus_ks_orca_bin(tmp_path, monkeypatch, orca_pfad):
+    """Fehler: Karten-Kind erbt KS_ORCA_BIN, findet Orca aber nicht im PATH.
+
+    Naechster Test: test_leseprozess_ohne_fenster prueft den Prozessstart,
+    nicht die Umgebung im echten Routinen-Aufruf.
+    """
+    import worker_tafel
+    orca = tmp_path / 'orca.exe'
+    if orca_pfad == 'datei':
+        orca.write_bytes(b'')  # Nur Existenzbeleg; niemals ausfuehren.
+    elif orca_pfad == 'ordner':
+        orca.mkdir()
+    monkeypatch.delenv('KS_ORCA_BIN', raising=False)
+    if orca_pfad != 'nicht_gesetzt':
+        monkeypatch.setenv('KS_ORCA_BIN', str(orca))
+    path = str(tmp_path / 'ohne_orca')
+    monkeypatch.setenv('PATH', path)
+    # H3: which uebernimmt die PATHEXT-Schreibweise; selbst gesetzter Wert
+    # statt vom Rechner geerbtem .EXE fuer den exakten Pfadvergleich.
+    monkeypatch.setenv('PATHEXT', '.exe')
+    monkeypatch.delenv('KS_KARTE_SKRIPT', raising=False)
+    monkeypatch.setattr(worker_tafel, 'zeitplan_lesen', lambda: dict(
+        zeitzone='Europe/Berlin', routinen=[], wachen=[]))
+    aufrufe = []
+
+    def run(args, **kw):
+        env = kw.get('env')
+        aufrufe.append((Path(args[1]).name, dict(os.environ if env is None else env)))
+        if Path(args[1]).name == 'worker_tafel.py':
+            daten = dict(handlung=[], ausgeblieben=[], verspaetet_offen=[],
+                         verspaetet_offen_termine=[], laeuft=[], routinen=[], faelle=[])
+        else:
+            assert Path(args[1]).name == 'routinen_karte.py'
+            daten = dict(zustand='gelesen', grund=None, erreichbar=True, routinen=[],
+                         ausserhalb=dict(routinen=[], grund=None))
+        return subprocess.CompletedProcess(args, 0, json.dumps(daten), '')
+
+    monkeypatch.setattr(cq.subprocess, 'run', run)
+    daten = cq.routinen()
+    assert daten['orca_erreichbar'] is True
+    assert [name for name, _ in aufrufe] == ['worker_tafel.py', 'routinen_karte.py']
+    assert aufrufe[0][1]['PATH'] == path
+    erwartet = str(tmp_path) + os.pathsep + path if orca_pfad == 'datei' else path
+    assert aufrufe[1][1]['PATH'] == erwartet
+    if orca_pfad == 'datei':
+        import shutil
+        assert shutil.which('orca', path=aufrufe[1][1]['PATH']) == str(orca)
+    assert os.environ['PATH'] == path  # Nur das Karten-Kind bekommt den Zusatz.
+
+
+# E21: Systemgrenzen sind feste Karten-/Tafel-JSON, keine echten Fremdprogramme.
+@pytest.fixture
+def e21(monkeypatch):
+    import worker_tafel
+    t = '2026-12-11T10:00:00+00:00'
+    termin = dict(termin=t, start='2026-12-11T10:20:00+00:00',
+                  zustand='nachgeholt', ergebnis='gelungen', grund=None, dauer_ms=4100)
+    karte = dict(zustand='gelesen', grund=None, erreichbar=True,
+                 routinen=[dict(name='probe', nächster_lauf=None, kosten_usd_7d=None,
+                                termine=[termin])],
+                 ausserhalb=dict(zustand='gelesen', grund=None, routinen=[dict(
+                     id='windows:probe', welt='windows', name='KS_probe', takt_text='täglich',
+                     zustand='gelungen', letzter_lauf=t, naechster_lauf=None, ticket='1839',
+                     ergebnis=0, grund=None)]))
+    tafel = dict(gesamt_ampel='gelb', handlung=[], ausgeblieben=[],
+                 verspaetet_offen=['probe · verspätet'],
+                 verspaetet_offen_termine=[dict(routine='probe', faellig=t)],
+                 laeuft=[], routinen=[], faelle=[])
+    plan = dict(zeitzone='Europe/Berlin', routinen=[dict(
+        routine='probe', cron='0 11 * * *', bot='chef', aktiv=True)], wachen=[])
+    monkeypatch.setattr(worker_tafel, 'zeitplan_lesen', lambda: plan)
+    def run(args, **kw):
+        if 'worker_tafel.py' in str(args[1]):
+            return json.dumps(tafel)
+        assert kw['timeout'] == cq.KARTE_ZEIT_S
+        return json.dumps(karte, default=lambda d: d.isoformat())
+    monkeypatch.setattr(cq, 'aufruf', run)
+    return tafel, karte, termin
+
+
+@pytest.mark.parametrize('feld,wert', [
+    *[(f, v) for f in ('termin', 'zustand', 'aussen') for v in (None, 42, [], {}, True)],
+    *[('start', v) for v in (42, [], {}, True)],
+    *[('dauer_ms', v) for v in ([], {}, True)],
+])
+def test_routinen_falsche_kartentypen_k1_isoliert(e21, wert, feld):
+    """M5: falsche JSON-Typen duerfen weder Quelle noch Ampel verlieren."""
+    if feld == 'aussen':
+        e21[1]['ausserhalb']['routinen'] = [wert]
+    else:
+        e21[2][feld] = wert
+    d = cq.routinen()
+    assert d['gesamt_ampel'] == 'gelb'
+    assert d['verspaetet_offen'] == e21[0]['verspaetet_offen']
+    assert d['orca_erreichbar'] is None
+    assert d['nachholen_7d'] is None
+    assert d['orca_grund'].startswith('Karte:')
+    assert all(r['zustand'] == 'nicht_messbar' for r in d['alle_routinen'])
+
+
+@pytest.mark.parametrize('teil,feld', [
+    *[('zeile', f) for f in ce.SCHEMATA['routinen']['alle_routinen'][0]],
+    *[('kopf', f) for f in ('orca_erreichbar', 'orca_grund', 'alle_routinen',
+                           'nachholen_7d', 'drift')],
+    *[('zaehler', f) for f in ('puenktlich', 'nachgeholt', 'uebersprungen',
+                             'fehlgeschlagen', 'nicht_messbar')],
+])
+@pytest.mark.parametrize('zeilen_nr', [0, 1], ids=['orca', 'ausserhalb'])
+def test_routinen_jedes_kartenschemafeld_k1_isoliert(e21, monkeypatch, teil, feld, zeilen_nr):
+    """M11: jeder projizierte Kartenwert muss vor Verlassen der K1-Grenze bestehen."""
+    original = cq._routinen_karte
+    def defekte_projektion(karte, plan):
+        neu, nachgeholt, belegt = original(karte, plan)
+        if karte['zustand'] == 'gelesen':
+            if teil == 'zeile':
+                neu['alle_routinen'][zeilen_nr][feld] = {}
+            elif teil == 'zaehler':
+                neu['nachholen_7d'][feld] = {}
+            else:
+                neu[feld] = [] if feld in ('nachholen_7d', 'orca_grund') else {}
+        return neu, nachgeholt, belegt
+    # Die Naht liefert fehlerhafte Projektion; Schema/K1/Ampel bleiben echt.
+    monkeypatch.setattr(cq, '_routinen_karte', defekte_projektion)
+    d = cq.routinen()
+    ce.schema_pruefen('routinen', d)
+    assert d['gesamt_ampel'] == 'gelb'
+    assert d['verspaetet_offen'] == e21[0]['verspaetet_offen']
+    assert d['nachholen_7d'] is None
+    assert d['orca_grund'].startswith('Karte:')
+
+
+@pytest.mark.parametrize('teil,feld,wert', [
+    ('aussen', 'welt', 'unbekannte-welt'), ('aussen', 'id', 42),
+    ('aussen', 'name', []), ('aussen', 'takt_text', 42),
+    ('aussen', 'zustand', {}), ('aussen', 'ticket', 1839),
+    ('aussen', 'naechster_lauf', 'keine-zeit'),
+    ('aussen', 'letzter_lauf', '2026-12-11T10:00:00'),
+    ('aussen', 'grund', []), ('orca', 'nächster_lauf', 'keine-zeit'),
+    ('orca', 'kosten_usd_7d', True), ('orca', 'kosten_usd_7d', float('inf')),
+    ('termin', 'zustand', 42), ('termin', 'dauer_ms', True),
+    ('termin', 'ergebnis', 'success'), ('termin', 'grund', []),
+    ('kopf', 'erreichbar', 'yes'), ('kopf', 'zustand', 'unbekannt'),
+])
+def test_routinen_ungueltige_rohwerte_k1_isoliert(e21, teil, feld, wert):
+    karte = e21[1]
+    ziel = {'aussen': karte['ausserhalb']['routinen'][0],
+            'orca': karte['routinen'][0], 'termin': e21[2], 'kopf': karte}[teil]
+    ziel[feld] = wert
+    d = cq.routinen()
+    ce.schema_pruefen('routinen', d)
+    assert d['gesamt_ampel'] == 'gelb'
+    assert d['verspaetet_offen'] == e21[0]['verspaetet_offen']
+    assert d['nachholen_7d'] is None
+    assert d['orca_grund'].startswith('Karte:')
+
+
+def test_routinen_orca_ohne_termine_zaehlung_unvollstaendig_mit_grund(e21):
+    e21[1]['routinen'].append(dict(name='defekt', grund='Termin nicht bewertbar'))
+    d = cq.routinen()
+    ce.schema_pruefen('routinen', d)
+    assert d['nachholen_7d'] is None
+    assert '7-Tage-Zählung unvollständig' in d['orca_grund']
+    assert 'defekt: Termin nicht bewertbar' in d['orca_grund']
+    assert d['orca_erreichbar'] is True
+    assert d['alle_routinen'][1]['zustand'] == 'nicht_messbar'
+    assert d['alle_routinen'][1]['grund'] == 'Termin nicht bewertbar'
+    assert d['alle_routinen'][0]['zustand'] == 'nachgeholt'
+
+
+def test_routinen_7d_schema_verlangt_nicht_messbar(e21):
+    d = cq.routinen()
+    ce.schema_pruefen('routinen', d)
+    d['nachholen_7d'].pop('nicht_messbar')
+    # nullable meldet den umschliessenden Objektpfad, nicht das fehlende Unterfeld.
+    with pytest.raises(ValueError, match=r'daten\.nachholen_7d'):
+        ce.schema_pruefen('routinen', d)
+
+
+def test_routinen_vertrag_neu_besteht_alter_vertrag_faellt():
+    neu = dict(gesamt_ampel='gruen', anzahl_routinen=0, handlungsbedarf=[],
+               ausgeblieben=[], verspaetet_offen=[], nachgeholt=[], laeuft=[], routinen=[],
+               faelle=[], orca_erreichbar=None, orca_grund='Karte: Probe',
+               alle_routinen=[], nachholen_7d=None, drift=[])
+    ce.schema_pruefen('routinen', neu)
+    alt = dict(neu, verspaetet=[], offen_chats=[])
+    for key in ('verspaetet_offen', 'nachgeholt', 'orca_erreichbar', 'orca_grund',
+                'alle_routinen', 'nachholen_7d', 'drift'):
+        alt.pop(key)
+    with pytest.raises(ValueError):
+        ce.schema_pruefen('routinen', alt)
+
+
+@pytest.mark.parametrize('feld', ['ausgeblieben', 'verspaetet_offen', 'nachgeholt'])
+def test_routinen_ampel_gelb_bei_ausgeblieben_und_verspaetet_offen_nicht_bei_nachgeholt(e21, feld):
+    tafel, karte, termin = e21
+    tafel['verspaetet_offen'] = []
+    tafel['verspaetet_offen_termine'] = []
+    if feld != 'nachgeholt':
+        tafel[feld] = ['probe']
+        if feld == 'verspaetet_offen':
+            tafel['verspaetet_offen_termine'] = [dict(routine='probe', faellig='2026-12-10T10:00:00Z')]
+    d = cq.routinen()
+    assert d['gesamt_ampel'] == ('gruen' if feld == 'nachgeholt' else 'gelb')
+    ce.schema_pruefen('routinen', d)
+
+
+def test_routinen_verspaetet_offen_faellt_aus_der_ampel_wenn_die_karte_denselben_termin_nachgeholt_belegt(e21):
+    d = cq.routinen()
+    assert d['verspaetet_offen'] == [] and d['gesamt_ampel'] == 'gruen'
+    assert e21[0]['verspaetet_offen'] == ['probe · verspätet']
+
+
+def test_routinen_anderer_termin_derselben_routine_nachgeholt_bleibt_gelb(e21):
+    e21[2]['termin'] = '2026-12-10T10:00:00Z'
+    d = cq.routinen()
+    assert d['verspaetet_offen'] == ['probe · verspätet'] and d['gesamt_ampel'] == 'gelb'
+
+
+def test_routinen_ohne_lesbare_karte_kein_abgleich_und_ampel_bleibt_gelb(e21):
+    e21[1].update(zustand='nicht_messbar', routinen=None, erreichbar=None,
+                  grund='Orca nicht erreichbar: Daten unlesbar')
+    d = cq.routinen()
+    assert d['verspaetet_offen'] == ['probe · verspätet'] and d['gesamt_ampel'] == 'gelb'
+
+
+def test_routinen_nachgeholt_kommt_aus_den_termine_der_karte_und_faerbt_nie_die_ampel(e21):
+    e21[0].update(verspaetet_offen=[], verspaetet_offen_termine=[])
+    d = cq.routinen()
+    assert len(d['nachgeholt']) == 1 and d['nachgeholt'][0].startswith('probe · Termin ')
+    assert 'nachgeholt, Erfolg belegt' in d['nachgeholt'][0]
+    assert d['gesamt_ampel'] == 'gruen' and d['nachholen_7d']['nachgeholt'] == 1
+
+
+def test_routinen_nachgeholt_ordnet_ueber_scheduledfor_bei_ueberlappenden_laeufen(e21):
+    import routinen_karte as rk
+    from datetime import UTC, timedelta
+    t = datetime(2026, 12, 11, 10, tzinfo=UTC)
+    # Zwei echte, zeitlich ueberlappende Laeufe derselben Routine:
+    # frueher Termin gescheitert, spaeter Termin erfolgreich nachgeholt.
+    laeufe = [dict(id=str(n), scheduledFor=(t + timedelta(hours=n)).timestamp() * 1000,
+                   startedAt=(t + timedelta(hours=1, minutes=20+n)).timestamp() * 1000,
+                   completedAt=(t + timedelta(hours=2, minutes=n)).timestamp() * 1000,
+                   status='completed', outputSnapshot={'content':
+                       f'ERGEBNIS · probe · Exit {1-n} · ' + ('FEHLER' if n == 0 else 'OK')})
+              for n in (0, 1)]
+    tafel = e21[0]
+    tafel['verspaetet_offen'] = ['probe · früher verspätet', 'probe · später verspätet']
+    tafel['verspaetet_offen_termine'] = [dict(routine='probe', faellig=s.isoformat())
+                                       for s in (t, t + timedelta(hours=1))]
+    e21[1]['routinen'][0]['termine'] = rk.termine_bewerten(
+        {'name': 'probe', 'historie_seit': t - timedelta(days=1)},
+        [t, t + timedelta(hours=1)], laeufe, [], t + timedelta(hours=3))
+    termine = e21[1]['routinen'][0]['termine']
+    assert [(a['termin'], a['zustand'], a['ergebnis']) for a in termine] == [
+        (t, 'fehlgeschlagen', 'gescheitert'),
+        (t + timedelta(hours=1), 'nachgeholt', 'gelungen')]
+    d = cq.routinen()
+    assert d['nachgeholt'] == [
+        'probe · Termin 2026-12-11 12:00 · gestartet 2026-12-11 12:21 · nachgeholt, Erfolg belegt']
+    assert d['verspaetet_offen'] == ['probe · früher verspätet']
+    assert d['gesamt_ampel'] == 'gelb'
+    # Isoliert nur der belegte Termin: er faellt aus der Ampel, der
+    # konkurrierende Erfolgs-Lauf hat den frueheren Termin nicht bestaetigt.
+    tafel['verspaetet_offen'] = tafel['verspaetet_offen'][1:]
+    tafel['verspaetet_offen_termine'] = tafel['verspaetet_offen_termine'][1:]
+    assert cq.routinen()['gesamt_ampel'] == 'gruen'
+
+
+@pytest.mark.parametrize('erreichbar', [False, True, None])
+def test_alle_routinen_orca_geschlossen_zeigt_wartet_auf_orca_und_datenabfrage_scheitert_zeigt_karte_nicht_lesbar(e21, erreichbar):
+    e21[1].update(erreichbar=erreichbar, routinen=None, zustand='nicht_messbar',
+                  grund='Orca nicht erreichbar: automations ist keine Objektliste')
+    d = cq.routinen()
+    assert d['orca_erreichbar'] is erreichbar
+    assert d['orca_grund'] == e21[1]['grund']
+    assert d['alle_routinen'][0]['zustand'] == ('wartet_auf_orca' if erreichbar is False else 'nicht_messbar')
+    assert d['nachholen_7d'] is None
+    ce.schema_pruefen('routinen', d)
+
+
+def test_alle_routinen_orca_nicht_erreichbar_ist_grau_ohne_alarm_und_aussen_bleibt(e21):
+    e21[1].update(erreichbar=False, routinen=None, zustand='nicht_messbar', grund='Orca nicht erreichbar: zu')
+    d = cq.routinen()
+    assert d['alle_routinen'][0]['zustand'] == 'wartet_auf_orca'
+    assert d['alle_routinen'][1]['zustand'] == 'gelungen'
+    assert d['gesamt_ampel'] == 'gelb'  # nur der unverändert offene Tafel-Termin
+
+
+@pytest.mark.parametrize('name,nr,ergebnis', [('wackler', 6, 'gescheitert'), ('go-nachpruefung', 13, 'unbekannt')])
+def test_alle_routinen_ergebnis_gescheitert_rot_unbekannt_nie_gelungen(e21, name, nr, ergebnis):
+    import routinen_karte as rk
+    from datetime import UTC, timedelta
+    # V7 (Nachtrag Luecke 6 U1 #5029): die zwei benutzten Orca-Laeufe aus tests/fixtures statt docs/belege (Papier).
+    fixture = json.loads((Path(__file__).parent / 'fixtures/ein_dach_e0/L0_orca_runs_auszug.json').read_text(encoding='utf-8'))
+    lauf = next(r for r in fixture['result']['runs'] if r['title'] == f'KS-Worker-{name} run {nr}')
+    termin = datetime.fromtimestamp(lauf['scheduledFor'] / 1000, UTC)
+    bewertung = rk.termine_bewerten({'name': name}, [termin], [lauf], [], termin + timedelta(hours=5))
+    e21[1]['routinen'][0].update(name=name, termine=bewertung)
+    d = cq.routinen()
+    assert d['alle_routinen'][0]['ergebnis'] == ergebnis
+    assert d['alle_routinen'][0]['ergebnis'] != 'gelungen'
+
+
+def test_alle_routinen_drift_unbekannte_aufgabe_mit_namen_und_in_drift(e21):
+    e21[1]['ausserhalb']['routinen'] = [dict(welt='windows', name='KS_neu', zustand='unbekannte Aufgabe', grund='fehlt in Karte')]
+    d = cq.routinen()
+    assert d['drift'] == ['KS_neu · unbekannte Aufgabe']
+    assert d['alle_routinen'][-1]['id'] == 'windows:KS_neu'
+
+
+def test_alle_routinen_auffaelliger_termin_bleibt_im_grund_nach_sauberem_lauf(e21):
+    e21[2].update(zustand='uebersprungen', grund='Hauptordner steht nicht auf origin/main', dauer_ms=4100)
+    e21[1]['routinen'][0]['termine'].append(dict(e21[2], termin='2026-12-11T11:00:00Z',
+        zustand='puenktlich', grund=None, dauer_ms=None))
+    d = cq.routinen()
+    assert 'Hauptordner steht nicht auf origin/main' in d['alle_routinen'][0]['grund']
+    assert 'uebersprungen' in d['alle_routinen'][0]['grund']
+    assert '4 s' in d['alle_routinen'][0]['grund']
+
+
+@pytest.mark.parametrize('fehler', ['exit', 'muell', 'leer', 'zeit', 'form', 'start', 'tafel'])
+def test_alle_routinen_karten_prozess_fehler_isoliert_alte_felder_bleiben(e21, monkeypatch, fehler):
+    alt = cq.aufruf
+    def run(args, **kw):
+        if 'worker_tafel.py' in str(args[1]):
+            if fehler == 'tafel':
+                raise subprocess.CalledProcessError(1, args)
+            return alt(args, **kw)
+        if fehler == 'exit':
+            raise subprocess.CalledProcessError(1, args)
+        if fehler == 'zeit':
+            raise subprocess.TimeoutExpired(args, kw['timeout'])
+        if fehler == 'start':
+            raise FileNotFoundError('Probe fehlt')
+        return {'muell': 'Müll', 'leer': '', 'form': '[]'}[fehler]
+    monkeypatch.setattr(cq, 'aufruf', run)
+    if fehler == 'tafel':
+        with pytest.raises(subprocess.CalledProcessError):
+            cq.routinen()  # K6 bleibt Ausfall der ganzen Quelle.
+        return
+    d = cq.routinen()
+    assert d['gesamt_ampel'] == 'gelb' and d['verspaetet_offen'] == ['probe · verspätet']
+    assert d['orca_erreichbar'] is None and d['nachholen_7d'] is None
+    assert d['orca_grund'].startswith('Karte: ')
+    assert all(r['zustand'] == 'nicht_messbar' for r in d['alle_routinen'])
+    ce.schema_pruefen('routinen', d)
+
+
+@pytest.mark.parametrize('fall', ['windows', 'ausserhalb', 'orca_zeile'])
+def test_alle_routinen_eine_welt_nicht_messbar_nur_diese_zeilen(e21, fall):
+    if fall == 'windows':
+        e21[1]['ausserhalb']['routinen'][0].update(zustand='nicht_messbar', grund='Windows: unlesbar')
+    elif fall == 'ausserhalb':
+        e21[1]['ausserhalb'].update(routinen=None, grund='Außerhalb-Karte unlesbar')
+    else:
+        e21[1]['routinen'][0] = dict(name='probe', zustand='nicht_messbar', grund='Termin unlesbar')
+    d = cq.routinen()
+    assert d['alle_routinen'][0]['zustand'] == ('nicht_messbar' if fall == 'orca_zeile' else 'nachgeholt')
+    assert d['alle_routinen'][1]['zustand'] == ('gelungen' if fall == 'orca_zeile' else 'nicht_messbar')
+    assert d['gesamt_ampel'] == ('gelb' if fall == 'orca_zeile' else 'gruen')
+    ce.schema_pruefen('routinen', d)
+
+
+def test_alle_routinen_dauer_ms_aus_dem_termin_und_null_ohne_messung(e21):
+    assert cq.routinen()['alle_routinen'][0]['dauer_ms'] == 4100
+    e21[2]['dauer_ms'] = None
+    assert cq.routinen()['alle_routinen'][0]['dauer_ms'] is None
+    assert cq.routinen()['alle_routinen'][1]['dauer_ms'] is None
+
+
+@pytest.mark.parametrize('defekt', ['id', 'ergebnis', 'drift', 'grund', 'zaehlung'])
+def test_alle_routinen_invarianten_id_eindeutig_ergebnis_nur_orca_drift_gleich_zeilen(e21, defekt):
+    d = cq.routinen()
+    ce.schema_pruefen('routinen', d)
+    if defekt == 'id':
+        d['alle_routinen'][1]['id'] = d['alle_routinen'][0]['id']
+    elif defekt == 'ergebnis':
+        d['alle_routinen'][1]['ergebnis'] = 'gelungen'
+    elif defekt == 'drift':
+        d['drift'] = ['erfunden']
+    elif defekt == 'grund':
+        d['orca_grund'] = 'erfunden'
+    else:
+        d['nachholen_7d'] = None
+    with pytest.raises(ValueError):
+        ce.schema_pruefen('routinen', d)
+
+
+def test_lage_daten_fuehrt_verspaetet_offen_termine_parallel_zur_liste(monkeypatch):
+    import worker_tafel as wt
+    from zoneinfo import ZoneInfo
+    plan = dict(zeitzone='Europe/Berlin', toleranz_min=120, routinen=[dict(
+        routine='probe', gruppe='system', cron='0 5 * * *', seit='2026-11-16')])
+    monkeypatch.setattr(wt.ablage, 'lage_lesen', lambda: dict(laeufe=[], faelle=[],
+        starts=[dict(routine='probe', gestartet='2026-11-16T07:00:00Z')], starts_tabelle=True))
+    monkeypatch.setattr(wt.ablage, 'vorschlaege_lesen', lambda status: [])
+    d = wt.lage_daten(plan, jetzt=datetime(2026, 11, 16, 9, tzinfo=ZoneInfo('Europe/Berlin')))
+    assert len(d['verspaetet_offen']) == len(d['verspaetet_offen_termine']) == 1
+    assert d['verspaetet_offen_termine'] == [dict(routine='probe', faellig='2026-11-16T04:00:00+00:00')]
+
+
+def test_routinen_quelle_kein_schreibweg_im_quelltext():
+    import inspect
+    # E21 M3: alle Routinen-Helfer einschliesslich verschachtelter Funktionen.
+    funktionen = [cq.routinen] + [funktion for name, funktion in vars(cq).items()
+        if name.startswith('_routinen_') and inspect.isfunction(funktion)]
+    assert cq._routinen_karte in funktionen
+    text = '\n'.join(inspect.getsource(funktion) for funktion in funktionen)
+    for name in ('Start-ScheduledTask', 'Register-ScheduledTask', 'gh workflow run',
+                 'orca automations create', 'orca automations update', 'orca automations run',
+                 'orca automations delete'):
+        assert name not in text
+
+
+def test_routinen_ablage_json_nicht_textzerlegung(monkeypatch, e21):
     d = {"gesamt_ampel": "gelb", "handlung": [{"art": "fall", "text": "Fall"}],
-         "ausgeblieben": [], "verspaetet": [], "laeuft": [], "offen_chats": [], "routinen": [],
+         "ausgeblieben": [], "verspaetet_offen": [], "verspaetet_offen_termine": [], "laeuft": [], "routinen": [],
          "faelle": [{"routine": "aufraeumen", "text": {"grund": "A · B", "detail": "C: D"}, "seit": "2026-11-29"}]}
 
-    def run(args):
-        assert args[-2:] == ["lage", "--json"]
-        return json.dumps(d)
+    alt = cq.aufruf
+    def run(args, **kw):
+        if 'worker_tafel.py' in str(args[1]):
+            assert args[-2:] == ["lage", "--json"]
+            return json.dumps(d)
+        return alt(args, **kw)
 
     monkeypatch.setattr(cq, "aufruf", run)
     daten = cq.routinen()
@@ -1640,11 +3057,7 @@ class HerzWelt:
 
     def __init__(self, tmp_path, monkeypatch):
         self.aufrufe = []
-        self.runner = [{"name": "ks-herzschlag", "status": "online", "busy": True,
-                        "labels": [{"name": "self-hosted"}, {"name": "ks-herzschlag"}]}]
-        self.wartend = []
         self.postfach = []
-        self.gh_fehler = None
         self.orca_fehler = None
         ablage = tmp_path / "ablage_zustand"  # nur dieser Ordner ist für Tests erlaubt (conftest)
         ablage.mkdir()
@@ -1661,13 +3074,6 @@ class HerzWelt:
 
     def lauf(self, befehl, sekunden, was):
         self.aufrufe.append((list(befehl), sekunden, was))
-        if befehl[0] == "gh-attrappe":
-            if self.gh_fehler:
-                raise hz.HerzschlagFehler(self.gh_fehler)
-            if befehl[1] == "api":
-                return SimpleNamespace(stdout=json.dumps({"total_count": len(self.runner), "runners": self.runner}))
-            assert befehl[1:3] == ["run", "list"], befehl
-            return SimpleNamespace(stdout=json.dumps(self.wartend))
         assert befehl[0] == "orca-attrappe" and befehl[1:3] == ["orchestration", "inbox"], befehl
         if self.orca_fehler:
             raise hz.HerzschlagFehler(self.orca_fehler)
@@ -1695,93 +3101,35 @@ def herz_lesen(herz):
     return daten
 
 
-def test_herzschlag_runner_status_busy_und_label_filter(herz):
-    herz.runner = [{"name": "anderer", "status": "offline", "busy": False, "labels": [{"name": "x"}]},
-                   *herz.runner]
-    herz.zeilen(herz_zeile())
-    d = herz_lesen(herz)
-    assert d["runner"] == [{"name": "ks-herzschlag", "status": "online", "busy": True}]
+# Gefangene Fehler: fehlende Dauerquelle, falsche inklusive 60-s-Grenze,
+# unlesbare Stempel als Entwarnung und weitere Abfrage des abgeschalteten Workflows.
+@pytest.mark.parametrize("alter_s", [0, 10, 60])
+def test_herzschlag_dauer_online_bei_frischem_stempel(herz, alter_s):
+    import herzschlag_dauer as hd
+    stempel = herz.protokoll.parent / hd.STEMPEL_NAME
+    stempel.write_text(json.dumps({"schema": 1, "eintraege": {
+        "zeit": _iso(alter_s), "pid": 4711, "letzter_kommentar_id": 9876}}), encoding="utf-8")
+    assert herz_lesen(herz)["dauer"] == {
+        "status": "online", "alter_s": alter_s, "pid": 4711, "letzter_kommentar_id": 9876}
 
 
-@pytest.mark.parametrize("status,erwartet", [("online", "online"), ("offline", "offline"),
-                                             ("unbekannt", "unbekannt"), ("irgendwas", "unbekannt"), (None, "unbekannt")])
-def test_herzschlag_runner_status_ausserhalb_online_offline_wird_unbekannt(herz, status, erwartet):
-    herz.runner[0]["status"] = status
-    herz.zeilen(herz_zeile())
-    assert herz_lesen(herz)["runner"][0]["status"] == erwartet
-
-
-def test_herzschlag_zwei_runner_mit_label_beide_einzeln_ohne_label_keiner(herz):
-    herz.runner.append({"name": "zweiter", "status": "offline", "busy": False, "labels": [{"name": "KS-Herzschlag"}]})
-    herz.zeilen(herz_zeile())
-    d = herz_lesen(herz)
-    assert [(r["name"], r["status"]) for r in d["runner"]] == [("ks-herzschlag", "online"), ("zweiter", "offline")]
-    herz.runner = [{"name": "x", "status": "online", "busy": False, "labels": [{"name": "andere"}]}]
-    assert herz_lesen(herz)["runner"] == []
-
-
-def test_herzschlag_runner_liest_alle_seiten_und_endet_laut_bei_unvollstaendiger_liste(herz, monkeypatch):
-    viele = [{"name": "r%d" % i, "status": "online", "busy": False, "labels": [{"name": "x"}]} for i in range(150)]
-    viele.append({"name": "ks-herzschlag", "status": "online", "busy": False, "labels": [{"name": "ks-herzschlag"}]})
-    seiten = []
-
-    def lauf(befehl, sekunden, was):
-        if befehl[1] == "api":
-            nummer = int(befehl[2].rsplit("page=", 1)[1])
-            seiten.append(nummer)
-            return SimpleNamespace(stdout=json.dumps({"total_count": len(viele), "runners": viele[(nummer - 1) * 100:nummer * 100]}))
-        return SimpleNamespace(stdout="[]")
-
-    monkeypatch.setattr(hz, "_lauf", lauf)
-    herz.zeilen(herz_zeile())
-    d = herz_lesen(herz)
-    assert seiten == [1, 2] and [r["name"] for r in d["runner"]] == ["ks-herzschlag"]
-    viele_kurz = viele[:100]  # total_count 151, aber zweite Seite leer: unvollständig, laut
-    monkeypatch.setattr(hz, "_lauf", lambda b, s, w: SimpleNamespace(stdout=json.dumps(
-        {"total_count": 151, "runners": viele_kurz if b[2].endswith("page=1") else []})) if b[1] == "api" else SimpleNamespace(stdout="[]"))
-    with pytest.raises(OSError, match="runner-liste-unvollstaendig"):
-        cq.herzschlag()
-
-
-def test_herzschlag_wartende_zahl_aeltester_ab_hinweis_und_leerfall(herz):
-    herz.zeilen(herz_zeile())
-    d = herz_lesen(herz)
-    assert d["wartende"] == {"anzahl": 0, "gekuerzt": False, "aeltester_s": None, "ab_hinweis": 0}
-    herz.wartend = [{"databaseId": i, "createdAt": _iso(s), "status": "queued", "url": "u"}
-                    for i, s in enumerate((60, 12 * 3600 + 60, 11 * 3600 + 3540))]
-    w = herz_lesen(herz)["wartende"]
-    assert (w["anzahl"], w["gekuerzt"], w["ab_hinweis"]) == (3, False, 1)
-    assert w["aeltester_s"] == 12 * 3600 + 60
-    gh = [b for b, _, _ in herz.aufrufe if b[1:3] == ["run", "list"]][-1]
-    assert gh[gh.index("--limit") + 1] == "100" and "queued" in gh and "ks-herzschlag" in gh
-
-
-@pytest.mark.parametrize("alter_s,gekuerzt", [(60, True), (13 * 3600, True)])
-def test_herzschlag_d3_hundert_wartende_sind_gekuerzt_ohne_zusatzaufruf(herz, alter_s, gekuerzt):
-    herz.wartend = [{"databaseId": i, "createdAt": _iso(60), "status": "queued", "url": "u"} for i in range(99)]
-    herz.wartend.append({"databaseId": 99, "createdAt": _iso(alter_s), "status": "queued", "url": "u"})
-    herz.zeilen(herz_zeile())
-    w = herz_lesen(herz)["wartende"]
-    assert w["anzahl"] == 100 and w["gekuerzt"] is gekuerzt and w["aeltester_s"] == alter_s
-    gh = [b for b, _, _ in herz.aufrufe if b[0] == "gh-attrappe"]
-    assert len(gh) == 2  # eine Runner-Seite und eine Lauf-Liste, keine Nachladung
-
-
-def test_herzschlag_d3_neunundneunzig_junge_sind_nicht_gekuerzt(herz):
-    herz.wartend = [{"databaseId": i, "createdAt": _iso(60), "status": "queued", "url": "u"} for i in range(99)]
-    herz.zeilen(herz_zeile())
-    w = herz_lesen(herz)["wartende"]
-    assert w["anzahl"] == 99 and w["gekuerzt"] is False and w["ab_hinweis"] == 0
-
-
-def test_herzschlag_gh_aufrufe_nur_lesend_mit_zeitgrenze_30_s(herz):
-    herz.zeilen(herz_zeile())
-    herz_lesen(herz)
-    gh = [(b, s) for b, s, _ in herz.aufrufe if b[0] == "gh-attrappe"]
-    assert all(s == hz.GH_SEKUNDEN == 30 for _, s in gh)
-    api = [b for b, _ in gh if b[1] == "api"][0]
-    assert "--method" in api and api[api.index("--method") + 1] == "GET"
-    assert "actions/runners" in api[2]
+@pytest.mark.parametrize("inhalt,status,alter", [
+    (None, "fehlt", None),
+    (json.dumps({"schema": 1, "eintraege": {"zeit": _iso(60.01), "pid": 4711,
+                                          "letzter_kommentar_id": None}}), "veraltet", 60.01),
+    ("kaputt", "unlesbar", None),
+    (json.dumps({"schema": 1, "eintraege": {"zeit": "kaputt"}}), "unlesbar", None),
+    (json.dumps({"schema": 1, "eintraege": {}}), "unlesbar", None),
+])
+def test_herzschlag_dauer_veraltet_und_fehlt(herz, inhalt, status, alter):
+    import herzschlag_dauer as hd
+    if inhalt is not None:
+        (herz.protokoll.parent / hd.STEMPEL_NAME).write_text(inhalt, encoding="utf-8")
+    d = herz_lesen(herz)["dauer"]
+    assert d["status"] == status
+    assert d["alter_s"] == (pytest.approx(alter) if alter is not None else None)
+    if status in ("fehlt", "unlesbar"):
+        assert d["pid"] is None and d["letzter_kommentar_id"] is None
 
 
 def test_herzschlag_d2_datei_fehlt_laesst_protokollwerte_weg_und_runner_bleiben(herz):
@@ -1791,7 +3139,7 @@ def test_herzschlag_d2_datei_fehlt_laesst_protokollwerte_weg_und_runner_bleiben(
     for feld in ("zeilen", "unlesbar", "letzter_eintrag", "letzte_zustellung", "zaehlung_24h",
                  "verspaetet_24h", "endzeile_unvollstaendig_seit_s"):
         assert p[feld] is None, feld
-    assert d["empfang"] is None and d["runner"] and d["wartende"]["anzahl"] == 0
+    assert d["empfang"] is None
     assert not [b for b, _, _ in herz.aufrufe if b[0] == "orca-attrappe"]
 
 
@@ -1839,9 +3187,11 @@ def test_herzschlag_d4b_beschaedigte_zeile_mit_zeilenende_zaehlt_eins_zustand_ok
         assert p["unlesbar"] == 1 and p["zeilen"] == 3 and p["endzeile_unvollstaendig_seit_s"] is None
         assert p["zaehlung_24h"]["gesendet"] == 2 and p["zaehlung_24h"]["eigen"] == 1
         assert p["letzter_eintrag"] == _iso(50)
-    # Der Bestand bricht an derselben Datei laut ab (Befund an #3119); die Quelle nicht.
-    with pytest.raises(hz.HerzschlagFehler):
-        hz._protokoll_lesen()
+    # W9.4(b), #3119: auch der Bestandsleser ueberspringt die kaputte Zeile;
+    # die unabhaengige Kachel-Zaehlung oben bleibt unveraendert geprueft.
+    assert hz._protokoll_lesen() == [herz_zeile(vor_s=500),
+                                     herz_zeile(vor_s=100, kommentar="7001"),
+                                     herz_zeile("eigen", vor_s=50)]
 
 
 def test_herzschlag_beschaedigung_arten_nichtobjekt_und_zeile_ohne_lesbare_zeit(herz):
@@ -1900,8 +3250,8 @@ def test_herzschlag_keine_zahl_ausser_den_drei_zeitfenstern_im_quelltext():
     quelle = (cq.ROOT / "scripts/cockpit_quellen.py").read_text(encoding="utf-8")
     teil = quelle[quelle.index("ZAEHL_FENSTER_S = "):quelle.index("LESER = {")]
     assert cq.ZAEHL_FENSTER_S == 24 * 3600 and cq.FEHLER_FENSTER_S == 3 * 3600
-    # 120 s kommt aus herzschlag.VERSPAETUNG_S (Import statt Abschrift), 12 h aus WARTEND_HINWEIS_S.
-    assert "hz.VERSPAETUNG_S" in teil and "hz.WARTEND_HINWEIS_S" in teil and "hz.QUEUE_LIMIT" in teil
+    # W9.13: Queue-Grenzen entfallen mit der Workflow-Abfrage; Dauer-Frische ist jetzt 60 s.
+    assert "hz.VERSPAETUNG_S" in teil and cq.DAUER_STEMPEL_FRISCH_S == 60
     assert not re.search(r"\b(120|43200|12 \* 3600)\b", teil)
 
 
@@ -2050,7 +3400,7 @@ def test_herzschlag_d8_2c3_und_2c4_keine_sitzung_und_vormerkung_fehler_sind_neut
                 herz_zeile("gesendet", vor_s=399, ticket="100", kommentar="9000", sitzung="S-0"))
     herz.postfach = [herz_nachricht(z) for z in zeilen]
     e = herz_lesen(herz)["empfang"]
-    assert e["nicht_zugestellt"]["anzahl"] == 0 and e["ohne_sitzung_3h"] == 1 and e["vormerkung_gescheitert_3h"] == 1
+    assert e["nicht_zugestellt"]["anzahl"] == 0 and e["ohne_sitzung_3h"] == 1
 
 
 def test_herzschlag_d8_4_orca_fehlt_ist_nicht_pruefbar_grau_quelle_ok_protokollzahlen_bleiben(herz):
@@ -2072,46 +3422,31 @@ def test_herzschlag_d8_orca_ausgabe_unlesbar_ist_nicht_pruefbar_nie_ein_urteil(h
     assert e["nicht_pruefbar"]["anzahl"] == 5 and "unlesbar" in e["nicht_pruefbar"]["grund"] and e["angekommen"] == 0
 
 
-def test_herzschlag_d_gh_ausfall_ist_lauter_exit_1_ohne_erfundene_zahl(herz, capsys):
-    herz.zeilen(herz_zeile())
-    herz.gh_fehler = "gh run list endet mit 1: boom"
-    assert cq.main(["herzschlag"]) == 1
-    aus = capsys.readouterr()
-    assert "FEHLER: gh" in aus.err and aus.out == ""
-
-
-def test_herzschlag_d5_haengende_gh_attrappe_endet_nach_der_zeitgrenze_als_exit_1_art_exit(herz, capsys):
-    herz.zeilen(herz_zeile())
-    herz.gh_fehler = "gh run list ohne Antwort nach 30 s"
-    assert cq.main(["herzschlag"]) == 1
-    assert "ohne Antwort nach 30 s" in capsys.readouterr().err
-    h = ce.sammeln_quelle("herzschlag", [sys.executable, "-c", "import sys; print('FEHLER: gh run list ohne Antwort nach 30 s', file=sys.stderr); sys.exit(1)"],
-                          herz.protokoll.parent / "ausgabe")
-    assert h["zustand"] == "ausgefallen" and h["fehler"]["art"] == "exit" and h["daten"] is None
-    assert "ohne Antwort nach 30 s" in h["fehler"]["text"]
-
-
-@pytest.mark.schwer(warum_nicht_leichter="Startet eine echte schlafende gh-Attrappe als Kindprozess, damit die Zeitgrenze von herzschlag._lauf wirklich auslöst; eine Attrappe an _lauf prüft diese Grenze nicht.",
-                    zustaendig="SYS-COCKPIT-01 #2818")
-def test_herzschlag_d5_echter_haengender_gh_kindprozess_loest_die_30_s_grenze_aus(tmp_path, monkeypatch, capsys):
-    attrappe = tmp_path / "gh_haengt.py"
-    attrappe.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
-    monkeypatch.setenv("KS_GH_BIN", json.dumps([sys.executable, str(attrappe)]))
-    monkeypatch.setenv("KS_ORCA_BIN", "orca-nicht-vorhanden")
-    (tmp_path / "ablage_zustand").mkdir()
-    monkeypatch.setenv("KS_ABLAGE_ORDNER", str(tmp_path / "ablage_zustand"))
-    monkeypatch.setattr(hz, "GH_SEKUNDEN", 1)  # Zeitgrenze nur für diesen Test verkürzt (Beweis der Auslösung, kein Wert der Quelle)
-    beginn = time.monotonic()
-    assert cq.main(["herzschlag"]) == 1
-    assert time.monotonic() - beginn < 30
-    assert "ohne Antwort nach 1 s" in capsys.readouterr().err
-
-
 def test_herzschlag_main_gibt_gueltiges_json_nach_schema_aus(herz, capsys):
     zeilen = empfang_lage(herz)
     herz.postfach = [herz_nachricht(z) for z in zeilen]
     assert cq.main(["herzschlag"]) == 0
     ce.schema_pruefen("herzschlag", json.loads(capsys.readouterr().out))
+
+
+def test_herzschlag_ohne_wartende_und_ohne_vormerkzaehler(herz):
+    # W11.1 Neu (1): Bestand prueft Schreibfreiheit, nicht die entfallenden Lesefelder.
+    herz.zeilen(herz_zeile())
+    daten = cq.herzschlag()
+    assert "wartende" not in daten
+    assert "vormerkung_" + "gescheitert_3h" not in daten["empfang"]
+    assert "_herzschlag_" + "wartende" not in Path(cq.__file__).read_text(encoding="utf-8")
+    assert not any(b[1:3] == ["run", "list"] for b, _, _ in herz.aufrufe)
+
+
+def test_w112b_herzschlag_ohne_gh_im_quelltext_und_lauf(herz):
+    import inspect
+    quelle = Path(cq.__file__).read_text(encoding="utf-8")
+    teil = quelle[quelle.index("ZAEHL_FENSTER_S = "):quelle.index("# E20: Mutations-Trend")]
+    assert "GH_BIN_ENV" not in teil and "worker_runner" not in inspect.getsource(cq.herzschlag)
+    herz.zeilen(herz_zeile())
+    herz_lesen(herz)
+    assert not any(b[0] == "gh-attrappe" for b, _, _ in herz.aufrufe)
 
 
 def test_herzschlag_hat_keinen_schreibweg_im_quelltext():
@@ -2123,13 +3458,11 @@ def test_herzschlag_hat_keinen_schreibweg_im_quelltext():
 
 
 def test_herzschlag_importiert_die_unterstrich_funktionen_des_bestands_und_bricht_laut_wenn_eine_fehlt():
-    for name in ("_protokoll_pfad", "_wartende_laeufe", "_sorte_nach_alter", "_bin_naht", "_orca_weg", "_epoch",
-                 "_lauf", "_jetzt", "WARTEND_HINWEIS_S", "VERSPAETUNG_S", "QUEUE_LIMIT", "GH_SEKUNDEN",
-                 "GH_BIN_ENV", "HerzschlagFehler"):
+    # W10.1: nur noch produktiv genutzte Namen; Wartende-Workflow seit 2026-12-13 aus.
+    for name in ("_protokoll_pfad", "_orca_weg", "_epoch",
+                 "_lauf", "_jetzt", "VERSPAETUNG_S", "HerzschlagFehler"):
         assert hasattr(hz, name), name
-    import worker_runner as wr
-    assert hasattr(wr.Leser, "liste") and hasattr(wr, "labels") and wr.REPO.endswith("/")
-    assert hz.VERSPAETUNG_S == 120 and hz.WARTEND_HINWEIS_S == 12 * 3600 and hz.QUEUE_LIMIT == 100
+    assert hz.VERSPAETUNG_S == 120
 
 
 
@@ -2458,7 +3791,13 @@ def test_mutation_trend_schema_zusatzpruefung_weist_widerspruechliche_zahlen_ab(
 
 def mut_quelltext():
     quelle = (cq.ROOT / "scripts/cockpit_quellen.py").read_text(encoding="utf-8")
-    teil = quelle[quelle.index("MUTATION_GH_SEKUNDEN = "):quelle.index("LESER = {")]
+    # W8 E: die nachfolgende Langfuse-Quelle hat berechtigt eine Altersschwelle;
+    # Mutations-Konstanten und kompletter Mutations-Leser bleiben Prüfbereich.
+    import ast
+    funktion = next(n for n in ast.parse(quelle).body
+                    if isinstance(n, ast.FunctionDef) and n.name == 'mutation_trend')
+    teil = '\n'.join(quelle.splitlines()[:funktion.end_lineno])
+    teil = teil[teil.index('MUTATION_GH_SEKUNDEN = '):]
     return " ".join(z for z in teil.splitlines() if not z.lstrip().startswith("#"))
 
 
@@ -2541,6 +3880,9 @@ def test_mutation_trend_lauf_ohne_frisches_artefakt_oserror(mutlauf):
 def test_routinen_quelle_nimmt_externe_zeile_in_schema_und_anzahl_auf(monkeypatch, tmp_path):
     import worker_ablage as wa
     import worker_tafel as wt
+    # V7 (Nachtrag Luecke 6 U1 #5029): cq.routinen() liest zeitplan_lesen() der Werkstatt-Wurzel; die ist hier Eingabe.
+    # Ohne docs/worker (Export) liest sie die Vorlagen unter tests/fixtures/worker_vorlagen (Pruefaussage unveraendert).
+    monkeypatch.setenv("REPO_ROOT", str(Path(__file__).resolve().parent / "fixtures" / "worker_vorlagen"))
     monkeypatch.setattr(wa.ablage_zustand, "pfad", lambda name: tmp_path / name)
     with wa._verbindung(schreiben=True) as db:
         db.execute("INSERT INTO runner_workflow_pruefung VALUES (?,?,?,?,?,?)",

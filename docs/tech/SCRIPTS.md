@@ -1,5 +1,194 @@
 # Standard-Scripts / Checks — Katalog
 
+## Review-Bot-Vertretung — `scripts/vertretung_schalter.py` (#4979, B2)
+
+Zweck: geschützten Schalter-Verlauf und Bot-Abnahmen lokal prüfen (S1/S4/S5).
+`python scripts/vertretung_schalter.py zeigen` liest nur, fehlend/unlesbar heißt `aus`.
+`python scripts/vertretung_schalter.py an|aus` ist nur für Hans im eigenen Terminal:
+ruft ausschließlich das installierte `C:\ProgramData\KS-Freigabe\schalter_schreiben.ps1`
+per UAC auf, schreibt niemals selbst in den geschützten Ordner. Kein Dry-run für
+Umstellungen; `zeigen` ist der sichere Lese-Aufruf. `an` braucht unter
+`docs/belege/4928-reviewbot/` mindestens eine JSON-Zeile in `vorher_messung.jsonl`
+und `probe_protokoll.json` mit Version 1 und Ergebnissen a–e jeweils `bestanden`
+(Bauplan B1/E9; Betriebssperre, kein Schutz gegen gefälschte Repo-Belege).
+Exit 0: angezeigt/bestätigt, 1: UAC/Schreib-Skript/Datei-Bestätigung oder
+Journal-Nachzug fehlgeschlagen, 2: Betriebssperre oder Aufruffehler. Nach dem
+UAC-Lauf neu lesen; nur ein tatsächlich geänderter Stand erzeugt eine globale
+Journal-Anzeige. Das Journal ist nie Schalter-Wahrheit.
+
+`stand_zu(zeit)` vergleicht zeitzonenbewusste Zeiten in UTC, letzter Eintrag bis t;
+`beleg_finden(url, sha12)` liest `abnahmen/*.json` ohne Netz und prüft am selben
+Windows-Handle Besitzer-SID des lokalen Kontos `ks-review`, Reparse-Flag und
+Linkzahl 1. `bot_abnahme_gilt()` verbindet den Beleg mit dem historischen Stand.
+`ziel_karte_block(text)` ist der gemeinsame S4-Schnitt für Treue und Hook:
+Code-Fences und HTML-Kommentare entfernen, erster Ziel-Karten-Block bis zur
+nächsten `## `-Sektion. `karte_sha12(block)` entfernt danach ganze Zeilen, die
+nach führendem Leerraum mit `**Von Hans abgenommen am` oder
+`**Vom Review-Bot abgenommen am` beginnen (Nachtrag #4980), normalisiert
+CRLF/CR nach LF und liefert die ersten 12 Hex-Zeichen von SHA-256 auf UTF-8.
+Go-Zeilen und sonstiger Leerraum bleiben im S4-Hash erhalten. Der historische
+Hans-Go-Abdruck bleibt separat und unverändert. Bot-Weg im Hook nutzt denselben
+bereits gelesenen GitHub-Kommentar, kein Zusatz-Netz; Erwähnungen oder Markdown-
+Zitate der Bot-Formel ändern die Gültigkeit eines Hans-Go-Kommentars nicht.
+`KS_FREIGABE_WURZEL` lenkt ausschließlich Lesungen für Tests/Proben um, nie das
+installierte Schreib-Skript. Nicht-Windows erkennt echte Belege nicht an.
+Bei `GITHUB_ACTIONS=true` bleibt die Standard-Wurzel auch auf einem lokalen
+Runner `aus`; nur ausdrücklich angegebene Test-/Probe-Wurzeln werden gelesen.
+Risiko: Einschalten erlaubt dem Bot Abnahmen; bei `an` entstandene belegte
+Abnahmen bleiben nach `aus` gültig. Rücknahme Betrieb: `aus` mit UAC; Code:
+`git revert` der Welle, keine Belege oder Verlaufsdateien löschen. Echte ACL,
+Bot-Konto und Secure Desktop sind erst durch B5 zu belegen.
+
+## KS-Freigabe-Wrapper — `scripts/freigabe/ks_freigabe_wrapper.ps1` *(SYS-REVIEWBOT-01, #4982)*
+
+Text: [docs/tech/scripts/11zb_ks_freigabe_wrapper.md](scripts/11zb_ks_freigabe_wrapper.md) — Bot-Freigaben am Handle prüfen, gehashte Kopie einmalig ausführen und Ablehnungen protokollieren; B4 nur Test-Wurzel, keine Einrichtung.
+
+## Audit-Testfrage und Prüf-Funde — #3236, E9
+
+`gegencheck.py --pruef-art audit --prompt-file <auftrag>` enthält den eigenen
+Block **Testfrage im Audit**: je neuem Test nächstliegender vorhandener Test
+und zusätzlicher Fehler. Fehlendes Pflichtfeld oder echte Doppelung verlangt
+einen begründeten Einwand mit NO-GO; fehlendes Prüfmaterial eine PRUEFBLOCKADE.
+Der Hand-Auftrag nennt Basis, Kopf, Bericht-Fundort und Plan-Abgrenzung.
+Der Graph transportiert die build-Anzeige, gegebenenfalls einen gekappten
+Auszug mit Volltext-Zeiger, als Bau-Bericht
+und benennt den örtlichen Diff-Bereich. Andere Prüf-Arten erhalten den Block nicht.
+
+Der Adapter-Schalter `--claude-setting-sources user` reicht die explizite
+Quellenwahl an Claude weiter; ohne Angabe bleibt der Aufruf unverändert.
+`user` schließt Projekt-/Local-Einstellungen aus, nicht Benutzer-Hooks.
+Bei anderen CLIs wird der Schalter laut abgelehnt.
+
+`landen`, auch `--nur-pruefen`, liest alle Seiten der Issue-Kommentare
+(`gh api --paginate --slurp`) vor fetch/Rebase/PR. Der Abschnitt
+`## Prüf-Funde` in `Uebergabe.md` trägt:
+
+`<quelle> · <fund-id> · <einordnung A|B|C|D> · <beleg>`
+
+Sollmenge ist die Vereinigung aller `E9-AUDIT-INVENTAR v1`-Blöcke in
+`Antwort:` der vorhandenen `KS-PRUEFUNG v1 · station=audit`-Kommentare,
+auch aus früheren NO-GO-Läufen. Die letzte vollständige Runde belegt
+zusätzlich den aktuellen Code-/Test-Baum im benannten Bereich; reine
+Markdown-Nachträge ändern diesen Inhaltsabdruck nicht. Fehlende, doppelte,
+unbekannte oder unlesbare Einordnungen sowie kaputte Inventare sind
+Formmängel (Exit 2). Antwortnachträge erhalten das Inventar.
+Die Formprüfung bestätigt nicht die Wahrheit der Triage-Belege.
+
+Der Abdruck aus `_audit_baum()` erfasst nur den eigenen Ticket-Patch:
+`git diff <merge-base origin/main HEAD>..HEAD` im benannten Quellbereich,
+ohne Markdown und mit null Kontextzeilen (`--unified=0 --inter-hunk-context=0`),
+ausgewertet mit `git patch-id --verbatim` (Git ≥ 2.39). Laut
+`git help patch-id` impliziert `--verbatim` die stabile Dateireihenfolge;
+beide Schalter zusammen sind nicht zulässig (lokal Git 2.54: Exit 129 in
+beiden Reihenfolgen). `--verbatim` allein liefert die stabile Reihenfolge.
+Fremde main-Änderungen
+mit sauberem Rebase ändern ihn nicht; veränderte eigene Code-Zeilen aus einer
+Konfliktlösung oder einem neuen Commit verlangen ein neues Audit. Es startet
+kein Review beim Landen. Leerraum, insbesondere Python-Einrückung, bleibt
+erhalten; Git ignoriert weiterhin Zeilennummern, kein bytegenauer Gesamtbaumvergleich.
+Nicht committierte Änderungen werden im effektiven Patch ab Basis mit erfasst,
+neue, nicht ignorierte Dateien zusätzlich nach Inhalt. Staging oder Commit
+desselben versionierten Inhalts verändern ihn nicht. Ein Lesefehler ist ein
+Vertragsfehler. Das Inventarfeld `baum_vertrag` nennt `E9-TICKET-PATCH-v4`.
+Ältere Inventare ohne diese Kennung (auch `E9-ARBEITSBAUM-v2` und
+`E9-TICKET-PATCH-v3`) verlangen laut
+ein reguläres neues Audit, keine Umdeutung ihrer Funde.
+Die historischen Fund-IDs bleiben unabhängig davon einzuordnen.
+Vor dem Quellenstart verlangt das Audit committierten Code: Änderungen im
+Index/Arbeitsbaum und neue, nicht ignorierte Nicht-Markdown-Dateien sind ein
+lauter Vertragsfehler. So enthält der Review-Bereich `basis..kopf` den ganzen
+bestätigten Bau; reine Markdown-Nachträge bleiben zulässig.
+Ohne Audit-Inventar gilt „entfällt, weil …“ nur ohne Audit-Kommentar und
+ohne eigenen Code-/Test-Patch gegen dieselbe Merge-Basis im selben Bereich.
+Andernfalls meldet Landen „Code-Bau ohne Audit-Inventar“.
+
+`cmd_check()` sichert jede gelieferte fremde Quelle vor der Ersatz-Kette und
+vor dem zusätzlichen Review im Audit-Prüf-Kommentar. Weitere Quellen ergänzen
+denselben Kommentar. Schreibfehler verhindern den Abschluss. Der Graph liest aus dem Abschluss
+nur das Inventar (Ticket-Nummer) für die Einordnungsprüfung vor dem Landen;
+die Kommentar-ID nutzt er nicht. Der Hand-Weg verwendet denselben Abschluss.
+Hand-Aufruf: `--bau-modell <bauer> --audit-ticket <nr>
+--audit-workspace-root <werkstueck> --audit-plan-doc <plan>`.
+Ohne Werkstückangabe gilt CWD; der Plan wird gegen den Steuerordner gerechnet.
+Ohne Planangabe (`--audit-plan-doc` oder `--ketten-papier`) bricht der Audit
+laut ab; eine temporäre Auftragsdatei ist kein Plan.
+Das Bau-Modell muss bekannt und mindestens ein Pflichtprüfer eines anderen
+Herstellers sein, auch bei Prüf-Stufe leicht.
+Ein explizites Resume im Hand-Weg nennt `--audit-lauf <vorhandene-kennung>`;
+es übernimmt Kommentar-ID und gesicherte Fund-IDs aus dem Issue.
+Die Fremdprüfer starten dabei erneut; widersprüchliche Rohbelege brechen laut ab.
+Der Graph-Starter bietet dafür keinen Startschalter; ein erneuter Graph-Aufruf
+startet ein neues Audit. Ein reguläres neues Audit erhält ohne den Hand-Schalter
+eine neue Kennung.
+Bereits gesichertes CR-Ergebnis wird beim Resume nicht erneut bezahlt.
+
+`holdout_probe.py` bestätigt einzelne Holdout-Fälle über die bestehende
+Prüf-Art `holdout`, ausdrücklich als „Holdout-Fundbestätigung, kein Bau-Audit,
+ohne Ticket-Fund-Inventar“. Sein Aufrufer übergibt weder Audit-Ticket noch
+konkretes Bau-Modell/Plan-Papier; die Auswahlfamilie `native` ist kein
+Bau-Modell-Nachweis. Dieser Weg verwendet weiter auditfreigegebene Prüfer,
+aber einen eigenen Prüfauftrag für den Einzelfund, weder die Bau-Testfrage
+noch die Beispiel-Test-Prüffragen. Er ersetzt kein reguläres Audit.
+
+`audit_code_review.py` schreibt Bericht und vollständigen Adapter-Umschlag nach
+`_runtime/audit/<ticket>/<lauf>/`. `--claude-code-review` am Adapter setzt die
+in E9.0 gemessenen Rechte und erhält den vollständigen Review-Stream.
+Der vollständige Umschlag einschließlich stderr wird vor jeder Rohablage auf
+Secret-Muster geprüft; gesperrter Text wird durch einen Ausfallbeleg ersetzt.
+Fundquelle ist ausschließlich die letzte Antwort mit
+`parent_tool_use_id=forked-command-code-review`, nie die äußere Zusammenfassung.
+Fund-IDs enthalten Laufkennung und Kopf. Leerer Diff und reiner Papier-Audit
+erhalten ausdrücklich den Status „nicht anwendbar“ mit Grund und Bereich.
+Die Syntax fordert `/code-review medium --max-findings all <basis>..<kopf>` an.
+Die lokale Probe lieferte trotz `medium` ein `high`-Rezept; der Anschluss
+behauptet deshalb keine gemessene medium-Ausführung. Messakte:
+[lokale Probe](../belege/sys-test-reno-01/messung_code_review_lokal_2026-12-19.md).
+Kein Ersatzprompt und kein weiterer kostenpflichtiger Versuch.
+
+Der Zielvertrag sieht bei CR-Ausfall einen ausdrücklichen Ausfallbericht
+und eine Akte über `befunde.py add-ausfall` vor; dieser zusätzliche Ausfall
+sperrt allein nicht und ist niemals „0 Funde“. Das fremde Pflichturteil
+bleibt unverändert bindend. Auch ein fehlgeschlagener Aktenversuch steht im Bericht.
+`landen` startet kein Audit-Modell und keine End-Diff-Prüfung nach dem Rebase; der Praxis-Lauf nach `LANDED` ist davon getrennt.
+Die geparkte Endprüfung ist nicht Teil dieses Anschlusses.
+
+## Rot-Tor und Verschiebungs-Erkennung — `scripts/rot_vor_gruen.py` · `scripts/rot_tor.py` · `scripts/verschiebung_erkennen.py` *(#3236, E4/E5/E25)*
+
+Text: `docs/tech/scripts/8f_rot_pruefer_verschiebung.md` — ein neuer Test muss auf der Basis rot und auf dem Kopf grün sein (Exit 0/2/3); läuft in `landen` vor dem PR und im Graph-Test-Knoten, nicht in `landen --nur-pruefen`. Im Rot-Tor gelten verschobene, unveränderte Tests nicht als neu (`_drop_moved()` in `scripts/rot_vor_gruen.py`).
+
+## Gegenprobe der Tests — `scripts/gegenprobe_test.py` *(#3646, E23 T2)*
+
+Text: `docs/tech/scripts/10f_brief_preflight.md` (Absatz `scripts/gegenprobe_test.py`) — lässt neue Tests auf einer abweichenden, korrekten Umsetzung laufen (Exit 0 / 2 Verdacht „überspezifiziert“ / 3 nicht prüfbar / 4 Aufruf); Gegenstück im Audit: `gegencheck.py --mit-rueckverfolgung` (`docs/tech/scripts/8_gegencheck.md`).
+
+## Orca-Ticket und Praxis-Lauf — `scripts/orca_ticket.py` · `scripts/praxis_lauf.py` *(#3236, E10/E10b/E10c/E11)*
+
+Text: `docs/tech/scripts/11c_8_orca_ticket.md` (Abschnitt „Praxis-Lauf“) — `praxis_lauf.py <nr> [--art code|papier]` prüft nach dem Merge die echte Ticket-Kette (Exit 0 grün · 1 rot oder nicht prüfbar · 2 Aufruf · 3 abgebrochen) und schreibt die Marke `PRAXIS-LAUF GRUEN|ROT|NICHT-PRUEFBAR`; `landen` startet ihn nach `LANDED`, `ende` schließt ein offenes Ticket mit gemergtem PR nur mit grüner Marke (`praxis_freigabe()`); ohne Ticket-Ordner und ohne gemergten PR, und bei verworfenen Tickets ohne Landungsbeleg und ohne gemergten PR, entfällt das Tor (Blatt `11c_8_orca_ticket.md`).
+
+## JSONL-Anhängen — `scripts/ablage_zustand.py` (W11.3.4, #3119)
+
+`anhaengen(name, zeile, melder=None, timeout=None) -> bool` ergänzt die JSON-Ablage (`lies`/`aendere`): eine ASCII-sichere JSON-Zeile unter dem Bestandsschloss, inklusive Heilung eines fehlenden Zeilenendes, ohne Rotation oder Gesamtdatei-Lesen. Ort `KS_ABLAGE_ORDNER`, sonst Benutzer-Ablage `ks-bau`; Sidecar `<datei>.lock`. Jeder Fehler meldet eine Zeile und `False`, auch ein defekter Melder wirft nicht. Default-Schloss 5,0 s aus `pruefer_rotation`; Poll 0,05 s nur außerhalb von Windows, unter Windows OS-Warteschlange; Hook setzt 0 s, um vom 10-s-Hook-Timeout kein Wartebudget zu verbrauchen (Konflikt: stderr, keine Log-Zeile, Versand unverändert). Aufrufer: `herzschlag._protokoll_schreiben()` und Claude-Hook (`absender_hook.jsonl`). Keine CLI, kein Dry-run; Risiko: eine zusätzliche Datei je Protokoll und ungekürztes Wachstum. Rücknahme: `git revert`, vorhandene Protokolle nicht löschen. Details/Grenzen: [Herzschlag](scripts/16_herzschlag.md#W1134--hook-abgleich-und-gesperrtes-anhängen).
+
+## Modell-Hinweise — Windows-Vorlage (W11.2a, #3119)
+
+`docs/worker/modell_hinweise.task.xml` bereitet `KS-Modell-Hinweise` vor: täglich 08:30 Ortszeit Europe/Berlin (Router R5, ⚠ BAUCH), `python scripts/langfuse_modell_bericht.py --hinweise-schreiben --ohne-kosten` im Hauptordner. `ks_ort_abgleich.py erzeugen` rendert `{KS_SYSTEM_ORT}`; `AUFGABEN_NAMEN` und `routinen_ausserhalb.json` binden denselben Namen. `StartWhenAvailable`, `IgnoreNew`, `InteractiveToken`, `LeastPrivilege`, `PT0S` (keine Stoppuhr) folgen dem vorhandenen Aufgaben-Muster. Schreibfehler: stderr `NICHT geschrieben`, Exit 1; Erfolg/ohne Schreibflag: Exit 0. Cockpit-Fehlermeldung nennt die Aufgabe, der Detail-Link führt zur Routinen-Liste. Prüfer `pruefen_e15.py` liest die Karte unverändert. Kein Anlegen, Deaktivieren oder Probelauf durch diesen Bau; Workflow und Tests bleiben liegen. Aktivierung und Nachweis-Tor folgen nach der Landung (siehe [Langfuse](scripts/14_langfuse_bewertung.md) und [Herzschlag](scripts/16_herzschlag.md)); Rücknahme des Baus: `git revert`.
+
+## Späher-Adapter und Deny-Policy — Generatoren
+
+- `scripts/generate_deny_policy.py`: projiziert `scripts/hooks/deny_policy.json` in die Harness-Konfigurationen; `python scripts/generate_deny_policy.py [--write]`; Default prüft, Exit 0 synchron, 1 Abweichung.
+- `scripts/generate_recon_adapter.py`: erzeugt `.claude/agents/ks-recon-*.md` aus `.opencode/agent/ks-recon-*.md` einschließlich sichtbarer Reißleinen. `python scripts/generate_recon_adapter.py [--check | --write] [--quelle-dir DIR] [--ziel-dir DIR]`; Default nur Vergleich nach Zeilenende-Angleichung (CRLF = LF) (Kopf und Rumpf), Exit 0 synchron, 1 Abweichung/fehlendes Erzeugnis, 2 Quell-/Format-/Dateifehler. `--write` ersetzt pro Datei atomar mit LF und prüft danach selbst; keine gemeinsame Transaktion. Die Erzeugnisse tragen keinen Marker; `--check` meldet Handänderungen. Risiko: Handänderungen werden ersetzt; Rollback über den Git-Diff, Quelle bleibt unverändert.
+
+- `scripts/recon_abweichung.py`: prüft Späher-Spec ↔ Claude-Adapter mit dem Generatorvergleich sowie Beleg-Klammer, §-Verweise und Regelwerk-Pfad gegen das Späher-Papier; sichtbare Rollenformat-Ausnahmen in `ROLLEN_KLAMMER`. `python scripts/recon_abweichung.py [--spec-dir DIR] [--adapter-dir DIR] [--papier DATEI]`; Exit 0 synchron (still), 1 Abweichung mit Reparaturzeile auf stdout, 2 fehlende/unlesbare/ungültige Eingabe mit Grund auf stderr. Nur lesend, keine Reparatur; als eigener Hinweis-Schritt mit `continue-on-error: true` in `ks-papier`, blockiert keinen PR.
+
+## Orca-Profilfreigabe — `scripts/orca_profil_freigabe.py` (GL-32)
+
+Zweck: gesperrte Darstellungs-Schalter eines Orca-Profils freigeben. Dry-run:
+`python scripts/orca_profil_freigabe.py zeigen [--db PFAD]`. Einschalten:
+`python scripts/orca_profil_freigabe.py setzen --db PFAD [--mit-dashboard]`.
+Risiko: schreibt in die Orca-Profil-Datenbank; nur bei geschlossener App.
+Vorher wird eine SQLite-Sicherung im Profilordner angelegt und ihr Pfad angezeigt.
+Rollback: `python scripts/orca_profil_freigabe.py zurueck --db PFAD --sicherung SICHERUNG`.
+Ohne `--db` wird bei mehreren Profilen die Auswahl verweigert.
+
 ## strace-Pfad-Auswertung — `scripts/ks_bau_strace_auswertung.py` (#3543)
 
 `notwendigkeit: muss` · SYS-KSBAU-01 W-KSBAU-1 Etappe 1.5, Konsument 6.4.
@@ -170,7 +359,7 @@ ausserhalb des eigenen Probe-Temp und die gesperrten Datenzugriffe werden verwei
 Fehler bleiben sichtbar. Secret-Pfade werden vor dem Oeffnen gesperrt: komponentenweise
 und ohne Beachtung der Gross-/Kleinschreibung `.env*`, `*.key`, `*.pem`, `id_rsa*`,
 `*.p12`/`*.pfx`, `credentials*`/`.credentials*` sowie `.ssh`/`.aws`/`.azure`;
-zusaetzlich `G:/config.txt` und Home-Anmeldungen von Codex, Claude, OpenCode, pi,
+zusaetzlich `G:/config.txt` (Datei laut Hans (2026-12-18) laengst geloescht; der Sperre-Eintrag bleibt als Schutz, falls sie wieder entsteht) und Home-Anmeldungen von Codex, Claude, OpenCode, pi,
 gcloud, gh/hub, Docker, npm, netrc und git-credentials. Angeforderter Pfad und
 aufgeloestes Ziel werden geprueft, auch innerhalb eigener Probe-Ordner.
 Dies ist eine benannte Muster-/Pfadsperre, keine Erkennung beliebiger Geheimnisse.
@@ -349,9 +538,14 @@ Verifikation Dienste-Farbe (2026-11-29): **217 Tests bestanden in 40,99 s**, dav
 **Audit-Nachbesserung, Betroffene Stellen und Abhängigkeiten (vor Änderung):** `notwendigkeit: muss`. Änderungen: `scripts/cockpit_quellen.py` (Graph-Fehlergrenze, Freigabe-Matrix, Hook-Zweck, wartende Stelle), `tests/test_cockpit_quellen.py` (Regressionen), dieser Eintrag. Konsumenten: `cockpit_erzeuger.py` (Schema/Hülle), dessen Tests und spätere Glance-Vorlagen; Schema-Felder bleiben gleich. Graph liest Quittungsdateien und vorhandene Checkpoint-/Faden-Leser, Modelle lesen Tabelle A/B samt Freigabe-Spalte, Hooks lesen Datei-Köpfe; Leistung liest dieselben Prometheus-Reihen. Wurzel-Fixes: Fehler am einzelnen Graph-Datensatz begrenzen und laut ausweisen; Freigaben statt Einsatz-Empfehlungen lesen; Hook-Zweck nicht mit Wartetext verwechseln. Sammler/Merkzettel, Katalog-Blätter und `body:null` sind im Ausgangsstand bereits korrigiert und werden erneut getestet. Weitere Änderungen an `worker_tafel.py`/`lage()` (E4), fremden Skripten, Regeln, Settings, Plan-Papier und Hauptordner: **leer**. Die Testprozess-Zählung und der geprüfte E8-Reißleinen-Weg bleiben unverändert.
 
 - `python scripts/worker_tafel.py lage --json`: dieselbe nur lesende Lage wie `lage`, mit typisiertem `handlung`, Listen und Gesamt-Ampel (Fehler/fehlendes Ergebnis rot; sonst Handlungsbedarf, Ausbleiben oder Verspätung gelb; nur laufende Routinen grün). Die Text-Ausgabe bleibt unverändert.
-- `python scripts/cockpit_quellen.py <quelle>`: nur lesende JSON-Quellen `wartende`, `halte`, `wiedervorlagen`, `routinen`, `tests_quarantaene`, `tests_ci`; `handgriffe` ist ein Lese-Alias von `halte`, keine zusätzliche Datei/Quelle im Index. Wartenden-Alter ist eine **Näherung** seit letzter Ticket-Änderung. `test --fall gut|muell|haengt|fehlt` liefert lokale Attrappen ohne Netz. Lesefehler bleiben laut; fehlerhafte Daten liefern absichtlich kein gültiges Quell-Schema.
-- `python scripts/cockpit_erzeuger.py [quellen ...] [--ausloeser takt|hand]`: Sammler mit eigenem Prozess je Quelle (V2: 120 s), höchstens vier gleichzeitig (V3), Schema-Prüfung, atomaren Hüllen unter `assets/daten/` und Laufende in `index.json`. Bei Quellausfall bleibt die letzte gute Zahl samt Erzeugungszeit stehen; ohne guten Lauf beide `null`. Kopiert `tools/cockpit/assets/` und `glance.yml` (Voraussetzung aus den anderen Etappen), ersetzt `@@PORT@@`/`@@ASSETS@@`. Ausgabeort nach V9: `KS_COCKPIT_ORDNER`, sonst `ablage_zustand.ordner()/cockpit`; Port `KS_COCKPIT_PORT`, sonst 8080 (V7/V9). Proben ändern **nicht** `KS_ABLAGE_ORDNER`. Keine Installation, Windows-Aufgaben oder GitHub-Schreibaufrufe; Rücknahme durch Nicht-Aufrufen, keine automatische Löschung vorhandener Daten. E16/V23–V26: je Lauf eine angehängte Zeile in `laeufe_<JJJJ-MM>.jsonl` im Ausgabeort (Monat des lokalen Starts), mit Start, Ende, Dauer, Auslöser und Quellzuständen. Nur exakt `--ausloeser takt` ergibt `takt`, sonst einschließlich unbekanntem Wert `hand`. Exklusive Sperre `laeufe.lock`, Warten ohne Abbruch mit stderr-Lebenszeichen; nie Kürzung, Überschreiben oder Löschen alter Monate. Protokoll-Schreibfehler brechen den Lauf nicht ab: stderr und `index.json.hinweise` nennen den Fehler (sonst `[]`).
-- `pythonw scripts/cockpit_takt_start.py`: E16/V22/V25-Starter für die von Hans anzulegende Aufgabe `KS_cockpit_takt`; startet ausschließlich den Sammler als `python.exe` mit `--ausloeser takt`, wartet auf ihn und gibt seinen Exit-Code weiter. stdout und stderr des Sammlers landen in der Monatsdatei `takt_ausgabe_<JJJJ-MM>.log` im Ausgabeort (Wurzel neben `laeufe_<JJJJ-MM>.jsonl`, anhängend, je Lauf Start- und Endzeile mit Exit-Code, nie gekappt; unter `pythonw.exe` gibt es keine Konsole); der Starter gibt dem Sammler den einmal absolut aufgelösten Ausgabeort als `KS_COCKPIT_ORDNER` mit; lässt sie sich nicht öffnen, endet der Starter mit Fehler. Fensterschutz über `start_hilfe.verborgen_kwargs()`, kein `cmd /c`, WMI-Start oder Graph-Import. Der Sammlerpfad wird relativ zur Starterdatei im jeweiligen Repository aufgelöst; die echte Aufgabe muss nach der Landung die Hauptordner-Fassung rufen, nie den Wegwerf-Ticketordner. Kein Ziel- oder Produktionsschalter, keine Aufgaben-Anlage; Rücknahme durch Nicht-Aufrufen.
+- E21 Routinen-Kacheln: `routinen()` liest weiterhin `worker_tafel.py lage --json` und zusätzlich `routinen_karte.py` als Kindprozess. `KS_KARTE_SKRIPT` ist die Probe-Naht (Pfad eines Ersatz-Python-Skripts, ungesetzt die echte Karte). Der Sammler reicht `KS_ORCA_BIN` (Pfad der Orca-Programmdatei) an den Karten-Prozess weiter, damit die Karte Orca auch unter dem Takt-Konto (`KS_cockpit_takt`) ohne Orca im PATH findet. **90 s** Karten-Grenze (V27, BAUCH; 120 s Quellbudget minus 30 s für Tafel/Aufbau): bei Ausfall bleiben Tafel und Ampel, die Karte zeigt nicht messbar mit Grund. `erreichbar` ist additiv dreiwertig (nur exakt boolesches `runtime.reachable` belegt wahr/falsch). `verspaetet_offen` ersetzt `verspaetet`; `offen_chats` entfällt. `nachgeholt` stammt ausschließlich aus Karten-Terminen mit Erfolg; gleiche Routine und UTC-Minute werden vor der Ampel aus `verspaetet_offen` abgezogen. `alle_routinen` zeigt Orca und Außerhalb-Karte, `nachholen_7d` zählt die vier Zustände plus die ausdrücklich ausgewiesenen nicht messbaren Termine (R8); bei gelesener Karte sind alle fünf Zählfelder einschließlich `nicht_messbar` Pflicht. Fenster **7 Tage**, Pünktlichkeit **10 min** bleiben allein in der Karte gesetzt (V29). `ro_alle` und `ro_nachholen` erhöhen die Seite auf **59 Teile**, ohne weitere Quelle oder Klick-Fenster. `lage`/`lage --kurz` bleiben Tafel-Sicht ohne Abgleich, Kopf **VERSPÄTET (NICHT BESTÄTIGT)**, keine OFFEN-Zeilen; Rest-Risiko-Fußzeile unverändert. Alt-Hülle: erster Lauf ausgefallen/ungueltig, zweiter lesbar (V31); nach Landung zweimal nur Routinen sammeln. Echte Orca-Schließung bleibt ungemessen (P-Routinen (n)), echte gh-Last ist ein Messbefund, keine Zusicherung. Prüfpunkt: `tools/cockpit/pruefen_e15.py --nur P-Routinen`.
+- `python scripts/cockpit_quellen.py <quelle>`: nur lesende JSON-Quellen `wartende`, `halte`, `tafel`, `wiedervorlagen`, `routinen`, `tests_quarantaene`, `tests_ci`; W9-A: `tafel` liest ausschließlich `halte_tafel.py zeigen <TAFEL_TICKET>` (Ticket-Nummer per AST aus dem Bestand), sieben Stellungen mit Herkunft und feste Halte. Nicht lesbare Tafel **oder** nicht lesbares Ticket liefern einen lauten Fehler, nie Ersatz-Stellungen „alle an“. `halte` liefert weiterhin Zahlen/Zeilen samt Ticket-Zustand (unbekannt = `null`), Kurzliste höchstens fünf offene/unbekannte Zeilen und getrennte Zahlen geschlossener Tickets. `handgriffe` ist ein Lese-Alias von `halte`, keine zusätzliche Datei/Quelle im Index. Wartenden-Alter ist eine **Näherung** seit letzter Ticket-Änderung. `test --fall gut|muell|haengt|fehlt` liefert lokale Attrappen ohne Netz. Lesefehler bleiben laut; fehlerhafte Daten liefern absichtlich kein gültiges Quell-Schema.
+- `python scripts/cockpit_erzeuger.py [quellen ...] [--ausloeser takt|hand] [--tafel]`: W9-A: der eigene Einstieg `--tafel` schreibt ausschließlich `assets/daten/tafel.json` atomar sowie eine Zeile in `tafel_laeufe_<JJJJ-MM>.jsonl`, unter eigener Sperre `tafel.lock`; keine Vorlagen, kein `index.json` und kein Gesamtprotokoll. Quelle `tafel` steht nicht in `QUELLEN` und darf nicht im Gesamtlauf mitlaufen (nur ein Schreiber). Zeitgrenze **20 s**, Quelle: W9-A Runde 7 (zwei gh-Lesungen à 8 s plus 4 s Start, ⚠ BAUCH); jeder Fehler ersetzt alte Stellungen durch `zustand: ausgefallen`, bei Zeitüberschreitung `fehler.art: zeitgrenze`, Text „Zeitgrenze 20 s“. Ohne `--tafel`: Sammler mit eigenem Prozess je Quelle (V2: 120 s), höchstens vier gleichzeitig (V3), Schema-Prüfung, atomaren Hüllen unter `assets/daten/` und Laufende in `index.json`. Bei Quellausfall bleibt die letzte gute Zahl samt Erzeugungszeit stehen; ohne guten Lauf beide `null`. Kopiert `tools/cockpit/assets/` und `glance.yml` (Voraussetzung aus den anderen Etappen), ersetzt `@@PORT@@`/`@@ASSETS@@` sowie `@@JS_V@@`/`@@CSS_V@@` (je 12 Hex SHA-256 der kopierten Bytes von `cockpit.js`/`cockpit.css`, als `?v=` an die Asset-Adresse gehängt, damit der Browser eine neue Fassung sofort holt; die CSS-Datei wird per `<link>` in `document.head` geladen, nicht über `theme.custom-css-file`). Ausgabeort nach V9: `KS_COCKPIT_ORDNER`, sonst `ablage_zustand.ordner()/cockpit`; Port `KS_COCKPIT_PORT`, sonst 8080 (V7/V9). Proben ändern **nicht** `KS_ABLAGE_ORDNER`. Keine Installation, Windows-Aufgaben oder GitHub-Schreibaufrufe; Rücknahme durch Nicht-Aufrufen, keine automatische Löschung vorhandener Daten. E16/V23–V26: je Lauf eine angehängte Zeile in `laeufe_<JJJJ-MM>.jsonl` im Ausgabeort (Monat des lokalen Starts), mit Start, Ende, Dauer, Auslöser und Quellzuständen. Nur exakt `--ausloeser takt` ergibt `takt`, sonst einschließlich unbekanntem Wert `hand`. Exklusive Sperre `laeufe.lock`, Warten ohne Abbruch mit stderr-Lebenszeichen; nie Kürzung, Überschreiben oder Löschen alter Monate. Protokoll-Schreibfehler brechen den Lauf nicht ab: stderr und `index.json.hinweise` nennen den Fehler (sonst `[]`).
+- `pythonw scripts/cockpit_takt_start.py [--tafel]`: W9-A: `--tafel` reicht den gleichnamigen Schalter an den Erzeuger weiter; vorbereiteter Befehl für eine **eigene, von Hans/Router nach Landung einzurichtende Aufgabe jede 1 Minute** (Plan W9-A W1). Die bestehende 15-Minuten-Aufgabe bleibt unverändert. Tafel-Starterausgabe steht separat in `tafel_takt_ausgabe_<JJJJ-MM>.log`, anhängend. Kein Anlegen/Ändern einer Aufgabe durch das Skript. Ohne `--tafel`: E16/V22/V25-Starter für die von Hans anzulegende Aufgabe `KS_cockpit_takt`; startet ausschließlich den Sammler als `python.exe` mit `--ausloeser takt` (beim Tafel-Teillauf zusätzlich `--tafel`), wartet auf ihn und gibt seinen Exit-Code weiter. stdout und stderr des Sammlers landen in der Monatsdatei `takt_ausgabe_<JJJJ-MM>.log` im Ausgabeort (Wurzel neben `laeufe_<JJJJ-MM>.jsonl`, anhängend, je Lauf Start- und Endzeile mit Exit-Code, nie gekappt; unter `pythonw.exe` gibt es keine Konsole); der Starter gibt dem Sammler den einmal absolut aufgelösten Ausgabeort als `KS_COCKPIT_ORDNER` mit; lässt sie sich nicht öffnen, endet der Starter mit Fehler. Fensterschutz über `start_hilfe.verborgen_kwargs()`, kein `cmd /c`, WMI-Start oder Graph-Import. Der Sammlerpfad wird relativ zur Starterdatei im jeweiligen Repository aufgelöst; die echte Aufgabe muss nach der Landung die Hauptordner-Fassung rufen, nie den Wegwerf-Ticketordner. Kein Ziel- oder Produktionsschalter, keine Aufgaben-Anlage; Rücknahme durch Nicht-Aufrufen.
+
+**W9-A / Ticket #4052, Audit-Nachzug Runde 3 (2026-12-12):** `ausfall_halte()` prüft den neuen `.nolese`-Kasten „Zum Abhaken nicht lesbar“ und das Fehlen alter halte-Zähler/Zeilen; unabhängige Tafel-Stellungen und deren Stand bleiben sichtbar. Die E15-Probe startet den Gesamt- und den getrennten `--tafel`-Lauf je einmal. Z2/Top-5 und vollständige Detail-Prüfung kennen beide Quellen und prüfen die sieben Schalter ohne Kappung sowie alle Detail-Zeilen samt Befehlstext. Ein Rest von null rendert keinen „weitere 0“-Link. Betroffen: Prüfer, Glance-Vorlage, Prüfer-/Seiten-Tests und dieser Katalog; Änderungen an Quellen, Erzeuger, Starter, CSS, JS, Regeln, Aufgaben, Port 8080 und Hauptordner: **leer**. Bestehender Echt-Lese-Nachweis: `docs/belege/cockpit_w9/w9_a_echtlauf_4052.json`.
+
+Verify RED vor Produktänderung: neuer echter Glance-/Edge-Test `test_tafel_halte_ausfall_e15_echter_dom` scheitert nach 124,99 s mit „V8: Halte-Ausfall nicht übernommen“; `test_tafel_weitere_nur_bei_rest` meldet 3 fehlgeschlagen (0/3/5 Zeilen), 1 bestanden (12 Zeilen). Danach alle 75 Tafel-/Entwurf-Seitentests bestanden, einschließlich Z2-Mutation eines Schalter-Namens; weitere Seiten-Teilläufe: 32 bestanden und 169 bestanden/2 bewusst ausgelassene optionale Belegerzeugungen. Jeder Seiten-Teillauf unter fünf Minuten, Glance/Edge explizit gesetzt. Quellen/Erzeuger: 433 bestanden. Prüfer: 186 bestanden/1 fehlgeschlagen; **kein vollständiges Grün behauptet**: `test_p_routinen_ersatzskripte_und_folgefenster_echter_dom` fällt bereits im unveränderten Routinen-Fall d1 aus. Einzel-Nachprobe ebenfalls rot; read-only Basisvergleich mit `HEAD`-Fassung des Prüfers (dcc96b780b, nur im Modul-Loader ausgetauscht, keine Datei geändert) zeigt denselben d1-Ausfall. Keine Zeitgrenze oder Prüfung dafür gelockert. Die rohe YAML-Vorlage ist vor Ersetzung von `@@PORT@@` kein parsebares YAML; geprüft wird wie im Sammler die ersetzte Konfiguration. Aufgaben-Takt, Live-Frische und Gesamt-E15 sind in dieser Nachbesserung nicht neu abgenommen.
 
 - E6–E9 ergänzen `system`, `leistung`, `graph`, `tickets`, `vergessen`, `modelle`, `hooks_skripte`: damit besitzen alle 13 Index-Quellen Leser. System/Leistung lesen ausschließlich Prometheus-GET und die öffentlichen lokalen Health-Adressen (Prometheus `/-/healthy`, Grafana `/api/health`, Langfuse `/api/public/health`). `--zeit <ISO mit Zone>` bindet alle Prometheus-Abfragen an denselben Zeitpunkt; der Sammler setzt ihn gleich `erzeugt_um` (E6/V13). Leere Reihe bleibt `null`, kaputte Antwort/Ausfall ist laut. Query-Vertrag: offizieller Prometheus-API-Doku-Abruf via Context7 am 2026-11-29, `/api/v1/query?query=…&time=…`; Metriken aus den versionierten Grafana-Abfragen. Aktive Tests werden mit `count(windows_process_info{ks_rolle="tests"})` gezählt, nicht mit dem booleschen `ks:testlauf_aktiv`. `leistung.ziele` zeigt alle Jobs aus `min by (job) (up)` (ein ausgefallenes Ziel macht seinen Job unten) sowie Grafana/Langfuse per Health, keine doppelte Prometheus-Health-Zeile. Alle Last-Gruppen werden sortiert ausgegeben, ohne neue Top-N-Kappe. Health-Unterbudget: V2 / (3 Dienste + 1) = je 30 s (BAUCH, abgeleitet aus V2); alle drei blockierten Dienste brauchen höchstens 90 s, 30 s bleiben für Prometheus. So kann ein hängender Dienst als `unten` erscheinen. Tor P2 bleibt ausdrücklich eine Messlücke (`liefert: false`); persistierte Tor-Endmarken allein beweisen keine laufende Messung, ihr Vorhandensein wird im Hinweis genannt, ohne neue willkürliche Frische-Grenze.
 - `graph` liest Quittungen aus allen Arbeitsordnern **und** `wurzeln.DEFAULT_MAIN_ROOT`; Prozess-Kennung einschließlich Startzeit wie `graph_starter status` (0,5 s Toleranz). Ohne sichere eigene Endmarke kein erfundenes Ende. Exit 2 zählt nur bei laufzugehörigem Checkpoint (Start ≤ Checkpoint ≤ eigene Endmarke) und offenem nächsten Knoten als `wartet_am_halt`, nicht allein wegen einer Log-Zeile. Exit 0 mit eigenem Checkpoint ohne Graph-Ende oder geordnetes Teil-Ende ist `fehler`, nicht pauschal `beendet`. Dafür laufen die bestehenden Checkpoint-/Faden-Leser auf einer SQLite-Sicherung ausschließlich im V9-Ausgabeort; die Originaldatenbank wird mit `mode=ro` geöffnet. Das vermeidet den Schreibweg des Schema-Setups in `build_graph`. Fehlender/unlesbarer Checkpoint oder Faden (einschließlich SQLite-Fehler) bleibt nur für diesen Lauf ungeprüft. Der Status gehört der jüngsten Quittung **je Ordner/Welle**; zusätzlich bleibt jeder nachweislich lebende ältere Lauf sichtbar, der Ordner steht im Text. Historische Endmarken werden nicht gegen aktuelle Checkpoints ausgewertet. `worktrees` zählt die Arbeitsordner, ohne Hauptordner. Für „gestoppt“ besitzt das feste Schema keinen eigenen Wert: ohne eigene Endmarke ausdrücklich `ohne_ende_ungeprueft`.
@@ -393,11 +587,18 @@ Verifikation dieser Runde: **175 Tests bestanden in 9,26 s** (`python -m pytest 
 >
 > **Abgrenzung:** Die ~180 Python-Dateien im Repo-Wurzelordner (`routes_*`, `regie_*`, `pipeline_*`, Provider-Module …) sind die **App selbst** und gehören NICHT hierher → siehe Skill `ks-project-structure`.
 
+## Chef-Lage — `scripts/chef_lage.py` *(#4085, E1–E4)*
+
+Text: [docs/tech/scripts/11za_chef_lage.md](scripts/11za_chef_lage.md) — Chef-Lage-Werkzeug:
+lesende Kandidaten, Rückstand, Meldestand und Precheck; keine Live-Umstellung (E5).
+
 ## Lastwächter — `scripts/lastwaechter.py` *(GL-17C, #3458)*
 
 Text: [docs/tech/scripts/11s_lastwaechter.md](scripts/11s_lastwaechter.md) — meldet
 schwere Prozesse ohne passenden Halter; kein Eingreifen. Enthält den vorbereiteten
-Handgriff für `\KS_lastwaechter` (nicht installiert).
+Handgriff für `\KS_lastwaechter` (nicht installiert). GL-45 (#4951): zählt auch
+Engine-Prozesse (Unity/Unreal) samt Speicher; Stelle `engine` und Import-Weg für
+Fremd-Projekte siehe [11p_startkoordination.md](scripts/11p_startkoordination.md).
 
 ## Ort-Unabhängigkeit und Umzugs-Probe — fünf Skripte *(W-KSBAU-8, #3608)*
 
@@ -416,6 +617,10 @@ Text (Zweck, Aufruf, Exit-Codes, Risiko, Rückweg und Tests): [docs/tech/scripts
 ## Probe-Export — `scripts/ks_bau_export.py` *(W-KSBAU-3.2, #3545)*
 
 Text (Zweck, Aufruf, Exit-Codes, Risiko, Rückweg und Tests): [docs/tech/scripts/11z_ks_bau_export.md](scripts/11z_ks_bau_export.md)
+
+## Daten-Umzug C: nach D: — `scripts/ks_daten_umzug.py` *(GL-19 E5/E5b, #3517)*
+
+Text (Zweck, Aufruf, Ablauf, Risiko, Rückweg, Beispiel): [docs/tech/scripts/11za_ks_daten_umzug.md](scripts/11za_ks_daten_umzug.md)
 
 ## 1. Standard-Checks (Befehle, keine Skripte)
 
@@ -514,6 +719,8 @@ Text: `docs/tech/scripts/10f_brief_preflight.md`
 
 `brief-skelett --klasse <N> --touches <…>` (oder ENV `TOUCHES`) schreibt den Block „Berührte Dateien“; `self-check` Punkt 23 meldet fehlende/leere Blöcke als `⟳ BEDINGT`, ohne den Exit zu verschärfen.
 
+`self-check` Punkt 22 (BLOCK, Exit 2) prüft seit GL-37 #4261 als weiteres Feld von `TEST_PFLICHT_FELDER` die Auftrags-Pflichtzeile `Rechnerlast/Zeit: <Wert + Quelle + Konsequenz> | entfällt, weil <Grund>` (Präsenz, kein Platzhalter; nur Gruppe „Auftrag“, `bericht_check()` nimmt sie aus). Dieselbe Feldprüfung läuft als Vorflug `_vorflug_rechnerlast_zeit()` in `graph_starter.py starte()` für jeden `--build-task-file`, wenn die Station `bau` läuft (Abbruch über `_fail()`, kein Starter-Override). Regel: `regel_rechnerlast_zeit_pflichtfrage`.
+
 ## 10b. Ziel-Verzeichnis am Bau-Adapter — `scripts/cli_adapter.py run` *(SYS-BAUSYSTEM-01 S1-1, 2026-08-15)*
 
 Text: `docs/tech/scripts/10b_cli_adapter.md`
@@ -550,7 +757,7 @@ Text: `docs/tech/scripts/11b_set_schalter.md`
 
 Text: `docs/tech/scripts/11c_ticket_sitzung.md`
 
-`landen` fährt im Bau-System keinen lokalen Vortest oder Kern-Test mehr; Fremd-Projekte behalten ihren lokalen Testlauf.
+`landen` fährt im Bau-System keinen lokalen Vortest oder Kern-Test mehr; Fremd-Projekte behalten ihren lokalen Testlauf. Das Rot-Tor (Abschnitt „Rot-Tor und Verschiebungs-Erkennung“, `scripts/rot_tor.py`) läuft weiter in `landen` nach dem Rebase und vor dem PR (Exit 2 oder 3 halten an), nicht in `--nur-pruefen`; nach `LANDED` startet `landen` den Praxis-Lauf (Abschnitt „Orca-Ticket und Praxis-Lauf“).
 
 `ci_testweg.py vortest-waehlen` wählt den Vortest-Runner (lokal oder GitHub-Rechner ab 45 % Startlast). Der PR-Workflow `.github/workflows/ks-vortest.yml` führt seit GL-5 Landung 3 eine **Prüfreihe** statt der Diff-Auswahl-Tests aus: `python -m pre_commit run --hook-stage manual --from-ref origin/main --to-ref <Kopf-SHA> -v` (Hooks `vortest-*` und ruff/Großdatei in `.pre-commit-config.yaml`, Kleber `scripts/vortest_hook.py`; Summe der Prüfschritte ohne Auslöser höchstens rund eine Minute; Kern-Test und Testlisten-Vergleich laufen nur bei Auslöser, dann darüber und in `vortest_zeiten.py` gesondert ausgewiesen). Er läuft mit `KS_VORTEST=an`; `aus` oder ungesetzt schaltet ihn ab. Alle Hooks laufen auf beiden Wegen; das frühere hosted Überspringen von Docwacht, `papier_check` und Befund-Schutz ist zurückgebaut (Lauf 45504543941: sie liefen hosted wirklich und grün). Hosted stellt der Workflow das venv-Python über `GITHUB_PATH` voran und prüft es (PyYAML), und cacht pip und `PRE_COMMIT_HOME`. `python scripts/vortest_zeiten.py summe --log <datei>` rechnet die Sekunden je Prüfung zusammen (Job-Zusammenfassung), `python scripts/vortest_zeiten.py zeiten --laeufe 20` wertet die letzten Läufe über die Jobs-Schnittstelle aus; `python scripts/befunde_schutz.py --ohne-tests ...` ist die Befund-Schutz-Fassung der Reihe. `testgate_klassen.py diff-auswahl` bleibt unbenutzt bis zum Rückbau (GL5-E13, geparkt).
 Kern-Test: Hook `vortest-kerntest` (`files: ^AGENTS\.md$`, ohne `always_run`) startet `tests/test_kernumbau3_beispiele.py` nur, wenn `AGENTS.md` im Bereich geändert ist (Hans 2026-11-25; Laufzeit 12 s, Auslöser 25 von 346 PRs), sonst „Skipped“.
@@ -558,6 +765,8 @@ Kern-Test: Hook `vortest-kerntest` (`files: ^AGENTS\.md$`, ohne `always_run`) st
 Testlisten-Vergleich: Hook `vortest-testliste` (`always_run`, Vorfilter `ci_testliste_vergleich.testliste_verdacht`) vergleicht die Testlisten von Basis und Kopf samt `Test-entfernt:`-Trailern nur, wenn der PR Tests entfernt oder umbenennt (sonst „übersprungen“, 0,4 s); mit Verdacht 63–155 s (155 s im kalten Erstlauf; Klon-Messung 2026-11-25).
 
 Von Hand: in einem Wegwerf-Ordner `git reset --soft <Basis>`, dann der obige Befehl mit `--to-ref <Kopf-SHA>` (Schrumpf-Prüfung, Fenster-Verbot und Secret-Datei-Schutz lesen den Index; der Kleber bricht sonst mit Exit 1 ab). `landen --nur-pruefen` startet diese Prüfer nicht.
+
+Schließen-Gegenprobe (#5107): `ticket_sitzung.py luecke <nr>` liest nur und nennt Anker, ungeklärte Kommentare (URL) und `Geklärt:`-/`Erledigt:`-Vorlagen; `nachzug.py` schreibt bei FERTIG den Auto-Stand. `PRAXIS-LAUF GRUEN commit=…` wird dabei nicht gegen den gelandeten Commit geprüft (harmlos: GRUEN öffnet nichts, es fällt nur als Träger weg).
 
 ## 11c-2. Messweg der Ziel-Karte — `scripts/schlank_messung.py` *(SYS-SCHLANK-01 E4.2, neu 2026-10-22)*
 
@@ -570,6 +779,8 @@ Text: `docs/tech/scripts/11c_3_board_abgleich.md`
 ## 11c-4. Nachzug von main (Chef und Mini) — `scripts/nachzug.py` *(SYS-NACHZUG-02, 2026-11-17)*
 
 Text: `docs/tech/scripts/11c_4_nachzug.md`
+
+Beiblatt 11c-4b (Link für Hans, `scripts/link_fuer_hans.py`, SYS-RECHNERVERBUND-01 RV-10, Z7, #4930, neu 2026-12-18): Datei `11c_4b_link_fuer_hans.md` im selben Ordner. Der Index ist eingefroren (`tests/test_t2304_w2_beispiele_werkstatt.py`), darum keine eigene `##`-Überschrift.
 
 ## 11c-5. Tempo-Ableitung — `scripts/tempo_ableitung.py` *(SYS-ZEITGEFUEHL-01 W-ZG-1 / Ticket #1556, neu 2026-11-08)*
 
@@ -673,3 +884,34 @@ Text: `docs/tech/scripts/15_ci_skripte_des_github_testlaufs.md`
 
 `scripts/runner_zustand.py ist|abgleich` (#3127 E5): Runner-Metadaten und Soll-Abgleich,
 nur meldend, Exit immer 0; Aufrufe, Grenzen und Rückweg in §15g der Detail-Datei.
+
+## Wartezeit-Zählung — `scripts/zu_hans.py` *(SYS-REVIEWBOT-01 B1, #4978)*
+
+`python scripts/zu_hans.py --stunden [--seit ISO] [--bericht DATEI.jsonl]` zählt nur lesend Wartestunden je ISO-Woche (Europe/Berlin) und Grund (`zielkarte|admin|sonst`, Zuordnung `STUNDEN_ZUORDNUNG` in `scripts/zu_hans_zaehlung.py`) als JSONL (`{"woche","grund","stunden","faelle","offen"}`; offene Halte zählen bis zum Zählzeitpunkt und stehen unter `offen`); jede Abfrage-Obergrenze endet sichtbar als `unvollstaendig` mit Exit 2, nie still gekürzt.
+
+## Review-Bot — `scripts/review_antrag.py` · `scripts/review_lage.py` *(SYS-REVIEWBOT-01 B3, #4980)*
+
+**Zweck:** Antragsweg und Bot-Seite des Review-Bots (Bauplan `docs/vorhaben/bau-system/4928-sys-reviewbot-01/BAUPLAN_SYS-REVIEWBOT-01.md`, S1–S6, E1–E3, E9). Nur Stdlib; `review_lage.py` importiert `review_antrag.py` aus demselben Ordner (B4 installiert beide nach `bot\`). **Installation:** beide Skripte laden `absender_vormerkung.py` (Marke `sitzungsmarke`) und `review_antrag.py` zusätzlich `herzschlag.py` (Marken-Abtrennung); B4 kopiert `absender_vormerkung.py` und `herzschlag.py` mit nach `bot\`. Rolle: `docs/worker/bots/ks-review.SOUL.md`. Ohne Eintrag in `zeitplan.json`.
+
+**Wurzel:** `C:\ProgramData\KS-Freigabe\`; übersteuerbar nur über die Umgebungsvariable `KS_FREIGABE_WURZEL` (Tests: `tmp_path`). Kein anderer Ersatzort.
+
+**`python scripts/review_antrag.py`** (Sitzungsseite)
+- `einreichen --ticket N --art zielkarte|admin --kennung <[a-z0-9-]+> --gegenstand <Satz>` plus bei `zielkarte` `--karte <Kommentar-Link|Ticket-Link|Text>` (kein lokaler Pfad), bei `admin` `--klasse --skript <lokale .ps1> [--abhaengigkeit <Datei>]… --begruendung --rueckgaengig`. Prüft die Form lokal vor jedem gh-Aufruf, rechnet die Hashes selbst, legt `eingang\<N>-<kennung>\` an (besteht er schon: Fehler, kein Überschreiben), postet den Kommentar `## Antrag an Review-Bot` mit Sitzungsmarke und setzt danach das Label `antrag-an-bot` (das Label muss im Repo existieren). Scheitert der Kommentar, wird der eben angelegte Ordner wieder entfernt; scheitert nur das Label, bleibt der Eingang (der Kommentar steht) und der Fehler nennt es. Exit 0 · 1 gh-Fehler · 2 formwidrig (Fehlerliste auf stderr).
+- `offen`: Anträge ohne Spur des Bots zur selben Antrag-Id. „Erledigt“ ist ein Antrag nur mit der Datei `stempel\entscheide\<id>.json` (`antrag_id`, `urteil`, `grund`, `zeit`, `kommentar_url`), die nur der Arbeiter schreibt; ein `## Bot-Entscheid`-Kommentar allein zählt nie (auch ein Sitzungs-Kommentar mit diesem Kopf nicht). Bei `freigegeben` gehört die Beleg-Datei `abnahmen\<id>.json`/`freigaben\<id>.json` dazu; fehlt sie, bleibt der Antrag offen und wird im nächsten Lauf neu entschieden (eine gh-Abfrage: Issues mit Label samt Kommentaren, `--limit 100`, ⚠ BAUCH). Ein Antrag ohne gültige Id bekommt die abgeleitete Id `<ticket>-kommentar-<nr>`.
+
+**`python scripts/review_lage.py`** (Bot-Seite, Konto `ks-review`)
+- ohne Befehl = **Tor** (ohne Modell, im Takt): Schalter nicht sicher `an` → Ende ohne gh und Modell; „Läuft ein Arbeiter?“ = ein nicht-blockierender Sperrversuch auf `stempel\arbeiter.lock` (sofort wieder freigegeben; nicht prüfbar → Exit 1, kein Wecken). Ist die Sperre gehalten, liest das Tor PID, Startzeit und Zeit aus `stempel\lebenszeichen.json`: frisches Lebenszeichen → Ende („Arbeiter läuft“); Lebenszeichen unlesbar oder PID nicht lebend → Zeile in `tor.log`, nichts getan (Exit 1); Lebenszeichen älter als die Schwelle → Zeile „Arbeiter hängt“, Arbeiter-Baum beendet (`taskkill /PID <pid> /T /F`), der nächste Takt bearbeitet neu. Ist die Sperre frei: eine gh-Abfrage, bei offenem Antrag `review_lage.py arbeiter` abgekoppelt starten (Zeile „Arbeiter gestartet“). **Überlappungsschutz** ist die Betriebssystem-Dateisperre (Windows `msvcrt.locking` nicht-blockierend, sonst `fcntl.flock`), die der Arbeiter für seine ganze Laufzeit hält; bekommt er sie nicht (zweites Tor, zweiter Arbeiter), endet er sofort ohne Arbeit (Zeile „Arbeiter endet sofort“). Die Sperre endet mit dem Prozess; es gibt keine Räum-Logik für verwaiste Sperren. gh-Fehler weckt nie (Zeile „gh-Fehler“). Schwelle `--schwelle-min`, **Wert 30 Minuten · Quelle: zwei Takte zu 15 Minuten (Bauplan E3), keine Messung · Konsequenz: ein Arbeiter ohne Lebenszeichen länger wird beendet, zu knapp bräche einen langen Lauf ab · ⚠ BAUCH, wird nach Probe (e) in B5 E3 gesetzt.** Es gibt keine Stoppuhr um den `claude -p`-Aufruf.
+- `arbeiter`: je offenem Antrag (der Reihe nach, Schalter vor jedem Antrag neu gelesen) Stempel „Antrag gelesen“ → Vor-Schicht ohne Modell (Formfehler, Hash-Abweichung oder fehlende Datei → `form-rueckweisung`; deklarierte gesperrte Klasse → `liegen-gelassen`/`sperrliste`) → sonst ein `claude -p`-Aufruf ohne Werkzeuge (`--tools ""`, Rolle als `--system-prompt`, `--output-format json`, `--json-schema`; Antrag, Karte und Skript als abgegrenzte DATEN) → Antwort streng geprüft (Fehler → keine Entscheidung, Zeile „Arbeiter-Fehler“, der nächste Takt wiederholt) → bei `admin`+`freigegeben` Kopie nach `freigaben\<id>\` aus denselben geprüften Bytes, Stempel „Skript kopiert“ → Schalter erneut gelesen (nicht `an`: nichts posten, Zeile „Schalter nicht an“, Antrag bleibt offen) → S3-Kommentar (mit Zeile `Protokoll:`) → Spur `stempel\entscheide\<id>.json` (bei jedem Urteil) → Schalter erneut gelesen (nicht `an`: keine Beleg-Datei, auch keine S4-Zeile) → Beleg-Datei mit der `kommentar_url` des Kommentars (`freigaben\<id>.json` bzw. `abnahmen\<id>.json`), Stempel „Beleg geschrieben“. Scheitert das Anhängen der S4-Zeile, entsteht keine Abnahme-Datei (Zeile „S4-Zeile nicht angehängt“, „Arbeiter-Fehler“; der Antrag bleibt offen). Bei `zielkarte`+`freigegeben` hängt der Arbeiter die S4-Zeile `**Vom Review-Bot abgenommen am JJJJ-MM-TT** · Beleg <Link>` per Kommentar-Änderung an (der Link ist der des eigenen Kommentars). `karte_sha12` = erste 12 Hex-Zeichen SHA-256 über den **Ziel-Karten-Block ohne Abnahme-Zeilen** (nach dem Block-Schnitt entfällt jede Zeile, die nach führendem Leerraum mit `**Von Hans abgenommen am` oder `**Vom Review-Bot abgenommen am` beginnt, dann Zeilenenden normalisieren und hashen; so bleibt der Hash gleich, wenn die Sitzung die Bot-Zeile einsetzt; der Block = Text nach der ersten `## Ziel-Karte…`-Überschrift bis zur nächsten `## `-Sektion; Schnitt wie `kontra.treue_ersatzgrundlage`: ohne Code-Zäune, ohne HTML-Kommentare; in `review_lage.ziel_karte_block` nachgebildet, Paritäts-Test gegen `gate_vorflug`), `\r\n` und `\r` zu `\n`; dem Modell wird derselbe Block übergeben; ohne Block `form-rueckweisung` („Karte ohne Abschnitt ## Ziel-Karte“). Der Beleg trägt die Zeit seines Schreibens (nicht die des Kommentars). Der Bot entfernt das Label `antrag-an-bot` nie (Wurzel-Fix des Label-Rennens); offen/erledigt bestimmt allein die Spur `stempel\entscheide\<id>.json`. Folge: Tickets mit Label bleiben in der Abfrage, bis das Ticket geschlossen wird (Grenze `ISSUE_LIMIT` 100, ⚠ BAUCH). `einreichen` setzt das Label erst nach dem Kommentar. Exit 0 · 1 mindestens ein Antrag nicht entschieden.
+- `--probe`: liest `bot\probe_antrag.json`, läuft ohne Tor, ohne gh, auch bei Schalter `aus`, ruft das Modell einmal, schreibt `freigaben\<id>.json` (mit `"probe": true`, `ticket` null) samt Kopie und `stempel\probe_e.json` (`start`, `ende`, `dauer_s`, `urteil`). Exit 0 freigegeben · 1 Modell-Fehler oder anderes Urteil · 2 Probe-Antrag formwidrig.
+
+**Dateien (unter der Wurzel):** `vertretung.json` (nur lesen), `eingang\`, `freigaben\`, `abnahmen\`, `bot\ks-review.SOUL.md` (Rolle, nur diese Kopie), `stempel\arbeiter.lock` (leer; nur Träger der Betriebssystem-Dateisperre), `stempel\lebenszeichen.json` (`{"zeit","schritt","antrag_id","pid","start"}`), `stempel\entscheide\<id>.json` (Spur je Entscheid), `stempel\tor.log` (nur anhängen: `<ISO-UTC> · <Was> · <Detail>`), `stempel\probe_e.json`.
+
+**Dateinamen (Router-Entscheid 5k):** Abhängigkeits-Dateinamen nur nach `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`, ohne `..`, ohne Endpunkt, ohne reservierte Windows-Namen (CON, PRN, AUX, NUL, COM1–9, LPT1–9); `einreichen` und der Arbeiter prüfen gleich, der Arbeiter liest und kopiert nur Pfade, die nach `resolve()` innerhalb von `eingang\<antrag-id>\` bzw. `freigaben\<antrag-id>\` liegen; Symlink/Reparse-Punkt → `form-rueckweisung`.
+
+**Probe-Antrag-Format** (`bot\probe_antrag.json`): `{"probe": true, "antrag_id": "probe-<[a-z0-9-]+>", "gegenstand", "klasse": <freigebbar>, "skript": "<Dateiname.ps1 im Wurzel-Ordner, z. B. probe_skript.ps1>", "begruendung", "rueckgaengig"}`; kein Ticket, keine Abhängigkeiten.
+
+**Tests:** `python -m pytest tests/test_review_antrag.py tests/test_review_lage.py tests/test_review_konsument.py -q` (ohne Netz und Modell). Nicht abgedeckt: echte Windows-Rechte und Besitzer (B4/B5), echtes `claude -p` und GitHub (B5 E4).
+
+**Konsumentenpfad (E4):** `tests/test_review_konsument.py` spielt die ganze Kette gegen die Test-Wurzel durch: `review_antrag.py einreichen` (Befehlszeile) → Tor → Arbeiter (Modell und gh gestubbt) → Entscheid-Kommentar, Beleg-Datei, Spur → Abnahme-Prüfung; dazu Schalter `aus` (kein Beleg, kein Modell-Aufruf) und Sperrliste/X2 (bleibt liegen). **Offen ausgewiesen:** Die echte Abnahme-Erkennung (`kontra.py`, `einordnung_waechter.py`) ist B2 und noch nicht auf `main`; der Test prüft gegen eine test-lokale Nachbildung der S4-Bedingungen (Beleg-Datei, `kommentar_url`, `karte_sha12`, Beleg-`zeit` bei Schalter `an`; nicht nachgebildet: Besitzer `ks-review`, Reparse-Punkt). Der echte Konsumenten-Aufruf-Pfad liegt in B5 E4. Der Bot schreibt kein Repo: die Sitzung übernimmt die S4-Zeile aus dem Bot-Entscheid selbst neben die Hans-Zeile (Router-Entscheid 2; die Nachbildung rechnet `karte_sha12` über den Block ohne die beiden Abnahme-Zeilen, B2 muss dasselbe tun, sonst ändert die Zeile ihre eigene Prüfsumme).
+
+**Sweep (E5):** `python scripts/worker_automationen.py soul-angleichen --bot ks-review` (ohne `--schreiben`, 2026-12-19) endet mit Exit 2 und der Meldung `FEHLER · Rollen-Quelle fehlt: D:/00_AI_Projekte/01_Bau_System/Bau_System/docs/worker/bots/ks-review.SOUL.md`: der Sweep liest die Rolle aus dem Hauptordner, wo sie bis zur Landung von B3 nicht liegt. Kein Eingriff in `worker_automationen.py` oder `zeitplan.json`; der Lauf ist nach der Landung zu wiederholen (Fund-Triage beim Router).

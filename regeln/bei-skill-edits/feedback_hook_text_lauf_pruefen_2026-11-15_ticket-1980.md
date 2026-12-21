@@ -1,6 +1,6 @@
 ---
 name: Hook-Text ändern — den Lauf prüfen, nicht nur die Syntax
-description: "Ein Hook-Skript, das seinen Python-Teil in einfachen Anführungszeichen einbettet (disziplin_hook_ks.sh), bricht an Apostrophen im Text: gemessen bei einem und drei Apostrophen meldet schon bash -n einen Fehler (Exit 2, Lauf Exit 127), bei zwei und vier liefert der Hook stumm gar nichts mehr — Exit 0, bash -n grün. Kein Apostroph im Python-Teil; nach jeder Änderung den Hook mit Test-Eingabe laufen lassen und die Ausgabe prüfen."
+description: "Python-Hook in einfachen Anführungszeichen: kein Apostroph im Python-Teil (an einer Stelle gemessen bricht er, sonst ungemessen); Lauf mit Testeingabe prüfen."
 lagen:
   - Bei Skill-Edits
 bindung: P2

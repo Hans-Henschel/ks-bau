@@ -28,6 +28,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -302,6 +303,235 @@ def _schreibe(hauptordner, abw, schritte, relativ, hooks):
     if rest:
         raise OrtGitFehler("nach anwenden bleiben Abweichungen: %s" % "; ".join(rest), schritte)
     return schritte
+
+
+# --- Kern-Schalter-Wächter (SYS-FIXDIENST-01, Ticket #4768) ------------------------
+# Laien-Ebene: Läuft ein Git-Befehl mit gesetzten Orts-Variablen (GIT_DIR/GIT_WORK_TREE),
+# kann er `core.worktree` oder `core.bare` in die GEMEINSAME Konfig eines Haupt-Klons
+# schreiben; danach zeigt der Haupt-Arbeitsbaum auf einen fremden Ordner. Dieser Baustein
+# liest die beiden Einträge gezielt und meldet jede Änderung laut. Er heilt nichts.
+# Technik: Auflösung des gemeinsamen Verzeichnisses mit bereinigter Umgebung
+# (`git_umgebung()`), Lesen je Schlüssel mit `git config --file <config> --get`
+# (gegen überlagerte Konfiguration unempfindlich), Meldungsvertrag M1–M5 im Bauplan
+# `docs/vorhaben/bau-system/4768-core-worktree-waechter/BAUPLAN_SYS-FIXDIENST-01_core-worktree.md`.
+KERN_SCHALTER = ("core.worktree", "core.bare")
+KERN_SCHALTER_MARKE = "KERN-SCHALTER-BEFUND:"
+_BARE_FALSCH = ("false", "no", "off", "0")
+_NICHT_GESETZT = "nicht gesetzt"
+_STAND_UNBEKANNT = "Änderungsstand unbekannt, nichts überschrieben"
+# Quelle: Länge wie `gekappt(…, 200)` in welle_merge (Fetch-/Status-Grund). Konsequenz: nur
+# die Anzeige ist gekappt (mit sichtbarem Marker), nie die Entscheidung.
+_GRUND_MAX = 200
+
+
+def _kappe(text: str, n: int = _GRUND_MAX) -> str:
+    text = (text or "").strip()
+    if len(text) <= n:
+        return text
+    return "%s… [+%d Zeichen gekappt (nicht angezeigt)]" % (text[:n], len(text) - n)
+
+
+def _git_eintrag_aufwaerts(ort: str) -> bool:
+    """True, wenn in `ort` oder einem Elternordner ein `.git`-Eintrag (Ordner oder Datei) liegt."""
+    aktuell = os.path.abspath(ort)
+    while True:
+        if os.path.lexists(os.path.join(aktuell, ".git")):
+            return True
+        eltern = os.path.dirname(aktuell)
+        if eltern == aktuell:
+            return False
+        aktuell = eltern
+
+
+def kern_aufloesen(git_ort: str) -> tuple:
+    """Gemeinsames Git-Verzeichnis von `git_ort` bestimmen.
+
+    Rückgabe: ("ok", <absoluter config-Pfad>) | ("ausgelassen", Grund) = kein Repository |
+    ("fehler", Grund). Der Text `not a git repository` allein trennt nicht (kaputter HEAD,
+    gitfile ins Leere melden ihn auch, Messung K14): „kein Repository“ gilt nur, wenn
+    zusätzlich kein `.git`-Eintrag in Ordner oder Eltern liegt; jeder andere Fall ist ein Fehler."""
+    ort = os.path.abspath(str(git_ort))
+    if not os.path.isdir(ort):
+        return "fehler", "Ziel fehlt: %s" % ort
+    try:
+        p = git_lauf(["rev-parse", "--path-format=absolute", "--git-common-dir"], ort)
+    except FileNotFoundError as exc:
+        return "fehler", "git nicht gefunden: %s" % exc
+    except (OSError, subprocess.SubprocessError, OrtGitFehler) as exc:
+        return "fehler", "git-Aufruf gescheitert: %s" % _kappe(str(exc))
+    if p.returncode == 0:
+        common = (p.stdout or "").strip()
+        if not common:
+            return "fehler", "git meldet kein gemeinsames Verzeichnis (leere Ausgabe)"
+        return "ok", os.path.join(os.path.normpath(common), "config")
+    text = (p.stderr or p.stdout or "").strip()
+    if "not a git repository" in text and not _git_eintrag_aufwaerts(ort):
+        # Grund ohne Pfad: die Zeile bleibt zwischen Laeufen mit wechselndem Ziel gleich (Byte-Vergleiche
+        # in bestehenden Tests); das Ziel kennt der Aufrufer.
+        return "ausgelassen", "kein Repository"
+    return "fehler", "rc=%s %s" % (p.returncode, _kappe(text))
+
+
+def _kern_lesen_eins(config: str, schluessel: str) -> tuple:
+    """("gesetzt", Wert) | ("fehlt", None) | ("lesefehler", Grund) – nur Datei `config`."""
+    try:
+        p = git_lauf(["config", "--file", config, "--get", schluessel], os.path.dirname(config))
+    except (OSError, subprocess.SubprocessError, OrtGitFehler) as exc:
+        return "lesefehler", _kappe(str(exc))
+    if p.returncode == 0:
+        # nur der abschließende Zeilenumbruch der git-Ausgabe fällt weg; Leerzeichen sind Teil des Werts
+        wert = p.stdout or ""
+        if wert.endswith("\n"):
+            wert = wert[:-1]
+        if wert.endswith("\r"):
+            wert = wert[:-1]
+        return "gesetzt", wert
+    # exit 1 heißt „Schlüssel fehlt“ ODER „Datei fehlt“ (Messung K10): Datei zuerst prüfen.
+    if p.returncode == 1 and os.path.isfile(config):
+        return "fehlt", None
+    return "lesefehler", "rc=%s %s" % (p.returncode, _kappe(p.stderr or p.stdout or "Datei fehlt"))
+
+
+def kern_schalter_lesen(git_ort: str) -> dict:
+    """Liest `core.worktree` und `core.bare` aus der gemeinsamen Config von `git_ort`.
+
+    {"aufloesung": "ok"|"ausgelassen"|"fehler", "grund": str, "config": Pfad,
+     "werte": {schluessel: (art, wert)}} – `werte` nur bei "ok"."""
+    art, rest = kern_aufloesen(git_ort)
+    if art != "ok":
+        return {"aufloesung": art, "grund": rest, "config": "", "werte": {}}
+    return {"aufloesung": "ok", "grund": "", "config": rest,
+            "werte": {k: _kern_lesen_eins(rest, k) for k in KERN_SCHALTER}}
+
+
+def kern_ist_befund(schluessel: str, zustand: tuple) -> bool:
+    """`core.worktree` gesetzt oder `core.bare` ungleich false."""
+    art, wert = zustand
+    if art != "gesetzt":
+        return False
+    if schluessel == "core.bare":
+        return (wert or "").strip().lower() not in _BARE_FALSCH
+    return True
+
+
+def kern_blockgruende(git_ort: str) -> list:
+    """Landeweg (E1, M5): leere Liste = Hauptordner in Ordnung, sonst je Grund eine Meldung.
+    Der Hauptordner ist per Definition ein Repository: jede Nicht-Bestimmbarkeit blockiert."""
+    lesung = kern_schalter_lesen(git_ort)
+    if lesung["aufloesung"] != "ok":
+        return ["Kern-Schalter nicht bestimmbar: %s — %s" % (lesung["grund"], _STAND_UNBEKANNT)]
+    gruende = []
+    for schluessel in KERN_SCHALTER:
+        zustand = lesung["werte"][schluessel]
+        if zustand[0] == "lesefehler":
+            gruende.append("Kern-Schalter nicht lesbar: %s — %s" % (zustand[1], _STAND_UNBEKANNT))
+        elif kern_ist_befund(schluessel, zustand):
+            if schluessel == "core.worktree":
+                gruende.append("core.worktree gesetzt auf %s in %s — %s" % (
+                    zustand[1], lesung["config"], _STAND_UNBEKANNT))
+            else:
+                gruende.append("core.bare=%s in %s — %s" % (
+                    zustand[1], lesung["config"], _STAND_UNBEKANNT))
+    return gruende
+
+
+def _text(zustand: tuple) -> str:
+    return zustand[1] if zustand[0] == "gesetzt" else _NICHT_GESETZT
+
+
+def _pfad_fuer_befehl(pfad: str) -> str:
+    # POSIX-Single-Quotes (shlex.quote): jedes Argument ein Wort, keine Expansion von $ ` & % usw.
+    return shlex.quote(pfad)
+
+
+class KernWaechter:
+    """Vorher/Nachher-Vergleich um einen Lauf (E2). `vorher` wird beim Anlegen einmal gelesen
+    (Auflösung einmal, Config-Pfad absolut); `nachher_vergleich()` liest dieselbe Datei erneut.
+    Meldungen gehen sofort auf stderr; `befund_zeilen` sammelt alle Befundzeilen (M1)."""
+
+    def __init__(self, ziel):
+        self.ziel = None if ziel is None else str(ziel)
+        self.befund_zeilen: list = []
+        self.warn_zeilen: list = []     # Wächter-Warnungen aus dem Adapter-Ziel: ändern den Exit nie
+        self.config = ""
+        self._git_bash_hinweis = False
+        self.vorher: dict = {}
+        if self.ziel is None:
+            return
+        try:
+            art, rest = kern_aufloesen(self.ziel)
+        except Exception as exc:  # noqa: BLE001 — Wächter darf den Lauf nie verdrängen
+            art, rest = "fehler", "%s: %s" % (type(exc).__name__, _kappe(str(exc)))
+        if art == "ok":
+            self.config = rest
+            self.vorher = {k: _kern_lesen_eins(rest, k) for k in KERN_SCHALTER}
+            self._lesefehler_melden("vorher", self.vorher)
+        elif art == "ausgelassen":
+            self._schreibe("HINWEIS (Kern-Wächter): ausgelassen — %s" % rest)
+        else:
+            self._schreibe("WARNUNG (Kern-Wächter): Auflösung gescheitert — %s" % rest)
+
+    @staticmethod
+    def _schreibe(zeile: str) -> None:
+        try:
+            sys.stderr.write(zeile + "\n")
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001 — Melden darf nie werfen
+            pass
+
+    def _lesefehler_melden(self, wann: str, werte: dict) -> None:
+        for k in KERN_SCHALTER:
+            if werte[k][0] == "lesefehler":
+                self._schreibe("WARNUNG (Kern-Wächter): %s %s nicht lesbar (%s) — ungemessen, "
+                               "kein Befund möglich" % (k, wann, werte[k][1]))
+
+    def _befund_zeile(self, schluessel: str, vorher: tuple, nachher: tuple) -> str:
+        if vorher[0] == "gesetzt":
+            befehl = "git config --file %s %s %s" % (
+                _pfad_fuer_befehl(self.config), schluessel, _pfad_fuer_befehl(vorher[1]))
+        else:
+            befehl = "git config --file %s --unset %s" % (_pfad_fuer_befehl(self.config), schluessel)
+        return ("%s Änderung an %s im Laufzeitfenster dieses Laufs (%s → %s) — "
+                "Reparatur-Vorschlag: %s" % (KERN_SCHALTER_MARKE, schluessel, _text(vorher),
+                                             _text(nachher), befehl))
+
+    def eintragen(self, zeilen) -> list:
+        """Befundzeilen (z. B. aus dem Adapter-stderr) übernehmen; neue gehen auf stderr."""
+        neu = []
+        for z in zeilen or []:
+            z = str(z).strip()
+            if not z:
+                continue
+            liste = self.befund_zeilen if z.startswith(KERN_SCHALTER_MARKE) else self.warn_zeilen
+            if z not in liste:
+                liste.append(z)
+                neu.append(z)
+                self._schreibe(z)
+                if liste is self.befund_zeilen and not self._git_bash_hinweis:
+                    self._git_bash_hinweis = True
+                    self._schreibe("HINWEIS (Kern-Wächter): Rücksetz-Befehle gelten für Git-Bash "
+                                   "(POSIX-Single-Quotes).")
+        return neu
+
+    def nachher_vergleich(self) -> list:
+        """Liest die Config erneut und meldet jede neue Änderung (M1). Kein Selbst-Heilen."""
+        if not self.config:
+            return []
+        nachher = {k: _kern_lesen_eins(self.config, k) for k in KERN_SCHALTER}
+        self._lesefehler_melden("nachher", nachher)
+        zeilen = []
+        for k in KERN_SCHALTER:
+            v, n = self.vorher[k], nachher[k]
+            if "lesefehler" in (v[0], n[0]) or v == n:
+                continue
+            # M1: jede Änderung im Laufzeitfenster wird gemeldet (auch Entfernen / bare→false).
+            zeilen.append(self._befund_zeile(k, v, n))
+        return self.eintragen(zeilen)
+
+
+def kern_waechter(ziel) -> KernWaechter:
+    """Wächter für den Ordner `ziel` anlegen (liest `vorher`)."""
+    return KernWaechter(ziel)
 
 
 def _haupt_vorgabe() -> str:

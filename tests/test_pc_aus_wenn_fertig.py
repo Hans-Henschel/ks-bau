@@ -488,6 +488,23 @@ def test_wegwerf_ordner_zaehlt_nicht_und_wird_gemeldet(tmp_path):
     assert '2 Wegwerf-Ordner übersprungen' in result.hinweise
 
 
+def test_wegwerf_ordner_unter_neuem_temp_ort_d_temp_zaehlt_nicht(tmp_path):
+    # E5b Bau-Schritt 1 (GL-19, Beispiel (a)): mit TEMP=D:\Temp heisst der Projektordner eines
+    # Wegwerf-Laufs `D--Temp-...` und darf nicht als Sitzung zaehlen (Claude kodiert den Pfad so).
+    jsonl(tmp_path / 'D--Temp-ks-pr2m-a', 's7.jsonl', 10)
+    jsonl(tmp_path / 'd--temp-opencode-ks-b', 's6.jsonl', 10)
+    result = pc.pruefen('fake', tmp_path, JETZT, echte_verlaeufe(Fakes(marks=[])).seam)
+    assert result.ruhig
+    assert '2 Wegwerf-Ordner übersprungen' in result.hinweise
+
+
+def test_echtes_repo_unter_d_zaehlt_weiter_neben_d_temp_wegwerf(tmp_path):
+    # Gegenprobe: ein echter Projektordner auf D: (`D--00-AI-Projekte-...`) bleibt eine Sitzung.
+    jsonl(tmp_path / 'D--00-AI-Projekte-01-Bau-System', 's1.jsonl', 10)
+    jsonl(tmp_path / 'D--Temp-ks-pr2m-a', 's7.jsonl', 10)
+    assert not pc.pruefen('fake', tmp_path, JETZT, echte_verlaeufe(Fakes(marks=[])).seam).ruhig
+
+
 def test_repo_sitzung_ohne_marke_jung_blockiert(tmp_path):
     # Erste Prüfung: Hauptdatei vor 2 min (innerhalb INTERVALL) -> nicht ruhig.
     jsonl(tmp_path / PROJ, 's1.jsonl', 120)

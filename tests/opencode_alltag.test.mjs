@@ -1,14 +1,16 @@
-// W-OC-TITEL-SOFORT-1 — Node-Test für .opencode/plugins/ks_session_title.js.
+// W-OC-TITEL-SOFORT-1 — Node-Test für .opencode/plugins/ks_session_title/index.js.
 // Umstellung der Alt-Szenarien (W-OC-TITEL-VOLLFORM-1) auf die NEUE Achse:
 //   Titel = GENAU der Brückenwert (kein Thema, kein Anhang), geschrieben SOFORT
 //   bei session.created; abweichende Titel (Agent-Erfindung, Hand-Rename) setzt
-//   der session.updated-Abgleich zurück; SUB-Sitzungen (parentID oder
+//   der session.renamed-Abgleich zurück; SUB-Sitzungen (parentID oder
 //   KS_OC_SITZUNG_ART=sub) werden NIE angefasst — 0 Updates, 0 Brückenaufrufe.
-// Gleiche Mock-Form wie vorher (aufgezeichneter v1-SDK-Vertrag, REALE
-// Python-Brücke via scripts/session_label.py, kein npm-Install).
+// V2 session.get/update (direct values) + event.data.sessionID; REALE
+// Python-Brücke via scripts/session_label.py, kein npm-Install.
+// Die Handler-Seam erlaubt auch gleichzeitige Events/Dispose ohne Host-Prozess;
+// ein zusätzlicher Setup-Test unten prüft die echte V2-Subscription.
 // Aufruf: node tests/opencode_alltag.test.mjs
 
-const PLUGIN_URL = new URL("../.opencode/plugins/ks_session_title.js", import.meta.url);
+const PLUGIN_URL = new URL("../.opencode/plugins/ks_session_title/index.js", import.meta.url);
 // Der Test simuliert Router-Sitzungen: kein geerbtes Sub-Kennzeichen aus dem
 // aufrufenden KS-Adapter darf die Baseline veraendern.
 const ambientSitzungArt = process.env.KS_OC_SITZUNG_ART;
@@ -28,10 +30,10 @@ function pruefe(name, cond, detail) {
   console.log((cond ? "PASS " : "FAIL ") + name + (cond ? "" : " :: " + String(detail)));
 }
 
-// --- Mock: aufgezeichneter v1-SDK-Vertrag ------------------------------------
-// client.session.get  ({ path:{id}, query:{directory} })          -> { data, error }
-// client.session.update({ path:{id}, query:{directory}, body:{title} }) -> { data, error }
-// client.app.log      ({ body:{ service, level, message, extra } })
+// --- Mock: belegter 2.4.4-Vertrag (MESSUNG E2 R6) ---------------------------
+// ctx.session.get({sessionID}) -> SessionInfo, location.directory
+// ctx.session.update({sessionID,title}) -> SessionInfo; Fehler werfen.
+// V2 console.error statt app.log: nur an dieser Systemgrenze abfangen.
 
 function baueClient() {
   const store = new Map();
@@ -62,35 +64,40 @@ function baueClient() {
     _warns(id) { return logs.filter((l) => l.level === "warn" && (!id || (l.extra && l.extra.sessionId === id))); },
     session: {
       async get(args) {
-        const id = args && args.path && args.path.id;
+        const id = args.sessionID;
         getRuf.push(id);
         const ov = getOverride.get(id);
-        if (ov) return ov(args);
-        const s = store.get(id);
-        if (!s) return { data: null, error: { message: "not found: " + id } };
-        return { data: JSON.parse(JSON.stringify(s)), error: null };
+        // Existing fault/race scenarios supply a boundary response. Convert
+        // only that fixture protocol; the production handler gets V2 values.
+        const response = ov ? await ov(args) : {data: store.get(id)};
+        if (response.error) throw Error(response.error.message);
+        const s = response.data;
+        if (!s) throw Error("not found: " + id);
+        const value = JSON.parse(JSON.stringify(s));
+        value.location = {directory: value.directory};
+        delete value.directory;
+        return value;
       },
       async update(args) {
-        const id = args && args.path && args.path.id;
-        const titel = args && args.body && args.body.title;
-        updateRuf.push({ id, title: titel, query: args && args.query });
+        const id = args.sessionID;
+        const titel = args.title;
+        updateRuf.push({ id, title: titel });
         const s = store.get(id);
-        if (!s) return { data: null, error: { message: "not found: " + id } };
+        if (!s) throw Error("not found: " + id);
         s.title = titel;
-        return { data: JSON.parse(JSON.stringify(s)), error: null };
+        return { ...s, location: {directory:s.directory} };
       },
     },
-    app: {
-      async log(args) {
-        logs.push(args && args.body ? args.body : {});
-      },
-    },
+
   };
   return client;
 }
 
 function ev(type, props) {
-  return { type, properties: props };
+  // Translate the old scenario labels, not the production API. Every event
+  // passed into the real handler has the measured V2 data.sessionID shape.
+  return { type: type === "session.updated" ? "session.renamed" : type,
+    data: props.info ? {sessionID:props.info.id} : props };
 }
 
 // --- Factory laden -------------------------------------------------------------
@@ -101,19 +108,22 @@ try {
   console.error("IMPORT-FEHLER: " + (e && e.stack ? e.stack : e));
   process.exit(1);
 }
-const factory = mod && mod.KsSessionTitle;
-pruefe("Export: genau eine Factory KsSessionTitle", typeof factory === "function");
+const factory = mod && mod.createHandlers;
+pruefe("Export: V2 setup + testbare Produktionshandler",
+  mod.default?.id === "ks-session-title" && typeof mod.default.setup === "function"
+  && typeof factory === "function");
 if (typeof factory !== "function") process.exit(1);
 
 async function baueHooks(client) {
-  return factory({
-    client,
-    project: {},
-    directory: "G:/01_Agent",
-    worktree: "G:/01_Agent",
-    serverUrl: new URL("http://127.0.0.1:0"),
-    $: {},
-  });
+  const originalError = console.error;
+  console.error = (...args) => {
+    client._logs.push({level: args[1], message: args[2], extra: JSON.parse(args[3] || "{}")});
+  };
+  const handlers = factory({location:{directory:"G:/01_Agent"}, session:client.session});
+  return {
+    event: ({event}) => handlers.event(event),
+    async dispose() {try {await handlers.dispose();} finally {console.error = originalError;}},
+  };
 }
 
 const HAUPT_DIR = "G:\\01_Agent";
@@ -253,9 +263,9 @@ async function mitUmgeworfenemEnv(aenderungen, arbeit) {
   const origUpdate = c.session.update;
   c.session.update = async (args) => {
     // Fehler-Antwort, aber WEITERHIN aufzeichnen (sonst verliert der Test die Spur).
-    const id = args && args.path && args.path.id;
-    c._updateRuf.push({ id, title: args && args.body && args.body.title, query: args && args.query });
-    return { data: null, error: { message: "boom patch" } };
+    const id = args.sessionID;
+    c._updateRuf.push({ id, title: args.title });
+    throw Error("boom patch");
   };
   const hooks = await baueHooks(c);
   await hooks.event({ event: ev("session.updated", { info: c._snap("s5") }) });
@@ -471,6 +481,32 @@ async function mitUmgeworfenemEnv(aenderungen, arbeit) {
   pruefe("S16 Unvollständige Daten: kein Rename", c._updates("s18").length === 0,
     JSON.stringify(c._updates("s18")));
   await hooks.dispose();
+}
+
+// S17: default.setup really subscribes to V2 events and cleanup stops it.
+{
+  const c = baueClient();
+  c._setze("v2-setup", {directory:HAUPT_DIR, title:"Start"});
+  let handled, stopped = false;
+  const completed = new Promise(resolve => {handled = resolve;});
+  const cleanup = await mod.default.setup({
+    location:{directory:HAUPT_DIR}, session:c.session,
+    event:{async *subscribe({signal}) {
+      try {
+        yield {type:"session.created",data:{sessionID:"v2-setup"}};
+        handled(); // next pull proves the real event handler completed
+        await new Promise(resolve => {
+          if (signal.aborted) resolve();
+          else signal.addEventListener("abort", resolve, {once:true});
+        });
+      } finally {stopped = true;}
+    }},
+  });
+  try {
+    await completed;
+    pruefe("S17 V2 setup: subscription creates title", c._updates("v2-setup")[0]?.title === "main");
+  } finally {await cleanup();}
+  pruefe("S17 V2 cleanup aborts subscription", stopped);
 }
 
 console.log("");

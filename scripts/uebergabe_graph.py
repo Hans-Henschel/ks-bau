@@ -18,6 +18,7 @@ PFLICHT = (
     "Was und warum", "Abweichungen vom Plan", "Werkzeug-Funde",
     "Offen bei Hans + nächste Schritte", "⚠ SCOPE-ÄNDERUNG",
     "Modelle je Rolle", "NO-GO-Vermerke", "Folge von", "Kontext-Füllstand",
+    "Prüf-Funde",
 )
 NO_GO_KOPF = "NO-GO-Vermerke"
 MODELLE_KOPF = "Modelle je Rolle"
@@ -40,10 +41,10 @@ _UNBELEGT_GEMELDET = set()
 
 
 def _ist_nogo(f) -> bool:
-    """Belegtes NO-GO, derselbe Massstab wie in der Eskalation; ein unbelegtes wird laut gemeldet."""
+    """Begruendetes NO-GO unabhaengig von Bindung; unbelegte werden laut gemeldet."""
     if not (isinstance(f, dict) and f.get("verdict") == "NO-GO" and not f.get("pruefblockade")):
         return False
-    if eskalation._nogo_belegt(f):
+    if eskalation.einwand_belegt(f):
         return True
     schluessel = _schluessel(f)
     if schluessel not in _UNBELEGT_GEMELDET:
@@ -66,12 +67,22 @@ def _platz(f):
     return None
 
 
+def _pruefungs_kennung(f):
+    """Abgeloeste Versuche behalten eine eigene, nicht bewertbare Kennung."""
+    pid = f.get("pruefung_id")
+    pid = pid.strip() if isinstance(pid, str) and pid.strip() else "fehlt:pruefung_id"
+    if f.get("herkunft") == "ersetzt":
+        versuch = f.get("pruef_versuch")
+        pid += "~v%s" % (versuch if versuch is not None else "fehlt")
+    return pid
+
+
 def _schluessel(f):
     """Doppel-Schluessel eines NO-GO-Findings. Mit Pruefungs-ID entscheidet (ID, Platz); ohne ID
     kollidieren zwei verschiedene NO-GOs (Runde 6) — dann entscheidet der ganze Wortlaut."""
     pid = f.get("pruefung_id")
     if isinstance(pid, str) and pid.strip():
-        return (pid.strip(), _platz(f))
+        return (_pruefungs_kennung(f), _platz(f))
     return ("fehlt:pruefung_id", _platz(f),
             _einzeilig(eskalation.nogo_begruendung_aus_rohtext(f)))
 
@@ -81,15 +92,25 @@ def nogos_fortschreiben(alt, report) -> list:
     Fehlt `pruef_platz` am Finding, gilt die Reihenfolge der Findings im Bericht (Slot 0/1)."""
     neu = [f for f in (alt or []) if isinstance(f, dict)]
     gesehen = {_schluessel(f) for f in neu}
-    findings = report.get("findings") if isinstance(report, dict) else None
-    for slot, f in enumerate(findings if isinstance(findings, list) else []):
-        if not isinstance(f, dict):
-            continue
-        if _platz(f) is None and slot in (0, 1):
-            f = dict(f, pruef_platz=slot)
-        if _ist_nogo(f) and _schluessel(f) not in gesehen:
-            gesehen.add(_schluessel(f))
-            neu.append(f)
+    if not isinstance(report, dict):
+        return neu
+    for feld, herkunft in (("findings", "aktiv"), ("verworfene_befunde", "ersetzt")):
+        findings = report.get(feld)
+        for slot, f in enumerate(findings if isinstance(findings, list) else []):
+            if not isinstance(f, dict):
+                continue
+            f = dict(f, herkunft=herkunft, pruef_stufe=report.get("pruef_stufe"),
+                     pruef_versuch=f.get("pruef_versuch"))
+            if herkunft == "aktiv" and _platz(f) is None and slot in (0, 1):
+                f["pruef_platz"] = slot
+            if not _ist_nogo(f):
+                continue
+            if herkunft == "ersetzt":
+                wertungen = eskalation.pruef_einwand_wertungen(f, report.get("pruef_stufe"))
+                f["bindend"] = any(w["bindend"] for w in wertungen) if wertungen else True
+            if _schluessel(f) not in gesehen:
+                gesehen.add(_schluessel(f))
+                neu.append(f)
     return neu
 
 
@@ -115,13 +136,32 @@ def _einzeilig(text) -> str:
 
 
 def _nogo_zeile(f, lauf_id, log_pfad) -> str:
-    pid = f.get("pruefung_id")
-    pid = pid if isinstance(pid, str) and pid.strip() else "fehlt:pruefung_id"
+    pid = _pruefungs_kennung(f)
     platz = _platz(f)
     platz = str(platz) if platz is not None else "fehlt:platz"
-    wortlaut = _einzeilig(eskalation.nogo_begruendung_aus_rohtext(f)) or "fehlt: kein Prüfer-Wortlaut"
+    quelle = f
+    volle_antwort_fehlt = False
+    if f.get("raw_output_truncated"):
+        if isinstance(f.get("raw_output_voll"), str) and f["raw_output_voll"]:
+            quelle = dict(f, raw_output=f["raw_output_voll"])
+        else:
+            volle_antwort_fehlt = True
+    wortlaut = _einzeilig(eskalation.nogo_begruendung_aus_rohtext(quelle)) or "fehlt: kein Prüfer-Wortlaut"
+    if volle_antwort_fehlt:
+        wortlaut += " (Rohtext gekürzt, volle Antwort fehlt)"
+    if f.get("herkunft") == "ersetzt":
+        wortlaut = "ersetzt%s | %s" % (
+            " (%s)" % _einzeilig(f["run_status"]) if f.get("run_status") else "", wortlaut)
+    urteil = MARKE_URTEIL
+    if f.get("bindend") is False:
+        klassen = []
+        for k in f.get("einwand_klassen", []):
+            if k.get("klasse") and k["klasse"] not in klassen:
+                klassen.append(k["klasse"])
+        urteil = "beobachtung | nicht bindend (Klasse %s, Stufe %s)" % (
+            ", ".join(klassen) or "keine", f.get("pruef_stufe"))
     return "%s %s %s | Lauf %s | Log %s | %s" % (
-        pid, platz, MARKE_URTEIL,
+        pid, platz, urteil,
         lauf_id or "fehlt: Lauf-ID", log_pfad or "fehlt: Log-Pfad", wortlaut)
 
 

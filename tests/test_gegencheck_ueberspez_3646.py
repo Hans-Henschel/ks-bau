@@ -26,6 +26,13 @@ import adapter_puls  # noqa: E402
 import brief_preflight as bp  # noqa: E402
 import gegencheck as gc  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _e9_audit_transport_isoliert(monkeypatch):
+    # #3236 E9.3 / V4: T5 prueft Prompt, Schalter und Fingerabdruck, keinen
+    # Issue-/Modelltransport. Den echten Anschluss prueft test_audit_code_review.py.
+    monkeypatch.setattr(gc, "_audit_start", lambda *args: None)
+
 #: Vor dem Bau auf dem alten Stand abgelesen (`vorlagen_text("audit")` bei
 #: fb991416b0, vor E23 T5): Laenge, SHA-256 des Textes, `prompt_fassung(...)`.
 #: NICHT aus dem Code abgeleitet, sonst wuerde der Test zwei Seiten derselben
@@ -136,7 +143,8 @@ def test_cmd_check_audit_ohne_schalter_kein_zusatz_auch_wenn_pruefstoff_die_uebe
     for eintrag in gesehen:
         assert "HINWEIS: überspezifiziert" not in eintrag["auftrag"] + "".join(eintrag["papier"]) \
             .replace(diff_zitat, "")
-        assert eintrag["fassung"] == _ALT_AUDIT_FASSUNG
+        # #3236 E9.2: neuer Testfrage-Block, T5 bleibt weiterhin ausgeschaltet.
+        assert eintrag["fassung"] == gc.prompt_fassung(gc.vorlagen_text("audit"))
 
 
 def test_main_schalter_wird_gelesen_und_nur_im_audit_wirksam(tmp_path, monkeypatch):
@@ -164,7 +172,8 @@ def test_main_schalter_wird_gelesen_und_nur_im_audit_wirksam(tmp_path, monkeypat
         ausgaben.append(puffer.getvalue())
     assert gesehen, "kein Lauf"
     assert gc.prompt_fassung(gc.vorlagen_text("audit", None, True)) in gesehen
-    assert _ALT_AUDIT_FASSUNG in gesehen
+    # #3236 E9.2: der alte Basis-Hash ist im Byte-Gleichheits-Test separat belegt.
+    assert gc.prompt_fassung(gc.vorlagen_text("audit")) in gesehen
 
 
 def test_vorlagen_text_audit_fingerabdruck_mit_und_ohne_schalter_verschieden(monkeypatch, tmp_path):
@@ -194,8 +203,14 @@ def test_vorlagen_text_audit_fingerabdruck_mit_und_ohne_schalter_verschieden(mon
 
 
 def test_vorlagen_text_ohne_schalter_gleich_wie_vorher():
-    """Absicherung (auf dem alten Stand gruen): Wert vor dem Bau festgehalten."""
-    text = gc.vorlagen_text("audit")
+    """#3236 E9.2: nur der neue Testfrage-Block aendert den alten Audittext.
+
+    Die alte Byte-Zusicherung bleibt fuer alle bisherigen Bloecke bestehen;
+    T5 bleibt unveraendert bedingt. Kein Abschwaechen der T5-Pruefung.
+    """
+    neu = gc.vorlagen_text("audit")
+    assert neu.count(gc.PROMPT_AUDIT_TESTFRAGE) == 1
+    text = neu.replace(gc.PROMPT_AUDIT_TESTFRAGE, "", 1)
     assert len(text) == _ALT_AUDIT_LAENGE
     assert hashlib.sha256(text.encode("utf-8")).hexdigest() == _ALT_AUDIT_SHA256
     assert gc.prompt_fassung(text) == _ALT_AUDIT_FASSUNG

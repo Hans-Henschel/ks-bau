@@ -58,7 +58,8 @@ def test_rueckverfolgung_platzhalter_oder_leerer_satz_blockt(bp, zeile):
 
 def test_self_check_22_auftrag_ohne_rueckverfolgung_blockt(bp):
     def auftrag(rueck):
-        return ("## Auftrag\nTest bauen\nTestliste:\n- test_neu\n"
+        return ("## Auftrag\nTest bauen\nRechnerlast/Zeit: entfällt, weil Fixture ohne Rechenlauf\n"
+                "Testliste:\n- test_neu\n"
                 "Testgrenzen: fängt fehlende Zeilen / fängt nicht den Inhalt\n" + rueck +
                 "## CWD-Konvention\nWegwerf-Ort\n## Harte Regeln\nNur Tests\n"
                 "## Bericht-Format\nNicht belegt: keine offenen Belege\n"

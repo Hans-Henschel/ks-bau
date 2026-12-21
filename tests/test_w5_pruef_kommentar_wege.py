@@ -552,6 +552,17 @@ def test_freitext_loest_weder_stopp_noch_wartet_noch_benachrichtigung_aus():
     assert pz.lies_kommentar(text.replace("\n", "\r\n"))["fingerabdruck"] == FP
 
 
+def test_lies_kommentar_mit_sitzungsmarke_am_ende():
+    text = _text()
+    assert pz.lies_kommentar(text + "\n\n<!-- ks-sitzung abc-123 -->") == pz.lies_kommentar(text)
+
+
+def test_lies_kommentar_sitzungsmarke_in_antwort_bleibt_erhalten():
+    antwort = "Beleg <!-- ks-sitzung abc -->"
+    text = _text(antwort=[antwort])
+    assert pz.lies_kommentar(text)["antwort"] == [pz.ZITAT + antwort]
+
+
 def test_offene_frage_bleibt_hinter_pruef_kommentaren_sichtbar():
     notiz = {"body": "## Stand\nWartet auf Hans: Richtung A oder B"}
     kette = [notiz, {"body": _text()}, {"body": _text("treue", "t1")}]
@@ -670,7 +681,8 @@ def test_nachtrag_aendert_nur_fuellstand_bzw_antwort(tmp_path, monkeypatch, caps
     assert [(a, n) for a, n in zip(alt, neu) if a != n] == [
         (OFFEN, "Füllstand: 41 % · get_usage"), ("> · offen", "> · E1: E1 -> belegt in a.py:1")]
     assert len(neu) == len(alt)
-    assert aufrufe[-1][:4] == ("api", "--method", "PATCH", "repos/{owner}/{repo}/issues/comments/7")
+    # V7: B′3 E14 nennt das Ticket-Repo statt der cwd-Platzhalter; PATCH bleibt geprueft.
+    assert aufrufe[-1][:4] == ("api", "--method", "PATCH", "repos/Hans-Henschel/kalter-stern/issues/comments/7")
     # fremdes Ticket und Nicht-Pruef-Kommentar: kein PATCH
     for feld, wert in (("issue_url", "https://x/repos/o/r/issues/420"), ("body", "Notiz")):
         gespeichert.update({"issue_url": "https://x/repos/o/r/issues/42", feld: wert})

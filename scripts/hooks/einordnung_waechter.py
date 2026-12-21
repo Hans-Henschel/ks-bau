@@ -446,6 +446,18 @@ def _go_pruefen(alt, neu, zeit=GO_ZEIT):
         issue_url, _, body = roh.partition("\n")
         belegt = (issue_url.strip().endswith("/issues/" + nummer) and _wort_im_kommentar(norm, body)
                   and re.search("sha:" + re.escape(abdruck) + "(?![0-9a-fA-F])", body) is not None)
+        # S4: denselben schon gelesenen Kommentar nutzen, kein weiteres Netz.
+        # Nur eine eigenstaendige Bot-Abnahme beansprucht Vertretung; eine
+        # Erwaehnung oder Markdown-Zitat im Hans-Kommentar aendert nichts.
+        # Unvollstaendige eigenstaendige Bot-Zeilen bleiben fail-closed.
+        if re.search(r"^[ \t]*\*\*Vom Review-Bot abgenommen am", body, re.MULTILINE):
+            import vertretung_schalter as vs
+            bot = vs.BOT_ZEILE.search(body)
+            link = "https://github.com/%s/%s/issues/%s#issuecomment-%s" % (owner, repo, nummer, kennung)
+            # Derselbe S4-Schnitt wie Treue/Bot, nicht Hans' Go-Abdruck.
+            block = vs.ziel_karte_block(neu)
+            belegt = (belegt and bot is not None and bot.group(1) == link and block is not None
+                      and vs.bot_abnahme_gilt(link, vs.karte_sha12(block)))
         return belegt, abdruck, anzahl
     except BaseException:  # R4-E3: jede Stoerung (auch SystemExit beim Import) = nicht belegt = Sperre, nie Durchlass.
         return False, abdruck, anzahl

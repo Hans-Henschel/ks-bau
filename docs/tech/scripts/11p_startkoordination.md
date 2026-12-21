@@ -21,6 +21,43 @@ melden sich ebenfalls an Stelle `helfer` (Rang 2) an, im Log mit dem Zusatzfeld
 `cli_adapter`/`build` (Rang 5).
 Plan: [GL-2e Rangfolge](../../vorhaben/bau-system/1321-sys-pclast-01/BAUPLAN_SYS-PCLAST-01_GL-2e.md).
 
+Stelle `engine` (GL-45, #4951): Engine-Läufe (Unity/Unreal) eines Fremd-Projekts, Rang 5
+(⚠ BAUCH; Ziel-Karte Rang 5 „Bau-Läufe“), Vorgriff 6 Kerne = 25,0 Punkte bei 24 Kernen
+für 75 s (⚠ BAUCH; Quelle Editor-Compile 6 bis 8 von 24 Kernen, RTS-BR `w0.py:2881`,
+GL-17B F4b 5,18 Kerne). Plan: [GL-45](../../vorhaben/bau-system/1321-sys-pclast-01/BAUPLAN_SYS-PCLAST-01_GL-45.md).
+
+## Fremd-Projekte (GL-45)
+
+Ein Fremd-Projekt holt Einlass über den vorhandenen `einlass()`, per Import (kein
+Befehlszeilen-Starter; der ist als P4 geparkt). Beispiel (Python im PATH mit `psutil`):
+
+```python
+import sys
+sys.dont_write_bytecode = True            # Hauptordner wird nur gelesen
+sys.path.insert(0, r"<Bau-System>/scripts")
+import startkoordination as sk
+with sk.einlass("engine", "RTS-BR-4137"):  # um den ganzen Engine-Schritt, vor Messbeginn und Popen
+    ...  # Engine-Prozess starten, bis zum Ende abwarten
+```
+
+- Halter ist der aufrufende Prozess; seine Engine-Kinder sind Nachfahren (Grund `kind`,
+  nie erneut Wartende) und für den Lastwächter „geregelt“. Der Exit-Code des Kindes
+  bleibt beim Aufrufer. Der Platz wird im `finally` freigegeben; stirbt der Halter,
+  verschwindet er über `_bereinigen()`.
+- Wartet ohne Frist; alle 300 s (`LEBENSZEICHEN_S`) „wartet weiter auf Einlass“ auf
+  stderr des Aufrufers.
+- Fail-open: `KS_START_KOORDINATION=aus` und jeder Fehler des Zustandsordners lassen
+  den Block laut laufen, ohne Platz.
+- Bau-System finden (Vorschlag, umstellen macht das Fremd-Projekt): `KS_SYSTEM_ORT` +
+  `Bau_System`; sonst Geschwister von `Bau_System.fremd`; sonst die bisherige feste
+  Konstante (`w0.py` :5124 `LANDE_STEUER_BEWERTUNG`, Bau-System-Ordner daraus) als letzter Weg; nichts gefunden oder
+  `ImportError` (kein `psutil`): laute Warnung, Start ohne Einlass.
+- Kosten: Import 0,09 bis 0,13 s und 127 Module einmal je Prozess (Messung GL-45 Runde 2);
+  nicht Standardbibliothek: `startkoordination` selbst, `lastsicht`, `runner_namen`, `tor_metrik`, `psutil`.
+  Nicht belegt: andere Rechner, Verbraucher ohne Python/`psutil`, Strg-C-Verhalten.
+- Probe: `tests/test_startkoordination_engine.py` (Sonde aus fremdem Ordner, `KS_START_DIR`
+  im Wegwerf-Ordner, nie gegen `%ProgramData%\ks_startkoordination`).
+
 ## Befehle
 
 ```text
@@ -58,6 +95,22 @@ stehen laut in stderr und im Ergebnis (`alles_ok`), der Exit bleibt 0.
   frische Einlässe zählen 75 s (E0),
   auch nach Freigabe. Jede Stelle setzt Marken und Vorgriffe, kein Helfer-Sonderweg.
 - `ZYKLUS_SEKUNDEN = 15.0`: Prometheus-Scrape-Intervall; keine Warte-Frist.
+- `_atomar()` wiederholt nur das Ersetzen bei `PermissionError` (einschließlich
+  WinError 5/32): `_ERSETZ_PAUSE_S = 0.02` s, höchstens bis zur Restfrist;
+  `_ERSETZ_KAPPE_S = 10.0` s ab erstem Ersetzversuch, mit unabhängig von der
+  Rang-Testuhr gebundener monotoner Uhr. Quelle: Bauplan SYS-WACKLER-01, W12,
+  Bestandsmuster `_schreibe_json_atomar()` in `scripts/graph_starter.py`;
+  beide Werte **⚠ BAUCH**, echte Sperrdauer ungemessen. Konsequenz: kurze
+  Leser-Konflikte brechen den Schreiber nicht sofort ab; dauerhafte Konflikte
+  verzögern ihn bis zur Kappe (gegebenenfalls unter der Einlass-Sperre), danach
+  wird derselbe zuletzt gefangene Fehler weitergereicht, kein weiterer Versuch.
+  OS-/Schedulerzeit ist keine harte Echtzeitgarantie. Kleinere Pausen erzeugen
+  mehr Versuche und Meldungen, größere mehr Start-Latenz. Die vollständig
+  vorbereitete Hilfsdatei wird nur einmal geschrieben; Leser sehen alt oder neu,
+  nie Teilinhalt. Konfliktversuche, Kappe und Erfolg nach Konflikten werden über
+  `_meldung()` sichtbar. Andere Fehler und Vorbereitungsfehler bleiben sofort
+  hart; Aufräumfehler verdecken den Originalfehler nicht. Freier Erfolg bleibt
+  ohne Pause und Zusatzmeldung; Rang-/Einlassregeln sind unverändert.
 - Zustand: `%ProgramData%\ks_startkoordination`; `KS_START_DIR` nur für Tests
   auf einen Wegwerf-Ordner setzen, nie für eine zweite produktive Reihe.
 - `zaehler.json` bleibt für alte Leser unverändert. `zaehler_zusatz.json`
@@ -67,6 +120,16 @@ stehen laut in stderr und im Ergebnis (`alles_ok`), der Exit bleibt 0.
   `prometheus_fehlt` bei echter Messung. Log-Form 2 bleibt unverändert.
 - Grafana: `ks_start_queue.prom` im vorhandenen `KS_TOR_TEXTFILE_DIR`;
   ohne Teilnehmer steht nur der letzte Stand, Stand-Alter mitlesen.
+
+## Kleine lokale pytest-Läufe (GL-43)
+
+Die Ausnahme bleibt: höchstens 20 verschiedene Testdateien ohne xdist fragen
+nicht am Tor an. Der Riegel hängt bei regulärem Kleinlauf lediglich eine
+Zahlenzeile (`pid`, `start`, `dateien`, `crc`) an `pytest_laeufe.jsonl` im selben
+Ordner an, nie gelöscht oder überschrieben. Keine Zeile bei `aus`, fehlendem
+Tor, CI/Worker oder Komplettlauf. Der Lastwächter ordnet die Zahl per PID,
+Startzeit und Prüfsumme zu; fehlender Beleg heißt `Testdateien ?`, nicht „klein“.
+Felder, Lesefenster und Grenzen: [Lastwächter](11s_lastwaechter.md#anhänge-datei-der-kleinen-pytest-läufe-gl-43-e4).
 
 ## Auswertung (GL-7b)
 

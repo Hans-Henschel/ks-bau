@@ -1483,5 +1483,227 @@ class TestVerbrauchBaustein(TraceHuelleBasis):
         self.assertEqual(cli_adapter._trace_ergebnis(0)["verbrauch_cache"], "fehlt")
 
 
+def _pi_generation(monkeypatch, modell, zahlen):
+    """Nur SDK-Grenze ersetzen; die echte Verbrauchs-Generation fahren."""
+    gesehen = []
+
+    @contextlib.contextmanager
+    def trace(**kw):
+        lauf = types.SimpleNamespace(end=lambda outputs: kw.update(outputs=outputs))
+        yield lauf
+        gesehen.append(kw)
+
+    monkeypatch.setitem(sys.modules, "langsmith", types.SimpleNamespace(trace=trace))
+    monkeypatch.setattr(cli_adapter, "_trace_an", lambda: True)
+    monkeypatch.setattr(cli_adapter, "_LETZTER_LAUF", {})
+    monkeypatch.setattr(cli_adapter, "_HUELLE_FADEN", {})
+    assert cli_adapter._verbrauch_in_spur("pi", modell, zahlen) == "pi"
+    assert len(gesehen) == 1 and gesehen[0]["name"] == "cli_adapter.verbrauch"
+    return gesehen[0]
+
+
+def test_pi_spur_traegt_erwartete_kosten(monkeypatch, capsys):
+    """E2 Beispiel 3: Generation -> E1-Definition -> Dollar, nicht USD/Mio.
+
+    Bestehender E1-Weg darf bereits gruen sein; keine Adapter-Rechnung erzwingen.
+    Faengt keine echte Langfuse-Rechnung oder Preisdrift zwischen zwei Tagen.
+    """
+    import json
+    from datetime import datetime, timezone
+    from scripts import langfuse_modelle as lm
+    from scripts.harness_vergleich_messung import listenpreis_kosten
+
+    belege = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "langfuse_3583"  # V7 (Nachtrag Luecke 6 U1 #5029): die drei Katalog-Auszuege als Test-Daten (Zeilenende kann abweichen), kein Papier-Beleg
+    quellen = {lm.OPENCODE_URL: json.loads((belege / "oc_models.json").read_text(encoding="utf-8")),
+               lm.MODELSDEV_URL: json.loads((belege / "modelsdev_auszug.json").read_text(encoding="utf-8")),
+               lm.MOAT_URL: (belege / "moat_auszug.md").read_text(encoding="utf-8")}
+    katalog = lm.preise_abrufen(holen=quellen.__getitem__,
+                               jetzt=datetime(2026, 12, 4, tzinfo=timezone.utc))
+    zeit = "2026-12-04T00:00:00Z"
+    # E0 belegt vorhandene eingebaute OpenAI-Definitionen; der gespeicherte
+    # models.dev-Auszug enthaelt fuer OpenAI nur terra. Preise fuer diese zwei
+    # Beispiel-Definitionen deshalb aus dem belegten Zen-JSON, nicht erfinden.
+    for modell in ("gpt-6-luna", "gpt-6.1-sol"):
+        katalog["openai/" + modell] = katalog["opencode/" + modell]
+    definitionen = [lm.preis_koerper(n, p, zeit) for n, p in katalog.items()]
+    # Router-Entscheid 2026-12-11 (V7): Beispiel 3 ist ein Lauf mit vier
+    # Basisstufen-Generationen, nicht eine einzelne Grosskontext-Generation.
+    # Die Gegenprobe 1 Mio in EINER Generation behaelt E1s Kontextpreis.
+    for modell, token, anzahl, erwartet in (
+            ("openai/gpt-6-luna", 250_000, 4, 0.60),
+            ("opencode/gpt-6-luna", 250_000, 4, 0.60),
+            ("openai/gpt-6-luna", 1_000_000, 1, 0.95),
+            ("openai/gpt-6.1-sol", 1_000_000, 1, 19.0),
+            ("preislos/unbekannt", 1_000_000, 1, None)):
+        generationen = [_pi_generation(monkeypatch, modell,
+                                      {"input_tokens": token, "output_tokens": token})
+                        for _ in range(anzahl)]
+        generation = generationen[0]
+        name = generation["metadata"]["ls_model_name"]
+        definition = lm.passende_definition(name, definitionen, zeit)
+        usage = generation["outputs"]["usage_metadata"]
+        if definition is None:
+            assert erwartet is None
+            assert listenpreis_kosten({"input": usage["input_tokens"]}, None) is None
+            fehlend = lm.preise_fuer_namen({name: {"huellen": 1}}, katalog)
+            assert fehlend["preise"] == {}
+            assert fehlend["preis_fehlt"][0]["modell"] == name
+            assert "preis_fehlt " + name in capsys.readouterr().out
+            continue
+        # Sowohl E1s Preis je Token als auch der unabhaengige USD/Mio-Rechner.
+        info = katalog[name]
+        dollar = sum(listenpreis_kosten(
+            {"input": g["outputs"]["usage_metadata"]["input_tokens"],
+             "output": g["outputs"]["usage_metadata"]["output_tokens"]}, info)
+                     for g in generationen)
+        assert dollar == pytest.approx(erwartet)
+        stufe = definition["pricingTiers"][0 if token <= 272_000 else -1]
+        assert anzahl * (usage["input_tokens"] * stufe["prices"]["input"] + usage["output_tokens"] * stufe["prices"]["output"]) == pytest.approx(erwartet)
+        assert all("cost_details" not in g["outputs"] for g in generationen)
+
+
+def test_pi_cache_tokens_als_eigene_nutzungsarten_ohne_doppelzaehlung(monkeypatch):
+    """Faengt: Text-only Cache / pi-Aufschlag. Nicht: Langfuse-Cachepreis."""
+    import yaml
+    generation = _pi_generation(monkeypatch, "openai/gpt-6-luna",
+                               {"input_tokens": 100, "output_tokens": 10,
+                                "cache_read": 30, "cache_creation": 20})
+    usage = generation["outputs"]["usage_metadata"]
+    assert usage["input_tokens"] == 100
+    assert usage["total_tokens"] == 110
+    # SDK exportiert freie Metadaten numerisch als langsmith.metadata.<name>.
+    assert generation["metadata"]["ks_cache_read"] == 30
+    assert generation["metadata"]["ks_cache_creation"] == 20
+    doc = yaml.safe_load((Path(__file__).resolve().parents[1] / "config/otel_collector.yaml").read_text(encoding="utf-8"))
+    block = doc["processors"]["transform/pi_cache"]
+    for art in ("read", "creation"):
+        assert any('gen_ai.usage.cache_%s_input_tokens' % art in s and
+                   'langsmith.metadata.ks_cache_%s' % art in s and
+                   'span.name == "cli_adapter.verbrauch"' in s and
+                   'span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "pi"' in s
+                   for s in block["trace_statements"])
+    aufschlag = doc["processors"]["transform/cache_input"]["trace_statements"][0]
+    assert 'IsMatch(span.name, "^claude_code\\\\.")' in aufschlag
+    # Langfuse normalisiert 100 gesamt zu input=50/read=30/write=20.
+    assert usage["input_tokens"] - 30 - 20 == 50
+    ohne_cache = _pi_generation(monkeypatch, "m", {"input_tokens": 1, "output_tokens": 2,
+                                                   "cache_read": 3, "cache_fehlt": True})
+    assert "ks_cache_read" not in ohne_cache["metadata"]
+    assert "ks_cache_creation" not in ohne_cache["metadata"]
+
+
+def _opencode_generation_lauf(monkeypatch, tmp_path, capsys, tokens, newline=True):
+    """Echter cmd_run + JSONL-Leser + Export; nur Fremdprozess/SDK ersetzen."""
+    import json
+    generationen = []
+
+    @contextlib.contextmanager
+    def trace(**kw):
+        yield types.SimpleNamespace(end=lambda outputs: kw.update(outputs=outputs))
+        generationen.append(kw)
+
+    zeilen = [json.dumps({"type": "text", "part": {"text": "OK"}})]
+    zeilen += [json.dumps({"type": "step_finish", "part": {"reason": "stop", "tokens": t}})
+               for t in tokens]
+    roh = ("\n".join(zeilen) + ("\n" if newline else "")).encode()
+    proc = types.SimpleNamespace(pid=123456, stdin=io.BytesIO(), stdout=io.BytesIO(roh),
+                                 stderr=io.BytesIO(), returncode=0, poll=lambda: 0,
+                                 wait=lambda **kw: 0)
+    monkeypatch.setattr(cli_adapter.subprocess, "Popen", lambda *a, **k: proc)
+    monkeypatch.setattr(cli_adapter, "_resolve_bin", lambda c: "fake-bin")
+    monkeypatch.setenv("KS_FAKE_CLI", __file__)
+    monkeypatch.setattr(cli_adapter, "_collector_sicherstellen", lambda: None)
+    monkeypatch.setattr(cli_adapter, "_langfuse_pruefen", lambda: None)
+    monkeypatch.setitem(sys.modules, "langsmith", types.SimpleNamespace(trace=trace))
+    monkeypatch.setattr(cli_adapter, "_trace_an", lambda: True)
+    monkeypatch.setattr(cli_adapter, "_LETZTER_LAUF", {})
+    monkeypatch.setattr(cli_adapter, "_HUELLE_FADEN", {})
+    rolle = tmp_path / ".opencode/agent/ks-maschine.md"
+    rolle.parent.mkdir(parents=True)
+    rolle.write_text("---\nmode: primary\n---\nTestrolle", encoding="utf-8")
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("Antworte OK", encoding="utf-8")
+    args = Namespace(cli="opencode", model="opencode/gpt-6-luna", prompt_file=str(prompt),
+                     effort=None, timeout=0, rolle=None, workspace_root=str(tmp_path),
+                     set_id="ticket-3583", welle_id="3583-d")
+    assert cli_adapter.cmd_run(args) == 0
+    ausgabe = capsys.readouterr()
+    return generationen, ausgabe, dict(cli_adapter._LETZTER_LAUF)
+
+
+@pytest.mark.parametrize("newline", [True, False])
+def test_opencode_lauf_meldet_verbrauch_generation_aus_step_finish(monkeypatch, tmp_path, capsys, newline):
+    # Naechster: test_pi_spur_traegt_erwartete_kosten; nur hier echter
+    # opencode-JSONL-Leser inkl. Restzeile, mehrere Schritte und Modellname.
+    generationen, _, slot = _opencode_generation_lauf(monkeypatch, tmp_path, capsys, [
+        {"input": 20654, "output": 8, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+        {"input": 12, "output": 3, "reasoning": 4, "cache": {"read": 0, "write": 0}}], newline)
+    # Router-Urteil: keine Summen-Generation; Kontextstufe gilt je Schritt.
+    assert len(generationen) == 2
+    for g, eingabe, ausgabe in zip(generationen, (20654, 12), (8, 7)):
+        assert g["name"] == "cli_adapter.verbrauch"
+        assert g["metadata"]["ls_model_name"] == "opencode/gpt-6-luna"
+        assert g["metadata"]["ks_verbrauch_cli"] == "opencode"
+        assert g["outputs"]["usage_metadata"]["input_tokens"] == eingabe
+        assert g["outputs"]["usage_metadata"]["output_tokens"] == ausgabe
+        assert g["outputs"]["usage_metadata"]["total_tokens"] == eingabe + ausgabe
+        assert "cost_details" not in g["outputs"]
+    assert slot["verbrauch_quelle"] == "opencode"
+
+
+def test_opencode_vier_schritte_bleiben_einzelne_preisstufen(monkeypatch, tmp_path, capsys):
+    # Naechster: test_opencode_lauf_meldet_verbrauch_generation_aus_step_finish.
+    # Nur hier: vier einzeln kleine Kontexte duerfen nicht als ein Grosskontext
+    # abgerechnet werden (Router-Urteil Runde 1: je step_finish eine Generation).
+    generationen, _, _ = _opencode_generation_lauf(monkeypatch, tmp_path, capsys, [
+        {"input": 250_000, "output": 250_000, "reasoning": 0,
+         "cache": {"read": 0, "write": 0}} for _ in range(4)])
+    assert len(generationen) == 4
+    for generation in generationen:
+        usage = generation["outputs"]["usage_metadata"]
+        assert usage["input_tokens"] == 250_000
+        assert usage["output_tokens"] == 250_000
+        assert usage["input_tokens"] < 272_000
+        assert generation["metadata"]["ls_model_name"] == "opencode/gpt-6-luna"
+        assert "cost_details" not in generation["outputs"]
+
+
+def test_opencode_cache_tokens_ohne_doppelzaehlung(monkeypatch, tmp_path, capsys):
+    # Naechster: test_pi_cache_tokens_als_eigene_nutzungsarten_ohne_doppelzaehlung;
+    # nur hier opencode.input OHNE Cache, reasoning separat im Quellobjekt.
+    generationen, _, _ = _opencode_generation_lauf(monkeypatch, tmp_path, capsys, [
+        {"input": 50, "output": 10, "reasoning": 7, "cache": {"read": 30, "write": 20}},
+        {"input": 5, "output": 2, "reasoning": 3, "cache": {"read": 4, "write": 1}}])
+    assert len(generationen) == 2
+    for g, eingabe, ausgabe, lesen, schreiben, frisch in zip(
+            generationen, (100, 10), (17, 5), (30, 4), (20, 1), (50, 5)):
+        u = g["outputs"]["usage_metadata"]
+        assert u["input_tokens"] == eingabe
+        assert u["output_tokens"] == ausgabe
+        assert u["total_tokens"] == eingabe + ausgabe
+        assert g["metadata"]["ks_cache_read"] == lesen
+        assert g["metadata"]["ks_cache_creation"] == schreiben
+        assert u["input_tokens"] - lesen - schreiben == frisch
+
+
+@pytest.mark.parametrize("fehlend", ["tokens", "input", "output", "reasoning", "cache", "read", "write"])
+def test_opencode_fehlende_tokens_sind_laut_unvollstaendig(monkeypatch, tmp_path, capsys, fehlend):
+    # Naechster: test_opencode_cache_tokens_ohne_doppelzaehlung; nur hier
+    # ein einzelner lueckenhafter Schritt nach einem vollstaendigen.
+    import copy
+    token = {"input": 50, "output": 10, "reasoning": 7, "cache": {"read": 30, "write": 20}}
+    luecke = copy.deepcopy(token)
+    if fehlend == "tokens":
+        luecke = None
+    elif fehlend in ("read", "write"):
+        del luecke["cache"][fehlend]
+    else:
+        del luecke[fehlend]
+    gs, ausgabe, slot = _opencode_generation_lauf(monkeypatch, tmp_path, capsys, [token, luecke])
+    assert gs == []
+    assert slot["verbrauch_quelle"] == "unvollstaendig"
+    assert "unvollstaendig" in ausgabe.err
+
+
 if __name__ == "__main__":
     unittest.main()

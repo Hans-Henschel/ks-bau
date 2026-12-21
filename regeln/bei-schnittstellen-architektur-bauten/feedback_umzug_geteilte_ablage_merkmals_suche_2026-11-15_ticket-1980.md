@@ -1,6 +1,6 @@
 ---
 name: Umzug in eine geteilte Ablage — auch nach Verbrauchern suchen, die ein Merkmal prüfen
-description: Zieht ein Inhalt in eine geteilte Ablage (Ordner, Tabelle, Speicher), reicht das Inventar der Verbraucher seiner Namen nicht. Wer die Ablage durchläuft und nach einem Merkmal filtert („alles mit Vorschau", „jede Datei in diesem Ordner"), erbt den Neuzugang still. Zusätzlich zur Namens-Suche eine Merkmals-Suche fahren.
+description: "Zieht ein Inhalt in eine geteilte Ablage, reicht die Namens-Suche nicht: wer nach Merkmal filtert, erbt den Neuzugang still; zusätzlich Merkmals-Suche."
 lagen:
   - Bei Schnittstellen-/Architektur-Bauten
 bindung: P2

@@ -1,0 +1,65 @@
+{
+ "id": "9e6df1b0-5c60-44e8-ba1f-5ebcfc38f191",
+ "ok": true,
+ "result": {
+  "runs": [
+   {
+    "id": "0bdae2da-b7df-4545-984a-c0204799a9b3",
+    "automationId": "eaf764a2-88bc-4cec-b150-dd08f8ad3ae9",
+    "runNumber": 6,
+    "title": "KS-Worker-wackler run 6",
+    "scheduledFor": 1796619600000,
+    "createdAt": 1796619789443,
+    "startedAt": 1796619789454,
+    "status": "completed",
+    "trigger": "scheduled",
+    "error": null,
+    "precheckResult": {
+     "durationMs": 1893,
+     "stdout": "precheck · ok fefdfe25a\r\n",
+     "error": null,
+     "timedOut": false,
+     "startedAt": 1796619789464
+    },
+    "usage": {
+     "status": "known",
+     "estimatedCostUsd": 0.004339450000000001
+    },
+    "outputSnapshot": {
+     "content": "ERGEBNIS · wackler · Exit 1 · FEHLER · Handlungsbedarf ja (Fehlerlauf, 3 offen) · Lauf 83",
+     "truncated": false
+    }
+   },
+   {
+    "id": "2db2e1a4-1e34-4a89-89d1-4f0858bacfa8",
+    "automationId": "99bc0b73-fd73-4747-ab3b-965918600b12",
+    "runNumber": 13,
+    "title": "KS-Worker-go-nachpruefung run 13",
+    "scheduledFor": 1796607000000,
+    "createdAt": 1796607163910,
+    "startedAt": 1796607163935,
+    "status": "completed",
+    "trigger": "scheduled",
+    "error": null,
+    "precheckResult": {
+     "durationMs": 1908,
+     "stdout": "precheck · ok 055ccaa5b\r\n",
+     "error": null,
+     "timedOut": false,
+     "startedAt": 1796607163944
+    },
+    "usage": {
+     "status": "known",
+     "estimatedCostUsd": 0.02207179
+    },
+    "outputSnapshot": {
+     "content": "",
+     "truncated": false
+    }
+   }
+  ]
+ },
+ "_meta": {
+  "runtimeId": "0e41fc66-c6af-422e-b03b-f32802f26e3b"
+ }
+}

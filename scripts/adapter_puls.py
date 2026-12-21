@@ -573,6 +573,28 @@ def ist_anbieter_zeile(zeile):
     return all(merkmal in zeile for merkmal in _ANBIETER_KANAL)
 
 
+#: #3839 E10b (Nachbesserung B2-fix): die EINE Signal-Menge fuer das agy-Kontingent.
+#: Belegt in den Befund-Akten t3806_*: stdout-`result.error` "Individual quota
+#: reached ... Resets in ...", stderr `AGY_ERROR: {..."status":"RESOURCE_EXHAUSTED",
+#: "error_code":429...}`. Adapter-Typisierung (`provider`), Wechsel-Entscheidung und
+#: Kontingent-Merker in `gegencheck` nutzen genau diese Menge (kein zweites Muster).
+_AGY_KONTINGENT_TEXTE = ("Individual quota reached", "RESOURCE_EXHAUSTED")
+_AGY_KONTINGENT_429 = re.compile(r'"error_code"\s*:\s*429\b')
+
+
+def agy_ist_kontingent(text):
+    """Traegt dieser agy-Text/diese -Zeile den belegten Kontingent-Wortlaut oder
+    Status (`RESOURCE_EXHAUSTED`, `error_code` 429)? Eng, nie ein Wort-Raten."""
+    return isinstance(text, str) and (
+        any(m in text for m in _AGY_KONTINGENT_TEXTE)
+        or _AGY_KONTINGENT_429.search(text) is not None)
+
+
+def agy_ist_anbieter_zeile(zeile):
+    """Anbieter-Kanal von agy: die stderr-Zeile `AGY_ERROR` MIT Kontingent-Signal."""
+    return isinstance(zeile, str) and "AGY_ERROR" in zeile and agy_ist_kontingent(zeile)
+
+
 def reset_dauer_s(text):
     """W7b §E: relative provider reset only; no timezone guess for 'reset at'.
 
@@ -943,8 +965,10 @@ class Puls:
         nach der Antwort. Idempotent: spaetere Modellantwort-Ereignisse aendern
         die Kennung nicht mehr (keine Doppelzaehlung).
 
-        Signal-/Wiederholungs-Riegel bleiben unberuehrt (laufen ueber `fuettere`/
-        `_zeile`). Der STILLE-Riegel liest `last_activity_at`; damit ein gesunder
+        Native Anbieter-Kontingentfehler (quota/rate_limit/HTTP 429) setzen
+        denselben Signal-Treffer wie V1-Limit-Wortlaute. Andere Signal- und
+        Wiederholungs-Riegel laufen weiterhin ueber `fuettere`/`_zeile`.
+        Der STILLE-Riegel liest `last_activity_at`; damit ein gesunder
         opencode-Langlauf, dessen stdout NUR ueber diesen strukturierten Weg (und
         nicht mehr `fuettere`) laeuft, nicht faelschlich als still getoetet wird,
         frischt JEDES geparste Ereignis diesen Aktivitaets-Zeitstempel auf (E2).
@@ -983,6 +1007,19 @@ class Puls:
             # `unstrukturiert`-Notbetrieb frischt weiter (dort ist stderr Fortschritt).
             if ereignis.kind != KIND_STRUKTURIERT_STDERR:
                 self.last_activity_at = self._time()
+            # OpenCode 2.4.4: native provider error.type/status, not a quoted
+            # word in model/tool output. Source: #575 quota fixture, HTTP 429.
+            # Same permanent account class as the V1 usage-limit signature;
+            # no response.body parsing, no stderr/model-text guessing.
+            if (self._treffer is None
+                    and ereignis.kind == KIND_PROVIDER_ERROR
+                    and ereignis.source == SOURCE_PROVIDER
+                    and isinstance(ereignis.status, str)
+                    and ereignis.status.startswith("provider.")
+                    and (ereignis.status in ("provider.quota", "provider.rate_limit")
+                         or ereignis.exit_code == 429)):
+                self._treffer = Treffer(
+                    "kontingent_erschoepft", ereignis.text, KLASSE_BLEIBEND, "signal")
             if not ereignis.ist_modellantwort():
                 return False
             if self.antwort_begonnen:

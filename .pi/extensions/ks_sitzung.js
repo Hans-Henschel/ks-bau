@@ -3,7 +3,7 @@
 // Plan: docs/vorhaben/bau-system/891-sys-delegator-start-01/BAUPLAN_SYS-DELEGATOR-START-01_W-DELEGATOR-PI-1.md, B2, B3, B5, B6.
 //
 // Klebecode an Pi GUI 1.0.1, nur Transport. Vier Werkzeuge:
-//   ks_sitzung_start   startet in einem Ticket-Ordner einen Thread (Chef -> Mini, Mini -> Child)
+//   ks_sitzung_start   startet in einem Ticket-Ordner einen Thread (Manager -> Planer, Planer -> Child)
 //   ks_sitzung_zeigen  nennt je Ticket-Ordner Sitzung, Zustand, Modell
 //   ks_sitzung_melden  Weitergabe an einen geladenen Thread (Register, kein Electron-Griff)
 //   ks_pi_fassung      installierte, geprüfte und neueste Fassung samt Release-Notizen
@@ -42,7 +42,7 @@ const GH_ZEITLIMIT_MS = 60000;
 const PI_GUI_REPO = "minghinmatthewlam/pi-gui";
 const PIAPP_NAMEN = ["addWorkspacePath", "startThread", "getState", "selectSession"]; // Plan B5
 const AUFTRAG_DATEI = "Auftrag.md"; // Plan B2 Schritt 1
-const MINI_AUFTRAG = "Du führst dieses Ticket als Delegator (Rolle `ks-steuer`). Chef ist der Delegator am Chef-Ticket, sonst Mini. Lies `.opencode/agent/ks-steuer.md` und Auftrag.md im Ordner.";
+const MINI_AUFTRAG = "Du führst dieses Ticket als Delegator (Rolle `ks-steuer`). Manager ist der Delegator am Manager-Ticket, sonst Planer. Lies `.opencode/agent/ks-steuer.md` und Auftrag.md im Ordner.";
 const CHILD_AUFTRAG = "Lies Auftrag.md im Ordner.";
 
 // ---- Register auf globalThis (ein Prozess, gemessen F11/M1) -------------------------------------
@@ -238,8 +238,9 @@ export function baueSitzung(naht = {}) {
 
   async function starte(ctx, p) {
     const electron = await mitFassung(ctx);
+    // Dieses Werkzeug startet Planer oder Ticket-Sitzungen, keinen Manager.
     const rolle = p && p.rolle;
-    if (rolle !== "mini" && rolle !== "ticket") throw new Error("rolle ist Pflicht: mini oder ticket");
+    if (rolle !== "planer" && rolle !== "ticket") throw new Error("rolle ist Pflicht: planer oder ticket");
     const modell = modellZerlegen(p.modell);
     const { nr, ordner, dach } = geschwisterOrdner(ctx, p.ticket);
     if (!fs.existsSync(ordner) || !fs.existsSync(pathmod.join(ordner, AUFTRAG_DATEI))) {
@@ -272,7 +273,7 @@ export function baueSitzung(naht = {}) {
       }
       const vorher = new Set(ws.sessions.map((s) => s.id));
       const fehlerVorStart = zustand.lastError;
-      const prompt = rolle === "mini" ? MINI_AUFTRAG : CHILD_AUFTRAG;
+      const prompt = rolle === "planer" ? MINI_AUFTRAG : CHILD_AUFTRAG;
       const eingabe = { rootWorkspaceId: ws.id, environment: "local", prompt, provider: modell.provider, modelId: modell.modelId };
       if (denken !== undefined) eingabe.thinkingLevel = denken;
       // Rueckmeldung je Ordner und VOR dem Start eintragen: ein kurzer Child kann enden, bevor der Rueckgabezustand
@@ -308,7 +309,7 @@ export function baueSitzung(naht = {}) {
         + " | Sitzung " + sitzung.id + " | Modell " + (ist || soll);
       if (ist === null) text += " (Ist-Modell nicht ablesbar, Soll " + soll + ")";
       if (ist !== null && ist !== soll) {
-        text += "\nWARNUNG Modell weicht ab: Soll " + soll + ", Ist " + ist + ". Der Thread läuft; der Chef meldet das Hans.";
+        text += "\nWARNUNG Modell weicht ab: Soll " + soll + ", Ist " + ist + ". Der Thread läuft; der Manager meldet das Hans.";
       }
       if (beleg) {
         text += " | Laufbeleg: ja (turn_start nach " + (beleg.t - t0) + " ms)";
@@ -379,13 +380,13 @@ export function baueSitzung(naht = {}) {
       }
       if (treffer.length === 1) { zielId = treffer[0][0]; ziel = treffer[0][1]; }
       if (!ziel) {
-        throw new Error("Sitzung zu Ticket " + nr + " ist nicht geladen (App-Neustart oder keine Sitzung). Der Stand steht am Ticket; Hans stößt den Mini an.");
+        throw new Error("Sitzung zu Ticket " + nr + " ist nicht geladen (App-Neustart oder keine Sitzung). Der Stand steht am Ticket; Hans stößt den Planer an.");
       }
     } else {
       throw new Error("ticket oder sitzung ist Pflicht");
     }
     if (!ziel) {
-      throw new Error("Sitzung " + zielId + " ist nicht geladen (App-Neustart?). Der Stand steht am Ticket; Hans stößt den Mini an.");
+      throw new Error("Sitzung " + zielId + " ist nicht geladen (App-Neustart?). Der Stand steht am Ticket; Hans stößt den Planer an.");
     }
     const von = sidVon(ctx);
     ziel.pi.sendUserMessage("[Weitergabe aus Sitzung " + von + "] " + text, { deliverAs: "followUp" });
@@ -480,7 +481,7 @@ export function baueSitzung(naht = {}) {
         type: "object",
         properties: {
           ticket: { type: "integer", description: "Ticket-Nummer des Ordners" },
-          rolle: { type: "string", enum: ["mini", "ticket"], description: "mini = Delegator am Ticket, ticket = Child (meldet Lauf-Ende an den Starter)" },
+          rolle: { type: "string", enum: ["planer", "ticket"], description: "planer = Delegator am Ticket, ticket = Child (meldet Lauf-Ende an den Starter)" },
           modell: { type: "string", description: "<anbieter>/<id>, Pflicht, kein Standardmodell" },
           denken: { type: "string", description: "Denk-Stufe, optional" },
         },
@@ -492,7 +493,7 @@ export function baueSitzung(naht = {}) {
     pi.registerTool({
       name: "ks_sitzung_zeigen",
       label: "KS Sitzungen zeigen",
-      description: "Pi GUI: nennt das eigene Modell, die verfügbaren Modelle (<anbieter>/<id>) und je Ticket-Ordner Sitzung, Zustand und Modell (Antwort auf: Läuft schon ein Mini?). Ohne ticket alle Ticket-Ordner des Dachs.",
+      description: "Pi GUI: nennt das eigene Modell, die verfügbaren Modelle (<anbieter>/<id>) und je Ticket-Ordner Sitzung, Zustand und Modell (Antwort auf: Läuft schon ein Planer?). Ohne ticket alle Ticket-Ordner des Dachs.",
       parameters: { type: "object", properties: { ticket: { type: "integer", description: "Ticket-Nummer, optional" } }, required: [] },
       async execute(_id, params, _signal, _upd, ctx) { return zeigen(ctx, params); },
     });
@@ -500,7 +501,7 @@ export function baueSitzung(naht = {}) {
     pi.registerTool({
       name: "ks_sitzung_melden",
       label: "KS Sitzung melden",
-      description: "Pi GUI: gibt einen Text an einen laufenden oder ruhenden Thread in einem Ticket-Ordner weiter (Chef an Mini). Nur nach Hans' Ja.",
+      description: "Pi GUI: gibt einen Text an einen laufenden oder ruhenden Thread in einem Ticket-Ordner weiter (Manager an Planer). Nur nach Hans' Ja.",
       parameters: {
         type: "object",
         properties: {
@@ -516,7 +517,7 @@ export function baueSitzung(naht = {}) {
     pi.registerTool({
       name: "ks_pi_fassung",
       label: "KS Pi-GUI-Fassung",
-      description: "Pi GUI: nennt installierte, geprüfte und neueste Pi-GUI-Fassung samt Release-Notizen der neuesten. Erster Schritt des Chefs.",
+      description: "Pi GUI: nennt installierte, geprüfte und neueste Pi-GUI-Fassung samt Release-Notizen der neuesten. Erster Schritt des Managers.",
       parameters: { type: "object", properties: {}, required: [] },
       async execute(_id, _params, _signal, _upd, ctx) { return fassungAuskunft(ctx); },
     });

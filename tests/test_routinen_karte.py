@@ -18,7 +18,177 @@ from start_hilfe import verborgen_kwargs
 @pytest.fixture
 def karte(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    return importlib.import_module("routinen_karte")
+    modul = importlib.import_module("routinen_karte")
+    # V7 (Nachtrag Luecke 6 U1 #5029): die Funktion wird gegen eine Karten-Kopie geprueft, nicht gegen
+    # docs/worker (Papier, fehlt im Export); der Vertrag zur echten Karte steht in test_routinen_karte_werkstatt.py.
+    fix = Path(__file__).resolve().parent / "fixtures/routinen_karte/routinen_ausserhalb.json"
+    monkeypatch.setattr(modul, "KARTEN_PFAD", fix)
+    monkeypatch.setattr(modul.routinen_lesen, "__defaults__", (fix,))
+    return modul
+
+
+def test_karte_lesen_erreichbar_falsch_wenn_der_check_scheitert_und_wahr_wenn_nur_die_datenabfrage_scheitert(karte, monkeypatch):
+    jetzt = datetime(2026, 12, 11, tzinfo=UTC)
+    for erreichbar in (False, True):
+        def orca(args):
+            if args[0] == 'status':
+                return {'app': {}, 'runtime': {'reachable': erreichbar}}
+            return {'automations': None}
+        monkeypatch.setattr(karte, '_orca_json', orca)
+        d = karte.karte_lesen(jetzt)
+        assert d['erreichbar'] is erreichbar
+        assert d['routinen'] is None and d['zustand'] == 'nicht_messbar'
+        assert d['grund'].startswith('Orca nicht erreichbar: ')
+
+
+@pytest.mark.parametrize('phase', ['status', 'automations'])
+@pytest.mark.parametrize('fehler', ['exit', 'json'])
+def test_karte_lesen_orca_fehlerpraefix_entsteht_nur_einmal(karte, monkeypatch, phase, fehler):
+    # M23: anders als der Check-Test bleibt _orca_json echt, nur CLI-Transport ersetzt.
+    def transport(args):
+        if args[0] == phase:
+            return (1, '', 'Probe offline') if fehler == 'exit' else (0, 'kein JSON', '')
+        return 0, json.dumps(dict(ok=True, result=dict(app={}, runtime=dict(reachable=True)))), ''
+    monkeypatch.setattr(karte, 'orca_lauf', transport)
+    d = karte.karte_lesen(datetime(2026, 12, 11, tzinfo=UTC))
+    assert d['erreichbar'] is (True if phase == 'automations' else None)
+    assert d['grund'].count('Orca nicht erreichbar: ') == 1
+    assert d['routinen'] is None
+
+
+@pytest.mark.parametrize('runtime', [{}, {'reachable': None}, {'reachable': 'yes'}])
+def test_karte_lesen_erreichbar_null_wenn_reachable_fehlt_oder_ungueltig(karte, monkeypatch, runtime):
+    monkeypatch.setattr(karte, '_orca_json', lambda args: {'app': {}, 'runtime': runtime})
+    d = karte.karte_lesen(datetime(2026, 12, 11, tzinfo=UTC))
+    assert d['erreichbar'] is None
+    assert d['routinen'] is None and d['zustand'] == 'nicht_messbar'
+
+
+def test_beispiel_4_unbekannte_aufgabe(karte, monkeypatch, capsys):
+    # Verify RED: bisher liest main keine Windows-Liste und verschweigt KS_neu.
+    from types import SimpleNamespace
+    def prozess(argv, **kwargs):
+        if argv[0] == 'powershell.exe':
+            daten = {'aufgaben': [{'name': 'KS_neu', 'status': 'ok', 'zustand': 'Ready',
+                                  'aktiv': True, 'letzte': '2026-12-09T05:00:00Z',
+                                  'naechste': None, 'ergebnis': 0, 'takt': []}]}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(daten), stderr='')
+        return SimpleNamespace(returncode=1, stdout='', stderr='Probe nicht erreichbar')
+    monkeypatch.setattr(karte.subprocess, 'run', prozess)
+    monkeypatch.setattr(karte, 'orca_lauf', lambda args: (1, '', 'Probe offline'))
+    assert karte.main(['--json']) == 0
+    ausgabe = capsys.readouterr().out
+    assert 'unbekannte Aufgabe' in ausgabe and 'KS_neu' in ausgabe
+
+
+@pytest.mark.parametrize('modus', ['normal', 'angelegt', 'exit', 'kaputt', 'fehlt_programm',
+                                  'zeitgrenze', 'windows_kaputt', 'windows_doppelt',
+                                  'sc_kaputt', 'github_leer', 'github_laeuft', 'github_fehlerlauf'])
+def test_drift_beide_richtungen(karte, monkeypatch, modus):
+    from types import SimpleNamespace
+    calls = []
+    def aufgabe(name, code=0, **extra):
+        return dict(name=name, status='ok', zustand='Ready', aktiv=True,
+                    letzte='2026-12-09T05:00:00Z', naechste='2026-12-09T05:05:00Z',
+                    ergebnis=code, takt=[{'art': 'MSFT_TaskTimeTrigger', 'intervall': 'PT5M',
+                                         'start': '2026-12-04T00:00:00', 'aktiv': True}], **extra)
+    def prozess(argv, **kwargs):
+        calls.append(argv)
+        assert kwargs['stdin'] == karte.subprocess.DEVNULL
+        if argv[0] == 'powershell.exe':
+            rows = [aufgabe('KS_wartezeit', 1), aufgabe('KS_cswap_auto', 0x41303),
+                    aufgabe('KS_prometheus', 0x41301), aufgabe('KS_neu'),
+                    aufgabe('PO-Ablage-Sicherung')]
+            if modus == 'angelegt':
+                rows.append(aufgabe('KS_lastwaechter'))
+            if modus == 'windows_doppelt':
+                rows.append(aufgabe('KS_neu'))
+            aus = json.dumps({'aufgaben': rows}) if modus != 'windows_kaputt' else '{}'
+        elif argv[0] == 'sc.exe':
+            assert argv[1:] == ['query', 'type=', 'service', 'state=', 'all']
+            aus = ('SERVICE_NAME: actions.runner.probe\n STATE : 1 STOPPED\n'
+                   if modus != 'sc_kaputt' else 'unlesbar')
+        else:
+            assert argv[:3] == ['gh', 'run', 'list']
+            assert argv[3:] == ['--workflow', argv[4], '--limit', '3', '--json',
+                               'createdAt,conclusion,status,url']
+            assert argv[4] in karte.GITHUB_WORKFLOWS
+            if modus == 'fehlt_programm':
+                raise FileNotFoundError('gh fehlt')
+            if modus == 'zeitgrenze':
+                raise karte.subprocess.TimeoutExpired(argv, 1)
+            if modus == 'exit':
+                return SimpleNamespace(returncode=1, stdout='[]', stderr='gh Fehler')
+            status = 'in_progress' if modus == 'github_laeuft' else 'completed'
+            conclusion = '' if modus == 'github_laeuft' else (
+                'failure' if modus == 'github_fehlerlauf' else 'success')
+            aus = json.dumps([{'createdAt': '2026-12-09T05:00:00Z', 'conclusion': conclusion,
+                               'status': status, 'url': 'https://example.test/run/1'}])
+            if modus == 'kaputt':
+                aus = '{'
+            if modus == 'github_leer':
+                aus = '[]'
+        return SimpleNamespace(returncode=0, stdout=aus, stderr='')
+    monkeypatch.setattr(karte.subprocess, 'run', prozess)
+    d = karte.routinen_lesen()
+    rows = {r['name']: r for r in d['routinen']}
+    if modus in ('windows_kaputt', 'windows_doppelt'):
+        assert rows['KS_wartezeit']['zustand'] == 'nicht_messbar'
+        assert rows['KS-Herzschlag-Anmeldung']['zustand'] != 'fehlt'
+        assert 'KS_neu' not in rows  # keine erfundene Drift auf kaputten Daten
+    else:
+        assert rows['KS_neu']['zustand'] == 'unbekannte Aufgabe'
+        assert rows['KS-Herzschlag-Anmeldung']['zustand'] == 'fehlt'
+        assert rows['KS_lastwaechter']['zustand'] == (
+            'gelungen' if modus == 'angelegt' else 'angekündigt, fehlt')
+        assert rows['KS_wartezeit']['zustand'] == 'fehlgeschlagen'
+        assert rows['KS_wartezeit']['ergebnis'] == 1
+        assert rows['KS_wartezeit']['takt'][0]['intervall'] == 'PT5M'
+        assert rows['KS_cswap_auto']['zustand'] == 'nie gelaufen'
+        assert rows['KS_prometheus']['zustand'] == 'laeuft'
+        assert rows['PO-Ablage-Sicherung']['zustand'] == 'gelungen'
+    assert rows['GitHub-Runner']['zustand'] == (
+        'nicht_messbar' if modus == 'sc_kaputt' else 'gestoppt')
+    for name in ('ks-schwer-messung', 'ks-mutation-trend'):
+        row = rows[name]
+        if modus in ('exit', 'kaputt', 'fehlt_programm', 'zeitgrenze', 'github_leer'):
+            assert row['zustand'] == 'nicht_messbar' and row['grund']
+            assert row['ergebnis'] is None and row['letzter_lauf'] is None
+            assert d['zustand'] == 'nicht_messbar'
+        else:
+            assert row['zustand'] == ('laeuft' if modus == 'github_laeuft' else
+                                      'fehlgeschlagen' if modus == 'github_fehlerlauf' else 'gelungen')
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize('code,erwartet', [
+    (0x41300, 'gelungen'), (0x41302, 'gelungen'), (0x41308, 'gelungen'),
+    (0x41304, 'ohne Zeitplan'), (0x41305, 'ohne Zeitplan'), (0x41307, 'ohne Zeitplan'),
+    (0x41306, 'vom Benutzer beendet'), (0x41301, 'laeuft'), (0x41325, 'laeuft'),
+    (0x41303, 'nie gelaufen'), (0, 'gelungen'), (1, 'fehlgeschlagen'),
+])
+def test_windows_ergebnis_codes(karte, code, erwartet):
+    # Verify RED: test_drift_beide_richtungen prueft nur 0/1/Running/Nie;
+    # bisher werden auch harmlose Scheduler-Codes als fehlgeschlagen gemeldet.
+    row = {'ergebnis': code, 'aktiv': True, 'zustand': 'Ready',
+           'letzte': '2026-12-09T05:00:00Z'}
+    assert karte._windows_bewerten(row) == erwartet
+
+
+@pytest.mark.parametrize('programm,grenze', [('powershell.exe', 30), ('gh', 120)])
+def test_lese_prozess_zeitgrenze(karte, monkeypatch, programm, grenze):
+    # Naechster: test_drift_beide_richtungen[zeitgrenze]; neu: echte
+    # Aufrufer muessen timeout setzen und Programm + Grenze im Fehler nennen.
+    def prozess(argv, **kwargs):
+        assert argv[0] == programm
+        assert kwargs['timeout'] == grenze
+        raise karte.subprocess.TimeoutExpired(argv, kwargs['timeout'])
+    monkeypatch.setattr(karte.subprocess, 'run', prozess)
+    with pytest.raises(karte.NichtMessbar, match=rf'{programm}.*Zeitgrenze {grenze} s'):
+        if programm == 'powershell.exe':
+            karte.windows_liste_lesen()
+        else:
+            karte.github_lesen('ks-schwer-messung.yml')
 
 
 def zeit(stunde, minute=0):
@@ -201,6 +371,8 @@ def test_leseschicht_bis_json_einschliesslich_kosten(karte, monkeypatch, capsys)
     assert row["nächster_lauf"] == zeit(5) + timedelta(days=1)
     assert row["termine"][0]["zustand"] == "puenktlich"
     assert len(calls) == 3
+    # E2/E4-Test isoliert die neue E3-Systemgrenze; echte E3-Ausgabe testet Beispiel 4.
+    monkeypatch.setattr(karte, 'routinen_lesen', lambda: {'zustand': 'gelesen', 'routinen': []})
     assert karte.main(["--json"]) == 0
     assert json.loads(capsys.readouterr().out)["zustand"] == "gelesen"
     r["usage"]["estimatedCostUsd"] = None

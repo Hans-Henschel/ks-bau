@@ -320,3 +320,123 @@ def test_ort_papiere_folgen_dem_arbeitsbaum_nicht_dem_code_baum(tmp_path, monkey
     modul = frisch(monkeypatch, "scripts/papier_check.py")
     assert [Path(p) for p in modul.aktive_docs()] == [doc]
     assert Path(modul.OC_PIN).is_relative_to(REPO)
+
+
+# --- O6 (Ticket #4090): Kern-Anker statt Zeilennummer --------------------------------------
+# Fixtures werden zur Laufzeit gebaut, damit diese Datei selbst keinen Zeilen-Anker traegt.
+_KERN = "AGENTS" + ".md"
+_KERN_TEXT = "# Kern\n## Halte-Liste\n- **Go nur am echten Halt.** Regeltext\n"
+
+
+def _kern_baum(tmp_path, inhalt, ordner="regeln"):
+    """Mini-Arbeitsbaum: Kern-Datei + eine lebende Datei mit `inhalt`."""
+    (tmp_path / _KERN).write_text(_KERN_TEXT, encoding="utf-8")
+    ziel = tmp_path / ordner / "regel_x.md"
+    ziel.parent.mkdir(parents=True)
+    ziel.write_text(inhalt, encoding="utf-8")
+    return tmp_path
+
+
+def test_o6_zeilenanker_gemeldet(tmp_path):
+    """Faengt: ein Zeilen-Anker der Kern-Datei in einer lebenden Datei bleibt unbemerkt."""
+    root = _kern_baum(tmp_path, f"Regel steht in `{_KERN}:83` (Seite 83).\n")
+    anzahl, befunde = rdc.run_kernanker(root=str(root))
+    assert anzahl >= 2
+    assert len(befunde) == 1
+    b = befunde[0]
+    assert (b["check"], b["datei"], b["zeile"]) == ("O6", "regeln/regel_x.md", 1)
+    assert "Reparatur" in b["detail"] and "§" in b["detail"]
+
+
+def test_o6_abschnitt_unbekannt(tmp_path):
+    """Faengt: ein Verweis auf einen Abschnitt, den die Kern-Datei nicht hat (Tippfehler/abgeloest)."""
+    root = _kern_baum(tmp_path, f"Siehe `{_KERN}` §„Gibt es nicht“ und {_KERN} §„Halte Liste“.\n")
+    _, befunde = rdc.run_kernanker(root=str(root))
+    assert len(befunde) == 2
+    assert all(b["check"] == "O6" for b in befunde)
+    assert "Gibt es nicht" in befunde[0]["detail"]
+    assert "„Halte-Liste“" in befunde[1]["detail"]          # aehnlichster gueltiger Name wird genannt
+
+
+def test_o6_gueltiger_abschnitt_still(tmp_path):
+    """Gegenprobe: gueltige Namen (Ueberschrift, fetter Anfang mit/ohne Punkt, Vorlage) -> kein Befund."""
+    root = _kern_baum(tmp_path, (
+        f"{_KERN} §„Halte-Liste“\n`{_KERN}` §„Go nur am echten Halt“\n"
+        f"`{_KERN}` §„Go nur am echten Halt.“\n`{_KERN}` §„<Name>“\n"))
+    _, befunde = rdc.run_kernanker(root=str(root))
+    assert befunde == []
+
+
+def test_o6_commit_gepinnt_ausgenommen(tmp_path):
+    """Gegenprobe: ein Anker mit Commit-Pin ist wahr und bleibt still; ohne Pin wird er gemeldet."""
+    root = _kern_baum(tmp_path, f"alter Wortlaut (`{_KERN}:80 @ b57825692b`)\nneu `{_KERN}:80`\n")
+    _, befunde = rdc.run_kernanker(root=str(root))
+    assert [b["zeile"] for b in befunde] == [2]
+
+
+def test_o6_archiv_ordner_ausgenommen(tmp_path):
+    """Gegenprobe: Archiv-/Veraltet-Ordner sind nicht lebend und werden nicht geprueft."""
+    root = _kern_baum(tmp_path, "sauber\n")
+    for ordner in ("_archive", "_veraltet"):
+        alt = root / "regeln" / ordner / "alt.md"
+        alt.parent.mkdir(parents=True)
+        alt.write_text(f"{_KERN}:83\n", encoding="utf-8")
+    _, befunde = rdc.run_kernanker(root=str(root))
+    assert befunde == []
+
+
+def test_o6_ohne_kerndatei_laut(tmp_path):
+    """Faengt: fehlende Kern-Datei darf nie ein stilles Gruen sein (Werkzeug-Fehler)."""
+    with pytest.raises(RuntimeError):
+        rdc.run_kernanker(root=str(tmp_path))
+
+
+def test_o6_cli_exit_2_bei_befund_0_ohne(tmp_path, monkeypatch):
+    """Faengt: Exit-Vertrag SYS-TOR-EXITCODE-01 - Doc-Befund = 2, sauber = 0."""
+    root = _kern_baum(tmp_path, f"`{_KERN}:83`\n")
+    monkeypatch.setattr(rdc, "WORKSPACE_ROOT", str(root))
+    assert rdc.main(["--kernanker"]) == 2
+    (root / "regeln" / "regel_x.md").write_text("sauber\n", encoding="utf-8")
+    assert rdc.main(["--kernanker"]) == 0
+
+
+def test_o6_unlesbare_datei_werkzeugfehler(tmp_path, monkeypatch, capsys):
+    """Faengt: eine nicht-UTF-8-Datei im lebenden Bereich wurde still uebersprungen und als geprueft gezaehlt."""
+    root = _kern_baum(tmp_path, "sauber\n")
+    (root / "regeln" / "kaputt.md").write_bytes(b"\xff\xfe\x80 kaputt")
+    with pytest.raises(RuntimeError, match="kaputt.md"):
+        rdc.run_kernanker(root=str(root))
+    monkeypatch.setattr(rdc, "WORKSPACE_ROOT", str(root))
+    assert rdc.main(["--kernanker"]) == 1
+    assert "kaputt.md" in capsys.readouterr().err
+
+
+def test_o6_wortgrenze_links(tmp_path):
+    """Faengt: `fremd-<Kern>:83` / `x_<Kern>:83` zaehlten als Zeilen-Anker der eigenen Kern-Datei.
+
+    Abweichung (Audit O6 Runde 2): `x/<Kern>:83` ist ein Pfad-Praefix und zaehlt wieder
+    (siehe test_o6_relativer_pfad_gemeldet)."""
+    root = _kern_baum(tmp_path, f"fremd-{_KERN}:83\nx_{_KERN}:83\n(`{_KERN}:83`)\n")
+    _, befunde = rdc.run_kernanker(root=str(root))
+    assert [b["zeile"] for b in befunde] == [3]
+
+
+def test_o6_relativer_pfad_gemeldet(tmp_path):
+    """Faengt: `../<Kern>:83` / `regeln/../<Kern>:83` (Pfad-Praefix) wurden nicht gemeldet."""
+    root = _kern_baum(tmp_path, f"../{_KERN}:83\nregeln/../{_KERN}:83\nEntwurf-{_KERN}:5\n")
+    _, befunde = rdc.run_kernanker(root=str(root))
+    assert [b["zeile"] for b in befunde] == [1, 2]
+
+
+def test_o6_pin_grossbuchstaben_hex(tmp_path):
+    """Faengt: ein Commit-Pin mit Grossbuchstaben-Hex wurde nicht als Pin erkannt (falscher Befund)."""
+    root = _kern_baum(tmp_path, f"alt (`{_KERN}:80 @ B57825692B`)\n")
+    _, befunde = rdc.run_kernanker(root=str(root))
+    assert befunde == []
+
+
+def test_o6_lebende_dateien_ohne_zeilenanker():
+    """Abnahme A-O6: im echten Arbeitsbaum meldet die Pruefung 0 (neue Zeilen-Anker fallen im PR auf)."""
+    anzahl, befunde = rdc.run_kernanker(root=_REPO)
+    assert anzahl > 50
+    assert befunde == [], "\n".join(f"{b['datei']}:{b['zeile']} {b['detail']}" for b in befunde[:20])

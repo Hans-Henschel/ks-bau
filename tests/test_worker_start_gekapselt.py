@@ -3,6 +3,7 @@
 `ALT_*` sind die Einzeiler im Wortlaut aus `docs/worker/zeitplan.json` vor der Kapselung (Commit 1840c257a).
 Ersetzt werden nur die Systemgrenzen: neu die Huelle `Aussen.durchreichen` (alt `subprocess.call`),
 shutil.which, Ablage-Pfad. Waehrend des neuen Laufs ist `subprocess.call` gesperrt.
+Ausnahme: `ALT_LANGFUSE` folgt seit #3698 dem heutigen Aufruf (Repo-Pfad, `-Ablage`), nicht mehr dem Wortlaut vor der Kapselung.
 """
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 
 import ablage_zustand
+import ks_paths
 import worker_start as ws
 import wurzeln
 from _ort_hilfe import PROBE_HAUPT  # noqa: E402
@@ -32,7 +34,7 @@ ALT_LANGFUSE = (
     "import sys,subprocess,shutil; from pathlib import Path; root=Path('" + PROBE_HAUPT + "/scripts'); "
     "exe=shutil.which('pwsh.exe'); st=subprocess.call([sys.executable,str(root/'worker_tafel.py'),'start-eintragen',"
     "'langfuse-sicherung']); rc=subprocess.call([exe,'-NoProfile','-File','" + ws.SICHERUNG_PS1 + "',"  # Pfad: Repo-Fassung tools/langfuse_betrieb (#3698)
-    "'-AufraeumenTage','7']) if exe else 127; eintrag=subprocess.call([sys.executable,str(root/'worker_tafel.py'),"
+    "'-AufraeumenTage','0','-AufbewahrenAnzahl','2','-Ablage','" + ks_paths.langfuse_sicherung_ablage() + "']) if exe else 127; eintrag=subprocess.call([sys.executable,str(root/'worker_tafel.py'),"
     "'lauf-eintragen','langfuse-sicherung','--exit',str(rc)]); sys.exit(eintrag or rc or st)")
 
 
@@ -107,6 +109,16 @@ def test_langfuse_sicherung_wie_frueher(grenze, monkeypatch, pwsh, codes, erwart
     rc, aufrufe = vergleich(grenze, "langfuse-sicherung", ALT_LANGFUSE)
     assert rc == erwartet and len(aufrufe) == anzahl
     assert aufrufe[-1][-2:] == ["--exit", "127" if not pwsh else str(codes.get("sicherung.ps1", 0))]
+
+
+def test_langfuse_sicherung_ablage_auf_werkstatt_laufwerk(grenze):
+    """#3698/#4402: der Sicherungs-Aufruf traegt -Ablage (fest G:), -AufraeumenTage 0 und -AufbewahrenAnzahl 2;
+    ohne -Ablage laege der Stand wieder auf C: bei den Live-Daten."""
+    assert ws.main(["langfuse-sicherung"]) == 0
+    aufruf = next(a for a in grenze[0] if any(str(x).endswith("sicherung.ps1") for x in a))
+    assert aufruf[aufruf.index("-Ablage") + 1] == ws.sicherung_ablage() == ks_paths.langfuse_sicherung_ablage()
+    assert aufruf[aufruf.index("-AufraeumenTage") + 1] == "0"
+    assert aufruf[aufruf.index("-AufbewahrenAnzahl") + 1] == "2"
 
 
 @pytest.mark.parametrize("routine", sorted(ws.GEKAPSELTE_ROUTINEN))

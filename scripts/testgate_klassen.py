@@ -1289,10 +1289,15 @@ def _test_marken(info: SchwerDatei, test: str) -> list[list[str]] | None:
     return marken
 
 
-def _import_ziele(rel: str, imp: tuple[int, str, tuple[str, ...]], root: Path) -> set[str]:
+def _import_ziele(rel: str, imp: tuple[int, str, tuple[str, ...]], root: Path,
+                  existiert=None) -> set[str]:
     """Dateien unter tests/, die ein Import meint (`import test_x`, `from tests.test_x import …`,
     `from tests import test_x`, `from . import x`). Nur existierende; `conftest.py` zaehlt mit
-    (ihr Import kann einen Kindprozess bringen; Marken-Pflicht hat sie selbst nicht)."""
+    (ihr Import kann einen Kindprozess bringen; Marken-Pflicht hat sie selbst nicht).
+    `existiert(pfad)` ersetzt die Plattenpruefung (Ticket #4260: Basis-Stand aus `git ls-tree`)."""
+    if existiert is None:
+        def existiert(k: str) -> bool:
+            return (root / k).is_file()
     level, modul, namen = imp
     if level:
         basis = Path(rel).parent
@@ -1301,7 +1306,7 @@ def _import_ziele(rel: str, imp: tuple[int, str, tuple[str, ...]], root: Path) -
         teil = basis.as_posix() + ("/" + modul.replace(".", "/") if modul else "")
         kandidaten = [teil + ".py"] + ["%s/%s.py" % (teil, n) for n in namen]
         return {k for k in kandidaten
-                if k != rel and k.startswith("tests/") and (root / k).is_file()}
+                if k != rel and k.startswith("tests/") and existiert(k)}
     # `import a.b` / `from a.b import c`: Modul a/b.py, bei `from` auch das Untermodul a/b/c.py
     # (allgemein). Gesucht wie pytest mit rootdir/prepend: zuerst im Ordner des Testmoduls selbst
     # (pytest haengt ihn an sys.path), dann tests/ (sys.path-Einhaengung der Testdateien), dann
@@ -1311,7 +1316,7 @@ def _import_ziele(rel: str, imp: tuple[int, str, tuple[str, ...]], root: Path) -
     aus: set[str] = set()
     for teil in [punkte] + ["%s/%s" % (punkte, n) for n in namen if n != "*"]:
         for k in ("%s/%s.py" % (ordner, teil), "tests/%s.py" % teil, "%s.py" % teil):
-            if (root / k).is_file():
+            if existiert(k):
                 if k != rel and k.startswith("tests/"):
                     aus.add(k)
                 break
@@ -1368,8 +1373,82 @@ def _prozess_grund(rel: str, root: Path, cache: dict) -> str | None:
     return None
 
 
+def _umzug_unveraendert(rel: str, info: SchwerDatei, root: Path, verschiebung: dict, cache: dict,
+                        basis_text) -> bool:
+    """Ticket #4260 (E25.4): True, wenn JEDE Testfunktion der Kopf-Datei `rel` ein echter, unveraenderter
+    Umzug ist (der Ursprung fehlt im Kopf; eine Kopie zaehlt nicht) UND (a) die wirksamen Marken je Test
+    gleich denen am Ursprung sind (strenger als "nicht schlechter": Gleichheit), (b) die aufgeloesten Importziele der Kopf-Datei eine
+    Teilmenge derer der Ursprungs-Datei(en) im Basis-Stand sind (ohne Basis-Dateiliste: keine Teilmenge),
+    (c) keine der erreichbaren Importziel-Dateien im selben PR geaendert ist (Hilfsdatei-Regel) und (d) jede
+    Anweisung der Kopf-Datei ausserhalb der umgezogenen Testfunktionen (Modulebene, Hilfsfunktionen, Fixtures,
+    Klassenrumpf ohne die umgezogenen Methoden; als Syntaxbaum ohne Positionen, Imports eingeschlossen) auch
+    in der Ursprungs-Datei steht (Code-Teilmengen-Regel). Gemischte Dateien bleiben ganz pruefpflichtig.
+    Grenze: verglichen wird der Syntaxbaum, nicht die Wirkung; Aenderungen am Verhalten von Programmcode
+    ausserhalb von tests/, den ein unveraenderter Test aufruft, sieht die Regel nicht. Im Zweifel: False."""
+    import verschiebung_erkennen as ve
+    if not info.test_marken or not basis_text:
+        return False
+    ursprung: dict[str, str] = {}
+    for test in info.test_marken:
+        o = verschiebung["umzuege"].get("%s::%s" % (rel, test))
+        if o is None:
+            return False
+        ursprung[test] = o
+    basis_infos: dict[str, SchwerDatei] = {}
+    basis_baeume: dict[str, ast.Module] = {}
+    for od in sorted({o.partition("::")[0] for o in ursprung.values()}):
+        text = basis_text(od)
+        if text is None:
+            return False
+        try:
+            basis_infos[od] = lies_schwer_datei(text)
+            basis_baeume[od] = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError):
+            return False
+    for test, o in ursprung.items():                                   # (a) Marken
+        od, _, ot = o.partition("::")
+        alt, neu = _test_marken(basis_infos[od], ot), _test_marken(info, test)
+        if alt is None or neu is None or sorted(map(tuple, alt)) != sorted(map(tuple, neu)):
+            return False
+    ziele = set()                                                      # (b) Importziele
+    for imp in info.importe:
+        ziele |= _import_ziele(rel, imp, root)
+    if ziele:
+        dateien = verschiebung.get("basis_dateien")
+        if dateien is None:
+            return False
+        ur_ziele: set[str] = set()
+        for od, oinfo in basis_infos.items():
+            for imp in oinfo.importe:
+                ur_ziele |= _import_ziele(od, imp, root, existiert=dateien.__contains__)
+        if not ziele <= ur_ziele:
+            return False
+    erreichbar: set[str] = set()                                       # (c) Hilfsdateien im PR geaendert
+    schlange = list(_import_knoten(rel, root, cache)[1])
+    while schlange:
+        knoten = schlange.pop()
+        if knoten in erreichbar or knoten == rel:
+            continue
+        erreichbar.add(knoten)
+        schlange.extend(_import_knoten(knoten, root, cache)[1])
+    if erreichbar & verschiebung["aenderungen"]:
+        return False
+    try:                                                               # (d) Code-Teilmenge
+        kopf_baum = ast.parse(_lies_quelle(root / rel))
+    except (OSError, UnicodeError, SyntaxError, ValueError, RecursionError):
+        return False
+    kopf_code = ve.code_ausser(kopf_baum, rel, {"%s::%s" % (rel, t) for t in info.test_marken})
+    ur_code: set[str] = set()
+    for od, baum in basis_baeume.items():
+        code = ve.code_ausser(baum, od)
+        if code is None:
+            return False
+        ur_code |= code
+    return kopf_code is not None and kopf_code <= ur_code
+
+
 def schwer_befunde(root: Path, geaendert: Iterable[str], stand: dict | None,
-                   stand_text: str = "", basis_text=None) -> dict:
+                   stand_text: str = "", basis_text=None, verschiebung: dict | None = None) -> dict:
     """Begruendungspflicht schwerer Tests ueber die geaenderten Testdateien.
 
     `root` = Kandidaten-Baum (K); `geaendert` = repo-relative POSIX-Pfade der neuen oder
@@ -1388,6 +1467,7 @@ def schwer_befunde(root: Path, geaendert: Iterable[str], stand: dict | None,
     hinweise: list[str] = []
     cache: dict = {}
     infos: dict[str, SchwerDatei] = {}
+    umgezogen: list[tuple[str, int]] = []
     for rel in geaendert:
         try:
             info = lies_schwer_datei(_lies_quelle(root / rel))
@@ -1402,7 +1482,10 @@ def schwer_befunde(root: Path, geaendert: Iterable[str], stand: dict | None,
             if urteil is not None and info.test_marken and all(
                     _marken_urteil(_test_marken(info, t) or []) is None for t in info.test_marken):
                 urteil = None            # Ersatz der Datei-Marke: jeder Test traegt eine gueltige
-            if urteil is not None:
+            if urteil is not None and verschiebung and _umzug_unveraendert(
+                    rel, info, root, verschiebung, cache, basis_text):
+                umgezogen.append((rel, len(info.test_marken)))    # Ticket #4260: nicht neu, kein Befund
+            elif urteil is not None:
                 befunde.append({"pfad": rel, "text": "%s — %s; Form: %s"
                                 % (grund, urteil, SCHWER_FORM)})
         alt = basis_text(rel) if basis_text else None
@@ -1416,6 +1499,9 @@ def schwer_befunde(root: Path, geaendert: Iterable[str], stand: dict | None,
             hinweise.append("%s: %s neue(r) Aufruf(e) von _pid_alive — H7: Prozess-Identitaet ueber "
                             "einen gehaltenen Griff pruefen (tests/_prozess.py); Hinweis, kein Tor"
                             % (rel, info.pid_alive - alt_zahl))
+    if umgezogen:
+        hinweise.append("%s verschobene unveraenderte(r) Test(s) nicht als neu geprueft (%s)"
+                        % (sum(n for _d, n in umgezogen), ", ".join(d for d, _n in umgezogen)))
     if stand is None:
         messstand = "Zeit-Pruefung: %s — blockiert nichts" % (stand_text or "kein Messstand")
     else:
@@ -1476,12 +1562,33 @@ def _schwer_geaenderte(entries: Iterable[Entry], root: Path) -> list[str]:
     return sorted(aus)
 
 
+def _schwer_verschiebung(repo: Path, basis: str, entries: Iterable[Entry]) -> dict | None:
+    """Ticket #4260 (E25.4): Sicht `umzuege` (Basis -> Arbeitsbaum, nur die `.py` unter tests/ im Diff beider
+    Seiten), alle geaenderten Pfade (Hilfsdatei-Regel) und die Dateiliste der Basis (Import-Teilmengen-Regel).
+    None ohne geaenderte `.py` unter tests/ (kein Hash-Lauf). Git-Fehler: laut (Exit 2)."""
+    import verschiebung_erkennen as ve
+    aenderungen = {p.replace("\\", "/") for _s, pfad, ziel in entries for p in (pfad, ziel) if p}
+    py = sorted(p for p in aenderungen if p.startswith("tests/") and p.endswith(".py"))
+    if not py:
+        return None
+    try:
+        umzuege = ve.verschoben_stand(repo, ve.Ref(basis), ve.ARBEITSBAUM, pfade=py).umzuege
+    except ve.VerschiebungsFehler as exc:
+        _befund_fatal("Verschiebungs-Merkmal nicht lesbar: %s" % exc)
+    res = _git(repo, ["ls-tree", "-r", "-z", "--name-only", basis])
+    if res.returncode != 0:
+        _befund_fatal("Dateiliste der Merge-Basis %s nicht lesbar: %s" % (basis[:12], res.stderr.strip()))
+    return {"umzuege": umzuege, "aenderungen": aenderungen,
+            "basis_dateien": {p for p in res.stdout.split("\0") if p}}
+
+
 def cmd_schwer(args: argparse.Namespace) -> int:
     import schwer_messung
 
     repo = Path(args.repo).resolve() if args.repo else REPO_ROOT
     stand, stand_text = schwer_messung.lies_stand(Path(args.stand) if args.stand else None)
     basis_text = None
+    verschiebung = None
     if args.gegen:
         mb = _git(repo, ["merge-base", args.gegen, "HEAD"])
         if mb.returncode != 0 or not mb.stdout.strip():
@@ -1499,11 +1606,12 @@ def cmd_schwer(args: argparse.Namespace) -> int:
             res = _git(repo, ["show", "%s:%s" % (basis, rel)])
             return res.stdout.lstrip("﻿") if res.returncode == 0 else None
         basis_text = _basis_inhalt
+        verschiebung = _schwer_verschiebung(repo, basis, entries)
     else:
         geaendert = _schwer_geaenderte([("M", p.replace("\\", "/"), None) for p in args.geaendert],
                                        repo)
         kopf = "ueber --geaendert (ohne Basis: jeder _pid_alive-Aufruf zaehlt als neu)"
-    erg = schwer_befunde(repo, geaendert, stand, stand_text, basis_text)
+    erg = schwer_befunde(repo, geaendert, stand, stand_text, basis_text, verschiebung)
     print("testgate_klassen schwer — %s, %s geaenderte Testdatei(en)" % (kopf, len(geaendert)))
     print(erg["messstand"])
     for b in erg["befunde"]:

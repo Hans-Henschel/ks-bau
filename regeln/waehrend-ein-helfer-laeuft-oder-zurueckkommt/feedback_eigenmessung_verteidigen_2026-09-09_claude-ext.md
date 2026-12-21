@@ -1,6 +1,6 @@
 ---
 name: Eigenmessung verteidigen — Sub-Berichte mit Zahl-Widerspruch nicht stillschweigend übernehmen
-description: Wenn Sub/Codex/Auditor eine Zahl liefert die der eigenen verifizierten Messung widerspricht — nochmal selbst messen, dann entscheiden welche Zahl plan-buildend ist. Niemals stillschweigend Sub-Zahl übernehmen.
+description: "Widerspricht eine Sub-/Codex-/Auditor-Zahl der eigenen verifizierten Messung: nochmal selbst messen, dann entscheiden, welche Zahl baut — nie still übernehmen."
 lagen:
   - Während ein Helfer läuft oder zurückkommt
 bindung: P2
@@ -10,7 +10,7 @@ Bei Zahlen-Widersprüchen zwischen Eigenmessung und Sub-Bericht: nicht stillschw
 
 **How to apply:**
 
-1. **Bei jedem Zahlen-Widerspruch** zwischen Sub/Codex/Auditor und meiner Eigenmessung: STOP (der Schritt hält an; kein Halt der Halte-Liste, `AGENTS.md:14`). Nicht ungeprüft übernehmen.
+1. **Bei jedem Zahlen-Widerspruch** zwischen Sub/Codex/Auditor und meiner Eigenmessung: STOP (der Schritt hält an; kein Halt der Halte-Liste, `AGENTS.md` §„Go nur am echten Halt“). Nicht ungeprüft übernehmen.
 2. **Quelle der Differenz klären:** welcher Befehl (`wc -l`, `grep -c`, `rg --files`)? Welcher File-Pfad? Beide auf gleichem File-Stand?
 3. **Nochmal selbst messen** mit gleichem Befehl wie Sub. Wenn Zahlen jetzt übereinstimmen → Sub recht, eigene Messung war stale. Wenn Eigenmessung weiterhin abweicht → Sub-Zahl als Fehler markieren, NICHT plan-buildend.
 4. **Plan-Math nur auf verifizierten Zahlen.** Wenn ich Sub-Zahlen ohne Verifikation übernehme, hafte ich für Plan-Math-Fehler.

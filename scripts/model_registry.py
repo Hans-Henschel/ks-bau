@@ -1489,10 +1489,12 @@ def zen_reserve_kandidaten(namen=None, runner=None, katalog_pfad=None, melder=No
             runner=runner, katalog_pfad=katalog_pfad, melder=melder,
             katalog_daten=katalog_daten,
             ohne_clis=tuple(PILOT_CLIS) + tuple(gesperrt))
-    live = set()
-    for _cli, modelle in (namen or {}).items():
-        for m in (modelle or []):
-            live.add(m)
+    # E4 #575: the reserve is dispatched via OpenCode, not via Pi. A Pi
+    # inventory containing Zen IDs cannot prove the OpenCode route reachable.
+    live = set((namen or {}).get("opencode") or [])
+    if not live:
+        melder("REGISTRY-AUSFALL: OpenCode-Zugangsliste fuer Zen-Reserve nicht "
+               "erreichbar oder leer; keine Reserve eingespeist.")
     out, fehlend = [], []
     familien_verworfen = {}
     for model in sorted(ZEN_RESERVE):

@@ -25,7 +25,7 @@ import os
 import re
 import subprocess
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 
 # ---------------------------------------------------------------------------
@@ -452,6 +452,87 @@ def _marker_target_status(pid, started_at_iso, tolerance_seconds=_RUN_MARKER_TOL
         real = real.replace(tzinfo=timezone.utc)
     diff = abs((real - stored).total_seconds())
     return "confirmed_same" if diff <= tolerance_seconds else "unsafe"
+
+
+# #4204: Auftraggeber-Pruefung des Praxis-Laufs. Bestehende Funktionen bleiben
+# unveraendert; `_marker_target_status` kennt "andere Startzeit" nur als `unsafe`
+# (gleiche Klasse wie "nicht ermittelbar") und hat 30 s Toleranz — fuer "darf der
+# Lauf enden?" braucht es vier getrennte Zustaende und ein enges Fenster.
+# 1 s: Startzeit ist auf dem FILETIME-Rohwert bit-stabil (Probe e, #4204); ein
+# neu vergebener PID hat eine spaetere Startzeit. Folge: Wiederverwendung = reused.
+_IDENTITAET_TOLERANZ_S = 1.0
+
+
+def _pid_identitaet(pid, start_iso, toleranz_s=_IDENTITAET_TOLERANZ_S):
+    """Vier Zustaende: "dead" (PID nachweislich weg) · "same" (lebt, Startzeit im
+    Fenster um `start_iso`) · "reused" (lebt, Startzeit weicht ab = PID neu
+    vergeben) · "unknown" (Lebend-Check, Startzeit oder Vergleichswert nicht
+    lesbar). Aufrufer, die nur bei Tod handeln, handeln nur bei dead/reused;
+    unknown ist nie ein Tod-Beleg."""
+    alive = _pid_alive(pid)
+    if alive is False:
+        return "dead"
+    if alive is None or not start_iso:
+        return "unknown"
+    real_iso = _pid_start_time_iso(pid)
+    if real_iso is None:
+        return "unknown"
+    try:
+        stored = datetime.fromisoformat(start_iso)
+        real = datetime.fromisoformat(real_iso)
+    except ValueError:
+        return "unknown"
+    if stored.tzinfo is None:
+        stored = stored.replace(tzinfo=UTC)
+    if real.tzinfo is None:
+        real = real.replace(tzinfo=UTC)
+    diff = abs((real - stored).total_seconds())
+    return "same" if diff <= toleranz_s else "reused"
+
+
+def _eltern_pid(pid):
+    """Eltern-PID oder None (nicht lesbar / keiner). Windows: Prozessliste
+    (`_win_eltern_pid`); POSIX: /proc/<pid>/stat Feld 4 (hinter dem letzten ')',
+    wie bei `_pid_start_time_iso`)."""
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    if os.name == "nt":
+        return _win_eltern_pid(pid)
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+            felder = f.read().rsplit(")", 1)[1].split()
+        eltern = int(felder[1])   # felder[0] = state (Feld 3), felder[1] = ppid (Feld 4)
+    except (OSError, ValueError, IndexError):
+        return None
+    return eltern if eltern > 0 else None
+
+
+def _bildname(pid):
+    """Bildname klein und ohne `.exe` (z. B. "claude", "bash") oder None.
+    Windows: Handle + `_win_bild`; POSIX: /proc/<pid>/comm."""
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    if os.name == "nt":
+        try:
+            handle = _win_handle(pid)
+            if not handle:
+                return None
+            try:
+                bild = _win_bild(handle)
+            finally:
+                _win_api()["k"].CloseHandle(handle)
+        except Exception:                                     # noqa: BLE001
+            return None   # Windows-Grenze: nicht lesbar = None, nie ein Ersatzname
+        if not bild:
+            return None
+        name = os.path.basename(bild).lower()
+    else:
+        try:
+            with open(f"/proc/{pid}/comm", encoding="utf-8") as f:
+                name = f.read().strip().lower()
+        except OSError:
+            return None
+    return name[:-4] if name.endswith(".exe") else (name or None)
 
 
 # 5000 ms je Prozess: Vorab-Messung 2026-11-13, 75 schlafende Prozesse,

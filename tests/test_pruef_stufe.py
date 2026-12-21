@@ -9,6 +9,7 @@ Abgenommene Beispiele, soweit sie diesen Bau-Schritt (Werkzeug) betreffen:
 """
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -269,9 +270,127 @@ def test_vorschlagen_datei_nicht_lesbar_exit2(welt, capsys, tmp_path):
     assert "nicht lesbar" in err
 
 
+# --- W6: Aufwand als Hinweis; Stufe und Schreibfreiheit bleiben unveraendert -------------------------------
+# Gefangene Fehler: fehlendes --anlass, falsche/harte Hinweise, Anlass beeinflusst Stufe/JSON.
+# Naechste Bestandstests: test_vorschlagen_schreibt_nichts / test_vorschlagen_json;
+# beide kennen keinen Anlass und sichern daher dessen Ausgabe und Invarianz nicht.
+
+_W6_ANLAESSE = ("ziel-karte", "initiative", "neue-faehigkeit", "reparatur")
+_W6_BASIS = ("vorschlagen", "--rueckholbar", "ja", "--reichweite", "initiative")
+
+
+def test_w6_vorschlagen_initiative_zeigt_hinweis_mit_zweck_stufe_unveraendert(welt, capsys):
+    rc_alt, alt, err_alt = welt.lauf(capsys, *_W6_BASIS)
+    rc, out, err = welt.lauf(capsys, *_W6_BASIS, "--anlass", "initiative")
+    assert rc_alt == rc == 0
+    assert err_alt == err == ""
+    assert out.splitlines()[:2] == alt.splitlines()
+    assert len(out.splitlines()) == 3
+    assert out.splitlines()[2].startswith("Hinweis: ")
+    for wort in ("Blick nach außen", "Alternativen", "damit", "Untergrenze", "Recherche"):
+        assert wort in out.splitlines()[2]
+    assert welt.aufrufe == []
+
+
+def test_w6_vorschlagen_ziel_karte_hat_denselben_hinweis_wie_initiative(welt, capsys):
+    rc_a, a, err_a = welt.lauf(capsys, *_W6_BASIS, "--anlass", "initiative")
+    rc_b, b, err_b = welt.lauf(capsys, *_W6_BASIS, "--anlass", "ziel-karte")
+    assert rc_a == rc_b == 0
+    assert err_a == err_b == ""
+    assert a == b
+    assert "Hinweis: " in a
+
+
+def test_w6_vorschlagen_neue_faehigkeit_nennt_fremdloesung(welt, capsys):
+    rc, out, err = welt.lauf(capsys, *_W6_BASIS, "--anlass", "neue-faehigkeit")
+    assert rc == 0 and err == ""
+    hinweis = out.splitlines()[2]
+    assert hinweis.startswith("Hinweis: ")
+    assert "WFB-FVE-01" in hinweis and "Fremdlösungs-Nachweis" in hinweis
+    assert "auslässt" not in hinweis
+
+
+def test_w6_vorschlagen_reparatur_keine_hinweis_zeile(welt, capsys):
+    rc, out, err = welt.lauf(capsys, *_W6_BASIS, "--anlass", "reparatur")
+    assert rc == 0 and err == ""
+    assert "Hinweis:" not in out
+    assert len(out.splitlines()) == 2
+
+
+def test_w6_vorschlagen_ohne_anlass_ausgabe_unveraendert(welt, capsys):
+    rc, out, err = welt.lauf(capsys, *_W6_BASIS)
+    assert rc == 0 and err == ""
+    zeilen = out.splitlines()
+    assert len(zeilen) == 2
+    assert zeilen[0].startswith("Stufe: ") and zeilen[1].startswith("Grund: ")
+    assert welt.aufrufe == []
+
+
+@pytest.mark.parametrize("anlass", _W6_ANLAESSE)
+@pytest.mark.parametrize("pfad", ["regeln/x.md", "scripts/foo.py"])
+@pytest.mark.parametrize("reichweite", ["kaum", "initiative"])
+def test_w6_vorschlagen_hinweis_aendert_die_stufe_nie(welt, capsys, anlass, pfad, reichweite):
+    basis = ("vorschlagen", "--rueckholbar", "ja", "--reichweite", reichweite, "--datei", pfad)
+    rc_alt, alt, err_alt = welt.lauf(capsys, *basis)
+    rc, out, err = welt.lauf(capsys, *basis, "--anlass", anlass)
+    assert rc_alt == rc == 0
+    assert err_alt == err == ""
+    assert out.splitlines()[:2] == alt.splitlines()
+    assert welt.aufrufe == []
+
+
+@pytest.mark.parametrize("anlass", [None, *_W6_ANLAESSE])
+def test_w6_vorschlagen_json_hat_schluessel_hinweis(welt, capsys, anlass):
+    basis = (*_W6_BASIS, "--datei", "scripts/foo.py", "--json")
+    rc_alt, alt, err_alt = welt.lauf(capsys, *basis)
+    zusatz = () if anlass is None else ("--anlass", anlass)
+    rc, out, err = welt.lauf(capsys, *basis, *zusatz)
+    assert rc_alt == rc == 0 and err_alt == err == ""
+    daten, vorher = json.loads(out), json.loads(alt)
+    schluessel = {"stufe", "grund", "tabelle", "untergrenze", "treffer", "dateien"}
+    assert set(daten) == schluessel | {"hinweis"}
+    assert {k: daten[k] for k in schluessel} == {k: vorher[k] for k in schluessel}
+    if anlass in (None, "reparatur"):
+        assert daten["hinweis"] is None
+    else:
+        assert isinstance(daten["hinweis"], str) and daten["hinweis"]
+        assert daten["hinweis"] == welt.ps.hinweis_fuer(anlass)
+    assert welt.aufrufe == []
+
+
+def test_w6_vorschlagen_unbekannter_anlass_blockiert_nie(welt, capsys):
+    rc_alt, alt, err_alt = welt.lauf(capsys, *_W6_BASIS)
+    rc, out, err = welt.lauf(capsys, *_W6_BASIS, "--anlass", "quatsch")
+    assert rc_alt == rc == 0 and err_alt == ""
+    assert out == alt and "Hinweis:" not in out
+    assert len(err.splitlines()) == 1 and "quatsch" in err
+    for anlass in _W6_ANLAESSE:
+        assert anlass in err
+    assert welt.ps.hinweis_fuer("quatsch") is None
+    assert welt.aufrufe == []
+
+
+def test_w6_hinweis_texte_ohne_harte_woerter_mit_zweck_und_untergrenze(welt):
+    for anlass in ("initiative", "neue-faehigkeit"):
+        text = welt.ps.hinweis_fuer(anlass)
+        assert not re.search(r"\b(muss|nie|Pflicht|zwingend)\b", text, re.IGNORECASE)
+        for wort in ("damit", "Untergrenze", "keine Obergrenze", "Recherche"):
+            assert wort in text
+    assert welt.ps.hinweis_fuer(None) is None
+
+
+def test_w6_anlaesse_und_hinweise_decken_sich(welt):
+    assert welt.ps.ANLAESSE == _W6_ANLAESSE
+    assert set(welt.ps.ANLAESSE) == set(welt.ps.HINWEISE)
+    assert all(v is None or isinstance(v, str) for v in welt.ps.HINWEISE.values())
+    assert welt.ps.HINWEISE["reparatur"] is None
+
+
 # --- setzen -----------------------------------------------------------------------------------------------
 
-def test_setzen_hoch_erlaubt_erste_zeile_genau(welt, capsys):
+def test_setzen_hoch_erlaubt_erste_zeile_genau(welt, capsys, monkeypatch):
+    # Neuer Vertrag W9.7, Plan-Gegencheck W9 R5 E4, keine Abschwaechung.
+    monkeypatch.delenv('ORCA_AGENT_SESSION_ID', raising=False)
     welt.kommentar("Prüf-Stufe: leicht · Grund: Start")
     rc, out, _ = welt.lauf(capsys, "setzen", TICKET, "--stufe", "mittel", "--grund", "Loeschungs-Tor beruehrt")
     assert rc == 0
@@ -279,6 +398,23 @@ def test_setzen_hoch_erlaubt_erste_zeile_genau(welt, capsys):
     _, eingabe = welt.aufrufe[-1]
     assert eingabe == "Prüf-Stufe: mittel · Grund: Loeschungs-Tor beruehrt"
     assert "geschrieben: mittel" in out
+
+
+def test_setzen_mit_kennung_sendet_marke_vormerkung_markenfrei(welt, capsys, monkeypatch, tmp_path):
+    import absender_vormerkung as av
+    from herzschlag import marke_abtrennen
+
+    monkeypatch.setenv(av.SESSION_ENV, 'test-pruef-stufe')
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    rc, _, _ = welt.lauf(capsys, 'setzen', TICKET, '--stufe', 'mittel', '--grund', 'Test')
+    assert rc == 0
+    _, text = welt.aufrufe[-1]
+    rest, sitzung = marke_abtrennen(text)
+    assert rest == 'Prüf-Stufe: mittel · Grund: Test'
+    assert sitzung == 'test-pruef-stufe'
+    assert text == rest + '\n\n<!-- ks-sitzung test-pruef-stufe -->'
+    # W10.3: Marke unveraendert, Merkzettel abgeschafft.
+    assert not list(tmp_path.rglob('absender.json'))
 
 
 def test_setzen_ohne_bestehende_stufe_erlaubt(welt, capsys):
@@ -367,7 +503,9 @@ def test_herabsetzen_ohne_grund_exit2_ohne_schreiben(welt, capsys):
     assert welt.schreibend() == []
 
 
-def test_herabsetzen_mit_grund_schreibt_zusatz(welt, capsys):
+def test_herabsetzen_mit_grund_schreibt_zusatz(welt, capsys, monkeypatch):
+    # Neuer Vertrag W9.7, Plan-Gegencheck W9 R5 E4, keine Abschwaechung.
+    monkeypatch.delenv('ORCA_AGENT_SESSION_ID', raising=False)
     welt.kommentar("Prüf-Stufe: schwer · Grund: Start")
     rc, out, _ = welt.lauf(capsys, "herabsetzen", TICKET, "--stufe", "leicht", "--grund", "nur eine Datei")
     assert rc == 0

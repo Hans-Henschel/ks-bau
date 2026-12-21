@@ -23,6 +23,7 @@ pytestmark = pytest.mark.schwer(
 )
 
 import graph_starter as gs  # noqa: E402
+from _prozess import schreibe_bau_auftrag  # noqa: E402
 import wurzeln  # noqa: E402
 from test_graph_prototype_w_graph2 import (  # noqa: E402
     FakeCompletedProcess, _e2_go_stdout, _no_go_stdout, gp,
@@ -34,13 +35,104 @@ from test_graph_steuer_profil import (  # noqa: F401,E402
     PLAN_DOC, _produktiv, lauf,
 )
 from test_graph_hinweis_teilende import (  # noqa: E402
-    _audit_stdout, _mit_audit,
+    _audit_stdout, _mit_audit, _hinweis_versand_grenze,  # noqa: F401
 )
 from test_graph_starter import (  # noqa: F401,E402
     _basis_args, _modell_ok, _run, _ticket_kennung_fest,
 )
 
 _REGEL_DATEI = "docs/rules/extra.md"
+
+
+def _nach_e9_sichtung(rig, spur, capsys, *args):
+    """#3236 E9.4: erst Router-Teil-Ende, dann separater Einstieg zur Landung.
+
+    Die Landung ist in diesem Regelhalt-Rig bereits die Systemgrenzen-Attrappe;
+    der echte Fund-Abgleich wird in test_audit_code_review geprueft.
+    """
+    code = gp.main(_argv(rig, *args))
+    meldung = _stderr(capsys)
+    assert code == 0, meldung
+    assert rig.final[-1]["hinweis_teil_ende"]
+    assert not spur.von("landen")
+    return gp.main(_argv(rig, "--von", "landung", *args))
+
+
+def test_T7_regel_halt_mit_hinweisen_und_regel_go(lauf, tmp_path, monkeypatch, spur, capsys):
+    # Hans-Entscheid 2026-12-10 (#575 Punkt 2) loest W2-1 ab.
+    daten = json.loads(_audit_stdout(router_lektuere_noetig=True))
+    daten["findings"][0]["hinweise"] = ["Rand-Hinweis eins", "Erste Zeile\nZweite Zeile"]
+    rig = _rig(tmp_path, monkeypatch, spur, antwort=_mit_audit(json.dumps(daten)))
+    _regel_datei_im_zweig(rig)
+    # Runde 3: bestaetigte Sicherung braucht den Starter-Schreibauftrag.
+    code = _nach_e9_sichtung(rig, spur, capsys, "--konzept-doc", PLAN_DOC,
+                            "--hauptplan-doc", PLAN_DOC, "--uebergabe-schreiben")
+    text = _stderr(capsys)
+    assert code == 2, text
+    frage = rig.final[-1]["__interrupt__"][0].value["frage"]
+    # #3236 E9.4: Hinweise liegen bereits im vorangehenden Router-Teil-Ende;
+    # der frische Lande-Einstieg hat keinen zweiten Audit-Fragetext.
+    # Beide Hinweise einschliesslich Zeilenumbruch bleiben im ersten Befund.
+    assert gp._hinweise_je_pruefer(rig.final[0]) == [
+        {"pruefer": "opencode/m", "hinweis": "Rand-Hinweis eins"},
+        {"pruefer": "opencode/m", "hinweis": "Erste Zeile\nZweite Zeile"}]
+    assert "Halt (4) vor der Landung" in frage
+    assert not spur.von("landen")
+    code = gp.main(_argv(rig, "--fortsetzen", "go", "--regel-go", "2026-12-10 Hans-Test-Wortlaut",
+                         "--uebergabe-schreiben"))
+    assert code == 0, _stderr(capsys)
+    assert spur.von("landen")
+
+
+@pytest.mark.parametrize("stellung", ["semi", "aus"])
+@pytest.mark.parametrize("loeschung", [False, "loeschung", "schnitt"])
+def test_T16_tafel_hinweise_protokoll_oder_loeschungshalt(
+        lauf, tmp_path, monkeypatch, spur, capsys, stellung, loeschung):
+    import ticket_sitzung as ts
+    daten = json.loads(_audit_stdout(router_lektuere_noetig=True))
+    daten["findings"][0]["hinweise"] = ["Rand-Hinweis"]
+    rig = _rig(tmp_path, monkeypatch, spur, antwort=_mit_audit(json.dumps(daten)))
+    _regel_datei_im_zweig(rig, text="Regel-Zeile\n" * 10)
+    if loeschung:
+        _origin_main_auf_head(rig)
+        if loeschung == "loeschung":
+            _regel_datei_loeschen(rig, _REGEL_DATEI)
+        else:
+            # Neun von zehn Zeilen entfernt: ueber der unveraenderten
+            # REGEL_SCHNITT_GRENZE (50 Prozent), keine neue Produkt-Grenze.
+            (rig.ticket / _REGEL_DATEI).write_text("Regel-Zeile\n", encoding="utf-8")
+            _git(rig.ticket, "add", _REGEL_DATEI)
+            _git(rig.ticket, "commit", "-q", "-m", "Regel-Schnitt im Wegwerf-Repo")
+    protokoll = []
+    monkeypatch.setattr(gp.halte_tafel, "protokoll_schreiben", lambda *a, **k: protokoll.append(a) or 0)
+    echt_run = gp.run
+
+    def run(state, **kw):
+        state["halte_h4"] = stellung
+        return echt_run(state, **kw)
+
+    monkeypatch.setattr(gp, "run", run)
+
+    echt_gh = ts._gh
+
+    def gh(*args):
+        if args[:2] != ("issue", "comment") or "--body-file" not in args:
+            return echt_gh(*args)
+        text = Path(args[-1]).read_text(encoding="utf-8")
+        if not text.startswith("Prüfer-Hinweise ungesichtet"):
+            return echt_gh(*args)
+        spur.aufrufe.append(("hinweis-kommentar", args))
+        return "https://github.com/t/r/issues/4711#issuecomment-99"
+
+    monkeypatch.setattr(ts, "_gh", gh)
+    code = _nach_e9_sichtung(rig, spur, capsys, "--konzept-doc", PLAN_DOC,
+                            "--hauptplan-doc", PLAN_DOC, "--uebergabe-schreiben")
+    assert code == (2 if loeschung else 0), _stderr(capsys)
+    if loeschung:
+        assert not spur.von("landen") and not protokoll
+    else:
+        assert protokoll and protokoll[0][1:3] == ("h4", stellung)
+        assert spur.etiketten().index("hinweis-kommentar") < spur.etiketten().index("landen")
 
 
 def _regel_datei_im_zweig(rig, name=_REGEL_DATEI, text="Regel-Aenderung\n"):
@@ -94,30 +186,32 @@ def test_beispiel_1_hinweis_teil_ende_nennt_hinweise_woertlich(
     daten = json.loads(stdout)
     daten["findings"][0]["hinweise"] = ["Rand-Hinweis eins", "Rand-Hinweis zwei"]
     rig = _rig(tmp_path, monkeypatch, spur, antwort=_mit_audit(json.dumps(daten)))
+    # Runde 3: Hinweise duerfen nur nach bestaetigter Sicherung landen.
     code = gp.main(_argv(rig, "--konzept-doc", PLAN_DOC,
-                         "--hauptplan-doc", PLAN_DOC))
+                         "--hauptplan-doc", PLAN_DOC, "--uebergabe-schreiben"))
     err = _stderr(capsys)
     assert code == 0, err
-    text = rig.final[0]["hinweis_teil_ende"]
-    assert "Hinweise offen: 2" in text
-    assert "je Prüfer wörtlich" in text
-    # je Pruefer, ungekuerzt, in fester Reihenfolge
-    assert "Rand-Hinweis eins | Rand-Hinweis zwei" in text
-    assert "opencode/m:" in text
+    # #3236 E9.4 ersetzt Sichtung nach Landung: Wortlaut bleibt erhalten.
+    hinweise = gp._hinweise_je_pruefer(rig.final[0])
+    assert hinweise == [{"pruefer": "opencode/m", "hinweis": "Rand-Hinweis eins"},
+                        {"pruefer": "opencode/m", "hinweis": "Rand-Hinweis zwei"}]
     assert "abschluss_node" not in spur.knoten and not spur.von("landen")
+    assert rig.final[0]["hinweis_teil_ende"]
 
 
 def test_beispiel_1_leerer_hinweisstand_zaehlt_ohne_pruefer_liste(
         lauf, tmp_path, monkeypatch, spur, capsys):
     stdout = _audit_stdout(router_lektuere_noetig=True)
     rig = _rig(tmp_path, monkeypatch, spur, antwort=_mit_audit(stdout))
+    # Runde 3: auch der leere Wortlaut wird bestaetigt gesichert.
     code = gp.main(_argv(rig, "--konzept-doc", PLAN_DOC,
-                         "--hauptplan-doc", PLAN_DOC))
+                         "--hauptplan-doc", PLAN_DOC, "--uebergabe-schreiben"))
     err = _stderr(capsys)
     assert code == 0, err
-    text = rig.final[0]["hinweis_teil_ende"]
-    assert "Hinweise offen: 0" in text
-    assert "je Prüfer wörtlich" not in text
+    # #3236 E9.4: ein gesetzter Lektuere-Auftrag bleibt vor der Landung offen.
+    assert gp._hinweise_je_pruefer(rig.final[0]) == []
+    assert not spur.von("landen")
+    assert rig.final[0]["hinweis_teil_ende"]
 
 
 # --------------------------------------------------------------------------- #
@@ -315,14 +409,16 @@ def test_beispiel_4_hinweise_ohne_regeldatei_teil_ende_dann_von_landung(
     daten = json.loads(stdout)
     daten["findings"][0]["hinweise"] = ["Nur ein Werkzeug-Hinweis"]
     rig = _rig(tmp_path, monkeypatch, spur, antwort=_mit_audit(json.dumps(daten)))
+    # Runde 3: den bestaetigten Starter-Versand ausdruecklich beauftragen.
     code = gp.main(_argv(rig, "--konzept-doc", PLAN_DOC,
-                         "--hauptplan-doc", PLAN_DOC))
+                         "--hauptplan-doc", PLAN_DOC, "--uebergabe-schreiben"))
     err = _stderr(capsys)
     assert code == 0, err
-    assert rig.final[0].get("hinweis_teil_ende")
-    assert "Nur ein Werkzeug-Hinweis" in rig.final[0]["hinweis_teil_ende"]
+    # #3236 E9.4: erst einordnen, danach separater Lande-Einstieg.
+    assert rig.final[0]["hinweis_teil_ende"]
+    assert gp._hinweise_je_pruefer(rig.final[0])[0]["hinweis"] == "Nur ein Werkzeug-Hinweis"
     assert not spur.von("landen") and "abschluss_node" not in spur.knoten
-    # Router-Triage fertig: `--von landung` landet; --regel-go aendert nichts
+    # Frischer Einstieg landet ebenfalls; --regel-go aendert nichts
     spur.knoten.clear()
     code = gp.main(_argv(rig, "--von", "landung", "--regel-go",
                          "2026-11-16 Hans-Wortlaut"))
@@ -843,7 +939,7 @@ def _starter_mit_plan(tmp_path, monkeypatch, plan_text=None, auftrag=None):
     argv = _basis_args(tmp_path)
     if auftrag is not None:
         # NACH _basis_args schreiben — es setzt die Auftrags-Datei selbst.
-        (tmp_path / "auftrag.md").write_text(auftrag, encoding="utf-8")
+        schreibe_bau_auftrag(tmp_path / "auftrag.md", auftrag)
     argv[argv.index("--plan-doc") + 1] = plan_rel
     return _run(monkeypatch, argv)
 

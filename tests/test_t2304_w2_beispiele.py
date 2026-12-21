@@ -317,7 +317,8 @@ def _bauen_voll(wurzel: Path) -> None:
     shutil.copytree(ROOT / "scripts", wurzel / "scripts", ignore=IGNORE)
     shutil.copytree(ROOT / "regeln", wurzel / "regeln", ignore=IGNORE)
     (wurzel / "agents").mkdir()          # Marke von code_root.repo_root (neben scripts/)
-    for rel in (KATALOG, UEBERSICHT, ".gitignore", "bauplan_lookup.py"):
+    # RV-3: memory_lookup -> lastsicht -> runner_namen braucht die echte Datenquelle.
+    for rel in (KATALOG, UEBERSICHT, ".gitignore", "bauplan_lookup.py", "config/rechner.json"):
         ziel = wurzel / rel
         ziel.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / rel, ziel)
@@ -690,25 +691,27 @@ def _kopf_norm(zeile: str) -> str:
 def _umzug_und_baseline() -> tuple:
     """(Umzug-Commit, voller Katalog davor).
 
-    Der volle Katalog: der neueste Stand mit >= 500 nicht-leeren Zeilen.
-    Wert 500: der volle Katalog hat 859 Zeilen (Quelle `wc -l docs/tech/SCRIPTS.md`,
-    2026-11-19), der eingefrorene Index bleibt weit darunter. Folge: ein Stand darunter
-    gilt als Index; findet die Suche in 200 Commits keinen vollen Stand, schlaegt der
-    Test laut fehl (kein stilles Skip).
-    Der Umzug-Commit ist der erste Commit NACH diesem vollen Stand, der den Katalog aendert
-    (er macht ihn zum Index und legt die Einzeldateien an); `git log` laeuft neu -> alt.
+    Der Umzug-Commit: der AELTESTE Commit, der eine Datei unter `TEILE_ORDNER` anlegt
+    (`git log --diff-filter=A`, `git log` laeuft neu -> alt, also die letzte Zeile).
+    Baseline: der Katalog im Eltern-Commit dieses Commits - dort ist er noch der volle
+    Stand (872 Zeilen, Quelle `git show <umzug>^:docs/tech/SCRIPTS.md | wc -l`, 2026-12-14);
+    danach wird er zum eingefrorenen Index.
+    Keine Zeilenzahl-Schwelle mehr: die alte Suche (neuester Stand mit >= 500 nicht-leeren
+    Zeilen) brach zusammen, sobald der Index ueber die Schwelle waechst (der Index auf
+    origin/main hatte 498 Zeilen, unser Eintrag hob ihn auf 500; Merge-Warteschlange
+    PR #4337, Lauf 49121458014).
+    Findet sich der Commit nicht, schlaegt der Test laut fehl (kein stilles Skip).
     """
-    shas = _git_lines(ROOT, "log", "-n", "200", "--format=%H", "--", KATALOG)
-    for i, sha in enumerate(shas):
-        p = _git(ROOT, "show", "%s:%s" % (sha, KATALOG))
-        if p.returncode != 0:
-            continue
-        zeilen = [z for z in p.stdout.splitlines() if z.strip()]
-        if len(zeilen) >= 500:
-            assert i > 0, "der Umzug ist nicht gebaut: der volle Stand von %s ist der neueste" % KATALOG
-            return shas[i - 1], p.stdout
-    raise AssertionError("kein voller Stand von %s in den letzten 200 Commits gefunden "
-                         "(der Umzug ist nicht gebaut)" % KATALOG)
+    shas = _git_lines(ROOT, "log", "--diff-filter=A", "--format=%H", "--", TEILE_ORDNER)
+    if not shas:
+        raise AssertionError("der Umzug ist nicht gebaut: kein Commit legt eine Datei "
+                             "unter %s an" % TEILE_ORDNER)
+    umzug = shas[-1]
+    p = _git(ROOT, "show", "%s^:%s" % (umzug, KATALOG))
+    if p.returncode != 0:
+        raise AssertionError("der Umzug-Commit %s hat keinen Katalog %s im Eltern-Commit "
+                             "(der Umzug ist nicht gebaut)" % (umzug, KATALOG))
+    return umzug, p.stdout
 
 
 def _baseline_katalog() -> str:

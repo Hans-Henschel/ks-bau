@@ -59,6 +59,39 @@ def uebergabe(ordner):
     return ordner / "Uebergabe.md"
 
 
+def test_e9_altwelt_hat_hermetische_gueltige_audit_eingaben(welt, monkeypatch):
+    """#3236 E9.4: auch eine alte Code-Testwelt bekommt gueltige E9-Eingaben.
+
+    Nachbar test_probelauf_ohne_fetch_und_rebase_laesst_head_und_zaehler_stehen:
+    dort wird nur die Landung beobachtet; hier sind Netzfreiheit und echter
+    Inventar-/Mengenabgleich selbst ausdruecklich nachgewiesen.
+    """
+    import ticket_sitzung as ts
+    import pruef_zeilen as pz
+
+    ordner = ticket(welt, datei="code.py", inhalt="x = 1\n")
+    gelesen = []
+    echt = pz.audit_fund_abgleich
+
+    def abgleich(kommentare, nr, text):
+        inventar = pz.audit_inventar_lesen(kommentare[0]["body"], nr)
+        assert inventar["abgeschlossen"]
+        assert inventar["baum_vertrag"] == pz.AUDIT_BAUM_VERTRAG
+        assert inventar["quellen"]["code-review"]["fund_ids"] == []
+        gelesen.append(inventar)
+        return echt(kommentare, nr, text)
+
+    def kein_netz(*args):
+        raise AssertionError("alte Vertragswelt darf keine Audit-Kommentare ueber gh lesen")
+
+    monkeypatch.setattr(ts, "_gh", kein_netz)
+    monkeypatch.setattr(pz, "audit_fund_abgleich", abgleich)
+    kommentare = ts._audit_kommentare_lesen("42")
+    assert ts._audit_funde_maengel(
+        ordner, "42", "## Prüf-Funde\nkeine\n", kommentare) == []
+    assert len(gelesen) == 1
+
+
 # --- Beispiel 9 / A6: Probelauf zeigt den Papier-Mangel, ohne PR ---------------------------
 
 def test_beispiel9_papier_mangel_exit2_ohne_pr_schreibt_nichts(welt):

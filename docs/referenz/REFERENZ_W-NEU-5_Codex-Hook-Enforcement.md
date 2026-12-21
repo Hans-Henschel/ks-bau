@@ -191,7 +191,8 @@ aufruft — das war schon in § 2 der Kern-Negativbefund und bleibt bis zum Rete
 Kontingent-Reset unverändert bestehen. Für OpenCode (siehe REFERENZ-Landkarte: der Plugin-Pfad
 `tool.execute.before` ist architektonisch ein anderer, verlässlicherer Mechanismus als Codex'
 Hook-Konfiguration) wurde der Live-Beweis dagegen vollständig erbracht: das reale,
-unveränderte `.opencode/plugins/ks_gate_hook.js` wurde direkt geladen und mit einem
+unveränderte V1-Plugin (heute `_archive/opencode-plugins-v1/ks_gate_hook.js`;
+aktueller V2-Einstieg: `.opencode/plugins/ks_gate_hook/index.js`) wurde direkt geladen und mit einem
 `apply_patch`/`patchText`-Aufruf gegen `prompts/base.md` konfrontiert — blockiert (`throw`,
 Grund = Header-Zerstörung), inklusive Durchlass-Gegenprobe (harmloses `apply_patch` auf eine
 Nicht-Persona-Datei -> erlaubt, keine False-Positives).

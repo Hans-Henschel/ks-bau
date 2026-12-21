@@ -69,6 +69,18 @@ def claude_skill_root() -> str:
     )
 
 
+def langfuse_sicherung_ablage() -> str:
+    """Ablage der Langfuse-Sicherungsstände (forward-slash).
+    Wert: fest `G:/Sicherungen/langfuse`. Quelle: Hans' Ziel G: (Ticket #4402; vorher Laufwerk der Werkstatt,
+    Hans-Entscheid 2026-12-10, #3698 -- das verschob die Stände still auf D:, als die Werkstatt dorthin zog).
+    Konsequenz: ist G: im Lauf nicht erreichbar, meldet `sicherung.ps1` das laut (Exit 1, Log "FEHLER").
+    Override: KS_LANGFUSE_ABLAGE."""
+    override = os.environ.get("KS_LANGFUSE_ABLAGE")
+    if override:
+        return override.replace("\\", "/")
+    return "G:/Sicherungen/langfuse"
+
+
 def disziplin_live_hook() -> str:
     """`~/.claude/disziplin_hook_ks.sh` — der aktive Disziplin-Reminder-Hook (Claude-Harness).
     Override: KS_DISZIPLIN_HOOK. (Fehlt er, ist das laut Konsument nur ein sichtbarer Skip.)"""

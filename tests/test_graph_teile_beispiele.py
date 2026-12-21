@@ -29,6 +29,7 @@ from test_graph_prototype_w_graph2 import (  # noqa: F401
 from test_graph_steuer_profil import (  # noqa: F401
     PLAN_DOC, _ECHTE_RUN, _produktiv, lauf,
 )
+from _prozess import schreibe_bau_auftrag  # noqa: E402
 import graph_starter as gs
 
 _KNOTEN = ("plan_node", "plandoc_node", "kontra_node", "treue_node",
@@ -193,7 +194,7 @@ def _rig(tmp_path, monkeypatch, spur, eigener_commit=True, plan_text=None,
     monkeypatch.setattr(wurzeln, "porcelain_dirty_paths",
                         lambda out: [])
     task = tmp_path / "auftrag.md"
-    task.write_text("Fixture-Bau", encoding="utf-8")
+    schreibe_bau_auftrag(task, "Fixture-Bau")
     pruef = tmp_path / "pruef.md"
     pruef.write_text("Pruefung", encoding="utf-8")
     (ticket / "tests").mkdir(exist_ok=True)

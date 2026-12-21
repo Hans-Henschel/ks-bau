@@ -1,6 +1,6 @@
 ---
 name: Tool-Cycle-Disziplin — Cache-Read multipliziert sich über Cycles
-description: Jeder Sub-Tool-Cycle ist ein API-Roundtrip mit voller Conversation-History als Cache-Read. Bei vielen Cycles (etwa 30-40, ⚠ BAUCH, ungemessen) summiert sich der Cache-Read zusätzlich. Bash-Heredoc-Bündelung + parallele Tool-Calls + weniger Verifikations-Cycles sind nach Erfahrung versteckte Großhebel (⚠ BAUCH, ungemessen).
+description: "Jeder Tool-Cycle ist ein API-Roundtrip mit voller History als Cache-Read; Bündeln von Heredocs, Calls, Verifikation hilft (⚠ BAUCH, ungemessen)."
 type: feedback
 lagen:
   - Bei Werkzeug-, Shell- und Git-Nutzung
@@ -66,7 +66,7 @@ Verifikations-Bündelung Pflicht: Alle Smoke-Tests + Greps + Pyflakes + YAML-Par
 Read-Tool zählt auch als Cycle (Tool-Result wird in Context geladen). Statt 5 separate Reads kleiner Files → 1 `cat A B C D E` via Bash (1 Cycle, alle Inhalte in einem Tool-Result). Aber: nur sinnvoll wenn die Files alle gebraucht werden — sonst Read-Limit besser.
 
 **Herkunft (ungeprüfte Praxis, 2026-05-06):** Datum aus Git: erste Aufnahme der Datei `948033fb9b` (2026-05-06; kein Datum im Dateinamen). Aus dem Regelteil hierher verschoben (W7-E2 2026-12-01): „persona-schutz wc-l“ in der Liste der Verifikations-Cycles (Produkt-Stoff, gibt es im Repo nicht, Ausnahme (c)) · „= 8× weniger Cache-Read“ (Rechenfehler: 9 auf 1 spart 8 Cycles, jetzt „8 Cycles weniger“, Ausnahme (c)).
-Abgelöst am 2026-12-02 (W8), Grund: F5: „30-40 Cycles“ ohne Messweg (`grep -rIn "30-40 Cycles" regeln docs scripts agents`: nur diese Datei); als ⚠ BAUCH markiert (Kern `AGENTS.md:92`: Empirie-Beleg nennen oder ⚠ BAUCH); alter Wortlaut: „Bei 30-40 Cycles summiert sich der Cache-Read zusätzlich.“
-Abgelöst am 2026-12-02 (W8), Grund: F5: „versteckte Großhebel“ und „größter Hebel“ ohne Messung; als ⚠ BAUCH markiert (Kern `AGENTS.md:92`); alter Wortlaut: „Bash-Heredoc-Bündelung + parallele Tool-Calls + weniger Verifikations-Cycles sind versteckte Großhebel.“
+Abgelöst am 2026-12-02 (W8), Grund: F5: „30-40 Cycles“ ohne Messweg (`grep -rIn "30-40 Cycles" regeln docs scripts agents`: nur diese Datei); als ⚠ BAUCH markiert (Kern `AGENTS.md:92 @ 24d112b3f1`: Empirie-Beleg nennen oder ⚠ BAUCH); alter Wortlaut: „Bei 30-40 Cycles summiert sich der Cache-Read zusätzlich.“
+Abgelöst am 2026-12-02 (W8), Grund: F5: „versteckte Großhebel“ und „größter Hebel“ ohne Messung; als ⚠ BAUCH markiert (Kern `AGENTS.md:92 @ 24d112b3f1`); alter Wortlaut: „Bash-Heredoc-Bündelung + parallele Tool-Calls + weniger Verifikations-Cycles sind versteckte Großhebel.“
 Abgelöst am 2026-12-02 (W8), Grund: F5: „größter Hebel“ ohne Messung (siehe `description`); als ⚠ BAUCH markiert; alter Wortlaut: „Bash-Heredoc-Bündelung (größter Hebel)“
 Abgelöst am 2026-12-02 (W8), Grund: F5: „oft 5-10 Verifikations-Cycles“ ohne Messweg (`grep -rIn "5-10 Verifikations" regeln docs scripts agents`: nur diese Datei); als ⚠ BAUCH markiert; alter Wortlaut: „Sub macht oft 5-10 Verifikations-Cycles (Pyflakes, import server, yaml.safe_load, mention-counts grep, anti-pattern grep).“

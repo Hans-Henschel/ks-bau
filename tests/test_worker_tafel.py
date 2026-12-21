@@ -260,6 +260,29 @@ def marke(zeit, routine="pr-tag"):
     return wa.start_schreiben(routine, gestartet=zeit)
 
 
+def test_lage_daten_verspaeteter_start_bleibt_verspaetet_offen_und_gelb_auch_bei_ueberlappendem_lauf(plan):
+    marke('2026-11-16T07:00:00Z')
+    schreibe('2026-11-16T07:30:00Z')
+    d = wt.lage_daten(plan, jetzt=datetime(2026, 11, 16, 9, tzinfo=ZONE))
+    assert d['gesamt_ampel'] == 'gelb' and len(d['verspaetet_offen']) == 1
+    assert 'nachgeholt' not in d
+
+
+def test_lage_daten_fuehrt_verspaetet_offen_ohne_verspaetet_ohne_nachgeholt_und_ohne_offen_chats(plan):
+    d = wt.lage_daten(plan, jetzt=JETZT)
+    assert d['verspaetet_offen'] == []
+    assert not {'verspaetet', 'nachgeholt', 'offen_chats'}.intersection(d)
+
+
+def test_lage_text_ohne_offen_chats_ohne_keyerror_kopf_nachgeholt_fusszeile_bleibt(plan):
+    marke('2026-11-16T07:00:00Z')
+    d = wt.lage_daten(plan, jetzt=datetime(2026, 11, 16, 9, tzinfo=ZONE))
+    text = wt.lage_text(d)
+    assert 'VERSPÄTET (NICHT BESTÄTIGT)\npr-tag · gestartet' in text
+    assert 'OFFEN · Chat-Ticket' not in text
+    assert text.endswith('Rest-Risiko: Ist der Chat geschlossen, feuert nichts; die Lage wird erst beim Öffnen sichtbar.')
+
+
 def test_t5_puenktlich_marke_im_fenster(plan):
     marke("2026-11-16T04:05:00Z")                      # 05:05 lokal, Soll 05:00, Toleranz 120 min
     text = wt.lage(plan, gruppe="system", jetzt=JETZT)
@@ -273,7 +296,7 @@ def test_t5_verspaetet_marke_nach_toleranz(plan):
     text = wt.lage(plan, gruppe="system", jetzt=jetzt)
     assert "AUSGEBLIEBEN" not in text
     assert text.startswith("Kein Handlungsbedarf, nichts ausgeblieben.")
-    assert "VERSPÄTET\npr-tag · gestartet 2026-11-16 08:00 · fällig 2026-11-16 05:00 · kein Handlungsbedarf (App war evtl. zu)" in text
+    assert "VERSPÄTET (NICHT BESTÄTIGT)\npr-tag · gestartet 2026-11-16 08:00 · fällig 2026-11-16 05:00 · kein Handlungsbedarf (App war evtl. zu)" in text
 
 
 def test_t5_ausgeblieben_ohne_marke_und_ohne_ablage(plan):
@@ -338,7 +361,7 @@ def test_t5_verspaetete_marke_bleibt_nach_ende_des_laufs_verspaetet(plan):
     marke("2026-11-16T07:00:00Z")                      # 08:00 lokal = Soll + 3 h
     schreibe("2026-11-16T07:30:00Z")                   # Lauf ist fertig
     text = wt.lage(plan, gruppe="system", jetzt=datetime(2026, 11, 16, 9, tzinfo=ZONE))
-    assert "VERSPÄTET\npr-tag · gestartet 2026-11-16 08:00" in text
+    assert "VERSPÄTET (NICHT BESTÄTIGT)\npr-tag · gestartet 2026-11-16 08:00" in text
     assert "AUSGEBLIEBEN" not in text and "kein Ergebnis" not in text
 
 
@@ -425,7 +448,7 @@ def test_kurz_gruppe_filtert_faelle_und_fruehere_fehler(plan, tmp_path, capsys):
         "andere · 1 offene Fälle · Liste: worker_tafel.py lage",
         "andere · FRÜHERER FEHLER · Lauf 2026-11-16 05:10 · kaputt andere"
         " · jüngster Lauf: bericht 2026-11-16 05:20",
-        "OFFEN · Chat-Ticket newsfeed ist noch nicht festgelegt.",
+        # E21: OFFEN-Zeilen entfallen; alle anderen Zeilen bleiben bytegleich.
         "Rest-Risiko: Ist der Chat geschlossen, feuert nichts; die Lage wird erst beim Öffnen sichtbar.",
     ]
 
@@ -434,7 +457,7 @@ def test_kurz_leere_ablage_ohne_anlage(plan):
     import ablage_zustand
     text = wt.lage(plan, gruppe="system", jetzt=JETZT, kurz=True)
     assert text.splitlines()[:2] == ["AUSGEBLIEBEN", "pr-tag · noch nie gelaufen · fällig 2026-11-16 05:00"]
-    assert len(text.splitlines()) == 4     # dazu nur offener Chat und Rest-Risiko
+    assert len(text.splitlines()) == 3     # E21: nur Rest-Risiko, kein offener Chat
     assert not Path(ablage_zustand.pfad("worker.sqlite")).exists()
 
 
@@ -474,10 +497,11 @@ def test_w13_fall_fix_reicht_nur_an_die_ablage_durch(monkeypatch, capsys):
                         lambda test, commit: aufrufe.append((test, commit)) or ("abc", "2026-11-20T12:00:00+00:00"))
     assert wt.main(["fall-fix", "t::a", "abc"]) == 0
     assert aufrufe == [("t::a", "abc")] and "Fix gesetzt" in capsys.readouterr().out
+# E21 (#2818): ersetzt tests/test_worker_tafel.py::test_cockpit_ampel_echter_fachpfad[verspaetet-gelb]
 @pytest.mark.parametrize("fall,ampel", [
     ("fehler", "rot"), ("kein_ergebnis", "rot"), ("fall", "gelb"),
     ("bericht", "gelb"), ("eingeschraenkt", "gelb"), ("ausgeblieben", "gelb"),
-    ("verspaetet", "gelb"), ("leer", "gruen"), ("laeuft", "gruen"),
+    ("verspaetet_offen", "gelb"), ("leer", "gruen"), ("laeuft", "gruen"),
 ])
 def test_cockpit_ampel_echter_fachpfad(plan, fall, ampel):
     jetzt = JETZT
@@ -494,7 +518,7 @@ def test_cockpit_ampel_echter_fachpfad(plan, fall, ampel):
     elif fall in ("kein_ergebnis", "laeuft"):
         marke("2026-11-16T04:00:00Z")
         jetzt = datetime(2026, 11, 16, 9, 1, tzinfo=ZONE) if fall == "kein_ergebnis" else JETZT
-    elif fall == "verspaetet":
+    elif fall == "verspaetet_offen":
         marke("2026-11-16T07:00:00Z")
         jetzt = datetime(2026, 11, 16, 9, tzinfo=ZONE)
     elif fall == "leer":
@@ -503,7 +527,7 @@ def test_cockpit_ampel_echter_fachpfad(plan, fall, ampel):
     assert d["gesamt_ampel"] == ampel
     if fall in ("fehler", "kein_ergebnis", "fall", "bericht", "eingeschraenkt"):
         assert fall in {h["art"] for h in d["handlung"]}
-    if fall in ("ausgeblieben", "verspaetet", "laeuft"):
+    if fall in ("ausgeblieben", "verspaetet_offen", "laeuft"):
         assert d[fall]
 
 
@@ -512,8 +536,7 @@ def test_cockpit_text_bytegleich_und_json(plan, tmp_path, capsys):
     schreibe("2026-11-16T04:20:00Z", art="fehler", text="Skript kaputt")
     erwartet = ("HANDLUNGSBEDARF\npr-tag · FEHLER · Skript kaputt\n"
         "pr-tag · letzter Lauf 2026-11-16 05:20 · fehler · Exit 1\n"
-        "OFFEN · Chat-Ticket system ist noch nicht festgelegt.\n"
-        "OFFEN · Chat-Ticket newsfeed ist noch nicht festgelegt.\n"
+        # E21: nur die OFFEN-Zeilen entfallen aus der Referenz.
         "Rest-Risiko: Ist der Chat geschlossen, feuert nichts; die Lage wird erst beim Öffnen sichtbar.\n")
     pfad = datei(tmp_path, plan)
     assert wt.main(["lage"], zeitplan=pfad, jetzt=JETZT) == 0
@@ -576,8 +599,7 @@ def test_rebase_text_bytegleich_origin_main(plan, kurz, gruppe, fall):
             zeilen.append("pr-tag · noch nie gelaufen" if fall in ("leer", "marke") else
                           "pr-tag · letzter Lauf 2026-11-16 05:20 · %s · Exit %d" % (
                               "fehler" if fall == "fehler" else "bericht", int(fall == "fehler")))
-    for chat in (["system", "newsfeed"] if gruppe is None else [gruppe]):
-        zeilen.append("OFFEN · Chat-Ticket %s ist noch nicht festgelegt." % chat)
+    # E21: OFFEN-Zeilen entfallen; uebriger Referenztext unveraendert.
     zeilen.append("Rest-Risiko: Ist der Chat geschlossen, feuert nichts; die Lage wird erst beim Öffnen sichtbar.")
     erwartet = "\n".join(zeilen).encode("utf-8")
     daten = wt.lage_daten(plan, **argumente)
@@ -689,7 +711,7 @@ def test_e12_externe_inaktiv_ohne_abschnitt_und_ampel_unveraendert(plan):
     inaktiv = wt.lage_daten(e12_plan(plan, aktiv=False), None, E12_JETZT)
     aktiv = wt.lage_daten(e12_plan(plan), None, E12_JETZT)
     assert inaktiv == ohne and wt.lage(e12_plan(plan, aktiv=False), jetzt=E12_JETZT) == wt.lage(plan, jetzt=E12_JETZT)
-    for feld in ("gesamt_ampel", "handlung", "ausgeblieben", "verspaetet", "laeuft", "faelle", "fall_zahl"):
+    for feld in ("gesamt_ampel", "handlung", "ausgeblieben", "verspaetet_offen", "laeuft", "faelle", "fall_zahl"):
         assert aktiv[feld] == ohne[feld]
     assert len(aktiv["zeilen"]) == len(ohne["zeilen"]) + 1
     assert wt.lage_daten(e12_plan(plan), None, E12_JETZT, kurz=True)["zeilen"] == []

@@ -4,6 +4,7 @@ Keine utils-Importe: auch ein hängender Bestandsimport bleibt im Quellprozess.
 """
 import argparse
 import errno
+import hashlib
 import json
 import math
 import os
@@ -23,8 +24,11 @@ from start_hilfe import verborgen_kwargs
 
 # V2: 120 s, Plan §2 (BAUCH); beendet nur die betroffene Quelle.
 ZEITGRENZE_S = 120
-# V3: vier Quellen zugleich, Plan §2 (BAUCH); 15 Quellen brauchen höchstens 480 s (4 Wellen).
-PARALLEL = 4
+# W9-A: zwei 8-s-gh-Lesungen + 4 s Startreserve (BAUCH). Haengender
+# Kindprozess blockiert sonst den Minutentakt; Fehler ersetzt alte Stellungen.
+TAFEL_ZEITGRENZE_S = 20
+# V3-E19, Plan §11.4 F7 (BAUCH): fünf Quellen zugleich; 17 Quellen, vier Wellen, maximal 480 s.
+PARALLEL = 5
 # V9-R1 (Auftrag 3d, BAUCH): drei Wiederholungen, je 0,1 s nach
 # PermissionError beim atomaren Ersetzen (Windows-Lesegriff von Glance).
 # Höchstens 0,3 s Zusatzwartezeit; danach nur diese Quelle ausgefallen,
@@ -34,12 +38,12 @@ ERSETZEN_WIEDERHOLUNGEN, ERSETZEN_PAUSE_S = 3, 0.1
 PORT = 8080
 QUELLEN = ("wartende", "halte", "wiedervorlagen", "routinen", "tests_quarantaene",
            "tests_ci", "system", "leistung", "graph", "tickets", "vergessen", "modelle", "hooks_skripte", "herzschlag",
-           "mutation_trend")
+           "mutation_trend", "langfuse", "modell_hinweise")
 ROOT = Path(__file__).resolve().parents[1]
 ISO, TAG = "ISO", "TAG"
 ZAHL = (float, int)
 ARTEN = ("fehler", "kein_ergebnis", "fall", "bericht", "eingeschraenkt")
-# E16 V26: 0,05 s wie pruefer_rotation._Schloss; wartet bis zur Freigabe,
+# E16 V26: 0,05 s wie pruefer_rotation._Schloss ausserhalb von Windows; wartet bis zur Freigabe,
 # ohne dessen 5-s-Abbruch (der würde eine Laufzeile verlieren).
 SPERR_PAUSE_S = 0.05
 # E16 V26: alle 5 s Lebenszeichen auf stderr (BAUCH), niemals Abbruch.
@@ -50,15 +54,39 @@ def nullable(schema):
     return (schema, type(None))
 
 
+# E19b §11.13.4: additive Pflichtfelder; alte Hüllen fallen genau einen Takt aus.
+MH_MODELL = {"modell": str, "kurz": str, "k": int, "n": int}
+MH_SEITE = {**MH_MODELL, "prozent": ZAHL, "treffer": str}
+MH_EXTREM = {"prozent": ZAHL, "modelle": [MH_MODELL]}
+
 # §4: Pflichtfelder aller Quellen schon ab E2; Listen enthalten Element-Schemata.
 SCHEMATA = {
     "wartende": {"anzahl": int, "aelteste_tage": nullable(int), "eintraege": [{
         "nr": int, "titel": str, "frage": str, "stand_notiz": nullable(str), "marken": [str],
         "zuletzt_aktiv": nullable(ISO), "alter_tage": nullable(int), "url": str}]},
+    "tafel": {"stellungen": [{"schluessel": str, "stellung": ("an", "semi", "aus"),
+        "herkunft": ("Tafel", "Grundstellung"), "bezeichnung": str}], "fest_an": [str]},
     "halte": {"offen_gesamt": int, "handgriffe": [{"nr": int, "text": str, "befehl": str,
-        "warum_nur_hans": str, "alter_tage": nullable(int), "url": str}], "protokolle": [{
+        "warum_nur_hans": str, "alter_tage": nullable(int), "url": str,
+        "ticket_offen": nullable(bool)}], "protokolle": [{
         "nr": int, "halt": str, "stellung": str, "alter_tage": nullable(int), "frage": str,
-        "wahl": str, "rueckholweg": str, "url": str}], "nicht_lesbar": [str]},
+        "wahl": str, "rueckholweg": str, "url": str, "ticket_offen": nullable(bool)}],
+        "offen_tickets": {"handgriffe": int, "protokolle": int},
+        "geschlossen_tickets": {"handgriffe": int, "protokolle": int},
+        "kurzliste": [{"nr": int, "art": str, "kurztext": str, "url": str,
+                       "alter_tage": nullable(int), "ticket_offen": nullable(bool)}],
+        "weitere": int, "ticketzustand_fehler": nullable(str), "nicht_lesbar": [str],
+        "sicht": {
+            "handgriffe": {"unbekannt": int, "anzeige": int, "kurz": [{
+                "nr": int, "url": str, "text": str, "warum_nur_hans": str, "befehl": str,
+                "alter_tage": nullable(int), "ticket_offen": nullable(bool)}]},
+            "protokolle": {"unbekannt": int, "anzeige": int, "kurz": [{
+                "nr": int, "url": str, "halt": str, "halt_wort": str, "halt_tipp": str,
+                "stellung": str, "stellung_wort": str, "alter_tage": nullable(int),
+                "frage": str, "wahl": str, "rueckholweg": str, "ticket_offen": nullable(bool)}]},
+            "halt_zeilen": [{"halt": str, "wort": str, "tipp": str, "anzahl": int}],
+            "alter_stufen": [{"name": str, "von": int, "bis": nullable(int), "anzahl": int}],
+            "zeilen": {"anzeige": int, "alter_unbekannt": int, "aelteste_tage": nullable(int)}}},
     "wiedervorlagen": {"stichtag": TAG, "faellig": int, "gesamt": int,
         "laengste_ueberfaelligkeit_tage": nullable(int),
         "nach_quelle": {"bauplan": int, "ticket": int, "register": int}, "messweg_fehlt": int,
@@ -66,8 +94,18 @@ SCHEMATA = {
         "eintraege": [{"quelle": str, "id": str, "review": TAG, "tage_ueber": int, "ausloeser": str,
                        "datei": str, "zeile": nullable(int)}]},
     "routinen": {"gesamt_ampel": ("rot", "gelb", "gruen"), "anzahl_routinen": int,
-        "handlungsbedarf": [{"art": ARTEN, "text": str}], "ausgeblieben": [str], "verspaetet": [str],
-        "laeuft": [str], "offen_chats": [str], "routinen": [{"routine": str, "status": str,
+        "handlungsbedarf": [{"art": ARTEN, "text": str}], "ausgeblieben": [str],
+        "verspaetet_offen": [str], "nachgeholt": [str],
+        "orca_erreichbar": nullable(bool), "orca_grund": nullable(str),
+        "alle_routinen": [{"id": str, "welt": ("orca", "windows", "github", "dienst", "claude-desktop", "karte"),
+            "name": str, "takt": nullable(str), "bot": nullable(str), "zustand": str,
+            "ergebnis": nullable(("gelungen", "gescheitert", "unbekannt")),
+            "naechster_lauf": nullable(ISO), "letzter_lauf": nullable(ISO),
+            "dauer_ms": nullable(int), "grund": nullable(str), "ticket": nullable(str),
+            "kosten_usd_7d": nullable(ZAHL)}],
+        "nachholen_7d": nullable({"puenktlich": int, "nachgeholt": int,
+            "uebersprungen": int, "fehlgeschlagen": int, "nicht_messbar": int}), "drift": [str],
+        "laeuft": [str], "routinen": [{"routine": str, "status": str,
         "letzter_lauf": nullable(str), "art": nullable(str), "exit": nullable(int), "eingeschraenkt": bool}],
         "faelle": [{"routine": str, "text": str, "seit": str}]},
     "tests_quarantaene": {"liste_geaendert": nullable(ISO), "datei_zeilen": [{"pfad": str,
@@ -76,7 +114,9 @@ SCHEMATA = {
     "tests_ci": {"zaehlung": {"success": int, "failure": int, "skipped": int, "sonstige": int},
         "laeufe": [{"zeit": ISO, "ergebnis": str, "titel": str, "url": str}],
         "letzter_aussagekraeftiger": nullable({"zeit": ISO, "ergebnis": str, "titel": str, "url": str})},
-    "system": {"cpu_prozent": nullable(ZAHL), "zeit_ueber_90_24h_prozent": nullable(ZAHL),
+    # W12 E1: 14 volle UTC-Tage, Zahlen roh fuer spaetere Darstellung E3.
+    "system": {"cpu_je_tag_14d": {'fehler': str, 'punkte': [{'tag': TAG, 'wert': ZAHL}]},
+        "cpu_prozent": nullable(ZAHL), "zeit_ueber_90_24h_prozent": nullable(ZAHL),
         "cpu_ohne_zuordnung_prozent": nullable(ZAHL), "zeit_ueber_90_7t_prozent": nullable(ZAHL),
         "freier_ram_gb": nullable(ZAHL), "wartende_starts": nullable(ZAHL), "prometheus_serien": nullable(ZAHL),
         "laufwerke": [{"laufwerk": str, "frei_gb": ZAHL}],
@@ -104,14 +144,15 @@ SCHEMATA = {
         "ausloeser": str, "huelle": str, "zweck": str}], "skripte_gesamt": int,
         "python_dateien": int, "hook_dateien": int, "eintraege_gesamt": int,
         "skripte": [{"name": str, "zweck": str}]},
-    "herzschlag": {"runner": [{"name": str, "status": ("online", "offline", "unbekannt"), "busy": bool}],
-        "wartende": {"anzahl": int, "gekuerzt": bool, "aeltester_s": nullable(ZAHL), "ab_hinweis": int},
+    "herzschlag": {
+        "dauer": {"status": ("online", "veraltet", "fehlt", "unlesbar"), "alter_s": nullable(ZAHL),
+                  "pid": nullable(int), "letzter_kommentar_id": nullable(int)},
         "empfang": nullable({"geprueft": int, "angekommen": int, "gelesen": int,
             "nicht_zugestellt_im_postfach": [{"ticket": str, "kommentar_id": str}],
             "offen_jung": int, "ungelesen": int, "nicht_im_postfach": int, "an_lauf_adressiert": int,
             "nicht_pruefbar": {"anzahl": int, "grund": nullable(str)},
             "nicht_zugestellt": {"anzahl": int, "arten": {str: int}, "juengstes_ticket": nullable(str)},
-            "vormerkung_gescheitert_3h": int, "ohne_sitzung_3h": int}),
+            "ohne_sitzung_3h": int}),
         "protokoll": {"vorhanden": bool, "pfad": str, "zeilen": nullable(int), "unlesbar": nullable(int),
             "endzeile_unvollstaendig_seit_s": nullable(ZAHL), "letzter_eintrag": nullable(ISO),
             "letzte_zustellung": nullable({"zeit": ISO, "ticket": str, "verzug_s": nullable(ZAHL)}),
@@ -124,6 +165,24 @@ SCHEMATA = {
             "mutanten": nullable(int), "getoetet": nullable(int), "ueberlebt": nullable(int),
             "zeitueberschreitung": nullable(int), "fehler": nullable(int), "quote_text": str,
             "delta_text": str, "dauer_s": nullable(ZAHL)}]}]},
+    # W9 G: zahlen/kacheln sind optional (ohne Zugang kein Netz/kein Block),
+    # bei Vorhandensein in schema_pruefen strikt als Daten ODER Fehler geprueft.
+    "langfuse": {"angeschlossen": bool, "hinweis": str, "datenstand": nullable(ISO),
+        "alter_s": nullable(ZAHL), "veraltet": bool},
+    "modell_hinweise": {"lauf_um": ISO, "stand": TAG, "von": TAG, "bis": TAG,
+        "min_faelle": int, "anzahl": int, "hinweise": [{
+            "richtung": ("faellt_ab", "ragt_heraus"), "modell": str, "rolle": str,
+            "aufgabenart": str, "k": int, "n": int, "treffer": str,
+            "gegen": [{"modell": str, "treffer": str, "n": int}]}],
+        "anzahl_paare": int, "paare": [{"rolle": str, "rolle_wort": str, "aufgabenart": str,
+            "staerker": MH_SEITE, "schwaecher": MH_SEITE, "satz": str}],
+        "anzahl_modelle": int, "gruppen": [{"rolle": str, "rolle_wort": str, "aufgabenart": str,
+            "anzahl_paare": int, "modelle": [{"modell": str, "kurz": str, "k": int, "n": int,
+                "von": ZAHL, "bis": ZAHL, "prozent": ZAHL,
+                "farbe": ("staerker", "schwaecher", "je_paar", "ohne"), "zu_wenig": bool,
+                "stark_in": int, "schwach_in": int, "tipp": str}]}],
+        "kennzahlen": {"rollen": int, "spanne_von": ZAHL, "spanne_bis": ZAHL,
+            "achse_ab": int, "achse_ab_detail": int, "zu_wenig": int}},
     "test": {"anzahl": int},
 }
 
@@ -173,6 +232,19 @@ def pruefe(wert, schema, ort="daten"):
         raise ValueError(f"{ort}: {schema!r} erwartet")
 
 
+def verlauf_pruefen(reihe, ort):
+    """W12 E1: Fehler und leere Messreihe sind verschieden; keine Ersatznullen."""
+    try:
+        pruefe(reihe, {'fehler': str, 'punkte': [{'tag': TAG, 'wert': ZAHL}]}, ort)
+        if reihe['fehler'] and reihe['punkte']:
+            raise ValueError('Fehler mit Messpunkten')
+        tage = [p['tag'] for p in reihe['punkte']]
+        if tage != sorted(set(tage)):
+            raise ValueError('Tage doppelt oder unsortiert')
+    except ValueError as exc:
+        raise ValueError(ort + ': ' + str(exc)) from exc
+
+
 def schema_pruefen(quelle, daten):
     if quelle == "tests_quarantaene" and "defekte_anzahl" in daten:
         pruefe(daten, {"defekte_anzahl": int, "defekte_zeilen": [int], "hinweise": [str]})
@@ -181,6 +253,28 @@ def schema_pruefen(quelle, daten):
         if daten["defekte_anzahl"] and not (daten["datei_zeilen"] or daten["test_zeilen"]):
             raise ValueError("Quarantäne: keine lesbare Zeile; " + "; ".join(daten["hinweise"]))
     pruefe(daten, SCHEMATA[quelle])
+    if quelle == 'system':
+        verlauf_pruefen(daten['cpu_je_tag_14d'], 'system.cpu_je_tag_14d.verlauf')
+    if quelle == 'langfuse' and 'zahlen' in daten:
+        pruefe(daten['zahlen'], dict, 'langfuse.zahlen')
+        for name, block in daten['zahlen'].items():
+            ort = 'langfuse.zahlen.' + name
+            pruefe(block, dict, ort)
+            if ('fehler' in block) == ('daten' in block):
+                raise ValueError(ort + ': genau Daten oder Fehler erwartet')
+            if 'fehler' in block:
+                pruefe(block, {'fehler': str}, ort)
+                if not block['fehler']:
+                    raise ValueError(ort + ': leerer Fehler')
+            else:
+                pruefe(block, {'daten': [dict]}, ort)
+        pruefe(daten['kacheln'], dict, 'langfuse.kacheln')
+        for name, k in daten['kacheln'].items():
+            pruefe(k, {'text': str, 'fehler': str, 'nicht_lieferbar': bool, 'zeilen': [dict]},
+                   'langfuse.kacheln.' + name)
+            if name in ('ke_woche', 'ke_merge', 'lf3'):
+                pruefe(k, {'verlauf': dict}, 'langfuse.kacheln.' + name)
+                verlauf_pruefen(k['verlauf'], 'langfuse.kacheln.' + name + '.verlauf')
     if quelle == "tickets" and "kommentare_eingeschraenkt" in daten:
         pruefe(daten["kommentare_eingeschraenkt"], bool)
         if daten["kommentare_eingeschraenkt"]:
@@ -189,6 +283,91 @@ def schema_pruefen(quelle, daten):
                     continue  # E8: aktive Tickets behalten ihre Kommentare.
                 if not ticket.get("kommentare_hinweis") or ticket["kommentare"]:
                     raise ValueError("E8: ausgelassene Kommentare brauchen sichtbaren Hinweis")
+    if quelle == "modell_hinweise":
+        if daten["anzahl"] != len(daten["hinweise"]) or daten["von"] > daten["bis"]:
+            raise ValueError("modell_hinweise: Anzahl oder Fenster widersprüchlich")
+        for h in daten["hinweise"]:
+            if h["k"] > h["n"] or h["n"] < daten["min_faelle"] or not h["gegen"]:
+                raise ValueError("modell_hinweise: unglaubwürdige Hinweis-Zeile")
+        paare, gruppen = daten["paare"], daten["gruppen"]
+        if (daten["anzahl_paare"] != len(paare)
+                or (daten["hinweise"] and not paare)
+                or daten['anzahl_modelle'] != sum(len(g['modelle']) for g in gruppen)
+                or sum(r["anzahl_paare"] for r in gruppen) != len(paare)):
+            raise ValueError("modell_hinweise: widersprüchliche Paar-/Rollenzahl")
+        from fractions import Fraction
+
+        zellen, schluessel = {}, set()
+        for p in paare:
+            s, w = p["staerker"], p["schwaecher"]
+            key = p["rolle"], p["aufgabenart"], s["modell"], w["modell"]
+            if key in schluessel or not p["satz"].strip():
+                raise ValueError("modell_hinweise: doppeltes oder leeres Paar")
+            schluessel.add(key)
+            if any(m["n"] < daten["min_faelle"] or m["n"] <= 0 or not 0 <= m["k"] <= m["n"] for m in (s, w)):
+                raise ValueError("modell_hinweise: unglaubwürdige Paar-Zeile")
+            if s["k"] * w["n"] <= w["k"] * s["n"]:
+                raise ValueError("modell_hinweise: stärker muss strikt größere Quote haben")
+            z = zellen.setdefault((p["rolle"], p["aufgabenart"]), {"paare": 0, "modelle": {}})
+            z["paare"] += 1
+            for m in (s, w):
+                zahl = m["k"], m["n"]
+                if m["modell"] in z["modelle"] and z["modelle"][m["modell"]] != zahl:
+                    raise ValueError("modell_hinweise: widersprüchliche Modellzahlen")
+                z["modelle"][m["modell"]] = zahl
+        for h in daten["hinweise"]:
+            z = zellen.get((h["rolle"], h["aufgabenart"]))
+            if z is None or z["modelle"].get(h["modell"]) != (h["k"], h["n"]):
+                raise ValueError("modell_hinweise: Paarzahlen widersprechen dem Hinweis")
+        gesehen, alle = set(), []
+        for g in gruppen:
+            key = g['rolle'], g['aufgabenart']
+            if key in gesehen:
+                raise ValueError('modell_hinweise: doppelte Gruppe')
+            gesehen.add(key)
+            ps = [p for p in paare if (p['rolle'], p['aufgabenart']) == key]
+            if g['anzahl_paare'] != len(ps):
+                raise ValueError('modell_hinweise: Paarzahl der Gruppe widersprüchlich')
+            namen = set()
+            for m in g['modelle']:
+                if m['modell'] in namen or m['n'] <= 0 or not 0 <= m['k'] <= m['n']:
+                    raise ValueError('modell_hinweise: doppelte oder unglaubwürdige Modellzeile')
+                namen.add(m['modell'])
+                q = m['k'] / m['n']
+                if not 0 <= m['von'] <= q <= m['bis'] <= 1:
+                    raise ValueError('modell_hinweise: Bereich widerspricht Quote')
+                wenig = m['n'] < daten['min_faelle']
+                s = sum(p['staerker']['modell'] == m['modell'] for p in ps)
+                w = sum(p['schwaecher']['modell'] == m['modell'] for p in ps)
+                farbe = 'ohne' if wenig or not (s or w) else (
+                    'je_paar' if s and w else 'staerker' if s else 'schwaecher')
+                if (m['zu_wenig'] != wenig or m['farbe'] != farbe
+                        or (m['stark_in'], m['schwach_in']) != (s, w)
+                        or m['prozent'] != round(m['k'] / m['n'] * 100, 1) or not m['tipp'].strip()):
+                    raise ValueError('modell_hinweise: widersprüchliche Modell-Darstellung')
+                z = zellen.get(key, {'modelle': {}})['modelle']
+                if m['modell'] in z and z[m['modell']] != (m['k'], m['n']):
+                    raise ValueError('modell_hinweise: Gruppe widerspricht Paar')
+                alle.append(m)
+            if not set(zellen.get(key, {'modelle': {}})['modelle']) <= namen:
+                raise ValueError('modell_hinweise: Paar-Modell fehlt in Gruppe')
+            if g['modelle'] != sorted(g['modelle'], key=lambda m: (-Fraction(m['k'], m['n']), m['modell'])):
+                raise ValueError('modell_hinweise: Modell-Reihenfolge widersprüchlich')
+        if not set(zellen) <= gesehen:
+            raise ValueError('modell_hinweise: Gruppe fehlt')
+        gezeigt = [m for m in alle if not m['zu_wenig']]
+
+        def achse(ms):
+            q = min((Fraction(m['k'] * 100, m['n']) for m in ms), default=Fraction(0))
+            return max(0, min(90, 10 * math.ceil(q / 10) - 10))
+
+        erwartet = {'rollen': sum(any(not m['zu_wenig'] for m in g['modelle']) for g in gruppen),
+            'spanne_von': min((m['prozent'] for m in gezeigt), default=0),
+            'spanne_bis': max((m['prozent'] for m in gezeigt), default=0),
+            'achse_ab': achse(gezeigt), 'achse_ab_detail': achse(alle),
+            'zu_wenig': len(alle) - len(gezeigt)}
+        if daten['kennzahlen'] != erwartet:
+            raise ValueError('modell_hinweise: Kennzahlen oder Achse widersprüchlich')
     if quelle == "mutation_trend":
         from mutation_trend import FENSTER  # nicht neu getippt (Audit R1)
         gezeigt = sum(z["im_fenster"] + z["aelter"] for z in daten["ziele"])
@@ -205,9 +384,40 @@ def schema_pruefen(quelle, daten):
                 if e["status"] != "ok" and (e["quote_text"] != "–" or any(
                         e[k] is not None for k in ("mutanten", "getoetet", "ueberlebt", "zeitueberschreitung", "fehler"))):
                     raise ValueError("mutation_trend: status != ok mit Zahlen")
+    if quelle == 'tafel':
+        from cockpit_quellen import tafel_konstanten
+        k = tafel_konstanten()
+        if [r['schluessel'] for r in daten['stellungen']] != list(k['SCHLUESSEL']):
+            raise ValueError('tafel: Schalter fehlen, doppelt oder falsche Reihenfolge')
+        if daten['fest_an'] != list(k['FESTE_SCHLUESSEL']):
+            raise ValueError('tafel: feste Halte weichen vom Bestand ab')
     if quelle == "halte":
         if daten["nicht_lesbar"] or len(daten["handgriffe"]) + len(daten["protokolle"]) != daten["offen_gesamt"]:
             raise ValueError("halte: unlesbare Zeilen oder Teilzahlen != offen_gesamt")
+        from cockpit_quellen import ALTER_STUFEN
+        sicht = daten['sicht']
+        for key in ('handgriffe', 'protokolle'):
+            s = sicht[key]
+            offen, zu = daten['offen_tickets'][key], daten['geschlossen_tickets'][key]
+            if (min(offen, zu, s['unbekannt'], s['anzeige']) < 0
+                    or offen + s['unbekannt'] + zu != len(daten[key])
+                    or s['anzeige'] != offen + s['unbekannt']):
+                raise ValueError('halte: widersprüchliche Sicht-Zählung ' + key)
+            kurz = s['kurz']
+            def rang(r, key=key):
+                alter = r['alter_tage']
+                return (alter is None, 0 if alter is None else (
+                    -alter if key == 'handgriffe' else alter), r['nr'])
+            if (len(kurz) > 5 or any(r['ticket_offen'] is False for r in kurz)
+                    or kurz != sorted(kurz, key=rang)):
+                raise ValueError('halte: ungültige Sicht-Kurzliste ' + key)
+        if sum(r['anzahl'] for r in sicht['halt_zeilen']) != sicht['protokolle']['anzeige']:
+            raise ValueError('halte: Halt-Summe widerspricht Anzeige')
+        stufen, zeilen = sicht['alter_stufen'], sicht['zeilen']
+        if ([(r['name'], r['von'], r['bis']) for r in stufen] != list(ALTER_STUFEN)
+                or sum(r['anzahl'] for r in stufen) + zeilen['alter_unbekannt'] != zeilen['anzeige']
+                or zeilen['anzeige'] != sicht['handgriffe']['anzeige'] + sicht['protokolle']['anzeige']):
+            raise ValueError('halte: Altersstufen oder Zeilensumme widersprüchlich')
     if quelle == "wartende" and daten["anzahl"] != len(daten["eintraege"]):
         raise ValueError("wartende: Teilzahl != anzahl")
     if quelle == "wiedervorlagen" and (daten["faellig"] != len(daten["eintraege"])
@@ -217,11 +427,35 @@ def schema_pruefen(quelle, daten):
         raise ValueError("tests_ci: Zaehlung != Laeufe")
     if quelle == "routinen":
         h = daten["handlungsbedarf"]
-        ampel = "gelb" if h or daten["ausgeblieben"] or daten["verspaetet"] else "gruen"
+        ampel = "gelb" if h or daten["ausgeblieben"] or daten["verspaetet_offen"] else "gruen"
         if any(e["art"] in ("fehler", "kein_ergebnis") for e in h):
             ampel = "rot"
         if daten["gesamt_ampel"] != ampel or daten["anzahl_routinen"] != len(daten["routinen"]):
-            raise ValueError("routinen: Gesamt-Ampel/Anzahl widerspricht E4")
+            raise ValueError("routinen: Gesamt-Ampel/Anzahl widerspricht E21")
+        routinen_kartendaten_pruefen(daten)
+
+
+def routinen_kartendaten_pruefen(daten):
+    """E21: identischer Karten-Vertrag an Prozessgrenze und beim Erzeugen."""
+    pruefe(daten, {k: SCHEMATA["routinen"][k] for k in (
+        "orca_erreichbar", "orca_grund", "alle_routinen", "nachholen_7d", "drift")})
+    gelesen = daten["nachholen_7d"] is not None
+    # E21: nicht_messbar ist Pflicht im gelesenen Zaehler; SCHEMATA prueft den Typ.
+    if gelesen != (daten["orca_grund"] is None) or (
+            daten["orca_erreichbar"] is False and daten["orca_grund"] is None):
+        raise ValueError("routinen: Karten-Zustand/Grund widerspricht Erreichbarkeit")
+    rows = daten["alle_routinen"]
+    if len({r["id"] for r in rows}) != len(rows):
+        raise ValueError("routinen: doppelte id")
+    for r in rows:
+        if (r["welt"] == "orca") != (r["ergebnis"] is not None):
+            raise ValueError("routinen: Ergebnis nur bei Orca, dort Pflicht")
+        if r["welt"] != "orca" and not r["grund"] and r["zustand"] != "nur Inventar":
+            raise ValueError("routinen: Außerhalb-Zeile ohne Grund")
+    drift = [f'{r["name"]} · {r["zustand"]}' for r in rows if r["welt"] != "orca" and
+             r["zustand"] in ("unbekannte Aufgabe", "fehlt", "angekündigt, fehlt")]
+    if daten["drift"] != drift:
+        raise ValueError("routinen: drift widerspricht Zeilen")
 
 
 def jetzt_iso():
@@ -282,9 +516,9 @@ def json_schreiben(pfad, daten):
 
 
 @contextmanager
-def lauf_sperre(ziel):
+def lauf_sperre(ziel, name="laeufe.lock"):
     """V26: OS-Sperre, auch nach ungeordnetem Prozessende freigegeben."""
-    fd = os.open(Path(ziel) / "laeufe.lock", os.O_CREAT | os.O_RDWR)
+    fd = os.open(Path(ziel) / name, os.O_CREAT | os.O_RDWR)
     with os.fdopen(fd, "r+b") as f:
         # V26: genau ein Sperrbyte (Bestand pruefer_rotation); O_EXCL ist
         # keine Prozesssperre. Windows sperrt auch Bereiche hinter EOF
@@ -304,7 +538,7 @@ def lauf_sperre(ziel):
                 if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                     raise
                 if time.monotonic() >= meldung:
-                    print("V26: wartet auf Sperre laeufe.lock", file=sys.stderr, flush=True)
+                    print(f"V26: wartet auf Sperre {name}", file=sys.stderr, flush=True)
                     meldung = time.monotonic() + SPERR_MELDUNG_S
                 time.sleep(SPERR_PAUSE_S)
         try:
@@ -500,6 +734,61 @@ def sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_i
     return huelle
 
 
+def tafel_lauf(ziel, *, befehl=None, uhr=jetzt_iso):
+    """W9-A: einziger tafel.json-Schreiber; nie Index/Vorlagen/Gesamtprotokoll.
+
+    Eigene OS-Sperre erlaubt Gleichzeitigkeit mit dem Gesamtlauf. Keine alte
+    Huelle lesen: auch bei Schema-/Prozessfehlern niemals alte Stellungen zeigen.
+    """
+    ziel = Path(ziel)
+    pfad = ziel / 'assets/daten/tafel.json'
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    if befehl is None:
+        befehl = [sys.executable, str(ROOT / 'scripts/cockpit_quellen.py'), 'tafel']
+    with lauf_sperre(ziel, 'tafel.lock'):
+        start, stamp = time.monotonic(), uhr()
+        daten, fehler = None, None
+        try:
+            with tempfile.TemporaryFile(dir=pfad.parent) as aus, tempfile.TemporaryFile(dir=pfad.parent) as err:
+                p = quellprozess(befehl, stdout=aus, stderr=err, timeout=TAFEL_ZEITGRENZE_S)
+                aus.seek(0)
+                err.seek(0)
+                text = aus.read().decode('utf-8')
+                diagnose = err.read().decode('utf-8')
+                if diagnose:
+                    print(diagnose, file=sys.stderr, end='')
+                if p.returncode:
+                    # Die Quelle kodiert genau die zwei S2-Lesefehler als JSON.
+                    try:
+                        meldung = json.loads(text)
+                        pruefe(meldung, {'art': ('tafel', 'ticket'), 'text': str})
+                    except (ValueError, TypeError):
+                        raise subprocess.CalledProcessError(p.returncode, befehl, stderr=diagnose)
+                    fehler = meldung
+                else:
+                    daten = json.loads(text)
+                    schema_pruefen('tafel', daten)
+        except subprocess.TimeoutExpired:
+            fehler = {'art': 'zeitgrenze', 'text': 'Zeitgrenze 20 s'}
+        except (OSError, subprocess.SubprocessError) as exc:
+            fehler = {'art': 'exit', 'text': str(exc)}
+        except (ValueError, TypeError, KeyError) as exc:
+            fehler = {'art': 'ungueltig', 'text': str(exc)}
+        if fehler is not None:
+            daten = None
+        h = dict(schema=1, quelle='tafel', erzeugt_um=uhr(), versuch_um=stamp,
+                 zustand='ok' if fehler is None else 'ausgefallen', fehler=fehler,
+                 dauer_s=time.monotonic() - start, daten=daten)
+        json_schreiben(pfad, h)
+        zeile = dict(start=stamp, ende=h['erzeugt_um'], dauer_s=h['dauer_s'],
+                     zustand=h['zustand'], fehler=fehler)
+        with open(ziel / f'tafel_laeufe_{stamp[:7]}.jsonl', 'a', encoding='utf-8', newline='\n') as f:
+            f.write(json.dumps(zeile, ensure_ascii=False, allow_nan=False) + '\n')
+            f.flush()
+            os.fsync(f.fileno())
+    return h
+
+
 def vorlagen_kopieren(ziel, vorlagen, port):
     """V9: ausschließlich eigene Ausgabe; fehlende E1/E9-Vorlagen sind laut."""
     ziel, vorlagen = Path(ziel), Path(vorlagen)
@@ -520,6 +809,15 @@ def vorlagen_kopieren(ziel, vorlagen, port):
     for pfad, ausgabe in dateien:
         try:
             if pfad is None:
+                # 12 Hex-Zeichen SHA-256 (48 Bit), W3-E21-fix2-Auftrag:
+                # kompakte Cache-Kennung, kein Sicherheitsbeweis; eine Kollision
+                # koennte eine alte Browser-Kopie weiterverwenden lassen.
+                # Zielbytes nach dem Kopieren hashen, nicht Zeitstempel/Quelle.
+                for name, platzhalter in (("cockpit.js", "@@JS_V@@"),
+                                          ("cockpit.css", "@@CSS_V@@")):
+                    if platzhalter in config:
+                        version = hashlib.sha256((ziel / "assets" / name).read_bytes()).hexdigest()[:12]
+                        config = config.replace(platzhalter, version)
                 atomar(ausgabe, config)
             else:
                 atomar_kopieren(pfad, ausgabe)
@@ -537,6 +835,8 @@ def sammeln(ziel, befehle, *, zeitgrenze=ZEITGRENZE_S, parallel=PARALLEL, uhr=je
     start_iso = uhr()
     huellen = {}
     befehle = dict(befehle)
+    if 'tafel' in befehle:
+        raise ValueError('tafel nur ueber --tafel: kein zweiter Schreiber im Gesamtlauf')
     schreibfehler = {} if schreibfehler is None else dict(schreibfehler)
     abhaengig = "vergessen" in befehle
     if abhaengig and "wiedervorlagen" not in befehle:
@@ -568,7 +868,7 @@ def sammeln(ziel, befehle, *, zeitgrenze=ZEITGRENZE_S, parallel=PARALLEL, uhr=je
               "dauer_s": time.monotonic() - start, "hinweise": []}
     zeile = {"start": start_iso, "ende": index["sammler_lauf_um"], "dauer_s": index["dauer_s"],
              "ausloeser": "takt" if ausloeser == "takt" else "hand",
-             "quellen": {q: {"zustand": h["zustand"], **(
+             "quellen": {q: {"zustand": h["zustand"], "dauer_s": h["dauer_s"], **(
                  {"fehler": h["fehler"]} if h["fehler"] is not None else {})}
                  for q, h in huellen.items()}}
     try:
@@ -587,10 +887,16 @@ def sammeln(ziel, befehle, *, zeitgrenze=ZEITGRENZE_S, parallel=PARALLEL, uhr=je
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("quellen", nargs="*", choices=(*QUELLEN, "test"))
+    parser.add_argument("--tafel", action="store_true", help="W9-A: nur Tafel, eigener Minutentakt")
     parser.add_argument("--ausloeser", default="hand", help="takt für Aufgabenlauf, sonst hand (V25)")
     args = parser.parse_args(argv)
     try:
         ziel = ausgabeort()
+        if args.tafel:
+            if args.quellen:
+                raise ValueError('--tafel erlaubt keine Gesamtquellen')
+            h = tafel_lauf(ziel)
+            return 0 if h['zustand'] == 'ok' else 1
         # V7/V9: leere Umgebungsvariable wie ungesetzt, keine zweite Port-Vorgabe.
         gesetzt = os.environ.get("KS_COCKPIT_PORT")
         port = int(gesetzt) if gesetzt else PORT

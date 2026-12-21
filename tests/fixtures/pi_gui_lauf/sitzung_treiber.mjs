@@ -105,7 +105,7 @@ async function ruf(pi, name, params, ctx) {
     return { ok: false, fehler: String((e && e.message) || e) };
   }
 }
-const startPar = (nr, extra) => ({ ticket: nr, rolle: P.rolle || "mini", modell: P.modell === undefined ? "mock/mock-a" : P.modell, ...(extra || {}) });
+const startPar = (nr, extra) => ({ ticket: nr, rolle: P.rolle || "planer", modell: P.modell === undefined ? "mock/mock-a" : P.modell, ...(extra || {}) });
 const zaehle = (n) => W.aufrufe.filter((a) => a[0] === n).length;
 const aus = (o) => console.log(JSON.stringify({ ...o, aufrufe: W.aufrufe.map((a) => a[0]), ereignisse: W.ereignisse, notify: W.notify }));
 

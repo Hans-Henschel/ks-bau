@@ -1463,13 +1463,34 @@ def _ausfall_datei(wert) -> Path:
     raise AktenFehler("--datei %r ist weder die Ausfall-Akte noch eine ihrer Einzeldateien." % wert)
 
 
+VERMERK_MAX = 80
+
+
+def _pruefe_vermerk(vermerk) -> str | None:
+    """`--vermerk` pruefen: None (nicht gesetzt) bleibt None, sonst nicht leer, ohne `|` und
+    Zeilenumbruch, hoechstens VERMERK_MAX Zeichen — sonst lauter Abbruch (keine Spaltenverschiebung)."""
+    if vermerk is None:
+        return None
+    if not vermerk.strip():
+        raise AktenFehler("--vermerk ist leer.")
+    if "|" in vermerk:
+        raise AktenFehler("--vermerk darf kein '|' enthalten (verschiebt Spalten).")
+    if "\n" in vermerk or "\r" in vermerk:
+        raise AktenFehler("--vermerk darf keinen Zeilenumbruch enthalten.")
+    if len(vermerk) > VERMERK_MAX:
+        raise AktenFehler("--vermerk hat %d Zeichen, erlaubt sind hoechstens %d." % (len(vermerk), VERMERK_MAX))
+    return vermerk.strip()
+
+
 def cmd_einordnen(args: argparse.Namespace) -> int:
     """Genau eine offene Zeile nach Set-Urteil etikettieren, nie selbst urteilen.
 
     Die Zeile steht in der Hauptdatei oder (`--datei`) in einer Einzeldatei; `--zeile` zaehlt
-    in DIESER Datei."""
+    in DIESER Datei. Mit `--vermerk` haengt ` · <Text>` hinter den Beleg (Zelle 5); ohne den
+    Schalter wird nur das Bild ersetzt."""
     if not (ist_ticket_kennung(args.set_id) or ist_alte_set_zeile(args.set_id)):
         raise AktenFehler("--set-id %r passt nicht auf das Set-Muster" % args.set_id)
+    vermerk = _pruefe_vermerk(getattr(args, "vermerk", None))
     haupt_zeilen = lies(AUSFALL)
     erlaubt = katalog_bilder(haupt_zeilen)
     if args.bild not in erlaubt:
@@ -1495,6 +1516,12 @@ def cmd_einordnen(args: argparse.Namespace) -> int:
     # Zellen samt Maskierung/Formatierung bytegetreu lassen.
     teile = re.split(r"(?<!\\)\|", vorher)
     teile[4] = " %s " % args.bild
+    if vermerk is not None:
+        # Zelle 5 (Index 5): Wortlaut davor bleibt bytegleich, der Vermerk haengt hinter dem
+        # letzten Nicht-Leerzeichen; das Rand-Leerzeichen der Zelle bleibt wie es war.
+        beleg = teile[5]
+        kern = beleg.rstrip()
+        teile[5] = kern + " · " + vermerk + beleg[len(kern):]
     nachher = "|".join(teile)
     geloest, _ = geloest_aktuell(haupt_zeilen)
     stempel = _loesung_stempel(haupt_zeilen)
@@ -1568,13 +1595,28 @@ def _auto_marke(beleg: str) -> str | None:
 
 
 def fuege_ausfall(datum, set_id, modell, bild, grund, beleg="", rohtext=None,
-                  klasse=None, treffer="", konto="", fenster_ende="unbekannt") -> int:
+                  klasse=None, treffer="", konto="", fenster_ende="unbekannt",
+                  jetzt=None) -> int:
     """Traegt EINE Roh-Zeile in die Ausfall-Akte ein (neue Einzeldatei) — der importierbare Schreib-Kern (B1).
 
     Geteilt vom CLI-Pfad (`cmd_add_ausfall`, NACH dessen Validierungen) und von der
     Automatik (`build.py`, W-KONT-5) — EINE Primitive, kein zweiter Kanal. Reine
     FORM: schreibt Datum·Set·Modell·Bild·Grund/Beleg; urteilt NICHT ueber das
-    Fehlerbild (das bleibt Handarbeit, die Automatik uebergibt `?`).
+    Fehlerbild — mit EINER belegten Ausnahme (W-FIX-5 b): `klasse == "Limit"` ist
+    mechanisch aus `gegencheck.ist_anbieter_absage()` belegt (Anbieter-Beleg, kein
+    Raten) und bekommt Bild `H` (Kontingent erschoepft); alles andere bleibt `?`.
+
+    W-FIX-5 (c) Buendelung: fuer eine Limit-Zeile gilt "hoechstens eine Zeile je
+    Meldeschluessel und Rechner". Der Schluessel (`pruefer_rotation.melde_schluessel`,
+    `Konto|Fenster-Ende`, unbekannt: `Konto|unbekannt|<Start>` je 24 h) wird
+    zusammen mit dem Zaehler je Schluessel im Kontingent-Buch unter dessen
+    Schloss markiert (`akte_schreibe`) und als `Schluessel: ...` in der Zeile
+    abgelegt. Doppel: nur Log-Zeile "Ausfall-Akte: Limit <Konto> schon vermerkt".
+    Buch nicht schreibbar: Eintrag wie bisher, laute Meldung. Pruefen, Markieren
+    UND Schreiben der Zeile laufen im selben Schloss-Abschnitt des Buchs
+    (`akte_schreibe`); scheitert das Schreiben (jede Ausnahme), nimmt derselbe
+    Abschnitt die Marke zurueck, dann `raise`. Restrisiko: harter Prozess-Kill
+    mitten im Abschnitt laesst eine Marke ohne Aktenzeile stehen (nicht abfangbar).
 
     B5 Maskierung: `grund` UND `modell` laufen durch `maskiere()` — Runner-/
     Provider-Texte koennen Pipes (und Antworten) tragen. `datum`/`set_id`/`bild`
@@ -1596,30 +1638,64 @@ def fuege_ausfall(datum, set_id, modell, bild, grund, beleg="", rohtext=None,
         return 0
     from ausfall_beleg import akten_text, schwaerze
 
-    if rohtext is not None:
-        text, kuerzung = akten_text(rohtext or grund)
-        grund = text or "kein Anbieter-Fehlertext"
-        zusatz = ["Klasse: %s" % (klasse or "sonstiges"),
-                  "Treffer: %s" % schwaerze(treffer or "keiner"),
-                  "Anmeldung: Muster fehlt"]
+    if klasse == "Limit":
+        bild = "H"
+
+    def _schreibe(schluessel):
+        # EINE Stelle fuer die Limit-Zusaetze — beide Zweige (rohtext / ohne rohtext).
+        limit_zusatz = []
         if klasse == "Limit":
-            zusatz += ["Konto: %s" % konto, "Fenster-Ende: %s" % fenster_ende]
-        if kuerzung:
-            zusatz.append(kuerzung)
-        beleg += " · " + " · ".join(zusatz)
-    # Auch Hand-Eintraege/Metadaten duerfen keine Geheimnis-Zeile einschleusen.
-    beleg_zelle = maskiere(schwaerze(grund).replace("\n", " <br> "))
-    if beleg:
-        beleg_zelle += " · " + maskiere(schwaerze(beleg).replace("\n", " <br> "))
-    # Blanker Buchstabe, KEIN Fettdruck. Bis W2 schrieb dieses Werkzeug '**J**' und
-    # erzeugte damit genau die Schreibweisen-Vielfalt, gegen die es gebaut ist — der
-    # Grundputz raeumte 94 solcher Zellen weg, waehrend das Werkzeug daneben neue
-    # anlegte (eigener Invarianten-Nachweis, 2026-08-18).
-    neu = "| %s | %s | %s | %s | %s |" % (datum, set_id, maskiere(modell), bild, beleg_zelle)
-    # Ticket #2019: eine NEUE Einzeldatei mit Tabellenkopf + dieser Zeile — keine vorhandene
-    # Datei wird geaendert, zwei Zweige beruehren nie dieselbe Stelle.
-    teil = _kuerzel(set_id) if _ist_set_id(set_id) else "ohne-ticket"
-    pfad = schreibe_einzel("ausfall", teil, tabellenkopf(zeilen) + [neu])
+            limit_zusatz = ["Konto: %s" % konto, "Fenster-Ende: %s" % fenster_ende]
+            if schluessel:
+                limit_zusatz.append("Schlüssel: %s" % schluessel)
+        if rohtext is not None:
+            text, kuerzung = akten_text(rohtext or grund)
+            grund_neu = text or "kein Anbieter-Fehlertext"
+            zusatz = ["Klasse: %s" % (klasse or "sonstiges"),
+                      "Treffer: %s" % schwaerze(treffer or "keiner"),
+                      "Anmeldung: Muster fehlt"] + limit_zusatz
+            if kuerzung:
+                zusatz.append(kuerzung)
+            beleg_neu = beleg + " · " + " · ".join(zusatz)
+        else:
+            grund_neu = grund
+            beleg_neu = " · ".join(([beleg] if beleg else []) + limit_zusatz)
+        # Auch Hand-Eintraege/Metadaten duerfen keine Geheimnis-Zeile einschleusen.
+        beleg_zelle = maskiere(schwaerze(grund_neu).replace("\n", " <br> "))
+        if beleg_neu:
+            beleg_zelle += " · " + maskiere(schwaerze(beleg_neu).replace("\n", " <br> "))
+        # Blanker Buchstabe, KEIN Fettdruck. Bis W2 schrieb dieses Werkzeug '**J**' und
+        # erzeugte damit genau die Schreibweisen-Vielfalt, gegen die es gebaut ist — der
+        # Grundputz raeumte 94 solcher Zellen weg, waehrend das Werkzeug daneben neue
+        # anlegte (eigener Invarianten-Nachweis, 2026-08-18).
+        neu = "| %s | %s | %s | %s | %s |" % (datum, set_id, maskiere(modell), bild, beleg_zelle)
+        # Ticket #2019: eine NEUE Einzeldatei mit Tabellenkopf + dieser Zeile — keine vorhandene
+        # Datei wird geaendert, zwei Zweige beruehren nie dieselbe Stelle.
+        teil = _kuerzel(set_id) if _ist_set_id(set_id) else "ohne-ticket"
+        return schreibe_einzel("ausfall", teil, tabellenkopf(zeilen) + [neu])
+
+    if klasse == "Limit" and not str(konto or "").strip():
+        print("[befunde] WARNUNG: Limit-Zeile ohne Konto — nicht buendelbar, "
+              "wird wie bisher eingetragen.", file=sys.stderr)
+        pfad = _schreibe(None)
+    elif klasse == "Limit":
+        import pruefer_rotation
+
+        # Runde 3 (R3-1): Pruefen, Markieren UND Schreiben unter EINEM Schloss des
+        # Kontingent-Buchs; scheitert das Schreiben, nimmt derselbe Abschnitt die
+        # Marke zurueck — kein zweiter Prozess sieht eine Marke ohne Zeile.
+        geschrieben, schluessel, unterdrueckt, pfad = pruefer_rotation.akte_schreibe(
+            konto, fenster_ende, _schreibe, jetzt=jetzt,
+            melder=lambda t: print(t, file=sys.stderr))
+        if not geschrieben:
+            print("Ausfall-Akte: Limit %s schon vermerkt (Schluessel %s, "
+                  "unterdrueckt: %s)." % (konto, schluessel, unterdrueckt))
+            return 0
+        if unterdrueckt is None:
+            print("[befunde] WARNUNG: Kontingent-Buch nicht schreibbar — Limit %s "
+                  "wurde ohne Buendelung eingetragen." % konto, file=sys.stderr)
+    else:
+        pfad = _schreibe(None)
     print("[befunde] Zeile angehaengt: %s:3" % _relativ(pfad))
     return 0
 
@@ -1989,6 +2065,9 @@ def baue_parser() -> argparse.ArgumentParser:
     e.add_argument("--bild", required=True)
     e.add_argument("--datum", required=True, help="Gegenprobe: Datum der Zeile.")
     e.add_argument("--modell", required=True, help="Gegenprobe: Modell der Zeile, ohne Markdown-Backticks.")
+    e.add_argument("--vermerk", default=None,
+                   help="Optional: Text, der als ` · <Text>` an die Beleg-Zelle haengt (z. B. "
+                        "`Einordnung: W-FIX-6 klasse`); kein `|`, kein Zeilenumbruch, hoechstens 80 Zeichen.")
     e.add_argument("--dry-run", action="store_true")
     e.set_defaults(fn=cmd_einordnen)
 

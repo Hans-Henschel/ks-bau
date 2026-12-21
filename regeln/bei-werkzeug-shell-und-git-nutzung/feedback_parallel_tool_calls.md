@@ -1,6 +1,6 @@
 ---
 name: Parallel Tool-Calls bei unabhängigen Operationen
-description: Unabhängige Read/Write/Edit/Bash/Grep-Aufrufe in einer Message bündeln statt sequenziell. Output-Latenz ist Boden, aber Tool-Round-Trips lassen sich parallelisieren.
+description: "Unabhängige Read/Write/Edit/Bash/Grep-Aufrufe in einer Message bündeln statt sequenziell; Tool-Round-Trips lassen sich parallelisieren."
 type: feedback
 lagen:
   - Bei Werkzeug-, Shell- und Git-Nutzung

@@ -40,8 +40,22 @@ sys.path.insert(0, str(_HERE))
 import modellkarte
 import worker_tafel
 import wurzeln
-from start_hilfe import verborgen_kwargs
+from start_hilfe import flags_verborgen, verborgen_kwargs
 from worker_ablage import WorkerFehler
+
+# Eigene Prozessgruppe (Windows) bzw. Session (POSIX) fuer den Nachzug-Kindprozess;
+# er soll das Precheck-Ende ueberleben (SYS-FIXDIENST-01 W1, S1).
+PROZESS_GRUPPE = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+# Wert · Quelle · Folge: BAUPLAN_5072 Abschnitt Werte: Gesamtbudget 45 s gegen Orcas 60-s-Limit,
+# Mindestrest 10 s fuer einen Kindstart, Erwerbs-Wartezeit G im Kind 20 s.
+PRECHECK_BUDGET_S = 45
+PRECHECK_REST_MIN_S = 10
+PRECHECK_SPERRE_S = 20
+# Zeitgrenze je lesendem git-Aufruf im Neuvergleich NACH dem Kindstart: Reserve 60 s Orca minus
+# Gesamtbudget B 45 s = 15 s (BAUPLAN_5072.md Rechnerlast/Zeit; gemessen rev-parse ~0,1 s). Folge:
+# haengt der Neuvergleich, endet der Elternprozess selbst (Exit 1 mit Grundzeile) vor Orcas 60 s,
+# statt dass Orcas taskkill /t /f das nachziehende Kind mitten im ff trifft (S1).
+PRECHECK_VERGLEICH_TIMEOUT_S = 5
 
 def werkstatt_wurzel():
     """Werkstatt-Wurzel der Worker (docs/worker/*): `REPO_ROOT` > Hauptordner aus `wurzeln.systemorte()`;
@@ -65,8 +79,8 @@ GEMESSENE_AGENTEN = {"claude": re.compile(r"claude-(?:haiku|sonnet)-[0-9]+(?:-[0
 NACHHOL_MINUTEN = 525600
 # "new". Quelle: Orca-Hilfe 2026-11-29. Folge: jeder Lauf ist ein neuer Chat des Bots.
 RUNS_IN = "new"
-# `--results-to` und `--precheck-timeout` bleiben Orca-Standard (Quelle: Hilfe "keep the default"; Precheck 60 s).
-# Folge: ein `fetch` ueber dem Standard-Limit ergibt `skipped_precheck`; Dauer ungemessen (M5).
+# Routinen behalten Orcas Precheck-Standard (60 s); Wachen können ihr Zeitlimit
+# ausdrücklich setzen (#4085: Chef-Tor 180 s, Quelle B4/Orca-Hilfe).
 PROMPT_VORLAGE = ("Führe genau diesen einen Befehl unverändert in der Shell aus und tue sonst nichts: "
                   "kein GitHub-Schreiben, keine Nachricht, keine Datei außer dem, was der Befehl selbst "
                   "schreibt. Melde danach den Exit-Code und gib den letzten Block der Ausgabe, der mit "
@@ -82,6 +96,7 @@ PROMPT_ABGEKOPPELT = (
     "Kein GitHub-Schreiben, keine Nachricht nach außen, keine Datei außer dem, was der Befehl selbst schreibt.")
 BOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 # Zeichen, die cmd.exe beim Durchreichen an eine .cmd/.bat-Huelle veraendert.
+ORCA_BIN_ENV = "KS_ORCA_BIN"  # wie herzschlag.ORCA_BIN_ENV
 CMD_SONDERZEICHEN = '"%&|<>^\r\n'
 
 
@@ -97,11 +112,20 @@ def precheck_befehl(main_root=None):
 def orca_lauf(argv):
     """Ein `orca <argv>`-Aufruf; Rueckgabe (returncode, stdout, stderr). Tests ersetzen diese Funktion.
 
+    Programm: ist `KS_ORCA_BIN` gesetzt (einfacher Pfad, wie ihn `cockpit_takt_start.orca_fuer_kind`
+    setzt; Systemgrenze: Windows-Aufgaben ohne Orca im PATH), wird genau dieses genommen; fehlt die
+    Datei, ist das ein lauter Fehler, kein Rueckfall auf den PATH. Ohne Variable gilt `which orca`.
     Keine Stoppuhr: kein belegter Schaden durch einen haengenden Aufruf.
     """
-    programm = shutil.which("orca")
-    if programm is None:
-        raise WorkerFehler("`orca` nicht im PATH gefunden")
+    vorgabe = (os.environ.get(ORCA_BIN_ENV) or "").strip()
+    if vorgabe:
+        programm = vorgabe if Path(vorgabe).is_file() else None
+        if programm is None:
+            raise WorkerFehler("%s zeigt auf keine vorhandene Datei: %r" % (ORCA_BIN_ENV, vorgabe))
+    else:
+        programm = shutil.which("orca")
+        if programm is None:
+            raise WorkerFehler("`orca` nicht im PATH gefunden")
     if programm.lower().endswith((".cmd", ".bat")):
         heikel = [a for a in argv if any(z in a for z in CMD_SONDERZEICHEN)]
         if heikel:
@@ -195,7 +219,7 @@ def plan_lesen(pfad=None):
     pflicht = {"wache", "bot", "cron", "modell", "auftrag"}
     jetzt = worker_tafel.lokale_zeit(None, plan["zeitzone"])
     for w in wachen:
-        if not isinstance(w, dict) or not pflicht <= w.keys() or w.keys() - (pflicht | {"aktiv"}):
+        if not isinstance(w, dict) or not pflicht <= w.keys() or w.keys() - (pflicht | {"aktiv", "runs_in", "precheck", "precheck_timeout_s"}):
             raise WorkerFehler("Zeitplan · wachen: Objekt mit wache, bot, cron, modell, auftrag "
                                "und optional aktiv erwartet")
         if not isinstance(w["wache"], str) or not re.fullmatch(r"[a-z0-9_-]+", w["wache"]):
@@ -214,6 +238,12 @@ def plan_lesen(pfad=None):
                                % w["wache"])
         if not isinstance(w["auftrag"], str) or not w["auftrag"].strip():
             raise WorkerFehler("Zeitplan · %s · auftrag fehlt" % w["wache"])
+        if "runs_in" in w and w["runs_in"] not in ("new", "chat"):
+            raise WorkerFehler("Zeitplan · runs_in muss new oder chat sein")
+        if "precheck" in w and w["precheck"] != "chef-tor":
+            raise WorkerFehler("Zeitplan · precheck muss chef-tor sein")
+        if "precheck_timeout_s" in w and (type(w["precheck_timeout_s"]) is not int or w["precheck_timeout_s"] <= 0):
+            raise WorkerFehler("Zeitplan · precheck_timeout_s muss eine positive ganze Zahl sein")
         if type(w.get("aktiv", True)) is not bool:
             raise WorkerFehler("Zeitplan · %s · aktiv muss bool sein" % w["wache"])
     return plan
@@ -270,18 +300,32 @@ def soll_wecker(plan, r, agent, modell, main_root=None):
             ende = befehl.rindex("worker_start.py") + len("worker_start.py")
             ende += 1 if befehl[ende:ende + 1] == '"' else 0  # schliessendes Anfuehrungszeichen gehoert zum Starter
             prompt = PROMPT_ABGEKOPPELT % (befehl, befehl[:ende] + " warten " + r["routine"])
+    precheck = precheck_befehl(main_root)
+    if "wache" in r and r.get("precheck") == "chef-tor":
+        wurzel = Path(main_root).as_posix() if main_root else wecker_hauptordner()
+        precheck = "python %s precheck" % shlex.quote("%s/scripts/chef_lage.py" % wurzel)
+    runs_in = r.get("runs_in", RUNS_IN)
+    if runs_in == "chat":
+        # Orca-Vertrag E5a: der feste Chat traegt Agent und Modell des Bots.
+        agent = modell = None
     return {"name": NAMENS_VORSATZ + wecker_name(r), "cron": r["cron"], "zeitzone": plan["zeitzone"],
             "bot": r["bot"], "agent": agent, "modell": modell, "prompt": prompt,
-            "precheck": precheck_befehl(main_root), "nachhol": NACHHOL_MINUTEN}
+            "runs_in": runs_in, "precheck_timeout_s": r.get("precheck_timeout_s"),
+            "precheck": precheck, "nachhol": NACHHOL_MINUTEN}
 
 
 def create_argv(soll):
     """Argumente nach `orca`; immer ausgeschaltet (E11: kein Doppellauf bis T6)."""
-    return ["automations", "create", "--name", soll["name"], "--bot", soll["bot"],
+    argv = ["automations", "create", "--name", soll["name"], "--bot", soll["bot"],
             "--trigger", soll["cron"], "--timezone", soll["zeitzone"],
-            "--agent", soll["agent"], "--model", soll["modell"], "--runs-in", RUNS_IN,
+            "--runs-in", soll["runs_in"],
             "--missed-run-grace-minutes", str(soll["nachhol"]), "--precheck", soll["precheck"],
             "--disabled", "--prompt", soll["prompt"], "--json"]
+    if soll["runs_in"] == "new":
+        argv.extend(["--agent", soll["agent"], "--model", soll["modell"]])
+    if soll["precheck_timeout_s"] is not None:
+        argv.extend(["--precheck-timeout", str(soll["precheck_timeout_s"])])
+    return argv
 
 
 def befehlstext(argv):
@@ -348,13 +392,18 @@ def vergleichen(soll, wecker, soll_bot_id):
         ("Cron", soll["cron"], ("rrule",)),
         ("Zeitzone", soll["zeitzone"], ("timezone",)),
         ("Bot", soll_bot_id, ("bot", "botId")),
-        ("Agent", soll["agent"], ("bot", "agentSetup", "agent")),
-        ("Modell (Drift gegen Soll)", soll["modell"], ("bot", "agentSetup", "launch", "model")),
-        ("Läuft in", RUNS_IN, ("bot", "runsIn")),
+        ("Läuft in", soll["runs_in"], ("bot", "runsIn")),
         ("Prompt", soll["prompt"], ("prompt",)),
         ("Precheck", soll["precheck"], ("precheck", "command")),
         ("Nachholfrist", soll["nachhol"], ("missedRunGraceMinutes",)),
     )
+    if soll["runs_in"] == "new":
+        pruefungen += (
+            ("Agent", soll["agent"], ("bot", "agentSetup", "agent")),
+            ("Modell (Drift gegen Soll)", soll["modell"], ("bot", "agentSetup", "launch", "model")),
+        )
+    if soll["precheck_timeout_s"] is not None:
+        pruefungen += (("Precheck-Zeitlimit", soll["precheck_timeout_s"], ("precheck", "timeoutSeconds")),)
     unterschiede = []
     for titel, erwartet, pfad in pruefungen:
         da, ist = _feld(wecker, *pfad)
@@ -392,6 +441,8 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
             continue
         if not treffer:
             ausgabe("%s · fehlt (geplant)" % name)
+            ausgabe(f"⚠ WECKER FEHLT · {name} · anlegen: python scripts/worker_automationen.py "
+                    f"anlegen --bot {bot} --routine {name} --ausfuehren")
             continue
         if len(treffer) > 1:
             abweichungen += 1
@@ -410,8 +461,10 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
         if kennung is not None and da and ziel == kennung and w.get("name") not in erwartet:
             abweichungen += 1
             ausgabe("ABWEICHUNG · Wecker %r am Bot %s steht nicht im Zeitplan" % (w.get("name"), bot))
-    if ohne_bot(plan):
-        ausgabe("Info · Routinen ohne Feld `bot` (übersprungen): %s" % ", ".join(ohne_bot(plan)))
+    aktive_ohne_bot = [r["routine"] for r in plan["routinen"]
+                       if r.get("aktiv", True) and not r.get("bot")]
+    if aktive_ohne_bot:
+        ausgabe("⚠ aktiv ohne bot (kein Bot-Wecker erzeugbar): %s" % ", ".join(aktive_ohne_bot))
     for r in eigene:
         if "wache" in r:
             ausgabe("%s · Modell laut Zeitplan: %s" % (r["wache"], r["modell"]))
@@ -477,10 +530,14 @@ def soul_angleichen(bot, *, schreiben=False, repo=None, bots_dir=None, jetzt=Non
     return EXIT_OK
 
 
-def _git(wurzel, *args):
+def _git(wurzel, *args, timeout=None):
+    """Fragt git ab; `timeout` (Sekunden) bricht einen haengenden Aufruf laut ab (WorkerFehler mit Grund)."""
     try:
         p = subprocess.run(["git", "-C", str(wurzel), *args], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, **verborgen_kwargs())
+                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                           timeout=timeout, **verborgen_kwargs())
+    except subprocess.TimeoutExpired as exc:
+        raise WorkerFehler("git %s ueberschritt Zeitgrenze %g s" % (args[0], timeout if timeout is not None else 0.0)) from exc
     except OSError as exc:
         raise WorkerFehler("git nicht startbar: %s" % exc) from exc
     if p.returncode != 0:
@@ -488,8 +545,52 @@ def _git(wurzel, *args):
     return p.stdout.strip()
 
 
-def precheck(main_root=None, *, git=_git, ausgabe=print):
-    """E2: der Wecker laeuft nur, wenn der Hauptordner nach `fetch` auf `origin/main` steht."""
+_ECHTES_GIT = _git  # Bindung an die echte Funktion; Monkeypatching von wau._git aendert daran nichts
+
+
+def _letzte_zeile(pfad):
+    """Letzte nichtleere Zeile der Kind-Logdatei (Grund); leer, wenn keine da ist."""
+    try:
+        text = Path(pfad).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    zeilen = [z.strip() for z in text.splitlines() if z.strip()]
+    return zeilen[-1] if zeilen else ""
+
+
+def _mit_zeitgrenze(git, grenze):
+    """Huelle fuer den Neuvergleich: nur der echte `_git` erhaelt die Zeitgrenze (Subprocess-Level);
+    eine eingespeiste git-Attrappe bleibt unveraendert (keine neue Aufruf-Form)."""
+    if git is _ECHTES_GIT:
+        return lambda *args: _git(*args, timeout=grenze)
+    return git
+
+
+def _kind_lauf(wurzel, rest):
+    """Startet `nachziehen-kind` als Kindprozess in eigener Gruppe/Session, Ausgabe in Logdatei
+    (kein Rohr, kein BrokenPipeError); wartet hoechstens `rest`. Bei TimeoutExpired wird nur das
+    Warten beendet, kein Kill (S1). Rueckgabe (exitcode, letzte_logzeile)."""
+    log_ordner = Path(wurzel) / "_runtime" / "wecker_nachzug"
+    log_ordner.mkdir(parents=True, exist_ok=True)
+    stempel = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    log_pfad = log_ordner / ("%s_%d.log" % (stempel, os.getpid()))
+    argv = [sys.executable, str(Path(__file__).resolve()), "nachziehen-kind", "--wurzel", str(wurzel)]
+    with open(log_pfad, "wb") as log:
+        proc = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            cwd=str(wurzel), creationflags=flags_verborgen(PROZESS_GRUPPE),
+            start_new_session=os.name != "nt")
+        proc.wait(timeout=rest)
+    return proc.returncode, _letzte_zeile(log_pfad)
+
+
+def precheck(main_root=None, *, git=_git, ausgabe=print, kind=None, uhr=None):
+    """E2: der Wecker laeuft nur, wenn der Hauptordner nach `fetch` auf `origin/main` steht.
+    Bei Abweichung zieht ein Kindprozess unter Sperre G per ff nach; der Precheck wartet hoechstens
+    bis zum Gesamtbudget und vergleicht immer erneut (SYS-FIXDIENST-01 W1)."""
+    uhr = uhr or time.monotonic
+    start = uhr()
+
     @contextmanager
     def messen(schritt):
         def melden(text):
@@ -498,12 +599,12 @@ def precheck(main_root=None, *, git=_git, ausgabe=print):
             else:
                 ausgabe(text)
 
-        start = time.perf_counter()
+        beginn = time.perf_counter()
         melden(f"precheck · {schritt} · Beginn {datetime.datetime.now(datetime.UTC).isoformat()}")
         try:
             yield
         finally:
-            melden(f"precheck · {schritt} · Dauer {(time.perf_counter() - start) * 1000:.3f} ms")
+            melden(f"precheck · {schritt} · Dauer {(time.perf_counter() - beginn) * 1000:.3f} ms")
 
     with messen("Wurzel aufloesen"):
         wurzel = main_root or wecker_hauptordner()  # gleicher Ort wie der Wecker-Text, nie der feste Vorgabe-Ort
@@ -512,11 +613,82 @@ def precheck(main_root=None, *, git=_git, ausgabe=print):
     with messen("Vergleich"):
         head = git(wurzel, "rev-parse", "HEAD")
         ursprung = git(wurzel, "rev-parse", "origin/main")
-    if head != ursprung:
-        ausgabe("precheck · Hauptordner %s steht nicht auf origin/main %s" % (head[:9], ursprung[:9]))
+    if head == ursprung:
+        ausgabe("precheck · ok %s" % head[:9])
+        return EXIT_OK
+
+    rest = PRECHECK_BUDGET_S - (uhr() - start)
+    if rest < PRECHECK_REST_MIN_S:
+        ausgabe("precheck · Hauptordner %s steht nicht auf origin/main %s · Restbudget %g s, Nachzug nicht gestartet"
+                % (head[:9], ursprung[:9], rest))
         return EXIT_ABWEICHUNG
-    ausgabe("precheck · ok %s" % head[:9])
-    return EXIT_OK
+
+    kind = kind or _kind_lauf
+    kind_grund = ""
+    with messen("Nachzug"):
+        try:
+            kind_rc, kind_grund = kind(wurzel, rest)
+        except subprocess.TimeoutExpired:
+            kind_grund = ""
+            ausgabe("precheck · Nachzug laeuft noch, nicht mehr abgewartet")
+        except OSError as exc:
+            kind_grund = "Nachzug nicht startbar: %s" % exc
+            ausgabe("precheck · %s" % kind_grund)
+        else:
+            if kind_rc != 0 and not kind_grund:
+                kind_grund = "Kind endete mit Exit %s" % kind_rc
+            if not isinstance(kind_grund, str):
+                kind_grund = str(kind_grund)
+
+    neu_grund = ""
+    with messen("Vergleich"):
+        neu_git = _mit_zeitgrenze(git, PRECHECK_VERGLEICH_TIMEOUT_S)
+        try:
+            head = neu_git(wurzel, "rev-parse", "HEAD")
+            ursprung = neu_git(wurzel, "rev-parse", "origin/main")
+        except WorkerFehler as exc:
+            neu_grund = "Neuvergleich scheitert an der Zeitgrenze %g s · %s" % (
+                PRECHECK_VERGLEICH_TIMEOUT_S, exc)
+    if neu_grund:
+        ausgabe("precheck · %s" % neu_grund)
+        return EXIT_ABWEICHUNG
+    if head == ursprung:
+        ausgabe("precheck · ok %s (nachgezogen)" % head[:9])
+        return EXIT_OK
+    zusatz = " · %s" % kind_grund if kind_grund else ""
+    ausgabe("precheck · Hauptordner %s steht nicht auf origin/main %s%s"
+            % (head[:9], ursprung[:9], zusatz))
+    return EXIT_ABWEICHUNG
+
+
+def nachziehen_kind(wurzel):
+    """Kind-Unterbefehl: unter Sperre G erneut vergleichen, bei Abweichung ff-only nachziehen.
+    Exit 0 = nachgezogen oder schon aktuell, 1 = abgelehnt (letzte Zeile = Grund), 2 = Sperre G nicht frei."""
+    os.environ["GIT_HTTP_LOW_SPEED_LIMIT"] = "1000"
+    os.environ["GIT_HTTP_LOW_SPEED_TIME"] = "20"
+    from welle_merge import MainTxnLock, _hauptordner_nachziehen
+    schloss = None
+    try:
+        try:
+            schloss = MainTxnLock(wurzel, timeout=PRECHECK_SPERRE_S).__enter__()
+        except TimeoutError:
+            print("Sperre G nach %d s nicht frei" % PRECHECK_SPERRE_S)
+            return EXIT_FEHLER
+        try:
+            head = _git(wurzel, "rev-parse", "HEAD")
+            ursprung = _git(wurzel, "rev-parse", "refs/remotes/origin/main")
+            if head == ursprung:
+                print("schon aktuell")
+                return EXIT_OK
+            erfolg, grund = _hauptordner_nachziehen(wurzel)
+            print(grund)
+            return EXIT_OK if erfolg else EXIT_ABWEICHUNG
+        except Exception as exc:  # noqa: BLE001 — Kind endet mit Grundzeile statt Traceback
+            print("Nachzug abgelehnt: %s" % exc)
+            return EXIT_ABWEICHUNG
+    finally:
+        if schloss is not None:
+            schloss.__exit__(None, None, None)
 
 
 def main(argv=None, *, zeitplan=None, orca=orca_lauf):
@@ -535,10 +707,14 @@ def main(argv=None, *, zeitplan=None, orca=orca_lauf):
         if name == "soul-angleichen":
             p.add_argument("--schreiben", action="store_true")
     unter.add_parser("precheck")
+    nachziehen_parser = unter.add_parser("nachziehen-kind")
+    nachziehen_parser.add_argument("--wurzel", required=True)
     args = parser.parse_args(argv)
     try:
         if args.befehl == "precheck":
             return precheck()
+        if args.befehl == "nachziehen-kind":
+            return nachziehen_kind(args.wurzel)
         if args.befehl == "soul-angleichen":
             return soul_angleichen(args.bot, schreiben=args.schreiben)
         plan = plan_lesen(zeitplan)

@@ -57,29 +57,30 @@ P0_DATEIEN = [
     "feedback_zwei_ebenen_immer_im_hauptchat.md",
 ]
 
+# Begruendung (V7): Seit O3 (#4093, A-O3 von Hans abgenommen) stehen hier die gekuerzten Beschreibungen (<= 160 Zeichen) der heutigen Regel-Koepfe; vorher die Verzeichnis-Zeilen aus W-RK-2.
 BESCHREIBUNGEN = {
     "BAUKLASSEN.md":
-        "Acht Bau-Klassen (0 Trivial-Edit bis 4 Architektur+Auditor+Brainstorming, plus R/D/C) mit Sicherheits-Mechanismen + Eskalation. Nachgeordnetes Hilfsmittel \u2014 bei Widerspruch gilt der Kern (`AGENTS.md`).",
+        "Acht Bau-Klassen (0 Trivial-Edit bis 4 Architektur+Auditor+Brainstorming, plus R/D/C) mit Sicherheits-Mechanismen und Eskalation; bei Widerspruch gilt der Kern.",
     "feedback_bugs_in_baupline.md":
-        "Zentrale Bug-Sammel-Liste im Fahrplan verboten. Bugs \u2192 `BAUPLAN_<Initiative>.md` (zugeordnet) oder `MEMO_<Initiative>.md` (unzugeordnet). Reine Code-Cleanups \u2192 eigenes Ticket.",
+        "Keine Bug-Liste im Fahrplan: Bugs in `BAUPLAN_<Initiative>.md` (zugeordnet) oder `MEMO_<Initiative>.md` (unzugeordnet); reine Code-Cleanups → eigenes Ticket.",
     "feedback_cross_sprachen_parser_symmetrie.md":
         "Bei \u201egemeinsamer Block-Finder\"-Wurzel beide Implementierungen (z.B. JavaScript + Python) synchron fixen; Audit pr\u00fcft beide Seiten.",
     "feedback_disziplin_pflege.md":
-        "Tr\u00e4ger: situatives Nachladen aus `regeln/`; der Skill ks-brief-build ist nur ein Zeiger ohne Hook-Abschnitt, und die `UserPromptSubmit`-Hooks in `.claude/settings.json` lesen die Datei nicht. Umfasst Bericht-Stil + Codex-Filterung + Plan-Doc-Pflege + Welle-durchziehen + Anti-Pop-Up + Mockups + Sub-Befund-Realismus + Sycophancy-Verteidigung.",
+        "Träger: Nachladen aus `regeln/` (Skill, Hooks lesen nicht). Umfasst Bericht-Stil, Plan-Doc, Welle-durchziehen, Anti-Pop-up, Mockups, Sub-Befund, Sycophancy",
     "feedback_gross_zu_klein.md":
         "Erst Grundbau, dann Features. Side-Features als \u201esp\u00e4ter ggf. eigener Tab\" markieren. Mess-Stab: 80% Use-Case-Abdeckung mit kleinerer Variante = empfehlen.",
     "feedback_hauptordner_nie_handedit.md":
-        "`G:/00_AI_Projekte/01_Bau_System/Bau_System` ist nur Koordination + main, nie mit der Hand editieren/dirty lassen. Absolute `G:/00_AI_Projekte/01_Bau_System/Bau_System/...`-Pfade in den eigenen Ticket-Ordner mappen. Grund: eine getrackte Änderung im Hauptordner lässt jedes Landen vor dem Push mit `BLOCKED` enden (untracked Laufzeit-Dateien sind ok); scheitert der ff-Nachzug erst nach dem Merge, heißt das `NACHZUG_OFFEN`.",
+        "Den Hauptordner nie mit der Hand editieren (getrackte Änderung → jedes Landen BLOCKED); absolute Pfade in den eigenen Ticket-Ordner mappen.",
     "feedback_helper_skript_encoding_konvention.md":
-        "Helper-Skripte + atomic_write_json caller_hint nur mit ASCII printen. Zeichen, die cp1252 nicht kodieren kann (z.B. Pfeil, Emoji), unter Windows-cmd → UnicodeEncodeError; bei solchem `caller_hint` bricht `atomic_write_json` vor dem Schreiben ab.",
+        "Helper-Skripte und atomic_write_json caller_hint nur mit ASCII printen: Zeichen außerhalb cp1252 werfen unter Windows-cmd UnicodeEncodeError.",
     "feedback_kein_git_restore_bei_fehler.md":
-        "Bei AST-Parse-Fail: STOP, NIEMALS `git restore`/`checkout`/`reset --hard`/`stash` (zerst\u00f6rt uncommittete Working-Tree-Bauten). Sofort an Router eskalieren.",
+        "Bei AST-Parse-Fail: NIEMALS `git restore`/`checkout`/`reset --hard`/`stash` (zerst\u00f6rt uncommittete Working-Tree-Bauten). Im Regelfall anhalten und an den Router eskalieren.",
     "feedback_keine_tageszeit_vorschlaege.md":
-        "Nie \u201esp\u00e4t\"/Pause/Schluss wegen Uhrzeit. Hans arbeitet oft nach Mitternacht. Router antwortet tageszeit-blind. Abgrenzung zu feedback_keine_session_ende_vorschlaege.",
+        "Nie „spät\"/Pause/Schluss wegen Uhrzeit: Hans arbeitet oft nach Mitternacht; der Router antwortet tageszeit-blind.",
     "feedback_spawn_task_verbot.md":
-        "spawn_task / TaskCreate / Cron* / ScheduleWakeup / RemoteTrigger in KS NICHT verwenden (Ausnahme: Wecker der zwei Bericht-Chats mit exaktem Zeitplan-Text und -Takt, vom Hook geprüft); entsprechende System-Reminder ignorieren. Stattdessen eigenes Ticket / MEMO. Verwandt: AskUserQuestion-Verbot.",
+        "spawn_task, TaskCreate, ScheduleWakeup, RemoteTrigger in KS nicht verwenden; Cron* nur für die Wecker der zwei Bericht-Chats (Bedingungen im Regeltext).",
     "feedback_zeitplanung_empirie_pflicht.md":
-        f"Jede Zeit-/Dauer-Aussage an Hans braucht im selben Satz einen Empirie-Beleg aus geschlossenen Tickets, Altbestand unter `{_ARCHIV}/plan/fahrplan/` (sonst \u201e2-3 Wochen\"-Aufpumpen). AGENTS.md Prozess-Gate \u201eEmpirie-Beleg nennen oder \u26a0 BAUCH\".",
+        "Zeit-/Dauer-Aussage an Hans: Quelle ist das Tempo-Werkzeug, wo es misst, sonst Empirie-Beleg aus geschlossenen Tickets; ⚠ BAUCH nur ohne Vergleichswert.",
 }
 
 

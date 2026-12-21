@@ -1,6 +1,6 @@
 ---
 name: KEIN `git restore` nach Schreib-Fehlfall (`ast_parse == False`)
-description: "Bei AST-Parse-Fail: STOP, NIEMALS `git restore`/`checkout`/`reset --hard`/`stash` (zerstört uncommittete Working-Tree-Bauten). Sofort an Router eskalieren."
+description: "Bei AST-Parse-Fail: NIEMALS `git restore`/`checkout`/`reset --hard`/`stash` (zerstört uncommittete Working-Tree-Bauten). Im Regelfall anhalten und an den Router eskalieren."
 lagen:
   - Bei Werkzeug-, Shell- und Git-Nutzung
 bindung: P1
@@ -8,16 +8,16 @@ maschinell geprüft: ""
 ---
 # Sub-Disziplin nach validate_code_write-Fehlfall (ast_parse==False) — KEIN `git restore`
 
-Bei einem `validate_code_write`-Fehlfall (`ast_parse == False`, `.py`) stoppt jeder Sub ohne Auto-Reparatur und eskaliert sofort an den Router; `git restore <file>` (bei uncommitteten Vorarbeiten, KS-Standard-Annahme), `git checkout <file>` und `git reset --hard` sind verboten. Das ist allgemeine Sub-Disziplin.
+Bei einem `validate_code_write`-Fehlfall (`ast_parse == False`, `.py`) stoppt jeder Sub im Regelfall ohne Auto-Reparatur und eskaliert an den Router, damit kein Ersatz-Code über den Fehler gelegt wird; `git restore <file>` (bei uncommitteten Vorarbeiten, KS-Standard-Annahme), `git checkout <file>` und `git reset --hard` sind verboten. Das ist allgemeine Sub-Disziplin.
 
 **Wurzel:** `git restore <file>` nimmt Index-Stand → bei Working-Tree-Bauten ohne committed-Stand zerstört das die ganze Welle-Arbeit.
 
 **Regel:** Bei `validate_code_write`-Fehlfall (`ast_parse == False`, .py):
-1. **STOP — KEINE Auto-Reparatur.**
+1. **Anhalten statt Auto-Reparatur:** Damit kein Ersatz-Code über den Fehler gelegt wird, repariert der Sub im Regelfall nicht selbst.
 2. **NIEMALS `git restore <file>`** wenn der Working-Tree-Stand uncommittete Vorarbeiten enthält (Standard-Annahme bei KS).
 3. **NIEMALS `git checkout <file>` / `git checkout HEAD <file>`** (synonym destruktiv).
 4. **NIEMALS `git reset --hard`** (zerstört Working-Tree komplett).
-5. **Sofort an Router eskalieren** mit File-Pfad + Pattern + Kontext.
+5. **Im Regelfall sofort an den Router eskalieren,** damit die Recovery mit dem Soll-Stand beginnt, mit File-Pfad + Pattern + Kontext.
 6. **Optional vor Eskalation:** `cp -n <file> <file>.muster-b-backup` für Forensik (`-n` überschreibt keine vorhandene Sicherung; bleibt die Sicherung aus, weil sie schon existiert, einen neuen Namen mit Zeitstempel wählen).
 
 **Wenn Router-Recovery nötig:**
@@ -31,7 +31,9 @@ Bei einem `validate_code_write`-Fehlfall (`ast_parse == False`, `.py`) stoppt je
 - `git stash` als Recovery-Ersatz (gesperrt, weil der Stash-Stapel `refs/stash` allen Worktrees gehört, `feedback_kein_git_stash`; Wächter `scripts/hooks/stash_block.py`)
 
 **Empfehlung Brief-Ergänzung:**
-Bei Klasse-3+-Wellen mit Code-Writes: Brief erwähnt explizit „Bei `ast_parse==False`/`null_bytes>0` IMMER eskalieren, KEIN `git restore` / `git checkout` / `git reset` / `git stash`. Pre-Welle-Stand bewahren oder Router rufen."
+Bei Klasse-3+-Wellen mit Code-Writes: Brief erwähnt explizit „Bei `ast_parse==False`/`null_bytes>0` im Regelfall eskalieren, KEIN `git restore` / `git checkout` / `git reset` / `git stash`. Pre-Welle-Stand bewahren oder Router rufen."
+
+Abweichung vom Regelfall der Hinweis-Teile (Anhalten statt Auto-Reparatur, Eskalation an den Router; nicht die Verbote von `git restore`/`checkout`/`reset --hard`/`stash`) mit Grund offen ausweisen (`regel_hinweis_statt_grenze`).
 
 **Herkunft (ungeprüfte Praxis, 2026-05-10):**
 > **Herkunft:** Ausgegliedert aus `regeln/_archive/feedback_codex_zombie_recovery.md` (W-NEU-CODEX-RAUS-1, 2026-07-29; Datei seit W3 Etappe 1c, 2026-09-27, in `regeln/_archive/`). Der Codex-spezifische Teil jener Datei wurde archiviert (Codex-CLI seit 2026-07-24 ausgegliedert, W-NEU-ARCHIV-1); dieser Abschnitt ist **allgemeine Sub-Disziplin**, nicht Codex-spezifisch, und bleibt gültig.

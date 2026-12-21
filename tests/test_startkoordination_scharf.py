@@ -689,10 +689,12 @@ def test_rang_t9_t13_tabelle_und_reserve(monkeypatch):
     monkeypatch.setattr(sk, "VORGRIFF_JE_STELLE", sk.vorgriffe_je_stelle(24))
     monkeypatch.setattr(sk, "RESERVE_GRENZE_PROZENT", 100 * (24 - sk.RESERVE_KERNE) / 24)
     assert sk.RANG_JE_STELLE == {"helfer": 2, "landen": 3, "gegencheck": 4, "build": 5,
-                                "cli_adapter": 5, "ci": 6, "graph_pytest": 6, "wecker": 6}
+                                "cli_adapter": 5, "ci": 6, "graph_pytest": 6, "wecker": 6,
+                                "engine": 5}  # GL-45: Rang 5 wie build/cli_adapter (Plan Entscheidung 1)
     assert set(sk.RANG_JE_STELLE) == set(sk.STELLEN) == set(sk.VORGRIFF_JE_STELLE)
     # GL-17B B6: neue Stelle mit eigenem Vorgriff, bestehende Werte unveraendert.
-    assert sk.VORGRIFF_JE_STELLE == {s: pytest.approx((0.7 if s == "helfer" else 5 if s == "ci" else 2 if s == "wecker" else 1) * 100 / 24)
+    # GL-45: engine = 6 Kerne (25,0 Punkte bei 24 Kernen), Begruendung im Quellkommentar _KERNE_JE_STELLE.
+    assert sk.VORGRIFF_JE_STELLE == {s: pytest.approx((0.7 if s == "helfer" else 5 if s == "ci" else 2 if s == "wecker" else 6 if s == "engine" else 1) * 100 / 24)
                                       for s in sk.STELLEN}
     assert sk.RANG_SPERRE_SEKUNDEN == {2: 0, 3: 0, 4: 0, 5: 75, 6: 75}
     assert list(sk.RANG_SPERRE_SEKUNDEN.values()) == sorted(sk.RANG_SPERRE_SEKUNDEN.values())
@@ -733,7 +735,7 @@ def test_ruhender_rechner_laesst_jede_stelle_ein(monkeypatch, kerne):
 
 
 def test_deckel_greift_nur_unter_12_5_kernen():
-    assert sk.vorgriffe_je_stelle(24) == {s: pytest.approx((0.7 if s == "helfer" else 5 if s == "ci" else 2 if s == "wecker" else 1) * 100 / 24)
+    assert sk.vorgriffe_je_stelle(24) == {s: pytest.approx((0.7 if s == "helfer" else 5 if s == "ci" else 2 if s == "wecker" else 6 if s == "engine" else 1) * 100 / 24)
                                           for s in sk.STELLEN}
     assert sk.vorgriffe_je_stelle(24)["ci"] == pytest.approx(20.833, abs=1e-3)
     assert 500 / 12 > sk.VORGRIFF_MAX_PROZENT  # roh 41,7 %, gedeckelt auf 40

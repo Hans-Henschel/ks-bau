@@ -9,9 +9,9 @@ Wert statt ihn zu verdoppeln (Plan B2; Live-Beleg = Reissleine E1).
 
 E2: Befehl `welle` — aus den vorhandenen `pruef_urteil`-Werten drei Werte
 rechnen und idempotent schreiben: `urteil_stimmt_mit_zweitpruefer` (je Pruefung
-an beide Pruefer-Huellen) sowie `audit_go_runde1` und `audit_runden`
-(Wellen-Werte an die juengste Bau-Huelle; bei mehreren Bau-Modellen mit dem
-Kommentar `mehrere Bauer`). Zu wenige auswertbare Urteile, eine abgeschnittene
+an beide Pruefer-Huellen), `audit_go_runde1` je eindeutigem Bau-Lauf und
+`audit_runden` als Wellen-Wert an die juengste Bau-Huelle; bei mehreren Bau-Modellen mit dem
+Kommentar `mehrere Bauer`. Zu wenige auswertbare Urteile, eine abgeschnittene
 Abfrage, `nicht bestimmbar` oder eine fehlende Bau-Huelle ergeben KEINEN Wert
 (keine 0). Plan B2, B5 E2, B6, B9.
 
@@ -30,7 +30,7 @@ schreibt unmittelbar nach dem Pflicht-Testlauf (VOR dem Abbruch bei Rot, nur so 
 rote erste Versuch) den BOOLEAN-Wert `landen_tests_gruen` an die juengste Bau-Huelle der Welle
 (`ticket-<nr>`). Kennung `<welle_id>-landen-<versuch>`: jeder Landen-Versuch schreibt seinen eigenen
 Wert mit UTC-Zeitstempel, keine lokale Zaehl-Datei („erster Versuch" = frueheste Kennung). Ziel und
-die „mehrere Bauer"-Regel stammen aus derselben Zielwahl wie `audit_go_runde1` (`_bauer_wahl`).
+die „mehrere Bauer"-Regel stammen aus derselben Zielwahl wie `audit_runden` (`_bauer_wahl`).
 Kein zweiter Schreibweg: der Wert geht ueber `spuren_backend.score_haengen`; ohne Bau-Huelle,
 abgeschnittene Abfrage oder mit Spuren-Backend-Fehler wird nichts gesendet — je Fall eine laute
 stderr-Zeile, die Landung laeuft weiter.
@@ -98,6 +98,7 @@ PLAETZE = (0, 1)
 
 STIMMT_NAME = "urteil_stimmt_mit_zweitpruefer"
 AUDIT_GO_NAME = "audit_go_runde1"
+AUDIT_ZUORDNUNG_MARKE = "zuordnung=zeitlich"
 AUDIT_RUNDEN_NAME = "audit_runden"
 LANDEN_TESTS_NAME = "landen_tests_gruen"
 FEHLER_UEBERSEHEN_NAME = "fehler_uebersehen"
@@ -130,11 +131,11 @@ unberuehrt). Es gibt keine Obergrenze fuer `gh run view`: gelesen wird nur, was 
 hat (~2,2 s je Aufruf, Messung eines Pruefers 2026-11-11), ein Dauerlauf-Aufwand entsteht nur fuer
 neue Laeufe; `gh run list` selbst kostet 15 s."""
 MEHRERE_BAUER = "mehrere Bauer"
-"""Kommentar der beiden Wellen-Werte, wenn die Welle mehr als ein Bau-Modell
-hatte (Plan B2); E4 rechnet solche Zeilen nicht in die Modell-Mittel."""
+"""Kommentar der Audit-Werte, wenn die Welle mehr als ein Bau-Modell hatte.
+`audit_go_runde1` bleibt trotzdem nur bei eindeutiger Lauf-Zuordnung messbar."""
 AUSWERTBARE_URTEILE = ("GO", "NO-GO")
-"""Nur diese beiden `pruef_urteil`-Werte zaehlen als auswertbares Urteil;
-reine Ausfall-Etiketten und mehrere verschiedene Urteile an einer Huelle nicht."""
+"""Entscheidungsurteile fuer Einigkeit und Landungs-NO-GO-Abgleich.
+BEFUND ist nur fuer die Formatquote von Kontra/Treue verwertbar."""
 ANBIETER_AUSFAELLE = ("Spuren-Backend-Fehler", "Anbieter-Fehler")
 """Die zwei Kurzarten, die `pruefvorgang_zaehler._unbestimmbar` bei einem
 Anbieter-Ausfall nach `zusatzwert_gruende` schreibt (Zeilen 573/575). Nur sie
@@ -242,11 +243,38 @@ def _feedback_werte(huelle) -> dict:
     return ergebnis
 
 
-def _auswertbares_urteil(huelle):
-    """GO oder NO-GO, wenn die Huelle genau EIN Urteil traegt; sonst None.
+def urteil_verwertbar(pruef_art: str, urteil: str | None, run_status: str | None,
+                     laufdaten: dict | None = None) -> bool:
+    """Format-Urteil, keine inhaltliche Guete. BEFUND kommt vom Formatpruefer.
 
-    Mehrere verschiedene Urteile und reine Ausfall-Etiketten sind nicht
-    auswertbar (Plan B2; Beispiel 5) — sie ergeben keinen Wert, keine 0."""
+    Fehlende/abgebrochene Laufdaten sind kein positiver Nachweis.
+    """
+    if run_status != "ok":
+        # BEFUND bezeugt hier den Rohtext-Formatpruefer an der Quelle.
+        # Der Bericht bekommt bewusst keinen Rohtext. Nur das benannte
+        # Adapter-Ende mit rc 0 darf dessen positiven Nachweis behalten.
+        from kontra import TREUE_ADAPTER_ENDE_SUFFIX
+        daten = laufdaten or {}
+        return (pruef_art == "treue" and urteil == "BEFUND"
+                and run_status == "run_error"
+                and type(daten.get("returncode")) is int and daten["returncode"] == 0
+                and isinstance(daten.get("abbruch_grund"), str)
+                and daten["abbruch_grund"].endswith(TREUE_ADAPTER_ENDE_SUFFIX))
+    if pruef_art in ("kontra", "treue"):
+        return urteil in (*AUSWERTBARE_URTEILE, "BEFUND")
+    if pruef_art in ("plan", "audit") or str(pruef_art).startswith("go_"):
+        return urteil in ("GO", "NO-GO")
+    return False
+
+
+def _auswertbares_urteil(huelle):
+    """Bestehender Urteils-Abgleich: genau ein GO/NO-GO, sonst None.
+
+    Nicht nach Pruefart filtern: auch smoke/beispiel und alte Huellen ohne
+    Pruefart muessen in der Landungs-NO-GO-Pruefung sichtbar bleiben.
+    Die pruefartabhaengige Formatquote gehoert nur in den Modellbericht.
+    Mehrere verschiedene Urteile und reine Ausfall-Etiketten ergeben keinen
+    Wert, keine 0."""
     werte = _feedback_werte(huelle)
     if len(werte) != 1:
         return None
@@ -1071,7 +1099,7 @@ def _anbieter_ausfall(zaehlung) -> bool:
 
 
 def _bauer_wahl(huellen: list, bau_modelle=None) -> tuple:
-    """Die gemeinsame Zielwahl: juengste Bau-Huelle und ihre Modellmenge.
+    """Zielwahl fuer Wellen-Werte: juengste Bau-Huelle und ihre Modellmenge.
 
     Bau-Modelle = `model`-Merkmale aller Bau-Huellen, vereinigt mit dem
     Parameter `bau_modelle`. Ohne Bau-Huelle kommt `(None, set())` zurueck —
@@ -1084,7 +1112,9 @@ def _bauer_wahl(huellen: list, bau_modelle=None) -> tuple:
         if str(_metadaten(h).get(spuren_backend.MERKMAL_ANLASS) or "") == "bau"]
     if not bau_huellen:
         return None, set()
-    ziel = max(bau_huellen, key=_startzeit)
+    # Gleiche Startzeit: stabile Huelle-ID fuer die Wellenwerte
+    # audit_runden und landen_tests_gruen (nicht fuer audit_go_runde1).
+    ziel = max(bau_huellen, key=lambda h: (_startzeit(h), _huellen_id(h)))
     if isinstance(bau_modelle, str):
         bau_modelle = [bau_modelle]
     modelle = set()
@@ -1100,11 +1130,150 @@ def _bauer_wahl(huellen: list, bau_modelle=None) -> tuple:
     return ziel, modelle
 
 
+def _audit_sollplaetze(pruefung_id):
+    """Pruef-Stufe aus dem bestehenden Rundenbuch, sonst Standard schwer.
+
+    Quelle: gegencheck.pruefer_zahl / pruef_stufe.PRUEFER_ZAHL. Kein Schluss
+    von sichtbaren auf erwartete Plaetze. Das Buch wird nicht veraendert;
+    ohne Beleg fuer leicht genuegt ein einzelner Pruefer nicht fuer GO.
+    """
+    import pruef_runden
+    from pruef_stufe import PRUEFER_ZAHL
+    _, ordner = pruef_runden.git_orte()
+    # Vergleich statt Pfadbildung aus fremder ID (keine Traversierung).
+    pfade = [p for p in ordner.glob("*.json") if p.stem == str(pruefung_id)]
+    stufe = None
+    if pfade:
+        lauf = pruef_runden._lauf_lesen(pfade[0])
+        if lauf["art"] != "audit" or lauf["pruefung_id"] != pruefung_id:
+            raise ValueError("Audit-Rundenbuch passt nicht zur Pruefung")
+        stufe = lauf["stufe"]
+    return {str(i) for i in range(PRUEFER_ZAHL[stufe or "schwer"])}
+
+
+def audit_zuordnung(huellen):
+    """Gemeinsame Ableitung fuer Schreiber und Bericht: oid -> (Wert, Grund).
+
+    Keine Scores schreiben. Fehlende/mehrdeutige Zuordnung oder unvollstaendige
+    Runde liefert None, auch wenn ein historischer BOOLEAN-Score existiert.
+    Alle Huellen muessen zu derselben Welle gehoeren.
+    """
+    ergebnisse = {}
+    def unbekannt(ziel, grund):
+        ergebnisse[_huellen_id(ziel)] = (None, grund)
+
+    bau = sorted((h for h in huellen if _metadaten(h).get("anlass") == "bau"),
+                 key=_startzeit)
+    vorgaenge = {}
+    for h in huellen:
+        meta = _metadaten(h)
+        if meta.get("anlass") == "pruefung" and meta.get("pruef_art") == "audit":
+            pid = meta.get("pruefung_id")
+            key = ("pid", pid) if pid else ("ohne", _huellen_id(h))
+            vorgaenge.setdefault(key, []).append(h)
+    starts = [(min(_startzeit(h) for h in gruppe), key, gruppe)
+              for key, gruppe in vorgaenge.items()]
+    for index, ziel in enumerate(bau):
+        start = _startzeit(ziel)
+        ende = _startzeit(bau[index + 1]) if index + 1 < len(bau) else None
+        if sum(_startzeit(h) == start for h in bau) != 1 or any(
+                zeit == start for zeit, _, _ in starts):
+            unbekannt(ziel, "unbekannt: gleichzeitige Starts")
+            continue
+        kandidaten = [(zeit, key, gruppe) for zeit, key, gruppe in starts
+                      if zeit > start and (ende is None or zeit < ende)]
+        if not kandidaten:
+            unbekannt(ziel, "ohne Audit: kein folgender Audit-Pruefvorgang")
+            continue
+        erster_start = min(zeit for zeit, _, _ in kandidaten)
+        erste = [(key, gruppe) for zeit, key, gruppe in kandidaten if zeit == erster_start]
+        if len(erste) != 1 or erste[0][0][0] == "ohne":
+            unbekannt(ziel, "unbekannt: erster Audit-Pruefvorgang nicht eindeutig")
+            continue
+        plaetze = {}
+        for h in erste[0][1]:
+            platz = _metadaten(h).get("pruef_platz")
+            plaetze.setdefault(platz, []).append(h)
+        try:
+            soll = _audit_sollplaetze(erste[0][0][1])
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            unbekannt(ziel, "unbekannt: Audit-Sollplaetze nicht lesbar (%s)" % exc)
+            continue
+        if set(plaetze) != soll:
+            unbekannt(ziel, "nicht bestimmbar: nicht bewertet, Audit-Pruefplaetze unvollstaendig")
+            continue
+        urteile = []
+        for versuche in plaetze.values():
+            gueltige = [h for h in versuche if _auswertbares_urteil(h) is not None]
+            if not gueltige:
+                urteile.append(None)
+                continue
+            erster_versuch = min(_versuch(_metadaten(h)) for h in gueltige)
+            werte = {_auswertbares_urteil(h) for h in gueltige
+                     if _versuch(_metadaten(h)) == erster_versuch}
+            urteile.append(next(iter(werte)) if len(werte) == 1 else None)
+        if any(urteil not in ("GO", "NO-GO") for urteil in urteile):
+            unbekannt(ziel, "nicht bestimmbar: nicht bewertet, Audit ohne verwertbares Urteil")
+            continue
+        ergebnisse[_huellen_id(ziel)] = (int(all(u == "GO" for u in urteile)), "")
+    return ergebnisse
+
+
+def _audit_go_je_bau(ergebnis, huellen, kommentar):
+    """Erster Audit-Pruefvorgang nach Bau-Start, vor naechstem Bau-Start.
+
+    Router-Entscheid E4 (2026-12-10): Bau-Huellen haben keine pruefung_id.
+    Nur Audit-Huellen werden nach dieser ID zu einem Vorgang gruppiert.
+    Gleichzeitige Starts sind unbekannt, nie durch ID-Sortierung geraten.
+    Je Platz zaehlt der erste gueltige Versuch: technische Ausfaelle duerfen
+    ersetzt werden, ein gueltiges NO-GO bleibt Nacharbeits-Nachweis.
+    Vorhandene Score-IDs bleiben an ihrer Huelle (auch die alte Wellen-ID).
+    Neue Werte erhalten immer eine feste ID mit Huelle, nie eine wandernde ID.
+    """
+    zuordnung = audit_zuordnung(huellen)
+    vorhandene = None  # Lesefehler nie als leeren Bestand behandeln.
+    for ziel in huellen:
+        if _huellen_id(ziel) not in zuordnung:
+            continue
+        wert, grund = zuordnung[_huellen_id(ziel)]
+        if wert is None:
+            ergebnis.nicht_bestimmbar += not grund.startswith("ohne Audit")
+            _ueberspringe(ergebnis, AUDIT_GO_NAME,
+                          "%s (Hülle %s)" % (grund, _huellen_id(ziel)))
+            continue
+        if vorhandene is None:
+            try:
+                vorhandene = go_scores_lesen(AUDIT_GO_NAME)
+            except spuren_backend.SpurenBackendFehler as exc:
+                ergebnis.ausfaelle.append("Audit-Score-Zuordnung nicht lesbar: %s" % exc)
+                _ueberspringe(ergebnis, AUDIT_GO_NAME,
+                              "unbekannt: vorhandene Score-Kennungen nicht lesbar")
+                return
+        oid = _huellen_id(ziel)
+        kennung = "%s-%s-%s" % (ergebnis.welle_id, oid, AUDIT_GO_NAME)
+        alt_id = "%s-%s" % (ergebnis.welle_id, AUDIT_GO_NAME)
+        relevant = [s for s in vorhandene if s.get("id") in (kennung, alt_id)]
+        eigene = {s["id"] for s in relevant if s.get("subject", {}).get("id") == oid}
+        konflikt = any(s.get("id") == kennung and
+                       s.get("subject", {}).get("id") != oid for s in relevant)
+        alt_unbekannt = any(s.get("id") == alt_id and
+                            not s.get("subject", {}).get("id") for s in relevant)
+        if len(eigene) > 1 or konflikt or alt_unbekannt:
+            ergebnis.nicht_bestimmbar += 1
+            _ueberspringe(ergebnis, AUDIT_GO_NAME,
+                          "unbekannt: vorhandene Score-Zuordnung fuer Hülle %s" % oid)
+            continue
+        if eigene:
+            kennung = next(iter(eigene))
+        _schreibe(ergebnis, ziel, AUDIT_GO_NAME, wert, "BOOLEAN", kennung,
+                  "; ".join(filter(None, (AUDIT_ZUORDNUNG_MARKE, kommentar))),
+                  "Welle %s, Hülle %s" % (ergebnis.welle_id, _huellen_id(ziel)))
+
+
 def _audit_werte(ergebnis: WellenBewertung, huellen: list, bau_modelle) -> None:
-    """`audit_go_runde1` und `audit_runden` an die juengste Bau-Huelle
-    schreiben — Zielwahl `_bauer_wahl`, die auch `schreibe_landen_tests_gruen`
-    nutzt (Kommentar „mehrere Bauer" bei mehr als einem Modell). Kein
-    Bau-Modell bestimmbar → kein Wert. Alle Faelle zaehlt die Ausgabe."""
+    """`audit_go_runde1` je Bau-Lauf, `audit_runden` weiter je Welle an die
+    juengste Bau-Huelle. Keine eindeutige Zuordnung: laut unbekannt, kein Wert.
+    Zielwahl fuer den Wellenwert bleibt `_bauer_wahl` wie beim Landen."""
     ziel, modelle = _bauer_wahl(huellen, bau_modelle)
     if ziel is None:
         ergebnis.ohne_bau_huelle = True
@@ -1132,42 +1301,13 @@ def _audit_werte(ergebnis: WellenBewertung, huellen: list, bau_modelle) -> None:
         # B2: Eine Welle ohne Audit-Pruefvorgang bekommt KEINEN Audit-Wert
         # (nicht 0) — auch dann nicht, wenn der Zusatzwert "keiner" sagt.
         ergebnis.ohne_audit_vorgang = True
-        _ueberspringe(ergebnis, AUDIT_GO_NAME, "kein Audit-Prüfvorgang")
+        _audit_go_je_bau(ergebnis, huellen, kommentar)
         _ueberspringe(ergebnis, AUDIT_RUNDEN_NAME, "kein Audit-Prüfvorgang")
         return
 
     beschreibung = "Welle %s, Hülle %s" % (ergebnis.welle_id,
                                            _huellen_id(ziel))
-    # audit_go_runde1 — 1 nur, wenn der erste sichtbare Anlauf der erste
-    # vollstaendig gruene ist; 0, wenn er spaeter kam oder keiner gruen wurde.
-    if zaehlung.zusatzwert_status == pruefvorgang_zaehler.STATUS_UNBESTIMMBAR:
-        ergebnis.nicht_bestimmbar += 1
-        _ueberspringe(
-            ergebnis, AUDIT_GO_NAME,
-            "nicht bestimmbar: %s"
-            % ("; ".join(zaehlung.zusatzwert_gruende) or "ohne Grund"))
-    elif zaehlung.zusatzwert_status == pruefvorgang_zaehler.STATUS_ZAHL:
-        if zaehlung.zusatzwert is None:
-            ergebnis.nicht_bestimmbar += 1
-            _ueberspringe(ergebnis, AUDIT_GO_NAME,
-                          "nicht bestimmbar: zusatzwert fehlt")
-        else:
-            wert = 1 if int(zaehlung.zusatzwert) == 1 else 0
-            _schreibe(
-                ergebnis, ziel, AUDIT_GO_NAME, wert, "BOOLEAN",
-                "%s-%s" % (ergebnis.welle_id, AUDIT_GO_NAME),
-                kommentar, beschreibung)
-    elif zaehlung.zusatzwert_status == pruefvorgang_zaehler.STATUS_KEINER:
-        _schreibe(
-            ergebnis, ziel, AUDIT_GO_NAME, 0, "BOOLEAN",
-            "%s-%s" % (ergebnis.welle_id, AUDIT_GO_NAME),
-            kommentar, beschreibung)
-    else:
-        ergebnis.nicht_bestimmbar += 1
-        _ueberspringe(
-            ergebnis, AUDIT_GO_NAME,
-            "nicht bestimmbar: unbekannter Status %r"
-            % (zaehlung.zusatzwert_status,))
+    _audit_go_je_bau(ergebnis, huellen, kommentar)
 
     # audit_runden — Zahl der sichtbaren Audit-Pruefvorgaenge; None = kein Wert.
     if zaehlung.kernwert is None:
@@ -1202,7 +1342,7 @@ def werte_fuer_welle(welle_id, bau_modelle=None,
     """Die drei Wellen-Werte rechnen und idempotent an die Huellen schreiben.
 
     `urteil_stimmt_mit_zweitpruefer` je Pruefung an beide Pruefer-Huellen;
-    `audit_go_runde1` und `audit_runden` an die juengste Bau-Huelle. Die
+    `audit_go_runde1` je eindeutigem Bau-Lauf, `audit_runden` an die juengste Bau-Huelle. Die
     Kennungen sind fest, ein zweiter Lauf ersetzt statt zu verdoppeln.
     Kein Wert bei abgeschnittener Abfrage, zu wenigen auswertbaren Urteilen,
     `nicht bestimmbar`, fehlender Bau-Huelle oder unbekanntem Bau-Modell.
@@ -1269,7 +1409,7 @@ def schreibe_landen_tests_gruen_mit_grund(welle_id, ticket_nr, gruen, testanzahl
     mit UTC-Zeitstempel des Versuchs (jeder Versuch ein eigener Wert, keine
     Zaehldatei). Kommentar traegt Ticket, Testanzahl und Dauer; bei mehr als
     einem Bau-Modell mit dem Schluss „mehrere Bauer" (gleiche Regel wie
-    `audit_go_runde1`, Zielwahl `_bauer_wahl`). Dieselbe Ziel-Regel schliesst
+    `audit_runden`, Zielwahl `_bauer_wahl`). Dieselbe Ziel-Regel schliesst
     auch den Fall „Bau-Huelle ohne bestimmbares Modell” ein: wie `_audit_werte`
     wird dann NICHTS gesendet (kein Wert statt einer Zuordnung an eine
     modell-lose Huelle). Ohne Bau-Huelle, ohne Bau-Modell, abgeschnittene
@@ -1754,7 +1894,7 @@ def _parser() -> argparse.ArgumentParser:
         "welle",
         help="drei Wellen-Werte aus den vorhandenen Pruef-Urteilen schreiben",
         description="Rechnet `urteil_stimmt_mit_zweitpruefer` je Pruefung an beide "
-                    "Pruefer-Huellen sowie `audit_go_runde1` und `audit_runden` "
+                    "Pruefer-Huellen, `audit_go_runde1` je Bau-Lauf und `audit_runden` "
                     "an die juengste Bau-Huelle. Feste Kennungen: Wiederholung "
                     "ersetzt statt zu verdoppeln. Kein Wert, wo eine Quelle fehlt.")
     w.add_argument("--welle-id", required=True, type=_welle_arg,

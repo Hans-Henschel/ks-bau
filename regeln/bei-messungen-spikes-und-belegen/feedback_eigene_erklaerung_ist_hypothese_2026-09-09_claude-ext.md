@@ -7,7 +7,7 @@ bindung: P2
 maschinell geprüft: ""
 ---
 
-Beim Beantworten von „Warum ist das so / woher kam das / was sollen wir zurückholen"-Fragen NIE eine plausible Erklärung konstruieren, um kohärent zu klingen. Die eigene Router-Erklärung ist genauso Hypothese wie Hans' Wort ([[feedback_akten_zitat_keine_hans_autoritaet_2026-09-09_claude-ext]], Hans-Wort-Prüfstand, Kern `AGENTS.md:70`) — erst am Code/Git belegen, dann sagen; wo ich es nicht weiß, „weiß ich nicht belegt" sagen statt raten.
+Beim Beantworten von „Warum ist das so / woher kam das / was sollen wir zurückholen"-Fragen NIE eine plausible Erklärung konstruieren, um kohärent zu klingen. Die eigene Router-Erklärung ist genauso Hypothese wie Hans' Wort ([[feedback_akten_zitat_keine_hans_autoritaet_2026-09-09_claude-ext]], Hans-Wort-Prüfstand, Kern `AGENTS.md` §„Hans' Wort ist Hypothese, nicht automatisch Direktive“) — erst am Code/Git belegen, dann sagen; wo ich es nicht weiß, „weiß ich nicht belegt" sagen statt raten.
 
 **Warum:** Eine kurze Prüfung (grep / recon-Sub; ⚠ BAUCH, Dauer nicht gemessen) lag in beiden Fällen der Herkunft bereit und ersetzt das Raten.
 

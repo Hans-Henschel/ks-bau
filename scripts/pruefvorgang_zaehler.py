@@ -50,8 +50,10 @@ jeweils mit Grund im Klartext, nie eine 0, mehrere Gruende werden alle
 genannt. Nie „Pruefrunden gesamt“.
 
 Zusatzwert-Regeln (§7.6): ein Urteil ist unklar, wenn pruef_urteil etwas
-anderes als GO traegt (GO|NO-GO|LAUF-FEHLER|SECRET|UNPARSBAR, gegencheck.py
-:146-152) — so ein Anlauf ist schlicht nicht gruen und verschwindet nicht.
+anderes als GO traegt (GO|NO-GO|BEFUND|LAUF-FEHLER|SECRET|UNPARSBAR;
+gegencheck.py: EXIT_VERDICT_LABEL und _urteil_anhaengen_mit) — so ein Anlauf
+ist schlicht nicht gruen und verschwindet nicht. BEFUND ist ein Format-Urteil
+fuer Kontra/Treue, kein gruener Audit-Anlauf.
 Ein Lauf OHNE Urteil gilt weder als gruen noch als nicht vorhanden: liegt er
 zeitlich vor oder in dem ersten vollstaendig gruenen Anlauf, ist der Zusatzwert
 nicht bestimmbar; liegt er danach, bleibt er gueltig. Gibt es gar keinen
@@ -120,15 +122,19 @@ PRUEF_URTEIL_KEY = "pruef_urteil"
 
 URTEIL_GO = "GO"
 
-AUSGELASSENE_PRUEF_ARTEN = ("plan", "kontra", "smoke", "treue", "beispiel", "go_nachpruefung", "go_sichtung")
+AUSGELASSENE_PRUEF_ARTEN = ("plan", "kontra", "smoke", "treue", "beispiel", "go_nachpruefung", "go_sichtung", "holdout")
 """Topf B (§7.1): Prüfarten, die bewusst nicht in den Kernwert gehen. Wert ·
 Quelle: geschlossene Liste TRACE_PRUEF_ARTEN in cli_adapter.py minus
 "audit" · Konsequenz: solche Laeufe zaehlen nicht, werden aber als Nebenzahl
 mit Aufschluesselung ausgewiesen — spurloses Verschwinden ist rot (§9/A2).
 `treue` (Treue-Pruefung, SYS-ZIELFADEN-01 W5) zaehlt wie Plan und Kontra
-nicht in den Kernwert."""
+nicht in den Kernwert.
+`holdout` (#3392 S51: Einzelfall-Bestaetigung der Hold-Out-Probe, kein
+Bau-Audit) zaehlt ebenfalls nicht in den Kernwert; ohne Eintrag fiele ein
+getraceter Holdout-Lauf in Topf D und machte den Kernwert grundlos
+„nicht bestimmbar“."""
 
-_GESCHLOSSENE_PRUEF_ARTEN = ("plan", "audit", "kontra", "smoke", "treue", "beispiel", "go_nachpruefung", "go_sichtung")
+_GESCHLOSSENE_PRUEF_ARTEN = ("plan", "audit", "kontra", "smoke", "treue", "beispiel", "go_nachpruefung", "go_sichtung", "holdout")
 
 STATUS_ZAHL = "zahl"
 STATUS_KEINER = "keiner"

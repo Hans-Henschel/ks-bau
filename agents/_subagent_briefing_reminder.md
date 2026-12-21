@@ -203,7 +203,7 @@ Wenn externer Name/ID/Pfad nicht verifizierbar ist:
 
 ### 4.9 Tests bauen
 
-**Tests bauen:** `regeln/bei-skript-und-pruefer-bau/regel_testbau_harte_regeln_h1_h7_2026-11-15_ticket-1978.md` — harte Regeln H1-H7 (Prozess-Abschuss, feste Wartezeit, Zufall im Assert, Prozess-Zustand, Wegwerf-Orte, Fremdprogramme, Prozess-Identität), Vorgaben V1-V6 mit einer Zeile Begründung im Test abweichbar; schwere Tests tragen `pytest.mark.schwer`; vor dem Bericht `pytest <datei> --durations=10` ansehen.
+**Tests bauen:** `regeln/bei-skript-und-pruefer-bau/regel_testbau_harte_regeln_h1_h7_2026-11-15_ticket-1978.md` — Regeln H1-H8 (Prozess-Abschuss, feste Wartezeit, Zufall im Assert, Prozess-Zustand, Wegwerf-Orte, Fremdprogramme, Prozess-Identität, nicht überspringen oder löschen, damit etwas grün wird); H5 (Hauptordner) und H8 ohne Ausnahme, H1-H4, H6, H7 und die übrigen Teile von H5 im Regelfall mit einer Zeile Begründung im Test abweichbar; Vorgaben V1-V8 mit einer Zeile Begründung im Test abweichbar; schwere Tests tragen `pytest.mark.schwer`; vor dem Bericht `pytest <datei> --durations=10` ansehen.
 
 Lokal laufen nur die Testdateien Deiner Änderung (`python scripts/testgate_klassen.py diff-auswahl --basis origin/main --ausgabe <datei>`, dann `pytest @<datei>`); kein `-n` (Ausnahme: die Probe einer neuen Testdatei nach V5), kein Lauf über ganz `tests/`; die volle Reihe läuft in der CI am PR. Ein Lauf mit `-n` oder über 20 Dateien wartet am Tor.
 

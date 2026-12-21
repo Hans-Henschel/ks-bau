@@ -119,6 +119,23 @@ def test_faellig_gestern_heute_morgen(tmp_path):
     assert erg["stichtag"] == "2026-10-02"
 
 
+def test_park_zeilen_im_text_gleich_bauplaene(tmp_path):
+    text = _bauplan([_park("E1", "Auslöser: x · Review 2026-10-01"),
+                     _park("E2", "Auslöser: x"),
+                     _park("E3", "Auslöser: x · Review 2026-02-30")])
+    rel = _PLAN_ORDNER + "/BAUPLAN_SYS-FIX-01.md"
+    _schreibe(tmp_path, rel, text)
+    zeilen = pw.park_zeilen_im_text(text)
+    assert [(z["id"], z["review"], z["art"]) for z in zeilen] == [
+        ("E1", datetime.date(2026, 10, 1), None),
+        ("E2", None, "review_fehlt"), ("E3", None, "review_unlesbar")]
+    alt = pw._bauplaene(pw.DateisystemLeser(tmp_path), STICHTAG, [])
+    assert [(e["zeile"], e["id"], e["review"], e["art"]) for e in alt] == [
+        (z["zeile"], z["id"], z["review"].isoformat() if z["review"] else None,
+         z["art"] or "review_faellig") for z in zeilen]
+    assert all("⏸" in z["zelle"] for z in zeilen)
+
+
 # E4.2-Abmeldung: ersetzt wurden `test_fehlende_plan_datei_unlesbar_ohne_absturz` (jetzt
 # `test_fehlende_plan_datei_ist_kein_befund`), `test_register_form_gelesen_ticket_form_bleibt_unlesbar`
 # (jetzt `..._bauplan_form_bleibt_unlesbar`, Register-Form PARK-01/-02 bleibt abgedeckt) und

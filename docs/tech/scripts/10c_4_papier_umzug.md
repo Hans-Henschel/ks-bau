@@ -10,5 +10,42 @@
 - **Umbieger-Stellen (eine Zerlegung für Umbieger und Link-Zählung, `markdown-it-py`):** Was Code-Zaun, Code-Block, Inline-Code, Link-Text, Link-Ziel oder Text ist, entscheidet nur der CommonMark-Parser `markdown-it-py` (Pin `markdown-it-py==4.2.0` in `requirements-adapter.txt`, Konstante `MARKDOWN_IT_VERSION`; Lazy-Import, fehlt es: Exit 2 mit Klartext). Geändert werden: Link-Ziel `](ziel)` und Referenz-Definition (nur `archivieren`; bei `umziehen` macht das docmv) sowie volle repo-relative Pfad-Nennung, auch `datei:zeile`, in Inline-Code und gewöhnlichem Text. Nie angefasst: Code-Zäune und eingerückte Code-Blöcke (auch in Zitaten und Listen), Link-Text jeder Form (auch mit Code darin, auch Referenz-/Shortcut-Links mit definiertem Label), HTML, Bilder, Link-Titel. `[text]` ohne Definition ist nach CommonMark kein Link, sondern Text. **Verfahren Token → Zeichen-Position („Probe“):** markdown-it liefert nur Zeilenbereiche; Kandidaten-Stellen werden per Regex im Rohtext gesucht, jede einzeln durch einen eindeutigen Marker `ZQX<n>ZQX` ersetzt, der Probe-Text einmal geparst, und der Ort des Markers in den Token (fence/code_block, code_inline, text, innerhalb link_open…link_close, href, HTML, Bild) ist der Ort der Stelle; Referenz-Definitionen kommen über `env["references"][..]["map"]`. Ist ein Marker nirgends oder an zwei Orten zu finden, bricht der Befehl mit Datei:Zeile ab (Exit 2), nie eine stille Ersetzung. Grenzen: Referenz-Label wie `[a/b.md]` mit passender Definition gelten als Link-Text (die Probe würde sie sonst zu Text machen); mehrzeilige Referenz-Definitionen werden nicht umgebogen; Laufzeit ca. 25 s für 321 Ersetzungen in 128 Dateien (Parser je Datei zweimal). **CI-Befund:** kein Workflow, der Tests ausführt (`ks-tests-pc.yml`: prüft nur pytest/xdist/timeout/langsmith/langfuse/filelock/tenacity der Runner-venv, installiert nichts), installiert `markdown-it-py`; nur `ks-messung-hosted.yml` liest `requirements-adapter.txt`. Ohne das Paket in der Runner-venv schlagen die Tests von `papier_umzug` (nicht das Einsammeln) fehl. **Grenzen:** docmv biegt Backtick-Pfade und `datei:zeile` nicht um (das tut der eigene Umbieger); docmv ändert Link-Ziele auch IN der verschobenen Datei (A6a bytegleich nur für `archivieren`); Low-Confidence-Funde (Pfad im Link-Text) brechen `umziehen` mit Exit 2 und den Review-Zeilen ab, nie still mit `--allow-low-confidence`. Link-Text `[...]` ändert der Umbieger nie; ein Pfad nur im Link-Text bleibt also stehen.
 - **Exit-Codes:** `0` = ok · `2` = Befund oder Abbruch mit Klartext (Liste, Aufruf, docmv fehlt oder falsche Version, unsauberer Stand, nicht prüfbare Datei, Low-Confidence, neu tote Links nach dem Zug) · `1` = Werkzeug-Fehler (git/docmv-Absturz, Prüfsumme nach `git mv` verschieden).
 - **Weiterer Verbraucher (W-RK-5 E1):** `scripts/regeln_index.py ordnen` ruft `umbiegen_lauf`, `tote_links`, `neu_tote_links` und die neue Funktion `text_ausgehend_umbiegen(text, alt_rel, neu_rel, mapping)` (die eigenen relativen Links einer verschobenen Datei, vom neuen Ort aus neu berechnet; Code-Zäune, Web-Links, Anker und absolute Pfade bleiben). Die Unterbefehle von `papier_umzug` rufen sie nicht.
+
+### Siegel
+
+Der gemeinsame Umbieger lässt Testdateien unberührt, die eine `**Test:**`-Zeile
+in einem verfolgten `BAUPLAN_*.md` bindet — auch wenn der bindende Plan nicht
+umzieht oder schon im Archiv liegt. Code-Zäune und HTML-Kommentare zählen nicht.
+Geschützt sind existierende, von Git verfolgte Dateien unter der Repo-Wurzel;
+absolute Pfade unter dieser Wurzel sind erlaubt. Projekt-Form (`proj:tests/x.py`),
+fehlende Dateien und absolute Pfade außerhalb des Repos liefern keinen Schutzpfad.
+Ungebundene Dateien werden weiterhin umgebogen; alte Plan-Pfade in versiegelten
+Test-Kommentaren bleiben bewusst stehen. Keine Prüfziffer wird erneuert.
+
+Nur wenn tatsächlich etwas umzubiegen wäre, erscheint im echten Lauf wie im
+Probelauf die namentliche Meldung:
+`Siegel: N versiegelte Testdatei(en) unberührt (Prüfziffer-gebunden): a, b`.
+Ohne Treffer erscheint keine Siegel-Zeile. `umbiegen_lauf(..., siegel=None,
+uebersprungen=None)` sammelt bei Bedarf selbst; die Befehle sammeln einmal und
+reichen die Menge an alle Umbieger-Aufrufe weiter.
+
+Vor jedem `docmv apply --stage` sichert `umziehen` die Bytes der gebundenen
+Dateien. Hat docmv eine Datei verändert oder entfernt, wird sie byte-genau
+zurückgeschrieben und mit `git add -- <datei>` im Index wiederhergestellt,
+auch bei einem fehlgeschlagenen docmv-Schritt. Dazu erscheint laut
+`Siegel: <datei> von docmv verändert, zurückgesetzt`.
+
+Scan-Umfang: alle verfolgten `BAUPLAN_*.md` einschließlich Archiv; Auskunft aus
+der Messung vom 2026-12-17: 0,6 s bei 789 Plänen, einmal je Befehl, keine Zeit-
+oder Mengengrenze. Der Beispiel-Vergleich erkennt zusätzlich Umbenennungen im
+Zweig-Verlauf, einschließlich aller Zwischenpfade einer Kette; echte Löschungen
+bleiben prüfpflichtig.
+
+**Geparkt (E5, Plan #4766):** Markdown-Links in Beispielzeilen eines umziehenden
+Plans können dessen eigene Abnahme-Ziffer ändern. Das Siegel erneuert sie nicht.
+Trigger: erstes Landen mit „Prüfziffer stimmt nicht“ am Archiv-Pfad nach dem
+Umzug; Review 2027-01-15. Park-Artefakt:
+[BAUPLAN_papiere-umzug-siegel.md](../../../_archive/vorhaben/BAUPLAN_papiere-umzug-siegel.md), E5.
+
 - **Risiko:** mittel (verschiebt Papiere und ändert Verweise in vielen Dateien). **Rückweg:** ein Zug = ein PR; Revert des Zug-PR stellt Orte und Verweise wieder her, gelöscht wird nichts.
 - **Test:** `tests/test_papier_umzug.py` (Wegwerf-Git-Repos), darunter vier Fälle für `archiv-umzug` (bytegleicher Zug, Listen-Guards, `--trocken`, `--ausser`) und fünf Fälle für `eigener-umzug` (Nicht-`.md` tief, eigene Verweise nachgezogen, Listen-Guards, `--trocken`, Ziel-Ordner-Bann gilt nicht für Datei-Inhalt; `tests/test_papier_umzug.py:668,:688,:714,:731,:742`). Der Test `test_umziehen_mit_docmv` (inkl. Pin-Prüfung) läuft nur mit gesetzter `KS_DOCMV_PYTHON` und wird sonst mit benanntem Grund übersprungen (einzige Überspringung; der Mehrzeilen-Abbruch-Test braucht kein docmv).

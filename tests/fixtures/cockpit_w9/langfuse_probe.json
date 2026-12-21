@@ -1,0 +1,489 @@
+{
+  "abfragen": {
+    "kosten_je_tag_14d": {
+      "daten": [
+        {
+          "time_dimension": "2026-11-29",
+          "sum_totalCost": 504.932082422155,
+          "sum_totalTokens": 1526742739,
+          "count_count": 28829
+        },
+        {
+          "time_dimension": "2026-11-30",
+          "sum_totalCost": 1294.010279884626,
+          "sum_totalTokens": 5082346839,
+          "count_count": 93484
+        },
+        {
+          "time_dimension": "2026-12-01",
+          "sum_totalCost": 1788.275423902149,
+          "sum_totalTokens": 6448812892,
+          "count_count": 114699
+        },
+        {
+          "time_dimension": "2026-12-02",
+          "sum_totalCost": 1313.043087990659,
+          "sum_totalTokens": 4891174109,
+          "count_count": 92089
+        },
+        {
+          "time_dimension": "2026-12-03",
+          "sum_totalCost": 1327.074558693473,
+          "sum_totalTokens": 6127154825,
+          "count_count": 101452
+        },
+        {
+          "time_dimension": "2026-12-04",
+          "sum_totalCost": 1732.301671817525,
+          "sum_totalTokens": 6176487778,
+          "count_count": 89497
+        },
+        {
+          "time_dimension": "2026-12-05",
+          "sum_totalCost": 303.642751844554,
+          "sum_totalTokens": 954552854,
+          "count_count": 15059
+        },
+        {
+          "time_dimension": "2026-12-06",
+          "sum_totalCost": 525.211858114337,
+          "sum_totalTokens": 1483984911,
+          "count_count": 19570
+        },
+        {
+          "time_dimension": "2026-12-07",
+          "sum_totalCost": 928.331702288373,
+          "sum_totalTokens": 3185838446,
+          "count_count": 47422
+        },
+        {
+          "time_dimension": "2026-12-08",
+          "sum_totalCost": 1387.156753573198,
+          "sum_totalTokens": 4583456614,
+          "count_count": 49047
+        },
+        {
+          "time_dimension": "2026-12-09",
+          "sum_totalCost": 1738.608818168226,
+          "sum_totalTokens": 3479645341,
+          "count_count": 47916
+        },
+        {
+          "time_dimension": "2026-12-10",
+          "sum_totalCost": 1464.19050852336,
+          "sum_totalTokens": 3466935807,
+          "count_count": 45916
+        },
+        {
+          "time_dimension": "2026-12-11",
+          "sum_totalCost": 1685.74880805566,
+          "sum_totalTokens": 3121133178,
+          "count_count": 38708
+        },
+        {
+          "time_dimension": "2026-12-12",
+          "sum_totalCost": 909.534293603648,
+          "sum_totalTokens": 3138801954,
+          "count_count": 36066
+        },
+        {
+          "time_dimension": "2026-12-13",
+          "sum_totalCost": 511.776779729313,
+          "sum_totalTokens": 1729539163,
+          "count_count": 19104
+        }
+      ]
+    },
+    "kosten_je_modell_7d": {
+      "daten": [
+        {
+          "providedModelName": "claude-opus-5-5",
+          "sum_totalCost": 4409.080821994579,
+          "sum_totalTokens": 11010719176,
+          "count_count": 34983
+        },
+        {
+          "providedModelName": "openai/gpt-6.1-sol",
+          "sum_totalCost": 3264.544419199908,
+          "sum_totalTokens": 974446873,
+          "count_count": 761
+        },
+        {
+          "providedModelName": "claude-sonnet-5-5",
+          "sum_totalCost": 1459.988690094931,
+          "sum_totalTokens": 6177497392,
+          "count_count": 34986
+        },
+        {
+          "providedModelName": "claude-haiku-5-5",
+          "sum_totalCost": 9.454986804712,
+          "sum_totalTokens": 154105411,
+          "count_count": 2460
+        },
+        {
+          "providedModelName": "z-ai/glm-5.3-flash",
+          "sum_totalCost": 0.006627399999,
+          "sum_totalTokens": 94578,
+          "count_count": 4
+        },
+        {
+          "providedModelName": "deepseek/deepseek-v4.1-flash",
+          "sum_totalCost": 0.006210461998,
+          "sum_totalTokens": 130016,
+          "count_count": 5
+        },
+        {
+          "providedModelName": null,
+          "sum_totalCost": 0,
+          "sum_totalTokens": 0,
+          "count_count": 227512
+        },
+        {
+          "providedModelName": "agy/gemini-4-neon-low",
+          "sum_totalCost": 0,
+          "sum_totalTokens": 1809195,
+          "count_count": 25
+        },
+        {
+          "providedModelName": "openai/gpt-6.1-terra",
+          "sum_totalCost": 0,
+          "sum_totalTokens": 234254127,
+          "count_count": 633
+        },
+        {
+          "providedModelName": "agy/gemini-4-neon-medium",
+          "sum_totalCost": 0,
+          "sum_totalTokens": 2247275,
+          "count_count": 20
+        }
+      ]
+    },
+    "kosten_je_tagkombination_7d": {
+      "daten": [
+        {
+          "tags": [],
+          "sum_totalCost": 9143.081755956127
+        },
+        {
+          "tags": [
+            "ks-bau-graph",
+            "welle:ticket-1839"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-3834",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "ks-bau-graph",
+            "welle:ticket-3516"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "ks-bau-graph",
+            "welle:ticket-4209"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "ks-bau-graph",
+            "welle:ticket-3119"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "ks-bau-graph",
+            "welle:ticket-3769"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-3768",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-3765",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "ks-bau-graph",
+            "welle:ticket-3583"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-3668",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-3580",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-2678",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "ks-bau-graph",
+            "welle:ticket-3818"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "ks-bau-graph",
+            "welle:ticket-4222"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-3545",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-3772",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "ks-bau-graph",
+            "welle:ticket-4085"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "ks-bau-graph",
+            "welle:ticket-3469"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-3586",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "ks-bau-graph",
+            "welle:ticket-4191"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-4081",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-3548",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-3771",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-3546",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-3028",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "welle:ticket-3671",
+            "ks-bau-graph"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "ks-bau-graph",
+            "welle:ticket-3834"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "ks-bau-graph",
+            "welle:ticket-4119"
+          ],
+          "sum_totalCost": 0
+        },
+        {
+          "tags": [
+            "ks-bau-graph",
+            "welle:ticket-3772"
+          ],
+          "sum_totalCost": 0
+        }
+      ]
+    },
+    "lf5_beobachtungen_je_modell": {
+      "daten": [
+        {
+          "providedModelName": null,
+          "count_count": 227858
+        },
+        {
+          "providedModelName": "claude-opus-5-5",
+          "count_count": 35179
+        },
+        {
+          "providedModelName": "claude-sonnet-5-5",
+          "count_count": 34957
+        },
+        {
+          "providedModelName": "claude-haiku-5-5",
+          "count_count": 2502
+        },
+        {
+          "providedModelName": "openai/gpt-6.1-sol",
+          "count_count": 762
+        },
+        {
+          "providedModelName": "openai/gpt-6.1-terra",
+          "count_count": 631
+        },
+        {
+          "providedModelName": "opencode-go/deepseek-v4.1-flash",
+          "count_count": 497
+        },
+        {
+          "providedModelName": "commandcode/deepseek/deepseek-v4.1-flash",
+          "count_count": 454
+        },
+        {
+          "providedModelName": "commandcode/z-ai/glm-5.3-flash",
+          "count_count": 441
+        },
+        {
+          "providedModelName": "opencode-go/glm-5.3-flash",
+          "count_count": 393
+        },
+        {
+          "providedModelName": "agy/gemini-4-neon-high",
+          "count_count": 39
+        },
+        {
+          "providedModelName": "agy/gemini-4-neon-low",
+          "count_count": 25
+        }
+      ]
+    },
+    "pruef_urteil_30d": {
+      "daten": [
+        {
+          "stringValue": "GO",
+          "count_count": 5154
+        },
+        {
+          "stringValue": "NO-GO",
+          "count_count": 4660
+        },
+        {
+          "stringValue": "LAUF-FEHLER",
+          "count_count": 2320
+        },
+        {
+          "stringValue": "UNPARSBAR",
+          "count_count": 656
+        },
+        {
+          "stringValue": "BEFUND",
+          "count_count": 1
+        }
+      ]
+    },
+    "fund_bestaetigt_30d": {
+      "daten": [
+        {
+          "avg_value": 0.9436253252385083,
+          "count_count": 3459
+        }
+      ]
+    },
+    "urteil_stimmt_mit_zweitpruefer_30d": {
+      "daten": [
+        {
+          "avg_value": 0.5010550996483001,
+          "count_count": 8530
+        }
+      ]
+    },
+    "landen_tests_gruen_30d": {
+      "daten": [
+        {
+          "avg_value": 0.9619047619047619,
+          "count_count": 210
+        }
+      ]
+    },
+    "merge_tests_gruen_30d": {
+      "daten": [
+        {
+          "avg_value": 0.6550169109357384,
+          "count_count": 887
+        }
+      ]
+    },
+    "audit_runden_30d": {
+      "daten": [
+        {
+          "avg_value": 9.286343612334802,
+          "count_count": 227
+        }
+      ]
+    }
+  }
+}

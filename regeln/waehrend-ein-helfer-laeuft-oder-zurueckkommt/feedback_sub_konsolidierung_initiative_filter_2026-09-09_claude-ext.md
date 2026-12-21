@@ -1,6 +1,6 @@
 ---
 name: Sub-Konsolidierung mit Initiative-Filter, nicht Aggregation
-description: Beim Konsolidieren von Mehr-Sub-Adversarial-Runden gegen Initiative-Substanz und Hans-Direktiven filtern, nicht aggregieren. Nicht alle Sub-Befunde haben gleichen Wert.
+description: "Mehr-Sub-Runden gegen Initiative-Substanz und Hans-Direktiven filtern statt aggregieren: nicht jeder Sub-Befund hat den gleichen Wert."
 lagen:
   - Während ein Helfer läuft oder zurückkommt
 bindung: P2

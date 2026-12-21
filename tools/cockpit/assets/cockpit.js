@@ -10,25 +10,27 @@
   const NEULADEN_MS = 5 * 60 * 1000;
   // V15: 60 s (BAUCH), Uhr/Farbe laufen auch im offenen Fenster ohne Netz.
   const UHR_MS = 60 * 1000;
-  // V6: 2/4 × V1 (15 min): gelb 30 min, rot 60 min (BAUCH).
-  const GELB_MS = 30 * 60 * 1000, ROT_MS = 60 * 60 * 1000;
+  // G2 R8: 15 min Ersatzwert aus W8 / Auftrag, nur Datenstand gelb.
+  const ALTER_WARN_MS = 15 * 60 * 1000;
+  // Bestehende Sammler-Kopf-Reißleine V6 (60 min), kein Kachelzustand.
+  const ROT_MS = 60 * 60 * 1000;
   // E13: Schlüssel wörtlich aus dem abgenommenen Entwurf 5 b.
   const SPEICHERPLATZ = 'ks_w1_r5b_auswahl_v1';
   const KAT = 'ks_w1_r5b_katalog_zu_v1';
   // Z5: nur eigene Ansicht, keine Wirkung auf Quellen oder andere Browser.
   const BEREICHSPEICHER = 'ks_w3_bereiche_v1';
   const BEREICHE = ['liegt bei Dir', 'Halte-Tafel', 'Worker und Routinen',
-    'Modelle und Einteilung', 'Graph-Läufe', 'Tests', 'Token und Kosten',
+    'Modelle und Einteilung', 'Graph-Läufe', 'Tests', 'Kosten und Ertrag',
     'System', 'Hooks und Skripte', 'Tickets', 'Vielleicht vergessen', 'Leistung und Kosten'];
   // §5: Seitenstruktur ist unabhängig vom Erfolg der Glance-Datenabrufe.
   // Keine Ersatzwerte: fehlende Teile werden ausdrücklich als solche gezeigt.
   const TEILE = [
     'w_kpi h_kpi wv_kpi hp_kpi w_tab hg_tab hz_halt hz_alter hz_prot wv_tab wv_art',
-    'ht_tafel', 'ro_tab ro_faelle ro_meld ro_herz', 'mo_kenn mo_matrix mo_prog mo_konto mo_kz',
-    'gl_tab gl_zahlen gl_aus', 'te_quar te_ci te_mut', 'to_summe to_tag to_archiv to_top to_nl',
+    'ht_tafel', 'ro_tab ro_faelle ro_meld ro_herz ro_alle ro_nachholen', 'mo_kenn mo_matrix mo_prog mo_konto mo_kz mo_hinweis',
+    'gl_tab gl_zahlen gl_aus', 'te_quar te_ci te_mut', 'ke_woche ke_modelle ke_nein ke_merge ke_runden',
     'sy_tacho sy_top5 sy_kenn sy_dienste', 'ho_kenn ho_tab ho_ev sk_tab',
     'ti_zahlen ti_zuletzt ti_marken ti_notw', 'vg_liste vg_ideen',
-    'le_tacho le_kenn le_dienste le_tor lf0 lf1 lf2 lf3 lf4 lf5 lf_weg'
+    'le_tacho le_kenn le_dienste le_tor lf0 lf1 lf3 lf_weg'
   ];
   let cur = null, last = null, dashboard = null;
 
@@ -53,7 +55,13 @@
     // V12/E80: Alter des letzten aussagekräftigen CI-Laufs, nicht des Sammlers.
     // V15/V19: dieselbe Uhr/Textrechnung, ohne zusätzliche Timer oder Netz.
     d.querySelectorAll('[data-laufzeit]').forEach(function (n) {
-      n.textContent = alterText(jetzt - Date.parse(n.dataset.laufzeit));
+      const ms = jetzt - Date.parse(n.dataset.laufzeit);
+      n.textContent = alterText(ms);
+      // W8/K5: optionale Warnschwelle aus dem Template (W5-Park),
+      // auch beim offenen Fenster im bestehenden V15-Takt nachziehen.
+      if (n.hasAttribute('data-warn-ab-s')) {
+        n.parentElement.classList.toggle('warn', ms >= Number(n.dataset.warnAbS) * 1000);
+      }
     });
     d.querySelectorAll('[data-erzeugt]').forEach(function (n) {
       const ms = jetzt - Date.parse(n.dataset.erzeugt);
@@ -61,10 +69,16 @@
       // Quelle meldet tote Dienste; beide Templates liefern dasselbe Attribut.
       // Mit V6 gemeinsam auswerten, damit jeder Uhr-Takt Dienst-Rot erhält.
       const ausfall = n.dataset.zustand === 'ausgefallen' || n.dataset.dienstAusfall === 'true' || schreibfehler.has(n.dataset.quelle);
-      n.classList.toggle('ks-alt', !ausfall && ms >= GELB_MS && ms < ROT_MS);
-      n.classList.toggle('ks-rot', ausfall || ms >= ROT_MS);
+      const warnAb = n.hasAttribute('data-warn-ab-s') ? Number(n.dataset.warnAbS) * 1000 : ALTER_WARN_MS;
+      n.classList.remove('ks-alt');
+      n.classList.toggle('ks-rot', ausfall);
+      n.querySelectorAll('.ds').forEach(function (stand) {
+        stand.classList.toggle('pill', !ausfall && ms >= warnAb);
+        stand.classList.toggle('warn', !ausfall && ms >= warnAb);
+      });
       n.querySelectorAll('.ks-alter').forEach(function (a) { a.textContent = alterText(ms); });
     });
+    bereichKoepfe();
     // V19: nie erfolgreich gelaufene Quellen sind rot, aber ohne Alter.
     d.querySelectorAll('[data-zustand="ausgefallen"]:not([data-erzeugt])').forEach(function (n) {
       n.classList.add('ks-rot');
@@ -88,6 +102,338 @@
         n.classList.toggle('ks-rot', lesefehler);
       }
       n.querySelector('.ks-pause').textContent = cur ? 'Anzeige pausiert (Fenster offen)' : '';
+    });
+  }
+
+  // W8 G1 R1-R7: ausschließlich Anzeige, Quell-JSON und Fenster bleiben vollständig.
+  function kurzDatum(text) {
+    return text.replace(/(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?/g,
+      function (_, jahr, monat, tag, stunde, minute) { return tag + '.' + monat + '. ' + stunde + ':' + minute; })
+      .replace(/\b\d{4}-(\d{2})-(\d{2})\b/g, function (_, monat, tag) { return tag + '.' + monat + '.'; });
+  }
+
+  function formatiereZahl(text, label) {
+    if (/^(nr|ticket)$/i.test(label.trim()) || !/^-?\d+(?:\.\d+)?$/.test(text.trim())) return text;
+    const n = Number(text);
+    // R3: Prozent ganzzahlig, GB eine Nachkommastelle (Auftrag G1).
+    const stellen = /gb/i.test(label) ? 1 : /prozent|percent|%|cpu|gesamt-last/i.test(label) ? 0 : Number.isInteger(n) ? 0 : 1;
+    return n.toLocaleString('de-DE', {minimumFractionDigits: stellen, maximumFractionDigits: stellen})
+      .replace(/\./g, '\u202f');
+  }
+
+  function tabellieren(dlListe, elternteil) {
+    const zeilen = dlListe.map(function (dl) {
+      return Array.from(dl.querySelectorAll(':scope > dt'), function (dt) {
+        return [dt.textContent.trim(), dt.nextElementSibling];
+      });
+    });
+    let keys = Array.from(new Set(zeilen.flatMap(row => row.map(paar => paar[0]))));
+    if (elternteil.dataset.id === 'vg_ideen') keys = ['nr', 'titel', 'alter_tage'];
+    const table = element('table', 'tbl dense g1-tabelle');
+    const head = element('thead', ''), tr = element('tr', '');
+    keys.forEach(key => tr.appendChild(element('th', '', key === 'alter_tage' ? 'Alter' : key === 'nr' ? 'Nr' : key === 'titel' ? 'Titel' : key)));
+    head.appendChild(tr); table.appendChild(head);
+    const body = element('tbody', '');
+    zeilen.forEach(function (row) {
+      const tr = element('tr', '');
+      keys.forEach(function (key) {
+        const td = element('td', '');
+        const paar = row.find(p => p[0] === key);
+        if (paar) Array.from(paar[1].childNodes).forEach(n => td.appendChild(n.cloneNode(true)));
+        else td.textContent = '—';
+        // K8: Die kompakte Ideen-Tabelle behält den Original-Link aus der Quelle.
+        if (elternteil.dataset.id === 'vg_ideen' && key === 'nr') {
+          const url = row.find(p => p[0] === 'url');
+          const original = url && url[1].querySelector('a[href]');
+          if (original) {
+            const link = original.cloneNode(false);
+            while (td.firstChild) link.appendChild(td.firstChild);
+            td.appendChild(link);
+          }
+        }
+        tr.appendChild(td);
+      }); body.appendChild(tr);
+    });
+    table.appendChild(body); return table;
+  }
+
+  // G2 R10: Plaintext-Ausgabe, niemals Quelltext als HTML interpretieren.
+  function lesetext(text) {
+    return text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/\*\*/g, '').replace(/`+/g, '').replace(/(^|\s)#{2,6}\s*/g, '$1');
+  }
+
+  function beschriftung(text) {
+    const namen = {review_faellig: 'Review fällig', messweg_fehlt: 'Messweg fehlt',
+      review_fehlt: 'Review fehlt', review_unlesbar: 'Review unlesbar',
+      ohne_ende_ungeprueft: 'Ohne Ende (ungeprüft)',
+      ausloeser_fehlt: 'Auslöser fehlt', messweg_unlesbar: 'Messweg unlesbar',
+      messweg_ungemessen: 'Messweg ungemessen', alter_tage: 'Alter in Tagen',
+      frei_gb: 'Frei in GB', laufwerk: 'Laufwerk', job: 'Job', lage: 'Lage',
+      intervall: 'Intervall', scrape_s: 'Abruf (s)', info: 'Info',
+      // D2(2), kurze Tabellenkoepfe nach Entwurf; Volltitel bleibt im title.
+      'Kennung': 'ID', 'Tage überfällig': 'Überf.', 'Zeile': 'Z.',
+      'Hersteller': 'Firma', 'Letzter Lauf': 'Zuletzt', 'Nächster Lauf': 'Nächster',
+      'Eingeschränkt': 'Eingeschr.', 'Jüngster Start': 'Start'};
+    if (namen[text]) return namen[text];
+    if (/^[a-zäöü]+(?:_[a-zäöü0-9]+)+$/.test(text)) {
+      const lesbar = text.replace(/_/g, ' ');
+      return lesbar.charAt(0).toUpperCase() + lesbar.slice(1);
+    }
+    return text;
+  }
+
+  function verteilungen(teil) {
+    const verteilt = teil.dataset.art === 'gruppen' || teil.dataset.art === 'einordnung';
+    const objekte = ['wv_art', 'ti_marken', 'mo_prog', 'mo_konto'].includes(teil.dataset.id);
+    const quellen = verteilt ? teil.querySelectorAll('.pb table') : objekte ? teil.querySelectorAll('.g1-objekt') : [];
+    quellen.forEach(function (quelle) {
+      const rows = quelle.matches('table') ? Array.from(quelle.querySelectorAll('tbody tr'), tr =>
+        [tr.cells[0]?.textContent.trim(), tr.cells[1]?.textContent.trim()]) :
+        Array.from(quelle.children, n => [n.querySelector('span').textContent.trim(), n.querySelector('b').textContent.trim()]);
+      const werte = rows.filter(r => /^\d[\d\s\u202f]*$/.test(r[1] || '') && !/^Keine Einträge/.test(r[0]));
+      if (!werte.length) return;
+      // R13: 0–100 % relativ zum größten sichtbaren Wert, keine Mindestlänge.
+      // Top 5 wird schon im gemeinsamen Template begrenzt (W8 §2), nie hier.
+      const max = Math.max(...werte.map(r => Number(r[1].replace(/\s/g, ''))));
+      const chart = element('div', 'verteilung');
+      chart.setAttribute('role', 'list');
+      werte.forEach(function (r) {
+        const row = element('div', 'balken'); row.setAttribute('role', 'listitem');
+        const label = element('span', 'balken-label', beschriftung(r[0])); label.title = r[0];
+        const spur = element('span', 'spur'), fill = element('span', 'fuellung');
+        fill.style.width = (max ? 100 * Number(r[1].replace(/\s/g, '')) / max : 0) + '%';
+        spur.appendChild(fill); spur.setAttribute('aria-hidden', 'true');
+        row.append(label, spur, element('b', 'num', r[1])); chart.appendChild(row);
+      });
+      quelle.replaceWith(chart);
+    });
+  }
+
+  function kompakteFakten(teil) {
+    const pb = teil.querySelector('.pb');
+    if (!pb) return;
+    // Datentabellen/-listen sind kein Kennzahl-Kasten. Leere, nach dem globalen
+    // Top-5-Budget nicht mehr ausgegebene Gruppen erhalten keinen leeren Rahmen.
+    pb.querySelectorAll('.facts > .ks-listendaten').forEach(function (block) {
+      const label = block.querySelector(':scope > span');
+      if (!block.querySelector('td, li, .verteilung, .num')) { block.remove(); return; }
+      block.className = 'datenblock';
+      if (label) { label.className = 'mini'; label.title = label.textContent; }
+      block.parentElement.before(block);
+    });
+    const gruppen = Array.from(pb.querySelectorAll(':scope > .facts'));
+    if (gruppen.length) {
+      const facts = gruppen[0];
+      gruppen.slice(1).forEach(function (g) {
+        Array.from(g.children).forEach(n => facts.appendChild(n)); g.remove();
+      });
+      if (facts.children.length) {
+        facts.classList.add('kennzahlen');
+        Array.from(facts.children).forEach(n => n.classList.add('k'));
+        const stand = pb.querySelector(':scope > .ds');
+        if (stand) stand.after(facts);
+        // W12 Lauf22(c): der Stand zog in den Kopf. Die Fakten behalten
+        // ihre alte Position vor Datenbloecken, nicht hinter der Tabelle.
+        else if (teil.querySelector('.ph > .kopfstand')) pb.prepend(facts);
+      } else facts.remove();
+    }
+    teil.querySelectorAll('.pb p, .pb > h3, .datenblock > .mini').forEach(function (n) {
+      if (n.classList.contains('ks-fehler')) return;
+      n.classList.add('erklaerung'); n.title = n.textContent.trim();
+    });
+  }
+
+  function formregeln(teile) {
+    teile.forEach(function (teil) {
+      teil.classList.add('ks-kompakt');
+      // Homogene Datensätze werden eine Tabelle, nicht fünf Tabellen pro Idee.
+      teil.querySelectorAll('.pb ul, .pb ol').forEach(function (liste) {
+        if (liste.closest('.mdl')) return;
+        const dls = Array.from(liste.querySelectorAll(':scope > li > dl'));
+        if (dls.length) liste.replaceWith(tabellieren(dls, teil));
+      });
+      teil.querySelectorAll('.pb dl').forEach(function (dl) {
+        if (dl.closest('.mdl')) return;
+        const paare = Array.from(dl.querySelectorAll(':scope > dt'));
+        if (paare.every(dt => /^-?\d+(?:\.\d+)?$/.test(dt.nextElementSibling.textContent.trim()))) {
+          const facts = element('div', 'facts g1-objekt');
+          paare.forEach(function (dt) {
+            const k = element('div', '');
+            k.append(element('span', '', dt.textContent), element('b', 'num', dt.nextElementSibling.textContent));
+            facts.appendChild(k);
+          }); dl.replaceWith(facts);
+        } else dl.replaceWith(tabellieren([dl], teil));
+      });
+      // CPU/RAM-Ranglisten sind ebenso echte Tabellen, keine 'Name: Wert'-Liste.
+      if (teil.dataset.id === 'sy_top5') teil.querySelectorAll('.pb ol').forEach(function (liste) {
+        const table = element('table', 'tbl dense'), head = element('thead', ''), body = element('tbody', '');
+        head.innerHTML = '<tr><th>Gruppe</th><th>Wert</th></tr>';
+        Array.from(liste.children).forEach(function (li) {
+          const m = li.textContent.match(/^(.+):\s*([\d.]+)\s+(Kerne|GB)$/);
+          const row = element('tr', '');
+          if (m) row.append(element('td', '', m[1]), element('td', '', formatiereZahl(m[2], m[3]) + ' ' + m[3]));
+          else row.appendChild(element('td', '', li.textContent));
+          body.appendChild(row);
+        }); table.append(head, body); liste.replaceWith(table);
+      });
+      // Einordnung hatte 'Marke: Zahl'-Listen: echte Spalten statt Rohtext.
+      // W9 G: ks-lf-werte ist bereits die typisierte Zahlen-/Balkenanzeige
+      // (Plan G: anteil, SVG V1/CSS V2). Ein erneutes Tabellieren verliert
+      // Balken und den Z2-Konsumentenvertrag .ks-lf-werte>li.
+      teil.querySelectorAll('.pb ul:not(.ks-lf-werte)').forEach(function (liste) {
+        if (liste.closest('.mdl')) return;
+        const rows = Array.from(liste.children);
+        if (!rows.length || !rows.every(li => /^.+:\s*\d+\s*$/.test(li.textContent))) return;
+        const dl = element('dl', '');
+        rows.forEach(function (li) {
+          const m = li.textContent.match(/^(.+):\s*(\d+)\s*$/);
+          dl.append(element('dt', '', m[1]), element('dd', '', m[2]));
+        });
+        // Marken sind Zeilen, nicht eine extrem breite Zeile pro Marke.
+        const table = element('table', 'tbl dense');
+        const head = element('thead', ''); head.innerHTML = '<tr><th>Marke</th><th>Anzahl</th></tr>';
+        const body = element('tbody', '');
+        Array.from(dl.querySelectorAll('dt')).forEach(function (dt) {
+          const row = element('tr', ''); row.append(element('td', '', dt.textContent), element('td', 'num', dt.nextElementSibling.textContent)); body.appendChild(row);
+        }); table.append(head, body); liste.replaceWith(table);
+      });
+      if (!teil.querySelector('.ds')) {
+        teil.querySelector('.pb, .nolese')?.appendChild(element('div', 'ds', 'Stand nie'));
+      }
+      teil.querySelectorAll('.pb td, .pb th, .pb p, .pb li, .pb .facts span, .pb .facts b, .pb .ds, .pb .nolese > span, .pb .nolese > b').forEach(function (n) {
+        if (n.closest('.mdl')) return;
+        // W12 E2: strukturierte Meldungen und Original-Tooltips stammen aus
+        // dem Template. Nicht erneut beschriften, als Pfad kürzen oder glätten.
+        if (n.closest('[data-w12-meldungen]')) {
+          if (n.matches('td')) n.title = n.textContent.trim();
+          return;
+        }
+        // W12 Lauf 11: Bereich-7-Label/Wert und Original-title kommen
+        // aus dem Template; kein erneutes Zusammenziehen ohne Doppelpunkt.
+        if (n.closest('[data-w12-werte]')) return;
+        // Template-Koepfe behalten den bisherigen Quellschluessel im Tooltip.
+        if (n.matches('th') && n.closest('[data-w12-listen]')) return;
+        // Lauf 12: System-Ranglisten sind Template-Tabellen. Dieselbe
+        // Anzeige wie die bisherige ol-Umwandlung, Original bleibt im title.
+        if (n.matches('td[data-w12-zahl]')) {
+          n.textContent = formatiereZahl(n.dataset.w12Zahl, n.dataset.w12Einheit) + ' ' + n.dataset.w12Einheit;
+          return;
+        }
+        if (n.closest('.b1-tab, .b1-bal')) {
+          // E22/LB9: nur Markdown entfernen, Volltext-title und Köpfe behalten.
+          const walker = d.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+          const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
+          nodes.forEach(function (text) { text.textContent = lesetext(text.textContent); });
+          return;
+        }
+        const voll = n.textContent.trim();
+        n.title = voll;
+        const walker = d.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+        const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
+        nodes.forEach(function (text) { text.textContent = kurzDatum(lesetext(text.textContent)); });
+        // D2(2): strukturierte Kopfzellen (Rollen-Raster) niemals mit
+        // textContent plattdruecken: sonst laufen fuenf Titel ineinander.
+        if (n.matches('th, .facts span') && !n.children.length) n.textContent = beschriftung(n.textContent.trim());
+        if (/^(Zweck nicht dokumentiert|Quelle liefert dazu nichts)$/.test(voll)) {
+          n.textContent = '—'; n.classList.add('muted');
+        }
+        if (n.matches('td')) {
+          const th = n.closest('table').querySelectorAll('thead th')[n.cellIndex];
+          const label = th ? th.textContent : '';
+          // Nur Dateispalten kürzen; niemals einen beliebigen Satz als Pfad deuten.
+          if (/hülle|skript|pfad|datei|beleg/i.test(label) && !n.querySelector('a')) {
+            const m = voll.match(/([^/\\\s"']+\.(?:sh|py|md|json|jsonl|yml))(?=["'\s:]|$)/);
+            if (m) { n.textContent = m[1]; n.classList.add('mono'); }
+          }
+          if (!n.children.length) n.textContent = formatiereZahl(n.textContent, label);
+        } else if (n.matches('.facts b')) {
+          n.textContent = formatiereZahl(n.textContent, n.parentElement.querySelector('span')?.textContent || '');
+        }
+      });
+      teil.querySelectorAll('.tbl').forEach(function (table) {
+        // W9 C: Template-colgroup ist massgeblich, niemals mit TH-Gewichten
+        // ueberschreiben. JS-erzeugte Quelllisten folgen demselben Vertrag:
+        // Text 55 %, Kennung <=9ch / Alter <=7ch / Pille <=10ch (Plan C).
+        const heads = Array.from(table.querySelectorAll('thead th'));
+        let text = heads.findIndex(th => /zweck|titel|frage|info|text|handgriff|auslöser|^name$/i.test(th.textContent));
+        if (text < 0) text = 0;
+        if (!table.querySelector('colgroup')) {
+          const cols = element('colgroup', '');
+          heads.forEach(function (th, i) {
+            const col = element('col', '');
+            col.style.width = i === text ? '55%' : /alter|tage/i.test(th.textContent) ? '7ch' : /lage|status|stellung/i.test(th.textContent) ? '10ch' : '9ch';
+            cols.appendChild(col);
+          });
+          table.prepend(cols);
+        }
+        if (teil.dataset.form === 'karte') {
+          table.classList.add('karte');
+          Array.from(table.tBodies).forEach(body => Array.from(body.rows).forEach(function (row) {
+            const haupt = Array.from(row.cells).findIndex(n => n.classList.contains('karte-text'));
+            Array.from(row.cells).forEach(function (td, i) {
+              td.classList.add(i === (haupt < 0 ? text : haupt) ? 'karte-text' : 'karte-meta');
+            });
+          }));
+        }
+      });
+      teil.querySelectorAll('.legend span').forEach(function (n) {
+        n.title = n.textContent; n.textContent = beschriftung(n.textContent);
+      });
+      verteilungen(teil);
+      kompakteFakten(teil);
+      if (teil.dataset.form === 'karte') {
+        teil.querySelectorAll('.top5 > li').forEach(n => n.classList.add('karte-eintrag'));
+        if (teil.dataset.id === 'vg_liste') teil.querySelectorAll('.facts > div').forEach(function (n) {
+          n.classList.add('karte-eintrag');
+          n.querySelector('span')?.classList.add('karte-text');
+          n.querySelector('b')?.classList.add('karte-meta');
+        });
+      }
+      // R6: dokumentierte Skripte vor undokumentierten, stabiler Quellrang.
+      if (teil.dataset.id === 'sk_tab') {
+        const body = teil.querySelector('tbody');
+        if (body) Array.from(body.rows).sort((a, b) => Number(a.textContent.includes('—')) - Number(b.textContent.includes('—'))).forEach(row => body.appendChild(row));
+      }
+    });
+  }
+
+  function bereichKoepfe() {
+    d.querySelectorAll('.ber').forEach(function (gruppe) {
+      const teile = Array.from(gruppe.querySelectorAll('.teil'));
+      const kopf = gruppe.querySelector('summary');
+      const quelle = teile.find(n => n.querySelector('.num') && n.dataset.erzeugt);
+      // W10 Runde 5: Wochenwert statt leerer generischer Kennzahl.
+      // Ohne beschlossene Schwellen bleibt dieser Bereich neutral (info).
+      const woche = teile.find(n => n.dataset.id === 'ke_woche');
+      const zahl = woche ? woche.querySelector('.ks-lf-text') : quelle?.querySelector('.num');
+      const routinenAmpel = teile.find(n => n.dataset.id === 'ro_meld')?.querySelector('.num')?.textContent.trim();
+      const zustand = routinenAmpel === 'rot' || teile.some(n => n.classList.contains('ks-rot') || n.dataset.zustand === 'ausgefallen') ? 'bad' : routinenAmpel === 'gelb' || teile.some(n => n.classList.contains('ks-alt')) ? 'warn' : teile.some(n => n.dataset.zustand === 'ok') && !woche ? 'ok' : 'info';
+      kopf.querySelector('.pill').className = 'pill ' + zustand;
+      kopf.querySelector('.pill').textContent = zustand;
+      kopf.querySelector('.kz b').textContent = zahl ? zahl.textContent : '—';
+      // B7: Bereich 1 hat ein kurzes Kopfetikett; der KPI-Langtext bleibt in der Kachel.
+      const label = gruppe.id === 'g1' ? 'Wartende' : woche && zahl ? 'Kosten der Woche' : zahl?.parentElement.querySelector('span')?.textContent;
+      kopf.querySelector('.kz span').textContent = label || '';
+      // D2(4): aus den sieben echten Stellungszeilen, keine neue Quelle und
+      // keine Aenderung der ht_tafel-Logik. Fehler => weiterhin kein Zaehler.
+      const tafel = gruppe.querySelector('#p-ht_tafel[data-zustand="ok"]');
+      const schalter = tafel ? Array.from(tafel.querySelectorAll('.ks-schalter .ks-stellung')) : [];
+      if (schalter.length) {
+        const aus = schalter.filter(n => n.classList.contains('ks-stellung-aus')).length;
+        const an = schalter.filter(n => n.classList.contains('ks-stellung-an')).length;
+        const semi = schalter.filter(n => n.classList.contains('ks-stellung-semi')).length;
+        kopf.querySelector('.kz b').textContent = String(aus);
+        kopf.querySelector('.kz span').textContent = 'Schalter aus · ' + an + ' an' + (semi ? ' · ' + semi + ' semi' : '');
+      }
+      const hinweis = teile.flatMap(n => Array.from(n.querySelectorAll('.ks-fehler, .nolese > span:not(.ds)'))).find(n => n.textContent.trim());
+      const quellSatz = teile.find(n => n.querySelector('.kopfsatz') && n.dataset.zustand === 'ok')?.querySelector('.kopfsatz');
+      const satz = schalter.length ? 'Wirksame Halte-Tafel · sieben Schalter, feste Halte bleiben fest an' : lesetext(quellSatz ? quellSatz.textContent.trim() : hinweis ? hinweis.textContent.trim() : 'Noch keine auswertbaren Daten');
+      kopf.querySelector('.satz').textContent = satz;
+      kopf.querySelector('.satz').title = satz;
+      const zeiten = teile.filter(n => n.dataset.erzeugt).map(n => n.dataset.erzeugt).sort();
+      // Ältester Teilstand: der Bereich darf keine jüngere Gesamtfrische vortäuschen.
+      kopf.querySelector('.stand').textContent = zeiten.length ? 'Stand ' + kurzDatum(zeiten[0]) + ' · ' + alterText(Date.now() - Date.parse(zeiten[0])) : 'Stand nie';
     });
   }
 
@@ -150,7 +496,7 @@
     const count = element('span', ''); count.id = 'dcount'; kopf.appendChild(count);
     const presets = element('div', 'presets');
     const voreinstellungen = [
-      ['Wartende + Token', 'w_kpi,w_tab,to_summe,to_tag,to_top,lf0'],
+      ['Wartende + Token', 'w_kpi,w_tab,ke_woche,ke_modelle,lf0'],
       ['Modelle + Graph-Läufe', 'mo_kenn,mo_matrix,gl_tab,gl_zahlen'],
       ['Morgens', 'w_kpi,h_kpi,wv_kpi,hp_kpi,ro_tab,te_ci,le_tacho,le_dienste'],
       ['Alles leeren', '']
@@ -259,6 +605,12 @@
   }
 
   function initialisieren() {
+    // W8: Detail-Seiten sind vollständige Leseansichten, kein Baukasten.
+    if (location.pathname.replace(/\/$/, '').endsWith('-detail')) {
+      const teil = d.querySelector('.teil');
+      if (teil && !teil.dataset.ksFertig) { teil.dataset.ksFertig = '1'; uhr(); }
+      return;
+    }
     const host = d.querySelector('.ks-kopf-widget');
     if (!host || !host.querySelector('.cmd') || host.dataset.ksFertig) return;
     const widgets = Array.from(d.querySelectorAll('.ks-widget'));
@@ -310,6 +662,7 @@
       hinweis.dataset.ticketFehlt = a.hash.slice(1);
       a.replaceWith(hinweis);
     });
+    formregeln(teile);
     kopfFuellen(teile);
     const nav = kommandoleiste.querySelector('.r2');
     BEREICHE.forEach(function (name, i) {
@@ -318,7 +671,7 @@
     if (location.pathname.replace(/\/$/, '') === '/mein-dashboard') {
       dashboard = baueDashboard(teile, gastgeber);
     } else {
-      let offen = ['g1']; // Erstbesuch entspricht dem Entwurf, kein Quelldaten-Ersatz.
+      let offen = ['g1', 'g3']; // W8 Design-Tabelle / Entwurf 5a: Bereiche 1 und 3 offen.
       const gespeichert = speicherLesen(BEREICHSPEICHER);
       if (gespeichert !== null) {
         try {
@@ -336,7 +689,11 @@
           speicherSchreiben(BEREICHSPEICHER, JSON.stringify(
             Array.from(d.querySelectorAll('.ber[open]'), n => n.id)));
         });
-        const summary = element('summary', '', (i + 1) + ' · ' + name);
+        const summary = element('summary', '');
+        summary.appendChild(element('span', 'chev', '▸'));
+        const titel = element('h2', ''); titel.append(element('span', 'nr', String(i + 1)), d.createTextNode(name));
+        const kz = element('span', 'kz'); kz.append(element('b', '', '—'), element('span', ''));
+        summary.append(titel, element('span', 'pill info', 'info'), kz, element('span', 'satz', '—'), element('span', 'stand', 'Stand nie'));
         const grid = element('div', 'grid'); gruppe.append(summary, grid);
         widgets.filter(function (w) {
           const n = w.querySelector('.teil'); return n && Number(n.dataset.area) === i + 1;
@@ -344,6 +701,36 @@
         gastgeber.appendChild(gruppe);
       });
     }
+    // W9 D: Paarung ist nur Layout, keine Kennung verschwindet und kein
+    // Panel wird geklont. Baukasten behaelt unabhaengig waehlbare Teile.
+    if (!dashboard) {
+      // D2(3): gleiche Breite fuer die vier KPI wie b1; das bestehende
+      // Sechserraster fuer Tabellen/Karten bleibt davon unberuehrt.
+      const kpis = ['w_kpi', 'h_kpi', 'wv_kpi', 'hp_kpi'].map(id => d.querySelector('#p-' + id)?.closest('.ks-widget'));
+      if (kpis.every(n => n)) {
+        const reihe = element('div', 'ks-kpi-reihe');
+        kpis[0].before(reihe); kpis.forEach(n => reihe.appendChild(n));
+      }
+      [['wv_tab', 'wv_art'], ['ro_tab', 'ro_faelle'],
+        ['mo_matrix', 'mo_prog'], ['gl_tab', 'gl_aus'], ['ho_tab', 'ho_ev'],
+        ['ti_zuletzt', 'ti_marken']].forEach(function (ids) {
+        const links = d.querySelector('#p-' + ids[0])?.closest('.ks-widget');
+        const rechts = d.querySelector('#p-' + ids[1])?.closest('.ks-widget');
+        if (!links || !rechts || links.parentElement !== rechts.parentElement) return;
+        const paar = element('div', 'ks-paar');
+        links.before(paar); paar.append(links, rechts);
+      });
+    }
+    // Glance fügt Widgets vor dem endgültigen Layout ein. Erst die echte
+    // Tabellen-Geometrie (auch nach Aufklappen/Resize) bestimmt den Verlauf.
+    const b1Verlauf = new ResizeObserver(function (eintraege) {
+      eintraege.forEach(function (eintrag) {
+        eintrag.target.querySelectorAll('.b1-zelle').forEach(function (zelle) {
+          zelle.classList.toggle('b1-kurz', zelle.scrollHeight > zelle.clientHeight + 1);
+        });
+      });
+    });
+    d.querySelectorAll('.b1-tab').forEach(function (tabelle) { b1Verlauf.observe(tabelle); });
     uhr();
     bereichAnker();
     if (/^#m-/.test(location.hash)) openM(location.hash.slice(1), d.activeElement);

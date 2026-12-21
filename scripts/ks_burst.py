@@ -29,6 +29,14 @@ from scripts.start_hilfe import verborgen_kwargs
 # 10 s | Set, BAUCH: kein Busy-Loop | bis 10 s Beobachtungsverzug, KEIN Zeitlimit.
 # P3a-e (66 s) war eine Einzelmessung, keine Obergrenze der Wartezeit.
 POLL_SEKUNDEN = 10
+# RUHE_N 1 | Hans 2026-12-18 #4914 („stell mal wieder auf 1“; vorher 2 seit 2026-12-11 #4128),
+# Mergify-Doku merge-queue/parallel-checks | ein Pruefzweig zugleich im Ruhezustand (2 Test-Runner).
+# Dieser Wert und `max_parallel_checks` in .mergify.yml aendern nur GEMEINSAM.
+# BURST_N 2 | Hans 2026-12-18 #4914 („spitzenwert von 3 auf 2“; vorher 3, Burst-Proben P2/P3a
+# #1438/#1743) | zwei Pruefzweige im Burst (4 Test-Runner).
+# Nur diese zwei Werte sind in .mergify.yml gueltig; jeder andere bricht (kein stilles Raten).
+RUHE_N = 1
+BURST_N = 2
 NORMALWERTE = {"auto", "lokal", "kombi", "github"}
 ORTE = ("github", "auto")
 
@@ -85,9 +93,9 @@ def main_stand(io):
     io.run(["git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"])
     main = io.run(["git", "rev-parse", "origin/main"]).strip()
     text = io.run(["git", "show", f"{main}:.mergify.yml"])
-    match = re.search(r"(?m)^  max_parallel_checks: ([13])$", text)
+    match = re.search(rf"(?m)^  max_parallel_checks: ({RUHE_N}|{BURST_N})$", text)
     if match is None or len(re.findall(r"(?m)^  max_parallel_checks:", text)) != 1:
-        raise BurstFehler("main: genau ein max_parallel_checks 1 oder 3 erwartet")
+        raise BurstFehler(f"main: genau ein max_parallel_checks {RUHE_N} oder {BURST_N} erwartet")
     return main, text, int(match[1])
 
 
@@ -96,7 +104,7 @@ def konfig_pr(io, ziel):
     if n == ziel:
         io.say(f"main: N={n}, Konfig-PR bereits wirksam")
         return
-    richtung = "an" if ziel == 3 else "aus"
+    richtung = "an" if ziel == BURST_N else "aus"
     # Volle main-ID, keine Kuerzung. Wiederholung desselben main findet den PR.
     branch = f"ks-burst/{richtung}-{main}"
     # 100 je Seite | GitHub-REST-Maximum | --paginate/--slurp liest ALLE
@@ -111,7 +119,7 @@ def konfig_pr(io, ziel):
     if prs:
         pr = prs[0]["html_url"]
     else:
-        neu = re.sub(r"(?m)^  max_parallel_checks: [13]$",
+        neu = re.sub(rf"(?m)^  max_parallel_checks: ({RUHE_N}|{BURST_N})$",
                      f"  max_parallel_checks: {ziel}", text)
         blob = io.run(["git", "hash-object", "-w", "--stdin"], input=neu).strip()
         # NUL-Trennung (-z) | git ls-tree/mktree-Protokoll | auch Pfade mit
@@ -160,7 +168,7 @@ def konfig_pr(io, ziel):
 
 
 def offene_an_prs_schliessen(io):
-    """Kein noch scharfer N=3-PR darf die spaetere Ruecksetzung ueberholen."""
+    """Kein noch scharfer Burst-PR (N=BURST_N) darf die spaetere Ruecksetzung ueberholen."""
     # 100 je Seite | GitHub-REST-Maximum wie konfig_pr | ALLE Seiten lesen.
     pages = json.loads(io.run(["gh", "api", "--paginate", "--slurp",
                               "repos/{owner}/{repo}/pulls?state=open&base=main&per_page=100"]))
@@ -175,7 +183,7 @@ def offene_an_prs_schliessen(io):
             io.say(f"An-PR {url}: {state}")
             if state not in ("CLOSED", "MERGED"):
                 raise BurstFehler(f"An-PR {url} weiterhin scharf: {state}")
-            # Bei Merge im Rennen liest konfig_pr main frisch und baut N=1.
+            # Bei Merge im Rennen liest konfig_pr main frisch und baut N=RUHE_N.
             # Bei CLI-Fehler bleibt burst stehen, nie unbewiesen normalisieren.
 
 
@@ -186,8 +194,8 @@ def zweige_abwarten(io):
         if any(not re.fullmatch(r"[0-9a-f]{40,64}\s+refs/heads/mergify/merge-queue/\S+", z)
                for z in lines):
             raise BurstFehler("Zweigliste unlesbar, Ruecksetzen bleibt offen")
-        io.say(f"Pruefzweige: {len(lines)} (warte auf hoechstens 1)")
-        if len(lines) <= 1:
+        io.say(f"Pruefzweige: {len(lines)} (warte auf hoechstens {RUHE_N})")
+        if len(lines) <= RUHE_N:
             return
         io.pause()
 
@@ -203,9 +211,9 @@ def schalten(richtung, io, ort="auto"):
             if vorher != "burst":
                 setzen(io, "KS_TEST_WEG_VORHER", vorher)
             setzen(io, "KS_TEST_WEG", "burst")
-            zwischenstand = "burst, N=1"
-            konfig_pr(io, 3)
-            zwischenstand = "burst, N=3"
+            zwischenstand = f"burst, N={RUHE_N}"
+            konfig_pr(io, BURST_N)
+            zwischenstand = f"burst, N={BURST_N}"
             if variable(io, "KS_TEST_WEG") != "burst":
                 raise BurstFehler("Rueckleseprobe KS_TEST_WEG ist nicht burst")
         else:
@@ -213,18 +221,18 @@ def schalten(richtung, io, ort="auto"):
             n = main_stand(io)[2]
             zwischenstand = f"{aktuell!r}, N={n}"
             if aktuell != "burst":
-                if n != 1:
-                    raise BurstFehler("N=3 ohne burst: inkonsistenter Ausgangsstand")
+                if n != RUHE_N:
+                    raise BurstFehler(f"N={BURST_N} ohne burst: inkonsistenter Ausgangsstand")
                 if variable(io, "KS_BURST_ORT") not in ("", "auto"):
-                    zwischenstand = f"{aktuell!r}, N=1, Ort aufraeumen offen"
+                    zwischenstand = f"{aktuell!r}, N={RUHE_N}, Ort aufraeumen offen"
                     ort_setzen(io, "auto")
                     io.say("Bereits aus: KS_BURST_ORT auf auto zurueckgesetzt")
-                io.say(f"Bereits aus: KS_TEST_WEG={aktuell!r}, N=1")
+                io.say(f"Bereits aus: KS_TEST_WEG={aktuell!r}, N={RUHE_N}")
                 return 0
             zwischenstand = f"burst, N={n}"
             offene_an_prs_schliessen(io)
-            konfig_pr(io, 1)
-            zwischenstand = "burst, N=1, Rücksetzen offen"
+            konfig_pr(io, RUHE_N)
+            zwischenstand = f"burst, N={RUHE_N}, Rücksetzen offen"
             zweige_abwarten(io)
             vorher = variable(io, "KS_TEST_WEG_VORHER")
             if vorher not in NORMALWERTE:
@@ -235,21 +243,21 @@ def schalten(richtung, io, ort="auto"):
             # An-PR darf nicht mit dem normalen Testweg kombiniert werden.
             n = main_stand(io)[2]
             zwischenstand = f"burst, N={n}, Rücksetzen offen"
-            if n != 1:
-                raise BurstFehler("main vor Ruecksetzen nicht N=1; burst bleibt gesetzt")
+            if n != RUHE_N:
+                raise BurstFehler(f"main vor Ruecksetzen nicht N={RUHE_N}; burst bleibt gesetzt")
             # Ort zuerst (zuruecksetzen, nicht loeschen); scheitert das, bleibt burst
             # gesetzt und ein erneutes aus laeuft den vollen Weg.
             zwischenstand = f"burst, N={n}, Ort-Ruecksetzen offen"
             ort_setzen(io, "auto")
             zwischenstand = f"burst, Ort auto, N={n}, Rücksetzen offen"
             setzen(io, "KS_TEST_WEG", vorher)
-            zwischenstand = f"{vorher}, N=1 (Rueckleseprobe offen)"
-            if variable(io, "KS_TEST_WEG") != vorher or main_stand(io)[2] != 1:
+            zwischenstand = f"{vorher}, N={RUHE_N} (Rueckleseprobe offen)"
+            if variable(io, "KS_TEST_WEG") != vorher or main_stand(io)[2] != RUHE_N:
                 raise BurstFehler("Rueckleseprobe nach aus fehlgeschlagen")
         io.say(f"Burst {richtung}: Rueckleseprobe bestaetigt")
         return 0
     except (BurstFehler, OSError, ValueError, KeyError, TypeError, KeyboardInterrupt) as exc:
-        # Systemgrenze: nie normal zurueckrollen, solange N=3 moeglich ist.
+        # Systemgrenze: nie normal zurueckrollen, solange N=BURST_N moeglich ist.
         io.say(f"FEHLER: {type(exc).__name__}: {exc}")
         io.say("Zwischenstand: " + zwischenstand)
         return 1
@@ -272,12 +280,12 @@ def main(argv=None, *, io=None):
         if args.richtung == "an":
             io.say(f"1. gh variable set KS_BURST_ORT --body {args.ort}, zuruecklesen (vor burst)")
             io.say("2. KS_TEST_WEG lesen; sofern nicht burst: KS_TEST_WEG_VORHER merken; gh variable set KS_TEST_WEG --body burst")
-            io.say("3. Konfig-PR N=3, Label ks-burst, Kommentar @mergifyio queue")
+            io.say(f"3. Konfig-PR N={BURST_N}, Label ks-burst, Kommentar @mergifyio queue")
             io.say("4. gh pr view --json state bis MERGED; KS_TEST_WEG, KS_BURST_ORT und main ruecklesen")
         else:
-            io.say("1. Offene An-PRs (ks-burst/an-, Label ks-burst) schliessen und Status pruefen; dann Konfig-PR N=1, Label ks-burst, Kommentar @mergifyio queue; bis MERGED warten")
-            io.say("2. git ls-remote --heads origin 'mergify/merge-queue/*' bis hoechstens 1 Zweig")
-            io.say("3. KS_TEST_WEG_VORHER lesen; leer/unbekannt => lokal; main erneut auf N=1 pruefen; zuerst KS_BURST_ORT auf auto setzen (nicht loeschen) und zuruecklesen, dann KS_TEST_WEG zuruecksetzen")
+            io.say(f"1. Offene An-PRs (ks-burst/an-, Label ks-burst) schliessen und Status pruefen; dann Konfig-PR N={RUHE_N}, Label ks-burst, Kommentar @mergifyio queue; bis MERGED warten")
+            io.say(f"2. git ls-remote --heads origin 'mergify/merge-queue/*' bis hoechstens {RUHE_N} Zweige")
+            io.say(f"3. KS_TEST_WEG_VORHER lesen; leer/unbekannt => lokal; main erneut auf N={RUHE_N} pruefen; zuerst KS_BURST_ORT auf auto setzen (nicht loeschen) und zuruecklesen, dann KS_TEST_WEG zuruecksetzen")
             io.say("4. Variablen und main ruecklesen")
         io.say(f"Polling: {POLL_SEKUNDEN} s (Set, BAUCH), Lebenszeichen je Abfrage, kein Zeitlimit")
         return 0

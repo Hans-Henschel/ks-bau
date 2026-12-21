@@ -46,6 +46,7 @@ Dispatch ohne Brief-Build = 🔴 FAIL im Auditor-Bericht. Volltext der Regel: `r
 | Domain | Manifest | Trigger-Keywords | Status |
 |---|---|---|---|
 | **Code-Auditor** | `ks-code-auditor.md` | — (Router ruft auf Trigger) | **Aktiv** |
+| **Review-Bot** (Konto `ks-review`; kein Router-Dispatch, Wecker ist das Tor `scripts/review_lage.py`) | `docs/worker/bots/ks-review.SOUL.md` | — (Anträge über `scripts/review_antrag.py einreichen`) | **Im Bau** (SYS-REVIEWBOT-01 B3; Betrieb erst nach B4/B5) |
 
 ## Rollen-Index
 

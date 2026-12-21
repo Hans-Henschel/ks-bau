@@ -17,6 +17,11 @@ pytestmark = pytest.mark.schwer(
 
 ECHTE_VORPRUEFUNG = burst.welle_merge._vortest_vorpruefung
 
+# 1 / 2 | Hans 2026-12-18 #4914 (vorher 2 / 3, Hans 2026-12-11 #4128) | bewusst als Literale, nicht aus dem Modul gelesen:
+# aendert jemand die Konstanten in ks_burst.py, wird der Test rot und zwingt zur Rueckfrage.
+RUHE = 1
+BURST = 2
+
 
 @pytest.fixture(autouse=True)
 def vortest_netzgrenze(monkeypatch):
@@ -24,7 +29,7 @@ def vortest_netzgrenze(monkeypatch):
 
 
 class FakeIO:
-    def __init__(self, weg="auto", vorher="", n=1, *, root=None):
+    def __init__(self, weg="auto", vorher="", n=RUHE, *, root=None):
         self.root = root
         self.vars = {"KS_TEST_WEG": weg, "KS_TEST_WEG_VORHER": vorher}
         self.n = n
@@ -38,7 +43,7 @@ class FakeIO:
         self.remote = False
         self.fail_create = False
         self.states = ["OPEN", "MERGED"]
-        self.counts = [3, 2, 1]
+        self.counts = [2, 1]
         self.interrupt = False
         self.target = None
         self.tree_input = ""
@@ -79,8 +84,8 @@ class FakeIO:
                                      "head": {"ref": "ks-burst/an-old-main"},
                                      "labels": [{"name": "ks-burst"}]}]])
             # Schaltziel aus dem Ausgangs-N; vorhandener PR darf auf aelterem main basieren.
-            self.target = 3 if self.n == 1 else 1
-            richtung = "an" if self.target == 3 else "aus"
+            self.target = BURST if self.n == RUHE else RUHE
+            richtung = "an" if self.target == BURST else "aus"
             return json.dumps([[{"html_url": "https://example/pr/1",
                                  "head": {"ref": f"ks-burst/{richtung}-old-main"},
                                  "labels": self.pr_labels}]] if self.pr else [[]])
@@ -114,7 +119,7 @@ class FakeIO:
                 return json.dumps({"number": 1, "headRefOid": "b" * 40})
             if args[3] == "https://example/pr/an":
                 if self.close_state == "MERGED":
-                    self.n = 3
+                    self.n = BURST
                 return json.dumps({"state": self.close_state})
             state = self.states.pop(0)
             if state == "MERGED":
@@ -144,8 +149,8 @@ def test_an_aus_auto_mit_reihenfolge_und_konfigbaum(tmp_path, monkeypatch, runne
     assert burst.main(["an"], io=io) == 0, io.messages
     # #3643: an schreibt zusaetzlich KS_BURST_ORT (Vorgabe auto).
     assert io.vars == {"KS_TEST_WEG": "burst", "KS_TEST_WEG_VORHER": "auto", "KS_BURST_ORT": "auto"}
-    assert io.n == 3
-    assert "max_parallel_checks: 3" in io.config
+    assert io.n == BURST
+    assert f"max_parallel_checks: {BURST}" in io.config
     assert "100644 blob keep\tREADME.md" in io.tree_input
     assert "100644 blob blob\t.mergify.yml" in io.tree_input
     writes = [c for c in io.calls if c[:3] == ["gh", "variable", "set"]]
@@ -178,7 +183,7 @@ def _strenges_subprocess_run(gesehen, schalter):
 
 
 @pytest.mark.parametrize("schalter", ["an", "aus"])
-@pytest.mark.parametrize("ziel", [3, 1])
+@pytest.mark.parametrize("ziel", [BURST, RUHE])
 def test_konfig_pr_echte_vorpruefung_gibt_nur_str_an_subprocess(monkeypatch, tmp_path, schalter, ziel):
     """Fangt: PR-Nummer als int in `gh pr edit <nummer>` (TypeError nach dem PR-Anlegen)."""
     (tmp_path / ".mergify.yml").write_text(
@@ -188,7 +193,7 @@ def test_konfig_pr_echte_vorpruefung_gibt_nur_str_an_subprocess(monkeypatch, tmp
     gesehen = []
     monkeypatch.setattr(burst.welle_merge.subprocess, "run",
                         _strenges_subprocess_run(gesehen, schalter))
-    io = FakeIO(n=1 if ziel == 3 else 3, weg="burst", root=tmp_path)
+    io = FakeIO(n=RUHE if ziel == BURST else BURST, weg="burst", root=tmp_path)
     burst.konfig_pr(io, ziel)
     assert any(c[:3] == ["gh", "pr", "edit"] and c[3] == "1" for c in gesehen)
     assert any(c[:3] == ["gh", "pr", "comment"] for c in io.calls)
@@ -197,7 +202,7 @@ def test_konfig_pr_echte_vorpruefung_gibt_nur_str_an_subprocess(monkeypatch, tmp
 @pytest.mark.parametrize("richtung", ["an", "aus"])
 def test_alle_aufrufargumente_an_gh_und_git_sind_str(tmp_path, richtung):
     io = FakeIO(weg="burst" if richtung == "aus" else "auto",
-                n=3 if richtung == "aus" else 1, root=tmp_path)
+                n=BURST if richtung == "aus" else RUHE, root=tmp_path)
     assert burst.main([richtung], io=io) == 0, io.messages
     assert all(isinstance(a, str) for c in io.calls for a in c)
 
@@ -224,7 +229,7 @@ def test_io_transport_ist_binaer_ohne_newline_uebersetzung(monkeypatch):
     assert burst.IO().run(["git", "mktree", "-z"], input="datei\nmit\ttab\0\udcff\0") == "datei\r\n\udcff\0"
 
 
-@pytest.mark.parametrize("ziel", [3, 1])
+@pytest.mark.parametrize("ziel", [BURST, RUHE])
 def test_konfig_pr_echte_git_objekte_ueber_produktions_io(tmp_path, monkeypatch, ziel):
     """Kein Fake fuer hash-object/mktree: Windows-Pipes und Baum wirklich pruefen."""
     monkeypatch.chdir(tmp_path)
@@ -243,7 +248,7 @@ def test_konfig_pr_echte_git_objekte_ueber_produktions_io(tmp_path, monkeypatch,
         run=begrenzter_run, DEVNULL=subprocess.DEVNULL))
     real = burst.IO()
     real.run(["git", "init", "."])
-    config = f"merge_queue:\n  max_parallel_checks: {1 if ziel == 3 else 3}\n"
+    config = f"merge_queue:\n  max_parallel_checks: {RUHE if ziel == BURST else BURST}\n"
     blob = real.run(["git", "hash-object", "-w", "--stdin"], input=config).strip()
     keep = real.run(["git", "hash-object", "-w", "--stdin"], input="unveraendert\n").strip()
     subtree = real.run(["git", "mktree", "-z"], input=f"100644 blob {keep}\tunterdatei\0").strip()
@@ -290,7 +295,7 @@ def test_konfig_pr_echte_git_objekte_ueber_produktions_io(tmp_path, monkeypatch,
     assert [z for z in vorher if not z.endswith("\t.mergify.yml")] == [
         z for z in nachher if not z.endswith("\t.mergify.yml")]
     neu = real.run(["git", "show", f"{io.commit}:.mergify.yml"])
-    assert neu == config.replace(f"max_parallel_checks: {1 if ziel == 3 else 3}",
+    assert neu == config.replace(f"max_parallel_checks: {RUHE if ziel == BURST else BURST}",
                                  f"max_parallel_checks: {ziel}")
     assert "\r" not in neu
 
@@ -305,16 +310,16 @@ def test_vortest_vor_queue_kommentar(monkeypatch, tmp_path, grund):
     monkeypatch.setattr(burst.welle_merge, "_vortest_vorpruefung", vorpruefung)
     if grund:
         with pytest.raises(burst.BurstFehler, match="BLOCKED: Vortest rot"):
-            burst.konfig_pr(io, 3)
+            burst.konfig_pr(io, BURST)
     else:
-        burst.konfig_pr(io, 3)
+        burst.konfig_pr(io, BURST)
     assert gesehen == [(str(tmp_path), "1", "b" * 40)]
     kommentare = [c for c in io.calls if c[:3] == ["gh", "pr", "comment"]]
     assert kommentare == ([] if grund else [["gh", "pr", "comment", "https://example/pr/1", "--body", "@mergifyio queue"]])
 
 
 def test_an_bereits_burst_vorwert_bleibt():
-    io = FakeIO("burst", "kombi", 3)
+    io = FakeIO("burst", "kombi", BURST)
     assert burst.schalten("an", io) == 0
     assert io.vars["KS_TEST_WEG_VORHER"] == "kombi"
     assert not any(c[:3] == ["gh", "pr", "create"] for c in io.calls)
@@ -324,7 +329,7 @@ def test_an_pr_fehler_und_wiederholung():
     io = FakeIO()
     io.fail_create = True
     assert burst.schalten("an", io) == 1
-    assert "Zwischenstand: burst, N=1" in io.messages
+    assert f"Zwischenstand: burst, N={RUHE}" in io.messages
     assert io.vars["KS_TEST_WEG_VORHER"] == "auto" and io.remote
     io.fail_create = False
     assert burst.schalten("an", io) == 0
@@ -335,20 +340,20 @@ def test_an_pr_fehler_und_wiederholung():
 @pytest.mark.parametrize("vorher,erwartet", [("kombi", "kombi"), ("auto", "auto"),
     ("github", "github"), ("lokal", "lokal"), ("", "lokal"), ("unbekannt", "lokal"), ("burst", "lokal")])
 def test_aus_wartet_vor_ruecksetzen(vorher, erwartet):
-    io = FakeIO("burst", vorher, 3)
+    io = FakeIO("burst", vorher, BURST)
     assert burst.schalten("aus", io) == 0
-    assert io.n == 1 and io.vars["KS_TEST_WEG"] == erwartet
-    assert "max_parallel_checks: 1" in io.config
+    assert io.n == RUHE and io.vars["KS_TEST_WEG"] == erwartet
+    assert f"max_parallel_checks: {RUHE}" in io.config
     letzte_liste = max(i for i, c in enumerate(io.calls) if c[:2] == ["git", "ls-remote"])
     setzen = next(i for i, c in enumerate(io.calls) if c[:3] == ["gh", "variable", "set"])
     assert letzte_liste < setzen
-    assert any("Pruefzweige: 3" in m for m in io.messages)
+    assert any("Pruefzweige: 2" in m for m in io.messages)
     assert any("Pruefzweige: 1" in m for m in io.messages)
     assert any("Rueckfall lokal" in m for m in io.messages) == (vorher not in burst.NORMALWERTE)
 
 
 def test_aus_fehlender_vorwert():
-    io = FakeIO("burst", n=1)
+    io = FakeIO("burst", n=RUHE)
     del io.vars["KS_TEST_WEG_VORHER"]
     io.counts = [0]
     assert burst.schalten("aus", io) == 0
@@ -356,20 +361,20 @@ def test_aus_fehlender_vorwert():
 
 
 def test_aus_pr_fehler_laesst_burst():
-    io = FakeIO("burst", "kombi", 3)
+    io = FakeIO("burst", "kombi", BURST)
     io.fail_create = True
     assert burst.schalten("aus", io) == 1
-    assert io.vars["KS_TEST_WEG"] == "burst" and io.n == 3
-    assert "Zwischenstand: burst, N=3" in io.messages
+    assert io.vars["KS_TEST_WEG"] == "burst" and io.n == BURST
+    assert f"Zwischenstand: burst, N={BURST}" in io.messages
 
 
 def test_aus_warten_abbruch_und_fortsetzen():
-    io = FakeIO("burst", "auto", 3)
+    io = FakeIO("burst", "auto", BURST)
     io.states = ["MERGED"]
     io.interrupt = True
     assert burst.schalten("aus", io) == 1
-    assert io.n == 1 and io.vars["KS_TEST_WEG"] == "burst"
-    assert "Zwischenstand: burst, N=1, Rücksetzen offen" in io.messages
+    assert io.n == RUHE and io.vars["KS_TEST_WEG"] == "burst"
+    assert f"Zwischenstand: burst, N={RUHE}, Rücksetzen offen" in io.messages
     io.interrupt = False
     io.counts = [1]
     assert burst.schalten("aus", io) == 0
@@ -393,7 +398,7 @@ def test_offener_pr_wird_fortgesetzt():
 
 @pytest.mark.parametrize("close_state", ["CLOSED", "MERGED", "OPEN"])
 def test_aus_neutralisiert_offenen_an_pr_vor_ruecksetzen(close_state):
-    io = FakeIO("burst", "auto", 1)
+    io = FakeIO("burst", "auto", RUHE)
     io.open_an = True
     io.close_state = close_state
     io.counts = [1]
@@ -404,7 +409,7 @@ def test_aus_neutralisiert_offenen_an_pr_vor_ruecksetzen(close_state):
         assert not writes and io.vars["KS_TEST_WEG"] == "burst"
     else:
         assert writes and close < min(writes)
-        assert io.n == 1 and io.vars["KS_TEST_WEG"] == "auto"
+        assert io.n == RUHE and io.vars["KS_TEST_WEG"] == "auto"
         assert not io.open_an
 
 
@@ -418,10 +423,10 @@ def test_fremder_pr_ohne_label_wird_nicht_wiederverwendet():
 
 
 def test_aus_n3_ohne_burst_schreibt_nichts():
-    io = FakeIO("auto", "kombi", 3)
+    io = FakeIO("auto", "kombi", BURST)
     assert burst.schalten("aus", io) == 1
-    assert io.vars["KS_TEST_WEG"] == "auto" and io.n == 3
-    assert any("N=3 ohne burst" in m for m in io.messages)
+    assert io.vars["KS_TEST_WEG"] == "auto" and io.n == BURST
+    assert any(f"N={BURST} ohne burst" in m for m in io.messages)
     assert not any(c[:3] == ["gh", "variable", "set"] for c in io.calls)
     assert not any(c[:2] == ["gh", "pr"] for c in io.calls)
 
@@ -431,15 +436,15 @@ def test_aus_main_wird_vor_variablen_ruecksetzung_geprueft():
         def run(self, args, *, input=None):
             result = super().run(args, input=input)
             if args[:4] == ["gh", "variable", "get", "KS_TEST_WEG_VORHER"]:
-                self.n = 3  # externer An-Merge nach dem Zweig-Warten
+                self.n = BURST  # externer An-Merge nach dem Zweig-Warten
             return result
 
-    io = RennenIO("burst", "auto", 1)
+    io = RennenIO("burst", "auto", RUHE)
     io.counts = [1]
     assert burst.schalten("aus", io) == 1
-    assert io.n == 3 and io.vars["KS_TEST_WEG"] == "burst"
+    assert io.n == BURST and io.vars["KS_TEST_WEG"] == "burst"
     assert not any(c[:3] == ["gh", "variable", "set"] for c in io.calls)
-    assert "Zwischenstand: burst, N=3, Rücksetzen offen" in io.messages
+    assert f"Zwischenstand: burst, N={BURST}, Rücksetzen offen" in io.messages
 
 
 def test_aus_lesefehler_meldet_keinen_erfundenen_stand():
@@ -490,7 +495,7 @@ def test_an_rueckleseprobe_burst_ort_scheitert_sichtbar():
 
 
 def test_aus_setzt_burst_ort_auf_auto_zurueck_ohne_loeschen():
-    io = FakeIO("burst", "lokal", 3)
+    io = FakeIO("burst", "lokal", BURST)
     io.vars["KS_BURST_ORT"] = "github"
     assert burst.schalten("aus", io) == 0
     assert io.vars["KS_BURST_ORT"] == "auto"
@@ -548,14 +553,14 @@ def test_an_ort_wird_vor_burst_gesetzt_und_probe_bricht_vor_burst_ab():
 
 
 def test_aus_ort_zuerst_und_fehler_haelt_burst_mit_richtigem_zwischenstand():
-    io = FakeIO("burst", "lokal", 3)
+    io = FakeIO("burst", "lokal", BURST)
     io.vars["KS_BURST_ORT"] = "github"
     _verlorenes_ort_schreiben(io)
     assert burst.schalten("aus", io) == 1
     assert io.vars["KS_TEST_WEG"] == "burst"
     assert not any(c[:3] == ["gh", "variable", "set"] and c[3] == "KS_TEST_WEG" for c in io.calls)
     assert any(m.startswith("Zwischenstand: burst") and "Ort" in m for m in io.messages)
-    ok = FakeIO("burst", "lokal", 3)
+    ok = FakeIO("burst", "lokal", BURST)
     ok.vars["KS_BURST_ORT"] = "github"
     assert burst.schalten("aus", ok) == 0
     sets = [c[3] for c in ok.calls if c[:3] == ["gh", "variable", "set"]]
@@ -563,12 +568,56 @@ def test_aus_ort_zuerst_und_fehler_haelt_burst_mit_richtigem_zwischenstand():
 
 
 def test_aus_bereits_aus_raeumt_ort_ungleich_auto_auf():
-    io = FakeIO("lokal", "", 1)
+    io = FakeIO("lokal", "", RUHE)
     io.vars["KS_BURST_ORT"] = "github"
     assert burst.schalten("aus", io) == 0
     assert io.vars["KS_BURST_ORT"] == "auto"
     assert not any(c[:3] == ["gh", "variable", "set"] and c[3] == "KS_TEST_WEG" for c in io.calls)
-    lost = FakeIO("lokal", "", 1)
+    lost = FakeIO("lokal", "", RUHE)
     lost.vars["KS_BURST_ORT"] = "github"
     _verlorenes_ort_schreiben(lost)
     assert burst.schalten("aus", lost) == 1
+
+
+# GL-44 #4914: Ruhewert 1 / Burst 2 (vorher 2 / 3, #4128).
+def test_main_stand_akzeptiert_ruhewert_eins():
+    """Fangt: alte Werte 2|3 im Regex (main mit 1 brach jeden Aufruf). Nicht: falsche Kopfkommentare."""
+    for n in (1, 2):
+        assert burst.main_stand(FakeIO(n=n))[2] == n
+    for n in (0, 3):
+        with pytest.raises(burst.BurstFehler, match="1 oder 2"):
+            burst.main_stand(FakeIO(n=n))
+
+
+def test_aus_durchlauf_endet_auf_ruhewert():
+    """Fangt: vergessenes Literal 1 im aus-Pfad. Nicht: echtes Mergify-Verhalten."""
+    io = FakeIO("burst", "kombi", 2)
+    io.counts = [2, 1]
+    assert burst.schalten("aus", io) == 0, io.messages
+    assert io.n == 1 and "max_parallel_checks: 1" in io.config
+    assert io.vars["KS_TEST_WEG"] == "kombi"
+    assert any("Pruefzweige: 2" in m for m in io.messages)
+    assert any("Pruefzweige: 1" in m for m in io.messages)
+    assert io.counts == []  # bei 1 Zweig ist Schluss, kein weiteres Listen
+
+
+def test_an_bei_ruhewert_eins():
+    """Fangt: falschen Zwischenstand-Text. Nicht: GitHub-API-Fehler."""
+    io = FakeIO(n=1)
+    io.fail_create = True
+    assert burst.schalten("an", io) == 1
+    assert "Zwischenstand: burst, N=1" in io.messages
+    io.fail_create = False
+    assert burst.schalten("an", io) == 0
+    assert io.n == 2 and io.vars["KS_TEST_WEG"] == "burst"
+
+
+def test_aus_inkonsistent_bei_burst_wert_ohne_marke():
+    """Fangt: aufgeweichte Eingangspruefung. Nicht: Rennen zwischen zwei Aufrufern."""
+    io = FakeIO("auto", "kombi", 2)
+    assert burst.schalten("aus", io) == 1
+    assert any("N=2 ohne burst" in m for m in io.messages)
+    assert not any(c[:3] == ["gh", "variable", "set"] for c in io.calls)
+    ruhe = FakeIO("auto", "kombi", 1)
+    assert burst.schalten("aus", ruhe) == 0
+    assert any("Bereits aus" in m and "N=1" in m for m in ruhe.messages)

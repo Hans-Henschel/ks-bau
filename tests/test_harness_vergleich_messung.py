@@ -24,8 +24,75 @@ def test_huellen_mit_kosten_zaehlt_kinder_je_trace(kindname):
          "metadata": {"cli": "pi"}},
         {"id": "kind-ohne-trace", "name": kindname, "startTime": zeit, "totalCost": 5}])
     r = m.messen(daten, {}, datetime.fromisoformat("2026-12-04T00:00:00+00:00"))
-    assert r["stichprobe_huellen"]["pi"] == {"n": 4, "mit_kosten": 1, "ohne_trace_id": 1}
+    # E2 R3 ergaenzt die Preis-/Token-Luecken, die bisherige Kostenzusicherung bleibt exakt.
+    assert r["stichprobe_huellen"]["pi"] == {
+        "n": 4, "mit_kosten": 1, "ohne_trace_id": 1,
+        "mit_tokens": 0, "preis_fehlt": 0, "messluecke": 0, "kostenluecken": []}
     assert "Kind-Beobachtungen" in r["huellen_kosten_zaehlung"]
+
+
+@pytest.mark.parametrize("harness", ["pi", "opencode", "claude", "agy"])
+def test_laeufe_mit_tokens_weisen_preis_fehlt_und_messluecke_aus(harness, capsys):
+    # Naechster: test_huellen_mit_kosten_zaehlt_kinder_je_trace prueft nur Kosten > 0.
+    # Nur hier: echter Messpfad nennt fehlende Preise am Lauf statt stiller Nullkosten.
+    from datetime import datetime
+    from scripts import harness_vergleich_messung as m
+    zeit = "2026-12-03T00:00:00+00:00"
+    daten = []
+    for spur, modell, kosten in [
+            ("ohne-preis", "unbekannt/modell", None),
+            ("mit-preis", "bekannt/modell", None),
+            ("nullkosten", "bekannt/modell", 0),
+            ("bezahlt", "bekannt/modell", .25)]:
+        daten.extend([
+            {"id": "huelle-" + spur, "traceId": spur, "name": "cli_adapter.run",
+             "startTime": zeit, "metadata": {"cli": harness}},
+            {"id": "kind-" + spur, "traceId": spur, "name": "cli_adapter.verbrauch",
+             "startTime": zeit, "model": modell, "usageDetails": {"input": 100},
+             "totalCost": kosten}])
+    preis = {"stufen": [{"bedingung": None, "preise": {"eingabe": 2, "ausgabe": 10}}]}
+    r = m.messen(daten, {"bekannt/modell": preis},
+                 datetime.fromisoformat("2026-12-04T00:00:00+00:00"))
+    s = r["stichprobe_huellen"][harness]
+    assert s["mit_kosten"] == 1
+    assert s["mit_tokens"] == 4
+    assert s["preis_fehlt"] == 1
+    assert s["messluecke"] == 2  # Auch gemeldete 0 ist bei Tokens und Preis keine Entwarnung.
+    luecken = {z["lauf_id"]: z for z in s["kostenluecken"]}
+    assert set(luecken) == {"huelle-ohne-preis", "huelle-mit-preis", "huelle-nullkosten"}
+    fehlend = luecken["huelle-ohne-preis"]
+    assert fehlend["status"] == "Preis fehlt"
+    assert fehlend["modelle"] == ["unbekannt/modell"]
+    assert fehlend["kosten_usd"] is None  # Kein erfundener Nullbetrag.
+    assert luecken["huelle-mit-preis"]["status"] == "Messluecke: Kosten fehlen trotz Preis"
+    assert luecken["huelle-nullkosten"]["status"] == "Messluecke: Kosten fehlen trotz Preis"
+    ausgabe = capsys.readouterr().out
+    assert "Preis fehlt" in ausgabe and "unbekannt/modell" in ausgabe
+    assert "huelle-ohne-preis" in ausgabe and "Messluecke" in ausgabe
+
+
+def test_teilbepreister_lauf_verdeckt_fehlenden_preis_nicht():
+    # Naechster: test_laeufe_mit_tokens_weisen_preis_fehlt_und_messluecke_aus;
+    # nur hier hat derselbe Lauf bereits positive Kosten an einem anderen Kind.
+    from datetime import datetime
+    from scripts import harness_vergleich_messung as m
+    zeit = "2026-12-03T00:00:00+00:00"
+    daten = [{"id": "huelle", "traceId": "spur", "name": "cli_adapter.run",
+              "startTime": zeit, "metadata": {"cli": "pi"}}]
+    for ident, modell, kosten in [("bezahlt", "bekannt", .25),
+                                  ("offen", "unbekannt", None),
+                                  ("auch-offen", "unbekannt", None),
+                                  ("messluecke", "bekannt", None)]:
+        daten.append({"id": ident, "traceId": "spur", "name": "cli_adapter.verbrauch",
+                      "startTime": zeit, "model": modell, "usageDetails": {"total": 100},
+                      "totalCost": kosten})
+    s = m.messen(daten, {"bekannt": {"stufen": []}},
+                 datetime.fromisoformat("2026-12-04T00:00:00+00:00"))["stichprobe_huellen"]["pi"]
+    assert (s["mit_kosten"], s["mit_tokens"], s["preis_fehlt"], s["messluecke"]) == (1, 1, 1, 1)
+    assert len(s["kostenluecken"]) == 2
+    assert {z["status"] for z in s["kostenluecken"]} == {
+        "Preis fehlt", "Messluecke: Kosten fehlen trotz Preis"}
+    assert all(z["kosten_usd"] is None for z in s["kostenluecken"])
 
 
 def test_opencode_kinder_ohne_huellen_trace_werden_gezaehlt():

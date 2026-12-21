@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import zlib
 from types import SimpleNamespace
 
 import pytest
@@ -258,7 +259,13 @@ def test_echter_kleinlauf(tmp_path, modus):
         + "def pytest_sessionstart(session):\n"
         + "    from pathlib import Path\n"
         + "    Path('option-' + __import__('os').environ.get('PYTEST_XDIST_WORKER', 'main'))"
-        + ".write_text(str(getattr(session.config.option, 'maxprocesses', None)))\n",
+        + ".write_text(str(getattr(session.config.option, 'maxprocesses', None)))\n"
+        + "def pytest_collection_finish(session):\n"
+        + "    from pathlib import Path\n"
+        + "    if _riegel.verz is not None:\n"
+        + "        p = _riegel.verz / 'pytest_laeufe.jsonl'\n"
+        + "        if p.exists():\n"
+        + "            Path('sammlung.jsonl').write_bytes(p.read_bytes())\n",
         encoding="utf-8")
     (tmp_path / "test_klein.py").write_text("def test_klein():\n    assert 1 + 1 == 2\n", encoding="utf-8")
     args = ["-n", "2"] if modus != "ohne" else ["-p", "no:xdist"]
@@ -279,5 +286,137 @@ def test_echter_kleinlauf(tmp_path, modus):
         assert log(verz)[-1]["ereignis"] == "freigabe"
         assert len(list(tmp_path.glob("option-gw*"))) == (5 if modus == "tx" else 2)
     else:
-        assert not verz.exists()
+        if modus == "ohne":
+            # GL-43 R6: echte Sammlung und Fortbestand nach sessionfinish.
+            daten = (tmp_path / "sammlung.jsonl").read_bytes()
+            assert (verz / "pytest_laeufe.jsonl").read_bytes() == daten
+            zeilen = [json.loads(z) for z in daten.splitlines()]
+            assert len(zeilen) == 1 and zeilen[0]["dateien"] == 1
+            pruefe_laufzeile(zeilen[0])
+        else:
+            assert not verz.exists()
         assert "[lastriegel]" not in ergebnis.stderr
+
+
+# GL-43 R1-R9: naechster Bestandstest test_dateischwelle_zaehlt_verschiedene_dateien
+# prueft die Entscheidung, nicht den append-only Messbeleg des regulaeren Kleinlaufs.
+def laufzeilen(tmp_path):
+    return [json.loads(z) for z in (tmp_path / "pytest_laeufe.jsonl").read_text().splitlines()]
+
+
+def pruefe_laufzeile(zeile):
+    assert set(zeile) == {"pid", "start", "dateien", "crc"}
+    assert all(type(v) in (int, float) for v in zeile.values())
+    assert zeile["crc"] == zlib.crc32(
+        f"{zeile['pid']}:{zeile['start']!r}:{zeile['dateien']}".encode("ascii"))
+
+
+def test_laufzeile_kleinlauf(tmp_path):
+    rie = r.Riegel({"KS_START_DIR": str(tmp_path)}, messer=lambda: 0)
+    rie.einlassen(option(), ("a.py", "b.py", "a.py"))
+    zeilen = laufzeilen(tmp_path)
+    assert len(zeilen) == 1 and zeilen[0]["dateien"] == 2
+    assert zeilen[0]["pid"] == os.getpid()
+    assert zeilen[0]["start"] == rie.koordination.psutil.Process().create_time()
+    pruefe_laufzeile(zeilen[0])
+    assert rie.ticket is None
+
+
+def test_laufzeile_generator_einmal_gelesen(tmp_path):
+    rie = r.Riegel({"KS_START_DIR": str(tmp_path)})
+    rie.einlassen(option(), (f"{i}.py" for i in range(3)))
+    assert laufzeilen(tmp_path)[0]["dateien"] == 3
+
+
+def test_laufzeile_komplettlauf_keine_zeile(tmp_path):
+    rie = r.Riegel({"KS_START_DIR": str(tmp_path)}, messer=lambda: 0)
+    try:
+        rie.einlassen(option(), (f"{i}.py" for i in range(21)))
+        assert rie.ticket is not None and rie.ticket.nr is not None
+        assert not (tmp_path / "pytest_laeufe.jsonl").exists()
+    finally:
+        rie.freigeben()
+
+
+def test_laufzeile_freigeben_loescht_nichts(tmp_path):
+    pfad = tmp_path / "pytest_laeufe.jsonl"
+    fremd = b'{"fremd":1}\n{"fremd":2}\n'
+    pfad.write_bytes(fremd)
+    rie = r.Riegel({"KS_START_DIR": str(tmp_path)})
+    rie.einlassen(option(), ("a.py",))
+    vorher = pfad.read_bytes()
+    assert len(vorher.splitlines()) == 3 and vorher.startswith(fremd)
+    assert json.loads(vorher.splitlines()[-1])["pid"] == os.getpid()
+    rie.freigeben()
+    assert pfad.read_bytes() == vorher
+
+
+def test_laufzeile_haengt_nur_an(tmp_path):
+    pfad = tmp_path / "pytest_laeufe.jsonl"
+    fremd = b'{"pid":1}\n{"pid":2}\n'
+    pfad.write_bytes(fremd)
+    rie = r.Riegel({"KS_START_DIR": str(tmp_path)})
+    rie.einlassen(option(), ("a.py",))
+    nachher = pfad.read_bytes()
+    assert nachher[:len(fremd)] == fremd
+    assert len(nachher[len(fremd):].splitlines()) == 1
+    pruefe_laufzeile(json.loads(nachher[len(fremd):]))
+
+
+def test_laufzeile_einmal_je_prozess(tmp_path):
+    rie = r.Riegel({"KS_START_DIR": str(tmp_path)})
+    for _ in range(2):
+        rie.einlassen(option(), ("a.py",))
+    assert len(laufzeilen(tmp_path)) == 1
+
+
+def test_laufzeile_schreibfehler_laut(tmp_path, capsys):
+    (tmp_path / "pytest_laeufe.jsonl").mkdir()
+    rie = r.Riegel({"KS_START_DIR": str(tmp_path)})
+    rie.einlassen(option(), ("a.py",))
+    assert "[lastriegel]" in capsys.readouterr().err
+    assert rie.ticket is None
+
+
+def test_laufzeile_frei_und_xdist(tmp_path):
+    for i, env in enumerate(({"GITHUB_ACTIONS": "true"}, {},
+                             {"PYTEST_XDIST_WORKER": "gw0"})):
+        ort = tmp_path / str(i)
+        rie = r.Riegel(dict(env, KS_START_DIR=str(ort)), messer=lambda: 0)
+        try:
+            if env:
+                rie.einlassen(option(), ("a.py",))
+            else:
+                rie.einlassen(option(numprocesses=1))
+            assert not (ort / "pytest_laeufe.jsonl").exists()
+        finally:
+            rie.freigeben()
+
+
+@pytest.mark.parametrize("wert", ["aus", " Aus "])
+def test_laufzeile_nicht_bei_koordination_aus(tmp_path, wert):
+    rie = r.Riegel({"KS_START_DIR": str(tmp_path), "KS_START_KOORDINATION": wert})
+    rie.einlassen(option(), ("a.py",))
+    assert not (tmp_path / "pytest_laeufe.jsonl").exists()
+
+
+def test_laufzeile_nicht_bei_tor_modul_fehlt(tmp_path, monkeypatch, capsys):
+    def kaputt():
+        raise ImportError("Probe")
+    monkeypatch.setattr(r, "koordination_laden", kaputt)
+    rie = r.Riegel({"KS_START_DIR": str(tmp_path)})
+    assert rie.importfehler
+    rie.einlassen(option(), ("a.py",))
+    assert not (tmp_path / "pytest_laeufe.jsonl").exists()
+    assert "[lastriegel]" in capsys.readouterr().err
+
+
+def test_laufzeile_nicht_bei_bestehendem_ticket(tmp_path):
+    rie = r.Riegel({"KS_START_DIR": str(tmp_path)}, messer=lambda: 0)
+    try:
+        rie.einlassen(option(numprocesses=1))
+        assert rie.ticket is not None and rie.ticket.nr is not None
+        rie.einlassen(option(), ("a.py",))
+        assert not (tmp_path / "pytest_laeufe.jsonl").exists()
+    finally:
+        rie.freigeben()

@@ -48,6 +48,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+_SKRIPTE_DIR = str(Path(__file__).resolve().parent)
+if _SKRIPTE_DIR not in sys.path:
+    sys.path.insert(0, _SKRIPTE_DIR)
+import verschiebung_erkennen as ve  # noqa: E402  (Ticket #4260: Merkmal "verschoben, unveraendert")
+
 TRAILER_SCHLUESSEL = "Test-entfernt"
 TRENNER = " | "
 # Grenze je Git-Aufruf: Schutz gegen ein haengendes git (Lock, Netz-Laufwerk) im
@@ -244,13 +249,47 @@ def gueltige_abmeldungen(repo: Path, basis: str,
     return gueltig, befunde, hinweise
 
 
+def _umgezogene(repo: Path, basis: str, kopf: str, basis_ids: dict[str, str],
+                kopf_ids: dict[str, str], fehlend: list[str]) -> dict[str, str]:
+    """Ticket #4260 (E25): {fehlende JUnit-ID: JUnit-ID im Kopf} fuer Tests, deren Funktion unveraendert umgezogen ist.
+
+    Bedingungen: (1) die Funktion der ID (Parameter-Teil ab dem ersten `[` abgeschnitten) ist ein Umzug oder eine
+    Kopie mit gleichem Rumpf und der Ursprung fehlt im Kopf; (2) die gleiche ID mit gleichem Parameter-Teil wird im
+    Kopf gesammelt (fehlt ein Parameter, bleibt die ID verschwunden); (3) jede gesammelte Kopf-ID deckt hoechstens
+    eine fehlende Basis-ID, am Ort erhaltene IDs sind vorher reserviert. Kein Hash-Lauf, wenn keine `.py` unter
+    tests/ im Unterschied der Staende liegt. Ein Git-Fehler ist ein Vergleichsfehler (Exit 2), nie still gruen."""
+    if not fehlend:
+        return {}
+    geaendert = _git(repo, "diff-tree", "-r", "--name-only", "--no-commit-id", "-z", basis, kopf, "--", "tests/")
+    if not any(p.endswith(".py") for p in geaendert.split("\0")):
+        return {}
+    try:
+        verschiebung = ve.verschoben_stand(repo, ve.Ref(basis), ve.Ref(kopf), unter="tests/")
+    except ve.VerschiebungsFehler as exc:
+        raise VergleichsFehler(f"Verschiebungs-Merkmal nicht lesbar: {exc}") from exc
+    reserviert = set(kopf_ids) & set(basis_ids)
+    verbraucht: set[str] = set()
+    erg: dict[str, str] = {}
+    for tid in fehlend:
+        node = basis_ids[tid]
+        for ziel in verschiebung.basis_zu_kopf.get(ve.funktion_der_id(node), []):
+            kandidat = junit_id(ziel + ve.parameter_teil(node))
+            if kandidat in kopf_ids and kandidat not in reserviert and kandidat not in verbraucht:
+                verbraucht.add(kandidat)
+                erg[tid] = kandidat
+                break
+    return erg
+
+
 def vergleiche(args: argparse.Namespace) -> int:
     basis_ids = lies_liste(Path(args.basis_liste))
     kopf_ids = lies_liste(Path(args.kopf_liste))
     repo = Path(args.repo)
     fehlend = sorted(set(basis_ids) - set(kopf_ids))
+    umgezogen = _umgezogene(repo, args.basis, args.kopf, basis_ids, kopf_ids, fehlend)
     print(f"Testlisten-Vergleich: Basis {len(basis_ids)} Tests, Kopf {len(kopf_ids)} Tests, "
-          f"neu {len(set(kopf_ids) - set(basis_ids))}, fehlend {len(fehlend)}")
+          f"neu {len(set(kopf_ids) - set(basis_ids))}, fehlend {len(fehlend)}"
+          + (f", davon verschoben {len(umgezogen)}" if umgezogen else ""))
     # Commit-Zeilen immer pruefen (auch ohne fehlende Tests): eine ungueltige Zeile ist rot.
     abmeldungen, befunde, hinweise = gueltige_abmeldungen(repo, args.basis, args.kopf)
     ab_ids = {a.ziel for a in abmeldungen if not a.ist_datei}
@@ -267,7 +306,10 @@ def vergleiche(args: argparse.Namespace) -> int:
     for tid in fehlend:
         if abgemeldet(tid):
             print(f"abgemeldet: {tid}")
-    ungedeckt = [tid for tid in fehlend if not abgemeldet(tid)]
+    for tid in fehlend:
+        if tid in umgezogen and not abgemeldet(tid):
+            print(f"verschoben: {tid} -> {umgezogen[tid]}")
+    ungedeckt = [tid for tid in fehlend if not abgemeldet(tid) and tid not in umgezogen]
     for hinweis in hinweise:
         print(f"Hinweis: {hinweis}")
     for befund in befunde:
@@ -283,7 +325,9 @@ def vergleiche(args: argparse.Namespace) -> int:
               f"`{TRAILER_SCHLUESSEL}: tests/test_x.py | <Grund>`.")
     if ungedeckt or befunde:
         return 1
-    print("Testlisten-Vergleich gruen: kein Test ohne Abmeldung verschwunden")
+    verschoben = len([t for t in fehlend if t in umgezogen and not abgemeldet(t)])
+    print("Testlisten-Vergleich gruen: kein Test ohne Abmeldung verschwunden"
+          + (f" ({verschoben} verschoben, unveraendert)" if verschoben else ""))
     return 0
 
 

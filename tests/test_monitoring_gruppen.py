@@ -24,9 +24,33 @@ def test_load_and_provisioning():
     assert prom["global"]["scrape_interval"] == "15s"
     assert prom["rule_files"] == ["@@KS_REPO@@/tools/monitoring/prometheus/ks_gruppen.rules.yml"]
     assert source["datasources"][0]["uid"] == "ks-prometheus"
-    assert provider["providers"][0]["options"]["path"] == "G:/00_AI_Projekte/01_Bau_System/Bau_System/tools/monitoring/grafana/dashboards"
+    # Grafana liest das Dashboard aus dem Hauptordner des aktuellen Arbeitslaufwerks
+    # (#4205: Umzug G: -> D:; G: bleibt als Quelle, nicht mehr als Pfad).
+    assert provider["providers"][0]["options"]["path"] == "D:/00_AI_Projekte/01_Bau_System/Bau_System/tools/monitoring/grafana/dashboards"
     assert len(rules["groups"][0]["rules"]) == 8
     assert dashboard["uid"] == "ks-last-tor"
+
+
+def test_t4205_3_dashboard_und_lastsicht_regeln_filtern_c_d_g():
+    """Faengt: Panels 6/22 und die Latenz-Regeln blieben auf `[CG]` fest verdrahtet;
+    D: fehlte nach dem Umzug auf das neue Arbeitslaufwerk in Dashboard und Regeln."""
+    _, rules, _, _, dashboard = load()
+    for pid in (6, 22):
+        panel = next(p for p in dashboard["panels"] if p["id"] == pid)
+        treffer = [m.group(1) for t in panel["targets"]
+                   for m in [re.search(r'volume=~"\[([A-Z]+)\]:', t["expr"])] if m]
+        assert treffer and set(treffer) == {"CDG"}, (pid, treffer)
+    latenz = [r for g in rules["groups"] if g["name"] == "ks_lastsicht"
+              for r in g["rules"] if r["record"].startswith("ks:datentraeger")]
+    assert len(latenz) == 2
+    for r in latenz:
+        assert re.search(r'volume=~"\[CDG\]:', r["expr"]), r["record"]
+    # Panel 23 nutzt die Latenz-Regeln; sein Titel nennt die drei Laufwerke.
+    panel23 = next(p for p in dashboard["panels"] if p["id"] == 23)
+    assert "Datenträger C:/D:/G:" in panel23["title"]
+    # kein Rueckfall auf [CG] irgendwo im Repo-Dashboard
+    roh = (ROOT / "grafana/dashboards/ks_last_und_tor.json").read_text(encoding="utf-8")
+    assert "[CG]" not in roh
 
 
 def test_roles_only_python_and_precedence():
@@ -522,7 +546,8 @@ def test_set_phase_dashboard_form_gl23():
 
     erlaubt = {"ks:set_phase_code", "ks:set_inaktiv_sekunden", "ks:set_bekannt", "ks:set_phase_jetzt",
                "ks_set_wartet_auf_hans", "ks_set_ci_laeuft", "ks_set_extern_stand_zeitpunkt_sekunden"}
-    gl23 = [p for p in alle if p["id"] >= 70 and p["type"] != "row"]
+    # IDs 70-99 gehören GL-23; ab 100 folgen spätere Zeilen (z. B. Mini-Last GL-25), Bereich nur abgegrenzt, Prüfung unverändert
+    gl23 = [p for p in alle if 70 <= p["id"] < 100 and p["type"] != "row"]
     ohne_filter = {"Wartet auf Hans", "Stand der Wartet-Anzeige"}
     erwartete_map = {"0": ("Ruhend", "#808080"), "1": ("Graph-Rahmen", "#5794F2"),
                      "2": ("Modell-Lauf", "#B877D9"), "3": ("Prüfen/Audit", "#EAB839"),
@@ -655,3 +680,35 @@ def test_windows_mini_pruefung_wird_rot_bei_verdorbener_umbenennung():
     import pytest
     with pytest.raises(AssertionError):
         _mini_pruefen(prom)
+
+
+def test_dashboard_mini_last_zeile():
+    """GL-25 R7: Zeile Mini (hans-mini) nutzt nur den Job windows_mini (fängt falsche Namen/Job im JSON, nicht die Anzeige)."""
+    _, _, _, _, dashboard = load()
+    panels = dashboard["panels"]
+    ids = [p["id"] for p in panels]
+    assert len(ids) == len(set(ids))
+    assert any(p["type"] == "row" and p["title"] == "Mini (hans-mini)" for p in panels)
+    mini = [p for p in panels if p["title"].startswith("Mini:")]
+    assert len(mini) == 14
+    for p in mini:
+        for t in p["targets"]:
+            expr = t["expr"]
+            if "ks_testbaum" in expr:
+                assert 'job="windows_mini"' in expr, expr
+            else:
+                assert "windows_mini_" in expr, expr
+            assert re.search(r'(?<![\w"])windows_(?!mini_)', expr) is None, expr
+            if "ks:" in expr:  # Regeln nur mit Job-Filter auf den Mini
+                assert all('{job="windows_mini"}' in m.group(0) for m in re.finditer(r"ks:\w+(\{[^}]*\})?", expr)), expr
+                assert all("{" in m.group(0) for m in re.finditer(r"ks:\w+(\{[^}]*\})?", expr)), expr
+    alle = " ".join(t["expr"] for p in mini for t in p["targets"])
+    assert 'windows_mini_logical_disk_free_bytes{volume="C:"}' in alle
+    # Gitter: Mini-Panels überlappen weder einander noch die übrigen
+    for a in mini:
+        for b in panels:
+            if a is b or b["type"] == "row" and "gridPos" not in b:
+                continue
+            ga, gb = a["gridPos"], b["gridPos"]
+            assert (ga["x"] + ga["w"] <= gb["x"] or gb["x"] + gb["w"] <= ga["x"]
+                    or ga["y"] + ga["h"] <= gb["y"] or gb["y"] + gb["h"] <= ga["y"]), (a["id"], b["id"])

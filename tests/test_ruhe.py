@@ -17,16 +17,34 @@ import nachzug  # noqa: E402
 import ruhe  # noqa: E402
 
 
+# Nur Repo-Aufloesung und Eltern-Abfrage; kein Import einer anderen Testdatei.
+FAKE_GH = r'''
+import json, sys
+if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
+    sys.stdout.write(json.dumps({"message": "No parent issue found", "status": "404"}))
+    sys.exit(1)
+if sys.argv[1:3] == ["repo", "view"]:
+    sys.stdout.write(json.dumps({"nameWithOwner": "Hans-Henschel/kalter-stern"}))
+    sys.exit(0)
+sys.stderr.write("unerwartet: %r" % (sys.argv[1:],))
+sys.exit(2)
+'''
+
+
 @pytest.fixture
 def ordner(tmp_path, monkeypatch):
     """Ordner mit Auftrag.md (Rolle) und umgelenktem `_runtime`."""
     laufzeit = tmp_path / "runtime"
     monkeypatch.setenv("KS_ANGEBOTE_MERK_ORDNER", str(laufzeit))
     monkeypatch.setenv("KS_NACHZUG_MERK_ORDNER", str(tmp_path / "merk"))
+    gh_py = tmp_path / "fake_gh.py"
+    gh_py.write_text(FAKE_GH, encoding="utf-8")
+    monkeypatch.setenv("KS_GH_BIN", json.dumps([sys.executable, str(gh_py)]))
     monkeypatch.delenv("KS_SELBSTLAUF_STILL", raising=False)
     monkeypatch.setattr(nachzug, "angebote_zeile", lambda cwd, nachmerken=None: "Angebot fällig (schließen): #7")
     monkeypatch.setattr(nachzug, "pruefe", lambda *a, **k: None)
-    wo = tmp_path / "ordner"
+    # Die Eltern-Abfrage braucht wie eine echte Ticket-Sitzung eine Ticket-Nummer.
+    wo = tmp_path / "2678"
     wo.mkdir()
 
     class O:
@@ -35,7 +53,8 @@ def ordner(tmp_path, monkeypatch):
 
         @staticmethod
         def rolle(name):
-            anfang = {"mini": "Mini: x", "ticket": "Ticket-Sitzung: x", "chef": "Chef: x"}[name]
+            # E1e: Alt-Wert entfernt; Negativfaelle in test_nachzug_hinweis T9.
+            anfang = {"mini": "Planer: x", "ticket": "Ticket-Sitzung: x", "chef": "Manager: x"}[name]
             (wo / "Auftrag.md").write_text("## Rolle\n%s\n\n## Erster Schritt\nx\n" % anfang, encoding="utf-8")
 
     O.rolle("mini")
@@ -108,7 +127,7 @@ def test_b6_b7_rollen_datei_und_texte():
     assert "öffnest keine anderen Tickets" in rolle and "`ENTSCHEIDUNG:`" in rolle
     assert "nennst weder ein Ticket noch einen Titel noch ein Ziel" in rolle
     kern = (REPO / "AGENTS.md").read_text(encoding="utf-8")
-    assert "nennen die Folge-Optionen keine anderen Tickets und keinen Weiterweg mit anderen Tickets" in kern
+    assert "nennen die Folge-Optionen keine anderen Tickets und keinen Weiterweg mit ihnen" in kern
     ablauf = (REPO / "regeln/uebergabe-zwischen-ticket-sitzungen/regel_uebergabe_stand_notiz_wiederaufnahme_2026-11-15_ticket-1978.md").read_text(encoding="utf-8")
     assert "Ist das Ticket zu groß, legt die Sitzung kein Ticket an" in ablauf
     assert "für den Rest **zuerst** ein neues Ticket" not in ablauf

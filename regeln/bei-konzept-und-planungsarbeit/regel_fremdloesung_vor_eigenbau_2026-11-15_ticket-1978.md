@@ -1,6 +1,6 @@
 ---
 name: Fremdlösung vor Eigenbau — Nachweis in vier Angaben
-description: "[P0] Baut eine Welle eine neue Fähigkeit, führt der Plan je Fähigkeit einen vollständigen, nachprüfbaren Fremdlösungs-Nachweis (vier Angaben); ohne Nachweis kein Bau, das Eigenbau-Urteil trifft der Router sichtbar."
+description: "[P0] Neue Fähigkeit: je Fähigkeit ein nachprüfbarer Fremdlösungs-Nachweis (vier Angaben) im Plan; ohne ihn kein Bau, das Eigenbau-Urteil ist Router-Sache."
 metadata:
   type: regel
 lagen:
@@ -60,14 +60,16 @@ Findet die Suche **nichts**, steht das genauso im Plan-Doc: *„gesucht mit ⟨B
 
 1. **Die Welle gilt als nicht geplant.**
 2. **Der Stopp bleibt; gebauter Code wird nicht nachträglich legitimiert und nicht automatisch zurückgedreht.** Kein „ist ja schon da" — und auch kein Reflex-`git checkout`/`restore`: erst den Stand sichern, dann den Fund triagieren (A/B/C/D). Eine Rückdreh-Entscheidung ist bewusst getroffen, keine Pauschale (`regeln/bei-werkzeug-shell-und-git-nutzung/feedback_kein_git_restore_bei_fehler.md`).
-3. **Eintrag ins Fehlerbild-Memo erst beim Wiederholungsfall** (`docs/befunde/MEMO_Bau-Fehlerbilder.md`, Konstruktionsfehler beim zweiten Mal gebaut; Eintrag nur über `scripts/befunde.py`, nie von Hand, Kern `AGENTS.md:95`): Datum, Set, Fähigkeit und das Fremdprodukt, das es gegeben hätte.
+3. **Eintrag ins Fehlerbild-Memo erst beim Wiederholungsfall** (`docs/befunde/MEMO_Bau-Fehlerbilder.md`, Konstruktionsfehler beim zweiten Mal gebaut; Eintrag nur über `scripts/befunde.py`, nie von Hand, Kern `AGENTS.md` §„Prozess-Gates (P1 — zwingend am Trigger; Skript-Moment siehe Skript-Kette unten)“): Datum, Set, Fähigkeit und das Fremdprodukt, das es gegeben hätte.
 
-**Keine Sicherheitsbauorgien:** **Erst läuft das System, dann kommen die Schranken:**
+**Keine Sicherheitsbauorgien:** Im Regelfall läuft **zuerst das System und danach kommen die Schranken**, damit der Betrieb nicht an Absicherungen scheitert, die noch keinen Schaden belegen:
 
-* Ein Prüf-Fund zur Sicherheit ist **kein automatischer Blocker**. Er wird als Befund notiert und **später** entschieden.
-* **Blocker ist nur, was den Betrieb trifft:** es läuft nicht, es hängt, es misst falsch. Davon unberührt bleiben die harten Regeln des Kerns (Halte-Liste, Secret- und Hauptordner-Regeln, Löschungs-Tor, Draft-first; `AGENTS.md:59`): sie binden auch ohne Betriebsfolge.
-* **Ausnahme, die kein Bau ist:** Gibt es den Riegel als Schalter oder Einzeiler im Fremdprodukt, wird er gesetzt — das ist Konfiguration, keine Bauorgie.
+* Ein Prüf-Fund zur Sicherheit ist im Regelfall **kein automatischer Blocker**: Er wird als Befund notiert und **später** entschieden.
+* **Als Blocker gilt im Regelfall, was den Betrieb trifft:** es läuft nicht, es hängt, es misst falsch. Davon unberührt bleiben die harten Regeln des Kerns (Halte-Liste, Secret- und Hauptordner-Regeln, Löschungs-Tor, Draft-first; `AGENTS.md` §„Weitere P0-Regeln“): sie binden auch ohne Betriebsfolge.
+* **Ausnahme, die kein Bau ist:** Gibt es den Riegel als Schalter oder Einzeiler im Fremdprodukt, wird er im Regelfall gesetzt, weil das Konfiguration ist und keine Bauorgie.
 * **In den Audit-Auftrag gehören keine Angreifer-Prüffragen**, solange kein Angreifer im Anwendungsfall vorkommt (gilt für `WFB-AUDIT-02`).
+
+Abweichung vom Regelfall des Teils „Keine Sicherheitsbauorgien“ (Einleitung und die ersten drei Punkte) mit Grund offen ausweisen (`regel_hinweis_statt_grenze`); der Fremdlösungs-Nachweis, der Vergleichslauf, die Ausschlusswege, „Folge bei Verstoß“ und die Handgriff-Zeile bleiben wörtlich.
 
 **Herkunft (ungeprüfte Praxis, 2026-08-12):**
 Datum = Tag, an dem die Regel auf `main` ging (Commit `bb2c75481`, „SYS-FVE-01 nach main“); das Datum der Hans-Direktive selbst ist nicht belegt.

@@ -1230,7 +1230,8 @@ TEILBAUM_2_2_A = (
     "scripts/bench/tempo_1169/tempo_lauf.py", "scripts/brief_preflight.py", "scripts/build.py",
     "scripts/clean_child_env.py", "scripts/go_sichtung_lauf.py", "scripts/herzschlag.py",
     "scripts/herzschlag_runner.py", "scripts/hygiene_checks.py", "scripts/ks_bau_lauf_messung.py",
-    "scripts/langfuse_bewertung.py", "scripts/main_read.py", "scripts/papier_check.py",
+    "scripts/langfuse_bewertung.py", "scripts/laufwerke.py", "scripts/main_read.py",
+    "scripts/papier_check.py",
     "scripts/pfadliste.py", "scripts/po_auszaehlung/po_analyse_f/img2.py",
     "scripts/po_auszaehlung/po_analyse_f/img4.py", "scripts/po_auszaehlung/po_analyse_f/img5.py",
     "scripts/po_auszaehlung/po_analyse_f/img6.py", "scripts/po_auszaehlung/po_analyse_f/img7.py",
@@ -1239,14 +1240,16 @@ TEILBAUM_2_2_A = (
 )
 
 
-# Begruendung (V7): Router-Urteil Runde 3 (#3544) laesst genau EINE bekannte Restzeile stehen —
-# herzschlag.WORKTREES_VORGABE fuer den sparse-Checkout aus ks-herzschlag.yml; Aufloesung in
-# W-KSBAU-8, dann faellt diese Ausnahme weg. Die Messlatte selbst nimmt nichts aus.
-RESTZEILEN_2_2_A = {"C3": {"scripts/herzschlag.py": 1}}
+# Begruendung (V7): die fruehere Restzeile herzschlag.WORKTREES_VORGABE liegt seit dem Umzug auf D:
+# (#3517) nicht mehr auf G:; diese Ausnahme ist weggefallen. Eine Restzeile bleibt (#4205):
+# laufwerke.ZUSATZ_LAUFWERKE traegt das ueberwachte Zusatz-Laufwerk G: offen als ausgewiesene
+# Restzeile (Wurzel-Vertrag 7.2, Fuenfte Restzeile): es ist ein ueberwachtes Laufwerk, kein
+# Werkstatt-Pfad; Quelle Hans 2026-12-12, #4205. Die Messlatte selbst nimmt nichts aus.
+RESTZEILEN_2_2_A = {"C24": {"scripts/laufwerke.py": 1}}
 
 
 def test_zaehler_teilbaum_2_2_a_nur_bekannte_restzeile():
-    """Faengt: Rueckfall eines festen Orts oder Papier-Pfads in eine der 24 Dateien."""
+    """Faengt: Rueckfall eines festen Orts oder Papier-Pfads in eine der 25 Dateien."""
     wurzel = m._SKRIPT_ORDNER.parent
     assert all((wurzel / rel).is_file() for rel in TEILBAUM_2_2_A)
     funde = {}
@@ -1257,9 +1260,9 @@ def test_zaehler_teilbaum_2_2_a_nur_bekannte_restzeile():
         if treffer:
             funde[name] = treffer
     assert funde == RESTZEILEN_2_2_A
-    zeilen = (wurzel / "scripts/herzschlag.py").read_text(encoding="utf-8").splitlines()
-    [rest] = [z for z in zeilen if re.search(m.C3_MUSTER, z)]
-    assert rest.startswith("WORKTREES_VORGABE = ")
+    zeilen = (wurzel / "scripts/laufwerke.py").read_text(encoding="utf-8").splitlines()
+    [rest] = [z for z in zeilen if re.search(m.C24_MUSTER, z)]
+    assert rest.startswith("ZUSATZ_LAUFWERKE = "), rest
 
 
 def test_zaehler_muster_aus_teilen_unveraendert():
@@ -1479,7 +1482,7 @@ TEILBAUM_2_3_B = tuple("tests/" + name for name in (
 
 # Begruendung (V7): die Zeilen im Node-Test sind Eingabedaten (Sitzungs-Verzeichnisse, an denen das
 # Plugin den Hauptordner erkennen soll), kein Text; offen ausgewiesen statt zerlegt.
-RESTZEILEN_2_3_B = {"C3": {"tests/opencode_alltag.test.mjs": 8}}
+RESTZEILEN_2_3_B = {"C3": {"tests/opencode_alltag.test.mjs": 7}}
 
 
 def test_zaehler_teilbaum_2_3_b_nur_ausgewiesene_restzeilen():
@@ -1575,7 +1578,9 @@ RESTZEILEN_2_3_FIXTURES = {
 
 _RESTZEILEN_2_3_C12_TEST = {
     "C3": {"tests/test_agy_hooks_e712d.py": 1},
-    "C5": {"tests/fixtures/bauplaene_testdaten/liste_w-abbau-11.txt": 7,
+    # #3392 r17: 9 statt 7 - die Liste fuehrt seit E9.4 zwei Ausfall-Akten-Pfade
+    # (t3392_...md, woertlicher Audit-Ausfall) als bewusste Reste (Kommentar in der Liste, Teil 2).
+    "C5": {"tests/fixtures/bauplaene_testdaten/liste_w-abbau-11.txt": 9,
            "tests/fixtures/worker_deadcode/dead.txt": 2},
     "SH": {"tests/_ort_hilfe.py": 1,
            "tests/fixtures/ci_testweg/run42498213290_jobs.json": 1,
@@ -1590,9 +1595,17 @@ RESTZEILEN_2_3_C12 = {
 }
 
 
+#: Etappe 5.1b (#3547): diese Testdateien haben nach dem Verschieben ihrer Werkstatt-Faelle keinen
+#: eigenen Test mehr und heissen seitdem als Helfer `tests/_<name>.py` (Inhalt unveraendert); die
+#: Messlatten zaehlen dieselben Zeilen unter dem neuen Namen.
+UMBENANNT_5_1B = {"tests/test_%s.py" % n: "tests/_%s.py" % n for n in (
+    "docwacht_uebersicht_grob_beispiele", "gl5_cache_main_workflow", "t2304_w11_beispiele",
+    "worker_newsfeed_auftrag")}
+
+
 #: Die 45 Testdateien der Teilbaeume 2.3-C3 und 2.3-C4 (Literale in Fixtures, Test-Eingaben,
 #: Platzhaltern und erwarteten Werten).
-TEILBAUM_2_3_C34 = tuple("tests/test_%s.py" % name for name in (
+TEILBAUM_2_3_C34 = tuple(UMBENANNT_5_1B.get("tests/test_%s.py" % name, "tests/test_%s.py" % name) for name in (
     "graph_steuer_profil", "graph_stufe1_e3_plannode", "herzschlag", "lastsicht", "mainfolder",
     "modell_hinweise_cockpit_beispiele", "monitoring_gruppen", "nachzug",
     "namensliste_register_konsistenz", "oc_disziplin_reminder", "oc_kontext_melder", "orca_ticket",
@@ -1617,11 +1630,11 @@ TEILBAUM_2_3_C34 = tuple("tests/test_%s.py" % name for name in (
 # namensliste / set_schalter: geprueft wird das Urteil ueber genau diesen festen Werkstatt-Ort.
 RESTZEILEN_2_3_C34 = {
     "C3": {"tests/test_mainfolder.py": 1,
-           "tests/test_monitoring_gruppen.py": 1,
            "tests/test_namensliste_register_konsistenz.py": 1,
            "tests/test_pi_gate_adapter_shell.py": 1,
            "tests/test_set_schalter.py": 1},
     "C23": {"tests/test_mainfolder.py": 1, "tests/test_nachzug.py": 1},
+    "C24": {"tests/test_worker_systemzustand.py": 1},
 }
 
 
@@ -1632,7 +1645,7 @@ def _teilbaum_dateien(*namen):
     quelle = Path(__file__).resolve().parent / "fixtures" / "ks_bau_schnitt_2_2" / "gruppen.json"
     gruppen = json.loads(quelle.read_text(encoding="utf-8"))["teilbaeume"]
     je_name = {g["teilbaum"].split()[0]: g["dateien"] for g in gruppen}
-    return tuple(rel for name in namen for rel in je_name[name])
+    return tuple(UMBENANNT_5_1B.get(rel, rel) for name in namen for rel in je_name[name])
 
 
 TEILBAUM_2_3_A12 = _teilbaum_dateien("2.3-A1", "2.3-A2")
@@ -1648,11 +1661,11 @@ TEILBAUM_2_3_A34 = _teilbaum_dateien("2.3-A3", "2.3-A4")
 # Begruendung (V7): (1) `tests/test_ks_bau_lauf_messung.py` ist die Messlatte selbst; ihre Eingaben fuer
 # die Zaehler-Tests (Quelltext-Schnipsel mit Werkstatt-, Papier- und Runner-Literal) muessen das Muster
 # woertlich tragen, sonst prueften sie den Zaehler nicht (Selbstausnahme laut GRENZEN). (2)
-# `tests/test_regelkarte_w_rk_2_beispiele.py`: die erwartete Beschreibung einer echten Regel nennt den
-# Hauptordner woertlich; der Test vergleicht gegen den versionierten Regel-Kopf, eine Ableitung aus
-# `wurzeln` wuerde in der CI einen anderen Ort liefern.
+# `tests/test_regelkarte_w_rk_2_beispiele.py` traegt seit O3 (#4093) keinen C3-Treffer mehr: die dort
+# erwartete Beschreibung ist gekuerzt und nennt keinen Hauptordner-Literal; die Datei bleibt in der Liste,
+# damit ein neu eingeschleppter Literal auffaellt.
 RESTZEILEN_2_3_A34 = {
-    "C3": {"tests/test_ks_bau_lauf_messung.py": 7, "tests/test_regelkarte_w_rk_2_beispiele.py": 1},
+    "C3": {"tests/test_ks_bau_lauf_messung.py": 7},
     "C23": {"tests/test_ks_bau_lauf_messung.py": 3},
     "C24": {"tests/test_ks_bau_lauf_messung.py": 2},
     "C5": {"tests/test_ks_bau_lauf_messung.py": 2},
@@ -1663,7 +1676,7 @@ RESTZEILEN_2_3_A34 = {
 #: Die Dateien der Teilbaeume 2.4-D1..D4 und 2.4-X (Papier und Config-Texte); Quelle wie oben.
 TEILBAUM_2_4_DX = _teilbaum_dateien("2.4-D1", "2.4-D2", "2.4-D3", "2.4-D4", "2.4-X")
 
-# Begruendung (V7), Restzeilen je Datei: (1) `ks-tests-pc.yml` (2): beabsichtigter Sperrpfad des Haupt-PC als
+# Begruendung (V7), Restzeilen je Datei: (1) `ks-tests-pc.yml`: seit dem Umzug auf D: (#3517) ohne Restzeile (die frueheren zwei Zeilen waren der beabsichtigte Sperrpfad des Haupt-PC als
 # letztes Glied der Kette `KS_RUNNER_SPERRPFAD` > `KS_SYSTEM_ORT` > fester Sperrpfad (Wurzel-Vertrag, Klasse K4;
 # W-KSBAU-8 A2: auf dem Runner ist heute keine Variable gesetzt, die Zeile nennt laut die greifende Quelle). (2) `REFERENZ_Fremd-Integritaet.md`: `git worktree list`-Ausgabe des App-Speichers
 # als Beleg. (3) `REFERENZ_Runner-Zustand.md`: Beispiel-Ausgabe des Runner-Zustands, der Schluessel ist der
@@ -1691,7 +1704,6 @@ TEILBAUM_2_4_DX = _teilbaum_dateien("2.4-D1", "2.4-D2", "2.4-D3", "2.4-D4", "2.4
 # sie stehen mit Grund im Wurzel-Vertrag 7.2.
 RESTZEILEN_2_4_DX = {
     "C3": {
-        ".github/workflows/ks-tests-pc.yml": 2,
         "docs/referenz/REFERENZ_Fremd-Integritaet.md": 7,
         "docs/referenz/REFERENZ_Riegel_Fremdloesungs-Nachweis.md": 1,
         "docs/referenz/REFERENZ_Riegel_IST-Lage.md": 1,
@@ -1710,7 +1722,6 @@ RESTZEILEN_2_4_DX = {
         "docs/referenz/REFERENZ_SYS-TESTGATE-01_Messung-2026-08-28.md": 1,
         "docs/referenz/REFERENZ_Wurzel-Vertrag.md": 5,
         "docs/tech/SCRIPTS.md": 3,
-        "tools/monitoring/grafana/dashboards/provider.yaml": 1,
         "tools/monitoring/grafana/einrichten_clickhouse.ps1": 1,
         "tools/po_kontext_messung/e6_messung.py": 1,
     },
@@ -1723,9 +1734,13 @@ RESTZEILEN_2_4_DX = {
 TEILBAUM_2_4_KR = _teilbaum_dateien("2.4-K", "2.4-R1", "2.4-R2", "2.4-R3", "2.4-R4")
 
 # Begruendung (V7), Restzeilen je Datei: (S) Schutzpfad auf festen Ort, der Hook `.claude/settings.json`
-# schuetzt genau ihn: `AGENTS.md` (Schluessel-Datei und Hauptordner, 2), Wegweiser `bei-werkzeug-shell-und-git-nutzung`
-# (Hauptordner-Zeile und Writers-Room-Ordner, 2), `feedback_hauptordner_nie_handedit.md` (Beschreibung, Kern-Regel
-# und Herkunfts-/Abloese-Zeilen, 13), `reference_ks_enforcement_surface` (Sperrliste, 1), `regel_session_start_ende_
+# schuetzt genau ihn: `AGENTS.md` (Hauptordner, 1; das Schluessel-Datei-Literal config.txt (Schutzpfad K4)
+# entfiel mit Ticket #4936 — Datei laut Hans (2026-12-18) laengst geloescht, der Schutz bleibt in
+# `scripts/hooks/deny_policy.json` (schluessel-orte), dessen Sync `test_generate_deny_policy.sh` prueft),
+# Wegweiser `bei-werkzeug-shell-und-git-nutzung`
+# (Writers-Room-Ordner, 1), `feedback_hauptordner_nie_handedit.md` (Kern-Regel und Herkunfts-/Abloese-Zeilen, 12).
+# Die gekuerzte Beschreibung (O3, #4093) traegt keinen Pfad-Literal mehr, auch nicht im Wegweiser.
+# `reference_ks_enforcement_surface` (Sperrliste, 1), `regel_session_start_ende_
 # rehydrate` (Read-Sperre der Schluessel-Datei, 1), `project_writers_room_ordner_kein_ks` (Hans' fremder Ordner als
 # Schutz, dazu Herkunft, 9). (H) historische Herkunft/Beleg: `project_kalter_stern_setup.md` (Messbefund, Herkunft und
 # Abloese-Zeile; Fremd-Ordner des Produkt-Repos ohne Bezug zum System-Ort, 4), `feedback_hook_text_lauf_pruefen`
@@ -1735,13 +1750,13 @@ TEILBAUM_2_4_KR = _teilbaum_dateien("2.4-K", "2.4-R1", "2.4-R2", "2.4-R3", "2.4-
 RESTZEILEN_2_4_KR = {
     "C3": {
         ".opencode/agent/ks-code-auditor.md": 2,
-        "AGENTS.md": 2,
+        "AGENTS.md": 1,
         "agents/_subagent_briefing_reminder.md": 1,
-        "regeln/_wegweiser/bei-werkzeug-shell-und-git-nutzung.md": 2,
+        "regeln/_wegweiser/bei-werkzeug-shell-und-git-nutzung.md": 1,
         "regeln/bei-orientierung-im-projekt-setup-strategie-hintergrund/project_kalter_stern_setup.md": 4,
         "regeln/bei-regel-kern-und-memory-pflege/reference_ks_enforcement_surface_2026-09-11_claude-ext.md": 1,
         "regeln/bei-skill-edits/feedback_hook_text_lauf_pruefen_2026-11-15_ticket-1980.md": 1,
-        "regeln/bei-werkzeug-shell-und-git-nutzung/feedback_hauptordner_nie_handedit.md": 13,
+        "regeln/bei-werkzeug-shell-und-git-nutzung/feedback_hauptordner_nie_handedit.md": 12,
         "regeln/bei-werkzeug-shell-und-git-nutzung/project_writers_room_ordner_kein_ks_2026-09-09_claude-ext.md": 9,
         "regeln/vor-jedem-bau-schritt-ueberhaupt/regel_session_start_ende_rehydrate_2026-11-15_ticket-1978.md": 1,
     },
@@ -1761,11 +1776,13 @@ def test_zaehler_teilbaum_2_4_kr_nur_ausgewiesene_restzeilen():
         if treffer:
             funde[name] = treffer
     assert funde == RESTZEILEN_2_4_KR
-    # Die Zahl allein genuegt nicht: der Kern-Schutzpfad und der Pfad-Formen-Hinweis bleiben woertlich stehen.
-    # (Die Zeichenketten werden zusammengesetzt, sonst traefe die Messlatte ihren eigenen Test.)
+    # Die Zahl allein genuegt nicht: der Pfad-Formen-Hinweis bleibt woertlich stehen.
+    # (Die Zeichenkette wird zusammengesetzt, sonst traefe die Messlatte ihren eigenen Test.)
+    # V7-Abweichung: das fruehere Literal-Assert auf config.txt (Schutzpfad K4) im Kern entfaellt mit Ticket #4936
+    # (Datei laut Hans (2026-12-18) laengst geloescht; der Schutz liegt in deny_policy.json/settings.json und
+    # wird von test_generate_deny_policy.sh gesichert, nicht mehr durch Kern-Prosa).
     kern = (wurzel / "AGENTS.md").read_text(encoding="utf-8")
     laufwerk = "G" + ":"
-    assert f"`{laufwerk}/config.txt`" in kern
     assert f"`{laufwerk}/00_AI_Projekte/01_Bau_System/Bau_System` nie mit der Hand" in kern
 
 

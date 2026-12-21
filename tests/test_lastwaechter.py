@@ -1,17 +1,22 @@
 """GL-17C: echte Ablaeufe, Systemgrenzen lokal ersetzt, nie Netz/Kommentare."""
 from contextlib import nullcontext
 from dataclasses import replace
+import inspect
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import time
 from types import SimpleNamespace
+import urllib.error
+import zlib
 
 import psutil
 import pytest
 
 import lastwaechter as w
+import lastsicht
 from start_hilfe import verborgen_kwargs
 
 pytestmark = pytest.mark.schwer(
@@ -29,6 +34,9 @@ def grenzen(tmp_path, monkeypatch):
     monkeypatch.delenv("KS_START_KOORDINATION", raising=False)
     monkeypatch.delenv("KS_START_VORRANG", raising=False)
     (tmp_path / "textfile").mkdir()
+    def kein_netz(*args, **kwargs):
+        raise AssertionError("Netzgrenze: kein echter Prometheus-Aufruf im Test")
+    monkeypatch.setattr(lastsicht.urllib.request, "urlopen", kein_netz)
 
 
 class Uhr:
@@ -48,6 +56,7 @@ class Prozess:
         self.cmd = cmd if cmd is not None else [name, "arbeit.py"]
         self.eltern, self.cpu, self.start = list(eltern), cpu, start
         self.unlesbar = False
+        self.rss, self.vms, self.mem_unlesbar = 0, 0, False  # GL-45: Speicher-Attrappe
 
     def name(self):
         return self.info["name"]
@@ -73,6 +82,11 @@ class Prozess:
         if self.unlesbar:
             raise psutil.AccessDenied(self.pid)
         return self.eltern[0] if self.eltern else None
+
+    def memory_info(self):
+        if self.mem_unlesbar:
+            raise psutil.AccessDenied(self.pid)
+        return SimpleNamespace(rss=self.rss, vms=self.vms)
 
     def oneshot(self):
         return nullcontext()
@@ -141,10 +155,50 @@ def test_skript_etikett_scan_gruppe_kommentar(cmd, erwartet):
     assert g["skript"] == erwartet
     assert g["herkunft"] == "unbekannt"
     g["dauer"] = 0
-    text = w.kommentar(1321, [g])
+    text = w.kommentar(4101, [g])
     assert f"Art {g['art']}, Skript {erwartet}," in text
     assert "GEHEIMER_CODE" not in text and "privat" not in text
     assert "G:\\" not in json.dumps(g) and "C:\\" not in json.dumps(g)
+
+
+def test_meldung_nennt_rechner(monkeypatch):
+    """Faengt: Meldung ohne Rechnername; leerer/fehlerhafter Hostname wird `unbekannt`."""
+    import socket
+    monkeypatch.setattr(socket, "gethostname", lambda: "TESTRECHNER")
+    assert "(Rechner TESTRECHNER)" in w.kommentar(4101, [])
+    monkeypatch.setattr(socket, "gethostname", lambda: "")
+    assert "(Rechner unbekannt)" in w.kommentar(4101, [])
+    def werfen():
+        raise OSError("kein Name")
+    monkeypatch.setattr(socket, "gethostname", werfen)
+    assert "(Rechner unbekannt)" in w.kommentar(4101, [])
+
+
+def test_ziel_nur_sammelticket(tmp_path, monkeypatch):
+    """Faengt: Meldung an ein anderes Ticket als #4101 (z. B. #1321/#867)."""
+    assert w.ZIELE == (4101,)
+    ziel = fake_gh(tmp_path, monkeypatch)
+    u = Uhr()
+    a = waechter(tmp_path, u)
+    a.schritt()
+    u.schlafen(60)
+    a.schritt()
+    u.schlafen(60)
+    a.schritt()
+    assert [args[2] for args in aufrufe(ziel)] == ["4101"]
+
+
+def test_nachladen_ignoriert_alte_ziele(tmp_path):
+    """Faengt: Absturz beim Neustart, wenn das Alt-Protokoll Eintraege an #867/#1321 enthaelt."""
+    ordner = tmp_path / "start"
+    ordner.mkdir()
+    zeilen = [{"ereignis": "gemeldet", "ticket": nr, "zeit": 5000.0, "wurzeln": [[10, 1]]}
+              for nr in (867, 1321, 4101)]
+    (ordner / "lastwaechter.jsonl").write_text(
+        "\n".join(json.dumps(z) for z in zeilen) + "\n", encoding="utf-8")
+    b = w.Waechter(ordner=ordner, scanner=lambda: ({}, []))
+    assert set(b.gemeldet) == {4101} and set(b.letzte) == {4101}
+    assert (10, 1) in b.gemeldet[4101] and b.letzte[4101] == 5000.0
 
 
 def test_gewoehnliches_python_unter_build():
@@ -228,7 +282,7 @@ def test_schwere_muss_aufeinanderfolgen_claude_bleibt_container(tmp_path):
     g = a.schritt()
     assert len(g) == 1 and g[0]["programm"] == "python"
     assert g[0]["kerne"] == 1.2 and g[0]["schwer"]
-    assert len(versuche) == 2
+    assert len(versuche) == len(w.ZIELE)
     assert all("1 schwere Prozesse" in text and "Herkunft claude" in text
                for _, text in versuche)
 
@@ -281,10 +335,10 @@ def test_zwei_takte_sammeln_entprellen_und_neustart(tmp_path, monkeypatch):
     assert not ziel.exists()
     u.schlafen(60)
     assert a.schritt()[0]["schwer"]
-    assert len(aufrufe(ziel)) == 2
+    assert len(aufrufe(ziel)) == 1
     for args, nr in zip(aufrufe(ziel), w.ZIELE):
         assert args[:4] == ["issue", "comment", str(nr), "--body"]
-        assert args[4].startswith(f"Übergabe von lastwaechter (#3458) an ticket-{nr}:")
+        assert args[4].startswith(f"Übergabe von lastwaechter (#3458) an ticket-{nr} (Rechner ")
         # GL-17B B9 erlaubt das gepruefte Etikett, weiter nie den Befehl.
         assert "Skript arbeit.py," in args[4]
         assert "python.exe arbeit.py" not in args[4]
@@ -295,17 +349,17 @@ def test_zwei_takte_sammeln_entprellen_und_neustart(tmp_path, monkeypatch):
     a.offen[(11, 2)] = g
     u.schlafen(60)
     a.schritt()
-    assert len(aufrufe(ziel)) == 2
+    assert len(aufrufe(ziel)) == 1
     u.schlafen(w.MELDE_ABSTAND)
     a.schritt()
-    assert len(aufrufe(ziel)) == 4
+    assert len(aufrufe(ziel)) == 2
     b = waechter(tmp_path, u)
-    assert (10, 1) in b.gemeldet[1321]
-    assert b.letzte[1321] == u()
+    assert (10, 1) in b.gemeldet[4101]
+    assert b.letzte[4101] == u()
     for _ in range(3):
         u.schlafen(60)
         b.schritt()
-    assert len(aufrufe(ziel)) == 4
+    assert len(aufrufe(ziel)) == 2
 
 
 @pytest.mark.parametrize("modus", ["fehler", "fehlt", "timeout"])
@@ -316,10 +370,13 @@ def test_gh_fehler_ueberlebt_und_wiederholung_uebernaechster_takt(
         fake_gh(tmp_path, monkeypatch, modus)
     # 0,1 s testet die vorhandene Netzgrenze, keine Produktions-Stoppuhr.
     monkeypatch.setattr(ticket_sitzung, "GH_ZEITLIMIT", 0.1 if modus == "timeout" else 30)
-    assert not w._kommentar_senden(1321, "NICHT_PROTOKOLLIEREN", ordner=tmp_path)
+    assert not w._kommentar_senden(4101, "NICHT_PROTOKOLLIEREN", ordner=tmp_path)
     log = (tmp_path / "lastwaechter.jsonl").read_text(encoding="utf-8")
     assert '"ereignis": "fehler"' in log
-    assert '"typ": "SystemExit"' in log
+    # #3236: _gh meldet HTTP-Fehler seit E9 als benannten GitHubAbfrageFehler;
+    # Start-/Timeout-Fehler behalten SystemExit. Geheimnis- und Retry-Pruefung bleibt.
+    erwartet = "GitHubAbfrageFehler" if modus == "fehler" else "SystemExit"
+    assert f'"typ": "{erwartet}"' in log
     assert "NICHT_PROTOKOLLIEREN" not in log
     assert "fremdes geheimnis" not in log
     u = Uhr()
@@ -327,8 +384,8 @@ def test_gh_fehler_ueberlebt_und_wiederholung_uebernaechster_takt(
     w.schleife(a, takt=60, schlafen=u.schlafen, weiter=lambda: a.takt < 5)
     fehler = [json.loads(z) for z in (a.ordner / "lastwaechter.jsonl").read_text(
         encoding="utf-8").splitlines() if json.loads(z)["ereignis"] == "fehler"]
-    assert len(fehler) == 4  # Takt 3 und 5, je zwei Tickets; Takt 4 bleibt ruhig.
-    assert [f["zeit"] for f in fehler] == [10120, 10120, 10240, 10240]
+    assert len(fehler) == 2  # Takt 3 und 5, ein Ticket (#4101); Takt 4 bleibt ruhig.
+    assert [f["zeit"] for f in fehler] == [10120, 10240]
     assert w.status(a.ordner, uhr=u) == 0
 
 
@@ -339,12 +396,13 @@ def test_guard_exception_auch_mit_kaputtem_str(tmp_path, monkeypatch):
             raise ValueError("str kaputt")
     def werfen(*args):
         raise Kaputt()
-    monkeypatch.setattr(absender_vormerkung, "vormerken", werfen)
-    assert w._kommentar_senden(1321, "geheim", ordner=tmp_path) is False
+    # W10.3: Guard weiter pruefen, jetzt an der verbliebenen Versandgrenze.
+    monkeypatch.setattr(absender_vormerkung, "mit_sitzungsmarke", werfen)
+    assert w._kommentar_senden(4101, "geheim", ordner=tmp_path) is False
     assert "Kaputt" in (tmp_path / "lastwaechter.jsonl").read_text()
     monkeypatch.setattr(Path, "mkdir", werfen)
-    assert w._kommentar_senden(1321, "geheim", ordner=tmp_path) is False
-    assert w._kommentar_senden(1321, "geheim", ordner=tmp_path, uhr=werfen) is False
+    assert w._kommentar_senden(4101, "geheim", ordner=tmp_path) is False
+    assert w._kommentar_senden(4101, "geheim", ordner=tmp_path, uhr=werfen) is False
 
 
 def test_schleife_langsamer_scan_keine_ueberlappung_status(tmp_path, capsys):
@@ -425,13 +483,13 @@ def test_c4_echte_probe(tmp_path, monkeypatch, capsys):
         kerne = []
         assert not erstes[0]["schwer"]
         def gemeldet():
-            return ziel.exists() and len(aufrufe(ziel)) == 2
+            return ziel.exists() and len(aufrufe(ziel)) == 1
         while not gemeldet() and time.monotonic() - start < 90:
             time.sleep(2)  # Poll-Intervall, kein Schlafen-dann-Assert.
             kerne.append(a.schritt()[0]["kerne"])
         assert gemeldet(), "Probe-Prozess wurde nicht in zwei schweren Takten erkannt; kerne je Takt: %r" % (kerne,)
         g = a.vorher[ident]
-        assert ident in a.gemeldet[1321] and ident in a.gemeldet[867]
+        assert ident in a.gemeldet[4101]
         frei_takte = a.takt
         # Neuer Wegwerf-Ordner, gleicher echte Prozess jetzt unter ci-Halter.
         gehalten = tmp_path / "gehalten"
@@ -442,9 +500,9 @@ def test_c4_echte_probe(tmp_path, monkeypatch, capsys):
             for _ in range(3):
                 assert b.schritt() == []
             assert not b.offen
-        assert len(aufrufe(ziel)) == 2
+        assert len(aufrufe(ziel)) == 1
         print(json.dumps({"C4_pid": kind.pid, "frei_takte": frei_takte,
-                          "frei_kommentare": 2, "ci_takte": b.takt,
+                          "frei_kommentare": 1, "ci_takte": b.takt,
                           "ci_kommentare": 0, "cpu_sekunden": g.cpu,
                           "freie_kerne_je_takt": kerne,
                           "dauer_s": time.monotonic() - start}))
@@ -455,3 +513,555 @@ def test_c4_echte_probe(tmp_path, monkeypatch, capsys):
     # -s laesst den Zahlen-Beleg fuer den Bau-Bericht sichtbar.
     ausgabe = capsys.readouterr().out
     print(ausgabe)
+
+
+# GL-43 V1-V6: Programmnamen, keine Aussage ueber den tatsaechlichen Starter.
+# Naechste Bestandstests: Skript-Etikett/Claude-Container pruefen keine Kette.
+def vorfahren_probe(namen=("bash", "claude", "orca")):
+    eltern = None
+    for pid, name in reversed(list(enumerate(namen, 100))):
+        eltern = Prozess(pid, name, eltern=[eltern] if eltern else [])
+    return Prozess(eltern=[eltern] if eltern else [])
+
+
+def probe_gruppe(p):
+    daten, fehler = messen([p])
+    assert not fehler
+    g = w.gruppieren(daten, {})[(p.pid, p.start)]
+    g["dauer"] = 0
+    return g
+
+
+def test_vorfahren_scan_gruppe_kommentar():
+    g = probe_gruppe(vorfahren_probe())
+    assert g["vorfahren"] == ["bash", "claude", "orca"]
+    assert g["herkunft"] == "bash"
+    assert "Herkunft bash, Vorfahren bash>claude>orca" in w.kommentar(4101, [g])
+
+
+def test_vorfahren_tiefe():
+    assert probe_gruppe(vorfahren_probe([f"p{i}" for i in range(9)]))["vorfahren"] == [
+        f"p{i}" for i in range(6)]
+
+
+@pytest.mark.parametrize("name,erwartet", [
+    ("mit leer", "?"), ("tool;", "?"), ("x" * 25, "?"), ("C:\\pfad\\", "?"),
+    ("TOOL.EXE", "tool"), (r"C:\pfad\Tool.EXE", "tool"),
+    ("C:/pfad/Tool.EXE", "tool"), ("a_b-1.2", "a_b-1.2")])
+def test_vorfahren_namensregel(name, erwartet):
+    assert probe_gruppe(vorfahren_probe([name]))["vorfahren"] == [erwartet]
+
+
+def fund_probe(tmp_path, *, p=None, **kwargs):
+    u = Uhr()
+    p = vorfahren_probe() if p is None else p
+    def scanner():
+        p.cpu = 2 * u()
+        return w.scan(prozesse=quelle([p]), halter=lambda p: (), uhr=u)
+    a = w.Waechter(ordner=tmp_path, scanner=scanner, uhr=u, monoton=u,
+                   eigen_cpu=lambda: 0, sender=lambda *args, **kw: True, **kwargs)
+    daten, fehler = scanner()
+    assert not fehler
+    a.vorher = {i: replace(m, cpu=m.cpu - 120, zeit=m.zeit - 60)
+                for i, m in daten.items()}
+    return a, u
+
+
+def protokollzeilen(tmp_path):
+    return [json.loads(z) for z in (tmp_path / "lastwaechter.jsonl").read_text(
+        encoding="utf-8").splitlines()]
+
+
+def test_vorfahren_nur_im_fund_protokoll(tmp_path):
+    a, u = fund_probe(tmp_path)
+    assert a.schritt()[0]["vorfahren"] == ["bash", "claude", "orca"]
+    u.schlafen(60)
+    assert a.schritt()[0]["vorfahren"] == ["bash", "claude", "orca"]
+    gruppen = [z for z in protokollzeilen(tmp_path) if z["ereignis"] == "gruppe"]
+    assert not gruppen[0]["schwer"] and "vorfahren" not in gruppen[0]
+    assert gruppen[1]["schwer"] and gruppen[1]["vorfahren"] == ["bash", "claude", "orca"]
+    assert "Vorfahren bash>claude>orca" in w.kommentar(4101, [gruppen[1]])
+
+
+def test_vorfahren_ohne_eltern():
+    g = probe_gruppe(Prozess())
+    assert g["vorfahren"] == [] and g["herkunft"] == "unbekannt"
+    assert "Vorfahren -" in w.kommentar(4101, [g])
+
+
+def test_vorfahren_keine_befehle(tmp_path):
+    p = vorfahren_probe()
+    p.eltern[0].cmd = ["bash.exe", "-c", "GEHEIMER_CODE", "G:\\geheim\\"]
+    a, u = fund_probe(tmp_path, p=p)
+    a.schritt()
+    u.schlafen(60)
+    g = a.schritt()[0]
+    text = (tmp_path / "lastwaechter.jsonl").read_text() + w.kommentar(4101, [g])
+    for verboten in ("GEHEIMER_CODE", "geheim", "bash.exe", '"-c"'):
+        assert verboten not in text
+
+
+# GL-43 W1-W6: faengt Zuordnungs-/Messfehler, nicht verlorene Zeilen ausserhalb
+# des Fensters oder zufaellige CRC-Kollisionen (~2^-32 je Mischzeile).
+def laufzeile(pid=10, start=1, dateien=4, **extra):
+    crc = zlib.crc32(f"{pid}:{start!r}:{dateien}".encode("ascii"))
+    return dict(pid=pid, start=start, dateien=dateien, crc=crc, **extra)
+
+
+def schreibe_laeufe(tmp_path, zeilen):
+    (tmp_path / "pytest_laeufe.jsonl").write_bytes(
+        b"".join((z if isinstance(z, bytes) else json.dumps(z).encode()) + b"\n"
+                 for z in zeilen))
+
+
+def test_laufzeile_lesen(tmp_path):
+    """W1; naechster test_unlesbare_kette_und_halterquelle kennt keine Laufdatei."""
+    gut = [laufzeile(), laufzeile(11, 2, 7)]
+    schlecht = [b"kaputt", dict(gut[0], pid="text"), dict(gut[0], dateien=True),
+                dict(gut[0], text="privat"), dict(gut[0], crc=0),
+                {k: v for k, v in gut[0].items() if k != "crc"}]
+    schreibe_laeufe(tmp_path, gut + schlecht)
+    assert w.laeufe_lesen(tmp_path) == ({(10, 1): 4, (11, 2): 7}, 6)
+    a, _ = fund_probe(tmp_path, p=Prozess(name="pytest.exe"))
+    a.schritt()
+    meldungen = [z for z in protokollzeilen(tmp_path) if z.get("quelle") == "pytest_laeufe"]
+    assert len(meldungen) == 1 and meldungen[0]["anzahl"] == 6
+    assert "takt" not in meldungen[0]
+
+
+def test_laufzeile_lesen_nur_ende(tmp_path, monkeypatch):
+    """W1b; naechster test_nachladen_ignoriert_alte_ziele liest Meldehistorie."""
+    assert w.laeufe_lesen(tmp_path) == ({}, 0)
+    assert not (tmp_path / "lastwaechter.jsonl").exists()
+    schreibe_laeufe(tmp_path, [laufzeile(1), laufzeile(2), laufzeile(3), laufzeile(3, dateien=8)])
+    rest = (tmp_path / "pytest_laeufe.jsonl").read_bytes().splitlines(keepends=True)
+    # Fenster beginnt mitten in Zeile 2: keine unlesbar-Zaehlerhoehung dafuer.
+    monkeypatch.setattr(w, "LAEUFE_FENSTER", len(b"".join(rest[2:])) + 5)
+    assert w.laeufe_lesen(tmp_path) == ({(3, 1): 8}, 0)
+    ort = tmp_path / "lesefehler"
+    ort.mkdir()
+    (ort / "pytest_laeufe.jsonl").mkdir()
+    assert w.laeufe_lesen(ort) == ({}, 0)
+    fehler = protokollzeilen(ort)
+    assert len(fehler) == 1
+    assert fehler[0]["ereignis"] == "fehler" and fehler[0]["quelle"] == "pytest_laeufe"
+
+
+def test_laufzeile_mischzeile_verworfen(tmp_path):
+    """W1c: falsche CRC wird gefangen, nicht der 32-Bit-Kollisionsrestfall."""
+    a, b = laufzeile(11, 1, 4), laufzeile(12, 2, 7)
+    misch = dict(a, dateien=7)
+    schreibe_laeufe(tmp_path, [a, b, misch])
+    assert w.laeufe_lesen(tmp_path) == ({(11, 1): 4, (12, 2): 7}, 1)
+    schreibe_laeufe(tmp_path, [misch])
+    laeufe, unlesbar = w.laeufe_lesen(tmp_path)
+    assert laeufe == {} and unlesbar == 1
+    daten, _ = messen([Prozess(11, name="pytest.exe")])
+    g = w.gruppieren(daten, {}, laeufe)[(11, 1)]
+    assert "testdateien" not in g
+    assert "Testdateien ?" in w.kommentar(4101, [dict(g, dauer=0)])
+
+
+def test_testdateien_je_gruppenmitglied():
+    """W2; naechster test_xdist_neun_prozesse_eine_gruppe summiert nur CPU."""
+    p = Prozess(10, name="pytest.exe")
+    kinder = [Prozess(i, eltern=[p]) for i in (11, 12)]
+    daten, _ = messen([p, *kinder])
+    def gruppe(laeufe):
+        return w.gruppieren(daten, {}, laeufe)[(10, 1)]
+    assert gruppe({(11, 1): 4})["testdateien"] == 4
+    assert "testdateien" not in gruppe({(11, 2): 4})
+    assert gruppe({(11, 1 + w.startkoordination.START_TOLERANZ / 2): 4})["testdateien"] == 4
+    assert gruppe({(11, 1): 4, (12, 1): 7})["testdateien"] == 7
+
+
+def test_gesamtlast_testdateien_nur_im_fund_protokoll(tmp_path):
+    """W3; naechster test_vorfahren_nur_im_fund_protokoll kennt keine Messfelder."""
+    schreibe_laeufe(tmp_path, [laufzeile()])
+    a, u = fund_probe(tmp_path, p=Prozess(name="pytest.exe"), last=lambda: 91.2)
+    g1 = a.schritt()[0]
+    u.schlafen(60)
+    g2 = a.schritt()[0]
+    assert "gesamtlast" not in g1 and g1["testdateien"] == 4
+    assert g2["gesamtlast"] == 91.2 and g2["testdateien"] == 4
+    zeilen = [z for z in protokollzeilen(tmp_path) if z["ereignis"] == "gruppe"]
+    assert not ({"vorfahren", "gesamtlast", "testdateien"} & zeilen[0].keys())
+    assert zeilen[1]["gesamtlast"] == 91.2 and zeilen[1]["testdateien"] == 4
+
+
+def test_gesamtlast_nur_bei_schwerer_gruppe(tmp_path):
+    """W3b; naechster test_schwere_muss_aufeinanderfolgen prueft nur Meldefreigabe."""
+    aufrufe = []
+    a, u = fund_probe(tmp_path, last=lambda: aufrufe.append(1) or 91.2)
+    scan = a.scanner
+    def zwei():
+        daten, fehler = scan()
+        m = next(iter(daten.values()))
+        daten[(11, 1)] = replace(m, ident=(11, 1))
+        return daten, fehler
+    a.scanner = zwei
+    m = next(iter(a.vorher.values()))
+    a.vorher[(11, 1)] = replace(m, ident=(11, 1))
+    assert all("gesamtlast" not in g for g in a.schritt()) and not aufrufe
+    u.schlafen(60)
+    gruppen = a.schritt()
+    assert len(gruppen) == 2 and all(g["schwer"] for g in gruppen)
+    assert aufrufe == [1] and all(g["gesamtlast"] == 91.2 for g in gruppen)
+    a.scanner = lambda: ({}, [])
+    assert a.schritt() == [] and aufrufe == [1]
+
+
+def test_kommentar_gesamtlast_testdateien():
+    """W4; naechster test_skript_etikett_scan_gruppe_kommentar prueft nur Etikett."""
+    g = dict(probe_gruppe(vorfahren_probe()), art="pytest", gesamtlast=91.2, testdateien=4)
+    assert w.kommentar(4101, [g]).endswith(", Gesamtlast 91.2 %, Testdateien 4")
+    assert w.kommentar(4101, [dict(g, art="python")]).endswith(", Gesamtlast 91.2 %")
+    assert "Testdateien" not in w.kommentar(4101, [dict(g, art="python")])
+    del g["testdateien"]
+    g["gesamtlast"] = None
+    assert w.kommentar(4101, [g]).endswith(", Gesamtlast ?, Testdateien ?")
+
+
+@pytest.mark.parametrize("fehlerklasse", [OSError, ValueError])
+def test_gesamtlast_aufruf_und_fehler(tmp_path, fehlerklasse):
+    """W5; naechster test_gh_fehler_ueberlebt prueft Versand statt Lastquelle."""
+    ereignisse = []
+    def last():
+        ereignisse.append("last")
+        raise fehlerklasse("GEHEIMER_QUELLTEXT")
+    a, u = fund_probe(tmp_path, last=last)
+    scanner = a.scanner
+    def scan():
+        ereignisse.append("scan")
+        return scanner()
+    a.scanner = scan
+    assert not ereignisse
+    assert "gesamtlast" not in a.schritt()[0] and ereignisse == ["scan"]
+    u.schlafen(60)
+    g = a.schritt()[0]
+    assert ereignisse == ["scan", "scan", "last"]
+    assert g["gesamtlast"] is None and "Gesamtlast ?" in w.kommentar(4101, [g])
+    fehler = [z for z in protokollzeilen(tmp_path) if z.get("quelle") == "gesamtlast"]
+    assert len(fehler) == 1 and fehler[0]["typ"] == fehlerklasse.__name__
+    assert "GEHEIMER_QUELLTEXT" not in (tmp_path / "lastwaechter.jsonl").read_text()
+
+
+def test_gesamtlast_lesen_prometheus():
+    """W5b; kein vorhandener Test fuer diesen Wrapper (rg gesamtlast tests/)."""
+    aufrufe = []
+    def antwort(wert="91.2", name="host_cpu_prozent"):
+        def oeffner(url, *, timeout):
+            aufrufe.append(timeout)
+            daten = {"status": "success", "data": {"result": [
+                {"metric": {"ks_wert": name}, "value": [1, wert]}]}}
+            return io.BytesIO(json.dumps(daten).encode())
+        return oeffner
+    assert w.gesamtlast_lesen(oeffner=antwort()) == 91.2
+    assert aufrufe == [lastsicht.HTTP_TIMEOUT_SEKUNDEN]
+    def kaputt(*args, **kwargs):
+        raise urllib.error.URLError("Probe")
+    for oeffner in (kaputt, antwort(name="andere"), antwort("nan"), antwort("101")):
+        with pytest.raises(OSError):
+            w.gesamtlast_lesen(oeffner=oeffner)
+
+
+def test_waechter_standard_ohne_last_kein_netz(tmp_path):
+    """W5c; naechster test_cli_lauf_status ersetzt schritt, erreicht Quelle nicht."""
+    a, u = fund_probe(tmp_path)
+    for _ in range(2):
+        g = a.schritt()[0]
+        assert "gesamtlast" not in g
+        u.schlafen(60)
+    assert not any(z.get("quelle") == "gesamtlast" for z in protokollzeilen(tmp_path))
+    assert "Gesamtlast ?" in w.kommentar(4101, [g])
+    assert inspect.getsource(w.schleife).count("last=gesamtlast_lesen") == 1
+    assert inspect.getsource(w.main).count("last=gesamtlast_lesen") == 1
+
+
+def test_netz_wache_greift():
+    """W5d; naechster test_waechter_standard_ohne_last_kein_netz faengt kein Versehen."""
+    with pytest.raises(AssertionError, match="Netzgrenze"):
+        w.gesamtlast_lesen()
+
+
+def test_laufzeile_nur_zahlen_im_protokoll(tmp_path):
+    """W6; naechster test_vorfahren_keine_befehle schuetzt eine andere Quelle."""
+    schreibe_laeufe(tmp_path, [laufzeile(text="GEHEIMER_PFAD_UND_BEFEHL")])
+    a, u = fund_probe(tmp_path, p=Prozess(name="pytest.exe"))
+    a.schritt()
+    u.schlafen(60)
+    g = a.schritt()[0]
+    assert "GEHEIMER_PFAD_UND_BEFEHL" not in (
+        (tmp_path / "lastwaechter.jsonl").read_text() + w.kommentar(4101, [g]))
+    assert "testdateien" not in g
+
+
+# --- GL-45 (#4951) N3/N4: Engine-Prozesse und Speicher im Waechter ------------------------
+# Rueckverfolgung (Test-ID | Plan-Abschnitt / Beispiel | "Satz woertlich" aus dem Plan):
+# test_engine_kandidat_namen | T10 | "`kandidat()` ist wahr für `Unity.exe`, `UnrealEditor-Cmd.exe`, `ShaderCompileWorker.exe`, `cl.exe`, falsch für `UnityHub.exe`, `clang.exe`"
+# test_engine_scan_speicher_und_marke | T11 | "`scan()` mit Attrappen: Engine-Prozess trägt `rss`, `vms` und `interaktiv`; Nicht-Engine-Prozess `None`"
+# test_engine_gruppe_speichersumme | T12 | "`cl`+`link` unter einer Wurzel ergeben `rss_summe`/`vms_summe` als Summe; eine Python-Gruppe trägt die Felder nicht"
+# test_editor_ohne_marke_still_mit_marke_gemeldet | T13, Beispiel 7 und 8 | "im Protokoll, nicht im Kommentar; Wurzel `UnrealEditor.exe -unattended`: im Kommentar mit Speicherangabe"
+# test_ubt_ohne_marke_gemeldet | T13b, Beispiel 8b | "Gruppe mit Wurzel `cl.exe`/`link.exe` ohne jede Marke (UBT-Bau) mit 3 Kernen zwei Takte lang und ohne Halter, dann steht sie im Fund-Kommentar"
+# test_geregelte_engine_gruppe_kein_fund | T14, Beispiel 9 | "Engine-Prozess unter Halter `engine`: `geregelt`, keine Meldung, kein Eintrag in `offen`"
+# test_geregelte_engine_gruppe_im_protokoll_mit_speicher | T14b, Beispiel 9b | "steht im Protokoll `gruppe` eine Zeile mit `geregelt: true` und der Speichersumme, aber kein Fund-Kommentar"
+# test_aufnahme_in_offen_nur_ungeregelt_nicht_interaktiv | T14c | "(a) und (b) erscheinen im Protokoll `gruppe`, aber `self.offen` bleibt leer und der Sender wird nicht gerufen, auch wenn `fund_gueltig()` ausgeschaltet ist"
+# test_memory_info_verweigert | T15 | "`memory_info()` wirft `AccessDenied`: Prozess landet unter `unlesbar`, Takt läuft weiter"
+# test_vorgemerkter_fund_wird_geregelt_oder_interaktiv | T17, Beispiel 9c | "wird beim nächsten Takt und beim Senden kein Kommentar an #4101 geschickt"
+# test_identitaetswechsel_wurzel_erwirbt_platz | T17b, Beispiel 9d | "Takt mit Sendung: **kein** Kommentar, Fund aus `offen` entfernt, obwohl die alte Wurzel-Gruppe in `gruppieren()` nicht vorkommt"
+# test_identitaetswechsel_gegenprobe_* | T17b (a), (a2), (b), (c), Beispiel 9d/9e | "Fund bleibt meldepflichtig (interaktiv zählt nur an der Gruppenwurzel)"
+GIB = 1024 ** 3
+
+
+def _engine(pid, name, cmd=None, eltern=(), rss=0, vms=0, cpu=0):
+    p = Prozess(pid, name, cmd if cmd is not None else [name], eltern, cpu=cpu)
+    p.rss, p.vms = rss, vms
+    return p
+
+
+class Lauf:
+    """Waechter mit Attrappen; ``halten`` = PIDs, die unter einem Platz der Stelle engine laufen."""
+
+    def __init__(self, tmp_path, prozesse):
+        self.u, self.prozesse, self.halten, self.gesendet = Uhr(), list(prozesse), set(), []
+        self.w = w.Waechter(ordner=tmp_path / "start", scanner=self._scan, uhr=self.u,
+                            monoton=self.u, eigen_cpu=lambda: 0, sender=self._sender)
+
+    def _scan(self):
+        return w.scan(prozesse=quelle(self.prozesse),
+                      halter=lambda v: ("engine",) if v.pid in self.halten else (), uhr=self.u)
+
+    def _sender(self, nr, text, **kwargs):
+        self.gesendet.append((nr, text))
+        return True
+
+    def takt(self, n=1, kerne=3.0):
+        for _ in range(n):
+            self.u.schlafen(60)
+            for p in self.prozesse:
+                p.cpu += kerne * 60
+            self.w.schritt()
+
+    def gruppen(self):
+        pfad = self.w.ordner / "lastwaechter.jsonl"
+        zeilen = [json.loads(z) for z in pfad.read_text(encoding="utf-8").splitlines()]
+        return [z for z in zeilen if z.get("ereignis") == "gruppe"]
+
+
+@pytest.mark.parametrize("name", ["Unity.exe", "UnrealEditor.exe", "UnrealEditor-Cmd.exe",
+                                  "ShaderCompileWorker.exe", "UnrealPak.exe", "cl.exe", "link.exe",
+                                  "lib.exe", "rc.exe", "mt.exe", "ispc.exe"])
+def test_engine_kandidat_namen(name):
+    """Faengt: Engine-Prozesse werden nie gemessen (alter Stand kennt nur python/pytest/CLIs)."""
+    assert w.kandidat(name)
+
+
+@pytest.mark.parametrize("name", ["UnityHub.exe", "clang.exe", "Unity Hub.exe", "linker.exe"])
+def test_engine_kandidat_nicht(name):
+    """Faengt: zu weite Namensregel (Praefix statt exakter Name). Faengt nicht: unbekannte Hilfsnamen."""
+    assert not w.kandidat(name)
+
+
+def test_engine_scan_speicher_und_marke():
+    """Faengt: `Messung` kennt keine Speicherfelder / keine Editor-Marke."""
+    cl = _engine(30, "cl.exe", rss=84 * 1024 ** 2, vms=int(2.36 * GIB))
+    editor = _engine(31, "Unity.exe", ["Unity.exe", "-projectPath", "x"])
+    batch = _engine(32, "Unity.exe", ["Unity.exe", "-batchmode", "-quit"])
+    unreal = _engine(33, "UnrealEditor.exe", ["UnrealEditor.exe", "-unattended"])
+    py = _engine(34, "python.exe")
+    daten, fehler = messen([cl, editor, batch, unreal, py])
+    assert not fehler
+    m = {p: daten[(p, 1)] for p in (30, 31, 32, 33, 34)}
+    assert (m[30].rss, m[30].vms, m[30].engine, m[30].interaktiv) == (84 * 1024 ** 2, int(2.36 * GIB), True, False)
+    assert m[31].interaktiv and not m[32].interaktiv and not m[33].interaktiv
+    assert (m[34].rss, m[34].vms, m[34].engine, m[34].interaktiv) == (None, None, False, False)
+
+
+def test_engine_gruppe_speichersumme():
+    """Faengt: Gruppen kennen keinen Speicher. Faengt nicht: Spitzenwerte (Momentwert je Takt)."""
+    cl = _engine(30, "cl.exe", rss=1 * GIB, vms=3 * GIB)
+    link = _engine(31, "link.exe", eltern=[cl], rss=2 * GIB, vms=4 * GIB)
+    py = _engine(40, "python.exe")
+    daten, _ = messen([cl, link, py])
+    gruppen = w.gruppieren(daten, {})
+    assert gruppen[(30, 1)]["rss_summe"] == 3 * GIB and gruppen[(30, 1)]["vms_summe"] == 7 * GIB
+    assert "rss_summe" not in gruppen[(40, 1)] and "vms_summe" not in gruppen[(40, 1)]
+    assert gruppen[(30, 1)]["geregelt"] is False and gruppen[(30, 1)]["interaktiv"] is False
+
+
+@pytest.mark.parametrize("cmd,gemeldet", [
+    (["UnrealEditor.exe", "MeinProjekt.uproject"], False),   # Hans im Editor
+    (["UnrealEditor.exe", "-unattended"], True),
+    (["UnrealEditor-Cmd.exe", "-unattended"], True),
+    (["Unity.exe", "-projectPath", "x"], False),
+    (["Unity.exe", "-batchmode", "-quit"], True),
+])
+def test_editor_ohne_marke_still_mit_marke_gemeldet(tmp_path, cmd, gemeldet):
+    """Faengt: Hans' Editor wuerde gemeldet bzw. ein Batch-Lauf bliebe still."""
+    name = cmd[0]
+    p = _engine(30, name, cmd, rss=int(2.4 * GIB), vms=int(9.1 * GIB))
+    lauf = Lauf(tmp_path, [p])
+    lauf.takt(3, kerne=3.2)
+    ziel = [g for g in lauf.gruppen() if g["pid"] == 30 and g["schwer"]]
+    assert ziel and ziel[-1]["interaktiv"] is (not gemeldet)  # immer im Protokoll
+    assert bool(lauf.gesendet) is gemeldet
+    if gemeldet:
+        text = lauf.gesendet[0][1]
+        assert name.lower().removesuffix(".exe") in text
+        assert "Speicher privat 9,1 GiB, Arbeitssatz 2,4 GiB" in text
+
+
+def test_ubt_ohne_marke_gemeldet(tmp_path):
+    """Faengt: ein ungeregelter UBT-Bau (cl/link ohne jede Marke) bliebe still (Kontra-Einwand)."""
+    cl = _engine(30, "cl.exe", ["cl.exe", "/c", "x.cpp"], rss=GIB, vms=2 * GIB)
+    link = _engine(31, "link.exe", ["link.exe"], eltern=[cl], rss=GIB, vms=2 * GIB)
+    lauf = Lauf(tmp_path, [cl, link])
+    lauf.takt(3)
+    assert len(lauf.gesendet) == 1
+    assert "Speicher privat 4,0 GiB, Arbeitssatz 2,0 GiB" in lauf.gesendet[0][1]
+
+
+def test_geregelte_engine_gruppe_kein_fund(tmp_path):
+    """Faengt: ein angeschlossener Lauf (Halter engine) wuerde gemeldet bzw. landete in offen."""
+    cl = _engine(30, "cl.exe", rss=GIB, vms=GIB)
+    lauf = Lauf(tmp_path, [cl])
+    lauf.halten = {30}
+    daten, _ = lauf._scan()
+    assert daten[(30, 1)].geregelt
+    lauf.takt(4)
+    assert lauf.gesendet == [] and lauf.w.offen == {}
+
+
+def test_geregelte_engine_gruppe_im_protokoll_mit_speicher(tmp_path):
+    """Faengt: geregelte Engine-Gruppen fallen an `if m.geregelt: continue` aus dem Protokoll;
+    ein geregelter Nicht-Engine-Prozess (Python-Helfer) bleibt weiter ausgespart."""
+    cl = _engine(30, "cl.exe", rss=int(2.4 * GIB), vms=int(9.1 * GIB))
+    link = _engine(31, "link.exe", eltern=[cl], rss=0, vms=0)
+    helfer = _engine(40, "python.exe")
+    lauf = Lauf(tmp_path, [cl, link, helfer])
+    lauf.halten = {30, 31, 40}
+    lauf.takt(3)
+    gruppen = lauf.gruppen()
+    ziel = [g for g in gruppen if g["pid"] == 30]
+    assert ziel and ziel[-1]["geregelt"] is True
+    assert ziel[-1]["vms_summe"] == int(9.1 * GIB) and ziel[-1]["rss_summe"] == int(2.4 * GIB)
+    assert not [g for g in gruppen if g["pid"] == 40]
+    assert lauf.gesendet == []
+    assert all("mitglieder" not in g for g in gruppen)  # nur im Speicher von offen
+
+
+def test_aufnahme_in_offen_nur_ungeregelt_nicht_interaktiv(tmp_path, monkeypatch):
+    """Faengt: gebaut nur mit `if g["schwer"]` landen geregelte und interaktive Gruppen in `offen`
+    und haengen allein an der zweiten Sicherung fund_gueltig() (hier ausgeschaltet)."""
+    monkeypatch.setattr(w, "fund_gueltig", lambda *a, **k: True, raising=False)
+    a = _engine(30, "cl.exe", rss=GIB, vms=11 * GIB)                                  # geregelt
+    b = _engine(31, "Unity.exe", ["Unity.exe", "-projectPath", "x"], vms=12 * GIB)    # interaktiv
+    c = _engine(32, "Unity.exe", ["Unity.exe", "-batchmode"], vms=5 * GIB)            # ungeregelt, Batch
+    lauf = Lauf(tmp_path, [a, b, c])
+    lauf.halten = {30}
+    lauf.takt(3)
+    protokoll = {g["pid"]: g for g in lauf.gruppen() if g["schwer"]}
+    assert set(protokoll) == {30, 31, 32}
+    assert len(lauf.gesendet) == 1
+    text = lauf.gesendet[0][1]
+    assert "1 schwere Prozesse" in text and "Speicher privat 5,0 GiB" in text
+    assert "11,0 GiB" not in text and "12,0 GiB" not in text
+
+
+def test_memory_info_verweigert():
+    """Faengt: ein Zugriffsfehler bei memory_info() bricht den Takt ab. Der Prozess landet unter
+    `unlesbar`, die anderen bleiben gemessen."""
+    schlecht = _engine(30, "cl.exe")
+    schlecht.mem_unlesbar = True
+    gut = _engine(31, "link.exe", rss=5, vms=6)
+    daten, fehler = messen([schlecht, gut])
+    assert [f["pid"] for f in fehler] == [30] and fehler[0]["ereignis"] == "unlesbar"
+    assert (31, 1) in daten and (30, 1) not in daten
+
+
+@pytest.mark.parametrize("wechsel", ["halter", "interaktiv"])
+@pytest.mark.parametrize("aenderung", [True, False])
+def test_vorgemerkter_fund_wird_geregelt_oder_interaktiv(tmp_path, wechsel, aenderung):
+    """Faengt: `_melden()` sendet den vorgemerkten Fund ohne Neuprüfung (lastwaechter.py:449-458).
+    Gegenprobe (aenderung=False): bleibt die Gruppe ungeregelt, geht der Kommentar raus."""
+    cl = _engine(30, "UnrealEditor.exe", ["UnrealEditor.exe", "-unattended"], vms=GIB)
+    link = _engine(31, "link.exe", eltern=[cl], vms=GIB)
+    lauf = Lauf(tmp_path, [cl, link])
+    lauf.w.letzte[4101] = lauf.u()  # Meldeabstand: Fund wird vorgemerkt, aber nicht gesendet
+    lauf.takt(3)
+    assert lauf.gesendet == [] and (30, 1) in lauf.w.offen
+    if aenderung:
+        if wechsel == "halter":
+            lauf.halten = {30, 31}
+        else:
+            cl.cmd = ["UnrealEditor.exe"]
+    lauf.u.schlafen(w.MELDE_ABSTAND)
+    lauf.takt(1)
+    if aenderung:
+        assert lauf.gesendet == [] and (30, 1) not in lauf.w.offen
+        lauf.takt(2)
+        assert lauf.gesendet == []
+    else:
+        assert len(lauf.gesendet) == 1
+
+
+def _w0_lauf(tmp_path, mit_editor_kind=False):
+    root = _engine(50, "python.exe", ["python.exe", "w0.py"])
+    cl = _engine(51, "cl.exe", eltern=[root], rss=GIB, vms=2 * GIB)
+    link = _engine(52, "link.exe", eltern=[root], rss=GIB, vms=2 * GIB)
+    prozesse = [root, cl, link]
+    if mit_editor_kind:
+        prozesse.append(_engine(53, "Unity.exe", ["Unity.exe", "-projectPath", "x"], eltern=[root]))
+    lauf = Lauf(tmp_path, prozesse)
+    lauf.w.letzte[4101] = lauf.u()  # Fund nur vormerken
+    lauf.takt(3)
+    assert lauf.gesendet == [] and (50, 1) in lauf.w.offen
+    lauf.u.schlafen(w.MELDE_ABSTAND)
+    return lauf, root, cl, link
+
+
+def test_identitaetswechsel_wurzel_erwirbt_platz(tmp_path):
+    """Faengt: der Fund haengt nur an der Wurzel-Identitaet; erwirbt die Wurzel (w0.py) den Platz,
+    verschwindet ihre Gruppe aus gruppieren() und der alte Fund bliebe versandfaehig."""
+    lauf, *_ = _w0_lauf(tmp_path)
+    lauf.halten = {50, 51, 52}
+    lauf.takt(1)
+    assert lauf.gesendet == [] and lauf.w.offen == {}
+
+
+def test_identitaetswechsel_gegenprobe_alle_beendet(tmp_path):
+    """T17b (a): alle gespeicherten Prozesse beendet -> der Fund bleibt versandfaehig."""
+    lauf, *_ = _w0_lauf(tmp_path)
+    lauf.prozesse = []
+    lauf.takt(1)
+    assert len(lauf.gesendet) == 1
+
+
+def test_identitaetswechsel_gegenprobe_interaktiv_nur_an_der_wurzel(tmp_path):
+    """T17b (a2): ein interaktives Unity-Kind unter ungeregelter Python-Wurzel verwirft den Fund
+    nicht (Faengt: `interaktiv` wuerde an jedem Mitglied statt nur an der Gruppenwurzel gelten)."""
+    lauf, *_ = _w0_lauf(tmp_path, mit_editor_kind=True)
+    lauf.takt(1)
+    assert len(lauf.gesendet) == 1
+
+
+def test_identitaetswechsel_gegenprobe_leben_ungeregelt_unter_anderer_wurzel(tmp_path):
+    """T17b (b): die Wurzel endet, cl/link leben ungeregelt unter neuer Gruppen-Wurzel -> gesendet."""
+    lauf, root, cl, link = _w0_lauf(tmp_path)
+    lauf.prozesse = [cl, link]
+    lauf.takt(1)
+    assert len(lauf.gesendet) == 1
+
+
+def test_identitaetswechsel_gegenprobe_pid_wiederverwendet(tmp_path):
+    """T17b (c): gleiche PIDs mit anderer create_time sind nicht dieselbe Identitaet; die alten
+    Prozesse sind beendet, der Fund bleibt versandfaehig (auch wenn die neuen unter Platz laufen)."""
+    lauf, *_ = _w0_lauf(tmp_path)
+    neu = [_engine(50, "python.exe", ["python.exe", "w0.py"]),
+           _engine(51, "cl.exe"), _engine(52, "link.exe")]
+    for p in neu:
+        p.start = 2
+    lauf.prozesse = neu
+    lauf.halten = {50, 51, 52}
+    lauf.takt(1)
+    assert len(lauf.gesendet) == 1

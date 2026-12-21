@@ -274,6 +274,7 @@ def memory_lookup(touches: str, regeln_index_mod, tabelle: str | None = None,
 
 BRIEF_SKELETT_SEKTIONEN = """## Auftrag
 [Eine Zeile.]
+Rechnerlast/Zeit: [Wert + Quelle + Konsequenz, nur aus Vorhandenem; oder entfällt, weil <Grund>.]
 Testliste: [Neue Test-IDs; oder entfällt, weil <Grund>.]
 Testgrenzen: [Je Grenze: fängt / fängt nicht; oder entfällt, weil <Grund>.]
 Rückverfolgung: [Je neuem Test eine Zeile: Test-ID | Fundstelle (Datei und Abschnitt oder Beispiel-Nr.) | „Satz wörtlich“; oder entfällt, weil <Grund>.]
@@ -327,6 +328,7 @@ BRIEF_PFLICHT_SEKTIONEN = ("CWD-Konvention", "Harte Regeln", "Bericht-Format")
 TEST_PFLICHT_FELDER = (
     "Testliste", "Testgrenzen", "Nicht belegt",
     "Nächstliegender vorhandener Test",
+    "Rechnerlast/Zeit",  # GL-37 #4261: Pflichtzeile nur im Auftrag, nicht im Bericht
 )
 
 
@@ -611,8 +613,8 @@ def _brief_test_feld_fehler(text: str) -> list[str]:
                 section = "danach"
         sections[section].append(line)
     errors = _test_feld_fehler(_test_felder(text))
-    for section, names in (("Auftrag", TEST_PFLICHT_FELDER[:2]),
-                           ("Bericht-Format", TEST_PFLICHT_FELDER[2:])):
+    for section, names in (("Auftrag", TEST_PFLICHT_FELDER[:2] + ("Rechnerlast/Zeit",)),
+                           ("Bericht-Format", TEST_PFLICHT_FELDER[2:-1])):
         fields = _test_felder("\n".join(sections[section]))
         errors.extend(f"{section}: {error}" for error in _test_feld_fehler(
             {name: fields[name] for name in names}))
@@ -639,7 +641,8 @@ def bericht_check(text: str) -> tuple[int, list[str]]:
     Entfaellt-Zeile in Testliste und Nachbarfeld. Exit 0/2; IO im CLI-Wrapper.
     """
     fields = _test_felder(text)
-    errors = _test_feld_fehler(fields)
+    # GL-37 #4261: ein Bericht traegt die Auftrags-Pflichtzeile Rechnerlast/Zeit nicht.
+    errors = _test_feld_fehler({k: v for k, v in fields.items() if k != "Rechnerlast/Zeit"})
     lists = fields["Testliste"]
     if len(lists) != 1:
         errors.append("Testliste: genau eine Liste neuer Test-IDs erforderlich")
@@ -771,14 +774,32 @@ def _p19_stand(papiere, gueltig, abweichung, entwuerfe) -> str:
     return " · ".join(teile)
 
 
+def _p19_papier_wurzel(repo_root: str | None) -> str | None:
+    """Papier-Ordner des Ticket-Ordners ueber `ticket_sitzung.papier_ordner_von`
+    (L6, B'4.2); None ohne Repo-Root. Ein `SystemExit` der Aufloesung geht an
+    den Aufrufer, der ihn als Block ausweist."""
+    if repo_root is None:
+        return None
+    import ticket_sitzung        # derselbe Baum: scripts/ steht in sys.path
+    return str(ticket_sitzung.papier_ordner_von(repo_root))
+
+
 def _p19_beispiele(brief_text: str, entry: dict | None, welle_id: str,
                    set_id: str, repo_root: str | None) -> tuple[str, str]:
-    """Punkt 19 — Rueckgabe (marker, text). Liest nur; schreibt nichts, ruft kein git."""
+    """Punkt 19 — Rueckgabe (marker, text). Liest nur; schreibt nichts.
+
+    L6/L7 (B'4.2/B'4.3): die Plan-Papiere kommen aus dem Papier-Ordner
+    (`papier_ordner_von`), die Test-Dateien der `**Test:**`-Zeilen aus dem
+    Ticket-Ordner `repo_root`; die Aufloesung liest nur (git)."""
     if entry is None:
         return _SC_BLOCK, (f"BLOCK: kein Lock-Entry fuer welle_id={welle_id} "
                            f"chat_id={set_id} (ks-welle-claim ueberpruefen) — "
                            f"Plan-Papiere der Welle nicht bestimmbar")
-    papiere, fehler = _p19_plan_papiere(entry, repo_root)
+    try:
+        papier = _p19_papier_wurzel(repo_root)
+    except (Exception, SystemExit) as exc:
+        return _SC_BLOCK, f"Papier-Ordner nicht bestimmbar: {exc}"
+    papiere, fehler = _p19_plan_papiere(entry, papier)
     if fehler is not None:
         return _SC_IO, fehler
     gv = _import_gate_vorflug()
@@ -883,27 +904,49 @@ def _p19_weg_schlank(main_root: str, repo_root: str | None) -> tuple[bool, str]:
 def _p19_plan_papier_pruefen(repo_root: str | None, plan_papiere) -> tuple[list, str | None]:
     """Die mit --plan-papier genannten Pfade pruefen: ([relative Pfade], fehler|None).
 
-    BAUPLAN_*.md (Dateiname), relativ zu repo_root oder absolut innerhalb,
-    Datei vorhanden; nie still verworfen."""
+    BAUPLAN_*.md (Dateiname), relativ zum Papier-Ordner (L6, B'4.2) oder zum
+    Ticket-Ordner, oder absolut innerhalb eines der beiden; Datei vorhanden;
+    nie still verworfen. Ein Pfad aus dem Ticket-Ordner kommt absolut zurueck,
+    damit `_p19_plan_papiere` ihn gegen den Papier-Ordner lesen kann."""
     ergebnis: list = []
+    if not plan_papiere:
+        return ergebnis, None
     for pfad in plan_papiere:
         name = os.path.basename(pfad.replace("\\", "/"))
         if not (name.startswith("BAUPLAN_") and name.endswith(".md")):
             return [], f"--plan-papier {pfad}: kein BAUPLAN_*.md"
-        if repo_root is None:
-            return [], f"--plan-papier {pfad}: kein Repo-Root"
-        wurzel = os.path.realpath(repo_root)
-        voll = os.path.realpath(pfad if os.path.isabs(pfad) else os.path.join(repo_root, pfad))
-        try:
-            innerhalb = os.path.commonpath([os.path.normcase(wurzel),
-                                            os.path.normcase(voll)]) == os.path.normcase(wurzel)
-        except ValueError:
-            innerhalb = False
-        if not innerhalb:
-            return [], f"--plan-papier {pfad}: liegt außerhalb des Repo-Ordners {repo_root}"
-        if not os.path.isfile(voll):
+    if repo_root is None:
+        return [], f"--plan-papier {plan_papiere[0]}: kein Repo-Root"
+    try:
+        papier = _p19_papier_wurzel(repo_root)
+    except (Exception, SystemExit) as exc:
+        return [], f"--plan-papier {plan_papiere[0]}: Papier-Ordner nicht bestimmbar: {exc}"
+    for pfad in plan_papiere:
+        fund = None
+        drinnen = False
+        for wurzel in (papier, repo_root):
+            wurzel_real = os.path.realpath(wurzel)
+            voll = os.path.realpath(pfad if os.path.isabs(pfad) else os.path.join(wurzel, pfad))
+            try:
+                innerhalb = (os.path.commonpath([os.path.normcase(wurzel_real),
+                                                  os.path.normcase(voll)])
+                             == os.path.normcase(wurzel_real))
+            except ValueError:
+                innerhalb = False
+            if not innerhalb:
+                continue
+            drinnen = True
+            if os.path.isfile(voll):
+                fund = (voll, wurzel_real == os.path.realpath(papier))
+                break
+        if fund is None:
+            if not drinnen:
+                return [], (f"--plan-papier {pfad}: liegt außerhalb der Repo-Ordner "
+                             f"{papier} und {repo_root}")
             return [], f"--plan-papier {pfad}: Datei existiert nicht"
-        rel = os.path.relpath(voll, wurzel).replace("\\", "/")
+        voll, im_papier = fund
+        rel = (os.path.relpath(voll, os.path.realpath(papier)).replace("\\", "/")
+               if im_papier else voll)
         if rel not in ergebnis:
             ergebnis.append(rel)
     return ergebnis, None
@@ -920,19 +963,21 @@ def _p19_plan_papiere_ticket(repo_root: str | None, genannte) -> tuple[list, str
         return [], "", "kein Repo-Root"
     try:
         import ticket_sitzung        # derselbe Baum: scripts/ steht in sys.path
-        b = ticket_sitzung.git("merge-base", "origin/main", "HEAD", cwd=repo_root, check=False)
+        papier = str(ticket_sitzung.papier_ordner_von(repo_root))
+        b = ticket_sitzung.git("merge-base", "origin/main", "HEAD", cwd=papier, check=False)
         if b.returncode != 0 or not b.stdout.strip():
             return [], "", ("Abzweig-Basis gegen origin/main nicht bestimmbar: "
                             + ((b.stderr or b.stdout).strip() or "leere Ausgabe"))
         basis = b.stdout.strip()
-        pfade = list(ticket_sitzung._beispiele_manifest(repo_root, basis))
+        # Z10: fehlende alte Zweig-Pfade namentlich uebergehen, nicht als Umzug aufloesen.
+        pfade = list(ticket_sitzung._beispiele_manifest(papier, basis, zweig_umzuege=False))
     except (ValueError, OSError, ImportError, SystemExit) as exc:
         return [], "", str(exc) if str(exc) else type(exc).__name__
     # Das Manifest fuehrt alle Status (auch geloescht/verschoben): ein Plan, den
     # es im Arbeitsordner nicht mehr gibt, kann keinen Block tragen und wird
     # namentlich uebergangen (nicht als IO gelesen); der Zielpfad einer
     # Verschiebung steht selbst im Manifest.
-    fehlt = [p for p in pfade if not os.path.isfile(os.path.join(repo_root, p))]
+    fehlt = [p for p in pfade if not os.path.isfile(os.path.join(papier, p))]
     pfade = [p for p in pfade if p not in fehlt]
     n = len(pfade)
     neu = [p for p in genannte if p not in pfade]
@@ -1059,7 +1104,30 @@ def _p20_docwacht(entry: dict | None, repo_root: str | None, main_root: str,
     if ergebnis == "nicht_geprueft":
         return _SC_BEDINGT, (" | ".join(zeilen) if zeilen
                              else "Wächter nicht geprüft — kein Halt")
-    return _SC_GREEN, zeilen[-1]
+    return _SC_GREEN, " | ".join([z for z in zeilen[:-1] if " R17 " in z] + [zeilen[-1]])
+
+
+def _p24_plan_bindung(brief_text, wurzel, plan_docs):
+    """Punkt 24 (#4379): fuehrt der Brief ein mit `--plan-doc` gebundenes
+    Plan-Papier als Schreib-Ziel? Urteil aus `plan_bindung.urteil()`, wie der
+    Starter. Ohne Papiere: nicht pruefbar (BEDINGT), nie still gruen."""
+    name = "Plan-Bindung"
+    if not plan_docs:
+        return _SC_BEDINGT, name, (
+            "Plan-Bindung nicht übergeben: nicht prüfbar, der Starter urteilt "
+            "beim Start (`--plan-doc <Pfad>` übergeben, wenn der Graph mit "
+            "Plan-Bindung startet)")
+    import plan_bindung
+    import plan_fingerprint
+    for roh in plan_docs:
+        schluessel, _voll, grund = plan_fingerprint._plan_doc_kanonisch(wurzel, roh)
+        if schluessel is None:
+            return _SC_BEDINGT, name, f"Plan-Doc ungültig (Form): {grund}"
+    treffer = plan_bindung.urteil(wurzel, brief_text, list(plan_docs))
+    if treffer:
+        return _SC_BLOCK, name, plan_bindung.meldung(treffer, "Brief")
+    return _SC_GREEN, name, ("Brief führt kein gebundenes Plan-Papier als "
+                             "Schreib-Ziel (lesende Nennung ist frei).")
 
 
 def self_check(brief_text: str, welle_id: str, set_id: str,
@@ -1067,12 +1135,13 @@ def self_check(brief_text: str, welle_id: str, set_id: str,
                sperr_mod, override: str | None,
                lese_lauf: bool = False,
                docwacht_notausgang: str | None = None,
-               plan_papiere: list | None = None) -> tuple[int, list]:
+               plan_papiere: list | None = None,
+               plan_docs: list | None = None) -> tuple[int, list]:
     """Prueft den Brief gegen die harten Haekchen #9/#18/#19, Punkt 20
     (Bauplan-Wächter) und die
     Urteils-Punkte. Rueckgabe (exit_code, rows).
 
-    rows = Liste (nr:int, marker:str, name:str, text:str) in Reihenfolge #1..#23
+    rows = Liste (nr:int, marker:str, name:str, text:str) in Reihenfolge #1..#24
     (die Nummern der entfallenen Punkte #3/#4/#8/#10/#11/#16/#17 bleiben frei;
     #3 LOCKED-FILES entfiel mit W-ABBAU-9).
     exit 0 = alle harten Haekchen belegt (grün/bedingt), Urteil als ⟳.
@@ -1224,6 +1293,9 @@ def self_check(brief_text: str, welle_id: str, set_id: str,
     add(23, _SC_GREEN if pfade22 else _SC_BEDINGT, "Berührte Dateien",
         "Berührte Dateien im Block vorhanden." if pfade22 else
         "Brief ohne Berührte Dateien: Messung E1 wird Leerfall")
+
+    # #24 — Plan-Bindung (#4379): dieselbe Funktion wie der Starter-Vorflug.
+    add(24, *_p24_plan_bindung(brief_text, repo_root or main_root, plan_docs))
 
     marker_set = {m for _n, m, _na, _t in rows}
     if _SC_IO in marker_set:
@@ -1457,6 +1529,20 @@ def cmd_brief_skelett(args) -> int:
     return rc
 
 
+def _plan_docs_aus_args(args):
+    """(liste, fehler): `--plan-doc` (wiederholbar) oder `--plan-docs-from`."""
+    if args.plan_doc:
+        return list(args.plan_doc), None
+    if args.plan_docs_from:
+        try:
+            with open(args.plan_docs_from) as f:
+                return [z.strip() for z in f.readlines() if z.strip()], None
+        except (OSError, UnicodeDecodeError) as exc:
+            return None, (f"--plan-docs-from {args.plan_docs_from!r} nicht lesbar "
+                          f"({exc})")
+    return [], None
+
+
 def cmd_self_check(args) -> int:
     main_root = _env_or_flag(args.main_root, "MAIN_ROOT", required=False,
                              default=_default_main_root())
@@ -1472,11 +1558,16 @@ def cmd_self_check(args) -> int:
         print(f"[self-check] 🔴 BRIEF_FILE nicht lesbar ({brief_file}): {exc}",
               file=sys.stderr)
         return 3
+    plan_docs, docs_fehler = _plan_docs_aus_args(args)
+    if docs_fehler:
+        print(f"[self-check] 🔴 {docs_fehler}", file=sys.stderr)
+        return 3
     rc, rows = self_check(brief_text, welle_id, set_id, repo_root, main_root,
                           None, None, override,
                           lese_lauf=args.lese_lauf,
                           docwacht_notausgang=args.docwacht_notausgang,
-                          plan_papiere=args.plan_papier)
+                          plan_papiere=args.plan_papier,
+                          plan_docs=plan_docs)
     print(f"[self-check] Brief {brief_file} — harte Haekchen #9, #18 und "
           f"Punkt 19, hinzukommt Punkt 20 (welle={welle_id}, set={set_id}):")
     for nr, marker, name, text in rows:
@@ -1620,6 +1711,7 @@ def run_selftest() -> int:
             "Nicht belegt": "keine offenen Belege",
             "Nächstliegender vorhandener Test": "entfällt, weil kein neuer Test entsteht",
             "Rückverfolgung": "entfällt, weil kein neuer Test entsteht",
+            "Rechnerlast/Zeit": "entfällt, weil reiner Leseauftrag",
         }
         good_brief = "\n".join(
             line.partition(":")[0] + ": " + fixture_values[line.partition(":")[0]]
@@ -1769,6 +1861,14 @@ def main(argv: list[str] | None = None) -> int:
                       help="Nennt ein Plan-Papier BAUPLAN_*.md, das kein Commit des "
                            "Tickets berührt hat (wiederholbar); gilt nur auf Weg "
                            "schlank ohne Claim-Eintrag.")
+    p_sc.add_argument("--plan-doc", action="append", default=[],
+                      help="Mit dem Graph-Start gebundenes Plan-Papier (wiederholbar, "
+                           "wie im Starter) fuer Punkt 24: fuehrt der Brief es als "
+                           "Schreib-Ziel im Block 'Beruehrte Dateien', ist Punkt 24 "
+                           "Block. Nicht dasselbe wie --plan-papier (Punkt 19).")
+    p_sc.add_argument("--plan-docs-from", dest="plan_docs_from", default=None,
+                      help="Datei mit einem Plan-Doc-Pfad je Zeile (Alternative zu "
+                           "--plan-doc), wie im Starter.")
     # SYS-DOCWACHT-01 BW5-3: begründeter Notausgang am Wächter-Halt #20. Das
     # vorhandene --override gehört #18 (IDEEN-Quittung) und bleibt getrennt.
     p_sc.add_argument("--docwacht-notausgang", default=None,

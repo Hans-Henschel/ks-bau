@@ -262,14 +262,16 @@ ADAPTER_CALLS = []
 
 def _run_build(fake_result, files_present_out_dir=None, cli="opencode",
                model="openai/gpt-6.1-sol", extra_task="Baue eine Datei.",
-               extra_args=None):
+               extra_args=None, stderr=None):
     # W3/S3.2 (2026-08-06): der Modellname wird jetzt VOR dem Lauf gegen die echte
     # Zugangsliste und Bau-Freigabe geprueft. Die Attrappe nutzt einen echten
     # freigegebenen Namen; der Adapter selbst bleibt gestubbt, es laeuft
     # weiterhin KEIN Modell.
     """cmd_build mit gemocktem run_adapter; (exit, report_or_None, out_dir) zurueck.
 
-    fake_result = das Dict, das run_adapter zurueckgeben soll.
+    fake_result = das Dict, das run_adapter zurueckgeben soll, oder ein
+    aufrufbarer Fremd-CLI-Ersatz, der beim Adapter-Aufruf schreibt und es liefert.
+    stderr: optionaler Puffer fuer die Ausgabe des vollstaendigen Bau-Laufs.
     extra_args: optionales Dict zusaetzlicher args-Felder (z.B.
     {"bau_freigabe_override": "Grund"}) — nur Felder, die cmd_build per
     getattr liest; bestehende Aufrufer bleiben unberuehrt.
@@ -281,7 +283,8 @@ def _run_build(fake_result, files_present_out_dir=None, cli="opencode",
     def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None):
         # Prompt-Datei existiert real (von cmd_build angelegt)?  Nur pruefen, nicht lesen.
         ADAPTER_CALLS.append((cli_, model_))
-        return dict(fake_result, cli=cli_, model=model_)
+        result = fake_result() if callable(fake_result) else fake_result
+        return dict(result, cli=cli_, model=model_)
 
     build.run_adapter = fake_run_adapter
     tf = tempfile.NamedTemporaryFile("w", suffix="_task.txt", delete=False, encoding="utf-8")
@@ -295,7 +298,8 @@ def _run_build(fake_result, files_present_out_dir=None, cli="opencode",
         if extra_args:
             for _feld, _wert in extra_args.items():
                 setattr(args, _feld, _wert)
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(
+                stderr if stderr is not None else io.StringIO()):
             code = build.cmd_build(args)
         report = None
         if buf.getvalue().strip():
@@ -457,6 +461,102 @@ def test_i_multiple_envelopes_rejected():
     code, _r, out_dir = _run_build(res)
     assert code == build.EX_ENVELOPE, code
     assert _list_files(out_dir) == [], _list_files(out_dir)
+
+
+@mark.parametrize("anzahl", [2, 3])
+def test_i_gleiche_envelopes_zaehlen_als_einer(tmp_path, capsys, anzahl):
+    obj = {"files": [{"path": "ok.py"}], "bericht": "Fertig"}
+    # Andere Formatierung und Schluesselreihenfolge sind inhaltlich gleich.
+    raw = build.BUILD_BEGIN + json.dumps(obj) + build.BUILD_END
+    raw += ("\n" + build.BUILD_BEGIN + json.dumps(
+        dict(reversed(list(obj.items()))), indent=2) + build.BUILD_END) * (anzahl - 1)
+    parsed, err = build._envelope_dict(raw)
+    assert parsed == obj and err == ""
+    # V7: Log-Zusicherung in den echten Bau-Lauf verlegt, nicht entfernt;
+    # der reine Parser darf auch bei mehreren Aufrufern nichts ausgeben.
+    assert capsys.readouterr().err == ""
+    (tmp_path / "ok.py").write_text("print(1)\n", encoding="utf-8")
+    stderr = io.StringIO()
+    code, report, _ = _run_build(
+        {"adapter_exit": 0, "raw_output": raw, "returncode": 0, "error": ""},
+        files_present_out_dir=str(tmp_path), stderr=stderr)
+    assert code == build.EX_OK
+    assert [line for line in stderr.getvalue().splitlines()
+            if "gleiche Berichte" in line] == [
+                "[build] %d gleiche Berichte — einer gilt" % anzahl]
+    assert report["gemeldet"] == [{"path": "ok.py"}]
+    assert (tmp_path / "ok.py").read_text(encoding="utf-8") == "print(1)\n"
+
+
+def test_build_lauf_command_lifecycle_uebernimmt_datei(monkeypatch, tmp_path):
+    from test_cli_adapter import _COMMAND_LIFECYCLE, _fix1_claude_lauf
+
+    ziel = tmp_path / "ziel"
+    ziel.mkdir()
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    datei = ziel / "ok.py"
+    assert not datei.exists()
+    bericht = _envelope([{"path": "ok.py"}])
+
+    def bauer():
+        # Systemgrenze Fremd-CLI: das Modell schreibt selbst, build quittiert.
+        datei.write_text("print(1)\n", encoding="utf-8")
+        code, env = _fix1_claude_lauf(
+            monkeypatch, adapter, _COMMAND_LIFECYCLE, bericht)
+        return {"adapter_exit": code, "raw_output": env["raw_output"],
+                "returncode": env["meta"]["returncode"], "error": "",
+                "run_status": env["meta"]["run_status"],
+                "abbruch_grund": env["meta"]["abbruch_grund"]}
+
+    stderr = io.StringIO()
+    code, report, out_dir = _run_build(
+        bauer, files_present_out_dir=str(ziel), cli="claude",
+        model="claude-sonnet-5-5", stderr=stderr)
+    assert code == build.EX_OK, stderr.getvalue()
+    assert report["run_status"] == "ok"
+    assert report["abbruch_grund"] is None
+    assert report["gemeldet"] == [{"path": "ok.py"}]
+    assert Path(out_dir, "ok.py").read_text(encoding="utf-8") == "print(1)\n"
+
+
+def test_build_lauf_gleiche_envelopes_eine_logzeile(tmp_path):
+    raw = _envelope([{"path": "ok.py"}])
+    (tmp_path / "ok.py").write_text("print(1)\n", encoding="utf-8")
+    stderr = io.StringIO()
+    code, report, _ = _run_build(
+        {"adapter_exit": 0, "raw_output": raw + "\n" + raw,
+         "returncode": 0, "error": ""},
+        files_present_out_dir=str(tmp_path), stderr=stderr)
+    assert code == build.EX_OK
+    assert report["gemeldet"] == [{"path": "ok.py"}]
+    assert [line for line in stderr.getvalue().splitlines()
+            if "gleiche Berichte" in line] == [
+                "[build] 2 gleiche Berichte — einer gilt"]
+
+
+@mark.parametrize("zweiter", [
+    {"files": [{"path": "ok.py"}], "bericht": "Anderer Bericht"},
+    {"files": [{"path": "anders.py"}], "bericht": "Fertig"},
+    {"files": [{"path": "ok.py"}], "bericht": "Fertig", "extra": True},
+    "kaputtes JSON", None,
+])
+def test_i_gleiche_dateien_anderer_bericht_bleibt_mehrdeutig(tmp_path, zweiter):
+    obj = {"files": [{"path": "ok.py"}], "bericht": "Fertig"}
+    raw = build.BUILD_BEGIN + json.dumps(obj) + build.BUILD_END + build.BUILD_BEGIN
+    if zweiter is not None:
+        raw += (zweiter if isinstance(zweiter, str) else json.dumps(zweiter))
+        raw += build.BUILD_END
+    parsed, err = build._envelope_dict(raw)
+    assert parsed is None and "mehrdeutig: mehrere Envelopes" in err
+    code, report, _ = _run_build(
+        {"adapter_exit": 0, "raw_output": raw, "returncode": 0, "error": ""},
+        files_present_out_dir=str(tmp_path))
+    assert code == build.EX_ENVELOPE
+    assert report is None
+    # V7: Diagnose-Ablage ist erlaubt; keine gemeldete Nutzdatei darf entstehen.
+    assert not (tmp_path / "ok.py").exists()
+    assert not (tmp_path / "anders.py").exists()
 
 
 def test_extract_files_unit():
@@ -1007,6 +1107,46 @@ def _auto_karte(src):
     pruefen die dedizierten Tests unten mit einer expliziten `karte`."""
     return {(k["cli"], k["model"]): {"freigabe": frozenset({"bau"}), "basismodell": k["model"]}
             for k in src}
+
+
+def test_extract_meldung_art_leer_blockiert_und_unbekannt():
+    for wert in ("leer", "blockiert", "Leer", 1, None, [], {}):
+        roh = build.BUILD_BEGIN + json.dumps({"meldung_art": wert}) + build.BUILD_END
+        assert build.extract_meldung_art(roh) == (wert if wert in ("leer", "blockiert") else "")
+    for roh in (None, "", "kein Envelope", build.BUILD_BEGIN + "{" + build.BUILD_END,
+                build.BUILD_BEGIN + "{}" + build.BUILD_END):
+        assert build.extract_meldung_art(roh) == ""
+
+
+def test_format_instruction_trennt_leer_und_blockiert():
+    text = build.format_instruction("out")
+    assert '"files": []' in text
+    assert '"meldung_art": "leer"' in text
+    assert '"meldung_art": "blockiert"' in text
+    assert 'Im Zweifel' in text
+    assert '"bericht"' in text
+
+
+def test_exit3_stdout_traegt_meldung_art_und_alt_umschlag_leer_string(monkeypatch, tmp_path, capsys):
+    task = tmp_path / "task.txt"
+    task.write_text("Prüfe den Auftrag", encoding="utf-8")
+    monkeypatch.setattr(build, "sichere_rohausgabe", lambda *a, **k: None)
+    monkeypatch.setattr(build, "_arbeitsbaum_hat_geschrieben", lambda *a: ("sauber", "Test"))
+    for art in ("leer", "blockiert", None):
+        obj = {"files": [], "bericht": "Begründung"}
+        if art is not None:
+            obj["meldung_art"] = art
+        roh = build.BUILD_BEGIN + json.dumps(obj) + build.BUILD_END
+        monkeypatch.setattr(build, "run_adapter", lambda *a, **kw:
+                            {"adapter_exit": 0, "raw_output": roh, "returncode": 0,
+                             "error": "", "cli": "opencode", "model": "openai/gpt-6.1-sol"})
+        args = types.SimpleNamespace(cli="opencode", model="openai/gpt-6.1-sol",
+                                     task_file=str(task), out_dir=str(tmp_path),
+                                     effort=None, timeout=5)
+        assert build.cmd_build(args) == build.EX_ENVELOPE
+        stdout = json.loads(capsys.readouterr().out)
+        assert stdout["gemeldet"] == [] and stdout["meldung"] == "Begründung"
+        assert stdout["meldung_art"] == (art if art is not None else "")
 
 
 def _run_modellwahl_build(pool, store_path, kandidaten_fn=None, karte=None,
@@ -1783,7 +1923,12 @@ def test_ba1_h_ohne_beide_angaben_byte_gleich_und_keine_datei():
     assert lauf["ohne_felder"] == lauf["felder_none"], lauf
     assert lauf["ohne_felder"][0] == 0, lauf
     assert "Ausschluss" not in lauf["ohne_felder"][3], lauf
-    assert "HINWEIS" not in lauf["ohne_felder"][3], lauf
+    # SYS-FIXDIENST-01 (#4768): das Ziel dieses Tests ist ein Ordner ohne Repository, der Kern-Wächter meldet
+    # dort genau seine eine Auslassungs-Zeile (M3). Gemeint ist hier der Hinweis zu den beiden Schaltern;
+    # nur diese eine bekannte Zeile wird ausgenommen, jeder andere HINWEIS faellt weiter auf.
+    stderr_ohne_waechter = lauf["ohne_felder"][3].replace(
+        "HINWEIS (Kern-Wächter): ausgelassen — kein Repository\n", "")
+    assert "HINWEIS" not in stderr_ohne_waechter, lauf
 
 
 def test_ba1_i_fehlformen_geben_exit_2_ueber_main():

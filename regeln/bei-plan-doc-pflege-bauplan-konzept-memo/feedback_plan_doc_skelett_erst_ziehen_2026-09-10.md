@@ -1,24 +1,26 @@
 ---
 name: Plan-Doc-Skelett erst ziehen — grüne Tore heißen nicht formgerecht
-description: Pläne (Hauptplan, Wellen-Bauplan) werden NIE freihand geschrieben — erst `gate_vorflug.py skelett` ziehen und die Form beim Schreiben nach der Vorlage abarbeiten, Form-Quelle ist `regeln/vorlage_bauplan_header.md`; die automatischen Prüfer (Bau-Start-Gate, Doc-Tor, Plan-Wächter) prüfen nur einen Teil der Form.
+description: "[P2] Haupt- und Wellen-Pläne im Regelfall nicht freihand: zuerst `gate_vorflug.py skelett` ziehen, damit die Form nach `regeln/vorlage_bauplan_header.md` stimmt; Prüfer prüfen nur Teile der Form."
 lagen:
   - Bei Plan-Doc-Pflege (Bauplan, Konzept, Memo)
-bindung: P1
+bindung: P2
 maschinell geprüft: ""
 ---
 
 # Plan-Doc-Skelett erst ziehen — grüne Tore heißen nicht formgerecht
 
-**Priorität:** P1 — zwingend bei jedem neuen Plan-Doc (Hauptplan, Wellen-Bauplan), vor dem ersten Entwurfs-Write.
+**Priorität:** P2 — Hinweis für ein neues Plan-Doc (Hauptplan, Wellen-Bauplan): damit die Form von Anfang an stimmt, im Regelfall vor dem ersten Entwurfs-Write.
 
-**Wann greift die Regel:** Jedes Mal, bevor ein BAUPLAN_*-Doc (Hauptplan oder Wellen-Bauplan) neu angelegt wird — ein neues KONZEPT_* entsteht nicht mehr, `skelett --doc-typ konzept` lehnt das Werkzeug mit Exit 2 ab — auch in `_runtime/` als Entwurf, denn der Entwurf wird 1:1 ins Doc überführt (`_runtime/ENTWURF_*` → `docs/vorhaben/...`).
+**Anlass (wann der Hinweis greift):** Beim Anlegen eines BAUPLAN_*-Docs (Hauptplan oder Wellen-Bauplan) — ein neues KONZEPT_* entsteht nicht mehr, `skelett --doc-typ konzept` lehnt das Werkzeug mit Exit 2 ab — auch in `_runtime/` als Entwurf, denn der Entwurf wird 1:1 ins Doc überführt (`_runtime/ENTWURF_*` → `docs/vorhaben/...`).
 
-**Die Regel:**
-1. **Erst das Skelett:** `python scripts/gate_vorflug.py skelett --doc-typ hauptplan|bauplan|wellenbauplan --ziel <pfad>` (`bauplan` ist Alias für `hauptplan`, `wellenbauplan` braucht `--hauptplan`) — die Form wird beim Schreiben Punkt für Punkt nach der Vorlage abgearbeitet; das Skelett trägt keine eingebettete Checkliste. **Form-Quelle ist die Vorlage** `regeln/vorlage_bauplan_header.md` (Hauptplan · Wellen-Bauplan; Vertrag `regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md` §Plan-Form).
-2. **Grüne Tore ≠ formgerecht:** Bau-Start-Gate und Doc-Tor (`scripts/papier_check.py`: Check D prüft, ob `## Hans-Übersicht` und `## Vision-Anker` existieren, Check H die Namens-Norm, dazu tote Links) und der Plan-Wächter (`scripts/docwacht_bauplan_waechter.py`: Abschnitts-Reihenfolge, Kurzfelder, Wellen-Tabellen-Spalten; er meldet nur Befunde) prüfen nur einen Teil der Form. Die Form (Vorlage und Plan-Regel §Plan-Form; die Einzelpunkte stehen als `DOC_FORM_PUNKTE` in `scripts/gate_vorflug.py`) ist **Autor-Disziplin** und gilt vollständig.
-3. **Prüf-Historie gehört nicht in die Kopfzeile** — Stand-Zeile strikt 1-zeilig (höchstens 250 sichtbare Zeichen, Hinweis) mit Datum, Bearbeiter und Verweisen; Neuigkeiten in die Kurzfelder „Als Nächstes · Bei Dir · Zuletzt geändert", Läufe/Runden/Nachweise überholter Fassungen gehören nicht in den Plan (den Verlauf tragen git und der PR-Text, eine Akte entsteht nicht mehr), Kontra-Wortlaut und geltender Gegencheck-Befund stehen im Prüf-Kommentar am Ticket.
+**Regelfall:**
+1. **Im Regelfall zuerst das Skelett,** damit die Form von Anfang an stimmt: `python scripts/gate_vorflug.py skelett --doc-typ hauptplan|bauplan|wellenbauplan --ziel <pfad>` (`bauplan` ist Alias für `hauptplan`, `wellenbauplan` braucht `--hauptplan`) — die Form wird beim Schreiben Punkt für Punkt nach der Vorlage abgearbeitet; das Skelett trägt keine eingebettete Checkliste. **Form-Quelle ist die Vorlage** `regeln/vorlage_bauplan_header.md` (Hauptplan · Wellen-Bauplan; Vertrag `regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md` §Plan-Form).
+2. **Grüne Tore ≠ formgerecht:** Bau-Start-Gate und Doc-Tor (`scripts/papier_check.py`: Check D prüft, ob `## Hans-Übersicht` und `## Vision-Anker` existieren, Check H die Namens-Norm, dazu tote Links) und der Plan-Wächter (`scripts/docwacht_bauplan_waechter.py`: Abschnitts-Reihenfolge, Kurzfelder, Wellen-Tabellen-Spalten; er meldet nur Befunde) prüfen nur einen Teil der Form. Die Form (Vorlage und Plan-Regel §Plan-Form; die Einzelpunkte stehen als `DOC_FORM_PUNKTE` in `scripts/gate_vorflug.py`) liegt **beim Autor** und wird im Regelfall vollständig abgearbeitet, weil die Tore nur einen Teil prüfen.
+3. **Prüf-Historie gehört im Regelfall nicht in die Kopfzeile,** damit der Plan lesbar bleibt — die Stand-Zeile ist 1-zeilig (im Regelfall höchstens 250 sichtbare Zeichen, Hinweis) mit Datum, Bearbeiter und Verweisen; Neuigkeiten in die Kurzfelder „Als Nächstes · Bei Dir · Zuletzt geändert", Läufe/Runden/Nachweise überholter Fassungen stehen im Regelfall nicht im Plan (den Verlauf tragen git und der PR-Text, eine Akte entsteht nicht mehr), Kontra-Wortlaut und geltender Gegencheck-Befund stehen im Prüf-Kommentar am Ticket.
 
 **Warum das kein Pflaster ist:** Die Form-Punkte existieren (SYS-DOCWACHT-01, `DOC_FORM_PUNKTE`); der Fix ist der Aufruf des Skeletts vor dem Schreiben und das Abarbeiten der Form nach der Vorlage — nichts Neues zu bauen.
+
+Abweichung vom Regelfall mit Grund offen ausweisen (`regel_hinweis_statt_grenze`).
 
 **Herkunft (ungeprüfte Praxis, 2026-09-10):**
 Überschrift: „Plan-Doc-Skelett erst ziehen — grüne Tore heißen nicht formgerecht (2026-09-10)“

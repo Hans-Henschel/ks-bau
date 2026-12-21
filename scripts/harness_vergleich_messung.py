@@ -205,8 +205,11 @@ def messen(beobachtungen, preise, jetzt, probe=None, kostenexport=None):
     # nicht an cli_adapter.run. Nur vorhandene traceIds verbinden Beobachtungen;
     # fehlende Kosten sind hier kein Nachweis fuer einen kostenlosen Lauf.
     kindkosten = defaultdict(float)
+    tokenkinder = defaultdict(list)
     for b in beobachtungen:
         if b.get("traceId") and b.get("name") != "cli_adapter.run":
+            if any(v > 0 for v in (b.get("usageDetails") or {}).values()):
+                tokenkinder[b["traceId"]].append(b)
             kosten = (b.get("costDetails") or {}).get("total", b.get("totalCost"))
             if kosten is not None:
                 kindkosten[b["traceId"]] += kosten
@@ -214,7 +217,37 @@ def messen(beobachtungen, preise, jetzt, probe=None, kostenexport=None):
     for q, daten in huellen.items():
         auswahl = sorted(daten, key=lambda b: b.get("startTime") or "", reverse=True)[:HUELLEN_JE_HARNESS]
         stichprobe[q] = {"n": len(auswahl), "mit_kosten": sum(kindkosten[b["traceId"]] > 0 for b in auswahl if b.get("traceId")),
-                         "ohne_trace_id": sum(not b.get("traceId") for b in auswahl)}
+                         "ohne_trace_id": sum(not b.get("traceId") for b in auswahl),
+                         "mit_tokens": 0, "preis_fehlt": 0, "messluecke": 0, "kostenluecken": []}
+        for huelle in auswahl:
+            kinder_mit_tokens = tokenkinder.get(huelle.get("traceId"), [])
+            # Manche Quellen melden Usage bereits an der Huelle. Nicht doppelt
+            # zaehlen, wenn dieselben Tokens an Generationen aufgeschluesselt sind.
+            if not kinder_mit_tokens and any(v > 0 for v in (huelle.get("usageDetails") or {}).values()):
+                kinder_mit_tokens = [huelle]
+            if not kinder_mit_tokens:
+                continue
+            stichprobe[q]["mit_tokens"] += 1
+            fehlend, messluecke = set(), set()
+            for kind in kinder_mit_tokens:
+                kosten = (kind.get("costDetails") or {}).get("total", kind.get("totalCost"))
+                if kosten is not None and kosten > 0:
+                    continue
+                modell = lm.modellname(kind)
+                # Ein fehlender Modellname ist ebenfalls kein belegter Preis.
+                ziel = fehlend if not preise.get(modell) else messluecke
+                ziel.add(modell or "Modellname fehlt")
+            for feld, modelle, status in (
+                    ("preis_fehlt", fehlend, "Preis fehlt"),
+                    ("messluecke", messluecke, "Messluecke: Kosten fehlen trotz Preis")):
+                if not modelle:
+                    continue
+                stichprobe[q][feld] += 1
+                stichprobe[q]["kostenluecken"].append({
+                    "lauf_id": huelle.get("id"), "trace_id": huelle.get("traceId"),
+                    "status": status, "modelle": sorted(modelle), "kosten_usd": None})
+                print("E2 %s: Harness=%s Lauf=%s Modelle=%s" %
+                      (status, q, huelle.get("id"), ", ".join(sorted(modelle))), flush=True)
     plugin = [b for b in fenster if str(b.get("name", "")).startswith("opencode.")]
     kinder = sorted(plugin, key=lambda b: b.get("startTime") or "", reverse=True)[:OPENCODE_BEOBACHTUNGEN]
     return {"zeitraum": {"von": von, "bis": bis, "quelle": "Plan B5, 14 Tage BAUCH"},
@@ -223,7 +256,11 @@ def messen(beobachtungen, preise, jetzt, probe=None, kostenexport=None):
                 "mit_kosten: Summe der Kosten der Kind-Beobachtungen mit derselben traceId > 0; "
                 "costDetails.total, sonst totalCost, aus allen eingelesenen Beobachtungen. "
                 "cli_adapter.run selbst wird nicht summiert; fehlende Kosten/traceId "
-                "belegen keinen kostenlosen Lauf. Separate Plugin-Traces sind nicht zuordenbar."),
+                "belegen keinen kostenlosen Lauf. Separate Plugin-Traces sind nicht zuordenbar. "
+                "mit_tokens: Laeufe mit positiver Usage an Kindern, ersatzweise Huelle. "
+                "preis_fehlt/messluecke: Laeufe mit Tokens ohne positive Kosten, getrennt nach "
+                "fehlendem/vorhandenem Preis je Modell; auch bei teilweise bepreisten Laeufen. "
+                "Ein Lauf kann beide Luecken tragen; kosten_usd bleibt unbekannt (null), nicht 0."),
             "rollen_je_quelle": rollen_anteile(fenster),
             "stichprobe_opencode": {"limit": OPENCODE_BEOBACHTUNGEN, "im_fenster": len(plugin),
                                     "n": len(kinder),

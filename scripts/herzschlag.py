@@ -7,13 +7,14 @@ Kommentar kommt ausschliesslich ueber `env:` (Text ist nicht vertrauenswuerdig).
   ereignis  Ein Kommentar-Ereignis: Maschinenzeilen aussortieren, Sitzung des Ticket-Ordners
             suchen (`orca agent list --worktree path:<Ordner> --json`), per `orca orchestration
             send` benachrichtigen, eine JSONL-Zeile ins Protokoll schreiben.
-  lage      Lagebild: letzte Protokollzeilen, wartende Workflow-Laeufe mit Alter, Tickets ohne
-            Sitzung (aus dem Protokoll).
+  lage      Lagebild: letzte Protokollzeilen, Eigen-Zaehlung, Tickets ohne Sitzung (aus dem
+            Protokoll; seit W10.1 ohne Workflow-Abfrage).
   trocken   Filter und Sitzungswahl wie `ereignis`, sendet nicht und schreibt kein Protokoll.
 
-Exit: 0 gesendet / keine Sitzung / gefiltert; 1 lauter Lauf-Fehler (orca, Versand); 2 Aufruf-
-oder Umgebungsfehler (fehlende env-Felder). Orca: KS_ORCA_BIN, wenn gesetzt, sonst PATH;
-der verwendete Weg steht im Ereignisprotokoll. Fehlt Orca, endet der Lauf laut mit Grund.
+Exit: 0 gesendet / eigen (nur Absender-Marke, seit W10.3 keine Vormerkung) / keine Sitzung /
+gefiltert; 1 lauter Lauf-Fehler (orca, Versand, Protokollzugriff); unlesbare Protokollzeilen werden gezaehlt und uebersprungen. 2 Aufruf-
+oder Umgebungsfehler (fehlende env-Felder). Orca: KS_ORCA_BIN, sonst PATH, sonst vorhandener
+Installationsort unter LOCALAPPDATA; der verwendete Weg steht im Ereignisprotokoll. Fehlt Orca, endet der Lauf laut mit Grund.
 
 Test-Naehte: KS_ORCA_BIN / KS_GH_BIN (Programmpfad oder JSON-Liste, Bauart scripts/nachzug.py),
 KS_WORKTREES_ROOT (Wurzel der Ticket-Ordner; sonst aus KS_SYSTEM_ORT), KS_ABLAGE_ORDNER (Ort des Protokolls ueber
@@ -25,14 +26,16 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 _SKRIPT_ORDNER = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SKRIPT_ORDNER))
 import ablage_zustand                      # noqa: E402
-import absender_vormerkung                  # noqa: E402
 import schliessen_gegenprobe               # noqa: E402
 import worker_start                        # noqa: E402
 from start_hilfe import verborgen_kwargs   # noqa: E402
@@ -42,16 +45,10 @@ ORCA_BIN_ENV = "KS_ORCA_BIN"
 GH_BIN_ENV = "KS_GH_BIN"
 WORKTREES_ENV = "KS_WORKTREES_ROOT"
 SYSTEM_ORT_ENV = "KS_SYSTEM_ORT"
-# Wert: Bau_System.worktrees unter dem Ort · Quelle: wurzeln.HAUPTORDNER_NAME + DACH_ENDUNG
-# (Wurzel-Vertrag §7) · Folge: mit KS_SYSTEM_ORT werden die Ticket-Ordner dort gesucht. Zweite
-# Schreibung statt Import: der Runner holt nur die sparse-checkout-Liste aus ks-herzschlag.yml
-# (ohne wurzeln.py); tests/test_herzschlag.py haelt beide im Gleichschritt.
+# Wert: Bau_System.worktrees unter dem Ort · Quelle: Wurzel-Vertrag §7.
+# Mit KS_SYSTEM_ORT dort suchen; sonst den Hauptordner aus Orcas lokaler Repo-Liste nehmen.
+# Der Runner-Checkout ist nur eine Teilkopie, nicht der Hauptordner.
 DACH_IM_ORT = "Bau_System.worktrees"
-# Wert: Dach der Ticket-Ordner auf dem Runner-Rechner (Zeile darunter) · Quelle: CWD-Konvention
-# `Bau_System.worktrees/<nr>` · Folge: gilt nur ohne KS_WORKTREES_ROOT, ohne KS_SYSTEM_ORT und ohne
-# wurzeln.py (sparse-checkout aus ks-herzschlag.yml); fehlt der Ordner, gilt "keine Sitzung".
-# Bekannte Restzeile der Messlatte; Aufloesung in W-KSBAU-8 (Runner-Umgebung bekommt KS_SYSTEM_ORT).
-WORKTREES_VORGABE = "G:/00_AI_Projekte/01_Bau_System/Bau_System.worktrees"
 # Wert: herzschlag.jsonl · Quelle: Plan EBENE B "Protokoll herzschlag.jsonl ohne Rotation" ·
 # Folge: eine JSONL-Zeile je Ereignis (gesendet, unzugestellt, keine Sitzung, gefiltert, Fehler).
 PROTOKOLL_NAME = "herzschlag.jsonl"
@@ -61,18 +58,18 @@ ORCA_SEKUNDEN = 60
 # Wert: 30 s je gh-Aufruf · Quelle: Plan EBENE B "Aufrufgrenze gh 30 s" · Folge: ein haengender
 # `lage`-Abruf endet laut, keine stille Teilausgabe.
 GH_SEKUNDEN = 30
+# Wert: 10 s, kein Retry · Quelle: Bauplan W9.4 (c), Pipeline-Zeile Harter Abbruch,
+# ⚠ BAUCH (taskkill unter Last ungemessen) · Folge: Aufraeumen wartet nicht beliebig.
+AUFRAEUM_SEKUNDEN = 10
+# Wert 0,05 s · Quelle adapter_puls.KILL_NACHPRUEF_TAKT_S (Bestand, ⚠ BAUCH).
+# Lokal statt breitem Adapter-Import: sparse Ereignis-Worker; Ende bis einen Takt spaeter erkannt.
+KILL_NACHPRUEF_TAKT_S = 0.05
 # Wert: 100 Zeichen der ersten nicht-leeren Zeile · Quelle: Plan "Kurzvorschau 100 Zeichen"
 # (⚠ BAUCH: lesbare Zeile) · Folge: der Rest des Kommentars steht hinter dem Link.
 VORSCHAU_ZEICHEN = 100
 # Wert: 120 s · Quelle: Ziel-Karte "binnen zwei Minuten"; GitHub-Uhr gegen Runner-Uhr ·
 # Folge: spaetere Zustellungen tragen "Kommentar von vor n Minuten" und zaehlen als Fehlschlag.
 VERSPAETUNG_S = 120
-# Wert: 12 h · Quelle: Plan "Hinweis an Hans ab Alter ⚠ BAUCH 12 h" · Folge: `lage` markiert
-# wartende Laeufe ab 12 h mit HINWEIS; die echte Grenze ist GitHubs 24-h-Warteschlange.
-WARTEND_HINWEIS_S = 12 * 3600
-# Wert: 100 wartende Laeufe je Abruf · Quelle: `gh run list --limit` (eigene Wahl, 100) ·
-# Folge: bei mehr als 100 wartenden Laeufen ist die Anzeige gekuerzt; `lage` sagt das dazu.
-QUEUE_LIMIT = 100
 # Wert: 20 Protokollzeilen · Quelle: eigene Wahl fuer ein lesbares Lagebild · Folge: aeltere
 # Zeilen zeigt `lage --zeilen <n>`.
 LAGE_ZEILEN = 20
@@ -86,6 +83,11 @@ KEINE_SITZUNG_FENSTER_S = 24 * 3600
 # auf der Liste steht, weckt (Plan "Maschinenzeilen-Liste ist abschliessend").
 MASCHINEN_ANFAENGE = tuple(schliessen_gegenprobe.MASCHINEN_ANFAENGE) + ("@mergifyio",)
 LAUFKOPF_RE = re.compile(worker_start.KOPF_ROUTINE_RE % r"[^\s\u00b7]+")
+from absender_vormerkung import SITZUNGSMARKE_RE, marke_abtrennen  # noqa: F401
+
+# Wert True · Quelle: W10.3, Ziel-Karte Absender-Marke (Hans 7716575574).
+# Folge: Allein die Marke der gefundenen eigenen Sitzung stellt still; kein Abgleich.
+MARKE_EIGEN_STILL = True
 
 
 class HerzschlagFehler(RuntimeError):
@@ -124,9 +126,27 @@ def _bin_naht(env_name, vorgabe):
 
 
 def _orca_weg():
-    befehl = _bin_naht(ORCA_BIN_ENV, "orca")
-    befehl[0] = shutil.which(befehl[0]) or befehl[0]
+    befehl, _ = _orca_weg_mit_quelle()
     return befehl
+
+
+def _orca_weg_mit_quelle():
+    """Befehl und Protokoll-Quelle aus derselben Aufloesungsentscheidung."""
+    befehl = _bin_naht(ORCA_BIN_ENV, "orca")
+    quelle = "KS_ORCA_BIN" if (os.environ.get(ORCA_BIN_ENV) or "").strip() else "PATH"
+    gefunden = shutil.which(befehl[0])
+    befehl[0] = gefunden or befehl[0]
+    if not gefunden and quelle == "PATH":
+        # Wert: %LOCALAPPDATA%/Programs/orca/resources/bin/orca.exe; Quelle: gemessene
+        # Installation 2026-12-08/14, wie cockpit_takt_start.orca_fuer_kind(). Folge:
+        # nur ohne Naht/PATH und bei vorhandener Datei nutzen, sonst laut bei "orca" bleiben.
+        lokal = os.environ.get("LOCALAPPDATA")
+        if lokal:
+            installation = Path(lokal, "Programs", "orca", "resources", "bin", "orca.exe")
+            if installation.is_file():
+                befehl[0] = str(installation)
+                quelle = "INSTALLATION"
+    return befehl, quelle
 
 
 def _epoch(iso_text, feld):
@@ -157,32 +177,37 @@ def _protokoll_pfad():
 
 def _protokoll_schreiben(zeile):
     """Haengt eine JSONL-Zeile an das Protokoll (ASCII-sicher, ohne Rotation - Plan EBENE B)."""
-    pfad = _protokoll_pfad()
-    try:
-        pfad.parent.mkdir(parents=True, exist_ok=True)
-        with pfad.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(zeile, ensure_ascii=True) + "\n")
-    except OSError as exc:
-        raise HerzschlagFehler("Protokoll nicht geschrieben: %s" % type(exc).__name__) from None
+    meldungen = []
+    if not ablage_zustand.anhaengen(PROTOKOLL_NAME, zeile, melder=meldungen.append):
+        raise HerzschlagFehler("Protokoll nicht geschrieben: %s" %
+                              (meldungen[-1] if meldungen else "Ablagefehler"))
 
 
 def _protokoll_lesen():
-    """Alle lesbaren Protokollzeilen; eine fehlende Datei ist leer, eine kaputte Zeile laut."""
+    """Lesbare Objekte; fehlende Datei leer, kaputte Zeilen mit Anzahl auf stderr."""
     pfad = _protokoll_pfad()
-    if not pfad.is_file():
-        return []
     zeilen = []
-    with pfad.open(encoding="utf-8") as f:
-        for n, roh in enumerate(f, 1):
-            if not roh.strip():
-                continue
-            try:
-                daten = json.loads(roh)
-            except json.JSONDecodeError as exc:
-                raise HerzschlagFehler("%s Zeile %d unlesbar (%s)" % (pfad, n, exc)) from None
-            if not isinstance(daten, dict):
-                raise HerzschlagFehler("%s Zeile %d ist kein Objekt" % (pfad, n))
-            zeilen.append(daten)
+    unlesbar = 0
+    try:
+        with pfad.open("rb") as f:
+            for roh in f:
+                if not roh.strip():
+                    continue
+                try:
+                    daten = json.loads(roh.decode("utf-8"))
+                except (ValueError, UnicodeError):
+                    unlesbar += 1
+                    continue
+                if not isinstance(daten, dict):
+                    unlesbar += 1
+                    continue
+                zeilen.append(daten)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise HerzschlagFehler("Protokoll nicht gelesen: %s" % type(exc).__name__) from None
+    if unlesbar:
+        sys.stderr.write("HINWEIS: Protokoll: %d unlesbare Zeilen uebersprungen\n" % unlesbar)
     return zeilen
 
 
@@ -251,13 +276,16 @@ def _stand(agent):
     return wert
 
 
-def _sitzung_waehlen(agenten):
+def _sitzung_waehlen(agenten, alt_chats=()):
     """Zuordnung Kommentar -> Sitzung (gemessen, Papiere:belege/3119-zuordnung/): Eintraege ohne
-    `orcaSessionId` ueberspringen; mehrere -> erst `state != done`, sonst groesstes `updatedAt`."""
+    `orcaSessionId` ueberspringen; markierte Alt-Chats nur ohne andere Kandidaten;
+    mehrere -> erst `state != done`, sonst groesstes `updatedAt`."""
     kandidaten = [a for a in agenten
                   if isinstance(a, dict) and (a.get("orcaSessionId") or "").strip()]
     if not kandidaten:
         return None
+    aktuelle = [a for a in kandidaten if a["orcaSessionId"].strip() not in alt_chats]
+    kandidaten = aktuelle or kandidaten
     if len(kandidaten) == 1:
         return kandidaten[0]["orcaSessionId"].strip()
     nicht_fertig = [a for a in kandidaten if (a.get("state") or "") != "done"]
@@ -280,21 +308,35 @@ def _gesetzter_ordner(env_name):
 
 
 def _dach_aus_lage():
-    """Dach ohne Einstellung: aus der Lage des Hauptordners (wurzeln.systemorte). Die Teil-Kopie
-    des Runners hat kein wurzeln.py und kann die Lage nicht ableiten; dort gilt
-    WORKTREES_VORGABE."""
-    if not (_SKRIPT_ORDNER / "wurzeln.py").is_file():
-        return WORKTREES_VORGABE
-    import wurzeln
+    """Dach ohne Einstellung aus dem eindeutigen lokalen KS-Hauptordner in Orca."""
+    # Wie orca_ticket.klon_pfad(): KS-Kennung, keine *.worktrees, genau ein Treffer.
+    # Kein Import von orca_ticket: dessen Abhaengigkeiten fehlen in der Runner-Teilkopie.
+    kennung = "github.com/Hans-Henschel/kalter-stern"
     try:
-        return wurzeln.systemorte().arbeitsordner_dach
-    except wurzeln.WurzelFehler as exc:
-        raise AufrufFehler(str(exc)) from None
+        p = _lauf([*_orca_weg(), "repo", "list", "--json"], ORCA_SEKUNDEN, "orca repo list")
+        repos = json.loads(p.stdout)["repos"]
+        if not isinstance(repos, list):
+            raise TypeError("repo list ohne Liste")
+        treffer = []
+        for repo in repos:
+            identitaet = repo.get("gitRemoteIdentity") or {}
+            if identitaet.get("canonicalKey") != kennung:
+                continue
+            pfad = str(repo["path"])
+            if any(teil.endswith(".worktrees") for teil in re.split(r"[\\/]", pfad)):
+                continue
+            treffer.append(pfad)
+    except (HerzschlagFehler, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise AufrufFehler("Klon-Abfrage in Orca fehlgeschlagen: %s" % exc) from None
+    if len(treffer) != 1:
+        raise AufrufFehler("Klon in Orca nicht eindeutig (%d Treffer fuer %s); Kandidaten: %s"
+                           % (len(treffer), kennung, ", ".join(treffer) if treffer else "keiner"))
+    return os.path.join(os.path.dirname(treffer[0]), DACH_IM_ORT)
 
 
 def _arbeitsordner_dach():
-    """Dach der Ticket-Ordner: KS_WORKTREES_ROOT > KS_SYSTEM_ORT > Lage des Hauptordners (ohne
-    wurzeln.py: WORKTREES_VORGABE). Ein gesetzter, unbrauchbarer Wert ist ein Umgebungsfehler; Widerspruch Variable gegen Ort und
+    """Dach der Ticket-Ordner: KS_WORKTREES_ROOT > KS_SYSTEM_ORT > Hauptordner aus Orca.
+    Ein gesetzter, unbrauchbarer Wert ist ein Umgebungsfehler; Widerspruch Variable gegen Ort und
     eine leer gesetzte Variable werden gemeldet."""
     eigen = _gesetzter_ordner(WORKTREES_ENV)
     ort = _gesetzter_ordner(SYSTEM_ORT_ENV)
@@ -309,11 +351,26 @@ def _arbeitsordner_dach():
     return eigen
 
 
+# Gleiche Zeilenform wie orca_ticket.ALT_CHAT_ZEILE, ohne Import: Runner-Teil-Kopie.
+ALT_CHAT_ZEILE = re.compile(r"^Alt-Chat: orca_session_id:([^\s]+)$", re.MULTILINE)
+
+
+def _alt_chats_lesen(ordner):
+    try:
+        text = (ordner / "Auftrag.md").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise HerzschlagFehler("Alt-Chats aus %s nicht lesbar: %s" % (ordner / "Auftrag.md", exc)) from None
+    return set(ALT_CHAT_ZEILE.findall(text))
+
+
 def _sitzung_fuer(nr):
     """(sitzung_id, grund) fuer Ticket-Ordner <Wurzel>/<nr>; grund ist nur belegt, wenn None."""
     ordner = Path(_arbeitsordner_dach()) / str(nr)
     if not ordner.is_dir():
         return None, "ordner_fehlt"
+    alt_chats = _alt_chats_lesen(ordner)
     befehl = [*_orca_weg(), "agent", "list",
               "--worktree", "path:" + str(ordner), "--json"]
     p = _lauf(befehl, ORCA_SEKUNDEN, "orca agent list")
@@ -321,24 +378,175 @@ def _sitzung_fuer(nr):
         agenten = _agenten_aus_json(json.loads(p.stdout))
     except json.JSONDecodeError as exc:
         raise HerzschlagFehler("orca agent list: Ausgabe unlesbar (%s)" % exc) from None
-    sitzung = _sitzung_waehlen(agenten)
+    sitzung = _sitzung_waehlen(agenten, alt_chats=alt_chats)
     return sitzung, None if sitzung else "keine_sitzung"
 
 
-def _lauf(befehl, sekunden, was):
-    """subprocess.run ohne Fenster; Zeitablauf und Startfehler sind laute Herzschlag-Fehler."""
+def _job_anlegen():
+    from job_objekt import Job
+    return Job()
+
+
+def _im_job_starten(befehl, aus, fehl, job):
+    from job_objekt import CREATE_SUSPENDED
+    p = subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=aus, stderr=fehl,
+                         **verborgen_kwargs(CREATE_SUSPENDED))
     try:
-        p = subprocess.run(befehl, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", stdin=subprocess.DEVNULL, timeout=sekunden,
-                           **verborgen_kwargs())
-    except subprocess.TimeoutExpired:
-        raise HerzschlagFehler("%s ohne Antwort nach %d s" % (was, sekunden)) from None
-    except OSError as exc:
-        raise HerzschlagFehler("%s scheitert: %s: %s" % (was, type(exc).__name__, exc)) from None
-    if p.returncode != 0:
-        raise HerzschlagFehler("%s endet mit %d: %s"
-                               % (was, p.returncode, _erste_zeile(p.stderr or p.stdout)))
+        import psutil
+        job.zuweisen(p.pid)
+        psutil.Process(p.pid).resume()
+    except BaseException as exc:
+        try:
+            p.kill()
+            p.wait()
+        except (OSError, subprocess.SubprocessError) as notfehler:
+            exc.add_note("Angehaltenes Kind nicht aufgeraeumt: %s" % notfehler)
+        raise
     return p
+
+
+def _job_aktiv(job):
+    import job_messung
+    ctypes, wt, k, basic, _ = job_messung._bindung()
+    daten = basic()
+    laenge = wt.DWORD()
+    if not k.QueryInformationJobObject(
+            job._h, job_messung.KLASSE_BASIC_ACCOUNTING,
+            ctypes.byref(daten), ctypes.sizeof(daten), ctypes.byref(laenge)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return int(daten.ActiveProcesses)
+
+
+def _job_ende_bestaetigen(job, p, frist_ende):
+    """Nur der leere geschlossene Job UND das beendete Kind bestaetigen das Ende."""
+    job.beenden()
+    while True:
+        aktiv = _job_aktiv(job)
+        kind_tot = p.poll() is not None
+        rest = frist_ende - time.monotonic()
+        if aktiv == 0 and kind_tot and rest >= 0:
+            return
+        if rest <= 0:
+            raise OSError("Job-Rest lebt/unklar: %d aktiv; direktes Kind %s" %
+                          (aktiv, "beendet" if kind_tot else "lebt"))
+        time.sleep(min(KILL_NACHPRUEF_TAKT_S, rest))
+
+
+def _windows_baum_beenden(job, p):
+    """taskkill und Job-Nachweis teilen EIN bestehendes Aufraeumbudget."""
+    frist_ende = time.monotonic() + AUFRAEUM_SEKUNDEN
+    werkzeugfehler = None
+    ende = None
+    with tempfile.TemporaryFile() as diagnose:
+        try:
+            ende = subprocess.run(
+                ["taskkill", "/PID", str(p.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL, stdout=diagnose, stderr=diagnose,
+                timeout=max(0, frist_ende - time.monotonic()), **verborgen_kwargs())
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            werkzeugfehler = exc
+        diagnose.seek(0)
+        ausgabe = diagnose.read().decode("utf-8", errors="replace")
+    try:
+        _job_ende_bestaetigen(job, p, frist_ende)
+    except OSError as zustandsfehler:
+        if werkzeugfehler is not None:
+            werkzeugfehler.add_note("Job-Ende unbestaetigt: %s" % zustandsfehler)
+            raise werkzeugfehler
+        raise OSError("taskkill endet mit %d: %s; %s" %
+                      (ende.returncode, ausgabe, zustandsfehler)) from None
+    if werkzeugfehler is not None:
+        raise werkzeugfehler
+    if ende.returncode != 0:
+        einzeilig = ausgabe.replace("\r\n", " | ").replace("\n", " | ").replace("\r", " | ")
+        print("HINWEIS: taskkill rc %d: %s; Job leer, direktes Kind beendet" %
+              (ende.returncode, einzeilig), file=sys.stderr)
+
+
+def _lauf(befehl, sekunden, was):
+    """Dateien statt Rohre: ein Enkel kann die Rueckkehr nicht aufhalten.
+
+    `sendegrund` traegt die bisherige kurze Orca-Rueckgabe neben dem Lauf-Fehler.
+    """
+    unterbrechung = None
+    job = None
+    try:
+        with tempfile.TemporaryFile() as aus, tempfile.TemporaryFile() as fehl:
+            if os.name == "nt":
+                try:
+                    job = _job_anlegen()
+                    p = _im_job_starten(befehl, aus, fehl, job)
+                except Exception as exc:
+                    fehler = HerzschlagFehler("%s scheitert: %s: %s" %
+                                             (was, type(exc).__name__, exc))
+                    fehler.sendegrund = "%s: %s" % (type(exc).__name__, exc)
+                    raise fehler from None
+            else:
+                p = subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=aus, stderr=fehl,
+                                     start_new_session=os.name != "nt", **verborgen_kwargs())
+            try:
+                p.wait(timeout=sekunden)
+            except BaseException as wartfehler:
+                zeitgrenze = isinstance(wartfehler, subprocess.TimeoutExpired)
+                grund = ("%s ohne Antwort nach %d s" % (was, sekunden) if zeitgrenze
+                         else "%s unterbrochen: %s" % (was, type(wartfehler).__name__))
+                abbruchfehler = False
+                try:
+                    if os.name == "nt":
+                        _windows_baum_beenden(job, p)
+                    else:
+                        try:
+                            os.killpg(p.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            if p.poll() is None:
+                                raise
+                        p.wait(timeout=AUFRAEUM_SEKUNDEN)
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    # Systemgrenze: direkter Prozess als letzter Notweg; Enkel koennen
+                    # verwaist bleiben, daher der laute Zusatz statt stiller Entwarnung.
+                    abbruchfehler = True
+                    grund += "; Prozessbaum-Abbruch scheitert: %s: %s" % (type(exc).__name__, exc)
+                    if os.name == "nt" and hasattr(exc, "__notes__"):
+                        grund += "; " + "; ".join(exc.__notes__)
+                    try:
+                        p.kill()
+                        p.wait(timeout=AUFRAEUM_SEKUNDEN)
+                    except (OSError, subprocess.TimeoutExpired) as notfehler:
+                        grund += "; direkter Abbruch scheitert: %s" % notfehler
+                if not zeitgrenze:
+                    # Die urspruengliche Ausnahme bleibt dieselbe, auch bei OSError.
+                    # Misslungenes Aufraeumen dennoch laut melden, nie verschlucken.
+                    unterbrechung = wartfehler
+                    if abbruchfehler:
+                        wartfehler.add_note(grund)
+                        print(grund, file=sys.stderr)
+                    raise
+                fehler = HerzschlagFehler(grund)
+                fehler.sendegrund = grund
+                raise fehler from None
+            if job is not None:
+                _job_ende_bestaetigen(job, p, time.monotonic() + AUFRAEUM_SEKUNDEN)
+            aus.seek(0)
+            fehl.seek(0)
+            # Textmodus von subprocess.run beibehalten, einschliesslich CRLF-Normalisierung.
+            stdout = aus.read().decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+            stderr = fehl.read().decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+            ergebnis = subprocess.CompletedProcess(befehl, p.returncode, stdout, stderr)
+    except OSError as exc:
+        if exc is unterbrechung:
+            raise
+        fehler = HerzschlagFehler("%s scheitert: %s: %s" % (was, type(exc).__name__, exc))
+        fehler.sendegrund = "%s: %s" % (type(exc).__name__, exc)
+        raise fehler from None
+    finally:
+        if job is not None:
+            job.schliessen()
+    if ergebnis.returncode != 0:
+        kurz = _erste_zeile(ergebnis.stderr or ergebnis.stdout)
+        fehler = HerzschlagFehler("%s endet mit %d: %s" % (was, ergebnis.returncode, kurz))
+        fehler.sendegrund = kurz
+        raise fehler
+    return ergebnis
 
 
 def _orca_senden(sitzung, betreff, koerper):
@@ -347,16 +555,10 @@ def _orca_senden(sitzung, betreff, koerper):
     befehl = [*_orca_weg(), "orchestration", "send",
               "--to", "orca_session_id:" + sitzung, "--subject", betreff, "--body", koerper]
     try:
-        p = subprocess.run(befehl, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", stdin=subprocess.DEVNULL, timeout=ORCA_SEKUNDEN,
-                           **verborgen_kwargs())
-    except subprocess.TimeoutExpired:
-        return "orca ohne Antwort nach %d s" % ORCA_SEKUNDEN
-    except OSError as exc:
-        return "%s: %s" % (type(exc).__name__, exc)
-    if p.returncode == 0:
-        return None
-    return _erste_zeile(p.stderr or p.stdout) or "orca endet mit %d" % p.returncode
+        _lauf(befehl, ORCA_SEKUNDEN, "orca")
+    except HerzschlagFehler as exc:
+        return exc.sendegrund
+    return None
 
 
 def _nachricht(nr, url, text, verspaetung_min):
@@ -393,76 +595,71 @@ def _ereignis_felder():
 def cmd_ereignis(args):
     """Ein Kommentar-Ereignis: filtern, Sitzung suchen, senden, Protokollzeile schreiben."""
     del args  # Unterbefehl ohne eigene Optionen; env traegt die Daten
-    felder = _ereignis_felder()
+    exit_code, _ = kommentar_zustellen(**_ereignis_felder())
+    return exit_code
+
+
+def kommentar_zustellen(*, ticket, kommentar_id, url, erstellt, autor, text):
+    """Gemeinsamer Kommentar-Kern; Rueckgabe (Exit-Code, Protokoll-Ergebnis).
+
+    Ausgabe und Reihenfolge entsprechen ereignis; nur Endmarken werden abgetrennt
+    und additiv protokolliert. Protokoll-Schreibfehler bleiben laute Ausnahmen.
+    """
+    text, marken_sitzung = marke_abtrennen(text)
+    felder = dict(ticket=ticket, kommentar_id=kommentar_id, url=url,
+                  erstellt=erstellt, autor=autor, text=text)
     empfangen = _jetzt()
+    orca_befehl, orca_quelle = _orca_weg_mit_quelle()
     basis = {"zeit": empfangen.isoformat(), "empfangen": empfangen.isoformat(),
              "zugestellt": None, "ticket": felder["ticket"],
              "kommentar_id": felder["kommentar_id"], "erstellt": felder["erstellt"],
-             "autor": felder["autor"], "orca_bin": _orca_weg()[0],
-             "orca_quelle": "KS_ORCA_BIN" if (os.environ.get(ORCA_BIN_ENV) or "").strip() else "PATH"}
+             "autor": felder["autor"], "marke": "fremd" if marken_sitzung else "keine",
+             "orca_bin": orca_befehl[0],
+             "orca_quelle": orca_quelle}
     if _ist_maschine(felder["text"]):
         grund = "leer" if not _text_zeilen(felder["text"]) else "maschinenzeile"
         _protokoll_schreiben({**basis, "ergebnis": "gefiltert", "grund": grund,
                               "sitzung": None, "verzug_s": None})
         print("ereignis: Kommentar %s an #%s gefiltert (%s); nichts gesendet"
               % (felder["kommentar_id"], felder["ticket"], grund))
-        return 0
+        return 0, "gefiltert"
     try:
         sitzung, grund = _sitzung_fuer(felder["ticket"])
     except HerzschlagFehler as exc:
         _protokoll_schreiben({**basis, "ergebnis": "fehler", "grund": str(exc),
                               "sitzung": None, "verzug_s": None})
         sys.stderr.write("FEHLER: %s\n" % exc)
-        return 1
+        return 1, "fehler"
     if sitzung is None:
         _protokoll_schreiben({**basis, "ergebnis": "keine_sitzung", "grund": grund,
                               "sitzung": None, "verzug_s": None})
         print("ereignis: keine Sitzung an #%s (%s); Zeile steht, nichts gesendet"
               % (felder["ticket"], grund))
-        return 0
+        return 0, "keine_sitzung"
+    basis["marke"] = ("eigen" if marken_sitzung == sitzung else
+                      "fremd" if marken_sitzung else "keine")
     try:
         erstellt = _epoch(felder["erstellt"], "KS_KOMMENTAR_ZEIT")
     except HerzschlagFehler as exc:
         _protokoll_schreiben({**basis, "ergebnis": "fehler", "grund": str(exc),
                               "sitzung": sitzung, "verzug_s": None})
         sys.stderr.write("FEHLER: %s\n" % exc)
-        return 1
-    abgleich_fehler = None
-    try:
-        eigen = absender_vormerkung.verbrauche(
-            felder["ticket"], felder["text"], sitzung, erstellt)
-    except Exception as exc:
-        # Gewollte Systemgrenze laut W4: Fehler beim Abgleich weckt, niemals
-        # fremde Hinweise unterdruecken. Keine Ablage-Inhalte im Fehlertext.
-        abgleich_fehler = {**basis, "ergebnis": "vormerkung_fehler",
-                          "grund": "Abgleich fehlgeschlagen: " + type(exc).__name__,
-                          "sitzung": sitzung, "verzug_s": None}
-        eigen = False
-    if eigen:
-        _protokoll_schreiben({**basis, "ergebnis": "eigen", "grund": None,
+        return 1, "fehler"
+    if MARKE_EIGEN_STILL and basis["marke"] == "eigen":
+        _protokoll_schreiben({**basis, "ergebnis": "eigen", "grund": "marke",
                               "sitzung": sitzung, "verzug_s": None})
         print("ereignis: Kommentar %s an #%s eigen; nichts gesendet"
               % (felder["kommentar_id"], felder["ticket"]))
-        return 0
+        return 0, "eigen"
     verspaetung = _verspaetung_minuten(_jetzt().timestamp() - erstellt)
     betreff = "Neuer Kommentar an ticket-%s: %s" % (felder["ticket"], _vorschau(felder["text"]))
     koerper = _nachricht(felder["ticket"], felder["url"], felder["text"], verspaetung)
     fehler = _orca_senden(sitzung, betreff, koerper)
-    protokoll_fehler = False
-    if abgleich_fehler is not None:
-        # Erst wecken, dann best-effort protokollieren: beide Ablagen koennen
-        # gleichzeitig ausfallen. Die normale Versandzeile trotzdem versuchen.
-        try:
-            _protokoll_schreiben(abgleich_fehler)
-        except Exception as exc:
-            sys.stderr.write("FEHLER: vormerkung_fehler nicht protokolliert: %s\n"
-                             % type(exc).__name__)
-            protokoll_fehler = True
     if fehler is not None:
         _protokoll_schreiben({**basis, "ergebnis": "unzugestellt", "grund": fehler,
                               "sitzung": sitzung, "verzug_s": None})
         sys.stderr.write("FEHLER: Nachricht an %s nicht gesendet: %s\n" % (sitzung, fehler))
-        return 1
+        return 1, "unzugestellt"
     zugestellt = _jetzt()
     verzug = zugestellt.timestamp() - erstellt
     _protokoll_schreiben({**basis, "zugestellt": zugestellt.isoformat(),
@@ -470,7 +667,7 @@ def cmd_ereignis(args):
                           "sitzung": sitzung, "verzug_s": round(verzug, 1)})
     print("ereignis: Kommentar %s an #%s -> Sitzung %s, Verzug %.1f s"
           % (felder["kommentar_id"], felder["ticket"], sitzung, verzug))
-    return 1 if protokoll_fehler else 0
+    return 0, "gesendet"
 
 
 # ---------------------------------------------------------------- trocken
@@ -480,6 +677,7 @@ def cmd_trocken(args):
     """Filter und Sitzungswahl wie `ereignis`, sendet nicht und schreibt kein Protokoll."""
     del args
     felder = _ereignis_felder()
+    felder["text"], marken_sitzung = marke_abtrennen(felder["text"])
     if _ist_maschine(felder["text"]):
         print("trocken: Kommentar %s an #%s wuerde gefiltert (Maschinenzeile/leer)"
               % (felder["kommentar_id"], felder["ticket"]))
@@ -489,15 +687,8 @@ def cmd_trocken(args):
         print("trocken: Kommentar %s an #%s -> keine Sitzung (%s); nichts wuerde gesendet"
               % (felder["kommentar_id"], felder["ticket"], grund))
         return 0
-    try:
-        eigen = absender_vormerkung.verbrauche(
-            felder["ticket"], felder["text"], sitzung,
-            _epoch(felder["erstellt"], "KS_KOMMENTAR_ZEIT"), trocken=True)
-    except Exception as exc:
-        print("trocken: vormerkung_fehler: " + type(exc).__name__, file=sys.stderr)
-        eigen = False
-    if eigen:
-        print("trocken: Kommentar %s an #%s eigen (kein Verbrauch, nichts wuerde gesendet)"
+    if MARKE_EIGEN_STILL and marken_sitzung == sitzung:
+        print("trocken: Kommentar %s an #%s eigen (Marke, nichts wuerde gesendet)"
               % (felder["kommentar_id"], felder["ticket"]))
         return 0
     print("trocken: Kommentar %s an #%s -> Sitzung %s (es wuerde gesendet)"
@@ -508,26 +699,8 @@ def cmd_trocken(args):
 # ---------------------------------------------------------------- lage
 
 
-def _wartende_laeufe():
-    """Liste der wartenden Workflow-Laeufe (gh run list --status queued), Form geprueft."""
-    befehl = [*_bin_naht(GH_BIN_ENV, "gh"), "run", "list", "--workflow", "ks-herzschlag",
-              "--status", "queued", "--limit", str(QUEUE_LIMIT),
-              "--json", "databaseId,createdAt,status,url"]
-    p = _lauf(befehl, GH_SEKUNDEN, "gh run list")
-    try:
-        laeufe = json.loads(p.stdout)
-    except json.JSONDecodeError as exc:
-        raise HerzschlagFehler("gh run list: Ausgabe unlesbar (%s)" % exc) from None
-    if not isinstance(laeufe, list) or not all(isinstance(x, dict) for x in laeufe):
-        raise HerzschlagFehler("gh run list: unerwartete JSON-Form (keine Lauf-Liste)")
-    for lauf in laeufe:
-        if not isinstance(lauf.get("createdAt"), str):
-            raise HerzschlagFehler("gh run list: Lauf ohne textfoermiges createdAt")
-    return laeufe
-
-
 def cmd_lage(args):
-    """Lagebild aus Protokoll und wartenden Workflow-Laeufen."""
+    """Lokales Lagebild; Workflow seit 2026-12-13 aus, keine GitHub-Abfrage."""
     jetzt = _jetzt()
     zeilen = _protokoll_lesen()
     if not zeilen:
@@ -554,39 +727,7 @@ def cmd_lage(args):
               % ", ".join("#" + t for t in tickets))
     else:
         print("Ohne Sitzung (letzte 24 h): keine")
-    try:
-        laeufe = _sorte_nach_alter(_wartende_laeufe())
-    except HerzschlagFehler as exc:
-        sys.stderr.write("FEHLER: %s\n" % exc)
-        return 1
-    if not laeufe:
-        print("Wartende Laeufe: keine")
-        return 0
-    print("Wartende Laeufe: %d (hoechstens %d je Abruf angezeigt)"
-          % (len(laeufe), QUEUE_LIMIT))
-    for lauf in laeufe:
-        print("  %s | %s | %s" % (lauf["alter_text"], lauf.get("createdAt", "?"),
-                                  lauf.get("url", "?")))
-    alt = [lauf for lauf in laeufe if lauf["alter_s"] >= WARTEND_HINWEIS_S]
-    if alt:
-        print("HINWEIS: %d Lauf(e) warten laenger als %d h; GitHub nimmt sie nach 24 h aus der "
-              "Warteschlange (Kommentare gingen dann verloren)."
-              % (len(alt), WARTEND_HINWEIS_S // 3600))
     return 0
-
-
-def _sorte_nach_alter(laeufe):
-    """Wartende Laeufe mit `alter_s`/`alter_text`, aelteste zuerst (Alter = jetzt - createdAt)."""
-    jetzt = _jetzt().timestamp()
-    ergebnis = []
-    for lauf in laeufe:
-        alter = jetzt - _epoch(lauf.get("createdAt"), "gh run list createdAt")
-        if alter < 0:
-            alter = 0.0            # Uhr-Abweichung GitHub/Runner: Anzeige 0, kein Urteil
-        stunden = alter / 3600.0
-        ergebnis.append({**lauf, "alter_s": alter, "alter_text": "%.1f h" % stunden})
-    ergebnis.sort(key=lambda x: x["alter_s"], reverse=True)
-    return ergebnis
 
 
 # ---------------------------------------------------------------- main
@@ -599,7 +740,7 @@ def _parser():
     sub = parser.add_subparsers(dest="befehl", required=True)
     sub.add_parser("ereignis", help="Kommentar-Ereignis: filtern, Sitzung suchen, senden")
     sub.add_parser("trocken", help="Filter und Sitzungswahl wie ereignis, sendet nicht")
-    p_lage = sub.add_parser("lage", help="Lagebild: Protokoll, wartende Laeufe, ohne Sitzung")
+    p_lage = sub.add_parser("lage", help="Lagebild: Protokoll, Eigen, ohne Sitzung")
     p_lage.add_argument("--zeilen", type=int, default=LAGE_ZEILEN,
                         help="Protokollzeilen am Ende zeigen (Vorgabe %d)" % LAGE_ZEILEN)
     return parser

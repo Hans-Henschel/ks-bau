@@ -273,7 +273,9 @@ def _warteschlange_mit_fixtures(monkeypatch, kommentare, check_run) -> tuple:
 
     gh_aufrufe, git_aufrufe, einreihen = [], [], []
 
-    def gh_json(args, cwd):
+    def gh_json(args, cwd, gh=None):
+        # SYS-FIXDIENST-01 W2: nimmt den wartenden gh-Aufrufer als zusaetzliches
+        # Positions-Argument an, ignoriert ihn; Pruefung unveraendert.
         gh_aufrufe.append(list(args))
         if args[:2] == ["pr", "view"]:
             return {"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": _KOPF,
@@ -296,8 +298,10 @@ def _warteschlange_mit_fixtures(monkeypatch, kommentare, check_run) -> tuple:
     monkeypatch.setattr(wm, "_gh_json", gh_json)
     monkeypatch.setattr(wm, "_gh", gh)
     monkeypatch.setattr(wm, "_git", git)
+    # SYS-FIXDIENST-01 W2: nimmt den wartenden gh-Aufrufer als zusaetzliche
+    # Positions-Argumente an, ignoriert sie; Pruefung unveraendert.
     monkeypatch.setattr(wm, "_pr_einreihen",
-                        lambda repo, nummer, commit: einreihen.append((nummer, commit)) or "")
+                        lambda repo, nummer, commit, *_: einreihen.append((nummer, commit)) or "")
     monkeypatch.setattr(wm, "_ls_remote_begrenzt",
                         lambda repo, zweig: pytest.fail("ls-remote darf hier nicht gelesen werden"))
     try:

@@ -84,6 +84,14 @@ SHIM = ("import sys, importlib.util\n"
         "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
         "echt = m._gh\n"
         "m._gh = lambda *a: '' if a[:2] in (('issue', 'edit'), ('api', 'graphql')) else echt(*a)\n"
+        # #3236 E9: dieselbe Testwelt wie im Prozess, nur bei expliziter Vorgabe.
+        "import os\n"
+        "if os.environ.get('KS_E9_TESTWELT') == '1':\n"
+        "    from pathlib import Path\n"
+        "    sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1] / 'tests'))\n"
+        "    from _e9_testwelt import ticket_vorgabe\n"
+        "    from pytest import MonkeyPatch\n"
+        "    ticket_vorgabe(m, MonkeyPatch())\n"
         "sys.exit(m.main(sys.argv[2:]))\n")
 
 

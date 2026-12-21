@@ -1,6 +1,6 @@
 ---
 name: Ideen-Gliederung, Lebenszyklus eines Plans, Referenz-Ernte
-description: "[P2] Keine zweite Ideen-Gliederung neben der Ticket-Tabelle, Durchsetzung der Doc-Form, Lebens-Zyklus von Plan-Papieren und die Referenz-Ernte (Dauerwissen retten, Verweise umbiegen, Papiere nach _archive/ verschieben)."
+description: "[P2] Keine zweite Ideen-Gliederung neben der Ticket-Tabelle; Doc-Form-Durchsetzung, Lebens-Zyklus der Plan-Papiere, Referenz-Ernte (Dauerwissen, Verweise)"
 metadata:
   type: regel
 lagen:

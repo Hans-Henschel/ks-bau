@@ -60,6 +60,37 @@ def test_bau_system_main_erkannt(path):
     assert is_main_path(path) is True
 
 
+def test_ks_bau_klon_ist_hauptordner_segmentpaar_papier_und_ticket_nicht():
+    """B′6 Test 41: Klon gesperrt, Ticket/Papier und fremde Grundkopien frei."""
+    for path in ("ks-bau/_haupt", "ks-bau/_haupt/scripts/x.py", "KS-Bau/_haupt/x",
+                 "Bau_System/x", "01_Agent/x"):
+        assert is_main_path("X:/ablage/" + path), path
+    for path in ("Bau_System.worktrees/9102/x", "kalter-stern/9102/x",
+                 "ks-bau/9102/x", "hmdi/_haupt/x", "ks-fremd-probe/_haupt/x",
+                 "X.worktrees/Bau_System/9102"):
+        assert not is_main_path("X:/ablage/" + path), path
+
+
+def test_grundkopie_paar_nachbarschaft_nur_direkte_folge():
+    """B′6 Test 49: keine Teilstrings, Luecken oder umgekehrten Paare."""
+    for path in ("ks-bau/_haupt2/x", "ks-bau-x/_haupt/x", "x-ks-bau/_haupt/x",
+                 "ks-bau/sub/_haupt/x", "_haupt/ks-bau/x", "ks-bau/x"):
+        assert not is_main_path("X:/ablage/" + path), path
+    for path in ("KS-BAU/_HAUPT/x/y/z", "ks-bau/x/../_haupt/y", "ks-bau/_haupt/../x"):
+        assert is_main_path("X:/ablage/" + path), path
+
+
+def test_pruefe_shell_schreiben_im_klon_blockt_git_transport_nicht():
+    """B′6 Test 43: Schreiben sperren, Transport nicht."""
+    from checks.mainfolder import pruefe_shell
+    klon = "X:/ablage/ks-bau/_haupt"
+    for cmd in ("echo x > " + klon + "/a", "rm " + klon + "/a"):
+        assert pruefe_shell(cmd).blockiert, cmd
+    for cmd in ("git -C " + klon + " fetch origin",
+                "git -C " + klon + " merge --ff-only origin/main"):
+        assert not pruefe_shell(cmd).blockiert, cmd
+
+
 def test_bau_system_main_traversal_roh():
     """R1-c: is_main_path verarbeitet rohe Pfade ohne resolve; das Segment 'bau_system'
     steht trotz `..` in segs -> True (der Shell-Riegel reicht rohe Tokens herein)."""

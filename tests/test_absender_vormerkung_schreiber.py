@@ -1,7 +1,6 @@
 """W4.2: reale Schreiber, Ersatz nur an gh/Prozessgrenzen.
 
-Die gh-Attrappe liest die echte Ablage VOR dem Senden. Damit fallen fehlende,
-verspaetete, doppelte Vormerkungen und Vormerkungen des falschen Textes auf.
+W10.3: Die gh-Attrappe prueft die Marke und das Fehlen der abgebauten Vormerkung.
 """
 from pathlib import Path
 import sys
@@ -11,7 +10,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import absender_vormerkung as av  # noqa: E402
-import ablage_zustand as az  # noqa: E402
 
 
 pytestmark = pytest.mark.schwer(
@@ -31,12 +29,17 @@ def pruefe(request, tmp_path, monkeypatch):
     gesehen = []
 
     def beleg(nr, text):
-        daten = az.lies(av.DATEI)
+        # W10.3 / Hans-Go G2: Marke bleibt, Vormerk-Effekt entfaellt.
+        assert not list(tmp_path.rglob('absender.json'))
+        from herzschlag import marke_abtrennen
+        rest, sitzung = marke_abtrennen(text)
         if request.param:
-            assert list(daten) == [f'{nr}:test-schreiber-sitzung:{av.fingerabdruck(text)}']
-            assert len(next(iter(daten.values()))) == 1
+            assert sitzung == 'test-schreiber-sitzung'
+            assert text.endswith('\n\n<!-- ks-sitzung test-schreiber-sitzung -->')
+            assert rest
         else:
-            assert daten == {}
+            assert 'ks-sitzung' not in text
+            assert sitzung is None
         gesehen.append((str(nr), text))
 
     yield beleg
@@ -82,11 +85,9 @@ def test_nachzug(pruefe, monkeypatch, tmp_path):
     import welle_merge as wm
 
     def prozess(args, **kwargs):
-        if args[1:3] == ['repo', 'view']:
-            return SimpleNamespace(returncode=0,
-                                   stdout='{"nameWithOwner":"Hans-Henschel/kalter-stern"}', stderr='')
         assert args[1:3] == ['issue', 'comment']
-        assert args[args.index('--repo') + 1] == av.HERZSCHLAG_REPO
+        # B'3 E15: Ticket-Repo ist fest, nicht mehr aus repo view abgeleitet.
+        assert args[args.index('--repo') + 1] == wm.TICKET_REPO
         pruefe(args[3], args[args.index('--body') + 1])
         return SimpleNamespace(returncode=0, stdout='', stderr='')
 
@@ -103,14 +104,16 @@ def test_nachzug_fremdrepo_sendet_ohne_vormerkung(monkeypatch, tmp_path):
 
     monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
     monkeypatch.setenv(av.SESSION_ENV, 'test-schreiber-sitzung')
+    # B'3 E15: Fremdrepo gezielt aufbauen; die Negativpruefung bleibt erhalten.
+    monkeypatch.setattr(nz, '_bau_repo', lambda gh, cwd: 'other/repo')
     gesendet = []
 
     def prozess(args, **kwargs):
-        if args[1:3] == ['repo', 'view']:
-            return SimpleNamespace(returncode=0, stdout='{"nameWithOwner":"other/repo"}', stderr='')
         assert args[1:3] == ['issue', 'comment']
         assert args[args.index('--repo') + 1] == 'other/repo'
-        assert az.lies(av.DATEI) == {}
+        assert not list(tmp_path.rglob('absender.json'))
+        # Neuer Vertrag W9.7, Plan-Gegencheck W9 R5 E4, keine Abschwaechung.
+        assert 'ks-sitzung' not in args[args.index('--body') + 1]
         gesendet.append(args)
         return SimpleNamespace(returncode=0, stdout='', stderr='')
 
@@ -120,7 +123,7 @@ def test_nachzug_fremdrepo_sendet_ohne_vormerkung(monkeypatch, tmp_path):
     monkeypatch.setattr(nz.subprocess, 'run', prozess)
     assert nz._ticket_kommentar(ordner, ordner, 'Betreff', 'Text', kopf='Kopf') == 'geschrieben'
     assert len(gesendet) == 1
-    assert az.lies(av.DATEI) == {}
+    assert not list(tmp_path.rglob('absender.json'))
 
 
 def test_halte_tafel_setzen(pruefe, monkeypatch):
@@ -164,6 +167,44 @@ def test_halte_tafel_abhaken(pruefe, monkeypatch):
 
     monkeypatch.setattr(ht, '_gh', gh)
     assert ht.main(['abhaken', '--ticket', '1844', '--zeile', nr, '--wortlaut', 'Test']) == 0
+
+
+def test_lastwaechter(pruefe, monkeypatch):
+    import lastwaechter as lw
+    import ticket_sitzung as ts
+
+    def gh(*args):
+        pruefe(args[2], args[4])
+        return ''
+
+    monkeypatch.setattr(ts, '_gh', gh)
+    assert lw._kommentar_senden('3119', 'Text')
+
+
+def test_halte_tafel_lesen_mit_marke_unveraendert(monkeypatch):
+    import halte_tafel as ht
+    import pruef_stufe as ps
+
+    monkeypatch.setenv(av.SESSION_ENV, 'test-leser')
+    texte = [
+        'Halte-Tafel: h4=aus h5=semi',
+        '## Halt-Protokoll 2026-11-12 (ticket-3119) — h5 · semi\nFrage: F\nZustand: offen',
+        '## Halt-Abhaken 2026-11-12 (ticket-3119) — Zeile 2 · abgehakt\nWortlaut: Test',
+        'Prüf-Stufe: mittel · Grund: Test',
+    ]
+    kommentare = [{'id': str(i), 'body': t, 'createdAt': str(i)}
+                  for i, t in enumerate(texte, 1)]
+    markiert = [dict(k, body=av.mit_sitzungsmarke(k['body'])) for k in kommentare]
+    assert ht.journal_lesen(kommentare)[0] == {'h4': 'aus', 'h5': 'semi'}
+    assert ht.journal_lesen(markiert) == ht.journal_lesen(kommentare)
+    zeilen, geschlossen = ht._zeilen_aus(kommentare)
+    mz, mg = ht._zeilen_aus(markiert)
+    assert len(zeilen) == len(mz) == 1
+    assert geschlossen == mg == {'2'}
+    assert [{k: v for k, v in z.items() if k != 'k'} for z in mz] == [
+        {k: v for k, v in z.items() if k != 'k'} for z in zeilen]
+    assert ps.journal_lesen(kommentare)[0] == 'mittel'
+    assert ps.journal_lesen(markiert) == ps.journal_lesen(kommentare)
 
 
 def test_orca_ticket(pruefe, monkeypatch, tmp_path):

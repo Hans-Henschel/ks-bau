@@ -15,7 +15,10 @@ Geprueft wird an der echten Prozessgrenze (stdin/stdout/Exit-Code):
 
 Kein Netz, kein echter Orca, `~/.codex` wird nie beruehrt.
 """
+import io
 import json
+import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -57,6 +60,7 @@ def _payload(cwd=None, command="git status"):
 def _git(cwd, *argumente):
     return subprocess.run(["git", "-C", str(cwd), *argumente], capture_output=True,
                           text=True, encoding="utf-8", errors="replace", timeout=60,
+                          stdin=subprocess.DEVNULL,
                           creationflags=FLAGS)
 
 
@@ -171,6 +175,81 @@ def test_bash_ziel_aus_fremdem_toplevel_reicht_stdin_stderr_exit_durch(tmp_path)
         _worktree_weg(wt)
 
 
+def test_15_marke_innen_und_aussen(tmp_path, monkeypatch):
+    """RED: Ziel marke unbekannt; Nachbar test_innen_gate prueft keine Umschreibung."""
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    monkeypatch.setenv('TEMP', str(tmp_path))
+    monkeypatch.setenv('TMP', str(tmp_path))
+    monkeypatch.setenv('ORCA_AGENT_SESSION_ID', 'test-codex-einstieg')
+    eingabe = _payload(REPO, command='gh issue comment 3119 --body "x"')
+    p = _lauf(tmp_path, 'marke', eingabe)
+    assert p.returncode == 0, p.stderr
+    daten = json.loads(p.stdout)
+    out = daten['hookSpecificOutput']
+    assert out['permissionDecision'] == 'allow'
+    command = out['updatedInput']['command']
+    assert command != json.loads(eingabe)['tool_input']['command']
+    # Codex-Vorgabe PowerShell: tatsaechlicher Dateitext, kein Aufruf-Mock.
+    datei = Path(shlex.split(command)[-1])
+    assert 'ks-sitzung test-codex-einstieg' in datei.read_text(encoding='utf-8')
+    for cwd in [tmp_path, _fremdes_repo(tmp_path)]:
+        p = _lauf(tmp_path, 'marke', _payload(cwd, command='gh issue comment 3119 --body x'))
+        assert p.returncode == 0 and p.stdout == b''
+
+
+def test_15_direktadapter_repo_bedingung(tmp_path, monkeypatch):
+    """(19): gekuerzte echte Kette; Nachbar test_15 prueft nur den Einstieg.
+
+    V1-Abweichung: beide realen Startwege brauchen ihre eigene Prozess-Gegenprobe.
+    """
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    monkeypatch.setenv('TEMP', str(tmp_path))
+    monkeypatch.setenv('TMP', str(tmp_path))
+    monkeypatch.setenv('ORCA_AGENT_SESSION_ID', 'test-direkt-codex')
+    adapter = REPO / 'scripts/hooks/absender_marke_adapter.py'
+    for cwd in [tmp_path, _fremdes_repo(tmp_path), REPO, REPO / 'scripts']:
+        eingabe = _payload(cwd, command='gh issue comment 3119 --body "x"')
+        p = subprocess.run([sys.executable, str(adapter), '--werkzeug', 'codex', '--bau-system'],
+                           input=eingabe, capture_output=True, cwd=tmp_path, env=dict(os.environ),
+                           timeout=60, creationflags=FLAGS, check=False)
+        assert p.returncode == 0, p.stderr
+        if cwd in (REPO, REPO / 'scripts'):
+            out = json.loads(p.stdout)['hookSpecificOutput']
+            assert out['permissionDecision'] == 'allow'
+            assert out['updatedInput']['command'] != json.loads(eingabe)['tool_input']['command']
+        else:
+            assert p.stdout == b'' and p.stderr == b''
+
+
+def test_15_stdin_bytes_und_argumente(tmp_path, monkeypatch):
+    """Einstieg: echtes Repo + Wegwerf-Adapter spiegelt Bytes und empfangene Argumente.
+
+    Kein eigener Worktree: der Test erzeugt ein isoliertes lokales Git-Repo.
+    """
+    from importlib import util
+
+    fremd = _fremdes_repo(tmp_path)
+    hooks = fremd / 'scripts/hooks'
+    hooks.mkdir(parents=True)
+    (hooks / 'absender_marke_adapter.py').write_text(
+        'import sys\n'
+        'assert sys.argv[1:] == ["--werkzeug", "codex"]\n'
+        'sys.stdout.buffer.write(sys.stdin.buffer.read())\n', encoding='utf-8')
+    spec = util.spec_from_file_location('codex_einstieg_bytes', EINSTIEG)
+    modul = util.module_from_spec(spec)
+    spec.loader.exec_module(modul)
+    monkeypatch.setattr(modul, 'EIGEN_ORDNER', fremd)
+    payload = b'{ "cwd": ' + json.dumps(str(fremd)).encode() + b', "extra": [1,2], "tool_input": {"command":"echo x"}}\n'
+    aus = io.BytesIO()
+    err = io.BytesIO()
+    monkeypatch.setattr(sys, 'argv', [str(EINSTIEG), 'marke'])
+    monkeypatch.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(payload)))
+    monkeypatch.setattr(sys, 'stdout', io.TextIOWrapper(aus))
+    monkeypatch.setattr(sys, 'stderr', io.TextIOWrapper(err))
+    assert modul.main() == 0
+    assert aus.getvalue() == payload and err.getvalue() == b''
+
+
 def test_bash_auswahl_schliesst_wsl_starter_aus():
     """Dieselbe Aufloesung wie die Repo-Tests: `C:\\Windows\\System32\\bash.exe` (WSL) ist verworfen."""
     from importlib import util
@@ -181,3 +260,96 @@ def test_bash_auswahl_schliesst_wsl_starter_aus():
     gewaehlt = modul._bash()
     if gewaehlt is not None:
         assert "system32" not in gewaehlt.casefold()
+
+
+@pytest.fixture
+def einstieg_welt(tmp_path, monkeypatch):
+    from tests.test_wurzeln_ticket_papier import repo, baum
+    haupt = repo(tmp_path / "Bau_System")
+    (haupt / "agents").mkdir()
+    ablage = tmp_path / "ablage"
+    klon = repo(ablage / "ks-bau/_haupt")
+    ticket = baum(klon, tmp_path / "tickets/9102")
+    einstieg = haupt / "scripts/hooks/codex_user_einstieg.py"
+    einstieg.parent.mkdir(parents=True)
+    shutil.copyfile(EINSTIEG, einstieg)
+    shutil.copyfile(REPO / "scripts/wurzeln.py", haupt / "scripts/wurzeln.py")
+    shutil.copyfile(REPO / "scripts/code_root.py", haupt / "scripts/code_root.py")
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path))
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(ablage))
+    for ort in (haupt, ticket):
+        ziel = ort / "scripts/hooks/codex_gate_adapter.py"
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        ziel.write_text(
+            "from pathlib import Path\nimport sys\n"
+            "Path('gelaufen').write_text('ja')\n"
+            "sys.stdout.write('ziel-aus-sitzung')\n"
+            "sys.stderr.write('ziel-stderr')\nsys.exit(7)\n", encoding="utf-8")
+    return haupt, klon, ticket, einstieg
+
+
+def _kopie_lauf(einstieg, cwd):
+    # V1: Prozessgrenze ist hier das Ziel (Passthrough und Skript-Ort), wie im Bestand.
+    return subprocess.run(
+        [sys.executable, str(einstieg), "gate"], input=_payload(cwd),
+        capture_output=True, timeout=60, creationflags=FLAGS)
+
+
+def test_einstieg_laesst_ks_bau_ticket_baum_durch(einstieg_welt):
+    """33: fremdes gemeinsames Git-Verzeichnis des erlaubten Klons darf nicht schweigen."""
+    haupt, _, ticket, einstieg = einstieg_welt
+    p = _kopie_lauf(einstieg, ticket)
+    assert p.returncode == 7, p.stderr
+    assert p.stdout == b"ziel-aus-sitzung"
+    assert p.stderr == b"ziel-stderr"
+    assert (ticket / "gelaufen").read_text() == "ja"
+    assert not (haupt / "gelaufen").exists()
+
+
+def test_einstieg_fremdes_repo_und_nicht_git_bleiben_still(einstieg_welt, tmp_path):
+    """34: weder fremde Repos noch Nicht-Git duerfen ein Ziel starten."""
+    haupt, _, ticket, einstieg = einstieg_welt
+    fremd = _fremdes_repo(tmp_path)
+    for cwd in (fremd, tmp_path):
+        p = _kopie_lauf(einstieg, cwd)
+        assert (p.returncode, p.stdout, p.stderr) == (0, b"", b"")
+    assert not (haupt / "gelaufen").exists()
+    assert not (ticket / "gelaufen").exists()
+
+
+@pytest.mark.parametrize("kandidat", ["klon", "hauptordner"])
+def test_einstieg_kandidat_unter_fremdem_repo_bleibt_still(
+        einstieg_welt, tmp_path, monkeypatch, kandidat):
+    """34/R3: ein vorhandener Unterordner ist kein erlaubtes eigenes Repo.
+
+    Faengt geerbte Git-Zugehoerigkeit am konfigurierten Klon/Hauptordner;
+    faengt nicht eine absichtlich als Repo konfigurierte fremde Grundkopie.
+    """
+    haupt, _, _, einstieg = einstieg_welt
+    fremd = _fremdes_repo(tmp_path)
+    if kandidat == "klon":
+        ablage = fremd / "ablage"
+        (ablage / "ks-bau/_haupt").mkdir(parents=True)
+        monkeypatch.setenv("KS_FREMD_ABLAGE", str(ablage))
+    else:
+        (fremd / "Bau_System").mkdir()
+        monkeypatch.setenv("KS_SYSTEM_ORT", str(fremd))
+    ziel = fremd / "scripts/hooks/codex_gate_adapter.py"
+    ziel.parent.mkdir(parents=True)
+    shutil.copyfile(haupt / "scripts/hooks/codex_gate_adapter.py", ziel)
+
+    p = _kopie_lauf(einstieg, fremd)
+
+    assert (p.returncode, p.stdout, p.stderr) == (0, b"", b"")
+    assert not (fremd / "gelaufen").exists()
+
+
+def test_einstieg_ohne_klon_nur_eigene_repos(einstieg_welt, monkeypatch, tmp_path):
+    """35: ein fehlender Klon darf Hauptordner-Sitzungen nicht beeintraechtigen."""
+    haupt, _, _, einstieg = einstieg_welt
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "fehlend"))
+    p = _kopie_lauf(einstieg, haupt)
+    assert p.returncode == 7, p.stderr
+    assert p.stdout == b"ziel-aus-sitzung"
+    assert p.stderr == b"ziel-stderr"
+    assert (haupt / "gelaufen").read_text() == "ja"

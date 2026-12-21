@@ -67,15 +67,61 @@ def test_gruen_mit_schutz(ausdruck):
     "subprocess.CREATE_NO_WINDOW & 0xFFFF",
     "subprocess.CREATE_NO_WINDOW + 1",
     "subprocess.CREATE_NO_WINDOW ^ 0",
-    "subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0",
+    "subprocess.CREATE_NO_WINDOW if os.name != 'nt' else 0",  # Entscheid E: nur die positive Windows-Weiche ist beweisbar.
     "subprocess.STARTF_USESHOWWINDOW",
     "nirgendwo.CREATE_NO_WINDOW",
     'getattr(subprocess, "CREATE_NO_WINDOW", 0)',             # Default 0 (nachzug.py:562): nicht beweisbar
     "int(subprocess.CREATE_NO_WINDOW)",
 ])
+# W9s12 Entscheid E: der Fall "CREATE_NO_WINDOW if os.name == 'nt' else 0" ist entfallen (Plattform-Weiche gilt als geschuetzt).
 def test_rot_ohne_beweisbaren_schutz(ausdruck):
     funde = _rot(f'subprocess.run(["git", "status"], creationflags={ausdruck})\n')
     assert len(funde) == 1 and funde[0].zeile == 3
+
+
+# Betroffene Stellen: Analyse.wert/kw_wert -> schutz_grund -> pruefe_quelle;
+# wurzeln nutzt eine Modul-Konstante. Neue Abhaengigkeiten/Schreiber: leer.
+# Verify RED: die bisherige Analyse meldet auch die erlaubte Windows-Weiche.
+@pytest.mark.parametrize("test", ["os.name == 'nt'", "sys.platform == 'win32'"])
+@pytest.mark.parametrize("dict_form", [True, False])
+@pytest.mark.parametrize("konstante", [True, False])
+def test_fenster_plattform_weiche_anerkannt(test, dict_form, konstante):
+    # Naechster Test: test_gruen_mit_schutz deckt keine Plattform-Weiche ab.
+    # Entscheid E (2): "Gilt fuer die Konstantenbindung im Modul und direkt am Aufruf."
+    ja, nein = ('{"creationflags": 0x08000000}', '{}') if dict_form else ('0x08000000', '0')
+    ausdruck = f"{ja} if {test} else {nein}"
+    quelle = KOPF + "import sys\n"
+    if konstante:
+        quelle += f"FLAGS = {ausdruck}\n"
+        ausdruck = "FLAGS"
+    argument = f"**({ausdruck})" if dict_form else f"creationflags=({ausdruck})"
+    assert _funde(quelle + f'subprocess.run(["git"], {argument})\n') == []
+
+
+@pytest.mark.parametrize("test,ja,nein", [
+    ("os.name != 'nt'", "0x08000000", "0"),
+    ("os.name == 'posix'", "0x08000000", "0"),
+    ("sys.platform != 'win32'", "0x08000000", "0"),
+    ("os.name == 'nt'", "0x08000000", "0x200"),
+    ("os.name == 'nt'", "0x200", "0"),
+    ("os.name == 'nt'", "0x08000010", "0"),
+    ("os.name == 'nt'", "0x08000000", "False"),
+])
+@pytest.mark.parametrize("dict_form", [True, False])
+@pytest.mark.parametrize("konstante", [True, False])
+def test_fenster_plattform_weiche_falsche_formen_rot(test, ja, nein, dict_form, konstante):
+    # Naechster Test: test_rot_ohne_beweisbaren_schutz hat keine Dict-Weiche.
+    # Entscheid E (3): "Jede andere IfExp-Form bleibt unbeweisbar."
+    if dict_form:
+        ja = '{"creationflags": ' + ja + '}'
+        nein = '{}' if nein == '0' else '{"creationflags": ' + nein + '}'
+    ausdruck = f"{ja} if {test} else {nein}"
+    quelle = KOPF + "import sys\n"
+    if konstante:
+        quelle += f"FLAGS = {ausdruck}\n"
+        ausdruck = "FLAGS"
+    argument = f"**({ausdruck})" if dict_form else f"creationflags=({ausdruck})"
+    assert len(_funde(quelle + f'subprocess.run(["git"], {argument})\n')) == 1
 
 
 def test_flaglos_rot_und_zeile_genannt():

@@ -6,18 +6,18 @@ Ruft AUSSCHLIESSLICH bestehende, IO-freie Pruef-Kerne auf - KEINE eigene Erkennu
     (beide Stufen: Hauptordner-Riegel + fremde Set-Arbeitskopie; SYS-SPERRABRISS-01 E4 - die
     Pruefung liegt im Kern, dieser Adapter liefert nur Nutzlast und Failure-Policy)
   - checks.git_stash                                           -> Stash-Riegel am Shell-Kanal
-    (der Geheimnis-Lese-/Such-Riegel checks.secret.evaluate ist entfernt, W-SPERRABRISS-E1A,
-    Hans-Entscheid 2026-10-24: Suchen sind frei)
+  - checks.secret._is_secret -> read-Dateiziel (E2, #575; kein Such-Riegel)
+    Suchen bleiben frei (W-SPERRABRISS-E1A).
 Der Persona-Schutz (checks.persona + Shell-Scan auf prompts/*.md) ist entfernt
 (W-SPERRABRISS-E3A1, Hans-Massstab 2026-10-23: mechanische Sperre ohne Nutzen).
 
-AUFRUF-VERTRAG (vom .opencode/plugins/ks_gate_hook.js gebaut): stdin = EIN JSON-Objekt
+AUFRUF-VERTRAG (vom .opencode/plugins/ks_gate_hook/index.js gebaut): stdin = EIN JSON-Objekt
   {"tool": "<opencode-tool-name>", "args": {...}, "cwd": "<absoluter pfad>"}
-Herkunft der Feldnamen: WebFetch https://opencode.ai/docs/plugins/ (2026-07-19) - Hook-Signatur
-`"tool.execute.before": async (input, output) => {}`; `input.tool` = Tool-Name, `output.args` =
-Tool-Argumente (z.B. `output.args.filePath`, `output.args.command`). Der JS-Adapter baut daraus
-das obige stdin-JSON (er kennt beide Objekte input+output; dieser Python-Kern bekommt nur die
-zusammengefuehrte Nutzlast, braucht die opencode-interne input/output-Trennung nicht).
+V2-Laufbeleg: MEMO_SYS-OPENCODE2-01_Messung-E2-Plugins-2.4.4.md, Abschnitt 2 (2026-12-06).
+ctx.tool.hook('execute.before') liefert event.tool und event.input;
+read/edit/write benutzen input.path, shell benutzt input.command und input.workdir.
+execute (Code Mode) wird bis zum Beleg innerer Schreib-/Shell-Hooks verweigert.
+Der JS-Transport reicht event.input unveraendert als args durch.
 
 FIX 2026-07-20 (Codex-Gegencheck-Fund #1, Hans-verifiziert): "patch" war NIE ein echter OpenCode-
 Tool-Name. Re-verifiziert gegen den echten OpenCode-Quellcode (github.com/anomalyco/opencode,
@@ -44,8 +44,13 @@ FAILURE-POLICY:
   - apply_patch-Struktur = fail-CLOSED: Tool erkannt, aber Patch-Text nicht extrahierbar oder der
     V4A-Parser nicht ladbar -> BLOCK (Ziel unbestimmbar, koennte Hauptordner-Datei sein).
 
-EXIT-KONVENTION: 0 = ALLOW, 2 = DENY (Grund auf stderr). Der JS-Adapter (ks_gate_hook.js) wirft
-bei Exit != 0 ein `Error(reason)`, das `tool.execute.before` laut Doku als Block versteht.
+EXIT-KONVENTION: 0 = ALLOW, 2 = DENY (Grund auf stderr). Der V2-JS-Adapter
+(.opencode/plugins/ks_gate_hook/index.js) wirft bei Exit != 0 ein Error(reason).
+Der Block im ctx.tool.hook("execute.before") ist am Produktionsplugin live belegt
+(tests/live_oc_gate_v2.py; MEMO_SYS-OPENCODE2-01_Messung-E2-Plugins-2.4.4.md, Runde 4).
+apply_patch/patchText oben ist ein historischer V1-Beleg. Runde 5 mit 2.4.4:
+apply_patch ist im echten Toolset nicht vorhanden (MEMO_SYS-OPENCODE2-01_Messung-E2-Plugins-2.4.4.md).
+Kein erfundenes V2-Feld: sollte es spaeter auftauchen, bleibt der Parser fail-closed.
 """
 import json
 import os
@@ -75,7 +80,21 @@ except Exception:
 _EDIT_TOOLS = {"edit"}     # opencode 'edit' = In-Place-Aenderung (old/newString), Vertrag wie "Edit"
 _WRITE_TOOLS = {"write"}   # opencode 'write' = Voll-Inhalt-Schreiben, Vertrag wie "Write"
 _PATCH_TOOLS = {"apply_patch"}  # opencode 'apply_patch' = V4A-Multi-Datei-Patch (args.patchText)
-_BASH_TOOLS = {"bash"}
+_BASH_TOOLS = {"bash", "shell"}  # V2: shell (live gemessen, E2 #575)
+
+
+def _check_read(args, cwd):
+    """Nur Dateiziel, keine Inhaltssuche. Defekte Policy verweigert sichtbar."""
+    try:
+        from checks.secret import _is_secret
+        path = _file_path_of(args)
+        if not path:
+            return "read: Dateiziel fehlt -> blockiert (fail-closed)."
+        if _is_secret(path, cwd):
+            return "Geheimnis-Datei lesen -> blockiert (deny_policy.json)."
+    except Exception:
+        return "read: Schluessel-Policy nicht pruefbar -> blockiert (fail-closed)."
+    return None
 
 
 def _emit_block(reason):
@@ -141,6 +160,30 @@ def _check_apply_patch_mainfolder(sections, cwd):
 def _check_bash(args, cwd=None):
     if not isinstance(args, dict):
         return None
+    # V2 shell.workdir selects a directory independently of command. The shared
+    # shell scanner intentionally ignores base, so judge the directory itself
+    # through the existing edit-path core before scanning the command.
+    if "workdir" in args:
+        workdir = args["workdir"]
+        if not isinstance(workdir, str) or not workdir.strip():
+            return "shell.workdir: ungueltiger Pfad -> blockiert (fail-closed)."
+        try:
+            if _mainfolder is None:
+                raise ValueError("Hauptordner-Kern nicht ladbar")
+            if not os.path.isabs(workdir) and (not cwd or not os.path.isabs(cwd)):
+                raise ValueError("relative workdir ohne absolutes Sitzungs-CWD")
+            urteil = _mainfolder.pruefe_edit(workdir, cwd)
+            if urteil.blockiert:
+                return "shell.workdir: " + urteil.grund
+            path = workdir if os.path.isabs(workdir) else os.path.join(cwd, workdir)
+            resolved = os.path.realpath(path, strict=True)
+            if not os.path.isdir(resolved):
+                raise ValueError("kein Arbeitsverzeichnis")
+            urteil = _mainfolder.pruefe_edit(resolved, cwd)
+            if urteil.blockiert:
+                return "shell.workdir: " + urteil.grund
+        except Exception:
+            return "shell.workdir: nicht aufloesbar/pruefbar -> blockiert (fail-closed)."
     command = args.get("command")
     if not isinstance(command, str) or not command:
         return None
@@ -176,6 +219,14 @@ def main():
     tool = str(payload.get("tool") or "").strip().lower()
     args = payload.get("args") or {}
     cwd = payload.get("cwd") or None
+
+    if tool == "execute":
+        return _emit_block("execute: Code Mode ohne belegte innere Schreib-/Shell-Hooks "
+                           "-> blockiert (fail-closed); direkte Werkzeuge benutzen.")
+
+    if tool == "read":
+        reason = _check_read(args, cwd)
+        return _emit_block(reason) if reason else 0
 
     if tool in _EDIT_TOOLS or tool in _WRITE_TOOLS:
         try:

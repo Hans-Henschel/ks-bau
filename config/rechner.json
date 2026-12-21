@@ -1,0 +1,51 @@
+{
+  "_zweck": "RV-3: Rechner-Besonderheiten und bestehende GitHub-Runner-Namen als Daten. Keine Ortsableitung; RV-4 uebernimmt die Abweichungs-Notiz.",
+  "rechner": {
+    "hans02": {
+      "runner_praefix": "ks-pc",
+      "runner_test": [
+        "ks-pc",
+        "ks-pc-2"
+      ],
+      "runner_vortest": [
+        "ks-vortest-1",
+        "ks-vortest-2"
+      ],
+      "runner_gate": []
+    },
+    "razer": {
+      "runner_praefix": "ks-razer-",
+      "runner_test": [
+        "ks-razer-test-1",
+        "ks-razer-test-2"
+      ],
+      "runner_vortest": [
+        "ks-razer-vortest-1",
+        "ks-razer-vortest-2"
+      ],
+      "runner_gate": [
+        "ks-razer-gate-1",
+        "ks-razer-gate-2",
+        "ks-razer-gate-3"
+      ],
+      "klon": "C:\\ks\\Bau_System",
+      "fern_zugang": "hansh@razer"
+    },
+    "hans-mini": {
+      "runner_praefix": "ks-mini-",
+      "runner_test": [
+        "ks-mini-test-1",
+        "ks-mini-test-2",
+        "ks-mini-test-3",
+        "ks-mini-test-4",
+        "ks-mini-test-5",
+        "ks-mini-test-6"
+      ],
+      "runner_vortest": [
+        "ks-mini-vortest-1",
+        "ks-mini-vortest-2"
+      ],
+      "runner_gate": []
+    }
+  }
+}

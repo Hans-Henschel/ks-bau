@@ -44,9 +44,9 @@ PROTOKOLL = re.compile(
     r" · \[Link\]\((?P<url>[^\n]+)\)$")
 
 
-def aufruf(args, *, timeout=ZEITGRENZE_S):
+def aufruf(args, *, timeout=ZEITGRENZE_S, env=None):
     p = subprocess.run(args, cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True,
-                       text=True, encoding="utf-8", timeout=timeout, **verborgen_kwargs())
+                       text=True, encoding="utf-8", timeout=timeout, env=env, **verborgen_kwargs())
     if p.stderr:
         print(p.stderr, end="", file=sys.stderr)  # Bestandswarnungen bleiben sichtbar.
     p.check_returncode()
@@ -71,23 +71,162 @@ def halte_parse(text):
                 e["nr"] = int(e["nr"])
                 tage = e.pop("tage")
                 e["alter_tage"] = None if tage is None else int(tage)
+                e['ticket_offen'] = None  # Parser ohne gh-Zustand: explizit unbekannt.
                 daten[ziel].append(e)
                 break
         else:
             daten["nicht_lesbar"].append(zeile)
+    halte_auswahl(daten)
+    daten['ticketzustand_fehler'] = None
     return daten
 
 
+# W9-A notwendigkeit: muss. Beruehrt: halte/tafel -> Erzeuger-Schemata ->
+# ht_tafel (tafel + lesender halte-Subrequest), hg_tab/hz_halt/hz_alter/hz_prot,
+# h_kpi/hp_kpi und Detailseiten; pruefen_e15 Z2, cockpit.js TEILE unveraendert.
+# Andere halte_tafel-Verbraucher/Schreibwege: leer/unberuehrt.
+HALT_BEZEICHNUNG = {
+    'h4': 'Änderung an Kern, Regeln, Hooks', 'h5': 'Einwand von Gewicht',
+    'h7': 'Kontext-Halte-Schwelle', 'start': 'Ticket-Start',
+    'beispiele': 'Beispiel-Abnahme', 'abschluss': 'Schließen und Löschen', 'sonstig': 'Rest',
+    'vertretung': 'Review-Bot (nur Anzeige, kein Halt)',
+}
+# E22 §11.15.4: Wort und Tooltip aus Entwurf build.py, KLAR.
+HALT_KURZ = {
+    'h4': ('Regel-Änderung', 'Halt (4): Änderung am Kern oder an Regeln, Skills und Hooks'),
+    'h5': ('Einwand von Gewicht', 'Halt (5): gebundener Prüfer-Einwand von Gewicht'),
+    'h7': ('Kontext-Schwelle', 'Halt (7): Kontext-Halte-Schwelle erreicht'),
+    'start': ('Ticket-Start', 'Ticket-Start-Halt'),
+    'beispiele': ('Beispiel-Abnahme', 'Abnahme der Beispiele eines Bauplans'),
+    'abschluss': ('Ticket schließen', 'Halt (8): Schließen und Löschen eines Tickets'),
+    'sonstig': ('übriger Halt', 'sonstig: fängt alle Halte ohne eigene Zeile'),
+}
+# Sieben reine Anzeige-Stufen aus dem abgenommenen Entwurf, keine Ampel-Grenzen.
+ALTER_STUFEN = (
+    ('heute', 0, 0), ('1 Tag', 1, 1), ('2–3 Tage', 2, 3), ('4–7 Tage', 4, 7),
+    ('8–14 Tage', 8, 14), ('15–21 Tage', 15, 21), ('22 Tage und älter', 22, None),
+)
+# W9-A: ein gh-Abruf mit 500 Tickets. Volle Antwort => unbekannt mit Diagnose,
+# nie still abschneiden; fehlender Zustand entfernt keine Zeile.
+HALTE_TICKET_LIMIT = 500
+
+
+def tafel_konstanten():
+    namen = {'SCHLUESSEL', 'FESTE_SCHLUESSEL', 'GRUND_STELLUNG', 'TAFEL_TICKET'}
+    baum = ast.parse((ROOT / 'scripts/halte_tafel.py').read_text(encoding='utf-8'))
+    return {n.targets[0].id: ast.literal_eval(n.value) for n in baum.body
+            if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+            and n.targets[0].id in namen}
+
+
+class TafelLesefehler(ValueError):
+    def __init__(self, art, text):
+        super().__init__(text)
+        self.art = art
+
+
+def tafel_lesen():
+    k = tafel_konstanten()
+    # W9-A: 20 s = zwei vorhandene 8-s-Lesungen + 4 s Start (BAUCH).
+    # Aeussere Prozessbaum-Grenze im Erzeuger faengt auch haengende Enkel.
+    p = subprocess.run(skript('halte_tafel.py', 'zeigen', k['TAFEL_TICKET']),
+        cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        encoding='utf-8', timeout=20, **verborgen_kwargs())
+    for zeile in p.stderr.splitlines():
+        fehler = re.search(r'(Tafel|Ticket) nicht lesbar, alle an \((.*)\)', zeile)
+        if fehler:
+            raise TafelLesefehler(fehler[1].lower(), fehler[2])
+    if p.stderr:
+        print(p.stderr, file=sys.stderr, end='')
+    p.check_returncode()
+    stellungen = []
+    for zeile in p.stdout.splitlines():
+        m = re.fullmatch(r'(\S+): (an|semi|aus) \((Ticket|Tafel|Grundstellung|Anzeige, nicht wirksam)\)', zeile)
+        if not m:
+            raise ValueError('tafel: ungueltige zeigen-Zeile: ' + zeile)
+        s, stellung, herkunft = m.groups()
+        stellungen.append(dict(schluessel=s, stellung=stellung,
+            # Die reine Anzeige stammt ebenfalls nur aus dem globalen Tafel-Journal.
+            herkunft='Tafel' if herkunft in ('Ticket', 'Anzeige, nicht wirksam') else herkunft,
+            bezeichnung=HALT_BEZEICHNUNG[s]))
+    if [r['schluessel'] for r in stellungen] != list(k['SCHLUESSEL']):
+        raise ValueError('tafel: zeigen liefert nicht genau die geordneten Schalter')
+    return dict(stellungen=stellungen, fest_an=list(k['FESTE_SCHLUESSEL']))
+
+
+def halte_auswahl(daten):
+    for name, zustand in (('offen_tickets', True), ('geschlossen_tickets', False)):
+        daten[name] = {key: sum(r['ticket_offen'] is zustand for r in daten[key])
+                       for key in ('handgriffe', 'protokolle')}
+    hand = [dict(r, art='Handgriff', kurztext=r['text']) for r in daten['handgriffe']
+            if r['ticket_offen'] is not False]
+    prot = [dict(r, art='Protokoll', kurztext=r['frage']) for r in daten['protokolle']
+            if r['ticket_offen'] is not False]
+    def alt(r):
+        return (r['alter_tage'] is None, 0 if r['alter_tage'] is None else -r['alter_tage'])
+    hand.sort(key=alt)
+    semi = sorted((r for r in prot if r['stellung'] == 'semi'), key=alt)
+    rest = sorted((r for r in prot if r['stellung'] != 'semi'),
+                  key=lambda r: (r['alter_tage'] is None, r['alter_tage']))
+    auswahl = hand + semi + rest
+    # W9-A Plan: hoechstens 5 Zeilen, Restzahl explizit, Detail unbeschraenkt.
+    daten['kurzliste'] = auswahl[:5]
+    daten['weitere'] = max(0, len(auswahl) - 5)
+
+    # E22 notwendigkeit: muss. Additive Startseiten-Projektion; Rohlisten,
+    # Bereich-2-Auswahl und diagramm_anteile bleiben unveraendert.
+    sicht, angezeigt = {}, {}
+    for key in ('handgriffe', 'protokolle'):
+        angezeigt[key] = [r for r in daten[key] if r['ticket_offen'] is not False]
+        unbekannt = sum(r['ticket_offen'] is None for r in daten[key])
+        def rang(r, key=key):
+            alter = r['alter_tage']
+            return (alter is None, 0 if alter is None else (
+                -alter if key == 'handgriffe' else alter), r['nr'])
+        kurz = [dict(r) for r in sorted(angezeigt[key], key=rang)[:5]]
+        if key == 'protokolle':
+            for r in kurz:
+                r['halt_wort'], r['halt_tipp'] = HALT_KURZ.get(r['halt'], (r['halt'], r['halt']))
+                r['stellung_wort'] = {'aus': 'vom Set', 'semi': 'vorläufig vom Set'}.get(
+                    r['stellung'], r['stellung'])
+        sicht[key] = {'unbekannt': unbekannt,
+            'anzeige': daten['offen_tickets'][key] + unbekannt, 'kurz': kurz}
+    halte = Counter(r['halt'] for r in angezeigt['protokolle'])
+    sicht['halt_zeilen'] = [{'halt': h, 'wort': HALT_KURZ.get(h, (h, h))[0],
+        'tipp': HALT_KURZ.get(h, (h, h))[1], 'anzahl': n}
+        for h, n in sorted(halte.items(), key=lambda p: (-p[1], p[0]))]
+    alle = angezeigt['handgriffe'] + angezeigt['protokolle']
+    alter = [r['alter_tage'] for r in alle if r['alter_tage'] is not None]
+    sicht['alter_stufen'] = [{'name': name, 'von': von, 'bis': bis,
+        'anzahl': sum(a >= von and (bis is None or a <= bis) for a in alter)}
+        for name, von, bis in ALTER_STUFEN]
+    sicht['zeilen'] = {'anzeige': sum(sicht[k]['anzeige'] for k in angezeigt),
+        'alter_unbekannt': len(alle) - len(alter), 'aelteste_tage': max(alter, default=None)}
+    daten['sicht'] = sicht
+
+
 def halte():
-    daten = halte_parse(aufruf(skript("halte_tafel.py", "offen")))
-    # Nur Literale lesen: kein Import mit Nebenwirkungen, keine zweite Halte-Liste.
-    namen = {"SCHLUESSEL", "FESTE_SCHLUESSEL", "GRUND_STELLUNG"}
-    baum = ast.parse((ROOT / "scripts/halte_tafel.py").read_text(encoding="utf-8"))
-    konstanten = {node.targets[0].id: ast.literal_eval(node.value)
-                 for node in baum.body if isinstance(node, ast.Assign)
-                 and isinstance(node.targets[0], ast.Name) and node.targets[0].id in namen}
-    daten["grundstellung"] = {"schalter": list(konstanten["SCHLUESSEL"]),
-        "fest_an": list(konstanten["FESTE_SCHLUESSEL"]), "stellung": konstanten["GRUND_STELLUNG"]}
+    daten = halte_parse(aufruf(skript('halte_tafel.py', 'offen')))
+    konstanten = tafel_konstanten()
+    try:
+        tickets = json.loads(aufruf(['gh', 'issue', 'list', '--label', 'halte-offen',
+            '--state', 'all', '--limit', str(HALTE_TICKET_LIMIT), '--json', 'number,state']))
+        if not isinstance(tickets, list) or len(tickets) >= HALTE_TICKET_LIMIT:
+            raise ValueError('Ticket-Zustaende unvollstaendig: Limit 500 oder ungueltige Liste')
+        if any(type(t['number']) is not int or t['state'] not in ('OPEN', 'CLOSED') for t in tickets):
+            raise ValueError('Ticket-Zustaende ungueltig')
+        zustaende = {t['number']: t['state'] == 'OPEN' for t in tickets}
+        daten['ticketzustand_fehler'] = None
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+        # GitHub-Systemgrenze: unbekannt bleibt sichtbar, keine Zeile verschwindet.
+        zustaende = {}
+        daten['ticketzustand_fehler'] = str(exc)
+    for key in ('handgriffe', 'protokolle'):
+        for r in daten[key]:
+            r['ticket_offen'] = zustaende.get(r['nr'])  # fehlendes Ticket ist unbekannt
+    halte_auswahl(daten)
+    daten['grundstellung'] = {'schalter': list(konstanten['SCHLUESSEL']),
+        'fest_an': list(konstanten['FESTE_SCHLUESSEL']), 'stellung': konstanten['GRUND_STELLUNG']}
     return daten
 
 
@@ -140,13 +279,192 @@ def wiedervorlagen():
 
 
 def routinen():
+    from cockpit_erzeuger import routinen_kartendaten_pruefen
+    from worker_tafel import zeitplan_lesen
     d = json.loads(aufruf(skript("worker_tafel.py", "lage", "--json")))
-    return {"gesamt_ampel": d["gesamt_ampel"], "anzahl_routinen": len(d["routinen"]),
-        "handlungsbedarf": d["handlung"], "ausgeblieben": d["ausgeblieben"], "verspaetet": d["verspaetet"],
-        "laeuft": d["laeuft"], "offen_chats": d["offen_chats"], "routinen": d["routinen"],
-        # JSON aus der Ablage ist schon im Fachpfad gelesen; keine Textzerlegung.
+    plan = zeitplan_lesen()
+    karten_befehl = ([sys.executable, os.environ["KS_KARTE_SKRIPT"]]
+                     if "KS_KARTE_SKRIPT" in os.environ else skript("routinen_karte.py"))
+    try:
+        karten_env = os.environ.copy()
+        orca_bin = karten_env.get("KS_ORCA_BIN")
+        if orca_bin and Path(orca_bin).is_file():
+            # Wert: Orca-Ordner zuerst im PATH; Quelle: KS_ORCA_BIN des Takt-Starters.
+            # Konsequenz: nur das Karten-Kind findet Orca; ohne Datei bleibt PATH unveraendert.
+            karten_env["PATH"] = str(Path(orca_bin).parent) + os.pathsep + karten_env.get("PATH", "")
+        karte = json.loads(aufruf(karten_befehl, timeout=KARTE_ZEIT_S, env=karten_env))
+        neu, nachgeholt, belegt = _routinen_karte(karte, plan)
+        # M11/K1: dieselben Typen UND Invarianten wie beim Erzeuger,
+        # bevor Kartenwerte den Abgleich oder die gesamte Quelle beeinflussen.
+        routinen_kartendaten_pruefen(neu)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+        # K1: die Prozessgrenze ist isoliert, niemals ein Ersatz-Erfolg.
+        grund = "Karte: " + str(exc)
+        neu, nachgeholt, belegt = _routinen_karte({
+            "zustand": "nicht_messbar", "grund": grund, "erreichbar": None,
+            "routinen": None, "ausserhalb": {"routinen": None, "grund": grund}}, plan)
+    offen = d["verspaetet_offen"]
+    termine = d["verspaetet_offen_termine"]
+    if len(offen) != len(termine):
+        raise ValueError("Tafel: verspaetet_offen_termine nicht parallel")
+    offen = [text for text, t in zip(offen, termine)
+             if (t["routine"], _routinen_minute(t["faellig"])) not in belegt]
+    h = d["handlung"]
+    ampel = "gelb" if h or d["ausgeblieben"] or offen else "gruen"
+    if any(e["art"] in ("fehler", "kein_ergebnis") for e in h):
+        ampel = "rot"
+    return {"gesamt_ampel": ampel, "anzahl_routinen": len(d["routinen"]),
+        "handlungsbedarf": h, "ausgeblieben": d["ausgeblieben"],
+        "verspaetet_offen": offen, "nachgeholt": nachgeholt,
+        "laeuft": d["laeuft"], "routinen": d["routinen"],
         "faelle": [{"routine": f["routine"], "text": " · ".join(f"{k}: {v}" for k, v in f["text"].items()),
-                    "seit": f["seit"]} for f in d["faelle"]]}
+                    "seit": f["seit"]} for f in d["faelle"]], **neu}
+
+
+# V27: 90 s, Plan E21 (BAUCH), 120 s Quellbudget minus 30 s Tafel/Aufbau.
+# Bei Ueberschreitung nur die Karte nicht messbar, Tafel/Ampel bleiben erhalten.
+KARTE_ZEIT_S = 90
+
+
+def _routinen_zeit(iso):
+    if not isinstance(iso, str):
+        raise ValueError("Karte: Zeit kein ISO-Text")
+    t = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    if t.utcoffset() is None:
+        raise ValueError("Karte: Termin ohne Zeitzone")
+    return t
+
+
+def _routinen_minute(iso):
+    # E21-Abgleich: gleiche UTC-Minute, kein neues Toleranzfenster.
+    return _routinen_zeit(iso).astimezone(timezone.utc).replace(second=0, microsecond=0)
+
+
+def _routinen_karte(karte, plan):
+    from cockpit_erzeuger import SCHEMATA, pruefe
+    from zoneinfo import ZoneInfo
+    zone = ZoneInfo(plan["zeitzone"])
+    def zeit(iso):
+        return _routinen_zeit(iso).astimezone(zone).strftime("%Y-%m-%d %H:%M")
+    def leer(ident, welt, name):
+        return dict(id=ident, welt=welt, name=name, takt=None, bot=None,
+                    zustand="nicht_messbar", ergebnis="unbekannt" if welt == "orca" else None,
+                    naechster_lauf=None, letzter_lauf=None, dauer_ms=None, grund=None,
+                    ticket=None, kosten_usd_7d=None)
+    eintraege = {r["routine"]: r for r in plan["routinen"]}
+    eintraege.update({r["wache"]: r for r in plan["wachen"]})
+    if type(karte) is not dict or karte["zustand"] not in ("gelesen", "nicht_messbar"):
+        raise ValueError("Karte: falsche Form")
+    erreichbar = karte["erreichbar"]
+    if erreichbar is not None and type(erreichbar) is not bool:
+        raise ValueError("Karte: erreichbar kein Boolean/null")
+    gelesen = karte["zustand"] == "gelesen"
+    rows = karte["routinen"]
+    if (gelesen and type(rows) is not list) or (not gelesen and rows is not None):
+        raise ValueError("Karte: Zustand widerspricht Routinen")
+    grund = None if gelesen else karte["grund"]
+    if not gelesen and not isinstance(grund, str):
+        raise ValueError("Karte: Fehlergrund fehlt")
+    zeilen, nachgeholt, belegt = [], [], set()
+    unbewertbar = []
+    # V29: Fenster/Zustaende stammen aus termine_bewerten, nicht neu berechnen.
+    # R8: nicht_messbar eigens zaehlen (977/1072 im Messbeleg), nie verschweigen.
+    zaehlung = dict.fromkeys(("puenktlich", "nachgeholt", "uebersprungen", "fehlgeschlagen",
+                             "nicht_messbar"), 0) if gelesen else None
+    if rows is None:
+        for name, r in eintraege.items():
+            row = leer("orca:" + name, "orca", name)
+            row.update(takt=r["cron"], bot=r.get("bot"), grund=grund,
+                       zustand="wartet_auf_orca" if erreichbar is False else "nicht_messbar")
+            zeilen.append(row)
+    else:
+        for r in rows:
+            if type(r) is not dict:
+                raise ValueError("Karte: Orca-Zeile kein Objekt")
+            name = r["name"]
+            if not isinstance(name, str):
+                raise ValueError("Karte: Name kein Text")
+            row = leer("orca:" + name, "orca", name)
+            p = eintraege.get(name)
+            if p is not None:
+                row.update(takt=p["cron"], bot=p.get("bot"))
+            if "termine" not in r:
+                row["grund"] = r["grund"]
+                unbewertbar.append(f'{name}: {r["grund"]}')
+                zeilen.append(row)
+                continue
+            if type(r["termine"]) is not list:
+                raise ValueError("Karte: Termine keine Liste")
+            for t in r["termine"]:
+                if type(t) is not dict:
+                    raise ValueError("Karte: Termin kein Objekt")
+                _routinen_zeit(t["termin"])
+                if t["start"] is not None:
+                    _routinen_zeit(t["start"])
+                if not isinstance(t["zustand"], str):
+                    raise ValueError("Karte: Termin-Zustand kein Text")
+                if t["dauer_ms"] is not None and type(t["dauer_ms"]) is not int:
+                    raise ValueError("Karte: Dauer keine Ganzzahl/null")
+                if t["grund"] is not None and not isinstance(t["grund"], str):
+                    raise ValueError("Karte: Termin-Grund kein Text/null")
+                if t["ergebnis"] is not None and t["ergebnis"] not in ("gelungen", "gescheitert", "unbekannt"):
+                    raise ValueError("Karte: ungueltiges Ergebnis")
+            termine = sorted(r["termine"], key=lambda t: _routinen_zeit(t["termin"]))
+            for t in termine:
+                if t["zustand"] in zaehlung:
+                    zaehlung[t["zustand"]] += 1
+                if t["zustand"] == "nachgeholt":
+                    belegt.add((name, _routinen_minute(t["termin"])))
+                    nachgeholt.append(f'{name} · Termin {zeit(t["termin"])} · gestartet '
+                                      f'{zeit(t["start"])} · nachgeholt, Erfolg belegt')
+            row.update(naechster_lauf=r["nächster_lauf"], kosten_usd_7d=r["kosten_usd_7d"])
+            starts = [t["start"] for t in termine if t["start"] is not None]
+            row["letzter_lauf"] = max(starts, key=_routinen_zeit) if starts else None
+            if termine:
+                t = termine[-1]
+                row.update(zustand=t["zustand"], ergebnis=t["ergebnis"] or "unbekannt",
+                           dauer_ms=t["dauer_ms"], grund=t["grund"])
+                auffaellig = [a for a in termine[:-1] if a["zustand"] in (
+                    "uebersprungen", "fehlgeschlagen", "nachgeholt", "ausgeblieben")]
+                if t["zustand"] == "puenktlich" and auffaellig:
+                    a = auffaellig[-1]
+                    dauer = "Dauer nicht messbar" if a["dauer_ms"] is None else f'{a["dauer_ms"] // 1000} s'
+                    row["grund"] = (f'zuletzt pünktlich; {zeit(a["termin"])} {a["zustand"]} '
+                                    f'nach {dauer}: {a["grund"] or a["zustand"]}')
+            else:
+                row["zustand"] = "ausgeschaltet" if p is not None and p.get("aktiv") is False else "kein_termin_im_fenster"
+            zeilen.append(row)
+    aussen = karte["ausserhalb"]
+    if type(aussen) is not dict:
+        raise ValueError("Karte: Außerhalb kein Objekt")
+    if aussen["routinen"] is None:
+        row = leer("ausserhalb", "karte", "Außerhalb-Karte")
+        row["grund"] = aussen["grund"]
+        zeilen.append(row)
+    else:
+        if type(aussen["routinen"]) is not list:
+            raise ValueError("Karte: Außerhalb keine Liste")
+        for r in aussen["routinen"]:
+            if type(r) is not dict:
+                raise ValueError("Karte: Außerhalb-Zeile kein Objekt")
+            # Der Ersatztext darf einen ungueltigen, aber falsy Rohwert
+            # (etwa [] als Grund) nicht in scheinbar gueltigen Text verwandeln.
+            pruefe(r["grund"], SCHEMATA["routinen"]["alle_routinen"][0]["grund"])
+            unbekannt = r["zustand"] == "unbekannte Aufgabe"
+            row = leer("windows:" + r["name"] if unbekannt else r["id"], r["welt"], r["name"])
+            row.update(zustand=r["zustand"], takt=r.get("takt_text"), ticket=r.get("ticket"),
+                       naechster_lauf=r.get("naechster_lauf"), letzter_lauf=r.get("letzter_lauf"),
+                       grund=r["grund"] or f'Außerhalb Orca: {r["zustand"]}; kein Orca-ERGEBNIS-Vertrag')
+            zeilen.append(row)
+    drift = [f'{r["name"]} · {r["zustand"]}' for r in zeilen if r["welt"] != "orca" and
+             r["zustand"] in ("unbekannte Aufgabe", "fehlt", "angekündigt, fehlt")]
+    if unbewertbar:
+        # M12: unbekannte Termin-Anzahl ist keine 0. Die Kachel zeigt den
+        # bestehenden null-Zweig samt Grund; gueltige Einzelzeilen bleiben.
+        zaehlung = None
+        grund = "7-Tage-Zählung unvollständig: " + "; ".join(unbewertbar)
+    return dict(orca_erreichbar=erreichbar, orca_grund=grund, alle_routinen=zeilen,
+                nachholen_7d=zaehlung, drift=drift), nachgeholt, belegt
 
 
 def quarantaene_parse(text, geaendert):
@@ -253,6 +571,70 @@ def prom_query(query, zeit):
     return reihen
 
 
+def prom_query_range(query, start, ende, schritt):
+    """W12 E1: GET-Matrix; keine Instant-Abfragen in SYSTEM_QUERIES aendern.
+
+    Vertrag: prometheus.io/docs/prometheus/latest/querying/api/#range-queries
+    und #range-vectors, abgerufen 2026-12-19 (W12-Probe im Ticket-Ordner).
+    """
+    status, body = http_get('http://127.0.0.1:9090/api/v1/query_range?' + urlencode(
+        dict(query=query, start=start, end=ende, step=schritt)))
+    try:
+        roh = json.loads(body)
+        if status != 200 or roh['status'] != 'success' or roh['data']['resultType'] != 'matrix':
+            raise ValueError('Prometheus: erfolgreiche Matrix-Antwort erwartet')
+        reihen = roh['data']['result']
+        if not isinstance(reihen, list):
+            raise ValueError('Prometheus: result ist keine Liste')
+        for r in reihen:
+            if not isinstance(r['metric'], dict) or not isinstance(r['values'], list):
+                raise ValueError('Prometheus: ungueltige Matrix-Reihe')
+            for punkt in r['values']:
+                if (not isinstance(punkt, list) or len(punkt) != 2
+                        or type(punkt[0]) not in (int, float) or not isinstance(punkt[1], str)
+                        or not all(math.isfinite(float(v)) for v in punkt)):
+                    raise ValueError('Prometheus: ungueltiger oder nicht endlicher Matrix-Punkt')
+    except (KeyError, TypeError) as exc:
+        raise ValueError('Prometheus: ungueltige Matrix-Antwort') from exc
+    for warnung in roh.get('warnings', []):  # optionales Feld der Fremd-API
+        print(f'Prometheus Warnung: {warnung}', file=sys.stderr)
+    return reihen
+
+
+def _cpu_tagesreihe(zeit):
+    from datetime import UTC, timedelta
+    jetzt = datetime.fromisoformat(zeit)
+    if jetzt.utcoffset() is None:
+        raise ValueError('CPU-Verlauf: Zeit ohne Zeitzone')
+    ende = jetzt.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    reihe = dict(fehler='', punkte=[])
+    try:
+        # E1: 14 volle Tage, ein Tagesmittel pro Tag. 86400 s = UTC-Tag;
+        # avg_over_time[1d] am Folgemorgen gehoert zum Vortag. Deshalb
+        # 14 Auswertungen von ende-13d bis ende (beide Grenzen inklusiv).
+        # Prometheus-Funktionsdoku avg_over_time, Abruf 2026-12-19.
+        start = ende - timedelta(days=13)
+        rows = prom_query_range('avg_over_time(ks:host_cpu_prozent[1d])',
+                                start.isoformat(), ende.isoformat(), 86400)
+        if len(rows) > 1:
+            raise ValueError('CPU-Verlauf: mehrere Host-Reihen')
+        punkte = []
+        for row in rows:
+            for timestamp, wert in row['values']:
+                zeitpunkt = datetime.fromtimestamp(timestamp, UTC)
+                if (not start <= zeitpunkt <= ende or zeitpunkt.hour or zeitpunkt.minute
+                        or zeitpunkt.second or zeitpunkt.microsecond):
+                    raise ValueError('CPU-Verlauf: Punkt ausserhalb des UTC-Tagesrasters')
+                punkte.append(dict(tag=(zeitpunkt - timedelta(days=1)).date().isoformat(), wert=float(wert)))
+        if len({p['tag'] for p in punkte}) != len(punkte):
+            raise ValueError('CPU-Verlauf: doppelter Tag')
+        reihe['punkte'] = sorted(punkte, key=lambda p: p['tag'])
+    except (OSError, ValueError, OverflowError) as exc:
+        # E1 Quellgrenze: kein alter Wert/keine Null; keine URLs ausgeben.
+        reihe['fehler'] = 'CPU-Tagesmittel nicht abgerufen (' + type(exc).__name__ + ')'
+    return reihe
+
+
 def einzelwert(query, zeit):
     reihen = prom_query(query, zeit)
     if not reihen:
@@ -299,6 +681,7 @@ def system(*, zeit=None):
     targets = json.loads(body)
     if status != 200 or targets["status"] != "success":
         raise ValueError("Prometheus: Targets-Antwort nicht erfolgreich")
+    daten['cpu_je_tag_14d'] = _cpu_tagesreihe(zeit)
     daten["prometheus_jobs"] = [{"job": t["labels"]["job"], "lage": t["health"],
                                 "intervall": t["scrapeInterval"], "scrape_s": t["lastScrapeDuration"],
                                 "info": t["lastError"]} for t in targets["data"]["activeTargets"]]
@@ -996,6 +1379,9 @@ def hooks_skripte():
 # neu (Zählung je ergebnis und Fenster der Stichprobe; Set-Wahl) · Folge: eine spätere Änderung dort
 # verschiebt die Kachel nicht.
 ZAEHL_FENSTER_S = 24 * 3600
+# Wert: 60 s · Quelle: Router-Entscheid W9.13, Stempel-Takt 10 s
+# (herzschlag_dauer.STEMPEL_TAKT_S) plus Abfragepause · Folge: nach 1 min veraltet.
+DAUER_STEMPEL_FRISCH_S = 60
 # Wert: 3 h (⚠ BAUCH, Set-Wahl, rückholbar) · Quelle: Plan E18 „Konstanten“ · Folge: ein Zustellfehler
 # färbt die Empfangszeile höchstens 3 h rot, die 24-h-Zählung zeigt ihn weiter.
 FEHLER_FENSTER_S = 3 * 3600
@@ -1047,28 +1433,26 @@ def herzschlag_protokoll_lesen(pfad, jetzt_s, endzeile_s):
     return zeilen, unlesbar, seit
 
 
-def _herzschlag_runner(hz, wr, gh_befehl, jetzt):
-    def gh(*args):
-        return hz._lauf([*gh_befehl, *args], hz.GH_SEKUNDEN, "gh api").stdout
+def _herzschlag_dauer(jetzt_s):
+    import ablage_zustand as az
+    from herzschlag_dauer import STEMPEL_NAME
 
-    liste = wr.Leser(gh, jetzt).liste(wr.REPO + "actions/runners", "runners")
-    runner = []
-    for r in liste:
-        if "ks-herzschlag" not in wr.labels(r):
-            continue
-        if type(r.get("busy")) is not bool:
-            raise ValueError("Runner: busy nicht lesbar")
-        status = r.get("status")
-        runner.append({"name": str(r.get("name")), "busy": r["busy"],
-                       "status": status if status in ("online", "offline") else "unbekannt"})
-    return runner
-
-
-def _herzschlag_wartende(hz):
-    laeufe = hz._sorte_nach_alter(hz._wartende_laeufe())
-    return {"anzahl": len(laeufe), "gekuerzt": len(laeufe) >= hz.QUEUE_LIMIT,
-            "aeltester_s": laeufe[0]["alter_s"] if laeufe else None,
-            "ab_hinweis": sum(l["alter_s"] >= hz.WARTEND_HINWEIS_S for l in laeufe)}
+    daten = {"status": "unlesbar", "alter_s": None, "pid": None, "letzter_kommentar_id": None}
+    try:
+        Path(az.pfad(STEMPEL_NAME)).stat()
+    except FileNotFoundError:
+        return {**daten, "status": "fehlt"}
+    except OSError:
+        return daten
+    stempel = az.lies(STEMPEL_NAME)
+    zeit = _herzschlag_zeit(stempel.get("zeit"))
+    pid = stempel.get("pid")
+    kommentar = stempel.get("letzter_kommentar_id")
+    if zeit is None or type(pid) is not int or (kommentar is not None and type(kommentar) is not int):
+        return daten
+    alter = jetzt_s - zeit
+    return {"status": "online" if alter <= DAUER_STEMPEL_FRISCH_S else "veraltet",
+            "alter_s": alter, "pid": pid, "letzter_kommentar_id": kommentar}
 
 
 def _herzschlag_empfang_lesen(hz):
@@ -1141,7 +1525,6 @@ def _herzschlag_empfang(hz, zeilen, jetzt_s):
                "nicht_pruefbar": {"anzahl": 0, "grund": None},
                "nicht_zugestellt": {"anzahl": sum(arten.values()), "arten": dict(arten),
                                     "juengstes_ticket": str(juengste[-1].get("ticket")) if juengste else None},
-               "vormerkung_gescheitert_3h": sum(z.get("ergebnis") == "vormerkung_fehler" for z in fenster),
                "ohne_sitzung_3h": sum(z.get("ergebnis") == "keine_sitzung" for z in fenster)}
     probe = sorted((z for z in zeilen if z.get("ergebnis") == "gesendet"
                     and jetzt_s - z["_s"] <= ZAEHL_FENSTER_S), key=lambda z: z["_s"])[-STICHPROBE_K:]
@@ -1170,18 +1553,10 @@ def _herzschlag_empfang(hz, zeilen, jetzt_s):
 
 
 def herzschlag():
-    """Kachel „Herzschlag“ (E18): Runner, wartende Läufe, Zustell-Protokoll, Empfang. Nur lesend."""
+    """Kachel „Herzschlag“ (E18): Dauerprozess, Zustell-Protokoll, Empfang. Nur lesend."""
     import herzschlag as hz
-    import worker_runner as wr
-    from worker_ablage import WorkerFehler
 
-    jetzt = hz._jetzt()
-    jetzt_s = jetzt.timestamp()
-    try:
-        runner = _herzschlag_runner(hz, wr, hz._bin_naht(hz.GH_BIN_ENV, "gh"), jetzt)
-        wartende = _herzschlag_wartende(hz)
-    except (hz.HerzschlagFehler, WorkerFehler) as exc:
-        raise OSError(str(exc)) from None
+    jetzt_s = hz._jetzt().timestamp()
     pfad = hz._protokoll_pfad()
     protokoll = {"vorhanden": pfad.is_file(), "pfad": str(pfad), "zeilen": None, "unlesbar": None,
                  "endzeile_unvollstaendig_seit_s": None, "letzter_eintrag": None,
@@ -1213,7 +1588,8 @@ def herzschlag():
             verspaetet_24h=sum(z.get("ergebnis") == "gesendet"
                                and (_zahl_oder_none(z.get("verzug_s")) or 0) > hz.VERSPAETUNG_S for z in frisch))
         empfang = _herzschlag_empfang(hz, zeilen, jetzt_s)
-    return {"runner": runner, "wartende": wartende, "empfang": empfang, "protokoll": protokoll}
+    return {"dauer": _herzschlag_dauer(jetzt_s),
+            "empfang": empfang, "protokoll": protokoll}
 
 
 # E20: Mutations-Trend. Zeitgrenze je gh-Aufruf 30 s (Quelle: gemessene Höchstwerte 0,87 s Liste, 2,13 s Abruf;
@@ -1285,12 +1661,775 @@ def mutation_trend(lauf_id=None):
             "ziele": ziele}
 
 
-LESER = {"wartende": wartende, "halte": halte, "handgriffe": halte,
+# W9-G Langfuse-Zahlen, notwendigkeit: muss (Hans 2026-12-13).
+# Beruehrt: langfuse -> optionale zahlen/kacheln -> B7/B12 glance.yml;
+# Konsumenten: cockpit_erzeuger, pruefen_e15, Quellen-/Seiten-/Pruefertests.
+# Nur gelesen: spuren_backend._anfrage und langfuse_modelle.UMGEBUNG.
+# Leer/unveraendert: W5-Hauptplan, to_archiv, Preislogik, Zugang, Schreibwege,
+# Tafel, A/C/D, Quellgrenze ce.ZEITGRENZE_S und Sammler-Takt 15 min.
+# G: 12 GETs; harte 10 s je Abfrage (sb.HTTP_TIMEOUT_S), Gesamtbudget 90 s
+# (BAUCH: Quellgrenze minus 30 s Start/Schreiben). Konsequenz: Teilfehler
+# statt Verlust bereits gelesener Bloecke. Naehte fuer Uhr-/Haenger-Tests.
+LF_FRIST_S = 10
+LF_BUDGET_S = 90
+# W10 Werte-Tabelle: 30 volle UTC-Tage, gleiches Fenster in Haupt-/Nebenzeile.
+LF_QUALITAET_TAGE = 30
+# W10 H2: 5,26 s warm gemessen; 30 s Frist BAUCH, Kaltlesen ungemessen.
+LF_BUCH_FRIST_S = 30
+from time import monotonic as _lf_uhr
+
+
+def _lf_block(sb, query, ende):
+    """API-Systemgrenze; eigene Daemon-Threads halten den Prozess nie fest."""
+    import threading
+    rest = ende - _lf_uhr()
+    if rest <= 0:
+        return {'fehler': 'Budget 90 s'}
+    resultat = []
+    def lesen():
+        try:
+            antwort = sb._anfrage('GET', '/api/public/v2/metrics', {'query': json.dumps(query)})
+            if not isinstance(antwort, dict) or not isinstance(antwort.get('data'), list):
+                resultat.append({'fehler': 'Ungültige Antwort (data-Liste fehlt)'})
+                return
+            rows = antwort['data']
+            # Die Fremdschnittstelle wird vor der internen Projektion validiert.
+            numerisch = [m['aggregation'] + '_' + m['measure'] for m in query['metrics']]
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise ValueError('Zeile')
+                for key in numerisch:
+                    value = row[key]
+                    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                        # Leere Score-Aggregation (n=0) darf avg=null liefern.
+                        if key == 'avg_value' and value is None and row['count_count'] == 0:
+                            continue
+                        raise ValueError('Zahl')
+                for dim in query['dimensions']:
+                    value = row[dim['field']]
+                    if dim['field'] == 'tags':
+                        if not isinstance(value, list) or not all(isinstance(t, str) for t in value):
+                            raise ValueError('Tags')
+                    elif value is not None and not isinstance(value, str):
+                        raise ValueError('Dimension')
+                if 'timeDimension' in query:
+                    value = row['time_dimension']
+                    if not isinstance(value, str):
+                        raise ValueError('Datum')
+                    datetime.fromisoformat(value)
+            resultat.append({'daten': rows})
+        except sb.SpurenBackendFehler:
+            # Keine Freitexte, URLs, Auth- oder Provider-Werte ausgeben.
+            resultat.append({'fehler': 'Langfuse-Abfrage fehlgeschlagen (HTTP/Netz/JSON)'})
+        except (ValueError, KeyError, TypeError):
+            resultat.append({'fehler': 'Ungültige Metrics-Antwort'})
+    worker = threading.Thread(target=lesen, daemon=True)
+    worker.start()
+    worker.join(timeout=min(LF_FRIST_S, rest))
+    if worker.is_alive():
+        return {'fehler': 'nicht abgerufen (Budget 90 s)' if rest < LF_FRIST_S
+                else 'nicht abgerufen (Frist 10 s)'}
+    if not resultat:
+        return {'fehler': 'Abfrage ohne verwertbares Ergebnis'}
+    return resultat[0]
+
+
+def _lf_zahlen(sb, jetzt, ende):
+    """Feste UTC-Kalendertage, Formen laut langfuse_probe.json und G-Doku."""
+    from datetime import UTC, timedelta
+    heute = jetzt.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    def query(view, metrics, tage, *, dimensions=(), order=None, limit=1000, name=None):
+        # 1000 = Metrics-v2-Maximum (Plan G); Erreichen ist sichtbar abgeschnitten.
+        q = dict(view=view, metrics=[dict(measure=m, aggregation=a) for m, a in metrics],
+                 dimensions=[{'field': f} for f in dimensions], filters=[],
+                 fromTimestamp=(heute - timedelta(days=tage)).isoformat(),
+                 toTimestamp=heute.isoformat(), config={'row_limit': limit})
+        if order:
+            q['orderBy'] = [{'field': order, 'direction': 'desc'}]
+        if name:
+            q['filters'] = [{'column': 'name', 'operator': '=', 'value': name, 'type': 'string'}]
+        return q
+    tage = query('observations', [('totalCost', 'sum'), ('totalTokens', 'sum'), ('count', 'count')], 14)
+    # 14 volle Tage + heute, 15 Buckets; kein rollierender erster Teil-Tag.
+    tage.update(timeDimension={'granularity': 'day'}, toTimestamp=jetzt.isoformat(),
+                orderBy=[{'field': 'time_dimension', 'direction': 'asc'}])
+    abfragen = {
+        'kosten_je_tag_14d': tage,
+        # W10 H2 Werte-Tabelle: 1000 = API-Maximum, Abschneiden wird angezeigt.
+        'kosten_je_modell_7d': query('observations', [('totalCost', 'sum'), ('totalTokens', 'sum')],
+                                   7, dimensions=('providedModelName',), order='sum_totalCost', limit=1000),
+        'gesamtkosten_7d': query('observations', [('totalCost', 'sum')], 7),
+        'kosten_je_tagkombination_7d': query('observations', [('totalCost', 'sum')], 7,
+                                          dimensions=('tags',), order='sum_totalCost'),
+        'pruef_urteil_30d': query('scores-categorical', [('count', 'count')], LF_QUALITAET_TAGE,
+                                dimensions=('stringValue',), name='pruef_urteil'),
+    }
+    # W12 E1: dieselben 14 vollen UTC-Tage plus heute wie Kosten, nur
+    # fund_bestaetigt. Genau ein zusaetzlicher Metrics-GET, keine zweite
+    # Tagesreihe fuer urteil_stimmt_mit_zweitpruefer.
+    fund = query('scores-numeric', [('value', 'avg'), ('count', 'count')], 14, name='fund_bestaetigt')
+    fund.update(timeDimension={'granularity': 'day'}, toTimestamp=jetzt.isoformat(),
+                orderBy=[{'field': 'time_dimension', 'direction': 'asc'}])
+    abfragen['fund_bestaetigt_je_tag_14d'] = fund
+    for name in ('fund_bestaetigt', 'urteil_stimmt_mit_zweitpruefer', 'landen_tests_gruen'):
+        abfragen[name + '_30d'] = query('scores-numeric', [('value', 'avg'), ('count', 'count')], LF_QUALITAET_TAGE, name=name)
+    return {key: _lf_block(sb, q, ende) for key, q in abfragen.items()}
+
+
+def _lf_kosten_segmente(werte):
+    """W10 H2: ganze Cent laut Kachel-Schnitt, keine riesigen lcm-Gewichte."""
+    segmente = kreis_segmente({n: round(v * 100) for n, v in werte.items()})
+    for s in segmente:
+        s['wert'] = werte[s['name']]
+    return segmente
+
+
+def _zahl_de(wert, *, stellen=None, token=False):
+    """W10 Kachel-Schnitt: ein Zahlenformat für Kosten, Token und Zählungen."""
+    suffix = ''
+    if token:
+        if abs(wert) >= 1_000_000_000:
+            wert, suffix = wert / 1_000_000_000, ' Mrd'
+        elif abs(wert) >= 1_000_000:
+            wert, suffix = wert / 1_000_000, ' Mio'
+        stellen = 1 if suffix else 0
+    elif stellen is None:
+        stellen = 0 if abs(wert) >= 100 else 2
+    return format(wert, f',.{stellen}f').translate(str.maketrans(',.', '.,')) + suffix
+
+
+def _lf_tagesreihe(tage, heute):
+    """W10 H1: gemeinsame 15 UTC-Tage für lf0 und das Wochenfenster."""
+    from datetime import timedelta
+    kosten = {}
+    for offset in range(14, -1, -1):
+        tag = heute - timedelta(days=offset)
+        name = str(tag) + (' · heute (angebrochen)' if tag == heute else '')
+        if tag in tage:
+            if tage[tag]['count_count'] == 0:
+                name += ' · keine Beobachtung'
+            kosten[name] = tage[tag]['sum_totalCost']
+        else:
+            kosten[name + ' · noch keine Beobachtung'] = 0
+    segmente = _lf_kosten_segmente(kosten)
+    if not segmente:
+        # W10 H-1: immer 15 Tage, auch wenn positive Rohkosten unter
+        # einem halben Cent auf 0 Cent runden. Keine Verteilung erfinden;
+        # die Fenster-Balken unten verwenden weiterhin die echten Rohwerte.
+        segmente = [dict(name=n, anzahl=0, wert=v, anteil=0, versatz=0) for n, v in kosten.items()]
+    maximum = max(kosten.values())
+    for s in segmente:
+        s['fenster_anteil'] = 100 * s['wert'] / maximum if maximum else 0
+    return segmente
+
+
+def _lf_lesen(leser, ende, frist):
+    """Systemgrenze Score-Netz/Buch: Frist und Gesamtbudget gelten gemeinsam."""
+    import threading
+    rest = ende - _lf_uhr()
+    if rest <= 0:
+        return {'fehler': 'nicht abgerufen (Budget 90 s)'}
+    result = []
+    def lesen():
+        import spuren_backend as sb
+        try:
+            result.append({'daten': leser()})
+        except (OSError, ValueError, KeyError, TypeError, sb.SpurenBackendFehler):
+            result.append({'fehler': 'nicht abgerufen (Score-/Buchquelle ungültig oder ausgefallen)'})
+    worker = threading.Thread(target=lesen, daemon=True)
+    worker.start()
+    worker.join(timeout=min(frist, rest))
+    if worker.is_alive():
+        return {'fehler': f'nicht abgerufen (Frist {frist} s / Budget 90 s)'}
+    if not result:
+        return {'fehler': 'nicht abgerufen (Quelle ohne Ergebnis)'}
+    return result[0]
+
+
+def _lf_merge_scores():
+    """Leser-/Score-Vertrag: go_scores_lesen(), _MERGE_KENNUNG; keine Zeitkappung."""
+    from langfuse_bewertung import go_scores_lesen
+    rows = go_scores_lesen('merge_tests_gruen')
+    for r in rows:
+        if not isinstance(r, dict) or not re.fullmatch(r'ticket-\d+-merge-\d+-\d+', r['id']):
+            raise ValueError('Merge-Score ohne Kennung')
+        # v3/scores liefert BOOLEAN als JSON true/false; numerische 0/1
+        # sind ebenfalls Boolean-Score-Werte (go_scores_lesen gibt Rohdaten).
+        if type(r['value']) not in (bool, int, float) or r['value'] not in (0, 1):
+            raise ValueError('Merge-Score ohne Boolean-Wert')
+        if datetime.fromisoformat(r['timestamp']).utcoffset() is None:
+            raise ValueError('Merge-Score ohne UTC-Zeitpunkt')
+    return rows
+
+
+def _lf_verlauf(block, jetzt, art):
+    """W12 E1: numerische UTC-Tagespunkte, Luecken bleiben Luecken, nie Null.
+
+    E1-Fenster: 14 volle Tage plus heute (wie kosten_je_tag_14d).
+    Merge nutzt ausschliesslich bereits gelesene Scores, Quote je Lauf.
+    """
+    from collections import defaultdict
+    from datetime import UTC, timedelta
+    reihe = dict(fehler='', punkte=[])
+    if 'fehler' in block:
+        reihe['fehler'] = block['fehler']
+        return reihe
+    heute = jetzt.astimezone(UTC).date()
+    tage = defaultdict(list)
+    try:
+        for row in block['daten']:
+            rohzeit = row['timestamp' if art == 'merge' else 'time_dimension']
+            zeit = datetime.fromisoformat(rohzeit)
+            if art != 'merge' and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', rohzeit):
+                # Langfuse-Tagesbuckets sind UTC-Daten (Probe W9), keine Zeitstempel.
+                tag = zeit.date()
+            else:
+                if zeit.utcoffset() is None:
+                    raise ValueError('Tagespunkt ohne Zeitzone')
+                tag = zeit.astimezone(UTC).date()
+            if not heute - timedelta(days=14) <= tag <= heute:
+                continue
+            if art == 'merge':
+                wert = row['value']
+                if type(wert) not in (bool, int, float) or wert not in (0, 1):
+                    raise ValueError('Merge ohne Boolean-Wert')
+            else:
+                n = row['count_count']
+                if type(n) not in (int, float) or not math.isfinite(n) or n < 0 or int(n) != n:
+                    raise ValueError('Ungueltige Beobachtungszahl')
+                if n == 0:
+                    continue  # kein Messpunkt, auch bei avg=null niemals 0 erfinden
+                wert = row['sum_totalCost' if art == 'kosten' else 'avg_value']
+                if type(wert) not in (int, float) or not math.isfinite(wert) or wert < 0:
+                    raise ValueError('Ungueltiger Tageswert')
+                if art == 'fund' and wert > 1:
+                    raise ValueError('Fundquote ausserhalb 0..1')
+                if tage[tag]:
+                    raise ValueError('Doppelter Metrics-Tag')
+            tage[tag].append(wert)
+        reihe['punkte'] = [dict(tag=tag.isoformat(), wert=(
+            100 * sum(werte) / len(werte) if art == 'merge'
+            else 100 * werte[0] if art == 'fund' else werte[0])) for tag, werte in sorted(tage.items())]
+    except (KeyError, TypeError, ValueError, OverflowError):
+        reihe['fehler'] = 'Tagesreihe nicht abgerufen (ungueltige Quelldaten)'
+    return reihe
+
+
+def _lf_kacheln(zahlen, jetzt):
+    """Rechenwerte plus lesbare Darstellung; rohe API-Zeilen bleiben unveraendert."""
+    from collections import defaultdict
+    from datetime import UTC, timedelta
+    heute = jetzt.astimezone(UTC).date()
+    kacheln = {}
+    def karte(ident, keys):
+        k = {'text': '', 'zeilen': [], 'fehler': '', 'nicht_lieferbar': False}
+        fehler = [zahlen[key]['fehler'] for key in keys if 'fehler' in zahlen[key]]
+        if fehler:
+            k['fehler'] = '; '.join(dict.fromkeys(fehler))
+        kacheln[ident] = k
+        return k
+    tageskeys = ['kosten_je_tag_14d']
+    for ident in ('ke_woche', 'lf0'):
+        karte(ident, tageskeys)
+    if not kacheln['lf0']['fehler']:
+        rows = zahlen[tageskeys[0]]['daten']
+        tage = {datetime.fromisoformat(r['time_dimension']).date(): r for r in rows}
+        segmente = _lf_tagesreihe(tage, heute)
+        kosten_heute = tage[heute]['sum_totalCost'] if heute in tage else 0
+        sieben = sum(r['sum_totalCost'] for tag, r in tage.items() if heute - timedelta(days=7) <= tag < heute)
+        heute_text = f'heute (angebrochen): {kosten_heute:.2f} USD' if heute in tage else 'heute: noch keine Beobachtung (0 USD)'
+        kacheln['lf0'].update(heute=kosten_heute, sieben_tage=sieben,
+            text=f'{heute_text} · 7 volle Tage: {sieben:.2f} USD · rechnerisch · Tag (UTC)', zeilen=segmente)
+        k = kacheln['ke_woche']
+        # W10 Runde 5 / Foto ke_woche: Fenster lesbar wie die Kachel,
+        # lf0 bleibt unverändert. Rohkosten separat für Rechenproben erhalten.
+        fenster_tage = [dict(s, kosten=s['wert'],
+            name=datetime.fromisoformat(s['name'][:10]).strftime('%d.%m.') + s['name'][10:],
+            wert=_zahl_de(s['wert']) + ' $') for s in segmente]
+        k.update(sieben_tage=sieben, heute=kosten_heute, fenster_tage=fenster_tage)
+        fehlend = sum(heute - timedelta(days=i) not in tage for i in range(1, 8))
+        vor_fehlend = any(heute - timedelta(days=i) not in tage for i in range(8, 15))
+        vor = sum(r['sum_totalCost'] for tag, r in tage.items()
+                  if heute - timedelta(days=14) <= tag < heute - timedelta(days=7))
+        k['vorwoche'] = vor
+        if fehlend:
+            vergleich = f'Woche mit Lücke: {fehlend} von 7 Tagen ohne Beobachtung'
+        elif vor_fehlend:
+            vergleich = 'Vorwoche unvollständig'
+        elif vor == 0:
+            vergleich = 'Vorwoche ohne Kosten, Trend nicht berechenbar'
+        else:
+            k['trend'] = 100 * (sieben / vor - 1)
+            vergleich = ('+' if k['trend'] >= 0 else '') + _zahl_de(k['trend'], stellen=1) + f' % zur Vorwoche ({_zahl_de(vor)} $)'
+        k.update(text=_zahl_de(sieben) + ' $', zeilen=[
+            dict(name='Kosten der Woche', wert=_zahl_de(sieben) + ' $'),
+            dict(name='Vergleich', wert=vergleich),
+            (dict(name='heute bisher', wert=_zahl_de(kosten_heute) + ' $ (Tag noch offen)')
+             if heute in tage else dict(name='heute', wert='noch keine Beobachtung'))])
+        block = zahlen['gesamtkosten_7d']
+        if 'fehler' in block:
+            k['fehler'] = block['fehler']
+        elif len(block['daten']) != 1:
+            k['fehler'] = 'nicht abgerufen: Gesamtkosten ohne eindeutige Aggregation'
+        # W10 Werte-Tabelle: 0,01 $ = kleinste Anzeige-Einheit, keine stille Toleranz.
+        elif abs(sieben - block['daten'][0]['sum_totalCost']) > 0.01:
+            k['fehler'] = 'nicht abgerufen: Tages- und Wochensumme verschieden'
+        if k['fehler']:
+            k['zeilen'] = []
+    k = karte('ke_modelle', ['kosten_je_modell_7d'])
+    if not k['fehler']:
+        rows = zahlen['kosten_je_modell_7d']['daten']
+        werte, ungepreist = defaultdict(float), defaultdict(int)
+        for r in rows:
+            # API erlaubt null/leer; Anzeigename nach Plan H2 ohne Anbieter-Pfad.
+            name = r['providedModelName'].rsplit('/', 1)[-1] if r['providedModelName'] else 'ohne Modellnamen'
+            werte[name] += r['sum_totalCost']
+            if r['sum_totalTokens'] > 0 and r['sum_totalCost'] == 0:
+                ungepreist[name] += r['sum_totalTokens']
+        modelle = sorted(((n, v) for n, v in werte.items() if v > 0), key=lambda p: (-p[1], p[0]))
+        gesamt = sum(werte.values())
+        fenster = [dict(name=n, wert=_zahl_de(v, token=True) + ' Token')
+                   for n, v in sorted(ungepreist.items(), key=lambda p: (-p[1], p[0]))]
+        # W10 H2 Zeilenbudget 5: drei Modelle, Rest, Preis-/Abschneide-Hinweis.
+        zeilen = [dict(name=n, wert=f'{_zahl_de(100*v/gesamt, stellen=1)} % · {_zahl_de(v)} $')
+                  for n, v in modelle[:3]]
+        if len(modelle) > 3:
+            rest = sum(v for _, v in modelle[3:])
+            zeilen.append(dict(name='weitere Modelle', wert=_zahl_de(100*rest/gesamt, stellen=1) + ' %'))
+        hinweis = ''
+        if fenster:
+            hinweis = fenster[0]['name'] + ' ' + fenster[0]['wert']
+            if len(fenster) > 1:
+                hinweis += f' +{len(fenster)-1} weitere'
+        if len(rows) >= 1000:  # W10: API-Maximum, selbst ohne Z4 melden.
+            hinweis += (' · ' if hinweis else '') + 'Liste bei 1.000 abgeschnitten'
+        if hinweis:
+            zeilen.append(dict(name='Verbrauch ohne Preis' if fenster else 'Liste', wert=hinweis))
+        k.update(text=zeilen[0]['wert'] if modelle else ('alle Kosten 0 USD im Fenster, keine Verteilung' if rows else 'keine Modelle im Fenster'),
+                 zeilen=zeilen, fenster_modelle=fenster,
+                 # W10 H2 Cent-Kreis: eigenes Grafikfeld, damit die fünf
+                 # lesbaren Kachelzeilen und die ungepreiste Liste getrennt bleiben.
+                 segmente=_lf_kosten_segmente(dict(modelle)))
+    k = karte('lf1', ['kosten_je_tagkombination_7d', 'gesamtkosten_7d'])
+    if not k['fehler']:
+        rows = zahlen['kosten_je_tagkombination_7d']['daten']
+        gesamtrows = zahlen['gesamtkosten_7d']['daten']
+        if len(gesamtrows) != 1:
+            k['fehler'] = 'Gesamtkosten ohne eindeutige Aggregation'
+        else:
+            gesamt = gesamtrows[0]['sum_totalCost']
+            sets = defaultdict(float)
+            getaggt = 0
+            for row in rows:
+                tags = sorted(set(t for t in row['tags'] if t.startswith('welle:')))
+                if tags:
+                    getaggt += row['sum_totalCost']
+                    # Mehrfach-Wellen-Kombination bleibt eine Kombination;
+                    # keine Doppelzaehlung desselben Kostenbetrags.
+                    sets[', '.join(tags)] += row['sum_totalCost']
+            k.update(getaggt=getaggt, gesamt=gesamt)
+            if len(rows) >= 1000:
+                k.update(nicht_lieferbar=True, text='abgeschnitten, Anteil unbelegt · kein vollständiges Set-Ranking')
+            elif getaggt == 0:
+                # Audit terra Runde 2: unabhängigen Nenner nicht unbelegt
+                # als ungetaggt ausweisen. Abgleich auf derselben USD-
+                # Cent-Präzision wie die bestehende G-Anzeige (.2f).
+                tag_summe = math.fsum(row['sum_totalCost'] for row in rows)
+                if f'{tag_summe:.2f}' != f'{gesamt:.2f}':
+                    text = (f'Kosten an welle:-Tags 0 USD in gelieferten Tag-Kombinationen; '
+                            f'Tag-Kosten {tag_summe:.2f} USD und unabhängige Gesamtkosten '
+                            f'{gesamt:.2f} USD widersprechen sich · Zuordnung unbelegt')
+                else:
+                    text = f'Kosten an welle:-Tags 0 USD; {gesamt:.2f} USD ohne Welle-Tag'
+                k.update(nicht_lieferbar=True,
+                    text=text + f' · im Takt neu geprüft · Prüfstand {jetzt.isoformat()}')
+            elif gesamt <= 0 or getaggt > gesamt:
+                k.update(nicht_lieferbar=True, text='Anteil unbelegt: Tag-Kosten und unabhängige Gesamtkosten widersprechen sich')
+            else:
+                prozent = 100 * getaggt / gesamt
+                k.update(prozent=prozent,
+                    text=f'getaggt {getaggt:.2f} von {gesamt:.2f} USD = {prozent:.1f} % · rechnerisch'
+                         + (' · unvollständige getaggte Teilmenge' if getaggt < gesamt else ''),
+                    zeilen=[{'name': n, 'wert': v} for n, v in sorted(sets.items(), key=lambda p: -p[1])[:5]])
+    k = karte('ke_nein', ['pruef_urteil_30d'])
+    if not k['fehler']:
+        werte = {r['stringValue']: r['count_count'] for r in zahlen['pruef_urteil_30d']['daten']}
+        # Fehlende Kategorie in einer erfolgreichen gruppierten Antwort = 0.
+        go, nogo = werte.get('GO', 0), werte.get('NO-GO', 0)
+        nenner = go + nogo
+        k['nenner'] = nenner
+        if nenner:
+            k['prozent'] = 100 * nogo / nenner
+        ohne = sum(v for n, v in werte.items() if n not in ('GO', 'NO-GO'))
+        gesamt = nenner + ohne
+        # W10 Runde 5: die Hauptzahl nur einmal, keine doppelte erste Zeile.
+        k['text'] = _zahl_de(k['prozent'], stellen=0) + ' %' if nenner else 'keine Beobachtung'
+        k['zeilen'] = [dict(name='Urteile', wert=f'{_zahl_de(nogo, stellen=0)} Nein von {_zahl_de(nenner, stellen=0)} Urteilen'),
+            dict(name='Prüfläufe ohne Urteil', wert=_zahl_de(ohne, stellen=0) +
+                 (f' ({_zahl_de(100*ohne/gesamt, stellen=0)} %)' if gesamt else ' (keine Beobachtung)')),
+            dict(name='Fenster', wert=f'{LF_QUALITAET_TAGE} Tage')]
+    for ident, namen in [('lf3', ('fund_bestaetigt', 'urteil_stimmt_mit_zweitpruefer'))]:
+        k = karte(ident, [])
+        # Ein Score-Fehler darf die anderen Mittelwerte nicht verdecken.
+        for name in namen:
+            block = zahlen[name + '_30d']
+            if 'fehler' in block:
+                k['zeilen'].append({'name': name, 'fehler': block['fehler']})
+            elif len(block['daten']) != 1 or block['daten'][0]['count_count'] == 0:
+                k['zeilen'].append({'name': name, 'fehler': 'keine Beobachtung'})
+            else:
+                row = block['daten'][0]
+                k['zeilen'].append({'name': name, 'wert': row['avg_value'], 'n': row['count_count']})
+        k['text'] = 'Gesamtwerte · Mittel und n · 30 volle Tage; je Modell / Audit-GO in Runde 1 nicht lieferbar'
+    k = karte('ke_merge', ['merge_scores'])
+    if not k['fehler']:
+        erst = {}
+        rows = zahlen['merge_scores']['daten']
+        for r in rows:
+            match = re.fullmatch(r'ticket-(\d+)-merge-(\d+)-(\d+)', r['id'])
+            ticket, run, versuch = map(int, match.groups())
+            if ticket not in erst or (run, versuch) < erst[ticket][0]:
+                erst[ticket] = ((run, versuch), r)
+        von = heute - timedelta(days=LF_QUALITAET_TAGE)
+        def im_fenster(r):
+            return von <= datetime.fromisoformat(r['timestamp']).astimezone(UTC).date() < heute
+        tickets = [r for _, r in erst.values() if im_fenster(r)]
+        laeufe = [r for r in rows if im_fenster(r)]
+        gruen = sum(r['value'] for r in tickets)
+        k.update(tickets=len(tickets), laeufe=len(laeufe))
+        if tickets:
+            k['prozent'] = 100 * gruen / len(tickets)
+        haupt = _zahl_de(k['prozent'], stellen=0) + ' %' if tickets else 'keine Beobachtung'
+        neben = (_zahl_de(100*sum(r['value'] for r in laeufe)/len(laeufe), stellen=0)
+                 + f' % ({len(laeufe)} Läufe)') if laeufe else 'keine Beobachtung'
+        landen = zahlen['landen_tests_gruen_30d']
+        if 'fehler' in landen:
+            vor = 'nicht abgerufen: ' + landen['fehler']
+        elif len(landen['daten']) != 1 or landen['daten'][0]['count_count'] == 0:
+            vor = 'keine Beobachtung'
+        else:
+            r = landen['daten'][0]
+            vor = _zahl_de(100*r['avg_value'], stellen=0) + f' % ({r["count_count"]})'
+        # W10 Runde 5: Quote oben, darunter nur die erklärenden Bezugsgrößen.
+        k.update(text=haupt, zeilen=[dict(name='Tickets', wert=f'{_zahl_de(gruen, stellen=0)} von {len(tickets)} Tickets, erster gespeicherter Lauf grün'),
+            dict(name='Je Lauf gerechnet', wert=neben), dict(name='Beim Landen vorher grün', wert=vor),
+            dict(name='Fenster', wert=f'{LF_QUALITAET_TAGE} Tage')])
+    k = karte('ke_runden', ['pruef_runden'])
+    if not k['fehler']:
+        r = zahlen['pruef_runden']['daten'][0]
+        # W10 Runde 5: große Zahl kurz, Erklärung genau einmal darunter.
+        haupt = _zahl_de(r['mittel'], stellen=1) if r['mittel'] is not None else 'keine Beobachtung'
+        median = _zahl_de(r['median'], stellen=1) if r['median'] is not None else 'keine Beobachtung'
+        beginn = datetime.fromisoformat(r['beginn']).strftime('%d.%m.') if r['beginn'] is not None else 'keine Beobachtung'
+        k.update(text=haupt, zeilen=[dict(name='Runden', wert='Runden bis zur Freigabe laut Buch (Plan-Prüfung)'),
+            dict(name='Median', wert=f'{median} · {r["freigegeben"]} Prüfketten mit Freigabe'),
+            dict(name='Noch ohne Freigabe', wert=f'{r["offen"]} Prüfketten'),
+            dict(name='Audit-Runden', wert='heute nicht lieferbar'),
+            dict(name='Gezählt seit', wert=beginn + ' (Buch-Beginn)')])
+    # W12 E1: eigene Fehler je Verlauf, unabhaengig von Moment-/30d-Werten.
+    # Rohbloecke und bestehende Zeile "Je Lauf gerechnet" bleiben unveraendert.
+    for ident, key, art in (('ke_woche', 'kosten_je_tag_14d', 'kosten'),
+                            ('ke_merge', 'merge_scores', 'merge'),
+                            ('lf3', 'fund_bestaetigt_je_tag_14d', 'fund')):
+        kacheln[ident]['verlauf'] = _lf_verlauf(zahlen[key], jetzt, art)
+    karte('lf_weg', [])['text'] = 'Nicht lieferbar: je Prüf-Art, je Modell (Qualität), je Rolle, Kosten je Set ohne kostentragende Welle-Tags; Kosten rechnerisch (Preisliste × Token, keine Rechnung).'
+    return kacheln
+
+
+def langfuse(*, jetzt=None):
+    """W9 G: Zahlen ueber den vorhandenen GET-Leser, niemals Schluesseldateien."""
+    from datetime import UTC, timedelta
+
+    import spuren_backend as sb
+    from langfuse_modelle import UMGEBUNG
+
+    daten = {"angeschlossen": False,
+             "hinweis": "nicht angeschlossen — Zugangsdaten fehlen (Handgriff bei Hans)",
+             "datenstand": None, "alter_s": None, "veraltet": False}
+    # Erst Vollständigkeit prüfen; bei fehlendem Namen weder _zugang noch Netz.
+    if not all(os.environ.get(name, "").strip() for name in UMGEBUNG):
+        return daten
+    jetzt = jetzt or datetime.now(UTC)
+    if jetzt.utcoffset() is None:
+        raise ValueError("langfuse: jetzt ohne Zeitzone")
+    # Wert 1 Tag: Anschluss-/Frischeprobe, kein Kosten-Zeitfenster. Außerhalb
+    # dieses Fensters heißt der Stand unbekannt, nie 'frisch' oder Zahl null.
+    # API-Vertrag: https://cloud.langfuse.com/generated/api/openapi.yml,
+    # GET /api/public/v2/metrics, Abruf 2026-12-11; Auszug im W8-Beleg.
+    # Granularität 1 Minute: Metrics-v2-Vertrag; Alter ist Bucket-Anfang
+    # (konservativ bis <60 s älter als das jüngste Ereignis).
+    # row_limit 1: gezielt NUR der jüngste Bucket (orderBy), keine Summen oder
+    # Vollständigkeitsbehauptung über die Langfuse-Zahlen (W5-Park bleibt).
+    query = {"view": "observations", "dimensions": [],
+             "metrics": [{"measure": "count", "aggregation": "count"}],
+             "timeDimension": {"granularity": "minute"},
+             "fromTimestamp": (jetzt - timedelta(days=1)).isoformat(),
+             "toTimestamp": jetzt.isoformat(),
+             "orderBy": [{"field": "time_dimension", "direction": "desc"}],
+             "config": {"row_limit": 1}}
+    ende = _lf_uhr() + LF_BUDGET_S
+    frische = _lf_block(sb, query, ende)
+    if 'fehler' in frische:
+        raise OSError('Langfuse-Frische: ' + frische['fehler'])
+    antwort = {'data': frische['daten']}
+    daten['zahlen'] = _lf_zahlen(sb, jetzt, ende)
+    if all('fehler' in block for block in daten['zahlen'].values()):
+        # Wie beim Frische-Ausfall: CLI Exit 1 -> Sammlerzustand ausgefallen.
+        # Ein einzelner erfolgreicher Zahlenblock bleibt dagegen Teilresultat.
+        raise OSError('Langfuse: alle Zahlenabfragen fehlgeschlagen')
+    from pruef_runden import runden_je_plan
+    daten['zahlen']['merge_scores'] = _lf_lesen(_lf_merge_scores, ende, LF_FRIST_S)
+    # Zahlenblock-Vertrag cockpit_erzeuger.schema_pruefen: immer Liste von Objekten.
+    daten['zahlen']['pruef_runden'] = _lf_lesen(lambda: [runden_je_plan()], ende, LF_BUCH_FRIST_S)
+    daten['kacheln'] = _lf_kacheln(daten['zahlen'], jetzt)
+    daten.update(angeschlossen=True, hinweis="Keine Beobachtungen im Frischefenster (24 h); Datenstand unbekannt")
+    if not antwort["data"]:
+        return daten
+    row = antwort["data"][0]
+    if not isinstance(row, dict) or not isinstance(row.get("time_dimension"), str):
+        raise TypeError("langfuse: Metrics-Bucket ohne time_dimension")
+    stand = datetime.fromisoformat(row["time_dimension"])
+    if stand.utcoffset() is None or stand > jetzt:
+        raise ValueError("langfuse: Datenstand ohne Zeitzone oder in der Zukunft")
+    anzahl = row.get("count_count")
+    if type(anzahl) not in (int, float) or not math.isfinite(anzahl) or anzahl <= 0:
+        raise ValueError("langfuse: jüngster Bucket ohne positive Beobachtungszahl")
+    alter = (jetzt - stand).total_seconds()
+    # 900 s = 15 min, W5-Park BAUPLAN_SYS-COCKPIT-01.md:271-273.
+    daten.update(datenstand=stand.isoformat(), alter_s=alter, veraltet=alter >= 900,
+                 hinweis="Angeschlossen · Kosten rechnerisch · Tag (UTC)")
+    return daten
+
+
+def modell_hinweise():
+    """E19 §11.3: nur die Hinweis-Ablage lesen; Reihenfolge unverändert."""
+    import ablage_zustand as az
+    import modell_hinweise as mh
+    from cockpit_erzeuger import ISO, TAG, ZAHL, pruefe, schema_pruefen
+
+    if not Path(az.pfad(mh.DATEI)).is_file():
+        raise OSError("modell_hinweise.json fehlt: die tägliche Aufgabe KS-Modell-Hinweise hat noch nie geschrieben")
+    meldungen = []
+    e = az.lies(mh.DATEI, meldungen.append)
+    if not e:
+        raise ValueError("; ".join(meldungen) or "modell_hinweise.json: leeres eintraege-Objekt")
+    if 'zellen' not in e:
+        raise ValueError('modell_hinweise.json hat keine zellen: der Hinweis-Lauf ist noch nicht in der neuen Fassung gelaufen')
+    # Datei ist eine Systemgrenze: vor Quotentext und Division Typen prüfen.
+    pruefe(e['zellen'], [{'modell': str, 'rolle': str, 'engine_rolle': str,
+        'aufgabenart': str, 'k': int, 'n': int, 'von': ZAHL, 'bis': ZAHL}])
+    pruefe(e, {"lauf_um": ISO, "stand": TAG, "von": TAG, "bis": TAG,
+        "min_faelle": int, "hinweise": [{"art": ("abfall", "heraus"), "modell": str,
+            "rolle": str, "aufgabenart": str, "k": int, "n": int, "von": ZAHL, "bis": ZAHL,
+            "gegen": [{"modell": str, "quote": ZAHL, "von": ZAHL, "bis": ZAHL, "n": int}]}]})
+    hinweise = []
+    for h in e["hinweise"]:
+        if h["n"] == 0:
+            raise ValueError("modell_hinweise: n darf nicht null sein")
+        hinweise.append({"richtung": {"abfall": "faellt_ab", "heraus": "ragt_heraus"}[h["art"]],
+            **{k: h[k] for k in ("modell", "rolle", "aufgabenart", "k", "n")},
+            "treffer": mh._quote({**h, "quote": h["k"] / h["n"]}),
+            "gegen": [{"modell": g["modell"], "treffer": mh._quote(g), "n": g["n"]} for g in h["gegen"]]})
+    # E19b §11.13 Z1/Z6: nur Darstellungsstruktur, keine Kandidaten-Sortierung.
+    from fractions import Fraction
+
+    woerter = {"pruefer-audit": "Audit-Prüfung", "pruefer-plan": "Plan-Prüfung",
+               "kontra": "Kontra-Prüfung", "treue": "Treue-Prüfung", "pruefer": "Prüfung"}
+    modelle, namen, arten, paarschluessel = {}, {}, {}, {}
+
+    def seite(rolle, art, modell, k, n, treffer):
+        if n < e["min_faelle"] or n <= 0 or not 0 <= k <= n:
+            raise ValueError("modell_hinweise: unglaubwürdige Paar-Zahlen")
+        schluessel = rolle, art, modell
+        if schluessel in modelle and (modelle[schluessel]["k"], modelle[schluessel]["n"]) != (k, n):
+            raise ValueError("modell_hinweise: widersprüchliche Zahlen desselben Modells in einer Zelle")
+        modelle[schluessel] = {"modell": modell, "k": k, "n": n, "treffer": treffer}
+        namen.setdefault(rolle, {})[modell] = modell.rsplit("/", 1)[-1]
+        arten.setdefault(rolle, {})[art] = None
+        return modelle[schluessel]
+
+    dateizellen = {}
+    for z in e['zellen']:
+        key = z['rolle'], z['aufgabenart'], z['modell']
+        if key in dateizellen or z['n'] <= 0 or not 0 <= z['k'] <= z['n']:
+            raise ValueError('modell_hinweise: doppelte oder unglaubwürdige Zelle')
+        if not 0 <= z['von'] <= z['k'] / z['n'] <= z['bis'] <= 1:
+            raise ValueError('modell_hinweise: unglaubwürdiger Zellen-Bereich')
+        dateizellen[key] = z
+        namen.setdefault(z['rolle'], {})[z['modell']] = z['modell'].rsplit('/', 1)[-1]
+        arten.setdefault(z['rolle'], {})[z['aufgabenart']] = None
+
+    for h, roh in zip(hinweise, e["hinweise"], strict=True):
+        r, a = h["rolle"], h["aufgabenart"]
+        selbst = seite(r, a, h["modell"], h["k"], h["n"], h["treffer"])
+        for g, rg in zip(h["gegen"], roh["gegen"], strict=True):
+            n = g["n"]
+            k = round(rg["quote"] * n)
+            # §11.13.4: Gegenquote muss auf eine ganze Zahl bestätigter Fälle passen.
+            if n <= 0 or abs(k / n - rg["quote"]) > 1e-9:
+                raise ValueError("modell_hinweise: widersprüchliche Gegenquote")
+            andere = seite(r, a, g["modell"], k, n, g["treffer"])
+            stark, schwach = (andere, selbst) if h["richtung"] == "faellt_ab" else (selbst, andere)
+            key = r, a, schwach["modell"], stark["modell"]
+            paarschluessel.setdefault(key, (stark, schwach))
+
+    for key, m in modelle.items():
+        if key not in dateizellen or (dateizellen[key]['k'], dateizellen[key]['n']) != (m['k'], m['n']):
+            raise ValueError('modell_hinweise: Paar und Zelle fehlen oder widersprechen sich')
+
+    def kurz(rolle, modell):
+        name = namen[rolle][modell]
+        if list(namen[rolle].values()).count(name) == 1:
+            return name
+        kandidaten = {m: f'{m.split("/", 1)[0]}/{ende}' if '/' in m else m
+                      for m, ende in namen[rolle].items()}
+        kandidat = kandidaten[modell]
+        return kandidat if list(kandidaten.values()).count(kandidat) == 1 else modell
+
+    def rollenwort(rolle, art):
+        wort = woerter.get(rolle, rolle)
+        return wort + (f" ({art})" if len(arten[rolle]) > 1 else "")
+
+    def prozente(stark, schwach):
+        oben, unten = stark["k"] / stark["n"] * 100, schwach["k"] / schwach["n"] * 100
+        stellen = 1 if f"{oben:.0f}" == f"{unten:.0f}" else 0
+        return round(oben, stellen), round(unten, stellen), f"{oben:.{stellen}f}", f"{unten:.{stellen}f}"
+
+    paare, zellen = [], {}
+    for r in dict.fromkeys(h['rolle'] for h in hinweise):  # Paar-Dateireihenfolge bleibt erhalten.
+        for (rolle, art, _, _), (stark, schwach) in paarschluessel.items():
+            if rolle != r:
+                continue
+            po, pu, so, su = prozente(stark, schwach)
+            wort = rollenwort(r, art)
+            s, w = ({**m, "kurz": kurz(r, m["modell"]), "prozent": p}
+                    for m, p in ((stark, po), (schwach, pu)))
+            paare.append({"rolle": r, "rolle_wort": woerter.get(r, r), "aufgabenart": art, "staerker": s, "schwaecher": w,
+                "satz": f'{wort}: {s["kurz"]} wurde öfter bestätigt als {w["kurz"]} ({so} % gegen {su} % bestätigte Funde).'})
+            zelle = zellen.setdefault((r, art), {"paare": 0, "modelle": {}})
+            zelle["paare"] += 1
+            for m in (s, w):
+                zelle["modelle"].setdefault(m["modell"], {k: m[k] for k in ("modell", "kurz", "k", "n")})
+    gruppen = {}
+    for (r, a, name), z in sorted(dateizellen.items()):
+        ps = [p for p in paare if (p['rolle'], p['aufgabenart']) == (r, a)]
+        stark = sum(p['staerker']['modell'] == name for p in ps)
+        schwach = sum(p['schwaecher']['modell'] == name for p in ps)
+        wenig = z['n'] < e['min_faelle']
+        farbe = 'ohne' if wenig or not (stark or schwach) else (
+            'je_paar' if stark and schwach else 'staerker' if stark else 'schwaecher')
+        prozent = round(z['k'] / z['n'] * 100, 1)
+        tipp = (f"{name}: {z['k']} von {z['n']} bestätigt ({prozent:.1f} %) · "
+                f"stärker in {stark} Paar(en), schwächer in {schwach}")
+        if farbe == 'ohne':
+            tipp += ' · kein deutlicher Unterschied zu einem anderen Modell'
+        g = gruppen.setdefault((r, a), {'rolle': r, 'rolle_wort': rollenwort(r, a),
+            'aufgabenart': a, 'anzahl_paare': len(ps), 'modelle': []})
+        g['modelle'].append({**{k: z[k] for k in ('modell', 'k', 'n', 'von', 'bis')},
+            'kurz': kurz(r, name), 'prozent': prozent, 'farbe': farbe, 'zu_wenig': wenig,
+            'stark_in': stark, 'schwach_in': schwach, 'tipp': tipp})
+    for g in gruppen.values():
+        g['modelle'].sort(key=lambda m: (-Fraction(m['k'], m['n']), m['modell']))
+    alle = [m for g in gruppen.values() for m in g['modelle']]
+    gezeigt = [m for m in alle if not m['zu_wenig']]
+
+    def achse(ms):
+        q = min((Fraction(m['k'] * 100, m['n']) for m in ms), default=Fraction(0))
+        return max(0, min(90, 10 * math.ceil(q / 10) - 10))
+
+    kennzahlen = {'rollen': sum(any(not m['zu_wenig'] for m in g['modelle']) for g in gruppen.values()),
+        'spanne_von': min((m['prozent'] for m in gezeigt), default=0),
+        'spanne_bis': max((m['prozent'] for m in gezeigt), default=0),
+        'achse_ab': achse(gezeigt), 'achse_ab_detail': achse(alle),
+        'zu_wenig': len(alle) - len(gezeigt)}
+    daten = {**{k: e[k] for k in ("lauf_um", "stand", "von", "bis", "min_faelle")},
+             "anzahl": len(hinweise), "hinweise": hinweise, "paare": paare,
+             "anzahl_paare": len(paare), "gruppen": list(gruppen.values()),
+             "anzahl_modelle": len(alle), "kennzahlen": kennzahlen}
+    schema_pruefen("modell_hinweise", daten)
+    return daten
+
+
+LESER = {"tafel": tafel_lesen, "wartende": wartende, "halte": halte, "handgriffe": halte,
          "wiedervorlagen": wiedervorlagen, "routinen": routinen,
          "tests_quarantaene": tests_quarantaene, "tests_ci": tests_ci,
          "system": system, "leistung": leistung, "graph": graph, "tickets": tickets,
          "vergessen": vergessen, "modelle": modelle, "hooks_skripte": hooks_skripte,
-         "herzschlag": herzschlag, "mutation_trend": mutation_trend}
+         "herzschlag": herzschlag, "mutation_trend": mutation_trend, "langfuse": langfuse,
+         "modell_hinweise": modell_hinweise}
+
+
+# W9-C/D notwendigkeit: muss. Abhaengigkeiten vor Aenderung:
+# main -> additives Feld anteil -> glance.yml SVG -> cockpit.css/JS ->
+# pruefen_e15 und test_cockpit_seite/quellen/pruefen. Quell-Schemata akzeptieren
+# Zusatzfelder; bestehende Zahlen bleiben unveraendert. ro_*/mo_* nur Anzeige.
+# ht_tafel/tafel und lf*: leer/unveraendert; Schreibwege/CLI-Vertrag: leer.
+def kreis_segmente(zahlen):
+    """W9 D(1): groesster Rest, ganzzahlige Prozente exakt 100 bei Summe > 0.
+
+    Nullsummen haben keine Verteilung: leere Segmente statt erfundener 100 %.
+    versatz ist nur die SVG-Position, anzahl bleibt die absolute Quellzahl.
+    """
+    if any(type(n) is not int or n < 0 for n in zahlen.values()):
+        raise ValueError('Kreis: nichtnegative ganze Quellzahlen erwartet')
+    gesamt = sum(zahlen.values())
+    if not gesamt:
+        return []
+    namen = list(zahlen)
+    anteile = [100 * zahlen[k] // gesamt for k in namen]
+    reste = [100 * zahlen[k] % gesamt for k in namen]
+    for i in sorted(range(len(namen)), key=lambda i: -reste[i])[:100 - sum(anteile)]:
+        anteile[i] += 1
+    segmente, versatz = [], 0
+    for name, anteil in zip(namen, anteile):
+        segmente.append(dict(name=name, anzahl=zahlen[name], anteil=anteil, versatz=versatz))
+        versatz += anteil
+    return segmente
+
+
+def diagramm_anteile(quelle, daten):
+    """W9 D: nur Zusatzfeld anteil, keine Aenderung an den Quellzahlen."""
+    verteilungen = {}
+    mini = {}
+    # W9 D2(3): Mini-Balken in derselben Kennzahl-Kachel wie Entwurf b1.
+    # Alter ist hier eine Verteilung, niemals eine Zustands-/Farb-Schwelle.
+    def alter_zahlen(rows):
+        return dict(Counter('Alter unbekannt' if r['alter_tage'] is None
+                            else f"{r['alter_tage']} Tage" for r in rows))
+
+    if quelle == 'wartende':
+        mini['w_kpi'] = alter_zahlen(daten['eintraege'])
+    elif quelle == 'halte':
+        verteilungen['hz_halt'] = dict(Counter(r['halt'] for r in daten['protokolle']))
+        verteilungen['hz_halt']['Handgriffe'] = len(daten['handgriffe'])
+        mini['h_kpi'] = alter_zahlen(daten['handgriffe'])
+        mini['hp_kpi'] = dict(Counter(r['halt'] for r in daten['protokolle']))
+    elif quelle == 'wiedervorlagen':
+        verteilungen['wv_art'] = daten['nach_art']
+        mini['wv_kpi'] = daten['nach_art']
+    elif quelle == 'modelle':
+        verteilungen['mo_prog'] = daten['je_programm']
+        verteilungen['mo_konto'] = daten['je_zugang']
+    elif quelle == 'graph':
+        verteilungen['gl_aus'] = dict(Counter(r['stand'] for r in daten['laeufe']))
+    elif quelle == 'hooks_skripte':
+        verteilungen['ho_ev'] = dict(Counter(r['ereignis'] for r in daten['hooks']))
+        dokumentiert = sum(r['zweck'] != 'Zweck nicht dokumentiert' for r in daten['skripte'])
+        verteilungen['sk_tab'] = {'dokumentiert': dokumentiert,
+                                 'nicht dokumentiert': len(daten['skripte']) - dokumentiert}
+    elif quelle == 'tickets':
+        # Marken ueberlappen: Nenner ist die Zahl der Markierungen, nicht Tickets.
+        verteilungen['ti_marken'] = daten['marken_zaehlung']
+        # D2(5): getrennte Nenner je Einordnung; fehlende Marken sind kein muss.
+        for ident, muster in [('ti_notw', r'^notwendigkeit:(muss|soll|kann)$'),
+                              ('ti_dring', r'^dringlichkeit:d[123]$')]:
+            verteilungen[ident] = {k: v for k, v in daten['marken_zaehlung'].items()
+                                   if re.fullmatch(muster, k)}
+    if mini:
+        daten['mini_balken'] = {name: kreis_segmente(zahlen) for name, zahlen in mini.items()}
+    if verteilungen:
+        daten['anteil'] = {name: kreis_segmente(zahlen) for name, zahlen in verteilungen.items()}
+    return daten
 
 
 def main(argv=None):
@@ -1324,8 +2463,13 @@ def main(argv=None):
             daten = vergessen(wiedervorlagen_datei=args.wiedervorlagen_datei)
         else:
             daten = LESER[args.quelle]()
+        diagramm_anteile(args.quelle, daten)
         print(json.dumps(daten, ensure_ascii=False, allow_nan=False))
         return 0
+    except TafelLesefehler as exc:
+        print(json.dumps({'art': exc.art, 'text': str(exc)}, ensure_ascii=False))
+        print(f'{exc.art}: {exc}', file=sys.stderr)
+        return 1
     except (ValueError, KeyError, TypeError) as exc:
         # §4: lesbarer Prozess, aber ungültige Daten => Exit 0, ungültiges Quell-Schema.
         # Kein Ersatzwert: der Sammler weist diese Ausgabe als ungueltig zurück.

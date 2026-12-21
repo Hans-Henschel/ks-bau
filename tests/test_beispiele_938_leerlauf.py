@@ -36,6 +36,18 @@ def _befund(**kw):
     return f
 
 
+def test_leerlauf_bei_adapter_exit_1():
+    ja, achse, grund = gc._ist_ersetzbar(_befund(adapter_exit=1))
+    assert ja is True
+    assert achse == "leerlauf"
+    assert grund.startswith("Leerlauf")
+    assert gc.ist_wechsel_fall(_befund(adapter_exit=1)) == (False, "")
+
+
+def test_run_error_exit_1_kein_leerlauf():
+    assert gc._ist_ersetzbar(_befund(adapter_exit=1, run_status="run_error")) == (False, "", "")
+
+
 def test_beispiel_1_leerlauf_wird_ersetzt_ohne_konto_sperre():
     """Gegeben ein Befund mit adapter_exit 0, returncode 0, run_status
     "empty", raw_output "" und stderr_tail "", wenn _ist_ersetzbar ihn

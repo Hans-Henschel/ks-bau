@@ -1,6 +1,6 @@
 ---
 name: feedback_pruefer_gruen_muss_erreichbar_sein
-description: "Beim Bau von Prüfern/Gates/Wächtern: 'nicht messbar' darf nie grün sein — aber Grün MUSS erreichbar bleiben, sonst ist der Prüfer ein Dauer-Alarm und wird ignoriert"
+description: "Beim Bau von Prüfern/Gates/Wächtern darf „nicht messbar\" nie grün sein — aber Grün muss erreichbar bleiben, sonst ist der Prüfer ein Dauer-Alarm."
 lagen:
   - Bei Skript- und Prüfer-Bau
 bindung: P2
@@ -24,4 +24,4 @@ Eine belegte Ursache des toten Grün-Zustands (ein Fall, Herkunft): **ein legiti
 Aus dem Regelteil hierher verschoben (W7-E2 2026-12-01, Fallbeispiel, Ausnahme (ii)): „Beispiel Sitzungs-Exit: „kein aktiver Claim" (= normaler Zustand nach jedem Abschluss) zählte als „Transport-Status nicht beweisbar" — dadurch war grün unmöglich.“
 Abgelöst am 2026-12-02 (W8), Grund: Zahl „drei“ ohne Messweg (F5): die Datei belegt keinen Läufe-Zähler, die Herkunft nennt zwei Abnahme-Runden; alter Wortlaut: „Nach drei Läufen ignoriert man ihn — womit er faktisch wieder falsch-grün ist, nur über den Menschen statt über den Code.“
 Abgelöst am 2026-12-02 (W8), Grund: Rangaussage „häufigste“ ohne Messweg (F7): die Herkunft nennt einen Fall (Sitzungs-Exit, 2026-07-19), keine Zählung; alter Wortlaut: „Die häufigste Ursache für den toten Grün-Zustand: **ein legitimer Ruhezustand wird mit einem Messfehler verwechselt.**“
-Abgelöst am 2026-12-02 (W8), Grund: Der Prüfweg ist `scripts/gegencheck.py` mit den freigegebenen Prüfern der Stufe (Kern: Fremd-Modell-Gegenchecks laufen als Direct-CLI über `scripts/gegencheck.py`, `AGENTS.md:85`); die Regel `regeln/bei-modell-runner-und-pruefer-wahl/feedback_codex_gegencheck_default_2026-09-11_claude-ext.md` sagt: „Die Modellwahl folgt dem aktuellen Adapter/der Registry, nicht einem festen Codex- oder Companion-Pfad.“ (F2); alter Wortlaut: „In der Abnahme gezielt Falsch-Grün-Zustände konstruieren lassen (Codex-Direct-CLI, adversarisch), nicht nur „läuft's durch".“
+Abgelöst am 2026-12-02 (W8), Grund: Der Prüfweg ist `scripts/gegencheck.py` mit den freigegebenen Prüfern der Stufe (Kern: Fremd-Modell-Gegenchecks laufen als Direct-CLI über `scripts/gegencheck.py`, `AGENTS.md:85 @ 3aaa0ead50`); die Regel `regeln/bei-modell-runner-und-pruefer-wahl/feedback_codex_gegencheck_default_2026-09-11_claude-ext.md` sagt: „Die Modellwahl folgt dem aktuellen Adapter/der Registry, nicht einem festen Codex- oder Companion-Pfad.“ (F2); alter Wortlaut: „In der Abnahme gezielt Falsch-Grün-Zustände konstruieren lassen (Codex-Direct-CLI, adversarisch), nicht nur „läuft's durch".“

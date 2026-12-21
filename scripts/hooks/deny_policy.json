@@ -42,7 +42,7 @@
     {
       "id": "schluessel-orte",
       "category": "secret-location",
-      "_note": "W-SPERRABRISS-E1A (E2a): Schluessel-Orte nach PFAD, nicht nach Dateiname (CLI-Anmeldung, G:/config.txt). Eigene Kategorie, damit checks/secret.py (_load_secret_patterns liest nur secret-read) keinen basename_regex erwartet.",
+      "_note": "W-SPERRABRISS-E1A (E2a): Schluessel-Orte nach PFAD, nicht nach Dateiname (CLI-Anmeldung, G:/config.txt). Eigene Kategorie, damit checks/secret.py (_load_secret_patterns liest nur secret-read) keinen basename_regex erwartet. G:/config.txt ist laut Hans (2026-12-18) laengst geloescht; der Eintrag bleibt als Schutz, falls sie wieder entsteht.",
       "claude_deny": [
         "Read(//g/config.txt)",
         "Read(~/.pi/agent/auth.json)"
@@ -55,12 +55,29 @@
     {
       "id": "mainfolder-write",
       "category": "mainfolder-write",
-      "_note": "W-R7-UMZUG-REST-1: nur der neue Bau-System-Hauptordner G:/00_AI_Projekte/01_Bau_System/Bau_System. Laut Claude-Dokumentation (https://code.claude.com/docs/en/permissions) deckt die Edit-Regel alle eingebauten Datei-Schreibwerkzeuge ab. Diese Zeilen sind nur der kooperative Defense-in-Depth-Spiegel; die harte Schranke bleibt checks/mainfolder.py (segment-basiert, is_main_target).",
+      "_note": "RV-3: laufwerksfreier kooperativer Defense-in-Depth-Spiegel fuer den Bau-System-Hauptordner. Laut Claude-Dokumentation (https://code.claude.com/docs/en/permissions) deckt die Edit-Regel alle eingebauten Datei-Schreibwerkzeuge ab. Die harte Schranke bleibt checks/mainfolder.py (segment-basiert, is_main_target).",
       "claude_deny": [
-        "Edit(//g/00_AI_Projekte/01_Bau_System/Bau_System/**)"
+        "Edit(//**/01_Bau_System/Bau_System/**)"
       ],
       "opencode_edit_deny": [
         "*/Bau_System/*"
+      ]
+    },
+    {
+      "id": "vertretung-stellen",
+      "category": "vertretung-bash",
+      "_note": "Zusatz, nicht tragend (Bauplan E1). Nur Hans im eigenen Terminal; Umwege werden nicht gefangen. UAC und geschuetzte Datei tragen den Schutz.",
+      "claude_deny": [
+        "Bash(*vertretung_schalter.py an*)",
+        "Bash(*vertretung_schalter.py aus*)",
+        "Bash(*vertretung_schalter an*)",
+        "Bash(*vertretung_schalter aus*)"
+      ],
+      "opencode_bash_deny": [
+        "*vertretung_schalter.py an*",
+        "*vertretung_schalter.py aus*",
+        "*vertretung_schalter an*",
+        "*vertretung_schalter aus*"
       ]
     },
     {

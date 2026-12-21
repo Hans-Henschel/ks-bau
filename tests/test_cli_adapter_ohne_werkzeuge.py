@@ -289,6 +289,26 @@ def test_beispiel_6_opencode_agy_lehnen_ab(tmp_path, cli):
     assert (proc.stdout or "").strip() == ""
 
 
+@pytest.mark.parametrize("cli", ["opencode", "agy", "pi"])
+def test_ablehnung_nennt_grund_und_ausweg(tmp_path, cli):
+    proc, eintraege, huelle = _adapter(["--ohne-werkzeuge"], tmp_path, cli=cli)
+    assert proc.returncode == 2, proc.stderr
+    assert ("werkzeuge_ablehnung: %s: kein Nachweis der wirksamen Werkzeugliste für %s"
+            % (cli, cli)) in proc.stderr
+    assert "im Adapter ist für %s kein Nachweis implementiert" % cli in proc.stderr
+    assert "PROFILE nur claude" in proc.stderr
+    assert "--cli claude" in proc.stderr
+    assert "nichts gesendet" in proc.stderr
+    if cli == "agy":
+        assert "permission:" not in proc.stderr
+        assert "--rolle" not in proc.stderr
+    else:
+        assert "Rollendatei mit `permission:`" in proc.stderr
+    assert _starts(tmp_path) == []
+    assert eintraege == []
+    assert proc.stdout.strip() == ""
+
+
 # --------------------------------------------------------------------------- #
 # Beispiel 7 - pi nur mit Nachweis (E0: kein Nachweis -> Ablehnung)
 # --------------------------------------------------------------------------- #
