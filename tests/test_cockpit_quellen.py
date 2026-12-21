@@ -704,7 +704,8 @@ def lf_g(monkeypatch):
     import spuren_backend as sb
     from datetime import UTC
     from copy import deepcopy
-    probe = json.loads((cq.ROOT / 'docs/belege/cockpit_w9/langfuse_probe.json').read_text(encoding='utf-8'))['abfragen']
+    # V7 (Nachtrag Luecke 6 U1 #5029): Eingabe-Daten aus tests/fixtures statt docs/belege (Papier, fehlt im Export).
+    probe = json.loads((Path(__file__).parent / 'fixtures/cockpit_w9/langfuse_probe.json').read_text(encoding='utf-8'))['abfragen']
     jetzt = datetime(2026, 12, 13, 13, 32, tzinfo=UTC)
     queries = []
     for name in ('LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY'):
@@ -1542,7 +1543,8 @@ def test_alle_routinen_orca_nicht_erreichbar_ist_grau_ohne_alarm_und_aussen_blei
 def test_alle_routinen_ergebnis_gescheitert_rot_unbekannt_nie_gelungen(e21, name, nr, ergebnis):
     import routinen_karte as rk
     from datetime import UTC, timedelta
-    fixture = json.loads((cq.ROOT / 'docs/belege/ein_dach_e0/L0_orca_runs.json').read_text(encoding='utf-8'))
+    # V7 (Nachtrag Luecke 6 U1 #5029): die zwei benutzten Orca-Laeufe aus tests/fixtures statt docs/belege (Papier).
+    fixture = json.loads((Path(__file__).parent / 'fixtures/ein_dach_e0/L0_orca_runs_auszug.json').read_text(encoding='utf-8'))
     lauf = next(r for r in fixture['result']['runs'] if r['title'] == f'KS-Worker-{name} run {nr}')
     termin = datetime.fromtimestamp(lauf['scheduledFor'] / 1000, UTC)
     bewertung = rk.termine_bewerten({'name': name}, [termin], [lauf], [], termin + timedelta(hours=5))

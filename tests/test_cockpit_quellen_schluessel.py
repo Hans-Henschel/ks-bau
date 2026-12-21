@@ -1,5 +1,6 @@
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
 import cockpit_quellen as cq
@@ -28,7 +29,12 @@ def test_keine_schluessel_im_diff():
                 'tests/test_cockpit*.py', 'docs/belege/cockpit_w9/*.json')
     hinzu = '\n'.join(line[1:] for line in patch.splitlines()
                       if line.startswith('+') and not line.startswith('+++'))
-    belege = [(cq.ROOT / 'docs/belege/cockpit_w9/langfuse_probe.json')]
+    # V7 (Nachtrag Luecke 6 U1 #5029): die Fixture wird immer gelesen, der Papier-Beleg zusaetzlich, wo er liegt
+    # (kalter-stern); die Suche wird damit breiter, nicht enger.
+    belege = [Path(__file__).resolve().parent / 'fixtures/cockpit_w9/langfuse_probe.json']
+    papier = cq.ROOT / 'docs/belege/cockpit_w9/langfuse_probe.json'
+    if papier.exists():
+        belege.append(papier)
     echtlauf = cq.ROOT / 'docs/belege/cockpit_w9/g_echtlauf.json'
     if echtlauf.exists():
         belege.append(echtlauf)

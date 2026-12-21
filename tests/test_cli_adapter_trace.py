@@ -1513,7 +1513,7 @@ def test_pi_spur_traegt_erwartete_kosten(monkeypatch, capsys):
     from scripts import langfuse_modelle as lm
     from scripts.harness_vergleich_messung import listenpreis_kosten
 
-    belege = Path(__file__).resolve().parents[1] / "docs" / "belege" / "3583"
+    belege = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "langfuse_3583"  # V7 (Nachtrag Luecke 6 U1 #5029): die drei Katalog-Auszuege als Test-Daten (Zeilenende kann abweichen), kein Papier-Beleg
     quellen = {lm.OPENCODE_URL: json.loads((belege / "oc_models.json").read_text(encoding="utf-8")),
                lm.MODELSDEV_URL: json.loads((belege / "modelsdev_auszug.json").read_text(encoding="utf-8")),
                lm.MOAT_URL: (belege / "moat_auszug.md").read_text(encoding="utf-8")}

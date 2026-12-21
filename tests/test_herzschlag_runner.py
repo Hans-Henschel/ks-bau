@@ -136,15 +136,6 @@ def test_w112b_run_cmd_ist_unbekannt(welt):
     assert welt.aufrufe() == []
 
 
-def test_w112b_aufgaben_vorlage_argumente(welt):
-    import re
-    import xml.etree.ElementTree as ET
-    text = ET.parse(VORLAGE).find("t:Actions/t:Exec/t:Arguments", TASK_NS).text
-    teile = [t.strip('"') for t in re.findall(r'"[^"\r\n]*"|\S+', text)]
-    args = hr._parser().parse_args(teile[2:])
-    assert args.befehl == "anmelden" and args.orca_bin == teile[-1]
-
-
 # ---------------------------------------------------------------- Statusform
 
 

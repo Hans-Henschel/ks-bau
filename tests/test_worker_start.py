@@ -902,7 +902,8 @@ class SchlangeFake(Fake):
 
     def git(self, *args):
         if args[:1] == ("show",):
-            auftrag = Path(__file__).resolve().parents[1] / "docs" / "worker" / "schlange.md"
+            # V7 (Nachtrag Luecke 6 U1 #5029): der Auftragstext ist Eingabe; Kopie unter tests/fixtures statt docs/worker (Papier)
+            auftrag = Path(__file__).resolve().parent / "fixtures" / "worker_vorlagen" / "docs" / "worker" / "schlange.md"
             return auftrag.read_text(encoding="utf-8")
         return super().git(*args)
 

@@ -50,8 +50,15 @@ def baum_hash(ordner, ohne=()):
     return h
 
 
-def baue_system(wurzel):
-    """Echt-Stand der Mini-Welt; Rueckgabe: dict mit den Pfaden."""
+def baue_system(wurzel, vorlagen=None):
+    """Echt-Stand der Mini-Welt; Rueckgabe: dict mit den Pfaden.
+
+    V7 (Nachtrag Luecke 6 U1 #5029): die Wecker-Vorlagen kommen aus docs/worker, wo es liegt (kalter-stern);
+    im Export ohne Papier-Ordner aus tests/fixtures/worker_vorlagen/docs/worker. `vorlagen` setzt die Quelle ausdruecklich.
+    """
+    if vorlagen is None:
+        echt = os.path.join(REPO, "docs", "worker")
+        vorlagen = echt if os.path.isdir(echt) else os.path.join(REPO, "tests", "fixtures", "worker_vorlagen", "docs", "worker")
     ort = wurzel / "orig_ort"
     haupt = ort / "Bau_System"
     haupt.mkdir(parents=True)
@@ -60,7 +67,7 @@ def baue_system(wurzel):
     (haupt / "scripts" / "githooks" / "commit-msg").write_text("#!/bin/sh\necho HOOK-LIEF >&2\nexit 0\n", newline="\n")
     (haupt / "scripts" / "hooks").mkdir()
     (haupt / "scripts" / "hooks" / "codex_user_einstieg.py").write_text("print('einstieg')\n")
-    shutil.copytree(os.path.join(REPO, "docs", "worker"), haupt / "docs" / "worker",
+    shutil.copytree(vorlagen, haupt / "docs" / "worker",
                     ignore=shutil.ignore_patterns("*.md"))
     (haupt / "a.txt").write_text("x")
     git(haupt, "add", "-A")

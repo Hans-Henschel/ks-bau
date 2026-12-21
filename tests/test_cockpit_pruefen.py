@@ -2007,6 +2007,9 @@ def test_p_routinen_ersatzskripte_und_folgefenster_echter_dom(pruefer, monkeypat
     V1: Kindprozesse sind hier das Pruefziel; nur Tafel/Orca-Systemgrenzen
     werden eingefroren. V3: Timeout-Mechanik kurz, 90-s-Messung separat.
     """
+    # V7 (Nachtrag Luecke 6 U1 #5029): die Werkstatt-Wurzel ist hier Eingabe (Zeitplan), nicht Gegenstand;
+    # ohne docs/worker (Export) liest worker_tafel.zeitplan_lesen() die Vorlagen unter tests/fixtures/worker_vorlagen.
+    monkeypatch.setenv('REPO_ROOT', str(Path(__file__).resolve().parent / 'fixtures' / 'worker_vorlagen'))
     from playwright.sync_api import sync_playwright
     import cockpit_erzeuger as ce
     import cockpit_quellen as cq
@@ -2141,6 +2144,9 @@ def test_wertung_offene_harte_routinenfaelle_nie_bestanden(pruefer):
 
 def test_p_routinen_haenger_echter_kindprozess_mit_enkel(pruefer, monkeypatch, tmp_path):
     """V1-Abweichung: die Prozessgrenze ist das Pruefziel, nicht als Timeout-Exception fingieren."""
+    # V7 (Nachtrag Luecke 6 U1 #5029): die Werkstatt-Wurzel ist hier Eingabe (Zeitplan), nicht Gegenstand;
+    # ohne docs/worker (Export) liest worker_tafel.zeitplan_lesen() die Vorlagen unter tests/fixtures/worker_vorlagen.
+    monkeypatch.setenv('REPO_ROOT', str(Path(__file__).resolve().parent / 'fixtures' / 'worker_vorlagen'))
     import cockpit_erzeuger as ce
     p = pruefer.Probe.__new__(pruefer.Probe)
     p.ziel = tmp_path

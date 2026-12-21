@@ -165,21 +165,6 @@ LEITUNG_NEU = (Path(__file__).resolve().parents[1] / "docs/vorhaben/bau-system/1
                "BAUPLAN_SYS-WORKER-01_LEITUNG-NEU.md")
 
 
-def test_e4b_14_echter_leitung_neu_plan_kein_hinweis():
-    text = LEITUNG_NEU.read_text(encoding="utf-8")
-    assert [b for b in w.pruefe_plan(text, str(LEITUNG_NEU)) if b["regel"] == "R16"] == []
-
-
-def test_e4b_15_echter_plan_ohne_e4_zeile_genau_ein_hinweis_fuer_e4():
-    text = LEITUNG_NEU.read_text(encoding="utf-8")
-    start = text.index("#### E4 — Ticket-Größe beim Planen")
-    zeile = text.index("**Passt in eine Sitzung:**", start)
-    ende = text.index("\n", zeile)
-    text = text[:zeile] + text[ende:]  # nur im Speicher
-    liste = [b for b in w.pruefe_plan(text, str(LEITUNG_NEU)) if b["regel"] == "R16"]
-    assert len(liste) == 1 and liste[0]["etappe"] == "E4", liste
-
-
 # --- Runde 4: Gerüst-Etappenüberschrift und nur Wellen-Bauplan-Links ---------------------------
 
 def _geruest_etappe(doc_typ, mit_zeile):

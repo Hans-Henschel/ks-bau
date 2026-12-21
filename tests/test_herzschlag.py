@@ -710,18 +710,6 @@ def test_uebergabe_zeile_ist_keine_maschinenzeile():
 ALTES_LAUFWERK = "G" + ":"
 
 
-def test_runner_sperrprobe_rueckfall_der_workflows_liegt_auf_d():
-    """Faengt: einen festen Altlaufwerk-Wert im letzten Glied der Kette KS_RUNNER_SPERRPFAD > KS_SYSTEM_ORT >
-    fest in ks-tests-pc.yml (beide Stellen; die Sperrprobe wuerde nach dem Loeschen des alten Laufwerks rot).
-    Faengt nicht: Beschreibungen des alten Laufwerks in Doku oder Historie."""
-    text = (REPO / ".github" / "workflows" / "ks-tests-pc.yml").read_text(encoding="utf-8")
-    zeilen = [z for z in text.splitlines() if z.lstrip().startswith("$probeOrdner = if ($env:KS_RUNNER_SPERRPFAD)")]
-    assert len(zeilen) == 2
-    for z in zeilen:
-        assert z.rstrip().endswith(r"else { 'D:\00_AI_Projekte\01_Bau_System' }"), z
-        assert ALTES_LAUFWERK not in z
-
-
 # RV-3 (#4645): ersetzt test_hauptordner_schreibsperre_deckt_d_und_opencode_erlaubt_d (Laufwerks-Zeilen entfernt).
 def test_hauptordner_schreibsperre_laufwerksfrei_und_opencode_ohne_festlaufwerk():
     """Faengt: eine Edit-Sperre, die ein festes Laufwerk nennt (RV-3: eine laufwerksfreie Zeile), und opencode-

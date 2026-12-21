@@ -232,7 +232,8 @@ class StarterFake(AblageAussen):
         if args[:1] == ("fetch",):
             return ""
         if args[:1] == ("show",):
-            return (_REPO / "docs" / "worker" / "wackler.md").read_text(encoding="utf-8")
+            # V7 (Nachtrag Luecke 6 U1 #5029): wackler.md ist hier Eingabe-Text; Kopie unter tests/fixtures statt docs/worker (Papier).
+            return (Path(__file__).resolve().parent / "fixtures" / "worker_wackler" / "wackler.md").read_text(encoding="utf-8")
         if args[:1] == ("rev-parse",):
             return "a" * 40 if args[1] == "HEAD" else "b" * 40
         raise AssertionError(args)
@@ -273,7 +274,8 @@ def ort(tmp_path):
         (main / "scripts" / n).write_text("# x", encoding="utf-8")
     (main / "docs" / "worker").mkdir(parents=True)
     (main / "docs" / "worker" / "wackler.md").write_text(
-        (_REPO / "docs" / "worker" / "wackler.md").read_text(encoding="utf-8"), encoding="utf-8")
+        # V7 (Nachtrag Luecke 6 U1 #5029): wackler.md ist hier Eingabe-Text; Kopie unter tests/fixtures statt docs/worker (Papier).
+        (Path(__file__).resolve().parent / "fixtures" / "worker_wackler" / "wackler.md").read_text(encoding="utf-8"), encoding="utf-8")
     return main
 
 

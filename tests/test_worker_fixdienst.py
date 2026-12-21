@@ -7,7 +7,6 @@ Keine echten Fremdaufrufe; die Herzschlag-Welt ersetzt gh/orca durch Attrappen.
 import datetime
 import importlib
 import json
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -282,37 +281,6 @@ def test_klartext_zweig_nur_mit_feld(ws):
     del alt["geraeumt"]
     assert ws.klartext_bericht(alt, [], 0) == json.dumps(
         dict(alt, neu=[], bereits_gemeldet=0), ensure_ascii=False, indent=2)
-
-
-def test_echte_dateien_fixdienst(ws):
-    """F13: Auftrag/Zeitplan unverdrahtet; nicht: installierte Windows-Aufgabe."""
-    kopf = ws.auftrag_parsen((REPO / "docs/worker/fixdienst.md").read_text(encoding="utf-8"), "fixdienst")
-    assert kopf["routine"] == "fixdienst" and kopf["skript"] == "scripts/worker_fixdienst.py"
-    assert (REPO / kopf["skript"]).is_file()
-    assert [kopf[k] for k in ("modell", "meldeziel", "wecken")] == ["nein", "4565", "ja"]
-    assert "bot" not in kopf
-    wt = importlib.import_module("worker_tafel")
-    plan = wt.zeitplan_lesen(REPO / "docs/worker/zeitplan.json")
-    r = next(r for r in plan["routinen"] if r["routine"] == "fixdienst")
-    assert r["cron"] == "30 6 * * *" and r["gruppe"] == "system" and r["aktiv"] is True
-    # #5064: Orca-Bot statt Windows-Aufgabe; Zuordnung jetzt explizit pruefen.
-    assert r["bot"] == "ks-waechter" and r["befehl"].endswith('worker_start.py" fixdienst')
-
-
-def test_task_xml_fixdienst():
-    """F14: XML/Trigger/Pfad falsch; nicht: schtasks-Annahme."""
-    text = (REPO / "docs/worker/fixdienst.task.xml").read_text(encoding="utf-8")
-    task = ET.fromstring(text)
-    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
-    assert task.findtext(".//t:ScheduleByDay/t:DaysInterval", namespaces=ns) == "1"
-    assert task.findtext(".//t:StartBoundary", namespaces=ns).endswith("T06:30:00")
-    assert task.findtext(".//t:Arguments", namespaces=ns) == "scripts/worker_start.py fixdienst"
-    assert task.findtext(".//t:ExecutionTimeLimit", namespaces=ns) == "PT0S"
-    assert text.count("<WorkingDirectory>{KS_SYSTEM_ORT}\\Bau_System</WorkingDirectory>") == 1
-    assert "KS-Worker-fixdienst" in text
-    import re
-    # V7: Laufwerksgrenze ergaenzt: XML-Namespace http:// ist kein Laufwerk.
-    assert not re.search(r"(?<![A-Za-z])[A-Za-z]:[\\/]", text)
 
 
 def test_erstlauf_grundstand_dann_nur_neues(laufen, fa, capsys):

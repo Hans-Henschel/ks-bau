@@ -32,7 +32,8 @@ def routing():
 @pytest.fixture
 def plan():
     # Zeitplan des eigenen Baums (nicht der Werkstatt am Ort-Einstellungs-Ziel): der Test prueft den Baum-Stand.
-    return wau.plan_lesen(REPO / "docs/worker/zeitplan.json")
+    # V7 (Nachtrag Luecke 6 U1 #5029): Zeitplan-Kopie unter tests/fixtures statt docs/worker (Papier); geprueft wird die Produkt-Funktion.
+    return wau.plan_lesen(REPO / "tests/fixtures/worker_vorlagen/docs/worker/zeitplan.json")
 
 
 def als_orca_wecker(soll, bot_kennung="bot-1"):
@@ -919,7 +920,8 @@ def wache():
 
 
 def wache_plan_lesen(tmp_path, wachen):
-    daten = json.loads((REPO / "docs/worker/zeitplan.json").read_text(encoding="utf-8"))
+    # V7 (Nachtrag Luecke 6 U1 #5029): Zeitplan-Kopie unter tests/fixtures statt docs/worker (Papier); geprueft wird die Produkt-Funktion.
+    daten = json.loads((REPO / "tests/fixtures/worker_vorlagen/docs/worker/zeitplan.json").read_text(encoding="utf-8"))
     daten["wachen"] = wachen
     pfad = tmp_path / "zeitplan.json"
     pfad.write_text(json.dumps(daten), encoding="utf-8")

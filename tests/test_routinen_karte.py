@@ -18,7 +18,13 @@ from start_hilfe import verborgen_kwargs
 @pytest.fixture
 def karte(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    return importlib.import_module("routinen_karte")
+    modul = importlib.import_module("routinen_karte")
+    # V7 (Nachtrag Luecke 6 U1 #5029): die Funktion wird gegen eine Karten-Kopie geprueft, nicht gegen
+    # docs/worker (Papier, fehlt im Export); der Vertrag zur echten Karte steht in test_routinen_karte_werkstatt.py.
+    fix = Path(__file__).resolve().parent / "fixtures/routinen_karte/routinen_ausserhalb.json"
+    monkeypatch.setattr(modul, "KARTEN_PFAD", fix)
+    monkeypatch.setattr(modul.routinen_lesen, "__defaults__", (fix,))
+    return modul
 
 
 def test_karte_lesen_erreichbar_falsch_wenn_der_check_scheitert_und_wahr_wenn_nur_die_datenabfrage_scheitert(karte, monkeypatch):
@@ -73,77 +79,6 @@ def test_beispiel_4_unbekannte_aufgabe(karte, monkeypatch, capsys):
     assert karte.main(['--json']) == 0
     ausgabe = capsys.readouterr().out
     assert 'unbekannte Aufgabe' in ausgabe and 'KS_neu' in ausgabe
-
-
-def test_modell_hinweise_vorlage_wohlgeformt_und_befehl_gleich():
-    from xml.etree import ElementTree as ET
-
-    from test_modell_hinweise_cockpit_beispiele import BEFEHL
-
-    root = Path(__file__).resolve().parents[1]
-    text = (root / 'docs/worker/modell_hinweise.task.xml').read_text(encoding='utf-8')
-    task = ET.fromstring(text)
-    ns = {'t': 'http://schemas.microsoft.com/windows/2004/02/mit/task'}
-    def feld(pfad):
-        return task.findtext(pfad, namespaces=ns)
-    # Die Aufgabe laeuft fensterlos mit pythonw.exe -B; gleiches Skript und gleiche Optionen wie der Workflow-Befehl.
-    assert BEFEHL.startswith('python ')
-    assert feld('t:Actions/t:Exec/t:Command') == 'pythonw.exe'
-    assert feld('t:Actions/t:Exec/t:Arguments') == '-B ' + BEFEHL[len('python '):].replace('/', '\\')
-    assert feld('t:Actions/t:Exec/t:WorkingDirectory') == r'{KS_SYSTEM_ORT}\Bau_System'
-    assert feld('t:Settings/t:ExecutionTimeLimit') == 'PT0S'
-    assert feld('t:Settings/t:StartWhenAvailable') == 'true'
-    assert feld('t:Settings/t:MultipleInstancesPolicy') == 'IgnoreNew'
-    assert feld('t:Principals/t:Principal/t:LogonType') == 'InteractiveToken'
-    assert feld('t:Principals/t:Principal/t:RunLevel') == 'LeastPrivilege'
-    assert feld('t:Triggers/t:CalendarTrigger/t:ScheduleByDay/t:DaysInterval') == '1'
-    start = datetime.fromisoformat(feld('t:Triggers/t:CalendarTrigger/t:StartBoundary'))
-    assert (start.hour, start.minute, start.second, start.tzinfo) == (8, 30, 0, None)
-
-
-def test_modell_hinweise_aufgabenname_gleich_karte(karte):
-    from ks_ort_abgleich import aufgaben_name
-
-    daten = json.loads(karte.KARTEN_PFAD.read_text(encoding='utf-8'))
-    row = next(r for r in daten if r['id'] == 'windows-modell-hinweise')
-    assert aufgaben_name('modell_hinweise.task.xml') == row['lesen'] == row['name'] == 'KS-Modell-Hinweise'
-
-
-def test_karte_nimmt_windows_modell_hinweise_an(karte):
-    daten = karte.karte_pruefen(json.loads(karte.KARTEN_PFAD.read_text(encoding='utf-8')))
-    row = next(r for r in daten if r['id'] == 'windows-modell-hinweise')
-    assert row['welt'] == 'windows' and row['lesen'] == 'KS-Modell-Hinweise'
-    assert not any(r['id'] == 'github-modell' for r in daten)
-
-
-def test_karte_schema_pflichtfelder(karte):
-    from copy import deepcopy
-    daten = json.loads(karte.KARTEN_PFAD.read_text(encoding='utf-8'))
-    assert len(karte.karte_pruefen(daten)) == 17
-    assert {r['welt'] for r in daten} == {'windows', 'github', 'dienst', 'claude-desktop'}
-    for feld in ('id', 'welt', 'name', 'takt_text', 'zweck', 'ticket', 'warum_ausserhalb', 'lesen'):
-        for wert in (None, '', 4):
-            falsch = deepcopy(daten)
-            falsch[0][feld] = wert
-            with pytest.raises(ValueError):
-                karte.karte_pruefen(falsch)
-        falsch = deepcopy(daten)
-        del falsch[0][feld]
-        with pytest.raises(ValueError):
-            karte.karte_pruefen(falsch)
-    for feld, wert in (('welt', 'mars'), ('lesen', 'Ohne-Quelle'),
-                       ('angekuendigt', 'ja'), ('unbekannt', 'feld')):
-        falsch = deepcopy(daten)
-        falsch[0][feld] = wert
-        with pytest.raises(ValueError):
-            karte.karte_pruefen(falsch)
-    falsch = deepcopy(daten)
-    falsch[1]['id'] = falsch[0]['id']
-    with pytest.raises(ValueError, match='Doppelte id'):
-        karte.karte_pruefen(falsch)
-    for row in daten:
-        if row['welt'] == 'github':
-            assert (karte.KARTEN_PFAD.parents[2] / '.github/workflows' / row['lesen']).is_file()
 
 
 @pytest.mark.parametrize('modus', ['normal', 'angelegt', 'exit', 'kaputt', 'fehlt_programm',

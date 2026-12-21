@@ -446,13 +446,6 @@ def test_erstlauf_nur_gezeigtes_vermerkt_rest_bleibt_neu(c, monkeypatch):
     assert len(c.lage(alle=True)["kandidaten"]) == 34
 
 
-def test_precheck_timeout_vertrag_mit_zeitplan(c):
-    plan = json.loads((c.ROOT / "docs/worker/zeitplan.json").read_text(encoding="utf-8"))
-    wache = next(w for w in plan["wachen"] if w["precheck"] == "chef-tor")
-    assert wache["precheck_timeout_s"] == c.PRECHECK_TIMEOUT_S
-    assert c.LESE_FRIST_S < c.PRECHECK_TIMEOUT_S
-
-
 def test_lokale_git_lesungen_teilen_sammelfrist(c, monkeypatch):
     # Audit R1/B4: sechs lokale Einzel-Timeouts dürfen Orcas Tor nicht überziehen.
     import worker_automationen

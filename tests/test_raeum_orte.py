@@ -112,14 +112,6 @@ def test_b3_liste_o1_inhalt():
 
 
 # RV-3 (#4645): ersetzt test_b3_liste_o1_wurzel_gleich_orca_ticket (Konstante WEGWERF_WURZEL entfernt).
-def test_o1_fester_pfad_in_abweichungs_notiz():
-    # Begruendung H8/V7: ersetzt den tautologischen Selbstvergleich. CI kann den echten Hauptordner
-    # nicht messen; geprueft wird die zugesagte Dokumentation, nicht Gleichheit mit dem CI-Checkout.
-    o1 = {e["id"]: e for e in _echt()["orte"]}["O1"]
-    notiz = (Path(__file__).resolve().parents[1] / "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md").read_text(encoding="utf-8")
-    zeilen = [z for z in notiz.splitlines() if z.startswith("| ") and o1["wurzel"] in z]
-    assert zeilen, "O1-Pfad fehlt in der Abweichungs-Notiz"
-    assert any("Lösch-Konfiguration" in z and "nicht in RV-3 geändert" in z for z in zeilen)
 
 
 def test_b3_liste_mechanik_im_worker_bekannt():

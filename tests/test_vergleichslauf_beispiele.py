@@ -468,8 +468,8 @@ def test_beispiel_14_claude_tokens_je_message_id_plus_subagents_gegenprobe(tmp_p
 
 # ---------------------------------------------------------------- 15
 def test_beispiel_15_g2_hook_test_laedt_hooks_dann_wird_g4b_gebaut():
-    beleg = _stufe(REPO / "docs" / "belege" / "3382-vergleichslauf" / "ERGEBNIS_G2_praxistest.md")
-    assert "`--print` laedt Hooks: ja" in beleg
+    # V7 (Nachtrag Luecke 6 U1 #5029): die Beleg-Aussage ("--print laedt Hooks: ja") liest ein Papier-Beleg und steht in
+    # tests/test_vergleichslauf_beispiele_werkstatt.py (test_beispiel_15_beleg_...); hier bleibt der Produkt-Rest.
     # Hooks geladen -> G4b gebaut (Beispiele 3 und 4 oben); sonst Protokollzeile "Messweg: Transkript allein"
     assert callable(logger.verarbeite)
     assert (SCRIPTS / "vergleichslauf_agy_logger.py").is_file()
