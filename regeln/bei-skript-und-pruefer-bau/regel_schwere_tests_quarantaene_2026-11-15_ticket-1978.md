@@ -31,7 +31,7 @@ Wer einen Test baut, nennt die Gesamtzeit; schwere Tests tragen eine Begründung
 
 * **Wer trägt ein:** Die Sitzung, deren Pull-Request die Merge-Warteschlange wegen eines roten Tests hinausgeworfen hat, den die Sitzung nicht geändert hat. Sie trägt ihn selbst ein, ohne Rückfrage und ohne ein Wort von Hans.
 * **Befehl:** `python scripts/quarantaene_eintrag.py eintragen --kennung <pfad::test> --grund "<Text>" --lauf <Nr> --lauf <Nr>`. Der Befehl prüft selbst, dass die Änderung des Zweigs den Test nicht berührt (Testdatei, Namens-Zuordnung, Import-Hülle, Gemeinsam-Dateien, fail-closed bei Prozess-Aufruf oder Datei-Zugriff) und dass der Test auf dem aktuellen `main` grün ist (bestanden, nicht übersprungen, nicht erwartet rot). Er verweigert sonst mit Grund (Exit 2); dann gilt der Handweg der Pannenhilfe.
-* **Zeile:** Zuständig fest „Ticket-Sitzung #2670“, Frist 7 Tage, die Lauf-Nummern im Grund. Danach die Zeile in den eigenen Zweig committen und neu landen. Die Sitzung meldet es an #2670 (Test, Frist, PR-Nummer, Lauf-Nummern).
+* **Zeile:** Zuständig fest „Ticket-Sitzung #4565“, Frist 7 Tage, die Lauf-Nummern im Grund. Danach die Zeile in den eigenen Zweig committen und neu landen. Die Sitzung meldet es an #4565 (Test, Frist, PR-Nummer, Lauf-Nummern).
 * **Kein automatisches Verlängern:** Eine abgelaufene Zeile desselben Tests bleibt stehen, der Befehl verweigert (Exit 2). Verlängern bleibt bei der Sitzung (einmal, sichtbar am Ticket); danach entscheidet Hans.
 
 **Herkunft (ungeprüfte Praxis, 2026-10-16):** Messbeleg zur Zeile „Kein Laufzeit-Tor“ (JUnit 2026-10-16): eine Datei allein 0,3 s, im Tor 8 s.

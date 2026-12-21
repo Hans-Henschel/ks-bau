@@ -1,15 +1,15 @@
 ---
 name: Bauphase-Rehydrate-Pflicht — KONZEPT/BAUPLAN/MEMO selektiv nachladen nach Compact + Phasenwechsel
-description: "Nach /compact mit Bauphase, Phasen-Wechsel, langer Pause in einer Phase oder Hans' rehydrate lädt der Router Initiative-Docs nach, vor Brief/Dispatch/Plan-Edit."
+description: "[P2] Nach /compact mit Bauphase, Phasen-Wechsel, langer Pause in einer Phase oder Hans' rehydrate lädt der Router Initiative-Docs nach, vor Brief/Dispatch/Plan-Edit."
 type: feedback
 originSessionId: 2026-05-15-block-b
 lagen:
   - Bei Kontext-Füllstand und Compact
-bindung: P1
+bindung: P2
 maschinell geprüft: ""
 ---
 
-Nach jedem `/compact` mit aktiver Bauphase + bei jedem Phasen-Wechsel + bei Wiederaufnahme einer Phase nach > 1 h Pause (⚠ BAUCH): `KONZEPT_<Initiative>.md` + `BAUPLAN_<Initiative>.md` + `MEMO_<Initiative>*.md` **selektiv über den Sektions-Index** nachladen (Sektions-Index · aktiver Block volltext · Anti-Halluzinations-Sektionen gezielt), bevor der nächste Brief, Prüfer-Dispatch oder Plan-Edit passiert.
+Damit Briefe und Plan-Edits nicht auf verlustbehaftete Namen aus einer Compact-Summary bauen, werden bei einem `/compact` mit aktiver Bauphase, bei einem Phasen-Wechsel und bei Wiederaufnahme einer Phase nach > 1 h Pause (⚠ BAUCH) im Regelfall `KONZEPT_<Initiative>.md` + `BAUPLAN_<Initiative>.md` + `MEMO_<Initiative>*.md` **selektiv über den Sektions-Index** nachgeladen (Sektions-Index · aktiver Block volltext · Anti-Halluzinations-Sektionen gezielt), vor dem nächsten Brief, Prüfer-Dispatch oder Plan-Edit.
 
 **Wurzel:** Compact-Summaries komprimieren Tool-Namen / File-Pfade / Welle-Substanz-Details verlustbehaftet. Der Summary fühlt sich vollständig an, ist es aber bei diesen konkreten Symbol-Namen NICHT. Briefe an Codex/Sub die diese halluzinierten Namen enthalten, produzieren entweder Fehl-Befunde („Tools existieren nicht" 🔴) oder Fehl-Bauten (Sub baut nach erfundenen Namen).
 
@@ -31,16 +31,16 @@ Nach jedem `/compact` mit aktiver Bauphase + bei jedem Phasen-Wechsel + bei Wied
    - Lade-Last-Messlatte (eigene Zählung, Ziel 5-10k Tokens Geladenes)
    - Rehydrate-Anker im Hauptchat (max 15-20 Zeilen)
 
-3. **Pflicht-Self-Check vor erstem Brief / Prüfer-Dispatch / Plan-Edit:**
+3. **Self-Check vor dem ersten Brief / Prüfer-Dispatch / Plan-Edit** (Regelfall, damit nichts Erfundenes im Brief landet):
    - [ ] KONZEPT: Index + aktiver Block gelesen
    - [ ] BAUPLAN: aktiver Block volltext gelesen
    - [ ] MEMO: Anti-Halluzinations-Sektionen gelesen
    - [ ] Code-Stichprobe auf Tool-/Pfad-Namen
    - [ ] Drift-Bericht falls Compact-Summary vorlag
 
-**Anti-Pattern (verboten):**
+**Anti-Pattern (im Regelfall zu vermeiden, damit kein Fehlbau aus Compact-Drift entsteht):**
 
-- Tool-Namen aus Compact-Summary in Prüfer-/Sub-Brief übernehmen ohne MEMO/BAUPLAN-Quervergleich. Mess-Stab: wenn Tool-Name im Brief steht aber nicht via Read aus MEMO/Schema gegen-verifiziert wurde → STOP.
+- Tool-Namen aus Compact-Summary in Prüfer-/Sub-Brief übernehmen ohne MEMO/BAUPLAN-Quervergleich. Mess-Stab: wenn Tool-Name im Brief steht aber nicht via Read aus MEMO/Schema gegen-verifiziert wurde → der Name wird im Regelfall vor dem Brief gegen-verifiziert, damit kein erfundener Tool-Name im Brief landet.
 - File-Pfade aus Compact-Summary in Brief übernehmen ohne Glob-Verifikation.
 - Versionsangaben aus Compact-Summary übernehmen ohne `ls`-Verifikation der Datei.
 - „Runtime-tot"-Aussagen über Tools/Module ohne Code-Loader-Grep wiederholen.
@@ -52,6 +52,8 @@ Nach jedem `/compact` mit aktiver Bauphase + bei jedem Phasen-Wechsel + bei Wied
 - Komplementär: `regeln/bei-auditor-lauf-pruefung/feedback_subagent_berichte_grep_verifizieren.md` — bei jeder konkreten technischen Behauptung im Sub-Bericht Grep-Stichprobe. Rehydrate ist die analoge Disziplin für Compact-Summaries.
 - Komplementär: `regeln/bei-kontext-fuellstand-und-compact/feedback_compact_safe_points_2026-09-09_claude-ext.md` (wann compacten) + `feedback_compact_disziplin.md Sektion B` (vorschlagen). Rehydrate regelt was DANACH passiert.
 - Konzept-Architektur: `regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md` „Dokument-Architektur (Konzept / Bauplan / Memo)" — Rehydrate operationalisiert die Triple-Disziplin nach Compact.
+
+Abweichung vom Regelfall mit Grund offen ausweisen (`regel_hinweis_statt_grenze`).
 
 **Herkunft (ungeprüfte Praxis, 2026-05-15):**
 Datum aus der Sitzungs-Kennung im Kopf (`2026-05-15-block-b`); der Tag der unten genannten Fälle („heute“) ist nicht belegt.

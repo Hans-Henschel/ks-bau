@@ -13,11 +13,11 @@ maschinell geprüft: ""
 
 Gilt für Bestands-Konzepte; neue Pläne führen ihre Wellen in der Wellen-Tabelle des Bauplans (Regel Plan-Doc).
 
-**Ein Konzept-Doc einer Initiative mit mindestens 3 Sub-Wellen bekommt eine Bauliste-Sektion oben (Tabelle „Wann Bauliste-Pflicht greift" unten); steht die Wellen-Übersicht schon als Tabelle im Hauptplan (`Welle | Was sie tut (in einfach) | notwendigkeit | Status`, `regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md` §Bauplan-Doc: drei Schichten), genügt sie (Kern „Kein Prozess zum Selbstzweck", `AGENTS.md` §„Kein Prozess zum Selbstzweck (Anti-Ritual-Reissleine)“).** Hans braucht eine Schnell-Übersicht wo die Initiative gerade steht, ohne durch das ganze Detail scrollen zu müssen.
+**Ein Konzept-Doc einer Initiative mit mindestens 3 Sub-Wellen bekommt im Regelfall eine Bauliste-Sektion oben, damit Hans schnell sieht, wo die Initiative steht (Tabelle „Wann eine Bauliste sinnvoll ist" unten); steht die Wellen-Übersicht schon als Tabelle im Hauptplan (`Welle | Was sie tut (in einfach) | notwendigkeit | Status`, `regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md` §Bauplan-Doc: drei Schichten), genügt sie (Kern „Kein Prozess zum Selbstzweck", `AGENTS.md` §„Kein Prozess zum Selbstzweck (Anti-Ritual-Reissleine)“).**
 
 ## How to apply
 
-### Pflicht-Sektion im KONZEPT_*.md (ab 3 Sub-Wellen)
+### Bauliste-Sektion im KONZEPT_*.md (ab 3 Sub-Wellen)
 
 Steht die Wellen-Übersicht nicht schon als Tabelle im Hauptplan: direkt nach „Vision" + „Endziel-Anker" (typisch Sektion 1.5), VOR Detail-Sektionen, eine neue Sektion `## X.Y Bauliste — Übersicht` mit:
 
@@ -42,9 +42,9 @@ Steht die Wellen-Übersicht nicht schon als Tabelle im Hauptplan: direkt nach �
 | YYYY-MM-DD | NEU. Bauliste angelegt. | — |
 ```
 
-### Welle-Abschluss-Pflicht
+### Beim Welle-Abschluss
 
-Bei jedem Welle-Abschluss in einer Initiative mit Bauliste **im Konzept-Doc**:
+Bei einem Welle-Abschluss in einer Initiative mit Bauliste **im Konzept-Doc** gilt im Regelfall, damit die Bauliste keine Drift-Quelle wird:
 
 1. **Bauliste-Status updaten** — Welle ✅ markieren, Sub-Wellen-Klammer dranschreiben (z.B. „5 Sub-Wellen"), nächste Welle 🔵 markieren
 2. **Update-Log-Eintrag** mit Datum + Welle + 1-2 Sätze Substanz
@@ -55,13 +55,13 @@ Unabhängig davon, wo die Bauliste steht, gilt beim Welle-Abschluss:
 - **Folge-Ideen:** Sind neue Folge-Ideen als Ideen-Ticket unter #2618 angelegt bzw. gemeldet (`regeln/uebergabe-zwischen-ticket-sitzungen/regel_ideen_tickets_sammelstelle_2026-11-19_ticket-2620.md`)?
 - **Geparktes:** Hat ein geparkter Punkt seinen Trigger erreicht? Park-Artefakte stehen nach dem Kern (`AGENTS.md` §„Fund-Triage und Parken“, „Fund-Triage und Parken“) in einem eigenen Ticket oder einer benannten Welle der Initiative, im Hauptplan als Wellen-Zeile `⏸` (Park-Form `regel_plan_doc_ablage…:86`); eine eigene Park-Tabelle gibt es nicht (:72).
 
-Die Bauliste ist die initiative-interne Übersicht und steht an **genau einem** Ort: im Konzept-Doc oder als Wellen-Tabelle im Hauptplan; eine zweite Tabelle daneben gibt es nicht.
+Die Bauliste ist die initiative-interne Übersicht und steht an **genau einem** Ort: im Konzept-Doc oder als Wellen-Tabelle im Hauptplan; eine zweite Tabelle daneben gibt es nicht, damit zwei Stände nicht auseinanderlaufen.
 
-### Wann Bauliste-Pflicht greift
+### Wann eine Bauliste sinnvoll ist
 
-| Konzept-Doc-Typ | Bauliste-Pflicht |
+| Konzept-Doc-Typ | Bauliste |
 |---|---|
-| Initiative ≥3 Sub-Wellen (z.B. I-X, I-B) | **Pflicht** |
+| Initiative ≥3 Sub-Wellen (z.B. I-X, I-B) | **im Regelfall ja** |
 | Initiative 1-2 Sub-Wellen (z.B. Mini-Refactor) | optional, dann inline-Tabelle in Detail-Sektion reicht |
 | Reines Brainstorm-Doc ohne Welle-Plan | nicht nötig |
 | Bug-Diagnose-Doc | nicht nötig |
@@ -75,7 +75,7 @@ Die Bauliste ist die initiative-interne Übersicht und steht an **genau einem** 
 
 ## Anti-Pattern
 
-- ❌ Konzept-Doc startet mit Vision + Detail-Sektionen ohne Bauliste und ohne Wellen-Tabelle im Hauptplan — Hans muss durch das ganze Detail für die Stand-Übersicht
+- ❌ Konzept-Doc startet mit Vision + Detail-Sektionen ohne Bauliste und ohne Wellen-Tabelle im Hauptplan — Hans scrollt durch das ganze Detail für die Stand-Übersicht
 - ❌ Bauliste am Ende des Doc — wer scrollt das ganze Doc für die Übersicht?
 - ❌ Bauliste-Status nicht gepflegt nach Welle-Abschluss — wird Drift-Quelle
 - ❌ Neue Folge-Ideen oder geparkte Punkte ohne Ideen-Ticket bzw. Park-Artefakt (Kern „Fund-Triage und Parken“) — geraten in Vergessenheit
@@ -90,32 +90,34 @@ Die Bauliste ist die initiative-interne Übersicht und steht an **genau einem** 
 
 ---
 
-## Sektion B — Klasse-4-KONZEPT-Cross-Cut-Inventar Pflicht
+## Sektion B — Klasse-4-KONZEPT-Cross-Cut-Inventar
 
-Bei jedem Klasse-4-Bau muss der Hauptplan (bei Bestands-Konzept: das Konzept) eine vollständige **Cross-Cut-Inventur** enthalten — nicht nur die Vision-Frage und Hauptbau-Architektur. Sonst entstehen Reparatur-Iterationen weil Folge-Cleanup unter den Tisch fällt.
+Damit keine Reparatur-Iterationen entstehen, weil Folge-Cleanup unter den Tisch fällt, enthält der Hauptplan (bei Bestands-Konzept: das Konzept) bei einem Klasse-4-Bau im Regelfall eine vollständige **Cross-Cut-Inventur** — nicht nur die Vision-Frage und Hauptbau-Architektur.
 
 **How to apply:**
 
-Der Hauptplan (bei Bestands-Konzept: das Konzept) für einen Klasse-4-Bau muss eine eigene Sektion „Cross-Cut-Inventar" enthalten mit Pflicht-Punkten:
+Der Hauptplan (bei Bestands-Konzept: das Konzept) für einen Klasse-4-Bau enthält im Regelfall eine eigene Sektion „Cross-Cut-Inventar" mit diesen Punkten:
 
 1. **Regel-/Wissens-Drift:** Welche Dateien in `regeln/`, `docs/`, `AGENTS.md`, `.claude/skills/` oder Prompt-Dateien referenzieren alte Tool-Namen, alte Schema-Felder, alte Konzepte? Konkrete Grep-Liste + welche Dateien mit-anzupassen sind.
 2. **Aufrufer:** Welche `scripts/*.py` (Wrapper, Adapter) rufen Funktionen oder Schalter, die in dieser Welle entsorgt werden? Vollständige Liste, nicht „die zwei die mir einfallen".
 3. **Andere Module:** Welche Module außerhalb des Hauptbau-Targets lesen entsorgte Schema-Felder oder rufen entsorgte Funktionen?
 4. **Bestand-Daten-Migration:** Welche Konfigurations- und Datendateien (z.B. `scripts/*.json`) haben Felder/Inhalte, die mit dem Schema-Cleanup mit-entsorgt werden?
 5. **Tests:** Tests unter `tests/`, die auf entsorgte Symbole zugreifen.
-6. **Versionierung:** Wenn eine versionierte Datei (Vertragswert, Persona-Datei) betroffen ist → neue Version Pflicht.
+6. **Versionierung:** Wenn eine versionierte Datei (Vertragswert, Persona-Datei) betroffen ist → im Regelfall eine neue Version.
 
-**Pflicht-Grep-Vorlauf vor dem Schreiben des Hauptplans (bei Bestands-Konzept: des Konzepts):** für jeden Tool-Namen / Schema-Feld / Funktions-Namen der entsorgt/umbenannt wird:
+**Grep-Vorlauf vor dem Schreiben des Hauptplans (bei Bestands-Konzept: des Konzepts)** — damit keine Nachtrags-Welle entsteht — für jeden Tool-Namen / Schema-Feld / Funktions-Namen der entsorgt/umbenannt wird:
 ```bash
 grep -rn "<symbol>" scripts tests regeln docs .claude AGENTS.md
 ```
-Treffer-Liste vollständig im Hauptplan (bei Bestands-Konzept: im Konzept) abbilden — pro Treffer entscheiden „mit weg" oder „bleibt mit Begründung". Sonst entsteht Nachtrags-Welle.
+Die Treffer-Liste steht im Regelfall vollständig im Hauptplan (bei Bestands-Konzept: im Konzept) — pro Treffer wird entschieden „mit weg" oder „bleibt mit Begründung"; sonst entsteht eine Nachtrags-Welle.
 
 **Plus: Brief-Build-Skill bei Klasse 4 nicht überspringen.** Memory `feedback_brief_build_pflicht` hält Klasse 4 Pflicht. Pragmatischer Direkt-Brief beim Router fühlt sich schneller an, fängt aber genau die Inventar-Lücken nicht — Skill liest Domain-Manifest + Memories systematisch + zwingt zu vollständiger Cross-Cut-Berücksichtigung.
 
-**Plus: Cleanup-Sweep-Briefe brauchen Cross-Grep-Pflicht-Klausel.** Wenn Subagent „X aus einem Modul entsorgen" bekommt, soll der Brief explizit fordern: „Cross-Grep ALLER verwandten Funktionen im Modul (nicht nur die 2 hier genannten) + entsorge alle, die auf entsorgte Ziele zeigen". Sonst macht Subagent brav genau was der Brief sagt → Nachtrag nötig.
+**Plus: Cleanup-Sweep-Briefe tragen im Regelfall eine Cross-Grep-Klausel.** Wenn ein Subagent „X aus einem Modul entsorgen" bekommt, fordert der Brief damit explizit: „Cross-Grep ALLER verwandten Funktionen im Modul (nicht nur die 2 hier genannten) + entsorge alle, die auf entsorgte Ziele zeigen". Sonst macht Subagent brav genau was der Brief sagt → Nachtrag nötig.
 
 **Mess-Stab beim Plan-Aufstellen:** Wenn ich beim Schreiben des Hauptplans (Bestand: KONZEPT) merke „eigentlich gehört X auch dazu, aber das ist Folge-Welle" → STOP. Folge-Wellen gehören in den Hauptplan (Bestand: ins KONZEPT) mit `notwendigkeit` (Kern „Bestandteil-Triage“, `AGENTS.md` §„Bestandteil-Triage (Router-Pflicht, `SYS-TRIAGE-01`)“): `muss` baut der Plan, `soll` steht als Park-Zeile `⏸` mit Trigger, `kann` wird verworfen; nichts bleibt unmarkiert in Vergessenheit. Lieber ein Hauptplan, der alle `muss`-Wellen trägt, als ein Plan mit Nachträgen.
+
+Abweichung vom Regelfall der Hinweis-Teile mit Grund offen ausweisen (`regel_hinweis_statt_grenze`); der Satz „Brief-Build-Skill bei Klasse 4 nicht überspringen“ bleibt wörtlich.
 
 **Herkunft (ungeprüfte Praxis, 2026-04-27):**
 Sektion B (aus W-Disz-4a Konsolidat 2026-05-22) — Klasse-4-KONZEPT-Cross-Cut-Inventar Pflicht (Quelle: feedback_konzept_cross_cut_inventar.md, E2-Cutter-Architektur-Lehre 2026-04-27_b)

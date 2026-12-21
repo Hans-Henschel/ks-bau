@@ -15,7 +15,7 @@ maschinell geprüft: ""
 - Branch-/Merge-/Publish-Mechanik läuft über die Skripte der Skript-Kette (Kern `AGENTS.md` §„Prozess-Gates (P1 — zwingend am Trigger; Skript-Moment siehe Skript-Kette unten)“).
 
 **Was NICHT im Git ist:**
-- `config.txt` — ausgelagert, enthält API-Keys (Hans hat sie außerhalb des Repos)
+- `config.txt` — laut Hans (2026-12-18) längst gelöscht; API-Keys heute in Benutzer-Umgebungsvariablen bzw. CLI-Anmeldungen im Home
 - `output/`, `G:/00_AI_Projekte/Kalter_Stern_User/cost_log.json`
 - **Alle Bilder in `refs/`** (PNG/WEBP/JPG) — gemessen: `G:/00_AI_Projekte/Kalter_Stern_User/` ist kein Git-Repo, die `dossier.json`-Register unter `<bereich>/` und die `pool_*.json` unter `projects/Dorf Ost/` sind deshalb nicht versioniert, und im Git des Produkt-Repos der App liegt keine `dossier.json`/`pool.json`. Dossier-Referenzbilder, Register und Quality-Pool-Bilder brauchen ein **separates Backup außerhalb Git**.
 - `node_modules/`, `dist/`, `__pycache__/`

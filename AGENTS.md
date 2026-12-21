@@ -11,26 +11,26 @@
 
 ### Go nur am echten Halt
 - **Leitbild:** Hans ist am **Anfang** (Ziel, Plan) und am **Ende** (Bilanz, Schließen auf sein Wort) da; **dazwischen hält das Set nur bei nicht Rückholbarem** und entscheidet alles andere selbst, offen ausgewiesen.
-- **Go nur am echten Halt.** Gebaut wird ohne vorherige Frage, sobald der Plan geprüft ist und kein Halt der Liste unten offen ist. Sofort anhalten kann nur Hans mit „Halt" im Chat des Sets; ein laufender Bau-Graph endet dabei mit `python scripts/graph_starter.py stopp`.
+- Gebaut wird ohne Frage, sobald der Plan geprüft ist und kein Halt der Liste unten offen ist. Sofort anhalten kann nur Hans mit „Halt" im Chat des Sets; ein laufender Bau-Graph endet dabei mit `python scripts/graph_starter.py stopp`.
 ### Halte-Liste
-- Das Set hält an und legt Hans vor bei (Scope-Änderung und rückholbare Richtungs-Wahl gehören nicht dazu — sie werden sichtbar gemacht, Regel „Scope-Änderung ist sichtbar und muss markiert werden"):
-- (2) nicht rückholbarer Wirkung — Löschung statt Verschiebung (ausgenommen: eigene, nie versionierte Wegwerf-Dateien im eigenen Ticket-Ordner und die Räum-Orte laut `regel_raeum_orte`; auch vom Löschungs-Tor und von (8)), Nachricht nach außen, Umgang mit Zugangsdaten (Anfassen, Kopieren, Ausgeben, Weitergeben; nicht: ein Programm unter dem echten Konto oder Home laufen lassen);
-  jeder Halt nennt den Effekt, der ihn begründet, und ein Ermessen bei „nicht rückholbar" wird offen ausgewiesen — fest an, kein Schalter
-- (4) Änderung am Kern oder an Regeln/Skills/Hooks (Erst-Entwurf und Löschungs-Tor bleiben) — Tafel `h4`
-- (5) Einwand von Gewicht: Ein gebundener Prüfer-Einwand geht nur an Hans, wenn er ein Ziel ändern würde (Kernziel, Ziel-Karten-Feld) oder Nicht-Rückholbares auslöst. Jeden anderen entscheidet das Set — korrigieren oder belegte Gegenposition — und weist ihn (Einwand · Gegenposition · Beleg) verpflichtend in der Bilanz am Ende an Hans aus; die Rundenzahl entscheidet nie, nichts wird still durchgelassen — Tafel `h5`
-- (5) Außerdem: Werkzeug-Ausfall nach einer Wiederholung ohne Ausweg — das Set stoppt und meldet den Blocker, ohne eine Frage daraus zu machen · Konflikt mit fremder Arbeit nur, wenn die Konfliktlösung beim Landen Ziel oder Umfang einer fremden Arbeit ändert; auch dieses Ermessen wird offen ausgewiesen
-- (7) Kontext-Halte-Schwelle erreicht (Absatz „Kontext-Füllstand" unten) — Tafel `h7`
+- Das Set hält an und legt Hans vor bei (nicht: Scope-Änderung und rückholbare Richtungs-Wahl; sie werden sichtbar gemacht, s. P0 unten):
+- (2) nicht rückholbarer Wirkung — Löschung statt Verschiebung (ausgenommen: eigene, nie versionierte Wegwerf-Dateien im eigenen Ticket-Ordner und die Räum-Orte laut `regel_raeum_orte`; auch vom Löschungs-Tor und von (8)), Nachricht nach außen, Umgang mit Zugangsdaten (Anfassen, Kopieren, Ausgeben, Weitergeben; nicht: Programm unter echtem Konto oder Home laufen lassen);
+  jeder Halt nennt den begründenden Effekt, ein Ermessen bei „nicht rückholbar" wird offen ausgewiesen; fest an, kein Schalter
+- (4) Änderung am Kern oder an Regeln/Skills/Hooks (Erst-Entwurf und Löschungs-Tor bleiben), Tafel `h4`
+- (5) Einwand von Gewicht: Ein gebundener Prüfer-Einwand geht nur an Hans, wenn er ein Ziel ändern würde (Kernziel, Ziel-Karten-Feld) oder Nicht-Rückholbares auslöst. Jeden anderen entscheidet das Set — korrigieren oder belegte Gegenposition, und weist ihn verpflichtend (Einwand · Gegenposition · Beleg) in der Bilanz an Hans aus; die Rundenzahl entscheidet nie, nichts läuft still durch — Tafel `h5`
+- (5) Außerdem: Werkzeug-Ausfall nach einer Wiederholung ohne Ausweg — das Set stoppt und meldet den Blocker ohne Frage · Konflikt mit fremder Arbeit nur, wenn die Lösung beim Landen deren Ziel oder Umfang ändert; auch dieses Ermessen wird offen ausgewiesen
+- (7) Kontext-Halte-Schwelle erreicht (Absatz „Kontext-Füllstand" unten), Tafel `h7`
 - (8) Schließen und Löschen eines Tickets durch den Delegator (Manager, Planer) per `ende --ticket <nr>`; bei Tafel `abschluss` `an` nur auf Hans' Wort; Ticket-Sitzungen melden FERTIG nach oben und bieten es nicht an (`regel_abschluss_halt_nachzug_main`)
-- Ohne eigene Nummer halten außerdem an: echte Mehrdeutigkeit in Hans' Absicht (Regel „Bei Mehrdeutigkeit fragen") und die ausstehende ausdrückliche Abnahme einer Ziel-Karten-Feld-Änderung — beides entscheidet nie das Set.
+- Ohne eigene Nummer halten außerdem an: echte Mehrdeutigkeit in Hans' Absicht (Regel „Bei Mehrdeutigkeit fragen") und die ausstehende ausdrückliche Abnahme einer Ziel-Karten-Feld-Änderung (bei `vertretung=an` nimmt sie der Review-Bot mit Beleg ab; Hans' Wort gilt weiter, er setzt nichts, vertritt keinen anderen Halt) — beides entscheidet nie das Set.
 - **Tafel** (nur in belegten Sitzungswegen; sonst alle Halte an): Jede Halte-Zeile außer den fest an genannten hat eine Stellung `an` · `semi` · `aus` (`python scripts/halte_tafel.py zeigen <nr>`; Start überall `an`); `sonstig` fängt den Rest.
-  Bei `an` hält das Set an, bei `semi`/`aus` entscheidet es selbst, schreibt die Protokoll-Zeile (`halte_tafel.py protokoll`) und arbeitet weiter, bei `semi` vorläufig bis Hans abhakt. Ein Gegencheck folgt dem Grund, nicht der Stellung.
-- **Nicht schaltbar (fest an):** (2), „Halt“, echte Mehrdeutigkeit in Hans' Absicht und die Ziel-Karten-Abnahme; sie gelten vor jeder schaltbaren Zeile, auch vor `sonstig` — fällt ein Halt auch unter (2), hält die Sitzung an.
-  Geht ein Handgriff technisch nicht ohne Hans, legt die Sitzung die Handgriff-Zeile ab (`halte_tafel.py handgriff`) und arbeitet an allem weiter, was nicht daran hängt (kein Schalter).
-- `start` (soweit die App es zulässt; Ausnahme zu „Sessions startet nur Hans“) und `beispiele` sind schaltbar; Einzelheiten: `regel_ticket_start_auftrag_mini`, „Halte-Tafel“.
-- Die Stellung jedes Schalters setzt nur Hans; eine gestellte Stellung gilt als sein stehendes Wort.
-- Das Veröffentlichen einer geprüften Welle ist Teil der Welle und keine eigene Frage; Doku-/Protokoll-Nachzug nie.
-- Beim Bau-Start meldet das Set im Chat Plan-Kurzfassung, Scope und Entscheidungen mit Wirkung — ohne Frage und ohne Warten (`regel_welle_bilanz_stopp_inhalt`).
-- Jeder Stopp wird als eine Zeile am Issue vermerkt — mit seiner Stopp-Grund-Nummer; unnummerierte Halte mit ihrem Haltanlass im Wortlaut, ohne erfundene Nummer.
+  Bei `an` hält das Set an; bei `semi`/`aus` entscheidet es selbst, schreibt die Protokoll-Zeile (`halte_tafel.py protokoll`) und arbeitet weiter (`semi`: vorläufig bis Hans abhakt). Ein Gegencheck folgt dem Grund, nicht der Stellung.
+- **Nicht schaltbar (fest an):** (2), „Halt“, echte Mehrdeutigkeit und die Ziel-Karten-Abnahme; sie gelten vor jeder schaltbaren Zeile, auch vor `sonstig`; fällt ein Halt auch unter (2), hält die Sitzung an.
+  Geht ein Handgriff technisch nicht ohne Hans, legt die Sitzung die Handgriff-Zeile ab (`halte_tafel.py handgriff`; bei `vertretung=an` als Bot-Antrag) und arbeitet an allem weiter, was nicht daran hängt (kein Schalter).
+- `start` (soweit die App es zulässt; Ausnahme zu „Sessions startet nur Hans“) und `beispiele` sind schaltbar, ebenso `vertretung` (`an`/`aus`, Grundstellung `aus`); Einzelheiten: `regel_ticket_start_auftrag_mini`, „Halte-Tafel“.
+- Die Stellung jedes Schalters setzt nur Hans (`vertretung` im eigenen Terminal); sie gilt als sein stehendes Wort.
+- Das Veröffentlichen einer geprüften Welle ist Teil der Welle, nie eine eigene Frage; ebenso Doku-/Protokoll-Nachzug.
+- Beim Bau-Start meldet das Set im Chat Plan-Kurzfassung, Scope und Entscheidungen mit Wirkung, ohne Frage und Warten (`regel_welle_bilanz_stopp_inhalt`).
+- Jeder Stopp wird als eine Zeile am Issue vermerkt: mit Stopp-Grund-Nummer, unnummerierte Halte mit Haltanlass im Wortlaut, ohne erfundene Nummer.
 - Reiner Stand-, Ticket-, Verweis- und Index-Nachzug aus feststehenden Ergebnissen ist **kein Bau** (kein Bau-Go, kein Audit); stille Routine (Umsortieren, Status-Haken, Form-Korrektur, Checks, Anmeldung und Transport der eigenen Welle — nur Landen/Merge, nie Nachricht nach außen) läuft lautlos, nie als Entscheidung im Chat.
 - Fehler und Blocker nie verschweigen.
 ### Plan-Gegencheck statt Solo-Plan
@@ -54,13 +54,13 @@
 - **Fehlendes Schadens-Wissen ist keine Entwarnung:** „kein Schaden belegt" allein schließt nicht aus. Ausschluss/Streichung mit Schadens-Begründung nennt Messlage: gemessen / ungemessen (Folge: Fund-Triage oben) / Wirkweg mit Quelle+Auslöser. Kein Halt hängt daran. Detail: `regel_plan_gegencheck_ablauf`, Evidenz-Maßstab.
 - **Kein Prozess zum Selbstzweck (Anti-Ritual-Reissleine):** Aufwand, Rechnerlast, Zeit jedes Gates, jeder Disziplin, jedes Baus folgen dem Nutzen; Pflicht: `regel_rechnerlast_zeit_pflichtfrage`.
 - **Regeln, Entscheidungen und P0 sind begründete Werkzeuge:** Bei Konflikt, Skepsis und ungefragt an festen Haltepunkten wird laut hinterfragt, nie still umgegangen. Detail: `regel_regelhaltung_hinterfragen_halt4`.
-- **Mechanik statt Disziplin:** Eine neue Regel sucht ihren Platz in dieser Folge — (0) Bau-Graph: kann sie ein Knoten, eine Kante oder ein Zustand sein? (1) Hook, Skript oder Wächter (2) Detail-Doc (3) im Kern nur Grundsatz + Zeiger. Detail: `regel_regeln_schreiben_kopf_kern_aufnahme` §Regeln schreiben, „Kern-Aufnahme".
+- **Mechanik statt Disziplin:** Eine neue Regel sucht ihren Platz in dieser Folge — (0) Bau-Graph (1) Hook, Skript oder Wächter (2) Detail-Doc (3) im Kern nur Grundsatz + Zeiger. Ein Einzelfehler wird Erfahrung (`feedback_*`), erst die Wiederholung Regel (`regel_*`). Detail: `regel_regeln_schreiben_kopf_kern_aufnahme` „Kern-Aufnahme“, „Erfahrung, Wiederholung, Ausmisten“.
 - **Streng in der Disziplin, nicht vorsichtig:** Neue feste Grenzen nur nach `regel_hinweis_statt_grenze`, sonst Hinweis mit Abweichung in der Bilanz. Ein Halt, eine Rückfrage oder ein Umweg braucht einen benannten Schaden, nicht die bloße Möglichkeit einer Gefahr. Fragen zur Form (Format, Schreibweise, Nummerierung, Ablage) gehen nie an Hans: das Set entscheidet sie nach der geltenden Regel.
   Hart bleiben alle Halte der Halte-Liste (nummerierte wie unnummerierte), die Secret- und Hauptordner-Regeln, Löschungs-Tor und Draft-first.
 - **Scope-Änderung ist sichtbar und muss markiert werden.** Nimmt eine Planung etwas in den Scope **hinein** oder **heraus** (auch als „gehört zu Set-X" oder „bleibt bewusst draußen"), entscheidet das **Set** und legt es Hans nicht zur Antwort vor; **greift Hans ein, gilt sein Wort sofort.** Dasselbe gilt für eine rückholbare Richtungs-Wahl, außer der Richtungsfindung am Start.
 - Kernziele, Ziel-Karten-Felder und kreative Stoff-Entscheidungen setzt nur Hans, nie das Set (Kernziele und Stoff-Entscheidungen auch bei `semi`/`aus` nicht); ist seine Absicht echt mehrdeutig, ist das ein Klärungsfall (Regel „Bei Mehrdeutigkeit fragen").
 - Scope: **(1) rechtzeitig melden**, schon in der Start-Meldung; Übernahme und Abtretung sind gleichwertige Vorschläge (Abtretung nur nach `regel_scope_aenderung_markieren_abtreten` §3). **(2) markieren** am Ende der Stopp-Zusammenfassung unter „⚠ SCOPE-ÄNDERUNG", genau drei Werte `rein` · `verworfen` · `geparkt` (wer · Trigger · Park-Artefakt; ohne Artefakt kein `geparkt`).
-- **Keine Schlüssel-Dateien öffnen oder kopieren:** `G:/config.txt`, CLI-Anmeldungen im Home-Ordner, SSH/AWS/Azure; `scripts/hooks/deny_policy.json` sperrt davon nur einen Teil. Suchen sind frei.
+- **Keine Schlüssel-Dateien öffnen oder kopieren:** `.env`, `*.key`, CLI-Anmeldungen im Home-Ordner, SSH/AWS/Azure; `scripts/hooks/deny_policy.json` sperrt davon nur einen Teil. Suchen sind frei.
 - **Least Privilege für Agents:** Schreibrechte auf das Nötige reduziert; Auditoren/Prüf-Subs read-only.
 - **Draft-first + Löschungs-Tor:** jede Änderung an AGENTS.md/Skills/Agents/Hook/settings.json zuerst als Draft (Diff zuerst); jeder >50 %-Cut und jede Löschung (statt Verschiebung) braucht Hans' ausdrückliches Go.
 - **Keine Pflaster, niemals still:** Wurzel-Fix ist Default; Fallbacks nur an Systemgrenzen.
@@ -106,7 +106,7 @@
 - **Status** steht nur am Issue — `regel_ticket_start_auftrag_mini`.
 
 ## Standard-Scripts / Checks (nur Index — Logik in Scripts, nicht hier)
-- Integrity: `python3 integrity_check.py --check` — 4 Checkpoints: **A** Session-Start · **B** vor Bauphase · **C** nach Bauphase · **D** Session-Ende. Bei 🔴 Ursache klären vor Weiterbau. Schrumpf-, ruff- und Großdatei-Prüfung laufen im Pull-Request (Job `ks-gate`).
+- Integrity: `python3 integrity_check.py --check` (4 Checkpoints: `docs/tech/SCRIPTS.md` §1). Bei 🔴 Ursache klären vor Weiterbau. Schrumpf-, ruff- und Großdatei-Prüfung laufen im Pull-Request (Job `ks-gate`).
 - Python-Syntax, Git-Status und der volle Katalog (Zweck/Dry-run/Risiko/Rollback/Beispiel): `docs/tech/SCRIPTS.md` §1.
 
 ## Antwort-Disziplin

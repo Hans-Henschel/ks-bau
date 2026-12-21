@@ -14,13 +14,13 @@ Bevor eine geprüfte neue Erkenntnis als eigene Datei in `regeln/` festgehalten 
 
 **How to apply:**
 
-1. **Vor jedem Eintrag prüfen:** Gibt es bereits dieselbe Erkenntnis? Dann keinen doppelten Eintrag anlegen. Eine wirklich neue Erkenntnis bekommt eine **eigene** Datei mit Datum + Set-Kennung nach `regeln/MEMORY.md`.
+1. **Vor jedem Eintrag prüfen:** Gibt es bereits dieselbe Erkenntnis? Suche: `grep -rniI "<Stichwort>" regeln --include=*.md --exclude-dir=_archive --exclude-dir=_wegweiser` und `python scripts/regeln_index.py lookup --situation "<Lage>"`. Ist sie da, keinen doppelten Eintrag anlegen: Eine vorhandene Regel bekommt die Fundstelle im Herkunfts-Block oder wird geschärft; trifft der Fehler zum zweiten Mal auf eine vorhandene Erfahrung, folgt der Regel-Entwurf (`regel_regeln_schreiben_kopf_kern_aufnahme`, „Erfahrung, Wiederholung, Ausmisten“). Eine wirklich neue Erkenntnis bekommt eine **eigene** Datei mit Datum + Set-Kennung nach `regeln/MEMORY.md`.
 
 2. **Schreibform:** Eine neue Regel nicht als datierten Nachsatz in einer fremden Datei unterbringen; aktuellen Auslöser, Handlung und Stop im neuen Eintrag knapp nennen.
 
 3. **Eigene neue Datei nur bei neuem, geprüftem Inhalt**, nicht für eine Dublette oder eine bloße Vermutung.
 
-4. **Konsolidierungs-Welle alle 10 neuen Memories (⚠ BAUCH, kein Messweg für den Wert 10):** den Index `regeln/MEMORY.md` durchgehen, ob Memories mergebar sind.
+4. **Konsolidierungs-Welle alle 10 neuen Memories (⚠ BAUCH, kein Messweg für den Wert 10):** den Index `regeln/MEMORY.md` durchgehen, ob Memories mergebar sind; mergebare Dubletten laufen als Kandidaten durch den Ausmist-Ablauf (`regel_regeln_schreiben_kopf_kern_aufnahme`, „Erfahrung, Wiederholung, Ausmisten“): verschoben, nicht gelöscht.
 
 **Mess-Stab (⚠ BAUCH, kein Messweg für den Wert 2):** Legt ein Set in einer Session mehr als 2 neue Memories an, ist das ein Inflations-Vorzeichen — die letzten 2 nochmal prüfen, ob sie wirklich neu sind oder Erweiterungen wären.
 

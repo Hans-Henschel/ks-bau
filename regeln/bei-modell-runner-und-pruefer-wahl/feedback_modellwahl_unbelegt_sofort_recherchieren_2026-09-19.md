@@ -11,7 +11,7 @@ maschinell geprüft: ""
 
 **[P1] Unbelegtes Modell → im selben Zug recherchieren + mit Quelle eintragen.**
 
-Trifft ein Set oder der Router ein Modell, dessen Hersteller-Haus nicht belegt ist, meldet die Auswahl-Maschine das bereits **laut** — sie fällt nicht still aus. Die Regel schließt die Handlungs-Lücke danach: Wer die Meldung sieht, lässt **sofort** das Hersteller-Haus recherchieren (die Recherche geht an einen Helfer, Kern `AGENTS.md` §„Der Router erzeugt nichts“) und trägt es **mit Quelle** in `model_registry.HERSTELLER_BELEGT` ein (die `regeln/`- bzw. Quellen-Konvention wie bei jedem bestehenden Eintrag). Nicht auf „später" schieben — sonst bleibt das Modell Lauf für Lauf draußen: ein **stiller Dauer-Ausschluss** trotz lauter Meldung. Der Eintrag in `HERSTELLER_BELEGT` (`scripts/model_registry.py:140`) ist eine Skript-Änderung und geht wie die Recherche an einen Helfer (Kern `AGENTS.md` §„Der Router erzeugt nichts“).
+Trifft ein Set oder der Router ein Modell, dessen Hersteller-Haus nicht belegt ist, meldet die Auswahl-Maschine das bereits **laut** — sie fällt nicht still aus. Die Regel schließt die Handlungs-Lücke danach: Wer die Meldung sieht, lässt im Regelfall **sofort** das Hersteller-Haus recherchieren, damit das Modell nicht dauerhaft draußen bleibt (die Recherche geht an einen Helfer, Kern `AGENTS.md` §„Der Router erzeugt nichts“) und trägt es **mit Quelle** in `model_registry.HERSTELLER_BELEGT` ein (die `regeln/`- bzw. Quellen-Konvention wie bei jedem bestehenden Eintrag). Wird es auf „später" geschoben, bleibt das Modell Lauf für Lauf draußen: ein **stiller Dauer-Ausschluss** trotz lauter Meldung; deshalb der Regelfall „im selben Zug“. Der Eintrag in `HERSTELLER_BELEGT` (`scripts/model_registry.py:140`) ist eine Skript-Änderung und geht wie die Recherche an einen Helfer (Kern `AGENTS.md` §„Der Router erzeugt nichts“).
 
 **Warum:** Eine reine Empfehlung verhallt — die Prüfer-Ausfall-Akte belegt am 2026-08-15, dass Ausschluss-Empfehlungen aus drei Sets die Auswahl nicht erreichten (`docs/befunde/MEMO_Pruefer-Ausfaelle.md:461/:462`). Deshalb hängt die Regel an einem **konkreten Auslöser** statt an gutem Willen.
 
@@ -19,11 +19,13 @@ Trifft ein Set oder der Router ein Modell, dessen Hersteller-Haus nicht belegt i
 - `model_registry.recherche_meldung` (`scripts/model_registry.py:671`) nennt Modell + Grund + Eintragsort (`HERSTELLER_BELEGT — mit Quelle`) und wird im Betrieb von keinem Skript aufgerufen (`grep -rn "recherche_meldung" scripts`: die `def` und zwei Text-Verweise in den HINWEISEN; Aufrufe nur in `tests/`);
 - gefeuert im Block `if unbelegt:` in `scripts/eskalation.py:877-884` (Bauer-Weg, `melder` :880) und `scripts/gegencheck.py:884-890` (Prüfer-Weg, Sammel-HINWEIS, `melder` :887), Stand `4058a6011a`.
 
-Siehst Du diesen HINWEIS → im selben Zug recherchieren und eintragen. Keine URL erfinden: findet sich keine belegbare Quelle, bleibt der Eintrag aus und das Modell bleibt draußen.
+Siehst Du diesen HINWEIS → im Regelfall im selben Zug recherchieren und eintragen. Damit kein Eintrag auf einer erfundenen Quelle ruht, wird nur mit belegter URL eingetragen: findet sich keine belegbare Quelle, bleibt der Eintrag aus und das Modell bleibt draußen.
 
 **Harte Grenze (fail-closed bleibt):** Die Fremdheits-Garantie sitzt fail-closed in `gegencheck.assert_pairing_fremd` — ein wirklich unattributierbares Modell bleibt draußen, und diese Regel hebt die Härte **nicht** auf. „Kein Ausschluss mehr" heißt nur „kein **stiller, dauerhafter** Ausschluss", nicht „gar kein Ausschluss".
 
 **Nicht Teil dieser Regel:** eine Voll-Automatik (Recherche-Roboter), die den Eintrag ohne Mensch schreibt. Die Disziplin-Regel ist der Erst-Griff.
+
+Abweichung vom Regelfall der Hinweis-Teile (alles außer dem Absatz „Harte Grenze“) mit Grund offen ausweisen (`regel_hinweis_statt_grenze`).
 
 
 **Herkunft (ungeprüfte Praxis, 2026-09-19):**

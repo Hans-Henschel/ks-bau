@@ -69,7 +69,7 @@ Die Zeilen-Schwellen und die Minuten-Werte der Klassen sind ⚠ BAUCH (kein Mess
 - **Bau-Akteur:** read-only Subagent (WebFetch / Read / Grep); der Router wertet das Befundmaterial aus und entscheidet
 - **Brief:** Kurzer Brief mit Recherche-Auftrag (was zu lesen/zu prüfen ist)
 - **Verifikation:** Quellen-Pointer im Bericht
-- **Pflicht:** Bei externen API-Specs WebFetch der offiziellen Provider-Doku **vor** jedem Mapping/Adapter-Brief
+- **Regelfall:** Bei externen API-Specs WebFetch der offiziellen Provider-Doku **vor** jedem Mapping/Adapter-Brief, damit die Felder zur echten API passen (`feedback_recherche_first_bei_api_specs`)
 
 ### Klasse D — Doku/Memory
 - **Was:** Markdown-Files (Memory, Protokoll, BAUKLASSEN, KONZEPT-Docs)
@@ -88,10 +88,10 @@ Die Zeilen-Schwellen und die Minuten-Werte der Klassen sind ⚠ BAUCH (kein Mess
 
 ---
 
-## Sicherheits-Mechanismen die IMMER greifen (jede Klasse)
+## Sicherheits-Mechanismen die IMMER greifen (jede Klasse; Punkt 2 im Regelfall)
 
 1. **Anti-Pflaster** — Wurzel statt Symptom (`feedback_keine_pflaster_niemals_still`)
-2. **Recherche-First** bei externen API-Specs vor Mapping/Adapter-Bau (`feedback_recherche_first_bei_api_specs`)
+2. **Recherche-First** bei externen API-Specs vor Mapping/Adapter-Bau, im Regelfall (`feedback_recherche_first_bei_api_specs`; Abweichung mit Grund offen ausweisen)
 3. **Pflaster-vs-Wurzel-Check** vor jedem Mapping-Brief (zwei Fragen: deckt die User-Konvention alle Provider-APIs, und ist die Lösung ein verstecktes Mapping oder ein provider-bewusstes Frontend bzw. eine Schnittstelle als Wurzel-Fix?)
 4. **Anti-Fallback-Grep** nach jedem Code-Bau (`feedback_fallback_philosophie`)
 5. **Atomarer Write + validate_code_write** für alle Code-Writes (`agents/_subagent_briefing_reminder.md` Abschnitt 1)
@@ -113,9 +113,9 @@ Die Zeilen-Schwellen und die Minuten-Werte der Klassen sind ⚠ BAUCH (kein Mess
 
 ---
 
-## Post-Bau Selbst-Evaluation (PFLICHT nach jedem Bau)
+## Post-Bau Selbst-Evaluation (Regelfall nach jedem Bau)
 
-Nach jedem Bau-Schritt — egal welche Klasse — kurze Eval als 3-Zeilen-Block ans Ende des Status:
+Nach jedem Bau-Schritt — egal welche Klasse — im Regelfall kurze Eval als 3-Zeilen-Block ans Ende des Status, damit die Klassen-Einstufung nachjustiert wird:
 
 ```
 ## Bau-Eval

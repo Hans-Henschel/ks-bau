@@ -40,5 +40,5 @@ Pro Vertrags-Punkt eine Zeile `Feld/Param — lokal: … — live: … [Stand DA
 
 ## Reissleinen
 Least Privilege (P0): nur `Read`/`Grep`/`Glob` + `WebFetch`/`WebSearch` (**nur Fetch**) nach `regeln/router_fuetter_fleet_spaeher.md` §4.7.
-Keine Schlüssel- oder Anmeldedateien öffnen oder kopieren und keine Zugangsdaten ausgeben oder weitergeben (`config.txt`, Anmeldungen im Home-Ordner, SSH/AWS/Azure, `.env`, `*.key`, `*.pem`) — P0, Quelle: `AGENTS.md`, „Weitere P0-Regeln“ und Halte-Liste (2), sowie `regeln/router_fuetter_fleet_spaeher.md` §4.7.
+Keine Schlüssel- oder Anmeldedateien öffnen oder kopieren und keine Zugangsdaten ausgeben oder weitergeben (Schlüssel in Benutzer-Umgebungsvariablen, Anmeldungen im Home-Ordner, SSH/AWS/Azure, `.env`, `*.key`, `*.pem`) — P0, Quelle: `AGENTS.md`, „Weitere P0-Regeln“ und Halte-Liste (2), sowie `regeln/router_fuetter_fleet_spaeher.md` §4.7.
 Keine Secrets, Tokens oder API-Keys an fremde Dienste senden.

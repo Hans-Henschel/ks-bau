@@ -1,30 +1,30 @@
 ---
 name: Konzept-Durchdringung vor jedem Pre-Welle-Brief
-description: "Vor jedem Pre-Welle-Brief (Kontra, Gegencheck, Sub-Dispatch) Konzept/Bauplan durchdringen, bis Frage-Achsen ableitbar; ohne Anker suchen, sichtbar entscheiden."
+description: "[P2] Vor jedem Pre-Welle-Brief (Kontra, Gegencheck, Sub-Dispatch) Konzept/Bauplan durchdringen, bis Frage-Achsen ableitbar; ohne Anker suchen, sichtbar entscheiden."
 type: feedback
 originSessionId: 2026-05-16-block-b-doppel-hat
 lagen:
   - Bevor ein Subagent gebrieft wird
-bindung: P1
+bindung: P2
 maschinell geprüft: ""
 ---
 
 **How to apply:**
 
-**Pflicht VOR jedem Pre-Welle-Brief (Kontra / Plan-Gegencheck / Sub-Dispatch):** Grund: Lückenhaftes Konzept-Verständnis kontaminiert den Brief (`description`). Gilt für Briefe zu einer Welle mit Konzept oder Bauplan als Anker; ohne Anker sucht der Router im Bauplan und in den Memos, und findet er nichts, entscheidet er sichtbar im Plan, ob eine Konzept-Welle vorgeschaltet wird (`regeln/bevor-ein-subagent-gebrieft-wird/regel_brief_bau_ablauf_bericht_2026-11-15_ticket-1978.md`, Ablauf Punkt 1).
+**Vor jedem Pre-Welle-Brief (Kontra / Plan-Gegencheck / Sub-Dispatch) im Regelfall:** Grund: Lückenhaftes Konzept-Verständnis kontaminiert den Brief (`description`), deshalb wird das Konzept vorher durchdrungen. Gilt für Briefe zu einer Welle mit Konzept oder Bauplan als Anker; ohne Anker sucht der Router im Bauplan und in den Memos, und findet er nichts, entscheidet er sichtbar im Plan, ob eine Konzept-Welle vorgeschaltet wird (`regeln/bevor-ein-subagent-gebrieft-wird/regel_brief_bau_ablauf_bericht_2026-11-15_ticket-1978.md`, Ablauf Punkt 1).
 
-1. **Konzept-Durchdringung selbst-prüfen.** Bevor Brief geschrieben wird: kann ich in 3-5 Sätzen das Welt-Bild der Welle erklären (Was ist heute · Was ist nachher · Welche Mechanik ändert sich · Warum genau diese Reihenfolge)? Aus dem KONZEPT-Doc, nicht aus Compact-Summary, nicht aus MEMO-Halbsätzen. Wenn nicht: nochmal Konzept volltext lesen, dann erst Brief.
+1. **Konzept-Durchdringung selbst-prüfen.** Damit der Brief nicht aus einem Halb-Bild entsteht, wird vor dem Schreiben geprüft: kann ich in 3-5 Sätzen das Welt-Bild der Welle erklären (Was ist heute · Was ist nachher · Welche Mechanik ändert sich · Warum genau diese Reihenfolge)? Aus dem KONZEPT-Doc, nicht aus Compact-Summary, nicht aus MEMO-Halbsätzen. Gelingt das nicht, liest der Router das Konzept im Regelfall nochmal im Volltext und schreibt den Brief danach.
 
-2. **Frage-Achsen aus dem Konzept ableiten.** Pre-Welle-Brief-Frage-Achsen müssen aus Konzept-§-Substanz fließen, nicht aus Annahmen wie „könnte vielleicht ein Cross-Cut sein". Mess-Stab: für jede Frage-Achse muss eine Konzept-§ benannt sein die sie motiviert. Wenn keine Konzept-Verankerung möglich: ist die Achse echt nötig?
+2. **Frage-Achsen aus dem Konzept ableiten.** Pre-Welle-Brief-Frage-Achsen stammen im Regelfall aus Konzept-§-Substanz, damit sie nicht auf Annahmen beruhen wie „könnte vielleicht ein Cross-Cut sein". Mess-Stab: zu jeder Frage-Achse wird die Konzept-§ benannt, die sie motiviert. Wenn keine Konzept-Verankerung möglich: ist die Achse echt nötig?
 
-3. **Pre-Welle-Befund-Filter: gegen Konzept gegenprüfen BEVOR Plan-Korrektur.** Wenn Pre-Welle-Instanz einen „Architektur-Knoten" / „Default-Entscheidung" liefert: erst zum Konzept zurück, prüfen ob das Konzept die Frage schon beantwortet hat. Häufiger Drift: Pre-Welle-Instanz sieht Inkonsistenz wo Konzept sie als Vorarbeit gelöst hat. Mess-Stab: Wenn Befund eine Hans-Entscheidung verlangt, vorher Konzept-Doc komplett auf Antwort durchsuchen — Hans-Klärung ist letzte Stufe, nicht erste.
+3. **Pre-Welle-Befund-Filter: gegen Konzept gegenprüfen, bevor der Plan korrigiert wird.** Wenn Pre-Welle-Instanz einen „Architektur-Knoten" / „Default-Entscheidung" liefert: zuerst zum Konzept zurück und prüfen, ob das Konzept die Frage schon beantwortet hat. Häufiger Drift: Pre-Welle-Instanz sieht Inkonsistenz wo Konzept sie als Vorarbeit gelöst hat. Mess-Stab: Verlangt ein Befund eine Hans-Entscheidung, wird vorher das Konzept-Doc komplett auf die Antwort durchsucht — Hans-Klärung ist letzte Stufe, nicht erste.
 
-4. **MEMO-Sektionen als Plan-Basis: gegen Code-Realität verifiziert sein.** Pflicht: konkrete technische Behauptungen in MEMO-Sektionen brauchen Code-Z.-Beleg, sonst sind sie Hypothesen + dürfen nicht in Briefe als Fakt fließen.
+4. **MEMO-Sektionen als Plan-Basis: gegen Code-Realität verifiziert sein.** Damit keine ungeprüfte Behauptung als Fakt in einen Brief fließt, tragen konkrete technische Behauptungen in MEMO-Sektionen im Regelfall einen Code-Z.-Beleg; ohne Beleg gelten sie als Hypothesen und gehen nicht als Fakt in Briefe.
 
-**Anti-Pattern (verboten):**
+**Anti-Pattern (im Regelfall zu meiden):**
 
 - Frage-Achsen ohne Konzept-Beleg in einen Plan-Gegencheck-Brief als Tatsache schreiben.
-- Pre-Welle-Befund als „Architektur-Knoten" deklarieren + Default-Entscheidung treffen + in Bauplan einbauen, BEVOR die Frage gegen Konzept gequerprüft wurde.
+- Pre-Welle-Befund als „Architektur-Knoten" deklarieren + Default-Entscheidung treffen + in Bauplan einbauen, bevor die Frage gegen Konzept gequerprüft wurde.
 - MEMO-Halbsätze („v1 runtime-tot" / „Tool X gehört zu Y") ungeprüft in Briefe übernehmen.
 - Hans-Klärungs-Fragen formulieren, deren Antwort im Konzept-Doc bereits steht (zeigt Konzept-Lücke des Routers, nicht echte Hans-Frage).
 
@@ -34,15 +34,17 @@ maschinell geprüft: ""
 - Wenn drei Pre-Welle-Runden in Folge „neue Architektur-Knoten" finden → Anzeichen für eine Konzept-Lücke beim Router, nicht für Code-Drift (nicht belegt; Gegenprobe: das Konzept auf die Antwort durchsuchen, Punkt 3).
 - Wenn Hans-Klärungs-Frage formuliert wird aber Konzept-§ existiert die sie beantwortet → Konzept-Lese-Lücke beim Router.
 
-Diese Regel verbindet Konzept-Lesen (Rehydrate), Welle-Planung und Pre-Welle-Brief für Kontra und Plan-Gegenchecks: das Konzept muss vor dem Brief durchdrungen sein, nicht nur gelesen.
+Diese Regel verbindet Konzept-Lesen (Rehydrate), Welle-Planung und Pre-Welle-Brief für Kontra und Plan-Gegenchecks: damit der Brief trägt, ist das Konzept vor dem Brief im Regelfall durchdrungen, nicht nur gelesen.
 
-**Eskalation bei Wiederholung:** Wiederholung des Drift-Patterns ist Disziplin-Bruch. Mess-Stab: wenn nach Konzept-Lese-Pflicht trotzdem Konzept-fremde Frage-Achse im Brief landet → Stop (der Brief hält an; kein Halt der Halte-Liste, `AGENTS.md` §„Go nur am echten Halt“) + Konzept nochmal volltext + Brief neu.
+**Eskalation bei Wiederholung:** Wiederholung des Drift-Patterns ist Disziplin-Bruch. Mess-Stab: landet trotz Konzept-Lektüre eine Konzept-fremde Frage-Achse im Brief, wird im Regelfall der Brief zurückgestellt (kein Halt der Halte-Liste, `AGENTS.md` §„Go nur am echten Halt“), das Konzept nochmal im Volltext gelesen und der Brief neu geschrieben, damit die Achse wieder aus dem Konzept stammt.
 
 ---
 
 ## Strukturelle Verstärkung
 
 **E1 — Konzept-Verifikation:** Vor Hans-Präsentation den Plan gegen das wörtliche Konzept prüfen. Sie ersetzt weder die Kontra-Prüfung (`WFB-KONTRA-01`) noch die Plan-Gegenchecks (freigegebene Prüfer nach Prüf-Stufe) (`WFB-PLAN-01`, `regeln/bevor-ein-bau-plan-an-hans-geht/regel_plan_gegencheck_ablauf_2026-11-15_ticket-1978.md`), die bei substanzieller Plan-Arbeit Pflicht sind.
+
+Abweichung vom Regelfall mit Grund offen ausweisen (`regel_hinweis_statt_grenze`).
 
 **Herkunft (ungeprüfte Praxis, 2026-05-16):**
 Überschrift des Abschnitts „Strukturelle Verstärkung“, alter Wortlaut: ## Strukturelle Verstärkung 2026-05-16 (nach W-B-D2-Drift)

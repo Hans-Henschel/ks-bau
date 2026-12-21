@@ -17,6 +17,10 @@
       "Read(//g/config.txt)",
       "Read(~/.pi/agent/auth.json)",
       "Edit(//**/01_Bau_System/Bau_System/**)",
+      "Bash(*vertretung_schalter.py an*)",
+      "Bash(*vertretung_schalter.py aus*)",
+      "Bash(*vertretung_schalter an*)",
+      "Bash(*vertretung_schalter aus*)",
       "Bash(*pruef_stufe.py herabsetzen*)",
       "Bash(*pruef_stufe herabsetzen*)"
     ]

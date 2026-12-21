@@ -23,9 +23,9 @@ Nach Subagent-Bauten mit Kern-Audit-Auslöser läuft das Audit-Tor (Pflicht-Weg 
 
 ---
 
-## Sektion B — Post-Bau Selbst-Evaluation Pflicht
+## Sektion B — Post-Bau Selbst-Evaluation (Regelfall)
 
-Nach JEDEM Bau-Schritt 3-Zeilen-Eval als Selbst-Check ans Ende des Status:
+Damit Fehl-Einstufungen der Bau-Klasse auffallen, steht bei einem Bau-Schritt im Regelfall ein 3-Zeilen-Eval als Selbst-Check am Ende des Status:
 
 ```
 ## Bau-Eval
@@ -36,7 +36,7 @@ Nach JEDEM Bau-Schritt 3-Zeilen-Eval als Selbst-Check ans Ende des Status:
 
 **How to apply:**
 
-Symmetrisch prüfen — beide Richtungen:
+Damit der Eval nicht in nur eine Richtung kippt, wird im Regelfall symmetrisch geprüft — beide Richtungen:
 
 - **Zu viel Mechanik:** Klasse 0/1 mit >3 Min, voller Subagent-Brief, Auditor-Lauf → nächster Fall niedriger einstufen
 - **Zu wenig Vorsicht:** Klasse 3/4 ohne Auditor, ohne Brainstorming, mit Reparatur-Folgen → nächster Fall volle Mechanik
@@ -44,6 +44,8 @@ Symmetrisch prüfen — beide Richtungen:
 - **Reparatur ≥3 Iterationen:** ✗ Anzeichen, dass die Klasse falsch eingestuft und die Wurzel nicht erkannt war (Heuristik, keine belegte Ursache; ⚠ BAUCH)
 
 Master-Dokument: `regeln/bevor-ein-subagent-gebrieft-wird/BAUKLASSEN.md`. Klassen-Tabelle dort, Eval-Format dort, Eskalations-Regeln dort.
+
+Abweichung vom Regelfall der Sektion B mit Grund offen ausweisen (`regel_hinweis_statt_grenze`); Sektion A (Audit-Tor, Audit-Recheck, Ausnahme Testläufe) bleibt wörtlich.
 
 **Herkunft (ungeprüfte Praxis, 2026-05-22):**
 Konsolidiert 2026-05-22 (W-Disz-4a) — Teil-Merge.

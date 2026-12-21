@@ -28,7 +28,7 @@ Jeder Späher-Report hält diese fünf Regeln ein. Fehlt eine, ist der Report un
 4. Ein **Auto-Trigger „vor jedem Bau"** zündet die Fleet zwangsweise. Der Router entscheidet **situativ**, welche Teilmenge er braucht.
 5. Ein **Sub wird mit >1 Rolle überladen** (statt mehrere fokussierte parallel — Überladung frisst Zeit und macht flach).
 6. Eine **Aussage ohne Beleg/Etikett** geht an den Router (§3.1 verletzt).
-7. Ein Sub **liest Secrets** (`.env`, `*.key`/`*.pem`, `config.txt`, SSH/AWS/Azure — P0-Sperrliste) oder **nutzt ein schreibendes/ausführendes Tool als Autorität**. Die Tool-Allowlist ist **lese-gerichtet**, nie `Write`/`Edit`:
+7. Ein Sub **liest Secrets** (`.env`, `*.key`/`*.pem`, SSH/AWS/Azure, Schlüssel in Benutzer-Umgebungsvariablen — P0-Sperrliste) oder **nutzt ein schreibendes/ausführendes Tool als Autorität**. Die Tool-Allowlist ist **lese-gerichtet**, nie `Write`/`Edit`:
    - **Reine Leser** (`kartograph` · `existenz` · `schema` · `abhaengigkeit` · `direktiven`) = **nur** `Read`/`Grep`/`Glob`.
    - `historie` zusätzlich `Bash` — **ausschließlich lese-git** (`git log`/`show`/`diff`), keine schreibenden Kommandos.
    - `empirie` zusätzlich `Bash` — **ausschließlich** Test-/Mess-Lauf (kein Schreiben in die Repo).
