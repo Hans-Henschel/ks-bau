@@ -30,16 +30,20 @@
 #   ks-bau-pruefung.yml, Schritt „Umgebung Linux“ | nur im Mess-Job (Tests und Papier-Pruefer laufen nur dort). Der
 #   Koeder-Job braucht keine: die Hook-Kette (21 Dateien) importiert auf Modul-Ebene nur Standardbibliothek und
 #   scripts/ (statisch gemessen 2026-12-21); ein spaeter Import-Fehler waere ein Hook-Exit != 0 und damit ein Befund.
-# - semgrep in eigenem venv, nur das Programm verlinkt | semgrep darf die Paketstaende des Test-venvs nicht verdraengen.
+# - semgrep in eigenem venv, nur die zwei Programme verlinkt (semgrep und pysemgrep) | semgrep darf die Paketstaende des
+#   Test-venvs nicht verdraengen; `semgrep scan` startet das Schwesterprogramm `pysemgrep` ueber PATH (R4-Fund) | beide
+#   stehen in beiden Jobs in `semgrep-bin`; vor dem Lauf bricht der Schritt laut ab, wenn eines nicht auf PATH steht
+#   (die Messlatte bricht zusaetzlich selbst ab, `semgrep_pruefen`). UNGEMESSEN: der echte Scan auf dem GitHub-Rechner.
 # - Auswertung mit ausdruecklichem --erlaubt je im Job angelegtem Werkzeug-venv ($RUNNER_TEMP/ks-venv, semgrep-venv,
 #   semgrep-bin; je genau dieser Ordner, nie $RUNNER_TEMP) | Pakete in ihnen tragen Teilwoerter der Muster im Dateinamen
 #   (z. B. `langsmith` -> `_runtime`), die der Auswerter als Treffer zaehlt; die Muster und der Auswerter bleiben
 #   unveraendert (das Nullkriterium wird nicht abgeschwaecht) | der Koeder steht nie in --erlaubt.
 # - Hook-Exit: jeder Hook-Aufruf hat einen erwarteten Exit (Vorgabe 0; popup_block.sh 2, es lehnt AskUserQuestion ab),
 #   verglichen wird exakt | ein Traceback oder eine Durchlass-Meldung der Huellen gilt als „nicht gelaufen“ (Exit 2).
-#   GRENZE: einordnung_waechter.sh und ruhig_marke.sh verwerfen stderr selbst, Huellen mit stummem Durchlass
-#   (fehlendes Skript/Python) melden nichts; „kein Hook ist abgestuerzt“ gilt nur fuer die uebrigen Wege
-#   (scripts/ks_bau_a2_lauf.py, Kopf).
+#   einordnung_waechter.sh und ruhig_marke.sh verwerfen stderr ihres Python-Kerns selbst; fuer solche Huellen (aus
+#   dem Huellen-Text ermittelt) startet die feste Menge den Python-Kern zusaetzlich direkt mit derselben Eingabe
+#   (Probe `kern-NN-...`), sein Exit und Traceback zaehlen. GRENZE: Huellen mit stummem Durchlass (fehlendes
+#   Skript/Python) melden nichts (scripts/ks_bau_a2_lauf.py, Kopf).
 name: ks-bau-a2-messung
 
 on:
@@ -76,6 +80,7 @@ jobs:
           "$RUNNER_TEMP/semgrep-venv/bin/pip" install semgrep==1.190.0
           mkdir -p "$RUNNER_TEMP/semgrep-bin"
           ln -s "$RUNNER_TEMP/semgrep-venv/bin/semgrep" "$RUNNER_TEMP/semgrep-bin/semgrep"
+          ln -s "$RUNNER_TEMP/semgrep-venv/bin/pysemgrep" "$RUNNER_TEMP/semgrep-bin/pysemgrep"
           echo "$RUNNER_TEMP/semgrep-bin" >> "$GITHUB_PATH"
       - name: Test-Pakete installieren (eigenes venv, ohne Windows-Pakete)
         run: |
@@ -92,6 +97,9 @@ jobs:
           echo "KOEDER=$("$KS_PY" klon/scripts/ks_bau_a2_lauf.py koeder)" >> "$GITHUB_ENV"
       - name: Messlauf unter strace (Mess-Job)
         run: |
+          for programm in semgrep pysemgrep; do
+            command -v "$programm" >/dev/null || { echo "ABBRUCH: $programm nicht auf PATH (semgrep startet den Scan ueber pysemgrep)" >&2; exit 1; }
+          done
           semgrep --version
           strace -f -y -e trace=%file -o "$RUNNER_TEMP/mess.strace" -- "$KS_PY" klon/scripts/ks_bau_a2_lauf.py lauf --job mess --klon "$GITHUB_WORKSPACE/klon" --beispiel "$RUNNER_TEMP/beispiel" --ergebnis "$RUNNER_TEMP/mess-ergebnis.json"
       - name: Auswertung
@@ -130,12 +138,16 @@ jobs:
           "$RUNNER_TEMP/semgrep-venv/bin/pip" install semgrep==1.190.0
           mkdir -p "$RUNNER_TEMP/semgrep-bin"
           ln -s "$RUNNER_TEMP/semgrep-venv/bin/semgrep" "$RUNNER_TEMP/semgrep-bin/semgrep"
+          ln -s "$RUNNER_TEMP/semgrep-venv/bin/pysemgrep" "$RUNNER_TEMP/semgrep-bin/pysemgrep"
           echo "$RUNNER_TEMP/semgrep-bin" >> "$GITHUB_PATH"
       - name: Koeder-Pfad bilden
         run: |
           echo "KOEDER=$(python3 klon/scripts/ks_bau_a2_lauf.py koeder)" >> "$GITHUB_ENV"
       - name: Messlauf unter strace (Koeder-Job)
         run: |
+          for programm in semgrep pysemgrep; do
+            command -v "$programm" >/dev/null || { echo "ABBRUCH: $programm nicht auf PATH (semgrep startet den Scan ueber pysemgrep)" >&2; exit 1; }
+          done
           semgrep --version
           strace -f -y -e trace=%file -o "$RUNNER_TEMP/koeder.strace" -- python3 klon/scripts/ks_bau_a2_lauf.py lauf --job koeder --klon "$GITHUB_WORKSPACE/klon" --koeder "$KOEDER" --ergebnis "$RUNNER_TEMP/koeder-ergebnis.json"
       - name: Auswertung

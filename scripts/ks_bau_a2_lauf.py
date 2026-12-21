@@ -34,16 +34,22 @@ durchgewinktes Popup (Exit 0) ist ein Befund, ebenso jeder andere Exit.
 
 Abstuerze hinter den Huellen: die Shell-Huellen enden bei Python-Fehlern mit 0. Der Messlauf nimmt Standardausgabe und
 Fehlerausgabe jedes Hooks auf, reicht sie weiter und wertet `ABSTURZ_MARKEN` als „nicht gelaufen“ (Exit 2).
-GRENZE (nicht erkennbar, steht nicht in der Aussage „kein Hook stuerzt ab“): `einordnung_waechter.sh` und
-`ruhig_marke.sh` verwerfen stderr selbst (`2>/dev/null`); `einordnung_waechter.sh` protokolliert einen Absturz nur in
-einer Datei. Huellen, die bei fehlendem Skript oder Python stumm mit 0 enden (`nachzug_melder.sh`, `wieder_melder.sh`,
-`selbstanklage_waechter.sh`, `stash_block.sh`, `mainfolder_protect_block.sh`, `popup_block.sh`), melden das nicht.
+Huellen mit verworfenem stderr (R4-Fund, Plan E7-6): `einordnung_waechter.sh` und `ruhig_marke.sh` verwerfen stderr
+ihres Python-Kerns selbst (`2>/dev/null`) und enden mit 0; ein Absturz haette dort keine Spur. Fuer jede solche Huelle
+(erkannt am Huellen-Text: Zeile mit `"$PYBIN"` und `2>/dev/null`, Kern aus der `SCRIPT=`-Zeile, `huellen_mit_verworfenem_stderr`)
+bekommt die feste Menge zusaetzlich eine Probe `kern-NN-<Ereignis>`, die den Python-Kern direkt mit derselben Eingabe
+startet; sein Exit und sein Traceback zaehlen wie bei jedem Hook.
+GRENZE (nicht erkennbar, steht nicht in der Aussage „kein Hook stuerzt ab“): Huellen, die bei fehlendem Skript oder Python
+stumm mit 0 enden (`nachzug_melder.sh`, `wieder_melder.sh`, `selbstanklage_waechter.sh`, `stash_block.sh`,
+`mainfolder_protect_block.sh`, `popup_block.sh`), melden das nicht; `einordnung_waechter.sh` protokolliert einen Absturz
+ausserdem nur in einer Datei.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -74,6 +80,9 @@ ERWARTETER_EXIT_AUSNAHMEN = {"popup_block.sh": (2, "lehnt AskUserQuestion absich
 # absender_vormerker.sh: Pruefung nicht gestartet).
 ABSTURZ_MARKEN = ("Traceback (most recent call last)", "Pruefkern nicht gefunden", "kein Python gefunden",
                   "Pruefung nicht gestartet", "Hook nicht gestartet")
+# Arten, deren Standard- und Fehlerausgabe aufgenommen und auf Absturz-Marken geprueft werden: der Hook ueber seine Huelle
+# und der Python-Kern einer Huelle, die stderr verwirft, direkt.
+HOOK_ARTEN = ("hook", "hook_kern")
 # Gleichschritt mit `ks_bau_lauf_messung.SMALL_TESTS` (Test T7-18 prueft es); hier nicht importiert, damit das Skript
 # nur die Standardbibliothek und den Auswerter braucht.
 PYTEST_AUSWAHL = ("tests/test_ks_paths.py", "tests/test_doc_paths.py", "tests/test_cli_adapter_envelope.py")
@@ -156,6 +165,24 @@ def absturz_marke(ausgabe):
     return next((m for m in ABSTURZ_MARKEN if m in (ausgabe or "")), None)
 
 
+def huellen_mit_verworfenem_stderr(hooks_ordner):
+    """{Huellen-Name: Name des Python-Kerns} fuer jede `*.sh` im Ordner, die den Kern mit `2>/dev/null` startet.
+    Ermittelt aus dem Huellen-Text, nie abgetippt: eine Zeile mit `"$PYBIN"` und `2>/dev/null`; der Kern steht in der
+    `SCRIPT=`-Zeile. Eine solche Huelle ohne erkennbaren Kern ist ein lauter Fehler (ValueError), nie ein Weglassen."""
+    gefunden = {}
+    for huelle in sorted(Path(hooks_ordner).glob("*.sh")):
+        zeilen = [z for z in huelle.read_text(encoding="utf-8", errors="replace").splitlines()
+                  if not z.lstrip().startswith("#")]
+        if not any('"$PYBIN"' in z and "2>/dev/null" in z for z in zeilen):
+            continue
+        kerne = [m[1] for z in zeilen for m in [re.match(r'\s*SCRIPT="[^"]*/([\w.-]+\.py)"', z)] if m]
+        if len(kerne) != 1:
+            raise ValueError("Huelle %s verwirft stderr, ihr Python-Kern ist nicht eindeutig erkennbar: %r"
+                             % (huelle.name, kerne))
+        gefunden[huelle.name] = kerne[0]
+    return gefunden
+
+
 def hook_aufrufe(settings_pfad):
     """Jeder in der Einstellungs-Datei konfigurierte Hook-Aufruf -> [{ereignis, matcher, befehl, eingabe}].
     `befehl` ist der Befehl wie konfiguriert (mit Argumenten, `$CLAUDE_PROJECT_DIR` bleibt stehen);
@@ -191,10 +218,18 @@ def proben(job, klon, beispiel=None, koeder=None, python=None, settings=None):
     messlatte = str(Path(skripte) / "ks_bau_lauf_messung.py")
     liste = [probe("messen", "messlatte", [python, messlatte, "messen", "--repo-root", klon]) if job == "mess"
              else probe("zaehler", "messlatte", [python, messlatte, "zaehler", "--wurzel", klon])]
-    for nr, hook in enumerate(hook_aufrufe(settings or Path(klon) / ".claude" / "settings.json"), 1):
+    settings = Path(settings or Path(klon) / ".claude" / "settings.json")
+    # Huellen-Text und Einstellungen stammen aus demselben Baum (Einstellungen -> `.claude/..` -> Baum-Wurzel).
+    huellen = huellen_mit_verworfenem_stderr(settings.parent.parent / "scripts" / "hooks")
+    for nr, hook in enumerate(hook_aufrufe(settings), 1):
         liste.append(probe("hook-%02d-%s" % (nr, hook["ereignis"]), "hook", ["bash", "-c", hook["befehl"]],
                            eingabe=hook["eingabe"], ereignis=hook["ereignis"],
                            erwartet=erwarteter_exit(hook["befehl"])))
+        huelle = re.search(r"scripts/hooks/([\w.-]+\.sh)", hook["befehl"])
+        if huelle and huelle[1] in huellen:
+            kern = str(Path(skripte) / "hooks" / huellen[huelle[1]])
+            liste.append(probe("kern-%02d-%s" % (nr, hook["ereignis"]), "hook_kern", [python, kern],
+                               eingabe=hook["eingabe"], ereignis=hook["ereignis"]))
     # --no-optional-locks: lesender Aufruf nimmt keine Index-Sperre (Wächter tests/test_git_ohne_sperre.py)
     liste.append(probe("git-status", "git", ["git", "--no-optional-locks", "status", "--short"]))
     liste.append(probe("git-log", "git", ["git", "log", "-1", "--format=%H"]))
@@ -232,6 +267,8 @@ def semgrep_pruefen(which=shutil.which, run=subprocess.run):
     programm = which("semgrep")
     if not programm:
         return "semgrep fehlt: nicht auf PATH (Messabhaengigkeit; pip install semgrep==%s)" % SEMGREP_VERSION
+    if not which("pysemgrep"):
+        return "semgrep fehlt: Schwesterprogramm pysemgrep nicht auf PATH (`semgrep scan` startet es darueber)"
     try:
         antwort = run([programm, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
     except OSError as exc:
@@ -247,7 +284,7 @@ def semgrep_pruefen(which=shutil.which, run=subprocess.run):
 def _starte(probe, env):
     """Systemgrenze: startet eine Probe. Hook: Standard- und Fehlerausgabe werden aufgenommen, durchgereicht und mit dem
     Exit-Code als (Exit, Ausgabe) zurueckgegeben (Absturz-Erkennung in `lauf`); jede andere Probe: nur der Exit-Code."""
-    if probe["art"] == "hook":
+    if probe["art"] in HOOK_ARTEN:
         lauf = subprocess.run(probe["argv"], input=probe["eingabe"], text=True, encoding="utf-8", errors="replace",
                               env=env, cwd=probe["cwd"], capture_output=True)
         sys.stdout.write(lauf.stdout or "")
@@ -293,8 +330,8 @@ def lauf(job, klon, *, beispiel=None, koeder=None, runner=None, ergebnis=None, s
             print("Befund: Probe %s nicht startbar: %s" % (probe["name"], exc))
             antwort = None
         rc, ausgabe = antwort if isinstance(antwort, tuple) else (antwort, "")
-        wort = "Hook" if probe["art"] == "hook" else "Probe"
-        marke = absturz_marke(ausgabe) if probe["art"] == "hook" and rc is not None else None
+        wort = "Hook" if probe["art"] in HOOK_ARTEN else "Probe"
+        marke = absturz_marke(ausgabe) if probe["art"] in HOOK_ARTEN and rc is not None else None
         nicht_gelaufen = rc is None or rc in NICHT_GELAUFEN_EXIT or rc < 0 or marke is not None
         erwartet = probe.get("erwartet", 0)
         zeilen.append({"name": probe["name"], "art": probe["art"], "exit": rc, "erwartet": erwartet,

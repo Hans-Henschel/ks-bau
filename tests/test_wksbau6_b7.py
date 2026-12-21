@@ -167,7 +167,7 @@ class _FernNaht:
 
 
 def test_fern_weg_mit_alt_reicht_den_schalter_an_den_fern_rechner(monkeypatch):
-    """T7-25 (R2-Fund 5, Plan Beispiel 2: Rueckweg je Aufruf). Am Fern-Rechner ist kuenftig `ks-bau` die Vorgabe; ohne
+    """R2-Fund 5 (Plan Beispiel 2: Rueckweg je Aufruf). Am Fern-Rechner ist kuenftig `ks-bau` die Vorgabe; ohne
     ausdrueckliche Weitergabe legte `auf --rechner` dort bei `KS_TICKET_WEG=alt` ein ks-bau-Ticket an (und `ende` laese
     den falschen Weg). Gefangen: der Fern-Befehl traegt den geprueften Wert nicht."""
     monkeypatch.setenv("KS_TICKET_WEG", "alt")
@@ -295,7 +295,7 @@ def _schritt(daten, job, teil):
 
 
 def test_a2_workflow_auswertung_verschluckt_keinen_exit(tmp_path):
-    """T7-22 (R2-Fund 1, Plan B′7.4): „bei Exit 2 (Protokoll leer, `ptrace` verweigert, gekuerzter Pfad) gilt A2 als
+    """R2-Fund 1 (Plan B′7.4): „bei Exit 2 (Protokoll leer, `ptrace` verweigert, gekuerzter Pfad) gilt A2 als
     'nicht messbar', nie als gruen“. Gefangen: ein Fehlercode vor `| tee` geht unter der Standard-Shell verloren, und
     ein roter Messlauf-Schritt liess Auswertung und Positiv-Kontrolle ausfallen."""
     daten = yaml.safe_load(_workflow_text())
@@ -358,7 +358,7 @@ def test_a2_workflow_erlaubt_nur_klon_beispiel_und_eigene_werkzeug_venvs():
 
 
 def test_a2_workflow_installiert_test_pakete_und_legt_papiere_im_papier_ort_ab(tmp_path):
-    """T7-23 (R2-Funde 3 und 4, Plan E7-6: „`python scripts/papier_check.py` gegen den Beispiel-Ordner“). Gefangen: der
+    """R2-Funde 3 und 4 ( Plan E7-6: „`python scripts/papier_check.py` gegen den Beispiel-Ordner“). Gefangen: der
     Mess-Job startet pytest ohne Test-Pakete, und die Probe-Papiere lagen nicht am Papier-Ort, sodass `papier_check.py`
     0 Papiere pruefte und trotzdem bestand."""
     daten = yaml.safe_load(_workflow_text())
@@ -481,7 +481,7 @@ def test_messlauf_ruft_jeden_konfigurierten_hook_mit_argumenten_und_ereignis_jso
 
 
 def test_messlauf_hook_fehler_ist_nie_gruen(tmp_path):
-    """T7-24 (R2-Fund 2, Plan E7-6): „Exit != 0 eines Hook-Skripts ist kein Treffer, aber ein Befund, nie gruen durch
+    """R2-Fund 2 (Plan E7-6): „Exit != 0 eines Hook-Skripts ist kein Treffer, aber ein Befund, nie gruen durch
     Weglassen“ (Abnahme B′7.4: „`messen` ohne roten Befund“).
 
     Begruendungszeile V7: der bisherige Test T7-15 verlangte bei Hook-Exit 2 Gesamt-Exit 0; das verschluckte den Befund
@@ -607,12 +607,76 @@ def test_messlauf_abgestuerzter_hook_hinter_huelle_ist_ein_befund(tmp_path, caps
     code = a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
                    runner=lambda p, e: a2._starte(haken, e) if p["name"] == ziel else p["erwartet"])
     assert code == 2
-    # Grenze benannt (Docstring und Workflow-Kopf): Huellen, die stderr selbst verwerfen
+    # Huellen, die stderr selbst verwerfen: Docstring und Workflow-Kopf nennen den Weg (Python-Kern direkt), das
+    # Verhalten prueft test_messlauf_startet_pruefkern_direkt_wenn_die_huelle_stderr_verwirft.
     kopf = _workflow_text().split("\njobs:")[0]
     import ks_bau_a2_lauf as modul
-    for name in ("einordnung_waechter.sh", "ruhig_marke.sh"):
+    for name in a2.huellen_mit_verworfenem_stderr(ROOT / "scripts" / "hooks"):
         assert name in modul.__doc__ and name in kopf, name
-        assert "2>/dev/null" in (ROOT / "scripts" / "hooks" / name).read_text(encoding="utf-8")
+    assert "kern-NN" in modul.__doc__ and "kern-NN" in kopf
+
+
+def test_messlauf_startet_pruefkern_direkt_wenn_die_huelle_stderr_verwirft(tmp_path):
+    """R4-Fund (Plan E7-6: „Exit != 0 eines Hook-Skripts ist kein Treffer, aber ein Befund, nie gruen durch Weglassen“).
+    `ruhig_marke.sh` und `einordnung_waechter.sh` verwerfen stderr ihres Python-Kerns und enden mit 0. Gefangen: ein
+    Absturz des Kerns (Traceback, Exit != 0) hinter solch einer Huelle blieb unsichtbar, der Lauf blieb gruen."""
+    # Ermittlung aus dem Huellen-Text, an einer Nachbildung (nichts abgetippt)
+    hooks = tmp_path / "scripts" / "hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "stumm.sh").write_text('#!/bin/sh\nSCRIPT="$ROOT/scripts/hooks/stumm_kern.py"\n'
+                                    '"$PYBIN" "$SCRIPT" 2>/dev/null\nexit 0\n', encoding="utf-8")
+    (hooks / "laut.sh").write_text('#!/bin/sh\nSCRIPT="$ROOT/scripts/hooks/laut_kern.py"\n"$PYBIN" "$SCRIPT"\n'
+                                   'x=$(cd /x 2>/dev/null)\n# "$PYBIN" "$SCRIPT" 2>/dev/null\n', encoding="utf-8")
+    (hooks / "ohne_kern.sh").write_text('#!/bin/sh\n"$PYBIN" "$KERN" 2>/dev/null\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="ohne_kern.sh"):
+        a2.huellen_mit_verworfenem_stderr(hooks)                  # verwirft stderr, Kern unklar: laut, nie weglassen
+    (hooks / "ohne_kern.sh").unlink()
+    assert a2.huellen_mit_verworfenem_stderr(hooks) == {"stumm.sh": "stumm_kern.py"}
+    # die echten Huellen: genau die zwei bekannten, aus dem Text ermittelt; ihre Kerne gibt es
+    echte = a2.huellen_mit_verworfenem_stderr(ROOT / "scripts" / "hooks")
+    assert set(echte) == {"einordnung_waechter.sh", "ruhig_marke.sh"}, echte
+    assert all((ROOT / "scripts" / "hooks" / kern).is_file() for kern in echte.values())
+    # Probenliste: nach jedem Hook-Aufruf einer solchen Huelle folgt der Kern direkt, mit derselben Eingabe
+    klon = str(tmp_path / "klon")
+    koeder = a2.koeder_pfad("abcd1234")
+    menge = a2.proben("koeder", klon, koeder=koeder, settings=SETTINGS, python="py-x")
+    aufrufe = a2.hook_aufrufe(SETTINGS)
+    erwartet = [(nr, h) for nr, h in enumerate(aufrufe, 1)
+                if re.search(r"scripts/hooks/([\w.-]+\.sh)", h["befehl"])[1] in echte]
+    assert len(erwartet) == 4                                      # je zwei Aufrufe (Stop/Notification, PreToolUse)
+    for nr, hook in erwartet:
+        name = re.search(r"scripts/hooks/([\w.-]+\.sh)", hook["befehl"])[1]
+        stelle = next(i for i, p in enumerate(menge) if p["name"].startswith("hook-%02d-" % nr))
+        kern = menge[stelle + 1]
+        assert kern["name"] == "kern-%02d-%s" % (nr, hook["ereignis"]) and kern["art"] == "hook_kern"
+        assert kern["argv"] == ["py-x", str(Path(klon) / "scripts" / "hooks" / echte[name])]
+        assert kern["eingabe"] == hook["eingabe"] == menge[stelle]["eingabe"] and kern["erwartet"] == 0
+    assert len([p for p in menge if p["art"] == "hook_kern"]) == 4
+    # Wertung: Exit und Traceback des Kerns zaehlen; die Huelle selbst meldet 0
+    kerne = [p["name"] for p in menge if p["art"] == "hook_kern"]
+
+    def lauf(antwort, ziel):
+        def runner(probe, env):
+            return antwort if probe["name"] == ziel else probe["erwartet"]
+        pfad = tmp_path / "k.json"
+        code = a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
+                       runner=runner, ergebnis=pfad)
+        return code, json.loads(pfad.read_text(encoding="utf-8"))
+    for ziel in kerne:
+        assert lauf((0, ""), ziel)[0] == 0
+        code, daten = lauf((1, "Traceback (most recent call last):\n  File x\nValueError: y\n"), ziel)
+        assert code == 2 and len(daten["proben"]) == len(menge)     # Absturz: nicht gelaufen, alle Proben laufen weiter
+        assert lauf((1, "ohne Traceback"), ziel)[0] == 1              # Exit != 0 allein ist ein Befund
+        assert lauf((0, "Traceback (most recent call last)"), ziel)[0] == 2
+        assert lauf((127, ""), ziel)[0] == 2
+    # Systemgrenze: ein Kern, der abstuerzt, wird ueber `_starte` aufgenommen (echter Start, harmloser Ersatz-Kern)
+    haken = dict(next(p for p in menge if p["art"] == "hook_kern"), cwd=str(tmp_path),
+                 argv=[sys.executable, "-c", "raise ValueError('kern stuerzt ab')"], eingabe="{}")
+    rc, ausgabe = a2._starte(haken, dict(os.environ))
+    assert rc != 0 and "Traceback (most recent call last)" in ausgabe
+    code = a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
+                   runner=lambda p, e: a2._starte(haken, e) if p["name"] == kerne[0] else p["erwartet"])
+    assert code == 2
 
 
 def test_messlauf_bricht_ohne_semgrep_laut_ab(tmp_path, monkeypatch, capsys):
@@ -632,6 +696,42 @@ def test_messlauf_bricht_ohne_semgrep_laut_ab(tmp_path, monkeypatch, capsys):
     antwort_gut = subprocess.CompletedProcess(["semgrep"], 0, a2.SEMGREP_VERSION + "\n", "")
     assert a2.semgrep_pruefen(which=lambda n: "/x/semgrep", run=lambda *a, **k: antwort_gut) is None
     assert re.fullmatch(r"\d+\.\d+\.\d+", a2.SEMGREP_VERSION)
+
+
+def test_a2_workflow_stellt_semgrep_mit_schwesterprogramm_bereit(tmp_path):
+    """R4-Fund (Plan B′7.4: „prueft vor dem Lauf, dass `semgrep --version` antwortet, und bricht sonst laut ab“).
+    `semgrep scan` startet `pysemgrep` ueber PATH. Gefangen: nur `semgrep` war verlinkt, der Scan scheiterte erst im
+    Lauf; die Pruefung vor dem Lauf prueft jetzt beide Programme und bricht sonst laut ab (je Job)."""
+    daten = yaml.safe_load(_workflow_text())
+    bash = shutil.which("bash")
+    assert bash, "Begruendung: ohne bash laesst sich die Bereitschafts-Pruefung nicht nachstellen"
+    for job in ("mess", "koeder"):
+        schritte = daten["jobs"][job]["steps"]
+        install = next(s["run"] for s in schritte if "semgrep" in s.get("name", "") and "install" in s["name"])
+        for programm in ("semgrep", "pysemgrep"):
+            assert ('ln -s "$RUNNER_TEMP/semgrep-venv/bin/%s" "$RUNNER_TEMP/semgrep-bin/%s"' % (programm, programm)
+                    in install), (job, programm)
+        lauf_schritt = next(s["run"] for s in schritte if s.get("name", "").startswith("Messlauf unter strace"))
+        vorspann = lauf_schritt[:lauf_schritt.index("strace -f")]       # alles vor dem Lauf unter strace
+        assert "semgrep --version" in vorspann and "pysemgrep" in vorspann, job
+        # nachgestellt unter `bash -eo pipefail`, PATH nur mit Ersatz-Programmen
+        for da, erwartet_ok in ((("semgrep", "pysemgrep"), True), (("semgrep",), False), (("pysemgrep",), False)):
+            ordner = tmp_path / ("%s-%s" % (job, "-".join(da)))
+            ordner.mkdir()
+            for programm in da:
+                datei = ordner / programm
+                datei.write_text("#!/bin/sh\necho 1.190.0\n", encoding="utf-8")
+                datei.chmod(0o755)
+            antwort = subprocess.run([bash, "-eo", "pipefail", "-c", vorspann], env={"PATH": ordner.as_posix()},
+                                     capture_output=True, text=True)
+            assert (antwort.returncode == 0) == erwartet_ok, (job, da, antwort.stderr)
+            if not erwartet_ok:
+                assert "ABBRUCH" in antwort.stderr, (job, da, antwort.stderr)
+    # die Messlatte bricht ebenfalls ab, wenn das Schwesterprogramm fehlt
+    antwort_gut = subprocess.CompletedProcess(["semgrep"], 0, a2.SEMGREP_VERSION + "\n", "")
+    fehler = a2.semgrep_pruefen(which=lambda n: "/x/semgrep" if n == "semgrep" else None,
+                                run=lambda *a, **k: antwort_gut)
+    assert fehler and "pysemgrep" in fehler
 
 
 # --- Import-Kette per AST (T7-18)
@@ -741,7 +841,7 @@ def test_koeder_menge_enthaelt_keinen_papier_leser(tmp_path):
     for probe in proben:
         assert "--help" not in probe["argv"] and "pytest" not in " ".join(probe["argv"])
         assert probe["name"] not in ("collect", "tests")
-        assert probe["art"] in ("messlatte", "hook", "git")
+        assert probe["art"] in ("messlatte", "hook", "hook_kern", "git")
     for probe in proben:
         if probe["art"] == "git":
             continue
