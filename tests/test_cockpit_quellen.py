@@ -3880,6 +3880,9 @@ def test_mutation_trend_lauf_ohne_frisches_artefakt_oserror(mutlauf):
 def test_routinen_quelle_nimmt_externe_zeile_in_schema_und_anzahl_auf(monkeypatch, tmp_path):
     import worker_ablage as wa
     import worker_tafel as wt
+    # V7 (Nachtrag Luecke 6 U1 #5029): cq.routinen() liest zeitplan_lesen() der Werkstatt-Wurzel; die ist hier Eingabe.
+    # Ohne docs/worker (Export) liest sie die Vorlagen unter tests/fixtures/worker_vorlagen (Pruefaussage unveraendert).
+    monkeypatch.setenv("REPO_ROOT", str(Path(__file__).resolve().parent / "fixtures" / "worker_vorlagen"))
     monkeypatch.setattr(wa.ablage_zustand, "pfad", lambda name: tmp_path / name)
     with wa._verbindung(schreiben=True) as db:
         db.execute("INSERT INTO runner_workflow_pruefung VALUES (?,?,?,?,?,?)",
