@@ -123,3 +123,5 @@ offen und muss vor einer Veröffentlichung entschieden werden;
 der Entwurf ist keine abgeschlossene rechtliche Freigabe.
 
 Hinweis: Tickets landen in zwei Läufen, erst der Code, dann das Papier (Probe B'4.6).
+
+Hinweis: Wegwerf-Probe B'7.2 (Ticket #5031) prüft jeden gh-Aufruf mit issue auf das Repo kalter-stern.
