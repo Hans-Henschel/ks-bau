@@ -80,6 +80,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import ks_bau_strace_auswertung as auswertung
@@ -319,6 +320,11 @@ def messen_bewerten(ergebnis, art="messen", rc=None):
         return 2, "nicht messbar: dynamische Probe Exit %r" % (dyn,), zahlen
     statisch_exit = statisch.get("exit_code")
     if statisch_exit == 0:
+        offen0 = sorted(n for n, a in zahlen.items() if a["status"] == "nicht_messbar")
+        gruende0 = statisch.get("nicht_messbar_gruende")
+        if offen0 or gruende0:
+            return 2, "nicht messbar: Zaehler gruen gemeldet, aber nicht jede Art gemessen (%s; Gruende %s)" % (
+                ", ".join(offen0) or "keine Art", json.dumps(gruende0, ensure_ascii=True, sort_keys=True)), zahlen
         return 0, "Zaehler gruen: " + json.dumps(zahlen, ensure_ascii=True, sort_keys=True), zahlen
     if statisch_exit == 1:
         offen = sorted(n for n, a in zahlen.items() if a["status"] == "nicht_messbar")
@@ -514,11 +520,21 @@ def lauf(job, klon, *, beispiel=None, koeder=None, runner=None, ergebnis=None, s
     bekannte_abstuerze = 0
     zeilen, code = [], 0
     for probe in menge:
+        if probe.get("ergebnis_datei"):
+            # cr-5: ein Ergebnis aus einem frueheren Lauf darf nie gewertet werden; es zaehlt nur, was dieser Lauf erzeugt.
+            try:
+                Path(probe["ergebnis_datei"]).unlink(missing_ok=True)
+            except OSError as exc:
+                print("ABBRUCH: altes Ergebnis %s nicht entfernbar (%s): nicht messbar" % (probe["ergebnis_datei"], exc),
+                      file=sys.stderr)
+                return 2
+        start_zeit = time.monotonic()
         try:
             antwort = runner(probe, env)
         except OSError as exc:
             print("Befund: Probe %s nicht startbar: %s" % (probe["name"], exc))
             antwort = None
+        dauer = time.monotonic() - start_zeit
         rc, ausgabe = antwort if isinstance(antwort, tuple) else (antwort, "")
         wort = "Hook" if probe["art"] in HOOK_ARTEN else "Probe"
         marke = absturz_marke(ausgabe) if probe["art"] in HOOK_ARTEN and rc is not None else None
@@ -534,8 +550,8 @@ def lauf(job, klon, *, beispiel=None, koeder=None, runner=None, ergebnis=None, s
                    "nicht_gelaufen": nicht_gelaufen}
         warten = einlass_warten(ausgabe) if probe["art"] in HOOK_ARTEN else None
         if warten:
-            eintrag["einlass_warten"] = warten
-            print("Hinweis: Einlass hat bei %s gewartet (kein Absturz): %s" % (probe["name"], warten))
+            eintrag["einlass_warten"] = "%s (Wartezeit des Hook-Aufrufs: %.1f s)" % (warten, dauer)
+            print("Hinweis: Einlass hat bei %s gewartet (kein Absturz): %s" % (probe["name"], eintrag["einlass_warten"]))
         bewertet = None
         if probe.get("ergebnis_datei") and rc is not None and rc not in NICHT_GELAUFEN_EXIT and rc >= 0:
             # U3 a9: Exit 1 der Messlatte ist nur mit allen Arten gemessen eine offene Grenze, sonst nicht messbar

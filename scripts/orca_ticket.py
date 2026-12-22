@@ -695,7 +695,15 @@ class Naht:
             if wert:
                 if not os.path.isabs(wert):
                     raise Abbruch(f"Papier-Ordner zu Ticket #{nr}: {name}={wert!r} ist nicht absolut")
-                return Path(wert)
+                # Sammel-Nachbesserung 2 (cr-3): die Variable nennt EINEN Ordner, nicht jeden; sie gilt nur fuer das Ticket,
+                # dessen Zweig dort nachweislich steht, sonst Standard-Ort (nie ein fremder Ordner).
+                if os.path.lexists(wert):
+                    try:
+                        zweig = self.git("rev-parse", "--abbrev-ref", "HEAD", cwd=Path(wert), erlaubt=(0, 1, 128)).stdout.strip()
+                    except (Abbruch, OSError):
+                        zweig = ""
+                    if re.fullmatch(r"ticket/%s-.+" % re.escape(str(nr)), zweig):
+                        return Path(wert)
         return Path(self.werkstueck_pfad(PAPIER_PROJEKT, nr))
 
     def papier_vorhanden(self, nr, code_ordner=None):
@@ -1219,7 +1227,7 @@ def weg_erkennen(naht, nr, ordner=None):
         # (KS_SYSTEM_ORT, Ablage, Hauptordner) vorbei (cr-4)
         return weg_von(nr, ordner, git_fn=git_lesen, gh_fn=naht.gh, klon=naht.grundkopie_pfad(WERKZEUG_PROJEKT),
                        papier_repo=naht.grundkopie_pfad(PAPIER_PROJEKT),
-                       papier_ordner=naht.werkstueck_pfad(PAPIER_PROJEKT, nr))
+                       papier_ordner=naht.papier_soll(nr))
     except SystemExit as exc:
         raise Abbruch(str(exc.code)) from exc
 
@@ -3008,6 +3016,12 @@ def _ruhe_ks_bau_ordnerlos(naht, nr):
     try:
         return weg_erkennen(naht, nr) == "ks-bau"
     except Abbruch as exc:
+        # Sammel-Nachbesserung 2 (cr-3): ein unlesbarer Klon sperrt kein eindeutig altes Ticket (Alt-Vermerk ohne `ks-bau:`-Paar);
+        # ein Widerspruch ("nicht eindeutig") und jedes andere Ticket bleiben Abbruch.
+        if "nicht bestimmbar" in str(exc) and _weg_schon_alt(naht, nr, []):
+            print(f"HINWEIS: ks-bau-Klon unlesbar, Weg von #{nr} ist am Alt-Vermerk eindeutig alt; ruhen laeuft auf dem Alt-Weg: {exc}",
+                  file=sys.stderr)
+            return False
         if all(teil in str(exc) for teil in _WEG_OHNE_BELEG):
             print(f"HINWEIS: Weg von #{nr} ohne Beleg (nur ein Papier-Zweig); ruhen laeuft auf dem Alt-Weg: {exc}", file=sys.stderr)
             return False
@@ -3098,6 +3112,8 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None):
             if s.ordner is None:     # Teilzustand: nur belegt, wenn Zweig auf origin UND ein Vermerk beide Seiten traegt
                 # Runde 2, cr-3: nur Zweige, die der erste Lauf sichern musste (ungelandet); ein gelandeter Zweig steht nie im Vermerk
                 paare = _ruhe_paare_ungelandet(naht, s, remote[s.art])
+                if not paare and not any(ungelandet for _, ungelandet in zweige[s.art]):
+                    continue         # Sammel-Nachbesserung 2 (cr-2): "Seite leer" (nichts Ungelandetes lokal oder auf origin) ist kein Teilzustand
                 lokal_offen = [z for z, ungelandet in zweige[s.art] if ungelandet
                                and not any(naht.git("merge-base", "--is-ancestor", z, sha, erlaubt=(0, 1),
                                                     cwd=s.haupt).returncode == 0 for _, sha in remote[s.art])]
@@ -3754,14 +3770,24 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
     klon = naht.grundkopie_pfad(WERKZEUG_PROJEKT)
     klon_zweige = []
     if klon.is_dir():
-        roh = naht.git("worktree", "list", "--porcelain", "-z", cwd=klon).stdout
-        klon_ordner = any(re.fullmatch(rf"branch refs/heads/ticket/{re.escape(nr)}-.+", z)
-                         for z in roh.split("\0"))
-        klon_zweige = naht.git("branch", "--list", f"ticket/{nr}-*",
-                               "--format=%(refname:short)", cwd=klon).stdout.splitlines()
+        # Sammel-Nachbesserung 2 (gc-s1-v0-1): ein unlesbarer Klon ist nur fuer den ks-bau-Weg oder einen unbestimmbaren Weg
+        # fatal (Schreib-Modus); der Lese-Modus berichtet ihn, ein eindeutig altes Ticket laeuft weiter (wie in `worktrees()`).
+        try:
+            roh = naht.git("worktree", "list", "--porcelain", "-z", cwd=klon).stdout
+            klon_ordner = any(re.fullmatch(rf"branch refs/heads/ticket/{re.escape(nr)}-.+", z)
+                             for z in roh.split("\0"))
+            klon_zweige = naht.git("branch", "--list", f"ticket/{nr}-*",
+                                   "--format=%(refname:short)", cwd=klon).stdout.splitlines()
+        except (Abbruch, OSError) as exc:
+            klon_ordner, klon_zweige = False, []
+            if not lesend and not _weg_schon_alt(naht, nr, []):
+                raise Abbruch(f"ks-bau-Klon {klon} nicht lesbar ({exc}); Weg des Tickets #{nr} nicht als alt belegt; "
+                              "nichts geaendert") from exc
+            print(f"HINWEIS: ks-bau-Klon {klon} nicht lesbar ({exc}); seine Zweige und Ordner fehlen in dieser Pruefung",
+                  file=sys.stderr)
         if klon_ordner:
             raise Abbruch(f"Ticket #{nr}: Git-Worktree im ks-bau-Klon vorhanden; nichts geaendert")
-    if any(z.nr == nr for z in worktrees(naht, nr=str(nr))):
+    if any(z.nr == nr for z in worktrees(naht, lesend=lesend, nr=str(nr))):
         raise Abbruch(f"Ticket #{nr}: Git-Worktree vorhanden; nichts geaendert")
     if naht.werkstuecke(nr):
         raise Abbruch(f"Ticket #{nr}: Werkstueck auf Platte, aber kein Steuer-Ordner; nichts geraeumt")
@@ -7348,9 +7374,14 @@ def main(argv=None, *, naht=None):
         if args.rechner is not None:
             print(fern_beenden(n, args, handgriffe=handgriff_entscheid))
             return 0
-        ziele = worktrees(n, sammel=True)
         wort = args.sammel_wort if args.alle_pruefen else args.hans_wort
         lesend = args.pruefen or (args.alle_pruefen and not wort)
+        if args.ticket is not None and not args.alle_pruefen:
+            # Sammel-Nachbesserung 2 (gc-s1-v0-2): ein Einzel-Ticket liest den Klon fail-closed (`nr`, `lesend`), nie als
+            # Sammellauf; sonst gilt ein ks-bau-Ticket bei unlesbarem Klon faelschlich als ordnerlos.
+            ziele = worktrees(n, lesend=lesend, nr=str(args.ticket))
+        else:
+            ziele = worktrees(n, sammel=True)
         if args.tickets is not None:
             nummern = list(dict.fromkeys(args.tickets.split(",")))
             ziele = [z for z in ziele if z.nr in nummern]

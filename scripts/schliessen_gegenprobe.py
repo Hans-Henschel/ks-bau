@@ -194,6 +194,7 @@ def prueftermin_marker(traeger, nr):
         return traeger, grund, False
     import worker_prueftermin as wp
     import worker_tafel as wt
+    import wurzeln
     try:
         wurzel = wp.papier_wurzel()
         lesemenge = {(wurzel / p).resolve() for p in wp.plan_dateien_lesen()}
@@ -227,7 +228,7 @@ def prueftermin_marker(traeger, nr):
             return traeger, "Routine prueftermin noch nie gelaufen", False  # (8a)
         if any(z.startswith("prueftermin ·") for z in lage["ausgeblieben"]):
             return traeger, "Routine prueftermin ausgeblieben", False  # (8b)
-    except (OSError, ValueError, wt.WorkerFehler) as exc:
+    except (OSError, ValueError, wt.WorkerFehler, wurzeln.WurzelFehler) as exc:
         return traeger, f"Prüftermin-Nachweis nicht lesbar: {exc}", False
     return "\n".join(z for z in traeger.splitlines() if z not in zeilen), "", True
 

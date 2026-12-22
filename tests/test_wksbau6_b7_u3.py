@@ -477,7 +477,9 @@ def _echte_naht(welt):
     return SimpleNamespace(
         git=git, gh=lambda *a, **k: welt.gh(*a),
         grundkopie_pfad=lambda projekt: welt.klon if projekt == ts.WERKZEUG_PROJEKT else welt.haupt,
-        werkstueck_pfad=lambda projekt, nr: welt.ablage / projekt / str(nr))
+        werkstueck_pfad=lambda projekt, nr: welt.ablage / projekt / str(nr),
+        # V7-Begruendung (cr-3): `weg_erkennen` fragt den Soll-Ort ueber `papier_soll`; der Fake liefert denselben Ort wie `werkstueck_pfad`
+        papier_soll=lambda nr: welt.ablage / ts.PAPIER_PROJEKT / str(nr))
 
 
 def test_weg_erkennen_liest_papier_repo_und_papier_ordner_ueber_die_naht(welt, monkeypatch):
@@ -1455,22 +1457,26 @@ def test_ruhen_ordnerlos_bricht_bei_unlesbarem_klon_vor_jeder_wirkung_ab(tmp_pat
     assert (len(w.effects), len(w.vermerke()), [a for _, a, _ in w.git_cwd if a[0] == "push"]) == vorher
 
 
+# V7-Begruendung (cr-3): `_ruhe_ks_bau_ordnerlos` liest bei einem Abbruch der Weg-Erkennung die Ticket-Kommentare (`gh`); Stub ohne Kommentare
+_STUB_NAHT = SimpleNamespace(gh=lambda *a, **k: json.dumps({"comments": []}))
+
+
 def test_ruhen_ordnerlos_alt_befund_bleibt_der_alt_weg(monkeypatch):
     """T7-55 (Runde 3, gc-s1-v0-2): nur der eindeutige Befund `alt` oder `None` fuehrt auf den Alt-Weg (kein Abbruch)."""
     for befund, erwartet in (("alt", False), (None, False), ("ks-bau", True)):
         monkeypatch.setattr(ot, "weg_erkennen", lambda naht, nr, ordner=None, b=befund: b)
-        assert ot._ruhe_ks_bau_ordnerlos(None, "9999") is erwartet
+        assert ot._ruhe_ks_bau_ordnerlos(_STUB_NAHT, "9999") is erwartet
 
     def bricht(naht, nr, ordner=None, text="Klon unlesbar"):
         raise ot.Abbruch(text)
     monkeypatch.setattr(ot, "weg_erkennen", bricht)
     with pytest.raises(ot.Abbruch, match="Klon unlesbar"):
-        ot._ruhe_ks_bau_ordnerlos(None, "9999")
+        ot._ruhe_ks_bau_ordnerlos(_STUB_NAHT, "9999")
     # Widerspruch (2d): Zweig im Klon UND Papier-Repo, Vermerk ohne ks-bau-Paar: bleibt ein Abbruch
     monkeypatch.setattr(ot, "weg_erkennen", lambda naht, nr, ordner=None: bricht(
         naht, nr, text="Weg von #9999 nicht eindeutig: Zweig im ks-bau-Klon: ja, Zweig im Papier-Repo: ja, Ruhe-Vermerk ohne ks-bau-Paar"))
     with pytest.raises(ot.Abbruch, match="nicht eindeutig"):
-        ot._ruhe_ks_bau_ordnerlos(None, "9999")
+        ot._ruhe_ks_bau_ordnerlos(_STUB_NAHT, "9999")
 
 
 def test_ruhen_ordnerlos_alt_ticket_ohne_jeden_beleg_laeuft_laut_auf_dem_alt_weg(tmp_path, monkeypatch, capsys):
@@ -1569,10 +1575,14 @@ def test_naht_papier_soll_und_vorhanden_folgen_dem_vertrag_mit_echtem_wurzeln(tm
         monkeypatch.setattr(ts, "_ablage", lambda: tmp_path / "ablage")
         soll = tmp_path / "ablage" / ts.PAPIER_PROJEKT / "2118"
     else:
-        soll = tmp_path / "root" / "2118"
-        monkeypatch.setenv("KS_PAPIER_ROOT", str(soll))
+        wurzel_ordner = tmp_path / "root" / "2118"
+        monkeypatch.setenv("KS_PAPIER_ROOT", str(wurzel_ordner))
         with pytest.raises(ts.wurzeln.WurzelFehler):      # der echte Vertrag kennt den fehlenden Ordner nur als Fehler
             ts.wurzeln.papier_basis(workspace_root=str(tmp_path))
+        # Begruendung (Sammel-Nachbesserung 2, cr-3): `KS_PAPIER_ROOT` gilt nur, wo der Papier-Ordner des Tickets nachweislich
+        # steht (siehe `test_papier_soll_nimmt_papier_root_nur_fuer_das_eigene_ticket`); fehlt der Ordner, gilt der Standard-Ort.
+        monkeypatch.setattr(ts, "_ablage", lambda: tmp_path / "ablage")
+        soll = tmp_path / "ablage" / ts.PAPIER_PROJEKT / "2118"
     assert n.papier_soll("2118") == soll
     assert n.papier_vorhanden("2118") is None and n.papier_vorhanden("2118", tmp_path) is None
     soll.mkdir(parents=True)
@@ -1598,8 +1608,10 @@ def test_papier_gesichert_suchen_findet_den_zweig_bei_fehlendem_papier_ordner_un
         monkeypatch.setattr(ts, "_ablage", lambda: tmp_path / "ablage")
         soll = tmp_path / "ablage" / ts.PAPIER_PROJEKT / "2118"
     else:
-        soll = tmp_path / "root" / "2118"
-        monkeypatch.setenv("KS_PAPIER_ROOT", str(soll))
+        # Begruendung (Sammel-Nachbesserung 2, cr-3): ein `KS_PAPIER_ROOT` auf einen fehlenden Ordner gilt nicht, es gilt der Standard-Ort
+        monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path / "root" / "2118"))
+        monkeypatch.setattr(ts, "_ablage", lambda: tmp_path / "ablage")
+        soll = tmp_path / "ablage" / ts.PAPIER_PROJEKT / "2118"
     n = _EchtNaht(haupt, tmp_path / "klon-nicht-vorhanden", [_vermerk_text("2118", zweig, sha)])
 
     def weiter(text):
@@ -2246,3 +2258,209 @@ def test_messen_bewertung_zaehler_rot_ist_offene_grenze_nur_wenn_alle_arten_geme
     flach = _messen_bericht()["statisch"]                                  # Koeder-Job: `zaehler` liefert den statischen Bericht
     assert bewerten(flach, art="zaehler")[0] == 0
     assert bewerten(dict(flach, exit_code=2, nicht_messbar_gruende={"a": "b"}), art="zaehler")[0] == 2
+
+
+# --- Sammel-Nachbesserung 2 (Gesamt-Audit 52a5711ea583): je Fund ein Testfall ---------------------------------------
+
+def test_prueftermin_marker_meldet_unbrauchbaren_papier_ort_als_nicht_pruefbar(monkeypatch):
+    """T7-57 (cr-1): ein unbrauchbares `KS_PAPIER_ROOT` (echter `wurzeln`-Vertrag) endet als Urteil "nicht lesbar", nie als Traceback.
+
+    Gefangener Fehler: `WurzelFehler` (RuntimeError) lief an `except (OSError, ValueError, WorkerFehler)` vorbei."""
+    import schliessen_gegenprobe as sg
+    import worker_prueftermin as wp
+    monkeypatch.setattr(wp, "ROOT", None)
+    monkeypatch.setenv("KS_PAPIER_ROOT", "relativ/nicht/absolut")
+    rest, grund, frei = sg.prueftermin_marker("Prüftermin bei Routine prueftermin: a.md · 2026-12-01", "1")
+    assert frei is False and "nicht lesbar" in grund, grund
+
+
+def test_vertretung_schalter_meldet_unbrauchbaren_papier_ort_lesbar(monkeypatch, capsys):
+    """T7-57 (cr-6): `vertretung_schalter an` mit unbrauchbarem `KS_PAPIER_ROOT` endet mit Exit 2 und lesbarer Meldung.
+
+    Gefangener Fehler: ungefangener `WurzelFehler` ausserhalb jedes `try` (Traceback)."""
+    import vertretung_schalter as vs
+    monkeypatch.setenv("KS_PAPIER_ROOT", "relativ/nicht/absolut")
+    assert vs.main(["an"], uac=lambda *a: False) == 2
+    assert "nicht bestimmbar" in capsys.readouterr().err
+
+
+def _seite_leeren(w, seite):
+    """Die Seite ist leer: Ordner weg, Zweig lokal und auf origin weg (nichts Ungelandetes)."""
+    if seite == "papier":
+        _rgit(w.haupt, "worktree", "remove", str(w.target))
+        w.entry = False
+        _rgit(w.haupt, "branch", "-D", RZWEIG)
+        _rgit(w.haupt, "push", "-q", "origin", "--delete", RZWEIG)
+    else:
+        _rgit(w.klon, "worktree", "remove", str(w.code))
+        w.code_entry = False
+        _rgit(w.klon, "branch", "-D", RZWEIG)
+        _rgit(w.klon, "push", "-q", "origin", "--delete", RZWEIG)
+
+
+@pytest.mark.parametrize("seite", ["papier", "code"])
+def test_ruhen_ks_bau_leere_seite_ist_kein_teilzustand(tmp_path, monkeypatch, capsys, seite):
+    """T7-50 (cr-2): fehlt eine Seite und hat sie weder lokal noch auf origin einen ungelandeten Zweig, wird nur die vorhandene Seite
+    gesichert und geraeumt; fehlt der Code-Zweig, traegt der Vermerk `ks-bau:kein-zweig`.
+
+    Gefangener Fehler: "Teilzustand nicht belegt" beim ersten `ruhen` mit nur einem vorhandenen Ordner."""
+    handgriffe_abfangen(monkeypatch)
+    w = KWelt(tmp_path / "w", monkeypatch)
+    _seite_leeren(w, seite)
+    rc, out = ruhen_lauf(w, capsys)
+    assert rc == 0, out
+    assert not w.target.exists() and not w.code.exists()
+    (text,) = w.vermerke()
+    kopf = text.split("\n", 1)[0]
+    if seite == "code":
+        assert f"ks-bau:{ot.RUHE_KEIN_ZWEIG}" in kopf.split(), kopf
+    else:
+        assert f"ks-bau:{RZWEIG}@{w.code_kopf}" in kopf.split(), kopf
+
+
+def test_papier_soll_nimmt_papier_root_nur_fuer_das_eigene_ticket(tmp_path, monkeypatch):
+    """T7-53 (cr-3): `KS_PAPIER_ROOT` gilt nur, wenn dort der Papier-Ordner von `<nr>` steht (Zweig `ticket/<nr>-*`); fuer jede
+    andere Nummer und bei fehlendem Ordner gilt der Standard-Ort.
+
+    Gefangener Fehler: dieselbe Variable lieferte fuer JEDE Nummer denselben (fremden) Ordner."""
+    haupt, _ = _echt_papier_repo(tmp_path, "ticket/111-x")
+    ordner = tmp_path / "wt111"
+    _rgit(haupt, "checkout", "-q", "main")
+    _rgit(haupt, "worktree", "add", "-q", str(ordner), "ticket/111-x")
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(ordner))
+    monkeypatch.setattr(ts, "_ablage", lambda: tmp_path / "ablage")
+    n = ot.Naht()
+    assert n.papier_soll("111") == ordner
+    assert n.papier_soll("222") == tmp_path / "ablage" / ts.PAPIER_PROJEKT / "222"
+
+
+def test_weg_erkennen_nutzt_den_papier_soll_ort(tmp_path, monkeypatch):
+    """T7-53 (gc-s1-v0-3): `weg_erkennen()` reicht `naht.papier_soll(nr)` als Papier-Ordner an `weg_von()`, nicht `werkstueck_pfad`.
+
+    Gefangener Fehler: Weg-Erkennung und `auf`/`ruhen` meinten verschiedene Papier-Ordner."""
+    gesehen = []
+    monkeypatch.setattr(ts, "weg_von", lambda nr, ordner, **kw: gesehen.append(kw["papier_ordner"]) or "alt")
+    naht = SimpleNamespace(git=None, gh=None, grundkopie_pfad=lambda p: tmp_path / "g",
+                           werkstueck_pfad=lambda p, nr: tmp_path / "falsch", papier_soll=lambda nr: tmp_path / "soll")
+    assert ot.weg_erkennen(naht, "5") == "alt" and gesehen == [tmp_path / "soll"]
+
+
+def _klon_defekt_naht(tmp_path, kommentare):
+    klon = tmp_path / "klon"
+    klon.mkdir(exist_ok=True)
+
+    def git(*args, cwd=None, **kw):
+        if cwd is not None and Path(cwd) == klon:
+            raise ot.Abbruch("git %s: Exit 128 (Test: Klon unlesbar)" % args[0])
+        return SimpleNamespace(stdout="", returncode=0)
+    return SimpleNamespace(
+        orca=lambda *a: {"truncated": False, "hostScope": {"omittedHostIds": []}, "worktrees": []},
+        grundkopie_pfad=lambda projekt: klon, git=git,
+        gh=lambda *a: json.dumps({"comments": [{"body": b, "createdAt": "2026-12-16T10:00:00Z"} for b in kommentare]}))
+
+
+def test_ohne_ordner_beenden_schuetzt_den_klon_und_reicht_lesend_durch(tmp_path, monkeypatch, capsys):
+    """T7-53 (gc-s1-v0-1): unlesbarer Klon: Lese-Modus berichtet (Hinweis) und laeuft weiter, `worktrees()` bekommt `lesend`; Schreib-
+    Modus bricht bei unbestimmbarem Weg ab, laeuft bei eindeutig altem Ticket weiter.
+
+    Gefangener Fehler: ungeschuetzter `worktree list`/`branch --list` im Klon (Traceback/Abbruch) und fehlendes `lesend`."""
+    aufrufe = []
+
+    def spaeh(naht, zeit=None, lesend=False, nr=None, sammel=False):
+        aufrufe.append((lesend, nr))
+        raise ot.Abbruch("Test-Ende")
+    monkeypatch.setattr(ot, "worktrees", spaeh)
+    with pytest.raises(ot.Abbruch, match="Test-Ende"):
+        ot.ohne_ordner_beenden(_klon_defekt_naht(tmp_path, []), "9190", None, True)
+    assert aufrufe == [(True, "9190")] and "HINWEIS" in capsys.readouterr().err
+    with pytest.raises(ot.Abbruch, match="nicht lesbar"):
+        ot.ohne_ordner_beenden(_klon_defekt_naht(tmp_path, []), "9190", "ja", False)
+    alt = ["<!-- ks-ruht #9190 ticket/9190-x@%s -->\nRuhen" % ("a" * 40)]
+    with pytest.raises(ot.Abbruch, match="Test-Ende"):
+        ot.ohne_ordner_beenden(_klon_defekt_naht(tmp_path, alt), "9190", "ja", False)
+    assert aufrufe[-1] == (False, "9190")
+
+
+def test_ende_einzelticket_fragt_worktrees_mit_nr_und_lesend_nicht_als_sammellauf(monkeypatch):
+    """T7-53 (gc-s1-v0-2): `ende --ticket <nr>` ruft `worktrees(nr=..., lesend=...)`, nie `sammel=True`.
+
+    Gefangener Fehler: bei unlesbarem Klon galt ein ks-bau-Ticket als ordnerlos (Sammellauf nimmt die Klon-Ordner aus der Liste)."""
+    aufrufe = []
+
+    def spaeh(naht, zeit=None, lesend=False, nr=None, sammel=False):
+        aufrufe.append(dict(lesend=lesend, nr=nr, sammel=sammel))
+        raise ot.Abbruch("Test-Ende")
+    monkeypatch.setattr(ot, "worktrees", spaeh)
+    naht = SimpleNamespace(rolle=lambda p: next(iter(ot.ROLLEN_DELEGATOR)), rolle_veraltet=lambda p: "")
+    assert ot.main(["ende", "--ticket", "9601", "--pruefen"], naht=naht) != 0
+    assert aufrufe == [dict(lesend=True, nr="9601", sammel=False)]
+
+
+def test_ruhen_ordnerlos_eindeutig_altes_ticket_liest_den_klon_nicht(monkeypatch):
+    """T7-55 (cr-3, zweiter Fund): ein Ticket mit Alt-Vermerk (ohne `ks-bau:`-Paar) geht auf den Alt-Weg, auch wenn die Weg-Erkennung
+    am unlesbaren Klon scheitern wuerde.
+
+    Gefangener Fehler: `weg_erkennen` las den Klon auch fuer eindeutig alte Tickets und brach ab."""
+    def bricht(naht, nr, ordner=None):
+        raise ot.Abbruch("Weg von #9199 nicht bestimmbar: Klon nicht lesbar")
+    monkeypatch.setattr(ot, "weg_erkennen", bricht)
+    alt = [{"body": "<!-- ks-ruht #9199 ticket/9199-x@%s -->\nRuhen" % ("a" * 40), "createdAt": "2026-12-16T10:00:00Z"}]
+    naht = SimpleNamespace(gh=lambda *a: json.dumps({"comments": alt}))
+    assert ot._ruhe_ks_bau_ordnerlos(naht, "9199") is False
+
+
+def test_messen_bewertung_gruen_mit_nicht_messbarer_art_ist_nicht_messbar():
+    """T7-38 (gc-s1-v0-3): statisch Exit 0, aber eine Art `nicht_messbar` oder Gruende gesetzt -> Exit 2.
+
+    Gefangener Fehler: `statisch_exit == 0` gab sofort 0 zurueck, ohne die Arten zu pruefen."""
+    bewerten = _a2().messen_bewerten
+    assert bewerten(_messen_bericht(statisch=0, nicht_messbar=True))[0] == 2
+    assert bewerten(_messen_bericht(statisch=0, gruende={"x": "Grund"}))[0] == 2
+    assert bewerten(_messen_bericht(statisch=0))[0] == 0
+
+
+def test_messlauf_loescht_altes_messlatte_ergebnis_und_wertet_nur_neues(tmp_path):
+    """T7-38 (cr-5): ein `messlatte-ergebnis.json` aus einem frueheren Lauf wird vor dem Lauf geloescht; schreibt die Messlatte
+    nichts, ist das Ergebnis nicht messbar (Exit 2), nie das alte Gruen.
+
+    Gefangener Fehler: die Bewertung bevorzugte die Datei des frueheren Laufs."""
+    a2 = _a2()
+    settings = _ROOT / ".claude" / "settings.json"
+    klon, koeder = str(tmp_path / "klon"), a2.koeder_pfad("abcd1234")
+    alt = {"exit_code": 0, "rote_arten": {}, "information": {}, "nicht_messbar_gruende": {}}
+    ergebnis_datei = Path(next(p for p in a2.proben("koeder", klon, koeder=koeder, settings=settings)
+                               if p["art"] == "messlatte")["ergebnis_datei"])
+    ergebnis_datei.parent.mkdir(parents=True, exist_ok=True)
+    ergebnis_datei.write_text(json.dumps(alt), encoding="utf-8")
+
+    def runner(probe, env):
+        return 0                                                           # die Messlatte schreibt diesmal nichts
+    code = a2.lauf("koeder", klon, koeder=koeder, settings=settings, semgrep_pruefer=lambda: None, runner=runner,
+                   ergebnis=tmp_path / "e.json")
+    assert code == 2 and not ergebnis_datei.exists()
+
+
+def test_messlauf_misst_die_wartezeit_des_hook_aufrufs(tmp_path, monkeypatch):
+    """T7-34 (Audit 9b9939b34f55, gc-s1-v0-1): hat der Einlass gewartet, steht die gemessene Wartezeit (monotone Uhr) im Ergebnis.
+
+    Gefangener Fehler: die einzige Zeile mit Sekunden stammte aus dem gefilterten Wartegrund; ohne Zahl keine Wartezeit."""
+    a2 = _a2()
+    settings = _ROOT / ".claude" / "settings.json"
+    klon, koeder = str(tmp_path / "klon"), a2.koeder_pfad("abcd1234")
+    ziel = next(p["name"] for p in a2.proben("koeder", klon, koeder=koeder, settings=settings) if p["name"].startswith("hook-02-"))
+    uhr = iter(range(0, 10000, 7))
+    monkeypatch.setattr(a2.time, "monotonic", lambda: next(uhr))
+
+    def runner(probe, env):
+        if probe["art"] == "messlatte":
+            Path(probe["ergebnis_datei"]).parent.mkdir(parents=True, exist_ok=True)
+            Path(probe["ergebnis_datei"]).write_text(json.dumps({"exit_code": 0, "rote_arten": {}, "information": {},
+                                                                "nicht_messbar_gruende": {}}), encoding="utf-8")
+            return 0
+        text = "[helferstart_erinnerung] Einlass/Warten: [startkoordination] wartet auf Einlass: Platz 1"
+        return (probe["erwartet"], text) if probe["name"] == ziel else probe["erwartet"]
+    code = a2.lauf("koeder", klon, koeder=koeder, settings=settings, semgrep_pruefer=lambda: None, runner=runner,
+                   ergebnis=tmp_path / "w.json")
+    daten = json.loads((tmp_path / "w.json").read_text(encoding="utf-8"))
+    eintrag = [z for z in daten["proben"] if z["name"] == ziel][0]
+    assert code == 0 and "Wartezeit des Hook-Aufrufs: 7.0 s" in eintrag["einlass_warten"], eintrag
