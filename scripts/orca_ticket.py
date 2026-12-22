@@ -3119,6 +3119,15 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None):
     reste = [e for e in daten["worktrees"] if e["branch"] is not None and e.get("hostId", "local") == "local"
              and re.fullmatch(rf"refs/heads/ticket/{re.escape(nr)}-.+", e["branch"])
              and isinstance(e["path"], str) and e["path"] and not os.path.lexists(e["path"])]
+    rest_pfade = [e["path"] for e in reste]
+    if rest_pfade:   # Sammel-Nachbesserung 5 (gc-e47164ea7d1c-r0-s1-v0-4): Resteintraege fehlender Ordner wie vorhandene Ordner pruefen
+        sitzung, grund = _stand_im_ordner(naht, rest_pfade)
+        if grund is not None:
+            raise Abbruch(f"Orca-Zustand nicht bestimmbar: {grund}; nichts geändert")
+        if sitzung is not None:
+            raise KindArbeitet("Kind arbeitet wieder (Orca-Rest ohne Ordner); nichts geschlossen, nichts geräumt")
+        if any(naht.terminale_im(p) for p in rest_pfade):
+            raise Abbruch("Lebendes Terminal im Orca-Rest ohne Ordner; nichts geändert")
     if not vorhanden and not reste and not any(zweige.values()) and not lage.hat_marke:
         paare = set().union(*(_ruhe_paare_ungelandet(naht, s, remote[s.art]) for s in seiten))   # Runde 3 (gc-s0-v0-1): wie der Teilzustand
         if marken if not paare else any(paare <= m for m in marken):
@@ -3134,8 +3143,9 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None):
     marke_ab = _ruhe_marke_ab(naht, nr, lage)                                       # W2
     fortsetzung = fertig and not lage.hat_marke
     try:
-        if vorhanden:                                                               # W3
-            _ruhe_arbeit_pruefen(naht, nr, [s.ordner for s in vorhanden], marke_ab, ordner=[s.ordner for s in vorhanden])
+        if vorhanden or rest_pfade:                                                 # W3
+            _ruhe_arbeit_pruefen(naht, nr, [s.ordner for s in vorhanden] + rest_pfade, marke_ab,
+                                 ordner=[s.ordner for s in vorhanden])
         for s in seiten:                                                            # W4 bis W6: Papier zuerst
             namen = {l: n for l, n, _ in sich[s.art] if l}
             if s.ordner is None:
@@ -3443,7 +3453,18 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
             return False, grund
         git_kw = {"cwd": code.cwd} if code is not None else {}
         if code is not None and landung is not None:
-            leer = _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, marken_eintrag[0])
+            # Sammel-Nachbesserung 5 (gc-52a5711ea583-r0-s1-v0-4): im LEER-Fall belegt nur die neueste Marke `art=papier` den
+            # Papier-Stand; eine `art=code`-Marke zaehlt dort nicht (ohne Papier-Marke: kein LEER-Beleg).
+            papier_marken = [m for m in marken if m[2].get("art") == "papier"]
+            leer = None
+            if papier_marken:
+                papier_eintrag = max(papier_marken, key=lambda m: (m[0], m[1]))
+                papier_grund = marke_tor(papier_eintrag)
+                leer = _leer_fall(naht, nr, code, kommentare, landung, papier_eintrag[2], handgriff, lesend, papier_eintrag[0])
+                if leer is not None and papier_grund is not None:
+                    return False, papier_grund
+            elif _LANDESTAND_LEER.search(kommentare[landung[1]]["body"]):
+                return False, f"Praxis-Lauf: Code-Seite leer, aber keine Marke art=papier fuer die Papier-Seite; {handgriff}"
             if leer is not None:
                 if leer[0]:
                     # Sammel-Nachbesserung 4 (gc-s0-v0-1): auch im LEER-Fall muss die Papier-Seite belegt sein (Papier-Zweige lokal und

@@ -271,9 +271,9 @@ def einlass_vorab(cpu_leser=None, oeffner=None):
     wird dieselbe Rechnung vorab gezeigt (Schwelle, Kerne und Vorgriff aus dem Modul, keine abgetippte Zahl); reicht die
     Summe an die Schwelle oder fehlt der Messwert, ist der Lauf nicht messbar (Exit 2) statt unsichtbar im Einlass zu haengen.
     `KS_START_KOORDINATION=aus` wird nie gesetzt (die Messung soll den echten Weg messen)."""
-    import lastsicht
-    import startkoordination as sk
-    try:
+    try:                                         # Sammel-Nachbesserung 5 (gc-9b9939b34f55-r0-s1-v0-7): fehlt `psutil`, scheitert schon der Import
+        import lastsicht
+        import startkoordination as sk
         befund = lastsicht.host_cpu_lesen(cpu_leser=cpu_leser, oeffner=oeffner)
     except Exception as exc:                     # Systemgrenze: laut, nie gruen
         return 2, "nicht messbar: CPU-Lesung gescheitert: %s: %s" % (type(exc).__name__, exc)

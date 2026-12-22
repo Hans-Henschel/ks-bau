@@ -736,6 +736,10 @@ class _FakeTor(_FakeEnde):
         self.fern_unlesbar = False     # `ls-remote` antwortet mit Muell
 
     def landung(self, stand, zeit="2026-12-03T00:00:00Z"):
+        if "code=LEER" in stand:
+            # V7-Begruendung (Sammel-Nachbesserung 5, gc-52a5711ea583-r0-s1-v0-4): im LEER-Fall belegt nur eine Marke `art=papier` die
+            # Papier-Seite; die Fixture-Marken werden dort auf `art=papier` gestellt (die Tests pruefen weiter dieselben Faelle).
+            self.praxis = [dict(p, body=p["body"].replace("art=code", "art=papier")) for p in self.praxis]
         self.praxis.append({"body": "LANDE-TELEMETRIE Ticket #2118: test. Werte: x.\nSeite code\n" + stand,
                             "createdAt": zeit})
 
@@ -908,7 +912,7 @@ def _leer_code_offen(w):
 
 
 def _leer_marke_rot(w):
-    w.praxis[0] = {"body": _MARKE_TEXT % "ROT", "createdAt": "2026-12-04T00:00:00Z"}
+    w.praxis[0] = {"body": (_MARKE_TEXT % "ROT").replace("art=code", "art=papier"), "createdAt": "2026-12-04T00:00:00Z"}
 
 
 def _leer_marke_aelter(w):
@@ -1182,6 +1186,50 @@ def test_ruhen_ks_bau_wiederholung_nach_teilraeumung_setzt_fort(tmp_path, monkey
     _f_teilzustand_ohne_vermerk(w2)
     rc, out = ruhen_lauf(w2, capsys)
     assert rc != 0 and "Teilzustand nicht belegt" in out and w2.rm_pfade() == [], out
+
+
+def _rest_ohne_code_ordner(w):
+    """Code-Ordner von Hand geloescht (Git-Registrierung weg), sein Orca-Eintrag steht noch; beide Zweige gesichert auf origin,
+    Ruhe-Vermerk traegt beide Paare (belegter Teilzustand), danach nur noch der Orca-Rest."""
+    papier_paar = f"{RZWEIG}@{w.kopf}"
+    code_paar = f"ks-bau:{RZWEIG}@{w.code_kopf}"
+    _rgit(w.code, "push", "-q", "origin", RZWEIG)
+    _rgit(w.klon, "worktree", "remove", str(w.code))
+    w.vermerk(f"{papier_paar} {code_paar}")
+    orig = w.orca
+
+    def orca(*args):
+        antwort = orig(*args)
+        if args[:2] == ("worktree", "list"):
+            antwort["worktrees"].append({"id": f"repo-code::{w.code}", "path": str(w.code), "branch": "refs/heads/" + RZWEIG,
+                                         "repoId": "repo-code", "hostId": "local", "isMainWorktree": False,
+                                         "childWorktreeIds": [], "parentWorktreeId": None})
+        return antwort
+    w.orca = orca
+
+
+def _rest_arbeitende_sitzung(w):
+    w.sitzungen[ot.norm(w.code)] = sitzung("working")
+
+
+def _rest_terminal(w):
+    w.terminale[ot.norm(w.code)] = ["terminal"]
+
+
+@pytest.mark.parametrize("zustand", [_rest_arbeitende_sitzung, _rest_terminal], ids=["arbeitende-sitzung", "lebendes-terminal"])
+def test_ruhen_ks_bau_orca_rest_ohne_ordner_mit_sitzung_oder_terminal_bricht_vor_jeder_wirkung_ab(
+        tmp_path, monkeypatch, capsys, zustand):
+    """T7-51 (Sammel-Nachbesserung 5, gc-e47164ea7d1c-r0-s1-v0-4): ein Orca-Resteintrag eines fehlenden Ordners mit arbeitender
+    Sitzung oder lebendem Terminal ist wie bei einem vorhandenen Ordner ein Abbruch vor jeder Wirkung (kein `worktree rm`).
+
+    Gefangener Fehler: Sitzung/Terminal wurden nur fuer vorhandene Ordner geprueft; der Rest wurde ungesehen geraeumt."""
+    handgriffe_abfangen(monkeypatch)
+    w = KWelt(tmp_path / "w", monkeypatch)
+    _rest_ohne_code_ordner(w)
+    zustand(w)
+    rc, out = ruhen_lauf(w, capsys)
+    assert rc != 0, out
+    assert w.rm_pfade() == [] and "laeuft" in w.labels and w.wirkungen() == [], (w.wirkungen(), out)
 
 
 class _FakeAufRuhe(FakeB2Auf):
@@ -2154,11 +2202,15 @@ def _importe_eines_moduls(datei):
     return oben, innen
 
 
+_EINLASS_KETTE = {"startkoordination", "lastsicht", "tor_metrik"}   # Module, die der Hook bei jedem Aufruf wirklich ausfuehrt
+
+
 def _hook_importe(kern):
     """Importe der Hook-Kette ab `kern`: {(Modul-Wurzelname, importierendes Modul)}. Die Kette ist: der Kern mit seinen
     Imports auf Modul-Ebene UND in Funktionsruempfen (z. B. `startkoordination` im Einlass) und alles, was die so
-    erreichten Module auf Modul-Ebene laden (transitiv, das laeuft beim Import immer). Funktions-Imports tieferer Module
-    zaehlen nicht (sie laufen nur, wenn ihre Funktion laeuft; z. B. `yaml` in `ticket_sitzung._formpruefungen`)."""
+    erreichten Module auf Modul-Ebene laden (transitiv). Plan T7-36 ("AST ueber alle Module der Hook-Kette einschliesslich
+    der Imports in Funktionsruempfen"): bei den Modulen der Einlass-Kette (`_EINLASS_KETTE`) zaehlen auch ihre Funktions-Imports;
+    bei allen anderen tieferen Modulen nicht (lazy/optional, z. B. `json5` in `cli_adapter`)."""
     suche = [_ROOT / "scripts" / "hooks", _ROOT / "scripts", _ROOT]
     namen, gesehen = set(), set()
 
@@ -2173,7 +2225,10 @@ def _hook_importe(kern):
         if datei is None:
             return
         oben, innen = _importe_eines_moduls(datei)
-        gelesen = oben if tief else oben + innen
+        # Sammel-Nachbesserung 5 (gc-9b9939b34f55-r0-s1-v0-5): Plan T7-36 verlangt die Funktions-Imports auch der Module der
+        # Einlass-Kette (`_EINLASS_KETTE`, laufen im Hook bei jedem Aufruf); bei allen anderen tieferen Modulen bleibt es bei der
+        # Modul-Ebene (deren Funktions-Imports sind lazy/optional, z. B. `json5` in `cli_adapter`, und laufen im Hook nicht).
+        gelesen = oben + innen if (not tief or name in _EINLASS_KETTE) else oben
         namen.update((m, name) for m in gelesen)
         for m in gelesen:
             besuche(m, True)
@@ -2203,6 +2258,15 @@ def test_koeder_job_installiert_psutil_nach_pin_und_hook_kette_importiert_nur_er
     assert not fremd, fremd
 
 
+def test_hook_importe_sieht_funktions_imports_der_einlass_kette(monkeypatch):
+    """T7-36 (Sammel-Nachbesserung 5, gc-9b9939b34f55-r0-s1-v0-5): `psutil` steht in `lastsicht` nur im Funktionsrumpf; die
+    Pruefung der Hook-Kette muss ihn trotzdem finden. Gefangener Fehler: Funktions-Imports transitiver Module der Kette
+    (`startkoordination`, `lastsicht`, `tor_metrik`) bleiben unsichtbar. Gegenprobe: ohne `_EINLASS_KETTE` fehlt das Paar."""
+    assert ("psutil", "lastsicht") in _hook_importe("helferstart_erinnerung")
+    monkeypatch.setattr(sys.modules[__name__], "_EINLASS_KETTE", set())
+    assert ("psutil", "lastsicht") not in _hook_importe("helferstart_erinnerung")
+
+
 def _kein_netz(*a, **k):
     raise OSError("kein Netz im Test")
 
@@ -2226,6 +2290,15 @@ def test_einlass_vorab_meldet_zu_hohe_last_und_fehlenden_messwert_als_nicht_mess
     monkeypatch.setattr(sk, "SCHWELLE", 40.0)
     code, text = vorab(cpu_leser=lambda: 20.0, oeffner=_kein_netz)
     assert code == 2 and "40.0" in text
+
+
+def test_einlass_vorab_fehlendes_psutil_beim_import_ist_nicht_messbar_nicht_abbruch(monkeypatch):
+    """T7-37 (Sammel-Nachbesserung 5, gc-9b9939b34f55-r0-s1-v0-7): scheitert schon `import lastsicht` (psutil fehlt im venv),
+    endet `einlass_vorab` mit Exit 2 "nicht messbar" statt mit einer unbehandelten Ausnahme (Exit 1).
+    Gefangener Fehler: Import vor dem `try`."""
+    monkeypatch.setitem(sys.modules, "lastsicht", None)       # `import lastsicht` -> ModuleNotFoundError
+    code, text = _a2().einlass_vorab(cpu_leser=lambda: 20.0, oeffner=_kein_netz)
+    assert code == 2 and text.startswith("nicht messbar") and "ModuleNotFoundError" in text, (code, text)
 
 
 def _art(status="treffer", dateien=3, treffer=5):
@@ -2504,6 +2577,22 @@ def test_ende_leer_fall_bindet_die_marke_an_den_papier_merge(tmp_path, monkeypat
     frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
     assert frei is False and "Marke" in tor and "Papier" in tor, tor
     w.papier_prs = [dict(_pr(w.zweig), mergedAt="2026-12-03T00:00:00Z")]
+    frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
+    assert frei is True, tor
+
+
+def test_ende_leer_fall_verlangt_gruene_papier_marke_eine_code_marke_zaehlt_nicht(tmp_path, monkeypatch):
+    """T7-59 (Sammel-Nachbesserung 5, gc-52a5711ea583-r0-s1-v0-4): im LEER-Fall belegt nur eine gruene Marke `art=papier` den
+    Papier-Stand; eine (neuere) gruene `art=code`-Marke allein laesst das Tor zu, die juengere rote Papier-Marke ebenso.
+
+    Gefangener Fehler: `max(marken)` ohne Filter, eine Code-Marke gab das LEER-Tor frei."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs, w.papier_prs = [], [_pr(w.zweig)]
+    w.landung("Landestand: code=LEER papier=GELANDET")
+    w.praxis = [dict(p, body=p["body"].replace("art=papier", "art=code")) for p in w.praxis]    # nur eine Code-Marke da
+    frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
+    assert frei is False and "art=papier" in tor, tor
+    w.praxis = [dict(p, body=p["body"].replace("art=code", "art=papier")) for p in w.praxis]    # gruene Papier-Marke
     frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
     assert frei is True, tor
 

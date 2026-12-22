@@ -62,7 +62,7 @@
 #   melden nichts; dafuer der Schritt „Nachweis“ (`ks_bau_a2_lauf.py nachweis`, nach dem Messlauf, `!cancelled()`): je
 #   konfiguriertem Hook-Aufruf ein gelungener `execve` seines Python-Kerns im strace-Protokoll, sonst Exit 2. GRENZE: der
 #   Nachweis belegt den Start des Kerns, nicht sein Ende (scripts/ks_bau_a2_lauf.py, Kopf).
-# - Koeder-Job mit kleinem eigenem venv ($RUNNER_TEMP/ks-venv, ohne Pakete, nur `python`/`python3` auf PATH) | die Huelle
+# - Koeder-Job mit kleinem eigenem venv ($RUNNER_TEMP/ks-venv, nur `psutil` nach Pin aus requirements-ci-hosted.txt, sonst ohne Pakete; `python`/`python3` auf PATH) | die Huelle
 #   absender_vormerker.sh ruft `python` (nicht `python3`); ubuntu-latest hat dafuer ohne venv keinen Namen (UNGEMESSEN:
 #   erster Lauf B′7.4) | ohne `python` endet sie mit „Hook nicht gestartet“ und der Messlauf meldet „nicht gelaufen“; das venv
 #   steht, wie im Mess-Job, einzeln und ausdruecklich in --erlaubt (nie $RUNNER_TEMP).
