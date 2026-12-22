@@ -308,10 +308,14 @@ def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=
     klon = Path(klon) if klon is not None else grundkopie_von(WERKZEUG_PROJEKT)
     papier_repo = Path(papier_repo) if papier_repo is not None else grundkopie_von(PAPIER_PROJEKT)
     klon_da = klon.is_dir()
-    klon_hat = lokal(klon, "ks-bau-Klon") if klon_da else False
+    # Nur ein lokaler Klon-Zweig entscheidet ohne origin eindeutig fuer ks-bau. Ein Alt-Ergebnis (2c) und `None` (2e)
+    # brauchen den Beleg, dass im Klon weder lokal noch auf origin ein Zweig steht (Runde 6, gc-1).
+    klon_lokal = lokal(klon, "ks-bau-Klon") if klon_da else False
+    klon_hat = klon_lokal
+    if klon_da and not klon_lokal:
+        klon_hat = fern(klon, "ks-bau-Klon")
     papier_hat = lokal(papier_repo, "Papier-Repo")
-    if not klon_hat and not papier_hat:                                # lokal nichts: erst jetzt origin fragen
-        klon_hat = fern(klon, "ks-bau-Klon") if klon_da else False
+    if not papier_hat and not klon_lokal:
         papier_hat = fern(papier_repo, "Papier-Repo")
     if not klon_hat and not papier_hat:
         return None                                                    # (2e)
@@ -339,7 +343,7 @@ def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=
         return "ks-bau"                                                # (2a)
     sicht = vermerke()
     if klon_hat:
-        if sicht == {"alt"}:                                           # (2d) beide Repos, Vermerk widerspricht
+        if sicht - {"ks-bau"}:                                         # (2d) beide Repos, Vermerk widerspricht (jede gemischte Lage)
             sys.exit("ABBRUCH: Weg von #%s nicht eindeutig: %s, Ruhe-Vermerk ohne ks-bau-Paar; nichts geaendert" % (nr, fundorte))
         return "ks-bau"
     if sicht == {"alt"}:
@@ -5190,7 +5194,7 @@ def _orca_zielordner(naht):
     Aufruf."""
     import orca_ticket
     try:
-        return orca_ticket.worktrees(naht, zeit=ANGEBOT_WORKTREE_ZEIT), None
+        return orca_ticket.worktrees(naht, zeit=ANGEBOT_WORKTREE_ZEIT, lesend=True), None
     except (orca_ticket.Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
         return None, " ".join(str(exc).split())
 

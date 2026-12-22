@@ -403,16 +403,55 @@ def test_weg_von_ohne_ordner_fragt_origin_erst_wenn_lokal_nichts_steht(welt):
     welt.protokoll.clear()
     assert ts.weg_von("9631") == "ks-bau"                                  # Papier-Ordner vor jeder Klon-Abfrage
     assert not any(_ist_netz(a) for a in welt.protokoll)
-    welt.zweig_im_papier("9632")                                           # lokaler Papier-Zweig + Vermerk, kein Netz
+    # V7-Begruendung (Runde 6, gc-1): ein Alt-Ergebnis braucht den Beleg "im Klon weder lokal noch auf origin"; die
+    # Klon-Abfrage (Netz) ist hier Pflicht, nur die des Papier-Repos entfaellt (lokaler Papier-Zweig + Vermerk).
+    _g(welt.klon, "remote", "set-url", "origin", str(welt.ks_bare))
+    welt.zweig_im_papier("9632")
     welt.kommentare = ["<!-- ks-ruht #9632 ticket/9632-x@" + "a" * 40 + " -->\nRuhen"]
     welt.protokoll.clear()
     assert ts.weg_von("9632") == "alt"
-    assert not any(_ist_netz(a) for a in welt.protokoll)
+    assert [a for a in welt.protokoll if _ist_netz(a)] == [("ls-remote", "--heads", "origin", "ticket/9632-*")]
+    _g(welt.klon, "remote", "set-url", "origin", str(welt.tmp / "gibt-es-nicht.git"))
     welt.protokoll.clear()
     with pytest.raises(SystemExit) as exc:                                 # nichts lokal: jetzt wird origin gefragt und endet laut
         ts.weg_von("9633")
     assert "origin" in str(exc.value.code) and "nichts geaendert" in str(exc.value.code)
     assert any(_ist_netz(a) for a in welt.protokoll)
+
+
+def test_weg_von_lokaler_papier_zweig_unterdrueckt_die_suche_nach_dem_origin_zweig_des_klons_nicht(welt):
+    """T7-42 (Runde 6, gc-1): lokaler Papier-Zweig + Klon-Zweig nur auf origin + Alt-Vermerk ist nie still `alt`."""
+    welt.zweig_im_klon("9650", lokal=False)                                # nur auf origin des Klons
+    welt.zweig_im_papier("9650")
+    welt.kommentare = ["<!-- ks-ruht #9650 ticket/9650-x@" + "a" * 40 + " -->\nRuhen"]
+    with pytest.raises(SystemExit) as exc:
+        ts.weg_von("9650")
+    assert "nicht eindeutig" in str(exc.value.code) and "ks-bau-Klon: ja" in str(exc.value.code)
+    welt.zweig_im_klon("9651", lokal=False)                                # ohne Papier-Zweig: ks-bau (2a)
+    assert ts.weg_von("9651") == "ks-bau"
+
+
+def test_weg_von_jede_gemischte_beleglage_bei_zweigen_in_beiden_repos_bricht_ab(welt):
+    """T7-56 (Runde 6, gc-2): Zweige in beiden Repos: `{alt, ks-bau}` (Vermerk alt, Marke ks-bau) bricht ab; nur `{ks-bau}` gibt ks-bau."""
+    for nr in ("9660", "9661"):
+        welt.zweig_im_klon(nr)
+        welt.zweig_im_papier(nr)
+    welt.marken = ["projekt:ks-bau"]
+    welt.kommentare = ["<!-- ks-ruht #9660 ticket/9660-x@" + "a" * 40 + " -->\nRuhen"]
+    with pytest.raises(SystemExit) as exc:
+        ts.weg_von("9660")
+    assert "nicht eindeutig" in str(exc.value.code) and "nichts geaendert" in str(exc.value.code)
+    welt.kommentare = ["<!-- ks-ruht #9661 kalter-stern:ticket/9661-x@%s ks-bau:ticket/9661-x@%s -->\nRuhen" % ("a" * 40, "b" * 40)]
+    assert ts.weg_von("9661") == "ks-bau"
+
+
+def test_weg_von_papier_ordner_mit_falschem_zweig_bricht_laut_ab(welt):
+    """T7-42 (Runde 6, s1-v0-1; strenger als der Plan, bewusst behalten): Papier-Ordner ohne Ticket-Zweig ist ein lauter Abbruch."""
+    ordner = welt.papier_ordner("9670")
+    _g(ordner, "checkout", "-b", "anderer-zweig")
+    with pytest.raises(SystemExit) as exc:
+        ts.weg_von("9670")
+    assert "nicht eindeutig" in str(exc.value.code) and "nichts geaendert" in str(exc.value.code)
 
 
 def _echte_naht(welt):
@@ -499,9 +538,12 @@ def test_worktrees_ein_defekter_klon_bricht_nicht_ab_und_die_frist_gilt_fuer_bei
         if kw.get("cwd") == klon:
             raise ot.Abbruch("git worktree list: Exit 128")
         return SimpleNamespace(stdout=roh)
-    ziele = ot.worktrees(_klon_naht(klon, kaputt))
+    ziele = ot.worktrees(_klon_naht(klon, kaputt), lesend=True)       # reiner Lese-Weg (Runde 6, cr-2)
     assert [z.nr for z in ziele] == ["9102"]
     assert "HINWEIS" in capsys.readouterr().err
+    with pytest.raises(ot.Abbruch, match="nicht lesbar") as exc:      # Schreibweg: fail-closed vor jeder Wirkung
+        ot.worktrees(_klon_naht(klon, kaputt))
+    assert str(klon) in str(exc.value) and "Exit 128" in str(exc.value) and "nichts geaendert" in str(exc.value)
     zeiten = []
 
     def messend(*args, **kw):

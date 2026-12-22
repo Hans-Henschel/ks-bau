@@ -1198,7 +1198,7 @@ def weg_erkennen(naht, nr, ordner=None):
         raise Abbruch(str(exc.code)) from exc
 
 
-def worktrees(naht, zeit=None):
+def worktrees(naht, zeit=None, lesend=False):
     """NUL-Form der porcelain-Ausgabe: auch Leerzeichen/Zeilenumbrueche sicher.
 
     `zeit` (Sekunden) gibt nur das Schliessen-Angebot vor (E7.12f (ii), Wirkende Werte:
@@ -1208,6 +1208,9 @@ def worktrees(naht, zeit=None):
     B'7.3b (V5): die Ordner des ks-bau-Klons sind eine zweite Quelle, sobald der Klon ein Git-Ordner ist,
     unabhaengig vom Schalter; fehlt der Klon, gibt es keine zweite Quelle und keinen Abbruch (die Anlage selbst
     prueft den Klon streng, `ks_bau_klon()`).
+    Ist der Klon ein Git-Ordner, aber `git worktree list` scheitert dort, endet es auf Schreibwegen (Standard)
+    laut vor jeder Wirkung (fail-closed, Klon-Pfad und Fehler in der Meldung); nur `lesend=True` (Hook-Angebot,
+    reine Anzeige) laeuft mit einer lauten Hinweiszeile ohne zweite Quelle weiter (Runde 6, cr-2).
     """
     from ticket_sitzung import WERKZEUG_PROJEKT, rolle_von_pfad
     quellen = [None]
@@ -1230,7 +1233,10 @@ def worktrees(naht, zeit=None):
         except (Abbruch, OSError) as exc:
             if repo is None:
                 raise
-            # zweite Quelle unlesbar: keine zweite Quelle, kein Abbruch, aber laut (cr-5)
+            if not lesend:
+                raise Abbruch(f"ks-bau-Klon {repo} nicht lesbar (git worktree list: {exc}); "
+                              "nichts geaendert") from exc
+            # reiner Lese-Weg: keine zweite Quelle, kein Abbruch, aber laut (cr-5)
             print(f"HINWEIS: ks-bau-Klon {repo} nicht lesbar (git worktree list: {exc}); "
                   "seine Ordner fehlen in dieser Liste", file=sys.stderr)
             continue
@@ -1493,7 +1499,7 @@ def halter_nach_fehler(naht, nr, pfad, fehlertext):
     Exit!=0). Je nach Git-Registrierung nach dem Fehlschlag (`git worktree list`)."""
     h = halter_lesen(naht, pfad)
     try:
-        registriert = any(norm(z.pfad) == norm(pfad) for z in worktrees(naht))
+        registriert = any(norm(z.pfad) == norm(pfad) for z in worktrees(naht, lesend=True))
     except (Abbruch, OSError) as exc:
         registriert, h.fehler = None, [*h.fehler, f"Registrierung nicht lesbar: {exc}"]
     if registriert is not True:
