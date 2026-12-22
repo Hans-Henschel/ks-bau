@@ -5230,7 +5230,9 @@ def starten(naht, args):
         vorhandene = [z for z in worktrees(naht) if z.nr == str(args.nr)]
         # cr-2: fehlt der Ordner auf der Platte (`prunable`), gilt der Weg ohne Ordner; der E4-(0)-Hinweis kommt danach
         bestehend = [z for z in vorhandene if not z.prunable and Path(z.pfad).is_dir()]
-        weg = weg_erkennen(naht, args.nr, bestehend[0].pfad if bestehend else None)
+        # gc-s1-v0-2: fehlt der Ordner, entscheidet die Herkunft des Repos, das den Eintrag fuehrt (Klon oder Papier-Repo)
+        quelle = bestehend[0].pfad if bestehend else ((vorhandene[0].repo or ROOT) if len(vorhandene) == 1 else None)
+        weg = weg_erkennen(naht, args.nr, quelle)
         if args.rechner and weg == "ks-bau":                 # cr-3: die Sperre folgt dem erkannten Weg, nicht nur dem Schalter
             raise Abbruch(FERN_SPERRE_TEXT)
     try:

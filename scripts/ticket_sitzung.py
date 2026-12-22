@@ -225,20 +225,33 @@ def ticket_projekt_pruefen(projekt, weg):
                  "bei einem neuen Ticket KS_TICKET_WEG=ks-bau); nichts angelegt.")
 
 
-_HERKUNFT_WEG = re.compile(r"[/:][^/:]+/(ks-bau|kalter-stern)(?:\.git)?", re.IGNORECASE)
 _RUHE_KOPF = re.compile(r"<!-- ks-ruht #(\d+) (.+) -->")
 
 
+_URL_FORM = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_LAUFWERK = re.compile(r"^[A-Za-z]:(?![^/])")
+
+
 def _weg_herkunft(adresse):
-    """`ks-bau` oder `alt`, wenn die origin-Adresse nach einem Eigentuemer-Segment auf `/ks-bau[.git]` oder
-    `/kalter-stern[.git]` endet (ohne Gross-/Kleinschreibung), sonst None."""
-    text = adresse.strip().replace("\\", "/").rstrip("/")
-    treffer = _HERKUNFT_WEG.search(text)
-    while treffer is not None and treffer.end() != len(text):
-        treffer = _HERKUNFT_WEG.search(text, treffer.start() + 1)
-    if treffer is None:
+    """`ks-bau` oder `alt`, wenn der Pfad der origin-Adresse auf `<eigentuemer>/ks-bau[.git]` oder
+    `<eigentuemer>/kalter-stern[.git]` endet (ohne Gross-/Kleinschreibung); Host und Port zaehlen nicht als
+    Eigentuemer-Segment (Runde 7, gc-s1-v0-3). Sonst None."""
+    text = adresse.strip().replace("\\", "/")
+    if _URL_FORM.match(text):
+        pfad = text.split("://", 1)[1].partition("/")[2]
+    elif _LAUFWERK.match(text):
+        pfad = text[2:]
+    elif ":" in text:                                  # scp-Form `git@host:eigentuemer/repo.git`
+        pfad = text.split(":", 1)[1]
+    else:
+        pfad = text
+    teile = [t for t in pfad.split("/") if t]
+    if len(teile) < 2:
         return None
-    return "ks-bau" if treffer.group(1).lower() == "ks-bau" else "alt"
+    name = teile[-1].lower()
+    if name.endswith(".git"):
+        name = name[:-4]
+    return {"ks-bau": "ks-bau", "kalter-stern": "alt"}.get(name)
 
 
 def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=None,
@@ -308,15 +321,11 @@ def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=
     klon = Path(klon) if klon is not None else grundkopie_von(WERKZEUG_PROJEKT)
     papier_repo = Path(papier_repo) if papier_repo is not None else grundkopie_von(PAPIER_PROJEKT)
     klon_da = klon.is_dir()
-    # Nur ein lokaler Klon-Zweig entscheidet ohne origin eindeutig fuer ks-bau. Ein Alt-Ergebnis (2c) und `None` (2e)
-    # brauchen den Beleg, dass im Klon weder lokal noch auf origin ein Zweig steht (Runde 6, gc-1).
+    # Ohne Papier-Ordner werden beide Repos vollstaendig gelesen (lokal und origin), erst dann entscheidet die Lage:
+    # ein lokaler Klon-Zweig darf die origin-Abfrage des Papier-Repos nie unterdruecken (Runde 7, gc-s1-v0-1).
     klon_lokal = lokal(klon, "ks-bau-Klon") if klon_da else False
-    klon_hat = klon_lokal
-    if klon_da and not klon_lokal:
-        klon_hat = fern(klon, "ks-bau-Klon")
-    papier_hat = lokal(papier_repo, "Papier-Repo")
-    if not papier_hat and not klon_lokal:
-        papier_hat = fern(papier_repo, "Papier-Repo")
+    klon_hat = klon_lokal or (klon_da and fern(klon, "ks-bau-Klon"))
+    papier_hat = lokal(papier_repo, "Papier-Repo") or fern(papier_repo, "Papier-Repo")
     if not klon_hat and not papier_hat:
         return None                                                    # (2e)
 

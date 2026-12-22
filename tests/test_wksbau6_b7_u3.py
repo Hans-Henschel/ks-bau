@@ -396,7 +396,9 @@ def test_weg_von_ohne_ordner_fragt_origin_erst_wenn_lokal_nichts_steht(welt):
     welt.zweig_im_klon("9630", auf_origin=False)                          # nur lokal, nie gepusht
     welt.protokoll.clear()
     assert ts.weg_von("9630") == "ks-bau"
-    assert not any(_ist_netz(a) for a in welt.protokoll)
+    # V7-Begruendung (Runde 7, gc-s1-v0-1): ohne Papier-Ordner liest die Erkennung auch origin des Papier-Repos (ein
+    # lokaler Klon-Zweig darf diese Abfrage nicht unterdruecken); die Klon-Abfrage entfaellt, der lokale Zweig steht.
+    assert [a for a in welt.protokoll if _ist_netz(a)] == [("ls-remote", "--heads", "origin", "ticket/9630-*")]
     welt.papier_ordner("9631")
     _g(welt.klon, "remote", "set-url", "origin", str(welt.tmp / "gibt-es-nicht.git"))   # Klon-origin unerreichbar
     _g(welt.haupt, "remote", "set-url", "origin", str(welt.tmp / "gibt-es-auch-nicht.git"))
@@ -557,3 +559,63 @@ def test_worktrees_ein_defekter_klon_bricht_nicht_ab_und_die_frist_gilt_fuer_bei
     monkeypatch.setattr(ot.time, "monotonic", lambda: next(uhr2))
     with pytest.raises(ot.Abbruch, match="Zeitgrenze"):
         ot.worktrees(_klon_naht(klon, messend), zeit=0.15)
+
+
+# --- Runde 7 (Audit e28dd13f492d): Unterfaelle von T7-41 bis T7-46 ---------------------------------------------
+
+def test_weg_von_geruhtes_alt_ticket_mit_lokalem_klon_zweig_ist_nie_still_ks_bau(welt):
+    """T7-56 (Runde 7, gc-s1-v0-1): Papier-Zweig nur auf origin + Alt-Vermerk + lokaler Klon-Zweig bricht laut ab;
+    erst die origin-Abfrage des Papier-Repos macht die gemischte Lage sichtbar. Ohne Papier-Zweig bleibt es `ks-bau`."""
+    welt.zweig_im_klon("9680", auf_origin=False)
+    welt.zweig_im_papier("9680")
+    _g(welt.haupt, "push", "origin", "ticket/9680-x")
+    _g(welt.haupt, "branch", "-D", "ticket/9680-x")                         # nur noch auf origin des Papier-Repos
+    welt.kommentare = ["<!-- ks-ruht #9680 ticket/9680-x@" + "a" * 40 + " -->\nRuhen"]    # Alt-Vermerk ohne ks-bau-Paar
+    welt.protokoll.clear()
+    with pytest.raises(SystemExit) as exc:
+        ts.weg_von("9680")
+    assert "nicht eindeutig" in str(exc.value.code) and "Papier-Repo: ja" in str(exc.value.code)
+    assert any(_ist_netz(a) for a in welt.protokoll)
+    welt.zweig_im_klon("9681", auf_origin=False)                           # Klon-Zweig allein: ks-bau (2a)
+    assert ts.weg_von("9681") == "ks-bau"
+
+
+def test_auf_mit_fehlendem_ordner_ohne_ruhe_vermerk_nennt_den_e4_hinweis(tmp_path, monkeypatch, capsys):
+    """T7-44 (Runde 7, gc-s1-v0-2): aktives, nie geruhtes Alt-Ticket (kein Vermerk, kein Zweig-Fake) mit fehlendem Ordner:
+    das Repo des Worktree-Eintrags entscheidet den Weg, danach der E4-(0)-Abbruch mit `ruhen`-Hinweis."""
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "ablage"))
+    w = FakeAuf(tmp_path, monkeypatch)
+    monkeypatch.delenv("KS_TICKET_WEG", raising=False)
+    w.ziele.append((tmp_path / "weg" / "2700", "ticket/2700-x"))
+    _ohne_ordner_cwd(w)
+    assert ot.main(["auf", "2700"], naht=w) == 1
+    fehler = capsys.readouterr().err
+    assert "nicht bestimmbar" not in fehler and "nicht eindeutig" not in fehler
+    assert "fehlt auf der Platte" in fehler and "ruhen --ticket 2700" in fehler
+
+
+@pytest.mark.parametrize("adresse, erwartet", [
+    ("https://github.com/Owner/ks-bau.git", "ks-bau"),
+    ("https://github.com/owner/KS-Bau", "ks-bau"),
+    ("git@github.com:owner/ks-bau.git", "ks-bau"),
+    ("git@github.com:owner/kalter-stern.git", "alt"),
+    ("ssh://git@github.com:22/owner/ks-bau", "ks-bau"),
+    ("https://github.com/ks-bau", None),                      # kein Eigentuemer-Segment: der Host zaehlt nicht
+    ("ssh://git@github.com:22/ks-bau", None),                 # Port ist kein Eigentuemer
+    ("git@github.com:ks-bau.git", None),
+    ("https://github.com/o/mein-ks-bau.git", None),
+])
+def test_weg_herkunft_verlangt_ein_eigentuemer_segment(adresse, erwartet):
+    """T7-41 (Runde 7, gc-s1-v0-3): `<eigentuemer>/ks-bau|kalter-stern[.git]` am Ende der Adresse; Host und Port zaehlen nicht."""
+    assert ts._weg_herkunft(adresse) == erwartet
+
+
+def test_weg_von_ordner_ohne_eigentuemer_segment_bricht_laut_ab(welt):
+    """T7-41 (Runde 7, gc-s1-v0-3): ein Ordner, dessen origin nur den Host nennt (`https://github.com/ks-bau`), ist nicht bestimmbar."""
+    ordner = welt.tmp / "ohne_eigentuemer"
+    ordner.mkdir()
+    _g(ordner, "init", "-b", "main")
+    _g(ordner, "remote", "add", "origin", "https://github.com/ks-bau")
+    with pytest.raises(SystemExit) as exc:
+        ts.weg_von("9690", ordner)
+    assert "Weg von #9690 nicht bestimmbar" in str(exc.value.code) and "nichts geaendert" in str(exc.value.code)
