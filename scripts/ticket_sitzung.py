@@ -241,7 +241,7 @@ def _weg_herkunft(adresse):
     return "ks-bau" if treffer.group(1).lower() == "ks-bau" else "alt"
 
 
-def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None):
+def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=None):
     """Weg eines BESTEHENDEN Tickets: `"ks-bau"`, `"alt"` oder `None` (kein Ordner, kein Zweig: Ticket ohne
     Weg; nur dann darf der Aufrufer auf den Schalter `ticket_weg()` zurueckfallen). Liest die Umgebung nie
     selbst (T7-5). Jeder unklare Fall endet laut vor jeder Wirkung, nie still als `alt` (Plan B'7.3b (b)).
@@ -251,7 +251,8 @@ def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None):
     Ohne `ordner`: (2a) Zweig `ticket/<nr>-*` im ks-bau-Klon (lokal oder auf origin; fehlt der Klon-Ordner, entfaellt
     (2a), ist er nicht lesbar, endet es laut), (2b) Papier-Ordner, (2c) Zweig nur im Papier-Repo: Ruhe-Vermerk
     und Marke `projekt:ks-bau` entscheiden, (2d) jede andere Lage endet laut, (2e) nichts da: `None`.
-    `git_fn` und `gh_fn` ersetzen nur die Prozess-Naht (Aufrufer mit eigener Naht, Tests)."""
+    `git_fn` und `gh_fn` ersetzen nur die Prozess-Naht, `klon` und `papier_repo` nur die Orte der beiden
+    Grundkopien (Aufrufer mit eigener Naht, Tests); ohne sie gelten `grundkopie_von(...)`."""
     nr = str(nr)
     g = git_fn or git
     h = gh_fn or _gh
@@ -289,7 +290,7 @@ def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None):
                      % (nr, wo, repo, grund))
         return bool(lokal.split() or fern.split())
 
-    klon = grundkopie_von(WERKZEUG_PROJEKT)
+    klon = Path(klon) if klon is not None else grundkopie_von(WERKZEUG_PROJEKT)
     klon_hat = zweige(klon, "ks-bau-Klon") if klon.is_dir() else False
     papier = papier_pfad(nr)
     if papier.is_dir():
@@ -298,7 +299,7 @@ def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None):
             return "ks-bau"
         sys.exit("ABBRUCH: Weg von #%s nicht eindeutig: Papier-Ordner %s traegt keinen Ticket-Zweig; nichts geaendert"
                  % (nr, papier))
-    papier_repo = grundkopie_von(PAPIER_PROJEKT)
+    papier_repo = Path(papier_repo) if papier_repo is not None else grundkopie_von(PAPIER_PROJEKT)
     papier_hat = zweige(papier_repo, "Papier-Repo")
     if not klon_hat and not papier_hat:
         return None                                                    # (2e)

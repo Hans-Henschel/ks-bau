@@ -1174,7 +1174,7 @@ def werkstueck_raeumen(naht, w, beleg):
 def weg_erkennen(naht, nr, ordner=None):
     """Weg eines bestehenden Tickets (`ticket_sitzung.weg_von`) ueber die Prozess-Naht: `"ks-bau"`, `"alt"` oder
     `None` (Ticket ohne Weg); ein unklarer Fall endet als `Abbruch` vor jeder Wirkung (W-KSBAU-6 B'7.3b (b))."""
-    from ticket_sitzung import weg_von
+    from ticket_sitzung import weg_von, WERKZEUG_PROJEKT
 
     def git_lesen(*args, cwd=None, check=True):
         try:
@@ -1183,7 +1183,10 @@ def weg_erkennen(naht, nr, ordner=None):
             return SimpleNamespace(stdout="", stderr=str(exc), returncode=255)
 
     try:
-        return weg_von(nr, ordner, git_fn=git_lesen, gh_fn=naht.gh)
+        if ordner is not None:
+            return weg_von(nr, ordner, git_fn=git_lesen, gh_fn=naht.gh)
+        # Orte der Grundkopien ueber dieselbe Naht wie `worktrees()`, nie am echten Rechner (KS_SYSTEM_ORT) vorbei
+        return weg_von(nr, ordner, git_fn=git_lesen, gh_fn=naht.gh, klon=naht.grundkopie_pfad(WERKZEUG_PROJEKT))
     except SystemExit as exc:
         raise Abbruch(str(exc.code)) from exc
 

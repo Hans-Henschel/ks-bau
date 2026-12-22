@@ -3524,7 +3524,10 @@ def test_auf_ohne_bestimmbare_starter_nummer_warnt_entfernt_alte_zeile_und_start
 def test_starter_nummer_liest_orcas_pfad_schreibweise():
     """Selektor-Form aus `e7_10_f9_pull_probe.json`: Vorwaerts-Schraegstriche, Gross/Klein wie Orca."""
     from scripts import set_schalter, wurzeln
-    pfad = wurzeln.DEFAULT_MAIN_ROOT.replace("\\", "/") + ".worktrees/2388"
+    # Pannenhilfe #5280: `DEFAULT_MAIN_ROOT` ist nicht env-abhaengig, `TICKET_DACH` folgt `KS_SYSTEM_ORT` (auf dem
+    # Rechner dauerhaft gesetzt); der Test prueft nur das Lesen der Orca-Schreibweise, daher der Ort aus derselben
+    # Quelle wie das Dach (`hauptordner_ort()`). Aussage unveraendert.
+    pfad = wurzeln.hauptordner_ort().replace("\\", "/") + ".worktrees/2388"
     assert ot.starter_nummer("id:2b6b55b1::" + pfad) == ("2388", None)
     assert ot.starter_nummer("id:2b6b55b1::" + set_schalter.TICKET_DACH + "mini")[0] is None
 
