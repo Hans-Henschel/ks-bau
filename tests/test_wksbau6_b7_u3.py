@@ -2733,3 +2733,87 @@ def test_messlatte_zaehle_nennt_die_dateien_der_semgrep_art(tmp_path):
     erg = [{"path": "scripts/x.py", "check_id": "probe", "start": {"line": 2}}]
     art = m.zaehle(repo, semgrep_pfad=ZAehler_ATTRAPPE, semgrep_lauf=lambda p, w: erg)["rote_arten"]["file_wurzel_als_papier_ort"]
     assert art["je_datei"] == {"scripts/x.py": 1} and art["treffer"] == 1
+
+
+
+# --- Sammel-Nachbesserung 6 (Schluss-Audit Runde 3 8b01313dc80c): je Fund ein Testfall ---------------------------------
+
+class _FernZweige(_FakeEnde):
+    """`ls-remote` und `merge-base` je Ordner: Papier-Grundkopie und ks-bau-Klon haben eigene Zweige auf origin."""
+    fern = None                                        # {Ordner: [(Zweig, sha)]}
+    ungelandet = ()                                    # shas, die nicht in origin/main stehen
+
+    def git(self, *args, **kw):
+        cwd = Path(kw.get("cwd", ot.ROOT))
+        if args[:2] == ("ls-remote", "--heads"):
+            self.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout="".join("%s\trefs/heads/%s\n" % (sha, n) for n, sha in self.fern.get(cwd, [])), returncode=0)
+        if args[0] == "merge-base" and args[2] in self.ungelandet:
+            self.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout="", returncode=1)
+        if args[0] == "merge-base" and args[2] in ("d" * 40, "e" * 40):
+            self.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout="", returncode=0)
+        return super().git(*args, **kw)
+
+
+def _ordnerlos_offen(tmp_path, monkeypatch):
+    w = _FernZweige(tmp_path, monkeypatch)
+    w.state = "OPEN"
+    w.papier.rmdir()
+    w.p_reg = w.p_branch = False
+    w.klon_wt = False
+    w.entry = False
+    w.branch = False
+    monkeypatch.setattr(ot, "weg_erkennen", lambda naht, nr, ordner=None: "ks-bau")
+    monkeypatch.setattr(ot, "praxis_freigabe", lambda *a, **k: (True, "frei"))
+    return w
+
+
+def test_ohne_ordner_beenden_liest_die_papier_zweige_auf_origin_in_der_papier_grundkopie(tmp_path, monkeypatch):
+    """T7-59 (cr-2): `fetch`, `ls-remote` und `merge-base` der Papier-Zweige auf origin laufen mit `cwd` = Papier-Grundkopie.
+
+    Gefangener Fehler: die Aufrufe liefen ohne `cwd` (Skript-Ordner statt Papier-Grundkopie) und lasen das falsche Repo."""
+    w = _ordnerlos_offen(tmp_path, monkeypatch)
+    w.fern = {w.papier_haupt: [("ticket/2118-x", "e" * 40)]}
+    ot.ohne_ordner_beenden(w, "2118", "ja", False)
+    papier = [(a, k) for a, k in w.protokoll_git if a[0] == "ls-remote" or (a[0] == "merge-base" and "e" * 40 in a)]
+    assert any(a[0] == "ls-remote" for a, _ in papier) and any(a[0] == "merge-base" for a, _ in papier)
+    assert all(Path(k.get("cwd", ot.ROOT)) in (w.papier_haupt, w.klon) for a, k in papier), papier
+    assert all(Path(k["cwd"]) == w.papier_haupt for a, k in papier if a[0] == "merge-base" and "e" * 40 in a)
+
+
+def test_ohne_ordner_beenden_ks_bau_prueft_origin_zweige_des_klons_vor_dem_schliessen(tmp_path, monkeypatch):
+    """T7-59 (cr-3): ein Code-Zweig `ticket/<nr>-*`, der nur auf origin des ks-bau-Klons steht und einen Commit vor origin/main
+    traegt, haelt `ende` zu (wie bei der Papier-Seite); gelandet laeuft es durch; unlesbare Antwort haelt zu.
+
+    Gefangener Fehler: fuer ein ordnerloses ks-bau-Ticket wurden Code-Zweige nur lokal im Klon geprueft."""
+    w = _ordnerlos_offen(tmp_path, monkeypatch)
+    w.fern = {w.klon: [("ticket/2118-x", "d" * 40)]}
+    w.ungelandet = ("d" * 40,)
+    with pytest.raises(ot.Abbruch, match="origin"):
+        ot.ohne_ordner_beenden(w, "2118", "ja", False)
+    assert not any(e[:3] == ("gh", "issue", "close") for e in w.effects)
+    w.ungelandet = ()
+    ot.ohne_ordner_beenden(w, "2118", "ja", False)
+    assert any(e[:3] == ("gh", "issue", "close") for e in w.effects)
+    w.state = "OPEN"                                   # der Lauf davor hat das Ticket im Fake geschlossen
+    w.fern = {w.klon: [("ticket/2118-x", "kaputt")]}
+    with pytest.raises(ot.Abbruch, match="nicht lesbar"):
+        ot.ohne_ordner_beenden(w, "2118", "ja", False)
+
+
+def test_papier_soll_gesetzt_aber_nicht_angelegt_faellt_laut_auf_den_standard_ort(tmp_path, monkeypatch, capsys):
+    """T7-53 (cr-4): `KS_PAPIER_ROOT` gesetzt, Ordner noch nicht angelegt: Standard-Ort MIT Hinweiszeile auf stderr (nie still);
+    ohne Variable keine Zeile.
+
+    Gefangener Fehler: stiller Rueckfall auf `<Ablage>/kalter-stern/<nr>` im Widerspruch zum Docstring."""
+    monkeypatch.setattr(ts, "_ablage", lambda: tmp_path / "ablage")
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path / "noch-nicht"))
+    ziel = tmp_path / "ablage" / ts.PAPIER_PROJEKT / "333"
+    assert ot.Naht().papier_soll("333") == ziel
+    fehler = capsys.readouterr().err
+    assert "KS_PAPIER_ROOT" in fehler and "Standard-Ort" in fehler and str(ziel) in fehler, fehler
+    monkeypatch.delenv("KS_PAPIER_ROOT")
+    assert ot.Naht().papier_soll("333") == ziel
+    assert capsys.readouterr().err == ""

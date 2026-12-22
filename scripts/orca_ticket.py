@@ -686,9 +686,11 @@ class Naht:
         return self.legacy._werkstueck_pfad(projekt, nr)
 
     def papier_soll(self, nr):
-        """Runde 3 (gc-s1-v0-1, cr-3): SOLL-Pfad des Papier-Ordners eines `ks-bau`-Tickets, ohne Existenz zu verlangen. Gleicher
-        Vertrag wie `papier_ordner_von()`: ein gesetztes `KS_PAPIER_ROOT` (absolut, nicht leer) gilt, sonst die Standard-Ablage
-        `<Ablage>/kalter-stern/<nr>`. Hier wird angelegt (`auf`), gesucht und geraeumt - immer am selben Ort."""
+        """Runde 3 (gc-s1-v0-1, cr-3): SOLL-Pfad des Papier-Ordners eines `ks-bau`-Tickets, ohne Existenz zu verlangen.
+        Regel (Sammel-Nachbesserung 6, cr-4): `KS_PAPIER_ROOT` (absolut, nicht leer) gilt NUR fuer diese Nummer, wenn der Ordner da
+        ist und auf `ticket/<nr>-*` steht; ist die Variable gesetzt, gehoert aber nicht nachweislich zur Nummer (Ordner noch nicht
+        angelegt, fremder Zweig), gilt die Standard-Ablage `<Ablage>/kalter-stern/<nr>` MIT lauter Hinweiszeile auf stderr, nie still;
+        ohne Variable gilt die Standard-Ablage. Hier wird angelegt (`auf`), gesucht und geraeumt - immer am selben Ort."""
         from ticket_sitzung import PAPIER_PROJEKT
         for name in self.legacy.wurzeln.ENV_PAPIER_ROOT:
             wert = os.environ.get(name, "").strip()
@@ -704,6 +706,12 @@ class Naht:
                         zweig = ""
                     if re.fullmatch(r"ticket/%s-.+" % re.escape(str(nr)), zweig):
                         return Path(wert)
+                # Sammel-Nachbesserung 6 (cr-4): gesetzt, aber nicht nachweislich dieses Tickets (Ordner fehlt, fremder Zweig,
+                # unlesbar) - Standard-Ort, aber nie still: eine laute Hinweiszeile nennt Variable, Wert und Ersatz.
+                standard = Path(self.werkstueck_pfad(PAPIER_PROJEKT, nr))
+                print(f"HINWEIS: {name}={wert} gehoert nicht nachweislich zu Ticket #{nr} (Ordner fehlt oder Zweig ist nicht "
+                      f"ticket/{nr}-*); es gilt der Standard-Ort {standard}", file=sys.stderr)
+                return standard
         return Path(self.werkstueck_pfad(PAPIER_PROJEKT, nr))
 
     def papier_vorhanden(self, nr, code_ordner=None):
@@ -3891,16 +3899,22 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
                     if naht.git("merge-base", "--is-ancestor", zweig, "origin/main", erlaubt=(0, 1)).returncode:
                         raise Abbruch(f"Zweig {zweig} ungelandet; nichts geschlossen oder geraeumt")
         if zustand == "OPEN" and weg == "ks-bau":
-            # Sammel-Nachbesserung 4 (gc-s0-v0-1): auch ein Papier-Zweig, der nur auf origin steht, darf keinen ungelandeten Commit tragen
-            naht.git("fetch", "origin")
-            for zeile in naht.git("ls-remote", "--heads", "origin", f"ticket/{nr}-*").stdout.splitlines():
-                teile = zeile.split()
-                if (len(teile) != 2 or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", teile[0]) is None
-                        or not teile[1].startswith("refs/heads/ticket/")):
-                    raise Abbruch(f"Papier-Zweige auf origin nicht lesbar: {zeile!r}; nichts geschlossen oder geraeumt")
-                if naht.git("merge-base", "--is-ancestor", teile[0], "origin/main", erlaubt=(0, 1)).returncode:
-                    raise Abbruch(f"Zweig {teile[1].removeprefix('refs/heads/')} auf origin ungelandet; "
-                                  "nichts geschlossen oder geraeumt")
+            # Sammel-Nachbesserung 4 (gc-s0-v0-1) und 6 (cr-2, cr-3): kein Zweig `ticket/<nr>-*`, der nur auf origin steht, darf einen
+            # ungelandeten Commit tragen - je Repo im EIGENEN Ordner (Papier-Grundkopie bzw. ks-bau-Klon), nie im Skript-Ordner.
+            from ticket_sitzung import PAPIER_PROJEKT
+            seiten = [("Papier", Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))]
+            if klon.is_dir() and not klon_alt:
+                seiten.append(("Code", klon))
+            for seite, ordner in seiten:
+                naht.git("fetch", "origin", cwd=ordner)
+                for zeile in naht.git("ls-remote", "--heads", "origin", f"ticket/{nr}-*", cwd=ordner).stdout.splitlines():
+                    teile = zeile.split()
+                    if (len(teile) != 2 or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", teile[0]) is None
+                            or not teile[1].startswith("refs/heads/ticket/")):
+                        raise Abbruch(f"{seite}-Zweige auf origin nicht lesbar: {zeile!r}; nichts geschlossen oder geraeumt")
+                    if naht.git("merge-base", "--is-ancestor", teile[0], "origin/main", erlaubt=(0, 1), cwd=ordner).returncode:
+                        raise Abbruch(f"Zweig {teile[1].removeprefix('refs/heads/')} auf origin ({seite}) ungelandet; "
+                                      "nichts geschlossen oder geraeumt")
         if zustand == "OPEN":
             if st in ("semi", "aus"):
                 naht.protokoll(nr, st, herkunft)

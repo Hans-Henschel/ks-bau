@@ -647,6 +647,8 @@ def _viele(prefix, n):
 
 
 def test_panne_1_lange_liste_mehrere_aufrufe_urteil_gleich(world, tmp_path, monkeypatch, capsys):
+    """89 neue Tests in einer Datei duerfen nicht in einem einzigen, zu langen Befehl laufen.
+    Gefangener Fehler: Befehlslaenge ueber `CMD_MAX_ZEICHEN` (Windows) - nicht in Pakete geteilt, Urteil je Aufruf verschieden."""
     _paket_fake(tmp_path, monkeypatch)
     sha = head(world, [("tests/test_lang.py", _viele("rot", 89))])
     assert invoke(world, sha, "--json") == 0
@@ -660,6 +662,8 @@ def test_panne_1_lange_liste_mehrere_aufrufe_urteil_gleich(world, tmp_path, monk
 
 
 def test_panne_2_einzelne_zu_lange_id_ist_nicht_pruefbar(world, tmp_path, monkeypatch, capsys):
+    """Eine einzelne Test-ID, die allein nicht in einen Befehl passt, ist "nicht pruefbar" (Exit 3).
+    Gefangener Fehler: die ID wurde abgeschnitten oder trotzdem gestartet und als gruen/rot gewertet."""
     _paket_fake(tmp_path, monkeypatch)
     name = "test_rot_" + "y" * (rv.CMD_MAX_ZEICHEN + 10)
     sha = head(world, [("tests/test_zulang.py", f"def {name}():\n    assert True\n")])
@@ -669,6 +673,8 @@ def test_panne_2_einzelne_zu_lange_id_ist_nicht_pruefbar(world, tmp_path, monkey
 
 
 def test_panne_3_ein_paket_rot_gesamt_rot_aussage_je_test(world, tmp_path, monkeypatch, capsys):
+    """Ein rotes Paket unter mehreren gruenen macht die Datei rot, Aussage je Test bleibt erhalten.
+    Gefangener Fehler: Paket-Urteile gingen beim Zusammenfassen verloren, das rote Paket ging unter."""
     _paket_fake(tmp_path, monkeypatch)
     # Only the LAST sorted test is named test_rot..., so exactly one package is red.
     src = _viele("a", 60) + "def test_rot_ende():\n    assert True\n"
