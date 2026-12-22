@@ -116,6 +116,10 @@ class Fake:
         # V7 (#5280, cr-4): der Papier-Ordner der Weg-Erkennung kommt ueber die Naht, nie vom echten Rechner.
         return self.caller.parent / (projekt + "-werkstuecke-nicht-vorhanden") / str(nr)
 
+    def papier_ordner(self, nr, code_ordner=None):
+        # Runde 2 (#5280, gc-s1-v0-3): wie `Naht.papier_ordner`; die Fake-Welt hat keinen `KS_PAPIER_ROOT`, der Ort kommt aus `werkstueck_pfad`.
+        return Path(self.werkstueck_pfad("kalter-stern", nr))
+
     def werkstuecke(self, nr):
         return []
 

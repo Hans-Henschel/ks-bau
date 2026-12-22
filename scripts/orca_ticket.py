@@ -685,6 +685,25 @@ class Naht:
         """Ordner `<Ablage>/<projekt>/<nr>` ueber die Naht (Weg-Erkennung: Papier-Ordner, nie am echten Rechner vorbei)."""
         return self.legacy._werkstueck_pfad(projekt, nr)
 
+    def papier_ordner(self, nr, code_ordner=None):
+        """Papier-Ordner eines `ks-bau`-Tickets (Runde 2, gc-s1-v0-3): mit vorhandenem Code-Ordner ueber den Vertrag
+        `papier_ordner_von()` (`KS_PAPIER_ROOT`/`papier_root`), nie an ihm vorbei. Fehlt der Papier-Ordner schon (Teilzustand
+        einer halben Raeumung), liefert dieselbe Wurzel-Aufloesung (`wurzeln.papier_basis`) den Ort ohne Zweig-/Repo-Probe.
+        Ohne Code-Ordner gilt die Standard-Ablage."""
+        from ticket_sitzung import PAPIER_PROJEKT
+        if code_ordner is None or not os.path.lexists(code_ordner):
+            return Path(self.werkstueck_pfad(PAPIER_PROJEKT, nr))
+        try:
+            return Path(self.legacy.papier_ordner_von(code_ordner))
+        except SystemExit as exc:
+            try:
+                pfad = Path(self.legacy.wurzeln.papier_basis(workspace_root=str(Path(code_ordner).resolve())))
+            except self.legacy.wurzeln.WurzelFehler as fehler:
+                raise Abbruch(f"Papier-Ordner zu Ticket #{nr} nicht bestimmbar: {fehler}") from fehler
+            if os.path.lexists(pfad):          # steht er da, ist der Vertragsbruch echt (falscher Zweig/Repo)
+                raise Abbruch(str(exc.code)) from exc
+            return pfad
+
     def legacy_git(self, *args, cwd=None, check=True):
         """Legacy-`git` auf der Naht: die Bibliothek oeffnet keinen zweiten Prozess-Weg, und ein
         Test ersetzt einen Prozess statt jeder Legacy-Funktion. `check=False` fragt nur nach
@@ -1198,7 +1217,23 @@ def weg_erkennen(naht, nr, ordner=None):
         raise Abbruch(str(exc.code)) from exc
 
 
-def worktrees(naht, zeit=None, lesend=False):
+def _weg_schon_alt(naht, nr, ziele):
+    """Runde 2, cr-7: ein unlesbarer ks-bau-Klon ist nur fatal, wenn das Ticket auf dem `ks-bau`-Weg liegt oder sein Weg erst
+    ueber den Klon bestimmt werden muss. Eindeutig `alt` ist: ein eigener Ordner mit Herkunft `kalter-stern` (er steht schon in
+    `ziele`; der Papier-Ordner eines ks-bau-Tickets wird dort nie gefuehrt) oder ein Ruhe-Vermerk ohne `ks-bau:`-Paar."""
+    from ticket_sitzung import WERKZEUG_PROJEKT
+    if nr is None:
+        return False
+    if any(z.nr == str(nr) for z in ziele):
+        return True
+    try:
+        marken = _ruht_marken(_verworfen_kommentare(naht, str(nr)), str(nr))
+    except (Abbruch, OSError, ValueError, KeyError, TypeError):
+        return False
+    return bool(marken) and not any(p.startswith(WERKZEUG_PROJEKT + ":") for m in marken for p in m)
+
+
+def worktrees(naht, zeit=None, lesend=False, nr=None):
     """NUL-Form der porcelain-Ausgabe: auch Leerzeichen/Zeilenumbrueche sicher.
 
     `zeit` (Sekunden) gibt nur das Schliessen-Angebot vor (E7.12f (ii), Wirkende Werte:
@@ -1233,10 +1268,10 @@ def worktrees(naht, zeit=None, lesend=False):
         except (Abbruch, OSError) as exc:
             if repo is None:
                 raise
-            if not lesend:
+            if not lesend and not _weg_schon_alt(naht, nr, ziele.values()):
                 raise Abbruch(f"ks-bau-Klon {repo} nicht lesbar (git worktree list: {exc}); "
                               "nichts geaendert") from exc
-            # reiner Lese-Weg: keine zweite Quelle, kein Abbruch, aber laut (cr-5)
+            # reiner Lese-Weg oder Ticket mit eindeutigem Alt-Weg (Runde 2, cr-7): keine zweite Quelle, kein Abbruch, aber laut
             print(f"HINWEIS: ks-bau-Klon {repo} nicht lesbar (git worktree list: {exc}); "
                   "seine Ordner fehlen in dieser Liste", file=sys.stderr)
             continue
@@ -2215,20 +2250,27 @@ def _remote_holen(naht, zweig, sha, cwd=None):
         raise Abbruch(f"origin bewegt sich: {zweig}")
 
 
+def _remote_abgleich(naht, zweig, cwd=None):
+    """Lesend: (lokaler Kopf, Remote-Kopf oder ""); `origin` weiter oder abweichend ist ein Abbruch (kein Push moeglich)."""
+    kw = _cw(cwd)
+    kopf = naht.git("rev-parse", zweig, **kw).stdout.strip()
+    remote = _remote_kopf(naht, zweig, cwd)
+    if remote:
+        _remote_holen(naht, zweig, remote, cwd)
+    if remote and remote != kopf:
+        if naht.git("merge-base", "--is-ancestor", kopf, remote, erlaubt=(0, 1), **kw).returncode == 0:
+            raise Abbruch(f"origin ist weiter als lokal ({remote} statt {kopf}); "
+                          "erst lokal nachziehen oder Stand klaeren")
+        if naht.git("merge-base", "--is-ancestor", remote, kopf, erlaubt=(0, 1), **kw).returncode:
+            raise Abbruch(f"origin weicht ab: {zweig}")
+    return kopf, remote
+
+
 def sicherung_belegen(naht, zweig, cwd=None):
     """V5: Kopf-Gleichheit am echten Remote, nie nur am lokalen Tracking-Ref. `cwd`: das Repo des Zweigs (B'7.3b (e))."""
     kw = _cw(cwd)
     try:
-        kopf = naht.git("rev-parse", zweig, **kw).stdout.strip()
-        remote = _remote_kopf(naht, zweig, cwd)
-        if remote:
-            _remote_holen(naht, zweig, remote, cwd)
-        if remote and remote != kopf:
-            if naht.git("merge-base", "--is-ancestor", kopf, remote, erlaubt=(0, 1), **kw).returncode == 0:
-                raise Abbruch(f"origin ist weiter als lokal ({remote} statt {kopf}); "
-                              "erst lokal nachziehen oder Stand klaeren")
-            if naht.git("merge-base", "--is-ancestor", remote, kopf, erlaubt=(0, 1), **kw).returncode:
-                raise Abbruch(f"origin weicht ab: {zweig}")
+        kopf, remote = _remote_abgleich(naht, zweig, cwd)
         if remote != kopf:
             naht.git("push", "origin", f"{zweig}:refs/heads/{zweig}", **kw)
             remote = _remote_kopf(naht, zweig, cwd)
@@ -2443,7 +2485,7 @@ def _verworfen_ohne_ordner(naht, nr, wort, *, ziel=None, handgriffe=None):
     if (daten["truncated"] is not False
             or not isinstance(daten["hostScope"]["omittedHostIds"], list)):
         raise Abbruch("Orca-Liste unvollstaendig; nichts geaendert")
-    registriert = [z for z in worktrees(naht) if z.nr == nr]
+    registriert = [z for z in worktrees(naht, nr=nr) if z.nr == nr]
     if registriert and (ziel is None or len(registriert) != 1
                          or norm(registriert[0].pfad) != norm(ziel.pfad)
                          or os.path.lexists(ziel.pfad)):
@@ -2621,13 +2663,15 @@ def _commits_nach_notiz(naht, kopf, epoche, cwd=None):
     return sum(1 for z in roh if int(z) > epoche)
 
 
-def _ruhe_sichern(naht, nr, zweige, epoche, cwd=None):
-    """P8 + P9 (mit P9a). Rueckgabe: [(lokaler Zweig | None, Remote-Name, SHA)], alles belegt.
+def _ruhe_sichern_planen(naht, nr, zweige, epoche, cwd=None, ks_bau=False):
+    """P8 + P9 (mit P9a), nur lesend. Rueckgabe: (gesichert, offen) mit offen = [(lokaler Zweig, Kopf)].
 
     P9a (lesend): ist ein ungelandeter lokaler Kopf gleich einem origin-Kopf `ticket/<nr>-*` oder dessen
     Vorfahr, gilt er als gesichert unter dessen Namen (kein Push; P8 laeuft gegen den Remote-Kopf).
-    Sonst `sicherung_belegen()` (Push nur fast-forward). Kein lokaler Zweig, aber origin-Zweige:
-    Form "Remote-Zweig existiert" (kein Push). `cwd`: das Repo der Zweige (B'7.3b (e), je Repo)."""
+    Kein lokaler Zweig, aber origin-Zweige: Form "Remote-Zweig existiert" (kein Push). `cwd`: das Repo der Zweige
+    (B'7.3b (e), je Repo). `ks_bau` (Runde 2): (gc-s1-v0-1) jeder noch zu pushende Zweig wird vorab gegen `origin`
+    abgeglichen und mit `git push --dry-run` geprueft; so scheitert eine Seite, bevor die andere etwas veroeffentlicht;
+    (cr-3) ein origin-Zweig, der schon in `origin/main` liegt, ist nichts zu Sicherndes und kommt nie in den Vermerk."""
     kw = _cw(cwd)
     try:
         remote = _remote_ticket_zweige(naht, nr, cwd)
@@ -2650,7 +2694,13 @@ def _ruhe_sichern(naht, nr, zweige, epoche, cwd=None):
         if not zweige:
             for name, sha in remote:
                 _remote_holen(naht, name, sha, cwd)
+                if ks_bau and naht.git("merge-base", "--is-ancestor", sha, "origin/main", erlaubt=(0, 1), **kw).returncode == 0:
+                    continue
                 gesichert.append((None, name, sha))
+        if ks_bau:
+            for zweig, _ in offen:
+                _remote_abgleich(naht, zweig, cwd)
+                naht.git("push", "--dry-run", "origin", f"{zweig}:refs/heads/{zweig}", **kw)
     except (Abbruch, OSError) as exc:
         raise Abbruch(f"Sicherung nicht belegt; nichts geschlossen, nichts geräumt: {exc}") from exc
     pruefkoepfe = [sha for _, _, sha in gesichert] + [kopf for _, kopf in offen]
@@ -2658,10 +2708,21 @@ def _ruhe_sichern(naht, nr, zweige, epoche, cwd=None):
         spaeter = max(_commits_nach_notiz(naht, kopf, epoche, cwd) for kopf in pruefkoepfe)
         if spaeter:
             raise Abbruch(f"Stand-Notiz älter als {spaeter} Commits; neue Stand-Notiz nötig; nichts geändert")
+    return gesichert, offen
+
+
+def _ruhe_sichern_ausfuehren(naht, plan, cwd=None):
+    """Die erste Wirkung: noch nicht gesicherte Koepfe pushen (nur fast-forward, `sicherung_belegen()`)."""
+    gesichert, offen = list(plan[0]), plan[1]
     for zweig, _ in offen:
-        s = sicherung_belegen(naht, zweig, cwd)
-        gesichert.append((zweig, s.zweig, s.sha))
+        sicherung = sicherung_belegen(naht, zweig, cwd)
+        gesichert.append((zweig, sicherung.zweig, sicherung.sha))
     return gesichert
+
+
+def _ruhe_sichern(naht, nr, zweige, epoche, cwd=None):
+    """P8 + P9: planen, dann sichern. Rueckgabe: [(lokaler Zweig | None, Remote-Name, SHA)], alles belegt."""
+    return _ruhe_sichern_ausfuehren(naht, _ruhe_sichern_planen(naht, nr, zweige, epoche, cwd), cwd)
 
 
 def _ruhe_vermerk(naht, nr, lage, sicherungen, wort):
@@ -2778,7 +2839,7 @@ def ruhen(naht, args):
     if naht.rolle(Path.cwd()) not in ROLLEN_DELEGATOR:                              # P1
         hinweis = naht.rolle_veraltet(Path.cwd())
         raise Abbruch("nur Manager oder Planer" + ("\n" + hinweis if hinweis else ""))
-    ziele = [z for z in worktrees(naht) if z.nr == nr]                              # P2
+    ziele = [z for z in worktrees(naht, nr=nr) if z.nr == nr]                    # P2
     if len(ziele) > 1:
         raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
     ziel = ziele[0] if ziele else None
@@ -2901,25 +2962,27 @@ class _RuheSeite:
 
 
 def _ruhe_seiten(naht, nr, ziel):
-    """Papier zuerst, dann Code (B'5-Muster). Papier-Ordner ueber die Naht (`papier_ordner_von()` liest den echten Rechner)."""
+    """Papier zuerst, dann Code (B'5-Muster). Papier-Ordner ueber `naht.papier_ordner()`: in Produktion der Vertrag
+    `papier_ordner_von()` (`KS_PAPIER_ROOT`/`papier_root`), im Test ein Fake (Runde 2, gc-s1-v0-3)."""
     from ticket_sitzung import PAPIER_PROJEKT, WERKZEUG_PROJEKT
-    papier = Path(naht.werkstueck_pfad(PAPIER_PROJEKT, nr))
     klon = Path(ziel.repo) if ziel is not None and ziel.repo is not None else Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
     code = Path(ziel.pfad) if ziel is not None and ziel.pfad is not None else None
+    papier = Path(naht.papier_ordner(nr, code))
     return (_RuheSeite("papier", "", Path(naht.grundkopie_pfad(PAPIER_PROJEKT)),
                        papier if os.path.lexists(papier) else None, papier),
             _RuheSeite("code", WERKZEUG_PROJEKT + ":", klon, code if code is not None and os.path.lexists(code) else None, code))
 
 
 def _ruhe_ks_bau_ordnerlos(naht, nr):
-    """Ordnerloses Ticket: `ks-bau`, wenn der Klon (ein Git-Ordner) einen Zweig `ticket/<nr>-*` fuehrt, lokal oder auf origin.
-    Ohne Klon oder ohne solchen Zweig bleibt es der Alt-Weg (kein Netz-Aufruf ohne Klon)."""
-    from ticket_sitzung import WERKZEUG_PROJEKT
-    klon = Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
-    if not (klon / ".git").exists():
+    """Ordnerloses Ticket: `ks-bau` nach derselben Erkennung wie `ende` und `auf` (`weg_erkennen()`, Runde 2 cr-5): Klon-Zweig,
+    Papier-Ordner und Ruhe-Vermerk zusammen, nicht nur der Klon-Zweig (ein Vermerk mit `ks-bau:`-Paar haelt den Weg auch dann, wenn der
+    Klon-Zweig schon geraeumt ist). Meldet die Erkennung einen unklaren Fall (z. B. nur ein Papier-Zweig, noch kein Vermerk), bleibt es
+    wie bisher der Alt-Weg (T7-55), aber laut: die Hinweiszeile nennt den Grund auf stderr."""
+    try:
+        return weg_erkennen(naht, nr) == "ks-bau"
+    except Abbruch as exc:
+        print(f"HINWEIS: Weg von #{nr} nicht eindeutig, ruhen laeuft ordnerlos auf dem Alt-Weg: {exc}", file=sys.stderr)
         return False
-    return bool(naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", cwd=klon).stdout.split()
-                or _remote_ticket_zweige(naht, nr, klon))
 
 
 def _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln):
@@ -2957,6 +3020,18 @@ def _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln):
     return zweig, eintrag, lokal_belegt(daten, ordner=pfad), ziel
 
 
+def _ruhe_registrierung_austragen(naht, s):
+    """Runde 2, cr-2: Git fuehrt den erwarteten Ordner der Seite noch, er fehlt auf der Platte (von Hand geloescht): genau dieser
+    Eintrag wird mit `git worktree remove --force <pfad>` im Repo der Seite ausgetragen (wie `ruhen_ohne_ordner`, nie `prune`);
+    sonst scheitert das Loeschen des Zweigs, weil er noch ausgecheckt gilt. Nur Eintraege, deren Ordner fehlt."""
+    if s.soll is None:
+        return
+    roh = naht.git("worktree", "list", "--porcelain", "-z", cwd=s.haupt).stdout
+    for zeile in roh.split("\0"):
+        if zeile.startswith("worktree ") and norm(zeile[9:]) == norm(s.soll) and not os.path.lexists(zeile[9:]):
+            naht.git("worktree", "remove", "--force", zeile[9:], cwd=s.haupt)
+
+
 def ruhen_ks_bau(naht, nr, wort, ziel=None):
     """B'7.3b (e) (V2, E7-20): `ruhen` fuer ein Ticket aus `ks-bau` (Papier-Ordner in `kalter-stern` und Code-Ordner im
     ks-bau-Klon). Gleiche Folge wie `ruhen()`, aber je Seite: (1) Vorpruefungen BEIDER Ordner vor jeder Wirkung,
@@ -2985,9 +3060,13 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None):
     if vorhanden:
         for s in seiten:
             if s.ordner is None:     # Teilzustand: nur belegt, wenn Zweig auf origin UND ein Vermerk beide Seiten traegt
-                paare = {s.praefix + f"{n}@{sha}" for n, sha in remote[s.art]}
-                if not any(paare and paare <= m and any(p.startswith(code.praefix) for p in m)
-                           and any(not p.startswith(code.praefix) for p in m) for m in marken):
+                # Runde 2, cr-3: nur Zweige, die der erste Lauf sichern musste (ungelandet); ein gelandeter Zweig steht nie im Vermerk
+                paare = {s.praefix + f"{n}@{sha}" for n, sha in remote[s.art]
+                         if naht.git("merge-base", "--is-ancestor", sha, "origin/main", erlaubt=(0, 1), cwd=s.haupt).returncode == 1}
+                lokal_offen = [z for z, ungelandet in zweige[s.art] if ungelandet
+                               and not any(naht.git("merge-base", "--is-ancestor", z, sha, erlaubt=(0, 1),
+                                                    cwd=s.haupt).returncode == 0 for _, sha in remote[s.art])]
+                if lokal_offen or not any(paare <= m and any(p.startswith(code.praefix) for p in m) for m in marken):
                     raise Abbruch(f"Teilzustand nicht belegt: der {s.art}-Ordner fehlt, aber sein Zweig steht nicht auf "
                                   "origin oder der Ruhe-Vermerk trägt nicht die Paare beider Repos; nichts geräumt")
     daten = naht.orca("worktree", "list")
@@ -3001,7 +3080,9 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None):
         if marken if not paare else any(paare <= m for m in marken):
             return f"#{nr}: ruht schon"
     kopf = {a: naht.git("rev-parse", "HEAD", cwd=b[3].pfad).stdout.strip() for a, b in befund.items()}  # W4-Bindung
-    sich = {s.art: _ruhe_sichern(naht, nr, zweige[s.art], lage.epoche, s.haupt) for s in seiten}       # P8, P9
+    plaene = {s.art: _ruhe_sichern_planen(naht, nr, zweige[s.art], lage.epoche, s.haupt, ks_bau=True)
+              for s in seiten}                                                       # P8, P9 lesend, beide Seiten vor der ersten Wirkung
+    sich = {s.art: _ruhe_sichern_ausfuehren(naht, plaene[s.art], s.haupt) for s in seiten}   # erste Wirkung erst hier, Papier zuerst
     vermerk = [(l, s.praefix + n, sha) for s in seiten for l, n, sha in sich[s.art]]
     if not sich["code"]:
         vermerk.append((None, code.praefix + RUHE_KEIN_ZWEIG, None))                # haelt den Weg `ks-bau` lesbar
@@ -3017,6 +3098,7 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None):
                 for e in reste:   # Orca-Rest ohne Ordner: Papier am erwarteten Pfad, alles andere gehoert zum Code
                     if (norm(e["path"]) == norm(papier.soll)) == (s.art == "papier"):
                         _orca_rest_raeumen(naht, nr, e, vorbereitet="Marke ab, Zweig gesichert")
+                _ruhe_registrierung_austragen(naht, s)       # Runde 2, cr-2: von Hand geloeschter, noch registrierter Ordner
                 _ruhe_zweige_raeumen(naht, nr, zweige[s.art], namen, s.haupt)
                 continue
             _, eintrag, beleg, z = befund[s.art]
@@ -3200,6 +3282,42 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend):
                   f"(code=LEER), Papier-Antrag gemergt")
 
 
+def _papier_seite_pruefen(naht, nr, code, handgriff, lesend):
+    """Runde 2, cr-6: bei einem `ks-bau`-Ticket muss auch die Papier-Seite belegt sein. `None` = belegt, sonst die Tor-Zeile.
+    Belegt ist: ein gemergter Papier-Antrag in `kalter-stern` (`--repo` aus `TICKET_REPO`, nie ueber den `cwd`) ODER eine
+    nachweislich leere Papier-Seite (jeder Papier-Zweig `ticket/<nr>-*`, lokal und auf origin, in origin/main enthalten, und der
+    Papier-Ordner sauber). Eine unlesbare Antwort ist kein Beleg (ValueError -> "nicht belegbar")."""
+    from welle_merge import TICKET_REPO
+    from ticket_sitzung import PAPIER_PROJEKT
+
+    if _gemergte_ticket_prs(naht, nr, TICKET_REPO):
+        return None
+    haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+    if not lesend:
+        naht.git("fetch", "origin", "main", cwd=haupt)
+    namen = set(naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", cwd=haupt).stdout.split())
+    kopf_ls = []
+    for zeile in naht.git("ls-remote", "--heads", "origin", f"ticket/{nr}-*", cwd=haupt).stdout.splitlines():
+        teile = zeile.split()
+        if (len(teile) != 2 or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", teile[0]) is None
+                or not teile[1].startswith("refs/heads/ticket/")):
+            raise ValueError(f"ls-remote (Papier) nicht lesbar: {zeile!r}")
+        kopf_ls.append((teile[1].removeprefix("refs/heads/"), teile[0]))
+    for bezug, name in [(z, z) for z in sorted(namen)] + [(sha, n) for n, sha in kopf_ls]:
+        beleg = naht.git("merge-base", "--is-ancestor", bezug, "origin/main", erlaubt=(0, 1), cwd=haupt)
+        if beleg.returncode == 1:
+            return (f"Praxis-Lauf: kein gemergter Papier-Antrag in {TICKET_REPO} und der Papier-Zweig {name} traegt "
+                    f"einen ungelandeten Commit; {handgriff}")
+        if beleg.returncode != 0:
+            raise ValueError(f"Papier-Zweig-Pruefung nicht lesbar ({name}, git Exit {beleg.returncode})")
+    from ticket_sitzung import WERKZEUG_PROJEKT
+    ordnerlos = norm(code.cwd) == norm(naht.grundkopie_pfad(WERKZEUG_PROJEKT))     # `cwd` = der Klon selbst: kein Ticket-Ordner
+    papier = Path(naht.papier_ordner(nr, None if ordnerlos else code.cwd))
+    if os.path.lexists(papier) and naht.git("status", "--porcelain", "--untracked-files=all", cwd=papier).stdout.strip():
+        return f"Praxis-Lauf: Papier-Seite leer, aber Papier-Ordner {papier} nicht sauber; {handgriff}"
+    return None
+
+
 def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=False, code=None):
     """#3236: neueste gueltige Marke und juengsten Ticket-Merge belegen.
 
@@ -3255,6 +3373,10 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
             leer = _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend)
             if leer is not None:
                 return leer
+        if code is not None:                                                     # Runde 2, cr-6: auch die Papier-Seite
+            papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend)
+            if papier_grund is not None:
+                return False, papier_grund
         passend = _gemergte_ticket_prs(naht, nr, code.repo if code is not None else None)
         if not passend and code is not None:
             return False, (f"Praxis-Lauf: kein gemergter Code-Antrag in {code.repo} und die Code-Seite ist "
@@ -5437,6 +5559,17 @@ def ruhe_ordner_pruefen(naht, nr, ordner, zweig, weiter):
                   f"--hans-wort ...` (räumt den Ordner, origin/{remote[0][0]} bleibt){weiter('Ordner steht')}")
 
 
+def _papier_gesichert_suchen(naht, nr, weiter, code_ordner=None):
+    """Runde 2 (gc-s1-v0-2): gesicherter Papier-Zweig eines geruhten `ks-bau`-Tickets, je Seite unabhaengig vom Code-Ordner.
+    `None`, wenn der Papier-Ordner schon steht, kein Ruhe-Vermerk da ist oder kein Zweig auf origin liegt."""
+    from ticket_sitzung import PAPIER_PROJEKT
+    if os.path.lexists(naht.papier_ordner(nr, code_ordner)):
+        return None
+    if not _ruht_marken(_verworfen_kommentare(naht, nr), nr):
+        return None
+    return ruhe_zweig_suchen(naht, nr, weiter, cwd=Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))
+
+
 def starten(naht, args):
     """`auf`: Reihenfolge fest (1) Ticket (2) Orca-Ordner ohne Sitzung, ausdruecklich unter dem
     Worktree der startenden Sitzung (E7.11a; bestimmt vor der ersten Aenderung) (3) Auftrag.md samt
@@ -5478,7 +5611,7 @@ def starten(naht, args):
     # (`--titel`) oder wegloses Ticket nimmt den Schalter. Ein unklarer Fall endet laut vor jeder Wirkung.
     weg = None
     if args.nr is not None and not args.titel:
-        vorhandene = [z for z in worktrees(naht) if z.nr == str(args.nr)]
+        vorhandene = [z for z in worktrees(naht, nr=str(args.nr)) if z.nr == str(args.nr)]
         if len(vorhandene) > 1:                  # Runde 8 cr-5: kein stilles `[0]`, Abbruch vor der Weg-Erkennung
             raise Abbruch(f"Ticket #{args.nr}: {len(vorhandene)} passende Worktrees; Ziel nicht eindeutig; "
                           "nichts geaendert")
@@ -5589,7 +5722,7 @@ def starten(naht, args):
                 raise Abbruch(f"Mehrere Werkstuecke zu #{nr} (Aufgabe {aufgabe}: {', '.join(gleiche)}); "
                               f"nichts angelegt{weiter('Ordner nicht')}")
     zweig = f"ticket/{nr}-{naht.kurzname(titel)}"
-    vorhanden = [z for z in worktrees(naht) if z.nr == str(nr)]
+    vorhanden = [z for z in worktrees(naht, nr=str(nr)) if z.nr == str(nr)]
     if len(vorhanden) > 1:
         raise Abbruch(f"Ticket #{nr}: {len(vorhanden)} passende Worktrees; Ziel nicht eindeutig."
                       f"{weiter('Ordner nicht')}")
@@ -5627,6 +5760,11 @@ def starten(naht, args):
                 start_warnungen.append(f"{grund}: {sperre}; Index vorhanden, Start laeuft weiter")
         if ruhe_vorhanden:
             ruhe_ordner_pruefen(naht, str(nr), ordner, zweig, weiter)     # E4 (d)
+        if weg == "ks-bau":                                               # Runde 2 (gc-s1-v0-2): Papier-Seite unabhaengig vom Code-Ordner
+            papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter, ordner)
+            if papier_gesichert is not None and papier_gesichert[0] != zweig:
+                raise Abbruch(f"Ticket #{nr}: der gesicherte Papier-Zweig {papier_gesichert[0]} heisst anders als der "
+                              f"Zweig des Code-Ordners ({zweig}); nichts angelegt{weiter('Ordner stand schon')}")
         angelegt = False
     else:
         if eltern is None:
@@ -5645,10 +5783,8 @@ def starten(naht, args):
             if gesichert is not None:
                 zweig, basis_ref = gesichert[0], "origin/" + gesichert[0]
         elif _ruht_marken(_verworfen_kommentare(naht, str(nr)), str(nr)):     # B'7.3b (e): ks-bau, beide Repos
-            from ticket_sitzung import PAPIER_PROJEKT
             gesichert = ruhe_zweig_suchen(naht, str(nr), weiter, cwd=bau_klon)
-            papier_haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
-            papier_gesichert = ruhe_zweig_suchen(naht, str(nr), weiter, cwd=papier_haupt)
+            papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter)
             if gesichert is not None and papier_gesichert is not None and gesichert[0] != papier_gesichert[0]:
                 raise Abbruch(f"Ticket #{nr}: die gesicherten Zweige heissen verschieden ({gesichert[0]} in ks-bau, "
                               f"{papier_gesichert[0]} im Papier-Repo); nichts angelegt{weiter('Ordner nicht')}")
@@ -5682,17 +5818,17 @@ def starten(naht, args):
                 raise Abbruch(f"Ordner angelegt, Zweig oder Kopf weicht ab ({ist_zweig}@{ist_kopf[:12]} statt "
                               f"{gesichert[0]}@{gesichert[1][:12]}); Sitzung nicht gestartet; "
                               f"origin/{gesichert[0]} unberührt{weiter('Ordner angelegt')}")
-        if papier_gesichert is not None:                                      # B'7.3b (e): Papier auf dem gesicherten Zweig
-            from ticket_sitzung import PAPIER_PROJEKT
-            papier_ziel = Path(naht.werkstueck_pfad(PAPIER_PROJEKT, str(nr)))
-            if not os.path.lexists(papier_ziel):
-                naht.git("worktree", "add", "-b", papier_gesichert[0], str(papier_ziel), "origin/" + papier_gesichert[0],
-                         cwd=Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))
-            ist = naht.git("rev-parse", "HEAD", cwd=papier_ziel).stdout.strip()
-            if ist != papier_gesichert[1]:
-                raise Abbruch(f"Papier-Ordner angelegt, Kopf weicht ab ({ist[:12]} statt {papier_gesichert[1][:12]}); "
-                              f"Sitzung nicht gestartet; origin/{papier_gesichert[0]} unberührt"
-                              f"{weiter('Ordner angelegt')}")
+    if papier_gesichert is not None:                                          # B'7.3b (e): Papier auf dem gesicherten Zweig
+        from ticket_sitzung import PAPIER_PROJEKT
+        papier_ziel = Path(naht.papier_ordner(str(nr), ordner))               # Runde 2 (gc-s1-v0-3): Vertrag `papier_ordner_von`
+        if not os.path.lexists(papier_ziel):
+            naht.git("worktree", "add", "-b", papier_gesichert[0], str(papier_ziel), "origin/" + papier_gesichert[0],
+                     cwd=Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))
+        ist = naht.git("rev-parse", "HEAD", cwd=papier_ziel).stdout.strip()
+        if ist != papier_gesichert[1]:
+            raise Abbruch(f"Papier-Ordner angelegt, Kopf weicht ab ({ist[:12]} statt {papier_gesichert[1][:12]}); "
+                          f"Sitzung nicht gestartet; origin/{papier_gesichert[0]} unberührt"
+                          f"{weiter('Ordner angelegt')}")
     erwartet = naht.basis() / nr
     if norm(ordner) != norm(erwartet):
         print(f"WARNUNG M5: Ordner liegt nicht unter {erwartet.parent}/{nr}: {ordner}", file=sys.stderr)
@@ -5829,7 +5965,7 @@ def neustart_plan(naht, nr, sitzung, agent=None, model=None, *, selbst=False, ei
             "h7": None, "ignorieren": set(), "alt_chats": set(),
             "wahl": {"werkzeug": agent, "modell": model}, "selbst": selbst,
             "fehler_codes": []}
-    ziele = [z for z in worktrees(naht) if z.nr == str(nr)]
+    ziele = [z for z in worktrees(naht, nr=str(nr)) if z.nr == str(nr)]
     if len(ziele) != 1:
         plan_fehler(plan, f"{len(ziele)} Ticket-Worktrees zu #{nr} (erwartet: 1)", "worktree-anzahl")
         return plan
@@ -6125,7 +6261,7 @@ def neustart(naht, args):
     sitzung = os.environ.get(SESSION_VAR, "").strip()
     if args.selbst_lauf:
         return selbst_warten(naht, Path(args.selbst_lauf), args.zeichen)
-    ziele = [z for z in worktrees(naht) if z.nr == str(args.nr)]
+    ziele = [z for z in worktrees(naht, nr=str(args.nr)) if z.nr == str(args.nr)]
     if len(ziele) != 1:
         if args.selbst and not args.pruefen and not args.abbrechen:
             # #4033 Audit: auch diese Verweigerung zaehlt fuer die Erfolgsquote. Ohne eindeutigen Ticket-Worktree

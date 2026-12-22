@@ -55,6 +55,11 @@ class RWelt(Welt):
         self.kommentare.append({"body": f"<!-- ks-ruht #{NR} {paar or f'{ZWEIG}@{self.kopf}'} -->\nRuhen",
                                 "createdAt": iso(time.time() + 86400), "url": "https://example.invalid/vermerk"})
 
+    def grundkopie_pfad(self, projekt):
+        # V7 (#5280, Runde 2, cr-5): ein ordnerloses Ticket erkennt seinen Weg jetzt wie `ende`/`auf` ueber `weg_erkennen()`; das
+        # Papier-Repo ist dort lesbar (in Produktion immer), hier der Temp-Klon `haupt`. Ein ks-bau-Klon bleibt nicht vorhanden.
+        return self.haupt if projekt == "kalter-stern" else super().grundkopie_pfad(projekt)
+
     def git(self, *args, cwd=ot.ROOT, erlaubt=(0,)):
         self.verlauf.append(("git", *args))
         return super().git(*args, cwd=cwd, erlaubt=erlaubt)
@@ -463,7 +468,8 @@ def test_t21(tmp_path, monkeypatch, capsys):
     k = welt_neu(tmp_path, monkeypatch, "ksbau")
     shutil.rmtree(k.target)                 # Git fuehrt den Eintrag noch (prunable)
     echt = ot.worktrees
-    monkeypatch.setattr(ot, "worktrees", lambda naht: [dataclasses.replace(z, repo="r") for z in echt(naht)])
+    # V7 (#5280, Runde 2, cr-7): `worktrees()` nimmt jetzt `nr=` (Weg-Erkennung bei unlesbarem Klon); der Fake reicht es durch.
+    monkeypatch.setattr(ot, "worktrees", lambda naht, **kw: [dataclasses.replace(z, repo="r") for z in echt(naht, **kw)])
     rc, out = ruhen_lauf(k, capsys)
     # V7 (B'7.3b (e), #5280): die Sperre "kommt mit B'5" entfaellt; der ks-bau-Weg bricht hier vor jeder Wirkung an
     # der fehlenden Papier-/Klon-Grundkopie dieser Test-Welt ab (Grund geaendert, Aussage "nichts geaendert" gleich).
