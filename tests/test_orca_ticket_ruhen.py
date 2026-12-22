@@ -608,7 +608,11 @@ def test_t27(tmp_path, monkeypatch):
     assert create[create.index("--base-branch") + 1] == "origin/main"
     assert ot.main(["auf", "2700"], naht=w) == 0           # Ordner steht jetzt: unveraendert
     assert len(creates(w)) == 1
-    assert sum(c[:4] == ("git", "ls-remote", "--heads", "origin") for c in w.calls) == 1, "nur der erste Lauf sucht"
+    # V7 (B′7.3b (b), Ticket #5280): der erste Lauf (ohne Ordner) fragt origin zweimal, einmal fuer die Weg-Erkennung
+    # (`weg_von()`, Papier-Repo) und einmal fuer den gesicherten Zweig (`ruhe_zweig_suchen()`); der zweite Lauf
+    # (Ordner steht) liest nur die Herkunft des Ordners und fragt origin nicht. Die Aussage "nur der erste Lauf sucht"
+    # bleibt, die Zahl ist von 1 auf 2 gestiegen.
+    assert sum(c[:4] == ("git", "ls-remote", "--heads", "origin") for c in w.calls) == 2, "nur der erste Lauf sucht"
 
 
 def test_t28(tmp_path, monkeypatch):

@@ -76,6 +76,9 @@ class Fake:
         self.rm_ohne_wirkung = False
         self.rm_entregistriert = False
         self.rm_fehler_art = None
+        # B'7.3b (U3): `weg_von()` liest die Herkunft eines Ordners (`git remote get-url origin`); Vorgabe des Fakes
+        # ist die Alt-Welt (Repo `kalter-stern`), ein Test setzt je Pfad die Adresse aus `ks-bau`.
+        self.herkunft = {}
 
     def halter_messen(self, pfad):
         self.calls.append(("halter", str(pfad)))
@@ -128,6 +131,10 @@ class Fake:
         out, code = "", 0
         if args[:2] == ("worktree", "list"):
             out = "".join(f"worktree {p}\0HEAD test\0branch refs/heads/{z}\0\0" for p, z in self.ziele)
+        elif args[:3] == ("remote", "get-url", "origin"):
+            out = self.herkunft.get(Path(cwd), "https://github.com/Hans-Henschel/kalter-stern.git")
+        elif args[:3] == ("ls-remote", "--heads", "origin"):
+            pass                                        # B'7.3b: `weg_von()` liest origin; hier steht dort kein Zweig
         elif args[0] == "rev-parse":
             out = str(self.caller.parent / "bau" / ".git")
         elif args[:2] == ("fetch", "origin"):
@@ -168,8 +175,18 @@ class Fake:
             raise ot.Abbruch(f"git: Exit {code}")
         return SimpleNamespace(stdout=out, returncode=code)
 
+    def weg_kommentare(self, nr):
+        """B'7.3b (V7-Begruendung): `weg_von()` entscheidet ein Ticket mit Zweig im Papier-Repo und ohne Ordner am
+        Ruhe-Vermerk. Diese Fakes bilden die Alt-Welt ab: ein Ticket mit einem Zweig traegt den Alt-Vermerk
+        (ohne `ks-bau:`-Paar). `weg_vermerk = False` stellt den unklaren Fall (kein Vermerk) her."""
+        if not getattr(self, "weg_vermerk", True):
+            return []
+        return [{"body": f"<!-- ks-ruht #{nr} {self.zweig}@{'b' * 40} -->\nRuhen", "createdAt": "2026-12-16T10:00:00Z"}]
+
     def gh(self, *args):
         self.calls.append(("gh", *args))
+        if args[:2] == ("issue", "view") and "labels,comments" in args:
+            return json.dumps({"labels": [], "comments": self.weg_kommentare(args[2])})
         if args[:2] == ("pr", "list"):
             return "[]"
         if args[:2] == ("issue", "view") and "comments" in args:
@@ -275,9 +292,14 @@ def test_worktrees_laesst_papier_baum_nicht_als_ticket_ordner_zu(tmp_path, monke
 
 
 def test_worktrees_vereinigt_ks_bau_klon_nur_bei_schalter_an(tmp_path, monkeypatch):
+    # V7 (B′7.3b (b), Ticket #5280, Plan V5): die Klon-Ordner sind eine zweite Quelle, sobald der Klon ein Git-Ordner
+    # ist, unabhaengig vom Schalter (die Klon-Quelle haengt am Ticket, nicht am Schalter; T7-46 prueft den Rest).
+    # Der Test hiess "nur bei Schalter an"; die Aussage "bei `ks-bau` ist der Klon eine Quelle" bleibt, die Aussage
+    # "bei `alt` nicht" ist bewusst aufgegeben und wird jetzt umgekehrt belegt.
     import ticket_sitzung as ts
     klon = tmp_path / "ks-bau" / "_haupt"
-    monkeypatch.setattr(ts, "ks_bau_klon", lambda: klon)
+    (klon / ".git").mkdir(parents=True)
+    monkeypatch.setattr(ts, "grundkopie_von", lambda projekt: klon)
     calls = []
     def git(*args, **kw):
         calls.append(kw)
@@ -289,7 +311,7 @@ def test_worktrees_vereinigt_ks_bau_klon_nur_bei_schalter_an(tmp_path, monkeypat
     assert [(z.nr, z.repo) for z in ot.worktrees(n)] == [("9102", klon)]
     calls.clear()
     monkeypatch.setenv("KS_TICKET_WEG", "alt")
-    assert ot.worktrees(n) == [] and calls == [{}]
+    assert [(z.nr, z.repo) for z in ot.worktrees(n)] == [("9102", klon)] and calls == [{}, {"cwd": klon}]
 
 
 def test_ende_ks_bau_ordner_schreibend_gesperrt_lesend_nicht_geprueft(tmp_path, monkeypatch, capsys):
@@ -390,6 +412,8 @@ class FernNaht:
             s = lesen()
             s["branch"] = False
             schreiben(s)
+        elif args[:3] == ("ls-remote", "--heads", "origin"):
+            pass                      # V7 (B'7.3b, #5280): `weg_von()` liest origin; am razer steht dort kein Zweig
         elif args[:2] != ("fetch", "origin"):
             raise AssertionError(args)
         return SimpleNamespace(stdout=out, returncode=code)
@@ -397,6 +421,10 @@ class FernNaht:
     def gh(self, *args):
         if args[:2] == ("pr", "list"):
             return "[]"
+        if args[:2] == ("issue", "view") and "labels,comments" in args:
+            # V7 (B'7.3b, #5280): Alt-Welt am razer: ein Ticket mit Zweig traegt den Alt-Ruhe-Vermerk (Grund wie in `Fake`).
+            return json.dumps({"labels": [], "comments": [{"body": "<!-- ks-ruht #2118 ticket/2118-test@" + "b" * 40
+                + " -->", "createdAt": "2026-12-16T10:00:00Z"}]})
         if args[:2] == ("issue", "view") and "comments" in args:
             return json.dumps({"comments": [{"body": "PRAXIS-LAUF GRUEN commit=" + "a" * 40
                 + " datum=2026-12-04 art=code", "createdAt": "2026-12-04T00:00:00Z"}]})
@@ -1672,6 +1700,10 @@ class FakeAuf(Fake):
         if args[:2] == ("issue", "list"):
             self.calls.append(("gh", *args))
             return json.dumps(self.offene_liste)
+        if args[:2] == ("issue", "view") and "labels,comments" in args:
+            # B'7.3b: `weg_von()` liest Marken und Kommentare mit EINEM Aufruf (wie `_ruhe_ticket`).
+            self.calls.append(("gh", *args))
+            return json.dumps({"labels": [], "comments": self.weg_kommentare(args[2])})
         if self.ruhe_vermerk and args[:2] == ("issue", "view") and "comments" in args:
             # #4649 E4 (d): das Ticket traegt einen Ruhe-Vermerk als erste Zeile eines Kommentars.
             self.calls.append(("gh", *args))
@@ -1814,6 +1846,9 @@ class FakeAuf(Fake):
                 raise ot.Abbruch("Orca kaputt")
             ordner = self.create_ort or self.basis_dir / args[args.index("--name") + 1]
             ordner.mkdir(parents=True)
+            if args[args.index("--repo") + 1] == "id:repo-ks-bau":
+                # B'7.3b: ein Ordner, den Orca im ks-bau-Repo anlegt, hat dessen origin (Herkunft fuer `weg_von()`).
+                self.herkunft[ordner] = "https://github.com/Hans-Henschel/ks-bau.git"
             self.ziele.append((ordner, args[args.index("--branch") + 1]))
             basis = args[args.index("--base-branch") + 1]
             self.angelegt = (args[args.index("--branch") + 1],

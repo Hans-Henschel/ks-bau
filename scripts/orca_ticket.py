@@ -1171,20 +1171,39 @@ def werkstueck_raeumen(naht, w, beleg):
         raise Abbruch(f"Werkstueck {p}: Raeum-Zustand unklar ({exc}); Steuer-Ordner bleibt stehen") from exc
 
 
+def weg_erkennen(naht, nr, ordner=None):
+    """Weg eines bestehenden Tickets (`ticket_sitzung.weg_von`) ueber die Prozess-Naht: `"ks-bau"`, `"alt"` oder
+    `None` (Ticket ohne Weg); ein unklarer Fall endet als `Abbruch` vor jeder Wirkung (W-KSBAU-6 B'7.3b (b))."""
+    from ticket_sitzung import weg_von
+
+    def git_lesen(*args, cwd=None, check=True):
+        try:
+            return naht.git(*args, cwd=Path(cwd) if cwd is not None else ROOT, erlaubt=(0, 1, 128))
+        except Abbruch as exc:
+            return SimpleNamespace(stdout="", stderr=str(exc), returncode=255)
+
+    try:
+        return weg_von(nr, ordner, git_fn=git_lesen, gh_fn=naht.gh)
+    except SystemExit as exc:
+        raise Abbruch(str(exc.code)) from exc
+
+
 def worktrees(naht, zeit=None):
     """NUL-Form der porcelain-Ausgabe: auch Leerzeichen/Zeilenumbrueche sicher.
 
     `zeit` (Sekunden) gibt nur das Schliessen-Angebot vor (E7.12f (ii), Wirkende Werte:
     0,12 bis 0,16 s je Lauf, [G] 2026-12-02; Zeitgrenze aus M47 im Hook); `ende` ruft ohne.
     Folge beim Ueberschreiten: Zielordner nicht bestimmbar, kein Angebot (fail-closed).
+
+    B'7.3b (V5): die Ordner des ks-bau-Klons sind eine zweite Quelle, sobald der Klon ein Git-Ordner ist,
+    unabhaengig vom Schalter; fehlt der Klon, gibt es keine zweite Quelle und keinen Abbruch (die Anlage selbst
+    prueft den Klon streng, `ks_bau_klon()`).
     """
-    from ticket_sitzung import ticket_weg, ks_bau_klon, rolle_von_pfad
+    from ticket_sitzung import WERKZEUG_PROJEKT, grundkopie_von, rolle_von_pfad
     quellen = [None]
-    try:
-        if ticket_weg() == "ks-bau":
-            quellen.append(ks_bau_klon())
-    except SystemExit as exc:
-        raise Abbruch(str(exc.code)) from exc
+    klon = grundkopie_von(WERKZEUG_PROJEKT)
+    if (klon / ".git").exists():
+        quellen.append(klon)
     ziele = {}
     for repo in quellen:
         pfad, zweig, prunable = None, None, False
@@ -3286,7 +3305,7 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
             or not isinstance(daten["hostScope"].get("omittedHostIds"), list)
             or not isinstance(daten.get("worktrees"), list)):
         raise Abbruch("Orca-Worktree-Liste unvollstaendig; nichts geschlossen oder geraeumt")
-    from ticket_sitzung import WERKZEUG_PROJEKT, ticket_weg
+    from ticket_sitzung import WERKZEUG_PROJEKT
     klon = naht.grundkopie_pfad(WERKZEUG_PROJEKT)
     klon_zweige = []
     if klon.is_dir():
@@ -3295,9 +3314,6 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
                          for z in roh.split("\0"))
         klon_zweige = naht.git("branch", "--list", f"ticket/{nr}-*",
                                "--format=%(refname:short)", cwd=klon).stdout.splitlines()
-        if ticket_weg() == "alt" and (klon_ordner or klon_zweige):
-            raise Abbruch(f"Ticket #{nr}: Ticket-Ordner oder Zweig im ks-bau-Klon; "
-                          "KS_TICKET_WEG=ks-bau noetig; nichts geschlossen oder geraeumt")
         if klon_ordner:
             raise Abbruch(f"Ticket #{nr}: Git-Worktree im ks-bau-Klon vorhanden; nichts geaendert")
     if any(z.nr == nr for z in worktrees(naht)):
@@ -3326,8 +3342,10 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
     hinweis = "nicht eingesehen: " + ", ".join(hosts) if hosts else ""
     tor = ""
     if zustand == "OPEN":
+        # B'7.3b (V3): das Ticket entscheidet (Zweig im Klon, Papier-Ordner, Ruhe-Vermerk), nicht der Schalter;
+        # `None` (kein Zweig, kein Ordner) zaehlt als Alt, ein unklarer Fall endet laut vor jeder Wirkung.
         frei, tor = praxis_freigabe(naht, nr, lesend=lesend, ohne_ordner=True,
-                                   zwei_ordner=ticket_weg() == "ks-bau")
+                                   zwei_ordner=weg_erkennen(naht, nr) == "ks-bau")
         if not frei and not lesend:
             raise Abbruch(f"{tor}; nichts geschlossen, nichts geraeumt")
     if lesend and zustand == "OPEN":
@@ -4180,9 +4198,9 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
                     f"Sitzung {a.get('orcaSessionId')} ist erreichbar ({a.get('state')})"
                     for a in laufend)
                 raise Abbruch(f"#{nr}: Ordner {ordner} · {gefunden}; nichts gestartet")
-        from ticket_sitzung import ticket_weg, PAPIER_PROJEKT, _papier_abschnitt
+        from ticket_sitzung import PAPIER_PROJEKT, _papier_abschnitt
         papier = None
-        if ticket_weg() == "ks-bau":
+        if weg_erkennen(naht, nr, ordner) == "ks-bau":      # B'7.3b (V8): ein Alt-Ordner bekommt kein Papier-Werkstueck
             stand = f"{ordner_stand} ({ordner}); Papier-Anlage unklar; nichts wird geloescht"
             papier = werkstueck_starten(naht, PAPIER_PROJEKT, Ziel(Path(ordner), zweig))
         werkstueck = None
@@ -5170,12 +5188,6 @@ def starten(naht, args):
     from ticket_sitzung import ticket_weg, ks_bau_klon, ticket_projekt_pruefen, papier_pfad, _ticket_ordner_zweig
     if args.rechner:
         fern_sperre()                        # B'7.3 (b): vor jeder Wirkung, vor klon_pfad und vor dem ks-bau-Klon
-    try:
-        weg = ticket_weg()
-        bau_klon = ks_bau_klon() if weg == "ks-bau" else None
-        ticket_projekt_pruefen(args.projekt, weg)
-    except SystemExit as exc:
-        raise Abbruch(str(exc.code)) from exc
     worker = args.ohne_start
     sitzung = args.starter[len("orca_session_id:"):] if worker else os.environ.get(SESSION_VAR, "").strip()
     if not worker:
@@ -5184,6 +5196,18 @@ def starten(naht, args):
         if naht.rolle(Path.cwd()) not in ROLLEN_DELEGATOR:
             hinweis = naht.rolle_veraltet(Path.cwd())
             raise Abbruch("nur Manager oder Planer" + ("\n" + hinweis if hinweis else ""))
+    # B'7.3b (V4): ein bestehendes Ticket traegt seinen Weg (Ordner-Herkunft, Zweig, Ruhe-Vermerk); nur ein neues
+    # (`--titel`) oder wegloses Ticket nimmt den Schalter. Ein unklarer Fall endet laut vor jeder Wirkung.
+    weg = None
+    if args.nr is not None and not args.titel:
+        vorhandene = [z for z in worktrees(naht) if z.nr == str(args.nr)]
+        weg = weg_erkennen(naht, args.nr, vorhandene[0].pfad if vorhandene else None)
+    try:
+        weg = weg or ticket_weg()
+        bau_klon = ks_bau_klon() if weg == "ks-bau" else None
+        ticket_projekt_pruefen(args.projekt, weg)
+    except SystemExit as exc:
+        raise Abbruch(str(exc.code)) from exc
     # E7.12-0: das gewuenschte Werkzeug gegen die installierten pruefen, VOR jeder Aenderung -
     # ein Weg fuer alle Werte, auch fuer die Vorgabe `claude` (kein stiller Rueckfall).
     werkzeug = args.agent
@@ -5564,8 +5588,8 @@ def neustart_plan(naht, nr, sitzung, agent=None, model=None, *, selbst=False, ei
     try:
         plan["issue"] = naht.ticket_holen(str(nr), None, None, None, None)
         plan["projekt"] = naht.projekt(plan["issue"])
-        from ticket_sitzung import ticket_weg, PAPIER_PROJEKT
-        if ticket_weg() == "ks-bau":
+        from ticket_sitzung import PAPIER_PROJEKT
+        if weg_erkennen(naht, nr, ordner) == "ks-bau":      # B'7.3b (V8)
             werkstueck_starten(naht, PAPIER_PROJEKT, Ziel(ordner, zweig), pruefen=True)
             plan["werkstueck_ungeprueft"] = (
                 "Papier: Bestand lesend geprueft; Anlage, Repo-Anmeldung, Sicht und "

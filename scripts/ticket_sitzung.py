@@ -218,9 +218,125 @@ def ticket_weg():
 
 
 def ticket_projekt_pruefen(projekt, weg):
-    """E6: Werkzeug und Werkstueck sind nur im ks-bau-Weg dasselbe Repo."""
+    """E6: Werkzeug und Werkstueck sind nur im ks-bau-Weg dasselbe Repo. `weg` ist der erkannte Weg des
+    Tickets (`weg_von()`), bei einem neuen oder wegloses Ticket der Schalter (`ticket_weg()`)."""
     if projekt is not None and _ist_reserviert(projekt, WERKZEUG_PROJEKT) and weg == "alt":
-        sys.exit("ABBRUCH: projekt:ks-bau braucht KS_TICKET_WEG=ks-bau; nichts angelegt.")
+        sys.exit("ABBRUCH: projekt:ks-bau braucht den Weg ks-bau (Ticket-Ordner oder Zweig aus ks-bau, "
+                 "bei einem neuen Ticket KS_TICKET_WEG=ks-bau); nichts angelegt.")
+
+
+_HERKUNFT_WEG = re.compile(r"[/:][^/:]+/(ks-bau|kalter-stern)(?:\.git)?", re.IGNORECASE)
+_RUHE_KOPF = re.compile(r"<!-- ks-ruht #(\d+) (.+) -->")
+
+
+def _weg_herkunft(adresse):
+    """`ks-bau` oder `alt`, wenn die origin-Adresse nach einem Eigentuemer-Segment auf `/ks-bau[.git]` oder
+    `/kalter-stern[.git]` endet (ohne Gross-/Kleinschreibung), sonst None."""
+    text = adresse.strip().replace("\\", "/").rstrip("/")
+    treffer = _HERKUNFT_WEG.search(text)
+    while treffer is not None and treffer.end() != len(text):
+        treffer = _HERKUNFT_WEG.search(text, treffer.start() + 1)
+    if treffer is None:
+        return None
+    return "ks-bau" if treffer.group(1).lower() == "ks-bau" else "alt"
+
+
+def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None):
+    """Weg eines BESTEHENDEN Tickets: `"ks-bau"`, `"alt"` oder `None` (kein Ordner, kein Zweig: Ticket ohne
+    Weg; nur dann darf der Aufrufer auf den Schalter `ticket_weg()` zurueckfallen). Liest die Umgebung nie
+    selbst (T7-5). Jeder unklare Fall endet laut vor jeder Wirkung, nie still als `alt` (Plan B'7.3b (b)).
+
+    Mit `ordner`: die eigene Herkunft des Ordners (`git remote get-url origin`) entscheidet, nicht der
+    Vergleich mit dem Klon; ein fehlender Klon macht keinen Ordner zu `alt`.
+    Ohne `ordner`: (2a) Zweig `ticket/<nr>-*` im ks-bau-Klon (lokal oder auf origin; fehlt der Klon-Ordner, entfaellt
+    (2a), ist er nicht lesbar, endet es laut), (2b) Papier-Ordner, (2c) Zweig nur im Papier-Repo: Ruhe-Vermerk
+    und Marke `projekt:ks-bau` entscheiden, (2d) jede andere Lage endet laut, (2e) nichts da: `None`.
+    `git_fn` und `gh_fn` ersetzen nur die Prozess-Naht (Aufrufer mit eigener Naht, Tests)."""
+    nr = str(nr)
+    g = git_fn or git
+    h = gh_fn or _gh
+
+    def lesen(*args, cwd):
+        try:
+            p = g(*args, cwd=str(cwd), check=False)
+        except OSError as exc:
+            return None, str(exc)
+        if p.returncode != 0:
+            return None, (p.stderr or p.stdout or "Exit %s" % p.returncode).strip()
+        return p.stdout, ""
+
+    if ordner is not None:
+        ordner = Path(ordner)
+        aus, grund = lesen("remote", "get-url", "origin", cwd=ordner)
+        adresse = (aus or "").strip()
+        weg = _weg_herkunft(adresse) if adresse else None
+        if weg is None:
+            sys.exit("ABBRUCH: Weg von #%s nicht bestimmbar: %s, Herkunft %s; nichts geaendert"
+                     % (nr, ordner, adresse or "unlesbar (%s)" % (grund or "keine origin-Adresse")))
+        return weg
+
+    muster = "ticket/%s-*" % nr
+
+    def zweige(repo, wo):
+        """True, wenn lokal oder auf origin ein Zweig `ticket/<nr>-*` steht; unlesbar endet laut."""
+        lokal, grund = lesen("branch", "--list", muster, "--format=%(refname:short)", cwd=repo)
+        if lokal is None:
+            sys.exit("ABBRUCH: Weg von #%s nicht bestimmbar: %s (%s) nicht lesbar: %s; nichts geaendert"
+                     % (nr, wo, repo, grund))
+        fern, grund = lesen("ls-remote", "--heads", "origin", muster, cwd=repo)
+        if fern is None:
+            sys.exit("ABBRUCH: Weg von #%s nicht bestimmbar: origin von %s (%s) nicht lesbar: %s; nichts geaendert"
+                     % (nr, wo, repo, grund))
+        return bool(lokal.split() or fern.split())
+
+    klon = grundkopie_von(WERKZEUG_PROJEKT)
+    klon_hat = zweige(klon, "ks-bau-Klon") if klon.is_dir() else False
+    papier = papier_pfad(nr)
+    if papier.is_dir():
+        zweig, grund = lesen("rev-parse", "--abbrev-ref", "HEAD", cwd=papier)
+        if zweig is not None and re.fullmatch(r"ticket/%s-.+" % re.escape(nr), zweig.strip()):
+            return "ks-bau"
+        sys.exit("ABBRUCH: Weg von #%s nicht eindeutig: Papier-Ordner %s traegt keinen Ticket-Zweig; nichts geaendert"
+                 % (nr, papier))
+    papier_repo = grundkopie_von(PAPIER_PROJEKT)
+    papier_hat = zweige(papier_repo, "Papier-Repo")
+    if not klon_hat and not papier_hat:
+        return None                                                    # (2e)
+
+    def vermerke():
+        try:
+            daten = json.loads(h("issue", "view", nr, "--json", "labels,comments"))
+            namen = {m["name"] for m in daten["labels"]}
+            kommentare = [k["body"] for k in daten["comments"]]
+        except (ValueError, KeyError, TypeError) as exc:
+            sys.exit("ABBRUCH: Weg von #%s nicht bestimmbar: Ticket-Daten unlesbar (%s); nichts geaendert" % (nr, exc))
+        sicht = set()
+        if MARKE_PROJEKT + WERKZEUG_PROJEKT in namen:
+            sicht.add("ks-bau")
+        for text in kommentare:
+            treffer = _RUHE_KOPF.fullmatch(text.split("\n", 1)[0].rstrip("\r"))
+            if treffer is not None and treffer.group(1) == nr:
+                paare = treffer.group(2).split()
+                sicht.add("ks-bau" if any(p.startswith(WERKZEUG_PROJEKT + ":") for p in paare) else "alt")
+        return sicht
+
+    fundorte = "Zweig im ks-bau-Klon: %s, Zweig im Papier-Repo: %s" % (
+        "ja" if klon_hat else "nein", "ja" if papier_hat else "nein")
+    if klon_hat and not papier_hat:
+        return "ks-bau"                                                # (2a)
+    sicht = vermerke()
+    if klon_hat:
+        if sicht == {"alt"}:                                           # (2d) beide Repos, Vermerk widerspricht
+            sys.exit("ABBRUCH: Weg von #%s nicht eindeutig: %s, Ruhe-Vermerk ohne ks-bau-Paar; nichts geaendert" % (nr, fundorte))
+        return "ks-bau"
+    if sicht == {"alt"}:
+        return "alt"                                                   # (2c)
+    if sicht == {"ks-bau"}:
+        return "ks-bau"
+    sys.exit("ABBRUCH: Weg von #%s nicht eindeutig: %s, %s; nichts geaendert. Handgriff: Zweige und Ticket pruefen; "
+             "steht der Weg fest, den Ruhe-Vermerk `<!-- ks-ruht #%s <Paar> -->` oder die Marke `projekt:ks-bau` "
+             "am Ticket nachtragen (Hans' Wort)"
+             % (nr, fundorte, "Vermerk und Marke widersprechen sich" if sicht else "kein Ruhe-Vermerk und keine Marke projekt:ks-bau", nr))
 
 
 def grundkopie_von(projekt):
