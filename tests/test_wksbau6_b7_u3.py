@@ -619,3 +619,58 @@ def test_weg_von_ordner_ohne_eigentuemer_segment_bricht_laut_ab(welt):
     with pytest.raises(SystemExit) as exc:
         ts.weg_von("9690", ordner)
     assert "Weg von #9690 nicht bestimmbar" in str(exc.value.code) and "nichts geaendert" in str(exc.value.code)
+
+
+# --- Runde 8 (Audit 1aac3d10d4b2): Unterfaelle von T7-43, T7-44, T7-46 -------------------------------------------
+
+def test_halter_nach_fehler_meldet_unlesbaren_klon_als_registrierung_nicht_bestimmbar(tmp_path, monkeypatch):
+    """T7-46 (Runde 8, cr-3): unlesbarer Klon darf die Registrierung nicht als `False` (sicher unregistriert) melden,
+    sondern als `None` (nicht bestimmbar); `worktrees()` laeuft dort im Schreib-Modus."""
+    klon = tmp_path / "klon"
+    (klon / ".git").mkdir(parents=True)
+
+    def kaputt(*args, **kw):
+        if kw.get("cwd") == klon:
+            raise ot.Abbruch("git worktree list: Exit 128")
+        return SimpleNamespace(stdout="")
+    monkeypatch.setattr(ot, "halter_lesen", lambda naht, pfad: SimpleNamespace(
+        treffer=[], fehler=[], nicht_lesbar=0, nicht_lesbar_eigen=0))
+    text = ot.halter_nach_fehler(_klon_naht(klon, kaputt), "9102", tmp_path / "9102", "rm scheitert")
+    assert "Registrierung nicht bestimmbar" in text
+
+
+def test_ende_pruefen_meldet_unklaren_weg_als_tor_zeile_statt_abbruch(tmp_path, monkeypatch):
+    """T7-43 (Runde 8, cr-4): `ende --pruefen` (lesend) bei unklarer Lage: Tor-Zeile "Weg nicht bestimmbar/eindeutig",
+    nichts geaendert; der Schreib-Modus bricht weiter ab."""
+    e = _FakeEnde(tmp_path / "ende", monkeypatch)
+    monkeypatch.delenv("KS_TICKET_WEG", raising=False)
+    e.papier.rmdir()
+    e.p_reg = False
+    e.state = "OPEN"
+    e.klon_wt = False
+    e.entry = False
+    e.branch = False
+    e.p_branch = True                                         # nur Papier-Zweig, kein Vermerk
+    antwort = ot.ohne_ordner_beenden(e, "2118", "ja", True)
+    assert "Weg nicht bestimmbar/eindeutig" in antwort and "nichts geaendert" in antwort
+    assert e.effects == []
+    with pytest.raises(ot.Abbruch, match="nicht eindeutig"):
+        ot.ohne_ordner_beenden(e, "2118", "ja", False)
+
+
+def test_auf_mit_zwei_ordnern_zur_nummer_bricht_vor_der_weg_erkennung_ab(tmp_path, monkeypatch, capsys):
+    """T7-44 (Runde 8, cr-5): zwei Ordner zur selben Nummer: "Ziel nicht eindeutig" vor der Weg-Erkennung,
+    nie still der erste Ordner."""
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "ablage"))
+    w = FakeAuf(tmp_path, monkeypatch)
+    monkeypatch.delenv("KS_TICKET_WEG", raising=False)
+    for name in ("a", "b"):
+        ordner = tmp_path / name / "2700"
+        ordner.mkdir(parents=True)
+        w.ziele.append((ordner, "ticket/2700-x"))
+        w.herkunft[ordner] = "https://github.com/Hans-Henschel/kalter-stern.git"
+    gefragt = []
+    monkeypatch.setattr(ot, "weg_erkennen", lambda *a, **k: gefragt.append(a) or pytest.fail("Weg-Erkennung gelaufen"))
+    assert ot.main(["auf", "2700"], naht=w) == 1
+    assert "Ziel nicht eindeutig" in capsys.readouterr().err
+    assert gefragt == [] and not any(c[:3] == ("orca", "worktree", "create") for c in w.log)

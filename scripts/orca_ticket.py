@@ -1499,7 +1499,7 @@ def halter_nach_fehler(naht, nr, pfad, fehlertext):
     Exit!=0). Je nach Git-Registrierung nach dem Fehlschlag (`git worktree list`)."""
     h = halter_lesen(naht, pfad)
     try:
-        registriert = any(norm(z.pfad) == norm(pfad) for z in worktrees(naht, lesend=True))
+        registriert = any(norm(z.pfad) == norm(pfad) for z in worktrees(naht))   # Schreib-Modus: unlesbarer Klon => None
     except (Abbruch, OSError) as exc:
         registriert, h.fehler = None, [*h.fehler, f"Registrierung nicht lesbar: {exc}"]
     if registriert is not True:
@@ -3371,8 +3371,16 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
     if zustand == "OPEN":
         # B'7.3b (V3): das Ticket entscheidet (Zweig im Klon, Papier-Ordner, Ruhe-Vermerk), nicht der Schalter;
         # `None` (kein Zweig, kein Ordner) zaehlt als Alt, ein unklarer Fall endet laut vor jeder Wirkung.
-        frei, tor = praxis_freigabe(naht, nr, lesend=lesend, ohne_ordner=True,
-                                   zwei_ordner=weg_erkennen(naht, nr) == "ks-bau")
+        try:
+            weg = weg_erkennen(naht, nr)
+        except Abbruch as exc:
+            if not lesend:
+                raise
+            # Lese-Modus (`ende --pruefen`, Runde 8 cr-4): der unklare Weg wird als gesperrtes Tor berichtet
+            weg, frei, tor = None, False, f"Weg nicht bestimmbar/eindeutig: {exc}; nichts geaendert"
+        else:
+            frei, tor = praxis_freigabe(naht, nr, lesend=lesend, ohne_ordner=True,
+                                       zwei_ordner=weg == "ks-bau")
         if not frei and not lesend:
             raise Abbruch(f"{tor}; nichts geschlossen, nichts geraeumt")
     if lesend and zustand == "OPEN":
@@ -5228,6 +5236,9 @@ def starten(naht, args):
     weg = None
     if args.nr is not None and not args.titel:
         vorhandene = [z for z in worktrees(naht) if z.nr == str(args.nr)]
+        if len(vorhandene) > 1:                  # Runde 8 cr-5: kein stilles `[0]`, Abbruch vor der Weg-Erkennung
+            raise Abbruch(f"Ticket #{args.nr}: {len(vorhandene)} passende Worktrees; Ziel nicht eindeutig; "
+                          "nichts geaendert")
         # cr-2: fehlt der Ordner auf der Platte (`prunable`), gilt der Weg ohne Ordner; der E4-(0)-Hinweis kommt danach
         bestehend = [z for z in vorhandene if not z.prunable and Path(z.pfad).is_dir()]
         # gc-s1-v0-2: fehlt der Ordner, entscheidet die Herkunft des Repos, das den Eintrag fuehrt (Klon oder Papier-Repo)
