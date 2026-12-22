@@ -454,6 +454,9 @@ class FernNaht:
     def werkstueck_pfad(self, projekt, nr):             # V7 (#5280, cr-4): Papier-Ordner ueber die Naht
         return Path(lesen()["path"]).parent / (projekt + "-werkstuecke-nicht-vorhanden") / str(nr)
 
+    def papier_soll(self, nr):                           # V7 (#5280, Sammel-Nachbesserung 2, cr-3): Vertrag der Naht, `weg_erkennen()` ruft ihn
+        return self.werkstueck_pfad("kalter-stern", nr)  # Fake ohne `KS_PAPIER_ROOT`: Standard-Ort wie `Naht.papier_soll()`
+
     def werkstuecke(self, nr):
         return []
 
