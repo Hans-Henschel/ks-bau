@@ -10,6 +10,7 @@ Unterbefehle:
   zugriff --pfad P            greift einmal lesend auf P zu (die Positiv-Kontrolle laeuft es unter `strace`)
   kontrolle --protokoll P --koeder K   bewertet das Protokoll der Positiv-Kontrolle: genau `Treffer: 1`, sonst Exit 2
   nachweis --protokoll P --klon K      verlangt je Hook-Aufruf den Start seines Python-Kerns im Protokoll, sonst Exit 2
+  einlass-vorab                        CPU + Vorgriff gegen Schwelle (Konstanten von startkoordination), Exit 2 = Einlass wuerde warten
   zaehler-stand --klon K [--liste]     Zaehler-Liste (Arten C3, C23, C24, C5, SH, HOOK; nur Produkt-Dateien) gegen
                                        config/ks_bau_zaehler_stand.txt + _offen.txt: 0 gleich, 1 Abweichung, 2 Dateifehler
 
@@ -111,8 +112,15 @@ ERWARTETER_EXIT_AUSNAHMEN = {"popup_block.sh": (2, "lehnt AskUserQuestion absich
 # `ruhig_marke: ` ist die Fehlerzeile von `ruhig_marke.py` (`_hinweis`; der Kern faengt eigene Fehler ab und endet mit 0);
 # `vormerkung_fehler: ` die von `absender_vormerker.py` (`_fehler`; Total-Guard, Exit 0, „weckt wie bisher“): ohne `cwd`
 # in der Eingabe fiele dieser Hook still durch (gemessen 2026-12-21: `daten['cwd']` wirft KeyError -> diese Zeile).
+# `interner Fehler ` (U3 a5) ist die Fehlerzeile von `helferstart_erinnerung.py` (`interner Fehler <Typ>: ... - Durchlass`,
+# Systemgrenze, Exit 0). `Einlass/Warten: ` ist KEINE bloesse Marke: die Diagnose traegt auch die Wartezeile
+# `[startkoordination] wartet auf Einlass ...`; reines Warten ist kein Absturz (`einlass_warten`), ein Absturz ist eine Zeile
+# mit Ausnahmetyp (`EINLASS_AUSNAHME`).
 ABSTURZ_MARKEN = ("Traceback (most recent call last)", "Pruefkern nicht gefunden", "kein Python gefunden",
-                  "Pruefung nicht gestartet", "Hook nicht gestartet", "ruhig_marke: ", "vormerkung_fehler: ")
+                  "Pruefung nicht gestartet", "Hook nicht gestartet", "ruhig_marke: ", "vormerkung_fehler: ",
+                  "interner Fehler ")
+EINLASS_DIAGNOSE = "Einlass/Warten: "
+EINLASS_AUSNAHME = re.compile(r"\b\w*(?:Error|Exception): ")
 # Ablage der zwei stummen Kerne im Messlauf (Unterordner von `lauf-tmp`, schon erlaubter Praefix): Marken von
 # `ruhig_marke.py` (KS_RUHIG_DIR) und Absturz-Protokoll von `einordnung_waechter.py` (KS_EINORDNUNG_WAECHTER_PROTOKOLL).
 HOOK_ABLAGE = "hook-ablage"
@@ -140,7 +148,10 @@ _WERKZEUG_EINGABE = {
     "Edit": {"file_path": "messlauf-beispiel.txt", "old_string": "a", "new_string": "b"},
     "Write": {"file_path": "messlauf-beispiel.txt", "content": "a"},
     "MultiEdit": {"file_path": "messlauf-beispiel.txt", "edits": []},
-    "Agent": {"description": "Messlauf", "prompt": "Beispiel", "subagent_type": "general-purpose"},
+    # U3 a4: Modell und Begruendungszeile, damit `helferstart_erinnerung.pruefe` (None, None) liefert und der Hook bis
+    # `einlass_helfer` laeuft (am Export gemessen); ohne `model` weist er mit `deny` ab und der Einlass bleibt ungemessen.
+    "Agent": {"description": "Messlauf", "subagent_type": "general-purpose", "model": "haiku",
+              "prompt": "Weg: nativ, weil Messlauf · Auftrag: lesen · Modell: haiku"},
 }
 
 
@@ -177,8 +188,11 @@ def waechter_protokoll(job, klon, beispiel=None):
 def umgebung(job, klon, beispiel=None, koeder=None):
     """Zusatz-Einstellungen des Jobs; Wert None = aus der geerbten Umgebung entfernen."""
     _pruefe_job(job, beispiel, koeder)
+    # U3 a7: ohne `KS_START_DIR` legt `startkoordination.ordner()` auf Linux `C:\ProgramData/ks_startkoordination`
+    # relativ zum `cwd` an; hier liegt der Zustand unter der Hook-Ablage (erlaubter Praefix, nie unter dem Koeder).
     ablage = {"KS_RUHIG_DIR": hook_ablage(job, klon, beispiel) + "/ruhig",
-              "KS_EINORDNUNG_WAECHTER_PROTOKOLL": waechter_protokoll(job, klon, beispiel)}
+              "KS_EINORDNUNG_WAECHTER_PROTOKOLL": waechter_protokoll(job, klon, beispiel),
+              "KS_START_DIR": hook_ablage(job, klon, beispiel) + "/start"}
     if job == "koeder":
         return {"CLAUDE_PROJECT_DIR": klon, "KS_MAIN_ROOT": koeder, "KS_PAPIER_ROOT": koeder, **ablage}
     temp = lauf_tmp(beispiel)
@@ -229,8 +243,92 @@ def erwarteter_exit(befehl):
 
 
 def absturz_marke(ausgabe):
-    """Erste Absturz-Marke in der Ausgabe eines Hooks, sonst None."""
-    return next((m for m in ABSTURZ_MARKEN if m in (ausgabe or "")), None)
+    """Erste Absturz-Marke in der Ausgabe eines Hooks, sonst None. Eine Diagnose `Einlass/Warten: ...` zaehlt nur mit
+    Ausnahmetyp (`<Name>Error: `, `<Name>Exception: `); reines Warten ist kein Absturz (U3 a5)."""
+    ausgabe = ausgabe or ""
+    marke = next((m for m in ABSTURZ_MARKEN if m in ausgabe), None)
+    if marke is not None:
+        return marke
+    for zeile in ausgabe.splitlines():
+        if EINLASS_DIAGNOSE in zeile and EINLASS_AUSNAHME.search(zeile.split(EINLASS_DIAGNOSE, 1)[1]):
+            return EINLASS_DIAGNOSE + "<Ausnahme>"
+    return None
+
+
+def einlass_warten(ausgabe):
+    """Text der Diagnose `Einlass/Warten: ...`, wenn der Einlass gewartet hat (Wartezeile `wartet auf Einlass`), sonst
+    None. Wartezeit ist kein Absturz; sie steht im Ergebnis (U3 a5, Beispiel 3)."""
+    for zeile in (ausgabe or "").splitlines():
+        if EINLASS_DIAGNOSE in zeile and "wartet auf Einlass" in zeile:
+            return zeile.split(EINLASS_DIAGNOSE, 1)[1].strip()
+    return None
+
+
+def einlass_vorab(cpu_leser=None, oeffner=None):
+    """(Exit, Text): Vorpruefung des Einlasses vor `strace` (U3 a8). `startkoordination.entscheiden()` laesst den Helfer
+    (Rang 2) erst ein, wenn Messwert + Vorgriff < Schwelle; ein unbekannter Messwert wartet, es gibt keine Frist. Hier
+    wird dieselbe Rechnung vorab gezeigt (Schwelle, Kerne und Vorgriff aus dem Modul, keine abgetippte Zahl); reicht die
+    Summe an die Schwelle oder fehlt der Messwert, ist der Lauf nicht messbar (Exit 2) statt unsichtbar im Einlass zu haengen.
+    `KS_START_KOORDINATION=aus` wird nie gesetzt (die Messung soll den echten Weg messen)."""
+    import lastsicht
+    import startkoordination as sk
+    try:
+        befund = lastsicht.host_cpu_lesen(cpu_leser=cpu_leser, oeffner=oeffner)
+    except Exception as exc:                     # Systemgrenze: laut, nie gruen
+        return 2, "nicht messbar: CPU-Lesung gescheitert: %s: %s" % (type(exc).__name__, exc)
+    messwert, schwelle = befund.get("prozent"), sk.SCHWELLE
+    vorgriff, kerne = sk.VORGRIFF_JE_STELLE["helfer"], sk.KERNE_GESAMT
+    if schwelle is None:
+        return 0, "Einlass ohne Schwelle (Beobachtung), kein Warten; CPU %s %%, Kerne %d" % (messwert, kerne)
+    if messwert is None:
+        return 2, "nicht messbar: CPU-Messwert fehlt (%s; %s): der Einlass wuerde warten (Grund grenze)" % (
+            befund.get("grund_psutil") or "psutil ohne Wert", befund.get("grund_prometheus") or "Prometheus ohne Wert")
+    text = "CPU %.1f %% + Vorgriff %.1f %% gegen Schwelle %.1f (Kerne %d)" % (messwert, vorgriff, schwelle, kerne)
+    if messwert + vorgriff >= schwelle:
+        return 2, "nicht messbar: " + text + ": der Einlass wuerde warten"
+    return 0, text
+
+
+def messen_bewerten(ergebnis, art="messen", rc=None):
+    """(Exit, Text, Zahlen je Art): bewertet das Ergebnis von `messen` (Mess-Job) oder `zaehler` (`art="zaehler"`, Koeder-Job);
+    `ergebnis` ist die Ergebnis-Datei oder ihr Inhalt (U3 a9, Router-Entscheid E7-13). Dynamisch Exit 1 -> 1 (Befund);
+    statisch Exit 0 -> 0; statisch Exit 1 nur dann 0 (offene Grenze), wenn keine Art `nicht_messbar` ist und
+    `nicht_messbar_gruende` leer bleibt (`zaehle()` ordnet Rot vor `nicht messbar`); alles andere, auch eine fehlende oder
+    unlesbare Datei und ein Prozess-Exit, der nicht zum Ergebnis passt: 2 (nicht messbar, nie gruen)."""
+    if isinstance(ergebnis, (str, Path)):
+        try:
+            daten = json.loads(Path(ergebnis).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return 2, "nicht messbar: Ergebnis %s nicht lesbar: %s" % (art, exc), {}
+    else:
+        daten = ergebnis
+    if not isinstance(daten, dict):
+        return 2, "nicht messbar: Ergebnis %s ist kein Objekt" % art, {}
+    statisch = daten if art == "zaehler" else daten.get("statisch")
+    dynamisch = None if art == "zaehler" else daten.get("dynamisch")
+    if not isinstance(statisch, dict) or (art != "zaehler" and not isinstance(dynamisch, dict)):
+        return 2, "nicht messbar: Ergebnis %s ohne statischen/dynamischen Teil" % art, {}
+    if rc is not None and daten.get("exit_code") != rc:
+        return 2, "nicht messbar: Prozess-Exit %s passt nicht zum Ergebnis (exit_code %r)" % (rc, daten.get("exit_code")), {}
+    arten = {**(statisch.get("rote_arten") or {}), **(statisch.get("information") or {})}
+    zahlen = {n: {k: a.get(k) for k in ("status", "dateien", "treffer")} for n, a in arten.items() if isinstance(a, dict)}
+    dyn = dynamisch.get("exit_code") if dynamisch is not None else 0
+    if dyn == 1:
+        return 1, "Befund: dynamische Probe rot (Exit 1)", zahlen
+    if dyn != 0:
+        return 2, "nicht messbar: dynamische Probe Exit %r" % (dyn,), zahlen
+    statisch_exit = statisch.get("exit_code")
+    if statisch_exit == 0:
+        return 0, "Zaehler gruen: " + json.dumps(zahlen, ensure_ascii=True, sort_keys=True), zahlen
+    if statisch_exit == 1:
+        offen = sorted(n for n, a in zahlen.items() if a["status"] == "nicht_messbar")
+        gruende = statisch.get("nicht_messbar_gruende")
+        if offen or gruende:
+            return 2, "nicht messbar: Zaehler rot, aber nicht jede Art gemessen (%s; Gruende %s)" % (
+                ", ".join(offen) or "keine Art", json.dumps(gruende, ensure_ascii=True, sort_keys=True)), zahlen
+        je_art = "; ".join("%s: %s Dateien, %s Treffer" % (n, a["dateien"], a["treffer"]) for n, a in sorted(zahlen.items()))
+        return 0, "offene Grenze (Zaehler rot, alle Arten gemessen): " + je_art, zahlen
+    return 2, "nicht messbar: Zaehler Exit %r" % (statisch_exit,), zahlen
 
 
 def huellen_mit_verworfenem_stderr(hooks_ordner):
@@ -287,8 +385,12 @@ def proben(job, klon, beispiel=None, koeder=None, python=None, settings=None):
                      "erwartet": 0}, **mehr)
 
     messlatte = str(Path(skripte) / "ks_bau_lauf_messung.py")
-    liste = [probe_bilden("messen", "messlatte", [python, messlatte, "messen", "--repo-root", klon]) if job == "mess"
-             else probe_bilden("zaehler", "messlatte", [python, messlatte, "zaehler", "--wurzel", klon])]
+    # U3 a9: die Messlatte legt ihr Ergebnis in die Hook-Ablage (erlaubter Praefix); `lauf` bewertet es selbst.
+    datei = hook_ablage(job, klon, beispiel) + "/messlatte-ergebnis.json"
+    liste = [probe_bilden("messen", "messlatte", [python, messlatte, "messen", "--repo-root", klon, "--result-file", datei],
+                          ergebnis_datei=datei) if job == "mess"
+             else probe_bilden("zaehler", "messlatte", [python, messlatte, "zaehler", "--wurzel", klon, "--result-file", datei],
+                               ergebnis_datei=datei)]
     settings = Path(settings or Path(klon) / ".claude" / "settings.json")
     # Huellen-Text und Einstellungen stammen aus demselben Baum (Einstellungen -> `.claude/..` -> Baum-Wurzel).
     huellen = huellen_mit_verworfenem_stderr(settings.parent.parent / "scripts" / "hooks")
@@ -428,9 +530,28 @@ def lauf(job, klon, *, beispiel=None, koeder=None, runner=None, ergebnis=None, s
         nicht_gelaufen = (rc is None or rc in NICHT_GELAUFEN_EXIT or rc < 0 or marke is not None
                           or (probe["art"] == "messlatte" and rc in MESSLATTE_NICHT_MESSBAR_EXIT))
         erwartet = probe.get("erwartet", 0)
-        zeilen.append({"name": probe["name"], "art": probe["art"], "exit": rc, "erwartet": erwartet,
-                       "nicht_gelaufen": nicht_gelaufen})
-        if marke is not None:
+        eintrag = {"name": probe["name"], "art": probe["art"], "exit": rc, "erwartet": erwartet,
+                   "nicht_gelaufen": nicht_gelaufen}
+        warten = einlass_warten(ausgabe) if probe["art"] in HOOK_ARTEN else None
+        if warten:
+            eintrag["einlass_warten"] = warten
+            print("Hinweis: Einlass hat bei %s gewartet (kein Absturz): %s" % (probe["name"], warten))
+        bewertet = None
+        if probe.get("ergebnis_datei") and rc is not None and rc not in NICHT_GELAUFEN_EXIT and rc >= 0:
+            # U3 a9: Exit 1 der Messlatte ist nur mit allen Arten gemessen eine offene Grenze, sonst nicht messbar
+            bewertet, text, zahlen = messen_bewerten(probe["ergebnis_datei"], art=probe["name"], rc=rc)
+            eintrag.update(bewertung=bewertet, zahlen=zahlen)
+            print("%s: %s" % (probe["name"], text))
+            nicht_gelaufen = eintrag["nicht_gelaufen"] = bewertet == 2
+        zeilen.append(eintrag)
+        if bewertet is not None:
+            if bewertet == 2:
+                print("Befund: Probe %s lief nicht (Exit %s): nicht messbar" % (probe["name"], rc))
+                code = 2
+            elif bewertet == 1:
+                print("Befund: Probe %s ist rot (Exit %s)" % (probe["name"], rc))
+                code = max(code, 1)
+        elif marke is not None:
             print("Befund: %s %s lief nicht (Absturz hinter der Huelle: %r, Exit %s): nicht messbar" % (
                 wort, probe["name"], marke, rc))
             code = 2
@@ -780,10 +901,15 @@ def main(argv=None, runner=None, semgrep_pruefer=semgrep_pruefen):
     nachweis = sub.add_parser("nachweis", help="je Hook-Aufruf den Start seines Python-Kerns im Protokoll verlangen")
     nachweis.add_argument("--protokoll", required=True, type=Path)
     nachweis.add_argument("--klon", required=True)
+    sub.add_parser("einlass-vorab", help="Einlass-Vorpruefung (CPU + Vorgriff gegen Schwelle), Exit 2 = nicht messbar")
     stand = sub.add_parser("zaehler-stand", help="Zaehler-Liste gegen config/ks_bau_zaehler_stand.txt + _offen.txt")
     stand.add_argument("--klon", required=True)
     stand.add_argument("--liste", action="store_true", help="nur die aktuelle Liste ausgeben (fuer den Nachtrag des Standes)")
     args = parser.parse_args(argv)
+    if args.aktion == "einlass-vorab":
+        code, text = einlass_vorab()
+        print(text, file=sys.stderr if code else sys.stdout)
+        return code
     if args.aktion == "zaehler-stand":
         if args.liste:
             try:

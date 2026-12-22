@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -1977,3 +1978,271 @@ def test_auf_rechner_faehrt_die_weg_erkennung_nicht_am_lokalen_rechner(tmp_path,
         pass          # `FakeAuf` kennt nur den lokalen Start (terminal create statt agent launch); hier zaehlt nur das Davor
     assert aufrufe == []
     assert "Weg von #2701 nicht bestimmbar" not in capsys.readouterr().err
+
+
+# --- (a) Messlauf ausruesten (T7-31 bis T7-38) ------------------------------------------------------------------------------
+_ROOT = Path(__file__).resolve().parents[1]
+_WORKFLOW = _ROOT / ".github" / "workflows" / "ks-bau-a2-messung.yml"
+_WACHE_ANFANG = '[ -x "${KS_PY:-}" ]'
+
+
+def _workflow():
+    import yaml
+    return yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _schritt(job, teil):
+    treffer = [s for s in _workflow()["jobs"][job]["steps"] if teil in s.get("name", "")]
+    assert len(treffer) == 1, (job, teil, [s.get("name") for s in _workflow()["jobs"][job]["steps"]])
+    return treffer[0]
+
+
+def test_a2_workflow_python_3_12_16_und_klon_am_probe_commit():
+    """T7-31: beide Jobs `ubuntu-latest`, `actions/setup-python@v5` mit 3.12.16 vor dem ersten `venv`, beide Klone am
+    Probe-Commit; die Pins bleiben. Gefangener Fehler: Mess-Job unter Python 3.14 und eine Probe, die `main` misst.
+    Testgrenze: nicht, ob die Pins unter 3.12.16 installieren."""
+    daten = _workflow()
+    for job in ("mess", "koeder"):
+        assert daten["jobs"][job]["runs-on"] == "ubuntu-latest", job
+        schritte = daten["jobs"][job]["steps"]
+        py = [i for i, s in enumerate(schritte) if s.get("uses") == "actions/setup-python@v5"]
+        assert len(py) == 1 and str(schritte[py[0]]["with"]["python-version"]) == "3.12.16", job
+        erstes_venv = next(i for i, s in enumerate(schritte) if "-m venv" in s.get("run", ""))
+        assert py[0] < erstes_venv, job
+        klon = [s for s in schritte if str(s.get("uses", "")).startswith("actions/checkout@")]
+        assert len(klon) == 1 and klon[0]["with"]["ref"] == "${{ github.sha }}", job
+        laeufe = " ".join(str(s) for s in schritte)          # `github.ref` steht im env-Block des Schritts (keine Shell-Einsetzung)
+        assert "rev-parse HEAD" in laeufe and "github.ref" in laeufe, job
+    pins = (_ROOT / "requirements-ci-hosted.txt").read_text(encoding="utf-8").splitlines()
+    assert "onnxruntime==1.20.1" in pins and "psutil==7.2.2" in pins
+
+
+def test_a2_wache_fehlendes_venv_endet_mit_exit_2():
+    """T7-32: der Wachen-Satz der Mess-Job-Schritte (Auswertung, Nachweis, Zaehler-Stand) endet bei leerem `KS_PY` mit
+    Exit 2 und `nicht messbar`, mit ausfuehrbarem Pfad mit Exit 0. Gefangener Fehler: Exit 127 statt Urteil."""
+    bash = shutil.which("bash")
+    assert bash, "bash fehlt"
+    for teil in ("Auswertung", "Nachweis", "hler-Stand"):
+        zeilen = _schritt("mess", teil)["run"].strip().splitlines()
+        assert zeilen[0].startswith(_WACHE_ANFANG), (teil, zeilen[0])
+        env = {k: v for k, v in os.environ.items() if k != "KS_PY"}
+        leer = subprocess.run([bash, "-c", zeilen[0]], env=dict(env, KS_PY=""), capture_output=True, text=True)
+        assert leer.returncode == 2 and (leer.stdout + leer.stderr).startswith("nicht messbar"), (teil, leer)
+        fehlt = subprocess.run([bash, "-c", zeilen[0]], env=env, capture_output=True, text=True)
+        assert fehlt.returncode == 2, teil
+        gut = subprocess.run([bash, "-c", zeilen[0]], env=dict(env, KS_PY=Path(bash).as_posix()),
+                             capture_output=True, text=True)
+        assert gut.returncode == 0, (teil, gut)
+
+
+def _helferstart():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("helferstart_erinnerung_u3",
+                                                  _ROOT / "scripts" / "hooks" / "helferstart_erinnerung.py")
+    modul = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modul)
+    return modul
+
+
+def test_agent_eingabe_besteht_die_helferstart_pruefung():
+    """T7-33: die Eingabe des Eintrags mit Matcher `Agent` besteht `pruefe("claude", ...)` mit (None, None); die Eingabe
+    wie vor U3 wird abgewiesen. Gefangener Fehler: ein Hook, der nur zum Schein gelaufen ist (`deny`, Modell fehlt)."""
+    aufrufe = [a for a in _a2().hook_aufrufe(_ROOT / ".claude" / "settings.json", klon=str(_ROOT))
+               if a["ereignis"] == "PreToolUse" and "Agent" in (a["matcher"] or "").split("|")]
+    assert aufrufe
+    kern = _helferstart()
+    for aufruf in aufrufe:
+        assert kern.pruefe("claude", json.loads(aufruf["eingabe"])) == (None, None), aufruf["eingabe"]
+    alt = json.loads(aufrufe[0]["eingabe"])
+    alt["tool_input"] = {"description": "Messlauf", "prompt": "Beispiel", "subagent_type": "general-purpose"}
+    assert kern.pruefe("claude", alt)[0] == "deny"
+
+
+def test_absturz_bewertung_kennt_interner_fehler_und_einlass_ausnahme_nicht_das_warten():
+    """T7-34: `interner Fehler` und `Einlass/Warten: <Name>Error: ...` sind Absturz; die Wartezeile ist keiner, ihre
+    Wartezeit steht im Ergebnis. Gefangener Fehler: stilles Gruen durch einen gefangenen Importfehler, falsches Rot beim Warten."""
+    a2 = _a2()
+    p = "[helferstart_erinnerung] "
+    assert a2.absturz_marke(p + "interner Fehler KeyError: 'x' - Durchlass")
+    assert a2.absturz_marke(p + "Einlass/Warten: ModuleNotFoundError: No module named 'psutil' - Einlass-Pruefung beendet")
+    assert a2.absturz_marke(p + "Einlass/Warten: [startkoordination] FEHLER | OSError: x - Einlass-Pruefung beendet")
+    warten = (p + "Einlass/Warten: [startkoordination] wartet auf Einlass: Platz 1 (Rang 2), Grund grenze"
+              " - Einlass-Pruefung beendet")
+    assert a2.absturz_marke(warten) is None
+    assert "wartet auf Einlass" in a2.einlass_warten(warten)
+    assert a2.einlass_warten(p + "Abweisung (claude): x") is None
+    assert a2.einlass_warten("") is None
+
+
+def test_messlauf_wertet_warten_nicht_als_absturz_und_weist_die_wartezeit_aus(tmp_path):
+    """T7-34 (Lauf): Wartezeile des Einlasses -> Exit 0 und `einlass_warten` im Ergebnis; `interner Fehler` und
+    `Einlass/Warten: ...Error` -> Exit 2. Gefangener Fehler: jedes Warten gilt als `nicht gelaufen`."""
+    a2 = _a2()
+    settings = _ROOT / ".claude" / "settings.json"
+    klon, koeder = str(tmp_path / "klon"), a2.koeder_pfad("abcd1234")
+    ziel = next(p["name"] for p in a2.proben("koeder", klon, koeder=koeder, settings=settings) if p["name"].startswith("hook-02-"))
+    p = "[helferstart_erinnerung] Einlass/Warten: "
+
+    def lauf(text, datei):
+        def runner(probe, env):
+            if probe["art"] == "messlatte":
+                Path(probe["ergebnis_datei"]).parent.mkdir(parents=True, exist_ok=True)
+                Path(probe["ergebnis_datei"]).write_text(json.dumps({"exit_code": 0, "rote_arten": {}, "information": {},
+                                                                    "nicht_messbar_gruende": {}}), encoding="utf-8")
+                return 0
+            return (probe["erwartet"], text) if probe["name"] == ziel else probe["erwartet"]
+        code = a2.lauf("koeder", klon, koeder=koeder, settings=settings, semgrep_pruefer=lambda: None, runner=runner,
+                       ergebnis=tmp_path / datei)
+        return code, json.loads((tmp_path / datei).read_text(encoding="utf-8"))
+    code, daten = lauf(p + "[startkoordination] wartet auf Einlass: Platz 1 (Rang 2), Grund grenze", "w.json")
+    assert code == 0 and [z for z in daten["proben"] if z["name"] == ziel][0]["einlass_warten"].startswith("[startkoordination] wartet")
+    assert lauf("[helferstart_erinnerung] interner Fehler KeyError: 'x' - Durchlass", "a.json")[0] == 2
+    assert lauf(p + "ModuleNotFoundError: No module named 'psutil' - Einlass-Pruefung beendet", "b.json")[0] == 2
+
+
+def test_umgebung_setzt_ks_start_dir_unter_erlaubtem_praefix():
+    """T7-35: `KS_START_DIR` unter `<Beispiel>/lauf-tmp/...` (Mess-Job) bzw. unter dem Klon (Koeder-Job), nie unter dem
+    Koeder-Pfad. Gefangener Fehler: Zustandsordner relativ im `cwd` (`C:\\ProgramData/ks_startkoordination`)."""
+    a2 = _a2()
+    mess = a2.umgebung("mess", "/w/klon", beispiel="/w/bsp")
+    assert mess["KS_START_DIR"].startswith("/w/bsp/lauf-tmp/")
+    koeder = a2.umgebung("koeder", "/w/klon", koeder="/ks-koeder-werkstatt-ab12")
+    assert koeder["KS_START_DIR"].startswith("/w/klon/") and not koeder["KS_START_DIR"].startswith("/ks-koeder")
+
+
+def _importe_eines_moduls(datei):
+    """([Modul-Wurzelnamen auf Modul-Ebene], [Wurzelnamen in Funktionsruempfen]) einer Python-Datei."""
+    import ast
+
+    def wurzeln(knoten):
+        if isinstance(knoten, ast.Import):
+            return [a.name.split(".")[0] for a in knoten.names]
+        if isinstance(knoten, ast.ImportFrom) and knoten.level == 0 and knoten.module:
+            return [knoten.module.split(".")[0]]
+        return []
+
+    oben, innen = [], []
+
+    def lauf(knoten, in_funktion):
+        for kind in ast.iter_child_nodes(knoten):
+            tief = in_funktion or isinstance(kind, (ast.FunctionDef, ast.AsyncFunctionDef))
+            (innen if in_funktion else oben).extend(wurzeln(kind))
+            lauf(kind, tief)
+
+    lauf(ast.parse(datei.read_text(encoding="utf-8")), False)
+    return oben, innen
+
+
+def _hook_importe(kern):
+    """Importe der Hook-Kette ab `kern`: {(Modul-Wurzelname, importierendes Modul)}. Die Kette ist: der Kern mit seinen
+    Imports auf Modul-Ebene UND in Funktionsruempfen (z. B. `startkoordination` im Einlass) und alles, was die so
+    erreichten Module auf Modul-Ebene laden (transitiv, das laeuft beim Import immer). Funktions-Imports tieferer Module
+    zaehlen nicht (sie laufen nur, wenn ihre Funktion laeuft; z. B. `yaml` in `ticket_sitzung._formpruefungen`)."""
+    suche = [_ROOT / "scripts" / "hooks", _ROOT / "scripts", _ROOT]
+    namen, gesehen = set(), set()
+
+    def datei_von(name):
+        return next((o / (name + ".py") for o in suche if (o / (name + ".py")).is_file()), None)
+
+    def besuche(name, tief):
+        if name in gesehen:
+            return
+        gesehen.add(name)
+        datei = datei_von(name)
+        if datei is None:
+            return
+        oben, innen = _importe_eines_moduls(datei)
+        gelesen = oben if tief else oben + innen
+        namen.update((m, name) for m in gelesen)
+        for m in gelesen:
+            besuche(m, True)
+
+    besuche(kern, False)
+    return namen
+
+
+def test_koeder_job_installiert_psutil_nach_pin_und_hook_kette_importiert_nur_erlaubtes():
+    """T7-36: der Koeder-Job installiert nur `psutil` mit dem Pin aus `requirements-ci-hosted.txt` (gelesen, nicht
+    abgetippt); jeder Import der Hook-Kette ist Standardbibliothek, ein Modul unter `scripts/` oder `psutil`.
+    Gefangener Fehler: ein weiteres Drittpaket, das im Koeder-Job still als Durchlass enden wuerde.
+    Testgrenze: nicht Importe ueber `importlib`, nicht Skripte ausserhalb der Kette."""
+    text = "\n".join(s.get("run", "") for s in _workflow()["jobs"]["koeder"]["steps"])
+    assert "requirements-ci-hosted.txt" in text and "'^psutil=='" in text and "psutil==7.2.2" not in text
+    import re
+    assert len(re.findall(r'pip"?\s+install', text)) == 2        # semgrep (fester Pin) und psutil (Pin aus der Datei)
+    stdlib = set(sys.stdlib_module_names)
+    eigene = {p.stem for p in (_ROOT / "scripts").glob("*.py")} | {p.name for p in (_ROOT / "scripts").iterdir() if p.is_dir()}
+    eigene |= {p.stem for p in (_ROOT / "scripts" / "hooks").glob("*.py")} | {p.name for p in (_ROOT / "scripts" / "hooks").iterdir() if p.is_dir()}
+    eigene |= {"scripts"} | {p.stem for p in _ROOT.glob("*.py")}        # Paket `scripts` und Module im Klon-Stamm (z. B. `bauplan_lookup`), sys.path-Eintrag der Module
+    fremd = set()
+    for kern in _a2().erwartete_kern_starts(_ROOT / ".claude" / "settings.json"):
+        for modul, quelle in _hook_importe(Path(kern).stem):
+            if modul not in stdlib and modul not in eigene and modul != "psutil":
+                fremd.add((modul, quelle))
+    assert not fremd, fremd
+
+
+def _kein_netz(*a, **k):
+    raise OSError("kein Netz im Test")
+
+
+def test_einlass_vorab_meldet_zu_hohe_last_und_fehlenden_messwert_als_nicht_messbar(monkeypatch):
+    """T7-37: Fake-Messwerte bei 2 Kernen (Vorgriff 35): 20 % -> Exit 0 mit allen drei Zahlen, 50 % -> Exit 2, Messwert
+    fehlt -> Exit 2; `SCHWELLE` und Kerne kommen aus dem Modul. Gefangener Fehler: ein Lauf, der im Einlass wartet, ohne
+    dass es jemand sieht."""
+    import startkoordination as sk
+    monkeypatch.setattr(sk, "KERNE_GESAMT", 2)
+    monkeypatch.setattr(sk, "VORGRIFF_JE_STELLE", sk.vorgriffe_je_stelle(2))
+    vorab = _a2().einlass_vorab
+    code, text = vorab(cpu_leser=lambda: 20.0, oeffner=_kein_netz)
+    assert code == 0 and "20.0" in text and "35.0" in text and "80.0" in text and "Kerne 2" in text, text
+    code, text = vorab(cpu_leser=lambda: 50.0, oeffner=_kein_netz)
+    assert code == 2 and text.startswith("nicht messbar") and "50.0" in text, text
+    code, text = vorab(cpu_leser=lambda: None, oeffner=_kein_netz)
+    assert code == 2 and text.startswith("nicht messbar"), text
+    monkeypatch.setattr(sk, "SCHWELLE", 100.0)
+    assert vorab(cpu_leser=lambda: 50.0, oeffner=_kein_netz)[0] == 0
+    monkeypatch.setattr(sk, "SCHWELLE", 40.0)
+    code, text = vorab(cpu_leser=lambda: 20.0, oeffner=_kein_netz)
+    assert code == 2 and "40.0" in text
+
+
+def _art(status="treffer", dateien=3, treffer=5):
+    return {"status": status, "dateien": dateien, "treffer": treffer}
+
+
+def _messen_bericht(statisch=1, dynamisch=0, nicht_messbar=False, gruende=None):
+    arten = {"werkstatt_literal": _art(),
+             "semgrep_art": _art("nicht_messbar", 0, 0) if nicht_messbar else _art("leer", 0, 0)}
+    if gruende is None:
+        gruende = {"semgrep_art": "scan fehlgeschlagen"} if nicht_messbar else {}
+    return {"verdict": "x", "exit_code": 1,
+            "statisch": {"exit_code": statisch, "rote_arten": arten, "information": {"file_wurzel": _art("treffer", 1, 2)},
+                         "nicht_messbar_gruende": gruende},
+            "dynamisch": {"exit_code": dynamisch, "verdict": "gruen"}}
+
+
+def test_messen_bewertung_zaehler_rot_ist_offene_grenze_nur_wenn_alle_arten_gemessen_sind(tmp_path):
+    """T7-38: statisch 1 mit allen Arten gemessen und dynamisch 0 -> Exit 0 mit Zahlen je Art; statisch 1 mit einer Art
+    `nicht_messbar` -> Exit 2; dynamisch 1 -> 1; statisch 2 oder 3 -> 2; Datei fehlt oder unlesbar -> 2.
+    Gefangener Fehler: ein Zaehler-Rot, das einen semgrep-Fehler uebermalt, und ein stilles Gruen bei Abbruch."""
+    bewerten = _a2().messen_bewerten
+    code, text, zahlen = bewerten(_messen_bericht())
+    assert code == 0 and zahlen["werkstatt_literal"]["treffer"] == 5, text
+    assert "offene Grenze" in text and "werkstatt_literal" in text, text
+    assert bewerten(_messen_bericht(statisch=0))[0] == 0
+    assert bewerten(_messen_bericht(nicht_messbar=True))[0] == 2          # Mutante: jeder Exit 1 gilt als gemessen
+    assert bewerten(_messen_bericht(gruende={"x": "Grund"}))[0] == 2
+    assert bewerten(_messen_bericht(dynamisch=1))[0] == 1
+    assert bewerten(_messen_bericht(statisch=2))[0] == 2
+    assert bewerten(_messen_bericht(statisch=3))[0] == 2
+    assert bewerten(tmp_path / "fehlt.json")[0] == 2
+    kaputt = tmp_path / "kaputt.json"
+    kaputt.write_text("{nicht json", encoding="utf-8")
+    assert bewerten(kaputt)[0] == 2
+    gut = tmp_path / "gut.json"
+    gut.write_text(json.dumps(_messen_bericht()), encoding="utf-8")
+    assert bewerten(gut)[0] == 0
+    flach = _messen_bericht()["statisch"]                                  # Koeder-Job: `zaehler` liefert den statischen Bericht
+    assert bewerten(flach, art="zaehler")[0] == 0
+    assert bewerten(dict(flach, exit_code=2, nicht_messbar_gruende={"a": "b"}), art="zaehler")[0] == 2
