@@ -465,7 +465,9 @@ def test_t21(tmp_path, monkeypatch, capsys):
     echt = ot.worktrees
     monkeypatch.setattr(ot, "worktrees", lambda naht: [dataclasses.replace(z, repo="r") for z in echt(naht)])
     rc, out = ruhen_lauf(k, capsys)
-    assert rc == 1 and "ks-bau" in out, out
+    # V7 (B'7.3b (e), #5280): die Sperre "kommt mit B'5" entfaellt; der ks-bau-Weg bricht hier vor jeder Wirkung an
+    # der fehlenden Papier-/Klon-Grundkopie dieser Test-Welt ab (Grund geaendert, Aussage "nichts geaendert" gleich).
+    assert rc == 1 and "nichts geändert" in out, out
     assert k.wirkungen() == [] and k.labels == {"laeuft"}
 
 

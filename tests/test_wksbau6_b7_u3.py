@@ -708,6 +708,9 @@ class _FakeTor(_FakeEnde):
         self.zweig_im_ordner = True
         self.tor_status = None         # None = Fake-Vorgabe; sonst Antwort von `status --porcelain` im Ticket-Ordner
         self.pr_antwort = None         # rohe Antwort statt der Listen (unlesbar)
+        self.fern_sha = None           # nur auf origin: Code-Zweig `ticket/<nr>-*` mit diesem Kopf (kein lokaler Zweig)
+        self.fern_rc = 1               # `merge-base --is-ancestor <fern_sha> origin/main`: 1 = ungelandet, 128 = unbekannt
+        self.fern_unlesbar = False     # `ls-remote` antwortet mit Muell
 
     def landung(self, stand, zeit="2026-12-03T00:00:00Z"):
         self.praxis.append({"body": "LANDE-TELEMETRIE Ticket #2118: test. Werte: x.\nSeite code\n" + stand,
@@ -715,6 +718,14 @@ class _FakeTor(_FakeEnde):
 
     def git(self, *args, **kw):
         if Path(kw.get("cwd", ot.ROOT)) == self.target:
+            if args[:2] == ("ls-remote", "--heads") and (self.fern_sha or self.fern_unlesbar):
+                self.protokoll_git.append((args, dict(kw)))
+                return SimpleNamespace(stdout="muell\n" if self.fern_unlesbar
+                                       else f"{self.fern_sha}\trefs/heads/{self.zweig}\n", returncode=0)
+            if self.fern_sha and args[0] == "merge-base" and self.fern_sha in args:
+                self.protokoll_git.append((args, dict(kw)))
+                assert self.fern_rc in kw.get("erlaubt", (0,))
+                return SimpleNamespace(stdout="", returncode=self.fern_rc)
             if args[0] in ("fetch", "merge-base", "rev-list") or args[:2] == ("branch", "--list") or (
                     args == ("status", "--porcelain", "--untracked-files=all") and self.tor_status is not None):
                 self.protokoll_git.append((args, dict(kw)))
@@ -866,10 +877,29 @@ def _leer_marke_aelter(w):
     w.landung("Landestand: code=LEER papier=GELANDET", zeit="2026-12-05T00:00:00Z")
 
 
+def _leer_nur_origin_zweig_ungelandet(w):
+    """Audit 8beb4d3b0bf6 cr-2: Code-Zweig nur auf origin, trägt einen ungelandeten Commit (lokal steht keiner)."""
+    w.zweig_im_ordner = False
+    w.fern_sha = "d" * 40
+
+
+def _leer_nur_origin_zweig_unbekannt(w):
+    w.zweig_im_ordner = False
+    w.fern_sha, w.fern_rc = "d" * 40, 128
+
+
+def _leer_origin_unlesbar(w):
+    w.zweig_im_ordner = False
+    w.fern_unlesbar = True
+
+
 @pytest.mark.parametrize("fall", [_leer_zeile_fehlt, _leer_code_offen, _leer_vor_main, _leer_unsauber,
-                                  _leer_rev_unlesbar, _leer_papier_ungemergt, _leer_marke_rot, _leer_marke_aelter],
+                                  _leer_rev_unlesbar, _leer_papier_ungemergt, _leer_marke_rot, _leer_marke_aelter,
+                                  _leer_nur_origin_zweig_ungelandet, _leer_nur_origin_zweig_unbekannt,
+                                  _leer_origin_unlesbar],
                          ids=["zeile-fehlt", "code-offen", "code-zweig-ungelandet", "ordner-unsauber",
-                              "rev-list-unlesbar", "papier-nicht-gemergt", "marke-rot", "marke-aelter"])
+                              "rev-list-unlesbar", "papier-nicht-gemergt", "marke-rot", "marke-aelter",
+                              "nur-origin-zweig-ungelandet", "nur-origin-zweig-unbekannt", "origin-unlesbar"])
 def test_ende_leer_fall_bleibt_zu_ohne_nachweis(tmp_path, monkeypatch, fall):
     """T7-59 (V1, LEER): je ein fehlender Nachweis, Tor bleibt zu.
 
@@ -885,3 +915,292 @@ def test_ende_leer_fall_bleibt_zu_ohne_nachweis(tmp_path, monkeypatch, fall):
     frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
     assert frei is False and tor
     assert w.effects == []
+
+
+# --- T7-50 bis T7-55: Teil (e), `ruhen` fuer `ks-bau`-Ordner (V2, E7-20) ------------------------------------------------
+# Testgrenzen (Plan B'7.3b): (T7-50 bis T7-55) faengt: Reihenfolge, `cwd` je Repo, Vorpruefungen und Wiederholung gegen Fakes
+# und Wegwerf-Git; faengt nicht: das echte Orca (`worktree rm`, Sichtbarkeit in der Seitenleiste, ungemessen wie im
+# Probefall #4649), das echte `git push` und `gh`, zwei Ordner mit unterschiedlich weit fortgeschrittenem Stand auf `origin`.
+from test_orca_ticket_4467_beispiele import NR as RNR, ZWEIG as RZWEIG, _git as _rgit          # noqa: E402
+from test_orca_ticket_ruhen import RWelt, ruhen_lauf, handgriffe_abfangen, sitzung          # noqa: E402
+from test_orca_ticket import FakeB2Auf                                                       # noqa: E402
+
+
+class KWelt(RWelt):
+    """Zwei Repos mit echtem Git in Temp-Ordnern: Papier (Basis `RWelt`: `haupt`, `target`, `remote`) und Code
+    (`klon`, `code`, `code_remote`); gh und Orca sind Fakes. Der Code-Ordner ist das Ziel mit `repo=klon`."""
+
+    def __init__(self, tmp_path, monkeypatch, *, gepusht=True, code_gepusht=True):
+        super().__init__(tmp_path, monkeypatch, gepusht=gepusht)
+        monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+        self.git_cwd = []                      # (Index in `verlauf`, Argumente, cwd)
+        self.rm_zaehler = 0
+        self.rm_verweigert_ab = None           # ab dem n-ten `worktree rm` verweigert Orca
+        self.code_entry = True
+        self.code_remote = tmp_path / "code_remote.git"
+        self.klon = tmp_path / "klon"
+        self.code = tmp_path / "codewt" / RNR
+        _rgit(tmp_path, "init", "-q", "--bare", "-b", "main", str(self.code_remote))
+        _rgit(tmp_path, "clone", "-q", str(self.code_remote), str(self.klon))
+        _rgit(self.klon, "config", "core.autocrlf", "false")
+        (self.klon / "README.md").write_text("klon\n", encoding="utf-8")
+        _rgit(self.klon, "add", "README.md")
+        _rgit(self.klon, "commit", "-q", "-m", "basis")
+        _rgit(self.klon, "branch", "-M", "main")
+        _rgit(self.klon, "push", "-q", "origin", "main")
+        self.code.parent.mkdir(parents=True, exist_ok=True)
+        _rgit(self.klon, "worktree", "add", "-q", "-b", RZWEIG, str(self.code), "origin/main")
+        (self.code / "code.py").write_text("x = 1\n", encoding="utf-8")
+        _rgit(self.code, "add", "code.py")
+        _rgit(self.code, "commit", "-q", "-m", "code 1")
+        self.code_kopf = _rgit(self.code, "rev-parse", "HEAD")
+        if code_gepusht:
+            _rgit(self.code, "push", "-q", "origin", RZWEIG)
+        monkeypatch.setattr(ot, "worktrees", lambda *a, **k: (
+            [ot.Ziel(self.code, RZWEIG, repo=self.klon)] if self.code.exists() else []))
+
+    def grundkopie_pfad(self, projekt):
+        assert projekt in (ts.WERKZEUG_PROJEKT, ts.PAPIER_PROJEKT)
+        return self.klon if projekt == ts.WERKZEUG_PROJEKT else self.haupt
+
+    def werkstueck_pfad(self, projekt, nr):
+        assert projekt == ts.PAPIER_PROJEKT
+        return self.target
+
+    def git(self, *args, cwd=ot.ROOT, erlaubt=(0,)):
+        self.git_cwd.append((len(self.verlauf), args, Path(cwd)))
+        return super().git(*args, cwd=cwd, erlaubt=erlaubt)
+
+    def orca(self, *args):
+        self.verlauf.append(("orca", *args))
+        self.calls.append(("orca", *args))
+
+        def eintrag(pfad, zweig, repo, haupt):
+            return {"id": f"{repo}::{pfad}", "path": str(pfad), "branch": "refs/heads/" + zweig, "repoId": repo,
+                    "hostId": "local", "isMainWorktree": haupt, "childWorktreeIds": [], "parentWorktreeId": None}
+        if args[:2] == ("worktree", "list"):
+            liste = [eintrag(self.haupt, "main", "repo-id", True), eintrag(self.klon, "main", "repo-code", True)]
+            if self.entry and self.target.exists():
+                liste.append(eintrag(self.target, RZWEIG, "repo-id", False))
+            if self.code_entry and self.code.exists():
+                liste.append(eintrag(self.code, RZWEIG, "repo-code", False))
+            return {"worktrees": liste, "truncated": False, "hostScope": {"hostIds": ["local"], "omittedHostIds": []}}
+        if args[:2] == ("repo", "list"):
+            return {"repos": [{"id": "repo-id", "path": str(self.haupt), "kind": "git"},
+                              {"id": "repo-code", "path": str(self.klon), "kind": "git"}]}
+        if args[:2] == ("agent", "list"):
+            return {"agents": [], "truncated": False, "hostScope": {"omittedHostIds": []}}
+        assert args[:3] == ("worktree", "rm", "--worktree"), args
+        self.effects.append(("orca", *args))
+        self.rm_zaehler += 1
+        if self.rm_verweigert_ab is not None and self.rm_zaehler >= self.rm_verweigert_ab:
+            raise ot.Abbruch("Orca verweigert rm (Test)")
+        if args[3].endswith(str(self.code)):
+            _rgit(self.klon, "worktree", "remove", str(self.code))
+            self.code_entry = False
+        else:
+            _rgit(self.haupt, "worktree", "remove", str(self.target))
+            self.entry = False
+        return {}
+
+    def vermerke(self):
+        return [k["body"] for k in self.kommentare if k["body"].startswith(f"<!-- ks-ruht #{RNR} ")]
+
+    def remote_code_zweige(self):
+        return _rgit(self.code_remote, "for-each-ref", "--format=%(refname:short)", "refs/heads/").split()
+
+    def rm_pfade(self):
+        return [e[-1].split("::", 1)[1] for e in self.effects if e[:3] == ("orca", "worktree", "rm")]
+
+
+def test_ruhen_ks_bau_ticket_sichert_papier_zuerst_dann_code_und_raeumt_beide_ordner(tmp_path, monkeypatch, capsys):
+    """T7-50 (V2): Papier-Zweig sichern, Code-Zweig sichern, ein Ruhe-Vermerk mit beiden Paaren, Marke ab, Papier-Ordner
+    raeumen, ks-bau-Ordner raeumen; das Ticket bleibt offen, kein `ende`-Schritt.
+
+    Gefangener Fehler: die Sperre "kommt mit B'5" und eine falsche Reihenfolge."""
+    handgriffe_abfangen(monkeypatch)
+    w = KWelt(tmp_path / "w", monkeypatch, gepusht=False, code_gepusht=False)
+    papier_kopf = w.kopf
+    rc, out = ruhen_lauf(w, capsys)
+    assert rc == 0, out
+    pushes = [(i, Path(c)) for i, a, c in w.git_cwd if a[0] == "push"]
+    assert len(pushes) == 2 and pushes[0][1] in (w.haupt, w.target) and pushes[1][1] in (w.klon, w.code)
+    vermerk = w.pos("gh", "issue", "comment")
+    marke = w.pos("gh", "issue", "edit")
+    rm_papier = next(i for i, e in enumerate(w.verlauf) if e[:3] == ("orca", "worktree", "rm") and e[-1].endswith(str(w.target)))
+    rm_code = next(i for i, e in enumerate(w.verlauf) if e[:3] == ("orca", "worktree", "rm") and e[-1].endswith(str(w.code)))
+    assert pushes[0][0] < pushes[1][0] < vermerk < marke < rm_papier < rm_code
+    (text,) = w.vermerke()
+    kopf = text.split("\n", 1)[0]
+    assert f"{RZWEIG}@{papier_kopf}" in kopf.split() and f"ks-bau:{RZWEIG}@{w.code_kopf}" in kopf.split()
+    assert not w.hat("gh", "issue", "close") and w.state == "OPEN" and "laeuft" not in w.labels
+    assert not w.target.exists() and not w.code.exists()
+    assert RZWEIG in w.remote_zweige() and RZWEIG in w.remote_code_zweige()
+    assert not _rgit(w.haupt, "branch", "--list", RZWEIG) and not _rgit(w.klon, "branch", "--list", RZWEIG)
+    assert "ruht · Ticket offen" in out
+
+
+def _f_papier_unsauber(w):
+    (w.target / "lose.txt").write_text("x", encoding="utf-8")
+
+
+def _f_code_unsauber(w):
+    (w.code / "lose.txt").write_text("x", encoding="utf-8")
+
+
+def _f_unbekannte_datei(w):
+    (w.code / ".gitignore").write_text("*.geheim\n", encoding="utf-8")
+    _rgit(w.code, "add", ".gitignore")
+    _rgit(w.code, "commit", "-q", "-m", "ignore")
+    (w.code / "x.geheim").write_text("x", encoding="utf-8")
+
+
+def _f_arbeitende_sitzung(w):
+    w.sitzungen[ot.norm(w.code)] = sitzung("working")
+
+
+def _f_terminal(w):
+    w.terminale[ot.norm(w.target)] = ["terminal"]
+
+
+def _f_orca_eintrag_fehlt(w):
+    w.code_entry = False
+
+
+def _f_origin_weicht_ab(w):
+    fremd = _rgit(w.klon, "commit-tree", "-m", "fremd", "origin/main^{tree}")
+    _rgit(w.klon, "push", "-q", "-f", "origin", f"{fremd}:refs/heads/{RZWEIG}")
+
+
+def _f_teilzustand_ohne_vermerk(w):
+    _rgit(w.haupt, "worktree", "remove", str(w.target))
+    w.entry = False
+
+
+@pytest.mark.parametrize("fall", [_f_papier_unsauber, _f_code_unsauber, _f_unbekannte_datei, _f_arbeitende_sitzung,
+                                  _f_terminal, _f_orca_eintrag_fehlt, _f_origin_weicht_ab, _f_teilzustand_ohne_vermerk],
+                         ids=["papier-unsauber", "code-unsauber", "unbekannte-datei", "arbeitende-sitzung",
+                              "lebendes-terminal", "orca-eintrag-fehlt", "origin-weicht-ab", "teilzustand-ohne-vermerk"])
+def test_ruhen_ks_bau_bricht_ohne_wirkung_ab_bei_unsauberem_ordner_unbekannter_datei_arbeitender_sitzung(
+        tmp_path, monkeypatch, capsys, fall):
+    """T7-51 (V2): je ein Fall, Ergebnis "nichts geraeumt": kein `worktree rm`, kein Vermerk, keine Marken-Aenderung.
+
+    Alter Stand: gruen (die Sperre bricht alles ab; Absicherung, kein RED, ausgewiesen)."""
+    handgriffe = handgriffe_abfangen(monkeypatch)
+    w = KWelt(tmp_path / "w", monkeypatch)
+    fall(w)
+    rc, out = ruhen_lauf(w, capsys)
+    assert rc != 0, out
+    assert w.wirkungen() == [] and w.vermerke() == [] and "laeuft" in w.labels, (w.wirkungen(), out)
+    if fall is _f_unbekannte_datei:
+        assert handgriffe, "Handgriff-Zeile fehlt"
+    assert w.code.exists() and (w.target.exists() or fall is _f_teilzustand_ohne_vermerk)
+
+
+def test_ruhen_ks_bau_sichert_je_repo_mit_cwd_im_richtigen_ordner(tmp_path, monkeypatch, capsys):
+    """T7-52 (V2): `push`, `rev-parse`, `branch`, `ls-remote`, `fetch` des Code-Zweigs laufen im ks-bau-Ordner oder Klon,
+    die des Papier-Zweigs im Papier-Ordner oder Papier-Hauptordner; keiner im Repo des Skript-Ordners.
+
+    Gefangener Fehler: Sichern im falschen Repo (der Zweig hiesse gleich, laege aber in `kalter-stern`)."""
+    handgriffe_abfangen(monkeypatch)
+    w = KWelt(tmp_path / "w", monkeypatch, gepusht=False, code_gepusht=False)
+    rc, out = ruhen_lauf(w, capsys)
+    assert rc == 0, out
+    papier, code = {w.haupt, w.target}, {w.klon, w.code}
+    zweig_befehle = [(a, c) for _, a, c in w.git_cwd if a[0] in ("push", "rev-parse", "branch", "ls-remote", "fetch", "log")]
+    assert zweig_befehle and all(c in papier | code for _, c in zweig_befehle), [c for _, c in zweig_befehle]
+    push = [c for _, a, c in w.git_cwd if a[0] == "push"]
+    assert push[0] in papier and push[1] in code
+    loeschen = [c for _, a, c in w.git_cwd if a[:2] == ("branch", "-D")]
+    assert len(loeschen) == 2 and loeschen[0] in papier and loeschen[1] in code
+    # beide Repos tragen den Zweig auf ihrem eigenen origin
+    assert _rgit(w.remote, "rev-parse", f"refs/heads/{RZWEIG}") != _rgit(w.code_remote, "rev-parse", f"refs/heads/{RZWEIG}")
+
+
+def test_ruhen_ks_bau_wiederholung_nach_teilraeumung_setzt_fort(tmp_path, monkeypatch, capsys):
+    """T7-53 (V2): Orca verweigert das zweite `rm`: der zweite Aufruf besteht die Vorpruefung trotz fehlendem Papier-Ordner,
+    schreibt keinen zweiten Vermerk, raeumt nur den ks-bau-Ordner, Ergebnis "ruht"; ohne Vermerk bricht derselbe Zustand
+    vor jeder Wirkung ab (T7-51).
+
+    Gefangener Fehler: der Widerspruch "beide Eintraege vor jeder Wirkung" gegen "Fortsetzung" und ein doppelter Vermerk."""
+    handgriffe_abfangen(monkeypatch)
+    w = KWelt(tmp_path / "w", monkeypatch)
+    w.rm_verweigert_ab = 2
+    rc, out = ruhen_lauf(w, capsys)
+    assert rc != 0 and "derselbe Befehl setzt fort" in out, out
+    assert not w.target.exists() and w.code.exists() and len(w.vermerke()) == 1
+    w.rm_verweigert_ab = None
+    rc, out = ruhen_lauf(w, capsys)
+    assert rc == 0 and "Fortsetzung" in out and "ruht · Ticket offen" in out, out
+    assert len(w.vermerke()) == 1 and not w.code.exists()
+    assert w.rm_pfade() == [str(w.target), str(w.code), str(w.code)] or [Path(p) for p in w.rm_pfade()] == [w.target, w.code, w.code]
+    # derselbe Zustand ohne Vermerk ist nicht belegt: Abbruch vor jeder Wirkung
+    w2 = KWelt(tmp_path / "w2", monkeypatch)
+    _f_teilzustand_ohne_vermerk(w2)
+    rc, out = ruhen_lauf(w2, capsys)
+    assert rc != 0 and "Teilzustand nicht belegt" in out and w2.rm_pfade() == [], out
+
+
+class _FakeAufRuhe(FakeB2Auf):
+    """`auf` fuer ein geruhtes `ks-bau`-Ticket: Ruhe-Vermerk mit beiden Paaren, gesicherte Zweige in beiden Repos."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        super().__init__(tmp_path, monkeypatch)
+        self.ruhe_vermerk = True
+        self.remote_zweige = {self.zweig: "c" * 40}
+        self.papier_add = []
+
+    def weg_kommentare(self, nr):
+        return [{"body": f"<!-- ks-ruht #{nr} {self.zweig}@{'c' * 40} ks-bau:{self.zweig}@{'c' * 40} -->\nRuhen",
+                 "createdAt": "2026-12-16T10:00:00Z"}]
+
+    def werkstueck_pfad(self, projekt, nr):
+        return self.ablage / projekt / str(nr)
+
+    def git(self, *args, cwd=ot.ROOT, erlaubt=(0,), **kw):
+        if args[:3] == ("worktree", "add", "-b"):
+            self.papier_add.append((args[3], args[5], Path(cwd)))
+            pfad = Path(args[4])
+            pfad.mkdir(parents=True)
+            self.kinder[pfad] = {"id": "kind::" + str(pfad), "path": str(pfad), "branch": "refs/heads/" + args[3],
+                                 "repoId": self.repo_id(self.haupt), "childWorktreeIds": [], "parentWorktreeId": None}
+            return SimpleNamespace(stdout="", returncode=0)
+        if args == ("rev-parse", "--abbrev-ref", "HEAD") and Path(cwd) not in (self.klon, self.haupt):
+            # der von Orca angelegte Code-Ordner steht auf dem Ticket-Zweig (die Grundkopien bleiben auf `main`)
+            return SimpleNamespace(stdout=self.zweig, returncode=0)
+        return super().git(*args, cwd=cwd, erlaubt=erlaubt, **kw)
+
+
+@pytest.mark.parametrize("schalter", [None, "alt"], ids=["schalter-leer", "schalter-alt"])
+def test_auf_geruhtes_ks_bau_ticket_setzt_beide_ordner_auf_den_gesicherten_zweigen_auf(tmp_path, monkeypatch, schalter):
+    """T7-54 (V2, V4): Ruhe-Vermerk mit ks-bau-Paar und gesicherte Zweige in beiden Repos, Schalter leer und `alt`: `weg_von()`
+    liefert `ks-bau`, beide Ordner entstehen auf den gesicherten Zweigen (kein neuer Zweig ab `origin/main`).
+
+    Gefangener Fehler: stiller neuer Stand statt der gesicherten Arbeit."""
+    w = _FakeAufRuhe(tmp_path, monkeypatch)
+    if schalter is None:
+        monkeypatch.delenv("KS_TICKET_WEG", raising=False)
+    else:
+        monkeypatch.setenv("KS_TICKET_WEG", schalter)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    (create,) = [c for c in w.log if c[:3] == ("orca", "worktree", "create")]
+    assert create[create.index("--repo") + 1] == "id:repo-ks-bau"
+    assert create[create.index("--branch") + 1] == w.zweig
+    assert create[create.index("--base-branch") + 1] == "origin/" + w.zweig
+    assert [a[:2] for a in w.papier_add] == [(w.zweig, "origin/" + w.zweig)]
+    assert w.papier_add[0][2] == w.haupt
+    assert w.unterlaeufe == []                          # kein neuer Papier-Zweig ab origin/main
+
+
+def test_ruhen_alt_ordner_unveraendert(tmp_path, monkeypatch, capsys):
+    """T7-55 (V2): Alt-Ordner und ordnerloses Alt-Ticket laufen ueber den alten Ablauf: der `ks-bau`-Ablauf wird nie
+    betreten (die Tests aus `tests/test_orca_ticket_ruhen.py` laufen unveraendert).
+
+    Gefangener Fehler: Rueckschritt fuer Alt-Tickets. Alter Stand: gruen (Absicherung, ausgewiesen)."""
+    handgriffe_abfangen(monkeypatch)
+    monkeypatch.setattr(ot, "ruhen_ks_bau", lambda *a, **k: pytest.fail("ks-bau-Ablauf fuer ein Alt-Ticket"), raising=False)
+    w = RWelt(tmp_path / "w", monkeypatch, gepusht=False)
+    rc, out = ruhen_lauf(w, capsys)
+    assert rc == 0 and "ruht · Ticket offen" in out, out
+    rc, out = ruhen_lauf(w, capsys)                    # ordnerlos: derselbe Befehl, "ruht schon"
+    assert rc == 0 and "ruht schon" in out, out
