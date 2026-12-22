@@ -1199,9 +1199,9 @@ def worktrees(naht, zeit=None):
     unabhaengig vom Schalter; fehlt der Klon, gibt es keine zweite Quelle und keinen Abbruch (die Anlage selbst
     prueft den Klon streng, `ks_bau_klon()`).
     """
-    from ticket_sitzung import WERKZEUG_PROJEKT, grundkopie_von, rolle_von_pfad
+    from ticket_sitzung import WERKZEUG_PROJEKT, rolle_von_pfad
     quellen = [None]
-    klon = grundkopie_von(WERKZEUG_PROJEKT)
+    klon = naht.grundkopie_pfad(WERKZEUG_PROJEKT)      # ueber die Naht (wie `ohne_ordner_beenden`), nie am echten Rechner vorbei
     if (klon / ".git").exists():
         quellen.append(klon)
     ziele = {}

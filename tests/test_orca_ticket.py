@@ -306,7 +306,7 @@ def test_worktrees_vereinigt_ks_bau_klon_nur_bei_schalter_an(tmp_path, monkeypat
         roh = (f"worktree {tmp_path / '9102'}\0branch refs/heads/ticket/9102-x\0\0"
                if kw.get("cwd") == klon else "")
         return SimpleNamespace(stdout=roh)
-    n = SimpleNamespace(git=git)
+    n = SimpleNamespace(git=git, grundkopie_pfad=lambda projekt: klon)   # V7 (#5280): `worktrees()` fragt den Klon ueber die Naht
     monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
     assert [(z.nr, z.repo) for z in ot.worktrees(n)] == [("9102", klon)]
     calls.clear()
@@ -4731,6 +4731,8 @@ class FakeFremdAuf(FakeAuf):
         monkeypatch.setattr(self.legacy, "_projekt_repo", lambda p: "owner/" + p)
 
     def grundkopie_pfad(self, projekt):
+        if projekt == "ks-bau":      # V7 (#5280): `worktrees()` fragt immer auch den ks-bau-Klon; hier gibt es keinen
+            return self.ablage / "ks-bau-nicht-vorhanden"
         assert projekt == "spiel"
         return self.haupt
 
@@ -8395,6 +8397,9 @@ def test_gl25_fern_beenden_vor_ort_nennt_ort(monkeypatch):
 
         def git(self, *a, **kw):
             return SimpleNamespace(stdout="", returncode=0)
+
+        def grundkopie_pfad(self, projekt):      # V7 (#5280): `worktrees()` fragt den Klon ueber die Naht; hier: kein Klon
+            return Path("klon-nicht-vorhanden")
 
     def unvollstaendig(*a, **kw):
         return {"truncated": True, "worktrees": [], "hostScope": {"omittedHostIds": []}}

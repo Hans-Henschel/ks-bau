@@ -354,7 +354,7 @@ def test_worktrees_sieht_ks_bau_ordner_auch_bei_alt_und_bricht_ohne_klon_nicht_a
         return SimpleNamespace(stdout=roh)
     pfad = {"klon": klon}
     monkeypatch.setattr(ts, "grundkopie_von", lambda projekt: pfad["klon"])
-    n = SimpleNamespace(git=git)
+    n = SimpleNamespace(git=git, grundkopie_pfad=lambda projekt: pfad["klon"])
     ergebnisse = []
     for schalter in ("alt", "ks-bau", ""):
         monkeypatch.setenv("KS_TICKET_WEG", schalter)
@@ -368,3 +368,17 @@ def test_worktrees_sieht_ks_bau_ordner_auch_bei_alt_und_bricht_ohne_klon_nicht_a
     pfad["klon"] = kein_git                                  # Klon ohne Git: dasselbe
     assert ot.worktrees(n) == []
     assert klon not in aufrufe
+
+
+def test_worktrees_liest_den_klon_ueber_die_naht_nicht_am_echten_rechner(tmp_path, monkeypatch):
+    """T7-46 (Runde 2): ein echter Klon auf dem Rechner darf eine Test-Naht, die ihn verneint, nicht umgehen (Ursache der 50 roten Tests)."""
+    echt = tmp_path / "echter-klon"
+    (echt / ".git").mkdir(parents=True)
+    monkeypatch.setattr(ts, "grundkopie_von", lambda projekt: echt)
+    aufrufe = []
+
+    def git(*args, **kw):
+        aufrufe.append(kw.get("cwd"))
+        return SimpleNamespace(stdout="")
+    n = SimpleNamespace(git=git, grundkopie_pfad=lambda projekt: tmp_path / "nicht-vorhanden")
+    assert ot.worktrees(n) == [] and aufrufe == [None]
