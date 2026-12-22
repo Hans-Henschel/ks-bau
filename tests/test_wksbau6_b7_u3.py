@@ -2442,7 +2442,9 @@ def _klon_defekt_naht(tmp_path, kommentare):
     return SimpleNamespace(
         orca=lambda *a: {"truncated": False, "hostScope": {"omittedHostIds": []}, "worktrees": []},
         grundkopie_pfad=lambda projekt: klon, git=git, papier_soll=lambda nr: klon.parent / "papier" / nr,   # V7: siehe oben (cr-2)
-        gh=lambda *a: json.dumps({"comments": [{"body": b, "createdAt": "2026-12-16T10:00:00Z"} for b in kommentare]}))
+        # V7-Begruendung (Sammel-Nachbesserung 9, gc-r0-s0-v0-1): der Alt-Vermerk ist nur mit LESBARER, nicht gesetzter Marke
+        # `projekt:ks-bau` Alt-Beleg; der Fake liefert `labels: []` (nachweislich ohne Marke), sonst gilt fail-closed.
+        gh=lambda *a: json.dumps({"labels": [], "comments": [{"body": b, "createdAt": "2026-12-16T10:00:00Z"} for b in kommentare]}))
 
 
 def test_ohne_ordner_beenden_schuetzt_den_klon_und_reicht_lesend_durch(tmp_path, monkeypatch, capsys):
@@ -2491,7 +2493,8 @@ def test_ruhen_ordnerlos_eindeutig_altes_ticket_liest_den_klon_nicht(monkeypatch
         raise ot.Abbruch("Weg von #9199 nicht bestimmbar: Klon nicht lesbar")
     monkeypatch.setattr(ot, "weg_erkennen", bricht)
     alt = [{"body": "<!-- ks-ruht #9199 ticket/9199-x@%s -->\nRuhen" % ("a" * 40), "createdAt": "2026-12-16T10:00:00Z"}]
-    naht = SimpleNamespace(gh=lambda *a: json.dumps({"comments": alt}), papier_soll=lambda nr: Path("papier") / nr)   # V7: cr-2
+    # V7-Begruendung (Sammel-Nachbesserung 9): `labels: []` = Marke `projekt:ks-bau` nachweislich nicht gesetzt (Alt-Beleg).
+    naht = SimpleNamespace(gh=lambda *a: json.dumps({"labels": [], "comments": alt}), papier_soll=lambda nr: Path("papier") / nr)   # V7: cr-2
     assert ot._ruhe_ks_bau_ordnerlos(naht, "9199") is False
 
 
@@ -2920,6 +2923,22 @@ def test_weg_schon_alt_und_worktrees_brechen_bei_ks_bau_papier_an_eigenem_ort_un
         with pytest.raises(ot.Abbruch, match="nicht lesbar"):
             ot.worktrees(naht(gh), nr="9300")
     assert [z.nr for z in ot.worktrees(naht(ohne), nr="9300")] == ["9300"]   # nachweislich ohne ks-bau-Marke: Alt-Beleg, kein Abbruch
+
+
+def test_weg_schon_alt_gilt_bei_alt_vermerk_und_gesetzter_oder_unlesbarer_marke_nicht_als_alt_beleg(tmp_path, monkeypatch):
+    """T7-53 (Sammel-Nachbesserung 9, gc-r0-s0-v0-1): ein Alt-Ruhe-Vermerk (ohne `ks-bau:`-Paar) ist nur Alt-Beleg, wenn die Marke
+    `projekt:ks-bau` nachweislich fehlt; gesetzt oder unlesbar => Abbruch bei unlesbarem Klon vor jeder Wirkung.
+
+    Gefangener Fehler: `return bool(marken)` machte den Alt-Vermerk trotz gesetzter Marke zum Alt-Beleg (gemischte Lage)."""
+    alt = [{"body": "<!-- ks-ruht #9310 ticket/9310-x@" + "a" * 40 + " -->\nRuhen"}]
+    monkeypatch.setattr(ot, "_verworfen_kommentare", lambda naht, nr: alt)
+    naht = lambda gh: SimpleNamespace(papier_soll=lambda nr: tmp_path / nr, gh=gh)    # noqa: E731
+    marke = lambda *a: json.dumps({"labels": [{"name": "projekt:ks-bau"}], "comments": []})   # noqa: E731
+    unlesbar = lambda *a: "kein json"                                                        # noqa: E731
+    ohne = lambda *a: json.dumps({"labels": [], "comments": []})                             # noqa: E731
+    assert ot._weg_schon_alt(naht(marke), "9310", []) is False
+    assert ot._weg_schon_alt(naht(unlesbar), "9310", []) is False
+    assert ot._weg_schon_alt(naht(ohne), "9310", []) is True
 
 
 def test_zaehlweg_leitung_loest_die_vorgabe_erst_nach_parse_args_und_meldet_wurzelfehler_lesbar(monkeypatch, capsys):

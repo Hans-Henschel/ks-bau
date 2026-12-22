@@ -1272,7 +1272,9 @@ def _weg_schon_alt(naht, nr, ziele):
             papier = None
         if any(z.nr == str(nr) and norm(z.pfad) != papier for z in ziele):
             return True
-    return bool(marken)
+    # Sammel-Nachbesserung 9 (gc-r0-s0-v0-1): ein Alt-Vermerk allein ist kein Beleg; Marke `projekt:ks-bau` gesetzt oder
+    # unlesbar (gemischte Lage) ⇒ kein Alt-Beleg (gleiche Regel wie `weg_von()` 2c/2d).
+    return bool(marken) and _ks_bau_marke_gesetzt(naht, str(nr)) is False
 
 
 def _ks_bau_marke_gesetzt(naht, nr):
