@@ -1486,12 +1486,12 @@ def test_ruhen_ordnerlos_alt_befund_bleibt_der_alt_weg(monkeypatch):
         ot._ruhe_ks_bau_ordnerlos(_STUB_NAHT, "9999")
 
 
-def test_ruhen_ordnerlos_alt_ticket_ohne_jeden_beleg_laeuft_laut_auf_dem_alt_weg(tmp_path, monkeypatch, capsys):
-    """T7-55 (Runde 3): echte Weg-Erkennung; nur ein Papier-Zweig, kein Ruhe-Vermerk, keine Marke (lesbarer Klon ohne Zweig) ist das
-    ordnerlose Alt-Ticket vor seinem ersten `ruhen`: Alt-Weg mit lauter Hinweiszeile. Mit lokalem Klon-Zweig (beide Repos) und einem
-    Vermerk ohne ks-bau-Paar bleibt es ein Abbruch (Widerspruch).
+def test_ruhen_ordnerlos_nur_papier_zweig_ohne_beleg_bricht_laut_ab(tmp_path, monkeypatch, capsys):
+    """T7-55 (Router-Entscheid A, Sammel-Nachbesserung 4 gc-s0-v0-2): nur ein Papier-Zweig, kein Ruhe-Vermerk, keine Marke (lesbarer
+    Klon ohne Zweig): `ruhen` bricht vor jeder Wirkung laut ab (wie `auf` und `ende`), kein stiller Alt-Weg. Mit Zweig auch im Klon und
+    einem Vermerk ohne ks-bau-Paar bleibt es ein Abbruch (Widerspruch).
 
-    Gefangener Fehler: die Fail-closed-Haertung sperrt das Alt-Ticket vor dem ersten `ruhen` (Vermerk entsteht erst durch `ruhen`)."""
+    Gefangener Fehler: `_ruhe_ks_bau_ordnerlos` machte aus dem Fall ohne Beleg den Alt-Weg (still)."""
     zweig = "ticket/9210-x"
     haupt, sha = _echt_papier_repo(tmp_path, zweig)
     _rgit(haupt, "branch", zweig, sha)                                         # lokaler Papier-Zweig
@@ -2531,16 +2531,116 @@ def test_ohne_ordner_beenden_offenes_alt_ticket_liest_den_defekten_klon_nicht_fu
     assert gefragt == [dict(lesend=True, ohne_ordner=True, code=None)]
 
 
-def test_ruhen_ordnerlos_nur_papier_zweig_ohne_beleg_bricht_laut_ab(tmp_path):
-    """T7-55 (gc-r1-s1-v1-1, Router-Entscheid A): nur ein Papier-Zweig, kein Ruhe-Vermerk, keine Marke: `ruhen` bricht vor jeder
-    Wirkung laut ab (Handgriff-Text der Weg-Erkennung), wie `auf` und `ende`; kein stiller Alt-Weg.
+# --- Sammel-Nachbesserung 4 (Schluss-Audit 01f3bd3a7511): je Fund ein Testfall ---------------------------------------
 
-    Gefangener Fehler: `_ruhe_ks_bau_ordnerlos` machte aus dem Fall ohne Beleg den Alt-Weg."""
-    zweig = "ticket/9211-x"
-    haupt, sha = _echt_papier_repo(tmp_path, zweig)
-    _rgit(haupt, "branch", zweig, sha)
-    klon, klon_remote = tmp_path / "klon", tmp_path / "klon_remote.git"
-    _rgit(tmp_path, "init", "-q", "--bare", "-b", "main", str(klon_remote))
-    _rgit(tmp_path, "clone", "-q", str(klon_remote), str(klon))
-    with pytest.raises(ot.Abbruch, match="Zweig im ks-bau-Klon: nein"):
-        ot._ruhe_ks_bau_ordnerlos(_EchtNaht(haupt, klon, []), "9211")
+def _leer_papier_zweig_lokal_ungelandet(w):
+    w.p_ancestor = 1                                   # lokaler Papier-Zweig traegt einen Commit vor origin/main
+
+
+def _leer_papier_zweig_nur_origin_ungelandet(w):
+    w.p_branch = False                                 # lokal geraeumt, nur auf origin; `ls-remote` liefert ihn, merge-base: ungelandet
+    w.p_ancestor = 1
+    w.remote_ticket_zweige = [w.zweig]
+
+
+@pytest.mark.parametrize("fall", [_leer_papier_zweig_lokal_ungelandet, _leer_papier_zweig_nur_origin_ungelandet],
+                         ids=["papier-zweig-lokal", "papier-zweig-nur-origin"])
+def test_ende_leer_fall_prueft_auch_die_papier_zweige_lokal_und_auf_origin(tmp_path, monkeypatch, fall):
+    """T7-59 (gc-s0-v0-1 / gc-s1-v0-1 / cr-2): im LEER-Fall bleibt das Tor zu, solange ein Papier-Zweig `ticket/<nr>-*` (lokal oder
+    nur auf origin) einen ungelandeten Commit traegt, auch wenn der Papier-Antrag gemergt ist.
+
+    Gefangener Fehler: `praxis_freigabe()` gab `_leer_fall()` vor `_papier_seite_pruefen()` zurueck; die Papier-Zweige wurden nie gelesen."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs, w.papier_prs = [], [_pr(w.zweig)]
+    w.landung("Landestand: code=LEER papier=GELANDET")
+    fall(w)
+    frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
+    assert frei is False and "Papier" in tor, tor
+    assert w.effects == []
+
+
+def test_ende_leer_fall_mit_gelandeten_papier_zweigen_bleibt_frei(tmp_path, monkeypatch):
+    """T7-58 (Absicherung zu gc-s0-v0-1): sind die Papier-Zweige gelandet, gibt der LEER-Fall weiter frei (kein Zuviel-Sperren)."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs, w.papier_prs = [], [_pr(w.zweig)]
+    w.landung("Landestand: code=LEER papier=GELANDET")
+    w.remote_ticket_zweige = [w.zweig]
+    frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
+    assert frei is True, tor
+
+
+@pytest.mark.parametrize("zeit", ["kaputt", None, 12345, "2026-12-03T00:00:00"],
+                         ids=["text", "none", "zahl", "ohne-z"])
+def test_ende_leer_fall_unlesbare_merge_zeit_haelt_das_tor_zu(tmp_path, monkeypatch, zeit):
+    """T7-59 (gc-s0-v0-3 / gc-s1-v0-3): ein passender Papier-Antrag mit unlesbarem `mergedAt` schliesst das Tor mit
+    "Merge-Zeit nicht lesbar", auch wenn daneben ein lesbarer Antrag steht.
+
+    Gefangener Fehler: `max(... if isinstance(mergedAt, str) and endswith("Z"))` filterte den unlesbaren Antrag still heraus."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs, w.papier_prs = [], [_pr(w.zweig), dict(_pr(w.zweig), mergedAt=zeit)]
+    w.landung("Landestand: code=LEER papier=GELANDET")
+    frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
+    assert frei is False and "Merge-Zeit nicht lesbar" in tor, tor
+
+
+def test_ohne_ordner_beenden_ks_bau_prueft_origin_papier_zweige_vor_dem_schliessen(tmp_path, monkeypatch):
+    """T7-59 (gc-s0-v0-1, `ohne_ordner_beenden`): beim Schliessen eines ordnerlosen `ks-bau`-Tickets darf kein Papier-Zweig, der nur
+    auf origin steht, einen ungelandeten Commit tragen; nichts wird geschlossen.
+
+    Gefangener Fehler: die Zweig-Pruefung vor dem Schliessen las nur lokale Papier-Zweige."""
+    class _W(_FakeEnde):
+        fern_rc = 1
+
+        def git(self, *args, **kw):
+            if args[0] == "merge-base" and "d" * 40 in args:
+                self.protokoll_git.append((args, dict(kw)))
+                return SimpleNamespace(stdout="", returncode=self.fern_rc)
+            return super().git(*args, **kw)
+    w = _W(tmp_path, monkeypatch)
+    w.state = "OPEN"
+    w.papier.rmdir()
+    w.p_reg = w.p_branch = False
+    w.klon_wt = False
+    w.entry = False
+    w.branch = False
+    w.remote_ticket_zweige = ["ticket/2118-x"]
+    monkeypatch.setattr(ot, "weg_erkennen", lambda naht, nr, ordner=None: "ks-bau")
+    monkeypatch.setattr(ot, "praxis_freigabe", lambda *a, **k: (True, "frei"))
+    with pytest.raises(ot.Abbruch, match="origin"):
+        ot.ohne_ordner_beenden(w, "2118", "ja", False)
+    assert not any(e[:3] == ("gh", "issue", "close") for e in w.effects)
+    w.fern_rc = 0
+    ot.ohne_ordner_beenden(w, "2118", "ja", False)
+    assert any(e[:3] == ("gh", "issue", "close") for e in w.effects)
+
+
+def _bericht_mit_semgrep(sg):
+    b = _messen_bericht()
+    b["statisch"]["rote_arten"]["file_wurzel_als_papier_ort"] = sg
+    return b
+
+
+def test_messen_bewertung_semgrep_art_hat_stand_null_jeder_treffer_ist_rot_mit_art_und_datei():
+    """T7-38 (cr-3): die semgrep-Art `file_wurzel_als_papier_ort` ist nicht Teil der Zaehler-Stand-Liste (Stand 0); ein Treffer ist
+    Exit 1 mit Art und Datei, kein Teil der offenen Grenze; ohne Treffer bleibt die offene Grenze (Exit 0); fehlt semgrep
+    (`nicht_messbar`), bleibt es Exit 2.
+
+    Gefangener Fehler: ein neuer Treffer dieser Art ging im Mess-Job als "offene Grenze" gruen durch."""
+    bewerten = _a2().messen_bewerten
+    treffer = {"status": "treffer", "dateien": 1, "treffer": 2, "je_datei": {"scripts/neu.py": 2}}
+    code, text, _ = bewerten(_bericht_mit_semgrep(treffer))
+    assert code == 1 and "file_wurzel_als_papier_ort" in text and "scripts/neu.py" in text, text
+    assert bewerten(_bericht_mit_semgrep(_art("leer", 0, 0)))[0] == 0
+    assert bewerten(_bericht_mit_semgrep(_art("nicht_messbar", 0, 0)))[0] == 2
+    flach = _bericht_mit_semgrep(treffer)["statisch"]                      # Koeder-Job: `zaehler` liefert den statischen Bericht
+    assert bewerten(flach, art="zaehler")[0] == 1
+
+
+def test_messlatte_zaehle_nennt_die_dateien_der_semgrep_art(tmp_path):
+    """T7-38 (cr-3): `zaehle()` traegt je Datei der semgrep-Art in `je_datei`, damit der Mess-Job die Datei nennen kann."""
+    from test_ks_bau_lauf_messung import git_repo, ZAehler_ATTRAPPE
+    import ks_bau_lauf_messung as m
+    repo = git_repo(tmp_path, {"scripts/sauber.py": "WERT = 'produkt'\n"})
+    erg = [{"path": "scripts/x.py", "check_id": "probe", "start": {"line": 2}}]
+    art = m.zaehle(repo, semgrep_pfad=ZAehler_ATTRAPPE, semgrep_lauf=lambda p, w: erg)["rote_arten"]["file_wurzel_als_papier_ort"]
+    assert art["je_datei"] == {"scripts/x.py": 1} and art["treffer"] == 1

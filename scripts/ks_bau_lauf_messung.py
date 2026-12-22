@@ -1054,7 +1054,8 @@ def zaehle(wurzel, *, semgrep_pfad=None, semgrep_lauf=None):
             zaehlung = {}
             for resultat in ergebnisse:
                 zaehlung[resultat["path"]] = zaehlung.get(resultat["path"], 0) + 1
-            rote_arten["file_wurzel_als_papier_ort"] = _art_status(zaehlung)
+            # Sammel-Nachbesserung 4 (cr-3): je Datei mit ausgeben, damit der Mess-Job Art und Datei nennen kann
+            rote_arten["file_wurzel_als_papier_ort"] = dict(_art_status(zaehlung), je_datei=zaehlung)
         except ZaehlerFehler as exc:
             rote_arten["file_wurzel_als_papier_ort"] = dict(
                 status="nicht_messbar", dateien=0, treffer=0)

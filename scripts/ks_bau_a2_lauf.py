@@ -290,6 +290,9 @@ def einlass_vorab(cpu_leser=None, oeffner=None):
     return 0, text
 
 
+SEMGREP_ART = "file_wurzel_als_papier_ort"   # Wert: Stand 0 | Quelle: Plan B′7.3b (d) (5), Messlatte `zaehle()` | Folge: jeder Treffer rot
+
+
 def messen_bewerten(ergebnis, art="messen", rc=None):
     """(Exit, Text, Zahlen je Art): bewertet das Ergebnis von `messen` (Mess-Job) oder `zaehler` (`art="zaehler"`, Koeder-Job);
     `ergebnis` ist die Ergebnis-Datei oder ihr Inhalt (U3 a9, Router-Entscheid E7-13). Dynamisch Exit 1 -> 1 (Befund);
@@ -316,6 +319,13 @@ def messen_bewerten(ergebnis, art="messen", rc=None):
     dyn = dynamisch.get("exit_code") if dynamisch is not None else 0
     if dyn == 1:
         return 1, "Befund: dynamische Probe rot (Exit 1)", zahlen
+    # Sammel-Nachbesserung 4 (cr-3): die semgrep-Art steht nicht in der Zaehler-Stand-Liste (Stand 0, Plan (d) (5)); jeder Treffer ist
+    # ein Befund (Exit 1) mit Art und Datei, nie eine offene Grenze. Fehlt semgrep, steht die Art als `nicht_messbar` im Ergebnis
+    # (Exit 2 unten).
+    sg = arten.get(SEMGREP_ART)
+    if isinstance(sg, dict) and sg.get("status") == "treffer" and (sg.get("treffer") or 0) > 0:
+        dateien = sorted(sg.get("je_datei") or {}) or ["(Datei nicht genannt)"]
+        return 1, "Befund: Art %s Stand 0, %s Treffer in %s" % (SEMGREP_ART, sg["treffer"], ", ".join(dateien)), zahlen
     if dyn != 0:
         return 2, "nicht messbar: dynamische Probe Exit %r" % (dyn,), zahlen
     statisch_exit = statisch.get("exit_code")

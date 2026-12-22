@@ -3325,8 +3325,17 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
         return False, f"Praxis-Lauf: Code-Seite leer, aber kein gemergter Papier-Antrag in {TICKET_REPO}; {handgriff}"
     # Schluss-Audit 36dd6fb250e6 (cr-3): die gruene Marke muss den gemergten Papier-Stand belegen, also nicht aelter sein als der
     # juengste Papier-Merge (Marken-Zeit = Zeit des Marken-Kommentars).
-    merge_zeit = max(datetime.fromisoformat(p["mergedAt"][:-1] + "+00:00") for p in papier_prs
-                     if isinstance(p["mergedAt"], str) and p["mergedAt"].endswith("Z"))
+    # Sammel-Nachbesserung 4 (gc-s0-v0-3): jeder unlesbare `mergedAt` eines passenden Antrags schliesst das Tor (nie still herausfiltern)
+    zeiten = []
+    for p in papier_prs:
+        zeit = p.get("mergedAt")
+        if not isinstance(zeit, str) or not zeit.endswith("Z"):
+            return False, f"Praxis-Lauf: Merge-Zeit nicht lesbar ({zeit!r}) im Papier-Antrag in {TICKET_REPO}; {handgriff}"
+        try:
+            zeiten.append(datetime.fromisoformat(zeit[:-1] + "+00:00"))
+        except ValueError:
+            return False, f"Praxis-Lauf: Merge-Zeit nicht lesbar ({zeit!r}) im Papier-Antrag in {TICKET_REPO}; {handgriff}"
+    merge_zeit = max(zeiten)
     if marke_zeit < merge_zeit:
         return False, (f"Praxis-Lauf: Code-Seite leer, aber die Marke ({marke['commit'][:12]}) ist aelter als der Merge des "
                        f"Papier-Antrags in {TICKET_REPO} ({merge_zeit.isoformat()}); {handgriff}")
@@ -3436,6 +3445,12 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
         if code is not None and landung is not None:
             leer = _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, marken_eintrag[0])
             if leer is not None:
+                if leer[0]:
+                    # Sammel-Nachbesserung 4 (gc-s0-v0-1): auch im LEER-Fall muss die Papier-Seite belegt sein (Papier-Zweige lokal und
+                    # auf origin ohne ungelandeten Commit); sonst wuerde LEER die Papier-Pruefung umgehen.
+                    papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend)
+                    if papier_grund is not None:
+                        return False, papier_grund
                 return leer
         if code is not None:
             papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend)  # Runde 2, cr-6: auch die Papier-Seite
@@ -3818,6 +3833,7 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
                                                *sitzungen["hostScope"]["omittedHostIds"]]))
     hinweis = "nicht eingesehen: " + ", ".join(hosts) if hosts else ""
     tor = ""
+    weg = None
     if zustand == "OPEN":
         # B'7.3b (V3): das Ticket entscheidet (Zweig im Klon, Papier-Ordner, Ruhe-Vermerk), nicht der Schalter;
         # `None` (kein Zweig, kein Ordner) zaehlt als Alt, ein unklarer Fall endet laut vor jeder Wirkung.
@@ -3853,6 +3869,17 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
                 for zweig in zweige:
                     if naht.git("merge-base", "--is-ancestor", zweig, "origin/main", erlaubt=(0, 1)).returncode:
                         raise Abbruch(f"Zweig {zweig} ungelandet; nichts geschlossen oder geraeumt")
+        if zustand == "OPEN" and weg == "ks-bau":
+            # Sammel-Nachbesserung 4 (gc-s0-v0-1): auch ein Papier-Zweig, der nur auf origin steht, darf keinen ungelandeten Commit tragen
+            naht.git("fetch", "origin")
+            for zeile in naht.git("ls-remote", "--heads", "origin", f"ticket/{nr}-*").stdout.splitlines():
+                teile = zeile.split()
+                if (len(teile) != 2 or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", teile[0]) is None
+                        or not teile[1].startswith("refs/heads/ticket/")):
+                    raise Abbruch(f"Papier-Zweige auf origin nicht lesbar: {zeile!r}; nichts geschlossen oder geraeumt")
+                if naht.git("merge-base", "--is-ancestor", teile[0], "origin/main", erlaubt=(0, 1)).returncode:
+                    raise Abbruch(f"Zweig {teile[1].removeprefix('refs/heads/')} auf origin ungelandet; "
+                                  "nichts geschlossen oder geraeumt")
         if zustand == "OPEN":
             if st in ("semi", "aus"):
                 naht.protokoll(nr, st, herkunft)
