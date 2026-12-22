@@ -860,9 +860,13 @@ def test_praxis_tor_fragt_den_code_antrag_im_ks_bau_repo_mit_cwd_im_ticket_ordne
     # und beide Repos kommen vor (Code `ks-bau`, Papier `kalter-stern`); vorher durfte nur das Code-Repo vorkommen.
     assert pr and all("--repo" in c for c in pr)
     assert {c[c.index("--repo") + 1] for c in pr} == {CODE_REPO, PAPIER_REPO}
+    # V7-Begruendung (Schluss-Audit 36dd6fb250e6, cr-4): bei gemergtem Papier-Antrag liest das Tor jetzt auch die Papier-Zweige; dessen
+    # `fetch` laeuft im Papier-Ordner (nicht im Ticket-Ordner). Geprueft wird weiter: der Code-`fetch` und der Merge-Beleg laufen
+    # im Ticket-Ordner, und der Merge-Beleg nie anderswo.
     tor = [(a, k) for a, k in w.protokoll_git
            if a[:3] == ("fetch", "origin", "main") or a == ("merge-base", "--is-ancestor", "b" * 40, "a" * 40)]
-    assert tor and all(k.get("cwd") == w.target for a, k in tor)
+    assert any(a[0] == "fetch" and k.get("cwd") == w.target for a, k in tor)
+    assert all(k.get("cwd") == w.target for a, k in tor if a[0] == "merge-base")
 
 
 def test_ende_reines_papier_ticket_mit_leerer_code_seite_und_papier_antrag_schliesst(tmp_path, monkeypatch):
@@ -1424,7 +1428,10 @@ def test_praxis_tor_ks_bau_verlangt_auch_die_papier_seite(tmp_path, monkeypatch,
     frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
     assert frei is False and "Papier" in tor, tor
     assert w.effects == []
+    # V7-Begruendung (Schluss-Audit 36dd6fb250e6, cr-4): ein gemergter Papier-Antrag belegt die Papier-Seite nur noch, wenn auch
+    # der Papier-Zweig gelandet ist (`p_ancestor = 0`); mit ungelandetem Zweig bleibt das Tor zu (neuer Test unten).
     w.papier_prs = [_pr(w.zweig)]                         # Papier-Antrag gemergt: die Papier-Seite ist belegt
+    w.p_ancestor = 0
     frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
     assert frei is True, tor
 
@@ -1492,8 +1499,10 @@ def test_ruhen_ordnerlos_alt_ticket_ohne_jeden_beleg_laeuft_laut_auf_dem_alt_weg
     _rgit(tmp_path, "init", "-q", "--bare", "-b", "main", str(klon_remote))
     _rgit(tmp_path, "clone", "-q", str(klon_remote), str(klon))
     n = _EchtNaht(haupt, klon, [])
-    assert ot._ruhe_ks_bau_ordnerlos(n, "9210") is False
-    assert "ohne Beleg" in capsys.readouterr().err
+    # V7-Begruendung (Schluss-Audit 36dd6fb250e6, gc-r1-s1-v1-1; Router-Entscheid A): der Fall ohne jeden Beleg lief bisher laut
+    # auf dem Alt-Weg; jetzt bricht er wie in `auf`/`ende` vor jeder Wirkung ab (neuer Test unten: T7-55 nur-papier-zweig).
+    with pytest.raises(ot.Abbruch, match="Zweig im ks-bau-Klon: nein"):
+        ot._ruhe_ks_bau_ordnerlos(n, "9210")
     _rgit(klon, "commit", "-q", "--allow-empty", "-m", "basis")
     _rgit(klon, "branch", zweig)                                               # Zweig auch im Klon
     n.kommentare = [f"<!-- ks-ruht #9210 {zweig}@{sha} -->\nRuhen"]            # Alt-Vermerk widerspricht
@@ -2269,7 +2278,7 @@ def test_prueftermin_marker_meldet_unbrauchbaren_papier_ort_als_nicht_pruefbar(m
     import schliessen_gegenprobe as sg
     import worker_prueftermin as wp
     monkeypatch.setattr(wp, "ROOT", None)
-    monkeypatch.setenv("KS_PAPIER_ROOT", "relativ/nicht/absolut")
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(Path("relativ") / "ordner"))
     rest, grund, frei = sg.prueftermin_marker("Prüftermin bei Routine prueftermin: a.md · 2026-12-01", "1")
     assert frei is False and "nicht lesbar" in grund, grund
 
@@ -2279,7 +2288,7 @@ def test_vertretung_schalter_meldet_unbrauchbaren_papier_ort_lesbar(monkeypatch,
 
     Gefangener Fehler: ungefangener `WurzelFehler` ausserhalb jedes `try` (Traceback)."""
     import vertretung_schalter as vs
-    monkeypatch.setenv("KS_PAPIER_ROOT", "relativ/nicht/absolut")
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(Path("relativ") / "ordner"))
     assert vs.main(["an"], uac=lambda *a: False) == 2
     assert "nicht bestimmbar" in capsys.readouterr().err
 
@@ -2464,3 +2473,74 @@ def test_messlauf_misst_die_wartezeit_des_hook_aufrufs(tmp_path, monkeypatch):
     daten = json.loads((tmp_path / "w.json").read_text(encoding="utf-8"))
     eintrag = [z for z in daten["proben"] if z["name"] == ziel][0]
     assert code == 0 and "Wartezeit des Hook-Aufrufs: 7.0 s" in eintrag["einlass_warten"], eintrag
+
+
+# --- Sammel-Nachbesserung 3 (Schluss-Audit 36dd6fb250e6): je Fund ein Testfall ---------------------------------------
+
+def test_praxis_tor_ks_bau_gemergter_papier_antrag_genuegt_nicht_bei_ungelandetem_papier_zweig(tmp_path, monkeypatch):
+    """T7-48 (cr-4): ein gemergter Papier-Antrag belegt die Papier-Seite nicht, wenn ein Papier-Zweig `ticket/<nr>-*` noch einen
+    Commit vor `origin/main` traegt; mit gelandeten Zweigen bleibt das Tor frei.
+
+    Gefangener Fehler: `_papier_seite_pruefen` gab bei gemergtem Papier-Antrag sofort frei, ohne die Zweige zu lesen."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.papier_prs = [_pr(w.zweig)]
+    w.p_ancestor = 1
+    frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
+    assert frei is False and "Papier" in tor, tor
+    w.p_ancestor = 0
+    frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
+    assert frei is True, tor
+
+
+def test_ende_leer_fall_bindet_die_marke_an_den_papier_merge(tmp_path, monkeypatch):
+    """T7-59 (cr-3): die gruene Marke muss neuer sein als der Merge des Papier-Antrags; eine Marke VOR dem Merge belegt den
+    gemergten Stand nicht und laesst das Tor zu.
+
+    Gefangener Fehler: `_leer_fall` pruefte nur, dass irgendein Papier-Antrag gemergt ist, nicht dass die Marke danach liegt."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs = []
+    w.papier_prs = [dict(_pr(w.zweig), mergedAt="2026-12-06T00:00:00Z")]      # Marke steht auf 2026-12-04
+    w.landung("Landestand: code=LEER papier=GELANDET")
+    frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
+    assert frei is False and "Marke" in tor and "Papier" in tor, tor
+    w.papier_prs = [dict(_pr(w.zweig), mergedAt="2026-12-03T00:00:00Z")]
+    frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
+    assert frei is True, tor
+
+
+def test_ohne_ordner_beenden_offenes_alt_ticket_liest_den_defekten_klon_nicht_fuer_den_weg(tmp_path, monkeypatch):
+    """T7-53 (cr-2): offenes Ticket, Klon unlesbar, Alt-Vermerk ohne `ks-bau:`-Paar: der Weg ist `alt`, `weg_erkennen` (liest den
+    Klon) wird nicht mehr gefragt, das Tor laeuft ohne Code-Seite.
+
+    Gefangener Fehler: `weg_erkennen` lief trotz `_weg_schon_alt` und meldete den Weg als nicht bestimmbar."""
+    alt = ["<!-- ks-ruht #9190 ticket/9190-x@%s -->\nRuhen" % ("a" * 40)]
+    naht = _klon_defekt_naht(tmp_path, alt)
+    komm = naht.gh
+    naht.gh = lambda *a: json.dumps({"state": "OPEN"}) if "state" in a else komm(*a)
+    naht.werkstuecke = lambda nr: []
+    naht.stellung = lambda nr: ("aus", "x")
+    monkeypatch.setattr(ot, "worktrees", lambda *a, **k: [])
+    monkeypatch.setattr(ot, "agenten_aus", lambda *a, **k: None)
+
+    def bricht(*a, **k):
+        raise ot.Abbruch("Weg von #9190 nicht bestimmbar: Klon nicht lesbar")
+    monkeypatch.setattr(ot, "weg_erkennen", bricht)
+    gefragt = []
+    monkeypatch.setattr(ot, "praxis_freigabe", lambda *a, **k: gefragt.append(k) or (True, "frei"))
+    ot.ohne_ordner_beenden(naht, "9190", None, True)
+    assert gefragt == [dict(lesend=True, ohne_ordner=True, code=None)]
+
+
+def test_ruhen_ordnerlos_nur_papier_zweig_ohne_beleg_bricht_laut_ab(tmp_path):
+    """T7-55 (gc-r1-s1-v1-1, Router-Entscheid A): nur ein Papier-Zweig, kein Ruhe-Vermerk, keine Marke: `ruhen` bricht vor jeder
+    Wirkung laut ab (Handgriff-Text der Weg-Erkennung), wie `auf` und `ende`; kein stiller Alt-Weg.
+
+    Gefangener Fehler: `_ruhe_ks_bau_ordnerlos` machte aus dem Fall ohne Beleg den Alt-Weg."""
+    zweig = "ticket/9211-x"
+    haupt, sha = _echt_papier_repo(tmp_path, zweig)
+    _rgit(haupt, "branch", zweig, sha)
+    klon, klon_remote = tmp_path / "klon", tmp_path / "klon_remote.git"
+    _rgit(tmp_path, "init", "-q", "--bare", "-b", "main", str(klon_remote))
+    _rgit(tmp_path, "clone", "-q", str(klon_remote), str(klon))
+    with pytest.raises(ot.Abbruch, match="Zweig im ks-bau-Klon: nein"):
+        ot._ruhe_ks_bau_ordnerlos(_EchtNaht(haupt, klon, []), "9211")

@@ -61,7 +61,7 @@ def _messlatte_ergebnis_aus_dem_exit(monkeypatch):
     monkeypatch.setattr(modul, "messen_bewerten", mit_datei)
 
 
-ROOT =Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "ks-bau-a2-messung.yml"
 SETTINGS = ROOT / ".claude" / "settings.json"
 TICKET_REPO = "Hans-Henschel/kalter-stern"

@@ -385,6 +385,9 @@ def test_t16(w, capsys):
 # ---------------------------------------------------------------------------------------------- E3: ordnerlos
 def test_t17(w, capsys, monkeypatch):
     """Ordnerlos, lokaler Zweig, Ticket OPEN, Notiz da -> Sicherung, Vermerk, Marke ab, Zweig weg, Ticket offen."""
+    # V7-Begruendung (Schluss-Audit 36dd6fb250e6, gc-r1-s1-v1-1): ein ordnerloses Ticket ohne jeden Weg-Beleg bricht jetzt laut ab;
+    # dieser Test prueft den Alt-Weg des Parkens, nicht die Weg-Erkennung: Befund `alt` vorgegeben.
+    monkeypatch.setattr(ot, "weg_erkennen", lambda naht, nr, ordner=None: "alt")
     w.ordner_von_hand_loeschen()
     rc, out = ruhen_lauf(w, capsys)
     assert rc == 0, out
@@ -457,7 +460,12 @@ def test_t21(tmp_path, monkeypatch, capsys):
     w = welt_neu(tmp_path, monkeypatch, gepusht=True)
     import shutil
     shutil.rmtree(w.target)                 # Ordner von Hand weg, Git fuehrt ihn noch (prunable)
+    # V7-Begruendung (Schluss-Audit 36dd6fb250e6, gc-r1-s1-v1-1): ohne Weg-Beleg bricht das ordnerlose `ruhen` jetzt laut ab;
+    # dieser Teil prueft das Austragen des Alt-Weg-Ordners, nicht die Weg-Erkennung: Befund `alt` vorgegeben (nur fuer diesen Lauf).
+    echter_weg = ot.weg_erkennen
+    monkeypatch.setattr(ot, "weg_erkennen", lambda naht, nr, ordner=None: "alt")
     rc, out = ruhen_lauf(w, capsys)
+    monkeypatch.setattr(ot, "weg_erkennen", echter_weg)
     assert rc == 0, out
     entfernen = [a for a in w.git_log if a[:2] == ("worktree", "remove")]
     assert entfernen == [("worktree", "remove", "--force", str(w.target))], entfernen
@@ -480,6 +488,8 @@ def test_t21(tmp_path, monkeypatch, capsys):
 def test_t22(tmp_path, monkeypatch, capsys):
     """Nur Remote-Zweig, kein lokaler -> Form `Remote-Zweig existiert`, kein Push."""
     w = welt_neu(tmp_path, monkeypatch, gepusht=True)
+    # V7-Begruendung (Schluss-Audit 36dd6fb250e6, gc-r1-s1-v1-1): wie in test_t17: Befund `alt` vorgegeben, die Weg-Erkennung ist hier nicht der Gegenstand.
+    monkeypatch.setattr(ot, "weg_erkennen", lambda naht, nr, ordner=None: "alt")
     w.ordner_von_hand_loeschen()
     _git(w.haupt, "branch", "-D", ZWEIG)
     rc, out = ruhen_lauf(w, capsys)

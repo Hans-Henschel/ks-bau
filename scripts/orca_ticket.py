@@ -3000,19 +3000,15 @@ def _ruhe_seiten(naht, nr, ziel):
             _RuheSeite("code", WERKZEUG_PROJEKT + ":", klon, code if code is not None and os.path.lexists(code) else None, code))
 
 
-# Teil der Meldung von `weg_von()` (2d), wenn KEIN Beleg fuer einen Weg da ist (nur ein Papier-Zweig, weder Ruhe-Vermerk noch Marke)
-_WEG_OHNE_BELEG = ("Zweig im ks-bau-Klon: nein", "kein Ruhe-Vermerk und keine Marke projekt:ks-bau")
-
-
 def _ruhe_ks_bau_ordnerlos(naht, nr):
     """Ordnerloses Ticket: `ks-bau` nach derselben Erkennung wie `ende` und `auf` (`weg_erkennen()`, Runde 2 cr-5): Klon-Zweig,
     Papier-Ordner und Ruhe-Vermerk zusammen, nicht nur der Klon-Zweig (ein Vermerk mit `ks-bau:`-Paar haelt den Weg auch dann, wenn der
     Klon-Zweig schon geraeumt ist).
 
     Runde 3 (gc-s1-v0-2 / cr-2): fail-closed. `alt` und `None` fuehren auf den Alt-Weg; jeder `Abbruch` der Erkennung (Klon unlesbar,
-    `ls-remote` scheitert, Vermerk widerspricht dem Fundort) endet hier vor jeder Wirkung. Einzige Ausnahme ist der Fall OHNE jeden
-    Beleg (lesbarer Klon ohne Zweig, nur ein Papier-Zweig, weder Ruhe-Vermerk noch Marke): das ist das heutige ordnerlose Alt-Ticket vor
-    seinem ersten `ruhen` (T7-55, E3); `ruhen` schreibt den Vermerk selbst. Er laeuft auf dem Alt-Weg, aber laut (Hinweiszeile)."""
+    `ls-remote` scheitert, Vermerk widerspricht dem Fundort, nur ein Papier-Zweig ohne Vermerk und Marke) endet hier vor jeder Wirkung
+    mit dem Handgriff-Text der Weg-Erkennung (Router-Entscheid A, wie `auf` und `ende`). Einzige Ausnahme ist der eindeutige Alt-Befund
+    (`_weg_schon_alt`: Alt-Vermerk ohne `ks-bau:`-Paar bei unlesbarem Klon)."""
     try:
         return weg_erkennen(naht, nr) == "ks-bau"
     except Abbruch as exc:
@@ -3021,9 +3017,6 @@ def _ruhe_ks_bau_ordnerlos(naht, nr):
         if "nicht bestimmbar" in str(exc) and _weg_schon_alt(naht, nr, []):
             print(f"HINWEIS: ks-bau-Klon unlesbar, Weg von #{nr} ist am Alt-Vermerk eindeutig alt; ruhen laeuft auf dem Alt-Weg: {exc}",
                   file=sys.stderr)
-            return False
-        if all(teil in str(exc) for teil in _WEG_OHNE_BELEG):
-            print(f"HINWEIS: Weg von #{nr} ohne Beleg (nur ein Papier-Zweig); ruhen laeuft auf dem Alt-Weg: {exc}", file=sys.stderr)
             return False
         raise
 
@@ -3295,7 +3288,7 @@ def code_seite(naht, ordner=None):
 _LANDESTAND_LEER = re.compile(r"^Landestand: code=LEER papier=GELANDET(?: \(PR #\d+\))?\s*$", re.MULTILINE)
 
 
-def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend):
+def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, marke_zeit):
     """B'7.3b (c) (3): reines Papier-Ticket, Code-Seite nachweislich leer. `None`: die letzte Landung behauptet kein LEER.
     Sonst nur mit allen Nachweisen (Plan): `code=LEER papier=GELANDET`, kein Commit vor `origin/main`, Ordner sauber,
     Papier-Antrag in `kalter-stern` gemergt (`--repo` aus `TICKET_REPO`, nie ueber den `cwd`). Unlesbar = kein LEER."""
@@ -3327,8 +3320,16 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend):
                            f"auf origin ist nicht in origin/main belegt; {handgriff}")
     if naht.git("status", "--porcelain", "--untracked-files=all", cwd=code.cwd).stdout.strip():
         return False, f"Praxis-Lauf: Code-Seite leer, aber Ordner {code.cwd} nicht sauber; {handgriff}"
-    if not _gemergte_ticket_prs(naht, nr, TICKET_REPO):
+    papier_prs = _gemergte_ticket_prs(naht, nr, TICKET_REPO)
+    if not papier_prs:
         return False, f"Praxis-Lauf: Code-Seite leer, aber kein gemergter Papier-Antrag in {TICKET_REPO}; {handgriff}"
+    # Schluss-Audit 36dd6fb250e6 (cr-3): die gruene Marke muss den gemergten Papier-Stand belegen, also nicht aelter sein als der
+    # juengste Papier-Merge (Marken-Zeit = Zeit des Marken-Kommentars).
+    merge_zeit = max(datetime.fromisoformat(p["mergedAt"][:-1] + "+00:00") for p in papier_prs
+                     if isinstance(p["mergedAt"], str) and p["mergedAt"].endswith("Z"))
+    if marke_zeit < merge_zeit:
+        return False, (f"Praxis-Lauf: Code-Seite leer, aber die Marke ({marke['commit'][:12]}) ist aelter als der Merge des "
+                       f"Papier-Antrags in {TICKET_REPO} ({merge_zeit.isoformat()}); {handgriff}")
     return True, (f"Praxis-Lauf: gruen {marke['commit'][:12]}, Code-Seite nachweislich leer "
                   f"(code=LEER), Papier-Antrag gemergt")
 
@@ -3341,8 +3342,9 @@ def _papier_seite_pruefen(naht, nr, code, handgriff, lesend):
     from welle_merge import TICKET_REPO
     from ticket_sitzung import PAPIER_PROJEKT
 
-    if _gemergte_ticket_prs(naht, nr, TICKET_REPO):
-        return None
+    # Schluss-Audit 36dd6fb250e6 (cr-4): auch ein gemergter Papier-Antrag belegt die Papier-Seite nicht, solange ein Papier-Zweig
+    # `ticket/<nr>-*` (lokal oder auf origin) einen Commit vor origin/main traegt; unlesbar = kein Beleg.
+    gemergt = bool(_gemergte_ticket_prs(naht, nr, TICKET_REPO))
     haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
     if not lesend:
         naht.git("fetch", "origin", "main", cwd=haupt)
@@ -3357,10 +3359,12 @@ def _papier_seite_pruefen(naht, nr, code, handgriff, lesend):
     for bezug, name in [(z, z) for z in sorted(namen)] + [(sha, n) for n, sha in kopf_ls]:
         beleg = naht.git("merge-base", "--is-ancestor", bezug, "origin/main", erlaubt=(0, 1), cwd=haupt)
         if beleg.returncode == 1:
-            return (f"Praxis-Lauf: kein gemergter Papier-Antrag in {TICKET_REPO} und der Papier-Zweig {name} traegt "
-                    f"einen ungelandeten Commit; {handgriff}")
+            return (f"Praxis-Lauf: {'Papier-Antrag gemergt, aber' if gemergt else f'kein gemergter Papier-Antrag in {TICKET_REPO} und'} "
+                    f"der Papier-Zweig {name} traegt einen ungelandeten Commit; {handgriff}")
         if beleg.returncode != 0:
             raise ValueError(f"Papier-Zweig-Pruefung nicht lesbar ({name}, git Exit {beleg.returncode})")
+    if gemergt:
+        return None
     from ticket_sitzung import WERKZEUG_PROJEKT
     ordnerlos = norm(code.cwd) == norm(naht.grundkopie_pfad(WERKZEUG_PROJEKT))     # `cwd` = der Klon selbst: kein Ticket-Ordner
     papier = naht.papier_vorhanden(nr, None if ordnerlos else code.cwd)
@@ -3430,7 +3434,7 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
             return False, grund
         git_kw = {"cwd": code.cwd} if code is not None else {}
         if code is not None and landung is not None:
-            leer = _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend)
+            leer = _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, marken_eintrag[0])
             if leer is not None:
                 return leer
         if code is not None:
@@ -3769,6 +3773,7 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
     from ticket_sitzung import WERKZEUG_PROJEKT
     klon = naht.grundkopie_pfad(WERKZEUG_PROJEKT)
     klon_zweige = []
+    klon_alt = False       # Schluss-Audit 36dd6fb250e6 (cr-2): Klon unlesbar UND Weg am Ruhe-Vermerk eindeutig alt: der Klon wird nicht mehr gelesen
     if klon.is_dir():
         # Sammel-Nachbesserung 2 (gc-s1-v0-1): ein unlesbarer Klon ist nur fuer den ks-bau-Weg oder einen unbestimmbaren Weg
         # fatal (Schreib-Modus); der Lese-Modus berichtet ihn, ein eindeutig altes Ticket laeuft weiter (wie in `worktrees()`).
@@ -3780,7 +3785,8 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
                                    "--format=%(refname:short)", cwd=klon).stdout.splitlines()
         except (Abbruch, OSError) as exc:
             klon_ordner, klon_zweige = False, []
-            if not lesend and not _weg_schon_alt(naht, nr, []):
+            klon_alt = _weg_schon_alt(naht, nr, [])
+            if not lesend and not klon_alt:
                 raise Abbruch(f"ks-bau-Klon {klon} nicht lesbar ({exc}); Weg des Tickets #{nr} nicht als alt belegt; "
                               "nichts geaendert") from exc
             print(f"HINWEIS: ks-bau-Klon {klon} nicht lesbar ({exc}); seine Zweige und Ordner fehlen in dieser Pruefung",
@@ -3816,7 +3822,7 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
         # B'7.3b (V3): das Ticket entscheidet (Zweig im Klon, Papier-Ordner, Ruhe-Vermerk), nicht der Schalter;
         # `None` (kein Zweig, kein Ordner) zaehlt als Alt, ein unklarer Fall endet laut vor jeder Wirkung.
         try:
-            weg = weg_erkennen(naht, nr)
+            weg = "alt" if klon_alt else weg_erkennen(naht, nr)
         except Abbruch as exc:
             if not lesend:
                 raise
