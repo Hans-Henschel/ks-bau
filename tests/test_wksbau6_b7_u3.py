@@ -1427,7 +1427,8 @@ def test_worktrees_unlesbarer_klon_ist_nur_beim_ks_bau_weg_oder_unklarem_weg_fat
         return SimpleNamespace(stdout=roh)
 
     def gh(*args):
-        return json.dumps({"comments": [{"body": b, "createdAt": "2026-12-16T10:00:00Z"} for b in kommentare]})
+        # V7-Begruendung (Sammel-Nachbesserung 8): der Alt-Beleg aus dem eigenen Ordner verlangt lesbare Marken (`labels`, hier leer).
+        return json.dumps({"labels": [], "comments": [{"body": b, "createdAt": "2026-12-16T10:00:00Z"} for b in kommentare]})
     naht = SimpleNamespace(git=kaputt, grundkopie_pfad=lambda projekt: klon, gh=gh,
                            papier_soll=lambda nr: klon.parent / "papier" / nr)   # V7: siehe oben (cr-2)
     assert [z.nr for z in ot.worktrees(naht, nr="9102")] == ["9102"]          # eigener Alt-Ordner
@@ -2885,9 +2886,40 @@ def test_weg_schon_alt_zaehlt_den_papier_ordner_eines_ks_bau_tickets_nicht_als_a
     papier.mkdir(parents=True)
     alt = tmp_path / "haupt" / "2118"
     alt.mkdir(parents=True)
-    naht = SimpleNamespace(papier_soll=lambda nr: papier)
+    # V7-Begruendung (Sammel-Nachbesserung 8, gc-r0-s1-v0-1): der Alt-Beleg aus einem Ordner verlangt jetzt die LESBARE Marke
+    # `projekt:ks-bau` (nicht gesetzt); der Fake `gh` liefert sie, sonst gilt fail-closed "kein Alt-Beleg".
+    naht = SimpleNamespace(papier_soll=lambda nr: papier, gh=lambda *a: json.dumps({"labels": [], "comments": []}))
     assert ot._weg_schon_alt(naht, "2118", [SimpleNamespace(nr="2118", pfad=papier)]) is False
     assert ot._weg_schon_alt(naht, "2118", [SimpleNamespace(nr="2118", pfad=alt)]) is True
+
+
+def test_weg_schon_alt_und_worktrees_brechen_bei_ks_bau_papier_an_eigenem_ort_und_unlesbarem_klon_ab(tmp_path, monkeypatch):
+    """T7-53 (Sammel-Nachbesserung 8, gc-r0-s1-v0-1): ein `ks-bau`-Papier-Ordner an eigenem Ort (frueher `KS_PAPIER_ROOT`, Variable
+    jetzt nicht gesetzt, `papier_soll()` nennt den Standard-Ort) ist kein Alt-Beleg: Marke `projekt:ks-bau` gesetzt oder Marken
+    unlesbar => `worktrees()` bricht bei unlesbarem Klon ab; ist das Ticket nachweislich ohne Marke, bleibt der Alt-Beleg.
+
+    Gefangener Fehler: Pfadvergleich allein machte den Ordner zum Alt-Beleg und unterdrueckte den Abbruch."""
+    monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    klon = tmp_path / "klon"
+    (klon / ".git").mkdir(parents=True)
+    eigen = tmp_path / "eigener-ort" / "9300"
+    eigen.mkdir(parents=True)
+    liste = f"worktree {eigen}\0HEAD {'a' * 40}\0branch refs/heads/ticket/9300-x\0\0"
+
+    def git(*args, cwd=None, **kw):
+        if cwd is not None and Path(cwd) == klon:
+            raise ot.Abbruch("git worktree list: Exit 128 (Test: Klon unlesbar)")
+        return SimpleNamespace(stdout=liste, returncode=0)
+
+    def naht(gh):
+        return SimpleNamespace(git=git, gh=gh, grundkopie_pfad=lambda projekt: klon, papier_soll=lambda nr: tmp_path / "standard" / nr)
+    marke = lambda *a: json.dumps({"labels": [{"name": "projekt:ks-bau"}], "comments": []})   # noqa: E731
+    unlesbar = lambda *a: "kein json"                                                        # noqa: E731
+    ohne = lambda *a: json.dumps({"labels": [], "comments": []})                             # noqa: E731
+    for gh in (marke, unlesbar):
+        with pytest.raises(ot.Abbruch, match="nicht lesbar"):
+            ot.worktrees(naht(gh), nr="9300")
+    assert [z.nr for z in ot.worktrees(naht(ohne), nr="9300")] == ["9300"]   # nachweislich ohne ks-bau-Marke: Alt-Beleg, kein Abbruch
 
 
 def test_zaehlweg_leitung_loest_die_vorgabe_erst_nach_parse_args_und_meldet_wurzelfehler_lesbar(monkeypatch, capsys):

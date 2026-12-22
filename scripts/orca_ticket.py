@@ -1254,19 +1254,35 @@ def _weg_schon_alt(naht, nr, ziele):
     from ticket_sitzung import WERKZEUG_PROJEKT
     if nr is None:
         return False
-    # Sammel-Nachbesserung 7 (cr-2): der Papier-Ordner eines ks-bau-Tickets (`papier_soll()`: Standard-Ablage oder ein
-    # nachweislich zugehoeriges `KS_PAPIER_ROOT`) ist kein Alt-Beleg, auch wenn er ausserhalb von `papier_pfad(nr)` liegt.
-    try:
-        papier = norm(naht.papier_soll(str(nr)))
-    except (Abbruch, OSError):
-        papier = None
-    if any(z.nr == str(nr) and norm(z.pfad) != papier for z in ziele):
-        return True
     try:
         marken = _ruht_marken(_verworfen_kommentare(naht, str(nr)), str(nr))
-    except (Abbruch, OSError, ValueError, KeyError, TypeError):
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, AttributeError):
+        marken = None
+    ks_bau_vermerk = bool(marken) and any(p.startswith(WERKZEUG_PROJEKT + ":") for m in marken for p in m)
+    if ks_bau_vermerk:
         return False
-    return bool(marken) and not any(p.startswith(WERKZEUG_PROJEKT + ":") for m in marken for p in m)
+    # Sammel-Nachbesserung 8 (gc-r0-s1-v0-1): ein Worktree der Nummer im Hauptordner-Repo ist nur dann Alt-Beleg, wenn das Ticket
+    # NACHWEISLICH kein `ks-bau`-Ticket ist (Marke `projekt:ks-bau` lesbar und nicht gesetzt, kein `ks-bau:`-Paar im Vermerk). Der
+    # Papier-Ordner eines ks-bau-Tickets kann an einem eigenen Ort liegen (frueher `KS_PAPIER_ROOT`), den `papier_soll()` ohne die
+    # Variable nicht kennt; ein Pfadvergleich allein reicht daher nie. Unlesbar oder unklar: kein Alt-Beleg (fail-closed).
+    if any(z.nr == str(nr) for z in ziele) and _ks_bau_marke_gesetzt(naht, str(nr)) is False:
+        try:
+            papier = norm(naht.papier_soll(str(nr)))
+        except (Abbruch, OSError):
+            papier = None
+        if any(z.nr == str(nr) and norm(z.pfad) != papier for z in ziele):
+            return True
+    return bool(marken)
+
+
+def _ks_bau_marke_gesetzt(naht, nr):
+    """`True`/`False`: Marke `projekt:ks-bau` am Ticket gesetzt oder nachweislich nicht; `None`: Marken nicht lesbar."""
+    from ticket_sitzung import MARKE_PROJEKT, WERKZEUG_PROJEKT
+    try:
+        namen = {m["name"] for m in json.loads(naht.gh("issue", "view", nr, "--json", "labels"))["labels"]}
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return MARKE_PROJEKT + WERKZEUG_PROJEKT in namen
 
 
 def worktrees(naht, zeit=None, lesend=False, nr=None, sammel=False):
