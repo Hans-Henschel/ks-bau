@@ -722,6 +722,13 @@ class Naht:
             return None
         if code_ordner is None or not os.path.lexists(code_ordner):
             return soll
+        # Sammel-Nachbesserung 7 (gc-r0-s1-v0-1): dieselbe Entscheidung wie `papier_soll()`. Ist `KS_PAPIER_ROOT` gesetzt, hat
+        # `papier_soll()` aber den Standard-Ort gewaehlt (Variable gehoert nicht nachweislich zu `<nr>`), darf der Vertrag
+        # `papier_ordner_von()` (liest dieselbe Variable) nicht hart abbrechen; der gewaehlte Standard-Ort gilt.
+        for name in self.legacy.wurzeln.ENV_PAPIER_ROOT:
+            wert = os.environ.get(name, "").strip()
+            if wert and norm(wert) != norm(soll):
+                return soll
         try:
             return Path(self.legacy.papier_ordner_von(code_ordner))
         except SystemExit as exc:
@@ -1247,7 +1254,13 @@ def _weg_schon_alt(naht, nr, ziele):
     from ticket_sitzung import WERKZEUG_PROJEKT
     if nr is None:
         return False
-    if any(z.nr == str(nr) for z in ziele):
+    # Sammel-Nachbesserung 7 (cr-2): der Papier-Ordner eines ks-bau-Tickets (`papier_soll()`: Standard-Ablage oder ein
+    # nachweislich zugehoeriges `KS_PAPIER_ROOT`) ist kein Alt-Beleg, auch wenn er ausserhalb von `papier_pfad(nr)` liegt.
+    try:
+        papier = norm(naht.papier_soll(str(nr)))
+    except (Abbruch, OSError):
+        papier = None
+    if any(z.nr == str(nr) and norm(z.pfad) != papier for z in ziele):
         return True
     try:
         marken = _ruht_marken(_verworfen_kommentare(naht, str(nr)), str(nr))
@@ -3261,11 +3274,17 @@ def _kommentar_zeit(kommentar):
     return datetime.fromisoformat(zeit[:-1] + "+00:00")
 
 
-def _letzte_landung(kommentare, nr):
+def _letzte_landung(kommentare, nr, seite=None):
+    """Neueste LANDE-TELEMETRIE-Zeile. `seite` (Sammel-Nachbesserung 7, gc-r0-s1-v0-2): `papier` = nur Zeilen mit `Seite papier`,
+    `code` = alle anderen (Code-Seite oder Alt-Zeile ohne Seite); `landen` schreibt erst Code (Landung, Marke), dann Papier
+    (Landung, Marke): jede Marke zaehlt nur gegen die Landung ihrer eigenen Seite."""
     landungen = []
     for index, kommentar in enumerate(kommentare):
-        if kommentar["body"].split("\n", 1)[0].startswith(f"LANDE-TELEMETRIE Ticket #{nr}:"):
-            landungen.append((_kommentar_zeit(kommentar), index, kommentar["createdAt"]))
+        kopf = kommentar["body"].split("\n")
+        if kopf[0].startswith(f"LANDE-TELEMETRIE Ticket #{nr}:"):
+            ist_papier = len(kopf) > 1 and kopf[1].strip() == "Seite papier"
+            if seite is None or (seite == "papier") == ist_papier:
+                landungen.append((_kommentar_zeit(kommentar), index, kommentar["createdAt"]))
     return max(landungen, default=None)
 
 
@@ -3438,7 +3457,7 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
             return False, f"Praxis-Lauf: keine Marke; {handgriff}"
         landung = _letzte_landung(kommentare, nr)
 
-        def marke_tor(eintrag):
+        def marke_tor(eintrag, alle_seiten=False):
             """Tor-Zeile fuer eine Marke (nicht pruefbar, rot, aelter als die letzte Landung) oder `None`."""
             m = eintrag[2]
             if m.get("nicht_pruefbar"):
@@ -3449,9 +3468,12 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
                         f"Pruefer-Kontingent frei ist; {handgriff}")
             if not m["gruen"]:
                 return f"Praxis-Lauf: Marke rot ({m['commit'][:12]}); {handgriff}"
-            if landung is not None and eintrag[:2] <= landung[:2]:
+            gegen = landung
+            if code is not None and not alle_seiten and m.get("art") in ("code", "papier"):
+                gegen = _letzte_landung(kommentare, nr, m["art"])     # nur die Landung der eigenen Seite
+            if gegen is not None and eintrag[:2] <= gegen[:2]:
                 return (f"Praxis-Lauf: Marke ({eintrag[3]}) aelter als letzte "
-                        f"Landung ({landung[2]}); {handgriff}")
+                        f"Landung ({gegen[2]}); {handgriff}")
             return None
 
         marken_eintrag = max(marken, key=lambda m: (m[0], m[1]))
@@ -3467,7 +3489,7 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
             leer = None
             if papier_marken:
                 papier_eintrag = max(papier_marken, key=lambda m: (m[0], m[1]))
-                papier_grund = marke_tor(papier_eintrag)
+                papier_grund = marke_tor(papier_eintrag, alle_seiten=True)   # LEER: gegen die Landung, die LEER behauptet (jede Seite)
                 leer = _leer_fall(naht, nr, code, kommentare, landung, papier_eintrag[2], handgriff, lesend, papier_eintrag[0])
                 if leer is not None and papier_grund is not None:
                     return False, papier_grund

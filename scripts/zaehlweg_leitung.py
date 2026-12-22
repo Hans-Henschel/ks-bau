@@ -39,6 +39,7 @@ import csv
 import hashlib
 import json
 import re
+import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -242,13 +243,21 @@ def stichproben(path, hand, rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    ort = basis()
-    parser.add_argument("--eingang", type=Path, default=ort / "vorher")
+    parser.add_argument("--eingang", type=Path)
     parser.add_argument("--extern", type=Path, default=EXTERN)
-    parser.add_argument("--ausgang", type=Path, default=ort / "e0b")
+    parser.add_argument("--ausgang", type=Path)
     parser.add_argument("--start", default=START)
     parser.add_argument("--ende", default=ENDE)
     args = parser.parse_args()
+    if args.eingang is None or args.ausgang is None:      # Vorgabe nur, wenn kein Pfad uebergeben ist (Sammel-Nachbesserung 7, cr-3)
+        import wurzeln
+        try:
+            ort = basis()
+        except wurzeln.WurzelFehler as exc:
+            print(f"FEHLER: Mess-Ordner nicht bestimmbar (KS_PAPIER_ROOT/Wurzel-Kette): {exc}", file=sys.stderr)
+            sys.exit(2)
+        args.eingang = args.eingang or ort / "vorher"
+        args.ausgang = args.ausgang or ort / "e0b"
     checked = pruefe_hashes(args.eingang / "SHA256SUMS.txt", args.extern)
     if checked != set(DATEIEN):
         raise ValueError("SHA256-Dateiliste unvollständig")

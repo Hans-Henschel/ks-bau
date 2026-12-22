@@ -540,7 +540,8 @@ def test_auf_rechner_fuer_ks_bau_ticket_bleibt_gesperrt_auch_bei_schalter_alt(tm
 
 
 def _klon_naht(klon, git):
-    return SimpleNamespace(git=git, grundkopie_pfad=lambda projekt: klon)
+    # V7-Begruendung (Sammel-Nachbesserung 7, cr-2): `_weg_schon_alt` fragt `naht.papier_soll()`; die echte Naht hat die Methode.
+    return SimpleNamespace(git=git, grundkopie_pfad=lambda projekt: klon, papier_soll=lambda nr: klon.parent / "papier" / nr)
 
 
 def test_worktrees_ein_defekter_klon_bricht_nicht_ab_und_die_frist_gilt_fuer_beide_aufrufe(tmp_path, monkeypatch, capsys):
@@ -560,7 +561,8 @@ def test_worktrees_ein_defekter_klon_bricht_nicht_ab_und_die_frist_gilt_fuer_bei
     # BENANNTES Ticket ohne Alt-Beleg (`nr=`) und jeden Aufruf ohne `sammel`; ein ausdruecklicher Sammellauf laeuft mit lauter Hinweiszeile weiter.
     def gh_aus(*args, **kw):
         raise ot.Abbruch("gh nicht erreichbar")
-    naht = SimpleNamespace(git=kaputt, grundkopie_pfad=lambda projekt: klon, gh=gh_aus)
+    naht = SimpleNamespace(git=kaputt, grundkopie_pfad=lambda projekt: klon, gh=gh_aus,
+                           papier_soll=lambda nr: klon.parent / "papier" / nr)   # V7: siehe oben (cr-2)
     with pytest.raises(ot.Abbruch, match="nicht lesbar") as exc:      # Schreibweg mit Ticket: fail-closed vor jeder Wirkung
         ot.worktrees(naht, nr="9103")
     assert str(klon) in str(exc.value) and "Exit 128" in str(exc.value) and "nichts geaendert" in str(exc.value)
@@ -1426,7 +1428,8 @@ def test_worktrees_unlesbarer_klon_ist_nur_beim_ks_bau_weg_oder_unklarem_weg_fat
 
     def gh(*args):
         return json.dumps({"comments": [{"body": b, "createdAt": "2026-12-16T10:00:00Z"} for b in kommentare]})
-    naht = SimpleNamespace(git=kaputt, grundkopie_pfad=lambda projekt: klon, gh=gh)
+    naht = SimpleNamespace(git=kaputt, grundkopie_pfad=lambda projekt: klon, gh=gh,
+                           papier_soll=lambda nr: klon.parent / "papier" / nr)   # V7: siehe oben (cr-2)
     assert [z.nr for z in ot.worktrees(naht, nr="9102")] == ["9102"]          # eigener Alt-Ordner
     assert "HINWEIS" in capsys.readouterr().err
     kommentare[:] = ["<!-- ks-ruht #9103 ticket/9103-x@" + "a" * 40 + " -->\nRuhen"]
@@ -2437,7 +2440,7 @@ def _klon_defekt_naht(tmp_path, kommentare):
         return SimpleNamespace(stdout="", returncode=0)
     return SimpleNamespace(
         orca=lambda *a: {"truncated": False, "hostScope": {"omittedHostIds": []}, "worktrees": []},
-        grundkopie_pfad=lambda projekt: klon, git=git,
+        grundkopie_pfad=lambda projekt: klon, git=git, papier_soll=lambda nr: klon.parent / "papier" / nr,   # V7: siehe oben (cr-2)
         gh=lambda *a: json.dumps({"comments": [{"body": b, "createdAt": "2026-12-16T10:00:00Z"} for b in kommentare]}))
 
 
@@ -2487,7 +2490,7 @@ def test_ruhen_ordnerlos_eindeutig_altes_ticket_liest_den_klon_nicht(monkeypatch
         raise ot.Abbruch("Weg von #9199 nicht bestimmbar: Klon nicht lesbar")
     monkeypatch.setattr(ot, "weg_erkennen", bricht)
     alt = [{"body": "<!-- ks-ruht #9199 ticket/9199-x@%s -->\nRuhen" % ("a" * 40), "createdAt": "2026-12-16T10:00:00Z"}]
-    naht = SimpleNamespace(gh=lambda *a: json.dumps({"comments": alt}))
+    naht = SimpleNamespace(gh=lambda *a: json.dumps({"comments": alt}), papier_soll=lambda nr: Path("papier") / nr)   # V7: cr-2
     assert ot._ruhe_ks_bau_ordnerlos(naht, "9199") is False
 
 
@@ -2817,3 +2820,93 @@ def test_papier_soll_gesetzt_aber_nicht_angelegt_faellt_laut_auf_den_standard_or
     monkeypatch.delenv("KS_PAPIER_ROOT")
     assert ot.Naht().papier_soll("333") == ziel
     assert capsys.readouterr().err == ""
+
+
+# --- Sammel-Nachbesserung 7 (Schluss-Audit Runde 4 f093446f0203): je Fund ein Testfall ------------------------------------
+
+def _seite_landung(zeit, seite):
+    return {"body": "LANDE-TELEMETRIE Ticket #2118: test. Werte: x.\nSeite %s\nLandestand: code=GELANDET papier=GELANDET" % seite,
+            "createdAt": zeit}
+
+
+def _papier_marke(zeit):
+    return {"body": (_MARKE_TEXT % "GRUEN").replace("a" * 40, "c" * 40).replace("art=code", "art=papier"), "createdAt": zeit}
+
+
+def test_praxis_tor_ks_bau_prueft_jede_marke_nur_gegen_die_landung_ihrer_eigenen_seite(tmp_path, monkeypatch, capsys):
+    """T7-47/T7-48 (gc-r0-s1-v0-2, Beispiel 6): `landen` schreibt Code-Landung (T1), Code-Marke (T2), Papier-Landung (T3), Papier-Marke
+    (T4). Reihenfolge T1-T4 regulaer: Tor frei; eine Code-Marke, die aelter ist als eine SPAETERE Code-Landung: Tor zu.
+
+    Gefangener Fehler: die Code-Marke (T2) wurde gegen die letzte Landung ueber beide Seiten (T3) geprueft und war damit immer
+    "aelter als letzte Landung"; das Tor oeffnete im Normalfall nie."""
+    w = _FakeTor(tmp_path / "frei", monkeypatch)
+    w.praxis = [_seite_landung("2026-12-03T00:00:00Z", "code"),
+                {"body": _MARKE_TEXT % "GRUEN", "createdAt": "2026-12-04T00:00:00Z"},
+                _seite_landung("2026-12-04T01:00:00Z", "papier"),
+                _papier_marke("2026-12-04T02:00:00Z")]
+    assert _ende(w, "--pruefen") == 0
+    assert "Praxis-Lauf: gruen " + "a" * 12 + ", Merge " + "b" * 12 + " enthalten" in capsys.readouterr().out
+    w2 = _FakeTor(tmp_path / "zu", monkeypatch)
+    w2.praxis = w.praxis + [_seite_landung("2026-12-04T03:00:00Z", "code")]
+    assert _ende(w2, "--hans-wort", "ja") == 1
+    assert "nichts geschlossen, nichts geraeumt" in capsys.readouterr().err and w2.effects == []
+
+
+def test_papier_vorhanden_folgt_der_entscheidung_von_papier_soll_bei_fremdem_papier_root(tmp_path, monkeypatch, capsys):
+    """T7-53 (gc-r0-s1-v0-1): vorhandener Standard-Ordner, `KS_PAPIER_ROOT` gesetzt aber fremd, Code-Ordner vorhanden: `papier_soll()`
+    waehlt den Standard-Ort; `papier_vorhanden()` liefert denselben Ort statt am Vertrag `papier_ordner_von()` abzubrechen.
+
+    Gefangener Fehler: `papier_vorhanden()` rief den Vertrag mit unveraendertem `KS_PAPIER_ROOT` und brach hart ab."""
+    monkeypatch.setattr(ts, "_ablage", lambda: tmp_path / "ablage")
+    standard = tmp_path / "ablage" / ts.PAPIER_PROJEKT / "2118"
+    standard.mkdir(parents=True)
+    code = tmp_path / "code"
+    code.mkdir()
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path / "fremd"))
+
+    def vertrag(ordner):
+        if os.environ.get("KS_PAPIER_ROOT"):
+            raise SystemExit("ABBRUCH: KS_PAPIER_ROOT/papier_root: Papier-Ordner fremd")
+        return standard
+    monkeypatch.setattr(ts, "papier_ordner_von", vertrag)
+    n = ot.Naht()
+    assert n.papier_soll("2118") == standard
+    assert n.papier_vorhanden("2118", code) == standard
+    assert "Standard-Ort" in capsys.readouterr().err
+
+
+def test_weg_schon_alt_zaehlt_den_papier_ordner_eines_ks_bau_tickets_nicht_als_alt_beleg(tmp_path, monkeypatch):
+    """T7-53 (cr-2): ein Worktree der Nummer zaehlt nur als Alt-Beleg, wenn er nicht der Papier-Ordner (`papier_soll()`, z. B. ein
+    nachweislich zugehoeriges `KS_PAPIER_ROOT` ausserhalb von `papier_pfad(nr)`) ist; ein eigener Alt-Ordner bleibt Beleg.
+
+    Gefangener Fehler: jeder Worktree der Nummer galt als Alt, der Papier-Ordner an `KS_PAPIER_ROOT` machte den Weg 'alt'."""
+    monkeypatch.setattr(ot, "_verworfen_kommentare", lambda naht, nr: [])
+    papier = tmp_path / "root" / "2118"
+    papier.mkdir(parents=True)
+    alt = tmp_path / "haupt" / "2118"
+    alt.mkdir(parents=True)
+    naht = SimpleNamespace(papier_soll=lambda nr: papier)
+    assert ot._weg_schon_alt(naht, "2118", [SimpleNamespace(nr="2118", pfad=papier)]) is False
+    assert ot._weg_schon_alt(naht, "2118", [SimpleNamespace(nr="2118", pfad=alt)]) is True
+
+
+def test_zaehlweg_leitung_loest_die_vorgabe_erst_nach_parse_args_und_meldet_wurzelfehler_lesbar(monkeypatch, capsys):
+    """T7-53 (cr-3): `--help` und ausdruecklich uebergebene Pfade brauchen keine Wurzel-Aufloesung; fehlt ein Pfad und ist die
+    Wurzel nicht bestimmbar, endet es als lesbare Meldung mit Exit 2 statt als Traceback.
+
+    Gefangener Fehler: `main()` rief `basis()` vor `parse_args`, ein `WurzelFehler` brach auch `--help` mit Traceback ab."""
+    import zaehlweg_leitung as zl
+    import wurzeln
+
+    def kaputt():
+        raise wurzeln.WurzelFehler("keine Wurzel")
+    monkeypatch.setattr(zl, "basis", kaputt)
+    monkeypatch.setattr(sys, "argv", ["zaehlweg_leitung.py", "--help"])
+    with pytest.raises(SystemExit) as ende:
+        zl.main()
+    assert ende.value.code == 0
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["zaehlweg_leitung.py"])
+    with pytest.raises(SystemExit) as ende:
+        zl.main()
+    assert ende.value.code == 2 and "Mess-Ordner nicht bestimmbar" in capsys.readouterr().err
