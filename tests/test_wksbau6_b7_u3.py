@@ -1419,3 +1419,190 @@ def test_praxis_tor_ks_bau_verlangt_auch_die_papier_seite(tmp_path, monkeypatch,
     w.papier_prs = [_pr(w.zweig)]                         # Papier-Antrag gemergt: die Papier-Seite ist belegt
     frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
     assert frei is True, tor
+
+
+# --- (f) Laufzeit-Zugriffe ueber wurzeln.papier_basis() und (d) Zaehler-Stand (Ticket #5280, Plan B'7.3b) ---------------
+# Die Muster-Literale der Zaehler-Arten stehen in diesem Test nie am Stueck (aus Teilen gebildet): der Test zaehlt sich
+# sonst selbst als Treffer (G-Laufwerk, Papier-Ordner, Eigen-Runner-Label).
+_G_LW = "G" + ":/"
+_PAPIER_ORT_TEXT = "docs/" + "belege/x"
+_EIGEN_RUNNER = "self" + "-hosted"
+_C23_TEXT = "//" + "g/"
+
+
+def _papier_basis_naht(tmp_path, monkeypatch):
+    papier = tmp_path / "papier"
+    papier.mkdir()
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
+    monkeypatch.setenv("KS_FREIGABE_WURZEL", str(tmp_path / "freigabe"))
+    return papier
+
+
+def _ort_pruefen(ort, papier):
+    ort = Path(ort).resolve()
+    assert papier.resolve() in (ort, *ort.parents), "Ort %s liegt nicht unter dem Papier-Ort %s" % (ort, papier)
+
+
+@pytest.mark.parametrize("skript", ["harness_vergleich_messung", "vertretung_schalter", "worker_prueftermin",
+                                    "zaehlweg_leitung"])
+def test_vier_skripte_loesen_den_papier_ort_ueber_papier_basis_auf(skript, tmp_path, monkeypatch):
+    """T7-57 (f): mit `KS_PAPIER_ROOT` auf einen Wegwerf-Ordner liest oder durchsucht jedes Skript dort und nicht neben
+    seiner eigenen Datei. Gefangener Fehler: der Zugriff haengt `__file__`-relativ am Code-Baum (Papier-Ort der Vorgabe
+    statt der Einstellung). Testgrenze: nur die hier aufgerufenen Funktionen."""
+    import importlib
+    papier = _papier_basis_naht(tmp_path, monkeypatch)
+    modul = importlib.import_module(skript if skript != "harness_vergleich_messung" else "scripts." + skript)
+    if skript == "harness_vergleich_messung":
+        gesehen = []
+        monkeypatch.setattr(modul, "_beleg_schreiben", lambda pfad, *a, **k: gesehen.append(pfad))
+        eingabe = tmp_path / "daten.json"
+        eingabe.write_text("[]", encoding="utf-8")
+        modul.main(["--eingabe", str(eingabe), "--jetzt", "2026-12-04T00:00:00+00:00",
+                    "--quellen", str(Path(__file__).resolve().parents[1] / "tests/fixtures/langfuse_3583")])
+        assert gesehen, "kein Beleg geschrieben"
+        _ort_pruefen(gesehen[0], papier)
+    elif skript == "vertretung_schalter":
+        gesehen = []
+        monkeypatch.setattr(modul, "_betrieb_bereit", lambda ordner: gesehen.append(ordner) or False)
+        assert modul.main(["an"], uac=lambda *a: False) == 2
+        _ort_pruefen(gesehen[0], papier)
+    elif skript == "worker_prueftermin":
+        monkeypatch.setattr(modul, "ROOT", None)
+        plan = papier / "_archive/vorhaben/BAUPLAN_Probe.md"
+        plan.parent.mkdir(parents=True)
+        plan.write_text("**Ticket:** #1\n", encoding="utf-8")
+        assert "_archive/vorhaben/BAUPLAN_Probe.md" in modul.plan_dateien_lesen()
+    else:
+        gesehen = []
+
+        def haken(pfad, extern):
+            gesehen.append(pfad)
+            raise RuntimeError("nach dem Ort")
+        monkeypatch.setattr(modul, "pruefe_hashes", haken)
+        monkeypatch.setattr("sys.argv", ["zaehlweg_leitung.py"])
+        with pytest.raises(RuntimeError, match="nach dem Ort"):
+            modul.main()
+        _ort_pruefen(gesehen[0], papier)
+
+
+# --- (d) Zaehler-Stand -----------------------------------------------------------------------------------------------
+_SORTIERUNG = {"version": 1, "quelle": "test", "semantik": "test",
+               "produkt": [{"muster": "scripts/**", "grund": "t"}, {"muster": ".claude/**", "grund": "t"},
+                           {"muster": "config/**", "grund": "t"}],
+               "ausschluss": [], "einzeln": []}
+_HOOK_JSON = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+    {"type": "command", "command": "bash $CLAUDE_PROJECT_DIR/scripts/hooks/x.sh"}]}]}}
+_BASIS_LISTE = ["C3\tscripts/a.py\t1", "C5\tscripts/b.py\t1", "HOOK\t.claude/settings.json\t1", "SH\tscripts/c.py\t1"]
+
+
+def _schreibe(wurzel, rel, text):
+    pfad = Path(wurzel) / rel
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.write_bytes(text.encode("utf-8"))
+
+
+def _zaehler_repo(tmp_path, stand=None, offen=""):
+    repo = tmp_path / "zrepo"
+    repo.mkdir()
+    _g(repo, "init", "-q")
+    _schreibe(repo, "config/ks_bau_sortierung.json", json.dumps(_SORTIERUNG))
+    _schreibe(repo, "scripts/a.py", 'x = "%sfoo"\n' % _G_LW)
+    _schreibe(repo, "scripts/b.py", 'p = "%s"\n' % _PAPIER_ORT_TEXT)
+    _schreibe(repo, "scripts/c.py", 'l = "%s"\n' % _EIGEN_RUNNER)
+    _schreibe(repo, "haus/h.py", 'x = "%sfoo"\n' % _G_LW)                # Haus-eigen: zaehlt nicht
+    _schreibe(repo, ".claude/settings.json", json.dumps(_HOOK_JSON))
+    _schreibe(repo, "config/ks_bau_zaehler_stand.txt", "".join(z + "\n" for z in (_BASIS_LISTE if stand is None else stand)))
+    _schreibe(repo, "config/ks_bau_zaehler_offen.txt", offen)
+    _g(repo, "add", "-A")
+    return repo
+
+
+def _a2():
+    import ks_bau_a2_lauf
+    return ks_bau_a2_lauf
+
+
+def _stand_lauf(repo, capsys):
+    code = _a2().main(["zaehler-stand", "--klon", str(repo)])
+    aus = capsys.readouterr()
+    return code, aus.out + aus.err
+
+
+def test_zaehler_stand_liste_gegen_stand_meldet_jede_abweichung_mit_art_und_datei(tmp_path, capsys):
+    """T7-39: gleiche Liste Exit 0; neue Datei, hoehere Zahl, neue Art, Tausch, Rueckgang, zusaetzlicher Hook-Aufruf Exit 1 mit
+    der Diff-Zeile. Gefangener Fehler: Vergleich nur ueber Summen, nicht gezaehlter Hook-Zuwachs."""
+    repo = _zaehler_repo(tmp_path)
+    assert _a2().zaehler_liste(repo) == _BASIS_LISTE
+    code, text = _stand_lauf(repo, capsys)
+    assert code == 0 and "Treffer in offen.txt: 0" in text, text
+
+    def lauf_mit(aenderung):
+        aenderung()
+        _g(repo, "add", "-A")
+        return _stand_lauf(repo, capsys)
+
+    a_alt = 'x = "%sfoo"\n' % _G_LW
+    code, text = lauf_mit(lambda: _schreibe(repo, "scripts/neu.py", 'y = "%s1"\n' % _G_LW))
+    assert code == 1 and "+C3\tscripts/neu.py\t1" in text, text
+    (repo / "scripts/neu.py").unlink()
+    code, text = lauf_mit(lambda: _schreibe(repo, "scripts/a.py", a_alt + 'z = "%sbar"\n' % _G_LW))
+    assert code == 1 and "+C3\tscripts/a.py\t2" in text and "-C3\tscripts/a.py\t1" in text, text
+    code, text = lauf_mit(lambda: _schreibe(repo, "scripts/a.py", a_alt + 'q = "%s"\n' % _C23_TEXT))
+    assert code == 1 and "+C23\tscripts/a.py\t1" in text, text
+    _schreibe(repo, "scripts/a.py", a_alt)
+    code, text = lauf_mit(lambda: (_schreibe(repo, "scripts/d.py", 'p = "%s"\n' % _PAPIER_ORT_TEXT),
+                                   (repo / "scripts/b.py").unlink()))
+    assert code == 1 and "-C5\tscripts/b.py\t1" in text and "+C5\tscripts/d.py\t1" in text, text
+    (repo / "scripts/d.py").unlink()
+    _schreibe(repo, "scripts/b.py", 'p = "%s"\n' % _PAPIER_ORT_TEXT)
+    code, text = lauf_mit(lambda: (repo / "scripts/c.py").unlink())
+    assert code == 1 and "-SH\tscripts/c.py\t1" in text, text
+    _schreibe(repo, "scripts/c.py", 'l = "%s"\n' % _EIGEN_RUNNER)
+    zwei = json.loads(json.dumps(_HOOK_JSON))
+    zwei["hooks"]["PreToolUse"][0]["hooks"].append(
+        {"type": "command", "command": "bash $CLAUDE_PROJECT_DIR/scripts/hooks/y.sh"})
+    code, text = lauf_mit(lambda: _schreibe(repo, ".claude/settings.json", json.dumps(zwei)))
+    assert code == 1 and "+HOOK\t.claude/settings.json\t2" in text, text
+    _schreibe(repo, ".claude/settings.json", json.dumps(_HOOK_JSON))
+    code, text = lauf_mit(lambda: None)
+    assert code == 0, text
+
+
+def test_zaehler_stand_erhoehter_schluessel_steht_nur_in_offen_doppelt_ist_ein_dateifehler(tmp_path, capsys):
+    """T7-39 (Ueberlappung, Einwand Runde 14): Schluessel mit Basis 1, heute 3: nur in offen.txt mit 3 -> Exit 0; in beiden
+    Dateien (1 und 3, 3 und 3, 1 und 1) -> Exit 2 `Schluessel doppelt`. Gefangener Fehler: Zuwachs neben dem Basiswert."""
+    rest = [z for z in _BASIS_LISTE if "scripts/a.py" not in z]
+    repo = _zaehler_repo(tmp_path, stand=rest, offen="C3\tscripts/a.py\t3\n")
+    _schreibe(repo, "scripts/a.py", ('x = "%sfoo"\n' % _G_LW) * 3)
+    _g(repo, "add", "-A")
+    code, text = _stand_lauf(repo, capsys)
+    assert code == 0 and "Treffer in offen.txt: 1" in text, text
+    for stand_zahl, offen_zahl in ((1, 3), (3, 3), (1, 1)):
+        _schreibe(repo, "config/ks_bau_zaehler_stand.txt",
+                  "".join(z + "\n" for z in ["C3\tscripts/a.py\t%d" % stand_zahl] + rest))
+        _schreibe(repo, "config/ks_bau_zaehler_offen.txt", "C3\tscripts/a.py\t%d\n" % offen_zahl)
+        code, text = _stand_lauf(repo, capsys)
+        assert code == 2 and "Schluessel doppelt" in text and "C3 scripts/a.py" in text, (stand_zahl, offen_zahl, text)
+
+
+def test_zaehler_stand_baut_die_liste_aus_den_bausteinen_der_messlatte_ohne_muster_kopie():
+    """T7-39 (AST): der Unterbefehl nennt `_git_grep_zaehlung` und `_hook_werkstatt_zaehlung` der Messlatte und traegt keines
+    ihrer Muster als Text. Gefangener Fehler: Muster-Kopie im Unterbefehl."""
+    import ast
+    import ks_bau_lauf_messung as ml
+    baum = ast.parse(Path(_a2().__file__).read_text(encoding="utf-8"))
+    namen = {k.attr for k in ast.walk(baum) if isinstance(k, ast.Attribute)}
+    assert {"_git_grep_zaehlung", "_hook_werkstatt_zaehlung"} <= namen
+    texte = {k.value for k in ast.walk(baum) if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+    muster = {ml.C3_MUSTER, ml.C23_MUSTER, ml.C24_MUSTER, ml.C5_MUSTER, ml.SH_MUSTER}
+    assert not (muster & texte), muster & texte
+
+
+def test_zaehler_stand_und_offen_entsprechen_dem_baum(capsys):
+    """T7-40: am echten Baum (alle sechs Arten, Schluessel disjunkt) keine Abweichung; der Unterbefehl nennt die Zahl der
+    Treffer in offen.txt. Gefangener Fehler: jede neue Kopplung (Produkt-Datei mit Werkstatt-Pfad) beim Landen.
+    Testgrenze: nicht Haus-eigene Dateien, nicht die Art `file_wurzel_als_papier_ort` (nur im Mess-Job, mit `semgrep`)."""
+    wurzel = Path(__file__).resolve().parents[1]
+    code, text = _stand_lauf(wurzel, capsys)
+    assert code == 0, text
+    assert "Treffer in offen.txt: " in text

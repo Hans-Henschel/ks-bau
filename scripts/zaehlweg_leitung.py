@@ -45,7 +45,14 @@ from pathlib import Path
 
 START = "2026-12-02T23:00:00Z"
 ENDE = "2026-12-16T23:00:00Z"
-BASIS = Path(__file__).resolve().parents[1] / "docs/vorhaben/bau-system/1839-sys-worker-01/messungen_LEITUNG-NEU"
+BASIS_REL = "docs/vorhaben/bau-system/1839-sys-worker-01/messungen_LEITUNG-NEU"  # Vorgabewert
+
+
+def basis():
+    """Mess-Ordner im Papier-Ort (`KS_PAPIER_ROOT`, sonst Vorgabe der Wurzel-Kette), nie neben dieser Datei."""
+    import wurzeln
+    return Path(wurzeln.papier_basis()) / BASIS_REL
+
 EXTERN = Path("D:/00_AI_Projekte/01_Bau_System/Mess_LEITUNG-NEU/vorher")
 DATEIEN = ("zug_ende_texte_1839.jsonl", "zug_ende_texte_867.jsonl",
            "zug_ende_texte_ticketsitzungen.jsonl", "kommentare_an_hans.jsonl")
@@ -235,9 +242,10 @@ def stichproben(path, hand, rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--eingang", type=Path, default=BASIS / "vorher")
+    ort = basis()
+    parser.add_argument("--eingang", type=Path, default=ort / "vorher")
     parser.add_argument("--extern", type=Path, default=EXTERN)
-    parser.add_argument("--ausgang", type=Path, default=BASIS / "e0b")
+    parser.add_argument("--ausgang", type=Path, default=ort / "e0b")
     parser.add_argument("--start", default=START)
     parser.add_argument("--ende", default=ENDE)
     args = parser.parse_args()

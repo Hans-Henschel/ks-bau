@@ -15,7 +15,10 @@ import hygiene_checks as hc
 import papier_pfade
 import worker_ablage as ablage
 
-ROOT = Path(__file__).resolve().parents[1]
+# Papier-Ort: None = `wurzeln.papier_basis()` (`KS_PAPIER_ROOT`, sonst Vorgabe), nie neben dieser Datei;
+# ein gesetzter Wert (Test-Naht) gilt vor der Kette.
+ROOT = None
+ARCHIV_VORHABEN = "_archive/vorhaben"  # Vorgabewert, relativ zum Papier-Ort
 ROUTINE = "prueftermin"
 # 2026-11-29: Spec #3834, fruehester offener Termin (#571).
 # Konsequenz: aeltere Termine nur zaehlen, keine alten Faelle zurueckholen.
@@ -27,24 +30,33 @@ VORLAGE_TAGE = 7
 FALL_WERT_ZEICHEN = 80
 
 
+def papier_wurzel():
+    """Papier-Ort der Plaene: gesetztes `ROOT` (Test-Naht), sonst `wurzeln.papier_basis()`."""
+    if ROOT is not None:
+        return Path(ROOT)
+    import wurzeln
+    return Path(wurzeln.papier_basis())
+
+
 def plan_dateien_lesen():
-    """Die EINE Lesemenge fuer Lauf und Marker: aktiv + Archiv, repo-relative Pfade."""
+    """Die EINE Lesemenge fuer Lauf und Marker: aktiv + Archiv, papier-relative Pfade."""
     dateien = set()
+    wurzel = papier_wurzel()
     for muster in hc.C24_BAUPLAN_GLOBS:
-        for p in ROOT.glob(muster):
-            rel = p.relative_to(ROOT).as_posix()
+        for p in wurzel.glob(muster):
+            rel = p.relative_to(wurzel).as_posix()
             if p.is_file() and not p.name.endswith(".prev.md") and papier_pfade.ist_papier_bauplan(rel):
                 dateien.add(rel)
-    for p in (ROOT / "_archive/vorhaben").rglob("BAUPLAN_*.md"):
+    for p in (wurzel / ARCHIV_VORHABEN).rglob("BAUPLAN_*.md"):
         if p.is_file() and not p.name.endswith(".prev.md"):
-            dateien.add(p.relative_to(ROOT).as_posix())
+            dateien.add(p.relative_to(wurzel).as_posix())
     return sorted(dateien)
 
 
 def plan_termin_lesen(pfad):
     """Lesbares date oder None; Datei-/Lesefehler bleiben laut. Leser von Check 24."""
     p = Path(pfad)
-    text = (p if p.is_absolute() else ROOT / p).read_text(encoding="utf-8")
+    text = (p if p.is_absolute() else papier_wurzel() / p).read_text(encoding="utf-8")
     pt = hc.c24_prueftermin(text)
     return None if pt is None else pt["datum"]
 
@@ -104,7 +116,7 @@ def lauf(nur_pruefen=False, *, heute=None, jetzt=None):
     try:
         vorgelegt = _vorgelegt(jetzt)
         for rel in plan_dateien_lesen():
-            text = (ROOT / rel).read_text(encoding="utf-8")
+            text = (papier_wurzel() / rel).read_text(encoding="utf-8")
             datum = plan_termin_lesen(rel)
             pt = hc.c24_prueftermin(text)
             if pt is None:
@@ -116,7 +128,7 @@ def lauf(nur_pruefen=False, *, heute=None, jetzt=None):
                 # Router-Entscheid Runde 2: Archiv und belegter main-Bestand
                 # nicht nachholen; unlesbare Alttermine bleiben bei Check 24.
                 nr = next(i for i, z in enumerate(text.splitlines(), 1) if "**Prüftermin**" in z)
-                if rel.startswith("_archive/vorhaben/") or gv.ist_altbestand(ROOT / rel)[0] is True:
+                if rel.startswith(ARCHIV_VORHABEN + "/") or gv.ist_altbestand(papier_wurzel() / rel)[0] is True:
                     b["alt_unlesbar"] += 1
                     b["alt_liste"].append(f"{rel}:{nr} — " + _kurz80(pt["roh"]))
                     continue

@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 WURZEL_STANDARD = Path(r"C:\ProgramData\KS-Freigabe")
 BOT_KONTO = "ks-review"
+BELEGE_REL = "docs/belege/4928-reviewbot"
 # Quelle: Bauplan B1-Ausgabe/E9, Betriebssperre B2; kein Echtheitsbeweis.
 VORHER_DATEI = "vorher_messung.jsonl"
 PROBE_DATEI = "probe_protokoll.json"
@@ -234,8 +235,10 @@ def main(argv=None, *, uac=None, belege_ordner=None) -> int:
     if args.stand == "zeigen":
         print(vorher)
         return 0
-    ordner = Path(belege_ordner) if belege_ordner is not None else Path(__file__).resolve().parents[1] / "docs/belege/4928-reviewbot"
-    if args.stand == "an" and not _betrieb_bereit(ordner):
+    if args.stand == "an" and belege_ordner is None:     # der Ort wird nur fuer `an` gebraucht und nur dort aufgeloest
+        import wurzeln
+        belege_ordner = Path(wurzeln.papier_basis()) / BELEGE_REL    # Vorgabewert; Ort aus der Wurzel-Kette
+    if args.stand == "an" and not _betrieb_bereit(Path(belege_ordner)):
         print("Betriebssperre: Vorher-Messung oder bestandene Probe fehlt/ungueltig.",file=sys.stderr)
         return 2
     # Test-Wurzel lenkt NUR Lesungen um; UAC startet immer die installierte Fassung.

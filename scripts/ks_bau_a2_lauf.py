@@ -10,6 +10,8 @@ Unterbefehle:
   zugriff --pfad P            greift einmal lesend auf P zu (die Positiv-Kontrolle laeuft es unter `strace`)
   kontrolle --protokoll P --koeder K   bewertet das Protokoll der Positiv-Kontrolle: genau `Treffer: 1`, sonst Exit 2
   nachweis --protokoll P --klon K      verlangt je Hook-Aufruf den Start seines Python-Kerns im Protokoll, sonst Exit 2
+  zaehler-stand --klon K [--liste]     Zaehler-Liste (Arten C3, C23, C24, C5, SH, HOOK; nur Produkt-Dateien) gegen
+                                       config/ks_bau_zaehler_stand.txt + _offen.txt: 0 gleich, 1 Abweichung, 2 Dateifehler
 
 Feste Menge (E7-6; die Hook-Aufrufe werden aus `.claude/settings.json` erzeugt, nie abgetippt):
   mess   `ks_bau_lauf_messung.py messen` (alle Proben), jeder konfigurierte Hook-Aufruf mit seinen Argumenten und
@@ -681,6 +683,81 @@ def nachweis_bewerten(protokoll, klon, settings=None):
         len(erwartet), sum(len(e["aufrufe"]) for e in erwartet.values()))
 
 
+ZAEHLER_STAND = "config/ks_bau_zaehler_stand.txt"
+ZAEHLER_OFFEN = "config/ks_bau_zaehler_offen.txt"
+# Wert: Arten C3, C23, C24, C5, SH (git grep) und HOOK (strukturell gelesene Hook-Aufrufe) | Quelle: Plan B′7.3b (d) (1);
+# Namen und Muster der Messlatte, hier nur die Zuordnung Art -> Muster-Name (kein Muster-Text, kein eigener Zaehler).
+_ZAEHLER_GREP_ARTEN = (("C3", "C3_MUSTER", False), ("C23", "C23_MUSTER", True), ("C24", "C24_MUSTER", False),
+                       ("C5", "C5_MUSTER", False), ("SH", "SH_MUSTER", False))
+
+
+def zaehler_liste(klon, regeln=None):
+    """Sortierte Zeilen `<Art>\\t<Datei>\\t<Treffer>` der Produkt-Dateien (Plan B′7.3b (d) (1)): die fuenf `git grep`-Arten
+    aus `_git_grep_zaehlung()` der Messlatte, dazu `HOOK` aus `_hook_werkstatt_zaehlung()`. Haus-eigene Dateien
+    (`ks_bau_sortierung.seite()` != produkt) zaehlen nicht. Die Messlatte bleibt die einzige Quelle der Muster."""
+    import ks_bau_lauf_messung as messlatte
+    import ks_bau_sortierung as sortierung
+    klon = Path(klon)
+    regeln = json.loads((Path(regeln) if regeln else klon / sortierung.REGEL_DATEI).read_text(encoding="utf-8"))
+    zeilen = []
+    for art, muster_name, fest in _ZAEHLER_GREP_ARTEN:
+        for datei, zahl in messlatte._git_grep_zaehlung(klon, getattr(messlatte, muster_name), festes_muster=fest).items():
+            if sortierung.seite(datei, regeln) == "produkt":
+                zeilen.append("%s\t%s\t%d" % (art, datei, zahl))
+    rote, _kandidaten = messlatte._hook_werkstatt_zaehlung(klon)
+    for datei, zahl in rote.items():
+        if sortierung.seite(datei, regeln) == "produkt":
+            zeilen.append("HOOK\t%s\t%d" % (datei, zahl))
+    return sorted(zeilen)
+
+
+def _stand_zeilen(pfad):
+    """Eintragszeilen einer Stand-Datei (ohne Leer- und `#`-Zeilen); fehlt die Datei: OSError (laut)."""
+    return [z for z in Path(pfad).read_text(encoding="utf-8").splitlines() if z.strip() and not z.startswith("#")]
+
+
+def zaehler_stand(klon, *, git=None):
+    """(Exit, Meldungen): Liste gegen `stand.txt` + `offen.txt` (Plan B′7.3b (d) (2)). 2 = Dateifehler (Schluessel doppelt,
+    Zeile ohne drei Felder, Datei fehlt, Git-Fehler) vor dem Vergleich; 1 = Abweichung mit den Diff-Zeilen
+    (`+`/`-<Art>\\t<Datei>\\t<Zahl>`); 0 = gleich. Der Vergleich ist `git diff --no-index --exit-code`, keine eigene Rechnung."""
+    klon = Path(klon)
+    try:
+        eintraege = {}
+        for name in (ZAEHLER_STAND, ZAEHLER_OFFEN):
+            for zeile in _stand_zeilen(klon / name):
+                felder = zeile.split("\t")
+                if len(felder) != 3 or not felder[2].isdigit():
+                    return 2, ["%s: Zeile ohne <Art>\\t<Datei>\\t<Zahl>: %r" % (name, zeile)]
+                schluessel = tuple(felder[:2])
+                if schluessel in eintraege:
+                    return 2, ["Schluessel doppelt (Stand und Offen tragen disjunkte Schluessel): %s %s (%s und %s)" % (
+                        schluessel + (eintraege[schluessel], name))]
+                eintraege[schluessel] = name
+        soll = sorted(_stand_zeilen(klon / ZAEHLER_STAND) + _stand_zeilen(klon / ZAEHLER_OFFEN))
+        offen = len(_stand_zeilen(klon / ZAEHLER_OFFEN))
+        ist = zaehler_liste(klon)
+    except (OSError, ValueError) as exc:
+        return 2, ["nicht messbar: %s" % exc]
+    except Exception as exc:                     # ZaehlerFehler der Messlatte (git grep): laut, nie gruen
+        return 2, ["nicht messbar: %s: %s" % (type(exc).__name__, exc)]
+    import tempfile
+    with tempfile.TemporaryDirectory() as ordner:
+        for name, zeilen in (("soll.txt", soll), ("ist.txt", ist)):
+            with open(Path(ordner) / name, "w", encoding="utf-8", newline="\n") as strom:
+                strom.write("".join(z + "\n" for z in zeilen))
+        lauf_ = (git or subprocess.run)(["git", "diff", "--no-index", "--exit-code", "--no-color", "--no-ext-diff",
+                                         "-U0", "soll.txt", "ist.txt"], cwd=ordner, capture_output=True, text=True,
+                                        encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                                        **verborgen_kwargs())
+    if lauf_.returncode not in (0, 1):
+        return 2, ["nicht messbar: git diff --no-index Exit %s: %s" % (lauf_.returncode, (lauf_.stderr or "").strip())]
+    if lauf_.returncode == 1:
+        zeilen = [z for z in lauf_.stdout.splitlines() if z and z[0] in "+-" and not z.startswith(("+++", "---"))]
+        return 1, ["Zaehler-Stand weicht ab (+ = neu oder hoeher in der Liste, - = Rueckgang gegen Stand/Offen):"] + zeilen + [
+            "Treffer in offen.txt: %d" % offen]
+    return 0, ["Zaehler-Stand: %d Zeilen gleich" % len(ist), "Treffer in offen.txt: %d" % offen]
+
+
 def main(argv=None, runner=None, semgrep_pruefer=semgrep_pruefen):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="aktion", required=True)
@@ -703,7 +780,22 @@ def main(argv=None, runner=None, semgrep_pruefer=semgrep_pruefen):
     nachweis = sub.add_parser("nachweis", help="je Hook-Aufruf den Start seines Python-Kerns im Protokoll verlangen")
     nachweis.add_argument("--protokoll", required=True, type=Path)
     nachweis.add_argument("--klon", required=True)
+    stand = sub.add_parser("zaehler-stand", help="Zaehler-Liste gegen config/ks_bau_zaehler_stand.txt + _offen.txt")
+    stand.add_argument("--klon", required=True)
+    stand.add_argument("--liste", action="store_true", help="nur die aktuelle Liste ausgeben (fuer den Nachtrag des Standes)")
     args = parser.parse_args(argv)
+    if args.aktion == "zaehler-stand":
+        if args.liste:
+            try:
+                text = "".join(z + "\n" for z in zaehler_liste(args.klon))
+            except Exception as exc:                 # laut, nie eine leere Liste als Ergebnis
+                print("nicht messbar: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+                return 2
+            sys.stdout.buffer.write(text.encode("utf-8"))
+            return 0
+        code, zeilen = zaehler_stand(args.klon)
+        print("\n".join(zeilen), file=sys.stderr if code == 2 else sys.stdout)
+        return code
     if args.aktion == "nachweis":
         code, text = nachweis_bewerten(args.protokoll, args.klon)
         print(text, file=sys.stderr if code else sys.stdout)
