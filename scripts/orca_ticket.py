@@ -2951,8 +2951,10 @@ def _letzte_landung(kommentare, nr):
     return max(landungen, default=None)
 
 
-def _gemergte_ticket_prs(naht, nr):
+def _gemergte_ticket_prs(naht, nr, repo=None):
     """Gemergte PRs mit Kopf `ticket/<nr>-*`.
+
+    `repo` (B'7.3b (c)): ausdruecklich `--repo <Eigentuemer>/<Repo>`; ohne ihn loest `gh` am `cwd` auf (Alt-Weg).
 
     gh liefert standardmaessig 30 PRs: bei voller Seite die Abrufmenge verdoppeln,
     bis die Antwort nachweislich vollstaendig ist (keine feste Treffer-Kappe).
@@ -2961,7 +2963,7 @@ def _gemergte_ticket_prs(naht, nr):
     while True:
         prs = json.loads(naht.gh("pr", "list", "--state", "merged", "--search",
             f"head:ticket/{nr}-", "--limit", str(limit), "--json",
-            "headRefName,mergeCommit,mergedAt"))
+            "headRefName,mergeCommit,mergedAt", *(("--repo", repo) if repo else ())))
         if not isinstance(prs, list):
             raise ValueError("PR-Antwort ist keine Liste")
         if len(prs) < limit:
@@ -2970,15 +2972,61 @@ def _gemergte_ticket_prs(naht, nr):
     return [pr for pr in prs if pr["headRefName"].startswith(f"ticket/{nr}-")]
 
 
-def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=False, zwei_ordner=False):
+@dataclass(frozen=True)
+class CodeSeite:
+    """B'7.3b (c): Code-Seite eines `ks-bau`-Tickets: Repo `<Eigentuemer>/ks-bau` und Ordner (Ticket-Ordner, ordnerlos der Klon)."""
+    repo: str
+    cwd: Path
+
+
+def code_seite(naht, ordner=None):
+    from ticket_sitzung import _projekt_repo, WERKZEUG_PROJEKT
+    return CodeSeite(_projekt_repo(WERKZEUG_PROJEKT),
+                     Path(ordner) if ordner is not None else Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT)))
+
+
+_LANDESTAND_LEER = re.compile(r"^Landestand: code=LEER papier=GELANDET(?: \(PR #\d+\))?\s*$", re.MULTILINE)
+
+
+def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend):
+    """B'7.3b (c) (3): reines Papier-Ticket, Code-Seite nachweislich leer. `None`: die letzte Landung behauptet kein LEER.
+    Sonst nur mit allen Nachweisen (Plan): `code=LEER papier=GELANDET`, kein Commit vor `origin/main`, Ordner sauber,
+    Papier-Antrag in `kalter-stern` gemergt (`--repo` aus `TICKET_REPO`, nie ueber den `cwd`). Unlesbar = kein LEER."""
+    from welle_merge import TICKET_REPO
+
+    if not _LANDESTAND_LEER.search(kommentare[landung[1]]["body"]):
+        return None
+    if not lesend:
+        naht.git("fetch", "origin", "main", cwd=code.cwd)
+    zweige = naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)",
+                      cwd=code.cwd).stdout.split()
+    for zweig in zweige:
+        zahl = naht.git("rev-list", "--count", f"origin/main..{zweig}", cwd=code.cwd).stdout.strip()
+        if re.fullmatch(r"\d+", zahl) is None:
+            raise ValueError(f"rev-list nicht lesbar ({zweig}): {zahl!r}")
+        if int(zahl) != 0:
+            return False, (f"Praxis-Lauf: Landestand meldet code=LEER, aber Zweig {zweig} traegt {zahl} Commit(s) "
+                           f"vor origin/main; {handgriff}")
+    if naht.git("status", "--porcelain", "--untracked-files=all", cwd=code.cwd).stdout.strip():
+        return False, f"Praxis-Lauf: Code-Seite leer, aber Ordner {code.cwd} nicht sauber; {handgriff}"
+    if not _gemergte_ticket_prs(naht, nr, TICKET_REPO):
+        return False, f"Praxis-Lauf: Code-Seite leer, aber kein gemergter Papier-Antrag in {TICKET_REPO}; {handgriff}"
+    return True, (f"Praxis-Lauf: gruen {marke['commit'][:12]}, Code-Seite nachweislich leer "
+                  f"(code=LEER), Papier-Antrag gemergt")
+
+
+def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=False, code=None):
     """#3236: neueste gueltige Marke und juengsten Ticket-Merge belegen.
 
     Lesend bleibt fetch aus; ein lokal unbekannter Stand ist keine Freigabe.
     #4324: nur mit `ohne_ordner=True` (ordnerloser Weg) entfaellt das Tor, wenn weder
     Marke noch gemergter Ticket-PR vorliegt (ein Praxis-Lauf ist ohne Ordner nicht moeglich).
+
+    B'7.3b (c): mit `code` (`CodeSeite`, Ticket aus `ks-bau`) werden Marken und Landungs-Zeilen weiter am Issue
+    gelesen; der Code-Antrag wird mit `--repo <code.repo>` gefragt, `fetch`/`merge-base` laufen im Ordner
+    `code.cwd`. Ohne Code-Antrag gibt nur der nachgewiesene LEER-Fall frei (`_leer_fall`); ein Papier-Antrag
+    allein belegt nichts, das Alt-Tor "nichts gelandet" gilt hier nicht.
     """
-    if zwei_ordner:
-        return False, "Praxis-Tor: Ticket aus ks-bau; Landung in zwei Repos erst mit B′4 belegbar"
     from praxis_lauf import marke_lesen
 
     handgriff = (f"im Ticket-Ordner: python scripts/praxis_lauf.py {nr}"
@@ -2994,12 +3042,12 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
             if marke is not None:
                 zeit = _kommentar_zeit(kommentar)
                 marken.append((zeit, index, marke, kommentar["createdAt"]))
-        if verworfen and not _gemergte_ticket_prs(naht, nr) and _letzte_landung(kommentare, nr) is None:
+        if code is None and verworfen and not _gemergte_ticket_prs(naht, nr) and _letzte_landung(kommentare, nr) is None:
             return True, ("Praxis-Tor entfaellt: verworfen, kein Landungsbeleg, "
                           + ("weder Marke noch gemergter PR" if not marken
                              else "kein gemergter PR; Marke ohne Ticket-Landung"))
         if not marken:
-            if ohne_ordner and not _gemergte_ticket_prs(naht, nr):
+            if code is None and ohne_ordner and not _gemergte_ticket_prs(naht, nr):
                 return True, ("Praxis-Tor entfaellt: kein Ticket-Ordner, "
                               "kein gemergter Ticket-PR (#4324)")
             return False, f"Praxis-Lauf: keine Marke; {handgriff}"
@@ -3017,7 +3065,15 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
         if landung is not None and marken_eintrag[:2] <= landung[:2]:
             return False, (f"Praxis-Lauf: Marke ({marken_eintrag[3]}) aelter als letzte "
                            f"Landung ({landung[2]}); {handgriff}")
-        passend = _gemergte_ticket_prs(naht, nr)
+        git_kw = {"cwd": code.cwd} if code is not None else {}
+        if code is not None and landung is not None:
+            leer = _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend)
+            if leer is not None:
+                return leer
+        passend = _gemergte_ticket_prs(naht, nr, code.repo if code is not None else None)
+        if not passend and code is not None:
+            return False, (f"Praxis-Lauf: kein gemergter Code-Antrag in {code.repo} und die Code-Seite ist "
+                           f"nicht als leer belegt; {handgriff}")
         if not passend:
             return _ohne_pr_freigabe(naht, nr, marke["commit"], handgriff, lesend=lesend,
                                     verworfen=verworfen)
@@ -3026,8 +3082,8 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
         if not isinstance(merge, str) or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", merge) is None:
             raise ValueError("Merge-Commit fehlt oder ist ungueltig")
         if not lesend:
-            naht.git("fetch", "origin", "main")
-        beleg = naht.git("merge-base", "--is-ancestor", merge, marke["commit"], erlaubt=(0, 1))
+            naht.git("fetch", "origin", "main", **git_kw)
+        beleg = naht.git("merge-base", "--is-ancestor", merge, marke["commit"], erlaubt=(0, 1), **git_kw)
         if beleg.returncode == 0:
             return True, f"Praxis-Lauf: gruen {marke['commit'][:12]}, Merge {merge[:12]} enthalten"
         if beleg.returncode == 1:
@@ -3090,7 +3146,7 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
     semi_wartet = (b.zustand == "CLOSED" and b.stellung == "semi"
                    and not ((handgriffe or {}).get("protokolle") or "").startswith("weiter:"))
     if b.zustand != "CLOSED":
-        frei, grund = praxis_freigabe(naht, nr, zwei_ordner=b.ziel.repo is not None)
+        frei, grund = praxis_freigabe(naht, nr, code=code_seite(naht, b.ziel.pfad) if b.ziel.repo is not None else None)
         if not frei:
             raise Abbruch(f"{grund}; nichts geschlossen, nichts geraeumt")
     unbekannt = any(not bekannt for _, _, bekannt in b.ignoriert)
@@ -3380,7 +3436,7 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
             weg, frei, tor = None, False, f"Weg nicht bestimmbar/eindeutig: {exc}; nichts geaendert"
         else:
             frei, tor = praxis_freigabe(naht, nr, lesend=lesend, ohne_ordner=True,
-                                       zwei_ordner=weg == "ks-bau")
+                                       code=code_seite(naht) if weg == "ks-bau" else None)
         if not frei and not lesend:
             raise Abbruch(f"{tor}; nichts geschlossen, nichts geraeumt")
     if lesend and zustand == "OPEN":
@@ -6945,7 +7001,8 @@ def main(argv=None, *, naht=None):
             # A2 (GL-39): das Rest-Urteil gehoert zu den Urteilen, die der Wirklauf weiterfuehrt.
             if lesend or b.urteil not in ("raeumbar", UNBEKANNT_BLEIBT, REST_URTEIL, VERKNUEPFUNG_URTEIL):
                 if lesend and b.zustand == "OPEN":
-                    _, tor = praxis_freigabe(n, ziel.nr, lesend=True, zwei_ordner=ziel.repo is not None)
+                    _, tor = praxis_freigabe(n, ziel.nr, lesend=True,
+                                               code=code_seite(n, ziel.pfad) if ziel.repo is not None else None)
                     print(tor)
                 print(f"{ziel.pfad}: {urteil_text(b)} · Ticket {b.zustand} · {len(b.ignoriert)} ignorierte Dateien"
                       + (" · Arbeit in main, Ticket offen" if b.urteil == "raeumbar-offen" else "")

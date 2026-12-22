@@ -481,18 +481,36 @@ def test_b5_sammel_lauf_raeumt_ks_bau_ticket_nie(tmp_path, monkeypatch, capsys):
     assert w.effects == [] and w.papier.exists() and w.target.exists()
 
 
+def _nur_papier_pr(w):
+    """Nur der Papier-Antrag ist gemergt: eine Abfrage an `ks-bau` (`--repo`) findet keinen Code-Antrag."""
+    original = w.gh
+
+    def gh(*args):
+        if args[:2] == ("pr", "list") and "--repo" in args and args[args.index("--repo") + 1].endswith("/ks-bau"):
+            w.calls.append(("gh", *args))
+            return "[]"
+        return original(*args)
+    w.gh = gh
+
+
 def test_b5_praxis_sperre_ks_bau_ticket(tmp_path, monkeypatch, capsys):
-    """42: Papier-Marke und Papier-PR sind kein Code-Landungsbeleg."""
+    """42: Papier-Marke und Papier-PR sind kein Code-Landungsbeleg.
+
+    V7 (B′7.3b (c), Ticket #5280): die Dauer-Sperre "Landung in zwei Repos erst mit B′4 belegbar" entfaellt, das Tor
+    liest jetzt den Code-Antrag in `ks-bau`. Gleiche Aussage, nicht abgeschwaecht: ohne Code-Antrag bleibt es zu,
+    nichts geschlossen, nichts geraeumt; die Frage geht an `ks-bau` (`--repo`), nie an den Papier-Antrag."""
     w = FakeKsBauEnde(tmp_path, monkeypatch)
     w.state = "OPEN"
+    _nur_papier_pr(w)
     assert run(w, "--hans-wort", "ja") == 1
-    assert "Landung in zwei Repos erst mit B′4 belegbar" in capsys.readouterr().err
-    assert w.effects == [] and not any(c[:3] == ("gh", "pr", "list") for c in w.calls)
+    assert "kein gemergter Code-Antrag in Hans-Henschel/ks-bau" in capsys.readouterr().err
+    assert w.effects == []
+    assert all("--repo" in c for c in w.calls if c[:3] == ("gh", "pr", "list"))
     w.klon_wt = False
     w.entry = False
     w.papier.rmdir()
     w.p_reg = w.p_branch = False
-    with pytest.raises(ot.Abbruch, match="Landung in zwei Repos erst mit B′4 belegbar"):
+    with pytest.raises(ot.Abbruch, match="kein gemergter Code-Antrag in Hans-Henschel/ks-bau"):
         ot.ohne_ordner_beenden(w, "2118", "ja", False)
     assert w.effects == []
     monkeypatch.setenv("KS_TICKET_WEG", "alt")
@@ -500,11 +518,15 @@ def test_b5_praxis_sperre_ks_bau_ticket(tmp_path, monkeypatch, capsys):
 
 
 def test_b5_vorschau_offenes_ks_bau_ticket_zeigt_keine_freigabe(tmp_path, monkeypatch, capsys):
-    """43: Vorschau muss dieselbe Schliess-Sperre wie der Wirklauf zeigen."""
+    """43: Vorschau muss dieselbe Schliess-Sperre wie der Wirklauf zeigen.
+
+    V7 (B′7.3b (c), Ticket #5280): wie Test 42 - die Vorschau meldet "kein gemergter Code-Antrag" statt der
+    Dauer-Sperre; keine Freigabe ohne Code-Antrag, keine Wirkung."""
     w = FakeKsBauEnde(tmp_path, monkeypatch)
     w.state = "OPEN"
+    _nur_papier_pr(w)
     assert run(w, "--pruefen") == 0
     aus = capsys.readouterr()
-    assert "Landung in zwei Repos erst mit B′4 belegbar" in aus.out
+    assert "kein gemergter Code-Antrag in Hans-Henschel/ks-bau" in aus.out
     assert "Praxis-Lauf: gruen" not in aus.out
-    assert w.effects == [] and not any(c[:3] == ("gh", "pr", "list") for c in w.calls)
+    assert w.effects == []

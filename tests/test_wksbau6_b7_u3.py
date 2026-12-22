@@ -11,6 +11,7 @@ import os
 import shutil
 import stat
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -296,7 +297,10 @@ def test_ende_ordnerloses_alt_ticket_unter_vorgabe_ks_bau_nimmt_das_alt_tor(tmp_
     assert pr and all("--repo" not in c for c in pr)
     w.branch = True                                           # Zweig im Klon: das ks-bau-Tor
     antwort = ot.ohne_ordner_beenden(w, "2118", "ja", True)
-    assert "Landung in zwei Repos" in antwort
+    # V7 (B′7.3b (c), Ticket #5280): die Zeile "Landung in zwei Repos" entfaellt, das ks-bau-Tor ist jetzt das
+    # Code-Tor; gleiche Aussage: mit Zweig im Klon gilt nicht das Alt-Tor, die Code-Abfrage geht an `ks-bau`.
+    assert "Landung in zwei Repos" not in antwort
+    assert [c for c in w.calls if c[:3] == ("gh", "pr", "list")][-1][-2:] == ("--repo", "Hans-Henschel/ks-bau")
 
 
 # --- T7-44 ----------------------------------------------------------------------------------------------------
@@ -674,3 +678,210 @@ def test_auf_mit_zwei_ordnern_zur_nummer_bricht_vor_der_weg_erkennung_ab(tmp_pat
     assert ot.main(["auf", "2700"], naht=w) == 1
     assert "Ziel nicht eindeutig" in capsys.readouterr().err
     assert gefragt == [] and not any(c[:3] == ("orca", "worktree", "create") for c in w.log)
+
+
+# --- T7-47 bis T7-49, T7-58, T7-59: Teil (c), Praxis-Tor fuer `ks-bau`-Tickets --------------------------------------
+# Testgrenzen (Plan B'7.3b): (T7-47 bis T7-49, T7-58, T7-59) faengt: Tor, LEER-Fall und Fragen an das richtige Repo
+# gegen ein Aufruf-Protokoll; faengt nicht: das echte `gh` (Ratenlimit, Anmeldung).
+
+CODE_REPO = "Hans-Henschel/ks-bau"
+PAPIER_REPO = "Hans-Henschel/kalter-stern"
+_MARKE_TEXT = "PRAXIS-LAUF %s commit=" + "a" * 40 + " datum=2026-12-04 art=code"
+
+
+def _pr(zweig, oid="b" * 40):
+    return {"headRefName": zweig, "mergedAt": "2026-12-03T00:00:00Z", "mergeCommit": {"oid": oid}}
+
+
+class _FakeTor(_FakeEnde):
+    """Ticket aus `ks-bau`, offen; `gh` loest eine Abfrage ohne `--repo` am `cwd` auf (= `ks-bau`), wie das echte `gh`."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        super().__init__(tmp_path, monkeypatch)
+        self.state = "OPEN"
+        self.praxis = [{"body": _MARKE_TEXT % "GRUEN", "createdAt": "2026-12-04T00:00:00Z"}]
+        self.code_prs = [_pr(self.zweig)]
+        self.papier_prs = []
+        self.im_stand = 0              # Merge-Commit ist Vorfahre des Marken-Stands (0) oder nicht (1)
+        self.vor_main = "0"            # `rev-list --count origin/main..<zweig>` im Ticket-Ordner
+        self.rev_antwort_fehler = False
+        self.zweig_im_ordner = True
+        self.tor_status = None         # None = Fake-Vorgabe; sonst Antwort von `status --porcelain` im Ticket-Ordner
+        self.pr_antwort = None         # rohe Antwort statt der Listen (unlesbar)
+
+    def landung(self, stand, zeit="2026-12-03T00:00:00Z"):
+        self.praxis.append({"body": "LANDE-TELEMETRIE Ticket #2118: test. Werte: x.\nSeite code\n" + stand,
+                            "createdAt": zeit})
+
+    def git(self, *args, **kw):
+        if Path(kw.get("cwd", ot.ROOT)) == self.target:
+            if args[0] in ("fetch", "merge-base", "rev-list") or args[:2] == ("branch", "--list") or (
+                    args == ("status", "--porcelain", "--untracked-files=all") and self.tor_status is not None):
+                self.protokoll_git.append((args, dict(kw)))
+                out, rc = "", 0
+                if args[0] == "merge-base":
+                    rc = self.im_stand
+                elif args[0] == "rev-list":
+                    if self.rev_antwort_fehler:
+                        raise ot.Abbruch("rev-list kaputt")
+                    out = self.vor_main + "\n"
+                elif args[:2] == ("branch", "--list"):
+                    out = self.zweig if self.zweig_im_ordner else ""
+                elif args[0] == "status":
+                    out = self.tor_status
+                assert rc in kw.get("erlaubt", (0,))
+                return SimpleNamespace(stdout=out, returncode=rc)
+        return super().git(*args, **kw)
+
+    def gh(self, *args):
+        if args[:2] == ("pr", "list"):
+            self.calls.append(("gh", *args))
+            if self.pr_antwort is not None:
+                return self.pr_antwort
+            repo = args[args.index("--repo") + 1] if "--repo" in args else CODE_REPO
+            return json.dumps(self.papier_prs if repo == PAPIER_REPO else self.code_prs)
+        if args[:2] == ("issue", "view") and "comments" in args and "labels,comments" not in args:
+            return json.dumps({"comments": self.praxis})
+        return super().gh(*args)
+
+
+def _ende(w, *args):
+    return ot.main(["ende", "--ticket", "2118", *args], naht=w)
+
+
+def test_ende_offenes_ks_bau_ticket_mit_gruener_marke_und_code_pr_schliesst(tmp_path, monkeypatch, capsys):
+    """T7-47 (V1): Marke gruen, Code-Antrag in `ks-bau` gemergt und im Marken-Stand: Tor frei, `ende` schliesst und raeumt."""
+    w = _FakeTor(tmp_path / "wirk", monkeypatch)
+    assert _ende(w, "--hans-wort", "ja") == 0
+    assert any(e[:3] == ("gh", "issue", "close") for e in w.effects)
+    assert not w.target.exists() and not w.papier.exists()
+    assert "Landung in zwei Repos" not in capsys.readouterr().err
+    w2 = _FakeTor(tmp_path / "vorschau", monkeypatch)
+    assert _ende(w2, "--pruefen") == 0
+    assert "Praxis-Lauf: gruen " + "a" * 12 + ", Merge " + "b" * 12 + " enthalten" in capsys.readouterr().out
+
+
+def _fall_keine_marke(w):
+    w.praxis = []
+
+
+def _fall_marke_rot(w):
+    w.praxis = [{"body": _MARKE_TEXT % "ROT", "createdAt": "2026-12-04T00:00:00Z"}]
+
+
+def _fall_marke_nicht_pruefbar(w):
+    w.praxis = [{"body": _MARKE_TEXT % "NICHT-PRUEFBAR", "createdAt": "2026-12-04T00:00:00Z"}]
+
+
+def _fall_marke_aelter(w):
+    w.landung("Landestand: code=GELANDET papier=GELANDET", zeit="2026-12-05T00:00:00Z")
+
+
+def _fall_merge_nicht_im_stand(w):
+    w.im_stand = 1
+
+
+def _fall_nur_papier_antrag(w):
+    w.code_prs, w.papier_prs, w.vor_main = [], [_pr(w.zweig)], "2"
+    w.landung("Landestand: code=OFFEN papier=GELANDET")
+
+
+def _fall_gh_unlesbar(w):
+    w.pr_antwort = "kein json"
+
+
+@pytest.mark.parametrize("fall", [_fall_keine_marke, _fall_marke_rot, _fall_marke_nicht_pruefbar, _fall_marke_aelter,
+                                  _fall_merge_nicht_im_stand, _fall_nur_papier_antrag, _fall_gh_unlesbar],
+                         ids=["keine-marke", "marke-rot", "nicht-pruefbar", "marke-aelter", "merge-nicht-im-stand",
+                              "nur-papier-antrag", "gh-unlesbar"])
+def test_ende_ks_bau_ticket_bleibt_zu_ohne_den_beleg(tmp_path, monkeypatch, capsys, fall):
+    """T7-48 (V1): jeder fehlende Beleg endet als "nichts geschlossen, nichts geraeumt"; ein Papier-Antrag zaehlt nicht.
+
+    Alter Stand: gruen (die Sperre schliesst alles; Absicherung, kein RED)."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    fall(w)
+    assert _ende(w, "--hans-wort", "ja") == 1
+    assert "nichts geschlossen, nichts geraeumt" in capsys.readouterr().err
+    assert w.effects == [] and w.target.exists() and w.papier.exists()
+
+
+def test_praxis_tor_fragt_den_code_antrag_im_ks_bau_repo_mit_cwd_im_ticket_ordner(tmp_path, monkeypatch):
+    """T7-49 (V1): `pr list` traegt `--repo <Eigentuemer>/ks-bau`; `fetch` und `merge-base` laufen im Ticket-Ordner."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.papier_prs = [_pr(w.zweig, "c" * 40)]            # ein Papier-Antrag, dessen Merge im ks-bau-Ordner fehlt
+    w.code_prs = []                                    # ohne Code-Antrag bleibt das Tor zu
+    assert _ende(w, "--hans-wort", "ja") == 1
+    w.code_prs = [_pr(w.zweig)]
+    assert _ende(w, "--hans-wort", "ja") == 0
+    pr = [c for c in w.calls if c[:3] == ("gh", "pr", "list")]
+    assert pr and all("--repo" in c and c[c.index("--repo") + 1] == CODE_REPO for c in pr)
+    tor = [(a, k) for a, k in w.protokoll_git
+           if a[:3] == ("fetch", "origin", "main") or a == ("merge-base", "--is-ancestor", "b" * 40, "a" * 40)]
+    assert tor and all(k.get("cwd") == w.target for a, k in tor)
+
+
+def test_ende_reines_papier_ticket_mit_leerer_code_seite_und_papier_antrag_schliesst(tmp_path, monkeypatch):
+    """T7-58 (V1, LEER): `Landestand: code=LEER papier=GELANDET`, Code-Zweig ohne Commit, Ordner sauber, Papier-Antrag
+    in `kalter-stern` gemergt, Marke gruen: `ende` schliesst. Die Papier-Abfrage traegt `--repo` aus `TICKET_REPO`,
+    die Code-Seite wird nicht gefragt."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs, w.papier_prs = [], [_pr(w.zweig)]
+    w.landung("Landestand: code=LEER papier=GELANDET (PR #77)")
+    assert _ende(w, "--hans-wort", "ja") == 0
+    assert any(e[:3] == ("gh", "issue", "close") for e in w.effects)
+    pr = [c for c in w.calls if c[:3] == ("gh", "pr", "list")]
+    assert pr and all("--repo" in c and c[c.index("--repo") + 1] == PAPIER_REPO for c in pr)
+
+
+def _leer_vor_main(w):
+    w.vor_main = "1"
+
+
+def _leer_rev_unlesbar(w):
+    w.rev_antwort_fehler = True
+
+
+def _leer_unsauber(w):
+    w.tor_status = " M datei.py\n"
+
+
+def _leer_papier_ungemergt(w):
+    w.papier_prs = []
+
+
+def _leer_zeile_fehlt(w):
+    w.praxis = w.praxis[:1]
+
+
+def _leer_code_offen(w):
+    w.praxis = w.praxis[:1]
+    w.landung("Landestand: code=OFFEN papier=GELANDET")
+
+
+def _leer_marke_rot(w):
+    w.praxis[0] = {"body": _MARKE_TEXT % "ROT", "createdAt": "2026-12-04T00:00:00Z"}
+
+
+def _leer_marke_aelter(w):
+    w.landung("Landestand: code=LEER papier=GELANDET", zeit="2026-12-05T00:00:00Z")
+
+
+@pytest.mark.parametrize("fall", [_leer_zeile_fehlt, _leer_code_offen, _leer_vor_main, _leer_unsauber,
+                                  _leer_rev_unlesbar, _leer_papier_ungemergt, _leer_marke_rot, _leer_marke_aelter],
+                         ids=["zeile-fehlt", "code-offen", "code-zweig-ungelandet", "ordner-unsauber",
+                              "rev-list-unlesbar", "papier-nicht-gemergt", "marke-rot", "marke-aelter"])
+def test_ende_leer_fall_bleibt_zu_ohne_nachweis(tmp_path, monkeypatch, fall):
+    """T7-59 (V1, LEER): je ein fehlender Nachweis, Tor bleibt zu.
+
+    Alter Stand: gruen (Absicherung, ausgewiesen). Das Tor wird bei neuem Stand direkt gelesen, damit der Fall
+    `Ordner unsauber` das Tor erreicht und nicht schon vorher an der Ordner-Pruefung endet."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs, w.papier_prs = [], [_pr(w.zweig)]
+    w.landung("Landestand: code=LEER papier=GELANDET")
+    fall(w)
+    if not hasattr(ot, "code_seite"):                   # alter Stand: die Sperre schliesst alles
+        assert _ende(w, "--hans-wort", "ja") == 1
+        return
+    frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
+    assert frei is False and tor
+    assert w.effects == []
