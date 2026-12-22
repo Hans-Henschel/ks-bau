@@ -241,7 +241,8 @@ def _weg_herkunft(adresse):
     return "ks-bau" if treffer.group(1).lower() == "ks-bau" else "alt"
 
 
-def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=None):
+def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=None,
+             papier_ordner=None):
     """Weg eines BESTEHENDEN Tickets: `"ks-bau"`, `"alt"` oder `None` (kein Ordner, kein Zweig: Ticket ohne
     Weg; nur dann darf der Aufrufer auf den Schalter `ticket_weg()` zurueckfallen). Liest die Umgebung nie
     selbst (T7-5). Jeder unklare Fall endet laut vor jeder Wirkung, nie still als `alt` (Plan B'7.3b (b)).
@@ -251,8 +252,10 @@ def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=
     Ohne `ordner`: (2a) Zweig `ticket/<nr>-*` im ks-bau-Klon (lokal oder auf origin; fehlt der Klon-Ordner, entfaellt
     (2a), ist er nicht lesbar, endet es laut), (2b) Papier-Ordner, (2c) Zweig nur im Papier-Repo: Ruhe-Vermerk
     und Marke `projekt:ks-bau` entscheiden, (2d) jede andere Lage endet laut, (2e) nichts da: `None`.
-    `git_fn` und `gh_fn` ersetzen nur die Prozess-Naht, `klon` und `papier_repo` nur die Orte der beiden
-    Grundkopien (Aufrufer mit eigener Naht, Tests); ohne sie gelten `grundkopie_von(...)`."""
+    `git_fn` und `gh_fn` ersetzen nur die Prozess-Naht, `klon`, `papier_repo` und `papier_ordner` nur die Orte
+    der beiden Grundkopien und des Papier-Ordners (Aufrufer mit eigener Naht, Tests); ohne sie gelten
+    `grundkopie_von(...)` und `papier_pfad(nr)`. Ohne Ordner zuerst Papier-Ordner und lokale Zweige, origin (Netz) nur,
+    wenn lokal nichts steht."""
     nr = str(nr)
     g = git_fn or git
     h = gh_fn or _gh
@@ -278,29 +281,38 @@ def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=
 
     muster = "ticket/%s-*" % nr
 
-    def zweige(repo, wo):
-        """True, wenn lokal oder auf origin ein Zweig `ticket/<nr>-*` steht; unlesbar endet laut."""
-        lokal, grund = lesen("branch", "--list", muster, "--format=%(refname:short)", cwd=repo)
-        if lokal is None:
+    def lokal(repo, wo):
+        """True, wenn lokal ein Zweig `ticket/<nr>-*` steht; unlesbar endet laut."""
+        aus, grund = lesen("branch", "--list", muster, "--format=%(refname:short)", cwd=repo)
+        if aus is None:
             sys.exit("ABBRUCH: Weg von #%s nicht bestimmbar: %s (%s) nicht lesbar: %s; nichts geaendert"
                      % (nr, wo, repo, grund))
-        fern, grund = lesen("ls-remote", "--heads", "origin", muster, cwd=repo)
-        if fern is None:
+        return bool(aus.split())
+
+    def fern(repo, wo):
+        """True, wenn origin einen Zweig `ticket/<nr>-*` fuehrt (Netz); unlesbar endet laut."""
+        aus, grund = lesen("ls-remote", "--heads", "origin", muster, cwd=repo)
+        if aus is None:
             sys.exit("ABBRUCH: Weg von #%s nicht bestimmbar: origin von %s (%s) nicht lesbar: %s; nichts geaendert"
                      % (nr, wo, repo, grund))
-        return bool(lokal.split() or fern.split())
+        return bool(aus.split())
 
-    klon = Path(klon) if klon is not None else grundkopie_von(WERKZEUG_PROJEKT)
-    klon_hat = zweige(klon, "ks-bau-Klon") if klon.is_dir() else False
-    papier = papier_pfad(nr)
-    if papier.is_dir():
+    # Reihenfolge (cr-6): erst die lokalen Belege (Papier-Ordner, lokale Zweige), origin (Netz) nur, wenn lokal nichts steht
+    papier = Path(papier_ordner) if papier_ordner is not None else papier_pfad(nr)
+    if papier.is_dir():                                                # (2b)
         zweig, grund = lesen("rev-parse", "--abbrev-ref", "HEAD", cwd=papier)
         if zweig is not None and re.fullmatch(r"ticket/%s-.+" % re.escape(nr), zweig.strip()):
             return "ks-bau"
         sys.exit("ABBRUCH: Weg von #%s nicht eindeutig: Papier-Ordner %s traegt keinen Ticket-Zweig; nichts geaendert"
                  % (nr, papier))
+    klon = Path(klon) if klon is not None else grundkopie_von(WERKZEUG_PROJEKT)
     papier_repo = Path(papier_repo) if papier_repo is not None else grundkopie_von(PAPIER_PROJEKT)
-    papier_hat = zweige(papier_repo, "Papier-Repo")
+    klon_da = klon.is_dir()
+    klon_hat = lokal(klon, "ks-bau-Klon") if klon_da else False
+    papier_hat = lokal(papier_repo, "Papier-Repo")
+    if not klon_hat and not papier_hat:                                # lokal nichts: erst jetzt origin fragen
+        klon_hat = fern(klon, "ks-bau-Klon") if klon_da else False
+        papier_hat = fern(papier_repo, "Papier-Repo")
     if not klon_hat and not papier_hat:
         return None                                                    # (2e)
 

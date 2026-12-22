@@ -681,6 +681,10 @@ class Naht:
     def grundkopie_pfad(self, projekt):
         return self.legacy.grundkopie_von(projekt)
 
+    def werkstueck_pfad(self, projekt, nr):
+        """Ordner `<Ablage>/<projekt>/<nr>` ueber die Naht (Weg-Erkennung: Papier-Ordner, nie am echten Rechner vorbei)."""
+        return self.legacy._werkstueck_pfad(projekt, nr)
+
     def legacy_git(self, *args, cwd=None, check=True):
         """Legacy-`git` auf der Naht: die Bibliothek oeffnet keinen zweiten Prozess-Weg, und ein
         Test ersetzt einen Prozess statt jeder Legacy-Funktion. `check=False` fragt nur nach
@@ -1174,7 +1178,7 @@ def werkstueck_raeumen(naht, w, beleg):
 def weg_erkennen(naht, nr, ordner=None):
     """Weg eines bestehenden Tickets (`ticket_sitzung.weg_von`) ueber die Prozess-Naht: `"ks-bau"`, `"alt"` oder
     `None` (Ticket ohne Weg); ein unklarer Fall endet als `Abbruch` vor jeder Wirkung (W-KSBAU-6 B'7.3b (b))."""
-    from ticket_sitzung import weg_von, WERKZEUG_PROJEKT
+    from ticket_sitzung import weg_von, WERKZEUG_PROJEKT, PAPIER_PROJEKT
 
     def git_lesen(*args, cwd=None, check=True):
         try:
@@ -1185,8 +1189,11 @@ def weg_erkennen(naht, nr, ordner=None):
     try:
         if ordner is not None:
             return weg_von(nr, ordner, git_fn=git_lesen, gh_fn=naht.gh)
-        # Orte der Grundkopien ueber dieselbe Naht wie `worktrees()`, nie am echten Rechner (KS_SYSTEM_ORT) vorbei
-        return weg_von(nr, ordner, git_fn=git_lesen, gh_fn=naht.gh, klon=naht.grundkopie_pfad(WERKZEUG_PROJEKT))
+        # Orte der Grundkopien und des Papier-Ordners ueber dieselbe Naht wie `worktrees()`, nie am echten Rechner
+        # (KS_SYSTEM_ORT, Ablage, Hauptordner) vorbei (cr-4)
+        return weg_von(nr, ordner, git_fn=git_lesen, gh_fn=naht.gh, klon=naht.grundkopie_pfad(WERKZEUG_PROJEKT),
+                       papier_repo=naht.grundkopie_pfad(PAPIER_PROJEKT),
+                       papier_ordner=naht.werkstueck_pfad(PAPIER_PROJEKT, nr))
     except SystemExit as exc:
         raise Abbruch(str(exc.code)) from exc
 
@@ -1208,14 +1215,25 @@ def worktrees(naht, zeit=None):
     if (klon / ".git").exists():
         quellen.append(klon)
     ziele = {}
+    beginn = None if zeit is None else time.monotonic()    # Uhr nur mit Frist (Fern-Anlage lebt ohne Stoppuhr)
     for repo in quellen:
         pfad, zweig, prunable = None, None, False
+        rest = None if zeit is None else zeit - (time.monotonic() - beginn)    # eine Grenze fuer beide Aufrufe (cr-5)
+        if rest is not None and rest <= 0:
+            raise Abbruch(f"git worktree list: Zeitgrenze {zeit} s")
         try:
             roh = naht.git("worktree", "list", "--porcelain", "-z",
                            **({} if repo is None else {"cwd": repo}),
-                           **({} if zeit is None else {"zeit": zeit})).stdout
+                           **({} if rest is None else {"zeit": rest})).stdout
         except subprocess.TimeoutExpired as exc:          # nur mit `zeit` moeglich
             raise Abbruch(f"git worktree list: Zeitgrenze {zeit} s") from exc
+        except (Abbruch, OSError) as exc:
+            if repo is None:
+                raise
+            # zweite Quelle unlesbar: keine zweite Quelle, kein Abbruch, aber laut (cr-5)
+            print(f"HINWEIS: ks-bau-Klon {repo} nicht lesbar (git worktree list: {exc}); "
+                  "seine Ordner fehlen in dieser Liste", file=sys.stderr)
+            continue
         for zeile in roh.split("\0"):
             if zeile.startswith("worktree "):
                 pfad = Path(zeile[9:])
@@ -5204,7 +5222,11 @@ def starten(naht, args):
     weg = None
     if args.nr is not None and not args.titel:
         vorhandene = [z for z in worktrees(naht) if z.nr == str(args.nr)]
-        weg = weg_erkennen(naht, args.nr, vorhandene[0].pfad if vorhandene else None)
+        # cr-2: fehlt der Ordner auf der Platte (`prunable`), gilt der Weg ohne Ordner; der E4-(0)-Hinweis kommt danach
+        bestehend = [z for z in vorhandene if not z.prunable and Path(z.pfad).is_dir()]
+        weg = weg_erkennen(naht, args.nr, bestehend[0].pfad if bestehend else None)
+        if args.rechner and weg == "ks-bau":                 # cr-3: die Sperre folgt dem erkannten Weg, nicht nur dem Schalter
+            raise Abbruch(FERN_SPERRE_TEXT)
     try:
         weg = weg or ticket_weg()
         bau_klon = ks_bau_klon() if weg == "ks-bau" else None

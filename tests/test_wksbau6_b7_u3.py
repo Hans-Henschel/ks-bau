@@ -382,3 +382,136 @@ def test_worktrees_liest_den_klon_ueber_die_naht_nicht_am_echten_rechner(tmp_pat
         return SimpleNamespace(stdout="")
     n = SimpleNamespace(git=git, grundkopie_pfad=lambda projekt: tmp_path / "nicht-vorhanden")
     assert ot.worktrees(n) == [] and aufrufe == [None]
+
+
+# --- Runde 5 (Audit cr-c6c5d3ae10a1-37ff6d8-2 bis -6): Unterfaelle von T7-41 bis T7-46 --------------------------
+
+def _ist_netz(a):
+    return a[0] == "ls-remote"
+
+
+def test_weg_von_ohne_ordner_fragt_origin_erst_wenn_lokal_nichts_steht(welt):
+    """T7-42 (cr-6): Papier-Ordner und lokale Zweige zuerst; origin (Netz) nur, wenn lokal nichts steht;
+    ein defektes origin des Klons blockiert den klaren Fall mit Papier-Ordner nicht."""
+    welt.zweig_im_klon("9630", auf_origin=False)                          # nur lokal, nie gepusht
+    welt.protokoll.clear()
+    assert ts.weg_von("9630") == "ks-bau"
+    assert not any(_ist_netz(a) for a in welt.protokoll)
+    welt.papier_ordner("9631")
+    _g(welt.klon, "remote", "set-url", "origin", str(welt.tmp / "gibt-es-nicht.git"))   # Klon-origin unerreichbar
+    _g(welt.haupt, "remote", "set-url", "origin", str(welt.tmp / "gibt-es-auch-nicht.git"))
+    welt.protokoll.clear()
+    assert ts.weg_von("9631") == "ks-bau"                                  # Papier-Ordner vor jeder Klon-Abfrage
+    assert not any(_ist_netz(a) for a in welt.protokoll)
+    welt.zweig_im_papier("9632")                                           # lokaler Papier-Zweig + Vermerk, kein Netz
+    welt.kommentare = ["<!-- ks-ruht #9632 ticket/9632-x@" + "a" * 40 + " -->\nRuhen"]
+    welt.protokoll.clear()
+    assert ts.weg_von("9632") == "alt"
+    assert not any(_ist_netz(a) for a in welt.protokoll)
+    welt.protokoll.clear()
+    with pytest.raises(SystemExit) as exc:                                 # nichts lokal: jetzt wird origin gefragt und endet laut
+        ts.weg_von("9633")
+    assert "origin" in str(exc.value.code) and "nichts geaendert" in str(exc.value.code)
+    assert any(_ist_netz(a) for a in welt.protokoll)
+
+
+def _echte_naht(welt):
+    def git(*args, cwd=None, erlaubt=(0,), **kw):
+        p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL, check=False)
+        if p.returncode not in erlaubt:
+            raise ot.Abbruch("git: Exit %s" % p.returncode)
+        return p
+    return SimpleNamespace(
+        git=git, gh=lambda *a, **k: welt.gh(*a),
+        grundkopie_pfad=lambda projekt: welt.klon if projekt == ts.WERKZEUG_PROJEKT else welt.haupt,
+        werkstueck_pfad=lambda projekt, nr: welt.ablage / projekt / str(nr))
+
+
+def test_weg_erkennen_liest_papier_repo_und_papier_ordner_ueber_die_naht(welt, monkeypatch):
+    """T7-41 (cr-4): Papier-Repo und Papier-Ordner kommen von der Naht, nie vom echten Rechner (`grundkopie_von`, `papier_pfad`)."""
+    def echter_rechner(*a, **k):
+        raise AssertionError("echter Rechner gelesen")
+    monkeypatch.setattr(ts, "grundkopie_von", echter_rechner)
+    monkeypatch.setattr(ts, "papier_pfad", echter_rechner)
+    naht = _echte_naht(welt)
+    assert ot.weg_erkennen(naht, "9640") is None
+    welt.zweig_im_papier("9641")
+    welt.kommentare = ["<!-- ks-ruht #9641 ticket/9641-x@" + "a" * 40 + " -->\nRuhen"]
+    assert ot.weg_erkennen(naht, "9641") == "alt"
+    welt.papier_ordner("9642")
+    assert ot.weg_erkennen(naht, "9642") == "ks-bau"
+
+
+def _ohne_ordner_cwd(w):
+    """V7-Begruendung: der Fake kennt die Herkunft nur je Pfad; ein fehlender Ordner kann git nicht starten."""
+    alt = w.git
+
+    def git(*args, **kw):
+        if args[:3] == ("remote", "get-url", "origin") and not os.path.isdir(str(kw.get("cwd"))):
+            raise ot.Abbruch("cwd fehlt: %s" % kw.get("cwd"))
+        return alt(*args, **kw)
+    w.git = git
+
+
+def test_auf_mit_fehlendem_ordner_nennt_den_e4_hinweis_statt_weg_nicht_bestimmbar(tmp_path, monkeypatch, capsys):
+    """T7-44 (cr-2): Git fuehrt den Ordner, er fehlt auf der Platte: der benannte E4-(0)-Abbruch mit `ruhen`-Hinweis."""
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "ablage"))
+    w = FakeAuf(tmp_path, monkeypatch)
+    monkeypatch.delenv("KS_TICKET_WEG", raising=False)
+    w.ziele.append((tmp_path / "weg" / "2700", "ticket/2700-x"))
+    w.lokale_ticket_zweige = ["ticket/2700-x"]
+    w.remote_zweige = {"ticket/2700-x": "d" * 40}
+    _ohne_ordner_cwd(w)
+    assert ot.main(["auf", "2700"], naht=w) == 1
+    fehler = capsys.readouterr().err
+    assert "nicht bestimmbar" not in fehler
+    assert "fehlt auf der Platte" in fehler and "ruhen --ticket 2700" in fehler
+
+
+def test_auf_rechner_fuer_ks_bau_ticket_bleibt_gesperrt_auch_bei_schalter_alt(tmp_path, monkeypatch, capsys):
+    """T7-44 (cr-3): `--rechner` und erkannter Weg `ks-bau` enden mit `FERN_SPERRE_TEXT`, auch wenn der Schalter `alt` ist."""
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "ablage"))
+    w = FakeAuf(tmp_path, monkeypatch)
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")
+    ordner = tmp_path / "worktrees" / "2700"
+    ordner.mkdir(parents=True)
+    w.ziele.append((ordner, "ticket/2700-x"))
+    w.herkunft[ordner] = "https://github.com/Hans-Henschel/ks-bau.git"
+    klon_aufrufe = []
+    monkeypatch.setattr(ts, "ks_bau_klon", lambda: klon_aufrufe.append(1) or pytest.fail("ks-bau-Klon gefragt"))
+    assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 1
+    assert ot.FERN_SPERRE_TEXT in capsys.readouterr().err
+    assert klon_aufrufe == [] and w.log == []
+
+
+def _klon_naht(klon, git):
+    return SimpleNamespace(git=git, grundkopie_pfad=lambda projekt: klon)
+
+
+def test_worktrees_ein_defekter_klon_bricht_nicht_ab_und_die_frist_gilt_fuer_beide_aufrufe(tmp_path, monkeypatch, capsys):
+    """T7-46 (cr-5): Klon unlesbar: Hinweiszeile, keine zweite Quelle, kein Abbruch; `zeit` ist EINE Grenze fuer beide Aufrufe."""
+    klon = tmp_path / "klon"
+    (klon / ".git").mkdir(parents=True)
+    roh = "worktree %s\0branch refs/heads/ticket/9102-x\0\0" % (tmp_path / "9102")
+
+    def kaputt(*args, **kw):
+        if kw.get("cwd") == klon:
+            raise ot.Abbruch("git worktree list: Exit 128")
+        return SimpleNamespace(stdout=roh)
+    ziele = ot.worktrees(_klon_naht(klon, kaputt))
+    assert [z.nr for z in ziele] == ["9102"]
+    assert "HINWEIS" in capsys.readouterr().err
+    zeiten = []
+
+    def messend(*args, **kw):
+        zeiten.append(kw.get("zeit"))
+        return SimpleNamespace(stdout="")
+    uhr = iter([100.0, 100.0, 100.07])
+    monkeypatch.setattr(ot.time, "monotonic", lambda: next(uhr))
+    ot.worktrees(_klon_naht(klon, messend), zeit=0.15)
+    assert zeiten[0] == pytest.approx(0.15) and zeiten[1] == pytest.approx(0.08)      # Restzeit, nicht je Aufruf 0,15
+    uhr2 = iter([100.0, 100.0, 100.2])
+    monkeypatch.setattr(ot.time, "monotonic", lambda: next(uhr2))
+    with pytest.raises(ot.Abbruch, match="Zeitgrenze"):
+        ot.worktrees(_klon_naht(klon, messend), zeit=0.15)

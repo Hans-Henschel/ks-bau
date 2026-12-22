@@ -107,9 +107,14 @@ class Fake:
         return nachzug._veraltet(cwd)
 
     def grundkopie_pfad(self, projekt):
-        assert projekt == "ks-bau"
         # F5: kein Zugriff auf den echten Rechner-Klon in der alten Testwelt.
-        return self.caller.parent / "ks-bau-nicht-vorhanden"
+        # V7 (#5280, cr-4): die Weg-Erkennung fragt auch das Papier-Repo ueber die Naht (vorher nur den Klon).
+        assert projekt in ("ks-bau", "kalter-stern")
+        return self.caller.parent / (projekt + "-nicht-vorhanden")
+
+    def werkstueck_pfad(self, projekt, nr):
+        # V7 (#5280, cr-4): der Papier-Ordner der Weg-Erkennung kommt ueber die Naht, nie vom echten Rechner.
+        return self.caller.parent / (projekt + "-werkstuecke-nicht-vorhanden") / str(nr)
 
     def werkstuecke(self, nr):
         return []
@@ -434,8 +439,11 @@ class FernNaht:
         return ""
 
     def grundkopie_pfad(self, projekt):
-        assert projekt == "ks-bau"
-        return Path(lesen()["path"]).parent / "ks-bau-nicht-vorhanden"
+        assert projekt in ("ks-bau", "kalter-stern")    # V7 (#5280, cr-4): die Weg-Erkennung fragt auch das Papier-Repo ueber die Naht
+        return Path(lesen()["path"]).parent / (projekt + "-nicht-vorhanden")
+
+    def werkstueck_pfad(self, projekt, nr):             # V7 (#5280, cr-4): Papier-Ordner ueber die Naht
+        return Path(lesen()["path"]).parent / (projekt + "-werkstuecke-nicht-vorhanden") / str(nr)
 
     def werkstuecke(self, nr):
         return []
@@ -4736,8 +4744,13 @@ class FakeFremdAuf(FakeAuf):
     def grundkopie_pfad(self, projekt):
         if projekt == "ks-bau":      # V7 (#5280): `worktrees()` fragt immer auch den ks-bau-Klon; hier gibt es keinen
             return self.ablage / "ks-bau-nicht-vorhanden"
+        if projekt == "kalter-stern":   # V7 (#5280, cr-4): die Weg-Erkennung fragt auch das Papier-Repo ueber die Naht
+            return self.ablage / "kalter-stern-nicht-vorhanden"
         assert projekt == "spiel"
         return self.haupt
+
+    def werkstueck_pfad(self, projekt, nr):    # V7 (#5280, cr-4): Papier-Ordner ueber die Naht
+        return self.ablage / (projekt + "-werkstuecke-nicht-vorhanden") / str(nr)
 
     def werkstueck_anlegen(self, nr, projekt, zweig):
         self.log.append(("werkstueck", nr, projekt, zweig))
