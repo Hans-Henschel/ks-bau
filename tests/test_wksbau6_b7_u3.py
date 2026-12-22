@@ -655,7 +655,11 @@ def test_halter_nach_fehler_meldet_unlesbaren_klon_als_registrierung_nicht_besti
         return SimpleNamespace(stdout="")
     monkeypatch.setattr(ot, "halter_lesen", lambda naht, pfad: SimpleNamespace(
         treffer=[], fehler=[], nicht_lesbar=0, nicht_lesbar_eigen=0))
-    text = ot.halter_nach_fehler(_klon_naht(klon, kaputt), "9102", tmp_path / "9102", "rm scheitert")
+    naht = _klon_naht(klon, kaputt)
+    # V7 (Audit 45755a55a9b6, cr-4; gewollte Vertragsaenderung, Aussage unveraendert): `halter_nach_fehler` reicht `nr` durch, die
+    # Weg-Pruefung liest dann das Issue; der Fake bekommt `gh` (ohne Ruhe-Vermerk), die Erwartung bleibt "nicht bestimmbar".
+    naht.gh = lambda *a: json.dumps({"comments": []})
+    text = ot.halter_nach_fehler(naht, "9102", tmp_path / "9102", "rm scheitert")
     assert "Registrierung nicht bestimmbar" in text
 
 
@@ -1814,7 +1818,7 @@ def test_zaehler_stand_erhoehter_schluessel_steht_nur_in_offen_doppelt_ist_ein_d
     _schreibe(repo, "scripts/a.py", ('x = "%sfoo"\n' % _G_LW) * 3)
     _g(repo, "add", "-A")
     code, text = _stand_lauf(repo, capsys)
-    assert code == 0 and "Treffer in offen.txt: 1" in text, text
+    assert code == 0 and "Treffer in offen.txt: 3" in text, text  # Summe der Gesamtwerte (Spalte 3), nicht Zeilenzahl (Audit gc-s0-v0-1)
     for stand_zahl, offen_zahl in ((1, 3), (3, 3), (1, 1)):
         _schreibe(repo, "config/ks_bau_zaehler_stand.txt",
                   "".join(z + "\n" for z in ["C3\tscripts/a.py\t%d" % stand_zahl] + rest))
@@ -1844,3 +1848,132 @@ def test_zaehler_stand_und_offen_entsprechen_dem_baum(capsys):
     code, text = _stand_lauf(wurzel, capsys)
     assert code == 0, text
     assert "Treffer in offen.txt: " in text
+
+
+# --- Sammel-Nachbesserung (Audit 45755a55a9b6): cr-3 und cr-8 ------------------------------------------------------------
+def test_schliessen_gegenprobe_liest_den_papier_ort_ohne_root_naht(tmp_path, monkeypatch):
+    """cr-3: `worker_prueftermin.ROOT` ist `None`; `schliessen_gegenprobe.prueftermin_marker` nimmt den Ort aus
+    `papier_wurzel()` (`KS_PAPIER_ROOT`). Gefangener Fehler: `None / Pfad` -> TypeError, nicht gefangen."""
+    import json
+    import worker_prueftermin as wp
+    import schliessen_gegenprobe as gp
+    papier = _papier_basis_naht(tmp_path, monkeypatch)
+    monkeypatch.setattr(wp, "ROOT", None)
+    zeit = papier / "docs/worker/zeitplan.json"
+    zeit.parent.mkdir(parents=True)
+    zeit.write_text(json.dumps({"chats": {"system": {"ticket": 1}, "newsfeed": {"ticket": 2}}, "toleranz_min": 120, "erneuern": "0 8 * * 1,3,5",
+                                "routinen": [{"routine": "prueftermin", "gruppe": "system", "cron": "30 8 * * 2",
+                                              "seit": "2026-12-09", "aktiv": True, "lang": False,
+                                              "befehl": "python worker_start.py prueftermin"}]}), encoding="utf-8")
+    zeile = "Pr\u00fcftermin bei Routine prueftermin: docs/nix/BAUPLAN_X.md \u00b7 2026-12-30"
+    rest, grund, frei = gp.prueftermin_marker(zeile, 571)
+    assert frei is False and grund == "Plan-Pfad existiert nicht", (grund, rest)
+
+
+def test_papier_ort_der_vier_skripte_haengt_nicht_am_aufrufverzeichnis(tmp_path, monkeypatch):
+    """cr-8: ohne `KS_PAPIER_ROOT` ist der Ort aus einem Wegwerf-Verzeichnis ausserhalb des Repos derselbe wie aus der
+    Repo-Wurzel. Gefangener Fehler: `papier_basis()` ohne `workspace_root` haengt am aktuellen Verzeichnis."""
+    import importlib
+    import worker_prueftermin as wp
+    import zaehlweg_leitung as zl
+    hm = importlib.import_module("scripts.harness_vergleich_messung")
+    monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    monkeypatch.setattr(wp, "ROOT", None)
+    import wurzeln
+    from scripts import wurzeln as wurzeln_pkg
+    for w in (wurzeln, wurzeln_pkg):
+        monkeypatch.setattr(w, "ticket_papier_ordner", lambda *a, **k: None)  # nur die Kette `workspace_root` pruefen
+    wurzel = Path(__file__).resolve().parents[1]
+    fremd = tmp_path / "ausserhalb"
+    fremd.mkdir()
+    monkeypatch.chdir(wurzel)
+    drin = (wp.papier_wurzel(), zl.basis(), hm.beleg_pfad())
+    monkeypatch.chdir(fremd)
+    assert (wp.papier_wurzel(), zl.basis(), hm.beleg_pfad()) == drin
+
+
+def test_praxis_tor_ks_bau_nimmt_fuer_die_code_seite_nur_marken_art_code(tmp_path, monkeypatch, capsys):
+    """T7-48 (Audit 45755a55a9b6, cr-5): neuere Papier-Marke (Commit in `kalter-stern`) neben einer Code-Marke: die Pruefung im
+    Code-Klon nimmt den Commit der Code-Marke; nur eine Papier-Marke gibt die Code-Seite nicht frei.
+    Gefangener Fehler: die neueste Marke beider Arten wird gegen den Code-Merge geprueft (Exit 128 / falscher Beleg)."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    papier_marke = {"body": (_MARKE_TEXT % "GRUEN").replace("a" * 40, "c" * 40).replace("art=code", "art=papier"),
+                    "createdAt": "2026-12-05T00:00:00Z"}
+    w.praxis.append(papier_marke)
+    assert _ende(w, "--hans-wort", "ja") == 0
+    merge_base = [a for a, k in w.protokoll_git if a[:2] == ("merge-base", "--is-ancestor") and a[2] == "b" * 40]
+    assert merge_base and all(a[3] == "a" * 40 for a in merge_base), merge_base
+    w2 = _FakeTor(tmp_path / "zwei", monkeypatch) if (tmp_path / "zwei").mkdir() is None else None
+    w2.praxis = [papier_marke]
+    capsys.readouterr()
+    assert _ende(w2, "--hans-wort", "ja") == 1
+    assert "nichts geschlossen, nichts geraeumt" in capsys.readouterr().err
+
+
+def test_ruhen_ohne_ordner_traegt_eine_hauptordner_registrierung_im_papier_repo_aus(tmp_path, monkeypatch, capsys):
+    """T7-53 (Audit 45755a55a9b6, cr-6): `ruhen_ohne_ordner` mit einer Registrierung des Hauptordners (`repo is None`, Ordner fehlt):
+    sie gehoert zur Papier-Seite und wird im Papier-Repo ausgetragen, nie als Code-Seite im Klon gesucht. Eine Registrierung an
+    einem Pfad, der nicht der Papier-Ordner ist, bricht vor jeder Wirkung mit dem Pfad ab.
+    Gefangener Fehler: die Registrierung wird als Code-Ordner im Klon gesucht und bleibt stehen (Zweig nicht loeschbar)."""
+    handgriffe_abfangen(monkeypatch)
+    w = KWelt(tmp_path / "w", monkeypatch)
+    w.entry = w.code_entry = False
+    _rm(w.target)
+    _rm(w.code)
+    _rgit(w.klon, "worktree", "remove", "--force", str(w.code))   # nur die Papier-Registrierung bleibt stehen
+    monkeypatch.setattr(ot, "worktrees", lambda *a, **k: [ot.Ziel(w.target, RZWEIG)])
+    rc, out = ruhen_lauf(w, capsys)
+    assert rc == 0 and "ruht" in out, out
+    entfernt = [(Path(c), ot.norm(a[-1])) for _, a, c in w.git_cwd if a[:3] == ("worktree", "remove", "--force")]
+    assert (w.haupt, ot.norm(w.target)) in entfernt and all(c != w.klon or p != ot.norm(w.target) for c, p in entfernt)
+    assert not _rgit(w.haupt, "branch", "--list", RZWEIG)
+
+
+def test_ruhen_ohne_ordner_bricht_bei_unerklaerlicher_hauptordner_registrierung_ohne_wirkung_ab(tmp_path, monkeypatch, capsys):
+    """T7-53 (cr-6): Hauptordner-Eintrag an fremdem Pfad bei einem ks-bau-Ticket: Abbruch mit Pfad, kein Vermerk, kein Push."""
+    handgriffe_abfangen(monkeypatch)
+    w = KWelt(tmp_path / "w", monkeypatch)
+    fremd = tmp_path / "irgendwo" / RNR
+    monkeypatch.setattr(ot, "worktrees", lambda *a, **k: [ot.Ziel(fremd, RZWEIG)])
+    rc, out = ruhen_lauf(w, capsys)
+    assert rc != 0 and str(fremd) in out and "nichts geändert" in out, out
+    assert w.vermerke() == [] and w.effects == []
+
+
+def test_halter_nach_fehler_reicht_die_ticket_nummer_an_worktrees(tmp_path, monkeypatch):
+    """T7-46 (Audit 45755a55a9b6, cr-4): `halter_nach_fehler` fragt `worktrees()` mit `nr`; ohne sie brach ein Alt-Ticket bei
+    unlesbarem Klon ab. Gefangener Fehler: `worktrees(naht)` ohne `nr` (Aufruf aus dem Raeum-Weg)."""
+    aufrufe = []
+
+    def spaeh(naht, zeit=None, lesend=False, nr=None, sammel=False):
+        aufrufe.append(nr)
+        return []
+    monkeypatch.setattr(ot, "worktrees", spaeh)
+    monkeypatch.setattr(ot, "halter_lesen", lambda naht, pfad: SimpleNamespace(fehler=[], nicht_lesbar=0, nicht_lesbar_eigen=0))
+    monkeypatch.setattr(ot, "halter_text", lambda h: "")
+    try:
+        ot.halter_nach_fehler(SimpleNamespace(), "9191", tmp_path / "x", "Fehler")
+    except Exception:
+        pass
+    assert aufrufe == ["9191"]
+
+
+def test_auf_rechner_faehrt_die_weg_erkennung_nicht_am_lokalen_rechner(tmp_path, monkeypatch, capsys):
+    """T7-44 (Audit 45755a55a9b6, cr-7): `auf <nr> --rechner` bei Schalter `alt` und ohne lokalen Ordner: die lokale Weg-Erkennung
+    (Klon, Vermerk) laeuft nicht; die Ausfuehrung scheitert nicht an "Weg nicht bestimmbar". Gefangener Fehler: ein Fern-Ticket
+    bricht lokal ab, weil Klon oder Vermerk des anderen Rechners hier fehlen."""
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "ablage"))
+    w = FakeAuf(tmp_path, monkeypatch)
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")
+    aufrufe = []
+
+    def nie(*a, **k):
+        aufrufe.append(a)
+        raise ot.Abbruch("Weg von #2701 nicht bestimmbar (Test)")
+    monkeypatch.setattr(ot, "weg_erkennen", nie)
+    try:
+        ot.main(["auf", "2701", "--rechner", "razer"], naht=w)
+    except AssertionError:
+        pass          # `FakeAuf` kennt nur den lokalen Start (terminal create statt agent launch); hier zaehlt nur das Davor
+    assert aufrufe == []
+    assert "Weg von #2701 nicht bestimmbar" not in capsys.readouterr().err

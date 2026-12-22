@@ -1547,7 +1547,7 @@ def halter_nach_fehler(naht, nr, pfad, fehlertext):
     Exit!=0). Je nach Git-Registrierung nach dem Fehlschlag (`git worktree list`)."""
     h = halter_lesen(naht, pfad)
     try:
-        registriert = any(norm(z.pfad) == norm(pfad) for z in worktrees(naht))   # Schreib-Modus: unlesbarer Klon => None
+        registriert = any(norm(z.pfad) == norm(pfad) for z in worktrees(naht, nr=str(nr)))   # `nr`: Alt-Ticket bricht bei unlesbarem Klon nicht ab (cr-4)
     except (Abbruch, OSError) as exc:
         registriert, h.fehler = None, [*h.fehler, f"Registrierung nicht lesbar: {exc}"]
     if registriert is not True:
@@ -2979,8 +2979,13 @@ def _ruhe_seiten(naht, nr, ziel):
     `papier_ordner_von()` (`KS_PAPIER_ROOT`/`papier_root`), im Test ein Fake (Runde 2, gc-s1-v0-3)."""
     from ticket_sitzung import PAPIER_PROJEKT, WERKZEUG_PROJEKT
     klon = Path(ziel.repo) if ziel is not None and ziel.repo is not None else Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
-    code = Path(ziel.pfad) if ziel is not None and ziel.pfad is not None else None
+    code = Path(ziel.pfad) if ziel is not None and ziel.pfad is not None and ziel.repo is not None else None
     soll = Path(naht.papier_soll(nr))
+    if ziel is not None and ziel.repo is None and ziel.pfad is not None and norm(ziel.pfad) != norm(soll):
+        # Audit 45755a55a9b6 (cr-6): eine Hauptordner-Registrierung (Repo `kalter-stern`, Ordner fehlt) ist die Papier-Seite am Soll-Pfad;
+        # an einem anderen Pfad ist sie bei einem ks-bau-Ticket unerklaerlich: nie als Code-Seite im Klon suchen, Abbruch vor jeder Wirkung.
+        raise Abbruch(f"Registrierung {ziel.pfad} (Hauptordner) bei einem ks-bau-Ticket nicht erklaerbar "
+                      f"(Papier-Ordner waere {soll}); nichts geändert")
     papier = naht.papier_vorhanden(nr, code)
     return (_RuheSeite("papier", "", Path(naht.grundkopie_pfad(PAPIER_PROJEKT)),
                        None if papier is None else Path(papier), soll),
@@ -3384,33 +3389,53 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
                 return True, ("Praxis-Tor entfaellt: kein Ticket-Ordner, "
                               "kein gemergter Ticket-PR (#4324)")
             return False, f"Praxis-Lauf: keine Marke; {handgriff}"
+        landung = _letzte_landung(kommentare, nr)
+
+        def marke_tor(eintrag):
+            """Tor-Zeile fuer eine Marke (nicht pruefbar, rot, aelter als die letzte Landung) oder `None`."""
+            m = eintrag[2]
+            if m.get("nicht_pruefbar"):
+                # #3839 E10b: Kontingent-Mangel ist kein Fehler, aber auch kein
+                # Beleg — nur GRUEN gibt das Schliessen frei (E11 unveraendert).
+                return (f"Praxis-Lauf nicht pruefbar (Kontingent) "
+                        f"({m['commit'][:12]}) — Lauf wiederholen, sobald ein "
+                        f"Pruefer-Kontingent frei ist; {handgriff}")
+            if not m["gruen"]:
+                return f"Praxis-Lauf: Marke rot ({m['commit'][:12]}); {handgriff}"
+            if landung is not None and eintrag[:2] <= landung[:2]:
+                return (f"Praxis-Lauf: Marke ({eintrag[3]}) aelter als letzte "
+                        f"Landung ({landung[2]}); {handgriff}")
+            return None
+
         marken_eintrag = max(marken, key=lambda m: (m[0], m[1]))
         marke = marken_eintrag[2]
-        if marke.get("nicht_pruefbar"):
-            # #3839 E10b: Kontingent-Mangel ist kein Fehler, aber auch kein
-            # Beleg — nur GRUEN gibt das Schliessen frei (E11 unveraendert).
-            return False, (f"Praxis-Lauf nicht pruefbar (Kontingent) "
-                           f"({marke['commit'][:12]}) — Lauf wiederholen, sobald ein "
-                           f"Pruefer-Kontingent frei ist; {handgriff}")
-        if not marke["gruen"]:
-            return False, f"Praxis-Lauf: Marke rot ({marke['commit'][:12]}); {handgriff}"
-        landung = _letzte_landung(kommentare, nr)
-        if landung is not None and marken_eintrag[:2] <= landung[:2]:
-            return False, (f"Praxis-Lauf: Marke ({marken_eintrag[3]}) aelter als letzte "
-                           f"Landung ({landung[2]}); {handgriff}")
+        grund = marke_tor(marken_eintrag)
+        if grund is not None:
+            return False, grund
         git_kw = {"cwd": code.cwd} if code is not None else {}
         if code is not None and landung is not None:
             leer = _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend)
             if leer is not None:
                 return leer
-        if code is not None:                                                     # Runde 2, cr-6: auch die Papier-Seite
-            papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend)
+        if code is not None:
+            papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend)  # Runde 2, cr-6: auch die Papier-Seite
             if papier_grund is not None:
                 return False, papier_grund
         passend = _gemergte_ticket_prs(naht, nr, code.repo if code is not None else None)
         if not passend and code is not None:
             return False, (f"Praxis-Lauf: kein gemergter Code-Antrag in {code.repo} und die Code-Seite ist "
                            f"nicht als leer belegt; {handgriff}")
+        if code is not None:
+            # Audit 45755a55a9b6 (cr-5): fuer die Code-Seite zaehlt nur die neueste Marke `art=code` (ein Papier-Commit liegt in
+            # `kalter-stern` und waere im Code-Klon nicht belegbar); die Papier-Seite braucht keinen Code-Beleg.
+            code_marken = [m for m in marken if m[2].get("art") == "code"]
+            if not code_marken:
+                return False, f"Praxis-Lauf: keine Marke art=code fuer die Code-Seite; {handgriff}"
+            marken_eintrag = max(code_marken, key=lambda m: (m[0], m[1]))
+            marke = marken_eintrag[2]
+            grund = marke_tor(marken_eintrag)
+            if grund is not None:
+                return False, grund
         if not passend:
             return _ohne_pr_freigabe(naht, nr, marke["commit"], handgriff, lesend=lesend,
                                     verworfen=verworfen)
@@ -3537,7 +3562,7 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
             raise Abbruch(ergebnis(nr, "zu", "noch da", "noch da", "noch da", len(b.ignoriert), str(exc))) from exc
         # Frisch lesen (auch das Ziel: Git darf die Registrierung nicht mehr als prunable fuehren), dann der
         # bestehende Weg unveraendert (Rest-Erkennung, restore, rm, Nachpruefung).
-        frisch = [z for z in worktrees(naht) if norm(z.pfad) == norm(pfad)]
+        frisch = [z for z in worktrees(naht, nr=str(nr)) if norm(z.pfad) == norm(pfad)]
         if len(frisch) != 1 or frisch[0].prunable:
             raise Abbruch(ergebnis(nr, "zu", "noch da", "noch da", "noch da", len(b.ignoriert),
                                    "Verknüpfung hergestellt, Registrierung gilt aber weiter als prunable; "
@@ -5640,7 +5665,20 @@ def starten(naht, args):
     # B'7.3b (V4): ein bestehendes Ticket traegt seinen Weg (Ordner-Herkunft, Zweig, Ruhe-Vermerk); nur ein neues
     # (`--titel`) oder wegloses Ticket nimmt den Schalter. Ein unklarer Fall endet laut vor jeder Wirkung.
     weg = None
-    if args.nr is not None and not args.titel:
+    if args.rechner and args.nr is not None and not args.titel:
+        # Audit 45755a55a9b6 (cr-7): bei `auf --rechner` liegt der Ordner am anderen Rechner; die lokale Weg-Erkennung (Klon,
+        # Vermerk, Papier-Ordner) sagt dort nichts, dort gilt wie vor U3 allein `fern_sperre()` (der Schalter). Nur ein eindeutiger
+        # lokaler ks-bau-Beleg (eigener Ordner aus dem ks-bau-Klon) sperrt zusaetzlich (cr-3: Sperre folgt dem erkannten Weg).
+        for z in worktrees(naht, lesend=True, nr=str(args.nr)):
+            if z.nr != str(args.nr) or z.prunable or z.pfad is None or not Path(z.pfad).is_dir():
+                continue
+            try:
+                beleg = weg_erkennen(naht, args.nr, z.pfad)
+            except Abbruch:
+                continue                         # kein eindeutiger Beleg: es gilt allein die Sperre des Schalters
+            if beleg == "ks-bau":
+                raise Abbruch(FERN_SPERRE_TEXT)
+    elif args.nr is not None and not args.titel:
         vorhandene = [z for z in worktrees(naht, nr=str(args.nr)) if z.nr == str(args.nr)]
         if len(vorhandene) > 1:                  # Runde 8 cr-5: kein stilles `[0]`, Abbruch vor der Weg-Erkennung
             raise Abbruch(f"Ticket #{args.nr}: {len(vorhandene)} passende Worktrees; Ziel nicht eindeutig; "
@@ -5650,8 +5688,6 @@ def starten(naht, args):
         # gc-s1-v0-2: fehlt der Ordner, entscheidet die Herkunft des Repos, das den Eintrag fuehrt (Klon oder Papier-Repo)
         quelle = bestehend[0].pfad if bestehend else ((vorhandene[0].repo or ROOT) if len(vorhandene) == 1 else None)
         weg = weg_erkennen(naht, args.nr, quelle)
-        if args.rechner and weg == "ks-bau":                 # cr-3: die Sperre folgt dem erkannten Weg, nicht nur dem Schalter
-            raise Abbruch(FERN_SPERRE_TEXT)
     try:
         weg = weg or ticket_weg()
         bau_klon = ks_bau_klon() if weg == "ks-bau" else None

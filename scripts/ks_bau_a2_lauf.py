@@ -734,7 +734,7 @@ def zaehler_stand(klon, *, git=None):
                         schluessel + (eintraege[schluessel], name))]
                 eintraege[schluessel] = name
         soll = sorted(_stand_zeilen(klon / ZAEHLER_STAND) + _stand_zeilen(klon / ZAEHLER_OFFEN))
-        offen = len(_stand_zeilen(klon / ZAEHLER_OFFEN))
+        offen = sum(int(z.split("\t")[2]) for z in _stand_zeilen(klon / ZAEHLER_OFFEN))
         ist = zaehler_liste(klon)
     except (OSError, ValueError) as exc:
         return 2, ["nicht messbar: %s" % exc]

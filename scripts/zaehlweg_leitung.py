@@ -51,7 +51,7 @@ BASIS_REL = "docs/vorhaben/bau-system/1839-sys-worker-01/messungen_LEITUNG-NEU" 
 def basis():
     """Mess-Ordner im Papier-Ort (`KS_PAPIER_ROOT`, sonst Vorgabe der Wurzel-Kette), nie neben dieser Datei."""
     import wurzeln
-    return Path(wurzeln.papier_basis()) / BASIS_REL
+    return Path(wurzeln.papier_basis(workspace_root=str(Path(__file__).resolve().parents[1]))) / BASIS_REL
 
 EXTERN = Path("D:/00_AI_Projekte/01_Bau_System/Mess_LEITUNG-NEU/vorher")
 DATEIEN = ("zug_ende_texte_1839.jsonl", "zug_ende_texte_867.jsonl",

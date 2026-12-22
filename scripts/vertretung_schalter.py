@@ -237,7 +237,7 @@ def main(argv=None, *, uac=None, belege_ordner=None) -> int:
         return 0
     if args.stand == "an" and belege_ordner is None:     # der Ort wird nur fuer `an` gebraucht und nur dort aufgeloest
         import wurzeln
-        belege_ordner = Path(wurzeln.papier_basis()) / BELEGE_REL    # Vorgabewert; Ort aus der Wurzel-Kette
+        belege_ordner = Path(wurzeln.papier_basis(workspace_root=str(Path(__file__).resolve().parents[1]))) / BELEGE_REL    # Vorgabewert; Ort aus der Wurzel-Kette
     if args.stand == "an" and not _betrieb_bereit(Path(belege_ordner)):
         print("Betriebssperre: Vorher-Messung oder bestandene Probe fehlt/ungueltig.",file=sys.stderr)
         return 2

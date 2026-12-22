@@ -35,7 +35,7 @@ BELEG_REL = "docs/belege/3583/e0_messung_ausgabe.md"  # Vorgabewert; der Ort kom
 def beleg_pfad():
     """Ausgabe-Beleg im Papier-Ort (`KS_PAPIER_ROOT`, sonst Vorgabe der Wurzel-Kette), nie neben dieser Datei."""
     from scripts import wurzeln
-    return Path(wurzeln.papier_basis()) / BELEG_REL
+    return Path(wurzeln.papier_basis(workspace_root=str(Path(__file__).resolve().parents[1]))) / BELEG_REL
 
 
 def _meta(b, schluessel):
