@@ -3913,7 +3913,7 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
                 if zweige:
                     ungelandet = None
                     try:
-                        naht.git("fetch", "origin")
+                        # Lokaler Stand ohne Fetch: Abbruch vor jeder Wirkung.
                         for zweig in zweige:
                             if naht.git("merge-base", "--is-ancestor", zweig, "origin/main", erlaubt=(0, 1)).returncode:
                                 ungelandet = zweig

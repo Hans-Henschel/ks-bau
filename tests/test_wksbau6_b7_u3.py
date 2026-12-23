@@ -255,6 +255,7 @@ def test_starten_und_ende_legen_bei_unklarer_lage_nichts_an(tmp_path, monkeypatc
     with pytest.raises(ot.Abbruch, match="nicht eindeutig"):
         ot.ohne_ordner_beenden(e, "2118", "ja", False)
     assert e.effects == []
+    assert not any(args[0] == "fetch" for args, _ in e.protokoll_git)
 
 
 # --- T7-43 ----------------------------------------------------------------------------------------------------
