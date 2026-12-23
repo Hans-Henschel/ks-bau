@@ -1250,7 +1250,8 @@ def weg_erkennen(naht, nr, ordner=None):
 def _weg_schon_alt(naht, nr, ziele):
     """Runde 2, cr-7: ein unlesbarer ks-bau-Klon ist nur fatal, wenn das Ticket auf dem `ks-bau`-Weg liegt oder sein Weg erst
     ueber den Klon bestimmt werden muss. Eindeutig `alt` ist: ein eigener Ordner mit Herkunft `kalter-stern` (er steht schon in
-    `ziele`; der Papier-Ordner eines ks-bau-Tickets wird dort nie gefuehrt) oder ein Ruhe-Vermerk ohne `ks-bau:`-Paar."""
+    `ziele`; der Papier-Ordner eines ks-bau-Tickets wird dort nie gefuehrt) oder ein Ruhe-Vermerk ohne `ks-bau:`-Paar — nie bei
+    vorhandenem Papier-Ordner (`papier_soll()`; Beleg fuer `ks-bau`, auch bei leerem `ziele`)."""
     from ticket_sitzung import WERKZEUG_PROJEKT
     if nr is None:
         return False
@@ -1261,20 +1262,22 @@ def _weg_schon_alt(naht, nr, ziele):
     ks_bau_vermerk = bool(marken) and any(p.startswith(WERKZEUG_PROJEKT + ":") for m in marken for p in m)
     if ks_bau_vermerk:
         return False
-    # Sammel-Nachbesserung 8 (gc-r0-s1-v0-1): ein Worktree der Nummer im Hauptordner-Repo ist nur dann Alt-Beleg, wenn das Ticket
-    # NACHWEISLICH kein `ks-bau`-Ticket ist (Marke `projekt:ks-bau` lesbar und nicht gesetzt, kein `ks-bau:`-Paar im Vermerk). Der
-    # Papier-Ordner eines ks-bau-Tickets kann an einem eigenen Ort liegen (frueher `KS_PAPIER_ROOT`), den `papier_soll()` ohne die
-    # Variable nicht kennt; ein Pfadvergleich allein reicht daher nie. Unlesbar oder unklar: kein Alt-Beleg (fail-closed).
-    # Sammel-Nachbesserung 13 (gc-r0-s0-v0-2): haben Worktrees der Nummer einen unlesbaren Papier-Ort oder ist einer davon der
-    # Papier-Ordner (gemischte Lage), gilt keiner als Alt-Beleg.
+    # Sammel-Nachbesserung 14 (gc-bf134d1961cf-r0-s0-v0-1): der Papier-Ordner eines ks-bau-Tickets wird beim Einlesen nie in
+    # `ziele` gefuehrt, und zwei Aufrufer uebergeben `[]`; darum prueft der vorhandene Papier-Ordner (`papier_soll()`) selbst,
+    # fuer jeden Aufruf. Unlesbarer Papier-Ort: kein Alt-Beleg (fail-closed).
+    try:
+        soll = Path(naht.papier_soll(str(nr)))
+    except (Abbruch, OSError):
+        return False
+    if os.path.lexists(soll):
+        return False
     eigene = [z for z in ziele if z.nr == str(nr)]
+    if any(norm(z.pfad) == norm(soll) for z in eigene):
+        return False
+    # Sammel-Nachbesserung 8 (gc-r0-s1-v0-1): ein Worktree der Nummer im Hauptordner-Repo ist nur dann Alt-Beleg, wenn das Ticket
+    # NACHWEISLICH kein `ks-bau`-Ticket ist (Marke `projekt:ks-bau` lesbar und nicht gesetzt, kein `ks-bau:`-Paar im Vermerk).
+    # Sammel-Nachbesserung 13 (gc-r0-s0-v0-2): gemischte Lage (Ordner der Nummer plus Papier-Ordner) gilt kein Alt-Beleg.
     if eigene:
-        try:
-            papier = norm(naht.papier_soll(str(nr)))
-        except (Abbruch, OSError):
-            return False
-        if any(norm(z.pfad) == papier for z in eigene):
-            return False
         return _ks_bau_marke_gesetzt(naht, str(nr)) is False
     # Sammel-Nachbesserung 9 (gc-r0-s0-v0-1): ein Alt-Vermerk allein ist kein Beleg; Marke `projekt:ks-bau` gesetzt oder
     # unlesbar (gemischte Lage) ⇒ kein Alt-Beleg (gleiche Regel wie `weg_von()` 2c/2d).

@@ -2895,6 +2895,11 @@ def test_weg_schon_alt_zaehlt_den_papier_ordner_eines_ks_bau_tickets_nicht_als_a
     # `projekt:ks-bau` (nicht gesetzt); der Fake `gh` liefert sie, sonst gilt fail-closed "kein Alt-Beleg".
     naht = SimpleNamespace(papier_soll=lambda nr: papier, gh=lambda *a: json.dumps({"labels": [], "comments": []}))
     assert ot._weg_schon_alt(naht, "2118", [SimpleNamespace(nr="2118", pfad=papier)]) is False
+    # Sammel-Nachbesserung 14 (gc-bf134d1961cf-r0-s0-v0-1): vorhandener Papier-Ordner plus Alt-Ordner ist gemischte Lage ⇒ kein Alt-Beleg.
+    assert ot._weg_schon_alt(naht, "2118", [SimpleNamespace(nr="2118", pfad=alt)]) is False
+    # V7-Begruendung (Sammel-Nachbesserung 14): der vorhandene Papier-Ordner selbst ist Beleg fuer `ks-bau`, nie fuer `alt`;
+    # der Alt-Ordner zaehlt erst als Alt-Beleg, wenn der Papier-Ordner fehlt.
+    papier.rmdir()
     assert ot._weg_schon_alt(naht, "2118", [SimpleNamespace(nr="2118", pfad=alt)]) is True
 
     # Sammel-Nachbesserung 13 (gc-r0-s0-v0-2): unlesbarer Papier-Ort ⇒ kein Alt-Beleg (fail-closed), auch fuer einen Alt-Ordner.
@@ -2931,6 +2936,11 @@ def test_weg_schon_alt_und_worktrees_brechen_bei_ks_bau_papier_an_eigenem_ort_un
         with pytest.raises(ot.Abbruch, match="nicht lesbar"):
             ot.worktrees(naht(gh), nr="9300")
     assert [z.nr for z in ot.worktrees(naht(ohne), nr="9300")] == ["9300"]   # nachweislich ohne ks-bau-Marke: Alt-Beleg, kein Abbruch
+    # Sammel-Nachbesserung 14 (gc-bf134d1961cf-r0-s0-v0-1): ein vorhandener Papier-Ordner am Standard-Ort ist Beleg fuer `ks-bau`;
+    # auch ohne Marke bricht der echte schreibende Aufruf bei unlesbarem Klon ab.
+    (tmp_path / "standard" / "9300").mkdir(parents=True)
+    with pytest.raises(ot.Abbruch, match="nicht lesbar"):
+        ot.worktrees(naht(ohne), nr="9300")
 
 
 def test_weg_schon_alt_gilt_bei_alt_vermerk_und_gesetzter_oder_unlesbarer_marke_nicht_als_alt_beleg(tmp_path, monkeypatch):
@@ -2949,6 +2959,10 @@ def test_weg_schon_alt_gilt_bei_alt_vermerk_und_gesetzter_oder_unlesbarer_marke_
     assert ot._weg_schon_alt(naht(ohne), "9310", []) is True
     # Sammel-Nachbesserung 13 (gc-r0-s0-v0-2): Alt-Vermerk plus Papier-Ordner der Nummer in `ziele` ist gemischte Lage ⇒ kein Alt-Beleg.
     assert ot._weg_schon_alt(naht(ohne), "9310", [SimpleNamespace(nr="9310", pfad=tmp_path / "9310")]) is False
+    # Sammel-Nachbesserung 14 (gc-bf134d1961cf-r0-s0-v0-1): ein vorhandener Papier-Ordner ist Beleg fuer `ks-bau`, nie fuer `alt` —
+    # auch mit leerem `ziele` und nachweislich fehlender Marke.
+    (tmp_path / "9310").mkdir()
+    assert ot._weg_schon_alt(naht(ohne), "9310", []) is False
 
 
 def test_zaehlweg_leitung_loest_die_vorgabe_erst_nach_parse_args_und_meldet_wurzelfehler_lesbar(monkeypatch, capsys):
