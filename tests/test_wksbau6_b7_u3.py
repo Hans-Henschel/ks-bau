@@ -21,6 +21,7 @@ from test_orca_ticket import FakeAuf, FakeNeustart
 from test_orca_ticket_raeum_b5 import FakeKsBauEnde
 from scripts import orca_ticket as ot
 import ticket_sitzung as ts
+from start_hilfe import verborgen_kwargs
 
 _ECHT_GIT = ts.git          # vor jedem Test-Eingriff: der echte Prozess-Weg der Legacy-Naht
 
@@ -32,7 +33,7 @@ pytestmark = pytest.mark.schwer(
 
 def _g(cwd, *args):
     p = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
-                       cwd=str(cwd), capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, check=False)
+                       cwd=str(cwd), capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, check=False, **verborgen_kwargs())
     assert p.returncode == 0, (args, p.stderr)
     return p.stdout
 
@@ -470,7 +471,7 @@ def test_weg_von_papier_ordner_mit_falschem_zweig_bricht_laut_ab(welt):
 def _echte_naht(welt):
     def git(*args, cwd=None, erlaubt=(0,), **kw):
         p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, timeout=30,
-                           stdin=subprocess.DEVNULL, check=False)
+                           stdin=subprocess.DEVNULL, check=False, **verborgen_kwargs())
         if p.returncode not in erlaubt:
             raise ot.Abbruch("git: Exit %s" % p.returncode)
         return p
@@ -2099,12 +2100,12 @@ def test_a2_wache_fehlendes_venv_endet_mit_exit_2():
         zeilen = _schritt("mess", teil)["run"].strip().splitlines()
         assert zeilen[0].startswith(_WACHE_ANFANG), (teil, zeilen[0])
         env = {k: v for k, v in os.environ.items() if k != "KS_PY"}
-        leer = subprocess.run([bash, "-c", zeilen[0]], env=dict(env, KS_PY=""), capture_output=True, text=True)
+        leer = subprocess.run([bash, "-c", zeilen[0]], env=dict(env, KS_PY=""), capture_output=True, text=True, **verborgen_kwargs())
         assert leer.returncode == 2 and (leer.stdout + leer.stderr).startswith("nicht messbar"), (teil, leer)
-        fehlt = subprocess.run([bash, "-c", zeilen[0]], env=env, capture_output=True, text=True)
+        fehlt = subprocess.run([bash, "-c", zeilen[0]], env=env, capture_output=True, text=True, **verborgen_kwargs())
         assert fehlt.returncode == 2, teil
         gut = subprocess.run([bash, "-c", zeilen[0]], env=dict(env, KS_PY=Path(bash).as_posix()),
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, **verborgen_kwargs())
         assert gut.returncode == 0, (teil, gut)
 
 
