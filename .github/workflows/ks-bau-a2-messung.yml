@@ -19,17 +19,33 @@
 #   2026-12-17, abgerufen 2026-12-21; aus dem Vergleich mit einer lokalen Messlatte NICHT belegt (lokal ist kein semgrep
 #   installiert) | ob diese Version dieselben Befunde meldet wie eine lokale, ist ungemessen (Messweg: erster Lauf B′7.4);
 #   eine andere Version bricht den Lauf ab (scripts/ks_bau_a2_lauf.py `semgrep_pruefen`).
-# - System-Python von ubuntu-latest in venvs (kein setup-python mit fester Version) | ks-bau-pruefung.yml, Kopf:
-#   „Python 3.12.10 fehlt fuer ubuntu-latest (Ubuntu 26.04)“ (Lauf 48664219011) | die Python-Version des Messlaufs
-#   ist die des Rechners; ob die Hook-Skripte darauf sauber enden, ist ungemessen (erster Lauf).
+# - Python 3.12.16 (actions/setup-python@v5) vor dem ersten venv, beide Jobs, runs-on bleibt ubuntu-latest | Plan B′7.3b a1;
+#   Quelle der Version: versions-manifest.json von actions/python-versions (Befunde); Erkundungslauf 50894501606: das
+#   System-Python von ubuntu-latest war 3.14, `onnxruntime==1.20.1` dort nicht installierbar, `KS_PY` blieb ungesetzt |
+#   die Pins (requirements-ci-hosted.txt, aus Python 3.12.10, gleiche Reihe 3.12) bleiben unveraendert; ob sie unter 3.12.16
+#   installieren, ist UNGEMESSEN (Messweg: der Probe-Push). Verworfen: ubuntu-24.04, Pins lockern, Python 3.14 mit neuen Pins.
+# - Klon am Probe-Commit (`ref: ${{ github.sha }}`), nicht `main` | Plan B′7.3b a2 | bei workflow_dispatch auf main ist das der
+#   Kopf von main (A2-Wortlaut „frischer Klon von ks-bau main“ bleibt erfuellt), bei einem Push auf a2messung/** der
+#   Probe-Commit; der Schritt „Klon-Stand“ schreibt `git -C klon rev-parse HEAD` und `github.ref` ins Ergebnis, ein
+#   A2-Abnahme-Lauf gilt nur als Dispatch auf main.
+# - Wache `[ -x "${KS_PY:-}" ] || ... exit 2` am Anfang jedes Mess-Job-Schritts mit $KS_PY nach der Installation | Plan
+#   B′7.3b a3 | ein fehlendes Test-venv endet als „nicht messbar“ (Exit 2), nie als Exit 127 oder Gruen.
+# - Einlass-Vorpruefung vor strace (`ks_bau_a2_lauf.py einlass-vorab`) | Plan B′7.3b a8: `startkoordination.entscheiden()`
+#   laesst den Helfer erst ein, wenn CPU + Vorgriff < Schwelle (80), ein unbekannter Messwert wartet, es gibt keine Frist; das
+#   Warten waere im Job-Log unsichtbar | der Schritt druckt CPU, Vorgriff, Schwelle und Kerne (aus dem Modul gelesen) und
+#   endet mit Exit 2, wenn der Einlass warten wuerde. `KS_START_KOORDINATION=aus` wird nie gesetzt (Notausgang nur auf Hans'
+#   Wort, die Messung soll den echten Weg messen); keine Stoppuhr, ein spaeter steigender Wert endet am GitHub-Limit.
+# - Zaehler-Stand im Mess-Job | Plan B′7.3b (d) (5) | Liste gegen config/ks_bau_zaehler_stand.txt und _offen.txt, die Zahl der
+#   Treffer in offen.txt steht im Job-Log.
 # - defaults.run.shell: bash (Workflow-Ebene) | GitHub-Dokumentation „Workflow syntax“, defaults.run.shell: `bash` laeuft
 #   als `bash --noprofile --norc -eo pipefail {0}` | ein Fehlercode vor einer Pipe (`| tee`) geht nicht verloren.
 # - Auswertung und Positiv-Kontrolle mit `if: ${{ !cancelled() }}` | Plan B′7.4 („Exit 2 = nicht messbar“) | sie laufen auch
 #   nach rotem Messlauf-Schritt und halten ihr Urteil fest; der Job bleibt rot, weil der rote Schritt rot bleibt.
 # - Test-Pakete: requirements-ci-hosted.txt ohne die zwei Windows-Pakete, torch zuerst aus dem CPU-Index | Muster
 #   ks-bau-pruefung.yml, Schritt „Umgebung Linux“ | nur im Mess-Job (Tests und Papier-Pruefer laufen nur dort). Der
-#   Koeder-Job braucht keine: die Hook-Kette (21 Dateien) importiert auf Modul-Ebene nur Standardbibliothek und
-#   scripts/ (statisch gemessen 2026-12-21); ein spaeter Import-Fehler waere ein Hook-Exit != 0 und damit ein Befund.
+#   Koeder-Job braucht nur `psutil` (Plan B′7.3b a6; Pin aus requirements-ci-hosted.txt gelesen, nicht abgetippt): die
+#   Hook-Kette (21 Dateien) importiert nur Standardbibliothek und scripts/, mit der Ausnahme `psutil` (Import im
+#   Funktionsrumpf, Einlass); ohne es endete der Einlass still als „Einlass/Warten: ModuleNotFoundError“ (Test T7-36).
 # - semgrep in eigenem venv, nur die zwei Programme verlinkt (semgrep und pysemgrep) | semgrep darf die Paketstaende des
 #   Test-venvs nicht verdraengen; `semgrep scan` startet das Schwesterprogramm `pysemgrep` ueber PATH (R4-Fund) | beide
 #   stehen in beiden Jobs in `semgrep-bin`; vor dem Lauf bricht der Schritt laut ab, wenn eines nicht auf PATH steht
@@ -46,7 +62,7 @@
 #   melden nichts; dafuer der Schritt „Nachweis“ (`ks_bau_a2_lauf.py nachweis`, nach dem Messlauf, `!cancelled()`): je
 #   konfiguriertem Hook-Aufruf ein gelungener `execve` seines Python-Kerns im strace-Protokoll, sonst Exit 2. GRENZE: der
 #   Nachweis belegt den Start des Kerns, nicht sein Ende (scripts/ks_bau_a2_lauf.py, Kopf).
-# - Koeder-Job mit kleinem eigenem venv ($RUNNER_TEMP/ks-venv, ohne Pakete, nur `python`/`python3` auf PATH) | die Huelle
+# - Koeder-Job mit kleinem eigenem venv ($RUNNER_TEMP/ks-venv, nur `psutil` nach Pin aus requirements-ci-hosted.txt, sonst ohne Pakete; `python`/`python3` auf PATH) | die Huelle
 #   absender_vormerker.sh ruft `python` (nicht `python3`); ubuntu-latest hat dafuer ohne venv keinen Namen (UNGEMESSEN:
 #   erster Lauf B′7.4) | ohne `python` endet sie mit „Hook nicht gestartet“ und der Messlauf meldet „nicht gelaufen“; das venv
 #   steht, wie im Mess-Job, einzeln und ausdruecklich in --erlaubt (nie $RUNNER_TEMP).
@@ -80,13 +96,26 @@ jobs:
       PYTHONUTF8: "1"
       GIT_TERMINAL_PROMPT: "0"
     steps:
-      - name: Frischer Klon von ks-bau main
+      - name: Frischer Klon von ks-bau am Probe-Commit
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
           path: klon
           fetch-depth: 1
           persist-credentials: false
+      - name: Python 3.12.16 bereitstellen
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.16'
+      - name: Klon-Stand festhalten (Commit, Zweig, Python)
+        env:
+          KS_REF: ${{ github.ref }}
+        run: |
+          {
+            echo "klon_commit=$(git -C klon rev-parse HEAD)"
+            echo "github_ref=$KS_REF"
+            echo "python=$(python3 --version)"
+          } | tee "$RUNNER_TEMP/mess-klon.txt"
       - name: strace und semgrep (feste Version) installieren
         run: |
           sudo apt-get update -qq
@@ -110,6 +139,10 @@ jobs:
         run: |
           "$KS_PY" klon/scripts/ks_bau_a2_lauf.py beispiel --quelle klon/tests/fixtures/bauplaene_testdaten --ziel "$RUNNER_TEMP/beispiel"
           echo "KOEDER=$("$KS_PY" klon/scripts/ks_bau_a2_lauf.py koeder)" >> "$GITHUB_ENV"
+      - name: Einlass-Vorpruefung (CPU und Vorgriff gegen Schwelle, vor strace)
+        run: |
+          [ -x "${KS_PY:-}" ] || { echo "nicht messbar: Test-venv fehlt (KS_PY)"; exit 2; }
+          "$KS_PY" klon/scripts/ks_bau_a2_lauf.py einlass-vorab
       - name: Messlauf unter strace (Mess-Job)
         run: |
           for programm in semgrep pysemgrep; do
@@ -120,11 +153,18 @@ jobs:
       - name: Auswertung
         if: ${{ !cancelled() }}
         run: |
+          [ -x "${KS_PY:-}" ] || { echo "nicht messbar: Test-venv fehlt (KS_PY)"; exit 2; }
           "$KS_PY" klon/scripts/ks_bau_strace_auswertung.py --protokoll "$RUNNER_TEMP/mess.strace" --erlaubt "$GITHUB_WORKSPACE/klon" --erlaubt "$RUNNER_TEMP/beispiel" --erlaubt "$RUNNER_TEMP/ks-venv" --erlaubt "$RUNNER_TEMP/semgrep-venv" --erlaubt "$RUNNER_TEMP/semgrep-bin" --koeder "$KOEDER" | tee "$RUNNER_TEMP/mess-auswertung.txt"
       - name: Nachweis, dass jeder Hook-Kern gestartet wurde
         if: ${{ !cancelled() }}
         run: |
+          [ -x "${KS_PY:-}" ] || { echo "nicht messbar: Test-venv fehlt (KS_PY)"; exit 2; }
           "$KS_PY" klon/scripts/ks_bau_a2_lauf.py nachweis --protokoll "$RUNNER_TEMP/mess.strace" --klon "$GITHUB_WORKSPACE/klon"
+      - name: Zähler-Stand (Liste gegen config/ks_bau_zaehler_stand.txt und _offen.txt)
+        if: ${{ !cancelled() }}
+        run: |
+          [ -x "${KS_PY:-}" ] || { echo "nicht messbar: Test-venv fehlt (KS_PY)"; exit 2; }
+          "$KS_PY" klon/scripts/ks_bau_a2_lauf.py zaehler-stand --klon "$GITHUB_WORKSPACE/klon" | tee "$RUNNER_TEMP/mess-zaehler-stand.txt"
       - name: Protokoll und Ergebnis ablegen (Pfade, keine Inhalte)
         if: always()
         uses: actions/upload-artifact@v4
@@ -134,6 +174,8 @@ jobs:
             ${{ runner.temp }}/mess.strace
             ${{ runner.temp }}/mess-ergebnis.json
             ${{ runner.temp }}/mess-auswertung.txt
+            ${{ runner.temp }}/mess-klon.txt
+            ${{ runner.temp }}/mess-zaehler-stand.txt
           if-no-files-found: warn
 
   koeder:
@@ -142,13 +184,26 @@ jobs:
       PYTHONUTF8: "1"
       GIT_TERMINAL_PROMPT: "0"
     steps:
-      - name: Frischer Klon von ks-bau main
+      - name: Frischer Klon von ks-bau am Probe-Commit
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
           path: klon
           fetch-depth: 1
           persist-credentials: false
+      - name: Python 3.12.16 bereitstellen
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.16'
+      - name: Klon-Stand festhalten (Commit, Zweig, Python)
+        env:
+          KS_REF: ${{ github.ref }}
+        run: |
+          {
+            echo "klon_commit=$(git -C klon rev-parse HEAD)"
+            echo "github_ref=$KS_REF"
+            echo "python=$(python3 --version)"
+          } | tee "$RUNNER_TEMP/koeder-klon.txt"
       - name: strace und semgrep (feste Version) installieren
         run: |
           sudo apt-get update -qq
@@ -159,13 +214,18 @@ jobs:
           ln -s "$RUNNER_TEMP/semgrep-venv/bin/semgrep" "$RUNNER_TEMP/semgrep-bin/semgrep"
           ln -s "$RUNNER_TEMP/semgrep-venv/bin/pysemgrep" "$RUNNER_TEMP/semgrep-bin/pysemgrep"
           echo "$RUNNER_TEMP/semgrep-bin" >> "$GITHUB_PATH"
-      - name: Eigenes Python-venv bereitstellen (python fuer die Huelle absender_vormerker.sh)
+      - name: Eigenes Python-venv bereitstellen (python fuer die Huelle absender_vormerker.sh, nur psutil)
         run: |
           python3 -m venv "$RUNNER_TEMP/ks-venv"
+          psutil_pin=$(grep -E '^psutil==' klon/requirements-ci-hosted.txt)
+          "$RUNNER_TEMP/ks-venv/bin/python" -m pip install --no-cache-dir "$psutil_pin"
           echo "$RUNNER_TEMP/ks-venv/bin" >> "$GITHUB_PATH"
       - name: Koeder-Pfad bilden
         run: |
           echo "KOEDER=$(python3 klon/scripts/ks_bau_a2_lauf.py koeder)" >> "$GITHUB_ENV"
+      - name: Einlass-Vorpruefung (CPU und Vorgriff gegen Schwelle, vor strace)
+        run: |
+          python3 klon/scripts/ks_bau_a2_lauf.py einlass-vorab
       - name: Messlauf unter strace (Koeder-Job)
         run: |
           for programm in semgrep pysemgrep; do
@@ -197,4 +257,5 @@ jobs:
             ${{ runner.temp }}/koeder-auswertung.txt
             ${{ runner.temp }}/kontrolle.strace
             ${{ runner.temp }}/kontrolle-auswertung.txt
+            ${{ runner.temp }}/koeder-klon.txt
           if-no-files-found: warn

@@ -38,6 +38,29 @@ class _Messlauf:
 
 
 a2 = _Messlauf()
+
+
+@pytest.fixture(autouse=True)
+def _messlatte_ergebnis_aus_dem_exit(monkeypatch):
+    """V7-Begruendung (U3 a9): `lauf` bewertet jetzt die Ergebnis-Datei der Messlatte selbst (fehlt sie, ist der Lauf nicht
+    messbar, T7-38). Die Fake-Runner dieser Datei pruefen Hooks, Ablage und Form und liefern nur einen Exit-Code; der
+    Fixture schreibt dafuer die Ergebnis-Datei, die zu diesem Exit gehoert (0 gruen, 1 dynamisch rot, sonst Exit 2).
+    Die Bewertung selbst bleibt unveraendert und ist in tests/test_wksbau6_b7_u3.py (T7-38, T7-39a) gemessen."""
+    import ks_bau_a2_lauf as modul
+    echt = modul.messen_bewerten
+
+    def mit_datei(ergebnis, art="messen", rc=None):
+        if isinstance(ergebnis, (str, Path)) and rc is not None:      # kein echter Messlatte-Lauf in dieser Datei
+            teil = {"exit_code": rc if rc in (0, 2, 3) else 0, "rote_arten": {}, "information": {}, "nicht_messbar_gruende": {}}
+            bericht = dict(teil, exit_code=rc) if art == "zaehler" else {
+                "exit_code": rc, "statisch": teil, "dynamisch": {"exit_code": 1 if rc == 1 else 0 if rc == 0 else rc}}
+            Path(ergebnis).parent.mkdir(parents=True, exist_ok=True)
+            Path(ergebnis).write_text(json.dumps(bericht), encoding="utf-8")
+        return echt(ergebnis, art=art, rc=rc)
+
+    monkeypatch.setattr(modul, "messen_bewerten", mit_datei)
+
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "ks-bau-a2-messung.yml"
 SETTINGS = ROOT / ".claude" / "settings.json"
@@ -312,9 +335,11 @@ def test_a2_workflow_auswertung_verschluckt_keinen_exit(tmp_path):
     # scheiternden Auswerter (`false` statt Python): der Schritt endet rot; ohne pipefail endete er gruen.
     bash = shutil.which("bash")
     assert bash, "Begruendung: ohne bash laesst sich das Pipe-Verhalten nicht nachstellen"
+    # V7-Begruendung (U3): zwei neue Schritte tragen `| tee` ("Klon-Stand" je Job, Teil einer Klammer ohne Auswerter) und der
+    # Zaehler-Stand-Schritt ist ein Pipe-Schritt mit Auswerter; gezaehlt werden nur Zeilen, die ein klon/scripts-Programm pipen.
     pipe_zeilen = [(s["name"], z) for j in daten["jobs"].values() for s in j["steps"]
-                   for z in s.get("run", "").splitlines() if "| tee" in z]
-    assert len(pipe_zeilen) == 3                                 # Mess-Auswertung, Koeder-Auswertung, Positiv-Kontrolle
+                   for z in s.get("run", "").splitlines() if "| tee" in z and "klon/scripts" in z]
+    assert len(pipe_zeilen) == 4                  # Mess-Auswertung, Zaehler-Stand, Koeder-Auswertung, Positiv-Kontrolle
     env = dict(os.environ, RUNNER_TEMP=tmp_path.as_posix(), GITHUB_WORKSPACE=tmp_path.as_posix(),
                KOEDER="/ks-koeder-werkstatt-x", KS_PY="false")
     for name, zeile in pipe_zeilen:
@@ -471,9 +496,10 @@ def test_messlauf_ruft_jeden_konfigurierten_hook_mit_argumenten_und_ereignis_jso
     assert all(env["CLAUDE_PROJECT_DIR"] == klon and str(ROOT) not in env["CLAUDE_PROJECT_DIR"]
                for _p, env in gestartet)
     assert all(p["cwd"] == klon for p, _e in gestartet)
-    # eine rote Messlatte macht den Lauf rot (Hook-Exit != 0: test_messlauf_hook_fehler_ist_nie_gruen)
+    # V7-Begruendung (U3 a9): ein roter Zaehler mit allen Arten gemessen ist die offene Grenze (Exit 0, T7-38); rot macht den
+    # Lauf nun ein Hook mit Exit != 0 (test_messlauf_hook_fehler_ist_nie_gruen)
     assert a2.lauf("koeder", klon, koeder=a2.koeder_pfad("abcd1234"), settings=SETTINGS, semgrep_pruefer=lambda: None,
-                   runner=lambda p, e: 1 if p["art"] == "messlatte" else p["erwartet"]) == 1
+                   runner=lambda p, e: 1 if p["art"] == "hook" else p["erwartet"]) == 1
     # eine Ereignisart ohne Beispiel-Eingabe ist ein lauter Fehler, nie ein Weglassen
     fremd = tmp_path / "settings.json"
     fremd.write_text(json.dumps({"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "x"}]}]}}),
@@ -514,7 +540,10 @@ def test_messlauf_hook_fehler_ist_nie_gruen(tmp_path):
         assert gestartet == alle, rc_hook                       # alle Proben laufen zu Ende, auch nach dem Hook
         assert daten["exit"] == erwartet and len(daten["proben"]) == len(alle), rc_hook
     # Rangfolge: nicht gelaufen (2) geht vor Befund (1) geht vor gruen (0), auch ueber mehrere Proben
-    code, _g, daten = lauf(1, ziel=alle[0])                     # rote Messlatte
+    # V7-Begruendung (U3 a9): Exit 1 der Messlatte ist mit allen Arten gemessen die offene Grenze (Exit 0), kein Befund mehr
+    code, _g, daten = lauf(1, ziel=alle[0])
+    assert code == 0
+    code, _g, daten = lauf(1, ziel=ziel)                        # roter Hook
     assert code == 1
     assert a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
                    runner=lambda p, e: 127 if p["name"] == ziel else 2 if p["art"] == "hook" else 0) == 2
@@ -1050,7 +1079,9 @@ def test_messlauf_nicht_messbarer_zaehler_ist_exit_2(tmp_path, capsys):
         code = a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
                        runner=lambda p, e: rc if p["art"] == "messlatte" else p["erwartet"], ergebnis=pfad)
         return code, json.loads(pfad.read_text(encoding="utf-8"))
-    for rc, erwartet in ((0, 0), (1, 1), (2, 2), (3, 2)):
+    # V7-Begruendung (U3 a9, E7-13): Exit 1 des Zaehlers gilt als offene Grenze (Exit 0), wenn alle Arten gemessen sind; der Fall
+    # "Exit 1 mit nicht gemessener Art" ist Exit 2 (T7-38). Exit 2 und 3 bleiben nicht messbar.
+    for rc, erwartet in ((0, 0), (1, 0), (2, 2), (3, 2)):
         code, daten = lauf(rc)
         zeile = next(z for z in daten["proben"] if z["art"] == "messlatte")
         assert (code, daten["exit"]) == (erwartet, erwartet), rc
@@ -1240,7 +1271,10 @@ def test_koeder_menge_enthaelt_keinen_papier_leser(tmp_path):
     # Mess-Job: `messen` ohne Einschraenkung, Papier-Leser und Tests nur dort
     mess = a2.proben("mess", klon, beispiel=str(tmp_path / "beispiel"))
     messen = [p for p in mess if p["art"] == "messlatte"]
-    assert [p["argv"][2:] for p in messen] == [["messen", "--repo-root", klon]]
+    # V7-Begruendung (U3 a9): `--result-file` kommt dazu (die Messlatte legt ihr Ergebnis fuer die Bewertung ab); die Einschraenkung
+    # (keine weiteren Argumente wie --help) bleibt: genau diese fuenf Worte.
+    assert [p["argv"][2:5] for p in messen] == [["messen", "--repo-root", klon]]
+    assert [p["argv"][5] for p in messen] == ["--result-file"] and all(len(p["argv"]) == 7 for p in messen)
     assert any(p["art"] == "pytest" for p in mess) and any(p["art"] == "papier_check" for p in mess)
     import ks_bau_lauf_messung as lm
     assert tuple(a2.PYTEST_AUSWAHL) == tuple(lm.SMALL_TESTS)           # Gleichschritt mit der Messlatte

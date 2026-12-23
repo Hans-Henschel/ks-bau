@@ -29,7 +29,13 @@ HUELLEN_JE_HARNESS = 50  # B0 Nr.1: reproduzierbare juengste Stichprobe.
 OPENCODE_BEOBACHTUNGEN = 50  # Plan B0 Nr.1 / Auftrag #3583: N=50 jetzt je Plugin-Stichprobe.
 # Konsequenz: nur die juengsten N opencode.* im 14-Tage-Fenster, keine Vollerhebung.
 UNBEKANNTE_NAMEN = 10  # Auftrag #3583: haeufigste Namen; Rest bleibt in n enthalten.
-BELEG = Path(__file__).resolve().parents[1] / "docs/belege/3583/e0_messung_ausgabe.md"
+BELEG_REL = "docs/belege/3583/e0_messung_ausgabe.md"  # Vorgabewert; der Ort kommt aus wurzeln.papier_basis()
+
+
+def beleg_pfad():
+    """Ausgabe-Beleg im Papier-Ort (`KS_PAPIER_ROOT`, sonst Vorgabe der Wurzel-Kette), nie neben dieser Datei."""
+    from scripts import wurzeln
+    return Path(wurzeln.papier_basis(workspace_root=str(Path(__file__).resolve().parents[1]))) / BELEG_REL
 
 
 def _meta(b, schluessel):
@@ -287,9 +293,11 @@ def main(argv=None):
     parser.add_argument("--quellen", type=Path, help="Offline-Preisfixtures (oc_models.json etc.)")
     parser.add_argument("--probe", type=Path, help="Kontrollierte Vorrang-Probe, nur lesen")
     parser.add_argument("--kostenexport", type=Path, help="Lesender ClickHouse-Kostenexport (Handgriff), JSON-Liste")
-    parser.add_argument("--ausgabe", type=Path, default=BELEG)
+    parser.add_argument("--ausgabe", type=Path, default=None)
     parser.add_argument("--jetzt", help="ISO-Datum fuer reproduzierbaren Offline-Lauf")
     args = parser.parse_args(argv)
+    if args.ausgabe is None:
+        args.ausgabe = beleg_pfad()
     jetzt = datetime.fromisoformat(args.jetzt) if args.jetzt else datetime.now(timezone.utc)
     print("E0 Start: V2-Listenpfad, nur GET; Rollenfenster 14 Tage, 50 Huellen je Harness "
           "(Plan B0/B5), opencode-Abgleich: 50 juengste opencode.* im Fenster (#3583), keine Vollerhebung.", flush=True)
