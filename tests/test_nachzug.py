@@ -616,7 +616,7 @@ def spur_welt(tmp_path, monkeypatch):
     # W20: Orca-/Git-Systemgrenze ersetzen: hier wird die Lauf-Spur, nicht der Rechner geprueft.
     # Wie tests/test_ticket_sitzung.py:52; ANGEBOT_WORKTREE_ZEIT bleibt unveraendert.
     import orca_ticket
-    monkeypatch.setattr(orca_ticket, "worktrees", lambda naht, zeit=None: [])
+    monkeypatch.setattr(orca_ticket, "worktrees", lambda naht, zeit=None, lesend=False: [])
     monkeypatch.setattr(orca_ticket, "arbeitende_sitzungen", lambda naht, ordner, zeit=None: [])
     return ts, log, netz_schritte
 

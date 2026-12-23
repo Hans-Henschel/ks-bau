@@ -73,7 +73,7 @@ def _orca_zustand_attrappe(monkeypatch):
     Keine Ticket-Worktrees und nichts arbeitet; die Angebote dieser Beispiele bleiben damit
     unveraendert (der Orca-Schritt nach der Gegenprobe traegt nichts hinzu)."""
     import orca_ticket
-    monkeypatch.setattr(orca_ticket, "worktrees", lambda naht, zeit=None: [])
+    monkeypatch.setattr(orca_ticket, "worktrees", lambda naht, zeit=None, lesend=False: [])
     monkeypatch.setattr(orca_ticket, "arbeitende_sitzungen",
                         lambda naht, ordner, zeit=None: [])
 

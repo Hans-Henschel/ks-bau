@@ -178,6 +178,8 @@
     {"pfad": "config/pruefer_bestand.md", "seite": "produkt", "grund": "Etappe 5.1b (#3547): Bestandsliste der freigegebenen Pruefer-Basismodelle, gelesen von scripts/pruef_freigabe.py; Kopie des Werkstatt-Belegs bestand_2026-12-02, damit das Produkt kein Werkstatt-Papier liest."},
     {"pfad": "config/zu_hans_gold_liste.json", "seite": "produkt", "grund": "Etappe 5.1b (#3547): Gold-Liste der Start-Halte, gelesen von scripts/zu_hans.py; Kopie des Werkstatt-Belegs gold_liste_2026-11-05."},
     {"pfad": "config/ks_bau_sortierung.json", "seite": "produkt", "grund": "Versionierter Sortier-Vertrag und Eingabe fuer 3.2/A3; muss sich selbst mitfuehren."},
+    {"pfad": "config/ks_bau_zaehler_stand.txt", "seite": "produkt", "grund": "W-KSBAU-6 B7.3b (d) (#5280): abgenommener Restbestand des Zaehlers, gelesen von ks_bau_a2_lauf.py zaehler-stand und Test T7-40; muss im Export liegen."},
+    {"pfad": "config/ks_bau_zaehler_offen.txt", "seite": "produkt", "grund": "W-KSBAU-6 B7.3b (d) (#5280): neue Zaehler-Treffer bis zu Hans' Wort, gelesen von ks_bau_a2_lauf.py zaehler-stand und Test T7-40; muss im Export liegen."},
     {"pfad": "config/langstack_ernte_urteil.md", "seite": "produkt", "grund": "Dauerhafte Parameter-/Werte-Begruendung des Ernte-Hakens in gegencheck.py, keine einzelne Messakte."},
     {"pfad": "config/mutation/schrumpf_pruefung.toml", "seite": "produkt", "grund": "Ausfuehrbare CI-Konfiguration fuer Mutationstests des Produkts."},
     {"pfad": "config/mutation/ticket_sitzung.toml", "seite": "produkt", "grund": "Ausfuehrbare Handstart-Konfiguration der Produkt-CI; Warnung vor ungeeigneter Laufzeit ist Teil des Aufrufvertrags, kein Messergebnis."},

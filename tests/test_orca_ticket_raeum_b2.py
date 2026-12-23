@@ -716,6 +716,11 @@ class _EchtesGit:
     def __init__(self, haupt):
         self.haupt = haupt
 
+    def grundkopie_pfad(self, projekt):
+        # V7 (#5280, Runde 3, gc-s0-v0-2; Begruendungszeile: Fake folgt der Naht-Schnittstelle von B'7.3b (b), keine Pruefung
+        # abgeschwaecht): `worktrees()` liest den ks-bau-Klon ueber die Naht; im Wegwerf-Repo gibt es ihn nicht (keine zweite Quelle).
+        return self.haupt.parent / (projekt + "-nicht-vorhanden")
+
     def git(self, *args, cwd=None, erlaubt=(0,)):
         p = subprocess.run(["git", *args], cwd=cwd or self.haupt, capture_output=True, text=True,
                            encoding="utf-8", stdin=subprocess.DEVNULL, check=False, **verborgen_kwargs())

@@ -76,6 +76,9 @@ class Fake:
         self.rm_ohne_wirkung = False
         self.rm_entregistriert = False
         self.rm_fehler_art = None
+        # B'7.3b (U3): `weg_von()` liest die Herkunft eines Ordners (`git remote get-url origin`); Vorgabe des Fakes
+        # ist die Alt-Welt (Repo `kalter-stern`), ein Test setzt je Pfad die Adresse aus `ks-bau`.
+        self.herkunft = {}
 
     def halter_messen(self, pfad):
         self.calls.append(("halter", str(pfad)))
@@ -104,9 +107,23 @@ class Fake:
         return nachzug._veraltet(cwd)
 
     def grundkopie_pfad(self, projekt):
-        assert projekt == "ks-bau"
         # F5: kein Zugriff auf den echten Rechner-Klon in der alten Testwelt.
-        return self.caller.parent / "ks-bau-nicht-vorhanden"
+        # V7 (#5280, cr-4): die Weg-Erkennung fragt auch das Papier-Repo ueber die Naht (vorher nur den Klon).
+        assert projekt in ("ks-bau", "kalter-stern")
+        return self.caller.parent / (projekt + "-nicht-vorhanden")
+
+    def werkstueck_pfad(self, projekt, nr):
+        # V7 (#5280, cr-4): der Papier-Ordner der Weg-Erkennung kommt ueber die Naht, nie vom echten Rechner.
+        return self.caller.parent / (projekt + "-werkstuecke-nicht-vorhanden") / str(nr)
+
+    def papier_soll(self, nr):
+        # Runde 3 (#5280, gc-s1-v0-1; Begruendungszeile V7: Fake folgt der geteilten Naht-Schnittstelle, keine Pruefung abgeschwaecht):
+        # wie `Naht.papier_soll`; die Fake-Welt hat keinen `KS_PAPIER_ROOT`, der Ort kommt aus `werkstueck_pfad`.
+        return Path(self.werkstueck_pfad("kalter-stern", nr))
+
+    def papier_vorhanden(self, nr, code_ordner=None):
+        soll = self.papier_soll(nr)
+        return soll if os.path.lexists(soll) else None
 
     def werkstuecke(self, nr):
         return []
@@ -128,6 +145,10 @@ class Fake:
         out, code = "", 0
         if args[:2] == ("worktree", "list"):
             out = "".join(f"worktree {p}\0HEAD test\0branch refs/heads/{z}\0\0" for p, z in self.ziele)
+        elif args[:3] == ("remote", "get-url", "origin"):
+            out = self.herkunft.get(Path(cwd), "https://github.com/Hans-Henschel/kalter-stern.git")
+        elif args[:3] == ("ls-remote", "--heads", "origin"):
+            pass                                        # B'7.3b: `weg_von()` liest origin; hier steht dort kein Zweig
         elif args[0] == "rev-parse":
             out = str(self.caller.parent / "bau" / ".git")
         elif args[:2] == ("fetch", "origin"):
@@ -168,8 +189,18 @@ class Fake:
             raise ot.Abbruch(f"git: Exit {code}")
         return SimpleNamespace(stdout=out, returncode=code)
 
+    def weg_kommentare(self, nr):
+        """B'7.3b (V7-Begruendung): `weg_von()` entscheidet ein Ticket mit Zweig im Papier-Repo und ohne Ordner am
+        Ruhe-Vermerk. Diese Fakes bilden die Alt-Welt ab: ein Ticket mit einem Zweig traegt den Alt-Vermerk
+        (ohne `ks-bau:`-Paar). `weg_vermerk = False` stellt den unklaren Fall (kein Vermerk) her."""
+        if not getattr(self, "weg_vermerk", True):
+            return []
+        return [{"body": f"<!-- ks-ruht #{nr} {self.zweig}@{'b' * 40} -->\nRuhen", "createdAt": "2026-12-16T10:00:00Z"}]
+
     def gh(self, *args):
         self.calls.append(("gh", *args))
+        if args[:2] == ("issue", "view") and "labels,comments" in args:
+            return json.dumps({"labels": [], "comments": self.weg_kommentare(args[2])})
         if args[:2] == ("pr", "list"):
             return "[]"
         if args[:2] == ("issue", "view") and "comments" in args:
@@ -275,21 +306,26 @@ def test_worktrees_laesst_papier_baum_nicht_als_ticket_ordner_zu(tmp_path, monke
 
 
 def test_worktrees_vereinigt_ks_bau_klon_nur_bei_schalter_an(tmp_path, monkeypatch):
+    # V7 (B′7.3b (b), Ticket #5280, Plan V5): die Klon-Ordner sind eine zweite Quelle, sobald der Klon ein Git-Ordner
+    # ist, unabhaengig vom Schalter (die Klon-Quelle haengt am Ticket, nicht am Schalter; T7-46 prueft den Rest).
+    # Der Test hiess "nur bei Schalter an"; die Aussage "bei `ks-bau` ist der Klon eine Quelle" bleibt, die Aussage
+    # "bei `alt` nicht" ist bewusst aufgegeben und wird jetzt umgekehrt belegt.
     import ticket_sitzung as ts
     klon = tmp_path / "ks-bau" / "_haupt"
-    monkeypatch.setattr(ts, "ks_bau_klon", lambda: klon)
+    (klon / ".git").mkdir(parents=True)
+    monkeypatch.setattr(ts, "grundkopie_von", lambda projekt: klon)
     calls = []
     def git(*args, **kw):
         calls.append(kw)
         roh = (f"worktree {tmp_path / '9102'}\0branch refs/heads/ticket/9102-x\0\0"
                if kw.get("cwd") == klon else "")
         return SimpleNamespace(stdout=roh)
-    n = SimpleNamespace(git=git)
+    n = SimpleNamespace(git=git, grundkopie_pfad=lambda projekt: klon)   # V7 (#5280): `worktrees()` fragt den Klon ueber die Naht
     monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
     assert [(z.nr, z.repo) for z in ot.worktrees(n)] == [("9102", klon)]
     calls.clear()
     monkeypatch.setenv("KS_TICKET_WEG", "alt")
-    assert ot.worktrees(n) == [] and calls == [{}]
+    assert [(z.nr, z.repo) for z in ot.worktrees(n)] == [("9102", klon)] and calls == [{}, {"cwd": klon}]
 
 
 def test_ende_ks_bau_ordner_schreibend_gesperrt_lesend_nicht_geprueft(tmp_path, monkeypatch, capsys):
@@ -390,6 +426,8 @@ class FernNaht:
             s = lesen()
             s["branch"] = False
             schreiben(s)
+        elif args[:3] == ("ls-remote", "--heads", "origin"):
+            pass                      # V7 (B'7.3b, #5280): `weg_von()` liest origin; am razer steht dort kein Zweig
         elif args[:2] != ("fetch", "origin"):
             raise AssertionError(args)
         return SimpleNamespace(stdout=out, returncode=code)
@@ -397,6 +435,10 @@ class FernNaht:
     def gh(self, *args):
         if args[:2] == ("pr", "list"):
             return "[]"
+        if args[:2] == ("issue", "view") and "labels,comments" in args:
+            # V7 (B'7.3b, #5280): Alt-Welt am razer: ein Ticket mit Zweig traegt den Alt-Ruhe-Vermerk (Grund wie in `Fake`).
+            return json.dumps({"labels": [], "comments": [{"body": "<!-- ks-ruht #2118 ticket/2118-test@" + "b" * 40
+                + " -->", "createdAt": "2026-12-16T10:00:00Z"}]})
         if args[:2] == ("issue", "view") and "comments" in args:
             return json.dumps({"comments": [{"body": "PRAXIS-LAUF GRUEN commit=" + "a" * 40
                 + " datum=2026-12-04 art=code", "createdAt": "2026-12-04T00:00:00Z"}]})
@@ -406,8 +448,14 @@ class FernNaht:
         return ""
 
     def grundkopie_pfad(self, projekt):
-        assert projekt == "ks-bau"
-        return Path(lesen()["path"]).parent / "ks-bau-nicht-vorhanden"
+        assert projekt in ("ks-bau", "kalter-stern")    # V7 (#5280, cr-4): die Weg-Erkennung fragt auch das Papier-Repo ueber die Naht
+        return Path(lesen()["path"]).parent / (projekt + "-nicht-vorhanden")
+
+    def werkstueck_pfad(self, projekt, nr):             # V7 (#5280, cr-4): Papier-Ordner ueber die Naht
+        return Path(lesen()["path"]).parent / (projekt + "-werkstuecke-nicht-vorhanden") / str(nr)
+
+    def papier_soll(self, nr):                           # V7 (#5280, Sammel-Nachbesserung 2, cr-3): Vertrag der Naht, `weg_erkennen()` ruft ihn
+        return self.werkstueck_pfad("kalter-stern", nr)  # Fake ohne `KS_PAPIER_ROOT`: Standard-Ort wie `Naht.papier_soll()`
 
     def werkstuecke(self, nr):
         return []
@@ -1672,6 +1720,10 @@ class FakeAuf(Fake):
         if args[:2] == ("issue", "list"):
             self.calls.append(("gh", *args))
             return json.dumps(self.offene_liste)
+        if args[:2] == ("issue", "view") and "labels,comments" in args:
+            # B'7.3b: `weg_von()` liest Marken und Kommentare mit EINEM Aufruf (wie `_ruhe_ticket`).
+            self.calls.append(("gh", *args))
+            return json.dumps({"labels": [], "comments": self.weg_kommentare(args[2])})
         if self.ruhe_vermerk and args[:2] == ("issue", "view") and "comments" in args:
             # #4649 E4 (d): das Ticket traegt einen Ruhe-Vermerk als erste Zeile eines Kommentars.
             self.calls.append(("gh", *args))
@@ -1814,6 +1866,9 @@ class FakeAuf(Fake):
                 raise ot.Abbruch("Orca kaputt")
             ordner = self.create_ort or self.basis_dir / args[args.index("--name") + 1]
             ordner.mkdir(parents=True)
+            if args[args.index("--repo") + 1] == "id:repo-ks-bau":
+                # B'7.3b: ein Ordner, den Orca im ks-bau-Repo anlegt, hat dessen origin (Herkunft fuer `weg_von()`).
+                self.herkunft[ordner] = "https://github.com/Hans-Henschel/ks-bau.git"
             self.ziele.append((ordner, args[args.index("--branch") + 1]))
             basis = args[args.index("--base-branch") + 1]
             self.angelegt = (args[args.index("--branch") + 1],
@@ -3489,7 +3544,10 @@ def test_auf_ohne_bestimmbare_starter_nummer_warnt_entfernt_alte_zeile_und_start
 def test_starter_nummer_liest_orcas_pfad_schreibweise():
     """Selektor-Form aus `e7_10_f9_pull_probe.json`: Vorwaerts-Schraegstriche, Gross/Klein wie Orca."""
     from scripts import set_schalter, wurzeln
-    pfad = wurzeln.DEFAULT_MAIN_ROOT.replace("\\", "/") + ".worktrees/2388"
+    # Pannenhilfe #5280: `DEFAULT_MAIN_ROOT` ist nicht env-abhaengig, `TICKET_DACH` folgt `KS_SYSTEM_ORT` (auf dem
+    # Rechner dauerhaft gesetzt); der Test prueft nur das Lesen der Orca-Schreibweise, daher der Ort aus derselben
+    # Quelle wie das Dach (`hauptordner_ort()`). Aussage unveraendert.
+    pfad = wurzeln.hauptordner_ort().replace("\\", "/") + ".worktrees/2388"
     assert ot.starter_nummer("id:2b6b55b1::" + pfad) == ("2388", None)
     assert ot.starter_nummer("id:2b6b55b1::" + set_schalter.TICKET_DACH + "mini")[0] is None
 
@@ -4696,8 +4754,15 @@ class FakeFremdAuf(FakeAuf):
         monkeypatch.setattr(self.legacy, "_projekt_repo", lambda p: "owner/" + p)
 
     def grundkopie_pfad(self, projekt):
+        if projekt == "ks-bau":      # V7 (#5280): `worktrees()` fragt immer auch den ks-bau-Klon; hier gibt es keinen
+            return self.ablage / "ks-bau-nicht-vorhanden"
+        if projekt == "kalter-stern":   # V7 (#5280, cr-4): die Weg-Erkennung fragt auch das Papier-Repo ueber die Naht
+            return self.ablage / "kalter-stern-nicht-vorhanden"
         assert projekt == "spiel"
         return self.haupt
+
+    def werkstueck_pfad(self, projekt, nr):    # V7 (#5280, cr-4): Papier-Ordner ueber die Naht
+        return self.ablage / (projekt + "-werkstuecke-nicht-vorhanden") / str(nr)
 
     def werkstueck_anlegen(self, nr, projekt, zweig):
         self.log.append(("werkstueck", nr, projekt, zweig))
@@ -8360,6 +8425,9 @@ def test_gl25_fern_beenden_vor_ort_nennt_ort(monkeypatch):
 
         def git(self, *a, **kw):
             return SimpleNamespace(stdout="", returncode=0)
+
+        def grundkopie_pfad(self, projekt):      # V7 (#5280): `worktrees()` fragt den Klon ueber die Naht; hier: kein Klon
+            return Path("klon-nicht-vorhanden")
 
     def unvollstaendig(*a, **kw):
         return {"truncated": True, "worktrees": [], "hostScope": {"omittedHostIds": []}}

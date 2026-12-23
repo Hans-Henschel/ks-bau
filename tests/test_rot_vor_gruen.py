@@ -619,3 +619,70 @@ def test_unsafe_parameter_id_is_loud(world, capsys, parameter):
     assert invoke(world, sha, "--tests", f"tests/test_red.py::test_bug[{parameter}]") == 3
     assert "Parameter-ID nicht sicher uebergebbar" in capsys.readouterr().out
     assert not world[2].exists()
+
+
+# --- Pannenhilfe #5280: Befehlszeile zu lang (cmd.exe 8191) -> Pakete -------------------------
+
+def _paket_fake(tmp_path, monkeypatch):
+    """Fake reprocheck: red on base only for a package whose --cmd names test_rot."""
+    fake = tmp_path / "fake_paket.py"
+    fake.write_text(
+        "import json, os, sys\n"
+        "a = sys.argv[1:]\n"
+        "cmd = a[a.index('--cmd') + 1]\n"
+        "with open(os.environ['FAKE_LOG'], 'a', encoding='utf-8') as f:\n"
+        " f.write(json.dumps({'cmd_len': len(cmd), 'cmd': cmd}) + '\\n')\n"
+        "red = 'test_rot' in cmd\n"
+        "v = 'VERIFIED' if red else 'NOT-REPRODUCED'\n"
+        "b = {'exitCode': int(red), 'timedOut': False,\n"
+        " 'outputTail': '1 failed in 0.01s' if red else '1 passed in 0.01s'}\n"
+        "h = {'exitCode': 0, 'timedOut': False, 'outputTail': '1 passed in 0.01s'}\n"
+        "print(json.dumps({'verdict': v, 'base': b, 'head': h}))\n"
+        "sys.exit(0 if red else 1)\n", encoding="utf-8")
+    monkeypatch.setenv("KS_REPROCHECK", str(fake))
+
+
+def _viele(prefix, n):
+    return "".join(f"def test_{prefix}_{'x' * 90}_{i:03d}():\n    assert True\n" for i in range(n))
+
+
+def test_panne_1_lange_liste_mehrere_aufrufe_urteil_gleich(world, tmp_path, monkeypatch, capsys):
+    """89 neue Tests in einer Datei duerfen nicht in einem einzigen, zu langen Befehl laufen.
+    Gefangener Fehler: Befehlslaenge ueber `CMD_MAX_ZEICHEN` (Windows) - nicht in Pakete geteilt, Urteil je Aufruf verschieden."""
+    _paket_fake(tmp_path, monkeypatch)
+    sha = head(world, [("tests/test_lang.py", _viele("rot", 89))])
+    assert invoke(world, sha, "--json") == 0
+    result = json.loads(capsys.readouterr().out)
+    calls = [json.loads(line) for line in world[2].read_text().splitlines()]
+    assert len(calls) >= 2
+    assert all(call["cmd_len"] <= rv.CMD_MAX_ZEICHEN for call in calls)
+    pakete = result["files"][0]["pakete"]
+    assert sum(len(p["tests"]) for p in pakete) == 89
+    assert result["files"][0]["report"]["verdict"] == "VERIFIED"
+
+
+def test_panne_2_einzelne_zu_lange_id_ist_nicht_pruefbar(world, tmp_path, monkeypatch, capsys):
+    """Eine einzelne Test-ID, die allein nicht in einen Befehl passt, ist "nicht pruefbar" (Exit 3).
+    Gefangener Fehler: die ID wurde abgeschnitten oder trotzdem gestartet und als gruen/rot gewertet."""
+    _paket_fake(tmp_path, monkeypatch)
+    name = "test_rot_" + "y" * (rv.CMD_MAX_ZEICHEN + 10)
+    sha = head(world, [("tests/test_zulang.py", f"def {name}():\n    assert True\n")])
+    assert invoke(world, sha) == 3
+    assert "Test-ID zu lang" in capsys.readouterr().out
+    assert not world[2].exists()
+
+
+def test_panne_3_ein_paket_rot_gesamt_rot_aussage_je_test(world, tmp_path, monkeypatch, capsys):
+    """Ein rotes Paket unter mehreren gruenen macht die Datei rot, Aussage je Test bleibt erhalten.
+    Gefangener Fehler: Paket-Urteile gingen beim Zusammenfassen verloren, das rote Paket ging unter."""
+    _paket_fake(tmp_path, monkeypatch)
+    # Only the LAST sorted test is named test_rot..., so exactly one package is red.
+    src = _viele("a", 60) + "def test_rot_ende():\n    assert True\n"
+    sha = head(world, [("tests/test_eins_rot.py", src)])
+    assert invoke(world, sha, "--json") == 0
+    entry = json.loads(capsys.readouterr().out)["files"][0]
+    verdicts = [p["verdict"] for p in entry["pakete"]]
+    assert len(verdicts) >= 2 and verdicts.count("VERIFIED") == 1
+    assert "NOT-REPRODUCED" in verdicts
+    assert "test_rot_ende" in entry["tests"]
+    assert sorted(t for p in entry["pakete"] for t in p["tests"]) == entry["tests"]

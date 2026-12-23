@@ -28,6 +28,12 @@ import verschiebung_erkennen as ve  # noqa: E402  (Ticket #4260: Merkmal "versch
 # Longest measured command: 39.6 s. Exceeding this reprocheck boundary yields
 # ERROR/exit 3, not green. No outer stopwatch cuts off live worktree setup.
 REPRO_TIMEOUT_S = 300
+# 6000 characters per reprocheck test command (--cmd): cmd.exe rejects a whole command line
+# above 8191 characters ("Die Befehlszeile ist zu lang."); reprocheck wraps --cmd in an outer
+# line (npx, flags, repo path, escaped quotes), so ~2200 characters stay as margin.
+# Consequence: test IDs of one file are split into packages below this value, one reprocheck
+# call per package; one single ID above it is NotCheckable. POSIX uses the same split.
+CMD_MAX_ZEICHEN = 6000
 EXEMPTION = re.compile(r"^\s*Verhaltensgleich:\s*(\S.*?)\s*$")
 
 
@@ -193,11 +199,7 @@ def _skip_zeilen(tail):
             if re.fullmatch(r"SKIPPED \[\d+\] .+:\d+: .+", line)]
 
 
-def _check_file(program, checkout, base, head, file, names):
-    # The selector whitelist does not cover this separate shell input. Reject
-    # expansion/metacharacters even inside quotes (notably cmd.exe's % and !).
-    if not re.fullmatch(r"[A-Za-z0-9_./\\: -]+", sys.executable):
-        raise NotCheckable("Interpreter-Pfad nicht sicher uebergebbar")
+def _befehl(file, names):
     argv = [sys.executable, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider",
             *(f"{file}::{name}" for name in sorted(names))]
     command = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
@@ -211,7 +213,43 @@ def _check_file(program, checkout, base, head, file, names):
     # lines per selected node of an uncollectable module, which would push the
     # "ERROR collecting" block and the summary out of that window. stdout alone
     # carries both; a usage error still has no collecting block (NotCheckable).
-    command += " 2>NUL" if os.name == "nt" else " 2>/dev/null"
+    return command + (" 2>NUL" if os.name == "nt" else " 2>/dev/null")
+
+
+def _pakete(file, names):
+    """Split test IDs of one file so every finished command stays below CMD_MAX_ZEICHEN."""
+    pakete, aktuell = [], []
+    for name in sorted(names):
+        if len(_befehl(file, [name])) > CMD_MAX_ZEICHEN:
+            raise NotCheckable(f"{file}: Test-ID zu lang fuer eine Befehlszeile "
+                               f"(Grenze {CMD_MAX_ZEICHEN}): {name[:80]}...")
+        if aktuell and len(_befehl(file, [*aktuell, name])) > CMD_MAX_ZEICHEN:
+            pakete.append(aktuell)
+            aktuell = []
+        aktuell.append(name)
+    if aktuell:
+        pakete.append(aktuell)
+    return pakete
+
+
+def _check_file(program, checkout, base, head, file, names):
+    """One reprocheck call per package; same verdict as one call: VERIFIED if any package is
+    red on base (every package must be green on head, else its check raises)."""
+    pakete = _pakete(file, names)
+    if len(pakete) == 1:
+        return _check_paket(program, checkout, base, head, file, pakete[0])
+    einzel = [_check_paket(program, checkout, base, head, file, paket) for paket in pakete]
+    erster = next((r for r in einzel if r["report"]["verdict"] == "VERIFIED"), einzel[0])
+    return {"file": file, "tests": sorted(names), "report": erster["report"],
+            "pakete": [{"tests": r["tests"], "verdict": r["report"]["verdict"]} for r in einzel]}
+
+
+def _check_paket(program, checkout, base, head, file, names):
+    # The selector whitelist does not cover this separate shell input. Reject
+    # expansion/metacharacters even inside quotes (notably cmd.exe's % and !).
+    if not re.fullmatch(r"[A-Za-z0-9_./\\: -]+", sys.executable):
+        raise NotCheckable("Interpreter-Pfad nicht sicher uebergebbar")
+    command = _befehl(file, names)
     result = _run([*program, "run", "--repo", str(checkout), "--base", base,
                    "--head", head, "--cmd", command, "--test-file", file,
                    "--timeout", str(REPRO_TIMEOUT_S), "--json"], checkout)

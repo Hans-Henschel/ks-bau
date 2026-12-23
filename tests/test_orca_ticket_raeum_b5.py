@@ -58,6 +58,9 @@ class FakeKsBauEnde(FakeFremdEnde):
         self.protokoll_git.append((args, dict(kw)))
         cwd = Path(kw.get("cwd", ot.ROOT))
         rc, out = 0, ""
+        if args[:2] == ("ls-remote", "--heads"):
+            # B'7.3b: `weg_von()` liest auch origin der zwei Repos; hier steht dort kein Ticket-Zweig.
+            return SimpleNamespace(stdout="", returncode=0)
         if cwd == self.klon:
             if args[0] == "merge-base":
                 rc = self.ancestor
@@ -390,7 +393,10 @@ def test_b5_ohne_ordner_sieht_klon(tmp_path, monkeypatch, fall):
         monkeypatch.setenv("KS_TICKET_WEG", "alt")
         w.klon_wt = True
         monkeypatch.setattr(ot, "worktrees", lambda *a, **k: [])
-        with pytest.raises(ot.Abbruch, match="KS_TICKET_WEG=ks-bau"):
+        # V7 (B′7.3b (b), Ticket #5280): der Schalter `alt` verlangt hier nichts mehr (die Zeile "KS_TICKET_WEG=ks-bau
+        # noetig" entfaellt, der Weg haengt am Ticket); der Klon-Rest sperrt weiter, jetzt mit der Meldung
+        # des Git-Worktrees im Klon. Gleiche Aussage: kein Nachzug ueber Klon-Reste hinweg, keine Wirkung.
+        with pytest.raises(ot.Abbruch, match="Git-Worktree im ks-bau-Klon vorhanden"):
             ot.ohne_ordner_beenden(w, "2118", "ja", False)
         assert w.effects == []
         return
@@ -444,14 +450,19 @@ def test_b5_alt_ohne_ordner_isolierter_klon(tmp_path, monkeypatch, rest):
     def git(*args, **kw):
         protokoll.append((args, dict(kw)))
         if kw.get("cwd") == klon:
-            assert args[:2] in (("worktree", "list"), ("branch", "--list"))
+            assert args[:2] in (("worktree", "list"), ("branch", "--list"), ("fetch", "origin"),
+                                ("merge-base", "--is-ancestor"))
             out = w.zweig if rest and args[:2] == ("branch", "--list") else ""
-            return SimpleNamespace(stdout=out, returncode=0)
+            # ungelandet: `merge-base --is-ancestor` meldet 1
+            return SimpleNamespace(stdout=out, returncode=1 if args[:2] == ("merge-base", "--is-ancestor") else 0)
         return original(*args, **kw)
 
     monkeypatch.setattr(w, "git", git)
     if rest:
-        with pytest.raises(ot.Abbruch, match="KS_TICKET_WEG=ks-bau"):
+        # V7 (B′7.3b (b), Ticket #5280): die Zeile "KS_TICKET_WEG=ks-bau noetig" entfaellt; ein Zweig im Klon bei
+        # Schalter `alt` bricht nicht mehr am Schalter ab, sondern wird wie bei `ks-bau` geprueft (Restzweig im Klon,
+        # hier ungelandet): kein Nachzug darueber hinweg, keine Wirkung. Die Aufrufe im Klon bleiben die Naht.
+        with pytest.raises(ot.Abbruch, match="ungelandet"):
             ot.ohne_ordner_beenden(w, "2118", "ja", False)
         assert w.effects == []
     else:
@@ -459,7 +470,7 @@ def test_b5_alt_ohne_ordner_isolierter_klon(tmp_path, monkeypatch, rest):
         assert "Nur Abschluss-Nachzug" in result
         assert w.effects == [("marke", "2118"), ("board",)]
     assert [a[:2] for a, k in protokoll if k.get("cwd") == klon] == [
-        ("worktree", "list"), ("branch", "--list")]
+        ("worktree", "list"), ("branch", "--list"), *([("fetch", "origin"), ("merge-base", "--is-ancestor")] if rest else [])]
 
 
 def test_b5_sammel_lauf_raeumt_ks_bau_ticket_nie(tmp_path, monkeypatch, capsys):
@@ -470,18 +481,36 @@ def test_b5_sammel_lauf_raeumt_ks_bau_ticket_nie(tmp_path, monkeypatch, capsys):
     assert w.effects == [] and w.papier.exists() and w.target.exists()
 
 
+def _nur_papier_pr(w):
+    """Nur der Papier-Antrag ist gemergt: eine Abfrage an `ks-bau` (`--repo`) findet keinen Code-Antrag."""
+    original = w.gh
+
+    def gh(*args):
+        if args[:2] == ("pr", "list") and "--repo" in args and args[args.index("--repo") + 1].endswith("/ks-bau"):
+            w.calls.append(("gh", *args))
+            return "[]"
+        return original(*args)
+    w.gh = gh
+
+
 def test_b5_praxis_sperre_ks_bau_ticket(tmp_path, monkeypatch, capsys):
-    """42: Papier-Marke und Papier-PR sind kein Code-Landungsbeleg."""
+    """42: Papier-Marke und Papier-PR sind kein Code-Landungsbeleg.
+
+    V7 (B′7.3b (c), Ticket #5280): die Dauer-Sperre "Landung in zwei Repos erst mit B′4 belegbar" entfaellt, das Tor
+    liest jetzt den Code-Antrag in `ks-bau`. Gleiche Aussage, nicht abgeschwaecht: ohne Code-Antrag bleibt es zu,
+    nichts geschlossen, nichts geraeumt; die Frage geht an `ks-bau` (`--repo`), nie an den Papier-Antrag."""
     w = FakeKsBauEnde(tmp_path, monkeypatch)
     w.state = "OPEN"
+    _nur_papier_pr(w)
     assert run(w, "--hans-wort", "ja") == 1
-    assert "Landung in zwei Repos erst mit B′4 belegbar" in capsys.readouterr().err
-    assert w.effects == [] and not any(c[:3] == ("gh", "pr", "list") for c in w.calls)
+    assert "kein gemergter Code-Antrag in Hans-Henschel/ks-bau" in capsys.readouterr().err
+    assert w.effects == []
+    assert all("--repo" in c for c in w.calls if c[:3] == ("gh", "pr", "list"))
     w.klon_wt = False
     w.entry = False
     w.papier.rmdir()
     w.p_reg = w.p_branch = False
-    with pytest.raises(ot.Abbruch, match="Landung in zwei Repos erst mit B′4 belegbar"):
+    with pytest.raises(ot.Abbruch, match="kein gemergter Code-Antrag in Hans-Henschel/ks-bau"):
         ot.ohne_ordner_beenden(w, "2118", "ja", False)
     assert w.effects == []
     monkeypatch.setenv("KS_TICKET_WEG", "alt")
@@ -489,11 +518,15 @@ def test_b5_praxis_sperre_ks_bau_ticket(tmp_path, monkeypatch, capsys):
 
 
 def test_b5_vorschau_offenes_ks_bau_ticket_zeigt_keine_freigabe(tmp_path, monkeypatch, capsys):
-    """43: Vorschau muss dieselbe Schliess-Sperre wie der Wirklauf zeigen."""
+    """43: Vorschau muss dieselbe Schliess-Sperre wie der Wirklauf zeigen.
+
+    V7 (B′7.3b (c), Ticket #5280): wie Test 42 - die Vorschau meldet "kein gemergter Code-Antrag" statt der
+    Dauer-Sperre; keine Freigabe ohne Code-Antrag, keine Wirkung."""
     w = FakeKsBauEnde(tmp_path, monkeypatch)
     w.state = "OPEN"
+    _nur_papier_pr(w)
     assert run(w, "--pruefen") == 0
     aus = capsys.readouterr()
-    assert "Landung in zwei Repos erst mit B′4 belegbar" in aus.out
+    assert "kein gemergter Code-Antrag in Hans-Henschel/ks-bau" in aus.out
     assert "Praxis-Lauf: gruen" not in aus.out
-    assert w.effects == [] and not any(c[:3] == ("gh", "pr", "list") for c in w.calls)
+    assert w.effects == []

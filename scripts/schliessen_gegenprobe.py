@@ -194,10 +194,12 @@ def prueftermin_marker(traeger, nr):
         return traeger, grund, False
     import worker_prueftermin as wp
     import worker_tafel as wt
+    import wurzeln
     try:
-        lesemenge = {(wp.ROOT / p).resolve() for p in wp.plan_dateien_lesen()}
+        wurzel = wp.papier_wurzel()
+        lesemenge = {(wurzel / p).resolve() for p in wp.plan_dateien_lesen()}
         jetzt = _marker_jetzt()
-        plan = wt.zeitplan_lesen(wp.ROOT / "docs/worker/zeitplan.json", jetzt=jetzt)
+        plan = wt.zeitplan_lesen(wurzel / "docs/worker/zeitplan.json", jetzt=jetzt)
         routine = [r for r in plan["routinen"] if r["routine"] == "prueftermin"]
         if len(routine) != 1 or routine[0].get("aktiv") is not True:
             return traeger, "Routine prueftermin nicht aktiv", False  # (5)
@@ -205,7 +207,7 @@ def prueftermin_marker(traeger, nr):
             mt = _PRUEFTERMIN_ZEILE.fullmatch(z)
             if mt is None:
                 return traeger, "Prüftermin-Marker nicht lesbar", False
-            pfad = (wp.ROOT / mt.group(1).strip("`")).resolve()
+            pfad = (wurzel / mt.group(1).strip("`")).resolve()
             if not pfad.is_file():
                 return traeger, "Plan-Pfad existiert nicht", False  # (1)
             if pfad not in lesemenge:
@@ -226,7 +228,7 @@ def prueftermin_marker(traeger, nr):
             return traeger, "Routine prueftermin noch nie gelaufen", False  # (8a)
         if any(z.startswith("prueftermin ·") for z in lage["ausgeblieben"]):
             return traeger, "Routine prueftermin ausgeblieben", False  # (8b)
-    except (OSError, ValueError, wt.WorkerFehler) as exc:
+    except (OSError, ValueError, wt.WorkerFehler, wurzeln.WurzelFehler) as exc:
         return traeger, f"Prüftermin-Nachweis nicht lesbar: {exc}", False
     return "\n".join(z for z in traeger.splitlines() if z not in zeilen), "", True
 
