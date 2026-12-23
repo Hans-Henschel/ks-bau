@@ -61,6 +61,7 @@ NON_GIT = {
     ("bench_live_schema.py", "<module>"),  # schema field names
     ("graph_starter.py", "main"),  # CLI choices status/stopp
     ("herzschlag_runner.py", "_orca_status_json"),  # orca status, not Git
+    ("ks_bau_a2_lauf.py", "messen_bewerten"),  # status/dateien/treffer field names
     ("papier_check.py", "check_k"),  # status/zustand field names
     ("papier_check.py", "etappen_zeichen"),  # status/zustand field names
     ("papier_check.py", "offene_etappen"),  # status/zustand field names
@@ -77,6 +78,8 @@ ROUTED = {
     ("orca_ticket.py", "rest_frisch_lesen"): "prozess",
     ("orca_ticket.py", "verknuepfung_herstellen"): "prozess",
     ("orca_ticket.py", "ordner_sauber_pruefen"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0
+    ("orca_ticket.py", "_leer_fall"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0
+    ("orca_ticket.py", "_papier_seite_pruefen"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0
     ("worker_regeln.py", "paar_buendel_abarbeiten"): "git",
     ("worker_regeln.py", "buendel_abarbeiten"): "git",
     ("worker_regeln.py", "stand_abweichung"): "git",

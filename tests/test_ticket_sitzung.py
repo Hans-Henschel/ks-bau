@@ -186,7 +186,7 @@ def orca_zustand(monkeypatch):
     import orca_ticket
     zustand = {"ordner": [], "arbeitet": {}, "worktree_fehler": None, "gefragt": []}
 
-    def worktrees(naht, zeit=None):
+    def worktrees(naht, zeit=None, lesend=False):
         if zustand["worktree_fehler"] is not None:
             raise orca_ticket.Abbruch(zustand["worktree_fehler"])
         return [orca_ticket.Ziel(Path(p), z) for p, z in zustand["ordner"]]

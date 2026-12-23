@@ -3910,6 +3910,20 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
             weg = "alt" if klon_alt else weg_erkennen(naht, nr)
         except Abbruch as exc:
             if not lesend:
+                if zweige:
+                    ungelandet = None
+                    try:
+                        naht.git("fetch", "origin")
+                        for zweig in zweige:
+                            if naht.git("merge-base", "--is-ancestor", zweig, "origin/main", erlaubt=(0, 1)).returncode:
+                                ungelandet = zweig
+                                break
+                    except (Abbruch, OSError):
+                        ungelandet = None
+                    if ungelandet is not None:
+                        raise Abbruch(
+                            f"Zweig {ungelandet} ungelandet; {exc}; nichts geschlossen oder geraeumt"
+                        ) from exc
                 raise
             # Lese-Modus (`ende --pruefen`, Runde 8 cr-4): der unklare Weg wird als gesperrtes Tor berichtet
             weg, frei, tor = None, False, f"Weg nicht bestimmbar/eindeutig: {exc}; nichts geaendert"
