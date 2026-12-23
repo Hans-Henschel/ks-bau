@@ -2897,6 +2897,12 @@ def test_weg_schon_alt_zaehlt_den_papier_ordner_eines_ks_bau_tickets_nicht_als_a
     assert ot._weg_schon_alt(naht, "2118", [SimpleNamespace(nr="2118", pfad=papier)]) is False
     assert ot._weg_schon_alt(naht, "2118", [SimpleNamespace(nr="2118", pfad=alt)]) is True
 
+    # Sammel-Nachbesserung 13 (gc-r0-s0-v0-2): unlesbarer Papier-Ort ⇒ kein Alt-Beleg (fail-closed), auch fuer einen Alt-Ordner.
+    def unlesbar(nr):
+        raise ot.Abbruch("Test: Papier-Ort unlesbar")
+    kaputt = SimpleNamespace(papier_soll=unlesbar, gh=lambda *a: json.dumps({"labels": [], "comments": []}))
+    assert ot._weg_schon_alt(kaputt, "2118", [SimpleNamespace(nr="2118", pfad=alt)]) is False
+
 
 def test_weg_schon_alt_und_worktrees_brechen_bei_ks_bau_papier_an_eigenem_ort_und_unlesbarem_klon_ab(tmp_path, monkeypatch):
     """T7-53 (Sammel-Nachbesserung 8, gc-r0-s1-v0-1): ein `ks-bau`-Papier-Ordner an eigenem Ort (frueher `KS_PAPIER_ROOT`, Variable
@@ -2941,6 +2947,8 @@ def test_weg_schon_alt_gilt_bei_alt_vermerk_und_gesetzter_oder_unlesbarer_marke_
     assert ot._weg_schon_alt(naht(marke), "9310", []) is False
     assert ot._weg_schon_alt(naht(unlesbar), "9310", []) is False
     assert ot._weg_schon_alt(naht(ohne), "9310", []) is True
+    # Sammel-Nachbesserung 13 (gc-r0-s0-v0-2): Alt-Vermerk plus Papier-Ordner der Nummer in `ziele` ist gemischte Lage ⇒ kein Alt-Beleg.
+    assert ot._weg_schon_alt(naht(ohne), "9310", [SimpleNamespace(nr="9310", pfad=tmp_path / "9310")]) is False
 
 
 def test_zaehlweg_leitung_loest_die_vorgabe_erst_nach_parse_args_und_meldet_wurzelfehler_lesbar(monkeypatch, capsys):

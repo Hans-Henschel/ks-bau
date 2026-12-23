@@ -1265,13 +1265,17 @@ def _weg_schon_alt(naht, nr, ziele):
     # NACHWEISLICH kein `ks-bau`-Ticket ist (Marke `projekt:ks-bau` lesbar und nicht gesetzt, kein `ks-bau:`-Paar im Vermerk). Der
     # Papier-Ordner eines ks-bau-Tickets kann an einem eigenen Ort liegen (frueher `KS_PAPIER_ROOT`), den `papier_soll()` ohne die
     # Variable nicht kennt; ein Pfadvergleich allein reicht daher nie. Unlesbar oder unklar: kein Alt-Beleg (fail-closed).
-    if any(z.nr == str(nr) for z in ziele) and _ks_bau_marke_gesetzt(naht, str(nr)) is False:
+    # Sammel-Nachbesserung 13 (gc-r0-s0-v0-2): haben Worktrees der Nummer einen unlesbaren Papier-Ort oder ist einer davon der
+    # Papier-Ordner (gemischte Lage), gilt keiner als Alt-Beleg.
+    eigene = [z for z in ziele if z.nr == str(nr)]
+    if eigene:
         try:
             papier = norm(naht.papier_soll(str(nr)))
         except (Abbruch, OSError):
-            papier = None
-        if any(z.nr == str(nr) and norm(z.pfad) != papier for z in ziele):
-            return True
+            return False
+        if any(norm(z.pfad) == papier for z in eigene):
+            return False
+        return _ks_bau_marke_gesetzt(naht, str(nr)) is False
     # Sammel-Nachbesserung 9 (gc-r0-s0-v0-1): ein Alt-Vermerk allein ist kein Beleg; Marke `projekt:ks-bau` gesetzt oder
     # unlesbar (gemischte Lage) ⇒ kein Alt-Beleg (gleiche Regel wie `weg_von()` 2c/2d).
     return bool(marken) and _ks_bau_marke_gesetzt(naht, str(nr)) is False
