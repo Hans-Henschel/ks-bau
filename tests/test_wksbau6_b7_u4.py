@@ -675,6 +675,96 @@ def test_ruhen_ks_bau_phasenfolge_erst_alles_pruefen_dann_wirken(tmp_path, monke
             assert "code-start" in out and "Name/Kindprozess" in out, out
 
 
+@pytest.mark.parametrize("fall", [
+    "code-fremd", "papier-unbekannt-code-fremd", "code-detached",
+    "rev-papier", "rev-code", "wechsel-fremd", "wechsel-ticket", "ignoriert-fehler",
+])
+def test_ruhen_ks_bau_falscher_zweig_legt_keine_handgriff_zeile_ab(tmp_path, monkeypatch, fall):
+    """T7-83: alle Zweige vor Sauberkeit; nur deren Fehler erzeugen Handgriffe.
+    T7-82 kombiniert unbekannte Dateien nicht mit falschen/unlesbaren Zweigen.
+    Faengt auch A->D-Zweigwechsel und verdeckten P7-Ursprungsfehler.
+    Faengt nicht: echtes Orca/gh; Git echt, Zweig-/Lesefehler an CLI-Grenze.
+    """
+    from scripts import orca_ticket as ot
+    from test_wksbau6_b7_u3 import KWelt, RNR, RZWEIG, _f_unbekannte_datei
+    from test_orca_ticket_ruhen import RUHE_WORT, handgriffe_abfangen
+
+    handgriffe = handgriffe_abfangen(monkeypatch)
+    w = KWelt(tmp_path / "w", monkeypatch)
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(w.haupt))
+    _f_unbekannte_datei(w)
+    if fall in ("papier-unbekannt-code-fremd", "wechsel-fremd", "wechsel-ticket"):
+        _f_unbekannte_datei(SimpleNamespace(code=w.target))
+    ursprung = ot.Abbruch("rev-parse Ursprungsfehler")
+    spaet = []
+    git_original = w.git
+
+    def git(*args, **kwargs):
+        pfad = Path(kwargs.get("cwd", ot.ROOT))
+        if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+            if fall == "rev-papier" and pfad == w.target or fall == "rev-code" and pfad == w.code:
+                raise ursprung
+            if pfad == w.code:
+                if fall in ("code-fremd", "papier-unbekannt-code-fremd") or fall == "wechsel-fremd" and spaet:
+                    return SimpleNamespace(stdout="ticket/9999-fremd\n")
+                if fall == "code-detached":
+                    return SimpleNamespace(stdout="HEAD\n")
+                if fall == "wechsel-ticket" and spaet:
+                    return SimpleNamespace(stdout=f"ticket/{RNR}-anderer\n")
+        # Bei defektem rev-parse darf ein zweiter Git-Fehler ihn nicht verdecken.
+        if fall.startswith("rev-") and args[:1] == ("ls-files",):
+            raise ot.Abbruch("ls-files Folgefehler")
+        return git_original(*args, **kwargs)
+
+    monkeypatch.setattr(w, "git", git)
+    terminal_original, geschlossen = ot._leere_terminals_schliessen, []
+
+    def terminale(*args, **kwargs):
+        if kwargs.get("nur_pruefen"):
+            spaet.append(True)  # nach A/B, vor D; gleicher Commit auf anderem Zweig
+        else:
+            geschlossen.append(True)
+        return terminal_original(*args, **kwargs)
+
+    monkeypatch.setattr(ot, "_leere_terminals_schliessen", terminale)
+    sauber_original, geprueft = ot.ordner_sauber_pruefen, []
+    sauber_fehler = []
+
+    def sauber(*args, **kwargs):
+        geprueft.append(args[1].pfad)
+        try:
+            return sauber_original(*args, **kwargs)
+        except ot.Abbruch as exc:
+            sauber_fehler.append(exc)
+            raise
+
+    monkeypatch.setattr(ot, "ordner_sauber_pruefen", sauber)
+    ignoriert_original = ot.ignorierte_dateien
+
+    def ignoriert(naht, pfad):
+        if fall == "ignoriert-fehler" and sauber_fehler:
+            raise ot.Abbruch("ignorierte_dateien Folgefehler")
+        return ignoriert_original(naht, pfad)
+
+    monkeypatch.setattr(ot, "ignorierte_dateien", ignoriert)
+    with pytest.raises(ot.Abbruch) as exc:
+        ot.ruhen_ks_bau(w, RNR, RUHE_WORT, ot.Ziel(w.code, RZWEIG, repo=w.klon))
+    if fall.startswith("rev-"):
+        assert exc.value is ursprung, str(exc.value)
+    elif fall == "ignoriert-fehler":
+        assert sauber_fehler and exc.value is sauber_fehler[0], str(exc.value)
+        assert "Ordner unsauber" in str(exc.value)
+    elif fall == "wechsel-ticket":
+        assert "Zweig seit der Vorpruefung geaendert" in str(exc.value)
+    else:
+        assert "kein Ticket-Zweig" in str(exc.value), str(exc.value)
+    assert not handgriffe, handgriffe
+    if fall != "ignoriert-fehler":
+        assert not geprueft, "Zweigfehler muss vor JEDER Sauberkeits-Pruefung abbrechen"
+    assert not geschlossen and not w.wirkungen() and not w.vermerke()
+    assert w.labels == {"laeuft"} and w.target.exists() and w.code.exists()
+
+
 @pytest.mark.parametrize("help_guard", [False, True])
 @pytest.mark.parametrize("program", ["anderes", "git"])
 def test_help_sperre_git_pruefung_stuerzt_an_fremder_befehlszeile_nicht_ab(tmp_path, monkeypatch, help_guard, program):

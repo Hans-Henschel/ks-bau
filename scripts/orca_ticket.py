@@ -4808,12 +4808,12 @@ def _ruhe_ks_bau_ordnerlos(naht, nr):
 
 
 def _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln):
-    """T7-82: nur Phase A (Struktur lesend), fuer jeden vorhandenen Ordner.
-    Aufrufer: A alle Strukturen -> B gemeinsamer Sitzungsstand (working wartet)
-    -> C alle Terminals L0-L3 lesend -> D alle Zweige/Sauberkeit, erst danach
-    Handgriffe und Abbruch -> E fetch/Zweige/Teilzustand/Reste/Sicherungsplan
+    """T7-82/83: Phase A (Struktur und Zweig lesend), fuer jeden vorhandenen Ordner.
+    Aufrufer: A alle Strukturen/Zweige -> B gemeinsamer Sitzungsstand (working wartet)
+    -> C alle Terminals L0-L3 lesend -> D alle Zweige frisch, dann alle Sauberkeiten,
+    erst danach Handgriffe und Abbruch -> E fetch/Zweige/Teilzustand/Reste/Sicherungsplan
     -> letzte Sitzungs-Lesung (working wartet) -> F close/Push/Vermerk/Marke/Raeumen.
-    Rueckgabe: (Orca-Eintrag, Orca-Beleg); hier keine Zweig-/Datei-Pruefung oder Wirkung.
+    Rueckgabe: (Zweig, Orca-Eintrag, Orca-Beleg, Ziel); keine Datei-Pruefung oder Wirkung.
     """
     pfad = s.ordner
     if norm(pfad) == norm(Path.cwd()) or norm(Path.cwd()).startswith(norm(pfad) + os.sep):
@@ -4825,7 +4825,11 @@ def _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln):
     if eintrag is None:
         raise Abbruch(f"Orca-Eintrag fehlt fuer {pfad}; nichts geändert")
     beleg = lokal_belegt(daten, ordner=pfad)
-    return eintrag, beleg
+    zweig = naht.git("rev-parse", "--abbrev-ref", "HEAD", cwd=pfad).stdout.strip()
+    ziel = Ziel(pfad, zweig, repo=s.haupt if s.art == "code" else None)
+    if ziel.nr != nr:
+        raise Abbruch(f"Ordner {pfad}: kein Ticket-Zweig von #{nr} ({zweig}); nichts geändert")
+    return zweig, eintrag, beleg, ziel
 
 
 def _ruhe_registrierung_austragen(naht, s):
@@ -4853,9 +4857,11 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
     (2) sichern Papier zuerst, dann Code, `cwd` je Repo, (3) EIN Ruhe-Vermerk mit den Paaren beider Repos (Code-Paare
     `ks-bau:<Zweig>@<sha>`), (4) Marke ab, (5) raeumen Papier zuerst, dann Code. Ein belegter Teilzustand (Seite schon
     geraeumt, ihr Zweig auf origin, Vermerk traegt beide Seiten) setzt fort; ohne diesen Beleg endet es vor jeder Wirkung.
-    T7-82, je Durchlauf zuerst fuer ALLE vorhandenen Ordner:
-    A Struktur lesend -> B gemeinsamer Sitzungsstand (working wartet)
-    -> C Terminals L0-L3 lesend -> D Zweige/Sauberkeit, danach Handgriffe und Abbruch
+    T7-82/83, je Durchlauf zuerst fuer ALLE vorhandenen Ordner:
+    A Struktur/Zweige lesend -> B gemeinsamer Sitzungsstand (working wartet)
+    -> C Terminals L0-L3 lesend -> D alle Zweige frisch, dann alle Sauberkeiten,
+    danach Handgriffe nur aus Sauberkeits-Fehlern und Abbruch (auch bei Diagnosefehler
+    bleibt der urspruengliche Sauberkeits-Fehler sichtbar)
     -> E fetch/Zweige/Teilzustand/Orca-Reste/Sicherungsplan (P8/P9 lesend)
     -> letzte Sitzungs-Lesung (working wartet) -> F Start-Shells frisch pruefen/schliessen,
     Push, Vermerk, Marke, Raeumen. Ruecksprung nur aus B und letzter Sitzungs-Lesung;
@@ -4893,7 +4899,7 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
         agenten_aus(naht.orca("agent", "list"), "nichts geraeumt", lokal=True)
         try:
             struktur = {s.art: _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln) for s in vorhanden}  # A
-            belege.update({norm(s.ordner): struktur[s.art][1] for s in vorhanden})  # B/P6
+            belege.update({norm(s.ordner): struktur[s.art][2] for s in vorhanden})  # B/P6
             sitzung, grund = _stand_im_ordner(naht, [s.ordner for s in vorhanden], True, belege=belege)
             if grund is not None:
                 raise Abbruch(f"Orca-Zustand nicht bestimmbar: {grund}; nichts geaendert")
@@ -4907,18 +4913,26 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
         for s in vorhanden:  # C: erst ALLE Terminals einordnen, noch keines schliessen
             _leere_terminals_schliessen(naht, s.ordner, nur_pruefen=True)
         befund, fehler, handgriffe = {}, [], []
+        for s in vorhanden:  # D: ALLE Zweige vor P7 frisch lesen; W4 bindet nur HEAD, nicht den Zweignamen.
+            zweig = naht.git("rev-parse", "--abbrev-ref", "HEAD", cwd=s.ordner).stdout.strip()
+            z = Ziel(s.ordner, zweig, repo=s.haupt if s.art == "code" else None)
+            if z.nr != nr:
+                raise Abbruch(f"Ordner {s.ordner}: kein Ticket-Zweig von #{nr} ({zweig}); nichts geändert")
+            vorher, eintrag, beleg, _ = struktur[s.art]
+            if zweig != vorher:
+                raise Abbruch(f"Ordner {s.ordner}: Zweig seit der Vorpruefung geaendert "
+                              f"({vorher} -> {zweig}); nichts geändert")
+            befund[s.art] = zweig, eintrag, beleg, z
         for s in vorhanden:  # D/P7: alle Ordner pruefen, Handgriffe nur sammeln
+            z = befund[s.art][3]
             try:
-                zweig = naht.git("rev-parse", "--abbrev-ref", "HEAD", cwd=s.ordner).stdout.strip()
-                z = Ziel(s.ordner, zweig, repo=s.haupt if s.art == "code" else None)
-                if z.nr != nr:
-                    raise Abbruch(f"Ordner {s.ordner}: kein Ticket-Zweig von #{nr} ({zweig}); nichts geändert")
-                eintrag, beleg = struktur[s.art]
-                befund[s.art] = zweig, eintrag, beleg, z
                 ordner_sauber_pruefen(naht, z)
             except Abbruch as exc:
                 fehler.append(exc)
-                unbekannt = [str(p) for p, _, bekannt in ignorierte_dateien(naht, s.ordner) if not bekannt]
+                try:
+                    unbekannt = [str(p) for p, _, bekannt in ignorierte_dateien(naht, s.ordner) if not bekannt]
+                except (Abbruch, OSError):
+                    raise exc from None  # Diagnose an der Git-Grenze darf P7 nicht verdecken.
                 if unbekannt:
                     handgriffe.append(unbekannt)
         for unbekannt in handgriffe:
