@@ -3748,11 +3748,13 @@ def _start_terminal_prozess(naht, terminal, pid):
     return start
 
 
-def _leere_terminals_schliessen(naht, ordner):
+def _leere_terminals_schliessen(naht, ordner, nur_pruefen=False):
     """E13: alles oder nichts einordnen, je Fenster frisch pruefen, genau ein close.
 
-    Nur die gemeinsame Vorpruefung darf das aufrufen. Rueckgabe: danach noch lebende
-    Eintraege. Kein Warten/Timeout und kein Schliessen im spaeteren W3.
+    Nur die gemeinsame Vorpruefung darf das aufrufen. Mit nur_pruefen=True:
+    L0-L3 fuer alle Eintraege, dann ohne close zurueck. Sonst mit frischer
+    Zweitpruefung schliessen. Rueckgabe: danach noch lebende Eintraege.
+    Kein Warten/Timeout und kein Schliessen im spaeteren W3.
     """
     terminale = naht.terminale_im(ordner)
     if not terminale:
@@ -3794,6 +3796,8 @@ def _leere_terminals_schliessen(naht, ordner):
         return terminal, pid, start
 
     eingeordnet = [einordnen(terminal) for terminal in terminale]
+    if nur_pruefen:
+        return []  # alle Eintraege als leere Start-Shell belegt; keine Wirkung
     for vorher, pid, start in eingeordnet:
         try:
             frisch = naht.terminale_im(ordner)
@@ -4804,8 +4808,12 @@ def _ruhe_ks_bau_ordnerlos(naht, nr):
 
 
 def _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln):
-    """Lesende Ordner-Vorpruefung; Sitzungen prueft der Aufrufer gemeinsam fuer alle Seiten.
-    Rueckgabe: (Zweig, Orca-Eintrag, Orca-Beleg, Ziel).
+    """T7-82: nur Phase A (Struktur lesend), fuer jeden vorhandenen Ordner.
+    Aufrufer: A alle Strukturen -> B gemeinsamer Sitzungsstand (working wartet)
+    -> C alle Terminals L0-L3 lesend -> D alle Zweige/Sauberkeit, erst danach
+    Handgriffe und Abbruch -> E fetch/Zweige/Teilzustand/Reste/Sicherungsplan
+    -> letzte Sitzungs-Lesung (working wartet) -> F close/Push/Vermerk/Marke/Raeumen.
+    Rueckgabe: (Orca-Eintrag, Orca-Beleg); hier keine Zweig-/Datei-Pruefung oder Wirkung.
     """
     pfad = s.ordner
     if norm(pfad) == norm(Path.cwd()) or norm(Path.cwd()).startswith(norm(pfad) + os.sep):
@@ -4817,21 +4825,7 @@ def _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln):
     if eintrag is None:
         raise Abbruch(f"Orca-Eintrag fehlt fuer {pfad}; nichts geändert")
     beleg = lokal_belegt(daten, ordner=pfad)
-    zweig = naht.git("rev-parse", "--abbrev-ref", "HEAD", cwd=pfad).stdout.strip()
-    ziel = Ziel(pfad, zweig, repo=s.haupt if s.art == "code" else None)
-    if ziel.nr != nr:
-        raise Abbruch(f"Ordner {pfad}: kein Ticket-Zweig von #{nr} ({zweig}); nichts geändert")
-    try:
-        ordner_sauber_pruefen(naht, ziel)
-    except Abbruch:
-        unbekannt = [str(p) for p, _, bekannt in ignorierte_dateien(naht, pfad) if not bekannt]
-        if unbekannt:
-            hinweis = _handgriff_ablegen(
-                nr, f"{', '.join(unbekannt)} einchecken oder als Wegwerf freigeben",
-                "Stand-Notiz da, nichts geraeumt", "unbekannte Dateien im Ordner (Halt 2)")
-            print("Handgriff: " + hinweis, file=sys.stderr)
-        raise
-    return zweig, eintrag, beleg, ziel
+    return eintrag, beleg
 
 
 def _ruhe_registrierung_austragen(naht, s):
@@ -4859,7 +4853,13 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
     (2) sichern Papier zuerst, dann Code, `cwd` je Repo, (3) EIN Ruhe-Vermerk mit den Paaren beider Repos (Code-Paare
     `ks-bau:<Zweig>@<sha>`), (4) Marke ab, (5) raeumen Papier zuerst, dann Code. Ein belegter Teilzustand (Seite schon
     geraeumt, ihr Zweig auf origin, Vermerk traegt beide Seiten) setzt fort; ohne diesen Beleg endet es vor jeder Wirkung.
-    Ordnerlos (kein Ordner auf beiden Seiten) ist derselbe Weg: nur die Zweige, Orca-Reste und der Vermerk bleiben."""
+    T7-82, je Durchlauf zuerst fuer ALLE vorhandenen Ordner:
+    A Struktur lesend -> B gemeinsamer Sitzungsstand (working wartet)
+    -> C Terminals L0-L3 lesend -> D Zweige/Sauberkeit, danach Handgriffe und Abbruch
+    -> E fetch/Zweige/Teilzustand/Orca-Reste/Sicherungsplan (P8/P9 lesend)
+    -> letzte Sitzungs-Lesung (working wartet) -> F Start-Shells frisch pruefen/schliessen,
+    Push, Vermerk, Marke, Raeumen. Ruecksprung nur aus B und letzter Sitzungs-Lesung;
+    dabei noch kein close oder Handgriff. Ordnerlos bleiben Zweige, Orca-Reste und Vermerk."""
     papier, code = seiten = _ruhe_seiten(naht, nr, ziel)
     for s in seiten:
         if not (s.haupt / ".git").exists():
@@ -4892,8 +4892,8 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
             raise Abbruch("Werkstueck vorhanden; nichts geändert")
         agenten_aus(naht.orca("agent", "list"), "nichts geraeumt", lokal=True)
         try:
-            befund = {s.art: _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln) for s in vorhanden}  # P6, P7
-            belege.update({norm(s.ordner): befund[s.art][2] for s in vorhanden})
+            struktur = {s.art: _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln) for s in vorhanden}  # A
+            belege.update({norm(s.ordner): struktur[s.art][1] for s in vorhanden})  # B/P6
             sitzung, grund = _stand_im_ordner(naht, [s.ordner for s in vorhanden], True, belege=belege)
             if grund is not None:
                 raise Abbruch(f"Orca-Zustand nicht bestimmbar: {grund}; nichts geaendert")
@@ -4904,7 +4904,31 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
                 vorab = exc.sitzung.get("orcaSessionId") or "ohne Id"
                 continue
             raise
-        for s in seiten:                                                                # P5 nach den Ordner-/Sitzungspruefungen
+        for s in vorhanden:  # C: erst ALLE Terminals einordnen, noch keines schliessen
+            _leere_terminals_schliessen(naht, s.ordner, nur_pruefen=True)
+        befund, fehler, handgriffe = {}, [], []
+        for s in vorhanden:  # D/P7: alle Ordner pruefen, Handgriffe nur sammeln
+            try:
+                zweig = naht.git("rev-parse", "--abbrev-ref", "HEAD", cwd=s.ordner).stdout.strip()
+                z = Ziel(s.ordner, zweig, repo=s.haupt if s.art == "code" else None)
+                if z.nr != nr:
+                    raise Abbruch(f"Ordner {s.ordner}: kein Ticket-Zweig von #{nr} ({zweig}); nichts geändert")
+                eintrag, beleg = struktur[s.art]
+                befund[s.art] = zweig, eintrag, beleg, z
+                ordner_sauber_pruefen(naht, z)
+            except Abbruch as exc:
+                fehler.append(exc)
+                unbekannt = [str(p) for p, _, bekannt in ignorierte_dateien(naht, s.ordner) if not bekannt]
+                if unbekannt:
+                    handgriffe.append(unbekannt)
+        for unbekannt in handgriffe:
+            hinweis = _handgriff_ablegen(
+                nr, f"{', '.join(unbekannt)} einchecken oder als Wegwerf freigeben",
+                "Stand-Notiz da, nichts geraeumt", "unbekannte Dateien im Ordner (Halt 2)")
+            print("Handgriff: " + hinweis, file=sys.stderr)
+        if fehler:
+            raise fehler[0]
+        for s in seiten:                                                                # E/P5
             naht.git("fetch", "origin", cwd=s.haupt)
         zweige = {s.art: _ticket_zweige(naht, nr, s.haupt) for s in seiten}
         remote = {s.art: _remote_ticket_zweige(naht, nr, s.haupt) for s in seiten}
@@ -4931,9 +4955,12 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
         rest_pfade = [e["path"] for e in reste]
         belege.update({norm(p): True for p in rest_pfade})  # frischer lokaler Orca-Rest mit fehlendem Pfad
         arbeit_pfade = [s.ordner for s in vorhanden] + rest_pfade
+        kopf = {a: naht.git("rev-parse", "HEAD", cwd=b[3].pfad).stdout.strip() for a, b in befund.items()}  # W4
+        plaene = {s.art: _ruhe_sichern_planen(naht, nr, zweige[s.art], lage.epoche, s.haupt, ks_bau=True)
+                  for s in seiten}  # E/P8/P9 beide Seiten vor der letzten Sitzungs-Lesung
         try:
-            # Hier nur Sitzungen: Start-Terminals bleiben bis nach jedem moeglichen
-            # Ruecksprung ins Warten offen. Terminal-Pruefung folgt beim Schliessen.
+            # Letzte Sitzungs-Lesung nach ganz E, vor dem ersten close.
+            # Ruecksprung ins Warten hat noch keine Shell/Handgriff-Wirkung.
             neu = _ruhe_arbeit_pruefen(naht, nr, arbeit_pfade, False,
                                        ordner=None, merker=merker, belege=belege)
         except KeyboardInterrupt:
@@ -4948,10 +4975,7 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
             if marken if not paare else any(paare <= m for m in marken):
                 return f"#{nr}: ruht schon"
         break
-    kopf = {a: naht.git("rev-parse", "HEAD", cwd=b[3].pfad).stdout.strip() for a, b in befund.items()}  # W4-Bindung
-    plaene = {s.art: _ruhe_sichern_planen(naht, nr, zweige[s.art], lage.epoche, s.haupt, ks_bau=True)
-              for s in seiten}                                                       # P8, P9 beide Seiten vor dem ersten Push
-    for s in vorhanden:
+    for s in vorhanden:  # F: erst jetzt wirken, frische Zweitpruefung vor jedem close
         rest = _leere_terminals_schliessen(naht, s.ordner)
         if rest:
             _terminal_sperrt(rest[0], "nach close noch lebend")

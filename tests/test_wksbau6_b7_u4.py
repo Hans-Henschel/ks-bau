@@ -501,6 +501,13 @@ def test_ruhen_ks_bau_schliesst_keine_shell_vor_der_pruefung_beider_ordner(tmp_p
     w = KWelt(tmp_path / "w", monkeypatch)
     monkeypatch.setenv("KS_PAPIER_ROOT", str(w.haupt))
     terminals = StartTerminals(w, monkeypatch)
+    terminale_original = w.terminale_im
+    def terminale(ordner, **kwargs):
+        # V7: CLI-Grenze korrigieren, keine Assertion abschwaechen: Orca --worktree
+        # liefert die Papier-Shell nicht nochmals als Code-Shell (T7-81/T7-82).
+        return [t for t in terminale_original(ordner, **kwargs)
+                if ot.norm(t["worktreePath"]) == ot.norm(ordner)]
+    monkeypatch.setattr(w, "terminale_im", terminale)
     original, aufrufe = ot._ruhe_abwarten, []
     git_original, wechsel = w.git, []
 
@@ -555,6 +562,117 @@ def test_ruhen_ks_bau_schliesst_keine_shell_vor_der_pruefung_beider_ordner(tmp_p
             assert "x.geheim" in out
         else:
             assert not handgriffe, (handgriffe, out)
+
+
+@pytest.mark.parametrize("fall", [
+    "code-terminal", "working-datei", "working-unbekannt", "papier-blocked",
+    "papier-eintrag-fehlt", "papier-eigen", "beide-unbekannt", "plan-working",
+])
+def test_ruhen_ks_bau_phasenfolge_erst_alles_pruefen_dann_wirken(tmp_path, monkeypatch, capsys, fall):
+    """T7-82: A/B/C/D fuer beide Ordner vor Handgriff/close; E vor letzter B-Lesung.
+    T7-81 kombiniert working nicht mit unsauber/ignoriert und hat nur eine Shell.
+    Faengt nicht: echtes Orca oder Wechsel zwischen letzter Lesung und Wirkung.
+    """
+    from scripts import orca_ticket as ot
+    from test_wksbau6_b7_u3 import KWelt, RNR, _f_unbekannte_datei
+    from test_orca_ticket_ruhen import StartTerminals, ruhen_lauf, sitzung, handgriffe_abfangen
+
+    handgriffe = handgriffe_abfangen(monkeypatch)
+    w = KWelt(tmp_path / "w", monkeypatch)
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(w.haupt))
+    terminals = StartTerminals(w, monkeypatch)
+    if fall == "code-terminal":
+        terminals.eintraege.append(dict(terminals.eintraege[0], handle="code-start", ptyId="code-pty",
+                                       worktreePath=str(w.code), worktreeId=f"repo-code::{w.code}",
+                                       preview=f"PS {w.code}>"))
+        terminals.memory["worktrees"][0]["sessions"].append({"sessionId": "code-pty", "pid": 202})
+        terminals.prozesse[202] = ("pwsh.exe", terminals.start, [303])
+        orca_original = w.orca
+        def orca(*args):
+            if args[:4] == ("terminal", "read", "--terminal", "code-start"):
+                return {"terminal": dict(terminals.bild["terminal"], handle="code-start", tail=[f"PS {w.code}>"])}
+            return orca_original(*args)
+        monkeypatch.setattr(w, "orca", orca)
+
+    terminale_original = w.terminale_im
+    def terminale(ordner, **kwargs):
+        # Orca --worktree filtert bereits am CLI; der gemeinsame Fake liefert sonst alle.
+        return [t for t in terminale_original(ordner, **kwargs)
+                if ot.norm(t["worktreePath"]) == ot.norm(ordner)]
+    monkeypatch.setattr(w, "terminale_im", terminale)
+
+    sauber_original, geprueft = ot.ordner_sauber_pruefen, []
+    def sauber(naht, ziel, *args, **kwargs):
+        geprueft.append(ot.norm(ziel.pfad))
+        return sauber_original(naht, ziel, *args, **kwargs)
+    monkeypatch.setattr(ot, "ordner_sauber_pruefen", sauber)
+    handgriff_original = ot._handgriff_ablegen
+    def handgriff(*args, **kwargs):
+        assert {ot.norm(w.target), ot.norm(w.code)} <= set(geprueft), "Handgriff vor beiden D-Pruefungen"
+        assert not terminals.geschlossen() and not w.wirkungen()
+        return handgriff_original(*args, **kwargs)
+    monkeypatch.setattr(ot, "_handgriff_ablegen", handgriff)
+
+    warten_original, warte_aufrufe = ot._ruhe_abwarten, []
+    code_inhalt = (w.code / "code.py").read_bytes()
+    def warten(*args, **kwargs):
+        warte_aufrufe.append(1)
+        if len(warte_aufrufe) > 1:
+            assert not terminals.geschlossen() and not handgriffe and not w.wirkungen()
+            assert fall in ("working-datei", "working-unbekannt", "plan-working")
+            (w.code / "code.py").write_bytes(code_inhalt)
+            if (w.code / "x.geheim").exists():
+                (w.code / "x.geheim").unlink()
+            w.sitzungen[ot.norm(w.code)] = sitzung("done")
+        result = warten_original(*args, **kwargs)
+        if len(warte_aufrufe) == 1:
+            if fall in ("working-datei", "working-unbekannt"):
+                w.sitzungen[ot.norm(w.code)] = sitzung("working")
+                if fall == "working-datei":
+                    (w.code / "code.py").write_text("x = 2\n", encoding="utf-8")
+                else:
+                    _f_unbekannte_datei(w)
+            elif fall.startswith("papier-") or fall == "beide-unbekannt":
+                _f_unbekannte_datei(SimpleNamespace(code=w.target))
+                if fall == "papier-blocked":
+                    w.sitzungen[ot.norm(w.code)] = sitzung("blocked")
+                elif fall == "papier-eintrag-fehlt":
+                    w.code_entry = False
+                elif fall == "papier-eigen":
+                    monkeypatch.chdir(w.code)
+                else:
+                    _f_unbekannte_datei(w)
+        return result
+    monkeypatch.setattr(ot, "_ruhe_abwarten", warten)
+    planen_original, plan_aufrufe = ot._ruhe_sichern_planen, []
+    def planen(*args, **kwargs):
+        result = planen_original(*args, **kwargs)
+        plan_aufrufe.append(1)
+        if fall == "plan-working" and len(plan_aufrufe) == 2:
+            w.sitzungen[ot.norm(w.code)] = sitzung("working")
+        return result
+    monkeypatch.setattr(ot, "_ruhe_sichern_planen", planen)
+    if fall == "plan-working":
+        def pause(n):
+            assert not terminals.geschlossen() and not handgriffe and not w.wirkungen()
+            w.sitzungen[ot.norm(w.code)] = sitzung("done")
+        w.bei_pause = pause
+
+    rc, out = ruhen_lauf(w, capsys, nr=RNR)
+    if fall in ("working-datei", "working-unbekannt", "plan-working"):
+        assert rc == 0, out
+        assert len(warte_aufrufe) >= 2, "working muss ohne Wirkung zurueck ins Warten"
+        assert len(terminals.geschlossen()) == 1 and not handgriffe
+        assert not w.target.exists() and not w.code.exists()
+        assert len(w.vermerke()) == 1 and "laeuft" not in w.labels
+    else:
+        assert rc != 0, out
+        assert not terminals.geschlossen(), "Shell vor Ende aller Pruefungen geschlossen"
+        assert not w.wirkungen() and not w.vermerke() and w.labels == {"laeuft"}
+        assert w.target.exists() and w.code.exists()
+        assert len(handgriffe) == (2 if fall == "beide-unbekannt" else 0), (handgriffe, out)
+        if fall == "code-terminal":
+            assert "code-start" in out and "Name/Kindprozess" in out, out
 
 
 @pytest.mark.parametrize("help_guard", [False, True])
