@@ -234,12 +234,13 @@ def test_uebersetzer_beleg_wird_dort_gelesen_wo_er_geschrieben_wird(tmp_path, mo
 
 
 @pytest.mark.parametrize("ort", ["haupt", "kopie", "5464"])
-@pytest.mark.parametrize("papier_variable", [None, "", "getrennt"])
+@pytest.mark.parametrize("papier_variable", [None, "", " ", "\t", "getrennt"])
 def test_beleg_freigabe_startet_ohne_papier_variable_keinen_prozess(
         tmp_path, monkeypatch, capsys, ort, papier_variable):
     """T7-84: Freigabe liest nur Dateien, auch im numerischen Ticket-Ordner.
 
-    Faengt: Git-Start beim Lesen und stilles Freigeben ohne lokalen Beleg.
+    Faengt: Git-Start beim Lesen, stilles Freigeben ohne lokalen Beleg und
+    Leerraum in KS_PAPIER_ROOT (gilt wie leer und startet keinen Prozess).
     Faengt nicht: echten Zeitplan oder den laufenden Cockpit-Dienst.
     Naechster Bestand: T7-73 prueft getrennte Orte, verbietet aber keine Prozesse;
     test_worker_ablage_reparatur prueft die andere Grenze (Wegwerf-Zeitplan).
@@ -255,10 +256,13 @@ def test_beleg_freigabe_startet_ohne_papier_variable_keinen_prozess(
     freigabe = root / "freigabe.json"
     monkeypatch.setattr(kurz, "FREIGABE_DATEI", freigabe)
     monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
-    if papier_variable is not None:
-        monkeypatch.setenv("KS_PAPIER_ROOT", str(papier) if papier_variable else "")
+    if papier_variable == "getrennt":
+        monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
+    elif papier_variable is not None:
+        # Wert woertlich setzen: "" bis "\t" tragen keinen Ort und zaehlen wie leer.
+        monkeypatch.setenv("KS_PAPIER_ROOT", papier_variable)
     relativ = Path("docs") / "belege" / "probe.json"
-    basis = papier if papier_variable else root
+    basis = papier if papier_variable == "getrennt" else root
     beleg = basis / relativ
     beleg.parent.mkdir(parents=True)
     beleg.write_text("{}", encoding="utf-8")

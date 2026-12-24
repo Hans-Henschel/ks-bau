@@ -65,7 +65,10 @@ def freigegeben(sorte):
             and isinstance(e.get("beleg"), str) and e["beleg"]):
         return False
     try:
-        basis = Path(wurzeln.papier_basis()) if os.environ.get("KS_PAPIER_ROOT") else ROOT
+        # Dieselbe Frage wie _env_text in wurzeln: reiner Leerraum ist leer und
+        # traegt keinen Ort; sonst faellt der Zweig in papiersuchende Git-Abfragen.
+        papier_variable = (os.environ.get("KS_PAPIER_ROOT") or "").strip()
+        basis = Path(wurzeln.papier_basis()) if papier_variable else ROOT
         beleg = basis / e["beleg"]
         if beleg.is_file():
             return True
