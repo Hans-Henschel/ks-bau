@@ -43,6 +43,13 @@ def main(argv=()):
     # W9-A notwendigkeit: muss. Vorbereiteter Befehl fuer den Router:
     # python scripts/cockpit_takt_start.py --tafel (Aufgabe jede 1 Minute).
     # Quelle: W9-A W1; Gesamtaufgabe bleibt im 15-Minuten-Takt unveraendert.
+    return wartend_starten("cockpit_erzeuger.py", ["--ausloeser", "takt", *(['--tafel'] if args.tafel else [])],
+                           'tafel_takt_ausgabe' if args.tafel else 'takt_ausgabe',
+                           'ausloeser=takt' + (' tafel=True' if args.tafel else ''), orca_pfad=True)
+
+
+def wartend_starten(skript, argumente, prefix, kennung, *, orca_pfad=False):
+    """Gemeinsamer E4/E16-Start: absoluter Ort, Monatslog, wartendes verborgenes Kind."""
     python = Path(sys.executable)
     if python.name.lower() == "pythonw.exe":
         python = python.with_name("python.exe")
@@ -67,18 +74,16 @@ def main(argv=()):
     ausgabe = cockpit_erzeuger.ausgabeort().resolve()
     ausgabe.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "KS_COCKPIT_ORDNER": str(ausgabe)}
-    orca = orca_fuer_kind(env)
-    if orca:
-        env["KS_ORCA_BIN"] = orca
+    if orca_pfad:
+        orca = orca_fuer_kind(env)
+        if orca:
+            env["KS_ORCA_BIN"] = orca
     start = cockpit_erzeuger.jetzt_iso()
-    prefix = 'tafel_takt_ausgabe' if args.tafel else 'takt_ausgabe'
-    schalter = ['--tafel'] if args.tafel else []
     with open(ausgabe / f"{prefix}_{start[:7]}.log", "ab") as log:
-        kennung = ' tafel=True' if args.tafel else ''
-        log.write(f"{start} START ausloeser=takt{kennung}\n".encode("utf-8"))
+        log.write(f"{start} START {kennung}\n".encode("utf-8"))
         log.flush()
-        code = subprocess.run([str(python), str(root / "scripts/cockpit_erzeuger.py"),
-                               "--ausloeser", "takt", *schalter], cwd=root, check=False, env=env,
+        code = subprocess.run([str(python), str(root / "scripts" / skript),
+                               *argumente], cwd=root, check=False, env=env,
                               stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                               **verborgen_kwargs()).returncode
         log.write(f"{cockpit_erzeuger.jetzt_iso()} ENDE exit={code}\n".encode("utf-8"))

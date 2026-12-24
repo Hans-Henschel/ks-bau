@@ -41,7 +41,7 @@
 #   als `bash --noprofile --norc -eo pipefail {0}` | ein Fehlercode vor einer Pipe (`| tee`) geht nicht verloren.
 # - Auswertung und Positiv-Kontrolle mit `if: ${{ !cancelled() }}` | Plan B′7.4 („Exit 2 = nicht messbar“) | sie laufen auch
 #   nach rotem Messlauf-Schritt und halten ihr Urteil fest; der Job bleibt rot, weil der rote Schritt rot bleibt.
-# - Test-Pakete: requirements-ci-hosted.txt ohne die zwei Windows-Pakete, torch zuerst aus dem CPU-Index | Muster
+# - Test-Pakete: requirements-ci-hosted.txt ohne die zwei Windows-Pakete | Muster
 #   ks-bau-pruefung.yml, Schritt „Umgebung Linux“ | nur im Mess-Job (Tests und Papier-Pruefer laufen nur dort). Der
 #   Koeder-Job braucht nur `psutil` (Plan B′7.3b a6; Pin aus requirements-ci-hosted.txt gelesen, nicht abgetippt): die
 #   Hook-Kette (21 Dateien) importiert nur Standardbibliothek und scripts/, mit der Ausnahme `psutil` (Import im
@@ -130,8 +130,6 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/ks-venv"
           grep -v -E '^(pywin32|windows-curses)==' klon/requirements-ci-hosted.txt > "$RUNNER_TEMP/req-linux.txt"
-          torch_pin=$(grep -E '^torch==' "$RUNNER_TEMP/req-linux.txt")
-          "$RUNNER_TEMP/ks-venv/bin/python" -m pip install --no-cache-dir "$torch_pin" --index-url https://download.pytorch.org/whl/cpu
           "$RUNNER_TEMP/ks-venv/bin/python" -m pip install --no-cache-dir -r "$RUNNER_TEMP/req-linux.txt"
           echo "KS_PY=$RUNNER_TEMP/ks-venv/bin/python" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/ks-venv/bin" >> "$GITHUB_PATH"

@@ -1,6 +1,6 @@
 """W14 E3: übernommen aus _runtime/w14/messung_e2.py, ohne feste Wartezeiten.
 
-Aufruf: python tools/cockpit/messung_detailseiten.py [--e4] [ausgabe.md]
+Aufruf: python tools/cockpit/messung_detailseiten.py [--e4 | --e5 | --e6] [ausgabe.md]
 KS_COCKPIT_GLANCE_EXE benennt Glance. Nur eigene Instanzen auf freien Ports,
 nie 8080; die Live-Daten werden ausschließlich gelesen, nichts zurückgeschrieben.
 """
@@ -38,7 +38,10 @@ EXE = Path(os.environ.get('KS_COCKPIT_GLANCE_EXE') or LIVE / 'glance/glance.exe'
 # E4-Code-Review: Schalter dürfen vor oder nach dem optionalen Pfad stehen;
 # ohne Pfad bleibt die kollisionsfreie mkstemp-Ausgabe erhalten.
 _parser = argparse.ArgumentParser(description=__doc__)
-_parser.add_argument('--e4', action='store_true')
+_reihe = _parser.add_mutually_exclusive_group()
+_reihe.add_argument('--e4', action='store_true')
+_reihe.add_argument('--e5', action='store_true')
+_reihe.add_argument('--e6', action='store_true')
 _parser.add_argument('ausgabe', nargs='?', type=Path)
 _args = _parser.parse_args()
 AUS = _args.ausgabe
@@ -53,6 +56,18 @@ E4 = _args.e4
 if E4:
     STAENDE = [('live', None, None), ('500', 500, None)]
     SEITEN = ('w_kpi-detail', 'w_tab-detail', 'wv_kpi-detail', 'wv_tab-detail')
+E5 = _args.e5
+if E5:
+    # E5-Auftrag: Live-Kopie und rund 1000 Protokolle an 100 Tickets.
+    # Nur Belastungsdaten, keine Produktivgrenze; Handgriffe bleiben vollständig.
+    STAENDE = [('live', None, None), ('1000', 1000, 100)]
+    SEITEN = ('hp_kpi-detail', 'hz_prot-detail', 'ht_tafel-detail')
+E6 = _args.e6
+if E6:
+    # E6-Auftrag: alle drei Seiten live, zusätzlich nur Tickets mit rund 500 Zeilen.
+    # 500 ist Messlast, keine Produktivgrenze; drei Wiederholungen wie E2.
+    STAENDE = [('live', None, None), ('500', 500, None)]
+    SEITEN = ('ti_zuletzt-detail', 'vg_liste-detail', 'vg_ideen-detail')
 # W14-Plan: >2000 ms Öffnen / >500 ms Suche lösen Bibliotheksvergleich aus.
 ANTWORT_ZIEL_MS, SUCHE_ZIEL_MS = 2000, 500
 # Aus E2 unverändert: 15 s ohne verwertbare Antwort => Diagnose, kein grünes Resultat.
@@ -74,9 +89,10 @@ def daten_schreiben(roh, n, tickets, pfad):
     huelle = copy.deepcopy(roh)
     daten = huelle['daten']
     if n:
-        basis = [h for h in daten['handgriffe'] if h.get('ticket_offen')]
+        key = 'protokolle' if E5 else 'handgriffe'
+        basis = [h for h in daten[key] if h.get('ticket_offen')]
         if not basis:
-            raise ValueError('Keine offenen Live-Handgriffe als Messgrundlage')
+            raise ValueError(f'Keine offenen Live-{key} als Messgrundlage')
         neu = []
         for i in range(n):
             h = copy.deepcopy(basis[i % len(basis)])
@@ -85,15 +101,19 @@ def daten_schreiben(roh, n, tickets, pfad):
             h['nr'] = 9000 + (i * 7) % tickets
             if h.get('alter_tage') is not None:
                 h['alter_tage'] = (h['alter_tage'] + i // len(basis)) % 40
-            h['text'] = f"{h['text']} [{i}]"
+            textfeld = 'frage' if E5 else 'text'
+            h[textfeld] = f"{h[textfeld]} [{i}]"
             neu.append(h)
-        daten['handgriffe'] = neu
+        daten[key] = neu
+        daten['offen_gesamt'] = len(daten['handgriffe']) + len(daten['protokolle'])
     for key in ('handgriffe', 'protokolle'):
         for r in daten[key]:
             for feld in ('ticket_titel', 'kurz_text', 'kurz_aktuell'):
                 r.setdefault(feld, None)
     cq.halte_auswahl(daten)
     pfad.write_text(json.dumps(huelle, ensure_ascii=False), encoding='utf-8')
+    if E5:
+        return len(daten['protokolle']), len(daten['gruppen']['protokolle'])
     return len(daten['handgriffe']), len(daten['gruppen']['handgriffe'])
 
 
@@ -121,6 +141,27 @@ def e4_daten_schreiben(roh, n, pfad):
             daten['faellig'] = n
     pfad.write_text(json.dumps(huelle, ensure_ascii=False), encoding='utf-8')
     return len(daten['eintraege']), 0
+
+
+def e6_daten_schreiben(original, n, pfad, slug):
+    huelle = copy.deepcopy(original)
+    daten = huelle['daten']
+    if n:
+        basis = daten['zuletzt']
+        if not basis:
+            raise ValueError('Keine Live-Tickets als Messgrundlage')
+        daten['zuletzt'] = [dict(copy.deepcopy(basis[i % len(basis)]), nr=9000 + i) for i in range(n)]
+    pfad.write_text(json.dumps(huelle, ensure_ascii=False), encoding='utf-8')
+    if slug == 'ti_zuletzt-detail':
+        return len(daten['zuletzt']), 0
+    if slug == 'vg_ideen-detail':
+        return len(daten['ideen']), 0
+    # E6-Vertrag: jeder Nicht-Listen-Eintrag der Optionen ist ein Zähler,
+    # auch bei null. Keine handgepflegte zweite Zählerzahl im Messskript.
+    import yaml
+    cfg = yaml.safe_load((ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8').replace('@@PORT@@', '8081'))
+    optionen = next(p['columns'][0]['widgets'][0]['options'] for p in cfg['pages'] if p.get('slug') == slug)
+    return sum(f.get('typ') != 'liste' for f in optionen['felder']), 0
 
 
 def bereit(port, prozess):
@@ -155,6 +196,11 @@ def messen(pw, port, slug):
         t = time.perf_counter()
         pg.goto(f'http://127.0.0.1:{port}/{slug}', wait_until='commit')
         pg.wait_for_selector('.dl-bedienung:not([hidden])', state='visible')
+        if E6:
+            # E6: sichtbare Bedienung ist noch kein gezeichnetes erstes Bild.
+            # Zwei Bild-Takte wie die E2-Reaktionsmessung; initiales Zeichnen
+            # gehört zu Liste ms, nicht zur späteren Suchreaktion. Keine Stoppuhr.
+            pg.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
         stehen = (time.perf_counter() - t) * 1000
         anzahl = pg.locator('.dl-eintrag').count()
         gruppen = pg.locator('.dl-gruppe').count()
@@ -163,13 +209,22 @@ def messen(pw, port, slug):
           const i=document.querySelector('.dl-bedienung input[type=search]');
           const s=document.querySelector('.dl-reihenfolge');
           if(aktion==='suche'){i.value='git';i.dispatchEvent(new Event('input'));}
-          else {i.value='';i.dispatchEvent(new Event('input'));s.value='neu';s.dispatchEvent(new Event('change'));}
+          else {i.value='';i.dispatchEvent(new Event('input'));s.selectedIndex=1;s.dispatchEvent(new Event('change'));}
+          const funktion=performance.now()-t;
+          // E5/Nachmessung E4: Layout getrennt erzwingen; danach dieselben
+          // zwei Bild-Takte wie E2. Bildwartezeit ist nicht reine Paint-CPU.
+          const layoutStart=performance.now();
+          document.querySelector('.detail-liste').getBoundingClientRect();
+          const layout=performance.now()-layoutStart;
           await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
-          return performance.now()-t;}'''
-        suche = pg.evaluate(js, 'suche')
+          return {gesamt:performance.now()-t,funktion,layout};}'''
+        suche_zeit = pg.evaluate(js, 'suche')
+        suche = suche_zeit['gesamt']
         treffer = pg.locator('.dl-zaehler').inner_text()
-        umsortieren = pg.evaluate(js, 'sortieren')
-        return dict(api=api, stehen=stehen, suche=suche, umsortieren=umsortieren,
+        umsortieren = pg.evaluate(js, 'sortieren')['gesamt']
+        return dict(api=api, stehen=stehen, suche=suche, suchfunktion=suche_zeit['funktion'],
+                    neuzeichnen=suche_zeit['layout'], bildwartezeit=suche-suche_zeit['funktion']-suche_zeit['layout'],
+                    umsortieren=umsortieren,
                     eintraege=anzahl, gruppen=gruppen, cpu=cpu, treffer=treffer)
     finally:
         browser.close()
@@ -194,9 +249,15 @@ def main():
         shutil.copytree(ROOT / 'tools/cockpit/assets', assets)
         shutil.copytree(live_json.parent, assets / 'daten', dirs_exist_ok=True)
         for name, n, tickets in STAENDE:
-            if not E4:
+            if not E4 and not E6:
                 ist_n, ist_t = daten_schreiben(roh, n, tickets, assets / 'daten/halte.json')
             for slug in SEITEN:
+                if E6:
+                    if n and slug != 'ti_zuletzt-detail':
+                        continue  # Auftrag: Belastungsprobe nur Tickets; alle drei Seiten live.
+                    quelle = 'tickets' if slug == 'ti_zuletzt-detail' else 'vergessen'
+                    original = json.loads((live_json.parent / f'{quelle}.json').read_text(encoding='utf-8'))
+                    ist_n, ist_t = e6_daten_schreiben(original, n, assets / f'daten/{quelle}.json', slug)
                 if E4:
                     quelle = 'wiedervorlagen' if slug.startswith('wv_') else 'wartende'
                     original = json.loads((live_json.parent / f'{quelle}.json').read_text(encoding='utf-8'))
@@ -210,15 +271,20 @@ def main():
                         y = y.replace(a, b)
                     config = ziel / 'glance.yml'
                     config.write_text(y, encoding='utf-8')
+                    erwartet_n = ist_n
+                    erwartet_t = ist_t
+                    if E5 and slug == 'ht_tafel-detail':
+                        erwartet_n += len(roh['daten']['handgriffe'])
+                        erwartet_t = 0
                     r = dict(stand=name, slug=slug, lauf=lauf, port=port,
-                             eintraege=ist_n, gruppen=ist_t)
+                             eintraege=erwartet_n, gruppen=erwartet_t)
                     with (ziel / 'glance.log').open('w', encoding='utf-8') as log:
                         p = subprocess.Popen([str(EXE), '--config', str(config)], cwd=ziel,
                                              stdout=log, stderr=subprocess.STDOUT, **verborgen_kwargs())
                         try:
                             bereit(port, p)
                             r.update(messen(pw, port, slug))
-                            assert (r['eintraege'], r['gruppen']) == (ist_n, ist_t), 'Datenverlust'
+                            assert (r['eintraege'], r['gruppen']) == (erwartet_n, erwartet_t), 'Datenverlust'
                         except Exception as exc:
                             r['fehler'] = f'{type(exc).__name__}: {exc}'
                         finally:
@@ -226,12 +292,13 @@ def main():
                             p.wait()  # eigenes Glance, kein fremder Dienst/Port.
                     erg.append(r)
                     print(json.dumps(r, ensure_ascii=True), flush=True)
-    z = ['# Messung E4: Wartende und Wiedervorlagen' if E4 else '# Messung E3: Handgriffe-Detailseiten', '',
+    z = ['# Messung E6: Tickets und Ideen' if E6 else '# Messung E5: Protokolle und Halte-Tafel' if E5 else '# Messung E4: Wartende und Wiedervorlagen' if E4 else '# Messung E3: Handgriffe-Detailseiten', '',
          f'Skript `tools/cockpit/messung_detailseiten.py`, Glance `{EXE}`; Dauer {time.perf_counter()-t0:.1f} s.',
-         (f'Live-Kopie: `{live_json.parent}` (nur gelesen); E4 erweitert jede Quelle durch Kopien ihrer vollständigen Zeilen auf 500 Einträge. Messkennungen werden unterschieden und alter_tage/tage_ueber auf 0 bis 499 gesetzt (500 verschiedene Tage je Quelle, Audit 1024c429018b); alle anderen Felder bleiben kopiert. Gruppenzahl 0 bedeutet flache Liste. Port 8080 unberührt.' if E4 else
-          f'Live-Kopie: `{live_json}` (nur gelesen); synthetische Erweiterungen wie E2. Port 8080 unberührt.'),
+         (f'Live-Kopie: `{live_json.parent}` (nur gelesen); alle drei E6-Seiten live, Tickets zusätzlich durch vollständige Zeilenkopien auf 500 erweitert (Nummern 9000 bis 9499). Kein Feld wird gekürzt; Port 8080 unberührt.' if E6 else f'Live-Kopie: `{live_json.parent}` (nur gelesen); E4 erweitert jede Quelle durch Kopien ihrer vollständigen Zeilen auf 500 Einträge. Messkennungen werden unterschieden und alter_tage/tage_ueber auf 0 bis 499 gesetzt (500 verschiedene Tage je Quelle, Audit 1024c429018b); alle anderen Felder bleiben kopiert. Gruppenzahl 0 bedeutet flache Liste. Port 8080 unberührt.' if E4 else
+          f'Live-Kopie: `{live_json}` (nur gelesen); synthetische Erweiterungen wie E2, bei E5 1000 Protokolle an 100 Tickets, 40 Alterswerte. Halte-Tafel zusätzlich mit allen Live-Handgriffen. Port 8080 unberührt.'),
          'API: erste Inhaltsanfrage einer neuen Glance-Instanz je Lauf (kalt). Browser: danach, API-Cache gegebenenfalls warm; deshalb Browserzeiten nicht als kalter E2-Vergleich ausgeben.',
-         'Edge headless, 1600 × 1000. Suche git, Umsortieren Neueste zuerst, jeweils bis zwei Bild-Takte später. Keine festen Wartezeiten.',
+         'E6: Liste ms schließt das erste Zeichnen (zwei Bild-Takte nach sichtbarer Bedienung) ein. Erst danach wird gesucht; keine Vermischung von initialem Zeichnen und Suchreaktion.' if E6 else '',
+         'Edge headless, 1600 × 1000. Suche git, Umsortieren auf die zweite Reihenfolge-Option der Seite (E6: still/klein/neu; sonst neu), jeweils bis zwei Bild-Takte später. Keine festen Wartezeiten.',
          f'Auslöser laut W14: API {ANTWORT_ZIEL_MS} ms / Suche {SUCHE_ZIEL_MS} ms. Fehlerdiagnose unverändert {FEHLER_MS} ms. Drei Läufe je Stand und Seite aus E2.',
          'CPU: psutil.cpu_percent(interval=None), nichtblockierende Stichprobe seit letzter Abfrage; erste Stichprobe nicht belastbar. Keine Behauptung über fremde laufende Prozesse.', '',
          '| Stand | Seite | Lauf | Einträge / Gruppen | API ms | Liste ms | Suche ms | Sortieren ms | CPU % | Port |',
@@ -245,11 +312,11 @@ def main():
             z.append(f"| {r['stand']} | {r['slug']} | {r['lauf']} | {r['eintraege']} / {r['gruppen']} | {vals} | {cpu} | {r['port']} |")
     # E3b (a): auch Live-/Belastungsfehler verhindern ein grünes Gesamturteil.
     ziel_ok = bool(erg) and all('fehler' not in r for r in erg) and all(
-        r['api'] < ANTWORT_ZIEL_MS for r in erg if E4 or r['stand'] in ('247', '322'))
-    if E4 and ziel_ok:
+        r['api'] < ANTWORT_ZIEL_MS for r in erg if E4 or E5 or E6 or r['stand'] in ('247', '322'))
+    if (E4 or E5 or E6) and ziel_ok:
         ziel_ok = all(statistics.median(r['suche'] for r in erg if r['stand'] == name and r['slug'] == slug) < SUCHE_ZIEL_MS
-                      for name, _, _ in STAENDE for slug in SEITEN)
-    urteil = 'Live und 500: API unter 2000 ms, Suche im Median unter 500 ms' if E4 else '247 und 322 jeweils unter 2000 ms Glance-Antwort'
+                      for name, slug in dict.fromkeys((r['stand'], r['slug']) for r in erg))
+    urteil = f'Live und {1000 if E5 else 500}: API unter 2000 ms, Suche im Median unter 500 ms' if E4 or E5 or E6 else '247 und 322 jeweils unter 2000 ms Glance-Antwort'
     z += ['', f'**{urteil}: {"ja" if ziel_ok else "nein"}.**', '',
           '## Median je Stand / Seite (ms)', '', '| Stand | Seite | API | Liste | Suche | Sortieren |', '|---|---|---|---|---|---|']
     for name, _, _ in STAENDE:
@@ -258,6 +325,17 @@ def main():
             if rows:
                 vals = ' | '.join(f'{statistics.median(r[k] for r in rows):.0f}' for k in ('api', 'stehen', 'suche', 'umsortieren'))
                 z.append(f'| {name} | {slug} | {vals} |')
+    einzelmessungen = [r for r in erg if 'fehler' not in r and 'suchfunktion' in r]
+    if einzelmessungen:
+        z += ['', '## Suchfunktion und anschließendes Neuzeichnen einzeln (ms)', '',
+              'Die Such-Gesamtzeit enthält Browser-Wartezeit nach dem Laden (Nachmessung E4). '
+              'Funktion = synchroner input-Handler inklusive Filtern/Zähler; Neuzeichnen = synchron erzwungenes '
+              'Style/Layout über getBoundingClientRect. Bildwartezeit = verbleibender Rest bis zum zweiten '
+              'requestAnimationFrame einschließlich Paint und Browser-Wartezeit, nicht reine Paint-CPU.', '',
+              '| Stand | Seite | Lauf | Funktion | Neuzeichnen (Layout) | Bildwartezeit | Gesamt |',
+              '|---|---|---|---|---|---|---|']
+        for r in einzelmessungen:
+            z.append(f"| {r['stand']} | {r['slug']} | {r['lauf']} | {r['suchfunktion']:.1f} | {r['neuzeichnen']:.1f} | {r['bildwartezeit']:.1f} | {r['suche']:.1f} |")
     ausgabe = AUS
     if ausgabe is None:
         fd, name = tempfile.mkstemp(prefix='messung_detailseiten-', suffix='.md', dir=ordner)

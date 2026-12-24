@@ -14,6 +14,7 @@ import types
 from pathlib import Path
 
 import pytest
+from _gh_kommentar_seiten import rest_antwort  # #5423: vorhandene Roh-Seiten an neuer REST-Naht.
 
 import test_schlank_w3_landen as _landen
 import test_ticket_sitzung_fremd as _fremd
@@ -486,7 +487,13 @@ def _seiten(monkeypatch, antwort):
 
     def gh(args, zeit, eingabe=None):
         aufrufe.append(args)
-        return antwort
+        roh, grund = antwort
+        if roh is None:
+            return antwort
+        try:
+            return json.dumps(rest_antwort(args, json.loads(roh), kommentar_api=True)), grund  # #5423
+        except ValueError:
+            return antwort
 
     monkeypatch.setattr(ht, "_gh", gh)
     return aufrufe
@@ -498,9 +505,14 @@ def _pruefen(ziffer="abc123def456"):
 
 def test_zeile_auf_zweiter_seite_wird_gefunden_nur_lesend(monkeypatch):
     erste = dict(_protokoll("x", kid=1), body="Notiz")
-    aufrufe = _seiten(monkeypatch, (json.dumps([[erste], [_protokoll("abc123def456")]]), None))
+    # #5423: eine echte REST-Seite hat 100 Eintraege, erst danach beginnt Seite 2.
+    fuellung = [dict(erste, id=i) for i in range(1, 101)]
+    aufrufe = _seiten(monkeypatch, (json.dumps([fuellung, [_protokoll("abc123def456")]]), None))
     assert _pruefen() == (True, None)
-    assert len(aufrufe) == 1 and aufrufe[0][0] == "api" and "--paginate" in aufrufe[0]
+    # #5423: statt --paginate drei explizite REST-Aufrufe, keine Wiederholung.
+    assert len(aufrufe) == 3 and all(a[0] == "api" for a in aufrufe)
+    assert {a[1].split("/issues/")[1] for a in aufrufe} == {
+        "42", "42/comments?per_page=100&page=1", "42/comments?per_page=100&page=2"}
 
 
 @pytest.mark.parametrize("antwort,wort", [
@@ -513,7 +525,7 @@ def test_zeile_nicht_belegbar_ist_nie_gruen(monkeypatch, antwort, wort):
     aufrufe = _seiten(monkeypatch, antwort)
     ok, grund = _pruefen()
     assert ok is False and wort in grund
-    assert len(aufrufe) == 1      # keine Wiederholung
+    assert len(aufrufe) == 1
 
 
 def test_rand_stellungen_lesbar_mit_herkunft(monkeypatch):

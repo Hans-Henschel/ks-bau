@@ -1821,7 +1821,9 @@ def _pairing_slots(state, policy=None, pruef_report=None):
     for finding in (report or {}).get("findings") or []:
         if not isinstance(finding, dict) or not finding.get("cli") or not finding.get("model"):
             continue
-        slots.append([finding["cli"], finding["model"]])
+        # #5420: `platz` ist optional (nur bei umbenanntem Start) und gehoert in
+        # den Pin, sonst zaehlt die Wiederholung einen anderen Rotations-Platz.
+        slots.append([finding["cli"], finding.get("platz") or finding["model"]])
     for eintrag in state.get("pruefer_override") or []:
         try:
             idx, cli, model = eintrag
@@ -2337,9 +2339,15 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
             Teilmenge, die einen ECHTEN Wechsel tragen kann (kein Selbst-Wechsel)."""
             if ziel_slot < len(slots) and kand_liste:
                 alt_c, alt_m = slots[ziel_slot]
-                return [k for k in kand_liste
-                        if not (k["cli"] == alt_c and k["model"] == alt_m)]
+                return [k for k in kand_liste if not _ist_ausgefallen(k, alt_c, alt_m)]
             return list(kand_liste)
+
+        def _ist_ausgefallen(k, alt_c, alt_m):
+            # #5420: verglichen wird der gestartete Name — ein alter Stand mit
+            # anderem Platz-Namen desselben Modells ist kein Wechsel.
+            import model_registry                             # noqa: PLC0415
+            return (k["cli"] == alt_c and model_registry.startname(k["model"])
+                    == model_registry.startname(alt_m))
 
         if not _brauchbar(kand):
             # E3 (SYS-MODELLWAHL-01): der Normal-Topf lieferte nach Familien-
@@ -2376,7 +2384,7 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
         if ziel_slot < len(slots) and kand:
             alt_cli, alt_model = slots[ziel_slot]
             uebrig = [k for k in kand
-                      if not (k["cli"] == alt_cli and k["model"] == alt_model)]
+                      if not _ist_ausgefallen(k, alt_cli, alt_model)]
             if not uebrig:
                 # HONEST STATT SCHEIN-WECHSEL: hier wird NICHT in den
                 # Leere-Liste-Zweig gefallen, weil dessen Begruendung
@@ -2438,7 +2446,11 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
             ziel=reaktion.ziel, achse="modell", slot="pruefer",
             neue_stufe=neue_stufe, fingerprint=fp, situation=sit,
             zaehler=zaehler,
-            pruefer_override=[(ziel_slot, wahl["cli"], wahl["model"])],
+            # #5420: der Pin traegt den Platz-Namen (nur bei umbenannten
+            # Eintraegen vorhanden); gegencheck startet ihn unter dem
+            # Startnamen und vermerkt am Laufende den gezogenen Platz.
+            pruefer_override=[(ziel_slot, wahl["cli"],
+                               wahl.get("platz", wahl["model"]))],
             wechsel_vermerk=vermerk,
             grund=(basis_grund + " Pruefer-Slot %d -> %s/%s (Familie %s, %s; "
                    "ausgeschlossene Familien: %s)."

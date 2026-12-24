@@ -1015,6 +1015,17 @@ def test_halte_schema_kurzfelder_nullable(monkeypatch):
     monkeypatch.setattr(cq, 'aufruf', lambda args: tickets if args[0] == 'gh' else text)
     roh = json.dumps(cq.halte())
     ce.schema_pruefen('halte', json.loads(roh))
+    # W14 E5: alte Hülle ohne Wortfelder bleibt gültig, vorhandene dürfen
+    # aber weder null noch Zahl/Objekt sein. Gleiche Test-ID, keine Lücke.
+    for feld in ('halt_wort', 'halt_tipp', 'stellung_wort'):
+        alt = json.loads(roh)
+        del alt['protokolle'][0][feld]
+        ce.schema_pruefen('halte', alt)
+        for falsch in (None, 42, {}):
+            neu = json.loads(roh)
+            neu['protokolle'][0][feld] = falsch
+            with pytest.raises(ValueError):
+                ce.schema_pruefen('halte', neu)
 
     def fundstelle(d, pfad):
         for schritt in pfad:

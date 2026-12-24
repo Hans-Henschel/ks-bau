@@ -525,8 +525,11 @@ def test_auf_mit_fehlendem_ordner_nennt_den_e4_hinweis_statt_weg_nicht_bestimmba
     assert "fehlt auf der Platte" in fehler and "ruhen --ticket 2700" in fehler
 
 
-def test_auf_rechner_fuer_ks_bau_ticket_bleibt_gesperrt_auch_bei_schalter_alt(tmp_path, monkeypatch, capsys):
-    """T7-44 (cr-3): `--rechner` und erkannter Weg `ks-bau` enden mit `FERN_SPERRE_TEXT`, auch wenn der Schalter `alt` ist."""
+def test_auf_rechner_bricht_bei_lokalem_ks_bau_und_schalter_alt_ab(tmp_path, monkeypatch, capsys):
+    """T7-44 (cr-3), B′7.5a-Umschreibung (frueher `test_auf_rechner_fuer_ks_bau_ticket_bleibt_gesperrt_auch_bei_schalter_alt`):
+    die Sperre von B'7.3 (b) ist gefallen (Fern-Weg laeuft fuer `ks-bau`, T7-4); `--rechner` und ein lokaler Beleg
+    `ks-bau` bei Schalter `alt` brechen jetzt mit der Abweichungs-Meldung ab (der Aufruf traegt `KS_TICKET_WEG=ks-bau`),
+    vor dem ks-bau-Klon und ohne jede Wirkung. Gegenrichtung (Schalter ks-bau, lokaler Alt-Beleg): T7-86."""
     monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "ablage"))
     w = FakeAuf(tmp_path, monkeypatch)
     monkeypatch.setenv("KS_TICKET_WEG", "alt")
@@ -537,7 +540,11 @@ def test_auf_rechner_fuer_ks_bau_ticket_bleibt_gesperrt_auch_bei_schalter_alt(tm
     klon_aufrufe = []
     monkeypatch.setattr(ts, "ks_bau_klon", lambda: klon_aufrufe.append(1) or pytest.fail("ks-bau-Klon gefragt"))
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 1
-    assert ot.FERN_SPERRE_TEXT in capsys.readouterr().err
+    fehler = capsys.readouterr().err
+    assert "2700" in fehler and "ks-bau" in fehler and "`alt`" in fehler
+    assert "nichts geaendert" in fehler
+    assert "$env:KS_TICKET_WEG = 'ks-bau'; python scripts/orca_ticket.py auf 2700 --rechner razer" in fehler
+    assert "KS_TICKET_WEG=ks-bau" in fehler
     assert klon_aufrufe == [] and w.log == []
 
 

@@ -2261,7 +2261,12 @@ def _w9_nur_lese_widget(w):
     # Keine Abschwaechung von Z5: genau EIN festes lokales GET, keine Bodies,
     # keine beliebigen Subrequests; alle anderen Widgets behalten das Verbot.
     assert not {'method', 'body'}.intersection(w)
-    if w['options']['teil'] == 'ht_tafel' and not w['options']['alle']:
+    if w['options']['teil'] == 'ht_tafel' and w['options']['alle']:
+        # W14 E5: genau der benannte umgekehrte Leseabruf; kein Freibrief.
+        assert w['url'] == 'http://127.0.0.1:8081/assets/daten/halte.json'
+        assert w['subrequests'] == {'tafel': {
+            'url': 'http://127.0.0.1:8081/assets/daten/tafel.json', 'skip-json-validation': True}}
+    elif w['options']['teil'] == 'ht_tafel' and not w['options']['alle']:
         assert w['url'].endswith('/tafel.json')
         assert w['subrequests'] == {'halte': {
             'url': 'http://127.0.0.1:8081/assets/daten/halte.json', 'skip-json-validation': True}}
@@ -2447,6 +2452,11 @@ def test_tafel_fehlende_aufgabe_und_detail_lesend(glance):
         assert '<form' not in detail
     finally:
         ablage.replace(pfad)
+        # E5/H2: Die gemeinsame Fixture erst mit wieder eingelesener Tafel freigeben;
+        # der lesende Subrequest cached den Ausfall 1 s (glance.yml), auch nach Dateirueckbau.
+        warte_auf(lambda: 'data-quelle="tafel"' in http(
+            url + '/api/pages/ht_tafel-detail/content/'),
+            'Tafel-Detail liest die wiederhergestellte Quelle nicht ein')
 
 
 def test_tafel_detail_panel_identitaet_und_quellstand(glance):
@@ -2472,8 +2482,41 @@ def test_tafel_detail_panel_identitaet_und_quellstand(glance):
     assert kopf['data-quelle'] == panel['data-quelle']
     assert kopf['data-warn-ab-s'] == panel['data-warn-ab-s']
     assert kopf.select_one('.ds .ks-alter') is not None
-    assert not BeautifulSoup(html, 'html.parser').select('.ks-alter')
+    # E5: nur tafel hat als unabhängige Quelle ein eigenes Alter im Panel.
+    alter = BeautifulSoup(html, 'html.parser').select('.ks-alter')
+    assert len(alter) == 1
+    assert alter[0].find_parent(attrs={'data-quelle': 'tafel'}) is not None
     assert huelle['erzeugt_um'] in html
+    # E5 Audit: Wahl ist ein Protokollfeld, kein leeres Handgriff-Feld.
+    # Gleiche Zeilenzahl und echte Inhalte; zusätzlich den Protokoll-Lückensatz sichern.
+    def wahl_pruefen(inhalt, daten):
+        rows = BeautifulSoup(inhalt, 'html.parser').select('#p-ht_tafel .dl-eintrag')
+        assert len(rows) == len(daten['handgriffe']) + len(daten['protokolle'])
+        for row, quelle in zip(rows, daten['handgriffe'] + daten['protokolle'], strict=True):
+            titel = row.find('h3', string='Gewählt (vorläufig)')
+            if int(row['data-pos']) < len(daten['handgriffe']):
+                assert titel is None, row
+            else:
+                assert titel is not None, row
+                assert titel.find_next_sibling('p').get_text(strip=True) == (
+                    quelle.get('wahl') or 'Quelle liefert dazu nichts')
+    wahl_pruefen(seiten_html, huelle['daten'])
+    pfad = ziel / 'assets/daten/halte.json'
+    original = pfad.read_text(encoding='utf-8')
+    assert huelle['daten']['protokolle'], 'Fixture muss den Protokoll-Lückensatz prüfen'
+    huelle['daten']['protokolle'][0]['wahl'] = ''
+    try:
+        ce.json_schreiben(pfad, huelle)
+        warte_auf(lambda: 'Gewählt (vorläufig)</h3><p>Quelle liefert dazu nichts' in http(
+            url + '/api/pages/ht_tafel-detail/content/'), 'Protokoll-Lückensatz fehlt')
+        wahl_pruefen(http(url + '/api/pages/ht_tafel-detail/content/'), huelle['daten'])
+    finally:
+        ce.atomar(pfad, original)
+        # Den gemeinsamen Cache erst nach Rückkehr des Originalfelds freigeben.
+        vorher = json.loads(original)['daten']['protokolle'][0]['wahl']
+        warte_auf(lambda: BeautifulSoup(http(url + '/api/pages/ht_tafel-detail/content/'),
+            'html.parser').find('h3', string='Gewählt (vorläufig)').find_next_sibling(
+                'p').get_text(strip=True) == vorher, 'Originalwahl nicht wieder eingelesen')
 
 
 def test_tafel_browser_alterspille_und_getrennter_kopf(glance):
@@ -2693,7 +2736,7 @@ def probedaten():
     for fall in daten["routinen"]["faelle"]:
         fall["text"] = "Vollständiger Falltext <script>kein HTML</script> · konkrete Handlung"
         fall["seit"] = "2026-11-20T12:00:00+00:00"
-    daten["vergessen"]["ideen"] = [{"nr": 7, "titel": "Idee Probe", "angelegt": "2026-11-19T12:00:00+00:00",
+    daten["vergessen"]["ideen"] = [{"nr": 7, "titel": "Idee Probe", "kurz_text": None, "kurz_aktuell": None, "angelegt": "2026-11-19T12:00:00+00:00",
         "alter_tage": 10, "url": "https://github.com/Hans-Henschel/kalter-stern/issues/7"}]
     daten["hooks_skripte"]["hooks"] *= 2
     daten["graph"]["laeufe"] *= 2
@@ -4024,8 +4067,8 @@ def test_w8_detailseite_vollstaendig(w8_glance):
         assert 'template:' not in content.lower()
         assert Seite(kachel).fenster == [], ident
         assert 'class="mehr"' not in kachel, ident
-        if ident in {'hg_tab', 'w_tab', 'wv_tab'}:
-            # W14 E2/E4: dieselben acht Datensätze als native Details statt Tabellenzeilen.
+        if ident in {'hg_tab', 'w_tab', 'wv_tab', 'hz_prot', 'ti_zuletzt'}:
+            # W14 E6: dieselben acht Tickets jetzt als native Details, weiterhin alle Quellplätze.
             from bs4 import BeautifulSoup
             dom = BeautifulSoup(kachel, 'html.parser')
             assert len(dom.select('.detail-liste .dl-eintrag')) == 8
@@ -4485,7 +4528,10 @@ def test_echte_auswertungen_listen_und_ticket_links(glance):
     for ident, keys in (("mo_matrix", ce.SCHEMATA["modelle"]["matrix"][0]),
                         ("ho_tab", ce.SCHEMATA["hooks_skripte"]["hooks"][0])):
         widget = next(w for w in teile(config_lesen()) if w["options"]["teil"] == ident)
-        assert {f["pfad"] for f in widget["options"]["felder"]} == set(keys)
+        # W15 E5: Anzeige der Kurzsaetze ist #5201; tools/cockpit bleibt unveraendert.
+        # Nur die zwei neuen Hook-Kurzfelder ausnehmen, alle anderen exakt pruefen.
+        erwartet = set(keys) - ({"kurz_text", "kurz_aktuell"} if ident == "ho_tab" else set())
+        assert {f["pfad"] for f in widget["options"]["felder"]} == erwartet
 
 
 def test_echte_glance_wiedervorlagen_herkunft_zeigt_quellzahlen(glance):
@@ -5313,7 +5359,8 @@ ENTWURF_AUSWERTUNGEN = {
     # W14 E2b: verständliche Beschriftung, dieselbe Alterszahl und Ticket-Zuordnung.
     "h_kpi": ["Ältester wartet seit", "9 Tage", "älteste Tickets", "Älter als 5 Tage: 1", "9 Tage: 1", "#2818"],
     "wv_kpi": ["Stichtag", "Park-Einträge gesamt", "Messweg fehlt", "Befunde gesamt: 2", "Sonstige: 0"],
-    "hp_kpi": ["Älteste Tage", "Offene Zeilen: 2", "Handgriffe: 1", "Verteilung nach Halt"],
+    # W14 E5: dieselbe vollständige Halt-Verteilung jetzt in der Kopfkarte.
+    "hp_kpi": ["Älteste Tage", "Offene Zeilen: 2", "Handgriffe: 1", "Wofür das Set angehalten hat"],
     "hz_halt": ["Offene Zeilen gesamt: 2", "Handgriffe"],
     "hz_alter": ["Offene Zeilen gesamt: 2", "Ältestes Alter: 9 Tage"],
     "wv_tab": ["Datei", "Zeile", "Herkunft aller Einträge", "Quellen gelesen", "Einträge gesamt"],
@@ -5329,7 +5376,8 @@ ENTWURF_AUSWERTUNGEN = {
     "sk_tab": [".py-Dateien in scripts/", "Einträge gesamt", "Dateien in scripts/hooks/"],
     "ti_zahlen": ["Quelle fehlt: geschlossen seit Stichtag"],
     "ti_notw": ["notwendigkeit gesamt: 13", "dringlichkeit gesamt: 8"],
-    "vg_ideen": ["Älteste Idee in Tagen", "Ideen mit Angelegt", "angelegt", "alter_tage", "Quelle fehlt: dokumentierter Sichtungsstand", "#2618"],
+    # W14 E6: gleiche Angaben als Kopfzahl und beschriftete Volltextfelder statt JSON-Schlüssel.
+    "vg_ideen": ["Älteste Idee in Tagen", "Angelegt", "Alter", "Quelle fehlt: dokumentierter Sichtungsstand", "#2618"],
 }
 
 
@@ -5344,7 +5392,7 @@ def test_entwurf_alle_groessen_je_kennung_echt(glance, kennung):
     content = http(glance[0] + f'/api/pages/{slug}/content/')
     html = kachel_html(content, kennung)
     # W14 E2/E4: dieselben Kopfzahlen/Verteilungen außerhalb des Panels lesen.
-    text = unescape(re.sub(r"<[^>]+>", " ", content if kennung in {'hg_tab', 'h_kpi', 'w_kpi', 'w_tab', 'wv_kpi', 'wv_tab'} else html))
+    text = unescape(re.sub(r"<[^>]+>", " ", content if kennung in {'hg_tab', 'h_kpi', 'w_kpi', 'w_tab', 'wv_kpi', 'wv_tab', 'hp_kpi', 'hz_prot', 'vg_ideen'} else html))
     widget = next(w for w in teile(config_lesen()) if w["options"]["teil"] == kennung)
     o = widget["options"]
     for feld in o["felder"] + o["zusatz"]:
@@ -5359,6 +5407,14 @@ def test_entwurf_alle_groessen_je_kennung_echt(glance, kennung):
                      'Frage': 'Frage an Dich', 'Stand': 'Stand laut Ticket', 'Tage seit Änderung': 'Ruht seit',
                      'Fällig': 'Fällige Wiedervorlagen', 'Review': 'Prüfdatum',
                      'Tage überfällig': 'Fällig seit', 'Einträge gesamt': 'Park-Einträge gesamt'}.get(titel, titel)
+        # W14 E5: gleiche Felder unter lesbaren Vertragsüberschriften, Zahlen im Kopf.
+        if kennung in {'hp_kpi', 'hz_prot'}:
+            titel = {'Ticket': 'Ticket', 'Halt': 'Halt und Stellung', 'Stellung': 'Halt und Stellung',
+                     'Alter in Tagen': 'Alter', 'Frage': 'Frage, bei der das Set angehalten hat',
+                     'Vorläufige Wahl': 'Gewählt (vorläufig)', 'Rückholweg': 'So holst Du es zurück'}.get(titel, titel)
+        # W14 E6: Anzahl/ältestes Alter im Kopf, Ideen vollständig in der Liste.
+        if kennung == 'vg_ideen':
+            titel = {'Ideen mit Angelegt / Alter / Titel / Link': 'Angelegt'}.get(titel, titel)
         assert titel in text, (kennung, feld)
     for erwartung in ENTWURF_AUSWERTUNGEN.get(kennung, []):
         assert erwartung in text, (kennung, erwartung, text)
@@ -5383,7 +5439,12 @@ def test_entwurf_alle_groessen_je_kennung_echt(glance, kennung):
             assert kopf['data-quelle'] == panel['data-quelle']
             assert kopf['data-warn-ab-s'] == panel['data-warn-ab-s']
             assert len(kopf.select('.ds .ks-alter')) == 1
-            assert not panel.select('.ks-alter')
+            # E5: ausschließlich der eigene Tafel-Quellstand darf im Panel altern;
+            # halte bleibt im gemeinsamen Kopf, alle anderen Seiten ohne Ausnahme.
+            alter = panel.select('.ks-alter')
+            assert len(alter) == (1 if kennung == 'ht_tafel' else 0)
+            if kennung == 'ht_tafel':
+                assert alter[0].find_parent(attrs={'data-quelle': 'tafel'}) is not None
         else:
             assert 'class="ks-alter"' in html
     if kennung == "ro_meld":
@@ -5392,7 +5453,9 @@ def test_entwurf_alle_groessen_je_kennung_echt(glance, kennung):
             assert fall["text"] in text and fall["seit"] in text
     if kennung == "vg_ideen":
         for idee in probedaten()["vergessen"]["ideen"]:
-            assert idee["titel"] in text and idee["angelegt"] in text
+            # W14 E6: derselbe Zeitpunkt in Ortszeit statt ISO; URL und Titel bleiben Pflicht.
+            zeit = datetime.fromisoformat(idee['angelegt']).astimezone().strftime('%d.%m.%Y %H:%M')
+            assert idee["titel"] in text and zeit in text
             assert idee["url"] in unescape(html)
 
 
@@ -5430,7 +5493,8 @@ def test_alterauswertung_rechnet_alle_zeilen_echt(glance, quelle, kennung, liste
             content = http(url + f"/api/pages/{kennung}-detail/content/")
             # W14 E2: Altersverteilung im Kopf, weiter aus der echten Quelländerung prüfen.
             # W14 E4: Wartenden-Altersverteilung liegt wie Handgriffe im Kopf.
-            html = content if kennung in {'h_kpi', 'w_kpi'} else kachel_html(content, kennung)
+            # W14 E5: auch Protokoll-Alter im Kopf, alle Alterszahlen bleiben Pflicht.
+            html = content if kennung in {'h_kpi', 'w_kpi', 'hp_kpi'} else kachel_html(content, kennung)
             return html if "3 Tage: 2" in html else None
         html = warte_auf(neu, "Altersverteilung nicht übernommen (V8)")
         text = ' '.join(unescape(re.sub(r"<[^>]+>", " ", html)).split())

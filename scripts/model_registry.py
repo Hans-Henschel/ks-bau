@@ -318,6 +318,28 @@ GESPERRT = {
     "zai-coding-plan/glm-5.3-flash": "Hans 2026-10-16: GLM-5.3 Flash nicht über Zai; nur über opencode-go.",
 }
 
+_NEON_NUR_MEDIUM = (
+    "agy/gemini-4-neon-medium",
+    "#5420: Neon prueft nur auf medium; die Freigabe-Messung liegt nur dort vor "
+    "(E4-Messung Gemini 4 Neon, Ticket #3126)",
+)
+#: Platz-Name -> (gestarteter Name, Grund mit Beleg). Kein Ausschluss: der Platz
+#: bleibt in Registry, Karte und Rotation, nur der Pruefer-Start nutzt den
+#: anderen Namen (bei agy steckt die Denkstufe im Modellnamen).
+STARTNAMEN = {
+    "agy/gemini-4-neon-low": _NEON_NUR_MEDIUM,
+    "agy/gemini-4-neon-high": _NEON_NUR_MEDIUM,
+    "agy/gemini-4-neon-xhigh": _NEON_NUR_MEDIUM,
+}
+
+
+def startname(model):
+    """Der Name, unter dem `model` als Pruefer startet; ohne Zeile unveraendert."""
+    if model in STARTNAMEN:
+        return STARTNAMEN[model][0]
+    return model
+
+
 #: W5/W6 (SYS-MODELLWAHL-01 E1/E2) — DATEN-Positivliste je Konto: Konto-Praefix
 #: -> Menge der ALLEIN erlaubten BASISNAMEN (der Teil NACH dem Praefix, weil das
 #: Praefix schon der Schluessel ist). Gegenstueck zu `GESPERRT` (Negativliste):

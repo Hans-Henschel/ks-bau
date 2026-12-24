@@ -12,10 +12,17 @@ import sys
 import unittest
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import conftest as ks_conftest  # noqa: E402  (liegt im selben Verzeichnis)
 import cli_adapter  # noqa: E402
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Der Test muss die echte Fixture aus tests/conftest.py pruefen; nur ueber deren Import-Kette ist tests/test_schlank_w2_landung.py mit Kindprozessen erreichbar. Diese Datei selbst startet keine Kindprozesse.",
+    zustaendig="ticket-3639",
+)
 
 
 class TestTraceRiegel(unittest.TestCase):
@@ -100,6 +107,54 @@ class TestTraceRiegel(unittest.TestCase):
     def test_api_key_wird_nicht_entfernt(self):
         """Bewusste Grenze: nur die Schalter fallen, nicht der Schluessel."""
         self.assertNotIn("LANGSMITH_API_KEY", ks_conftest.TRACE_SCHALTER)
+
+
+def test_spuren_umgebung_wird_nach_jedem_test_zurueckgesetzt(monkeypatch):
+    """Auch direkte Umgebungs-Aenderungen duerfen keinen Folgetest anstecken."""
+    namen = ks_conftest.TRACE_SCHALTER + (
+        "LANGSMITH_TRACING_MODE",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    )
+    # Jede Variable durchlaeuft gesetzt, geloescht und zuvor fehlend.
+    # Ziele sind absichtlich unbrauchbar; es wird nichts versandt.
+    for vorher in ("", "vorher.invalid", None):
+        for name in namen:
+            if vorher is None:
+                monkeypatch.delenv(name, raising=False)
+            else:
+                monkeypatch.setenv(name, vorher)
+        erwartet = {name: os.environ.get(name) for name in namen}
+        fixture = ks_conftest._spuren_umgebung_je_test.__wrapped__()
+        next(fixture)
+        try:
+            for index, name in enumerate(namen):
+                if index % 2:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = "geaendert.invalid"
+        finally:
+            fixture.close()
+        assert {name: os.environ.get(name) for name in namen} == erwartet
+        assert all((name in os.environ) == (vorher is not None) for name in namen)
+
+    from langsmith import utils as ls_utils
+
+    for name in ks_conftest.TRACE_SCHALTER:
+        monkeypatch.delenv(name, raising=False)
+    ls_utils.get_env_var.cache_clear()
+    fixture = ks_conftest._spuren_umgebung_je_test.__wrapped__()
+    next(fixture)
+    try:
+        os.environ["LANGSMITH_TRACING"] = "true"
+        assert ls_utils.tracing_is_enabled() is True
+    finally:
+        fixture.close()
+    try:
+        assert ls_utils.tracing_is_enabled() is False
+    finally:
+        # Auch beim roten Nachweis darf kein SDK-Zwischenspeicher uebrig bleiben.
+        ls_utils.get_env_var.cache_clear()
 
 
 if __name__ == "__main__":

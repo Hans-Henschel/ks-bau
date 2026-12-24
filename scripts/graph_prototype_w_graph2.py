@@ -500,10 +500,9 @@ Konsequenz (P0 "keine stillen Limits"):
 ABHAENGIGKEITEN (deklariert statt still vorausgesetzt — dieses Repo hat weder
 `requirements.txt` noch `pyproject.toml`; das ist das offene fremde Ticket
 `SYS-ABHAENGIGKEITEN-01`, hier NICHT geloest, nur nicht laenger verschwiegen):
-  langgraph                    == 1.2.9   (gepinnt, `_check_langgraph_version`)
-  langgraph-checkpoint-sqlite  == 3.1.1   (gepinnt, `_check_checkpoint_sqlite`)
-Beide werden beim Import geprueft und brechen bei Abweichung LAUT ab — nie
-still weiterlaufen, nie auf einen Ersatz ausweichen.
+  (langgraph, langgraph-checkpoint-sqlite): (1.2.9, 3.1.1) oder (1.3.5, 3.2.0).
+Beide Pruefungen laufen beim Import; fremde und gemischte Paare brechen LAUT
+ab — nie still weiterlaufen, nie auf einen Ersatz ausweichen.
 """
 
 from __future__ import annotations
@@ -527,34 +526,41 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
 
-_EXPECTED_LANGGRAPH_VERSION = "1.2.9"
+# Altes Paar: befristete Bruecke bis zur Hebung der Umgebungen. Rueckbau mit
+# der naechsten Welle von #3639, spaetestens 2027-01-31; keine Mischpaare.
+_ALLOWED_VERSION_PAIRS = (("1.2.9", "3.1.1"), ("1.3.5", "3.2.0"))
+_CHECKPOINT_SQLITE_PAKET = "langgraph-checkpoint-sqlite"
 
 
-def _check_langgraph_version() -> None:
-    """Prueft die gepinnte LangGraph-Version hart. Bei Abweichung: laut kaputt,
-    niemals still weiterlaufen (KS-Grundsatz: keine stillen Limits/Annahmen)."""
-    try:
-        import importlib.metadata as _im
+def _check_version_pair() -> None:
+    """Nur gemeinsam erprobte Fassungen; beide Import-Riegel nutzen diese Liste."""
+    import importlib.metadata as _im
 
-        actual = _im.version("langgraph")
-    except Exception as exc:  # pragma: no cover - defensiver Pfad
+    gefunden = {}
+    for paket in ("langgraph", _CHECKPOINT_SQLITE_PAKET):
+        try:
+            gefunden[paket] = _im.version(paket)
+        except Exception as exc:  # pragma: no cover - defensiver Pfad
+            raise RuntimeError(
+                f"Version von {paket} konnte nicht ermittelt werden: {exc}; "
+                f"erwartete Paare (langgraph, {_CHECKPOINT_SQLITE_PAKET}): "
+                f"{_ALLOWED_VERSION_PAIRS}; gefunden bislang {gefunden}. Abbruch."
+            ) from exc
+    actual = (gefunden["langgraph"], gefunden[_CHECKPOINT_SQLITE_PAKET])
+    if actual not in _ALLOWED_VERSION_PAIRS:
         raise RuntimeError(
-            f"langgraph-Version konnte nicht ermittelt werden (erwartet "
-            f"{_EXPECTED_LANGGRAPH_VERSION}): {exc}"
-        ) from exc
-
-    if actual != _EXPECTED_LANGGRAPH_VERSION:
-        raise RuntimeError(
-            f"langgraph-Version-Mismatch: erwartet {_EXPECTED_LANGGRAPH_VERSION}, "
-            f"gefunden {actual}. Dieser Prototyp ist gegen die gepinnte Version "
-            f"gebaut/getestet — Abbruch statt stillem Weiterlaufen."
+            f"Version-Mismatch (langgraph, {_CHECKPOINT_SQLITE_PAKET}): "
+            f"erwartete Paare {_ALLOWED_VERSION_PAIRS}, gefunden {actual}. "
+            f"Abbruch statt stillem Weiterlaufen."
         )
 
 
-_check_langgraph_version()
+def _check_langgraph_version() -> None:
+    """Prueft beim Import das gesamte Paar statt unabhaengiger Einzelmengen."""
+    _check_version_pair()
 
-_EXPECTED_CHECKPOINT_SQLITE_VERSION = "3.1.1"
-_CHECKPOINT_SQLITE_PAKET = "langgraph-checkpoint-sqlite"
+
+_check_langgraph_version()
 
 
 def _check_checkpoint_sqlite() -> None:
@@ -566,39 +572,22 @@ def _check_checkpoint_sqlite() -> None:
     seinen Zustand, ohne dass es jemand merkt — genau der Fall, den die
     Fallback-Philosophie verbietet (Fallbacks nur an echten Systemgrenzen, nie
     bei interner Unsicherheit). Gleiche Bauform wie
-    `_check_langgraph_version()` direkt darueber: gepinnte Version, harter
-    Abbruch bei Abweichung, nie stilles Weiterlaufen."""
+    `_check_langgraph_version()` direkt darueber: zwei zugelassene Fassungs-Paare,
+    harter Abbruch bei abweichendem oder gemischtem Paar, nie stilles Weiterlaufen."""
     import importlib.util as _iu
 
     if _iu.find_spec("langgraph.checkpoint.sqlite") is None:
         raise RuntimeError(
             f"Paket {_CHECKPOINT_SQLITE_PAKET} fehlt "
-            f"(erwartet {_EXPECTED_CHECKPOINT_SQLITE_VERSION}). Der Bau-Graph "
+            f"(erwartete Paare {_ALLOWED_VERSION_PAIRS}). Der Bau-Graph "
             f"braucht seit SYS-GRAPH-PLANPHASE-01 E2 einen dauerhaften "
             f"Zustandsspeicher; ohne das Paket gaebe es nur den Arbeitsspeicher, "
             f"und ein wartender Halt verloere beim Prozess-Ende still seinen "
             f"Zustand. Abbruch statt stillem Rueckfall. "
-            f"Behebung: {_CHECKPOINT_SQLITE_PAKET}=="
-            f"{_EXPECTED_CHECKPOINT_SQLITE_VERSION} installieren."
+            f"Behebung: ein vollstaendiges zugelassenes Paar installieren."
         )
 
-    try:
-        import importlib.metadata as _im
-
-        actual = _im.version(_CHECKPOINT_SQLITE_PAKET)
-    except Exception as exc:  # pragma: no cover - defensiver Pfad
-        raise RuntimeError(
-            f"Version von {_CHECKPOINT_SQLITE_PAKET} konnte nicht ermittelt "
-            f"werden (erwartet {_EXPECTED_CHECKPOINT_SQLITE_VERSION}): {exc}"
-        ) from exc
-
-    if actual != _EXPECTED_CHECKPOINT_SQLITE_VERSION:
-        raise RuntimeError(
-            f"{_CHECKPOINT_SQLITE_PAKET}-Version-Mismatch: erwartet "
-            f"{_EXPECTED_CHECKPOINT_SQLITE_VERSION}, gefunden {actual}. Dieser "
-            f"Prototyp ist gegen die gepinnte Version gebaut/getestet — Abbruch "
-            f"statt stillem Weiterlaufen."
-        )
+    _check_version_pair()
 
 
 _check_checkpoint_sqlite()
@@ -2642,7 +2631,8 @@ def pruefen_node(state: GraphState) -> dict:
     if (result.returncode in (0, 1, 2, 4) and not report.get("parse_fehler")
             and report.get("findings")):
         updates["pruefer_paar_fest"] = [
-            (slot, f["cli"], f["model"])
+            # #5420: der Pin traegt den Rotations-Platz, wenn der Befund ihn nennt.
+            (slot, f["cli"], f.get("platz") or f["model"])
             for slot, f in enumerate(report["findings"])
             if isinstance(f, dict) and f.get("adapter_exit") == 0
             and f.get("returncode") == 0 and f.get("verdict") in ("GO", "NO-GO")

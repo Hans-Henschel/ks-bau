@@ -282,8 +282,10 @@ def w8_text(wert):
 
 
 def w8_kv(row):
+    # Wie zelle: technische W15-E5-Felder, Kurzzeilen-Anzeige gehoert #5201.
     return dom_text(' '.join(str(k) + ' ' + ('Original öffnen ↗' if k == 'url' and v
-                                          else w8_text(v)) for k, v in row.items()))
+                                          else w8_text(v)) for k, v in row.items()
+                            if k not in {'kurz_text', 'kurz_aktuell'}))
 
 
 def w12_wort_soll(text):
@@ -349,22 +351,48 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
     q = widget['url'].rsplit('/', 1)[-1].removesuffix('.json')
     huelle = huellen[q]
     rows = []
-    if ident == 'ht_tafel':
-        # W9-A/R3: zwei Quellen, sieben Schalter ohne Top-5-Kappung;
-        # die Detailseite zeigt dagegen alle halte-Zeilen samt Lesebefehl.
-        halte = huellen['halte']['daten']
-        if alle:
-            for r in halte['handgriffe'] + halte['protokolle']:
+    if alle and ident in {'hp_kpi', 'hz_prot', 'ht_tafel'}:
+        # W14 E5: gleiche vollständige Quelle, unabhängig aus benannten
+        # aufgeklappten Feldern statt alter Tabellen/KV-Zeilen lesen.
+        from cockpit_quellen import HALT_KURZ
+        daten = huelle['daten']
+        zeilen = daten['handgriffe'] + daten['protokolle'] if ident == 'ht_tafel' else daten['protokolle']
+        for i, r in enumerate(zeilen):
+            # Auftrag 9b/10a: Quelllisten bestimmen die Zeilenart, nicht das
+            # optionale Feld wahl. Handgriffe haben dieses Feld auch dann nicht,
+            # wenn die Quelle es versehentlich mitliefert; Protokolle behalten
+            # bei fehlendem Wert den bisherigen strengen Lueckensatz.
+            ist_protokoll = ident != 'ht_tafel' or i >= len(daten['handgriffe'])
+            def feld(wert):
+                return dom_text(wert) if wert not in (None, '') else 'Quelle liefert dazu nichts'
+            tage = r.get('alter_tage')
+            alter = 'Alter unbekannt' if tage is None else 'heute' if tage == 0 else '1 Tag' if tage == 1 else f'{tage} Tage'
+            status = {True: 'Ticket offen', False: 'Ticket geschlossen', None: 'Zustand unbekannt'}[r['ticket_offen']]
+            halt = HALT_KURZ.get(r.get('halt'), (r.get('halt', ''), ''))[0]
+            stellung = {'aus': 'vom Set', 'semi': 'vorläufig vom Set'}.get(r.get('stellung'), r.get('stellung', ''))
+            zeile = [f"#{r['nr']}", feld(r.get('text', r.get('frage'))), feld(r.get('wahl')) if ist_protokoll else '',
+                     alter, r['url'], status, dom_text(r.get('ticket_titel') or 'Titel nicht abrufbar'), halt,
+                     'Original-Kommentar am Ticket öffnen ↗']
+            if ident == 'ht_tafel':
                 match = re.search(r'issuecomment-([0-9]+)', r['url'])
-                zeile = match[1] if match else ''  # URL ohne Kommentar-ID, wie Vorlage.
-                unbekannt = ' · Zustand unbekannt' if r['ticket_offen'] is None else ''
-                # text/frage/wahl sind nach Zeilenart optionale Schemafelder.
-                rows.append([dom_text(f"#{r['nr']} · Original · " + r.get('text', '')
-                    + r.get('frage', '') + ' · ' + r.get('wahl', '') + unbekannt
-                    + f' python scripts/halte_tafel.py abhaken --ticket {r["nr"]}'
-                    + f' --zeile {zeile} --wortlaut "…"'
-                    + ' (nur Befehlstext, ID und Wortlaut am Original prüfen)')])
-            return rows, 0
+                zeile.append(dom_text(f'python scripts/halte_tafel.py abhaken --ticket {r["nr"]} --zeile {match[1] if match else ""} --wortlaut "…"'))
+            else:
+                zeile.extend([feld(r.get('rueckholweg')), stellung, r['url'].split('#')[0]])
+            # Audit E5: sichtbare Kurzzeile und ihre Marke unabhängig aus der Quelle.
+            roh = r.get('text', r.get('frage')) or ''
+            kurz = r.get('kurz_text') or ''
+            aktuell = r.get('kurz_aktuell') is True
+            zeile.extend([dom_text(kurz if kurz and aktuell else roh or 'Quelle liefert dazu nichts'),
+                          'Rohtext' if not kurz else 'Kurzfassung veraltet' if not aktuell else ''])
+            # Auftrag 11: Nur die gemischte Tafel braucht die Zusatzspalte;
+            # jede Zelle bleibt Text, der Protokollseiten-Vertrag unveraendert.
+            if ident == 'ht_tafel':
+                zeile.append('vorhanden' if ist_protokoll else 'nicht vorhanden')
+            rows.append(zeile)
+        return rows, 0
+    if ident == 'ht_tafel':
+        # W9-A/R3: Startseite liest beide Quellen; E5-Details sind oben behandelt.
+        halte = huellen['halte']['daten']
         symbole = {'an': '✓', 'semi': '◐', 'aus': '○'}
         for r in huelle['daten']['stellungen']:
             # W12 E3 / umbau2.py Rang: Schalter, Stellung, Wofür, Herkunft.
@@ -411,9 +439,45 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
                              e4_feld(r.get('review')), e4_feld(r.get('datei')),
                              e4_feld(None if r.get('zeile') is None else str(r['zeile'])),
                              e4_feld(r.get('quelle')), alter])
-    elif alle and ident == 'hp_kpi':
-        feld = {'w_kpi': 'eintraege', 'h_kpi': 'handgriffe', 'hp_kpi': 'protokolle', 'wv_kpi': 'eintraege'}[ident]
-        rows = [[w8_kv(r)] for r in huelle['daten'][feld]]
+    elif alle and ident in {'ti_zuletzt', 'vg_ideen', 'vg_liste'}:
+        # W14 E6: gleiche vollständige Quelle, jetzt native Listeneinträge und Kopfkarten.
+        # Jeder Volltext bleibt seinem Ticket zugeordnet; hidden-Metadaten zählen nicht.
+        def e6_text(wert):
+            return dom_text(wert) if wert not in (None, '', []) else 'Quelle liefert dazu nichts'
+
+        def e6_zeit(wert):
+            return datetime.fromisoformat(wert).astimezone().strftime('%d.%m.%Y %H:%M') if wert else e6_text(None)
+
+        def e6_alter(wert):
+            return e6_text(None) if wert is None else 'heute' if wert == 0 else '1 Tag' if wert == 1 else f'{wert} Tage'
+
+        daten = huelle['daten']
+        if ident == 'vg_liste':
+            for f in o['felder']:
+                if f.get('typ') != 'liste':
+                    wert = w8_pfad(huelle, f['pfad'])
+                    rows.append(['nicht ermittelt' if wert is None else str(wert), f['titel'], dom_text(f['grund'])])
+        else:
+            for r in daten['zuletzt' if ident == 'ti_zuletzt' else 'ideen']:
+                kurz = r.get('kurz_text') or ''
+                gueltig = r.get('kurz_aktuell') is True and bool(kurz)
+                z = [f"#{r['nr']}", e6_text(r.get('titel')), r.get('url') or '',
+                     kurz if gueltig else '',
+                     'Kurzfassung veraltet' if kurz and r.get('kurz_aktuell') is False else '']
+                if ident == 'ti_zuletzt':
+                    kommentare = r.get('kommentare') or []
+                    text = ' '.join(f"{e6_zeit(k.get('zeit'))} · {e6_text(k.get('autor'))} {e6_text(k.get('text'))}"
+                                    for k in kommentare) if kommentare else e6_text(None)
+                    z += [e6_zeit(r.get('zuletzt_aktiv')), ' '.join(w12_wort_soll(m) for m in r.get('marken', [])),
+                          e6_text(r.get('text')), dom_text(text), dom_text(r.get('kommentare_hinweis') or '')]
+                else:
+                    z += [e6_alter(r.get('alter_tage')), e6_zeit(r.get('angelegt')), e6_alter(r.get('alter_tage'))]
+                rows.append(z)
+        # Hinweise und Sichtungsregel bleiben eigenständige sichtbare Pflichtangaben.
+        if ident != 'ti_zuletzt':
+            rows += [[dom_text(t)] for t in daten.get('hinweise', [])]
+            if ident == 'vg_ideen':
+                rows.append([dom_text(o['hinweis']), 'https://github.com/Hans-Henschel/kalter-stern/issues/2618'])
     elif alle and ident == 'mo_hinweis':
         for p in huelle['daten']['paare']:
             rows.append([dom_text(f'{p["satz"]} schwächer: {p["schwaecher"]["treffer"]}'
@@ -476,23 +540,10 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
                 zellen.append(dom_text(wert))
             rows.append(zellen)
     elif art == 'tickets':
+        # Aufrufsuche E6: art=tickets hat nur ti_zuletzt; alle=True wird oben projiziert.
         for row in sorted(huelle['daten']['zuletzt'], key=lambda r: r['zuletzt_aktiv'], reverse=True):
-            if alle:
-                rows.append(['#' + str(row['nr']), dom_text(row['titel']),
-                             dom_text(' '.join(row['marken'])), row['zuletzt_aktiv']])
-            else:
-                # W12 Lauf13/E3, umbau2.py Rang: Ticket, Zeit, Titel, Marken.
-                rows.append(['#' + str(row['nr']), row['zuletzt_aktiv'],
-                             dom_text(row['titel']), dom_text(' '.join(w12_wort_soll(m) for m in row['marken']))])
-            if alle:
-                # Entspricht den sichtbaren Absätzen, einschließlich Hinweis;
-                # kein w8_text-Fülltext für einen leeren Tickettext im Template.
-                absatz = [row['text']]
-                if 'kommentare_hinweis' in row:
-                    absatz.append(row['kommentare_hinweis'])
-                absatz.extend(k['zeit'] + ' · ' + k['autor'] + ': ' + k['text']
-                              for k in row['kommentare'])
-                rows[-1].append(dom_text(' '.join(absatz)))
+            rows.append(['#' + str(row['nr']), row['zuletzt_aktiv'],
+                         dom_text(row['titel']), dom_text(' '.join(w12_wort_soll(m) for m in row['marken']))])
     elif art == 'gruppen':
         daten = w8_pfad(huelle, o['reihe'])
         feld = o['gruppe']
@@ -535,7 +586,7 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
     # E4: Zusatzzahlen sind in den Kopf umgezogen, keine Listen-Datensätze.
     # Der echte Kopf wird in detailseiten_vollstaendig separat abgeglichen.
     if (art in {'tabelle', 'gruppen', 'tickets', 'quarantaene', 'einordnung'}
-            and not (alle and ident in {'w_kpi', 'w_tab', 'wv_kpi', 'wv_tab'})):
+            and not (alle and ident in {'w_kpi', 'w_tab', 'wv_kpi', 'wv_tab', 'ti_zuletzt'})):
         for f in o.get('zusatz', []):
             v = w8_pfad(huelle, f['pfad'])
             if f.get('typ') == 'objekt':
@@ -1320,6 +1371,12 @@ class Probe:
                       }
                       return werte;
                     }''')
+                if ident in {'ti_zuletzt', 'vg_ideen'}:
+                    # E6: Quellzahlen sind nicht aus der Anzahl sichtbarer Zeilen abgeleitet.
+                    felder = ('offen', 'wartend', 'laeuft', 'geparkt') if ident == 'ti_zuletzt' else ('ideen_offen', 'aelteste_idee_tage')
+                    kopf_soll = {'daten.' + f: [str(h[q]['daten'][f]) if h[q]['daten'][f] is not None else 'nicht ermittelt'] for f in felder}
+                    kopf_ist = detail.locator('.detail-kopf [data-feld]').evaluate_all('''ns=>{
+                      const out={};for(const n of ns)(out[n.dataset.feld] ||= []).push(n.querySelector('b')?.textContent.trim() || '');return out;}''')
                 ist = detail.locator('#p-' + ident).evaluate(r'''(n,ident)=>{
                     const c=n.cloneNode(true);
                     c.querySelectorAll('.mdl').forEach(x=>x.remove());
@@ -1342,6 +1399,27 @@ class Probe:
                         e.querySelector('a.dl-original')?.getAttribute('href') || '',
                         text(e,'.dl-status'), text(e,'a.dl-original')]);
                     }
+                    // E5: alle vollständigen Zeilen, keine Suchattribute als Inhaltsersatz.
+                    if(['hp_kpi','hz_prot','ht_tafel'].includes(ident)) {
+                      const text=(e,s)=>{const x=e.querySelector(s);return x ? norm(x) : '';};
+                      const feld=(e,t)=>{const h=[...e.querySelectorAll('h3')].find(x=>x.textContent===t);return h?.nextElementSibling ? norm(h.nextElementSibling) : '';};
+                      return [...c.querySelectorAll('.detail-liste .dl-eintrag')].map(e=>{
+                        const z=[text(e,'.dl-feld-ticket'),text(e,'.dl-roh'),feld(e,'Gewählt (vorläufig)'),
+                          text(e,'.dl-tage'),e.querySelector('a.dl-original')?.getAttribute('href') || '',
+                          text(e,'.dl-status'),text(e,'footer span:not([class])'),text(e,'.dl-halt'),text(e,'a.dl-original')];
+                        const voll=ident==='ht_tafel' ? [...z,text(e,'code')] : [...z,feld(e,'So holst Du es zurück'),
+                          text(e,'.dl-stellung'),e.querySelector('footer a:not(.dl-original)')?.getAttribute('href') || ''];
+                        // Auftrag 9b/10a: fehlendes Feld bleibt leer, niemals
+                        // zum Lueckensatz ergaenzen. Praesenz separat pruefen:
+                        // auch ein leerer unerlaubter Handgriff-Feldkopf ist rot.
+                        const hatWahl=[...e.querySelectorAll('h3')].some(x=>x.textContent==='Gewählt (vorläufig)');
+                        // Auftrag 11: Textzelle nur fuer die gemischte Tafel;
+                        // reine Protokollseiten behalten ihren Zeilenvertrag.
+                        const zeile=[...voll,text(e,'.dl-kurz'),text(e,'.dl-marke')];
+                        if(ident==='ht_tafel') zeile.push(hatWahl ? 'vorhanden' : 'nicht vorhanden');
+                        return zeile;
+                      });
+                    }
                     // E4: vollständige native Listeneinträge statt Tabellen-/KV-Zeilen.
                     if(['w_kpi','w_tab','wv_kpi','wv_tab'].includes(ident)) {
                       // Fehlende Pflichtzelle ergibt einen abweichenden Wert, keinen Prüfer-Absturz.
@@ -1354,6 +1432,30 @@ class Probe:
                         e.querySelector('a.dl-original')?.getAttribute('href') || ''] : [
                         text(e,'.dl-roh'), feld(e,'Auslöser'), feld(e,'Prüfdatum'),
                         feld(e,'Datei'), feld(e,'Zeile'), feld(e,'Quelle'), text(e,'.dl-alter')]);
+                    }
+                    // E6: sichtbare Titel, Zeiten, Wortmarken und zugeordnete Volltexte.
+                    if(['ti_zuletzt','vg_ideen','vg_liste'].includes(ident)) {
+                      // Blockgrenzen im Klon als Leerraum erhalten (wie .detail-zusatz p oben).
+                      c.querySelectorAll('.dl-kommentare p,.dl-kommentartext').forEach(x=>x.append(' '));
+                      const text=(e,s)=>{const x=e.querySelector(s);return x ? norm(x) : '';};
+                      const feld=(e,t)=>{const h=[...e.querySelectorAll('h3')].find(x=>x.textContent===t);return h?.nextElementSibling ? norm(h.nextElementSibling) : '';};
+                      const rows=[...c.querySelectorAll('.dl-eintrag')].map(e=>{
+                        if(ident==='vg_liste') return [text(e,'.dl-zahl'),text(e,'.dl-titel'),text(e,'.dl-volltext p')];
+                        const z=[text(e,'.dl-ticket'),text(e,'.dl-titel'),e.querySelector('a.dl-original')?.getAttribute('href') || '',text(e,'.dl-kurz'),text(e,'.dl-marke')];
+                        return ident==='ti_zuletzt' ? [...z,text(e,'.dl-alter'),[...e.querySelectorAll('.dl-wortmarke')].map(norm).join(' '),text(e,'.dl-roh'),text(e,'.dl-kommentare'),text(e,'.dl-volltext .nolese')]
+                          : [...z,text(e,'.dl-alter'),feld(e,'Angelegt'),feld(e,'Alter')];
+                      });
+                      if(ident!=='ti_zuletzt') {
+                        const titel=ident==='vg_liste' ? 'Hinweise und Messlücken' : 'Hinweise zur Zuordnung';
+                        let p=[...c.querySelectorAll('h3')].find(x=>x.textContent===titel)?.nextElementSibling;
+                        const hinweise=[];
+                        while(p && p.tagName==='P'){hinweise.push(norm(p));p=p.nextElementSibling;}
+                        if(ident==='vg_ideen') {
+                          const regel=hinweise.pop();rows.push(...hinweise.map(x=>[x]));
+                          rows.push([regel,c.querySelector('a[href$="/issues/2618"]')?.getAttribute('href') || '']);
+                        } else rows.push(...hinweise.map(x=>[x]));
+                      }
+                      return rows;
                     }
                     const sel=['w_kpi','h_kpi','hp_kpi','wv_kpi'].includes(ident)
                       ? '.w8-quellzeilen>li' : 'tbody tr,ul.top5>li,ol.top5>li,dl.kv.top5>dt';

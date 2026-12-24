@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import graph_prototype_w_graph2 as gp
+from _gh_kommentar_seiten import seiten_gh  # #5423: bisherige Journal-Daten als REST.
 import halte_tafel as ht
 import orca_ticket as ot
 import ticket_sitzung as ts
@@ -127,12 +128,13 @@ def test_rand_liest_echte_stellung(monkeypatch, stellung):
     def gh(args, zeit, eingabe=None):
         aufrufe.append((args, zeit))
         return json.dumps({"body": "", "comments": [{"body": f"Halte-Tafel: h4={stellung} beispiele={stellung}"}]}), None
-    monkeypatch.setattr(ht, "_gh", gh)
+    monkeypatch.setattr(ht, "_gh", seiten_gh(gh))  # #5423
     quellen = {}
     assert gp._rand_lesen("3056", herkunft=quellen) == {"h4": stellung, "beispiele": stellung}
     assert quellen == {"h4": "Ticket", "beispiele": "Ticket"}
-    assert len(aufrufe) == 4
-    assert all(zeit == 8 for _, zeit in aufrufe)
+    # #5423: vier Ticket-Lesungen mit je REST-Kopf + Seite statt einem issue view.
+    assert len(aufrufe) == 8
+    assert all(0 < zeit <= 8 for _, zeit in aufrufe)  # #5423: Restfrist statt neuer voller Frist.
 
 
 @pytest.mark.parametrize("grund", ["Zeitueberschreitung nach 8 s", "nicht lesbar"])
@@ -145,7 +147,7 @@ def test_rand_fehler_nie_aus(monkeypatch, grund, capsys):
 def test_rand_meldung_setzt_auch_gueltiges_aus_zurueck(monkeypatch):
     def gh(*a, **k):
         return json.dumps({"body": "", "comments": [{"body": "Halte-Tafel: h4=aus beispiele=aus falsch=aus"}]}), None
-    monkeypatch.setattr(ht, "_gh", gh)
+    monkeypatch.setattr(ht, "_gh", seiten_gh(gh))  # #5423
     assert gp._rand_lesen("3056") == {"h4": "an", "beispiele": "an"}
 
 

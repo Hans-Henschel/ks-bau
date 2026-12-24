@@ -24,6 +24,7 @@ import sys
 import types
 
 import pytest
+from _gh_kommentar_seiten import seiten_gh  # #5423: REST-Seiten aus bisherigen Kommentar-Daten.
 
 WURZEL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WURZEL / "scripts"))
@@ -72,7 +73,7 @@ class Welt:
 def welt(monkeypatch):
     w = Welt()
     monkeypatch.delenv("KS_HALTE_TAFEL_TICKET", raising=False)
-    monkeypatch.setattr(ts.halte_tafel, "_gh", w.gh)
+    monkeypatch.setattr(ts.halte_tafel, "_gh", seiten_gh(w.gh))  # #5423
     monkeypatch.setattr(ts, "git", lambda *a, **k: types.SimpleNamespace(stdout=""))
     return w
 

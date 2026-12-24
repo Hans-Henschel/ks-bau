@@ -8,9 +8,12 @@ import math
 import ntpath
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import re
+import shutil
 import socket
 import sys
+import threading
 import time
 import zlib
 
@@ -46,6 +49,116 @@ ENGINE_NAMEN = ("unity", "unrealeditor", "unrealeditor-cmd", "shadercompileworke
 # Quelle: w0.py :1615 (-batchmode bei Unity), :2909 (-unattended bei Unreal).
 EDITOR_BATCH_MARKE = {"unity": "-batchmode", "unrealeditor": "-unattended"}
 GIB = 1024 ** 3  # Anzeige des Speichers im Fund-Kommentar
+# B10-E1: BAUPLAN_SYS-ENTRUEMPELN-01_B10, Gewaehlte Werte (GB dezimal).
+# 268 GB Schwund/24 h -> 300; 156 GB/6 h -> 150; Rueckrechnung -> +100 Erholung.
+# Konsequenz: je Stufe einmal bis Erholung, CPU-Ziel und 60-s-Takt unveraendert.
+PLATTE_ZIEL = 867
+PLATTE_STUFEN = (300, 150)
+PLATTE_ERHOLUNG = 100
+GB = 10**9
+
+
+def platz_lesen():
+    """Ein Hardware-Abruf je Takt, nur lesend (0,026 ms laut E1-Auftrag)."""
+    return shutil.disk_usage("D:/")
+
+
+def _messverzeichnis(pfad):
+    # Path.is_junction gibt es seit Python 3.12 (Projekt-Interpreter).
+    return not pfad.is_symlink() and not pfad.is_junction() and pfad.is_dir()
+
+
+class MessordnerGroessen(list):
+    """Top-3-Liste mit Zahl unlesbarer Stellen; einfache Listen bleiben Zaehler-Naht."""
+    def __init__(self):
+        super().__init__()
+        self.unlesbar = 0
+
+    def lesefehler(self, exc):
+        if not isinstance(exc, FileNotFoundError):
+            self.unlesbar += 1
+
+
+def _lesbare_eintraege(pfad, ergebnis):
+    """Ein defekter Verzeichnisstrom beendet nur diesen Ordner, nicht seine Nachbarn."""
+    try:
+        with os.scandir(pfad) as eintraege:
+            yield from eintraege
+    except OSError as exc:
+        ergebnis.lesefehler(exc)
+
+
+def _messverzeichnis_lesbar(pfad, ergebnis):
+    try:
+        return _messverzeichnis(pfad)
+    except OSError as exc:
+        ergebnis.lesefehler(exc)
+        return False
+
+
+def _ordner_bytes(pfad, ergebnis):
+    """Ohne Links/Junctions; Fehler lassen Teilbytes und vorgemerkte Nachbarn stehen."""
+    gesamt, offen = 0, [pfad]
+    while offen:
+        for e in _lesbare_eintraege(offen.pop(), ergebnis):
+            try:
+                if e.is_symlink() or Path(e.path).is_junction():
+                    continue
+                if e.is_dir(follow_symlinks=False):
+                    offen.append(e.path)
+                elif e.is_file(follow_symlinks=False):
+                    gesamt += e.stat(follow_symlinks=False).st_size
+            except OSError as exc:
+                ergebnis.lesefehler(exc)
+    return gesamt
+
+
+def messordner_zaehlen(wurzel=None):
+    """Groesste drei */*/messprotokoll, relativ mit Ticket-Ort und Bytes.
+
+    Wurzel-Aufloesung und alle teuren Lesungen erst im Hintergrund, nie im Takt.
+    Andere Verbraucher auf D: sind absichtlich nicht enthalten. Keine Writes.
+    """
+    if wurzel is None:
+        import wurzeln
+        orte = wurzeln.systemorte()
+        for meldung in orte.meldungen:
+            _laut("lastwaechter: " + meldung)
+        wurzel = orte.fremd_ordner
+    wurzel = Path(wurzel)
+    groessen = MessordnerGroessen()
+    if not _messverzeichnis_lesbar(wurzel, groessen):
+        return groessen
+    for projekt in _lesbare_eintraege(wurzel, groessen):
+        if not _messverzeichnis_lesbar(Path(projekt.path), groessen):
+            continue
+        for ticket in _lesbare_eintraege(projekt.path, groessen):
+            if not _messverzeichnis_lesbar(Path(ticket.path), groessen):
+                continue
+            ort = Path(ticket.path) / "messprotokoll"
+            if _messverzeichnis_lesbar(ort, groessen):
+                groessen.append((ort.relative_to(wurzel).as_posix(), _ordner_bytes(ort, groessen)))
+    groessen.sort(key=lambda g: (-g[1], g[0]))
+    del groessen[3:]
+    return groessen
+
+
+def platte_kommentar(frei, gesamt, stufe):
+    wort = "dringend" if stufe == 150 else "Warnung"
+    return (f"Übergabe von lastwaechter (#3458) an ticket-{PLATTE_ZIEL} "
+            f"(Rechner {rechner()}): Platte D: {frei / GB:.1f} GB frei, "
+            f"{gesamt / GB:.1f} GB gesamt ({wort}); "
+            "vor dem nächsten großen Messlauf räumen.")
+
+
+def platte_nachtrag(groessen):
+    kopf = (f"Übergabe von lastwaechter (#3458) an ticket-{PLATTE_ZIEL} "
+            f"(Rechner {rechner()}): Platte D: Nachtrag — größte drei Messordner "
+            "unter Bau_System.fremd (andere Verbraucher nicht erfasst).")
+    if isinstance(groessen, MessordnerGroessen) and groessen.unlesbar:
+        kopf += f" unvollständig, {groessen.unlesbar} Stellen nicht lesbar."
+    return kopf + "\n" + ("\n".join(f"{ort}: {byte / GB:.1f} GB" for ort, byte in groessen)
+                           if groessen else "Keine Messordner gefunden.")
 
 
 def name_normal(name):
@@ -355,7 +468,9 @@ def _kommentar_senden(nr, text, *, ordner=None, uhr=time.time):
     try:
         import absender_vormerkung
         import ticket_sitzung
-        ticket_sitzung._gh("issue", "comment", str(nr), "--body", absender_vormerkung.mit_sitzungsmarke(text))
+        # Platten-Uebergabe ohne Sitzungsmarke: Herzschlag weckt die Manager-Sitzung.
+        body = text if nr == PLATTE_ZIEL else absender_vormerkung.mit_sitzungsmarke(text)
+        ticket_sitzung._gh("issue", "comment", str(nr), "--body", body)
         return True
     except (SystemExit, Exception) as exc:
         # _gh haengt fremdes stderr an SystemExit an: kann Befehl/Secrets
@@ -409,11 +524,24 @@ def kommentar(nr, gruppen):
 class Waechter:
     def __init__(self, *, ordner=None, scanner=scan, uhr=time.time,
                  monoton=time.monotonic, eigen_cpu=time.process_time,
-                 sender=_kommentar_senden, schwelle=SCHWELLE, last=None):
+                 sender=_kommentar_senden, schwelle=SCHWELLE, last=None,
+                 platz=None, zaehler=messordner_zaehlen, messwurzel=None,
+                 platte_pruefung=True):
         self.ordner = Path(ordner) if ordner is not None else startkoordination.ordner()
         self.scanner, self.uhr, self.monoton = scanner, uhr, monoton
         self.eigen_cpu, self.sender, self.schwelle = eigen_cpu, sender, schwelle
         self.last = last
+        self.platte_pruefung = platte_pruefung
+        self.platz = platz_lesen if platz is None else platz
+        self.zaehler, self.messwurzel = zaehler, messwurzel
+        self.platte_gemeldet = set()
+        self._platte_nummer = 0
+        self._platte_offen = {}  # Warnungsnummer -> None (zaehlen) oder fertige Liste
+        self._platte_faden = None
+        self._platte_aktiv = None  # bis zur Ergebnisabholung, nicht nur bis Faden-Ende
+        self._platte_ergebnisse = Queue()
+        self._platte_versuch_ab = 0
+        self._platte_nachtrag_ab = 0
         self.vorher, self.folge, self.erste, self.offen = {}, {}, {}, {}
         self.gemeldet = {nr: set() for nr in ZIELE}
         self.letzte = {nr: float("-inf") for nr in ZIELE}
@@ -428,7 +556,16 @@ class Waechter:
             with (self.ordner / "lastwaechter.jsonl").open(encoding="utf-8") as f:
                 for zeile in f:
                     eintrag = json.loads(zeile)
-                    if eintrag.get("ereignis") == "gemeldet":
+                    ereignis = eintrag.get("ereignis")
+                    if ereignis == "platte_gemeldet":
+                        self.platte_gemeldet.update(eintrag["stufen"])
+                        self._platte_nummer = max(self._platte_nummer, eintrag["warnung"])
+                        self._platte_offen[eintrag["warnung"]] = None
+                    elif ereignis == "platte_erholt":
+                        self.platte_gemeldet.discard(eintrag["stufe"])
+                    elif ereignis in ("platte_nachtrag", "platte_zaehlfehler"):
+                        self._platte_offen.pop(eintrag["warnung"], None)
+                    elif ereignis == "gemeldet":
                         nr = eintrag["ticket"]
                         if nr not in ZIELE:
                             continue  # Alt-Ziele (#1321/#867) sind kein Fehler.
@@ -439,14 +576,95 @@ class Waechter:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise RuntimeError("lastwaechter: Meldehistorie unlesbar") from exc
 
+    def _platte_zaehlen(self, nummer):
+        # Systemgrenze Dateisystem/Zaehler: auch unerwarteter Fehler darf den
+        # Faden nicht lautlos beenden. Nur Ausnahmetyp, niemals fremder Text.
+        try:
+            ergebnis = self.zaehler(self.messwurzel)
+        except Exception as exc:
+            self._platte_ergebnisse.put((nummer, None, type(exc).__name__))
+        else:
+            self._platte_ergebnisse.put((nummer, ergebnis, None))
+
+    def _platte_pruefen(self, jetzt):
+        # Warnung zuerst; ein noch laufender CPU-Scan oder Zaehler haelt sie nicht auf.
+        try:
+            platz = self.platz()
+        except (OSError, ValueError) as exc:
+            protokoll(self.ordner, zeit=jetzt, ereignis="fehler", quelle="platte",
+                      typ=type(exc).__name__)
+        else:
+            for stufe in PLATTE_STUFEN:
+                if stufe in self.platte_gemeldet and platz.free >= (stufe + PLATTE_ERHOLUNG) * GB:
+                    self.platte_gemeldet.remove(stufe)
+                    protokoll(self.ordner, zeit=jetzt, ereignis="platte_erholt", stufe=stufe)
+            neu = [s for s in PLATTE_STUFEN if platz.free < s * GB and s not in self.platte_gemeldet]
+            if neu and self.takt >= self._platte_versuch_ab:
+                if self.sender(PLATTE_ZIEL, platte_kommentar(platz.free, platz.total, min(neu)),
+                               ordner=self.ordner, uhr=self.uhr):
+                    self.platte_gemeldet.update(neu)
+                    self._platte_nummer += 1
+                    nummer = self._platte_nummer
+                    protokoll(self.ordner, zeit=jetzt, ereignis="platte_gemeldet",
+                              warnung=nummer, stufen=neu, frei=platz.free, gesamt=platz.total)
+                    self._platte_offen[nummer] = None
+                else:
+                    protokoll(self.ordner, zeit=jetzt, ereignis="fehler", quelle="platte_versand")
+                    self._platte_versuch_ab = self.takt + 2
+
+        try:
+            nummer, ergebnis, fehler = self._platte_ergebnisse.get_nowait()
+        except Empty:
+            pass
+        else:
+            self._platte_aktiv = None
+            if fehler is not None:
+                protokoll(self.ordner, zeit=jetzt, ereignis="platte_zaehlfehler",
+                          warnung=nummer, typ=fehler)
+                self._platte_offen.pop(nummer)
+            else:
+                if isinstance(ergebnis, MessordnerGroessen) and ergebnis.unlesbar:
+                    protokoll(self.ordner, zeit=jetzt, ereignis="unlesbar", quelle="messordner",
+                              warnung=nummer, anzahl=ergebnis.unlesbar)
+                self._platte_offen[nummer] = ergebnis
+        if self.takt >= self._platte_nachtrag_ab:
+            for nummer, ergebnis in list(self._platte_offen.items()):
+                if ergebnis is None:
+                    continue
+                if self.sender(PLATTE_ZIEL, platte_nachtrag(ergebnis),
+                               ordner=self.ordner, uhr=self.uhr):
+                    protokoll(self.ordner, zeit=jetzt, ereignis="platte_nachtrag", warnung=nummer)
+                    del self._platte_offen[nummer]
+                else:
+                    protokoll(self.ordner, zeit=jetzt, ereignis="fehler", quelle="platte_nachtrag_versand")
+                    self._platte_nachtrag_ab = self.takt + 2
+                    break
+        if self._platte_aktiv is None:
+            for nummer, ergebnis in self._platte_offen.items():
+                if ergebnis is None:
+                    self._platte_faden = threading.Thread(target=self._platte_zaehlen,
+                                                         args=(nummer,), daemon=True,
+                                                         name="lastwaechter-platte")
+                    try:
+                        self._platte_aktiv = nummer
+                        self._platte_faden.start()
+                    except RuntimeError as exc:
+                        self._platte_aktiv = None
+                        protokoll(self.ordner, zeit=jetzt, ereignis="platte_zaehlfehler",
+                                  warnung=nummer, typ=type(exc).__name__)
+                        del self._platte_offen[nummer]
+                    break
+
     def schritt(self):
-        beginn, cpu = self.monoton(), self.eigen_cpu()
         jetzt = self.uhr()
+        self.takt += 1
+        if self.platte_pruefung:
+            self._platte_pruefen(jetzt)
+        beginn, cpu = self.monoton(), self.eigen_cpu()
         messungen, fehler = self.scanner()
         scan_dauer = self.monoton() - beginn
         scan_cpu = self.eigen_cpu() - cpu
         self.messbar = not any(f.get("takt") for f in fehler)
-        self.takt += 1
         for f in fehler:
             protokoll(self.ordner, zeit=jetzt, **f)
         laeufe = None
@@ -552,7 +770,9 @@ def main(argv=None):
     if args.modus == "schleife":
         schleife()
     else:
-        waechter = Waechter(last=gesamtlast_lesen)
+        # Diagnose-Einzelaufruf: kein Plattenversand, kein Zaehlfaden und keine
+        # Aenderung der Stufenhistorie neben dem bereits laufenden Dauerwaechter.
+        waechter = Waechter(last=gesamtlast_lesen, platte_pruefung=False)
         gruppen = waechter.schritt()
         print(json.dumps({"gruppen": gruppen}, ensure_ascii=True), flush=True)
         return 0 if waechter.messbar else 2

@@ -1,7 +1,7 @@
 """W15 E2: Kurzsaetze lesen; keine Prozesse und keine Modellaufrufe.
 
 Abhaengigkeiten: halte() vor halte_auswahl -> Kopien -> nullable-Schema -> W14-Anzeige.
-Weitere Quellen werden erst in E5 im Sammler angereichert; Prozesswege: leer.
+E5: gemeinsame Quellen-Zuordnung fuer Sammler und Uebersetzer; Prozesswege: leer.
 """
 import hashlib
 import json
@@ -28,6 +28,19 @@ Antworte nur als JSON-Liste mit genau id und kurz je Eintrag, ohne Vorrede.
 PROMPT_FASSUNG = hashlib.sha256(PROMPT_VORLAGE.replace("\r\n", "\n").encode()).hexdigest()[:12]
 FREIGABE_DATEI = ROOT / "config/uebersetzer_freigabe.json"
 SORTEN = ("handgriff", "hook_zweck", "ticket_titel", "idee")
+# W15 Technik/E5: einzige Zuordnung Sorte/Quelle/Liste/Kennung/Rohtext.
+# Identitaet muss beim Schreiben und Lesen des Cache exakt gleich sein.
+QUELLEN = (
+    ("handgriff", "halte", "handgriffe", ("url",), "text"),
+    ("hook_zweck", "hooks_skripte", "hooks", ("ereignis", "ausloeser", "huelle"), "zweck"),
+    ("ticket_titel", "tickets", "zuletzt", ("nr",), "titel"),
+    ("ticket_titel", "wartende", "eintraege", ("nr",), "titel"),
+    ("idee", "vergessen", "ideen", ("nr",), "titel"))
+
+
+def kennung(zeile, felder):
+    ident = tuple(zeile[f] for f in felder)
+    return ident[0] if len(ident) == 1 else ident
 
 
 def lesen(pfad):
@@ -120,13 +133,20 @@ def stand(cache, sorte, kennung, rohtext):
 
 
 def anreichern(quelle, daten):
-    if quelle not in ("halte", "handgriffe"):
-        return
+    # Bestehender Alias fuer den Handgriffe-Leser, keine zweite Zuordnung.
+    if quelle == "handgriffe":
+        quelle = "halte"
+    if daten is None:
+        return  # Sammler-Ausfall ohne Daten bleibt unveraendert.
     from cockpit_erzeuger import ausgabeort
-    frei = freigegeben("handgriff")
-    cache = lesen(ausgabeort() / "uebersetzer_cache.json") if frei else {}
-    for r in daten["handgriffe"]:
-        r["kurz_text"], r["kurz_aktuell"] = (
-            stand(cache, "handgriff", r["url"], r["text"]) if frei else (None, None))
-    for r in daten["protokolle"]:
-        r["kurz_text"], r["kurz_aktuell"] = None, None
+    for sorte, name, liste, id_felder, text_feld in QUELLEN:
+        if name != quelle:
+            continue
+        frei = freigegeben(sorte)
+        cache = lesen(ausgabeort() / "uebersetzer_cache.json") if frei else {}
+        for r in daten[liste]:
+            r["kurz_text"], r["kurz_aktuell"] = (
+                stand(cache, sorte, kennung(r, id_felder), r[text_feld]) if frei else (None, None))
+    if quelle == "halte":
+        for r in daten["protokolle"]:
+            r["kurz_text"], r["kurz_aktuell"] = None, None

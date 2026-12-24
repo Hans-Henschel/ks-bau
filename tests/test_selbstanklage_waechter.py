@@ -20,9 +20,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKRIPT = os.path.join(ROOT, "scripts", "hooks", "selbstanklage_waechter.py")
 
 
-def lauf(eingabe, tmp_path, roh=False):
+def lauf(eingabe, tmp_path, roh=False, still="0"):
     env = dict(os.environ)
     env["KS_SELBSTANKLAGE_LOG"] = str(tmp_path / "log" / "waechter.log")
+    # Kindlaeufe erben hier KS_SELBSTLAUF_STILL=1; Standardtests sind Antworten
+    # an Hans, nur die ausdrueckliche Gegenprobe prueft den stillen Lauf.
+    env["KS_SELBSTLAUF_STILL"] = still
     stdin = eingabe if roh else json.dumps(eingabe)
     p = subprocess.run([sys.executable, SKRIPT], input=stdin, capture_output=True,
                        text=True, encoding="utf-8", errors="replace", env=env, timeout=30)
@@ -97,9 +100,111 @@ def test_treffer_blockt(text, tmp_path):
     "Ein Fehler, von mir aus gesehen harmlos.",
     "Der Fehler von mir aus betrachtet.",
     "Die Form „Fehler von mir“ ist ein Beispiel.",
-    "Entschuldigung, du hast recht.",
 ])
 def test_kein_fehlalarm(text, tmp_path):
+    kein_block(lauf(msg(text), tmp_path))
+
+
+@pytest.mark.parametrize("text", [
+    "Berechtigter Punkt: Ich habe Deine Vorgaben eher ausgearbeitet als geprüft.",
+    "Berechtigte Frage. Ich sehe im Bauplan nach.",
+    "Du hast recht, die Zahl war falsch gerechnet.",
+    "Stimmt, ich hätte zuerst nachsehen sollen statt allgemein zu antworten.",
+    "**Du hast recht: Der Mini kann einfach Dein Server sein.**",
+    "Stimmt: Der Mini ist beides.",
+    "Der Vorwurf stimmt.",
+    "Beides stimmt.",
+    "Das Hin und Her kam von mir.",
+    "ZWISCHENSTAND: #5366: **Du hast recht: Der Mini kann einfach Dein Server sein.**",
+    # Ticket #5409, Teil 2 kehrt diese Ausnahme um.
+    "Entschuldigung, du hast recht.",
+    pytest.param("**ZWISCHENSTAND**: Du hast recht, die Zahl war falsch.", id="marke-fett"),
+    pytest.param("ZWISCHENSTAND #5366: Du hast recht, die Zahl war falsch.", id="marke-ticket"),
+    pytest.param("Stimmt, das war nicht geprüft.", id="verneinung-zweiter-teilsatz"),
+    pytest.param("> `nur_im_zitat.py:1`\n\nDas stimmt.", id="zitatbeleg-zaehlt-nicht"),
+    pytest.param("Du hast recht – die Zahl war falsch.", id="recht-gedankenstrich"),
+    pytest.param("Du hast recht (die Zahl war falsch).", id="recht-klammer"),
+    pytest.param("Stimmt – das habe ich nicht geprüft.", id="stimmt-gedankenstrich"),
+    pytest.param("Du hast recht und ich habe es nicht geprüft.", id="recht-und"),
+    pytest.param("Ich hätte nicht raten sollen.", id="haette-nicht-sollen"),
+    pytest.param("Du hast recht, soll ich es ändern?", id="rueckfrage"),
+    pytest.param("ZWISCHENSTAND\n\nDu hast recht, die Zahl war falsch.", id="marke-leerzeile"),
+    pytest.param("ZWISCHENSTAND – Du hast recht, die Zahl war falsch.", id="marke-gedankenstrich"),
+    pytest.param("Stimmt, Summe 1200 Euro.", id="einheit-kein-beleg"),
+])
+def test_nachreden_blockt(text, tmp_path):
+    # V1: vorhandener Prozess-Helfer prueft Ausgabe und Log des echten Stop-Hooks.
+    p = lauf(msg(text), tmp_path)
+    assert p.returncode == 0
+    assert p.stdout, "fehlende Nachreden-Erinnerung, stderr=%r" % p.stderr
+    daten = json.loads(p.stdout)
+    assert daten == {"decision": "block", "reason":
+                    "Zustimmung oder Selbstkritik am Antwortanfang ohne Beleg. Erst prüfen: "
+                    "Was spricht gegen Hans' Aussage? Nenne einen Beleg (Fundstelle, Messwert) "
+                    "oder widersprich. Trägt die Zustimmung, genügt der Beleg in einem Satz "
+                    "statt der Zustimmungsformel. Begann die Antwort mit einer Marke, beginne "
+                    "wieder mit ihr."}
+    assert "art=nachreden" in (tmp_path / "log" / "waechter.log").read_text(encoding="utf-8")
+
+
+def test_nachreden_schleifenschutz_und_vorrang(tmp_path):
+    # V1: Schleifenschutz und Vorrang einmal am echten Stop-Hook statt je Muster.
+    text = "Du hast recht, die Zahl war falsch."
+    kein_block(lauf(msg(text, aktiv=True), tmp_path))
+    # Alte Selbstanklage bleibt vorrangig, auch bei Zustimmung und Beleg am Anfang.
+    block(lauf(msg(text + " Mein Fehler."), tmp_path))
+    block(lauf(msg("Du hast recht: `rechnung.py:12`. Mein Fehler."), tmp_path))
+    assert "art=selbstanklage" in (tmp_path / "log" / "waechter.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("still,text", [
+    pytest.param("1", "Du hast recht, die Zahl war falsch.", id="stiller-lauf"),
+    pytest.param("0", "FERTIG: Du hast recht, die Zahl war falsch.", id="fertig"),
+    pytest.param("0", "**BLOCKER**\n\nDu hast recht, die Zahl war falsch.", id="blocker"),
+    pytest.param("0", "ENTSCHEIDUNG – Stimmt, die Zahl war falsch.", id="entscheidung"),
+])
+def test_nachreden_schweigt_in_stillem_lauf_und_bericht(still, text, tmp_path):
+    # V1: echte Stop-Hook-Prozessgrenze samt Umgebungsvariable und leerer Ausgabe.
+    kein_block(lauf(msg(text), tmp_path, still=still))
+    assert not (tmp_path / "log" / "waechter.log").exists()
+    # Die vier alten Muster bleiben auch in stillen Laeufen und Berichten aktiv.
+    for alt in ("Fehler liegt bei mir.", "Fehler von mir.", "Mein Fehler.", "Meine Schuld."):
+        block(lauf(msg(text + " " + alt), tmp_path, still=still))
+
+
+@pytest.mark.parametrize("text", [
+    "Ja.", "Ja, 8 Kerne.", "Ja, das stimmt.",
+    "Stimmt nicht: …", "Stimmt das?", "Das stimmt nicht.",
+    "Das stimmt nur zum Teil.", "Du hast nicht recht.", "Du hast nur teilweise recht.",
+    "Die Zahl stimmt mit dem Protokoll überein.",
+    "Du hast recht: `rechnung.py:12` zeigt 8 Kerne.",
+    "Stimmt: https://example.org/protokoll nennt 8 Kerne.",
+    "Stimmt: Beleg: das Protokoll nennt 8 Kerne.",
+    "Stimmt: gemessen: 8 Kerne.",
+    "Ergebnis der Prüfung.\n\nDu hast recht, die Zahl war falsch gerechnet.",
+    pytest.param("Stimmt so nicht: Der Mini hat 8 Kerne.", id="stimmt-so-nicht"),
+    pytest.param("Das stimmt leider nicht.", id="stimmt-leider-nicht"),
+    pytest.param("Das stimmt teilweise.", id="stimmt-teilweise"),
+    pytest.param("Das stimmt so?", id="frage-so"),
+    pytest.param("Stimmt Dein Stand noch, dass der Mini der Server ist?", id="frage-stand"),
+    pytest.param("Stimmt alles?", id="frage-alles"),
+    pytest.param("Keiner der drei Commits kam von mir.", id="keiner"),
+    pytest.param("Nichts davon kam von mir.", id="nichts"),
+    pytest.param("Kam das von mir?", id="frage-kam"),
+    pytest.param("Du hast recht viele offene Tickets, 14 davon ohne Plan.", id="recht-gradwort"),
+    pytest.param("> Das stimmt.\n\nNein, die Messung zeigt das Gegenteil.", id="blockzitat"),
+    pytest.param("Hans schrieb: „Das kam von mir“, gemeint war die Mail.", id="anfuehrungszitat"),
+    pytest.param("Das stimmt so aber nicht.", id="zwei-zwischenwoerter"),
+    pytest.param("> Hans schrieb etwas.\n\nDu hast recht: `rechnung.py:12`.", id="beleg-nach-zitat"),
+    pytest.param("Die Rechnung stimmt, Summe 1200 Euro.", id="rechnung"),
+    pytest.param("Das stimmt überein mit dem Plan.", id="ueberein"),
+    pytest.param("Der Vorschlag kommt von mir.", id="kommt-von-mir"),
+    pytest.param("Du hast recht: rechnung.py:12 zeigt 8 Kerne.", id="fundstelle-ohne-backticks"),
+    pytest.param("Du hast recht:\n```\n8 Kerne\n```", id="codeblock-beleg"),
+    pytest.param("Du hast recht, im Protokoll steht:\n> 8 Kerne\n`rechnung.py:12` rechnet mit 4.", id="fundstelle-nach-zitatzeile"),
+])
+def test_nachreden_kein_fehlalarm(text, tmp_path):
+    # V1: gleiche echte Prozessgrenze wie die vorhandenen Stop-Hook-Tests.
     kein_block(lauf(msg(text), tmp_path))
 
 

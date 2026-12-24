@@ -101,15 +101,20 @@ def lesbar(nr):
     return t
 
 
-if args[:2] == ["issue", "view"]:
-    nr = args[2]
+# #5423: derselbe Datenbestand fuer REST-Kopf und einzelne Kommentarseiten.
+if (args[:2] == ["issue", "view"] or
+        (args[0] == "api" and args[1].startswith("repos/"))):
+    nr = args[1].split("/issues/")[1].split("/")[0] if args[0] == "api" else args[2]
     t = lesbar(nr)
-    print(json.dumps({
+    daten = {
         "number": int(nr), "state": t["state"].upper(), "url": "https://github.com/test/repo/issues/" + nr,
         "body": "", "labels": [{"name": x} for x in t["labels"]],
         "comments": [{"id": str(k["id"]), "createdAt": k["created_at"], "body": k["body"],
                       "url": link(nr, k["id"]), "author": {"login": "x"}} for k in t["comments"]],
-    }))
+    }
+    sys.path.insert(0, os.environ["KS_HT_TEST_HELPER"])
+    from _gh_kommentar_seiten import rest_antwort
+    print(json.dumps(rest_antwort(args, daten) if args[0] == "api" else daten))
     sys.exit(0)
 if args[:2] == ["issue", "comment"]:
     nr = args[2]
@@ -196,6 +201,7 @@ def welt(tmp_path):
     env.update(
         KS_GH_BIN=json.dumps([sys.executable, str(fake)]),
         KS_HALTE_TAFEL_TICKET="9000",
+        KS_HT_TEST_HELPER=str(WURZEL / "tests"),  # #5423: gemeinsamer reiner Daten-Helfer.
         KS_HT_TEST_DATEN=str(daten),
         KS_HT_TEST_LOG=str(log),
         GH_HOST="blocked.invalid",

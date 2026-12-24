@@ -96,6 +96,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 import gate_vorflug  # noqa: E402
 import graph_prototype_w_graph2 as gp  # noqa: E402
 import graph_starter as gs  # noqa: E402
+from _gh_kommentar_seiten import seiten_gh  # #5423: alte Lese-Attrappen als REST.
 import halte_tafel  # noqa: E402
 import ticket_sitzung as ts  # noqa: E402
 from start_hilfe import verborgen_kwargs  # noqa: E402
@@ -768,7 +769,7 @@ def test_wht8_starter_eine_identitaet_fuer_beide_konsumenten(
         if args[:2] == ["issue", "comment"]:
             protokolle.append(eingabe)
         return "https://github.com/o/r/issues/3056#issuecomment-123", None
-    monkeypatch.setattr(halte_tafel, "_gh", gh)
+    monkeypatch.setattr(halte_tafel, "_gh", seiten_gh(gh))  # #5423
     vorflug, kommando = gs._vorflug_regel_draft, gs._graph_kommando
     def draft(args, teil):
         vorflug_werte.append(args._tafel_gilt)

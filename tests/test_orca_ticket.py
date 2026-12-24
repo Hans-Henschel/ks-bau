@@ -128,17 +128,18 @@ def test_5329_t4_alter_klon_vor_jeder_wirkung(tmp_path, monkeypatch, ancestor):
     assert fern.target_git[0][:2] == ["merge-base", "--is-ancestor"]
 
 
-@pytest.mark.parametrize("fehlt", ["_stand_im_ordner", "UNBEKANNT_BLEIBT"])
+# V7 E7/T23: keine transitive Quelltext-Namensliste mehr; Einstieg fehlt vor jeder Wirkung.
+@pytest.mark.parametrize("fehlt", ["fern_beenden_vor_ort", "fern_ruhen_vor_ort", "fern_neustart_vor_ort"])
 def test_5329_t4c_fehlender_name_vor_wirkung(tmp_path, monkeypatch, fehlt):
     """T4c | E1: closest test_gl36_fern_transport_laeuft_gegen_alte_bibliothek only captures text.
-    Here the target lacks an underscore function / constant, despite passing the commit guard.
+    T23/E7: Ziel-Einstieg fehlt trotz bestandener Commit-Pruefung.
     """
     caller = Fake(tmp_path / "caller", monkeypatch)
     target = Fake(tmp_path / "target", monkeypatch)
     fern = Fern5329(caller, target, monkeypatch, fehlt=fehlt)
-    args = SimpleNamespace(rechner="Hans02", ticket=2118, hans_wort="ja", pruefen=True)
     with pytest.raises(ot.Abbruch, match="Klon am Rechner Hans02 veraltet"):
-        ot.fern_beenden(caller, args)
+        ot.fern_lauf(caller, "Hans02", "2118", [getattr(ot, fehlt)],
+                     f"{fehlt}(Naht())", "Hans02")
     assert target.effects == caller.effects == []
     assert [c[:3] for c in target.calls] == [
         ("orca", "worktree", "list"), ("orca", "agent", "list"), ("orca", "worktree", "list")]
@@ -160,6 +161,136 @@ def test_5329_t3_t4b_ende_fern_reihenfolge(tmp_path, monkeypatch):
         ("terminal", "read"), ("terminal", "close")]
     assert fern.target_git[0][:2] == ["merge-base", "--is-ancestor"]
     assert target.effects == caller.effects == []
+
+
+def test_5329_t21_t22_befehlszeilen(fern_neustart_5329, monkeypatch):
+    """T21/T22 | E7 Tests: Laenge beider Windows-Prozesszeilen und kein Quelltext.
+    Naechster: test_5329_t12_neustart_fern prueft Wirkung, nicht CreateProcess-Laenge.
+    Faengt nicht: Orca-/PTY-Grenzen, Hans-Worte ueber 20000 Zeichen.
+    """
+    import base64
+    import inspect
+    caller, _, _, _ = fern_neustart_5329
+    monkeypatch.setattr(ot, "klon_pfad", lambda *_: "D:/" + "k" * 117)
+    original = caller.orca
+    commands = []
+
+    def orca(*args, **kw):
+        if args[:2] == ("terminal", "create"):
+            commands.append(args)
+            raise ot.Abbruch("T21 Testgrenze")
+        return original(*args, **kw)
+
+    monkeypatch.setattr(caller, "orca", orca)
+    args = SimpleNamespace(ticket="2700", rechner="Hans02", hans_wort="w" * 500, pruefen=True)
+
+    def bauen():
+        for lauf in (
+            lambda: ot.fern_beenden(caller, args),
+            lambda: ot.fern_ruhen(caller, args),
+            lambda: ot.main(["neustart", "2700", "--rechner", "Hans02", "--pruefen"], naht=caller),
+            lambda: ot.fern_lauf(caller, "Hans02", "2700", [ot.fern_neustart_abschliessen],
+                                "fern_neustart_abschliessen(Naht(), '2700', 'D:/ticket', 'r', '" + "s" * 36 + "')",
+                                "Hans02", befehl="neustart"),
+        ):
+            try:
+                lauf()
+            except ot.Abbruch as exc:
+                assert "T21 Testgrenze" in str(exc)
+
+    monkeypatch.setenv(ot.SESSION_VAR, "s" * 36)
+    bauen()
+    assert len(commands) == 4
+    baseline = list(commands)
+    # Wert 32766: CreateProcessW inkl. Nullzeichen 32767 (Bauplan Pipeline-Werte).
+    for args_ in baseline:
+        command = args_[args_.index("--command") + 1]
+        assert len(subprocess.list2cmdline(["C:/Orca/orca.exe", *args_, "--json"])) <= 32766
+        python = re.search(r"python -c '(.+)'; \$ksExit", command).group(1).replace("''", "'")
+        assert len(subprocess.list2cmdline(["python", "-c", python])) <= 32766
+    for args_ in baseline:
+        command = args_[args_.index("--command") + 1]
+        python = re.search(r"python -c '(.+)'; \$ksExit", command).group(1).replace("''", "'")
+        code = base64.b64decode(re.search(r"b64decode\('([A-Za-z0-9+/=]+)'\)", python).group(1)).decode()
+        assert "def fern_" not in code and "def neustart_" not in code and "def ohne_ordner_beenden" not in code
+    # 100000 Zeichen Testquelle: prueft Rueckfall auf groessenabhaengigen Transport.
+    monkeypatch.setattr(inspect, "getsource", lambda _: "#" * 100000)
+    commands.clear()
+    bauen()
+    assert commands == baseline
+
+
+def test_5329_t25_signatur_vor_wirkung(tmp_path, monkeypatch):
+    """T25 | E7: zusaetzliches Pflichtargument sperrt vor dem Funktionsrumpf.
+    Naechster T4 prueft Commit, nicht die Ziel-Signatur. Keine echte Fernwirkung.
+    """
+    caller = Fake(tmp_path / "caller", monkeypatch)
+    target = Fake(tmp_path / "target", monkeypatch)
+    fern = Fern5329(caller, target, monkeypatch)
+    betreten = []
+
+    def fern_beenden_vor_ort(naht, nr, wort, pruefen, ort, handgriffe, pflicht, *, ordnerlos_erlaubt):
+        betreten.append(True)
+
+    monkeypatch.setattr(sys.modules["orca_ticket"], "fern_beenden_vor_ort", fern_beenden_vor_ort)
+    args = SimpleNamespace(ticket="2118", rechner="Hans02", hans_wort="ja", pruefen=True)
+    with pytest.raises(ot.Abbruch, match="TypeError:.*pflicht"):
+        ot.fern_beenden(caller, args)
+    assert not betreten and not caller.effects and not target.effects
+    assert any(z.startswith("KS_ENDE_FEHLER ") for z in fern.output)
+
+
+@pytest.mark.parametrize("fehler", ["206", "fehlt", "exit", "json", "zeit", "handle"])
+def test_5329_t26_startfehler_gegen_unklar(tmp_path, monkeypatch, fehler):
+    """T26a/b | E7: echte Naht.orca, ersetzter subprocess.run am Prozessrand.
+    Naechster GL36 prueft Fehler nach handle, nicht sicheren lokalen Nichtstart.
+    """
+    # V7 (B′7.3 (c)): die Vorgabe des Schalters ist jetzt `ks-bau`; dieser Fern-Weg-Test bildet den Alt-Weg ab
+    # (seit B′7.5a laeuft der Fern-Weg auch bei `ks-bau`; `alt` bleibt hier ausdruecklich gewaehlt).
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")
+    caller = ot.Naht()
+    monkeypatch.setattr(ot, "klon_pfad", lambda *_: str(tmp_path))
+    monkeypatch.setattr(caller, "git", lambda *a: SimpleNamespace(stdout="abc"))
+    calls = []
+
+    def prozess(argv, **kw):
+        calls.append(argv)
+        if "create" in argv:
+            if fehler == "206":
+                exc = OSError("Dateiname zu lang")
+                exc.winerror = 206
+                raise exc
+            if fehler == "fehlt":
+                raise FileNotFoundError("orca.exe fehlt")
+            if fehler == "zeit":
+                raise subprocess.TimeoutExpired(argv, 1)
+            if fehler == "exit":
+                return SimpleNamespace(returncode=1, stdout="", stderr="Serverfehler")
+            if fehler == "json":
+                return SimpleNamespace(returncode=0, stdout="kein JSON", stderr="")
+            result = {"terminal": {}}
+        elif "worktree" in argv:
+            result = {"worktrees": [], "truncated": False, "hostScope": {"omittedHostIds": []}}
+        elif "agent" in argv:
+            result = {"agents": [], "truncated": False, "hostScope": {"omittedHostIds": []}}
+        else:
+            pytest.fail(str(argv))
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"ok": True, "result": result}), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", prozess)
+    args = SimpleNamespace(ticket="2118", rechner="Hans02", hans_wort="ja", pruefen=True)
+    with pytest.raises(ot.Abbruch) as exc:
+        ot.fern_beenden(caller, args)
+    text = str(exc.value)
+    if fehler in ("206", "fehlt"):
+        assert "vor Terminal-Anlage; nichts geaendert" in text
+        assert "teilweise geaendert" not in text
+    else:
+        assert "Zustand ggf. teilweise geaendert" in text
+        assert "nichts geaendert" not in text
+    assert "Ersatz:" in text
+    assert not any("close" in a for a in calls)
+    assert all("--json" in a for a in calls)
 
 
 class Fake:
@@ -1701,6 +1832,10 @@ def test_echte_tafel_lesung_und_protokoll_repo_gebunden(monkeypatch):
 
     def gh(*args, zeit=None):
         calls.append((args, zeit))
+        # #5423: dieselben leeren Ticket-Daten jetzt als REST-Kopf/Seite liefern.
+        if args[0] == "api":
+            from _gh_kommentar_seiten import rest_antwort
+            return json.dumps(rest_antwort(args, {"body": "", "comments": []}))
         if args[:2] == ("issue", "view"):
             return '{"body":"","comments":[]}'
         return "https://github.com/Hans-Henschel/kalter-stern/issues/2118#issuecomment-1"
@@ -1713,7 +1848,10 @@ def test_echte_tafel_lesung_und_protokoll_repo_gebunden(monkeypatch):
     import welle_merge as wm
     assert all(a[:2] != ("repo", "view") for a, _ in calls)
     assert all(a[-2:] == ("--repo", wm.TICKET_REPO) for a, _ in calls if a[0] == "issue")
-    assert all(t == n.tafel.LESE_ZEIT for a, t in calls if a[:2] == ("issue", "view"))
+    # #5423: URL statt GH_REPO bindet REST; Frist ist nun die Restzeit, nie groesser als 8 s.
+    lesungen = [(a, t) for a, t in calls if a[0] == "api"]
+    assert len(lesungen) == 4 and all(0 < t <= n.tafel.LESE_ZEIT for a, t in lesungen)
+    assert all(a[1].startswith("repos/" + wm.TICKET_REPO + "/issues/") for a, _ in lesungen)
 
 
 @pytest.mark.parametrize("st", ["an", "semi", "aus"])
@@ -6953,21 +7091,31 @@ def test_5329_r2_neustart_ohne_lokalen_ordner(neustart_welt, monkeypatch, capsys
 
 
 def test_5329_r2_frisch_aus_transport(fern_neustart_5329, monkeypatch):
-    """R2-3 | naechster: test_5329_t12_neustart_fern (gleiches Zielmodul).
-    Nur neu: alte Modul-Globals duerfen die transportierte Frischpruefung nicht umgehen.
+    """T24/R2-3 | naechster: test_5329_t12_neustart_fern (gleiches Zielmodul).
+    V7: E7 kehrt Praemisse um: ausschliesslich Ziel-Fassungen, kein Mischstand.
     """
     import types
     caller, _, _, gestartet = fern_neustart_5329
-    alt_aufrufe = []
-    def alte_eintraege(*a, **kw):
-        alt_aufrufe.append(True)
-        return ot.neustart_eintraege(*a, **kw)
-    globale = dict(vars(ot), neustart_eintraege=alte_eintraege)
-    alt = types.FunctionType(ot.neustart_frisch.__code__, globale, "neustart_frisch")
-    alt.__kwdefaults__ = ot.neustart_frisch.__kwdefaults__
-    monkeypatch.setattr(sys.modules["orca_ticket"], "neustart_frisch", alt)
+    ziel_aufrufe = []
+    globale = dict(vars(ot))
+    for name in ("neustart_eintraege", "neustart_frisch", "fern_neustart_vor_ort"):
+        original = getattr(ot, name)
+        ziel = types.FunctionType(original.__code__, globale, name, original.__defaults__)
+        ziel.__kwdefaults__ = original.__kwdefaults__
+        def markiert(*a, _name=name, _ziel=ziel, **kw):
+            ziel_aufrufe.append(_name)
+            return _ziel(*a, **kw)
+        globale[name] = markiert
+        monkeypatch.setattr(sys.modules["orca_ticket"], name, markiert)
+    # Auch Hilfsfunktionen muessen an die markierten Ziel-Globals binden.
+    for name in ("neustart_plan", "neustart_ausfuehren"):
+        original = getattr(ot, name)
+        ziel = types.FunctionType(original.__code__, globale, name, original.__defaults__)
+        ziel.__kwdefaults__ = original.__kwdefaults__
+        globale[name] = ziel
     assert ot.main(["neustart", "2700", "--rechner", "Hans02"], naht=caller) == 0
-    assert not alt_aufrufe
+    assert set(ziel_aufrufe) == {"fern_neustart_vor_ort", "neustart_eintraege", "neustart_frisch"}
+    assert ziel_aufrufe[0] == "fern_neustart_vor_ort"
     assert len(gestartet) == 1
 
 
@@ -9622,7 +9770,7 @@ def test_gl36_agent_liste_mit_ausgelassenen_hosts_blockiert_nicht(welt, monkeypa
 
 
 def test_gl36_fern_transport_laeuft_gegen_alte_bibliothek(welt, monkeypatch):
-    # Fehler: der Fern-Code nutzt eine Funktion, die der alte Ziel-Klon nicht kennt.
+    # V7 T24/E7: Praemisse umgekehrt: Ziel-Klon liefert Einstieg, kein Quelltext-Mischstand.
     import base64
 
     basis = _gl36_naht(welt)
@@ -9643,7 +9791,10 @@ def test_gl36_fern_transport_laeuft_gegen_alte_bibliothek(welt, monkeypatch):
     with pytest.raises(ot.Abbruch, match="Terminal-Testgrenze"):
         ot.fern_beenden(welt, args)
     assert len(code) == 1
-    assert code[0].index("def ohne_ordner_beenden(") < code[0].index("def fern_beenden_vor_ort(")
+    assert "def ohne_ordner_beenden(" not in code[0]
+    assert "def fern_beenden_vor_ort(" not in code[0]
+    assert "getattr(_ks_modul, _ks_name)" in code[0]
+    assert "ergebnis = fern_beenden_vor_ort(Naht()," in code[0]
 
 
 def test_gl36_verstuemmelte_zustandszeile_kippt_erfolg_nicht(welt, monkeypatch):
@@ -9751,6 +9902,9 @@ def test_gl36_fern_teilzustand_liest_fehler_laut():
 def _gl36_transport_probe(welt, monkeypatch, tmp_path, importfehler=False, gitfehler=False,
                           pfadfehler=False):
     """Fuehrt den echten Payload aus; nur Import-/Git-/Terminal-Grenzen sind ersetzt."""
+    # V7 (B′7.3 (c)): die Vorgabe des Schalters ist jetzt `ks-bau`; dieser Fern-Weg-Test bildet den Alt-Weg ab
+    # (seit B′7.5a laeuft der Fern-Weg auch bei `ks-bau`; `alt` bleibt hier ausdruecklich gewaehlt).
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")
     import base64
     import builtins
     import contextlib
@@ -9767,10 +9921,15 @@ def _gl36_transport_probe(welt, monkeypatch, tmp_path, importfehler=False, gitfe
     remote.Abbruch = ot.Abbruch
     remote.json = json
 
-    def worktrees(_):
+    worktrees_aufrufe = []
+
+    # V7 (B′7.3b (b), #5280): `worktrees()` nimmt jetzt `nr=` (Weg-Erkennung bei unlesbarem Klon); der Fake reicht es durch.
+    def worktrees(_, **kw):
+        worktrees_aufrufe.append(True)
         raise ot.Abbruch("Fern-Testfehler")
 
-    remote.worktrees = worktrees
+    # V7 E7: gleiche Fehlerstelle/Exit/Erwartungen; Einspritzort folgt Ziel-__globals__.
+    # Die Ziel-Funktion bindet an ot, nicht mehr an die exec-Kopie der Attrappe.
     original_import = builtins.__import__
 
     def laden(name, *args, **kwargs):
@@ -9804,6 +9963,7 @@ def _gl36_transport_probe(welt, monkeypatch, tmp_path, importfehler=False, gitfe
             with monkeypatch.context() as m, contextlib.redirect_stdout(aus):
                 m.setattr(builtins, "__import__", laden)
                 m.setattr(subprocess, "run", git)
+                m.setattr(ot, "worktrees", worktrees)
                 # Der Payload setzt sys.path; der Test baut ihn gemaess H4 zurueck.
                 m.setattr(sys, "path", list(sys.path))
                 try:
@@ -9829,6 +9989,8 @@ def _gl36_transport_probe(welt, monkeypatch, tmp_path, importfehler=False, gitfe
     args = SimpleNamespace(rechner="hans-mini", ticket="2118", hans_wort="", pruefen=True)
     with pytest.raises(ot.Abbruch) as exc:
         ot.fern_beenden(welt, args)
+    if not importfehler and not gitfehler:
+        assert len(worktrees_aufrufe) >= 1
     return str(exc.value), gelesen, zeilen, pfad
 
 
@@ -11620,10 +11782,9 @@ def test_5327_19_ks_bau_repo_fuer_lokale_suche(welt_5327, monkeypatch, fern):
     # Beide Faelle koordinieren fern, einmal nach Neuanlage, einmal bereits erreichbar.
     # Der Koordinator legt selbst kein Papier an; die Terminal-Prozessgrenze ist gefaekt.
     w.fern_erreichbar = not fern
-    # V7: B'7 sperrt ks-bau-Fern-Tickets weiterhin; #5327 prueft darunter die Repo-Wahl des Koordinators.
-    # Beide Zusicherungen behalten: oeffentlich wirkungslos gesperrt, Koordinator mit ausdruecklichem Klon geprueft.
-    assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 1
-    assert not orca_calls(w, "terminal", "create") and not sets_5327(w)
+    # B′7.5a: die ks-bau-Fern-Sperre von B'7.3 (b) ist gefallen; `auf --rechner` laeuft jetzt selbst
+    # (Exit 0) und benutzt denselben Koordinator-Weg wie der direkte Aufruf unten — die Repo-Wahl bleibt die Zusicherung.
+    assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
     ot.fern_starten(w, SimpleNamespace(nr="2700", rechner="hans-mini", rolle=None),
                    os.environ[ot.SESSION_VAR], "ticket", lokaler_klon=klon)
     if fern:
@@ -11844,14 +12005,10 @@ def test_5327_24_fern_bestand_nur_belegtes_ziel(welt_5327, monkeypatch, capsys, 
             assert not kw.get("anlegen"), "Fern-Start darf lokal kein Repo anlegen"
             raise ot.Abbruch("lokale Repo-Id nicht lesbar")
         monkeypatch.setattr(w, "repo_id", repo_id)
-    if grund == "repo-fehler":
-        # V7: ks-bau-Fern-Sperre bleibt am Einstieg; die #5327-Fehlerbehandlung separat am echten Koordinator pruefen.
-        assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 1
-        assert not orca_calls(w, "terminal", "create") and not sets_5327(w)
-        ot.fern_starten(w, SimpleNamespace(nr="2700", rechner="hans-mini", rolle=None),
-                       os.environ[ot.SESSION_VAR], "ticket", lokaler_klon=ts.ks_bau_klon())
-    else:
-        assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
+    # B′7.5a (`repo-fehler`): die ks-bau-Fern-Sperre von B'7.3 (b) ist gefallen; der Fern-Start laeuft wie bei den
+    # uebrigen Gruenden selbst (Exit 0) und zeigt die #5327-Fehlerbehandlung am echten Lauf:
+    # Warnung „Lokale Repo-Id nicht lesbar“, kein Set, keine zweite Anlage.
+    assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
     out = capsys.readouterr().out
     assert not sets_5327(w)
     assert w.shows[("hans-mini", ot.norm(kind["path"]))].get("parentWorktreeId") is None

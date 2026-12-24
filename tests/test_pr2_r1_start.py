@@ -126,6 +126,29 @@ def test_ohne_auswahl_startet_nichts(capsys):
     assert "ohne Auswahl" in capsys.readouterr().err
 
 
+def test_katalog_startet_ohne_sichtbares_fenster(monkeypatch):
+    """Der echte Katalogpfad muss den Fensterschutz an den Prozess weitergeben."""
+    import start_hilfe
+
+    aufrufe = []
+
+    def run(argv, **kwargs):
+        aufrufe.append((argv, kwargs))
+        return rs.subprocess.CompletedProcess(argv, 0, stdout="test-modell\n")
+
+    monkeypatch.setattr(rs.subprocess, "run", run)
+    assert rs.Quellen().katalog("pi") == "test-modell\n"
+    assert len(aufrufe) == 1
+    argv, kwargs = aufrufe[0]
+    assert argv == ["pi", "--list-models"]
+    erwartet = start_hilfe.verborgen_kwargs()
+    fenster = {k: v for k, v in kwargs.items() if k in {"creationflags", "startupinfo"}}
+    assert fenster == erwartet
+    if rs.os.name == "nt":
+        assert kwargs["creationflags"] & start_hilfe.CREATE_NO_WINDOW
+    assert kwargs["shell"] == (rs.os.name == "nt")
+
+
 # ------------------------------------------------------------------ Lokaler Test-Server
 
 class _Server:

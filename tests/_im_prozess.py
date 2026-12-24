@@ -48,6 +48,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from threading import RLock  # #5423: nur die globale Python-Fake-Umgebung serialisieren.
 from pathlib import Path
 
 import pytest
@@ -62,6 +63,7 @@ SKRIPTE = Path(__file__).resolve().parents[1] / "scripts"
 KIND_ZEITGRENZE_S = 300
 
 _laufnummer = itertools.count()
+_fake_schloss = RLock()  # #5423: sys.argv/stdout/chdir sind pro Prozess, nicht pro Thread.
 
 
 def _normpfad(pfad):
@@ -113,7 +115,8 @@ def _kinder_begrenzen(mp, zeitgrenze, fakes):
                 and befehl[0] == sys.executable and _normpfad(befehl[1]) in fakes
                 and kw.get("capture_output") and kw.get("input") is None
                 and fake_code(befehl[1]) is not None):
-            return _fake_ausfuehren(fake_code(befehl[1]), befehl, kw)
+            with _fake_schloss:  # #5423: parallele REST-Lesung darf Fake-Zustand nicht zerreissen.
+                return _fake_ausfuehren(fake_code(befehl[1]), befehl, kw)
         kw.setdefault("timeout", zeitgrenze)
         if kw.get("input") is None:
             kw.setdefault("stdin", subprocess.DEVNULL)

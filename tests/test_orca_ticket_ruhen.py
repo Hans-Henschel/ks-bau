@@ -67,6 +67,8 @@ class StartTerminals:
         }}
         self.memory = {"worktrees": [{"sessions": [{"sessionId": "pty1", "pid": 101}]}]}
         self.prozesse = {101: ("pwsh.exe", self.start, [])}
+        self.schreibzahl = 100
+        self.anfang_datei = welt.target.parent / "ks-start-terminal-test.json"
         self.log = []
         self.close_fehler = False
         self.close_bleibt = False
@@ -117,9 +119,322 @@ class StartTerminals:
         monkeypatch.setattr(welt, "orca", orca)
         monkeypatch.setattr(welt, "terminale_im", terminale)
         monkeypatch.setattr(welt, "terminal_prozess", prozess, raising=False)
+        monkeypatch.setattr(welt, "start_anfang_datei", lambda ordner: self.anfang_datei, raising=False)
+
+        def schreibzahl(pid):
+            wert = self.schreibzahl
+            if isinstance(wert, ErstBeimAbruf):
+                wert = wert.abrufen()
+            if isinstance(wert, BaseException):
+                raise wert
+            return wert
+
+        monkeypatch.setattr(welt, "terminal_schreibzahl", schreibzahl, raising=False)
+
+    def anfang_setzen(self, *, gekuerzt=True):
+        self.anfang_datei.write_text(json.dumps({
+            "pty1": {"pid": 101, "start": self.start, "write_count": 100},
+        }), encoding="utf-8")
+        self.eintraege[0]["lastOutputAt"] = None
+        if gekuerzt:
+            self.eintraege[0]["preview"] = self.prompt[:12]
+            self.bild["terminal"]["tail"] = [self.prompt[:12]]
 
     def geschlossen(self):
         return [a for a in self.log if a[:2] == ("terminal", "close")]
+
+
+# #5326: Fehler vorab: null + gekuerzter Prompt sperrt trotz unveraenderter Shell.
+@pytest.mark.parametrize("gekuerzt", [True, False])
+def test_t81(w, monkeypatch, capsys, gekuerzt):
+    """Naechster T64: neu null und gespeicherter Zaehler statt Ausgabezeit."""
+    terminals = StartTerminals(w, monkeypatch)
+    terminals.anfang_setzen(gekuerzt=gekuerzt)
+    rc, out = ruhen_lauf(w, capsys)
+    assert rc == 0, out
+    assert terminals.geschlossen() == [("terminal", "close", "--terminal", "start1")]
+    assert "Leeres Start-Terminal geschlossen: start1" in out
+    assert not w.target.exists()
+
+
+@pytest.mark.parametrize("zweite", [False, True])
+def test_t82(f13, zweite):
+    """Naechster T79: neu Zaehler steigt, auch erst beim zweiten Vergleich."""
+    fake, terminals = f13
+    terminals.anfang_setzen()
+    werte = iter([100, 101] if zweite else [101])
+    terminals.schreibzahl = ErstBeimAbruf(lambda: next(werte))
+    gesperrt13(fake, terminals, "L3")
+    assert terminals.lesungen == (2 if zweite else 1)
+
+
+@pytest.mark.parametrize("fall", [
+    "fehlt", "kaputt", "liste", "eintrag-liste", "pty", "pid", "start", "bool-pid",
+    "bool-start", "bool-count", "negativ-count", "text-count", "count-fehlt", "count-unlesbar",
+    "schluessel-fehlt", "ausgabe-text", "powershell.exe",
+])
+def test_t83(f13, fall):
+    """Naechster T68/T69: neu fehlende/falsche Anfangswerte und Zaehlerbelege."""
+    fake, terminals = f13
+    terminals.anfang_setzen(gekuerzt=False)
+    datei = terminals.anfang_datei
+    daten = json.loads(datei.read_text(encoding="utf-8"))
+    if fall == "fehlt":
+        datei.unlink()  # Eigene nie versionierte Wegwerf-Datei im tmp_path.
+    elif fall == "kaputt":
+        datei.write_text("{", encoding="utf-8")
+    elif fall == "count-unlesbar":
+        terminals.schreibzahl = ot.Abbruch("kein Zugriff")
+    elif fall == "schluessel-fehlt":
+        del terminals.eintraege[0]["lastOutputAt"]
+    elif fall == "ausgabe-text":
+        terminals.eintraege[0]["lastOutputAt"] = "null"
+    elif fall == "powershell.exe":
+        terminals.prozesse[101] = ("powershell.exe", terminals.start, [])
+    else:
+        if fall == "liste":
+            daten = []
+        elif fall == "eintrag-liste":
+            daten["pty1"] = []
+        elif fall == "pty":
+            daten["pty2"] = daten.pop("pty1")
+        elif fall == "count-fehlt":
+            del daten["pty1"]["write_count"]
+        else:
+            feld, wert = {
+                "pid": ("pid", 102), "start": ("start", terminals.start + 1),
+                "bool-pid": ("pid", True), "bool-start": ("start", True),
+                "bool-count": ("write_count", True), "negativ-count": ("write_count", -1),
+                "text-count": ("write_count", "100"),
+            }[fall]
+            daten["pty1"][feld] = wert
+            # Gleiche Zahlenwerte: nur die Datei-Typ-/Vorzeichenpruefung sperrt.
+            if fall == "bool-pid":
+                terminals.memory["worktrees"][0]["sessions"][0]["pid"] = 1
+                terminals.prozesse[1] = terminals.prozesse.pop(101)
+            elif fall == "bool-start":
+                terminals.prozesse[101] = ("pwsh.exe", 1, [])
+            elif fall == "bool-count":
+                terminals.schreibzahl = 1
+            elif fall == "negativ-count":
+                terminals.schreibzahl = -1
+        datei.write_text(json.dumps(daten), encoding="utf-8")
+    gesperrt13(fake, terminals, "L3")
+
+
+@pytest.mark.parametrize("gekuerzt", [True, False])
+def test_t84(f13, gekuerzt):
+    """Naechster T67/T68: Anfangswert darf Zahl-Zweig nicht ueberstimmen."""
+    fake, terminals = f13
+    terminals.anfang_setzen(gekuerzt=gekuerzt)
+    terminals.eintraege[0]["lastOutputAt"] = (terminals.start + (4 if gekuerzt else 11)) * 1000
+    gesperrt13(fake, terminals, "L2" if gekuerzt else "L3")
+
+
+def test_t85(tmp_path, monkeypatch, capsys):
+    """Naechster T65: neu ende --verworfen mit null/Zaehler."""
+    from test_orca_ticket_4467_beispiele import verworfen
+    welt = Welt(tmp_path / "ende-null", monkeypatch, gepusht=False)
+    terminals = StartTerminals(welt, monkeypatch)
+    terminals.anfang_setzen()
+    rc, out = verworfen(welt, capsys)
+    assert rc == 0, out
+    assert len(terminals.geschlossen()) == 1
+    assert welt.state == "CLOSED" and not welt.target.exists()
+
+
+@pytest.mark.parametrize("fall", [
+    "leer", "vorhanden", "kind", "null", "zaehler", "powershell", "l0", "l2", "zeit",
+])
+def test_t86(f13, fall):
+    """Naechster T64: neu Festhalten statt Schliessen, niemals Anfangswert anheben."""
+    fake, terminals = f13
+    if fall == "vorhanden":
+        terminals.anfang_setzen(gekuerzt=False)
+        terminals.eintraege[0]["lastOutputAt"] = (terminals.start + 4) * 1000
+        terminals.schreibzahl = 101
+    elif fall == "kind":
+        terminals.prozesse[101] = ("pwsh.exe", terminals.start, [202])
+    elif fall == "null":
+        terminals.eintraege[0]["lastOutputAt"] = None
+    elif fall == "zaehler":
+        werte = iter([100, 101])
+        terminals.schreibzahl = ErstBeimAbruf(lambda: next(werte))
+    elif fall == "powershell":
+        terminals.prozesse[101] = ("powershell.exe", terminals.start, [])
+    elif fall == "l0":
+        terminals.eintraege[0]["executionHostId"] = "fern"
+    elif fall == "l2":
+        terminals.bild["terminal"]["draft"] = "Arbeit"
+    elif fall == "zeit":
+        terminals.eintraege[0]["lastOutputAt"] = (terminals.start + 11) * 1000
+    warnungen = ot._start_anfang_festhalten(fake, fake.target)
+    assert not terminals.geschlossen()
+    if fall in ("leer", "vorhanden"):
+        assert not warnungen
+        assert json.loads(terminals.anfang_datei.read_text(encoding="utf-8")) == {
+            "pty1": {"pid": 101, "start": terminals.start, "write_count": 100}}
+    else:
+        assert warnungen
+        assert not terminals.anfang_datei.exists()
+
+
+@pytest.mark.parametrize("fall", ["liste", "diagnostics", "zaehler", "datei", "keines-leer", "keine-fenster"])
+def test_t87(tmp_path, monkeypatch, capsys, fall):
+    """Naechster T23: neu Fehler beim Festhalten darf auf/Launch nicht abbrechen."""
+    welt = auf_welt(tmp_path, monkeypatch)
+    terminals = StartTerminals(welt, monkeypatch)
+    if fall == "liste":
+        def unlesbar(ordner):
+            raise RuntimeError("list offline")
+        monkeypatch.setattr(welt, "terminale_im", unlesbar)
+    elif fall == "diagnostics":
+        terminals.memory = ot.Abbruch("memory offline")
+    elif fall == "zaehler":
+        terminals.schreibzahl = ot.Abbruch("Zaehler offline")
+    elif fall == "datei":
+        terminals.anfang_datei = tmp_path  # Verzeichnis statt Datei: Schreibfehler.
+    elif fall == "keines-leer":
+        terminals.bild["terminal"]["draft"] = "Arbeit"
+    else:
+        terminals.eintraege.clear()
+    assert ot.main(["auf", "2700"], naht=welt) == 0
+    out = capsys.readouterr()
+    assert any(c[:3] == ("orca", "agent", "launch") for c in welt.log)
+    if fall == "keine-fenster":
+        assert out.err == ""
+        assert "WARNUNG" not in out.out
+    else:
+        assert "WARNUNG" in out.out + out.err
+        assert "Anfangswert" in out.out + out.err
+        grund = {
+            "liste": "list offline",
+            "diagnostics": "memory offline",
+            "zaehler": "Zaehler offline",
+            "datei": str(tmp_path),
+            "keines-leer": "L2: Bildschirm-Belege fehlen oder weichen ab",
+        }[fall]
+        assert grund in out.out + out.err
+    assert not terminals.geschlossen()
+
+
+def test_t88(w, monkeypatch):
+    """Naechster T64: neu echtes Git prueft Ort, Status und worktree remove."""
+    StartTerminals(w, monkeypatch)
+    monkeypatch.setattr(w, "start_anfang_datei",
+                        lambda ordner: ot.Naht.start_anfang_datei(w, ordner))
+    assert not ot._start_anfang_festhalten(w, w.target)
+    datei = w.start_anfang_datei(w.target)
+    assert datei.exists() and not datei.is_relative_to(w.target)
+    assert _git(w.target, "status", "--porcelain", "--ignored") == ""
+    _git(w.haupt, "worktree", "remove", str(w.target))
+    assert not datei.exists()
+
+
+# Runde 3: T86 prueft bisher nur denselben Prozess, nicht wiederverwendete ptyId.
+@pytest.mark.parametrize("abweichung", ["pid", "start"])
+@pytest.mark.parametrize("leer", [True, False])
+def test_t89(f13, abweichung, leer):
+    """Veralteten Eintrag nur nach vollstaendigem neuen Leer-Beleg ersetzen."""
+    fake, terminals = f13
+    terminals.anfang_setzen(gekuerzt=False)
+    terminals.eintraege[0]["lastOutputAt"] = (terminals.start + 4) * 1000
+    daten = json.loads(terminals.anfang_datei.read_text(encoding="utf-8"))
+    daten["pty1"][abweichung] += 1
+    terminals.anfang_datei.write_text(json.dumps(daten), encoding="utf-8")
+    vorher = terminals.anfang_datei.read_bytes()
+    if not leer:
+        terminals.schreibzahl = ErstBeimAbruf(lambda: 100 + terminals.lesungen)
+    warnungen = ot._start_anfang_festhalten(fake, fake.target)
+    assert bool(warnungen) is not leer
+    if leer:
+        assert json.loads(terminals.anfang_datei.read_text(encoding="utf-8")) == {
+            "pty1": {"pid": 101, "start": terminals.start, "write_count": 100}}
+        assert terminals.lesungen == 1
+    else:
+        assert terminals.anfang_datei.read_bytes() == vorher
+    assert not terminals.geschlossen()
+
+
+# T83 prueft Lesefehler nur beim Vergleich, T87 bisher nur Verzeichnis statt Datei.
+@pytest.mark.parametrize("fall", ["json", "liste", "eintrag", "zugriff", "schreiben"])
+def test_t90(f13, monkeypatch, fall):
+    """Dateifehler duerfen keinen vorhandenen Inhalt durch einen Anfangswert ersetzen."""
+    fake, terminals = f13
+    datei = terminals.anfang_datei
+    inhalt = {"json": "{", "liste": "[]", "eintrag": '{"pty1": {}}'}.get(fall, "{}")
+    datei.write_text(inhalt, encoding="utf-8")
+    klasse = type(datei)
+    vorher = set(datei.parent.iterdir())
+    if fall == "schreiben":
+        def ersetzen_scheitert(quelle, ziel):
+            assert ot.Path(quelle).parent == datei.parent
+            assert ot.Path(ziel) == datei
+            assert json.loads(ot.Path(quelle).read_text(encoding="utf-8"))["pty1"]
+            raise PermissionError("Anfangswert Schreiben verweigert")
+        monkeypatch.setattr(ot.os, "replace", ersetzen_scheitert)
+    elif fall == "zugriff":
+        original = klasse.read_text
+
+        def unlesbar(pfad, *args, **kwargs):
+            if pfad == datei:
+                raise PermissionError("Anfangswert Zugriff verweigert")
+            return original(pfad, *args, **kwargs)
+        monkeypatch.setattr(klasse, "read_text", unlesbar)
+    warnungen = ot._start_anfang_festhalten(fake, fake.target)
+    assert warnungen and "Anfangswert" in "; ".join(warnungen)
+    assert datei.read_bytes() == inhalt.encode("utf-8")
+    assert set(datei.parent.iterdir()) == vorher
+    assert not terminals.geschlossen()
+
+
+# T86 hat nur ein Fenster: ein Werkzeug-Fenster darf keinen falschen Alarm ausloesen.
+@pytest.mark.parametrize("vorhanden", [False, True])
+@pytest.mark.parametrize("stufe", ["L0", "L1", "L2", "L3"])
+@pytest.mark.parametrize("zuerst", [False, True])
+def test_t91(f13, vorhanden, stufe, zuerst):
+    """Ein neuer oder prozessgleicher Beleg unterdrueckt nur Nicht-leer-Warnungen."""
+    fake, terminals = f13
+    if vorhanden:
+        terminals.anfang_setzen(gekuerzt=False)
+        terminals.schreibzahl = 101  # Derselbe Prozess: Anfangswert nie anheben.
+    benutzt = dict(terminals.eintraege[0], handle="werkzeug", ptyId="pty2",
+                   lastOutputAt=(terminals.start + 4) * 1000)
+    terminals.memory["worktrees"][0]["sessions"].append({"sessionId": "pty2", "pid": 202})
+    terminals.prozesse[202] = ("pwsh.exe", terminals.start, [])
+    if stufe == "L0":
+        benutzt["executionHostId"] = "fern"
+    elif stufe == "L1":
+        terminals.prozesse[202] = ("pwsh.exe", terminals.start, [303])
+    elif stufe == "L2":
+        benutzt["preview"] = "Arbeit"
+    else:
+        benutzt["lastOutputAt"] = None
+    terminals.eintraege.insert(0 if zuerst else 1, benutzt)
+    assert ot._start_anfang_festhalten(fake, fake.target) == []
+    assert json.loads(terminals.anfang_datei.read_text(encoding="utf-8")) == {
+        "pty1": {"pid": 101, "start": terminals.start, "write_count": 100}}
+    assert not terminals.geschlossen()
+
+
+def test_t92(tmp_path, monkeypatch, capsys):
+    """T87: Start-Fenster erscheint erst beim Launch; keine Vorab-Liste verwenden."""
+    welt = auf_welt(tmp_path, monkeypatch)
+    welt.target = welt.basis_dir / "2700"  # FakeAuf legt diesen Ordner erst bei create an.
+    terminals = StartTerminals(welt, monkeypatch)
+    original = welt.terminale_im
+
+    def erst_nach_launch(ordner, **kwargs):
+        assert any(c[:3] == ("orca", "agent", "launch") for c in welt.log)
+        return original(ordner, **kwargs)
+
+    monkeypatch.setattr(welt, "terminale_im", erst_nach_launch)
+    assert ot.main(["auf", "2700"], naht=welt) == 0
+    ausgabe = capsys.readouterr()
+    assert "WARNUNG" not in ausgabe.out + ausgabe.err
+    assert json.loads(terminals.anfang_datei.read_text(encoding="utf-8")) == {
+        "pty1": {"pid": 101, "start": terminals.start, "write_count": 100}}
+    assert not terminals.geschlossen()
 
 
 GEMESSEN_READ_E13 = {

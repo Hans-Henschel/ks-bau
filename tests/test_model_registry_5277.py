@@ -45,6 +45,12 @@ def test_allowlist_modellwechsel_5277(tmp_path):
     }}}), encoding="utf-8")
     roh = "\n".join(["openai/gpt-6.1-sol", "openai/gpt-6.2-sol"])
     meldungen = []
+    # Prozess-Zwischenspeicher leeren: der Vorgaengertest
+    # tests/test_gegencheck_ueberspez_3646.py ruft die echte Zugangsliste ab und
+    # legt ihr Ergebnis (auch (None, None)) in mr._CACHE ab, unabhaengig vom
+    # katalog_pfad — sonst sieht dieser Test den geerbten Ausfall statt tmp_path
+    # (CI-Lauf 51654647853, Teil 4, zweimal rot).
+    mr._CACHE.clear()
     kandidaten = _ECHTE_ALLE_KANDIDATEN(
         runner=lambda: roh, katalog_pfad=str(pfad), melder=meldungen.append)
     modelle = {k["model"] for k in kandidaten}

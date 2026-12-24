@@ -13,6 +13,7 @@ import json
 import sys
 
 import pytest
+from _gh_kommentar_seiten import seiten_gh  # #5423: rohe API-Attrappen auf Kopf/Einzelseiten.
 
 from test_schlank_w3_beispiele import WURZEL
 import test_schlank_w3_landen as _landen
@@ -345,7 +346,7 @@ def test_pr_text_kopfzeile_ist_standard_refs(monkeypatch, tmp_path, ticket_repo,
     """Beispiel 1 (#1841) unter W-HT-7: ohne Schalter nie `Closes`; `Closes` nur bei `abschluss="aus"`."""
     import types
     monkeypatch.setattr(ts, "git", lambda *a, **k: types.SimpleNamespace(stdout=""))
-    monkeypatch.setattr(ts.halte_tafel, "_gh", lambda args, zeit, eingabe=None: ("[[]]", None))  # kein echter gh-Zugriff
+    monkeypatch.setattr(ts.halte_tafel, "_gh", seiten_gh(lambda args, zeit, eingabe=None: ("[[]]", None), kommentar_api=True))  # #5423  # kein echter gh-Zugriff
     text = ts._pr_text(tmp_path, "42", uebergabe="## Was und warum\nx\n", ticket_repo=ticket_repo)
     assert text.startswith(kopf) and "Closes" not in text
     for stellung in ("an", "semi"):
@@ -525,7 +526,7 @@ def _pr_text_mit(monkeypatch, tmp_path, kommentare, ticket_repo=""):
     import types
     monkeypatch.setattr(ts, "git", lambda *a, **k: types.SimpleNamespace(stdout=""))
     monkeypatch.setattr(ts.halte_tafel, "_gh",
-                        lambda args, zeit, eingabe=None: (json.dumps([kommentare]), None))
+                        seiten_gh(lambda args, zeit, eingabe=None: (json.dumps([kommentare]), None), kommentar_api=True))  # #5423
     return ts._pr_text(tmp_path, "42", uebergabe="## Was und warum\nx\n", ticket_repo=ticket_repo)
 
 
@@ -582,8 +583,9 @@ def test_pr_text_halte_zeilen_fremdrepo_liest_dessen_ticket(monkeypatch, tmp_pat
     gesehen = []
     monkeypatch.setattr(ts, "git", lambda *a, **k: types.SimpleNamespace(stdout=""))
     monkeypatch.setattr(ts.halte_tafel, "_gh",
-                        lambda args, zeit, eingabe=None: (gesehen.append(args[1]) or "[[]]", None))
+                        seiten_gh(lambda args, zeit, eingabe=None: (gesehen.append(args[1]) or "[[]]", None), kommentar_api=True))  # #5423
     ts._pr_text(tmp_path, "42", uebergabe="## Was und warum\nx\n", ticket_repo="Hans-Henschel/kalter-stern")
+    # #5423: kleine Kommentar-Lesung ohne Kopf; der eine Aufruf bleibt im fremden Repo.
     assert gesehen == ["repos/Hans-Henschel/kalter-stern/issues/42/comments?per_page=100"]
 
 

@@ -44,6 +44,7 @@ REPO = Path(__file__).resolve().parents[3]
 if str(REPO / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO / "scripts"))
 import wurzeln  # noqa: E402  (der EINE Wegwerf-Ort: `_runtime/` am Wurzel-Ordner)
+from start_hilfe import verborgen_kwargs  # noqa: E402
 
 MESSLAEUFER = "scripts/bench/gobias/gobias_messung.py"
 GRUPPEN = ("claude", "opencode", "pi", "lokal")
@@ -153,9 +154,10 @@ class Quellen:
             return self._katalog[harness]
         argv = {"opencode": ["opencode", "models"], "pi": ["pi", "--list-models"]}[harness]
         try:
-            cp = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
+            # Feste argv aus dem Katalog oben; Windows braucht shell fuer die CLI-.cmd-Starter.
+            cp = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",  # nosec B602
                                 errors="replace", cwd=str(self.repo), shell=(os.name == "nt"),
-                                timeout=KATALOG_TIMEOUT_S)
+                                timeout=KATALOG_TIMEOUT_S, **verborgen_kwargs())
         except (OSError, subprocess.TimeoutExpired) as e:
             raise QuelleFehlt("Katalog %s nicht lesbar: %s" % (harness, e)) from e
         if cp.returncode != 0 or not cp.stdout.strip():

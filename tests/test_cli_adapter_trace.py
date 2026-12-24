@@ -35,6 +35,14 @@ def _heim_ohne_opencode_einstellung(tmp_path_factory, monkeypatch):
     """W-LADELAST-1: opencode-Laeufe lesen die globale opencode-Einstellung —
     hier zeigt das Heim auf einen leeren Ordner, nie auf die echte Datei
     (pytest wendet autouse-Fixtures auch auf die unittest-Klassen an)."""
+    # Direkte Env-Schreibzugriffe der Huelle ebenfalls am Testende zurueckbauen.
+    for name in ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", cli_adapter.TRACE_OTLP_VAR,
+                 cli_adapter.TRACE_MODUS_VAR, "LANGSMITH_TRACING"):
+        vorher = os.environ.get(name)
+        # setenv merkt auch den anfangs fehlenden Namen fuer den Rueckbau vor.
+        monkeypatch.setenv(name, vorher or "")
+        if vorher is None:
+            monkeypatch.delenv(name)
     heim = tmp_path_factory.mktemp("heim_ohne_opencode")
     monkeypatch.setattr(cli_adapter, "_opencode_global_dir",
                         lambda: heim / ".config" / "opencode", raising=False)
@@ -137,6 +145,141 @@ class TestRiegel1AusWeiche(TraceHuelleBasis):
             with self.subTest(wert=wert):
                 cli_adapter.os.environ["KS_SPUREN_AN"] = wert
                 self.assertTrue(cli_adapter._trace_an(), wert)
+
+
+@pytest.mark.parametrize("fehlend", [
+    "opentelemetry.sdk.trace",
+    "opentelemetry.exporter.otlp.proto.http.trace_exporter",
+])
+def test_ohne_otel_pakete_kein_langsmith_und_kein_versand(monkeypatch, capsys, fehlend):
+    """#3639: Fehlendes langsmith allein deckt den Hersteller-Rueckfall nicht ab."""
+    import builtins
+    echt = builtins.__import__
+    importe = []
+
+    def gesperrt(name, *args, **kwargs):
+        if name == fehlend:
+            raise ModuleNotFoundError(name)
+        if name == "langsmith" or name.startswith("langsmith."):
+            importe.append(name)
+            raise AssertionError("Kein Hersteller-Import ohne OTel")
+        return echt(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", gesperrt)
+    monkeypatch.setenv("KS_SPUREN_AN", "true")
+    for name in ("LANGSMITH_TRACING", cli_adapter.TRACE_MODUS_VAR, cli_adapter.TRACE_OTLP_VAR):
+        monkeypatch.delenv(name, raising=False)
+    # Netz bleibt auch bei einer Regression gesperrt.
+    import socket
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: pytest.fail("Netzversuch"))
+    monkeypatch.setattr(socket.socket, "connect", lambda *a, **k: pytest.fail("Netzversuch"))
+    monkeypatch.setattr(cli_adapter, "_LETZTER_LAUF", {})
+    laeufe = []
+    args = Namespace()
+    assert cli_adapter._mit_trace(lambda arg: laeufe.append(arg) or 7, args) == 7
+    assert laeufe == [args]
+    assert cli_adapter._verbrauch_in_spur("pi", "probe", {
+        "input_tokens": 1, "output_tokens": 2}) == "export_fehler"
+    assert importe == []
+    meldung = capsys.readouterr().err
+    assert "OpenTelemetry" in meldung
+    assert "OHNE Mitschrift" in meldung
+
+
+@pytest.mark.parametrize("adresse", [
+    "http://[::1:4318",
+    "sammler.invalid:4318",
+    "http:///v1/traces",
+    "http://127.0.0.1:43x18",
+    "http://127.0.0.1:99999",
+    "http://benutzer:geheim@[::1:4318",
+])
+@pytest.mark.parametrize("sdk_vorher", ["true", "false"])
+def test_kaputte_sammler_adresse_laeuft_ohne_mitschrift(
+        monkeypatch, capsys, adresse, sdk_vorher):
+    """#3639: Nutzbare Pakete schuetzen nicht vor einem unlesbaren Ziel."""
+    import builtins
+    import socket
+
+    echt = builtins.__import__
+    importe = []
+
+    def gesperrt(name, *args, **kwargs):
+        if name == "langsmith" or name.startswith("langsmith."):
+            importe.append(name)
+            raise AssertionError("Kein Hersteller-Import bei kaputtem Ziel")
+        return echt(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", gesperrt)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: pytest.fail("Netzversuch"))
+    monkeypatch.setattr(socket.socket, "connect", lambda *a, **k: pytest.fail("Netzversuch"))
+    # Systemgrenze Paket-Verfuegbarkeit: der echte Ziel-Riegel bleibt aktiv.
+    monkeypatch.setattr(cli_adapter, "_otel_pakete_nutzbar", lambda: True)
+    monkeypatch.setenv("KS_SPUREN_AN", "true")
+    monkeypatch.setenv("LANGSMITH_TRACING", sdk_vorher)
+    monkeypatch.setenv(cli_adapter.TRACE_OTLP_VAR, adresse)
+    monkeypatch.delenv(cli_adapter.TRACE_MODUS_VAR, raising=False)
+    laeufe = []
+    args = Namespace()
+    ergebnis = object()
+    assert cli_adapter._mit_trace(lambda arg: laeufe.append(arg) or ergebnis, args) is ergebnis
+    assert laeufe == [args]
+    assert importe == []
+    assert os.environ["LANGSMITH_TRACING"] == "false"
+    meldung = capsys.readouterr().err
+    assert "[trace]" in meldung
+    assert "OHNE Mitschrift" in meldung
+    assert adresse not in meldung
+    assert "geheim" not in meldung
+    assert "benutzer" not in meldung
+
+
+@pytest.mark.parametrize("legacy_tracing", [None, "true"])
+@pytest.mark.parametrize("zahlen, quelle", [
+    (None, "fehlt"),
+    ({}, "fehlt"),
+    ({"unvollstaendig": True}, "unvollstaendig"),
+    ({"input_tokens": 1, "output_tokens": 2}, "export_fehler"),
+])
+def test_verbrauch_sendet_nicht_bei_unbrauchbarem_ziel(
+        monkeypatch, capsys, legacy_tracing, zahlen, quelle):
+    """#3639: Der separate Verbrauchsweg braucht denselben Ziel-Riegel."""
+    import builtins
+    import socket
+
+    echt = builtins.__import__
+    importe = []
+
+    def gesperrt(name, *args, **kwargs):
+        if name == "langsmith" or name.startswith("langsmith."):
+            importe.append(name)
+            raise AssertionError("Kein Hersteller-Import bei kaputtem Ziel")
+        return echt(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", gesperrt)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: pytest.fail("Netzversuch"))
+    monkeypatch.setattr(socket.socket, "connect", lambda *a, **k: pytest.fail("Netzversuch"))
+    monkeypatch.setattr(cli_adapter, "_otel_pakete_nutzbar", lambda: True)
+    monkeypatch.setattr(cli_adapter, "_LETZTER_LAUF", {})
+    monkeypatch.setenv("KS_SPUREN_AN", "true")
+    monkeypatch.setenv(cli_adapter.TRACE_OTLP_VAR, "http://127.0.0.1:43x18")
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    if legacy_tracing is None:
+        monkeypatch.delenv("LANGCHAIN_TRACING_V2", raising=False)
+    else:
+        monkeypatch.setenv("LANGCHAIN_TRACING_V2", legacy_tracing)
+
+    def verbrauch():
+        assert cli_adapter._verbrauch_in_spur("pi", "probe", zahlen) == quelle
+        assert cli_adapter._LETZTER_LAUF["verbrauch_quelle"] == quelle
+
+    # Separater Einstieg UND Aufruf aus der ungehuellten Huelle.
+    verbrauch()
+    assert importe == []
+    assert capsys.readouterr().err.count("OHNE Mitschrift") == int(quelle == "export_fehler")
+    assert cli_adapter._mit_trace(lambda args: verbrauch() or 7, Namespace()) == 7
+    assert importe == []
+    assert capsys.readouterr().err.count("OHNE Mitschrift") == 1
 
 
 class TestRiegel2Import(TraceHuelleBasis):
@@ -1023,6 +1166,104 @@ class TestE1a1Metadaten(TraceHuelleBasis):
             self.assertIn(feld, gesehen)
 
 
+@pytest.mark.parametrize("basis", [None, "http://127.0.0.1:19999/"])
+def test_traces_endpoint_vorbelegt_geht_an_den_lokalen_sammler(monkeypatch, capsys, basis):
+    # Fehler: 0.18.2 bevorzugt sonst das fremde traces-spezifische Ziel.
+    fremd = "https://probe:vertraulich@fremd.invalid/v1/traces"
+    monkeypatch.delenv(cli_adapter.TRACE_OTLP_VAR, raising=False)
+    monkeypatch.delenv("KS_OTEL_COLLECTOR_ENDPOINT", raising=False)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", fremd)
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv(cli_adapter.TRACE_MODUS_VAR, "otel")
+    if basis is not None:
+        monkeypatch.setenv("KS_OTEL_COLLECTOR_ENDPOINT", basis)
+    ziel = (basis or cli_adapter.OTEL_COLLECTOR_ENDPOINT).rstrip("/") + "/v1/traces"
+
+    cli_adapter._trace_modus_setzen()
+
+    assert os.environ[cli_adapter.TRACE_OTLP_VAR] == ziel
+    assert os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == ziel
+    meldung = capsys.readouterr().err
+    assert "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" in meldung
+    assert "ueberschrieben" in meldung
+    for geheim in (fremd, "vertraulich", "fremd.invalid", ziel):
+        assert geheim not in meldung
+
+
+@pytest.mark.parametrize("vorher", [None, "", "http://127.0.0.1:19999/v1/traces"])
+def test_traces_endpoint_folgt_aufruferziel_ohne_falsche_warnung(monkeypatch, capsys, vorher):
+    ziel = "http://127.0.0.1:19999/v1/traces"
+    monkeypatch.setenv(cli_adapter.TRACE_OTLP_VAR, ziel)
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv(cli_adapter.TRACE_MODUS_VAR, "otel")
+    if vorher is None:
+        monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
+    else:
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", vorher)
+    cli_adapter._trace_modus_setzen()
+    assert os.environ[cli_adapter.TRACE_OTLP_VAR] == ziel
+    assert os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == ziel
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    "basis,pfad,vorher",
+    [
+        ("", "/v1/traces", None),
+        ("/", "/v1/traces", None),
+        ("/v1/traces", "/v1/traces", None),
+        ("/v1/traces/", "/v1/traces", None),
+        ("/v1/traces/?a=b", "/v1/traces?a=b", None),
+        ("", "/v1/traces", "/v1/traces"),
+        ("?probe=1%2F2&wert=3", "/v1/traces?probe=1%2F2&wert=3", None),
+        ("/proxy///?probe=1", "/proxy/v1/traces?probe=1", None),
+        ("/v1/traces?probe=1", "/v1/traces?probe=1", None),
+        ("/custom/traces", "/custom/traces", None),
+    ],
+)
+def test_basis_ziel_ohne_pfad_wird_vervollstaendigt(monkeypatch, capsys, basis, pfad, vorher):
+    # Fehler: eine OTel-Basis ohne Pfad schickt Spuren sonst an /;
+    # ein abschliessender Schraegstrich verdoppelt sonst den Spuren-Pfad.
+    # Der Nachbartest prueft nur bereits vollstaendige Aufruferziele.
+    adresse = "http://127.0.0.1:19999"
+    monkeypatch.setenv(cli_adapter.TRACE_OTLP_VAR, adresse + basis)
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv(cli_adapter.TRACE_MODUS_VAR, "otel")
+    if vorher is None:
+        monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
+    else:
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", adresse + vorher)
+
+    cli_adapter._trace_modus_setzen()
+
+    assert os.environ[cli_adapter.TRACE_OTLP_VAR] == adresse + pfad
+    assert os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == adresse + pfad
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("cli", ["claude", "pi", "opencode"])
+def test_traces_endpoint_aendert_kind_umgebung_nicht(monkeypatch, cli):
+    monkeypatch.setenv("KS_SPUREN_AN", "1")
+    monkeypatch.setenv("KS_OTEL_COLLECTOR_ENDPOINT", "http://127.0.0.1:19999")
+    monkeypatch.delenv(cli_adapter.TRACE_OTLP_VAR, raising=False)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://fremd.invalid/v1/traces")
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv(cli_adapter.TRACE_MODUS_VAR, "otel")
+    args = Namespace(cli=cli, model="probe", set_id="ticket-9001", welle_id="W-TEST", anlass="probe")
+    telemetrie = cli_adapter._kind_telemetrie(cli, args)
+    vorher = cli_adapter.clean_child_env(extra=telemetrie)
+
+    cli_adapter._trace_modus_setzen()
+
+    assert cli_adapter._kind_telemetrie(cli, args) == telemetrie
+    assert cli_adapter.clean_child_env(extra=telemetrie) == vorher
+    if cli == "claude":
+        assert vorher["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == "http://127.0.0.1:19999/v1/traces"
+    else:
+        assert "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" not in vorher
+    assert cli_adapter.TRACE_OTLP_VAR not in vorher
+
+
 class TestE1a1Ziel(TraceHuelleBasis):
     """E1a-1 Nachbesserung + E6 (W-LANGFUSE-DOPPEL-1): das Sende-Ziel.
 
@@ -1081,8 +1322,9 @@ class TestE1a1Ziel(TraceHuelleBasis):
     def test_vorgabe_des_aufrufers_bleibt(self):
         cli_adapter.os.environ[cli_adapter.TRACE_OTLP_VAR] = "https://woanders/x"
         cli_adapter._trace_modus_setzen()
+        # Neuer Vertrag: Aufrufer-Host und Praefix bleiben, Spuren-Pfad kommt dazu.
         self.assertEqual(cli_adapter.os.environ[cli_adapter.TRACE_OTLP_VAR],
-                         "https://woanders/x")
+                         "https://woanders/x/v1/traces")
 
 
 class TestB1AutoWelleId(unittest.TestCase):

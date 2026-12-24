@@ -1,4 +1,4 @@
-"""W-KSBAU-6 B′7.3 (Ticket #5032): Vorgabe `ks-bau`, Fern-Sperre, Messlauf-Geruest A2, Bindung der Ketten-Aufrufer.
+"""W-KSBAU-6 B′7.3 (Ticket #5032): Vorgabe `ks-bau`, Fern-Weg, Messlauf-Geruest A2, Bindung der Ketten-Aufrufer.
 
 Abhaengigkeiten: scripts/ticket_sitzung.py (ticket_weg, _wartet_abgleich, _zu_hans_abgleich), scripts/orca_ticket.py
 (starten, fern_beenden), scripts/wartet_marke.py, scripts/zu_hans.py, scripts/ks_bau_a2_lauf.py,
@@ -27,7 +27,7 @@ import wurzeln
 import zu_hans
 from start_hilfe import verborgen_kwargs
 from scripts import orca_ticket as ot
-from test_orca_ticket import Fake, FakeAuf, FakeB2Auf, orca_calls
+from test_orca_ticket import FakeAuf, FakeB2Auf, orca_calls
 
 
 class _Messlauf:
@@ -138,37 +138,7 @@ def test_auf_mit_alt_ist_der_alte_pfad(tmp_path, monkeypatch):
     assert ks_bau != mit_umgebung
 
 
-# ------------------------------------------------------------------ (b) Fern-Sperre
-
-def _meldung_ohne_ausweg(text):
-    assert "P-B′3b" in text
-    assert "KS_TICKET_WEG" not in text
-    assert not re.search(r"\balt\b", text)
-
-
-def test_fern_weg_bricht_bei_ks_bau_laut_ab(tmp_path, monkeypatch, capsys):
-    """T7-4: `auf --rechner` und `ende --rechner` brechen bei `ks-bau` vor jeder Wirkung ab; bei `alt` wie bisher."""
-    w = FakeB2Auf(tmp_path, monkeypatch)
-    (tmp_path / "ende").mkdir()
-    ende = Fake(tmp_path / "ende", monkeypatch)
-    monkeypatch.delenv("KS_TICKET_WEG", raising=False)       # nach den Fakes: sie setzen `alt`, hier gilt die Vorgabe
-    assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) != 0
-    _meldung_ohne_ausweg(capsys.readouterr().err)
-    assert [c for c in w.calls if c[0] in ("orca", "ssh")] == [] and w.log == []
-
-    args = ["ende", "--ticket", "2118", "--rechner", "razer", "--hans-wort", "schliessen"]
-    assert ot.main(args, naht=ende) != 0
-    _meldung_ohne_ausweg(capsys.readouterr().err)
-    assert [c for c in ende.calls if c[0] in ("orca", "ssh")] == [] and ende.effects == []
-
-    # Gesamt-Rueckweg: bei ausdruecklich `alt` greift die Sperre nicht (der Fern-Ablauf selbst: test_orca_ticket.py,
-    # Fern-Tests laufen dort mit ausdruecklichem `alt`).
-    monkeypatch.setenv("KS_TICKET_WEG", "alt")
-    assert ot.fern_sperre() is None
-    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
-    with pytest.raises(ot.Abbruch, match="P-B′3b"):
-        ot.fern_sperre()
-
+# ------------------------------------------------------------------ (b) Fern-Weg
 
 class _Ende(BaseException):
     """Beendet den Fern-Ablauf am `terminal create`, nachdem der Befehl erfasst ist."""
@@ -225,15 +195,10 @@ def test_fern_weg_mit_alt_reicht_den_schalter_an_den_fern_rechner(monkeypatch):
     monkeypatch.setattr(ot, "klon_pfad", lambda naht, umgebung: "C:/fern/klon")
     with pytest.raises(_Ende):
         ot.fern_beenden(beenden, args)
-    assert len(beenden.befehle) == 1 and zuweisung in beenden.befehle[0]
-    assert beenden.befehle[0].index(zuweisung) < beenden.befehle[0].index("python -c")
-
-    # Die Sperre bei `ks-bau` bleibt unveraendert (Pruefung davor, nie ein Fern-Befehl)
-    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
-    gesperrt = _FernNaht()
-    with pytest.raises(ot.Abbruch, match="P-B′3b"):
-        ot.fern_beenden(gesperrt, args)
-    assert gesperrt.befehle == []
+    # B′7.5a (Umschreibung von T7-4): nur `auf` traegt die Zuweisung; `ende` traegt keinen Schalter,
+    # der Zielrechner erkennt den Weg am Ticket-Ordner.
+    assert len(beenden.befehle) == 1 and "KS_TICKET_WEG" not in beenden.befehle[0]
+    assert "python -c" in beenden.befehle[0]
 
 
 class _FernNahtTerminalFehler(_FernNaht):
@@ -248,9 +213,10 @@ class _FernNahtTerminalFehler(_FernNaht):
 
 def test_fern_ersatz_befehle_tragen_den_schalter(monkeypatch):
     """T7-29 (R3-Fund cr-8, Plan Beispiel 2: „dann entsteht ein Ordner aus `kalter-stern` wie vor B′7 und kein
-    Papier-Ordner“). Gefangen: die drei gedruckten Ersatz-Befehle (`fern_beenden`, beide Fassungen von `fern_ersatz`)
-    tragen den Schalter nicht; am Fern-Rechner (Vorgabe `ks-bau`) legte der von Hand ausgefuehrte Befehl ein
-    ks-bau-Ticket an, obwohl `alt` verlangt war."""
+    Papier-Ordner“). Gefangen: die gedruckten Ersatz-Befehle fuer `auf` (`fern_ersatz`, beide Fassungen) tragen
+    den Schalter nicht; am Fern-Rechner (Vorgabe `ks-bau`) legte der von Hand ausgefuehrte Befehl ein
+    ks-bau-Ticket an, obwohl `alt` verlangt war. B′7.5a: der Ersatz von `ende` traegt den Schalter nicht mehr
+    (der Zielrechner erkennt den Weg am Ticket-Ordner, T7-85)."""
     monkeypatch.setenv("KS_TICKET_WEG", "alt")
     # (1) lokal angemeldet: PowerShell
     monkeypatch.setattr(ot, "lade_rechner", lambda pfad=None: {})
@@ -268,8 +234,11 @@ def test_fern_ersatz_befehle_tragen_den_schalter(monkeypatch):
     with pytest.raises(ot.Abbruch) as fehler:
         ot.fern_beenden(_FernNahtTerminalFehler(), args)
     text = str(fehler.value)
-    assert zuweisung + "python scripts/orca_ticket.py ende --ticket 9506" in text, text
-    # der Wert folgt dem gepruefen Schalter, nicht einer Festschreibung
+    # B′7.5a (T7-29, Umschreibung): der Ersatz-Befehl von `ende` traegt den Schalter nicht mehr;
+    # am Ziel erkennt der Zielrechner den Weg am Ticket-Ordner.
+    assert zuweisung + "python scripts/orca_ticket.py ende --ticket 9506" not in text, text
+    assert "python scripts/orca_ticket.py ende --ticket 9506" in text, text
+    # der Wert folgt dem gepruefen Schalter, nicht einer Festschreibung (Ersatz von `auf`, unveraendert)
     monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
     assert "KS_TICKET_WEG=ks-bau&& cd" in ot.fern_ersatz("9", "sess-1", None, "razer", "C:/fern/klon")
 

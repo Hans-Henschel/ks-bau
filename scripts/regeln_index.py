@@ -2008,6 +2008,373 @@ def cmd_ordnen(args):
         return EX_FEHLER
 
 
+# Z7, W10-A: Wert/Quelle/Konsequenz der Wortlisten:
+# VERGLEICHSLAUF_ZAEHLWEG.md §3/4: ganze Woerter, Pflicht vor Verbot;
+# misst Signalwoerter, nicht die Bedeutung. Code-Schreibweise bleibt draussen.
+_ZAEHL_PFLICHT = re.compile(
+    r"\b(?:nie|niemals|muss|müssen|musst|\w*pflicht\w*|zwingend\w*|"
+    r"ausnahmslos\w*|unverhandelbar\w*)\b", re.IGNORECASE)
+_ZAEHL_VERBOT = re.compile(
+    r"\b(?:darf|dürfen|verboten\w*|verbot\w*|immer|stets|ausschließlich|"
+    r"kein|keine|keinen|keinem|keiner|keines)\b", re.IGNORECASE)
+_ZAEHL_KLASSEN = ("Sperre", "Hinweis", "Pflicht ohne Sperre", "unzugeordnet")
+_ZAEHL_SPALTEN = ("Kennung", "Fundort", "Gruppe", "Klasse", "Durchsetzer", "Satz")
+
+
+def _zaehl_markdown():
+    try:
+        from markdown_it import MarkdownIt
+    except ImportError:
+        _fatal("markdown-it-py fehlt. Pin: markdown-it-py==4.2.0 "
+               "(requirements-adapter.txt). Das Skript installiert nichts.")
+    return MarkdownIt("commonmark").enable("table")
+
+
+def _zaehl_lesen(pfad):
+    try:
+        return pfad.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        _fatal(f"ABBRUCH: {pfad}: nicht lesbar — {exc}")
+
+
+def _zaehl_kopf(pfad, text, regel=True):
+    try:
+        import jsonschema
+        import yaml
+    except ImportError as exc:
+        _fatal(f"ABBRUCH: {pfad}: Kopf nicht lesbar — Abhaengigkeit fehlt: {exc}")
+    match = _FRONTMATTER.match(text)
+    if not match:
+        _fatal(f"ABBRUCH: {pfad}: fehlender oder kaputter Kopf")
+    try:
+        kopf = yaml.safe_load(match.group(1))
+        knoten = yaml.compose(match.group(1), Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, ValueError) as exc:
+        _fatal(f"ABBRUCH: {pfad}: kaputter Kopf — {exc}")
+    if not isinstance(kopf, dict):
+        _fatal(f"ABBRUCH: {pfad}: Kopf ist kein Objekt")
+    felder = [s.value for s, _ in knoten.value]
+    if len(set(felder)) != len(felder):
+        _fatal(f"ABBRUCH: {pfad}: doppelte Kopf-Felder")
+    # Werkzeug-Papiere werden nicht gezaehlt; ihre Form prueft weiterhin check.
+    if not regel or _hat_art_feld(text):
+        return kopf, match
+    fehler = list(jsonschema.Draft202012Validator(REGEL_KOPF_SCHEMA).iter_errors(kopf))
+    if fehler:
+        _fatal(f"ABBRUCH: {pfad}: kaputter Kopf — {fehler[0].message}")
+    return kopf, match
+
+
+def _zaehl_inline(kinder, ohne_code=False):
+    teile = []
+    for kind in kinder:
+        if kind.type in ("softbreak", "hardbreak"):
+            teile.append(" ")
+        elif kind.type == "code_inline":
+            teile.append(" " if ohne_code else kind.content)
+        elif kind.type == "image":
+            teile.append(_zaehl_inline(kind.children or [], ohne_code))
+        elif kind.type == "text":
+            teile.append(kind.content)
+        elif kind.type == "html_inline":
+            # Tag-Namen/Attribute sind kein Text und keine Wort-Treffer.
+            teile.append(" ")
+    return "".join(teile)
+
+
+def _zaehl_gruppe(text):
+    if _ZAEHL_PFLICHT.search(text):
+        return "Pflichtwort"
+    if _ZAEHL_VERBOT.search(text):
+        return "Verbotswort"
+    return None
+
+
+def _zaehl_quellzellen(text):
+    """Quellzellen ohne Markdown-Auffuellen/-Abschneiden; maskierte Pipes bleiben."""
+    text = text.strip()
+    zellen, start, maskiert = [], 0, False
+    for i, zeichen in enumerate(text):
+        if zeichen == '|' and not maskiert:
+            zellen.append(text[start:i].strip())
+            start = i + 1
+        maskiert = zeichen == '\\' and not maskiert
+    zellen.append(text[start:].strip())
+    if text.startswith('|'):
+        zellen.pop(0)
+    if text.endswith('|') and start == len(text):
+        zellen.pop()
+    return zellen
+
+
+def _zaehl_herkunft_trennen(md, text):
+    """Vor dem Zerlegen trennen, auch bei lazy continuation eines Listenpunkts."""
+    zeilen = text.splitlines(keepends=True)
+    zaeune = [t.map for t in md.parse(text) if t.type in ('fence', 'html_block')]
+    for i, zeile in enumerate(zeilen):
+        if re.match(r'\*\*Herkunft\b', zeile) and not any(a <= i < b for a, b in zaeune):
+            return ''.join(zeilen[:i]), ''.join(zeilen[i:]), i
+    return text, '', len(zeilen)
+
+
+def _zaehl_einheiten(md, text, offset, hinweise, datei, archiv=False):
+    """Absatz/Tabellenzeile genau einmal; Ueberschrift/Herkunft separat."""
+    tokens = md.parse(text)
+    zeilen = text.splitlines()
+    herkunft = None
+    kopfbreite = None
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token.type not in ("paragraph_open", "heading_open", "tr_open"):
+            i += 1
+            continue
+        typ = token.type.removesuffix("_open")
+        j = i + 1
+        while tokens[j].type != typ + "_close":
+            j += 1
+        inlines = [t for t in tokens[i + 1:j] if t.type == "inline"]
+        satz = " ".join(_zaehl_inline(t.children or []) for t in inlines)
+        suchtext = " ".join(_zaehl_inline(t.children or [], True) for t in inlines)
+        tabellenkopf = typ == 'tr' and any(t.type == 'th_open' for t in tokens[i + 1:j])
+        if tabellenkopf:
+            kopfbreite = sum(t.type == 'th_open' for t in tokens[i + 1:j])
+        if typ == 'tr' and not tabellenkopf and len(_zaehl_quellzellen(zeilen[token.map[0]])) > kopfbreite:
+            roh = zeilen[token.map[0]].strip().removeprefix('|')
+            if re.search(r'(?<!\\)(?:\\\\)*\|$', roh):
+                roh = roh[:-1]
+            kinder = md.parseInline(roh.strip())[0].children or []
+            satz, suchtext = _zaehl_inline(kinder), _zaehl_inline(kinder, True)
+            hinweise.append(f'{datei}:{token.map[0] + offset + 1}: '
+                            'ueberzaehlige Tabellenzellen — ganze Quellzeile gelesen')
+        if typ == "heading":
+            ebene = int(token.tag[1:])
+            if herkunft is not None and ebene <= herkunft:
+                herkunft = None
+            if herkunft is None and re.match(r'Herkunft\b', satz):
+                herkunft = ebene
+        # Tabellenkopf ist weder Einheit noch ausgeschlossener Treffer.
+        if not tabellenkopf:
+            ausschluss = "herkunft" if archiv or herkunft is not None else (
+                "ueberschriften" if typ == "heading" else None)
+            yield (" ".join(satz.split()), token.map[0] + offset + 1,
+                   _zaehl_gruppe(suchtext), ausschluss)
+        i = j + 1
+
+
+def _zaehl_zuordnungszeilen(md, pfad, text):
+    """Quellzeilen unter passendem Kopf, bis zum naechsten Tabellenkopf.
+
+    Leerzeilen und Zwischenueberschriften beenden den Lesebereich nicht.
+    """
+    zeilen = text.splitlines()
+    zaeune = [t.map for t in md.parse(text) if t.type in ('fence', 'code_block')]
+    aktiv, gefunden = False, False
+    rows = []
+    i = 0
+    while i < len(zeilen):
+        if any(a <= i < b for a, b in zaeune):
+            i += 1
+            continue
+        zellen = _zaehl_quellzellen(zeilen[i])
+        trenner = (_zaehl_quellzellen(zeilen[i + 1]) if i + 1 < len(zeilen) else [])
+        if ('|' in zeilen[i] and i + 1 < len(zeilen) and '|' in zeilen[i + 1] and trenner and
+                all(re.fullmatch(r':?-+:?', z) for z in trenner)):
+            aktiv = tuple(zellen) == _ZAEHL_SPALTEN
+            if aktiv:
+                gefunden = True
+            i += 2
+            continue
+        if aktiv and '|' in zeilen[i]:
+            if len(zellen) != len(_ZAEHL_SPALTEN):
+                _fatal(f'ABBRUCH: {pfad}:{i + 1}: kaputte Zuordnungs-Zeile (sechs Zellen erwartet)')
+            werte = [_zaehl_inline(md.parseInline(z)[0].children or []).strip() for z in zellen]
+            rows.append((i + 1, dict(zip(_ZAEHL_SPALTEN, werte))))
+        i += 1
+    if text.strip() and not gefunden:
+        _fatal(f'ABBRUCH: {pfad}: keine Zuordnungs-Tabelle')
+    return rows
+
+
+def _zaehl_zuordnungen(md, wurzel):
+    zuordnung, fehlend, leer = {}, [], []
+    for name in ("ZUORDNUNG_KERN.md", "ZUORDNUNG_REGELN.md"):
+        pfad = wurzel / wurzeln.REL_BELEGE / "4823-regeln-richtung" / name
+        if not pfad.exists():
+            fehlend.append(pfad.relative_to(wurzel).as_posix())
+            continue
+        text = _zaehl_lesen(pfad)
+        if not text.strip():
+            rel = pfad.relative_to(wurzel).as_posix()
+            fehlend.append(rel)
+            leer.append(rel)
+            continue
+        for zeile, row in _zaehl_zuordnungszeilen(md, pfad, text):
+            kennung = row['Kennung']
+            klasse = row['Klasse'] or 'unzugeordnet'
+            if not re.fullmatch(r'[0-9a-f]{12}(?:-[2-9][0-9]*|-1[0-9]+)?', kennung):
+                _fatal(f'ABBRUCH: {pfad}:{zeile}: ungueltige Kennung {kennung!r}')
+            if klasse not in _ZAEHL_KLASSEN or kennung in zuordnung:
+                _fatal(f'ABBRUCH: {pfad}:{zeile}: unbekannte Klasse oder doppelte Kennung {kennung}')
+            zuordnung[kennung] = {'klasse': klasse, 'durchsetzer': row['Durchsetzer'],
+                                  'datei': pfad.relative_to(wurzel).as_posix(),
+                                  'zeile': zeile, 'satz': row['Satz'], 'gruppe': row['Gruppe']}
+    return zuordnung, fehlend, leer
+
+
+def _zaehl_zelle(text):
+    import html
+    text = html.escape(str(text), quote=False)
+    return re.sub(r"([\\`*_\[\]|])", r"\\\1", text)
+
+
+def cmd_zaehlen(args):
+    import hashlib
+
+    md = _zaehl_markdown()
+    wurzel = Path(args.wurzel).resolve()
+    ziel = Path(args.ausgabe).resolve() if args.ausgabe else None
+    if ziel is not None and ziel.exists():
+        _fatal(f'ABBRUCH: {ziel}: existiert bereits — neue Datei nennen; nichts geschrieben')
+    kernpfad = wurzel / "AGENTS.md"
+    kern = _zaehl_lesen(kernpfad)
+    match = _FRONTMATTER.match(kern)
+    if re.match(r"^---[ \t]*(?:\n|$)", kern) and match is None:
+        _fatal(f"ABBRUCH: {kernpfad}: kaputter Kopf")
+    if match:
+        _zaehl_kopf(kernpfad, kern, regel=False)
+    dateien = [(kernpfad, "Kern", kern[match.end():] if match else kern,
+                kern[:match.end()].count("\n") if match else 0)]
+    regeln, rueckwerte = [], []
+    for pfad in _regel_pfade(wurzel / "regeln"):
+        text = _zaehl_lesen(pfad)
+        kopf, match = _zaehl_kopf(pfad, text)
+        if "maschinell geprüft" in kopf:
+            wert = kopf["maschinell geprüft"]
+            if not isinstance(wert, str):
+                _fatal(f"ABBRUCH: {pfad}: maschinell geprüft ist kein Text")
+            rueckwerte.append(wert)
+        if "art" in kopf:
+            continue
+        if kopf["bindung"] not in ("P0", "P1"):
+            continue
+        rel = pfad.relative_to(wurzel).as_posix()
+        regeln.append({"datei": rel, "bereich": kopf["bindung"], "treffer": 0,
+                       "rueckzeiger": kopf["maschinell geprüft"]})
+        dateien.append((pfad, kopf["bindung"], text[match.end():],
+                        text[:match.end()].count("\n")))
+    if not regeln:
+        _fatal(f"ABBRUCH: {wurzel / 'regeln'}: null aktive P0/P1-Regeln")
+    zuordnung, fehlend, leer = _zaehl_zuordnungen(md, wurzel)
+    bereiche = {b: {"einheiten": 0, "pflichtwort": 0, "verbotswort": 0, "summe": 0,
+                    "klassen": dict.fromkeys(_ZAEHL_KLASSEN, 0), "ohne_treffer": 0,
+                    "von_hand": dict.fromkeys(_ZAEHL_KLASSEN, 0),
+                    "ueberschriften": 0, "herkunft": 0} for b in ("Kern", "P0", "P1")}
+    treffer, kennungen, alle, hinweise = [], {}, [], []
+    regelzeilen = {r["datei"]: r for r in regeln}
+    for pfad, bereich, text, offset in dateien:
+        statistik = bereiche[bereich]
+        rel = pfad.relative_to(wurzel).as_posix()
+        aktuell_text, archiv, grenze = _zaehl_herkunft_trennen(md, text)
+        einheiten = list(_zaehl_einheiten(md, aktuell_text, offset, hinweise, rel))
+        einheiten.extend(_zaehl_einheiten(md, archiv, offset + grenze, hinweise, rel, archiv=True))
+        for satz, zeile, gruppe, ausschluss in einheiten:
+            if ausschluss:
+                statistik[ausschluss] += int(gruppe is not None)
+                if ausschluss == 'herkunft':
+                    continue
+            else:
+                statistik['einheiten'] += 1
+                statistik['ohne_treffer'] += int(gruppe is None)
+            von_hand = ausschluss == 'ueberschriften' or gruppe is None
+            gruppe = 'Überschrift' if ausschluss else (gruppe or 'ohne Wort')
+            basis = hashlib.sha256((pfad.name + "\n" + satz).encode("utf-8")).hexdigest()[:12]
+            kennungen[basis] = kennungen.get(basis, 0) + 1
+            kennung = basis if kennungen[basis] == 1 else f"{basis}-{kennungen[basis]}"
+            klasse, durchsetzer = "unzugeordnet", ""
+            if kennung in zuordnung:
+                row = zuordnung[kennung]
+                if row['satz'] != satz:
+                    _fatal(f"ABBRUCH: {row['datei']}:{row['zeile']}: "
+                           f'Satz weicht vom heutigen Text ab ({kennung})')
+                if row['gruppe'] != gruppe:
+                    hinweise.append(f"{row['datei']}:{row['zeile']}: Gruppe weicht ab "
+                                    f"({row['gruppe']} → {gruppe}); heutige Gruppe gilt")
+                klasse, durchsetzer = row['klasse'], row['durchsetzer']
+            einheit = {"kennung": kennung, "datei": rel, "zeile": zeile,
+                       "bereich": bereich, "gruppe": gruppe, "klasse": klasse,
+                       "durchsetzer": durchsetzer, "satz": satz}
+            alle.append(einheit)
+            if von_hand:
+                if klasse != 'unzugeordnet':
+                    statistik['von_hand'][klasse] += 1
+                    treffer.append(einheit)
+            else:
+                treffer.append(einheit)
+                statistik[gruppe.lower()] += 1
+                statistik["summe"] += 1
+                statistik["klassen"][klasse] += 1
+                if rel in regelzeilen:
+                    regelzeilen[rel]["treffer"] += 1
+    aktuell = {t["kennung"] for t in alle}
+    verwaist = [{"kennung": k, **v} for k, v in sorted(zuordnung.items()) if k not in aktuell]
+    rueckzeiger = {"nichtleer": sum(bool(w.strip()) for w in rueckwerte),
+                  "gesamt": len(rueckwerte)}
+    result = {"bereiche": bereiche, "treffer": treffer, "regeln": regeln,
+              "rueckzeiger": rueckzeiger, "verwaist": verwaist, "fehlende_zuordnungen": fehlend,
+              "leere_zuordnungen": leer, "hinweise": hinweise}
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.tabelle:
+        zeilen = ['| ' + ' | '.join(_ZAEHL_SPALTEN) + ' |',
+                  '|' + '|'.join('---' for _ in _ZAEHL_SPALTEN) + '|']
+        for t in alle if args.alle else treffer:
+            if (t["bereich"] == "Kern") != (args.tabelle == "kern"):
+                continue
+            zellen = (t["kennung"], f"{t['datei']}:{t['zeile']}", t["gruppe"],
+                      t["klasse"], t["durchsetzer"], t["satz"])
+            zeilen.append('| ' + ' | '.join(_zaehl_zelle(z) for z in zellen) + ' |')
+        tabelle = '\n'.join(zeilen) + '\n'
+        if ziel is None:
+            print(tabelle, end='')
+        else:
+            try:
+                with ziel.open('x', encoding='utf-8', newline='\n') as datei:
+                    datei.write(tabelle)
+            except FileExistsError:
+                _fatal(f'ABBRUCH: {ziel}: existiert bereits — neue Datei nennen; nichts geschrieben')
+            except (OSError, UnicodeError) as exc:
+                _fatal(f'ABBRUCH: {ziel}: Schreiben gescheitert — {exc}')
+        for v in verwaist:
+            sys.stderr.write(f"verwaist: {v['kennung']} ({v['datei']}:{v['zeile']})\n")
+        for hinweis in hinweise:
+            sys.stderr.write('Hinweis: ' + hinweis + '\n')
+    else:
+        print("regeln_index zaehlen — Signalwort-Messung, kein Bedeutungs-Urteil")
+        for bereich, s in bereiche.items():
+            print(f"{bereich}: Einheiten {s['einheiten']} · Pflichtwort {s['pflichtwort']} · "
+                  f"Verbotswort {s['verbotswort']} · Summe {s['summe']} · "
+                  f"Einheiten ohne Treffer {s['ohne_treffer']}")
+            print("  " + " · ".join(f"{k} {n}" for k, n in s["klassen"].items()))
+            print(f"  Treffer in Überschriften {s['ueberschriften']} · Herkunft {s['herkunft']}")
+            print('  von Hand: ' + ' · '.join(f'{k} {n}' for k, n in s['von_hand'].items()))
+        for hinweis in hinweise:
+            print('Hinweis: ' + hinweis)
+        for pfad in fehlend:
+            zustand = 'leer, zaehlt wie fehlend' if pfad in leer else 'fehlt'
+            print(f"Zuordnung {zustand}: {pfad} — ohne Eintrag unzugeordnet")
+        print(f"verwaist: {len(verwaist)}")
+        for v in verwaist:
+            print(f"  {v['kennung']} ({v['datei']}:{v['zeile']})")
+        print(f"Rück-Zeiger: {rueckzeiger['nichtleer']} von {rueckzeiger['gesamt']} "
+              "aktiven Dateien mit Kopf-Feld nichtleer")
+        print("| Regel | Bereich | Treffer | Rück-Zeiger |")
+        print("|---|---|---|---|")
+        for r in regeln:
+            print(f"| {r['datei']} | {r['bereich']} | {r['treffer']} | {r['rueckzeiger'] or 'leer'} |")
+    return EX_SAUBER
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Gedaechtnis-Index aus den Regel-Dateien ableiten (SYS-NEUTRAL-REST B3).")
@@ -2065,9 +2432,24 @@ def main(argv=None):
                     help="Andere Tabellen-Datei (Standard: scripts/regeln_lookup.json).")
     pl.add_argument("--regeln-root", metavar="PFAD", default=None,
                     help="Anderer Regel-Ordner (Standard: regeln/ neben dem Repo-Kopf).")
+    pz = sub.add_parser("zaehlen", help="Harte Signalwort-Einheiten zaehlen (Z7).",
+                        epilog='Nicht mit > in die Zuordnungs-Datei umleiten: '
+                               'die Shell leert sie vor dem Lesen. --ausgabe verwenden.')
+    pz.add_argument("--wurzel", metavar="PFAD", default=str(REPO_ROOT),
+                    help="Repo-Wurzel mit AGENTS.md und regeln/.")
+    ausgabe = pz.add_mutually_exclusive_group()
+    ausgabe.add_argument("--json", action="store_true", help="Alle Treffer und Statistiken als JSON.")
+    ausgabe.add_argument("--tabelle", choices=("kern", "regeln"), help="Zuordnungs-Tabelle ausgeben.")
+    pz.add_argument('--alle', action='store_true',
+                    help='Nur mit --tabelle: auch ohne Wort und Ueberschriften mit Kennung zeigen.')
+    pz.add_argument('--ausgabe', metavar='PFAD',
+                    help='Nur mit --tabelle: neue Datei exklusiv anlegen; vorhandene nie ersetzen. '
+                         'Nicht mit > in die Zuordnungs-Datei umleiten.')
     args = parser.parse_args(argv)
+    if args.cmd == 'zaehlen' and (args.alle or args.ausgabe) and not args.tabelle:
+        parser.error('--alle und --ausgabe sind nur mit --tabelle erlaubt')
     befehle = {"check": cmd_check, "erzeugen": cmd_erzeugen, "sync": cmd_sync,
-               "lookup": cmd_lookup, "ordnen": cmd_ordnen}
+               "lookup": cmd_lookup, "ordnen": cmd_ordnen, "zaehlen": cmd_zaehlen}
     if args.cmd not in befehle:
         parser.print_help()
         return EX_FEHLER

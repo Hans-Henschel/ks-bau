@@ -39,7 +39,7 @@ Exit-Codes: 0 gelesen/geschrieben (auch bei nicht lesbarer Tafel - dann alle `an
 jedes Schreiben · 1 Schreib-Fehler von gh (Kommentar oder Tabelle nicht geschrieben; die Meldung sagt, was fehlt).
 
 Systemgrenze S2 (einziger Fallback, Netz): Ist die Tafel ODER das Ticket nicht lesbar (gh-Fehler,
-Zeitueberschreitung, unlesbare Antwort, `comments` fehlt oder ist keine Liste), gilt fuer jede Zeile `an`
+Zeitueberschreitung, unlesbare Antwort, ungueltige Kommentar-Anzahl oder unvollstaendige Seiten), gilt fuer jede Zeile `an`
 (Herkunft Grundstellung), mit Meldung `Tafel|Ticket nicht lesbar, alle an (<Grund>)`. Ein `aus` oder `semi` entsteht nie aus einem Fehler;
 ungueltige Werte oder Schluessel in einer Journal-Zeile werden ignoriert und gemeldet.
 
@@ -52,6 +52,7 @@ import re
 import subprocess
 import sys
 import time
+from threading import BoundedSemaphore
 
 from start_hilfe import verborgen_kwargs
 from pathlib import Path
@@ -72,8 +73,15 @@ GRUND_STELLUNG = "an"
 TAFEL_TICKET = "1894"
 TAFEL_ENV = "KS_HALTE_TAFEL_TICKET"
 # Wert: 8 s. Quelle: ticket_sitzung.WIEDER_GH_ZEIT (Hook-Grenze 15 s in .claude/settings.json).
-# Folge: haengt gh, gilt "Tafel nicht lesbar, alle an"; ohne eigenes Netzlimit bliebe der Lese-Aufruf offen.
+# Folge: Gesamtgrenze fuer Text + alle gleichzeitig geladenen Kommentarseiten, kein Limit je Seite.
+# Bei Ueberschreitung gilt "Tafel nicht lesbar, alle an"; kein Teilstand wird verwendet.
 LESE_ZEIT = 8
+# Wert: 10 gh-Prozesse je Python-Prozess, auch bei Sammel-Lesungen.
+# Quelle: Messung 2026-12-24 an #1358, 954 Kommentare in 1,1-1,9 s.
+# Folge: weitere Seiten warten innerhalb der Gesamtfrist; kleine Kommentar-Lesungen
+# brauchen nur einen Aufruf, mit Ticket-Text zwei. Eine volle letzte Seite wird verfolgt.
+LESE_PARALLEL = 10
+_LESE_PLAETZE = BoundedSemaphore(LESE_PARALLEL)
 # Wert: 60 s. Quelle: ticket_sitzung.GH_ZEITLIMIT (gleiche Grenze fuer schreibende gh-Aufrufe).
 # Folge: ein haengender Schreibaufruf endet laut mit Exit 1.
 SCHREIB_ZEIT = 60
@@ -154,26 +162,158 @@ def _gh(args, zeit, eingabe=None):
     return p.stdout, None
 
 
-def ticket_lesen(nr, zeit=LESE_ZEIT):
-    """Text und Kommentare eines Tickets: (daten, None) oder (None, Grund)."""
+def ticket_mit_kommentaren_lesen(nr, zeit=LESE_ZEIT, repo="", *, mit_text=True):
+    """REST-Text und ALLE Kommentarseiten unter einer Gesamtfrist; nie ein Teilstand.
+
+    GitHub REST: issue.body darf null sein, issue.comments ist die Anzahl;
+    Kommentare haben id/node_id, created_at, body, html_url und user.login (user darf null sein).
+    Mit Text: Node-ID wie issue view, leere/null Kommentartexte erlaubt.
+    Ohne Text: REST-ID und strenge nichtleere Texte fuer _kommentare_lesen.
+    """
     import json
-    roh, grund = _gh(["issue", "view", str(nr), "--json", "body,comments"], zeit)
-    if roh is None:
-        return None, grund
-    try:
-        daten = json.loads(roh)
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Lock
+    from welle_merge import TICKET_REPO
+
+    ende = time.monotonic() + zeit
+    fehler_schloss = Lock()
+    erster_fehler = None
+    ziel = repo if repo else TICKET_REPO
+    pfad = "repos/%s/issues/%s" % (ziel, nr)
+
+    def kopf(daten):
         if not isinstance(daten, dict):
             raise ValueError("Antwort ist kein Objekt")
-        komm = daten.get("comments")
-        if not isinstance(komm, list) or not all(isinstance(k, dict) for k in komm):
-            raise ValueError("comments nicht lesbar")
-        texte = [daten.get("body")] + [k.get("body") for k in komm]
-        if not all(t is None or isinstance(t, str) for t in texte):
+        if type(daten.get("comments")) is not int or daten["comments"] < 0:
+            raise ValueError("comments ist keine nichtnegative ganze Anzahl")
+        if "body" not in daten or not (daten["body"] is None or isinstance(daten["body"], str)):
             raise ValueError("Text nicht lesbar")
+        return daten
+
+    def seite(daten):
+        if not isinstance(daten, list):
+            raise ValueError("Kommentarseite ist keine Liste")
+        if len(daten) > 100:
+            raise ValueError("Kommentarseite hat mehr als 100 Eintraege")
+        aus = []
+        for i, c in enumerate(daten):
+            if not isinstance(c, dict):
+                raise ValueError("Kommentar %d ist kein Objekt" % i)
+            kid = c.get("id")
+            if isinstance(kid, bool) or not isinstance(kid, (int, str)) or not str(kid).strip():
+                raise ValueError("Kommentar %d ohne lesbare id" % i)
+            for feld in ("html_url", "created_at"):
+                if not isinstance(c.get(feld), str) or not c[feld].strip():
+                    raise ValueError("Kommentar %d (id %s) ohne lesbares Feld %s" % (i, kid, feld))
+            if ("body" not in c or not (c["body"] is None or isinstance(c["body"], str))
+                    or (not mit_text and (c["body"] is None or not c["body"].strip()))):
+                raise ValueError("Kommentar %d (id %s) ohne lesbares Feld body" % (i, kid))
+            if mit_text and (not isinstance(c.get("node_id"), str) or not c["node_id"].strip()):
+                raise ValueError("Kommentar %d ohne lesbare node_id" % i)
+            user = c.get("user")
+            if user is None:  # GitHub: geloeschter Benutzer hat user=null, Anzeige wie bisher '?'.
+                login = None
+            elif isinstance(user, dict) and isinstance(user.get("login"), str) and user["login"].strip():
+                login = user["login"].removesuffix("[bot]")
+            else:
+                raise ValueError("Kommentar %d ohne lesbaren Benutzer" % i)
+            aus.append({"id": c["node_id"] if mit_text else str(kid).strip(),
+                        "_rest_id": str(kid).strip(), "createdAt": c["created_at"], "body": c["body"],
+                        "url": c["html_url"], "author": {"login": login}})
+        return aus
+
+    class GhLesefehler(ValueError):
+        """gh-Meldung unveraendert an bisherige Konsumenten weitergeben."""
+
+    def lesen(url, pruefen):
+        nonlocal erster_fehler
+        try:
+            with fehler_schloss:
+                if erster_fehler is not None:
+                    raise erster_fehler
+            rest = ende - time.monotonic()
+            if rest <= 0:
+                raise ValueError("Zeitgrenze erreicht (Gesamtzeit der Lesung aufgebraucht)")
+            if not _LESE_PLAETZE.acquire(timeout=rest):
+                raise ValueError("Zeitgrenze erreicht (Warten auf gh-Platz)")
+            try:
+                with fehler_schloss:
+                    if erster_fehler is not None:
+                        raise erster_fehler
+                rest = ende - time.monotonic()
+                if rest <= 0:
+                    raise ValueError("Zeitgrenze erreicht (Gesamtzeit der Lesung aufgebraucht)")
+                roh, grund = _gh(["api", url], rest)
+            finally:
+                _LESE_PLAETZE.release()
+            if roh is None:
+                raise GhLesefehler(grund)
+            if time.monotonic() >= ende:
+                raise ValueError("Zeitgrenze erreicht (Gesamtzeit der Lesung aufgebraucht)")
+            return pruefen(json.loads(roh))
+        except ValueError as exc:
+            # Abbruch ist kein Zeitablauf: erster Fehler gilt auch bei anderer Future-Reihenfolge.
+            with fehler_schloss:
+                if erster_fehler is None:
+                    erster_fehler = exc
+                grund = erster_fehler
+            raise grund
+
+    def seiten_url(n):
+        return pfad + "/comments?per_page=100&page=%d" % n
+
+    try:
+        with ThreadPoolExecutor(max_workers=LESE_PARALLEL) as pool:
+            erste = pool.submit(lesen, seiten_url(1), seite)
+            text = pool.submit(lesen, pfad, kopf) if mit_text else None
+            seiten = [erste.result()]
+            daten = text.result() if text is not None else {"body": None}
+            # Eine kurze erste Seite ist ein vollstaendiger Einzel-Abruf. Der Kopf
+            # darf bereits einen neueren Stand zaehlen; er widerlegt diese Seite nicht.
+            if len(seiten[0]) == 100:
+                if text is None:
+                    daten = lesen(pfad, kopf)
+                anzahl = daten["comments"]
+                letzte = (anzahl + 99) // 100
+                # Batches begrenzen auch die Warteschlange; Ausgabe bleibt in Seiten-Reihenfolge.
+                for start in range(2, letzte + 1, LESE_PARALLEL):
+                    auftraege = [pool.submit(lesen, seiten_url(n), seite)
+                                 for n in range(start, min(start + LESE_PARALLEL, letzte + 1))]
+                    seiten.extend(auftrag.result() for auftrag in auftraege)
+
+                def ende_lesen():
+                    if any(len(s) != 100 for s in seiten[:-1]):
+                        raise ValueError("Kommentare unvollstaendig: kurze Seite vor letzter Seite")
+                    while len(seiten[-1]) == 100:
+                        seiten.append(lesen(seiten_url(len(seiten) + 1), seite))
+
+                ende_lesen()
+                if sum(map(len, seiten)) < anzahl:
+                    # Einziger Neuabruf: letzte Seite kann aelter als der Kopf sein.
+                    seiten[-1] = lesen(seiten_url(len(seiten)), seite)
+                    ende_lesen()
+                    if sum(map(len, seiten)) < anzahl:
+                        raise ValueError("Kommentare unvollstaendig: %d gelesen, GitHub meldet %d"
+                                         % (sum(map(len, seiten)), anzahl))
+            kommentare = [c for s in seiten for c in s]
+            if any(len({c[feld] for c in kommentare}) != len(kommentare)
+                   for feld in ("id", "_rest_id")):
+                raise ValueError("doppelte Kommentar-Kennungen (Seitenverschiebung beim Lesen?)")
+            if time.monotonic() >= ende:
+                raise ValueError("Zeitgrenze erreicht (Gesamtzeit der Lesung aufgebraucht)")
+            for c in kommentare:
+                del c["_rest_id"]
+    except GhLesefehler as exc:
+        return None, str(exc)
     except ValueError as exc:
         return None, "Antwort von gh nicht lesbar: %s" % exc
-    daten["comments"] = komm
+    daten["comments"] = kommentare
     return daten, None
+
+
+def ticket_lesen(nr, zeit=LESE_ZEIT):
+    """Text und Kommentare eines Tickets: (daten, None) oder (None, Grund)."""
+    return ticket_mit_kommentaren_lesen(nr, zeit)
 
 
 def tafel_lesen(zeit=LESE_ZEIT):
@@ -488,37 +628,10 @@ def _erste_zeile(body):
 
 
 def _kommentare_lesen(nr, zeit=LESE_ZEIT, repo=""):
-    """Alle Kommentare eines Tickets seitenweise (`gh api --paginate --slurp`): (liste, None) oder (None, Grund).
-    Eintrag: {id, createdAt, body, url}. Ein nicht lesbarer Teil macht das ganze Ticket nicht lesbar (nie eine Teilmenge).
+    """Alle Kommentare ueber die gemeinsame vollstaendige Lesung, nie eine Teilmenge.
     `repo` = `owner/name` eines fremden Ticket-Repos; leer = festes Ticket-Repo."""
-    import json
-    from welle_merge import TICKET_REPO
-    ziel = repo if repo else TICKET_REPO
-    roh, grund = _gh(["api", "repos/%s/issues/%s/comments?per_page=100" % (ziel, nr), "--paginate", "--slurp"], zeit)
-    if roh is None:
-        return None, grund
-    try:
-        daten = json.loads(roh)
-        if not isinstance(daten, list):
-            raise ValueError("Antwort ist keine Liste")
-        flach = []
-        for x in daten:
-            flach += x if isinstance(x, list) else [x]
-        aus = []
-        for i, c in enumerate(flach):
-            if not isinstance(c, dict):
-                raise ValueError("Kommentar %d ist kein Objekt" % i)
-            # Pflichtfelder: fehlt eines oder ist es leer, ist die ganze Antwort nicht lesbar (nie ein leerer Link, keine Auslassung)
-            kid = c.get("id")
-            if isinstance(kid, bool) or not isinstance(kid, (int, str)) or not str(kid).strip():
-                raise ValueError("Kommentar %d ohne lesbare id" % i)
-            for feld in ("html_url", "created_at", "body"):
-                if not isinstance(c.get(feld), str) or not c[feld].strip():
-                    raise ValueError("Kommentar %d (id %s) ohne lesbares Feld %s" % (i, kid, feld))
-            aus.append({"id": str(kid).strip(), "createdAt": c["created_at"], "body": c["body"], "url": c["html_url"]})
-    except ValueError as exc:
-        return None, "Antwort von gh nicht lesbar: %s" % exc
-    return aus, None
+    daten, grund = ticket_mit_kommentaren_lesen(nr, zeit, repo, mit_text=False)
+    return (daten["comments"], None) if daten is not None else (None, grund)
 
 
 # Wert: 100 je Seite. Quelle: GitHub-Hoechstwert je Seite (`first:101` -> EXCESSIVE_PAGINATION, Commit 5b8d17f52).

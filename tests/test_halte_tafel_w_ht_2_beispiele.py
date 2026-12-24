@@ -38,13 +38,16 @@ import sys
 args = sys.argv[1:]
 with Path(os.environ["KS_HT_TEST_LOG"]).open("a", encoding="utf-8") as stream:
     stream.write(json.dumps(args) + "\n")
-if args[:2] == ["issue", "view"]:
-    nr = args[2]
+# #5423: echte Prozess-Attrappe liefert jetzt REST-Kopf und Einzelseiten.
+if args[:1] == ["api"] or args[:2] == ["issue", "view"]:
+    nr = args[1].split("/issues/")[1].split("/")[0] if args[0] == "api" else args[2]
     daten = json.loads(Path(os.environ["KS_HT_TEST_DATEN"]).read_text(encoding="utf-8"))
     if nr not in daten or daten[nr] is None:
         print("Ticket " + nr + " nicht erreichbar", file=sys.stderr)
         sys.exit(1)
-    print(json.dumps(daten[nr]))
+    sys.path.insert(0, os.environ["KS_HT_TEST_HELPER"])
+    from _gh_kommentar_seiten import rest_antwort
+    print(json.dumps(rest_antwort(args, daten[nr]) if args[0] == "api" else daten[nr]))
     sys.exit(0)
 if args[:2] in (["issue", "comment"], ["issue", "edit"]):
     sys.exit(0)
@@ -68,6 +71,7 @@ def welt(tmp_path):
     env.update(
         KS_GH_BIN=json.dumps([sys.executable, str(fake)]),
         KS_HALTE_TAFEL_TICKET="9000",
+        KS_HT_TEST_HELPER=str(WURZEL / "tests"),  # #5423: gemeinsamer reiner Daten-Helfer.
         KS_HT_TEST_DATEN=str(daten),
         KS_HT_TEST_LOG=str(log),
         GH_HOST="blocked.invalid",

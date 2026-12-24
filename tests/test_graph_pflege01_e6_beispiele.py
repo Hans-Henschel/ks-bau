@@ -514,6 +514,10 @@ def test_e4_schreiber_bis_landen_und_wieder(ticket, monkeypatch, tmp_path, capsy
     else:
         assert "wartet laut Text auf Hans" in ausgabe.err
 
+    # #5423: wieder liest an halte_tafel._gh, nicht mehr an ts._gh.
+    from _gh_kommentar_seiten import seiten_gh
+    monkeypatch.setattr(ts.halte_tafel, "_gh", seiten_gh(
+        lambda args, zeit, eingabe=None: (ticket(*args, zeit=zeit), None)))
     monkeypatch.setattr(ts, "_ticket_nr_aus_ordner", lambda cwd: "2225")
     monkeypatch.setattr(ts, "_wieder_git", lambda cwd, *args: str(tmp_path) if args[0] == "rev-parse" else "")
     monkeypatch.setattr(ts.halte_tafel, "tafel_lesen", lambda zeit=None: ({"body": "", "comments": []}, None))

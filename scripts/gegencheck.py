@@ -1072,7 +1072,17 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     rotiert = pruefer_rotation.reihum(geordnet, zuletzt or [])
     # #4034: reihum darf nie-benutzte gesperrte Konten nicht vor freie heben.
     # Stabil: innerhalb beider Gruppen bleibt die Rotation erhalten; kein Ausschluss.
-    return sorted(rotiert, key=lambda k: k.get("konto") in sperren)
+    geordnet = sorted(rotiert, key=lambda k: k.get("konto") in sperren)
+    # #5420: erst NACH Sortierung und reihum den Startnamen einsetzen. Nur ein
+    # umbenannter Eintrag traegt zusaetzlich `platz` (optionales Feld): unter
+    # diesem Namen zaehlt ihn der Reihum-Vermerk.
+    import model_registry                                    # noqa: PLC0415
+    ausgang = []
+    for k in geordnet:
+        start = model_registry.startname(k["model"])
+        ausgang.append(k if start == k["model"]
+                       else dict(k, model=start, platz=k["model"]))
+    return ausgang
 
 
 def pruefer_zahl(pruef_art=None, pruef_stufe=None):
@@ -1207,6 +1217,19 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
             raise ValueError("--pruefer-override %s=%s:%s: CLI %s gesperrt (#%s)"
                              % (platz, o_cli, o_model, o_cli, nr))
 
+    # #5420: auch ein gesetzter Pruefer startet unter dem Startnamen.
+    import model_registry                                    # noqa: PLC0415
+    gesetzte_plaetze = {}
+    umgeschrieben = {}
+    for platz, (o_cli, o_model) in (pruefer_override or {}).items():
+        start = model_registry.startname(o_model)
+        umgeschrieben[platz] = (o_cli, start)
+        gesetzte_plaetze[(o_cli, start)] = (o_cli, o_model)
+        if start != o_model:
+            melder("[gegencheck] HINWEIS: --pruefer-override %s=%s:%s läuft als %s:%s."
+                   % (platz, o_cli, o_model, o_cli, start))
+    pruefer_override = umgeschrieben or pruefer_override
+
     # --- Schritt 1: ANTWORTET die Zugangsliste ueberhaupt? ------------------
     #
     # REICHWEITE DIESES `try`, ausdruecklich (Audit-Runde 4): es umschliesst
@@ -1312,7 +1335,15 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
         #      ist, dass er einmal spaeter drankommt, und sie waescht sich mit dem
         #      naechsten Lauf wieder aus.
         gesetzt = set((pruefer_override or {}).keys())
-        selbst = [p for i, p in enumerate(paar) if i not in gesetzt]
+        # #5420: gestarteter Name -> Platz-Name. Der erste Treffer in Rangfolge
+        # ist der, den `_fuelle_paar` zieht; gesetzte Slots behalten ihren Namen.
+        plaetze: dict = {}
+        for k in geordnet:
+            plaetze.setdefault((k["cli"], k["model"]),
+                               (k["cli"], k.get("platz", k["model"])))
+        plaetze.update(gesetzte_plaetze)
+        statistik["plaetze"] = plaetze
+        selbst = [plaetze[p] for i, p in enumerate(paar) if i not in gesetzt]
         fremd_ok, _grund = assert_pairing_fremd(key, paar, bau_modell=bau_modell,
                                                 karte_fn=karte_fn,
                                                 freigabe=freigabe, pruef_art=pruef_art,
@@ -4667,6 +4698,9 @@ def cmd_check(args, register=None):
     except ValueError as exc:
         sys.stderr.write("FEHLER (Pruef-Freigabe): %s\n" % exc)
         return EX_RUN_ERROR
+    # #5420: sofort sichern, `statistik` wird spaeter neu belegt. Leer, wenn
+    # keine Wahl stattfand (Registry-Ausfall).
+    plaetze = statistik.get("plaetze", {})
 
     # --- W3/S3.2: Eingangspruefung gegen die echte Zugangsliste -------------
     #
@@ -5209,6 +5243,8 @@ def cmd_check(args, register=None):
         gezogen = [(f["cli"], f["model"]) for f in findings]
         gezogen += [(w["ersetzt"]["cli"], w["ersetzt"]["model"])
                     for w in wechsel_historie]
+        # #5420: der Vermerk zaehlt Platz-Namen, nicht den gestarteten Namen.
+        gezogen = [plaetze.get(p, p) for p in gezogen]
         pruefer_rotation.merke(key, gezogen, anhaengen=True,
                                pfad=getattr(args, "_rotation_pfad", None))
     limit_meldungen = _merke_kontingent_sperren(
@@ -5252,8 +5288,15 @@ def cmd_check(args, register=None):
         "native_key": key,
         "prompt_file": str(prompt_path),
         # 80-t1365: intern [] auf allen Pfaden, extern ohne Blockade Alt-Schema.
-        "findings": [{k: v for k, v in f.items()
-                      if k != "pruefblockade" or v} for f in findings],
+        # #5420: weicht der Platz vom gestarteten Namen ab, steht er als `platz`
+        # im Befund — daraus baut eine Wiederholung ihren Pin.
+        "findings": [dict({k: v for k, v in f.items()
+                           if k != "pruefblockade" or v},
+                          **({"platz": plaetze[(f["cli"], f["model"])][1]}
+                             if plaetze.get((f["cli"], f["model"]),
+                                            (f["cli"], f["model"]))[1] != f["model"]
+                             else {}))
+                     for f in findings],
         # W5/S5.6 + W7/S7.1: WER eingesprungen ist, nicht nur DASS etwas
         # schiefging. Rein beschreibend — kein Riegel und kein Exit-Code liest
         # dieses Feld (dieselbe Zusicherung wie bei den W1-Feldern).
@@ -5581,7 +5624,7 @@ def main(argv=None):
         description="gegencheck — zwei freigegebene Modelle aus verschiedenen Familien parallel pruefen lassen.",
         epilog="Exit: 0=GO · 1=Lauf-/Aufruf-Fehler · 2=NO-GO · 3=Secret · 4=Verdikt unparsbar · 5=wartet auf Hans-Go.")
     parser.add_argument("--native", required=True,
-                        help="Router-Native: claude | codex | opencode:glm-5.3-flash | opencode:gpt-6.1-sol | opencode:deepseek-flash | agy:gemini-4-neon-low.")
+                        help="Router-Native: claude | codex | opencode:glm-5.3-flash | opencode:gpt-6.1-sol | opencode:deepseek-flash | agy:gemini-4-neon-medium.")
     parser.add_argument("--prompt-file", required=True,
                         help="Pfad zu Code/Diff + Pruef-Frage.")
     parser.add_argument("--stand-commit", default=None,

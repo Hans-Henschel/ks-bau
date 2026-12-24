@@ -783,11 +783,16 @@ drei Läufe bei abgeschalteter Freigabe und hartem Sammler-Neustart, alle drei
    Ohne sie erzeugt `scripts/cli_adapter.py` keine Spur (Aus-Weiche,
    `cli_adapter.py:310`, `TRACE_SCHALTER_VAR` :330); am Haupt-PC ist sie gesetzt.
 2. Im Repo-Ordner `python -m pip install -r requirements-stack.lock.txt`.
-   Grund: `langsmith` muss 0.10.10 sein (`requirements-stack.lock.txt:26`); mit
-   0.16.12 gemessen (Mini, 2026-12-12): die Spuren-Hülle sendete an
-   `api.smith.langchain.com` statt an den Sammler (Antwort 401). Kontrolle:
-   `python -c "import langsmith;print(langsmith.__version__)"` muss `0.10.10`
-   ausgeben.
+   Soll-Fassung: `langsmith` 0.18.2 (`requirements-stack.lock.txt`); bis zur
+   Hebung der Umgebungen gilt 0.10.10 als Übergang. Kontrolle:
+   `python -c "import langsmith;print(langsmith.__version__)"`.
+   Entscheidend sind die OpenTelemetry-Pakete, nicht die Fassung: Fehlen sie,
+   senden sowohl 0.10.10 als auch 0.18.2 trotz Modus `otel` an den Hersteller
+   statt an den lokalen Sammler. Der Adapter prüft deshalb vor jedem
+   `langsmith`-Import die benötigten OTel-Pakete; fehlen sie, läuft der Aufruf
+   laut ohne Mitschrift weiter. Beleg: [Ziel-Probe 2026-12-24](../../docs/belege/3639_audit_reno/langsmith_ziel_probe_2026-12-24.md).
+   Mit 0.16.12 wurde auf dem Mini am 2026-12-12 Direktversand (401) gemessen;
+   ob damals die OTel-Pakete fehlten, ist nachträglich nicht belegt.
 
 **H1, Haupt-PC:** `tailscale serve --bg --tcp=3100 tcp://localhost:3100`;
 zurück mit `tailscale serve --tcp=3100 off`. Rückfall: Firewall-Regel nur für

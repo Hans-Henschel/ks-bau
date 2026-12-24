@@ -78,7 +78,8 @@ BESCHREIBUNGEN = {
     "feedback_keine_tageszeit_vorschlaege.md":
         "Nie „spät\"/Pause/Schluss wegen Uhrzeit: Hans arbeitet oft nach Mitternacht; der Router antwortet tageszeit-blind.",
     "feedback_spawn_task_verbot.md":
-        "spawn_task, TaskCreate, ScheduleWakeup, RemoteTrigger in KS nicht verwenden; Cron* nur für die Wecker der zwei Bericht-Chats (Bedingungen im Regeltext).",
+        # #5409: Selbstwecker frei, die uebrigen Pop-up-/Aufgaben-Verbote bleiben.
+        "spawn_task, TaskCreate, TaskUpdate, RemoteTrigger, AskUserQuestion in KS nicht verwenden; Selbstwecker mit konkretem Anlass und mit Ende sind erlaubt.",
     "feedback_zeitplanung_empirie_pflicht.md":
         "Zeit-/Dauer-Aussage an Hans: Quelle ist das Tempo-Werkzeug, wo es misst, sonst Empirie-Beleg aus geschlossenen Tickets; ⚠ BAUCH nur ohne Vergleichswert.",
 }

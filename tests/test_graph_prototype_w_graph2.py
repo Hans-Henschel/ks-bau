@@ -27,6 +27,7 @@ import graph_prototype_w_graph2 as gp  # noqa: E402
 from _ort_hilfe import PROBE_LAUFWERK as _L, wurzeln as _ort_wurzeln  # noqa: E402
 
 _REL_VORHABEN = _ort_wurzeln.REL_VORHABEN
+_PRODUKTIVE_CHECKPOINT_VORGABE = gp.CHECKPOINT_DB_VORGABE
 
 
 def test_wfix12_antwort_zu_lang_ist_werkzeug_ausfall():
@@ -1092,11 +1093,12 @@ def test_parse_verdict_smoke(returncode, expected):
 
 def test_version_mismatch_raises_runtime_error(monkeypatch):
     import importlib.metadata as im
+    echt = im.version
 
     def fake_version(name):
         if name == "langgraph":
             return "0.0.1-fake"
-        return im.version(name)
+        return echt(name)
 
     monkeypatch.setattr(im, "version", fake_version)
 
@@ -1903,6 +1905,16 @@ def wt_tmp():
         _shutil.rmtree(d, ignore_errors=True)
 
 
+@pytest.fixture(autouse=True)
+def _checkpoint_vorgabe_isoliert(wt_tmp, monkeypatch):
+    """#3639: Zwei Python-Vergleichslaeufe teilen sonst TEST-w-graph-5 samt Halt.
+
+    Systemgrenze Dateispeicher: pro Test eigene echte SQLite-Datei; keine
+    Graph-Entscheidung wird ersetzt. Der Produktivpfad-Vertrag bleibt separat.
+    """
+    monkeypatch.setattr(gp, "CHECKPOINT_DB_VORGABE", wt_tmp / "graph_checkpoints.sqlite")
+
+
 def _e2_state(db_dir, welle_id="TEST-e2-halt", scharf=True):
     """ Fixture-State. W-GRAPH-KNOTEN-STEUERUNG-1 (E2): der feste Bau-Go-Knoten
     ist abgeschafft — `scharf` bedeutet jetzt das Profil `vor_bau` (statischer
@@ -1942,7 +1954,32 @@ def test_e2_startpruefung_meldet_fehlendes_paket_mit_namen(monkeypatch):
         gp._check_checkpoint_sqlite()
     text = str(exc.value)
     assert gp._CHECKPOINT_SQLITE_PAKET in text        # Paketname im Klartext
-    assert gp._EXPECTED_CHECKPOINT_SQLITE_VERSION in text
+    for paar in gp._ALLOWED_VERSION_PAIRS:
+        assert all(fassung in text for fassung in paar)
+
+
+def test_versions_sperre_kennt_genau_zwei_paare(monkeypatch):
+    """#3639: Einzel-Mismatch prueft weder neues Paar noch gemischte Paare."""
+    import importlib.metadata as im
+    echt = im.version
+    erlaubt = {("1.2.9", "3.1.1"), ("1.3.5", "3.2.0")}
+    for graph, sqlite in (*sorted(erlaubt), ("1.2.9", "3.2.0"),
+                          ("1.3.5", "3.1.1"), ("9.9.9", "3.2.0"),
+                          ("1.3.5", "9.9.9")):
+        gefunden = {"langgraph": graph, "langgraph-checkpoint-sqlite": sqlite}
+        monkeypatch.setattr(im, "version", lambda name: gefunden[name]
+                            if name in gefunden else echt(name))
+        for pruefen in (gp._check_langgraph_version, gp._check_checkpoint_sqlite):
+            if (graph, sqlite) in erlaubt:
+                pruefen()
+            else:
+                with pytest.raises(RuntimeError, match="Version-Mismatch") as exc:
+                    pruefen()
+                text = str(exc.value)
+                for fassung in (graph, sqlite, "1.2.9", "3.1.1", "1.3.5", "3.2.0"):
+                    assert fassung in text
+    assert set(gp._ALLOWED_VERSION_PAIRS) == erlaubt
+    assert len(gp._ALLOWED_VERSION_PAIRS) == 2
 
 
 def test_e2_startpruefung_meldet_version_mismatch(monkeypatch):
@@ -1988,7 +2025,8 @@ def test_e2_speicher_ist_sqlite_und_liegt_im_worktree(wt_tmp):
     compiled = gp.build_graph(str(wt_tmp / "eigen.sqlite"))
     assert isinstance(compiled.checkpointer, SqliteSaver)
     # Vorgabe-Ort: im Worktree, NICHT im System-Temp.
-    vorgabe = Path(gp._checkpoint_db_pfad())
+    # Echten Vorgabewert pruefen, nicht die fuer parallele Laeufe isolierte DB.
+    vorgabe = Path(gp._checkpoint_db_pfad(str(_PRODUKTIVE_CHECKPOINT_VORGABE)))
     assert vorgabe.parent.is_dir()
     assert REPO_ROOT in vorgabe.parents, (
         "Checkpoint-Datenbank liegt ausserhalb des Worktrees: %s" % vorgabe)

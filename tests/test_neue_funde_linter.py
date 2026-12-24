@@ -3,7 +3,7 @@
 Naechstliegend: test_vortest_hook prueft die Stufenmenge, nicht den Aufruf.
 Nur hier faellt ein Rueckfall auf graylint, falsche Regeln oder Revision auf.
 Keine Linter-Imports, Netzaufrufe oder uebersprungenen Tests.
-Nur der Bestands-Test startet einmal git fuer die versionierte Dateiliste.
+Die Bestands-Tests teilen einen git-Aufruf fuer die versionierte Dateiliste.
 Die frueheren graylint-Pin- und entry-Tests sind mit der Umstellung auf den
 zweiten ruff-Haken entfallen (abgemeldet per Commit-Zeile Test-entfernt).
 """
@@ -22,12 +22,13 @@ from scripts.ks_ort_git import git_umgebung
 from scripts.start_hilfe import verborgen_kwargs
 
 pytestmark = pytest.mark.schwer(
-    warum_nicht_leichter="Nur der Bestands-Test startet einen Kindprozess: git ls-files liefert die versionierten Python-Dateien ohne lokale Schmierdateien; alle anderen Tests lesen Dateien oder pruefen reine Funktionen.",
+    warum_nicht_leichter="Die Bestands-Tests teilen einen Kindprozess: git ls-files liefert die versionierten Python-Dateien ohne lokale Schmierdateien; alle anderen Tests lesen Dateien oder pruefen reine Funktionen.",
     zustaendig="ticket-3639",
 )
 
 _REL_BELEGE = _ort_wurzeln.REL_BELEGE
-NEUE_S_REGELN = {"S103", "S108", "S301", "S310", "S314", "S324", "S501", "S506", "S602", "S608"}
+_ARCHIV_ORDNER = "_archive"
+NEUE_S_REGELN = {"S103", "S108", "S301", "S310", "S314", "S324", "S501", "S506", "S602", "S608", "S605"}
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCHMARK_EXCLUDE = r"^scripts/bench/review/(bench_v2/)?target_review(_v2)?\.py$"
@@ -37,6 +38,73 @@ def _haken(name):
     config = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
     return next((repo, hook) for repo in config["repos"] for hook in repo["hooks"]
                 if hook.get("alias", hook["id"]) == name)
+
+
+def test_bandit_haken_prueft_genau_b602():
+    """#3639: Ruff-Vertrag prueft keinen berechneten shell-Ausdruck mit B602."""
+    repo, hook = _haken("bandit")
+    assert repo["repo"] == "https://github.com/PyCQA/bandit"
+    assert repo["rev"] == "92ae8b82fb422a639f0ed8d99e96cea769594e08"
+    assert hook["args"] == ["-q", "-t", "B602"]
+    assert hook["stages"] == ["pre-commit", "manual"]
+    assert set(hook) == {"id", "args", "stages", "exclude"}
+    config = tomllib.loads((ROOT / "ruff_neue_funde.toml").read_text(encoding="utf-8"))
+    muster = re.compile(hook["exclude"])
+    ausnahmen = ["tests/x.py", f"{_ARCHIV_ORDNER}/x.py", f"neu/{_ARCHIV_ORDNER}/x.py"] + [
+        name + ("/x.py" if not name.endswith(".py") else "")
+        for name in config["extend-exclude"]]
+    for name in ausnahmen:
+        assert muster.search(name), name
+    for name in ("scripts/x.py", "scripts/bench/pruefreihe2/r1_start.py",
+                 "utils.py", ".github/x.py", f"neu/{_ARCHIV_ORDNER}_anders/x.py",
+                 f"{_REL_BELEGE}_anders/x.py", "tests_anders/x.py"):
+        assert not muster.search(name), name
+
+
+def _nosec_verstoesse(text):
+    """Bandit-Ausnahmen: Regelcode und Grund daneben oder direkt darueber."""
+    zeilen = text.splitlines()
+    funde = []
+    for token in tokenize.generate_tokens(io.StringIO(text).readline):
+        if token.type != tokenize.COMMENT:
+            continue
+        for teil in token.string.split("#")[1:]:
+            # Bandit 1.9.4: keine Wortgrenze, optionaler Doppelpunkt.
+            match = re.match(r"\s*nosec:?\s*(.*)", teil)
+            if match is None:
+                continue
+            codes, _, grund = match[1].strip().partition(" - ")
+            vorher = zeilen[token.start[0] - 2].strip() if token.start[0] > 1 else ""
+            begruendet = bool(re.search(r"\w+", grund)) or (
+                vorher.startswith("#") and bool(re.search(r"\w+", vorher[1:]))
+                and not re.search(r"#\s*nosec", vorher))
+            if not re.fullmatch(r"B\d{3}(?:\s*,\s*B\d{3})*", codes) or not begruendet:
+                funde.append(token.start[0])
+    return funde
+
+
+def test_nosec_nennt_regel_und_grund(_versionierte_python_dateien):
+    """#3639: noqa-Pruefung erfasst Bandits eigenstaendiges nosec nicht."""
+    for text, erwartet in (
+        ("x = 1  # nosec", [1]),
+        ("x = 1  # nosec B602", [1]),
+        ("x = 1  # nosecB602", [1]),
+        ("x = 1  # nosec: B602 - Grund", []),
+        ("x = 1  # nosec - Absicht", [1]),
+        ("x = 1  # nosec B602 - !!!", [1]),
+        ("x = 1  # nosec B602 - Feste Befehle", []),
+        ("# Feste Befehle\nx = 1  # nosec B602", []),
+        ('x = "# nosec"', []),
+    ):
+        assert _nosec_verstoesse(text) == erwartet
+    _, hook = _haken("bandit")
+    ausnahme = re.compile(hook["exclude"])
+    funde = []
+    for name in _versionierte_python_dateien:
+        if not ausnahme.search(name):
+            funde.extend(f"{name}:{nummer}" for nummer in _nosec_verstoesse(
+                (ROOT / name).read_text(encoding="utf-8-sig")))
+    assert not funde, "nosec ohne Regel/Grund: " + ", ".join(funde)
 
 
 def test_ruff_erweitert_pin_und_abhaengigkeiten():
@@ -78,10 +146,10 @@ def test_regelauswahl_und_ausnahmen_sind_genau_der_entwurf():
         ],
         "lint": {
             "select": ["F401", "F841", "F601", "F811", "B006", "B033", "S102", "S307", "S604", "S202",
-                       "S103", "S108", "S301", "S310", "S314", "S324", "S501", "S506", "S602", "S608"],
+                       "S103", "S108", "S301", "S310", "S314", "S324", "S501", "S506", "S602", "S608", "S605"],
             "per-file-ignores": {
                 "tests/**": ["F811", "S102", "S307", "S604", "S202", "S103", "S108", "S301", "S310", "S314",
-                             "S324", "S501", "S506", "S602", "S608"],
+                             "S324", "S501", "S506", "S602", "S608", "S605"],
                 "scripts/po_auszaehlung/**": ["S301", "S324"],
             },
         },
@@ -176,7 +244,7 @@ def test_noqa_pruefung_erkennt_alle_formen(text, erwartet):
 
 
 def _geltende_regeln(name, config):
-    """Alle zehn Regeln unabhaengig von select, minus Tor-Ausnahmen; git-POSIX-Pfade."""
+    """Alle elf Regeln unabhaengig von select, minus Tor-Ausnahmen; git-POSIX-Pfade."""
     def passt(pfad, muster):
         return fnmatchcase(pfad.as_posix() if "/" in muster else pfad.name, muster)
 
@@ -218,9 +286,8 @@ def test_geltende_regeln_je_datei_folgen_der_tor_konfiguration():
     assert _geltende_regeln("neu/einzel_anders.py", config) == NEUE_S_REGELN
 
 
-def test_noqa_der_neuen_s_regeln_traegt_einen_grund():
-    """#3639 W-AR-11: Unterdrueckungen duerfen nicht still Funde verbergen."""
-    config = tomllib.loads((ROOT / "ruff_neue_funde.toml").read_text(encoding="utf-8"))
+@pytest.fixture(scope="module")
+def _versionierte_python_dateien():
     # H6-Abweichung: ls-files liest nur den lokalen Index, ohne Editor/Netz;
     # keine Stoppuhr fuer diesen endlichen Leseaufruf (Auftrag: genau ein git).
     liste = subprocess.run(
@@ -228,8 +295,14 @@ def test_noqa_der_neuen_s_regeln_traegt_einen_grund():
         stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, **verborgen_kwargs(),
     ).stdout.decode("utf-8").split("\0")
     assert {"utils.py", "tests/test_neue_funde_linter.py"} <= set(liste), "git ls-files: bekannte Dateien fehlen; Bestand nicht geprueft"
+    return list(filter(None, liste))
+
+
+def test_noqa_der_neuen_s_regeln_traegt_einen_grund(_versionierte_python_dateien):
+    """#3639 W-AR-11: Unterdrueckungen duerfen nicht still Funde verbergen."""
+    config = tomllib.loads((ROOT / "ruff_neue_funde.toml").read_text(encoding="utf-8"))
     funde = []
-    for name in filter(None, liste):
+    for name in _versionierte_python_dateien:
         regeln = _geltende_regeln(name, config)
         if regeln:
             funde.extend(f"{name}:{nummer}" for nummer in _noqa_verstoesse(

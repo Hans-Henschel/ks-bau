@@ -162,6 +162,13 @@ def halte_auswahl(daten):
     def altersrang(alter):
         return (alter is None, 0 if alter is None else -alter)
 
+    # W14 E5: dieselbe Wort-Zuordnung für jede Zeile und die Startprojektion.
+    # Audit: Rohzeilen gehören dem Aufrufer; ausschließlich Kopien anreichern.
+    daten['protokolle'] = [dict(r) for r in daten['protokolle']]
+    for r in daten['protokolle']:
+        r['halt_wort'], r['halt_tipp'] = HALT_KURZ.get(r['halt'], (r['halt'], r['halt']))
+        r['stellung_wort'] = {'aus': 'vom Set', 'semi': 'vorläufig vom Set'}.get(
+            r['stellung'], r['stellung'])
     daten['gruppen'] = {}
     for key in ('handgriffe', 'protokolle'):
         zeilen = daten[key]
@@ -209,11 +216,6 @@ def halte_auswahl(daten):
             return (alter is None, 0 if alter is None else (
                 -alter if key == 'handgriffe' else alter), r['nr'])
         kurz = [dict(r) for r in sorted(angezeigt[key], key=rang)[:5]]
-        if key == 'protokolle':
-            for r in kurz:
-                r['halt_wort'], r['halt_tipp'] = HALT_KURZ.get(r['halt'], (r['halt'], r['halt']))
-                r['stellung_wort'] = {'aus': 'vom Set', 'semi': 'vorläufig vom Set'}.get(
-                    r['stellung'], r['stellung'])
         sicht[key] = {'unbekannt': unbekannt,
             'anzeige': daten['offen_tickets'][key] + unbekannt, 'kurz': kurz}
     halte = Counter(r['halt'] for r in angezeigt['protokolle'])
@@ -280,7 +282,10 @@ def wartende(*, jetzt=None):
             "stand_notiz": e["stand_notiz"], "marken": [l["name"] for l in t["labels"]],
             "zuletzt_aktiv": zeit, "alter_tage": alter, "url": t["url"]})
     alter = [e["alter_tage"] for e in eintraege if e["alter_tage"] is not None]
-    return {"anzahl": len(eintraege), "aelteste_tage": max(alter) if alter else None, "eintraege": eintraege}
+    daten = {"anzahl": len(eintraege), "aelteste_tage": max(alter) if alter else None, "eintraege": eintraege}
+    from cockpit_kurz import anreichern
+    anreichern("wartende", daten)
+    return daten
 
 
 def wiedervorlagen():
@@ -1152,6 +1157,8 @@ def tickets(*, uhr=time.monotonic, epoch=time.time, vollprobe=False):
             zuletzt[-1]["kommentare_hinweis"] = "E8 Reißleine: Kommentare nicht abgefragt"
     daten = {"offen": len(liste), "wartend": zaehlung["wartet-auf-hans"], "laeuft": zaehlung["laeuft"],
              "geparkt": zaehlung["geparkt"], "zuletzt": zuletzt, "marken_zaehlung": dict(zaehlung)}
+    from cockpit_kurz import anreichern
+    anreichern("tickets", daten)
     if eingeschraenkt:
         daten["kommentare_eingeschraenkt"] = True
     datei_bytes = len((json.dumps(daten, ensure_ascii=False) + "\n").encode("utf-8"))
@@ -1210,7 +1217,7 @@ def vergessen(*, jetzt=None, wiedervorlagen_datei=None):
         # Wurzel: ihre Abfrage darf unabhängige Vergessen-Zähler nicht ausfällen.
         faellige_wiedervorlagen = None
         hinweise.append(f"Quelle Wiedervorlagen ausgefallen: {exc}")
-    return {"worker_vorschlaege": None if faelle is None else sum(f["routine"] == "vorschlaege" for f in faelle),
+    daten = {"worker_vorschlaege": None if faelle is None else sum(f["routine"] == "vorschlaege" for f in faelle),
             "faellige_wiedervorlagen": faellige_wiedervorlagen, "geparkte_tickets": len(parks),
             "aufraeum_faelle": None if faelle is None else sum(f["routine"] == "aufraeumen" for f in faelle),
             # §4: dafür kein belegter Zähler in Worker-Ablage; nicht 0 erfinden.
@@ -1218,6 +1225,9 @@ def vergessen(*, jetzt=None, wiedervorlagen_datei=None):
             "ideen": ideen_zeilen,
             "aelteste_idee_tage": max((e["alter_tage"] for e in ideen_zeilen), default=None),
             "hinweise": hinweise}
+    from cockpit_kurz import anreichern
+    anreichern("vergessen", daten)
+    return daten
 
 
 def modell_tabellen(text):
@@ -1399,11 +1409,14 @@ def hooks_skripte():
     skripte.extend({"name": name, "zweck": gefunden[name]} for name in sorted(gefunden) if name not in enthalten)
     if not skripte:
         raise ValueError("Skriptkatalog: keine Abschnitte gefunden")
-    return {"hook_eintraege": len(hooks), "huellen": len(list((ROOT / "scripts/hooks").glob("*.sh"))),
+    daten = {"hook_eintraege": len(hooks), "huellen": len(list((ROOT / "scripts/hooks").glob("*.sh"))),
             "python_dateien": python_dateien,
             "hook_dateien": sum(p.is_file() for p in (ROOT / "scripts/hooks").iterdir()),
             "eintraege_gesamt": len(skripte),
             "hooks": hooks, "skripte_gesamt": len(skripte), "skripte": skripte}
+    from cockpit_kurz import anreichern
+    anreichern("hooks_skripte", daten)
+    return daten
 
 
 # E18 (Plan Abschnitt 6, Zeile E18): Herzschlag-Kachel, reine Lesung ohne Schreibaufruf.

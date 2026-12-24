@@ -75,7 +75,8 @@ SCHEMATA = {
             "laufende_woche": LIMIT_WOCHE}}, "ausgeschoepft": int, "gesamt": int,
             "unbekannt": [str], "wochen": int, "pillen": [str], "text": str})},
     "wartende": {"anzahl": int, "aelteste_tage": nullable(int), "eintraege": [{
-        "nr": int, "titel": str, "frage": str, "stand_notiz": nullable(str), "marken": [str],
+        "nr": int, "titel": str, "kurz_text": nullable(str), "kurz_aktuell": nullable(bool),
+        "frage": str, "stand_notiz": nullable(str), "marken": [str],
         "zuletzt_aktiv": nullable(ISO), "alter_tage": nullable(int), "url": str}]},
     "tafel": {"stellungen": [{"schluessel": str, "stellung": ("an", "semi", "aus"),
         "herkunft": ("Tafel", "Grundstellung"), "bezeichnung": str}], "fest_an": [str]},
@@ -153,17 +154,20 @@ SCHEMATA = {
         "juengster_start": ISO, "stand": ("laeuft", "wartet_am_halt", "fehler", "beendet", "ohne_ende_ungeprueft"),
         "text": str, "ticket": nullable(int)}]},
     "tickets": {"offen": int, "wartend": int, "laeuft": int, "geparkt": int, "zuletzt": [{
-        "nr": int, "titel": str, "marken": [str], "zuletzt_aktiv": ISO, "url": str, "text": str,
+        "nr": int, "titel": str, "kurz_text": nullable(str), "kurz_aktuell": nullable(bool),
+        "marken": [str], "zuletzt_aktiv": ISO, "url": str, "text": str,
         "kommentare": [{"id": str, "zeit": ISO, "autor": str, "text": str}]}], "marken_zaehlung": {str: int}},
     "vergessen": {"worker_vorschlaege": nullable(int), "faellige_wiedervorlagen": nullable(int),
         "geparkte_tickets": int, "aufraeum_faelle": nullable(int), "alte_handgriffe": nullable(int),
         "ideen_offen": nullable(int), "hinweise": [str], "aelteste_idee_tage": nullable(int),
-        "ideen": [{"nr": int, "titel": str, "angelegt": ISO, "alter_tage": int, "url": str}]},
+        "ideen": [{"nr": int, "titel": str, "kurz_text": nullable(str), "kurz_aktuell": nullable(bool),
+                   "angelegt": ISO, "alter_tage": int, "url": str}]},
     "modelle": {"basismodelle": int, "abrufnamen": int, "mit_freigabe": int, "bauer_kandidaten": int,
         "pruefer_kandidaten": int, "matrix": [{"modell": str, "hersteller": str, "staerke": str, "rollen": [str]}],
         "je_programm": {str: int}, "je_zugang": {str: int}},
     "hooks_skripte": {"hook_eintraege": int, "huellen": int, "hooks": [{"ereignis": str,
-        "ausloeser": str, "huelle": str, "zweck": str}], "skripte_gesamt": int,
+        "ausloeser": str, "huelle": str, "zweck": str,
+        "kurz_text": nullable(str), "kurz_aktuell": nullable(bool)}], "skripte_gesamt": int,
         "python_dateien": int, "hook_dateien": int, "eintraege_gesamt": int,
         "skripte": [{"name": str, "zweck": str}]},
     "herzschlag": {
@@ -422,6 +426,12 @@ def schema_pruefen(quelle, daten):
         if daten['fest_an'] != list(k['FESTE_SCHLUESSEL']):
             raise ValueError('tafel: feste Halte weichen vom Bestand ab')
     if quelle == "halte":
+        # W14 E5: additive Wortfelder sind bei alten Hüllen optional;
+        # vorhandene Felder werden dennoch streng als Text validiert.
+        for i, zeile in enumerate(daten['protokolle']):
+            for feld in ('halt_wort', 'halt_tipp', 'stellung_wort'):
+                if feld in zeile:
+                    pruefe(zeile[feld], str, f'halte.protokolle[{i}].{feld}')
         if daten["nicht_lesbar"] or len(daten["handgriffe"]) + len(daten["protokolle"]) != daten["offen_gesamt"]:
             raise ValueError("halte: unlesbare Zeilen oder Teilzahlen != offen_gesamt")
         from cockpit_quellen import ALTER_STUFEN

@@ -807,6 +807,96 @@ def test_r4_diagnose_letzte_aussage(welt, kanal):
     assert "[trace]" not in fehler and "startkoordination" not in fehler
 
 
+@pytest.mark.parametrize("kanal", ["stderr", "stderr_tail"])
+def test_e4_diagnose_adapter_meldung_lesbar(welt, kanal):
+    # Naechster: test_r4_diagnose_wortgrenzen; feste Adapter-Aussage darf
+    # durch Ueberschneidung mit Nutzdaten nicht ihre Verneinung verlieren.
+    freigabe_schreiben(welt.freigabe, "handgriff")
+    welt.quellen(hand=["Bitte nicht erfolgreich schalten Vertraulich"])
+    welt.returncode = 1
+    welt.meta.update(run_status="error", abbruch_grund="werkzeuge_abweichung")
+    text = "FEHLER: werkzeuge_abweichung: Probe-result nicht erfolgreich; Vertraulich"
+    if kanal == "stderr":
+        welt.stderr = text
+    else:
+        welt.meta[kanal] = text
+    assert welt.lauf() != 0
+    fehler = " ".join(welt.zeilen()[-1]["fehler"])
+    assert "Probe-result nicht erfolgreich" in fehler
+    assert "Vertraulich" not in fehler
+    assert welt.cache() == {}
+
+
+# Adapter-Vertrag: alle festen abbrechen()-Texte und expandierten Probe-Gruende.
+E4_ADAPTER_MELDUNGEN = (
+    "system/init fehlt",
+    "tools: Liste fehlt oder ist ungueltig",
+    "mcp_servers: Liste fehlt oder ist ungueltig",
+    "tools: gemeldete Liste weicht vom Profil ab",
+    "mcp_servers: gemeldete Liste weicht vom Profil ab",
+    "ungueltige JSON-Zeile", "Ereignis ist kein Objekt",
+    "kein system/init vor dem ersten result", "Probe-result nicht erfolgreich",
+    "Strom/Prozess endete vor vollstaendigem Probe-/Antwort-Ablauf",
+    "JSON-Zeile ueber bestehendem Parser-Deckel",
+    "unvollstaendige JSON-Zeile am Stromende", "stdin vorzeitig geschlossen",
+    "Puls-Riegel vor Probe-Ende")
+
+
+def test_e4_feste_meldungen_adapter_vertrag():
+    # Naechster: test_e4_diagnose_adapter_meldung_lesbar; entdeckt neue Literale
+    # im Adapter, die die Diagnose-Allowlist noch nicht beruecksichtigt.
+    import ast
+    import cockpit_uebersetzer as ue
+    baum = ast.parse((Path(ue.__file__).parent / "cli_adapter.py").read_text(encoding="utf-8"))
+    erwartet = {n.args[0].value for n in ast.walk(baum)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                and n.func.attr == "abbrechen" and n.args
+                and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str)}
+    probe = next(n for n in baum.body if isinstance(n, ast.FunctionDef)
+                 and n.name == "_werkzeug_probe_pruefen")
+    for n in ast.walk(probe):
+        if isinstance(n, ast.Return) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str):
+            erwartet.add(n.value.value)
+        elif isinstance(n, ast.Return) and isinstance(n.value, ast.BinOp) and isinstance(n.value.op, ast.Mod):
+            erwartet.update(n.value.left.value % feld for feld in ("tools", "mcp_servers"))
+    assert set(E4_ADAPTER_MELDUNGEN) == erwartet
+    assert set(ue.ADAPTER_FESTE_MELDUNGEN) == erwartet
+
+
+@pytest.mark.parametrize("meldung", E4_ADAPTER_MELDUNGEN)
+@pytest.mark.parametrize("kanal", ["stderr", "stderr_tail"])
+def test_e4_alle_adapter_meldungen_lesbar(welt, meldung, kanal):
+    # Naechster: test_e4_diagnose_adapter_meldung_lesbar; prueft auch Probe-
+    # Listen und Stromabbrueche mit kollidierenden Woertern und dynamischem Rest.
+    freigabe_schreiben(welt.freigabe, "handgriff")
+    welt.quellen(hand=[meldung + " Vertraulich"])
+    welt.returncode = 1
+    welt.meta.update(run_status="error", abbruch_grund="werkzeuge_abweichung")
+    text = "FEHLER: werkzeuge_abweichung: " + meldung + "; Vertraulich"
+    if kanal == "stderr":
+        welt.stderr = text
+    else:
+        welt.meta[kanal] = text
+    assert welt.lauf() != 0
+    fehler = " ".join(welt.zeilen()[-1]["fehler"])
+    assert "stderr=FEHLER: werkzeuge_abweichung: " + meldung + ";" in fehler
+    assert "Vertraulich" not in fehler
+    assert welt.cache() == {}
+
+
+def test_e4_fester_text_im_dynamischen_rest_geschwaerzt(welt):
+    # Naechster: test_e4_alle_adapter_meldungen_lesbar; feste Saetze ausserhalb
+    # des begruendeten Adapter-Praefixes sind weiterhin Eintragsdaten.
+    freigabe_schreiben(welt.freigabe, "handgriff")
+    welt.quellen(hand=["Probe-result nicht erfolgreich"])
+    welt.returncode = 1
+    welt.stderr = "FEHLER: werkzeuge_abweichung: system/init fehlt; Probe-result nicht erfolgreich"
+    assert welt.lauf() != 0
+    fehler = " ".join(welt.zeilen()[-1]["fehler"])
+    assert "system/init fehlt" in fehler
+    assert "Probe-result nicht erfolgreich" not in fehler
+
+
 def test_r4_diagnose_wortgrenzen(welt):
     # F4: in/an/-/1 treffen Teilstrings, danach sogar den Platzhalter selbst.
     freigabe_schreiben(welt.freigabe, "handgriff")

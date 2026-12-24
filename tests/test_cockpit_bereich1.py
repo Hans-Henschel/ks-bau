@@ -32,8 +32,9 @@ DETAIL_GOLDEN = json.loads(r'''
 ''')
 # W14 E4: Kennzahlseiten lesen dieselben vollständigen daten.eintraege wie die Listen.
 # Nur der zuvor leere Reihenpfad ändert sich; übrige Options-Goldwerte bleiben fest.
-for _kennung in ('w_kpi', 'wv_kpi'):
-    DETAIL_GOLDEN[_kennung]['reihe'] = 'daten.eintraege'
+# W14 E5: hp_kpi liest dieselben vollständigen Protokolle wie hz_prot.
+for _kennung in ('w_kpi', 'wv_kpi', 'hp_kpi'):
+    DETAIL_GOLDEN[_kennung]['reihe'] = 'daten.protokolle' if _kennung == 'hp_kpi' else 'daten.eintraege'
 
 # W14 E2b: Detail-Panels mit b1_daten() nach beauftragtem Kopf-/Listenumbau.
 # Nur Rahmenattribute neutralisiert; Inhalt bleibt vollständig. S9 prüft zusätzlich
@@ -44,8 +45,10 @@ DETAIL_HTML_GOLDEN = {
     # Unabhängiger Vorher-/Nachher-Beleg: test_e4_kein_feld_fehlt_gegenueber_vorher.
     # E4 Review 2fb4ec16057a: fehlende Zeile zeigt wieder den Lückenhinweis.
     # Nur wv_kpi/wv_tab-Detailgoldwerte; Quellmultimenge und Startseite unverändert.
-    'wv_kpi': '46d06e954024c62be33cc9ba4182d6dc7ba8130f4eb00f799438824064159c05',
-    'w_kpi': 'a6baad80e036998b775fcfbea7733799fb1382467d59e9896667a5503ddbd0a2',
+    # W15 Runde 5 q: wv_kpi nur acht data-kurz-Attribute entfernt; DOM sonst gleich (tests_e4_e5.md).
+    'wv_kpi': 'f9142457518c4b5c06e837ca610617b8a87022f5d330c111dd770a20e82e199b',
+    # W15 Runde 5 q: w_kpi nur acht data-kurz-Attribute entfernt; DOM sonst gleich (tests_e4_e5.md).
+    'w_kpi': 'f6f2fe47fe8391c202e837b1fa06feec0c8cc42e84d452bc56968dd7655904eb',
     # E2d: unbekanntes Alter hat data-alter="" statt Rang 0; nur die zwei Handgriffe-Detailgoldwerte.
     # E2g: HTML vor/nach 4c9178295b sonst zeichengleich; nur a.dl-original
     # mit target="_blank" rel="noopener" (Nachweis: bericht_e2b.md, E2g).
@@ -59,13 +62,19 @@ DETAIL_HTML_GOLDEN = {
     # Vergleich: test_handgriffe_seiten_bleiben_nach_umbau_gleich grün; S9 behält
     # den vollständigen Quellfeld-/Multimengenvergleich, Startseiten-Goldwerte unverändert.
     'h_kpi': '096c8f6e890e90d320fc7936eaf9d870768fe8af4b7be09ee7980e509d7ac535',
-    'hp_kpi': 'deba597d09b4cdc323fabb25c2e4e04700a0072e87d60674df6395c17cbf7497',
-    'hz_prot': '4bb451eb36f29ba31cae4ad8dc5a222536ba34b7271eef1fd9cf48ec5f992fad',
+    # W14 E5: nur die zwei beauftragten Protokoll-Panels; S9 prüft vorher
+    # alle Quellwerte samt Links. Unabhängig: E5-Vorher-/Nachher-Vertragstest.
+    # E5 Audit: Gruppenkopf zählt Protokolle; Ticket im Fuß genau einmal als Link.
+    # Nur diese beiden Detail-Goldwerte; S9 prüft alle Quellfelder plus Kurztext/Marke.
+    'hp_kpi': 'c79ec4ebb69a2191d19d214c2d073e370a3a542599b980d33077c040b7871bfa',
+    'hz_prot': '39f8fa792726c8613dd728f298c033c43ad8fa73731e7b8d321eb1a343c674de',
     'hg_tab': '5497038a3ca740990f4938f6617ec8803958ef5f88324139746241c0d3f5aefe',
     'hz_halt': '2c3c6eef07bc824409a8a0ccec820d187ba822dc79754d5cf366914d03076650',
     'hz_alter': '0b633b4d96a9ad844913bbceca4d75e0ff4e901aba708bbd544032e1e1f9d16b',
-    'w_tab': '316b2e5b6f16860a9cacceeaf9368193072d7f04d77307e0411d34c891a84496',
-    'wv_tab': 'ed799f13556d70418fb5c605806112c2f8dc9d089f591b8030620fcaa0fd32d6',
+    # W15 Runde 5 q: w_tab nur acht data-kurz-Attribute entfernt; DOM sonst gleich (tests_e4_e5.md).
+    'w_tab': '5c8f663ef7303c51aaaf1f96e60249294d0d79dda428360d9e131d3f98453056',
+    # W15 Runde 5 q: wv_tab nur acht data-kurz-Attribute entfernt; DOM sonst gleich (tests_e4_e5.md).
+    'wv_tab': '652c3f8e2fa258375482c53da6019d625e894749e95ab75b08095b8aa02efc5d',
     'wv_art': 'cb709860dc91776d10745ecf0e08588aa6c5988d57583c57d74214ea8b047ee6',
 }
 BALKEN_GOLDEN = '''.verteilung{display:flex;flex-direction:column;gap:8px;min-width:0}
@@ -667,6 +676,97 @@ def test_T_LB_S8b(b1):
         assert 'Auslöser:' not in text(z[5]) and '⏸' not in text(z[5])
 
 
+def test_e5_kurzfelder_nicht_als_rohfeld(b1):
+    """Technische Feldnamen fehlen; die nativen Listen behalten ihre Nutzdaten.
+
+    Naechster Test: test_T_LB_S9 sichert B1-Details, nicht Ideen oder gefuellte
+    Kurzfelder. Nur dieser Test faengt die nativen Listen w_kpi, hp_kpi, vg_ideen
+    mit echten Kurzwerten (#5201: w_kpi Runde 4 m, hp_kpi W14 E5, vg_ideen W14 E6).
+    """
+    d = b1_daten()
+    faelle = [('w_kpi', 'wartende', 'eintraege'),
+              ('hp_kpi', 'halte', 'protokolle'),
+              ('vg_ideen', 'vergessen', 'ideen')]
+    for _, quelle, liste in faelle:
+        for row in d[quelle][liste]:
+            row.update(kurz_text='Technischer Kurzsatz', kurz_aktuell=True)
+    p = b1(d)
+    for ident, quelle, liste in faelle:
+        soup = BeautifulSoup(seite.http(p.url + '/api/pages/' + ident + '-detail/content/'),
+                             'html.parser')
+        dom = soup.select_one('#p-' + ident)
+        assert dom is not None, ident
+        assert 'kurz_text' not in text(dom) and 'kurz_aktuell' not in text(dom), ident
+        erwartet = d[quelle][liste]
+        if ident == 'w_kpi':
+            # Runde 4 m/V7: keine KV-Paare mehr; dieselben vollstaendigen
+            # Datensaetze in den nativen Feldern pruefen, nicht die Auswahl kuerzen.
+            rows = dom.select('.dl-eintrag')
+            assert len(rows) == len(erwartet)
+            for node, row in zip(rows, erwartet, strict=True):
+                assert node['data-nr'] == str(row['nr'])
+                assert text(node.select_one('.dl-roh')) == row['titel']
+                # #5201 bindet hier noch keinen Kurzsatz; Ticket und Titel bleiben vollstaendig.
+                assert text(node.select_one('.dl-kurz')) == f"#{row['nr']} {row['titel']}"
+                assert node.select_one('a.dl-original')['href'] == row['url']
+                assert text(node.select_one('.dl-alter')) == f"{row['alter_tage']} Tage"
+                for titel, feld in [('Frage an Dich', 'frage'), ('Stand laut Ticket', 'stand_notiz'),
+                                    ('Marken', 'marken'), ('Zuletzt geändert', 'zuletzt_aktiv')]:
+                    h = next(h for h in node.select('h3') if text(h) == titel)
+                    wert = text(h.find_next_sibling())
+                    if feld == 'marken':
+                        assert [text(m) for m in h.find_next_sibling().select('.pill')] == row[feld]
+                    elif feld == 'zuletzt_aktiv':
+                        # Native Liste formatiert RFC3339 als lokale Zeit, kein time-Element.
+                        assert wert == datetime.fromisoformat(row[feld]).astimezone().strftime('%d.%m.%Y %H:%M')
+                    else:
+                        assert wert == row[feld].strip()
+            continue
+        # W14 E5/E6: hp_kpi und vg_ideen sind gemeinsame Listen statt „Feld für Feld“. Nicht schwächer:
+        # jeder Datensatz der Quelle, zugeordnet über data-pos (Platz in der Quelle), jeder gezeigte Wert
+        # gegen die Quelle; dazu die gültige Kurzfassung als Kurzzeile.
+        rows = dom.select('details.dl-eintrag')
+        assert erwartet and len(rows) == len(erwartet), ident
+        assert sorted(int(n['data-pos']) for n in rows) == list(range(len(erwartet))), ident
+        for node in rows:
+            row = erwartet[int(node['data-pos'])]
+            summary = node.select_one('summary')
+            alter = row['alter_tage']
+            alterwort = ('Alter unbekannt' if alter is None else 'heute' if alter == 0
+                         else '1 Tag' if alter == 1 else f'{alter} Tage')
+            assert text(summary.select_one('.dl-alter')) == alterwort, ident
+            assert text(summary.select_one('.dl-kurz')) == row['kurz_text'], ident
+            assert not node.select('.dl-marke'), ident
+            assert [a['href'] for a in node.select('a.dl-original')] == [row['url']], ident
+            abschnitte = {text(h): h.find_next_sibling() for h in node.select('h3')}
+            if ident == 'vg_ideen':
+                nummer = summary.select_one(f'a[href="{row["url"]}"]')
+                assert text(nummer).startswith(f"#{row['nr']}"), ident
+                assert text(summary.select_one('.dl-titel')) == row['titel'].strip(), ident
+                angelegt = datetime.fromisoformat(row['angelegt']).astimezone()
+                assert re.fullmatch(rf'{angelegt:%d}\.{angelegt:%m}\.(?:{angelegt:%Y})?,? {angelegt:%H:%M}',
+                                    text(abschnitte['Angelegt'])), ident
+                assert text(abschnitte['Alter']) == alterwort, ident
+                continue
+            assert node['data-nr'] == str(row['nr'])
+            assert text(summary.select_one('.dl-ticket')) == f"#{row['nr']}"
+            assert text(summary.select_one('.dl-warum')).endswith(row['wahl'])
+            for klasse, roh in (('.dl-halt', 'halt'), ('.dl-stellung', 'stellung')):
+                wort = summary.select_one(klasse)
+                assert text(wort) == row[roh + '_wort'], (ident, roh)
+                assert f'Original: {row[roh]}' in wort['title'], (ident, roh)
+            assert row['halt_tipp'] in summary.select_one('.dl-halt')['title'], ident
+            assert text(node.select_one('.dl-roh')) == row['frage'].strip()
+            assert text(abschnitte['Gewählt (vorläufig)']) == row['wahl']
+            assert text(abschnitte['So holst Du es zurück']) == row['rueckholweg']
+            ganz = text(node)
+            zustand = {True: 'Ticket offen', False: 'Ticket geschlossen',
+                       None: 'Zustand unbekannt'}[row['ticket_offen']]
+            for wert in (row['halt_wort'], row['stellung_wort'], zustand,
+                         row['ticket_titel'] or 'Titel nicht abrufbar'):
+                assert wert in ganz, (ident, wert)
+
+
 def test_T_LB_S9(b1, request):
     """Fängt verlorene/doppelte Detail-Zeilen, auch geschlossen; nicht Live-Takt."""
     pruefer = request.getfixturevalue('_pruefer_fixture')
@@ -727,8 +827,22 @@ def test_T_LB_S9(b1, request):
                 else:
                     ist.append([detail_text(e.select_one('.dl-roh')), feld(e, 'Auslöser'), feld(e, 'Prüfdatum'),
                                 feld(e, 'Datei'), feld(e, 'Zeile'), feld(e, 'Quelle'), detail_text(e.select_one('.dl-alter'))])
-        elif ident == 'hp_kpi':
-            ist = [[detail_text(r)] for r in dom.select('.w8-quellzeilen>li')]
+        elif ident in ('hp_kpi', 'hz_prot'):
+            # W14 E5: gleiche vollständige Multimenge aus den Volltextfeldern,
+            # einschließlich Rückholweg, Original- und Ticket-Link statt KV/Tabelle.
+            def feld(e, titel):
+                h = next(x for x in e.select('h3') if x.get_text() == titel)
+                return detail_text(h.find_next_sibling())
+            ist = [[detail_text(e.select_one('.dl-feld-ticket')), detail_text(e.select_one('.dl-roh')),
+                    feld(e, 'Gewählt (vorläufig)'), detail_text(e.select_one('.dl-tage')),
+                    e.select_one('a.dl-original')['href'], detail_text(e.select_one('.dl-status')),
+                    detail_text(e.select_one('footer span:not([class])')), detail_text(e.select_one('.dl-halt')),
+                    detail_text(e.select_one('a.dl-original')), feld(e, 'So holst Du es zurück'), detail_text(e.select_one('.dl-stellung')),
+                    e.select_one('footer a:not(.dl-original)')['href'],
+                    # Audit E5: auch sichtbare Kurzzeile und Marke prüfen, nicht nur Volltext.
+                    detail_text(e.select_one('.dl-kurz')),
+                    detail_text(e.select_one('.dl-marke')) if e.select_one('.dl-marke') else '']
+                   for e in dom.select('.dl-eintrag')]
         else:
             ist = []
             for r in dom.select('tbody tr,ul.top5>li,ol.top5>li,dl.kv.top5>dt'):
@@ -749,9 +863,8 @@ def test_T_LB_S9(b1, request):
                 return json.dumps(json.loads(match[0]), ensure_ascii=False, separators=(',', ':'))
             return tuple(re.sub(r'\["[^\[\]]*\]', json_liste, z) for z in row)
         assert Counter(map(norm_zeile, soll)) == Counter(map(norm_zeile, ist)), ident
-        if ident == 'hp_kpi':
-            assert 'nr 90' in text(dom) and 'nr 91' in text(dom)
-        elif ident in ('hg_tab', 'h_kpi', 'hz_prot'):
+        # W14 E5: Protokoll-Schlüssel jetzt lesbar mit #, dieselben Tickets.
+        if ident in ('hg_tab', 'h_kpi', 'hp_kpi', 'hz_prot'):
             assert '#90' in text(dom) and '#91' in text(dom)
     assert detail_hashes == DETAIL_HTML_GOLDEN, json.dumps(detail_hashes, indent=2)
 
@@ -924,12 +1037,14 @@ def test_T_LB_S18(b1):
     p = b1()
     for ident, wort in [('h_kpi', 'Handgriffe'), ('hp_kpi', 'Offene Protokolle')]:
         dom = BeautifulSoup(seite.http(p.url + '/api/pages/' + ident + '-detail/content/'), 'html.parser')
-        # W14 E2: Handgriff-Zahlen im Kopf statt im Panel; Protokolle wie zuvor.
+        # W14 E2/E5: dieselbe Zahl und vollständige Liste, jetzt jeweils im Kopf.
         if ident == 'h_kpi':
             fact = dom.select_one('.detail-kopf .dk-kennzahl')
             assert fact and text(fact.select_one('span')) == 'Handgriffe, die nur Du machen kannst'
             assert text(fact.select_one('b')) == '6'
             assert len(dom.select('#p-h_kpi .dl-eintrag')) == 6
         else:
-            facts = dom.select_one('#p-' + ident + ' .facts')
-            assert any(text(n) == wort + ' 6' for n in facts.select(':scope>div'))
+            fact = dom.select_one('.detail-kopf [data-feld="daten.protokolle.#"]')
+            assert text(fact.select_one('span')) == wort
+            assert text(fact.select_one('b')) == '6'
+            assert len(dom.select('#p-hp_kpi .dl-eintrag')) == 6
