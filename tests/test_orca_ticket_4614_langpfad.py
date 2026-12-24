@@ -203,10 +203,12 @@ class Welt(alt.Fake):
         return ts._werkstuecke(nr)
 
     def grundkopie_pfad(self, projekt):
+        # B'7.3c: ks ist das bisherige Steuer-/Papier-Repo, kein separater Code-Klon.
+        # Sonst liest worktrees() dieselben Ziele erneut als code und verlangt Papier.
         if projekt == ts.WERKZEUG_PROJEKT:
-            return self.ks
+            return getattr(self, "code_klon", self.ablage / projekt / "_haupt")
         if projekt == ts.PAPIER_PROJEKT:
-            return self.root / "papier-fehlt"
+            return getattr(self, "papier_repo", self.ks)
         return self.ablage / projekt / "_haupt"
 
     def _entries(self):
@@ -376,7 +378,10 @@ def _papier_grundkopie(w, zweig="ticket/2118-papier"):
     """Echte Papier-Grundkopie ausserhalb der Ablage (im Betrieb Hauptordner), mit Ticket-Zweig
     (Zweig steht auf main, `origin/main` ist gepusht und gefetcht) und ohne Ordner/ Eintrag
     unter `<Ablage>/kalter-stern/<nr>`."""
-    haupt = w.grundkopie_pfad(ts.PAPIER_PROJEKT)
+    # Nur die Zwei-Repo-Faelle machen den bisherigen Steuerklon zum Code-Klon;
+    # deren Papier-Repo ist ein eigener, frischer Wegwerf-Git-Baum (keine Doppelanlage).
+    w.code_klon = w.ks
+    w.papier_repo = haupt = w.root / "papier-repo"
     origin = w.root / "papier-origin.git"
     _git_direct(w.root, "init", "--bare", str(origin))
     _git_direct(w.root, "init", "-b", "main", str(haupt))

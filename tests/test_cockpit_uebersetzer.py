@@ -221,7 +221,8 @@ BEIDE = {"e1": A["kurz"], "e2": B["kurz"]}
 
 def test_antwort_vorrede_plus_codeblock():
     ue = importlib.import_module("cockpit_uebersetzer")
-    beleg = json.loads((ROOT / "docs/belege/cockpit_w15/schirm_adapter.json").read_text(encoding="utf-8"))
+    # Papier ist im ks-bau-Klon getrennt; unveraenderter Beleg als reine Testdaten (Regel 1).
+    beleg = json.loads((ROOT / "tests/fixtures/cockpit_w15/schirm_adapter.json").read_text(encoding="utf-8"))
     ids = [f"s{i:02d}" for i in range(1, 9)]
     ergebnis = ue.antwort_lesen(beleg["raw_output"], ids)
     # Fixture: echte Antwort mit Vorrede; Grenzen 14 Woerter/120 Zeichen gelten auch hier.

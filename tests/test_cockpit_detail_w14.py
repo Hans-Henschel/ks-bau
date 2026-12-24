@@ -2244,7 +2244,7 @@ def test_handgriffe_seiten_bleiben_nach_umbau_gleich(e2, tmp_path):
 def _messskript(tmp_path, monkeypatch, *argumente):
     """Kopie des Messskripts in einem Wegwerf-Repo als Modul, Messfunktionen ersetzt (kein Glance, kein Browser).
 
-    Die Kopie lenkt ROOT und damit jede Vorgabe-Ausgabe nach tmp; die Argumente liest das Skript beim Import.
+    Die Kopie lenkt ROOT und den getrennten Papier-Ort nach tmp; Argumente werden beim Import gelesen.
     """
     repo, live = tmp_path / 'repo', tmp_path / 'lokal/ks-bau/cockpit/assets/daten'
     cockpit = repo / 'tools/cockpit'
@@ -2253,6 +2253,8 @@ def _messskript(tmp_path, monkeypatch, *argumente):
                         ignore=shutil.ignore_patterns('__pycache__'))
         live.mkdir(parents=True)
         (live / 'halte.json').write_text('{"daten": {}}', encoding='utf-8')
+    # B'7.3c: Vorgabe-Ausgaben folgen papier_basis(), nicht mehr allein ROOT (H5).
+    monkeypatch.setenv('KS_PAPIER_ROOT', str(repo))
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'lokal'))
     monkeypatch.setattr(sys, 'path', list(sys.path))
     monkeypatch.setattr(sys, 'argv', ['messung_detailseiten.py', *argumente])

@@ -82,6 +82,8 @@ def test_5329_t18c_fernrest_setzt_fort(tmp_path, monkeypatch, capsys, befehl, zu
     target.werk.rmdir()
     target.target.rmdir()
     target.w_entry, target.ziele, target.state = False, [], zustand
+    # Ordnerloser Alt-Weg als Voraussetzung wie Nachbesserung 1; Fern-Rest-Schutz bleibt echt.
+    monkeypatch.setattr(ot, "weg_erkennen", lambda *a, **k: "alt")
     original_gh = target.gh
 
     def gh(*args):
@@ -142,6 +144,8 @@ def test_5329_t18c_rest_schutz(tmp_path, monkeypatch, capsys, stelle, fehler, ge
     Does not catch a session starting after the last read.
     """
     w = WerkRuhe5329(tmp_path, monkeypatch)
+    # Wie Nachbesserung 1: Alt-Voraussetzung, keine Attrappe der Rest-/Raeum-Schutzpruefung.
+    monkeypatch.setattr(ot, "weg_erkennen", lambda *a, **k: "alt")
     w.werk.rmdir()
     w.target.rmdir()
     w.w_entry, w.ziele = False, []
@@ -262,6 +266,8 @@ def test_5329_r4_rest_werkstueck_nummer(tmp_path, monkeypatch, capsys, stelle):
     from scripts import ticket_sitzung
 
     w = WerkRuhe5329(tmp_path, monkeypatch)
+    # Wie Nachbesserung 1: Alt-Voraussetzung; Erkennung neuer Werkstuecke bleibt echt.
+    monkeypatch.setattr(ot, "weg_erkennen", lambda *a, **k: "alt")
     w.werk.rmdir()
     w.target.rmdir()
     w.w_entry, w.ziele = False, []

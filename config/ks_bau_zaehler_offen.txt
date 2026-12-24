@@ -10,8 +10,7 @@ C5	scripts/ks_abgleich_rechner.py	1
 C5	tests/test_5115_beispiele.py	1
 C5	tests/test_audit_code_review.py	11
 C5	tests/test_cockpit_detail_w14.py	4
-C5	tests/test_cockpit_erzeuger.py	2
-C5	tests/test_cockpit_uebersetzer.py	4
+C5	tests/test_cockpit_uebersetzer.py	3
 C5	tests/test_ks_abgleich_rechner.py	1
 C5	tests/test_ks_abgleich_rechner_fern.py	1
 C5	tests/test_startkoordination_gl47.py	1

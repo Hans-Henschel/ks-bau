@@ -187,8 +187,8 @@ def test_ticket_offen_nullable_schema():
 
 @pytest.mark.parametrize('pfad', [
     'scripts/cockpit_uebersetzer.py',
-    'docs/belege/cockpit_w15/fremdloesung/skripte/chrome_lauf.py',
-    'docs/belege/cockpit_w15/fremdloesung/skripte/surgite_lauf.py',
+    # Regel 2: chrome_lauf.py/surgite_lauf.py sind Papier-Skripte; deren
+    # AST-Pruefung laeuft unveraendert in kalter-stern, nicht im ks-bau-Codeklon.
     'tests/test_cockpit_erzeuger.py'])
 def test_r2_fenster_pruefer_neue_starts(pfad):
     # Bestand: test_adapter_starten_ohne_stoppuhr; neu: echte ks-gate-AST-Pruefung.

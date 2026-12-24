@@ -455,7 +455,7 @@ def _docwacht_kern_vorladen():
     gp._docwacht_kern_lokal()
     # Gleiche Ursache: `import kontra` laeuft in gp erst beim ersten Treue-/Kontra-Pfad
     # (kontra.py:34 -> wurzeln.arbeitsbaum() -> git rev-parse) und kollidiert mit dem Patch.
-    import kontra  # noqa: F401
+    __import__("kontra")  # Nur Vorladen; kein unbenutzter Import fuer pyflakes.
     yield
 
 
@@ -2741,9 +2741,11 @@ def _wb3_finding(model, verdict=None, sauber=True, blockers=None, note=""):
 # --- (a) argv byte-genau je Knoten -----------------------------------------
 
 
-def test_wb3_a_kontra_node_argv_byte_genau(monkeypatch):
+def test_wb3_a_kontra_node_argv_byte_genau(monkeypatch, tmp_path):
     """Abnahme (a): `python scripts/kontra.py run --native N --plan-doc P`
     byte-genau — je plan_docs EIN --plan-doc-Paar (append-Vertrag)."""
+    # Getrennte Papier-Aufloesung seit B'7.3c: Wegwerf-Wurzel statt echtem Ticket.
+    monkeypatch.setattr(gp, "REPO_ROOT", tmp_path)
     doc = _wb3_state()["plan_docs"][0]
     calls = []
 
@@ -2870,10 +2872,12 @@ def test_e8_beispiel_4_keins_laesst_alle_pruefbefehle_bytegleich(tmp_path, monke
     assert runner.call_args_list[0] == runner.call_args_list[1]
 
 
-def test_wb3_a_gegencheck_node_argv_byte_genau(monkeypatch):
+def test_wb3_a_gegencheck_node_argv_byte_genau(monkeypatch, tmp_path):
     """Abnahme (a): `python scripts/gegencheck.py --native N --prompt-file P
     --pruef-art plan` byte-genau (Plan-Doc, nicht Code; eigene Felder, keine
     Kollision mit pruefen_node/--pruef-art audit)."""
+    # Getrennte Papier-Aufloesung seit B'7.3c: Wegwerf-Wurzel statt echtem Ticket.
+    monkeypatch.setattr(gp, "REPO_ROOT", tmp_path)
     doc = _wb3_state()["plan_docs"][0]
     calls = []
 
@@ -4133,6 +4137,8 @@ def test_docwacht_kern_nicht_ladbar_heutige_beschriftung(monkeypatch, capsys):
 
 
 def test_graph_reicht_notausgang_durch(tmp_path, monkeypatch):
+    # Wie die argv-Vertragstests: keine Papier-Suche im echten ks-bau-Ticket.
+    monkeypatch.setattr(gp, "REPO_ROOT", tmp_path)
     doc = _wb3_state()["plan_docs"][0]
     state = _wb3_state(docwacht_notausgang="Probe-Grund")
     calls = []

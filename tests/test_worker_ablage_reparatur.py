@@ -2,10 +2,13 @@
 
 Alles in einer Wegwerf-Ablage (conftest setzt KS_ABLAGE_ORDNER auf tmp_path); nie die echte Ablage.
 """
+import json
 import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 SKRIPTE = Path(__file__).resolve().parents[1] / "scripts"
 if str(SKRIPTE) not in sys.path:
@@ -16,6 +19,21 @@ import worker_ablage  # noqa: E402
 import worker_ablage_reparatur as rep  # noqa: E402
 
 LECK = "2026-12-01T09:00:00+00:00"
+
+
+@pytest.fixture(autouse=True)
+def _wegwerf_werkstatt(tmp_path, monkeypatch):
+    # ks-bau enthaelt kein Worker-Papier: nur die benoetigten Zeitplan-Daten,
+    # echter zeitplan_pfad()/JSON-Leseweg statt Zugriff auf die echte Werkstatt.
+    werkstatt = tmp_path / "werkstatt"
+    daten = werkstatt / "docs/worker/zeitplan.json"
+    daten.parent.mkdir(parents=True)
+    # 240 min: bisheriger Zeitplan-Wert (kalter-stern/docs/worker/zeitplan.json:5),
+    # keine neue/erhoehte Wartezeit; bestimmt nur das Alter vorhandener Marken.
+    daten.write_text(json.dumps({"zeitzone": "Europe/Berlin", "lauf_frist_min": 240, "routinen": [
+        {"routine": name} for name in ("newsfeed", "pakete", "langfuse-sicherung", "go-nachpruefung")
+    ]}), encoding="utf-8")
+    monkeypatch.setenv("REPO_ROOT", str(werkstatt))
 
 
 def _zeile(id, body, datum="2026-12-10", routine="andere"):

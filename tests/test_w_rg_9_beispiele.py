@@ -132,6 +132,8 @@ def graph_welt(monkeypatch, tmp_path):
     (haupt / "selbstlauf.json").write_text(json.dumps({"standard": "aus", "sets": {
         "set-" "r-10": "aus"}}), encoding="utf-8")
     monkeypatch.setattr(gp, "DEFAULT_MAIN_ROOT", str(haupt))
+    # Getrenntes Papier seit B'7.3c: Plan bleibt in dieser Wegwerf-Testwelt im eigenen Runtime-Baum.
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(_REPO_ROOT))
     monkeypatch.setattr(gp, "_current_head_sha", lambda cwd: "deadbeef")
     basis = Path(_REPO_ROOT) / "_runtime" / "_pytest"
     basis.mkdir(parents=True, exist_ok=True)
@@ -254,12 +256,14 @@ def test_beispiel_10_schwellen_ohne_selbstlauf(tmp_path):
     ohne `scripts/selbstlauf.py` oder `selbstlauf.json` zu oeffnen oder zu importieren."""
     # Kennung aus einem Ticket-Ordner-Pfad unter dem Ticket-Dach des Bau-Systems (reine
     # Pfad-Auswertung, der Ordner muss nicht existieren): `<Hauptordner>.worktrees/8802`.
-    import wurzeln
-    ort = wurzeln.DEFAULT_MAIN_ROOT + ".worktrees/8802"
+    # Seit Systemort-Trennung ist DEFAULT_MAIN_ROOT nicht zwingend das Ticket-Dach.
+    # Explizites Wegwerf-Dach prueft weiterhin die echte Kennungsauswertung.
+    dach = tmp_path / "haupt.worktrees"
+    ort = dach / "8802"
     huelle = tmp_path / "sperr_huelle.py"
     huelle.write_text(SPERR_HUELLE, encoding="utf-8")
     protokoll = tmp_path / "verstoesse.json"
-    env = dict(os.environ)
+    env = dict(os.environ, KS_TICKET_WORKTREES=str(dach))
     lauf = subprocess.run(
         [sys.executable, str(huelle), str(protokoll),
          os.path.join(_SCRIPTS, "kontext_fuellstand.py"),
@@ -337,7 +341,9 @@ def _stamm_kopie(tmp_path):
                                                            encoding="utf-8")
     gefunden = [str(p) for p in stamm.rglob("selbstlauf*")]
     assert gefunden == [], gefunden
-    env = dict(os.environ, KS_SELBSTLAUF_MELDER_CACHE_MS="0")
+    # Das Git-Merkmal allein ueberstimmt KS_SYSTEM_ORT nicht; Test-Dach explizit setzen.
+    env = dict(os.environ, KS_SELBSTLAUF_MELDER_CACHE_MS="0",
+               KS_TICKET_WORKTREES=str(stamm.parent))
     env['KS_TEST_V2_FIXTURE'] = __import__('pathlib').Path(_REPO_ROOT, 'tests/oc_v2_fixture.mjs').as_uri()
     for still in ("KS_OC_SITZUNG_ART", "KS_SELBSTLAUF_STILL"):
         env.pop(still, None)
