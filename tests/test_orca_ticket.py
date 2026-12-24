@@ -246,7 +246,7 @@ def test_5329_t26_startfehler_gegen_unklar(tmp_path, monkeypatch, fehler):
     Naechster GL36 prueft Fehler nach handle, nicht sicheren lokalen Nichtstart.
     """
     # V7 (B′7.3 (c)): die Vorgabe des Schalters ist jetzt `ks-bau`; dieser Fern-Weg-Test bildet den Alt-Weg ab
-    # (Fern ist bei `ks-bau` gesperrt, siehe fern_sperre()).
+    # (seit B′7.5a laeuft der Fern-Weg auch bei `ks-bau`; `alt` bleibt hier ausdruecklich gewaehlt).
     monkeypatch.setenv("KS_TICKET_WEG", "alt")
     caller = ot.Naht()
     monkeypatch.setattr(ot, "klon_pfad", lambda *_: str(tmp_path))
@@ -9903,7 +9903,7 @@ def _gl36_transport_probe(welt, monkeypatch, tmp_path, importfehler=False, gitfe
                           pfadfehler=False):
     """Fuehrt den echten Payload aus; nur Import-/Git-/Terminal-Grenzen sind ersetzt."""
     # V7 (B′7.3 (c)): die Vorgabe des Schalters ist jetzt `ks-bau`; dieser Fern-Weg-Test bildet den Alt-Weg ab
-    # (Fern ist bei `ks-bau` gesperrt, siehe fern_sperre()).
+    # (seit B′7.5a laeuft der Fern-Weg auch bei `ks-bau`; `alt` bleibt hier ausdruecklich gewaehlt).
     monkeypatch.setenv("KS_TICKET_WEG", "alt")
     import base64
     import builtins
@@ -11782,10 +11782,9 @@ def test_5327_19_ks_bau_repo_fuer_lokale_suche(welt_5327, monkeypatch, fern):
     # Beide Faelle koordinieren fern, einmal nach Neuanlage, einmal bereits erreichbar.
     # Der Koordinator legt selbst kein Papier an; die Terminal-Prozessgrenze ist gefaekt.
     w.fern_erreichbar = not fern
-    # V7: B'7 sperrt ks-bau-Fern-Tickets weiterhin; #5327 prueft darunter die Repo-Wahl des Koordinators.
-    # Beide Zusicherungen behalten: oeffentlich wirkungslos gesperrt, Koordinator mit ausdruecklichem Klon geprueft.
-    assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 1
-    assert not orca_calls(w, "terminal", "create") and not sets_5327(w)
+    # B′7.5a: die ks-bau-Fern-Sperre von B'7.3 (b) ist gefallen; `auf --rechner` laeuft jetzt selbst
+    # (Exit 0) und benutzt denselben Koordinator-Weg wie der direkte Aufruf unten — die Repo-Wahl bleibt die Zusicherung.
+    assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
     ot.fern_starten(w, SimpleNamespace(nr="2700", rechner="hans-mini", rolle=None),
                    os.environ[ot.SESSION_VAR], "ticket", lokaler_klon=klon)
     if fern:
@@ -12007,13 +12006,11 @@ def test_5327_24_fern_bestand_nur_belegtes_ziel(welt_5327, monkeypatch, capsys, 
             raise ot.Abbruch("lokale Repo-Id nicht lesbar")
         monkeypatch.setattr(w, "repo_id", repo_id)
     if grund == "repo-fehler":
-        # V7: ks-bau-Fern-Sperre bleibt am Einstieg; die #5327-Fehlerbehandlung separat am echten Koordinator pruefen.
-        assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 1
-        assert not orca_calls(w, "terminal", "create") and not sets_5327(w)
-        ot.fern_starten(w, SimpleNamespace(nr="2700", rechner="hans-mini", rolle=None),
-                       os.environ[ot.SESSION_VAR], "ticket", lokaler_klon=ts.ks_bau_klon())
-    else:
-        assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
+        # B′7.5a: die ks-bau-Fern-Sperre von B'7.3 (b) ist gefallen; der Fern-Start laeuft wie bei den
+        # uebrigen Gruenden selbst (Exit 0) und zeigt die #5327-Fehlerbehandlung am echten Lauf:
+        # Warnung „Lokale Repo-Id nicht lesbar“, kein Set, keine zweite Anlage.
+        pass
+    assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
     out = capsys.readouterr().out
     assert not sets_5327(w)
     assert w.shows[("hans-mini", ot.norm(kind["path"]))].get("parentWorktreeId") is None

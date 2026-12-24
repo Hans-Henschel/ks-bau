@@ -7450,7 +7450,10 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None, *, o
         if lesend:
             # (`from orca_ticket import *` fuehrt Unterstrich-Namen wie _stand_im_ordner nicht mit.)
             if b.zustand != "CLOSED":
-                _, tor = praxis_freigabe(naht, nr, lesend=True)
+                # B'7.5a (b) Punkt 3: das ks-bau-Tor am Ziel wie in `_beenden()` (Code-Seite ueber die
+                # Naht, der Quelltext laeuft im Ziel-Klon); ein Alt-Ticket bleibt ohne `code=`.
+                _, tor = praxis_freigabe(naht, nr, lesend=True,
+                                         code=code_seite(naht, b.ziel.pfad) if b.ziel.repo is not None else None)
                 print(tor)
             daten = orca_liste(naht, lokaler_pfad=ziel.pfad)
             belege = {norm(ziel.pfad): lokal_belegt(daten, ordner=ziel.pfad)}
@@ -7468,23 +7471,10 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None, *, o
         naht.orca = original
 
 
-# B'7.3 (b), E7-7: Der Fern-Weg (`--rechner`) startet am anderen Rechner `orca_ticket.py auf` im festen Klon; dort
-# liefe der Skriptsatz mit seiner eigenen Vorgabe und legte ein Ticket ausserhalb von ks-bau an (Plan Z3). Bis die
-# Park-Welle P-B'3b (Klon-Suche je Rechner) gebaut ist, gibt es bei `ks-bau` keine Fern-Tickets. Die Meldung nennt
-# keinen Ausweg ueber den Schalter KS_TICKET_WEG: ein so am Fern-Rechner angelegtes Ticket widerspraeche Z3.
-FERN_SPERRE_TEXT = ("Fern-Weg (--rechner) ist fuer ks-bau-Tickets noch nicht gebaut (Park P-B′3b); "
-                    "bis dahin gibt es keine Fern-Tickets, nur lokale; nichts geaendert")
-
-
-def fern_sperre():
-    """Bricht den Fern-Weg bei der Ticket-Vorgabe `ks-bau` vor jeder Wirkung laut ab (E7-7)."""
-    from ticket_sitzung import ticket_weg
-    try:
-        weg = ticket_weg()
-    except SystemExit as exc:
-        raise Abbruch(str(exc.code)) from exc
-    if weg == "ks-bau":
-        raise Abbruch(FERN_SPERRE_TEXT)
+# B'7.5a (b): Der Fern-Weg (`--rechner`) laeuft auch fuer `ks-bau`-Tickets; die Sperr-Tafel von B'7.3 (b) (E7-7,
+# Park P-B′3b) ist gefallen. `auf --rechner` traegt den geprueften Schalter als Zuweisung an den Zielrechner
+# (`fern_weg_zuweisung()`), `ende`/`ruhen`/`neustart` tragen keinen Schalter: dort erkennt der Zielrechner den Weg
+# am eigenen Ticket-Ordner (`weg_von()`). Abweichung zwischen lokalem Beleg und Schalter bricht `starten()` laut ab.
 
 
 def fern_weg_zuweisung():
@@ -7530,7 +7520,7 @@ def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende"):
     Wert: FERN_LESEPAUSE_S=0.5 s, Quelle: bestehender #3202-Fernweg; Konsequenz:
     maximal zwei Leseabfragen/s, keine Laufzeitkappe und kein lokaler Ersatzpfad.
     """
-    fern_sperre()                     # B'7.3 (b): vor klon_pfad und vor jeder Wirkung
+    # B'7.5a (b): keine Zuweisung im Fern-Befehl und im Ersatz-Text; der Zielrechner erkennt den Weg am Ordner.
     klon = klon_pfad(naht, umgebung)  # vor jeder Aenderung; bei Zweifel lauter Abbruch
     from ticket_sitzung import PAPIER_PROJEKT, _weg_herkunft
     herkunft = naht.git("remote", "get-url", "origin").stdout
@@ -7546,8 +7536,8 @@ def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende"):
     ticket_arg = str(nr) if befehl == "neustart" else "--ticket " + str(nr)
     wort = "" if befehl == "neustart" else " mit demselben Hans-Wort"
     ersatz = (f'Ersatz: am {ort} im Klon {klon} als Planer/Manager '
-              f'`{fern_weg_zuweisung()}python scripts/orca_ticket.py {befehl} {ticket_arg}`'
-              f' (PowerShell, mit dem Schalter wie der Fern-Befehl){wort} '
+              f'`python scripts/orca_ticket.py {befehl} {ticket_arg}`'
+              f' (PowerShell){wort} '
               'ausfuehren; zuvor Orca dort starten bzw. Verbindung pruefen')
     handle, ausgabe, ergebnis_text, fehler, fehlergrund, vorher = None, [], None, None, None, None
     fernzustand = None
@@ -7654,8 +7644,7 @@ finally:
 
         befehl = ("& { $ksExit = 1; try { "
                   f"Set-Location -LiteralPath {ps(klon)} -ErrorAction Stop; "
-                  + fern_weg_zuweisung()
-                  + f"python -c {ps(python)}; $ksExit = $LASTEXITCODE "
+                  f"python -c {ps(python)}; $ksExit = $LASTEXITCODE "
                   "} catch { Write-Output $_; $ksExit = 1 } "
                   'finally { Write-Output ("KS_ENDE_EXIT " + $ksExit) } }')
         try:
@@ -8738,8 +8727,6 @@ def starten(naht, args):
     (`modell_aufloesen`: `opencode` ohne `--model` bekommt `OPENCODE_VORGABE_MODELL`; erlaubt ist
     nur die Freigabe `routing` der Modellkarte); die Ausgabe nennt das Modell."""
     from ticket_sitzung import ticket_weg, ks_bau_klon, ticket_projekt_pruefen, papier_pfad, _ticket_ordner_zweig
-    if args.rechner:
-        fern_sperre()                        # B'7.3 (b): vor jeder Wirkung, vor klon_pfad und vor dem ks-bau-Klon
     worker = args.ohne_start
     sitzung = args.starter[len("orca_session_id:"):] if worker else os.environ.get(SESSION_VAR, "").strip()
     if not worker:
@@ -8752,18 +8739,27 @@ def starten(naht, args):
     # (`--titel`) oder wegloses Ticket nimmt den Schalter. Ein unklarer Fall endet laut vor jeder Wirkung.
     weg = None
     if args.rechner and args.nr is not None and not args.titel:
-        # Audit 45755a55a9b6 (cr-7): bei `auf --rechner` liegt der Ordner am anderen Rechner; die lokale Weg-Erkennung (Klon,
-        # Vermerk, Papier-Ordner) sagt dort nichts, dort gilt wie vor U3 allein `fern_sperre()` (der Schalter). Nur ein eindeutiger
-        # lokaler ks-bau-Beleg (eigener Ordner aus dem ks-bau-Klon) sperrt zusaetzlich (cr-3: Sperre folgt dem erkannten Weg).
+        # B'7.5a (b) Punkt 2 (statt der Sperre von B'7.3 (b)): bei `auf --rechner` liegt der Ordner am anderen
+        # Rechner; die lokale Weg-Erkennung (Klon, Vermerk, Papier-Ordner) sagt dort nichts. Weicht ein eindeutiger
+        # lokaler Beleg vom Schalter ab, bricht der Start vor jeder Wirkung ab und nennt den passenden Aufruf
+        # (Sonst legte am Ziel ein zweites Ticket im falschen Repo an). Ohne eindeutigen Beleg gilt der Schalter.
         for z in worktrees(naht, lesend=True, nr=str(args.nr)):
             if z.nr != str(args.nr) or z.prunable or z.pfad is None or not Path(z.pfad).is_dir():
                 continue
             try:
                 beleg = weg_erkennen(naht, args.nr, z.pfad)
             except Abbruch:
-                continue                         # kein eindeutiger Beleg: es gilt allein die Sperre des Schalters
-            if beleg == "ks-bau":
-                raise Abbruch(FERN_SPERRE_TEXT)
+                continue                         # kein eindeutiger Beleg: es gilt der Schalter
+            try:
+                schalter = ticket_weg()
+            except SystemExit as exc:
+                raise Abbruch(str(exc.code)) from exc
+            if beleg != schalter:
+                raise Abbruch(
+                    f"Ticket #{args.nr} liegt im Ordner {z.pfad} am Weg `{beleg}`, der Schalter KS_TICKET_WEG "
+                    f"steht aber auf `{schalter}`; nichts geaendert. Aufruf mit dem Ordner-Weg: "
+                    f"`$env:KS_TICKET_WEG = '{beleg}'; python scripts/orca_ticket.py auf {args.nr} "
+                    f"--rechner {args.rechner}` (KS_TICKET_WEG={beleg})")
     elif args.nr is not None and not args.titel:
         vorhandene = [z for z in worktrees(naht, nr=str(args.nr)) if z.nr == str(args.nr)]
         if len(vorhandene) > 1:                  # Runde 8 cr-5: kein stilles `[0]`, Abbruch vor der Weg-Erkennung
