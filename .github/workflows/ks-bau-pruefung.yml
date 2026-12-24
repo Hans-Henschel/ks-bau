@@ -8,8 +8,8 @@
 # Jobs und Merge-Weg (Wert | Quelle | Folge):
 # - ks-gate, gitleaks: an jedem Merge-Antrag aus diesem Repo | Muster ks-gate-push.yml der Werkstatt, dort nur im
 #   Mergify-Pruefzweig | sie sind hier Einreih-Bedingung (.mergify.yml queue_conditions) und Merge-Bedingung.
-# - ks-tests-teil 1..5 + ks-tests: an jedem Merge-Antrag aus diesem Repo (auch im Mergify-Pruefzweig) und per
-#   Handlauf | Muster ks-tests-pc.yml (Weg github: 5 Teile, -n = Kernzahl, Teilung scripts/ci_teststufe.py) |
+# - ks-tests-teil 1..20 + ks-tests: an jedem Merge-Antrag aus diesem Repo (auch im Mergify-Pruefzweig) und per
+#   Handlauf | Muster ks-tests-pc.yml (Weg github: 20 Teile, -n = Kernzahl, Teilung scripts/ci_teststufe.py) |
 #   ks-tests ist Einreih- und Merge-Bedingung (.mergify.yml). Grund (Befund 144-t3547): ein Antrag auf dem Stand
 #   von main landet per Direct Merge ohne Pruefzweig; liefe ks-tests nur dort, landete er ungeprueft. Preis: ein
 #   zweiter Lauf, wenn Mergify doch einen Pruefzweig anlegt (main ist inzwischen weiter).
@@ -24,7 +24,10 @@
 # - Pakete requirements-ci-hosted.txt | pip freeze des Werkstatt-Runner-venvs (Kopf der Datei) | nicht installierbar: rot.
 # - timeout-minutes 90 je Teil | uebernommen aus ks-tests-pc.yml (BAUCH, dort begruendet) | laenger: Teil rot.
 # - --timeout 900 thread | uebernommen aus ks-tests-pc.yml (BAUCH) | Haenger: Lauf rot.
-# - Teile 5 | ks-tests-pc.yml Weg github, Messreihe M3 2026-11-05 | 5 Rechner je Landung.
+# - Teile 20 | Ticket kalter-stern#5572, gerechnet aus den Dauern von Lauf 51683723604 (Probe, noch nicht abgenommen) |
+#   20 Rechner je Landung.
+# - uv 0.14.0 ueber astral-sh/setup-uv v10.4.2 (SHA-Pin) | Ticket kalter-stern#5572 | installiert unter Windows gehostet
+#   dieselben Pins; Zwischenspeicher-Schluessel traegt Python-Version und Hash von requirements-ci-hosted.txt.
 # - gitleaks v8.30.1 + SHA256 | ks-gate-push.yml (Pruefsumme aus gitleaks_8.30.1_checksums.txt) | falsche Summe: rot.
 # - junit-Artefakte 7 Tage | BAUCH wie ks-tests-pc.yml | nur Fehlersuche.
 name: ks-bau-pruefung
@@ -222,7 +225,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        teil: [1, 2, 3, 4, 5]
+        teil: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     env:
       PYTHONUTF8: "1"
       GIT_TERMINAL_PROMPT: "0"
@@ -233,7 +236,7 @@ jobs:
       GIT_AUTHOR_EMAIL: "ks-runner@ks-pc.invalid"
       GIT_COMMITTER_NAME: "ks-runner"
       GIT_COMMITTER_EMAIL: "ks-runner@ks-pc.invalid"
-      KS_TEILE: "5"
+      KS_TEILE: "20"
       KS_TEIL: ${{ matrix.teil }}
     steps:
       - name: Checkout (exakt der PR-Kopf)
@@ -250,6 +253,14 @@ jobs:
         with:
           python-version: '3.12.10'
 
+      - name: uv mit Paket-Zwischenspeicher
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.14.0'
+          enable-cache: true
+          cache-dependency-glob: requirements-ci-hosted.txt
+
       - name: Umgebung Windows (venv, Pakete, PATH, Temp)
         if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
@@ -261,7 +272,7 @@ jobs:
           & $env:PY -m venv $venv
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::venv nicht anlegbar"; exit 1 }
           $venvPy = Join-Path $venv 'Scripts\python.exe'
-          & $venvPy -m pip install -r requirements-ci-hosted.txt
+          & uv pip install --python $venvPy --compile-bytecode -r requirements-ci-hosted.txt
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::Pakete nicht installierbar (keine Ersatz-Pins)"; exit 1 }
           $gitUsr = 'C:\Program Files\Git\usr\bin'
           if (-not (Test-Path -LiteralPath $gitUsr)) { Write-Host "::error::Git-usr\bin fehlt ($gitUsr)"; exit 1 }
@@ -321,7 +332,7 @@ jobs:
           echo "KS_PY=$RUNNER_TEMP/ks-venv/bin/python" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/ks-venv/bin" >> "$GITHUB_PATH"
 
-      - name: Teststufe waehlen (Teil ${{ matrix.teil }} von 5)
+      - name: Teststufe waehlen (Teil ${{ matrix.teil }} von 20)
         id: stufe
         shell: bash
         run: |
@@ -342,8 +353,8 @@ jobs:
           if [ -z "$AUSWAHL" ] || [ ! -f "$AUSWAHL" ]; then echo "::error::Auswahl-Datei fehlt ('$AUSWAHL')"; exit 1; fi
           n=$(nproc 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-}")
           if [ -z "$n" ]; then echo "::error::Kernzahl nicht bestimmbar"; exit 1; fi
-          # Eigener Rechner (5.3b): alle 5 Teile teilen sich einen Mini-Rechner; -n 2 je Teil = 10 Arbeiter wie die
-          # Werkstatt dort (ks-tests-pc.yml: 2 Teile je -n 5). Mit -n = Kernzahl je Teil lief der Rechner voll
+          # Eigener Rechner (5.3b): alle 20 Teile teilen sich die Mini-Rechner; -n 2 je Teil (bei 5 Teilen 10 Arbeiter wie die
+          # Werkstatt dort (ks-tests-pc.yml: 2 Teile je -n 5); 20 Teile auf dem Mini sind ungemessen. Mit -n = Kernzahl je Teil lief der Rechner voll
           # (Lauf 48693181862: WinError 1455 Auslagerungsdatei, Zeitueberschreitungen in 15 Faellen).
           if [ "$KS_RECHNER" != "github-hosted" ]; then n=2; fi
           echo "Teil $KS_TEIL (${{ runner.os }}, -n $n): $(wc -l < "$AUSWAHL") Testdateien"
