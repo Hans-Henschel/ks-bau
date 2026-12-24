@@ -25,6 +25,43 @@ from start_hilfe import verborgen_kwargs
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize("zeitfehler", [False, True])
+def test_semgrep_lauf_hat_keine_versteckte_zeitgrenze(tmp_path, monkeypatch, zeitfehler):
+    """T7-80: echter Adapter/Zaehler ohne Datei-Timer; errors bleibt Exit 2.
+    Naechster Test test_zaehler_semgrep_prozessvertrag_ohne_installation
+    prueft weder die geerbte Zeitgrenze noch errors trotz Prozess-Exit 0.
+    V8-Abweichung: --timeout 0 entfernt den versteckten Produkt-Timer;
+    Beleg: Probelauf 51544229242, semgrep 1.190.0 --help (Vorgabe 5 s).
+    Faengt nicht: echte semgrep-Laufzeit unter Linux-strace (Probelauf).
+    """
+    from test_ks_bau_lauf_messung import git_repo, ZAehler_ATTRAPPE
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path))
+    repo = git_repo(tmp_path, {"scripts/sauber.py": "pass\n"})
+    aufrufe = []
+    def run(command, **kwargs):
+        if command[0] != ZAehler_ATTRAPPE:
+            kwargs.pop("creationflags", None)
+            return subprocess.run(command, **kwargs, **verborgen_kwargs())
+        aufrufe.append(command)
+        assert command.count("--timeout") == 1, "semgrep braucht explizit --timeout 0"
+        assert command[command.index("--timeout") + 1] == "0"
+        assert "timeout" not in kwargs, "kein verdeckter Python-Prozess-Timer"
+        errors = [{"type": "Timeout", "path": "scripts/sauber.py"}] if zeitfehler else []
+        Path(command[command.index("-o") + 1]).write_text(
+            json.dumps({"results": [], "errors": errors}), encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+    # Nur die Fremdprozess-Naht ersetzen, nicht subprocess.run global.
+    monkeypatch.setattr(m, "subprocess", SimpleNamespace(run=run, DEVNULL=subprocess.DEVNULL))
+    result = m.zaehle(repo, semgrep_pfad=ZAehler_ATTRAPPE)
+    assert len(aufrufe) == 1
+    assert result["exit_code"] == (2 if zeitfehler else 0), result
+    assert result["verdict"] == ("nicht_messbar" if zeitfehler else "gruen"), result
+    art = "file_wurzel_als_papier_ort"
+    assert result["rote_arten"][art]["status"] == ("nicht_messbar" if zeitfehler else "leer")
+    if zeitfehler:
+        assert "Timeout" in result["nicht_messbar_gruende"][art]
+
+
 def test_laufwerks_buchstaben_liest_nur_den_system_ort(tmp_path, monkeypatch):
     """T7-61: ungebrauchte Wurzeln duerfen nicht einmal geprueft werden."""
     import lastsicht

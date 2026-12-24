@@ -997,8 +997,13 @@ def _semgrep_ergebnis(semgrep_pfad, wurzel):
     --x-ignore-semgrepignore-files ueberspringt semgrep tests/ (eingebaute
     .semgrepignore); der JSON-Zeilentext heisst ohne Login 'requires login' —
     der Zaehler liest nur results/Zaehlfelder, keine Zeilentexte, und bleibt
-    davon unabhaengig. Kein Produkt-Timeout: der Beleg nennt rund 20 s
-    Startkosten als Beobachtung; eine Stoppuhr brauchte einen belegten Schaden.
+    davon unabhaengig. Kein Produkt-Timeout: --timeout 0 hebt die versteckte
+    Vorgabe von 5 s je Regel und Datei auf (Quelle: semgrep scan --help,
+    Version 1.190.0: 0 = kein Zeitlimit). Grund: Probelauf 51544229242
+    brach mit Timeout auf scripts/orca_ticket.py ab, zwei Vorlaeufe waren
+    gruen. Folge: keine Zeitgrenze je Datei; ein Haenger endet an der
+    GitHub-Grenze von 360 Minuten je Job (GitHub Actions usage limits).
+    errors bleiben ZaehlerFehler / nicht messbar, nie still gruen (T7-80).
     """
     with tempfile.TemporaryDirectory(prefix="ks-zaehler-regel-") as temp:
         regel = Path(temp) / "probe_c.yml"
@@ -1007,6 +1012,7 @@ def _semgrep_ergebnis(semgrep_pfad, wurzel):
         lauf = subprocess.run(
             [str(semgrep_pfad), "--metrics=off", "--disable-version-check",
              "--quiet", "--json", "-o", str(ausgabe), "--config", str(regel),
+             "--timeout", "0",
              "--x-ignore-semgrepignore-files", "--exclude", "_archive",
              "scripts", "tests"],
             cwd=str(wurzel), capture_output=True, text=True,
