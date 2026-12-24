@@ -28,6 +28,57 @@ _REL_BEFUNDE = _ort_wurzeln.REL_BEFUNDE
 _REL_VORHABEN = _ort_wurzeln.REL_VORHABEN
 
 
+def _netz_repo_gh(gh, repo):
+    # V7: B'7.3(e) bindet Issue-Abrufe an TICKET_REPO; alte E1Gh-Attrappe ohne Repo-Syntax weiterverwenden,
+    # aber jeden Issue-Aufruf vor dem Abstreifen ausdruecklich auf die richtige Bindung pruefen.
+    def gebunden(*args):
+        if args[0] == "issue":
+            assert args[-2:] == ("--repo", repo)
+            args = args[:-2]
+        return gh(*args)
+    return gebunden
+
+
+def test_netz_meldet_geschlossen_mit_marke_laut(monkeypatch, capsys, wartet_marke_frei):
+    # T-E1-7: 143 Alttickets, nur Zahl und hoechstens zehn Nummern; keinerlei Schreiben.
+    from test_wartet_marke import E1Gh, E1_AB, e1_ticket
+    import wartet_marke as wm
+    ts = _modul()
+    gh = E1Gh([e1_ticket(nr, closed="2026-12-18T00:00:00Z") for nr in range(1, 144)])
+    monkeypatch.setattr(wm, "NETZ_AB", E1_AB, raising=False)
+    monkeypatch.setattr(ts, "_gh", _netz_repo_gh(gh, ts.TICKET_REPO))
+    ts._wartet_abgleich()
+    ausgabe = capsys.readouterr()
+    assert "143" in ausgabe.err and "Altbestand" in ausgabe.err
+    assert len(re.findall(r"#\d+", ausgabe.err)) == 10
+    assert not gh.edits
+    assert [a[:2] for a in gh.aufrufe] == [("api", "graphql"), ("issue", "list")]
+
+
+@pytest.mark.parametrize("wieder_offen", [False, True])
+def test_netz_nimmt_nachzuegler_ab_stichtag_ab_aelteres_nie(monkeypatch, capsys, wartet_marke_frei,
+                                                        wieder_offen):
+    # T-E1-8/9: kein Deckel bei elf Nachzueglern, frischer Zustand vor jedem Schreiben.
+    from test_wartet_marke import E1Gh, E1_AB, e1_ticket
+    import wartet_marke as wm
+    ts = _modul()
+    tickets = [e1_ticket(nr, labels=("laeuft",)) for nr in range(1, 12)]
+    tickets.append(e1_ticket(99, closed="2026-12-18T00:00:00Z"))
+    gh = E1Gh(tickets, wieder_offen=wieder_offen)
+    monkeypatch.setattr(wm, "NETZ_AB", E1_AB, raising=False)
+    monkeypatch.setattr(ts, "_gh", _netz_repo_gh(gh, ts.TICKET_REPO))
+    ts._wartet_abgleich()
+    ausgabe = capsys.readouterr().err
+    assert len(gh.edits) == (0 if wieder_offen else 11)
+    assert all(a[2] != "99" for a in gh.aufrufe if a[:2] == ("issue", "view"))
+    for nr in range(1, 12):
+        if not wieder_offen:
+            assert f"#{nr} geschlossen, Marke laeuft abgenommen" in ausgabe
+            ansichten = [a for a in gh.aufrufe if a[:3] == ("issue", "view", str(nr))]
+            assert len(ansichten) == 2 and ansichten[-1][-1] == "labels"
+    assert "Altbestand" in ausgabe and "#99" in ausgabe
+
+
 @pytest.fixture
 def r17_landen(umgebung, monkeypatch, capsys):
     """E8: echter cmd-Lese-/Formweg und Git; externe Nachbarn schon gruen.
@@ -112,6 +163,59 @@ def r17_landen(umgebung, monkeypatch, capsys):
         return rc, capsys.readouterr().out
 
     return SimpleNamespace(ts=ts, vorbereiten=vorbereiten, laufen=laufen, aufrufe=aufrufe)
+
+
+@pytest.mark.parametrize("status,nur_pruefen,erwarteter_rc,schreibt", [
+    ("LANDED", False, 0, True),
+    ("NACHZUG_OFFEN", False, 4, True),
+    ("LANDED", True, 0, False),
+    ("INDETERMINATE", False, 3, False),
+    ("BLOCKED", False, 2, False),
+])
+def test_fund_einordnungen_nur_nach_echter_landung(
+        r17_landen, umgebung, monkeypatch, status, nur_pruefen, erwarteter_rc, schreibt,
+        capsys):
+    """W-AR-5: Inventar -> Abgleich -> cmd_landen -> Schreibgrenze.
+
+    Nachbar: test_landen_nur_pruefen_zeigt_park_hinweis hat keine Funde;
+    test_landen_schreibt_je_einwand_einen_wert treibt nur den Schreibbaustein.
+    Nur dieser Test faengt den fehlenden/zu fruehen Aufruf in cmd_landen.
+    Rueckverfolgung: Bauplan von Ticket #3639, W-AR-5, Beispiel 1:
+    "wenn gelandet wird". V4: r17_landen ersetzt unabhaengige Formtore und
+    PR-Transport; Fund-Abgleich und Landungs-Schutz bleiben echt.
+    """
+    import langfuse_bewertung as lb
+    import welle_merge as wm
+
+    welt = r17_landen
+    repo = umgebung["klon"]
+    welt.vorbereiten(bauplan=False)
+    daten = _e9_inventar("testbau", ("cr-testbau-abcdef0-1",))
+    daten.update(ticket="42", bereich=["."], baum=welt.ts._audit_baum(repo, ["."]))
+    monkeypatch.setattr(welt.ts, "_audit_kommentare_lesen",
+                        lambda nr: [{"body": _e9_kommentar(daten), "id": 123}])
+    uebergabe = "## Prüf-Funde\ncode-review · cr-testbau-abcdef0-1 · A · behoben in abcdef0\n"
+    monkeypatch.setattr(welt.ts, "_uebergabe_lesen", lambda *a: (uebergabe, None))
+    monkeypatch.setattr(wm, "pr_landen", lambda *a, **k: wm.PrLandung(
+        status=status, message="Test-Landestatus", pr="17"))
+    monkeypatch.setenv("KS_SPUREN_AN", "1")
+    aufrufe = []
+    monkeypatch.setattr(lb, "schreibe_fund_einordnungen",
+                        lambda funde, nr, ordner: aufrufe.append((funde, nr, ordner)))
+
+    args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=nur_pruefen,
+                           tests=None, papier=False)
+    rc = welt.ts.cmd_landen(args)
+    ausgabe = capsys.readouterr()
+
+    assert rc == erwarteter_rc, ausgabe
+    if schreibt:
+        assert aufrufe == [([
+            {"quelle": "code-review", "fund_id": "cr-testbau-abcdef0-1", "einordnung": "A",
+             "inventar": daten, "quell_daten": daten["quellen"]["code-review"]}
+        ], "42", repo)]
+    else:
+        assert aufrufe == []
 
 
 def test_landen_zeigt_park_hinweis_exit_unveraendert(r17_landen, monkeypatch):
@@ -3434,6 +3538,9 @@ def test_e9_pruefreihe_liests_alle_seiten_vor_fetch(tmp_path, monkeypatch, nur_p
     monkeypatch.setattr(ts, "_offene_marken_maengel", lambda *a: [])
     # Nur die Git-Systemgrenze; der Inventar-/Einordnungs-Abgleich bleibt echt.
     monkeypatch.setattr(ts, "_audit_baum", lambda *a: "c" * 64)
+    # V4-Abweichung: Regel-Papier braucht echte Git-Lesungen; der Git-Fake
+    # liefert rc=1 und dieser Test prueft die Seiten-/Einordnungs-Verdrahtung.
+    monkeypatch.setattr(ts, "_audit_regel_papier", lambda *a, **k: [])
     args = SimpleNamespace(beispiele_hans_go=None, tafel_gilt=False, nr="3392")
     stand = {"fremd": False, "lage_rc": 0}
     mangel = list(itertools.takewhile(lambda z: z is not ts.FORM_ENDE,
@@ -3592,3 +3699,62 @@ def test_e9_bau_snapshot_erfasst_unversionierte_quellen(tmp_path):
     assert ts._audit_baum(repo, ["scripts"]) != geprueft
     neu.unlink()  # eigene, unversionierte Wegwerf-Datei im tmp_path
     assert ts._audit_baum(repo, ["scripts"]) == geprueft
+
+
+def test_5261_pruefreihe_zeigt_papier_hinweis(tmp_path, monkeypatch, capsys):
+    """#5261: _pruefreihe() gibt die sichtbare Papier-Zeile aus und meldet keinen Mangel."""
+    import itertools
+    import ticket_sitzung as ts
+    import pruef_zeilen as pz
+    import audit_code_review as cr
+    from types import SimpleNamespace
+    repo = tmp_path / "werk"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=Test",
+             "-c", "user.email=t@example.invalid", *args],
+            check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=15,
+            **verborgen_kwargs())
+
+    git("init")
+    (repo / "plan.md").write_text("# Plan\n", encoding="utf-8")
+    (repo / "code.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "basis")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    (repo / "code.py").write_text("x = 2\n", encoding="utf-8")
+    git("commit", "-am", "bau")
+    daten = cr.kontext(repo, "5261", "lauf1", ["plan.md"], plan_wurzel=repo)
+    daten["quellen"] = {"code-review": dict(
+        status="erfolgreich", bericht="cr.md", fund_ids=[])}
+    daten["abgeschlossen"] = True
+    kommentar = {"body": pz.baue_kommentar(
+        station="audit", pruef_kennung=daten["lauf"], fingerabdruck=daten["fingerabdruck"],
+        plan_paare=daten["plan_paare"], urteile=[("pruefer", "GO")],
+        fundstelle="cr.md", einwaende=[], antwort=[pz.audit_inventar_text(daten)])}
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "notiz.md").write_text("# Papier\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "Papier")
+    monkeypatch.setattr(ts, "_audit_kommentare_lesen", lambda nr: [kommentar])
+    monkeypatch.setattr(ts, "_uebergabe_lesen",
+                        lambda *a: ("## Prüf-Funde\nkeine Funde\n", None))
+    monkeypatch.setattr(ts, "_beispiele_pruefen", lambda *a, **k: (0, ""))
+    monkeypatch.setattr(ts, "_papiere_form", lambda *a: iter(()))
+    monkeypatch.setattr(ts, "_offene_marken_maengel", lambda *a: [])
+    monkeypatch.setattr(ts, "_landen_park_hinweis", lambda *a: [])
+    monkeypatch.setattr(ts, "_beispiele_manifest", lambda *a: [])
+    args = SimpleNamespace(beispiele_hans_go=None, tafel_gilt=False, nr="5261")
+    stand = {"fremd": False, "lage_rc": 0}
+    mangel = list(itertools.takewhile(
+        lambda z: z is not ts.FORM_ENDE,
+        ts._pruefreihe(args, repo, "ticket/5261-x", "5261", repo, stand,
+                       nur_pruefen=True)))
+    assert mangel == [], mangel
+    out = capsys.readouterr().out
+    assert "Papier-Nachzug ohne Code im Patch" in out
+    assert "docs/notiz.md" in out
+    assert "Papier mit neuem Inhalt" in out

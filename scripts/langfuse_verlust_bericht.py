@@ -133,7 +133,7 @@ def _prom_get(pfad: str, params: dict) -> dict:
     """Ein Lese-Aufruf an Prometheus. Tests ersetzen diese Funktion."""
     url = PROMETHEUS_URL.rstrip("/") + pfad + "?" + urllib.parse.urlencode(params)
     try:
-        with urllib.request.urlopen(url, timeout=30) as antwort:  # noqa: S310
+        with urllib.request.urlopen(url, timeout=30) as antwort:  # noqa: S310 - Prometheus-Endpunkt aus eigener Umgebung, Query mit urlencode
             return json.loads(antwort.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise QuelleFehler("Prometheus nicht lesbar (%s)" % type(exc).__name__) from None
@@ -785,9 +785,9 @@ def clickhouse_werte(von: datetime, bis: datetime) -> dict:
     Platz aktiver Teile und Zeilenzahl (Momentwerte)."""
     zeit = "event_time >= toDateTime(%d) AND event_time <= toDateTime(%d)" % (von.timestamp(), bis.timestamp())
     ergebnis = {
-        "ram_spitze": _spitze("SELECT count(), max(value) FROM system.asynchronous_metric_log "
+        "ram_spitze": _spitze("SELECT count(), max(value) FROM system.asynchronous_metric_log "  # noqa: S608 - Zeitfilter ausschliesslich aus numerischen datetime-Zeitstempeln
                               "WHERE metric = 'MemoryResident' AND " + zeit),
-        "ram_tracking_spitze": _spitze("SELECT count(), max(CurrentMetric_MemoryTracking) FROM system.metric_log WHERE " + zeit),
+        "ram_tracking_spitze": _spitze("SELECT count(), max(CurrentMetric_MemoryTracking) FROM system.metric_log WHERE " + zeit),  # noqa: S608 - Zeitfilter ausschliesslich aus numerischen datetime-Zeitstempeln
     }
     abfragen = {
         "platte_bytes": "SELECT sum(bytes_on_disk) FROM system.parts WHERE active",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""oc_sitzung_art — EINE Quelle fuer die OpenCode-Sitzungs-Marke (W-OC-TITEL-SOFORT-1, E6).
+"""oc_sitzung_art — EINE Quelle fuer OpenCode-Sitzungs-Marke und Maschinen-Rollen.
 
 `KS_OC_SITZUNG_ART=sub` kennzeichnet einen von KS gestarteten OpenCode-Lauf als
 Sub-Sitzung; das Plugin `.opencode/plugins/ks_session_title/index.js` liest sie und
@@ -18,6 +18,11 @@ import os
 # Konsequenz: jeder von KS gestartete OpenCode-Lauf wird vom Titel-Plugin
 # nicht umbenannt (Sub-Art 2 "Werkzeug-Lauf").
 OC_SUB_ENV = {"KS_OC_SITZUNG_ART": "sub"}
+
+# Wert: ks-maschine und ks-pruefer. Quelle: Bauplan SYS-FIXDIENST-01 #5175 E3,
+# Adapter OC_MASCHINEN_ROLLE / Gegencheck PRUEFER_ROLLE (31 gemessene Leck-Faelle).
+# Konsequenz: diese Sitzungen melden nie an Starter/Eltern, nur eine Protokollzeile.
+OC_MASCHINEN_ROLLEN = frozenset({"ks-maschine", "ks-pruefer"})
 
 
 def mit_sub_marke(env=None):

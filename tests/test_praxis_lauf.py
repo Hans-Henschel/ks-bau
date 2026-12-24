@@ -6,6 +6,7 @@ mehrfachen Befund-Versand bei einem roten Praxis-Lauf.
 V1: Mehrere echte Kinder noetig, weil genau Prozess-Ausgabe/Exit geprueft werden.
 H6: Lebenszeichen-Stille ist die injizierte Zeitgrenze, stdin bleibt DEVNULL.
 """
+import os
 import subprocess
 import sys
 import threading
@@ -80,6 +81,182 @@ def test_stille_beendet_echten_prozess():
     assert not ergebnis.gruen
     assert ergebnis.grund == "still seit 2 s"
     assert time.monotonic() - start < 15
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Echter Windows-taskkill-Wettlauf')
+def test_stille_mit_selbst_ende_im_kill_ist_kein_unbestaetigtes_ende(tmp_path, monkeypatch):
+    """Fehler: rc=255 beim Selbst-Ende macht den echten Stille-Abbruch zufaellig rot.
+
+    Naechster: test_stille_beendet_echten_prozess; nur hier wird Selbst-Ende
+    innerhalb taskkill deterministisch ausgeloest. V1: echte Prozessgrenze.
+    Deckel 10 s fuer lokale Prozessereignisse, kein neues Produktbudget.
+    Kindseitiges Polling ist der steuerbare Testreiz, kein Test-sleep.
+    """
+    from scripts import prozess_kennung as pk
+    from _prozess import LEBT, TOT, griffe_bis_testende, halte_kopie
+    from _warten import warte_bis
+
+    ende = tmp_path / 'ende'
+    bereit = tmp_path / 'bereit'
+    code = (
+        'import subprocess,sys,time\nfrom pathlib import Path\n'
+        "c=subprocess.Popen([sys.executable,'-c','import sys; sys.stdin.read()'],"
+        'stdin=subprocess.PIPE)\n'
+        f'Path({str(bereit)!r}).write_text(str(c.pid))\n'
+        f'while not Path({str(ende)!r}).exists(): time.sleep(0.01)\n'
+        'c.stdin.close()\nc.wait(timeout=10)\n'
+    )
+    original_kill = pl.kill_baum
+    griffe = []
+    with griffe_bis_testende():
+        def taskkill(argv, **kwargs):
+            assert argv[0] == 'taskkill'
+            warte_bis(lambda: bereit.exists() and bereit.stat().st_size > 0,
+                      10, 'Kind nicht bereit')
+            for pid in (int(argv[-1]), int(bereit.read_text())):
+                h = pk._win_handle(pid, pk._PROCESS_TERMINATE | pk._SYNCHRONIZE
+                                   | pk._PROCESS_QUERY_LIMITED_INFORMATION)
+                assert h, f'Kein Testgriff fuer PID {pid}'
+                try:
+                    griffe.append(halte_kopie(h))
+                finally:
+                    pk._win_api()['k'].CloseHandle(h)
+                assert griffe[-1].zustand() == LEBT, griffe[-1].meldung()
+            ende.touch()
+            warte_bis(lambda: all(g.zustand() == TOT for g in griffe),
+                      10, 'Baum hat sich nicht selbst beendet')
+            return subprocess.CompletedProcess(argv, 255, b'',
+                b'Von dieser Aufgabe wird momentan keine Instanz ausgefuehrt')
+
+        def kill(proc, **kwargs):
+            return original_kill(proc, run_fn=taskkill, **kwargs)
+
+        monkeypatch.setattr(pl, 'kill_baum', kill)
+        try:
+            schritt = pl.Schritt('selbst-ende', [sys._base_executable, '-u', '-c', code])
+            ergebnis = pl.fuehre_schritt(schritt, stille_max=0.5)
+            assert griffe, 'Echter taskkill-Pfad nicht erreicht'
+            assert not ergebnis.gruen
+            assert ergebnis.grund == 'still seit 0.5 s', ergebnis.grund
+        finally:
+            ende.touch()
+            for griff in griffe:
+                griff.beenden(0)
+                warte_bis(lambda g=griff: g.zustand() == TOT, 10, griff.meldung())
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Echter Windows-Job mit verwaistem Enkel')
+def test_stille_mit_ueberlebendem_nachkommen_bleibt_unbestaetigt(tmp_path, monkeypatch):
+    """Fehler: toter Zwischenprozess versteckt einen lebenden Enkel beim Stille-Kill.
+
+    Naechster: test_stille_beendet_echten_prozess; dort kein verwaister Enkel.
+    V1/H6: echte Prozessgrenze, 60 s ruhender Testreiz, 10 s Ereignis-Deckel.
+    """
+    from scripts import prozess_kennung as pk
+    from _prozess import LEBT, TOT, griffe_bis_testende, halte_kopie
+    from _warten import warte_bis
+
+    bereit = tmp_path / 'bereit'
+    enkel = "import time; time.sleep(60)"
+    zwischen = (
+        'import subprocess,sys,time\nfrom pathlib import Path\n'
+        # DETACHED_PROCESS verhindert conhost-Mitglieder; die strenge Anzahl bleibt (V7).
+        f'c=subprocess.Popen([sys.executable,"-c",{enkel!r}],'
+        'creationflags=subprocess.DETACHED_PROCESS)\n'
+        f'Path({str(bereit)!r}).write_text(str(c.pid))\n'
+        'time.sleep(60)\n'
+    )
+    code = (
+        'import subprocess,sys,time\nfrom pathlib import Path\n'
+        f'c=subprocess.Popen([sys.executable,"-c",{zwischen!r}],'
+        'creationflags=subprocess.DETACHED_PROCESS)\n'
+        f'Path({str(tmp_path / "zwischen")!r}).write_text(str(c.pid))\n'
+        'time.sleep(60)\n'
+    )
+    original_kill = pl.kill_baum
+    griffe = []
+    with griffe_bis_testende():
+        def kill(proc, **kwargs):
+            pfade = (bereit, tmp_path / 'zwischen')
+            warte_bis(lambda: all(p.exists() and p.stat().st_size > 0 for p in pfade),
+                      10, 'Enkel oder Zwischenprozess nicht bereit')
+            for pid in (proc.pid, int((tmp_path / 'zwischen').read_text()),
+                        int(bereit.read_text())):
+                h = pk._win_handle(pid, pk._PROCESS_TERMINATE | pk._SYNCHRONIZE
+                                   | pk._PROCESS_QUERY_LIMITED_INFORMATION)
+                assert h, f'Kein Testgriff fuer PID {pid}'
+                try:
+                    griffe.append(halte_kopie(h))
+                finally:
+                    pk._win_api()['k'].CloseHandle(h)
+                assert griffe[-1].zustand() == LEBT, griffe[-1].meldung()
+            griffe[1].beenden(0)
+            warte_bis(lambda: griffe[1].zustand() == TOT, 10, griffe[1].meldung())
+            # Zwischenprozess ist schon VOR kill_baum tot, nicht erst in taskkill.
+            return original_kill(proc, run_fn=taskkill, **kwargs)
+
+        def taskkill(argv, **kwargs):
+            assert argv[0] == 'taskkill'
+            griffe[0].beenden(0)
+            warte_bis(lambda: griffe[0].zustand() == TOT, 10, griffe[0].meldung())
+            assert griffe[-1].zustand() == LEBT, griffe[-1].meldung()
+            return subprocess.CompletedProcess(argv, 255, b'', b'')
+
+        monkeypatch.setattr(pl, 'kill_baum', kill)
+        try:
+            schritt = pl.Schritt('waise', [sys._base_executable, '-u', '-c', code])
+            ergebnis = pl.fuehre_schritt(schritt, stille_max=0.5)
+            assert griffe, 'Echter Kill-Pfad nicht erreicht'
+            assert not ergebnis.gruen
+            assert ergebnis.grund != 'still seit 0.5 s', ergebnis.grund
+            assert '1 lebende Prozesse' in ergebnis.grund, ergebnis.grund
+            assert griffe[-1].zustand() == LEBT, griffe[-1].meldung()
+        finally:
+            for griff in griffe:
+                griff.beenden(0)
+            for griff in griffe:
+                warte_bis(lambda g=griff: g.zustand() == TOT, 10, griff.meldung())
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Angehaltener Windows-Start mit Job')
+@pytest.mark.parametrize('abbruchort', ['zuweisen', 'fortsetzen'])
+def test_abbruch_vor_dem_fortsetzen_laesst_kein_angehaltenes_kind(monkeypatch, abbruchort):
+    """Fehler: KeyboardInterrupt vor resume laesst das angehaltene Kind liegen.
+
+    Naechster: test_fehlendes_programm_ist_rot; dort entsteht kein Kind.
+    V1/H6: echter angehaltener Prozess ist die gepruefte Grenze; kein sleep.
+    """
+    import psutil
+    from _prozess import LEBT, TOT, griffe_bis_testende, halte_kopie
+
+    griffe = []
+    zuweisen = pl.Job.prozess_zuweisen
+    abbruch = KeyboardInterrupt('Start unterbrochen')
+
+    def zuweisung(job, handle):
+        griff = halte_kopie(handle)
+        griffe.append(griff)
+        assert griff.zustand() == LEBT, griff.meldung()
+        if abbruchort == 'zuweisen':
+            raise abbruch
+        return zuweisen(job, handle)
+
+    def fortsetzen(proc):
+        raise abbruch
+
+    monkeypatch.setattr(pl.Job, 'prozess_zuweisen', zuweisung)
+    if abbruchort == 'fortsetzen':
+        monkeypatch.setattr(psutil.Process, 'resume', fortsetzen)
+    with griffe_bis_testende():
+        try:
+            with pytest.raises(KeyboardInterrupt) as gefangen:
+                pl.fuehre_schritt(kind('pass'))
+            assert gefangen.value is abbruch
+            assert len(griffe) == 1
+            assert griffe[0].zustand() == TOT, griffe[0].meldung()
+        finally:
+            for griff in griffe:
+                assert griff.beenden(10000) == TOT, griff.meldung()
 
 
 def test_bytes_ohne_zeilenumbruch_sind_lebenszeichen():
@@ -428,7 +605,8 @@ def test_unbestaetigter_kill_ist_rot(monkeypatch):
     from types import SimpleNamespace
     echt = pl.kill_baum
 
-    def quittung(proc):
+    # Signatur folgt dem optionalen Job-Argument; Quittungs-Pruefungen unveraendert.
+    def quittung(proc, job=None):
         echt(proc)
         return SimpleNamespace(voll_bestaetigt=False, grund="Probe-Quittung fehlt")
 

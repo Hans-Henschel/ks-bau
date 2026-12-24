@@ -1,0 +1,944 @@
+"""RV-4-W2-1 (#4646): Lader und Pruefer fuer Soll-Datei und Abweichungs-Liste.
+
+Fangen Form- und Inhaltsfehler der beiden Daten-Dateien (Plan, Tests PT-1 bis PT-8). Ob ein Rechner
+dem Soll entspricht, prueft erst der spaetere Abgleich (W2-2 bis W2-5), nicht dieser Test.
+Alle Fehlerfaelle laufen auf Kopien in tmp_path; die echten Dateien werden nur gelesen.
+"""
+import _thread
+import copy
+import io
+import json
+import os
+import threading
+import subprocess
+import sys
+from pathlib import Path
+from subprocess import Popen as EchtesPopen  # das echte Popen; subprocess.Popen wird in den Tests ersetzt
+
+import pytest
+
+from scripts import ks_abgleich_rechner as kar
+from scripts.start_hilfe import verborgen_kwargs
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Exit-Code und Ausgabe-Kodierung des echten Programms lassen sich nur im eigenen Prozess pruefen (subprocess.run in drei Tests) und der Sammler laeuft als eigener python -c Prozess (W2-2)",
+    zustaendig="#4646",
+)
+
+WURZEL = Path(__file__).resolve().parents[1]
+SOLL = WURZEL / "config" / "rechner_soll.json"
+ABW = WURZEL / "config" / "rechner_abweichungen.json"
+RECHNER = WURZEL / "config" / "rechner.json"
+KLON = "config/rechner.json:klon"
+
+
+def _echt(pfad):
+    return json.loads(pfad.read_text(encoding="utf-8"))
+
+
+def _schreibe(tmp_path, soll=None, abw=None, rechner=None):
+    """Schreibt Kopien (None = echte Daten) und gibt die drei Pfade zurueck."""
+    soll = _echt(SOLL) if soll is None else soll
+    abw = _echt(ABW) if abw is None else abw
+    rechner = _echt(RECHNER) if rechner is None else rechner
+    pfade = []
+    for name, daten in (("soll.json", soll), ("abw.json", abw), ("rechner.json", rechner)):
+        p = tmp_path / name
+        p.write_text(json.dumps(daten), encoding="utf-8")
+        pfade.append(p)
+    return tuple(pfade)
+
+
+def _pruefe(tmp_path, soll=None, abw=None, rechner=None):
+    s, a, r = _schreibe(tmp_path, soll, abw, rechner)
+    return kar.pruefe(soll_pfad=s, abw_pfad=a, rechner_pfad=r)
+
+
+def _arten(fehler):
+    return [f.art for f in fehler]
+
+
+def _zeilen(soll):
+    """(rechner oder None, block, zeile) fuer jede Soll-Zeile der Kopie."""
+    for schicht in soll["schichten"].values():
+        for block, liste in schicht.items():
+            for z in liste:
+                yield None, block, z
+    for name, bloecke in soll["rechner"].items():
+        for block, liste in bloecke.items():
+            for z in liste:
+                yield name, block, z
+
+
+def _zeile(soll, zid, rechner):
+    return next(z for r, _, z in _zeilen(soll) if z["id"] == zid and (rechner is None or r == rechner))
+
+
+def test_fehlende_schicht_ist_fehler_kein_keyerror(tmp_path):
+    # PT-1: frueher KeyError in pruefe_soll bei fehlender Schicht.
+    soll = _echt(SOLL)
+    del soll["schichten"]["grund"]
+    del soll["schichten"]["verbund"]
+    fehler = _pruefe(tmp_path, soll=soll)
+    assert sorted((f.art, f.id) for f in fehler) == [("schicht", "grund"), ("schicht", "verbund")]
+    soll2 = _echt(SOLL)
+    del soll2["schichten"]
+    assert sorted((f.art, f.id) for f in _pruefe(tmp_path, soll=soll2)) == [("schicht", "grund"), ("schicht", "verbund")]
+    s, a, r = _schreibe(tmp_path, soll=soll)
+    assert kar.main(["pruefen", "--soll", str(s), "--abweichungen", str(a)]) == 5
+
+
+def test_fehlerart_nicht_aus_freitext(tmp_path):
+    # PT-2: frueher Filter `"grund" in f or "quelle" in f` auf dem Fehlertext.
+    abw = _echt(ABW)
+    abw["rechner"]["hans02"].append(
+        {"id": "mcp:blender", "grund": "g", "quelle": "hier steht das Wort grund und quelle", "bis": None})
+    fehler = _pruefe(tmp_path, abw=abw)
+    assert _arten(fehler) == ["feld_fehlt"]
+    assert fehler[0].rechner == "hans02" and fehler[0].id == "mcp:blender"
+    assert all(isinstance(f, kar.Fehler) for f in fehler)
+    abw["rechner"]["hans02"][-1] = {"id": "mcp:blender", "ist": "fehlt", "grund": None, "quelle": "q", "bis": None}
+    assert _arten(_pruefe(tmp_path, abw=abw)) == ["grund"]
+
+
+def test_doppelte_abweichung_je_rechner(tmp_path):
+    # PT-3: zwei Eintraege gleicher id bei einem Rechner: Fehler; bei zwei Rechnern: kein Fehler.
+    abw = _echt(ABW)
+    eintrag = dict(abw["rechner"]["hans-mini"][0])
+    abw["rechner"]["hans-mini"].append(copy.deepcopy(eintrag))
+    fehler = _pruefe(tmp_path, abw=abw)
+    assert [(f.art, f.rechner, f.id) for f in fehler] == [("id_doppelt", "hans-mini", eintrag["id"])]
+    abw = _echt(ABW)
+    abw["rechner"]["hans02"].append(copy.deepcopy(eintrag))
+    assert _pruefe(tmp_path, abw=abw) == []
+
+
+@pytest.mark.parametrize("datei", ["soll", "abw"])
+def test_kopf_und_ist_inhaltlich(tmp_path, datei):
+    # PT-4: _zweck leer, _schema != 1 (auch true), ist leer oder Nicht-Text: je ein Fehler, beide Dateien.
+    def lauf(aendere):
+        daten = _echt(SOLL if datei == "soll" else ABW)
+        aendere(daten)
+        return _pruefe(tmp_path, **{("soll" if datei == "soll" else "abw"): daten})
+
+    for leer in ("", "   ", None, 5):
+        assert _arten(lauf(lambda d, leer=leer: d.__setitem__("_zweck", leer))) == ["kopf_zweck"]
+    for schief in (2, True, "1", None, 1.0):
+        assert _arten(lauf(lambda d, schief=schief: d.__setitem__("_schema", schief))) == ["kopf_schema"]
+    if datei == "abw":
+        for schlecht in ("", "  ", None, 5, ["fehlt"]):
+            fehler = lauf(lambda d, schlecht=schlecht: d["rechner"]["hans-mini"][0].__setitem__("ist", schlecht))
+            assert _arten(fehler) == ["ist"]
+
+
+def test_quelle_und_grund_null(tmp_path):
+    # PT-5: frueher passierte `quelle: null` (str(None) ist nicht leer).
+    for schlecht in (None, 5, "", ["x"]):
+        soll = _echt(SOLL)
+        _zeile(soll, "programm:Git.Git", None)["quelle"] = schlecht
+        assert _arten(_pruefe(tmp_path, soll=soll)) == ["quelle"]
+    for feld in ("grund", "quelle"):
+        for schlecht in (None, 5, "  "):
+            abw = _echt(ABW)
+            abw["rechner"]["hans-mini"][0][feld] = schlecht
+            assert _arten(_pruefe(tmp_path, abw=abw)) == [feld]
+
+
+def test_feste_stellen_grund_quelle_doppelt(tmp_path):
+    for feld in ("fundstelle", "art", "grund", "quelle", "stand"):
+        for schlecht in (None, "", "  ", 3):
+            abw = _echt(ABW)
+            abw["feste_stellen"][0][feld] = schlecht
+            assert _arten(_pruefe(tmp_path, abw=abw)) == ["fs_" + feld]
+    abw = _echt(ABW)
+    del abw["feste_stellen"][2]["grund"]
+    assert _arten(_pruefe(tmp_path, abw=abw)) == ["fs_grund"]
+    abw = _echt(ABW)
+    abw["feste_stellen"][5]["fundstelle"] = abw["feste_stellen"][4]["fundstelle"]
+    assert _arten(_pruefe(tmp_path, abw=abw)) == ["fundstelle_doppelt"]
+    abw = _echt(ABW)
+    del abw["feste_stellen"]
+    assert _arten(_pruefe(tmp_path, abw=abw)) == ["feste_stellen"]
+    abw["feste_stellen"] = {"a": 1}
+    assert _arten(_pruefe(tmp_path, abw=abw)) == ["feste_stellen"]
+    abw["feste_stellen"] = ["kein objekt"]
+    assert _arten(_pruefe(tmp_path, abw=abw)) == ["feste_stellen"]
+
+
+def test_pfad_zeilen(tmp_path):
+    soll = _echt(SOLL)
+    pfade = {n: b["pfade"] for n, b in soll["rechner"].items()}
+    assert [(z["id"], z["art"]) for z in pfade["hans02"]] == [("pfad:hauptklon", "ordner")]
+    assert pfade["hans02"][0]["soll"] == "D:/00_AI_Projekte/01_Bau_System/Bau_System"
+    assert pfade["hans-mini"][0]["soll"] == "C:/ks/Bau_System"
+    assert pfade["razer"][0]["soll_aus"] == KLON and "soll" not in pfade["razer"][0]
+    assert soll["schichten"]["grund"]["pfade"] == []
+
+    def fehlerart(aendere, rechner=None):
+        s = _echt(SOLL)
+        aendere(s["rechner"]["hans02"]["pfade"][0])
+        return _arten(_pruefe(tmp_path, soll=s, rechner=rechner))
+
+    assert fehlerart(lambda z: z.__setitem__("art", "link")) == ["pfad"]
+    # soll und soll_aus zugleich; hans02 bekommt einen klon, damit nur die Doppelung den Fehler macht
+    mit_klon = _echt(RECHNER)
+    mit_klon["rechner"]["hans02"]["klon"] = "D:\\ks\\hans02"
+    assert fehlerart(lambda z: z.__setitem__("soll_aus", KLON), rechner=mit_klon) == ["pfad"]
+    assert fehlerart(lambda z: (z.pop("soll"), z.__setitem__("soll_aus", "config/rechner.json:fern_zugang"))) == ["pfad"]
+    assert fehlerart(lambda z: z.pop("soll")) == ["pfad"]  # keines von beiden
+    assert fehlerart(lambda z: z.__setitem__("id", "ordner:hauptklon")) == ["pfad"]
+    for schlecht in ("relativ/pfad", "", "  ", 5, "D:", "/nur/schraegstrich"):
+        assert fehlerart(lambda z, w=schlecht: z.__setitem__("soll", w)) == ["pfad"], schlecht
+    for gut in ("D:/x", "C:\\ks\\Bau_System", "e:/y/z"):
+        assert fehlerart(lambda z, w=gut: z.__setitem__("soll", w)) == []
+    assert fehlerart(lambda z: z.__setitem__("art", "datei")) == []
+    # doppelte id je Rechner
+    s = _echt(SOLL)
+    s["rechner"]["hans02"]["pfade"].append(copy.deepcopy(s["rechner"]["hans02"]["pfade"][0]))
+    assert [(f.art, f.rechner) for f in _pruefe(tmp_path, soll=s)] == [("id_doppelt", "hans02")]
+    # razer: soll_aus ohne klon in der Rechner-Attrappe, und mit klon
+    rechner = _echt(RECHNER)
+    del rechner["rechner"]["razer"]["klon"]
+    fehler = _pruefe(tmp_path, rechner=rechner)
+    assert [(f.art, f.rechner) for f in fehler] == [("pfad", "razer")]
+    rechner["rechner"]["razer"]["klon"] = "D:\\ks\\anders"
+    assert _pruefe(tmp_path, rechner=rechner) == []
+    # kaputte rechner.json: ein Fehler der Art datei, kein Traceback
+    s, a, r = _schreibe(tmp_path)
+    r.write_text("{kaputt", encoding="utf-8")
+    fehler = kar.pruefe(soll_pfad=s, abw_pfad=a, rechner_pfad=r)
+    assert [(f.art, f.datei) for f in fehler] == [("datei", "rechner.json")]
+    # soll_aus in der Grund-Schicht (kein Rechner) ist ein Fehler
+    s2 = _echt(SOLL)
+    s2["schichten"]["grund"]["pfade"] = [{"id": "pfad:x", "art": "ordner", "soll_aus": KLON, "quelle": "q"}]
+    assert _arten(_pruefe(tmp_path, soll=s2)) == ["pfad"]
+
+
+@pytest.mark.parametrize("zid,rechner", [
+    ("programm:Git.Git", None),
+    ("mcp:fal", None),
+    ("routine:KS_wartezeit", "hans02"),
+    ("einstellung:autoCompactWindow", None),
+    ("anmeldung:gh", None),
+    ("ablage:worktrees", "hans02"),
+    ("pfad:hauptklon", "hans02"),
+])
+def test_null_nur_mit_ungemessen(tmp_path, zid, rechner):
+    # Plan: soll null ohne Quelle 'ungemessen: ...' ist ein Datenfehler (Exit 5), fuer jede Soll-Art.
+    soll = _echt(SOLL)
+    z = _zeile(soll, zid, rechner)
+    z["soll"] = None
+    z["quelle"] = "irgendein Beleg"
+    assert _arten(_pruefe(tmp_path, soll=soll)) == ["soll_null"]
+    s, a, r = _schreibe(tmp_path, soll=soll)
+    assert kar.main(["pruefen", "--soll", str(s), "--abweichungen", str(a)]) == 5
+    z["quelle"] = "ungemessen: noch nicht abgefragt"
+    assert _pruefe(tmp_path, soll=soll) == []
+    s, a, r = _schreibe(tmp_path, soll=soll)
+    assert kar.main(["pruefen", "--soll", str(s), "--abweichungen", str(a)]) == 0
+
+
+def _rechner_arten(fehler):
+    return sorted((f.art, f.rechner, f.id) for f in fehler)
+
+
+@pytest.mark.parametrize("schlecht", ["", "   ", [], {}, ["x"], True, False, 1.5])
+def test_soll_wert_leer_oder_falscher_typ(tmp_path, schlecht):
+    # Runde 4 a: leerer oder falsch typisierter soll ausserhalb pfade passierte bis Exit 0.
+    soll = _echt(SOLL)
+    _zeile(soll, "programm:Git.Git", None)["soll"] = schlecht
+    fehler = _pruefe(tmp_path, soll=soll)
+    assert [(f.art, f.id) for f in fehler] == [("soll", "programm:Git.Git")]
+    s, a, r = _schreibe(tmp_path, soll=soll)
+    assert kar.main(["pruefen", "--soll", str(s), "--abweichungen", str(a)]) == 5
+    # echte Werte: Text und int bleiben gueltig
+    for gut in ("vorhanden", 7, 0):
+        _zeile(soll, "programm:Git.Git", None)["soll"] = gut
+        assert _pruefe(tmp_path, soll=soll) == []
+
+
+def test_unbekannte_schicht_und_block(tmp_path):
+    # Runde 4 b: Namen ausserhalb der festen Menge wurden still ignoriert.
+    soll = _echt(SOLL)
+    soll["schichten"]["tippfehler"] = {"programme": []}
+    assert [(f.art, f.id) for f in _pruefe(tmp_path, soll=soll)] == [("schicht_unbekannt", "tippfehler")]
+    soll = _echt(SOLL)
+    soll["schichten"]["grund"]["programmee"] = [{"id": "programm:x", "soll": "vorhanden", "quelle": "q"}]
+    assert [(f.art, f.id) for f in _pruefe(tmp_path, soll=soll)] == [("block_unbekannt", "programmee")]
+    soll = _echt(SOLL)
+    soll["rechner"]["hans02"]["zusatz"] = [{"id": "routine:x", "soll": "vorhanden", "quelle": "q"}]
+    fehler = _pruefe(tmp_path, soll=soll)
+    assert [(f.art, f.rechner, f.id) for f in fehler] == [("block_unbekannt", "hans02", "zusatz")]
+    # Notiz-Schluessel mit fuehrendem _ sind in den echten Dateien nicht vorhanden, also kein Freibrief
+    soll = _echt(SOLL)
+    soll["schichten"]["_notiz"] = {"x": []}
+    assert _arten(_pruefe(tmp_path, soll=soll)) == ["schicht_unbekannt"]
+    # id ab pfad: ausserhalb des Blocks pfade
+    soll = _echt(SOLL)
+    soll["rechner"]["hans02"]["zusaetze"].append({"id": "pfad:versteckt", "soll": "vorhanden", "quelle": "q"})
+    fehler = _pruefe(tmp_path, soll=soll)
+    assert [(f.art, f.rechner, f.id) for f in fehler] == [("pfad", "hans02", "pfad:versteckt")]
+
+
+def test_doppelter_json_schluessel(tmp_path):
+    # Runde 4 c: json.loads nimmt bei doppeltem Schluessel still den letzten.
+    s, a, r = _schreibe(tmp_path)
+    text = s.read_text(encoding="utf-8")
+    s.write_text(text.replace('"_schema": 1', '"_schema": 1, "_schema": 1', 1), encoding="utf-8")
+    fehler = kar.pruefe(soll_pfad=s, abw_pfad=a, rechner_pfad=r)
+    assert [(f.art, f.datei) for f in fehler] == [("schluessel_doppelt", "soll.json")]
+    s, a, r = _schreibe(tmp_path)
+    text = a.read_text(encoding="utf-8")
+    a.write_text(text.replace('"_schema": 1', '"_schema": 1, "_schema": 1', 1), encoding="utf-8")
+    fehler = kar.pruefe(soll_pfad=s, abw_pfad=a, rechner_pfad=r)
+    assert [(f.art, f.datei) for f in fehler] == [("schluessel_doppelt", "abw.json")]
+    assert kar.main(["pruefen", "--soll", str(s), "--abweichungen", str(a)]) == 5
+
+
+def test_ausgabe_cp1252_bleibt_exit_5(tmp_path):
+    # Runde 4 d: ein Fehlertext mit Zeichen ausserhalb cp1252 (Pfeil) liess print() mit Exit 1 abstuerzen.
+    soll = _echt(SOLL)
+    _zeile(soll, "programm:Git.Git", None)["id"] = "programm:A\u2192B"
+    soll["schichten"]["grund"]["programme"][0]["quelle"] = ""
+    s, a, r = _schreibe(tmp_path, soll=soll)
+    umgebung = dict(os.environ, PYTHONIOENCODING="cp1252")
+    umgebung.pop("PYTHONUTF8", None)
+    lauf = subprocess.run(
+        [sys.executable, str(WURZEL / "scripts" / "ks_abgleich_rechner.py"), "pruefen",
+         "--soll", str(s), "--abweichungen", str(a)],
+        cwd=WURZEL, capture_output=True, stdin=subprocess.DEVNULL, env=umgebung,
+        timeout=60, **verborgen_kwargs())  # H6: Haenger endet als roter Test
+    assert lauf.returncode == 5, lauf.stdout + lauf.stderr
+    assert b"Traceback" not in lauf.stderr
+    assert "programm:A\u2192B".encode("utf-8") in lauf.stdout
+
+
+def test_klon_relativ_ist_fehler(tmp_path):
+    # Runde 4 e: der ueber soll_aus gelesene klon muss das Pfad-Muster erfuellen.
+    for schlecht in ("relativ/pfad", "ks\\Bau_System", "/nur/schraegstrich", "D:"):
+        rechner = _echt(RECHNER)
+        rechner["rechner"]["razer"]["klon"] = schlecht
+        fehler = _pruefe(tmp_path, rechner=rechner)
+        assert [(f.art, f.rechner, f.id) for f in fehler] == [("pfad", "razer", "pfad:hauptklon")], schlecht
+    rechner = _echt(RECHNER)
+    rechner["rechner"]["razer"]["klon"] = "D:\\ks\\Bau_System"
+    assert _pruefe(tmp_path, rechner=rechner) == []
+
+
+def test_gegenpruefung_trotz_kaputter_rechner_json(tmp_path):
+    # Runde 4 f: eine unlesbare rechner.json schaltete die Gegenpruefung der Abweichungen ab.
+    abw = _echt(ABW)
+    abw["rechner"]["hans-mini"][0]["id"] = "mcp:gibtsnicht"
+    s, a, r = _schreibe(tmp_path, abw=abw)
+    r.write_text("{kaputt", encoding="utf-8")
+    fehler = kar.pruefe(soll_pfad=s, abw_pfad=a, rechner_pfad=r)
+    assert sorted((f.art, f.datei, f.id) for f in fehler) == [
+        ("abweichung_id", "abw.json", "mcp:gibtsnicht"), ("datei", "rechner.json", None)]
+
+
+@pytest.mark.parametrize("schlecht", ["", "  ", 5, True, ["RV-6"], {"a": 1}])
+def test_bis_null_oder_text(tmp_path, schlecht):
+    # Runde 4 g: bis ist null oder nicht leerer Text; alles andere ist ein Fehler.
+    abw = _echt(ABW)
+    abw["rechner"]["hans-mini"][0]["bis"] = schlecht
+    fehler = _pruefe(tmp_path, abw=abw)
+    assert [(f.art, f.rechner, f.id) for f in fehler] == [("bis", "hans-mini", abw["rechner"]["hans-mini"][0]["id"])]
+    for gut in (None, "RV-6"):
+        abw["rechner"]["hans-mini"][0]["bis"] = gut
+        assert _pruefe(tmp_path, abw=abw) == []
+
+
+def test_rechner_fehlt_in_abweichungsliste(tmp_path):
+    # Runde 4 h: ein Rechner der Soll-Datei ohne Eintrag in der Abweichungs-Liste ist ein Fehler.
+    abw = _echt(ABW)
+    del abw["rechner"]["razer"]
+    fehler = _pruefe(tmp_path, abw=abw)
+    assert [(f.art, f.rechner) for f in fehler] == [("rechner_fehlt", "razer")]
+    abw = _echt(ABW)
+    abw["rechner"]["razer"] = []  # leere Liste ist gueltig
+    assert _pruefe(tmp_path, abw=abw) == []
+
+
+def test_pruefen_exit_codes(tmp_path, capsys):
+    assert kar.main(["pruefen"]) == 0
+    s, a, r = _schreibe(tmp_path)
+    assert kar.main(["pruefen", "--soll", str(s), "--abweichungen", str(a)]) == 0
+    # unbegruendete Abweichung (grund leer): Exit 5, Fehlerart steht in der Ausgabe
+    abw = _echt(ABW)
+    abw["rechner"]["hans-mini"][0]["grund"] = ""
+    s, a, r = _schreibe(tmp_path, abw=abw)
+    assert kar.main(["pruefen", "--soll", str(s), "--abweichungen", str(a)]) == 5
+    assert "grund" in capsys.readouterr().out
+    # fehlende Datei und kaputtes JSON: Exit 5 statt Traceback
+    assert kar.main(["pruefen", "--soll", str(tmp_path / "gibtsnicht.json"), "--abweichungen", str(a)]) == 5
+    s.write_text("{kaputt", encoding="utf-8")
+    assert kar.main(["pruefen", "--soll", str(s), "--abweichungen", str(a)]) == 5
+    s.write_text("[1, 2]", encoding="utf-8")
+    assert kar.main(["pruefen", "--soll", str(s), "--abweichungen", str(a)]) == 5
+    # unbekannter Unterbefehl: 2 bleibt argparse
+    with pytest.raises(SystemExit) as ende:
+        kar.main(["gibtsnicht"])
+    assert ende.value.code == 2
+    # echter Aufruf als Programm auf den echten Dateien
+    lauf = subprocess.run([sys.executable, str(WURZEL / "scripts" / "ks_abgleich_rechner.py"), "pruefen"],
+                          cwd=WURZEL, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                          timeout=60, **verborgen_kwargs())  # H6: Hänger endet als roter Test
+    assert lauf.returncode == 0, lauf.stdout + lauf.stderr
+
+
+def test_ausgabe_ersatzzeichen_bleibt_exit_5(tmp_path):
+    # Runde 5 j: ein einzelnes Ersatzzeichen (\ud800) in einer id liess print() mit Exit 1 abstuerzen.
+    soll = _echt(SOLL)
+    _zeile(soll, "programm:Git.Git", None)["id"] = "programm:A\ud800B"
+    soll["schichten"]["grund"]["programme"][0]["quelle"] = ""
+    s, a, r = _schreibe(tmp_path, soll=soll)
+    lauf = subprocess.run(
+        [sys.executable, str(WURZEL / "scripts" / "ks_abgleich_rechner.py"), "pruefen",
+         "--soll", str(s), "--abweichungen", str(a)],
+        cwd=WURZEL, capture_output=True, stdin=subprocess.DEVNULL,
+        timeout=60, **verborgen_kwargs())  # H6: Haenger endet als roter Test
+    assert lauf.returncode == 5, lauf.stdout + lauf.stderr
+    assert b"Traceback" not in lauf.stderr
+    assert b"programm:A" in lauf.stdout
+
+
+def test_soll_datei_heisst_wie_rechner_json(tmp_path):
+    # Runde 5 k: eine Soll-Datei namens rechner.json galt als Quelle des Lesefehlers der echten rechner.json
+    # und schaltete die Gegenpruefung der Abweichungen ab.
+    ordner_soll = tmp_path / "soll"
+    ordner_cfg = tmp_path / "cfg"
+    ordner_soll.mkdir()
+    ordner_cfg.mkdir()
+    abw = _echt(ABW)
+    abw["rechner"]["hans-mini"][0]["id"] = "mcp:gibtsnicht"
+    soll_pfad = ordner_soll / "rechner.json"
+    soll_pfad.write_text(json.dumps(_echt(SOLL)), encoding="utf-8")
+    abw_pfad = tmp_path / "abw.json"
+    abw_pfad.write_text(json.dumps(abw), encoding="utf-8")
+    rechner_pfad = ordner_cfg / "rechner.json"
+    rechner_pfad.write_text("{kaputt", encoding="utf-8")
+    fehler = kar.pruefe(soll_pfad=soll_pfad, abw_pfad=abw_pfad, rechner_pfad=rechner_pfad)
+    assert sorted(f.art for f in fehler) == ["abweichung_id", "datei"]
+
+
+# --------------------------------------------------------------------------- #
+# RV-4-W2-2 (#4646): Ist-Erhebung am eigenen Rechner. Alle Programme (winget, powershell, gh, orca) sind
+# Ersatz-Funktionen fuer subprocess.run; die echte Einstellungs-Datei wird nie geoeffnet (Attrappe in tmp_path).
+# Bau-Schritt 0 (echte Antworten): docs/belege/rechnerverbund/rv4_w2/bau_schritt0.md
+# --------------------------------------------------------------------------- #
+# H4: kein eigenes sys.path-Einfuegen; das Modul scripts.ks_abgleich_rechner (oben importiert) legt scripts/ selbst auf sys.path.
+import worker_systemzustand as wz  # noqa: E402
+
+GEHEIM = "GEHEIM-PLATZHALTER-4646"
+NICHTS_GEFUNDEN = 2316632084  # 0x8A150014, bau_schritt0.md (a): winget list ohne Treffer
+WINGET_TREFFER = "Name Id      Version Available Source\r\n-------------------------------------\r\nGit  Git.Git 2.54.0  2.56.1.2  winget\r\n"
+
+
+def _fragen(**teile):
+    fragen = {"programme": [], "aufgaben": [], "pfade": [], "einstellungen": [], "ablage": False, "anmeldung": False}
+    fragen.update(teile)
+    return fragen
+
+
+class Prozess:
+    """Attrappe fuer subprocess.Popen: fester Exit-Code, stdout nur bei PIPE (als BytesIO)."""
+
+    def __init__(self, argv, code, roh, kw):
+        self.args = argv
+        self.returncode = code
+        self.stdout = io.BytesIO(roh or b"") if kw.get("stdout") == subprocess.PIPE else None
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        pass
+
+
+def _ersatz(monkeypatch, antworten):
+    """Ersetzt subprocess.Popen: antworten[programmname](argv) -> (exit, stdout-Text oder None) oder wirft OSError."""
+    aufrufe = []
+
+    def fake(argv, **kw):
+        aufrufe.append((list(argv), kw))
+        code, text = antworten[Path(argv[0]).stem.lower()](list(argv))
+        return Prozess(argv, code, None if text is None else text.encode("utf-8"), kw)
+
+    monkeypatch.setattr(subprocess, "Popen", fake)
+    return aufrufe
+
+
+def _ist(ergebnis):
+    return {z["id"]: z["ist"] for z in ergebnis}
+
+
+def _kein_geheimnis(ergebnis, capsys):
+    gesehen = capsys.readouterr()
+    assert GEHEIM not in json.dumps(ergebnis) + gesehen.out + gesehen.err
+
+
+def test_programm_ist_je_zeile(monkeypatch):
+    # Faengt: Treffer nur an Exit 0 festgemacht, ID-Teilstring statt eigener Spalte, fehlendes --exact.
+    def winget(argv):
+        pid = argv[argv.index("--id") + 1]
+        if pid == "Git.Git":
+            return 0, WINGET_TREFFER
+        if pid == "Teil.Treffer":
+            return 0, "Name Id\r\n--------\r\nX  Git.Git.Extra 1\r\n"  # Exit 0, ID nur als Teil einer anderen Spalte
+        return NICHTS_GEFUNDEN, "No installed package found matching input criteria.\r\n"
+
+    aufrufe = _ersatz(monkeypatch, {"winget": winget})
+    ergebnis = kar.sammle(_fragen(programme=["Git.Git", "GitHub.cli"]), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"programm:Git.Git": "vorhanden", "programm:GitHub.cli": "fehlt"}
+    assert [z["lage"] for z in ergebnis] == ["gemessen", "gemessen"]
+    for argv, _ in aufrufe:
+        assert argv[:2] == ["winget", "list"]
+        assert {"--exact", "--accept-source-agreements", "--disable-interactivity"} <= set(argv)
+    # ID nur als Teil einer anderen Spalte, Exit 0: kein Treffer, aber auch kein "fehlt" (Messfehler)
+    ergebnis = kar.sammle(_fragen(programme=["Teil.Treffer"]), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"programm:Teil.Treffer": None}
+
+
+def test_winget_messfehler_ist_nie_fehlt(monkeypatch):
+    # Faengt: unbekannter Exit, nicht startbares winget oder leere Ausgabe als "fehlt" (Lehre Stufe 0, Lauf 10/#24).
+    def winget_exit1(argv):
+        pid = argv[argv.index("--id") + 1]
+        return (0, WINGET_TREFFER) if pid == "Git.Git" else (1, "irgendein Fehler")
+
+    def winget_weg(argv):
+        raise FileNotFoundError("winget")
+
+    for ersatz in (winget_exit1, winget_weg, lambda argv: (0, "")):
+        _ersatz(monkeypatch, {"winget": ersatz})
+        ergebnis = kar.sammle(_fragen(programme=["Git.Git", "GitHub.cli"]), wurzel=WURZEL)
+        assert _ist(ergebnis) == {"programm:Git.Git": None, "programm:GitHub.cli": None}, ersatz
+        assert {z["lage"] for z in ergebnis} == {"nicht_messbar"}
+        assert all(z["hinweis"] for z in ergebnis)
+
+
+def test_aufgaben_ist_aus_bestand(monkeypatch, capsys):
+    # Faengt: eigene Get-ScheduledTask-Abfrage statt Bestand, Status "fehler" als "fehlt", Fehlertext im Ergebnis,
+    # Vertragsbruch der Ausgabe als Urteil.
+    namen = ["KS-A", "KS-B", "KS-C"]
+    eintrag = {"zustand": "Ready", "aktiv": True, "batterie_sperre": False, "letzte": None, "ergebnis": 0, "fehler": None}
+    antwort = {"anmeldung": None, "aufgaben": [
+        {"name": "KS-A", "status": "ok", **eintrag},
+        {"name": "KS-B", "status": "fehlt", **eintrag},
+        {"name": "KS-C", "status": "fehler", **{**eintrag, "fehler": GEHEIM}},
+    ]}
+    aufrufe = _ersatz(monkeypatch, {"powershell": lambda argv: (0, json.dumps(antwort))})
+    ergebnis = kar.sammle(_fragen(aufgaben=namen), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"routine:KS-A": "vorhanden", "routine:KS-B": "fehlt", "routine:KS-C": None}
+    assert wz.abfrage_text(namen) in aufrufe[0][0]
+    _kein_geheimnis(ergebnis, capsys)
+    for ersatz in (lambda argv: (0, "kein json"), lambda argv: (1, json.dumps(antwort)),
+                   lambda argv: (0, json.dumps({"anmeldung": None, "aufgaben": []}))):
+        _ersatz(monkeypatch, {"powershell": ersatz})
+        ergebnis = kar.sammle(_fragen(aufgaben=namen), wurzel=WURZEL)
+        assert set(_ist(ergebnis).values()) == {None}
+
+
+def test_mcp_ist_nur_namen(monkeypatch, capsys):
+    # Faengt: Uebernahme von mehr als den Dienst-Namen aus der Antwort von `orca mcp list --json`.
+    server = [{"id": GEHEIM + "-id", "name": "fal", "transport": GEHEIM + "-transport", "pluginKey": GEHEIM, "agentsOff": [GEHEIM],
+               "enabledForNewWorkspaces": True, "enabledWorkspaceCount": 1, "disabledWorkspaceCount": 0},
+              {"id": "x2", "name": "notion", "transport": "http", GEHEIM: GEHEIM}]
+    antwort = {"id": "r", "ok": True, "result": {"servers": server}, "_meta": {"runtimeId": GEHEIM}}
+    soll = {"schichten": {"grund": {}, "verbund": {"mcp": [
+        {"id": "mcp:fal", "soll": "vorhanden", "quelle": "q"}, {"id": "mcp:gibtsnicht", "soll": "vorhanden", "quelle": "q"}, {"id": "mcp:http", "soll": "fehlt", "quelle": "q"}, {"id": "mcp:x2", "soll": "fehlt", "quelle": "q"}]}},
+        "rechner": {"x": {}}}
+    aufrufe = _ersatz(monkeypatch, {"orca": lambda argv: (0, json.dumps(antwort))})
+    ergebnis = kar.ist_lokal(soll, "x", wurzel=WURZEL)
+    assert _ist(ergebnis) == {"mcp:fal": "vorhanden", "mcp:gibtsnicht": "fehlt", "mcp:http": "fehlt", "mcp:x2": "fehlt"}  # http/x2 stehen nur in transport/id
+    assert Path(aufrufe[0][0][0]).stem.lower() == "orca"  # voller Pfad je nach Suchweg (siehe test_mcp_orca_suchweg)
+    assert aufrufe[0][0][1:] == ["mcp", "list", "--environment", "local", "--json"]
+    _kein_geheimnis(ergebnis, capsys)
+    for ersatz in (lambda argv: (0, "kein json"), lambda argv: (0, json.dumps({"ok": False})),
+                   lambda argv: (1, json.dumps(antwort)), lambda argv: (0, json.dumps({"ok": True, "result": {}}))):
+        _ersatz(monkeypatch, {"orca": ersatz})
+        assert set(_ist(kar.ist_lokal(soll, "x", wurzel=WURZEL)).values()) == {None}
+
+
+def test_einstellung_nur_der_wert(tmp_path, monkeypatch, capsys):
+    # Faengt: Ausgabe von env-Block, Dateiinhalt oder Parser-Fehlertext (Auflage Halt 2); Attrappe, nie die echte Datei.
+    datei = tmp_path / "settings.json"
+
+    def frage(ort):
+        return _fragen(einstellungen=[{"id": "einstellung:autoCompactWindow", "ort": str(ort), "schluessel": "autoCompactWindow"}])
+
+    # Attrappe ohne env-Block (Bau-Auflage): ein neutraler Schluessel mit Platzhalterwert darf nirgends erscheinen
+    datei.write_text(json.dumps({"fremder_schluessel": GEHEIM, "autoCompactWindow": 1000000}), encoding="utf-8")
+    ergebnis = kar.sammle(frage(datei), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": 1000000}
+    _kein_geheimnis(ergebnis, capsys)
+    datei.write_text(json.dumps({"fremder_schluessel": GEHEIM}), encoding="utf-8")  # lesbar, Schluessel fehlt
+    ergebnis = kar.sammle(frage(datei), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": "fehlt"}
+    assert ergebnis[0]["lage"] == "gemessen"
+    _kein_geheimnis(ergebnis, capsys)
+    datei.write_text(json.dumps({"autoCompactWindow": {"tief": GEHEIM}}), encoding="utf-8")  # Wert kein einfacher Wert
+    ergebnis = kar.sammle(frage(datei), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": None}
+    _kein_geheimnis(ergebnis, capsys)
+    datei.write_text('{"fremder_schluessel": "%s"' % GEHEIM, encoding="utf-8")  # abgeschnitten, kein JSON
+    ergebnis = kar.sammle(frage(datei), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": None}
+    _kein_geheimnis(ergebnis, capsys)
+    ergebnis = kar.sammle(frage(tmp_path / "gibtsnicht.json"), wurzel=WURZEL)  # Datei fehlt: nicht messbar
+    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": None}
+    # Umgebungsvariable im Ort wird am Rechner aufgeloest; unaufgeloest bleibt es nicht messbar
+    datei.write_text(json.dumps({"autoCompactWindow": 5}), encoding="utf-8")
+    monkeypatch.setenv("KS_TEST_PROFIL", str(tmp_path))
+    ergebnis = kar.sammle(frage("%KS_TEST_PROFIL%" + os.sep + "settings.json"), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": 5}
+    monkeypatch.delenv("KS_TEST_PROFIL")
+    ergebnis = kar.sammle(frage("%KS_TEST_PROFIL%" + os.sep + "settings.json"), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": None}
+
+
+def test_gh_anmeldung_nur_exit_code(monkeypatch, capsys):
+    # Faengt: Lesen oder Weitergeben der gh-Ausgabe; Exit != 0 als Messfehler statt "Anmeldung offen" (Plan: Hinweis, kein Fehler).
+    for code, erwartet in ((0, "vorhanden"), (1, "Anmeldung offen")):
+        aufrufe = _ersatz(monkeypatch, {"gh": lambda argv, c=code: (c, "Logged in " + GEHEIM)})
+        ergebnis = kar.sammle(_fragen(anmeldung=True), wurzel=WURZEL)
+        assert _ist(ergebnis) == {"anmeldung:gh": erwartet}
+        assert ergebnis[0]["lage"] == "gemessen"
+        if code == 1:
+            assert ergebnis[0]["hinweis"] == "gh: nicht angemeldet oder nicht pruefbar"
+        argv, kw = aufrufe[0]
+        assert argv == ["gh", "auth", "status"]
+        assert kw["stdout"] is subprocess.DEVNULL and kw["stderr"] is subprocess.DEVNULL
+        _kein_geheimnis(ergebnis, capsys)
+
+
+def test_ablage_ort_aus_bestand(tmp_path, monkeypatch):
+    # Faengt: eine zweite Ortsableitung statt basis() und _ablage() aus ticket_sitzung (#4611).
+    import ticket_sitzung
+    monkeypatch.setenv("KS_TICKET_WORKTREES", str(tmp_path / "wt"))
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "fremd"))
+    ergebnis = kar.sammle(_fragen(ablage=True), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"ablage:worktrees": (tmp_path / "wt").resolve().as_posix(),
+                              "ablage:fremd": (tmp_path / "fremd").resolve().as_posix()}
+    assert _ist(ergebnis)["ablage:fremd"] == ticket_sitzung._ablage().as_posix()
+    monkeypatch.setenv("KS_TICKET_WORKTREES", str(tmp_path / "anders"))
+    assert _ist(kar.sammle(_fragen(ablage=True), wurzel=WURZEL))["ablage:worktrees"] == (tmp_path / "anders").resolve().as_posix()
+
+
+def test_pfad_ist(tmp_path):
+    # Faengt: Ordner/Datei verwechselt, Fehlen als Fehler, falsche Art als "vorhanden".
+    (tmp_path / "ordner").mkdir()
+    (tmp_path / "datei.txt").write_text("x", encoding="utf-8")
+
+    def pfad(name, art, rel):
+        return {"id": "pfad:" + name, "art": art, "pfad": str(tmp_path / rel)}
+
+    fragen = _fragen(pfade=[pfad("o_ok", "ordner", "ordner"), pfad("o_weg", "ordner", "weg"),
+                            pfad("o_datei", "ordner", "datei.txt"), pfad("d_ok", "datei", "datei.txt"),
+                            pfad("d_weg", "datei", "weg.txt"), pfad("d_ordner", "datei", "ordner")])
+    ergebnis = kar.sammle(fragen, wurzel=WURZEL)
+    assert _ist(ergebnis) == {"pfad:o_ok": "vorhanden", "pfad:o_weg": "fehlt", "pfad:o_datei": "ist datei",
+                              "pfad:d_ok": "vorhanden", "pfad:d_weg": "fehlt", "pfad:d_ordner": "ist ordner"}
+    assert {z["lage"] for z in ergebnis} == {"gemessen"}
+
+
+def test_fragen_aus_soll():
+    # Faengt: Soll-Datei im Sammler statt Fragen vom Aufrufer; MCP in der Fern-Frage; soll_aus nicht aufgeloest.
+    soll, fehler = kar.lade_soll()
+    assert fehler == []
+    fragen, vorab = kar.fragen_aus_soll(soll, "hans02")
+    assert fragen["programme"] == ["Git.Git", "GitHub.cli", "Python.Python.3.12", "OpenJS.NodeJS.LTS", "Gitleaks.Gitleaks"]
+    assert fragen["aufgaben"][:2] == ["KS-Herzschlag-Anmeldung", "KS_windows_exporter"]
+    assert "KS_wartezeit" in fragen["aufgaben"] and len(fragen["aufgaben"]) == 12
+    assert fragen["pfade"] == [{"id": "pfad:hauptklon", "art": "ordner", "pfad": "D:/00_AI_Projekte/01_Bau_System/Bau_System"}]
+    assert fragen["einstellungen"] == [{"id": "einstellung:autoCompactWindow", "ort": "%USERPROFILE%\\.claude\\settings.json",
+                                        "schluessel": "autoCompactWindow"}]
+    assert fragen["ablage"] is True and fragen["anmeldung"] is True
+    assert "mcp" not in json.dumps(fragen) and vorab == {}
+    razer, _ = kar.fragen_aus_soll(soll, "razer")
+    assert razer["pfade"] == [{"id": "pfad:hauptklon", "art": "ordner", "pfad": _echt(RECHNER)["rechner"]["razer"]["klon"]}]
+    assert razer["ablage"] is True
+    mini, _ = kar.fragen_aus_soll(soll, "hans-mini")
+    assert mini["pfade"][0]["pfad"] == "C:/ks/Bau_System" and mini["aufgaben"] == ["KS-Herzschlag-Anmeldung", "KS_windows_exporter"]
+    json.dumps(fragen)  # muss als Text in den Quelltext des Sammlers passen
+
+
+def test_sammler_zeile_aus_quelltext(tmp_path):
+    # Faengt: Sammler, der Modul-Namen der Datei braucht (Quelltext laeuft allein per python -c), mehr als eine
+    # KS_ABGLEICH_IST-Zeile auf stdout, Dateiinhalt in der Ausgabe.
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"fremder_schluessel": GEHEIM, "autoCompactWindow": 7}), encoding="utf-8")
+    (tmp_path / "ordner").mkdir()
+    fragen = _fragen(pfade=[{"id": "pfad:o", "art": "ordner", "pfad": str(tmp_path / "ordner")}],
+                     einstellungen=[{"id": "einstellung:autoCompactWindow", "ort": str(settings), "schluessel": "autoCompactWindow"}],
+                     ablage=True)
+    quelltext = kar.sammler_quelltext(fragen)
+    lauf = subprocess.run([sys.executable, "-c", quelltext], cwd=WURZEL, capture_output=True, stdin=subprocess.DEVNULL,
+                          timeout=120, **verborgen_kwargs())  # H6: Haenger endet als roter Test
+    aus, fehl = lauf.stdout.decode("utf-8"), lauf.stderr.decode("utf-8", "replace")
+    assert lauf.returncode == 0, aus + fehl
+    zeilen = aus.splitlines()
+    assert len(zeilen) == 1 and zeilen[0].startswith("KS_ABGLEICH_IST ")
+    ist = _ist(json.loads(zeilen[0][len("KS_ABGLEICH_IST "):]))
+    assert ist["pfad:o"] == "vorhanden" and ist["einstellung:autoCompactWindow"] == 7
+    assert set(ist) == {"pfad:o", "einstellung:autoCompactWindow", "ablage:worktrees", "ablage:fremd"}
+    assert GEHEIM not in aus + fehl
+    assert "KS_ABGLEICH_SCHRITT" in fehl
+
+
+def test_worker_modul_systemexit_nur_routinen(tmp_path, monkeypatch):
+    # Faengt: ein worker_systemzustand im Klon, das beim Laden SystemExit wirft (nur ImportError gefangen): der Sammler
+    # brach ab, statt die Routinen-Zeilen auf "nicht messbar" zu setzen und alle anderen Zeilen weiter zu messen.
+    # Ersatz-Modul in tmp_path; sys.path und sys.modules nur ueber monkeypatch.
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "worker_systemzustand.py").write_text("raise SystemExit(%r)\n" % GEHEIM, encoding="utf-8")
+    (tmp_path / "ordner").mkdir()
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delitem(sys.modules, "worker_systemzustand", raising=False)
+    fragen = _fragen(aufgaben=["KS-A", "KS-B"], pfade=[{"id": "pfad:o", "art": "ordner", "pfad": str(tmp_path / "ordner")}])
+    ergebnis = kar.sammle(fragen, wurzel=tmp_path)
+    assert _ist(ergebnis) == {"routine:KS-A": None, "routine:KS-B": None, "pfad:o": "vorhanden"}
+    routinen = [z for z in ergebnis if z["id"].startswith("routine:")]
+    assert {z["lage"] for z in routinen} == {"nicht_messbar"}
+    assert all("SystemExit" in z["hinweis"] and GEHEIM not in z["hinweis"] for z in routinen)  # nur der Typname
+    assert [z for z in ergebnis if z["id"] == "pfad:o"][0]["lage"] == "gemessen"
+
+
+def test_prozess_ohne_eingabe_mit_fortschritt(monkeypatch, capsys):
+    # Faengt: Prozess, der auf Eingabe wartet (stdin), Zeitkappe (Auflage: keine Stoppuhr), fehlendes Fenster-Verbot,
+    # stille Schritte ohne Fortschrittszeile.
+    aufrufe = _ersatz(monkeypatch, {
+        "winget": lambda argv: (0, WINGET_TREFFER),
+        "powershell": lambda argv: (0, json.dumps({"anmeldung": None, "aufgaben": [
+            {"name": "KS-A", "status": "ok", "zustand": None, "aktiv": None, "batterie_sperre": None, "letzte": None,
+             "ergebnis": None, "fehler": None}]})),
+        "gh": lambda argv: (0, None),
+        "orca": lambda argv: (0, json.dumps({"ok": True, "result": {"servers": []}})),
+    })
+    soll = {"schichten": {"grund": {"programme": [{"id": "programm:Git.Git", "soll": "vorhanden", "quelle": "q"}],
+                                   "pfade": []},
+                          "verbund": {"mcp": [{"id": "mcp:fal", "soll": "vorhanden", "quelle": "q"}],
+                                      "routinen": [{"id": "routine:KS-A", "soll": "vorhanden", "quelle": "q"}],
+                                      "anmeldungen": [{"id": "anmeldung:gh", "soll": "vorhanden", "quelle": "q"}]}},
+            "rechner": {"x": {}}}
+    kar.ist_lokal(soll, "x", wurzel=WURZEL)
+    assert sorted(Path(a[0]).stem for a, _ in aufrufe) == ["gh", "orca", "powershell", "winget"]
+    for argv, kw in aufrufe:
+        assert kw["stdin"] is subprocess.DEVNULL, argv
+        assert "timeout" not in kw, argv
+        assert kw.get("creationflags") == verborgen_kwargs().get("creationflags"), argv
+    fehl = capsys.readouterr().err
+    assert fehl.count("KS_ABGLEICH_SCHRITT") >= len(aufrufe)
+
+
+def test_einstellung_fremder_schluessel_nicht_erlaubt(tmp_path, capsys):
+    # Faengt: Sammler, der jeden Schluessel aus der Frage liest (nicht fest autoCompactWindow); ein fremder Schluessel
+    # (hier mit Platzhalterwert in einer Attrappe ohne env-Block) darf weder gelesen noch ausgegeben werden.
+    datei = tmp_path / "settings.json"
+    datei.write_text(json.dumps({"fremder_schluessel": GEHEIM, "autoCompactWindow": 3}), encoding="utf-8")
+    fragen = _fragen(einstellungen=[{"id": "einstellung:fremder_schluessel", "ort": str(datei), "schluessel": "fremder_schluessel"}])
+    ergebnis = kar.sammle(fragen, wurzel=WURZEL)
+    assert _ist(ergebnis) == {"einstellung:fremder_schluessel": None}
+    assert ergebnis[0]["lage"] == "nicht_messbar" and ergebnis[0]["hinweis"] == "Schluessel nicht erlaubt"
+    _kein_geheimnis(ergebnis, capsys)
+
+
+def test_pfad_nicht_pruefbar_nie_fehlt(monkeypatch):
+    # Faengt: Zugriffsfehler oder anderer OS-Fehler beim Pruefen als "fehlt" (Path.is_dir/is_file schlucken OSError).
+    def stat_fehler(fehler):
+        def fake(pfad, *a, **kw):
+            raise fehler
+        return fake
+
+    pfad = [{"id": "pfad:x", "art": "ordner", "pfad": "C:/ks/x"}]
+    for fehler in (PermissionError(13, "Zugriff"), OSError(21, "WinError 21"), ValueError("embedded null")):
+        monkeypatch.setattr(os, "stat", stat_fehler(fehler))
+        ergebnis = kar.sammle(_fragen(pfade=pfad), wurzel=WURZEL)
+        assert _ist(ergebnis) == {"pfad:x": None}, fehler
+        assert ergebnis[0]["lage"] == "nicht_messbar"
+    monkeypatch.setattr(os, "stat", stat_fehler(FileNotFoundError(2, "weg")))
+    assert _ist(kar.sammle(_fragen(pfade=pfad), wurzel=WURZEL)) == {"pfad:x": "fehlt"}
+    monkeypatch.setattr(os, "stat", stat_fehler(NotADirectoryError(20, "kein Ordner")))
+    assert _ist(kar.sammle(_fragen(pfade=pfad), wurzel=WURZEL)) == {"pfad:x": "fehlt"}
+
+
+def test_mcp_orca_suchweg(tmp_path, monkeypatch):
+    # Faengt: festes "orca" ohne den Suchweg des Bestands (KS_ORCA_BIN, PATH, %LOCALAPPDATA%-Installation); Messfehler
+    # beim Suchweg als "fehlt".
+    ordner = tmp_path / "Programs" / "orca" / "resources" / "bin"
+    ordner.mkdir(parents=True)
+    exe = ordner / "orca.exe"
+    exe.write_text("x", encoding="utf-8")
+    soll = {"schichten": {"grund": {}, "verbund": {"mcp": [{"id": "mcp:fal", "soll": "vorhanden", "quelle": "q"}]}},
+            "rechner": {"x": {}}}
+    antwort = json.dumps({"ok": True, "result": {"servers": [{"name": "fal"}]}})
+    leer = str(tmp_path / "leerer_path")
+    # 1. KS_ORCA_BIN gewinnt
+    monkeypatch.setenv("KS_ORCA_BIN", str(exe))
+    monkeypatch.setenv("PATH", leer)
+    aufrufe = _ersatz(monkeypatch, {"orca": lambda argv: (0, antwort)})
+    assert _ist(kar.ist_lokal(soll, "x", wurzel=WURZEL)) == {"mcp:fal": "vorhanden"}
+    assert aufrufe[0][0][0] == str(exe)
+    # 2. ohne KS_ORCA_BIN und ohne PATH-Treffer: Installation unter LOCALAPPDATA
+    monkeypatch.delenv("KS_ORCA_BIN")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    aufrufe = _ersatz(monkeypatch, {"orca": lambda argv: (0, antwort)})
+    assert _ist(kar.ist_lokal(soll, "x", wurzel=WURZEL)) == {"mcp:fal": "vorhanden"}
+    assert aufrufe[0][0][0] == str(exe)
+    # 3. kaputtes KS_ORCA_BIN (kein Text in der Liste): nicht messbar, nie "fehlt"
+    monkeypatch.setenv("KS_ORCA_BIN", "[1]")
+    _ersatz(monkeypatch, {"orca": lambda argv: (0, antwort)})
+    ergebnis = kar.ist_lokal(soll, "x", wurzel=WURZEL)
+    assert _ist(ergebnis) == {"mcp:fal": None} and ergebnis[0]["lage"] == "nicht_messbar"
+
+
+def test_gh_nicht_startbar_nicht_messbar(monkeypatch):
+    # Faengt: nicht startbares gh als "Anmeldung offen" (Messfehler als Urteil); Exit 2 ist dagegen "Anmeldung offen" (Plan).
+    def gh_weg(argv):
+        raise FileNotFoundError("gh")
+
+    _ersatz(monkeypatch, {"gh": gh_weg})
+    ergebnis = kar.sammle(_fragen(anmeldung=True), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"anmeldung:gh": None}
+    assert ergebnis[0]["lage"] == "nicht_messbar" and ergebnis[0]["hinweis"]
+    _ersatz(monkeypatch, {"gh": lambda argv: (2, None)})
+    ergebnis = kar.sammle(_fragen(anmeldung=True), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"anmeldung:gh": "Anmeldung offen"}
+
+
+# --------------------------------------------------------------------------- #
+# RV-4-W2-5 (#4646): Kindprogramme sind mit Strg-C unterbrechbar (ohne Zeitkappe) und der Helfer steht im gesendeten Quelltext
+# --------------------------------------------------------------------------- #
+KIND = [sys.executable, "-c", "import time; time.sleep(30)"]  # echter Kindprozess; 30 s ist nur seine Laufzeit, kein Abbruchwert des Produkts
+
+
+@pytest.mark.parametrize("weg", ["helfer_pipe", "helfer_devnull", "orca_json", "sammle_gh"])
+def test_kind_strg_c_beendet_kind(monkeypatch, weg):
+    # Faengt: subprocess.run blockiert unter Windows im Lesen und Warten, Strg-C kommt erst an, wenn das Kind selbst endet
+    # (Kind laeuft dann bis zum Ende: Exit 0). Richtig: KeyboardInterrupt nach ~1 s und das Kind ist beendet (Exit != 0).
+    # Nicht gefangen: ein echtes Strg-C an der Konsole (hier nur _thread.interrupt_main), Enkel-Prozesse am Rohr.
+    kinder = []
+
+    def merk_popen(argv, **kw):
+        assert kw["stdin"] is subprocess.DEVNULL and "timeout" not in kw
+        p = EchtesPopen(KIND if argv[0] == "gh" else argv,  # das gh-argv wird gegen das Kind getauscht
+                         stdin=subprocess.DEVNULL, stdout=kw["stdout"], stderr=subprocess.DEVNULL, **verborgen_kwargs())
+        kinder.append(p)
+        return p
+
+    monkeypatch.setattr(subprocess, "Popen", merk_popen)
+    aktion = {
+        "helfer_pipe": lambda: kar._kind(KIND, True),
+        "helfer_devnull": lambda: kar._kind(KIND, False),
+        "orca_json": lambda: kar._orca_json(KIND, ["x"]),
+        "sammle_gh": lambda: kar.sammle(_fragen(anmeldung=True), wurzel=WURZEL),
+    }[weg]
+    timer = threading.Timer(1.0, _thread.interrupt_main)
+    zustand = []
+    timer.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            aktion()
+        zustand = [(k.poll(), k.returncode) for k in kinder]  # vor dem Aufraeumen: der Fix selbst muss das Kind beenden
+    finally:
+        timer.cancel()
+        for k in kinder:
+            if k.poll() is None:
+                k.kill()
+            k.wait()
+    assert len(kinder) == 1 and len(zustand) == 1
+    beendet, code = zustand[0]
+    assert beendet is not None and code != 0
+
+
+def test_sammler_quelltext_traegt_kind_helfer(monkeypatch, capsys):
+    # Faengt: der Kind-Helfer steht nicht im gesendeten Quelltext (NameError am Zielrechner, der Sammler hat nur sammle()).
+    _ersatz(monkeypatch, {"gh": lambda argv: (0, None)})
+    exec(kar.sammler_quelltext(_fragen(anmeldung=True)), {})
+    zeilen = [z for z in capsys.readouterr().out.splitlines() if z.startswith("KS_ABGLEICH_IST ")]
+    assert len(zeilen) == 1
+    assert _ist(json.loads(zeilen[0][len("KS_ABGLEICH_IST "):])) == {"anmeldung:gh": "vorhanden"}
+
+
+# --------------------------------------------------------------------------- #
+# RV-4-W2-5 Runde 2 (#4646): Fortschrittszeile ohne stderr, Fadenstart, Zeitkappe, Lesefehler
+# --------------------------------------------------------------------------- #
+class _Zaehlprozess:
+    """Popen-Attrappe, die kill() und wait() zaehlt und die wait()-Argumente merkt; stdout kann werfen."""
+
+    def __init__(self, roh=b"", lese_fehler=None):
+        self.returncode = 0
+        self.kills = 0
+        self.waits = []
+
+        class _Rohr:
+            def read(self):
+                if lese_fehler is not None:
+                    raise lese_fehler
+                return roh
+
+        self.stdout = _Rohr()
+
+    def wait(self, *args, **kw):
+        self.waits.append((args, kw))
+        return self.returncode
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        self.kills += 1
+
+
+def _popen_ersatz(monkeypatch, prozess):
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: prozess)
+
+
+@pytest.mark.parametrize("strom", ["none", "geschlossen"])
+def test_sammler_schritt_ohne_stderr(monkeypatch, capsys, strom):
+    # Faengt: Fortschrittszeile aus sammle() bei sys.stderr None (print nach stdout, bricht --json) oder geschlossenem
+    # stderr (ValueError im Messen). Nicht gefangen: ein stderr, dessen write() Fremdtext wirft.
+    _ersatz(monkeypatch, {"gh": lambda argv: (0, None)})
+    if strom == "none":
+        monkeypatch.setattr(sys, "stderr", None)
+    else:
+        zu = io.StringIO()
+        zu.close()
+        monkeypatch.setattr(sys, "stderr", zu)
+    ergebnis = kar.sammle(_fragen(anmeldung=True), wurzel=WURZEL)
+    assert capsys.readouterr().out == ""
+    assert _ist(ergebnis) == {"anmeldung:gh": "vorhanden"}
+
+
+def test_kind_abbruch_beim_fadenstart_beendet_kind(monkeypatch):
+    # Faengt: Strg-C (Ausnahme) in Thread.start() ausserhalb des geschuetzten Bereichs; das Kind lief dann weiter.
+    p = _Zaehlprozess()
+    _popen_ersatz(monkeypatch, p)
+
+    def start_wirft(self):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(threading.Thread, "start", start_wirft)
+    with pytest.raises(KeyboardInterrupt):
+        kar._kind(["x"], True)
+    assert p.kills == 1 and len(p.waits) == 1
+
+
+@pytest.mark.parametrize("mit_ausgabe", [True, False])
+def test_kind_ohne_zeitkappe(monkeypatch, mit_ausgabe):
+    # Faengt: eine Zeitkappe in wait() (timeout als Argument), auch im Lese-Faden. Nicht gefangen: Zeitkappe auf anderem Weg.
+    p = _Zaehlprozess(b"x")
+    _popen_ersatz(monkeypatch, p)
+    kar._kind(["x"], mit_ausgabe)
+    assert p.waits and all(args == () and kw == {} for args, kw in p.waits)
+
+
+def test_kind_lesefehler_erreicht_hauptfaden(monkeypatch):
+    # Faengt: ein verschluckter Lesefehler (leerer Text als Ergebnis, Messfehler als Urteil). Richtig: OSError im Hauptfaden, Kind beendet.
+    p = _Zaehlprozess(lese_fehler=OSError("lesen"))
+    _popen_ersatz(monkeypatch, p)
+    with pytest.raises(OSError):
+        kar._kind(["x"], True)
+    assert p.kills == 1

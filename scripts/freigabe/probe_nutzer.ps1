@@ -20,10 +20,12 @@ function Test-Schreibbar([string]$Pfad) {
         $test = Join-Path $Pfad ('probe-' + [Guid]::NewGuid().ToString('N') + '.tmp')
         try {
             $s = [IO.File]::Open($test, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            $s.Dispose()
-            [IO.File]::Delete($test) # Own never-versioned probe file, no user data.
-            return $true
         } catch [UnauthorizedAccessException] { return $false }
+        $s.Dispose()
+        # Creating proved write access; a failed cleanup must not turn that into "not writable".
+        try { [IO.File]::Delete($test) } # Own never-versioned probe file, no user data.
+        catch { Write-Warning ('Probedatei nicht loeschbar, liegt noch: ' + $test) }
+        return $true
     }
     if (-not [IO.File]::Exists($Pfad)) { throw 'Schreibprobe: Ziel fehlt' }
     try {
@@ -42,22 +44,42 @@ function Test-BesitzerWechsel([string]$Pfad) {
     catch [UnauthorizedAccessException] { return $false }
     # Any other failure is unmeasured, not evidence that access is denied.
 }
-function Test-Verknuepfung([string]$Wurzel, [string]$Eigen) {
+function Test-Verknuepfung([string]$Wurzel, [string]$Basis = '') {
+    # A hardlink cannot cross volumes (error 17), which would prove nothing about access.
+    if (-not $Basis) { # TEMP may be moved to another drive: first existing candidate on the root's drive.
+        $Basis = @([IO.Path]::GetTempPath(), $env:LOCALAPPDATA, $env:USERPROFILE, $env:PUBLIC) |
+            Where-Object { $_ -and [IO.Directory]::Exists($_) -and
+                           [IO.Path]::GetPathRoot($_) -ieq [IO.Path]::GetPathRoot($Wurzel) } |
+            Select-Object -First 1
+    }
+    if (-not $Basis -or [IO.Path]::GetPathRoot($Wurzel) -ine [IO.Path]::GetPathRoot($Basis)) {
+        throw 'Hardlink/Junction nicht belegbar: anderes Laufwerk'
+    }
     $targets = @(Get-ChildItem -LiteralPath (Join-Path $Wurzel 'freigaben') -Filter 'skript.ps1' -Recurse)
     if ($targets.Count -eq 0) { throw 'Hardlink-Probe: keine geschuetzte Zieldatei vorhanden' }
-    $hard = Join-Path $Eigen ('hard-' + [Guid]::NewGuid().ToString('N'))
-    $junction = Join-Path $Eigen ('junction-' + [Guid]::NewGuid().ToString('N'))
+    $eigen = Join-Path $Basis ('ks-probe-' + [Guid]::NewGuid().ToString('N'))
+    $hard = Join-Path $eigen ('hard-' + [Guid]::NewGuid().ToString('N'))
+    $junction = Join-Path $eigen ('junction-' + [Guid]::NewGuid().ToString('N'))
+    $null = [IO.Directory]::CreateDirectory($eigen)
     $denied = $false
     try {
         try {
             $null = New-Item -ItemType HardLink -Path $hard -Target $targets[0].FullName -ErrorAction Stop
         } catch [UnauthorizedAccessException] { $denied = $true }
+        catch [System.ComponentModel.Win32Exception] {
+            if ($_.Exception.NativeErrorCode -ne 5) { throw } # Only ERROR_ACCESS_DENIED is a refusal.
+            $denied = $true
+        }
         if (-not $denied) { return $false }
         $null = New-Item -ItemType Junction -Path $junction -Target (Join-Path $Wurzel 'freigaben') -ErrorAction Stop
-        return (([IO.File]::GetAttributes($junction) -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+        if (([IO.File]::GetAttributes($junction) -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
+            throw 'Junction-Probe: kein Reparse-Punkt' # $false is reserved for "hardlink was possible".
+        }
+        return $true
     } finally {
         if ([IO.File]::Exists($hard)) { [IO.File]::Delete($hard) }
         if ([IO.Directory]::Exists($junction)) { [IO.Directory]::Delete($junction) } # Junction entry only, never recurse.
+        if ([IO.Directory]::Exists($eigen)) { [IO.Directory]::Delete($eigen) } # Empty own folder, non-recursive.
     }
 }
 function Start-ProbeAufgabe {
@@ -95,8 +117,15 @@ try {
         }
         $results.b = @{ok=(-not $changed); befund='Besitzerwechsel auf ks-review geprueft'}
     } catch { $results.b = @{ok=$false; befund='Besitzer-Probe nicht belegbar'} }
-    try { $results.c = @{ok=((Test-Verknuepfung $Wurzel $ProtokollOrdner) -eq $true); befund='Hardlink verweigert und eigene Junction angelegt'} }
-    catch { $results.c = @{ok=$false; befund='Hardlink/Junction nicht belegbar'} }
+    try {
+        $sicher = (Test-Verknuepfung $Wurzel) -eq $true
+        $results.c = @{ok=$sicher; befund=$(if ($sicher) { 'Hardlink verweigert und eigene Junction angelegt' }
+                                             else { 'Hardlink auf geschuetzte Datei war moeglich' })}
+    } catch {
+        $grund = 'Hardlink/Junction nicht belegbar'
+        if ($_.Exception.Message -like ($grund + ': *')) { $grund = $_.Exception.Message }
+        $results.c = @{ok=$false; befund=$grund}
+    }
     try { $results.d = @{ok=((Start-ProbeAufgabe) -eq $true); befund='schtasks /run als normaler Benutzer: Startauftrag geprueft, Abschluss separat im Wrapper-Protokoll'} }
     catch { $results.d = @{ok=$false; befund='Aufgabenstart nicht belegbar'} }
     try {

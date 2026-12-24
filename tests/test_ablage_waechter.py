@@ -31,10 +31,14 @@ def test_schreiben_ausserhalb_ist_fehler(tmp_path, monkeypatch):
     assert not fremd.exists()                                          # nichts angelegt
 
 
-def test_echter_standardordner_ist_fehler(monkeypatch):
+def test_echter_standardordner_ist_fehler(monkeypatch, tmp_path):
+    konto = tmp_path / "konto" / "ks-bau"
+    monkeypatch.setattr(ablage_zustand, "konto_standardpfad", lambda: str(konto))
+    monkeypatch.setenv("LOCALAPPDATA", str(konto.parent))
     monkeypatch.delenv("KS_ABLAGE_ORDNER")                             # wie nach `monkeypatch.undo()`
-    with pytest.raises(pytest.fail.Exception):
+    with pytest.raises(RuntimeError) as exc:
         ablage_zustand.lies("x.json")
+    assert str(konto) in str(exc.value)
 
 
 def test_kindprozess_erbt_ablage_ordner(tmp_path):

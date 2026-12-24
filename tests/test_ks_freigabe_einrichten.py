@@ -251,3 +251,24 @@ def test_aufgabe_ks_review_bot_setzt_keine_umgebungsvariable_ks_freigabe_wurzel(
 
 def test_einrichtung_bricht_ab_wenn_bot_ordner_fuer_nicht_administratoren_schreibbar_ist(tmp_path):
     assert acl(tmp_path, ",@{sid='S-1-5-21-999';rechte='Modify';typ='Allow'}", bereich='bot').returncode != 0
+
+
+# Hans' Probe (d): ohne Leserecht endet schtasks mit "Zugriff verweigert". Nur die Aufgabe ist ersetzt.
+def test_aufgabe_ks_freigabe_lauf_gibt_hans_lesen_und_ausfuehren(tmp_path):
+    code = r'''function New-Object { param($TypeName, $ArgumentList, $ComObject)
+  if (-not $ComObject) { return Microsoft.PowerShell.Utility\New-Object -TypeName $TypeName -ArgumentList $ArgumentList }
+  $task = [pscustomobject]@{}
+  $task | Add-Member ScriptMethod GetSecurityDescriptor { 'D:(A;;FA;;;BA)' }
+  $task | Add-Member ScriptMethod SetSecurityDescriptor { $global:sddl = $args[0] }
+  $folder = [pscustomobject]@{task=$task}
+  $folder | Add-Member ScriptMethod GetTask { $this.task }
+  $service = [pscustomobject]@{folder=$folder}
+  $service | Add-Member ScriptMethod Connect {}
+  $service | Add-Member ScriptMethod GetFolder { $this.folder }
+  return $service }
+Set-AufgabeExecute ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$sd = [Security.AccessControl.RawSecurityDescriptor]::new($global:sddl)
+$sd.DiscretionaryAcl | Where-Object { $_.SecurityIdentifier -eq $sid } | ForEach-Object { '{0:X8}' -f $_.AccessMask }'''
+    r = skript_funktionen(tmp_path, 'einrichten_freigabe.ps1', code)
+    assert r.returncode == 0 and r.stdout.strip() == b'A0000000', (r.stdout, r.stderr)

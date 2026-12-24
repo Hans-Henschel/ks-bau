@@ -130,6 +130,7 @@ if str(SKRIPTE) not in sys.path:
 from welle_merge import TICKET_REPO
 import git_lesen
 import board_abgleich
+import absender_vormerkung
 import halte_tafel
 import lastsicht
 import pruef_zeilen
@@ -184,9 +185,9 @@ def __getattr__(name):
     raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
-def git(*args, cwd=None, check=True, env=None):
+def git(*args, cwd=None, check=True, env=None, errors="strict"):
     p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
-                       encoding="utf-8", stdin=subprocess.DEVNULL, check=False,
+                       encoding="utf-8", errors=errors, stdin=subprocess.DEVNULL, check=False,
                        env=git_lesen.lese_umgebung(env), **verborgen_kwargs())
     if check and p.returncode != 0:
         sys.exit("git %s fehlgeschlagen: %s" % (" ".join(args), (p.stderr or p.stdout).strip()))
@@ -575,12 +576,54 @@ def _gh(*args, zeit=None):
     return p.stdout
 
 
+class LaeuftNachleseFehler(ValueError):
+    """Edit gelang, aber seine Gegenlesung ist unbekannt (nicht: belegter falscher Stand)."""
+
+
+def _laeuft_aendern_geprueft(nr, setzen, gh):
+    """Ein Edit und eine echte Marken-Gegenlesung; Fehler bleiben fuer den Aufrufer sichtbar."""
+    nr = str(nr)
+    gh("issue", "edit", nr, "--add-label" if setzen else "--remove-label", LABEL_LAEUFT)
+    try:
+        marken = json.loads(gh("issue", "view", nr, "--json", "labels"))["labels"]
+        if not isinstance(marken, list) or not all(
+                isinstance(m, dict) and isinstance(m.get("name"), str) for m in marken):
+            raise ValueError("Marken-Gegenlesung unlesbar")
+    except (Exception, SystemExit) as exc:  # gh-/JSON-Systemgrenze nach erfolgreichem Edit
+        raise LaeuftNachleseFehler(str(exc)) from exc
+    if any(m["name"] == LABEL_LAEUFT for m in marken) != setzen:
+        raise ValueError("Marke laeuft nicht " + ("gesetzt" if setzen else "abgenommen"))
+
+
+def laeuft_setzen_geprueft(nr, gh=None):
+    """Ein Setzpfad fuer auf/start/ruhen und Nachzug. False: inzwischen geschlossen, wieder ab."""
+    gh = _gh if gh is None else gh
+    _laeuft_aendern_geprueft(nr, True, gh)
+    try:
+        zustand = json.loads(gh("issue", "view", str(nr), "--json", "state"))["state"]
+        if zustand not in ("OPEN", "CLOSED"):
+            raise ValueError("Ticket-Zustand nach Setzen unlesbar")
+    except (Exception, SystemExit) as exc:
+        raise LaeuftNachleseFehler(str(exc)) from exc
+    if zustand == "CLOSED":
+        try:
+            _laeuft_aendern_geprueft(nr, False, gh)
+        except LaeuftNachleseFehler as exc:
+            # CLOSED ist belegt: diese Nachlese-Luecke darf auf nicht weiterstarten lassen.
+            raise ValueError("inzwischen geschlossen; Abnahme-Gegenlesung unlesbar: " + str(exc)) from exc
+        print("WARNUNG: #%s inzwischen geschlossen; laeuft wieder abgenommen" % nr, file=sys.stderr)
+        return False
+    return True
+
+
 def _laeuft_marke(nr, setzen):
     """Marke `laeuft` am Ticket setzen/entfernen. Der Ordner steht bzw. ist geraeumt: ein gh-Fehler
     wird laut als WARNUNG gemeldet, bricht aber nicht ab (Exit-Code bleibt 0)."""
     try:
-        _gh("issue", "edit", str(nr), "--add-label" if setzen else "--remove-label", LABEL_LAEUFT)
-    except (SystemExit, OSError) as exc:
+        if setzen:
+            return laeuft_setzen_geprueft(nr)
+        _gh("issue", "edit", str(nr), "--remove-label", LABEL_LAEUFT)
+    except (SystemExit, OSError, ValueError, KeyError, TypeError) as exc:
         ursache = exc.code if isinstance(exc, SystemExit) else str(exc)
         print("WARNUNG: Marke %s an Ticket #%s nicht %s: %s - %s" % (
             LABEL_LAEUFT, nr, "gesetzt" if setzen else "entfernt", ursache,
@@ -590,21 +633,23 @@ def _laeuft_marke(nr, setzen):
 
 def _wartet_abgleich():
     """Marke wartet-auf-hans aus der juengsten Zeile "Wartet auf Hans" nachziehen (#1083, scripts/wartet_marke.py).
-    Ein Fehler (gh, JSON, Netz, Obergrenze) wird laut als WARNUNG gemeldet, bricht aber nie ab.
-    B'7.3 (e): die Ticket-Abfrage traegt ausdruecklich TICKET_REPO (aus einem ks-bau-Ordner loest der Platzhalter
-    `{owner}/{repo}` sonst am cwd auf und liest still das leere ks-bau)."""
-    try:
-        erg = wartet_marke.abgleichen(_gh, repo=TICKET_REPO)
-    except (SystemExit, OSError, ValueError) as exc:
-        ursache = exc.code if isinstance(exc, SystemExit) else str(exc)
-        print("WARNUNG: Wartet-Marken-Abgleich nicht gelaufen: %s - die Arbeit ist davon unberuehrt." % ursache,
-              file=sys.stderr)
-        return
-    for zeile in wartet_marke.meldungen(erg):
-        if zeile.startswith("WARNUNG: "):
-            print("WARNUNG: Wartet-Marke: %s" % zeile[len("WARNUNG: "):], file=sys.stderr)
-        else:
-            print("Wartet-Marke: %s" % zeile)
+    Ein Fehler (gh, JSON, Netz, Obergrenze) wird laut als WARNUNG gemeldet, bricht aber nie ab."""
+    # B'7.3 (e): beide Abfragen ausdruecklich am TICKET_REPO, nie am ks-bau-cwd.
+    # E1: nach dem Offen-Abgleich das Netz fuer geschlossene Nachzuegler ab NETZ_AB.
+    # Beide Wege melden Fehler nur laut; ein ausgefallener Offen-Abruf legt das Netz nicht still.
+    for abgleich in (wartet_marke.abgleichen, wartet_marke.geschlossene_abgleichen):
+        try:
+            erg = abgleich(_gh, repo=TICKET_REPO)
+        except (SystemExit, OSError, ValueError) as exc:
+            ursache = exc.code if isinstance(exc, SystemExit) else str(exc)
+            print("WARNUNG: Wartet-Marken-Abgleich nicht gelaufen: %s - die Arbeit ist davon unberuehrt." % ursache,
+                  file=sys.stderr)
+            continue
+        for zeile in wartet_marke.meldungen(erg):
+            if zeile.startswith("WARNUNG: "):
+                print("WARNUNG: Wartet-Marke: %s" % zeile[len("WARNUNG: "):], file=sys.stderr)
+            else:
+                print("Wartet-Marke: %s" % zeile)
 
 
 def _zu_hans_abgleich():
@@ -1953,10 +1998,40 @@ def audit_inventar_sichern(nr, daten, urteile):
     return kommentar_id
 
 
+# 0 Kontextzeilen: Quelle eigener Ticket-Patch (#3236), Konsequenz keine
+# fremden main-Zeilen im Abdruck; auch Git-Konfiguration aendert das nicht.
+_AUDIT_DIFF_OPTIONEN = ("--binary", "--full-index", "--no-color", "--no-ext-diff",
+                        "--no-textconv", "--no-renames", "--unified=0", "--inter-hunk-context=0")
+
+
+def _audit_patch_id(ordner, diff):
+    """#3236/#5261: Patch-IDs mit `--verbatim` (erhaelt Python-Einrueckung, stabile Reihenfolge).
+
+    Gemeinsam fuer den Code-/Test-Baum und das Regel-Papier; Git >= 2.39.
+    """
+    try:
+        patch = subprocess.run(
+            ["git", "patch-id", "--verbatim"], cwd=str(ordner), input=diff,
+            capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", check=False,
+            env=git_lesen.lese_umgebung(), timeout=15, **verborgen_kwargs())
+    except subprocess.TimeoutExpired as exc:
+        raise pruef_zeilen.PruefZeilenFehler(
+            "Audit patch-id: Zeitgrenze 15 s ueberschritten (%d Zeichen Diff)" % len(diff)) from exc
+    # 15 s: technische Git-Systemgrenze wie audit_code_review._git, kein
+    # Modell-Limit; Ueberschreitung bricht laut ab, nie mit einem Ersatzwert.
+    if patch.returncode:
+        raise pruef_zeilen.PruefZeilenFehler(
+            "Audit patch-id fehlgeschlagen: " + patch.stderr.strip())
+    ids = [zeile.split()[0] for zeile in patch.stdout.splitlines()]
+    if len(ids) != (1 if diff else 0):
+        raise pruef_zeilen.PruefZeilenFehler("Audit patch-id: unerwartete Ausgabe")
+    return ids
+
+
 def _audit_eigener_patch(ordner, bereich):
     """#3236: gleicher Code-/Test-Bereich fuer Aktualitaet und Auditfreiheit."""
     def lesen(*args):
-        res = git(*args, cwd=str(ordner), check=False)
+        res = git(*args, cwd=str(ordner), check=False, errors="surrogateescape")
         if res.returncode:
             raise pruef_zeilen.PruefZeilenFehler(
                 "Audit-Patch nicht lesbar: " + res.stderr.strip())
@@ -1964,16 +2039,12 @@ def _audit_eigener_patch(ordner, bereich):
 
     basis = lesen("merge-base", "origin/main", "HEAD").strip()
     pfade = [*bereich, ":(exclude,icase)*.md"]
-    # 0 Kontextzeilen: Quelle eigener Ticket-Patch (#3236), Konsequenz keine
-    # fremden main-Zeilen im Abdruck; auch Git-Konfiguration aendert das nicht.
-    optionen = ("--binary", "--full-index", "--no-color", "--no-ext-diff",
-                "--no-textconv", "--no-renames", "--unified=0", "--inter-hunk-context=0")
     # Im Normalfall genau der gepruefte Commit-Bereich. Ein schmutziger
     # Arbeitsbaum wird dagegen als effektiver Gesamt-Patch ab Basis erfasst,
     # damit git add/commit denselben Inhalt nicht kuenstlich altern lassen.
     schmutzig = lesen("diff", "--name-only", "HEAD", "--", *pfade).strip()
     ziel = basis if schmutzig else basis + "..HEAD"
-    diff = lesen("diff", *optionen, ziel, "--", *pfade)
+    diff = lesen("diff", *_AUDIT_DIFF_OPTIONEN, ziel, "--", *pfade)
     dateien = lesen("ls-files", "--others", "--exclude-standard",
                    "-z", "--", *pfade)
     return diff, sorted(set(dateien.split("\0")) - {""})
@@ -1990,18 +2061,7 @@ def _audit_baum(ordner, bereich):
     """
     import hashlib
     diff, dateien = _audit_eigener_patch(ordner, bereich)
-    patch = subprocess.run(
-        ["git", "patch-id", "--verbatim"], cwd=str(ordner), input=diff,
-        capture_output=True, text=True, encoding="utf-8", check=False,
-        env=git_lesen.lese_umgebung(), timeout=15, **verborgen_kwargs())
-    # 15 s: technische Git-Systemgrenze wie audit_code_review._git, kein
-    # Modell-Limit; Ueberschreitung bricht laut ab, nie mit einem Ersatzwert.
-    if patch.returncode:
-        raise pruef_zeilen.PruefZeilenFehler(
-            "Audit patch-id fehlgeschlagen: " + patch.stderr.strip())
-    ids = [zeile.split()[0] for zeile in patch.stdout.splitlines()]
-    if len(ids) != (1 if diff else 0):
-        raise pruef_zeilen.PruefZeilenFehler("Audit patch-id: unerwartete Ausgabe")
+    ids = _audit_patch_id(ordner, diff)
     baum = hashlib.sha256()
     baum.update(pruef_zeilen.AUDIT_BAUM_VERTRAG.encode("ascii") + b"\0")
     baum.update("\n".join(ids).encode("ascii") + b"\0")
@@ -2028,7 +2088,145 @@ def _audit_baum(ordner, bereich):
     return baum.hexdigest()
 
 
-def _audit_funde_maengel(ordner, nr, uebergabe, kommentare):
+def _audit_dateiliste(ordner):
+    """#5261: Dateiliste des ganzen Patches, Pfade ab der Repo-Wurzel (4 Lesungen)."""
+    def lesen(*args):
+        res = git(*args, cwd=str(ordner), check=False)
+        if res.returncode:
+            raise pruef_zeilen.PruefZeilenFehler(
+                "Audit-Dateiliste nicht lesbar: " + res.stderr.strip())
+        return res.stdout
+
+    # Vier Namenslisten: Arbeitsbaum, Index und HEAD gegen die Merge-Basis
+    # plus unversionierte, nicht ignorierte Dateien (Pfade ab der Wurzel).
+    arbeit = lesen("diff", "--name-only", "-z", "--no-renames",
+                   "--merge-base", "origin/main", "--")
+    index = lesen("diff", "--cached", "--name-only", "-z", "--no-renames",
+                  "--merge-base", "origin/main", "--")
+    kopf = lesen("diff", "--name-only", "-z", "--no-renames",
+                 "--merge-base", "origin/main", "HEAD", "--")
+    neu = lesen("ls-files", "--others", "--exclude-standard", "--full-name", "-z")
+    neu_pfade = set(neu.split("\0")) - {""}
+    pfade = sorted((set(arbeit.split("\0")) | set(index.split("\0"))
+                    | set(kopf.split("\0")) | neu_pfade) - {""})
+    return pfade, neu_pfade
+
+
+def _audit_papier_nachzug(pfade):
+    """#5261: ganzer Patch ohne Code/Test -> (maengel, hinweis)."""
+    nicht_md = [p for p in pfade if not p.lower().endswith(".md")]
+    if nicht_md:
+        return ["Code/Test im Patch: " + ", ".join(nicht_md)], None
+    hinweis = ("Audit: Papier-Nachzug ohne Code im Patch (%s) - Abdruckvergleich entfällt. "
+               "Papier mit neuem Inhalt (Regel-Satz, Entscheidung, Befund) verlangt laut Kern "
+               "weiter ein Audit: erkannt wird nur Regel-Papier am Pfad, sonst entscheidet "
+               "die Sitzung." % ", ".join(pfade))
+    return [], hinweis
+
+
+def _audit_regel_papier(ordner, letztes, *, pfade=None, neu=None):
+    """#5261 Schritt 4: Regel-Papier muss dem Text des letzten Audits gleichen.
+
+    Unabhaengig vom Code-Abdruck; nur lesen. Kandidaten aus vier Namenslisten
+    (Arbeitsbaum, Index, HEAD gegen die Merge-Basis, unversioniert), Pfade ab
+    der Repo-Wurzel. Je Regel-Datei R gilt: Blob an kopf == HEAD == Index ==
+    Arbeitsstand; verglichen wird der Inhalt, nicht der Patch (git patch-id
+    ignoriert Zeilennummern und sieht den Index nicht). `pfade`/`neu` sind die
+    einmal je Aufruf gelesene Dateiliste, damit sie nicht doppelt gelesen wird.
+    """
+    if pfade is None:
+        pfade, neu = _audit_dateiliste(ordner)
+    md = [p for p in pfade if p.lower().endswith(".md")]
+    if not md:
+        return []
+    from pruef_stufe import RegelPfadeNichtLesbar, untergrenze
+    try:
+        oben = git("rev-parse", "--show-toplevel", "--show-prefix",
+                   cwd=str(ordner), check=False)
+        if oben.returncode:
+            raise pruef_zeilen.PruefZeilenFehler(
+                "Audit-Regel-Papier nicht lesbar: " + oben.stderr.strip())
+        zeilen = oben.stdout.splitlines()
+        wurzel = zeilen[0]
+        prefix = zeilen[1] if len(zeilen) > 1 else ""
+        try:
+            _, treffer = untergrenze(md)
+            if prefix:
+                gestutzt = [p[len(prefix):] for p in md if p.startswith(prefix)]
+                if gestutzt:
+                    _, treffer_gestutzt = untergrenze(gestutzt)
+                    for p in md:
+                        if (p.startswith(prefix)
+                                and p[len(prefix):] in treffer_gestutzt):
+                            treffer.append(p)
+        except RegelPfadeNichtLesbar as exc:
+            return ["Regel-Pfadliste nicht lesbar; neues Audit erforderlich (%s)" % exc]
+    except pruef_zeilen.PruefZeilenFehler as exc:
+        return ["Regel-Papier: %s; erst committen, dann neues Audit (nicht lesbar: %s)"
+                % (", ".join(sorted(md)), exc)]
+    regel = sorted(set(treffer))
+    if not regel:
+        return []
+    mangel = ("Regel-Papier: %s; erst committen, dann neues Audit "
+              "(git fetch origin, dann erneut)" % ", ".join(regel))
+    if any(p in (neu or set()) for p in regel):
+        return [mangel]
+
+    def lesen_batch(eingabe, *args):
+        res = subprocess.run(
+            ["git", "--literal-pathspecs", "-C", wurzel, *args],
+            input=eingabe, capture_output=True, text=True, encoding="utf-8",
+            check=False, env=git_lesen.lese_umgebung(), timeout=15,
+            # 15 s: technische Git-Systemgrenze wie _audit_baum(), kein Modell-Limit.
+            **verborgen_kwargs())
+        if res.returncode:
+            raise pruef_zeilen.PruefZeilenFehler(
+                "Audit-Regel-Papier nicht lesbar: " + res.stderr.strip())
+        return res.stdout.splitlines()
+
+    def blob(zeile):
+        if zeile.endswith(" missing"):
+            return "fehlt"
+        teile = zeile.split()
+        if len(teile) < 2:
+            return "fehlt"
+        return teile[0] if teile[1] == "blob" else "fehlt"
+
+    try:
+        kopf = letztes.get("kopf")
+        if not isinstance(kopf, str) or not kopf:
+            return [mangel]
+        abfrage = [kopf]
+        for r in regel:
+            abfrage.extend(["%s:%s" % (kopf, r), "HEAD:%s" % r, ":0:%s" % r])
+        aus = lesen_batch("\n".join(abfrage) + "\n", "cat-file", "--batch-check")
+        if len(aus) != len(abfrage):
+            return [mangel]
+        kopf_obj = aus[0].split()
+        if (not kopf_obj or kopf_obj[-1] == "missing" or len(kopf_obj) < 2
+                or kopf_obj[1] != "commit"):
+            return [mangel]
+        vorhanden = [r for r in regel if (Path(wurzel) / r).exists()]
+        arb = {}
+        if vorhanden:
+            hashes = lesen_batch("\n".join(vorhanden) + "\n",
+                                 "hash-object", "--stdin-paths")
+            if len(hashes) != len(vorhanden):
+                return [mangel]
+            arb = dict(zip(vorhanden, hashes))
+        for i, r in enumerate(regel):
+            an_kopf = blob(aus[1 + 3 * i])
+            an_head = blob(aus[2 + 3 * i])
+            im_index = blob(aus[3 + 3 * i])
+            im_arb = arb.get(r, "fehlt")
+            if not (an_kopf == an_head == im_index == im_arb):
+                return [mangel]
+    except pruef_zeilen.PruefZeilenFehler:
+        return [mangel]
+    return []
+
+
+def _audit_funde_maengel(ordner, nr, uebergabe, kommentare, hinweise=None, funde=None):
     """Form-Abgleich vor fetch/Rebase/PR; Wahrheit der Triage bleibt E24."""
     if uebergabe is None:
         # Datei fehlt/nicht lesbar: `_uebergabe_lesen` meldet das schon (Mangel "Uebergabe fehlt");
@@ -2040,8 +2238,14 @@ def _audit_funde_maengel(ordner, nr, uebergabe, kommentare):
     if len(re.findall(r"^##\s+Prüf-Funde\s*$", uebergabe or "", re.MULTILINE)) != 1:
         return ["Prüf-Funde: Pflichtabschnitt doppelt"]
     try:
-        maengel, inventare = pruef_zeilen.audit_fund_abgleich(
-            kommentare, nr, "\n".join(abschnitte["Prüf-Funde"]))
+        if funde is None:
+            maengel, inventare = pruef_zeilen.audit_fund_abgleich(
+                kommentare, nr, "\n".join(abschnitte["Prüf-Funde"]))
+        else:
+            maengel, inventare, zeilen = pruef_zeilen.audit_fund_zeilen(
+                kommentare, nr, "\n".join(abschnitte["Prüf-Funde"]))
+            if not maengel:
+                funde.extend(zeilen)
         if not inventare:
             # Der reine Kommentarparser kann den Ticket-Patch nicht kennen.
             # Eine behauptete Papier-Ausnahme ist erst mit diesem Nachweis
@@ -2056,12 +2260,31 @@ def _audit_funde_maengel(ordner, nr, uebergabe, kommentare):
                 maengel.append("Audit: letzter gelieferter Lauf nicht abgeschlossen")
             elif "code-review" not in letztes["quellen"]:
                 maengel.append("Audit: zweiter Bericht code-review fehlt")
-            elif letztes.get("baum_vertrag") != pruef_zeilen.AUDIT_BAUM_VERTRAG:
-                # Alte Inventare bleiben Fund-Historie, nicht Aktualitaetsbeleg.
-                maengel.append("Audit: Abdruckvertrag veraltet; neues Audit erforderlich (%s)" %
-                               pruef_zeilen.AUDIT_BAUM_VERTRAG)
-            elif _audit_baum(ordner, letztes["bereich"]) != letztes["baum"]:
-                maengel.append("Audit: Code-/Test-Baum seit der Prüfung geändert")
+            else:
+                if letztes.get("baum_vertrag") != pruef_zeilen.AUDIT_BAUM_VERTRAG:
+                    # Alte Inventare bleiben Fund-Historie, nicht Aktualitaetsbeleg.
+                    grund = ("Audit: Abdruckvertrag veraltet; neues Audit erforderlich (%s)"
+                             % pruef_zeilen.AUDIT_BAUM_VERTRAG)
+                elif _audit_baum(ordner, ["."]) != letztes["baum"]:
+                    grund = "Audit: Code-/Test-Baum seit der Prüfung geändert"
+                else:
+                    grund = None
+                if grund is not None:
+                    # #5261: ganzer Patch ohne Code/Test geht frei.
+                    pfade, neu = _audit_dateiliste(ordner)
+                    papier_maengel, hinweis = _audit_papier_nachzug(pfade)
+                    if papier_maengel:
+                        maengel.append(grund)
+                        maengel.extend(papier_maengel)
+                    regel_maengel = _audit_regel_papier(
+                        ordner, letztes, pfade=pfade, neu=neu)
+                    maengel.extend(regel_maengel)
+                    if not papier_maengel and not regel_maengel and hinweise is not None:
+                        hinweise.append(hinweis)
+                else:
+                    # #5261 Schritt 4: Regel-Papier in jedem Fall pruefen.
+                    regel_maengel = _audit_regel_papier(ordner, letztes)
+                    maengel.extend(regel_maengel)
         return maengel
     except pruef_zeilen.PruefZeilenFehler as exc:
         return ["Audit-Vertragsfehler: %s" % exc]
@@ -2414,15 +2637,146 @@ def _pr_text(ordner, nr, uebergabe=None, ticket_repo="", abschluss="an"):
     return f"{kopf} {ticket_repo}#{nr}\n{inhalt}"
 
 
+# 65536: GitHub Issue-/PR-Body-Grenze (GitHub API, Befunde ticketweg
+# 188-t4137/193-t4646); UTF-16 konservativ zaehlen, sonst vollstaendig auslagern.
+GITHUB_TEXT_GRENZE = 65536
+# 512 UTF-16-Einheiten: feste Reserve laut Auftrag #5344, heutige UUID-Marke
+# braucht 58. Folge: sitzungsunabhaengige Teil-Schnitte; groessere Marken
+# brechen vor dem ersten Versand ab, statt fehlende Teile unversendbar zu machen.
+PR_SITZUNGSMARKE_RESERVE = 512
+
+
+def _github_text_laenge(text):
+    # welle_merge._gh sendet input im Textmodus: unter Windows wird jedes LF
+    # zu CRLF. Je LF eine weitere Einheit einplanen, auch fuer Kommentar-Budgets.
+    return len(text.encode("utf-16-le")) // 2 + text.count("\n")
+
+
+def _pr_abschnitt_teile(abschnitt):
+    """Volle Quelle zitieren; nur ueberlange Einzelzeilen hart teilen."""
+    import hashlib
+    abdruck = hashlib.sha256(abschnitt.encode("utf-8")).hexdigest()
+    # Hoechstens ein Teil je Quellzeichen: reserviert die benoetigten
+    # Dezimalstellen ohne willkuerliche Anzahl-/Laengenbegrenzung.
+    stellen = len(str(len(abschnitt)))
+    def kopf(i, n):
+        return "PR-Auslagerung: Teil %s von %s | SHA-256: %s" % (i, n, abdruck)
+    rahmen = kopf("9" * stellen, "9" * stellen) + "\n\n"
+    budget = GITHUB_TEXT_GRENZE - _github_text_laenge(rahmen) - PR_SITZUNGSMARKE_RESERVE
+    if budget <= 4:
+        raise ValueError("PR-Auslagerung: Abschnitt-Kopf laenger als GitHub-Grenze")
+    teile, aktuell, groesse = [], "", 0
+    for zeile in abschnitt.splitlines(keepends=True):
+        while zeile:
+            laenge = 4 + _github_text_laenge(zeile)
+            if groesse + laenge <= budget:
+                aktuell += "> · " + zeile
+                groesse += laenge
+                break
+            if aktuell:
+                teile.append(aktuell)
+                aktuell, groesse = "", 0
+                continue
+            # Nur diese Einzelzeile passt nicht: groessten Unicode-sicheren
+            # Praefix suchen (kein Split innerhalb eines Nicht-BMP-Zeichens).
+            links, rechts = 0, len(zeile)
+            while links < rechts:
+                mitte = (links + rechts + 1) // 2
+                if 4 + _github_text_laenge(zeile[:mitte]) <= budget:
+                    links = mitte
+                else:
+                    rechts = mitte - 1
+            if links == 0:
+                raise ValueError("PR-Auslagerung: Abschnitt-Kopf laesst keinen Platz fuer Inhaltszeichen")
+            teile.append("> · " + zeile[:links])
+            zeile = zeile[links:]
+    if aktuell:
+        teile.append(aktuell)
+    return [kopf(i, len(teile)) + "\n\n" + teil for i, teil in enumerate(teile, 1)]
+
+
+def _pr_text_begrenzen(text, nr, stand, nur_pruefen=False):
+    """Laengste ##-Abschnitte vollstaendig am Ticket sichern; niemals kuerzen."""
+    if _github_text_laenge(text) <= GITHUB_TEXT_GRENZE:
+        return text
+    if _github_text_laenge(absender_vormerkung.sitzungsmarke()) > PR_SITZUNGSMARKE_RESERVE:
+        raise ValueError("PR-Auslagerung: Sitzungsmarke laenger als Reserve von %d UTF-16-Einheiten"
+                         % PR_SITZUNGSMARKE_RESERVE)
+    ursprung = _github_text_laenge(text)
+    treffer = list(re.finditer(r"^## [^\r\n]*(?:\r?\n|$)", text, re.MULTILINE))
+    abschnitte = [(m.start(), treffer[i + 1].start() if i + 1 < len(treffer) else len(text),
+                  m.group(0)) for i, m in enumerate(treffer)]
+    ersetzt: dict[int, str] = {}
+    namen: list[str] = []
+    anzahl = 0
+    def hinweis():
+        if nur_pruefen:
+            meldung = ("Hinweis PR-Auslagerung: %d Zeichen (UTF-16), Grenze %d; "
+                       "Abschnitte: %s; %d Kommentar(e), ohne Schreiben."
+                       % (ursprung, GITHUB_TEXT_GRENZE, ", ".join(namen), anzahl))
+            print(meldung.encode("cp1252", errors="backslashreplace").decode("cp1252"))
+
+    def zusammen():
+        resultat, ende = "", 0
+        for start, stop, _ in abschnitte:
+            resultat += text[ende:start] + ersetzt.get(start, text[start:stop])
+            ende = stop
+        return resultat + text[ende:]
+    for start, stop, ueberschrift in sorted(
+            abschnitte, key=lambda a: _github_text_laenge(text[a[0]:a[1]]), reverse=True):
+        titel = ueberschrift.rstrip("\r\n")[3:]
+        quelle = text[start:stop]
+        teile = _pr_abschnitt_teile(quelle)
+        links = []
+        for i, teil in enumerate(teile, 1):
+            vorhanden = next((k for k in stand.get("kommentare") or []
+                              if isinstance(k.get("body"), str)
+                              and absender_vormerkung.marke_abtrennen(k["body"])[0].replace("\r\n", "\n")
+                              == teil.replace("\r\n", "\n")
+                              and k.get("url")), None)
+            if vorhanden:
+                link = vorhanden["url"]
+            elif nur_pruefen:
+                link = "https://github.com/%s/issues/%s#issuecomment-teil-%s" % (TICKET_REPO, nr, i)
+            else:
+                versand = absender_vormerkung.mit_sitzungsmarke(teil)
+                if _github_text_laenge(versand) > GITHUB_TEXT_GRENZE:
+                    raise ValueError("PR-Auslagerung: Teil samt Sitzungsmarke ueber GitHub-Grenze")
+                try:
+                    link = _gh_mit_datei(versand, "--body-file", "issue", "comment", str(nr)).strip()
+                except (SystemExit, OSError) as exc:
+                    raise ValueError("PR-Auslagerung: Kommentar gescheitert: %s" % exc) from exc
+                if not link:
+                    raise ValueError("PR-Auslagerung: Link zum Ticket-Kommentar fehlt")
+            links.append("[Teil %d](%s)" % (i, link))
+        ersetzt[start] = (ueberschrift.rstrip("\r\n") + "\n\nAbschnitt ausgelagert "
+                          "(%d Zeichen, vollstaendig): %s\n\n" % (len(quelle), ", ".join(links)))
+        namen.append(titel)
+        anzahl += len(teile)
+        ergebnis = zusammen()
+        if _github_text_laenge(ergebnis) <= GITHUB_TEXT_GRENZE:
+            hinweis()
+            return ergebnis
+    hinweis()
+    raise ValueError("PR-Auslagerung: Text passt auch nach allen Abschnitten nicht in %d Zeichen"
+                     % GITHUB_TEXT_GRENZE)
+
+
 _WARTET_ABSCHNITT = re.compile(r"^##\s+Wartet auf Hans\s*$", re.IGNORECASE)
 
 
-def _wartet_fund(body, kommentare):
+def _wartet_fund(body, kommentare, nr=None, historie=None):
     """Erster offener Grund der gemeinsamen Lesung, (Fundort, Inhalt) oder None.
 
     Pruef-Kommentare ohne Wartet-Zeile verdecken dabei keine offenen Gruende (#3187).
     """
-    gruende = wartet_marke.offene_gruende(body, kommentare)
+    if nr is not None:
+        historie = wartet_marke.historie_fuer(_gh, nr, body, kommentare)
+    if (nr is not None and wartet_marke.widerspruch(body, kommentare)
+            and wartet_marke._neuer_freier_stand(historie, kommentare) is None):
+        print("WARNUNG: Wartet-Historie oder Kommentar-Zeit unbekannt/unlesbar; "
+              "heutige Reihenfolge gilt (Kommentar gewinnt).", file=sys.stderr)
+    gruende = wartet_marke.offene_gruende(body, kommentare, historie=historie)
     if gruende:
         _, ort, inhalt = gruende[0]
         return ort, inhalt
@@ -2497,7 +2851,7 @@ def _ticket_lage(wm, ordner, nr, stand=None):
         print("Ticket #%s traegt die Marke %s: der Antrag verweist mit `Refs #%s`, das Ticket bleibt "
               "nach dem Merge offen." % (nr, LABEL_HALT, nr))
         return False, 0
-    fund = _wartet_fund(daten.get("body"), daten.get("comments"))
+    fund = _wartet_fund(daten.get("body"), daten.get("comments"), nr=nr)
     if fund:
         print("ABBRUCH: Ticket #%s wartet laut Text auf Hans (%s: %s), die Marke %s fehlt - nichts "
               "gelandet.\nAusweg 1: Marke setzen (`gh issue edit %s --add-label %s`), dann landet es "
@@ -3283,6 +3637,21 @@ def _merge_nachlese(ordner=None):
     return erg
 
 
+def _fund_einordnungen_schreiben(nr, funde, ordner):
+    """Nur nach echter eigener Landung; Spuren aus = kein Netz/Schreiben."""
+    try:
+        import langfuse_bewertung as lb
+        if not lb.pruefvorgang_zaehler._spuren_an():
+            if funde:
+                print("[landen] fund_einordnung nicht geschrieben (Mitschrift aus, "
+                      "KS_SPUREN_AN nicht an)", file=sys.stderr)
+            return
+        lb.schreibe_fund_einordnungen(funde, nr, ordner)
+    except Exception as exc:  # Telemetrie-Grenze darf eine Landung nie zuruecknehmen
+        print("[landen] fund_einordnung nicht geschrieben: %s" %
+              (" ".join(str(exc).split()) or type(exc).__name__), file=sys.stderr)
+
+
 def _folge_uebersehen_schreiben(nr, folge, ordner=None):
     """W2-E2: je `uebersehen`-Eintrag aus `Folge von` den Wert `fehler_uebersehen` an die
     GO-Plaetze eines Audits schreiben (`langfuse_bewertung.fehler_uebersehen`): bei `PR #N`
@@ -4053,7 +4422,14 @@ def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
     except pruef_zeilen.PruefZeilenFehler as exc:
         yield "Audit-Vertragsfehler: %s" % exc
     else:
-        yield from _audit_funde_maengel(ordner, nr, uebergabe, audit_kommentare)
+        hinweise: list[str] = []
+        stand["audit_funde"] = []
+        maengel = _audit_funde_maengel(ordner, nr, uebergabe, audit_kommentare,
+                                      hinweise=hinweise, funde=stand["audit_funde"])
+        yield from maengel
+        for zeile in hinweise:
+            # Pfade/Fehlertexte koennen Zeichen ausserhalb der Windows-Konsole tragen.
+            print(zeile.encode("cp1252", "backslashreplace").decode("cp1252"))
     yield FORM_ENDE
 
     # W1b-E1: die zwei Uebergabe-Abschnitte nach erfolgreicher Formpruefung lesen; hier
@@ -4630,6 +5006,12 @@ def _cmd_landen(args, lauf):
         return 2
     if args.nur_pruefen:
         maengel.extend(reihe)
+        if stand.get("uebergabe") is not None:
+            try:
+                pr_text = _pr_text(ordner, nr, stand["uebergabe"], ticket_repo)
+                _pr_text_begrenzen(pr_text, nr, stand, nur_pruefen=True)
+            except ValueError as exc:
+                maengel.append(str(exc).encode("cp1252", errors="backslashreplace").decode("cp1252"))
         if ziel.rolle != "code":
             _ersatz_landen(ordner, nr, stand, nur_pruefen=True)
         for text in maengel:
@@ -4687,6 +5069,13 @@ def _cmd_landen(args, lauf):
     _abschluss_baustein(nr, stand, zweig)    # W1a-E1: Werte nach dem Testlauf, vor dem PR
     commit = git("rev-parse", "HEAD", cwd=str(ordner)).stdout.strip()
     labels = [LABEL_WEG, "rebase:%d" % zaehler]
+    try:
+        text = _pr_text(ordner, nr, uebergabe, ticket_repo)  # E7.10e: immer Refs, keine Abschluss-Tafel
+        text = _pr_text_begrenzen(text, nr, stand)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    # Auch Label-Aenderungen an bestehenden PRs erst nach gesicherter Auslagerung.
     pr = _pr_lesen(wm, ordner, zweig)
     stale = [n for n in (pr["labels"] if pr else [])
              if n == LABEL_HALT or n.lower().startswith("grund:") or (n.startswith("rebase:") and n not in labels)]
@@ -4694,11 +5083,6 @@ def _cmd_landen(args, lauf):
         fehler = wm.labels_setzen(str(ordner), pr["number"], (), stale)
         if fehler:
             print("WARNUNG Labels: %s" % fehler, file=sys.stderr)
-    try:
-        text = _pr_text(ordner, nr, uebergabe, ticket_repo)  # E7.10e: immer Refs, keine Abschluss-Tafel
-    except ValueError as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
     rc = _offene_prs_nachziehen(wm, ordner, zweig, text)
     if rc != 0:
         return rc
@@ -4746,6 +5130,8 @@ def _cmd_landen(args, lauf):
     if res.status in ("LANDED", "NACHZUG_OFFEN"):
         # W2-E2: erst nach echter Landung (nicht im Probelauf, nicht bei gescheiterter Landung)
         _folge_uebersehen_schreiben(nr, stand.get("folge"), ordner)
+        if not stand["fremd"]:
+            _fund_einordnungen_schreiben(nr, stand.get("audit_funde", []), ordner)
         _merge_nachlese(ordner)              # W2-E1: fail-soft, nach der Landung
     nach_rc = 0
     if stand["fremd"] and res.status in ("LANDED", "NACHZUG_OFFEN"):
@@ -5047,10 +5433,13 @@ def _lage_zaehlung(liste):
         len(unter), ohne(unter, "notwendigkeit", NOTWENDIGKEIT_WERTE))
 
 
-def _lage_wartet(body, kommentare, hat_marke):
+def _lage_wartet(body, kommentare, hat_marke, nr=None, historie=None):
     """Spalte "Wartet:" in `lage <nr>`: folgt der Marke (#1083); die juengste Zeile (wartet_marke.wartet_zeile)
     liefert nur den Inhalt und zeigt Abweichungen."""
-    zustand, _ort, inhalt = wartet_marke.wartet_zeile(body, kommentare)
+    if nr is not None:
+        historie = wartet_marke.historie_fuer(_gh, nr, body, kommentare)
+    vorher, _ = wartet_marke.vergleich_vor(historie, kommentare)
+    zustand, _ort, inhalt = wartet_marke.wartet_zeile(body, kommentare, historie=historie)
     if hat_marke:
         if zustand is None:
             text = "ja: Zeile fehlt"
@@ -5060,7 +5449,7 @@ def _lage_wartet(body, kommentare, hat_marke):
             text = "ja: %s" % inhalt
     else:
         text = "- (Abweichung: Zeile offen, Marke fehlt: %s)" % inhalt if zustand == wartet_marke.OFFEN else "-"
-    if wartet_marke.widerspruch(body, kommentare):
+    if wartet_marke.widerspruch(body, kommentare, abschnitt_vorher=vorher, historie=historie):
         text += " (Abschnitt offen, jüngster Kommentar Nichts)"
     return text
 
@@ -5103,7 +5492,7 @@ def _lage_baum(nr, eintraege=None):
     for n, ebene, daten, kinder, gesamt in knoten_liste:
         offen = [k for k in kinder if k.get("state") == "OPEN"]
         marken = _marken(daten)
-        wartet = _lage_wartet(daten.get("body"), daten.get("comments"), LABEL_HALT in marken)
+        wartet = _lage_wartet(daten.get("body"), daten.get("comments"), LABEL_HALT in marken, nr=n)
         pr = _pr_waehlen(prs, n)
         # unsichtbare Unter-Tickets (totalCount > nodes) gelten als moeglicherweise offen
         unsichtbar = max(0, (gesamt or 0) - len(kinder))
@@ -5348,7 +5737,10 @@ def _angebote_gegenprobe(eltern, angebote, spur=None):
             if spur:
                 spur(f"Gegenprobe: Issue abrufen #{nr}")
             ticket = _lage_gh_json("issue", "view", nr, "--json", GEGENPROBE_FELDER)
-            urteil, kennung, beleg = schliessen_gegenprobe.gegenprobe(ticket, heute)
+            wartet_marke._lesbar(ticket)
+            schliessen_gegenprobe._lesen_paare(ticket)
+            historie = wartet_marke.historie_fuer(_gh, ticket["number"], ticket.get("body"), ticket.get("comments"))
+            urteil, kennung, beleg = schliessen_gegenprobe.gegenprobe(ticket, heute, historie=historie)
         # Nur Lesefehler (gh, Form) bleiben lokal; jeder andere Ausnahmetyp aus dem Baustein ist ein Programmfehler
         # und bricht den Lauf laut ab (gewollt, kein breites except, fail-closed).
         except (SystemExit, ValueError) as exc:
@@ -5419,7 +5811,10 @@ def cmd_luecke(args):
     die die Sitzung in den FERTIG-Bericht uebernimmt. Ein gh-Lesen, schreibt nichts. Exit 2 bei Lesefehler."""
     try:
         ticket = _lage_gh_json("issue", "view", str(args.nr), "--json", GEGENPROBE_FELDER)
-        zeilen = schliessen_gegenprobe.luecke_vorlagen(ticket, datetime.date.today())
+        wartet_marke._lesbar(ticket)
+        schliessen_gegenprobe._lesen_paare(ticket)
+        historie = wartet_marke.historie_fuer(_gh, ticket["number"], ticket.get("body"), ticket.get("comments"))
+        zeilen = schliessen_gegenprobe.luecke_vorlagen(ticket, datetime.date.today(), historie=historie)
     except (SystemExit, ValueError) as exc:
         grund = str(exc.code if isinstance(exc, SystemExit) else exc)
         print("ABBRUCH: luecke #%s nicht lesbar: %s" % (args.nr, re.sub(r"^ABBRUCH:\s*", "", grund)), file=sys.stderr)
@@ -6039,8 +6434,10 @@ def _wieder_text(args, cwd):
                 zeilen.append(stand[1] + stand[2])
             else:
                 zeilen.append("Stand (#%s): kein Stand im Ticket-Text" % nr)
-        fund = _wartet_fund(daten.get("body"), komm)
+        fund = _wartet_fund(daten.get("body"), komm, nr=None if args.kurz else nr)
         zeilen.append("Wartet auf Hans: %s" % (("%s: %s" % fund) if fund else "Nichts"))
+        if args.kurz and wartet_marke.widerspruch(daten.get("body"), komm):
+            zeilen.append("Wartet auf Hans: Text-Verlauf nicht geprüft (wieder ohne --kurz prüft ihn).")
         seit = [k for i, k in enumerate(komm) if i not in stellen and (not stellen or i > stellen[-1])]
         marke = "Seit der Notiz" if notiz is not None else "Jüngste Kommentare"
         if len(seit) > WIEDER_KOMMENTARE_MAX:

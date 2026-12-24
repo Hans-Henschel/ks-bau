@@ -1107,11 +1107,14 @@ def _f_unbekannte_datei(w):
 
 
 def _f_arbeitende_sitzung(w):
-    w.sitzungen[ot.norm(w.code)] = sitzung("working")
+    # V7: E12 wartet bei working; blocked/waiting bleiben Abbruch ohne Wirkung.
+    w.sitzungen[ot.norm(w.code)] = sitzung("blocked")
 
 
 def _f_terminal(w):
-    w.terminale[ot.norm(w.target)] = ["terminal"]
+    # V7: E13 liest strukturierte Terminals; ein belegtes lebendes Fern-Terminal ist kein schliessbares Start-Fenster.
+    w.terminale[ot.norm(w.target)] = [{"handle": "terminal", "ptyId": "pty-terminal", "connected": True,
+                                     "orphaned": False, "verdict": "live", "executionHostId": "remote"}]
 
 
 def _f_orca_eintrag_fehlt(w):
@@ -1146,6 +1149,20 @@ def test_ruhen_ks_bau_bricht_ohne_wirkung_ab_bei_unsauberem_ordner_unbekannter_d
     if fall is _f_unbekannte_datei:
         assert handgriffe, "Handgriff-Zeile fehlt"
     assert w.code.exists() and (w.target.exists() or fall is _f_teilzustand_ohne_vermerk)
+    if fall is _f_arbeitende_sitzung:
+        w.sitzungen[ot.norm(w.code)] = sitzung("waiting")
+        rc, out = ruhen_lauf(w, capsys)
+        assert rc != 0 and w.wirkungen() == [] and w.vermerke() == [] and "laeuft" in w.labels, out
+        # E12 beider Seiten: working wartet ohne Wirkung; erst stabile done-Lesungen erlauben Raeumen.
+        w.sitzungen[ot.norm(w.code)] = sitzung("working")
+        def bei_pause(n):
+            assert w.wirkungen() == [] and w.code.exists() and w.target.exists()
+            w.sitzungen[ot.norm(w.code)] = sitzung("done")
+        w.bei_pause = bei_pause
+        rc, out = ruhen_lauf(w, capsys)
+        assert rc == 0 and w.pausen == ot.SELBST_DONE_LESUNGEN, out
+        assert not w.code.exists() and not w.target.exists() and len(w.vermerke()) == 1
+        assert "laeuft" not in w.labels and "gewartet auf" in out
 
 
 def test_ruhen_ks_bau_sichert_je_repo_mit_cwd_im_richtigen_ordner(tmp_path, monkeypatch, capsys):
@@ -1213,11 +1230,14 @@ def _rest_ohne_code_ordner(w):
 
 
 def _rest_arbeitende_sitzung(w):
-    w.sitzungen[ot.norm(w.code)] = sitzung("working")
+    # V7: E12 behandelt working als Warten; fuer den wirkungslosen Abbruch ist blocked der Personen-Beleg.
+    w.sitzungen[ot.norm(w.code)] = sitzung("blocked")
 
 
 def _rest_terminal(w):
-    w.terminale[ot.norm(w.code)] = ["terminal"]
+    # V7: dieselbe E13-Terminalform wie beim vorhandenen Ordner, kein nackter String.
+    w.terminale[ot.norm(w.code)] = [{"handle": "terminal", "ptyId": "pty-terminal", "connected": True,
+                                   "orphaned": False, "verdict": "live", "executionHostId": "remote"}]
 
 
 @pytest.mark.parametrize("zustand", [_rest_arbeitende_sitzung, _rest_terminal], ids=["arbeitende-sitzung", "lebendes-terminal"])
@@ -1234,6 +1254,20 @@ def test_ruhen_ks_bau_orca_rest_ohne_ordner_mit_sitzung_oder_terminal_bricht_vor
     rc, out = ruhen_lauf(w, capsys)
     assert rc != 0, out
     assert w.rm_pfade() == [] and "laeuft" in w.labels and w.wirkungen() == [], (w.wirkungen(), out)
+    if zustand is _rest_arbeitende_sitzung:
+        # V7: auch am Orca-Rest bleiben beide Personen-Zustaende gesperrt; working wartet statt sofort abzubrechen.
+        w.sitzungen[ot.norm(w.code)] = sitzung("waiting")
+        rc, out = ruhen_lauf(w, capsys)
+        assert rc != 0 and w.wirkungen() == [] and "laeuft" in w.labels, out
+        w.sitzungen[ot.norm(w.code)] = sitzung("working")
+        def bei_pause(n):
+            assert w.wirkungen() == [] and w.target.exists()
+            w.sitzungen[ot.norm(w.code)] = sitzung("blocked")
+        w.bei_pause = bei_pause
+        rc, out = ruhen_lauf(w, capsys)
+        assert rc != 0 and w.pausen == 1, out
+        assert w.wirkungen() == [] and w.target.exists() and "laeuft" in w.labels
+        assert len(w.vermerke()) == 1 and "ruhen wartet" in out
 
 
 class _FakeAufRuhe(FakeB2Auf):

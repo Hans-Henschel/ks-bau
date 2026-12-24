@@ -67,3 +67,37 @@ def test_cli_hilfe_und_tor_gegen_leere_wurzel(tmp_path):
     lauf = subprocess.run([sys.executable, skript], check=False, capture_output=True, text=True, env=env,
                           **verborgen_kwargs())
     assert lauf.returncode == 0 and "Schalter aus" in lauf.stdout
+
+
+def test_arbeiter_starten_erbt_nicht_den_ordner_des_aufrufers(tmp_path, monkeypatch):
+    # Rueckverfolgung: Auftrag #5245, Ziel „andere Dauerprozesse, die ohne cwd gestartet werden“.
+    # Faengt: der Bot-Arbeiter erbt den Ticket-Ordner des Aufrufers als Arbeitsordner und blockiert so dessen
+    # Loeschung (Windows). Erwartet wird die dauerhafte Freigabe-Wurzel, auch wenn w relativ uebergeben wird.
+    aufrufer = tmp_path / "aufrufer"
+    aufrufer.mkdir()
+    w = tmp_path / "freigabe"
+    w.mkdir()
+    aufrufe = []
+
+    class P:
+        pid = 4242
+
+    def popen(*args, **kwargs):
+        aufrufe.append((args, kwargs))
+        return P()
+    monkeypatch.chdir(aufrufer)
+    monkeypatch.setattr(rl.subprocess, "Popen", popen)
+
+    pid = rl.arbeiter_starten(Path(os.path.relpath(str(w), str(aufrufer))))
+
+    assert pid == 4242
+    assert len(aufrufe) == 1
+    _args, kwargs = aufrufe[0]
+    cwd = kwargs.get("cwd")
+    assert cwd, "cwd muss gesetzt sein"
+    assert Path(cwd).is_absolute() and Path(cwd).is_dir()
+    assert Path(cwd).resolve() != aufrufer.resolve()
+    assert Path(cwd).resolve() == w.resolve()
+    env_w = kwargs["env"][ra.WURZEL_ENV]
+    assert Path(env_w).is_absolute()
+    assert Path(env_w).resolve() == w.resolve()

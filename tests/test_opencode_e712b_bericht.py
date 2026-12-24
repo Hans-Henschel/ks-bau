@@ -63,6 +63,7 @@ const session = {
   async context(o) { abfragen.push(['context',o]); fehler('context');
     // Convert pre-migration behavioral fixtures to the measured V2 wire form.
     return nachrichten.map(m=>({type:m.info.role,content:m.parts,
+      ...(Object.hasOwn(m.info, 'agent') ? {agent:m.info.agent} : {}),
       ...(m.info.error ? {error:{type:m.info.error.name}} : {})})); },
   async synthetic(o) {prompts.push(o); fehler('synthetic');},
 };
@@ -162,6 +163,20 @@ def test_stdin_vertrag_und_reihenfolge(run):
         assert call["data"] == {"cwd": str(run.root), "session_id": "ses_test",
                                 "last_assistant_message": text, "stop_hook_active": False}
     assert out["prompts"] == []
+
+
+def test_t5175_1_rolle_an_beide_waechter(run):
+    out = run([zug(agent="ks-pruefer")])
+    assert namen(out) == ["selbstanklage", "bericht"]
+    assert [c["data"]["agent_name"] for c in out["calls"]] == ["ks-pruefer", "ks-pruefer"]
+
+
+@pytest.mark.parametrize("rolle", [None, "", 42, ["ks-pruefer"], {"name": "ks-pruefer"}])
+def test_t5175_2_fehlende_rolle_laut_und_bericht_laeuft(run, rolle):
+    out = run([zug(**({} if rolle is None else {"agent": rolle}))])
+    sichtbar(out, "Sitzungs-Rolle fehlt an der Antwort")
+    assert namen(out) == ["selbstanklage", "bericht"]
+    assert all("agent_name" not in c["data"] for c in out["calls"])
 
 
 def test_markenblock_zweiter_durchlauf_ohne_schleife_dann_neue_kette(run):
@@ -336,6 +351,14 @@ def test_echter_kern_marken_block_dann_korrektur_eine_sendung(echt):
     assert "FERTIG:, BLOCKER:" in out["prompts"][0]["text"]
     assert len(out["sends"]) == 1
     assert len(out["gh"]) == 1                      # genau ein Auto-Stand (E1)
+
+
+def test_t5175_6_pruefer_plugin_und_echter_kern_schweigen(echt):
+    # V1: Node/Python-Prozessgrenze ist hier das Ziel (Transport bis zum echten Kern).
+    out = echt([zug("ohne Marke", agent="ks-pruefer"), zug(FERTIG, agent="ks-pruefer")])
+    assert out["prompts"] == [], out["stderr"]
+    assert out["sends"] == out["gh"] == []
+    assert out["stderr"].count("Maschinen-Rolle ks-pruefer: keine Meldung") == 2
 
 
 def test_echter_kern_selbstanklage_sendet_erst_nach_korrektur(echt):

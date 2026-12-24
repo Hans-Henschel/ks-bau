@@ -238,7 +238,8 @@ def test_flush_laeuft_am_bau_go_halt(monkeypatch, tmp_path):
             "--build-model", "x", "--build-task-file", str(aufgabe),
             "--build-out-dir", str(tmp_path), "--test-path", "tests/x.py",
             "--native", "claude", "--prompt-file", str(aufgabe),
-            "--vorfeld-tor", "aus",  # TEST-Fixture: nur statischen Halt/Flush pruefen.
+            # #5342: Kurzform `--von bau` (bis)
+            "--von", "bau", "--bis", "test",  # TEST-Fixture: nur statischen Halt/Flush pruefen.
             "--steuer-profil", "vor_bau", "--checkpoint-db", str(db)])
     finally:
         for z in (db, Path(str(db) + "-wal"), Path(str(db) + "-shm")):

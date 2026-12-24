@@ -26,7 +26,7 @@ _ARCHIV = _ort_wurzeln.ARCHIV_ORDNER
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "worker_pakete"
 HEUTE = datetime.date(2026, 11, 14)
-CI, STACK, LOCK, ADAPTER = wp.LISTEN
+CI, STACK, LOCK, ADAPTER, WORKER = wp.LISTEN
 AUFTRAG = "---\nroutine: pakete\nskript: scripts/worker_pakete.py\nmodell: ja\nworker_ticket: 1963\n{npm}---\nProsa.\n"
 
 
@@ -405,6 +405,18 @@ def test_b13_nur_pruefen_aendert_nichts_und_ist_sonst_gleich():
         assert _REPO not in pfad.parents
 
 
+def test_worker_liste_steht_an_fuenfter_stelle():
+    assert len(wp.LISTEN) == 5
+    assert wp.LISTEN[4] == "requirements-worker.txt"
+    texte = {name: "" for name in wp.LISTEN}
+    texte[WORKER] = "filelock==4.3.0\n"
+    fake = Fake(texte=texte, npm=False, extra={})
+    daten_von(fake)
+    assert (WORKER, False) in fake.gelesen
+    assert len(fake.audit_aufrufe) == 5
+    assert any(name == WORKER and "filelock==4.3.0" in text for name, text in fake.audit_aufrufe)
+
+
 def test_b16_listen_kommen_aus_origin_main_in_einen_temp_ordner():
     main_text = {CI: "anyio==4.14.1\n", STACK: "", LOCK: "", ADAPTER: ""}
     baum_text = dict(main_text, **{CI: "anyio==4.99.9\n"})
@@ -507,7 +519,7 @@ def test_b15_hinzukommende_kennung_loest_die_marke_aus_nur_sie_ist_neu():
 # --------------------------------------------------------------------------- #
 def test_starter_naht_ganzer_lauf_erfuellt_den_vertrag():
     fake = Fake(audits={CI: fix("pip_audit_ci_ausschnitt.json"), STACK: audit(), LOCK: fix("pip_audit_lock.json"),
-                        ADAPTER: fix("pip_audit_leer.json")},
+                        ADAPTER: fix("pip_audit_leer.json"), WORKER: audit()},
                 pypi={"pillow": fix("pypi_mit_link.json"), "anyio": fix("pypi_anyio.json"),
                       "certifi": fix("pypi_certifi.json")}, npm=False)
     daten = daten_von(fake)
@@ -520,7 +532,7 @@ def test_starter_naht_ganzer_lauf_erfuellt_den_vertrag():
     certifi = [u for u in daten["updates"] if u["name"] == "certifi"]
     assert {u["liste"] for u in certifi} == {CI, LOCK} and all(u["aenderungs_link"] is None for u in certifi)
     z = daten["zaehlung"]
-    assert z["listen"] == 4 and z["pins"] == sum(e["pins"] for e in z["je_liste"].values())
+    assert z["listen"] == 5 and z["pins"] == sum(e["pins"] for e in z["je_liste"].values())
 
 
 def test_text_ausgabe_ohne_json():
@@ -712,7 +724,10 @@ def nach_paket(eintraege):
 
 
 def test_2590_jede_stufe_im_ganzen_lauf():
-    fake = stufen_fake(extra={"requirements-worker.txt": "# k\nvulture==2.16\npyjwt>=2.0\n"})
+    # V7: Die fuenfte Audit-Liste braucht Pins; Bereiche prueft weiterhin
+    # test_2590_direkt_namen_tolerant_und_laut, alle Stufen-Assertions bleiben erhalten.
+    fake = stufen_fake(extra={WORKER: "# k\nvulture==2.16\npyjwt==2.10.1\n"},
+                       pypi={"vulture": pypi_antwort("2.16")})
     fake.texte[STACK] = "# Kopf\njsonschema==4.26.0\n"
     daten = daten_von(fake)
     melden, mit = nach_paket(daten["melden"]), nach_paket(daten["mit_abhaengigkeit"])

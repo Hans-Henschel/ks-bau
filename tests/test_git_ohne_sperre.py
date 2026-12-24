@@ -75,6 +75,7 @@ ROUTED = {
     ("langstack_ernte_urteil.py", "stand_ermitteln"): "_git_standard",
     ("orca_ticket.py", "pruefen"): "prozess",
     ("orca_ticket.py", "werkstuecke_pruefen"): "prozess",
+    ("orca_ticket.py", "werkstueck_raeumen"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0 (#4614)
     ("orca_ticket.py", "rest_frisch_lesen"): "prozess",
     ("orca_ticket.py", "verknuepfung_herstellen"): "prozess",
     ("orca_ticket.py", "ordner_sauber_pruefen"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0

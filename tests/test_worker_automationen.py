@@ -923,6 +923,8 @@ def wache_plan_lesen(tmp_path, wachen):
     # V7 (Nachtrag Luecke 6 U1 #5029): Zeitplan-Kopie unter tests/fixtures statt docs/worker (Papier); geprueft wird die Produkt-Funktion.
     daten = json.loads((REPO / "tests/fixtures/worker_vorlagen/docs/worker/zeitplan.json").read_text(encoding="utf-8"))
     daten["wachen"] = wachen
+    for r in daten["routinen"]:  # #5202: Pause-Schalterstand ausgeblendet, siehe Fixture plan
+        r["aktiv"] = True
     pfad = tmp_path / "zeitplan.json"
     pfad.write_text(json.dumps(daten), encoding="utf-8")
     return wau.plan_lesen(pfad)

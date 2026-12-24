@@ -55,6 +55,7 @@ REPO = Path(__file__).resolve().parents[3]
 if str(REPO / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO / "scripts"))
 import wurzeln  # noqa: E402  (Papier-Wurzel und abgeleitete Orte)
+from start_hilfe import verborgen_kwargs
 
 PLAN_DIR = Path(wurzeln.papier_basis()) / "docs" / "belege" / "tempo_1169"
 ADAPTER = REPO / "scripts" / "cli_adapter.py"
@@ -556,7 +557,7 @@ def metrics_delta(vorher, nachher):
 # ------------------------------------------------------------------ Umgebung (Netz, GPU)
 
 def http_text(url):
-    with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT_S) as r:
+    with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT_S) as r:  # noqa: S310 - Benchmark-Endpunkt aus eigener CLI-Konfiguration
         return r.status, r.read().decode("utf-8", errors="replace")
 
 
@@ -622,7 +623,7 @@ def erkenne_ueberlauf_text(env, stderr_ende=""):
 
 
 def lese_opencode_sitzung(ws, run=subprocess.run, which=shutil.which):
-    """opencode-Sitzung des Arbeitsordners nur LESEND (`session list`, `export`), wie
+    """opencode-Sitzung des Arbeitsordners nur LESEND (`session list`, `session export`), wie
     gobias_messung.py:1825-1871. -> dict(verdichtung True|False|None, tokens, werkzeug_aufrufe, luecken).
 
     Verdichtung = ein Teil vom Typ 'compaction' oder eine Assistenten-Nachricht mit summary=true
@@ -635,10 +636,10 @@ def lese_opencode_sitzung(ws, run=subprocess.run, which=shutil.which):
     if not exe:
         aus["luecken"].append("verdichtung nicht erkennbar: opencode nicht im PATH")
         return aus
+    kw = dict(cwd=str(ws), capture_output=True, text=True, encoding="utf-8", errors="replace",
+              stdin=subprocess.DEVNULL)
     try:
-        kw = dict(cwd=str(ws), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                  stdin=subprocess.DEVNULL)
-        lst = run([exe, "session", "list", "--format", "json", "-n", "1000000000"], **kw)
+        lst = run([exe, "session", "list", "--format", "json", "-n", "1000000000"], **kw, **verborgen_kwargs())
         ziel = os.path.normcase(os.path.normpath(str(ws)))
         ids = [x["id"] for x in json.loads(lst.stdout or "[]")
                if os.path.normcase(os.path.normpath(x.get("directory", ""))) == ziel]
@@ -647,18 +648,18 @@ def lese_opencode_sitzung(ws, run=subprocess.run, which=shutil.which):
             return aus
         verdichtet, tok, tools = False, {"eingabe": 0, "ausgabe": 0, "cache_lesen": 0}, 0
         for sid in ids:
-            roh = run([exe, "export", sid], **kw).stdout or ""
+            roh = run([exe, "session", "export", sid], **kw, **verborgen_kwargs()).stdout or ""
             daten = json.loads(roh[roh.find("{"):])
             for m in daten.get("messages", []):
-                info = m.get("info") or {}
+                info = m.get("info") or m
                 if info.get("summary") is True or info.get("mode") == "compaction":
                     verdichtet = True
-                if info.get("role") == "assistant":
+                if info.get("role", info.get("type")) == "assistant":
                     t = info.get("tokens") or {}
                     tok["eingabe"] += int(t.get("input") or 0)
                     tok["ausgabe"] += int(t.get("output") or 0)
                     tok["cache_lesen"] += int((t.get("cache") or {}).get("read") or 0)
-                for p in m.get("parts", []):
+                for p in m.get("content", m.get("parts", [])):
                     if p.get("type") == "compaction":
                         verdichtet = True
                     if p.get("type") == "tool":

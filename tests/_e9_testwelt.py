@@ -32,12 +32,12 @@ def ticket_vorgabe(modul, patch):
     """
     echt = modul._audit_funde_maengel
 
-    def abgleich(ordner, nr, uebergabe, kommentare):
+    def abgleich(ordner, nr, uebergabe, kommentare, hinweise=None, funde=None):
         kommentar = inventar_kommentar(modul, ordner, nr)
         # Nur die E9-Eingabe ersetzen, keine Alt-Abschnitte oder Assertions.
         text = re.sub(r"(?ms)^## Prüf-Funde\s*\n.*?(?=^## |\Z)", "", uebergabe or "")
         text += "\n## Prüf-Funde\nkeine Funde\n"
-        return echt(ordner, nr, text, [{"body": kommentar}])
+        return echt(ordner, nr, text, [{"body": kommentar}], hinweise=hinweise, funde=funde)
 
     patch.setattr(modul, "_audit_kommentare_lesen", lambda nr: [])
     patch.setattr(modul, "_audit_funde_maengel", abgleich)
@@ -45,6 +45,9 @@ def ticket_vorgabe(modul, patch):
     # Fester Stand auf BEIDEN Seiten des echten Aktualitaetsvergleichs; keine
     # zusaetzlichen Git-Aufrufe in Welten, deren Prozessprotokoll Pruefziel ist.
     patch.setattr(modul, "_audit_baum", lambda ordner, bereich: "c" * 64)
+    # V4-Abweichung wie oben: Regel-Papier braucht echte Git-Lesungen; diese
+    # Welten pruefen andere Tore und fuehren dafuer kein Git-Repo.
+    patch.setattr(modul, "_audit_regel_papier", lambda ordner, letztes: [])
     # Alte, handgeschriebene Uebergaben bekommen nur das neue Eingabefeld.
     # Pflichtfeld-Konstanten und alle anderen Abschnitte bleiben unveraendert.
     zerlegen = modul._abschnitte_zerlegen

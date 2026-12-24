@@ -60,6 +60,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -74,6 +75,7 @@ import pruefvorgang_zaehler  # noqa: E402
 import spuren_backend  # noqa: E402
 
 FUND_NAME = "fund_bestaetigt"
+FUND_EINORDNUNG_NAME = "fund_einordnung"
 # W8-E1 Plan: eigener kategorischer Wert; feste Kennung ersetzt bei Wiederholung.
 PAAR_SIGNAL_NAME = "go_paar_signal"
 GO_NACHPRUEFUNG = "go_nachpruefung"
@@ -532,6 +534,111 @@ def fund_schreiben(pruefung_id: str, platz: int, urteil: str,
         "%s=%d geschrieben: Pruefung %s, Platz %d, Modell %s, Versuch %s, Huelle %s"
         % (FUND_NAME, wert, pruefung_id, platz, meta.get("model") or "unbekannt",
            meta.get(spuren_backend.MERKMAL_PRUEF_VERSUCH, "unbekannt"), huelle_id))
+
+
+def _fund_arten(zeilen, wurzel):
+    """Nur die unmittelbare Folgezeile der inventarisierten Kennung ist Beleg.
+
+    Auch Listenzeichen und Markdown-Hervorhebung wie bei extract_einwaende /
+    extract_hinweise zulassen; ohne passende Zeile niemals aus Quelle raten.
+    """
+    arten = defaultdict(set)
+    gelesen = set()
+    for z in zeilen:
+        if z["fund_id"].startswith("cr-"):
+            # /code-review liefert Schweregrade, keine Einwand-/Hinweis-Art.
+            # Die Kennung belegt die eigene Art auch ohne lokalen Rohbericht.
+            continue
+        q = z["quell_daten"]
+        for pfad in q["bericht"].split("; "):
+            if pfad in gelesen:
+                continue
+            gelesen.add(pfad)
+            try:
+                text = (Path(wurzel) / pfad).read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeError):
+                continue
+            for fid, folge in zip(text, text[1:]):
+                fid = fid.strip().removeprefix("## ")
+                # Quelle und IDs kommen nur aus dem Inventar, nicht aus Fremdtext.
+                if fid not in q["fund_ids"]:
+                    continue
+                treffer = re.match(
+                    r"^\s*(?:\d+[.)]\s+|[-*+]\s+)?[*_`]*(EINWAND|HINWEIS)\b",
+                    folge, re.IGNORECASE)
+                if treffer:
+                    arten[fid].add("einwand" if treffer[1].upper() == "EINWAND" else "hinweis")
+    return {z["fund_id"]: "fund" if z["fund_id"].startswith("cr-") else (
+            next(iter(arten[z["fund_id"]]))
+            if len(arten[z["fund_id"]]) == 1 else "unbekannt") for z in zeilen}
+
+
+def _fund_huelle(huellen, lauf, fid):
+    eigene = [h for h in huellen if str(_metadaten(h).get("pruefung_id")) == lauf]
+    gc = re.fullmatch(r"gc-" + re.escape(lauf) + r"-r\d+-s(\d+)-v(\d+)-\d+", fid)
+    if gc:
+        passend = [h for h in eigene
+                   if str(_metadaten(h).get("pruef_platz")) == gc[1]
+                   and str(_metadaten(h).get("pruef_versuch")) == gc[2]]
+    elif re.fullmatch(r"cr-" + re.escape(lauf) + r"-[0-9a-f]{7}-\d+", fid):
+        # /code-review hat keine eigene auffindbare Adapter-Huelle. Kleinster
+        # Platz/Versuch ist nur technischer Anker; Quelle bleibt code-review,
+        # niemals das Modell dieser fremden Huelle (auch im Bericht).
+        paare = [(int(_metadaten(h)["pruef_platz"]),
+                  int(_metadaten(h)["pruef_versuch"]), h) for h in eigene]
+        kleinster = min((p, v) for p, v, h in paare) if paare else None
+        passend = [h for p, v, h in paare if (p, v) == kleinster]
+    else:
+        raise ValueError("unlesbare Fund-Kennung: " + fid)
+    if len(passend) != 1:
+        raise ValueError("Fund-Zielhuelle nicht eindeutig: " + fid)
+    return passend[0]
+
+
+def schreibe_fund_einordnungen(zeilen, ticket, wurzel, *, uhr=time.perf_counter):
+    """Nach echter Landung: ein idempotenter Wert je gepruefter Fund-Zeile.
+
+    Ein Huellen-Leseaufruf je Pruefung (auch Ausfaelle werden nicht wiederholt).
+    Bestehende Mengen-/Seitengrenzen des Backends: vollstaendig=True, bei
+    Abschneiden laut kein Wert. Keine eigene Stoppuhr, kein neues Limit.
+    """
+    start = uhr()
+    geschrieben = 0
+    huellen, fehler, quellen = {}, {}, defaultdict(list)
+    for z in zeilen:
+        quellen[(z["inventar"]["lauf"], z["quelle"])].append(z)
+    arten = {}
+    for (lauf, quelle), gruppe in quellen.items():
+        a = _fund_arten(gruppe, wurzel)
+        arten.update(a)
+        if "unbekannt" in a.values():
+            print("[landen] fund_einordnung quelle=%s lauf=%s: art=unbekannt "
+                  "(Rohbeleg fehlt oder Folgezeile passt nicht)" % (quelle, lauf), file=sys.stderr)
+    for z in zeilen:
+        lauf, fid = z["inventar"]["lauf"], z["fund_id"]
+        try:
+            if lauf not in huellen and lauf not in fehler:
+                try:
+                    huellen[lauf] = spuren_backend.huellen_zu_pruefung(
+                        lauf, spuren_backend.LANGFUSE_MAX_LAUFE, vollstaendig=True)
+                except Exception as exc:  # Systemgrenze: Rest der Funde weiter
+                    fehler[lauf] = " ".join(str(exc).split()) or type(exc).__name__
+            if lauf in fehler:
+                raise spuren_backend.SpurenBackendFehler(fehler[lauf])
+            huelle = _fund_huelle(huellen[lauf], lauf, fid)
+            spuren_backend.score_haengen(
+                huelle, name=FUND_EINORDNUNG_NAME, wert=z["einordnung"],
+                datentyp="CATEGORICAL", score_id=lauf + "-" + fid,
+                kommentar="quelle=%s; art=%s; ticket=%s; lauf=%s" % (
+                    z["quelle"], arten[fid], ticket, lauf))
+        except Exception as exc:  # fail-soft nur an dieser Landungs-Systemgrenze
+            print("[landen] fund_einordnung %s nicht geschrieben: %s" % (
+                fid, " ".join(str(exc).split()) or type(exc).__name__), file=sys.stderr)
+            continue
+        geschrieben += 1
+    print("fund_einordnung: geschrieben=%d; nicht geschrieben=%d; Dauer=%.3f s" % (
+        geschrieben, len(zeilen) - geschrieben, uhr() - start))
+    return geschrieben
 
 
 def go_scores_lesen(name: str) -> list:

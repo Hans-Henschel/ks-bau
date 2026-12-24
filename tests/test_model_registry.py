@@ -1217,16 +1217,16 @@ def test_w8_zen_reserve_filtert_familienfremdes_modell_laut(tmp_path, monkeypatc
 def test_w8_anthropic_alias_und_vollnamen_sind_abschliessend_kuratiert(tmp_path):
     pfad = tmp_path / "models.json"
     pfad.write_text(json.dumps({"anthropic": {"models": {
-        "claude-fable-5": {}, "claude-opus-5-5": {},
+        "claude-fable-5": {}, "claude-opus-5-6": {},
         "claude-opus-5": {}, "claude-opus-4-8": {},
-        "claude-sonnet-5": {}, "claude-sonnet-5-5": {},
+        "claude-sonnet-5": {}, "claude-sonnet-5-6": {},
         "claude-haiku-4-5": {}, "claude-haiku-5-5": {},
     }}}), encoding="utf-8")
     kandidaten = _ECHTE_ALLE_KANDIDATEN(
         runner=lambda: "", katalog_pfad=str(pfad), melder=lambda _t: None)
     modelle = {k["model"] for k in kandidaten}
-    assert {"claude-opus-5-5",
-            "claude-sonnet-5-5", "claude-haiku-5-5"} <= modelle
+    assert {"claude-opus-5-6",
+            "claude-sonnet-5-6", "claude-haiku-5-5"} <= modelle
     # Sonnet 5 ist draussen (KADER, Hans 2026-10-01); der Kurzname `sonnet`
     # loest auf Sonnet 5 auf (gemessen 2026-10-02) und ist ebenfalls draussen.
     assert {"opus", "sonnet", "claude-opus-5", "claude-opus-4-8", "fable",
@@ -1236,12 +1236,13 @@ def test_w8_anthropic_alias_und_vollnamen_sind_abschliessend_kuratiert(tmp_path)
 
 def test_kurzname_sonnet_ist_nicht_in_der_anthropic_allowlist(tmp_path):
     """Hans 2026-10-02: `sonnet` loest in der Claude CLI auf `claude-sonnet-5`
-    auf (gemessen) — Sonnet 5.5 nur ueber den vollen Namen. Fliegt LAUT raus."""
+    auf (gemessen) — Sonnet nur ueber den vollen Namen (seit Hans 2026-12-21
+    #5277 `claude-sonnet-5-6`). Fliegt LAUT raus."""
     assert "sonnet" not in mr.FAMILIEN_ALLOWLIST["anthropic"]
-    assert "claude-sonnet-5-5" in mr.FAMILIEN_ALLOWLIST["anthropic"]
+    assert "claude-sonnet-5-6" in mr.FAMILIEN_ALLOWLIST["anthropic"]
     pfad = tmp_path / "models.json"
     pfad.write_text(json.dumps({"anthropic": {"models": {
-        "claude-sonnet-5-5": {},
+        "claude-sonnet-5-6": {},
     }}}), encoding="utf-8")
     meldungen = []
     kandidaten = _ECHTE_ALLE_KANDIDATEN(
@@ -1249,7 +1250,7 @@ def test_kurzname_sonnet_ist_nicht_in_der_anthropic_allowlist(tmp_path):
     modelle = {k["model"] for k in kandidaten}
     assert "sonnet" in mr.CLAUDE_ALIASE  # der Alias wird weiter in die Namen gespeist
     assert "sonnet" not in modelle
-    assert "claude-sonnet-5-5" in modelle
+    assert "claude-sonnet-5-6" in modelle
     assert any("FAMILIEN_ALLOWLIST" in m and "nicht Kandidat" in m
                and "sonnet" in m.split("anthropic:", 1)[-1]
                for m in meldungen), meldungen
@@ -1258,7 +1259,7 @@ def test_kurzname_sonnet_ist_nicht_in_der_anthropic_allowlist(tmp_path):
 def test_w9_fast_sperre_und_opus_alias_bleiben_draussen(tmp_path):
     katalog = tmp_path / "models.json"
     katalog.write_text(json.dumps({"anthropic": {"models": {
-        "claude-opus-5-5": {},
+        "claude-opus-5-6": {},
     }}}), encoding="utf-8")
     roh = "\n".join([
         "openai/gpt-6.1-sol", "openai/gpt-6.1-sol-fast",
@@ -1270,7 +1271,7 @@ def test_w9_fast_sperre_und_opus_alias_bleiben_draussen(tmp_path):
         runner=lambda: roh, katalog_pfad=str(katalog), melder=meldungen.append)
     modelle = {k["model"] for k in kandidaten}
     assert {"openai/gpt-6.1-sol", "openai/gpt-6-luna",
-            "claude-opus-5-5"} <= modelle
+            "claude-opus-5-6"} <= modelle
     assert {"openai/gpt-6.1-sol-fast", "openai/gpt-6-luna-fast",
             "openai/gpt-6-sol", "opus"}.isdisjoint(modelle)
     assert any("GESPERRT" in m and "openai/gpt-6.1-sol-fast" in m
@@ -1284,7 +1285,7 @@ def test_sol61_gpt_6_sol_ist_kein_kandidat_und_hat_keine_freigabe(tmp_path):
     (REFERENZ_Modell-Kategorien-v0.md) keine Freigabe mehr."""
     katalog = tmp_path / "models.json"
     katalog.write_text(json.dumps({"anthropic": {"models": {
-        "claude-opus-5-5": {},
+        "claude-opus-5-6": {},
     }}}), encoding="utf-8")
     roh = "\n".join([
         "openai/gpt-6-sol",          # Vorgänger — soll draussen sein
@@ -1316,7 +1317,7 @@ def test_sol61_gpt_6_1_sol_fast_ist_gesperrt(tmp_path):
     `openai/gpt-6.1-sol-fast` ist gesperrt (Grund analog `gpt-6-sol-fast`)."""
     katalog = tmp_path / "models.json"
     katalog.write_text(json.dumps({"anthropic": {"models": {
-        "claude-opus-5-5": {},
+        "claude-opus-5-6": {},
     }}}), encoding="utf-8")
     roh = "\n".join([
         "openai/gpt-6.1-sol", "openai/gpt-6.1-sol-fast",
@@ -1338,14 +1339,14 @@ def test_sol61_gpt_6_1_sol_fast_ist_gesperrt(tmp_path):
 def test_terra61_kandidat_fast_gesperrt_opus_bleibt_zugaenglich(tmp_path):
     katalog = tmp_path / "models.json"
     katalog.write_text(json.dumps({"anthropic": {"models": {
-        "claude-opus-5-5": {},
+        "claude-opus-5-6": {},
     }}}), encoding="utf-8")
     meldungen = []
     kandidaten = _ECHTE_ALLE_KANDIDATEN(
         runner=lambda: "openai/gpt-6.1-terra\nopenai/gpt-6.1-terra-fast",
         katalog_pfad=str(katalog), melder=meldungen.append)
     modelle = {k["model"] for k in kandidaten}
-    assert {"openai/gpt-6.1-terra", "claude-opus-5-5"} <= modelle
+    assert {"openai/gpt-6.1-terra", "claude-opus-5-6"} <= modelle
     assert "openai/gpt-6.1-terra-fast" not in modelle
     assert "Router-Wahl 2026-11-04" in mr.GESPERRT["openai/gpt-6.1-terra-fast"]
     assert any("GESPERRT" in m and "openai/gpt-6.1-terra-fast" in m for m in meldungen)

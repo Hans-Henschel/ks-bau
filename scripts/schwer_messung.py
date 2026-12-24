@@ -119,7 +119,7 @@ def lies_junit(pfade: Iterable[Path]) -> dict[str, float]:
     zeiten: dict[str, float] = {}
     for pfad in pfade:
         try:
-            wurzel = ET.parse(str(pfad)).getroot()
+            wurzel = ET.parse(str(pfad)).getroot()  # noqa: S314 - JUnit-Dateien eines eigenen pytest-Messlaufs
         except (OSError, ET.ParseError) as exc:
             raise MessFehler("JUnit unlesbar: %s (%s)" % (pfad, exc)) from exc
         for fall in wurzel.iter("testcase"):

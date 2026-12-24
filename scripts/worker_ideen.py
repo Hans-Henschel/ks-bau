@@ -131,7 +131,7 @@ def _titel(routine, schluessel, satz):
 
     Der Kurz-Hash ist nur Anzeige; die Identitaet ist der volle Marker im Ticket.
     """
-    kurz = hashlib.sha1(schluessel.encode("utf-8")).hexdigest()[:6]
+    kurz = hashlib.sha1(schluessel.encode("utf-8")).hexdigest()[:6]  # noqa: S324 - Anzeige-Kurzkennung im Titel, voller Marker bleibt Identitaet
     kopf = "WORKER-%s-%s-01: " % (routine.upper(), kurz)
     return kopf + _kuerzen(satz, max(1, TITEL_MAX - len(kopf)))
 

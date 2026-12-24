@@ -69,7 +69,7 @@ def _landen(welt, wt, wid="W-A"):
 
 
 def _api_aufrufe(w, teil):
-    return [c for c in w.gh_state()["calls"] if c[:1] == ["api"] and teil in c[1]]
+    return [c for c in w.gh_state()["calls"] if c[:1] == ["api"] and teil in c[-1]]
 
 
 def test_keine_frist_konstante_im_code():
@@ -279,8 +279,9 @@ def _schlange_gh(monkeypatch, takte, laeufe=None, ereignisse=None, kommentar_rc=
             return subprocess.CompletedProcess(args, 0, json.dumps(t), "")
         if args[:1] == ["api"] and "/check-runs" in args[-1]:
             liste = (laeufe(n) if callable(laeufe) else laeufe) or []
-            return subprocess.CompletedProcess(args, 0, json.dumps(
-                {"total_count": len(liste), "check_runs": liste}), "")
+            return subprocess.CompletedProcess(args, 0,
+                ('HTTP/2.0 200 OK\r\nEtag: "e1"\r\n\r\n' if "-i" in args else "")
+                + json.dumps({"total_count": len(liste), "check_runs": liste}), "")
         if args[:2] == ["pr", "comment"]:
             return subprocess.CompletedProcess(args, kommentar_rc, "",
                                                "HTTP 403: Forbidden" if kommentar_rc else "")

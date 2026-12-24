@@ -696,6 +696,11 @@ def test_beispiel_7_starter_reicht_mehrere_test_pfade_in_reihenfolge_durch(
     --test-path B/tests/b.py` in dieser Reihenfolge."""
     bau = tmp_path / "baum"
     a, b = bau / "tests" / "a.py", bau / "tests" / "b.py"
+    # #5342: der Starter prueft jeden --test-path auf Existenz im Bau-Ordner;
+    # die beiden Dateien sind Eingaben des Beispiels, also hier anlegen.
+    a.parent.mkdir(parents=True, exist_ok=True)
+    a.write_text("def test_a():\n    assert True\n", encoding="utf-8")
+    b.write_text("def test_b():\n    assert True\n", encoding="utf-8")
     argv = _starter_argv(tmp_path, [a, b])
     rc, aufrufe = _starter_lauf(monkeypatch, argv)
 

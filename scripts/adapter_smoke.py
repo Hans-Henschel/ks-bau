@@ -37,7 +37,7 @@ Flags:
   --pi-model       Pi-Modell fuer S8 und den festen Pruefer in S9.
                    S9 nutzt native=claude (Autorfamilie), nicht als Laeufer.
   --zweit-model    Zweit-Konto-Modell fuer S7 (DeepSeek ueber Zen, nicht Go).
-  --native         gegencheck --native (Default opencode:glm-5.2).
+  --native         gegencheck --native (Default opencode:glm-5.3-flash).
   --timeout        Timeout je Modell-Aufruf in s (Default 120).
   --keep           Temp-Dateien/out-dir behalten (nicht aufraeumen).
 
@@ -72,10 +72,10 @@ if hasattr(sys.stdout, "reconfigure"):
 # Belegte, guenstige Default-Modelle (alle per Flag ueberschreibbar).
 DEFAULT_OPENCODE_MODEL = "opencode-go/glm-5.3-flash"  # #3360: Ziel-Konto Go
 DEFAULT_CLAUDE_MODEL = "claude-haiku-5-5"
-DEFAULT_AGY_MODEL = "agy/gemini-3.6-flash-low"
+DEFAULT_AGY_MODEL = "agy/gemini-4-neon-low"
 DEFAULT_ZWEIT_MODEL = "opencode/deepseek-v4.1-flash"  # #3360: zweites Konto Zen
 DEFAULT_PI_MODEL = "openai/gpt-6.1-sol"  # #575: live belegter Pi-Leseweg.
-DEFAULT_NATIVE = "opencode:glm-5.2"
+DEFAULT_NATIVE = "opencode:glm-5.3-flash"
 DEFAULT_TIMEOUT = 120
 
 PONG_PROMPT = "Antworte nur mit dem Wort PONG."

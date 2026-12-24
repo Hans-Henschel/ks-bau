@@ -842,6 +842,7 @@ class GraphState(TypedDict):
     test_gate_ok: Optional[bool]  # Ergebnis _check_test_gate (braucht git)
     test_output_tail: list      # letzte nicht-leere pytest-Zeilen
     test_rot_namen: list        # #4779: pytest-IDs; optional in Alt-Checkpoints
+    test_rot_block: list        # Fehlerblock des juengsten Testlaufs ([] bei Gruen); optional in Alt-Checkpoints
     # --- SYS-GRAPH-STUFE1 E2, rein ADDITIV: scharfes Test-Tor (opt-in). Fehlt
     #     das Feld (Alt-Aufrufer), gilt es als warn (falsy) — konservativ. ---
     test_tor_scharf: bool       # True = rotes/veraltetes Gate blockt den Exit
@@ -861,6 +862,10 @@ class GraphState(TypedDict):
     e2_maengel: list               # Maengel-Bloecke, ANHAENGEND ueber die Runden
     e2_task_file: Optional[str]    # Pfad der zuletzt abgeleiteten Auftragsdatei
     e2_report_fp: Optional[str]    # Inhalt des zuletzt angehaengten Audit-Reports
+    e2_rot_block: list             # zuletzt geschriebener Abschnitt "Roter Test des letzten Laufs"; optional in Alt-Checkpoints
+    # #5341: Entscheidung sperrt nur das Neustart-Erbe; Runden bleiben als Beleg.
+    # Ein spaeterer Bau oder ein neues Audit-NO-GO hebt die Entscheidung auf.
+    einwaende_entschieden: bool
     # --- SYS-GRAPH-STUFE2 E4, rein ADDITIV + abschaltbar. Fehlt ein Feld
     #     (Alt-Aufrufer) -> falsy -> `uebernahme_node` ist ein Durchlauf.
     #     **Praezisiert (Gegencheck-Runde 5, C-Befund):** byte-gleich sind der
@@ -1590,13 +1595,35 @@ def e2_maengel_fortschreiben(state):
     block = e2_maengel_block(report, len(maengel) + 1)
     if not block:
         return maengel, False, marke
-    fp = hashlib.sha256(json.dumps(report, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    fp = hashlib.sha256(
+        json.dumps(report, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
     if fp == marke:
         return maengel, False, marke
     if not marke and maengel and block.partition("\n")[2] == maengel[-1].partition("\n")[2]:
         return maengel, False, fp
     maengel.append(block)
     return maengel, True, fp
+
+
+def _e2_rot_block_zeilen(block) -> list:
+    """Zeilen des Roten-Test-Abschnitts: vier Leerzeichen eingerueckt, gekappt.
+
+    Die Einrueckung macht aus Testausgabe einen Markdown-Codeblock, damit
+    Zeilen wie `## Bericht-Format` den Self-Check des Rundenbriefs nicht
+    faelschlich erfuellen. Je Zeile auf `BAU_TAIL_ZEICHEN` gekappt mit
+    sichtbarer Marke `BAU_TAIL_KAPPMARKE`.
+    """
+    formatiert = []
+    for eintrag in (block or []):
+        for zeile in str(eintrag).splitlines():
+            ln = zeile.strip()
+            if not ln:
+                continue
+            if len(ln) > BAU_TAIL_ZEICHEN:
+                ln = ln[:BAU_TAIL_ZEICHEN] + BAU_TAIL_KAPPMARKE
+            formatiert.append("    " + ln)
+    return formatiert
 
 
 def e2_auftrag_ableiten(state: GraphState) -> dict:
@@ -1608,9 +1635,14 @@ def e2_auftrag_ableiten(state: GraphState) -> dict:
     die eine Stelle, die Zaehler/Stufe/Overrides fortschreibt, und ist frei von
     Datei-Seiteneffekten.
 
-    Neuer Stoff kommt NUR aus einer Pruef-Runde (`letzte_quelle == "pruefung"`).
-    Kehrt der Lauf vom Test zurueck, wird nichts angehaengt — aber die bereits
-    gesammelten Maengel bleiben in Kraft (Bedingung 2).
+    Neuer Stoff kommt aus einer Pruef-Runde (`letzte_quelle == "pruefung"`) und
+    aus dem roten Test des juengsten Testlaufs (`test_rot_block`). Der
+    Pruef-Befund sammelt sich ANHAENGEND in `e2_maengel`; der rote Test steht
+    als eigener Abschnitt „Roter Test des letzten Laufs" dahinter und NICHT in
+    `e2_maengel` (die Laenge zaehlt Pruef-Runden). Hat sich dieser Block
+    gegenueber dem zuletzt geschriebenen (`e2_rot_block`) geaendert, wird die
+    Datei auch ohne neuen Pruef-Befund neu aus dem Original gebaut. Ist der
+    Block leer und gibt es keine Maengel, gilt wieder der Original-Auftrag.
     """
     maengel, neuer_stoff, marke = e2_maengel_fortschreiben(state)
     updates: dict = {}
@@ -1619,16 +1651,27 @@ def e2_auftrag_ableiten(state: GraphState) -> dict:
     if neuer_stoff:
         updates["e2_maengel"] = maengel
 
-    if not maengel:
-        return updates                   # erste Runde oder nichts Lesbares
+    rot_zeilen = _e2_rot_block_zeilen(state.get("test_rot_block"))
+    zuletzt = list(state.get("e2_rot_block") or [])
+    rot_geaendert = rot_zeilen != zuletzt
 
-    # Geerbte Maengel brauchen eine neue Datei aus dem aktuellen Original.
-    # Ohne neuen Stoff bleibt eine bereits abgeleitete Datei wiederverwendbar.
-    if not neuer_stoff and state.get("e2_task_file"):
+    if not maengel and not rot_zeilen:
+        # Nichts abzuleiten: der Bauer bekommt wieder den Original-Auftrag,
+        # nicht ein altes `e2_task_file` aus einer frueheren Runde.
+        if state.get("e2_task_file"):
+            updates["e2_task_file"] = None
+        if zuletzt:
+            updates["e2_rot_block"] = []
+        return updates
+
+    # Geerbte Maengel oder unveraenderter roter Block brauchen keine neue Datei,
+    # solange eine bereits abgeleitete Datei dasteht.
+    if not neuer_stoff and not rot_geaendert and state.get("e2_task_file"):
         return updates
 
     original = state.get("build_task_file") or ""
-    ziel = e2_abgeleiteter_pfad(original, len(maengel))
+    runde = len(maengel) or 1
+    ziel = e2_abgeleiteter_pfad(original, runde)
     if not ziel or not e2_ziel_sicher(ziel, original):
         return updates
     try:
@@ -1657,6 +1700,10 @@ def e2_auftrag_ableiten(state: GraphState) -> dict:
     # Auftrag von Protokoll nicht anzufassen — Alternative waere, den Urtext
     # umzuschreiben, und genau das ist verboten.
     kopf = urtext if urtext.endswith("\n") else urtext + "\n"
+    teile = list(maengel)
+    if rot_zeilen:
+        teile.append("\n".join(
+            ["## Roter Test des letzten Laufs"] + rot_zeilen))
     inhalt = kopf + "\n".join(
         ["", E2_TRENNER,
          "# Nachbesserung — was die Pruefung bemaengelt hat",
@@ -1664,10 +1711,11 @@ def e2_auftrag_ableiten(state: GraphState) -> dict:
          "# Der Auftrag darueber ist unveraendert. Die folgenden Befunde sind",
          "# ZUSAETZLICH zu erledigen; sie sammeln sich ueber die Runden an, ein",
          "# frueher Befund verfaellt nicht, weil ein spaeterer dazukam.",
-         E2_TRENNER, ""] + maengel) + "\n"
+         E2_TRENNER, ""] + teile) + "\n"
     if not _e2_schreibe_atomar(ziel, inhalt):
         return updates
     updates["e2_task_file"] = ziel
+    updates["e2_rot_block"] = rot_zeilen
     return updates
 
 
@@ -1914,6 +1962,10 @@ def build_node(state: GraphState) -> dict:
     _require_test_welle(state["welle_id"], state)
 
     marke_updates: dict = {}
+    # Neuer Bau: eine vorherige Entscheidung gilt nicht fuer diesen Baustand.
+    # Ohne gesetzte Marke bleibt die Rueckgabe fuer Alt-Aufrufer unveraendert.
+    if state.get("einwaende_entschieden"):
+        marke_updates["einwaende_entschieden"] = False
     fp, grund, _anzeige = _plan_pruefwert(plan_wurzel(state), state.get("plan_docs"))
     marke_updates["plan_fp_bau"] = fp if state.get("plan_docs") else None
     if not marke_updates["plan_fp_bau"]:
@@ -1972,8 +2024,12 @@ def build_node(state: GraphState) -> dict:
                     "der Bauer bekommt den unveraenderten Auftrag %s.\n"
                     % task_file)
             e2_updates = dict(e2_updates, audit_halt_weg=None)
-        task_file = (e2_updates.get("e2_task_file")
-                     or state.get("e2_task_file") or task_file)
+        if "e2_task_file" in e2_updates:
+            # Ausdrueckliches None heisst: kein abgeleiteter Brief, zurueck zum
+            # Original-Auftrag (roter Block leer, keine Maengel).
+            task_file = e2_updates["e2_task_file"] or task_file
+        else:
+            task_file = state.get("e2_task_file") or task_file
 
     # E13: Nur NEU abgeleitete Rundenbriefe pruefen, vor jedem Bau-Aufruf.
     # Original-Auftrag und Wiederverwendung ohne neuen Befund bleiben gleich.
@@ -2186,8 +2242,18 @@ def build_node(state: GraphState) -> dict:
         e1_updates["build_fehlergrund"] = e1_fehlergrund(
             result.stdout, result.stderr
         )
+    bericht = result.stdout + "\n" + result.stderr
+    alter_bericht = state.get("bau_bericht", "")
+    # Ein ergebnisloser/fehlgeschlagener Nachlauf ersetzt nicht den Baubeleg.
+    # Seine Ausgabe bleibt trotzdem ungekuerzt beim Pruefer (Bericht-Nachtrag).
+    if alter_bericht.strip() and (result.returncode != 0 or not bericht.strip()):
+        if bericht.strip():
+            bericht = (alter_bericht + f"\n\n## Bau-Nachlauf (Exit {result.returncode})\n\n"
+                       + bericht)
+        else:
+            bericht = alter_bericht
     return dict(e2_updates, **e1_updates, **updates, **marke_updates,
-                bau_bericht=result.stdout + "\n" + result.stderr,
+                bau_bericht=bericht,
                 build_returncode=result.returncode)
 
 
@@ -2569,6 +2635,9 @@ def pruefen_node(state: GraphState) -> dict:
     if fehler:
         report["stderr_fehler"] = fehler
     updates = {}
+    # #5341: ein neues NO-GO ist offen, auch wenn der Lauf vor der Eskalation endet.
+    if verdict == "NO-GO" and state.get("einwaende_entschieden"):
+        updates["einwaende_entschieden"] = False
     # 77-t1308: auch bei Teil-Ausfall nur die auswertbaren Slots ersetzen.
     if (result.returncode in (0, 1, 2, 4) and not report.get("parse_fehler")
             and report.get("findings")):
@@ -3638,7 +3707,7 @@ def e4_testbericht_zaehlen(bericht_pfad) -> tuple:
     """
     import xml.etree.ElementTree as ET
     try:
-        wurzel = ET.parse(str(bericht_pfad)).getroot()
+        wurzel = ET.parse(str(bericht_pfad)).getroot()  # noqa: S314 - JUnit-Bericht des vom Graphen gestarteten pytest-Laufs
     except (OSError, ET.ParseError, ValueError):
         return (-1, -1)
     faelle = wurzel.findall(".//testcase")
@@ -3678,16 +3747,28 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
      `test_beleg_art="exit-code"` bleibt die Schnittstellen-Markierung, ein
      gruener Exit wird aber erst mit der Mindestzahl zum Beleg.
      `test_uebersprungen_anzahl` = None.
+
+     Jeder rote Weg (roter Exit, Exit 0 ohne belegte Tests, kaputte Projekt-Datei,
+     nicht startbarer Befehl) baut denselben Fehlerblock wie das Lauf-Log, schreibt
+     ihn nach stderr und legt ihn in `test_rot_block`; bei Gruen ist er leer.
+     `test_output_tail` und `test_returncode` bleiben unveraendert.
      """
     import ticket_sitzung as ts        # lazy (Graph-Naht wie :2381), Feld `test`
     umgebung = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     umgebung.pop("PYTEST_ADDOPTS", None)   # schaden Node nicht, schuetzen einen Python-Fremdbefehl
 
-    def rueck(returncode, zeilen, anzahl=None):
+    def rueck(returncode, zeilen, anzahl=None, quelle=None, mangel=None):
+        block = []
+        if returncode != 0:
+            q_stdout, q_stderr = quelle if quelle is not None else ("", "")
+            block = _test_rot_log_zeilen(
+                returncode, q_stdout, q_stderr, projekt=True, mangel=mangel)
+            sys.stderr.write("\n".join(block) + "\n")
         return {
             "test_returncode": returncode,
             "test_commit_sha": commit_sha,
             "test_output_tail": zeilen[-TEST_TAIL_ZEILEN:],
+            "test_rot_block": block,
             "test_rot_namen": [],  # Fremd-Befehl liefert keine pytest-IDs.
             "test_gelaufen_anzahl": anzahl,
             "test_uebersprungen_anzahl": None,
@@ -3698,11 +3779,11 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
     befehl, mangel = ts._fremd_testbefehl(arbeitsbaum)
     if mangel:
         zeilen = [z.strip() for z in mangel.splitlines() if z.strip()]
-        return rueck(2, zeilen)
+        return rueck(2, zeilen, mangel=mangel)
     zaehlbefehl, mangel = ts._fremd_zaehlbefehl(arbeitsbaum)
     if mangel:
         zeilen = [z.strip() for z in mangel.splitlines() if z.strip()]
-        return rueck(2, zeilen)
+        return rueck(2, zeilen, mangel=mangel)
     try:
         # SYS-PCLAST-01 W7 E3 (#1670): Stelle graph_pytest; wartet ab 80 % Gesamt-CPU (GL-2d); Beobachtung nur Rueckfall None.
         with startkoordination.einlass("graph_pytest", state.get("set_id")):
@@ -3712,17 +3793,20 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
     except OSError as exc:
         text = ("ABBRUCH: Testbefehl aus %s nicht startbar - nicht gelandet: %s"
                 % (ts.PROJEKT_DATEI, exc))
-        return rueck(2, [z.strip() for z in text.splitlines() if z.strip()])
+        return rueck(2, [z.strip() for z in text.splitlines() if z.strip()],
+                     mangel=text)
     # W-GRAPH-5: Tail aus stdout UND stderr (Fehler-Fingerabdruck).
     roh = "%s\n%s" % (ergebnis.stdout or "", ergebnis.stderr or "")
     zeilen = [z.strip() for z in roh.splitlines() if z.strip()]
     # E7: dieselbe Mindest-Pruefung wie die Landung. Exit 0 mit 0/None Tests ist rot.
     anzahl, mangel = ts._fremd_pruefe_testlauf(
         ergebnis.returncode, roh, zaehlbefehl, arbeitsbaum)
+    quelle = (ergebnis.stdout, ergebnis.stderr)
     if mangel:
         zeilen.extend(z.strip() for z in mangel.splitlines() if z.strip())
-        return rueck(ergebnis.returncode or 1, zeilen, anzahl)
-    return rueck(ergebnis.returncode, zeilen, anzahl)
+        return rueck(ergebnis.returncode or 1, zeilen, anzahl,
+                     quelle=quelle, mangel=mangel)
+    return rueck(ergebnis.returncode, zeilen, anzahl, quelle=quelle)
 
 
 def _test_rot_namen(stdout, stderr) -> list[str]:
@@ -3745,11 +3829,49 @@ def _test_rot_namen(stdout, stderr) -> list[str]:
     return namen
 
 
-def _test_rot_log_zeilen(returncode, stdout, stderr) -> list[str]:
+def _test_rot_log_zeilen(returncode, stdout, stderr, *, projekt=False,
+                        mangel=None) -> list[str]:
     """Ticket #3057: die Zeilen des Fehlerblocks fuer das Lauf-Log bei rotem
     pytest. Rein (keine Seiteneffekte); der Fingerabdruck der Eskalation
     (`test_output_tail`) wird daraus NICHT gespeist.
+
+    `projekt=True` ist der Fremd-Zweig (`_test_node_projekt`): Kopf nennt
+    „Projekt-Testlauf rot" statt „pytest rot", ANSI-Steuerzeichen werden
+    entfernt, auch vitest-Zeilen `FAIL ` zaehlen als Fehlerzeilen, `E `-Zeilen
+    stehen unabhaengig von Fehlerzeilen (Obergrenze TEST_LOG_URSACHE_MAX), danach
+    folgen immer die letzten TEST_LOG_REST_ZEILEN nicht-leeren Zeilen und zuletzt
+    ein uebergebener Mangeltext. Ohne den Schalter bleibt die Ausgabe
+    byte-gleich.
     """
+    if projekt:
+        import ticket_sitzung as ts        # lazy (Graph-Naht)
+        text = ts.ANSI_STEUER.sub(
+            "", "%s\n%s" % (stdout or "", stderr or ""))
+        zeilen = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        block = [
+            f"[TEST] ⛔ Projekt-Testlauf rot (returncode={returncode}) — Fehlerzeilen:"]
+        fehler = [z for z in zeilen
+                  if z.startswith(("FAILED ", "ERROR ", "FAIL "))]
+        block += fehler[:TEST_LOG_FEHLER_MAX]
+        if len(fehler) > TEST_LOG_FEHLER_MAX:
+            block.append(
+                f"... und {len(fehler) - TEST_LOG_FEHLER_MAX} weitere FAILED/ERROR/"
+                f"FAIL-Zeilen (nicht gedruckt, Obergrenze {TEST_LOG_FEHLER_MAX})")
+        ursachen = [z for z in zeilen if z.startswith("E ")]
+        if ursachen:
+            block.append("(Ursache aus dem Bericht, E-Zeilen, höchstens "
+                         f"{TEST_LOG_URSACHE_MAX}:)")
+            block += ursachen[:TEST_LOG_URSACHE_MAX]
+            if len(ursachen) > TEST_LOG_URSACHE_MAX:
+                block.append(
+                    f"... und {len(ursachen) - TEST_LOG_URSACHE_MAX} weitere "
+                    f"E-Zeilen (nicht gedruckt, Obergrenze {TEST_LOG_URSACHE_MAX})")
+        rest = zeilen[-TEST_LOG_REST_ZEILEN:]
+        block.append(f"(letzte {len(rest)} nicht-leere Zeilen:)")
+        block += rest
+        if mangel:
+            block += [z.strip() for z in mangel.splitlines() if z.strip()]
+        return block
     zeilen = [ln.strip() for text in (stdout, stderr)
               for ln in (text or "").splitlines() if ln.strip()]
     block = [f"[TEST] ⛔ pytest rot (returncode={returncode}) — Fehlerzeilen:"]
@@ -3902,20 +4024,24 @@ def test_node(state: GraphState) -> dict:
                     "[UEBERNAHME-TOR] Hinweis: Testbeleg %s nicht aufraeumbar "
                     "(%s)\n" % (bericht, exc))
 
-    # Ticket #3057: bei Rot nennt das Lauf-Log Test und Fehler.
+    # Ticket #3057: bei Rot nennt das Lauf-Log Test und Fehler; derselbe Block
+    # geht als `test_rot_block` in den Zustand (Rueckkanal an den Bauer).
+    rot_block = []
     if result.returncode != 0:
-        sys.stderr.write("\n".join(_test_rot_log_zeilen(
-            result.returncode, result.stdout, result.stderr)) + "\n")
+        rot_block = _test_rot_log_zeilen(
+            result.returncode, result.stdout, result.stderr)
+        sys.stderr.write("\n".join(rot_block) + "\n")
 
     # W-GRAPH-5: die letzten nicht-leeren Ausgabezeilen sind eine Zutat des
     # Fehler-Fingerabdrucks bei TEST_ROT (eskalation.fingerprint). Ohne sie
     # saehen zwei verschiedene Testfehler auf demselben Commit gleich aus.
     zeilen = [ln.strip() for ln in (result.stdout or "").splitlines() if ln.strip()]
     # #3236: rejected proof is TEST_ROT; unavailable infrastructure stops.
-    return rot_tor_graph(arbeitsbaum, commit_sha, {
+    ergebnis = rot_tor_graph(arbeitsbaum, commit_sha, {
         "test_returncode": result.returncode,
         "test_commit_sha": commit_sha,
         "test_output_tail": zeilen[-TEST_TAIL_ZEILEN:],
+        "test_rot_block": rot_block,
         "test_rot_namen": (_test_rot_namen(result.stdout, result.stderr)
                            if result.returncode != 0 else []),
         "test_gelaufen_anzahl": anzahl,
@@ -3925,6 +4051,14 @@ def test_node(state: GraphState) -> dict:
         "test_beleg_art": None,
         "letzte_quelle": "test",
     })
+    # Macht erst `rot_tor_graph()` den Lauf rot, traegt `test_rot_block` dessen
+    # Meldung — die Zeile `[ROT-TOR] …` aus `test_output_tail`.
+    if not rot_block and ergebnis.get("test_returncode") != 0:
+        tor_zeilen = [z for z in (ergebnis.get("test_output_tail") or [])
+                      if z.startswith("[ROT-TOR] ")]
+        if tor_zeilen:
+            ergebnis = dict(ergebnis, test_rot_block=[tor_zeilen[-1]])
+    return ergebnis
 
 
 def e4_testbeleg_fehlt(state) -> Optional[str]:
@@ -4203,6 +4337,9 @@ def eskalation_node(state: GraphState) -> dict:
             "bau_wechsel_ausschluss": None,
             "audit_nogo_runden": 0,
         })
+        if quelle == "pruefung":
+            # Historie fuer die Telemetrie erhalten; erst beim Neustart nicht erben.
+            updates["einwaende_entschieden"] = True
         return updates
 
     if ent.abbruch:
@@ -7901,7 +8038,9 @@ def _audit_halt_antwort(state, woertlich: str) -> dict:
     """Die Antwort am Audit-Halt auswerten (E2 #2221): `go` (bindet nicht),
     `bindet` (zurueck an den Bauer), alles andere beendet den Lauf benannt.
     Setzt den Anlass zurueck, damit eine spaetere Audit-Runde im selben Faden
-    wieder haelt. Wird erst nach der Antwort des Halts gerufen."""
+    wieder haelt. `go` markiert die Einwaende als entschieden, ohne die
+    Nachbesserungs-Historie zu leeren. Erst ein Neustart wertet die Marke aus.
+    Wird erst nach der Antwort des Halts gerufen."""
     ruecksetzen = {"audit_halt_anlass": None, "audit_nogo_wortlaut": [],
                    "antwort_halt_antwort": woertlich}
     kern = woertlich.lower()
@@ -7911,7 +8050,7 @@ def _audit_halt_antwort(state, woertlich: str) -> dict:
                    % (woertlich, "\n\n".join(state.get("audit_nogo_wortlaut") or [])))
         sys.stderr.write("[ANTWORT-HALT] ✅ %s\n" % vermerk)
         return dict(ruecksetzen, antwort_halt_grund=None, audit_halt_weg="go",
-                    audit_urteil_vermerk=vermerk)
+                    audit_urteil_vermerk=vermerk, einwaende_entschieden=True)
     if kern == AUDIT_HALT_BINDET:
         sys.stderr.write("[ANTWORT-HALT] ✅ Router-Urteil %r: der Audit-Einwand "
                          "bindet — zurück an den Bauer.\n" % woertlich)
@@ -9033,28 +9172,46 @@ ERBE_AB_STATIONEN = ("bau",)
 
 
 def _erbe_aus_altem_faden(compiled, config, state_in, teil):
-    """Nur Maengel derselben Bau-Plan-Fassung ueber die Faden-Raeumung tragen."""
+    """Baubericht immer, offene Maengel nur ab Bau bei gleicher Plan-Fassung erben.
+
+    Der Bericht gehoert zum Code im Zweig, nicht zur Plan-Fassung. Eine einmalige
+    Herkunftszeile nennt den getesteten Commit des Vorlaufs fuer den Pruefer.
+    Entschiedene Einwaende bleiben im alten Faden als Runden-Beleg, werden aber
+    samt Wortlaut und Rundenstand nicht vererbt (unabhaengig vom Einstieg).
+    """
+    alt = compiled.get_state(config).values or {}
+    erbe = {}
+    bericht = alt.get("bau_bericht", "")
+    if bericht.strip():
+        herkunft = "[BERICHT] Aus dem Vorlauf uebernommen; getesteter Commit: "
+        if not bericht.startswith(herkunft):
+            bericht = herkunft + (alt.get("test_commit_sha") or "unbekannt") + "\n" + bericht
+        erbe["bau_bericht"] = bericht
+        sys.stderr.write("[BERICHT] Bau-Bericht aus dem Vorlauf uebernommen.\n")
+    if alt.get("einwaende_entschieden"):
+        sys.stderr.write("[ERBE] Einwaende entschieden: kein Mangel, kein Wortlaut, "
+                         "kein Rundenstand uebernommen; Neustart bei null\n")
+        return erbe
     if not teil or teil.get("von") not in ERBE_AB_STATIONEN:
         sys.stderr.write("[ERBE] Einstieg %s erbt nicht (erbt nur ab: %s)\n" %
                          (teil.get("von") if teil else "plan (Voll-Lauf)",
                           ", ".join(ERBE_AB_STATIONEN)))
-        return {}
-    alt = compiled.get_state(config).values or {}
+        return erbe
     alter_fp = (alt.get("plan_fp_bau") or alt.get("erwarteter_plan_fp")
                 or alt.get("freigegebener_plan_fp"))
     neuer_fp, _grund, _anzeige = _plan_pruefwert(
         plan_wurzel(state_in), state_in.get("plan_docs"))
     if not alt.get("plan_docs") or not state_in.get("plan_docs") or not alter_fp or not neuer_fp:
         sys.stderr.write("[ERBE] Plan-Stand nicht vergleichbar; erbt nicht\n")
-        return {}
+        return erbe
     if alter_fp != neuer_fp:
         sys.stderr.write("[ERBE] Plan-Fassung geändert (%s → %s): Neustart bei null\n" %
                          (alter_fp, neuer_fp))
-        return {}
+        return erbe
     maengel, neuer_stoff, marke = e2_maengel_fortschreiben(alt)
-    erbe = {"e2_maengel": maengel, "e2_report_fp": marke, "e2_task_file": None,
-            "audit_nogo_wortlaut": list(alt.get("audit_nogo_wortlaut") or []),
-            "audit_nogo_runden": alt.get("audit_nogo_runden") or 0}
+    erbe.update({"e2_maengel": maengel, "e2_report_fp": marke, "e2_task_file": None,
+                 "audit_nogo_wortlaut": list(alt.get("audit_nogo_wortlaut") or []),
+                 "audit_nogo_runden": alt.get("audit_nogo_runden") or 0})
     if neuer_stoff:
         erbe["audit_nogo_wortlaut"] = _audit_nogo_wortlaut(alt.get("pruefen_report"))
     zusatz = ("; Marke fehlt, Wortlaut-Vergleich" if not alt.get("e2_report_fp") else "")
@@ -9419,8 +9576,11 @@ def run(state_in: GraphState, state_out_path: Optional[str] = None,
         # einem fremden Lauf. Gemessen an der eigenen Testreihe: dort lief
         # ein Knoten ein zweites Mal, weil der Vorlauf noch im Faden stand.
         # E2 baut ausdruecklich KEINE Absturz-Wiederaufnahme (das ist
-        # SYS-GRAPH-RESUME). Maengel und Audit-Zaehler werden nur bei gleicher
-        # Plan-Fassung geerbt; andere Ergebnisse bleiben laufgebunden.
+        # SYS-GRAPH-RESUME). Offene Maengel und Audit-Zaehler werden nur ab Bau
+        # bei gleicher Plan-Fassung und ohne Entscheidung geerbt. Entschiedene
+        # Einwaende bleiben nur im Vorlauf als Beleg. Der Baubericht gehoert zum
+        # Code im Zweig und reist bei jedem Einstieg mit; andere Ergebnisse
+        # bleiben laufgebunden.
         # W-b6 (Bauteil 4): ein WARTENDER Halt auf diesem Faden
         # wird nicht mehr still geraeumt — laut abgewiesen; nur
         # `--halt-verwerfen` wirft den alten Halt ausdruecklich weg.
@@ -10025,6 +10185,7 @@ def main(argv: Optional[list] = None) -> int:
         "test_gate_ok": None,
         "test_output_tail": [],
         "test_rot_namen": [],
+        "test_rot_block": [],
         # SYS-GRAPH-STUFE1 E2: scharfes Test-Tor (opt-in) am Tor aufgeloest.
         "test_tor_scharf": _test_tor_scharf_aktiv(
             args.test_tor, profil_test_tor=lies_test_tor_policy()
@@ -10040,8 +10201,10 @@ def main(argv: Optional[list] = None) -> int:
         # SYS-GRAPH-STUFE2 E2: Rueckkanal Pruefung -> Bau (opt-in).
         "e2_rueckkanal_scharf": args.e2_rueckkanal == "scharf",
         "e2_maengel": [],
+        "einwaende_entschieden": False,
         "e2_task_file": None,
         "e2_report_fp": None,
+        "e2_rot_block": [],
         # SYS-GRAPH-STUFE2 E4: Uebernahme-Tor (opt-in).
         "uebernahme_tor_scharf": args.uebernahme_tor == "scharf",
         "uebernahme_block_grund": None,

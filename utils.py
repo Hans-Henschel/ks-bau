@@ -1649,7 +1649,7 @@ def md5_crlf_norm(path) -> str:
     """
     import hashlib
     with open(path, "rb") as f:
-        return hashlib.md5(f.read().replace(b"\r\n", b"\n")).hexdigest()
+        return hashlib.md5(f.read().replace(b"\r\n", b"\n")).hexdigest()  # noqa: S324 - CRLF-normalisierter Source/Cache-Fingerabdruck, keine Sicherheit
 
 
 # ---------------------------------------------------------------------------

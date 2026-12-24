@@ -38,7 +38,7 @@ ERSETZEN_WIEDERHOLUNGEN, ERSETZEN_PAUSE_S = 3, 0.1
 PORT = 8080
 QUELLEN = ("wartende", "halte", "wiedervorlagen", "routinen", "tests_quarantaene",
            "tests_ci", "system", "leistung", "graph", "tickets", "vergessen", "modelle", "hooks_skripte", "herzschlag",
-           "mutation_trend", "langfuse", "modell_hinweise")
+           "mutation_trend", "langfuse", "modell_hinweise", "limits")
 ROOT = Path(__file__).resolve().parents[1]
 ISO, TAG = "ISO", "TAG"
 ZAHL = (float, int)
@@ -60,7 +60,20 @@ MH_SEITE = {**MH_MODELL, "prozent": ZAHL, "treffer": str}
 MH_EXTREM = {"prozent": ZAHL, "modelle": [MH_MODELL]}
 
 # §4: Pflichtfelder aller Quellen schon ab E2; Listen enthalten Element-Schemata.
+# W13 E3: Zahlen nach Reset nullable; unlesbare Quelle ohne Zahlen/Listeninhalt.
+LIMIT_STAND = {"prozent": nullable(ZAHL), "stand": nullable(ISO),
+               "reset": nullable(ISO), "text": str, "pillen": [str]}
+LIMIT_WOCHE = nullable({"max_prozent": ZAHL, "seit": nullable(ISO),
+    "tage_vor_reset": nullable(ZAHL), "seit_text": nullable(str), "reset": ISO,
+    "letzte_messung": ISO})
 SCHEMATA = {
+    "limits": {"lesbar": bool, "hinweis": str, "nicht_zugeordnet": nullable(int),
+        "entfernte_konten": nullable(int),
+        "konten": [{"konto": str, **LIMIT_STAND}],
+        "anbieter": [{"anbieter": str, "fenster": str, **LIMIT_STAND}],
+        "tatsache": nullable({"konten": {str: {"letzte_woche": LIMIT_WOCHE,
+            "laufende_woche": LIMIT_WOCHE}}, "ausgeschoepft": int, "gesamt": int,
+            "unbekannt": [str], "wochen": int, "pillen": [str], "text": str})},
     "wartende": {"anzahl": int, "aelteste_tage": nullable(int), "eintraege": [{
         "nr": int, "titel": str, "frage": str, "stand_notiz": nullable(str), "marken": [str],
         "zuletzt_aktiv": nullable(ISO), "alter_tage": nullable(int), "url": str}]},
@@ -68,22 +81,31 @@ SCHEMATA = {
         "herkunft": ("Tafel", "Grundstellung"), "bezeichnung": str}], "fest_an": [str]},
     "halte": {"offen_gesamt": int, "handgriffe": [{"nr": int, "text": str, "befehl": str,
         "warum_nur_hans": str, "alter_tage": nullable(int), "url": str,
-        "ticket_offen": nullable(bool)}], "protokolle": [{
+        "ticket_offen": nullable(bool), "ticket_titel": nullable(str),
+        "kurz_text": nullable(str), "kurz_aktuell": nullable(bool)}], "protokolle": [{
         "nr": int, "halt": str, "stellung": str, "alter_tage": nullable(int), "frage": str,
-        "wahl": str, "rueckholweg": str, "url": str, "ticket_offen": nullable(bool)}],
+        "wahl": str, "rueckholweg": str, "url": str, "ticket_offen": nullable(bool),
+        "ticket_titel": nullable(str), "kurz_text": nullable(str), "kurz_aktuell": nullable(bool)}],
+        # W14 E3: Pflichtfeld; alte Hülle wird beim nächsten Sammlertakt ersetzt.
+        "gruppen": {key: [{"nr": int, "titel": nullable(str), "anzahl": int,
+            "aeltestes_alter": nullable(int), "pos": int, "eintraege": [int]}]
+            for key in ("handgriffe", "protokolle")},
         "offen_tickets": {"handgriffe": int, "protokolle": int},
         "geschlossen_tickets": {"handgriffe": int, "protokolle": int},
         "kurzliste": [{"nr": int, "art": str, "kurztext": str, "url": str,
-                       "alter_tage": nullable(int), "ticket_offen": nullable(bool)}],
+                       "alter_tage": nullable(int), "ticket_offen": nullable(bool),
+                       "kurz_text": nullable(str), "kurz_aktuell": nullable(bool)}],
         "weitere": int, "ticketzustand_fehler": nullable(str), "nicht_lesbar": [str],
         "sicht": {
             "handgriffe": {"unbekannt": int, "anzeige": int, "kurz": [{
                 "nr": int, "url": str, "text": str, "warum_nur_hans": str, "befehl": str,
-                "alter_tage": nullable(int), "ticket_offen": nullable(bool)}]},
+                "alter_tage": nullable(int), "ticket_offen": nullable(bool),
+                "ticket_titel": nullable(str), "kurz_text": nullable(str), "kurz_aktuell": nullable(bool)}]},
             "protokolle": {"unbekannt": int, "anzeige": int, "kurz": [{
                 "nr": int, "url": str, "halt": str, "halt_wort": str, "halt_tipp": str,
                 "stellung": str, "stellung_wort": str, "alter_tage": nullable(int),
-                "frage": str, "wahl": str, "rueckholweg": str, "ticket_offen": nullable(bool)}]},
+                "frage": str, "wahl": str, "rueckholweg": str, "ticket_offen": nullable(bool),
+                "ticket_titel": nullable(str), "kurz_text": nullable(str), "kurz_aktuell": nullable(bool)}]},
             "halt_zeilen": [{"halt": str, "wort": str, "tipp": str, "anzahl": int}],
             "alter_stufen": [{"name": str, "von": int, "bis": nullable(int), "anzahl": int}],
             "zeilen": {"anzeige": int, "alter_unbekannt": int, "aelteste_tage": nullable(int)}}},
@@ -253,6 +275,14 @@ def schema_pruefen(quelle, daten):
         if daten["defekte_anzahl"] and not (daten["datei_zeilen"] or daten["test_zeilen"]):
             raise ValueError("Quarantäne: keine lesbare Zeile; " + "; ".join(daten["hinweise"]))
     pruefe(daten, SCHEMATA[quelle])
+    if quelle == 'limits':
+        zahlen = ('tatsache', 'nicht_zugeordnet', 'entfernte_konten')
+        if daten['lesbar']:
+            if any(daten[feld] is None for feld in zahlen):
+                raise ValueError('limits: lesbare Quelle braucht Zahlen')
+        elif (daten['konten'] or daten['anbieter'] or not daten['hinweis'].strip()
+              or any(daten[feld] is not None for feld in zahlen)):
+            raise ValueError('limits: unlesbare Quelle braucht Hinweis ohne Zahlen oder Listen')
     if quelle == 'system':
         verlauf_pruefen(daten['cpu_je_tag_14d'], 'system.cpu_je_tag_14d.verlauf')
     if quelle == 'langfuse' and 'zahlen' in daten:

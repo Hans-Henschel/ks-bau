@@ -61,6 +61,13 @@ import pytest
 # Zuweisung statt setdefault: eine fremde Variable im Aufrufer darf die Erwartungen nicht kippen.
 os.environ["KS_KERNE_GESAMT"] = "24"
 
+# #5324 Startbremse je Rechner: die Einlass-Grenze kommt aus config/rechner.json je Rechnername
+# (scripts/startkoordination.py _grenze_lesen). Die Bestandstests rechnen mit dem Grundwert 80;
+# darum sehen alle Tests (und ihre Kindprozesse) einen neutralen Namen OHNE Eintrag in der Datei,
+# unabhaengig vom echten Rechner (hans-mini steht dort auf 90). Tests der Grenze je Rechner setzen
+# den Namen selbst. Zuweisung statt setdefault, wie bei KS_KERNE_GESAMT.
+os.environ["KS_RECHNER_NAME"] = "test-neutral"
+
 # SYS-FENSTER-01 E3: Fenster-Schutz-Logik in `_fenster_schutz.py`; Import GANZ OBEN, damit die Signatur des
 # ORIGINAL-`Popen.__init__` (`ORIG_POPEN_SIG`) vor jedem Patch erfasst ist.
 # Geladen ueber den eigenen Ordner (nicht ueber `sys.path`): Kind-Projekte laden diese Datei aus einem anderen
@@ -185,6 +192,25 @@ def _rot_tor_isoliert(request):
         patch.setattr(rot_tor, "rot_tor_pruefen",
                       lambda *a, **k: (0, "Rot-Tor: im Test ersetzt"))
         yield
+
+
+@pytest.fixture
+def monkeypatch(_rot_tor_isoliert, monkeypatch):
+    """#5385: `monkeypatch` wird erst NACH `_rot_tor_isoliert` aufgebaut.
+
+    Warum die Reihenfolge zaehlt: pytest baut in umgekehrter Reihenfolge ab.
+    Stand der Aufbau von `monkeypatch` vor der zentralen Isolation (viele
+    autouse-Fixtures hier fordern `monkeypatch` an), merkte sich monkeypatch
+    beim Ersetzen von `rot_tor_pruefen` die zentrale Attrappe als "alten" Wert
+    und schrieb sie beim eigenen Rueckbau zurueck -- nachdem der Kontext von
+    `_rot_tor_isoliert` schon das Original wiederhergestellt hatte. Tests mit
+    der Marke `rot_tor_echt` sahen dann die Attrappe. Mit dieser Reihenfolge
+    baut `monkeypatch` zuerst ab und `_rot_tor_isoliert` stellt danach das
+    Original her.
+
+    Rueckgabe ist unveraendert das eingebaute Objekt.
+    """
+    return monkeypatch
 
 
 @pytest.fixture(autouse=True)

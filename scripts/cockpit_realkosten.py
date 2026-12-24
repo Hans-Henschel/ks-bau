@@ -1,0 +1,746 @@
+"""W13 E2: eigene Preisliste pflegen und reine Realkosten-Rechnung.
+
+Abhaengigkeit: ablage_zustand (Schloss und atomarer Austausch).
+Datenvertrag und Befehle: BAUPLAN_SYS-COCKPIT-01_W13, Entscheid 2.
+"""
+from __future__ import annotations
+
+from calendar import monthrange
+from copy import deepcopy
+from datetime import date, datetime, timedelta, timezone
+import json
+import math
+import os
+import re
+import sys
+
+import ablage_zustand
+
+BEKANNTE_ANBIETER = ("Claude", "ChatGPT/Codex", "Command Code", "Agy", "opencode-go")
+ABLAGE_NAME = "realkosten_preise.json"
+ORCA_CLAUDE_PRAEFIX = "claude-"  # Auftrag cr-91af-2: nur Orca-Claude, nicht agy/claude-.
+NUTZUNG_NUR_AUSSERHALB_ABO = "Nutzung nur außerhalb der Abo-Tage"  # Auftrag cr-91af-5.
+ERFOLG = 0  # Auftragsvertrag: Erfolg.
+ABWEISUNG = 2  # Auftragsvertrag: Eingabe/Quelle ungueltig, nichts geaendert.
+NICHT_GESCHRIEBEN = 3  # Auftragsvertrag: Schreibfehler.
+POSITIV_GRENZE = 0  # Entscheid 2: Betrag/Kurs strikt ueber null.
+VORTAG = timedelta(days=1)  # Entscheid 2: laufender Tarif endet am Vortag.
+PROGRAMM_ARGUMENTE = 1  # Python-CLI: argv beginnt mit dem Programmnamen.
+JSON_EINRUECKUNG = 2  # Lokale Ausgabeformat-Wahl, keine Daten-/Pipeline-Grenze.
+DATENFELDER = {"abos", "aufladbar", "aufladungen", "kurs"}
+KURS_USD_JE_EUR = 1.0704  # W13, EZB-Referenzkurs vom 2026-12-18.
+KURS_DATUM = "2026-12-18"  # W13, abgerufen 2026-12-21.
+KENNZEICHNUNG = "Monatspreise laut Deiner Liste, nicht aus Rechnungen"
+FENSTER_TAGE = 30  # W13 Kennzahl 3: letzte 30 volle Tage.
+MINDEST_AKTIVE_TAGE = 7  # Quelle Router-Entscheid 2026-12-22; Folge: neue Abos zeigen eine Woche lang kein Verhältnis
+# Auftrag cr-f76e-4: Eingabebetraege mit hoechstens zwei Nachkommastellen;
+# Dreiergruppen werden nur fuer den Korrekturhinweis erkannt, nie angenommen.
+BETRAG_MUSTER = r"[0-9]+(?:[.,][0-9]{1,2})?"
+TAUSENDER_PUNKT_MUSTER = r"[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]{1,2})?"
+TAUSENDER_KOMMA_MUSTER = r"[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?"
+JAHR_TAGE = 365  # W13 Rechenregel: konstanter Durchschnittsmonat.
+JAHR_MONATE = 12  # W13 Rechenregel: 365 / 12 Tage je Monat.
+MONAT_TAGE = JAHR_TAGE / JAHR_MONATE
+ERSTER_TAG = 1  # Kalender: erster Tag eines Kalendermonats.
+INKLUSIV_TAG = 1  # Datenvertrag: ab/bis und Fenstergrenzen einschliesslich.
+NULL = 0  # Rechenidentitaet; fehlende Preise werden NICHT durch 0 ersetzt.
+ERSTER_INDEX = 0  # Sortierte Folge: erster Messpunkt/Tag.
+LETZTER_INDEX = -1  # Sortierte Folge: letzter Tarif im Fenster.
+AKTIV_START_INDEX = 1  # _aktive_eintraege: Tupel (Tarif, Start, Ende).
+INDIZ_SCHWELLE = 0.5  # Entscheid 13: BAUCH, unter halb Orca ist auffaellig.
+VOLL_PROZENT = 95  # Kennzahl 4: BAUCH, ab 95 % ausgeschoepft.
+BELASTBARE_WOCHEN = 2  # Kennzahl 4: darunter vorlaeufig.
+WOCHE = timedelta(days=7)  # W13 Kennzahl 2: Fenster 10.080 Minuten.
+RESET_TOLERANZ = timedelta(hours=1)  # Router cr-ab1f-2/3/4: Nachbarabstand strikt darunter.
+KURS_FORMAT = ".4f"  # Auftrag cr-ab1f-6: gespeicherter Kurs mit vier Nachkommastellen.
+KEHRWERT_ZAEHLER = 1  # Einheitenumrechnung EUR je USD -> USD je EUR.
+DREI_KONTEN = 3  # Kennzahl 4: dann heisst das weitere Konto viertes Konto.
+GELD_FORMAT = ",.2f"  # Textvertrag: deutsch, sonst zwei Nachkommastellen.
+GANZ_FORMAT = ",.0f"  # Textvertrag: ganze Betraege/gerundete Summen ohne Cent.
+VERHAELTNIS_FORMAT = ".1f"  # Textvertrag: eine Nachkommastelle.
+TAGE_STELLEN = 1  # W-Vertrag: Tage vor Reset auf eine Nachkommastelle.
+
+
+class QuelleNichtLesbar(Exception):
+    """Die vorhandene Quelle erfuellt den Datenvertrag nicht."""
+
+
+class EingabeAbgewiesen(ValueError):
+    """Erwarteter Eingabefehler, keine Schreibfreigabe."""
+
+
+def _leer():
+    return {"abos": [], "aufladbar": [], "aufladungen": [], "kurs": None, "journal": []}
+
+
+def _datum(wert):
+    if not isinstance(wert, str):
+        raise EingabeAbgewiesen("Datum muss JJJJ-MM-TT sein")
+    try:
+        tag = date.fromisoformat(wert)
+    except ValueError as exc:
+        raise EingabeAbgewiesen("Datum ungueltig: " + wert) from exc
+    if tag.isoformat() != wert:
+        raise EingabeAbgewiesen("Datum muss JJJJ-MM-TT sein")
+    return tag
+
+
+def _eingabe_betrag(wert):
+    """Nur CLI-Betraege pruefen; Kurs und gespeicherte Zahlen unveraendert."""
+    if not re.fullmatch(BETRAG_MUSTER, wert):
+        hinweis = ""
+        if re.fullmatch(TAUSENDER_PUNKT_MUSTER, wert):
+            hinweis = "; ohne Tausendertrenner: " + wert.replace(".", "")
+        elif re.fullmatch(TAUSENDER_KOMMA_MUSTER, wert):
+            hinweis = "; ohne Tausendertrenner: " + wert.replace(",", "").replace(".", ",")
+        raise EingabeAbgewiesen("Betrag braucht Ziffern und hoechstens zwei Nachkommastellen" + hinweis)
+    return _zahl(wert.replace(",", "."))
+
+
+def _zahl(wert):
+    if isinstance(wert, bool) or not isinstance(wert, (str, int, float)):
+        raise EingabeAbgewiesen("Betrag/Kurs muss eine Zahl sein")
+    try:
+        zahl = float(wert)
+    except (ValueError, OverflowError) as exc:
+        raise EingabeAbgewiesen("Betrag/Kurs ungueltig") from exc
+    if not math.isfinite(zahl) or zahl <= POSITIV_GRENZE:
+        raise EingabeAbgewiesen("Betrag/Kurs muss endlich und ueber 0 sein")
+    return zahl
+
+
+def _felder(wert, felder):
+    if not isinstance(wert, dict) or set(wert) != felder:
+        raise EingabeAbgewiesen("fremde Datenform")
+
+
+def _text(wert):
+    if not isinstance(wert, str) or not wert.strip():
+        raise EingabeAbgewiesen("Name/Text muss nicht leer sein")
+
+
+def _daten_pruefen(daten):
+    _felder(daten, DATENFELDER)
+    for feld in ("abos", "aufladbar", "aufladungen"):
+        if not isinstance(daten[feld], list):
+            raise EingabeAbgewiesen("Liste erwartet: " + feld)
+    for name in daten["aufladbar"]:
+        _text(name)
+    for abo in daten["abos"]:
+        _felder(abo, {"anbieter", "bezeichnung", "betrag", "ab", "bis"})
+        _text(abo["anbieter"])
+        _text(abo["bezeichnung"])
+        if abo["betrag"] is not None:
+            if type(abo["betrag"]) not in (int, float):
+                raise EingabeAbgewiesen("Betrag muss numerisch sein")
+            abo["betrag"] = _zahl(abo["betrag"])
+        for feld in ("ab", "bis"):
+            if abo[feld] is not None:
+                _datum(abo[feld])
+        if abo["ab"] and abo["bis"] and abo["bis"] < abo["ab"]:
+            raise EingabeAbgewiesen("bis liegt vor ab")
+    gesehen = {}
+    for abo in daten["abos"]:
+        identitaet = (abo["anbieter"], abo["bezeichnung"])
+        for alt in gesehen.setdefault(identitaet, []):
+            if ((alt["bis"] is None or abo["ab"] is None or abo["ab"] <= alt["bis"])
+                    and (abo["bis"] is None or alt["ab"] is None or alt["ab"] <= abo["bis"])):
+                raise EingabeAbgewiesen("Eintraege desselben Abos ueberschneiden sich")
+        gesehen[identitaet].append(abo)
+    for ladung in daten["aufladungen"]:
+        _felder(ladung, {"anbieter", "datum", "betrag"})
+        _text(ladung["anbieter"])
+        _datum(ladung["datum"])
+        if type(ladung["betrag"]) not in (int, float):
+            raise EingabeAbgewiesen("Betrag muss numerisch sein")
+        ladung["betrag"] = _zahl(ladung["betrag"])
+    kurs = daten["kurs"]
+    if kurs is not None:
+        _felder(kurs, {"usd_je_eur", "datum"})
+        _datum(kurs["datum"])
+        if type(kurs["usd_je_eur"]) not in (int, float):
+            raise EingabeAbgewiesen("Kurs muss numerisch sein")
+        kurs["usd_je_eur"] = _zahl(kurs["usd_je_eur"])
+
+
+def _pruefen(roh):
+    daten = deepcopy(roh)
+    try:
+        _felder(daten, DATENFELDER | {"journal"})
+        _daten_pruefen({feld: daten[feld] for feld in DATENFELDER})
+        if not isinstance(daten["journal"], list):
+            raise EingabeAbgewiesen("Journal muss Liste sein")
+        for zeile in daten["journal"]:
+            _felder(zeile, {"zeit", "eingabe", "vorher"})
+            _text(zeile["zeit"])
+            if not isinstance(zeile["eingabe"], list) or not zeile["eingabe"]:
+                raise EingabeAbgewiesen("Journal-Eingabe muss nicht leere Liste sein")
+            for argument in zeile["eingabe"]:
+                _text(argument)
+            _daten_pruefen(zeile["vorher"])
+    except EingabeAbgewiesen as exc:
+        raise QuelleNichtLesbar("Quelle nicht lesbar: " + str(exc)) from exc
+    return daten
+
+
+def _aus_ablage(roh, meldungen):
+    if meldungen:
+        raise QuelleNichtLesbar("Quelle nicht lesbar")
+    if not roh and not os.path.exists(ablage_zustand.pfad(ABLAGE_NAME)):
+        return _leer()
+    return _pruefen(roh)
+
+
+def lade_preisliste() -> dict:
+    """Fehlend: leere Liste; kaputt/fremd: QuelleNichtLesbar."""
+    meldungen = []
+    roh = ablage_zustand.lies(ABLAGE_NAME, meldungen.append)
+    return _aus_ablage(roh, meldungen)
+
+
+def fenster(heute):
+    """Die letzten 30 abgeschlossenen Tage, einschliessliche Grenzen."""
+    return heute - timedelta(days=FENSTER_TAGE), heute - VORTAG
+
+
+def _deutsch(wert, muster):
+    return format(wert, muster).translate(str.maketrans({",": ".", ".": ","}))
+
+
+def _geld(wert):
+    return _deutsch(wert, GANZ_FORMAT if wert == round(wert) else GELD_FORMAT)
+
+
+def _aktive_eintraege(liste, anbieter, zeitraum):
+    """Tarif, erster und letzter aktiver Tag; nie Quelldaten veraendern."""
+    von, bis = zeitraum
+    aktiv = []
+    for abo in liste["abos"]:
+        if abo["anbieter"] != anbieter:
+            continue
+        start = max(von, date.fromisoformat(abo["ab"])) if abo["ab"] else von
+        ende = min(bis, date.fromisoformat(abo["bis"])) if abo["bis"] else bis
+        if start <= ende:
+            aktiv.append((abo, start, ende))
+    return aktiv
+
+
+def _aufladungen(liste, anbieter, zeitraum):
+    von, bis = zeitraum
+    return [ladung["betrag"] for ladung in liste["aufladungen"]
+            if ladung["anbieter"] == anbieter
+            and von <= date.fromisoformat(ladung["datum"]) <= bis]
+
+
+def monatskosten(liste, jahr, monat):
+    """Ein Tarif je Abo: am ersten aktiven Tag, nicht belegte Zahlungen."""
+    zeitraum = (date(jahr, monat, ERSTER_TAG), date(jahr, monat, monthrange(jahr, monat)[LETZTER_INDEX]))
+    namen = dict.fromkeys(BEKANNTE_ANBIETER)
+    for abo in liste["abos"]:
+        namen[abo["anbieter"]] = None
+    for name in liste["aufladbar"]:
+        namen[name] = None
+    for ladung in liste["aufladungen"]:
+        namen[ladung["anbieter"]] = None
+    anbieter = {}
+    bekannte_betraege = []
+    gruende = []
+    for name in namen:
+        aktiv = _aktive_eintraege(liste, name, zeitraum)
+        abos = {}
+        hinweise = []
+        for abo, start, ende in sorted(aktiv, key=lambda a: a[AKTIV_START_INDEX]):
+            identitaet = abo["bezeichnung"]
+            if identitaet not in abos:
+                abos[identitaet] = abo["betrag"]
+            elif abo["betrag"] != abos[identitaet] and "Preiswechsel im Monat" not in hinweise:
+                hinweise.append("Preiswechsel im Monat")
+        hat_eintrag = any(a["anbieter"] == name for a in liste["abos"])
+        fehlt = not hat_eintrag or any(b is None for b in abos.values())
+        bekannt = [b for b in abos.values() if b is not None]
+        bekannte_betraege.extend(bekannt)
+        abo_eur = None if fehlt else math.fsum(bekannt)
+        ladungen = _aufladungen(liste, name, zeitraum)
+        aufladungen_eur = math.fsum(ladungen)
+        bekannte_betraege.extend(ladungen)
+        pillen = []
+        if fehlt:
+            text = "Preis fehlt"
+            gruende.append("Preis " + name + " fehlt")
+        elif not aktiv:
+            text = "kein aktives Abo"
+        else:
+            text = _geld(abo_eur) + " €"
+        if name in liste["aufladbar"] and (aktiv or ladungen or not hat_eintrag):
+            pillen.append("nach eingetragenen Zahlungen")
+            if ladungen:
+                text += " + " + _geld(aufladungen_eur) + " € eingetragene Aufladungen"
+            else:
+                text += " plus Aufladungen unbekannt"
+                gruende.append("Aufladungen " + name + " unbekannt")
+        anbieter[name] = {"abo_eur": abo_eur, "aufladungen_eur": aufladungen_eur,
+                          "text": text, "pillen": pillen, "hinweise": hinweise}
+    bekannt_eur = math.fsum(bekannte_betraege) if bekannte_betraege else None
+    bekannt_text = "Preis fehlt" if bekannt_eur is None else _geld(bekannt_eur) + " € bekannt"
+    if (bekannt_eur is None and any(a["betrag"] is not None for a in liste["abos"])
+            and not any(_aktive_eintraege(liste, name, zeitraum) for name in namen)):
+        bekannt_text = "kein aktives Abo"
+    return {"kennzeichnung": KENNZEICHNUNG, "anbieter": anbieter,
+            "bekannt_eur": bekannt_eur, "bekannt_text": bekannt_text,
+            "belastbar": not gruende, "status_text": "noch nicht belastbar" if gruende else "",
+            "gruende": gruende}
+
+
+def indiz(langfuse_tokens, orca_tokens, fenster):
+    """Indiz ist kein Vollstaendigkeitsnachweis; fehlendes Langfuse = 0."""
+    von, bis = fenster
+    auffaellig = []
+    fehlend = []
+    tag = von
+    while tag <= bis:
+        if tag not in orca_tokens:
+            fehlend.append(tag)
+        else:
+            lf = langfuse_tokens[tag] if tag in langfuse_tokens else NULL
+            if lf < INDIZ_SCHWELLE * orca_tokens[tag]:
+                auffaellig.append(tag)
+        tag += VORTAG
+    return auffaellig, fehlend
+
+
+def _tagesbereiche(tage):
+    bereiche = []
+    for tag in sorted(set(tage)):
+        if bereiche and tag == bereiche[LETZTER_INDEX][LETZTER_INDEX] + VORTAG:
+            bereiche[LETZTER_INDEX][LETZTER_INDEX] = tag
+        else:
+            bereiche.append([tag, tag])
+    texte = []
+    for von, bis in bereiche:
+        if von == bis:
+            texte.append(von.strftime("%d.%m."))
+        elif (von.year, von.month) == (bis.year, bis.month):
+            texte.append(von.strftime("%d.") + "–" + bis.strftime("%d.%m."))
+        else:
+            texte.append(von.strftime("%d.%m.") + "–" + bis.strftime("%d.%m."))
+    return ", ".join(texte)
+
+
+def verhaeltnis(liste, anbieter, gegenwert_usd, fenster, fehlende_orca_tage=(),
+                auffaellige_tage=(), modelle_ohne_preis=()):
+    """Gegenwert aktiver Tage durch Fensterpreis (je Konto-Tag).
+
+    gegenwert_usd: Zahl fuer ein voll aktives Fenster, dict {date: USD}
+    fuer Tageswerte (leeres dict = kein Verbrauch) oder None (nicht
+    berechnet). None an gezaehlten Tagen bedeutet Tageswerte fehlen; andere
+    None-Tage stoeren nicht. Nutzung nur ausserhalb aktiver Abo-Tage im
+    Fenster sperrt ein sonst nullwertiges Verhaeltnis. Ohne Abo, mit Aufladung
+    zaehlt das Fenster. Aufladbare Anbieter mit nur teilweise aktivem Abo und
+    unvollstaendige Modellpreise liefern keine belastbare Zahl;
+    die bisherige Status-Rangfolge gilt.
+    """
+    aktiv = _aktive_eintraege(liste, anbieter, fenster)
+    ladungen = _aufladungen(liste, anbieter, fenster)
+    preis_eur = None
+    hat_eintrag = any(abo["anbieter"] == anbieter for abo in liste["abos"])
+    kein_aktives_abo = (not aktiv and not ladungen and any(
+        abo["anbieter"] == anbieter and abo["betrag"] is not None for abo in liste["abos"]))
+    aktive_tage = set()
+    for abo, start, ende in aktiv:
+        tag = start
+        while tag <= ende:
+            aktive_tage.add(tag)
+            tag += VORTAG
+    if hat_eintrag and all(abo["betrag"] is not None for abo, start, ende in aktiv):
+        preis = math.fsum(abo["betrag"] * ((ende - start).days + INKLUSIV_TAG) / MONAT_TAGE
+                          for abo, start, ende in aktiv) + math.fsum(ladungen)
+        if preis > NULL:
+            preis_eur = preis
+    gezaehlte_tage = aktive_tage
+    if not aktiv and ladungen:
+        gezaehlte_tage = set()
+        tag = fenster[ERSTER_INDEX]
+        while tag <= fenster[LETZTER_INDEX]:
+            gezaehlte_tage.add(tag)
+            tag += VORTAG
+    tageswerte_fehlen = False
+    nutzung_nur_ausserhalb = False
+    gezaehlt_usd = gegenwert_usd
+    if isinstance(gegenwert_usd, dict):
+        werte = [usd for tag, usd in gegenwert_usd.items() if tag in gezaehlte_tage]
+        tageswerte_fehlen = any(usd is None for usd in werte)
+        gezaehlt_usd = None if tageswerte_fehlen else math.fsum(werte)
+        nutzung_nur_ausserhalb = bool(aktive_tage) and gezaehlt_usd == NULL and any(
+            usd is not None and usd > NULL
+            for tag, usd in gegenwert_usd.items()
+            if fenster[ERSTER_INDEX] <= tag <= fenster[LETZTER_INDEX]
+            and tag not in gezaehlte_tage)
+    elif (gegenwert_usd is not None and aktiv
+          and len(aktive_tage) < (fenster[LETZTER_INDEX] - fenster[ERSTER_INDEX]).days + INKLUSIV_TAG):
+        # Eine Fenstersumme laesst sich ohne Tageswerte nicht aufteilen.
+        tageswerte_fehlen = True
+        gezaehlt_usd = None
+    kurs = KURS_USD_JE_EUR if liste["kurs"] is None else liste["kurs"]["usd_je_eur"]
+    # E4a Fund 91af-s1-3: fehlender Modellpreis ist kein echter Nullverbrauch.
+    # Nur die ausgegebene Zahl sperren; Status-/Text-Rangfolge bleibt erhalten.
+    gegenwert_eur = (None if gezaehlt_usd is None or (gezaehlt_usd == NULL and modelle_ohne_preis)
+                     else gezaehlt_usd / kurs)
+    aufladbar = anbieter in liste["aufladbar"]
+    gruende = []
+    pillen = []
+    if anbieter not in BEKANNTE_ANBIETER:
+        gruende.append("Gegenwert nicht zuordenbar")
+    if preis_eur is None:
+        gruende.append("Preis fehlt")
+    if gezaehlt_usd is None and not tageswerte_fehlen:
+        gruende.append("Gegenwert nicht berechnet (Preistabelle ohne Preis)")
+    belastbarkeit = []
+    if NULL < len(aktive_tage) < MINDEST_AKTIVE_TAGE:
+        belastbarkeit.append(f"unter {MINDEST_AKTIVE_TAGE} Tagen")
+    if tageswerte_fehlen:
+        belastbarkeit.append("Tageswerte fehlen")
+    if nutzung_nur_ausserhalb:
+        belastbarkeit.append(NUTZUNG_NUR_AUSSERHALB_ABO)
+    if fehlende_orca_tage:
+        belastbarkeit.append("Orca-Tag fehlt")
+    if anbieter != "Claude" and auffaellige_tage:
+        belastbarkeit.append("Indiz auffällig " + _tagesbereiche(auffaellige_tage))
+    if aufladbar and not ladungen:
+        belastbarkeit.append("Aufladungen unbekannt")
+    if (aufladbar and aktive_tage
+            and len(aktive_tage) < (fenster[LETZTER_INDEX] - fenster[ERSTER_INDEX]).days + INKLUSIV_TAG):
+        belastbarkeit.append("Abo nicht im ganzen Fenster")
+    ohne_preis_text = "ohne Preis: " + ", ".join(sorted(set(modelle_ohne_preis))) if modelle_ohne_preis else None
+    if ohne_preis_text:
+        belastbarkeit.append(ohne_preis_text)
+    gruende.extend(belastbarkeit)
+    wert = None
+    if anbieter not in BEKANNTE_ANBIETER:
+        status, text = "gegenwert_nicht_zuordenbar", "Gegenwert nicht zuordenbar"
+    elif kein_aktives_abo:
+        status, text = "kein_aktives_abo", "kein aktives Abo"
+        gruende = ["kein aktives Abo"]
+    elif preis_eur is None:
+        status, text = "preis_fehlt", "Preis fehlt"
+    elif gezaehlt_usd is None and not tageswerte_fehlen:
+        status, text = "gegenwert_nicht_berechnet", "Gegenwert nicht berechnet (Preistabelle ohne Preis)"
+    elif belastbarkeit:
+        status = "nicht_belastbar"
+        if (belastbarkeit == [f"unter {MINDEST_AKTIVE_TAGE} Tagen"]
+                or belastbarkeit == ["Abo nicht im ganzen Fenster"]
+                or belastbarkeit == [NUTZUNG_NUR_AUSSERHALB_ABO]
+                or belastbarkeit == [ohne_preis_text]):
+            text = "noch nicht belastbar (" + belastbarkeit[ERSTER_INDEX] + ")"
+        else:
+            text = "noch nicht belastbar, " + ", ".join(belastbarkeit)
+    else:
+        wert = gegenwert_eur / preis_eur
+        status = "schaetzwert" if anbieter != "Claude" or aufladbar else "zahl"
+        text = "1 € echt = " + _deutsch(wert, VERHAELTNIS_FORMAT) + " € Gegenwert"
+        if anbieter != "Claude":
+            pillen.append("Schätzwert, Vollständigkeit nicht geprüft")
+    if aufladbar and ladungen:
+        pillen.append("nach eingetragenen Zahlungen")
+    if ohne_preis_text:
+        pillen.append(ohne_preis_text)
+    return {"status": status, "wert": wert, "gruende": gruende, "pillen": pillen,
+            "preis_eur": preis_eur, "gegenwert_eur": gegenwert_eur, "text": text}
+
+
+def annahme_weiteres_konto(liste, claude_verhaeltnis, fenster):
+    """Annahme gleicher Nutzung, keine Bedarfsprognose und kein Versprechen."""
+    if claude_verhaeltnis["wert"] is None:
+        return None
+    aktive = _aktive_eintraege(liste, "Claude", fenster)
+    konto_tage = sum((ende - start).days + INKLUSIV_TAG for abo, start, ende in aktive)
+    letzte_tarife = {abo["bezeichnung"]: abo["betrag"]
+                     for abo, start, ende in _aktive_eintraege(
+                         liste, "Claude", (fenster[LETZTER_INDEX], fenster[LETZTER_INDEX]))}
+    anzahl = len(letzte_tarife)
+    if not anzahl:
+        return None
+    gegenwert = claude_verhaeltnis["gegenwert_eur"] / konto_tage * FENSTER_TAGE
+    preis = math.fsum(letzte_tarife.values()) / anzahl * FENSTER_TAGE / MONAT_TAGE
+    konto = "ein viertes Konto" if anzahl == DREI_KONTEN else "ein weiteres Konto"
+    text = ("Nutzt Du " + konto + " so voll wie ein Durchschnitts-Konto, sind es rund "
+            + _deutsch(gegenwert, GANZ_FORMAT) + " € Gegenwert je 30 Tage")
+    return {"gegenwert_eur": gegenwert, "preis_eur": preis, "text": text}
+
+
+def summe_kacheln(claude_je_modell_usd, claude_vorwoche_usd, uebrige_je_modell_usd,
+                  auffaellige_tage=(), modelle_ohne_preis=(), fehlende_orca_tage=()):
+    """Gemischte Summe erfasst, Anteile nur innerhalb von Claude.
+
+    Fehlende Orca-Tage sperren Claude, Anteile, Vergleich und erfasste Summe.
+    Claude ohne Preis (dict oder Orca-Praefix in modelle_ohne_preis) sperrt
+    den Vergleich. Sind Modelle da, aber keines bepreist, steht ohne Preis;
+    ohne Modelle bleibt echter Nullverbrauch, ebenso bei einem Preiswert 0.
+    """
+    bepreist = {modell: wert for modell, wert in claude_je_modell_usd.items() if wert is not None}
+    claude_ohne_preis = {modell for modell, wert in claude_je_modell_usd.items() if wert is None}
+    claude_erfasst = math.fsum(bepreist.values())
+    # E4a Fund d220-1: fehlende Claude-Preise koennen nur in der Liste stehen.
+    hat_claude = bool(claude_je_modell_usd) or any(
+        modell.startswith(ORCA_CLAUDE_PRAEFIX) for modell in modelle_ohne_preis)
+    claude = None if hat_claude and not bepreist else claude_erfasst
+    erfasst = claude_erfasst + math.fsum(wert for wert in uebrige_je_modell_usd.values() if wert is not None)
+    ohne_preis = set(modelle_ohne_preis) | claude_ohne_preis | {
+        modell for modell, wert in uebrige_je_modell_usd.items() if wert is None}
+    anteile = {modell: wert / claude for modell, wert in bepreist.items()} if claude else {}
+    veraenderung = None
+    if (not claude_ohne_preis
+            and not any(modell.startswith(ORCA_CLAUDE_PRAEFIX) for modell in modelle_ohne_preis)
+            and claude_vorwoche_usd is not None and claude_vorwoche_usd != NULL):
+        veraenderung = (claude - claude_vorwoche_usd) / claude_vorwoche_usd
+    pille = "übrige Anbieter: Vollständigkeit nicht geprüft"
+    if auffaellige_tage:
+        pille = "übrige Anbieter unvollständig (" + _tagesbereiche(auffaellige_tage) + ")"
+    summe_text = "erfasst " + _deutsch(erfasst, GANZ_FORMAT) + " $"
+    if (claude_je_modell_usd or uebrige_je_modell_usd or modelle_ohne_preis) and not (
+            bepreist or any(wert is not None for wert in uebrige_je_modell_usd.values())):
+        erfasst = None
+        summe_text = "ohne Preis"
+    if fehlende_orca_tage:
+        claude, anteile, veraenderung, erfasst = None, {}, None, None
+        summe_text = "noch nicht belastbar, Orca-Tag fehlt"
+    return {"claude_usd": claude, "claude_vorwoche_veraenderung": veraenderung,
+            "claude_anteile": anteile, "erfasst_usd": erfasst,
+            "summe_text": summe_text, "pille": pille,
+            "ohne_preis_text": "ohne Preis: " + ", ".join(sorted(ohne_preis)) if ohne_preis else None,
+            "vorwoche_summe_text": "nicht belastbar"}
+
+
+def _woche(punkte, reset):
+    seit = min((zeit for zeit, prozent in punkte if prozent >= VOLL_PROZENT), default=None)
+    tage = None
+    seit_text = None
+    if seit is not None:
+        tage = round((reset - seit) / VORTAG, TAGE_STELLEN)
+        seit_text = ("spätestens seit " + seit.strftime("%d.%m. %H:%M") + " · "
+                     + _deutsch(tage, VERHAELTNIS_FORMAT) + " Tage vor dem Reset")
+    return {"max_prozent": max(prozent for zeit, prozent in punkte), "seit": seit,
+            "tage_vor_reset": tage, "seit_text": seit_text, "reset": reset,
+            "letzte_messung": max(zeit for zeit, prozent in punkte)}
+
+
+def ausgeschoepft(reihen, jetzt):
+    """Gruppierung nach Reset; laufende und letzte volle Woche strikt getrennt.
+
+    Konten ohne aktuelle abgeschlossene Messwoche bleiben im Nenner und
+    werden im Text ausdruecklich mit ihrer Anzahl als unbekannt genannt.
+    """
+    konten = {}
+    unbekannt = []
+    wochenzahlen = []
+    voll = NULL
+    for konto, punkte in reihen.items():
+        gruppen = []
+        letzter_reset = None
+        for zeit, prozent, reset in sorted(punkte, key=lambda p: p[LETZTER_INDEX]):
+            if zeit > jetzt or zeit > reset:
+                continue
+            if letzter_reset is None or reset - letzter_reset >= RESET_TOLERANZ:
+                gruppen.append([])
+            gruppen[LETZTER_INDEX].append((zeit, prozent, reset))
+            letzter_reset = reset
+        gruppen.sort(key=lambda gruppe: max(zeit for zeit, prozent, reset in gruppe))
+        wochen_konto = []
+        for index, gruppe in enumerate(gruppen):
+            reset = max(gruppe, key=lambda p: p[ERSTER_INDEX])[LETZTER_INDEX]
+            wochenpunkte = [(zeit, prozent) for zeit, prozent, roh_reset in gruppe]
+            if index + INKLUSIV_TAG < len(gruppen):
+                wechsel = min(zeit for zeit, prozent, roh_reset in gruppen[index + INKLUSIV_TAG])
+                if wechsel < reset:
+                    reset = wechsel
+                    wochenpunkte = [(zeit, prozent) for zeit, prozent in wochenpunkte if zeit < wechsel]
+            if wochenpunkte:
+                wochen_konto.append(_woche(wochenpunkte, reset))
+        vergangen = [woche for woche in wochen_konto if woche["reset"] < jetzt]
+        laufend = [woche for woche in wochen_konto if woche["reset"] >= jetzt]
+        letzte_woche = None
+        laufende_woche = None
+        wochenzahlen.append(len(vergangen))
+        if vergangen and jetzt - vergangen[LETZTER_INDEX]["reset"] < WOCHE:
+            letzte_woche = vergangen[LETZTER_INDEX]
+            if letzte_woche["max_prozent"] >= VOLL_PROZENT:
+                voll += INKLUSIV_TAG
+        else:
+            unbekannt.append(konto)
+        if laufend:
+            laufende_woche = laufend[LETZTER_INDEX]
+        konten[konto] = {"letzte_woche": letzte_woche, "laufende_woche": laufende_woche}
+    wochen = min(wochenzahlen, default=NULL)
+    pillen = []
+    if wochen < BELASTBARE_WOCHEN:
+        einheit = "Woche" if wochen == INKLUSIV_TAG else "Wochen"
+        pillen.append(f"vorläufig, {wochen} {einheit} in Orca")
+    return {"konten": konten, "ausgeschoepft": voll, "gesamt": len(konten),
+            "unbekannt": unbekannt, "wochen": wochen, "pillen": pillen,
+            "text": (f"Letzte volle Woche: {voll} von {len(konten)} Claude-Konten ausgeschöpft (ab 95 %)"
+                     + (f", {len(unbekannt)} unbekannt" if unbekannt else ""))}
+
+
+def _heute() -> date:
+    return date.today()
+
+
+def _jetzt():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _anwenden(daten, argv):
+    if argv == ["zurueck"]:
+        if not daten["journal"]:
+            raise EingabeAbgewiesen("Journal ist leer")
+        vorher = daten["journal"].pop()["vorher"]
+        daten.update(deepcopy(vorher))
+        return
+    vorher = {feld: deepcopy(daten[feld]) for feld in DATENFELDER}
+    match argv:
+        case ["abo", anbieter, bezeichnung, betrag, *optionen]:
+            _text(anbieter)
+            _text(bezeichnung)
+            betrag = _eingabe_betrag(betrag)
+            beginn = None
+            flags = set()
+            iterator = iter(optionen)
+            for option in iterator:
+                if option in flags or option not in {"ab", "aufladbar", "neu"}:
+                    raise EingabeAbgewiesen("Unbekannte oder doppelte Abo-Option")
+                flags.add(option)
+                if option == "ab":
+                    datum = next(iterator, None)
+                    beginn = _datum(datum).isoformat()
+            bekannt = anbieter in BEKANNTE_ANBIETER or any(
+                a["anbieter"] == anbieter for a in daten["abos"])
+            if not bekannt and "neu" not in flags:
+                raise EingabeAbgewiesen("Unbekannter Anbieter braucht neu")
+            passend = [a for a in daten["abos"]
+                       if (a["anbieter"], a["bezeichnung"]) == (anbieter, bezeichnung)]
+            if passend:
+                alt = max(passend, key=lambda a: a["ab"] or "")
+                if beginn is None:
+                    heute = _heute().isoformat()
+                    laufend = [a for a in passend
+                               if (a["ab"] is None or a["ab"] <= heute)
+                               and (a["bis"] is None or a["bis"] >= heute)]
+                    if not laufend:
+                        raise EingabeAbgewiesen("Kein laufender Eintrag; nutze abo mit ab <Datum>")
+                    laufend[ERSTER_INDEX]["betrag"] = betrag
+                else:
+                    if ((alt["ab"] is not None and beginn <= alt["ab"])
+                            or (alt["bis"] is not None and beginn <= alt["bis"])):
+                        raise EingabeAbgewiesen("ab muss nach dem juengsten Eintrag liegen")
+                    if alt["bis"] is None:
+                        try:
+                            alt["bis"] = (_datum(beginn) - VORTAG).isoformat()
+                        except OverflowError as exc:
+                            raise EingabeAbgewiesen("Vortag nicht darstellbar") from exc
+            if not passend or beginn is not None:
+                daten["abos"].append({"anbieter": anbieter, "bezeichnung": bezeichnung,
+                                      "betrag": betrag, "ab": beginn, "bis": None})
+            if "aufladbar" in flags and anbieter not in daten["aufladbar"]:
+                daten["aufladbar"].append(anbieter)
+        case ["ende", anbieter, bezeichnung, datum]:
+            _datum(datum)
+            passend = [a for a in daten["abos"]
+                       if (a["anbieter"], a["bezeichnung"]) == (anbieter, bezeichnung)]
+            ziele = [a for a in passend if a["ab"] is None or a["ab"] <= datum]
+            if not ziele:
+                raise EingabeAbgewiesen("Abo nicht gefunden")
+            ziel = max(ziele, key=lambda a: a["ab"] or "")
+            entfernt = [a for a in passend if a["ab"] is not None and a["ab"] > datum]
+            if not (entfernt and ziel["bis"] is not None and ziel["bis"] < datum):
+                ziel["bis"] = datum
+            daten["abos"] = [a for a in daten["abos"] if a not in entfernt]
+        case ["aufladung", anbieter, datum, betrag]:
+            if anbieter not in daten["aufladbar"]:
+                raise EingabeAbgewiesen("Anbieter nicht aufladbar; nutze abo ... aufladbar")
+            if anbieter not in BEKANNTE_ANBIETER and not any(
+                    a["anbieter"] == anbieter for a in daten["abos"]):
+                raise EingabeAbgewiesen("Unbekannter Anbieter")
+            daten["aufladungen"].append({"anbieter": anbieter,
+                                          "datum": _datum(datum).isoformat(),
+                                          "betrag": _eingabe_betrag(betrag)})
+        case ["kurs", wert, einheit, datum]:
+            if einheit not in {"usd-je-eur", "eur-je-usd"}:
+                raise EingabeAbgewiesen("Kurs braucht usd-je-eur oder eur-je-usd")
+            kurs = _zahl(wert)
+            if einheit == "eur-je-usd":
+                kurs = KEHRWERT_ZAEHLER / kurs
+            daten["kurs"] = {"usd_je_eur": kurs, "datum": _datum(datum).isoformat()}
+        case _:
+            raise EingabeAbgewiesen("Unbekannter Unterbefehl oder falsche Argumentzahl")
+    _daten_pruefen({feld: daten[feld] for feld in DATENFELDER})
+    daten["journal"].append({"zeit": _jetzt(), "eingabe": list(argv), "vorher": vorher})
+
+
+def _abo_zeile(aktion, abo):
+    preistext = "Preis fehlt" if abo["betrag"] is None else f"{abo['betrag']:.2f} EUR"
+    return (f"{aktion}: {abo['anbieter']} {abo['bezeichnung']} | "
+            f"{preistext} | ab {abo['ab'] or 'Beginn'} | bis {abo['bis'] or 'offen'}")
+
+
+def _klartext(text, strom):
+    """Ausgabe-Systemgrenze: unbekodierbare Zeichen ersetzen, Daten behalten."""
+    encoding = getattr(strom, "encoding", None) or "utf-8"
+    print(text.encode(encoding, errors="replace").decode(encoding), file=strom)
+
+
+def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[PROGRAMM_ARGUMENTE:]
+    if argv == ["zeigen"]:
+        try:
+            daten = lade_preisliste()
+        except QuelleNichtLesbar as exc:
+            _klartext(str(exc), sys.stderr)
+            return ABWEISUNG
+        # Nur Zeit und Eingabe, keine zurueckgenommenen Daten aus vorher-Snapshots.
+        ausgabe = {feld: daten[feld] for feld in DATENFELDER}
+        ausgabe["journal"] = [{"zeit": z["zeit"], "eingabe": z["eingabe"]}
+                              for z in daten["journal"]]
+        print(json.dumps(ausgabe, ensure_ascii=True, indent=JSON_EINRUECKUNG))
+        return ERFOLG
+    meldungen = []
+    abweisung = []
+    aenderungszeilen = []
+
+    def aenderung(roh):
+        try:
+            daten = _aus_ablage(roh, meldungen)
+            vorher_abos = deepcopy(daten["abos"])
+            _anwenden(daten, argv)
+            if argv and argv[ERSTER_INDEX] in {"abo", "ende"}:
+                for abo in daten["abos"]:
+                    if abo not in vorher_abos:
+                        aenderungszeilen.append(_abo_zeile("Geaendert", abo))
+                if argv[ERSTER_INDEX] == "ende":
+                    for abo in vorher_abos:
+                        if not any(all(alt[feld] == abo[feld]
+                                       for feld in ("anbieter", "bezeichnung", "ab"))
+                                   for alt in daten["abos"]):
+                            aenderungszeilen.append(_abo_zeile("Verworfen", abo))
+            if argv and argv[ERSTER_INDEX] == "kurs":
+                kurs = daten["kurs"]
+                aenderungszeilen.append(
+                    f"Kurs: {format(kurs['usd_je_eur'], KURS_FORMAT)} USD je EUR | {kurs['datum']}")
+            return daten
+        except (EingabeAbgewiesen, QuelleNichtLesbar) as exc:
+            abweisung.append(str(exc))
+            return None
+
+    geschrieben = ablage_zustand.aendere(ABLAGE_NAME, aenderung, meldungen.append)
+    if abweisung:
+        _klartext(abweisung.pop(), sys.stderr)
+        return ABWEISUNG
+    if not geschrieben:
+        _klartext("Nicht geschrieben: " + "; ".join(meldungen), sys.stderr)
+        return NICHT_GESCHRIEBEN
+    for zeile in aenderungszeilen:
+        _klartext(zeile, sys.stdout)
+    return ERFOLG
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -4,7 +4,8 @@
 # der fruehere eigene Haken `scripts/githooks/pre-commit` ist mit W-ABBAU-11 ins Archiv gewandert
 # (`core.hooksPath` zeigt auf `scripts/githooks`, dort liegt nur noch `commit-msg`).
 # Lokal von Hand: `pre-commit run` (gestagt) bzw. `pre-commit run --all-files`.
-# E14b (#3236): alle Funde der zehn Regeln in PR-Dateien; _archive und docs/belege
+# E14b (#3236), W-AR-11 #3639: alle Funde der zwanzig Regeln in PR-Dateien; _archive,
+# docs/belege, docs/befunde/openhands_leistungstest/belege und eingefrorene Testmaterial-Kopien
 # bleiben ausgenommen (force-exclude in ruff_neue_funde.toml).
 # Beide Ruff-Haken lassen zudem die unveraenderten Review-Benchmark-Vorlagen aus.
 #
@@ -35,11 +36,11 @@ repos:
         # jede Markierung in der Datei verraet die Loesung.
         exclude: ^scripts/bench/review/(bench_v2/)?target_review(_v2)?\.py$
         stages: [pre-commit, manual]
-      # Zehn Regeln | E14b (#3236), Bestand bereinigt | ganze PR-Dateien pruefen.
+      # Zwanzig Regeln | E14b (#3236), W-AR-11 #3639, Bestand bereinigt | ganze PR-Dateien pruefen.
       # Gleicher Repo-Pin | bestehender Haken oben | keine zweite Ruff-Version.
       - id: ruff
         alias: ruff-erweitert
-        name: Ruff erweitert (zehn Fehlerregeln in PR-Dateien)
+        name: Ruff erweitert (zwanzig Fehlerregeln in PR-Dateien)
         args: [--config, ruff_neue_funde.toml]
         # Wert: genau dieses Pfadmuster | Quelle: Router Runde 3, Review-Harness-Ground-Truth.
         # Konsequenz: Benchmark-Vorlagen mit absichtlichen Fehlern auslassen;
@@ -58,10 +59,43 @@ repos:
         # Ausnahme (Hans 2026-10-29, "1"): Gen-3-Sauberkeits-Beleg 538 KB, von rep_verify als Klartext gelesen.
         exclude: ^plan/belege/pruefreihe2/v3/sauberkeit_v3\.jsonl$
         stages: [pre-commit, manual]
+  - repo: https://github.com/google/osv-scanner
+    rev: 5c1b03db0f3b2748c69987dccbe5b360ed0135f7  # frozen: v2.8.0
+    hooks:
+      # Wert: Pruefung 8 s warm nur bei Paket-/Ausnahme-Liste, Grenze 60 s im Regelfall.
+      # Einrichtung einmalig 203 s, 474 MB beim ersten Lauf je Rechner, auch ohne Listenaenderung;
+      # auf GitHub-Rechnern nach jeder Aenderung dieser Datei bis zum neuen Zwischenspeicher.
+      # | Quelle: Hook-Probe 2026-12-21 ohne vorinstalliertes Go (#3639);
+      # pre-commit richtet alle Hooks der Stufe vor dem files-Filter ein (install_hook_envs).
+      # | Folge: --no-resolve prueft nur aufgefuehrte Pakete; files begrenzt nur die Pruefung.
+      - id: osv-scanner
+        args: [scan, source, --no-resolve, --config, osv-scanner.toml, -L, requirements-ci-hosted.txt, -L, requirements-worker.txt, -L, requirements-stack.txt, -L, requirements-stack.lock.txt, -L, requirements-adapter.txt]
+        always_run: false
+        pass_filenames: false
+        files: ^(requirements.*\.txt|osv-scanner\.toml)$
+        stages: [manual]
   # Vortest-Pruefreihe (Stufe manual): bestehende Pruefer, je `pass_filenames: false` und `always_run: true`
   # (sie lesen den Bereich aus der Umgebung, nicht aus einer Dateiliste).
   - repo: local
     hooks:
+      # Wert: 2,7 s kalt / 0,4 s warm, Grenze 60 s je PR-Pruefschritt (Job, keine Kindprozess-Stoppuhr)
+      # | Quelle: Messung 2026-12-21 auf b16a7686ec | Folge: nur Kernskripte, Liste und Kleber ausloesen.
+      # Wert: exakte Paketversionen | Quelle: pip-Aufloesung 2026-12-21 | Folge: reproduzierbare Altfehler.
+      - id: typ-tor
+        name: Typpruefung der Kernskripte gegen Altfehler-Liste
+        language: python
+        entry: python -X utf8 scripts/typ_tor.py
+        additional_dependencies:
+          - mypy==2.4.1
+          - mypy-baseline==0.7.4
+          - typing_extensions==4.15.0
+          - pathspec==1.1.1
+          - mypy_extensions==1.2.0
+          - librt==0.17.0
+          - ast-serialize==0.13.1
+        files: ^(scripts/(gegencheck|ticket_sitzung|typ_tor|start_hilfe)\.py|config/typ_altfehler\.txt|\.pre-commit-config\.yaml)$
+        pass_filenames: false
+        stages: [manual]
       - id: vortest-secret
         name: Secret-Datei-Schutz und Kern-Budget (scripts/ks_gate.py)
         language: system

@@ -287,6 +287,12 @@ warten bei Last; Hans (Rang 1) fragt nicht an.
   (Verlauf), „Alter des ältesten Wartenden“, „Wer wartet“ (Tabelle Stelle/Set/Runner), „Wer läuft (eingelassen)“ (Tabelle Stelle/Set/Runner/Anzahl),
   Panel 44 „Einlässe je Stunde nach Grund und Vorrang gesamt“ (Vorrang als absoluter
   Zähler je Stelle, nicht Stundenrate), „Alter des Standes der Warteschlange“.
+  Die Stundenrate lässt `wecker` und `engine` im GL-47-Mischbetrieb aus: ältere
+  Ordner exportieren diese Zähler nach der Umbuchung als 0 und erzeugten so
+  scheinbare Neustarts bei `increase`. Wieder aufnehmen, wenn der Zähl-Aufruf
+  in [11p](../../docs/tech/scripts/11p_startkoordination.md#versions-mischung-gl-47)
+  keinen Ordner ohne `CODE_STAND` mehr nennt; Ereignis-Log und Status enthalten
+  die Einlässe weiter.
 - **Grenze:** Ohne laufenden Teilnehmer schreibt niemand neu; es steht der **letzte
   Stand** (siehe Stand-Alter). Lesung unter Last fällt oft aus (E0: 11 von 138); das
   war im alten Stand `messung_unbekannt`. Seit GL-12 zählt bei einer Lücke die
@@ -565,7 +571,8 @@ Start-Sleep -Seconds 20; Get-Content 'C:\prometheus\textfile\ks_kurzlebig.prom' 
 **Ebene A – für Hans.** Die Tabelle „Wartezeit und Laufzeit je Stelle (7 Tage)“
 in der Gruppe „Gesamtlast (Z1)“ trennt Warten von Arbeiten. Sie zeigt nur lokale
 Stellen; die Wartezeit enthält Last-Wartezeit, nicht nur Rangfolge. Die Summen
-nach Grund stehen daneben. Ohne Messwerte steht „keine Daten“, nicht 0 Sekunden.
+nach Grund stehen daneben, einschließlich „Sperre Summe (s)“ für belegte
+Sperren samt Zyklus-Pause. Ohne Messwerte steht „keine Daten“, nicht 0 Sekunden.
 Erst Dein Handgriff unten sorgt für die regelmäßige Auffrischung.
 
 **Ebene B – Technik.** `scripts/wartezeit_auswertung.py` liest das Einlass-Log
@@ -577,9 +584,12 @@ Alle folgenden Metriken sind Gauges über 7 Tage, nicht kumulative Zähler:
 - `ks_wartezeit_sekunden{stelle,statistik="median|p95|max"}`: Warten.
 - `ks_laufzeit_sekunden{stelle,statistik="median|p95|max"}`: Arbeiten nach Einlass;
   ohne passende Freigabe keine Reihe, nicht 0.
-- `ks_wartezeit_grund_sekunden{stelle,grund="rangfolge|last|einschwingen|rest"}`:
-  Summen plausibler Zerlegungen, Zyklen × 15 s (`startkoordination.py:101`),
-  Rest separat. Rest außerhalb 0–15 s: Lauf bleibt in Wartezeit-Quantilen,
+- `ks_wartezeit_grund_sekunden{stelle,grund="rangfolge|last|einschwingen|sperre|rest"}`:
+  Summen plausibler Zerlegungen, Zyklen × 15 s (`startkoordination.py:101`);
+  `sperre` ist die ab GL-47 getrennt gemessene Sperrwartezeit einschließlich
+  Zyklus-Pause (`s_sperre` in Text/JSON, ohne Log-Feld 0). Rest nach Abzug
+  der Zyklus-Summen und Sperrwartezeit separat. Negative, nicht endliche oder
+  die Gesamtwartezeit übersteigende Sperrwartezeit ist unplausibel. Rest außerhalb 0–15 s: Lauf bleibt in Wartezeit-Quantilen,
   fehlt aber in Grund-Summen (`n_unplausibel` im Bericht). Wenn alle Zerlegungen
   unplausibel sind, fehlen diese Reihen ganz.
 - `ks_wartezeit_laeufe{stelle,art="gesamt|rangfolge"}`: Anzahl;

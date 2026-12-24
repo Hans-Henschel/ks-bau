@@ -166,7 +166,7 @@ class Quellen:
 
     def http_json(self, url):
         try:
-            with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT_S) as r:
+            with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT_S) as r:  # noqa: S310 - Benchmark-Endpunkt aus eigener Laufkonfiguration
                 return json.loads(r.read().decode("utf-8"))
         except (OSError, ValueError, urllib.error.URLError) as e:
             raise QuelleFehlt("%s nicht lesbar: %s" % (url, e)) from e

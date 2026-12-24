@@ -200,10 +200,20 @@ def audit_fund_abgleich(kommentare, ticket, abschnitt):
     Ohne Inventar muss der Aufrufer zusaetzlich den eigenen Ticket-Patch
     als codefrei nachweisen; dieser reine Parser hat keinen Git-Zugriff.
     """
+    maengel, inventare, _ = audit_fund_zeilen(kommentare, ticket, abschnitt)
+    return maengel, inventare
+
+
+def audit_fund_zeilen(kommentare, ticket, abschnitt):
+    """Ein Parser fuer Abgleich UND Schreiber: (Maengel, Inventare, gueltige Zeilen).
+
+    Jede Zeile traegt ihre Inventar- und Quell-Daten; keine erneute Zuordnung
+    anhand einer geratenen Laufkennung. Bei Maengeln darf nicht gelandet werden.
+    """
     if not isinstance(kommentare, list) or not all(
             isinstance(k, dict) and isinstance(k.get("body"), str) for k in kommentare):
         raise PruefZeilenFehler("Audit: Kommentar-Liste nicht lesbar")
-    soll, inventare, laeufe = set(), [], set()
+    soll, inventare, laeufe = {}, [], set()
     hat_audit = False
     for kommentar in kommentare:
         gelesen = lies_kommentar(kommentar["body"])
@@ -216,9 +226,13 @@ def audit_fund_abgleich(kommentare, ticket, abschnitt):
             raise PruefZeilenFehler("Audit: mehrere Inventare fuer dieselbe Laufkennung")
         laeufe.add(inventar["lauf"])
         inventare.append(inventar)
-        soll.update((quelle, fund) for quelle, q in inventar["quellen"].items()
-                    for fund in q["fund_ids"])
-    maengel, gesehen = [], set()
+        for quelle, q in inventar["quellen"].items():
+            for fund in q["fund_ids"]:
+                schluessel = (quelle, fund)
+                if schluessel in soll:
+                    raise PruefZeilenFehler("Audit: Fund in mehreren Inventaren")
+                soll[schluessel] = (inventar, q)
+    maengel, gesehen, zeilen = [], set(), []
     auditfrei_begruendet = False
     for zeile in abschnitt.splitlines():
         z = zeile.strip()
@@ -236,11 +250,13 @@ def audit_fund_abgleich(kommentare, ticket, abschnitt):
             else:
                 maengel.append("Pruef-Funde: entfaellt ohne Grund")
             continue
-        teile = [t.strip() for t in z.split(" · ", 3)]
-        if len(teile) != 4 or teile[2] not in ("A", "B", "C", "D") or not teile[3]:
+        teile = [t.strip() for t in zeile.lstrip().split(" · ", 3)]
+        if (len(teile) != 4 or teile[2] not in ("A", "B", "C", "D", "G")
+                or (not teile[3] and teile[2] != "G")):
             maengel.append("Pruef-Funde: unlesbare Zeile " + z)
             continue
         schluessel = tuple(teile[:2])
+        vorher = len(maengel)
         if schluessel not in soll:
             maengel.append("Pruef-Funde: unbekannter Fund " + repr(schluessel))
         if schluessel in gesehen:
@@ -253,11 +269,19 @@ def audit_fund_abgleich(kommentare, ticket, abschnitt):
         if teile[2] == "B" and not all(w in beleg for w in (
                 "park", "grund", "nutzen", "risiko", "trigger", "review")):
             maengel.append("Pruef-Funde: B ohne vollstaendigen Parkbeleg " + repr(schluessel))
+        if teile[2] == "G" and not re.search(
+                r"(?:[^\s:]+\.[A-Za-z0-9_+-]+:[1-9][0-9]*\b|\b[0-9a-fA-F]{7,40}\b|"
+                r"https://github\.com/[^\s/]+/[^\s/]+/[^\s]+)", teile[3]):
+            maengel.append("Pruef-Funde: G ohne Beleg der Gegenposition " + repr(schluessel))
+        if len(maengel) == vorher:
+            inventar, q = soll[schluessel]
+            zeilen.append(dict(quelle=teile[0], fund_id=teile[1], einordnung=teile[2],
+                               inventar=inventar, quell_daten=q))
     maengel.extend("Pruef-Funde: fehlende Einordnung " + repr(k)
-                   for k in sorted(soll - gesehen))
+                   for k in sorted(soll.keys() - gesehen))
     if not inventare and not auditfrei_begruendet:
         maengel.append("Audit: kein Inventar und kein begruendeter auditfreier Stand-Nachzug")
-    return maengel, inventare
+    return maengel, inventare, zeilen
 
 
 # --------------------------------------------------------------------------- #

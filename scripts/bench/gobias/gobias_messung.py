@@ -54,6 +54,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
 import secrets
@@ -79,6 +80,8 @@ _SCRIPTS = _REPO / "scripts"
 for _p in (str(_SCRIPTS), str(_REPO)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+
+from scripts.start_hilfe import verborgen_kwargs
 
 import experiment_backend              # noqa: E402  (Langfuse-Datensaetze lesen — ziehen)
 import gegencheck                      # noqa: E402  (extract_verdict, prompt_mit_format — Pruefreihe)
@@ -1669,10 +1672,20 @@ def _pr2_mische(ziel, zusatz):
 
 
 def pr2_richte_arbeitsordner_ein(ws, cli, rollen_bytes, rollen_sha, stand_wurzel,
-                               modell=None):
+                               modell=None, zusatzdateien=None):
     """Gemeinsame Rolle und Runner-Konfiguration fuer isolierte Arbeitsordner."""
     ws = Path(ws)
     zusatz = {}
+    for name, daten in (zusatzdateien or {}).items():
+        ziel = ws / name
+        if (Path(name).is_absolute() or '..' in Path(name).parts
+                or not ziel.resolve().is_relative_to(ws.resolve())
+                or any(p.is_symlink() or p.is_junction()
+                       for p in (ziel, *ziel.parents) if p.is_relative_to(ws))):
+            raise Pr2Abbruch('Zusatzdatei verlaesst Arbeitsordner: ' + name)
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        ziel.write_bytes(daten)
+        zusatz[name] = _pr2_sha_datei(ziel)
     rolle = ws / ".opencode" / "agent" / (PR2_ROLLE_NAME + ".md")
     rolle.parent.mkdir(parents=True, exist_ok=True)
     rolle.write_bytes(rollen_bytes)
@@ -1735,7 +1748,7 @@ def pr2_baue_arbeitsordner(fall, cli, rollen_bytes, rollen_sha, lauf_basis=None,
                              % fall["fall"])
         zusatz = pr2_richte_arbeitsordner_ein(
             ws, cli, rollen_bytes, rollen_sha, Path(fall["stand_ordner"]).parent,
-            modell=modell)
+            modell=modell, zusatzdateien=fall.get('zusatzdateien'))
         ist = zusatz[".opencode/agent/ks-pruefer.md"]
         info = {"stand_manifest_ok": True, "stand_dateien": n, "rolle_sha256": ist,
                 "zusatz_sha256": zusatz, "aufbau_s": round(time.monotonic() - t0, 1)}
@@ -1836,7 +1849,7 @@ def _pr2_sitzung_opencode(ws):
     cp = subprocess.run([exe, "session", "list", "--format", "json", "-n",
                          str(PR2_OPENCODE_SITZUNGEN_MAX)],
                         cwd=str(ws), capture_output=True, text=True, encoding="utf-8",
-                        errors="replace", stdin=subprocess.DEVNULL)
+                        errors="replace", stdin=subprocess.DEVNULL, **verborgen_kwargs())
     ziel = os.path.normcase(os.path.normpath(str(ws)))
     ids = [s["id"] for s in json.loads(cp.stdout or "[]")
            if os.path.normcase(os.path.normpath(s.get("directory", ""))) == ziel]
@@ -1845,15 +1858,18 @@ def _pr2_sitzung_opencode(ws):
                 "spur_gelesen": False}, []
     nutzung = {"eingabe": 0, "ausgabe": 0, "denken": 0, "cache_lesen": 0, "cache_schreiben": 0}
     kosten, spur, harness_total = 0.0, [], 0
+    assistenten = 0
     for sid in ids:
-        ex = subprocess.run([exe, "export", sid], cwd=str(ws), capture_output=True,
+        ex = subprocess.run([exe, "session", "export", sid], cwd=str(ws), capture_output=True,
                             text=True, encoding="utf-8", errors="replace",
-                            stdin=subprocess.DEVNULL)
+                            stdin=subprocess.DEVNULL, **verborgen_kwargs())
         roh = ex.stdout or ""
         daten = json.loads(roh[roh.find("{"):])
         for m in daten.get("messages", []):
-            info = m.get("info") or {}
-            if info.get("role") == "assistant":
+            # Source: local opencode 2.4.4 session export, flat assistant messages.
+            info = m.get("info") or m
+            if info.get("role", info.get("type")) == "assistant":
+                assistenten += 1
                 t = info.get("tokens") or {}
                 nutzung["eingabe"] += int(t.get("input") or 0)
                 nutzung["ausgabe"] += int(t.get("output") or 0)
@@ -1861,23 +1877,34 @@ def _pr2_sitzung_opencode(ws):
                 c = t.get("cache") or {}
                 nutzung["cache_lesen"] += int(c.get("read") or 0)
                 nutzung["cache_schreiben"] += int(c.get("write") or 0)
-                harness_total += int(t.get("total") or 0)
-                kosten += float(info.get("cost") or 0.0)
-            for p in m.get("parts", []):
+                # Source: 2.4.4 omits tokens.total; absent is unknown, not zero.
+                if type(t.get('total')) is not int or t['total'] < 0:
+                    harness_total = None
+                elif harness_total is not None:
+                    harness_total += t['total']
+                preis = info.get('cost')
+                if type(preis) not in (int, float) or not math.isfinite(preis) or preis < 0:
+                    kosten = None
+                elif kosten is not None:
+                    kosten += preis
+            for p in m.get("content", m.get("parts", [])):
                 if p.get("type") == "tool":
                     st = p.get("state") or {}
-                    spur.append({"werkzeug": p.get("tool"), "status": st.get("status"),
+                    fehler = str(st.get("error") or (' '.join(
+                        c.get('text', '') for c in st.get('content', [])
+                        if isinstance(c, dict)) if st.get('status') == 'error' else ''))
+                    spur.append({"werkzeug": p.get("name", p.get("tool")), "status": st.get("status"),
                                  "eingabe": json.dumps(st.get("input"), ensure_ascii=False),
                                  "ergebnis_fehler": st.get("status") == "error",
-                                 "ergebnis": str(st.get("error") or "")[:200],
+                                 "ergebnis": fehler[:200],
                                  "abgewiesen": st.get("status") == "error" and bool(re.search(
                                      r"rejected permission|specified a rule which prevents",
-                                     str(st.get("error") or ""), re.I))})
+                                     fehler, re.I))})
     nutzung["gesamt"] = sum(nutzung.values())
     nutzung["gesamt_harness"] = harness_total   # opencodes eigenes tokens.total
-    nutzung["kosten_usd"] = kosten
+    nutzung["kosten_usd"] = kosten if assistenten else None
     nutzung["spur_gelesen"] = True
-    nutzung["quelle"] = "opencode export (%d Sitzung(en))" % len(ids)
+    nutzung["quelle"] = "opencode session export (%d Sitzung(en))" % len(ids)
     return nutzung, spur
 
 

@@ -146,9 +146,17 @@ def graph_welt(monkeypatch, tmp_path):
 def _graph_argv(cp, welle_id):
     """Vorgabe-Profil: bewusst OHNE --steuer-profil. `--vorfeld-tor aus` = Teil ab `bau`
     (die Plan-Pruefung ist gelaufen, Gegebenheit von Beispiel 9)."""
+    # #5342: der Lauf geht bis zur Station `pruefung`, die jetzt ein gebundenes
+    # Plan-Papier verlangt. Wegwerf-Papier im Checkpoint-Ordner (unter `_runtime/`,
+    # git-ignoriert), Pfad repo-relativ — der Fingerabdruck nimmt nur relative an.
+    plan = cp / "plan_papier.md"
+    if not plan.exists():
+        plan.write_text("# Plan (Wegwerf, Testdaten)\n", encoding="utf-8")
+    plan_rel = os.path.relpath(str(plan), str(gp.REPO_ROOT)).replace("\\", "/")
     return [
         "--welle-id", welle_id, "--set-id", "set-" "r-10",
         "--vorfeld-tor", "aus", "--build-cli", "opencode", "--build-model", "m",
+        "--plan-docs", plan_rel,
         "--build-task-file", "t.md", "--build-out-dir", "out",
         "--test-path", "tests/some_test.py", "--native", "claude", "--prompt-file", "p.md",
         "--eskalation", "off",

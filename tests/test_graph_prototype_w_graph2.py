@@ -993,6 +993,8 @@ def test_test_node_writes_returncode_and_commit_sha(monkeypatch):
         "test_output_tail": [],
         # #4779: additiver Zustandsvertrag, gruener Lauf leert alte Namen.
         "test_rot_namen": [],
+        # #5343: Fehlerblock des juengsten Testlaufs, bei Gruen leer.
+        "test_rot_block": [],
         "test_gelaufen_anzahl": None,
         # Fassung 10: uebersprungene Faelle werden getrennt gefuehrt; bei
         # abgeschaltetem Tor wird auch dieser Wert nicht erhoben.
@@ -2282,7 +2284,10 @@ def test_e2_andere_antwort_als_go_baut_nicht(wt_tmp, monkeypatch):
 def test_e2_main_meldet_den_halt_mit_eigenem_exit_code(tmp_path, wt_tmp, capsys):
     argv = [
         "--welle-id", "TEST-e2-main", "--set-id", "ticket-9010",
-        "--vorfeld-tor", "aus",
+        # #5342: `--vorfeld-tor aus` ist Kurzform fuer `--von bau`; der Teil
+        # endet hier vor `pruefung`, weil der Test den Halt vor build_node prueft
+        # und kein Plan-Papier mitgibt (Station pruefung verlangt es laut Tafel).
+        "--von", "bau", "--bis", "test",
         "--build-cli", "opencode", "--build-model", "m",
         "--build-task-file", "t.md", "--build-out-dir", "out",
         "--test-path", "tests/some_test.py",
@@ -4340,6 +4345,34 @@ def _echte_laeufe(calls):
                                      **{k: v for k, v in kw.items()
                                         if k in ("cwd", "env")})
     return echt
+
+
+def test_fremd_rot_nennt_test_im_log_und_im_block(tmp_path, monkeypatch, capsys):
+    """#5343: der Fremd-Zweig schweigt im Log nicht mehr; die Fehlerzeile steht
+    in stderr und in `test_rot_block`, auch wenn sie im 5-Zeilen-Tail fehlt."""
+    werk = tmp_path / "werkstueck-rot"
+    werk.mkdir()
+    (werk / "ks-projekt.json").write_text(
+        '{"test": ["python", "rot.py"]}', encoding="utf-8")
+    fehler = "FAILED tests/test_x.py::test_y - assert 1 == 2"
+    (werk / "rot.py").write_text(
+        "print(%r)\n"
+        "for i in range(12):\n"
+        "    print(f'fuell-{i}')\n"
+        "raise SystemExit(1)\n" % fehler, encoding="utf-8")
+    monkeypatch.setattr(gp, "_current_head_sha", lambda cwd: "fremd-sha")
+    calls = []
+    with patch.object(gp.subprocess, "run", side_effect=_echte_laeufe(calls)):
+        result = gp.test_node(_fremd_state(werk))
+    err = capsys.readouterr().err
+    assert "[TEST] ⛔ Projekt-Testlauf rot" in err
+    assert fehler in err
+    assert result["test_rot_block"][0].startswith(
+        "[TEST] ⛔ Projekt-Testlauf rot")
+    assert fehler in result["test_rot_block"]
+    assert "fuell-11" in result["test_output_tail"]
+    assert fehler not in result["test_output_tail"]
+    assert result["test_returncode"] == 1
 
 
 def test_test_node_fremd_faehrt_den_projekt_befehl_ohne_pytest(tmp_path, monkeypatch, capsys):

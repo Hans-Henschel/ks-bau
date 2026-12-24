@@ -12,8 +12,9 @@
 // jeder Waechter blockt hoechstens einmal je Kette; am Kettenende werden beide geloescht.
 //
 // Schweigen: Unter-Sitzung (Eltern-Verweis ODER `KS_OC_SITZUNG_ART=sub`, wie
-// ks_wieder.js). Alles andere, was die Pruefung verhindert, wird sichtbar gemeldet
-// und blockt nicht.
+// ks_wieder.js). Maschinen-Rollen: der Bericht-Kern entscheidet anhand der Rolle
+// der letzten Antwort (agent_name); die Rollen-Menge liegt nur in oc_sitzung_art.py.
+// Alles andere, was die Pruefung verhindert, wird sichtbar gemeldet und blockt nicht.
 //
 // Selbsttest: tests/test_opencode_e712b_bericht.py.
 
@@ -199,6 +200,9 @@ export default { id: "ks-bericht", async setup(ctx) {
       return false;
     }
 
+    const rolle = letzte && typeof letzte.agent === "string" && letzte.agent ? letzte.agent : null;
+    if (rolle === null) hinweis("KS: Sitzungs-Rolle fehlt an der Antwort; Meldung wie bisher.");
+
     const aktiv = merker.get(sessionID) || { selbstanklage: false, bericht: false };
     merker.set(sessionID, aktiv);
     for (const waechter of KS_WAECHTER) {
@@ -206,6 +210,7 @@ export default { id: "ks-bericht", async setup(ctx) {
         cwd: directory,
         session_id: sessionID,
         last_assistant_message: text,
+        ...(rolle === null ? {} : { agent_name: rolle }),
         stop_hook_active: aktiv[waechter.name],
       });
       if (urteil && urteil.decision === "block" && !aktiv[waechter.name]) {

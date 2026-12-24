@@ -371,6 +371,21 @@ def test_r3_protokollzeile_mit_fehlertext_bleibt():
         {"stderr_tail": _PROTOKOLL, "abbruch_grund": "still"}) == "still"
 
 
+def test_messfelder_sind_kein_fehlerstatus():
+    # #5345: `\b[45]\d\d\b` traf Messfelder (`http.span=423`, `durationMs=547`);
+    # die INFO-Zeile blieb faelschlich als Fehlertext stehen. Echte Statusfelder
+    # (`http.status=500`, `status=500`) bleiben Fehler-Merkmal.
+    mess = ('timestamp=2026-12-17T03:56:47.903Z level=INFO run=306eeeaa '
+            'http.span=423 durationMs=547 message="request done"')
+    assert gegencheck.ausfall_rohtext(
+        {"stderr_tail": mess, "abbruch_grund": "still"}) == "still"
+    for status in ("http.status=500", "status=500"):
+        zeile = ('timestamp=2026-12-17T03:56:47.903Z level=INFO run=306eeeaa '
+                 + status + ' message="request done"')
+        assert gegencheck.ausfall_rohtext(
+            {"stderr_tail": zeile, "abbruch_grund": "still"}) == zeile
+
+
 # --- Runde 4: Limit-Zeile ohne rohtext traegt Konto/Fenster/Schluessel -------------
 def test_r4_limit_ohne_rohtext_traegt_schluessel(akten, buch):
     # Fehler: Konto/Fenster-Ende/Schluessel standen nur im rohtext-Zweig; ein

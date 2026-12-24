@@ -207,8 +207,10 @@ def test_abgekoppelt_startet_kind_mit_ergebnis_block(ablage, monkeypatch, capsys
     assert log_pfad.is_file()
     # Seitendatei neben dem Log: PID (selbst gesetzter Fake) + Startzeit des Kindes.
     seitendatei = log_pfad.with_name(log_pfad.stem + ".pid.json")
-    assert json.loads(seitendatei.read_text(encoding="utf-8")) == {
-        "pid": 4242, "start": "2026-12-01T06:00:00+00:00"}
+    # #5115 E4 (e), Abweichung mit Begruendung: der Eltern-Weg schreibt zusaetzlich die Kennung des Starts.
+    daten = json.loads(seitendatei.read_text(encoding="utf-8"))
+    assert isinstance(daten.pop("kennung"), str)
+    assert daten == {"pid": 4242, "start": "2026-12-01T06:00:00+00:00"}
     assert "WARNUNG" not in aus
 
 

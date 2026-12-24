@@ -594,6 +594,138 @@ def _installiere(monkeypatch, beobachtungen, **kw):
     return server
 
 
+def _fund_probe(tmp_path, monkeypatch, *, fehlend=False, versuch=1, fehler=False):
+    """Echtes Inventar -> gemeinsamer Abgleich -> Landen-Schreiber -> HTTP.
+
+    Nachbar test_fund_schreibt_genau_einen_score prueft nur den alten
+    Lauf-Wert; weder Fund-Inventar noch Einordnung kommt dort vor.
+    """
+    import pruef_zeilen as pz
+    import ticket_sitzung as ts
+    monkeypatch.setenv("KS_SPUREN_AN", "1")
+    ids = ["gc-%s-r1-s0-v%d-%d" % (PID, versuch, i) for i in (1, 2, 3)]
+    bericht = tmp_path / "funde.md"
+    if not fehlend:
+        bericht.write_text("\n\n".join(fid + "\n- **EINWAND:** scripts/x.py:1 Fehler"
+                                      for fid in ids), encoding="utf-8")
+    inventar = dict(schema=1, ticket="3639", lauf=PID, basis="a" * 40,
+                    kopf="b" * 40, baum="c" * 40, bereich=["scripts"],
+                    abgeschlossen=True, quellen={"pi/pruefer": dict(
+                        status="erfolgreich", bericht="funde.md", fund_ids=ids)})
+    body = pz.baue_kommentar(station="audit", pruef_kennung=PID,
+        fingerabdruck="a" * 64, plan_paare=[("plan.md", "b" * 64)],
+        urteile=[("pi/pruefer", "GO")], fundstelle="funde.md", einwaende=[],
+        antwort=[pz.audit_inventar_text(inventar)])
+    abschnitt = "\n".join("pi/pruefer · %s · %s · %s" % (fid, wert, beleg)
+        for fid, wert, beleg in zip(ids, "AAG", ["behoben commit 1234567",
+            "behoben commit 1234567", "scripts/x.py:1"]))
+    maengel, inventare = pz.audit_fund_abgleich([{"body": body}], "3639", abschnitt)
+    assert maengel == []
+    assert inventare == [inventar]
+    maengel, _, zeilen = pz.audit_fund_zeilen([{"body": body}], "3639", abschnitt)
+    assert maengel == []
+
+    class FundServer(Server):
+        def __call__(self, methode, pfad, params=None, body=None):
+            if fehler and methode == "POST" and body["id"].endswith("-2"):
+                self.aufrufe.append((methode, pfad, params, body))
+                raise sb.SpurenBackendFehler("Schreiben fehlgeschlagen\nzweite Zeile")
+            return super().__call__(methode, pfad, params, body)
+
+    server = FundServer([_beob(0, 0, "1"), _beob(1, 0, "2")])
+    monkeypatch.setattr(sb, "_anfrage", server)
+    return ts, zeilen, server
+
+
+def test_landen_schreibt_je_einwand_einen_wert(tmp_path, monkeypatch, capsys):
+    """Faengt fehlende Einzelwerte; Nachbar test_fund_schreibt_genau_einen_score: Laufwert."""
+    ts, zeilen, server = _fund_probe(tmp_path, monkeypatch)
+    ts._fund_einordnungen_schreiben("3639", zeilen, tmp_path)
+    assert [p["value"] for p in server.posts] == list("AAG")
+    assert {p["name"] for p in server.posts} == {"fund_einordnung"}
+    assert {p["dataType"] for p in server.posts} == {"CATEGORICAL"}
+    assert [p["id"] for p in server.posts] == [PID + "-" + z["fund_id"] for z in zeilen]
+    assert all(p["comment"] == "quelle=pi/pruefer; art=einwand; ticket=3639; lauf=" + PID
+               for p in server.posts)
+    assert len([a for a in server.aufrufe if a[1].endswith("/observations")]) == 1
+    ausgabe = capsys.readouterr()
+    assert "geschrieben=3; nicht geschrieben=0; Dauer=" in ausgabe.out
+    assert ausgabe.err == ""
+    ts._fund_einordnungen_schreiben("3639", zeilen, tmp_path)
+    assert [p["id"] for p in server.posts[:3]] == [p["id"] for p in server.posts[3:]]
+
+
+def test_ersetzter_versuch_trifft_genau_seine_huelle(tmp_path, monkeypatch):
+    """Nachbar test_hoechster_versuch_gewinnt verlangt beim Laufwert gerade das Gegenteil."""
+    ts, zeilen, server = _fund_probe(tmp_path, monkeypatch, versuch=1)
+    ts._fund_einordnungen_schreiben("3639", zeilen, tmp_path)
+    assert {p["observationId"] for p in server.posts} == {"obs-0"}
+
+
+def test_schreibfehler_je_fund_ist_laut_und_haelt_nicht_an(tmp_path, monkeypatch, capsys):
+    """Nachbar test_w2e2_schreibfehler_je_platz_laut_ohne_abbruch prueft Plaetze, keine Funde."""
+    ts, zeilen, server = _fund_probe(tmp_path, monkeypatch, fehler=True)
+    ts._fund_einordnungen_schreiben("3639", zeilen, tmp_path)
+    ausgabe = capsys.readouterr()
+    assert len(server.posts) == 3
+    assert server.posts[-1]["value"] == "G"
+    assert len(ausgabe.err.splitlines()) == 1
+    assert zeilen[1]["fund_id"] in ausgabe.err
+    assert "nicht geschrieben" in ausgabe.err
+    assert "geschrieben=2; nicht geschrieben=1; Dauer=" in ausgabe.out
+
+
+def test_fund_rohbeleg_fehlt_laut_und_spuren_aus_ohne_http(tmp_path, monkeypatch, capsys):
+    """Nachbar test_e3_ohne_tor_keine_bewertung_und_kein_netz prueft nicht Einzelwerte/Art."""
+    ts, zeilen, server = _fund_probe(tmp_path, monkeypatch, fehlend=True)
+    ts._fund_einordnungen_schreiben("3639", zeilen, tmp_path)
+    assert all("art=unbekannt" in p["comment"] for p in server.posts)
+    assert len(capsys.readouterr().err.splitlines()) == 1
+    server.aufrufe.clear()
+    monkeypatch.setenv("KS_SPUREN_AN", "0")
+    ts._fund_einordnungen_schreiben("3639", zeilen, tmp_path)
+    assert server.aufrufe == []
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1
+    assert "fund_einordnung nicht geschrieben" in err and "KS_SPUREN_AN" in err
+
+
+def test_cr_anker_und_hinweis_ohne_geratene_art(tmp_path, monkeypatch, capsys):
+    """Nachbar test_ersetzter_versuch_trifft_genau_seine_huelle hat nur gc-Einwaende."""
+    ts, zeilen, server = _fund_probe(tmp_path, monkeypatch)
+    z = zeilen[0]
+    z["quelle"] = "code-review"
+    z["fund_id"] = "cr-%s-abcdef0-1" % PID
+    z["quell_daten"] = dict(bericht="cr.md", fund_ids=[z["fund_id"]])
+    (tmp_path / "cr.md").write_text("## " + z["fund_id"] +
+        "\nSchweregrad: P1\nEinwand ohne Praefix", encoding="utf-8")
+    ts._fund_einordnungen_schreiben("3639", [z], tmp_path)
+    assert server.posts[0]["observationId"] == "obs-0"
+    assert "quelle=code-review; art=fund" in server.posts[0]["comment"]
+    assert capsys.readouterr().err == ""
+    (tmp_path / "cr.md").write_text(z["fund_id"] + "\n1) **HINWEIS**: Hinweis", encoding="utf-8")
+    ts._fund_einordnungen_schreiben("3639", [z], tmp_path)
+    assert "art=fund" in server.posts[-1]["comment"]
+    assert capsys.readouterr().err == ""
+    z["quell_daten"]["bericht"] = "nicht-vorhanden.md"
+    ts._fund_einordnungen_schreiben("3639", [z], tmp_path)
+    assert "art=fund" in server.posts[-1]["comment"]
+    assert capsys.readouterr().err == ""
+
+
+def test_gc_hinweis_bleibt_aus_rohbeleg_bestimmt(tmp_path, monkeypatch, capsys):
+    """Nachbar test_cr_anker_und_hinweis_ohne_geratene_art hat nur cr-IDs.
+    Faengt: Die neue feste Review-Art ueberschreibt auch gc-Hinweise.
+    """
+    ts, zeilen, server = _fund_probe(tmp_path, monkeypatch)
+    z = zeilen[0]
+    (tmp_path / "funde.md").write_text(
+        z["fund_id"] + "\n1) **HINWEIS**: Hinweis", encoding="utf-8")
+    ts._fund_einordnungen_schreiben("3639", [z], tmp_path)
+    assert "quelle=pi/pruefer; art=hinweis" in server.posts[0]["comment"]
+    assert capsys.readouterr().err == ""
+
+
 ZWEI_PRUEFER = [_beob(0, 0, model="claude-opus-5-5"), _beob(1, 1)]
 
 

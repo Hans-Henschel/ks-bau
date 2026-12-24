@@ -252,11 +252,12 @@ def test_b7_anders_formuliert_still(welt):
 
 HEREDOC_UND_DATEI = ("cat > neu.md <<'EOF'\n" + UEBERGABE + "\nEOF\n"
                      "gh issue comment 2678 --body-file neu.md")
+UNLESBARE_DATEI = 'printf X > neu.md; gh issue comment 2678 --body-file neu.md'
 
 
 def test_b8_text_nicht_lesbar_totes_ziel_warnung(welt):
     welt.ziel("CLOSED", ordner=False)
-    rc, out, err = welt.hook(HEREDOC_UND_DATEI)
+    rc, out, err = welt.hook(UNLESBARE_DATEI)
     assert rc == 0
     text = warnung_text(out)
     assert "Ziel geschlossen; Text nicht lesbar, Übergabe nicht ausschließbar" in text
@@ -265,7 +266,7 @@ def test_b8_text_nicht_lesbar_totes_ziel_warnung(welt):
 
 def test_b9_text_nicht_lesbar_lebendes_ziel_still(welt):
     welt.ziel("OPEN", ordner=True, sitzung=True)
-    rc, out, err = welt.hook(HEREDOC_UND_DATEI)
+    rc, out, err = welt.hook(UNLESBARE_DATEI)
     assert (rc, out) == (0, "")
     assert welt.sendeaufrufe() == []
 
@@ -346,13 +347,13 @@ def _liste(befehl, **kw):
 
 
 def test_kommentare_standard_unveraendert():
-    assert _liste(HEREDOC_UND_DATEI) == []
+    assert _liste(UNLESBARE_DATEI) == []
     assert _liste("gh issue comment 2678 --body-file $X") == []
     assert _liste(GH_UEBERGABE) == [("2678", UEBERGABE)]
 
 
 def test_kommentare_mit_unlesbar_liefert_nummer():
-    assert _liste(HEREDOC_UND_DATEI, mit_unlesbar=True) == [("2678", None)]
+    assert _liste(UNLESBARE_DATEI, mit_unlesbar=True) == [("2678", None)]
     assert _liste("gh issue comment 2678 --body-file $X", mit_unlesbar=True) == [("2678", None)]
     assert _liste(GH_UEBERGABE, mit_unlesbar=True) == [("2678", UEBERGABE)]
     # Nummer selbst nicht lesbar: weiterhin nichts.
@@ -369,6 +370,95 @@ def test_settings_traegt_den_waechter_neben_dem_nachbarn():
     assert len(gruppen) == 1 and gruppen[0]["matcher"] == "Bash|PowerShell"
     eintraege = [h for h in gruppen[0]["hooks"] if "uebergabe_waechter.sh" in h["command"]]
     assert len(eintraege) == 1 and eintraege[0]["timeout"] == 10
+
+
+# T11a | Plan W11.4 Testliste „T11a“ | `kommentare(HEREDOC_UND_DATEI, cwd)` (Form B, `neu.md` nicht vorhanden) liefert `[('2678', <Übergabe-Text>)]`;
+def test_kommentare_standard_form_b_liefert_text(welt):
+    assert list(av_hook.kommentare(HEREDOC_UND_DATEI, str(welt.arbeit))) == [('2678', UEBERGABE + '\n')]
+
+
+# T11b | Plan W11.4 Testliste „T11b“ | `kommentare(..., mit_unlesbar=True)` liefert den Text statt `('2678', None)`;
+def test_kommentare_mit_unlesbar_form_b_liefert_text(welt):
+    assert list(av_hook.kommentare(HEREDOC_UND_DATEI, str(welt.arbeit), mit_unlesbar=True)) == [
+        ('2678', UEBERGABE + '\n')]
+
+
+# T11c | Plan W11.4 Testliste „T11c“ | der Wächter behandelt den Form-B-Text wie jeden lesbaren Übergabe-Text (Ziel ohne Sitzung: Sperre statt Warnung „Text nicht lesbar“, so wie `test_body_file_vorhanden_text_gelesen_sperre :297`);
+def test_b8_form_b_text_lesbar_totes_ziel_sperre_wie_lesbarer_text(welt):
+    welt.ziel('CLOSED', ordner=False)
+    rc, _out, err = welt.hook(HEREDOC_UND_DATEI)
+    assert rc == 2
+    assert 'geschlossen, keine Sitzung' in err
+    assert welt.sendeaufrufe() == []
+
+
+# T11d | Plan W11.4 Testliste „T11d“ | bei lebendem Ziel bleibt es still wie bei lesbarem Text.
+def test_b9_form_b_text_lesbar_lebendes_ziel_still(welt):
+    import uebergabe_waechter
+
+    # Naechster Bestandstest: B9 prueft nur Stille bei UNLESBARE_DATEI.
+    # Nur T11d belegt hier: der echte Waechter prueft den lesbaren Form-B-Text
+    # auch bei lebendem Ziel als Uebergabe, statt still den None-Zweig zu nehmen.
+    # T11b prueft den Parser allein, nicht die Weitergabe an _ist_uebergabe().
+    gesehen = []
+    original = uebergabe_waechter._ist_uebergabe
+
+    def beobachte(text):
+        gesehen.append(text)
+        return original(text)
+
+    welt.mp.setattr(uebergabe_waechter, '_ist_uebergabe', beobachte)
+    welt.ziel('OPEN', ordner=True, sitzung=True)
+    assert uebergabe_waechter.pruefe_befehl(
+        HEREDOC_UND_DATEI, str(welt.arbeit), start=time.monotonic()) == (0, '', '')
+    assert gesehen == [UEBERGABE + '\n']
+    rc, out, _err = welt.hook(HEREDOC_UND_DATEI)
+    assert (rc, out) == (0, '')
+    assert welt.sendeaufrufe() == []
+
+
+# T34 | dieser Auftrag, F5 | T34: fehlender Ordner, altes `f` im Ausgangsordner, `gh` nach Zeilenumbruch → gesperrt, auch für den Wächter.
+def test_w114_t34_waechter_fehlendes_cd_liefert_keinen_falschen_text(welt):
+    # Naechster: T11c; nur neu: fehlendes cd darf keine lesbare Uebergabe vortaeuschen.
+    import uebergabe_waechter
+
+    (welt.arbeit / 'f').write_text('ALT', encoding='utf-8')
+    befehl = (f'cd "{(welt.arbeit / "fehlt").as_posix()}" && cat > f <<\'EOF\'\n'
+              + UEBERGABE + '\nEOF\ngh issue comment 2678 --body-file f')
+    welt.ziel('CLOSED', ordner=False)
+    rc, _out, err = uebergabe_waechter.pruefe_befehl(
+        befehl, str(welt.arbeit), start=time.monotonic())
+    assert rc == 0  # Unlesbar warnt, eine nur vorgestellte Uebergabe sperrt nicht.
+    assert 'Text nicht lesbar' in err
+    assert welt.sendeaufrufe() == []
+
+
+# T40 | dieser Auftrag, H2 | T40: `mkdir -p "<abs>/neu" && cd "<abs>/neu" && echo x > log.txt && gh issue comment 3119 --body-file "<abs>/a.md"` mit vorhandener `a.md` → markiert wie vor W11.4 (auf Commit cde9766fb4 grün), und der Übergabe-Wächter liest den Text.
+def test_w114_t40_waechter_mkdir_cd_liest_text(welt):
+    # Naechster T34-Waechter: nur neu: Bestandsdatei bleibt bei geplantem mkdir lesbar.
+    import uebergabe_waechter
+
+    datei = welt.arbeit / 'a.md'
+    datei.write_text(UEBERGABE, encoding='utf-8')
+    befehl = (f'mkdir -p "{(welt.arbeit / "neu").as_posix()}" && '
+              f'cd "{(welt.arbeit / "neu").as_posix()}" && echo x > log.txt && '
+              f'gh issue comment 2678 --body-file "{datei.as_posix()}"')
+    gesehen = []
+    original = uebergabe_waechter._ist_uebergabe
+
+    def beobachte(text):
+        gesehen.append(text)
+        return original(text)
+
+    welt.mp.setattr(uebergabe_waechter, '_ist_uebergabe', beobachte)
+    welt.ziel('CLOSED', ordner=False)
+    rc, _out, err = uebergabe_waechter.pruefe_befehl(
+        befehl, str(welt.arbeit), start=time.monotonic())
+    assert gesehen == [UEBERGABE]
+    assert rc == 2
+    assert 'geschlossen, keine Sitzung' in _out
+    assert err == ''
+    assert welt.sendeaufrufe() == []
 
 
 # ---- Nachbesserung 1: eine Gesamtfrist fuer alle Ziele eines Aufrufs

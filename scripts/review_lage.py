@@ -176,13 +176,16 @@ def prozess_beenden(pid):
 
 def arbeiter_starten(w):
     """Arbeiter als eigenen, abgekoppelten Prozess starten; gibt seine PID zurück."""
-    env = {**os.environ, ra.WURZEL_ENV: str(w)}
+    # cwd fest auf die dauerhafte Freigabe-Wurzel, nicht auf den Ticket-Ordner des Aufrufers: Windows sperrt das
+    # Loeschen eines Arbeitsordners (#5245). Relative w werden fuer cwd und WURZEL_ENV absolut uebergeben.
+    wurzel = os.path.abspath(str(w))
+    env = {**os.environ, ra.WURZEL_ENV: wurzel}
     # Eigene Prozessgruppe ohne Fenster; DETACHED_PROCESS entfällt (Windows ignorierte CREATE_NO_WINDOW damit).
     extra = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
              if os.name == "nt" else {})
     p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "arbeiter"], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, close_fds=True,
-                         start_new_session=os.name != "nt", **extra)
+                         cwd=wurzel, start_new_session=os.name != "nt", **extra)
     return p.pid
 
 

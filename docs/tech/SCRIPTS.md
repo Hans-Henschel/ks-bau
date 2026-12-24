@@ -63,16 +63,68 @@ Bei anderen CLIs wird der Schalter laut abgelehnt.
 (`gh api --paginate --slurp`) vor fetch/Rebase/PR. Der Abschnitt
 `## Prüf-Funde` in `Uebergabe.md` trägt:
 
-`<quelle> · <fund-id> · <einordnung A|B|C|D> · <beleg>`
+`<quelle> · <fund-id> · <einordnung A|B|C|D|G> · <beleg>`
+
+`G` bedeutet belegte Gegenposition: Das Beleg-Feld braucht eine Fundstelle
+`<pfad-mit-Dateiendung>:<zeile>`, eine Commit-Kennung oder einen GitHub-Link;
+sonst entsteht der Mangel „G ohne Beleg der Gegenposition“.
+Nach echter eigener Landung wird jede gültige Zeile bei `KS_SPUREN_AN`
+als idempotenter Langfuse-Wert `fund_einordnung` geschrieben. Fehler sind
+laut, halten die Landung nicht an und lassen die übrigen Funde weiterlaufen.
+Einzelheiten und Bericht „Einwand-Enden je Prüfer“: Blatt `14_langfuse_bewertung.md`.
 
 Sollmenge ist die Vereinigung aller `E9-AUDIT-INVENTAR v1`-Blöcke in
 `Antwort:` der vorhandenen `KS-PRUEFUNG v1 · station=audit`-Kommentare,
 auch aus früheren NO-GO-Läufen. Die letzte vollständige Runde belegt
 zusätzlich den aktuellen Code-/Test-Baum im benannten Bereich; reine
-Markdown-Nachträge ändern diesen Inhaltsabdruck nicht. Fehlende, doppelte,
+Markdown-Nachträge ändern diesen Inhaltsabdruck nicht. Ist der Abdruck
+verschieden, entscheidet der Papier-Zweig (unten). Fehlende, doppelte,
 unbekannte oder unlesbare Einordnungen sowie kaputte Inventare sind
 Formmängel (Exit 2). Antwortnachträge erhalten das Inventar.
 Die Formprüfung bestätigt nicht die Wahrheit der Triage-Belege.
+
+**Papier-Zweig nach gelandetem Code (#5261):** Nach den Vorprüfungen (Lauf
+abgeschlossen, `code-review` vorhanden) wird der Abdruck immer gegen den
+ganzen Baum `["."]` verglichen, nicht gegen `letztes["bereich"]`. Mit
+abgeschlossenem Inventar liest `landen` die Dateiliste des ganzen Patches
+einmal (vier lokale Namenslisten, Pfade ab der Repo-Wurzel: `git diff
+--name-only -z --no-renames --merge-base origin/main --`, `git diff
+--cached --name-only -z --no-renames --merge-base origin/main --`, `git diff
+--name-only -z --no-renames --merge-base origin/main HEAD --` und `git
+ls-files --others --exclude-standard --full-name -z`). Ist der Abdruck gleich
+und der Vertrag aktuell, entfällt der Code-Vergleich; die Regel-Papier-Prüfung
+läuft trotzdem. Sonst (Abdruck verschieden, Vertrag veraltet oder engeres
+Inventar): Nicht-Markdown → Mangel wie heute plus `Code/Test im Patch:
+<Dateien>`; unlesbare Dateiliste → Mangel (fail-closed); nur reines sonstiges
+Markdown geht frei und druckt eine sichtbare Zeile mit allen Papieren und der
+Grenze (erkannt wird nur Regel-Papier am Pfad; neue Entscheidung oder Befund
+in einem Plan entscheidet die Sitzung). **Regel-Papier-Prüfung (Schritt 4,
+unabhängig vom Abdruck):** Markdown unter `REGEL_PFADE` (nur über
+`scripts/pruef_stufe.py`; Kandidaten aus denselben vier Namenslisten, geprüft
+als Wurzel-Pfad und bei `ordner` unter der Wurzel zusätzlich ohne dessen
+Präfix) muss mit seinem Inhalt dem Text des letzten Audits gleichen: für jede
+Regel-Datei R gilt Blob an `kopf` == Blob an HEAD == Blob im Index == Inhalt
+im Arbeitsstand (`git rev-parse --show-toplevel --show-prefix`, ein `git
+cat-file --batch-check` für `<kopf>:<R>`, `HEAD:<R>`, `:0:<R>`, `git
+hash-object` für den Arbeitsstand; Pfade ab der Wurzel, `git
+--literal-pathspecs -C <Wurzel>`). Verglichen wird der Inhalt, nicht der
+Patch (`git patch-id` ignoriert Zeilennummern und sieht den Index nicht);
+sonst Mangel `Regel-Papier: <Pfade>; erst committen, dann neues Audit (git
+fetch origin, dann erneut)` (auch bei unversionierter Datei, verschobener
+Zeile, nur im Index oder nur in HEAD geänderter Datei, unlesbarem
+`kopf`/Arbeitsstand, unlesbarer Regel-Pfadliste oder Pfadliste; nie frei).
+Uncommittetes oder unversioniertes Regel-Papier bleibt nach dem Audit
+gesperrt: erst committen, dann neues Audit. **Rebase-Folge:** `landen` prüft
+die Regel-Papier-Prüfung vor Fetch und Rebase und wiederholt sie danach
+nicht; ein konfliktfreier Rebase mit fremder Änderung derselben Regel-Datei
+(andere Zeile) spielt nur die eigenen, auditierten Zeilen neu ein. Bricht
+ein Konflikt ab, prüft der nächste Aufruf den von Hand gelösten Blob:
+Mangel, die gelöste Regel-Datei braucht ein neues Audit. Ein späterer
+Aufruf nach einem konfliktfreien Rebase mit fremder Änderung derselben
+Regel-Datei meldet ebenfalls Mangel (fail-closed, selten). Kein Modellaufruf,
+`--nur-pruefen` bleibt ohne Netz und Schreiben; Mehraufwand je `landen` etwa
+0,24 s (kein Markdown) bis 0,43 s (Markdown ohne Regel-Treffer) bis 0,52 s
+(mit Regel-Treffer), unter einer Sekunde.
 
 Der Abdruck aus `_audit_baum()` erfasst nur den eigenen Ticket-Patch:
 `git diff <merge-base origin/main HEAD>..HEAD` im benannten Quellbereich,
@@ -592,6 +644,14 @@ Verifikation dieser Runde: **175 Tests bestanden in 9,26 s** (`python -m pytest 
 Text: [docs/tech/scripts/11za_chef_lage.md](scripts/11za_chef_lage.md) — Chef-Lage-Werkzeug:
 lesende Kandidaten, Rückstand, Meldestand und Precheck; keine Live-Umstellung (E5).
 
+## Rechner-Soll laden und prüfen — `scripts/ks_abgleich_rechner.py` *(RV-4-W2-1, #4646)*
+
+- **Laien-Ebene:** Zwei Listen sagen, wie jeder Rechner sein soll und wo einer mit Grund anders ist. Der Befehl liest beide und meldet jede kaputte, doppelte oder unbegründete Zeile; er misst noch nichts an einem Rechner (das folgt in W2-2 bis W2-5).
+- **Zweck:** Lader und Prüfer für `config/rechner_soll.json` und `config/rechner_abweichungen.json` (samt `feste_stellen` und Pfad-Zeilen `rechner.<name>.pfade`); `lade_soll()`, `lade_abweichungen()`, `pruefe()` liefern strukturierte Fehler (Art, Datei, Rechner, id, Text), nie einen `KeyError`; geprüft werden auch leere oder falsch typisierte `soll`-Werte, unbekannte Schicht- und Block-Namen, doppelte JSON-Schlüssel, `bis`, ein Rechner ohne Eintrag in der Abweichungs-Liste und ein relativer `klon`; die Ausgabe bleibt unter cp1252 lesbar (UTF-8, Exit 5).
+- **Aufruf:** `python scripts/ks_abgleich_rechner.py pruefen [--soll DATEI] [--abweichungen DATEI]`
+- **Exit-Codes:** 0 Daten gültig · 5 Daten ungültig (Fehlerzeilen auf der Standardausgabe) · 2 Bedienfehler (`argparse`).
+- **Risiko:** nur lesend (liest die beiden Dateien und für `soll_aus` `config/rechner.json`); kein Schreiben, kein Fremdprogramm, kein Netz. **Rollback:** `git revert` des Bau-Commits. **Tests:** `python -m pytest -q tests/test_ks_abgleich_rechner.py tests/test_rechner_soll_form.py`.
+
 ## Lastwächter — `scripts/lastwaechter.py` *(GL-17C, #3458)*
 
 Text: [docs/tech/scripts/11s_lastwaechter.md](scripts/11s_lastwaechter.md) — meldet
@@ -621,6 +681,10 @@ Text (Zweck, Aufruf, Exit-Codes, Risiko, Rückweg und Tests): [docs/tech/scripts
 ## Daten-Umzug C: nach D: — `scripts/ks_daten_umzug.py` *(GL-19 E5/E5b, #3517)*
 
 Text (Zweck, Aufruf, Ablauf, Risiko, Rückweg, Beispiel): [docs/tech/scripts/11za_ks_daten_umzug.md](scripts/11za_ks_daten_umzug.md)
+
+## Ablage-Reparatur — `scripts/worker_ablage_reparatur.py` *(#5115 E2)*
+
+Text: [docs/tech/scripts/11zc_worker_ablage_reparatur.md](scripts/11zc_worker_ablage_reparatur.md) — Trockenlauf · `--ausfuehren` · `--zurueck` für die vom Test-Leck verfälschte `worker.sqlite`
 
 ## 1. Standard-Checks (Befehle, keine Skripte)
 
@@ -760,6 +824,13 @@ Text: `docs/tech/scripts/11c_ticket_sitzung.md`
 `landen` fährt im Bau-System keinen lokalen Vortest oder Kern-Test mehr; Fremd-Projekte behalten ihren lokalen Testlauf. Das Rot-Tor (Abschnitt „Rot-Tor und Verschiebungs-Erkennung“, `scripts/rot_tor.py`) läuft weiter in `landen` nach dem Rebase und vor dem PR (Exit 2 oder 3 halten an), nicht in `--nur-pruefen`; nach `LANDED` startet `landen` den Praxis-Lauf (Abschnitt „Orca-Ticket und Praxis-Lauf“).
 
 `ci_testweg.py vortest-waehlen` wählt den Vortest-Runner (lokal oder GitHub-Rechner ab 45 % Startlast). Der PR-Workflow `.github/workflows/ks-vortest.yml` führt seit GL-5 Landung 3 eine **Prüfreihe** statt der Diff-Auswahl-Tests aus: `python -m pre_commit run --hook-stage manual --from-ref origin/main --to-ref <Kopf-SHA> -v` (Hooks `vortest-*` und ruff/Großdatei in `.pre-commit-config.yaml`, Kleber `scripts/vortest_hook.py`; Summe der Prüfschritte ohne Auslöser höchstens rund eine Minute; Kern-Test und Testlisten-Vergleich laufen nur bei Auslöser, dann darüber und in `vortest_zeiten.py` gesondert ausgewiesen). Er läuft mit `KS_VORTEST=an`; `aus` oder ungesetzt schaltet ihn ab. Alle Hooks laufen auf beiden Wegen; das frühere hosted Überspringen von Docwacht, `papier_check` und Befund-Schutz ist zurückgebaut (Lauf 45504543941: sie liefen hosted wirklich und grün). Hosted stellt der Workflow das venv-Python über `GITHUB_PATH` voran und prüft es (PyYAML), und cacht pip und `PRE_COMMIT_HOME`. `python scripts/vortest_zeiten.py summe --log <datei>` rechnet die Sekunden je Prüfung zusammen (Job-Zusammenfassung), `python scripts/vortest_zeiten.py zeiten --laeufe 20` wertet die letzten Läufe über die Jobs-Schnittstelle aus; `python scripts/befunde_schutz.py --ohne-tests ...` ist die Befund-Schutz-Fassung der Reihe. `testgate_klassen.py diff-auswahl` bleibt unbenutzt bis zum Rückbau (GL5-E13, geparkt).
+
+Typprüfung: Hook `typ-tor` prüft die zwei Kernskripte bei Änderungen an `scripts/{gegencheck,ticket_sitzung,typ_tor,start_hilfe}.py`, `config/typ_altfehler.txt` oder `.pre-commit-config.yaml`. Fehlender Kleber oder fehlende Liste werden zusätzlich vom stets laufenden Hook-Vertragstest erkannt; eine leere Liste ist gültig. Aufruf im Ticket-Ordner: `python -m pre_commit run typ-tor --hook-stage manual --files scripts/gegencheck.py`. Neue Fehler: beheben. Nur behobene Altfehler: denselben Aufruf mit `KS_TYP_NACHZIEHEN=1` davor (Git Bash); er entfernt nur Behobenes, neue Einträge brechen ohne Listenänderung ab. Nach einer Versions-Hebung erlaubt `KS_TYP_NACHZIEHEN=alles` ausdrücklich neue Einträge und nennt jede Aufnahme. Der Nachzug vergleicht eine Temp-Liste und ersetzt erst danach atomar; andere Werte sind Aufruf-Fehler, in CI/PR ist jeder Nachzug gesperrt. Fehlende mypy-Schlusszeile und Werkzeugfehler sind rot. Liste nachgezogen: pre-commit zeigt hier „Failed“, weil sich die Datei geändert hat; jetzt ohne Variable erneut laufen lassen.
+
+Bibliotheks-Lücken: Hook `osv-scanner` prüft alle fünf `requirements*.txt` der Wurzel mit `--no-resolve` auf bekannte Lücken, nur wenn eine Paketliste oder `osv-scanner.toml` geändert wurde (Stufe `manual` im Vortest). Bei Rot: Paket heben oder in `osv-scanner.toml` eine Ausnahme mit Grund, Eintragsdatum und Ablauf (höchstens 90 Tage) begründen; Werkzeug-/Netzfehler bleiben rot. Handaufruf: `python -m pre_commit run osv-scanner --hook-stage manual --files requirements-ci-hosted.txt`. Unveränderten Bestand prüft weiter der Wochen-Worker `pakete` mit pip-audit. Wert: 8 s je Lauf, einmalig 203 s Einrichtung je Rechner ohne Go | Quelle: Hook-Probe 2026-12-21 (#3639) | Folge: nur bei Paket-/Ausnahme-Liste, 60-s-Grenze im Regelfall; keine eigene Stoppuhr.
+
+pre-commit verwaltet die exakt gepinnte Umgebung des Typ-Tors; Paketliste und Runner-venv bleiben für dieses unverändert. mypy läuft aus `scripts/`, folgt Importen still, ignoriert fehlende Imports und prüft für Python 3.12/win32; UTF-8 und Fenster-Schutz gelten für Kindprozesse. Cache: System-Temp unter `ks-typ-tor`, nach Worktree-Pfad gehasht. Grenze: nur zwei Skripte, reine Änderungen an anderen Importen lösen nichts aus. Wert: 2,7 s kalt / 0,4 s warm | Quelle: Messung 2026-12-21 auf `b16a7686ec` | Folge: tragbar unter der 60-s-PR-Grenze, keine eigene Stoppuhr.
+
 Kern-Test: Hook `vortest-kerntest` (`files: ^AGENTS\.md$`, ohne `always_run`) startet `tests/test_kernumbau3_beispiele.py` nur, wenn `AGENTS.md` im Bereich geändert ist (Hans 2026-11-25; Laufzeit 12 s, Auslöser 25 von 346 PRs), sonst „Skipped“.
 
 Testlisten-Vergleich: Hook `vortest-testliste` (`always_run`, Vorfilter `ci_testliste_vergleich.testliste_verdacht`) vergleicht die Testlisten von Basis und Kopf samt `Test-entfernt:`-Trailern nur, wenn der PR Tests entfernt oder umbenennt (sonst „übersprungen“, 0,4 s); mit Verdacht 63–155 s (155 s im kalten Erstlauf; Klon-Messung 2026-11-25).

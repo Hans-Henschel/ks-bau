@@ -1351,6 +1351,52 @@ def test_starte_dienst_meldet_fehlendes_programm_statt_zu_werfen(
     assert "Programm nicht gefunden" in erg["grund"]
 
 
+def test_starte_dienst_erbt_nicht_den_ordner_des_aufrufers(monkeypatch, tmp_path):
+    """#5245: Der Sammler ist ein Dauerprozess und bekommt den Zustandsordner
+    als Arbeitsordner, nicht den Ticket-Ordner des Aufrufers (Windows sperrt
+    das Loeschen eines Ordners, solange er Arbeitsverzeichnis eines Prozesses
+    ist). Programm und Konfiguration darum absolut."""
+    aufrufer = tmp_path / "aufrufer"
+    aufrufer.mkdir()
+    zustand = tmp_path / "runtime" / "temp_reports"
+    config = tmp_path / "config" / "otel_collector.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text("receivers: {}\n", encoding="ascii")
+    exe = tmp_path / "bin" / "otelcol-contrib.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("dummy", encoding="ascii")
+    monkeypatch.setenv("KS_OTELCOL_EXE", str(exe))
+    monkeypatch.setattr(oc, "STATE_DIR", zustand)
+    monkeypatch.setattr(oc, "PID_PATH", zustand / "otelcol.pid")
+    monkeypatch.setattr(oc, "LOG_PATH", zustand / "otelcol.log")
+    monkeypatch.setattr(oc, "CONFIG_PATH", config)
+    monkeypatch.setattr(oc, "erreichbar", lambda *a, **k: False)
+    monkeypatch.chdir(aufrufer)
+    aufrufe = []
+
+    class Kind:
+        pid = 4242
+
+    def popen(*args, **kwargs):
+        aufrufe.append((args, kwargs))
+        return Kind()
+    monkeypatch.setattr(oc.subprocess, "Popen", popen)
+
+    erg = oc.starte_dienst()
+
+    assert erg["zustand"] == "gestartet", erg
+    assert len(aufrufe) == 1
+    (argv,), kwargs = aufrufe[0]
+    cwd = kwargs.get("cwd")
+    assert cwd, "cwd muss gesetzt sein"
+    assert Path(cwd).is_dir()
+    assert Path(cwd).resolve() != aufrufer.resolve()
+    assert Path(cwd).resolve() == zustand.resolve()
+    assert Path(argv[0]).is_absolute()
+    cfg = argv[argv.index("--config") + 1]
+    assert Path(cfg).is_absolute()
+
+
 # -- Mini-Fix W-LANGSTACK-E1B-3: die Frist schliesst den Start-Aufruf ein --- #
 #
 # Belegte Skizze des Pruef-Tors: eine Start-Attrappe, die laenger braucht als

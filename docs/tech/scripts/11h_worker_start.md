@@ -54,6 +54,14 @@
 - **Risiko:** `anlegen --ausfuehren` schreibt in Orca (nur auf Hans' Ja je Wecker). `soul-angleichen --schreiben` überschreibt `~/.orca/bots/<name>/SOUL.md` mit der Datei aus der Werkstatt-Wurzel (`REPO_ROOT` > Hauptordner aus `systemorte()`), nicht aus dem Arbeitsbaum, aus dem das Skript läuft; vorher Sicherung unter `_runtime/soul_sicherung/` derselben Werkstatt-Wurzel. Ist `orca` eine `.cmd`/`.bat`-Hülle, verweigert das Skript Argumente, die dort verändert ankämen.
 - **Rollback:** Wecker in Orca ausschalten (`orca automations edit <id> --disabled`); Rolle aus der Sicherung zurückkopieren; Code `git revert`.
 - **Test:** `python -m pytest tests/test_worker_automationen.py -q` (Orca-Attrappe, kein echter Aufruf).
+- **Pausieren und wieder einschalten** *(#5202, W-BOT-PAUSE, 2026-12-21)*: Hans hat die Bots am 2026-12-21 (Chat von #1839) ausgeschaltet; 14 Einträge stehen in `docs/worker/zeitplan.json` mit `aktiv: false` und sind unter `quellen.pause` aufgezählt. `aktiv: false` heißt: die Tafel (`worker_tafel.py`) prüft kein Ausbleiben, `zeigen` schreibt „nicht geplant (aktiv: false)“, das Cockpit zeigt „ausgeschaltet“. Es ist nicht nur Anzeige, drei Folgen:
+  - **`runner` pausiert:** Nur `runner` prüft die Einträge in `externe` (`scripts/worker_runner.py`). Solange er pausiert, wird `mutation-trend` nicht überwacht; die Tafel (`extern_zeile` in `scripts/worker_tafel.py`) zeigt nur den letzten gespeicherten Stand mit dem Datum „geprüft …“. `externe` bleibt unverändert.
+  - **`chef-wache` pausiert:** `runner` und `schlange` schließen beendete Fälle erst, wenn danach ein Lauf von `KS-Worker-chef-wache` gelungen ist (`beobachte`-Teil mit `wache_lesen` in `scripts/worker_runner.py`; Schritt 8 in `scripts/worker_schlange.py`). Läuft einer der beiden ohne `chef-wache`, bleiben beendete Fälle auf der Tafel offen, bis die Wache wieder läuft.
+  - **`prueftermin` pausiert:** `prueftermin_marker` in `scripts/schliessen_gegenprobe.py` sperrt das Schließen jedes Tickets mit der Zeile „Prüftermin bei Routine prueftermin: …“, solange die Routine nicht aktiv ist. Das ist gewollt (der Termin würde sonst von niemandem geprüft).
+  - **Reihenfolge:** `chef-wache` vor oder zusammen mit `runner` und `schlange` einschalten.
+  - **Wieder ein, je Routine:** (a) im Zeitplan `aktiv` auf `true`, `seit` auf den Tag des ersten erwarteten Termins (ist der heutige Termin schon vorbei: morgen; die Tafel vergleicht den letzten Soll-Termin mit `seit` ab Mitternacht, bleibt `seit` alt, meldet sie den Termin aus der Pause sofort als ausgeblieben), den Namen aus `quellen.pause` streichen, landen · (b) Wecker-Id aus `orca automations list`, dann `orca automations edit <id> --enabled` · (c) Kontrolle mit `python scripts/worker_automationen.py zeigen --bot <bot>` und `python scripts/worker_tafel.py lage`.
+  - **Wachen** (`chef-wache`) haben kein Feld `seit`: nur `aktiv` auf `true` (oder das Feld entfernen), Name aus `quellen.pause` streichen, Wecker mit `--enabled`.
+  - **Pausieren** ist die Umkehrung: `orca automations edit <id> --disabled`, `aktiv: false`, Name in `quellen.pause` eintragen.
 
 ### 11h-4. Ideen-Vorschläge der Worker — `scripts/worker_ideen.py` *(SYS-WORKER-01 W12, #2621, neu 2026-11-20)*
 
@@ -73,4 +81,45 @@ offen oder Annahme unterbrochen — mit Kurz-Zeile,
 voller Marker zuerst in den Unter-Tickets von #2618 und in der Marker-Suche, sonst
 `gh issue create --parent 2618 --label idee --label notwendigkeit:kann`) und
 `idee-ablehnen <nr> …`. Nur `idee-annehmen` legt an; `--trocken` und Fehlerläufe ändern die
-Liste nicht. `filelock==3.32.6` steht in `requirements-worker.txt`.
+Liste nicht. `filelock==4.3.0` steht in `requirements-worker.txt`.
+
+### 11h-5. Jeder Start bekommt ein Ergebnis — `worker_start.py`, `worker_ablage.py`, `worker_tafel.py` *(#5115 E4, neu 2026-12-20)*
+
+Nach Ablauf der Lauf-Frist (`lauf_frist_min` in `docs/worker/zeitplan.json`, 240 min) hat jede Start-Marke (`starts`) entweder ihr
+Ergebnis oder genau eine Zeile mit benanntem Zustand (`fehler`, Text `AUSFALL · <routine> · <zustand> · Marke <K>`). Plan:
+`docs/vorhaben/bau-system/5115-sys-fixdienst-01/BAUPLAN_5115.md`, Abschnitt E4.
+
+- **Kennung vor dem Start (a):** Der ausführende Prozess erzeugt die Kennung K, bevor eine Marke entsteht (`_echt_start()` →
+  `_kennung_vorbereiten()`); sie gilt für Marke, Markensperre und Ergebnis. Abgekoppelt schreibt der Eltern-Weg
+  (`_abgekoppelt_starten()`) die Marke selbst vor dem Kindstart, gibt K per `KS_LAUF_KENNUNG` und `KS_LAUF_MARKE_STEHT=1` an das Kind
+  und trägt K in die Seitendatei `.pid.json` (`pid`, `start`, `kennung`; einziger Schreiber, einmal). Gekapselte Routinen reichen
+  `--kennung K` an `worker_tafel.py start-eintragen` und `lauf-eintragen` durch. Scheitert der Kindstart (`OSError`), schreibt der
+  Eltern-Weg sofort `abgekoppelter start fehlgeschlagen`. Scheitert schon das Schreiben der Marke, gibt er `FEHLER` und danach den
+  Block `ERGEBNIS · <routine> · Exit 1 · Start-Marke nicht geschrieben · Lauf nicht gespeichert` aus (sonst liest `warten` den Vorlauf).
+- **Sperre je Start (b):** `ks_worker_marke_<K>.lock` im Ordner `worker_start_sperren` der Ablage (Technik `tor_metrik._sperre_erwerben_mit_grund`,
+  Wartefrist bis 2,0 s), als erster Schritt des Starts gehalten bis nach dem Ergebnis; die Datei bleibt liegen. Nicht erwerbbar:
+  der Lauf geht weiter, `lauf_marke(K, NULL, 'ohne_sperre')`; ein gestörter Sperr-Ordner stoppt keinen Start (laute Warnung, Lauf wie vor #5115).
+  Kein Start wird wegen E2 (`worker_ablage_reparatur.py`) abgelehnt oder wartet auf eine Sperre: während dessen Schreib-Transaktion
+  wartet er höchstens `SCHLOSS_TIMEOUT_S` (5 s) auf die Ablage.
+- **Zuordnung (c):** Tabelle `lauf_marke(kennung PRIMARY KEY, lauf_id, quelle, ersetzt_lauf_id, eingetragen)` (additiv, Schema bleibt 2; `eingetragen` =
+  Eintragszeit der Ausfall-Zeile, danach richtet sich ihr Melde-Fenster in `fruehere_fehler()`; die Tafel nimmt eine Marke mit `lauf_id` als erledigt).
+  `lauf_schreiben(..., kennung=K)` trägt `ergebnis` ein; `start-eintragen` ohne `--kennung` ist eine Hand-Marke (`hand`), ein
+  `lauf-eintragen` ohne `--kennung` ordnet sich der jüngsten Hand-Marke der Routine zu, offen oder schon vom Nachtrag
+  ausgewiesen, nur wenn deren `gestartet` höchstens 24 h (`HAND_FENSTER_H`) vor dem Eintrag liegt; sonst wird es ein eigener Lauf.
+- **Nachtrag (d):** `worker_ablage.ausfaelle_nachtragen()` — jeder Start ruft ihn nach seiner eigenen Marke (Meldungen auf stderr);
+  nur bei `reparatur_stand.e2` = `repariert` (sonst „Nachtrag wartet auf E2“). Kandidat: Marke aller Routinen älter als die Frist ohne
+  `lauf_marke.lauf_id` oder mit Quelle `ueber_frist`. Zustand: Markensperre frei → `kind tot` (Quelle `ausfall`, bei Seitendatei mit
+  Log-Name); belegt → `laeuft noch ueber frist` (`ueber_frist`, später bei Tod um „ · danach: kind tot <zeit>“ ergänzt);
+  gestört/`ohne_sperre` → `nachweis gestoert, ergebnis ausgeblieben` (`ausfall_ungeprueft`, keine Todes-Behauptung);
+  `hand` → `hand-marke, ergebnis ausgeblieben`; vom Kind abgelehnt → `abgelehnt: routine belegt` (`abgelehnt`).
+  Nachträge untereinander sperrt `ks_worker_nachtrag.lock`; die Zeile entsteht unter `BEGIN IMMEDIATE` mit erneuter Prüfung
+  (auch von `reparatur_stand.e2` = `repariert`: ein `--zurueck` dazwischen → nichts geschrieben, „Nachtrag wartet auf E2“).
+  `lage_lesen()` blendet `abgelehnt`-Zeilen und ihre Marken aus; `fruehere_fehler()` zeigt eine Ablehnung als früheren Fehler,
+  auch ohne anderen Lauf der Routine (Tafel: „kein anderer Lauf der Routine“).
+- **`_toter_worker()`/`warten()` (e):** mit Kennung in der Seitendatei genau eine Zeile `kind tot` je Kennung (ein zweiter Aufruf
+  schreibt nichts); ohne Kennung wie bisher, Zusatz `ohne kennung`.
+- **Auswahl des jüngsten Laufs (f):** `lage_lesen()` und `fruehere_fehler()` wählen den jüngsten Lauf je Routine nach `gestartet`
+  (Gleichstand: höchste id). `fruehere_fehler()` lässt überholte Ausfälle (`ersetzt_lauf_id`) und Alt-Zeilen (`alt:e2…`) aus.
+- **Ergebnis nach Ausfall (g):** ein echtes Ergebnis zur selben Kennung ersetzt den Eintrag (`quelle='ergebnis'`, `ersetzt_lauf_id`),
+  an den Ausfall-Text hängt ` · überholt durch Lauf <id>`; keine Zeile wird gelöscht.
+- **Tests:** `tests/test_5115_beispiele.py` (Beispiele 8-18, 20), `tests/test_5115_e4_zusatz.py`.

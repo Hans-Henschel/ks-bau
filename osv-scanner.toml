@@ -1,0 +1,32 @@
+# Ausnahmen gelten hoechstens 90 Tage ab Eintragsdatum; danach neu begruenden oder heben.
+# #3639 W-AR-2: befristeter Restbestand bis zur Paket-Hebung W-AR-2b.
+
+[[IgnoredVulns]]
+id = "GHSA-3fx2-cqw9-xr3c"
+reason = "2026-12-21: langgraph bleibt wegen der festen langgraph-Fassung im Bau-Graph gepinnt und wird in W-AR-2b (#3639) gehoben."
+effectiveUntil = 2027-01-31
+
+[[IgnoredVulns]]
+id = "GHSA-6hmw-9432-67qq"
+reason = "2026-12-21: langgraph-checkpoint-sqlite bleibt wegen der festen langgraph-Fassung im Bau-Graph gepinnt und wird gemeinsam mit langgraph in W-AR-2b (#3639) gehoben."
+effectiveUntil = 2027-01-31
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4403"
+reason = "2026-12-21: orjson hat laut Trail of Bits (2026-12-10) keinen verfuegbaren Fix und entfaellt durch die Hebung von langsmith und langgraph in W-AR-2b (#3639)."
+effectiveUntil = 2027-01-31
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4404"
+reason = "2026-12-21: orjson hat laut Trail of Bits (2026-12-10) keinen verfuegbaren Fix und entfaellt durch die Hebung von langsmith und langgraph in W-AR-2b (#3639)."
+effectiveUntil = 2027-01-31
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4405"
+reason = "2026-12-21: orjson hat laut Trail of Bits (2026-12-10) keinen verfuegbaren Fix und entfaellt durch die Hebung von langsmith und langgraph in W-AR-2b (#3639)."
+effectiveUntil = 2027-01-31
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4406"
+reason = "2026-12-21: orjson hat laut Trail of Bits (2026-12-10) keinen verfuegbaren Fix und entfaellt durch die Hebung von langsmith und langgraph in W-AR-2b (#3639)."
+effectiveUntil = 2027-01-31

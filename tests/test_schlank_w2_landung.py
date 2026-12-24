@@ -266,7 +266,16 @@ elif argv[:1] == ["api"]:
     # schutz: Liste der Pflicht-Pruefungen im Ruleset von main | "FEHLER" (Abfrage
     # scheitert) | "KEINE_REGEL" (Ruleset ohne Regel required_status_checks);
     # workflows: {datei: state}; runner: "online" | "offline" | "FEHLER".
-    pfad = next(a for a in argv[1:] if not a.startswith("-"))
+    teile = iter(argv[1:])
+    pfad = None
+    for a in teile:
+        if a == "-H":
+            next(teile)
+        elif not a.startswith("-"):
+            pfad = a
+            break
+    if "-i" in argv:
+        print('HTTP/2.0 200 OK\nEtag: "e1"\n')
     if pfad.endswith("/rules/branches/main"):
         # W6 E5a: Form wie `gh api repos/Hans-Henschel/kalter-stern/rules/branches/main`
         # (live gelesen 2026-10-28): Liste der wirksamen Regeln.
@@ -509,6 +518,39 @@ def welt_aufbauen(tmp_path: Path, monkeypatch, request, variante: str = "basis")
 @pytest.fixture()
 def welt(tmp_path: Path, monkeypatch, request) -> Welt:
     return welt_aufbauen(tmp_path, monkeypatch, request)
+
+
+def test_fake_gh_liefert_gueltigen_http_kopf_check_run_daten(welt, monkeypatch):
+    """N11: Fake-Kindprozess liefert lesbare Check-Runs, auch mit If-None-Match.
+
+    Rueckverfolgung: Bauplan, Bestands-Attrappen je Datei: bei -i Statuszeile
+    und Kopf ausgeben; Check-Runs. V1-Abweichung: nur der echte Kindprozess
+    durchlaeuft Windows-Textmodus; StringIO verdeckt den CRLF-Fehler.
+    """
+    sha = _git(welt.haupt, "rev-parse", "HEAD")
+    lauf = {"id": 11, "name": "Mergify Merge Queue", "head_sha": sha,
+            "status": "completed", "conclusion": "success"}
+    state = welt.gh_state()
+    state["prs"] = [{"mergify_laeufe": [lauf]}]
+    welt.state.write_text(json.dumps(state), encoding="utf-8")
+    # -u laesst die Textmodus-Zeilenenden unveraendert, umgeht aber die
+    # Python/Fake-Erkennung von _kinder_begrenzen: echter Prozess statt exec.
+    # Dessen bestehende KIND_ZEITGRENZE_S und DEVNULL gelten weiterhin.
+    monkeypatch.setenv(welle_merge.GH_BIN_ENV, json.dumps(
+        [sys.executable, "-u", str(welt.base / "fake_gh.py")]))
+    url = f"repos/fake/repo/commits/{sha}/check-runs?check_name=Mergify%20Merge%20Queue"
+    merker = {}
+    erwartet = {"total_count": 1, "check_runs": [lauf]}
+
+    assert welle_merge._gh_bedingt(url, merker, cwd=str(welt.haupt)) == (
+        erwartet, True, "")
+    assert merker[url] == ('"e1"', erwartet)
+    assert welle_merge._gh_bedingt(url, merker, cwd=str(welt.haupt)) == (
+        erwartet, True, "")
+    assert welt.gh_state()["calls"] == [
+        ["api", "-i", url],
+        ["api", "-i", "-H", 'If-None-Match: "e1"', url],
+    ]
 
 
 def _status_sb(root) -> str:

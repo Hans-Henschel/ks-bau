@@ -4,7 +4,8 @@
 Der GitHub-Workflow .github/workflows/ks-herzschlag.yml ruft je Kommentar `ereignis` auf; der
 Kommentar kommt ausschliesslich ueber `env:` (Text ist nicht vertrauenswuerdig). Befehle:
 
-  ereignis  Ein Kommentar-Ereignis: Maschinenzeilen aussortieren, Sitzung des Ticket-Ordners
+  ereignis  Ein Kommentar-Ereignis: Maschinenzeilen und umgezogene aus-Protokolle aussortieren,
+            Sitzung des Ticket-Ordners
             suchen (`orca agent list --worktree path:<Ordner> --json`), per `orca orchestration
             send` benachrichtigen, eine JSONL-Zeile ins Protokoll schreiben.
   lage      Lagebild: letzte Protokollzeilen, Eigen-Zaehlung, Tickets ohne Sitzung (aus dem
@@ -233,6 +234,37 @@ def _ist_maschine(text):
     if erste.startswith(MASCHINEN_ANFAENGE):
         return True
     return bool(LAUFKOPF_RE.match(erste))
+
+
+# Schreiber-Vertrag: halte_tafel.py _KOPF_PROTOKOLL und ziel_zeile_anlegen (#5205).
+# Kein Import: der Workflow-Checkout enthaelt halte_tafel.py nicht.
+# Ganze Schreiber-Form, keine Zitate/Freitexte; feste Feldfolge statt verschachtelter
+# Wiederholung. Jede Feldzeile endet zwingend am naechsten Zeilenumbruch.
+_UMGEZOGENES_PROTOKOLL_RE = re.compile(
+    r"\A\s*?## Halt-Protokoll \d{4}-\d{2}-\d{2} \(ticket-\d+\)"
+    r" \u2014 \S+ \u00b7 aus[^\S\n]*\n"
+    r"Frage: [^\n]*\n"
+    r"Wahl: [^\n]*\n"
+    r"Grund: [^\n]*\n"
+    r"R\u00fcckholweg: [^\n]*\n"
+    r"Gegencheck: [^\n]*\n"
+    r"(?:Verworfen: [^\n]*\n)?"
+    r"Zustand: [^\n]*\n"
+    r"Herkunft: #[0-9]+ \u00b7 \S+ \u00b7 angelegt \d{4}-\d{2}-\d{2}\s*\Z")
+
+
+def _ist_umgezogenes_protokoll(text):
+    """Nur vollstaendiges umgezogenes aus-Protokoll ohne weiteren Inhalt."""
+    return bool(_UMGEZOGENES_PROTOKOLL_RE.match(text.replace("\r\n", "\n")))
+
+
+def _filtergrund(text):
+    """Gemeinsame Filterentscheidung fuer ereignis und trocken, vor der Sitzungssuche."""
+    if _ist_maschine(text):
+        return "leer" if not _text_zeilen(text) else "maschinenzeile"
+    if _ist_umgezogenes_protokoll(text):
+        return "umgezogenes_protokoll"
+    return None
 
 
 def _vorschau(text):
@@ -616,8 +648,8 @@ def kommentar_zustellen(*, ticket, kommentar_id, url, erstellt, autor, text):
              "autor": felder["autor"], "marke": "fremd" if marken_sitzung else "keine",
              "orca_bin": orca_befehl[0],
              "orca_quelle": orca_quelle}
-    if _ist_maschine(felder["text"]):
-        grund = "leer" if not _text_zeilen(felder["text"]) else "maschinenzeile"
+    grund = _filtergrund(felder["text"])
+    if grund is not None:
         _protokoll_schreiben({**basis, "ergebnis": "gefiltert", "grund": grund,
                               "sitzung": None, "verzug_s": None})
         print("ereignis: Kommentar %s an #%s gefiltert (%s); nichts gesendet"
@@ -678,9 +710,10 @@ def cmd_trocken(args):
     del args
     felder = _ereignis_felder()
     felder["text"], marken_sitzung = marke_abtrennen(felder["text"])
-    if _ist_maschine(felder["text"]):
-        print("trocken: Kommentar %s an #%s wuerde gefiltert (Maschinenzeile/leer)"
-              % (felder["kommentar_id"], felder["ticket"]))
+    grund = _filtergrund(felder["text"])
+    if grund is not None:
+        print("trocken: Kommentar %s an #%s wuerde gefiltert (%s)"
+              % (felder["kommentar_id"], felder["ticket"], grund))
         return 0
     sitzung, grund = _sitzung_fuer(felder["ticket"])
     if sitzung is None:

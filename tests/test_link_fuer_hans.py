@@ -372,6 +372,41 @@ def test_rv10_kennung_zufall_je_start(tmp_path, monkeypatch):
     assert lfh._eigener_server(lfh.PORT_DATEI_DIENST, str(schau)) is False  # richtige Kennung, falsche PID
 
 
+def test_server_starten_erbt_nicht_den_ordner_des_aufrufers(tmp_path, monkeypatch):
+    # Rueckverfolgung: Auftrag #5245, Ziel „andere Dauerprozesse, die ohne cwd gestartet werden“.
+    # Faengt: der Datei-Server erbt den Ticket-Ordner des Aufrufers als Arbeitsordner und blockiert so
+    # dessen Loeschung (Windows). Erwartet wird das dauerhafte Dach des Schaufensters, nicht das Schaufenster selbst.
+    aufrufer = tmp_path / "aufrufer"
+    aufrufer.mkdir()
+    schau = tmp_path / "schaufenster"
+    schau.mkdir()
+    lauscht = {"ja": False}
+    aufrufe = []
+
+    class P:
+        pid = 777
+
+    def popen(*args, **kwargs):
+        aufrufe.append((args, kwargs))
+        lauscht["ja"] = True
+        return P()
+    monkeypatch.chdir(aufrufer)
+    monkeypatch.setattr(lfh.subprocess, "Popen", popen)
+    monkeypatch.setattr(lfh, "_port_lauscht", lambda port: lauscht["ja"])
+    monkeypatch.setattr(lfh, "_eigener_server", lambda port, s=None: True)
+
+    lfh._server_starten(str(schau))
+
+    assert len(aufrufe) == 1
+    _args, kwargs = aufrufe[0]
+    cwd = kwargs.get("cwd")
+    assert cwd, "cwd muss gesetzt sein"
+    assert Path(cwd).is_dir()
+    assert Path(cwd).resolve() != aufrufer.resolve()
+    assert Path(cwd).resolve() == schau.parent.resolve()
+    assert Path(cwd).resolve() != schau.resolve()
+
+
 def test_rv10_sperrdatei_kein_fremdeintrag(tmp_path, welt, schau, capsys):
     # Rueckverfolgung: BAUPLAN RV-10 „Datei-Dienst je Rechner“: nur das Schaufenster wird ausgeliefert.
     # Faengt: die eigene Sperrdatei im Baum wurde bei gehaltener Sperre als Fremdeintrag erkannt (Abbruch 2).

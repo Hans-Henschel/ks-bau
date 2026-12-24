@@ -1,7 +1,7 @@
 """W13/#2807 E0: Beispiele 1–8 und 10–15, vor dem Bau absichtlich rot.
 Schreib-Scope: nur diese Datei. Produkt-Abhaengigkeiten (read-only):
 worker_pakete, worker_ideen, worker_ablage, worker_wackler, worker_start,
-worker_tafel, docs/worker/wackler.md und die vier worker_pakete.LISTEN.
+worker_tafel, docs/worker/wackler.md und die fünf worker_pakete.LISTEN.
 Weitere Schreib-Abhaengigkeiten: leer. Conftest bewacht KS_ABLAGE_ORDNER.
 V5: Lastprobe erst vor Landung des Produkt-Baus; jetzt absichtlich ROT.
 

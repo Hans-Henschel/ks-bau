@@ -72,6 +72,8 @@ def halte_parse(text):
                 tage = e.pop("tage")
                 e["alter_tage"] = None if tage is None else int(tage)
                 e['ticket_offen'] = None  # Parser ohne gh-Zustand: explizit unbekannt.
+                # W14 E3 / #5209: Titel erst aus gh, Kurzfassung noch nicht geliefert.
+                e.update(ticket_titel=None, kurz_text=None, kurz_aktuell=None)
                 daten[ziel].append(e)
                 break
         else:
@@ -155,6 +157,29 @@ def tafel_lesen():
 
 
 def halte_auswahl(daten):
+    # W14 E3: einmal je Rohzeile gruppieren, auch geschlossene Tickets behalten.
+    # Quellposition bricht Gleichstände, unbekanntes Alter steht immer hinten.
+    def altersrang(alter):
+        return (alter is None, 0 if alter is None else -alter)
+
+    daten['gruppen'] = {}
+    for key in ('handgriffe', 'protokolle'):
+        zeilen = daten[key]
+        gruppen = {}
+        for i, r in enumerate(zeilen):
+            g = gruppen.setdefault(r['nr'], dict(nr=r['nr'], titel=None, anzahl=0,
+                aeltestes_alter=None, pos=i, eintraege=[]))
+            if not g['titel'] and r.get('ticket_titel'):
+                g['titel'] = r['ticket_titel']
+            g['anzahl'] += 1
+            g['eintraege'].append(i)
+            if r['alter_tage'] is not None:
+                g['aeltestes_alter'] = max(r['alter_tage'],
+                    g['aeltestes_alter'] if g['aeltestes_alter'] is not None else r['alter_tage'])
+        for g in gruppen.values():
+            g['eintraege'].sort(key=lambda i: (altersrang(zeilen[i]['alter_tage']), i))
+        daten['gruppen'][key] = sorted(gruppen.values(),
+            key=lambda g: (altersrang(g['aeltestes_alter']), g['pos']))
     for name, zustand in (('offen_tickets', True), ('geschlossen_tickets', False)):
         daten[name] = {key: sum(r['ticket_offen'] is zustand for r in daten[key])
                        for key in ('handgriffe', 'protokolle')}
@@ -210,20 +235,27 @@ def halte():
     konstanten = tafel_konstanten()
     try:
         tickets = json.loads(aufruf(['gh', 'issue', 'list', '--label', 'halte-offen',
-            '--state', 'all', '--limit', str(HALTE_TICKET_LIMIT), '--json', 'number,state']))
+            '--state', 'all', '--limit', str(HALTE_TICKET_LIMIT), '--json', 'number,state,title']))
         if not isinstance(tickets, list) or len(tickets) >= HALTE_TICKET_LIMIT:
             raise ValueError('Ticket-Zustaende unvollstaendig: Limit 500 oder ungueltige Liste')
         if any(type(t['number']) is not int or t['state'] not in ('OPEN', 'CLOSED') for t in tickets):
             raise ValueError('Ticket-Zustaende ungueltig')
         zustaende = {t['number']: t['state'] == 'OPEN' for t in tickets}
+        titel = {t['number']: t.get('title') for t in tickets}
+        if any(v is not None and not isinstance(v, str) for v in titel.values()):
+            raise ValueError('Ticket-Titel ungueltig')
         daten['ticketzustand_fehler'] = None
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
         # GitHub-Systemgrenze: unbekannt bleibt sichtbar, keine Zeile verschwindet.
-        zustaende = {}
+        zustaende, titel = {}, {}
         daten['ticketzustand_fehler'] = str(exc)
     for key in ('handgriffe', 'protokolle'):
         for r in daten[key]:
             r['ticket_offen'] = zustaende.get(r['nr'])  # fehlendes Ticket ist unbekannt
+            r['ticket_titel'] = titel.get(r['nr'])
+    # W15 E2: vor den Kopien in Kurzliste und Sicht anreichern, nie ein Modell.
+    from cockpit_kurz import anreichern
+    anreichern('halte', daten)
     halte_auswahl(daten)
     daten['grundstellung'] = {'schalter': list(konstanten['SCHLUESSEL']),
         'fest_an': list(konstanten['FESTE_SCHLUESSEL']), 'stellung': konstanten['GRUND_STELLUNG']}
@@ -546,7 +578,7 @@ HEALTH = {"Prometheus": "http://127.0.0.1:9090/-/healthy",
 
 def http_get(url, *, timeout=ZEITGRENZE_S):
     # V2: 120 s an der HTTP-Grenze; der Sammler begrenzt die ganze Quelle.
-    with urlopen(url, timeout=timeout) as antwort:
+    with urlopen(url, timeout=timeout) as antwort:  # noqa: S310 - Feste lokale Monitoring-Endpunkte der Sammler
         return antwort.status, antwort.read()
 
 
@@ -2350,7 +2382,13 @@ def modell_hinweise():
     return daten
 
 
-LESER = {"tafel": tafel_lesen, "wartende": wartende, "halte": halte, "handgriffe": halte,
+def limits():
+    # W13 E3 notwendigkeit: muss; Import erst beim Lesen, kein Orca beim Import.
+    from cockpit_orca_limits import lesen
+    return lesen()
+
+
+LESER = {"limits": limits, "tafel": tafel_lesen, "wartende": wartende, "halte": halte, "handgriffe": halte,
          "wiedervorlagen": wiedervorlagen, "routinen": routinen,
          "tests_quarantaene": tests_quarantaene, "tests_ci": tests_ci,
          "system": system, "leistung": leistung, "graph": graph, "tickets": tickets,

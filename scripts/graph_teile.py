@@ -54,7 +54,10 @@ MITGABE = {
             ("build_task_file", "--build-task-file"),
             ("build_out_dir", "--build-out-dir")),
     "test": (("test_path", "--test-path"),),
-    "pruefung": (("prompt_file", "--prompt-file"), ("native", "--native")),
+    # #5342: `_audit_start()` in scripts/gegencheck.py verlangt Bau-Modell und
+    # Plan-Papier; ohne sie braeche der Lauf erst in der Pruef-Station ab.
+    "pruefung": (("plan_doc", "--plan-doc"), ("build_model", "--build-model"),
+                 ("prompt_file", "--prompt-file"), ("native", "--native")),
     "landung": (),
 }
 

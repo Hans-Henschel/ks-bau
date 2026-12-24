@@ -162,6 +162,13 @@ def test_main_schalter_wird_gelesen_und_nur_im_audit_wirksam(tmp_path, monkeypat
     for art, schalter in (("audit", True), ("audit", False), ("plan", True)):
         puffer = io.StringIO()
         argv = ["--native", "claude", "--prompt-file", str(prompt), "--pruef-art", art]
+        if art == "audit":
+            # #5342: der Audit-Aufruf verlangt Bau-Modell, Ticket und Plan-Papier;
+            # Bau-Modell aus fremder Familie (openai) zum Native claude, damit die
+            # Pruefer-Wahl unveraendert bleibt (der Bauer faellt nicht mit).
+            argv += ["--bau-modell", "openai/gpt-6.1-sol",
+                     "--audit-ticket", "5342",
+                     "--audit-plan-doc", str(prompt)]
         if schalter:
             argv.append("--mit-rueckverfolgung")
         with contextlib.redirect_stdout(puffer), contextlib.redirect_stderr(io.StringIO()):

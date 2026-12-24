@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import sys
+import types
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SCRIPTS = os.path.join(_ROOT, "scripts")
@@ -507,3 +508,77 @@ def test_cli_default_ist_aus():
         "--build-task-file", "a.md", "--build-out-dir", "o",
         "--test-path", "t", "--native", "claude", "--prompt-file", "p"])
     assert args.e2_rueckkanal == "aus"
+
+
+# ---------------------------------------------------------------------------
+# 9: #5343 — roter Test erreicht Log, Zustand und Bau-Auftrag
+# ---------------------------------------------------------------------------
+def _test_node_lauf(monkeypatch, state, returncode, stdout):
+    """Faehrt `test_node` gegen eine pytest-Attrappe; Rueckgabe als State-Delta."""
+    monkeypatch.setattr(g, "_current_head_sha", lambda cwd: "abc")
+    monkeypatch.setattr(g, "_require_test_welle", lambda *a, **k: None)
+    monkeypatch.setattr(g, "_fremd_projekt_datei", lambda baum: False)
+    ergebnis = types.SimpleNamespace(returncode=returncode, stdout=stdout,
+                                     stderr="")
+    monkeypatch.setattr(g.subprocess, "run", lambda *a, **k: ergebnis)
+    return g.test_node(dict(state, test_path="tests"))
+
+
+def test_testfehler_erreicht_den_bauer(tmp_path, monkeypatch):
+    st = _state(tmp_path)
+    fehler = "FAILED tests/a.py::test_x - assert 1 == 2"
+    st.update(_test_node_lauf(monkeypatch, st, 1, fehler + "\n"))
+    st.update(letzte_quelle="test", e2_rueckkanal_scharf=True,
+              e2_maengel=[], e2_task_file=None)
+    cmd, _ = _run_build(monkeypatch, st)
+    ziel = cmd[cmd.index("--task-file") + 1]
+    assert ziel != st["build_task_file"]
+    inhalt = open(ziel, encoding="utf-8").read()
+    assert "## Roter Test des letzten Laufs" in inhalt
+    assert "    " + fehler in inhalt
+
+
+def test_testfehler_veraltet_nicht(tmp_path, monkeypatch):
+    st = _state(tmp_path, pruefen_report=_report(_finding(roh="Mangel A")))
+    _, u1 = _run_build(monkeypatch, st)
+    st.update(u1)
+    assert "Mangel A" in open(st["e2_task_file"], encoding="utf-8").read()
+
+    fehler = "FAILED tests/a.py::test_x - assert 1 == 2"
+    st.update(_test_node_lauf(monkeypatch, st, 1, fehler + "\n"))
+    cmd2, u2 = _run_build(monkeypatch, st)
+    st.update(u2)
+    inhalt = open(cmd2[cmd2.index("--task-file") + 1], encoding="utf-8").read()
+    assert "Mangel A" in inhalt and fehler in inhalt
+
+    st.update(_test_node_lauf(monkeypatch, st, 0, "1 passed\n"))
+    cmd3, u3 = _run_build(monkeypatch, st)
+    st.update(u3)
+    inhalt3 = open(cmd3[cmd3.index("--task-file") + 1], encoding="utf-8").read()
+    assert "Mangel A" in inhalt3
+    assert fehler not in inhalt3
+    assert "Roter Test des letzten Laufs" not in inhalt3
+
+    # Ohne Maengel und mit leerem Block gilt wieder der Original-Auftrag.
+    st.update(e2_maengel=[], test_rot_block=[],
+              e2_task_file=cmd3[cmd3.index("--task-file") + 1])
+    cmd4, _ = _run_build(monkeypatch, st)
+    assert cmd4[cmd4.index("--task-file") + 1] == st["build_task_file"]
+
+
+def test_rot_tor_ablehnung_erreicht_den_bauer(tmp_path, monkeypatch):
+    import rot_tor
+    tor_zeile = "[ROT-TOR] kein neuer Test"
+    monkeypatch.setattr(rot_tor, "rot_tor_pruefen",
+                        lambda *a, **k: (2, "kein neuer Test"))
+    st = _state(tmp_path)
+    st.update(_test_node_lauf(monkeypatch, st, 0, "1 passed\n"))
+    assert st["test_returncode"] == 2
+    assert st["test_rot_block"] == [tor_zeile]
+    st.update(letzte_quelle="test", e2_rueckkanal_scharf=True,
+              e2_maengel=[], e2_task_file=None)
+    cmd, _ = _run_build(monkeypatch, st)
+    ziel = cmd[cmd.index("--task-file") + 1]
+    inhalt = open(ziel, encoding="utf-8").read()
+    assert "## Roter Test des letzten Laufs" in inhalt
+    assert "    " + tor_zeile in inhalt

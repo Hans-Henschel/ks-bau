@@ -707,7 +707,7 @@ def _urteil(kennung, returncode, text, junit_text):
     if not junit_text or not junit_text.strip():
         return "nicht moeglich", "kein lesbares Ergebnis (JUnit-Datei fehlt oder ist leer)"
     try:
-        ET.fromstring(junit_text)
+        ET.fromstring(junit_text)  # noqa: S314 - JUnit-Bericht des eigenen Quarantaene-Prueflaufs
     except ET.ParseError as exc:
         return "nicht moeglich", "kein lesbares Ergebnis (JUnit-Datei nicht lesbar: %s)" % exc
     zeilen = _kurzliste(text)
@@ -736,7 +736,7 @@ def _urteil_neustart(kennung, returncode, text, junit_text):
     if returncode not in (0, 1) or not junit_text:
         return unklar("kein lesbares reguläres Ergebnis (pytest Exit %s)" % returncode)
     try:
-        wurzel = ET.fromstring(junit_text)
+        wurzel = ET.fromstring(junit_text)  # noqa: S314 - JUnit-Bericht des eigenen Neustart-Prueflaufs
     except ET.ParseError as exc:
         return unklar("JUnit-Ergebnis nicht lesbar: %s" % exc)
     faelle = list(wurzel.iter("testcase"))

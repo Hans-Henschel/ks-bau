@@ -346,6 +346,64 @@ def fake(monkeypatch):
     return setze
 
 
+def test_einwand_enden_summieren_ueber_zwei_tickets(fake, capsys):
+    """Nachbar test_zellen_bildung_modell_rolle_aufgabenart hat nur Laufwerte.
+    Faengt: Einzelwerte fehlen, D+G nutzt Hinweise oder zaehlt nur ein Ticket.
+    """
+    werte = []
+    for i, (quelle, art, wert, ticket, tag) in enumerate([
+        ("pi/pruefer", "einwand", "D", "1", "2026-11-02"),
+        ("pi/pruefer", "einwand", "D", "2", "2026-11-02"),
+        ("pi/pruefer", "einwand", "G", "2", "2026-11-02"),
+        ("pi/pruefer", "einwand", "A", "2", "2026-11-02"),
+        ("pi/pruefer", "hinweis", "D", "2", "2026-11-02"),
+        ("pi/pruefer", "unbekannt", "G", "2", "2026-11-02"),
+        ("code-review", "fund", "B", "1", "2026-11-02"),
+        ("code-review", "fund", "D", "2", "2026-11-02"),
+        ("code-review", "fund", "G", "2", "2026-11-02"),
+        ("pi/pruefer", "einwand", "D", "3", "2026-12-01"),
+    ]):
+        werte.append(dict(id="fund-%d" % i, name="fund_einordnung", value=wert,
+            timestamp=tag + "T12:00:00Z", subject=dict(kind="observation", id="alt"),
+            comment="quelle=%s; art=%s; ticket=%s; lauf=laufprobe" % (quelle, art, ticket)))
+    werte.append(dict(id="kaputt", name="fund_einordnung", value="D",
+                      timestamp="2026-11-02T12:00:00Z", comment=None))
+
+    class FundFake(Fake):
+        def __call__(self, methode, pfad, params=None, body=None):
+            if pfad.endswith("/v3/scores") and params["name"] == "fund_einordnung":
+                self.aufrufe.append((pfad, params))
+                # Echter Cursor-Leser muss beide Seiten lesen.
+                return {"data": werte[2:] if params.get("cursor") else werte[:2],
+                        "meta": {} if params.get("cursor") else {"cursor": "weiter"}}
+            return super().__call__(methode, pfad, params, body)
+
+    server = fake(FundFake([]))  # Kein Anker im Fenster: Score-Zeit und Quelle entscheiden.
+    b = mb.bericht(date(2026, 11, 1), date(2026, 11, 3), kosten_lesen=False)
+    enden = b["einwand_enden"]
+    nach_quelle = {z["quelle"]: z for z in enden["pruefer"]}
+    p = nach_quelle["pi/pruefer"]
+    assert p["tickets"] == 2
+    assert [p[k] for k in "ABCDG"] == [1, 0, 0, 2, 1]
+    assert (p["anteil_d_g"]["k"], p["anteil_d_g"]["n"]) == (3, 4)
+    assert p["hinweise"] == p["unbekannt"] == 1
+    assert nach_quelle["code-review"]["B"] == 1
+    assert enden["gesamt"]["tickets"] == 2  # Vereinigung, nicht Summe der Ticketzahlen
+    assert nach_quelle["code-review"]["review_funde"] == 3
+    assert (nach_quelle["code-review"]["anteil_d_g"]["k"],
+            nach_quelle["code-review"]["anteil_d_g"]["n"]) == (2, 3)
+    assert enden["gesamt"]["review_funde"] == 3
+    assert enden["gesamt"]["anteil_d_g"]["k"] == 3
+    assert enden["gesamt"]["anteil_d_g"]["n"] == 4
+    assert enden["unlesbar"] == 1
+    assert "fund_einordnung unlesbar: 1" in capsys.readouterr().err
+    assert "## Einwand-Enden je Prüfer" in mb.text(b)
+    assert "| Summe | 2 |" in mb.text(b)
+    assert len([p for p, q in server.aufrufe if p.endswith("/v3/scores")
+                and q["name"] == "fund_einordnung"]) == 2
+    assert json.loads(json.dumps(b))["einwand_enden"] == enden
+
+
 def test_zellen_bildung_modell_rolle_aufgabenart(fake):
     hs = [huelle(1, "m1", rolle="bauer", fassung="direkt"),
           huelle(2, "m1", attr_rolle="ks-pruefer", attr_fassung="attribut"),

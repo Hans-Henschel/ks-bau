@@ -65,7 +65,8 @@ def _schlange(monkeypatch, *, zweiter_abbruch=False):
             return subprocess.CompletedProcess(args, 0, json.dumps(daten), "")
         if args[:1] == ["api"] and "/check-runs" in args[-1]:
             return subprocess.CompletedProcess(
-                args, 0, json.dumps({"total_count": 1, "check_runs": [_lauf()]}), "")
+                args, 0, ('HTTP/2.0 200 OK\r\nEtag: "e1"\r\n\r\n' if "-i" in args else "")
+                + json.dumps({"total_count": 1, "check_runs": [_lauf()]}), "")
         if args[:2] == ["pr", "comment"]:
             queue_comments.append({"body": welle_merge.MERGIFY_EINREIHEN,
                                    "createdAt": "2026-10-30T10:00:02Z",

@@ -5,9 +5,12 @@ anfragen/_zyklus/_einlassen-Kette laufen, einschliesslich OS-Dateisperre.
 """
 # Rangfolge GL-2e (#2860): Helfer Rang 2 · Landen 3 · Gegencheck 4 · Bau 5 · Tests 6; ab 80 % warten Rang 2 bis 6.
 import ast
+import importlib.util
 import inspect
 import json
 import math
+import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -765,7 +768,8 @@ def test_rang_t10_t17_freigabe_getrennt_und_leser(welt):
     assert len(frei) == 1 and frei[0]["nr"] == ereignisse(verz)[0]["nr"]
     assert frei[0]["laufzeit_sekunden"] == 12 > ereignisse(verz)[0]["wartezeit_sekunden"]
     assert "wartezeit_sekunden" not in frei[0] and "laufzeit_sekunden" not in ereignisse(verz)[0]
-    assert set(frei[0]) - {"runner"} == {"zeit", "form", "ereignis", "nr", "stelle", "set", "rang", "laufzeit_sekunden"}
+    # GL-47 (N1 Punkt 6): jede Zeile traegt zusaetzlich die Herkunftsmarke "stand"
+    assert set(frei[0]) - {"runner"} == {"zeit", "form", "ereignis", "nr", "stelle", "set", "rang", "laufzeit_sekunden", "stand"}
 
 
 def test_rang_t11b_mischbetrieb_juengere_alte_marke(welt):
@@ -951,3 +955,82 @@ def test_kerne_lesen_umgebungsvariable_gewinnt_und_ungueltig_laut(monkeypatch):
         monkeypatch.setenv("KS_KERNE_GESAMT", schlecht)
         with pytest.raises(ValueError):
             sk._kerne_lesen()
+
+
+# --- #5324 Startbremse je Rechner: Grenze aus config/rechner.json je Rechnername ---
+
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_b1_hans_mini_90_andere_80():
+    """Beispiele 1 und 2. Faengt: die Grenze ist eine feste Zahl (hans-mini bekaeme 80); ein Rechner ohne
+    eigenes Feld oder ein unbekannter Name bekommt nicht den Grundwert 80."""
+    assert sk._grenze_lesen("hans-mini") == 90.0
+    for name in ("razer", "hans02", "gibt-es-nicht"):
+        assert sk._grenze_lesen(name) == 80.0
+
+
+def test_b3_feld_fehlt_gibt_grundwert():
+    """Beispiel 3. Faengt: ein Eintrag ohne start_grenze_prozent liefert etwas anderes als 80,0."""
+    rechner = {"x": {"runner_praefix": "p"}}
+    assert sk._grenze_lesen("x", rechner) == 80.0
+
+
+def test_b6_grossschreibung():
+    """Beispiel 6. Faengt: Namensvergleich mit Gross-/Kleinschreibung."""
+    assert sk._grenze_lesen("HANS-MINI") == 90.0
+    assert sk._grenze_lesen("Hans-Mini") == 90.0
+
+
+def test_b7_rechnername_aus_umgebung(monkeypatch):
+    """Beispiel 7. Faengt: leere/Leerzeichen-Variable wird still durch den Hostnamen ersetzt; nicht
+    gesetzte Variable nutzt nicht socket.gethostname()."""
+    for roh in ("", "   "):
+        monkeypatch.setenv("KS_RECHNER_NAME", roh)
+        with pytest.raises(ValueError, match="KS_RECHNER_NAME"):
+            sk._grenze_lesen()
+    monkeypatch.delenv("KS_RECHNER_NAME")
+    monkeypatch.setattr(sk.socket, "gethostname", lambda: "HANS-MINI")
+    assert sk._grenze_lesen() == 90.0
+    monkeypatch.setenv("KS_RECHNER_NAME", "razer")
+    assert sk._grenze_lesen() == 80.0
+
+
+def test_b_grundwert_modul_ist_80_mit_neutralem_namen():
+    """Faengt: tests/conftest.py setzt keinen neutralen Namen; dann saehen Bestandstests auf einem
+    ks-mini-Runner 90 statt 80."""
+    assert os.environ["KS_RECHNER_NAME"] == "test-neutral"
+    assert sk.GRENZE_PROZENT == 80.0 and sk.SCHWELLE == 80.0
+
+
+@pytest.mark.parametrize("name, erwartet", [("hans-mini", "schwelle 90.0"), ("razer", "schwelle 80.0")])
+def test_b5_status_zeigt_grenze(tmp_path, monkeypatch, name, erwartet):
+    """Beispiel 5. Faengt: status zeigt die feste 80 auch auf hans-mini. Die Grenze wird beim Import
+    bestimmt, darum wird das Modul im selben Prozess frisch unter eigenem Namen geladen (kein
+    Kindprozess)."""
+    monkeypatch.setenv("KS_RECHNER_NAME", name)
+    monkeypatch.setenv("KS_START_DIR", str(tmp_path))
+    monkeypatch.delenv("KS_START_KOORDINATION", raising=False)
+    modname = "_sk_b5_frisch"
+    spec = importlib.util.spec_from_file_location(modname, _ROOT / "scripts" / "startkoordination.py")
+    frisch = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, modname, frisch)  # @dataclass braucht den Eintrag; wird zurueckgesetzt
+    spec.loader.exec_module(frisch)
+    assert frisch.status()["modus"] == erwartet
+
+
+def test_b9_einlass_zeile_traegt_grenze_prozent(welt):
+    """Beispiel 9. Faengt: die Einlass-Zeile nennt die wirksame Grenze nicht (Uebergang alter Checkouts
+    waere nicht messbar); Beobachtung ohne null; Feld auch in der Freigabe-Zeile; geaenderte
+    LOG_FORM/CODE_STAND."""
+    verz, zeit, _ = welt
+    t = sk.anfragen("build", "lauf", schwelle=90.0, messer=lambda: 10)
+    zeit[0] += 1
+    sk.freigeben(t)
+    t2 = sk.anfragen("build", "lauf2", schwelle=None, messer=lambda: 10)
+    sk.freigeben(t2)
+    ein = ereignisse(verz)
+    assert [z["grenze_prozent"] for z in ein] == [90.0, None]
+    assert all("grenze_prozent" in z for z in ein)
+    assert all("grenze_prozent" not in z for z in ereignisse(verz, "freigabe"))
+    assert sk.LOG_FORM == 2 and sk.CODE_STAND == "gl47"

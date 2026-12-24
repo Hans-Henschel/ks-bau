@@ -1391,9 +1391,11 @@ def test_merker_kostet_nie_einen_befund(monkeypatch, tmp_path):
 @pytest.mark.skipif(os.name == "nt", reason="bewusst: Konto-Heim (pwd) gibt es nur unter POSIX; Windows bleibt unveraendert")
 def test_vermerk_liegt_im_konto_heim_nicht_im_fremden_home(monkeypatch, tmp_path):
     import clean_child_env as cce
+    import ablage_zustand
     konto = tmp_path / "konto"
     konto.mkdir()
     monkeypatch.setattr(cce, "_konto_home", lambda: konto)
+    monkeypatch.setattr(ablage_zustand, "konto_standardpfad", lambda: str(tmp_path / "anderes_konto"))
     monkeypatch.setenv("HOME", str(tmp_path / "wegwerf"))
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.delenv(pr.SPEICHER_ENV, raising=False)

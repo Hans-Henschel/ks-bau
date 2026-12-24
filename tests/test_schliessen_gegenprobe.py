@@ -35,6 +35,7 @@ def marker_welt(tmp_path, monkeypatch):
     import worker_prueftermin as wp
     import worker_ablage as wa
     from datetime import datetime, timezone
+    monkeypatch.setenv("KS_ABLAGE_ORDNER", str(tmp_path / "ablage_zustand"))
     monkeypatch.setattr(wp, "ROOT", tmp_path)
     monkeypatch.setattr(gp, "_marker_jetzt", lambda: datetime(2026, 12, 15, 12, tzinfo=timezone.utc))
     rel = "docs/vorhaben/bau-system/571-test/BAUPLAN_Test.md"
@@ -50,9 +51,10 @@ def marker_welt(tmp_path, monkeypatch):
     ziel.parent.mkdir(parents=True)
     ziel.write_text(json.dumps(plan), encoding="utf-8")
     jetzt = datetime(2026, 12, 15, 9, tzinfo=timezone.utc)
-    wa.lauf_schreiben("prueftermin", "bericht", "Text", [], False, gestartet=jetzt, beendet=jetzt)
+    lauf_id = wa.lauf_schreiben("prueftermin", "bericht", "Text", [], False, gestartet=jetzt, beendet=jetzt)
     ticket = {"number": 571, "body": "", "comments": [{"body":
         "## Stand\nWartet auf Hans: Nichts\nPrüftermin bei Routine prueftermin: " + rel + " · 2026-12-30"}]}
+    ticket["_test_lauf_id"] = lauf_id
     return ticket, pfad, ziel, plan
 
 
@@ -84,11 +86,11 @@ def marker_pruefen(welt, fehler=None):
         ticket["number"] = 999
     elif fehler == "ausgeblieben":
         with wa._verbindung(schreiben=True) as db:
-            db.execute("UPDATE laeufe SET gestartet='2026-12-01T09:00:00+00:00', beendet='2026-12-01T09:00:00+00:00'")
+            db.execute("UPDATE laeufe SET gestartet='2026-12-01T09:00:00+00:00', beendet='2026-12-01T09:00:00+00:00' WHERE id=?", (ticket["_test_lauf_id"],))
     elif fehler == "nie":
         # Routine ohne Lauf: vorhandene Wegwerf-Zeile umbenennen, keine Test-Loeschung.
         with wa._verbindung(schreiben=True) as db:
-            db.execute("UPDATE laeufe SET routine='andere'")
+            db.execute("UPDATE laeufe SET routine='andere' WHERE id=?", (ticket["_test_lauf_id"],))
     return gp.gegenprobe(ticket, datetime.date(2026, 12, 15))
 
 
@@ -276,6 +278,9 @@ def test_w2_reine_erledigung_ist_kein_traeger():
 def test_w2_ticket_stand_zaehlt_nicht_bei_gegenprobe(body):
     ticket = _t("## Stand\nWartet auf Hans: Nichts")
     ticket["body"] = body
+    # Runde 2 T-E3-8 / E3 Beispiel 4: unbekannte Historie warnt, sperrt aber nicht allein.
+    historie = [("2026-11-12T00:00:00Z", "Alte Stand-Frage" if body else None)]
+    assert gp.gegenprobe(ticket, HEUTE, historie=historie)[0] == "durch"
     assert gp.gegenprobe(ticket, HEUTE)[0] == "durch"
 
 
@@ -714,6 +719,118 @@ def test_5107_t13_nachzug_geklaert_form_hinweis(tmp_path, monkeypatch):
     assert nachzug._geklaert_hinweise(_bericht5107(_gk5107(1, "Fix " + PR5107) + "\n")) == []
     assert nachzug._mini_melden(ordner, "s-t13c", "FERTIG", bericht, False) is None       # Hinweis, kein Block
     assert schlecht in [r for r in ruefe if r["koerper"].startswith("## Stand ")][0]["koerper"]
+
+
+@pytest.mark.parametrize("geaendert", [False, True])
+def test_T_E3_13_luecke_und_schliessen_gleicher_anker(geaendert):
+    """T14 prueft nur Lesen; T6 nur die Gegenprobe, nicht nachtraegliche Abschnittsaenderung."""
+    anker = _hand5107(1, "Wartet auf Hans: Nichts")
+    anker["createdAt"] = anker["updatedAt"] = "2026-12-18T12:00:00Z"
+    body = "Neue Frage" if geaendert else "Alte Frage"
+    historie = [("2026-11-06T00:00:00Z", "Alte Frage"), ("2026-12-19T00:00:00Z", body)]
+    ticket = dict(_ticket5107(anker), body="## Wartet auf Hans\n" + body)
+    zeilen = gp.luecke_vorlagen(ticket, HEUTE5107, historie=historie)
+    mit_auto = dict(ticket, comments=ticket["comments"] + [_auto5107(2)])
+    urteil = gp.gegenprobe(mit_auto, HEUTE5107, historie=historie)
+    assert urteil[:2] == (("gesperrt", "S2") if geaendert else ("durch", ""))
+    assert any("Anker-Probe: " + ("gesperrt S2" if geaendert else "durch") in z for z in zeilen)
+    if geaendert:
+        assert any("Offener Grund" in z and "Neue Frage" in z for z in zeilen)
+        assert any("Hans" in z and "Stand" in z for z in zeilen)
+        assert not any("Erledigt:" in z for z in zeilen)  # freie Frage hat keine Kennung.
+    else:
+        assert not any("Offener Grund" in z for z in zeilen)
+
+
+def test_T_E3_13_luecke_beruecksichtigt_erledigung_nach_anker():
+    """Anker wie _auto_urteil mit danach pruefen; T7 prueft nur Schliessen."""
+    anker = _hand5107(1, "Wartet auf Hans: [frage-a] Welche Farbe?")
+    erledigt = _k5107(2, "Erledigt: frage-a")
+    ticket = _ticket5107(anker, erledigt)
+    zeilen = gp.luecke_vorlagen(ticket, HEUTE5107)
+    assert any("Anker-Probe: durch" in z for z in zeilen)
+    assert not any("Offener Grund" in z for z in zeilen)
+    # Die reine Erledigt-Zeile ist ein eigener Luecken-Kommentar (S5), kein Hand-Traeger;
+    # sie wird zusaetzlich belegt geklaert, ohne die S2-/Anker-Pruefung zu ersetzen.
+    auto = _auto5107(3, [_gk5107(2, "Antwort belegt in " + PR5107)])
+    assert gp.gegenprobe(_ticket5107(anker, erledigt, auto), HEUTE5107)[0] == "durch"
+
+
+@pytest.mark.parametrize("wert", ["-", "—", "Nichts.", "Welche Farbe?"])
+def test_T_E3_14_luecke_freie_zeile_wie_gegenprobe(wert):
+    """T-E3-13 prueft Abschnittshistorie, nicht leere freie Kommentar-Werte."""
+    ticket = _ticket5107(_hand5107(1, "Wartet auf Hans: " + wert))
+    zeilen = gp.luecke_vorlagen(ticket, HEUTE5107)
+    urteil = gp.gegenprobe(ticket, HEUTE5107)
+    offen = wert == "Welche Farbe?"
+    assert any("Offener Grund" in z for z in zeilen) == offen
+    assert urteil[:2] == (("gesperrt", "S2") if offen else ("durch", ""))
+    if offen:
+        assert any(wert in z and "Offener Grund" in z for z in zeilen)
+        assert wert in urteil[2]
+
+
+@pytest.mark.parametrize("wert", ["-", "—", "Nichts."])
+def test_T_E3_16_luecke_nennt_benannten_leerwert(wert):
+    """Nachbar T-E3-14 hat keine Kennung; benannte Gruende brauchen ausdrueckliche Erledigung."""
+    ticket = _ticket5107(_hand5107(1, "Wartet auf Hans: [frage-a] " + wert))
+    assert gp.gegenprobe(ticket, HEUTE5107)[:2] == ("gesperrt", "S2")
+    zeilen = gp.luecke_vorlagen(ticket, HEUTE5107)
+    assert "Offener Grund [frage-a]: " + wert in zeilen
+    assert "  Erledigt: frage-a" in zeilen
+
+
+@pytest.mark.parametrize("historie", [None, [
+    ("2026-11-06T00:00:00Z", "Alte Frage"), ("2026-12-19T00:00:00Z", "Neue Frage"),
+]])
+def test_T_E3_14_luecke_abschnitt_nur_mit_sperrwirkung(historie):
+    """T-E3-13 hat Hand-Anker mit Historie, nicht einen freien Abschnitt neben Auto-Stand."""
+    anker = _auto5107(1)
+    anker["createdAt"] = anker["updatedAt"] = "2026-12-18T12:00:00Z"
+    ticket = dict(_ticket5107(anker), body="## Wartet auf Hans\nNeue Frage")
+    zeilen = gp.luecke_vorlagen(ticket, HEUTE5107, historie=historie)
+    urteil = gp.gegenprobe(ticket, HEUTE5107, historie=historie)
+    assert any("Offener Grund" in z for z in zeilen) == (historie is not None)
+    assert urteil[:2] == (("gesperrt", "S2") if historie is not None else ("durch", ""))
+
+
+@pytest.mark.parametrize("kaputt", [
+    {"body": "", "comments": []},
+    ["kein Objekt"],
+    {"number": NR5107, "body": "", "comments": [{"body": 7}]},
+])
+@pytest.mark.parametrize("weg", ["angebote", "luecke"])
+def test_T_E3_15_kaputte_antwort_bleibt_lokal(monkeypatch, capsys, kaputt, weg):
+    """T14 treibt nur gueltiges luecke; Angebots-Test prueft Sperrurteil, nicht kaputte Antworten."""
+    import types
+    import ticket_sitzung as ts
+
+    gut = _ticket5107(_hand5107(1, "Wartet auf Hans: Nichts"))
+    gelesen, historien = [], []
+
+    def lesen(*args):
+        gelesen.append(args[2])
+        return kaputt if args[2] == "1" else gut
+
+    original = ts.wartet_marke.historie_fuer
+
+    def historie(*args):
+        historien.append(args[1])
+        return original(*args)
+
+    monkeypatch.setattr(ts, "_lage_gh_json", lesen)
+    monkeypatch.setattr(ts.wartet_marke, "historie_fuer", historie)
+    monkeypatch.setattr(ts, "_gh", lambda *a, **k: pytest.fail("kein echtes gh"))
+    monkeypatch.setattr(ts, "_angebote_gegenprobe_protokoll", lambda *a: None)
+    if weg == "angebote":
+        angebote, fehler = ts._angebote_gegenprobe("9", {ts.ANGEBOT_SCHLIESSEN: ["1", "2"]})
+        assert angebote == {ts.ANGEBOT_SCHLIESSEN: ["2"]}
+        assert len(fehler) == 1 and "#1 nicht gelesen" in fehler[0]
+        assert gelesen == ["1", "2"] and historien == [NR5107]
+    else:
+        assert ts.cmd_luecke(types.SimpleNamespace(nr="1")) == 2
+        assert "luecke #1 nicht lesbar" in capsys.readouterr().err
+        assert gelesen == ["1"] and not historien  # Formfehler erreichen die Historien-Lesung nie.
 
 
 def test_5107_t14_luecke_liest_nur(monkeypatch, capsys):

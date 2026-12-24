@@ -1,4 +1,5 @@
 """#3236 E9.3/E9.4: echte Konsumenten, nur Modell/GitHub an der Grenze ersetzt."""
+import copy
 import json
 import io
 from contextlib import redirect_stdout, redirect_stderr
@@ -216,6 +217,31 @@ def test_s14_s17_a_beleg_ohne_falsche_sperre(werk, beleg):
         "code-review · cr-laufprobe-1 · A · " + beleg)[0] == []
 
 
+@pytest.mark.parametrize("beleg,gueltig", [
+    ("scripts/pruef_zeilen.py:240", True), ("commit abcdef1234", True),
+    ("https://github.com/Hans-Henschel/kalter-stern/issues/3639#issuecomment-1", True),
+    ("widersprochen", False), ("", False), ("12:30", False), ("Beleg:5", False),
+])
+def test_gegenposition_mit_beleg_ist_gueltig_ohne_beleg_mangel(werk, beleg, gueltig):
+    """Nachbar test_s14_s17_a_beleg_ohne_falsche_sperre prueft A, nicht G.
+    Faengt: G wird als unlesbar verworfen bzw. ohne Fundstelle akzeptiert.
+    """
+    _, daten = werk
+    fid = "gc-%s-r1-s0-v1-1" % daten["lauf"]
+    daten["quellen"] = {"cli/modell": dict(status="erfolgreich", bericht="gc.md", fund_ids=[fid])}
+    body = pz.baue_kommentar(
+        station="audit", pruef_kennung=daten["lauf"], fingerabdruck=daten["fingerabdruck"],
+        plan_paare=daten["plan_paare"], urteile=[("pruefer", "GO")],
+        fundstelle="gc.md", einwaende=[], antwort=[pz.audit_inventar_text(daten)])
+    maengel, inventare = pz.audit_fund_abgleich(
+        [{"body": body}], daten["ticket"], "cli/modell · %s · G · %s" % (fid, beleg))
+    assert len(inventare) == 1
+    if gueltig:
+        assert maengel == []
+    else:
+        assert any("G ohne Beleg der Gegenposition" in m for m in maengel)
+
+
 def test_s8_inventar_und_patch_urteil_verlustfrei(werk, issue):
     """Nachbar test_zwei_automatische_lauefe_behalten_nogo_fund_trotz_cr_ausfall
     nutzt keine @-Werte; hier veraenderte Zitat-Schutz das Inventar beim Lesen."""
@@ -348,6 +374,36 @@ def test_ausfall_mit_akte_nie_nullfund(werk, monkeypatch, fehler):
     assert ("fehlgeschlagen" in q["akte"]) == (fehler == "akte")
 
 
+def test_code_review_ausfall_nennt_anbieter_ursache(werk):
+    """#5345 Runde 2: Nachbar test_ausfall_mit_akte_nie_nullfund prueft nur Status
+    und ID-Leere. Fehler: Akte und Inventar nennen nur 1/1/run_error, obwohl der
+    Lauf selbst den Fehlertext (strukturierter_fehler_text) liefert.
+    """
+    repo, daten = werk
+    ursache = "rate_limit_event status=rejected (hartes Limit erreicht)"
+    aufrufe = []
+
+    def runner(root, argv):
+        if root == repo and "add-ausfall" in argv:
+            aufrufe.append(argv)
+            return SimpleNamespace(returncode=0, stdout="Akte: docs/befunde/probe.md",
+                                   stderr="")
+        envelope = json.loads(_antwort("[]").stdout)
+        envelope["meta"]["returncode"] = 1
+        envelope["meta"]["run_status"] = "run_error"
+        envelope["meta"]["strukturierter_fehler_text"] = ursache
+        return SimpleNamespace(returncode=1, stdout=json.dumps(envelope), stderr="")
+
+    q = cr.pruefen(repo, daten, runner=runner)
+    assert q["status"] == "ausfall" and q["fund_ids"] == []
+    assert q["grund"].startswith(
+        "Code-Review-Ausfall: Adapter-/Prozessausfall: 1/1/run_error")
+    assert q["grund"].endswith(" · Ursache: " + ursache)
+    assert len(aufrufe) == 1
+    argv = aufrufe[0]
+    assert argv[argv.index("--grund") + 1] == q["grund"]
+
+
 @pytest.mark.parametrize("ort", ["fund", "stderr", "meta"])
 def test_secret_in_vollausgabe_wird_vor_jeder_ablage_gesperrt(werk, ort):
     """#3236 E9.3: Nachbar test_ausfall_mit_akte_nie_nullfund prueft nur Bericht.
@@ -383,6 +439,33 @@ def test_secret_in_vollausgabe_wird_vor_jeder_ablage_gesperrt(werk, ort):
     assert "Secret" in q["grund"] and writes
     for pfad in writes:
         assert geheim not in pfad.read_text(encoding="utf-8")
+
+
+def test_ursache_mit_secret_wird_gesperrt(werk, monkeypatch):
+    """#5345 Runde 2 Absicherung: Nachbar
+    test_secret_in_vollausgabe_wird_vor_jeder_ablage_gesperrt sperrt Secrets in
+    der Rohausgabe. Fehler: ein Secret aus stderr_tail gelangt ueber die an den
+    Akten-Grund angehaengte Ursache in Akte, Rohbeleg oder Inventar.
+    """
+    repo, daten = werk
+    geheim = "ghp_" + "Z" * 36  # synthetisches Scanner-Muster, kein Zugangswert
+    finding = _finding()
+    finding.update(verdict=None, raw_output="Lauf beendet", stderr_tail=geheim)
+    aufrufe = []
+
+    def runner(root, argv):
+        aufrufe.append(argv)
+        return SimpleNamespace(returncode=0, stdout="Akte: docs/befunde/probe.md", stderr="")
+
+    monkeypatch.setattr(cr, "_lauf", runner)
+    quelle, q = cr.fremde_quelle(repo, daten, finding, "1")
+    assert q["status"] == "ausfall"
+    assert q["grund"].endswith(" · Ursache: gesperrte Ausgabe (Secret-Muster)")
+    assert geheim not in q["grund"] and geheim not in q["akte"]
+    assert len(aufrufe) == 1
+    argv = aufrufe[0]
+    assert geheim not in argv[argv.index("--grund") + 1]
+    assert geheim not in (repo / q["bericht"]).read_text(encoding="utf-8")
 
 
 def test_json_escaptes_token_nicht_im_bericht(werk):
@@ -597,6 +680,33 @@ def test_fremder_pflichtpruefer_ausfall_hat_wahren_bericht_und_aktenstatus(
         assert q["akte"] == "Akte: docs/befunde/probe.md"
     daten["quellen"][quelle] = q
     assert pz.audit_inventar_pruefen(daten, "3392") is daten
+
+
+def test_pflichtpruefer_ausfall_nennt_ursache(werk, monkeypatch):
+    """#5345 Runde 2: Nachbar
+    test_fremder_pflichtpruefer_ausfall_hat_wahren_bericht_und_aktenstatus prueft
+    nur Exit-Codes und Note im Bericht. Fehler: der Akten-Grund nennt nur die
+    Exit-Codes, obwohl note/stderr_tail des Befunds die Ursache tragen.
+    """
+    repo, daten = werk
+    ursache = "rate_limit_event status=rejected (hartes Limit erreicht)"
+    finding = _finding()
+    finding.update(verdict=None, raw_output="Lauf beendet", note=ursache)
+    aufrufe = []
+
+    def runner(root, argv):
+        aufrufe.append(argv)
+        return SimpleNamespace(returncode=0, stdout="Akte: docs/befunde/probe.md", stderr="")
+
+    monkeypatch.setattr(cr, "_lauf", runner)
+    quelle, q = cr.fremde_quelle(repo, daten, finding, "1")
+    assert q["status"] == "ausfall" and q["fund_ids"] == []
+    assert q["grund"].startswith(
+        "Pflichtpruefer-Ausfall: Adapter-Exit=0, Prozess-Exit=0, Urteil=None")
+    assert q["grund"].endswith(" · Ursache: " + ursache)
+    assert len(aufrufe) == 1
+    argv = aufrufe[0]
+    assert argv[argv.index("--grund") + 1] == q["grund"]
 
 
 @pytest.mark.parametrize("fundart", ["einwaende", "hinweise"])
@@ -1095,3 +1205,560 @@ def test_leichte_audit_auswahl_filtert_bauhersteller_auch_aus_reserve(monkeypatc
         pruef_art="audit", pruef_stufe="leicht")
     assert paar == [("claude", "claude-opus-5-5")]
     assert all("openai" not in m for _, m in reserve)
+
+
+def _5261_kommentar(daten, *, quellen=None, abgeschlossen=True):
+    daten = copy.deepcopy(daten)
+    daten["quellen"] = quellen if quellen is not None else {
+        "code-review": dict(status="erfolgreich", bericht="cr.md", fund_ids=[])}
+    daten["abgeschlossen"] = abgeschlossen
+    return {"body": pz.baue_kommentar(
+        station="audit", pruef_kennung=daten["lauf"], fingerabdruck=daten["fingerabdruck"],
+        plan_paare=daten["plan_paare"], urteile=[("pruefer", "GO")],
+        fundstelle="cr.md", einwaende=[], antwort=[pz.audit_inventar_text(daten)])}
+
+
+@pytest.mark.parametrize("origin_aktuell,art", [
+    (True, "neu"), (False, "neu"), (True, "gross_md"), (True, "geloescht"),
+])
+def test_5261_papier_nach_merge_landung_frei(werk, origin_aktuell, art):
+    """#5261: Papier nach gelandetem Merge-Commit ist frei, unabhaengig vom Holen."""
+    repo, daten = werk
+    ticket = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    if origin_aktuell:
+        _git(repo, "checkout", "-b", "landung", "origin/main")
+        _git(repo, "merge", "--no-ff", ticket, "-m", "Merge Ticket")
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _git(repo, "checkout", ticket)
+    if art == "neu":
+        ziel = repo / "docs" / "notiz.md"
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        ziel.write_text("# Nachtrag\n", encoding="utf-8")
+        _git(repo, "add", ".")
+        erwartet = "docs/notiz.md"
+    elif art == "gross_md":
+        ziel = repo / "docs" / "GROSS.MD"
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        ziel.write_text("# Gross\n", encoding="utf-8")
+        _git(repo, "add", ".")
+        erwartet = "docs/GROSS.MD"
+    else:
+        _git(repo, "rm", "plan.md")
+        erwartet = "plan.md"
+    _git(repo, "commit", "-m", "Papier")
+    hinweise = []
+    maengel = ts._audit_funde_maengel(
+        repo, "3392", "## Prüf-Funde\nkeine Funde\n", [_5261_kommentar(daten)],
+        hinweise=hinweise)
+    assert maengel == []
+    if origin_aktuell:
+        assert len(hinweise) == 1 and erwartet in hinweise[0]
+        assert "Papier mit neuem Inhalt" in hinweise[0]
+    else:
+        assert hinweise == []
+
+
+def test_5261_papier_nach_squash_und_rebase_frei(werk):
+    """#5261: nach Squash-Landung faellt der Code im Rebase weg, Papier bleibt frei."""
+    repo, daten = werk
+    ticket = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    _git(repo, "checkout", "-b", "landung", "origin/main")
+    (repo / "code.py").write_text("x = 2\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "Squash Landung")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", ticket)
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "notiz.md").write_text("# Papier\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Papier")
+    kommentar = _5261_kommentar(daten)
+    uebergabe = "## Prüf-Funde\nkeine Funde\n"
+    assert ts._audit_funde_maengel(repo, "3392", uebergabe, [kommentar]) == []
+    _git(repo, "rebase", "origin/main")
+    hinweise = []
+    assert ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [kommentar], hinweise=hinweise) == []
+    assert len(hinweise) == 1 and "docs/notiz.md" in hinweise[0]
+    assert "Papier mit neuem Inhalt" in hinweise[0]
+
+
+@pytest.mark.parametrize("fall,datei", [
+    ("committed", "code.py"), ("uncommitted", "code.py"),
+    ("unversioniert", "neu.py"), ("geloescht", "code.py"),
+    ("umbenannt", "code.py"), ("testdatei", "tests/test_neu.py"),
+    ("text", "notiz.txt"),
+])
+def test_5261_code_im_patch_bleibt_gesperrt(werk, fall, datei):
+    """#5261: Code, Test, Nicht-Markdown oder Umbenennung aus Code sperrt."""
+    repo, daten = werk
+    kommentar = _5261_kommentar(daten)
+    uebergabe = "## Prüf-Funde\nkeine Funde\n"
+    if fall == "committed":
+        (repo / "code.py").write_text("x = 3\n", encoding="utf-8")
+        _git(repo, "commit", "-am", "code")
+    elif fall == "uncommitted":
+        (repo / "code.py").write_text("x = 3\n", encoding="utf-8")
+    elif fall == "unversioniert":
+        (repo / "neu.py").write_text("neu = 1\n", encoding="utf-8")
+    elif fall == "geloescht":
+        _git(repo, "rm", "code.py")
+    elif fall == "umbenannt":
+        _git(repo, "mv", "code.py", "code.md")
+    elif fall == "testdatei":
+        (repo / "tests").mkdir(exist_ok=True)
+        (repo / "tests" / "test_neu.py").write_text(
+            "def test_x():\n    assert True\n", encoding="utf-8")
+        _git(repo, "add", ".")
+    else:
+        (repo / "notiz.txt").write_text("Text\n", encoding="utf-8")
+    maengel = ts._audit_funde_maengel(repo, "3392", uebergabe, [kommentar])
+    assert any("Code/Test im Patch" in m and datei in m for m in maengel), maengel
+    assert any("Baum" in m for m in maengel), maengel
+
+
+@pytest.mark.parametrize("committen", [True, False])
+def test_5261_code_ausserhalb_des_bereichs_gesperrt(werk, committen):
+    """#5261: Vergleich gegen ganzen Baum; enges Inventar laesst Code nicht durch."""
+    repo, daten = werk
+    eng = copy.deepcopy(daten)
+    eng["bereich"] = ["scripts"]
+    eng["baum"] = ts._audit_baum(repo, ["scripts"])
+    kommentar = _5261_kommentar(eng)
+    (repo / "code.py").write_text("x = 7\n", encoding="utf-8")
+    if committen:
+        _git(repo, "commit", "-am", "Code ausserhalb")
+    maengel = ts._audit_funde_maengel(
+        repo, "3392", "## Prüf-Funde\nkeine Funde\n", [kommentar])
+    assert any("Baum" in m for m in maengel), maengel
+    assert any("Code/Test im Patch" in m and "code.py" in m for m in maengel), maengel
+
+
+@pytest.mark.parametrize("regel_pfad", ["regeln/x.md", "Regeln/X.MD", "AGENTS.md"])
+def test_5261_regel_papier_gesperrt_bis_neues_audit(werk, regel_pfad):
+    """#5261: Regel-Papier sperrt; neues Audit oeffnet; Plan-Papier bleibt frei."""
+    repo, daten = werk
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    ziel = repo / regel_pfad
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    ziel.write_text("# Regel\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Regel-Papier")
+    uebergabe = "## Prüf-Funde\nkeine Funde\n"
+    maengel = ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [_5261_kommentar(daten)])
+    assert any("Regel-Papier" in m and regel_pfad in m and "neues Audit" in m
+               for m in maengel), maengel
+    neu = cr.kontext(repo, "3392", "laufneu", ["plan.md"])
+    assert ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [_5261_kommentar(neu)]) == []
+    # Grenze: neue Entscheidung in einem Plan-Papier ist am Pfad nicht erkennbar.
+    _git(repo, "checkout", "-b", "planfrei", "origin/main")
+    plan = repo / "docs" / "vorhaben" / "bau-system" / "5261-x" / "NEU.md"
+    plan.parent.mkdir(parents=True, exist_ok=True)
+    plan.write_text("# Neue Entscheidung\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Plan-Papier")
+    hinweise = []
+    assert ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [_5261_kommentar(daten)], hinweise=hinweise) == []
+    assert len(hinweise) == 1
+    assert str(plan.relative_to(repo)).replace("\\", "/") in hinweise[0]
+    assert "Papier mit neuem Inhalt" in hinweise[0]
+
+
+@pytest.mark.parametrize("fall", ["fund", "offen", "ohne_cr"])
+def test_5261_vorpruefungen_bleiben_mangel(werk, fall):
+    """#5261: Fund-Einordnung, Abschluss und code-review sperren vor dem Zweig."""
+    repo, daten = werk
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "notiz.md").write_text("# Papier\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Papier")
+    uebergabe = "## Prüf-Funde\nkeine Funde\n"
+    if fall == "fund":
+        fund = "%s-f1" % daten["lauf"]
+        quellen = {"code-review": dict(
+            status="erfolgreich", bericht="cr.md", fund_ids=[fund])}
+        kommentar = _5261_kommentar(daten, quellen=quellen)
+        maengel = ts._audit_funde_maengel(repo, "3392", uebergabe, [kommentar])
+        assert any("fehlende Einordnung" in m and fund in m for m in maengel), maengel
+    elif fall == "offen":
+        kommentar = _5261_kommentar(daten, abgeschlossen=False)
+        maengel = ts._audit_funde_maengel(repo, "3392", uebergabe, [kommentar])
+        assert any("nicht abgeschlossen" in m for m in maengel), maengel
+    else:
+        quellen = {"pruefer": dict(
+            status="erfolgreich", bericht="p.md", fund_ids=[])}
+        kommentar = _5261_kommentar(daten, quellen=quellen)
+        maengel = ts._audit_funde_maengel(repo, "3392", uebergabe, [kommentar])
+        assert any("code-review fehlt" in m for m in maengel), maengel
+
+
+@pytest.mark.parametrize("fall", ["regel", "git"])
+def test_5261_unlesbare_liste_ist_mangel(werk, tmp_path_factory, monkeypatch, fall):
+    """#5261: unlesbare Regel-Pfadliste oder Dateiliste geben nie still frei."""
+    repo, daten = werk
+    uebergabe = "## Prüf-Funde\nkeine Funde\n"
+    if fall == "regel":
+        import pruef_stufe
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        (repo / "docs").mkdir(exist_ok=True)
+        (repo / "docs" / "notiz.md").write_text("# Papier\n", encoding="utf-8")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "Papier")
+        monkeypatch.setattr(pruef_stufe, "REGEL_QUELLE",
+                            tmp_path_factory.mktemp("fehlt") / "fehlt.py")
+        maengel = ts._audit_funde_maengel(
+            repo, "3392", uebergabe, [_5261_kommentar(daten)])
+        assert maengel and any("Regel-Pfadliste" in m and "neues Audit" in m
+                               for m in maengel), maengel
+    else:
+        kein = tmp_path_factory.mktemp("kein_repo")
+        maengel = ts._audit_funde_maengel(
+            kein, "3392", uebergabe, [_5261_kommentar(daten)])
+        assert maengel and any("nicht lesbar" in m for m in maengel), maengel
+
+
+def test_5261_hinweis_nur_im_papier_zweig(werk):
+    """#5261: sichtbare Zeile nur im Papier-Zweig, nie bei Mangel oder Gleichheit."""
+    repo, daten = werk
+    uebergabe = "## Prüf-Funde\nkeine Funde\n"
+    kommentar = _5261_kommentar(daten)
+    hinweise = []
+    assert ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [kommentar], hinweise=hinweise) == []
+    assert hinweise == []
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "a.md").write_text("# A\n", encoding="utf-8")
+    (repo / "plan.md").write_text("# Testplan neu\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Papier")
+    hinweise = []
+    assert ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [kommentar], hinweise=hinweise) == []
+    assert len(hinweise) == 1
+    assert "docs/a.md" in hinweise[0] and "plan.md" in hinweise[0]
+    assert "Papier mit neuem Inhalt" in hinweise[0] and "Audit" in hinweise[0]
+    (repo / "code.py").write_text("x = 9\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "Code")
+    hinweise = []
+    maengel = ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [kommentar], hinweise=hinweise)
+    assert maengel and hinweise == []
+
+
+@pytest.mark.parametrize("art", ["committet", "uncommittet", "unversioniert", "nach_fetch"])
+def test_5261_regel_papier_bei_veraltetem_origin_main_gesperrt(werk, art):
+    """#5261 Fund a: Regel-Papier sperrt bei veraltetem origin/main auch bei gleichem Abdruck."""
+    repo, daten = werk
+    ticket = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    # Code gelandet: Merge auf einem Zweig, origin/main lokal noch nicht geholt
+    # (ausser im Fetch-Fall, der den geholten Stand nachstellt).
+    _git(repo, "checkout", "-b", "landung", "origin/main")
+    _git(repo, "merge", "--no-ff", ticket, "-m", "Merge Ticket")
+    gelandet = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", ticket)
+    ziel = repo / "regeln" / "neu.md"
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    ziel.write_text("# Neue Regel\n", encoding="utf-8")
+    if art == "unversioniert":
+        pass
+    elif art == "uncommittet":
+        _git(repo, "add", "regeln/neu.md")
+    else:
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "Regel-Papier")
+    if art == "nach_fetch":
+        _git(repo, "update-ref", "refs/remotes/origin/main", gelandet)
+    maengel = ts._audit_funde_maengel(
+        repo, "3392", "## Prüf-Funde\nkeine Funde\n", [_5261_kommentar(daten)])
+    assert any("Regel-Papier" in m and "regeln/neu.md" in m
+               and "erst committen, dann neues Audit" in m for m in maengel), maengel
+
+
+def test_5261_regel_papier_nach_neuem_audit_geaendert_gesperrt(werk):
+    """#5261 Fund b: Audit eines Papier-Patches oeffnet keine spaetere Regel-Aenderung."""
+    repo, daten = werk
+    uebergabe = "## Prüf-Funde\nkeine Funde\n"
+    # Code gelandet; eigener Patch ist nur noch Papier (Abdruck bleibt leer).
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    ziel = repo / "regeln" / "x.md"
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    ziel.write_text("# Regel v1\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Regel v1")
+    papier = cr.kontext(repo, "3392", "laufpapier", ["plan.md"])
+    ziel.write_text("# Regel v2\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "Regel v2")
+    maengel = ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [_5261_kommentar(papier)])
+    assert any("Regel-Papier" in m and "regeln/x.md" in m
+               and "erst committen, dann neues Audit" in m for m in maengel), maengel
+    neu = cr.kontext(repo, "3392", "laufneu", ["plan.md"])
+    assert ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [_5261_kommentar(neu)]) == []
+    # Nicht lesbarer kopf im Inventar ist Mangel, nie frei.
+    kaputt = copy.deepcopy(neu)
+    kaputt["kopf"] = "d" * 40
+    assert any("Regel-Papier" in m and "regeln/x.md" in m
+               for m in ts._audit_funde_maengel(
+                   repo, "3392", uebergabe, [_5261_kommentar(kaputt)]))
+    # Regel mit Code zusammen auditiert, danach nur Papier: frei.
+    _git(repo, "checkout", "-b", "regelbasis", "origin/main")
+    (repo / "regeln").mkdir(exist_ok=True)
+    (repo / "regeln" / "r.md").write_text(
+        "Zeile 1\nZeile 2\nZeile 3\nZeile 4\nZeile 5\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Regelbasis")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "-b", "ticket_rebase", "origin/main")
+    (repo / "regeln" / "r.md").write_text(
+        "Zeile 1\nZeile 2\nZeile 3\nZeile 4\neigene 5\n", encoding="utf-8")
+    (repo / "code.py").write_text("x = 5\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "eigener Bau")
+    audit = cr.kontext(repo, "3392", "laufrebase", ["plan.md"])
+    kommentar = _5261_kommentar(audit)
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "notiz.md").write_text("# Papier\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Papier danach")
+    assert ts._audit_funde_maengel(repo, "3392", uebergabe, [kommentar]) == []
+    # Konfliktfreier Rebase auf fremde Aenderung derselben Regel-Datei:
+    # die Pruefung lief vorher (frei), der Rebase prueft nicht erneut, der
+    # PR-Diff traegt nur den eigenen Text.
+    _git(repo, "checkout", "-b", "fremd_regel", "origin/main")
+    (repo / "regeln" / "r.md").write_text(
+        "fremd 1\nZeile 2\nZeile 3\nZeile 4\nZeile 5\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "fremde Regel")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "ticket_rebase")
+    _git(repo, "rebase", "origin/main")
+    assert _git(repo, "rev-parse", "HEAD") != audit["kopf"]
+    eigen = _git(repo, "diff", "origin/main...HEAD", "--", "regeln/r.md")
+    plus = [z for z in eigen.splitlines()
+            if z.startswith("+") and not z.startswith("+++")]
+    minus = [z for z in eigen.splitlines()
+             if z.startswith("-") and not z.startswith("---")]
+    assert plus == ["+eigene 5"] and minus == ["-Zeile 5"], eigen
+    # Spaeterer zweiter Aufruf vergleicht den neu aufgesetzten Blob mit kopf:
+    # Mangel (offene Folge, fail-closed).
+    assert any("Regel-Papier" in m and "regeln/r.md" in m
+               for m in ts._audit_funde_maengel(
+                   repo, "3392", uebergabe, [kommentar]))
+    # Rebase auf fremde Aenderung ohne Regel-Datei: frei.
+    _git(repo, "checkout", "-b", "ticket_rebase2", "origin/main")
+    (repo / "regeln" / "r.md").write_text(
+        "fremd 1\nZeile 2\nZeile 3\nZeile 4\neigene 5b\n", encoding="utf-8")
+    (repo / "code.py").write_text("x = 8\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "eigener Bau 2")
+    audit2 = cr.kontext(repo, "3392", "laufrebase2", ["plan.md"])
+    kommentar2 = _5261_kommentar(audit2)
+    _git(repo, "checkout", "-b", "fremd_ohne_regel", "origin/main")
+    (repo / "fremd.py").write_text("fremd = 1\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "fremder Code")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "ticket_rebase2")
+    _git(repo, "rebase", "origin/main")
+    assert ts._audit_funde_maengel(repo, "3392", uebergabe, [kommentar2]) == []
+    # Uncommittet/unversioniert auditiert: Mangel; Committen allein reicht nicht;
+    # erst committen, dann neues Audit ist frei.
+    _git(repo, "checkout", "-b", "ohne_regel", daten["basis"])
+    _git(repo, "update-ref", "refs/remotes/origin/main", daten["basis"])
+    y = repo / "regeln" / "y.md"
+    y.parent.mkdir(parents=True, exist_ok=True)
+    y.write_text("# Neu\n", encoding="utf-8")
+    unver = cr.kontext(repo, "3392", "laufu1", ["plan.md"])
+    unver_k = _5261_kommentar(unver)
+    assert any("Regel-Papier" in m and "regeln/y.md" in m
+               and "erst committen, dann neues Audit" in m
+               for m in ts._audit_funde_maengel(
+                   repo, "3392", uebergabe, [unver_k]))
+    _git(repo, "add", "regeln/y.md")
+    assert any("Regel-Papier" in m and "regeln/y.md" in m
+               for m in ts._audit_funde_maengel(
+                   repo, "3392", uebergabe, [unver_k]))
+    _git(repo, "commit", "-m", "Regel y")
+    assert any("Regel-Papier" in m and "regeln/y.md" in m
+               for m in ts._audit_funde_maengel(
+                   repo, "3392", uebergabe, [unver_k]))
+    neu_u = cr.kontext(repo, "3392", "laufu2", ["plan.md"])
+    assert ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [_5261_kommentar(neu_u)]) == []
+
+
+def test_5261_regel_papier_verschobene_zeile_gesperrt(werk):
+    """#5261 Audit-Fund a: verschobene Regel-Zeile ist neuer Inhalt, Blob sperrt."""
+    repo, _ = werk
+    uebergabe = "## Prüf-Funde\nkeine Funde\n"
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    r = repo / "regeln" / "r.md"
+    r.parent.mkdir(parents=True, exist_ok=True)
+    r.write_text("# A\n# B\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Regelbasis")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    r.write_text("# A\nX darf ohne Audit\n# B\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "Regel unter A")
+    audit = cr.kontext(repo, "3392", "lauf12", ["plan.md"])
+    # Dieselbe Zeile an eine andere Stelle derselben Datei verschoben.
+    r.write_text("# A\n# B\nX darf ohne Audit\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "Regel unter B")
+    maengel = ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [_5261_kommentar(audit)])
+    assert any("Regel-Papier" in m and "regeln/r.md" in m
+               and "erst committen, dann neues Audit" in m for m in maengel), maengel
+
+
+def test_5261_regel_papier_vorgemerkt_bei_zurueckgesetzter_arbeitsdatei_gesperrt(werk):
+    """#5261 Index-Fund: vorgemerkte Aenderung bei alter Arbeitsdatei ist Mangel."""
+    repo, _ = werk
+    uebergabe = "## Prüf-Funde\nkeine Funde\n"
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    r = repo / "regeln" / "r.md"
+    r.parent.mkdir(parents=True, exist_ok=True)
+    r.write_text("alt\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Regelbasis")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    r.write_text("alt\neigene Zeile\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "eigene Regel")
+    audit = cr.kontext(repo, "3392", "lauf13", ["plan.md"])
+    # Aenderung vormerken, Arbeitsdatei auf den auditierten Inhalt zuruecksetzen.
+    r.write_text("alt\neigene Zeile\nnicht auditiert\n", encoding="utf-8")
+    _git(repo, "add", "regeln/r.md")
+    r.write_text("alt\neigene Zeile\n", encoding="utf-8")
+    maengel = ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [_5261_kommentar(audit)])
+    assert any("Regel-Papier" in m and "regeln/r.md" in m
+               and "erst committen, dann neues Audit" in m for m in maengel), maengel
+
+
+def test_5261_regel_papier_ordner_unter_repo_wurzel_gesperrt(tmp_path):
+    """#5261 Audit-Fund c: Pfade laufen ab der Repo-Wurzel, ordner als Unterordner."""
+    repo = tmp_path / "repo"
+    werk = repo / "werk"
+    (werk / "regeln").mkdir(parents=True)
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    _git(repo, "config", "user.name", "Test")
+    (repo / "plan.md").write_text("# Testplan\n", encoding="utf-8")
+    (werk / "regeln" / "x.md").write_text("alt\n", encoding="utf-8")
+    (werk / "code.py").write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "basis")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (werk / "regeln" / "x.md").write_text("alt\neigene Zeile\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "eigene Regel")
+    uebergabe = "## Prüf-Funde\nkeine Funde\n"
+    audit = cr.kontext(werk, "3392", "lauf14", ["plan.md"], plan_wurzel=repo)
+    assert ts._audit_funde_maengel(
+        werk, "3392", uebergabe, [_5261_kommentar(audit)]) == []
+    (werk / "regeln" / "x.md").write_text(
+        "alt\neigene Zeile\nneu\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "Regel neu")
+    maengel = ts._audit_funde_maengel(
+        werk, "3392", uebergabe, [_5261_kommentar(audit)])
+    assert any("Regel-Papier" in m and "werk/regeln/x.md" in m
+               and "erst committen, dann neues Audit" in m for m in maengel), maengel
+    # Dateiliste ab der Wurzel fuer Code im Unterordner.
+    audit2 = cr.kontext(werk, "3392", "lauf14b", ["plan.md"], plan_wurzel=repo)
+    (werk / "neu.py").write_text("neu = 1\n", encoding="utf-8")
+    maengel = ts._audit_funde_maengel(
+        werk, "3392", uebergabe, [_5261_kommentar(audit2)])
+    assert any("Baum" in m for m in maengel), maengel
+    assert any("Code/Test im Patch" in m and "werk/neu.py" in m
+               for m in maengel), maengel
+
+
+def test_5261_regel_papier_nach_konfliktloesung_gesperrt(werk):
+    """#5261: von Hand geloeste Regel-Datei im Rebase braucht neues Audit."""
+    repo, _ = werk
+    uebergabe = "## Prüf-Funde\nkeine Funde\n"
+    ticket = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    r = repo / "regeln" / "r.md"
+    r.parent.mkdir(parents=True, exist_ok=True)
+    r.write_text("Zeile 1\nZeile 2\nZeile 3\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Regelbasis")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    r.write_text("Zeile 1\neigene 2\nZeile 3\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "eigene Regel")
+    audit = cr.kontext(repo, "3392", "lauf15", ["plan.md"])
+    kommentar = _5261_kommentar(audit)
+    _git(repo, "checkout", "-b", "fremd_regel", "origin/main")
+    r.write_text("Zeile 1\nfremd 2\nZeile 3\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "fremde Regel")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", ticket)
+    konflikt = subprocess.run(
+        ["git", "-C", str(repo), "rebase", "origin/main"],
+        capture_output=True, stdin=subprocess.DEVNULL, timeout=30,
+        **verborgen_kwargs())
+    assert konflikt.returncode != 0
+    r.write_text("Zeile 1\neigene 2 geloest\nZeile 3\n", encoding="utf-8")
+    _git(repo, "add", "regeln/r.md")
+    _git(repo, "-c", "core.editor=true", "rebase", "--continue")
+    maengel = ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [kommentar])
+    assert any("Regel-Papier" in m and "regeln/r.md" in m
+               and "erst committen, dann neues Audit" in m for m in maengel), maengel
+    # Gegenprobe: Konflikt nur in einer anderen Datei, Regel-Datei unberuehrt.
+    _git(repo, "checkout", "-b", "gegenprobe", "origin/main")
+    r.write_text("Zeile 1\nfremd 2\nZeile 3\neigene Regel\n", encoding="utf-8")
+    plan = repo / "plan.md"
+    plan.write_text("# Testplan\neigene Planzeile\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "eigene Regel und Plan")
+    audit2 = cr.kontext(repo, "3392", "lauf15b", ["plan.md"])
+    kommentar2 = _5261_kommentar(audit2)
+    _git(repo, "checkout", "-b", "fremd_plan", "origin/main")
+    plan.write_text("# Testplan\nfremde Planzeile\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "fremder Plan")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "gegenprobe")
+    konflikt2 = subprocess.run(
+        ["git", "-C", str(repo), "rebase", "origin/main"],
+        capture_output=True, stdin=subprocess.DEVNULL, timeout=30,
+        **verborgen_kwargs())
+    assert konflikt2.returncode != 0
+    plan.write_text("# Testplan\neigene Planzeile\n", encoding="utf-8")
+    _git(repo, "add", "plan.md")
+    _git(repo, "-c", "core.editor=true", "rebase", "--continue")
+    assert ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [kommentar2]) == []
+
+
+def test_5261_regel_papier_nur_im_index_geaendert_gesperrt(werk):
+    """#5261: Index- und HEAD-Abweichung einer Regel-Datei sind Mangel."""
+    repo, _ = werk
+    uebergabe = "## Prüf-Funde\nkeine Funde\n"
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    r = repo / "regeln" / "x.md"
+    r.parent.mkdir(parents=True, exist_ok=True)
+    r.write_text("alt\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Regelbasis")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    audit = cr.kontext(repo, "3392", "lauf16", ["plan.md"])
+    kommentar = _5261_kommentar(audit)
+    assert ts._audit_funde_maengel(
+        repo, "3392", uebergabe, [kommentar]) == []
+    # Nur im Index geaendert, Arbeitsdatei zurueck auf den alten Inhalt.
+    r.write_text("alt\nneu\n", encoding="utf-8")
+    _git(repo, "add", "regeln/x.md")
+    r.write_text("alt\n", encoding="utf-8")
+    maengel = ts._audit_funde_maengel(repo, "3392", uebergabe, [kommentar])
+    assert any("Regel-Papier" in m and "regeln/x.md" in m
+               and "erst committen, dann neues Audit" in m for m in maengel), maengel
+    # Nach dem Audit committet geaendert, danach Index und Arbeitsdatei
+    # zurueck auf den alten Inhalt: nur HEAD weicht ab.
+    r.write_text("alt\nneu\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "Regel neu")
+    r.write_text("alt\n", encoding="utf-8")
+    _git(repo, "add", "regeln/x.md")
+    maengel = ts._audit_funde_maengel(repo, "3392", uebergabe, [kommentar])
+    assert any("Regel-Papier" in m and "regeln/x.md" in m
+               and "erst committen, dann neues Audit" in m for m in maengel), maengel

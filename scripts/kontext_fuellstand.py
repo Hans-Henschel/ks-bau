@@ -44,15 +44,20 @@ KOPF_BYTES = 64 * 1024
 # Quelle: https://code.claude.com/docs/en/model-config
 # Abschnitte Extended context / Default auto-compact thresholds, Abruf
 # 2026-10-22, erneut abgeglichen 2026-10-23 (W-R7-KONTEXT-CLAUDE-1 §2).
-# Exakte IDs: zusätzlich die dort verlinkte offizielle Models overview.
-# Konsequenz: nur diese neun nativen 1M-IDs ohne Overrides gegen 967000
+# Exakte IDs: zusätzlich die dort verlinkte offizielle Models overview
+# (https://platform.claude.com/docs/en/about-claude/models/overview, Abruf
+# 2026-12-21 (#5277): claude-opus-5-6 und claude-sonnet-5-6 beide „1M tokens“;
+# Pricing: „Claude 4.6 and later models (except Claude Haiku 5.5) ... include
+# the full 1M token context window at standard pricing“).
+# Konsequenz: nur diese elf nativen 1M-IDs ohne Overrides gegen 967000
 # schätzen; keine Alias-/Präfix-/Suffix-Auflösung oder künftigen Versionen.
 # Modellidentität misst keinen wirksamen Sitzungstrigger: Einstellungen,
 # abgeschaltetes 1M und Gateway-Limits können vom Default abweichen.
 CLAUDE_NATIVE_1M_MODELLE = frozenset({
     "claude-fable-5", "claude-fable-5-1", "claude-sonnet-5",
-    "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-7",
-    "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5",
+    "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-haiku-5-5",
+    "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5",
+    "claude-opus-5-5", "claude-opus-5-6",
 })
 CLAUDE_NATIVE_1M_SCHWELLE = 967000
 

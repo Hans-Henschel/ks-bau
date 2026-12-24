@@ -361,7 +361,7 @@ def _bauplan_fingerprint(main_root):
     except Exception:
         return ""
     roh = "\n".join(teile)
-    return str(len(teile)) + ":" + _hashlib.md5(roh.encode("utf-8")).hexdigest()
+    return str(len(teile)) + ":" + _hashlib.md5(roh.encode("utf-8")).hexdigest()  # noqa: S324 - mtime-Fingerabdruck fuer Bauplan-Cache, keine Sicherheit
 
 
 # --- __-Ende-Ableitung (zustandslos aus Prompt + JSONL-Historie) ------------

@@ -81,7 +81,8 @@ class FakeKsBauEnde(FakeFremdEnde):
             if args[0] == "rev-parse":
                 out = str((self.haupt if self.p_fremd and cwd == self.papier else self.papier_haupt) / ".git")
             elif args[0] == "symbolic-ref":
-                out = self.zweig
+                # `-q HEAD` (Audit R3) liefert die volle Ref; `--short` den Kurznamen.
+                out = self.zweig if "--short" in args else "refs/heads/" + self.zweig
             elif args[:2] == ("worktree", "list"):
                 out = f"worktree {self.papier}\0branch refs/heads/{self.zweig}\0prunable missing\0\0" if self.p_reg else ""
             elif args[:2] == ("branch", "--list"):
@@ -251,7 +252,13 @@ def test_b5_alt_weg_aufrufe_unveraendert(tmp_path, monkeypatch):
             return original(*args, **kw)
         monkeypatch.setattr(w, "git", git)
         assert run(w, "--hans-wort", "ja") == 0
-        assert all("cwd" not in k for a, k in protokoll if a[0] in ("fetch", "merge-base", "branch") and k.get("cwd") not in (getattr(w, "haupt", None), getattr(w, "papier_haupt", None)))
+        # F1 unveraendert: kein neues cwd ausser Grundkopien. Der R3-HEAD-Beleg liest frisch im
+        # Werkstueck, aber als `git -C <werkstueck> merge-base --is-ancestor HEAD origin/main`
+        # OHNE cwd-Argument - es ist kein neues cwd-Argument am alten Weg.
+        grundkopien = (getattr(w, "haupt", None), getattr(w, "papier_haupt", None))
+        assert all("cwd" not in k for a, k in protokoll
+                   if a[0] in ("fetch", "merge-base", "branch")
+                   and k.get("cwd") not in grundkopien)
 
 
 def test_b5_ende_ks_bau_raeumt_papier_vor_steuer(tmp_path, monkeypatch):

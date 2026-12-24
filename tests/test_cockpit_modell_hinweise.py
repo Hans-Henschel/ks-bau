@@ -609,7 +609,7 @@ def test_T_MH_S1_identitaeten():
     assert 'Katalog · 57 Teile' in js
 
 
-def kachel(instanz, d, *, art=None, erst=False, seite='mo_hinweis-detail'):
+def kachel(instanz, d, *, art=None, erst=False, seite='mo_hinweis-detail', mit_kopf=False):
     url, ziel = instanz
     zeit = None if erst else datetime.now(UTC).isoformat()
     h = {'schema': 1, 'quelle': 'modell_hinweise', 'erzeugt_um': zeit, 'versuch_um': datetime.now(UTC).isoformat(),
@@ -617,7 +617,15 @@ def kachel(instanz, d, *, art=None, erst=False, seite='mo_hinweis-detail'):
          'dauer_s': 0, 'daten': None if erst else d}
     ce.json_schreiben(ziel / 'assets/daten/modell_hinweise.json', h)
     def aktuell():
-        html = unescape(kachel_html(http(url + '/api/pages/' + seite + '/content/'), 'mo_hinweis'))
+        inhalt = http(url + '/api/pages/' + seite + '/content/')
+        html = unescape(kachel_html(inhalt, 'mo_hinweis'))
+        if mit_kopf and seite == 'mo_hinweis-detail':
+            # W14 E2b: Stand/Alter sind gewollt im Kopf, nicht mehr im Panel.
+            # Den echten Kopf mitprüfen, keine Ersatzanzeige im Test erzeugen.
+            from bs4 import BeautifulSoup
+            kopf = BeautifulSoup(inhalt, 'html.parser').select_one('.detail-kopf')
+            assert kopf
+            html = unescape(str(kopf)) + html
         if erst:
             return html if 'noch keine Daten' in html and 'data-erzeugt=' not in html else None
         # Gleicher Datei-Zeitstempel in mehreren Fällen: auf konkrete Hülle warten,
@@ -652,13 +660,18 @@ def test_T_MH_S2_detail(glance, ablage):
 @pytest.mark.parametrize('fall,art', [('A1','exit'), ('A2','exit'), ('B','ungueltig'), ('C','ungueltig'), ('D','ungueltig')])
 def test_T_MH_S3_ausfall(glance, ablage, fall, art):
     ablegen(ablage, beispiel())
-    html = kachel(glance, cq.modell_hinweise(), art=art, erst=fall == 'A1')
+    # W14 E2b: Ausfalltext/Inhalt bleiben im Panel; Alter nun im Detailkopf.
+    html = kachel(glance, cq.modell_hinweise(), art=art, erst=fall == 'A1', mit_kopf=True)
     assert 'class="ks-fehler"' in html and 'Quelle ausgefallen: ' + art in html and 'E19-Probe' in html
     if fall == 'A1':
         assert 'noch keine Daten' in html
         assert 'Modell-Hinweise</span>' not in html and 'ks-laufalter' not in html
     else:
         assert 'modell-b wurde öfter bestätigt als modell-a' in html and 'ks-alter' in html and 'data-laufzeit=' in html
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(html, 'html.parser')
+        assert soup.select_one('.detail-kopf .ds .ks-alter')
+        assert not soup.select('#p-mo_hinweis .ds')
     assert 'Keine Hinweise im Fenster' not in html
 
 
@@ -934,7 +947,8 @@ def test_T_MH_S18_gestaltung_wie_entwurf(glance, ablage):
     d = cq.modell_hinweise()
     css = (ROOT / 'tools/cockpit/assets/cockpit.css').read_text(encoding='utf-8')
     for seite in ('uebersicht', 'mo_hinweis-detail'):
-        soup = BeautifulSoup(kachel(glance, d, seite=seite), 'html.parser')
+        # W14 E2b: derselbe Standvertrag am neuen Ort, Startseite unverändert.
+        soup = BeautifulSoup(kachel(glance, d, seite=seite, mit_kopf=True), 'html.parser')
         assert len(soup.select('.facts > div')) == 3, 'K1/D4: genau drei Kästen'
         assert [n.get_text(strip=True) for n in soup.select('.facts .k > span')] == [
             'Deutliche Unterschiede', 'Prüf-Rollen', 'Spanne Bestätigungsquote']

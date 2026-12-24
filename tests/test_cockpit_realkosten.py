@@ -1,0 +1,1285 @@
+"""W13 E2: echte Befehle gegen tmp-Ablage und reine Rechen-Fixtures.
+
+Gefangene Fehler vor Verify RED: fehlendes Ende, verlorenes Undo/Journal,
+ueberschriebene Historie, fehlende Eingabepruefung und Erfolg trotz Schreibfehler.
+V5-Abweichung: Auftrag begrenzt den Lauf ausdruecklich auf diese Datei;
+keine Nachbardatei und keine Lastprobe in diesem Helfer-Lauf.
+Zahlen der Fixtures stammen aus Auftrag/Beispielen 11-13; Exitcodes aus E2a.
+"""
+from copy import deepcopy
+from datetime import date, datetime, timedelta
+import io
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+import ablage_zustand as az
+import cockpit_realkosten as rk
+
+OK = 0  # Schnittstelle E2a.
+ABGEWIESEN = 2  # Schnittstelle E2a.
+SCHREIBFEHLER = 3  # Schnittstelle E2a.
+PREIS_CLAUDE = 180.0  # Beispiel 11.
+PREIS_ALT = 10.0  # Beispiele 12/13.
+PREIS_NEU = 20.0  # Beispiel 13.
+AUFLADUNG = 30.0  # Beispiel 12/13.
+# Fund cr-ab1f-6: der alte Wert war EUR je USD, Speicherung verlangt USD je EUR.
+KURS = 1.0704  # Beispiel 3, USD je EUR, EZB 2026-12-18.
+ERSTER = 0  # Listenposition: erster Abo-/Journaleintrag, keine Mengenbegrenzung.
+LETZTER = -1  # Listenposition: juengster Eintrag laut Entscheid 2.
+VORLETZTER = -2  # Historienpruefung: vor dem juengsten Eintrag.
+
+
+@pytest.fixture(autouse=True)
+def ablage(tmp_path, monkeypatch):
+    # Gleicher Unterordner wie der bestehende conftest-Waechter; Schutz bleibt aktiv.
+    ordner = tmp_path / "ablage_zustand"
+    monkeypatch.setenv("KS_ABLAGE_ORDNER", str(ordner))
+    monkeypatch.setattr(rk, "_heute", lambda: date(2026, 12, 22), raising=False)
+    return ordner / rk.ABLAGE_NAME
+
+
+def befehl(*argumente):
+    assert rk.main(list(argumente)) == OK
+    daten = rk.lade_preisliste()
+    assert set(daten) == {"abos", "aufladbar", "aufladungen", "kurs", "journal"}
+    for zeile in daten["journal"]:
+        datetime.fromisoformat(zeile["zeit"])
+        assert set(zeile["vorher"]) == {"abos", "aufladbar", "aufladungen", "kurs"}
+    return daten
+
+
+def test_beispiel11_daten_ende_claude_b():
+    for name in ("A", "B", "C"):
+        befehl("abo", "Claude", name, str(PREIS_CLAUDE))
+    daten = befehl("ende", "Claude", "B", "2026-12-10")
+    assert daten["abos"] == [
+        {"anbieter": "Claude", "bezeichnung": name, "betrag": PREIS_CLAUDE,
+         "ab": None, "bis": "2026-12-10" if name == "B" else None}
+        for name in ("A", "B", "C")]
+    assert daten["journal"][LETZTER]["eingabe"] == ["ende", "Claude", "B", "2026-12-10"]
+    assert all(a["bis"] is None for a in daten["journal"][LETZTER]["vorher"]["abos"])
+
+
+def test_beispiel12_daten_aufladung_und_zurueck(capsys):
+    leer = rk.lade_preisliste()
+    basis = befehl("abo", "Command Code", "Abo", str(PREIS_ALT), "aufladbar")
+    geladen = befehl("aufladung", "Command Code", "2026-12-15", str(AUFLADUNG))
+    assert geladen["aufladungen"] == [
+        {"anbieter": "Command Code", "datum": "2026-12-15", "betrag": AUFLADUNG}]
+    assert geladen["aufladbar"] == ["Command Code"]
+    assert befehl("zurueck") == basis
+    befehl("aufladung", "Command Code", "2026-12-15", "300")
+    assert befehl("zurueck") == basis
+    capsys.readouterr()  # Fund cr-0577-2: Aenderungszeilen vor JSON verwerfen.
+    befehl("zeigen")
+    aus = json.loads(capsys.readouterr().out)
+    assert aus["aufladungen"] == []
+    assert all("aufladung" not in z["eingabe"] for z in aus["journal"])
+    assert befehl("zurueck") == leer
+
+
+def test_beispiel13_daten_preiswechsel_und_abweisung(ablage, capsys):
+    befehl("abo", "Agy", "Abo", "10")
+    daten = befehl("abo", "Agy", "Abo", "20", "ab", "2026-12-16")
+    assert daten["abos"] == [
+        {"anbieter": "Agy", "bezeichnung": "Abo", "betrag": PREIS_ALT,
+         "ab": None, "bis": "2026-12-15"},
+        {"anbieter": "Agy", "bezeichnung": "Abo", "betrag": PREIS_NEU,
+         "ab": "2026-12-16", "bis": None}]
+    vorher = ablage.read_bytes()
+    assert rk.main(["abo", "Agy", "Abo", "30", "ab", "2026-12-10"]) == ABGEWIESEN
+    assert capsys.readouterr().err
+    assert ablage.read_bytes() == vorher
+
+
+def test_befehl_abo_neu_aendern_ueberschreiben(ablage):
+    assert rk.main(["abo", "Testanbieter", "Abo", "10"]) == ABGEWIESEN
+    assert not ablage.exists()
+    basis = befehl("abo", "Testanbieter", "Abo", "10", "neu", "ab", "2026-12-01")
+    daten = befehl("abo", "Testanbieter", "Abo", "20")
+    erwartet = deepcopy(basis["abos"])
+    erwartet[ERSTER]["betrag"] = PREIS_NEU
+    assert daten["abos"] == erwartet
+    daten = befehl("abo", "Testanbieter", "Abo", "30", "ab", "2026-12-16")
+    daten = befehl("abo", "Testanbieter", "Abo", "20")
+    assert daten["abos"][ERSTER]["betrag"] == PREIS_NEU
+    assert daten["abos"][LETZTER]["betrag"] == PREIS_NEU
+    befehl("ende", "Testanbieter", "Abo", "2026-12-20")
+    vorher = ablage.read_bytes()
+    assert rk.main(["abo", "Testanbieter", "Abo", "10", "ab", "2026-12-20"]) == ABGEWIESEN
+    assert ablage.read_bytes() == vorher
+    daten = befehl("abo", "Testanbieter", "Abo", "10", "ab", "2026-12-22")
+    assert daten["abos"][LETZTER]["ab"] == "2026-12-22"
+    assert daten["abos"][VORLETZTER]["bis"] == "2026-12-20"
+    # Fund cr-6c44-3: ohne aufladbar darf keine Aufladung gebucht werden.
+    assert rk.main(["aufladung", "Testanbieter", "2026-12-22", "30"]) == ABGEWIESEN
+
+
+def test_befehl_ende_kurs_zeigen(ablage, capsys):
+    # Pruefhinweis Runde 1: Vertrag ist ein lesbarer Zeitstempel (befehl prueft
+    # fromisoformat), kein privates _jetzt oder bestimmter Zeitpunkt.
+    befehl("abo", "Claude", "B", "180", "ab", "2026-12-01")
+    befehl("ende", "Claude", "B", "2026-12-10")
+    daten = befehl("ende", "Claude", "B", "2026-12-15")
+    assert daten["abos"][ERSTER]["bis"] == "2026-12-15"
+    # Fund cr-ab1f-6: Eingabe nennt die Kursrichtung ausdruecklich.
+    daten = befehl("kurs", str(KURS), "usd-je-eur", "2026-12-22")
+    assert daten["kurs"] == {"usd_je_eur": KURS, "datum": "2026-12-22"}
+    assert daten["journal"][LETZTER]["eingabe"] == ["kurs", str(KURS), "usd-je-eur", "2026-12-22"]
+    vorher = ablage.read_bytes()
+    capsys.readouterr()  # Fund cr-0577-2: Aenderungszeilen vor JSON verwerfen.
+    befehl("zeigen")
+    aus = json.loads(capsys.readouterr().out)
+    for feld in ("abos", "aufladbar", "aufladungen", "kurs"):
+        assert aus[feld] == daten[feld]
+    assert aus["journal"] == [{"zeit": z["zeit"], "eingabe": z["eingabe"]}
+                              for z in daten["journal"]]
+    assert ablage.read_bytes() == vorher
+    assert befehl("zurueck")["kurs"] is None
+
+
+def test_befehl_eingabe_abgewiesen_aendert_nichts(ablage, capsys):
+    assert rk.main(["zurueck"]) == ABGEWIESEN
+    assert not ablage.exists()
+    befehl("abo", "Agy", "Abo", "10", "ab", "2026-12-16")
+    vorher = ablage.read_bytes()
+    falsch = [[], ["unbekannt"], ["zeigen", "extra"], ["abo", "Agy"],
+              ["zurueck", "extra"], ["ende", "Agy", "fehlt", "2026-12-20"],
+              ["ende", "Agy", "Abo", "2026-12-10"],
+              ["aufladung", "Tippfehler", "2026-12-15", "30"],
+              ["abo", "Agy", "Abo", "20", "ab", "2026-12-16"],
+              ["abo", "Agy", "Abo", "20", "neu", "neu"],
+              ["abo", "Agy", "Abo", "20", "ab"],
+              ["abo", "Agy", "Abo", "20", "sonst"],
+              ["abo", "", "Abo", "20"]]
+    # Fund cr-ab1f-6: Wert/Datum mit gueltiger Einheit pruefen; alte/falsche Form abweisen.
+    falsch.extend([["kurs", "0.93423", "2026-12-18"],
+                   ["kurs", str(KURS), "falsch", "2026-12-18"]])
+    # Fund cr-f76e-4: Dezimalkomma gilt fuer Betraege, nicht fuer den Kurs.
+    falsch.append(["kurs", "10,5", "usd-je-eur", "2026-12-22"])
+    for wert in ("0", "-10", "nan", "inf", "-inf", "1e999", "keine"):
+        falsch.extend([["abo", "Agy", "Abo", wert],
+                       ["kurs", wert, "usd-je-eur", "2026-12-22"],
+                       ["aufladung", "Agy", "2026-12-22", wert]])
+    for datum in ("2026-02-30", "20261216", "2026-W51-3", "kein Datum"):
+        falsch.extend([["abo", "Agy", "Abo", "20", "ab", datum],
+                       ["ende", "Agy", "Abo", datum], ["kurs", str(KURS), "usd-je-eur", datum],
+                       ["aufladung", "Agy", datum, "30"]])
+    for argumente in falsch:
+        assert rk.main(argumente) == ABGEWIESEN, argumente
+        assert capsys.readouterr().err, argumente
+        assert ablage.read_bytes() == vorher, argumente
+
+
+def test_preisliste_fehlt_oder_unlesbar(ablage, capsys):
+    leer = {"abos": [], "aufladbar": [], "aufladungen": [], "kurs": None, "journal": []}
+    assert rk.lade_preisliste() == leer
+    assert not ablage.exists()
+    befehl("abo", "Claude", "B", "180")
+    gueltig = rk.lade_preisliste()
+    gueltig["abos"][ERSTER]["betrag"] = None
+    assert az.aendere(rk.ABLAGE_NAME, lambda _: gueltig)
+    assert rk.lade_preisliste()["abos"][ERSTER]["betrag"] is None
+    kaputt = [b'{', b'[]', b'{}', b'\xff',
+              json.dumps({"schema": az.SCHEMA, "eintraege": {}}).encode()]
+    for feld in leer:
+        fremd = deepcopy(gueltig)
+        fremd[feld] = "falscher Feldtyp"
+        kaputt.append(json.dumps({"schema": az.SCHEMA, "eintraege": fremd}).encode())
+    for feld, wert in (("betrag", True), ("betrag", "180"), ("betrag", float("nan")),
+                       ("anbieter", None), ("ab", "2026-02-30"), ("bis", False)):
+        fremd = deepcopy(gueltig)
+        fremd["abos"][ERSTER][feld] = wert
+        kaputt.append(json.dumps({"schema": az.SCHEMA, "eintraege": fremd}).encode())
+    fremd = deepcopy(gueltig)
+    fremd["journal"][ERSTER]["vorher"] = {}
+    kaputt.append(json.dumps({"schema": az.SCHEMA, "eintraege": fremd}).encode())
+    for roh in kaputt:
+        ablage.write_bytes(roh)
+        with pytest.raises(rk.QuelleNichtLesbar):
+            rk.lade_preisliste()
+        assert rk.main(["zeigen"]) == ABGEWIESEN
+        assert "Quelle nicht lesbar" in capsys.readouterr().err
+        assert rk.main(["abo", "Agy", "Abo", "10"]) == ABGEWIESEN
+        assert ablage.read_bytes() == roh
+    ablage.unlink()  # eigene nie versionierte tmp-Datei, um echten Lesefehler zu pruefen.
+    ablage.mkdir()
+    with pytest.raises(rk.QuelleNichtLesbar):
+        rk.lade_preisliste()
+    assert rk.main(["zeigen"]) == ABGEWIESEN
+
+
+def test_schreibfehler_laesst_alte_datei(ablage, monkeypatch, capsys):
+    befehl("abo", "Agy", "Abo", "10")
+    vorher = ablage.read_bytes()
+
+    def austausch_fehlt(quelle, ziel):
+        assert Path(ziel) == ablage
+        raise PermissionError("Test: Austausch verweigert")
+
+    monkeypatch.setattr(az.os, "replace", austausch_fehlt)
+    assert rk.main(["abo", "Agy", "Abo", "20"]) == SCHREIBFEHLER
+    # Pruefhinweis Runde 1: Fehler muss sichtbar sein, sein Wortlaut ist frei;
+    # bereits gruener Test, keine Gruen-Reparatur (V7).
+    assert capsys.readouterr().err
+    assert ablage.read_bytes() == vorher
+    assert list(ablage.parent.glob(".abl_*.tmp")) == []
+
+
+# E2b: Beispiele 1-4, 6, 9, 11-13; reine Rechnung ohne Quellenzugriffe.
+FENSTER = (date(2026, 11, 21), date(2026, 12, 20))
+GEGENWERT_USD = 21733.98 + 7284.86 + 25.83  # Beispiel 3, Listenpreis.
+CENT_TOLERANZ = 0.005  # Beispiele nennen Geld auf einen Cent gerundet.
+ANTEIL_TOLERANZ = 0.05  # Beispiele nennen Verhaeltnis auf eine Nachkommastelle.
+EIN_TAG = timedelta(days=1)  # Fenstergrenzen einschliesslich, Entscheid 2.
+
+
+@pytest.fixture
+def preise():
+    return {
+        "abos": [
+            {"anbieter": anbieter, "bezeichnung": name, "betrag": betrag,
+             "ab": None, "bis": None}
+            for anbieter, name, betrag in (
+                ("Claude", "A", PREIS_CLAUDE), ("Claude", "B", PREIS_CLAUDE),
+                ("Claude", "C", PREIS_CLAUDE), ("Command Code", "Abo", PREIS_ALT),
+                ("Agy", "Abo", PREIS_NEU), ("opencode-go", "Abo", 40.0))],
+        "aufladbar": ["Command Code"], "aufladungen": [], "kurs": None, "journal": []}
+
+
+def test_beispiel01_monatspreise_dezember(preise):
+    vorher = deepcopy(preise)
+    kosten = rk.monatskosten(preise, 2026, 12)
+    assert kosten["kennzeichnung"] == "Monatspreise laut Deiner Liste, nicht aus Rechnungen"
+    for name, text in {"Claude": "540 €", "Command Code": "10 € plus Aufladungen unbekannt",
+                       "Agy": "20 €", "opencode-go": "40 €", "ChatGPT/Codex": "Preis fehlt"}.items():
+        assert kosten["anbieter"][name]["text"] == text
+    assert kosten["anbieter"]["Command Code"]["pillen"] == ["nach eingetragenen Zahlungen"]
+    assert kosten["bekannt_eur"] == 610
+    assert kosten["bekannt_text"] == "610 € bekannt"
+    assert kosten["belastbar"] is False
+    assert kosten["status_text"] == "noch nicht belastbar"
+    assert set(kosten["gruende"]) == {"Aufladungen Command Code unbekannt", "Preis ChatGPT/Codex fehlt"}
+    assert preise == vorher
+
+
+def test_beispiel02_ausgeschoepft_letzte_volle_woche():
+    def zeit(text):
+        return datetime.fromisoformat("2026-12-" + text)
+
+    reihen = {
+        "A": [(zeit("13T22:20"), 95, zeit("17T08:00")),
+              (zeit("14T02:00"), 100, zeit("17T08:00")),
+              (zeit("20T23:45"), 100, zeit("24T08:00"))],
+        "B": [(zeit("11T18:17"), 100, zeit("15T20:00")),
+              (zeit("18T17:10"), 100, zeit("22T20:00"))],
+        "C": [(zeit("16T20:32"), 100, zeit("19T10:00")),
+              (zeit("21T02:22"), 8, zeit("26T10:00"))]}
+    stand = rk.ausgeschoepft(reihen, zeit("21T05:19"))
+    assert stand["text"] == "Letzte volle Woche: 3 von 3 Claude-Konten ausgeschöpft (ab 95 %)"
+    assert (stand["ausgeschoepft"], stand["gesamt"], stand["wochen"], stand["unbekannt"]) == (3, 3, 1, [])
+    assert stand["pillen"] == ["vorläufig, 1 Woche in Orca"]
+    for name, tage in (("A", 3.4), ("B", 4.1), ("C", 2.6)):
+        woche = stand["konten"][name]["letzte_woche"]
+        assert woche["tage_vor_reset"] == tage
+        assert woche["max_prozent"] == 100
+        assert woche["seit"] == reihen[name][ERSTER][ERSTER]
+    assert stand["konten"]["A"]["letzte_woche"]["seit_text"] == "spätestens seit 13.12. 22:20 · 3,4 Tage vor dem Reset"
+    assert stand["konten"]["C"]["laufende_woche"]["seit"] is None
+    assert stand["konten"]["C"]["laufende_woche"]["max_prozent"] == 8
+    # Unsortierte Messpunkte und laufende Wochen aendern die abgeschlossene nicht.
+    reihen["A"].reverse()
+    reihen["unbekannt"] = [(zeit("21T02:22"), 100, zeit("26T10:00"))]
+    offen = rk.ausgeschoepft(reihen, zeit("21T05:19"))
+    assert offen["ausgeschoepft"] == 3
+    assert offen["gesamt"] == 4
+    assert offen["unbekannt"] == ["unbekannt"]
+    # Fund cr-6c44-4: auch null abgeschlossene Wochen zaehlen im Minimum.
+    assert offen["wochen"] == 0
+    assert offen["pillen"] == ["vorläufig, 0 Wochen in Orca"]
+    assert rk.ausgeschoepft({}, zeit("21T05:19"))["wochen"] == 0
+    # Fund cr-ab1f-4: reset == jetzt ist noch laufend, unter 95 ist nicht voll.
+    grenze = rk.ausgeschoepft({"A": [(zeit("13T22:20"), 94, zeit("17T08:00"))]}, zeit("17T08:00"))
+    assert grenze["ausgeschoepft"] == 0
+    assert grenze["konten"]["A"]["laufende_woche"]["reset"] == zeit("17T08:00")
+    assert grenze["konten"]["A"]["letzte_woche"] is None
+    # Fund cr-6c44-4: Zwei-Wochen-Fall ohne das neue Konto mit null Wochen.
+    del reihen["unbekannt"]
+    for name in ("A", "B", "C"):
+        reihen[name].append((zeit("01T12:00"), 8, zeit("08T12:00")))
+    zwei = rk.ausgeschoepft(reihen, zeit("21T05:19"))
+    assert zwei["wochen"] == 2
+    assert zwei["pillen"] == []
+    assert zwei["ausgeschoepft"] == 3
+
+
+def test_beispiel03_claude_verhaeltnis_und_annahmerechnung(preise):
+    assert rk.fenster(date(2026, 12, 21)) == FENSTER
+    assert rk.fenster(date(2027, 1, 1)) == (date(2026, 12, 2), date(2026, 12, 31))
+    wert = rk.verhaeltnis(preise, "Claude", GEGENWERT_USD, FENSTER,
+                         auffaellige_tage=[date(2026, 12, 18)])
+    assert wert["status"] == "zahl"
+    assert wert["wert"] == pytest.approx(50.9, abs=ANTEIL_TOLERANZ)
+    assert wert["preis_eur"] == pytest.approx(532.60, abs=CENT_TOLERANZ)
+    assert wert["gegenwert_eur"] == pytest.approx(27134.41, abs=CENT_TOLERANZ)
+    assert wert["text"] == "1 € echt = 50,9 € Gegenwert"
+    assert wert["gruende"] == []
+    annahme = rk.annahme_weiteres_konto(preise, wert, FENSTER)
+    assert annahme["gegenwert_eur"] == pytest.approx(9044.80, abs=CENT_TOLERANZ)
+    assert annahme["preis_eur"] == pytest.approx(177.53, abs=CENT_TOLERANZ)
+    assert annahme["text"] == "Nutzt Du ein viertes Konto so voll wie ein Durchschnitts-Konto, sind es rund 9.045 € Gegenwert je 30 Tage"
+    preise["kurs"] = {"usd_je_eur": 2.0, "datum": "2026-12-18"}
+    assert rk.verhaeltnis(preise, "Claude", GEGENWERT_USD, FENSTER)["gegenwert_eur"] == GEGENWERT_USD / 2
+
+
+def test_beispiel04_summenregel_erfasst():
+    # Beispiel 4 nennt nur Opus einzeln: den Rest nicht einem Modell erfinden.
+    claude = {"Opus": 6314.64, "übrige Claude-Modelle": 7954.03 - 6314.64}
+    uebrige = dict(zip(("openai/gpt-6.1-sol", "commandcode/z-ai/glm-5.3-flash",
+                       "commandcode/deepseek/deepseek-v4.1-flash", "openai/gpt-6.1-terra",
+                       "opencode-go/glm-5.3-flash", "opencode-go/deepseek-v4.1-flash"),
+                      (419.19, 75.93, 70.22, 54.29, 5.63, 5.23)))
+    uebrige["agy/gemini-4-neon-*"] = None
+    ergebnis = rk.summe_kacheln(claude, 7954.03, uebrige)
+    assert ergebnis["claude_usd"] == pytest.approx(7954.03)
+    assert ergebnis["erfasst_usd"] == pytest.approx(8584.52, abs=CENT_TOLERANZ)
+    assert ergebnis["summe_text"] == "erfasst 8.585 $"
+    assert ergebnis["vorwoche_summe_text"] == "nicht belastbar"
+    assert ergebnis["pille"] == "übrige Anbieter: Vollständigkeit nicht geprüft"
+    assert ergebnis["ohne_preis_text"] == "ohne Preis: agy/gemini-4-neon-*"
+    assert ergebnis["claude_anteile"] == pytest.approx({
+        "Opus": 6314.64 / 7954.03, "übrige Claude-Modelle": (7954.03 - 6314.64) / 7954.03})
+    assert ergebnis["claude_vorwoche_veraenderung"] == pytest.approx(0)
+    auffaellig = rk.summe_kacheln(claude, None, uebrige,
+                                [date(2026, 12, tag) for tag in (18, 19, 20)])
+    assert auffaellig["pille"] == "übrige Anbieter unvollständig (18.–20.12.)"
+    assert auffaellig["claude_vorwoche_veraenderung"] is None
+    leer = rk.summe_kacheln({}, 0, {}, modelle_ohne_preis=["ohne Zuordnung"])
+    assert leer["claude_anteile"] == {}
+    assert leer["claude_vorwoche_veraenderung"] is None
+    assert leer["ohne_preis_text"] == "ohne Preis: ohne Zuordnung"
+
+
+def test_beispiel06_indiz_regel(preise):
+    tage = [FENSTER[ERSTER] + EIN_TAG * offset for offset in range(30)]
+    orca = dict.fromkeys(tage, 100)
+    langfuse = dict.fromkeys(tage, 64)
+    langfuse.update({date(2026, 12, 18): 41, date(2026, 12, 19): 0})
+    del langfuse[date(2026, 12, 20)]
+    auffaellig, fehlt = rk.indiz(langfuse, orca, FENSTER)
+    assert auffaellig == [date(2026, 12, tag) for tag in (18, 19, 20)]
+    assert fehlt == []
+    for anbieter in ("Command Code", "opencode-go"):
+        wert = rk.verhaeltnis(preise, anbieter, 293.40, FENSTER, auffaellige_tage=auffaellig)
+        assert wert["status"] == "nicht_belastbar"
+        assert wert["wert"] is None
+        assert "Indiz auffällig 18.–20.12." in wert["gruende"]
+    assert rk.verhaeltnis(preise, "opencode-go", 293.40, FENSTER)["pillen"] == ["Schätzwert, Vollständigkeit nicht geprüft"]
+    del orca[date(2026, 12, 15)]
+    assert rk.indiz(langfuse, orca, FENSTER)[LETZTER] == [date(2026, 12, 15)]
+    # Exakt halber Wert ist unauffaellig; Orca 0 ist vorhanden, kein fehlender Tag.
+    assert rk.indiz({tage[ERSTER]: 50}, {tage[ERSTER]: 100}, (tage[ERSTER], tage[ERSTER])) == ([], [])
+    assert rk.indiz({}, {tage[ERSTER]: 0}, (tage[ERSTER], tage[ERSTER])) == ([], [])
+    bereiche = [date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 18)]
+    assert "Indiz auffällig 30.11.–02.12., 18.12." in rk.verhaeltnis(
+        preise, "opencode-go", 293.40, FENSTER, auffaellige_tage=bereiche)["gruende"]
+
+
+def test_beispiel09_orca_tag_fehlt(preise):
+    for anbieter in ("Claude", "opencode-go"):
+        wert = rk.verhaeltnis(preise, anbieter, GEGENWERT_USD, FENSTER,
+                             fehlende_orca_tage=[date(2026, 12, 15)])
+        assert wert["status"] == "nicht_belastbar"
+        assert wert["wert"] is None
+        assert wert["text"] == "noch nicht belastbar, Orca-Tag fehlt"
+        assert rk.annahme_weiteres_konto(preise, wert, FENSTER) is None
+
+
+def test_beispiel11_tagesanteil_und_verhaeltnis(preise):
+    preise["abos"][1]["bis"] = "2026-12-10"  # Beispiel 11: nur B endet.
+    assert rk.monatskosten(preise, 2026, 12)["anbieter"]["Claude"]["abo_eur"] == 540
+    wert = rk.verhaeltnis(preise, "Claude", GEGENWERT_USD, FENSTER)
+    assert wert["preis_eur"] == pytest.approx(473.42, abs=CENT_TOLERANZ)
+    assert wert["wert"] == pytest.approx(57.3, abs=ANTEIL_TOLERANZ)
+    assert wert["text"] == "1 € echt = 57,3 € Gegenwert"
+    preise["abos"].append({"anbieter": "Claude", "bezeichnung": "Alt", "betrag": PREIS_CLAUDE,
+                           "ab": None, "bis": "2026-11-20"})
+    assert rk.verhaeltnis(preise, "Claude", GEGENWERT_USD, FENSTER) == wert
+    preise["abos"][ERSTER]["ab"] = "2026-12-20"
+    assert rk.verhaeltnis(preise, "Claude", GEGENWERT_USD, FENSTER)["preis_eur"] == pytest.approx(180 * 51 / (365 / 12))
+    for abo in preise["abos"]:
+        abo["bis"] = "2026-11-20"
+        abo["ab"] = None
+    assert rk.monatskosten(preise, 2026, 12)["anbieter"]["Claude"]["text"] == "kein aktives Abo"
+
+
+def test_beispiel12_text_und_schaetzwert(preise):
+    wert = rk.verhaeltnis(preise, "Command Code", 1076.74, FENSTER)
+    assert wert["status"] == "nicht_belastbar"
+    assert wert["gruende"] == ["Aufladungen unbekannt"]
+    preise["aufladungen"] = [{"anbieter": "Command Code", "datum": "2026-12-15", "betrag": AUFLADUNG},
+                              {"anbieter": "Command Code", "datum": "2026-11-20", "betrag": AUFLADUNG},
+                              {"anbieter": "Command Code", "datum": "2026-12-21", "betrag": AUFLADUNG}]
+    monat = rk.monatskosten(preise, 2026, 12)["anbieter"]["Command Code"]
+    assert monat["text"] == "10 € + 60 € eingetragene Aufladungen"
+    assert monat["pillen"] == ["nach eingetragenen Zahlungen"]
+    wert = rk.verhaeltnis(preise, "Command Code", 1076.74, FENSTER)
+    assert wert["status"] == "schaetzwert"
+    assert wert["wert"] is not None
+    assert wert["preis_eur"] == pytest.approx(10 * 30 / (365 / 12) + 30)
+    assert wert["pillen"] == ["Schätzwert, Vollständigkeit nicht geprüft", "nach eingetragenen Zahlungen"]
+    preise["aufladungen"] = preise["aufladungen"][:1]
+    assert rk.monatskosten(preise, 2026, 12)["anbieter"]["Command Code"]["text"] == "10 € + 30 € eingetragene Aufladungen"
+
+
+def test_beispiel13_monatsbetrag_und_fensterpreis(preise):
+    preise["abos"] = [a for a in preise["abos"] if a["anbieter"] != "Agy"]
+    preise["abos"].extend([
+        {"anbieter": "Agy", "bezeichnung": "Abo", "betrag": PREIS_ALT, "ab": None, "bis": "2026-12-15"},
+        {"anbieter": "Agy", "bezeichnung": "Abo", "betrag": PREIS_NEU, "ab": "2026-12-16", "bis": None}])
+    dezember = rk.monatskosten(preise, 2026, 12)["anbieter"]["Agy"]
+    assert dezember["text"] == "10 €"
+    assert dezember["hinweise"] == ["Preiswechsel im Monat"]
+    assert rk.monatskosten(preise, 2027, 1)["anbieter"]["Agy"]["text"] == "20 €"
+    wert = rk.verhaeltnis(preise, "Agy", 293.40, FENSTER)
+    assert wert["preis_eur"] == pytest.approx(11.51, abs=CENT_TOLERANZ)
+    assert wert["status"] == "schaetzwert"
+    # Derselbe Identitaets-/Tarifwechsel fuer die Annahme: nicht zwei Konten.
+    claude = deepcopy(preise)
+    claude["abos"] = [dict(a, anbieter="Claude") for a in preise["abos"] if a["anbieter"] == "Agy"]
+    gerechnet = rk.verhaeltnis(claude, "Claude", GEGENWERT_USD, FENSTER)
+    annahme = rk.annahme_weiteres_konto(claude, gerechnet, FENSTER)
+    assert annahme["gegenwert_eur"] == gerechnet["gegenwert_eur"]
+    assert annahme["preis_eur"] == pytest.approx(20 * 30 / (365 / 12))
+    assert "ein weiteres Konto" in annahme["text"]
+
+
+def test_preis_fehlt_nie_null(preise):
+    assert rk.verhaeltnis(preise, "ChatGPT/Codex", 5741.68, FENSTER)["status"] == "preis_fehlt"
+    for abo in preise["abos"]:
+        if abo["anbieter"] == "Claude":
+            abo["betrag"] = None
+    monat = rk.monatskosten(preise, 2026, 12)["anbieter"]["Claude"]
+    assert monat["abo_eur"] is None
+    assert monat["text"] == "Preis fehlt"
+    wert = rk.verhaeltnis(preise, "Claude", GEGENWERT_USD, FENSTER)
+    assert wert["status"] == "preis_fehlt"
+    assert wert["preis_eur"] is None
+    assert wert["wert"] is None
+    assert wert["text"] == "Preis fehlt"
+    ohne = rk.verhaeltnis(preise, "Agy", None, FENSTER, modelle_ohne_preis=["agy/gemini"])
+    assert ohne["status"] == "gegenwert_nicht_berechnet"
+    assert ohne["text"] == "Gegenwert nicht berechnet (Preistabelle ohne Preis)"
+    assert ohne["gegenwert_eur"] is None
+    assert ohne["pillen"] == ["ohne Preis: agy/gemini"]
+    neu = {"anbieter": "Testanbieter", "bezeichnung": "Abo", "betrag": PREIS_ALT, "ab": None, "bis": None}
+    preise["abos"].append(neu)
+    assert rk.monatskosten(preise, 2026, 12)["anbieter"]["Testanbieter"]["text"] == "10 €"
+    assert rk.verhaeltnis(preise, "Testanbieter", None, FENSTER)["status"] == "gegenwert_nicht_zuordenbar"
+    assert rk.verhaeltnis(preise, "Testanbieter", None, FENSTER)["text"] == "Gegenwert nicht zuordenbar"
+    preise["abos"] = [dict(neu, anbieter="Claude", bis="2026-11-20")]
+    # Fund cr-f76e-2: bekannter Preis, aber kein aktives Abo im Fenster.
+    assert rk.verhaeltnis(preise, "Claude", GEGENWERT_USD, FENSTER)["status"] == "kein_aktives_abo"
+
+
+# E2c: betroffene Dateien scripts/cockpit_realkosten.py und diese Testdatei.
+# Abhaengigkeiten: ablage_zustand (unveraendert), reine Rechen-Fixtures;
+# weitere Schreibziele/Abhaengigkeitsaenderungen: leer.
+# Verify RED: vor jedem Test steht der konkret gefangene Verhaltensfehler.
+
+# Fund 0577-1: beendete/kuenftige Abos werden ohne ab still ueberschrieben.
+def test_fund_0577_1_beendetes_abo_ohne_ab_abgewiesen(ablage, capsys):
+    befehl("abo", "Claude", "B", "180")
+    befehl("ende", "Claude", "B", "2026-12-10")
+    befehl("abo", "Claude", "Zukunft", "180", "ab", "2027-02-01")
+    for name in ("B", "Zukunft"):
+        vorher = ablage.read_bytes()
+        capsys.readouterr()
+        assert rk.main(["abo", "Claude", name, "200"]) == ABGEWIESEN
+        aus = capsys.readouterr()
+        assert "ab <Datum>" in aus.err
+        assert "Geaendert:" not in aus.out
+        assert ablage.read_bytes() == vorher
+
+
+# Fund 0577-2: Preiskorrektur trifft Zukunftstarif statt laufenden Tarif;
+# erfolgreiche Abo-/Ende-Aenderungen werden nicht erst nach Schreiben bestaetigt.
+def test_fund_0577_2_abo_ohne_ab_aendert_laufenden(ablage, capsys, monkeypatch):
+    befehl("abo", "Agy", "Abo", "10")
+    erste_ausgabe = capsys.readouterr().out
+    befehl("abo", "Agy", "Abo", "20", "ab", "2027-02-01")
+    wechsel_ausgabe = capsys.readouterr().out
+    daten = befehl("abo", "Agy", "Abo", "12")
+    assert daten["abos"][ERSTER]["betrag"] == 12
+    assert daten["abos"][ERSTER]["bis"] == "2027-01-31"
+    assert daten["abos"][LETZTER]["betrag"] == 20
+    assert capsys.readouterr().out.splitlines() == [
+        "Geaendert: Agy Abo | 12.00 EUR | ab Beginn | bis 2027-01-31"]
+    assert erste_ausgabe.splitlines() == [
+        "Geaendert: Agy Abo | 10.00 EUR | ab Beginn | bis offen"]
+    assert wechsel_ausgabe.splitlines() == [
+        "Geaendert: Agy Abo | 10.00 EUR | ab Beginn | bis 2027-01-31",
+        "Geaendert: Agy Abo | 20.00 EUR | ab 2027-02-01 | bis offen"]
+    befehl("ende", "Agy", "Abo", "2027-02-28")
+    assert capsys.readouterr().out.splitlines() == [
+        "Geaendert: Agy Abo | 20.00 EUR | ab 2027-02-01 | bis 2027-02-28"]
+    vorher = ablage.read_bytes()
+    assert rk.main(["abo", "Agy", "Abo", "30", "ab", "2027-02-01"]) == ABGEWIESEN
+    assert "Geaendert:" not in capsys.readouterr().out
+    assert ablage.read_bytes() == vorher
+
+    def austausch_fehlt(quelle, ziel):
+        raise PermissionError("Test: Austausch verweigert")
+
+    monkeypatch.setattr(az.os, "replace", austausch_fehlt)
+    for argumente in (["abo", "Agy", "Abo", "13"],
+                      ["ende", "Agy", "Abo", "2027-03-01"]):
+        assert rk.main(argumente) == SCHREIBFEHLER
+        aus = capsys.readouterr()
+        assert aus.err
+        assert "Geaendert:" not in aus.out
+        assert ablage.read_bytes() == vorher
+
+
+# Fund 6c44-1: veraltete volle Woche zaehlt weiter als aktuell ausgeschoepft.
+def test_fund_6c44_1_alte_woche_unbekannt():
+    jetzt = datetime(2027, 1, 10, 12)
+    frisch = datetime(2027, 1, 8, 12)
+    alt = datetime(2026, 12, 22, 12)
+    reihen = {name: [(reset - EIN_TAG, 100, reset)]
+              for name, reset in (("A", frisch), ("B", alt), ("C", frisch))}
+    stand = rk.ausgeschoepft(reihen, jetzt)
+    assert stand["konten"]["B"]["letzte_woche"] is None
+    assert stand["unbekannt"] == ["B"]
+    # Fund cr-91af9560e9cc-cd6de64-7: unbekannte Konten im Text benennen.
+    assert stand["text"] == "Letzte volle Woche: 2 von 3 Claude-Konten ausgeschöpft (ab 95 %), 1 unbekannt"
+    assert stand["wochen"] == 1  # Vorhandene alte Wochen bleiben gezaehlt.
+    grenze = jetzt - timedelta(days=7)  # Plan: 10.080 Minuten, strikt <.
+    for reset, erwartet in ((grenze, None), (grenze + timedelta(hours=1), 100)):
+        woche = rk.ausgeschoepft({"B": [(reset - EIN_TAG, 100, reset)]}, jetzt)
+        letzte = woche["konten"]["B"]["letzte_woche"]
+        assert (letzte["max_prozent"] if letzte else None) == erwartet
+
+
+# Fund 6c44-2: durch drei Konten statt 80 Konto-Tage geteilt; beendetes
+# Konto bestimmt weiterhin Benennung und Preis am Fensterende.
+def test_fund_6c44_2_annahme_konto_tage(preise):
+    preise["abos"][1]["bis"] = "2026-12-10"
+    wert = rk.verhaeltnis(preise, "Claude", GEGENWERT_USD, FENSTER)
+    annahme = rk.annahme_weiteres_konto(preise, wert, FENSTER)
+    assert annahme["gegenwert_eur"] == pytest.approx(10175.40, abs=CENT_TOLERANZ)
+    assert annahme["preis_eur"] == pytest.approx(177.53, abs=CENT_TOLERANZ)
+    assert "ein weiteres Konto" in annahme["text"]
+    # Ein anderer Preis des beendeten Kontos darf den aktuellen nicht veraendern.
+    preise["abos"][1]["betrag"] = 90
+    assert rk.annahme_weiteres_konto(preise, wert, FENSTER)["preis_eur"] == annahme["preis_eur"]
+    for abo in preise["abos"]:
+        abo["bis"] = "2026-12-19"
+    assert rk.annahme_weiteres_konto(preise, wert, FENSTER) is None
+
+
+# Fund 6c44-3: unsichtbare Aufladung bei nicht aufladbarem Anbieter akzeptiert.
+def test_fund_6c44_3_aufladung_nur_aufladbar(ablage, capsys):
+    befehl("abo", "Agy", "Abo", "20")
+    vorher = ablage.read_bytes()
+    capsys.readouterr()
+    assert rk.main(["aufladung", "Agy", "2026-12-15", "30"]) == ABGEWIESEN
+    aus = capsys.readouterr()
+    assert "aufladbar" in aus.err and "abo" in aus.err
+    assert "Geaendert:" not in aus.out
+    assert ablage.read_bytes() == vorher
+    befehl("abo", "Agy", "Abo", "20", "aufladbar")
+    assert befehl("aufladung", "Agy", "2026-12-15", "30")["aufladungen"] == [
+        {"anbieter": "Agy", "datum": "2026-12-15", "betrag": AUFLADUNG}]
+
+
+# Fund 6c44-4: neues Konto mit null abgeschlossenen Wochen fehlt im Minimum.
+def test_fund_6c44_4_vorlaeufig_mit_konto_ohne_woche():
+    jetzt = datetime(2026, 12, 22, 12)
+    resets = (datetime(2026, 12, 10, 12), datetime(2026, 12, 17, 12))
+    reihen = {name: [(reset - EIN_TAG, 100, reset) for reset in resets]
+              for name in ("A", "B", "C")}
+    reihen["D"] = [(jetzt - EIN_TAG, 40, datetime(2026, 12, 24, 12))]
+    stand = rk.ausgeschoepft(reihen, jetzt)
+    assert stand["wochen"] == 0
+    assert stand["pillen"] == ["vorläufig, 0 Wochen in Orca"]
+    assert stand["unbekannt"] == ["D"]
+    assert stand["ausgeschoepft"] == 3
+
+
+# Fund 6c44-5: Sekundenabweichungen spalten dieselbe Woche und verlieren 100 %.
+def test_fund_6c44_5_reset_auf_stunde():
+    reset = datetime(2026, 12, 17, 8)
+    seit = datetime(2026, 12, 14, 8)
+    punkte = [(seit, 100, reset),
+              (seit - EIN_TAG, 40, reset + timedelta(seconds=1)),
+              (seit - EIN_TAG, 30, reset - timedelta(seconds=1))]
+    stand = rk.ausgeschoepft({"A": punkte}, datetime(2026, 12, 21, 12))
+    woche = stand["konten"]["A"]["letzte_woche"]
+    assert woche["max_prozent"] == 100
+    assert woche["reset"] == reset
+    assert woche["tage_vor_reset"] == 3.0
+    assert stand["wochen"] == 1
+    # Fund cr-ab1f-3/4: keine Rundung, der rohe Reset steuert den Abschluss.
+    for minuten in (29, 30):
+        roh = datetime(2026, 12, 17, 7, minuten)
+        stand = rk.ausgeschoepft({"A": [(seit, 100, roh)]}, reset)
+        assert stand["konten"]["A"]["letzte_woche"]["reset"] == roh
+    for roh in (reset, reset + timedelta(seconds=1)):
+        stand = rk.ausgeschoepft({"A": [(seit, 100, roh)]}, reset)
+        assert stand["konten"]["A"]["letzte_woche"] is None
+        assert stand["konten"]["A"]["laufende_woche"]["reset"] == roh
+
+
+# Fund 6c44-6: Aufladung im Fenster ohne aktiven Tarif wird als Preis fehlt gewertet.
+def test_fund_6c44_6_nur_aufladung_im_fenster(preise):
+    for abo in preise["abos"]:
+        if abo["anbieter"] == "Command Code":
+            abo["bis"] = "2026-11-20"
+    preise["aufladungen"] = [
+        {"anbieter": "Command Code", "datum": "2026-12-15", "betrag": AUFLADUNG},
+        {"anbieter": "Command Code", "datum": "2026-11-20", "betrag": AUFLADUNG},
+        {"anbieter": "Command Code", "datum": "2026-12-21", "betrag": AUFLADUNG}]
+    wert = rk.verhaeltnis(preise, "Command Code", 1076.74, FENSTER)
+    assert wert["preis_eur"] == AUFLADUNG
+    assert wert["status"] == "schaetzwert"
+    assert wert["text"] == "1 € echt = 33,5 € Gegenwert"
+    assert "nach eingetragenen Zahlungen" in wert["pillen"]
+    ohne_eintrag = deepcopy(preise)
+    ohne_eintrag["abos"] = [a for a in preise["abos"] if a["anbieter"] != "Command Code"]
+    assert rk.verhaeltnis(ohne_eintrag, "Command Code", 1076.74, FENSTER)["status"] == "preis_fehlt"
+    unbekannt = deepcopy(preise)
+    unbekannt["abos"].append({"anbieter": "Command Code", "bezeichnung": "Unbekannt",
+                              "betrag": None, "ab": "2026-12-01", "bis": None})
+    assert rk.verhaeltnis(unbekannt, "Command Code", 1076.74, FENSTER)["status"] == "preis_fehlt"
+    preise["aufladungen"] = []
+    # Fund cr-f76e-2: weder aktives Abo noch Aufladung, Preis aber bekannt.
+    assert rk.verhaeltnis(preise, "Command Code", 1076.74, FENSTER)["status"] == "kein_aktives_abo"
+
+
+# E2d: nur diese Datei und scripts/cockpit_realkosten.py; Abhaengigkeit
+# ablage_zustand bleibt unveraendert, weitere Schreibziele: leer.
+# Verify RED cr-ab1f-1: Ende vor Zukunftstarif wird abgewiesen statt bereinigt.
+def test_fund_ab1f_1_ende_vor_kuenftigem_preiswechsel(ablage, capsys):
+    befehl("abo", "Agy", "Abo", "10")
+    befehl("abo", "Agy", "Abo", "20", "ab", "2027-02-01")
+    basis = befehl("abo", "Claude", "A", "180")  # Verschobener Listenplatz ist keine Aenderung.
+    capsys.readouterr()
+    daten = befehl("ende", "Agy", "Abo", "2026-12-31")
+    assert daten["abos"] == [dict(basis["abos"][ERSTER], bis="2026-12-31"),
+                              basis["abos"][LETZTER]]
+    assert capsys.readouterr().out.splitlines() == [
+        "Geaendert: Agy Abo | 10.00 EUR | ab Beginn | bis 2026-12-31",
+        "Verworfen: Agy Abo | 20.00 EUR | ab 2027-02-01 | bis offen"]
+    assert befehl("zurueck") == basis
+    # Beim Entfernen darf ein schon frueher beendeter Zieltarif nicht laenger werden.
+    befehl("abo", "Agy", "Beendet", "10")
+    befehl("ende", "Agy", "Beendet", "2026-12-10")
+    basis = befehl("abo", "Agy", "Beendet", "20", "ab", "2027-02-01")
+    capsys.readouterr()
+    daten = befehl("ende", "Agy", "Beendet", "2026-12-31")
+    assert [a["bis"] for a in daten["abos"] if a["bezeichnung"] == "Beendet"] == ["2026-12-10"]
+    assert capsys.readouterr().out.splitlines() == [
+        "Verworfen: Agy Beendet | 20.00 EUR | ab 2027-02-01 | bis offen"]
+    assert befehl("zurueck") == basis
+    befehl("abo", "Agy", "Zukunft", "10", "ab", "2027-03-01")
+    vorher = ablage.read_bytes()
+    assert rk.main(["ende", "Agy", "Zukunft", "2026-12-31"]) == ABGEWIESEN
+    assert ablage.read_bytes() == vorher
+
+
+# Verify RED cr-ab1f-2: laufend wird der alte statt des neuen Resets gewaehlt.
+def test_fund_ab1f_2_vorgezogener_reset():
+    jetzt = datetime(2026, 12, 22, 12)
+    wechsel = datetime(2026, 12, 22, 10)
+    for seit, alter_reset, neuer_reset, tage in (
+        (datetime(2026, 12, 22, 1), datetime(2026, 12, 24, 8), datetime(2026, 12, 28, 8), 0.4),
+        (datetime(2026, 12, 20, 10), datetime(2026, 12, 28, 8), datetime(2026, 12, 26, 8), 2.0)):
+        punkte = [(wechsel, 5, neuer_reset), (seit, 100, alter_reset)]
+        stand = rk.ausgeschoepft({"A": punkte}, jetzt)
+        laufend = stand["konten"]["A"]["laufende_woche"]
+        assert (laufend["max_prozent"], laufend["reset"]) == (5, neuer_reset)
+        letzte = stand["konten"]["A"]["letzte_woche"]
+        assert (letzte["max_prozent"], letzte["reset"], letzte["tage_vor_reset"]) == (100, wechsel, tage)
+        assert letzte["seit"] == seit
+        assert (stand["ausgeschoepft"], stand["wochen"]) == (1, 1)
+        assert rk.ausgeschoepft({"A": punkte}, datetime(2026, 12, 25, 12))["wochen"] == 1
+    # Punkte der alten Gruppe ab dem Wechsel und nach jetzt/ihrem Reset zaehlen nicht.
+    punkte = [(seit, 40, alter_reset), (wechsel, 100, alter_reset),
+              (wechsel, 5, neuer_reset), (wechsel + timedelta(minutes=1), 5, neuer_reset),
+              (alter_reset + EIN_TAG, 100, alter_reset)]
+    stand = rk.ausgeschoepft({"A": punkte}, jetzt)
+    assert stand["konten"]["A"]["letzte_woche"]["max_prozent"] == 40
+
+
+# Verify RED cr-ab1f-3: Sekunden um :30 erzeugen zwei statt einer Woche.
+def test_fund_ab1f_3_halbe_stunde_eine_woche():
+    seit = datetime(2026, 12, 14, 8)
+    reset = datetime(2026, 12, 17, 7, 29, 59)
+    spaeter = datetime(2026, 12, 17, 7, 30, 1)
+    jetzt = datetime(2026, 12, 21, 12)
+    punkte = [(seit, 100, reset), (seit + EIN_TAG, 40, spaeter)]
+    stand = rk.ausgeschoepft({"A": punkte}, jetzt)
+    assert stand["wochen"] == 1
+    assert stand["konten"]["A"]["letzte_woche"]["max_prozent"] == 100
+    assert stand["konten"]["A"]["letzte_woche"]["reset"] == spaeter
+    # Nachbar-Toleranz ist transitiv, nicht Abstand zum ersten Reset.
+    punkte.append((seit + 2 * EIN_TAG, 30, spaeter + timedelta(minutes=59)))
+    assert rk.ausgeschoepft({"A": punkte}, jetzt)["wochen"] == 1
+    punkte = [(seit, 100, reset), (seit + EIN_TAG, 40, reset + timedelta(hours=1))]
+    assert rk.ausgeschoepft({"A": punkte}, jetzt)["wochen"] == 2
+
+
+# Verify RED cr-ab1f-4: Rundung schliesst eine noch laufende Woche zu frueh.
+def test_fund_ab1f_4_reset_nicht_gerundet():
+    reset = datetime(2026, 12, 22, 8, 29)
+    seit = datetime(2026, 12, 22, 8, 5)
+    punkte = [(seit, 95, reset), (reset + timedelta(minutes=1), 100, reset)]
+    for jetzt in (datetime(2026, 12, 22, 8, 10), reset):
+        stand = rk.ausgeschoepft({"A": punkte}, jetzt)
+        assert stand["konten"]["A"]["letzte_woche"] is None
+        woche = stand["konten"]["A"]["laufende_woche"]
+        assert woche["reset"] == reset
+        assert woche["tage_vor_reset"] >= 0
+        assert (stand["wochen"], stand["ausgeschoepft"]) == (0, 0)
+    stand = rk.ausgeschoepft({"A": punkte}, reset + EIN_TAG)
+    assert stand["konten"]["A"]["letzte_woche"]["max_prozent"] == 95
+
+
+# Verify RED cr-ab1f-5: leere bekannte Betraege werden als 0 EUR dargestellt.
+def test_fund_ab1f_5_ohne_preis_nie_null(ablage):
+    liste = rk.lade_preisliste()
+    assert not ablage.exists()
+    for daten in (liste, dict(liste, abos=[
+            {"anbieter": "Agy", "bezeichnung": "Abo", "betrag": None, "ab": None, "bis": None}])):
+        kosten = rk.monatskosten(daten, 2026, 12)
+        assert kosten["bekannt_eur"] is None
+        assert kosten["bekannt_text"] == "Preis fehlt"
+    liste["aufladungen"] = [{"anbieter": "Agy", "datum": "2026-12-15", "betrag": AUFLADUNG}]
+    kosten = rk.monatskosten(liste, 2026, 12)
+    assert kosten["bekannt_eur"] == AUFLADUNG
+    assert kosten["bekannt_text"] == "30 € bekannt"
+
+
+# Verify RED cr-ab1f-6: kurs akzeptiert keine Einheit und speichert die falsche Richtung.
+def test_fund_ab1f_6_kurs_mit_einheit(ablage, capsys, preise):
+    for wert, einheit, gespeichert in (("1.0704", "usd-je-eur", 1.0704),
+                                     ("0.93423", "eur-je-usd", 1 / 0.93423)):
+        capsys.readouterr()
+        daten = befehl("kurs", wert, einheit, "2026-12-18")
+        assert daten["kurs"] == {"usd_je_eur": gespeichert, "datum": "2026-12-18"}
+        assert capsys.readouterr().out == f"Kurs: {gespeichert:.4f} USD je EUR | 2026-12-18\n"
+        preise["kurs"] = daten["kurs"]
+        assert rk.verhaeltnis(preise, "Claude", GEGENWERT_USD, FENSTER)["text"] == "1 € echt = 50,9 € Gegenwert"
+    for argumente in (["kurs", "0.93423", "2026-12-18"],
+                      ["kurs", "0.93423", "falsch", "2026-12-18"]):
+        vorher = ablage.read_bytes()
+        assert rk.main(argumente) == ABGEWIESEN
+        assert capsys.readouterr().err
+        assert ablage.read_bytes() == vorher
+
+
+# E2e: beruehrte Dateien: diese Datei und scripts/cockpit_realkosten.py.
+# Abhaengigkeit ablage_zustand unveraendert; weitere Schreibziele: leer.
+# Verify RED Fund f76e-1: bekannte, aber inaktive Abos ergeben Preis fehlt.
+def test_fund_f76e_1_summe_kein_aktives_abo():
+    liste = rk.lade_preisliste()
+    liste["abos"] = [
+        {"anbieter": name, "bezeichnung": "Abo", "betrag": PREIS_ALT,
+         "ab": "2026-12-01", "bis": None} for name in rk.BEKANNTE_ANBIETER]
+    kosten = rk.monatskosten(liste, 2026, 11)
+    assert kosten["bekannt_text"] == "kein aktives Abo"
+    assert kosten["bekannt_eur"] is None
+    assert kosten["gruende"] == [] and kosten["belastbar"] is True
+    assert all(a["text"] == "kein aktives Abo" for a in kosten["anbieter"].values())
+    liste["abos"].append({"anbieter": "Claude", "bezeichnung": "Unbekannt",
+                          "betrag": None, "ab": None, "bis": None})
+    assert rk.monatskosten(liste, 2026, 11)["bekannt_text"] == "Preis fehlt"
+    liste["abos"] = []
+    assert rk.monatskosten(liste, 2026, 11)["bekannt_text"] == "Preis fehlt"
+
+
+# Verify RED Fund f76e-2: bekannte inaktive Abos werden als fehlender Preis gewertet.
+def test_fund_f76e_2_verhaeltnis_kein_aktives_abo():
+    liste = rk.lade_preisliste()
+    zeitraum = rk.fenster(date(2026, 12, 22))
+    for ab, bis in (("2026-12-22", None), (None, "2026-11-20")):
+        liste["abos"] = [{"anbieter": "ChatGPT/Codex", "bezeichnung": "Plus",
+                           "betrag": 100, "ab": ab, "bis": bis}]
+        for gegenwert, fehlend in ((5741.68, ()), (None, [zeitraum[ERSTER]])):
+            wert = rk.verhaeltnis(liste, "ChatGPT/Codex", gegenwert, zeitraum,
+                                 fehlende_orca_tage=fehlend)
+            assert wert["status"] == "kein_aktives_abo"
+            assert wert["text"] == "kein aktives Abo"
+            assert wert["wert"] is None and wert["preis_eur"] is None
+            assert wert["gruende"] == ["kein aktives Abo"]
+        liste["abos"][ERSTER]["betrag"] = None
+        assert rk.verhaeltnis(liste, "ChatGPT/Codex", 5741.68, zeitraum)["status"] == "preis_fehlt"
+    liste["abos"][ERSTER].update(anbieter="Unbekannt", betrag=100)
+    assert rk.verhaeltnis(liste, "Unbekannt", None, zeitraum)["status"] == "gegenwert_nicht_zuordenbar"
+    liste["abos"][ERSTER].update(anbieter="ChatGPT/Codex", ab=None, bis=None, betrag=None)
+    assert rk.verhaeltnis(liste, "ChatGPT/Codex", 5741.68, zeitraum)["status"] == "preis_fehlt"
+
+
+# Verify RED Fund f76e-3: beendetes aufladbares Abo erzeugt weiter Unbekannt-Pille.
+def test_fund_f76e_3_beendet_aufladbar_belastbar(preise):
+    preise["abos"].append({"anbieter": "ChatGPT/Codex", "bezeichnung": "Plus",
+                           "betrag": 100, "ab": None, "bis": None})
+    for abo in preise["abos"]:
+        if abo["anbieter"] == "Command Code":
+            abo["bis"] = "2026-12-31"
+    kosten = rk.monatskosten(preise, 2027, 1)
+    zeile = kosten["anbieter"]["Command Code"]
+    assert zeile["text"] == "kein aktives Abo"
+    assert zeile["pillen"] == []
+    assert kosten["gruende"] == [] and kosten["belastbar"] is True
+    preise["aufladungen"] = [{"anbieter": "Command Code", "datum": "2027-01-15", "betrag": AUFLADUNG}]
+    zeile = rk.monatskosten(preise, 2027, 1)["anbieter"]["Command Code"]
+    assert zeile["text"] == "kein aktives Abo + 30 € eingetragene Aufladungen"
+    assert zeile["pillen"] == ["nach eingetragenen Zahlungen"]
+    assert rk.monatskosten(preise, 2026, 12)["anbieter"]["Command Code"]["text"] == "10 € plus Aufladungen unbekannt"
+
+
+# Verify RED Fund f76e-4: 1.000 wird als 1 EUR gespeichert statt abgewiesen.
+def test_fund_f76e_4_betrag_eindeutig(ablage, capsys):
+    befehl("abo", "Command Code", "Abo", "10", "aufladbar")
+    falsch = {"1.000": "1000", "1,000": "1000", "1.000,50": "1000,50",
+              "1_000": None, "1 000": None, "1e3": None, "+10": None,
+              "10.": None, ".50": None, "10.1234": None}
+    for eingabe, hinweis in falsch.items():
+        for argumente in (["abo", "Command Code", "Abo", eingabe],
+                          ["aufladung", "Command Code", "2026-12-15", eingabe]):
+            vorher = ablage.read_bytes()
+            capsys.readouterr()
+            assert rk.main(argumente) == ABGEWIESEN, argumente
+            aus = capsys.readouterr()
+            assert aus.err
+            if hinweis:
+                assert hinweis in aus.err
+            assert ablage.read_bytes() == vorher
+    for eingabe, betrag in (("1000", 1000), ("10,5", 10.5), ("10.50", 10.5)):
+        assert befehl("abo", "Command Code", "Abo", eingabe)["abos"][ERSTER]["betrag"] == betrag
+        assert befehl("aufladung", "Command Code", "2026-12-15", eingabe)["aufladungen"][LETZTER]["betrag"] == betrag
+
+
+# Verify RED Fund f76e-5: erfolgreiche Speicherung wirft bei cp1252-Ausgabe.
+def test_fund_f76e_5_ausgabe_cp1252(ablage, monkeypatch):
+    with io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as aus, \
+            io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as fehler:
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "stdout", aus)
+            patch.setattr(sys, "stderr", fehler)
+            assert rk.main(["abo", "Čeština AI", "Abo", "10", "neu"]) == OK
+            assert rk.lade_preisliste()["abos"][ERSTER]["anbieter"] == "Čeština AI"
+            aus.flush()
+            assert b"?" in aus.buffer.getvalue()
+            vorher = ablage.read_bytes()
+            assert rk.main(["ende", "Čeština AI", "Abo", "Čeština"]) == ABGEWIESEN
+            fehler.flush()
+            assert b"?" in fehler.buffer.getvalue()
+            assert ablage.read_bytes() == vorher
+
+
+# Verify RED Fund 8bf6-6: wenige Abo-Tage ergeben ein aufgeblasenes Verhaeltnis.
+def test_fund_8bf6_6_mindestens_sieben_tage():
+    liste = rk.lade_preisliste()
+    # Fund cr-0271-1: Teilfenster braucht Tageswerte statt unteilbarer Summe;
+    # alle Erwartungen zur Sieben-Tage-Regel bleiben unveraendert.
+    tageswerte = {FENSTER[ERSTER] + EIN_TAG * offset: 5741.68 / rk.FENSTER_TAGE
+                 for offset in range(rk.FENSTER_TAGE)}
+    for tage in (1, 6, 7):  # Router: Grenze sieben Kalendertage inklusiv.
+        liste["abos"] = [
+            {"anbieter": "ChatGPT/Codex", "bezeichnung": konto, "betrag": 100,
+             "ab": (FENSTER[LETZTER] - EIN_TAG * (tage - 1)).isoformat(), "bis": None}
+            for konto in ("A", "B")]  # Zwei Konten verdoppeln nicht die Kalendertage.
+        for ladungen in ([], [{"anbieter": "ChatGPT/Codex", "datum": "2026-12-20", "betrag": AUFLADUNG}]):
+            liste["aufladungen"] = ladungen
+            wert = rk.verhaeltnis(liste, "ChatGPT/Codex", tageswerte, FENSTER)
+            if tage < 7:
+                assert wert["status"] == "nicht_belastbar"
+                assert wert["wert"] is None
+                assert wert["gruende"] == ["unter 7 Tagen"]
+                assert wert["text"] == "noch nicht belastbar (unter 7 Tagen)"
+                mehrere = rk.verhaeltnis(liste, "ChatGPT/Codex", tageswerte, FENSTER,
+                                         fehlende_orca_tage=[FENSTER[ERSTER]])
+                assert set(mehrere["gruende"]) == {"unter 7 Tagen", "Orca-Tag fehlt"}
+                assert mehrere["text"].startswith("noch nicht belastbar, ")
+            else:
+                assert wert["status"] == "schaetzwert"
+                assert wert["wert"] is not None
+                assert wert["preis_eur"] == pytest.approx(2 * 100 * tage / (365 / 12) + sum(a["betrag"] for a in ladungen))
+    # Disjunkte Tarifintervalle: Vereinigung aller Tage, nicht laengster Tarif.
+    liste["abos"][ERSTER].update(ab="2026-12-14", bis="2026-12-16")
+    liste["abos"][LETZTER].update(ab="2026-12-17", bis="2026-12-20")
+    assert rk.verhaeltnis(liste, "ChatGPT/Codex", tageswerte, FENSTER)["status"] == "schaetzwert"
+
+
+# E2f notwendigkeit: muss. Beruehrt: scripts/cockpit_realkosten.py und diese
+# Datei; ablage_zustand und annahme_weiteres_konto unveraendert; weitere Ziele: leer.
+PREIS_CHATGPT = 100.0  # Auftrag cr-0271-1: ChatGPT/Codex Monatsbetrag.
+GEGENWERT_CHATGPT_USD = 5741.68  # Auftrag cr-0271-1: 30 Tage Listenpreis.
+TAGESWERT_CLAUDE_USD = 100.0  # Auftrag cr-0271-1: Claude-Tagesfixture.
+FUND_0271_ERWARTUNGEN = {  # Quelle: Soll-Rechnungen im Bauauftrag cr-0271-1.
+    "chatgpt_gegenwert": 1251.61, "chatgpt_preis": 23.01,
+    "claude_gegenwert": 1588.19, "claude_preis": 100.60,
+    "annahme_gegenwert": 2802.69, "annahme_preis": 177.53,
+}
+
+
+# Verify RED: Gesamtverbrauch vor Abo-Beginn wird dem siebentaegigen Abo
+# gutgeschrieben; eine unteilbare Zahl ergibt faelschlich einen Schaetzwert.
+# Naechster Test: test_fund_8bf6_6_mindestens_sieben_tage prueft nur Tageszahl,
+# nicht den auf aktive Tage begrenzten Gegenwert oder fehlende Tageswerte.
+def test_fund_0271_1_abo_seit_sieben_tagen():
+    liste = rk.lade_preisliste()
+    liste["abos"] = [{"anbieter": "ChatGPT/Codex", "bezeichnung": "Abo",
+                       "betrag": PREIS_CHATGPT, "ab": "2026-12-14", "bis": None}]
+    tage = [FENSTER[ERSTER] + EIN_TAG * offset for offset in range(rk.FENSTER_TAGE)]
+    tageswerte = dict.fromkeys(tage, GEGENWERT_CHATGPT_USD / rk.FENSTER_TAGE)
+    unteilbar = rk.verhaeltnis(liste, "ChatGPT/Codex", GEGENWERT_CHATGPT_USD, FENSTER)
+    assert unteilbar["status"] == "nicht_belastbar"
+    wert = rk.verhaeltnis(liste, "ChatGPT/Codex", tageswerte, FENSTER)
+    assert wert["gegenwert_eur"] == pytest.approx(FUND_0271_ERWARTUNGEN["chatgpt_gegenwert"], abs=CENT_TOLERANZ)
+    assert wert["preis_eur"] == pytest.approx(FUND_0271_ERWARTUNGEN["chatgpt_preis"], abs=CENT_TOLERANZ)
+    assert wert["status"] == "schaetzwert"
+    assert wert["text"] == "1 € echt = 54,4 € Gegenwert"
+    assert unteilbar["gruende"] == ["Tageswerte fehlen"]
+    assert unteilbar["wert"] is None and unteilbar["gegenwert_eur"] is None
+    assert "Tageswerte fehlen" in unteilbar["text"]
+    # Ein fehlender Tag ist kein Verbrauch, nicht automatisch eine Datenluecke.
+    luecke = dict(tageswerte)
+    del luecke[FENSTER[LETZTER]]
+    reduziert = rk.verhaeltnis(liste, "ChatGPT/Codex", luecke, FENSTER)
+    assert reduziert["status"] == "schaetzwert"
+    assert reduziert["gegenwert_eur"] == pytest.approx(
+        wert["gegenwert_eur"] - tageswerte[FENSTER[LETZTER]] / KURS)
+    assert rk.verhaeltnis(liste, "ChatGPT/Codex", luecke, FENSTER,
+                         fehlende_orca_tage=[FENSTER[LETZTER]])["status"] == "nicht_belastbar"
+    # Fund cr-a6fd…-2: dict ohne Werte an aktiven Tagen ist kein Verbrauch,
+    # nicht derselbe Fall wie ein nicht berechneter Gegenwert (None).
+    unbenutzt = rk.verhaeltnis(liste, "ChatGPT/Codex", {}, FENSTER)
+    assert unbenutzt["gegenwert_eur"] == 0.0
+    assert unbenutzt["wert"] == 0.0
+    # Fund cr-91af9560e9cc-cd6de64-5: Nutzung vor Abo-Beginn ist nicht unbenutzt.
+    ausserhalb = rk.verhaeltnis(liste, "ChatGPT/Codex",
+                               {FENSTER[ERSTER]: GEGENWERT_CHATGPT_USD}, FENSTER)
+    assert ausserhalb["status"] == "nicht_belastbar"
+    assert ausserhalb["wert"] is None
+    assert ausserhalb["gruende"] == ["Nutzung nur außerhalb der Abo-Tage"]
+    # Explizite Null ist vorhandener Verbrauchswert, kein fehlender Preis.
+    nullwert = rk.verhaeltnis(liste, "ChatGPT/Codex", {FENSTER[LETZTER]: rk.NULL}, FENSTER)
+    assert nullwert["status"] == "schaetzwert"
+    assert nullwert["gegenwert_eur"] == rk.NULL
+    # Ohne aktives Abo, aber mit Aufladung: weiterhin das ganze Fenster.
+    liste["abos"][ERSTER].update(ab=None, bis="2026-11-20")
+    liste["aufladbar"] = ["ChatGPT/Codex"]
+    liste["aufladungen"] = [{"anbieter": "ChatGPT/Codex", "datum": "2026-12-15", "betrag": AUFLADUNG}]
+    assert rk.verhaeltnis(liste, "ChatGPT/Codex", tageswerte, FENSTER) == rk.verhaeltnis(
+        liste, "ChatGPT/Codex", GEGENWERT_CHATGPT_USD, FENSTER)
+    liste["aufladungen"] = []
+    assert rk.verhaeltnis(liste, "ChatGPT/Codex", tageswerte, FENSTER)["status"] == "kein_aktives_abo"
+
+
+# Verify RED: Verbrauch aus der Luecke zwischen zwei Konten erhoeht sowohl
+# das Verhaeltnis als auch die auf 30 Tage hochgerechnete Konto-Annahme.
+# Naechster Test: test_fund_6c44_2_annahme_konto_tage hat durchgehend aktive
+# Konten und faengt deshalb keine Anrechnung von Tagen ganz ohne Konto.
+def test_fund_0271_1_konto_endet_mitten_im_fenster(preise):
+    liste = rk.lade_preisliste()
+    liste["abos"] = [
+        {"anbieter": "Claude", "bezeichnung": "B", "betrag": PREIS_CLAUDE,
+         "ab": None, "bis": "2026-11-30"},
+        {"anbieter": "Claude", "bezeichnung": "A", "betrag": PREIS_CLAUDE,
+         "ab": "2026-12-14", "bis": None}]
+    tage = [FENSTER[ERSTER] + EIN_TAG * offset for offset in range(rk.FENSTER_TAGE)]
+    tageswerte = dict.fromkeys(tage, TAGESWERT_CLAUDE_USD)
+    # Ausserhalb des Fensters darf nichts mitgezaehlt werden.
+    tageswerte[FENSTER[ERSTER] - EIN_TAG] = GEGENWERT_USD
+    tageswerte[FENSTER[LETZTER] + EIN_TAG] = GEGENWERT_USD
+    unteilbar = rk.verhaeltnis(
+        liste, "Claude", TAGESWERT_CLAUDE_USD * rk.FENSTER_TAGE, FENSTER)
+    assert unteilbar["status"] == "nicht_belastbar"
+    assert unteilbar["gegenwert_eur"] is None and unteilbar["wert"] is None
+    assert unteilbar["gruende"] == ["Tageswerte fehlen"]
+    wert = rk.verhaeltnis(liste, "Claude", tageswerte, FENSTER)
+    assert wert["gegenwert_eur"] == pytest.approx(FUND_0271_ERWARTUNGEN["claude_gegenwert"], abs=CENT_TOLERANZ)
+    assert wert["preis_eur"] == pytest.approx(FUND_0271_ERWARTUNGEN["claude_preis"], abs=CENT_TOLERANZ)
+    assert wert["status"] == "zahl"
+    assert wert["text"] == "1 € echt = 15,8 € Gegenwert"
+    annahme = rk.annahme_weiteres_konto(liste, wert, FENSTER)
+    assert annahme["gegenwert_eur"] == pytest.approx(FUND_0271_ERWARTUNGEN["annahme_gegenwert"], abs=CENT_TOLERANZ)
+    assert annahme["preis_eur"] == pytest.approx(FUND_0271_ERWARTUNGEN["annahme_preis"], abs=CENT_TOLERANZ)
+    assert "ein weiteres Konto" in annahme["text"]
+    # Beispiel 11: A/C decken alle Tage ab, B endet. Keine Doppelzaehlung
+    # beim Gegenwert, obwohl der Preis weiterhin je Konto-Tag gerechnet wird.
+    preise["abos"][1]["bis"] = "2026-12-10"
+    tageswerte = dict.fromkeys(tage, GEGENWERT_USD / rk.FENSTER_TAGE)
+    voll = rk.verhaeltnis(preise, "Claude", GEGENWERT_USD, FENSTER)
+    taeglich = rk.verhaeltnis(preise, "Claude", tageswerte, FENSTER)
+    assert taeglich == voll
+    assert taeglich["text"] == "1 € echt = 57,3 € Gegenwert"
+
+
+# E2g notwendigkeit: muss. Beruehrt: diese Datei und scripts/cockpit_realkosten.py.
+# Abhaengigkeiten: ablage_zustand unveraendert; annahme_weiteres_konto konsumiert
+# wert/status; weitere Schreibziele und Schnittstellenaenderungen: leer.
+TAGESWERT_COMMAND_USD = 50.0  # Auftrag cr-a6fd-1: 50 USD je Fenstertag.
+
+
+# Verify RED cr-a6fd-1: volles Aufladegeld, aber nur zehn Tage Gegenwert
+# ergeben einen irrefuehrenden Schaetzwert statt einer Belastbarkeitswarnung.
+# Naechster Test: test_fund_6c44_6_nur_aufladung_im_fenster hat null Abo-Tage.
+def test_fund_a6fd_1_aufladbar_teilfenster(preise):
+    abo = next(a for a in preise["abos"] if a["anbieter"] == "Command Code")
+    abo["bis"] = "2026-11-30"
+    preise["aufladungen"] = [
+        {"anbieter": "Command Code", "datum": "2026-12-05", "betrag": AUFLADUNG}]
+    tage = [FENSTER[ERSTER] + EIN_TAG * offset for offset in range(rk.FENSTER_TAGE)]
+    tageswerte = dict.fromkeys(tage, TAGESWERT_COMMAND_USD)
+    wert = rk.verhaeltnis(preise, "Command Code", tageswerte, FENSTER)
+    assert wert["status"] == "nicht_belastbar"
+    assert wert["wert"] is None
+    assert wert["gruende"] == ["Abo nicht im ganzen Fenster"]
+    assert wert["text"] == "noch nicht belastbar (Abo nicht im ganzen Fenster)"
+    mehrere = rk.verhaeltnis(preise, "Command Code", tageswerte, FENSTER,
+                            fehlende_orca_tage=[FENSTER[ERSTER]])
+    assert set(mehrere["gruende"]) == {"Abo nicht im ganzen Fenster", "Orca-Tag fehlt"}
+    assert mehrere["text"].startswith("noch nicht belastbar, ")
+    abo["bis"] = None
+    voll = rk.verhaeltnis(preise, "Command Code", tageswerte, FENSTER)
+    assert voll["status"] == "schaetzwert"
+    assert voll["wert"] == pytest.approx(
+        TAGESWERT_COMMAND_USD * rk.FENSTER_TAGE / KURS
+        / (PREIS_ALT * rk.FENSTER_TAGE / rk.MONAT_TAGE + AUFLADUNG))
+    assert voll["gruende"] == []
+
+
+# Verify RED cr-a6fd-2: leeres Tages-dict behauptet einen fehlenden Preis.
+# Naechster Test: test_fund_0271_1_abo_seit_sieben_tagen prueft Teilfenster,
+# nicht den unbenutzten Anbieter mit voll aktivem Abo und Text/Preis-Vorrang.
+def test_fund_a6fd_2_unbenutztes_abo_null(preise):
+    for tageswerte in ({}, {FENSTER[ERSTER] - EIN_TAG: GEGENWERT_CHATGPT_USD}):
+        wert = rk.verhaeltnis(preise, "opencode-go", tageswerte, FENSTER)
+        assert wert["gegenwert_eur"] == 0.0
+        assert wert["wert"] == 0.0
+        assert wert["status"] == "schaetzwert"
+        assert wert["text"] == "1 € echt = 0,0 € Gegenwert"
+        assert wert["gruende"] == []
+    assert rk.verhaeltnis(preise, "opencode-go", None, FENSTER)["status"] == "gegenwert_nicht_berechnet"
+    fehlt = rk.verhaeltnis(preise, "opencode-go", {}, FENSTER,
+                          fehlende_orca_tage=[FENSTER[ERSTER]])
+    assert fehlt["status"] == "nicht_belastbar" and fehlt["wert"] is None
+    for abo in preise["abos"]:
+        if abo["anbieter"] == "opencode-go":
+            abo["betrag"] = None
+    assert rk.verhaeltnis(preise, "opencode-go", {}, FENSTER)["status"] == "preis_fehlt"
+
+
+# Verify RED cr-a6fd-3: bepreiste Teilnutzung wird trotz fehlender Modellpreise
+# als gueltiges Verhaeltnis und als Konto-Annahme ausgegeben.
+# Naechster Test: test_preis_fehlt_nie_null hat Gegenwert None, nicht Teilnutzung.
+def test_fund_a6fd_3_modell_ohne_preis(preise):
+    modelle = ["claude-neu", "claude-zukunft", "claude-neu"]
+    grund = "ohne Preis: claude-neu, claude-zukunft"
+    wert = rk.verhaeltnis(preise, "Claude", GEGENWERT_USD, FENSTER,
+                         modelle_ohne_preis=modelle)
+    assert wert["status"] == "nicht_belastbar"
+    assert wert["wert"] is None
+    assert wert["gruende"] == [grund]
+    assert wert["text"] == "noch nicht belastbar (" + grund + ")"
+    assert wert["pillen"] == [grund]
+    assert rk.annahme_weiteres_konto(preise, wert, FENSTER) is None
+    einzeln = rk.verhaeltnis(preise, "Claude", GEGENWERT_USD, FENSTER,
+                            modelle_ohne_preis=["claude-neu"])
+    assert einzeln["text"] == "noch nicht belastbar (ohne Preis: claude-neu)"
+    mehrere = rk.verhaeltnis(preise, "Claude", GEGENWERT_USD, FENSTER,
+                            modelle_ohne_preis=modelle, fehlende_orca_tage=[FENSTER[ERSTER]])
+    assert set(mehrere["gruende"]) == {grund, "Orca-Tag fehlt"}
+    assert mehrere["text"].startswith("noch nicht belastbar, ")
+    assert rk.verhaeltnis(preise, "Claude", None, FENSTER,
+                         modelle_ohne_preis=modelle)["status"] == "gegenwert_nicht_berechnet"
+
+
+# Verify RED cr-a6fd-4: None in Claude-Modellen wirft TypeError beim Summieren.
+# Naechster Test: test_beispiel04_summenregel_erfasst hat None nur bei uebrigen.
+def test_fund_a6fd_4_claude_modell_ohne_preis_summe():
+    claude = {"claude-opus": TAGESWERT_CLAUDE_USD, "claude-neu": None}
+    wert = rk.summe_kacheln(claude, None, {})
+    assert wert["claude_usd"] == TAGESWERT_CLAUDE_USD
+    assert wert["claude_anteile"] == {"claude-opus": 1.0}
+    assert wert["erfasst_usd"] == TAGESWERT_CLAUDE_USD
+    assert wert["summe_text"] == "erfasst 100 $"
+    assert wert["ohne_preis_text"] == "ohne Preis: claude-neu"
+    assert wert["claude_vorwoche_veraenderung"] is None
+    assert rk.summe_kacheln(claude, TAGESWERT_CLAUDE_USD, {})["claude_vorwoche_veraenderung"] is None
+    nur_ohne = rk.summe_kacheln({"claude-neu": None}, TAGESWERT_CLAUDE_USD, {})
+    assert nur_ohne["claude_usd"] is None
+    assert nur_ohne["claude_anteile"] == {}
+    assert nur_ohne["ohne_preis_text"] == "ohne Preis: claude-neu"
+    assert nur_ohne["claude_vorwoche_veraenderung"] is None
+    leer = rk.summe_kacheln({}, None, {})
+    assert leer["claude_usd"] == rk.NULL
+    assert leer["claude_anteile"] == {}
+
+
+# E4a Verify RED: Claude nur in der Ohne-Preis-Liste wird als null ausgegeben.
+# Naechster: test_fund_91af_2_vorwoche_ohne_preis hat bepreistes Claude;
+# nur neu faengt None statt 0 bei leerem Claude-dict und fremdem Gegenwert.
+def test_fund_d220_1_claude_nur_in_ohne_preis():
+    wert = rk.summe_kacheln({}, None, {"openai/gpt": KLEINER_TAGESWERT_USD},
+                            modelle_ohne_preis=["claude-neu"])
+    assert wert["claude_usd"] is None
+    assert wert["erfasst_usd"] == KLEINER_TAGESWERT_USD
+    assert wert["claude_anteile"] == {}
+    assert rk.summe_kacheln({}, None, {})["claude_usd"] == 0.0
+    assert rk.summe_kacheln({}, None, {}, modelle_ohne_preis=["agy/claude-neu"])["claude_usd"] == 0.0
+    assert rk.summe_kacheln({"claude-opus": 0.0}, None, {},
+                            modelle_ohne_preis=["claude-neu"])["claude_usd"] == 0.0
+
+
+# Naechster: test_fund_a6fd_3_modell_ohne_preis hat einen positiven Teilwert;
+# nur neu faengt gegenwert_eur 0 statt None ohne bepreisten Verbrauch.
+def test_fund_91af_s1_3_gegenwert_ohne_preis(preise):
+    wert = rk.verhaeltnis(preise, "Claude", {}, FENSTER,
+                          modelle_ohne_preis=["claude-neu"])
+    assert wert["gegenwert_eur"] is None
+    assert wert["status"] == "nicht_belastbar"
+    assert wert["text"] == "noch nicht belastbar (ohne Preis: claude-neu)"
+    assert wert["wert"] is None
+    assert rk.verhaeltnis(preise, "Claude", {}, FENSTER)["gegenwert_eur"] == 0.0
+    assert rk.verhaeltnis(preise, "Claude", KLEINER_TAGESWERT_USD, FENSTER,
+                          modelle_ohne_preis=["claude-neu"])["gegenwert_eur"] > 0
+
+
+# E2h notwendigkeit: muss. Beruehrt: diese Datei und scripts/cockpit_realkosten.py.
+# Abhaengigkeiten: ablage_zustand und annahme_weiteres_konto unveraendert;
+# weitere Schreibziele: leer. Nur summe_kacheln erhaelt fehlende_orca_tage.
+VORWOCHE_CLAUDE_USD = 7954.03  # Auftrag cr-91af-1, Beispiel 4.
+VORWOCHE_FUND_USD = 200.0  # Auftrag cr-91af-2: 100 gegen 200 USD.
+KLEINER_TAGESWERT_USD = 5.0  # Auftrag cr-91af-4: Tageswert vor None.
+
+
+# Verify RED cr-91af-1: fehlende Orca-Tage erzeugen 0 USD und -100 %.
+# Naechster Test: test_beispiel09_orca_tag_fehlt prueft nur verhaeltnis,
+# nicht die Summenkachel und deren Teilwerte/Vorwochenvergleich.
+def test_fund_91af_1_fehlende_orca_tage_summe():
+    fehlend = [date(2026, 12, 15)]
+    for claude in ({}, {"claude-opus": TAGESWERT_CLAUDE_USD}):
+        basis = rk.summe_kacheln(claude, VORWOCHE_CLAUDE_USD, {"agy/gemini": None},
+                                 auffaellige_tage=fehlend)
+        wert = rk.summe_kacheln(claude, VORWOCHE_CLAUDE_USD, {"agy/gemini": None},
+                                auffaellige_tage=fehlend, fehlende_orca_tage=fehlend)
+        assert wert["claude_usd"] is None
+        assert wert["claude_anteile"] == {}
+        assert wert["claude_vorwoche_veraenderung"] is None
+        assert wert["erfasst_usd"] is None
+        assert wert["summe_text"] == "noch nicht belastbar, Orca-Tag fehlt"
+        for feld in ("ohne_preis_text", "pille", "vorwoche_summe_text"):
+            assert wert[feld] == basis[feld]
+    # Vorrang auch vor ausschliesslich fehlenden Preisen.
+    assert rk.summe_kacheln({"claude-neu": None}, None, {},
+                            fehlende_orca_tage=fehlend)["summe_text"] == "noch nicht belastbar, Orca-Tag fehlt"
+    leer = rk.summe_kacheln({}, VORWOCHE_CLAUDE_USD, {})
+    assert leer["claude_usd"] == rk.NULL
+    assert leer["claude_vorwoche_veraenderung"] == -1.0
+    assert leer["summe_text"] == "erfasst 0 $"
+
+
+# Verify RED cr-91af-2: Claude ohne Preis nur in der Namensliste laesst -50 % zu.
+# Naechster Test: test_fund_a6fd_4_claude_modell_ohne_preis_summe hat None
+# im Claude-dict, keinen nur separat gemeldeten Namen oder Anbieter-Praefix.
+def test_fund_91af_2_vorwoche_ohne_preis():
+    claude = {"claude-opus": TAGESWERT_CLAUDE_USD}
+    wert = rk.summe_kacheln(claude, VORWOCHE_FUND_USD, {},
+                            modelle_ohne_preis=["claude-neu"])
+    assert wert["claude_vorwoche_veraenderung"] is None
+    assert wert["claude_usd"] == TAGESWERT_CLAUDE_USD
+    assert wert["ohne_preis_text"] == "ohne Preis: claude-neu"
+    fremd = rk.summe_kacheln(claude, VORWOCHE_FUND_USD, {},
+                             modelle_ohne_preis=["agy/claude-neu"])
+    assert fremd["claude_vorwoche_veraenderung"] == -0.5
+
+
+# Verify RED cr-91af-3: nur unbepreiste Modelle werden als erfasst 0 $ gezeigt.
+# Naechster Test: test_fund_a6fd_4_claude_modell_ohne_preis_summe prueft bei
+# lauter None nicht erfasst_usd/summe_text oder reine Namenslisten/Nullpreise.
+def test_fund_91af_3_nichts_bepreist():
+    for claude, uebrige, namen in (
+        ({"claude-neu": None}, {"agy/gemini-4-neon": None}, ()),
+        ({"claude-neu": None}, {}, ()),
+        ({}, {"agy/gemini-4-neon": None}, ()),
+        ({}, {}, ["claude-neu"]),
+    ):
+        wert = rk.summe_kacheln(claude, None, uebrige, modelle_ohne_preis=namen)
+        assert wert["erfasst_usd"] is None
+        assert wert["summe_text"] == "ohne Preis"
+    for claude, uebrige in (({}, {}), ({"claude-opus": 0.0}, {}),
+                            ({}, {"openai/gpt": 0.0})):
+        wert = rk.summe_kacheln(claude, None, uebrige)
+        assert wert["erfasst_usd"] == 0.0
+        assert wert["summe_text"] == "erfasst 0 $"
+
+
+# Verify RED cr-91af-4: None an gezaehltem Tag wirft TypeError.
+# Naechster Test: test_fund_0271_1_abo_seit_sieben_tagen prueft fehlende
+# Tagesaufteilung (Skalar), nicht None-Werte einzelner Tage.
+def test_fund_91af_4_none_tageswert(preise):
+    tageswerte = {date(2026, 12, 1): KLEINER_TAGESWERT_USD, date(2026, 12, 2): None}
+    wert = rk.verhaeltnis(preise, "opencode-go", tageswerte, FENSTER)
+    assert wert["status"] == "nicht_belastbar"
+    assert wert["wert"] is None and wert["gegenwert_eur"] is None
+    assert wert["gruende"] == ["Tageswerte fehlen"]
+    abo = next(a for a in preise["abos"] if a["anbieter"] == "opencode-go")
+    abo["ab"] = "2026-12-03"
+    for ausserhalb in (date(2026, 12, 2), FENSTER[ERSTER] - EIN_TAG,
+                       FENSTER[LETZTER] + EIN_TAG):
+        werte = {date(2026, 12, 14): KLEINER_TAGESWERT_USD, ausserhalb: None}
+        sauber = rk.verhaeltnis(preise, "opencode-go",
+                                {date(2026, 12, 14): KLEINER_TAGESWERT_USD}, FENSTER)
+        assert rk.verhaeltnis(preise, "opencode-go", werte, FENSTER) == sauber
+
+
+# Verify RED cr-91af-5: nur vor Abo-Beginn genutzter Anbieter gilt als ungenutzt.
+# Naechster Test: test_fund_0271_1_abo_seit_sieben_tagen schrieb bisher 0 fest;
+# der neue prueft Grund/Text, Fenstergrenzen, explizite Null und Mischnutzung.
+def test_fund_91af_5_nutzung_ausserhalb_abo(preise):
+    abo = next(a for a in preise["abos"] if a["anbieter"] == "opencode-go")
+    abo["ab"] = "2026-12-14"
+    grund = "Nutzung nur außerhalb der Abo-Tage"
+    werte = {FENSTER[ERSTER]: GEGENWERT_CHATGPT_USD}
+    for tageswerte in (werte, werte | {FENSTER[LETZTER]: 0.0}):
+        wert = rk.verhaeltnis(preise, "opencode-go", tageswerte, FENSTER)
+        assert wert["status"] == "nicht_belastbar"
+        assert wert["wert"] is None
+        assert wert["gruende"] == [grund]
+        assert wert["text"] == "noch nicht belastbar (" + grund + ")"
+    for tag in (FENSTER[ERSTER] - EIN_TAG, FENSTER[LETZTER] + EIN_TAG):
+        wert = rk.verhaeltnis(preise, "opencode-go", {tag: GEGENWERT_CHATGPT_USD}, FENSTER)
+        assert wert["status"] == "schaetzwert"
+        assert wert["wert"] == 0.0 and wert["gruende"] == []
+    innen = {FENSTER[LETZTER]: KLEINER_TAGESWERT_USD}
+    assert rk.verhaeltnis(preise, "opencode-go", werte | innen, FENSTER) == rk.verhaeltnis(
+        preise, "opencode-go", innen, FENSTER)
+
+
+# Verify RED cr-91af-7: unbekannte Konten verschwinden aus dem lesbaren Text.
+# Naechster Test: test_fund_6c44_1_alte_woche_unbekannt hat veraltete Messwerte,
+# nicht ein Konto ganz ohne Werte oder mehrere unbekannte Konten im Text.
+def test_fund_91af_7_konto_unbekannt_im_text():
+    jetzt = datetime(2026, 12, 21, 12)
+    reset = datetime(2026, 12, 20, 12)
+    reihen = {name: [(reset - EIN_TAG, 100, reset)] for name in ("A", "C")}
+    basis = rk.ausgeschoepft(reihen, jetzt)
+    reihen["B"] = []
+    wert = rk.ausgeschoepft(reihen, jetzt)
+    assert wert["text"] == "Letzte volle Woche: 2 von 3 Claude-Konten ausgeschöpft (ab 95 %), 1 unbekannt"
+    assert wert["unbekannt"] == ["B"]
+    assert wert["ausgeschoepft"] == basis["ausgeschoepft"]
+    assert wert["gesamt"] == 3
+    assert wert["pillen"] == ["vorläufig, 0 Wochen in Orca"]
+    reihen["D"] = []
+    assert rk.ausgeschoepft(reihen, jetzt)["text"] == "Letzte volle Woche: 2 von 4 Claude-Konten ausgeschöpft (ab 95 %), 2 unbekannt"
+    assert basis["text"] == "Letzte volle Woche: 2 von 2 Claude-Konten ausgeschöpft (ab 95 %)"

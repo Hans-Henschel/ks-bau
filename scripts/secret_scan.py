@@ -267,7 +267,7 @@ def _blob_id(daten):
     mit freigegeben. Ein echter Inhalts-Fingerabdruck macht den Schluessel wieder
     so eindeutig wie bei Index-Blobs.
     """
-    return hashlib.sha1(b"blob %d\0" % len(daten) + daten).hexdigest()
+    return hashlib.sha1(b"blob %d\0" % len(daten) + daten).hexdigest()  # noqa: S324 - Git-Objekt-Hash fuer gespeicherte Fundschluessel, kein Passwort-Hash
 
 
 def _aktueller_blob(bereich, dateipfad):

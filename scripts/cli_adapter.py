@@ -75,6 +75,7 @@ from shutil import rmtree, which
 # clean_child_env + adapter_puls + wurzeln liegen neben uns in scripts/
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import adapter_puls  # noqa: E402
+import ausfall_beleg  # noqa: E402  (#5345: Tail-Auszug ohne angeschnittenen Protokoll-Rest)
 import model_registry  # noqa: E402
 import oc_sitzung_art  # noqa: E402
 import wurzeln  # noqa: E402
@@ -1145,7 +1146,7 @@ def _langfuse_pruefen():
     basis = (os.environ.get("LANGFUSE_BASE_URL", "").strip().rstrip("/")
              or LANGFUSE_HEALTH_BASIS)
     try:
-        with urllib.request.urlopen(basis + "/api/public/health",
+        with urllib.request.urlopen(basis + "/api/public/health",  # noqa: S310 - Langfuse-Endpunkt aus eigener Umgebung oder lokaler Vorgabe
                                     timeout=LANGFUSE_HEALTH_TIMEOUT_S) as antwort:
             if antwort.status == 200:
                 return
@@ -5785,7 +5786,7 @@ def cmd_run(args):
     #     die alte Sorge 'stderr verfaelscht die Verdikt-Deutung' bleibt gewahrt.
     #     Unveraendert aus stdout/stderr (kein Ausgabe-Riegel mehr, E1b-B).
     #   * run_status: grobe, quelle-nahe Einordnung des LAUFS aus returncode+Leere.
-    stderr_tail = stderr[-STDERR_TAIL_MAX:]
+    stderr_tail = ausfall_beleg.stderr_auszug(stderr, STDERR_TAIL_MAX)
     if werkzeug_abweichung is not None:
         run_status = "run_error"
     elif (strukturierter_fehler or unauswertbar or pi_unvollstaendig) and treffer is None and not notbremse and not pi_aborted:

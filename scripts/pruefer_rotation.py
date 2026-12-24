@@ -131,9 +131,10 @@ def schluessel(cli, model):
 # --------------------------------------------------------------------------- #
 def speicher_pfad():
     """Pfad des Reihum-Vermerks. Legt NICHTS an — das tut erst `merke`."""
+    import ablage_zustand
     gesetzt = os.environ.get(SPEICHER_ENV)
     if gesetzt:
-        return gesetzt
+        return ablage_zustand.pruefe_testpfad(gesetzt)
     wurzel = os.environ.get("LOCALAPPDATA")
     if not wurzel:
         # Heim = echtes Heim (POSIX: Konto-Heim, nicht ein Wegwerf-HOME,
@@ -143,12 +144,11 @@ def speicher_pfad():
             sys.path.insert(0, hier)
         from clean_child_env import echtes_home                # noqa: PLC0415
         wurzel = os.path.join(str(echtes_home()), ".cache")
-    return os.path.join(wurzel, _ORDNER, _DATEI)
+    return ablage_zustand.pruefe_testpfad(os.path.join(wurzel, _ORDNER, _DATEI))
 
 
 try:
     import ctypes
-    import math
     import msvcrt
     from ctypes import wintypes
 

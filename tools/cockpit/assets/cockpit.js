@@ -437,9 +437,50 @@
     });
   }
 
-  function erneuern() {
-    if (!cur) window.location.reload();
+  let detailMerken = null;
+  let letzteDetailEingabe = -Infinity;
+  // W14 E3(b): 30 s = ⚠ BAUCH laut Bauplan W14; danach verhindert ein
+  // liegengebliebener Cursor das reguläre Neuladen nicht mehr. Kein Datenschnitt.
+  const EINGABERUHE_MS = 30_000;
+  let nachholenTimer = null;
+  let nachholenOffen = false;
+  function detailEingabe() {
+    letzteDetailEingabe = Date.now();
+    if (nachholenOffen) nachholenPlanen();
   }
+  function nachholenPlanen() {
+    clearTimeout(nachholenTimer);
+    // E4: dieselben 30 s Eingaberuhe wie E3; kein zusätzlicher Takt/Timeout.
+    nachholenTimer = setTimeout(erneuern, Math.max(0, EINGABERUHE_MS - (Date.now() - letzteDetailEingabe)));
+  }
+  function erneuern() {
+    // Verdeckte Detailseiten behalten ihr DOM: requestAnimationFrame kann dort
+    // ruhen, sodass weitere Takte sonst die noch ausstehende Leseposition samt
+    // Fokus/Cursor überschreiben würden. Die Rückkehr holt einen alten Stand nach.
+    if (location.pathname.replace(/\/$/, '').endsWith('-detail') && d.hidden) return;
+    if (location.pathname.replace(/\/$/, '').endsWith('-detail') &&
+        d.activeElement?.matches('.dl-bedienung input[type="search"], .dl-bedienung select') &&
+        Date.now() - letzteDetailEingabe < EINGABERUHE_MS) {
+      if (nachholenOffen) nachholenPlanen();
+      return;
+    }
+    if (!cur) {
+      nachholenOffen = false;
+      clearTimeout(nachholenTimer);
+      if (detailMerken) detailMerken();
+      window.location.reload();
+    }
+  }
+
+  // E3e: dieselbe Altersgrenze wie der bestehende Takt (NEULADEN_MS, 5 min).
+  // Nur Detailseiten holen beim Sichtbarwerden nach; Fenster/Eingaberuhe gelten weiter.
+  d.addEventListener('visibilitychange', () => {
+    if (!d.hidden && location.pathname.replace(/\/$/, '').endsWith('-detail') &&
+        Date.now() - GELADEN_UM > NEULADEN_MS) {
+      nachholenOffen = true;
+      erneuern();
+    }
+  });
 
   function closeM(keep) {
     if (cur) { cur.classList.remove('open'); cur = null; }
@@ -608,7 +649,173 @@
     // W8: Detail-Seiten sind vollständige Leseansichten, kein Baukasten.
     if (location.pathname.replace(/\/$/, '').endsWith('-detail')) {
       const teil = d.querySelector('.teil');
-      if (teil && !teil.dataset.ksFertig) { teil.dataset.ksFertig = '1'; uhr(); }
+      if (teil && !teil.dataset.ksFertig) {
+        teil.dataset.ksFertig = '1';
+        const speicherplatz = 'ks-detail:' + location.pathname;
+        let stand = null;
+        try {
+          const gemerkt = window.sessionStorage.getItem(speicherplatz);
+          // Auch ohne Liste (z. B. Quellausfall) den einmaligen Zustand verbrauchen.
+          window.sessionStorage.removeItem(speicherplatz);
+          stand = JSON.parse(gemerkt);
+        } catch (e) { console.warn('Cockpit: Detailansicht nicht lesbar', e); }
+        const liste = teil.querySelector('.detail-liste');
+        if (liste) {
+          // W14 E2: nur Ansicht; feste Quellposition bricht jeden Gleichstand.
+          // Dieselben Knoten wandern, open/hidden und laufende Suche bleiben erhalten.
+          const gruppen = Array.from(liste.querySelectorAll('.dl-gruppe'));
+          const eintraege = Array.from(liste.querySelectorAll('.dl-eintrag'));
+          const jeGruppe = new Map(gruppen.map(g => [g, Array.from(g.querySelectorAll('.dl-eintrag'))]));
+          const suchwerte = new Map(eintraege.map(e => [e, Array.from(e.querySelectorAll('.dl-suchwert'), f => f.dataset.inhalt.toLocaleLowerCase('de'))]));
+          const sortwerte = new Map(eintraege.map(e => [e, new Map(Array.from(e.querySelectorAll('.dl-sortwert'), f => [f.dataset.wert, f.dataset.inhalt]))]));
+          const bedienung = teil.querySelector('.dl-bedienung');
+          const suche = bedienung.querySelector('input[type="search"]');
+          const auswahl = bedienung.querySelector('.dl-reihenfolge');
+          const filter = bedienung.querySelector('.dl-filter');
+          const filterwerte = new Map(eintraege.map(e => [e, Array.from(e.querySelectorAll('.dl-filterwert'), f => f.dataset.inhalt)]));
+          if (filter) {
+            Array.from(new Set(eintraege.flatMap(e => filterwerte.get(e)))).sort((a, b) => a.localeCompare(b, 'de')).forEach(w => {
+              const o = d.createElement('option'); o.value = w; o.textContent = w; filter.appendChild(o);
+            });
+          }
+          const pos = n => Number(n.dataset.pos);
+          const identitaet = e => JSON.stringify([
+            e.dataset.nr, e.querySelector('.dl-roh')?.textContent,
+            e.querySelector('.dl-original')?.getAttribute('href') || suchwerte.get(e)
+          ]);
+          const textvergleich = new Intl.Collator('de', {sensitivity: 'base'});
+          const sortfeld = () => auswahl.selectedOptions[0];
+          function wert(e) {
+            const roh = sortwerte.get(e).get(auswahl.value);
+            if (roh === undefined || roh === '') return null;
+            const art = sortfeld().dataset.art;
+            const v = art === 'zahl' ? Number(roh) : art === 'zeit' ? Date.parse(roh) : roh;
+            return typeof v === 'number' && !Number.isFinite(v) ? null : v;
+          }
+          let vorSuche = null;
+          let wiederherstellungOffen = Boolean(stand);
+          detailMerken = () => {
+            try {
+              // E3e: vor dem ersten sichtbaren Bild gehört Fokus/Scroll noch zum
+              // alten Stand. Beim sofortigen Nachladen diesen unverändert weiterreichen.
+              window.sessionStorage.setItem(speicherplatz, JSON.stringify(wiederherstellungOffen ? stand : {
+                suche: suche.value, reihenfolge: auswahl.value, filter: filter?.value, ansicht: liste.dataset.ansicht,
+                scroll: [window.scrollX, window.scrollY],
+                fokus: d.activeElement === suche ? 'suche' : d.activeElement === auswahl ? 'auswahl' : filter && d.activeElement === filter ? 'filter' : null,
+                cursor: [suche.selectionStart, suche.selectionEnd, suche.selectionDirection],
+                offen: eintraege.filter(e => e.open).map(identitaet),
+                zu: gruppen.filter(g => !(vorSuche ? vorSuche.get(g) : g.open)).map(g => g.dataset.nr)
+              }));
+            } catch (e) { console.warn('Cockpit: Detailansicht nicht merkbar', e); }
+          };
+          function wertvergleich(a, b) {
+            // Fehlend bleibt unabhängig von der Richtung hinten; Quelle bricht Gleichstand.
+            if (a === null || b === null) return Number(a === null) - Number(b === null);
+            const v = sortfeld().dataset.art === 'text' ? textvergleich.compare(a, b) : a - b;
+            return sortfeld().dataset.richtung === 'ab' ? -v : v;
+          }
+          function vergleichen(a, b) {
+            return wertvergleich(wert(a), wert(b)) || pos(a) - pos(b);
+          }
+          function filtern() {
+            const q = suche.value.trim().toLocaleLowerCase('de').replace(/^#(?=\d+$)/, '');
+            if (q && !vorSuche) vorSuche = new Map(gruppen.map(g => [g, g.open]));
+            if (!q && vorSuche) {
+              gruppen.forEach(g => { g.open = vorSuche.get(g); });
+              vorSuche = null;
+            }
+            eintraege.forEach(e => {
+              // Nur die Suchfelder dieser Seite, keine Linktexte oder Beschriftungen.
+              // Fehlende Quellfelder ergeben leere Werte, auch bei flachen Listen.
+              e.hidden = Boolean(q && !suchwerte.get(e).some(text => text.includes(q))) ||
+                Boolean(filter?.value && !filterwerte.get(e).includes(filter.value));
+            });
+            gruppen.forEach(g => {
+              const treffer = jeGruppe.get(g).some(e => !e.hidden);
+              g.hidden = liste.dataset.ansicht === 'alter' || !treffer;
+              if (q && treffer) g.open = true;
+            });
+            const zaehler = bedienung.querySelector('output.dl-zaehler');
+            zaehler.textContent = eintraege.filter(e => !e.hidden).length + ' von ' + eintraege.length + ' ' + zaehler.dataset.wort;
+          }
+          function ordnen() {
+            if (!gruppen.length || liste.dataset.ansicht === 'alter') {
+              eintraege.slice().sort(vergleichen).forEach(e => liste.appendChild(e));
+            } else {
+              // Handgriffe/Ticket-Nummer behält wie bisher die Quellfolge im Ticket;
+              // alle anderen Optionen ordnen auch innerhalb der Gruppe.
+              gruppen.forEach(g => jeGruppe.get(g).slice().sort((a, b) =>
+                sortfeld().dataset.gruppeNur === 'true' ? pos(a) - pos(b) : vergleichen(a, b)).forEach(e => g.appendChild(e)));
+              const raenge = new Map(gruppen.map(g => [g, jeGruppe.get(g).reduce((bester, e) => {
+                const v = wert(e);
+                return wertvergleich(v, bester) < 0 ? v : bester;
+              }, null)]));
+              gruppen.slice().sort((a, b) => wertvergleich(raenge.get(a), raenge.get(b)) || pos(a) - pos(b))
+                .forEach(g => liste.appendChild(g));
+            }
+            filtern();
+          }
+          // Auch vor einer Wertänderung ist der Nutzer aktiv: Fokus, geöffnete
+          // Auswahl und Tastaturbedienung dürfen nicht vom nächsten Takt verschwinden.
+          [suche, auswahl, filter].filter(Boolean).forEach(feld => {
+            ['focus', 'pointerdown', 'keydown'].forEach(ereignis => {
+              feld.addEventListener(ereignis, detailEingabe);
+            });
+          });
+          suche.addEventListener('input', () => { detailEingabe(); filtern(); });
+          auswahl.addEventListener('change', () => { detailEingabe(); ordnen(); });
+          if (filter) filter.addEventListener('change', () => { detailEingabe(); filtern(); });
+          bedienung.querySelectorAll('.dl-ansicht').forEach(b => b.addEventListener('click', () => {
+            liste.dataset.ansicht = b.dataset.ansicht;
+            bedienung.querySelectorAll('.dl-ansicht').forEach(k => k.setAttribute('aria-pressed', String(k === b)));
+            ordnen();
+          }));
+          bedienung.querySelectorAll('.dl-alle').forEach(b => b.addEventListener('click', () => {
+            eintraege.forEach(e => { e.open = b.dataset.alle === 'auf'; });
+            if (b.dataset.alle === 'auf') gruppen.forEach(g => {
+              g.open = true;
+              if (vorSuche) vorSuche.set(g, true);
+            });
+          }));
+          try {
+            if (stand) {
+              suche.value = typeof stand.suche === 'string' ? stand.suche : '';
+              if (Array.from(auswahl.options).some(o => o.value === stand.reihenfolge)) auswahl.value = stand.reihenfolge;
+              if (filter && Array.from(filter.options).some(o => o.value === stand.filter)) filter.value = stand.filter;
+              if (gruppen.length && ['ticket', 'alter'].includes(stand.ansicht)) liste.dataset.ansicht = stand.ansicht;
+              bedienung.querySelectorAll('.dl-ansicht').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.ansicht === liste.dataset.ansicht)));
+              if (Array.isArray(stand.offen)) eintraege.forEach(e => { e.open = stand.offen.includes(identitaet(e)); });
+              if (Array.isArray(stand.zu)) gruppen.forEach(g => { g.open = !stand.zu.includes(g.dataset.nr); });
+            }
+          } catch (e) { console.warn('Cockpit: Detailansicht nicht lesbar', e); }
+          // Auch beim ersten Laden die Options-Vorgabe anwenden.
+          ordnen();
+          // Erst nach gebundenen Ereignissen zeigen: ohne JS keine wirkungslosen Schalter.
+          bedienung.hidden = false;
+          if (stand) {
+            // Glance fügt den Inhalt unsichtbar ein. Erst nach Filter, Reihenfolge,
+            // open-Zuständen und tatsächlicher Sichtbarkeit Fokus/Leseposition setzen.
+            // requestAnimationFrame folgt dem Layout, keine feste Wartezeit/Frist.
+            const ansichtZurueck = () => {
+              if (!liste.isConnected) return;
+              if (!liste.getClientRects().length || getComputedStyle(liste).visibility !== 'visible') {
+                requestAnimationFrame(ansichtZurueck); return;
+              }
+              const ziel = stand.fokus === 'suche' ? suche : stand.fokus === 'auswahl' ? auswahl : stand.fokus === 'filter' ? filter : null;
+              if (ziel) {
+                ziel.focus({preventScroll: true});
+                if (ziel === suche && Array.isArray(stand.cursor)) suche.setSelectionRange(...stand.cursor);
+              }
+              if (Array.isArray(stand.scroll) && stand.scroll.length === 2 && stand.scroll.every(Number.isFinite)) {
+                window.scrollTo({left: stand.scroll[0], top: stand.scroll[1], behavior: 'instant'});
+              }
+              wiederherstellungOffen = false;
+            };
+            requestAnimationFrame(ansichtZurueck);
+          }
+        }
+        uhr();
+      }
       return;
     }
     const host = d.querySelector('.ks-kopf-widget');

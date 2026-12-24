@@ -415,7 +415,7 @@ def _messung_auslastung_g():
     abfrage = LAST_ABFRAGE.format(laufwerk=laufwerk)
     adresse = PROMETHEUS_URL + "/api/v1/query?" + urllib.parse.urlencode({"query": abfrage})
     try:
-        with urllib.request.urlopen(adresse, timeout=HTTP_TIMEOUT_SEKUNDEN) as antwort:
+        with urllib.request.urlopen(adresse, timeout=HTTP_TIMEOUT_SEKUNDEN) as antwort:  # noqa: S310 - Fester lokaler Prometheus-Endpunkt
             daten = json.loads(antwort.read().decode("utf-8"))
         if not isinstance(daten, dict) or daten.get("status") != "success":
             return None

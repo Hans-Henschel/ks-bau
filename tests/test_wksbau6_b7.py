@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -178,6 +179,15 @@ class _FernNaht:
 
     def __init__(self):
         self.befehle = []
+
+    # V7: Fern-Lauf prueft jetzt Commit und Repo vor Versand; nur Systemgrenzen ersetzen.
+    def git(self, *args, **kwargs):
+        assert args == ("merge-base", "HEAD", "origin/main")
+        return SimpleNamespace(stdout="a" * 40)
+
+    def repo_id(self, pfad=None, **kwargs):
+        assert not kwargs.get("anlegen")
+        return "repo-test"
 
     def orca(self, *args):
         if args[:2] == ("terminal", "create"):
@@ -1526,10 +1536,46 @@ def _platzhalter_ausserhalb_repo_none(datei):
 
 
 def test_ketten_aufrufer_binden_ticket_repo_ohne_neue_importkante():
-    """T7-25: beide Ketten-Aufrufer uebergeben `repo=TICKET_REPO`; Platzhalter nur im Zweig `repo is None`;
-    keine Importzeile `welle_merge` in `wartet_marke.py` und `zu_hans.py` (feste Dateiliste im Herzschlag)."""
-    assert _aufruf_mit_repo("_wartet_abgleich", "abgleichen") == [{"repo": "TICKET_REPO"}]
+    """T7-25: beide Wartet-Abgleiche und zu_hans uebergeben TICKET_REPO; keine ungebundenen Ketten-Aufrufe.
+    Historien-Import und API-Platzhalter des neuen E3/E4-Wegs werden genau eingegrenzt und gegenlesbar gebunden."""
+    # V7: beide Abgleiche werden nun ueber eine Schleife gerufen; echten Aufruf statt direkter AST-Form pruefen.
+    from scripts import ticket_sitzung as ts
+    from unittest.mock import patch
+    aufrufe = []
+    def offen(gh, *, repo):
+        aufrufe.append(("offen", gh, repo))
+        return None
+    def geschlossen(gh, *, repo):
+        aufrufe.append(("geschlossen", gh, repo))
+        return None
+    with patch.object(ts.wartet_marke, "abgleichen", offen), \
+            patch.object(ts.wartet_marke, "geschlossene_abgleichen", geschlossen), \
+            patch.object(ts.wartet_marke, "meldungen", lambda erg: []):
+        ts._wartet_abgleich()
+    assert aufrufe == [("offen", ts._gh, ts.TICKET_REPO), ("geschlossen", ts._gh, ts.TICKET_REPO)]
     assert _aufruf_mit_repo("_zu_hans_abgleich", "taeglich") == [{"repo": "TICKET_REPO"}]
     for datei in ("wartet_marke.py", "zu_hans.py"):
         schlecht, importe = _platzhalter_ausserhalb_repo_none(datei)
-        assert schlecht == [] and importe == [], (datei, schlecht, importe)
+        if datei == "wartet_marke.py":
+            # V7: kalter-sterns E3/E4 braucht Historien-Repo und Kommentar-API; kein pauschales Entfernen der Pruefung.
+            # Nur die zwei bekannten Stellen und der lokale TICKET_REPO-Import sind erlaubt; Bindung darunter real pruefen.
+            baum = ast.parse((ROOT / "scripts" / datei).read_text(encoding="utf-8"))
+            funktionen = {n.name: n for n in ast.walk(baum) if isinstance(n, ast.FunctionDef)}
+            erwartet = sorted((n.lineno, n.value)
+                              for name in ("_repo_gh", "e4_liste_lesen")
+                              for n in ast.walk(funktionen[name]) if isinstance(n, ast.Constant)
+                              and isinstance(n.value, str) and "{owner}/{repo}" in n.value)
+            assert sorted(schlecht) == erwartet and len(erwartet) == 2
+            assert len(importe) == 1 and isinstance(importe[0], ast.ImportFrom)
+            assert [(a.name, a.asname) for a in importe[0].names] == [("TICKET_REPO", None)]
+            assert any(isinstance(n, ast.ImportFrom) and n.lineno == importe[0].lineno
+                       and ast.dump(n) == ast.dump(importe[0]) for n in ast.walk(funktionen["historie_lesen"]))
+            gesehen = []
+            gh = ts.wartet_marke._repo_gh(lambda *a: gesehen.append(a), ts.TICKET_REPO)
+            gh("api", "repos/{owner}/{repo}/issues/comments/123")
+            gh("issue", "view", "123")
+            assert gesehen == [("api", "repos/" + ts.TICKET_REPO + "/issues/comments/123"),
+                               ("issue", "view", "123", "--repo", ts.TICKET_REPO)]
+            assert gh.repo == ts.TICKET_REPO
+        else:
+            assert schlecht == [] and importe == [], (datei, schlecht, importe)

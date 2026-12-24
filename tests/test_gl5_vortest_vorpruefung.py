@@ -59,7 +59,7 @@ def test_zustaende(umgebung, monkeypatch, zustaende, erwartet, wartezahl):
     repo, calls, waits, labels = umgebung
     folge = iter(zustaende)
     monkeypatch.setattr(wm, "_vortest_zustand", lambda *a: (next(folge), ""))
-    monkeypatch.setattr(wm, "_gh_json", lambda *a: ([{"databaseId": 42, "status": "completed", "conclusion": "skipped"}], ""))
+    monkeypatch.setattr(wm, "_gh_bedingt", lambda *a, **k: ({"workflow_runs": [{"id": 42, "status": "completed", "conclusion": "skipped"}]}, True, ""))
     result = wm._vortest_vorpruefung(str(repo), "1", "abc", takt=0, schlafen=waits.append)
     assert erwartet in result
     assert len(waits) == wartezahl
@@ -70,7 +70,7 @@ def test_zustaende(umgebung, monkeypatch, zustaende, erwartet, wartezahl):
 def test_fehlt_ohne_lauf(umgebung, monkeypatch):
     repo, calls, waits, labels = umgebung
     monkeypatch.setattr(wm, "_vortest_zustand", lambda *a: ("fehlt", ""))
-    monkeypatch.setattr(wm, "_gh_json", lambda *a: ([], ""))
+    monkeypatch.setattr(wm, "_gh_bedingt", lambda *a, **k: ({"workflow_runs": []}, True, ""))
     assert "neuen Commit pushen" in wm._vortest_vorpruefung(str(repo), "1", "abc", takt=0, schlafen=waits.append)
     assert len(waits) == 1
 
@@ -84,7 +84,10 @@ def test_fehlender_check_auf_lauf_warten(umgebung, monkeypatch, laeufe):
     checks = iter(["fehlt"] * len(laeufe) + ["success"])
     runs = iter(laeufe)
     monkeypatch.setattr(wm, "_vortest_zustand", lambda *a: (next(checks), ""))
-    monkeypatch.setattr(wm, "_gh_json", lambda *a: (next(runs), ""))
+    def laufliste(*a, **k):
+        return {"workflow_runs": [{"id": r["databaseId"], "status": r["status"],
+                                   "conclusion": r["conclusion"]} for r in next(runs)]}, True, ""
+    monkeypatch.setattr(wm, "_gh_bedingt", laufliste)
     assert wm._vortest_vorpruefung(str(repo), "1", "kopf", takt=0, schlafen=waits.append) == ""
     assert len(waits) == len(laeufe)
     assert not any(call[:2] == ["run", "rerun"] for call in calls)
@@ -212,9 +215,12 @@ def gh_stub(monkeypatch, regeln, calls):
 
     def gh(args, cwd):
         calls.append(list(args))
-        schluessel = " ".join(args[:2])
+        schluessel = args[-1] if args[0] == "api" else " ".join(args[:2])
         zaehler[schluessel] = zaehler.get(schluessel, 0) + 1
-        return regeln(args, zaehler[schluessel])
+        out = regeln(args, zaehler[schluessel])
+        if "-i" in args and out.returncode == 0:
+            out.stdout = 'HTTP/2.0 200 OK\r\nEtag: "e1"\r\n\r\n' + out.stdout
+        return out
     monkeypatch.setattr(wm, "_gh", gh)
 
 
@@ -285,21 +291,52 @@ def test_nicht_limit_fehler_sofort_blockiert(umgebung, monkeypatch):
     assert len(n) == 1 and waits == []
 
 
+def test_laufliste_echte_rest_url_ein_abruf_je_takt(umgebung, monkeypatch):
+    """N5: Stub versteckt REST hinter run list; keine echte Actions-API."""
+    repo, calls, waits, _labels = umgebung
+    gesehen = []
+
+    def regeln(args, nr):
+        gesehen.append(list(args))
+        if args[0] == "api" and "/runs?" in args[-1]:
+            return antwort('{"workflow_runs": [{"id": 7, "status": "queued", "conclusion": null}]}')
+        if args[0] == "api":
+            return antwort('{"check_runs": []}') if nr <= 2 else antwort(CHECK_OK)
+        return standard(args, nr)
+
+    gh_stub(monkeypatch, regeln, calls)
+    assert wm._vortest_vorpruefung(str(repo), "1", "abc", takt=15,
+                                   schlafen=waits.append, uhr=lambda: sum(waits)) == ""
+    url = ("repos/{owner}/{repo}/actions/workflows/ks-vortest.yml/runs"
+           "?head_sha=abc&per_page=1&exclude_pull_requests=true")
+    for spur in (calls, gesehen):
+        runs = [a for a in spur if a[-1] == url]
+        assert len(runs) == 2
+        assert all(a[:2] == ["api", "-i"] for a in runs)
+        assert not any(a[:2] == ["run", "list"] for a in spur)
+        assert not any(a[-1].endswith("actions/workflows/ks-vortest.yml") for a in spur)
+    assert waits == [15, 15]
+
+
+def _ist_laufliste(args):
+    return args[0] == "api" and "/actions/workflows/ks-vortest.yml/runs?" in args[-1]
+
+
 def test_limit_bei_run_list_wartet(umgebung, monkeypatch):
     repo, calls, waits, labels = umgebung
 
     def regeln(args, nr):
-        if args[0] == "api":
-            return antwort('{"check_runs": []}') if nr == 1 else antwort(CHECK_OK)
-        if args[:2] == ["run", "list"]:
+        if _ist_laufliste(args):
             if nr == 1:
                 return antwort(stderr=LIMIT_REST, rc=1)
-            return antwort('[{"databaseId": 7, "status": "in_progress", "conclusion": null}]')
+            return antwort('{"workflow_runs": [{"id": 7, "status": "in_progress", "conclusion": null}]}')
+        if args[0] == "api":
+            return antwort('{"check_runs": []}') if nr == 1 else antwort(CHECK_OK)
         return standard(args, nr)
     gh_stub(monkeypatch, regeln, calls)
     assert wm._vortest_vorpruefung(str(repo), "1", "abc", takt=0, schlafen=waits.append,
                                    uhr=lambda: 0.0) == ""
-    assert 60 in waits and sum(c[:2] == ["run", "list"] for c in calls) == 2
+    assert 60 in waits and sum(_ist_laufliste(c) for c in calls) == 2
 
 
 def test_schalter_wert_limit_wortlaut_blockiert(umgebung, monkeypatch):

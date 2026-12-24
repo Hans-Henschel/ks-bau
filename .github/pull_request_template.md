@@ -43,10 +43,11 @@ Closes #
 
 ## Prüf-Funde
 <!-- Pflicht (#3236). Vor dem Landen jeden Fund aller Audit-Läufe genau einmal:
-     `<quelle> · <fund-id> · <einordnung A|B|C|D> · <beleg>`
+     `<quelle> · <fund-id> · <einordnung A|B|C|D|G> · <beleg>`
      Quellen: code-review oder cli/modell; die IDs stammen aus den Audit-Inventaren am Ticket.
      A: behoben mit Commit/Prüfbeleg. B: Park-Artefakt, Grund, Nutzen, Risiko, Trigger, Review.
      C: Messlage/Wirkweg. D: begründet verworfen, auch "behoben in <commit>" für frühere Funde.
+     G: Gegenposition zu einem gebundenen Einwand, mit Fundstelle.
      Kein Fund: "keine Funde" nur bei entsprechendem Inventar.
      Auditfreier Stand-Nachzug: "entfällt, weil <belegter Grund>".
      Ein neuer leerer oder ausgefallener Review schließt frühere Funde nicht. -->

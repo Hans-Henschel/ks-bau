@@ -726,11 +726,15 @@ class FernWelt(Ende4763):
         kodiert = re.search(r"b64decode\(''([A-Za-z0-9+/=]+)''\)", self.befehl).group(1)
         # `from orca_ticket import *` im transportierten Code: dieselbe Bibliothek, nur `Naht()` liefert die Attrappe
         modul = ModuleType("orca_ticket")
-        modul.__dict__.update({k: v for k, v in vars(ot).items() if not k.startswith("_")})
+        # V7: E1 loest auch transitive Unterstrich-Namen vor jeder Wirkung auf.
+        modul.__dict__.update(vars(ot))
         modul.Naht = lambda: self
         original_run = subprocess.run
 
         def fern_run(argv, **kwargs):
+            # E1: Die Commit-Lesung gehoert zur Fake-Git-Welt, nicht zum echten Klon.
+            if argv[0] == "git" and argv[1:3] == ["merge-base", "--is-ancestor"]:
+                return self.git(*argv[1:])
             if argv[0] != "git" or argv[1:3] not in (["branch", "--list"], ["worktree", "list"]):
                 return original_run(argv, **kwargs)
             ergebnis = self.git(*argv[1:])

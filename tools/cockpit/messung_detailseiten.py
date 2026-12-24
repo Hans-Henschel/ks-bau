@@ -1,0 +1,268 @@
+"""W14 E3: übernommen aus _runtime/w14/messung_e2.py, ohne feste Wartezeiten.
+
+Aufruf: python tools/cockpit/messung_detailseiten.py [--e4] [ausgabe.md]
+KS_COCKPIT_GLANCE_EXE benennt Glance. Nur eigene Instanzen auf freien Ports,
+nie 8080; die Live-Daten werden ausschließlich gelesen, nichts zurückgeschrieben.
+"""
+import argparse
+import copy
+import json
+import os
+from pathlib import Path
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+from playwright.sync_api import sync_playwright
+
+try:
+    import psutil
+except ImportError:
+    psutil = None
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import cockpit_quellen as cq
+from start_hilfe import verborgen_kwargs
+
+# Pfade aus Messung E2 / Auftrag E3; Repo relativ zum Skript, Live nur Lesequelle.
+LIVE = Path(os.environ['LOCALAPPDATA']) / 'ks-bau/cockpit'
+EXE = Path(os.environ.get('KS_COCKPIT_GLANCE_EXE') or LIVE / 'glance/glance.exe')
+# E3b: Ohne ausdrücklichen Ausgabepfad keine vorhandenen Handergänzungen
+# ersetzen. Automatische Ausgabe erhält per mkstemp einen eigenen Namen.
+# E4-Code-Review: Schalter dürfen vor oder nach dem optionalen Pfad stehen;
+# ohne Pfad bleibt die kollisionsfreie mkstemp-Ausgabe erhalten.
+_parser = argparse.ArgumentParser(description=__doc__)
+_parser.add_argument('--e4', action='store_true')
+_parser.add_argument('ausgabe', nargs='?', type=Path)
+_args = _parser.parse_args()
+AUS = _args.ausgabe
+# Drei Stichproben und Bestandsgrößen aus messung_e2.md: vergleichbare Last,
+# keine Begrenzung der echten Seite. 1500 ist die zusätzliche Belastungsprobe.
+LAEUFE = 3
+STAENDE = [('live', None, None), ('247', 247, 39), ('322', 322, 60), ('1500', 1500, 150)]
+SEITEN = ('hg_tab-detail', 'h_kpi-detail')
+# E4-Auftrag: ausdrücklich vier weitere Seiten und rund 500 Zeilen;
+# --e4 wählt diese Messreihe, E3-Aufrufe bleiben unverändert reproduzierbar.
+E4 = _args.e4
+if E4:
+    STAENDE = [('live', None, None), ('500', 500, None)]
+    SEITEN = ('w_kpi-detail', 'w_tab-detail', 'wv_kpi-detail', 'wv_tab-detail')
+# W14-Plan: >2000 ms Öffnen / >500 ms Suche lösen Bibliotheksvergleich aus.
+ANTWORT_ZIEL_MS, SUCHE_ZIEL_MS = 2000, 500
+# Aus E2 unverändert: 15 s ohne verwertbare Antwort => Diagnose, kein grünes Resultat.
+# Schutz vor hängendem HTTP/Browser; keine Erhöhung bei langsamen Ergebnissen.
+FEHLER_MS = 15000
+SUCHE = 'git'  # identischer Suchtext wie Messung E2.
+
+
+def frei():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+        if port == 8080:
+            return frei()
+        return port
+
+
+def daten_schreiben(roh, n, tickets, pfad):
+    huelle = copy.deepcopy(roh)
+    daten = huelle['daten']
+    if n:
+        basis = [h for h in daten['handgriffe'] if h.get('ticket_offen')]
+        if not basis:
+            raise ValueError('Keine offenen Live-Handgriffe als Messgrundlage')
+        neu = []
+        for i in range(n):
+            h = copy.deepcopy(basis[i % len(basis)])
+            # Unveränderte E2-Lastverteilung: 7 verteilt Tickets, 40 Alterswerte;
+            # keine Produktivgrenzen. Null bleibt unbekannt, statt Daten zu erfinden.
+            h['nr'] = 9000 + (i * 7) % tickets
+            if h.get('alter_tage') is not None:
+                h['alter_tage'] = (h['alter_tage'] + i // len(basis)) % 40
+            h['text'] = f"{h['text']} [{i}]"
+            neu.append(h)
+        daten['handgriffe'] = neu
+    for key in ('handgriffe', 'protokolle'):
+        for r in daten[key]:
+            for feld in ('ticket_titel', 'kurz_text', 'kurz_aktuell'):
+                r.setdefault(feld, None)
+    cq.halte_auswahl(daten)
+    pfad.write_text(json.dumps(huelle, ensure_ascii=False), encoding='utf-8')
+    return len(daten['handgriffe']), len(daten['gruppen']['handgriffe'])
+
+
+def e4_daten_schreiben(roh, n, pfad):
+    huelle = copy.deepcopy(roh)
+    daten = huelle['daten']
+    if n:
+        basis = daten['eintraege']
+        if not basis:
+            raise ValueError(f'Keine Live-Einträge für {pfad.name}')
+        daten['eintraege'] = [dict(basis[i % len(basis)]) for i in range(n)]
+        for i, row in enumerate(daten['eintraege']):
+            # Audit 1024c429018b: n verschiedene Tage (bei E4 n=500),
+            # statt nur Live-Alter zu kopieren. Prüft auch die Kopf-Auswertung
+            # je eindeutigem Alter; reine Messlast, keine Produktivgrenze.
+            alterfeld = 'alter_tage' if 'nr' in row else 'tage_ueber'
+            row[alterfeld] = i
+            if 'nr' in row:
+                row['nr'] = 9000 + i  # E4-Messdaten, keine Produktivgrenze.
+            if 'id' in row:
+                row['id'] = f"{row['id']} [{i}]"
+        if 'anzahl' in daten:
+            daten['anzahl'] = n
+        if 'faellig' in daten:
+            daten['faellig'] = n
+    pfad.write_text(json.dumps(huelle, ensure_ascii=False), encoding='utf-8')
+    return len(daten['eintraege']), 0
+
+
+def bereit(port, prozess):
+    ende = time.monotonic() + FEHLER_MS / 1000
+    while True:
+        if prozess.poll() is not None:
+            raise RuntimeError(f'Glance beendet: {prozess.returncode}')
+        rest = ende - time.monotonic()
+        if rest <= 0:
+            raise TimeoutError('Glance ohne HTTP-Bereitschaft')
+        try:
+            with urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=rest) as antwort:
+                if antwort.status == 200:
+                    return
+        except OSError:
+            # Zustand abfragen, nicht einen festen Start-/Cache-Schlaf annehmen.
+            continue
+
+
+def messen(pw, port, slug):
+    cpu = psutil.cpu_percent(interval=None) if psutil else None
+    t = time.perf_counter()
+    with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/pages/{slug}/content/', timeout=FEHLER_MS / 1000) as antwort:
+        html = antwort.read()
+    api = (time.perf_counter() - t) * 1000
+    if b'dl-eintrag' not in html:
+        raise ValueError('Keine Listeneinträge im Glance-Inhalt')
+    browser = pw.chromium.launch(channel='msedge')
+    try:
+        pg = browser.new_page(viewport={'width': 1600, 'height': 1000})  # E2-Vergleichsfenster.
+        pg.set_default_timeout(FEHLER_MS)
+        t = time.perf_counter()
+        pg.goto(f'http://127.0.0.1:{port}/{slug}', wait_until='commit')
+        pg.wait_for_selector('.dl-bedienung:not([hidden])', state='visible')
+        stehen = (time.perf_counter() - t) * 1000
+        anzahl = pg.locator('.dl-eintrag').count()
+        gruppen = pg.locator('.dl-gruppe').count()
+        # Zwei Bild-Takte aus E2: Eingabe bis sichtbarer Browser-Reaktion, keine feste Wartezeit.
+        js = '''async (aktion) => {const t=performance.now();
+          const i=document.querySelector('.dl-bedienung input[type=search]');
+          const s=document.querySelector('.dl-reihenfolge');
+          if(aktion==='suche'){i.value='git';i.dispatchEvent(new Event('input'));}
+          else {i.value='';i.dispatchEvent(new Event('input'));s.value='neu';s.dispatchEvent(new Event('change'));}
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          return performance.now()-t;}'''
+        suche = pg.evaluate(js, 'suche')
+        treffer = pg.locator('.dl-zaehler').inner_text()
+        umsortieren = pg.evaluate(js, 'sortieren')
+        return dict(api=api, stehen=stehen, suche=suche, umsortieren=umsortieren,
+                    eintraege=anzahl, gruppen=gruppen, cpu=cpu, treffer=treffer)
+    finally:
+        browser.close()
+
+
+def main():
+    import shutil
+    t0 = time.perf_counter()
+    live_json = next(LIVE.rglob('halte.json'))
+    roh = json.loads(live_json.read_text(encoding='utf-8'))
+    erg = []
+    with tempfile.TemporaryDirectory(prefix='ks-w14-e3-') as tmp, sync_playwright() as pw:
+        ziel = Path(tmp)
+        assets = ziel / 'assets'
+        shutil.copytree(ROOT / 'tools/cockpit/assets', assets)
+        shutil.copytree(live_json.parent, assets / 'daten', dirs_exist_ok=True)
+        for name, n, tickets in STAENDE:
+            if not E4:
+                ist_n, ist_t = daten_schreiben(roh, n, tickets, assets / 'daten/halte.json')
+            for slug in SEITEN:
+                if E4:
+                    quelle = 'wiedervorlagen' if slug.startswith('wv_') else 'wartende'
+                    original = json.loads((live_json.parent / f'{quelle}.json').read_text(encoding='utf-8'))
+                    ist_n, ist_t = e4_daten_schreiben(original, n, assets / f'daten/{quelle}.json')
+                for lauf in range(1, LAEUFE + 1):
+                    # Neue Instanz je Messung: API garantiert kalt, kein Cache-Schlaf.
+                    port = frei()
+                    y = (ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8')
+                    for a, b in {'@@PORT@@': str(port), '@@ASSETS@@': assets.as_posix(),
+                                 '@@JS_V@@': '1', '@@CSS_V@@': '1'}.items():
+                        y = y.replace(a, b)
+                    config = ziel / 'glance.yml'
+                    config.write_text(y, encoding='utf-8')
+                    r = dict(stand=name, slug=slug, lauf=lauf, port=port,
+                             eintraege=ist_n, gruppen=ist_t)
+                    with (ziel / 'glance.log').open('w', encoding='utf-8') as log:
+                        p = subprocess.Popen([str(EXE), '--config', str(config)], cwd=ziel,
+                                             stdout=log, stderr=subprocess.STDOUT, **verborgen_kwargs())
+                        try:
+                            bereit(port, p)
+                            r.update(messen(pw, port, slug))
+                            assert (r['eintraege'], r['gruppen']) == (ist_n, ist_t), 'Datenverlust'
+                        except Exception as exc:
+                            r['fehler'] = f'{type(exc).__name__}: {exc}'
+                        finally:
+                            p.terminate()
+                            p.wait()  # eigenes Glance, kein fremder Dienst/Port.
+                    erg.append(r)
+                    print(json.dumps(r, ensure_ascii=True), flush=True)
+    z = ['# Messung E4: Wartende und Wiedervorlagen' if E4 else '# Messung E3: Handgriffe-Detailseiten', '',
+         f'Skript `tools/cockpit/messung_detailseiten.py`, Glance `{EXE}`; Dauer {time.perf_counter()-t0:.1f} s.',
+         (f'Live-Kopie: `{live_json.parent}` (nur gelesen); E4 erweitert jede Quelle durch Kopien ihrer vollständigen Zeilen auf 500 Einträge. Messkennungen werden unterschieden und alter_tage/tage_ueber auf 0 bis 499 gesetzt (500 verschiedene Tage je Quelle, Audit 1024c429018b); alle anderen Felder bleiben kopiert. Gruppenzahl 0 bedeutet flache Liste. Port 8080 unberührt.' if E4 else
+          f'Live-Kopie: `{live_json}` (nur gelesen); synthetische Erweiterungen wie E2. Port 8080 unberührt.'),
+         'API: erste Inhaltsanfrage einer neuen Glance-Instanz je Lauf (kalt). Browser: danach, API-Cache gegebenenfalls warm; deshalb Browserzeiten nicht als kalter E2-Vergleich ausgeben.',
+         'Edge headless, 1600 × 1000. Suche git, Umsortieren Neueste zuerst, jeweils bis zwei Bild-Takte später. Keine festen Wartezeiten.',
+         f'Auslöser laut W14: API {ANTWORT_ZIEL_MS} ms / Suche {SUCHE_ZIEL_MS} ms. Fehlerdiagnose unverändert {FEHLER_MS} ms. Drei Läufe je Stand und Seite aus E2.',
+         'CPU: psutil.cpu_percent(interval=None), nichtblockierende Stichprobe seit letzter Abfrage; erste Stichprobe nicht belastbar. Keine Behauptung über fremde laufende Prozesse.', '',
+         '| Stand | Seite | Lauf | Einträge / Gruppen | API ms | Liste ms | Suche ms | Sortieren ms | CPU % | Port |',
+         '|---|---|---|---|---|---|---|---|---|---|']
+    for r in erg:
+        if 'fehler' in r:
+            z.append(f"| {r['stand']} | {r['slug']} | {r['lauf']} | {r['eintraege']} / {r['gruppen']} | {r['fehler']} | | | | | {r['port']} |")
+        else:
+            vals = ' | '.join(f'{r[k]:.0f}' for k in ('api', 'stehen', 'suche', 'umsortieren'))
+            cpu = '' if r['cpu'] is None else str(r['cpu'])
+            z.append(f"| {r['stand']} | {r['slug']} | {r['lauf']} | {r['eintraege']} / {r['gruppen']} | {vals} | {cpu} | {r['port']} |")
+    # E3b (a): auch Live-/Belastungsfehler verhindern ein grünes Gesamturteil.
+    ziel_ok = bool(erg) and all('fehler' not in r for r in erg) and all(
+        r['api'] < ANTWORT_ZIEL_MS for r in erg if E4 or r['stand'] in ('247', '322'))
+    if E4 and ziel_ok:
+        ziel_ok = all(statistics.median(r['suche'] for r in erg if r['stand'] == name and r['slug'] == slug) < SUCHE_ZIEL_MS
+                      for name, _, _ in STAENDE for slug in SEITEN)
+    urteil = 'Live und 500: API unter 2000 ms, Suche im Median unter 500 ms' if E4 else '247 und 322 jeweils unter 2000 ms Glance-Antwort'
+    z += ['', f'**{urteil}: {"ja" if ziel_ok else "nein"}.**', '',
+          '## Median je Stand / Seite (ms)', '', '| Stand | Seite | API | Liste | Suche | Sortieren |', '|---|---|---|---|---|---|']
+    for name, _, _ in STAENDE:
+        for slug in SEITEN:
+            rows = [r for r in erg if r['stand'] == name and r['slug'] == slug and 'fehler' not in r]
+            if rows:
+                vals = ' | '.join(f'{statistics.median(r[k] for r in rows):.0f}' for k in ('api', 'stehen', 'suche', 'umsortieren'))
+                z.append(f'| {name} | {slug} | {vals} |')
+    ausgabe = AUS
+    if ausgabe is None:
+        ordner = ROOT / 'docs/belege/cockpit_w14'
+        ordner.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix='messung_detailseiten-', suffix='.md', dir=ordner)
+        os.close(fd)
+        ausgabe = Path(name)
+    ausgabe.parent.mkdir(parents=True, exist_ok=True)
+    print(f'Messung schreibt nach: {ausgabe} (explizites Ziel)' if AUS is not None else
+          f'Messung schreibt nach: {ausgabe} (eigene neue Datei; vorhandene Messdateien bleiben unverändert)', flush=True)
+    ausgabe.write_text('\n'.join(z) + '\n', encoding='utf-8')
+    return 0 if ziel_ok else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -18,6 +18,9 @@ WARNUNG auf stderr und Exit 3 (nie 0, damit niemand die Liste als vollstaendig l
 `ruhen` (#4649): Ticket bleibt offen; nach belegtem Stand (Stand-Notiz am Ticket, Zweig auf origin)
 nimmt es die Marke `laeuft` ab und raeumt Ordner, lokalen Zweig und Orca-Eintrag; `auf` holt danach den
 gesicherten Zweig `origin/ticket/<nr>-*` in einen neuen Ordner zurueck. Nur auf Hans' Wort (`--hans-wort`).
+`ruhen` und `ende --verworfen` schliessen in der gemeinsamen Vorpruefung eine nach L0-L3
+belegt unbenutzte Start-PowerShell selbst (nur nach der Sitzungs-Pruefung). Fehlende Belege
+halten sie offen. W3 schliesst nie; ein dort neu lebendes Terminal verhindert das Raeumen.
 
 Die lesenden Modi benutzen den vorhandenen origin/main-Stand OHNE fetch
 (fetch veraendert Git-Metadaten). Der wirkende Lauf holt origin vor der Pruefung.
@@ -39,6 +42,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -92,6 +96,12 @@ RAEUM_LISTE_PFAD = ROOT / "scripts" / "raeum_orte.json"
 WEGWERF_KOMMENTAR_TICKET = "4125"
 # 5000 · Vorgabe B3, gh-Vorfilter · ab dieser Trefferzahl laut abbrechen statt abschneiden.
 WEGWERF_VORFILTER_LIMIT = 5000
+# #4649 E13 L3, BAUPLAN_ruhen.md: 31 Messwerte bis 4.0 s, Obergrenze x 2.5;
+# spaetere Ausgabe bedeutet benutzt, das Fenster bleibt offen.
+SHELL_FRISCH_S = 10
+# E13 L3: Setzung fuer Rundung/Uhrversatz (kein negativer Messwert);
+# fruehere Ausgabe und Sekunden statt Millisekunden gelten als lebend.
+SHELL_FRUEH_S = -1
 
 
 def kern_raeum_orte_eingebaut(pfad=None) -> bool:
@@ -220,6 +230,79 @@ class SelbstStartUnklar(Abbruch):
     """Ein WMI-Auftrag kann schon ausgefuehrt sein; keine automatische Wiederholung."""
 
 
+class RuheAbgebrochen(Abbruch):
+    """#4649 E12: der Delegator hat das Warten von `ruhen` mit Strg+C beendet (Marke bereits zurueck)."""
+
+
+class LesungUnvollstaendig(Abbruch):
+    """stderr einer Beleg-Lesung meldet eine Warnung oder einen Fehler (E3/I10): kein Beleg."""
+
+
+# E3 (I10): Muster der unvollstaendigen Lesung. Quelle M1/M2 (BAUPLAN_SYS-FIXDIENST-01,
+# "warning: could not open directory ...: Filename too long"); weitere Wortlaute sind Git-
+# Meldungen derselben Stelle, ungemessen. Konsequenz: jeder unbekannte Wortlaut wird ueber
+# die zusaetzliche `warning:`/`error:`-Regel fail-closed erfasst; Ausnahmen: heute leer.
+LESUNG_UNVOLLSTAENDIG_MUSTER = ("warning: could not open directory", "Filename too long",
+                                "Permission denied", "unable to access")
+LESUNG_AUSNAHMEN: tuple = ()
+
+
+def lesung_vollstaendig(ergebnis, ort=""):
+    """None = Beleg-Lesung vollstaendig; sonst die erste auffaellige stderr-Zeile (E3)."""
+    for zeile in (getattr(ergebnis, "stderr", "") or "").splitlines():
+        text = zeile.strip()
+        if not text:
+            continue
+        if any(m in text for m in LESUNG_UNVOLLSTAENDIG_MUSTER):
+            return text
+        if text.startswith(("warning:", "error:")) and text not in LESUNG_AUSNAHMEN:
+            return text
+    return None
+
+
+def langpfad(pfad):
+    """Langpfad-Helfer (E1/E2): Windows-Praefix fuer Pfade ueber 260 Zeichen (\"\\?\\" in
+    Windows-Schreibweise; Quelle: Windows-API-Grenze MAX_PATH, M1/M2/M4; Konsequenz:
+    unabhaengig von `LongPathsEnabled`, kein eigener Laengengrenzwert). UNC-Pfade
+    (`\\\\server\\freigabe`) bekommen `\\\\?\\UNC\\server\\freigabe` (Quelle: Windows-Langpfad-/UNC-Regel;
+    Konsequenz: Lesung/Loeschung auf Freigaben); bereits praefixierte Pfade bleiben unveraendert.
+    POSIX unveraendert."""
+    text = os.path.abspath(str(pfad))
+    praefix = chr(92) * 2 + "?" + chr(92)
+    if os.name != "nt" or text.startswith(praefix):
+        return text
+    if text.startswith(chr(92) * 2):
+        return praefix + "UNC" + text[1:]
+    return praefix + text
+
+def _longpaths_umgebung(env):
+    """GIT_CONFIG_*-Zusatz fuer `core.longpaths=true`; vorhandenes GIT_CONFIG_COUNT wird
+    fortgezaehlt, ein unlesbarer Wert bricht ab (E1, fail-closed)."""
+    roh = env.get("GIT_CONFIG_COUNT")
+    if roh is None:
+        anzahl = 0
+    else:
+        try:
+            anzahl = int(roh)
+        except (TypeError, ValueError) as exc:
+            raise Abbruch(f"GIT_CONFIG_COUNT={roh!r} unlesbar; nichts ausgefuehrt") from exc
+        if anzahl < 0:
+            raise Abbruch(f"GIT_CONFIG_COUNT={roh!r} ungueltig; nichts ausgefuehrt")
+    return {"GIT_CONFIG_COUNT": str(anzahl + 1),
+            f"GIT_CONFIG_KEY_{anzahl}": "core.longpaths",
+            f"GIT_CONFIG_VALUE_{anzahl}": "true"}
+
+
+def _schreibschutz_onexc(func, pfad, exc):
+    """Lösch-Fehlerbehandlung fuer schreibgeschuetzte Dateien (M4): nur PermissionError
+    bekommt Schreibrecht und einen erneuten Versuch; jeder andere Fehler bleibt Fehler."""
+    if isinstance(exc, PermissionError):
+        os.chmod(pfad, stat.S_IWRITE)
+        func(pfad)
+        return
+    raise exc
+
+
 class KindArbeitet(Abbruch):
     """Im Ordner arbeitet wieder eine Sitzung (E7.12f): ein eigener Fall, damit der Sammel-Lauf
     dieses Ticket ueberspringt, statt den ganzen Lauf zu beenden (Plan E7.12f (i), Vorgabe (a)).
@@ -227,9 +310,10 @@ class KindArbeitet(Abbruch):
     `kern` ist die Zeile ohne den `ergebnis()`-Vorspann (Sitzung, Zustand, ehrlicher Stand);
     der Sammel-Lauf druckt sie als `#<nr>: übersprungen: <kern>` (Vorgabe (b))."""
 
-    def __init__(self, text, *, kern=None):
+    def __init__(self, text, *, kern=None, sitzung=None):
         super().__init__(text)
         self.kern = kern or str(text)
+        self.sitzung = sitzung      # #4649 E12: die gelesene Sitzung (Vorpruefung), sonst None
 
 
 class ElternKonflikt(Abbruch):
@@ -271,15 +355,29 @@ def git_common_dir(naht, pfad):
     if not pfad or not os.path.isdir(pfad):
         return None
     try:
-        return naht.git("rev-parse", "--path-format=absolute", "--git-common-dir",
-                        cwd=pfad).stdout.strip()
+        ergebnis = naht.git("rev-parse", "--path-format=absolute", "--git-common-dir",
+                            cwd=pfad)
     except Abbruch:
         return None
+    # E3/I10 (Audit R7): eine unvollstaendige Lesung ist kein Repo-Beleg; fail-closed wie
+    # ein fehlendes Git-Verzeichnis (Aufrufer brechen ab oder verwerfen den Kandidaten).
+    if lesung_vollstaendig(ergebnis, f"rev-parse --git-common-dir {pfad}"):
+        return None
+    return ergebnis.stdout.strip()
 
 
 def orca_repo_wurzeln(naht):
     """norm-Pfad -> Orca-Repo-Id je Repo aus `orca repo list`; Grundlage des ende-Schutzes."""
     return {norm(r["path"]): r["id"] for r in orca_repos(naht)}
+
+
+def _terminal_tot(eintrag):
+    """#4649 E12 (a): ein von Orca als beendet gefuehrter Terminal-Reiter. Nur die gemessenen Formen
+    gelten als tot (siehe `Naht.terminale_im`); alles andere, auch fehlende Felder, bleibt lebend."""
+    if eintrag.get("connected") is not False:
+        return False
+    return eintrag.get("orphaned") is True or (
+        eintrag.get("verdict") == "exited" and "ptyId" in eintrag and eintrag["ptyId"] is None)
 
 
 class Naht:
@@ -301,13 +399,26 @@ class Naht:
         self._gh_original = ticket_sitzung._gh
         self.repo = None
 
-    def prozess(self, argv, cwd, erlaubt=(0,), zeit=None):
+    def prozess(self, argv, cwd, erlaubt=(0,), zeit=None, umgebung=None):
         """`zeit` (Sekunden) gibt nur der Aufrufer vor; dann geht die Ausgabe ueber Dateien statt
         Leitungen: ein Kind-Prozess des Programms haelt sonst die Leitung offen, und `run` kehrt
-        trotz abgelaufener Zeit nicht zurueck (`subprocess.TimeoutExpired`)."""
+        trotz abgelaufener Zeit nicht zurueck (`subprocess.TimeoutExpired`).
+
+        E1 (#4614): jeder `git`-Aufruf traegt `core.longpaths=true` ueber die Prozess-Umgebung
+        (Quelle: `BAUPLAN_SYS-FIXDIENST-01_ende-langpfad.md`, #4614
+        E1/M1/M2, Vorbild `_GIT_LONGPATHS_ENV` in `scripts/papier_umzug.py`; Konsequenz: Git
+        liest und loescht Pfade ueber 260 Zeichen, bestehende `GIT_CONFIG_COUNT`-Eintraege
+        bleiben erhalten und werden fortgezaehlt; `argv` bleibt unveraendert). `umgebung` ist
+        der Zusatz fuer den Wegwerf-Index des Rest-Wegs (E2, I9: nur Temp-Datei)."""
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
+        if argv and argv[0] == "git":
+            env.update(_longpaths_umgebung(env))
+        if umgebung:
+            env.update(umgebung)
+        if argv and argv[0] == "git":
+            env.update(LC_ALL="C", LANGUAGE="C")
         kw = {"cwd": cwd, "check": False, "stdin": subprocess.DEVNULL,
-              "env": {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"},
-              **verborgen_kwargs()}
+              "env": env, **verborgen_kwargs()}
         if zeit is None:
             p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", **kw)  # noqa: PLW1510 - check=False in kw
         else:
@@ -321,11 +432,15 @@ class Naht:
             raise Abbruch(f"{' '.join(argv)}: Exit {p.returncode}: {p.stderr.strip()} {p.stdout.strip()}")
         return p
 
-    def git(self, *args, cwd=ROOT, erlaubt=(0,), zeit=None):
+    def git(self, *args, cwd=ROOT, erlaubt=(0,), zeit=None, umgebung=None):
         """`zeit` gibt nur das Schliessen-Angebot vor (E7.12f (ii)); `ende` ruft ohne."""
-        if zeit is None:
+        if zeit is None and umgebung is None:
             return self.prozess(["git", *args], cwd, erlaubt)
-        return self.prozess(["git", *args], cwd, erlaubt, zeit=zeit)
+        if zeit is None:
+            return self.prozess(["git", *args], cwd, erlaubt, umgebung=umgebung)
+        if umgebung is None:
+            return self.prozess(["git", *args], cwd, erlaubt, zeit=zeit)
+        return self.prozess(["git", *args], cwd, erlaubt, zeit=zeit, umgebung=umgebung)
 
     def bau_repo(self):
         """Ticket-Repo fest an der gh-Naht, unabhaengig vom cwd (B′3 E15)."""
@@ -349,7 +464,7 @@ class Naht:
         Antwort bleibt `Abbruch` (Einwand 2, Audit 5b9f6030a67d): `ok:true` ohne `result` oder mit
         unbrauchbarem `result`-Typ bricht benannt ab, statt ein stilles `KeyError` zu werfen -
         je Ticket zaehlt das fuer `lage` als "unbekannt (<Ursache>)", fuer `auf`/`ende` bleibt es
-        ein Abbruch. `zeit`: Zeitgrenze des Aufrufers (nur `wieder`, E7.11k); ueberschritten ist
+        ein Abbruch. `zeit`: Zeitgrenze des Aufrufers (u. a. `wieder` und Fremd-Markenlisten); ueberschritten ist
         das ebenfalls `OrcaAusfall`."""
         grenze = {} if zeit is None else {"zeit": zeit}
         try:
@@ -404,7 +519,7 @@ class Naht:
         print(f"prüfe Halter in {len(dateien)} Dateien", file=sys.stderr, flush=True)
         try:
             for pid, name in restart_manager_halter(_RmWindows(), dateien):
-                if pid not in eigene and pid not in {t[0] for t in h.treffer}:
+                if pid is None or (pid not in eigene and pid not in {t[0] for t in h.treffer}):
                     h.treffer.append((pid, name))
         except (HalterFehler, OSError, ValueError, AttributeError) as exc:
             h.fehler.append(f"Restart Manager: {exc}")
@@ -588,6 +703,13 @@ class Naht:
 
     def board(self):
         warnungen = []
+        try:
+            zeilen, luecken = marken_abgleich(self, wirken=True, kurz=True)
+            for zeile in zeilen:
+                print(zeile)
+            warnungen.extend(luecken)
+        except (Exception, SystemExit) as exc:
+            warnungen.append("WARNUNG: Laeuft-Nachzug nicht gelaufen: " + str(exc))
         with self.gebunden(warnungen):
             self.legacy._board_abgleich()
         return "; ".join(warnungen)
@@ -595,10 +717,16 @@ class Naht:
     # --- nur fuer `auf` (E7.10d): duenne Huellen um Legacy-Bibliotheksfunktionen ---
 
     def marke_setzen(self, nr):
-        warnungen = []
-        with self.gebunden(warnungen):
-            self.legacy._laeuft_marke(nr, True)
-        return "; ".join(warnungen)
+        from ticket_sitzung import LaeuftNachleseFehler, laeuft_setzen_geprueft
+        try:
+            if not laeuft_setzen_geprueft(nr, gh=self.gh):
+                return "inzwischen geschlossen; laeuft wieder abgenommen"
+        except LaeuftNachleseFehler as exc:
+            # Das Edit gelang: nur die Nachlesung ist unbekannt, kein falscher Setz-Abbruch.
+            print(f"WARNUNG: #{nr}: laeuft gesetzt, Gegenlesung unlesbar: {exc}", file=sys.stderr)
+        except (Abbruch, SystemExit, OSError, ValueError, KeyError, TypeError) as exc:
+            return str(exc)
+        return ""
 
     def ticket_holen(self, nr, titel, ziel, dringlichkeit, projekt, eltern=None):
         """Ticket finden (nr) oder anlegen (titel); Legacy-sys.exit wird zu Abbruch. `eltern` haengt das
@@ -846,22 +974,73 @@ class Naht:
         """E7.11k: die Zeile `Starter-Ticket:` direkt nach der Starter-Zeile, in Schritt (3)."""
         starter_ticket_setzen(datei, nummer)
 
-    def sitzungen_im(self, ordner, selektor=(), zeit=None):
+    def sitzungen_im(self, ordner, selektor=(), zeit=None, *, lokaler_beleg=None):
         """Einwand 2: lesende Sitzungs-Pruefung vor jedem Launch. Feldnamen live geprueft
         2026-11-24 (`orca agent list --worktree path:<pfad> --json`): result.agents mit
         orcaSessionId, state, worktreeId; der path:-Selektor filtert auf den Ordner.
         Die Liste fuehrt beendete Sitzungen als `done` weiter - sie ist trotzdem der beste
         Beleg (siehe ERREICHBARE_ZUSTAENDE), hier wird deshalb nichts nach Zustand verworfen.
-        `zeit` gibt nur der Hook-Aufrufer des Schliessen-Angebots vor (E7.12f (ii), M47)."""
-        daten = self.orca("agent", "list", *selektor, "--worktree", "path:" + str(ordner),
-                          **({} if zeit is None else {"zeit": zeit}))
-        return start_agenten(self, daten, "kein Launch auf ungepruefter Grundlage", ordner=ordner)
+        `zeit` gibt nur der Hook-Aufrufer des Schliessen-Angebots vor (E7.12f (ii), M47).
+        Mit Rechner-Selektor (`lage_eines`) zaehlt die Selbstsicht des gefragten Rechners:
+        ist hostScope.hostIds genau ["local"], sind ausgelassene Rechner nur Spiegel-Sicht.
+        Ein vorhandenes hostIds mit anderem Wert macht die Liste auch ohne ausgelassene
+        Rechner unlesbar. Fehlt hostIds, bleibt sie bei ausgelassenen Rechnern unlesbar;
+        ohne Selektor bleibt die lokale Beleg-Pruefung unveraendert.
 
-    def terminale_im(self, ordner):
+        M1 (#4614): traegt der Aufrufer einen begruendeten lokalen Beleg (`lokaler_beleg`, der
+        Loesch-Weg von `ende` reicht `werk_beleg` durch) und kennt Orca den `path:`-Selektor
+        nicht (`error.code: selector_not_found`, gemessen 2026-12-21 an
+        `Bau_System.fremd/ks-fremd-probe/4859` und `.../4934`: Orca traegt den Werkstück-Eintrag
+        nach einem Git-Teil-Abbruch selbst aus), wird OHNE Selektor neu gelesen und auf den
+        Ordner gefiltert (Pfadteil von `worktreeId`, gleich oder darunter). Die ungefilterte
+        Liste muss vollstaendig sein (`truncated` false, Form wie heute); ausgelassene
+        Fremdhosts werden nur mit dem Beleg uebergangen, jeder andere Fehler bleibt Abbruch.
+        Ohne Beleg behalten `auf`, `neustart`, Schliessen-Angebot und `fern_*` ihr Verhalten."""
+        try:
+            daten = self.orca("agent", "list", *selektor, "--worktree", "path:" + str(ordner),
+                              **({} if zeit is None else {"zeit": zeit}))
+        except OrcaAusfall as exc:
+            if lokaler_beleg is None or orca_fehler_code(str(exc)) != "selector_not_found":
+                raise
+            daten = self.orca("agent", "list", **({} if zeit is None else {"zeit": zeit}))
+        if selektor:
+            scope = daten.get("hostScope") if isinstance(daten, dict) else None
+            host_ids = scope.get("hostIds") if isinstance(scope, dict) else None
+            if isinstance(scope, dict) and "hostIds" in scope and host_ids != ["local"]:
+                raise Abbruch("orca agent list: hostScope.hostIds ist nicht genau ['local']; "
+                              "Sitzungsliste nicht auf den gefragten Rechner begrenzt")
+            return agenten_aus(daten, "kein Launch auf ungepruefter Grundlage",
+                               lokal=host_ids == ["local"])
+        if lokaler_beleg is None:
+            return start_agenten(self, daten, "kein Launch auf ungepruefter Grundlage", ordner=ordner)
+        agenten = agenten_aus(daten, "kein Launch auf ungepruefter Grundlage", lokal=bool(lokaler_beleg))
+        # Filter (M1): nur Eintraege im Ordner; nicht lesbare Pfadteile bleiben stehen.
+        return [a for a in agenten
+                if im_orca_ordner(worktree_pfad_teil(a.get("worktreeId")) if isinstance(a, dict) else None,
+                                  ordner) is not False]
+
+    def terminale_im(self, ordner, *, lokaler_beleg=None):
         """GL-39 E2, nur lesend: lebende Orca-Terminals im Ordner (`orca terminal list --worktree path:<ordner>`;
-        Form `result.terminals[]` mit `connected`/`orphaned`, gemessen wie in `herzschlag_runner._terminale`).
-        Unlesbare Form oder gekuerzte Liste ist ein `Abbruch` (fail-closed)."""
-        daten = self.orca("terminal", "list", "--worktree", "path:" + str(ordner))
+        Form `result.terminals[]`). Unlesbare Form oder gekuerzte Liste ist ein `Abbruch` (fail-closed).
+
+        Lebend-Regel (#4649 E12 (a)): TOT genau dann, wenn `connected is False` und (`orphaned is True`
+        oder (`verdict == "exited"` und `ptyId is None`)); jeder andere Eintrag ist lebend, auch bei
+        fehlendem Feld oder unbekanntem `verdict` (fail-closed). Messbeleg: `orca terminal list --json`,
+        Orca 1.4.313, 2026-12-18, 52 Eintraege: 43x `connected: false, orphaned: false, verdict: "exited",
+        ptyId: null` (beendete Reiter, die Liste fuehrt sie trotz Hilfetext "live" weiter) und 9x
+        `connected: true, verdict: "live"`; aeltere Form ohne `verdict`: `connected: true, orphaned: true`
+        (Altbeleg aus Ticket #3119 W7 vom 2026-12-02) bleibt lebend.
+
+        M1 (#4614): wie `sitzungen_im` - bei begruendetem lokalem Beleg und
+        `error.code: selector_not_found` wird ohne Selektor neu gelesen und auf den Ordner
+        gefiltert (`worktreePath` bzw. Pfadteil von `worktreeId`); der Beleg ersetzt auch die
+        `lokal_belegt`-Abfrage am hostScope, die bei fehlendem Ordner an `is_dir` scheitert."""
+        try:
+            daten = self.orca("terminal", "list", "--worktree", "path:" + str(ordner))
+        except OrcaAusfall as exc:
+            if lokaler_beleg is None or orca_fehler_code(str(exc)) != "selector_not_found":
+                raise
+            daten = self.orca("terminal", "list")
         if not isinstance(daten, dict) or not isinstance(daten.get("terminals"), list):
             raise Abbruch("orca terminal list: unerwartete JSON-Form (keine Terminal-Liste)")
         if "truncated" in daten and not isinstance(daten["truncated"], bool):
@@ -872,12 +1051,43 @@ class Naht:
             scope = daten["hostScope"]
             if not isinstance(scope, dict) or not isinstance(scope.get("omittedHostIds", []), list):
                 raise Abbruch("orca terminal list: hostScope.omittedHostIds unlesbar")
-            if scope.get("omittedHostIds") and not lokal_belegt(self.orca("worktree", "list"), ordner=ordner):
-                raise Abbruch("orca terminal list: Hosts ausgelassen (hostScope.omittedHostIds nicht leer) "
-                              "und Ordner nicht lokal belegt")
+            if scope.get("omittedHostIds"):
+                lokal = (lokal_belegt(self.orca("worktree", "list"), ordner=ordner)
+                         if lokaler_beleg is None else bool(lokaler_beleg))
+                if not lokal:
+                    raise Abbruch("orca terminal list: Hosts ausgelassen (hostScope.omittedHostIds nicht leer) "
+                                  "und Ordner nicht lokal belegt")
         if not all(isinstance(t, dict) for t in daten["terminals"]):
             raise Abbruch("orca terminal list: Terminal-Liste enthaelt keine Objekte")
-        return [t for t in daten["terminals"] if not (t.get("orphaned") is True and t.get("connected") is False)]
+        terminale = daten["terminals"]
+        if lokaler_beleg is not None:
+            terminale = [t for t in terminale
+                         if im_orca_ordner(t.get("worktreePath")
+                                           or worktree_pfad_teil(t.get("worktreeId")), ordner)
+                         is not False]
+        return [t for t in terminale if not _terminal_tot(t)]
+
+    @staticmethod
+    def terminal_prozess(pid):
+        """E13 L1: nur die zugeordnete PID lesen, nie process_iter.
+
+        Systemgrenze psutil: jede fehlgeschlagene Messung sperrt. Die Kindprozesse werden
+        zuletzt gelesen; der Aufrufer liest davor den Bildschirm (auch direkt vor close).
+        """
+        if type(pid) is not int or pid <= 0:
+            raise Abbruch("L1: unlesbare Shell-PID")
+        try:
+            import psutil
+        except ImportError as exc:
+            raise Abbruch(f"L1: psutil nicht ladbar: {exc}") from exc
+        try:
+            prozess = psutil.Process(pid)
+            name = prozess.name()
+            start = prozess.create_time()
+            kinder = prozess.children(recursive=True)
+        except (psutil.Error, OSError) as exc:
+            raise Abbruch(f"L1: Shell-Prozess nicht lesbar: {exc}") from exc
+        return name, start, kinder
 
     def sitzung_offen(self, sitzung, selektor=()):
         """Nimmt diese Sitzung noch Nachrichten an? `orca agent show` nennt die Orte, an denen sie
@@ -956,6 +1166,8 @@ class Befund:
     geschlossen_hier: bool = False
     papier_schon_weg: bool = False  # B'5: kein Papier-Fund und keine Git-Reste
     zweige: list = field(default_factory=list)  # [(Name, ungelandet)]
+    rest_werkstueck: bool = False   # E2: Werkstueck-Rest ohne Git-Verknuepfung erkannt (Vorschau-Text)
+    werkstueck_zweig: str = ""     # E2 (#4859): Werkstueck-Zweig ohne Ordner und Orca-Eintrag (Vorschau-Text)
 
 
 class HalterFehler(Exception):
@@ -978,6 +1190,11 @@ class Werkstueck:
     eintrag: dict | None
     ignoriert: list = field(default_factory=list)
     rolle: str = "werkstueck"       # `papier` oder `werkstueck`; `werkstuecke_finden` setzt sie immer ausdruecklich
+    rest: bool = False              # E2: Rest ohne Git-Verknuepfung (Wegwerf-Index-Beleg)
+    ordner_weg: bool = False        # E2: Ordner fehlt, Orca-Eintrag/Zweig stehen (I11a/I11b)
+    nur_orca: bool = False          # E2: Ordner und lokaler Zweig fehlen, nur Orca-Eintrag (I11b)
+    nur_zweig: bool = False         # E2 (#4859): nur ueber `ticket/<nr>-*` in der Grundkopie gefunden
+    hinweis: str = ""               # E2b: Hinweis auf ungelandete origin/ticket/<nr>-* (kein Halt)
 
 
 def werkstueck_eltern(nach_id, eintrag):
@@ -1010,6 +1227,27 @@ def werkstueck_eltern(nach_id, eintrag):
     return eltern
 
 
+def unter_ticket_kind(eintrag, steuer, ablage):
+    """#5329 E6: Geschwister-Ticket aus dem Werkzeug-Klon, kein Werkstueck.
+
+    Nur nach der beidseitigen Orca-Kettenpruefung aufrufen. Jede Schema- oder
+    Form-Luecke bleibt False und damit im bisherigen Fremd-Kind-Abbruchpfad.
+    """
+    for e in (eintrag, steuer):
+        if (not isinstance(e.get("repoId"), str) or not e["repoId"].strip()
+                or not isinstance(e.get("path"), str) or not e["path"].strip()):
+            return False
+    kind_zweig, steuer_zweig = eintrag.get("branch"), steuer.get("branch")
+    kind = TICKET_ZWEIG.fullmatch(kind_zweig.removeprefix("refs/heads/")) if isinstance(kind_zweig, str) else None
+    oben = TICKET_ZWEIG.fullmatch(steuer_zweig.removeprefix("refs/heads/")) if isinstance(steuer_zweig, str) else None
+    if kind is None or oben is None or kind.group(1) == oben.group(1):
+        return False
+    pfad = Path(eintrag["path"])
+    return (pfad.name == kind.group(1)
+            and norm(pfad.parent) == norm(Path(steuer["path"]).parent)
+            and not Path(norm(pfad)).is_relative_to(Path(norm(ablage))))
+
+
 def eltern_konflikt(eintrag, eltern_id):
     """E5-Regel, EINE Pruefung beim Einhaengen (`werkstueck_starten`) wie beim Raeumen
     (`werkstuecke_finden`): Hat der Orca-Eintrag eines Werkstuecks einen nicht leeren
@@ -1032,7 +1270,79 @@ def platten_werkstuecke(werkstuecke, nr):
 ROLLEN_REIHENFOLGE = ("papier", "werkstueck")
 
 
-def werkstuecke_finden(naht, ziel, eintraege, rolle=None):
+def zweig_werkstuecke(naht, nr, bekannt=(), *, repo_wurzeln=None, steuer_repo=None):
+    """Dritte Fundquelle (Konsumenten-Befund #4859): `ticket/<nr>-*` in den Grundkopien der
+    Ablage (`<Ablage>/<projekt>/_haupt`) lesen - auch wenn der Werkstueck-Ordner UND der
+    Orca-Eintrag schon weg sind. Rueckgabe {normierter Pfad: (Pfad, Zweig, Grundkopie)};
+    Pfade aus `bekannt` (schon ueber Orca-Kinder oder Platte gefunden) bleiben aussen vor.
+    Kandidaten sind die Grundkopien, die Orca als Repo fuehrt (`orca_repo_wurzeln`, im
+    ende-Lauf schon gelesen), mit eigenem gemeinsamen Git-Verzeichnis (I5: nicht das des
+    Steuer-Ordners). Die Grundkopie des Werkzeug-Projekts (`WERKZEUG_PROJEKT`, `<Ablage>/ks-bau/_haupt`)
+    ist keine Quelle: dort liegen eigene `ticket/*`-Zweige des Werkzeugs, keine Werkstuecke
+    dieses Tickets (Code-Review cr-2c354024f71b-81fe178-3). Auch das Papier-Projekt wird
+    uebersprungen: seine Grundkopie liegt im Hauptordner, nicht in der Ablage. Ein uebriger
+    Papier-Zweig wird separat als „Papier fehlt, Zweig steht“ fail-closed gemeldet.
+    Mehr als ein Werkstueck-Zweig -> `MehrereWerkstuecke`."""
+    from ticket_sitzung import GRUNDKOPIE, PAPIER_PROJEKT, WERKZEUG_PROJEKT, _ablage, _ist_reserviert
+    ablage = _ablage()
+    if not ablage.is_dir():
+        return {}
+    if repo_wurzeln is None:
+        repo_wurzeln = orca_repo_wurzeln(naht)
+    kandidaten = []
+    for projekt in sorted(p for p in ablage.iterdir() if p.is_dir()):
+        if (_ist_reserviert(projekt.name, WERKZEUG_PROJEKT)
+                or _ist_reserviert(projekt.name, PAPIER_PROJEKT)):
+            continue
+        haupt = projekt / GRUNDKOPIE
+        if not haupt.is_dir() or norm(haupt) not in repo_wurzeln:
+            continue
+        p = projekt / nr
+        if norm(p) in bekannt:
+            continue
+        kandidaten.append((p, haupt))
+    if not kandidaten:
+        return {}
+    steuer_common = git_common_dir(naht, steuer_repo)
+    treffer = []
+    for p, haupt in kandidaten:
+        common = git_common_dir(naht, haupt)
+        if common is None:
+            raise Abbruch(f"Grundkopie {haupt} unlesbar; Werkstueck-Zweig nicht pruefbar; "
+                          "nichts geraeumt")
+        if steuer_common is not None and norm(common) == norm(steuer_common):
+            continue
+        ergebnis = naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)",
+                            cwd=haupt)
+        warn = lesung_vollstaendig(ergebnis, f"branch --list ticket/{nr}-* {haupt}")
+        if warn:
+            raise LesungUnvollstaendig(f"Grundkopie {haupt}: Lesung unvollstaendig: {warn}")
+        registrierung = naht.git("worktree", "list", "--porcelain", "-z", cwd=haupt)
+        warn = lesung_vollstaendig(registrierung, f"worktree list --porcelain -z {haupt}")
+        if warn:
+            raise LesungUnvollstaendig(f"Grundkopie {haupt}: Lesung unvollstaendig: {warn}")
+        bekannte_zweige = set()
+        for block in registrierung.stdout.split("\0\0"):
+            felder = dict(feld.split(" ", 1) for feld in block.split("\0") if " " in feld)
+            if norm(felder.get("worktree", "")) in bekannt:
+                bekannte_zweige.add(felder.get("branch", "").removeprefix("refs/heads/"))
+        treffer.extend((p, z.strip(), haupt)
+                       for z in ergebnis.stdout.splitlines()
+                       if z.strip() and z.strip() not in bekannte_zweige)
+    if len(treffer) > 1:
+        # Audit Runde 3 (#4614): Papier- und Werkstueck-Funde NICHT gemeinsam zaehlen; die
+        # Zulaessigkeit gilt je Aufgabe, dieselbe Zaehlung wie in `werkstuecke_finden`
+        # (`naht.rolle_von`). Nur innerhalb EINER Aufgabe ist mehr als ein Fund Mehrdeutigkeit.
+        je_aufgabe = {}
+        for p, z, _haupt in treffer:
+            je_aufgabe.setdefault(naht.rolle_von(nr, p), []).append((p, z))
+        for r, funde_r in je_aufgabe.items():
+            if len(funde_r) > 1:
+                raise MehrereWerkstuecke(nr, [f"{p} ({z})" for p, z in funde_r], r)
+    return {norm(p): (p, z, haupt) for p, z, haupt in treffer}
+
+
+def werkstuecke_finden(naht, ziel, eintraege, rolle=None, rest_erlaubt=False, repo_wurzeln=None):
     """M21/Ausgang B: Orca-Kinder UND Alt-Ablage, nach normiertem Pfad zusammengefuehrt.
 
     W-KSBAU-6 B'1.2: Jeder Fund traegt seine Aufgabe (`naht.rolle_von`, allein aus dem normierten Pfad):
@@ -1044,6 +1354,11 @@ def werkstuecke_finden(naht, ziel, eintraege, rolle=None):
     ist EIN Werkstueck. Fremde Kinder werden nie anhand eines Namens geraten (`werkstueck_eltern`),
     und ein fremdes Kind mit anderer Ticket-Nummer ist kein Werkstueck dieses Tickets.
     """
+    # Vor eintrag_finden()/Path(): unlesbare Orca-Pfade sind Abbruch, nie TypeError
+    # und nie still aus der Kind-Pruefung zu entfernen (#5329 T20e).
+    if any(not isinstance(e, dict) or not isinstance(e.get("path"), str)
+           or not e["path"].strip() for e in eintraege):
+        raise Abbruch("Orca-Worktree ohne lesbaren Pfad; nichts geraeumt")
     steuer = eintrag_finden(eintraege, ziel.pfad)
     kinder = []
     nach_id = {e["id"]: e for e in eintraege
@@ -1055,11 +1370,17 @@ def werkstuecke_finden(naht, ziel, eintraege, rolle=None):
         aus_ids = [e for e in eintraege if isinstance(e, dict) and e.get("id") in ids]
         rueck = [e for e in eintraege if isinstance(e, dict) and e.get("parentWorktreeId") == steuer["id"]]
         if (len(aus_ids) != len(ids)
+                or any(not isinstance(e.get("id"), str) for e in rueck)
                 or {e["id"] for e in aus_ids} != {e["id"] for e in rueck}):
             raise Abbruch("Orca-Eltern-Kette unvollstaendig oder widerspruechlich; nichts geraeumt")
         fremd = [e for e in rueck if e.get("repoId") != steuer.get("repoId")]
         if any(not isinstance(e.get("id"), str) for e in fremd):
             raise Abbruch("Fremdes Orca-Kind ohne Id; kein Raeumen auf unlesbarer Grundlage")
+        from ticket_sitzung import _ablage
+        ablage = _ablage()
+        # Unter-Tickets bleiben wie gleich-Repo-Kinder stehen: kein Fund, kein
+        # Warten, kein Raeumen, kein Aendern der Eltern-Verweise (#5327).
+        fremd = [e for e in fremd if not unter_ticket_kind(e, steuer, ablage)]
         kinder = [e for e in fremd if werkstueck_eltern(nach_id, e) is steuer]
         if len(kinder) != len(fremd):
             raise Abbruch("Fremdes Orca-Kind gehoert nicht zum Ticket; nichts geraeumt")
@@ -1069,6 +1390,18 @@ def werkstuecke_finden(naht, ziel, eintraege, rolle=None):
     for schluessel, p in platten_werkstuecke(naht.werkstuecke, ziel.nr).items():
         if schluessel not in funde:
             funde[schluessel] = (p, eintrag_finden(eintraege, p))
+    # Dritte Quelle (Konsumenten-Befund #4859): ein stehender `ticket/<nr>-*` in einer
+    # Grundkopie der Ablage, ohne Ordner und ohne Orca-Eintrag. Ordner- und Orca-Funde
+    # behalten Vorrang (`bekannt`); ein Orca-Eintrag zu diesem Pfad bleibt beim alten Weg.
+    # M2 (#4614): die Zweig-Quelle wird nur im Loesch-Weg (`rest_erlaubt`) abgefragt;
+    # `auf`/`verworfen` (I8: ein Rest-ORDNER ist kein Arbeitsort) lassen einen uebrigen
+    # Ticket-Zweig ohne Ordner und ohne Orca-Eintrag den Lauf weitergehen, wie vor #4859.
+    if rest_erlaubt:
+        zweig_funde = zweig_werkstuecke(naht, ziel.nr, set(funde), repo_wurzeln=repo_wurzeln,
+                                        steuer_repo=ziel.repo if ziel.repo is not None else ziel.pfad)
+        for schluessel, (p, _zweig, _haupt) in zweig_funde.items():
+            if schluessel not in funde:
+                funde[schluessel] = (p, eintrag_finden(eintraege, p))
     if rolle is not None and rolle not in ROLLEN_REIHENFOLGE:
         raise Abbruch(f"Unbekannte Aufgabe {rolle!r} der Werkstuecke; nichts geraeumt")
     je_rolle = {r: [] for r in ROLLEN_REIHENFOLGE}
@@ -1098,12 +1431,53 @@ def werkstuecke_finden(naht, ziel, eintraege, rolle=None):
         fremd = eltern_konflikt(eintrag, steuer["id"] if steuer is not None else None)
         if fremd is not None:
             raise ElternKonflikt(p, fremd, ziel.pfad, steuer)
+        # E2 (#4614): Rest ohne Git-Verknuepfung oder fehlender Ordner. Die Erkennung laeuft
+        # VOR dem normalen Worktree-Weg; bei vorhandenem Ordner ohne .git-Datei entscheidet die
+        # echte Git-Antwort (`symbolic-ref` scheitert), nicht die blosse Dateilage (Fake-Naht).
+        rest_fall = False
+        if not os.path.isdir(p):
+            rest_fall = True
+        elif not os.path.lexists(p / ".git"):
+            try:
+                probe_ergebnis = naht.git("symbolic-ref", "--short", "HEAD", cwd=p)
+            except (Abbruch, OSError):
+                rest_fall = True
+            else:
+                warn = lesung_vollstaendig(probe_ergebnis, f"symbolic-ref --short HEAD {p}")
+                if warn:
+                    raise LesungUnvollstaendig(f"Werkstueck {p}: Lesung unvollständig: {warn}; "
+                                               "nichts geraeumt")
+                probe_zweig = probe_ergebnis.stdout.strip()
+                rest_fall = False
+        if rest_fall:
+            if not rest_erlaubt:
+                raise Abbruch(f"Werkstueck {p}: Rest ohne Git-Verknuepfung oder fehlender Ordner "
+                              "ist kein Arbeitsort; nichts geaendert")
+            fund = werkstueck_rest_pruefen(naht, ziel, p, eintrag, steuer_common, fund_rolle)
+            if norm(p) in zweig_funde:
+                fund.nur_zweig = True
+            ergebnis.append(fund)
+            continue
         # Beide Quellen muessen echte Worktrees sein; das Ziel-Repo wird aus Git gelesen.
-        zweig = naht.git("symbolic-ref", "--short", "HEAD", cwd=p).stdout.strip()
+        if os.path.isdir(p) and os.path.lexists(p / ".git"):
+            zweig_ergebnis = naht.git("symbolic-ref", "--short", "HEAD", cwd=p)
+            warn = lesung_vollstaendig(zweig_ergebnis, f"symbolic-ref --short HEAD {p}")
+            if warn:
+                raise LesungUnvollstaendig(f"Werkstueck {p}: Lesung unvollständig: {warn}; "
+                                           "nichts geraeumt")
+            zweig = zweig_ergebnis.stdout.strip()
+        else:
+            zweig = probe_zweig
         z = Ziel(p, zweig)
         if z.nr != ziel.nr:
             raise Abbruch(f"Werkstueck {p}: kein passender Ticket-Zweig; nichts geraeumt")
-        common = naht.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=p).stdout.strip()
+        common_ergebnis = naht.git("rev-parse", "--path-format=absolute", "--git-common-dir",
+                                   cwd=p)
+        warn = lesung_vollstaendig(common_ergebnis, f"rev-parse --git-common-dir {p}")
+        if warn:
+            raise LesungUnvollstaendig(f"Werkstueck {p}: Lesung unvollständig: {warn}; "
+                                       "nichts geraeumt")
+        common = common_ergebnis.stdout.strip()
         if not common:
             raise Abbruch(f"Werkstueck {p}: Git-Verzeichnis fehlt; nichts geraeumt")
         if norm(common) == norm(steuer_common):
@@ -1116,7 +1490,12 @@ def werkstuecke_finden(naht, ziel, eintraege, rolle=None):
         haupt = Path(common).parent
         if norm(haupt) == norm(p):
             raise Abbruch(f"Werkstueck {p} ist Grundkopie; nichts geraeumt")
-        registriert = naht.git("worktree", "list", "--porcelain", "-z", cwd=haupt).stdout
+        registriert_ergebnis = naht.git("worktree", "list", "--porcelain", "-z", cwd=haupt)
+        warn = lesung_vollstaendig(registriert_ergebnis, f"worktree list --porcelain {haupt}")
+        if warn:
+            raise LesungUnvollstaendig(f"Werkstueck {p}: Lesung unvollständig: {warn}; "
+                                       "nichts geraeumt")
+        registriert = registriert_ergebnis.stdout
         saetze = registriert.split("\0\0")
         passend = [s for s in saetze if any(z.startswith("worktree ") and norm(z[9:]) == norm(p)
                                           for z in s.split("\0"))
@@ -1127,12 +1506,386 @@ def werkstuecke_finden(naht, ziel, eintraege, rolle=None):
     return ergebnis
 
 
+def _ignorierte_liste(naht, pfad, roh):
+    """Eintraege [(rel, Groesse, bekannt)] aus der NUL-Liste; Groesse ueber den Langpfad-Helfer
+    (E1: `lstat` mit Windows-Praefix, unabhaengig von LongPathsEnabled, M4)."""
+    return [(rel, os.lstat(langpfad(pfad / rel)).st_size, naht.bekannt(rel))
+            for rel in sorted(roh.split("\0")) if rel]
+
+
+def _worktree_gelistet(roh, p):
+    return any(z.startswith("worktree ") and norm(z[9:]) == norm(p)
+               for satz in roh.split("\0\0") for z in satz.split("\0"))
+
+
+def _worktree_registriert(naht, haupt, p):
+    ergebnis = naht.git("worktree", "list", "--porcelain", "-z", cwd=haupt)
+    warn = lesung_vollstaendig(ergebnis, f"worktree list --porcelain {haupt}")
+    if warn:
+        raise LesungUnvollstaendig(f"worktree list --porcelain {haupt}: Lesung unvollständig: {warn}")
+    return _worktree_gelistet(ergebnis.stdout, p)
+
+
+def _zweig_ausgecheckt_pfad(roh, zweig):
+    """Pfad des Worktrees, der `refs/heads/<zweig>` auscheckt, aus der NUL-porcelain-Form; None,
+    wenn kein Worktree den Zweig fuehrt. Bloecke wie in `_worktree_gelistet`."""
+    markierung = "branch refs/heads/" + zweig
+    for satz in roh.split("\0\0"):
+        felder = satz.split("\0")
+        if markierung not in felder:
+            continue
+        for z in felder:
+            if z.startswith("worktree "):
+                return z[9:]
+    return None
+
+
+def _zweig_anderer_worktree(naht, haupt, zweig, p):
+    """Code-Review 2 (#4614): Ist der Werkstueck-Zweig an einem ANDEREN Pfad ausgecheckt,
+    scheitert das spaetere `git branch -D` (Git verweigert fuer ausgecheckte Zweige); vorher
+    meldete die Vorschau „raeumbar“, der Wirklauf schloss das Ticket und brach erst beim
+    `branch -D` ab. Die Pruefung liest `worktree list --porcelain` der Grundkopie und bricht
+    in Vorschau und Wirklauf vor jeder Wirkung ab."""
+    ergebnis = naht.git("worktree", "list", "--porcelain", "-z", cwd=haupt)
+    warn = lesung_vollstaendig(ergebnis, f"worktree list --porcelain {haupt}")
+    if warn:
+        raise LesungUnvollstaendig(f"worktree list --porcelain {haupt}: Lesung unvollständig: {warn}")
+    ort = _zweig_ausgecheckt_pfad(ergebnis.stdout, zweig)
+    if ort is not None and norm(ort) != norm(p):
+        raise Abbruch(f"Werkstueck-Zweig {zweig} in anderem Worktree ausgecheckt ({ort}); "
+                      "nichts geaendert")
+
+
+def _ticket_zweige_lokal(naht, haupt, nr):
+    ergebnis = naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)",
+                        cwd=haupt)
+    warn = lesung_vollstaendig(ergebnis, f"branch --list ticket/{nr}-* {haupt}")
+    if warn:
+        raise LesungUnvollstaendig(f"branch --list ticket/{nr}-* {haupt}: Lesung unvollständig: {warn}")
+    return [z.strip() for z in ergebnis.stdout.splitlines() if z.strip()]
+
+
+def werkstueck_rest_pruefen(naht, ziel, p, eintrag, steuer_common, fund_rolle="werkstueck"):
+    """E2/I5: Rest-Werkstueck ohne Git-Verknuepfung oder fehlender Ordner pruefen (nur lesend).
+
+    Pfad = `<Ablage>/<projekt>/<nr>`, Grundkopie `<Ablage>/<projekt>/_haupt` ist ein Git-Repo
+    mit anderem gemeinsamen Git-Verzeichnis als der Steuer-Ordner, `git worktree list` der
+    Grundkopie fuehrt den Pfad nicht, Zweig aus Orca-Eintrag und `branch --list ticket/<nr>-*`
+    stimmen ueberein (genau einer). Ordner weg mit Zweig: I1/I5 ohne Ordner-Lesung. Ordner weg
+    ohne lokalen Zweig: nur I11b (kein I1, I5-Zweigteil gilt nicht)."""
+    from ticket_sitzung import GRUNDKOPIE, PAPIER_PROJEKT, _ablage
+    ablage = _ablage()
+    if p.name != ziel.nr or norm(p.parent.parent) != norm(ablage):
+        raise Abbruch(f"Rest-Ordner {p} liegt nicht unter <Ablage>/<projekt>/<nr>; "
+                      "Handgriff; nichts geraeumt")
+    projekt = p.parent.name
+    if projekt == PAPIER_PROJEKT:
+        haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+    else:
+        haupt = p.parent / GRUNDKOPIE
+    common = git_common_dir(naht, haupt)
+    if not haupt.is_dir() or common is None:
+        raise Abbruch(f"Rest-Ordner {p}: Grundkopie {haupt} ist kein Git-Repo; Handgriff; nichts geraeumt")
+    if steuer_common is None or norm(common) == norm(steuer_common):
+        raise Abbruch(f"Rest-Ordner {p} liegt im Bau-System-Repo statt im Ziel-Repo; nichts geraeumt")
+    if norm(haupt) == norm(p):
+        raise Abbruch(f"Werkstueck {p} ist Grundkopie; nichts geraeumt")
+    if _worktree_registriert(naht, haupt, p):
+        raise Abbruch(f"Rest-Ordner {p} ist noch als Worktree registriert; Handgriff: "
+                      "Registrierung pruefen; nichts geraeumt")
+    eintrag_branch = None
+    if isinstance(eintrag, dict) and isinstance(eintrag.get("branch"), str):
+        eintrag_branch = eintrag["branch"].removeprefix("refs/heads/")
+    if isinstance(eintrag, dict):
+        # Fail-closed (Audit 356a4e644ddd-e6-0 #4614): liefert `orca repo list` keine Id fuer
+        # die Grundkopie, ist die Zuordnung unbelegt. `None == None` wuerde einen Eintrag ohne
+        # `repoId` durchlassen; erst der spaetere Orca-Nachweis wuerde abbrechen - nach der
+        # Loeschung von Rest-Ordner und Zweig. `werkstueck_orca_nachweis` prueft genauso.
+        erwartet_repo = orca_repo_wurzeln(naht).get(norm(haupt))
+        if erwartet_repo is None or eintrag.get("repoId") != erwartet_repo:
+            raise Abbruch(f"Rest-Ordner {p}: Orca-Eintrag {eintrag.get('repoId')!r} passt nicht "
+                          f"zur Grundkopie-Repo {erwartet_repo!r}; nichts geraeumt")
+        steuer = eintrag_finden(naht.orca("worktree", "list")["worktrees"], ziel.pfad)
+        if eintrag.get("hostId") != "local":
+            raise Abbruch(f"Rest-Ordner {p}: Orca-Eintrag nicht nachweislich lokal; nichts geraeumt")
+        if (steuer is None or eintrag.get("parentWorktreeId") != steuer.get("id")
+                or not eintrag.get("parentWorktreeId")):
+            raise Abbruch(f"Rest-Ordner {p}: Orca-Eltern-Verweis fehlt; nichts geraeumt")
+        if eintrag.get("childWorktreeIds"):
+            raise Abbruch(f"Rest-Ordner {p}: Orca-Eintrag hat Kinder; kein kaskadierendes Raeumen")
+        if not isinstance(eintrag.get("path"), str) or norm(eintrag["path"]) != norm(p):
+            raise Abbruch(f"Rest-Ordner {p}: Orca-Eintrag-Pfad weicht ab; nichts geraeumt")
+    ordner_weg = not os.path.lexists(p)
+    if not ordner_weg and not os.path.isdir(p):
+        raise Abbruch(f"Rest-Ordner {p} ist kein Ordner; nichts geraeumt")
+    zweige = _ticket_zweige_lokal(naht, haupt, ziel.nr)
+    if ordner_weg:
+        if len(zweige) > 1:
+            raise Abbruch(f"Rest-Ordner {p}: mehrere Ticket-Zweige {zweige}; nichts geraeumt")
+        if len(zweige) == 1:
+            zweig = zweige[0]
+            if eintrag_branch is not None and eintrag_branch != zweig:
+                raise Abbruch(f"Rest-Ordner {p}: Orca-Zweig {eintrag_branch} weicht von {zweig} ab; "
+                              "nichts geraeumt")
+            z = Ziel(p, zweig)
+            if z.nr != ziel.nr:
+                raise Abbruch(f"Rest-Ordner {p}: kein passender Ticket-Zweig; nichts geraeumt")
+            _zweig_anderer_worktree(naht, haupt, zweig, p)
+            return Werkstueck(z, haupt, eintrag, rolle=fund_rolle, rest=True, ordner_weg=True)
+        # I11b: Wiederholung, nur noch der Orca-Eintrag; kein I1, I5-Zweigteil gilt nicht.
+        if isinstance(eintrag, dict) and eintrag.get("hostId") != "local":
+            raise Abbruch(f"Rest-Ordner {p}: Orca-Eintrag nicht lokal belegt "
+                          f"(hostId {eintrag.get('hostId')!r}); nichts geraeumt")
+        zweig = eintrag_branch or f"ticket/{ziel.nr}-nur-orca"
+        z = Ziel(p, zweig)
+        if z.nr != ziel.nr:
+            raise Abbruch(f"Rest-Ordner {p}: kein passender Ticket-Zweig; nichts geraeumt")
+        grund = _ordner_ohne_sitzung(
+            naht, p, beleg=isinstance(eintrag, dict) and eintrag.get("hostId") == "local"
+            and haupt.is_dir() and common is not None)
+        if grund is not None:
+            raise Abbruch(f"Rest-Ordner {p}: {grund}; nichts geraeumt")
+        return Werkstueck(z, haupt, eintrag, rolle=fund_rolle, rest=True,
+                          ordner_weg=True, nur_orca=True)
+    if not zweige:
+        raise Abbruch(f"Rest-Ordner {p}: kein Beleg: Zweig fehlt in der Grundkopie; "
+                      "Handgriff; nichts geraeumt")
+    if len(zweige) != 1:
+        raise Abbruch(f"Rest-Ordner {p}: mehrere Ticket-Zweige {zweige}; nichts geraeumt")
+    zweig = zweige[0]
+    if eintrag_branch is not None and eintrag_branch != zweig:
+        raise Abbruch(f"Rest-Ordner {p}: Orca-Zweig {eintrag_branch} weicht von {zweig} ab; "
+                      "nichts geraeumt")
+    z = Ziel(p, zweig)
+    if z.nr != ziel.nr:
+        raise Abbruch(f"Rest-Ordner {p}: kein passender Ticket-Zweig; nichts geraeumt")
+    _zweig_anderer_worktree(naht, haupt, zweig, p)
+    return Werkstueck(z, haupt, eintrag, rolle=fund_rolle, rest=True)
+
+
+def _diff_files_eintraege(roh):
+    """`diff-files --name-status -z` -> [(xy, pfad)] in der Form der Aufrufer: `D` wird ` D`
+    (fehlend durch Teil-Abbruch), jede andere Abweichung ` <status>` (haelt an), Leerfelder
+    (NUL-Rahmen) fallen weg."""
+    felder = [f for f in roh.split("\0") if f]
+    eintraege = []
+    for i in range(0, len(felder) - 1, 2):
+        status, pfad = felder[i][:1], felder[i + 1]
+        eintraege.append((" D" if status == "D" else " " + (status or "M"), pfad))
+    return eintraege
+
+
+def rest_werkstueck_lesen(naht, w):
+    """E2/I9/I2: Wegwerf-Index-Abgleich fuer den Rest, rein lesend gegenueber dem Werkstueck
+    (Quelle M3/M5: `GIT_INDEX_FILE` im Temp-Ordner, `read-tree <zweig>`, `skip-worktree` nur
+    fuer im Ordner fehlende `.gitignore`-Eintraege). Rueckgabe (status_eintraege, ignorierte);
+    jede stderr-Warnung ist `LesungUnvollstaendig` (E3/I10).
+
+    Audit R4: verglichen wird ausschliesslich Arbeitsbaum gegen Wegwerf-Index (`update-index
+    --refresh`, `diff-files --name-status -z`, `ls-files --others --exclude-standard -z`).
+    `status` verglich den Wegwerf-Index zusaetzlich mit HEAD der Grundkopie und erzeugte bei
+    abweichendem Baum des Ticket-Zweigs Schein-Aenderungen."""
+    p = w.ziel.pfad
+    common = git_common_dir(naht, w.grundkopie)
+    if common is None:
+        raise Abbruch(f"Rest-Ordner {p}: Git-Verzeichnis der Grundkopie nicht lesbar")
+    tempdir = tempfile.mkdtemp(prefix="orca_rest_")
+    umg = {"GIT_DIR": common, "GIT_WORK_TREE": str(p),
+           "GIT_INDEX_FILE": str(Path(tempdir) / "index")}
+    try:
+        r = naht.git("read-tree", w.ziel.zweig, cwd=p, umgebung=umg)
+        warn = lesung_vollstaendig(r, f"read-tree {p}")
+        if warn:
+            raise LesungUnvollstaendig(f"read-tree: {warn}")
+        # Code-Review cr-037af0480bd4-81fe178-8: NUL-getrennt lesen, sonst quotet Git Pfade mit
+        # Nicht-ASCII (`"d\303\244/.gitignore"`), `.gitignore` wird nicht als solches erkannt,
+        # skip-worktree fehlt und der Rest gilt faelschlich als ungesichert.
+        r = naht.git("ls-files", "--deleted", "-z", cwd=p, umgebung=umg)
+        warn = lesung_vollstaendig(r, f"ls-files --deleted {p}")
+        if warn:
+            raise LesungUnvollstaendig(f"ls-files --deleted: {warn}")
+        fehlend = [z for z in r.stdout.split("\0") if z]
+        gitignores = [z for z in fehlend if Path(z).name == ".gitignore"]
+        if gitignores:
+            r = naht.git("update-index", "--skip-worktree", "--", *gitignores, cwd=p, umgebung=umg)
+            warn = lesung_vollstaendig(r, f"update-index {p}")
+            if warn:
+                raise LesungUnvollstaendig(f"update-index: {warn}")
+        # `--refresh` schreibt nur in den Wegwerf-Index; Exit 1 heisst "needs update" (Doku), kein
+        # Fehler, stderr geht durch `lesung_vollstaendig`. Danach traegt der Index die Stat-Daten
+        # des Arbeitsbaums, und `diff-files` meldet nur echte Inhalts-/Loesch-Abweichungen.
+        r = naht.git("update-index", "--refresh", cwd=p, umgebung=umg, erlaubt=(0, 1))
+        warn = lesung_vollstaendig(r, f"update-index --refresh {p}")
+        if warn:
+            raise LesungUnvollstaendig(f"update-index --refresh: {warn}")
+        rf = naht.git("diff-files", "--name-status", "-z", cwd=p, umgebung=umg)
+        warn = lesung_vollstaendig(rf, f"diff-files {p}")
+        if warn:
+            raise LesungUnvollstaendig(f"diff-files: {warn}")
+        ro = naht.git("ls-files", "--others", "--exclude-standard", "-z", cwd=p, umgebung=umg)
+        warn = lesung_vollstaendig(ro, f"ls-files --others --exclude-standard {p}")
+        if warn:
+            raise LesungUnvollstaendig(f"ls-files --others --exclude-standard: {warn}")
+        ri = naht.git("ls-files", "--others", "--ignored", "--exclude-standard", "-z",
+                      cwd=p, umgebung=umg)
+        warn = lesung_vollstaendig(ri, f"ls-files --others --ignored {p}")
+        if warn:
+            raise LesungUnvollstaendig(f"ls-files --others --ignored: {warn}")
+        eintraege = _diff_files_eintraege(rf.stdout) + [("??", pfad)
+                                                        for pfad in ro.stdout.split("\0") if pfad]
+        eintraege.sort(key=lambda e: e[1])
+        ign = _ignorierte_liste(naht, p, ri.stdout)
+        return eintraege, ign
+    finally:
+        shutil.rmtree(tempdir, ignore_errors=True)
+
+
+def rest_remote_hinweis(naht, w, nr):
+    """E2b/I11b: Hinweis (kein Halt) auf ungelandete `origin/ticket/<nr>-*`; Quelle: Plan E2b,
+    Entscheidung I11b (Remote-Zweig wird nie geloescht, bleibt sichtbar)."""
+    if not w.grundkopie.is_dir():
+        return ""
+    ergebnis = naht.git("branch", "--remotes", "--list", f"origin/ticket/{nr}-*",
+                        "--format=%(refname:short)", cwd=w.grundkopie)
+    warn = lesung_vollstaendig(ergebnis, f"branch --remotes --list origin/ticket/{nr}-* {w.grundkopie}")
+    if warn:
+        raise LesungUnvollstaendig(f"branch --remotes --list: Lesung unvollständig: {warn}")
+    roh = ergebnis.stdout
+    teile = []
+    for name in roh.splitlines():
+        name = name.strip()
+        if not name:
+            continue
+        beleg = naht.git("merge-base", "--is-ancestor", name, "origin/main",
+                         cwd=w.grundkopie, erlaubt=(0, 1))
+        warn = lesung_vollstaendig(beleg, f"merge-base --is-ancestor {name} origin/main {w.grundkopie}")
+        if warn:
+            raise LesungUnvollstaendig(f"merge-base --is-ancestor {name}: Lesung unvollständig: {warn}")
+        if beleg.returncode == 1:
+            teile.append(f"Hinweis: {name} ungelandet, bleibt auf origin")
+    return "; ".join(teile)
+
+
+def _ignorierte_freigabestand(eintraege):
+    """I6: Pfad, bereits gelesene Groesse und Bekannt-Status der Freigabe vergleichen."""
+    return [(str(pfad), groesse, bool(bekannt)) for pfad, groesse, bekannt in eintraege]
+
+
+def rest_ordner_loeschen(naht, w, lokaler_beleg=None):
+    """E2/I6/I4: unmittelbar vor der Loeschung I1-I5 frisch lesen, Sitzung/Halter pruefen,
+    dann mit Python und Windows-Langpfad-Praefix loeschen (Quelle R2/M4/M6: `shutil.rmtree`
+    meldet jede nicht geloeschte Datei als Fehler, `cmd rd` nicht; Schreibschutz-Handler
+    `_schreibschutz_onexc`). Keine neue Zeitgrenze."""
+    p = w.ziel.pfad
+    if not p.is_dir() or os.path.lexists(p / ".git"):
+        raise Abbruch(f"Rest-Ordner {p}: Zustand vor Loeschung geaendert (Ordner oder .git)")
+    if _worktree_registriert(naht, w.grundkopie, p):
+        raise Abbruch(f"Rest-Ordner {p}: Registrierung steht wieder; Handgriff; nichts geloescht")
+    zweige = _ticket_zweige_lokal(naht, w.grundkopie, w.ziel.nr)
+    if zweige != [w.ziel.zweig]:
+        raise Abbruch(f"Rest-Ordner {p}: Zweig-Lage geaendert ({zweige}); nichts geloescht")
+    landungs_beleg = naht.git("merge-base", "--is-ancestor", w.ziel.zweig, "origin/main",
+                              cwd=w.grundkopie, erlaubt=(0, 1))
+    warn = lesung_vollstaendig(landungs_beleg, f"merge-base --is-ancestor {w.ziel.zweig} origin/main {w.grundkopie}")
+    if warn:
+        raise LesungUnvollstaendig(f"Rest-Ordner {p}: Lesung unvollständig: {warn}; nichts geloescht")
+    if landungs_beleg.returncode:
+        raise Abbruch(f"Rest-Ordner {p}: nicht mehr in origin/main belegt; nichts geloescht")
+    grund = _ordner_ohne_sitzung(naht, p, beleg=lokaler_beleg)
+    if grund is not None:
+        raise Abbruch(f"Rest-Ordner {p}: {grund}; nichts geloescht")
+    h = halter_lesen(naht, p)
+    if h.treffer or h.fehler:
+        raise Abbruch(f"Rest-Ordner {p}: {halter_text(h)}; nichts geloescht")
+    try:
+        eintraege, ign = rest_werkstueck_lesen(naht, w)
+    except LesungUnvollstaendig as exc:
+        raise Abbruch(f"Rest-Ordner {p}: Lesung unvollständig: {exc}; nichts geloescht") from exc
+    # I2 (Nachbesserung Runde 1): ein leeres Status-Ergebnis ist ein sauberer Abgleich; nur
+    # andere Eintraege als ` D` (und `.gitignore`-Eintraege, die skip-worktree ausblendet) halten an.
+    ausser = [f"{xy} {pf}" for xy, pf in eintraege if xy != " D"]
+    if ausser:
+        raise Abbruch(f"Rest-Ordner {p}: Zustand vor Loeschung geaendert; nichts geloescht"
+                      + "\n" + "\n".join(ausser))
+    if _ignorierte_freigabestand(ign) != _ignorierte_freigabestand(w.ignoriert):
+        raise Abbruch(f"Rest-Ordner {p}: ignorierte Dateien vor Loeschung geaendert; nichts geloescht")
+    try:
+        shutil.rmtree(langpfad(p), onexc=_schreibschutz_onexc)
+    except OSError as exc:
+        h = halter_lesen(naht, p) if os.path.exists(p) else None
+        raise Abbruch(f"Rest-Ordner {p}: Loeschen gescheitert ({exc})"
+                      + (f"; {halter_text(h)}" if h is not None else "")
+                      + "; nichts vollstaendig geloescht") from exc
+    if os.path.exists(p):
+        raise Abbruch(f"Rest-Ordner {p}: Pfad nach Raeumung noch da")
+
+
+def werkstueck_orca_nachweis(naht, w, eintrag, beleg, steuer_id):
+    """E2b/I11: Nachweis vor `orca worktree rm` fuer den Werkstueck-Eintrag. None = belegt;
+    sonst der fehlende Teil (Aufrufer bricht ohne rm ab)."""
+    p = w.ziel.pfad
+    if os.path.lexists(p):
+        return "Ordner ist noch da"
+    if w.ziel.zweig:
+        zweig_ergebnis = naht.git("branch", "--list", w.ziel.zweig, cwd=w.grundkopie)
+        warn = lesung_vollstaendig(zweig_ergebnis, f"branch --list {w.ziel.zweig} {w.grundkopie}")
+        if warn:
+            return f"Lesung unvollständig: {warn}"
+        if zweig_ergebnis.stdout.strip():
+            return f"Zweig {w.ziel.zweig} ist noch da"
+    if not isinstance(eintrag.get("path"), str) or not eintrag["path"] \
+            or norm(eintrag["path"]) != norm(p):
+        return "Eintrag-Pfad weicht ab"
+    if not isinstance(eintrag.get("id"), str) or not eintrag["id"]:
+        return "Id fehlt"
+    if w.eintrag is not None and eintrag["id"] != w.eintrag.get("id"):
+        return f"Id gewechselt ({w.eintrag.get('id')} -> {eintrag['id']})"
+    if eintrag.get("childWorktreeIds"):
+        return "Eintrag hat Kinder"
+    if eintrag.get("hostId") != "local":
+        return f"lokal nicht belegt (hostId {eintrag.get('hostId')!r})"
+    erwartet_repo = orca_repo_wurzeln(naht).get(norm(w.grundkopie))
+    if erwartet_repo is None or eintrag.get("repoId") != erwartet_repo:
+        return f"repoId {eintrag.get('repoId')!r} statt {erwartet_repo!r}"
+    # I11b/I11 (Nachbesserung Runde 2): der Eltern-Verweis muss ausdruecklich der Steuer-Eintrag
+    # sein; `eltern_konflikt()` allein akzeptiert auch einen fehlenden Verweis (None).
+    eltern = eintrag.get("parentWorktreeId")
+    if not isinstance(steuer_id, str) or not steuer_id or eltern != steuer_id:
+        return f"Eltern-Verweis fehlt/fremd (parentWorktreeId {eltern!r} statt {steuer_id!r})"
+    if not beleg and not w.ordner_weg:
+        return "lokal nicht belegt (Orca-Liste ohne lokalen Beleg)"
+    grund = _ordner_ohne_sitzung(naht, p, beleg=beleg)
+    if grund is not None:
+        return grund
+    # Audit Runde 5: direkt vor dem Austrag zwei frische Lesungen in der Grundkopie - ein
+    # zwischenzeitlich entstandener weiterer ticket/<nr>-*-Zweig oder eine wieder stehende
+    # Worktree-Registrierung des Pfads darf nicht in `orca worktree rm` laufen. E3: eine
+    # unvollstaendige Lesung ist kein Austrag.
+    nr = w.ziel.nr
+    zweige_ergebnis = naht.git("branch", "--list", f"ticket/{nr}-*",
+                               "--format=%(refname:short)", cwd=w.grundkopie)
+    warn = lesung_vollstaendig(zweige_ergebnis, f"branch --list ticket/{nr}-* {w.grundkopie}")
+    if warn:
+        return f"Lesung unvollständig: {warn}"
+    ticket_zweige = [z.strip() for z in zweige_ergebnis.stdout.splitlines() if z.strip()]
+    if ticket_zweige:
+        return f"Ticket-Zweig {ticket_zweige[0]} ist noch da"
+    worktree_ergebnis = naht.git("worktree", "list", "--porcelain", "-z", cwd=w.grundkopie)
+    warn = lesung_vollstaendig(worktree_ergebnis, f"worktree list --porcelain {w.grundkopie}")
+    if warn:
+        return f"Lesung unvollständig: {warn}"
+    if _worktree_gelistet(worktree_ergebnis.stdout, p):
+        return "Grundkopie fuehrt den Pfad noch als Worktree"
+    return None
+
+
 def werkstuecke_pruefen(naht, b, wort, lesend, sammel, repo_wurzeln):
     # Lokaler Beleg fuer den zu raeumenden Steuer-Ordner dieses Befunds (Nachzug 2026-11-29,
     # je Ordner ein eigener Beleg); unvollstaendige Liste/Orca-Ausfall gilt dem ganzen Lauf.
-    eintraege = orca_liste(naht, lokaler_pfad=b.ziel.pfad)["worktrees"]
+    daten = orca_liste(naht, lokaler_pfad=b.ziel.pfad)
+    eintraege = daten["worktrees"]
     try:
-        funde = werkstuecke_finden(naht, b.ziel, eintraege)
+        funde = werkstuecke_finden(naht, b.ziel, eintraege, None, True, repo_wurzeln)
     except (Abbruch, OSError) as exc:
         if not sammel:
             raise
@@ -1143,11 +1896,27 @@ def werkstuecke_pruefen(naht, b, wort, lesend, sammel, repo_wurzeln):
                       else f"Fremd-Werkstueck unlesbar: {exc}")
         return b
     b.werkstuecke = funde
+    zweig_nur = [f"Werkstueck-Zweig {w.ziel.zweig} in {w.grundkopie}, Ordner weg"
+                 for w in funde if w.nur_zweig]
+    if zweig_nur:
+        b.werkstueck_zweig = "; ".join(zweig_nur)
     if b.ziel.repo is not None and not any(w.rolle == "papier" for w in funde):
         from ticket_sitzung import PAPIER_PROJEKT, papier_pfad
         haupt = naht.grundkopie_pfad(PAPIER_PROJEKT)
-        zweige = naht.git("branch", "--list", f"ticket/{b.ziel.nr}-*", cwd=haupt).stdout.strip()
-        registriert = naht.git("worktree", "list", "--porcelain", "-z", cwd=haupt).stdout
+        zweige_ergebnis = naht.git("branch", "--list", f"ticket/{b.ziel.nr}-*", cwd=haupt)
+        registriert_ergebnis = naht.git("worktree", "list", "--porcelain", "-z", cwd=haupt)
+        warn = (lesung_vollstaendig(zweige_ergebnis, f"branch --list ticket/{b.ziel.nr}-* {haupt}")
+                or lesung_vollstaendig(registriert_ergebnis,
+                                       f"worktree list --porcelain {haupt}"))
+        if warn:
+            text = (f"Papier-Zweig/Registrierung nicht lesbar (Lesung unvollständig: {warn}): {papier_pfad(b.ziel.nr)}; "
+                    "Handgriff: Papier-Zweig und Worktree-Registrierung im Papier-Repo pruefen; nichts geraeumt")
+            if not lesend and not sammel:
+                raise Abbruch(text)
+            b.urteil, b.unsauber = "Papier fehlt, Zweig steht", text
+            return b
+        zweige = zweige_ergebnis.stdout.strip()
+        registriert = registriert_ergebnis.stdout
         pfad = papier_pfad(b.ziel.nr)
         steht = any(z.startswith("worktree ") and norm(z[9:]) == norm(pfad)
                     for z in registriert.split("\0"))
@@ -1169,16 +1938,117 @@ def werkstuecke_pruefen(naht, b, wort, lesend, sammel, repo_wurzeln):
             raise Abbruch(f"Werkstueck {p} ist Orca-Repo-Wurzel; nichts geraeumt")
         if w.eintrag is not None and w.eintrag.get("childWorktreeIds"):
             raise Abbruch(f"Werkstueck {p} hat selbst Orca-Kinder; kein kaskadierendes Raeumen")
+        if w.rest:
+            b.rest_werkstueck = True
+            grund = _ordner_ohne_sitzung(
+                naht, p, beleg=werkstueck_lokal_belegt(naht, w, daten))
+            if grund is not None:
+                b.urteil = "Werkstueck ungesichert"
+                b.unsauber = f"{p}: {grund}; nichts geloescht, Steuer-Ordner bleibt stehen\n"
+                return b
+            if not w.ordner_weg:
+                h = halter_lesen(naht, p)
+                if h.treffer or h.fehler:
+                    b.urteil = "Werkstueck ungesichert"
+                    b.unsauber = f"{p}: {halter_text(h)}; nichts geloescht, Steuer-Ordner bleibt stehen\n"
+                    return b
+            if w.nur_orca:
+                # E2b/I11b: kein I1 (kein lokaler Zweig), Hinweis auf ungelandetes origin/ticket/*.
+                if not lesend:
+                    naht.git("fetch", "origin", cwd=w.grundkopie)
+                try:
+                    w.hinweis = rest_remote_hinweis(naht, w, b.ziel.nr)
+                except LesungUnvollstaendig as exc:
+                    b.urteil = "Werkstueck ungesichert"
+                    b.unsauber = (f"{p}: Werkstueck ungesichert (Lesung unvollständig: {exc}); "
+                                  "nichts geloescht, Steuer-Ordner bleibt stehen\n")
+                    return b
+                w.ignoriert = []
+                continue
+            if not lesend:
+                naht.git("fetch", "origin", cwd=w.grundkopie)
+            beleg = naht.git("merge-base", "--is-ancestor", w.ziel.zweig, "origin/main",
+                             cwd=w.grundkopie, erlaubt=(0, 1))
+            warn = lesung_vollstaendig(
+                beleg, f"merge-base --is-ancestor {w.ziel.zweig} origin/main {w.grundkopie}")
+            if warn:
+                b.urteil = "Werkstueck ungesichert"
+                b.unsauber = (f"{p}: Werkstueck ungesichert (Lesung unvollständig: {warn}); "
+                              "nichts geloescht, Steuer-Ordner bleibt stehen\n")
+                return b
+            if beleg.returncode:
+                b.urteil = "Werkstueck ungelandet"
+                b.unsauber = (f"{p}: Werkstueck ungelandet (Rest ohne Git-Verknuepfung); "
+                              "Werkstueck und Steuer-Ordner bleiben stehen\n")
+                return b
+            if w.ordner_weg:
+                w.ignoriert = []
+                continue
+            try:
+                rest_eintraege, ign = rest_werkstueck_lesen(naht, w)
+            except LesungUnvollstaendig as exc:
+                b.urteil = "Werkstueck ungesichert"
+                b.unsauber = (f"{p}: Werkstueck ungesichert (Lesung unvollständig: {exc}); "
+                              "nichts geloescht, Steuer-Ordner bleibt stehen\n")
+                return b
+            ausser = [f"{xy} {pfad}" for xy, pfad in rest_eintraege if xy != " D"]
+            if ausser:
+                b.urteil = "Werkstueck ungesichert (Rest ohne Git-Verknüpfung)"
+                b.unsauber = (f"{p}: Werkstueck ungesichert (Rest ohne Git-Verknüpfung); "
+                              "nichts geloescht, Steuer-Ordner bleibt stehen\n" + "\n".join(ausser))
+                return b
+            w.ignoriert = ign
+            if (b.urteil == "raeumbar"
+                    and ignorierte_halten(b.stellung, w.ignoriert, wort, sammel, b.zustand)):
+                b.urteil = UNBEKANNT_BLEIBT
+            continue
+        try:
+            weitere_zweige = [z for z in _ticket_zweige_lokal(naht, w.grundkopie, w.ziel.nr)
+                              if z != w.ziel.zweig]
+        except LesungUnvollstaendig as exc:
+            b.urteil = "Werkstueck ungesichert"
+            b.unsauber = (f"{p}: Werkstueck ungesichert (Lesung unvollständig: {exc}); "
+                          "nichts geloescht, Steuer-Ordner bleibt stehen\n")
+            return b
+        if weitere_zweige:
+            b.urteil = "Werkstueck ungesichert"
+            b.unsauber = (f"{p}: weitere Ticket-Zweige: {', '.join(weitere_zweige)}; "
+                          "nichts geloescht, Steuer-Ordner bleibt stehen\n")
+            return b
         if not lesend:
             naht.git("fetch", "origin", cwd=w.grundkopie)
         beleg = naht.git("merge-base", "--is-ancestor", w.ziel.zweig, "origin/main",
                          cwd=w.grundkopie, erlaubt=(0, 1))
-        status = naht.git("status", "--porcelain", "--untracked-files=all", cwd=p).stdout
-        if beleg.returncode or status.strip():
-            b.urteil = "Werkstueck ungelandet" if beleg.returncode else "Werkstueck ungesichert"
+        warn = lesung_vollstaendig(
+            beleg, f"merge-base --is-ancestor {w.ziel.zweig} origin/main {w.grundkopie}")
+        if warn:
+            b.urteil = "Werkstueck ungesichert"
+            b.unsauber = (f"{p}: Werkstueck ungesichert (Lesung unvollständig: {warn}); "
+                          "nichts geloescht, Steuer-Ordner bleibt stehen\n")
+            return b
+        if beleg.returncode:
+            b.urteil = "Werkstueck ungelandet"
+            b.unsauber = f"{p}: Werkstueck und Steuer-Ordner bleiben stehen\n"
+            return b
+        status_ergebnis = naht.git("status", "--porcelain", "--untracked-files=all", cwd=p)
+        warn = lesung_vollstaendig(status_ergebnis, f"status {p}")
+        if warn:
+            b.urteil = "Werkstueck ungesichert"
+            b.unsauber = (f"{p}: Werkstueck ungesichert (Lesung unvollständig: {warn}); "
+                          "nichts geloescht, Steuer-Ordner bleibt stehen\n" + status_ergebnis.stdout)
+            return b
+        status = status_ergebnis.stdout
+        if status.strip():
+            b.urteil = "Werkstueck ungesichert"
             b.unsauber = f"{p}: Werkstueck und Steuer-Ordner bleiben stehen\n{status}"
             return b
-        w.ignoriert = ignorierte_dateien(naht, p)
+        try:
+            w.ignoriert = ignorierte_dateien(naht, p)
+        except LesungUnvollstaendig as exc:
+            b.urteil = "Werkstueck ungesichert"
+            b.unsauber = (f"{p}: Werkstueck ungesichert (Lesung unvollständig: {exc}); "
+                          "nichts geloescht, Steuer-Ordner bleibt stehen\n")
+            return b
         if (b.urteil == "raeumbar"
                 and ignorierte_halten(b.stellung, w.ignoriert, wort, sammel, b.zustand)):
             # Dasselbe Urteil wie beim Steuer-Ordner (S4); mit Wort bei an/semi haelt `beenden`
@@ -1187,7 +2057,7 @@ def werkstuecke_pruefen(naht, b, wort, lesend, sammel, repo_wurzeln):
     return b
 
 
-def werkstueck_raeumen(naht, w, beleg):
+def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None):
     """Ausgang B: das Werkstueck ist ein Legacy-Git-Worktree, geraeumt wird wie beim
     Steuer-Ordner ueber Git in seiner Grundkopie (Halt-2-Muster; Sicherung beim Aufrufer).
 
@@ -1195,31 +2065,120 @@ def werkstueck_raeumen(naht, w, beleg):
     (`lokal_belegt`, Nachzug 2026-11-29); nach dem Raeumen (Ordner dann weg) traegt die
     Nachpruefung denselben Beleg weiter.
 
-    Reihenfolge: `git worktree remove` im Fremd-Repo, Zweig nur nach erneutem Vorfahr-Beleg
-    gegen DESSEN `origin/main` mit `git branch -D`, danach muss `orca worktree list --json` den
-    Eintrag nicht mehr fuehren. Fuehrt Orca ihn weiter, wird das laut gemeldet (Handgriff) und
-    der Steuer-Ordner bleibt stehen - kein `orca worktree rm` auf Vorrat. Wert/Quelle:
-    `orca worktree rm --help` (2026-11-27) belegt "Remove a Git worktree ... from Orca and git",
-    also dasselbe Ziel; fuer den blossen Nachtrag eines bereits geraeumten Eintrags ist weder
-    Erfolg noch Datenverlustfreiheit belegt. Konsequenz: getrennte Wege bleiben getrennt.
+    E2 (#4614): ein Rest ohne Git-Verknuepfung wird ueber `rest_ordner_loeschen` geraeumt
+    (Wegwerf-Index-Beleg, I6-Frischlesung, I4-Halter, Python-Langpfad-Loeschung, R2/M4/M6);
+    Ordner-weg-Faelle haben keine Ordner-Wirkung mehr. E2b (#4614, I11a/I11b): fuehrt Orca den
+    Eintrag nach dem Raeumen weiter, wird er nach geprueftem Nachweis ueber
+    `_orca_rest_raeumen()` ausgetragen (`orca worktree rm` ohne `--force`/`--delete-branch`);
+    fehlt ein Nachweis-Teil, bleibt der Eintrag stehen (Abbruch ohne rm).
     """
     p, zweig, haupt = w.ziel.pfad, w.ziel.zweig, w.grundkopie
+    nr = w.ziel.nr
+    if steuer_id is None:
+        steuer_id = getattr(w, "steuer_id", None)
     try:
-        naht.git("worktree", "remove", str(p), cwd=haupt)
+        if w.rest:
+            if not w.ordner_weg:
+                # M1 (#4614): der begruendete lokale Beleg (`werk_beleg`) geht an die
+                # Sitzungs-/Terminal-Lesungen vor der Loeschung durch.
+                rest_ordner_loeschen(naht, w, lokaler_beleg=beleg)
+            elif os.path.lexists(p):
+                raise Abbruch(f"Pfad {p} ist inzwischen vorhanden; nichts geloescht")
+        else:
+            # I6/I2/I3 (Nachbesserung Runde 1): unmittelbar vor `git worktree remove` Status und
+            # ignorierte Dateien frisch lesen (wie `rest_ordner_loeschen`). Status muss leer sein,
+            # die ignorierte Liste der von `loeschfreigabe()` in `_beenden()` freigegebenen
+            # entsprechen (I7); jede Abweichung oder unvollstaendige Lesung (E3/I10) bricht ab.
+            status_ergebnis = naht.git("status", "--porcelain", "--untracked-files=all", cwd=p)
+            warn = lesung_vollstaendig(status_ergebnis, f"status {p}")
+            if warn:
+                raise Abbruch(f"Werkstueck {p}: Werkstueck ungesichert (Lesung unvollständig: {warn}); "
+                              "nichts geloescht")
+            if status_ergebnis.stdout.strip():
+                raise Abbruch(f"Werkstueck {p}: Werkstueck ungesichert; nichts geloescht\n"
+                              + status_ergebnis.stdout)
+            try:
+                ign = ignorierte_dateien(naht, p)
+            except LesungUnvollstaendig as exc:
+                raise Abbruch(f"Werkstueck {p}: Werkstueck ungesichert (Lesung unvollständig: {exc}); "
+                              "nichts geloescht") from exc
+            if _ignorierte_freigabestand(ign) != _ignorierte_freigabestand(w.ignoriert):
+                raise Abbruch(f"Werkstueck {p}: ignorierte Dateien vor Loeschung geaendert; nichts geloescht")
+            # I1/I6 (Nachbesserung Runde 2): der Vorfahr-Beleg gegen origin/main wird FRISCH vor
+            # `git worktree remove` gelesen; vorher stand er erst bei der Zweig-Loeschung danach.
+            beleg_vorher = naht.git("merge-base", "--is-ancestor", zweig, "origin/main",
+                                    cwd=haupt, erlaubt=(0, 1))
+            warn = lesung_vollstaendig(beleg_vorher, f"merge-base --is-ancestor {zweig} origin/main {haupt}")
+            if warn:
+                raise Abbruch(f"Werkstueck {p}: Werkstueck ungesichert (Lesung unvollständig: {warn}); "
+                              "nichts geloescht")
+            if beleg_vorher.returncode:
+                raise Abbruch(f"Werkstueck {p}: Werkstueck ungelandet; nichts geloescht")
+            # Audit Runde 3: HEAD und Zweigzuordnung des Werkstuecks frisch gegenlesen und den
+            # Landungsbeleg auf DIESEN HEAD fuehren; ein zwischenzeitlicher Wechsel auf einen
+            # sauberen, ungelandeten Detached-HEAD bestuende Status-/Ignoriert-Pruefung und den
+            # alten Zweig-Beleg (der Ticket-Zweig bliebe gelandet), `worktree remove` liefe trotzdem.
+            kopf_ref = naht.git("symbolic-ref", "-q", "HEAD", cwd=p, erlaubt=(0, 1))
+            warn = lesung_vollstaendig(kopf_ref, f"symbolic-ref -q HEAD {p}")
+            if warn:
+                raise Abbruch(f"Werkstueck {p}: Werkstueck ungesichert (Lesung unvollständig: {warn}); "
+                              "nichts geloescht")
+            if kopf_ref.stdout.strip() != f"refs/heads/{zweig}":
+                raise Abbruch(f"Werkstueck {p}: Werkstueck ungelandet: HEAD nicht auf {zweig}; "
+                              "nichts geloescht")
+            # Nachbesserung Audit-Runde 3 (#4614): die Lesung laeuft als `git -C <werkstueck>`
+            # OHNE `cwd`-Argument - sie ist frisch und atomar am Werkstueck, und am alten Weg
+            # entsteht kein neues cwd-Argument (`test_b5_alt_weg_aufrufe_unveraendert`, F1).
+            kopf_beleg = naht.git("-C", str(p), "merge-base", "--is-ancestor", "HEAD",
+                                  "origin/main", erlaubt=(0, 1))
+            warn = lesung_vollstaendig(kopf_beleg, f"merge-base --is-ancestor HEAD origin/main {p}")
+            if warn:
+                raise Abbruch(f"Werkstueck {p}: Werkstueck ungesichert (Lesung unvollständig: {warn}); "
+                              "nichts geloescht")
+            if kopf_beleg.returncode:
+                raise Abbruch(f"Werkstueck {p}: Werkstueck ungelandet; nichts geloescht")
+            # #5329 E3: fresh workpiece session AND terminal check after Git reads,
+            # immediately before removal. No new wait/timeout, no --force.
+            for sitzung in arbeitende_sitzungen(naht, p, beleg=beleg):
+                raise KindArbeitet(f"Kind arbeitet (Sitzung {sitzung.get('orcaSessionId')}); "
+                                  "Werkstueck bleibt stehen", sitzung=sitzung)
+            if naht.terminale_im(p, lokaler_beleg=beleg):
+                raise Abbruch("Lebendes Terminal im Werkstueck; nichts entfernt")
+            naht.git("worktree", "remove", str(p), cwd=haupt)
         if os.path.exists(p):
             raise Abbruch("Pfad nach Raeumung noch da")
-        if naht.git("branch", "--list", zweig, cwd=haupt).stdout.strip():
+        zweig_ergebnis = naht.git("branch", "--list", zweig, cwd=haupt)
+        warn = lesung_vollstaendig(zweig_ergebnis, f"branch --list {zweig} {haupt}")
+        if warn:
+            raise Abbruch(f"Werkstueck {p}: Zweig-Lesung unvollständig: {warn}; nichts geloescht")
+        if zweig_ergebnis.stdout.strip():
+            if w.nur_orca:
+                raise Abbruch(f"Zweig {zweig} steht entgegen dem Orca-Nachweis; nichts geloescht")
             beleg_zweig = naht.git("merge-base", "--is-ancestor", zweig, "origin/main", cwd=haupt, erlaubt=(0, 1))
+            warn = lesung_vollstaendig(beleg_zweig, f"merge-base --is-ancestor {zweig} origin/main {haupt}")
+            if warn:
+                raise Abbruch(f"Werkstueck {p}: Zweig-Lesung unvollständig: {warn}; nichts geloescht")
             if beleg_zweig.returncode:
                 raise Abbruch("Restzweig ohne erneuten origin/main-Beleg")
             naht.git("branch", "-D", zweig, cwd=haupt)
-        if naht.git("branch", "--list", zweig, cwd=haupt).stdout.strip():
+        nach_zweig = naht.git("branch", "--list", zweig, cwd=haupt)
+        warn = lesung_vollstaendig(nach_zweig, f"branch --list {zweig} {haupt}")
+        if warn:
+            raise Abbruch(f"Werkstueck {p}: Zweig-Lesung unvollständig: {warn}; nichts geloescht")
+        if nach_zweig.stdout.strip():
             raise Abbruch("Zweig nach Raeumung noch da")
         rest = eintrag_finden(orca_eintraege(
             naht, f"Orca-Liste unvollstaendig; Raeum-Ergebnis von {p} nicht belegbar",
             lokaler_pfad=p, beleg=beleg), p)
         if rest is not None:
-            raise Abbruch(f"Orca fuehrt den Eintrag {rest['id']} weiter; Handgriff in Orca noetig")
+            fehlt = werkstueck_orca_nachweis(naht, w, rest, beleg, steuer_id)
+            if fehlt is not None:
+                raise Abbruch(f"Orca fuehrt den Eintrag {rest['id']} weiter; Handgriff in Orca noetig "
+                              f"(Nachweis fehlt: {fehlt})")
+            _orca_rest_raeumen(naht, nr, rest, vorbereitet="Werkstück-Ordner und Zweig geräumt",
+                               tafel_nach_rm=True)
+    except KindArbeitet:
+        raise  # Sitzungs-Befund samt Kennung fuer die W5-Rueckkehr erhalten.
     except (Abbruch, OSError) as exc:
         raise Abbruch(f"Werkstueck {p}: Raeum-Zustand unklar ({exc}); Steuer-Ordner bleibt stehen") from exc
 
@@ -1358,10 +2317,12 @@ def worktrees(naht, zeit=None, lesend=False, nr=None, sammel=False):
 
 
 def ignorierte_dateien(naht, pfad):
-    roh = naht.git("ls-files", "--others", "--ignored", "--exclude-standard", "-z", cwd=pfad).stdout
+    ergebnis = naht.git("ls-files", "--others", "--ignored", "--exclude-standard", "-z", cwd=pfad)
+    warn = lesung_vollstaendig(ergebnis, f"ls-files --others --ignored {pfad}")
+    if warn:
+        raise LesungUnvollstaendig(warn)
     # ls-files liefert einzelne Dateien, keine eingeklappten Verzeichnisse.
-    return [(p, (pfad / p).lstat().st_size, naht.bekannt(p))
-            for p in sorted(roh.split("\0")) if p]
+    return _ignorierte_liste(naht, pfad, ergebnis.stdout)
 
 
 def zu_ohne_wort(zustand, wort):
@@ -1401,10 +2362,11 @@ def loeschfreigabe(stellung, ignoriert, wort, sammel, zustand="OPEN"):
 
 def halter_dateien(pfad, fehler):
     """Alle noch vorhandenen Dateien unter `pfad` ohne `.git` an der Wurzel; Lesefehler -> `fehler`."""
-    wurzel = str(pfad)
+    wurzel = os.path.abspath(pfad)
     dateien = []
-    for ordner, unter, namen in os.walk(wurzel, onerror=lambda exc: fehler.append(f"Dateiliste: {exc}")):
-        if ordner == wurzel:
+    for ordner, unter, namen in os.walk(langpfad(wurzel), onerror=lambda exc: fehler.append(f"Dateiliste: {exc}")):
+        ordner = normalpfad(ordner)
+        if norm(ordner) == norm(wurzel):
             unter[:] = [u for u in unter if u != ".git"]
             namen = [n for n in namen if n != ".git"]
         dateien.extend(os.path.join(ordner, n) for n in namen)
@@ -1491,14 +2453,61 @@ def prozess_halter(pfad, ps, eigene, h):
     h.treffer.extend(sorted(direkt.items()))
 
 
+# Messung #4614, 2026-12-21, ks-fremd-probe/4934: RmRegisterResources ab 260
+# Zeichen rc=29 (auch mit Praefix). Nur diese Dateien werden exklusiv lesend geprueft.
+RESTART_MANAGER_PFADGRENZE = 260
+
+
+def normalpfad(pfad):
+    text = os.fspath(pfad)
+    praefix = chr(92) * 2 + '?' + chr(92)
+    if text.startswith(praefix + 'UNC' + chr(92)):
+        return chr(92) * 2 + text[len(praefix) + 4:]
+    return text.removeprefix(praefix)
+
+
+def _langdatei_halter(pfad):
+    """Exklusiv GENERIC_READ, nie Schreib-/Loeschzugriff; Handle sofort schliessen."""
+    import ctypes
+    from ctypes import wintypes
+    dll = ctypes.WinDLL('kernel32', use_last_error=True)
+    oeffnen = dll.CreateFileW
+    oeffnen.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    oeffnen.restype = wintypes.HANDLE
+    schliessen = dll.CloseHandle
+    schliessen.argtypes = [wintypes.HANDLE]
+    schliessen.restype = wintypes.BOOL
+    handle = oeffnen(langpfad(pfad), 0x80000000, 0, None, 3, 0, None)
+    if handle == ctypes.c_void_p(-1).value:
+        fehler = ctypes.get_last_error()
+        if fehler in (32, 33):
+            return [(None, f'Prozess unbekannt: {pfad}')]
+        if fehler in (2, 3):
+            return []
+        raise HalterFehler(f'Exklusiv-Lesung {pfad}: Windows-Fehler {fehler}')
+    if not schliessen(handle):
+        raise HalterFehler(f'CloseHandle {pfad}: Windows-Fehler {ctypes.get_last_error()}')
+    return []
+
+
 def restart_manager_halter(api, dateien):
     """Restart-Manager-Lesung ueber `dateien`, Rueckgabe [(pid, name)].
 
     Rueckgabewerte (Messung `rm_tree.py`): `RmGetList` 0 = kein Halter; 234 (`ERROR_MORE_DATA`) -> mit dem
     gemeldeten Bedarf nachfassen und den ZWEITEN Rueckgabewert pruefen (muss 0 sein); jeder andere Wert,
     auch bei der Registrierung, ist `HalterFehler` (= "nicht bestimmbar"). Die Sitzung wird immer beendet."""
+    treffer_lang = []
+    kurz = []
+    for datei in dateien:
+        datei = normalpfad(datei)
+        if len(datei) >= RESTART_MANAGER_PFADGRENZE:
+            treffer_lang.extend(_langdatei_halter(datei))
+        else:
+            kurz.append(datei)
+    dateien = kurz
     if not dateien:
-        return []
+        return treffer_lang
     sitzung = api.start()
     try:
         rc = api.registrieren(sitzung, dateien)
@@ -1506,13 +2515,13 @@ def restart_manager_halter(api, dateien):
             raise HalterFehler(f"Registrierung rc={rc}")
         rc, bedarf, _ = api.liste(sitzung, 0)
         if rc == 0:
-            return []
+            return treffer_lang
         if rc != 234:
             raise HalterFehler(f"RmGetList rc={rc}")
         rc, _, treffer = api.liste(sitzung, bedarf)
         if rc != 0:
             raise HalterFehler(f"RmGetList (Nachfassen) rc={rc}")
-        return list(treffer)
+        return treffer_lang + list(treffer)
     finally:
         api.ende(sitzung)
 
@@ -1655,11 +2664,17 @@ def rest_klassifizieren(naht, ziel, eintraege):
 def rest_frisch_lesen(naht, ziel):
     """GL-39 E3: unmittelbar vor `git restore` den Status NEU lesen (`-z`: echte Pfade, ohne Quoting) und die volle
     Rest-Bedingung erneut pruefen. Rueckgabe ([` D`-Pfade], None) oder (None, Grund); jeder Lesefehler oder jede
-    Abweichung = kein Restore."""
+    Abweichung = kein Restore. E3 (#4614): stderr-Warnung der Beleg-Lesung ist "Lesung unvollständig"."""
     try:
-        roh = naht.git("status", "--porcelain", "--untracked-files=all", "-z", cwd=ziel.pfad).stdout
+        ergebnis = naht.git("status", "--porcelain", "--untracked-files=all", "-z", cwd=ziel.pfad)
+        warn = lesung_vollstaendig(ergebnis, f"status {ziel.pfad}")
+        if warn:
+            return None, f"Lesung unvollständig: {warn}"
+        roh = ergebnis.stdout
         felder = [f for f in roh.split("\0") if f]
         klass = rest_klassifizieren(naht, ziel, [(f[:2], f[3:]) for f in felder])
+    except LesungUnvollstaendig as exc:
+        return None, f"Lesung unvollständig: {exc}"
     except (Abbruch, OSError) as exc:
         return None, f"Status nicht lesbar ({exc})"
     if klass is None:
@@ -1682,10 +2697,13 @@ def rest_wiederherstellen(naht, ziel, pfade):
         os.unlink(name)
 
 
-def _ordner_ohne_sitzung(naht, pfad):
+def _ordner_ohne_sitzung(naht, pfad, beleg=None):
     """Nur lesend: None = keine arbeitende Sitzung und kein lebendes Terminal im Ordner; sonst der Grund (Sitzung,
-    Terminal oder "nicht lesbar" = fail-closed). Gemeinsam fuer Rest-Erkennung (N2) und Verknuepfungs-Erkennung (N6)."""
-    sitzung, lese_grund = _stand_im_ordner(naht, [pfad])
+    Terminal oder "nicht lesbar" = fail-closed). Gemeinsam fuer Rest-Erkennung (N2) und Verknuepfungs-Erkennung (N6).
+    `beleg` (M1, #4614) ist der begruendete lokale Beleg des Ordners aus dem Loesch-Weg von
+    `ende`; ohne ihn behalten die anderen Aufrufer ihr Verhalten (kein Selektor-Fallback)."""
+    sitzung, lese_grund = _stand_im_ordner(naht, [pfad],
+                                           belege=None if beleg is None else {norm(pfad): beleg})
     if lese_grund is not None:
         return f"Sitzungs-Lesung nicht moeglich ({lese_grund})"
     if sitzung is not None:
@@ -1694,7 +2712,8 @@ def _ordner_ohne_sitzung(naht, pfad):
     if terminal_lesen is None:
         return "Terminal-Lesung nicht moeglich (Naht ohne Terminal-Lesung)"
     try:
-        terminale = terminal_lesen(pfad)
+        terminale = (terminal_lesen(pfad) if beleg is None
+                     else terminal_lesen(pfad, lokaler_beleg=beleg))
     except (Abbruch, OSError) as exc:
         return f"Terminal-Lesung nicht moeglich ({exc})"
     if terminale:
@@ -1725,6 +2744,8 @@ def rest_pruefen(naht, ziel, zustand, status):
         grund = _ordner_ohne_sitzung(naht, ziel.pfad)
         if grund is not None:
             return "ungesichert", grund, [], ""
+    except LesungUnvollstaendig as exc:
+        return "ungesichert", f"Lesung unvollständig: {exc}", [], ""
     except (Abbruch, OSError) as exc:
         return "ungesichert", f"Lesung nicht moeglich ({exc})", [], ""
     h = halter_lesen(naht, ziel.pfad)
@@ -1859,11 +2880,16 @@ def urteil_text(b):
     if b.urteil == VERKNUEPFUNG_URTEIL:
         text = ("Verknüpfung fehlt, wird beim Wirklauf hergestellt (`.git`-Datei im Ordner); "
                 "danach Rest-Weg (Wiederherstellung, dann Löschung)")
-        return f"{text} · {b.rest_zusatz}" if b.rest_zusatz else text
-    if b.urteil == REST_URTEIL:
+        text = f"{text} · {b.rest_zusatz}" if b.rest_zusatz else text
+    elif b.urteil == REST_URTEIL:
         text = f"Rest-Zustand erkannt, Wiederherstellung von {b.rest_dateien} Dateien beim Wirklauf"
-        return f"{text} · {b.rest_zusatz}" if b.rest_zusatz else text
-    return b.urteil
+        text = f"{text} · {b.rest_zusatz}" if b.rest_zusatz else text
+    elif b.rest_werkstueck and b.urteil == "raeumbar":
+        text = "Rest ohne Git-Verknüpfung, räumbar beim Wirklauf"
+        text = f"{text} · {b.rest_zusatz}" if b.rest_zusatz else text
+    else:
+        text = b.urteil
+    return f"{text} · {b.werkstueck_zweig}" if b.werkstueck_zweig else text
 
 
 def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
@@ -1890,6 +2916,10 @@ def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
     if not lesend:
         naht.git("fetch", "origin", **steuer_cwd(ziel))
     ancestor = naht.git("merge-base", "--is-ancestor", ziel.zweig, "origin/main", erlaubt=(0, 1), **steuer_cwd(ziel))
+    warn = lesung_vollstaendig(ancestor, f"merge-base --is-ancestor {ziel.zweig} origin/main")
+    if warn:
+        return Befund(ziel, "ungesichert", zustand, st, herkunft,
+                      unsauber=f"Lesung unvollständig: {warn}\n")
     if ancestor.returncode == 1:
         return Befund(ziel, "ungelandet", zustand, st, herkunft)
     # GL-39 N6: fehlt dem registrierten Rest-Ordner die `.git`-Datei, wuerde `git status` hier mit Exit 128 sterben;
@@ -1905,7 +2935,12 @@ def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
             b = Befund(ziel, VERKNUEPFUNG_URTEIL, zustand, st, herkunft, rest_zusatz=zusatz, verknuepfung=wert)
             return werkstuecke_pruefen(naht, b, wort, lesend, sammel, repo_wurzeln)
         return Befund(ziel, "ungesichert", zustand, st, herkunft, unsauber=f"Verknüpfung nicht belegt: {wert}\n")
-    status = naht.git("status", "--porcelain", "--untracked-files=all", cwd=ziel.pfad).stdout
+    status_ergebnis = naht.git("status", "--porcelain", "--untracked-files=all", cwd=ziel.pfad)
+    warn = lesung_vollstaendig(status_ergebnis, f"status {ziel.pfad}")
+    if warn:
+        return Befund(ziel, "ungesichert", zustand, st, herkunft,
+                      unsauber=f"Lesung unvollständig: {warn}\n")
+    status = status_ergebnis.stdout
     if status.strip():
         rest = rest_pruefen(naht, ziel, zustand, status)
         if rest is None:
@@ -1923,7 +2958,11 @@ def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
             return b
         return Befund(ziel, "ungesichert", zustand, st, herkunft,
                       unsauber=f"{status.rstrip()}\nRest-Zustand nicht angenommen: {wert}\n")
-    ign = ignorierte_dateien(naht, ziel.pfad)
+    try:
+        ign = ignorierte_dateien(naht, ziel.pfad)
+    except LesungUnvollstaendig as exc:
+        return Befund(ziel, "ungesichert", zustand, st, herkunft,
+                      unsauber=f"Lesung unvollständig: {exc}\n")
     # Fremd-Werkstueck 1831 bleibt ausdruecklich Einzel-Entscheid, nie Sammel-Raeumung.
     urteil = "Fremd-Werkstueck" if nr == "1831" and (lesend or not wort) else "raeumbar"
     if urteil == "raeumbar" and sammel and zustand == "OPEN":
@@ -1966,6 +3005,56 @@ def orca_eintraege(naht, bei_luecke="Orca-Liste unvollstaendig; keine Loeschung 
                       beleg=beleg)["worktrees"]
 
 
+def orca_fehler_code(text):
+    """M1 (#4614): Fehler-Code aus der JSON-Antwort in einer OrcaAusfall-Meldung lesen - KEIN
+    Textvergleich auf der Meldung. Orca antwortet bei unbekanntem Selektor mit Exit 1 und JSON
+    auf stdout (`"error": {"code": "selector_not_found", ...}`, gemessen 2026-12-21 an
+    `Bau_System.fremd/ks-fremd-probe/4934`); `Naht.orca` legt dieselbe JSON-Form an, wenn
+    `ok` nicht true ist. Rueckgabe None = kein lesbarer Code."""
+    if not isinstance(text, str) or "{" not in text or "}" not in text:
+        return None
+    start = 0
+    while True:
+        i = text.find("{", start)
+        if i < 0:
+            return None
+        j = text.rfind("}", i)
+        if j <= i:
+            return None
+        try:
+            daten = json.loads(text[i:j + 1])
+        except ValueError:
+            start = i + 1
+            continue
+        fehler = daten.get("error") if isinstance(daten, dict) else None
+        if isinstance(fehler, dict) and isinstance(fehler.get("code"), str):
+            return fehler["code"]
+        return None
+
+
+def worktree_pfad_teil(wert):
+    """M1 (#4614): Pfadteil aus einer Orca-`worktreeId` (`<repoId>::<pfad>`, gemessene echte
+    Form); ohne `::` kein lesbarer Pfadteil (None) - solche Eintraege bleiben in der Filterung
+    stehen (Schutzrichtung: ein moeglicher Blocker wird nie weggefiltert)."""
+    if isinstance(wert, str) and "::" in wert:
+        return wert.rsplit("::", 1)[1]
+    return None
+
+
+def im_orca_ordner(wert, ordner):
+    """M1 (#4614): normierter Pfadvergleich - True = der Eintrag liegt gleich dem Ordner oder
+    darunter, False = er liegt lesbar woanders (darf weggefiltert werden), None = Pfadteil
+    nicht lesbar (bleibt stehen, fail-closed in Schutzrichtung)."""
+    if not isinstance(wert, str) or not wert.strip():
+        return None
+    try:
+        kandidat = norm(wert)
+    except (OSError, ValueError):
+        return None
+    ziel = norm(str(ordner))
+    return kandidat == ziel or kandidat.startswith(ziel + os.sep)
+
+
 def lokal_belegt(daten, *, ordner=None, worktree_id=None):
     """Lokaler Beleg gegen ausgelassene Fremdhosts, fuer Start (`auf`/`neustart`) und den
     Loesch-Pfad von `ende` (Nachzug 2026-11-29): genau ein Eintrag der Liste traegt fuer den
@@ -1983,18 +3072,75 @@ def lokal_belegt(daten, *, ordner=None, worktree_id=None):
             and Path(treffer[0]["path"]).is_dir())
 
 
-def start_agenten(naht, daten, folge, *, ordner=None, sitzung=None):
-    """Gemeinsame, gezielt lokale Vollstaendigkeits-Ausnahme fuer auf/neustart."""
+def lokal_belegt_ohne_eintrag(naht, w, daten):
+    """Lokaler Beleg fuer ein WERKSTUECK-REST, das die (unvollstaendige) Orca-Liste fuer seinen
+    Pfad gar nicht fuehrt (Code-Review cr-037af0480bd4-81fe178-6): `lokal_belegt` verlangt
+    einen Orca-Eintrag mit `hostId: local`; Orca traegt Werkstueck-Eintraege nach einem
+    Teil-Abbruch aber selbst aus (Messung an Probe-Ticket #4934, Kommentar 7843703539).
+    Quelle: #2678-Tor schuetzt vor Loeschung eines Ordners, den ein Fremdhost fuehrt; ein
+    Pfad ohne jeden Eintrag und mit lokaler Grundkopie ist nur hier gefuehrt.
+
+    Nur Rest-Funde qualifizieren: Rest ohne Git-Verknuepfung, Ordner weg oder nur-Zweig-Fund
+    (`w.rest`/`w.ordner_weg`/`w.nur_zweig`; Code-Review 2 #4614). Ein normaler, registrierter
+    Worktree ohne Eintrag bekommt keinen Beleg - die Liste ist unvollstaendig, also bleibt es
+    beim Abbruch „nicht nachweislich lokal“ (#2678-Tor).
+
+    Die Lokalitaet folgt aus dem eigenen Dateisystem und der eigenen Grundkopie: Pfad liegt
+    unter der lokalen Ablage (`<Ablage>/<projekt>/<nr>`), Ordner ist hier vorhanden (Rest)
+    oder fehlt (Ordner weg), Grundkopie liegt lokal und ist frisch lesbar (`git rev-parse
+    --git-common-dir` mit `lesung_vollstaendig`; blosse `os.access` beweist unter Windows
+    kaum etwas). Fuehrt die Liste fuer diesen Pfad einen Eintrag mit fremder `hostId`, bleibt
+    es beim bisherigen Abbruch. Ein STEHENDER Eintrag mit `hostId: local` belegt dagegen den
+    Ordner-weg-Fund, wenn der Ordner auf dieser Platte fehlt (Audit 20261221T032252-35a9ed9f
+    #4614, Einwand zu `ende` :3875): `lokal_belegt` scheitert dort an `is_dir`, der Eintrag
+    aber traegt ausdruecklich `hostId: local` - genau wie vor dem Loeschen."""
+    from ticket_sitzung import GRUNDKOPIE, PAPIER_PROJEKT, _ablage, _ist_reserviert
+    if not (w.rest or w.ordner_weg or w.nur_zweig):
+        return False
+    p = w.ziel.pfad
+    if p.name != w.ziel.nr or norm(p.parent.parent) != norm(_ablage()):
+        return False
+    eintrag = eintrag_finden(daten["worktrees"], p)
+    if eintrag is not None:
+        # Nur der Ordner-weg-Fund mit lokalem Eintrag bekommt einen Beleg; ein Rest mit
+        # vorhandener Ordner-Lesung oder ein Eintrag mit fremder hostId bleibt Abbruch.
+        if eintrag.get("hostId") != "local" or not w.ordner_weg or os.path.lexists(p):
+            return False
+    elif w.ordner_weg:
+        if os.path.lexists(p):
+            return False
+    elif not os.path.isdir(p):
+        return False
+    haupt = (Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+             if _ist_reserviert(p.parent.name, PAPIER_PROJEKT) else p.parent / GRUNDKOPIE)
+    return (norm(haupt) == norm(w.grundkopie) and haupt.is_dir()
+            and git_common_dir(naht, haupt) is not None)
+
+
+def werkstueck_lokal_belegt(naht, w, daten):
+    """Derselbe lokale Beleg fuer Rest-Vorschau und Wirklauf, nie ein Git-Prozessergebnis."""
+    return (lokal_belegt(daten, ordner=w.ziel.pfad)
+            or (bool(daten["hostScope"]["omittedHostIds"])
+                and lokal_belegt_ohne_eintrag(naht, w, daten)))
+
+
+def start_agenten(naht, daten, folge, *, ordner=None, sitzung=None, lokaler_beleg=None):
+    """Gemeinsame, gezielt lokale Vollstaendigkeits-Ausnahme fuer auf/neustart. `lokaler_beleg`
+    (M1, #4614) ist der im Loesch-Weg von `ende` schon begruendete Beleg - er ersetzt die
+    erneute `lokal_belegt`-Abfrage, die bei fehlendem Ordner an `is_dir` scheitert."""
     lokal = False
     if isinstance(daten, dict) and isinstance(daten.get("hostScope"), dict) \
             and daten["hostScope"].get("omittedHostIds"):
-        wt_id = None
-        if sitzung is not None and isinstance(daten.get("agents"), list):
-            starter = [a for a in daten["agents"] if isinstance(a, dict)
-                       and a.get("orcaSessionId") == sitzung]
-            if len(starter) == 1:
-                wt_id = starter[0].get("worktreeId")
-        lokal = lokal_belegt(naht.orca("worktree", "list"), ordner=ordner, worktree_id=wt_id)
+        if lokaler_beleg is not None:
+            lokal = bool(lokaler_beleg)
+        else:
+            wt_id = None
+            if sitzung is not None and isinstance(daten.get("agents"), list):
+                starter = [a for a in daten["agents"] if isinstance(a, dict)
+                           and a.get("orcaSessionId") == sitzung]
+                if len(starter) == 1:
+                    wt_id = starter[0].get("worktreeId")
+            lokal = lokal_belegt(naht.orca("worktree", "list"), ordner=ordner, worktree_id=wt_id)
     return agenten_aus(daten, folge, lokal=lokal)
 
 
@@ -2224,6 +3370,52 @@ def eintrag_finden(eintraege, pfad):
     return treffer[0] if treffer else None
 
 
+def github_eltern_ordner(eltern_nr, eintraege, repo_id, basis):
+    """Nur ein lokaler Eltern-Ordner im selben Repo ist ein geeignetes Orca-Ziel."""
+    if eltern_nr is None:
+        return None
+    eintrag = eintrag_finden(eintraege, basis / str(eltern_nr))
+    if eintrag is None or eintrag.get("repoId") != repo_id or eintrag.get("hostId") != "local":
+        return None
+    return "id:" + eintrag["id"]
+
+
+def github_eltern_nummer(naht, nr, ordner, warnungen, *, nachsetzen=False, umgebung=None):
+    """gh-Systemgrenze: (Nummer, Lesung belegt); unbekannt ist nicht parent:null."""
+    try:
+        roh = naht.gh("issue", "view", str(nr), "--json", "number,parent")
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+        quelle = str(exc)
+    else:
+        try:
+            daten = json.loads(roh)
+            if not isinstance(daten, dict) or "parent" not in daten:
+                raise ValueError("parent-Feld unlesbar")
+            eltern = daten["parent"]
+            if eltern is None:
+                return None, True
+            if not isinstance(eltern, dict) or type(eltern.get("number")) is not int:
+                raise ValueError("parent-Feld unlesbar")
+            return eltern["number"], True
+        except (ValueError, TypeError):
+            quelle = "parent-Feld unlesbar"
+    # Externer gh-Text darf unter Windows keine nicht darstellbaren Warnungen erzeugen.
+    quelle = quelle.encode("ascii", errors="backslashreplace").decode("ascii")
+    if nachsetzen:
+        # Ein unbekanntes Ziel ist beim Bestand niemals ein belegter Starter-Fall.
+        raise Abbruch(quelle)
+    warnungen.append(
+        f"Eltern = startende Sitzung; Quelle: {quelle}; Konsequenz: Ordner haengt unter der "
+        "startenden Sitzung, nicht unter dem GitHub-Eltern. Handgriff: "
+        + subprocess.list2cmdline(["orca", "worktree", "set",
+                                  *([] if umgebung is None else ["--environment", umgebung]),
+                                  "--worktree", f"path:{ordner}"])
+        + " --parent-worktree id:<Eltern-Ordner>"
+        + (" --parent-environment <Rechner des Eltern-Ordners>"
+           " (entfaellt, wenn beide auf demselben Rechner liegen)" if umgebung is not None else ""))
+    return None, False
+
+
 def unbekannte_gruppen(ignoriert):
     """Je Ordner: erste zwei Verzeichnisebenen; Wurzeldateien unter `.`.
 
@@ -2358,7 +3550,11 @@ def ordner_sauber_pruefen(naht, ziel, sicherung_sha=None):
     Die erste Lesung erlaubt reine ` D` vorlaeufig; vor rm muss HEAD exakt
     dem frisch gesicherten Kopf entsprechen.
     """
-    status = naht.git("status", "--porcelain", "--untracked-files=all", cwd=ziel.pfad).stdout
+    status_ergebnis = naht.git("status", "--porcelain", "--untracked-files=all", cwd=ziel.pfad)
+    warn = lesung_vollstaendig(status_ergebnis, f"status {ziel.pfad}")
+    if warn:
+        raise Abbruch(f"Ordner unsauber: Lesung unvollständig: {warn}; nichts geaendert")
+    status = status_ergebnis.stdout
     ign = ignorierte_dateien(naht, ziel.pfad)
     unbekannt = [str(p) for p, _, bekannt in ign if not bekannt]
     zeilen = status.splitlines()
@@ -2368,7 +3564,11 @@ def ordner_sauber_pruefen(naht, ziel, sicherung_sha=None):
                       f"unbekannte ignorierte Dateien: {', '.join(unbekannt)}; "
                       "erst einchecken und wiederholen; nichts geaendert")
     if teilloeschen and sicherung_sha is not None:
-        if naht.git("rev-parse", "HEAD", cwd=ziel.pfad).stdout.strip() != sicherung_sha:
+        kopf_ergebnis = naht.git("rev-parse", "HEAD", cwd=ziel.pfad)
+        warn = lesung_vollstaendig(kopf_ergebnis, f"rev-parse HEAD {ziel.pfad}")
+        if warn:
+            raise Abbruch(f"Teil-Loeschung: Lesung unvollständig: {warn}; nichts geraeumt")
+        if kopf_ergebnis.stdout.strip() != sicherung_sha:
             raise Abbruch("Teil-Loeschung: HEAD nicht im gesicherten Stand; nichts geraeumt")
     return ign, (f"Teil-Loeschung: {len(zeilen)} Dateien, im Commit enthalten" if teilloeschen else "")
 
@@ -2497,9 +3697,130 @@ def orca_eintrag_ohne_ordner(naht, daten, nr):
     return e
 
 
-def verworfen_vorpruefung(naht, ziel, nr, *, daten=None, praxis=True):
-    """Gemeinsame Vorpruefung von `ende --verworfen` und `ruhen`. `praxis=False` (nur `ruhen`, #4649 R5)
-    laesst das Praxis-Tor weg: ruhen schliesst kein Ticket; Vorgabe True = bisheriges Verhalten."""
+def _terminal_sperrt(terminal, grund):
+    raise Abbruch("Lebendes Terminal im Ordner; nichts geaendert "
+                  f"({terminal.get('handle')!r}: {grund})")
+
+
+def _start_terminal_bild(naht, terminal, ordner):
+    """L2 an der Orca-Systemgrenze; fehlende Pflicht-Belege sind keine Leere."""
+    try:
+        antwort = naht.orca("terminal", "read", "--terminal", terminal["handle"])
+    except (Abbruch, OSError) as exc:
+        _terminal_sperrt(terminal, f"L2: read nicht lesbar: {exc}")
+    if not isinstance(antwort, dict) or not isinstance(antwort.get("terminal"), dict):
+        _terminal_sperrt(terminal, "L2: terminal-Huelle fehlt oder weicht ab")
+    bild = antwort["terminal"]
+    if (bild.get("status") != "running"
+            or bild.get("truncated") is not False or bild.get("limited") is not False
+            or bild.get("latestCursor") != "0"
+            or bild.get("draft") not in ("", None)
+            or not isinstance(bild.get("tail"), list)
+            or len(bild["tail"]) != 1 or not isinstance(bild["tail"][0], str)):
+        _terminal_sperrt(terminal, "L2: Bildschirm-Belege fehlen oder weichen ab")
+    zeilen = bild["tail"]
+    preview = terminal.get("preview")
+    prompt = f"PS {ordner}>".casefold()
+    if (not isinstance(preview, str) or preview.rstrip().casefold() != prompt
+            or len(zeilen) != 1 or not zeilen[0].rstrip()
+            or not prompt.startswith(zeilen[0].rstrip().casefold())):
+        _terminal_sperrt(terminal, "L2: nicht ausschliesslich der Start-Prompt")
+
+
+def _start_terminal_prozess(naht, terminal, pid):
+    """L1 nach dem Bildschirm lesen; L3 wird gegen dieselbe Shell-Startzeit belegt."""
+    try:
+        name, start, kinder = naht.terminal_prozess(pid)
+    except (Abbruch, OSError) as exc:
+        _terminal_sperrt(terminal, f"L1: Prozess-Lesung gescheitert: {exc}")
+    if name not in ("pwsh.exe", "powershell.exe") or kinder:
+        _terminal_sperrt(terminal, "L1: keine unbenutzte PowerShell (Name/Kindprozess)")
+    ausgabe = terminal.get("lastOutputAt")
+    if (isinstance(ausgabe, bool) or not isinstance(ausgabe, (int, float))
+            or isinstance(start, bool) or not isinstance(start, (int, float))):
+        _terminal_sperrt(terminal, "L3: Ausgabe-/Startzeit fehlt oder ist keine Zahl")
+    try:
+        frisch = SHELL_FRUEH_S <= ausgabe / 1000 - start <= SHELL_FRISCH_S
+    except OverflowError:
+        frisch = False  # Externe Zahl ausserhalb des Float-Bereichs, kein Zeit-Beleg.
+    if not frisch:
+        _terminal_sperrt(terminal, "L3: Ausgabe ausserhalb des Shell-Startfensters")
+    return start
+
+
+def _leere_terminals_schliessen(naht, ordner):
+    """E13: alles oder nichts einordnen, je Fenster frisch pruefen, genau ein close.
+
+    Nur die gemeinsame Vorpruefung darf das aufrufen. Rueckgabe: danach noch lebende
+    Eintraege. Kein Warten/Timeout und kein Schliessen im spaeteren W3.
+    """
+    terminale = naht.terminale_im(ordner)
+    if not terminale:
+        return []
+
+    def lokal_pruefen(terminal):
+        if (terminal.get("connected") is not True or terminal.get("orphaned") is not False
+                or terminal.get("verdict") != "live" or terminal.get("executionHostId") != "local"
+                or not isinstance(terminal.get("handle"), str) or not terminal["handle"].strip()
+                or not isinstance(terminal.get("ptyId"), str) or not terminal["ptyId"].strip()):
+            _terminal_sperrt(terminal, "L0: kein belegtes lokales Start-Terminal")
+
+    for terminal in terminale:
+        lokal_pruefen(terminal)
+    # Beobachtetes Schema: diagnostics memory result.worktrees[].sessions[].sessionId/pid
+    # (Plan E13, Orca 1.4.316). Naht.orca hat result bereits ausgepackt.
+    try:
+        memory = naht.orca("diagnostics", "memory")
+    except (Abbruch, OSError) as exc:
+        _terminal_sperrt(terminale[0], f"L1: diagnostics memory gescheitert: {exc}")
+    if not isinstance(memory, dict) or not isinstance(memory.get("worktrees"), list):
+        _terminal_sperrt(terminale[0], "L1: diagnostics worktrees nicht lesbar")
+    sitzungen = []
+    for worktree in memory["worktrees"]:
+        if not isinstance(worktree, dict) or not isinstance(worktree.get("sessions"), list):
+            _terminal_sperrt(terminale[0], "L1: diagnostics sessions nicht lesbar")
+        for sitzung in worktree["sessions"]:
+            if not isinstance(sitzung, dict) or not isinstance(sitzung.get("sessionId"), str):
+                _terminal_sperrt(terminale[0], "L1: diagnostics sessionId nicht lesbar")
+            sitzungen.append(sitzung)
+
+    def einordnen(terminal):
+        passend = [s for s in sitzungen if s["sessionId"] == terminal["ptyId"]]
+        if len(passend) != 1 or type(passend[0].get("pid")) is not int or passend[0]["pid"] <= 0:
+            _terminal_sperrt(terminal, "L1: keine eindeutige Shell-PID")
+        pid = passend[0]["pid"]
+        _start_terminal_bild(naht, terminal, ordner)
+        start = _start_terminal_prozess(naht, terminal, pid)
+        return terminal, pid, start
+
+    eingeordnet = [einordnen(terminal) for terminal in terminale]
+    for vorher, pid, start in eingeordnet:
+        try:
+            frisch = naht.terminale_im(ordner)
+        except (Abbruch, OSError) as exc:
+            _terminal_sperrt(vorher, f"L0: frische Terminal-Liste nicht lesbar: {exc}")
+        passend = [t for t in frisch if t.get("handle") == vorher["handle"]]
+        if len(passend) != 1:
+            _terminal_sperrt(vorher, "L0: Terminal beim Zweitlesen nicht eindeutig vorhanden")
+        lokal_pruefen(passend[0])
+        terminal, neuer_pid, neuer_start = einordnen(passend[0])
+        if (terminal["ptyId"] != vorher["ptyId"] or neuer_pid != pid or neuer_start != start):
+            _terminal_sperrt(terminal, "L1: Shell-Prozess inzwischen ausgetauscht")
+        try:
+            naht.orca("terminal", "close", "--terminal", terminal["handle"])
+        except (Abbruch, OSError) as exc:
+            raise Abbruch(f"Leeres Terminal nicht geschlossen ({exc}); nichts geraeumt") from exc
+        print(f"Leeres Start-Terminal geschlossen: {terminal['handle']}", file=sys.stderr, flush=True)
+    return naht.terminale_im(ordner)
+
+
+def verworfen_vorpruefung(naht, ziel, nr, *, daten=None, praxis=True, rang=False,
+                          werkstueck_erlaubt=False, belege=None):
+    """Gemeinsame Vorpruefung von `ende --verworfen`, `ruhen` und Orca-Resten bei `ende`.
+    `praxis=False` laesst hier das Praxis-Tor weg: ruhen schliesst kein Ticket (#4649 R5),
+    normales ende prueft das Tor selbst (#5329). Vorgabe True = bisheriges Verhalten.
+    `belege` traegt im ordnerlosen Ende den frischen Host-/Repo-/Fehlpfad-Nachweis
+    aus `orca_eintrag_ohne_ordner`, nicht bloss die Fern-Freigabe des Aufrufers."""
     if daten is None:
         daten = orca_liste(naht, lokaler_pfad=ziel.pfad)
     if ziel.pfad is not None and os.path.lexists(ziel.pfad):
@@ -2507,15 +3828,23 @@ def verworfen_vorpruefung(naht, ziel, nr, *, daten=None, praxis=True):
             raise Abbruch(f"Orca-Eintrag fehlt fuer {ziel.pfad}; nichts geaendert")
     werk = (werkstuecke_finden(naht, ziel, daten["worktrees"]) if ziel.pfad is not None
             else naht.werkstuecke(nr))
-    if werk:
+    if werk and not werkstueck_erlaubt:
         raise Abbruch("Werkstueck vorhanden; nichts geaendert")
-    sitzung, grund = _stand_im_ordner(naht, [ziel.pfad] if ziel.pfad is not None else [])
+    pfade = [ziel.pfad] if ziel.pfad is not None else []
+    if werkstueck_erlaubt:
+        pfade += [w.ziel.pfad for w in werk]
+        belege = {norm(ziel.pfad): lokal_belegt(daten, ordner=ziel.pfad)}
+        belege.update({norm(w.ziel.pfad): werkstueck_lokal_belegt(naht, w, daten) for w in werk})
+    sitzung, grund = _stand_im_ordner(naht, pfade, rang, belege=belege)
     if grund is not None:
         raise Abbruch(f"Orca-Zustand nicht bestimmbar: {grund}; nichts geaendert")
     if sitzung is not None:
-        raise KindArbeitet("Kind arbeitet wieder; nichts geschlossen, nichts geraeumt")
-    if ziel.pfad is not None and os.path.lexists(ziel.pfad) and naht.terminale_im(ziel.pfad):
-        raise Abbruch("Lebendes Terminal im Ordner; nichts geaendert")
+        raise KindArbeitet("Kind arbeitet wieder; nichts geschlossen, nichts geraeumt", sitzung=sitzung)
+    for pfad in pfade:
+        if os.path.lexists(pfad):
+            rest = _leere_terminals_schliessen(naht, pfad)
+            if rest:
+                _terminal_sperrt(rest[0], "nach close noch lebend")
     # Auch ohne Pfad die Vollstaendigkeit der globalen Sitzungsliste belegen.
     agenten_aus(naht.orca("agent", "list"), "nichts geschlossen oder geraeumt", lokal=True)
     if not praxis:
@@ -2526,12 +3855,24 @@ def verworfen_vorpruefung(naht, ziel, nr, *, daten=None, praxis=True):
     return tor
 
 
-def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesichert"):
+def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesichert",
+                       arbeitet=None, *, tafel_nach_rm=False):
+    """Orca-Rest-Eintrag nach geprueftem Nachweis austragen (`orca worktree rm` ohne `--force`)
+    und gegenlesen. Die Tafel-Handgriff-Zeile fuer „Orca verweigert rm“ bleibt in allen Wegen
+    (Stand origin/main); die fuer „Eintrag nach rm noch da oder Gegenlesung unvollstaendig“
+    ist nur im Werkstück-Weg (`tafel_nach_rm=True`, Code-Review 2 #4614) - die anderen
+    Aufrufer (`_verworfen_ohne_ordner`, `ruhen`) brechen ohne Zeile ab („derselbe Befehl
+    setzt fort“, Stand origin/main).
+    `arbeitet`: optional, liefert bei verweigertem `rm` die Kennung einer wieder arbeitenden Sitzung;
+    dann `_ErneutWarten` statt Handgriff (nur `ruhen`, #4649 E12 W5)."""
     if eintrag is None:
         return
     try:
         naht.orca("worktree", "rm", "--worktree", "id:" + eintrag["id"])
     except (Abbruch, OSError) as exc:
+        kennung = arbeitet() if arbeitet is not None else None
+        if kennung:
+            raise _ErneutWarten(kennung) from exc
         handgriff = f"orca worktree rm --worktree id:{eintrag['id']}"
         p = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "halte_tafel.py"), "handgriff",
@@ -2543,7 +3884,17 @@ def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesicher
                       f"Handgriff-Zeile Exit {p.returncode}: {p.stderr.strip()}") from exc
     nach = naht.orca("worktree", "list")
     if nach["truncated"] is not False or any(e["id"] == eintrag["id"] for e in nach["worktrees"]):
-        raise Abbruch("Orca-Eintrag nach rm noch da oder Gegenlesung unvollstaendig")
+        if not tafel_nach_rm:
+            raise Abbruch("Orca-Eintrag nach rm noch da oder Gegenlesung unvollstaendig")
+        handgriff = f"orca worktree rm --worktree id:{eintrag['id']}"
+        p = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "halte_tafel.py"), "handgriff",
+             "--ticket", nr, "--handgriff", handgriff, "--vorbereitet",
+             vorbereitet, "--warum", "Orca-Eintrag nach rm noch da"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+            check=False, **verborgen_kwargs())
+        raise Abbruch(f"Handgriff: {handgriff}; Orca-Eintrag nach rm noch da oder Gegenlesung "
+                      f"unvollstaendig; Handgriff-Zeile Exit {p.returncode}: {p.stderr.strip()}")
 
 
 def _verworfen_ohne_ordner(naht, nr, wort, *, ziel=None, handgriffe=None):
@@ -2816,6 +4167,10 @@ def _ruhe_vermerk(naht, nr, lage, sicherungen, wort):
     return False
 
 
+class _RuheMarkeUngeklaert(Abbruch):
+    """Abnahme angefordert, aber Marken-Gegenlesung nicht auswertbar."""
+
+
 def _ruhe_marke_ab(naht, nr, lage):
     """W2: `gh issue edit --remove-label laeuft` direkt (nicht das nur warnende `naht.marke`), dann
     Gegenlesung. Fehlt die Marke schon (Altbestand), kein Aufruf. True = in diesem Lauf abgenommen."""
@@ -2824,32 +4179,189 @@ def _ruhe_marke_ab(naht, nr, lage):
         return False
     try:
         naht.gh("issue", "edit", nr, "--remove-label", LABEL_LAEUFT)
-        nach = json.loads(naht.gh("issue", "view", nr, "--json", "labels"))["labels"]
-        if not isinstance(nach, list) or not all(isinstance(le, dict) and "name" in le for le in nach):
-            raise Abbruch("Marken-Gegenlesung unlesbar")
-        if any(le["name"] == LABEL_LAEUFT for le in nach):
-            raise Abbruch("Marke noch am Ticket")
     except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
-        raise Abbruch(f"Marke nicht abgenommen; nichts geräumt: {exc}") from exc
+        raise Abbruch(f"Marke nicht abgenommen: {exc}") from exc
+    try:
+        nach = json.loads(naht.gh("issue", "view", nr, "--json", "labels"))["labels"]
+        if not isinstance(nach, list) or not all(isinstance(le, dict) and isinstance(le.get("name"), str)
+                                                for le in nach):
+            raise Abbruch("Marken-Gegenlesung unlesbar")
+    except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
+        raise _RuheMarkeUngeklaert(f"Marke nicht abgenommen: {exc}") from exc
+    if any(le["name"] == LABEL_LAEUFT for le in nach):
+        raise Abbruch("Marke nicht abgenommen: Marke noch am Ticket")
     return True
 
 
-def _ruhe_arbeit_pruefen(naht, nr, pfade, marke_ab, ordner=None):
-    """W3: unmittelbar vor `rm` frisch lesen; arbeitet etwas wieder, Marke zurueck und nichts raeumen."""
-    sitzung, grund = _stand_im_ordner(naht, pfade)
-    ordner_liste = ordner if isinstance(ordner, (list, tuple)) else [ordner]   # B'7.3b (e): beide Ordner eines ks-bau-Tickets
-    terminal = any(o is not None and os.path.lexists(o) and naht.terminale_im(o) for o in ordner_liste)
+def _ruhe_lesen(naht, pfade, belege=None):
+    """Eine Lesung je Pfad: Liste (Sitzungs-Id, Zustand, updatedAt). Fehlender/unbekannter Zustand und
+    Orca-Ausfall sind ein `Abbruch` (kein Raeumen auf ungepruefter Grundlage, wie `arbeitende_sitzungen`)."""
+    lesung = []
+    for pfad in pfade:
+        kwargs = {} if belege is None else {"lokaler_beleg": belege[norm(pfad)]}
+        for sitzung in naht.sitzungen_im(pfad, **kwargs):
+            sid = sitzung.get("orcaSessionId") if isinstance(sitzung, dict) else None
+            zustand = sitzung.get("state") if isinstance(sitzung, dict) else None
+            if not isinstance(zustand, str) or not zustand:
+                raise Abbruch(f"Orca-Sitzung {sid!r}: Zustand fehlt; kein Raeumen auf ungepruefter Grundlage")
+            if zustand not in ERREICHBARE_ZUSTAENDE and zustand != "done":
+                raise Abbruch(f"Orca-Sitzung {sid}: unbekannter Zustand {zustand!r}; "
+                              "kein Raeumen auf ungepruefter Grundlage")
+            lesung.append((sid, zustand, sitzung.get("updatedAt")))
+    return lesung
+
+
+class _ZustandAbbruch(Abbruch):
+    """Abbruch nach W2, dessen Text schon vollstaendig ist (Marke zurueck oder bewusst ab, Stand genannt):
+    laeuft unveraendert nach aussen, kein Handgriff, kein "Marke ab"-Umbau durch die umschliessenden `except`."""
+
+
+def _ruhe_stand(naht, nr, marke_ab, stand, kopf):
+    """Text eines Abbruchs nach W2 (D5: Grund und zuletzt belegter Stand). `stand()` liefert `(Fakten,
+    ordner_weg)`: Fakten = schon Geraeumtes (Ordner weg, Git-Eintrag ausgetragen). Ohne Fakten: Marke zurueck
+    (wenn W2 sie abnahm) und "nichts geraeumt". Mit Fakten: nur der Stand, "derselbe Befehl setzt fort"; ist
+    im Ordner-Weg der Ordner schon weg, bleibt die Marke ab. Rueckgabe: (Text, Marke bleibt ab)."""
+    fakten, ordner_weg = stand() if stand is not None else ([], False)
+    if ordner_weg:
+        return f"{kopf}; Marke bleibt ab; bereits: {', '.join(fakten)}; derselbe Befehl setzt fort", True
+    zusatz = _ruhe_marke_zurueck(naht, nr, marke_ab)
+    if fakten:
+        return f"{kopf}{zusatz}; bereits: {', '.join(fakten)}; derselbe Befehl setzt fort", False
+    return f"{kopf}{zusatz}; nichts ger\u00e4umt", False
+
+
+def _ruhe_abbrechen(naht, nr, marke_ab, stand, kopf, klasse, ursache=None):
+    """Wirft den Abbruch nach W2: `klasse` (KindArbeitet, `_ZustandAbbruch`, `RuheAbgebrochen`); steht die Marke
+    bewusst ab, immer `_ZustandAbbruch` (ausser Strg+C)."""
+    text, ohne_marke = _ruhe_stand(naht, nr, marke_ab, stand, kopf)
+    if ohne_marke and klasse is KindArbeitet:
+        klasse = _ZustandAbbruch
+    raise klasse(text) from ursache
+
+
+def _ruhe_w5_lesen(naht, nr, pfade, marke_ab, stand=None, *, belege=None):
+    """W5 nach verweigertem `rm`: frische Lesung, alle Zustaende unterschieden (D5). `blocked`/`waiting`
+    (Vorrang vor `working`): Abbruch `Kind arbeitet wieder`; unlesbar: Abbruch `Orca-Zustand nicht bestimmbar`
+    (beide ueber `_ruhe_abbrechen`: Marke zurueck bzw. Stand genannt); `working`: Kennung (zurueck zu W3);
+    nur `done`: None (Handgriff wie heute)."""
+    try:
+        lesung = _ruhe_lesen(naht, pfade, belege)
+    except (Abbruch, OSError) as exc:
+        _ruhe_abbrechen(naht, nr, marke_ab, stand, f"Orca-Zustand nicht bestimmbar: {exc}",
+                        _ZustandAbbruch, exc)
+    if any(zustand in ("blocked", "waiting") for _, zustand, _ in lesung):
+        _ruhe_abbrechen(naht, nr, marke_ab, stand, "Kind arbeitet wieder", KindArbeitet)
+    for sid, zustand, _ in lesung:
+        if zustand == "working":
+            return sid or "ohne Id"
+    return None
+
+
+class _ErneutWarten(Exception):
+    """Orca verweigerte das Raeumen, waehrend die Sitzung wieder arbeitet: zurueck zu W3 (Kennung dabei)."""
+
+
+class _WarteMerker:
+    """Zuletzt gemeldete Sitzungs-Id ueber den ganzen `ruhen`-Lauf (P2a, W3, W5-Rueckkehr): neue Zeile
+    `ruhen wartet` nur bei anderer Id (Plan E12 (b) Schritt 3)."""
+
+    def __init__(self):
+        self.sid = None
+
+
+def _ruhe_abwarten(naht, pfade, vorab=None, merker=None, *, belege=None):
+    """#4649 E12 (b): wartet, solange Orca eine Sitzung in `pfade` als `working` fuehrt, bis sie stabil
+    `done` ist (`SELBST_DONE_LESUNGEN` Lesungen mit gleicher Signatur nach dem letzten `working`, Takt
+    `naht.pause()` = `SELBST_TAKT_S`). Lebenszeichen statt Stoppuhr: keine Obergrenze; abbrechen kann nur
+    der Delegator (KeyboardInterrupt geht an den Aufrufer). Rueckgabe `(Id der Sitzung, auf die gewartet
+    wurde, oder None; Person gebraucht)`. `blocked`/`waiting` beendet das Warten sofort (Person
+    gebraucht = True): kein Lebenszeichen eines Endes, der Aufrufer bricht ab. Wurde nie `working`
+    gesehen, kehrt der Aufruf nach der ersten Lesung zurueck (kein Zusatzwarten)."""
+    merker = merker if merker is not None else _WarteMerker()
+    gewartet = vorab
+    gesehen = vorab is not None          # `vorab`: Aufrufer sah `working` selbst; dann zaehlen sechs stabile Lesungen
+    if vorab is not None and vorab != merker.sid:       # dieselbe Id nicht zweimal melden (Plan E12 (b) Schritt 3)
+        merker.sid = vorab
+        print(f"ruhen wartet: Sitzung {vorab} arbeitet (working); weiter, sobald Orca sie "
+              "ruhig führt; Abbruch mit Strg+C", file=sys.stderr)
+    ruhig, vorher = 0, None
+    while True:
+        lesung = _ruhe_lesen(naht, pfade, belege)
+        if any(zustand in ("blocked", "waiting") for _, zustand, _ in lesung):
+            return gewartet, True
+        arbeitend = [sid or "ohne Id" for sid, zustand, _ in lesung if zustand == "working"]
+        if arbeitend:
+            gesehen = True
+            gewartet = gewartet or arbeitend[0]
+            if arbeitend[0] != merker.sid:
+                merker.sid = arbeitend[0]
+                print(f"ruhen wartet: Sitzung {merker.sid} arbeitet (working); weiter, sobald Orca sie "
+                      "ruhig führt; Abbruch mit Strg+C", file=sys.stderr)
+            ruhig, vorher = 0, None
+        elif not gesehen:
+            return None, False
+        else:
+            signatur = frozenset((sid, zustand, str(update)) for sid, zustand, update in lesung)
+            ruhig = ruhig + 1 if signatur == vorher else 1
+            vorher = signatur
+            if ruhig >= SELBST_DONE_LESUNGEN:
+                return gewartet, False
+        naht.pause()
+
+
+def _ruhe_marke_zurueck(naht, nr, marke_ab):
+    """Marke `laeuft` zurueck, wenn W2 sie in diesem Lauf abnahm; Rueckgabe: Textzusatz."""
+    if not marke_ab:
+        return ""
+    warnung = naht.marke_setzen(nr)
+    return "; Marke wieder gesetzt" + (f" (WARNUNG: {warnung})" if warnung else "")
+
+
+def _ruhe_arbeit_pruefen(naht, nr, pfade, marke_ab, ordner=None, vorab=None, merker=None, stand=None, *, belege=None):
+    """W3: unmittelbar vor `rm` frisch lesen. Arbeitet die Sitzung (`working`), wartet `ruhen` bis sie stabil
+    `done` ist und liest neu (#4649 E12 (b)); `vorab` = Kennung einer Sitzung, die der Aufrufer eben selbst
+    als `working` sah (W5-Rueckkehr): auch dann zaehlen die stabilen Lesungen. `blocked`/`waiting`, lebendes
+    Terminal oder unlesbarer Zustand: Marke zurueck, nichts raeumen. Rueckgabe: Kennung der Sitzung, auf
+    die gewartet wurde (oder None). Strg+C faengt der Aufrufer (`ruhen`, `ruhen_ohne_ordner`): nur er kennt den
+    Raeum-Stand."""
+    gewartet = None
+    while True:
+        sitzung, grund = _stand_im_ordner(naht, pfade, True, belege=belege)
+        if sitzung is None and grund is not None:      # unlesbar: sofort Abbruch, auch mit `vorab` (Audit f6623de9baa1)
+            break
+        if sitzung is not None and sitzung.get("state") != "working":   # blocked/waiting: sofort Abbruch, auch mit `vorab`
+            break
+        if sitzung is not None:
+            vorab = vorab or sitzung.get("orcaSessionId") or "ohne Id"
+        if vorab is None:
+            break
+        try:
+            sid, person = _ruhe_abwarten(naht, pfade, vorab, merker, belege=belege)
+        except (Abbruch, OSError) as exc:
+            sitzung, grund = None, str(exc)
+            break
+        vorab = None
+        gewartet = gewartet or sid
+        if person:
+            sitzung = sitzung or {"state": "blocked"}
+            break
+    try:
+        terminal = False
+        if ordner is not None:
+            for pfad in pfade:
+                kwargs = {} if belege is None else {"lokaler_beleg": belege[norm(pfad)]}
+                if os.path.lexists(pfad) and naht.terminale_im(pfad, **kwargs):
+                    terminal = True
+    except (Abbruch, OSError) as exc:                  # Lesung nach W2 unlesbar: Marke zurueck, nichts raeumen
+        terminal = False
+        grund = grund or f"Terminal-Lesung: {exc}"
     if sitzung is None and grund is None and not terminal:
-        return
+        return gewartet
     ursache = ("Kind arbeitet wieder" if sitzung is not None
                else "Lebendes Terminal im Ordner" if terminal
                else f"Orca-Zustand nicht bestimmbar: {grund}")
-    zusatz = ""
-    if marke_ab:
-        warnung = naht.marke_setzen(nr)
-        zusatz = "; Marke wieder gesetzt" + (f" (WARNUNG: {warnung})" if warnung else "")
-    text = f"{ursache}{zusatz}; nichts geräumt"
-    raise (KindArbeitet(text) if sitzung is not None else Abbruch(text))
+    _ruhe_abbrechen(naht, nr, marke_ab, stand, ursache,
+                    KindArbeitet if sitzung is not None else _ZustandAbbruch)
 
 
 def _ruhe_zweige_raeumen(naht, nr, zweige, remote_namen, cwd=None):
@@ -2888,13 +4400,105 @@ def _ruhe_board_warnung(naht):
     return f"WARNUNG: Board-Abgleich: {meldung}" if meldung else ""
 
 
-def _ruhe_ergebnis(naht, nr, lage, sicherungen, fortsetzung):
+def _ruhe_ergebnis(naht, nr, lage, sicherungen, fortsetzung, gewartet=None):
+    # W-FD-6 T-E2-23: nach erfolgreichem Raeumen die eigene Marke frisch lesen.
+    # Wie W2 berechtigt der eigene Raeum-Erfolg; keine Ausnahme im Fremd-Ticket-Nachzug.
+    erneut_ab, marken_warnung = False, ""
+    markenstand = "Marke laeuft ungeklärt"
+    try:
+        labels = json.loads(naht.gh("issue", "view", nr, "--json", "labels"))["labels"]
+        if not isinstance(labels, list) or not all(isinstance(le, dict) and isinstance(le.get("name"), str)
+                                                  for le in labels):
+            raise Abbruch("Marken-Nachlesung unlesbar")
+        frisch = RuheLage(any(le["name"] == "laeuft" for le in labels), [], None, None)
+        markenstand = "Marke laeuft noch am Ticket" if frisch.hat_marke else "Marke laeuft ab"
+        try:
+            erneut_ab = _ruhe_marke_ab(naht, nr, frisch)
+        except _RuheMarkeUngeklaert:
+            markenstand = "Marke laeuft ungeklärt"
+            raise
+        markenstand = "Marke laeuft ab"
+    except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
+        marken_warnung = f"WARNUNG: Raeumen erfolgreich; abschliessende Marken-Pruefung fehlgeschlagen: {exc}"
     belegt = [(n, s) for _, n, s in sicherungen if s is not None]
     zweig = ("Zweig lokal weg, origin " + ", ".join(f"{n}@{s[:12]}" for n, s in belegt)
              if belegt else "kein ungelandeter Zweig, nichts gesichert")
-    text = (f"#{nr}: ruht · Ticket offen · Marke laeuft ab · Ordner weg · {zweig} · Orca-Eintrag weg"
+    text = (f"#{nr}: ruht · Ticket offen · {markenstand} · Ordner weg · {zweig} · Orca-Eintrag weg"
             f" · Stand-Notiz {lage.notiz.get('url') or '(ohne Link)'}")
-    return " · ".join(filter(None, (text, "Fortsetzung" if fortsetzung else "", _ruhe_board_warnung(naht))))
+    return " · ".join(filter(None, (text, "laeuft nach Raeumen erneut abgenommen" if erneut_ab else "",
+                                    f"gewartet auf Sitzung {gewartet}" if gewartet else "",
+                                    "Fortsetzung" if fortsetzung else "", marken_warnung, _ruhe_board_warnung(naht))))
+
+
+def ordnerlos_pruefen(naht, nr, befehl, *, rest_rechner=None, abwesend=frozenset()):
+    """Ordnerlos nur nach vollstaendiger Fernsicht, nie aufgrund eines Zweig-Rests.
+
+    #5325: Herkunft je Eintrag trennt gleiche Pfade auf verschiedenen Rechnern.
+    Ein lokaler Orca-Rest ist kein physischer Ordner; nur der lokale Kern darf ihn
+    nachpruefen. Ein Fern-Wiederlauf auf einem anderen Rechner darf ihn nicht uebergehen.
+    """
+    eintraege, selektoren, luecken = lage_eintraege(
+        naht, "Orca-Liste unvollstaendig: nicht belegbar, dass auf allen Rechnern kein Ordner liegt; nichts geaendert",
+        spiegel_hinweis=False)
+    if luecken:
+        host, selektor, grund, _ = luecken[0]
+        if selektor is None:
+            raise Abbruch(f"Orca-Liste unvollstaendig: nicht belegbar, dass am Host {host} kein Ordner liegt; "
+                          f"nichts geaendert ({grund}). Rechner nicht bestimmbar: `orca host list` "
+                          "zeigt die gekoppelten Rechner; danach mit --rechner <name> wiederholen")
+        rechner = selektor_umgebung(selektor)
+        raise Abbruch(f"Orca-Liste unvollstaendig: nicht belegbar, dass am Rechner {rechner} kein Ordner liegt; "
+                      f"nichts geaendert ({grund})")
+    muster = re.compile(rf"refs/heads/ticket/{re.escape(nr)}-.+")
+    ticket_arg = str(nr) if befehl == "neustart" else "--ticket " + str(nr)
+    for eintrag in eintraege:
+        if not isinstance(eintrag, dict) or not isinstance(eintrag.get("path"), str):
+            raise Abbruch("nicht belegbar: Orca-Eintrag ohne Pfad; nichts geaendert")
+        branch = eintrag.get("branch")
+        if branch is not None and not isinstance(branch, str):
+            raise Abbruch("nicht belegbar: Orca-Eintrag mit unlesbarem Zweig; nichts geaendert")
+        if not branch or not muster.fullmatch(branch):
+            continue
+        sel = selektoren.selektor(eintrag)
+        # Ein fern gefuehrter Pfad ist von hier nicht als geloescht belegbar.
+        if sel:
+            rechner = sel[1]
+            if rechner == rest_rechner and norm(eintrag["path"]) in abwesend:
+                continue  # Frischer Dateisystem-Beleg vom Rest-Rechner, nicht vom Zweig geraten.
+            raise Abbruch(f"Ordner liegt am Rechner {rechner}; "
+                          f"`{befehl} {ticket_arg} --rechner {rechner}`; nichts geaendert")
+        host = eintrag.get("hostId")
+        # Alte lokale Antworten ohne hostId brauchen einen unabhaengigen lokalen
+        # Git-Registrierungsbeleg. Ein expliziter Fremdhost bleibt immer gesperrt.
+        lokal_registriert = host is None and any(
+            norm(z.pfad) == norm(eintrag["path"]) for z in worktrees(naht))
+        if host != "local" and not lokal_registriert:
+            raise Abbruch(f"nicht belegbar, dass am Host {eintrag.get('hostId')} kein Ordner liegt: "
+                          f"{eintrag['path']}; nichts geaendert")
+        if rest_rechner is not None:
+            raise Abbruch(f"Orca-Rest liegt am Rechner local: {eintrag['path']}; "
+                          f"`{befehl} {ticket_arg}` ohne --rechner aufrufen; nichts geaendert")
+        if os.path.lexists(eintrag["path"]):
+            raise Abbruch(f"Ordner liegt am Rechner local: {eintrag['path']}; nichts geaendert")
+
+
+def fern_ruhen_vor_ort(naht, nr, wort, ort, *, ordnerlos_erlaubt=False):
+    """Ohne Rollen-Umgehungsschalter: Rolle am Aufrufer, unveraenderter Kern am Ziel."""
+    return ruhen_kern(naht, nr, wort, fern_ort=ort, ordnerlos_erlaubt=ordnerlos_erlaubt)
+
+
+def fern_ruhen(naht, args):
+    nr, ort = str(args.ticket), ort_name(args.rechner)
+
+    def lauf(erlaubt):
+        aufruf = (f"fern_ruhen_vor_ort(Naht(), {nr!r}, {args.hans_wort!r}, {ort!r}, "
+                  f"ordnerlos_erlaubt={erlaubt!r})")
+        return fern_lauf(naht, args.rechner, nr, (fern_ruhen_vor_ort,), aufruf, ort, befehl="ruhen")
+    try:
+        return lauf(False)
+    except _FernOrdnerFehlt as exc:
+        ordnerlos_pruefen(naht, nr, "ruhen", rest_rechner=exc.umgebung, abwesend=exc.abwesend)
+        return lauf(True)
 
 
 def ruhen(naht, args):
@@ -2906,24 +4510,59 @@ def ruhen(naht, args):
     if naht.rolle(Path.cwd()) not in ROLLEN_DELEGATOR:                              # P1
         hinweis = naht.rolle_veraltet(Path.cwd())
         raise Abbruch("nur Manager oder Planer" + ("\n" + hinweis if hinweis else ""))
-    ziele = [z for z in worktrees(naht, nr=nr) if z.nr == nr]                    # P2
+    if getattr(args, "rechner", None) is not None:
+        return fern_ruhen(naht, args)
+    return ruhen_kern(naht, nr, wort)
+
+
+def ruhen_kern(naht, nr, wort, *, fern_ort=None, ordnerlos_erlaubt=False):
+    """P2-W7 am Ordner-Rechner; die Rollen-Pruefung bleibt ausschliesslich am Aufrufer."""
+    ziele = [z for z in worktrees(naht, nr=nr) if z.nr == nr]                       # P2
     if len(ziele) > 1:
         raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
     ziel = ziele[0] if ziele else None
     if ziel is not None and ziel.repo is not None:                                  # P2: Ordner aus ks-bau (B'7.3b (e))
         return ruhen_ks_bau(naht, nr, wort, ziel)
     if ziel is None or not os.path.lexists(ziel.pfad):
-        return ruhen_ohne_ordner(naht, nr, wort, ziel)
+        if fern_ort is not None and not ordnerlos_erlaubt:
+            raise Abbruch(f"am Rechner {fern_ort} kein Ordner zu #{nr}; nichts geaendert")
+        return ruhen_ohne_ordner(naht, nr, wort, ziel, ordnerlos_erlaubt=ordnerlos_erlaubt)
     if norm(ziel.pfad) == norm(Path.cwd()) or norm(Path.cwd()).startswith(norm(ziel.pfad) + os.sep):
         raise Abbruch("eigener Ordner als Ziel; nichts geändert")
     if norm(ziel.pfad) in orca_repo_wurzeln(naht):
         raise Abbruch("Orca-Repo-Wurzel; ruhen nicht anwendbar; nichts geändert")
-    lage = _ruhe_ticket(naht, nr)                                                   # P3
-    _ruhe_notiz_pflicht(lage)                                                       # P4
-    naht.git("fetch", "origin")                                                     # P5
     pfad = ziel.pfad
-    daten = orca_liste(naht, lokaler_pfad=pfad)
-    verworfen_vorpruefung(naht, ziel, nr, daten=daten, praxis=False)                # P6
+    gewartet, vorab, merker = None, None, _WarteMerker()
+    while True:
+        daten = orca_liste(naht, lokaler_pfad=pfad)
+        werk = werkstuecke_finden(naht, ziel, daten["worktrees"])
+        pfade = [pfad, *(w.ziel.pfad for w in werk)]
+        belege = {norm(pfad): lokal_belegt(daten, ordner=pfad)}
+        belege.update({norm(w.ziel.pfad): werkstueck_lokal_belegt(naht, w, daten) for w in werk})
+        try:                                                                        # P2a: vor P3, vor jeder Wirkung
+            sid, person = _ruhe_abwarten(naht, pfade, vorab, merker, belege=belege)
+        except KeyboardInterrupt:
+            raise RuheAbgebrochen("ruhen beim Warten abgebrochen; nichts ge\u00e4ndert") from None
+        if person:                                                                  # blocked/waiting: nie weiterlaufen
+            raise KindArbeitet("Kind arbeitet wieder; nichts geschlossen, nichts geraeumt")
+        gewartet, vorab = sid or gewartet, None
+        lage = _ruhe_ticket(naht, nr)                                               # P3
+        _ruhe_notiz_pflicht(lage)                                                   # P4
+        naht.git("fetch", "origin")                                                 # P5
+        daten = orca_liste(naht, lokaler_pfad=pfad)
+        try:
+            verworfen_vorpruefung(naht, ziel, nr, daten=daten, praxis=False, rang=True,
+                                  werkstueck_erlaubt=True)                         # P6
+            frisch = werkstuecke_finden(naht, ziel, daten["worktrees"])
+            if {norm(w.ziel.pfad) for w in frisch} != {norm(w.ziel.pfad) for w in werk}:
+                raise Abbruch("Werkstueck-Liste seit P2a geaendert; nichts geaendert")
+        except KindArbeitet as exc:                 # die P6-Lesung selbst entscheidet, keine zweite Lesung
+            lesung = exc.sitzung
+            if isinstance(lesung, dict) and lesung.get("state") == "working":
+                vorab = lesung.get("orcaSessionId") or "ohne Id"                    # arbeitet: zurueck zu P2a
+                continue
+            raise                                                                   # blocked/waiting: Abbruch wie heute
+        break
     try:                                                                            # P7
         ordner_sauber_pruefen(naht, ziel)
     except Abbruch:
@@ -2934,26 +4573,85 @@ def ruhen(naht, args):
                 "Stand-Notiz da, nichts geraeumt", "unbekannte Dateien im Ordner (Halt 2)")
             print("Handgriff: " + hinweis, file=sys.stderr)
         raise
+    for w in werk:                                                                # P7: vor W1, Halt 2
+        if norm(w.ziel.pfad) in orca_repo_wurzeln(naht):
+            raise Abbruch(f"Werkstueck {w.ziel.pfad} ist Orca-Repo-Wurzel; nichts geaendert")
+        if w.eintrag is not None and w.eintrag.get("childWorktreeIds"):
+            raise Abbruch("Werkstueck hat selbst Orca-Kinder; kein kaskadierendes Raeumen")
+        try:
+            w.ignoriert, loeschungen = ordner_sauber_pruefen(naht, w.ziel)
+            if loeschungen:
+                raise Abbruch(f"Werkstueck {w.ziel.pfad}: Werkstueck ungesichert; "
+                              "Arbeitskopie-Loeschungen vorhanden; nichts geaendert")
+        except Abbruch:
+            unbekannt = [str(p) for p, _, bekannt in ignorierte_dateien(naht, w.ziel.pfad) if not bekannt]
+            if unbekannt:
+                hinweis = _handgriff_ablegen(
+                    nr, f"{', '.join(unbekannt)} einchecken oder als Wegwerf freigeben",
+                    "Stand-Notiz da, nichts geraeumt", "unbekannte Dateien im Werkstueck (Halt 2)")
+                print("Handgriff: " + hinweis, file=sys.stderr)
+            raise
+        weitere = [z for z in _ticket_zweige_lokal(naht, w.grundkopie, nr) if z != w.ziel.zweig]
+        if weitere:
+            raise Abbruch(f"Werkstueck hat weitere Ticket-Zweige: {weitere}; nichts geaendert")
+        naht.git("fetch", "origin", cwd=w.grundkopie)
+        vorfahr = naht.git("-C", str(w.ziel.pfad), "merge-base", "--is-ancestor", "HEAD",
+                            "origin/main", erlaubt=(0, 1))
+        warn = lesung_vollstaendig(vorfahr, f"merge-base HEAD origin/main {w.ziel.pfad}")
+        if warn or vorfahr.returncode:
+            raise Abbruch(f"Werkstueck hat ungelandete Arbeit; nichts geaendert ({warn})")
     zweige = _ticket_zweige(naht, nr)
     kopf = naht.git("rev-parse", "HEAD", cwd=pfad).stdout.strip()   # Kopf VOR der Sicherung (W4-Bindung)
     sicherungen = _ruhe_sichern(naht, nr, zweige, lage.epoche)                      # P8, P9
     remote_namen = {lokal: name for lokal, name, _ in sicherungen if lokal}
     fertig = _ruhe_vermerk(naht, nr, lage, sicherungen, wort)                       # W1
-    marke_ab = _ruhe_marke_ab(naht, nr, lage)                                       # W2
+    try:                                                                         # W2
+        marke_ab = _ruhe_marke_ab(naht, nr, lage)
+    except Abbruch as exc:
+        raise Abbruch(f"nichts geräumt: {exc}") from exc
     fortsetzung = fertig and not lage.hat_marke
     eintrag = eintrag_finden(daten["worktrees"], pfad)
     beleg = lokal_belegt(daten, ordner=pfad)
+    vorab = None
+    werk_fertig = set()
+
+    def stand():                                    # zuletzt belegter Raeum-Stand (D5)
+        weg = not os.path.lexists(pfad)
+        fakten = [f"Werkstueck weg: {w.ziel.pfad}" for w in werk if not os.path.lexists(w.ziel.pfad)]
+        if weg:
+            fakten.append("Ordner weg")
+        return fakten, weg
     try:
-        _ruhe_arbeit_pruefen(naht, nr, [pfad], marke_ab, ordner=pfad)               # W3
-        ordner_sauber_pruefen(naht, ziel, kopf)                                     # W4
-        if naht.git("rev-parse", "HEAD", cwd=pfad).stdout.strip() != kopf:
-            raise Abbruch("HEAD seit der Sicherung bewegt; nichts geraeumt")        # W4: Kopfbindung auch bei sauberem Ordner
-        try:                                                                        # W5
-            naht.orca("worktree", "rm", "--worktree", "id:" + eintrag["id"])
-        except (Abbruch, OSError) as exc:
-            handgriff = f"orca worktree rm --worktree id:{eintrag['id']}"
-            hinweis = _handgriff_ablegen(nr, handgriff, "Marke ab, Zweig gesichert", "Orca verweigert rm")
-            raise Abbruch(f"Handgriff: {handgriff}; Orca verweigert rm: {exc}; {hinweis}") from exc
+        while True:
+            gewartet = _ruhe_arbeit_pruefen(naht, nr, pfade, marke_ab, ordner=pfad, vorab=vorab,
+                                           merker=merker, stand=stand, belege=belege) or gewartet  # W3
+            vorab = None
+            ordner_sauber_pruefen(naht, ziel, kopf)                                 # W4
+            if naht.git("rev-parse", "HEAD", cwd=pfad).stdout.strip() != kopf:
+                raise Abbruch("HEAD seit der Sicherung bewegt; nichts geraeumt")    # W4: Kopfbindung auch bei sauberem Ordner
+            try:                                                                    # W5 Werkstuecke zuerst
+                for w in werk:
+                    if norm(w.ziel.pfad) not in werk_fertig:
+                        werkstueck_raeumen(naht, w, belege[norm(w.ziel.pfad)], steuer_id=eintrag["id"])
+                        werk_fertig.add(norm(w.ziel.pfad))
+            except (Abbruch, OSError) as exc:
+                vorab = _ruhe_w5_lesen(naht, nr, pfade, marke_ab, stand, belege=belege)
+                if vorab:
+                    continue
+                # Kein Steuer-rm versucht: Werkstueck-Ursache melden, keinen falschen
+                # Loesch-Handgriff erzeugen. Marke nach belegtem Raeum-Stand zurueck.
+                _ruhe_abbrechen(naht, nr, marke_ab, stand, str(exc),
+                                KindArbeitet if isinstance(exc, KindArbeitet) else _ZustandAbbruch, exc)
+            try:                                                                    # W5 Steuer-Ordner
+                naht.orca("worktree", "rm", "--worktree", "id:" + eintrag["id"])
+            except (Abbruch, OSError) as exc:
+                vorab = _ruhe_w5_lesen(naht, nr, pfade, marke_ab, stand, belege=belege)
+                if vorab:                                                           # Orca verweigert, Sitzung arbeitet: zurueck zu W3
+                    continue
+                handgriff = f"orca worktree rm --worktree id:{eintrag['id']}"
+                hinweis = _handgriff_ablegen(nr, handgriff, "Marke ab, Zweig gesichert", "Orca verweigert rm")
+                raise Abbruch(f"Handgriff: {handgriff}; Orca verweigert rm: {exc}; {hinweis}") from exc
+            break
         if os.path.isdir(pfad):
             raise Abbruch("rm Exit 0, Ordner noch da")
         if eintrag_finden(orca_eintraege(
@@ -2961,60 +4659,97 @@ def ruhen(naht, args):
                 lokaler_pfad=pfad, beleg=beleg), pfad):
             raise Abbruch("Orca-Eintrag nach rm noch da")
         _ruhe_zweige_raeumen(naht, nr, zweige, remote_namen)                        # W6
-    except KindArbeitet:
+    except KeyboardInterrupt:                       # Strg+C in W3 bis W5: Marke und Text nach dem Stand (D5)
+        _ruhe_abbrechen(naht, nr, marke_ab, stand, "ruhen beim Warten abgebrochen", RuheAbgebrochen)
+    except (KindArbeitet, RuheAbgebrochen, _ZustandAbbruch):
         raise
     except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
         text = f"Marke ab · {exc}"
         if os.path.isdir(pfad):
             text += " · " + halter_nach_fehler(naht, nr, pfad, text)
         raise Abbruch(text + "; derselbe Befehl setzt fort") from exc
-    return _ruhe_ergebnis(naht, nr, lage, sicherungen, fortsetzung)                 # W7
+    return _ruhe_ergebnis(naht, nr, lage, sicherungen, fortsetzung, gewartet)       # W7
 
 
-def ruhen_ohne_ordner(naht, nr, wort, ziel=None):
+def ruhen_ohne_ordner(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False):
     """E3: ordnerloser Weg und Wiederholung. `ziel` = in Git registrierter Ordner, dessen Pfad fehlt
     (von Hand geloescht): nur genau dieser Pfad wird mit `git worktree remove --force` ausgetragen."""
-    if _ruhe_ks_bau_ordnerlos(naht, nr):                                            # B'7.3b (e): Zweige in beiden Repos
-        return ruhen_ks_bau(naht, nr, wort, ziel)
-    lage = _ruhe_ticket(naht, nr)                                                   # P3
-    naht.git("fetch", "origin")
-    daten = naht.orca("worktree", "list")
-    if (daten["truncated"] is not False
-            or not isinstance(daten["hostScope"]["omittedHostIds"], list)):
-        raise Abbruch("Orca-Liste unvollstaendig; nichts geändert")
-    if naht.werkstuecke(nr):
-        raise Abbruch("Werkstueck vorhanden; nichts geändert")
-    agenten_aus(naht.orca("agent", "list"), "nichts geraeumt", lokal=True)
-    eintrag = orca_eintrag_ohne_ordner(naht, daten, nr)
-    zweige = _ticket_zweige(naht, nr)
-    if not zweige and not eintrag and ziel is None and not lage.hat_marke:
-        paare = {f"{n}@{s}" for n, s in _remote_ticket_zweige(naht, nr)}
-        marken = _ruht_marken(lage.kommentare, nr)
-        # Remote-Zweig inzwischen gelandet und entfernt: ein vorhandener Vermerk genuegt (nichts mehr zu sichern).
-        if marken if not paare else any(paare <= m for m in marken):
-            return f"#{nr}: ruht schon"
-    _ruhe_notiz_pflicht(lage)                                                       # P4
-    rest_pfad = Path(eintrag["path"]) if eintrag else None
-    arbeit_pfade = [p for p in (rest_pfad, ziel.pfad if ziel is not None else None) if p]
-    _ruhe_arbeit_pruefen(naht, nr, arbeit_pfade, False)                             # P6: vor jeder Wirkung
+    # Erst den Zwei-Seiten-Weg bestimmen: ohne Code kann der Papier-Ordner noch vorhanden sein.
+    # Der ks-bau-Kern prueft vollstaendige Fernsicht selbst, sobald BEIDE Seiten ordnerlos sind.
+    if _ruhe_ks_bau_ordnerlos(naht, nr):
+        return ruhen_ks_bau(naht, nr, wort, ziel, ordnerlos_erlaubt=ordnerlos_erlaubt)
+    if not ordnerlos_erlaubt:
+        ordnerlos_pruefen(naht, nr, "ruhen")
+    merker, gewartet = _WarteMerker(), None
+    while True:       # P3-P6; wurde in P6 gewartet, alles neu lesen (Plan Z.348/Z.351, #4649 R9-2)
+        lage = _ruhe_ticket(naht, nr)                                               # P3
+        naht.git("fetch", "origin")
+        daten = naht.orca("worktree", "list")
+        if (daten["truncated"] is not False
+                or not isinstance(daten["hostScope"]["omittedHostIds"], list)):
+            raise Abbruch("Orca-Liste unvollstaendig; nichts geändert")
+        if naht.werkstuecke(nr):
+            raise Abbruch("Werkstueck vorhanden; nichts geändert")
+        agenten_aus(naht.orca("agent", "list"), "nichts geraeumt", lokal=True)
+        eintrag = orca_eintrag_ohne_ordner(naht, daten, nr)
+        zweige = _ticket_zweige(naht, nr)
+        if not zweige and not eintrag and ziel is None and not lage.hat_marke:
+            paare = {f"{n}@{s}" for n, s in _remote_ticket_zweige(naht, nr)}
+            marken = _ruht_marken(lage.kommentare, nr)
+            # Remote-Zweig inzwischen gelandet und entfernt: ein vorhandener Vermerk genuegt (nichts mehr zu sichern).
+            if marken if not paare else any(paare <= m for m in marken):
+                return f"#{nr}: ruht schon"
+        _ruhe_notiz_pflicht(lage)                                                   # P4
+        rest_pfad = Path(eintrag["path"]) if eintrag else None
+        arbeit_pfade = [p for p in (rest_pfad, ziel.pfad if ziel is not None else None) if p]
+        # Der lokale Orca-Rest ist gerade gegen Host, Repo und fehlenden Pfad
+        # belegt worden. is_dir kann nach Teilraeumung keinen Beleg mehr liefern.
+        belege = ({norm(p): norm(p) == norm(rest_pfad) or lokal_belegt(daten, ordner=p)
+                   for p in arbeit_pfade} if eintrag is not None else None)
+        try:
+            neu = _ruhe_arbeit_pruefen(naht, nr, arbeit_pfade, False, merker=merker, belege=belege)  # P6: vor jeder Wirkung
+        except KeyboardInterrupt:
+            raise RuheAbgebrochen("ruhen beim Warten abgebrochen; nichts ger\u00e4umt") from None
+        gewartet = neu or gewartet
+        if neu is None:
+            break
     sicherungen = _ruhe_sichern(naht, nr, zweige, lage.epoche)                      # P8, P9
     remote_namen = {lokal: name for lokal, name, _ in sicherungen if lokal}
     fertig = _ruhe_vermerk(naht, nr, lage, sicherungen, wort)                       # W1
-    marke_ab = _ruhe_marke_ab(naht, nr, lage)                                       # W2
+    try:                                                                         # W2
+        marke_ab = _ruhe_marke_ab(naht, nr, lage)
+    except Abbruch as exc:
+        raise Abbruch(f"nichts geräumt: {exc}") from exc
     fortsetzung = fertig and not lage.hat_marke
+    vorab, ziel_weg = None, []
+
+    def stand():                                    # zuletzt belegter Raeum-Stand (D5); Marke wird hier immer zurueckgesetzt
+        return (["Git-Eintrag ausgetragen"] if ziel_weg else []), False
     try:
-        _ruhe_arbeit_pruefen(naht, nr, arbeit_pfade, marke_ab)                      # W3
-        if ziel is not None:
-            if os.path.lexists(ziel.pfad):
-                raise Abbruch("Pfad inzwischen vorhanden; nichts geräumt")
-            naht.git("worktree", "remove", "--force", str(ziel.pfad))
-        _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Marke ab, Zweig gesichert")
+        while True:
+            gewartet = _ruhe_arbeit_pruefen(naht, nr, arbeit_pfade, marke_ab, vorab=vorab,
+                                           merker=merker, stand=stand, belege=belege) or gewartet   # W3
+            if ziel is not None and not ziel_weg:
+                if os.path.lexists(ziel.pfad):
+                    raise Abbruch("Pfad inzwischen vorhanden; nichts geräumt")
+                naht.git("worktree", "remove", "--force", str(ziel.pfad))
+                ziel_weg.append(True)
+            try:                                                                    # W5: Orca verweigert, Sitzung arbeitet
+                _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Marke ab, Zweig gesichert",
+                                   arbeitet=lambda: _ruhe_w5_lesen(naht, nr, arbeit_pfade, marke_ab,
+                                                                   stand, belege=belege))
+            except _ErneutWarten as erneut:
+                vorab = str(erneut)
+                continue
+            break
         _ruhe_zweige_raeumen(naht, nr, zweige, remote_namen)                        # W6
-    except KindArbeitet:
+    except KeyboardInterrupt:                       # Strg+C in W3 bis W5: Marke und Text nach dem Stand (D5)
+        _ruhe_abbrechen(naht, nr, marke_ab, stand, "ruhen beim Warten abgebrochen", RuheAbgebrochen)
+    except (KindArbeitet, RuheAbgebrochen, _ZustandAbbruch):
         raise
     except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
         raise Abbruch(f"Marke ab · {exc}; derselbe Befehl setzt fort") from exc
-    return _ruhe_ergebnis(naht, nr, lage, sicherungen, fortsetzung)                 # W7
+    return _ruhe_ergebnis(naht, nr, lage, sicherungen, fortsetzung, gewartet)       # W7
 
 
 @dataclass(frozen=True)
@@ -3078,13 +4813,15 @@ def _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln):
     eintrag = eintrag_finden(daten["worktrees"], pfad)
     if eintrag is None:
         raise Abbruch(f"Orca-Eintrag fehlt fuer {pfad}; nichts geändert")
-    sitzung, grund = _stand_im_ordner(naht, [pfad])
+    beleg = lokal_belegt(daten, ordner=pfad)
+    sitzung, grund = _stand_im_ordner(naht, [pfad], True, belege={norm(pfad): beleg})
     if grund is not None:
-        raise Abbruch(f"Orca-Zustand nicht bestimmbar: {grund}; nichts geändert")
+        raise Abbruch(f"Orca-Zustand nicht bestimmbar: {grund}; nichts geaendert")
     if sitzung is not None:
-        raise KindArbeitet("Kind arbeitet wieder; nichts geschlossen, nichts geräumt")
-    if naht.terminale_im(pfad):
-        raise Abbruch("Lebendes Terminal im Ordner; nichts geändert")
+        raise KindArbeitet("Kind arbeitet wieder; nichts geschlossen, nichts geraeumt", sitzung=sitzung)
+    rest = _leere_terminals_schliessen(naht, pfad)
+    if rest:
+        _terminal_sperrt(rest[0], "nach close noch lebend")
     zweig = naht.git("rev-parse", "--abbrev-ref", "HEAD", cwd=pfad).stdout.strip()
     ziel = Ziel(pfad, zweig, repo=s.haupt if s.art == "code" else None)
     if ziel.nr != nr:
@@ -3121,7 +4858,7 @@ def _ruhe_paare_ungelandet(naht, s, remote_paare):
             if naht.git("merge-base", "--is-ancestor", sha, "origin/main", erlaubt=(0, 1), cwd=s.haupt).returncode == 1}
 
 
-def ruhen_ks_bau(naht, nr, wort, ziel=None):
+def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False):
     """B'7.3b (e) (V2, E7-20): `ruhen` fuer ein Ticket aus `ks-bau` (Papier-Ordner in `kalter-stern` und Code-Ordner im
     ks-bau-Klon). Gleiche Folge wie `ruhen()`, aber je Seite: (1) Vorpruefungen BEIDER Ordner vor jeder Wirkung,
     (2) sichern Papier zuerst, dann Code, `cwd` je Repo, (3) EIN Ruhe-Vermerk mit den Paaren beider Repos (Code-Paare
@@ -3132,52 +4869,78 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None):
     for s in seiten:
         if not (s.haupt / ".git").exists():
             raise Abbruch(f"{s.art}: Repo {s.haupt} ist kein Git-Ordner; nichts geändert")
-    lage = _ruhe_ticket(naht, nr)                                                   # P3
-    _ruhe_notiz_pflicht(lage)                                                       # P4
-    for s in seiten:                                                                # P5
-        naht.git("fetch", "origin", cwd=s.haupt)
     vorhanden = [s for s in seiten if s.ordner is not None]
-    repo_wurzeln = orca_repo_wurzeln(naht) if vorhanden else {}
-    fremd = [p for p in naht.werkstuecke(nr) if norm(p) != norm(papier.ordner or "")]
-    if fremd:
-        raise Abbruch("Werkstueck vorhanden; nichts geändert")
-    agenten_aus(naht.orca("agent", "list"), "nichts geraeumt", lokal=True)
-    befund = {s.art: _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln) for s in vorhanden}   # P6, P7
-    zweige = {s.art: _ticket_zweige(naht, nr, s.haupt) for s in seiten}
-    remote = {s.art: _remote_ticket_zweige(naht, nr, s.haupt) for s in seiten}
-    marken = _ruht_marken(lage.kommentare, nr)
-    if vorhanden:
-        for s in seiten:
-            if s.ordner is None:     # Teilzustand: nur belegt, wenn Zweig auf origin UND ein Vermerk beide Seiten traegt
-                # Runde 2, cr-3: nur Zweige, die der erste Lauf sichern musste (ungelandet); ein gelandeter Zweig steht nie im Vermerk
-                paare = _ruhe_paare_ungelandet(naht, s, remote[s.art])
-                if not paare and not any(ungelandet for _, ungelandet in zweige[s.art]):
-                    continue         # Sammel-Nachbesserung 2 (cr-2): "Seite leer" (nichts Ungelandetes lokal oder auf origin) ist kein Teilzustand
-                lokal_offen = [z for z, ungelandet in zweige[s.art] if ungelandet
-                               and not any(naht.git("merge-base", "--is-ancestor", z, sha, erlaubt=(0, 1),
-                                                    cwd=s.haupt).returncode == 0 for _, sha in remote[s.art])]
-                if lokal_offen or not any(paare <= m and any(p.startswith(code.praefix) for p in m) for m in marken):
-                    raise Abbruch(f"Teilzustand nicht belegt: der {s.art}-Ordner fehlt, aber sein Zweig steht nicht auf "
-                                  "origin oder der Ruhe-Vermerk trägt nicht die Paare beider Repos; nichts geräumt")
-    daten = naht.orca("worktree", "list")
-    if daten["truncated"] is not False or not isinstance(daten["hostScope"]["omittedHostIds"], list):
-        raise Abbruch("Orca-Liste unvollstaendig; nichts geändert")
-    reste = [e for e in daten["worktrees"] if e["branch"] is not None and e.get("hostId", "local") == "local"
-             and re.fullmatch(rf"refs/heads/ticket/{re.escape(nr)}-.+", e["branch"])
-             and isinstance(e["path"], str) and e["path"] and not os.path.lexists(e["path"])]
-    rest_pfade = [e["path"] for e in reste]
-    if rest_pfade:   # Sammel-Nachbesserung 5 (gc-e47164ea7d1c-r0-s1-v0-4): Resteintraege fehlender Ordner wie vorhandene Ordner pruefen
-        sitzung, grund = _stand_im_ordner(naht, rest_pfade)
-        if grund is not None:
-            raise Abbruch(f"Orca-Zustand nicht bestimmbar: {grund}; nichts geändert")
-        if sitzung is not None:
-            raise KindArbeitet("Kind arbeitet wieder (Orca-Rest ohne Ordner); nichts geschlossen, nichts geräumt")
-        if any(naht.terminale_im(p) for p in rest_pfade):
-            raise Abbruch("Lebendes Terminal im Orca-Rest ohne Ordner; nichts geändert")
-    if not vorhanden and not reste and not any(zweige.values()) and not lage.hat_marke:
-        paare = set().union(*(_ruhe_paare_ungelandet(naht, s, remote[s.art]) for s in seiten))   # Runde 3 (gc-s0-v0-1): wie der Teilzustand
-        if marken if not paare else any(paare <= m for m in marken):
-            return f"#{nr}: ruht schon"
+    if not vorhanden and not ordnerlos_erlaubt:
+        ordnerlos_pruefen(naht, nr, "ruhen")
+    merker, gewartet, vorab = _WarteMerker(), None, None
+    while True:
+        belege = {}
+        for s in vorhanden:
+            daten = orca_liste(naht, lokaler_pfad=s.ordner)
+            belege[norm(s.ordner)] = lokal_belegt(daten, ordner=s.ordner)
+        try:
+            sid, person = _ruhe_abwarten(naht, [s.ordner for s in vorhanden], vorab, merker, belege=belege)
+        except KeyboardInterrupt:
+            raise RuheAbgebrochen("ruhen beim Warten abgebrochen; nichts geaendert") from None
+        if person:
+            raise KindArbeitet("Kind arbeitet wieder; nichts geschlossen, nichts geraeumt")
+        gewartet, vorab = sid or gewartet, None
+        lage = _ruhe_ticket(naht, nr)                                                   # P3
+        _ruhe_notiz_pflicht(lage)                                                       # P4
+        for s in seiten:                                                                # P5
+            naht.git("fetch", "origin", cwd=s.haupt)
+        repo_wurzeln = orca_repo_wurzeln(naht) if vorhanden else {}
+        fremd = [p for p in naht.werkstuecke(nr) if norm(p) != norm(papier.ordner or "")]
+        if fremd:
+            raise Abbruch("Werkstueck vorhanden; nichts geändert")
+        agenten_aus(naht.orca("agent", "list"), "nichts geraeumt", lokal=True)
+        try:
+            befund = {s.art: _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln) for s in vorhanden}  # P6, P7
+        except KindArbeitet as exc:
+            if isinstance(exc.sitzung, dict) and exc.sitzung.get("state") == "working":
+                vorab = exc.sitzung.get("orcaSessionId") or "ohne Id"
+                continue
+            raise
+        zweige = {s.art: _ticket_zweige(naht, nr, s.haupt) for s in seiten}
+        remote = {s.art: _remote_ticket_zweige(naht, nr, s.haupt) for s in seiten}
+        marken = _ruht_marken(lage.kommentare, nr)
+        if vorhanden:
+            for s in seiten:
+                if s.ordner is None:     # Teilzustand: nur belegt, wenn Zweig auf origin UND ein Vermerk beide Seiten traegt
+                    # Runde 2, cr-3: nur Zweige, die der erste Lauf sichern musste (ungelandet); ein gelandeter Zweig steht nie im Vermerk
+                    paare = _ruhe_paare_ungelandet(naht, s, remote[s.art])
+                    if not paare and not any(ungelandet for _, ungelandet in zweige[s.art]):
+                        continue         # Sammel-Nachbesserung 2 (cr-2): "Seite leer" (nichts Ungelandetes lokal oder auf origin) ist kein Teilzustand
+                    lokal_offen = [z for z, ungelandet in zweige[s.art] if ungelandet
+                                   and not any(naht.git("merge-base", "--is-ancestor", z, sha, erlaubt=(0, 1),
+                                                        cwd=s.haupt).returncode == 0 for _, sha in remote[s.art])]
+                    if lokal_offen or not any(paare <= m and any(p.startswith(code.praefix) for p in m) for m in marken):
+                        raise Abbruch(f"Teilzustand nicht belegt: der {s.art}-Ordner fehlt, aber sein Zweig steht nicht auf "
+                                      "origin oder der Ruhe-Vermerk trägt nicht die Paare beider Repos; nichts geräumt")
+        daten = naht.orca("worktree", "list")
+        if daten["truncated"] is not False or not isinstance(daten["hostScope"]["omittedHostIds"], list):
+            raise Abbruch("Orca-Liste unvollstaendig; nichts geändert")
+        reste = [e for e in daten["worktrees"] if e["branch"] is not None and e.get("hostId", "local") == "local"
+                 and re.fullmatch(rf"refs/heads/ticket/{re.escape(nr)}-.+", e["branch"])
+                 and isinstance(e["path"], str) and e["path"] and not os.path.lexists(e["path"])]
+        rest_pfade = [e["path"] for e in reste]
+        belege.update({norm(p): True for p in rest_pfade})  # frischer lokaler Orca-Rest mit fehlendem Pfad
+        arbeit_pfade = [s.ordner for s in vorhanden] + rest_pfade
+        try:
+            neu = _ruhe_arbeit_pruefen(naht, nr, arbeit_pfade, False,
+                                       ordner=[s.ordner for s in vorhanden], merker=merker, belege=belege)
+        except KeyboardInterrupt:
+            raise RuheAbgebrochen("ruhen beim Warten abgebrochen; nichts geraeumt") from None
+        if neu:
+            gewartet = neu or gewartet
+            continue  # Notiz, Koepfe und beide Seiten nach dem Warten neu lesen
+        if any(naht.terminale_im(p, lokaler_beleg=belege[norm(p)]) for p in rest_pfade):
+            raise Abbruch("Lebendes Terminal im Orca-Rest ohne Ordner; nichts geaendert")
+        if not vorhanden and not reste and not any(zweige.values()) and not lage.hat_marke:
+            paare = set().union(*(_ruhe_paare_ungelandet(naht, s, remote[s.art]) for s in seiten))   # Runde 3 (gc-s0-v0-1): wie der Teilzustand
+            if marken if not paare else any(paare <= m for m in marken):
+                return f"#{nr}: ruht schon"
+        break
     kopf = {a: naht.git("rev-parse", "HEAD", cwd=b[3].pfad).stdout.strip() for a, b in befund.items()}  # W4-Bindung
     plaene = {s.art: _ruhe_sichern_planen(naht, nr, zweige[s.art], lage.epoche, s.haupt, ks_bau=True)
               for s in seiten}                                                       # P8, P9 lesend, beide Seiten vor der ersten Wirkung
@@ -3188,62 +4951,115 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None):
     fertig = _ruhe_vermerk(naht, nr, lage, vermerk, wort)                           # W1
     marke_ab = _ruhe_marke_ab(naht, nr, lage)                                       # W2
     fortsetzung = fertig and not lage.hat_marke
+    vorab, geraeumt, registrierungen = None, set(), []
+
+    def stand():
+        weg = [s for s in vorhanden if not os.path.lexists(s.ordner)]
+        fakten = [f"{s.art}-Ordner weg" for s in weg] + list(registrierungen)
+        return fakten, bool(weg)
+
     try:
-        if vorhanden or rest_pfade:                                                 # W3
-            _ruhe_arbeit_pruefen(naht, nr, [s.ordner for s in vorhanden] + rest_pfade, marke_ab,
-                                 ordner=[s.ordner for s in vorhanden])
-        for s in seiten:                                                            # W4 bis W6: Papier zuerst
-            namen = {l: n for l, n, _ in sich[s.art] if l}
-            if s.ordner is None:
-                for e in reste:   # Orca-Rest ohne Ordner: Papier am erwarteten Pfad, alles andere gehoert zum Code
-                    if (norm(e["path"]) == norm(papier.soll)) == (s.art == "papier"):
-                        _orca_rest_raeumen(naht, nr, e, vorbereitet="Marke ab, Zweig gesichert")
-                _ruhe_registrierung_austragen(naht, s)       # Runde 2, cr-2: von Hand geloeschter, noch registrierter Ordner
-                _ruhe_zweige_raeumen(naht, nr, zweige[s.art], namen, s.haupt)
+        while True:
+            gewartet = _ruhe_arbeit_pruefen(
+                naht, nr, arbeit_pfade, marke_ab, ordner=[s.ordner for s in vorhanden],
+                vorab=vorab, merker=merker, stand=stand, belege=belege) or gewartet  # W3
+            vorab = None
+            try:
+                for s in seiten:  # W4 bis W6: Papier zuerst, fertige Seiten beim W5-Wiederlauf nicht doppelt raeumen
+                    if s.art in geraeumt:
+                        continue
+                    namen = {l: n for l, n, _ in sich[s.art] if l}
+                    if s.ordner is None:
+                        for e in reste:
+                            if (norm(e["path"]) == norm(papier.soll)) == (s.art == "papier"):
+                                _orca_rest_raeumen(
+                                    naht, nr, e, vorbereitet="Marke ab, Zweig gesichert",
+                                    arbeitet=lambda: _ruhe_w5_lesen(
+                                        naht, nr, arbeit_pfade, marke_ab, stand, belege=belege))
+                        _ruhe_registrierung_austragen(naht, s)
+                        registrierungen.append(f"{s.art}-Git-Eintrag geprueft/ausgetragen")
+                    else:
+                        _, eintrag, beleg, z = befund[s.art]
+                        ordner_sauber_pruefen(naht, z, kopf[s.art])  # W4
+                        if naht.git("rev-parse", "HEAD", cwd=s.ordner).stdout.strip() != kopf[s.art]:
+                            raise Abbruch("HEAD seit der Sicherung bewegt; nichts geraeumt")
+                        try:
+                            naht.orca("worktree", "rm", "--worktree", "id:" + eintrag["id"])
+                        except (Abbruch, OSError) as exc:
+                            sid = _ruhe_w5_lesen(naht, nr, arbeit_pfade, marke_ab, stand, belege=belege)
+                            if sid:
+                                raise _ErneutWarten(sid) from exc
+                            handgriff = f"orca worktree rm --worktree id:{eintrag['id']}"
+                            hinweis = _handgriff_ablegen(nr, handgriff, "Marke ab, Zweig gesichert", "Orca verweigert rm")
+                            raise Abbruch(f"Handgriff: {handgriff}; Orca verweigert rm: {exc}; {hinweis}") from exc
+                        if os.path.isdir(s.ordner):
+                            raise Abbruch("rm Exit 0, Ordner noch da")
+                        if eintrag_finden(orca_eintraege(
+                                naht, "Orca-Liste unvollstaendig; Raeum-Ergebnis nicht belegbar",
+                                lokaler_pfad=s.ordner, beleg=beleg), s.ordner):
+                            raise Abbruch("Orca-Eintrag nach rm noch da")
+                    _ruhe_zweige_raeumen(naht, nr, zweige[s.art], namen, s.haupt)
+                    geraeumt.add(s.art)
+            except _ErneutWarten as erneut:
+                vorab = str(erneut)
                 continue
-            _, eintrag, beleg, z = befund[s.art]
-            ordner_sauber_pruefen(naht, z, kopf[s.art])                             # W4
-            if naht.git("rev-parse", "HEAD", cwd=s.ordner).stdout.strip() != kopf[s.art]:
-                raise Abbruch("HEAD seit der Sicherung bewegt; nichts geraeumt")
-            try:                                                                    # W5
-                naht.orca("worktree", "rm", "--worktree", "id:" + eintrag["id"])
-            except (Abbruch, OSError) as exc:
-                handgriff = f"orca worktree rm --worktree id:{eintrag['id']}"
-                hinweis = _handgriff_ablegen(nr, handgriff, "Marke ab, Zweig gesichert", "Orca verweigert rm")
-                raise Abbruch(f"Handgriff: {handgriff}; Orca verweigert rm: {exc}; {hinweis}") from exc
-            if os.path.isdir(s.ordner):
-                raise Abbruch("rm Exit 0, Ordner noch da")
-            if eintrag_finden(orca_eintraege(
-                    naht, "Orca-Liste unvollstaendig; Raeum-Ergebnis nicht belegbar",
-                    lokaler_pfad=s.ordner, beleg=beleg), s.ordner):
-                raise Abbruch("Orca-Eintrag nach rm noch da")
-            _ruhe_zweige_raeumen(naht, nr, zweige[s.art], namen, s.haupt)           # W6
-    except KindArbeitet:
+            break
+    except KeyboardInterrupt:
+        _ruhe_abbrechen(naht, nr, marke_ab, stand, "ruhen beim Warten abgebrochen", RuheAbgebrochen)
+    except (KindArbeitet, RuheAbgebrochen, _ZustandAbbruch):
         raise
     except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
         text = f"Marke ab · {exc}"
+        fakten, _ = stand()
+        if fakten:
+            text += " · bereits: " + ", ".join(fakten)
         stehen = [s.ordner for s in vorhanden if os.path.isdir(s.ordner)]
         if stehen:
             text += " · " + halter_nach_fehler(naht, nr, stehen[0], text)
         raise Abbruch(text + "; derselbe Befehl setzt fort") from exc
-    return _ruhe_ergebnis(naht, nr, lage, vermerk, fortsetzung)                     # W7
+    return _ruhe_ergebnis(naht, nr, lage, vermerk, fortsetzung, gewartet)  # W7
 
 
-def _stand_im_ordner(naht, ordner_liste):
+def _stand_im_ordner(naht, ordner_liste, rang=False, *, belege=None):
     """E7.12f: (arbeitende Sitzung, None) · (None, None) bei Ruhe · (None, Grund) wenn nicht bestimmbar.
 
     `arbeitende_sitzungen` liefert je Ordner die Sitzungen mit `working`/`blocked`/`waiting`;
     ein fehlender/unbekannter Zustand oder ein Orca-Ausfall kommt als Ausnahme und wird hier zu
     einem Grund - der Aufrufer entscheidet nach Lesung (vor jeder Wirkung: Abbruch; bei der
-    zweiten/dritten Lesung: wie "arbeitet", Vorgabe (d))."""
-    try:
-        for ordner in ordner_liste:
-            treffer = arbeitende_sitzungen(naht, ordner)
-            if treffer:
-                return treffer[0], None
-        return None, None
-    except (Abbruch, OSError) as exc:          # OrcaAusfall ist ein Abbruch
-        return None, str(exc)
+    zweiten/dritten Lesung: wie "arbeitet", Vorgabe (d)).
+
+    Vorgabe (`rang=False`): wie 3ecfa0e717 - erster Treffer oder erster Lesefehler, in Pfad-Reihenfolge
+    (`ende`, `ende --alle-pruefen`, Rest-Pruefung: ein Lesefehler wird dort als "uebersprungen" behandelt).
+    Nur `ruhen` (P6, W3) setzt `rang=True` (#4649 E12, Audit Runden 4, 6 und 9): `blocked`/`waiting` in
+    irgendeinem lesbaren Pfad > irgendein Pfad unlesbar > erste `working`-Sitzung > Ruhe. Ein Lesefehler
+    in einem Pfad verdeckt keine Person-Sitzung eines anderen; eine `working`-Sitzung keinen Lesefehler.
+
+    `belege` (M1, #4614) ordnet je normiertem Ordner den begruendeten lokalen Beleg zu und wird an die Lesungen
+    durchgereicht; ohne Zuordnung gilt der Ordner als ohne Beleg (altes Verhalten)."""
+    if not rang:
+        try:
+            for ordner in ordner_liste:
+                treffer = arbeitende_sitzungen(naht, ordner, beleg=None if belege is None else belege.get(norm(ordner)))
+                if treffer:
+                    return treffer[0], None
+            return None, None
+        except (Abbruch, OSError) as exc:          # OrcaAusfall ist ein Abbruch
+            return None, str(exc)
+    erster, grund = None, None
+    for ordner in ordner_liste:
+        try:
+            treffer = arbeitende_sitzungen(naht, ordner, beleg=None if belege is None else belege.get(norm(ordner)))
+        except (Abbruch, OSError) as exc:
+            grund = grund or str(exc)
+            continue
+        for t in treffer:
+            if t.get("state") in ("blocked", "waiting"):
+                return t, None
+        if treffer and erster is None:
+            erster = treffer[0]
+    if grund is not None:
+        return None, grund
+    return erster, None
 
 
 def _wieder_oeffnen(naht, nr, kommentar):
@@ -3638,16 +5454,22 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
     if loeschen and eintrag is None:
         raise Abbruch(f"Orca-Eintrag fehlt fuer {pfad}; nichts geaendert")
     beleg_steuer = lokal_belegt(daten, ordner=pfad)
-    werk_beleg = {norm(w.ziel.pfad): lokal_belegt(daten, ordner=w.ziel.pfad) for w in b.werkstuecke}
+    werk_beleg = {norm(w.ziel.pfad): werkstueck_lokal_belegt(naht, w, daten)
+                  for w in b.werkstuecke}
     if loeschen and daten["hostScope"]["omittedHostIds"]:
         fehlend = [str(w.ziel.pfad) for w in b.werkstuecke if not werk_beleg[norm(w.ziel.pfad)]]
         if fehlend:
             raise Abbruch("Orca-Liste unvollstaendig; Werkstueck " + ", ".join(fehlend)
                           + " nicht nachweislich lokal; nichts geaendert")
     pruef_ordner = [pfad, *(w.ziel.pfad for w in b.werkstuecke)]
+    # M1 (#4614): die schon begruendeten lokalen Belege je Ordner gehen an alle Lesungen
+    # (Lesen 1/2/3) durch; ausgelassene Fremdhosts werden damit nur mit Beleg uebergangen.
+    belege = {norm(pfad): beleg_steuer}
+    for w in b.werkstuecke:
+        belege.setdefault(norm(w.ziel.pfad), werk_beleg[norm(w.ziel.pfad)])
     # Lesen 1 vor jeder Wirkung (auch vor der Protokoll-Zeile und vor `gh issue close`): vor
     # Lesen 1 liegt keine Wirkung, deshalb stimmt hier "nichts geschlossen, nichts geraeumt".
-    sitzung, lese_grund = _stand_im_ordner(naht, pruef_ordner)
+    sitzung, lese_grund = _stand_im_ordner(naht, pruef_ordner, belege=belege)
     if lese_grund is not None:
         raise Abbruch(f"Orca-Zustand nicht bestimmbar ({lese_grund}); nichts geschlossen, nichts geraeumt")
     if sitzung is not None:
@@ -3772,15 +5594,16 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
             # Ohne Werkstuecke ist die erste Raeum-Wirkung `worktree rm`; dann faellt Lesen 2 mit
             # Lesen 3 zu einer Lesung zusammen (Plan: 2 Abfragen je Ordner ohne Werkstueck).
             if b.werkstuecke:
-                sitzung, lese_grund = _stand_im_ordner(naht, pruef_ordner)
+                sitzung, lese_grund = _stand_im_ordner(naht, pruef_ordner, belege=belege)
                 if sitzung is not None or lese_grund is not None:
                     spaeterer_stopp(sitzung, lese_grund)
                 for w in b.werkstuecke:
                     raeumwirkungen.append(w.ziel.pfad)
+                    w.steuer_id = eintrag["id"] if eintrag else None
                     werkstueck_raeumen(naht, w, werk_beleg[norm(w.ziel.pfad)])
                     geraeumt.append(str(w.ziel.pfad))
             # Lesen 3 unmittelbar vor `orca worktree rm` (Steuer-Ordner; Werkstuecke sind geraeumt).
-            sitzung, lese_grund = _stand_im_ordner(naht, [pfad])
+            sitzung, lese_grund = _stand_im_ordner(naht, [pfad], belege=belege)
             if sitzung is not None or lese_grund is not None:
                 spaeterer_stopp(sitzung, lese_grund)
             if b.sicherung:
@@ -3793,7 +5616,11 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
             raeumwirkungen.append(pfad)
             naht.orca(*rm_args)
             ordner = "noch da" if os.path.isdir(pfad) else "weg"
-            zweig = "noch da" if naht.git("branch", "--list", b.ziel.zweig, **steuer_cwd(b.ziel)).stdout.strip() else "weg"
+            zweig_ergebnis = naht.git("branch", "--list", b.ziel.zweig, **steuer_cwd(b.ziel))
+            warn = lesung_vollstaendig(zweig_ergebnis, f"branch --list {b.ziel.zweig}")
+            if warn:
+                raise Abbruch(f"Zweig-Lesung unvollständig: {warn}; nichts als geraeumt belegt")
+            zweig = "noch da" if zweig_ergebnis.stdout.strip() else "weg"
             rest = eintrag_finden(orca_eintraege(
                 naht, "Orca-Liste unvollstaendig; Raeum-Ergebnis nicht belegbar",
                 lokaler_pfad=pfad, beleg=beleg_steuer), pfad)
@@ -3809,8 +5636,12 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
                 raise Abbruch("Loeschung nicht vollstaendig belegt (rm Exit 0, Ordner noch da)" if ordner == "noch da"
                               else "Loeschung nicht vollstaendig belegt; M1/M2/M3 pruefen, erneut ende aufrufen")
             if b.werkstuecke:
-                grund = "Werkstuecke weg (Pfad, Zweig, Orca-Eintrag): " + ", ".join(
-                    str(w.ziel.pfad) for w in b.werkstuecke)
+                teile = ["Werkstuecke weg (Pfad, Zweig, Orca-Eintrag): " + ", ".join(
+                    str(w.ziel.pfad) for w in b.werkstuecke)]
+                if any(w.rest and not w.ordner_weg for w in b.werkstuecke):
+                    teile.append("Rest ohne Git-Verknüpfung geräumt")
+                teile.extend(w.hinweis for w in b.werkstuecke if w.hinweis)
+                grund = "; ".join(teile)
         else:
             if unbekannt:
                 grund = "Unbekannte ignorierte Dateien; Liste an Hans, Loeschen erst mit --hans-wort"
@@ -3844,13 +5675,14 @@ def nachzug_ohne_worktree(naht, nr, wort, lesend, verworfen=False, handgriffe=No
     return ohne_ordner_beenden(naht, nr, wort, lesend, verworfen=verworfen, handgriffe=handgriffe)
 
 
-def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handgriffe=None):
+def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handgriffe=None, *, ordnerlos_erlaubt=False):
     """Gemeinsamer Abschluss ohne registrierten Steuer-Ordner oder Werkstueck.
 
-    Kein Ordner wird geraten oder geloescht. Ausgelassene Hosts sind deshalb kein
-    Loeschrisiko, werden aber genannt; Schema/truncated und sichtbare Ticket-Reste
-    bleiben hart. Ein CLOSED-Nachzug behauptet keinen unbekannten physischen Pfad.
+    Kein Ordner wird geraten oder geloescht. Vor jeder Wirkung belegt der Aufrufer
+    die vollstaendige Fernsicht; ein CLOSED-Nachzug behauptet keinen unbekannten Pfad.
     """
+    if not ordnerlos_erlaubt:
+        ordnerlos_pruefen(naht, nr, "ende")
     if verworfen:
         if lesend or not wort or not wort.strip():
             raise Abbruch("--verworfen braucht --hans-wort und einen wirkenden Lauf")
@@ -3895,12 +5727,15 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
     if zustand not in ("OPEN", "CLOSED"):
         raise Abbruch(f"Ticket #{nr}: ungueltiger Zustand {zustand}")
     zweige = naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)").stdout.splitlines()
-    reste = [e for e in daten["worktrees"]
-             if e["branch"] is not None
-             and re.fullmatch(rf"refs/heads/ticket/{re.escape(nr)}-.+", e["branch"])]
-    if reste:
-        raise Abbruch(f"Ticket #{nr}: kein Git-Worktree, aber Zustand {zustand}, "
-                      f"Zweige {zweige!r}, {len(reste)} Orca-Reste; nichts geaendert")
+    eintrag = orca_eintrag_ohne_ordner(naht, daten, nr)
+    if eintrag is not None:
+        # E5: Die Fernsicht erlaubt nur den ordnerlosen Einstieg. Host, Repo,
+        # fehlender Pfad, Sitzungen und Terminals werden am Rest-Rechner belegt.
+        verworfen_vorpruefung(naht, Ziel(Path(eintrag["path"]),
+                                        eintrag["branch"].removeprefix("refs/heads/")), nr,
+                              daten=daten, praxis=False, belege={norm(eintrag["path"]): True})
+        if naht.terminale_im(eintrag["path"], lokaler_beleg=True):
+            raise Abbruch("Lebendes Terminal im Orca-Rest; nichts geschlossen oder geraeumt")
     sitzungen = naht.orca("agent", "list")
     # Kein Ordner und keine Ordner-Loeschung: nur hier duerfen fremde Hosts ohne
     # lokal_belegt fehlen. Der Ordner-Weg behaelt seinen Beleg vor jeder Wirkung.
@@ -3982,6 +5817,23 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
             beleg = wort if wort else f"Halte-Tafel abschluss={st} ({herkunft})"
             handgriffe_wirken(naht, nr, handgriff_plan, erzwingen=st in ("semi", "aus"))
             naht.gh("issue", "close", nr, "--comment", beleg)
+        if eintrag is not None:
+            # Nach dem Schliessen frisch lesen: ein inzwischen angelegter Pfad
+            # oder eine wieder arbeitende Sitzung darf nicht mitgeraeumt werden.
+            # Derselbe zuvor lokal belegte Rest; truncated bleibt hart gesperrt.
+            # Anschliessend Host/Repo/Fehlpfad erneut pruefen, bevor rm wirken darf.
+            frisch = orca_liste(naht, beleg=True)
+            rest = orca_eintrag_ohne_ordner(naht, frisch, nr)
+            if rest is not None and (rest["id"], rest["path"]) != (eintrag["id"], eintrag["path"]):
+                raise Abbruch("Orca-Rest inzwischen geaendert; nichts geraeumt")
+            if os.path.lexists(eintrag["path"]):
+                raise Abbruch("Pfad inzwischen vorhanden; nichts geraeumt")
+            verworfen_vorpruefung(naht, Ziel(Path(eintrag["path"]),
+                                            eintrag["branch"].removeprefix("refs/heads/")), nr,
+                                  daten=frisch, praxis=False, belege={norm(eintrag["path"]): True})
+            if naht.terminale_im(eintrag["path"], lokaler_beleg=True):
+                raise Abbruch("Lebendes Terminal im Orca-Rest; nichts geraeumt; derselbe Befehl setzt fort")
+            _orca_rest_raeumen(naht, nr, rest)
         for zweig in zweige:
             restzweig_entfernen(naht, zweig)
         for zweig in klon_zweige:
@@ -3989,7 +5841,8 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
         warnung = abschluss_nachziehen(naht, nr)
     nachzug = "Nur Abschluss-Nachzug; alter physischer Pfad nicht mehr feststellbar" if zustand == "CLOSED" else ""
     tor_hinweis = tor if "entfaellt" in tor else ""  # #4324: entfallenes Tor offen ausweisen
-    return ergebnis(nr, "zu", "nicht registriert", "noch da" if lesend and (zweige or klon_zweige) else "weg", "weg", "unbekannt",
+    return ergebnis(nr, "zu", "nicht registriert", "noch da" if lesend and (zweige or klon_zweige) else "weg",
+                    "noch da" if lesend and eintrag is not None else "weg", "unbekannt",
                     "; ".join(filter(None, (nachzug, tor_hinweis, warnung, hinweis))))
 
 
@@ -4064,7 +5917,7 @@ def sitzungs_prompt(rolle, nr, titel, ordner):
 
 
 # --- E7.12f: arbeitet im Ordner wieder eine Sitzung? ---------------------------------------------------------
-def arbeitende_sitzungen(naht, ordner, *, zeit=None):
+def arbeitende_sitzungen(naht, ordner, *, zeit=None, beleg=None):
     """Sitzungen in `ordner`, deren Orca-Zustand "arbeitet" heisst (E7.12f (i)).
 
     Wert: `working`, `blocked`, `waiting` = arbeitet - dieselbe Deutung wie `lage` und
@@ -4074,10 +5927,15 @@ def arbeitende_sitzungen(naht, ordner, *, zeit=None):
     Fehlt `state` oder ist er unbekannt, ist das ein `Abbruch` - "kein Raeumen auf ungepruefter
     Grundlage" (wie `sitzungen_teilen`); ein Orca-Ausfall kommt als `OrcaAusfall` und bleibt ein
     `Abbruch`. `zeit` (nur der Hook des Schliessen-Angebots) geht an die eine Abfrage
-    (`naht.sitzungen_im`; Wert aus M47: 0,51 bis 0,62 s je Aufruf, [G] 2026-12-02).
+    (`naht.sitzungen_im`; Wert aus M47: 0,51 bis 0,62 s je Aufruf, [G] 2026-12-02). `beleg`
+    (M1, #4614) ist der begruendete lokale Beleg des Ordners aus dem Loesch-Weg; ohne ihn
+    behalten die anderen Aufrufer ihr Verhalten (kein Selektor-Fallback).
     """
-    sitzungen = (naht.sitzungen_im(ordner) if zeit is None
-                 else naht.sitzungen_im(ordner, zeit=zeit))
+    # M1 (#4614): der Beleg geht nur durchgereicht an die Lesung; ohne Beleg bleibt die alte
+    # Aufrufform (auch Fakes ohne den kw-Parameter antworten wie bisher).
+    zusatz = {} if beleg is None else {"lokaler_beleg": beleg}
+    sitzungen = (naht.sitzungen_im(ordner, **zusatz) if zeit is None
+                 else naht.sitzungen_im(ordner, zeit=zeit, **zusatz))
     arbeitend = []
     for sitzung in sitzungen:
         sid = sitzung.get("orcaSessionId") if isinstance(sitzung, dict) else None
@@ -4228,8 +6086,17 @@ def ticket_ordner(eintraege, werkstuecke):
     `ende` - Orca-Kind (`werkstueck_eltern`) oder Platten-Suche (`werkstuecke`, Vergleich ueber den
     normierten Pfad; Alt-Werkstuecke ohne Eltern-Verweis). Andere Mehrfachtreffer bleiben mehrdeutig.
     """
-    ordner = {}
-    nach_id = {e["id"]: e for e in eintraege if isinstance(e, dict) and isinstance(e.get("id"), str)}
+    return {nr: funde[0]["path"] if len(funde) == 1 else [e["path"] for e in funde]
+            for nr, funde in _ticket_eintraege(eintraege, werkstuecke).items()}
+
+
+def _ticket_eintraege(eintraege, werkstuecke, selektoren=None):
+    """Gemeinsame Steuer-Auswahl, mit Original-Eintraegen und Host-getrennten Eltern-Ids."""
+    ordner, nach_host = {}, {}
+    for e in eintraege:
+        if isinstance(e, dict) and isinstance(e.get("id"), str):
+            sel = selektoren.selektor(e) if selektoren is not None else ()
+            nach_host.setdefault(sel, {})[e["id"]] = e
     for eintrag in eintraege:
         if not isinstance(eintrag, dict) or not isinstance(eintrag.get("path"), str):
             raise Abbruch("Orca-Worktree-Liste unlesbar: Eintrag ohne Pfad")
@@ -4242,14 +6109,12 @@ def ticket_ordner(eintraege, werkstuecke):
         if not treffer:
             continue
         pfad = eintrag["path"]
+        sel = selektoren.selektor(eintrag) if selektoren is not None else ()
+        nach_id = nach_host.get(sel, {})
         if (werkstueck_eltern(nach_id, eintrag) is not None
                 or norm(pfad) in platten_werkstuecke(werkstuecke, treffer.group(1))):
             continue
-        if treffer.group(1) in ordner:
-            vorher = ordner[treffer.group(1)]
-            ordner[treffer.group(1)] = (vorher if isinstance(vorher, list) else [vorher]) + [pfad]
-        else:
-            ordner[treffer.group(1)] = pfad
+        ordner.setdefault(treffer.group(1), []).append(eintrag)
     return ordner
 
 
@@ -4567,33 +6432,64 @@ def titel_pruefung(naht, args):
     return treffer
 
 
-def lage_eintraege(naht, bei_luecke):
-    """Worktree-Eintraege fuer `lage` samt Host-Selektor je Fremd-Host-Pfad (nur lesend).
+class _EintragHerkunft:
+    """Vollstaendige Herkunft der gehaltenen Eintraege; unbekannt ist niemals lokal."""
+
+    def __init__(self):
+        self._eintraege = {}
+
+    def eintragen(self, eintrag, selektor):
+        self._eintraege[id(eintrag)] = (eintrag, selektor)
+
+    def selektor(self, eintrag):
+        try:
+            original, selektor = self._eintraege[id(eintrag)]
+        except KeyError as exc:
+            raise Abbruch("Herkunft des Orca-Eintrags unbekannt; nicht als lokal verwendbar") from exc
+        assert original is eintrag  # Referenz halten: keine Wiederverwendung einer Objekt-Id.
+        return selektor
+
+    def uebernehmen(self, original, kopie):
+        self.eintragen(kopie, self.selektor(original))
+
+
+def lage_eintraege(naht, bei_luecke, *, spiegel_hinweis=True):
+    """Worktree-Eintraege fuer `lage` samt Host-Selektor je Eintrag (nur lesend).
 
     Ausgelassene Hosts (`hostScope.omittedHostIds`, Normalfall bei gekoppeltem Zweitrechner) brechen
     `lage` nicht mehr ab: ihr Selektor aus `omittedHostSelectors` (z. B. `--environment razer`) laedt
     ihre Liste nach (`orca worktree list <selektor>`); der Sitzungszustand ihrer Ordner wird ueber
     denselben Selektor gefragt. Die nachgeladene Antwort wird voll geprueft (truncated false, Schema
-    lesbar); fuehrt sie selbst ausgelassene Hosts, ist das die Spiegel-Sicht dieses Rechners (sie
+    lesbar); vorhandenes hostScope.hostIds muss genau ["local"] sein, sonst lauter Abbruch
+    mit Host-Id (fehlendes hostIds bleibt als aeltere Form erlaubt). Zwei ausgelassene Host-Ids
+    mit demselben Selektor brechen erst nach einer zweiten geladenen Liste mit beiden Host-Ids ab.
+    Fuehrt die Liste selbst ausgelassene Hosts, ist das die Spiegel-Sicht dieses Rechners (sie
     sieht die anderen Hosts, die sie nicht sieht) - sie wird hingenommen und mit einer Hinweis-Zeile
     auf stderr genannt, weil die Ids je Perspektive verschieden sind. Unlesbarer Selektor, gekuerzte
-    oder schema-kaputte Nachlade-Liste, Pfad-Doppelung zwischen Hosts: lauter Abbruch mit Host-Id.
+    oder schema-kaputte Nachlade-Liste, Pfad-Doppelung innerhalb einer Nachlade-Liste: lauter
+    Abbruch mit Host-Id. Gleiche Pfade auf verschiedenen Rechnern sind dagegen erlaubt.
     Ohne nutzbaren Selektor ist ein ausgelassener Host von hier wirklich nicht einsehbar, ebenso ein
     Fremd-Host bei `OrcaAusfall` beim Nachladen; beides wird in der dritten Rueckgabe gemeldet statt
     `lage` abzubrechen (lokaler Orca-Ausfall bleibt harter Abbruch).
-    Rueckgabe: (Eintraege, {normierter Pfad: Selektor-Argumente},
-    [(Host-Id, Selektor-Text, Grund, Art)] mit Art `unerreichbar` oder `kein-selektor`).
+    Rueckgabe: (Eintraege, _EintragHerkunft,
+    [(Host-Id, Selektor-Text, Grund, Art)]) mit Art `unerreichbar` oder `kein-selektor`.
+    Jeder Eintrag hat ausdrueckliche Herkunft (leerer Selektor = lokal); unbekannte Eintraege
+    brechen laut ab. Kopien muessen die Herkunft ausdruecklich uebernehmen. Die Zuordnung nutzt
+    Objekt-Identitaet, nicht Orcas perspektivabhaengige `hostId` oder Worktree-Id.
     Loesch-/Startpfade nutzen weiter `orca_liste` unveraendert."""
     daten = naht.orca("worktree", "list")
     if daten["truncated"]:
         raise Abbruch(bei_luecke)
     omitted = daten["hostScope"]["omittedHostIds"]
+    selektoren = _EintragHerkunft()
+    for e in daten["worktrees"]:
+        selektoren.eintragen(e, ())
     if not omitted:
-        return daten["worktrees"], {}, []
-    eintraege, selektoren, nicht_eingesehen = list(daten["worktrees"]), {}, []
-    lokal = {norm(e["path"]) for e in eintraege if isinstance(e, dict) and isinstance(e.get("path"), str)}
+        return daten["worktrees"], selektoren, []
+    eintraege, nicht_eingesehen = list(daten["worktrees"]), []
     roh = daten["hostScope"].get("omittedHostSelectors")
     fuer = {}
+    host_je_selektor = {}
     for s in roh if isinstance(roh, list) else []:
         if isinstance(s, dict) and isinstance(s.get("hostId"), str):
             fuer[s["hostId"]] = s.get("selector")
@@ -4615,27 +6511,253 @@ def lage_eintraege(naht, bei_luecke):
         except OrcaAusfall as exc:
             nicht_eingesehen.append((host, text, str(exc), "unerreichbar"))
             continue
+        if sel in host_je_selektor:
+            raise Abbruch(f"{bei_luecke}: Hosts {host_je_selektor[sel]} und {host} fuehren "
+                          f"denselben Selektor {text}; Zuordnung nicht eindeutig")
+        host_je_selektor[sel] = host
         scope = fremd.get("hostScope") if isinstance(fremd, dict) else None
         if (not isinstance(fremd, dict) or fremd.get("truncated") is not False
                 or not isinstance(scope, dict) or not isinstance(fremd.get("worktrees"), list)
                 or not isinstance(scope.get("omittedHostIds"), list)):
             raise Abbruch(f"{bei_luecke}: Nachlade-Liste von Host {host} ({text}) gekuerzt oder "
                           "unvollstaendig")
+        if "hostIds" in scope and scope["hostIds"] != ["local"]:
+            raise Abbruch(f"{bei_luecke}: Nachlade-Liste von Host {host} ({text}): "
+                          "hostScope.hostIds ist nicht genau ['local']; "
+                          "Liste nicht auf den gefragten Rechner begrenzt")
         spiegel = scope["omittedHostIds"]
-        if spiegel:
+        if spiegel and spiegel_hinweis:
             print(f"Hinweis: Host {host} ({text}) fuehrt ausgelassene Hosts "
                   f"{', '.join(str(h) for h in spiegel)}; als Spiegel-Sicht hingenommen",
                   file=sys.stderr)
+        pfade = set()
         for e in fremd["worktrees"]:
             pfad = norm(e["path"]) if isinstance(e, dict) and isinstance(e.get("path"), str) else None
             if pfad is None:
                 raise Abbruch(f"{bei_luecke}: Eintrag ohne Pfad in der Liste von Host {host}")
-            if pfad in lokal or pfad in selektoren:
-                raise Abbruch(f"{bei_luecke}: Pfad {e['path']} kommt auf mehreren Hosts vor "
-                              f"(Host {host}); Zuordnung nicht eindeutig")
-            selektoren[pfad] = sel
+            if pfad in pfade:
+                raise Abbruch(f"{bei_luecke}: Pfad {e['path']} steht doppelt in der Liste von Host "
+                              f"{host}; Zuordnung nicht eindeutig")
+            pfade.add(pfad)
+            selektoren.eintragen(e, sel)
         eintraege += fremd["worktrees"]
     return eintraege, selektoren, nicht_eingesehen
+
+
+# 60 min: Plan W-FD-4, BAUCH nach gemessenem Host-Fehler (12,9 s).
+# Folge: bis zum Ablauf keine Abnahme bei fehlendem Ordner, auch wenn der Host schon zurueck ist.
+MARKEN_AUSFALL_S = 60 * 60
+# 20 s: Router W-FD-6; Messung 2026-12-19: razer scheitert nach 12,9 s,
+# hans-mini antwortet in 1,0 s. Abstand erhaelt den echten Fehlertext.
+# Ablauf = OrcaAusfall, Ausfall-Merker 60 min, nichts abnehmen;
+# Meldung nennt Rechner und Zeitgrenze. Fremd-Markenlisten und TicketOrdnerSuche
+# verwenden diese Grenze; bei auf gilt der Rechner danach als nicht einsehbar.
+# Keine Grenze fuer lokale Listen/lage.
+MARKEN_FREMD_ZEIT_S = 20
+MARKEN_AUSFALL_DATEI = "marken_host_ausfall.json"
+
+
+class _MarkenListen:
+    """Nur Listen-Grenze um lage_eintraege; dessen unveraenderter Weg bleibt fuer lage erhalten."""
+
+    def __init__(self, naht):
+        import ablage_zustand
+        self.naht = naht
+        self.ausfaelle = ablage_zustand.lies(MARKEN_AUSFALL_DATEI)
+        self.uebersprungen = set()
+        self.neu_ausgefallen = set()
+
+    def orca(self, *args):
+        import ablage_zustand
+        if len(args) == 2:
+            return self.naht.orca(*args)  # lokal nie aus einem alten Schnappschuss
+        umgebung = args[-1]
+        jetzt = time.time()
+        seit = self.ausfaelle.get(umgebung)
+        if isinstance(seit, (int, float)) and 0 <= jetzt - seit < MARKEN_AUSFALL_S:
+            self.uebersprungen.add(umgebung)
+            raise OrcaAusfall(f"Ausfall-Merker fuer {umgebung} (60 min)")
+        try:
+            return self.naht.orca(*args, zeit=MARKEN_FREMD_ZEIT_S)
+        except OrcaAusfall:
+            self.neu_ausgefallen.add(umgebung)
+            self.ausfaelle[umgebung] = jetzt
+            ablage_zustand.aendere(MARKEN_AUSFALL_DATEI,
+                                   lambda d: {**d, umgebung: jetzt})
+            raise
+
+
+def _marken_ordnersicht(listen):
+    """Frische Vollsicht: Steuer-Ordner, defekte Eintraege je Ticket, nicht gelesene Hosts."""
+    eintraege, selektoren, luecken = lage_eintraege(
+        listen, "Orca-Liste unvollstaendig; Marken-Abgleich abgebrochen", spiegel_hinweis=False)
+    # Numerische Steuer-Ordner bleiben auch bei Detached HEAD oder fremdem Zweig sichtbar.
+    # Nur hier ergaenzen; lage/ticket_ordner behalten ihren Vertrag und Werkstueck-Filter.
+    zuordnung, fremde_zweige = [], {}
+    for e in eintraege:
+        original = e
+        name = e["path"].replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        zweig = e.get("branch")
+        if re.fullmatch(r"[0-9]+", name):
+            treffer = TICKET_ZWEIG.fullmatch(zweig.removeprefix("refs/heads/")) if isinstance(zweig, str) else None
+            if zweig is not None and (treffer is None or treffer.group(1) != name):
+                fremde_zweige[id(e)] = zweig
+                # Der ausgecheckte Ticket-Zweig bleibt ebenfalls Eigentuemer dieses
+                # uneindeutigen Ordners; keine Marke einer der beiden Nummern aendern.
+                if treffer is not None:
+                    zuordnung.append(e)
+                e = dict(e, branch=f"ticket/{name}-fremdzweig")
+            elif zweig is None:
+                e = dict(e, branch=f"ticket/{name}-detached")
+        if e is not original:
+            selektoren.uebernehmen(original, e)
+            if id(original) in fremde_zweige:
+                fremde_zweige[id(e)] = fremde_zweige[id(original)]
+        zuordnung.append(e)
+    ordner = _ticket_eintraege(zuordnung, listen.naht.werkstuecke, selektoren)
+    steht, defekt, fremdzweig = set(), {}, {}
+    for nr, funde in ordner.items():
+        for eintrag in funde:
+            sel = selektoren.selektor(eintrag)
+            host = sel[-1] if sel else "lokal"
+            fehlt = eintrag.get("prunable") is True if sel else not os.path.lexists(eintrag["path"])
+            if fehlt:
+                defekt.setdefault(nr, []).append(host)
+            elif id(eintrag) in fremde_zweige:
+                fremdzweig.setdefault(nr, []).append(f"Host {host}: {fremde_zweige[id(eintrag)]}")
+            else:
+                steht.add(nr)
+    return steht, defekt, luecken, fremdzweig
+
+
+def marken_abgleich(naht, wirken=False, *, kurz=False):
+    """W-FD-4: laeuft aus Ordnern; nie Sitzungen lesen oder fremde Marken bei Unklarheit abnehmen.
+
+    Jede Korrektur hat Gegenlesung und frische Listen direkt vorher und nachher.
+    Setzen benutzt denselben zustandsgeprueften Pfad wie auf/start/ruhen; fehlt danach
+    der Ordner bei unklarer Sicht, wird nur die eigene Setzung zurueckgenommen.
+    Rueckgabe wie lage: (Zeilen, Host-Warnungen); keine Mengen-Grenze fuer Korrekturen.
+    kurz unterdrueckt nur ok und initial unklare Tickets ohne laeuft im Board-Nachzug.
+    """
+    from ticket_sitzung import (LABEL_LAEUFT, LAGE_TICKET_LIMIT,
+                               _laeuft_aendern_geprueft, laeuft_setzen_geprueft)
+    listen = _MarkenListen(naht)
+    sicht = _marken_ordnersicht(listen)
+    tickets = offene_tickets(naht, LAGE_TICKET_LIMIT)
+    zeilen, warnungen = [], []
+    unklar_je_host = {}
+
+    def bewerten(nr, stand):
+        steht, defekt, luecken, fremdzweig = stand
+        for h, t, g, art in luecken:
+            unklar_je_host.setdefault(h, (t, art, set()))
+            text = f"WARNUNG: {nicht_eingesehen_text(h, t, art)}: {g}; Marken-Liste unvollstaendig"
+            umgebung = selektor_umgebung(t)
+            bekannt = umgebung in listen.uebersprungen and umgebung not in listen.neu_ausgefallen
+            if text not in warnungen and not (kurz and bekannt):
+                warnungen.append(text)
+        if nr in defekt:
+            return "defekt", "Eintrag ohne Ordner (Host " + ", ".join(defekt[nr]) + ")"
+        if nr in fremdzweig:
+            return "fremdzweig", "Ordner mit fremdem Zweig (" + "; ".join(fremdzweig[nr]) + ")"
+        if nr in steht:
+            return "steht", ""
+        if luecken:
+            if nr:
+                for h, t, _g, art in luecken:
+                    unklar_je_host[h][2].add(nr)
+            return "unklar", "unklar (" + "; ".join(
+                nicht_eingesehen_text(h, t, art) for h, t, _g, art in luecken) + ")"
+        return "leer", ""
+
+    # Auch ohne offene Tickets muessen Host-Ausfaelle den Exit-Code bestimmen.
+    bewerten("", sicht)
+    fehlerfolge = 0  # Reissleine W-FD-6: zwei aufeinanderfolgende Ticket-Fehler, keine Wiederholung.
+    for nummer, marken in sorted(tickets):
+        nr = str(nummer)
+        hat = anfangsmarke = LABEL_LAEUFT in marken
+        zustand, grund = bewerten(nr, sicht)
+        if zustand in ("defekt", "unklar", "fremdzweig"):
+            fehlerfolge = 0
+            nur_bekannte = all(selektor_umgebung(t) in listen.uebersprungen
+                               and selektor_umgebung(t) not in listen.neu_ausgefallen
+                               for _h, t, _g, _art in sicht[2])
+            if not kurz or zustand in ("defekt", "fremdzweig") or (hat and not nur_bekannte):
+                zeilen.append(f"#{nr}: {grund}")
+            continue
+        soll = zustand == "steht"
+        if hat == soll:
+            fehlerfolge = 0
+            if not kurz:
+                zeilen.append(f"#{nr}: ok")
+            continue
+        if not wirken:
+            zeilen.append(f"Ordner ohne laeuft: #{nr}" if soll else f"laeuft ohne Ordner: #{nr}")
+            continue
+        ruecknahmen = {True: 0, False: 0}
+        letzte_richtung = None
+
+        def gh_mit_spur(*args):
+            antwort = naht.gh(*args)
+            if args[:2] == ("issue", "edit"):
+                richtung = "gesetzt" if "--add-label" in args else "abgenommen"
+                # Sofort festhalten, auch wenn Gegenlesung/Zustand/Ordner-Liste danach ausfaellt.
+                zeilen.append(f"#{nr}: laeuft {richtung} (Edit ausgefuehrt; Gegenlesung folgt)")
+            return antwort
+
+        try:
+            while hat != soll:
+                # In beiden Richtungen nie auf Grundlage des Vergleichs-Schnappschusses editieren.
+                zustand, grund = bewerten(nr, _marken_ordnersicht(listen))
+                if zustand in ("defekt", "unklar", "fremdzweig"):
+                    zeilen.append(f"#{nr}: {grund}; keine weitere Korrektur")
+                    break
+                if (zustand == "steht") != soll:
+                    zeilen.append(f"#{nr}: Ordnerlage inzwischen geaendert; keine weitere Korrektur")
+                    break
+                if letzte_richtung is not None:
+                    ruecknahmen[letzte_richtung] += 1
+                if soll:
+                    hat = laeuft_setzen_geprueft(nr, gh=gh_mit_spur)
+                    if not hat:
+                        zeilen.append(f"#{nr}: inzwischen geschlossen; laeuft wieder abgenommen")
+                        break
+                    zeilen[-1] = f"#{nr}: laeuft " + ("wieder gesetzt" if letzte_richtung is False else "gesetzt")
+                else:
+                    _laeuft_aendern_geprueft(nr, False, gh_mit_spur)
+                    hat = False
+                    zeilen[-1] = f"#{nr}: laeuft abgenommen"
+                letzte_richtung = soll
+                zustand, grund = bewerten(nr, _marken_ordnersicht(listen))
+                if zustand in ("defekt", "unklar", "fremdzweig"):
+                    zeilen.append(f"#{nr}: {grund}; keine weitere Korrektur")
+                    if zustand == "unklar" and letzte_richtung is True and not anfangsmarke:
+                        # Wiederherstellen einer anfangs vorhandenen Marke ist kein eigener
+                        # Neueingriff: bei Unklarheit nur erstmals selbst gesetzte abnehmen.
+                        _laeuft_aendern_geprueft(nr, False, gh_mit_spur)
+                        hat = False
+                        zeilen[-1] = f"#{nr}: laeuft abgenommen (eigene Setzung zurueckgenommen; {grund})"
+                    break
+                soll = zustand == "steht"
+                if 2 in ruecknahmen.values():
+                    zeilen.append(f"WARNUNG: #{nr}: Ping-Pong; dieselbe Korrektur zweimal "
+                                  "rueckgaengig gemacht; keine weitere Korrektur in diesem Lauf")
+                    break
+        except (Exception, SystemExit) as exc:  # Ticket-Grenze: bereits erfolgte Edits bleiben sichtbar.
+            warnungen.append(f"WARNUNG: #{nr}: Laeuft-Nachzug fehlgeschlagen: {exc}")
+            fehlerfolge += 1
+            if fehlerfolge > 1:
+                warnungen.append("WARNUNG: Laeuft-Nachzug abgebrochen: Fehler an zwei Tickets "
+                                  "hintereinander; keine Wiederholung.")
+                break
+        else:
+            fehlerfolge = 0
+    sammel = []
+    for host, (selektor, art, nummern) in unklar_je_host.items():
+        name = selektor_umgebung(selektor) or host
+        grund = "nicht eingesehen (kein nutzbarer Selektor)" if art == "kein-selektor" else "nicht erreichbar"
+        sammel.append(f"{name} {grund}, {len(nummern)} Tickets unklar")
+    return sammel + zeilen, warnungen
 
 
 def nicht_eingesehen_text(host, selektor, art):
@@ -4646,12 +6768,26 @@ def nicht_eingesehen_text(host, selektor, art):
     return f"Host {host} ({selektor}) nicht erreichbar"
 
 
+# Auftrag #5325: hoechstens 200 Zeichen Fehlertext in der Ticket-Zeile (inklusive Ellipse).
+# Der volle Fremd-Fehler bleibt ausschliesslich in der Warnung auf stderr.
+LAGE_FEHLER_ZEICHEN = 200
+
+
+def _lage_fehler_kurz(text):
+    text = " ".join(text.split())
+    return text if len(text) <= LAGE_FEHLER_ZEICHEN else text[:LAGE_FEHLER_ZEICHEN - 1] + "…"
+
+
 def lage(naht):
     """`lage` (E7.11e): je offenem Ticket eine Zeile Nummer · Zustand · Meldungs-Marke, verbunden mit
     der Ticket-Marke `laeuft`. Nur lesend: `orca worktree list`, je Ordner `orca agent list`/
-    `orca agent show`, `gh issue list`. Antwortet Orca nicht, bricht der Lauf mit
-    "Orca nicht erreichbar: <Grund>" ab (nie eine leere Liste); ein unlesbares Feld zeigt nur
-    dieses Ticket als "unbekannt".
+    `orca agent show`, `gh issue list`. Ein lokaler Orca-Ausfall bricht den Lauf mit
+    "Orca nicht erreichbar: <Grund>" ab (nie eine leere Liste). Ein OrcaAusfall bei agent list/show
+    eines fremden Ordners zeigt "unbekannt" mit Rechner und kurzem einzeiligem Grund,
+    WARNUNG mit vollem Grund, Exit EXIT_LAGE_UNVOLLSTAENDIG beim Aufrufer samt UNVOLLSTAENDIG-Zeilen.
+    remote_runtime_unavailable sperrt weitere Abfragen desselben Selektors
+    nur in diesem Lauf; eine Warnung sammelt dessen Ticket-Nummern. Andere Fehler und unlesbare
+    Felder betreffen weiter nur ihr Ticket.
 
     Rueckgabe: (Zeilen, Warnungen). Ist ein Fremd-Host nicht erreichbar oder ohne nutzbaren Selektor,
     steht jedes Ticket ohne Ordner in der zusammengefuehrten Liste als `unbekannt (Host ... nicht
@@ -4660,20 +6796,49 @@ def lage(naht):
     from ticket_sitzung import LABEL_LAEUFT, LAGE_TICKET_LIMIT
     eintraege, selektoren, nicht_eingesehen = lage_eintraege(
         naht, "Orca-Liste unvollständig; die Lage je Ticket wäre unvollständig")
-    ordner = ticket_ordner(eintraege, naht.werkstuecke)
+    ordner = _ticket_eintraege(eintraege, naht.werkstuecke, selektoren)
     tickets = offene_tickets(naht, LAGE_TICKET_LIMIT)
     zeilen = []
+    warnungen = [f"WARNUNG: {nicht_eingesehen_text(h, t, art)}: {g}; Lage unvollstaendig"
+                 for h, t, g, art in nicht_eingesehen]
     fremd_unbekannt = "unbekannt (" + "; ".join(
         nicht_eingesehen_text(h, t, art) for h, t, _g, art in nicht_eingesehen
     ) + "; Ordner kann dort liegen)"
+    ausgefallen = {}  # Selektor -> (voller Fehlertext, betroffene Ticket-Nummern), nur dieser Lauf.
     for nr, marken in sorted(tickets):
         hat_marke = LABEL_LAEUFT in marken
-        eintrag = ordner.get(str(nr))
+        funde = ordner.get(str(nr), [])
+        eintrag = (funde[0]["path"] if len(funde) == 1 else
+                   [e["path"] for e in funde] if funde else None)
         if eintrag is None and nicht_eingesehen:
             zeilen.append(f"#{nr} · {fremd_unbekannt} · -")
             continue
-        selektor = selektoren.get(norm(eintrag), ()) if isinstance(eintrag, str) else ()
-        zustand, marke = lage_eines(naht, eintrag, selektor) if selektor else lage_eines(naht, eintrag)
+        selektor = selektoren.selektor(funde[0]) if len(funde) == 1 else ()
+        if selektor in ausgefallen:
+            grund, nummern = ausgefallen[selektor]
+            nummern.append(nr)
+            zustand, marke = f"unbekannt (Host {selektor[-1]}: {_lage_fehler_kurz(grund)})", "-"
+        else:
+            try:
+                zustand, marke = lage_eines(naht, eintrag, selektor) if selektor else lage_eines(naht, eintrag)
+            except OrcaAusfall as exc:
+                if not selektor:
+                    raise
+                host, grund = selektor[-1], str(exc)
+                zustand, marke = f"unbekannt (Host {host}: {_lage_fehler_kurz(grund)})", "-"
+                if orca_fehler_code(grund) == "remote_runtime_unavailable":
+                    ausgefallen[selektor] = (grund, [nr])
+                else:
+                    warnungen.append(f"WARNUNG: Host {host}, Ticket #{nr}: {grund}; Lage unvollstaendig")
+            else:
+                if selektor and zustand.startswith("unbekannt ("):
+                    kurz = _lage_fehler_kurz(zustand)
+                    # Mit Selektor liegt genau ein Fremdordner vor. Nur eine leere
+                    # Sitzungsliste ist dann ein regulaerer unbekannt-Zustand, kein Lesefehler.
+                    if zustand != "unbekannt (keine Sitzung gelistet)":
+                        warnungen.append(f"WARNUNG: Host {selektor[-1]}, Ticket #{nr}: "
+                                         f"{zustand}; Lage unvollstaendig")
+                    zustand = kurz
         zeile = f"#{nr} · {zustand} · {marke}"
         if eintrag is not None and not hat_marke:
             zeile += f" · Marke {LABEL_LAEUFT} fehlt"
@@ -4690,8 +6855,10 @@ def lage(naht):
                         zustand_nachfolge in ("anmeldung", "wartet") and lebt is False):
                     zeile += f" · Nachfolge: {zustand_nachfolge}"
         zeilen.append(zeile)
-    warnungen = [f"WARNUNG: {nicht_eingesehen_text(h, t, art)}: {g}; Lage unvollstaendig"
-                 for h, t, g, art in nicht_eingesehen]
+    for selektor, (grund, nummern) in ausgefallen.items():
+        tickets_text = ", ".join(f"#{nr}" for nr in nummern)
+        warnungen.append(f"WARNUNG: Host {selektor[-1]}, Ticket {tickets_text}: "
+                         f"{grund}; Lage unvollstaendig")
     return zeilen, warnungen
 
 
@@ -4776,7 +6943,8 @@ def neustart_done_pruefen(eintraege, sitzungen):
 
 def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, projekt, rolle,
                     rolle_angegeben, werkzeug, eltern, angelegt, wiederholung, ignorieren=(), worker=False,
-                    starter_behalten=False, starter_ticket=None, eltern_nachsetzen=False):
+                    starter_behalten=False, starter_ticket=None, eltern_nachsetzen=False,
+                    ordner_eltern=None, ordner_suche=None):
     """Schritte (3) bis (5) aus `auf`, gemeinsam mit `neustart` genutzt (E7.11h).
 
     Herausgeloest, nicht kopiert: `auf` und `neustart` laufen nach demselben Kern (Auftrag.md samt
@@ -4805,6 +6973,9 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
                 gefunden = ", ".join(
                     f"Sitzung {a.get('orcaSessionId')} ist erreichbar ({a.get('state')})"
                     for a in laufend)
+                # Maschinenlesbarer Beleg fuer den Koordinator von auf --rechner.
+                # Der Worker aendert nichts; der Koordinator kann Kinder ohne Neustart nachhaengen.
+                print("KS_AUF_ERREICHBAR " + json.dumps({"ordner": str(ordner), "sitzungen": gefunden}))
                 raise Abbruch(f"#{nr}: Ordner {ordner} · {gefunden}; nichts gestartet")
         from ticket_sitzung import PAPIER_PROJEKT, _papier_abschnitt
         papier = None
@@ -4882,39 +7053,44 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
         if eltern_nachsetzen and not worker and not angelegt:
             # Orca-Grenze: fehlende Eltern nur beim echten Wiederholungs-Start ergaenzen.
             # Ein vorhandener Verweis (auch crossStoreLineage) wird niemals ueberschrieben.
-            selektor = f"<Worktree der Starter-Sitzung {sitzung}>"
+            # Erst das Ergebnis einer erfolgreichen Wahl darf ein Reparatur-Ziel sein.
+            selektor = None
             ziel = ("--worktree", f"path:{ordner}")
 
             def warnung(grund):
+                if selektor is None:
+                    grund = str(grund).encode("ascii", errors="backslashreplace").decode("ascii")
+                    warnungen.append(
+                        f"Eltern-Ziel nicht bestimmbar ({grund}); "
+                        "vorhandener Verweis unveraendert; nichts gesetzt")
+                    return
                 handgriff = subprocess.list2cmdline([
                     "orca", "worktree", "set", *ziel, "--parent-worktree", selektor, "--json"])
                 warnungen.append(f"Kind nicht eingehaengt ({ordner}): {grund}. Handgriff: {handgriff}")
 
             try:
-                selektor = eltern or eltern_selektor(
-                    naht, sitzung, folge="Kind wird nicht eingehaengt; Start laeuft weiter")
-                starter_id = selektor[len("id:"):]
-                wt = naht.orca("worktree", "show", *ziel)["worktree"]
-                if not isinstance(wt, dict):
-                    raise ValueError("worktree show ohne Worktree-Objekt")
-                konflikt = eltern_konflikt(wt, starter_id)
-                lineage = wt.get("crossStoreLineage")
-                if konflikt:
-                    warnung(f"fremder Eltern-Verweis {konflikt!r}; nicht ueberschrieben; "
-                            "vor dem Handgriff Bestand pruefen")
-                elif lineage:
-                    key = lineage["parent"]["workspaceKey"]
-                    if key != "worktree:" + starter_id:
-                        warnung(f"fremder Eltern-Verweis {key!r}; nicht ueberschrieben; "
-                                "vor dem Handgriff Bestand pruefen")
-                elif not wt.get("parentWorktreeId"):
-                    naht.orca("worktree", "set", *ziel, "--parent-worktree", selektor)
-                    beleg = naht.orca("worktree", "show", *ziel)["worktree"]
-                    if beleg.get("parentWorktreeId") != starter_id:
-                        warnung("Eltern-Verweis nach worktree set nicht belegt")
-                    else:
+                # Vorhandene und fehlende Verweise brauchen dieselbe belegte Soll-Wahl.
+                if ordner_eltern is not None:
+                    selektor = ordner_eltern(ordner, warnungen, nachsetzen=True)
+                else:
+                    selektor = eltern or eltern_selektor(
+                        naht, sitzung, folge="Kind wird nicht eingehaengt; Start laeuft weiter")
+                # Ohne belegtes Soll-Ziel weder setzen noch als fremd bewerten.
+                if selektor is not None:
+                    eltern_umgebung = None
+                    repo_pruefen = isinstance(selektor, tuple)
+                    if isinstance(selektor, tuple):
+                        eltern_umgebung, eintrag = selektor
+                        selektor = "id:" + eintrag["id"]
+                    status = []
+                    meldung = kind_einhaengen(naht, None, ordner, selektor,
+                                             eltern_umgebung=eltern_umgebung, ergebnis=status,
+                                             suche=ordner_suche, repo_pruefen=repo_pruefen)
+                    if meldung:
+                        warnungen.append(meldung)
+                    elif status == ["gesetzt"]:
                         stand += f", Eltern nachgesetzt: {selektor}, geprueft"
-            except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
+            except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
                 warnung(f"Eltern-Verweis nicht belegt: {exc}")
         if beendet:
             alten = ", ".join(f"{a.get('orcaSessionId')} ({a.get('state')})" for a in beendet)
@@ -5018,7 +7194,7 @@ def sitzung_starten(naht, *, modell=None, **parameter):
         raise
 
 
-def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None):
+def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None, *, ordnerlos_erlaubt=False):
     """Laeuft im Ziel-Klon: dieselben Git-/Datei-/Werkstueck-Sicherungen wie lokal.
 
     Am Ziel lokal, deshalb ohne --environment. Die Funktion wird als Quelltext
@@ -5052,11 +7228,15 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None):
         # Erst das Ziel bestimmen, dann je Ordner lokal belegen: ausgelassene Fremdhosts
         # (`hostScope.omittedHostIds`) werden nur uebergangen, wenn der bezogene Ordner
         # nachweislich lokal ist (`lokal_belegt`, wie `orca_liste`/`beenden` es lokal tun).
+        naht.orca("worktree", "list")  # Schema auch ohne registriertes Git-Ziel pruefen.
         ziele = [z for z in worktrees(naht, nr=str(nr)) if z.nr == nr]
         if len(ziele) > 1:
             raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
+        if (not ziele or not os.path.lexists(ziele[0].pfad)) and not ordnerlos_erlaubt:
+            raise Abbruch(f"am Rechner {ort} kein Ordner zu #{nr}; nichts geaendert")
         if not ziele:
-            return ohne_ordner_beenden(naht, nr, wort, lesend, ort=ort, handgriffe=handgriffe)
+            return ohne_ordner_beenden(naht, nr, wort, lesend, ort=ort, handgriffe=handgriffe,
+                                      ordnerlos_erlaubt=True)
         orca_eintraege(naht, lokaler_pfad=ziele[0].pfad)
         # Mit Ordner bleibt auch die Sitzungslesung an dessen lokalen Beleg gebunden.
         start_agenten(naht, naht.orca("agent", "list"), "nichts geschlossen oder geraeumt",
@@ -5073,8 +7253,12 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None):
             if b.zustand != "CLOSED":
                 _, tor = praxis_freigabe(naht, nr, lesend=True)
                 print(tor)
+            daten = orca_liste(naht, lokaler_pfad=ziel.pfad)
+            belege = {norm(ziel.pfad): lokal_belegt(daten, ordner=ziel.pfad)}
+            for w in b.werkstuecke:
+                belege.setdefault(norm(w.ziel.pfad), werkstueck_lokal_belegt(naht, w, daten))
             for p in [ziel.pfad, *(w.ziel.pfad for w in b.werkstuecke)]:
-                for sitzung in arbeitende_sitzungen(naht, p):
+                for sitzung in arbeitende_sitzungen(naht, p, beleg=belege[norm(p)]):
                     raise Abbruch(f"Kind arbeitet (Sitzung {sitzung.get('orcaSessionId')}, "
                                   f"Zustand {sitzung.get('state')}); nur geprueft")
             return f"{ziel.pfad}: {urteil_text(b)} · Ticket {b.zustand}{ursache_text(b)}; nur geprueft"
@@ -5118,24 +7302,87 @@ def fern_weg_wert():
         return ticket_weg()
     except SystemExit as exc:
         raise Abbruch(str(exc.code)) from exc
+class _FernOrdnerFehlt(Abbruch):
+    """Ziel ohne Ordner: nur der Aufrufer darf nach vollstaendiger Fernsicht freigeben."""
+
+    def __init__(self, text, umgebung, abwesend):
+        super().__init__(text)
+        self.umgebung, self.abwesend = umgebung, abwesend
+
+
+def _fern_namen(funktionen):
+    """Transitive Modul-Namen inklusive Unterstrich-Namen und verschachteltem Code.
+
+    Der Vertrag wird aus dem versendenden Code abgeleitet, nicht als zweite Liste gepflegt.
+    Funktionen/Klassen des Ziel-Moduls muessen samt ihren globalen Abhaengigkeiten existieren.
+    """
+    namen, gesehen = {"Naht"}, set()
+
+    def besuchen(obj):
+        if id(obj) in gesehen:
+            return
+        gesehen.add(id(obj))
+        if inspect.isclass(obj):
+            for wert in vars(obj).values():
+                if isinstance(wert, (staticmethod, classmethod)):
+                    wert = wert.__func__
+                if inspect.isfunction(wert):
+                    besuchen(wert)
+        elif inspect.isfunction(obj):
+            def code_namen(code):
+                for name in code.co_names:
+                    if (name in globals() and name in obj.__globals__
+                            and obj.__globals__[name] is globals()[name]):
+                        namen.add(name)
+                        wert = obj.__globals__[name]
+                        if getattr(wert, "__module__", None) == __name__:
+                            besuchen(wert)
+                for konstante in code.co_consts:
+                    if inspect.iscode(konstante):
+                        code_namen(konstante)
+            code_namen(obj.__code__)
+    for funktion in funktionen:
+        besuchen(funktion)
+    return sorted(namen - {f.__name__ for f in funktionen})
 
 
 def fern_beenden(naht, args, handgriffe=None):
+    nr, ort = str(args.ticket), ort_name(args.rechner)
+    funktionen = (ohne_ordner_beenden, fern_beenden_vor_ort)
+
+    def lauf(erlaubt):
+        aufruf = (f"fern_beenden_vor_ort(Naht(), {nr!r}, {args.hans_wort!r}, "
+                  f"{args.pruefen!r}, {ort!r}, {handgriffe!r}, ordnerlos_erlaubt={erlaubt!r})")
+        return fern_lauf(naht, args.rechner, nr, funktionen, aufruf, ort)
+    try:
+        return lauf(False)
+    except _FernOrdnerFehlt as exc:
+        ordnerlos_pruefen(naht, nr, "ende", rest_rechner=exc.umgebung, abwesend=exc.abwesend)
+        return lauf(True)
+
+
+def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende"):
     """Expliziter Fernweg; Terminal-Schema und Lebenszeichen wie bei fern_starten.
 
     Wert: FERN_LESEPAUSE_S=0.5 s, Quelle: bestehender #3202-Fernweg; Konsequenz:
     maximal zwei Leseabfragen/s, keine Laufzeitkappe und kein lokaler Ersatzpfad.
     """
-    umgebung, nr = args.rechner, str(args.ticket)
     fern_sperre()                     # B'7.3 (b): vor klon_pfad und vor jeder Wirkung
     klon = klon_pfad(naht, umgebung)  # vor jeder Aenderung; bei Zweifel lauter Abbruch
-    ort = ort_name(umgebung)
+    sha = naht.git("merge-base", "HEAD", "origin/main").stdout.strip()
+    if not sha:
+        raise Abbruch("Commit des Aufrufers nicht bestimmbar; nichts geaendert")
+    namen = _fern_namen(funktionen)
+    veraltet = f"Klon am Rechner {ort} veraltet: dort git pull --ff-only"
+    ticket_arg = str(nr) if befehl == "neustart" else "--ticket " + str(nr)
+    wort = "" if befehl == "neustart" else " mit demselben Hans-Wort"
     ersatz = (f'Ersatz: am {ort} im Klon {klon} als Planer/Manager '
-              f'`{fern_weg_zuweisung()}python scripts/orca_ticket.py ende --ticket {nr}` (PowerShell, mit dem '
-              'Schalter wie der Fern-Befehl) mit demselben Hans-Wort '
+              f'`{fern_weg_zuweisung()}python scripts/orca_ticket.py {befehl} {ticket_arg}`'
+              f' (PowerShell, mit dem Schalter wie der Fern-Befehl){wort} '
               'ausfuehren; zuvor Orca dort starten bzw. Verbindung pruefen')
     handle, ausgabe, ergebnis_text, fehler, fehlergrund, vorher = None, [], None, None, None, None
     fernzustand = None
+    fehlt_text = f"am Rechner {ort} kein Ordner zu #{nr}; nichts geaendert"
     try:
         # Vor Terminal-Anlage: Erreichbarkeit und Vollstaendigkeit ohne jede Wirkung belegen.
         # Ausgelassene Fremdhosts (`hostScope.omittedHostIds`) sind hier noch ohne Ordner-Bezug -
@@ -5186,27 +7433,47 @@ def _ks_ticket_pfade():
     return pfade
 
 _ks_pfade = set()
+_ks_fehler = None
 try:
-    from orca_ticket import *
 '''
-                + "    exec(" + repr(inspect.getsource(ohne_ordner_beenden) + "\n"
-                                     + inspect.getsource(fern_beenden_vor_ort)) + ")\n"
+                # Erste Zeile im try: nur lesender Vorfahr-Test; Exit 1 UND 128 sperren.
+                + "    try: _ks_git('merge-base', '--is-ancestor', " + repr(sha) + ", 'HEAD')\n"
+                + "    except (OSError, subprocess.SubprocessError): raise RuntimeError(" + repr(veraltet) + ") from None\n"
+                + "    try:\n"
+                + "        import orca_ticket as _ks_modul\n"
+                + "        for _ks_name in " + repr(namen) + ": getattr(_ks_modul, _ks_name)\n"
+                + "    except (ImportError, AttributeError) as _ks_import: raise RuntimeError(" + repr(veraltet) + " + ': ' + str(_ks_import)) from None\n"
+                + "    globals().update(vars(_ks_modul))\n"
+                + "    exec(" + repr("\n".join(inspect.getsource(f) for f in funktionen)) + ")\n"
                 + "    _ks_pfade.update(_ks_ticket_pfade())\n"
-                + "    ergebnis = fern_beenden_vor_ort(Naht(), " + repr(nr) + ", "
-                + repr(args.hans_wort) + ", " + repr(args.pruefen) + ", " + repr(ort) + ", " + repr(handgriffe) + ")\n"
+                + "    ergebnis = " + aufruf + "\n"
                 + "    print('KS_ENDE_RESULT ' + json.dumps(ergebnis, ensure_ascii=True))\n"
                 + '''except BaseException as exc:
+    _ks_fehler = str(exc)
     print('KS_ENDE_FEHLER ' + json.dumps(type(exc).__name__ + ': ' + str(exc), ensure_ascii=True))
     sys.exit(1)
 finally:
     zustand = {}
     try:
-        zustand['zweige'] = _ks_git('branch', '--list', 'ticket/' + _ks_nr + '-*',
+'''
+                + "        if _ks_fehler == " + repr(fehlt_text) + ":\n"
+                + "            _ks_daten = Naht().orca('worktree', 'list')\n"
+                + "            if (_ks_daten['truncated'] is not False or not isinstance(_ks_daten['hostScope']['omittedHostIds'], list)):\n"
+                + "                raise ValueError('Ordnerlos-Nachlese unvollstaendig')\n"
+                + "            zustand['ordnerlos'] = []\n"
+                + "            for _ks_e in _ks_daten['worktrees']:\n"
+                + "                if isinstance(_ks_e.get('branch'), str) and re.fullmatch('refs/heads/ticket/' + re.escape(_ks_nr) + '-.+', _ks_e['branch']):\n"
+                # lokal_belegt verlangt einen existierenden Ordner und kann Abwesenheit
+                # nicht belegen. Hier beweist hostId den zustaendigen Dateisystem-Rechner.
+                + "                    if _ks_e.get('hostId') != 'local':\n"
+                + "                        raise ValueError('nicht belegbar: Ordnerlos-Nachlese ohne lokalen Host-Beleg')\n"
+                + "                    zustand['ordnerlos'].append({'pfad': _ks_e['path'], 'existiert': os.path.lexists(_ks_e['path'])})\n"
+                + '''        zustand['zweige'] = _ks_git('branch', '--list', 'ticket/' + _ks_nr + '-*',
                                     '--format=%(refname:short)').splitlines()
         _ks_pfade.update(_ks_ticket_pfade())
         zustand['ordner'] = [
             {'pfad': p, 'existiert': Path(p).exists()} for p in sorted(_ks_pfade)]
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         zustand['fehler'] = type(exc).__name__ + ': ' + str(exc)
     print('KS_ENDE_ZUSTAND ' + json.dumps(zustand, ensure_ascii=True))
 ''')
@@ -5295,8 +7562,17 @@ finally:
             # Ticket-Kommentar 7661277935: "teilweise geaendert" wird geprueft statt vermutet -
             # Orca-Registrierung/Issue nachlesen; Git/Pfade nur aus dem Fern-Beleg benennen.
             teil = fern_teilzustand(naht, umgebung, nr, vorher, fernzustand) + "\n"
-        raise Abbruch("Fern-Abschluss fehlgeschlagen; nach Terminal-Anlage Zustand ggf. teilweise "
-                      f"geaendert: {fehler}\n{teil}{ort}-Ausgabe:\n" + "\n".join(ausgabe) + "\n" + ersatz)
+        text = ("Fern-Abschluss fehlgeschlagen; nach Terminal-Anlage Zustand ggf. teilweise "
+                f"geaendert: {fehler}\n{teil}{ort}-Ausgabe:\n" + "\n".join(ausgabe) + "\n" + ersatz)
+        if fehlergrund == "Abbruch: " + fehlt_text:
+            if (not isinstance(fernzustand, dict) or "fehler" in fernzustand
+                    or not isinstance(fernzustand.get("ordnerlos"), list)
+                    or any(not isinstance(e, dict) or not isinstance(e.get("pfad"), str)
+                           or not isinstance(e.get("existiert"), bool) for e in fernzustand["ordnerlos"])):
+                raise Abbruch(text + "\nOrdnerlos-Nachweis nicht belegbar; nichts fortgesetzt")
+            abwesend = {norm(e["pfad"]) for e in fernzustand["ordnerlos"] if not e["existiert"]}
+            raise _FernOrdnerFehlt(text, umgebung, abwesend)
+        raise Abbruch(text)
     # Die bestehenden Datei-Listen und Hinweise aus beenden bleiben auch fern sichtbar.
     for zeile in ausgabe:
         if not zeile.startswith(("KS_ENDE_RESULT ", "KS_ENDE_EXIT ", "KS_ENDE_ZUSTAND ")):
@@ -5404,37 +7680,63 @@ def ausgelassen_hinweis(exc):
             "Rechner; dann `ende --ticket <nr> --rechner <name>`.")
 
 
-def klon_pfad(naht, rechner):
+def klon_pfad(naht, rechner, *, leer_erlaubt=False):
     """Klon aus Rechner-Daten, sonst fuer jede Umgebung dieselbe Orca-Abfrage.
 
-    Orca wird auf Repo-Kennung und Nicht-Ticket-Pfade gefiltert; genau ein Treffer
-    ist der Klon, sonst lauter Abbruch mit allen Kandidaten.
+    Genau ein Nicht-Ticket-Repo-Pfad ist der Klon. Ist nur ein Ticket-Ordner
+    angemeldet, bestimmt dessen repoId den einen isMainWorktree am Ziel (E0).
+    Mehrdeutigkeit bleibt Abbruch; die lokale Naht.repo_id() bleibt unveraendert.
     """
     daten = lade_rechner()
     if rechner in daten and "klon" in daten[rechner]:
         return daten[rechner]["klon"]
-    hinweis = (f"Registrierung in Orca berichtigen (`orca repo add/remove --environment {rechner}`); "
-               "nichts geaendert")
+    hinweis = f"Orca-Anmeldung berichtigen (Rechner {rechner}); nichts geaendert"
+    kandidaten = []
     try:
         daten = naht.orca("repo", "list", "--environment", rechner)
         repos = daten["repos"]
         if not isinstance(repos, list):
             raise TypeError("repo list ohne Liste")
-        treffer = []
+        treffer, ticket_repos = [], []
         for repo in repos:
             identitaet = repo.get("gitRemoteIdentity") or {}
             if identitaet.get("canonicalKey") != KS_KENNUNG:
                 continue
-            pfad = str(repo["path"])
+            pfad = repo["path"]
+            if not isinstance(pfad, str) or not pfad.strip():
+                raise Abbruch("repo list ohne lesbaren Pfad")
+            kandidaten.append(pfad)
             if any(teil.endswith(".worktrees") for teil in re.split(r"[\\/]", pfad)):
-                continue
-            treffer.append(pfad)
+                ticket_repos.append(repo)
+            else:
+                treffer.append(pfad)
+        if not treffer and len(ticket_repos) == 1:
+            repo_id = ticket_repos[0]["id"]
+            if not isinstance(repo_id, str) or not repo_id.strip():
+                raise Abbruch("repo list ohne Repo-Id")
+            daten = naht.orca("worktree", "list", "--environment", rechner)
+            if daten.get("truncated") is True:
+                raise Abbruch("worktree list gekuerzt (truncated); Haupt-Worktree nicht eindeutig belegbar")
+            worktrees = daten["worktrees"]
+            if not isinstance(worktrees, list):
+                raise Abbruch("worktree list ohne Liste")
+            for e in worktrees:
+                if not isinstance(e, dict) or not isinstance(e.get("isMainWorktree"), bool):
+                    raise Abbruch("worktree list ohne isMainWorktree-Feld (Boolean)")
+                if e["isMainWorktree"] and e.get("repoId") == repo_id:
+                    pfad = e["path"]
+                    if not isinstance(pfad, str) or not pfad.strip():
+                        raise Abbruch("Haupt-Worktree ohne lesbaren Pfad")
+                    kandidaten.append(pfad)
+                    treffer.append(pfad)
     except (Abbruch, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise Abbruch(f"Klon-Abfrage in Orca ({rechner}) fehlgeschlagen: {exc}\n{hinweis}") from exc
+        raise Abbruch(f"Klon-Abfrage in Orca ({rechner}) fehlgeschlagen: {exc}\n"
+                      f"Kandidaten: {', '.join(kandidaten) if kandidaten else 'keiner'}\n{hinweis}") from exc
+    if not kandidaten and leer_erlaubt:
+        return None  # Lesbare Repo-Liste ohne KS-Klon: kein Suchtreffer, kein Ausfall.
     if len(treffer) != 1:
-        kandidaten = ", ".join(treffer) if treffer else "keiner"
         raise Abbruch(f"Klon am Rechner {rechner} nicht eindeutig ({len(treffer)} Treffer fuer {KS_KENNUNG}); "
-                      f"Kandidaten: {kandidaten}\n{hinweis}")
+                      f"Kandidaten: {', '.join(kandidaten) if kandidaten else 'keiner'}\n{hinweis}")
     return treffer[0]
 
 
@@ -5484,67 +7786,433 @@ def fern_chat_pruefen(naht, umgebung, ordner, sid, ort):
     return treffer[0].get("state")
 
 
-def kind_einhaengen(naht, umgebung, ordner, eltern):
-    """Fern-Kind unter den lokalen Starter haengen und per show belegen (SYS-ORCA-KIND-01).
+class TicketOrdnerSuche:
+    """Lese-Snapshot je Rechner, nie nach Pfad ueber Rechner hinweg vereinigen (#5327).
 
-    Nur crossStoreLineage zaehlt; parentWorktreeId gehoert zum Klon am Ziel und ist kein
-    Konflikt. Orca ist die Systemgrenze: Fehler werden laut samt Handgriff zurueckgegeben,
-    der Worker darf trotzdem starten. Fremde crossStore-Eltern werden nie ueberschrieben.
+    Ausgelassene Hosts sind hier Suchraum, kein Vollstaendigkeits-Beleg fuer Raeumen.
+    Der Guard in orca_liste bleibt unveraendert. Fehler an der Orca-Systemgrenze
+    werden aufbewahrt; der Aufrufer entscheidet zwischen Starter und Nicht-Setzen.
     """
-    ziel = ("--environment", umgebung, "--worktree", "path:" + ordner)
-    setzen = ("worktree", "set", *ziel, "--parent-worktree", eltern,
-              "--parent-environment", "local")
+
+    def __init__(self, naht):
+        self.naht = naht
+        self.listen = {}
+        self.klone = {}
+        self.nicht_einsehbar = []
+        self.sichtgrenzen = []  # Hosts ohne Selektor sind grundsaetzlich nicht abfragbar.
+
+    def liste(self, umgebung):
+        if umgebung in self.listen:
+            return self.listen[umgebung]
+        # Auch eine gescheiterte Abfrage wird in diesem Lauf nicht wiederholt.
+        self.listen[umgebung] = None
+        try:
+            flags = () if umgebung is None else ("--environment", umgebung)
+            zeit = {} if umgebung is None else {"zeit": MARKEN_FREMD_ZEIT_S}
+            daten = self.naht.orca("worktree", "list", *flags, **zeit)
+            if (daten["truncated"] is not False or not isinstance(daten["worktrees"], list)
+                    or not isinstance(daten["hostScope"]["omittedHostIds"], list)):
+                raise ValueError("Worktree-Liste unvollstaendig/unlesbar")
+            if not all(isinstance(h, str) for h in daten["hostScope"]["omittedHostIds"]):
+                raise ValueError("Host-Ids unlesbar")
+            for e in daten["worktrees"]:
+                if not isinstance(e, dict) or not all(isinstance(e[k], str) for k in ("path", "id")):
+                    raise ValueError("Worktree-Eintrag unlesbar")
+            self.listen[umgebung] = daten
+            return daten
+        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+            ort = "local" if umgebung is None else umgebung
+            self.nicht_einsehbar.append(f"nicht einsehbar ({ort}: {ascii_grund(exc)})")
+            return None
+
+    def rechner(self):
+        daten = self.liste(None)
+        if daten is None:
+            return []
+        scope = daten["hostScope"]
+        roh = scope.get("omittedHostSelectors")
+        selektoren = {s["hostId"]: s.get("selector")
+                      for s in (roh if isinstance(roh, list) else [])
+                      if isinstance(s, dict) and isinstance(s.get("hostId"), str)}
+        namen = []
+        for host in scope["omittedHostIds"]:
+            try:
+                name = selektor_umgebung(selektoren.get(host))
+            except ValueError as exc:
+                meldung = f"nicht einsehbar ({host}: {ascii_grund(exc)})"
+                if meldung not in self.nicht_einsehbar:
+                    self.nicht_einsehbar.append(meldung)
+                continue
+            if name is None:
+                meldung = f"nicht einsehbar ({host}: kein Umgebungs-Selektor)"
+                if meldung not in self.sichtgrenzen:
+                    self.sichtgrenzen.append(meldung)
+            elif name not in namen:
+                namen.append(name)
+        return namen
+
+    @staticmethod
+    def ist_fern_ticket(e, nr, klon):
+        """Ticket-Weg statt Papier: Repo-unabhaengig, aber unter dem Worktree-Dach."""
+        zweig = e.get("branch")
+        ticket = TICKET_ZWEIG.fullmatch(zweig.removeprefix("refs/heads/")) if isinstance(zweig, str) else None
+        pfad = norm(e["path"]).replace("\\", "/")
+        dach = norm(klon + ".worktrees").replace("\\", "/") + "/"
+        return (ticket is not None and ticket[1] == str(nr) and e.get("hostId") == "local"
+                and e.get("prunable") is not True and pfad.startswith(dach) and pfad.rsplit("/", 1)[-1] == str(nr))
+
+    def finden(self, nr, repo, *, fern=True):
+        treffer = []
+        daten = self.liste(None)
+        if daten is not None and repo is not None:
+            selektor = github_eltern_ordner(nr, daten["worktrees"], repo, self.naht.basis())
+            if selektor is not None:
+                treffer.append((None, next(e for e in daten["worktrees"] if "id:" + e["id"] == selektor)))
+        if not fern:
+            return treffer
+        for umgebung in self.rechner():
+            daten = self.liste(umgebung)
+            if daten is None:
+                continue
+            try:
+                if umgebung not in self.klone:
+                    self.klone[umgebung] = klon_pfad(self.naht, umgebung, leer_erlaubt=True)
+                klon = self.klone[umgebung]
+                if klon is None:
+                    continue  # Liste fuer die Vorfahren-Suche erhalten, auch ohne KS-Klon.
+                haupt = eintrag_finden(daten["worktrees"], klon)
+                if haupt is None:
+                    continue  # Lesbare Liste ohne passenden Klon: kein Treffer.
+                if haupt.get("hostId") != "local":
+                    raise ValueError("Klon nicht auf diesem Rechner belegt")
+                treffer.extend((umgebung, e) for e in daten["worktrees"]
+                               if self.ist_fern_ticket(e, nr, klon))
+            except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+                self.listen[umgebung] = None
+                meldung = f"nicht einsehbar ({umgebung}: {ascii_grund(exc)})"
+                if meldung not in self.nicht_einsehbar:
+                    self.nicht_einsehbar.append(meldung)
+        return treffer
+
+    def eltern(self, nr, repo, warnungen, *, nachsetzen=False):
+        lokal = self.finden(nr, repo, fern=False)
+        if lokal:
+            return lokal[0]
+        if repo is None:
+            raise Abbruch("Lokale Repo-Id unbekannt; Vorrang lokaler Eltern nicht pruefbar")
+        treffer = self.finden(nr, repo)
+        grenzen = self.nicht_einsehbar + self.sichtgrenzen
+        if len(treffer) == 1:
+            if grenzen:
+                warnungen.append("HINWEIS: einziger belegter Eltern-Ordner wird verwendet; "
+                                 "Quelle: " + "; ".join(grenzen)
+                                 + "; Konsequenz: dortige weitere Treffer nicht pruefbar")
+            return treffer[0]
+        if not treffer and self.sichtgrenzen and not self.nicht_einsehbar:
+            warnungen.append("HINWEIS: Eltern = startende Sitzung; Quelle: feste Sichtgrenze: "
+                             + "; ".join(self.sichtgrenzen)
+                             + "; Konsequenz: kein Eltern-Ordner im einsehbaren Bestand, Starter bleibt Eltern")
+            return None
+        gruende = list(grenzen)
+        if len(treffer) > 1:
+            gruende.append("mehrere Eltern-Ordner: " + ", ".join(
+                f"{u}: {e['id']}" for u, e in treffer))
+        if not gruende:
+            return None
+        grund = "; ".join(gruende)
+        if nachsetzen:
+            raise Abbruch(grund)
+        warnungen.append(f"Eltern = startende Sitzung; Quelle: {grund}; Konsequenz: "
+                         "GitHub-Eltern-Ordner nicht eindeutig belegt, Starter bleibt Eltern")
+        return None
+
+
+    def zeigen(self, umgebung, selektor):
+        flags = () if umgebung is None else ("--environment", umgebung)
+        wt = self.naht.orca("worktree", "show", *flags, "--worktree", selektor)["worktree"]
+        if not isinstance(wt, dict):
+            raise ValueError("worktree show unlesbar")
+        return wt
+
+    def vorfahren(self, umgebung, eltern, kind):
+        """Vor JEDEM Set beide Verweisarten verfolgen; unbekannt ist nicht kreisfrei.
+
+        Kein Tiefenlimit und kein Show-Cache: frische Eltern nach vorherigen Sets lesen.
+        Listen fuer die Rechner-Zuordnung bleiben dagegen je Lauf einmalig.
+        """
+        besucht = set()
+        offen = [(umgebung, eltern)]
+        while offen:
+            u, wt = offen.pop()
+            paar = (u, wt["id"])
+            if paar in besucht:
+                continue
+            besucht.add(paar)
+            if paar == kind:
+                return besucht
+            pid = wt.get("parentWorktreeId")
+            if pid is not None:
+                if not isinstance(pid, str) or not pid:
+                    raise ValueError("Vorfahr: parentWorktreeId unlesbar")
+                if (u, pid) == kind:
+                    besucht.add(kind)
+                    return besucht
+                if (u, pid) not in besucht:
+                    offen.append((u, self.zeigen(u, "id:" + pid)))
+            lineage = wt.get("crossStoreLineage")
+            if lineage is not None:
+                if not isinstance(lineage, dict):
+                    raise ValueError("Vorfahr: crossStoreLineage unlesbar")
+                parent = lineage.get("parent")
+                if parent is not None:
+                    if not isinstance(parent, dict):
+                        raise ValueError("Vorfahr: crossStoreLineage.parent unlesbar")
+                    key = parent.get("workspaceKey")
+                    if key is None or key == "":
+                        continue  # Orca: fehlender/null/leerer workspaceKey ist keine Kante.
+                    if not isinstance(key, str) or not key.startswith("worktree:"):
+                        raise ValueError("Vorfahr: workspaceKey unlesbar")
+                    kennung = key[len("worktree:"):]
+                    hosts = [None, *self.rechner()]
+                    treffer = {}
+                    # Die gerade gelesene Kind-Id bleibt auch bei einem Snapshot vor
+                    # der Neuanlage bekannt. Rechner und Id werden stets zusammen verglichen.
+                    if kennung == kind[1]:
+                        treffer[kind] = {"id": kind[1]}
+                    for host in hosts:
+                        daten = self.liste(host)
+                        if daten is not None:
+                            treffer.update({(host, e["id"]): e for e in daten["worktrees"]
+                                            if e["id"] == kennung})
+                    if not treffer and self.sichtgrenzen and not self.nicht_einsehbar:
+                        # Auf dem Mini endet die belegbare Kette am Haupt-PC ohne Selektor.
+                        # Alle abfragbaren Rechner wurden oben gelesen; ein Ausfall erlaubt dies nie.
+                        continue
+                    if len(treffer) != 1:
+                        raise ValueError(f"Vorfahr {key}: {len(treffer)} belegte Rechner; "
+                                         + "; ".join(self.nicht_einsehbar))
+                    (host, kennung), e = next(iter(treffer.items()))
+                    if (host, kennung) == kind:
+                        besucht.add(kind)
+                        return besucht
+                    if (host, kennung) not in besucht:
+                        offen.append((host, self.zeigen(host, "id:" + e["id"])))
+        return besucht
+
+
+def ascii_grund(grund):
+    """Externe CLI-Texte an der Windows-Ausgabegrenze darstellbar halten."""
+    return str(grund).encode("ascii", errors="backslashreplace").decode("ascii")
+
+
+def kind_einhaengen(naht, umgebung, ordner, eltern, *, eltern_umgebung=None, klon=None,
+                    ergebnis=None, suche=None, repo_pruefen=True, angelegt=False,
+                    nur_ohne_verweis=False):
+    """Ein einziger Set-/Show-Weg fuer alle Rechnerpaare; bestehende Eltern bleiben.
+
+    Fern-Anlage --ohne-start darf nur ihren belegten Klon-Platzhalter ersetzen.
+    Optionales ergebnis sammelt genau einen Status fuer die Kinder-Bilanz.
+    nur_ohne_verweis: Starter-Ersatz nach fehlgeschlagenem Fern-Set; frisch lesen,
+    aber auch den inzwischen richtigen Fern-Verweis niemals durch den Ersatz ersetzen.
+    """
+    ziel = (() if umgebung is None else ("--environment", umgebung)) + ("--worktree", "path:" + str(ordner))
+    quer = umgebung != eltern_umgebung
+    setzen = ("worktree", "set", *ziel, "--parent-worktree", eltern)
+    if quer:
+        setzen += ("--parent-environment", "local" if eltern_umgebung is None else eltern_umgebung)
     handgriff = subprocess.list2cmdline(["orca", *setzen, "--json"])
 
-    def warnung(grund):
-        return f"Kind nicht eingehaengt ({ordner}): {grund}. Handgriff: {handgriff}"
+    def ende(status, grund=None, *, handgriff_erlaubt=True):
+        if ergebnis is not None:
+            ergebnis.append(status)
+        if grund is None:
+            return ""
+        meldung = f"Kind nicht eingehaengt ({ordner}): {ascii_grund(grund)}."
+        if handgriff_erlaubt:
+            meldung += f" Handgriff: {handgriff}"
+        return meldung
+
+    suche = TicketOrdnerSuche(naht) if suche is None else suche
+    kind_wt = None
+    setzen_versucht = False
 
     def lesen():
-        # result.worktree aus `worktree show`; crossStoreLineage ist optional/null.
+        nonlocal kind_wt
         wt = naht.orca("worktree", "show", *ziel)["worktree"]
         if not isinstance(wt, dict):
             raise ValueError("worktree show ohne Worktree-Objekt")
+        kind_wt = wt
+        pid = wt.get("parentWorktreeId")
+        if pid is not None and not isinstance(pid, str):
+            raise ValueError("parentWorktreeId ist kein Text")
         lineage = wt.get("crossStoreLineage")
-        if lineage is None:
-            return None
-        if not isinstance(lineage, dict):
-            raise ValueError("crossStoreLineage ist kein Objekt")
-        parent = lineage.get("parent")
-        if parent is None:
-            return None
-        if not isinstance(parent, dict):
-            raise ValueError("crossStoreLineage.parent ist kein Objekt")
-        key = parent.get("workspaceKey")
-        if key is None or key == "":
-            return None
-        if not isinstance(key, str):
-            raise ValueError("crossStoreLineage.parent.workspaceKey ist kein Text")
-        return key
+        key = None
+        if lineage is not None:
+            if not isinstance(lineage, dict):
+                raise ValueError("crossStoreLineage ist kein Objekt")
+            parent = lineage.get("parent")
+            if parent is not None:
+                if not isinstance(parent, dict):
+                    raise ValueError("crossStoreLineage.parent unlesbar")
+                key = parent.get("workspaceKey")
+                if key is not None and not isinstance(key, str):
+                    raise ValueError("crossStoreLineage.parent.workspaceKey unlesbar")
+                if key == "":
+                    key = None
+        return pid, key
 
-    def passend(key):
-        if key is None or not key.startswith("worktree:"):
+    def passend(ist, soll):
+        if not isinstance(ist, str):
             return False
-        repo, trenner, pfad = key[len("worktree:"):].partition("::")
-        soll_repo, soll_trenner, soll_pfad = eltern[len("id:"):].partition("::")
+        repo, trenner, pfad = ist.partition("::")
+        soll_repo, soll_trenner, soll_pfad = soll.partition("::")
         return bool(trenner and soll_trenner and pfad and soll_pfad
                     and repo == soll_repo and norm(pfad) == norm(soll_pfad))
 
+    def klon_verweis(pid):
+        if umgebung is None or klon is None or not pid:
+            return False
+        daten = suche.liste(umgebung)
+        if daten is None:
+            raise ValueError("Klon-Platzhalter nicht pruefbar: Rechner-Liste nicht einsehbar")
+        haupt = eintrag_finden(daten["worktrees"], klon)
+        return haupt is not None and haupt.get("hostId") == "local" and passend(pid, haupt["id"])
+
+    def richtig(pid, key):
+        # Historischer lokaler crossStore-Beleg bleibt gueltig (#5165).
+        return ((key is not None and passend(key, "worktree:" + eltern[3:]))
+                or (not quer and passend(pid, eltern[3:])))
+
     try:
-        vorher = lesen()
-        if passend(vorher):
-            return ""
-        if vorher is not None:
-            return warnung(f"fremder Eltern-Verweis {vorher!r}; nicht ueberschrieben; "
-                           "vor dem Handgriff Bestand pruefen")
+        pid, key = lesen()
+        if nur_ohne_verweis and (pid or key):
+            return ende("unveraendert")
+        if not quer and kind_wt.get("id") == eltern[3:]:
+            return ende("kreis", "Kreis vermieden; Kind ist selbst Eltern; nichts gesetzt",
+                        handgriff_erlaubt=False)
+        # Jeder abweichende Eintrag hat Vorrang, auch neben einem passenden Verweis.
+        konflikt = key if key is not None and not passend(key, "worktree:" + eltern[3:]) else None
+        if pid and not passend(pid, eltern[3:]) and not klon_verweis(pid):
+            konflikt = pid
+        if konflikt is not None:
+            return ende("fremd", f"fremder Eltern-Verweis {konflikt!r}; nicht ueberschrieben; "
+                        "vor dem Handgriff Bestand pruefen")
+        if richtig(pid, key):
+            return ende("richtig")
+        try:
+            # Ein gerade angelegter Ordner hat keine Kinder: er kann nicht Vorfahr sein.
+            # Repo-Grenzen gelten fuer GitHub-Eltern/Kinder, nicht fuer den Starter.
+            if not angelegt or (repo_pruefen and not quer):
+                eltern_wt = suche.zeigen(eltern_umgebung, eltern)
+                if repo_pruefen and not quer and kind_wt["repoId"] != eltern_wt["repoId"]:
+                    return ende("repo", f"verschiedene repoId auf demselben Rechner: "
+                                f"Kind {kind_wt['repoId']}, Eltern {eltern_wt['repoId']}; nichts gesetzt",
+                                handgriff_erlaubt=False)
+            if not angelegt:
+                kind_paar = (umgebung, kind_wt["id"])
+                vorfahren = suche.vorfahren(eltern_umgebung, eltern_wt, kind_paar)
+                if kind_paar in vorfahren:
+                    return ende("kreis", "Kreis vermieden; Kind ist Vorfahr der Eltern; nichts gesetzt",
+                                handgriff_erlaubt=False)
+        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+            return ende("fehler", f"Vorfahren-Kette unbekannt: {ascii_grund(exc)}; nichts gesetzt",
+                        handgriff_erlaubt=False)
+        setzen_versucht = True
         naht.orca(*setzen)
-        if not passend(lesen()):
-            return warnung("Eltern-Verweis nach worktree set nicht belegt")
-    except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
-        return warnung(f"Eltern-Verweis nicht belegt: {exc}")
-    return ""
+        pid, key = lesen()
+        belegt = passend(key, "worktree:" + eltern[3:]) if quer else passend(pid, eltern[3:])
+        if (not belegt
+                or (key is not None and not passend(key, "worktree:" + eltern[3:]))
+                or (pid and not passend(pid, eltern[3:]) and not klon_verweis(pid))):
+            return ende("fehler", "Eltern-Verweis nach worktree set nicht belegt")
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+        return ende("fehler", f"Eltern-Verweis nicht belegt: {ascii_grund(exc)}",
+                    handgriff_erlaubt=setzen_versucht)
+    return ende("gesetzt")
 
 
-def fern_starten(naht, args, sitzung, rolle, klon=None):
+def kinder_nachhaengen(naht, nr, umgebung, ordner, suche, repo):
+    """Nach erfolgreichem auf: Unter-Tickets lesen; Fehler nehmen den Start nicht zurueck."""
+    meldungen, gesetzt, fremd, kreise = [], [], [], []
+    richtig = 0
+    try:
+        antwort = json.loads(naht.gh("issue", "view", str(nr), "--json", "subIssues,url"))
+        daten = antwort["subIssues"]
+        if daten is None or daten["nodes"] is None:
+            return ""
+        nodes, gesamt = daten["nodes"], daten["totalCount"]
+        if not isinstance(nodes, list) or type(gesamt) is not int:
+            raise ValueError("subIssues unlesbar")
+        if len(nodes) < gesamt:
+            meldungen.append(f"WARNUNG: Unter-Ticket-Liste unvollstaendig: {len(nodes)} nodes von {gesamt}")
+        if not nodes:
+            return "\n".join(meldungen)
+        # Der Eltern-Ordner muss im aktuellen Lauf belegt sein, bevor irgendein Kind gesetzt wird.
+        if umgebung is None:
+            liste = suche.liste(None)
+            if liste is None:
+                raise ValueError("lokaler Eltern-Ordner nicht lesbar")
+            eltern = eintrag_finden(liste["worktrees"], ordner)
+        else:
+            eltern = naht.orca("worktree", "show", "--environment", umgebung,
+                               "--worktree", "path:" + str(ordner))["worktree"]
+        if not isinstance(eltern, dict) or not isinstance(eltern.get("id"), str):
+            raise ValueError("gestarteter Eltern-Ordner ohne belegte Id")
+        eltern_url = antwort["url"]
+        if not isinstance(eltern_url, str) or "/issues/" not in eltern_url:
+            raise ValueError("GitHub-Eltern-URL unlesbar")
+        github_repo = eltern_url.rsplit("/issues/", 1)[0].casefold()
+        fehlt_offen = False
+        for node in nodes:
+            try:
+                url = node["url"]
+                if not isinstance(url, str) or "/issues/" not in url:
+                    raise ValueError("Unter-Ticket-URL unlesbar")
+                if url.rsplit("/issues/", 1)[0].casefold() != github_repo:
+                    continue
+                kind_nr = node["number"]
+                if type(kind_nr) is not int:
+                    raise ValueError("Unter-Ticket-Nummer unlesbar")
+                treffer = suche.finden(kind_nr, repo)
+                if not treffer and node["state"] == "OPEN":
+                    fehlt_offen = True
+                for kind_umgebung, e in treffer:
+                    status = []
+                    warnung = kind_einhaengen(
+                        naht, kind_umgebung, e["path"], "id:" + eltern["id"],
+                        eltern_umgebung=umgebung, klon=suche.klone.get(kind_umgebung), ergebnis=status,
+                        suche=suche)
+                    if status[0] == "gesetzt":
+                        gesetzt.append(f"#{kind_nr}")
+                    elif status[0] == "richtig":
+                        richtig += 1
+                    elif status[0] == "fremd":
+                        fremd.append(f"#{kind_nr}")
+                    elif status[0] == "kreis":
+                        kreise.append(f"#{kind_nr}")
+                    if warnung:
+                        meldungen.append("WARNUNG: " + warnung)
+            except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+                meldungen.append(f"WARNUNG: Unter-Ticket nicht eingehaengt: {ascii_grund(exc)}")
+        if fehlt_offen and (suche.nicht_einsehbar or suche.sichtgrenzen):
+            meldungen.append("WARNUNG: " + "; ".join(suche.nicht_einsehbar + suche.sichtgrenzen))
+        bilanz = []
+        if gesetzt:
+            bilanz.append("Kinder eingehaengt: " + ", ".join(gesetzt))
+        if richtig:
+            bilanz.append(f"schon richtig: {richtig}")
+        if fremd:
+            bilanz.append("anderer Verweis unveraendert: " + ", ".join(fremd))
+        if kreise:
+            bilanz.append("Kreis vermieden, unveraendert: " + ", ".join(kreise))
+        if bilanz:
+            meldungen.append("; ".join(bilanz))
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+        meldungen.append(f"WARNUNG: Kinder nicht nachgehaengt: {ascii_grund(exc)}; Start bleibt erfolgt")
+    return "\n".join(meldungen)
+
+
+def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
     """Mini bleibt Koordinator; am Ziel werden erst Dateien angelegt, dann die Sitzung als Chat gestartet
     (GL-31: `agent launch --environment`, derselbe Weg wie am Haupt-PC, kein Orca-Auftrag mehr).
 
@@ -5571,6 +8239,17 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
         starter_ticket, grund = None, eltern_fehler
     if starter_ticket is None:
         warnungen.append(f"Starter-Ticket nicht eingetragen (kein Weckruf des Starters bei FERTIG): {grund}")
+    suche = TicketOrdnerSuche(naht)
+    # Vor der Fern-Anlage lesen: nur ein zuvor nicht vorhandener Ordner darf bei
+    # unbekannten GitHub-Eltern unter den Starter fallen. Kein lokales Repo anlegen.
+    lokales_repo, repo_fehler = None, None
+    try:
+        lokales_repo = naht.repo_id(lokaler_klon) if lokaler_klon is not None else naht.repo_id()
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+        repo_fehler = ascii_grund(exc)
+    ziel_liste = suche.liste(umgebung)
+    bestand = ziel_liste is None or any(suche.ist_fern_ticket(e, args.nr, klon)
+                                         for e in ziel_liste["worktrees"])
     ersatz = fern_ersatz(args.nr, sitzung, args.rolle, umgebung, klon, starter_ticket)
     # PowerShell-Literale: keine Interpolation von Sitzung/Benutzerargumenten im Fern-Terminal.
     def ps(text):
@@ -5592,6 +8271,8 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
     fehler = None
     ordner = None
     angelegt = False
+    ordner_angelegt = None  # Alter Ziel-Klon ohne Marker: Vorab-Liste, sonst konservativ Bestand.
+    erreichbar = None
     try:
         antwort = naht.orca("terminal", "create", "--environment", umgebung,
                             "--worktree", "path:" + klon, "--shell", "powershell.exe",
@@ -5626,10 +8307,23 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
             for zeile in tail:
                 if zeile.startswith("Ticket-Ordner: "):
                     ordner = zeile[len("Ticket-Ordner: "):].strip()
+                if zeile.startswith("KS_AUF_ORDNER "):
+                    beleg = json.loads(zeile[len("KS_AUF_ORDNER "):])
+                    if not isinstance(beleg, dict) or type(beleg.get("angelegt")) is not bool:
+                        raise ValueError("Ordner-Herkunftsbeleg unlesbar")
+                    ordner_angelegt = beleg["angelegt"]
+                if zeile.startswith("KS_AUF_ERREICHBAR "):
+                    beleg = json.loads(zeile[len("KS_AUF_ERREICHBAR "):])
+                    if (not isinstance(beleg, dict) or not isinstance(beleg.get("ordner"), str)
+                            or not beleg["ordner"] or not isinstance(beleg.get("sitzungen"), str)):
+                        raise ValueError("Erreichbarkeits-Beleg unlesbar")
+                    erreichbar = beleg
                 if re.fullmatch(r"KS_AUF_ENDE -?\d+", zeile):
                     ende = int(zeile.split()[1])
             if ende is not None:
-                if ende != 0 or not ordner:
+                if erreichbar is not None:
+                    ordner = erreichbar["ordner"]
+                elif ende != 0 or not ordner:
                     raise Abbruch(f"Fern-Befehl beendet (Exit {ende}), keine erfolgreiche Anlage")
                 angelegt = True
                 break
@@ -5654,7 +8348,51 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
     if fehler:
         raise Abbruch(f"Fern-Anlage fehlgeschlagen: {fehler}\n{ort}-Ausgabe:\n"
                       + "\n".join("    " + z for z in ausgabe) + "\n" + ersatz)
-    if eltern_fehler is not None:
+    if ordner_angelegt is not None:
+        bestand = not ordner_angelegt
+    if ziel_liste is None:
+        # Einzige Wiederholung: der Fern-Lauf hat den Bestand inzwischen angelegt/geprueft.
+        # Der Herkunftsbeleg bleibt massgeblich, nicht die erst jetzt lesbare Liste.
+        suche.listen.pop(umgebung, None)
+        suche.nicht_einsehbar = [m for m in suche.nicht_einsehbar
+                                if not m.startswith(f"nicht einsehbar ({umgebung}:")]
+        suche.liste(umgebung)
+    if erreichbar is not None:
+        if repo_fehler is not None:
+            warnungen.append("Lokale Repo-Id nicht lesbar: " + repo_fehler
+                             + "; Konsequenz: lokale Kinder-Ordner nicht zuordenbar; Sitzung bleibt erreichbar")
+        text = f"#{args.nr}: Ticket-Ordner: {ordner}; {erreichbar['sitzungen']}; nichts gestartet"
+        print("\n".join([*(w if w.startswith("HINWEIS:") else "WARNUNG: " + w
+                            for w in warnungen), text]), flush=True)
+        return kinder_nachhaengen(naht, args.nr, umgebung, ordner, suche, lokales_repo)
+    # Erst jetzt Eltern bestimmen: eine bereits erreichbare Sitzung wird gar nicht
+    # umgehaengt und bekommt deshalb auch keine Warnung ueber eine fiktive Einhaengung.
+    eltern_umgebung = None
+    github_ziel = False
+    ziel_fehler = None
+    try:
+        github_nr, _belegt = github_eltern_nummer(
+            naht, args.nr, "<Kind-Ordner aus Fern-Ausgabe>", warnungen,
+            nachsetzen=bestand, umgebung=umgebung)
+        if github_nr is not None and repo_fehler is None:
+            gefunden = suche.eltern(github_nr, lokales_repo, warnungen, nachsetzen=bestand)
+            if gefunden is not None:
+                eltern_umgebung, eintrag = gefunden
+                eltern = "id:" + eintrag["id"]
+                eltern_fehler = None
+                github_ziel = True
+        if repo_fehler is not None and bestand:
+            raise Abbruch("Lokale Repo-Id nicht lesbar: " + repo_fehler)
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+        ziel_fehler = ascii_grund(exc)
+    if repo_fehler is not None and ziel_fehler is None:
+        warnungen.append("Lokale Repo-Id nicht lesbar: " + repo_fehler
+                         + "; Quelle: lokaler Repo-Nachschlag; Konsequenz: Starter bleibt Eltern"
+                         + "; lokale Kinder-Ordner nicht zuordenbar; Fern-Start laeuft weiter")
+    if ziel_fehler is not None:
+        warnungen.append(f"Eltern-Ziel nicht bestimmbar ({ziel_fehler}); "
+                         "vorhandener Verweis unveraendert; nichts gesetzt")
+    elif eltern_fehler is not None:
         # Kein geratener Selektor und keine zweite Implementierung seiner Bestimmung.
         handgriff = subprocess.list2cmdline([
             "orca", "worktree", "set", "--environment", umgebung,
@@ -5665,19 +8403,32 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
                          "Hinweis: <Starter-Selektor> per `orca worktree list` finden "
                          "(Ordner der startenden Sitzung) und im Handgriff ersetzen.")
     else:
-        warnung = kind_einhaengen(naht, umgebung, ordner, eltern)
+        warnung = kind_einhaengen(naht, umgebung, ordner, eltern,
+                                 eltern_umgebung=eltern_umgebung, klon=klon, suche=suche,
+                                 repo_pruefen=github_ziel, angelegt=not bestand)
         if warnung:
             warnungen.append(warnung)
+    # Erst die Start-Meldung zeigen, dann nachhaengen (#5327); nur `auf`, nie `neustart`.
+    print(fern_launchen(naht, umgebung, args.nr, ordner, rolle, None,
+                        ersatz=ersatz, warnungen=warnungen), flush=True)
+    return kinder_nachhaengen(naht, args.nr, umgebung, ordner, suche, lokales_repo)
+
+
+def fern_launchen(naht, umgebung, nr, ordner, rolle, titel, *, ersatz="", warnungen=(), start_beleg=None):
+    """Gemeinsamer Chat-Start fuer auf/neustart; genau ein Launch, nie Rueckbenennen."""
+    ort = ort_name(umgebung)
+    warnungen = list(warnungen)
     # GL-31 E1: derselbe Aufruf wie am Haupt-PC (`sitzung_launchen`) plus `--environment`; kein
     # `--keep-open`, kein `--spec`, kein `worker-start`. Scheitert er, bricht `auf --rechner` laut ab
     # (kein stiller Rueckfall auf den Worker-Weg, der Orca-Fehlertext wird durchgereicht).
     launch_befehl = None
     try:
-        issue = naht.ticket_holen(args.nr, None, None, None, None)
-        titel = issue["title"]
+        if titel is None:  # auf behaelt seine bisherige Ticket-Lesung innerhalb der Fehlergrenze
+            issue = naht.ticket_holen(nr, None, None, None, None)
+            titel = issue["title"]
         launch_befehl = ("agent", "launch", "--environment", umgebung, "--agent", "claude",
                          "--surface", "chat", "--worktree", "path:" + ordner,
-                         "--prompt", sitzungs_prompt(rolle, args.nr, titel, ordner))
+                         "--prompt", sitzungs_prompt(rolle, nr, titel, ordner))
         antwort = naht.orca(*launch_befehl)
         sid = launch_sitzungs_id(antwort)
         if not sid:
@@ -5693,19 +8444,22 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
                       + "".join("\nWARNUNG: " + w for w in warnungen)) from exc
     try:
         naht.orca("chat", "rename", "--environment", umgebung, "--session", sid,
-                  "--name", f"#{args.nr} {titel}")
+                  "--name", f"#{nr} {titel}")
     except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
         warnungen.append(f"Chat-Name nicht gesetzt: {exc}")
     try:
         state = fern_chat_pruefen(naht, umgebung, ordner, sid, ort)
     except Abbruch as exc:
         raise Abbruch(str(exc) + "".join("\nWARNUNG: " + w for w in warnungen)) from exc
-    text = (f"#{args.nr}: Ticket-Ordner: {ordner} · Sitzung: {sid} · Host: {umgebung} · "
+    if start_beleg is not None:
+        start_beleg["neue_sitzung"] = sid
+    text = (f"#{nr}: Ticket-Ordner: {ordner} · Sitzung: {sid} · Host: {umgebung} · "
             f"{oberflaeche_text(antwort)}")
     if state == "blocked":
         text += f"\nwartet auf Bestätigung am {ort} (state={state})"
     text += f'\nFolgeauftrag: orca agent send --environment {umgebung} orca_session_id:{sid} "<Text>"'
-    return "\n".join([*("WARNUNG: " + w for w in warnungen), text])
+    return "\n".join([*(w if w.startswith("HINWEIS:") else "WARNUNG: " + w
+                        for w in warnungen), text])
 
 
 def anlage_wiederaufnahme():
@@ -5782,7 +8536,7 @@ def _papier_gesichert_suchen(naht, nr, weiter, code_ordner=None):
 
 def starten(naht, args):
     """`auf`: Reihenfolge fest (1) Ticket (2) Orca-Ordner ohne Sitzung, ausdruecklich unter dem
-    Worktree der startenden Sitzung (E7.11a; bestimmt vor der ersten Aenderung) (3) Auftrag.md samt
+    lokalen Worktree des GitHub-Eltern-Tickets im selben Repo, sonst unter dem Starter (3) Auftrag.md samt
     Rollen-Zeile (bei vorhandenem Auftrag nur diese) und Starter (4) Sitzungs-Pruefung in Orca
     (vor jedem Launch, kein Raten). Nur die Worker-Anlage prueft vor dem Schreiben von Auftrag,
     Starter und Meldeweg: eine laufende Sitzung behaelt dort ihren Rueckweg.
@@ -5873,12 +8627,12 @@ def starten(naht, args):
     modell = modell_aufloesen(werkzeug, args.model)
     rolle = args.rolle or "ticket"
     if args.rechner:
-        return fern_starten(naht, args, sitzung, rolle, klon)
+        return fern_starten(naht, args, sitzung, rolle, klon, lokaler_klon=bau_klon)
     # E7.11a: bei `--titel` ist (1) schon eine Aenderung und der Ordner sicher neu - Eltern vorher.
     if worker:
-        eltern = "path:" + naht.git("rev-parse", "--show-toplevel", cwd=Path.cwd()).stdout.strip()
+        starter_selektor = "path:" + naht.git("rev-parse", "--show-toplevel", cwd=Path.cwd()).stdout.strip()
     else:
-        eltern = eltern_selektor(naht, sitzung) if args.titel else None
+        starter_selektor = eltern_selektor(naht, sitzung) if args.titel else None
     # SYS-TICKET-DOPPEL-01: erst nach den reinen Lese-Pruefungen (Werkzeug, Eltern-Worktree) und
     # unmittelbar vor der ersten Wirkung `ticket_holen`; nur bei `--titel` (`auf <nr>` unveraendert).
     # Die Treffersuche und die Eltern-Pruefung sind rein lesend; ein Fehler dabei legt nichts an.
@@ -5906,14 +8660,14 @@ def starten(naht, args):
         return (f"\nTicket #{nr} angelegt, {ordner_stand}; "
                 f"weiter mit `{befehl}`")
 
-    def eintraege(ordner_stand, lokaler_pfad=None):
+    def eintraege(ordner_stand, lokaler_pfad=None, *, lokale_id=None):
         """Einwand 4: `orca_eintraege` bricht sonst mit der Loesch-Meldung der unvollstaendigen
         Grundlage ab - im Start ist der Zwischenstand der richtige Satz (Einwand 2: bei `--titel`
         samt angelegtem Ticket)."""
         bezug = f"Ticket #{nr} angelegt, " if args.titel else ""
         return orca_eintraege(
             naht, f"Orca-Liste unvollständig; {bezug}{ordner_stand} — prüfen, dann "
-                  f"`{befehl}` wiederholen", lokaler_pfad=lokaler_pfad)
+                  f"`{befehl}` wiederholen", lokaler_pfad=lokaler_pfad, lokale_id=lokale_id)
 
     projekt = naht.projekt(issue)
     try:
@@ -5948,6 +8702,32 @@ def starten(naht, args):
         raise Abbruch(f"Ticket #{nr}: {len(vorhanden)} passende Worktrees; Ziel nicht eindeutig."
                       f"{weiter('Ordner nicht')}")
     start_warnungen = []
+    suche = TicketOrdnerSuche(naht)
+
+    def ordner_eltern(ordner, warnungen, repo=None, *, nachsetzen=False):
+        # Bei Neuanlage oder Bestands-Verweis-Pruefung aufgerufen, nie fuer Worker.
+        if args.titel:
+            eltern_nr = int(eltern_ticket) if eltern_ticket is not None else None
+        else:
+            eltern_nr, _belegt = github_eltern_nummer(
+                naht, nr, ordner, warnungen, nachsetzen=nachsetzen)
+        if eltern_nr is not None:
+            # Bei Neuanlage existiert das Kind noch nicht: derselbe lokale Starter-Beleg
+            # wie in eltern_selektor; beim Nachsetzen belegt der vorhandene Kind-Ordner.
+            liste = eintraege("Ordner-Eltern werden bestimmt", ordner if vorhanden else None,
+                              lokale_id=None if vorhanden else starter_selektor[3:])
+            if repo is None:
+                repo = eintrag_finden(liste, ordner)["repoId"]
+            selektor = github_eltern_ordner(eltern_nr, liste, repo, naht.basis())
+            if selektor is not None:
+                if nachsetzen:
+                    return None, next(e for e in liste if "id:" + e["id"] == selektor)
+                return selektor
+            gefunden = suche.eltern(eltern_nr, repo, warnungen, nachsetzen=nachsetzen)
+            if gefunden is not None:
+                return gefunden
+        return starter_selektor if starter_selektor is not None else eltern_selektor(naht, sitzung)
+
     # #4649 E4 (0): Git fuehrt den Ordner noch, er fehlt auf der Platte (von Hand geloescht, `prunable`):
     # benannter Abbruch statt "steht ohne Orca-Eintrag"/`rev-parse` mit fehlendem cwd. Kein Raeum-Schritt
     # in `auf`: dahinter steht ein lokaler Zweig mit moeglicherweise ungesicherten Commits; `ruhen`
@@ -5988,8 +8768,8 @@ def starten(naht, args):
                               f"Zweig des Code-Ordners ({zweig}); nichts angelegt{weiter('Ordner stand schon')}")
         angelegt = False
     else:
-        if eltern is None:
-            eltern = eltern_selektor(naht, sitzung)
+        if starter_selektor is None:
+            starter_selektor = eltern_selektor(naht, sitzung)
         try:
             if weg == "ks-bau":
                 naht.git("fetch", "origin", cwd=bau_klon)
@@ -6013,11 +8793,14 @@ def starten(naht, args):
                 zweig, basis_ref = gesichert[0], "origin/" + gesichert[0]
             elif papier_gesichert is not None:
                 zweig = papier_gesichert[0]
+        eltern = starter_selektor if worker else ordner_eltern(naht.basis() / nr, start_warnungen, repo)
+        ferne_eltern = eltern if isinstance(eltern, tuple) else None
+        eltern_flags = ("--no-parent",) if ferne_eltern is not None else ("--parent-worktree", eltern)
         # (2) Flags aus dem Plan; bewusst ohne --agent/--prompt/--activate: Ordner ja, Sitzung noch nicht.
         try:
             antwort = naht.orca("worktree", "create", "--name", nr, "--repo", "id:" + repo, "--branch", zweig,
                                 "--base-branch", basis_ref, "--issue", nr, "--setup", "skip",
-                                "--parent-worktree", eltern)
+                                *eltern_flags)
         except Abbruch as exc:
             # Einwand 2: der create-Fehler liegt ausserhalb des try/hinweis-Pfads; ohne diese Meldung
             # bliebe bei `--titel` ein blosses `orca: ...` ohne Ticket-Nummer stehen. Orca kann den
@@ -6032,6 +8815,24 @@ def starten(naht, args):
                               f"{weiter('Ordner angelegt')}")
             pfad = treffer[0]["path"]
         ordner, angelegt = Path(pfad), True
+        if ferne_eltern is not None:
+            eltern_umgebung, eintrag = ferne_eltern
+            warnung = kind_einhaengen(naht, None, ordner, "id:" + eintrag["id"],
+                                     eltern_umgebung=eltern_umgebung, suche=suche, angelegt=True)
+            if warnung:
+                start_warnungen.append(warnung)
+                # Orca-Systemgrenze: create --no-parent darf keinen Waisen hinterlassen.
+                # Der gemeinsame Weg liest erneut; ein doch gesetzter Verweis bleibt erhalten.
+                ersatz_status = []
+                ersatz_warnung = kind_einhaengen(
+                    naht, None, ordner, starter_selektor, suche=suche, angelegt=True,
+                    repo_pruefen=False, nur_ohne_verweis=True, ergebnis=ersatz_status)
+                if ersatz_status == ["gesetzt"]:
+                    start_warnungen.append("Starter als Ersatz gesetzt; Quelle: fehlgeschlagene "
+                                           "Fern-Einhaengung; Konsequenz: Ordner hat Eltern, "
+                                           "Handgriff oben stellt die GitHub-Eltern her")
+                elif ersatz_warnung:
+                    start_warnungen.append(ersatz_warnung)
         if gesichert is not None:                                             # E4 (c)
             ist_zweig = naht.git("rev-parse", "--abbrev-ref", "HEAD", cwd=ordner).stdout.strip()
             ist_kopf = naht.git("rev-parse", "HEAD", cwd=ordner).stdout.strip()
@@ -6055,25 +8856,37 @@ def starten(naht, args):
     erwartet = naht.basis() / nr
     if norm(ordner) != norm(erwartet):
         print(f"WARNUNG M5: Ordner liegt nicht unter {erwartet.parent}/{nr}: {ordner}", file=sys.stderr)
+    if worker:
+        # Vor der Sitzungspruefung ausgeben: auch ein bereits erreichbarer Worker meldet Bestand.
+        print("KS_AUF_ORDNER " + json.dumps({"angelegt": angelegt}), flush=True)
     try:
         text, warnungen = sitzung_starten(
             naht, sitzung=sitzung, nr=nr, titel=titel, ordner=ordner, zweig=zweig,
             issue=issue, projekt=projekt, rolle=rolle, rolle_angegeben=args.rolle is not None,
-            werkzeug=werkzeug, modell=modell, eltern=eltern, angelegt=angelegt,
+            werkzeug=werkzeug, modell=modell, eltern=starter_selektor, angelegt=angelegt,
             eltern_nachsetzen=bool(vorhanden) and not worker,
+            ordner_eltern=ordner_eltern, ordner_suche=suche,
             wiederholung=f"Wiederholen: {befehl}",
             **({"worker": True, "starter_ticket": args.starter_ticket} if worker else {}))
     except Abbruch as exc:
         if start_warnungen:
             raise Abbruch(f"{exc}\nWARNUNG: " + "; ".join(start_warnungen)) from exc
         raise
-    warnungen = start_warnungen + warnungen
+    hinweise = [w for w in start_warnungen + warnungen if w.startswith("HINWEIS:")]
+    warnungen = [w for w in start_warnungen + warnungen if not w.startswith("HINWEIS:")]
     if warnungen:
         if worker:
             stand, letzte = text.rsplit("\n", 1)
             text = stand + " · WARNUNG: " + "; ".join(warnungen) + "\n" + letzte
         else:
             text += " · WARNUNG: " + "; ".join(warnungen)
+    if hinweise:
+        text += "\n" + "\n".join(hinweise)
+    if not worker:
+        print(text, flush=True)
+        # Lokalen Snapshot nach Anlage erneuern; Fern-Listen bleiben je Lauf einmalig.
+        suche.listen.pop(None, None)
+        return kinder_nachhaengen(naht, nr, None, ordner, suche, eintrag["repoId"] if vorhanden else repo)
     return text
 
 
@@ -6125,6 +8938,11 @@ def neustart_eintraege(naht, plan, *, eigener_arbeitet=False):
     Eine eingetragene Id, die Orca nicht mehr listet (Tab geschlossen), gehoert nicht zur
     Ausnahme-Menge und sperrt nichts; verschwindet sie erst waehrend des Laufs, bricht der
     Vergleich mit `bekannte_ids` ab."""
+    if plan.get("fremder_starter"):
+        alle = start_agenten(naht, naht.orca("agent", "list"),
+                            "Sitzungsliste unvollstaendig; Neustart nicht pruefbar", ordner=plan["ordner"])
+        if any(a.get("orcaSessionId") == plan["starter"] for a in alle):
+            raise Abbruch("Selbst-Neustart ueber --rechner gesperrt; ohne --rechner aufrufen")
     eintraege = naht.sitzungen_im(plan["ordner"])
     markiert = alt_chats_lesen(plan["ordner"])
     if markiert != plan["alt_chats"]:
@@ -6179,7 +8997,8 @@ def plan_fehler(plan, text, code="sonstig"):
     plan["fehler_codes"].append(code)
 
 
-def neustart_plan(naht, nr, sitzung, agent=None, model=None, *, selbst=False, eigener_arbeitet=False):
+def neustart_plan(naht, nr, sitzung, agent=None, model=None, *, selbst=False, eigener_arbeitet=False,
+                  fremder_starter=False):
     """E7.11h 5a/5b lesend: genau ein erreichbarer done-Chat - oder, wenn es keinen gibt, allein
     eingetragene Alt-Chats mit frischem done (Fortsetzung ohne Umbenennen); keine Prozess-Annahmen.
     Start-Werkzeug/-Modell kommen aus dem Feld `agent` des alten Chats bzw. `--agent`/`--model`
@@ -6187,6 +9006,7 @@ def neustart_plan(naht, nr, sitzung, agent=None, model=None, *, selbst=False, ei
     plan = {"nr": str(nr), "startbar": False, "fehler": [], "starter": sitzung,
             "h7": None, "ignorieren": set(), "alt_chats": set(),
             "wahl": {"werkzeug": agent, "modell": model}, "selbst": selbst,
+            "fremder_starter": fremder_starter,
             "fehler_codes": []}
     ziele = [z for z in worktrees(naht, nr=str(nr)) if z.nr == str(nr)]
     if len(ziele) != 1:
@@ -6214,11 +9034,16 @@ def neustart_plan(naht, nr, sitzung, agent=None, model=None, *, selbst=False, ei
                          "Sitzungsliste unvollstaendig; Neustart nicht pruefbar", ordner=ordner)
     starter = [a for a in alle if isinstance(a, dict) and a.get("orcaSessionId") == sitzung]
     starter_eintrag = starter[0] if len(starter) == 1 else None
-    plan["starter_host"] = starter_eintrag.get("hostId") if starter_eintrag else None
-    if starter_eintrag is None:
-        plan_fehler(plan, "Starter-Sitzung fehlt oder ist mehrdeutig in Orca-Liste")
-    if not isinstance(plan["starter_host"], str) or not plan["starter_host"].strip():
-        plan_fehler(plan, "Starter-Sitzung ohne lesbare hostId")
+    if fremder_starter:
+        plan["starter_host"] = "local"
+        if starter:
+            plan_fehler(plan, "Selbst-Neustart ueber --rechner gesperrt; ohne --rechner aufrufen")
+    else:
+        plan["starter_host"] = starter_eintrag.get("hostId") if starter_eintrag else None
+        if starter_eintrag is None:
+            plan_fehler(plan, "Starter-Sitzung fehlt oder ist mehrdeutig in Orca-Liste")
+        if not isinstance(plan["starter_host"], str) or not plan["starter_host"].strip():
+            plan_fehler(plan, "Starter-Sitzung ohne lesbare hostId")
     try:
         kandidaten, geschlossen = neustart_eintraege(naht, plan, eigener_arbeitet=eigener_arbeitet)
         plan["geschlossen"] = geschlossen
@@ -6479,12 +9304,138 @@ def selbst_bericht(naht, pfad, *, freigabe=True):
     return "\n".join(zeilen)
 
 
+def fern_neustart_vor_ort(naht, nr, sitzung, agent, rolle, starter_ticket, pruefen, ort):
+    """E4: lokale Vorbereitung am Ordner-Rechner, niemals Launch aus dem Fernterminal."""
+    ziele = [z for z in worktrees(naht) if z.nr == str(nr)]
+    if not ziele:
+        raise Abbruch(f"am Rechner {ort} kein Ordner zu #{nr}; nichts geaendert")
+    plan = neustart_plan(naht, nr, sitzung, agent=agent, fremder_starter=True)
+    pfad = selbst_pfad(ziele[0].pfad, nr)
+    werkzeug_ok = plan.get("werkzeug") == "claude" and plan.get("alt_agent") == "claude"
+    if pruefen:
+        daten = selbst_snapshot(pfad)
+        frei = selbst_starter_frei(naht, daten, plan)
+        bericht = (neustart_bericht(plan) + "\n" + selbst_bericht(naht, pfad, freigabe=False)
+                   + "\nStarter-Weg frei: " + ("ja" if frei else "nein"))
+        if plan["startbar"] and not werkzeug_ok:
+            bericht += f"\nWerkzeug des Alt-Chats ist {plan['alt_agent']}; fern nur claude; nichts geaendert"
+        return json.dumps({"bericht": bericht,
+                           "status": 0 if plan["h7"] != "an" and plan["startbar"] and frei and werkzeug_ok else 1},
+                          ensure_ascii=True)
+    if plan["h7"] == "an":
+        raise Abbruch("Tafel h7 steht auf an: neustart verweigert sich", code="h7-an")
+    if not plan["startbar"]:
+        raise Abbruch("Neustart nicht moeglich: " + "; ".join(plan["fehler"]))
+    if not werkzeug_ok:
+        raise Abbruch(f"Werkzeug des Alt-Chats ist {plan['alt_agent']}; fern nur claude; nichts geaendert")
+    daten, vorher = selbst_reservieren(naht, pfad, "starter")
+    vorbereitet = False
+    try:
+        if selbst_doppelstart(vorher, plan, False):
+            raise Abbruch("Nachfolge ist schon gestartet; Starter-Weg nicht noetig")
+        args = argparse.Namespace(rolle=rolle)
+        ergebnis = json.loads(neustart_ausfuehren(naht, plan, args, fern=True, starter_ticket=starter_ticket))
+        # Der Terminal-Prozess endet vor dem Launch beim Aufrufer. Deshalb kein
+        # prozessgebundener `starter` und keine Freigabe im Versand/Launch-Spalt:
+        # `unklar` sperrt auch bei totem Eigner, Verbindungsabbruch und Launch-Fehler.
+        # Erst der bestaetigte neue Chat darf mit dem Besitzzeichen abschliessen.
+        if selbst_wechsel(pfad, daten["zeichen"], {"starter"}, "unklar",
+                          grund="Fern-Vorbereitung beendet; Launch noch nicht bestaetigt",
+                          handgriff=selbst_handgriff()) is None:
+            raise Abbruch("Fern-Reservierung verloren; kein Launch, in Orca pruefen")
+        vorbereitet = True
+        ergebnis["reservierung"] = daten["zeichen"]
+        return json.dumps(ergebnis, ensure_ascii=True)
+    finally:
+        # Vor dem Launch bleibt bei behandeltem Vorbereitungsfehler der bisherige
+        # Rueckweg erhalten; nach erfolgreicher Vorbereitung bleibt die Sperre stehen.
+        if not vorbereitet and selbst_erledigt(vorher):
+            with selbst_sperre(pfad):
+                aktuell = selbst_lesen(pfad)
+                if aktuell and aktuell["zeichen"] == daten["zeichen"]:
+                    selbst_schreiben(pfad, vorher)
+        elif not vorbereitet:
+            selbst_wechsel(pfad, daten["zeichen"], {"starter"}, "zurueckgezogen",
+                           grund="Fern-Vorbereitung gescheitert; kein Launch")
+
+
+def fern_neustart_abschliessen(naht, nr, ordner, zeichen, sid):
+    """Nur der Besitzer darf nach bestaetigtem Fern-Launch die Ziel-Sperre abschliessen."""
+    pfad = selbst_pfad(Path(ordner), nr)
+    if selbst_wechsel(pfad, zeichen, {"unklar"}, "erledigt", neue_sitzung=sid,
+                      grund="Fern-Chat bestaetigt", handgriff="") is None:
+        raise Abbruch("Neuer Chat gestartet, Abschlussmerker nicht im eigenen Besitz; "
+                      "in Orca pruefen, kein zweiter Start")
+    return "Fern-Neustart abgeschlossen"
+
+
+def fern_neustart(naht, args, sitzung):
+    """E4: Rollen-Pruefung hier, alle Ordner-Pruefungen ausschliesslich am Ziel."""
+    if args.rechner.casefold() == "local":
+        raise Abbruch("Selbst-Neustart ueber --rechner gesperrt; ohne --rechner aufrufen")
+    if (args.agent not in (None, "claude") or args.model is not None
+            or args.selbst or args.abbrechen or args.geprueft or args.trotzdem
+            or args.selbst_lauf or args.zeichen):
+        raise Abbruch("neustart --rechner: nur claude, kein --model, --selbst, --abbrechen, "
+                      "--geprueft oder --trotzdem; nichts geaendert")
+    if not sitzung:
+        raise Abbruch(f"{SESSION_VAR} fehlt: Starter-Sitzung nicht bestimmbar; nichts geaendert")
+    if not args.pruefen and naht.rolle(Path.cwd()) not in ROLLEN_DELEGATOR:
+        hinweis = naht.rolle_veraltet(Path.cwd())
+        raise Abbruch("nur Manager oder Planer" + ("\n" + hinweis if hinweis else ""))
+    starter_ticket = None
+    try:
+        starter_ticket, grund = starter_nummer(eltern_selektor(
+            naht, sitzung, folge="Starter-Nummer nicht bestimmbar; Fern-Neustart laeuft weiter"))
+    except Abbruch as exc:
+        grund = str(exc)
+    if starter_ticket is None:
+        print(f"WARNUNG: Starter-Ticket nicht eingetragen: {grund}", file=sys.stderr)
+    ort = ort_name(args.rechner)
+    aufruf = (f"fern_neustart_vor_ort(Naht(), {args.nr!r}, {sitzung!r}, {args.agent!r}, "
+              f"{args.rolle!r}, {starter_ticket!r}, {args.pruefen!r}, {ort!r})")
+    try:
+        text = fern_lauf(naht, args.rechner, args.nr,
+                         [fern_neustart_vor_ort, neustart_plan, neustart_eintraege,
+                          neustart_frisch, neustart_ausfuehren],
+                         aufruf, ort, befehl="neustart")
+    except _FernOrdnerFehlt as exc:
+        # E5: nur der Aufrufer liest die volle Fernsicht. Neustart hat keinen ordnerlosen Kern.
+        ordnerlos_pruefen(naht, args.nr, "neustart", rest_rechner=exc.umgebung, abwesend=exc.abwesend)
+        raise Abbruch(str(exc)) from exc
+    ergebnis = json.loads(text)
+    if args.pruefen:
+        print(ergebnis["bericht"])
+        return ergebnis["status"]
+    if ergebnis["werkzeug"] != "claude":
+        raise Abbruch("Fern-Vorbereitung ohne Claude-Beleg; kein Launch")
+    beleg = {}
+    text = fern_launchen(naht, args.rechner, args.nr, ergebnis["ordner"], args.rolle or "ticket",
+                         ergebnis["titel"], warnungen=ergebnis["warnungen"], start_beleg=beleg,
+                         ersatz=f"Am Rechner {ort} Ordner {ergebnis['ordner']} und agent list pruefen; "
+                                "alter Chat bleibt markiert; kein zweiter Start")
+    # Ein zusaetzlicher Fern-Abschnitt ist fuer die Ziel-Sperre notwendig: erst nach
+    # fern_chat_pruefen, nie nach einer blossen Launch-Antwort. Kein neuer Wartewert.
+    aufruf = (f"fern_neustart_abschliessen(Naht(), {args.nr!r}, {ergebnis['ordner']!r}, "
+              f"{ergebnis['reservierung']!r}, {beleg['neue_sitzung']!r})")
+    try:
+        fern_lauf(naht, args.rechner, args.nr, [fern_neustart_abschliessen], aufruf, ort, befehl="neustart")
+    except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
+        raise Abbruch(f"Neuer Chat gestartet, Abschluss am Ziel nicht bestaetigt: {exc}; "
+                      "in Orca und Nachfolge-Merker pruefen, kein zweiter Start") from exc
+    return text
+
+
 def neustart(naht, args):
     """`neustart` (E7.11h): markieren und frisch starten, niemals einen Prozess beenden."""
     sitzung = os.environ.get(SESSION_VAR, "").strip()
+    if args.rechner:
+        return fern_neustart(naht, args, sitzung)
     if args.selbst_lauf:
         return selbst_warten(naht, Path(args.selbst_lauf), args.zeichen)
     ziele = [z for z in worktrees(naht, nr=str(args.nr)) if z.nr == str(args.nr)]
+    if not ziele and not args.selbst:
+        ordnerlos_pruefen(naht, str(args.nr), "neustart")
     if len(ziele) != 1:
         if args.selbst and not args.pruefen and not args.abbrechen:
             # #4033 Audit: auch diese Verweigerung zaehlt fuer die Erfolgsquote. Ohne eindeutigen Ticket-Worktree
@@ -6903,7 +9854,7 @@ def selbst_warten(naht, pfad, zeichen):
             return 1
 
 
-def neustart_ausfuehren(naht, plan, args):
+def neustart_ausfuehren(naht, plan, args, *, fern=False, starter_ticket=None):
     """Frisch pruefen, kennzeichnen, vorbereiten, frisch pruefen, einmal starten (5a-5d).
 
     Umbenennen samt `Alt-Chat:`-Zeile ist die erste schreibende Wirkung: scheitert das Umbenennen,
@@ -6928,10 +9879,14 @@ def neustart_ausfuehren(naht, plan, args):
             rolle=args.rolle or "ticket", rolle_angegeben=args.rolle is not None and not plan["selbst"],
             werkzeug=plan["werkzeug"], eltern=None, angelegt=False,
             wiederholung=neustart_handgriff(nr, plan["wahl"]), ignorieren=plan["ignorieren"],
-            starter_behalten=plan["selbst"])
+            starter_behalten=plan["selbst"], worker=fern, starter_ticket=starter_ticket)
         if not bereit:
             raise Abbruch(stand)
         neustart_frisch(naht, plan, markiert=True)
+        if fern:
+            # Ergebnis bleibt Text im bestehenden KS_ENDE_RESULT-Vertrag.
+            return json.dumps({"ordner": str(ordner), "titel": plan["issue"]["title"],
+                               "werkzeug": plan["werkzeug"], "warnungen": warnungen}, ensure_ascii=True)
         text, warnungen = sitzung_launchen(
             naht, nr=nr, titel=plan["issue"]["title"], ordner=ordner, zweig=plan["zweig"],
             rolle=args.rolle or "ticket", werkzeug=plan["werkzeug"], stand=stand, warnungen=warnungen,
@@ -7296,10 +10251,13 @@ def main(argv=None, *, naht=None):
     ruhen_parser = sub.add_parser(
         "ruhen", help="Ticket ruhen lassen (bleibt offen): Stand belegen, Marke laeuft ab, Orca-Ordner raeumen")
     ruhen_parser.add_argument("--ticket", type=int, required=True)
+    ruhen_parser.add_argument("--rechner", help="Orca-Umgebung des Ordner-Rechners")
     ruhen_parser.add_argument("--hans-wort", dest="hans_wort", required=True,
                               help="Hans' Wortlaut (traegt das Raeumen der bekannten Wegwerf-Dateien)")
     sub.add_parser("lage", help="je offenem Ticket eine Zeile: Nummer, Orca-Sitzungszustand, Meldungs-Marke "
                                 "(Exit 0 vollstaendig, 1 Abbruch, 3 unvollstaendig: Fremd-Host nicht erreichbar)")
+    marken_parser = sub.add_parser("marken", help="laeuft gegen Ordner aller Rechner pruefen (ohne Sitzungen)")
+    marken_parser.add_argument("--wirken", action="store_true", help="eindeutige Abweichungen korrigieren")
     neustart_parser = sub.add_parser(
         "neustart", help="ruhenden Chat markieren und im selben Ordner frisch starten (E7.11h)")
     neustart_parser.add_argument("nr", help="Ticket-Nummer")
@@ -7315,6 +10273,7 @@ def main(argv=None, *, naht=None):
                                       f"{OPENCODE_VORGABE_MODELL}, sonst keines; wie bei auf); "
                                       "erlaubt sind nur Modelle mit Freigabe `routing` der "
                                       "Modellkarte fuer dieses Werkzeug")
+    neustart_parser.add_argument("--rechner", help="Neustart am gekoppelten Orca-Rechner (nur claude)")
     neustart_parser.add_argument("--pruefen", action="store_true",
                                  help="nur lesen: zeigt die Schritte 5a bis 5c, beendet und startet nichts")
     neustart_parser.add_argument("--selbst", action="store_true", help="eigene Nachfolge bei h7 semi/aus anmelden")
@@ -7341,6 +10300,20 @@ def main(argv=None, *, naht=None):
         except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
             print("ABBRUCH: " + str(exc), file=sys.stderr)
             return 1
+    if args.befehl == "marken":
+        ausgabe_utf8()
+        try:
+            zeilen, warnungen = marken_abgleich(Naht() if naht is None else naht, args.wirken)
+            print("\n".join(zeilen))
+            for warnung in warnungen:
+                print(warnung, file=sys.stderr)
+            return EXIT_LAGE_UNVOLLSTAENDIG if warnungen else 0
+        except OrcaAusfall as exc:
+            print("Orca nicht erreichbar: " + str(exc), file=sys.stderr)
+            return 1
+        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+            print("ABBRUCH: " + str(exc), file=sys.stderr)
+            return 1
     if args.befehl == "lage":
         # Wie `ticket_sitzung.py lage`: der Mini liest die Ausgabe als UTF-8 ("·"; ein Orca-Grund kann
         # Zeichen ausserhalb cp1252 tragen).
@@ -7362,6 +10335,8 @@ def main(argv=None, *, naht=None):
             print("ABBRUCH: " + (str(exc.code) if isinstance(exc, SystemExit) else str(exc)), file=sys.stderr)
             return 1
     if args.befehl == "neustart":
+        if args.rechner is not None and not args.rechner.strip():
+            parser.error("--rechner braucht eine nicht-leere Orca-Umgebung")
         if args.selbst and args.rolle is not None:
             parser.error("--rolle entfaellt bei --selbst; Rolle kommt aus Auftrag.md")
         if args.abbrechen and (not args.selbst or args.pruefen):
@@ -7432,7 +10407,9 @@ def main(argv=None, *, naht=None):
         if args.nr and not args.nr.isdigit():
             parser.error("auf: Ticket-Nummer muss eine Zahl sein")
         try:
-            print(starten(Naht() if naht is None else naht, args))
+            text = starten(Naht() if naht is None else naht, args)
+            if text:
+                print(text)
             return 0
         except EntscheidungFehlt as exc:
             print("ABBRUCH: " + str(exc), file=sys.stderr)
@@ -7441,6 +10418,8 @@ def main(argv=None, *, naht=None):
             print("ABBRUCH: " + (str(exc.code) if isinstance(exc, SystemExit) else str(exc)), file=sys.stderr)
             return 1
     if args.befehl == "ruhen":
+        if args.rechner is not None and not args.rechner.strip():
+            parser.error("--rechner braucht eine nicht-leere Orca-Umgebung")
         if args.ticket <= 0:
             parser.error("--ticket muss positiv sein")
         if not args.hans_wort.strip():
@@ -7531,6 +10510,8 @@ def main(argv=None, *, naht=None):
                 return 0
             if len(ziele) != 1:
                 raise Abbruch(f"Ticket #{args.ticket}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
+            if not os.path.lexists(ziele[0].pfad):
+                ordnerlos_pruefen(n, str(args.ticket), "ende")
         # Befund Chef #867 (2026-11-26): der Zielordner kann der Pfad sein, an dem Orca das Repo
         # angemeldet hat - die Repo-Wurzeln werden einmal je Lauf gelesen und je Ziel geprueft.
         repo_wurzeln = orca_repo_wurzeln(n)

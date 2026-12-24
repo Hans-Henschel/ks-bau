@@ -79,7 +79,7 @@ kein offener Bootstrap-Wert. Probe-Pfade werden per `stat` geprüft, nie geöffn
       "pytest-timeout": "2.4.0",
       "langsmith": "0.10.10",
       "langfuse": "5.0.2",
-      "filelock": "3.32.6",
+      "filelock": "4.3.0",
       "tenacity": "9.1.4"
     },
     "schreibsperre": "aktive Probe im Schritt Umgebung pruefen",

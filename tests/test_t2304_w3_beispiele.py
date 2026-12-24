@@ -295,7 +295,12 @@ def _warteschlange_mit_fixtures(monkeypatch, kommentare, check_run) -> tuple:
     def schlafen(sekunden):
         raise _Ende()
 
+    def gh_bedingt(url, merker, gh=None, **kw):
+        daten, grund = gh_json(["api", url], kw.get("cwd", "."), gh)
+        return daten, True, grund
+
     monkeypatch.setattr(wm, "_gh_json", gh_json)
+    monkeypatch.setattr(wm, "_gh_bedingt", gh_bedingt)
     monkeypatch.setattr(wm, "_gh", gh)
     monkeypatch.setattr(wm, "_git", git)
     # SYS-FIXDIENST-01 W2: nimmt den wartenden gh-Aufrufer als zusaetzliche

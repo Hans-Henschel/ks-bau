@@ -120,7 +120,13 @@ def test_modellkarte_neon_mit_bau():
 
 def test_modellkarte_zaehlzeilen_nach_e2b_e5():
     karte = modellkarte.kategorie_quelle()
-    assert len(karte) == 105  # 104 (main nach #575) - 3 + 4
+    # #5277: die Sollzahl kommt aus der Zaehlzeile der Referenz ("**N Abrufnamen**",
+    # Vorbild tests/test_modellkarte.py) statt neu getippt — so stimmen Zaehlstelle,
+    # Tabelle B und Leser ueberein (107 seit #5277: +2 claude-Zugaenge 5.6).
+    soll = {int(n) for n in re.findall(
+        r"\*\*(\d+) Abrufnamen\*\*",
+        Path(modellkarte._REFERENZ_PFAD).read_text(encoding="utf-8"))}
+    assert soll == {len(karte)}, soll
     assert sum(1 for cli, _m in karte if cli == "agy") == 18
 
 

@@ -61,6 +61,8 @@ class Welt:
         self.kommentare = []
         self.git_calls = []          # (args, cwd)
         self.gh_calls = []           # cwd der gh-Aufrufe (nur lesend: `pr view`)
+        self.bedingt_calls = []      # (URL, Arbeitsordner), auch unerwartete Abrufe
+        self.check_runs_erwartet = False
         self.papier_aufrufe = []     # (Argument, Ergebnis) von `papier_ordner_von`
         self.reihen = []             # Ordner, fuer die die Pruefreihe lief (sie enthaelt fetch und rebase)
         self.vergleiche = []         # Aufrufe von bv._beispiel_vergleich
@@ -108,6 +110,7 @@ class Welt:
         ok("_fremd_tests", lambda *a: None)
         ok("git", self._git)
         mp.setattr(wm, "_gh_json", self._gh_json)
+        mp.setattr(wm, "_gh_bedingt", self._gh_bedingt)
         import rot_tor
         mp.setattr(rot_tor, "rot_tor_pruefen", lambda *a: (0, "ok"))
         import beispiel_vergleich as bv
@@ -144,6 +147,12 @@ class Welt:
         erg = self.papier if self.ks_bau else Path(o)   # L6: Alt-Ordner liefern sich selbst
         self.papier_aufrufe.append((Path(o), erg))
         return erg
+
+    def _gh_bedingt(self, url, merker, gh=None, *, cwd="."):
+        self.bedingt_calls.append((url, cwd))
+        if not self.check_runs_erwartet:
+            raise AssertionError(f"unerwarteter gh-Aufruf: {url!r}")
+        return {"check_runs": []}, True, ""
 
     def _gh_json(self, args_list, cwd):
         self.gh_calls.append(Path(cwd) if cwd else None)

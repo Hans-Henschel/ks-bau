@@ -19,7 +19,10 @@ class AblageAussen(ws.Aussen):
 
     def bericht_ablegen(self, routine, art, body, melden, handlung, **metadaten):
         nr = super().bericht_ablegen(routine, art, body, melden, handlung, **metadaten)
-        self.laeufe.append(next(l for l in wa.lage_lesen()["laeufe"] if l["id"] == nr))
+        # #5115 E4 (f): `lage_lesen()` liefert den juengsten Lauf nach `gestartet`, nicht mehr die hoechste id; die
+        # gerade geschriebene Zeile wird darum ueber ihre id gelesen (Pruefung unveraendert, nur die Lesenaht).
+        with wa._verbindung() as db:
+            self.laeufe.append(dict(db.execute("SELECT * FROM laeufe WHERE id=?", (nr,)).fetchone()))
         return nr
 
     def gh_schreiben(self, *args):

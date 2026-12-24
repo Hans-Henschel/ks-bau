@@ -31,6 +31,137 @@ pytestmark = pytest.mark.schwer(
 )
 
 
+class Fern5329:
+    """#5329: execute the shipped Python, replacing only git/Orca/GitHub boundaries.
+
+    Dependencies: fern_beenden -> fern_lauf -> target module / vor_ort;
+    ruhen -> ruhen_kern -> worktree protections. Rules/config/external writers: empty.
+    No network, PowerShell or real terminal; no timing claim.
+    """
+
+    def __init__(self, caller, target, monkeypatch, *, ancestor=0, fehlt=None, umgebung="Hans02"):
+        import types
+        # Load the existing local library before replacing the target subprocess boundary.
+        __import__("ticket_sitzung")
+        self.caller, self.target = caller, target
+        self.calls, self.code, self.output = [], None, []
+        self.ancestor = ancestor
+        modul = types.ModuleType("orca_ticket")
+        modul.__dict__.update(vars(ot))
+        modul.Naht = lambda: target
+        if fehlt is not None:
+            del modul.__dict__[fehlt]
+        monkeypatch.setitem(sys.modules, "orca_ticket", modul)
+        monkeypatch.setattr(sys, "path", list(sys.path))
+        monkeypatch.setattr(ot, "klon_pfad", lambda *_: "D:/test-klon")
+        original = caller.orca
+        self.target_git = []
+
+        def orca(*args, **kwargs):
+            import base64
+            import contextlib
+            import io
+            self.calls.append(args)
+            if args[:2] == ("terminal", "create"):
+                command = args[args.index("--command") + 1]
+                encoded = re.search(r"b64decode\(''([A-Za-z0-9+/=]+)''\)", command)
+                self.code = base64.b64decode(encoded.group(1)).decode("utf-8")
+                return {"terminal": {"handle": "fern5329"}}
+            if args[:2] == ("terminal", "read"):
+                out = io.StringIO()
+                rc = 0
+
+                def git(argv, **kw):
+                    assert argv[0] == "git", argv
+                    # Root discovery is read-only and outside the virtual target Git world.
+                    if argv[1] == "-C" and ot.norm(argv[2]) == ot.norm(ot.ROOT) and argv[3] == "rev-parse":
+                        # Real read-only call: lift the patch for its duration (no stored run alias), then re-arm.
+                        m.undo()
+                        try:
+                            kw.pop("creationflags", None)
+                            return subprocess.run(argv, **kw, **verborgen_kwargs())
+                        finally:
+                            m.setattr(subprocess, "run", git)
+                    self.target_git.append(argv[1:])
+                    if argv[1:3] == ["merge-base", "--is-ancestor"]:
+                        if self.ancestor:
+                            raise subprocess.CalledProcessError(self.ancestor, argv)
+                        return SimpleNamespace(stdout="", returncode=0)
+                    if argv[1:3] == ["worktree", "list"]:
+                        return SimpleNamespace(stdout="", returncode=0)
+                    if argv[1:3] == ["branch", "--list"]:
+                        return SimpleNamespace(stdout="", returncode=0)
+                    raise AssertionError(argv)
+
+                with monkeypatch.context() as m, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                    m.setattr(subprocess, "run", git)
+                    try:
+                        exec(self.code, {})
+                    except SystemExit as exc:
+                        rc = exc.code
+                self.output = out.getvalue().splitlines()
+                return {"terminal": {"tail": self.output + [f"KS_ENDE_EXIT {rc}"],
+                                     "nextCursor": 1, "status": "running"}}
+            if args[:2] == ("terminal", "close"):
+                return {}
+            if "--environment" in args and args[args.index("--environment") + 1] == umgebung:
+                return target.orca(*args[:2], **kwargs)
+            return original(*args, **kwargs)
+        monkeypatch.setattr(caller, "orca", orca)
+
+
+@pytest.mark.parametrize("ancestor", [1, 128])
+def test_5329_t4_alter_klon_vor_jeder_wirkung(tmp_path, monkeypatch, ancestor):
+    """T4 | E1: contains no ancestor / unknown SHA; closest: test_gl36_fern_exit1_nennt_grund_der_gegenseite.
+    Only this drives the commit guard itself, not a prebuilt error line.
+    """
+    caller = Fake(tmp_path / "caller", monkeypatch)
+    target = Fake(tmp_path / "target", monkeypatch)
+    fern = Fern5329(caller, target, monkeypatch, ancestor=ancestor)
+    args = SimpleNamespace(rechner="Hans02", ticket=2118, hans_wort="ja", pruefen=True)
+    with pytest.raises(ot.Abbruch, match="Klon am Rechner Hans02 veraltet: dort git pull --ff-only"):
+        ot.fern_beenden(caller, args)
+    assert target.effects == caller.effects == []
+    assert [c[:3] for c in target.calls] == [
+        ("orca", "worktree", "list"), ("orca", "agent", "list"), ("orca", "worktree", "list")]
+    # Caller preflight plus post-error fern_teilzustand; no target core reads/effects.
+    assert fern.target_git[0][:2] == ["merge-base", "--is-ancestor"]
+
+
+@pytest.mark.parametrize("fehlt", ["_stand_im_ordner", "UNBEKANNT_BLEIBT"])
+def test_5329_t4c_fehlender_name_vor_wirkung(tmp_path, monkeypatch, fehlt):
+    """T4c | E1: closest test_gl36_fern_transport_laeuft_gegen_alte_bibliothek only captures text.
+    Here the target lacks an underscore function / constant, despite passing the commit guard.
+    """
+    caller = Fake(tmp_path / "caller", monkeypatch)
+    target = Fake(tmp_path / "target", monkeypatch)
+    fern = Fern5329(caller, target, monkeypatch, fehlt=fehlt)
+    args = SimpleNamespace(rechner="Hans02", ticket=2118, hans_wort="ja", pruefen=True)
+    with pytest.raises(ot.Abbruch, match="Klon am Rechner Hans02 veraltet"):
+        ot.fern_beenden(caller, args)
+    assert target.effects == caller.effects == []
+    assert [c[:3] for c in target.calls] == [
+        ("orca", "worktree", "list"), ("orca", "agent", "list"), ("orca", "worktree", "list")]
+    # The third read is the caller's post-error fern_teilzustand.
+    assert fern.target_git[0][:2] == ["merge-base", "--is-ancestor"]
+
+
+def test_5329_t3_t4b_ende_fern_reihenfolge(tmp_path, monkeypatch):
+    """T3/T4b | E1: closest test_3202_ende_rechner_pruefen_ohne_wirkung.
+    Adds exact caller Orca order and executes a successful ancestor check (not SHA equality).
+    """
+    caller = Fake(tmp_path / "caller", monkeypatch)
+    target = Fake(tmp_path / "target", monkeypatch)
+    fern = Fern5329(caller, target, monkeypatch)
+    args = SimpleNamespace(rechner="Hans02", ticket=2118, hans_wort="ja", pruefen=True)
+    assert "nur geprueft" in ot.fern_beenden(caller, args)
+    assert [a[:2] for a in fern.calls] == [
+        ("worktree", "list"), ("agent", "list"), ("terminal", "create"),
+        ("terminal", "read"), ("terminal", "close")]
+    assert fern.target_git[0][:2] == ["merge-base", "--is-ancestor"]
+    assert target.effects == caller.effects == []
+
+
 class Fake:
     def __init__(self, tmp_path, monkeypatch):
         # V7 (B′7.3 (c), Ticket #5032): Die Vorgabe des Schalters ist jetzt `ks-bau`. Diese Fakes bilden den Alt-Weg ab
@@ -84,8 +215,10 @@ class Fake:
         self.calls.append(("halter", str(pfad)))
         return self.halter
 
-    def terminale_im(self, ordner):
+    def terminale_im(self, ordner, *, lokaler_beleg=None):
         # GL-39 E2: Terminal-Lesung (Naht); Wert = Liste, oder eine Ausnahme (Lesefehler) wird geworfen.
+        # `lokaler_beleg` (M1, #4614) ist der durchgereichte Beleg - die Fake-Lesung ist immer
+        # vollstaendig und nimmt ihn nur entgegen.
         self.calls.append(("terminale", str(ordner)))
         wert = self.terminale.get(ot.norm(ordner), [])
         if isinstance(wert, BaseException):
@@ -154,6 +287,14 @@ class Fake:
         elif args[:2] == ("fetch", "origin"):
             self.calls.append(("fetch",))
         elif args[0] == "merge-base":
+            if args == ("merge-base", "HEAD", "origin/main"):
+                out = "a" * 40  # #5329: caller baseline, distinct from target ancestor result.
+            else:
+                code = self.ancestor
+        elif args[0] == "-C":
+            # R3-HEAD-Beleg (#4614) als `git -C <werkstueck> merge-base --is-ancestor HEAD
+            # origin/main` ohne cwd-Argument; dieselbe Antwort wie merge-base in der Grundkopie.
+            assert args[2:4] == ("merge-base", "--is-ancestor") and args[4] == "HEAD", args
             code = self.ancestor
         elif args[0] == "status":
             # `-z` (GL-39 E3, frische Lesung vor dem Restore): Felder NUL-getrennt, sonst Zeilen.
@@ -498,13 +639,19 @@ if s.get("vor_ort"):
 else:
     s["calls"].append(args)
     schreiben(s)
-    assert "--environment" in args and args[args.index("--environment") + 1] == "razer", args
+    # #5329 E5 adds a local full-sight read only when the target has no folder.
+    assert ("--environment" in args and args[args.index("--environment") + 1] == "razer") or args[:2] == ["worktree", "list"], args
 modus = s["modus"]
 result = {}
 if modus == "offline":
     print(json.dumps({"ok": False, "error": {"code": "remote_runtime_unavailable"}}))
     raise SystemExit(0)
 if args[:2] == ["worktree", "list"]:
+    if not s.get("vor_ort") and "--environment" not in args:
+        print(json.dumps({"ok": True, "result": {"worktrees": [], "truncated": False,
+              "hostScope": {"omittedHostIds": ["other"] if modus == "omitted" else [],
+                            "omittedHostSelectors": []}}}))
+        raise SystemExit(0)
     entries = ([{"id": "remote-wt", "path": s["path"], "branch": "refs/heads/ticket/2118-test",
                  "repoId": "remote-repo", "childWorktreeIds": [], "parentWorktreeId": None}]
                if s["entry"] else [])
@@ -560,7 +707,7 @@ elif args[:2] == ["terminal", "read"]:
 
             def fern_run(argv, **kwargs):
                 if argv[0] != 'git' or argv[1:3] not in (
-                        ['branch', '--list'], ['worktree', 'list']):
+                        ['branch', '--list'], ['worktree', 'list'], ['merge-base', '--is-ancestor']):
                     return original_run(argv, **kwargs)
                 ergebnis = FernNaht().git(*argv[1:])
                 if '--porcelain' in argv:
@@ -621,7 +768,9 @@ def test_3202_ende_rechner_raeumt_nur_am_razer_und_schliesst(fern_ende_3202, cap
     assert (["worktree", "rm"] in s["effects"]) is vorhanden
     assert s["effects"][-2:] == [["marke", "2118"], ["board"]]
     assert f.welt.effects == [] and f.welt.target.is_dir()
-    assert all("--environment" in a and a[a.index("--environment") + 1] == "razer" for a in s["calls"])
+    # #5329: the folderless variant additionally reads full local peer sight before retry.
+    assert all(("--environment" in a and a[a.index("--environment") + 1] == "razer")
+               or (not vorhanden and a[:2] == ["worktree", "list"]) for a in s["calls"])
     assert s["lokal_calls"] and all("--environment" not in a for a in s["lokal_calls"])
     assert "Ticket zu" in capsys.readouterr().out
 
@@ -713,17 +862,12 @@ def test_3202_ende_rechner_pruefen_ohne_wirkung(fern_ende_3202):
 def test_3202_ende_rechner_fehlender_ordner_ist_kein_vollstaendigkeitsersatz(fern_ende_3202, modus, capsys):
     f = fern_ende_3202
     f.konfigurieren(present=False, entry=False, branch=False, modus=modus)
-    # V7: Chef #867 aendert nur omitted ohne Ordner: kein rm, Hosts laut nennen.
-    # truncated/offline bleiben Abbruch; der echte transportierte Ablauf bleibt geprueft.
-    erwartet = 0 if modus == "omitted" else 1
-    assert run(f.welt, "--rechner", "razer", "--hans-wort", "schliessen") == erwartet
+    # V7: #5329 E5 supersedes omitted permission; complete peer sight is mandatory.
+    assert run(f.welt, "--rechner", "razer", "--hans-wort", "schliessen") == 1
     s = f.lesen()
+    assert s["effects"] == [] and s["state"] == "OPEN"
     if modus == "omitted":
-        assert s["state"] == "CLOSED"
-        assert any(e[:2] == ["issue", "close"] for e in s["effects"])
-        assert "nicht eingesehen: other" in capsys.readouterr().out
-    else:
-        assert s["effects"] == [] and s["state"] == "OPEN"
+        assert "nicht belegbar" in capsys.readouterr().err
     assert not any(a[:2] == ["worktree", "rm"] for a in s["calls"])
 
 
@@ -1247,9 +1391,9 @@ def test_importierte_marke_laueft_durch_naht(monkeypatch):
 
 @pytest.mark.parametrize("nachzug", [False, True])
 def test_board_echter_aufrufpfad_ohne_repo_flag(welt, monkeypatch, capsys, nachzug):
-    """Nur die gh-Systemgrenze ersetzen, Project-Lesung und Mutation echt fahren.
+    """Project-Lesung und Mutation echt fahren, gh und andere Abgleiche ersetzen.
 
-    Wartet-/Zu-Hans-Abgleiche sind getrennte Workflows, nicht dieser Regressionstest.
+    Marken-/Wartet-/Zu-Hans-Abgleiche sind getrennte Workflows, nicht dieser Regressionstest.
     Beide Ende-Pfade muessen nach dem Board-Nachzug genau eine Ergebniszeile liefern.
     """
     n = ot.Naht()
@@ -1258,8 +1402,18 @@ def test_board_echter_aufrufpfad_ohne_repo_flag(welt, monkeypatch, capsys, nachz
     monkeypatch.setattr(n.legacy, "_wartet_abgleich", lambda: None)
     monkeypatch.setattr(n.legacy, "_zu_hans_abgleich", lambda: None)
     calls = []
+    reihenfolge = []
+
+    # W-FD-4: Marken-Nachzug hat eigene CLI-Tests; hier isolieren und vor GraphQL belegen.
+    def marken(naht, wirken, *, kurz):
+        assert naht is n and wirken is True and kurz is True
+        reihenfolge.append("marken")
+        return [], []
+
+    monkeypatch.setattr(ot, "marken_abgleich", marken)
 
     def gh(*args):
+        reihenfolge.append("board")
         calls.append(args)
         assert args[:2] == ("api", "graphql")
         assert "--repo" not in args
@@ -1293,6 +1447,7 @@ def test_board_echter_aufrufpfad_ohne_repo_flag(welt, monkeypatch, capsys, nachz
     assert "Ticket zu" in output.out
     assert not output.err
     assert len(calls) == 3
+    assert reihenfolge == ["marken", "board", "board", "board"]
     assert "query=" + board.MUTATION in calls[-1]
 
 
@@ -1458,6 +1613,13 @@ def test_board_warnung_nach_loeschung_sammellauf_geht_weiter(welt, monkeypatch, 
     monkeypatch.delenv(board.SPERR_VARIABLE, raising=False)
     monkeypatch.setattr(n.legacy, "_wartet_abgleich", lambda: None)
     monkeypatch.setattr(n.legacy, "_zu_hans_abgleich", lambda: None)
+
+    # W-FD-4: Dieser Test prueft Board-Ausfaelle, nicht den getrennt getesteten Marken-Nachzug.
+    def marken(naht, wirken, *, kurz):
+        assert naht is n and wirken is True and kurz is True
+        return [], []
+
+    monkeypatch.setattr(ot, "marken_abgleich", marken)
 
     def gh_fehler(*args):
         raise SystemExit("Board offline")
@@ -1666,6 +1828,10 @@ class FakeAuf(Fake):
         # SYS-TICKET-DOPPEL-01: offene Tickets fuer die Treffersuche (`gh issue list`); Vorgabe leer =
         # kein Treffer. Die Suche liest nur und schreibt nichts ins `log` (nur wie bisher in `calls`).
         self.offene_liste = []
+        self.github_parent = None
+        self.sub_issues = {"nodes": [], "totalCount": 0}
+        self.sub_fehler = None
+        self.parent_fehler = None
         self.orca_liste_leer = False
         self.orca_liste_gekuerzt = False
         # E7.11a: die startende Sitzung und ihr Worktree, Feldform aus e7_10_f9_pull_probe.json.
@@ -1674,6 +1840,7 @@ class FakeAuf(Fake):
         self.starter_agenten = [{"orcaSessionId": "fremd", "worktreeId": "repo-uuid::X:/anderswo"},
                                 {"orcaSessionId": "sess-mini-1", "worktreeId": self.starter_wt}]
         self.starter_eintraege = [{"id": self.starter_wt, "path": str(self.caller),
+                                   "repoId": "repo-1",
                                    "branch": "refs/heads/ticket/872-mini"}]
         self.agenten_gekuerzt = False
         self.index_datei = tmp_path / "index"
@@ -1724,6 +1891,20 @@ class FakeAuf(Fake):
             # B'7.3b: `weg_von()` liest Marken und Kommentare mit EINEM Aufruf (wie `_ruhe_ticket`).
             self.calls.append(("gh", *args))
             return json.dumps({"labels": [], "comments": self.weg_kommentare(args[2])})
+        if args[:2] == ("issue", "view") and args[-1] in ("subIssues", "subIssues,url"):
+            self.calls.append(("gh", *args))
+            if self.sub_fehler is not None:
+                raise ot.Abbruch(self.sub_fehler)
+            return json.dumps({"subIssues": self.sub_issues, "url": self.issue["url"]})
+        if args[:2] == ("issue", "view") and args[-1] == "number,parent":
+            self.calls.append(("gh", *args))
+            if self.parent_fehler is not None:
+                raise ot.Abbruch(self.parent_fehler)
+            return json.dumps({"number": int(args[2]), "parent": self.github_parent})
+        if args[:2] == ("issue", "view") and args[-1] == "number,state,title,subIssuesSummary":
+            self.calls.append(("gh", *args))
+            return json.dumps({"number": int(args[2]), "state": "OPEN", "title": "Eltern",
+                               "subIssuesSummary": {"total": 0}})
         if self.ruhe_vermerk and args[:2] == ("issue", "view") and "comments" in args:
             # #4649 E4 (d): das Ticket traegt einen Ruhe-Vermerk als erste Zeile eines Kommentars.
             self.calls.append(("gh", *args))
@@ -1840,8 +2021,21 @@ class FakeAuf(Fake):
     def orca(self, *args):
         self.log.append(("orca", *args))
         if args[:2] == ("worktree", "show"):
-            return {"worktree": {"parentWorktreeId": self.kind_eltern,
-                                 "crossStoreLineage": self.kind_lineage}}
+            selektor = args[args.index("--worktree") + 1]
+            # show ist eine eigenstaendige CLI-Antwort, keine zusaetzliche list-Abfrage.
+            eintraege = self.starter_eintraege + [
+                {"id": "r::" + str(p), "path": str(p), "repoId": "repo-1", "hostId": "local"}
+                for p, _z in self.ziele]
+            treffer = [e for e in eintraege if
+                       (selektor.startswith("id:") and e["id"] == selektor[3:]) or
+                       (selektor.startswith("path:") and ot.norm(e["path"]) == ot.norm(selektor[5:]))]
+            if len(treffer) != 1:
+                raise ot.OrcaAusfall("Worktree nicht eindeutig vorhanden")
+            wt = dict(treffer[0])
+            ist_kind = any(ot.norm(wt["path"]) == ot.norm(p) for p, _z in self.ziele)
+            wt.update(parentWorktreeId=self.kind_eltern if ist_kind else None,
+                      crossStoreLineage=self.kind_lineage if ist_kind else None)
+            return {"worktree": wt}
         if args[:2] == ("worktree", "set"):
             if self.kind_set_fehler:
                 raise ot.OrcaAusfall("Set kaputt")
@@ -1858,7 +2052,8 @@ class FakeAuf(Fake):
                 return {"worktrees": [], "truncated": True, "hostScope": {"omittedHostIds": []}}
             tickets = [] if self.orca_liste_leer else [
                 {"id": "r::" + str(p), "path": str(p), "branch": "refs/heads/" + z,
-                 "lockReason": self.kind_sperre} for p, z in self.ziele]
+                 "lockReason": self.kind_sperre, "repoId": "repo-1", "hostId": "local",
+                 "parentWorktreeId": self.kind_eltern, "childWorktreeIds": []} for p, z in self.ziele]
             return {"worktrees": self.starter_eintraege + tickets, "truncated": False,
                     "hostScope": {"omittedHostIds": []}}
         if args[:2] == ("worktree", "create"):
@@ -1870,6 +2065,8 @@ class FakeAuf(Fake):
                 # B'7.3b: ein Ordner, den Orca im ks-bau-Repo anlegt, hat dessen origin (Herkunft fuer `weg_von()`).
                 self.herkunft[ordner] = "https://github.com/Hans-Henschel/ks-bau.git"
             self.ziele.append((ordner, args[args.index("--branch") + 1]))
+            selektor = None if "--no-parent" in args else args[args.index("--parent-worktree") + 1]
+            self.kind_eltern = selektor[3:] if selektor is not None and selektor.startswith("id:") else None
             basis = args[args.index("--base-branch") + 1]
             self.angelegt = (args[args.index("--branch") + 1],
                              self.remote_zweige.get(basis[7:], "a" * 40) if basis != "origin/main" else "a" * 40,
@@ -2235,9 +2432,17 @@ elif args[:2] == ["agent", "list"] and "--environment" not in args:
               [{"orcaSessionId": "sess-mini-1", "worktreeId": os.environ["FERN_STARTER"]}],
               "truncated": False, "hostScope": {"omittedHostIds": []}}
 elif args[:2] == ["worktree", "list"]:
-    result = {"worktrees": [{"id": os.environ["FERN_STARTER"], "path": os.environ["FERN_STARTER_PFAD"],
-                              "hostId": "local", "branch": "refs/heads/ticket/872-mini"}],
-              "truncated": False, "hostScope": {"omittedHostIds": []}}
+    if "--environment" in args:
+        host = args[args.index("--environment") + 1]
+        klon = os.environ["FERN_RAZER_KLON"] if host == "razer" else "D:/ks/Bau_System"
+        wt = {"id": "ziel-repo::" + klon, "path": klon, "repoId": "ziel-repo", "hostId": "local"}
+    else:
+        wt = {"id": os.environ["FERN_STARTER"], "path": os.environ["FERN_STARTER_PFAD"],
+              "repoId": "repo-1", "hostId": "local", "branch": "refs/heads/ticket/872-mini"}
+    result = {"worktrees": [wt], "truncated": False, "hostScope": {"omittedHostIds": []}}
+elif args[:2] == ["worktree", "show"] and "--environment" not in args:
+    result = {"worktree": {"id": os.environ["FERN_STARTER"], "path": os.environ["FERN_STARTER_PFAD"],
+                           "repoId": "repo-1", "parentWorktreeId": None, "crossStoreLineage": None}}
 elif args[:2] == ["worktree", "show"]:
     # Schema: read-only `orca worktree show --environment hans-mini --worktree name:3547 --json`,
     # 2026-12-10, Antwort de824150-ba63-4c6d-852b-c552f429a80d: result.worktree.
@@ -2264,8 +2469,12 @@ elif args[:2] == ["worktree", "show"]:
             "installationId": "starter-installation", "workspaceKey": key, "instanceId": "starter-instanz"},
         "origin": "manual", "capture": {"source": "manual-action", "confidence": "explicit"},
         "createdAt": 1796897795494}
+    # Der Platzhalter ist der tatsaechlich vom Terminal benutzte Klon, kein fester Host-Pfad.
+    create = next(json.loads(z) for z in spur.read_text(encoding="utf-8").splitlines()
+                  if json.loads(z)[:2] == ["terminal", "create"])
+    klon = create[create.index("--worktree") + 1][5:]
     result = {"worktree": {"id": r"ziel-repo::C:\ticket ordner\2700",
-                           "parentWorktreeId": "ziel-repo::C:/ks/Bau_System", "crossStoreLineage": lineage}}
+                           "parentWorktreeId": "ziel-repo::" + klon, "crossStoreLineage": lineage}}
 elif args[:2] == ["worktree", "set"]:
     if os.environ.get("FERN_KIND") == "set-fehler":
         sys.exit("Einhaengen kaputt")
@@ -2352,6 +2561,7 @@ def fern_3202(auf_welt, tmp_path, monkeypatch):
     programm.write_text(FERN_ORCA_3202, encoding="utf-8")
     spur = tmp_path / "fern_spur.jsonl"
     monkeypatch.setenv("FERN_SPUR", str(spur))
+    monkeypatch.setenv("FERN_RAZER_KLON", RAZER_KLON_DATEN)
     monkeypatch.setenv("FERN_ZAEHLER", str(tmp_path / "zaehler"))
     monkeypatch.setenv("FERN_MODUS", "ok")
     monkeypatch.setenv("FERN_KIND", "ok")
@@ -2395,6 +2605,8 @@ def test_4029_fern_haengt_kind_unter_starter(fern_3202, capsys, rechner):
     assert [c for c in calls if c[:2] == ["worktree", "set"]] == [setzen]
     show = ["worktree", "show", "--environment", rechner,
             "--worktree", r"path:C:\ticket ordner\2700", "--json"]
+    # Audit Runde 3: Neuanlage ist kinderlos, deshalb keine Vorfahren-Lesung;
+    # Vorher-/Nachher-Beleg des Kindes bleiben Pflicht (keine abgeschwaechte Set-Pruefung).
     assert [c for c in calls if c[:2] == ["worktree", "show"]] == [show, show]
     assert calls.index(next(c for c in calls if c[:2] == ["agent", "list"])) < calls.index(
         next(c for c in calls if c[:2] == ["terminal", "create"]))
@@ -2421,7 +2633,11 @@ def test_4029_fern_beleg_fehlt_warnt_laut(fern_3202, monkeypatch, capsys, kind):
     assert "nicht belegt" in capture.out
     assert subprocess.list2cmdline(["orca", *kind_set_4029(w)]) in capture.out
     assert "Sitzung: fern-1" in capture.out
-    assert len([c for c in fern_calls_4029(spur) if c[:2] == ["worktree", "show"]]) == 2
+    # Audit Runde 3: Neuanlage braucht keine Vorfahren-Lesung, beide Kind-Belege bleiben.
+    shows = [c for c in fern_calls_4029(spur) if c[:2] == ["worktree", "show"]]
+    assert len(shows) == 2
+    assert shows[0] == shows[1] == ["worktree", "show", "--environment", "razer",
+                                   "--worktree", r"path:C:\ticket ordner\2700", "--json"]
 
 
 def test_4029_fern_set_scheitert_warnt_mit_handgriff(fern_3202, monkeypatch, capsys):
@@ -2585,8 +2801,10 @@ def test_3202_close_fehler_nach_anlage_startet_chat(fern_3202, monkeypatch, caps
     assert not capture.err
     calls = [json.loads(z) for z in spur.read_text(encoding="utf-8").splitlines()]
     # E1 (#4029): show/set liegen zwischen close und Start; GL-31: Start ist agent launch, danach rename/list.
+    # Audit Runde 3: Neuanlage ohne Vorfahren-Lesung; Kind-Belege umschliessen das Set.
     assert [c[:2] for c in calls[-7:]] == [["terminal", "close"], ["worktree", "show"],
-        ["worktree", "set"], ["worktree", "show"], ["agent", "launch"], ["chat", "rename"], ["agent", "list"]]
+        ["worktree", "set"], ["worktree", "show"],
+        ["agent", "launch"], ["chat", "rename"], ["agent", "list"]]
     assert not any(c[:2] == ["orchestration", "worker-start"] for c in calls)
     assert not w.effects and not w.ziele
 
@@ -2710,12 +2928,15 @@ def test_fern_start_agent_launch(fern_3202, monkeypatch, capsys, modus, state):
     monkeypatch.setattr(ot.time, "monotonic", keine_stoppuhr)
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     alle = [json.loads(z) for z in spur.read_text(encoding="utf-8").splitlines()]
-    # E1 (#4029): lesende Starter-Pruefung und belegtes Einhaengen; GL-31: agent launch/rename/list statt worker-start.
+    # Audit Runde 3: Ziel-Liste erkennt Bestand; bei Neuanlage entfaellt nur Eltern-show,
+    # die genaue Reihenfolge und beide Kind-Belege um das Set bleiben geprueft.
+    # E1 (#4029): Starter-Pruefung; GL-31: agent launch/rename/list statt worker-start.
     assert [c[:2] for c in alle] == [["agent", "installed"], ["agent", "list"], ["worktree", "list"],
-        ["terminal", "create"], ["terminal", "read"], ["terminal", "read"], ["terminal", "read"],
+        ["worktree", "list"], ["terminal", "create"], ["terminal", "read"], ["terminal", "read"], ["terminal", "read"],
         ["terminal", "read"], ["terminal", "close"], ["worktree", "show"], ["worktree", "set"],
         ["worktree", "show"], ["agent", "launch"], ["chat", "rename"], ["agent", "list"]]
-    calls = alle[3:]                                    # ab der Anlage am Host
+    assert alle[3] == ["worktree", "list", "--environment", "razer", "--json"]
+    calls = alle[4:]                                    # ab der Anlage am Host
     create = calls[0]
     assert create[create.index("--environment") + 1] == "razer"
     assert create[create.index("--shell") + 1] == "powershell.exe"
@@ -2730,7 +2951,8 @@ def test_fern_start_agent_launch(fern_3202, monkeypatch, capsys, modus, state):
     for c in calls[1:6]:                                               # Lesungen und Schliessen am Host
         assert c[c.index("--environment") + 1] == "razer"
         assert c[c.index("--terminal") + 1] == "terminal-test"
-    launch, rename, liste = calls[9], calls[10], calls[11]
+    # #5327: Eltern-show vor set fuegt eine Lesung ein; der letzte Start-Dreischritt bleibt gleich.
+    launch, rename, liste = calls[-3:]
     for flag, wert in [("--environment", "razer"), ("--worktree", r"path:C:\ticket ordner\2700"),
                        ("--agent", "claude"), ("--surface", "chat")]:
         assert launch[launch.index(flag) + 1] == wert
@@ -2888,6 +3110,412 @@ def auf_welt(tmp_path, monkeypatch):
     return FakeAuf(tmp_path, monkeypatch)
 
 
+def eltern_5165(w, repo="repo-1", host="local"):
+    w.github_parent = {"number": 3330}
+    e = {"id": "repo-1::eltern-3330", "path": str(w.basis_dir / "3330"),
+         "repoId": repo, "hostId": host, "branch": "refs/heads/ticket/3330-eltern"}
+    w.starter_eintraege.append(e)
+    return e
+
+
+def parent_aufrufe_5165(w):
+    return [c for c in w.calls if c[:3] == ("gh", "issue", "view") and c[-1] == "number,parent"]
+
+
+def create_eltern_5165(w):
+    c = orca_calls(w, "worktree", "create")[0]
+    return c[c.index("--parent-worktree") + 1]
+
+
+def test_5165_1_github_eltern_statt_starter(auf_welt):
+    # Fehler: #4975 haengt unter Starter #867 statt GitHub-Eltern #3330.
+    w = auf_welt
+    e = eltern_5165(w)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert create_eltern_5165(w) == "id:" + e["id"]
+    assert len(parent_aufrufe_5165(w)) == 1
+
+
+@pytest.mark.parametrize("mit_titel", [False, True], ids=["nummer", "titel-eltern"])
+def test_5165_11_ausgelassene_fern_hosts_mit_lokalem_starter(auf_welt, monkeypatch, mit_titel):
+    # Fehler R1: Eltern-Suche ohne lokalen Beleg bricht bei gekoppelten Fernhosts ab.
+    # Naechster Test: T5165-1/5 pruefen die Wahl, aber nur mit vollstaendiger Host-Liste.
+    w = auf_welt
+    e = eltern_5165(w)
+    w.starter_eintraege[0]["hostId"] = "local"
+    original = w.orca
+
+    def orca(*args):
+        antwort = original(*args)
+        if args in (("worktree", "list"), ("agent", "list")):
+            antwort["hostScope"]["omittedHostIds"] = ["runtime:fern-1", "runtime:fern-2"]
+        return antwort
+
+    monkeypatch.setattr(w, "orca", orca)
+    args = (["auf", "--titel", "Neuer Bau", "--eltern", "3330"] if mit_titel
+            else ["auf", "2700"])
+    assert ot.main(args, naht=w) == 0
+    assert create_eltern_5165(w) == "id:" + e["id"]
+    assert len(parent_aufrufe_5165(w)) == (0 if mit_titel else 1)
+    assert len(orca_calls(w, "worktree", "create")) == 1
+    assert len(orca_calls(w, "agent", "launch")) == 1
+
+
+def test_5165_2_kein_eltern_ticket(auf_welt):
+    w = auf_welt
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert create_eltern_5165(w) == "id:" + w.starter_wt
+    assert len(parent_aufrufe_5165(w)) == 1
+
+
+def test_5165_3_kein_eltern_ordner(auf_welt):
+    w = auf_welt
+    w.github_parent = {"number": 3330}
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert create_eltern_5165(w) == "id:" + w.starter_wt
+
+
+@pytest.mark.parametrize("repo,host", [("anderes-repo", "local"), ("repo-1", "remote")])
+def test_5165_4_eltern_repo_und_host_eingrenzen(auf_welt, repo, host):
+    w = auf_welt
+    eltern_5165(w, repo, host)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert create_eltern_5165(w) == "id:" + w.starter_wt
+
+
+def test_5165_5_titel_eltern_ohne_parent_abruf(auf_welt):
+    w = auf_welt
+    e = eltern_5165(w)
+    assert ot.main(["auf", "--titel", "Neuer Bau", "--eltern", "3330"], naht=w) == 0
+    assert create_eltern_5165(w) == "id:" + e["id"]
+    assert not parent_aufrufe_5165(w)
+
+
+@pytest.mark.parametrize("quelle", ["gh kaputt", "parent-Feld unlesbar"])
+def test_5165_6_gh_grenze_warnt_mit_handgriff(auf_welt, capsys, quelle):
+    w = auf_welt
+    if quelle == "gh kaputt":
+        w.parent_fehler = quelle
+    else:
+        w.github_parent = {"number": "unlesbar"}
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert create_eltern_5165(w) == "id:" + w.starter_wt
+    out = capsys.readouterr().out
+    for teil in ("WARNUNG", "Eltern = startende Sitzung", quelle,
+                 "Ordner haengt unter der startenden Sitzung, nicht unter dem GitHub-Eltern",
+                 "orca worktree set", "path:" + str(w.basis_dir / "2700"),
+                 "--parent-worktree id:<Eltern-Ordner>"):
+        assert teil in out
+
+
+def test_5165_7_starter_ticket_bleibt_starter(auf_welt):
+    w = auf_welt
+    eltern_5165(w)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    text = (w.basis_dir / "2700" / "Auftrag.md").read_text(encoding="utf-8")
+    assert "Starter-Ticket: #872\n" in text
+    assert "Starter-Ticket: #3330" not in text
+
+
+def test_5165_8_gleiches_repo_kein_werkstueck(auf_welt):
+    w = auf_welt
+    e = eltern_5165(w)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    selektor = create_eltern_5165(w)
+    assert selektor == "id:" + e["id"]
+    eintraege = w.orca("worktree", "list")["worktrees"]
+    kind = ot.eintrag_finden(eintraege, w.basis_dir / "2700")
+    assert kind["parentWorktreeId"] == e["id"]
+    e["childWorktreeIds"] = [kind["id"]]
+    assert ot.werkstueck_eltern({e["id"]: e}, kind) is None
+    ziel = SimpleNamespace(pfad=Path(e["path"]), nr="3330")
+    assert ot.werkstuecke_finden(w, ziel, [e, kind]) == []
+
+
+# #5329 E6: Abhaengigkeiten: werkstuecke_finden -> ruhen_kern,
+# verworfen_vorpruefung, werkstuecke_pruefen, werkstueck_starten; lage bleibt gleich.
+# Regeln, Orca-Schreibwege, #5325/#5327: Aenderungsbedarf leer.
+def unter_kind5329(w, monkeypatch):
+    """Nur Orcas Listen-Grenze erweitern; Erkennung und Raeumen bleiben echt."""
+    import ticket_sitzung
+    monkeypatch.setattr(ticket_sitzung, "_ablage", lambda: w.ablage)
+    kind_pfad = w.target.parent / "5280"
+    kind_pfad.mkdir()
+    kind = {"id": "unter-id", "repoId": "werkzeug-repo", "path": str(kind_pfad),
+            "branch": "refs/heads/ticket/5280-unter", "hostId": "local",
+            "isMainWorktree": False,
+            "parentWorktreeId": "repo-id::" + str(w.target), "childWorktreeIds": []}
+    original = w.orca
+
+    def orca(*args):
+        daten = original(*args)
+        if args == ("worktree", "list"):
+            steuer = ot.eintrag_finden(daten["worktrees"], w.target)
+            if steuer is not None:
+                steuer["childWorktreeIds"].append(kind["id"])
+            daten["worktrees"].append(dict(kind))
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+    return kind
+
+
+@pytest.fixture
+def unter5329(tmp_path, monkeypatch):
+    w = FakeFremdEnde(tmp_path, monkeypatch)
+    w.w_entry = False
+    monkeypatch.setattr(w, "werkstuecke", lambda nr: [])
+    unter_kind5329(w, monkeypatch)
+    eintraege = w.orca("worktree", "list")["worktrees"]
+    return w, eintraege[0], eintraege[-1], eintraege
+
+
+def test_5329_t19_unter_ticket_finden(unter5329):
+    """T19 | E6: wie test_5165_8, neu andere repoId: kein Fremd-Kind-Abbruch."""
+    w, steuer, kind, eintraege = unter5329
+    assert steuer["repoId"] != kind["repoId"]
+    assert ot.werkstuecke_finden(w, ot.Ziel(w.target, w.zweig), eintraege) == []
+    assert w.effects == []
+
+
+def test_5329_t19c_ende_gleiche_raeumliste(unter5329, monkeypatch, capsys):
+    """T19c | E6: test_5165_8 prueft nicht ende/werkstuecke_pruefen.
+    Paar-Test: Unter-Ticket mit gleicher/fremder repoId -> identische Raeumliste.
+    """
+    w, steuer, kind, eintraege = unter5329
+    original = FakeFremdEnde.orca.__get__(w)
+    monkeypatch.setattr(w, "orca", lambda *a: {"worktrees": eintraege, "truncated": False,
+                        "hostScope": {"omittedHostIds": []}}
+                        if a == ("worktree", "list") else original(*a))
+    listen = []
+    echt = ot.werkstuecke_pruefen
+
+    def pruefen(*a, **k):
+        b = echt(*a, **k)
+        listen.append([ot.norm(f.ziel.pfad) for f in b.werkstuecke])
+        return b
+
+    monkeypatch.setattr(ot, "werkstuecke_pruefen", pruefen)
+    for repo in (steuer["repoId"], "werkzeug-repo"):
+        kind["repoId"] = repo
+        assert run(w, "--pruefen") == 0, capsys.readouterr()
+    assert listen == [[], []]
+    assert w.effects == []
+
+
+def test_5329_t20_ablage_bleibt_fremd(unter5329, monkeypatch):
+    """T20 | E6: gegen T19 isoliert nur Bedingung 3 (beide Geschwister unter Ablage)."""
+    import ticket_sitzung
+    w, _steuer, _kind, eintraege = unter5329
+    monkeypatch.setattr(ticket_sitzung, "_ablage", lambda: w.target.parent)
+    with pytest.raises(ot.Abbruch, match="Fremdes Orca-Kind"):
+        ot.werkstuecke_finden(w, ot.Ziel(w.target, w.zweig), eintraege)
+    assert w.effects == []
+
+
+@pytest.mark.parametrize("feld,wert", [
+    ("repoId", None), ("repoId", ""), ("path", ""), ("path", None), ("path", 42),
+    ("path", "fehlt"),
+])
+def test_5329_t20e_schema_bleibt_abbruch(unter5329, feld, wert):
+    """T20e | E6: T19 hat gueltige Felder; nie TypeError oder stille Freigabe."""
+    w, steuer, kind, eintraege = unter5329
+    if wert == "fehlt":
+        del kind[feld]
+    else:
+        kind[feld] = wert
+    assert ot.unter_ticket_kind(kind, steuer, w.ablage) is False
+    with pytest.raises(ot.Abbruch):
+        ot.werkstuecke_finden(w, ot.Ziel(w.target, w.zweig), eintraege)
+    assert w.effects == []
+
+
+@pytest.mark.parametrize("fehler", ["ordnername", "oberordner", "gleiche-nummer", "kein-ticket"])
+def test_5329_t20b_pfad_zweig_widerspruch(unter5329, fehler):
+    """T20b | E6: T19 prueft keine Pfad-/Zweig-Widersprueche."""
+    w, _steuer, kind, eintraege = unter5329
+    if fehler == "ordnername":
+        kind["path"] = str(w.target.parent / "falscher-name")
+    elif fehler == "oberordner":
+        # Bedingung (2) isolieren: ausserhalb der Ablage bleibt (3) erfuellt.
+        kind["path"] = str(w.target.parent / "anders" / "5280")
+        assert not Path(kind["path"]).is_relative_to(w.ablage)
+    elif fehler == "gleiche-nummer":
+        kind["branch"] = "ticket/2118-kind"
+        kind["path"] = str(w.target.parent / "2118")
+    else:
+        kind["branch"] = "main"
+    with pytest.raises(ot.Abbruch):
+        ot.werkstuecke_finden(w, ot.Ziel(w.target, w.zweig), eintraege)
+    assert w.effects == []
+
+
+def test_5329_t20c_werkstueck_neben_unter_ticket(tmp_path, monkeypatch):
+    """T20c | E6: test_finden_drei_ordner hat kein Unter-Ticket neben dem Werkstueck."""
+    w = FakeFremdEnde(tmp_path, monkeypatch)
+    kind = unter_kind5329(w, monkeypatch)
+    eintraege = w.orca("worktree", "list")["worktrees"]
+    funde = ot.werkstuecke_finden(w, ot.Ziel(w.target, w.zweig), eintraege)
+    assert [ot.norm(f.ziel.pfad) for f in funde] == [ot.norm(w.werk)]
+    assert ot.norm(kind["path"]) not in [ot.norm(f.ziel.pfad) for f in funde]
+    assert w.effects == []
+
+
+@pytest.mark.parametrize("fehler", ["id-fehlt", "hin-fehlt", "rueck-fehlt"])
+def test_5329_t20d_kette_bleibt_streng(unter5329, fehler):
+    """T20d | E6: T19 hat beidseitige Verweise; unlesbare Kette bleibt Abbruch."""
+    w, steuer, kind, eintraege = unter5329
+    if fehler == "id-fehlt":
+        del kind["id"]
+    elif fehler == "hin-fehlt":
+        steuer["childWorktreeIds"] = []
+    else:
+        kind["parentWorktreeId"] = None
+    with pytest.raises(ot.Abbruch):
+        ot.werkstuecke_finden(w, ot.Ziel(w.target, w.zweig), eintraege)
+    assert w.effects == []
+
+
+def test_5165_9_worker_ohne_parent_abruf(auf_welt, monkeypatch):
+    w = auf_welt
+    eltern_5165(w)
+    original = w.git
+    def git(*args, **kwargs):
+        if args == ("rev-parse", "--show-toplevel"):
+            return SimpleNamespace(stdout=str(w.caller))
+        return original(*args, **kwargs)
+    monkeypatch.setattr(w, "git", git)
+    assert ot.main(["auf", "2700", "--ohne-start", "--starter", "orca_session_id:mini"], naht=w) == 0
+    assert create_eltern_5165(w) == "path:" + str(w.caller)
+    assert not parent_aufrufe_5165(w)
+
+
+@pytest.mark.parametrize("vorhandener_verweis", [None, "fremd::bestehend"])
+def test_5165_10_nachsetzen_nur_ohne_verweis(wiederholung_4029, vorhandener_verweis):
+    w = wiederholung_4029
+    e = eltern_5165(w)
+    w.kind_eltern = vorhandener_verweis
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    setzen = orca_calls(w, "worktree", "set")
+    if vorhandener_verweis is None:
+        assert len(setzen) == 1
+        assert setzen[0][-1] == "id:" + e["id"]
+        assert w.kind_eltern == e["id"]
+        assert len(parent_aufrufe_5165(w)) == 1
+    else:
+        assert not setzen and w.kind_eltern == vorhandener_verweis
+        # Auch vorhandene Verweise werden gegen das GitHub-Eltern-Ziel geprueft.
+        assert len(parent_aufrufe_5165(w)) == 1
+
+
+@pytest.mark.parametrize("verweis", ["github", "lineage", "fremd"])
+def test_5165_12_wiederanlauf_prueft_github_eltern(wiederholung_4029, capsys, verweis):
+    # Fehler: korrekte GitHub-Eltern gelten als fremd; Handgriff zeigt auf Starter.
+    # Naechster Test: T5165-10 schuetzt nur vor Ueberschreiben, nicht vor falschen Warnungen.
+    w = wiederholung_4029
+    e = eltern_5165(w)
+    if verweis == "lineage":
+        w.kind_lineage = {"parent": {"workspaceKey": "worktree:" + e["id"]}}
+    else:
+        w.kind_eltern = e["id"] if verweis == "github" else "fremd::bestehend"
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    assert not orca_calls(w, "worktree", "set")
+    if verweis == "fremd":
+        assert "fremder Eltern-Verweis" in out
+        assert "--parent-worktree id:" + e["id"] in out
+        assert "--parent-worktree id:" + w.starter_wt not in out
+        assert w.kind_eltern == "fremd::bestehend"
+    else:
+        assert "Kind nicht eingehaengt" not in out
+        assert "Handgriff:" not in out
+        if verweis == "github":
+            assert w.kind_eltern == e["id"]
+        else:
+            assert w.kind_lineage["parent"]["workspaceKey"] == "worktree:" + e["id"]
+    assert len(parent_aufrufe_5165(w)) == 1
+
+
+@pytest.mark.parametrize("quelle", ["gh kaputt", "parent-Feld unlesbar"])
+@pytest.mark.parametrize("verweis", ["github", "lineage", "fremd", "fehlend"])
+def test_5165_13_wiederanlauf_gh_ausfall_bewahrt_verweis(
+        wiederholung_4029, capsys, quelle, verweis):
+    # Fehler R2: unbekannte Eltern erzeugen eine falsche Reparaturanweisung auf Starter.
+    # Naechster Test T5165-12 kennt das gh-Ziel; T5165-6 prueft nur Neuanlage.
+    w = wiederholung_4029
+    e = eltern_5165(w)
+    if verweis == "lineage":
+        w.kind_lineage = {"parent": {"workspaceKey": "worktree:" + e["id"]}}
+    elif verweis != "fehlend":
+        w.kind_eltern = e["id"] if verweis == "github" else "fremd::bestehend"
+    if quelle == "gh kaputt":
+        w.parent_fehler = quelle
+    else:
+        w.github_parent = {"number": "unlesbar"}
+    vorher = (w.kind_eltern, w.kind_lineage)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    assert quelle in out and "WARNUNG" in out
+    assert len(parent_aufrufe_5165(w)) == 1
+    # Audit R2-4: auch ohne Verweis ist ein unbekanntes Soll-Ziel kein Starter-Beleg.
+    assert not orca_calls(w, "worktree", "set")
+    assert (w.kind_eltern, w.kind_lineage) == vorher
+    assert "Eltern-Ziel nicht bestimmbar" in out
+    assert "vorhandener Verweis unveraendert; nichts gesetzt" in out
+    assert "fremder Eltern-Verweis" not in out
+    assert "Ordner haengt unter der startenden Sitzung" not in out
+    assert "Eltern = startende Sitzung" not in out
+    assert "--parent-worktree" not in out
+
+
+@pytest.mark.parametrize("fehler", ["gh", "parent", "trunkiert", "orca"])
+@pytest.mark.parametrize("verweis", ["github", "fehlend"])
+def test_5165_12_unbestimmtes_ziel_ohne_set_handgriff(
+        wiederholung_4029, monkeypatch, capsys, fehler, verweis):
+    # Fehler: Lesefehler lassen Starter als scheinbar belegtes Reparatur-Ziel stehen.
+    # Naechster Test: T5165-13 prueft gh, nicht die Orca-Grenze der Eltern-Wahl.
+    w = wiederholung_4029
+    e = eltern_5165(w)
+    w.kind_eltern = e["id"] if verweis == "github" else None
+    vorher = w.kind_eltern
+    if fehler == "gh":
+        w.parent_fehler = "gh kaputt"
+    elif fehler == "parent":
+        w.github_parent = {"number": "unlesbar"}
+    original_gh, original_orca = w.gh, w.orca
+    eltern_lesen = False
+
+    def gh(*args):
+        nonlocal eltern_lesen
+        if args == ("issue", "view", "2700", "--json", "number,parent"):
+            eltern_lesen = True
+        return original_gh(*args)
+
+    def orca(*args):
+        nonlocal eltern_lesen
+        if eltern_lesen and args == ("worktree", "list") and fehler in ("trunkiert", "orca"):
+            eltern_lesen = False
+            if fehler == "orca":
+                raise ot.Abbruch("Orca-Eltern-Lesung ausgefallen")
+            antwort = original_orca(*args)
+            antwort["truncated"] = True
+            return antwort
+        return original_orca(*args)
+
+    monkeypatch.setattr(w, "gh", gh)
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    assert not orca_calls(w, "worktree", "set")
+    assert w.kind_eltern == vorher
+    assert "--parent-worktree" not in out
+    assert "fremder Eltern-Verweis" not in out
+    assert "Eltern-Ziel nicht bestimmbar" in out
+    assert "vorhandener Verweis unveraendert; nichts gesetzt" in out
+    assert len(parent_aufrufe_5165(w)) == 1
+    assert len(orca_calls(w, "agent", "launch")) == 1
+
+
 @pytest.fixture
 def wiederholung_4029(auf_welt):
     """Vollstaendiger Bestandsordner ohne Eltern, nur externe Naht gefaelscht."""
@@ -2906,7 +3534,9 @@ def test_4029_w2_vorhanden_ohne_eltern_setzt_eltern_und_belegt(wiederholung_4029
               "--parent-worktree", "id:" + w.starter_wt)
     assert orca_calls(w, "worktree", "set") == [setzen]
     shows = orca_calls(w, "worktree", "show")
-    assert len(shows) == 2
+    # #5327: vor dem Set wird zusaetzlich die Eltern-Kette gelesen, Kind-Belege bleiben zwei.
+    assert len(shows) == 3
+    assert shows[1] == ("worktree", "show", "--worktree", "id:" + w.starter_wt)
     assert w.log.index(("sitzungen", str(w.ziele[0][0]))) < w.log.index(("orca", *setzen))
     assert w.log.index(("orca", *setzen)) < w.log.index(("orca", *shows[-1]), w.log.index(("orca", *setzen)))
     assert "Sitzung gestartet" in capsys.readouterr().out
@@ -2949,8 +3579,11 @@ def test_4029_w2_starter_nicht_bestimmbar_warnt_und_startet(wiederholung_4029, c
     w.starter_agenten = []
     assert ot.main(["auf", "2700"], naht=w) == 0
     out = capsys.readouterr().out
-    assert "Kind nicht eingehaengt" in out and "Handgriff:" in out and "Sitzung gestartet" in out
-    assert "--parent-worktree" in out and not orca_calls(w, "worktree", "set")
+    # Audit R2-4: unbekanntes Soll-Ziel verbietet einen Set-Handgriff, auch fuer Starter.
+    assert "Eltern-Ziel nicht bestimmbar" in out and "Sitzung gestartet" in out
+    assert "vorhandener Verweis unveraendert; nichts gesetzt" in out
+    assert "Handgriff:" not in out and "--parent-worktree" not in out
+    assert not orca_calls(w, "worktree", "set")
 
 
 def test_4029_w2_warnung_bleibt_im_abbruch_nach_launch_fehler(wiederholung_4029, capsys):
@@ -3398,6 +4031,48 @@ def test_auf_unlesbarer_sitzungszustand_bricht_vor_launch_ab(auf_welt, capsys):
     err = capsys.readouterr().err
     assert "Sitzungszustand nicht lesbar" in err and "Sitzung nicht gestartet" in err
     assert len(orca_calls(w, "agent", "launch")) == 1
+
+
+@pytest.mark.parametrize("phase", ["edit", "labels", "state", "closed", "closed_read"])
+def test_T_E2_20_auf_nach_setzen_nur_gegenlesung_warnt(auf_welt, monkeypatch, capsys, phase):
+    """Echter auf-/Naht-Setzpfad: Edit-Fehler stoppt, reine Nachlese-Fehler nicht."""
+    import ticket_sitzung as ts
+    w = auf_welt
+    gesetzt = []
+
+    def gh(*args):
+        if args[1] == "edit":
+            if phase == "edit":
+                raise ot.Abbruch("Probe Setzen")
+            gesetzt.append(args)
+            return ""
+        assert args[1] == "view"
+        abgenommen = any("--remove-label" in a for a in gesetzt)
+        if args[-1] == phase or (phase == "closed_read" and abgenommen):
+            raise ot.Abbruch("Probe Gegenlesung")
+        return json.dumps({"labels": [] if abgenommen else [{"name": "laeuft"}]}
+                          if args[-1] == "labels" else
+                          {"state": "CLOSED" if phase.startswith("closed") else "OPEN"})
+
+    n = object.__new__(ot.Naht)
+    n.legacy = ts
+    n.tafel = SimpleNamespace(_gh=None)
+    monkeypatch.setattr(n, "gh", gh)
+    monkeypatch.setattr(w, "marke_setzen", n.marke_setzen)
+    rc = ot.main(["auf", "2700"], naht=w)
+    ausgabe = capsys.readouterr()
+    if phase == "edit":
+        assert rc == 1 and not gesetzt
+        assert not orca_calls(w, "agent", "launch")
+        assert "Marke laeuft nicht gesetzt" in ausgabe.err
+    elif phase.startswith("closed"):
+        assert rc == 1 and gesetzt
+        assert not orca_calls(w, "agent", "launch")
+        assert "geschlossen" in ausgabe.err
+    else:
+        assert rc == 0 and gesetzt
+        assert len(orca_calls(w, "agent", "launch")) == 1
+        assert "WARNUNG" in ausgabe.err and "Gegenlesung" in ausgabe.err
 
 
 def test_auf_marke_fehler_bricht_vor_launch_ab_und_ist_wiederholbar(auf_welt, capsys):
@@ -4451,6 +5126,351 @@ def _razer_welt(w):
                  {"number": 2701, "labels": [{"name": "laeuft"}]}]
 
 
+def _t5325_zwei_rechner(w):
+    _razer_welt(w)
+    w.ausgelassen.insert(0, "mini-id")
+    w.selektoren.insert(0, {"hostId": "mini-id", "selector": "--environment hans-mini"})
+    klon = {"id": "klon", "hostId": "local", "path": "C:/ks/Bau_System", "branch": "main"}
+    w.fremd["hans-mini"] = {"worktrees": [dict(klon)]}
+    w.fremd["razer"]["worktrees"].append(dict(klon))
+
+
+def test_t5325_lage_gleicher_klon_pfad_auf_zwei_rechnern(lage_welt, capsys):
+    """Faengt Gesamt-Abbruch durch identische Hauptklone, nicht nur Nachladen wie #3347."""
+    w = lage_welt
+    _t5325_zwei_rechner(w)
+    assert ot.main(["lage"], naht=w) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "#2700 · arbeitet · ZWISCHENSTAND", "#2701 · arbeitet · FERTIG"]
+
+
+def test_t5325_lage_gleicher_ticket_pfad_fragt_richtigen_rechner(lage_welt, capsys, monkeypatch):
+    """Faengt falsche Herkunft bei Pfad-Kollision; prueft auch echte Mehrdeutigkeit."""
+    w = lage_welt
+    _t5325_zwei_rechner(w)
+    fremd = w.fremd["razer"]["worktrees"][0]
+    w.fremd["hans-mini"]["worktrees"] = [dict(fremd, branch="main")]
+    # Kein lokaler Snapshot fuer fremde Eintraege; lokal #2700 hat keinen Snapshot.
+    snapshots = []
+    monkeypatch.setattr(ot, "selbst_snapshot", lambda p: snapshots.append(p))
+    assert ot.main(["lage"], naht=w) == 0
+    assert "#2701 · arbeitet · FERTIG" in capsys.readouterr().out
+    listen = [a for a in w.aufrufe if a[:3] == ("orca", "agent", "list")]
+    assert ("orca", "agent", "list", "--environment", "razer", "--worktree",
+            "path:" + fremd["path"]) in listen
+    assert not any("hans-mini" in a for a in listen)
+    assert len(snapshots) == 1
+    w.fremd["hans-mini"]["worktrees"][0]["branch"] = fremd["branch"]
+    assert ot.main(["lage"], naht=w) == 0
+    assert "#2701 · unbekannt (2 Ticket-Ordner in Orca, nicht eindeutig)" in capsys.readouterr().out
+
+
+def test_t5325_lage_doppelter_pfad_in_einer_liste_bricht_ab(lage_welt, capsys):
+    """Absicherung: eine einzelne Fremd-Liste bleibt bei Pfad-Doppelung unlesbar."""
+    w = lage_welt
+    _razer_welt(w)
+    w.fremd["razer"]["worktrees"] *= 2
+    assert ot.main(["lage"], naht=w) == 1
+    fehler = capsys.readouterr().err
+    assert "Host runtime:8b1cf16a" in fehler
+    assert "steht doppelt in der Liste von Host" in fehler
+    assert "C:/razer/2701" in fehler
+    assert "mehreren Hosts" not in fehler
+
+
+@pytest.mark.parametrize("variante", ["local", "ohne_hostIds", "ohne_local", "truncated",
+                                    "hostIds_keine_liste", "ohne_omittedHostIds",
+                                    "ohne_agents", "ohne_truncated", "ohne_hostScope"])
+def test_t5325_lage_fremder_zustand_trotz_spiegel_hosts(lage_welt, capsys, monkeypatch, variante):
+    """Echter lage-Weg: Spiegel-Hosts duerfen den Zustand nur bei belegter Selbstsicht verdecken."""
+    w = lage_welt
+    _t5325_zwei_rechner(w)
+    original = w.orca
+
+    def orca(*args):
+        daten = original(*args)
+        if args[:4] == ("agent", "list", "--environment", "razer"):
+            scope = {"omittedHostIds": ["mini-id", "pc-id"], "hostIds": ["local"]}
+            daten["hostScope"] = scope
+            if variante == "ohne_hostIds":
+                del scope["hostIds"]
+            elif variante == "ohne_local":
+                scope["hostIds"] = ["mini-id"]
+            elif variante == "truncated":
+                daten["truncated"] = True
+            elif variante == "hostIds_keine_liste":
+                scope["hostIds"] = "local"
+            elif variante == "ohne_omittedHostIds":
+                del scope["omittedHostIds"]
+            elif variante.startswith("ohne_"):
+                del daten[variante[len("ohne_"):]]
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+    # Schritt 2: Fremde Schemafehler muessen unabhaengig von ihrer Textlaenge Exit 3 liefern.
+    assert ot.main(["lage"], naht=w) == (0 if variante == "local" else ot.EXIT_LAGE_UNVOLLSTAENDIG)
+    aus = capsys.readouterr()
+    assert ("WARNUNG" in aus.err) == (variante != "local")
+    zeilen = [z for z in aus.out.splitlines() if not z.startswith("UNVOLLSTAENDIG")]
+    assert zeilen[0] == "#2700 · arbeitet · ZWISCHENSTAND"
+    if variante == "local":
+        assert zeilen[1] == "#2701 · arbeitet · FERTIG"
+    else:
+        assert zeilen[1].startswith("#2701 · unbekannt (Sitzungsliste unlesbar:")
+    assert ("orca", "agent", "list", "--environment", "razer", "--worktree",
+            "path:C:/razer/2701") in w.aufrufe
+
+
+def test_t5325_lokale_sitzungsliste_mit_ausgelassenen_hosts_bleibt_streng(lage_welt, monkeypatch):
+    """Ohne Selektor ersetzt hostIds=['local'] keinen lokalen Ordner-Beleg."""
+    w = lage_welt
+    original = w.orca
+
+    def orca(*args):
+        daten = original(*args)
+        if args[:2] == ("agent", "list"):
+            daten["hostScope"] = {"omittedHostIds": ["mini-id"], "hostIds": ["local"]}
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+    with pytest.raises(ot.Abbruch, match=r"hostScope.omittedHostIds ist nicht leer"):
+        w.sitzungen_im("C:/razer/2701")
+    assert ("orca", "worktree", "list") in w.aufrufe
+
+
+def test_t5325_fund1_fremd_liste_mit_weiteren_hosts_bricht_ab(lage_welt, capsys):
+    """Fehler: eine Nachlade-Liste vermischt Rechner statt nur den gefragten zu fuehren."""
+    w = lage_welt
+    _razer_welt(w)
+    w.fremd["razer"]["hostScope"] = {
+        "omittedHostIds": [], "hostIds": ["local", "mini-id"]}
+    assert ot.main(["lage"], naht=w) == 1
+    aus = capsys.readouterr()
+    assert aus.out == ""
+    assert "Host runtime:8b1cf16a" in aus.err and "hostScope.hostIds" in aus.err
+
+
+def test_t5325_fund1_gleicher_selektor_zweimal_bricht_ab(lage_welt, capsys):
+    """Fehler: zwei ausgelassene Host-Ids laden denselben Rechner doppelt."""
+    w = lage_welt
+    _t5325_zwei_rechner(w)
+    w.selektoren[0]["selector"] = "--environment razer"
+    assert ot.main(["lage"], naht=w) == 1
+    aus = capsys.readouterr()
+    assert aus.out == ""
+    assert all(text in aus.err for text in ("mini-id", "runtime:8b1cf16a", "razer"))
+
+
+@pytest.mark.parametrize("ausgelassen", [[], ["pc-id"]])
+def test_t5325_fund2_sitzungsliste_mit_weiteren_hosts_ist_unlesbar(
+        lage_welt, capsys, monkeypatch, ausgelassen):
+    """Fehler: Mehrrechner-Sitzungsliste wird mit und ohne Spiegel-Hosts akzeptiert."""
+    w = lage_welt
+    _razer_welt(w)
+    original = w.orca
+
+    def orca(*args):
+        daten = original(*args)
+        if args[:4] == ("agent", "list", "--environment", "razer"):
+            daten["hostScope"] = {"omittedHostIds": ausgelassen,
+                                  "hostIds": ["local", "mini-id"]}
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+    # Schritt 2: Auch kurze Schemafehler sind unvollstaendig, nicht mehr Exit 0.
+    assert ot.main(["lage"], naht=w) == ot.EXIT_LAGE_UNVOLLSTAENDIG
+    aus = capsys.readouterr()
+    zeilen = [z for z in aus.out.splitlines() if not z.startswith("UNVOLLSTAENDIG")]
+    assert zeilen[0] == "#2700 · arbeitet · ZWISCHENSTAND"
+    assert zeilen[1].startswith("#2701 · unbekannt (Sitzungsliste unlesbar:")
+    assert "hostScope.hostIds" in zeilen[1]
+    assert "WARNUNG" in aus.err and "hostScope.hostIds" in aus.err
+
+
+@pytest.mark.parametrize("abfrage", ["list", "show"])
+def test_t5325_fund3_ausfall_einer_fremd_abfrage_trifft_nur_dieses_ticket(
+        lage_welt, capsys, monkeypatch, abfrage):
+    """Fehler: fremder agent-list/show-Ausfall verwirft auch die lokale Lage."""
+    w = lage_welt
+    _razer_welt(w)
+    w.agenten["C:/razer/2701"][0]["state"] = "done"
+    original = w.orca
+
+    def orca(*args):
+        if args[:4] == ("agent", abfrage, "--environment", "razer"):
+            raise ot.OrcaAusfall("remote_session_unavailable")
+        return original(*args)
+
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["lage"], naht=w) == ot.EXIT_LAGE_UNVOLLSTAENDIG
+    aus = capsys.readouterr()
+    zeilen = aus.out.splitlines()
+    assert zeilen[0].startswith("UNVOLLSTAENDIG")
+    assert zeilen[-1].startswith("UNVOLLSTAENDIG")
+    assert zeilen[1] == "#2700 · arbeitet · ZWISCHENSTAND"
+    assert zeilen[2].startswith("#2701 · unbekannt (")
+    assert "razer" in zeilen[2] and "remote_session_unavailable" in zeilen[2]
+    assert len(zeilen) == 4
+    assert all(text in aus.err for text in
+               ("WARNUNG", "razer", "2701", "remote_session_unavailable"))
+    # Derselbe Fehler lokal bleibt hart; keine teilweise Lage ausgeben.
+    def lokal_ausfall(*args):
+        if args[:2] == ("agent", abfrage) and "--environment" not in args:
+            raise ot.OrcaAusfall("local_session_unavailable")
+        return original(*args)
+
+    w.agenten["X:/worktrees/2700"][0]["state"] = "done"
+    monkeypatch.setattr(w, "orca", lokal_ausfall)
+    assert ot.main(["lage"], naht=w) == 1
+    lokal = capsys.readouterr()
+    assert lokal.out == ""
+    assert "Orca nicht erreichbar: local_session_unavailable" in lokal.err
+
+
+def test_t5325_herkunft_unbekannter_eintrag_ist_laut(lage_welt):
+    """Fehler: eine nicht registrierte Kopie gilt still als lokal (auch ohne Fremdhosts)."""
+    w = lage_welt
+    ordner_mit(w, 2700, [])
+    for fern in (False, True):
+        if fern:
+            _razer_welt(w)
+        eintraege, herkunft, _ = ot.lage_eintraege(w, "unvollstaendig")
+        with pytest.raises(ot.Abbruch, match="Herkunft"):
+            ot._ticket_eintraege([dict(eintraege[0])], w.werkstuecke, herkunft)
+        assert herkunft.selektor(eintraege[0]) == ()
+        assert not isinstance(herkunft, dict) and not hasattr(herkunft, "get")
+        # Die oeffentliche Auswahl ohne Herkunft behaelt ihren bisherigen Vertrag.
+        assert "2700" in ot.ticket_ordner([dict(eintraege[0])], w.werkstuecke)
+
+
+def test_t5325_ordnerlos_fremder_ordner_sperrt_trotz_hostid_local(lage_welt):
+    """Fehler: Pfad-Lookup findet keine Herkunft und vertraut fremdem hostId=local."""
+    w = lage_welt
+    _razer_welt(w)
+    w.fremd["razer"]["worktrees"][0]["hostId"] = "local"
+    with pytest.raises(ot.Abbruch, match="Ordner liegt am Rechner razer"):
+        ot.ordnerlos_pruefen(w, "2701", "ende")
+
+
+def test_t5325_ordnerlos_gleicher_klon_pfad_auf_zwei_rechnern(lage_welt):
+    """Absicherung: gleiche Hauptklon-Pfade sind kein Hindernis fuer die Vollsicht."""
+    w = lage_welt
+    _t5325_zwei_rechner(w)
+    ot.ordnerlos_pruefen(w, "9999", "ruhen")
+    assert ("orca", "worktree", "list", "--environment", "hans-mini") in w.aufrufe
+    assert ("orca", "worktree", "list", "--environment", "razer") in w.aufrufe
+
+
+@pytest.mark.parametrize("fehlerklasse", [ot.OrcaAusfall, ot.Abbruch])
+def test_t5325_lage_mehrzeiliger_fremd_fehler_bleibt_eine_zeile(
+        lage_welt, capsys, monkeypatch, fehlerklasse):
+    """Fehler: JSON/Schema-Fehler zerreisst stdout; voller Grund gehoert nur nach stderr."""
+    w = lage_welt
+    _razer_welt(w)
+    grund = 'orca agent list: Exit 1:\n' + json.dumps({
+        "error": {"code": "remote_runtime_unavailable", "message": "lang " * 80}}, indent=2)
+    original = w.orca
+
+    def orca(*args):
+        if args[:4] == ("agent", "list", "--environment", "razer"):
+            raise fehlerklasse(grund)
+        return original(*args)
+
+    monkeypatch.setattr(w, "orca", orca)
+    ot.main(["lage"], naht=w)
+    aus = capsys.readouterr()
+    ticketzeilen = [z for z in aus.out.splitlines() if not z.startswith("UNVOLLSTAENDIG")]
+    assert len(ticketzeilen) == 2
+    assert ticketzeilen[0] == "#2700 · arbeitet · ZWISCHENSTAND"
+    assert ticketzeilen[1].startswith("#2701 · unbekannt (")
+    assert "…" in ticketzeilen[1] and ticketzeilen[1].endswith(" · -")
+    assert len(ticketzeilen[1]) <= 260  # 200 Zeichen Grund plus Ticket-/Host-/Spaltenrahmen.
+    assert grund in aus.err and grund not in aus.out
+
+
+@pytest.mark.parametrize("abfrage", ["list", "show"])
+@pytest.mark.parametrize("grund", ["kaputt", "lang " * 80, "erste Zeile\nzweite Zeile"])
+def test_t5325_lage_fremd_unlesbar_ist_immer_unvollstaendig(
+        lage_welt, capsys, monkeypatch, abfrage, grund):
+    """Fehlerart statt Textlaenge entscheidet ueber den unvollstaendigen Fremdzustand."""
+    w = lage_welt
+    _razer_welt(w)
+    w.agenten["C:/razer/2701"][0]["state"] = "done"
+    original = w.orca
+
+    def orca(*args):
+        if args[:4] == ("agent", abfrage, "--environment", "razer"):
+            raise ot.Abbruch(grund)
+        return original(*args)
+
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["lage"], naht=w) == ot.EXIT_LAGE_UNVOLLSTAENDIG
+    aus = capsys.readouterr()
+    assert "WARNUNG" in aus.err and grund in aus.err
+    assert "#2700 · arbeitet · ZWISCHENSTAND" in aus.out
+    assert len([z for z in aus.out.splitlines() if z.startswith("#2701 · unbekannt (")]) == 1
+    # Keine Sitzung, kein Ordner und mehrere Ordner sind keine Lesefehler.
+    monkeypatch.setattr(w, "orca", original)
+    w.agenten["C:/razer/2701"] = []
+    assert ot.main(["lage"], naht=w) == 0
+    assert "WARNUNG" not in capsys.readouterr().err
+    w.fremd["razer"]["worktrees"] = []
+    assert ot.main(["lage"], naht=w) == 0
+    assert "WARNUNG" not in capsys.readouterr().err
+    w.fremd["razer"]["worktrees"] = [
+        {"id": p, "path": p, "branch": "ticket/2701-kurz"}
+        for p in ("C:/razer/a", "C:/razer/b")]
+    assert ot.main(["lage"], naht=w) == 0
+    assert "WARNUNG" not in capsys.readouterr().err
+
+
+def test_t5325_doppelter_selektor_ausgeschalteter_rechner_bricht_nicht_ab(lage_welt):
+    """Ein doppelter Selektor ohne zweite geladene Liste ist keine Mehrdeutigkeit."""
+    w = lage_welt
+    _t5325_zwei_rechner(w)
+    w.selektoren[0]["selector"] = "--environment razer"
+    w.fremd_fehler = "remote_runtime_unavailable"
+    _, _, nicht_eingesehen = ot.lage_eintraege(w, "unvollstaendig")
+    assert {h for h, _, _, _ in nicht_eingesehen} == {"mini-id", "runtime:8b1cf16a"}
+    assert len(nicht_eingesehen) == 2
+    assert all(art == "unerreichbar" and "remote_runtime_unavailable" in grund
+               for _, _, grund, art in nicht_eingesehen)
+
+
+def test_t5325_lage_ausgefallener_rechner_wird_nur_einmal_gefragt(
+        lage_welt, monkeypatch):
+    """Fehler: jedes weitere Ticket fragt den nach worktree list ausgefallenen Rechner erneut."""
+    w = lage_welt
+    _razer_welt(w)
+    w.fremd["razer"]["worktrees"].append({
+        "id": "r::C:/razer/2702", "path": "C:/razer/2702", "branch": "ticket/2702-kurz"})
+    w.tickets.append({"number": 2702, "labels": [{"name": "laeuft"}]})
+    original = w.orca
+    abfragen = []
+    # Die Naht setzt hier keine Zeitgrenze: nur echte Orca-Fehlercodes pruefen.
+    ausfall = "remote_runtime_unavailable"
+
+    def orca(*args):
+        if args[:4] == ("agent", "list", "--environment", "razer"):
+            abfragen.append(args)
+            raise ot.OrcaAusfall(json.dumps({"error": {"code": ausfall}}))
+        return original(*args)
+
+    monkeypatch.setattr(w, "orca", orca)
+    for lauf in (1, 2):
+        zeilen, warnungen = ot.lage(w)
+        assert len(abfragen) == lauf  # Nur im Lauf merken, kein dauerhaftes Sperren.
+        assert zeilen[0] == "#2700 · arbeitet · ZWISCHENSTAND"
+        assert all("unbekannt" in z for z in zeilen[1:])
+        assert len(warnungen) == 1
+        assert all(t in warnungen[0] for t in ("razer", "2701", "2702"))
+    # Ein anderer Fehler gilt weiter nur fuer sein Ticket, nicht fuer den Rechner.
+    ausfall = "remote_session_unavailable"
+    abfragen.clear()
+    _, warnungen = ot.lage(w)
+    assert len(abfragen) == 2 and len(warnungen) == 2
+
+
 def test_lage_laedt_ausgelassenen_fremd_host_ueber_selektor_nach(lage_welt, capsys):
     """#3347: omittedHostIds mit Selektor bricht `lage` nicht ab; lokale und Razer-Tickets erscheinen,
     der Razer-Ordner wird ueber `--environment razer` abgefragt."""
@@ -5023,6 +6043,10 @@ class FakeFremdEnde(Fake):
         self.extra_kinder = []
         self.extra_alt = []
         self.w_fehler = False
+        # Audit Runde 5: die frischen Lesungen vor dem Orca-Austrag sehen die Registrierung
+        # nur, solange der Worktree eingetragen ist (Fake-Antwort auf `worktree list`).
+        self.w_registriert = True
+        self.p_registriert = True
 
     def grundkopie_pfad(self, projekt):
         if projekt == "kalter-stern":
@@ -5047,11 +6071,14 @@ class FakeFremdEnde(Fake):
         im_papier = Path(cwd) in (self.papier_haupt, self.papier)
         werk, haupt = (self.papier, self.papier_haupt) if im_papier else (self.werk, self.haupt)
         if args[0] == "symbolic-ref":
-            out = self.zweig
+            # `--short` liefert den Kurznamen; `-q HEAD` (Audit R3, Landungsbeleg auf den frischen
+            # HEAD) liefert die volle Ref.
+            out = self.zweig if "--short" in args else "refs/heads/" + self.zweig
         elif args[0] == "rev-parse":
             out = str(haupt / ".git")
         elif args[:2] == ("worktree", "list"):
-            out = f"worktree {werk.as_posix()}\0branch refs/heads/{self.zweig}\0\0"
+            registriert = self.p_registriert if im_papier else self.w_registriert
+            out = f"worktree {werk.as_posix()}\0branch refs/heads/{self.zweig}\0\0" if registriert else ""
         elif args[0] == "merge-base":
             rc = self.w_ancestor
         elif args[0] == "status":
@@ -5070,8 +6097,10 @@ class FakeFremdEnde(Fake):
                 raise ot.Abbruch("Werkstueck belegt")
             if im_papier:
                 self.papier.rmdir()
+                self.p_registriert = False
             else:
                 self.werk.rmdir()
+                self.w_registriert = False
                 self.w_entry = self.w_entry_bleibt
         elif args[:2] != ("fetch", "origin"):
             raise AssertionError(args)
@@ -5665,6 +6694,359 @@ class FakeNeustart(FakeAuf):
 @pytest.fixture
 def neustart_welt(tmp_path, monkeypatch):
     return FakeNeustart(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def fern_neustart_5329(tmp_path, monkeypatch):
+    """V4: echte Fern-Python-Ausfuehrung, nur Rechner-/Prozessgrenzen ersetzt."""
+    caller = FakeAuf(tmp_path / "caller", monkeypatch)
+    target = FakeNeustart(tmp_path / "target", monkeypatch)
+    target.starter_agenten = []  # der Starter lebt ausschliesslich am Aufrufer
+    fern = Fern5329(caller, target, monkeypatch)
+    transport = caller.orca
+    gestartet = []
+
+    def orca(*args, **kwargs):
+        if args[:2] in (("agent", "launch"), ("chat", "rename")):
+            fern.calls.append(args)
+            assert "--environment" in args and args[args.index("--environment") + 1] == "Hans02"
+            if args[:2] == ("agent", "launch"):
+                gestartet.append(args)
+                if caller.launch_fehler:
+                    raise ot.Abbruch("Launch kaputt")
+                return {"outcome": {"sessionId": "fern-neu", "kind": "chat"}}
+            return {}
+        if args[:2] == ("agent", "list") and "--worktree" in args:
+            fern.calls.append(args)
+            return {"agents": [chat_eintrag("fern-neu", "working")]}
+        return transport(*args, **kwargs)
+
+    monkeypatch.setattr(caller, "orca", orca)
+    return caller, target, fern, gestartet
+
+
+def test_5329_t12_neustart_fern(fern_neustart_5329, capsys):
+    """T12 | naechster: test_neustart_normalfall_markiert_und_startet (nur lokal).
+    Nur neu: Starter fehlt am Ziel, trotzdem genau ein Launch an Hans02, nie lokal.
+    """
+    caller, target, fern, gestartet = fern_neustart_5329
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02"], naht=caller) == 0
+    assert len(gestartet) == 1
+    assert ot.alt_chats_lesen(target.ordner) == {"alt-1"}
+    assert target.chat_agenten[0]["title"].startswith("alt – nicht benutzen")
+    assert caller.effects == []
+    assert not [c for c in caller.calls if c[:2] == ("git", "fetch")]
+    assert not orca_calls(target, "agent", "launch")
+    assert "fremde-host" not in capsys.readouterr().err
+    # V7: zweiter Terminal-Abschnitt schliesst erst nach bestaetigtem Launch die
+    # Ziel-Reservierung ab (R2 Doppelstart-Luecke), nicht etwa ein zweiter Launch.
+    assert [a[:2] for a in fern.calls].count(("terminal", "create")) == 2
+    daten = ot.selbst_snapshot(ot.selbst_pfad(target.ordner, "2700"))
+    assert daten["zustand"] == "erledigt" and daten["neue_sitzung"] == "fern-neu"
+
+
+@pytest.mark.parametrize("modus", ["pruefen", "vorbereitung-fehler", "h7"])
+def test_5329_t12_schutzpfade(fern_neustart_5329, monkeypatch, capsys, modus):
+    """T12-Schutz | naechster: test_neustart_alt_zeile_schreiben_scheitert_benennt_zurueck.
+    Nur neu: Fern-Vorbereitung bleibt lesend bei pruefen/h7, nimmt vor Launch Markierung zurueck.
+    """
+    caller, target, _, gestartet = fern_neustart_5329
+    vorher = (target.ordner / "Auftrag.md").read_bytes()
+    if modus == "vorbereitung-fehler":
+        def kaputt(*args):
+            raise ot.Abbruch("Starter-Schreibung kaputt")
+        monkeypatch.setattr(target, "starter_setzen", kaputt)
+    if modus == "h7":
+        target.h7 = "an"
+    zusatz = ["--pruefen"] if modus == "pruefen" else []
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02", *zusatz], naht=caller) == (
+        0 if modus == "pruefen" else 1)
+    assert not gestartet
+    assert target.chat_agenten[0]["title"] == "Arbeit alt-1"
+    assert ot.alt_chats_lesen(target.ordner) == set()
+    assert (target.ordner / "Auftrag.md").read_bytes() == vorher
+    if modus != "vorbereitung-fehler":
+        assert not orca_calls(target, "chat", "rename")
+        assert not ot.selbst_pfad(target.ordner, "2700").exists()
+    else:
+        assert len(orca_calls(target, "chat", "rename")) == 2
+        assert "Starter-Schreibung kaputt" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("zusatz", [["--agent", "codex"], ["--model", "x"], ["--selbst"],
+                                    ["--selbst", "--abbrechen"],
+                                    ["--selbst", "--abbrechen", "--geprueft"], ["--trotzdem"]])
+def test_5329_t12_argumente(fern_neustart_5329, zusatz):
+    """T12-Argumente | naechster: test_neustart_prueft_startwerkzeug_wie_auf (lokal erlaubt).
+    Nur neu: Fern-inkompatible Optionen sperren vor dem ersten Orca-Aufruf.
+    """
+    caller, target, fern, gestartet = fern_neustart_5329
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02", *zusatz], naht=caller) == 1
+    assert not fern.calls and not gestartet and not orca_calls(target, "chat", "rename")
+
+
+@pytest.mark.parametrize("rechner", ["", " ", "\t"])
+def test_5329_t12_argument_rechner_leer(neustart_welt, capsys, rechner):
+    """T12-Argument-leer | naechster: test_5329_t12_argumente (benannte Fern-Umgebung).
+    Nur neu: leerer/blanker Rechner darf nicht in einen lokalen Neustart fallen.
+    """
+    w = neustart_welt
+    vorher = (w.ordner / "Auftrag.md").read_bytes()
+    log, calls, effects = list(w.log), list(w.calls), list(w.effects)
+    with pytest.raises(SystemExit) as exc:
+        ot.main(["neustart", "2700", "--rechner", rechner], naht=w)
+    assert exc.value.code == 2
+    assert "--rechner braucht eine nicht-leere Orca-Umgebung" in capsys.readouterr().err
+    assert w.log == log and w.calls == calls and w.effects == effects
+    assert (w.ordner / "Auftrag.md").read_bytes() == vorher
+    assert w.chat_agenten[0]["title"] == "Arbeit alt-1"
+    assert not ot.selbst_pfad(w.ordner, "2700").exists()
+
+
+@pytest.mark.parametrize("rechner", ["local", "Hans02"])
+def test_5329_t12b_neustart_selbst_fern_gesperrt(fern_neustart_5329, capsys, rechner):
+    """T12b | naechster: test_neustart_starter_ist_nicht_das_ziel (nur lokaler Weg).
+    Nur neu: local und eigener Rechner unter Alias (Starter-Id am Ziel) bleiben wirkungslos.
+    """
+    caller, target, fern, gestartet = fern_neustart_5329
+    if rechner != "local":
+        target.starter_agenten = [chat_eintrag("sess-mini-1")]
+    vorher = (target.ordner / "Auftrag.md").read_bytes()
+    assert ot.main(["neustart", "2700", "--rechner", rechner], naht=caller) == 1
+    assert "Selbst-Neustart" in capsys.readouterr().err
+    assert not gestartet and not orca_calls(target, "chat", "rename")
+    assert (target.ordner / "Auftrag.md").read_bytes() == vorher
+    if rechner == "local":
+        assert not fern.calls
+
+
+@pytest.mark.parametrize("wahl", [[], ["--agent", "claude"]])
+def test_5329_t12c_alt_werkzeug_vor_umbenennen(fern_neustart_5329, capsys, wahl):
+    """T12c | naechster: test_neustart_werkzeug_aus_altem_chat_codex_ohne_modell.
+    Nur neu: fern darf codex nicht still durch den Claude-Launch ersetzt werden.
+    """
+    caller, target, _, gestartet = fern_neustart_5329
+    target.chat_agenten[0]["agent"] = "codex"
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02", *wahl], naht=caller) == 1
+    assert "Werkzeug des Alt-Chats ist codex" in capsys.readouterr().err
+    assert not orca_calls(target, "chat", "rename") and not gestartet
+
+
+@pytest.mark.parametrize("zustand", ["starter", "erledigt"])
+def test_5329_t12d_ziel_merker(fern_neustart_5329, capsys, zustand):
+    """T12d | naechster: test_selbst_erledigt_nachfolge_done_sperrt_starter_bis_trotzdem (lokal).
+    Nur neu: Fern-Vorbereitung respektiert aktiven/erledigten Selbststart am Ziel.
+    """
+    caller, target, _, gestartet = fern_neustart_5329
+    pfad = ot.selbst_pfad(target.ordner, "2700")
+    anfang = "anmeldung" if zustand == "erledigt" else "starter"
+    daten, _ = ot.selbst_reservieren(target, pfad, anfang)
+    if zustand == "erledigt":
+        ot.selbst_wechsel(pfad, daten["zeichen"], {anfang}, "erledigt", neue_sitzung="alt-1")
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02"], naht=caller) == 1
+    assert not gestartet and not orca_calls(target, "chat", "rename")
+    assert ot.selbst_snapshot(pfad)["zustand"] == zustand
+    assert capsys.readouterr().err
+
+
+def test_5329_t13_fremdhost_am_ziel(fern_neustart_5329, capsys):
+    """T13 | naechster: test_neustart_rest_muss_done_und_lokal_sein (lokaler Starter).
+    Nur neu: fremder Starter erlaubt niemals einen fremd gefuehrten Ziel-Chat.
+    """
+    caller, target, _, gestartet = fern_neustart_5329
+    target.chat_agenten[0]["hostId"] = "dritter-rechner"
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02"], naht=caller) == 1
+    assert "fremder oder unklarer hostId" in capsys.readouterr().err
+    assert not gestartet and not orca_calls(target, "chat", "rename")
+
+
+def test_5329_t14_launch_unklar_keine_ruecknahme(fern_neustart_5329, capsys):
+    """T14 | naechster: test_fern_start_ohne_sitzungs_id_laut (auf, keine Alt-Markierung).
+    Nur neu: misslungener Neustart-Launch behaelt die Alt-Markierung, startet nicht erneut.
+    """
+    caller, target, _, gestartet = fern_neustart_5329
+    caller.launch_fehler = True
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02"], naht=caller) == 1
+    assert "Start-Zustand unklar" in capsys.readouterr().err
+    assert len(gestartet) == 1
+    assert target.chat_agenten[0]["title"].startswith("alt – nicht benutzen")
+    assert ot.alt_chats_lesen(target.ordner) == {"alt-1"}
+    assert len(orca_calls(target, "chat", "rename")) == 1
+
+
+@pytest.mark.parametrize("eltern", [True, False])
+def test_5329_t14b_starter_nummer_fern(fern_neustart_5329, capsys, eltern):
+    """T14b | naechster: test_fern_anlage_reicht_starter_ticket_durch (auf).
+    Nur neu: Neustart uebertraegt #872 statt #2700, fehlende Eltern warnen ohne Abbruch.
+    """
+    caller, target, _, gestartet = fern_neustart_5329
+    if not eltern:
+        caller.starter_agenten = []
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02"], naht=caller) == 0
+    text = (target.ordner / "Auftrag.md").read_text(encoding="utf-8")
+    assert "Meldeweg: kommentar" in text
+    assert "Starter-Ticket: #2700" not in text
+    assert ("Starter-Ticket: #872" in text) == eltern
+    assert "Alt-Chat: orca_session_id:alt-1" in text
+    assert len(gestartet) == 1
+    ausgabe = capsys.readouterr()
+    assert ("Starter-Ticket nicht eingetragen" in ausgabe.out + ausgabe.err) == (not eltern)
+
+
+@pytest.mark.parametrize("dritter", [False, True])
+def test_5329_t18d_neustart_leeres_ziel(fern_neustart_5329, monkeypatch, capsys, dritter):
+    """T18d-E4 | naechster: test_5329_t18d_ende_falsches_ziel (nur ende).
+    Nur neu: Neustart hat keinen ordnerlosen Wiederlauf; Verweis nutzt die echte positionale Syntax.
+    """
+    caller, target, fern, gestartet = fern_neustart_5329
+    target.ziele = []
+    eintrag = {"path": "Q:/anderer-rechner/2700", "branch": "refs/heads/ticket/2700-bau", "hostId": "C"}
+    # V4: Fernsicht-Lesung an ihrer Rechnergrenze; der zu pruefende E5-Router bleibt echt.
+    # #5325: Herkunft je Eintrag statt je Pfad
+    herkunft = ot._EintragHerkunft()
+    herkunft.eintragen(eintrag, ("--environment", "C"))
+    monkeypatch.setattr(ot, "lage_eintraege", lambda *a, **k: (
+        ([eintrag], herkunft, []) if dritter else ([], ot._EintragHerkunft(), [])))
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02"], naht=caller) == 1
+    err = capsys.readouterr().err
+    assert ("neustart 2700 --rechner C" if dritter else "kein Ordner zu #2700") in err
+    assert not gestartet and not orca_calls(target, "chat", "rename")
+    assert [a[:2] for a in fern.calls].count(("terminal", "create")) == 1
+    assert caller.effects == target.effects == []
+
+
+def test_5329_r2_pruefen_abgeloester_merker(fern_neustart_5329, capsys):
+    """R2-1 | naechster: test_5329_t12d_ziel_merker (nicht abgeloest).
+    Nur neu: abgeloester Selbststart meldet beim Fern-Trockenlauf konsistent frei.
+    """
+    caller, target, _, gestartet = fern_neustart_5329
+    pfad = ot.selbst_pfad(target.ordner, "2700")
+    daten, _ = ot.selbst_reservieren(target, pfad, "anmeldung")
+    ot.selbst_wechsel(pfad, daten["zeichen"], {"anmeldung"}, "erledigt", neue_sitzung="vorher")
+    vorher = pfad.read_bytes()
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02", "--pruefen"], naht=caller) == 0
+    ausgabe = capsys.readouterr()
+    assert "Starter-Weg frei: ja" in ausgabe.out
+    assert "Starter-Weg frei: nein" not in ausgabe.out
+    assert pfad.read_bytes() == vorher
+    assert not gestartet and not orca_calls(target, "chat", "rename")
+
+
+@pytest.mark.parametrize("luecke", [False, True])
+def test_5329_r2_neustart_ohne_lokalen_ordner(neustart_welt, monkeypatch, capsys, luecke):
+    """R2-2 | naechster: test_5329_t18d_neustart_leeres_ziel (mit --rechner).
+    Nur neu: auch ohne --rechner muss die vollstaendige Fernsicht gelesen werden.
+    """
+    w = neustart_welt
+    w.ziele = []
+    eintrag = {"path": "Q:/2700", "branch": "refs/heads/ticket/2700-bau", "hostId": "C"}
+    # #5325: Herkunft je Eintrag statt je Pfad
+    herkunft = ot._EintragHerkunft()
+    herkunft.eintragen(eintrag, ("--environment", "C"))
+    monkeypatch.setattr(ot, "lage_eintraege", lambda *a, **k: (
+        ([], ot._EintragHerkunft(), [("C", ("--environment", "C"), "nicht einsehbar", None)]) if luecke else
+        ([eintrag], herkunft, [])))
+    assert ot.main(["neustart", "2700"], naht=w) == 1
+    assert ("nicht belegbar" if luecke else "neustart 2700 --rechner C") in capsys.readouterr().err
+    assert not orca_calls(w, "chat", "rename") and not orca_calls(w, "agent", "launch")
+    assert not w.effects
+
+
+def test_5329_r2_frisch_aus_transport(fern_neustart_5329, monkeypatch):
+    """R2-3 | naechster: test_5329_t12_neustart_fern (gleiches Zielmodul).
+    Nur neu: alte Modul-Globals duerfen die transportierte Frischpruefung nicht umgehen.
+    """
+    import types
+    caller, _, _, gestartet = fern_neustart_5329
+    alt_aufrufe = []
+    def alte_eintraege(*a, **kw):
+        alt_aufrufe.append(True)
+        return ot.neustart_eintraege(*a, **kw)
+    globale = dict(vars(ot), neustart_eintraege=alte_eintraege)
+    alt = types.FunctionType(ot.neustart_frisch.__code__, globale, "neustart_frisch")
+    alt.__kwdefaults__ = ot.neustart_frisch.__kwdefaults__
+    monkeypatch.setattr(sys.modules["orca_ticket"], "neustart_frisch", alt)
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02"], naht=caller) == 0
+    assert not alt_aufrufe
+    assert len(gestartet) == 1
+
+
+@pytest.mark.parametrize("launch_fehler", [False, True])
+def test_5329_r2_reservierung_bis_launch(fern_neustart_5329, monkeypatch, launch_fehler):
+    """R2-4 | naechster: test_5329_t12d_ziel_merker (Merker schon vor erstem Aufruf).
+    Nur neu: zweiter Aufruf im Versand/Launch-Spalt bleibt ohne Wirkung, auch bei Fehlstart.
+    """
+    caller, target, _, gestartet = fern_neustart_5329
+    caller.launch_fehler = launch_fehler
+    original = caller.orca
+    ueberlappungen = []
+    pfad = ot.selbst_pfad(target.ordner, "2700")
+    def orca(*a, **kw):
+        if a[:2] == ("agent", "launch"):
+            vorher = (target.ordner / "Auftrag.md").read_bytes()
+            renames = len(orca_calls(target, "chat", "rename"))
+            with pytest.raises(ot.Abbruch, match="kein zweiter Start|Neustart laeuft|Nachfolge"):
+                ot.fern_neustart_vor_ort(target, "2700", "anderer-starter", None,
+                                        None, "872", False, "Hans02")
+            assert (target.ordner / "Auftrag.md").read_bytes() == vorher
+            assert len(orca_calls(target, "chat", "rename")) == renames
+            ueberlappungen.append(True)
+        return original(*a, **kw)
+    monkeypatch.setattr(caller, "orca", orca)
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02"], naht=caller) == int(launch_fehler)
+    assert ueberlappungen == [True] and len(gestartet) == 1
+    daten = ot.selbst_snapshot(pfad)
+    assert daten["zustand"] == ("unklar" if launch_fehler else "erledigt")
+    if launch_fehler:
+        assert ot.main(["neustart", "2700", "--rechner", "Hans02"], naht=caller) == 1
+        assert len(gestartet) == 1
+    else:
+        assert daten["neue_sitzung"] == "fern-neu"
+
+
+@pytest.mark.parametrize("fehler", ["h7", "werkzeug", "arbeitet"])
+def test_5329_r2_pruefen_verweigerung_ist_lesend(fern_neustart_5329, capsys, fehler):
+    """R2-Hinweis | naechster: test_5329_t12_schutzpfade (h7 ohne --pruefen).
+    Nur neu: lesende Verweigerung meldet keinen moeglicherweise geaenderten Teilzustand.
+    """
+    caller, target, fern, gestartet = fern_neustart_5329
+    if fehler == "h7":
+        target.h7 = "an"
+    elif fehler == "werkzeug":
+        target.chat_agenten[0]["agent"] = "codex"
+    else:
+        target.chat_agenten[0]["state"] = "working"
+    vorher = (target.ordner / "Auftrag.md").read_bytes()
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02", "--pruefen"], naht=caller) == 1
+    ausgabe = capsys.readouterr()
+    assert "Trockenlauf" in ausgabe.out
+    assert "teilweise geaendert" not in ausgabe.out + ausgabe.err
+    assert not gestartet and not orca_calls(target, "chat", "rename")
+    assert (target.ordner / "Auftrag.md").read_bytes() == vorher
+    assert not ot.selbst_pfad(target.ordner, "2700").exists()
+    assert not [s for s in fern.output if s.startswith("KS_ENDE_FEHLER")]
+
+
+def test_5329_r2_abschlussausfall_sperrt(fern_neustart_5329, monkeypatch, capsys):
+    """R2-4-Abschluss | naechster: test_5329_t14_launch_unklar_keine_ruecknahme.
+    Nur neu: erfolgreicher Launch, aber Abschluss-Transport defekt, bleibt gesperrt.
+    """
+    caller, target, _, gestartet = fern_neustart_5329
+    original = caller.orca
+    anlagen = []
+    def orca(*a, **kw):
+        if a[:2] == ("terminal", "create"):
+            anlagen.append(True)
+            if len(anlagen) == 2:
+                raise ot.Abbruch("Abschluss-Verbindung ausgefallen")
+        return original(*a, **kw)
+    monkeypatch.setattr(caller, "orca", orca)
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02"], naht=caller) == 1
+    assert "Abschluss am Ziel nicht bestaetigt" in capsys.readouterr().err
+    assert ot.selbst_snapshot(ot.selbst_pfad(target.ordner, "2700"))["zustand"] == "unklar"
+    assert len(gestartet) == 1
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02"], naht=caller) == 1
+    assert len(gestartet) == 1
 
 
 def test_neustart_normalfall_markiert_und_startet(neustart_welt, capsys):
@@ -7912,6 +9294,107 @@ def test_fern_ersatz_ssh_aus_daten(monkeypatch):
     assert "hansh@razer" not in src and "RAZER_KLON" not in src
 
 
+class Klon5329(_KlonNaht):
+    """E0: fernes repo/worktree list; jede andere Wirkung scheitert an der Naht."""
+
+    def __init__(self, repos, worktrees):
+        super().__init__(repos=repos)
+        self.worktrees = worktrees
+
+    def orca(self, *args, **kw):
+        assert args in (("repo", "list", "--environment", "Hans02"),
+                        ("worktree", "list", "--environment", "Hans02"))
+        if args[0] == "repo":
+            return super().orca(*args, **kw)
+        self.aufrufe.append(args)
+        return self.worktrees
+
+
+def klon5329():
+    repo = _repo("D:/ks/Bau_System.worktrees/867")
+    eintrag = {"repoId": repo["id"], "isMainWorktree": True, "path": "D:/ks/Bau_System"}
+    return repo, eintrag
+
+
+def test_5329_t1_klon_ueber_haupt_worktree():
+    """T1 | E0: test_klon_aus_orca_repo_list hat kein nur als Worktree angemeldetes Repo.
+    Faengt den heutigen 0-Treffer-Abbruch, nicht eine falsche Kopplung in Orca.
+    """
+    repo, haupt = klon5329()
+    naht = Klon5329([repo], {"worktrees": [haupt]})
+    assert ot.klon_pfad(naht, "Hans02") == haupt["path"]
+    assert naht.aufrufe == [("repo", "list", "--environment", "Hans02"),
+                            ("worktree", "list", "--environment", "Hans02")]
+
+
+def test_5329_t2_mehrere_haupt_worktrees():
+    """T2 | E0: bisherige Mehrdeutigkeit prueft nur repo list, nicht isMainWorktree."""
+    repo, haupt = klon5329()
+    zweiter = dict(haupt, path="E:/ks/Bau_System")
+    naht = Klon5329([repo], {"worktrees": [haupt, zweiter]})
+    with pytest.raises(ot.Abbruch) as exc:
+        ot.klon_pfad(naht, "Hans02")
+    assert haupt["path"] in str(exc.value) and zweiter["path"] in str(exc.value)
+
+
+def test_5329_t2b_haupt_worktree_falsches_repo():
+    """T2b | E0: T1 hat passende repoId; ein anderer Haupt-Ordner darf nicht gewinnen."""
+    repo, haupt = klon5329()
+    haupt["repoId"] = "anderes-repo"
+    with pytest.raises(ot.Abbruch):
+        ot.klon_pfad(Klon5329([repo], {"worktrees": [haupt]}), "Hans02")
+
+
+def test_5329_t2c_mehrere_worktree_anmeldungen():
+    """T2c | E0: kein Raten zwischen zwei .worktrees-Repo-Anmeldungen; keine zweite Lesung."""
+    repo, haupt = klon5329()
+    zweiter = _repo("E:/ks/Bau_System.worktrees/867")
+    naht = Klon5329([repo, zweiter], {"worktrees": [haupt]})
+    with pytest.raises(ot.Abbruch) as exc:
+        ot.klon_pfad(naht, "Hans02")
+    assert naht.aufrufe == [("repo", "list", "--environment", "Hans02")]
+    assert repo["path"] in str(exc.value) and zweiter["path"] in str(exc.value)
+
+
+@pytest.mark.parametrize("antwort", [None, {}, {"worktrees": None}, {"worktrees": {}},
+                                     {"worktrees": [{"repoId": "r", "path": "D:/ks"}]},
+                                     {"worktrees": [None]}])
+def test_5329_t2d_worktree_schema(antwort):
+    """T2d | E0: test_klon_abfrage_fehler betrifft nur repo list, nicht worktree-Schema."""
+    repo, _ = klon5329()
+    with pytest.raises(ot.Abbruch):
+        ot.klon_pfad(Klon5329([repo], antwort), "Hans02")
+
+
+def test_5329_t2d_gekuerzte_worktree_liste():
+    """T2d | E0: T1 hat eine volle Liste; ein verschwiegener zweiter Haupt-Eintrag
+    darf nicht durch truncated=True verdeckt werden. Faengt nicht Orcas echte Fernsicht.
+    Rueckverfolgung E0: 'Mehrdeutig oder kein Treffer' (Reissleine).
+    """
+    repo, haupt = klon5329()
+    naht = Klon5329([repo], {"worktrees": [haupt], "truncated": True})
+    with pytest.raises(ot.Abbruch, match="truncated"):
+        ot.klon_pfad(naht, "Hans02")
+    assert naht.aufrufe == [("repo", "list", "--environment", "Hans02"),
+                            ("worktree", "list", "--environment", "Hans02")]
+
+
+def test_5329_t2e_lokales_repo_id_unveraendert(welt):
+    """T2e | E0: test_naht_repo_id_ueber_git_common_dir hat keinen .worktrees-Pfad;
+    nur dieser Test prueft zudem ausdruecklich fehlendes repo add.
+    """
+    # Gleiche Hans02-Form, aber ausschliesslich eigene Temp-Ordner (H5).
+    pfad = welt.caller.parent / "Bau_System.worktrees" / "867"
+    pfad.mkdir(parents=True)
+    repo = _repo(str(pfad))
+    welt.repos = [repo]
+    welt.legacy = SimpleNamespace(wurzeln=SimpleNamespace(DEFAULT_MAIN_ROOT=welt.caller))
+    assert ot.Naht.repo_id(welt) == repo["id"]
+    assert welt.effects == []
+    assert ("orca", "repo", "list") in welt.calls
+    assert not any(c[:3] == ("orca", "repo", "add") for c in welt.calls)
+
+
 def test_klon_aus_orca_repo_list_genau_ein_treffer():
     naht = _KlonNaht(repos=[_repo("D:/ks/Bau_System"), _repo("D:/anderes", "github.com/x/y")])
     assert ot.klon_pfad(naht, "mini") == "D:/ks/Bau_System"
@@ -7930,20 +9413,26 @@ def test_klon_abfrage_mehrdeutig_bricht_laut_ab_mit_kandidaten_und_hinweis():
         ot.klon_pfad(naht, "mini")
     text = str(exc.value)
     assert "D:/a/Bau_System" in text and "E:/b/Bau_System" in text
-    assert "Registrierung in Orca berichtigen" in text and "orca repo add/remove --environment mini" in text
+    assert "Orca-Anmeldung berichtigen" in text and "Rechner mini" in text
+    assert "repo add/remove" not in text
 
 
 def test_klon_abfrage_null_treffer_bricht_laut_ab():
-    naht = _KlonNaht(repos=[_repo("D:/ks/Bau_System.worktrees/1"), _repo("D:/x", "github.com/x/y")])
+    # Kein KS-Repo: prueft 0 Treffer, nicht den Schema-Abbruch der E0-Zweitlesung.
+    naht = _KlonNaht(repos=[_repo("D:/x", "github.com/x/y")])
     with pytest.raises(ot.Abbruch) as exc:
         ot.klon_pfad(naht, "mini")
-    assert "Registrierung in Orca berichtigen" in str(exc.value)
+    assert str(exc.value) == (
+        f"Klon am Rechner mini nicht eindeutig (0 Treffer fuer {KS_KENNUNG}); "
+        "Kandidaten: keiner\nOrca-Anmeldung berichtigen (Rechner mini); nichts geaendert"
+    )
+    assert naht.aufrufe == [("repo", "list", "--environment", "mini")]
 
 
 def test_klon_abfrage_fehler_bricht_laut_ab():
     with pytest.raises(ot.Abbruch) as exc:
         ot.klon_pfad(_KlonNaht(fehler="orca weg"), "mini")
-    assert "orca weg" in str(exc.value) and "Registrierung in Orca berichtigen" in str(exc.value)
+    assert "orca weg" in str(exc.value) and "Orca-Anmeldung berichtigen" in str(exc.value)
 
 
 def test_klon_option_gibt_es_nicht():
@@ -8047,32 +9536,24 @@ def test_gl36_vor_ort_ohne_ziel_wie_lokal(welt, monkeypatch):
     welt.ziele = []
     welt.entry = False
     monkeypatch.setattr(welt, "orca", _gl36_naht(welt))
-    # Chef #867: ohne Ordner keine Loeschung; ausgelassene Hosts werden genannt statt gesperrt.
-    lokal = ot.nachzug_ohne_worktree(welt, "2118", "", True)
-    fern = ot.fern_beenden_vor_ort(welt, "2118", "", True, "hans-mini")
-    for text in (lokal, fern):
-        assert "nur geprueft" in text
-        assert "nicht eingesehen:" in text
-        assert all(host in text for host in GL36_OMITTED)
+    # V7: #5329 E5 supersedes the former omitted-host permission, including read-only calls.
+    with pytest.raises(ot.Abbruch, match="nicht belegbar"):
+        ot.nachzug_ohne_worktree(welt, "2118", "", True)
+    with pytest.raises(ot.Abbruch, match="kein Ordner zu #2118"):
+        ot.fern_beenden_vor_ort(welt, "2118", "", True, "hans-mini")
     assert welt.effects == []
 
 
 def test_gl36_ohne_ordner_offen_schliesst_trotz_ausgelassener_hosts(welt, monkeypatch, capsys):
-    # Fehler: der lokale main-Einstieg verweigert OPEN ohne Ordner wegen fremder Hosts.
+    # V7: #5329 E5 requires complete remote sight BEFORE closing or branch removal.
     welt.ziele = []
     welt.entry = False
     monkeypatch.setattr(welt, "orca", _gl36_naht(welt))
-    assert run(welt, "--hans-wort", "schliessen") == 0
-    text = capsys.readouterr().out
-    assert "Ticket zu" in text and "nicht eingesehen:" in text
-    assert all(host in text for host in ["fremder-host", *GL36_OMITTED])
-    assert ("gh", "issue", "close", "2118", "--comment", "schliessen") in welt.effects
-    assert welt.effects[-2:] == [("marke", "2118"), ("board",)]
-    assert ("git", "branch", "-D", welt.zweig) in welt.effects
-    assert welt.calls.index(("fetch",)) < welt.calls.index(
-        ("git", "merge-base", "--is-ancestor", welt.zweig, "origin/main"))
+    assert run(welt, "--hans-wort", "schliessen") == 1
+    text = capsys.readouterr().err
+    assert "nicht belegbar" in text and "fremder-host" in text
+    assert welt.effects == [] and welt.state == "OPEN" and welt.branch
     assert welt.target.is_dir()  # kein Pfad geraten, kein Ordner geloescht
-    assert not any(e[0] == "orca" for e in welt.effects)
 
 
 @pytest.mark.parametrize("fern", [False, True])
@@ -8080,11 +9561,12 @@ def test_gl36_ohne_ordner_orca_rest_bricht_ab(welt, monkeypatch, fern):
     # Fehler: ausgelassene Hosts duerfen einen sichtbaren lokalen Ticket-Rest nicht verdecken.
     welt.ziele = []
     monkeypatch.setattr(welt, "orca", _gl36_naht(welt))
+    # V7: #5329 rejects before the old rest check; neither route may now enter that core.
     if fern:
-        with pytest.raises(ot.Abbruch, match="1 Orca-Reste"):
+        with pytest.raises(ot.Abbruch, match="kein Ordner zu #2118"):
             ot.fern_beenden_vor_ort(welt, "2118", "schliessen", False, "hans-mini")
     else:
-        with pytest.raises(ot.Abbruch, match="1 Orca-Reste"):
+        with pytest.raises(ot.Abbruch, match="nicht belegbar"):
             ot.nachzug_ohne_worktree(welt, "2118", "schliessen", False)
     assert welt.effects == [] and welt.state == "OPEN" and welt.target.is_dir()
 
@@ -8099,6 +9581,9 @@ def test_gl36_ohne_ordner_truncated_bricht_ab(welt, monkeypatch, liste, fern):
 
     def orca(*args, **kwargs):
         daten = basis(*args, **kwargs)
+        if args[:2] == ("worktree", "list"):
+            # #5329: empty complete peer sight so this test isolates truncated, not E5 gaps.
+            daten["hostScope"]["omittedHostIds"] = []
         if args[:2] == (liste, "list"):
             daten["truncated"] = True
         return daten
@@ -8106,7 +9591,8 @@ def test_gl36_ohne_ordner_truncated_bricht_ab(welt, monkeypatch, liste, fern):
     monkeypatch.setattr(welt, "orca", orca)
     with pytest.raises(ot.Abbruch, match="unvollstaendig"):
         if fern:
-            ot.fern_beenden_vor_ort(welt, "2118", "schliessen", False, "hans-mini")
+            # Unit test of the authorized target core, AFTER a caller's E5 clearance.
+            ot.fern_beenden_vor_ort(welt, "2118", "schliessen", False, "hans-mini", ordnerlos_erlaubt=True)
         else:
             ot.nachzug_ohne_worktree(welt, "2118", "schliessen", False)
     assert welt.effects == [] and welt.state == "OPEN"
@@ -8276,6 +9762,7 @@ def _gl36_transport_probe(welt, monkeypatch, tmp_path, importfehler=False, gitfe
     pfad = tmp_path / "remote-ticket"
     pfad.mkdir()
     remote = ModuleType("orca_ticket")
+    remote.__dict__.update(vars(ot))  # #5329: complete target module before injecting one boundary fault.
     remote.Naht = lambda: welt
     remote.Abbruch = ot.Abbruch
     remote.json = json
@@ -8299,6 +9786,8 @@ def _gl36_transport_probe(welt, monkeypatch, tmp_path, importfehler=False, gitfe
         assert kwargs["stdin"] == subprocess.DEVNULL
         if gitfehler:
             raise subprocess.CalledProcessError(128, argv, stderr="Git nicht lesbar")
+        if argv[1:3] == ["merge-base", "--is-ancestor"]:
+            return SimpleNamespace(stdout="", returncode=0)
         if "branch" in argv:
             return SimpleNamespace(stdout="ticket/2118-rest\n")
         assert argv[-3:] == ["worktree", "list", "--porcelain"]
@@ -8409,8 +9898,9 @@ def test_gl36_teilzustand_geaendert_wird_benannt(welt, monkeypatch):
 def test_gl36_fern_importfehler_meldet_grund(welt, monkeypatch, tmp_path):
     # Vorher: from orca_ticket import * lag vor dem try; stdout trug keinen Fehlergrund.
     text, _, zeilen, _ = _gl36_transport_probe(welt, monkeypatch, tmp_path, importfehler=True)
-    assert 'KS_ENDE_FEHLER "ImportError: Alt-Klon fehlt Abhaengigkeit"' in zeilen
-    assert "Grund der Gegenseite: ImportError: Alt-Klon fehlt Abhaengigkeit" in text
+    # V7: #5329 E1 standardizes missing target dependencies as a stale-clone error.
+    assert any(z.startswith('KS_ENDE_FEHLER "RuntimeError: Klon am Rechner hans-mini veraltet') for z in zeilen)
+    assert "git pull --ff-only" in text and "Alt-Klon fehlt Abhaengigkeit" in text
     assert "Fern-Befehl beendet (Exit 1)" in text
     assert any(z.startswith("KS_ENDE_ZUSTAND ") for z in zeilen)
 
@@ -9224,3 +10714,1150 @@ def test_t10_fern_draht_traegt_alt_wert_fuer_mini_und_planer(fern_3202, rolle, d
     calls = [json.loads(z) for z in spur.read_text(encoding="utf-8").splitlines()]
     create = next(c for c in calls if c[:2] == ["terminal", "create"])
     assert "'--rolle' '%s'" % draht in create[create.index("--command") + 1]
+
+
+@pytest.fixture
+def welt_5327(auf_welt, monkeypatch):
+    """Nur externe Orca-Antworten ersetzt; main, Auswahl und Beleg bleiben echt."""
+    w = auf_welt
+    w.hosts = {}
+    w.host_fehler = {}
+    w.shows = {}
+    w.set_fehler_pfade = set()
+    w.remote_klon = "C:/ks/Bau_System"
+    w.fern_erreichbar = False
+    original = w.orca
+    monkeypatch.setattr(ot, "lade_rechner", lambda: {
+        h: {"klon": w.remote_klon} for h in ("hans-mini", "razer")})
+    w.starter_eintraege[0]["hostId"] = "local"
+
+    def ordner_anlegen(nr, host=None, parent=None, lineage=None):
+        pfad = str(w.basis_dir / str(nr)) if host is None else w.remote_klon + ".worktrees/" + str(nr)
+        repo = "repo-1" if host is None else "repo-" + host
+        e = {"id": repo + "::" + pfad, "path": pfad, "repoId": repo,
+             "hostId": "local", "branch": "refs/heads/ticket/" + str(nr) + "-test"}
+        if host is None:
+            w.starter_eintraege.append(e)
+        else:
+            if host not in w.hosts:
+                w.hosts[host] = []
+            if not any(ot.norm(x["path"]) == ot.norm(w.remote_klon) for x in w.hosts[host]):
+                w.hosts[host].append({"id": repo + "::" + w.remote_klon, "path": w.remote_klon,
+                                      "repoId": repo, "hostId": "local"})
+            w.hosts[host].append(e)
+        w.shows[(host, ot.norm(pfad))] = dict(e, parentWorktreeId=parent, crossStoreLineage=lineage)
+        return e
+
+    def orca(*args, **kw):
+        host = args[args.index("--environment") + 1] if "--environment" in args else None
+        if args[:2] == ("worktree", "list"):
+            if host is None:
+                data = original(*args)
+                data["hostScope"] = {
+                    "omittedHostIds": list(w.hosts), "omittedHostSelectors": [
+                        {"hostId": h, "selector": "--environment " + h} for h in w.hosts]}
+                return data
+            w.log.append(("orca", *args))
+            if host in w.host_fehler:
+                raise ot.OrcaAusfall(w.host_fehler[host])
+            if host not in w.hosts:
+                repo = "repo-" + host
+                w.hosts[host] = [{"id": repo + "::" + w.remote_klon, "path": w.remote_klon,
+                                  "repoId": repo, "hostId": "local"}]
+            return {"worktrees": w.hosts[host], "truncated": False,
+                    "hostScope": {"omittedHostIds": []}}
+        if args[:2] in (("worktree", "show"), ("worktree", "set")):
+            selektor = args[args.index("--worktree") + 1]
+            if selektor.startswith("id:"):
+                kandidaten = [e for e in (w.starter_eintraege if host is None else w.hosts.get(host, []))
+                              if e["id"] == selektor[3:]]
+                if kandidaten:
+                    pfad = kandidaten[0]["path"]
+                else:
+                    return original(*args)
+            else:
+                pfad = selektor[5:]
+            key = (host, ot.norm(pfad))
+            if key not in w.shows:
+                if host is not None:
+                    kandidaten = [e for e in w.hosts.get(host, []) if ot.norm(e["path"]) == ot.norm(pfad)]
+                    if len(kandidaten) == 1:
+                        w.log.append(("orca", *args))
+                        return {"worktree": dict(kandidaten[0], parentWorktreeId=None)}
+                    raise ot.OrcaAusfall("Worktree nicht vorhanden")
+                return original(*args)
+            w.log.append(("orca", *args))
+            if args[1] == "show":
+                return {"worktree": dict(w.shows[key])}
+            if key in w.set_fehler_pfade:
+                raise ot.OrcaAusfall("Set kaputt")
+            parent = args[args.index("--parent-worktree") + 1][3:]
+            if "--parent-environment" in args:
+                w.shows[key].update(parentWorktreeId=None, crossStoreLineage={
+                    "parent": {"workspaceKey": "worktree:" + parent, "state": "unknown-environment"}})
+            else:
+                w.shows[key].update(parentWorktreeId=parent, crossStoreLineage=None)
+            return {}
+        if args[:2] == ("worktree", "create"):
+            data = original(*args)
+            p = data["worktree"]["path"]
+            w.shows[(None, ot.norm(p))] = {"id": "r::" + str(p), "path": str(p), "repoId": "repo-1",
+                                         "parentWorktreeId": w.kind_eltern, "crossStoreLineage": w.kind_lineage}
+            return data
+        if args[:2] == ("terminal", "create"):
+            w.log.append(("orca", *args))
+            # Fern-Anlage --ohne-start hinterlaesst genau den Klon-Platzhalter.
+            if (host, ot.norm(w.remote_klon + ".worktrees/2700")) not in w.shows:
+                ordner_anlegen(2700, host, "repo-" + host + "::" + w.remote_klon)
+            return {"terminal": {"handle": "fern-terminal"}}
+        if args[:2] == ("terminal", "read"):
+            w.log.append(("orca", *args))
+            if w.fern_erreichbar:
+                return {"terminal": {"tail": ["KS_AUF_ERREICHBAR " + json.dumps({
+                    "ordner": w.remote_klon + ".worktrees/2700", "sitzungen": "Sitzung fern-alt ist erreichbar (working)"}),
+                    "KS_AUF_ENDE 1"], "nextCursor": 1, "status": "exited"}}
+            return {"terminal": {"tail": ["Ticket-Ordner: " + w.remote_klon + ".worktrees/2700",
+                                          "KS_AUF_ENDE 0"], "nextCursor": 1, "status": "exited"}}
+        if args[:2] == ("terminal", "close"):
+            w.log.append(("orca", *args))
+            return {}
+        if host is not None and args[:2] in (("agent", "launch"), ("chat", "rename"), ("agent", "list")):
+            w.log.append(("orca", *args))
+            return {"sessionId": "fern-1", "agents": [{"orcaSessionId": "fern-1", "kind": "chat", "state": "working"}]}
+        return original(*args)
+
+    monkeypatch.setattr(w, "orca", orca)
+    w.eintrag = ordner_anlegen
+    return w
+
+
+# Audit Runde 4: Die Fehler stehen vor den Tests; alle treiben main bis zur CLI-Grenze.
+@pytest.mark.parametrize("fall", ["kinder", "neu", "bestand", "ausfall"])
+def test_5327_31_feste_sichtgrenze_ist_kein_ausfall(welt_5327, monkeypatch, capsys, fall):
+    # Fehler: Mini ohne Host-Selektoren kann weder Kinder nachhaengen noch den Starter waehlen.
+    w = welt_5327
+    if fall in ("kinder", "ausfall"):
+        kinder_5327(w, 5264)
+        w.eintrag(5264)
+        w.kind_lineage = {"parent": {"workspaceKey": "worktree:haupt::D:/worktrees/867"}}
+    else:
+        w.github_parent = {"number": 3330}
+        if fall == "bestand":
+            p = w.basis_dir / "2700"
+            p.mkdir(parents=True)
+            (p / "Auftrag.md").write_text("# Auftrag\n", encoding="utf-8")
+            w.ziele = [(p, "ticket/2700-test")]
+            w.kind_eltern = None
+    if fall == "ausfall":
+        w.hosts["razer"] = []
+        w.host_fehler["razer"] = "remote_runtime_unavailable"
+    original = w.orca
+    def orca(*args, **kw):
+        data = original(*args, **kw)
+        if args == ("worktree", "list"):
+            data["hostScope"]["omittedHostIds"].append("haupt-pc")
+            data["hostScope"]["omittedHostSelectors"].append({"hostId": "haupt-pc", "selector": None})
+        return data
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    if fall == "ausfall":
+        assert not sets_5327(w) and "Vorfahren-Kette unbekannt" in out
+    elif fall == "neu":
+        assert create_eltern_5165(w) == "id:" + w.starter_wt
+        assert "HINWEIS" in out and "haupt-pc" in out
+        assert "WARNUNG" not in out
+    else:
+        assert len(sets_5327(w)) == 1
+        if fall == "bestand":
+            assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:" + w.starter_wt
+            assert "HINWEIS" in out and "haupt-pc" in out
+        assert "Vorfahren-Kette unbekannt" not in out
+
+
+@pytest.mark.parametrize("fall", ["show", "pid", "lineage", "parent", "key", "nach-set"])
+def test_5327_32_handgriff_braucht_gelesenen_bestand(welt_5327, monkeypatch, capsys, fall):
+    # Fehler: ein ungelesener oder unlesbarer Bestand bekommt einen blinden Set-Handgriff.
+    w = welt_5327
+    kinder_5327(w, 5188)
+    kind = w.eintrag(5188)
+    wt = w.shows[(None, ot.norm(kind["path"]))]
+    if fall == "pid":
+        wt["parentWorktreeId"] = 17
+    elif fall == "lineage":
+        wt["crossStoreLineage"] = 17
+    elif fall == "parent":
+        wt["crossStoreLineage"] = {"parent": 17}
+    elif fall == "key":
+        wt["crossStoreLineage"] = {"parent": {"workspaceKey": 17}}
+    original = w.orca
+    def orca(*args, **kw):
+        if args[:2] == ("worktree", "show") and args[args.index("--worktree") + 1] == "path:" + kind["path"]:
+            if fall == "show" or (fall == "nach-set" and sets_5327(w)):
+                raise ot.OrcaAusfall("Show-Testfehler")
+        return original(*args, **kw)
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    assert "Kind nicht eingehaengt" in out
+    if fall == "nach-set":
+        assert len(sets_5327(w)) == 1 and "Handgriff:" in out
+    else:
+        assert not sets_5327(w) and "Handgriff:" not in out
+
+
+@pytest.mark.parametrize("fall", ["marker-neu", "marker-bestand", "alt-ausfall", "neu-ausfall", "alt-lesbar"])
+def test_5327_33_fern_lauf_belegt_neuanlage(welt_5327, monkeypatch, capsys, fall):
+    # Fehler: Vorab-Liste ersetzt die Entscheidung des Fern-Laufs; Ausfall-Snapshot bleibt leer.
+    w = welt_5327
+    w.parent_fehler = "gh Testfehler"
+    if fall == "marker-neu":
+        w.eintrag(2700, "hans-mini")  # Vorab-Liste kann gegenueber dem Fern-Lauf veraltet sein.
+    original = w.orca
+    listen = []
+    def orca(*args, **kw):
+        if args[:2] == ("worktree", "list") and "--environment" in args:
+            listen.append(args)
+            if fall in ("alt-ausfall", "neu-ausfall") and len(listen) == 1:
+                raise ot.OrcaAusfall("Vorab-Liste Testausfall")
+        data = original(*args, **kw)
+        if args[:2] == ("terminal", "read") and fall.startswith(("marker-", "neu-")):
+            data["terminal"]["tail"].insert(0, "KS_AUF_ORDNER " + json.dumps({"angelegt": fall != "marker-bestand"}))
+        return data
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
+    out = capsys.readouterr().out
+    assert len(listen) == (2 if fall.endswith("ausfall") else 1)
+    if fall in ("marker-bestand", "alt-ausfall"):
+        assert not sets_5327(w) and "nichts gesetzt" in out
+    else:
+        assert len(sets_5327(w)) == 1
+        assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:" + w.starter_wt
+
+
+def test_5327_33_worker_meldet_ordner_herkunft(welt_5327, monkeypatch, capsys):
+    # Fehler: --ohne-start meldet nicht maschinenlesbar, ob dieser Lauf angelegt hat.
+    w = welt_5327
+    original = w.git
+    def git(*args, **kw):
+        if args == ("rev-parse", "--show-toplevel"):
+            return SimpleNamespace(stdout=str(w.caller))
+        return original(*args, **kw)
+    monkeypatch.setattr(w, "git", git)
+    argv = ["auf", "2700", "--starter", "orca_session_id:fern", "--ohne-start"]
+    for angelegt in (True, False):
+        assert ot.main(argv, naht=w) == 0
+        zeilen = capsys.readouterr().out.splitlines()
+        marker = [z for z in zeilen if z.startswith("KS_AUF_ORDNER ")]
+        assert len(marker) == 1
+        assert json.loads(marker[0][len("KS_AUF_ORDNER "):]) == {"angelegt": angelegt}
+        assert zeilen[-1].startswith("Ticket-Ordner: ")
+
+
+@pytest.mark.parametrize("fall", ["leer", "vorfahr", "mehrdeutig"])
+def test_5327_34_kein_klon_ist_kein_ausfall(welt_5327, monkeypatch, capsys, fall):
+    # Fehler: eine lesbare Repo-Liste ohne KS-Klon wird als Rechnerausfall behandelt.
+    w = welt_5327
+    w.hosts["razer"] = []
+    monkeypatch.setattr(ot, "lade_rechner", lambda: {})
+    if fall == "vorfahr":
+        kinder_5327(w, 5188)
+        w.eintrag(5188)
+        alt = {"id": "fremd::X:/vorfahr", "path": "X:/vorfahr", "hostId": "local"}
+        w.hosts["razer"].append(alt)
+        w.shows[("razer", ot.norm(alt["path"]))] = dict(alt, parentWorktreeId=None)
+        w.kind_lineage = {"parent": {"workspaceKey": "worktree:" + alt["id"]}}
+    else:
+        w.github_parent = {"number": 3330}
+        p = w.basis_dir / "2700"
+        p.mkdir(parents=True)
+        (p / "Auftrag.md").write_text("# Auftrag\n", encoding="utf-8")
+        w.ziele = [(p, "ticket/2700-test")]
+        w.kind_eltern = None
+    original = w.orca
+    def orca(*args, **kw):
+        if args[:2] == ("repo", "list") and "--environment" in args:
+            return {"repos": [] if fall != "mehrdeutig" else [
+                {"path": p, "gitRemoteIdentity": {"canonicalKey": ot.KS_KENNUNG}}
+                for p in ("C:/klon1", "C:/klon2")]}
+        return original(*args, **kw)
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    if fall == "mehrdeutig":
+        assert not sets_5327(w) and "nicht einsehbar (razer:" in out
+    else:
+        assert len(sets_5327(w)) == 1
+        assert "nicht einsehbar" not in out and "Vorfahren-Kette unbekannt" not in out
+        if fall == "vorfahr":
+            assert any("id:fremd::X:/vorfahr" in c for c in orca_calls(w, "worktree", "show"))
+    assert len([c for c in orca_calls(w, "worktree", "list") if "--environment" in c]) == 1
+
+
+@pytest.mark.parametrize("bestand", [False, True])
+def test_5327_35_unbekannte_repo_id_keine_fernen_eltern(welt_5327, monkeypatch, capsys, bestand):
+    # Fehler: ein Fern-Treffer wird gewaehlt, obwohl lokale Eltern nicht ausgeschlossen sind.
+    w = welt_5327
+    w.github_parent = {"number": 3330}
+    w.eintrag(3330, "hans-mini")
+    if bestand:
+        w.eintrag(2700, "hans-mini")
+    def repo_id(*a, **kw):
+        assert not kw.get("anlegen")
+        raise ot.Abbruch("Repo-Testfehler")
+    monkeypatch.setattr(w, "repo_id", repo_id)
+    assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
+    out = capsys.readouterr().out
+    assert out.count("WARNUNG:") == 1 and "Repo-Testfehler" in out
+    if bestand:
+        assert not sets_5327(w) and "nichts gesetzt" in out
+    else:
+        assert len(sets_5327(w)) == 1 and "Starter bleibt Eltern" in out
+        assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:" + w.starter_wt
+
+
+@pytest.mark.parametrize("fall", ["set", "beleg-fehlt", "beleg-ausfall", "beleg-doch", "fremd"])
+def test_5327_36_neuanlage_behaelt_eltern_bei_fern_fehler(welt_5327, monkeypatch, capsys, fall):
+    # Fehler: create --no-parent hinterlaesst nach fehlgeschlagenem Fern-Set einen Waisen.
+    w = welt_5327
+    w.github_parent = {"number": 3330}
+    eltern = w.eintrag(3330, "hans-mini")
+    original = w.orca
+    gelesen = 0
+    def orca(*args, **kw):
+        nonlocal gelesen
+        if args[:2] == ("worktree", "set") and "--parent-environment" in args:
+            if fall == "set":
+                w.log.append(("orca", *args))
+                raise ot.OrcaAusfall("Fern-Set Testfehler")
+            data = original(*args, **kw)
+            wt = w.shows[(None, ot.norm(w.basis_dir / "2700"))]
+            if fall == "beleg-fehlt":
+                wt.update(parentWorktreeId=None, crossStoreLineage=None)
+            elif fall == "fremd":
+                wt.update(parentWorktreeId="fremd::X:/bestand", crossStoreLineage=None)
+            return data
+        if args[:2] == ("worktree", "show") and "path:" + str(w.basis_dir / "2700") in args:
+            gelesen += 1
+            if gelesen == 2 and fall in ("beleg-ausfall", "beleg-doch"):
+                if fall == "beleg-ausfall":
+                    w.shows[(None, ot.norm(w.basis_dir / "2700"))].update(parentWorktreeId=None, crossStoreLineage=None)
+                raise ot.OrcaAusfall("Beleg-Testfehler")
+        return original(*args, **kw)
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    wt = w.shows[(None, ot.norm(w.basis_dir / "2700"))]
+    assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
+    assert "Handgriff:" in out and "--parent-environment hans-mini" in out
+    assert "id:" + eltern["id"] in out
+    if fall in ("beleg-doch", "fremd"):
+        assert len(sets_5327(w)) == 1
+        if fall == "beleg-doch":
+            assert wt["crossStoreLineage"]["parent"]["workspaceKey"] == "worktree:" + eltern["id"]
+        else:
+            assert wt["parentWorktreeId"] == "fremd::X:/bestand"
+    else:
+        assert len(sets_5327(w)) == 2
+        assert wt["parentWorktreeId"] == w.starter_wt and wt["crossStoreLineage"] is None
+        assert "Starter als Ersatz" in out and "Konsequenz:" in out
+
+
+@pytest.mark.parametrize("fall", ["eltern", "kinder"])
+def test_5327_37_geloeschte_fern_ordner_zaehlen_nicht(welt_5327, capsys, fall):
+    # Fehler: ein prunable-Eintrag wird als Eltern bzw. vorhandenes Kind ausgewaehlt.
+    w = welt_5327
+    nr = 3330 if fall == "eltern" else 5188
+    e = w.eintrag(nr, "hans-mini")
+    e["prunable"] = True
+    if fall == "eltern":
+        w.github_parent = {"number": nr}
+    else:
+        kinder_5327(w, nr)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert not sets_5327(w)
+    if fall == "eltern":
+        assert create_eltern_5165(w) == "id:" + w.starter_wt
+    assert "WARNUNG" not in capsys.readouterr().out
+
+
+# Audit Runde 3: Fehler vor dem Fix jeweils im Kommentar, main bleibt der echte Einstieg.
+@pytest.mark.parametrize("grund", ["kreis", "repo", "unbekannt", "set", "fremd"])
+def test_5327_25_handgriff_nur_bei_reparierbarem_set(welt_5327, capsys, grund):
+    # Fehler: der Handgriff bietet auch einen Kreis oder eine verbotene Repo-Kante an.
+    w = welt_5327
+    kinder_5327(w, 5188)
+    kind = w.eintrag(5188)
+    if grund == "kreis":
+        w.kind_lineage = {"parent": {"workspaceKey": "worktree:" + kind["id"]}}
+    elif grund == "repo":
+        w.shows[(None, ot.norm(kind["path"]))]["repoId"] = "anderes-repo"
+    elif grund == "unbekannt":
+        w.kind_lineage = {"parent": {"workspaceKey": "worktree:weg::X:/fehlt"}}
+    elif grund == "set":
+        w.set_fehler_pfade.add((None, ot.norm(kind["path"])))
+    else:
+        w.shows[(None, ot.norm(kind["path"]))]["parentWorktreeId"] = "fremd::X:/alt"
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    assert "Kind nicht eingehaengt" in out
+    if grund in ("kreis", "repo", "unbekannt"):
+        assert "Handgriff:" not in out
+        assert not sets_5327(w)
+    else:
+        assert "Handgriff: orca worktree set" in out
+        if grund == "fremd":
+            assert "vor dem Handgriff Bestand pruefen" in out
+            assert not sets_5327(w)
+
+
+@pytest.mark.parametrize("fern", [False, True])
+def test_5327_26_starter_darf_repo_grenze_queren(welt_5327, capsys, fern):
+    # Fehler: der Repo-Schutz fuer GitHub-Eltern verbietet auch den historischen Starter.
+    w = welt_5327
+    w.shows[(None, ot.norm(w.starter_eintraege[0]["path"]))] = dict(
+        w.starter_eintraege[0], parentWorktreeId=None, repoId="planer-repo")
+    if fern:
+        # Rechneruebergreifende Starter-Kante bleibt ebenfalls erlaubt.
+        w.eintrag(2700, "hans-mini")
+    else:
+        p = w.basis_dir / "2700"
+        p.mkdir(parents=True)
+        (p / "Auftrag.md").write_text("# Auftrag\n", encoding="utf-8")
+        w.ziele = [(p, "ticket/2700-test")]
+        w.kind_eltern = None
+    assert ot.main(["auf", "2700"] + (["--rechner", "hans-mini"] if fern else []), naht=w) == 0
+    assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:" + w.starter_wt
+    assert "verschiedene repoId" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("key", [None, "", "fehlend", 17])
+def test_5327_27_leere_lineage_ist_keine_kante(welt_5327, capsys, key):
+    # Fehler: null/fehlend wird unlesbar, leerer Text zum fremden Verweis oder Vorfahr.
+    w = welt_5327
+    kinder_5327(w, 5188)
+    parent = {} if key == "fehlend" else {"workspaceKey": key}
+    w.kind_lineage = {"parent": parent}
+    kind = w.eintrag(5188, lineage={"parent": dict(parent)})
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    if key == 17:
+        assert not sets_5327(w)
+        assert "unlesbar" in out
+    else:
+        assert len(sets_5327(w)) == 1
+        assert w.shows[(None, ot.norm(kind["path"]))]["parentWorktreeId"]
+        assert "WARNUNG" not in out
+
+
+@pytest.mark.parametrize("bestand", [False, True])
+def test_5327_28_neuer_fern_ordner_trotz_repo_fehler(welt_5327, monkeypatch, capsys, bestand):
+    # Fehler: bei neuem Ordner widersprechen sich Starter-Ersatz und 'nichts gesetzt'.
+    w = welt_5327
+    w.github_parent = {"number": 3330}
+    if bestand:
+        w.eintrag(2700, "hans-mini")
+    def repo_id(*a, **kw):
+        assert not kw.get("anlegen")
+        raise ot.Abbruch("Repo-Testfehler")
+    monkeypatch.setattr(w, "repo_id", repo_id)
+    assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
+    out = capsys.readouterr().out
+    assert out.count("WARNUNG:") == 1
+    assert "Repo-Testfehler" in out
+    if bestand:
+        assert not sets_5327(w) and "nichts gesetzt" in out
+    else:
+        assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:" + w.starter_wt
+        assert "nichts gesetzt" not in out and "Starter bleibt Eltern" in out
+
+
+@pytest.mark.parametrize("fern", [False, True])
+@pytest.mark.parametrize("bestand", [False, True])
+def test_5327_29_nur_bestand_braucht_vorfahren(welt_5327, capsys, fern, bestand):
+    # Fehler: ein neuer kinderloser Ordner scheitert an ausgeschalteten Vorfahren der Eltern.
+    w = welt_5327
+    w.github_parent = {"number": 3330}
+    eltern_host = None if fern else "hans-mini"
+    e = w.eintrag(3330, eltern_host, lineage={"parent": {
+        "workspaceKey": "worktree:repo-razer::C:/ks/Bau_System.worktrees/7"}})
+    w.hosts["razer"] = []
+    w.host_fehler["razer"] = "remote_runtime_unavailable"
+    if bestand:
+        if fern:
+            w.eintrag(2700, "hans-mini")
+        else:
+            p = w.basis_dir / "2700"
+            p.mkdir(parents=True)
+            (p / "Auftrag.md").write_text("# Auftrag\n", encoding="utf-8")
+            w.ziele = [(p, "ticket/2700-test")]
+            w.kind_eltern = None
+    assert ot.main(["auf", "2700"] + (["--rechner", "hans-mini"] if fern else []), naht=w) == 0
+    out = capsys.readouterr().out
+    if bestand:
+        assert not sets_5327(w) and "Vorfahren-Kette unbekannt" in out
+    else:
+        assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:" + e["id"]
+        assert "Vorfahren-Kette unbekannt" not in out
+
+
+def test_5327_30_fern_listen_nutzen_gemessene_zeitgrenze(welt_5327, monkeypatch, capsys):
+    # Fehler: die Fern-Liste hat keine Zeitgrenze, ein angenommener Aufruf kann ewig haengen.
+    w = welt_5327
+    w.github_parent = {"number": 3330}
+    w.hosts["razer"] = []
+    original = w.orca
+    zeiten = []
+    def orca(*args, **kw):
+        if args[:2] == ("worktree", "list") and "--environment" in args:
+            zeiten.append(kw.get("zeit"))
+            assert kw.get("zeit") == ot.MARKEN_FREMD_ZEIT_S == 20
+            raise ot.OrcaAusfall("Zeitgrenze 20 s: keine Antwort")
+        assert "zeit" not in kw  # Lokal bleibt die bisherige Grenze unveraendert.
+        return original(*args)
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert zeiten == [20]
+    out = capsys.readouterr().out
+    assert "nicht einsehbar (razer:" in out and "Zeitgrenze 20 s" in out
+    assert create_eltern_5165(w) == "id:" + w.starter_wt
+
+
+def kinder_5327(w, *nummern):
+    w.sub_issues = {"nodes": [{"number": n, "state": "OPEN", "url": w.issue["url"].rsplit("/", 1)[0] + "/" + str(n)}
+                             for n in nummern], "totalCount": len(nummern)}
+
+
+def sets_5327(w):
+    return orca_calls(w, "worktree", "set")
+
+
+def test_5327_1_fern_planer_lokale_kinder(welt_5327, capsys):
+    # Fehler vor Bau: Fern-auf liest keine Unter-Tickets, lokale Kinder bleiben elternlos.
+    w = welt_5327
+    kinder_5327(w, 5188, 5189)
+    for n in (5188, 5189):
+        w.eintrag(n)
+    assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
+    kinder = [s for s in sets_5327(w) if "--environment" not in s]
+    assert len(kinder) == 2
+    assert all(s[s.index("--parent-environment") + 1] == "hans-mini" for s in kinder)
+    assert all(w.shows[(None, ot.norm(w.basis_dir / str(n)))]["crossStoreLineage"]["parent"]["workspaceKey"]
+               == "worktree:repo-hans-mini::C:/ks/Bau_System.worktrees/2700" for n in (5188, 5189))
+    assert "Kinder eingehaengt: #5188, #5189" in capsys.readouterr().out
+
+
+def test_5327_2_lokaler_planer_kinder_auf_zwei_rechnern(welt_5327):
+    # Fehler vor Bau: lokales auf repariert weder lokale noch ferne Kinder.
+    w = welt_5327
+    kinder_5327(w, 5188, 5189)
+    a, b = w.eintrag(5188), w.eintrag(5189, "hans-mini")
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert len(sets_5327(w)) == 2
+    lokal = next(s for s in sets_5327(w) if "--environment" not in s)
+    fern = next(s for s in sets_5327(w) if "--environment" in s)
+    assert "--parent-environment" not in lokal
+    assert fern[fern.index("--parent-environment") + 1] == "local"
+    assert w.shows[(None, ot.norm(a["path"]))]["parentWorktreeId"] == "r::" + str(w.basis_dir / "2700")
+    assert w.shows[("hans-mini", ot.norm(b["path"]))]["crossStoreLineage"]
+
+
+def test_5327_3_fremde_verweise_bleiben(welt_5327, capsys):
+    w = welt_5327
+    kinder_5327(w, 5188, 5189)
+    w.eintrag(5188, parent="fremd::eins")
+    w.eintrag(5189, lineage={"parent": {"workspaceKey": "worktree:fremd::zwei"}})
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert not sets_5327(w)
+    out = capsys.readouterr().out
+    assert "anderer Verweis unveraendert: #5188, #5189" in out
+
+
+@pytest.mark.parametrize("mit_kind", [False, True])
+def test_5327_4_richtig_oder_keine_kinder(welt_5327, mit_kind, capsys):
+    w = welt_5327
+    w.hosts["hans-mini"] = []
+    if mit_kind:
+        kinder_5327(w, 5188)
+        w.eintrag(5188, parent="r::" + str(w.basis_dir / "2700"))
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert not sets_5327(w)
+    fern_listen = [c for c in orca_calls(w, "worktree", "list") if "--environment" in c]
+    assert len(fern_listen) == int(mit_kind)
+    if mit_kind:
+        assert "schon richtig: 1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fehler", ["gh", "rechner", "set", "teilmenge"])
+def test_5327_5_fehler_warnen_start_bleibt_erfolgreich(welt_5327, fehler, capsys):
+    w = welt_5327
+    kinder_5327(w, 5188, 5189)
+    w.eintrag(5188)
+    w.eintrag(5189)
+    if fehler == "gh":
+        w.sub_fehler = "gh Unter-Tickets kaputt"
+    elif fehler == "rechner":
+        w.hosts["razer"] = []
+        w.host_fehler["razer"] = "offline"
+        kinder_5327(w, 5188, 5190)
+    elif fehler == "set":
+        w.set_fehler_pfade.add((None, ot.norm(w.basis_dir / "5188")))
+    else:
+        w.sub_issues["totalCount"] = 3
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    assert "WARNUNG" in out and "Sitzung gestartet" in out
+    if fehler == "set":
+        assert "Set kaputt" in out and "Handgriff:" in out
+        assert w.shows[(None, ot.norm(w.basis_dir / "5189"))]["parentWorktreeId"]
+    if fehler == "rechner":
+        assert "nicht einsehbar (razer:" in out
+        assert w.shows[(None, ot.norm(w.basis_dir / "5188"))]["parentWorktreeId"]
+    if fehler == "teilmenge":
+        assert "2" in out and "3" in out and "unvollstaendig" in out
+
+
+def test_5327_6_kind_findet_ferne_eltern(welt_5327):
+    # Fehler vor Bau: create nimmt Starter statt belegter ferner GitHub-Eltern.
+    w = welt_5327
+    w.github_parent = {"number": 3330}
+    e = w.eintrag(3330, "hans-mini")
+    # Derselbe Fern-Snapshot dient der Eltern-Suche und dem spaeteren Nachhaengen.
+    kinder_5327(w, 5188)
+    w.eintrag(5188, "hans-mini")
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
+    s = sets_5327(w)[0]
+    assert s[s.index("--parent-worktree") + 1] == "id:" + e["id"]
+    assert s[s.index("--parent-environment") + 1] == "hans-mini"
+    assert "Starter-Ticket: #872" in (w.basis_dir / "2700" / "Auftrag.md").read_text(encoding="utf-8")
+    assert len([c for c in orca_calls(w, "worktree", "list") if "--environment" in c]) == 1
+    assert w.shows[("hans-mini", ot.norm(w.remote_klon + ".worktrees/5188"))]["crossStoreLineage"]["parent"]["workspaceKey"] == "worktree:r::" + str(w.basis_dir / "2700")
+
+
+def test_5327_7_lokale_eltern_keine_fern_abfrage(welt_5327):
+    w = welt_5327
+    e = eltern_5165(w)
+    w.hosts["razer"] = []
+    w.host_fehler["razer"] = "offline"
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert create_eltern_5165(w) == "id:" + e["id"]
+    assert not [c for c in orca_calls(w, "worktree", "list") if "--environment" in c]
+
+
+@pytest.mark.parametrize("bestand", [False, True])
+@pytest.mark.parametrize("grund", ["offline", "doppelt", "gekuerzt", "selektor-fehlt"])
+def test_5327_8_unbestimmte_eltern_warnen(welt_5327, monkeypatch, capsys, bestand, grund):
+    w = welt_5327
+    w.github_parent = {"number": 3330}
+    w.hosts["hans-mini"] = []
+    if grund == "offline":
+        w.host_fehler["hans-mini"] = "offline"
+    elif grund == "doppelt":
+        w.eintrag(3330, "hans-mini")
+        w.eintrag(3330, "razer")  # Gleiche Pfade, getrennte Rechner und Repo-Ids.
+    else:
+        original = w.orca
+        def orca(*args, **kw):
+            data = original(*args, **kw)
+            if args[:2] == ("worktree", "list"):
+                if grund == "gekuerzt" and "--environment" in args:
+                    data["truncated"] = True
+                if grund == "selektor-fehlt" and "--environment" not in args:
+                    data["hostScope"]["omittedHostSelectors"] = []
+            return data
+        monkeypatch.setattr(w, "orca", orca)
+    if bestand:
+        ordner = w.basis_dir / "2700"
+        ordner.mkdir(parents=True)
+        (ordner / "Auftrag.md").write_text("# Voller Auftrag\n", encoding="utf-8")
+        w.ziele = [(ordner, "ticket/2700-test")]
+        w.kind_eltern = None
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    if grund == "selektor-fehlt":
+        # Fachliche Aenderung Audit Runde 4 Punkt 1: feste Sichtgrenze ist kein Ausfall;
+        # auch Bestand darf den Starter erhalten. Offline/Mehrdeutigkeit bleiben gesperrt.
+        assert "HINWEIS" in out and "WARNUNG" not in out
+        assert "Quelle:" in out and "Konsequenz:" in out
+        if bestand:
+            assert len(sets_5327(w)) == 1
+            assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:" + w.starter_wt
+        else:
+            assert create_eltern_5165(w) == "id:" + w.starter_wt
+    else:
+        assert "WARNUNG" in out
+        if bestand:
+            assert "Eltern-Ziel nicht bestimmbar" in out and "nichts gesetzt" in out
+            assert "Handgriff:" not in out and "fremder Eltern-Verweis" not in out
+            assert not sets_5327(w)
+        else:
+            assert create_eltern_5165(w) == "id:" + w.starter_wt
+            assert "Quelle:" in out and "Konsequenz:" in out
+
+
+def test_5327_9_fern_github_eltern_statt_starter(welt_5327):
+    # Fehler vor Bau: fern_starten verwechselt Starter #872 mit GitHub-Eltern #3330.
+    w = welt_5327
+    e = eltern_5165(w)
+    assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
+    s = sets_5327(w)[0]
+    assert s[s.index("--parent-worktree") + 1] == "id:" + e["id"]
+    create = orca_calls(w, "terminal", "create")[0]
+    assert "'--starter-ticket' '872'" in create[create.index("--command") + 1]
+
+
+@pytest.mark.parametrize("starter_fehlt", [False, True])
+def test_5327_10_eltern_auf_zielrechner_platzhalter(welt_5327, starter_fehlt):
+    w = welt_5327
+    w.github_parent = {"number": 3330}
+    e = w.eintrag(3330, "hans-mini")
+    if starter_fehlt:
+        w.starter_agenten = []
+    assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
+    s = sets_5327(w)[0]
+    assert s[s.index("--environment") + 1] == "hans-mini"
+    assert "--parent-environment" not in s
+    assert w.shows[("hans-mini", ot.norm(w.remote_klon + ".worktrees/2700"))]["parentWorktreeId"] == e["id"]
+
+
+@pytest.mark.parametrize("verweis", ["lineage", "parent", "fremdes-repo-klon"])
+def test_5327_11_fern_fremde_lineage_bleibt(welt_5327, capsys, verweis):
+    w = welt_5327
+    eltern_5165(w)
+    lineage = {"parent": {"workspaceKey": "worktree:fremd::alt"}} if verweis == "lineage" else None
+    pid = "fremd::alt" if verweis == "parent" else "fremd::" + w.remote_klon if verweis == "fremdes-repo-klon" else None
+    e = w.eintrag(2700, "hans-mini", parent=pid, lineage=lineage)
+    assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
+    assert not sets_5327(w)
+    assert w.shows[("hans-mini", ot.norm(e["path"]))]["crossStoreLineage"] == lineage
+    assert w.shows[("hans-mini", ot.norm(e["path"]))]["parentWorktreeId"] == pid
+    assert "nicht ueberschrieben" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("modus", ["lokal", "worker", "fern", "worker-erreichbar"])
+def test_5327_12_erreichbar_und_ohne_start(welt_5327, monkeypatch, capsys, modus):
+    w = welt_5327
+    kinder_5327(w, 5188)
+    w.eintrag(5188)
+    ordner = w.basis_dir / "2700"
+    ordner.mkdir(parents=True)
+    (ordner / "Auftrag.md").write_text("# Auftrag\n", encoding="utf-8")
+    w.ziele = [(ordner, "ticket/2700-test")]
+    worker = modus.startswith("worker")
+    if modus == "fern":
+        w.fern_erreichbar = True
+    if modus in ("lokal", "worker-erreichbar"):
+        w.laufende = [{"orcaSessionId": "schon-da", "state": "working"}]
+    if worker:
+        original = w.git
+        monkeypatch.setattr(w, "git", lambda *a, **k: SimpleNamespace(stdout=str(w.caller))
+                            if a == ("rev-parse", "--show-toplevel") else original(*a, **k))
+    args = ["auf", "2700"]
+    if worker:
+        args += ["--ohne-start", "--starter", "orca_session_id:mini"]
+    if modus == "fern":
+        args += ["--rechner", "hans-mini"]
+    assert ot.main(args, naht=w) == (1 if modus == "worker-erreichbar" else 0)
+    assert bool(sets_5327(w)) == (not worker)
+    assert len([c for c in w.calls if c[-1] in ("subIssues", "subIssues,url")]) == int(not worker)
+    assert not orca_calls(w, "agent", "launch")
+    if modus == "worker-erreichbar":
+        zeile = next(z for z in capsys.readouterr().out.splitlines() if z.startswith("KS_AUF_ERREICHBAR "))
+        beleg = json.loads(zeile[len("KS_AUF_ERREICHBAR "):])
+        assert ot.norm(beleg["ordner"]) == ot.norm(ordner)
+        assert "schon-da" in beleg["sitzungen"]
+        assert not [c for c in w.log if c[0] in ("auftrag", "starter", "marke", "starter-ticket")]
+
+
+@pytest.mark.parametrize("doppelt", [False, True])
+def test_5327_13_fern_ordner_am_zweig(welt_5327, capsys, doppelt):
+    # Fehler: der razer-Pfad mit zusaetzlichem Repo-Verzeichnis wird nicht gefunden.
+    w = welt_5327
+    w.github_parent = {"number": 3330}
+    e = w.eintrag(3330, "razer")
+    alt = e["path"]
+    e.update(path=w.remote_klon + ".worktrees/Bau_System/3330")
+    e["id"] = "repo-razer::" + e["path"]
+    w.shows[("razer", ot.norm(e["path"]))] = dict(e, parentWorktreeId=None)
+    del w.shows[("razer", ot.norm(alt))]
+    if doppelt:
+        w.eintrag(3330, "razer")
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    if doppelt:
+        assert create_eltern_5165(w) == "id:" + w.starter_wt
+        assert "mehrere Eltern-Ordner" in capsys.readouterr().out
+    else:
+        assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
+        assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:" + e["id"]
+
+
+@pytest.mark.parametrize("bestand", [False, True])
+@pytest.mark.parametrize("fern", [False, True])
+def test_5327_14_ein_treffer_und_offline_mit_hinweis(welt_5327, capsys, bestand, fern):
+    # Fachliche Aenderung laut Audit Runde 2: ein ausgeschalteter Zweitrechner blockiert
+    # den einzigen belegten Treffer nicht; die bisherige Erwartung wird deshalb ersetzt.
+    w = welt_5327
+    w.github_parent = {"number": 3330}
+    eltern = w.eintrag(3330, "hans-mini")
+    w.hosts["razer"] = []
+    w.host_fehler["razer"] = "offline"
+    if bestand:
+        p = w.basis_dir / "2700"
+        p.mkdir(parents=True)
+        (p / "Auftrag.md").write_text("# Auftrag\n", encoding="utf-8")
+        w.ziele = [(p, "ticket/2700-test")]
+        w.kind_eltern = None
+    args = ["auf", "2700"] + (["--rechner", "hans-mini"] if fern else [])
+    assert ot.main(args, naht=w) == 0
+    out = capsys.readouterr().out
+    assert "nicht einsehbar (razer:" in out
+    assert "HINWEIS" in out
+    s = sets_5327(w)[0]
+    assert s[s.index("--parent-worktree") + 1] == "id:" + eltern["id"]
+    if not bestand and not fern:
+        assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
+
+
+@pytest.mark.parametrize("fern", [False, True])
+@pytest.mark.parametrize("erreichbar", [False, True])
+def test_5327_15_start_sichtbar_vor_kinder_lesung(welt_5327, monkeypatch, capsys, fern, erreichbar):
+    # Fehler: Erfolgstext wartet auf die langsame Unter-Ticket-/Host-Lesung.
+    w = welt_5327
+    w.board_fehler = not fern
+    if erreichbar:
+        if fern:
+            w.fern_erreichbar = True
+        else:
+            w.laufende = [{"orcaSessionId": "schon-da", "state": "working"}]
+    original = w.gh
+    gesehen = []
+    def gh(*args):
+        if args[:2] == ("issue", "view") and "subIssues" in args[-1]:
+            out = capsys.readouterr().out
+            gesehen.append(out)
+            assert ("ist erreichbar" if erreichbar else "Sitzung:") in out if fern else (
+                ("ist erreichbar" if erreichbar else "Sitzung gestartet") in out)
+            if not fern and not erreichbar:
+                assert "WARNUNG" in out and "Board offline" in out
+            if fern and not erreichbar:
+                assert "Folgeauftrag:" in out
+        return original(*args)
+    monkeypatch.setattr(w, "gh", gh)
+    assert ot.main(["auf", "2700"] + (["--rechner", "hans-mini"] if fern else []), naht=w) == 0
+    nachher = capsys.readouterr().out
+    assert len(gesehen) == 1
+    assert "Ticket-Ordner:" not in nachher and "Sitzung gestartet" not in nachher
+
+
+def test_5327_16_fremdes_github_repo_ignoriert(welt_5327, capsys):
+    # Fehler: Nummern fremder Repos werden als eigene Kinder eingehaengt.
+    w = welt_5327
+    kinder_5327(w, 5188, 5189)
+    w.sub_issues["nodes"][0]["url"] = "https://github.com/fremd/repo/issues/5188"
+    w.eintrag(5188)
+    w.eintrag(5189)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert len(sets_5327(w)) == 1
+    assert "5189" in str(sets_5327(w)[0]) and "5188" not in capsys.readouterr().out
+
+
+def test_5327_17_gh_fehler_handgriff_ohne_geratenen_pfad(welt_5327, capsys):
+    # Fehler: Fern-Handgriff behauptet einen Pfad und laesst parent-environment weg.
+    w = welt_5327
+    w.parent_fehler = "gh kaputt"
+    assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
+    out = capsys.readouterr().out
+    handgriff = next(z for z in out.splitlines() if "gh kaputt" in z)
+    assert "path:C:/ks/Bau_System.worktrees/2700" not in handgriff
+    assert "--parent-environment <Rechner des Eltern-Ordners>" in handgriff
+    assert "entfaellt" in handgriff and "demselben Rechner" in handgriff
+
+
+@pytest.mark.parametrize("art", ["selbst", "lokal", "quer", "vorfahr"])
+def test_5327_18_keinen_kreis_erzeugen(welt_5327, monkeypatch, capsys, art):
+    # Fehler: der gestartete Ordner wird unter einen eigenen Vorfahren gehaengt.
+    w = welt_5327
+    kinder_5327(w, 2700 if art == "selbst" else 5188)
+    if art != "selbst":
+        kind = w.eintrag(5188, "hans-mini" if art == "quer" else None)
+        if art == "quer":
+            w.kind_lineage = {"parent": {"workspaceKey": "worktree:" + kind["id"]}}
+        elif art == "vorfahr":
+            mitte = w.eintrag(5189, parent=kind["id"])
+            w.kind_eltern = mitte["id"]
+        else:
+            w.kind_eltern = kind["id"]
+        soll_pid, soll_lineage = w.kind_eltern, w.kind_lineage
+        original = w.orca
+        def orca(*args, **kw):
+            data = original(*args, **kw)
+            if args[:2] == ("worktree", "show") and args[args.index("--worktree") + 1] in (
+                    "path:" + str(w.basis_dir / "2700"), "id:r::" + str(w.basis_dir / "2700")):
+                data["worktree"].update(parentWorktreeId=soll_pid, crossStoreLineage=soll_lineage)
+            return data
+        monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert not sets_5327(w)
+    assert "Kreis" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fern", [False, True])
+def test_5327_19_ks_bau_repo_fuer_lokale_suche(welt_5327, monkeypatch, fern):
+    # Fehler: die Fern-Koordination sucht im Papier-Repo statt im gewaehlten ks-bau-Repo.
+    w = welt_5327
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    import ticket_sitzung as ts
+    klon = w.basis_dir / "ks-bau" / "_haupt"
+    monkeypatch.setattr(ts, "ks_bau_klon", lambda: klon)
+    monkeypatch.setattr(w, "repo_id", lambda pfad=None, **kw: "repo-bau" if pfad == klon else "repo-1")
+    eltern = w.eintrag(3330)
+    eltern["repoId"] = "repo-bau"
+    w.github_parent = {"number": 3330}
+    kinder_5327(w, 5188)
+    kind = w.eintrag(5188)
+    kind["repoId"] = "repo-bau"
+    # Beide Faelle koordinieren fern, einmal nach Neuanlage, einmal bereits erreichbar.
+    # Der Koordinator legt selbst kein Papier an; die Terminal-Prozessgrenze ist gefaekt.
+    w.fern_erreichbar = not fern
+    # V7: B'7 sperrt ks-bau-Fern-Tickets weiterhin; #5327 prueft darunter die Repo-Wahl des Koordinators.
+    # Beide Zusicherungen behalten: oeffentlich wirkungslos gesperrt, Koordinator mit ausdruecklichem Klon geprueft.
+    assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 1
+    assert not orca_calls(w, "terminal", "create") and not sets_5327(w)
+    ot.fern_starten(w, SimpleNamespace(nr="2700", rechner="hans-mini", rolle=None),
+                   os.environ[ot.SESSION_VAR], "ticket", lokaler_klon=klon)
+    if fern:
+        assert any(s[s.index("--parent-worktree") + 1] == "id:" + eltern["id"] for s in sets_5327(w))
+    assert any("--environment" not in s and "5188" in str(s) for s in sets_5327(w))
+
+
+@pytest.mark.parametrize("art", ["sub-null", "nodes-null", "selektor"])
+def test_5327_20_leere_antwort_und_unlesbarer_selektor(welt_5327, monkeypatch, capsys, art):
+    # Fehler: gueltige leere API-Antwort warnt, ein kaputtes shlex-Zitat bricht auf ab.
+    w = welt_5327
+    if art == "sub-null":
+        w.sub_issues = None
+    elif art == "nodes-null":
+        w.sub_issues = {"nodes": None, "totalCount": 0}
+    else:
+        w.github_parent = {"number": 3330}
+        w.hosts["razer"] = []
+        original = w.orca
+        def orca(*args, **kw):
+            data = original(*args, **kw)
+            if args[:2] == ("worktree", "list") and "--environment" not in args:
+                data["hostScope"]["omittedHostSelectors"][0]["selector"] = '--environment "razer'
+            return data
+        monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    if art == "selektor":
+        assert "nicht einsehbar (razer:" in out and "Konsequenz:" in out
+        assert create_eltern_5165(w) == "id:" + w.starter_wt
+    else:
+        assert "WARNUNG" not in out and "Kinder" not in out
+
+
+@pytest.mark.parametrize("fall", ["suche", "repo-gleich", "repo-anders", "platzhalter", "verschachtelt"])
+def test_5327_21_ticket_ordner_und_repo_grenze(welt_5327, monkeypatch, capsys, fall):
+    # Fehler: Papier im Klon-Repo zaehlt als Ticket, ks-bau-Ticket nicht; gleichrechnerige
+    # Repo-Grenzen werden uebergangen und der Klon-Platzhalter aus der Kind-Repo-Id geraten.
+    w = welt_5327
+    w.github_parent = {"number": 3330}
+    eltern = w.eintrag(3330, "hans-mini")
+    papier = w.eintrag(3330, "hans-mini")
+    papier.update(path=w.remote_klon + ".fremd/kalter-stern/3330")
+    papier["id"] = "repo-hans-mini::" + papier["path"]
+    eltern["repoId"] = "ks-bau"
+    eltern["id"] = "ks-bau::" + eltern["path"]
+    if fall == "verschachtelt":
+        eltern["path"] = w.remote_klon + ".worktrees/Bau_System/3330"
+        eltern["id"] = "ks-bau::" + eltern["path"]
+    w.shows[("hans-mini", ot.norm(eltern["path"]))] = dict(eltern, parentWorktreeId=None)
+    if fall in ("suche", "verschachtelt"):
+        argv = ["auf", "2700"]
+    else:
+        kind = w.eintrag(2700, "hans-mini")
+        if fall != "repo-anders":
+            kind["repoId"] = "ks-bau"
+            kind["id"] = "ks-bau::" + kind["path"]
+        w.shows[("hans-mini", ot.norm(kind["path"]))] = dict(
+            kind, parentWorktreeId="repo-hans-mini::" + w.remote_klon if fall == "platzhalter" else None)
+        argv = ["auf", "2700", "--rechner", "hans-mini"]
+    assert ot.main(argv, naht=w) == 0
+    out = capsys.readouterr().out
+    if fall == "repo-anders":
+        assert not sets_5327(w)
+        assert "repoId" in out and "2700" in out and "nicht eingehaengt" in out
+    else:
+        s = sets_5327(w)[0]
+        assert s[s.index("--parent-worktree") + 1] == "id:" + eltern["id"]
+        if fall in ("suche", "verschachtelt"):
+            assert s[s.index("--parent-environment") + 1] == "hans-mini"
+        else:
+            assert "--parent-environment" not in s
+
+
+@pytest.mark.parametrize("bestand", [False, True])
+@pytest.mark.parametrize("lage", ["ein-offline", "kein-klon", "kein-offline", "zwei-offline"])
+def test_5327_22_erreichbarer_treffer_trotz_ausgeschaltetem_rechner(welt_5327, monkeypatch, capsys, bestand, lage):
+    # Fehler: der uebliche ausgeschaltete razer verhindert einen belegten hans-mini-Eltern.
+    w = welt_5327
+    w.github_parent = {"number": 3330}
+    if lage != "kein-offline":
+        eltern = w.eintrag(3330, "hans-mini")
+    if lage == "kein-klon":
+        w.hosts["razer"] = []  # Lesbare Liste ohne Klon bedeutet kein Treffer.
+    else:
+        w.hosts["razer"] = []
+        w.host_fehler["razer"] = "remote_runtime_unavailable"
+    if lage == "zwei-offline":
+        w.eintrag(3330, "hans-mini")
+    if bestand:
+        p = w.basis_dir / "2700"
+        p.mkdir(parents=True)
+        (p / "Auftrag.md").write_text("# Auftrag\n", encoding="utf-8")
+        w.ziele = [(p, "ticket/2700-test")]
+        w.kind_eltern = None
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    if lage in ("ein-offline", "kein-klon"):
+        assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:" + eltern["id"]
+        if lage == "ein-offline":
+            assert "HINWEIS" in out and "nicht einsehbar (razer:" in out
+        else:
+            assert "nicht einsehbar" not in out
+    elif bestand:
+        assert not sets_5327(w) and "Eltern-Ziel nicht bestimmbar" in out
+    else:
+        assert create_eltern_5165(w) == "id:" + w.starter_wt
+        assert "Quelle:" in out and "Konsequenz:" in out
+
+
+@pytest.mark.parametrize("weg,kette", [(w, k) for w in ("neu", "nachsetzen", "fern", "kinder")
+                                      for k in ("kreis", "fehlt", "quer-offline")] + [("folge", "kreis")])
+def test_5327_23_jeder_set_kennt_die_vorfahren(welt_5327, monkeypatch, capsys, weg, kette):
+    # Fehler: nach auf 1 aus Ordner 2 darf auf 2 aus Ordner 1 keinen Kreis herstellen;
+    # auch eine unbekannte Vorfahren-Kette ist kein Beleg fuer Kreisfreiheit.
+    w = welt_5327
+    if weg == "folge":
+        # Zwei echte main-Laeufe: 2701 startet 2700, danach versucht 2700 den Start von 2701.
+        p = w.basis_dir / "2701"
+        p.mkdir(parents=True)
+        (p / "Auftrag.md").write_text("# Auftrag\n", encoding="utf-8")
+        w.ziele = [(p, "ticket/2701-test")]
+        w.shows[(None, ot.norm(p))] = {"id": "r::" + str(p), "path": str(p),
+                                        "repoId": "repo-1", "parentWorktreeId": None}
+        w.github_parent = {"number": 2701}
+        assert ot.main(["auf", "2700"], naht=w) == 0
+        assert w.shows[(None, ot.norm(w.basis_dir / "2700"))]["parentWorktreeId"] == "r::" + str(p)
+        w.issue["number"] = "2701"
+        w.github_parent = {"number": 2700}
+        capsys.readouterr()
+        assert ot.main(["auf", "2701"], naht=w) == 0
+        assert not sets_5327(w)
+        assert "Kreis" in capsys.readouterr().out
+        assert w.shows[(None, ot.norm(p))]["parentWorktreeId"] is None
+        return
+    eltern_host = "hans-mini" if weg == "neu" else None
+    eltern = w.eintrag(3330, eltern_host)
+    kind_host = "hans-mini" if weg == "fern" else None
+    kind_id = ("repo-hans-mini::" + w.remote_klon + ".worktrees/2700" if kind_host
+               else "r::" + str(w.basis_dir / "2700"))
+    if kette == "kreis":
+        if eltern_host != kind_host:
+            pid, lineage = None, {"parent": {"workspaceKey": "worktree:" + kind_id}}
+        else:
+            pid, lineage = kind_id, None
+    elif kette == "fehlt":
+        pid, lineage = "weg::X:/nicht-da", None
+    else:
+        pid, lineage = None, {"parent": {"workspaceKey": "worktree:repo-razer::C:/ks/Bau_System.worktrees/7"}}
+        w.hosts["razer"] = []
+        w.host_fehler["razer"] = "remote_runtime_unavailable"
+    w.shows[(eltern_host, ot.norm(eltern["path"]))].update(parentWorktreeId=pid, crossStoreLineage=lineage)
+    if weg == "kinder":
+        # Der gestartete Planer 2700 haengt schon unter 5188; Nachhaengen waere ein Kreis.
+        kinder_5327(w, 5188)
+        k = w.eintrag(5188)
+        soll_pid = k["id"] if kette == "kreis" else pid
+        soll_lineage = lineage
+    else:
+        w.github_parent = {"number": 3330}
+    if weg == "nachsetzen":
+        p = w.basis_dir / "2700"
+        p.mkdir(parents=True)
+        (p / "Auftrag.md").write_text("# Auftrag\n", encoding="utf-8")
+        w.ziele = [(p, "ticket/2700-test")]
+        w.kind_eltern = None
+    original = w.orca
+    def orca(*args, **kw):
+        if args[:2] == ("worktree", "show"):
+            p = args[args.index("--worktree") + 1][5:]
+            if ot.norm(p) == ot.norm("X:/nicht-da") or selektor_id_fehlt(args):
+                raise ot.OrcaAusfall("Vorfahr fehlt")
+            data = original(*args)
+            if weg == "kinder" and (ot.norm(p) == ot.norm(w.basis_dir / "2700") or
+                                    args[args.index("--worktree") + 1] == "id:r::" + str(w.basis_dir / "2700")):
+                data["worktree"].update(parentWorktreeId=soll_pid, crossStoreLineage=soll_lineage)
+            return data
+        return original(*args, **kw)
+    def selektor_id_fehlt(args):
+        return args[args.index("--worktree") + 1] == "id:weg::X:/nicht-da"
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700"] + (["--rechner", "hans-mini"] if weg == "fern" else []), naht=w) == 0
+    if weg in ("neu", "fern"):
+        # Fachliche Aenderung Audit Runde 3: Neuanlagen sind kinderlos; diese kuenstliche
+        # Vorfahren-Kante kann real noch nicht bestehen. Nur Bestand braucht die Suche.
+        assert len(sets_5327(w)) == 1
+        s = sets_5327(w)[0]
+        assert s[s.index("--parent-worktree") + 1] == "id:" + eltern["id"]
+        assert "Vorfahren-Kette unbekannt" not in capsys.readouterr().out
+        return
+    assert not sets_5327(w)
+    out = capsys.readouterr().out
+    assert "Kreis" in out if kette == "kreis" else "Vorfahren-Kette unbekannt" in out
+    assert "WARNUNG" in out or "Kreis" in out
+
+
+@pytest.mark.parametrize("grund", ["gh", "offline", "doppelt", "erreichbar", "repo-fehler"])
+def test_5327_24_fern_bestand_nur_belegtes_ziel(welt_5327, monkeypatch, capsys, grund):
+    # Fehler: ein vorhandener Fern-Ordner bekommt bei unbestimmtem Ziel den Starter;
+    # bereits erreichbare Sitzungen warnen ueber eine gar nicht versuchte Einhaengung.
+    w = welt_5327
+    kind = w.eintrag(2700, "hans-mini")
+    w.github_parent = {"number": 3330}
+    if grund in ("gh", "erreichbar"):
+        w.parent_fehler = "gh kaputt"
+        w.fern_erreichbar = grund == "erreichbar"
+    elif grund == "doppelt":
+        w.eintrag(3330, "hans-mini")
+        w.eintrag(3330, "razer")
+    elif grund == "offline":
+        w.hosts["razer"] = []
+        w.host_fehler["razer"] = "remote_runtime_unavailable"
+    else:
+        import ticket_sitzung as ts
+        monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+        monkeypatch.setattr(ts, "ks_bau_klon", lambda: w.basis_dir / "ks-bau" / "_haupt")
+        def repo_id(*a, **kw):
+            assert not kw.get("anlegen"), "Fern-Start darf lokal kein Repo anlegen"
+            raise ot.Abbruch("lokale Repo-Id nicht lesbar")
+        monkeypatch.setattr(w, "repo_id", repo_id)
+    if grund == "repo-fehler":
+        # V7: ks-bau-Fern-Sperre bleibt am Einstieg; die #5327-Fehlerbehandlung separat am echten Koordinator pruefen.
+        assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 1
+        assert not orca_calls(w, "terminal", "create") and not sets_5327(w)
+        ot.fern_starten(w, SimpleNamespace(nr="2700", rechner="hans-mini", rolle=None),
+                       os.environ[ot.SESSION_VAR], "ticket", lokaler_klon=ts.ks_bau_klon())
+    else:
+        assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
+    out = capsys.readouterr().out
+    assert not sets_5327(w)
+    assert w.shows[("hans-mini", ot.norm(kind["path"]))].get("parentWorktreeId") is None
+    if grund == "erreichbar":
+        assert "nicht eingehaengt" not in out and "Eltern =" not in out
+        assert "gh kaputt" not in out and "ist erreichbar" in out
+    else:
+        assert "Eltern-Ziel nicht bestimmbar" in out and "nichts gesetzt" in out
+        assert orca_calls(w, "agent", "launch")
