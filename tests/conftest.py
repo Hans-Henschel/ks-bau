@@ -198,7 +198,7 @@ def _5115_wegwerf_werkstatt(request, tmp_path, monkeypatch):
 
 
 #: Testdateien, die Werkstatt-Daten (`docs/worker/*`) ueber die Werkstatt-Wurzel der Worker-Skripte lesen.
-_WERKSTATT_TESTS = ("test_worker_", "test_popup_block")
+_WERKSTATT_TESTS = ("test_worker_",)
 
 
 @pytest.fixture(autouse=True)
@@ -482,6 +482,38 @@ def _kein_langsmith_trace_aus_der_testsuite():
         try:
             from langsmith import utils as _ls_utils
             _ls_utils.get_env_var.cache_clear()
+        except Exception:
+            pass
+
+
+@pytest.fixture(autouse=True)
+def _spuren_umgebung_je_test():
+    """Direkte Spuren-Aenderungen eines Tests duerfen keinen Folgetest erreichen.
+
+    Eigener Rueckbau ohne monkeypatch: dessen undo() in Mehrphasen-Tests darf
+    die Isolation nicht vorzeitig aufheben. Ausdrueckliche Aufrufer-Werte
+    bleiben waehrend des Tests unangetastet.
+    """
+    namen = TRACE_SCHALTER + (
+        "LANGSMITH_TRACING_MODE",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    )
+    vorher = {name: os.environ.get(name) for name in namen}
+    try:
+        yield
+    finally:
+        for name, wert in vorher.items():
+            if wert is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = wert
+        # Bereits gelesene SDK-Schalter duerfen den Rueckbau nicht ueberleben.
+        # Kein zusaetzlicher Import: auch Tests ohne SDK bleiben unabhaengig.
+        try:
+            _ls_utils = sys.modules.get("langsmith.utils")
+            if _ls_utils is not None:
+                _ls_utils.get_env_var.cache_clear()
         except Exception:
             pass
 

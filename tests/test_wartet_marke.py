@@ -227,15 +227,23 @@ def test_e3_11_wieder_kurz_keine_zweite_netzabfrage(tmp_path, monkeypatch, capsy
     _, antwort, _, _ = _e3_welt()
     antwort["data"]["kommentar"] = {"id": "IC_nichts", "updatedAt": "2026-12-18T12:00:00Z"}
     calls = []
-    def gh(*args, **kw):
+    def wieder_gh_attrappe(*args, **kw):
         calls.append(args)
         return json.dumps(antwort) if args[:2] == ("api", "graphql") else w.gh(*args, **kw)
-    monkeypatch.setattr(ts, "_gh", gh)
+    monkeypatch.setattr(ts, "_gh", wieder_gh_attrappe)
+    # #5423: wieder liest REST ueber die gemeinsame halte_tafel-Naht.
+    from _gh_kommentar_seiten import rest_antwort
+
+    def rest(args, zeit, eingabe=None):
+        return json.dumps(rest_antwort(args, json.loads(wieder_gh_attrappe(*args, zeit=zeit)))), None
+
+    monkeypatch.setattr(ts.halte_tafel, "_gh", rest)
     monkeypatch.setattr(ts, "_wieder_git", w.git)
     monkeypatch.setattr(ts.halte_tafel, "tafel_lesen", lambda zeit=None: w.tafel)
     monkeypatch.setattr(ts, "_ticket_nr_aus_ordner", lambda cwd: "877")
     text = ts._wieder_text(SimpleNamespace(kurz=kurz), tmp_path)
-    assert len(calls) == (1 if kurz else 2)
+    # #5423: Kopf + erste REST-Seite; nur voll zusaetzlich ein Historien-Abruf.
+    assert len(calls) == (2 if kurz else 3)
     assert ("Text-Verlauf nicht geprüft" in text) == kurz
     assert ("Neue Frage" in text) != kurz
     capsys.readouterr()

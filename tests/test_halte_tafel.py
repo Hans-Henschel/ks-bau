@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import pytest
+from _gh_kommentar_seiten import seiten_gh  # #5423: alte Attrappen-Daten als REST-Seiten.
 
 SKRIPTE = Path(__file__).resolve().parents[1] / "scripts"
 TAFEL = "9000"
@@ -61,7 +62,7 @@ def welt(monkeypatch):
     ht = _modul()
     w = Welt(ht)
     monkeypatch.setenv(ht.TAFEL_ENV, TAFEL)
-    monkeypatch.setattr(ht, "_gh", w.gh)
+    monkeypatch.setattr(ht, "_gh", seiten_gh(w.gh))  # #5423: gemeinsame Seiten-Attrappe.
     return w
 
 
@@ -93,6 +94,340 @@ def test_vertretung_anzeige_nicht_setzbar_nicht_wirksam(welt, capsys):
 
 
 # --- Lesen ------------------------------------------------------------------------------------------------
+
+
+def _seiten_kommentar(i):
+    return {"id": i, "node_id": "IC_test_%s" % i,
+            "body": "Halte-Tafel: h5=aus" if i == 901 else "Notiz",
+            "created_at": "2026-12-24T10:00:00Z", "html_url": "https://example.test/%s" % i,
+            "user": {"login": "helfer[bot]"}}
+
+
+@pytest.mark.parametrize("fehler", [None, "uebergross", "luecke", "kurze_zwischenseite"])
+def test_letzte_volle_seite_liest_weiter(monkeypatch, fehler):
+    ht = _modul()
+    aufrufe = []
+
+    def gh(args, zeit, eingabe=None):
+        aufrufe.append(args[1])
+        if "/comments?" not in args[1]:
+            return json.dumps({"body": "", "comments": 201 if fehler in ("luecke", "kurze_zwischenseite") else 100}), None
+        n = int(args[1].split("page=")[-1])
+        ids = (range(1, 102 if fehler == "uebergross" else 101) if n == 1
+               else ([101] if n == 2 and fehler != "luecke" else []))
+        if fehler == "luecke" and n == 3:
+            ids = range(101, 202)  # Eine uebergrosse Seite darf eine fehlende nicht ausgleichen.
+        if fehler == "kurze_zwischenseite" and n > 1:
+            ids = range(101, 200) if n == 2 else range(200, 202)
+        return json.dumps([_seiten_kommentar(i) for i in ids]), None
+
+    monkeypatch.setattr(ht, "_gh", gh)
+    daten, grund = ht.ticket_lesen("1358")
+    if fehler:
+        assert daten is None and grund
+        if fehler == "kurze_zwischenseite":
+            assert "kurze Seite vor letzter Seite" in grund
+    else:
+        assert grund is None
+        assert [c["id"] for c in daten["comments"]] == ["IC_test_%s" % i for i in range(1, 102)]
+        assert any(url.endswith("&page=2") for url in aufrufe)
+
+
+@pytest.mark.parametrize("fall", ["kurz", "nachladen", "leerer_text", "null_text"])
+def test_neuer_kommentar_waehrend_der_lesung_bleibt_lesbar(monkeypatch, fall):
+    from threading import Event
+    ht = _modul()
+    erste = Event()
+    aufrufe = []
+
+    def gh(args, zeit, eingabe=None):
+        aufrufe.append(args[1])
+        if "/comments?" not in args[1]:
+            assert erste.wait(5), "Seite 1 fehlt"  # Ereignis statt Scheduling-/Schlaf-Wette.
+            return json.dumps({"body": "", "comments": 201 if fall == "nachladen" else 6}), None
+        n = int(args[1].split("page=")[-1])
+        erste.set()
+        if fall == "nachladen":
+            ids = range((n - 1) * 100 + 1, n * 100 + 1) if n < 3 else []
+            if n == 3 and aufrufe.count(args[1]) == 2:
+                ids = [201]  # Kopf ist neuer als die erste Antwort der letzten Seite.
+        else:
+            ids = range(1, 6)
+        kommentare = [_seiten_kommentar(i) for i in ids]
+        if fall in ("leerer_text", "null_text"):
+            kommentare[0]["body"] = "" if fall == "leerer_text" else None
+        return json.dumps(kommentare), None
+
+    monkeypatch.setattr(ht, "_gh", gh)
+    daten, grund = ht.ticket_lesen("1358")
+    assert grund is None
+    assert len(daten["comments"]) == (201 if fall == "nachladen" else 5)
+    if fall == "nachladen":
+        assert sum(url.endswith("&page=3") for url in aufrufe) == 2
+    if fall in ("leerer_text", "null_text"):
+        streng, grund = ht._kommentare_lesen("1358")
+        assert streng is None and "body" in grund
+    # #5423: kleiner Kommentar-Sammler braucht wieder genau einen gh-Aufruf.
+    if fall == "kurz":
+        aufrufe.clear()
+        kommentare, grund = ht._kommentare_lesen("1358")
+        assert grund is None and len(kommentare) == 5
+        assert len(aufrufe) == 1
+        assert kommentare[0]["id"] == "1"
+
+
+def test_sammel_lesung_teilt_die_prozessgrenze(monkeypatch):
+    import concurrent.futures
+    import threading
+    from threading import Barrier, Event, Lock, local
+    echter_pool = concurrent.futures.ThreadPoolExecutor
+    echte_sperre = threading.BoundedSemaphore
+    lokal = local()
+    freigabe = Event()
+    schloss = Lock()
+    kopf_start = Barrier(8)
+    erste_start = Barrier(8)
+    aktiv = maximum = gestartet = 0
+
+    # V4: Nur Dispatch/Wartepunkte beobachten. Echte Semaphore und echte Leser laufen.
+    # Jeder submit wartet auf den gh-Eintritt ODER den Versuch, dessen Platz zu erhalten.
+    # Damit sind vor Freigabe alle 8*10 Folgeseiten angekommen, ohne Schlafzeiten.
+    class BeobachteteSperre(echte_sperre):
+        def acquire(self, *args, **kwargs):
+            if getattr(lokal, "angekommen", None) is not None:
+                lokal.angekommen.set()
+            return super().acquire(*args, **kwargs)
+
+        __enter__ = acquire
+
+    class BeobachteterPool(echter_pool):
+        def submit(self, fn, *args, **kwargs):
+            nonlocal gestartet
+            folge = bool(args and isinstance(args[0], str) and "/comments?" in args[0]
+                         and not args[0].endswith("&page=1"))
+            angekommen = Event()
+
+            def lauf():
+                lokal.angekommen = angekommen if folge else None
+                return fn(*args, **kwargs)
+
+            future = super().submit(lauf)
+            if folge:
+                assert angekommen.wait(5), "Folgeseite weder gestartet noch an Prozess-Sperre"
+                with schloss:
+                    gestartet += 1
+                    if gestartet == 80:
+                        freigabe.set()
+            return future
+
+    monkeypatch.setattr(threading, "BoundedSemaphore", BeobachteteSperre)
+    ht = _modul()
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", BeobachteterPool)
+
+    def gh(args, zeit, eingabe=None):
+        nonlocal aktiv, maximum
+        if "/comments?" not in args[1]:
+            kopf_start.wait(5)
+            return json.dumps({"body": "", "comments": 1001}), None
+        n = int(args[1].split("page=")[-1])
+        if n == 1:
+            erste_start.wait(5)
+        else:
+            with schloss:
+                aktiv += 1
+                maximum = max(maximum, aktiv)
+            lokal.angekommen.set()
+            try:
+                assert freigabe.wait(5), "Sammel-Dispatch nicht vollstaendig"
+            finally:
+                with schloss:
+                    aktiv -= 1
+        return json.dumps([_seiten_kommentar(i) for i in range((n - 1) * 100 + 1,
+                                                             min(n * 100, 1001) + 1)]), None
+
+    monkeypatch.setattr(ht, "_gh", gh)
+    daten = ht._parallel_lesen([str(n) for n in range(8)])
+    assert all(grund is None and len(kommentare) == 1001 for kommentare, grund in daten.values())
+    assert gestartet == 80
+    assert 1 < maximum <= ht.LESE_PARALLEL
+
+
+def test_viele_kommentare_alle_seiten_gelesen(monkeypatch):
+    from threading import Barrier, Lock
+    ht = _modul()
+    start = Barrier(2)
+    schloss = Lock()
+    aktiv = maximum = 0
+    aufrufe = []
+
+    def gh(args, zeit, eingabe=None):
+        nonlocal aktiv, maximum
+        if args[0] != "api":  # Altstand liefert nur die erste Seite: Verhaltens-RED, kein Importfehler.
+            return json.dumps({"body": None, "comments": [_k("Notiz")]}), None
+        with schloss:
+            aktiv += 1
+            maximum = max(maximum, aktiv)
+            aufrufe.append(args[1])
+        try:
+            if "page=" not in args[1] or "page=1" == args[1].split("&")[-1]:
+                start.wait(timeout=5)  # Deckel nur fuer defekte Synchronisation der Attrappe, kein Netz.
+            if "/comments?" not in args[1]:
+                return json.dumps({"body": None, "comments": 904}), None
+            seite = int(args[1].split("page=")[-1])
+            return json.dumps([_seiten_kommentar(i) for i in range((seite - 1) * 100 + 1,
+                                                                 min(seite * 100, 904) + 1)]), None
+        finally:
+            with schloss:
+                aktiv -= 1
+    monkeypatch.setattr(ht, "_gh", gh)
+    daten, grund = ht.ticket_lesen("1358")
+    assert grund is None
+    assert len(daten["comments"]) == 904
+    assert [c["id"] for c in daten["comments"]] == ["IC_test_%s" % i for i in range(1, 905)]
+    assert ht.journal_lesen(daten["comments"])[0]["h5"] == "aus"
+    assert daten["body"] is None and daten["comments"][0]["author"] == {"login": "helfer"}
+    # #5423: echte Gleichzeitigkeit und Obergrenze, keine feste Worker-/Wellenzahl.
+    assert 1 < maximum <= ht.LESE_PARALLEL
+    assert len(aufrufe) == len(set(aufrufe)) == 11
+
+
+@pytest.mark.parametrize("fehler", ["fehlt", "doppelt", "kaputt", "pflichtfeld", "anzahl_bool",
+                                    "anzahl_negativ", "anzahl_text"])
+def test_unvollstaendige_seiten_sind_unlesbar(monkeypatch, fehler):
+    ht = _modul()
+
+    def gh(args, zeit, eingabe=None):
+        if args[0] != "api":
+            return json.dumps({"body": "", "comments": [_k("Halte-Tafel: h5=aus")]}), None
+        if "/comments?" not in args[1]:
+            anzahl = {"anzahl_bool": True, "anzahl_negativ": -1, "anzahl_text": "101"}.get(fehler, 101)
+            return json.dumps({"body": "", "comments": anzahl}), None
+        seite = int(args[1].split("page=")[-1])
+        if seite == 1:
+            return json.dumps([_seiten_kommentar(i) for i in range(1, 101)]), None
+        if fehler == "kaputt":
+            return None, "Seite kaputt"
+        if fehler == "fehlt":
+            return "[]", None
+        c = _seiten_kommentar(1 if fehler == "doppelt" else 101)
+        if fehler == "pflichtfeld":
+            del c["body"]
+        return json.dumps([c]), None
+    monkeypatch.setattr(ht, "_gh", gh)
+    daten, grund = ht.ticket_lesen("1358")
+    assert daten is None and grund
+
+
+@pytest.mark.parametrize("zuerst", ["kopf", "seite"])
+def test_eine_zeitgrenze_fuer_alle_seiten(monkeypatch, zuerst):
+    from threading import Barrier, Event, Lock
+    ht = _modul()
+    jetzt = [0.0]
+    zeiten = []
+    urls = []
+    schloss = Lock()
+    start = Barrier(2)
+    fertig = Event()
+    monkeypatch.setattr(ht, "time", type("Uhr", (), {"monotonic": lambda: jetzt[0]}))
+
+    def gh(args, zeit, eingabe=None):
+        with schloss:
+            zeiten.append(zeit)
+            urls.append(args[1])
+        start.wait(5)  # Beide duerfen ihre Restzeit gleichzeitig gelesen haben.
+        art = "seite" if "/comments?" in args[1] else "kopf"
+        if art != zuerst:
+            assert fertig.wait(5), "Erste Antwort fehlt"
+        with schloss:
+            jetzt[0] += 5
+        if art == zuerst:
+            fertig.set()
+        if art == "kopf":
+            return json.dumps({"body": "", "comments": 201}), None
+        assert args[1].endswith("&page=1"), "Keine Folgeseite nach verbrauchter Gesamtfrist"
+        return json.dumps([_seiten_kommentar(i) for i in range(1, 101)]), None
+
+    monkeypatch.setattr(ht, "_gh", gh)
+    daten, grund = ht.ticket_lesen("1358", zeit=8)
+    assert daten is None and "Zeitgrenze" in grund
+    # #5423/V7: min(zeiten)<8 war eine Scheduling-Wette, keine Restzeit-Zusicherung.
+    # Beide ersten Aufrufe duerfen 8 erhalten; danach ist die gemeinsame Frist vorbei.
+    assert len(zeiten) == 2 and max(zeiten) <= 8
+    assert sum("/comments?" in url for url in urls) == 1
+
+    # Gegenprobe fuer volle Einzel-Fristen: nach 2 s Vorarbeit bleiben nur 6 s,
+    # unabhaengig davon, welcher Worker zuerst startet.
+    lesungen = iter([0.0])
+    monkeypatch.setattr(ht, "time", type("Uhr", (), {"monotonic": lambda: next(lesungen, 2.0)}))
+    restzeiten = []
+
+    def kurz(args, zeit, eingabe=None):
+        restzeiten.append(zeit)
+        return ("[]" if "/comments?" in args[1] else '{"body":"","comments":0}'), None
+
+    monkeypatch.setattr(ht, "_gh", kurz)
+    daten, grund = ht.ticket_lesen("1358", zeit=8)
+    assert grund is None and daten["comments"] == []
+    assert len(restzeiten) == 2 and all(0 < t <= 6 for t in restzeiten)
+
+
+@pytest.mark.parametrize("fehler", ["gh", "daten"])
+def test_erster_echter_fehler_bleibt_der_grund(monkeypatch, fehler):
+    from concurrent.futures import Future
+    import concurrent.futures
+    ht = _modul()
+    aufrufe = []
+
+    # V4: Nur den Executor-Ablauf steuern, nicht lesen()/Fehlerschutz ersetzen.
+    # Seite 3 beendet sich vor dem Start von Seite 2; keine Schlaf-/Scheduling-Wette.
+    class GesteuerterPool:
+        def __init__(self, max_workers):
+            self.frueher = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        @staticmethod
+        def ausfuehren(future, fn, args):
+            try:
+                future.set_result(fn(*args))
+            except ValueError as exc:
+                future.set_exception(exc)
+
+        def submit(self, fn, *args):
+            future = Future()
+            if args[0].endswith("&page=2"):
+                self.frueher = (future, fn, args)
+            else:
+                self.ausfuehren(future, fn, args)
+                if args[0].endswith("&page=3"):
+                    self.ausfuehren(*self.frueher)
+            return future
+
+    def gh(args, zeit, eingabe=None):
+        aufrufe.append(args[1])
+        if "/comments?" not in args[1]:
+            return json.dumps({"body": "", "comments": 201}), None
+        nummer = int(args[1].split("page=")[-1])
+        if nummer == 3:
+            if fehler == "gh":
+                return None, "gh endete mit Exit 1: Seite 3 nicht erreichbar"
+            return "{}", None
+        assert nummer == 1, "Abgebrochene Seite 2 darf gh nicht starten"
+        return json.dumps([_seiten_kommentar(i) for i in range(1, 101)]), None
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", GesteuerterPool)
+    monkeypatch.setattr(ht, "_gh", gh)
+    daten, grund = ht.ticket_lesen("1358")
+    assert daten is None
+    erwartet = ("gh endete mit Exit 1: Seite 3 nicht erreichbar" if fehler == "gh"
+                else "Antwort von gh nicht lesbar: Kommentarseite ist keine Liste")
+    assert grund == erwartet
+    assert len(aufrufe) == 3
+
 
 def test_mehrere_paare_in_einer_zeile_leerzeichen_und_komma(welt, capsys):
     welt.tickets[TAFEL]["comments"] = [_k("Halte-Tafel: h4=semi, h5=aus start=semi")]
@@ -197,28 +532,28 @@ def test_tafel_antwort_kein_objekt_ist_nicht_lesbar(welt, monkeypatch, capsys, a
 def test_ticket_antwort_kein_objekt_ist_nicht_lesbar(welt, monkeypatch, capsys, antwort):
     welt.tickets[TAFEL]["comments"] = [_k("Halte-Tafel: h5=semi")]
     echt = welt.gh
-    monkeypatch.setattr(welt.ht, "_gh", lambda a, z, eingabe=None:
-                        (antwort, None) if a[:3] == ["issue", "view", "1844"] else echt(a, z, eingabe))
+    monkeypatch.setattr(welt.ht, "_gh", seiten_gh(lambda a, z, eingabe=None:
+                        (antwort, None) if a[:3] == ["issue", "view", "1844"] else echt(a, z, eingabe)))  # #5423
     rc, out, err = welt.lauf(capsys, "zeigen", "1844", "h5")
     assert rc == 0 and out.strip() == "an" and "Ticket nicht lesbar, alle an" in err
 
 
 @pytest.mark.parametrize("daten", [{"body": ""}, {"body": "", "comments": None}, {"body": "", "comments": "x"}])
 def test_antwort_ohne_comments_liste_ist_nicht_lesbar(welt, monkeypatch, daten):
-    monkeypatch.setattr(welt.ht, "_gh", lambda a, z, eingabe=None: (json.dumps(daten), None))
+    monkeypatch.setattr(welt.ht, "_gh", seiten_gh(lambda a, z, eingabe=None: (json.dumps(daten), None)))  # #5423
     d, grund = welt.ht.ticket_lesen("1844")
     assert d is None and grund.startswith("Antwort von gh nicht lesbar")
 
 
 def test_leere_comments_liste_bleibt_gueltig(welt, monkeypatch):
-    monkeypatch.setattr(welt.ht, "_gh", lambda a, z, eingabe=None: (json.dumps({"body": "", "comments": []}), None))
+    monkeypatch.setattr(welt.ht, "_gh", seiten_gh(lambda a, z, eingabe=None: (json.dumps({"body": "", "comments": []}), None)))  # #5423
     d, grund = welt.ht.ticket_lesen("1844")
     assert grund is None and d["comments"] == []
 
 
 @pytest.mark.parametrize("daten", [{"body": 5, "comments": []}, {"body": "", "comments": [{"body": 5}]}])
 def test_text_kein_string_ist_nicht_lesbar(welt, monkeypatch, daten):
-    monkeypatch.setattr(welt.ht, "_gh", lambda a, z, eingabe=None: (json.dumps(daten), None))
+    monkeypatch.setattr(welt.ht, "_gh", seiten_gh(lambda a, z, eingabe=None: (json.dumps(daten), None)))  # #5423
     d, grund = welt.ht.ticket_lesen("1844")
     assert d is None and "nicht lesbar" in grund
 
@@ -230,7 +565,7 @@ def test_setzen_global_tabelle_antwort_kein_objekt_exit_1(welt, monkeypatch, cap
         if a[:2] == ["issue", "view"]:
             return "[]", None
         return echt(a, z, eingabe)
-    monkeypatch.setattr(welt.ht, "_gh", gh)
+    monkeypatch.setattr(welt.ht, "_gh", seiten_gh(gh))  # #5423: Fehler weiter an der Lesenaht.
     rc, _, err = welt.lauf(capsys, "setzen", "h5=aus", "--wortlaut", "x", "--fundort", "Chat")
     assert rc == 1 and "Tabelle im Ticket-Text" in err and "nicht lesbar" in err
 

@@ -30,8 +30,8 @@ def _hooks():
 def test_standardlauf_der_warteschlange_bleibt_ruff_und_grossdatei():
     hooks = _hooks()
     standard = {i for i, h in hooks.items() if "pre-commit" in h.get("stages", ["pre-commit"])}
-    assert standard == {"ruff", "check-added-large-files"}
-    for i in ("ruff", "check-added-large-files"):
+    assert standard == {"ruff", "check-added-large-files", "bandit"}
+    for i in ("ruff", "check-added-large-files", "bandit"):
         assert hooks[i]["stages"] == ["pre-commit", "manual"]
 
 

@@ -56,6 +56,7 @@ Abweisung fehlgedeutet wird):
 import argparse
 import atexit
 import codecs
+from contextvars import ContextVar
 import hashlib
 import json
 import os
@@ -66,6 +67,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 from functools import lru_cache
@@ -413,8 +415,9 @@ dieser Weg NICHT (Bauplan B0:248). Am echten Dienst gemessen: `/otel` -> 404.
 Wert: `<KS_OTEL_COLLECTOR_ENDPOINT oder OTEL_COLLECTOR_ENDPOINT>/v1/traces` ·
 Quelle: OTLP/HTTP-Konvention + Bauplan B0:248 · Konsequenz: ohne diese Zeile
 laeuft jeder Lauf weiter (fail-open), sendet aber am Sammel-Dienst vorbei und
-kommt in Langfuse nie an. Setzt ein Aufrufer die Variable selbst, gilt SEIN
-Wert."""
+kommt in Langfuse nie an. Setzt ein Aufrufer die Variable selbst, wird sein
+Ziel um einen fehlenden Spuren-Pfad ergaenzt; abschliessende Schraegstriche
+im Pfad werden entfernt, Abfrage und Fragment bleiben erhalten."""
 
 TRACE_METADATA_FELDER = (
     "cli", "model", "rolle",
@@ -781,11 +784,12 @@ def _trace_felder(args):
 
 
 def _trace_modus_setzen():
-    """E1a-1/E6/E6a: SDK-Schalter setzen, Modus und Sende-Ziel nur wenn leer.
+    """E1a-1/E6/E6a: SDK-Schalter setzen, Modus vorbelegen, Ziel vervollstaendigen.
 
     Riegel 1 (Aus-Weiche) liegt davor: ohne `KS_SPUREN_AN` wird diese
-    Funktion nie gerufen. Fail-open wie der Rest der Schicht: ein Fehler wird
-    gemeldet, nie geworfen.
+    Funktion nie gerufen. Fail-open fuer den Lauf, nicht fuer den Versand:
+    Erfolg gibt True zurueck; bei Fehler wird laut False gemeldet und der
+    SDK-Schalter ausgeschaltet. Die Huelle laeuft dann ohne Mitschrift weiter.
 
     E6a (W-LANGFUSE-UMSTIEG-1): Zusaetzlich wird `LANGSMITH_TRACING` im
     EIGENEN Prozess gesetzt — bewusst IMMER, nicht nur wenn leer: der
@@ -798,15 +802,42 @@ def _trace_modus_setzen():
     (`KS_OTEL_COLLECTOR_ENDPOINT`, sonst `OTEL_COLLECTOR_ENDPOINT`).
     """
     try:
-        os.environ["LANGSMITH_TRACING"] = "true"
+        basis = (os.environ.get(TRACE_OTLP_VAR, "").strip()
+                 or os.environ.get("KS_OTEL_COLLECTOR_ENDPOINT", "").strip()
+                 or OTEL_COLLECTOR_ENDPOINT)
+        # Wie langsmith 0.18.2: nur fehlenden Spuren-Pfad ergaenzen.
+        # URL-Teile getrennt halten, damit Abfragen nicht zum Pfad werden.
+        teile = urllib.parse.urlsplit(basis)
+        # urlsplit validiert Zahl und Bereich des Ports erst beim Zugriff.
+        _ = teile.port
+        if teile.scheme not in {"http", "https"} or not teile.hostname:
+            raise ValueError("Sammler-Ziel ohne HTTP(S) oder Rechnername")
+        teile = teile._replace(path=teile.path.rstrip("/"))
+        if not teile.path.endswith("/traces"):
+            teile = teile._replace(path=teile.path + TRACE_OTLP_PFAD)
+        ziel = urllib.parse.urlunsplit(teile)
+        # Erst nach erfolgreicher Ziel-Pruefung darf das SDK aktiviert werden.
         if not os.environ.get(TRACE_MODUS_VAR, "").strip():
             os.environ[TRACE_MODUS_VAR] = TRACE_MODUS
-        if not os.environ.get(TRACE_OTLP_VAR, "").strip():
-            basis = (os.environ.get("KS_OTEL_COLLECTOR_ENDPOINT", "").strip()
-                     or OTEL_COLLECTOR_ENDPOINT)
-            os.environ[TRACE_OTLP_VAR] = basis.rstrip("/") + TRACE_OTLP_PFAD
-    except Exception as exc:                                  # noqa: BLE001
-        sys.stderr.write("[trace] Modus nicht gesetzt, Lauf unveraendert: %s\n" % exc)
+        os.environ[TRACE_OTLP_VAR] = ziel
+        # Wert: beide OTLP-Ziele gleich dem vervollstaendigten Ziel.
+        # Quelle: langsmith 0.18.2, get_otlp_tracer_provider() bevorzugt
+        # TRACES_ENDPOINT; 0.10.10 las nur ENDPOINT. Konsequenz: dieselbe
+        # Route in beiden Fassungen, nur im eigenen Prozess (Kind-Env gesaeubert).
+        traces_var = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+        vorher = os.environ.get(traces_var, "")
+        os.environ[traces_var] = ziel
+        if vorher.strip() and vorher != ziel:
+            # Keine Adressen ausgeben: der vorgefundene Wert kann Secrets tragen.
+            sys.stderr.write("[trace] Abweichendes OTEL_EXPORTER_OTLP_TRACES_ENDPOINT "
+                             "ueberschrieben; Ziel folgt OTEL_EXPORTER_OTLP_ENDPOINT.\n")
+        os.environ["LANGSMITH_TRACING"] = "true"
+        return True
+    except Exception:                                         # noqa: BLE001
+        os.environ["LANGSMITH_TRACING"] = "false"
+        # Weder Adresse noch Exception ausgeben: beide koennen Secrets tragen.
+        sys.stderr.write("[trace] Sammler-Ziel nicht nutzbar; Lauf OHNE Mitschrift.\n")
+        return False
 
 
 def _traceparent():
@@ -927,6 +958,36 @@ def _faden_als_otel_kontext(stapel, faden):
         return False
 
 
+def _otel_pakete_nutzbar():
+    """Ohne OTel faellt langsmith auch im Modus otel auf Hersteller-Versand.
+
+    Gemessen an 0.10.10 und 0.18.2, Ziel-Probe 2026-12-24 (#3639).
+    Vor JEDEM langsmith-Einstieg pruefen, auch bei separater Verbrauchs-Spur.
+    """
+    try:
+        __import__("opentelemetry.sdk.trace")
+        __import__("opentelemetry.exporter.otlp.proto.http.trace_exporter")
+    except Exception as exc:
+        sys.stderr.write(
+            "[trace] OpenTelemetry-Pakete nicht nutzbar; Lauf laeuft "
+            "OHNE Mitschrift, kein langsmith-Import: %s\n" % exc)
+        return False
+    return True
+
+
+_TRACE_VERSAND_GESPERRT = ContextVar("trace_versand_gesperrt", default=False)
+
+
+def _trace_versand_nutzbar():
+    """Gemeinsamer Riegel VOR beiden langsmith-Imports.
+
+    Eine abgewiesene Huelle sperrt auch ihren Verbrauchsweg; ihre Warnung
+    genuegt fuer diesen Lauf. Separate Einstiege pruefen und melden selbst.
+    """
+    return (not _TRACE_VERSAND_GESPERRT.get() and _trace_an()
+            and _otel_pakete_nutzbar() and _trace_modus_setzen())
+
+
 def _verbrauch_in_spur(kurzname, modell, zahlen):
     """Gemeinsamer Baustein W6: je Aufruf EINE Generation (`run_type="llm"`) unter der
     laufenden Huelle — mit Modellname und Token-Zahlen, die das Kind-Programm
@@ -992,6 +1053,9 @@ def _verbrauch_in_spur(kurzname, modell, zahlen):
                    if _ok(zahlen.get(k))}
     if details:
         usage["input_token_details"] = details
+    if not _trace_versand_nutzbar():
+        _LETZTER_LAUF["verbrauch_quelle"] = "export_fehler"
+        return "export_fehler"
     try:
         from langsmith import trace as _ls_trace
         import contextlib
@@ -1194,7 +1258,12 @@ def _mit_trace(fn, args):
     if not _trace_an():                                   # Riegel 1
         return fn(args)
 
-    _trace_modus_setzen()                                 # E1a-1, vor dem Import
+    if not _trace_versand_nutzbar():                      # vor dem SDK-Import
+        token = _TRACE_VERSAND_GESPERRT.set(True)
+        try:
+            return fn(args)
+        finally:
+            _TRACE_VERSAND_GESPERRT.reset(token)
 
     try:                                                  # Riegel 2
         from langsmith import traceable

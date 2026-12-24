@@ -103,7 +103,11 @@ elif a[:2] == ["api", "graphql"]:
 elif a[0] == "api" and "/parent" in a[1]:
     print(json.dumps({"number": 9000, "state": "open"}))
 elif a[0] == "api":
-    print("[]")
+    # #5423: REST-Kopf enthaelt Anzahl, Kommentarseite bleibt Liste.
+    if "/issues/" in a[1] and "/comments" not in a[1]:
+        print(json.dumps({"number": int(a[1].split("/issues/")[1]), "body": "", "comments": 0}))
+    else:
+        print("[]")
 else:
     print("ok")
 ''', encoding="utf-8")
@@ -257,13 +261,21 @@ def test_halte_tafel_gh_issue_und_api_tragen_ticket_repo(gh_welt, monkeypatch):
     assert ht._ticket_liste() == ([], None)
     assert ht._kommentare_lesen("4606") == ([], None)
     calls = log()
-    assert calls[0]["env_repo"] == wm.TICKET_REPO
-    assert "owner=Hans-Henschel" in calls[1]["args"]
-    assert "name=kalter-stern" in calls[1]["args"]
-    assert calls[2]["args"][1] == "repos/" + wm.TICKET_REPO + "/issues/4606/comments?per_page=100"
+    # #5423: REST bindet per URL statt GH_REPO; Kopf und Seite koennen vertauscht fertig werden.
+    rest = [c for c in calls if c["args"][1] != "graphql"]
+    # #5423: kleiner Kommentar-Sammler liest nur Seite 1, ohne zweiten Kopf-Aufruf.
+    assert len(rest) == 3 and all(c["env_repo"] is None for c in rest)
+    assert {c["args"][1] for c in rest} == {
+        "repos/" + wm.TICKET_REPO + "/issues/4606",
+        "repos/" + wm.TICKET_REPO + "/issues/4606/comments?per_page=100&page=1"}
+    graphql = next(c for c in calls if c["args"][1] == "graphql")
+    assert "owner=Hans-Henschel" in graphql["args"]
+    assert "name=kalter-stern" in graphql["args"]
     # Ausdrueckliche fremde Kommentar-Repos bleiben moeglich.
     assert ht._kommentare_lesen("7", repo="wer/fremd") == ([], None)
-    assert log()[-1]["args"][1] == "repos/wer/fremd/issues/7/comments?per_page=100"
+    # #5423: nur ein Kommentar-Seitenaufruf, weiterhin im ausdruecklichen fremden Repo.
+    assert log()[-1]["args"][1] == "repos/wer/fremd/issues/7/comments?per_page=100&page=1"
+    assert len(log()) == len(calls) + 1
 
 
 def test_worker_start_kommentar_gebunden_lesen_ohne_geerbte_repo_variable(tmp_path, monkeypatch):

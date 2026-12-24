@@ -34,7 +34,6 @@ import ast
 import base64
 import collections
 import importlib.util
-import inspect
 import io
 import itertools
 import json
@@ -1088,6 +1087,25 @@ class Naht:
         except (psutil.Error, OSError) as exc:
             raise Abbruch(f"L1: Shell-Prozess nicht lesbar: {exc}") from exc
         return name, start, kinder
+
+    @staticmethod
+    def terminal_schreibzahl(pid):
+        """#5326: fehlender OS-Beleg ist nie ein unveraenderter Zaehler."""
+        try:
+            import psutil
+            wert = psutil.Process(pid).io_counters().write_count
+            if type(wert) is not int or wert < 0:
+                raise ValueError("ungueltiger Schreibzaehler")
+            return wert
+        except Exception as exc:
+            raise Abbruch("L3: Shell-Schreibzaehler nicht lesbar") from exc
+
+    def start_anfang_datei(self, ordner):
+        pfad = self.git("rev-parse", "--path-format=absolute", "--git-path",
+                        "ks-start-terminal.json", cwd=ordner).stdout.strip()
+        if not pfad or not Path(pfad).is_absolute():
+            raise Abbruch("Anfangswert: Git-Verwaltungsordner nicht lesbar")
+        return Path(pfad)
 
     def sitzung_offen(self, sitzung, selektor=()):
         """Nimmt diese Sitzung noch Nachrichten an? `orca agent show` nennt die Orte, an denen sie
@@ -3721,21 +3739,62 @@ def _start_terminal_bild(naht, terminal, ordner):
     zeilen = bild["tail"]
     preview = terminal.get("preview")
     prompt = f"PS {ordner}>".casefold()
-    if (not isinstance(preview, str) or preview.rstrip().casefold() != prompt
+    preview_passt = (isinstance(preview, str) and (
+        preview.rstrip().casefold() == prompt
+        or ("lastOutputAt" in terminal and terminal["lastOutputAt"] is None
+            and preview.rstrip().casefold() == zeilen[0].rstrip().casefold())))
+    if (not preview_passt
             or len(zeilen) != 1 or not zeilen[0].rstrip()
             or not prompt.startswith(zeilen[0].rstrip().casefold())):
         _terminal_sperrt(terminal, "L2: nicht ausschliesslich der Start-Prompt")
 
 
-def _start_terminal_prozess(naht, terminal, pid):
+def _start_anfang_lesen(naht, ordner, *, streng=False):
+    """Vergleich: Fehler sind kein Beleg; Festhalten: nur fehlende Datei ist leer."""
+    try:
+        datei = naht.start_anfang_datei(ordner)
+        try:
+            text = datei.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}
+        daten = json.loads(text)
+        if not isinstance(daten, dict):
+            raise ValueError("Anfangswert: ungueltige Datei-Form")
+        for pty, eintrag in daten.items():
+            if (not isinstance(pty, str) or not pty.strip() or not isinstance(eintrag, dict)
+                    or type(eintrag.get("pid")) is not int or eintrag["pid"] <= 0
+                    or type(eintrag.get("start")) not in (int, float)
+                    or not 0 < eintrag["start"] < float("inf")
+                    or type(eintrag.get("write_count")) is not int or eintrag["write_count"] < 0):
+                raise ValueError("Anfangswert: ungueltige Eintrag-Form")
+        return daten
+    except Exception:
+        if streng:
+            raise
+        return {}
+
+
+def _start_terminal_prozess(naht, terminal, pid, ordner, *, nur_pwsh=False):
     """L1 nach dem Bildschirm lesen; L3 wird gegen dieselbe Shell-Startzeit belegt."""
     try:
         name, start, kinder = naht.terminal_prozess(pid)
     except (Abbruch, OSError) as exc:
         _terminal_sperrt(terminal, f"L1: Prozess-Lesung gescheitert: {exc}")
-    if name not in ("pwsh.exe", "powershell.exe") or kinder:
+    if name not in (("pwsh.exe",) if nur_pwsh else ("pwsh.exe", "powershell.exe")) or kinder:
         _terminal_sperrt(terminal, "L1: keine unbenutzte PowerShell (Name/Kindprozess)")
     ausgabe = terminal.get("lastOutputAt")
+    if "lastOutputAt" in terminal and ausgabe is None:
+        anfang = _start_anfang_lesen(naht, ordner).get(terminal.get("ptyId"))
+        if (name != "pwsh.exe" or type(start) not in (int, float)
+                or anfang is None or anfang["pid"] != pid or anfang["start"] != start):
+            _terminal_sperrt(terminal, "L3: kein passender Anfangswert")
+        try:
+            zahl = naht.terminal_schreibzahl(pid)
+        except Exception as exc:
+            _terminal_sperrt(terminal, f"L3: Schreibzaehler nicht lesbar ({type(exc).__name__})")
+        if type(zahl) is not int or zahl != anfang["write_count"]:
+            _terminal_sperrt(terminal, "L3: Schreibzaehler weicht vom Anfangswert ab")
+        return start
     if (isinstance(ausgabe, bool) or not isinstance(ausgabe, (int, float))
             or isinstance(start, bool) or not isinstance(start, (int, float))):
         _terminal_sperrt(terminal, "L3: Ausgabe-/Startzeit fehlt oder ist keine Zahl")
@@ -3746,6 +3805,117 @@ def _start_terminal_prozess(naht, terminal, pid):
     if not frisch:
         _terminal_sperrt(terminal, "L3: Ausgabe ausserhalb des Shell-Startfensters")
     return start
+
+
+def _start_terminal_lokal_pruefen(terminal):
+    if (terminal.get("connected") is not True or terminal.get("orphaned") is not False
+            or terminal.get("verdict") != "live" or terminal.get("executionHostId") != "local"
+            or not isinstance(terminal.get("handle"), str) or not terminal["handle"].strip()
+            or not isinstance(terminal.get("ptyId"), str) or not terminal["ptyId"].strip()):
+        _terminal_sperrt(terminal, "L0: kein belegtes lokales Start-Terminal")
+
+
+def _start_terminal_sitzungen(naht, terminal):
+    try:
+        memory = naht.orca("diagnostics", "memory")
+    except (Abbruch, OSError) as exc:
+        _terminal_sperrt(terminal, f"L1: diagnostics memory gescheitert: {exc}")
+    if not isinstance(memory, dict) or not isinstance(memory.get("worktrees"), list):
+        _terminal_sperrt(terminal, "L1: diagnostics worktrees nicht lesbar")
+    sitzungen = []
+    for worktree in memory["worktrees"]:
+        if not isinstance(worktree, dict) or not isinstance(worktree.get("sessions"), list):
+            _terminal_sperrt(terminal, "L1: diagnostics sessions nicht lesbar")
+        for sitzung in worktree["sessions"]:
+            if not isinstance(sitzung, dict) or not isinstance(sitzung.get("sessionId"), str):
+                _terminal_sperrt(terminal, "L1: diagnostics sessionId nicht lesbar")
+            sitzungen.append(sitzung)
+    return sitzungen
+
+
+def _start_terminal_pid(terminal, sitzungen):
+    passend = [s for s in sitzungen if s["sessionId"] == terminal["ptyId"]]
+    if len(passend) != 1 or type(passend[0].get("pid")) is not int or passend[0]["pid"] <= 0:
+        _terminal_sperrt(terminal, "L1: keine eindeutige Shell-PID")
+    return passend[0]["pid"]
+
+
+def _start_anfang_festhalten(naht, ordner):
+    """Nur auf, nach Sitzungsstart. Best effort, nie close, nie eine Wiederholung."""
+    warnungen = []
+
+    def warnen(exc):
+        try:
+            grund = str(exc)
+        except Exception:
+            grund = type(exc).__name__  # Auch ein defektes Fehler-Log darf auf nicht abbrechen.
+        warnungen.append(f"Anfangswert nicht festgehalten ({grund})")
+
+    try:
+        terminale = naht.terminale_im(ordner)
+        if not terminale:
+            return []
+        sitzungen = _start_terminal_sitzungen(naht, terminale[0])
+        daten = _start_anfang_lesen(naht, ordner, streng=True)
+        neue = {}
+        belegt = False
+        nicht_leer = []
+        for terminal in terminale:
+            try:
+                _start_terminal_lokal_pruefen(terminal)
+                pid = _start_terminal_pid(terminal, sitzungen)
+                anfang = daten.get(terminal["ptyId"])
+                if anfang is not None:
+                    _, start, _ = naht.terminal_prozess(pid)
+                    if (anfang["pid"] == pid and type(start) in (int, float)
+                            and anfang["start"] == start):
+                        belegt = True
+                        continue  # Derselbe Prozess: urspruenglichen Zaehler nie anheben.
+                w1 = naht.terminal_schreibzahl(pid)
+                frisch = naht.terminale_im(ordner)
+                passend = [t for t in frisch if t.get("handle") == terminal["handle"]]
+                if len(passend) != 1 or passend[0].get("ptyId") != terminal["ptyId"]:
+                    _terminal_sperrt(terminal, "L0: Terminal inzwischen ausgetauscht")
+                terminal = passend[0]
+                _start_terminal_lokal_pruefen(terminal)
+                if type(terminal.get("lastOutputAt")) not in (int, float):
+                    _terminal_sperrt(terminal, "L3: kein gemessener Start mit Ausgabezeit")
+                _start_terminal_bild(naht, terminal, ordner)
+                start = _start_terminal_prozess(naht, terminal, pid, ordner, nur_pwsh=True)
+                w2 = naht.terminal_schreibzahl(pid)
+                if type(w1) is not int or type(w2) is not int or w1 < 0 or w1 != w2:
+                    _terminal_sperrt(terminal, "L3: Schreibzaehler beim Festhalten geaendert")
+                neue[terminal["ptyId"]] = {"pid": pid, "start": start, "write_count": w2}
+                belegt = True
+            except Abbruch as exc:
+                if str(exc).startswith("Lebendes Terminal im Ordner; nichts geaendert"):
+                    nicht_leer.append(exc)
+                else:
+                    warnen(exc)
+            except Exception as exc:
+                warnen(exc)
+        if not belegt:
+            for exc in nicht_leer:
+                warnen(exc)
+            if not warnungen:
+                warnungen.append("Anfangswert: Fenster vorhanden, keines festgehalten")
+        if neue:
+            daten.update(neue)
+            ziel = naht.start_anfang_datei(ordner)
+            temp = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                                 dir=ziel.parent, prefix=ziel.name + ".",
+                                                 suffix=".tmp", delete=False) as datei:
+                    temp = Path(datei.name)
+                    json.dump(daten, datei)
+                os.replace(temp, ziel)
+            finally:
+                if temp is not None:
+                    temp.unlink(missing_ok=True)
+    except Exception as exc:
+        warnen(exc)
+    return warnungen
 
 
 def _leere_terminals_schliessen(naht, ordner, nur_pruefen=False):
@@ -3760,39 +3930,15 @@ def _leere_terminals_schliessen(naht, ordner, nur_pruefen=False):
     if not terminale:
         return []
 
-    def lokal_pruefen(terminal):
-        if (terminal.get("connected") is not True or terminal.get("orphaned") is not False
-                or terminal.get("verdict") != "live" or terminal.get("executionHostId") != "local"
-                or not isinstance(terminal.get("handle"), str) or not terminal["handle"].strip()
-                or not isinstance(terminal.get("ptyId"), str) or not terminal["ptyId"].strip()):
-            _terminal_sperrt(terminal, "L0: kein belegtes lokales Start-Terminal")
-
     for terminal in terminale:
-        lokal_pruefen(terminal)
-    # Beobachtetes Schema: diagnostics memory result.worktrees[].sessions[].sessionId/pid
-    # (Plan E13, Orca 1.4.316). Naht.orca hat result bereits ausgepackt.
-    try:
-        memory = naht.orca("diagnostics", "memory")
-    except (Abbruch, OSError) as exc:
-        _terminal_sperrt(terminale[0], f"L1: diagnostics memory gescheitert: {exc}")
-    if not isinstance(memory, dict) or not isinstance(memory.get("worktrees"), list):
-        _terminal_sperrt(terminale[0], "L1: diagnostics worktrees nicht lesbar")
-    sitzungen = []
-    for worktree in memory["worktrees"]:
-        if not isinstance(worktree, dict) or not isinstance(worktree.get("sessions"), list):
-            _terminal_sperrt(terminale[0], "L1: diagnostics sessions nicht lesbar")
-        for sitzung in worktree["sessions"]:
-            if not isinstance(sitzung, dict) or not isinstance(sitzung.get("sessionId"), str):
-                _terminal_sperrt(terminale[0], "L1: diagnostics sessionId nicht lesbar")
-            sitzungen.append(sitzung)
+        _start_terminal_lokal_pruefen(terminal)
+    # diagnostics memory: result.worktrees[].sessions[].sessionId/pid (E13).
+    sitzungen = _start_terminal_sitzungen(naht, terminale[0])
 
     def einordnen(terminal):
-        passend = [s for s in sitzungen if s["sessionId"] == terminal["ptyId"]]
-        if len(passend) != 1 or type(passend[0].get("pid")) is not int or passend[0]["pid"] <= 0:
-            _terminal_sperrt(terminal, "L1: keine eindeutige Shell-PID")
-        pid = passend[0]["pid"]
+        pid = _start_terminal_pid(terminal, sitzungen)
         _start_terminal_bild(naht, terminal, ordner)
-        start = _start_terminal_prozess(naht, terminal, pid)
+        start = _start_terminal_prozess(naht, terminal, pid, ordner)
         return terminal, pid, start
 
     eingeordnet = [einordnen(terminal) for terminal in terminale]
@@ -3806,7 +3952,7 @@ def _leere_terminals_schliessen(naht, ordner, nur_pruefen=False):
         passend = [t for t in frisch if t.get("handle") == vorher["handle"]]
         if len(passend) != 1:
             _terminal_sperrt(vorher, "L0: Terminal beim Zweitlesen nicht eindeutig vorhanden")
-        lokal_pruefen(passend[0])
+        _start_terminal_lokal_pruefen(passend[0])
         terminal, neuer_pid, neuer_start = einordnen(passend[0])
         if (terminal["ptyId"] != vorher["ptyId"] or neuer_pid != pid or neuer_start != start):
             _terminal_sperrt(terminal, "L1: Shell-Prozess inzwischen ausgetauscht")
@@ -7363,45 +7509,9 @@ class _FernOrdnerFehlt(Abbruch):
         self.umgebung, self.abwesend = umgebung, abwesend
 
 
-def _fern_namen(funktionen):
-    """Transitive Modul-Namen inklusive Unterstrich-Namen und verschachteltem Code.
-
-    Der Vertrag wird aus dem versendenden Code abgeleitet, nicht als zweite Liste gepflegt.
-    Funktionen/Klassen des Ziel-Moduls muessen samt ihren globalen Abhaengigkeiten existieren.
-    """
-    namen, gesehen = {"Naht"}, set()
-
-    def besuchen(obj):
-        if id(obj) in gesehen:
-            return
-        gesehen.add(id(obj))
-        if inspect.isclass(obj):
-            for wert in vars(obj).values():
-                if isinstance(wert, (staticmethod, classmethod)):
-                    wert = wert.__func__
-                if inspect.isfunction(wert):
-                    besuchen(wert)
-        elif inspect.isfunction(obj):
-            def code_namen(code):
-                for name in code.co_names:
-                    if (name in globals() and name in obj.__globals__
-                            and obj.__globals__[name] is globals()[name]):
-                        namen.add(name)
-                        wert = obj.__globals__[name]
-                        if getattr(wert, "__module__", None) == __name__:
-                            besuchen(wert)
-                for konstante in code.co_consts:
-                    if inspect.iscode(konstante):
-                        code_namen(konstante)
-            code_namen(obj.__code__)
-    for funktion in funktionen:
-        besuchen(funktion)
-    return sorted(namen - {f.__name__ for f in funktionen})
-
-
 def fern_beenden(naht, args, handgriffe=None):
     nr, ort = str(args.ticket), ort_name(args.rechner)
-    funktionen = (ohne_ordner_beenden, fern_beenden_vor_ort)
+    funktionen = (fern_beenden_vor_ort,)
 
     def lauf(erlaubt):
         aufruf = (f"fern_beenden_vor_ort(Naht(), {nr!r}, {args.hans_wort!r}, "
@@ -7431,7 +7541,7 @@ def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende"):
     sha = naht.git("merge-base", "HEAD", "origin/main", **commit_cwd).stdout.strip()
     if not sha:
         raise Abbruch("Commit des Aufrufers nicht bestimmbar; nichts geaendert")
-    namen = _fern_namen(funktionen)
+    namen = [f.__name__ for f in funktionen]
     veraltet = f"Klon am Rechner {ort} veraltet: dort git pull --ff-only"
     ticket_arg = str(nr) if befehl == "neustart" else "--ticket " + str(nr)
     wort = "" if befehl == "neustart" else " mit demselben Hans-Wort"
@@ -7441,6 +7551,7 @@ def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende"):
               'ausfuehren; zuvor Orca dort starten bzw. Verbindung pruefen')
     handle, ausgabe, ergebnis_text, fehler, fehlergrund, vorher = None, [], None, None, None, None
     fernzustand = None
+    start_gescheitert = False
     fehlt_text = f"am Rechner {ort} kein Ordner zu #{nr}; nichts geaendert"
     try:
         # Vor Terminal-Anlage: Erreichbarkeit und Vollstaendigkeit ohne jede Wirkung belegen.
@@ -7459,8 +7570,8 @@ def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende"):
                   and isinstance(e.get("branch"), str) and muster.fullmatch(e["branch"])}
         agenten_aus(naht.orca("agent", "list", "--environment", umgebung),
                     "nichts geschlossen oder geraeumt", lokal=True)
-        # Beide neuen Funktionen transportieren; uebrige Bibliotheksfunktionen stammen
-        # aus dem Ziel-Klon, ohne Repository oder Zugangsdaten zu transportieren.
+        # E7: Nur Einstiegsnamen transportieren; alle Funktionen binden an den Ziel-Klon.
+        # Die Zeile waechst damit nicht mehr mit dem Quelltext der Funktionen.
         # #867 Befund 2: jede Ausnahme vor Ort wird als KS_ENDE_FEHLER-Zeile (JSON) auf stdout
         # gemeldet; stdout kommt im Terminal-tail an, ein Traceback auf stderr nicht sicher -
         # deshalb traegt nur diese Zeile den Grund des Exit 1 zurueck.
@@ -7503,7 +7614,6 @@ try:
                 + "        for _ks_name in " + repr(namen) + ": getattr(_ks_modul, _ks_name)\n"
                 + "    except (ImportError, AttributeError) as _ks_import: raise RuntimeError(" + repr(veraltet) + " + ': ' + str(_ks_import)) from None\n"
                 + "    globals().update(vars(_ks_modul))\n"
-                + "    exec(" + repr("\n".join(inspect.getsource(f) for f in funktionen)) + ")\n"
                 + "    _ks_pfade.update(_ks_ticket_pfade())\n"
                 + "    ergebnis = " + aufruf + "\n"
                 + "    print('KS_ENDE_RESULT ' + json.dumps(ergebnis, ensure_ascii=True))\n"
@@ -7548,9 +7658,15 @@ finally:
                   + f"python -c {ps(python)}; $ksExit = $LASTEXITCODE "
                   "} catch { Write-Output $_; $ksExit = 1 } "
                   'finally { Write-Output ("KS_ENDE_EXIT " + $ksExit) } }')
-        antwort = naht.orca("terminal", "create", "--environment", umgebung,
-                            "--worktree", "path:" + klon, "--shell", "powershell.exe",
-                            "--command", befehl)
+        try:
+            antwort = naht.orca("terminal", "create", "--environment", umgebung,
+                                "--worktree", "path:" + klon, "--shell", "powershell.exe",
+                                "--command", befehl)
+        except OrcaAusfall as exc:
+            # Nur der lokale OSError beim Prozessstart belegt: kein Terminal entstanden.
+            # Exit-/JSON-/Zeitfehler koennen nach einer Wirkung am Server eintreten.
+            start_gescheitert = isinstance(exc.__cause__, OSError)
+            raise
         handle = antwort["terminal"]["handle"]
         if not isinstance(handle, str) or not handle:
             raise Abbruch("Terminal-Anlage ohne handle")
@@ -7621,8 +7737,10 @@ finally:
             # Ticket-Kommentar 7661277935: "teilweise geaendert" wird geprueft statt vermutet -
             # Orca-Registrierung/Issue nachlesen; Git/Pfade nur aus dem Fern-Beleg benennen.
             teil = fern_teilzustand(naht, umgebung, nr, vorher, fernzustand) + "\n"
-        text = ("Fern-Abschluss fehlgeschlagen; nach Terminal-Anlage Zustand ggf. teilweise "
-                f"geaendert: {fehler}\n{teil}{ort}-Ausgabe:\n" + "\n".join(ausgabe) + "\n" + ersatz)
+        lage = ("vor Terminal-Anlage; nichts geaendert" if start_gescheitert else
+                "nach Terminal-Anlage Zustand ggf. teilweise geaendert")
+        text = (f"Fern-Abschluss fehlgeschlagen; {lage}: {fehler}\n{teil}{ort}-Ausgabe:\n"
+                + "\n".join(ausgabe) + "\n" + ersatz)
         if fehlergrund == "Abbruch: " + fehlt_text:
             if (not isinstance(fernzustand, dict) or "fehler" in fernzustand
                     or not isinstance(fernzustand.get("ordnerlos"), list)
@@ -8931,6 +9049,8 @@ def starten(naht, args):
         if start_warnungen:
             raise Abbruch(f"{exc}\nWARNUNG: " + "; ".join(start_warnungen)) from exc
         raise
+    if not worker:
+        warnungen.extend(_start_anfang_festhalten(naht, ordner))
     hinweise = [w for w in start_warnungen + warnungen if w.startswith("HINWEIS:")]
     warnungen = [w for w in start_warnungen + warnungen if not w.startswith("HINWEIS:")]
     if warnungen:
@@ -9455,8 +9575,7 @@ def fern_neustart(naht, args, sitzung):
               f"{args.rolle!r}, {starter_ticket!r}, {args.pruefen!r}, {ort!r})")
     try:
         text = fern_lauf(naht, args.rechner, args.nr,
-                         [fern_neustart_vor_ort, neustart_plan, neustart_eintraege,
-                          neustart_frisch, neustart_ausfuehren],
+                         [fern_neustart_vor_ort],
                          aufruf, ort, befehl="neustart")
     except _FernOrdnerFehlt as exc:
         # E5: nur der Aufrufer liest die volle Fernsicht. Neustart hat keinen ordnerlosen Kern.

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import warnings
 from contextlib import contextmanager
+from datetime import timedelta
 from types import SimpleNamespace
 
 import cockpit_quellen as cq
@@ -2826,7 +2827,9 @@ def _e4_wartende():
         (6150, 'Eintrag ohne Zeitstempel', 'Noch gewünscht?', 'Nichts Neues.', ['wartet-auf-hans'], None, None),
     ]
     felder = ('nr', 'titel', 'frage', 'stand_notiz', 'marken', 'zuletzt_aktiv', 'alter_tage')
-    eintraege = [dict(zip(felder, w, strict=True), url=f'https://github.com/Hans-Henschel/kalter-stern/issues/{w[0]}') for w in roh]
+    # W15 E5 / Auftrag Runde 4 n: neue nullable Pflichtfelder, keine Aenderung der #5201-Testdaten sonst.
+    eintraege = [dict(zip(felder, w, strict=True), kurz_text=None, kurz_aktuell=None,
+                     url=f'https://github.com/Hans-Henschel/kalter-stern/issues/{w[0]}') for w in roh]
     return {'anzahl': 5, 'aelteste_tage': 71, 'eintraege': eintraege}
 
 
@@ -2867,6 +2870,28 @@ def _e4_daten(e2):
     finally:
         for pfad, inhalt in original.items():
             pfad.write_bytes(inhalt)
+
+
+def test_ohne_kurzfeld_kein_datensatz_im_attribut(e2):
+    """W15 Runde 5 p: leeres kurzfeld darf nicht den ganzen Datensatz lesen.
+
+    Naechster: test_e4_kein_feld_fehlt_gegenueber_vorher prueft Quellwerte,
+    nicht ungewollte JSON-Kopien im data-kurz-Attribut. Echte Glance-Ausgabe,
+    kein Vorlagenausdruck als Attrappe; keine Modell- oder Live-Daten-Probe.
+    """
+    with _e4_daten(e2):
+        for slug in E4_SEITEN:
+            dom, zeilen = _e4_liste(e2, slug, 5)
+            assert not dom.select('[data-kurz]'), f'{slug}: leerer Kurzfeldpfad liest Datensatz'
+            assert all(_glatt(z.select_one('summary .dl-kurz')) for z in zeilen.values())
+    # Gefuellte Bindung muss erhalten bleiben: Fixture enthaelt aktuelle Kurzsaetze.
+    dom = e2.dom('hg_tab-detail')
+    # _handgriffe prueft bewusst auch fehlende optionale Kurzfelder (Altbestand).
+    erwartet = {i: z['kurz_text'] for i, z in enumerate(e2.zeilen)
+                if 'kurz_text' in z and z['kurz_text']}
+    assert erwartet, 'Handgriffe-Fixture muss echte Kurzsaetze abdecken'
+    ist = {int(z['data-pos']): z['data-kurz'] for z in dom.select('.dl-eintrag[data-kurz]')}
+    assert ist == erwartet
 
 
 def _e4_dom(e2, slug):
@@ -3503,3 +3528,1442 @@ def test_messskript_versteht_e4_ohne_ausgabepfad(tmp_path, monkeypatch, capsys):
     assert code == 0 and len(berichte) == 1, (code, berichte)
     assert berichte[0].read_text(encoding='utf-8').startswith('# Messung E4'), berichte[0].name
     capsys.readouterr()
+
+
+# ===========================================================================
+# W14 E5: Protokolle und Halte-Tafel (Test und Bauer halten sich daran)
+#   Seiten       hp_kpi-detail, hz_prot-detail (dieselbe Liste und dieselben Kopfkarten), ht_tafel-detail.
+#                Nur die Detailseiten; Startseiten-Kacheln und die Optionen der Wartenden-Seiten bleiben unverändert.
+#   Heute auf ht_tafel-detail (Quelle: nur halte.json; keine Stellungen): Detail-Kopf, dann zwei Aufzählungen
+#                „offene Tickets und Zustand unbekannt“ (ticket_offen nicht false) und „geschlossene Tickets“; je
+#                Aufzählung erst daten.handgriffe, dann daten.protokolle in Quellreihenfolge (ungekürzt; die 292 sind
+#                247 Protokolle + 45 Handgriffe). Je Punkt: Link „#<nr> · Original“, text (Handgriff) bzw.
+#                frage · wahl (Protokoll), „Zustand unbekannt“, Abhak-Befehl mit --zeile (Kommentar-Nummer aus url) und
+#                --wortlaut "…" samt „(nur Befehlstext, ID und Wortlaut am Original prüfen)“.
+#   Liste hp/hz  Baustein detail-liste (liste: true): reihe daten.protokolle, gruppen daten.gruppen.protokolle
+#                (je Ticket, Titel oder „Titel nicht abrufbar“, data-anzahl), button.dl-ansicht ticket|alter wie bei den
+#                Handgriffen („Nach Ticket“, „Alle nach Alter“). Spaltenköpfe „Alter“, „Frage“, „Gewählt“.
+#   Eintrag      details.dl-eintrag[data-nr][data-pos=Platz in daten.protokolle]; summary: .dl-alter (Worte wie E4),
+#                .dl-ticket „#<nr>“, .dl-kurz, .dl-marke (wie Handgriffe: „Rohtext“ / „Kurzfassung veraltet“ / keine),
+#                .dl-warum (wahl), .dl-halt (Text = genau das Halt-Wort, title enthält „Original: <halt>“),
+#                .dl-stellung (Text = genau das Stellungs-Wort, title enthält „Original: <stellung>“).
+#                Aufgeklappt Überschriften (h3) „Frage, bei der das Set angehalten hat“ (frage im Wortlaut, .dl-roh),
+#                „Gewählt (vorläufig)“, „So holst Du es zurück“, „Halt und Stellung“ (Halt-Wort und Stellungs-Wort; der
+#                Erklärsatz aus HALT_KURZ nur im title, er enthält Kürzel); Fuß: „#<nr>“, Titel, „Ticket offen“ /
+#                „Ticket geschlossen“ / „Zustand unbekannt“; a.dl-original (url). Alter, Titel, Zustand wie Handgriffe.
+#                Der Ticket-Link von heute (hz_prot: „#<nr>“ auf …/issues/<nr> ohne Kommentar-Anker) bleibt im Eintrag.
+#   Leer         frage, wahl, rueckholweg leer: „Quelle liefert dazu nichts“, nie None/null.
+#   Wörter       Halt: cockpit_quellen.HALT_KURZ (wie die Startseite), Stellung: aus → „vom Set“, semi → „vorläufig vom
+#                Set“, sonst der Rohwert. Keine zweite Liste in Vorlage oder cockpit.js. Heute tragen nur die fünf
+#                Zeilen in daten.sicht.protokolle.kurz die Wörter; kleinste Lösung: halte_auswahl hängt halt_wort,
+#                halt_tipp, stellung_wort an jede Zeile von daten.protokolle (Schema mitziehen, Felder dürfen fehlen).
+#   Reihenfolge  select.dl-reihenfolge alt (Vorgabe) | neu | nr, Wirkung wie bei den Handgriffen (Gruppen und Einträge,
+#                unbekanntes Alter hinten, nr aufsteigend).
+#   Suche        frage, wahl, rueckholweg, kurz_text, Ticket-Nummer („5002“, „#5002“), Ticket-Titel, Halt-Kürzel,
+#                Halt-Wort. Nie feste Beschriftungen.
+#   Auswahlen    Allgemeine Options-Form: auswahlen: [{id, wort, alle, feld, ...}] →
+#                select.dl-filter[data-auswahl="<id>"][aria-label="<wort>"], value '' = alle; mehrere wirken zusammen
+#                (UND) mit Suche und Reihenfolge, der Zähler zählt das Sichtbare, das automatische Neuladen merkt jede.
+#                Das bisherige filterfeld der Wartenden (select.dl-filter ohne data-auswahl) bleibt, wie es ist.
+#                id „halt“ (Wort „Halt“): jeder vorkommende Halt einmal, value = Kürzel, Text = Halt-Wort.
+#                id „ticket“ (Wort „Ticket“): '' alle, offen (ticket_offen true), zu (false), unbekannt (null);
+#                die Texte nennen „alle“, „offen“, „geschlossen“, „unbekannt“.
+#   Kopfkarten   hp/hz, in .detail-kopf: je Zahl ein Element [data-feld] mit Wort und Zahl: daten.protokolle.#
+#                („Offene Protokolle“), daten.offen_tickets.protokolle, daten.geschlossen_tickets.protokolle,
+#                daten.sicht.protokolle.unbekannt, daten.offen_gesamt, daten.handgriffe.#, aelteste_tage (in einer
+#                .dk-kennzahl mit a[href=url der ältesten Zeile] „#<nr>“). .dk-verteilung: je Halt ein Element
+#                [data-halt="<kürzel>"] mit Halt-Wort, Zahl, title „Original: <kürzel>“ und Balken .dk-balken; die Zahlen
+#                summieren sich auf die Quelle (auch geschlossene und unbekannte Tickets). Alter je Tag bleibt wie
+#                heute: „<n> Tage: <m>“, „Alter unbekannt: <m>“ (Aufklapper wie bei den Handgriffen).
+#   ht_tafel     Panel #p-ht_tafel bleibt Quelle halte (data-quelle, data-erzeugt, warn_ab_s 900). Über der Liste je
+#                Schalter ein Element [data-schalter="<schluessel>"] in Quellreihenfolge mit bezeichnung (title
+#                „Original: <schluessel>“), Stellung (an|semi|aus) und Herkunft aus tafel.json; .ks-feste „fest an, kein
+#                Schalter“ samt daten.fest_an wie auf der Startseite. Eine Quelle je Widget reicht nicht; kleinste Lösung
+#                ohne Sammler: derselbe lesende GET-Subrequest wie auf der Startseite, umgekehrt (url halte.json,
+#                subrequests tafel → tafel.json). tafel.json fehlt/ungültig: kein [data-schalter], „Bestand nicht
+#                ermittelt“; die Liste bleibt.
+#   ht Liste     flach, eine Liste über daten.handgriffe, dann daten.protokolle (data-pos = Platz in dieser Folge);
+#                Suche (wie oben, bei Handgriffen text), Reihenfolge alt | neu | nr, Auswahl „ticket“ wie oben. summary
+#                .dl-alter, .dl-ticket, .dl-kurz (text bzw. frage oder Kurzfassung), Protokolle .dl-halt. Aufgeklappt
+#                .dl-roh (text bzw. frage), Protokolle wahl; der Abhak-Befehl wie heute als <code> (einziges <code> im Eintrag) samt Hinweissatz; Fuß
+#                wie oben. Der listen_hinweis nennt „offene Tickets und Zustand unbekannt“ und „geschlossene Tickets“.
+#   Ausfall      halte fehlt/ungültig: „Bestand nicht ermittelt“ in Kopf und Panel, nie eine 0, keine Halt-Balken.
+#   Stand Tafel  Über den Schaltern ein Element [data-quelle="tafel"][data-erzeugt=erzeugt_um aus tafel.json]
+#                [data-warn-ab-s="180"] mit .ds darin samt .ks-alter; leeres erzeugt_um gilt als Ausfall der Tafel.
+#   Ordnung      Halt-Balken nach Anzahl absteigend, Gleichstand nach Halt-Wort; Gruppenkopf „1 Protokoll“ /
+#                „<n> Protokolle“ (Spaltenkopf bleibt „Frage“); im Fuß „#<nr>“ genau einmal, als Ticket-Link.
+#   Leerwert     Dynamische Auswahl: Feld leer, null oder fehlend ergibt keine Option (nur „alle“ hat value '').
+#   Rohzeilen    Der Sammler verändert übergebene Rohzeilen nicht (Wächter: test_T_LB_01, test_cockpit_bereich1.py).
+#   Kopf-Ausfall daten.ticketzustand_fehler nicht leer: auf allen drei Seiten steht in der Kopfkarte der Protokolle
+#                statt beider Zahlen „Ticket-Zustand nicht lesbar: <Grund>“ (Grund escaped), keine Zahl für offen
+#                oder geschlossen; Gesamtzahl und alle Zeilen bleiben. Ohne Fehler wie bisher.
+# ===========================================================================
+E5_PROTOKOLLE = ('hp_kpi-detail', 'hz_prot-detail')
+E5_TAFEL = 'ht_tafel-detail'
+E5_SEITEN = (*E5_PROTOKOLLE, E5_TAFEL)
+# Stand vor dem Bau E5: Zweig-HEAD beim Schreiben der Tests.
+VOR_E5 = 'de7edb09146b427ad7b07d869d4f6938b6af2b45'
+E5_XSS = 'Darf <script>window.__xss = 5</script> & <b>fett</b> bleiben?'
+E5_HALTE = ('h4', 'h5', 'h7', 'start', 'beispiele', 'abschluss', 'sonstig')
+E5_STELLUNGSWORT = {'aus': 'vom Set', 'semi': 'vorläufig vom Set'}
+E5_ZU, E5_UNBEKANNT = {5003, 5010, 5011, 5012}, {5004, 5013}
+
+
+def _e5_url(nr, i):
+    return f'https://github.com/Hans-Henschel/kalter-stern/issues/{nr}#issuecomment-{40000 + i}'
+
+
+def _e5_zustand(nr):
+    return False if nr in E5_ZU else None if nr in E5_UNBEKANNT else True
+
+
+def _e5_protokolle():
+    """247 Protokolle an 39 Tickets (Bauplan Beispiel 9); Sonderfälle vorn, Zeile 1 ist allein die älteste."""
+    sonder = [  # nr, halt, stellung, alter
+        (5001, 'h4', 'aus', 12), (5002, 'h5', 'semi', 44), (5003, 'h7', 'an', 3), (5004, 'start', 'aus', 8),
+        (5001, 'beispiele', 'aus', 12), (5005, 'abschluss', 'an', 0), (5001, 'sonstig', 'semi', 1)]
+    sonder += [(5010 + i % 34, ('h4', 'h5', 'h7', 'h4')[i % 4], ('aus', 'aus', 'semi', 'an')[i % 5 % 4],
+                None if i == 17 else (i * 7) % 31) for i in range(len(sonder), 247)]
+    zeilen = []
+    for i, (nr, halt, stellung, alter) in enumerate(sonder):
+        zeilen.append({'nr': nr, 'halt': halt, 'stellung': stellung, 'alter_tage': alter,
+            'frage': f'Soll Punkt ({i}) so bleiben?', 'wahl': f'Weiter wie geplant, Weg [{i}]',
+            'rueckholweg': f'Die Zeile {{{i}}} wieder öffnen', 'url': _e5_url(nr, i),
+            'ticket_offen': _e5_zustand(nr), 'ticket_titel': None if nr == 5002 else f'Thema {nr}',
+            'kurz_text': None, 'kurz_aktuell': None})
+    zeilen[0].update(kurz_text='Kurzform zum Lagerplan', kurz_aktuell=True)
+    zeilen[4].update(kurz_text='Alte Kurzform', kurz_aktuell=False)
+    zeilen[5]['frage'] = E5_XSS
+    zeilen[6].update(wahl='', rueckholweg='')
+    assert len(zeilen) == 247 and len({z['nr'] for z in zeilen}) == 39
+    return zeilen
+
+
+def _e5_handgriffe():
+    zeilen = []
+    for i, (nr, alter) in enumerate(((5001, 6), (5003, 21), (5004, 2), (5020, 0), (5021, None), (5002, 9))):
+        zeilen.append({'nr': nr, 'text': f'Zugang ({i}) von Hand freigeben', 'befehl': f'echo Schritt {i}',
+            'warum_nur_hans': f'Nur Du hast Zugang {i}', 'alter_tage': alter, 'url': _e5_url(nr, 900 + i),
+            'ticket_offen': _e5_zustand(nr), 'ticket_titel': None if nr == 5002 else f'Thema {nr}',
+            'kurz_text': None, 'kurz_aktuell': None})
+    return zeilen
+
+
+def _e5_tafel():
+    stellungen = []
+    for i, s in enumerate(cq.tafel_konstanten()['SCHLUESSEL']):
+        stellungen.append({'schluessel': s, 'stellung': ('semi', 'an', 'aus')[i % 3],
+            'herkunft': 'Grundstellung' if i == 5 else 'Tafel', 'bezeichnung': cq.HALT_BEZEICHNUNG[s]})
+    return {'stellungen': stellungen, 'fest_an': list(cq.tafel_konstanten()['FESTE_SCHLUESSEL'])}
+
+
+@contextmanager
+def _e5_daten(e2, protokolle=None):
+    """Schreibt halte.json (echte Sammler-Ableitung) und tafel.json in den E2-Glance und stellt zurück."""
+    original = {}
+    erzeugt = bestand.datetime.now(bestand.timezone.utc).isoformat()
+    try:
+        for quelle in ('tafel', 'halte'):  # tafel zuerst: der halte-Stand ist die Übernahme-Marke
+            pfad = e2.ziel / f'assets/daten/{quelle}.json'
+            original[pfad] = pfad.read_bytes()
+            huelle = json.loads(original[pfad])
+            daten = huelle['daten']
+            if quelle == 'tafel':
+                daten.update(_e5_tafel())
+            else:
+                daten['handgriffe'], daten['protokolle'] = _e5_handgriffe(), protokolle or _e5_protokolle()
+                daten['offen_gesamt'] = len(daten['handgriffe']) + len(daten['protokolle'])
+                cq.halte_auswahl(daten)
+                daten['ticketzustand_fehler'] = None
+            bestand.ce.schema_pruefen(quelle, daten)
+            huelle.update(erzeugt_um=erzeugt, zustand='ok', fehler=None)
+            bestand.ce.json_schreiben(pfad, huelle)
+        for slug in E5_SEITEN:
+            bestand.warte_auf(_mit_stand(e2.url, slug, erzeugt), f'E5: {slug} zeigt die Fixture-Daten nicht')
+        yield erzeugt
+    finally:
+        for pfad, inhalt in original.items():
+            pfad.write_bytes(inhalt)
+
+
+def _e5_eintraege(e2, slug, zeilen):
+    dom = _e4_dom(e2, slug)
+    if dom.select_one('.detail-liste') is None:
+        _markup_fehlt('.detail-liste', slug)
+    eintraege = dom.select('.detail-liste details.dl-eintrag')
+    je_platz = {int(e['data-pos']): e for e in eintraege}
+    assert len(eintraege) == len(zeilen) == len(dom.select('.dl-eintrag')), f'{slug}: {len(eintraege)} Einträge'
+    assert sorted(je_platz) == list(range(len(zeilen))), f'{slug}: Quellplätze unvollständig oder doppelt'
+    return dom, je_platz
+
+
+def _e5_oeffnen(page, e2, slug, fehler):
+    _e4_oeffnen(page, e2, slug, fehler)
+    page.wait_for_selector(EINTRAG, state='attached')
+
+
+def _e5_wort_pruefen(element, wort, roh, fall):
+    assert element is not None, f'{fall}: Element für {roh!r} fehlt'
+    assert f'Original: {roh}' in (element.get('title') or ''), f'{fall}: title {element.get("title")!r}'
+    if wort is not None:
+        assert _glatt(element) == wort, f'{fall}: {_glatt(element)!r} statt {wort!r}'
+
+
+def _e5_passt(z, halt='', ticket='', suche=''):
+    zustand = {True: 'offen', False: 'zu', None: 'unbekannt'}[z['ticket_offen']]
+    felder = [z['frage'], z['wahl'], z['rueckholweg'], z['kurz_text'] or '', str(z['nr']), z['ticket_titel'] or '',
+              z['halt'], cq.HALT_KURZ[z['halt']][0]]
+    return ((not halt or z['halt'] == halt) and (not ticket or zustand == ticket)
+            and (not suche or any(suche.lstrip('#').casefold() in f.casefold() for f in felder)))
+
+
+def _e5_soll(zeilen, **kw):
+    return [i for i, z in enumerate(zeilen) if _e5_passt(z, **kw)]
+
+
+def test_protokolle_nach_ticket_gruppiert_alle_erreichbar(e2):
+    """Beispiel 9: beide Protokoll-Seiten zeigen alle 247 an 39 Tickets, je Ticket gruppiert, mit allen Feldern.
+
+    Nächster: test_gruppen_je_ticket_zaehlen_alle_datensaetze (nur Handgriffe);
+    nur neu: Protokolle fehlen, doppelt, am falschen Ticket, gekappt, ohne Feld oder falsch sortiert.
+    Grenze: Fixture-Daten; Lesbarkeit und Ladezeit prüft er nicht.
+    """
+    zeilen = _e5_protokolle()
+    with _e5_daten(e2):
+        for slug in E5_PROTOKOLLE:
+            dom, eintraege = _e5_eintraege(e2, slug, zeilen)
+            gruppen = dom.select(GRUPPE)
+            assert len(gruppen) == 39 and sum(int(g['data-anzahl']) for g in gruppen) == 247, slug
+            assert _statisch_ordnung(dom) == _modell_unbekannt(zeilen, 'alt')[0], f'{slug}: Vorgabe älteste zuerst'
+            koepfe = [k.get_text(strip=True) for k in dom.select('.dl-spalten > span')]
+            assert [k for k in koepfe if k in ('Alter', 'Frage', 'Gewählt')] == ['Alter', 'Frage', 'Gewählt'], koepfe
+            for gruppe in gruppen:
+                nr = int(gruppe['data-nr'])
+                kopf = _glatt(gruppe.select_one('summary'))
+                assert f'#{nr}' in kopf and ('Titel nicht abrufbar' if nr == 5002 else f'Thema {nr}') in kopf, kopf
+                assert {int(e['data-nr']) for e in gruppe.select('details.dl-eintrag')} == {nr}, f'{slug}: #{nr}'
+            for i, z in enumerate(zeilen):
+                e, fall = eintraege[i], f'{slug}, Zeile {i}'
+                summary = e.select_one('summary')
+                aktuell = z['kurz_aktuell'] is True
+                marke = [] if aktuell else ['Kurzfassung veraltet' if z['kurz_text'] else 'Rohtext']
+                assert int(e['data-nr']) == z['nr'], fall
+                assert summary.select_one('.dl-alter').get_text(strip=True) == _alterwort(z['alter_tage']), fall
+                assert summary.select_one('.dl-kurz').text.strip() == (z['kurz_text'] if aktuell else z['frage']), fall
+                assert [m.text for m in summary.select('.dl-marke')] == marke, fall
+                assert (z['wahl'] or E4_LEER) in _glatt(summary.select_one('.dl-warum')), fall
+                _e5_wort_pruefen(summary.select_one('.dl-halt'), None, z['halt'], fall)
+                _e5_wort_pruefen(summary.select_one('.dl-stellung'), None, z['stellung'], fall)
+                koerper = _koerper(e)
+                text, ueber = _glatt(koerper), [h.get_text(strip=True) for h in koerper.select('h3')]
+                for titel in ('Frage, bei der das Set angehalten hat', 'Gewählt (vorläufig)',
+                              'So holst Du es zurück', 'Halt und Stellung'):
+                    assert ueber.count(titel) == 1, f'{fall}: Überschrift {titel!r} in {ueber}'
+                assert koerper.select_one('.dl-roh').text == z['frage'], fall
+                for wert in (z['wahl'] or E4_LEER, z['rueckholweg'] or E4_LEER, cq.HALT_KURZ[z['halt']][0],
+                             E5_STELLUNGSWORT.get(z['stellung'], z['stellung']), f'#{z["nr"]}',
+                             z['ticket_titel'] or 'Titel nicht abrufbar',
+                             {True: 'Ticket offen', False: 'Ticket geschlossen', None: 'Zustand unbekannt'}[z['ticket_offen']]):
+                    assert wert in text, f'{fall}: {wert!r} fehlt aufgeklappt'
+                assert not re.search(r'\b(None|null|undefined)\b|<nil>', text + _glatt(summary)), fall
+                assert [a['href'] for a in e.select('a.dl-original')] == [z['url']], fall
+                assert not e.select('script, b.fett, .dl-kurz b'), f'{fall}: Daten als Markup'
+        fehler = []
+        with _browser() as page:
+            for slug in E5_PROTOKOLLE:
+                _e5_oeffnen(page, e2, slug, fehler)
+                assert [w for w, _ in _auswahl(page, 'select.dl-reihenfolge')] == ['alt', 'neu', 'nr'], slug
+                assert _zaehler(page) == (247, 247), slug
+                for modus in ('neu', 'nr', 'alt'):
+                    page.select_option('select.dl-reihenfolge', modus)
+                    soll = _modell(zeilen, 'nr') if modus == 'nr' else _modell_unbekannt(zeilen, modus)[0]
+                    assert _ordnung(page) == soll, f'{slug}: Reihenfolge {modus}'
+                page.click('button.dl-ansicht[data-ansicht="alter"]')
+                assert [z[0] for z in page.evaluate(JS_FLACH)] == _modell_unbekannt(zeilen, 'alt')[1], f'{slug}: flach'
+                page.click('button.dl-ansicht[data-ansicht="ticket"]')
+                assert sorted(_sichtbare_eintraege(page)) == list(range(247)), f'{slug}: nicht alle erreichbar'
+                assert page.evaluate('() => window.__xss') is None
+        assert not fehler, fehler
+
+
+def test_protokolle_nach_halt_zaehlbar_und_auswaehlbar(e2):
+    """Beispiel 9: Auswahl „Halt“ und „Ticket“ wirken zusammen mit Suche und Reihenfolge und überstehen das Neuladen.
+
+    Nächster: test_marken_auswahl_uebersteht_neuladen (ein Auswahlfeld der Wartenden);
+    nur neu: Halt nicht wählbar, zweite Auswahl überschreibt die erste, unbekannter Zustand zählt als offen oder zu,
+    Suche findet Feld oder Halt-Wort nicht, eine Auswahl ist nach dem Neuladen weg.
+    Grenze: Fixture-Daten; Neuladen über die Test-Uhr.
+    """
+    zeilen = _e5_protokolle()
+    halt_wahl, ticket_wahl = 'select.dl-filter[data-auswahl="halt"]', 'select.dl-filter[data-auswahl="ticket"]'
+    with _e5_daten(e2):
+        fehler = []
+        for slug in E5_PROTOKOLLE:
+            _e5_eintraege(e2, slug, zeilen)
+        with _browser() as page:
+            page.clock.install()
+            for slug in E5_PROTOKOLLE:
+                _e5_oeffnen(page, e2, slug, fehler)
+                for selektor, wort in ((halt_wahl, 'Halt'), (ticket_wahl, 'Ticket')):
+                    assert page.locator(f'{selektor}[aria-label="{wort}"]').count() == 1, f'{slug}: Auswahl {wort}'
+                halte = _auswahl(page, halt_wahl)
+                assert halte[0][0] == '' and sorted(halte[1:]) == sorted([k, cq.HALT_KURZ[k][0]] for k in E5_HALTE), halte
+                tickets = _auswahl(page, ticket_wahl)
+                assert [w for w, _ in tickets] == ['', 'offen', 'zu', 'unbekannt'], tickets
+                for (_, name), stamm in zip(tickets, ('alle', 'offen', 'geschlossen', 'unbekannt'), strict=True):
+                    assert stamm in name.casefold(), tickets
+                for halt in ('', *E5_HALTE):  # zählbar: jede Wahl zeigt genau die Zahl der Quelle
+                    page.select_option(halt_wahl, halt)
+                    soll = _e5_soll(zeilen, halt=halt)
+                    assert sorted(_sichtbare_eintraege(page)) == soll, f'{slug}: Halt {halt!r}'
+                    assert _zaehler(page) == (len(soll), 247), f'{slug}: Zähler {halt!r}'
+                page.select_option(halt_wahl, '')
+                for ticket in ('offen', 'zu', 'unbekannt'):
+                    page.select_option(ticket_wahl, ticket)
+                    soll = _e5_soll(zeilen, ticket=ticket)
+                    assert soll and sorted(_sichtbare_eintraege(page)) == soll, f'{slug}: Ticket {ticket}'
+                page.select_option(ticket_wahl, '')
+                for suche in ('punkt (101)', 'weg [57]', 'zeile {13}', 'lagerplan', '#5002', 'thema 5003', 'h7',
+                              'kontext-schwelle', 'einwand von gewicht'):
+                    soll = _e5_soll(zeilen, suche=suche)
+                    page.fill('input[type=search]', suche)
+                    assert soll and sorted(_sichtbare_eintraege(page)) == soll, f'{slug}: Suche {suche!r}'
+                page.fill('input[type=search]', 'so holst du')
+                assert _sichtbare_eintraege(page) == [], f'{slug}: Suche findet feste Beschriftung'
+
+                soll = _e5_soll(zeilen, halt='h5', ticket='zu', suche='weiter wie geplant')
+                assert 1 < len(soll) < 247
+                page.fill('input[type=search]', 'weiter wie geplant')
+                page.select_option(halt_wahl, 'h5')
+                page.select_option(ticket_wahl, 'zu')
+                page.select_option('select.dl-reihenfolge', 'neu')
+                page.click('button.dl-ansicht[data-ansicht="alter"]')
+                flach = [i for i in _modell_unbekannt(zeilen, 'neu')[1] if i in soll]
+                for stand in ('vor', 'nach'):
+                    assert [z[0] for z in page.evaluate(JS_FLACH)] == flach, f'{slug}: {stand} dem Neuladen'
+                    assert [page.input_value(s) for s in ('input[type=search]', halt_wahl, ticket_wahl,
+                            'select.dl-reihenfolge')] == ['weiter wie geplant', 'h5', 'zu', 'neu'], f'{slug}: {stand}'
+                    if stand == 'vor':
+                        _neu_laden(page)
+                page.evaluate('() => sessionStorage.clear()')
+        assert not fehler, fehler
+
+
+def _e5_halt_zahlen(zeilen):
+    return {h: sum(z['halt'] == h for z in zeilen) for h in E5_HALTE}
+
+
+def test_kopfkarten_protokolle(e2):
+    """Bauplan W14 E5: Kopfkarten mit offenen Zeilen, ältester Zeile und Verteilung nach Halt; Ausfall ohne 0.
+
+    Nächster: test_kennzahlkarten_wartende_und_wiedervorlagen (andere Quellen, keine Halt-Balken);
+    nur neu: falsche Zahl, Summe ungleich Quelle, Halt als Kürzel, älteste Zeile ohne Link, bei Ausfall „0“.
+    Grenze: Fixture-Daten; Balkenlängen und Eindruck prüft er nicht.
+    """
+    zeilen = _e5_protokolle()
+    zahlen = {'daten.protokolle.#': 247, 'daten.offen_gesamt': 253, 'daten.handgriffe.#': 6,
+              'daten.offen_tickets.protokolle': sum(z['ticket_offen'] is True for z in zeilen),
+              'daten.geschlossen_tickets.protokolle': sum(z['ticket_offen'] is False for z in zeilen),
+              'daten.sicht.protokolle.unbekannt': sum(z['ticket_offen'] is None for z in zeilen)}
+    assert sum(list(zahlen.values())[3:]) == 247
+    with _e5_daten(e2):
+        for slug in E5_PROTOKOLLE:
+            kopf = _e4_dom(e2, slug).select_one('.detail-kopf')
+            for pfad, zahl in zahlen.items():
+                text = _glatt(_feld(kopf, pfad, slug))
+                assert _hat_zahl(text, zahl) and re.search(r'[A-Za-zÄÖÜäöü]{3}', text), f'{slug}: {pfad}: {text!r}'
+            alt = _feld(kopf, 'aelteste_tage', slug)
+            assert _hat_zahl(_glatt(alt), 44), f'{slug}: {_glatt(alt)!r}'
+            karte = alt if 'dk-kennzahl' in alt.get('class', []) else alt.find_parent(class_='dk-kennzahl')
+            assert karte is not None and [a.get_text(strip=True) for a in
+                karte.select(f'a[href="{zeilen[1]["url"]}"]')] == ['#5002'], f'{slug}: älteste Zeile'
+            balken = kopf.select('.dk-verteilung [data-halt]')
+            assert sorted(b['data-halt'] for b in balken) == sorted(E5_HALTE), f'{slug}: {len(balken)} Halt-Balken'
+            summe = 0
+            for b in balken:
+                halt, text = b['data-halt'], _glatt(b)
+                wort, zahl = cq.HALT_KURZ[halt][0], _e5_halt_zahlen(zeilen)[halt]
+                assert wort in text and _hat_zahl(text, zahl), f'{slug}: {halt}: {text!r}'
+                assert f'Original: {halt}' in (b.get('title') or ''), f'{slug}: {halt} ohne Original'
+                assert b.select_one('.dk-balken') is not None, f'{slug}: {halt} ohne Balken'
+                summe += zahl
+            assert summe == 247
+        with _quelle_ersetzt(e2, 'halte', None):
+            for slug in E5_SEITEN:
+                def ausgefallen(slug=slug):
+                    dom = _e4_dom(e2, slug)
+                    kopf = dom.select_one('.detail-kopf')
+                    return dom if kopf is not None and not kopf.get('data-erzeugt') else None
+                dom = bestand.warte_auf(ausgefallen, f'{slug}: Ausfall nicht übernommen')
+                kopf = dom.select_one('.detail-kopf')
+                assert 'Bestand nicht ermittelt' in _glatt(kopf), f'{slug}: Kopf {_glatt(kopf)[-200:]!r}'
+                assert 'Bestand nicht ermittelt' in _glatt(dom.select_one('[id^="p-"]')), slug
+                assert not dom.select('[data-halt], .dl-eintrag'), slug
+                assert not [b for b in kopf.select('.dk-kennzahl b') if b.get_text(strip=True).startswith('0')], slug
+                assert not re.search(r'\b0 von 0\b', _glatt(dom)), slug
+
+
+def test_halte_tafel_zeigt_schalter_und_alle_zeilen(e2):
+    """Bauplan W14 E5: oben Schalter und feste Halte, darunter alle 253 Zeilen mit Befehl, Suche und Reihenfolge.
+
+    Nächster: test_tafel_bereich2_gerendert_und_z2 (Startseiten-Kachel; Detailseite nur ohne tafel.json);
+    nur neu: Detailseite ohne Stellungen, Zeile fehlt oder verliert Text/Befehl, Suche/Reihenfolge wirkungslos,
+    Ausfall der Tafel nimmt die Zeilen mit oder zeigt alte Schalter.
+    Grenze: Fixture-Daten.
+    """
+    zeilen = _e5_handgriffe() + _e5_protokolle()
+    tafel = _e5_tafel()
+    with _e5_daten(e2):
+        dom = _e4_dom(e2, E5_TAFEL)
+        panel = dom.select_one('#p-ht_tafel')
+        assert panel['data-quelle'] == 'halte' and panel['data-warn-ab-s'] == '900'
+        schalter = panel.select('[data-schalter]')
+        assert [s['data-schalter'] for s in schalter] == [s['schluessel'] for s in tafel['stellungen']], (
+            f'{E5_TAFEL}: {len(schalter)} Schalter')
+        for element, soll in zip(schalter, tafel['stellungen'], strict=True):
+            text = _glatt(element)
+            for wert in (soll['bezeichnung'], soll['herkunft']):
+                assert wert in text, f'Schalter {soll["schluessel"]}: {wert!r} fehlt in {text!r}'
+            assert re.search(rf'\b{soll["stellung"]}\b', text), f'Schalter {soll["schluessel"]}: Stellung in {text!r}'
+            assert element.select_one(f'[title*="Original: {soll["schluessel"]}"]') is not None or (
+                f'Original: {soll["schluessel"]}' in element.get('title', '')), soll['schluessel']
+        feste = _glatt(panel.select_one('.ks-feste'))
+        assert all(w in feste for w in ('fest an, kein Schalter', *tafel['fest_an'])), feste
+        _, eintraege = _e5_eintraege(e2, E5_TAFEL, zeilen)
+        assert not panel.select('.dl-gruppe'), 'flache Liste erwartet'
+        folge = [n for n in panel.descendants if getattr(n, 'attrs', None) is not None
+                 and ('data-schalter' in n.attrs or 'detail-liste' in n.attrs.get('class', []))]
+        assert 'data-schalter' in folge[0].attrs and 'data-schalter' not in folge[-1].attrs, 'Schalter nicht oben'
+        for i, z in enumerate(zeilen):
+            e, fall = eintraege[i], f'ht_tafel, Platz {i}'
+            koerper = _koerper(e)
+            roh = z.get('text', z.get('frage'))
+            assert koerper.select_one('.dl-roh').text == roh, fall
+            text = _glatt(koerper)
+            if 'frage' in z:
+                assert (z['wahl'] or E4_LEER) in text, f'{fall}: Wahl fehlt'
+                _e5_wort_pruefen(e.select_one('summary .dl-halt'), cq.HALT_KURZ[z['halt']][0], z['halt'], fall)
+            befehl = (f'python scripts/halte_tafel.py abhaken --ticket {z["nr"]} --zeile '
+                      f'{z["url"].rsplit("issuecomment-", 1)[1]} --wortlaut "…"')
+            assert [c.text for c in e.select('code')] == [befehl], fall
+            assert '(nur Befehlstext, ID und Wortlaut am Original prüfen)' in text, fall
+            assert [a['href'] for a in e.select('a.dl-original')] == [z['url']], fall
+        seite = _glatt(dom)
+        assert 'offene Tickets und Zustand unbekannt' in seite and 'geschlossene Tickets' in seite
+        assert not dom.select('form')
+        fehler = []
+        with _browser() as page:
+            _e5_oeffnen(page, e2, E5_TAFEL, fehler)
+            assert [w for w, _ in _auswahl(page, 'select.dl-reihenfolge')] == ['alt', 'neu', 'nr']
+            assert page.evaluate(JS_PLAETZE) == _modell_unbekannt(zeilen, 'alt')[1], 'Vorgabe älteste zuerst'
+            page.select_option('select.dl-reihenfolge', 'neu')
+            assert page.evaluate(JS_PLAETZE) == _modell_unbekannt(zeilen, 'neu')[1]
+            page.select_option('select.dl-reihenfolge', 'nr')
+            assert page.evaluate(JS_PLAETZE) == sorted(range(len(zeilen)), key=lambda i: (zeilen[i]['nr'], i))
+            for suche, soll in (('zugang (3)', [3]), ('punkt (101)', [107])):
+                page.fill('input[type=search]', suche)
+                assert _sichtbare_eintraege(page) == soll, suche
+            page.fill('input[type=search]', '')
+            page.select_option('select.dl-filter[data-auswahl="ticket"]', 'zu')
+            assert sorted(_sichtbare_eintraege(page)) == [i for i, z in enumerate(zeilen) if z['ticket_offen'] is False]
+        assert not fehler, fehler
+        with _quelle_ersetzt(e2, 'tafel', None):
+            def ohne_tafel():
+                dom = _e4_dom(e2, E5_TAFEL)
+                return dom if not dom.select('[data-schalter]') and 'Bestand nicht ermittelt' in _glatt(dom) else None
+            dom = bestand.warte_auf(ohne_tafel, 'Tafel-Ausfall nicht übernommen')
+            assert len(dom.select('.detail-liste .dl-eintrag')) == len(zeilen), 'Zeilen mit der Tafel verschwunden'
+
+
+E5_MARKE = re.compile(r'Soll Punkt \((\d+)\)|Zugang \((\d+)\) von|__xss = 5')
+
+
+def _e5_marke(text):
+    """Zeilen-Kennung aus frage bzw. text: heute und danach gezeigt; die Tabelle heute linkt nur aufs Ticket."""
+    treffer = E5_MARKE.search(text)
+    return treffer[0] if treffer else None
+
+
+def _e5_behaelter(dom):
+    """Je Kennung die Knoten einer Quellzeile (heute li oder tr samt Zusatzzeile, danach details.dl-eintrag)."""
+    je = {}
+    for eintrag in dom.select('[id^="p-"] li, [id^="p-"] tr, [id^="p-"] details.dl-eintrag'):
+        marke = _e5_marke(_glatt(eintrag))
+        if marke is None or eintrag.find_parent('details', class_='dl-eintrag') is not None:
+            continue
+        knoten = je.setdefault(marke, [])
+        knoten.append(eintrag)
+        if eintrag.name == 'tr':
+            for folge in eintrag.find_next_siblings('tr'):
+                if 'detail-zusatz' not in folge.get('class', []):
+                    break
+                knoten.append(folge)
+    return je
+
+
+def _e5_text(knoten):
+    """Sichtbarer und zugeklappter Text samt Tooltips."""
+    teile = []
+    for n in knoten:
+        teile.append(_glatt(n))
+        teile += [t['title'] for t in [n, *n.select('[title]')] if t.get('title')]
+    return ' '.join(' '.join(teile).split())
+
+
+def _e5_formen(feld, z):
+    """Zulässige Schreibweisen eines Quellwerts, heutige wie künftige (Wort, „Original: …“)."""
+    wert = z[feld]
+    if feld == 'alter_tage':
+        return [_alterwort(wert), f'alter_tage {wert}']
+    if feld == 'nr':
+        return [f'#{wert}', f'nr {wert}']
+    if feld == 'halt':
+        return [f'halt {wert}', wert, cq.HALT_KURZ[wert][0], f'Original: {wert}']
+    if feld == 'stellung':
+        return [f'stellung {wert}', E5_STELLUNGSWORT.get(wert, wert), f'Original: {wert}']
+    return [' '.join(wert.split())]
+
+
+def _e5_steht(feld, z, knoten):
+    text = _e5_text(knoten)
+    if any(re.search(rf'(?<![\w.]){re.escape(f)}(?!\d)', text) for f in _e5_formen(feld, z)):
+        return True
+    # Die Tabelle heute nennt Alter und Stellung nur als nackte Zelle.
+    return feld in ('alter_tage', 'stellung') and str(z[feld]) in [
+        c.get_text(strip=True) for n in knoten for c in n.select('td')]
+
+
+def test_e5_kein_feld_fehlt_gegenueber_vorher(e2, tmp_path):
+    """Bauplan W14 E5: jeder heute auf den drei Seiten gezeigte Wert steht nach dem Umbau noch da.
+
+    Absicherung: darf grün sein. Nächster: test_e4_kein_feld_fehlt_gegenueber_vorher (andere Seiten);
+    nur neu: eine der drei Seiten verliert je Zeile Feld, Link oder Befehl, oder eine Summe bzw. Halt-/Alterszahl.
+    Vorher = Commit VOR_E5 auf denselben Daten, je Zeile verglichen (Zuordnung über frage bzw. text).
+    Ausnahme: eine veraltete Kurzfassung darf wegfallen (Beispiel 6: dann gilt der Rohtext).
+    Grenze: Fixture-Daten.
+    """
+    alt = tmp_path / 'alt-vorlage'
+    shutil.copytree(ECHTE_VORLAGE, alt)
+    for pfad in ('glance.yml', 'assets/cockpit.css', 'assets/cockpit.js'):
+        inhalt = subprocess.run(['git', 'show', f'{VOR_E5}:tools/cockpit/{pfad}'], cwd=bestand.ROOT,
+            capture_output=True, check=True, timeout=60, stdin=subprocess.DEVNULL, **verborgen_kwargs()).stdout
+        (alt / pfad).write_bytes(inhalt)
+    protokolle = _e5_protokolle()
+    alle = _e5_handgriffe() + protokolle
+    fehlt, gefunden = [], {}
+    with _e5_daten(e2) as erzeugt, _vorlage(alt), \
+            bestand.glance_starten(tmp_path / 'alt-lauf', False) as (alt_url, alt_ziel):
+        for p in (e2.ziel / 'assets/daten').glob('*.json'):
+            shutil.copyfile(p, alt_ziel / 'assets/daten' / p.name)
+        for slug in E5_SEITEN:
+            vorher = _dom(bestand.warte_auf(_mit_stand(alt_url, slug, erzeugt), f'{slug}: Vorher-Stand ohne Daten'))
+            nachher = _e4_dom(e2, slug)
+            gefunden[slug] = 0
+            je_davor, je_danach = _e5_behaelter(vorher), _e5_behaelter(nachher)
+            for i, z in enumerate(alle if slug == E5_TAFEL else protokolle):
+                marke = _e5_marke(z.get('text', z.get('frage')))
+                davor, danach = je_davor.get(marke, []), je_danach.get(marke, [])
+                text_davor, text_danach = _e5_text(davor), _e5_text(danach)
+                if davor and not danach:
+                    fehlt.append(f'{slug}, Zeile {i}: ganze Zeile')
+                    continue
+                felder = ['nr', 'halt', 'stellung', 'alter_tage', 'frage', 'wahl', 'rueckholweg', 'text',
+                          'ticket_titel', 'kurz_text']
+                for feld in felder:
+                    if z.get(feld) in (None, '') or (feld == 'kurz_text' and z['kurz_aktuell'] is not True):
+                        continue
+                    if _e5_steht(feld, z, davor):
+                        gefunden[slug] += 1
+                        if not _e5_steht(feld, z, danach):
+                            fehlt.append(f'{slug}, Zeile {i}: {feld} = {z[feld]!r}')
+                for befehl in (c.text for n in davor for c in n.select('code')):
+                    if befehl not in [c.text for n in danach for c in n.select('code')]:
+                        fehlt.append(f'{slug}, Zeile {i}: Befehl')
+                if z['ticket_offen'] is None and 'Zustand unbekannt' in text_davor:
+                    if 'Zustand unbekannt' not in text_danach:
+                        fehlt.append(f'{slug}, Zeile {i}: Zustand unbekannt')
+            text_alt, links = _e4_sichtbar(str(vorher))
+            text_neu, neue_links = _e4_sichtbar(str(nachher))
+            fehlt += [f'{slug}: Link {h}' for h in sorted(links - neue_links) if h.startswith('http')]
+            for muster in (r'\b\d+ Tage: \d+', r'Alter unbekannt: \d+'):
+                fehlt += [f'{slug}: „{s}“' for s in sorted(set(re.findall(muster, text_alt)))
+                          if not re.search(re.escape(s) + r'(?!\d)', text_neu)]
+            for halt, zahl in re.findall(r'\b(h4|h5|h7|start|beispiele|abschluss|sonstig): (\d+)', text_alt):
+                balken = nachher.select(f'[data-halt="{halt}"]')
+                if not (balken and _hat_zahl(_glatt(balken[0]), int(zahl))) and f'{halt}: {zahl}' not in text_neu:
+                    fehlt.append(f'{slug}: Halt-Zahl {halt}: {zahl}')
+            for muster, pfad in ((r'Offene Protokolle (\d+)', 'daten.protokolle.#'),
+                                 (r'Offene Zeilen: (\d+)', 'daten.offen_gesamt'),
+                                 (r'Handgriffe: (\d+)', 'daten.handgriffe.#'),
+                                 (r'Älteste Tage: (\d+)', 'aelteste_tage')):
+                for zahl in re.findall(muster, text_alt):
+                    karte = nachher.select(f'[data-feld="{pfad}"]')
+                    if not (karte and _hat_zahl(_glatt(karte[0]), int(zahl))) and not re.search(
+                            muster.replace(r'(\d+)', zahl + r'(?!\d)'), text_neu):
+                        fehlt.append(f'{slug}: Summe {pfad} = {zahl}')
+    assert gefunden['hp_kpi-detail'] >= 247 * 7 and gefunden['hz_prot-detail'] >= 247 * 4 and (
+        gefunden[E5_TAFEL] >= 247 * 2), f'Testaufbau: Vorher-Stand fast leer {gefunden}'
+    assert not fehlt, f'{len(fehlt)} Angaben fehlen: {fehlt[:12]}'
+
+
+def test_kuerzel_stehen_als_wort_mit_original(e2):
+    """Beispiel 13: auf den drei Seiten stehen Halt-Kürzel und Stellung als Wort, das Original im Tooltip.
+
+    Nächster: test_kennzahlkarten_wartende_und_wiedervorlagen (Kürzel der Wiedervorlagen-Arten);
+    nur neu: h4, sonstig … sichtbar in Kopf, Zeile, Aufklapp-Teil, Auswahl oder Schalter, oder Wort ohne Original.
+    Grenze: Fixture-Daten ohne Kürzel im Freitext; Befehlstext in <code> zählt nicht.
+    """
+    zeilen = _e5_protokolle()
+    roh = re.compile(r'(?<![\w-])(h4|h5|h7|sonstig|beispiele|abschluss|start|vertretung)(?![\w-])')
+    with _e5_daten(e2):
+        for slug in E5_SEITEN:
+            dom = _e4_dom(e2, slug)
+            for weg in dom.select('details.alle-seiten, nav, script, style, code'):
+                weg.decompose()
+            text = _glatt(dom)
+            treffer = roh.search(text)
+            assert not treffer, f'{slug}: Kürzel sichtbar: {text[max(0, treffer.start() - 60):treffer.end() + 40]!r}'
+            eintraege = [e for e in dom.select('.dl-eintrag') if e.select_one('.dl-halt')]
+            assert len(eintraege) == 247, f'{slug}: {len(eintraege)} Zeilen mit Halt-Wort'
+            versatz = len(_e5_handgriffe()) if slug == E5_TAFEL else 0
+            for e in eintraege:
+                z = zeilen[int(e['data-pos']) - versatz]
+                _e5_wort_pruefen(e.select_one('.dl-halt'), cq.HALT_KURZ[z['halt']][0], z['halt'], slug)
+                if slug != E5_TAFEL:
+                    _e5_wort_pruefen(e.select_one('.dl-stellung'),
+                                     E5_STELLUNGSWORT.get(z['stellung'], z['stellung']), z['stellung'], slug)
+        fehler = []
+        with _browser() as page:
+            for slug in E5_PROTOKOLLE:
+                _e5_oeffnen(page, e2, slug, fehler)
+                namen = [name for _, name in _auswahl(page, 'select.dl-filter[data-auswahl="halt"]')]
+                assert len(namen) == 8 and not [n for n in namen if roh.search(n)], f'{slug}: {namen}'
+        assert not fehler, fehler
+
+
+# W14 E5, Funde aus dem Audit 0abc4102b8f7 (Tests vor dem Nachbessern).
+def _e5_tafelstand(e2, stand):
+    pfad = e2.ziel / 'assets/daten/tafel.json'
+    huelle = json.loads(pfad.read_text(encoding='utf-8'))
+    huelle['erzeugt_um'] = stand
+    bestand.ce.json_schreiben(pfad, huelle)
+
+
+def _e5_vor(minuten):
+    return (bestand.datetime.now(bestand.timezone.utc) - timedelta(minutes=minuten)).isoformat()
+
+
+def test_halte_tafel_nennt_alter_der_stellungen(e2):
+    """Audit: die Schalter kommen aus tafel.json, der Seitenkopf nennt nur den Stand von halte.json.
+
+    Nächster: test_tafel_browser_alterspille_und_getrennter_kopf (nur Startseiten-Kachel);
+    nur neu: alte Stellungen sehen auf der Detailseite aktuell aus; leerer Zeitstempel zeigt Schalter.
+    Grenze: Fixture-Daten; Alter 1 und 10 min gegen die echte Browser-Uhr.
+    """
+    stand_tafel = '#p-ht_tafel [data-quelle="tafel"]'
+    with _e5_daten(e2):
+        frisch = _e5_vor(1)
+        _e5_tafelstand(e2, frisch)
+
+        def mit_stand(stand):
+            def lesen():
+                dom = _e4_dom(e2, E5_TAFEL)
+                return dom if dom.select_one(f'{stand_tafel}[data-erzeugt="{stand}"]') else None
+            return lesen
+
+        dom = _e4_dom(e2, E5_TAFEL)
+        assert dom.select_one(stand_tafel), f'{E5_TAFEL}: kein Stand der Quelle tafel über den Schaltern'
+        dom = bestand.warte_auf(mit_stand(frisch), 'Tafel-Stand aus tafel.json nicht übernommen')
+        element = dom.select_one(stand_tafel)
+        assert element.get('data-warn-ab-s') == '180'
+        assert element.select_one('.ds .ks-alter') is not None, 'Stand der Tafel ohne .ds/.ks-alter'
+        folge = [n for n in dom.select_one('#p-ht_tafel').descendants if getattr(n, 'attrs', None) is not None
+                 and (n.get('data-quelle') == 'tafel' or 'data-schalter' in n.attrs)]
+        assert folge[0].get('data-quelle') == 'tafel', 'Stand steht nicht über den Schaltern'
+        fehler = []
+        with _browser() as page:
+            for stand, minuten, alt in ((frisch, 1, False), (_e5_vor(10), 10, True)):
+                if alt:
+                    _e5_tafelstand(e2, stand)
+                    bestand.warte_auf(mit_stand(stand), 'alte Tafel nicht übernommen')
+                _e5_oeffnen(page, e2, E5_TAFEL, fehler)
+                alter = page.locator(f'{stand_tafel} .ks-alter')
+                page.wait_for_function('s => document.querySelector(s).textContent !== ""',
+                                       arg=f'{stand_tafel} .ks-alter')
+                assert alter.inner_text().strip() == f'vor {minuten} min'
+                assert (page.locator(f'{stand_tafel} .ds.warn').count() == 1) is alt, f'Alter {minuten} min: Warnung'
+                assert page.locator('.detail-kopf .ds.warn').count() == 0, 'frische halte.json als alt gezeigt'
+        assert not fehler, fehler
+        _e5_tafelstand(e2, '')
+
+        def leer():
+            dom = _e4_dom(e2, E5_TAFEL)
+            panel = dom.select_one('#p-ht_tafel')
+            return dom if not panel.select('[data-schalter]') and 'Bestand nicht ermittelt' in _glatt(panel) else None
+        dom = bestand.warte_auf(leer, 'leerer Tafel-Zeitstempel gilt nicht als Ausfall')
+        assert len(dom.select('.detail-liste .dl-eintrag')) == 253, 'Zeilen mit der Tafel verschwunden'
+
+
+def _e5_wenige():
+    """Halt-Folge der Quelle absichtlich weder nach Anzahl noch bei Gleichstand nach Wort; Tickets mit 1 und mehr."""
+    halte = ['sonstig'] + ['start'] * 3 + ['abschluss'] * 2 + ['h7'] * 3 + ['h4'] * 2 + ['h5'] * 5
+    muster = _e5_protokolle()[7]
+    return [dict(muster, halt=h, nr=5100 if i == 0 else 5101 + i % 3, url=_e5_url(5100 if i == 0 else 5101 + i % 3, i),
+                 frage=f'Soll Punkt ({i}) so bleiben?', ticket_titel='Thema', ticket_offen=True)
+            for i, h in enumerate(halte)]
+
+
+def test_protokoll_kopf_und_fuss_lesbar(e2):
+    """Audit/Ansicht: Halt-Balken geordnet, Gruppenkopf zählt Protokolle, Ticket-Nummer im Fuß nur einmal.
+
+    Nächster: test_kopfkarten_protokolle (Zahlen je Halt, keine Folge);
+    nur neu: Balken in Quellfolge, „1 Frage“ im Gruppenkopf, „#<nr>#<nr>“ im Fuß.
+    Grenze: Fixture-Daten.
+    """
+    zeilen = _e5_wenige()
+    anzahl = {}
+    for z in zeilen:
+        anzahl[z['nr']] = anzahl.get(z['nr'], 0) + 1
+    assert 1 in anzahl.values() and max(anzahl.values()) > 1
+    funde = []
+    with _e5_daten(e2, zeilen):
+        for slug in E5_PROTOKOLLE:
+            dom, eintraege = _e5_eintraege(e2, slug, zeilen)
+            balken = [b['data-halt'] for b in dom.select('.detail-kopf .dk-verteilung [data-halt]')]
+            if balken != ['h5', 'h7', 'start', 'h4', 'abschluss', 'sonstig']:
+                funde.append(f'{slug}: Balkenfolge {balken}')
+            for gruppe in dom.select(GRUPPE):
+                n, kopf = anzahl[int(gruppe['data-nr'])], _glatt(gruppe.select_one('summary'))
+                wort = 'Protokoll' if n == 1 else 'Protokolle'
+                if not re.search(rf'(?<!\d){n} {wort}\b', kopf):
+                    funde.append(f'{slug}: Gruppenkopf {kopf!r} ohne „{n} {wort}“')
+            spalten = [k.get_text(strip=True) for k in dom.select('.dl-spalten > span')]
+            if 'Frage' not in spalten:
+                funde.append(f'{slug}: Spaltenköpfe {spalten}')
+            for i, z in enumerate(zeilen):
+                fuss = eintraege[i].select_one('footer')
+                nummer = f'#{z["nr"]}'
+                ziel = f'https://github.com/Hans-Henschel/kalter-stern/issues/{z["nr"]}'
+                links = [a.get_text(strip=True) for a in fuss.select(f'a[href="{ziel}"]')]
+                if fuss.get_text().count(nummer) != 1 or links != [nummer]:
+                    funde.append(f'{slug}, Zeile {i}: Fuß {_glatt(fuss)!r}, Ticket-Links {links}')
+    assert not funde, f'{len(funde)} Funde, die ersten: {funde[:6]}'
+
+
+E5_LAGEN = [{'was': 'Erster', 'lage': 'gelb'}, {'was': 'Leer', 'lage': ''}, {'was': 'Null', 'lage': None},
+            {'was': 'Fehlt'}, {'was': 'Letzter', 'lage': 'rot'}]
+
+
+@pytest.fixture(scope='module')
+def e5_probe(tmp_path_factory):
+    """Eine Probe-Seite mit dynamischer Auswahl auf einem lückenhaften Feld (Muster probe)."""
+    tmp = tmp_path_factory.mktemp('w14-e5-probe')
+    vorlage = tmp / 'vorlage'
+    shutil.copytree(ECHTE_VORLAGE, vorlage)
+    zeilen = (vorlage / 'glance.yml').read_text(encoding='utf-8').splitlines()
+    start = zeilen.index(f'    slug: {E3B_LANG}')
+    assert zeilen[start + 1].startswith('    columns:'), 'Probe-Aufbau: columns-Zeile'
+    zeilen[start + 1] = _probe_optionen('o_sy_dienste', reihe='daten.lagen', gruppen='', rohfeld='was', kurzfeld='',
+        kurzstand='', klartext=True, wort_ein='Fall', wort_mehr='Fälle', wort_zaehler='Fällen', suchfelder=['was'],
+        sortfelder=_sortfelder([('a', 'Text von A', 'was', 'text', 'auf')]),
+        auswahlen=[{'id': 'lage', 'wort': 'Lage', 'alle': 'alle Lagen', 'feld': 'lage'}])
+    (vorlage / 'glance.yml').write_text('\n'.join(zeilen) + '\n', encoding='utf-8')
+    with _vorlage(vorlage), bestand.glance_starten(tmp / 'lauf', True) as (url, ziel):
+        erzeugt = bestand.datetime.now(bestand.timezone.utc).isoformat()
+        pfad = ziel / 'assets/daten/system.json'
+        huelle = json.loads(pfad.read_text(encoding='utf-8'))
+        huelle['daten']['lagen'] = E5_LAGEN
+        huelle['erzeugt_um'] = erzeugt
+        bestand.ce.json_schreiben(pfad, huelle)
+        bestand.warte_auf(_mit_stand(url, E3B_LANG, erzeugt), 'E5-Probe zeigt die Probe-Daten nicht')
+        yield url
+
+
+def test_auswahl_ohne_leere_option(e5_probe):
+    """Audit: ein leeres Feld erzeugt eine zweite Option mit value '' neben „alle“.
+
+    Nächster: test_protokolle_nach_halt_zaehlbar_und_auswaehlbar (Halt ist dort nie leer);
+    nur neu: leere, „alle“ gleichende Option bei leerem, null oder fehlendem Feld.
+    Grenze: Probe-Seite; Auswahl mit festen `werte` (Ticket) ist nicht betroffen.
+    """
+    fehler = []
+    with _browser() as page:
+        page.on('pageerror', lambda e: fehler.append(str(e)))
+        page.goto(f'{e5_probe}/{E3B_LANG}')
+        page.wait_for_selector('.dl-bedienung:not([hidden])')
+        wahl = 'select.dl-filter[data-auswahl="lage"]'
+        optionen = _auswahl(page, wahl)
+        assert optionen == [['', 'alle Lagen'], ['gelb', 'gelb'], ['rot', 'rot']], f'Optionen: {optionen}'
+        page.select_option(wahl, 'gelb')
+        assert _sichtbare_eintraege(page) == [0]
+        page.select_option(wahl, '')
+        assert sorted(_sichtbare_eintraege(page)) == list(range(5)), 'Einträge ohne Wert unter „alle“ verschwunden'
+    assert not fehler, fehler
+
+
+# ---------------------------------------------------------------- Nachtrag 01fc33285634
+
+def test_e5_kopf_nennt_unlesbaren_ticketzustand(e2):
+    """Bauplan W14, Beispiel 9: unlesbarer Ticket-Zustand steht mit Grund im Kopf, nicht als „0 an … Tickets“.
+
+    Nächster: test_ticketzustand_unlesbar_ist_keine_null (nur die Handgriffe-Köpfe);
+    nur neu: die E5-Kopfkarte zeigt bei Abfrage-Fehler „0 an offenen · 0 an geschlossenen Tickets“ wie gemessen.
+    Grenze: Fixture-Daten; der Sammler-Weg zum Fehlerfeld und das Aussehen sind nicht geprüft.
+    """
+    grund = 'gh <b>nicht</b> & erreichbar'
+    meldung = f'Ticket-Zustand nicht lesbar: {grund}'
+    zahlwort = re.compile(r'\d+ an (?:offenen|geschlossenen) Tickets')
+
+    def stand(slug):
+        dom = _e4_dom(e2, slug)
+        karte = dom.select_one('.detail-kopf [data-feld="daten.protokolle.#"]')
+        assert karte is not None, f'{slug}: Kopfkarte der Protokolle fehlt'
+        return dom, karte
+
+    funde, zeilenzahl = [], {}
+    with _e5_daten(e2):
+        for slug in E5_SEITEN:
+            dom, karte = stand(slug)
+            text = _glatt(karte)
+            assert len(zahlwort.findall(text)) == 2 and 'nicht lesbar' not in text, f'{slug}: ohne Fehler {text!r}'
+            zeilenzahl[slug] = len(dom.select('.dl-eintrag'))
+            assert zeilenzahl[slug] >= 247, f'{slug}: {zeilenzahl[slug]} Zeilen'
+
+        pfad = e2.ziel / 'assets/daten/halte.json'
+        huelle = json.loads(pfad.read_bytes())
+        daten = huelle['daten']
+        daten['handgriffe'] = [dict(z, ticket_offen=None) for z in _e5_handgriffe()]
+        daten['protokolle'] = [dict(z, ticket_offen=None) for z in _e5_protokolle()]
+        cq.halte_auswahl(daten)
+        daten['ticketzustand_fehler'] = grund
+        bestand.ce.schema_pruefen('halte', daten)
+        huelle['erzeugt_um'] = erzeugt = bestand.datetime.now(bestand.timezone.utc).isoformat()
+        bestand.ce.json_schreiben(pfad, huelle)
+        for slug in E5_SEITEN:
+            bestand.warte_auf(_mit_stand(e2.url, slug, erzeugt), f'E5: {slug} zeigt den Abfrage-Fehler-Stand nicht')
+            dom, karte = stand(slug)
+            text = _glatt(karte)
+            if meldung not in text or karte.select_one('b b') is not None:
+                funde.append(f'{slug}: Kopfkarte ohne escaped „{meldung}“: {text!r}')
+            if zahlwort.search(_glatt(dom.select_one('.detail-kopf'))):
+                funde.append(f'{slug}: Zahl für offen/geschlossen trotz unlesbarem Zustand: {zahlwort.findall(text)}')
+            assert _hat_zahl(_glatt(karte.select_one('b')), 247), f'{slug}: Gesamtzahl {text!r}'
+            assert len(dom.select('.dl-eintrag')) == zeilenzahl[slug], f'{slug}: Zeilen fehlen'
+    assert not funde, f'{len(funde)} Funde: {funde}'
+
+# ===========================================================================
+# W14 E6: Tickets und Ideen (Test und Bauer halten sich daran)
+#   Seiten       ti_zuletzt-detail, vg_liste-detail, vg_ideen-detail; jede: .detail-kopf und .detail-liste.
+#                Nur die Detailseiten. Startseiten-Kacheln, o_ti_zuletzt, o_vg_liste, o_vg_ideen (die Probe-Seiten
+#                erben o_vg_ideen) und die Optionen der umgestellten Seiten bleiben unverändert: die neuen Optionen
+#                stehen als eigener Anker nur an den drei Detailseiten.
+#   Liste        flach (kein .dl-gruppe, kein sichtbarer button.dl-ansicht); details.dl-eintrag[data-pos=Platz in der
+#                Quellfolge]; Zähler output.dl-zaehler „<sichtbar> von <alle> <Wort>“ (Tickets, Ideen, Zählern).
+#                Mit cockpit.js steht die Liste beim Laden in der Vorgabe-Reihenfolge; fehlende Werte stehen in beiden
+#                Richtungen hinten, Gleichstand in Quellfolge. Suche, Reihenfolge und Auswahl ändern nur die Ansicht.
+#   Zeit         jede Zeit als TT.MM.(JJJJ) HH:MM in Ortszeit, nie ISO.
+#   Leer         Quellenliste leer: „Keine Einträge.“. Leeres Textfeld: „Quelle liefert dazu nichts“. Nie
+#                None/null/<nil>.
+#   Kurzfassung  (#5209: kurz_text, kurz_aktuell; beide dürfen leer sein oder ganz fehlen) gültig =
+#                kurz_aktuell true UND kurz_text nicht leer: Kurzzeile .dl-kurz. kurz_aktuell false und kurz_text nicht
+#                leer: .dl-marke „Kurzfassung veraltet“, der alte Text steht nirgends und wird nicht gesucht. Sonst
+#                weder .dl-kurz-Text noch .dl-marke. Nie „Rohtext“: der Titel ist kein Rohtext und steht immer
+#                sichtbar in der summary in .dl-titel (nie durch die Kurzfassung ersetzt).
+#   ti_zuletzt   reihe daten.zuletzt. .dl-spalten „Zuletzt aktiv“, „Ticket“, „Titel“, „Marken“. summary: .dl-alter
+#                (Zeit), a[href=url] „#<nr>“, .dl-titel, .dl-kurz, .dl-marke, je Marke ein .dl-wortmarke mit dem Wort
+#                aus define "wort" der Vorlage (laeuft → „läuft“, sonst der Rohwert; keine zweite Wortliste) und
+#                title, das „Original: <marke>“ enthält. Aufgeklappt h3 „Ticket-Text“ (text) und „Kommentare“ (alle
+#                gelieferten in Quellfolge, je Zeit, Autor, Text; keine oder leer: „Quelle liefert dazu nichts“),
+#                kommentare_hinweis wenn vorhanden, a.dl-original (url).
+#     Reihenfolge  select.dl-reihenfolge: aktiv („Zuletzt aktiv zuerst“, Vorgabe), still („Am längsten still zuerst“),
+#                nr („Nach Ticket-Nummer“, aufsteigend). Sortiert nach Zeitpunkt, nicht nach Zeichenkette.
+#     Auswahl      select.dl-filter[aria-label="Marke"] (filterfeld wie bei den Wartenden): value '' („alle Marken“),
+#                dann jede vorkommende Marke einmal, value = Original, Text = Wort, nach Wort sortiert.
+#     Suche        Nummer („6007“, „#6007“), Titel, Text, gültige Kurzfassung, Marken-Wort, Marken-Original.
+#   vg_ideen     reihe daten.ideen. .dl-spalten „Alter“, „Nummer“, „Titel“. summary: .dl-alter (heute, 1 Tag,
+#                <n> Tage), a[href=url] „#<nr>“, .dl-titel, .dl-kurz, .dl-marke. Aufgeklappt h3 „Angelegt“ und „Alter“,
+#                a.dl-original. Reihenfolge alt („Älteste zuerst“, Vorgabe, nach angelegt), neu („Neueste zuerst“), nr
+#                („Nach Ticket-Nummer“). Suche: Nummer, Titel, gültige Kurzfassung. Im Panel #p-vg_ideen bleiben der
+#                Link zu …/issues/2618, daten.hinweise und der Satz zur Sichtungsregel (Option hinweis) samt der
+#                Überschrift „Hinweise zur Zuordnung“.
+#   vg_liste     Quelle sind Einzelfelder, keine Reihe. Kleinste Lösung ohne Sammler: die Vorlage läuft über die
+#                Einträge von .Options.felder, die kein typ „liste“ tragen, und liest je Eintrag $.JSON.String .pfad;
+#                eigenes define mit dem Markup der detail-liste (cockpit.js liest nur das Markup: .dl-suchwert,
+#                .dl-sortwert). data-pos = Platz in felder. .dl-spalten „Zahl“, „Zähler“. summary: .dl-zahl (Zahl, auch
+#                echte 0; leer/fehlend: „nicht ermittelt“, nie 0), .dl-titel (Wort = feld.titel). Aufgeklappt oder in
+#                der summary: feld.grund. Reihenfolge gross („Größte Zahl zuerst“, Vorgabe), klein („Kleinste Zahl
+#                zuerst“), name („Nach Wort“); „nicht ermittelt“ steht bei gross und klein hinten. Suche: Wort, Grund.
+#                Unter der Liste h3 „Hinweise und Messlücken“ mit jedem Text aus daten.hinweise.
+#   Kopfkarten   in .detail-kopf, je Zahl ein Element [data-feld] mit Wort und Zahl (Quellwert, nicht gezählt).
+#     ti_zuletzt   daten.offen („Offen“), daten.wartend („Wartend“), daten.laeuft („Läuft“), daten.geparkt
+#                („Geparkt“); .dk-verteilung: je Schlüssel aus daten.marken_zaehlung ein Element [data-marke="<roh>"]
+#                mit Wort (wie oben), Zahl, title „Original: <roh>“ und Balken .dk-balken; nach Zahl absteigend,
+#                Gleichstand nach Wort.
+#     vg_ideen     daten.ideen_offen und daten.aelteste_idee_tage; das Element der ältesten Idee liegt in (oder ist)
+#                .dk-kennzahl mit a[href=url der ältesten Idee] „#<nr>“.
+#     vg_liste     keine Zahlenkarten nötig.
+#   Ausfall      Kopf und Panel „Bestand nicht ermittelt“, keine Zahlenkarten, keine Balken, nicht „Keine Einträge.“.
+#                Sammler-Lauf gescheitert (zustand nicht ok, daten und erzeugt_um vom letzten guten Lauf): die Liste
+#                zeigt alle Einträge dieses Stands, darüber derselbe Satz wie bei Protokollen und Wartenden (define
+#                "detail-liste"); Hinweise, Link #2618 und Sichtungsregel bleiben. Nur ohne daten oder bei ungültiger
+#                Antwort stehen keine Einträge da.
+#   Marken       jede Marke aus marken_zaehlung hat ihren Balken, auch mit . * | # oder Rückstrich im Namen.
+#   Kürzung      ti_zuletzt, aufgeklappt je Ticket ein p.dl-kuerzung: ein Satz mit TEXT_ZEICHEN, KOMMENTARE und
+#                KOMMENTAR_ZEICHEN aus scripts/cockpit_quellen.py und dem Verweis auf das „Original“.
+# ===========================================================================
+E6_SEITEN = ('ti_zuletzt-detail', 'vg_liste-detail', 'vg_ideen-detail')
+E6_TICKETS, E6_LISTE, E6_IDEEN = E6_SEITEN
+# Stand vor dem Bau E6: Commit auf main (die drei E6-Seiten waren dort wie vor E6). Der frühere Zweig-HEAD liegt
+# nach dem Zusammenführen mit main nicht mehr in der Historie; der Prüfrechner fände ihn nicht.
+VOR_E6 = 'de7edb09146b427ad7b07d869d4f6938b6af2b45'
+E6_XSS = 'Titel <script>window.__xss = 6</script> & <b>fett</b>'
+E6_LEER = 'Quelle liefert dazu nichts'
+E6_KURZ, E6_ALT = 'Regalumzug knapp gefasst', 'Ueberholte Pumpenfassung'
+E6_MARKEN = (['laeuft'], ['wartet-auf-hans', 'bereich:keller'], ['geparkt'], [], ['notwendigkeit:muss', 'laeuft'])
+
+
+def _e6_url(nr):
+    return f'https://github.com/Hans-Henschel/kalter-stern/issues/{nr}'
+
+
+def _e6_wort(marke):
+    return {'laeuft': 'läuft'}.get(marke, marke)
+
+
+def _e6_kurzfelder(zeilen):
+    """Platz 0 gültig, 1 veraltet, 2 beide null, 3 ohne Felder, 4 leerer Text, 5 ohne Stand; Rest im Wechsel."""
+    zeilen[0].update(kurz_text=E6_KURZ, kurz_aktuell=True)
+    zeilen[1].update(kurz_text=E6_ALT, kurz_aktuell=False)
+    zeilen[2].update(kurz_text=None, kurz_aktuell=None)
+    zeilen[4].update(kurz_text='', kurz_aktuell=True)
+    zeilen[5].update(kurz_text=None, kurz_aktuell=True)
+
+
+def _e6_tickets():
+    zeilen = []
+    for i in range(60):
+        nr = 6000 + (i * 37) % 60
+        tag = bestand.datetime(2026, 9, 1, 12, 0) + timedelta(days=(i * 13) % 60)
+        zeilen.append({'nr': nr, 'titel': f'Thema {nr}', 'marken': list(E6_MARKEN[i % 5]),
+            'zuletzt_aktiv': tag.isoformat() + '+00:00', 'url': _e6_url(nr), 'text': f'Beschreibung {nr} zum Vorhaben',
+            'kommentare': [{'id': f'K{i}-{k}', 'zeit': f'2026-08-{20 - k:02d}T11:{i % 50:02d}:00+00:00',
+                'autor': '[gelöscht]' if k == 1 else f'autor-{i}-{k}', 'text': f'Antwort {i}-{k} steht hier'}
+                for k in range(3 if i == 0 else i % 3)]})
+    # Zeichenfolge und Zeitpunkt widersprechen sich: Platz 0 (12:30+02:00 = 10:30Z) ist älter als Platz 1 (11:00Z).
+    zeilen[0]['zuletzt_aktiv'] = '2026-12-20T12:30:00+02:00'
+    zeilen[1]['zuletzt_aktiv'] = '2026-12-20T11:00:00+00:00'
+    zeilen[0]['titel'] = 'Lagerplan neu ordnen'
+    zeilen[2]['text'] = ''
+    zeilen[5]['text'] = 'Die Dachrinne tropft'
+    zeilen[6]['titel'] = E6_XSS
+    zeilen[8].update(kommentare=[], kommentare_hinweis='E8 Reißleine: Kommentare nicht abgefragt')
+    _e6_kurzfelder(zeilen)
+    zaehlung = {'laeuft': 9, 'wartet-auf-hans': 17, 'geparkt': 23, 'notwendigkeit:muss': 8, 'bereich:keller': 12}
+    # Summen bewusst nicht aus den 60 Zeilen ableitbar: Kopfkarten müssen die Quellfelder zeigen.
+    return {'offen': 131, 'wartend': 17, 'laeuft': 9, 'geparkt': 23, 'zuletzt': zeilen, 'marken_zaehlung': zaehlung}
+
+
+def _e6_vergessen():
+    ideen = []
+    for i in range(37):
+        nr = 7000 + (i * 11) % 37
+        alter = 1 + (i * 7) % 37 * 2
+        tag = bestand.datetime(2026, 12, 23, 12, 0) - timedelta(days=alter)
+        ideen.append({'nr': nr, 'titel': f'Einfall {nr}', 'angelegt': tag.isoformat() + '+00:00',
+                      'alter_tage': alter, 'url': _e6_url(nr)})
+    ideen[0]['titel'] = 'Gewächshaus im Winter'
+    ideen[6]['titel'] = E6_XSS
+    _e6_kurzfelder(ideen)
+    return {'worker_vorschlaege': 4, 'faellige_wiedervorlagen': 12, 'geparkte_tickets': 23, 'aufraeum_faelle': 0,
+            'alte_handgriffe': None, 'ideen_offen': len(ideen), 'aelteste_idee_tage': max(z['alter_tage'] for z in ideen),
+            'hinweise': ['Messlücke: Ablage nicht gelesen', 'Alte Handgriffe: keine abgenommene Schwelle'],
+            'ideen': ideen}
+
+
+def _e6_schema(quelle, daten):
+    """Die Fixture ist quellentreu: fehlende Kurz-Felder nur für die Prüfung auffüllen (vor/nach #5209)."""
+    kopie = json.loads(json.dumps(daten))
+    for z in kopie.get('zuletzt', []) + kopie.get('ideen', []):
+        z.setdefault('kurz_text', None)
+        z.setdefault('kurz_aktuell', None)
+    bestand.ce.schema_pruefen(quelle, kopie)
+
+
+@contextmanager
+def _e6_daten(e2, tickets=None, vergessen=None):
+    """Schreibt tickets.json und vergessen.json in den vorhandenen E2-Glance, wartet je Seite und stellt zurück."""
+    original = {}
+    erzeugt = bestand.datetime.now(bestand.timezone.utc).isoformat()
+    try:
+        for quelle, daten in (('tickets', tickets or _e6_tickets()), ('vergessen', vergessen or _e6_vergessen())):
+            pfad = e2.ziel / f'assets/daten/{quelle}.json'
+            original[pfad] = pfad.read_bytes()
+            huelle = json.loads(original[pfad])
+            _e6_schema(quelle, daten)
+            huelle.update(daten=daten, erzeugt_um=erzeugt, zustand='ok', fehler=None)
+            bestand.ce.json_schreiben(pfad, huelle)
+        for slug in E6_SEITEN:
+            bestand.warte_auf(_mit_stand(e2.url, slug, erzeugt), f'E6: {slug} zeigt die Fixture-Daten nicht')
+        yield erzeugt
+    finally:
+        for pfad, inhalt in original.items():
+            pfad.write_bytes(inhalt)
+
+
+def _e6_zeit(iso, text, fall):
+    ort = _ortszeit(iso)
+    assert re.search(rf'{ort:%d}\.{ort:%m}\.(?:{ort:%Y})?,? {ort:%H}:{ort:%M}', text), f'{fall}: Zeit {iso} in {text!r}'
+    assert iso not in text, f'{fall}: ISO-Zeit sichtbar'
+
+
+def _e6_gueltig(z):
+    return z.get('kurz_aktuell') is True and bool(z.get('kurz_text'))
+
+
+def _e6_kurz_pruefen(eintrag, z, fall):
+    summary = eintrag.select_one('summary')
+    titel = summary.select_one('.dl-titel')
+    assert titel is not None and _glatt(titel) == ' '.join(z['titel'].split()), f'{fall}: Titel nicht in der summary'
+    kurz = [t for t in (_glatt(k) for k in eintrag.select('.dl-kurz')) if t]
+    assert kurz == ([z['kurz_text']] if _e6_gueltig(z) else []), f'{fall}: Kurzzeile {kurz}'
+    marken = [t for t in (_glatt(m) for m in eintrag.select('.dl-marke')) if t]
+    veraltet = z.get('kurz_aktuell') is False and bool(z.get('kurz_text'))
+    assert marken == ([MARKE_VERALTET] if veraltet else []), f'{fall}: Marke {marken}'
+    ganz = _glatt(eintrag)
+    assert MARKE_ROH not in ganz and E6_ALT not in ganz, f'{fall}: Rohtext-Marke oder veralteter Text'
+    assert not re.search(r'\b(None|null|undefined)\b|<nil>', ganz), f'{fall}: Leerwert sichtbar: {ganz!r}'
+
+
+def _e6_spalten(dom, soll, slug):
+    ist = [k.get_text(strip=True) for k in dom.select('.dl-spalten > span') if k.get_text(strip=True)]
+    assert ist == soll, f'{slug}: Spalten {ist}'
+
+
+def _e6_leerliste(e2, tickets, vergessen, slug):
+    with _e6_daten(e2, tickets, vergessen):
+        dom = _e4_dom(e2, slug)
+        panel = _glatt(dom.select_one('[id^="p-"]'))
+        assert 'Keine Einträge.' in panel and not dom.select('.dl-eintrag'), f'{slug}: {panel[:200]!r}'
+        assert 'Bestand nicht ermittelt' not in _glatt(dom), f'{slug}: leere Liste gilt als Ausfall'
+
+
+def test_tickets_zuletzt_liste_alle_erreichbar(e2):
+    """Beispiel 8, Tickets: jede Quellzeile als Eintrag mit Titel, Kurzfassung-Regel, Text und Kommentaren.
+
+    Nächster: test_w8_ticket_detail_kommentare_hinweis (nur der Hinweis in der alten Tabelle);
+    nur neu: Einträge fehlen oder sind doppelt, Titel durch Kurzfassung ersetzt, veraltete Kurzfassung oder „Rohtext“
+    sichtbar, Kommentare/Hinweis fehlen, ISO-Zeit, Code aus Daten wird ausgeführt, leere Liste ohne Satz.
+    Grenze: 60 Fixture-Zeilen; Ladezeit bei 322 Zeilen und Lesbarkeit prüft er nicht.
+    """
+    daten = _e6_tickets()
+    zeilen = daten['zuletzt']
+    with _e6_daten(e2):
+        dom, eintraege = _e4_liste(e2, E6_TICKETS, len(zeilen))
+        _e6_spalten(dom, ['Zuletzt aktiv', 'Ticket', 'Titel', 'Marken'], E6_TICKETS)
+        assert not dom.select('[id^="p-"] table'), 'alte Tabelle steht noch da'
+        assert not dom.select('[id^="p-"] script'), 'Daten werden als HTML ausgeführt'
+        assert 'fett' not in [b.get_text() for b in dom.select('.detail-liste b')], 'Daten werden als HTML ausgeführt'
+        for i, z in enumerate(zeilen):
+            e, fall = eintraege[i], f'#{z["nr"]}'
+            _e6_kurz_pruefen(e, z, fall)
+            summary = e.select_one('summary')
+            _e6_zeit(z['zuletzt_aktiv'], _glatt(summary.select_one('.dl-alter')), fall)
+            assert any(f'#{z["nr"]}' in a.get_text() for a in summary.select(f'a[href="{z["url"]}"]')), fall
+            wort = summary.select('.dl-wortmarke')
+            assert [_glatt(m) for m in wort] == [_e6_wort(m) for m in z['marken']], f'{fall}: Marken'
+            for m, element in zip(z['marken'], wort, strict=True):
+                assert f'Original: {m}' in (element.get('title') or ''), f'{fall}: Tooltip {m}'
+            koerper = _koerper(e)
+            text = _glatt(koerper)
+            ueber = [h.get_text(strip=True) for h in koerper.select('h3')]
+            assert ueber.count('Ticket-Text') == 1 and ueber.count('Kommentare') == 1, f'{fall}: {ueber}'
+            assert (z['text'] or E6_LEER) in text, f'{fall}: Ticket-Text fehlt'
+            plaetze = []
+            for k in z['kommentare']:
+                assert k['autor'] in text and k['text'] in text, f'{fall}: Kommentar {k["id"]} fehlt'
+                _e6_zeit(k['zeit'], text, fall)
+                plaetze.append(text.index(k['text']))
+            assert plaetze == sorted(plaetze), f'{fall}: Kommentare nicht in Quellfolge'
+            if not z['kommentare'] and not z.get('kommentare_hinweis'):  # der Hinweis erklärt die Lücke selbst
+                assert E6_LEER in text, f'{fall}: ohne Kommentare bleibt eine Lücke'
+            if z.get('kommentare_hinweis'):
+                assert z['kommentare_hinweis'] in text, f'{fall}: Hinweis fehlt'
+            assert [a['href'] for a in e.select('a.dl-original')] == [z['url']], fall
+    _e6_leerliste(e2, dict(daten, offen=0, wartend=0, laeuft=0, geparkt=0, zuletzt=[], marken_zaehlung={}), None,
+                  E6_TICKETS)
+
+
+def test_tickets_zuletzt_auswahl_marke_und_reihenfolge(e2):
+    """Beispiel 8, Tickets: Reihenfolge nach Zeitpunkt, Auswahl nach Marke, Suche; nur die Ansicht ändert sich.
+
+    Nächster: test_wartende_liste_zeigt_alle_tickets_mit_frage (dieselbe Bedienung auf den Wartenden);
+    nur neu: falsche Vorgabe, Sortierung nach Zeichenkette statt Zeitpunkt, Marken-Auswahl fehlt, zeigt Kürzel statt
+    Wort oder hebt Suche/Reihenfolge auf, Suche findet Marken-Wort, Text oder Kurzfassung nicht.
+    Grenze: Fixture-Daten; das Merken über das Neuladen prüfen die E2/E4-Tests am Baustein.
+    """
+    zeilen = _e6_tickets()['zuletzt']
+    alle = list(range(len(zeilen)))
+    zeit = [bestand.datetime.fromisoformat(z['zuletzt_aktiv']) for z in zeilen]
+    aktiv = sorted(alle, key=lambda i: zeit[i], reverse=True)
+    still = sorted(alle, key=lambda i: zeit[i])
+    nummer = sorted(alle, key=lambda i: zeilen[i]['nr'])
+    assert aktiv[:2] == [1, 0], 'Testaufbau: Zeichenkette und Zeitpunkt müssen sich widersprechen'
+    mit = {m: [i for i in alle if m in zeilen[i]['marken']] for z in E6_MARKEN for m in z}
+    fehler = []
+    with _e6_daten(e2), _browser() as page:
+        _e4_liste(e2, E6_TICKETS, len(zeilen))  # ohne Liste sofort rot statt Browser-Frist
+        _e4_oeffnen(page, e2, E6_TICKETS, fehler)
+        optionen = _auswahl(page, 'select.dl-reihenfolge')
+        assert [w for w, _ in optionen] == ['aktiv', 'still', 'nr'], optionen
+        assert page.input_value('select.dl-reihenfolge') == 'aktiv'
+        assert page.evaluate(JS_PLAETZE) == aktiv, 'Vorgabe: zuletzt aktiv zuerst'
+        for wert, soll in (('still', still), ('nr', nummer), ('aktiv', aktiv)):
+            page.select_option('select.dl-reihenfolge', wert)
+            assert page.evaluate(JS_PLAETZE) == soll, f'Reihenfolge {wert}'
+        n = zeilen[7]['nr']
+        _suche_pruefen(page, [(str(n), [7]), (f'#{n}', [7]), ('lagerplan', [0]), ('dachrinne', [5]),
+                              ('regalumzug', [0]), ('pumpenfassung', []), ('läuft', mit['laeuft']),
+                              ('laeuft', mit['laeuft']), ('bereich:keller', mit['bereich:keller']),
+                              ('zuletzt aktiv', []), ('kurzfassung', [])], len(zeilen), 'Tickets', E6_TICKETS)
+        wahl = 'select.dl-filter[aria-label="Marke"]'
+        assert page.locator(wahl).count() == 1, 'Auswahl „Marke“ fehlt'
+        marken = _auswahl(page, wahl)
+        sortiert = ['bereich:keller', 'geparkt', 'laeuft', 'notwendigkeit:muss', 'wartet-auf-hans']
+        assert marken == [['', 'alle Marken'], *[[m, _e6_wort(m)] for m in sortiert]], marken
+        page.select_option(wahl, 'laeuft')
+        assert _sichtbare_eintraege(page) == [i for i in aktiv if i in mit['laeuft']], 'Marke mit Vorgabe'
+        page.select_option('select.dl-reihenfolge', 'nr')
+        assert _sichtbare_eintraege(page) == [i for i in nummer if i in mit['laeuft']], 'Marke mit Reihenfolge'
+        _suche_pruefen(page, [('lagerplan', [0]), ('dachrinne', [5]), (str(n), [])], len(zeilen), 'Tickets', E6_TICKETS)
+        assert _sichtbare_eintraege(page) == [i for i in nummer if i in mit['laeuft']], 'Marke bleibt nach der Suche'
+        page.select_option(wahl, '')
+        assert _sichtbare_eintraege(page) == nummer, 'alle Marken'
+        assert page.evaluate('() => window.__xss') is None
+    assert not fehler, fehler
+
+
+def test_kopfkarten_tickets_und_ideen(e2):
+    """Beispiel 8: Kopfkarten mit Quellsummen und Markenbalken (Tickets), offen und älteste Idee (Ideen); Ausfall.
+
+    Nächster: test_kopfkarten_protokolle (andere Seiten);
+    nur neu: keine Kopfkarten, Zahlen aus den gezeigten Zeilen statt aus der Quelle, Marken-Balken ohne Wort/Zahl,
+    älteste Idee ohne Link oder falscher Link, bei Ausfall eine 0 oder „Keine Einträge.“ (alle drei E6-Seiten).
+    Grenze: Fixture-Daten; Aussehen der Balken prüft Hans.
+    """
+    t, v = _e6_tickets(), _e6_vergessen()
+    with _e6_daten(e2):
+        kopf = _e4_dom(e2, E6_TICKETS).select_one('.detail-kopf')
+        for feld, wort in (('offen', 'Offen'), ('wartend', 'Wartend'), ('laeuft', 'Läuft'), ('geparkt', 'Geparkt')):
+            element = _feld(kopf, f'daten.{feld}', E6_TICKETS)
+            assert _hat_zahl(_glatt(element), t[feld]) and wort.casefold() in _glatt(element).casefold(), (
+                f'{feld}: {_glatt(element)!r}')
+        verteilung = kopf.select_one('.dk-verteilung')
+        assert verteilung is not None, 'Marken-Verteilung fehlt'
+        balken = verteilung.select('[data-marke]')
+        soll = sorted(t['marken_zaehlung'].items(), key=lambda kv: (-kv[1], _e6_wort(kv[0])))
+        assert [b['data-marke'] for b in balken] == [m for m, _ in soll], 'Marken-Balken'
+        for element, (marke, zahl) in zip(balken, soll, strict=True):
+            assert _e6_wort(marke) in _glatt(element) and _hat_zahl(_glatt(element), zahl), _glatt(element)
+            assert f'Original: {marke}' in (element.get('title') or ''), marke
+            assert element.select_one('.dk-balken') is not None, f'{marke}: ohne Balken'
+        kopf = _e4_dom(e2, E6_IDEEN).select_one('.detail-kopf')
+        assert _hat_zahl(_glatt(_feld(kopf, 'daten.ideen_offen', E6_IDEEN)), v['ideen_offen'])
+        alt = _feld(kopf, 'daten.aelteste_idee_tage', E6_IDEEN)
+        assert _hat_zahl(_glatt(alt), v['aelteste_idee_tage']), _glatt(alt)
+        aelteste = max(v['ideen'], key=lambda z: z['alter_tage'])
+        karte = alt if 'dk-kennzahl' in alt.get('class', []) else alt.find_parent(class_='dk-kennzahl')
+        assert karte is not None and [a.get_text(strip=True) for a in
+            karte.select(f'a[href="{aelteste["url"]}"]')] == [f'#{aelteste["nr"]}'], 'älteste Idee ohne Link'
+    for quelle, slugs in (('tickets', (E6_TICKETS,)), ('vergessen', (E6_LISTE, E6_IDEEN))):
+        with _quelle_ersetzt(e2, quelle, None):
+            for slug in slugs:
+                def ausgefallen(slug=slug):
+                    dom = _e4_dom(e2, slug)
+                    kopf = dom.select_one('.detail-kopf')
+                    return dom if kopf is not None and not kopf.get('data-erzeugt') else None
+                dom = bestand.warte_auf(ausgefallen, f'{slug}: Ausfall nicht übernommen')
+                kopf, panel = dom.select_one('.detail-kopf'), _glatt(dom.select_one('[id^="p-"]'))
+                assert 'Bestand nicht ermittelt' in _glatt(kopf), f'{slug}: Kopf {_glatt(kopf)[-200:]!r}'
+                assert 'Bestand nicht ermittelt' in panel and 'Keine Einträge.' not in panel, f'{slug}: {panel[:200]!r}'
+                assert not [b for b in kopf.select('.dk-kennzahl b') if b.get_text(strip=True).startswith('0')], slug
+                assert not kopf.select('.dk-balken') and not dom.select('.dl-eintrag'), slug
+                assert not re.search(r'\b0 von 0\b', _glatt(dom)), slug
+
+
+def test_ideen_liste_alle_erreichbar(e2):
+    """Beispiel 8, Ideen: alle Ideen der Quelle; Kurzfassung-Regel, Reihenfolge, Suche, Sammelstelle und Hinweise.
+
+    Nächster: test_entwurf_alle_groessen_je_kennung_echt[vg_ideen] (eine Idee, Text in der alten Ansicht);
+    nur neu: Liste bei 5 gekappt, falsche Vorgabe, veraltete Kurzfassung/„Rohtext“, Link #2618 oder Sichtungsregel
+    verloren, leere Liste ohne „Keine Einträge.“.
+    Grenze: 37 Fixture-Ideen; Lesbarkeit prüft Hans.
+    """
+    daten = _e6_vergessen()
+    zeilen = daten['ideen']
+    alle = list(range(len(zeilen)))
+    alt = sorted(alle, key=lambda i: zeilen[i]['angelegt'])
+    nummer = sorted(alle, key=lambda i: zeilen[i]['nr'])
+    fehler = []
+    with _e6_daten(e2):
+        dom, eintraege = _e4_liste(e2, E6_IDEEN, len(zeilen))
+        _e6_spalten(dom, ['Alter', 'Nummer', 'Titel'], E6_IDEEN)
+        assert not dom.select('[id^="p-"] table'), 'alte Tabelle steht noch da'
+        assert not dom.select('[id^="p-"] script'), 'Daten werden als HTML ausgeführt'
+        assert 'fett' not in [b.get_text() for b in dom.select('.detail-liste b')], 'Daten werden als HTML ausgeführt'
+        for i, z in enumerate(zeilen):
+            e, fall = eintraege[i], f'Idee #{z["nr"]}'
+            _e6_kurz_pruefen(e, z, fall)
+            summary = e.select_one('summary')
+            assert _glatt(summary.select_one('.dl-alter')) == _alterwort(z['alter_tage']), fall
+            assert any(f'#{z["nr"]}' in a.get_text() for a in summary.select(f'a[href="{z["url"]}"]')), fall
+            koerper = _koerper(e)
+            text = _glatt(koerper)
+            ueber = [h.get_text(strip=True) for h in koerper.select('h3')]
+            assert ueber.count('Angelegt') == 1 and ueber.count('Alter') == 1, f'{fall}: {ueber}'
+            _e6_zeit(z['angelegt'], text, fall)
+            assert _alterwort(z['alter_tage']) in text, fall
+            assert [a['href'] for a in e.select('a.dl-original')] == [z['url']], fall
+        panel = dom.select_one('#p-vg_ideen')
+        text = _glatt(panel)
+        assert panel.select('a[href="https://github.com/Hans-Henschel/kalter-stern/issues/2618"]'), 'Link #2618 fehlt'
+        for satz in (*daten['hinweise'], 'Hinweise zur Zuordnung', 'wöchentlich und ab 10 offenen Ideen sichten'):
+            assert satz in text, f'{satz!r} fehlt'
+        with _browser() as page:
+            _e4_oeffnen(page, e2, E6_IDEEN, fehler)
+            optionen = _auswahl(page, 'select.dl-reihenfolge')
+            assert [w for w, _ in optionen] == ['alt', 'neu', 'nr'], optionen
+            assert page.input_value('select.dl-reihenfolge') == 'alt'
+            assert page.evaluate(JS_PLAETZE) == alt, 'Vorgabe: älteste zuerst'
+            for wert, soll in (('neu', alt[::-1]), ('nr', nummer), ('alt', alt)):
+                page.select_option('select.dl-reihenfolge', wert)
+                assert page.evaluate(JS_PLAETZE) == soll, f'Reihenfolge {wert}'
+            n = zeilen[7]['nr']
+            _suche_pruefen(page, [(f'#{n}', [7]), ('gewächshaus', [0]), ('regalumzug', [0]), ('pumpenfassung', []),
+                                  ('angelegt', [])], len(zeilen), 'Ideen', E6_IDEEN)
+            assert page.evaluate('() => window.__xss') is None
+    assert not fehler, fehler
+    _e6_leerliste(e2, None, dict(daten, ideen=[], ideen_offen=0, aelteste_idee_tage=None), E6_IDEEN)
+
+
+def test_vergessen_zaehler_mit_grund_und_luecke(e2):
+    """Beispiel 8, Vielleicht vergessen: fünf Zähler mit Wort, Zahl, Grund; Lücke ist „nicht ermittelt“, nie 0.
+
+    Nächster: test_d2_vergessen_ampelzeilen_mit_grund (Startseiten-Kachel);
+    nur neu: keine Liste, fehlender Zähler oder Grund, Lücke als 0 oder beim Sortieren vorn, echte 0 verschluckt,
+    Reihenfolge nach Zeichenkette oder Quellfolge, Hinweise/Messlücken weg.
+    Grenze: Fixture-Daten; das Aussehen prüft Hans.
+    """
+    daten = _e6_vergessen()
+    felder = [f for f in next(w['options']['felder'] for w in bestand.teile(bestand.config_lesen())
+                              if w['options']['teil'] == 'vg_liste') if f.get('typ') != 'liste']
+    zahlen = [daten[f['pfad'].removeprefix('daten.')] for f in felder]
+    assert zahlen == [4, 12, 23, 0, None], f'Testaufbau: Zähler-Reihenfolge {zahlen}'
+    fehler = []
+    with _e6_daten(e2):
+        dom, eintraege = _e4_liste(e2, E6_LISTE, 5)
+        _e6_spalten(dom, ['Zahl', 'Zähler'], E6_LISTE)
+        for i, (feld, zahl) in enumerate(zip(felder, zahlen, strict=True)):
+            e, fall = eintraege[i], feld['titel']
+            summary = e.select_one('summary')
+            assert _glatt(summary.select_one('.dl-titel')) == feld['titel'], fall
+            assert _glatt(summary.select_one('.dl-zahl')) == ('nicht ermittelt' if zahl is None else str(zahl)), (
+                f'{fall}: {_glatt(summary)!r}')
+            assert feld['grund'] in _glatt(e), f'{fall}: Grund fehlt'
+        panel = dom.select_one('#p-vg_liste')
+        assert 'Hinweise und Messlücken' in [h.get_text(strip=True) for h in panel.select('h3')]
+        for hinweis in daten['hinweise']:
+            assert hinweis in _glatt(panel), hinweis
+        with _browser() as page:
+            _e4_oeffnen(page, e2, E6_LISTE, fehler)
+            optionen = _auswahl(page, 'select.dl-reihenfolge')
+            assert [w for w, _ in optionen] == ['gross', 'klein', 'name'], optionen
+            assert page.input_value('select.dl-reihenfolge') == 'gross'
+            assert page.evaluate(JS_PLAETZE) == [2, 1, 0, 3, 4], 'Vorgabe: größte Zahl zuerst, Lücke hinten'
+            for wert, soll in (('klein', [3, 0, 1, 2, 4]), ('name', [4, 3, 1, 2, 0]), ('gross', [2, 1, 0, 3, 4])):
+                page.select_option('select.dl-reihenfolge', wert)
+                assert page.evaluate(JS_PLAETZE) == soll, f'Reihenfolge {wert}'
+            _suche_pruefen(page, [('geparkt', [2]), ('löschauftrag', [3]), ('alte handgriffe', [4])], 5, 'Zählern',
+                           E6_LISTE)
+    assert not fehler, fehler
+    ohne = dict(daten)
+    del ohne['alte_handgriffe']  # Feld ganz weg: dieselbe Lücke, nie 0 (ohne Schemaprüfung: älterer Datenstand)
+    with _quelle_ersetzt(e2, 'vergessen', {'schema': 1, 'quelle': 'vergessen', 'zustand': 'ok', 'fehler': None,
+                         'erzeugt_um': '2026-12-23T09:00:00+00:00', 'versuch_um': '2026-12-23T09:00:00+00:00',
+                         'dauer_s': 0.1, 'daten': ohne}):
+        bestand.warte_auf(_mit_stand(e2.url, E6_LISTE, '2026-12-23T09:00:00+00:00'), 'E6: Lücken-Stand fehlt')
+        _, eintraege = _e4_liste(e2, E6_LISTE, 5)
+        assert _glatt(eintraege[4].select_one('.dl-zahl')) == 'nicht ermittelt'
+
+
+def _e6_werte():
+    """Je Seite (Feld, Wert) aus der Fixture; welche davon die alte Seite zeigt, entscheidet der Vorher-Stand."""
+    t, v = _e6_tickets(), _e6_vergessen()
+    tickets = []
+    for z in t['zuletzt']:
+        tickets += [(k, z[k]) for k in ('nr', 'titel', 'zuletzt_aktiv', 'url', 'text') if z[k] != '']
+        tickets += [('marken', m) for m in z['marken']]
+        tickets += [('kommentare_hinweis', z['kommentare_hinweis'])] if 'kommentare_hinweis' in z else []
+        tickets += [(f'kommentar.{k}', c[k]) for c in z['kommentare'] for k in ('zeit', 'autor', 'text')]
+    hinweise = [('hinweise', h) for h in v['hinweise']]
+    zaehler = hinweise + [(k, v[k]) for k in ('worker_vorschlaege', 'faellige_wiedervorlagen', 'geparkte_tickets',
+                                              'aufraeum_faelle')]
+    felder = next(w['options']['felder'] for w in bestand.teile(bestand.config_lesen())
+                  if w['options']['teil'] == 'vg_liste')
+    zaehler += [(f['pfad'], f[k]) for f in felder for k in ('titel', 'grund') if k in f]
+    ideen = hinweise + [('ideen_offen', v['ideen_offen']), ('aelteste_idee_tage', v['aelteste_idee_tage']),
+        ('sichtungsregel', 'wöchentlich und ab 10 offenen Ideen sichten'), ('stand', 'dokumentierter Sichtungsstand')]
+    for z in v['ideen']:
+        ideen += [(k, z[k]) for k in ('nr', 'titel', 'angelegt', 'alter_tage', 'url')]
+    return {E6_TICKETS: tickets, E6_LISTE: zaehler, E6_IDEEN: ideen}
+
+
+def _e6_steht(feld, wert, text, links):
+    # E6: Marken stehen als Wort; das Original bleibt im Tooltip (Test 1 prüft es).
+    return _e4_steht(wert, text, links) or (feld == 'marken' and _e6_wort(wert) in text)
+
+
+def test_e6_kein_feld_fehlt_gegenueber_vorher(e2, tmp_path):
+    """Bauplan W14 Laien-Ebene „Nichts wird gelöscht“: jeder heute gezeigte Wert und Link steht noch da.
+
+    Absicherung: darf grün sein. Nächster: test_e5_kein_feld_fehlt_gegenueber_vorher (andere Seiten);
+    nur neu: eine der drei Seiten verliert beim Umbau Ticket, Text, Kommentar, Hinweis, Zähler, Grund oder Link.
+    Vorher = Commit VOR_E6 auf denselben Daten. Grenze: Fixture-Daten; ob ein Wert beim richtigen Wort steht, prüfen
+    die Tests davor; kleine Zahlen können zufällig anderswo stehen; Startseite prüft er nicht.
+    """
+    alt = tmp_path / 'alt-vorlage'
+    shutil.copytree(ECHTE_VORLAGE, alt)
+    for pfad in ('glance.yml', 'assets/cockpit.css', 'assets/cockpit.js'):
+        inhalt = subprocess.run(['git', 'show', f'{VOR_E6}:tools/cockpit/{pfad}'], cwd=bestand.ROOT,
+            capture_output=True, check=True, timeout=60, stdin=subprocess.DEVNULL, **verborgen_kwargs()).stdout
+        (alt / pfad).write_bytes(inhalt)
+    werte, gefunden, fehlt = _e6_werte(), {}, []
+    with _e6_daten(e2) as erzeugt, _vorlage(alt), \
+            bestand.glance_starten(tmp_path / 'alt-lauf', False) as (alt_url, alt_ziel):
+        for p in (e2.ziel / 'assets/daten').glob('*.json'):
+            shutil.copyfile(p, alt_ziel / 'assets/daten' / p.name)
+        for slug in E6_SEITEN:
+            vorher, links = _e4_sichtbar(bestand.warte_auf(_mit_stand(alt_url, slug, erzeugt),
+                                                           f'{slug}: Vorher-Stand zeigt die Daten nicht'))
+            nachher, neue_links = _e4_sichtbar(bestand.http(f'{e2.url}/api/pages/{slug}/content/'))
+            gezeigt = [(f, v) for f, v in werte[slug] if _e6_steht(f, v, vorher, links)]
+            gefunden[slug] = len(gezeigt)
+            fehlt += [f'{slug}: {f} = {v!r}' for f, v in gezeigt if not _e6_steht(f, v, nachher, neue_links)]
+            fehlt += [f'{slug}: Link {h}' for h in sorted(links - neue_links) if h.startswith('http')]
+    assert gefunden[E6_TICKETS] >= 300 and gefunden[E6_LISTE] >= 12 and gefunden[E6_IDEEN] >= 100, (
+        f'Testaufbau: Vorher-Stand fast leer {gefunden}')
+    assert not fehlt, f'{len(fehlt)} Angaben fehlen: {fehlt[:12]}'
+
+
+E6_AUSFALL = 'Bestand nicht ermittelt · Quelle ausgefallen · angezeigte Einträge vom letzten Datenstand'
+
+
+def _e6_huelle(quelle, daten, erzeugt, schema=1):
+    """Hülle nach einem gescheiterten Sammler-Lauf; daten None = es gab nie einen guten Lauf."""
+    huelle = {'schema': schema, 'quelle': quelle, 'zustand': 'ausgefallen', 'fehler': 'Abruf gescheitert',
+              'erzeugt_um': erzeugt, 'versuch_um': '2026-12-23T12:00:00+00:00', 'dauer_s': 0.1}
+    if daten is not None:
+        huelle['daten'] = daten
+    return huelle
+
+
+def test_e6_ausfall_zeigt_letzten_datenstand(e2):
+    """Bauplan W14 „Nichts wird gelöscht“: nach gescheitertem Sammler-Lauf bleibt der letzte Bestand lesbar.
+
+    Nächster: test_kopfkarten_tickets_und_ideen (nur fehlende Quelldatei);
+    nur neu: Liste, Hinweise, Link #2618 oder Sichtungsregel verschwinden trotz vorhandener daten, Hinweis fehlt,
+    Kopf zeigt alte Zahlen als aktuell; ohne daten oder bei ungültiger Antwort erscheinen Einträge.
+    Grenze: Fixture-Hülle; den echten Sammler-Ausfall prüfen die Erzeuger-Tests.
+    """
+    tickets, vergessen = _e6_tickets(), _e6_vergessen()
+    hinweise = vergessen['hinweise']
+    faelle = (('tickets', tickets, ((E6_TICKETS, len(tickets['zuletzt']), ()),)),
+              ('vergessen', vergessen, (
+                  (E6_LISTE, 5, ('Hinweise und Messlücken', *hinweise)),
+                  (E6_IDEEN, len(vergessen['ideen']),
+                   ('Hinweise zur Zuordnung', 'wöchentlich und ab 10 offenen Ideen sichten', *hinweise)))))
+    fehler = []
+
+    def seite(slug, erzeugt):
+        """Wartet auf den Stand erzeugt; None = Kopf ohne Datenstand (ungültige Antwort)."""
+        def lesen():
+            dom = _e4_dom(e2, slug)
+            kopf = dom.select_one('.detail-kopf')
+            return dom if kopf is not None and kopf.get('data-erzeugt') == erzeugt else None
+        dom = bestand.warte_auf(lesen, f'{slug}: Stand {erzeugt} nicht übernommen')
+        return dom, dom.select_one('.detail-kopf'), dom.select_one('[id^="p-"]')
+
+    for nummer, (quelle, daten, seiten) in enumerate(faelle):
+        stand, ohne = f'2026-12-23T0{nummer + 1}:00:00+00:00', f'2026-12-23T0{nummer + 3}:00:00+00:00'
+        with _quelle_ersetzt(e2, quelle, _e6_huelle(quelle, daten, stand)):
+            for slug, anzahl, saetze in seiten:
+                dom, kopf, panel = seite(slug, stand)
+                text = _glatt(panel)
+                assert 'Bestand nicht ermittelt' in _glatt(kopf), f'{slug}: Kopf ohne Ausfall-Satz'
+                assert not kopf.select('.dk-kennzahl b, .dk-balken'), f'{slug}: Kopf zeigt Zahlen'
+                ist = len(dom.select('.detail-liste > details.dl-eintrag'))
+                if ist != anzahl:
+                    fehler.append(f'{slug}: {ist} statt {anzahl} Einträge ({text[:80]!r})')
+                    continue
+                assert E6_AUSFALL in text and 'Keine Einträge.' not in text, f'{slug}: {text[:200]!r}'
+                fehlt = [s for s in saetze if s not in text]
+                assert not fehlt, f'{slug}: fehlt {fehlt}'
+                if slug == E6_IDEEN:
+                    assert panel.select('a[href="https://github.com/Hans-Henschel/kalter-stern/issues/2618"]'), slug
+        for inhalt, erzeugt in ((_e6_huelle(quelle, daten, stand, schema=2), None),
+                                (_e6_huelle(quelle, None, ohne), ohne)):
+            with _quelle_ersetzt(e2, quelle, inhalt):
+                for slug, _, _ in seiten:
+                    dom, kopf, panel = seite(slug, erzeugt)
+                    assert 'Bestand nicht ermittelt' in _glatt(kopf), f'{slug}: Kopf ohne Ausfall-Satz'
+                    assert 'Bestand nicht ermittelt' in _glatt(panel), f'{slug}: Panel ohne Ausfall-Satz'
+                    assert not dom.select('.dl-eintrag') and 'Keine Einträge.' not in _glatt(panel), slug
+    assert not fehler, fehler
+
+
+def test_e6_marken_verteilung_vollstaendig_und_geordnet(e2):
+    """Beispiel 8: jede Marke der Quelle hat ihren Balken; Gleichstand nach dem angezeigten Wort.
+
+    Nächster: test_kopfkarten_tickets_und_ideen (nur Marken ohne Sonderzeichen);
+    nur neu: Marke mit . * | # oder Rückstrich fällt weg oder zeigt eine falsche Zahl, Gleichstand nach Rohwert.
+    Grenze: Fixture-Marken; „down“ steht nur da, weil sein Wort „unten“ anders einsortiert als der Rohwert.
+    """
+    daten = _e6_tickets()
+    daten['marken_zaehlung'] = {'down': 9, 'geparkt': 9, 'modell:gpt-6.1': 7, 'c\\d': 6, 'v1.2': 5, 'a*b': 4,
+                                'x|y': 3, 'p#q': 2}
+    woerter = {'down': 'unten'}
+    soll = sorted(daten['marken_zaehlung'].items(), key=lambda kv: (-kv[1], woerter.get(kv[0], kv[0])))
+    assert [m for m, _ in soll][:2] == ['geparkt', 'down'], 'Testaufbau: Wort und Rohwert ordnen gleich'
+    with _e6_daten(e2, tickets=daten):
+        kopf = _e4_dom(e2, E6_TICKETS).select_one('.detail-kopf')
+        balken = {b['data-marke']: b for b in kopf.select('.dk-verteilung [data-marke]')}
+        reihenfolge = [b['data-marke'] for b in kopf.select('.dk-verteilung [data-marke]')]
+        fehlt = [m for m, _ in soll if m not in balken]
+        erwartet = [m for m, _ in soll if m in balken]
+        assert not fehlt and reihenfolge == erwartet, (
+            f'Marken ohne Balken: {fehlt}; Reihenfolge {reihenfolge}, erwartet {erwartet}')
+        assert len(kopf.select('.dk-verteilung [data-marke]')) == len(soll), 'Balken doppelt'
+        for marke, zahl in soll:
+            element, wort = balken[marke], woerter.get(marke, marke)
+            text = _glatt(element)
+            assert wort in text and _hat_zahl(text.replace(wort, '', 1), zahl), f'{marke}: {text!r}'
+            assert f'Original: {marke}' in (element.get('title') or ''), marke
+            assert element.select_one('.dk-balken') is not None, f'{marke}: ohne Balken'
+
+
+def test_e6_kuerzung_steht_da(e2):
+    """Beispiel 8: jeder Ticket-Eintrag sagt, wie weit der Sammler Text und Kommentare kürzt.
+
+    Nächster: test_tickets_zuletzt_liste_alle_erreichbar (Text und Kommentare, ohne Kürzungs-Hinweis);
+    nur neu: gekürzter Text sieht vollständig aus, oder der Satz nennt andere Grenzen als der Sammler.
+    Grenze: prüft den Satz, nicht das Kürzen selbst.
+    """
+    zeilen = _e6_tickets()['zuletzt']
+    with _e6_daten(e2):
+        _, eintraege = _e4_liste(e2, E6_TICKETS, len(zeilen))
+        for i, z in enumerate(zeilen):
+            saetze = _koerper(eintraege[i]).select('p.dl-kuerzung')
+            assert len(saetze) == 1, f'#{z["nr"]}: {len(saetze)} Kürzungs-Sätze (p.dl-kuerzung)'
+            text = re.sub(r'(?<=\d)\.(?=\d{3}(?!\d))', '', _glatt(saetze[0]))  # 1.500 → 1500
+            for grenze in (cq.TEXT_ZEICHEN, cq.KOMMENTARE, cq.KOMMENTAR_ZEICHEN):
+                assert _hat_zahl(text, grenze), f'#{z["nr"]}: Grenze {grenze} fehlt in {text!r}'
+            assert 'Original' in text, f'#{z["nr"]}: kein Verweis auf das Original in {text!r}'

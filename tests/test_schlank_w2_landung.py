@@ -91,6 +91,25 @@ def body_text():
         return argv[argv.index("--body") + 1]
     raise SystemExit("gh-Attrappe: weder --body noch --body-file -")
 
+# #5423: parallele REST-Lesungen sind reine Reads; kein konkurrierendes Rueckschreiben
+# der State-Datei. Der gemeinsame Helfer formt nur die bisherigen Attrappen-Daten um.
+if argv[0] == "api" and __import__("re").fullmatch(
+        r"repos/[^/]+/[^/]+/issues/\d+(?:/comments\?per_page=100&page=\d+)?", argv[1]):
+    sys.path.insert(0, __KS_TEST_HELPER__)  # #5423: nur Test-Helfer, kein Netz.
+    from _gh_kommentar_seiten import rest_antwort
+    s = laden()
+    nr = argv[1].split("/issues/")[1].split("/")[0]
+    if s.get("issue_fehler") or s.get("ticket_kommentare_fehler"):
+        sys.exit("HTTP 502: Bad Gateway")
+    if s.get("issue_roh") is not None:
+        print(s["issue_roh"])
+    elif "ticket_kommentare" in s and nr != os.environ.get("KS_HALTE_TAFEL_TICKET", "1894"):
+        print(json.dumps(rest_antwort(argv, [s["ticket_kommentare"]], kommentar_api=True)))  # #5423: Tafel hat eigenes Journal.
+    else:
+        ist = dict({"body": "## Wartet auf Hans\n\n", "comments": []}, **s.get("issues", {}).get(nr, {}))
+        print(json.dumps(rest_antwort(argv, ist)))
+    sys.exit(0)
+
 s = laden()
 s["calls"].append(argv)
 if _via_stdin:
@@ -336,7 +355,7 @@ else:
     print("fake gh: unbekannt " + " ".join(argv), file=sys.stderr); rc = 2
 speichern(s)
 sys.exit(rc)
-'''.replace("__EIGEN_LABEL__", EIGEN_LABEL)
+'''.replace("__EIGEN_LABEL__", EIGEN_LABEL).replace("__KS_TEST_HELPER__", repr(str(Path(__file__).resolve().parent)))
 
 
 # H6 (regeln/bei-skript-und-pruefer-bau/regel_testbau_harte_regeln_h1_h7_2026-11-15_ticket-1978.md): nie Eingabe, Zeitgrenze je Git-Aufruf.

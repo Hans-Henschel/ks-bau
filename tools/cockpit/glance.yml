@@ -95,6 +95,98 @@ define:
     anzeigefelder: [{pfad: ausloeser, titel: Auslöser}, {pfad: review, titel: Prüfdatum}, {pfad: datei, titel: Datei}, {pfad: zeile, titel: Zeile}, {pfad: quelle, titel: Quelle}]
     suchfelder: [id, ausloeser, review, datei, zeile, quelle]
     sortfelder: [{wert: alt, name: Am längsten fällig, pfad: tage_ueber, art: zahl, richtung: ab}, {wert: neu, name: Zuletzt fällig, pfad: tage_ueber, art: zahl, richtung: auf}, {wert: kennung, name: Kennung, pfad: id, art: text, richtung: auf}]
+  # W14 E5: opt-in nur für die drei Detailseiten, keine Zeilengrenze.
+  - &liste_protokolle
+    liste: true
+    kopfkarten: protokolle
+    reihe: daten.protokolle
+    gruppen: daten.gruppen.protokolle
+    rohfeld: frage
+    kurzfeld: kurz_text
+    kurzstand: kurz_aktuell
+    wort_ein: Frage
+    gruppenwort_ein: Protokoll
+    gruppenwort_mehr: Protokolle
+    wort_mehr: Protokolle
+    wort_zaehler: Protokollen
+    alterfeld: alter_tage
+    alterwort: Alter
+    nebenfeld: wahl
+    nebenwort: Gewählt
+    rohwort: Frage, bei der das Set angehalten hat
+    feld_leer: Quelle liefert dazu nichts
+    ticketfelder: true
+    haltfelder: true
+    ticket_link: true
+    ansicht_gruppen: Nach Ticket
+    ansicht_flach: Alle nach Alter
+    originalwort: Original-Kommentar am Ticket öffnen ↗
+    listen_hinweis: 'Alle Protokolle, auch an geschlossenen Tickets; Alter in Tagen laut Halte-Quelle, keine Warnfarbe.'
+    anzeigefelder: [{pfad: wahl, titel: 'Gewählt (vorläufig)'}, {pfad: rueckholweg, titel: So holst Du es zurück}]
+    suchfelder: [frage, wahl, rueckholweg, kurz_text, nr, ticket_titel, halt, halt_wort]
+    sortfelder: [{wert: alt, name: Älteste zuerst, pfad: alter_tage, art: zahl, richtung: ab}, {wert: neu, name: Neueste zuerst, pfad: alter_tage, art: zahl, richtung: auf}, {wert: nr, name: Ticket-Nummer, pfad: nr, art: zahl, richtung: auf}]
+    auswahlen:
+      - {id: halt, wort: Halt, alle: alle Halte, feld: halt, wortfeld: halt_wort}
+      - &auswahl_ticket
+        id: ticket
+        wort: Ticket
+        alle: alle Tickets
+        feld: ticket_offen
+        werte: [{wert: 'true', wahl: offen, wort: offen}, {wert: 'false', wahl: zu, wort: geschlossen}, {wert: '', wahl: unbekannt, wort: unbekannt}]
+  - &liste_tafel
+    <<: *liste_protokolle
+    kopfkarten: tafel
+    reihe: '[daten.handgriffe,daten.protokolle]|@flatten'
+    gruppen: ''
+    rohfeld: text
+    roh_ersatzfeld: frage
+    wort_ein: Zeile
+    wort_mehr: Zeilen
+    wort_zaehler: Zeilen
+    nebenfeld: ''
+    abhak: true
+    ticket_link: false
+    rohwort: Wortlaut
+    # E5: Der flache Lauf enthält erst Handgriffe, dann Protokolle; Wahl gehört nur zu Letzteren.
+    anzeigefelder: [{pfad: wahl, titel: 'Gewählt (vorläufig)', nur_protokolle: true}]
+    suchfelder: [text, frage, wahl, rueckholweg, kurz_text, nr, ticket_titel, halt, halt_wort]
+    auswahlen: [*auswahl_ticket]
+    listen_hinweis: 'Alle Zeilen: offene Tickets und Zustand unbekannt sowie geschlossene Tickets; Alter laut Halte-Quelle, keine Warnfarbe.'
+  # W14 E6: nur die drei Detailseiten; unbegrenzte Quelllisten, kein Sammler-Umbau.
+  - &liste_tickets
+    liste: true
+    e6: tickets
+    kopf_felder: [offen, wartend, laeuft, geparkt]
+    kopfkarten: e6
+    reihe: daten.zuletzt
+    gruppen: ''
+    rohfeld: text
+    kurzfeld: kurz_text
+    kurzstand: kurz_aktuell
+    wort_zaehler: Tickets
+    filterfeld: marken
+    filterwort: Marke
+    filter_alle: alle Marken
+    suchfelder: [nr, titel, text]
+    sortfelder: [{wert: aktiv, name: Zuletzt aktiv zuerst, pfad: zuletzt_aktiv, art: zeit, richtung: ab}, {wert: still, name: Am längsten still zuerst, pfad: zuletzt_aktiv, art: zeit, richtung: auf}, {wert: nr, name: Nach Ticket-Nummer, pfad: nr, art: zahl, richtung: auf}]
+  - &liste_ideen
+    liste: true
+    e6: ideen
+    kopfkarten: e6
+    reihe: daten.ideen
+    gruppen: ''
+    rohfeld: titel
+    kurzfeld: kurz_text
+    kurzstand: kurz_aktuell
+    wort_zaehler: Ideen
+    suchfelder: [nr, titel]
+    sortfelder: [{wert: alt, name: Älteste zuerst, pfad: angelegt, art: zeit, richtung: auf}, {wert: neu, name: Neueste zuerst, pfad: angelegt, art: zeit, richtung: ab}, {wert: nr, name: Nach Ticket-Nummer, pfad: nr, art: zahl, richtung: auf}]
+  - &liste_zaehler
+    liste: true
+    e6: zaehler
+    kopfkarten: e6
+    wort_zaehler: Zählern
+    sortfelder: [{wert: gross, name: Größte Zahl zuerst, art: zahl, richtung: ab}, {wert: klein, name: Kleinste Zahl zuerst, art: zahl, richtung: auf}, {wert: name, name: Nach Wort, art: text, richtung: auf}]
   - &optionen
     art: werte
     # W8 §2: 5 nur auf Startseiten; Detail-Seiten haben keine Obergrenze.
@@ -193,8 +285,49 @@ define:
         <nav class="dk-nachbarn" aria-label="Seiten dieses Bereichs">{{ range index $o "detail_bereiche" }}{{ if eq .nr (index $o "bereich") }}{{ range .seiten }}<a href="/{{ .id }}-detail"{{ if eq .id $id }} aria-current="page"{{ end }}>{{ .titel }}</a>{{ end }}{{ end }}{{ end }}</nav>
         {{ if and (ne $id "hg_tab") (ne $id "h_kpi") }}<h1>{{ template "detail-titel" $o }}</h1>{{ end }}</div>
         {{ if or (eq $id "hg_tab") (eq $id "h_kpi") }}{{ template "detail-handgriff-zahlen" . }}{{ end }}
-        {{ if index $o "kopfkarten" }}{{ template "detail-e4-zahlen" . }}{{ end }}
+        {{ if eq (index $o "kopfkarten") "e6" }}{{ template "detail-e6-zahlen" . }}{{ else if or (eq (index $o "kopfkarten") "protokolle") (eq (index $o "kopfkarten") "tafel") }}{{ template "detail-e5-zahlen" . }}{{ else if index $o "kopfkarten" }}{{ template "detail-e4-zahlen" . }}{{ end }}
       </header>{{ end }}
+      {{/* E6: eigene Ausgabe nur für Titel-/Kommentar-Daten, bestehende Listenmechanik bleibt gemeinsam. */}}
+      {{ define "detail-e6-kurz" }}
+        <span class="dl-alter">{{ if .Exists "zuletzt_aktiv" }}{{ template "detail-e6-zeit" (.String "zuletzt_aktiv") }}{{ else }}{{ template "detail-e6-alter" (.String "alter_tage") }}{{ end }}</span><a class="dl-ticket" href="{{ .String "url" }}">#{{ .String "nr" }}</a><span class="dl-titel">{{ template "quelltext" (.String "titel") }}</span>
+        {{ $k := .String "kurz_text" }}{{ if and (ne $k "") (eq (.String "kurz_aktuell|@tostr") "true") }}<span class="dl-kurz">{{ $k }}</span>{{ else if and (ne $k "") (eq (.String "kurz_aktuell|@tostr") "false") }}<span class="dl-marke">Kurzfassung veraltet</span>{{ end }}
+        {{ if .Exists "marken" }}<span class="dl-marken">{{ range .Array "marken" }}<span class="dl-wortmarke" title="Original: {{ .String "" }}">{{ template "wort" (.String "") }}</span> {{ end }}</span>{{ end }}
+      {{ end }}
+      {{ define "detail-e6-zeit" }}{{ if eq . "" }}Quelle liefert dazu nichts{{ else }}{{ (. | parseTime "RFC3339").Local | formatTime "02.01.2006 15:04" }}{{ end }}{{ end }}
+      {{ define "detail-e6-alter" }}{{ if eq . "" }}Quelle liefert dazu nichts{{ else if eq . "0" }}heute{{ else if eq . "1" }}1 Tag{{ else }}{{ . }} Tage{{ end }}{{ end }}
+      {{ define "detail-e6-voll" }}<div class="dl-volltext">
+        {{/* E6: Grenzen aus scripts/cockpit_quellen.py TEXT_ZEICHEN=1500, KOMMENTARE=3, KOMMENTAR_ZEICHEN=500; nur Hinweis auf den gelieferten Ausschnitt, keine zusätzliche Kürzung. */}}
+        {{ if .Exists "zuletzt_aktiv" }}<section><p class="dl-kuerzung">Der Sammler liefert höchstens 1500 Zeichen Ticket-Text und 3 Kommentare mit je 500 Zeichen; den vollständigen Inhalt findest Du im Original.</p><h3>Ticket-Text</h3><pre class="dl-roh">{{ template "quelltext" (.String "text") }}</pre></section><section><h3>Kommentare</h3><div class="dl-kommentare">{{ range .Array "kommentare" }}<article class="dl-kommentar"><p><time>{{ template "detail-e6-zeit" (.String "zeit") }}</time> · <span class="dl-autor">{{ template "quelltext" (.String "autor") }}</span></p><pre class="dl-kommentartext">{{ template "quelltext" (.String "text") }}</pre></article>{{ else }}<p>Quelle liefert dazu nichts</p>{{ end }}</div>{{ if ne (.String "kommentare_hinweis") "" }}<p class="nolese">{{ .String "kommentare_hinweis" }}</p>{{ end }}</section>
+        {{ else }}<section><h3>Angelegt</h3><p>{{ template "detail-e6-zeit" (.String "angelegt") }}</p></section><section><h3>Alter</h3><p>{{ template "detail-e6-alter" (.String "alter_tage") }}</p></section>{{ end }}<footer><a class="dl-original" href="{{ .String "url" }}" target="_blank" rel="noopener">Original öffnen ↗</a></footer></div>{{ end }}
+      {{ define "detail-e6-zahlen" }}
+        {{ $o := .Options }}{{ $art := index $o "e6" }}{{ $pfad := "daten" }}{{ if ne $art "zaehler" }}{{ $pfad = index $o "reihe" }}{{ end }}
+        {{ if or (ne .Response.StatusCode 200) (ne (.JSON.Int "schema") 1) (ne (.JSON.String "zustand") "ok") (eq (.JSON.String "erzeugt_um") "") (not (.JSON.Exists $pfad)) }}<p class="nolese">Bestand nicht ermittelt</p>
+        {{ else if eq $art "tickets" }}<div class="dk-zahlen dk-e6">{{ range $f := index $o "kopf_felder" }}<div class="dk-kennzahl" data-feld="daten.{{ $f }}"><span>{{ if eq $f "offen" }}Offen{{ else if eq $f "wartend" }}Wartend{{ else if eq $f "laeuft" }}Läuft{{ else }}Geparkt{{ end }}</span><b>{{ $v := $.JSON.String (concat "daten." $f) }}{{ if eq $v "" }}nicht ermittelt{{ else }}{{ $v }}{{ end }}</b></div>{{ end }}
+        <div class="dk-verteilung"><h2>Marken offener Tickets</h2>{{/* E6: Durchläufe nur über die fertige Marken-Zählung, nie über Ticketzeilen. Balken relativ zur größten Quellzahl (100 %), keine Datengrenze. */}}
+        {{ $zahlen := .JSON.Array "daten.marken_zaehlung|@values" }}{{ $keys := .JSON.Array "daten.marken_zaehlung|@keys" }}{{ $max := 0 }}{{ range $zahlen }}{{ if gt (.Int "") $max }}{{ $max = .Int "" }}{{ end }}{{ end }}
+        {{/* @keys/@values bleiben in derselben Objektfolge; kein Marken-Name wird zum GJSON-Pfad. Go-Templates ordnen String-Map-Schlüssel: Zahlendifferenz, angezeigtes Wort, Rohwert. %020d deckt int64 ab (Darstellung, keine Datengrenze). newRequest ist nur ein lokaler Wertbehälter, kein Abruf. */}}
+        {{ $ordnung := newRequest "" }}{{ range $i, $key := $keys }}{{ $k := $key.String "" }}{{ $n := (index $zahlen $i).Int "" }}{{ $wort := newRequest "" | withParameter "roh" $k }}{{ template "wort-daten" $wort }}{{ $sort := printf "%020d\x00%s\x00%s" (sub $max $n) (index $wort.Parameters "wort" 0) $k }}{{ $anteil := 0.0 }}{{ if gt $max 0 }}{{ $anteil = div (mul $n 100.0) $max }}{{ end }}{{ $ordnung = $ordnung | withParameter $sort $k | withParameter $sort (printf "%d" $n) | withParameter $sort (printf "%v" $anteil) }}{{ end }}
+        {{ range $ordnung.Parameters }}{{ $k := index . 0 }}<div class="dk-halt" data-marke="{{ $k }}" title="Original: {{ $k }}"><span>{{ template "wort" $k }}</span><span class="dk-balken" style="--anteil:{{ index . 2 }}%" aria-hidden="true"></span><b>{{ index . 1 }}</b></div>{{ end }}</div></div>
+        {{ else if eq $art "ideen" }}<div class="dk-zahlen dk-e6-ideen"><div class="dk-kennzahl" data-feld="daten.ideen_offen"><span>Offene Ideen</span><b>{{ .JSON.String "daten.ideen_offen" }}</b></div><div class="dk-kennzahl" data-feld="daten.aelteste_idee_tage"><span>Älteste Idee in Tagen</span><b>{{ $a := .JSON.String "daten.aelteste_idee_tage" }}{{ if eq $a "" }}nicht ermittelt{{ else }}{{ $a }}{{ end }}</b>{{ $max := .JSON.String "daten.aelteste_idee_tage" }}{{ range .JSON.Array "daten.ideen" }}{{ if and (ne $max "") (eq (.String "alter_tage") $max) }}<a href="{{ .String "url" }}">#{{ .String "nr" }}</a>{{ end }}{{ end }}</div></div>{{ end }}
+      {{ end }}
+      {{ define "detail-e6-zaehler" }}{{ if ne (.JSON.String "zustand") "ok" }}<p class="dl-zaehler nolese">Bestand nicht ermittelt · Quelle ausgefallen · angezeigte Einträge vom letzten Datenstand</p>{{ end }}{{ $o := .Options }}{{ $n := 0 }}{{ range index $o "felder" }}{{ if ne .typ "liste" }}{{ $n = add $n 1 }}{{ end }}{{ end }}
+        <div class="dl-bedienung" hidden><label>Suche <input type="search" placeholder="Suchen …"></label><label>Reihenfolge <select class="dl-reihenfolge">{{ range index $o "sortfelder" }}<option value="{{ .wert }}" data-art="{{ .art }}" data-richtung="{{ .richtung }}">{{ .name }}</option>{{ end }}</select></label><output class="dl-zaehler" data-wort="Zählern">{{ $n }} von {{ $n }} Zählern</output><div class="dl-sammel"><button type="button" class="dl-alle" data-alle="auf">Alle aufklappen</button><button type="button" class="dl-alle" data-alle="zu">Alle zuklappen</button></div></div>
+        <div class="dl-spalten dl-e6 dl-e6-zaehler"><span>Zahl</span><span>Zähler</span></div><div class="detail-liste dl-e6 dl-e6-zaehler" data-ansicht="ticket">{{ range $i, $f := index $o "felder" }}{{ if ne .typ "liste" }}{{ $v := $.JSON.String .pfad }}<details class="dl-eintrag" data-pos="{{ $i }}"><summary><span class="dl-zahl">{{ if eq $v "" }}nicht ermittelt{{ else }}{{ $v }}{{ end }}</span><span class="dl-titel">{{ .titel }}</span></summary><span hidden class="dl-suchwert" data-inhalt="{{ .titel }} {{ .grund }}"></span><span hidden class="dl-sortwert" data-wert="gross" data-inhalt="{{ $v }}"></span><span hidden class="dl-sortwert" data-wert="klein" data-inhalt="{{ $v }}"></span><span hidden class="dl-sortwert" data-wert="name" data-inhalt="{{ .titel }}"></span><div class="dl-volltext"><p>{{ .grund }}</p></div></details>{{ end }}{{ end }}</div><h3>Hinweise und Messlücken</h3>{{ range .JSON.Array "daten.hinweise" }}<p>{{ .String "" }}</p>{{ end }}
+      {{ end }}
+      {{ define "detail-e5-zahlen" }}
+        {{ $o := .Options }}{{ $rows := .JSON.Array "daten.protokolle" }}
+        {{ if or (ne .Response.StatusCode 200) (ne (.JSON.Int "schema") 1) (ne (.JSON.String "zustand") "ok") (eq (.JSON.String "erzeugt_um") "") (not (.JSON.Exists "daten.protokolle")) }}
+        <div class="dk-zahlen"><div class="dk-kennzahl"><span>Bestand</span><b>Bestand nicht ermittelt</b></div></div>
+        {{ else }}
+        {{ $max := -1 }}{{ $unbekannt := 0 }}{{ range $rows }}{{ if eq (.String "alter_tage") "" }}{{ $unbekannt = add $unbekannt 1 }}{{ else if gt (.Int "alter_tage") $max }}{{ $max = .Int "alter_tage" }}{{ end }}{{ end }}
+        <div class="dk-zahlen dk-e5"><div class="dk-kennzahl" data-feld="daten.protokolle.#"><span>Offene Protokolle</span><b>{{ len $rows }}</b><small>{{ if ne (.JSON.String "daten.ticketzustand_fehler") "" }}Ticket-Zustand nicht lesbar: {{ .JSON.String "daten.ticketzustand_fehler" }}{{ else }}<span data-feld="daten.offen_tickets.protokolle">{{ .JSON.Int "daten.offen_tickets.protokolle" }} an offenen Tickets</span> · <span data-feld="daten.geschlossen_tickets.protokolle">{{ .JSON.Int "daten.geschlossen_tickets.protokolle" }} an geschlossenen Tickets</span>{{ end }} · <span data-feld="daten.sicht.protokolle.unbekannt">{{ .JSON.Int "daten.sicht.protokolle.unbekannt" }} Zustand unbekannt</span></small><small><span data-feld="daten.offen_gesamt">Offene Zeilen: {{ .JSON.Int "daten.offen_gesamt" }}</span> · <span data-feld="daten.handgriffe.#">Handgriffe: {{ .JSON.Int "daten.handgriffe.#" }}</span></small></div>
+        <div class="dk-kennzahl" data-feld="aelteste_tage"><span>Älteste Protokoll-Zeile</span><b>{{ if lt $max 0 }}Alter unbekannt{{ else }}{{ $max }} Tage{{ end }}</b><small>Älteste Tage: {{ if lt $max 0 }}unbekannt{{ else }}{{ $max }}{{ end }} · {{ range $rows }}{{ if and (ge $max 0) (ne (.String "alter_tage") "") (eq (.Int "alter_tage") $max) }}<a href="{{ .String "url" }}">#{{ .Int "nr" }}</a> {{ end }}{{ end }}</small></div>
+        <div class="dk-verteilung"><h2>Wofür das Set angehalten hat</h2>{{/* E5: Balkenanteil relativ zu allen Protokollen (0–100 %, keine Datengrenze). */}}
+        {{/* E5: nur Halt-Arten durchlaufen, Anzahl absteigend; Gleichstand nach lesbarem Wort. Keine verschachtelten Zeilenschleifen. */}}
+        {{ $halte := sortByString "halt_wort" "asc" (unique "halt" $rows) }}{{ $vorher := add (len $rows) 1 }}{{ range $halte }}{{ $maximum := 0 }}{{ range $halte }}{{ $n := len ($.JSON.Array (printf "daten.protokolle.#(halt==%q)#" (.String "halt"))) }}{{ if and (lt $n $vorher) (gt $n $maximum) }}{{ $maximum = $n }}{{ end }}{{ end }}{{ range $halte }}{{ $h := .String "halt" }}{{ $n := len ($.JSON.Array (printf "daten.protokolle.#(halt==%q)#" $h)) }}{{ if eq $n $maximum }}<div class="dk-halt" data-halt="{{ $h }}" title="Original: {{ $h }} · {{ .String "halt_tipp" }}"><span>{{ if ne (.String "halt_wort") "" }}{{ .String "halt_wort" }}{{ else }}{{ $h }}{{ end }}</span><span class="dk-balken" style="--anteil:{{ div (mul $n 100.0) (len $rows) }}%" aria-hidden="true"></span><b>{{ $n }}</b></div>{{ end }}{{ end }}{{ $vorher = $maximum }}{{ end }}
+        <details><summary>Altersverteilung (Tage)</summary><ul>{{ range unique "alter_tage" (sortByInt "alter_tage" "desc" $rows) }}{{ $a := .String "alter_tage" }}{{ $n := $unbekannt }}{{ if ne $a "" }}{{ $n = len ($.JSON.Array (printf "daten.protokolle.#(alter_tage==%s)#" $a)) }}{{ end }}<li>{{ if eq $a "" }}Alter unbekannt{{ else }}{{ $a }} Tage{{ end }}: {{ $n }}</li>{{ else }}<li>Keine Einträge.</li>{{ end }}</ul></details></div></div>
+        {{ end }}
+      {{ end }}
       {{ define "detail-e4-zahlen" }}
         {{ $o := .Options }}{{ $wartend := eq (index $o "kopfkarten") "wartende" }}
         {{ if or (ne .Response.StatusCode 200) (ne (.JSON.Int "schema") 1) (ne (.JSON.String "zustand") "ok") (eq (.JSON.String "erzeugt_um") "") (not (.JSON.Exists "daten.eintraege")) }}
@@ -234,18 +367,18 @@ define:
            Text wie "11" trägt JSON-Anführungszeichen. Nur Zahlen bekommen #. */}}
       {{ define "detail-schluessel" }}{{ if and (ne (.String "nr") "") (eq (.String "nr") (.String "nr|@tostr")) }}#{{ end }}{{ .String "nr" }}{{ end }}
       {{ define "detail-liste" }}
-        {{ $o := .Options }}{{ $rows := .JSON.Array (index $o "reihe") }}{{ $roh := index $o "rohfeld" }}{{ $kurz := index $o "kurzfeld" }}{{ $stand := index $o "kurzstand" }}{{ $gruppen := index $o "gruppen" }}
+        {{ $o := .Options }}{{ $rows := .JSON.Array (index $o "reihe") }}{{ $roh := index $o "rohfeld" }}{{ $kurz := index $o "kurzfeld" }}{{ $stand := index $o "kurzstand" }}{{ $gruppen := index $o "gruppen" }}{{/* E5: Quelllisten-Grenze einmal bestimmen, nicht pro Zeile erneut lesen; kein zusätzlicher Ausgabe-Leerraum. */}}{{ $handgriffe := 0 }}{{ if index $o "abhak" }}{{ $handgriffe = len (.JSON.Array "daten.handgriffe") }}{{ end }}
         {{ if and $gruppen (not (.JSON.Exists $gruppen)) }}<p class="nolese">nicht abgerufen: Gruppierung fehlt im alten Datenstand</p>{{ else }}
         {{/* W14 E2: je Schaltfläche eine Fundzeile für den fail-closed Z5-Prüfer.
              E2c: Vorhandener Altbestand bleibt lesbar, ist aber keine ermittelte Bestandszahl. */}}
         {{ if ne (.JSON.String "zustand") "ok" }}<p class="dl-zaehler nolese">Bestand nicht ermittelt · Quelle ausgefallen · angezeigte Einträge vom letzten Datenstand</p>{{ end }}
-        <div class="dl-bedienung" hidden><label>Suche <input type="search" placeholder="Suchen …"></label><label>Reihenfolge <select class="dl-reihenfolge">{{ range $i, $s := index $o "sortfelder" }}<option value="{{ $s.wert }}" data-pfad="{{ $s.pfad }}" data-art="{{ $s.art }}" data-richtung="{{ $s.richtung }}"{{ if $s.gruppe_nur }} data-gruppe-nur="true"{{ end }}{{ if eq $i 0 }} selected{{ end }}>{{ $s.name }}</option>{{ end }}</select></label>{{ if index $o "filterfeld" }}<label>{{ index $o "filterwort" }} <select class="dl-filter" aria-label="{{ index $o "filterwort" }}"><option value="">{{ index $o "filter_alle" }}</option></select></label>{{ end }}{{ if $gruppen }}<div class="dl-ansichten"><span>Ansicht</span><div role="group" aria-label="Ansicht">
+        <div class="dl-bedienung" hidden><label>Suche <input type="search" placeholder="Suchen …"></label><label>Reihenfolge <select class="dl-reihenfolge">{{ range $i, $s := index $o "sortfelder" }}<option value="{{ $s.wert }}" data-pfad="{{ $s.pfad }}" data-art="{{ $s.art }}" data-richtung="{{ $s.richtung }}"{{ if $s.gruppe_nur }} data-gruppe-nur="true"{{ end }}{{ if eq $i 0 }} selected{{ end }}>{{ $s.name }}</option>{{ end }}</select></label>{{ if index $o "filterfeld" }}<label>{{ index $o "filterwort" }} <select class="dl-filter" aria-label="{{ index $o "filterwort" }}"><option value="">{{ index $o "filter_alle" }}</option></select></label>{{ end }}{{ range index $o "auswahlen" }}<label>{{ .wort }} <select class="dl-filter" data-auswahl="{{ .id }}"{{ if not .werte }} data-dynamisch="true"{{ end }} aria-label="{{ .wort }}"><option value="">{{ .alle }}</option>{{ range .werte }}<option value="{{ .wahl }}">{{ .wort }}</option>{{ end }}</select></label>{{ end }}{{ if $gruppen }}<div class="dl-ansichten"><span>Ansicht</span><div role="group" aria-label="Ansicht">
         <button type="button" class="dl-ansicht" data-ansicht="ticket" aria-pressed="true">{{ if index $o "ansicht_gruppen" }}{{ index $o "ansicht_gruppen" }}{{ else }}Nach Gruppen{{ end }}</button>
         <button type="button" class="dl-ansicht" data-ansicht="alter" aria-pressed="false">{{ if index $o "ansicht_flach" }}{{ index $o "ansicht_flach" }}{{ else }}Alle Einträge{{ end }}</button></div></div>{{ end }}<output class="dl-zaehler" data-wort="{{ index $o "wort_zaehler" }}"{{ if ne (.JSON.String "zustand") "ok" }} hidden{{ end }}>{{ len $rows }} von {{ len $rows }} {{ index $o "wort_zaehler" }}</output><div class="dl-sammel">
         <button type="button" class="dl-alle" data-alle="auf">Alle aufklappen</button>
         <button type="button" class="dl-alle" data-alle="zu">Alle zuklappen</button></div></div>
-        <div class="dl-spalten{{ if not (index $o "alterfeld") }} dl-ohne-alter{{ end }}{{ if not (index $o "nebenfeld") }} dl-ohne-neben{{ end }}" aria-hidden="true">{{ if index $o "alterfeld" }}<span>{{ if index $o "alterwort" }}{{ index $o "alterwort" }}{{ else }}Alter{{ end }}</span>{{ end }}<span>{{ index $o "wort_ein" }}</span>{{ if index $o "nebenfeld" }}<span>{{ index $o "nebenwort" }}</span>{{ end }}</div>
-        <div class="detail-liste{{ if index $o "klartext" }} dl-klartext{{ end }}{{ if not (index $o "alterfeld") }} dl-ohne-alter{{ end }}{{ if not (index $o "nebenfeld") }} dl-ohne-neben{{ end }}" data-ansicht="ticket">
+        {{ if index $o "e6" }}<div class="dl-spalten dl-e6 dl-e6-{{ index $o "e6" }}" aria-hidden="true"><span>{{ if eq (index $o "e6") "tickets" }}Zuletzt aktiv{{ else }}Alter{{ end }}</span><span>{{ if eq (index $o "e6") "tickets" }}Ticket{{ else }}Nummer{{ end }}</span><span>Titel</span>{{ if eq (index $o "e6") "tickets" }}<span>Marken</span>{{ end }}</div>{{ else }}<div class="dl-spalten{{ if not (index $o "alterfeld") }} dl-ohne-alter{{ end }}{{ if not (index $o "nebenfeld") }} dl-ohne-neben{{ end }}" aria-hidden="true">{{ if index $o "alterfeld" }}<span>{{ if index $o "alterwort" }}{{ index $o "alterwort" }}{{ else }}Alter{{ end }}</span>{{ end }}<span>{{ index $o "wort_ein" }}</span>{{ if index $o "nebenfeld" }}<span>{{ index $o "nebenwort" }}</span>{{ end }}</div>{{ end }}
+        <div class="detail-liste{{ if index $o "e6" }} dl-e6 dl-e6-{{ index $o "e6" }}{{ end }}{{ if index $o "haltfelder" }} dl-e5{{ end }}{{ if index $o "klartext" }} dl-klartext{{ end }}{{ if not (index $o "e6") }}{{ if not (index $o "alterfeld") }} dl-ohne-alter{{ end }}{{ if not (index $o "nebenfeld") }} dl-ohne-neben{{ end }}{{ end }}" data-ansicht="ticket">
         {{/* W14 E3: Gruppen, Reihenfolge und Quellplätze kommen fertig vom Sammler.
              Ein Durchlauf über Gruppen und deren Plätze, kein erneuter Zeilenvergleich. */}}
         {{/* Ohne Gruppen bildet GJSON eine einzige Hülle um die Zeilen (Mehrpfad,
@@ -254,21 +387,22 @@ define:
         {{ $lauf := $gruppen }}{{ if not $lauf }}{{ $lauf = concat "[{eintraege:" (index $o "reihe") "}]" }}{{ end }}
         {{ range .JSON.Array $lauf }}{{ $gruppe := . }}
           {{ $nr := .String "nr" }}{{ $erst := .Int "pos" }}{{ $anzahl := .Int "anzahl" }}{{ $titel := .String "titel" }}{{ if eq $titel "" }}{{ $titel = "Titel nicht abrufbar" }}{{ end }}{{ $bekanntMax := -1 }}{{ if ne (.String "aeltestes_alter") "" }}{{ $bekanntMax = .Int "aeltestes_alter" }}{{ end }}
-          {{ if $gruppen }}<details class="dl-gruppe" open data-nr="{{ $nr }}" data-pos="{{ $erst }}" data-anzahl="{{ $anzahl }}"{{ if eq (.String "titel") "" }} data-titel-fehlt="true"{{ end }}><summary><b class="dl-nummer">{{ template "detail-schluessel" . }}</b><span class="dl-gruppentitel">{{ $titel }}</span><small>{{ $anzahl }} {{ if eq $anzahl 1 }}{{ index $o "wort_ein" }}{{ else }}{{ index $o "wort_mehr" }}{{ end }}{{ if and (index $o "alterfeld") (.Exists "aeltestes_alter") }} · {{ if lt $bekanntMax 0 }}Alter unbekannt{{ else if eq $bekanntMax 0 }}ältester heute{{ else if eq $bekanntMax 1 }}ältester 1 Tag{{ else }}ältester {{ $bekanntMax }} Tage{{ end }}{{ end }}</small></summary>{{ end }}
+          {{ if $gruppen }}<details class="dl-gruppe" open data-nr="{{ $nr }}" data-pos="{{ $erst }}" data-anzahl="{{ $anzahl }}"{{ if eq (.String "titel") "" }} data-titel-fehlt="true"{{ end }}><summary><b class="dl-nummer">{{ template "detail-schluessel" . }}</b><span class="dl-gruppentitel">{{ $titel }}</span><small>{{ $anzahl }} {{ if eq $anzahl 1 }}{{ if index $o "gruppenwort_ein" }}{{ index $o "gruppenwort_ein" }}{{ else }}{{ index $o "wort_ein" }}{{ end }}{{ else }}{{ if index $o "gruppenwort_mehr" }}{{ index $o "gruppenwort_mehr" }}{{ else }}{{ index $o "wort_mehr" }}{{ end }}{{ end }}{{ if and (index $o "alterfeld") (.Exists "aeltestes_alter") }} · {{ if lt $bekanntMax 0 }}Alter unbekannt{{ else if eq $bekanntMax 0 }}ältester heute{{ else if eq $bekanntMax 1 }}ältester 1 Tag{{ else }}ältester {{ $bekanntMax }} Tage{{ end }}{{ end }}</small></summary>{{ end }}
           {{ range $platz, $eintrag := .Array "eintraege" }}{{ $i := $platz }}{{ $zeile := $eintrag }}{{ if $gruppen }}{{ $i = .Int "" }}{{ $zeile = index $rows $i }}{{ end }}{{ with $zeile }}
             {{/* Gruppen enthalten Quellplätze: direkter Zugriff, kein Zeilenvergleich.
                  Such-/Sortierwerte nur in escaped Attributen, nie als zusätzliche Lesetexte. */}}
-            {{ $schluessel := . }}{{ if $gruppen }}{{ $schluessel = $gruppe }}{{ else }}{{ $nr = .String "nr" }}{{ $titel = .String "ticket_titel" }}{{ end }}{{ $text := .String $roh }}{{ $k := .String $kurz }}{{ $aktuell := eq (.String (concat $stand "|@tostr")) "true" }}{{ $alter := index $o "alterfeld" }}
-            <details class="dl-eintrag" data-nr="{{ $nr }}" data-pos="{{ $i }}"{{ if $alter }} data-alter="{{ .String $alter }}"{{ end }}{{ if ne $k "" }} data-kurz="{{ $k }}"{{ end }}><summary>{{ if $alter }}<span class="dl-alter">{{ if eq (.String $alter) "" }}Alter unbekannt{{ else if eq (.Int $alter) 0 }}heute{{ else if eq (.Int $alter) 1 }}1 Tag{{ else }}{{ .Int $alter }} Tage{{ end }}</span>{{ end }}<span class="dl-ticket"{{ if ne ($schluessel.String "nr") ($schluessel.String "nr|@tostr") }} title="{{ template "detail-schluessel" $schluessel }}"{{ end }}>{{ template "detail-schluessel" $schluessel }}</span><span class="dl-kurz" title="{{ $text }}">{{ if and (index $o "schluessel_link") (ne (.String "url") "") }}<a href="{{ .String "url" }}">#{{ .String (index $o "schluesselfeld") }}</a><br>{{ end }}{{ if and (ne $k "") $aktuell }}{{ $k }}{{ else }}{{ $text }}{{ end }}</span>{{ if index $o "nebenfeld" }}<span class="dl-warum" title="{{ .String (index $o "nebenfeld") }}">{{ .String (index $o "nebenfeld") }}</span>{{ end }}{{ if not (index $o "klartext") }}{{ if eq $k "" }}<span class="dl-marke">Rohtext</span>{{ else if not $aktuell }}<span class="dl-marke">Kurzfassung veraltet</span>{{ end }}{{ end }}</summary>
-            {{ if index $o "filterfeld" }}{{ range .Array (index $o "filterfeld") }}<span hidden class="dl-filterwert" data-inhalt="{{ .String "" }}"></span>{{ end }}{{ end }}
+            {{ $schluessel := . }}{{ if $gruppen }}{{ $schluessel = $gruppe }}{{ else }}{{ $nr = .String "nr" }}{{ $titel = .String "ticket_titel" }}{{ if eq $titel "" }}{{ $titel = "Titel nicht abrufbar" }}{{ end }}{{ end }}{{ $text := .String $roh }}{{ if and (eq $text "") (index $o "roh_ersatzfeld") }}{{ $text = .String (index $o "roh_ersatzfeld") }}{{ end }}{{/* W15 Runde 5: leere Kurzfeldpfade sind deaktiviert; GJSON wuerde sonst den ganzen Datensatz lesen. */}}{{ $k := "" }}{{ if ne $kurz "" }}{{ $k = .String $kurz }}{{ end }}{{ $aktuell := false }}{{ if ne $stand "" }}{{ $aktuell = eq (.String (concat $stand "|@tostr")) "true" }}{{ end }}{{ $alter := index $o "alterfeld" }}
+            <details class="dl-eintrag" data-nr="{{ $nr }}" data-pos="{{ $i }}"{{ if $alter }} data-alter="{{ .String $alter }}"{{ end }}{{ if and (ne $k "") (or (not (index $o "e6")) $aktuell) }} data-kurz="{{ $k }}"{{ end }}><summary>{{ if index $o "e6" }}{{ template "detail-e6-kurz" . }}{{ else }}{{ if $alter }}<span class="dl-alter">{{ if eq (.String $alter) "" }}Alter unbekannt{{ else if eq (.Int $alter) 0 }}heute{{ else if eq (.Int $alter) 1 }}1 Tag{{ else }}{{ .Int $alter }} Tage{{ end }}</span>{{ end }}<span class="dl-ticket"{{ if ne ($schluessel.String "nr") ($schluessel.String "nr|@tostr") }} title="{{ template "detail-schluessel" $schluessel }}"{{ end }}>{{ template "detail-schluessel" $schluessel }}</span><span class="dl-kurz" title="{{ $text }}">{{ if and (index $o "schluessel_link") (ne (.String "url") "") }}<a href="{{ .String "url" }}">#{{ .String (index $o "schluesselfeld") }}</a><br>{{ end }}{{ if and (ne $k "") $aktuell }}{{ $k }}{{ else if and (eq $text "") (index $o "haltfelder") }}{{ index $o "feld_leer" }}{{ else }}{{ $text }}{{ end }}</span>{{ if index $o "nebenfeld" }}<span class="dl-warum" title="{{ .String (index $o "nebenfeld") }}">{{ if and (eq (.String (index $o "nebenfeld")) "") (index $o "haltfelder") }}{{ index $o "feld_leer" }}{{ else }}{{ .String (index $o "nebenfeld") }}{{ end }}</span>{{ end }}{{ if and (index $o "haltfelder") (ne (.String "halt") "") }}<span class="dl-halt" title="Original: {{ .String "halt" }} · {{ .String "halt_tipp" }}">{{ if ne (.String "halt_wort") "" }}{{ .String "halt_wort" }}{{ else }}{{ .String "halt" }}{{ end }}</span>{{ if not (index $o "abhak") }}<span class="dl-stellung" title="Original: {{ .String "stellung" }}">{{ if ne (.String "stellung_wort") "" }}{{ .String "stellung_wort" }}{{ else }}{{ .String "stellung" }}{{ end }}</span>{{ end }}{{ end }}{{ if not (index $o "klartext") }}{{ if eq $k "" }}<span class="dl-marke">Rohtext</span>{{ else if not $aktuell }}<span class="dl-marke">Kurzfassung veraltet</span>{{ end }}{{ end }}{{ end }}</summary>
+            {{ if index $o "filterfeld" }}{{ range .Array (index $o "filterfeld") }}<span hidden class="dl-filterwert" data-inhalt="{{ .String "" }}"{{ if index $o "e6" }} data-wort-aus-text="true"{{ end }}>{{ if index $o "e6" }}{{ template "wort" (.String "") }}{{ end }}</span>{{ end }}{{ end }}
+            {{ range index $o "auswahlen" }}{{ $a := . }}{{ $wert := $zeile.String .feld }}{{ if .werte }}{{ range .werte }}{{ if eq $wert .wert }}<span hidden class="dl-filterwert" data-auswahl="{{ $a.id }}" data-inhalt="{{ .wahl }}"></span>{{ end }}{{ end }}{{ else }}<span hidden class="dl-filterwert" data-auswahl="{{ .id }}" data-inhalt="{{ $wert }}" data-wort="{{ if .wortfeld }}{{ $zeile.String .wortfeld }}{{ else }}{{ $wert }}{{ end }}"></span>{{ end }}{{ end }}
+            {{ if index $o "e6" }}{{ if and (ne $k "") $aktuell }}<span hidden class="dl-suchwert" data-inhalt="{{ $k }}"></span>{{ end }}{{ range .Array "marken" }}<span hidden class="dl-suchwert" data-inhalt="{{ .String "" }}" data-wort-aus-text="true">{{ template "wort" (.String "") }}</span>{{ end }}{{ end }}
             {{ range index $o "suchfelder" }}<span hidden class="dl-suchwert" data-inhalt="{{ $zeile.String . }}"></span>{{ end }}
             {{ range index $o "sortfelder" }}<span hidden class="dl-sortwert" data-wert="{{ .wert }}" data-inhalt="{{ $zeile.String .pfad }}"></span>{{ end }}
-            <div class="dl-volltext{{ if index $o "volltext_spalten" }} dl-volltext-spalten{{ end }}"><section{{ if index $o "volltext_spalten" }} class="dl-titelbereich"{{ end }}><h3>{{ if index $o "rohwort" }}{{ index $o "rohwort" }}{{ else }}{{ index $o "wort_ein" }}{{ end }}</h3><pre class="dl-roh">{{ $text }}</pre></section><section{{ if index $o "volltext_spalten" }} class="dl-felder"{{ end }}>{{ range index $o "anzeigefelder" }}{{ if index $o "volltext_spalten" }}<section style="grid-column:{{ .spalte }};grid-row:{{ .zeile }}">{{ end }}<h3>{{ .titel }}</h3><p{{ if .klasse }} class="{{ .klasse }}"{{ end }}>{{ $v := $zeile.String .pfad }}{{/* E4: leer/null/fehlend sowie leere Listen; eigener Feldtext vor allgemeiner Seitenoption. Handgriffe setzen keine Option. */}}{{ if or (eq $v "") (and (eq .typ "liste") (eq (len ($zeile.Array .pfad)) 0)) }}{{ if .leer }}{{ .leer }}{{ else if index $o "feld_leer" }}{{ index $o "feld_leer" }}{{ end }}{{ else if eq .typ "liste" }}{{ range $zeile.Array .pfad }}<span class="pill">{{ .String "" }}</span> {{ end }}{{ else if and (eq .typ "zeit") (ne $v "") }}{{/* E4-Ortszeit laut Seiten-Vertrag: Local nutzt die Systemzone samt Sommer-/Winterregel, keinen festen UTC-Versatz. */}}{{ ($v | parseTime "RFC3339").Local | formatTime "02.01.2006 15:04" }}{{ else if and (eq $v "") .leer }}{{ .leer }}{{ else }}{{ $v }}{{ end }}</p>{{ if index $o "volltext_spalten" }}</section>{{ end }}{{ end }}</section><footer>{{ if index $o "ticketfelder" }}<span class="dl-feld-ticket">{{ template "detail-schluessel" $schluessel }}</span> <span>{{ $titel }}</span><span class="dl-status">{{ if eq (.String "ticket_offen") "true" }}Ticket offen{{ else if eq (.String "ticket_offen") "false" }}Ticket geschlossen{{ else }}Zustand unbekannt{{ end }}</span>{{ if $alter }}<span class="dl-tage">{{ if eq (.String $alter) "" }}Alter unbekannt{{ else if eq (.Int $alter) 0 }}heute{{ else if eq (.Int $alter) 1 }}1 Tag{{ else }}{{ .Int $alter }} Tage{{ end }}</span>{{ end }}{{ end }}{{ if ne (.String "url") "" }}<a class="dl-original" href="{{ .String "url" }}" target="_blank" rel="noopener">{{ if index $o "originalwort" }}{{ index $o "originalwort" }}{{ else }}Original öffnen ↗{{ end }}</a>{{ end }}</footer></div></details>
+            {{ if index $o "e6" }}{{ template "detail-e6-voll" . }}{{ else }}<div class="dl-volltext{{ if index $o "volltext_spalten" }} dl-volltext-spalten{{ end }}"><section{{ if index $o "volltext_spalten" }} class="dl-titelbereich"{{ end }}><h3>{{ if index $o "rohwort" }}{{ index $o "rohwort" }}{{ else }}{{ index $o "wort_ein" }}{{ end }}</h3><pre class="dl-roh">{{ if and (eq $text "") (index $o "haltfelder") }}{{ index $o "feld_leer" }}{{ else }}{{ $text }}{{ end }}</pre></section><section{{ if index $o "volltext_spalten" }} class="dl-felder"{{ end }}>{{ range index $o "anzeigefelder" }}{{ if or (not .nur_protokolle) (ge $i $handgriffe) }}{{ if index $o "volltext_spalten" }}<section style="grid-column:{{ .spalte }};grid-row:{{ .zeile }}">{{ end }}<h3>{{ .titel }}</h3><p{{ if .klasse }} class="{{ .klasse }}"{{ end }}>{{ $v := $zeile.String .pfad }}{{/* E4: leer/null/fehlend sowie leere Listen; eigener Feldtext vor allgemeiner Seitenoption. Handgriffe setzen keine Option. */}}{{ if or (eq $v "") (and (eq .typ "liste") (eq (len ($zeile.Array .pfad)) 0)) }}{{ if .leer }}{{ .leer }}{{ else if index $o "feld_leer" }}{{ index $o "feld_leer" }}{{ end }}{{ else if eq .typ "liste" }}{{ range $zeile.Array .pfad }}<span class="pill">{{ .String "" }}</span> {{ end }}{{ else if and (eq .typ "zeit") (ne $v "") }}{{/* E4-Ortszeit laut Seiten-Vertrag: Local nutzt die Systemzone samt Sommer-/Winterregel, keinen festen UTC-Versatz. */}}{{ ($v | parseTime "RFC3339").Local | formatTime "02.01.2006 15:04" }}{{ else if and (eq $v "") .leer }}{{ .leer }}{{ else }}{{ $v }}{{ end }}</p>{{ if index $o "volltext_spalten" }}</section>{{ end }}{{ end }}{{ end }}{{ if and (index $o "haltfelder") (ne (.String "halt") "") }}<h3>Halt und Stellung</h3><p title="Original: {{ .String "halt" }} · {{ .String "halt_tipp" }} · Original: {{ .String "stellung" }}">{{ if ne (.String "halt_wort") "" }}{{ .String "halt_wort" }}{{ else }}{{ .String "halt" }}{{ end }} · {{ if ne (.String "stellung_wort") "" }}{{ .String "stellung_wort" }}{{ else }}{{ .String "stellung" }}{{ end }}</p>{{ end }}{{ if index $o "abhak" }}<p><code>python scripts/halte_tafel.py abhaken --ticket {{ .Int "nr" }} --zeile {{ trimPrefix "issuecomment-" (findMatch "issuecomment-[0-9]+" (.String "url")) }} --wortlaut "…"</code> (nur Befehlstext, ID und Wortlaut am Original prüfen)</p>{{ end }}</section><footer>{{ if index $o "ticket_link" }}<a class="dl-feld-ticket" href="{{ trimSuffix (concat "#" (findMatch "issuecomment-[0-9]+" (.String "url"))) (.String "url") }}">#{{ .Int "nr" }}</a>{{ end }}{{ if index $o "ticketfelder" }}{{ if not (index $o "ticket_link") }}<span class="dl-feld-ticket">{{ template "detail-schluessel" $schluessel }}</span> {{ end }}<span>{{ $titel }}</span><span class="dl-status">{{ if eq (.String "ticket_offen") "true" }}Ticket offen{{ else if eq (.String "ticket_offen") "false" }}Ticket geschlossen{{ else }}Zustand unbekannt{{ end }}</span>{{ if $alter }}<span class="dl-tage">{{ if eq (.String $alter) "" }}Alter unbekannt{{ else if eq (.Int $alter) 0 }}heute{{ else if eq (.Int $alter) 1 }}1 Tag{{ else }}{{ .Int $alter }} Tage{{ end }}</span>{{ end }}{{ end }}{{ if ne (.String "url") "" }}<a class="dl-original" href="{{ .String "url" }}" target="_blank" rel="noopener">{{ if index $o "originalwort" }}{{ index $o "originalwort" }}{{ else }}Original öffnen ↗{{ end }}</a>{{ end }}</footer></div>{{ end }}</details>
           {{ end }}{{ else }}<p>Keine Einträge.</p>{{ end }}{{ if $gruppen }}</details>{{ end }}
         {{ else }}<p>Keine Einträge.</p>{{ end }}</div>{{ if index $o "listen_hinweis" }}<p class="dl-hinweis">{{ index $o "listen_hinweis" }}</p>{{ end }}{{ end }}
       {{ end }}
 
-      {{ define "haltezeile" }}<li><a href="{{ .String "url" }}">#{{ .Int "nr" }} · Original</a> · {{ .String "text" }}{{ .String "frage" }} · {{ .String "wahl" }}{{ if eq (.String "ticket_offen") "" }} · Zustand unbekannt{{ end }}<p><code>python scripts/halte_tafel.py abhaken --ticket {{ .Int "nr" }} --zeile {{ trimPrefix "issuecomment-" (findMatch "issuecomment-[0-9]+" (.String "url")) }} --wortlaut "…"</code> (nur Befehlstext, ID und Wortlaut am Original prüfen)</p></li>{{ end }}
       {{ define "quelltext" }}{{ if eq . "" }}Quelle liefert dazu nichts{{ else }}{{ . }}{{ end }}{{ end }}
       {{/* W12 E5 / Lauf24: IDs nur hier, aus docs/belege/cockpit_w12/lf_dashboards.md.
            Zuordnung: MEMO_SYS-COCKPIT-01_W12_Tiefe.md, Kachel -> Ziel. Basis wie bisherige
@@ -286,26 +420,30 @@ define:
            Lauf 4: worker_tafel.py formatiert exit_code mit %s, also auch
            negative Codes und None. Unuebersetzte Statuswerte behalten ihre
            bisherige Pille; das ist keine zusaetzliche Wort-Uebersetzung. */}}
-      {{ define "wort" }}
-        {{ $roh := . }}{{ $wort := . }}{{ $farbe := "" }}{{ $punkt := false }}
-        {{ if eq . "true" }}{{ $wort = "ja" }}{{ $farbe = "ok" }}
-        {{ else if eq . "false" }}{{ $wort = "nein" }}{{ $farbe = "mute" }}
-        {{ else if eq . "laeuft" }}{{ $wort = "läuft" }}{{ $farbe = "info" }}
-        {{ else if eq . "fehler" }}{{ $wort = "Fehler" }}{{ $farbe = "bad" }}
-        {{ else if eq . "beendet" }}{{ $farbe = "ok" }}
-        {{ else if eq . "kein_termin_im_fenster" }}{{ $wort = "kein Termin" }}{{ $farbe = "mute" }}
-        {{ else if eq . "nicht_messbar" }}{{ $wort = "nicht messbar" }}{{ $farbe = "warn" }}
-        {{ else if eq . "uebersprungen" }}{{ $wort = "übersprungen" }}{{ $farbe = "mute" }}
-        {{ else if eq . "unbekannt" }}{{ $farbe = "mute" }}
-        {{ else if eq . "up" }}{{ $wort = "oben" }}{{ $farbe = "ok" }}
-        {{ else if eq . "down" }}{{ $wort = "unten" }}{{ $farbe = "bad" }}
-        {{ else if ne (findMatch "^.+ · letzter Lauf .+ · (fehler|bericht|eingeschränkt) · Exit (-?[0-9]+|None)$" .) "" }}
-          {{ $wort = findMatch "(fehler|bericht|eingeschränkt) · Exit (-?[0-9]+|None)$" . }}{{ $punkt = true }}
+      {{/* Gemeinsame Wortberechnung für Anzeige und E6-Sortierung; lokaler Wertbehälter ohne getResponse. */}}
+      {{ define "wort-daten" }}
+        {{ $roh := index .Parameters "roh" 0 }}{{ $wort := $roh }}{{ $farbe := "" }}{{ $punkt := false }}
+        {{ if eq $roh "true" }}{{ $wort = "ja" }}{{ $farbe = "ok" }}
+        {{ else if eq $roh "false" }}{{ $wort = "nein" }}{{ $farbe = "mute" }}
+        {{ else if eq $roh "laeuft" }}{{ $wort = "läuft" }}{{ $farbe = "info" }}
+        {{ else if eq $roh "fehler" }}{{ $wort = "Fehler" }}{{ $farbe = "bad" }}
+        {{ else if eq $roh "beendet" }}{{ $farbe = "ok" }}
+        {{ else if eq $roh "kein_termin_im_fenster" }}{{ $wort = "kein Termin" }}{{ $farbe = "mute" }}
+        {{ else if eq $roh "nicht_messbar" }}{{ $wort = "nicht messbar" }}{{ $farbe = "warn" }}
+        {{ else if eq $roh "uebersprungen" }}{{ $wort = "übersprungen" }}{{ $farbe = "mute" }}
+        {{ else if eq $roh "unbekannt" }}{{ $farbe = "mute" }}
+        {{ else if eq $roh "up" }}{{ $wort = "oben" }}{{ $farbe = "ok" }}
+        {{ else if eq $roh "down" }}{{ $wort = "unten" }}{{ $farbe = "bad" }}
+        {{ else if ne (findMatch "^.+ · letzter Lauf .+ · (fehler|bericht|eingeschränkt) · Exit (-?[0-9]+|None)$" $roh) "" }}
+          {{ $wort = findMatch "(fehler|bericht|eingeschränkt) · Exit (-?[0-9]+|None)$" $roh }}{{ $punkt = true }}
           {{ if ne (findMatch "^fehler ·" $wort) "" }}{{ $wort = concat "Fehler" (trimPrefix "fehler" $wort) }}{{ $farbe = "bad" }}
           {{ else if ne (findMatch "^bericht ·" $wort) "" }}{{ $wort = concat "ok" (trimPrefix "bericht" $wort) }}{{ $farbe = "ok" }}
           {{ else }}{{ $farbe = "warn" }}{{ end }}
         {{ end }}
-        {{ if ne $farbe "" }}<span class="pill ks-wort {{ $farbe }}{{ if $punkt }} sym{{ end }}" data-z="{{ $farbe }}" title="Original: {{ $roh }}">{{ if $punkt }}<i aria-hidden="true">●</i> {{ end }}{{ $wort }}</span>{{ else }}{{ $wort }}{{ end }}
+        {{ $daten := . | withParameter "wort" $wort | withParameter "farbe" $farbe | withParameter "punkt" (printf "%t" $punkt) -}}
+      {{ end }}
+      {{/* E6 Audit: nur wort-daten liefert den bisherigen Leerraum vor der Pille; der Aufrufer fügt keinen hinzu. */}}
+      {{ define "wort" }}{{ $daten := newRequest "" | withParameter "roh" . }}{{ template "wort-daten" $daten }}{{ $roh := . }}{{ $wort := index $daten.Parameters "wort" 0 }}{{ $farbe := index $daten.Parameters "farbe" 0 }}{{ $punkt := eq (index $daten.Parameters "punkt" 0) "true" }}{{ if ne $farbe "" }}<span class="pill ks-wort {{ $farbe }}{{ if $punkt }} sym{{ end }}" data-z="{{ $farbe }}" title="Original: {{ $roh }}">{{ if $punkt }}<i aria-hidden="true">●</i> {{ end }}{{ $wort }}</span>{{ else }}{{ $wort }}{{ end }}
       {{ end }}
       {{ define "meldungen" }}
         {{ $art := len "art" }}{{ $routine := len "Routine" }}{{ $grund := len "Grund" }}{{ $datei := len "Datei" }}{{ $funktion := len "Funktion" }}{{ $zeile := len "Zeile" }}{{ $vertrauen := len "Vertrauen" }}
@@ -330,9 +468,10 @@ define:
       {{ end }}
       {{ define "zelle" }}
         {{ $werte := .Array "@values" }}
-        <dl class="kv">{{ range $i, $key := .Array "@keys" }}
+        {{/* Technische Felder aus W15 E5; Anzeige als Kurzzeile gehoert #5201. */}}
+        <dl class="kv">{{ range $i, $key := .Array "@keys" }}{{ if and (ne (.String "") "kurz_text") (ne (.String "") "kurz_aktuell") }}
           <dt>{{ .String "" }}</dt><dd>{{ $v := index $werte $i }}{{ if eq ($v.String "") "" }}Quelle liefert dazu nichts{{ else if eq (.String "") "url" }}<a href="{{ $v.String "" }}" target="_blank" rel="noopener">Original öffnen ↗</a>{{ else }}{{ $v.String "" }}{{ end }}</dd>
-        {{ end }}</dl>
+        {{ end }}{{ end }}</dl>
       {{ end }}
       {{/* W12 Lauf 5: umbau3.py breite(): 7.4 px je Zeichen + 26 px,
            begrenzt auf 70..230 px. Reine Darstellung, keine neue Schwelle. */}}
@@ -463,10 +602,14 @@ define:
         {{ if eq $id "le_kenn" }}<span hidden class="kopfsatz">{{ .JSON.Int "daten.wartende_starts" }} Starts warten; {{ .JSON.Int "daten.testlaeufe_aktiv" }} Testprozesse aktiv</span>{{ end }}
       {{ end }}
       {{ if and $detail (eq $id "ht_tafel") }}
-        {{/* W14 E2b: Stand/Alter stehen einmalig im Detailkopf. */}}
-        {{ if or (ne .Response.StatusCode 200) (ne (.JSON.Int "schema") 1) (ne (.JSON.String "zustand") "ok") }}<div class="nolese">Halte-Zeilen nicht lesbar</div>{{ else }}
-        <h3>offene Tickets und Zustand unbekannt</h3><ul>{{ range .JSON.Array "[daten.handgriffe,daten.protokolle]|@flatten" }}{{ if ne (.String "ticket_offen") "false" }}{{ template "haltezeile" . }}{{ end }}{{ end }}</ul>
-        <h3>geschlossene Tickets</h3><ul>{{ range .JSON.Array "[daten.handgriffe,daten.protokolle]|@flatten" }}{{ if eq (.String "ticket_offen") "false" }}{{ template "haltezeile" . }}{{ end }}{{ end }}</ul>{{ end }}
+        {{/* W14 E5: benannter lesender GET wie auf der Startseite, umgekehrt. */}}
+        {{ $tafel := .Subrequest "tafel" }}
+        {{ if or (ne $tafel.Response.StatusCode 200) (ne ($tafel.JSON.Int "schema") 1) (ne ($tafel.JSON.String "zustand") "ok") (eq ($tafel.JSON.String "erzeugt_um") "") (not ($tafel.JSON.Exists "daten.stellungen")) }}<p class="nolese">Bestand nicht ermittelt · Halte-Tafel nicht lesbar</p>{{ else }}
+        {{/* E5: eigene Quelle mit 180-s-Warnung wie Startseite; halte-Kopf ist kein Beleg für frische Stellungen. */}}
+        <div data-quelle="tafel" data-zustand="ok" data-erzeugt="{{ $tafel.JSON.String "erzeugt_um" }}" data-warn-ab-s="180"><div class="ds">Stellungen · Stand {{ $tafel.JSON.String "erzeugt_um" | parseTime "RFC3339Nano" | formatTime "02.01. 15:04" }} · <span class="ks-alter"></span> · Quelle: tafel</div></div>
+        <div class="dk-schalter">{{ range $tafel.JSON.Array "daten.stellungen" }}<div class="dk-schalterkarte" data-schalter="{{ .String "schluessel" }}" title="Original: {{ .String "schluessel" }}"><b>{{ .String "bezeichnung" }}</b>{{ template "stellung" (.String "stellung") }}<small>{{ .String "herkunft" }}</small></div>{{ end }}</div>
+        <div class="ks-feste"><b>fest an, kein Schalter</b> · {{ range $i, $s := $tafel.JSON.Array "daten.fest_an" }}{{ if $i }}, {{ end }}{{ .String "" }}{{ end }}</div>{{ end }}
+        {{ if or (ne .Response.StatusCode 200) (ne (.JSON.Int "schema") 1) (ne (.JSON.String "zustand") "ok") (eq $zeit "") (not (.JSON.Exists "daten.handgriffe")) (not (.JSON.Exists "daten.protokolle")) }}<div class="nolese">Bestand nicht ermittelt · Halte-Zeilen nicht lesbar</div>{{ else }}{{ template "detail-liste" . }}{{ end }}
       {{ else if eq $id "ht_tafel" }}
         {{/* W9-A: Hauptquelle nur tafel.json, Zahlen separat als lesender GET.
              Glance v0.8.8 docs/configuration.md#subrequests, kein neuer Dienst.
@@ -567,7 +710,7 @@ define:
                  W8 Top-5 begrenzt Eintragslisten, nicht Diagramm-Erklaerungen. */}}<div class="legend">{{ range $i, $s := $segmente }}<div><i class="sw c{{ $i }}"></i><span>{{ .String "name" }}</span><b>{{ .Int "anzahl" }}</b></div>{{ end }}</div></div>{{ else }}<p class="nolese">Keine Verteilung: Summe der Quellzahlen ist 0.</p>{{ end }}
           {{ end }}{{ end }}
           {{ if and $detail (index $o "liste") }}
-            {{ if not (.JSON.Exists (index $o "reihe")) }}<p class="dl-zaehler nolese">Bestand nicht ermittelt · Quelle fehlt, ausgefallen oder ungültig</p>{{ else }}{{ template "detail-liste" . }}{{ end }}
+            {{ if and (index $o "e6") (or (ne .Response.StatusCode 200) (ne (.JSON.Int "schema") 1) (not (.JSON.Exists "daten"))) }}<p class="nolese">Bestand nicht ermittelt</p>{{ else if eq (index $o "e6") "zaehler" }}{{ template "detail-e6-zaehler" . }}{{ else if not (.JSON.Exists (index $o "reihe")) }}<p class="dl-zaehler nolese">Bestand nicht ermittelt · Quelle fehlt, ausgefallen oder ungültig</p>{{ else }}{{ template "detail-liste" . }}{{ if eq (index $o "e6") "ideen" }}<p><a href="https://github.com/Hans-Henschel/kalter-stern/issues/2618">Ideen unter #2618 ↗</a></p><h3>Hinweise zur Zuordnung</h3>{{ range .JSON.Array "daten.hinweise" }}<p>{{ .String "" }}</p>{{ end }}<p>{{ index $o "hinweis" }}</p>{{ end }}{{ end }}
           {{ else if and (not $detail) (or (eq $id "w_kpi") (eq $id "h_kpi") (eq $id "wv_kpi") (eq $id "hp_kpi")) }}
             {{/* E22: nur die Startseite liest kpi; Detail-Felder bleiben unverändert. */}}
             {{ $kpi := index $o "kpi" }}
@@ -705,17 +848,14 @@ define:
               {{ if not $detail }}{{ range $i, $row := $rows }}{{ if lt (add $vor $i) 5 }}{{ template "fenster-rahmen" (newRequest "" | withParameter "kennung" (printf "m-q-%s-%d" $gruppe.id $i) | withParameter "titel" (.String "pfad")) }}{{ template "zelle" . }}{{ template "fenster-rahmen-ende" . }}{{ end }}{{ end }}{{ end }}
             {{ end }}
           {{ else if eq $art "tickets" }}{{ $tickets := sortByString "zuletzt_aktiv" "desc" (.JSON.Array "daten.zuletzt") }}{{ $gesamt = len $tickets }}
-            {{ if $lesbar }}{{/* Lauf13: umbau2.py Rangfolge, umbau3.py Inhaltsbreiten;
-                 nur Uebersicht, der Detail-Zweig bleibt wortgleich. */}}
+            {{/* E6 Aufrufsuche: art=tickets nur in o_ti_zuletzt; Details verwenden oben detail-liste.
+                 Hier bleibt ausschließlich das unveränderte Startseiten-Rendering (Bereich 10). */}}
             <div class="kopfzahl"><span>zeilen gesamt</span><b>{{ $gesamt }}</b></div>
             <table class="tbl dense fest">{{ template "w12-kopf" . }}<tbody>
             {{ range $i, $t := $tickets }}{{ if lt $i $top }}{{ $sichtbar = add $sichtbar 1 }}<tr>
               {{ range index $o "lesbar_spalten" }}{{ $feld := . }}{{ $mx := len .titel }}{{ range $j, $r := $tickets }}{{ if lt $j $top }}{{ if gt (len (.String $feld.pfad)) $mx }}{{ $mx = len (.String $feld.pfad) }}{{ end }}{{ end }}{{ end }}
               <td class="{{ if eq .pfad "titel" }}karte-text{{ else }}karte-meta{{ end }} {{ if and (gt $mx $langAb) (ne .pfad "marken") }}lang{{ else }}kurz{{ end }}" title="{{ if eq .pfad "nr" }}#{{ $t.Int "nr" }} GitHub ↗{{ else if eq .pfad "marken" }}{{ range $t.Array "marken" }}{{ .String "" }} {{ end }}{{ else }}{{ $t.String .pfad }}{{ end }}">{{ if eq .pfad "nr" }}<a class="mo tk" href="#m-t{{ $t.Int "nr" }}">#{{ $t.Int "nr" }}</a> <a class="gh" href="{{ $t.String "url" }}" target="_blank" rel="noopener">GitHub ↗</a>{{ else if eq .pfad "marken" }}{{ range $t.Array "marken" }}{{ $wert := .String "" }}{{ if ne (findMatch "^(true|false|laeuft|fehler|beendet|kein_termin_im_fenster|nicht_messbar|uebersprungen|unbekannt|up|down)$" $wert) "" }}{{ template "wort" $wert }}{{ else }}<span class="pill" title="{{ $wert }}">{{ $wert }}</span>{{ end }} {{ end }}{{ else }}{{ $t.String .pfad }}{{ end }}</td>{{ end }}
             </tr>{{ end }}{{ end }}</tbody></table>
-            {{ else }}<table class="tbl dense"><thead><tr><th>Ticket</th><th>Titel</th><th>Marken</th><th>Zuletzt aktiv</th></tr></thead><tbody>
-            {{/* Leerraum des unveraenderten Detail-Renderings erhalten. */}}
-            {{ range $i, $t := $tickets }}{{ if or $detail (lt $i 5) }}{{ $sichtbar = add $sichtbar 1 }}<tr><td>{{ if not $detail }}<a class="mo tk" href="#m-t{{ .Int "nr" }}">#{{ .Int "nr" }}</a> {{ else }}#{{ .Int "nr" }} {{ end }}<a class="gh" href="{{ .String "url" }}" target="_blank" rel="noopener">GitHub ↗</a></td><td>{{ .String "titel" }}</td><td>{{ range .Array "marken" }}<span class="pill">{{ .String "" }}</span> {{ end }}</td><td>{{ .String "zuletzt_aktiv" }}</td></tr>{{ if $detail }}<tr class="detail-zusatz"><td colspan="4"><p class="txt">{{ .String "text" }}</p>{{ if .Exists "kommentare_hinweis" }}<p class="nolese">{{ .String "kommentare_hinweis" }}</p>{{ end }}{{ range .Array "kommentare" }}<p class="txt">{{ .String "zeit" }} · {{ .String "autor" }}: {{ .String "text" }}</p>{{ end }}</td></tr>{{ end }}{{ end }}{{ end }}</tbody></table>{{ end }}
             {{ if not $detail }}{{ range $i, $t := $tickets }}{{ if lt $i 5 }}
               {{ template "fenster-rahmen" (newRequest "" | withParameter "kennung" (printf "m-t%d" (.Int "nr")) | withParameter "art" "Ticket" | withParameter "titel" (printf "#%d · %s" (.Int "nr") (.String "titel"))) }}<a class="gh" href="{{ .String "url" }}" target="_blank" rel="noopener">auf GitHub öffnen ↗</a><p>{{ range .Array "marken" }}<span class="pill">{{ .String "" }}</span> {{ end }} · {{ .String "zuletzt_aktiv" }}</p><h4>Text (gekürzt, V11)</h4><p class="txt">{{ .String "text" }}</p><h4>Letzte Kommentare</h4>
               {{ if .Exists "kommentare_hinweis" }}<p class="nolese">{{ .String "kommentare_hinweis" }}</p>{{ end }}
@@ -726,9 +866,8 @@ define:
                ohne Obergrenze; Quellrang bleibt erhalten (W8 §2). */}}
           {{ if and $detail (eq $id "wv_kpi") (not (index $o "liste")) }}<h3>Alle Datensätze</h3><ul class="w8-quellzeilen">{{ range .JSON.Array "daten.eintraege" }}<li>{{ template "zelle" . }}</li>{{ end }}</ul>{{ end }}
           {{/* Vollständige Auswertungen des Entwurfs; keine historischen Beispielwerte. */}}
-          {{ if and $detail (not (index $o "liste")) (or (eq $id "w_kpi") (eq $id "hp_kpi")) }}
-            {{ $pfad := "daten.eintraege" }}{{ if eq $id "hp_kpi" }}{{ $pfad = "daten.protokolle" }}{{ end }}
-            {{ $rows := sortByInt "alter_tage" "desc" (.JSON.Array $pfad) }}
+          {{ if and $detail (not (index $o "liste")) (eq $id "w_kpi") }}
+            {{ $rows := sortByInt "alter_tage" "desc" (.JSON.Array "daten.eintraege") }}
             {{ $max := -1 }}{{ $ueber := 0 }}{{ range $rows }}{{ if .Exists "alter_tage" }}{{ if ne (.String "alter_tage") "" }}{{ if gt (.Int "alter_tage") $max }}{{ $max = .Int "alter_tage" }}{{ end }}{{ if gt (.Int "alter_tage") 5 }}{{ $ueber = add $ueber 1 }}{{ end }}{{ end }}{{ end }}{{ end }}
             <p>Älteste Tage: {{ if lt $max 0 }}Quelle liefert dazu nichts{{ else }}{{ $max }}{{ end }} · älteste Tickets:
             {{ range $rows }}{{ if and (ge $max 0) (eq (.Int "alter_tage") $max) (ne (.String "alter_tage") "") }}<a href="{{ .String "url" }}">#{{ .Int "nr" }}</a> {{ end }}{{ end }}</p>
@@ -737,7 +876,6 @@ define:
             <h3>Alle Datensätze</h3><ul class="w8-quellzeilen">{{ range $rows }}<li>{{ template "zelle" . }}</li>{{ end }}</ul>
             <h3>Altersverteilung (Tage)</h3><ul>{{ range unique "alter_tage" $rows }}{{ $alter := .String "alter_tage" }}{{ $n := 0 }}{{ range $rows }}{{ if eq (.String "alter_tage") $alter }}{{ $n = add $n 1 }}{{ end }}{{ end }}<li>{{ if eq $alter "" }}Alter unbekannt{{ else }}{{ $alter }} Tage{{ end }}: {{ $n }}{{ if eq $id "w_kpi" }} · {{ range $rows }}{{ if eq (.String "alter_tage") $alter }}<a href="{{ .String "url" }}">#{{ .Int "nr" }}</a> {{ end }}{{ end }}{{ end }}</li>{{ else }}<li>Keine Einträge.</li>{{ end }}</ul>
             {{ if eq $id "w_kpi" }}<h3>Markensummen</h3><ul>{{ $marken := .JSON.Array "daten.eintraege.#.marken|@flatten" }}{{ range unique "" $marken }}{{ $name := .String "" }}{{ $n := 0 }}{{ range $marken }}{{ if eq (.String "") $name }}{{ $n = add $n 1 }}{{ end }}{{ end }}<li>{{ $name }}: {{ $n }}</li>{{ else }}<li>Keine Marken.</li>{{ end }}</ul>{{ end }}
-            {{ if eq $id "hp_kpi" }}<p>Offene Zeilen: {{ .JSON.Int "daten.offen_gesamt" }} · Handgriffe: {{ .JSON.Int "daten.handgriffe.#" }}</p><h3>Verteilung nach Halt</h3><ul>{{ range unique "halt" $rows }}{{ $halt := .String "halt" }}{{ $n := 0 }}{{ range $rows }}{{ if eq (.String "halt") $halt }}{{ $n = add $n 1 }}{{ end }}{{ end }}<li>{{ $halt }}: {{ $n }}</li>{{ else }}<li>Keine Protokolle.</li>{{ end }}</ul>{{ end }}
           {{ end }}
           {{ if and $detail (or (eq $id "hz_halt") (eq $id "hz_alter")) }}<p>Offene Zeilen gesamt: {{ .JSON.Int "daten.offen_gesamt" }}</p>{{ end }}
           {{ if and $detail (eq $id "hz_alter") }}{{ $max := -1 }}{{ range .JSON.Array "[daten.protokolle,daten.handgriffe]|@flatten" }}{{ if ne (.String "alter_tage") "" }}{{ if gt (.Int "alter_tage") $max }}{{ $max = .Int "alter_tage" }}{{ end }}{{ end }}{{ end }}<p>Ältestes Alter: {{ if lt $max 0 }}Quelle liefert dazu nichts{{ else }}{{ $max }} Tage{{ end }}</p>{{ end }}
@@ -1164,7 +1302,7 @@ pages:
   - name: Protokoll Kennzahl-Details
     hide-desktop-navigation: true
     slug: hp_kpi-detail
-    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/halte.json', options: {<<: *o_hp_kpi, alle: true}}]}]
+    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/halte.json', options: {<<: [*liste_protokolle, *o_hp_kpi], alle: true}}]}]
   - name: Mutations-Verlauf vollständig
     hide-desktop-navigation: true
     slug: te_mut-detail
@@ -1176,12 +1314,12 @@ pages:
   - name: Halte-Protokolle vollständig
     hide-desktop-navigation: true
     slug: hz_prot-detail
-    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/halte.json', options: {<<: *o_hz_prot, alle: true}}]}]
+    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/halte.json', options: {<<: [*liste_protokolle, *o_hz_prot], alle: true}}]}]
   - name: Halte-Tafel zum Abhaken vollständig
     hide-desktop-navigation: true
     slug: ht_tafel-detail
-    # W14 E2: Körpervertrag bleibt, nur gemeinsamer Kopf/Panel statt Sondervorlage.
-    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/halte.json', options: {<<: *optionen, teil: ht_tafel, bereich: 2, titel: Halte-Zeilen vollständig, art: tafel, alle: true}}]}]
+    # W14 E5: ausschließlich benannter GET auf die zweite Lesequelle.
+    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/halte.json', subrequests: {tafel: {url: 'http://127.0.0.1:@@PORT@@/assets/daten/tafel.json', skip-json-validation: true}}, options: {<<: [*liste_tafel, *optionen], teil: ht_tafel, bereich: 2, titel: Halte-Zeilen vollständig, art: tafel, alle: true}}]}]
   - name: Handgriffe vollständig
     hide-desktop-navigation: true
     slug: hg_tab-detail
@@ -1274,7 +1412,7 @@ pages:
   - name: Tickets vollständig
     hide-desktop-navigation: true
     slug: ti_zuletzt-detail
-    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/tickets.json', options: {<<: *o_ti_zuletzt, alle: true}}]}]
+    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/tickets.json', options: {<<: [*liste_tickets, *o_ti_zuletzt], alle: true}}]}]
   - name: Ticket-Marken vollständig
     hide-desktop-navigation: true
     slug: ti_marken-detail
@@ -1282,11 +1420,11 @@ pages:
   - name: Vergessene Punkte vollständig
     hide-desktop-navigation: true
     slug: vg_liste-detail
-    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/vergessen.json', options: {<<: *o_vg_liste, alle: true}}]}]
+    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/vergessen.json', options: {<<: [*liste_zaehler, *o_vg_liste], alle: true}}]}]
   - name: Ideen vollständig
     hide-desktop-navigation: true
     slug: vg_ideen-detail
-    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/vergessen.json', options: {<<: *o_vg_ideen, alle: true}}]}]
+    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/vergessen.json', options: {<<: [*liste_ideen, *o_vg_ideen], alle: true}}]}]
   - name: Wiedervorlagen-Arten vollständig
     hide-desktop-navigation: true
     slug: wv_art-detail

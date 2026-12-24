@@ -5921,7 +5921,10 @@ def cmd_lage(args):
 # --- wieder: Wiedereinstieg in einen Ticket-Ordner (W-WIEDEREINSTIEG-1 E1) ----------------------------------
 # Grenzen (Quelle: Plan BAUPLAN_SYS-DELEGATOR-START-01_W-WIEDEREINSTIEG-1.md B8):
 # - gh-Abfrage in `--kurz`: 8 s. Quelle: doppelter Hoechstwert des Bausteins (`gh issue view --json comments`
-#   2,0-4,0 s, Messung 2026-11-02). Folge: Zeile "Ticket nicht lesbar", Rolle und Ordner kommen trotzdem.
+#   2,0-4,0 s, Messung 2026-11-02). #5423: Gesamtfrist fuer REST-Text und alle Kommentarseiten,
+#   hoechstens halte_tafel.LESE_PARALLEL gh je Python-Prozess, auch samt paralleler Tafel-Lesung.
+#   Folge: Zeile "Ticket nicht lesbar", Rolle und Ordner kommen trotzdem; keine Erhoehung
+#   oder Teilstaende; nur die letzte Seite darf bei neuerem Kopf einmal nachgelesen werden.
 # - Kommentare seit der Notiz: 5. Quelle: Messung an 60 offenen Tickets, 59 liegen bei hoechstens 5. Folge:
 #   darueber nur die Anzahl und der Befehl zum Nachlesen.
 # - Text: 9000 Zeichen. Quelle: Claude-Doku, ab 10 000 nur Vorschau. Folge: sichtbar gekuerzt mit Befehl.
@@ -5975,22 +5978,12 @@ def _rolle_veraltet(wurzel):
 
 
 def _wieder_ticket_lesen(nr, kurz):
-    """Eine einzige gh-Abfrage (Text + Kommentare). (daten, grund): daten None heisst nicht lesbar."""
-    try:
-        roh = _gh("issue", "view", nr, "--json", "body,comments", **({"zeit": WIEDER_GH_ZEIT} if kurz else {}))
-        daten = json.loads(roh)
-        if not isinstance(daten, dict):
-            raise ValueError("Antwort ist kein Objekt")
-        komm = daten.get("comments") or []
-        if not isinstance(komm, list) or not all(isinstance(k, dict) for k in komm):
-            raise ValueError("comments nicht lesbar")
-        daten["comments"] = komm
-        return daten, None
-    except SystemExit as exc:
-        grund = str(exc.code) if isinstance(exc.code, str) else "gh endete mit Exit %s" % exc.code
-        return None, re.sub(r"^ABBRUCH:\s*", "", grund).replace(" Nichts angelegt.", "").strip()
-    except (ValueError, TypeError) as exc:
-        return None, "Antwort von gh nicht lesbar: %s" % exc
+    """Vollstaendige REST-Lesung mit Node-IDs fuer die Historie; None heisst nicht lesbar."""
+    daten, grund = halte_tafel.ticket_mit_kommentaren_lesen(
+        nr, zeit=WIEDER_GH_ZEIT if kurz else GH_ZEITLIMIT)
+    if grund is not None:
+        grund = re.sub(r"^ABBRUCH:\s*", "", grund).replace(" Nichts angelegt.", "").strip()
+    return daten, grund
 
 
 def _stand_aus_text(body):
@@ -6583,7 +6576,7 @@ def main(argv=None):
     sp = sub.add_parser("wieder", help="nur lesend: Rolle, Stand, Kommentare und Ordner-Stand fuer den "
                         "Wiedereinstieg; immer Exit 0")
     sp.add_argument("--kurz", action="store_true",
-                    help="nur eine gh-Abfrage (8 s) ohne lage/Hans-Punkte/Park-Wiedervorlage (fuer Ausloeser)")
+                    help="eine Ticket-Lesung unter 8 s Gesamtgrenze ohne lage/Hans-Punkte/Park-Wiedervorlage (fuer Ausloeser)")
     sp.set_defaults(fn=cmd_wieder)
     sp = sub.add_parser("pruefung", help="Pruef-Kommentar am Ticket: Fingerabdruck zeigen, schreiben, nachtragen")
     sp.add_argument("--worktrees-dir", help="Basisordner der Ticket-Ordner")

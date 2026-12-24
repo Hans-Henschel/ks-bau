@@ -724,9 +724,9 @@ class FernWelt(Ende4763):
         import subprocess
 
         kodiert = re.search(r"b64decode\(''([A-Za-z0-9+/=]+)''\)", self.befehl).group(1)
-        # `from orca_ticket import *` im transportierten Code: dieselbe Bibliothek, nur `Naht()` liefert die Attrappe
+        # Ziel-Modul-Import: dieselbe Bibliothek, nur `Naht()` liefert die Attrappe
         modul = ModuleType("orca_ticket")
-        # V7: E1 loest auch transitive Unterstrich-Namen vor jeder Wirkung auf.
+        # V7 E7: Ziel-Funktionen binden an ot, die Attrappe liefert nur Naht().
         modul.__dict__.update(vars(ot))
         modul.Naht = lambda: self
         original_run = subprocess.run

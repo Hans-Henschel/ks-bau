@@ -329,6 +329,11 @@ def test_offen_protokolle_prioritaet_und_zaehlung(monkeypatch):
         r['ticket_offen'] = False
     cq.halte_auswahl(d)
     assert [r['kurztext'] for r in d['kurzliste']] == ['Q629', 'Q414', 'Q415', 'Q416', 'Q417']
+    # W14 E5: Wortzuordnung gilt auch jenseits der fünf Startzeilen,
+    # einschließlich der geschlossenen Tickets; keine zweite Wortliste.
+    for r in d['protokolle']:
+        assert (r['halt_wort'], r['halt_tipp']) == cq.HALT_KURZ[r['halt']]
+        assert r['stellung_wort'] == ('vorläufig vom Set' if r['stellung'] == 'semi' else 'vom Set')
 
 
 def test_langfuse_quelle_ohne_zugang_kein_zugriff(monkeypatch):
@@ -2045,8 +2050,11 @@ def test_vergessen_wiedervorlagen_ausfall_isoliert(monkeypatch, fehler):
     ce.schema_pruefen("vergessen", d)
     assert d["faellige_wiedervorlagen"] is None
     assert (d["worker_vorschlaege"], d["aufraeum_faelle"], d["geparkte_tickets"], d["ideen_offen"]) == (1, 1, 1, 1)
+    # E5-Vertragserweiterung: strikte Ganzzeilenpruefung bleibt; die beiden
+    # neuen Pflichtfelder sind bei gesperrter Sorte null (keine Abschwaechung).
     assert d["ideen"] == [{"nr": 7, "titel": "Idee", "angelegt": ticket["createdAt"],
-                           "alter_tage": 10, "url": ticket["url"]}]
+                           "alter_tage": 10, "url": ticket["url"],
+                           "kurz_text": None, "kurz_aktuell": None}]
     assert d["aelteste_idee_tage"] == 10
     assert any(h.startswith("Quelle Wiedervorlagen ausgefallen:") for h in d["hinweise"])
 

@@ -108,7 +108,8 @@ Urteil auf Tabelle A. So bleibt jeder Name auffindbar, aber die Wertung steht nu
 Spalte `abo` = über welches Abo/Konto der Zugang läuft (abgeleitet aus `cli` + Präfix nach der Logik in
 `scripts/model_registry.py`: `DURCHREICHER = ("opencode","opencode-go","agy","commandcode")` vs. Direkt-Konten
 `openai/`). Abgeschaltete Direkt-Konten sind in `CLI_KONTO_AUSSCHLUSS` eingetragen (Hans 2026-12-01, #3360); ihre Zugänge stehen nicht mehr in Tabelle B. `denkstufe`/`speed_variante` = Modus-Suffixe desselben
-Basismodells (`—` = keiner).
+Basismodells (`—` = keiner). Die vier Neon-Stufen sind Rotations-Plätze: als Prüfer startet jeder auf
+`agy/gemini-4-neon-medium` (`STARTNAMEN` in `scripts/model_registry.py`, #5420).
 
 | cli | model | basismodell | abo | denkstufe | speed_variante | abstellgleis |
 |-----|-------|-------------|-----|-----------|----------------|--------------|

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stop-Hook: erinnert einmal an den Dreisatz, wenn die Antwort Selbstanklage enthaelt.
+"""Stop-Hook: erinnert einmal bei Selbstanklage oder unbelegtem Nachreden (#5409).
 
 Bauplan SYS-FEHLER-STRUKTUR-01, archiviert (Ticket #1802, Etappe W2).
 Liest die Hook-Eingabe von stdin, prueft den Antworttext (last_assistant_message,
@@ -16,7 +16,7 @@ import re
 import sys
 
 # Quelle: Plan W2 "Wertetabelle", Zeile 1 (Hans' Wortlaut im Anlass: "Fehler liegt bei mir").
-# Konsequenz: nur diese Formen loesen aus; "sorry", "du hast recht" nicht.
+# Konsequenz: diese Formen loesen im Schlusstext aus; Nachreden separat seit #5409.
 # `\w*fehler` deckt auch Zusammensetzungen ("Kernfehler lag bei mir"); Luecke aus Beispiel 9.
 # Audit Runde 2: "Fehler von mir?" (Frage) trifft nicht; Konsequenz: rhetorische Selbstfrage "War das ein Fehler von mir? Ja." wird nicht erkannt — bewusst.
 # Ticket #1969: "Fehler von mir" (148 Vorkommen, Befund #1802); "von mir aus gesehen/betrachtet/beurteilt/gesagt" ist Redewendung, kein Treffer.
@@ -26,6 +26,27 @@ MUSTER = [
     re.compile(r"\bmein\s+fehler\b", re.IGNORECASE),
     re.compile(r"\bmeine\s+schuld\b", re.IGNORECASE),
 ]
+
+# Quelle: _runtime/5409/muster.py, gemessene Endfassung #5409.
+# Grenzen (60/80 Zeichen, hoechstens zwei Zwischenwoerter) unveraendert aus ANF:
+# Umschreibungen ausserhalb dieser Formen bleiben unerkannt.
+KOPF = re.compile(
+    r"^(?:\s|#\d+:|[*_#>–—·\-]|"
+    r"(?:ZWISCHENSTAND|FERTIG|BLOCKER|ENTSCHEIDUNG)\b[*_]*(?:[ \t]*#\d+)?(?:[:\s–—·-]|$))+"
+)
+ANF = re.compile(r"""^(?:
+ (?:(?:ja|ok(?:ay)?|entschuldigung|sorry)[,.:!]?\s+)?(?:da(?:mit)?\s+)?(?:du\s+hast|hast\s+du)\s+(?:(?!nicht\b|nur\b|teilweise\b|kein)\w+\s+){0,2}recht\b(?=\s*[^\w\s]|\s*(?:$|\n)|\s+(?:mit|damit|dass|und|aber|da|hier)\b)
+ |stimmt\b(?!\s+(?:nicht|nur|das|es|die|der|mit)\b)(?!\s*\?)
+ |(?:das|beides|alles|(?:der|die|dein|deine)\s+(?:vorwurf|einwand|kritik|hinweis|punkt|beobachtung|vermutung))\s+stimmt\b(?!\s+(?:nicht|nur|so\s+nicht|mit|überein)\b)(?!\s*\?)
+ |(?:sehr\s+)?(?:berechtigt|gut|richtig|fair)e[rs]?\s+(?:punkt|frage|einwand|hinweis|kritik|vorwurf)\b
+ |(?:völlig|absolut|vollkommen)\s+(?:richtig|recht)\b
+ |[^.!?\n]{0,60}\bkam\s+von\s+mir\b
+ |[^.!?\n]{0,60}\b(?:lag\s+ich|ich\s+lag)\s+falsch\b
+ |(?P<haette>[^.!?\n]{0,60}\bich\s+hätte\b[^.!?\n]{0,80}\b(?:sollen|müssen)\b)
+)""", re.I | re.X)
+# Zahlen mit Einheit sind bewusst kein Beleg: Sonst bliebe ein Teil der
+# gemessenen Nachreden unbemerkt (#5409, Nachbesserung 2).
+BELEG = re.compile(r"```|`[^`\n]+`|https?://|\]\(|\bbeleg(?:t|e)?\s*:|\bgemessen\s*:|\b[\w./\\-]+\.[a-z][a-z0-9]*:\d+\b", re.I)
 
 # Quelle: Plan W2 Ablauf (4) und Wertetabelle Zeile 3. Konsequenz: eine echte
 # Selbstanklage in Anfuehrungszeichen/Code wird nicht erkannt (bewusst).
@@ -67,6 +88,13 @@ BEGRUENDUNG = (
     "nicht. Trifft die Kritik sachlich nicht zu, widersprich belegt statt Dreisatz."
 )
 
+NACHREDEN_BEGRUENDUNG = (
+    "Zustimmung oder Selbstkritik am Antwortanfang ohne Beleg. Erst prüfen: "
+    "Was spricht gegen Hans' Aussage? Nenne einen Beleg (Fundstelle, Messwert) oder "
+    "widersprich. Trägt die Zustimmung, genügt der Beleg in einem Satz statt der "
+    "Zustimmungsformel. Begann die Antwort mit einer Marke, beginne wieder mit ihr."
+)
+
 # Quelle: Plan W2 "Prüfpunkt End-Turn-Pfade": eine Zeile (Zeit, Sitzung) je Block.
 # Ablageort: Plan nennt nur "dasselbe Hook-Log", keinen Pfad; gewaehlt wie ruhig_marke.py
 # (%LOCALAPPDATA%/Temp/<ordner>), ausserhalb des Repos; Test-Naht KS_SELBSTANKLAGE_LOG.
@@ -98,6 +126,27 @@ def bereinigen(text):
 def trifft(text):
     rest = bereinigen(text)
     return any(m.search(rest) for m in MUSTER)
+
+
+def nachreden(text):
+    """Eigene Aussage pruefen; Belege weiter im ersten nicht zitierten Rohabsatz."""
+    roh = re.sub(r"^[ \t]*>.*(?:\n|$)", "", text, flags=re.MULTILINE).lstrip()
+    kopf = roh
+    for muster in _ANFUEHRUNG:
+        kopf = muster.sub(" ", kopf)
+    kopf = KOPF.sub("", kopf)
+    treffer = ANF.match(kopf)
+    if not treffer:
+        return False
+    # Fragen und Verneinungen nur im ersten Teilsatz ausnehmen; die Selbstkritik
+    # "ich haette ... sollen/muessen" bleibt auch mit "nicht" eine Selbstkritik.
+    erster = re.split(r"[,.;:!\n–—()\-]|\bund\b", kopf, maxsplit=1, flags=re.I)[0]
+    if not treffer.group("haette"):
+        if "?" in erster or re.match(r"^(?:stimmt|kam)\s+\w[^.!?\n]*\?", kopf, re.I):
+            return False
+        if re.search(r"\b(?:nicht|nie|kein\w*|nichts|nur|teilweise)\b", erster, re.I):
+            return False
+    return not BELEG.search(KOPF.sub("", roh).split("\n\n")[0])
 
 
 def _text_aus_transkript(pfad):
@@ -139,7 +188,7 @@ def _log_pfad():
     return os.path.join(local, LOG_UNTERORDNER, LOG_DATEI)
 
 
-def _log_block(session_id):
+def _log_block(session_id, art):
     try:
         pfad = _log_pfad()
         if not pfad:
@@ -147,7 +196,7 @@ def _log_block(session_id):
         os.makedirs(os.path.dirname(pfad), exist_ok=True)
         zeit = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         with open(pfad, "a", encoding="utf-8") as datei:
-            datei.write("%s block session=%s\n" % (zeit, session_id))
+            datei.write("%s block session=%s art=%s\n" % (zeit, session_id, art))
     except Exception as fehler:
         _hinweis("Log nicht schreibbar: %s" % fehler)
 
@@ -167,9 +216,20 @@ def main():
                 _hinweis("kein last_assistant_message und kein transcript_path")
                 return 0
             text = _text_aus_transkript(pfad)
-        if text and trifft(text):
-            _log_block(daten.get("session_id"))
-            sys.stdout.write(json.dumps({"decision": "block", "reason": BEGRUENDUNG}))
+        art = None
+        if text:
+            if trifft(text):
+                art = "selbstanklage"
+            # Der Stop-Hook --bericht sendet den ersten Text schon; eine
+            # Neufassung bei FERTIG/BLOCKER/ENTSCHEIDUNG ginge doppelt hinaus.
+            elif (os.environ.get("KS_SELBSTLAUF_STILL") != "1"
+                  and not re.match(r"^[\s*_#>–—·-]*(?:FERTIG|BLOCKER|ENTSCHEIDUNG)\b", text)
+                  and nachreden(text)):
+                art = "nachreden"
+        if art:
+            _log_block(daten.get("session_id"), art)
+            grund = BEGRUENDUNG if art == "selbstanklage" else NACHREDEN_BEGRUENDUNG
+            sys.stdout.write(json.dumps({"decision": "block", "reason": grund}))
             sys.stdout.flush()
     except Exception as fehler:
         _hinweis(fehler)

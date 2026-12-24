@@ -298,8 +298,12 @@ def test_hook_prozess_stdout_ist_json_exit_0(tmp_path):
         "model": "claude-sonnet-5-5", "usage": {"input_tokens": 700, "cache_read_input_tokens": 0,
                                                 "cache_creation_input_tokens": 0}}}) + "\n", encoding="utf-8")
     gh = tmp_path / "fake_gh.py"
-    gh.write_text("import json\nprint(json.dumps({'body': '', 'comments': [{'body': 'Halte-Tafel: h7=aus', "
-                  "'createdAt': '2026-12-10T10:00:00Z'}]}))\n", encoding="utf-8")
+    # #5423: Kindprozess-Attrappe benutzt denselben reinen REST-Daten-Helfer.
+    gh.write_text("import json, sys\nsys.path.insert(0, " + repr(str(ROOT / "tests")) + ")\n"
+                  "from _gh_kommentar_seiten import rest_antwort\n"
+                  "print(json.dumps(rest_antwort(sys.argv[1:], {'body': '', 'comments': "
+                  "[{'body': 'Halte-Tafel: h7=aus', 'createdAt': '2026-12-10T10:00:00Z'}]})))\n",
+                  encoding="utf-8")
     env = dict(os.environ, KS_CLAUDE_PROJECTS_DIR=str(tmp_path / "projects"), CLAUDE_CODE_AUTO_COMPACT_WINDOW="1000",
                KS_GH_BIN=json.dumps([sys.executable, str(gh)]), PYTHONIOENCODING="utf-8",
                **{nachzug.MERK_ORDNER_ENV: str(tmp_path / "merker")})
@@ -509,9 +513,12 @@ def test_starter_meldung_ohne_bitte_und_im_limit():
 
 # --- T2.11 / T2.12 / T2.13: h7-Lesung -------------------------------------------------------------------
 
-def gh_antwort(stellung):
-    return json.dumps({"body": "", "comments": [{"body": "Halte-Tafel: h7=" + stellung,
-                                                 "createdAt": "2026-12-10T10:00:00Z"}]})
+def gh_antwort(stellung, args):
+    from _gh_kommentar_seiten import rest_antwort
+    daten = {"body": "", "comments": [{"body": "Halte-Tafel: h7=" + stellung,
+                                       "createdAt": "2026-12-10T10:00:00Z"}]}
+    # #5423: dieselben Journal-Daten an der echten REST-Prozessnaht.
+    return json.dumps(rest_antwort(args[args.index("api"):], daten))
 
 
 @pytest.fixture
@@ -523,17 +530,29 @@ def echte_lesung(welt, monkeypatch):
 
     class Lauf:
         verbrauch = []
-        antwort = lambda self, args: subprocess.CompletedProcess(args, 0, gh_antwort("aus"), "")  # noqa: E731
+        antwort = lambda self, args: subprocess.CompletedProcess(args, 0, gh_antwort("aus", args), "")  # noqa: E731
         fehler = None
 
     lauf = Lauf()
 
     def run(args, **kw):
-        aufrufe.append(kw["timeout"])
-        uhr.t += lauf.verbrauch.pop(0) if lauf.verbrauch else 0
+        # #5423: Zeitverbrauch/Protokoll je Ticket-Lesung am Kopf; Seiten sind hier kostenlos.
+        # Die Seiten-Gesamtfrist und echte Aufrufzahl pruefen die neuen Tests in test_halte_tafel.
+        if not any("/comments?" in a for a in args):
+            aufrufe.append(kw["timeout"])
+            uhr.t += lauf.verbrauch.pop(0) if lauf.verbrauch else 0
         if lauf.fehler:
+            # #5423: Seite 1 startet zuerst; ihr Fehler kann den Kopf verhindern.
+            if any("/comments?" in a for a in args):
+                aufrufe.append(kw["timeout"])
             raise lauf.fehler
-        return lauf.antwort(args)
+        antwort = lauf.antwort(args)
+        if any("/comments?" in a for a in args):
+            try:
+                json.loads(antwort.stdout)
+            except ValueError:
+                aufrufe.append(kw["timeout"])  # #5423: auch fruehe gh-/JSON-Fehler belegen.
+        return antwort
 
     # der conftest ersetzt `_gh` durch eine Sperre; mit gesetztem KS_GH_BIN reicht sie an das echte `_gh` weiter
     monkeypatch.setattr(halte_tafel, "_gh", echt_gh)
@@ -553,7 +572,7 @@ _echt_h7_lesen = getattr(nachzug, "_h7_lesen", None)   # fehlt auf dem alten Sta
     ("an", "`h7` steht auf `an`: Halt")])
 def test_hook_liest_h7_zweiggenau(welt, echte_lesung, capsys, stellung, beginn):
     """T2.11 (1)-(3). Rot auf altem Stand (kein Lesen, ein gemeinsamer Text). Fängt: falschen Zweig."""
-    echte_lesung.lauf.antwort = lambda args: subprocess.CompletedProcess(args, 0, gh_antwort(stellung), "")
+    echte_lesung.lauf.antwort = lambda args: subprocess.CompletedProcess(args, 0, gh_antwort(stellung, args), "")
     messen(welt)
     text = hinweise(capsys)[0]
     assert text.startswith(beginn)
@@ -614,9 +633,11 @@ def test_h7_zeit_parameter_vorgabe_unveraendert(monkeypatch):
     uhr, zeiten = Uhr(), []
 
     def run(args, **kw):
-        zeiten.append(kw["timeout"])
-        uhr.t += 1.5
-        return subprocess.CompletedProcess(args, 0, gh_antwort("aus"), "")
+        # #5423: bisherige 1,5 s je logischer Lesung am REST-Kopf verbrauchen.
+        if not any("/comments?" in a for a in args):
+            zeiten.append(kw["timeout"])
+            uhr.t += 1.5
+        return subprocess.CompletedProcess(args, 0, gh_antwort("aus", args), "")
 
     echt = halte_tafel._gh
     monkeypatch.setattr(halte_tafel, "subprocess", types.SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired))
@@ -631,9 +652,11 @@ def test_h7_zeit_parameter_vorgabe_unveraendert(monkeypatch):
     zeiten.clear()
 
     def langsam(args, **kw):
-        zeiten.append(kw["timeout"])
-        uhr.t += 5.0
-        return subprocess.CompletedProcess(args, 0, gh_antwort("aus"), "")
+        # #5423: ebenso beim erschoepften Gesamtbudget, keine Kosten je synthetischer Seite.
+        if not any("/comments?" in a for a in args):
+            zeiten.append(kw["timeout"])
+            uhr.t += 5.0
+        return subprocess.CompletedProcess(args, 0, gh_antwort("aus", args), "")
 
     monkeypatch.setattr(halte_tafel, "subprocess", types.SimpleNamespace(run=langsam, TimeoutExpired=subprocess.TimeoutExpired))
     st, _, meldungen = halte_tafel.stellung("4033", "h7", zeit=5)

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import halte_tafel as ht
 import pytest
+from _gh_kommentar_seiten import seiten_gh  # #5423: vorhandene Journal-Daten als REST-Seiten.
 
 import graph_prototype_w_graph2 as gp
 import graph_starter as gs
@@ -57,7 +58,7 @@ class Welt:
 @pytest.fixture
 def welt(monkeypatch):
     w = Welt()
-    monkeypatch.setattr(ht, "_gh", w.gh)
+    monkeypatch.setattr(ht, "_gh", seiten_gh(w.gh))  # #5423
     return w
 
 

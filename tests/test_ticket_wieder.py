@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _gh_kommentar_seiten import rest_antwort  # #5423: alte Ticket-Daten fuer neue REST-Naht.
 
 SKRIPTE = Path(__file__).resolve().parents[1] / "scripts"
 NR = "42"
@@ -120,6 +121,19 @@ def welt(tmp_path, monkeypatch):
     ticket_ordner.mkdir()
     w = Welt(ts, ticket_ordner)
     monkeypatch.setattr(ts, "_gh", w.gh)
+    # #5423: neue gemeinsame Netznaht; ts._gh bleibt die dynamisch ersetzbare Test-Attrappe.
+    def rest(args, zeit, eingabe=None):
+        try:
+            roh = ts._gh(*args, zeit=zeit)
+        except SystemExit as exc:
+            return None, str(exc.code)
+        try:
+            return json.dumps(rest_antwort(args, json.loads(roh))), None
+        except ValueError:
+            return roh, None
+    monkeypatch.setattr(ts.halte_tafel, "_gh", rest)
+    from types import SimpleNamespace
+    monkeypatch.setattr(ts.halte_tafel, "time", SimpleNamespace(monotonic=lambda: 0.0))
     monkeypatch.setattr(ts, "_wieder_git", w.git)
     monkeypatch.setattr(ts.halte_tafel, "tafel_lesen", lambda zeit=None: w.tafel)
     monkeypatch.setattr(ts, "_ticket_nr_aus_ordner", lambda cwd: NR)
@@ -183,9 +197,10 @@ def test_schreibt_nichts_und_liest_den_stand_mit_einer_gh_abfrage(welt, capsys):
     assert rc == 0 and "Das ist der Stand." in out
     assert sorted(p.name for p in welt.ordner.iterdir()) == vorher
     assert (welt.ordner / "Auftrag.md").read_bytes() == inhalt
-    assert len(welt.gh_aufrufe) == 1
-    args, kw = welt.gh_aufrufe[0]
-    assert args[:3] == ("issue", "view", NR) and kw == {"zeit": 8}
+    # #5423: explizite Aufruf-Form jetzt Kopf + Seite statt einer seriellen issue-view-Lesung.
+    assert len(welt.gh_aufrufe) == 2
+    assert {args[1].split("/issues/")[1] for args, _ in welt.gh_aufrufe} == {NR, NR + "/comments?per_page=100&page=1"}
+    assert all(args[0] == "api" and kw == {"zeit": 8} for args, kw in welt.gh_aufrufe)
 
 
 def test_vollform_gh_abfrage_ohne_8s_grenze(welt, monkeypatch, capsys):
@@ -195,7 +210,8 @@ def test_vollform_gh_abfrage_ohne_8s_grenze(welt, monkeypatch, capsys):
     monkeypatch.setattr(welt.ts, "_park_lauf", lambda: ("Park: nichts faellig", None))
     rc, out = welt.lauf(capsys)
     assert rc == 0 and "Park-Wiedervorlage:\nPark: nichts faellig" in out
-    assert welt.gh_aufrufe[0][1] == {}
+    # #5423: gemeinsame Lesung erhaelt auch voll explizit die unveraenderte 60-s-Gesamtfrist.
+    assert all(kw == {"zeit": welt.ts.GH_ZEITLIMIT} for _, kw in welt.gh_aufrufe)
 
 
 def test_gh_zeitparameter_an_gh(monkeypatch):
@@ -299,6 +315,37 @@ def test_ohne_notiz_dient_der_abschnitt_stand_im_ticket_text_als_stand(welt, cap
     out = welt.lauf(capsys, "--kurz")[1]
     assert "Halb fertig." in out and "y" not in out.split("Halb fertig.")[1].split("Wartet")[0]
     assert "keine Stand-Notiz am Ticket" in out
+
+
+def test_wieder_behaelt_node_kennung_fuer_die_historie(welt, monkeypatch, capsys):
+    from test_wartet_marke import _e3_welt
+    ticket, antwort, _, _ = _e3_welt()
+    kommentar = ticket["comments"][0]
+    aufrufe = []
+
+    def rest(args, zeit, eingabe=None):
+        if "/comments?" not in args[1]:
+            return json.dumps({"body": ticket["body"], "comments": 1}), None
+        return json.dumps([{"id": 1234567890, "node_id": "IC_nichts", "body": kommentar["body"],
+                            "created_at": kommentar["createdAt"], "user": kommentar["author"],
+                            "html_url": "https://example.test/#issuecomment-1234567890"}]), None
+
+    def gh(*args, **kwargs):
+        assert args[:2] == ("api", "graphql")
+        aufrufe.append(args)
+        # Die Systemgrenze akzeptiert nur die echte Node-Form, nicht die REST-Zahl.
+        if "kommentar=IC_nichts" not in args:
+            return json.dumps({"errors": [{"message": "Node nicht gefunden"}]})
+        return json.dumps(antwort)
+
+    monkeypatch.setattr(welt.ts.halte_tafel, "_gh", rest)
+    monkeypatch.setattr(welt.ts, "_gh", gh)
+    daten, grund = welt.ts._wieder_ticket_lesen(NR, kurz=False)
+    assert grund is None
+    assert daten["comments"][0]["id"] == "IC_nichts"
+    rc, text = welt.lauf(capsys)
+    assert rc == 0 and "Neue Frage" in text
+    assert len(aufrufe) == 1 and "kommentar=IC_nichts" in aufrufe[0]
 
 
 def test_wartet_auf_hans_aus_dem_text(welt, capsys):

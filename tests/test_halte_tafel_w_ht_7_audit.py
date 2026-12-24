@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 import pytest
+from _gh_kommentar_seiten import seiten_gh  # #5423: REST-Seiten aus bisherigen Kommentar-Daten.
 
 WURZEL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WURZEL / "scripts"))
@@ -50,7 +51,7 @@ class Welt:
 @pytest.fixture
 def welt(monkeypatch):
     w = Welt()
-    monkeypatch.setattr(ts.halte_tafel, "_gh", w.gh)
+    monkeypatch.setattr(ts.halte_tafel, "_gh", seiten_gh(w.gh, kommentar_api=True))  # #5423
     return w
 
 

@@ -10,6 +10,7 @@ import re
 import subprocess
 
 import pytest
+from _gh_kommentar_seiten import rest_antwort  # #5423: rohe API-Attrappen auf Einzelseiten aufteilen.
 
 SKRIPTE = Path(__file__).resolve().parents[1] / "scripts"
 TAFEL = "9000"
@@ -73,7 +74,7 @@ class Welt:
             return self._liste(args), None
         if args[0] == "api":
             nr = args[1].split("/issues/")[1].split("/")[0]
-            return json.dumps([self.tickets[nr]["comments"]]), None
+            return json.dumps(rest_antwort(args, [self.tickets[nr]["comments"]], kommentar_api=True)), None  # #5423
         self.schreibend.append((list(args), eingabe))
         if args[:2] == ["issue", "comment"]:
             self.kommentar(args[2], eingabe)
@@ -96,7 +97,7 @@ def welt(monkeypatch):
     ht = _modul()
     w = Welt(ht)
     monkeypatch.setenv(ht.TAFEL_ENV, TAFEL)
-    monkeypatch.setattr(ht, "_gh", w.gh)
+    monkeypatch.setattr(ht, "_gh", w.gh)  # #5423
     return w
 
 
@@ -295,7 +296,7 @@ def test_abhaken_laesst_marke_stehen_und_meldet_laut_wenn_frisches_lesen_scheite
     gelesen = {"n": 0}
 
     def gh(args, zeit, eingabe=None):
-        if args[0] == "api":
+        if args[0] == "api" and "/comments?" in args[1]:  # #5423: eine Seiten-Lesung, Kopf nicht mitzaehlen.
             gelesen["n"] += 1
             if gelesen["n"] > 1:
                 return None, "Netz weg"

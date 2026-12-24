@@ -29,6 +29,7 @@ ANNAHMEN zu Schnittstellen (der Plan legt sie nicht wortgenau fest; hier festges
 """
 
 import json
+from _gh_kommentar_seiten import rest_antwort  # #5423: Journal beantwortet REST-Kopf/Seiten.
 import re
 import time
 from datetime import UTC, datetime, timedelta
@@ -147,11 +148,11 @@ class Journal:
 
     def ht_gh(self, args, zeit, eingabe=None):
         a = list(args)
-        if a[0] == "api" and "/issues/" in a[1] and "/comments" in a[1]:
-            nr = re.search(r"/issues/(\d+)/comments", a[1]).group(1)
+        if a[0] == "api" and "/issues/" in a[1]:
+            nr = re.search(r"/issues/(\d+)", a[1]).group(1)  # #5423: Kopf und Seite.
             if nr not in self.tickets:
                 return None, "gh endete mit Exit 1: HTTP 404"
-            return json.dumps([self.tickets[nr]["comments"]]), None
+            return json.dumps(rest_antwort(a, [self.tickets[nr]["comments"]], kommentar_api=True)), None  # #5423
         if a[:2] == ["api", "graphql"]:
             abfrage = next(x for x in a if x.startswith("query="))
             marke = re.search(r'labels:\["([^"]+)"\]', abfrage)

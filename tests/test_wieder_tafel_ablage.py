@@ -27,7 +27,11 @@ import ticket_sitzung as ts
 FAKE = '''import json, os, sys, time, uuid
 from pathlib import Path
 args = sys.argv[1:]
-nr = args[2]
+# #5423: Single-Flight-Zaehler zaehlt Ticket-Koepfe, Seiten werden separat beantwortet.
+nr = args[1].split("/issues/")[1].split("/")[0] if args[0] == "api" else args[2]
+if args[0] == "api" and "/comments?" in args[1]:
+    print("[]")
+    sys.exit(0)
 logs = Path(os.environ["GL26_LOG"])
 (logs / (nr + "_" + uuid.uuid4().hex)).write_text(str(time.monotonic()))
 if nr == "1894":
@@ -48,7 +52,7 @@ if nr == "1894":
         sys.exit(1)
     else:
         time.sleep(0.2)
-print(json.dumps({"body": "", "comments": []}))
+print(json.dumps({"body": "", "comments": 0 if args[0] == "api" else []}))  # #5423: REST-Anzahl.
 '''
 
 

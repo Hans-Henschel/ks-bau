@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 import pytest
+from _gh_kommentar_seiten import seiten_gh  # #5423: alte Ticket-Daten als REST-Seiten.
 
 WURZEL = Path(__file__).resolve().parents[1]
 SKRIPTE = WURZEL / "scripts"
@@ -95,7 +96,7 @@ class Welt:
 def welt(monkeypatch):
     ps = _modul()
     w = Welt(ps)
-    monkeypatch.setattr(ps.ht, "_gh", w.gh)
+    monkeypatch.setattr(ps.ht, "_gh", seiten_gh(w.gh))  # #5423
     return w
 
 

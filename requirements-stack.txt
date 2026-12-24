@@ -8,7 +8,7 @@
 #   jsonschema==4.26.0
 #       scripts/regeln_index.py (Kopf-Form-Pruefung, W-RK-1)
 #
-#   langsmith==0.10.10
+#   langsmith==0.18.2
 #       scripts/cli_adapter.py, tests/conftest.py,
 #       tests/test_cli_adapter_trace.py, tests/test_conftest_trace_riegel.py
 #       Nur als SDK-Paket der Spuren-Huelle (Ziel Langfuse ueber den Sammel-Dienst),
@@ -54,5 +54,5 @@ jsonschema==4.26.0
 langchain-core==1.6.5
 langchain-typesafe==0.0.1a3
 langfuse==5.0.2
-langsmith==0.10.10
+langsmith==0.18.2
 tenacity==9.1.4

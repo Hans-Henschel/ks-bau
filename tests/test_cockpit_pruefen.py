@@ -658,9 +658,10 @@ def test_w8_detailvergleich_zusatz_und_alle_zellen(pruefer, tmp_path):
                 original = probe.detailseite
                 # Tickettext, Kommentare, Hinweis, Handgriff-Befehl und jede
                 # Mutationszelle nach Datum/Commit/Status müssen wirksam sein.
-                faelle = [('ti_zuletzt', '.detail-zusatz .txt:first-child'),
-                          ('ti_zuletzt', '.detail-zusatz .txt:last-child'),
-                          ('ti_zuletzt', '.detail-zusatz .nolese'),
+                # W14 E6: gleiche Verlustangriffe auf Text, Kommentare und Hinweis am neuen Ort.
+                faelle = [('ti_zuletzt', '.dl-roh'),
+                          ('ti_zuletzt', '.dl-kommentare'),
+                          ('ti_zuletzt', '.dl-volltext .nolese'),
                           # W14 E2: Vorgeschichte ist jetzt ein Volltext-Feld, kein Tabellenzusatz.
                           ('hg_tab', '.dl-befehl'), ('h_kpi', '.dl-befehl')]
                 # Bestehender Zellverlust-Test deckt auch die übrigen Pflichtfelder beider Listen ab.
@@ -671,6 +672,16 @@ def test_w8_detailvergleich_zusatz_und_alle_zellen(pruefer, tmp_path):
                 # Quelle und Kennung dürfen nicht durch Suchmetadaten ersetzt werden.
                 faelle += [(ident, feld) for ident in ('w_kpi', 'w_tab', 'wv_kpi', 'wv_tab')
                            for feld in ('.dl-roh', '.dl-alter', '.dl-volltext section:nth-child(2) p:last-child')]
+                # W14 E5: derselbe Zellverlust-Vertrag am neuen Protokoll-/Tafel-Ort,
+                # einschließlich Rückholweg und Lesebefehl; keine neue Test-ID.
+                # Audit E5: Kurzzeile und Marke sind eigenständige sichtbare Pflichtwerte;
+                # ihr Verlust muss auch bei intaktem Volltext rot werden.
+                faelle += [(ident, feld) for ident in ('hp_kpi', 'hz_prot', 'ht_tafel')
+                           for feld in ('.dl-roh', '.dl-tage', '.dl-feld-ticket', '.dl-status', 'a.dl-original',
+                                        '.dl-kurz', '.dl-marke')]
+                faelle += [(ident, '.dl-volltext section:nth-child(2) p:nth-of-type(2)')
+                           for ident in ('hp_kpi', 'hz_prot')]
+                faelle += [('ht_tafel', 'code')]
                 faelle += [('te_mut', f'tbody tr td:nth-child({i})') for i in range(4, 12)]
                 fehler = []
                 for ident, selector, mutation in [(i, s, m) for i, s in faelle
@@ -750,7 +761,8 @@ def test_w8_detailvergleich_zusatz_zuordnung(pruefer, tmp_path):
                                 detail.locator('#p-' + ident).evaluate('''p=>{
                                   // W14 E2: vollständige Vorgeschichte zwischen den Einträgen
                                   // vertauschen, die Ticket-Kennung bleibt am ursprünglichen Eintrag.
-                                  const z=[...p.querySelectorAll('.dl-befehl, .detail-zusatz')];
+                                  // E6: vollständiger Ticket-Volltext samt Kommentaren; Kennung bleibt in summary.
+                                  const z=[...p.querySelectorAll('.dl-befehl, .dl-e6 .dl-volltext')];
                                   if(z.length!==2 || z[0].textContent===z[1].textContent)
                                     throw new Error('K7 braucht zwei verschiedene Zusätze');
                                   const a=z[0].innerHTML;
@@ -1369,8 +1381,9 @@ def test_ampel_kollision_json_nur_zur_erkennung_einmal(pruefer, monkeypatch, fol
 
 def test_z5_liste_aller_gelesenen_knopfe_und_unbekannter_laut(pruefer, tmp_path):
     f = pruefer.z5_funde(pruefer.ROOT)
-    # W14 E2: sechs bisherige Fundzeilen + vier Listenknöpfe + zwei Handler.
-    assert len(f['schaltflaechen']) == 12
+    # W14 E6: zwölf bisherige Fundzeilen + eigene Zähler-Bedienzeile (Alle auf/zu).
+    # Beide Knöpfe teilen die Quellzeile und den vorhandenen rein lokalen Handler.
+    assert len(f['schaltflaechen']) == 13
     assert not f['schaltflaechen_mit_wirkung']
     assert all(r['handler'] and ':' in r['fundstelle'] and r['einordnung'] for r in f['schaltflaechen'])
     d = tmp_path / 'tools/cockpit'; d.mkdir(parents=True)

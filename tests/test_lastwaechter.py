@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import threading
 from types import SimpleNamespace
 import urllib.error
 import zlib
@@ -37,6 +38,9 @@ def grenzen(tmp_path, monkeypatch):
     def kein_netz(*args, **kwargs):
         raise AssertionError("Netzgrenze: kein echter Prometheus-Aufruf im Test")
     monkeypatch.setattr(lastsicht.urllib.request, "urlopen", kein_netz)
+    # Neue Plattengrenze stets lokal ersetzen, auch fuer die alten CPU-Tests.
+    monkeypatch.setattr(w, "platz_lesen", lambda: SimpleNamespace(
+        free=500 * 10**9, total=1024 * 10**9), raising=False)
 
 
 class Uhr:
@@ -1065,3 +1069,551 @@ def test_identitaetswechsel_gegenprobe_pid_wiederverwendet(tmp_path):
     lauf.halten = {50, 51, 52}
     lauf.takt(1)
     assert len(lauf.gesendet) == 1
+
+
+# B10-E1: Jeder Fall nennt Fehler, Bestandsnachbar und woertlichen Plansatz.
+# Testgrenzen: faengt Stufen, Entprellung/Neustart, Sendefehler, Messfehler,
+# asynchronen Nachtrag und Links; faengt nicht echte GitHub-Zustellung,
+# einen haengenden Waechter oder Verbraucher ausserhalb */*/messprotokoll.
+B10_SATZ_1 = ("steht innerhalb von zwei Minuten genau eine Warnung mit dem freien Platz am "
+              "Manager-Ticket, und danach genau ein kurzer Nachtrag mit den größten drei "
+              "Messordnern (Ort mit Ticket-Nummer, GB).")
+B10_SATZ_2 = ("kommt keine zweite Warnung; erst nach mindestens 400 GB frei kann die nächste kommen.")
+B10_SATZ_3 = ("kommt genau eine Meldung „dringend“; die nächste erst nach mindestens 250 GB frei.")
+B10_SATZ_4 = ("versucht der Wächter es erneut, und die Stufe gilt bis dahin als nicht gemeldet.")
+
+
+def platte_probe(tmp_path, frei=320, *, zaehler=lambda wurzel: [], sender=None):
+    versand = []
+    def senden(nr, text, **kwargs):
+        versand.append((nr, text))
+        return True if sender is None else sender(nr, text, **kwargs)
+    a = w.Waechter(ordner=tmp_path, scanner=lambda: ({}, []), sender=senden)
+    # Absichtlich nach Konstruktion: Verify RED erreicht auf altem Stand schritt(),
+    # statt bloss an einer noch fehlenden Konstruktor-Signatur zu scheitern.
+    a.platz = lambda: SimpleNamespace(free=a.frei * 10**9, total=1024 * 10**9)
+    a.frei = frei
+    a.zaehler = zaehler
+    a.messwurzel = tmp_path / "fremd"
+    return a, versand
+
+
+def platte_fertig(a):
+    # Nur Test-Haengeschutz (5 s), kein Produkt-Limit, kein Schlafen-dann-Assert.
+    if a._platte_faden is not None:
+        a._platte_faden.join(timeout=5)
+        assert not a._platte_faden.is_alive(), "lokale Zaehler-Probe beendet sich nicht"
+
+
+def warnungen(versand):
+    return [text for nr, text in versand if nr == 867 and "Nachtrag" not in text]
+
+
+def nachtraege(versand):
+    return [text for nr, text in versand if nr == 867 and "Nachtrag" in text]
+
+
+@pytest.mark.parametrize("stufe,grenze,wort", [(300, 400, "Warnung"), (150, 250, "dringend")])
+def test_platte_stufe_einmal(tmp_path, stufe, grenze, wort):
+    """Beispiel 1/3 | B10_SATZ_1/3. Nachbar test_zwei_takte_sammeln_entprellen_und_neustart:
+    faengt CPU-Doppler, nicht fehlende Plattenwarnung oder falsche Byte-Grenzen.
+    """
+    a, versand = platte_probe(tmp_path, frei=stufe)
+    if stufe == 150:
+        # V7-Begruendung: bei exakt 150 ist die 300er-Warnung faellig, aber
+        # nicht dringend. Erst die echte Warnung abarbeiten, dann Dringend-Grenze pruefen.
+        a.frei = 290
+        a.schritt()
+        platte_fertig(a)
+        a.schritt()
+        assert len(warnungen(versand)) == 1 and "Warnung" in warnungen(versand)[0]
+        versand.clear()
+        a.frei = stufe
+    a.schritt()
+    assert not warnungen(versand)  # strikt unter, GB = 1e9 Byte
+    a.frei = stufe - 1
+    a.schritt()
+    assert len(warnungen(versand)) == 1  # Verify RED: alter Stand sendet nichts.
+    text = warnungen(versand)[0]
+    assert wort in text and f"{stufe - 1:.1f} GB frei" in text
+    assert "1024.0 GB gesamt" in text and "vor dem nächsten großen Messlauf räumen" in text
+    assert text.startswith("Übergabe von lastwaechter (#3458) an ticket-867 (Rechner ")
+    platte_fertig(a)
+    for frei in (stufe - 1, stufe + 10, grenze - 1, stufe - 1):
+        a.frei = frei
+        a.schritt()
+    assert len(warnungen(versand)) == 1
+    a.frei = grenze
+    a.schritt()
+    a.frei = stufe - 1
+    a.schritt()
+    platte_fertig(a)
+    assert len(warnungen(versand)) == 2
+
+
+@pytest.mark.parametrize("stufe,erholung", [(300, 400), (150, 250)])
+def test_platte_erholung_und_neustart(tmp_path, stufe, erholung):
+    """Beispiel 2/3 | B10_SATZ_2/3. Nachbar test_nachladen_ignoriert_alte_ziele:
+    faengt CPU-Historie, nicht vergessene Plattenstufe oder Erholung beim Neustart.
+    """
+    a, _ = platte_probe(tmp_path, frei=stufe - 1)
+    a.schritt()
+    platte_fertig(a)
+    # Neustart vor dem Nachtrag: genau ein nachgeholter Nachtrag, keine Warnung.
+    b, versand = platte_probe(tmp_path, frei=stufe - 1)
+    b.schritt()
+    platte_fertig(b)
+    b.schritt()
+    assert not warnungen(versand) and len(nachtraege(versand)) == 1
+    for frei in (erholung - 1, stufe - 1, erholung, stufe - 1):
+        b.frei = frei
+        b.schritt()
+    platte_fertig(b)
+    assert len(warnungen(versand)) == 1
+    b.frei = erholung
+    b.schritt()
+    c, neu = platte_probe(tmp_path, frei=stufe - 1)
+    c.schritt()
+    platte_fertig(c)
+    assert len(warnungen(neu)) == 1  # auch Erholung wird nachgeladen
+
+
+def test_platte_beide_stufen_eine_meldung(tmp_path):
+    """Beispiel 3 | B10_SATZ_3. Nachbar test_ziel_nur_sammelticket:
+    faengt CPU-Ziel, nicht zwei gleichzeitige Plattenmeldungen statt einer dringenden.
+    """
+    a, versand = platte_probe(tmp_path, frei=140)
+    a.schritt()
+    platte_fertig(a)
+    a.schritt()
+    assert len(warnungen(versand)) == 1 and "dringend" in warnungen(versand)[0]
+    assert a.platte_gemeldet == {150, 300}
+    assert len(nachtraege(versand)) == 1
+    a.frei = 290
+    a.schritt()
+    a.frei = 140
+    a.schritt()
+    platte_fertig(a)
+    assert len(warnungen(versand)) == 2 and "dringend" in warnungen(versand)[1]
+
+
+@pytest.mark.parametrize("nachtrag", [False, True])
+def test_platte_sendefehler_erneut(tmp_path, nachtrag):
+    """Beispiel 4 | B10_SATZ_4. Nachbar test_gh_fehler_ueberlebt_und_wiederholung_uebernaechster_takt:
+    faengt CPU-Retry, nicht eine vor erfolgreichem Versand gespeicherte Plattenstufe/Nachtrag.
+    """
+    fehlversuche = []
+    def senden(nr, text, **kwargs):
+        if ("Nachtrag" in text) == nachtrag and not fehlversuche:
+            fehlversuche.append(text)
+            return False
+        return True
+    a, versand = platte_probe(tmp_path, frei=290, sender=senden)
+    a.schritt()
+    if not nachtrag:
+        assert a.platte_gemeldet == set()
+        assert not [z for z in protokollzeilen(tmp_path) if z["ereignis"] == "platte_gemeldet"]
+        a.schritt()  # vorhandene Retry-Art: uebernaechster Takt
+        assert len(warnungen(versand)) == 1
+        a.schritt()
+        assert a.platte_gemeldet == {300} and len(warnungen(versand)) == 2
+    platte_fertig(a)
+    a.schritt()
+    if nachtrag:
+        assert len(nachtraege(versand)) == 1
+        assert not [z for z in protokollzeilen(tmp_path) if z["ereignis"] == "platte_nachtrag"]
+        a.schritt()
+        assert len(nachtraege(versand)) == 1
+        a.schritt()
+        assert len(nachtraege(versand)) == 2
+    assert len([z for z in protokollzeilen(tmp_path) if z["ereignis"] == "platte_nachtrag"]) == 1
+
+
+def test_platte_unlesbar_kein_absturz(tmp_path):
+    """Beispiel 1 | B10_SATZ_1. Nachbar test_unlesbare_kette_und_halterquelle:
+    faengt CPU-Quelle, nicht eine Platte, deren Lesefehler die CPU-Schleife beendet.
+    """
+    a, u = fund_probe(tmp_path)
+    a.zaehler = lambda wurzel: []
+    a.messwurzel = tmp_path / "fremd"
+    def kaputt():
+        raise OSError("NICHT_PROTOKOLLIEREN")
+    a.platz = kaputt
+    a.schritt()
+    u.schlafen(60)
+    assert a.schritt()[0]["schwer"]
+    assert a.gemeldet[4101]  # CPU wird trotz Plattenfehler weiter gemeldet
+    zeilen = protokollzeilen(tmp_path)
+    assert len([z for z in zeilen if z.get("quelle") == "platte"]) == 2
+    assert "NICHT_PROTOKOLLIEREN" not in (tmp_path / "lastwaechter.jsonl").read_text()
+    a.platz = lambda: SimpleNamespace(free=290 * 10**9, total=1024 * 10**9)
+    a.scanner = lambda: ({}, [{"ereignis": "fehler", "takt": True}])
+    a.schritt()
+    platte_fertig(a)
+    assert a.platte_gemeldet == {300}  # unabhaengig von messbarer CPU
+
+
+def test_platte_warnung_wartet_nicht_auf_zaehlung(tmp_path):
+    """Beispiel 1 | B10_SATZ_1. Nachbar test_schleife_langsamer_scan_keine_ueberlappung_status:
+    faengt CPU-Taktdauer, nicht eine durch Ordnerzaehlung blockierte Warnung/Schleife.
+    """
+    begonnen, freigabe = threading.Event(), threading.Event()
+    def zaehlen(wurzel):
+        begonnen.set()
+        assert freigabe.wait(5), "Test hat Zaehler nicht freigegeben"
+        return []
+    a, versand = platte_probe(tmp_path, frei=290, zaehler=zaehlen)
+    try:
+        a.schritt()
+        assert begonnen.wait(5), "Hintergrundzaehlung nicht gestartet"
+        assert len(warnungen(versand)) == 1 and not nachtraege(versand)
+        a.schritt()
+        assert a.takt == 2 and not nachtraege(versand)
+    finally:
+        freigabe.set()
+        platte_fertig(a)
+    a.schritt()
+    assert len(nachtraege(versand)) == 1
+
+
+def test_platte_nachtrag_genau_einmal(tmp_path, monkeypatch):
+    """Beispiel 1/2 | B10_SATZ_1/2. Nachbar test_zwei_takte_sammeln_entprellen_und_neustart:
+    faengt CPU-Entprellung, nicht doppelte Nachtraege oder Versand aus dem Zaehlerfaden.
+    """
+    zaehlungen, sender_faeden = [], []
+    def zaehlen(wurzel):
+        zaehlungen.append(wurzel)
+        return [("rts-br/5273/messprotokoll", 349 * 10**9)]
+    def senden(*args, **kwargs):
+        sender_faeden.append(threading.get_ident())
+        return True
+    a, versand = platte_probe(tmp_path, frei=290, zaehler=zaehlen, sender=senden)
+    a.schritt()
+    platte_fertig(a)
+    assert not nachtraege(versand)  # Faden versendet nie selbst
+    for _ in range(3):
+        a.schritt()
+    assert len(nachtraege(versand)) == 1 and "5273/messprotokoll: 349.0 GB" in nachtraege(versand)[0]
+    assert sender_faeden == [threading.get_ident()] * 2
+    assert zaehlungen == [a.messwurzel]
+    b, neu = platte_probe(tmp_path, frei=290, zaehler=zaehlen)
+    b.schritt()
+    assert not neu and zaehlungen == [a.messwurzel]
+    # Versandgrenze echt bis zur lokalen gh-Attrappe: Disk-Uebergabe ohne
+    # Sitzungsmarke, damit der Herzschlag sie der Manager-Sitzung zustellt.
+    import absender_vormerkung
+    def keine_marke(text):
+        raise AssertionError("Plattenwarnung darf keine Sitzungsmarke erhalten")
+    monkeypatch.setattr(absender_vormerkung, "mit_sitzungsmarke", keine_marke)
+    ziel = fake_gh(tmp_path, monkeypatch)
+    assert w._kommentar_senden(867, versand[0][1], ordner=tmp_path)
+    assert aufrufe(ziel)[0][4] == versand[0][1]
+
+
+def test_platte_groesste_drei_ohne_verknuepfung(tmp_path):
+    """Beispiel 1 | B10_SATZ_1. Keiner: rg 'platte|disk_usage|is_junction'
+    tests/test_lastwaechter.py (vor Bau: 0 Treffer); faengt falsche Top-3 und Link-Verfolgung.
+    """
+    import os
+    fremd = tmp_path / "fremd"
+    for nr, groesse in ((5273, 40), (5316, 30), (5146, 20), (4137, 10)):
+        ort = fremd / "rts-br" / str(nr) / "messprotokoll"
+        ort.mkdir(parents=True)
+        (ort / "probe.bin").write_bytes(b"x" * groesse)
+    aussen = tmp_path / "aussen"
+    aussen.mkdir()
+    (aussen / "riesig.bin").write_bytes(b"x" * 1000)
+    # Echte Windows-Junctions, auf POSIX echte Symlinks; kein skip/xfail.
+    def verknuepfen(ziel, link):
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(ziel), str(link))
+        else:
+            os.symlink(ziel, link, target_is_directory=True)
+    verknuepfen(aussen, fremd / "rts-br" / "5273" / "messprotokoll" / "link")
+    verknuepfen(fremd / "rts-br", fremd / "projekt-link")
+    verknuepfen(fremd / "rts-br" / "5273", fremd / "rts-br" / "ticket-link")
+    (fremd / "rts-br" / "8888").mkdir()
+    verknuepfen(aussen, fremd / "rts-br" / "8888" / "messprotokoll")
+    assert w.messordner_zaehlen(fremd) == [
+        ("rts-br/5273/messprotokoll", 40), ("rts-br/5316/messprotokoll", 30),
+        ("rts-br/5146/messprotokoll", 20)]
+    assert (aussen / "riesig.bin").stat().st_size == 1000
+    verknuepfen(fremd, tmp_path / "wurzel-link")
+    assert w.messordner_zaehlen(tmp_path / "wurzel-link") == []
+
+
+@pytest.mark.parametrize("eintrag", ["verzeichnis", "datei"])
+@pytest.mark.parametrize("fehlerklasse", [FileNotFoundError, PermissionError])
+def test_platte_zaehlung_eintrag_verschwindet(tmp_path, monkeypatch, eintrag, fehlerklasse):
+    """Beispiel 1 | B10_SATZ_1. Nachbar test_platte_zaehlung_scheitert_nur_protokoll:
+    ersetzt den ganzen Zaehler; nur neu: Rennen bei scandir/stat im echten Zaehler.
+    Runde 3: Auch PermissionError darf den Nachtrag nicht verlieren; er wird gezaehlt.
+    """
+    ort = tmp_path / "fremd" / "rts-br" / "5273" / "messprotokoll"
+    ort.mkdir(parents=True)
+    (ort / "bleibt.bin").write_bytes(b"abc")
+    weg = ort / ("weg" if eintrag == "verzeichnis" else "weg.bin")
+    if eintrag == "verzeichnis":
+        weg.mkdir()
+    else:
+        weg.write_bytes(b"x")
+    scandir = w.os.scandir
+    getroffen = []
+
+    class Dateieintrag:
+        def __init__(self, echt):
+            self.echt = echt
+
+        def __getattr__(self, name):
+            return getattr(self.echt, name)
+
+        def stat(self, **kwargs):
+            if Path(self.echt.path) == weg:
+                getroffen.append("stat")
+                raise fehlerklasse("NICHT_PROTOKOLLIEREN")
+            return self.echt.stat(**kwargs)
+
+    class Eintraege:
+        def __init__(self, pfad):
+            self.echt = scandir(pfad)
+
+        def __enter__(self):
+            return (Dateieintrag(e) for e in self.echt.__enter__())
+
+        def __exit__(self, *args):
+            return self.echt.__exit__(*args)
+
+    def lesen(pfad):
+        if eintrag == "verzeichnis" and Path(pfad) == weg:
+            getroffen.append("scandir")
+            raise fehlerklasse("NICHT_PROTOKOLLIEREN")
+        return Eintraege(pfad)
+
+    monkeypatch.setattr(w.os, "scandir", lesen)
+    ergebnisse = []
+
+    def zaehler(wurzel):
+        ergebnis = w.messordner_zaehlen(wurzel)
+        ergebnisse.append(ergebnis)
+        return ergebnis
+
+    a, versand = platte_probe(tmp_path, frei=290, zaehler=zaehler)
+    a.schritt()
+    platte_fertig(a)
+    a.schritt()
+    assert getroffen == ["scandir" if eintrag == "verzeichnis" else "stat"]
+    assert len(warnungen(versand)) == 1
+    zaehlfehler = [z for z in protokollzeilen(tmp_path) if z["ereignis"] == "platte_zaehlfehler"]
+    # V7: geaenderte Zusicherung aus bindendem Runde-3-Auftrag, keine Gruen-Reparatur:
+    # PermissionError muss nun ebenso Teilbytes liefern, zusaetzlich mit Fehlerzahl.
+    assert ergebnisse == [[("rts-br/5273/messprotokoll", 3)]]
+    assert len(nachtraege(versand)) == 1
+    assert "rts-br/5273/messprotokoll: 0.0 GB" in nachtraege(versand)[0]
+    assert not zaehlfehler
+    if fehlerklasse is PermissionError:
+        assert "unvollständig, 1 Stellen nicht lesbar" in nachtraege(versand)[0]
+    else:
+        assert "unvollständig" not in nachtraege(versand)[0]
+    assert "NICHT_PROTOKOLLIEREN" not in (tmp_path / "lastwaechter.jsonl").read_text()
+
+
+def test_cli_lauf_keine_plattenwarnung(tmp_path, monkeypatch, capsys):
+    """Beispiel 1/2 | B10_SATZ_1/2. Nachbar test_cli_lauf_status ersetzt schritt:
+    nur neu: echter CLI-Schritt bei 140 GB sendet/zaehlt nicht und verbraucht keine Stufe.
+    """
+    echt = w.Waechter
+    versand, zaehlungen, platzabrufe = [], [], []
+
+    def platz():
+        platzabrufe.append(True)
+        return SimpleNamespace(free=140 * w.GB, total=1024 * w.GB)
+
+    def zaehler(wurzel):
+        zaehlungen.append(wurzel)
+        return []
+
+    def waechter(**kwargs):
+        return echt(ordner=tmp_path, scanner=lambda: ({}, []),
+                    sender=lambda *args, **kw: versand.append(args) or True,
+                    platz=platz, zaehler=zaehler, **kwargs)
+
+    dauer = waechter()  # bereits laufender Waechter kennt noch keine Plattenmeldung
+    monkeypatch.setattr(w, "Waechter", waechter)
+    assert w.main(["lauf"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"gruppen": []}
+    assert not versand and not zaehlungen and not platzabrufe
+    assert not (tmp_path / "lastwaechter.jsonl").exists()
+    dauer.schritt()
+    platte_fertig(dauer)
+    dauer.schritt()
+    assert len(warnungen(versand)) == 1 and len(nachtraege(versand)) == 1
+
+
+def test_platte_zaehlung_scheitert_nur_protokoll(tmp_path):
+    """Beispiel 1 | B10_SATZ_1. Nachbar test_gesamtlast_aufruf_und_fehler:
+    faengt Lastquellenfehler, nicht einen Zaehlerfehler mit verlorener Warnung/Absturz.
+    """
+    def kaputt(wurzel):
+        raise PermissionError("NICHT_PROTOKOLLIEREN")
+    a, versand = platte_probe(tmp_path, frei=290, zaehler=kaputt)
+    a.schritt()
+    platte_fertig(a)
+    a.schritt()
+    assert len(warnungen(versand)) == 1 and not nachtraege(versand)
+    fehler = [z for z in protokollzeilen(tmp_path) if z["ereignis"] == "platte_zaehlfehler"]
+    assert len(fehler) == 1 and fehler[0]["typ"] == "PermissionError"
+    assert "NICHT_PROTOKOLLIEREN" not in (tmp_path / "lastwaechter.jsonl").read_text()
+    b, neu = platte_probe(tmp_path, frei=290, zaehler=kaputt)
+    b.schritt()
+    assert not neu and b._platte_faden is None  # kein Neustart-Retry nach Zaehlfehler
+
+
+@pytest.mark.parametrize("fehlerklasse", [OSError, PermissionError, FileNotFoundError])
+@pytest.mark.parametrize("stelle", [
+    "wurzel_oeffnen", "projekt_oeffnen", "ticket_oeffnen", "unterordner_oeffnen",
+    "wurzel_iterieren", "projekt_iterieren", "ticket_iterieren", "unterordner_iterieren",
+    "projekt_metadaten", "ticket_metadaten", "messordner_metadaten", "datei_metadaten",
+])
+def test_platte_zaehlung_lesefehler_nachtrag(tmp_path, monkeypatch, stelle, fehlerklasse):
+    """Beispiel 1 | B10_SATZ_1 (woertlich oben).
+    Nachbar test_platte_zaehlung_eintrag_verschwindet: prueft nur scandir/stat
+    innerhalb eines Messordners und nur FileNotFoundError/PermissionError.
+    Faengt neu: ein OSError an jeder Ebene verwirft alle anderen Ordner und den
+    Nachtrag; Fehlerzahl fehlt oder verschwundene Stellen zaehlen als unlesbar.
+    """
+    wurzel = tmp_path / "fremd"
+    ticket = wurzel / "rts-br" / "5273"
+    ort = ticket / "messprotokoll"
+    unterordner = ort / "unterordner"
+    unterordner.mkdir(parents=True)
+    datei = unterordner / "probe.bin"
+    datei.write_bytes(b"abc")
+    gut = wurzel / "weiter" / "5316" / "messprotokoll"
+    gut.mkdir(parents=True)
+    (gut / "bleibt.bin").write_bytes(b"12345")
+    ebene, operation = stelle.split("_")
+    ziel = {"wurzel": wurzel, "projekt": ticket.parent, "ticket": ort,
+            "unterordner": unterordner, "messordner": ort, "datei": datei}[ebene]
+    if operation == "metadaten":
+        ziel = {"projekt": ticket.parent, "ticket": ticket,
+                "messordner": ort, "datei": datei}[ebene]
+    getroffen = []
+    scandir, is_junction = w.os.scandir, Path.is_junction
+
+    def werfen():
+        getroffen.append(stelle)
+        raise fehlerklasse("NICHT_PROTOKOLLIEREN")
+
+    class Inhalt:
+        def __init__(self, pfad):
+            self.pfad = Path(pfad)
+            self.echt = scandir(pfad)
+            self.gestoert = False
+
+        def __enter__(self):
+            self.echt.__enter__()
+            return self
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if operation == "iterieren" and self.pfad == ziel and not self.gestoert:
+                self.gestoert = True
+                werfen()
+            return next(self.echt)
+
+        def __exit__(self, *args):
+            return self.echt.__exit__(*args)
+
+    def lesen(pfad):
+        if operation == "oeffnen" and Path(pfad) == ziel:
+            werfen()
+        return Inhalt(pfad)
+
+    def junction(pfad):
+        if operation == "metadaten" and pfad == ziel:
+            werfen()
+        return is_junction(pfad)
+
+    monkeypatch.setattr(w.os, "scandir", lesen)
+    monkeypatch.setattr(Path, "is_junction", junction)
+    a, versand = platte_probe(tmp_path, frei=290, zaehler=w.messordner_zaehlen)
+    # CPU-Nachbar laeuft im selben echten Schritt trotz gestoerter Ordnerzaehlung.
+    scans = []
+    a.scanner = lambda: (scans.append(True) or {}, [])
+    a.schritt()
+    platte_fertig(a)
+    a.schritt()
+    assert getroffen == [stelle]
+    assert len(warnungen(versand)) == 1 and len(nachtraege(versand)) == 1
+    text = nachtraege(versand)[0]
+    if ebene != "wurzel":
+        assert "weiter/5316/messprotokoll: 0.0 GB" in text
+    assert scans == [True, True] and w.status(tmp_path) == 0
+    zeilen = protokollzeilen(tmp_path)
+    unlesbar = [z for z in zeilen if z.get("quelle") == "messordner"]
+    if fehlerklasse is FileNotFoundError:
+        assert "unvollständig" not in text and not unlesbar
+    else:
+        assert "unvollständig, 1 Stellen nicht lesbar" in text
+        assert len(unlesbar) == 1 and unlesbar[0]["anzahl"] == 1
+    assert not [z for z in zeilen if z["ereignis"] == "platte_zaehlfehler"]
+    assert "NICHT_PROTOKOLLIEREN" not in text + (tmp_path / "lastwaechter.jsonl").read_text()
+    a.schritt()
+    assert len(nachtraege(versand)) == 1
+
+
+def test_platte_zaehlung_teilbytes_und_fehlerzahl(tmp_path, monkeypatch):
+    """Beispiel 1 | B10_SATZ_1. Nachbar test_platte_zaehlung_lesefehler_nachtrag:
+    nur neu: mehrere Fehler im selben Ordner duerfen weder restliche Eintraege
+    noch Teilbytes verlieren; FileNotFoundError erhoeht die Fehlerzahl nicht.
+    """
+    ort = tmp_path / "fremd" / "rts-br" / "5273" / "messprotokoll"
+    ort.mkdir(parents=True)
+    for name in ("zugriff.bin", "io.bin", "weg.bin", "gut.bin"):
+        (ort / name).write_bytes(b"abcde")
+    fehler = {"zugriff.bin": PermissionError, "io.bin": OSError,
+              "weg.bin": FileNotFoundError}
+    scandir = w.os.scandir
+
+    class Eintrag:
+        def __init__(self, echt):
+            self.echt = echt
+
+        def __getattr__(self, name):
+            return getattr(self.echt, name)
+
+        def stat(self, **kwargs):
+            if self.echt.name in fehler:
+                raise fehler[self.echt.name]("NICHT_PROTOKOLLIEREN")
+            return self.echt.stat(**kwargs)
+
+    class Inhalt:
+        def __init__(self, pfad):
+            self.echt = scandir(pfad)
+
+        def __enter__(self):
+            return (Eintrag(e) for e in self.echt.__enter__())
+
+        def __exit__(self, *args):
+            return self.echt.__exit__(*args)
+
+    monkeypatch.setattr(w.os, "scandir", Inhalt)
+    ergebnisse = []
+
+    def zaehler(wurzel):
+        ergebnis = w.messordner_zaehlen(wurzel)
+        ergebnisse.append(ergebnis)
+        return ergebnis
+
+    a, versand = platte_probe(tmp_path, frei=290, zaehler=zaehler)
+    a.schritt()
+    platte_fertig(a)
+    a.schritt()
+    assert ergebnisse == [[("rts-br/5273/messprotokoll", 5)]]
+    assert len(nachtraege(versand)) == 1
+    assert "unvollständig, 2 Stellen nicht lesbar" in nachtraege(versand)[0]
+    unlesbar = [z for z in protokollzeilen(tmp_path) if z.get("quelle") == "messordner"]
+    assert len(unlesbar) == 1 and unlesbar[0]["anzahl"] == 2

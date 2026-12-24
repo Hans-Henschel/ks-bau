@@ -76,8 +76,8 @@ Die E12-Regel für beendete Reiter (`_terminal_tot()`, `Naht.terminale_im()`)
 |---|---|
 | L0, Eintrag | `connected is True`, `orphaned is False`, `verdict == "live"`, `executionHostId == "local"`; nichtleere Zeichenketten `handle` und `ptyId`. |
 | L1, Betriebssystem | Genau eine Sitzung mit `sessionId == ptyId` in `diagnostics memory` (`result.worktrees[].sessions[]`), lesbare positive PID; `Naht.terminal_prozess(pid)` liest nur diese PID über das verzögert geladene `psutil`: Name `pwsh.exe` oder `powershell.exe`, `children(recursive=True)` leer. Fehlendes psutil, verschwundener Prozess oder fehlendes Leserecht sperren. |
-| L2, Bildschirm | `terminal read`: Hülle `result.terminal` (`Naht.orca()` entfernt nur `result`), `status == "running"`, `truncated` und `limited` ausdrücklich false, `latestCursor == "0"`, `draft` fehlt oder ist leer/null, `tail` ist eine Liste mit genau einer nichtleeren Zeichenkette. `preview` ist rechts getrimmt gleich `PS <ordner>>` (Groß-/Kleinschreibung egal); die rechts getrimmte `tail`-Zeile ist ein nichtleerer Anfang davon. Damit gelten auch die gemessenen schmalen Fenster als leer. |
-| L3, Ausgabezeit | `lastOutputAt` ist `int`/`float`, kein `bool`, und `SHELL_FRUEH_S <= lastOutputAt/1000 - create_time <= SHELL_FRISCH_S`. Fehlender Wert, `null`, Text, Liste, nicht endliche oder unplausible Zahl bleiben lebend. |
+| L2, Bildschirm | `terminal read`: Hülle `result.terminal` (`Naht.orca()` entfernt nur `result`), `status == "running"`, `truncated` und `limited` ausdrücklich false, `latestCursor == "0"`, `draft` fehlt oder ist leer/null, `tail` ist eine Liste mit genau einer nichtleeren Zeichenkette. `preview` ist rechts getrimmt gleich `PS <ordner>>` (Groß-/Kleinschreibung egal); die rechts getrimmte `tail`-Zeile ist ein nichtleerer Anfang davon. Nur bei vorhandenem `lastOutputAt: null` darf `preview` zusätzlich gleich der rechts getrimmten `tail`-Zeile sein (casefold), sofern diese ein nichtleerer Anfang des Prompts ist. Mit Zahl bleibt volle Prompt-Gleichheit Pflicht. |
+| L3, Ausgabezeit | `lastOutputAt` ist `int`/`float`, kein `bool`, und `SHELL_FRUEH_S <= lastOutputAt/1000 - create_time <= SHELL_FRISCH_S`. Eine Zahl wird unverändert geprüft, unabhängig vom Anfangswert. Nur ein vorhandenes `null` erlaubt stattdessen einen gültigen Anfangswert zur selben `ptyId`, PID und exakt gleichen Shell-Startzeit sowie exakt gleichen `write_count` (keine Toleranz, nur `pwsh.exe`). Fehlender Schlüssel, Text, Liste, unlesbarer Zähler, fehlender/kaputter Anfangswert oder jede Abweichung bleiben lebend. |
 
 **Werte und Quelle:** `SHELL_FRISCH_S = 10 s` aus 31 Messwerten bis 4,0 s
 (Höchstwert × 2,5); spätere Ausgabe hält offen. `SHELL_FRUEH_S = -1 s` ist
@@ -88,6 +88,35 @@ Messungen: `docs/vorhaben/bau-system/4649-ruhen/BAUPLAN_ruhen.md`, Abschnitt E13
 (Orca 1.4.316/1.4.318, 2026-12-22). Ein benutztes Fenster nach `cls` hält
 über Verlauf/Cursor, `preview` und Ausgabezeit offen, auch bei Thread-Jobs
 ohne Kindprozess.
+
+**Anfangswert (#5326, E1):** Nur lokales `auf` hält nach erfolgreichem
+`sitzung_starten()` den Wert fest, nicht Worker, `neustart`, `sitzung_launchen()`
+oder Fern-Ordner. `_start_anfang_festhalten()` prüft je Fenster L0, eindeutige
+PID aus einmal `diagnostics memory`, Schreibzähler w1, frische Terminal-Liste,
+L2 und L1/L3 mit numerischer Ausgabezeit und ausschließlich `pwsh.exe`, dann w2.
+Nur bei w1 == w2 wird gespeichert; es wird nie ein Terminal geschlossen.
+`Naht.start_anfang_datei(ordner)` löst mit
+`git rev-parse --path-format=absolute --git-path ks-start-terminal.json` den
+Git-Verwaltungsordner auf. JSON-Form: `{ptyId: {"pid": int, "start": Zahl,
+"write_count": int}}`. Geschrieben wird unteilbar über eine Temp-Datei im selben
+Ordner und `os.replace`. Die Datei liegt außerhalb der Arbeitskopie, bleibt bei
+`git status --porcelain --ignored` unsichtbar und wird durch `git worktree remove`
+mit entfernt. Vorhandene Einträge derselben `ptyId` bleiben nur dann unverändert,
+wenn PID und Shell-Startzeit zum lebenden Prozess passen; dessen Anfangszähler
+wird nie angehoben. Bei anderem Prozess gelten sämtliche neuen Leer-Belege
+inklusive w1 == w2; erst danach darf der veraltete Eintrag ersetzt werden.
+Nur eine fehlende Datei gilt beim Festhalten als leer. Andere Lesefehler oder
+ungültige Formen warnen und verhindern jedes Schreiben; beim Vergleich in
+`ruhen` bleibt jeder Fehler lediglich „kein Beleg“.
+Ohne neue leere Fenster wird die Datei nicht angefasst. Ist mindestens ein
+Fenster neu festgehalten oder ein vorhandener Eintrag am lebenden Prozess
+bestätigt, warnen weitere nicht leere Fenster (L0–L3, etwa das Werkzeug-Fenster)
+nicht. Sonst liefern sie eine WARNUNG mit dem Grund im Wortlaut. Lese- und
+Schreibfehler der Anfangswert-Datei warnen immer; `auf` läuft weiter.
+Die Terminal-Liste wird erst nach `sitzung_starten()` erhoben, damit später
+erscheinende Start-Fenster nicht übergangen werden. Ohne Fenster bleibt `auf`
+still: keine stderr-Notiz, keine Warnung.
+Keine Warteschleife/ neue Zeitgrenze.
 
 **Ablauf und Wirkung:** Nur nach Werkstück- und Sitzungs-Prüfung in P6
 (`ruhen`) bzw. der Vorprüfung von `ende --verworfen`, nie bei arbeitender,
@@ -120,15 +149,21 @@ leer wäre. Die Rest-/Werkstück-Wege und normales `ende` ohne `--verworfen`
 bleiben unverändert. Die leere Start-Shell ist keine Ausnahme für andere
 Terminal-Aufrufer.
 
-**Restlücken:** Zwischen letzter Prüfung und `close` könnte jemand Arbeit
+**Restlücken:** Gleichzeitige `auf`-Läufe am selben Ticket können einen Eintrag
+verlieren; das Fenster bleibt dann offen. Zwischen letzter Prüfung und `close` könnte jemand Arbeit
 starten (⚠ BAUCH unter 1 s, ungemessen). Ein Thread-Job/Timer hat keinen
 Kindprozess; ein Weg, der Verlauf und Cursor innerhalb der ersten 10 s
 zurücksetzt, ist ungemessen. Losgelöste Enkel können im Prozess-Baum fehlen;
 ihre Eingabe/Ausgabe muss L2/L3 sichtbar halten. Ob `close` solche Prozesse
 beendet, ist ungemessen. Nach Orca-Neustart ist `lastOutputAt` oft `null`
 (37 von 38 gemessen); diese alten Fenster bleiben ausdrücklich offen.
-Ein Neustart nach Thread-Job plus `cls` ist nicht belegt, daher keine
-`null`-Ausnahme.
+Die `null`-Ausnahme verlangt jetzt den vorab festgehaltenen Anfangswert;
+der Zählervergleich läuft bei beiden Prüfungen vor `close`. Alte Fenster ohne
+Anfangswert, Fern-Ordner und nachträglich von Hand geöffnete Fenster bleiben offen.
+Nicht belegt: Zähler und `ptyId` vor/nach demselben Orca-Neustart (Probefall),
+Windows-Verhalten für jede Eingabe (bisher n=1 je Fall, nur pwsh 7.6.11),
+Eingriffe ohne Shell-Ausgabe sowie Arbeit ohne bleibende Spur vor dem Festhalten.
+Die Lücke zwischen letzter Prüfung und `close` bleibt.
 
 **Kosten:** Nur bei lebendem Terminal: ein `diagnostics memory` (1,4 s,
 n=1), je Fenster bis zwei `read` (je bis 0,5 s), eine zusätzliche `list`
@@ -137,7 +172,13 @@ und eine abschließende `list` (0,5 s). Gegenüber der ersten Fassung kostet
 die frische Zweitprüfung je Fenster eine zusätzliche `list` und bis zu
 0,5 s für `read`, also bis zu 1 s (Brief E13-fix); die frühere Gesamtschätzung
 von rund 3 s deckt die zusätzliche Listen-Lesung nicht ab. Keine Dauerlast
-oder Parallelität. Tests T64–T80 in `tests/test_orca_ticket_ruhen.py` und
+oder Parallelität. Beim lokalen `auf` zusätzlich einmal `list` (0,5 s), einmal
+`diagnostics memory` (1,4 s, n=1), je Fenster eine frische `list` (0,5 s) und
+`read` (bis 0,5 s); Quelle: BAUPLAN_ruhen.md E13.1. Git-Pfad, Datei und
+Zähler-Lesung ungemessen. Konsequenz: `auf` dauert länger, ohne neue Zeitgrenze.
+Tests T81–T92 in `tests/test_orca_ticket_ruhen.py` prüfen die Anfangswerte mit
+Orca-/Prozess-Attrappen; T88 prüft Ablage, sauberen Status und Entfernen mit
+echtem Git in tmp_path, nicht `orca worktree rm`. Tests T64–T80 in `tests/test_orca_ticket_ruhen.py` und
 Beispiele 16–22 in `tests/test_orca_ticket_4649_beispiele.py` ersetzen
 Orca und Prozess-Lesung. T77 prüft die Attrappenform gegen die wörtliche
 Messantwort (Orca 1.4.318, 2026-12-22). Echtes Verhalten von `close`/`diagnostics memory`

@@ -72,7 +72,7 @@ if hasattr(sys.stdout, "reconfigure"):
 # Belegte, guenstige Default-Modelle (alle per Flag ueberschreibbar).
 DEFAULT_OPENCODE_MODEL = "opencode-go/glm-5.3-flash"  # #3360: Ziel-Konto Go
 DEFAULT_CLAUDE_MODEL = "claude-haiku-5-5"
-DEFAULT_AGY_MODEL = "agy/gemini-4-neon-low"
+DEFAULT_AGY_MODEL = "agy/gemini-4-neon-medium"
 DEFAULT_ZWEIT_MODEL = "opencode/deepseek-v4.1-flash"  # #3360: zweites Konto Zen
 DEFAULT_PI_MODEL = "openai/gpt-6.1-sol"  # #575: live belegter Pi-Leseweg.
 DEFAULT_NATIVE = "opencode:glm-5.3-flash"

@@ -73,7 +73,7 @@
         ]
       },
       {
-        "matcher": "AskUserQuestion|TaskCreate|TaskUpdate|CronCreate|CronDelete|CronList|ScheduleWakeup|RemoteTrigger",
+        "matcher": "AskUserQuestion|TaskCreate|TaskUpdate|RemoteTrigger",
         "hooks": [
           {
             "type": "command",

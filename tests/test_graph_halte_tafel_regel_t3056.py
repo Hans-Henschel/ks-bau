@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import graph_prototype_w_graph2 as gp
 import graph_starter as gs
+from _gh_kommentar_seiten import seiten_gh  # #5423: vorhandene gh-Fixtures als REST-Seiten.
 import halte_tafel as ht
 from start_hilfe import verborgen_kwargs
 from test_graph_starter import _steuer_ordner_mit_testpapieren  # noqa: E402,F401  (autouse: Plan-Probe statt Werkstatt-Plan-Doc, Etappe 5.1b #3547)
@@ -220,7 +221,7 @@ def starter(monkeypatch):
         if args[:2] == ["issue", "comment"]:
             kommentare.append(eingabe)
         return "https://github.com/o/r/issues/3056#issuecomment-123", None
-    monkeypatch.setattr(ht, "_gh", gh)
+    monkeypatch.setattr(ht, "_gh", seiten_gh(gh))  # #5423
     return kommentare
 
 
@@ -426,7 +427,7 @@ def test_echter_faden_h4_wechsel(lauf, tmp_path, monkeypatch, spur, stellung):
         if args[:2] == ["issue", "comment"]:
             kommentare.append(eingabe)
         return "https://github.com/o/r/issues/3056#issuecomment-123", None
-    monkeypatch.setattr(ht, "_gh", gh)
+    monkeypatch.setattr(ht, "_gh", seiten_gh(gh))  # #5423
     run = gp.run
     def mit_altem_beispiel_anlass(state, *a, **k):
         return run({**state, "antwort_halt_anlass": gp.BEISPIEL_HALT_ANLASS,
@@ -467,7 +468,7 @@ def test_voll_faden_h4_wechsel_mit_kontra(lauf, tmp_path, monkeypatch, spur, ste
         if args[:2] == ["issue", "comment"]:
             kommentare.append(eingabe)
         return "https://github.com/o/r/issues/4711#issuecomment-123", None
-    monkeypatch.setattr(ht, "_gh", gh)
+    monkeypatch.setattr(ht, "_gh", seiten_gh(gh))  # #5423
     argv = _argv(rig, "--tafel-gilt", "--konzept-doc", PLAN_DOC,
                  "--hauptplan-doc", PLAN_DOC)
     assert gp.main(argv) == 2
@@ -509,7 +510,7 @@ def test_landung_neustart_behaelt_protokoll(lauf, tmp_path, monkeypatch, spur, f
         if args[:2] == ["issue", "edit"] and fehler == "marke" and erster_lauf["aktiv"]:
             return None, "Marke fehlt"
         return "https://github.com/o/r/issues/3056#issuecomment-123", None
-    monkeypatch.setattr(ht, "_gh", gh)
+    monkeypatch.setattr(ht, "_gh", seiten_gh(gh))  # #5423
     rig_modul = gp.subprocess  # sein `run` ist der Stand des Rigs (git echt, Rest Attrappe)
     landungen = []
     def prozess(cmd, *a, **k):
@@ -549,7 +550,7 @@ def test_echter_faden_ohne_flag_setzt_an(lauf, tmp_path, monkeypatch, spur):
     aktuell = {"h4": "an"}
     def gh(*a, **k):
         return json.dumps({"body": "", "comments": [{"body": "Halte-Tafel: h4=" + aktuell["h4"]}]}), None
-    monkeypatch.setattr(ht, "_gh", gh)
+    monkeypatch.setattr(ht, "_gh", seiten_gh(gh))  # #5423
     assert gp.main(_argv(rig, "--von", "landung", "--tafel-gilt")) == 2
     # Einen gespeicherten aus-Wert simulieren, ohne den wartenden Halt zu verlassen.
     graph = gp.build_graph(checkpoint_db=str(tmp_path / "cp.sqlite"))

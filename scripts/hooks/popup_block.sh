@@ -1,7 +1,7 @@
 #!/bin/sh
 # W-NEU-POPUP-BLOCK-1 - Anlasser fuer den Harness-Popup-Waechter (Claude Code PreToolUse).
-# Matcher (settings.json): die Popup-/Chip-Tool-Namen (AskUserQuestion/Task*/Cron*/
-# ScheduleWakeup/RemoteTrigger). E7.11j: der Orca-fremde ccd_session-Chip-Name ist
+# Matcher (settings.json): AskUserQuestion/TaskCreate/TaskUpdate/RemoteTrigger.
+# Wecker frei seit #5409, mit Anlass und Ende. E7.11j: der Orca-fremde ccd_session-Chip-Name ist
 # aus dem Block-Set entfernt; sein Verbot lebt nur im Regeltext. 1:1-Muster von stash_block.sh:
 # FAIL-OPEN (ein eigener Fehler darf NIE blockieren); nur exit 2 (Popup-Tool erkannt)
 # wird durchgereicht, alles andere -> exit 0. Python robust aufgeloest (Sandbox hat

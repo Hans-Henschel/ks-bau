@@ -4,7 +4,7 @@
 # der fruehere eigene Haken `scripts/githooks/pre-commit` ist mit W-ABBAU-11 ins Archiv gewandert
 # (`core.hooksPath` zeigt auf `scripts/githooks`, dort liegt nur noch `commit-msg`).
 # Lokal von Hand: `pre-commit run` (gestagt) bzw. `pre-commit run --all-files`.
-# E14b (#3236), W-AR-11 #3639: alle Funde der zwanzig Regeln in PR-Dateien; _archive,
+# E14b (#3236), W-AR-11 #3639: alle Funde der einundzwanzig Regeln in PR-Dateien; _archive,
 # docs/belege, docs/befunde/openhands_leistungstest/belege und eingefrorene Testmaterial-Kopien
 # bleiben ausgenommen (force-exclude in ruff_neue_funde.toml).
 # Beide Ruff-Haken lassen zudem die unveraenderten Review-Benchmark-Vorlagen aus.
@@ -36,17 +36,30 @@ repos:
         # jede Markierung in der Datei verraet die Loesung.
         exclude: ^scripts/bench/review/(bench_v2/)?target_review(_v2)?\.py$
         stages: [pre-commit, manual]
-      # Zwanzig Regeln | E14b (#3236), W-AR-11 #3639, Bestand bereinigt | ganze PR-Dateien pruefen.
+      # Einundzwanzig Regeln | E14b (#3236), W-AR-11/12 #3639, Bestand bereinigt | ganze PR-Dateien pruefen.
       # Gleicher Repo-Pin | bestehender Haken oben | keine zweite Ruff-Version.
       - id: ruff
         alias: ruff-erweitert
-        name: Ruff erweitert (zwanzig Fehlerregeln in PR-Dateien)
+        name: Ruff erweitert (einundzwanzig Fehlerregeln in PR-Dateien)
         args: [--config, ruff_neue_funde.toml]
         # Wert: genau dieses Pfadmuster | Quelle: Router Runde 3, Review-Harness-Ground-Truth.
         # Konsequenz: Benchmark-Vorlagen mit absichtlichen Fehlern auslassen;
         # jede Markierung in der Datei verraet die Loesung.
         exclude: ^scripts/bench/review/(bench_v2/)?target_review(_v2)?\.py$
         stages: [pre-commit, manual]
+  # Wert: bandit 1.9.4, genau B602, beide PR-Stufen | Quelle: #3639 W-AR-12,
+  # Probe 2026-12-24; 1,3 s fuer vier grosse Dateien / 16 s Bestand (2026-12-21).
+  # Konsequenz: auch berechnetes shell= pruefen, keine weiteren Bandit-Regeln.
+  # Bekannte Grenze: B602 meldet weder args= als Schluesselwort noch shell in **kw.
+  - repo: https://github.com/PyCQA/bandit
+    rev: 92ae8b82fb422a639f0ed8d99e96cea769594e08  # frozen: 1.9.4
+    hooks:
+      - id: bandit
+        args: [-q, -t, B602]
+        stages: [pre-commit, manual]
+        # Wert: Tests, Archiv-Pfadsegmente und eingefrorene Pfade | Quelle:
+        # ruff_neue_funde.toml und W-AR-12 | Folge: kein Umbau von Testmaterial.
+        exclude: '(?x)(^tests/|(?:^|/)_archive/|^docs/belege/|^docs/befunde/openhands_leistungstest/belege/|^tests/fixtures/(tempo_1169|ueberspezifiziert_probe_3646)/|^scripts/bench/review/(bench_v2/)?target_review(_v2)?\.py$)'
   # Tag v6.0.0 = Commit 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c (pre-commit/pre-commit-hooks).
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0

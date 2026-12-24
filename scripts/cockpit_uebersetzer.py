@@ -152,6 +152,23 @@ def _kennung(kennung):
     return "[geschuetzte Kennung]" if _riegel(ident) else ident
 
 
+# E4: feste Adapter-Texte aus _werkzeug_probe_pruefen und abbrechen().
+# Vertragstest gleicht alle Literale mit cli_adapter.py ab; dynamische Details
+# sind NICHT freigegeben, auch nicht wenn sie zufaellig einen festen Satz bilden.
+ADAPTER_FESTE_MELDUNGEN = (
+    "system/init fehlt",
+    "tools: Liste fehlt oder ist ungueltig",
+    "mcp_servers: Liste fehlt oder ist ungueltig",
+    "tools: gemeldete Liste weicht vom Profil ab",
+    "mcp_servers: gemeldete Liste weicht vom Profil ab",
+    "ungueltige JSON-Zeile", "Ereignis ist kein Objekt",
+    "kein system/init vor dem ersten result", "Probe-result nicht erfolgreich",
+    "Strom/Prozess endete vor vollstaendigem Probe-/Antwort-Ablauf",
+    "JSON-Zeile ueber bestehendem Parser-Deckel",
+    "unvollstaendige JSON-Zeile am Stromende", "stdin vorzeitig geschlossen",
+    "Puls-Riegel vor Probe-Ende")
+
+
 def _adapter_fehler(antwort, meta, stapel):
     # R5/cr-4: CLI-Diagnose zuerst, Adapter-Kanal nur wenn dort keine Aussage
     # bleibt. Allgemeine Status-/Einlasszeilen sind kein Fehlergrund.
@@ -168,6 +185,16 @@ def _adapter_fehler(antwort, meta, stapel):
         if zeilen:
             stderr = zeilen[-1]
             break
+    # Nur die feste Meldung unmittelbar hinter dem Adapter-Praefix schuetzen,
+    # nicht gleichlautende Eintragsdaten im dynamischen Rest der Diagnose.
+    fest = ""
+    praefix = "FEHLER: werkzeuge_abweichung: "
+    if stderr.startswith(praefix):
+        for meldung in ADAPTER_FESTE_MELDUNGEN:
+            anfang = praefix + meldung
+            if stderr == anfang or stderr.startswith(anfang + ";"):
+                fest, stderr = anfang, stderr[len(anfang):]
+                break
     # Ein Pass auf dem Original: eingefuegte Platzhalter nie erneut treffen.
     texte = {text for _, _, text in stapel if len(text) >= DIAGNOSE_MIN_WORT}
     woerter = {wort for text in texte for wort in re.findall(r"\w+", text)
@@ -178,8 +205,8 @@ def _adapter_fehler(antwort, meta, stapel):
                for w in sorted(woerter, key=lambda w: (-len(w), w))]
     if muster:
         stderr = re.sub("|".join(muster),
-                        lambda m: "[Eintrag]" if m.group() in texte else "[Eintragsteil]",
-                        stderr)
+                        lambda m: "[Eintrag]" if m.group() in texte else "[Eintragsteil]", stderr)
+    stderr = fest + stderr
     if _riegel(stderr):
         stderr = "[geschuetzte Diagnose]"
     stderr = stderr.encode("utf-8", errors="replace").decode("utf-8")
@@ -192,12 +219,7 @@ def _adapter_fehler(antwort, meta, stapel):
 def _eintraege(ziel, sorten):
     """Nur benoetigte Quellen, alle vor Versand: kein Teillauf bei Lesefehler."""
     rows = []
-    for sorte, quelle, feld, id_felder, text_feld in (
-            ("handgriff", "halte", "handgriffe", ("url",), "text"),
-            ("hook_zweck", "hooks_skripte", "hooks", ("ereignis", "ausloeser", "huelle"), "zweck"),
-            ("ticket_titel", "tickets", "zuletzt", ("nr",), "titel"),
-            ("ticket_titel", "wartende", "eintraege", ("nr",), "titel"),
-            ("idee", "vergessen", "ideen", ("nr",), "titel")):
+    for sorte, quelle, feld, id_felder, text_feld in kurz.QUELLEN:
         if sorte not in sorten:
             continue
         try:
@@ -206,14 +228,14 @@ def _eintraege(ziel, sorten):
             if daten is None:
                 raise LaufFehler(f"Sammler-Datei {quelle}.json: daten null")
             for r in daten[feld]:
-                ident = tuple(r[f] for f in id_felder)
+                ident = kurz.kennung(r, id_felder)
                 text = r[text_feld]
                 if not isinstance(text, str):
                     raise ValueError("Rohtext ist kein Text")
                 # R5/cr-5: keine erfundenen Aufgaben und keine Schein-Originale
                 # fuer die Probe; Sammler-Platzhalter ist kein Inhalt.
                 if text.strip() and text.strip() != "Zweck nicht dokumentiert":
-                    rows.append((sorte, ident[0] if len(ident) == 1 else ident, text))
+                    rows.append((sorte, ident, text))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise LaufFehler(f"Sammler-Datei {quelle}.json unlesbar: {type(exc).__name__}") from exc
     # Titel koennen sowohl zuletzt als auch wartend vorkommen.

@@ -2,7 +2,9 @@
 
 Der Wächter macht schwere Rechenarbeit ohne passenden Platz in der Startreihe
 sichtbar. Er meldet nur: kein Abbruch, keine Prioritätsänderung, kein Einlass.
-Die Behebung bleibt bei den Startstellen (GL-17B). `11r` ist bereits durch
+Die Behebung bleibt bei den Startstellen (GL-17B). Zusätzlich warnt er den
+Manager #867 vor knappem Platz auf D: und nennt danach die größten Messordner
+(B10-E1, #5401). Er räumt nichts auf. `11r` ist bereits durch
 `11r_mutations_start.md` belegt; deshalb steht diese Anleitung unter `11s`.
 
 ## Aufruf und Verbraucher
@@ -15,7 +17,11 @@ python scripts/lastwaechter.py schleife
 
 `lauf` misst einmal und gibt Gruppen als JSON aus; für CPU-Zuwächse braucht
 derselbe Wächter mindestens eine Baseline und zwei weitere Messungen. Einzelne
-CLI-Aufrufe teilen keine CPU-Baseline. `schleife` beobachtet ohne Zeitbegrenzung.
+CLI-Aufrufe teilen keine CPU-Baseline. `lauf` ist nur Diagnose: keine
+Platzprüfung, keine Plattenwarnung, kein Zählfaden und keine Änderung der
+Platten-Meldehistorie. So kann er neben dem Dauerwächter keine zusätzliche
+Warnung auslösen oder dessen Nachtrag verbrauchen. `schleife` beobachtet ohne
+Zeitbegrenzung und übernimmt allein die Plattenwarnungen.
 `status` prüft das Lebenszeichen, nicht die Vollständigkeit aller Rechnerlast.
 Exit 0 bedeutet frisch/messbar, 1 veraltet oder nicht messbar, 2 fehlt/unlesbar.
 Ein unmessbarer `lauf` endet mit Exit 2. Fehlendes psutil beendet den Start laut.
@@ -179,6 +185,87 @@ Neustart laut, statt die Entprellung still zurückzusetzen.
 Review nach zwei Wochen anhand von Scan-Dauern, Eigen-CPU und Fehlalarmen.
 Nicht enthalten: GPU, zusätzliche Programmnamen, Prometheus-Metrik, Eingreifen,
 windows_exporter-Umstieg oder neue Prüfung der bewusst offenen Restlücken.
+
+## Platz auf D: (B10-E1, #5401)
+
+`Waechter.schritt()` prüft im Dauerlauf unabhängig von der CPU-Messbarkeit
+einmal je Takt `shutil.disk_usage("D:/")`, noch vor dem CPU-Scan. Der
+CLI-Einzelaufruf `lauf` setzt `platte_pruefung=False` und lässt die gesamte
+Plattenprüfung samt Nachträgen aus. Werte und Folgen aus
+`BAUPLAN_SYS-ENTRUEMPELN-01_B10_messdaten-d.md`, „Gewählte Werte“:
+
+- **Unter 300 GB**: Warnung, abgeleitet aus 268 GB Schwund in 24 h.
+- **Unter 150 GB**: „dringend“, abgeleitet aus 156 GB Schwund in 6 h.
+- **Erholung +100 GB**: erst ab 400 bzw. 250 GB kann dieselbe Stufe erneut
+  melden (Rückrechnung der 150er-Stufe: drei statt vier Meldungen bei +50 GB).
+- **GB = 1e9 Byte**, nicht GiB; vorhandener **60-s-Takt**, keine zweite Uhr.
+- **Größte drei** Messordner: kurzer Nachtrag gemäß Beispiel 1 im Plan,
+  nur `Bau_System.fremd/*/*/messprotokoll`, Ort einschließlich Ticket und GB.
+
+Empfänger ausschließlich `PLATTE_ZIEL = 867`; CPU-`ZIELE = (4101,)` bleiben
+unverändert. Sofortige Warnung mit freiem und gesamtem Platz, Stufe und
+„vor dem nächsten großen Messlauf räumen“. Sind beide Stufen neu, geht nur
+„dringend“ raus und beide werden als gemeldet gespeichert. Eigener Kopf
+`Übergabe von lastwaechter (#3458) an ticket-867 (Rechner …): Platte D: …`,
+kein CPU-Fundmuster und keine Sitzungsmarke: Der Herzschlag weckt die
+Manager-Sitzung. Bei Versandfehler wird frühestens im übernächsten Takt erneut
+versucht; erst erfolgreicher Versand zählt als gemeldet.
+
+Zustand nur im vorhandenen `lastwaechter.jsonl`: `platte_gemeldet` mit
+`warnung` (laufende Nummer), `stufen`, `frei`, `gesamt`; `platte_erholt` mit
+`stufe`; `platte_nachtrag` mit `warnung`. `_nachladen()` spielt diese Ereignisse
+wieder ein, damit Schwankungen und Neustarts keine Doppelwarnung auslösen.
+Nach Neustart ohne Nachtragsbeleg wird die ausstehende Zählung neu begonnen.
+
+Nach erfolgreicher Warnung zählt ein Hintergrund-Faden mit `os.scandir`;
+Wurzel aus `wurzeln.systemorte().fremd_ordner`. Keine Symlinks/Junctions
+(`is_junction()`, Python 3.12), auch nicht auf Projekt-, Ticket-, Messordner-
+oder Wurzelebene. Er sendet niemals selbst: Über eine Queue holt ein späterer
+Takt das Ergebnis und sendet genau einen Nachtrag. Nur eine Zählung gleichzeitig,
+kein Timeout im Produkt und kein Warten der Schleife auf den Faden. Nachtrags-
+Sendefehler behalten das Ergebnis für den erneuten Versuch.
+
+Rechnerlast/Zeit: Platzabruf **0,026 ms laut E1-Auftrag** (Plan-Messung
+0,016 ms); Zählung nur beim Auslösen, warm unter 1 s, kalt für vier parallele
+Ordner bis rund 50 s laut Plan. Der gebaute einzelne Hintergrund-Faden zählt
+nacheinander; dessen kalte Gesamtdauer ist ungemessen. Folge: nur der Nachtrag
+kann später kommen, nie wartet die Warnung auf die Zählung.
+
+Jeder `OSError` beim Öffnen, Iterieren oder Metadaten-Lesen überspringt nur
+die betroffene Stelle; bereits gezählte Bytes und andere Ordner bleiben erhalten.
+Das gilt auch auf Wurzel-, Projekt- und Ticket-Ebene. Ein defekter Verzeichnisstrom
+beendet nur dessen Auflistung, nicht die benachbarten Ordner. Verschwundene Stellen
+(`FileNotFoundError`) zählen nicht als unlesbar; alle anderen Lesefehler, auch
+`PermissionError` bei gerade entfernten Ordnern, werden gezählt. Der Nachtrag
+kommt auch bei leerem Teilergebnis und nennt dann ausdrücklich
+„unvollständig, <n> Stellen nicht lesbar“. Zusätzlich steht die Anzahl als
+`unlesbar`, `quelle: messordner`, `warnung`, `anzahl` im Protokoll.
+Die Zählung ist keine atomare Momentaufnahme eines laufenden Messlaufs.
+
+Platten-Lesefehler: `fehler`, `quelle: platte`, nur Ausnahmetyp, CPU läuft
+weiter. Unerwarteter Ausfall des gesamten Zählers (nicht die oben behandelten
+Dateisystem-Lesefehler): `platte_zaehlfehler` mit Warnungsnummer und Typ, kein
+Nachtrag und keine erneute Zählung derselben Warnung (auch nach Neustart).
+Versandfehler zusätzlich `quelle: platte_versand` bzw.
+`platte_nachtrag_versand`; die vorhandene sichere Versandgrenze bleibt bestehen.
+Für Tests hineinreichbar: `Waechter(platz=…, zaehler=…, messwurzel=…,
+sender=…, platte_pruefung=True)`; `platz()` liefert `free`/`total` in Bytes, `zaehler(wurzel)` die
+Top-3 als Liste von `(relativer_Ort, Bytes)`. Der echte Zähler liefert
+`MessordnerGroessen` (Listentyp) mit zusätzlichem Zähler `unlesbar`; einfache
+hineingereichte Listen bedeuten eine vollständige Zählung.
+
+Grenzen: keine anderen Verbraucher auf D:, keine Löschung, kein neuer Dienst
+oder Zustandsspeicher. Ohne Manager-Sitzung steht die Meldung nur am Ticket;
+hängt der Wächter selbst, schweigt auch diese Warnung. Tests prüfen Stufen,
+Erholung/Neustart, Sendefehler, unlesbare Platte, asynchronen Nachtrag und
+Verknüpfungen, nicht die echte GitHub-Zustellung.
+
+Nach dem Landen ist ein Neustart der Windows-Aufgabe nötig, weil sie das
+Skript aus dem Hauptordner lädt: `schtasks /end /tn KS_lastwaechter`, danach
+`schtasks /run /tn KS_lastwaechter`. Im Bau wird der laufende Wächter nicht
+angefasst. Bei verweigertem Neustart ist dies ein Handgriff für Hans. Unter
+150 GB folgt nach dem Neustart erwartungsgemäß sofort eine dringende Meldung,
+sofern diese Stufe noch nicht im Protokoll gemeldet ist.
 
 ## Handgriff für Hans: Aufgabe `\KS_lastwaechter`
 

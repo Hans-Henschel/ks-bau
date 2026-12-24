@@ -185,6 +185,93 @@ def test_takt_unlesbar_meldet_und_aendert_keine_zahl(kurz, takt, tmp_path, capsy
         assert d[feld] == gut[feld]
 
 
+@pytest.fixture
+def e5_quelle(tmp_path, monkeypatch):
+    """Echte Leser, nur Datei-/CLI-/Ablagegrenzen in der Wegwerf-Welt."""
+    from test_cockpit_uebersetzer import Welt
+    from test_cockpit_quellen import ticket, graphql_seiten
+    welt = Welt(tmp_path, monkeypatch)
+    root = tmp_path / "repo"
+    for name in (".claude", "scripts/hooks", "docs/tech"):
+        (root / name).mkdir(parents=True, exist_ok=True)
+    (root / "scripts/hooks/eins.sh").write_text("# Dienst pruefen alpha\n", encoding="utf-8")
+    (root / "scripts/eins.py").write_text("", encoding="utf-8")
+    (root / "docs/tech/SCRIPTS.md").write_text("# Katalog\n", encoding="utf-8")
+    (root / ".claude/settings.json").write_text(json.dumps({"hooks": {"Stop": [
+        {"matcher": "*", "hooks": [{"command": "bash scripts/hooks/eins.sh"}]}]}}), encoding="utf-8")
+    monkeypatch.setattr(cq, "ROOT", root)
+    monkeypatch.setattr(cq, "worker_faelle", lambda: None)
+    monkeypatch.setattr(cq, "wiedervorlagen", lambda: {"faellig": 0})
+    def aufruf(args, **kw):
+        if "graphql" in args:
+            t = ticket(7, [])
+            t["title"] = "Dienst pruefen alpha"
+            return json.dumps(graphql_seiten([t]))
+        if any(str(a).endswith("wartet_liste.py") for a in args):
+            return json.dumps([{"nr": 7, "titel": "Dienst pruefen alpha",
+                                "frage": "Frage", "stand_notiz": None}])
+        return json.dumps([{"number": 7, "title": "Dienst pruefen alpha",
+            "updatedAt": "2026-12-21T12:00:00Z", "createdAt": "2026-12-21T12:00:00Z",
+            "labels": [], "url": "https://example.test/7"}])
+    monkeypatch.setattr(cq, "aufruf", aufruf)
+    return welt
+
+
+E5_QUELLEN = [("hooks_skripte", "hooks", "hook_zweck", "zweck"),
+              ("tickets", "zuletzt", "ticket_titel", "titel"),
+              ("wartende", "eintraege", "ticket_titel", "titel"),
+              ("vergessen", "ideen", "idee", "titel")]
+
+
+@pytest.mark.parametrize("quelle,liste,sorte,textfeld", E5_QUELLEN)
+@pytest.mark.parametrize("zustand", ["aktuell", "alt", "neu"])
+def test_e5_felder_je_quelle(e5_quelle, quelle, liste, sorte, textfeld, zustand):
+    # Naechster: test_felder_passen_zu_detail_liste prueft nur Handgriffe.
+    import cockpit_erzeuger as ce
+    welt = e5_quelle
+    freigabe_schreiben(welt.freigabe, sorte)
+    daten = getattr(cq, quelle)()
+    r = daten[liste][0]
+    kennung = tuple(r[k] for k in ("ereignis", "ausloeser", "huelle")) if sorte == "hook_zweck" else r["nr"]
+    if zustand == "aktuell":
+        welt.quelle(quelle).write_text(json.dumps({"daten": daten}), encoding="utf-8")
+        assert welt.lauf() == 0  # echter Versand/Cache-Pfad, nur Adapter ersetzt
+        assert welt.gesendet() == [r[textfeld]]
+    elif zustand == "alt":
+        cache = {}
+        welt.kurz.merken(cache, sorte, kennung, "Alter Rohtext", "Vorher kurz")
+        (welt.ziel / "uebersetzer_cache.json").write_text(json.dumps(cache), encoding="utf-8")
+    vorher = len(welt.aufrufe)
+    daten = getattr(cq, quelle)()
+    r = daten[liste][0]
+    erwartet = {"aktuell": ("Kurz zu alpha", True), "alt": ("Vorher kurz", False), "neu": (None, None)}
+    assert (r["kurz_text"], r["kurz_aktuell"]) == erwartet[zustand]
+    assert len(welt.aufrufe) == vorher  # kein Modell im Sammler
+    assert {"kurz_text", "kurz_aktuell"} <= ce.SCHEMATA[quelle][liste][0].keys()
+    ce.schema_pruefen(quelle, daten)
+    r["kurz_aktuell"] = "falsch"
+    with pytest.raises(ValueError):
+        ce.schema_pruefen(quelle, daten)
+
+
+@pytest.mark.parametrize("quelle,liste,sorte,textfeld", E5_QUELLEN)
+def test_e5_gesperrte_sorte_bleibt_null(e5_quelle, quelle, liste, sorte, textfeld):
+    # Naechster: test_takt_sorte_ohne_freigabe_null prueft nur Handgriffe.
+    welt = e5_quelle
+    freigabe_schreiben(welt.freigabe)
+    daten = getattr(cq, quelle)()
+    r = daten[liste][0]
+    kennung = tuple(r[k] for k in ("ereignis", "ausloeser", "huelle")) if sorte == "hook_zweck" else r["nr"]
+    cache = {}
+    welt.kurz.merken(cache, sorte, kennung, r[textfeld], "Vorhanden kurz")
+    (welt.ziel / "uebersetzer_cache.json").write_text(json.dumps(cache), encoding="utf-8")
+    welt.quelle(quelle).write_text(json.dumps({"daten": daten}), encoding="utf-8")
+    assert welt.lauf() == 0
+    assert welt.aufrufe == []
+    r = getattr(cq, quelle)()[liste][0]
+    assert (r["kurz_text"], r["kurz_aktuell"]) == (None, None)
+
+
 def test_r3_familie_registry(kurz, monkeypatch):
     # cr-4: fable (und kuenftige Registry-Aliase) umgeht feste Sperrliste.
     import model_registry

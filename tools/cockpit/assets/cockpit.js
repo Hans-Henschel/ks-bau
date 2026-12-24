@@ -666,18 +666,29 @@
           const gruppen = Array.from(liste.querySelectorAll('.dl-gruppe'));
           const eintraege = Array.from(liste.querySelectorAll('.dl-eintrag'));
           const jeGruppe = new Map(gruppen.map(g => [g, Array.from(g.querySelectorAll('.dl-eintrag'))]));
-          const suchwerte = new Map(eintraege.map(e => [e, Array.from(e.querySelectorAll('.dl-suchwert'), f => f.dataset.inhalt.toLocaleLowerCase('de'))]));
+          // E6: Marken-Wörter kommen aus der Vorlage "wort", nicht aus einer zweiten Wortliste.
+          const suchwerte = new Map(eintraege.map(e => [e, Array.from(e.querySelectorAll('.dl-suchwert'), f =>
+            (f.dataset.inhalt + (f.dataset.wortAusText ? ' ' + f.textContent : '')).toLocaleLowerCase('de'))]));
           const sortwerte = new Map(eintraege.map(e => [e, new Map(Array.from(e.querySelectorAll('.dl-sortwert'), f => [f.dataset.wert, f.dataset.inhalt]))]));
           const bedienung = teil.querySelector('.dl-bedienung');
           const suche = bedienung.querySelector('input[type="search"]');
           const auswahl = bedienung.querySelector('.dl-reihenfolge');
-          const filter = bedienung.querySelector('.dl-filter');
-          const filterwerte = new Map(eintraege.map(e => [e, Array.from(e.querySelectorAll('.dl-filterwert'), f => f.dataset.inhalt)]));
-          if (filter) {
-            Array.from(new Set(eintraege.flatMap(e => filterwerte.get(e)))).sort((a, b) => a.localeCompare(b, 'de')).forEach(w => {
-              const o = d.createElement('option'); o.value = w; o.textContent = w; filter.appendChild(o);
+          const filter = Array.from(bedienung.querySelectorAll('.dl-filter'));
+          const filterId = f => f.dataset.auswahl || '';
+          // E5: je Auswahl getrennte Wertmengen, UND über alle Auswahlen.
+          // Der bisherige Markenfilter (ohne Kennung) bleibt unverändert dynamisch.
+          const filterwerte = new Map(filter.map(f => [f, new Map(eintraege.map(e => [e,
+            Array.from(e.querySelectorAll('.dl-filterwert')).filter(w => (w.dataset.auswahl || '') === filterId(f)).map(w => w.dataset.inhalt)]))]));
+          filter.filter(f => !f.dataset.auswahl || f.dataset.dynamisch === 'true').forEach(f => {
+            const woerter = new Map();
+            eintraege.forEach(e => e.querySelectorAll('.dl-filterwert').forEach(w => {
+              // Leer ist bereits die Alle-Option, kein eigener Filterwert.
+              if (w.dataset.inhalt && (w.dataset.auswahl || '') === filterId(f)) woerter.set(w.dataset.inhalt, w.dataset.wortAusText ? w.textContent.trim() : w.dataset.wort || w.dataset.inhalt);
+            }));
+            Array.from(woerter).sort((a, b) => a[1].localeCompare(b[1], 'de')).forEach(([wert, wort]) => {
+              const o = d.createElement('option'); o.value = wert; o.textContent = wort; f.appendChild(o);
             });
-          }
+          });
           const pos = n => Number(n.dataset.pos);
           const identitaet = e => JSON.stringify([
             e.dataset.nr, e.querySelector('.dl-roh')?.textContent,
@@ -699,9 +710,11 @@
               // E3e: vor dem ersten sichtbaren Bild gehört Fokus/Scroll noch zum
               // alten Stand. Beim sofortigen Nachladen diesen unverändert weiterreichen.
               window.sessionStorage.setItem(speicherplatz, JSON.stringify(wiederherstellungOffen ? stand : {
-                suche: suche.value, reihenfolge: auswahl.value, filter: filter?.value, ansicht: liste.dataset.ansicht,
+                suche: suche.value, reihenfolge: auswahl.value,
+                filter: Object.fromEntries(filter.map(f => [filterId(f), f.value])), ansicht: liste.dataset.ansicht,
                 scroll: [window.scrollX, window.scrollY],
-                fokus: d.activeElement === suche ? 'suche' : d.activeElement === auswahl ? 'auswahl' : filter && d.activeElement === filter ? 'filter' : null,
+                fokus: d.activeElement === suche ? 'suche' : d.activeElement === auswahl ? 'auswahl' : filter.includes(d.activeElement) ? 'filter' : null,
+                fokusFilter: filter.includes(d.activeElement) ? filterId(d.activeElement) : null,
                 cursor: [suche.selectionStart, suche.selectionEnd, suche.selectionDirection],
                 offen: eintraege.filter(e => e.open).map(identitaet),
                 zu: gruppen.filter(g => !(vorSuche ? vorSuche.get(g) : g.open)).map(g => g.dataset.nr)
@@ -728,7 +741,7 @@
               // Nur die Suchfelder dieser Seite, keine Linktexte oder Beschriftungen.
               // Fehlende Quellfelder ergeben leere Werte, auch bei flachen Listen.
               e.hidden = Boolean(q && !suchwerte.get(e).some(text => text.includes(q))) ||
-                Boolean(filter?.value && !filterwerte.get(e).includes(filter.value));
+                filter.some(f => f.value && !filterwerte.get(f).get(e).includes(f.value));
             });
             gruppen.forEach(g => {
               const treffer = jeGruppe.get(g).some(e => !e.hidden);
@@ -757,14 +770,14 @@
           }
           // Auch vor einer Wertänderung ist der Nutzer aktiv: Fokus, geöffnete
           // Auswahl und Tastaturbedienung dürfen nicht vom nächsten Takt verschwinden.
-          [suche, auswahl, filter].filter(Boolean).forEach(feld => {
+          [suche, auswahl, ...filter].forEach(feld => {
             ['focus', 'pointerdown', 'keydown'].forEach(ereignis => {
               feld.addEventListener(ereignis, detailEingabe);
             });
           });
           suche.addEventListener('input', () => { detailEingabe(); filtern(); });
           auswahl.addEventListener('change', () => { detailEingabe(); ordnen(); });
-          if (filter) filter.addEventListener('change', () => { detailEingabe(); filtern(); });
+          filter.forEach(f => f.addEventListener('change', () => { detailEingabe(); filtern(); }));
           bedienung.querySelectorAll('.dl-ansicht').forEach(b => b.addEventListener('click', () => {
             liste.dataset.ansicht = b.dataset.ansicht;
             bedienung.querySelectorAll('.dl-ansicht').forEach(k => k.setAttribute('aria-pressed', String(k === b)));
@@ -781,7 +794,11 @@
             if (stand) {
               suche.value = typeof stand.suche === 'string' ? stand.suche : '';
               if (Array.from(auswahl.options).some(o => o.value === stand.reihenfolge)) auswahl.value = stand.reihenfolge;
-              if (filter && Array.from(filter.options).some(o => o.value === stand.filter)) filter.value = stand.filter;
+              filter.forEach(f => {
+                // E5: alte Sitzungsstände des einzelnen Markenfilters bleiben lesbar.
+                const w = typeof stand.filter === 'string' ? stand.filter : stand.filter?.[filterId(f)];
+                if (Array.from(f.options).some(o => o.value === w)) f.value = w;
+              });
               if (gruppen.length && ['ticket', 'alter'].includes(stand.ansicht)) liste.dataset.ansicht = stand.ansicht;
               bedienung.querySelectorAll('.dl-ansicht').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.ansicht === liste.dataset.ansicht)));
               if (Array.isArray(stand.offen)) eintraege.forEach(e => { e.open = stand.offen.includes(identitaet(e)); });
@@ -801,7 +818,7 @@
               if (!liste.getClientRects().length || getComputedStyle(liste).visibility !== 'visible') {
                 requestAnimationFrame(ansichtZurueck); return;
               }
-              const ziel = stand.fokus === 'suche' ? suche : stand.fokus === 'auswahl' ? auswahl : stand.fokus === 'filter' ? filter : null;
+              const ziel = stand.fokus === 'suche' ? suche : stand.fokus === 'auswahl' ? auswahl : stand.fokus === 'filter' ? filter.find(f => filterId(f) === (stand.fokusFilter || '')) : null;
               if (ziel) {
                 ziel.focus({preventScroll: true});
                 if (ziel === suche && Array.isArray(stand.cursor)) suche.setSelectionRange(...stand.cursor);
