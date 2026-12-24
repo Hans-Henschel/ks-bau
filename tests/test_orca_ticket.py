@@ -12005,11 +12005,9 @@ def test_5327_24_fern_bestand_nur_belegtes_ziel(welt_5327, monkeypatch, capsys, 
             assert not kw.get("anlegen"), "Fern-Start darf lokal kein Repo anlegen"
             raise ot.Abbruch("lokale Repo-Id nicht lesbar")
         monkeypatch.setattr(w, "repo_id", repo_id)
-    if grund == "repo-fehler":
-        # B′7.5a: die ks-bau-Fern-Sperre von B'7.3 (b) ist gefallen; der Fern-Start laeuft wie bei den
-        # uebrigen Gruenden selbst (Exit 0) und zeigt die #5327-Fehlerbehandlung am echten Lauf:
-        # Warnung „Lokale Repo-Id nicht lesbar“, kein Set, keine zweite Anlage.
-        pass
+    # B′7.5a (`repo-fehler`): die ks-bau-Fern-Sperre von B'7.3 (b) ist gefallen; der Fern-Start laeuft wie bei den
+    # uebrigen Gruenden selbst (Exit 0) und zeigt die #5327-Fehlerbehandlung am echten Lauf:
+    # Warnung „Lokale Repo-Id nicht lesbar“, kein Set, keine zweite Anlage.
     assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
     out = capsys.readouterr().out
     assert not sets_5327(w)

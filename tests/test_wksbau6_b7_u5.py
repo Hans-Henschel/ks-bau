@@ -17,10 +17,6 @@ from test_orca_ticket import FakeB2Auf
 from test_wksbau6_b7 import _Ende, _FernNaht, _FernNahtTerminalFehler
 
 
-class _FernEndeAbbruch(_FernNahtTerminalFehler):
-    """Wie `_FernNahtTerminalFehler`; fuer T7-85 nur umbenannt, damit der Zweck der Fern-Befehle klar bleibt."""
-
-
 class _FernAufEndeFehler(_FernNaht):
     """Terminal-Anlage gelingt; die erste Lesung liefert den laut gemeldeten Abbruch des Ziel-Klons und
     `KS_AUF_ENDE 1` (T7-87). Ein Launch wuerde gegen die Absicherung verstossen und wird gezählt."""
@@ -106,7 +102,7 @@ def test_fern_ende_ruhen_neustart_reichen_keinen_schalter(monkeypatch, schalter,
         monkeypatch.delenv("KS_TICKET_WEG", raising=False)
     else:
         monkeypatch.setenv("KS_TICKET_WEG", schalter)
-    naht = _FernEndeAbbruch()
+    naht = _FernNahtTerminalFehler()
     with pytest.raises(ot.Abbruch) as fehler:
         ot.fern_lauf(naht, "razer", "9506", (funktion,),
                      f"{funktion.__name__}(Naht(), '9506', 'schliessen', 'razer')", "razer", befehl=befehl)
