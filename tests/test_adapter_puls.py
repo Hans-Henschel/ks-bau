@@ -7,6 +7,7 @@ ist. Die Fixture-Tests raffen die archivierte Zeitachse zusaetzlich per
 `--raffung`, laufen also im Sekundenbruchteil.
 """
 import json
+from contextlib import contextmanager
 import os
 import re
 import shutil
@@ -28,6 +29,7 @@ _REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO / "scripts"))
 
 import adapter_puls as ap  # noqa: E402
+from scripts.start_hilfe import flags_verborgen  # noqa: E402
 
 FIXTURES = _REPO / "tests" / "fixtures"
 
@@ -386,9 +388,203 @@ class _LaufErgebnis:
         self.stdout = b""
 
 
+@contextmanager
+def _echter_windows_baum(tmp_path, tiefe=1, selbst_ende=False, mit_job=True):
+    """V1/H6: echte Baumgrenze; stdin ist ein Test-Steuerkanal, kein Terminal.
+
+    Deckel 10 s: Aufbau/Abbau eines lokalen Python-Baums, kein Produktbudget.
+    Die 60 s im Kind sind der ruhende Testreiz, keine Synchronisationswartezeit.
+    """
+    import prozess_kennung as pk
+    from _prozess import LEBT, TOT, griffe_bis_testende, halte_kopie
+    from _warten import warte_bis
+
+    code = (
+        "import subprocess,sys,time,os\n"
+        "from pathlib import Path\n"
+        "i,n=int(sys.argv[1]),int(sys.argv[2])\n"
+        "c=None\n"
+        "if i<n:\n"
+        " c=subprocess.Popen([sys.executable,'-u','-c',sys.argv[5],str(i+1),"
+        "str(n),sys.argv[3],sys.argv[4],sys.argv[5]],stdin=subprocess.PIPE,"
+        # DETACHED_PROCESS verhindert eigene conhost-Mitglieder je Test-Nachkomme;
+        # die Anzahl wird streng geprueft, nicht nachtraeglich gelockert (V7).
+        "creationflags=subprocess.DETACHED_PROCESS)\n"
+        "Path(sys.argv[3],str(i)).write_text(str(os.getpid()))\n"
+        "if sys.argv[4]=='True':\n"
+        " sys.stdin.read()\n"
+        " if c is not None:\n"
+        "  c.stdin.close()\n"
+        "  c.wait(timeout=10)\n"
+        "else:\n"
+        " time.sleep(60)\n"
+    )
+    from scripts.job_messung import Job
+    from scripts.fenster_messen import CREATE_SUSPENDED
+    import psutil
+
+    with griffe_bis_testende():
+        job = Job.anlegen() if mit_job else None
+        proc = None
+        griffe = []
+        try:
+            proc = subprocess.Popen(
+                [sys._base_executable, '-u', '-c', code, '0', str(tiefe),
+                 str(tmp_path), str(selbst_ende), code], stdin=subprocess.PIPE,
+                creationflags=flags_verborgen(CREATE_SUSPENDED if job is not None else 0))
+            if job is not None:
+                job.prozess_zuweisen(proc._handle)
+                psutil.Process(proc.pid).resume()
+            for i in range(tiefe + 1):
+                pfad = tmp_path / str(i)
+                warte_bis(lambda: pfad.exists() and pfad.stat().st_size > 0,
+                          10, 'Baum meldet keine PID')
+                nummer = int(pfad.read_text())
+                handle = pk._win_handle(
+                    nummer, pk._PROCESS_TERMINATE | pk._SYNCHRONIZE
+                    | pk._PROCESS_QUERY_LIMITED_INFORMATION)
+                assert handle, f'Kein Testgriff fuer PID {nummer}'
+                try:
+                    griff = halte_kopie(handle)
+                finally:
+                    pk._win_api()['k'].CloseHandle(handle)
+                griffe.append(griff)
+                assert griff.zustand() == LEBT, griff.meldung()
+            yield proc, griffe, job
+        finally:
+            try:
+                for griff in griffe:
+                    assert griff.beenden(0) in (LEBT, TOT), griff.meldung()
+                if proc is not None:
+                    proc.kill()  # eigenes Popen-Handle, niemals nackte PID
+                    for griff in griffe:
+                        warte_bis(lambda g=griff: g.zustand() == TOT, 10, griff.meldung())
+                    warte_bis(lambda: proc.poll() is not None, 10, 'Wurzel lebt')
+                    proc.stdin.close()
+            finally:
+                if job is not None:
+                    job.schliessen()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows-Job und Prozessgriffe')
+def test_kill_baum_windows_rc255_job_leer_ist_bestaetigt(tmp_path):
+    """Fehler: Selbst-Ende waehrend taskkill gilt trotz totem Baum als unbestaetigt.
+
+    Naechster: test_kill_baum_windows_erfolg_wird_am_prozess_gegengeprueft;
+    jener faengt nur rc=0, nicht den belegten Selbst-Ende-Wettlauf bei rc=255.
+    """
+    from _prozess import TOT
+    from _warten import warte_bis
+
+    with _echter_windows_baum(tmp_path, selbst_ende=True) as (proc, griffe, job):
+        def taskkill(*args, **kwargs):
+            proc.stdin.close()  # Baum endet selbst, innerhalb des taskkill-Aufrufs
+            warte_bis(lambda: all(g.zustand() == TOT for g in griffe),
+                      10, 'Selbst-Ende des Baums fehlt')
+            return _LaufErgebnis(255, b'Von dieser Aufgabe wird momentan keine Instanz ausgefuehrt')
+
+        erg = ap.kill_baum(proc, run_fn=taskkill, job=job,
+                           zusatz_pids=[griffe[-1].pid])
+        assert erg.voll_bestaetigt, repr(erg)
+        assert erg.weg == 'taskkill_rc_job_leer', repr(erg)
+        assert erg.enkel_status == ap.ENKEL_ABGEDECKT
+        assert all(g.zustand() == TOT for g in griffe)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows-Job und Prozessgriffe')
+def test_kill_baum_windows_rc255_wurzel_lebt_noch_job_danach_leer(tmp_path):
+    """Fehler: Nachkommen tot, Wurzel lebt bis proc.kill(), Job wird nicht nachgeprueft.
+
+    Naechster: test_kill_baum_windows_rc255_job_leer_ist_bestaetigt;
+    dort ist auch die Wurzel schon vor proc.kill() tot, hier noch nicht.
+    V1/V4: echte Windows-Griffe und Job-Mitgliedschaft sind die gepruefte Grenze.
+    """
+    from _prozess import LEBT, TOT
+    from _warten import warte_bis
+
+    with _echter_windows_baum(tmp_path) as (proc, griffe, job):
+        def taskkill(*args, **kwargs):
+            griffe[-1].beenden(0)  # Einspritzer beendet nur den Nachkommen
+            warte_bis(lambda: griffe[-1].zustand() == TOT,
+                      10, 'Nachkomme lebt noch')
+            assert griffe[0].zustand() == LEBT, griffe[0].meldung()
+            assert proc.poll() is None
+            return _LaufErgebnis(255)
+
+        erg = ap.kill_baum(proc, run_fn=taskkill, job=job)
+        assert erg.voll_bestaetigt, repr(erg)
+        assert erg.weg == 'taskkill_rc_job_leer', repr(erg)
+        assert proc.poll() is not None
+        assert all(g.zustand() == TOT for g in griffe)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows-Job und Prozessgriffe')
+@pytest.mark.parametrize('tiefe', [1, 2])
+def test_kill_baum_windows_rc255_lebender_nachkomme_bleibt_unbestaetigt(tmp_path, tiefe):
+    """Fehler: rc!=0 pauschal verziehen; Enkel hinter totem Zwischenprozess lebt.
+
+    Naechster: test_kill_baum_windows_rc0_aber_kind_lebt_ist_kein_erfolg;
+    jener sieht nur das direkte Kind, nicht lebende Nachkommen hinter toten Eltern.
+    """
+    from _prozess import LEBT, TOT
+    from _warten import warte_bis
+
+    with _echter_windows_baum(tmp_path, tiefe=tiefe) as (proc, griffe, job):
+        if tiefe == 2:
+            griffe[1].beenden(0)
+            warte_bis(lambda: griffe[1].zustand() == TOT, 10, griffe[1].meldung())
+            # Schon VOR kill_baum verwaist; kein Listen-Nachweis kann ihn garantieren.
+        def taskkill(*args, **kwargs):
+            for griff in griffe[:-1]:
+                griff.beenden(0)
+            warte_bis(lambda: all(g.zustand() == TOT for g in griffe[:-1]),
+                      10, 'Zwischenprozesse leben')
+            assert griffe[-1].zustand() == LEBT
+            return _LaufErgebnis(255)
+
+        erg = ap.kill_baum(proc, run_fn=taskkill, job=job)
+        assert not erg.voll_bestaetigt, repr(erg)
+        assert erg.weg == 'taskkill_rc', repr(erg)
+        assert '1 lebende Prozesse' in erg.grund, erg.grund
+        assert griffe[-1].zustand() == LEBT, griffe[-1].meldung()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows-Job und Prozessgriffe')
+@pytest.mark.parametrize('fehler', ['kein_job', 'abfrage'])
+def test_kill_baum_windows_rc255_ohne_job_nachweis_bleibt_unbestaetigt(tmp_path, monkeypatch, fehler):
+    """Fehler: fehlender Job oder gescheiterte Abfrage gilt als leerer Baum.
+
+    Naechster: test_kill_baum_windows_taskkill_gescheitert_meldet_nicht_bestaetigt;
+    jener nutzt eine Attrappe, hier ist der echte Baum schon tot und kein Beweis da.
+    """
+    from scripts.job_messung import MessFehler
+    from _prozess import TOT
+    from _warten import warte_bis
+
+    with _echter_windows_baum(tmp_path, selbst_ende=True,
+                              mit_job=fehler != 'kein_job') as (proc, griffe, job):
+        if fehler == 'abfrage':
+            def kaputt(*args):
+                raise MessFehler('Job-Abfrage absichtlich nicht lesbar')
+            monkeypatch.setattr(job, '_abfragen', kaputt)
+
+        def taskkill(*args, **kwargs):
+            proc.stdin.close()
+            warte_bis(lambda: all(g.zustand() == TOT for g in griffe),
+                      10, 'Baum lebt')
+            return _LaufErgebnis(255)
+
+        # Ohne Job auch gegen Runde 1 ausfuehrbar: prueft Verhalten, nicht Signatur.
+        kw = {} if job is None else {'job': job}
+        erg = ap.kill_baum(proc, run_fn=taskkill, **kw)
+        assert not erg.voll_bestaetigt, repr(erg)
+        assert erg.weg == 'taskkill_rc'
+        assert all(g.zustand() == TOT for g in griffe)
+
+
 def test_kill_baum_windows_taskkill_gescheitert_meldet_nicht_bestaetigt():
-    """(1) `taskkill` gibt rc != 0 -> NICHT bestaetigt, aber `proc.kill()` wird
-    trotzdem nachgeschoben, damit der wartende Aufrufer freikommt.
+    """(1) `taskkill` gibt rc != 0 OHNE belegtes Baum-Ende -> NICHT bestaetigt;
+    `proc.kill()` wird nachgeschoben, damit der wartende Aufrufer freikommt.
 
     Der Haenger ist der schlimmere Schaden als der Zombie: der Aufrufer sitzt
     sonst ohne Zeitgrenze in `shutdown(wait=True)` fest.
@@ -1168,6 +1364,25 @@ def test_fenster_null_schaltet_den_zeitbezug_ab():
 # --------------------------------------------------------------------------- #
 # Riegel 3 — Stille (misst Untaetigkeit, NICHT Gesamtdauer)
 # --------------------------------------------------------------------------- #
+
+def test_t5175_8_wartezeit_vor_dem_start_zaehlt_nicht_als_stille():
+    """Auftrag #5175, Kontext: Wartezeit vor dem Start zaehlt nicht als Stille."""
+    uhr = Uhr()
+    p = _puls(uhr=uhr)
+    budget = max(ap.ANLAUF_STILLE_MAX, ap.STILLE_MAX)
+    uhr.tick(budget + 1.0)  # Warteschlange vor dem echten Prozess-Start.
+    p.setze_fremd_pid(4711)
+    assert p.pruefe() is None, "Wartezeit vor dem Start wurde als Stille gezaehlt"
+    assert p.started_at == p.last_activity_at == uhr.t
+    uhr.tick(budget - 1.0)
+    assert p.pruefe() is None
+    uhr.tick(2.0)  # Jetzt echte Stille seit Prozess-Start ueber dem Budget.
+    treffer = p.pruefe()
+    assert treffer is not None
+    assert treffer.grund_code == ap.GRUND_STILL
+    assert treffer.riegel == "stille"
+    assert "Anlauf" in treffer.belegzeile
+
 
 def test_stille_riegel_greift():
     """Abriss-Fall (W-RIEGEL-1 / E4): Modellantwort begonnen, dann Stille ->

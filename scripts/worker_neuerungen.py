@@ -640,9 +640,9 @@ class Quellen:
                 raise QuelleFehler("keine maschinenlesbaren Änderungshinweise",
                               "keine maschinenlesbaren Änderungshinweise")
             try:
-                request = Request(q["hinweise"], headers={
+                request = Request(q["hinweise"], headers={  # noqa: S310 - Hinweis-URL aus eigenem Programm-Inventar
                     "User-Agent": "Mozilla/5.0 (compatible; KS-Neuerungen/1.0)"})
-                with urlopen(request) as response:
+                with urlopen(request) as response:  # noqa: S310 - Hinweis-URL aus eigenem Programm-Inventar
                     parser = _HinweisHTML()
                     parser.feed(response.read().decode("utf-8"))
                 return [{"version": q["neueste"], "vorab": False, "zeilen": parser.zeilen}]
@@ -2192,7 +2192,7 @@ def _verarbeite_inventar(quellen, stand, root, inv):
 
     def einschraenkung(quelle, grund, auswirkung):
         if auswirkung == DAUER_AUSWIRKUNG:
-            fp = hashlib.sha1((quelle + "\0" + grund).encode("utf-8")).hexdigest()[:12]
+            fp = hashlib.sha1((quelle + "\0" + grund).encode("utf-8")).hexdigest()[:12]  # noqa: S324 - Gespeicherter Fingerabdruck bekannter Einschraenkungen, keine Sicherheit
             gemerkte_einschr.add(fp)
             if fp in bekannte_einschr:          # unveraenderte Dauer-Einschraenkung: gezaehlt, nicht erneut eingetragen
                 einschr_bekannt[0] += 1

@@ -226,7 +226,9 @@ def test_ordnerfehler_laeuft_sofort_laut(umgebung, monkeypatch, capsys):
 
 
 def test_sperrfehler_laeuft_sofort_laut(umgebung, monkeypatch, capsys):
-    monkeypatch.setattr(sk.tor_metrik, "_sperre_erwerben", lambda *a, **k: None)
+    # GL-47 (T13): Naht heisst jetzt _sperre_erwerben_mit_grund; Bedeutung gleich (gestoerte Sperre).
+    monkeypatch.setattr(sk.tor_metrik, "_sperre_erwerben_mit_grund",
+                        lambda *a, **k: (None, sk.tor_metrik.SPERRE_GESTOERT))
     t = sk.anfragen("build", "ticket-4")
     assert t.grund == "fehler"
     assert "Sperre" in capsys.readouterr().err
@@ -599,7 +601,9 @@ def test_r1_exportfehler_wird_gezaehlt(umgebung, monkeypatch, capsys):
 
 def test_r1_sperrfehler_wird_gezaehlt_ohne_sperre(umgebung, monkeypatch):
     """Hinweis 2. Pruefer: lock-freie Fehlerzaehlung (Anhaengen) geht auch ohne Sperre."""
-    monkeypatch.setattr(sk.tor_metrik, "_sperre_erwerben", lambda *a, **k: None)
+    # GL-47 (T13): Naht heisst jetzt _sperre_erwerben_mit_grund; Bedeutung gleich (gestoerte Sperre).
+    monkeypatch.setattr(sk.tor_metrik, "_sperre_erwerben_mit_grund",
+                        lambda *a, **k: (None, sk.tor_metrik.SPERRE_GESTOERT))
     t = sk.anfragen("build", "ticket-r7")
     assert t.grund == "fehler"
     assert _fehler_summen(umgebung)["sperre_ordner"] == 1
@@ -778,7 +782,8 @@ def _nr_mit(**ueber):
     '{"naechste_nr": 1, "einlass_total": {"build": {"frei": "x"}}}',     # Zaehler kein int
     '{"naechste_nr": 1, "einlass_total": {"build": {"frei": -1}}}',      # negativ
     '{"naechste_nr": 1, "einlass_total": {"build": {"frei": true}}}',    # bool
-    '{"naechste_nr": 1, "einlass_total": {"erfunden": {"frei": 1}}}',    # Stelle nicht aus Menge
+    # GL-47 (T13): Stelle "erfunden" mit gueltigem Namen wird ab GL-47 behalten (N3, Test T10);
+    # der schaerfere Formfehler-Fall (Name ausserhalb des Musters) steht in test_startkoordination_gl47.py T11.
     '{"naechste_nr": 1, "einlass_total": {"build": 5}}',                 # Zahl statt Objekt
     '{"naechste_nr": 0, "einlass_total": {}}',                           # Nummer < 1
     '{"naechste_nr": 1, "letzter_einlass": NaN, "einlass_total": {}}',   # NaN

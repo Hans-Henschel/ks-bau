@@ -132,13 +132,15 @@ def test_w1_alle_nicht_freigegebenen_basismodelle_sind_leer():
 
 def test_w1_alle_fuenf_tokens_und_kommaliste(tmp_path, monkeypatch):
     original = Path(modellkarte._REFERENZ_PFAD).read_text(encoding="utf-8")
-    assert "| pruefung,bau,recon |" in original
+    # #5277: Sonnet 5.6 steht direkt ueber 5.5 mit gleicher Freigabe; Anker auf die 5.5-Zeile.
+    anker = "Bestand Hans 2026-10-01 | pruefung,bau,recon |"
+    assert anker in original
     varianten = ("pruefung", "bau", "bau-aufsicht", "recon", "routing")
     for token in varianten:
         pfad = tmp_path / "karte.md"
         pfad.write_text(original.replace(
-            "| pruefung,bau,recon |",
-            f"| {token} |", 1), encoding="utf-8")
+            anker,
+            f"Bestand Hans 2026-10-01 | {token} |", 1), encoding="utf-8")
         monkeypatch.setattr(modellkarte, "_REFERENZ_PFAD", str(pfad))
         assert modellkarte.kategorie_quelle()[
             ("claude", "claude-sonnet-5-5")]["freigabe"] == frozenset({token})

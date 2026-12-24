@@ -267,7 +267,7 @@ def _blob_id(daten):
     mit freigegeben. Ein echter Inhalts-Fingerabdruck macht den Schluessel wieder
     so eindeutig wie bei Index-Blobs.
     """
-    return hashlib.sha1(b"blob %d\0" % len(daten) + daten).hexdigest()
+    return hashlib.sha1(b"blob %d\0" % len(daten) + daten).hexdigest()  # noqa: S324 - Git-Objekt-Hash fuer gespeicherte Fundschluessel, kein Passwort-Hash
 
 
 def _aktueller_blob(bereich, dateipfad):
@@ -856,6 +856,10 @@ def cmd_bestand(argv):
 
 
 def main():
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        print("secret_scan.py [bestand [Optionen]]\n"
+              "Ohne Argument: Commit-Riegel; bestand --help: Bestands-Scan.")
+        return 0
     if len(sys.argv) > 1:
         if sys.argv[1] != "bestand":
             sys.stderr.write("secret-scan: unbekannter Unterbefehl %r "

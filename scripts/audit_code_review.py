@@ -20,12 +20,13 @@ SKRIPTE = Path(__file__).resolve().parent
 if str(SKRIPTE.parent) not in sys.path:
     sys.path.insert(0, str(SKRIPTE.parent))
 from utils import atomic_write_text as _atomic_write_text
+import ausfall_beleg
 import secret_scan
 import pruef_zeilen
 import start_hilfe
 
 # E8 und E9.0 Runde 2; ein expliziter Aufruf, kein Modellwechsel.
-REVIEW_MODELL = "claude-opus-5-5"
+REVIEW_MODELL = "claude-opus-5-6"  # Opus 5.5 raus, 5.6 rein: Hans 2026-12-21 (#5277)
 REVIEW_STUFE = "medium"
 QUELLBEREICH = ["."]  # gesamtes Werkstueck, Markdown im Baum ausgenommen
 
@@ -175,6 +176,24 @@ def _ausfall(repo, ticket, grund, roh, runner, *, modell=REVIEW_MODELL,
         return meldung
 
 
+def _mit_ursache(grund, befund):
+    """Ursache aus dem Rohtext an den Akten-Grund haengen (#5345 Runde 2).
+
+    Text = `ausfall_beleg.akten_text(gegencheck.ausfall_rohtext(befund))[0]`;
+    leer -> `kein Anbieter-Fehlertext`. Traegt der Rohtext ein Secret-Muster,
+    wird es nicht durchgereicht, sondern als `gesperrte Ausgabe (Secret-Muster)`
+    benannt; der Lauf bricht deswegen nicht ab. `gegencheck` erst hier
+    importieren: es laedt `audit_code_review` (Kreis-Import).
+    """
+    import gegencheck
+    roh = gegencheck.ausfall_rohtext(befund)
+    if secret_scan.scan_text(roh, immer_fenster=True):
+        text = "gesperrte Ausgabe (Secret-Muster)"
+    else:
+        text = ausfall_beleg.akten_text(roh)[0] or "kein Anbieter-Fehlertext"
+    return grund + " · Ursache: " + text
+
+
 def pruefen(repo, daten, *, runner=_lauf):
     """Bericht + Quell-Inventar, auch bei explizitem Ausfall. Keine Issue-Writes."""
     repo = Path(repo).resolve()
@@ -212,8 +231,9 @@ def pruefen(repo, daten, *, runner=_lauf):
         envelope = json.loads(res.stdout)
         meta = envelope["meta"]
         if res.returncode != 0 or meta["returncode"] != 0 or meta["run_status"] != "ok":
-            raise ValueError("Adapter-/Prozessausfall: %s/%s/%s"
-                             % (res.returncode, meta["returncode"], meta["run_status"]))
+            raise ValueError(_mit_ursache(
+                "Adapter-/Prozessausfall: %s/%s/%s"
+                % (res.returncode, meta["returncode"], meta["run_status"]), meta))
         text, rezept = letzte_fundantwort(meta["code_review_stream"])
         funde = funde_lesen(text)
         # Zusaetzlich die dekodierte Ausgabe pruefen, inkl. Rezept.
@@ -270,8 +290,10 @@ def fremde_quelle(repo, daten, finding, nummer):
         # E9.4/F2: Ein fehlendes Urteil ist kein erfolgreicher Leerlauf.
         # Den Ausfall schon im verlinkten Rohbeleg ausweisen, bevor die
         # Akte geschrieben wird; so belegt auch ein Aktenfehler den Versuch.
-        grund = ("Pflichtpruefer-Ausfall: Adapter-Exit=%s, Prozess-Exit=%s, Urteil=%s"
-                 % (finding["adapter_exit"], finding["returncode"], finding["verdict"]))
+        grund = _mit_ursache(
+            "Pflichtpruefer-Ausfall: Adapter-Exit=%s, Prozess-Exit=%s, Urteil=%s"
+            % (finding["adapter_exit"], finding["returncode"], finding["verdict"]),
+            finding)
         inhalt = ("Status: Ausfall\nGrund: " + grund + "\n\n"
                   + finding["raw_output"] + "\n\n" + text)
     if secret_scan.scan_text(inhalt, immer_fenster=True):

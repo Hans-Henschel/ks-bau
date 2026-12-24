@@ -1,7 +1,9 @@
-"""Sitzungs-Platz-Sperre je Rechner, SYS-BAUPLATZ-01 E1/E2 (#4833).
+"""Sitzungs-Platz-Sperre je Rechner, SYS-BAUPLATZ-01 E1/E1b/E1c/E2 (#4833).
 
 Kein Ablaufdatum: PID UND Startzeit des obersten Agenten halten den Platz.
 FileLock schuetzt nur die kurzen lokalen Transaktionen, nie den schweren Lauf.
+Exit 6: eigener Warteplatz eines laufenden belegen-Aufrufs wurde per
+--warteplatz geloest; der Aufruf reiht sich nicht neu ein.
 """
 import argparse
 import json
@@ -179,11 +181,22 @@ def _kommentar_senden(nr, text):
                       absender_vormerkung.mit_sitzungsmarke(text))
 
 
-def _ereignis(root, pending, entry, kind, **extra):
+def _ereignis(root, pending, entry, kind, *, warteplatz_schalter=False, **extra):
     event = {**entry, 'zeit': _zeit(), 'ereignis': kind,
              'rechner': socket.gethostname(), **extra}
     pending.append(event)
     if kind in ('belegt', 'wartet', 'frei', 'fremd-frei', 'tot-frei', 'erzwungen'):
+        if extra.get('von_warteplatz'):
+            # Cr-2: ein geloester Warteplatz gibt keine Stelle frei; die Zeile
+            # nennt ausdruecklich "Warteplatz geloest" statt "frei". Ohne den
+            # Schalter --warteplatz bleibt nur der tote Fall (lebende fremde
+            # Sitzungen sind mit Exit 2 abgewiesen): Protokoll ja, keine Zeile.
+            if warteplatz_schalter:
+                event['zeile'] = (
+                    f"Rechner {event['rechner']} Stelle {entry['stelle']} "
+                    f"Warteplatz geloest (#{entry['ticket']}, erzwungen: {extra['grund']}) "
+                    f"\u2014 bauplatz")
+            return
         status = kind if kind in ('belegt', 'wartet') else 'frei'
         if kind == 'tot-frei':
             status += ' (Sitzung beendet)'
@@ -192,10 +205,6 @@ def _ereignis(root, pending, entry, kind, **extra):
         elif kind == 'fremd-frei':
             status += f" ({extra['grund']})"
         paket = f", {entry['paket']}" if entry['paket'] else ''
-        if extra.get('von_warteplatz'):
-            # Pruefrunde 1: erzwungener Eingriff gegen einen Warteplatz gibt
-            # keine Stelle frei; Protokoll ja, aber keine falsche "frei"-Zeile.
-            return
         event['zeile'] = (f"Rechner {event['rechner']} Stelle {entry['stelle']} {status} "
                           f"(#{entry['ticket']}{paket}) \u2014 bauplatz")
 
@@ -280,6 +289,7 @@ def _belegen(root, args, halter):
     last_pulse = time.monotonic()
     new = False
     aufruf = _ident()
+    meine_nr = None
     while True:
         zyklus_start = time.monotonic()
         pending = []
@@ -288,11 +298,27 @@ def _belegen(root, args, halter):
             entries = state['eintraege']
             own = next((e for e in entries if e['stelle'] == args.stelle
                         and e['halter'] == halter), None)
+            if own is not None:
+                meine_nr = own['nr']
             # Jeder bereinigende Aufruf vergibt eine freie Stelle an aeltere
             # Wartende mit lebender Sitzung; own uebernimmt seine Stelle unten
             # selbst (laufender Warte-Aufruf endet mit Exit 0, nicht 4).
             _vergeben(root, entries, pending, ausnahme=own)
-            if own and own['zustand'] == 'belegt':
+            # Cr-3: wurde der eigene Warteplatz per --warteplatz geloest (Eintrag
+            # weg, Ereignis erzwungen/von_warteplatz fuer diese Nummer), darf
+            # dieser laufende Aufruf sich nicht neu einreihen: Exit 6.
+            geloest = None
+            if own is None and meine_nr is not None:
+                geloest = next((ev for ev in state['ereignisse']
+                                if ev['ereignis'] == 'erzwungen'
+                                and ev.get('von_warteplatz')
+                                and ev.get('nr') == meine_nr
+                                and ev.get('stelle') == args.stelle), None)
+            if geloest is not None:
+                result = 6
+                message = (f"Warteplatz wurde von #{geloest['aufrufer_ticket']} "
+                           f"geloest: {geloest['grund']}")
+            elif own and own['zustand'] == 'belegt':
                 if own.get('aufruf') == aufruf:
                     # Uebergabe an diesen noch laufenden Warte-Aufruf: belegt,
                     # Exit 0; Exit 4 gilt nur einem spaeteren neuen Aufruf.
@@ -325,6 +351,7 @@ def _belegen(root, args, halter):
                            'ticket': args.ticket, 'paket': args.paket, 'halter': halter,
                            'aufruf': aufruf, 'seit': _zeit(), 'zustand': 'wartet'}
                     entries.append(own)
+                    meine_nr = own['nr']
                 own['aufruf'] = aufruf
                 if _einlass(entries, own):
                     own['zustand'] = 'belegt'
@@ -370,18 +397,46 @@ def _freigeben(root, args, halter):
         candidates = [e for e in state['eintraege'] if e['stelle'] == args.stelle
                       and (e['ticket'] == args.fuer if args.fuer is not None
                            else e['halter'] == halter)]
+        if args.warteplatz:
+            # Audit E1c Runde 2 (cr-e24889576e8a): --warteplatz meint den
+            # Warteplatz, nie den belegten Eintrag desselben Tickets/Stelle.
+            candidates = [e for e in candidates if e['zustand'] == 'wartet']
         # --fuer bezeichnet zuerst den gehaltenen Platz, nicht eine aeltere
         # ruhende Nummer einer anderen Sitzung desselben Tickets.
         target = min(candidates, key=lambda e: (e['zustand'] != 'belegt', e['nr']), default=None)
         # Fremde Tot-Freigabe muss vor automatischem Bereinigen belegt werden.
         _bereinigen(root, state, pending, ausnahme=target)
         if target is None:
-            result, message = 2, 'kein eigener/fremder Eintrag gefunden'
+            if args.warteplatz and any(
+                    e['stelle'] == args.stelle and e['ticket'] == args.fuer
+                    and e['zustand'] == 'belegt' for e in state['eintraege']):
+                # Cr-1: kein wartet-Kandidat bleibt, aber ein belegter Eintrag
+                # desselben Tickets/Stelle: Uebergabe im Sekundenfenster, keine
+                # stille Umdeutung in eine Zwangs-Freigabe der Belegung.
+                result = 2
+                message = ('Eintrag ist inzwischen belegt \u2014 ohne --warteplatz '
+                           'erneut aufrufen, wenn die Belegung geloest werden soll')
+            else:
+                result, message = 2, 'kein eigener/fremder Eintrag gefunden'
         else:
             alive = _lebt(target['halter'])
             if args.fuer is not None and alive and not args.erzwingen:
                 result = 5
-                message = f"Halter lebt (Sitzung {target['halter']['pid']}, seit {target['seit']})"
+                message = (f"Halter lebt (Sitzung {target['halter']['pid']}, "
+                           f"seit {target['seit']}); Zwangs-Freigabe: "
+                           '--erzwingen --grund "<Text>"')
+            elif (args.erzwingen and args.fuer is not None and target['zustand'] == 'wartet'
+                  and alive and target['halter'] != halter and not args.warteplatz):
+                # E1c (Befund 196): --fuer meint den Eintrag DIESES Tickets, nicht
+                # "zugunsten von"; ein lebender fremder Warteplatz wird ohne
+                # ausdruecklichen Schalter --warteplatz nicht per Zwang geloescht.
+                eigener = next((e for e in state['eintraege'] if e['zustand'] == 'belegt'
+                                and e['halter'] == halter), None)
+                gemeint = eigener['ticket'] if eigener else args.ticket
+                result = 2
+                message = (f"Warteplatz nr {target['nr']} von #{target['ticket']} \u2014 "
+                           f"gemeint ist vermutlich die Belegung von #{gemeint}? "
+                           "(fremden Warteplatz loesen: --warteplatz)")
             else:
                 kind, extra = 'frei', {}
                 if target['zustand'] == 'wartet':
@@ -406,7 +461,8 @@ def _freigeben(root, args, halter):
                     kind = 'erzwungen' if args.erzwingen else 'fremd-frei'
                     extra = {'aufrufer_ticket': args.ticket, 'halter_lebte': alive,
                              'grund': args.grund if args.erzwingen else 'Halter tot'}
-                _ereignis(root, pending, target, kind, **extra)
+                _ereignis(root, pending, target, kind,
+                          warteplatz_schalter=bool(args.warteplatz), **extra)
                 state['eintraege'].remove(target)
                 result, message = 0, ('Warteplatz freigegeben'
                                       if kind == 'warte-ende' or extra.get('von_warteplatz')
@@ -515,7 +571,11 @@ def _auswerten(root, args):
 
 
 def _parser():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(
+        description=__doc__,
+        epilog='Exit-Codes: 0 ok, 1 Ablage gestoert, 2 Eingabe-/Halter-Fehler, '
+               '3 wartet (--nicht-warten), 4 schon von dieser Sitzung belegt, '
+               '5 Halter lebt, 6 Warteplatz per --warteplatz geloest')
     sub = p.add_subparsers(dest='befehl', required=True)
     for name in ('belegen', 'freigeben', 'zeigen', 'auswerten'):
         q = sub.add_parser(name)
@@ -527,9 +587,15 @@ def _parser():
             q.add_argument('--paket', default='')
             q.add_argument('--nicht-warten', action='store_true')
         if name == 'freigeben':
-            q.add_argument('--fuer', type=int)
+            q.add_argument('--fuer', type=int,
+                           help='Eintrag DIESES Tickets loesen (Ticket-Nummer des Eintrags, '
+                                'nicht "zugunsten von"); fremder Platz nur bei totem Halter'
+                                ' oder mit --erzwingen')
             q.add_argument('--erzwingen', action='store_true')
             q.add_argument('--grund')
+            q.add_argument('--warteplatz', action='store_true',
+                           help='ausdruecklich den Warteplatz einer fremden lebenden '
+                                'Sitzung loesen (Planer-Weg)')
         if name in ('zeigen', 'auswerten'):
             q.add_argument('--json', action='store_true')
         if name == 'auswerten':
@@ -552,6 +618,9 @@ def main(argv=None):
                 return 2
             if args.grund and not args.erzwingen:
                 _ausgabe('--grund braucht --erzwingen', fehler=True)
+                return 2
+            if args.warteplatz and args.fuer is None:
+                _ausgabe('--warteplatz braucht --fuer', fehler=True)
                 return 2
         if args.befehl in ('belegen', 'freigeben'):
             try:

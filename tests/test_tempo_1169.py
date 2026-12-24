@@ -645,8 +645,10 @@ def test_audit6_verdichtung_aus_opencode_export():
 
     def runner(mit_verdichtung):
         def run(argv, **kw):
-            if argv[1] == "session":
+            # opencode 2.4.4, Kommentar 7930831229: distinguish list from export.
+            if argv[1:3] == ["session", "list"]:
                 return CP(json.dumps([{"id": "s1", "directory": str(kw["cwd"])}]))
+            assert argv[1:] == ["session", "export", "s1"]
             teile = [{"type": "tool"}] + ([{"type": "compaction"}] if mit_verdichtung else [])
             return CP("log\n" + json.dumps({"messages": [{"info": {"role": "assistant", "tokens": {
                 "input": 10, "output": 5, "cache": {"read": 3}}}, "parts": teile}]}))

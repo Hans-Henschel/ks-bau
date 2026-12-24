@@ -32,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -44,6 +45,7 @@ else:
 
 from scripts import prozess_kennung as pk
 from scripts import wurzeln
+from scripts.job_messung import Job, MessFehler
 from scripts.start_hilfe import flags_verborgen
 from utils import atomic_write_text, validate_code_write
 
@@ -365,7 +367,13 @@ def gegencheck_rotgrund(code, stdout, stderr) -> tuple[str, tuple[str, ...]]:
 
 
 def fuehre_schritt(schritt, *, stille_max: float = STILLE_MAX) -> SchrittErgebnis:
-    """Byteweise Lebenszeichen auch ohne Zeilenumbruch; beide Stroeme zaehlen."""
+    """Byteweise Lebenszeichen; Windows-Job ohne Limits bis zu jedem Schritt-Ende."""
+    with ExitStack() as ressourcen:
+        return _fuehre_schritt(schritt, stille_max=stille_max, ressourcen=ressourcen)
+
+
+def _fuehre_schritt(schritt, *, stille_max, ressourcen) -> SchrittErgebnis:
+    """Job vor dem Fortsetzen zuweisen; Schliessen beendet keine Nachkommen."""
     if stille_max <= 0:
         raise ValueError("stille_max muss positiv sein")
     start = time.monotonic()
@@ -373,6 +381,19 @@ def fuehre_schritt(schritt, *, stille_max: float = STILLE_MAX) -> SchrittErgebni
         return SchrittErgebnis(schritt.name, 0, 0, True, schritt.abwahl)
     gruppe = prozessgruppe_kwargs()
     gruppenflags = gruppe.pop("creationflags", 0)
+    job = None
+    if os.name == "nt":
+        from scripts.fenster_messen import CREATE_SUSPENDED
+        import psutil
+        try:
+            job = Job.anlegen()
+        except (MessFehler, OSError) as exc:
+            # OS-Grenze wie build.py: laut, Schritt ohne Job weiter ausfuehren.
+            print(f"[praxis-lauf] INFRA: Job-Anlegen fehlgeschlagen; ohne Job: {exc}",
+                  file=sys.stderr, flush=True)
+        else:
+            ressourcen.callback(job.schliessen)
+            gruppenflags |= CREATE_SUSPENDED
     try:
         proc = subprocess.Popen(
             schritt.argv, cwd=schritt.cwd, stdin=subprocess.DEVNULL,
@@ -382,6 +403,36 @@ def fuehre_schritt(schritt, *, stille_max: float = STILLE_MAX) -> SchrittErgebni
     except OSError as exc:
         return SchrittErgebnis(schritt.name, -1, time.monotonic() - start, False,
                                f"Startfehler: {exc}")
+    try:
+        if job is not None:
+            try:
+                job.prozess_zuweisen(proc._handle)
+            except (MessFehler, OSError) as exc:
+                print(f"[praxis-lauf] INFRA: Job-Zuweisen fehlgeschlagen; ohne Job: {exc}",
+                      file=sys.stderr, flush=True)
+                job.schliessen()
+                job = None
+            try:
+                # Auch nach gescheiterter Zuweisung ist das Kind noch angehalten.
+                psutil.Process(proc.pid).resume()
+            except (OSError, psutil.Error) as exc:
+                try:
+                    proc.kill()
+                    proc.wait()
+                finally:
+                    proc.stdout.close()
+                    proc.stderr.close()
+                return SchrittErgebnis(schritt.name, -1, time.monotonic() - start, False,
+                                       f"Startfehler: Fortsetzen fehlgeschlagen: {exc}")
+    except BaseException:
+        # Auch KeyboardInterrupt/SystemExit duerfen kein angehaltenes Kind hinterlassen.
+        try:
+            proc.kill()  # eigener Popen-Griff, keine erneut geoeffnete PID
+            proc.wait()
+        finally:
+            proc.stdout.close()
+            proc.stderr.close()
+        raise
     ereignisse = queue.Queue()
     letzte = [start]
     sperre = threading.Lock()
@@ -440,7 +491,7 @@ def fuehre_schritt(schritt, *, stille_max: float = STILLE_MAX) -> SchrittErgebni
                     still = time.monotonic() - letzte[0] >= stille_max
                 if still:
                     if proc.poll() is None or len(ende) < 2:
-                        quittung = kill_baum(proc)
+                        quittung = kill_baum(proc, job=job)
                         if not quittung.voll_bestaetigt:
                             kill_grund = f"; Prozessbaum-Ende unbestaetigt: {quittung.grund}"
                     if weiter_aktiv.is_set():
@@ -462,7 +513,7 @@ def fuehre_schritt(schritt, *, stille_max: float = STILLE_MAX) -> SchrittErgebni
         if not still:
             proc.wait()
     except BaseException as exc:
-        quittung = kill_baum(proc)
+        quittung = kill_baum(proc, job=job)
         if not quittung.voll_bestaetigt:
             raise RuntimeError(f"{exc}; Prozessbaum-Ende unbestaetigt: {quittung.grund}") from exc
         raise

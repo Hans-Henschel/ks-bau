@@ -33,7 +33,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import modell_hinweise  # noqa: E402
-from langfuse_bewertung import AUDIT_ZUORDNUNG_MARKE, go_scores_lesen, urteil_verwertbar  # noqa: E402
+from langfuse_bewertung import (AUDIT_ZUORDNUNG_MARKE, FUND_EINORDNUNG_NAME,
+                               go_scores_lesen, urteil_verwertbar)  # noqa: E402
 import spuren_backend as sb  # noqa: E402
 from scipy.stats import binomtest  # noqa: E402
 
@@ -149,6 +150,13 @@ def _score_abfrage(view: str, wert_feld: str, namen: tuple):
 def scores_holen(namen_kat: tuple, namen_bool: tuple, von: datetime, bis: datetime) -> list:
     """Score-Zeilen {name, wert, obs, tag, anzahl}; BOOLEAN ueber `scores-boolean` (Reissleine)."""
     out: list = []
+    if FUND_EINORDNUNG_NAME in namen_kat:
+        for s in go_scores_lesen(FUND_EINORDNUNG_NAME):
+            tag = s["timestamp"][:10]
+            if von.date().isoformat() <= tag < bis.date().isoformat():
+                out.append(dict(name=FUND_EINORDNUNG_NAME, wert=s.get("value"),
+                                tag=tag, anzahl=1, kommentar=s.get("comment")))
+        namen_kat = tuple(n for n in namen_kat if n != FUND_EINORDNUNG_NAME)
     if N_ERST_GO in namen_bool:
         # Metrics aggregiert ohne Kommentar; v3 liefert die Zuordnungsmarke.
         # Vorhandener Cursor-Leser: 100 je Seite (API-Maximum), keine Gesamtgrenze.
@@ -291,6 +299,58 @@ def _leer() -> dict:
 def _zaehle(paar: list, wert, anzahl: int) -> None:
     paar[1] += anzahl
     paar[0] += anzahl if wert is True else 0
+
+
+def einwand_enden(scores):
+    """Quelle aus dem Kommentar, nie vom technischen Anker-Modell ableiten."""
+    def leer():
+        return dict(tickets=set(), werte={k: 0 for k in "ABCDG"}, hinweise=0,
+                    unbekannt=0, review_funde=0)
+
+    gruppen, gesamt, unlesbar = defaultdict(leer), leer(), 0
+    for s in scores:
+        kommentar = s.get("kommentar")
+        felder = {}
+        if isinstance(kommentar, str):
+            for teil in kommentar.split("; "):
+                k, sep, v = teil.partition("=")
+                if not sep or not v or k in felder:
+                    felder = {}
+                    break
+                felder[k] = v
+        if (set(felder) != {"quelle", "art", "ticket", "lauf"}
+                or felder.get("art") not in ("einwand", "hinweis", "fund", "unbekannt")
+                or (felder.get("art") == "fund" and felder.get("quelle") != "code-review")
+                or not felder.get("ticket", "").isdigit()
+                or s.get("wert") not in ("A", "B", "C", "D", "G")):
+            unlesbar += s.get("anzahl", 1)
+            continue
+        for z in (gruppen[felder["quelle"]], gesamt):
+            z["tickets"].add(felder["ticket"])
+            n = s.get("anzahl", 1)
+            if felder["art"] == "einwand":
+                z["werte"][s["wert"]] += n
+            elif felder["art"] == "fund":
+                z["review_funde"] += n
+                # Review-Funde sind keine Einwaende. Nur die eigene Zeile
+                # zeigt ihre A-G/Quote; die Summe bleibt eine Einwand-Quote.
+                if z is not gesamt:
+                    z["werte"][s["wert"]] += n
+            elif felder["art"] == "hinweis":
+                z["hinweise"] += n
+            else:
+                z["unbekannt"] += n
+    if unlesbar:
+        sys.stderr.write("[modell_bericht] fund_einordnung unlesbar: %d Werte "
+                         "(Kommentar oder Einordnung nicht lesbar)\n" % unlesbar)
+
+    def ausgabe(quelle, z):
+        return dict(quelle=quelle, tickets=len(z["tickets"]), **z["werte"],
+                    hinweise=z["hinweise"], unbekannt=z["unbekannt"], review_funde=z["review_funde"],
+                    anteil_d_g=quote(z["werte"]["D"] + z["werte"]["G"], sum(z["werte"].values())))
+
+    return dict(pruefer=[ausgabe(q, z) for q, z in sorted(gruppen.items())],
+                gesamt=ausgabe("Summe", gesamt), unlesbar=unlesbar)
 
 
 def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten: dict,
@@ -481,6 +541,7 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
                           "ohne_huelle": dict(warn["ohne_huelle"]),
                           "go_ohne_landedatum": warn["ohne_landedatum"],
                           "go_zu_jung": warn["zu_jung"]},
+            "einwand_enden": einwand_enden(scores.get(FUND_EINORDNUNG_NAME, [])),
             "zellen": zeilen}
 
 
@@ -524,6 +585,15 @@ def text(b: dict) -> str:
             n["hinweis_ungesichtet"], n["bestaetigt"], n["verworfen"], _q(n["praezision"]), n["unentscheidbar"],
             _q(r["erstrunden_go"]), _q(r["einigkeit"]),
             "%.0f" % r["dauer_s"] if r["dauer_s"] is not None else "keine Werte", kosten))
+    enden = b["einwand_enden"]
+    z += ["", "## Einwand-Enden je Prüfer",
+          "| Prüfer | Tickets | A | B | C | D | G | Anteil D+G (Einwände; code-review: Funde) | Hinweise | Unbekannt | Review-Funde |",
+          "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for r in [*enden["pruefer"], enden["gesamt"]]:
+        z.append("| %s | %d | %d | %d | %d | %d | %d | %s | %d | %d | %d |" % (
+            r["quelle"], r["tickets"], r["A"], r["B"], r["C"], r["D"], r["G"],
+            _q(r["anteil_d_g"]), r["hinweise"], r["unbekannt"], r["review_funde"]))
+    z.append("Unlesbare fund_einordnung-Werte: %d" % enden["unlesbar"])
     z += ["", "## Urteil verwertbar je Prüfart (Nenner: Prüf-Läufe im Fenster)",
           "| Modell | Rolle | Prüfart/Anlass | verwertbar |", "|---|---|---|---|"]
     for r in b["zellen"]:
@@ -583,7 +653,8 @@ def bericht(von: date, bis: date, heute: date | None = None, kosten_lesen: bool 
     # die nach dem Berichtsende liegen kann; das Landedatum darf nicht vom Fenster abhaengen.
     huellen = huellen_holen(t_von - timedelta(days=HUELLEN_VORLAUF_TAGE), t_heute)
     im_fenster = {h["id"] for h in huellen if t_von <= _hstart(h) < t_bis}
-    fenster = scores_holen(KATEGORIE_NAMEN[:1], (N_FUND, N_STIMMT, N_ERST_GO), t_von, t_bis)
+    fenster = scores_holen((N_URTEIL, FUND_EINORDNUNG_NAME),
+                           (N_FUND, N_STIMMT, N_ERST_GO), t_von, t_bis)
     nachlauf = scores_holen((N_URTEIL, N_PAAR, N_NACHPRUEFUNG, N_SICHTUNG),
                             (N_LANDEN, N_UEBERSEHEN, N_ERST_GO), t_von, t_heute)
     kosten = kosten_holen([h for h in huellen if h["id"] in im_fenster]) if kosten_lesen else {}

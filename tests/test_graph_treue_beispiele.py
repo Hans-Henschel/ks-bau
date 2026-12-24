@@ -1225,6 +1225,11 @@ def test_bsp5_altpfad_ohne_vorfeld_ruft_kein_treue():
         return FakeCompletedProcess(0, "")
 
     state = _graph_state(cp_dir)                        # vorfeld/baugo aus
+    # #5342: die Station pruefung verlangt laut Tafel ein Plan-Papier; der Test
+    # prueft den Altpfad (build/test/pruefen), darum ein Wegwerf-Plan mitgeben.
+    plan = cp_dir / "plan.md"
+    plan.write_text("# Plan\n", encoding="utf-8")
+    state["plan_docs"] = [str(plan)]
     try:
         with patch.object(gp, "_current_head_sha", lambda cwd: "deadbeef"), \
                 patch.object(subprocess, "run", side_effect=runner):

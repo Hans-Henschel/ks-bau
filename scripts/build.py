@@ -1440,7 +1440,7 @@ def materialisiere_baum(base, result, target, ziel_dir, melder=None):
             with open(zielpfad, "wb") as fh:
                 fh.write(daten)
             if os.name != "nt" and mode == "100755":
-                os.chmod(zielpfad, 0o755)
+                os.chmod(zielpfad, 0o755)  # noqa: S103 - Git-Modus 100755 des exportierten Baums wiederherstellen
             geschrieben.append(pfad)
         for pfad in sorted(set(target_t) - set(merged)):
             zielpfad = _pfad_unter(ziel, pfad)

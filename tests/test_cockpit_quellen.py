@@ -3902,3 +3902,65 @@ def test_routinen_quelle_nimmt_externe_zeile_in_schema_und_anzahl_auf(monkeypatc
     ce.schema_pruefen("routinen", ergebnis)
     assert ergebnis["anzahl_routinen"] == 1 and ergebnis["routinen"][0]["art"] == "extern"
     assert ergebnis["gesamt_ampel"] == "gruen"
+
+
+# ---------------------------------------------------------------------------
+# W14 E3: Datenvertrag (ausführlich im Kommentar „W14 E3: Datenvertrag“ in tests/test_cockpit_detail_w14.py).
+# Je Handgriff und Protokoll: ticket_titel (Text oder null), kurz_text (null), kurz_aktuell (null).
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('gh_ausfall', [False, True])
+def test_halte_liefert_titel_und_kurzfelder(monkeypatch, gh_ausfall):
+    """Beispiel 7: jeder Handgriff und jedes Protokoll trägt Titel und die zwei Kurzzeilen-Felder.
+
+    Nächster: test_offen_nach_ticketzustand (gleiches gefälschtes gh, prüft nur Zustand und Auswahl);
+    nur neu: `title` fehlt im gh-Aufruf, ein Feld fehlt bei Handgriff oder Protokoll, ein Titel geht an das
+    falsche Ticket, ein fehlender Titel lässt Zeilen verschwinden, die Gruppen entstehen vor den Titeln.
+    Grenze: gefälschtes gh, das wie gh nur die verlangten Felder liefert; nicht die echte Antwort von gh.
+    """
+    hand = [f'- #{nr} · Handgriff: H{i} · Befehl: `x` · Warum nur Hans: Konto · {i} Tage alt · [Link](https://example.test/{i})'
+            for i, nr in enumerate((11, 12, 13, 11))]
+    prot = [f'- #{nr} · Halt h4 · Stellung aus · 1 Tage alt · Frage: Q · Wahl: W · Rückholweg: R · [Link](https://example.test/p{nr})'
+            for nr in (11, 13)]
+    text = f'Offen in der Abhak-Ansicht: {len(hand) + len(prot)}\n' + '\n'.join(hand + prot)
+    tickets = [{'number': 11, 'state': 'OPEN', 'title': 'Titel elf'},
+               {'number': 12, 'state': 'CLOSED', 'title': 'Titel zwölf'}]  # 13 fehlt in der Antwort
+    gh_aufrufe = []
+
+    def aufruf(args):
+        if args[0] != 'gh':
+            return text
+        gh_aufrufe.append(args)
+        if gh_ausfall:
+            raise subprocess.SubprocessError('gh nicht erreichbar')
+        felder = args[args.index('--json') + 1].split(',')
+        return json.dumps([{f: t[f] for f in felder} for t in tickets])
+
+    monkeypatch.setattr(cq, 'aufruf', aufruf)
+    d = cq.halte()
+    assert len(gh_aufrufe) == 1, 'kein zusätzlicher Abruf für die Titel'
+    assert 'title' in gh_aufrufe[0][gh_aufrufe[0].index('--json') + 1].split(','), 'gh wird nicht nach title gefragt'
+    assert (len(d['handgriffe']), len(d['protokolle'])) == (4, 2), 'Zeilen gingen verloren'
+    soll = {} if gh_ausfall else {11: 'Titel elf', 12: 'Titel zwölf'}
+    for name, zeilen in (('handgriffe', d['handgriffe']), ('protokolle', d['protokolle']),
+                         ('sicht.handgriffe.kurz', d['sicht']['handgriffe']['kurz'])):
+        assert zeilen, name
+        for r in zeilen:
+            for feld in ('ticket_titel', 'kurz_text', 'kurz_aktuell'):
+                assert feld in r, f'{name}: Feld {feld} fehlt bei #{r["nr"]}'
+            assert r['ticket_titel'] == soll.get(r['nr']), f'{name}: Titel von #{r["nr"]}'
+            assert r['kurz_text'] is None and r['kurz_aktuell'] is None, f'{name}: #{r["nr"]}'
+    for name in ('handgriffe', 'protokolle'):
+        for g in d['gruppen'][name]:
+            assert g['titel'] == soll.get(g['nr']), f'Gruppe {name} #{g["nr"]}: Titel nicht übernommen'
+
+
+def test_halte_parse_kurzfelder_vorbelegt():
+    # W15 E2 (Testliste 13): halte_parse() allein liefert beide Felder mit null.
+    d = cq.halte_parse("Offen in der Abhak-Ansicht: 2\n"
+        "- #7 · Handgriff: Start · Befehl: `x` · Warum nur Hans: Konto · Alter unbekannt · [Link](https://example.test/1)\n"
+        "- #8 · Halt h4 · Stellung aus · 1 Tage alt · Frage: F · Wahl: W · Rückholweg: R · [Link](https://example.test/2)")
+    for key in ('handgriffe', 'protokolle'):
+        assert len(d[key]) == 1
+        assert 'kurz_text' in d[key][0] and 'kurz_aktuell' in d[key][0]
+        assert d[key][0]['kurz_text'] is None and d[key][0]['kurz_aktuell'] is None
+    ce.schema_pruefen('halte', dict(d, grundstellung={}))

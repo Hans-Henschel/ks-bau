@@ -40,6 +40,9 @@
         {"id": "ablage:worktrees", "soll": "D:/00_AI_Projekte/01_Bau_System/Bau_System.worktrees", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.1 Zeile Orca-Projekte (Schalter KS_TICKET_WORKTREES, basis() in scripts/ticket_sitzung.py)"},
         {"id": "ablage:fremd", "soll": "D:/00_AI_Projekte/01_Bau_System/Bau_System.fremd", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.1 Zeile Orca-Projekte"}
       ],
+      "pfade": [
+        {"id": "pfad:hauptklon", "art": "ordner", "soll": "D:/00_AI_Projekte/01_Bau_System/Bau_System", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md Zeile 46 (Hauptordner auf D: und G:, Soll nimmt D:); KS_SYSTEM_ORT ist der Elternordner D:/00_AI_Projekte/01_Bau_System, der Hauptklon liegt darunter als Bau_System"}
+      ],
       "zusaetze": [
         {"id": "routine:KS-Modell-Hinweise", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
         {"id": "routine:KS_cockpit_glance", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
@@ -58,12 +61,18 @@
         {"id": "ablage:worktrees", "soll": "C:/ks/Bau_System.worktrees", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Orca-Projekte/Pfade (orca worktree list --environment hans-mini)"},
         {"id": "ablage:fremd", "soll": "C:/ks/Bau_System.fremd", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Orca-Projekte/Pfade"}
       ],
+      "pfade": [
+        {"id": "pfad:hauptklon", "art": "ordner", "soll": "C:/ks/Bau_System", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md Zeile 65; Hauptplan BAUPLAN_SYS-RECHNERVERBUND-01.md Z7-Abnahme (Hauptklon C:/ks/Bau_System)"}
+      ],
       "zusaetze": []
     },
     "razer": {
       "ablage_ort": [
         {"id": "ablage:worktrees", "soll": null, "quelle": "ungemessen: orca worktree list --environment razer (Razer nicht erreichbar, B_inventur.md 2.3); Klon-Ordner C:\\ks\\Bau_System steht in config/rechner.json"},
         {"id": "ablage:fremd", "soll": null, "quelle": "ungemessen: orca repo list --environment razer (Razer nicht erreichbar, B_inventur.md 2.3)"}
+      ],
+      "pfade": [
+        {"id": "pfad:hauptklon", "art": "ordner", "soll_aus": "config/rechner.json:klon", "quelle": "config/rechner.json razer.klon (RV-3-Daten, am Razer nie gemessen)"}
       ],
       "zusaetze": []
     }

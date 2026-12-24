@@ -217,7 +217,8 @@ def test_faelle_je_rolle_bewahrt_ab_reihenfolge_und_resume(tmp_path):
 
     journal = tmp_path / 'journal'
     first = fahren(root, journal, adapter, faelle_je_rolle={'plan': 3}, budget_usd=1.15)
-    assert len(calls) == 2 and first['stoppgrund']
+    # Hans 2026-12-22, Kommentar 7930637355: costs no longer truncate selection.
+    assert len(calls) == 6 and first['stoppgrund'] is None
     resumed = fahren(root, journal, adapter, faelle_je_rolle={'plan': 3})
     order = manifest['rollen']['plan']['reihenfolge'][:3]
     assert calls == [(fid, cli) for i, fid in enumerate(order)

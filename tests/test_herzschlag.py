@@ -292,6 +292,101 @@ def test_b3_leerer_kommentar_gefiltert(welt, text):
     assert welt.zeilen()[0]["grund"] == "leer"
 
 
+# ---------------------------------------------------------------- #5205: umgezogene Halt-Protokolle
+
+UMGEZOGENES_PROTOKOLL = (
+    "## Halt-Protokoll 2026-12-20 (ticket-3119) \u2014 sonstig \u00b7 aus\n"
+    "Frage: W-HT-8 Messung OpenCode\n"
+    "Wahl: Test\n"
+    "Grund: W-HT-8 Messung OpenCode\n"
+    "R\u00fcckholweg: Testzeile kennzeichnen\n"
+    "Gegencheck: entf\u00e4llt, weil kein Grund\n"
+    "Verworfen: keine\n"
+    "Zustand: offen\n"
+    "Herkunft: #1872 \u00b7 https://github.com/Hans-Henschel/kalter-stern/"
+    "issues/1872#issuecomment-7264544672 \u00b7 angelegt 2026-11-30"
+)
+
+
+@pytest.mark.parametrize("zeilenende", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_t5205_1_umgezogenes_aus_protokoll_gefiltert(welt, capsys, zeilenende):
+    """Fehler: ein umgezogenes aus-Protokoll weckt trotz fremder Endmarke den Chat."""
+    from absender_vormerkung import sitzungsmarke
+    text = "\n \n" + UMGEZOGENES_PROTOKOLL + sitzungsmarke("ses-fremd")
+    welt.kommentar(text.replace("\n", zeilenende))
+    assert hz.kommentar_zustellen(**hz._ereignis_felder()) == (0, "gefiltert")
+    assert welt.aufrufe() == []
+    [zeile] = welt.zeilen()
+    assert (zeile["ergebnis"], zeile["grund"], zeile["marke"]) == (
+        "gefiltert", "umgezogenes_protokoll", "fremd")
+    assert "gefiltert (umgezogenes_protokoll)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("text", [
+    UMGEZOGENES_PROTOKOLL.split("\nHerkunft:")[0],
+    UMGEZOGENES_PROTOKOLL.replace("\u00b7 aus\n", "\u00b7 semi\n"),
+    UMGEZOGENES_PROTOKOLL.replace("\u00b7 aus\n", "\u00b7 an\n"),
+    UMGEZOGENES_PROTOKOLL.replace(
+        "## Halt-Protokoll 2026-12-20 (ticket-3119) \u2014 sonstig \u00b7 aus",
+        "## Handgriff-Vorbereitung 2026-12-20 (ticket-3119)"),
+    "Bericht mit zitiertem Protokoll\n" + UMGEZOGENES_PROTOKOLL,
+    UMGEZOGENES_PROTOKOLL.split("\nHerkunft:")[0] + "\nGrund: Herkunft: #1",
+    UMGEZOGENES_PROTOKOLL.split("\nHerkunft:")[0] + "\n\n" + UMGEZOGENES_PROTOKOLL,
+    UMGEZOGENES_PROTOKOLL + "\nBitte die neue Frage beantworten.",
+    UMGEZOGENES_PROTOKOLL.replace("\nHerkunft:", "\nBitte pruefen.\nHerkunft:"),
+], ids=["ohne-herkunft", "semi", "an", "handgriff", "bericht", "herkunft-im-feld",
+        "zitat-im-frischen", "frage-angehaengt", "freitext-dazwischen"])
+def test_t5205_2_andere_kommentare_werden_zugestellt(welt, text):
+    """Fehler: der neue Filter verschluckt echte Protokolle, Handgriffe oder Berichte."""
+    welt.kommentar(text)
+    assert hz.main(["ereignis"]) == 0
+    assert len(welt.gesendet()) == 1
+    [zeile] = welt.zeilen()
+    assert (zeile["ergebnis"], zeile["grund"]) == ("gesendet", None)
+
+
+def test_t5205_3_echte_schreiber_form_gefiltert(welt, monkeypatch):
+    """Fehler: der Leser erkennt die Form des echten Umzug-Schreibers nicht."""
+    import halte_tafel as ht
+    texte = []
+
+    def schreiben(ziel, text, art, ausgabe):
+        assert (ziel, art) == ("3119", "Halt-Protokoll")
+        texte.append(text)
+        ausgabe["kommentar_nr"] = "5205"
+        return 0
+
+    # Nur die gh-Grenzen ersetzen; Textbildung bleibt der echte Schreiber.
+    monkeypatch.setattr(ht, "_ziel_pruefen", lambda quelle, ziel: None)
+    monkeypatch.setattr(ht, "_kommentare_lesen", lambda ziel: ([], None))
+    monkeypatch.setattr(ht, "_schreiben_mit_marke", schreiben)
+    quelle = {
+        "art": "protokoll", "schluessel": "sonstig", "stellung": "aus",
+        "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1872#issuecomment-111",
+        "datum": "2026-11-30",
+        "felder": {"Frage": "Messung", "Wahl": "Test", "Grund": "Messung",
+                   "R\u00fcckholweg": "Kennzeichnen", "Gegencheck": "Kein Grund",
+                   "Verworfen": "keine"},
+    }
+    ht.ziel_zeile_anlegen("1872", quelle, "3119")
+    [text] = texte
+    welt.kommentar(text)
+    assert hz.main(["ereignis"]) == 0
+    assert welt.aufrufe() == []
+    [zeile] = welt.zeilen()
+    assert (zeile["ergebnis"], zeile["grund"]) == ("gefiltert", "umgezogenes_protokoll")
+
+
+def test_t5205_4_trocken_filtert_ohne_versand_und_protokoll(welt, capsys):
+    """Fehler: trocken entscheidet anders als ereignis oder schreibt beim Filtern."""
+    from absender_vormerkung import sitzungsmarke
+    welt.kommentar(UMGEZOGENES_PROTOKOLL + sitzungsmarke("ses-fremd"))
+    assert hz.main(["trocken"]) == 0
+    assert "wuerde gefiltert (umgezogenes_protokoll)" in capsys.readouterr().out
+    assert welt.aufrufe() == []
+    assert welt.zeilen() == []
+
+
 def _workflow():
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 

@@ -201,6 +201,13 @@ class _KontraLauf:
 
 
 def _kontra_treue(monkeypatch, tmp_path, plan_docs):
+    # Import-Git gehoert nicht zum Motor: vor Fake UND temporaerer Umgebung laden,
+    # damit importierte Modul-Konstanten keinen spaeter entfernten tmp-Ort behalten.
+    kontra._docwacht_kern_lokal()
+    # Grundlagen-Traeger und Runtime nach tmp: sonst zaehlt der CLI-Fake
+    # wurzeln.runtime_pfad(REPO_ROOT)s echte Ticket-Git-Lesung als Motor-Aufruf.
+    monkeypatch.setattr(kontra, "REPO_ROOT", tmp_path)
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path))
     lauf = _KontraLauf()
 
     class Ergebnis:
@@ -696,6 +703,11 @@ def test_beispiel_7_starter_reicht_mehrere_test_pfade_in_reihenfolge_durch(
     --test-path B/tests/b.py` in dieser Reihenfolge."""
     bau = tmp_path / "baum"
     a, b = bau / "tests" / "a.py", bau / "tests" / "b.py"
+    # #5342: der Starter prueft jeden --test-path auf Existenz im Bau-Ordner;
+    # die beiden Dateien sind Eingaben des Beispiels, also hier anlegen.
+    a.parent.mkdir(parents=True, exist_ok=True)
+    a.write_text("def test_a():\n    assert True\n", encoding="utf-8")
+    b.write_text("def test_b():\n    assert True\n", encoding="utf-8")
     argv = _starter_argv(tmp_path, [a, b])
     rc, aufrufe = _starter_lauf(monkeypatch, argv)
 
@@ -942,6 +954,8 @@ class _Prozesse:
 
 
 def _lauf(monkeypatch, state, prozesse, **run_kw):
+    # Papier liegt in dieser Testwelt bewusst im ignorierten Wegwerf-Checkpoint-Baum.
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(Path(state["checkpoint_db"]).parent))
     monkeypatch.setattr(gp, "_current_head_sha", lambda cwd: "deadbeef")
     with patch.object(subprocess, "run", side_effect=prozesse):
         return gp.run(state, **run_kw)
@@ -1022,6 +1036,8 @@ def _antwort_halt_lauf(berichte, cp_dir, state_out, monkeypatch):
     Muster `_voller_lauf` aus `tests/test_graph_treue_beispiele.py`, mit
     Zustandsdatei. Die Plan-Papiere liegen (vorhanden, lesbar) unter
     `_runtime/_pytest/` im Worktree."""
+    # Diese vorhandenen Wegwerf-Papiere liegen im eigenen Worktree, nicht im Partner-Ticket.
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(REPO_ROOT))
     papier_rel = "_runtime/_pytest/%s" % berichte.welle_id
     konzept_rel, haupt_rel = papier_rel + "/KONZEPT_X.md", papier_rel + "/BAUPLAN_X.md"
     _schreibe(REPO_ROOT, konzept_rel, _KONZEPT)

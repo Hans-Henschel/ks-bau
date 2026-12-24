@@ -103,8 +103,33 @@ Preisaenderung wirkt erst, wenn diese Tabelle nachgezogen wird."""
 #: `stufen` ist die Reihenfolge der Langfuse-Tiers: die erste ist die
 #: Standard-Stufe (isDefault, priority 0, keine Bedingung).
 MODELLE = {
+    "claude-opus-5-6": {
+        "quelle": PREISQUELLE, "abruf": "2026-12-21",
+        "stufen": [
+            {"name": "Standard", "bedingung": None, "preise": {
+                "eingabe": 4.0, "ausgabe": 20.0,
+                "cache_lesen": 0.20,
+                "cache_schreiben_5m": 5.0, "cache_schreiben_1h": 8.0}},
+        ],
+    },
+    "claude-sonnet-5-6": {
+        "quelle": PREISQUELLE, "abruf": "2026-12-21",
+        "stufen": [
+            {"name": "Standard", "bedingung": None, "preise": {
+                "eingabe": 2.0, "ausgabe": 10.0,
+                "cache_lesen": 0.10,
+                "cache_schreiben_5m": 2.5, "cache_schreiben_1h": 4.0}},
+        ],
+    },
     "claude-opus-5-5": {
         "quelle": PREISQUELLE, "abruf": ABRUF_DATUM,
+        # historisch (#5277, Befund 2 Audit c58defa00d23): 5.5 ist aus dem
+        # Register (FAMILIEN_ALLOWLIST) raus, bleibt in der Tabelle, weil
+        # `preise_abrufen`/`taeglich` die alten Kennungen weiter bedienen —
+        # Namen alter Laeufe und bestehende Langfuse-Definitionen. Die
+        # Deckungspflicht in `_register_modelle` gilt nur fuer die
+        # nicht-historischen Eintraege.
+        "historisch": True,
         "stufen": [
             {"name": "Standard", "bedingung": None, "preise": {
                 "eingabe": 4.0, "ausgabe": 20.0,
@@ -114,6 +139,8 @@ MODELLE = {
     },
     "claude-sonnet-5-5": {
         "quelle": PREISQUELLE, "abruf": ABRUF_DATUM,
+        # historisch (#5277, Befund 2): s. Kommentar bei claude-opus-5-5.
+        "historisch": True,
         "stufen": [
             {"name": "Standard", "bedingung": None, "preise": {
                 "eingabe": 2.0, "ausgabe": 10.0,
@@ -231,9 +258,9 @@ def _anfrage(methode, pfad, umg, koerper=None):
                     umg["LANGFUSE_SECRET_KEY"])).encode("utf-8")).decode("ascii")}
     if daten is not None:
         kopf["Content-Type"] = "application/json"
-    anfrage = urllib.request.Request(url, data=daten, headers=kopf, method=methode)
+    anfrage = urllib.request.Request(url, data=daten, headers=kopf, method=methode)  # noqa: S310 - Langfuse-Endpunkt aus eigener Umgebung
     try:
-        with urllib.request.urlopen(anfrage, timeout=HTTP_ZEITGRENZE_S) as antwort:
+        with urllib.request.urlopen(anfrage, timeout=HTTP_ZEITGRENZE_S) as antwort:  # noqa: S310 - Langfuse-Endpunkt aus eigener Umgebung
             roh = antwort.read()
             return antwort.status, (json.loads(roh.decode("utf-8")) if roh else None)
     except urllib.error.HTTPError as exc:
@@ -300,8 +327,13 @@ def _register_modelle():
                          "Anthropic-Modelle — Abbruch.\n")
         return None
     tabelle = set(MODELLE)
+    # Deckungspflicht NUR fuer die nicht-historischen Eintraege (#5277, Befund 2
+    # Audit c58defa00d23): die mit `historisch: True` markierten 5.5-Preise
+    # bleiben in der Tabelle (preise_abrufen/taeglich bedienen alte Kennungen
+    # weiter), zaehlen aber nicht als "ohne Register".
+    nicht_historisch = {n for n, info in MODELLE.items() if not info.get("historisch")}
     fehlt = [n for n in namen if n not in tabelle]
-    tot = sorted(tabelle - set(namen))
+    tot = sorted(nicht_historisch - set(namen))
     if fehlt or tot:
         sys.stderr.write(
             "[LANGFUSE-MODELLE] Tabelle und Register laufen auseinander "
@@ -722,8 +754,8 @@ def _oeffentlich_holen(url):
     # 10 s Socket-Inaktivitaet wie Langfuse-HTTP (HTTP_ZEITGRENZE_S):
     # Audit Runde 1: haengende Quelle blockiert sonst jeden Tagesbericht.
     # Keine Gesamt-Laufzeitgrenze; empfangene Bytes sind Lebenszeichen.
-    anfrage = urllib.request.Request(url, headers={"User-Agent": PREISABRUF_USER_AGENT})
-    with urllib.request.urlopen(anfrage, timeout=HTTP_ZEITGRENZE_S) as antwort:
+    anfrage = urllib.request.Request(url, headers={"User-Agent": PREISABRUF_USER_AGENT})  # noqa: S310 - Feste oeffentliche Preisquellen OPENCODE_URL, MODELSDEV_URL und MOAT_URL
+    with urllib.request.urlopen(anfrage, timeout=HTTP_ZEITGRENZE_S) as antwort:  # noqa: S310 - Feste oeffentliche Preisquellen OPENCODE_URL, MODELSDEV_URL und MOAT_URL
         text = antwort.read().decode("utf-8")
     return text if url == MOAT_URL else json.loads(text)
 

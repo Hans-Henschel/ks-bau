@@ -79,6 +79,12 @@ def _gh_json_fake(antworten, *, check_runs=None):
     return gh_json
 
 
+@pytest.fixture(autouse=True)
+def _bedingte_check_runs(monkeypatch):
+    # E1: Check-Runs verlassen _gh_json; kein echtes gh in dieser Testwelt.
+    monkeypatch.setattr(wm, "_gh_bedingt", lambda *a, **k: ({"check_runs": []}, True, ""))
+
+
 # ---------------------------------------------------------------- Test 29
 
 def test_pflichtcheck_rot_beendet_warten_mit_namen(tmp_path, monkeypatch):

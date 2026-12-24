@@ -95,7 +95,7 @@ def _autor(k):
     return (a.get("login") if isinstance(a, dict) else None) or "?"
 
 
-def _ein_ticket(t, seit):
+def _ein_ticket(t, seit, historie=None):
     """(eintrag oder None, warnung oder None, kennungen) fuer ein gelesenes Ticket; ValueError = nicht lesbar."""
     nr = t["number"]
     marken = [l["name"] for l in t.get("labels") or []]
@@ -106,7 +106,7 @@ def _ein_ticket(t, seit):
 
     kommentare = t.get("comments") or []
     kennungen = [_kommentar_kennung(k) for k in kommentare]
-    zustand, _ort, inhalt = wm.wartet_zeile(t.get("body"), kommentare)
+    zustand, _ort, inhalt = wm.wartet_zeile(t.get("body"), kommentare, historie=historie)
     if zustand != wm.OFFEN:
         if hat and not aktiv:
             warnung = (f"WARNUNG: #{nr}: Marke {wm.MARKE} gesetzt, juengste Zeile ist "
@@ -141,7 +141,8 @@ def liste(gh, seit=None):
         nr = t.get("number", "?") if isinstance(t, dict) else "?"
         try:
             wm._lesbar(t)
-            eintrag, warnung, _kennungen = _ein_ticket(t, seit)
+            historie = wm.historie_fuer(gh, nr, t.get("body"), t.get("comments"))
+            eintrag, warnung, _kennungen = _ein_ticket(t, seit, historie=historie)
         except (SystemExit, OSError, ValueError) as exc:
             erg.fehler.append((nr, f"nicht lesbar: {wm._ursache(exc)}"))
             continue

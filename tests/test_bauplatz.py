@@ -6,7 +6,10 @@ damit dieselbe Lebenszeichen- und Taktformel ohne minutenlangen Test beobachtbar
 ist. Kein Produkt-Timer; die echten Konstanten 5 s / 300 s pinnt
 test_produktwerte_takt_und_lebenszeichen.
 V5: Nachbardatei/Lastprobe bleibt dem Delegator; Auftrag erlaubt nur diese Datei.
-Vorab gefangene Fehler T1-T16: siehe TESTLISTE; kein vorhandener Bauplatz-Test.
+Vorab gefangene Fehler T1-T18: siehe TESTLISTE; kein vorhandener Bauplatz-Test.
+E1c (Beispiel 15, Befund 196): freigeben --fuer <B> --erzwingen --grund loeschte
+bisher den Warteplatz einer fremden lebenden Sitzung; jetzt Exit 2 mit Hinweis,
+nur --warteplatz loest ihn (Ereignis erzwungen mit Vermerk Warteplatz, Zeile).
 Runde 3: Bereinigung durch einen weiter Wartenden hielt die "frei"-Zeile bis
 zum Verlassen der Warteschleife zurueck (spaeter-Liste); erwartet wird die Zeile
 im selben Takt. Langsamer Erstversand beim Anstellen darf die Uebernahme im
@@ -16,6 +19,13 @@ test_graph_teile_beispiele.py (Graph-Bauplatz, keine Sitzungs-Platz-Sperre).
 Nachbesserung Pruefrunde 1: erzwungener Eingriff gegen einen Warteplatz bleibt
 im Protokoll und zaehlt in auswerten; eine eigene Belegung vor einer aktiven
 mess-Spitze ist Exit 2 statt eines unendlichen Selbst-Staus.
+Code-Review E1c: (cr-1) --warteplatz loest nur wartet-Eintraege, ein inzwischen
+belegter Eintrag ist Exit 2 mit Hinweis; (cr-2) Zeile "Warteplatz geloest"
+statt "frei"; (cr-3) ein laufender Warte-Aufruf eines per --warteplatz
+geloesten Platzes reiht sich nicht neu ein und endet mit Exit 6.
+Audit E1c Runde 2 (cr-e24889576e8a-36c3dd6-1): --warteplatz beschraenkt die
+Kandidaten auf wartet-Eintraege, auch wenn dasselbe Ticket an derselben Stelle
+einen belegten Eintrag hat; Ziel ist die kleinste wartende Nummer.
 Merge-Queue PR #5092: Ursache des Wacklers war nicht der Versand-Beginn (die
 Test-Versandfunktion schreibt die Zeile erst nach der Barriere, die Fertig-Marke
 jetzt zusaetzlich danach), sondern ein ungesperrter Lese-Handle des Tests auf
@@ -62,6 +72,7 @@ TESTLISTE = {
     "T15": "lebender fremder Halter geschuetzt, Zwang mit Grund",
     "T16": "Wochen/Intervalle/Exit4/Zwang/seit/offene Intervalle",
     "T17": "Beispiel 14: Uebergabe an ruhenden Wartenden, C wartet, B Exit 4",
+    "T18": "Beispiel 15: fremder lebender Warteplatz nur mit --warteplatz",
 }
 # Jeder Aufruf bleibt ein echter Python-Unterprozess. Nur der Bildname an der
 # OS-Grenze wird fuer die echten langlebigen Python-Sitzungen als Agent benannt;
@@ -952,25 +963,185 @@ def test_erzwungener_eingriff_gegen_warteplatz_bleibt_im_protokoll(w):
     # Einwand Pruefrunde 1 (claude): freigeben --fuer --erzwingen --grund gegen
     # einen nur wartenden, lebenden Eintrag verlor Aufrufer-Ticket, "erzwungen"
     # und den Grund im Protokoll und wurde in auswerten nicht gezaehlt.
+    # E1c: der lebende fremde Warteplatz braucht jetzt den ausdruecklichen
+    # Schalter --warteplatz (ohne ihn Exit 2, s. test_T18).
     a, c, planner = [w.session() for _ in range(3)]
     assert w.run(a, 'belegen', 'bau')[0] == 0
     assert w.run(c, 'belegen', 'bau', '--nicht-warten', ticket=4505)[0] == 3
+    before_lines = len(w.sent_lines())
     rc, out, err = w.run(planner, 'freigeben', 'bau', '--fuer', '4505', '--erzwingen',
-                         '--grund', 'bewusst', ticket=1358)
+                         '--grund', 'bewusst', '--warteplatz', ticket=1358)
     assert rc == 0, (out, err)
     e = next(e for e in w.events() if e['ereignis'] == 'erzwungen')
     assert e['aufrufer_ticket'] == 1358 and e['grund'] == 'bewusst'
     assert e['halter_lebte'] is True and e['von_warteplatz'] is True
     assert not w.show()['bau']['wartende']
     assert w.show()['bau']['halter']['halter']['pid'] == a.pid
-    # Der Warteplatz war kein Halter: keine falsche "frei"-Zeile, keine
-    # Doppelbelegung, aber der bewusste Eingriff ist gezaehlt.
-    assert not any(' Stelle bau frei' in t for t in w.sent_lines())
+    # Cr-2: der Warteplatz war kein Halter; die Zeile nennt "Warteplatz
+    # geloest" statt "frei", keine Doppelbelegung, der Eingriff ist gezaehlt.
+    lines = w.sent_lines()[before_lines:]
+    assert any(' Stelle bau Warteplatz geloest (#4505, erzwungen: bewusst)' in t
+               and t.endswith(' \u2014 bauplatz') for t in lines), lines
+    assert not any(' Stelle bau frei' in t for t in lines), lines
     rc, out, err = w.run(None, 'auswerten', '--seit', '2000-01-01', '--json')
     assert rc == 0, err
     rows = json.loads(out)
     assert sum(r['erzwungen'] for r in rows) == 1
     assert sum(r['doppelbelegungen'] for r in rows) == 0
+
+
+def test_T18(w):
+    # Beispiel 15 (E1c, Befund 196): --fuer <B> --erzwingen --grund gegen den
+    # Warteplatz einer fremden lebenden Sitzung wird mit Exit 2 und Hinweis
+    # abgewiesen (kein Ereignis "erzwungen", Warteplatz bleibt); mit
+    # --warteplatz geloest (Ereignis erzwungen mit Vermerk Warteplatz, Zeile an
+    # #1358, keine Doppelbelegung); tote Sitzung ohne Schalter loesbar.
+    a, b, dead = [w.session() for _ in range(3)]
+    assert w.run(a, 'belegen', 'bau', ticket=4567)[0] == 0
+    waiter = w.start(b, 'belegen', 'bau', ticket=4505)
+    nr_b = w.queue(1)['bau']['wartende'][0]['nr']
+    w.stop(waiter)  # Warteplatz gehoert der lebenden Sitzung b
+    assert until(lambda: next((e for e in w.show()['bau']['wartende']
+                               if e['ticket'] == 4505 and e['aktiv']), None),
+                 'Warteplatz der lebenden Sitzung nicht aktiv')['nr'] == nr_b
+    sent_before = len(w.sent_lines())
+    rc, out, err = w.run(a, 'freigeben', 'bau', '--fuer', '4505', '--erzwingen',
+                         '--grund', 'x', ticket=4567)
+    assert rc == 2, (out, err)
+    text = out + err
+    assert f'Warteplatz nr {nr_b} von #4505' in text, text
+    assert 'Belegung von #4567?' in text, text
+    assert not any(e['ereignis'] == 'erzwungen' for e in w.events())
+    view = w.show()['bau']
+    assert view['halter']['ticket'] == 4567
+    assert [e['nr'] for e in view['wartende']] == [nr_b]
+    assert len(w.sent_lines()) == sent_before
+    rc, out, err = w.run(None, 'auswerten', '--seit', '2000-01-01', '--json')
+    assert rc == 0, err
+    rows = json.loads(out)
+    assert sum(r['erzwungen'] for r in rows) == 0
+    assert sum(r['doppelbelegungen'] for r in rows) == 0
+    # Mit --warteplatz geloest: Ereignis, Zeile, A haelt weiter.
+    rc, out, err = w.run(a, 'freigeben', 'bau', '--fuer', '4505', '--erzwingen',
+                         '--grund', 'x', '--warteplatz', ticket=4567)
+    assert rc == 0, (out, err)
+    e = next(e for e in w.events() if e['ereignis'] == 'erzwungen')
+    assert e['nr'] == nr_b and e['grund'] == 'x' and e['aufrufer_ticket'] == 4567
+    assert e['von_warteplatz'] is True and e['halter_lebte'] is True
+    view = w.show()['bau']
+    assert view['halter']['ticket'] == 4567 and view['wartende'] == []
+    lines = w.sent_lines()[sent_before:]
+    assert any(' Stelle bau Warteplatz geloest (#4505, erzwungen: x)' in t
+               and t.endswith(' \u2014 bauplatz') for t in lines), lines
+    assert not any(' Stelle bau frei' in t for t in lines), lines
+    rc, out, err = w.run(None, 'auswerten', '--seit', '2000-01-01', '--json')
+    assert rc == 0, err
+    rows = json.loads(out)
+    assert sum(r['erzwungen'] for r in rows) == 1
+    assert sum(r['doppelbelegungen'] for r in rows) == 0
+    # Fremder Warteplatz mit toter Sitzung bleibt ohne Schalter loesbar.
+    assert w.run(dead, 'belegen', 'bau', '--nicht-warten', ticket=4509)[0] == 3
+    w.stop(dead)
+    rc, out, err = w.run(a, 'freigeben', 'bau', '--fuer', '4509', ticket=4567)
+    assert rc == 0, (out, err)
+    ende = next(e for e in w.events()
+                if e['ereignis'] == 'warte-ende' and e['ticket'] == 4509)
+    assert ende['grund'] == 'Halter tot'
+    assert w.show()['bau']['wartende'] == []
+    # --warteplatz ohne --fuer ist Eingabefehler Exit 2.
+    rc, out, err = w.run(a, 'freigeben', 'bau', '--warteplatz', ticket=4567)
+    assert rc == 2 and '--warteplatz braucht --fuer' in (out + err)
+
+
+def test_warteplatz_schalter_loest_nur_einen_wartenden_eintrag(w):
+    # Code-Review E1c cr-1: --warteplatz darf nur einen Eintrag im Zustand
+    # wartet loesen. Ist das Ziel inzwischen belegt (Uebergabe im
+    # Sekundenfenster), endet der Aufruf mit Exit 2 und Hinweis statt einer
+    # stillen Zwangs-Freigabe der Belegung.
+    a, b = w.session(), w.session()
+    assert w.run(a, 'belegen', 'bau', ticket=4567)[0] == 0
+    assert w.run(b, 'belegen', 'bau', '--nicht-warten', ticket=4505)[0] == 3
+    # A gibt frei: B uebernimmt den Platz (belegt).
+    assert w.run(a, 'freigeben', 'bau', ticket=4567)[0] == 0
+    assert w.show()['bau']['halter']['ticket'] == 4505
+    before_events = len(w.events())
+    before_lines = len(w.sent_lines())
+    rc, out, err = w.run(a, 'freigeben', 'bau', '--fuer', '4505', '--erzwingen',
+                         '--grund', 'x', '--warteplatz', ticket=4567)
+    assert rc == 2, (out, err)
+    text = out + err
+    assert 'Eintrag ist inzwischen belegt' in text, text
+    assert 'ohne --warteplatz erneut aufrufen' in text, text
+    assert w.show()['bau']['halter']['ticket'] == 4505
+    assert not any(e['ereignis'] == 'erzwungen' for e in w.events())
+    assert len(w.events()) == before_events
+    assert len(w.sent_lines()) == before_lines
+
+
+def test_warteplatz_schalter_trifft_den_wartenden_statt_des_belegten_eintrags(w):
+    # Audit E1c Runde 2 (cr-e24889576e8a-36c3dd6-1): --warteplatz meint den
+    # Warteplatz, auch wenn dasselbe Ticket an derselben Stelle zusaetzlich
+    # einen belegten Eintrag hat. S1 (#4505) haelt bau, S2 (#4505, andere
+    # Sitzung) wartet; --fuer 4505 --erzwingen --grund x --warteplatz muss S2s
+    # Warteplatz loesen (nicht an S1s Belegung scheitern und erst recht nicht
+    # S1s Belegung per Zwang loesen); S1 haelt weiter, keine Doppelbelegung.
+    s1, s2, planner = [w.session() for _ in range(3)]
+    assert w.run(s1, 'belegen', 'bau', ticket=4505)[0] == 0
+    waiter = w.start(s2, 'belegen', 'bau', ticket=4505)
+    nr2 = w.queue(1)['bau']['wartende'][0]['nr']
+    w.stop(waiter)  # Warteplatz gehoert der lebenden Sitzung s2
+    assert until(lambda: next((e for e in w.show()['bau']['wartende']
+                               if e['ticket'] == 4505 and e['aktiv']), None),
+                 'Warteplatz der lebenden Sitzung nicht aktiv')['nr'] == nr2
+    sent_before = len(w.sent_lines())
+    rc, out, err = w.run(planner, 'freigeben', 'bau', '--fuer', '4505', '--erzwingen',
+                         '--grund', 'x', '--warteplatz', ticket=1358)
+    assert rc == 0, (out, err)
+    view = w.show()['bau']
+    assert view['halter']['ticket'] == 4505 and view['halter']['nr'] != nr2
+    assert view['halter']['halter']['pid'] == s1.pid
+    assert view['halter']['zustand'] == 'belegt'
+    assert view['wartende'] == []
+    e = next(e for e in w.events() if e['ereignis'] == 'erzwungen')
+    assert e['nr'] == nr2 and e['ticket'] == 4505 and e['stelle'] == 'bau'
+    assert e['von_warteplatz'] is True and e['halter_lebte'] is True
+    assert e['grund'] == 'x' and e['aufrufer_ticket'] == 1358
+    lines = w.sent_lines()[sent_before:]
+    assert any(' Stelle bau Warteplatz geloest (#4505, erzwungen: x)' in t
+               and t.endswith(' — bauplatz') for t in lines), lines
+    assert not any(' Stelle bau frei' in t for t in lines), lines
+    rc, out, err = w.run(None, 'auswerten', '--seit', '2000-01-01', '--json')
+    assert rc == 0, err
+    rows = json.loads(out)
+    assert sum(r['erzwungen'] for r in rows) == 1
+    assert sum(r['doppelbelegungen'] for r in rows) == 0
+
+
+def test_warteplatz_schalter_beendet_laufenden_warteaufruf_mit_exit_6(w):
+    # Code-Review E1c cr-3: ein laufender belegen-Aufruf, dessen Warteplatz
+    # per --warteplatz geloest wurde, reiht sich nicht neu ein; er erkennt
+    # das Ereignis und endet mit Exit 6 und der Meldung an den Aufrufer.
+    a, b, planner = [w.session() for _ in range(3)]
+    assert w.run(a, 'belegen', 'bau', ticket=4567)[0] == 0
+    waiter = w.start(b, 'belegen', 'bau', ticket=4505)
+    w.queue(1)
+    assert waiter.poll() is None
+    rc, out, err = w.run(planner, 'freigeben', 'bau', '--fuer', '4505', '--erzwingen',
+                         '--grund', 'x', '--warteplatz', ticket=1358)
+    assert rc == 0, (out, err)
+    try:
+        out, err = waiter.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        out, err = '', ''
+    assert waiter.returncode == 6, (out, err)
+    text = out + err
+    assert 'Warteplatz wurde von #1358 geloest: x' in text, text
+    view = w.show()['bau']
+    assert view['halter']['ticket'] == 4567
+    assert view['wartende'] == []
+    assert sum(1 for e in w.events() if e['ereignis'] == 'wartet') == 1
+    assert any(' Stelle bau Warteplatz geloest (#4505, erzwungen: x)' in t
+               for t in w.sent_lines())
 
 
 def test_halterin_bekommt_kein_zweites_belegen_im_selbststau_mit_mess_vorwart(w):

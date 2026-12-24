@@ -172,13 +172,13 @@ def _anfrage(methode: str, pfad: str, params: dict | None = None,
     if params:
         url += "?" + urllib.parse.urlencode(params)
     daten = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(url, data=daten, method=methode)
+    req = urllib.request.Request(url, data=daten, method=methode)  # noqa: S310 - _zugang prueft die konfigurierte Basis auf HTTP oder HTTPS
     req.add_header("Authorization", auth)
     req.add_header("Accept", "application/json")
     if daten is not None:
         req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as antwort:  # noqa: S310
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as antwort:  # noqa: S310 - _zugang prueft die konfigurierte Basis auf HTTP oder HTTPS
             text = antwort.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         raise SpurenBackendFehler("Langfuse %s %s -> HTTP %d" % (methode, pfad, exc.code)) from None

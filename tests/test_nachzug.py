@@ -606,7 +606,8 @@ def spur_welt(tmp_path, monkeypatch):
         else:
             assert args[:3] == ("issue", "view", "11")
             erwartet = "Gegenprobe: Issue abrufen #11"
-            antwort = {"title": "Kind", "state": "OPEN", "labels": [], "body": "",
+            # Echte gh-Antwort traegt number; seit W-FD-6 Runde 5 geprueft.
+            antwort = {"number": 11, "title": "Kind", "state": "OPEN", "labels": [], "body": "",
                        "comments": [{"body": "## Stand 2026-11-13\nFertig: Test gruen.\nWartet auf Hans: Nichts\n"}]}
         if log.exists():
             netz_schritte.append(log.read_text(encoding="utf-8").splitlines()[-1].endswith("Schritt: " + erwartet))
@@ -1367,6 +1368,50 @@ class Meldung:
 @pytest.fixture
 def meldung(tmp_path, monkeypatch):
     return Meldung(tmp_path, monkeypatch)
+
+
+def test_t5175_3_pruefer_ohne_marke_bericht_prozess_schweigt(meldung):
+    # V1: ein Hüllen-Test fuer --bericht und den stdin/stdout-Vertrag.
+    p = lauf(["--bericht"], {"cwd": str(meldung.ordner), "session_id": "s-5175",
+                            "agent_name": "ks-pruefer", "last_assistant_message": "ohne Marke"})
+    assert p.stdout == b""
+    assert "Maschinen-Rolle ks-pruefer: keine Meldung" in p.stderr.decode("utf-8")
+    assert meldung.sendungen() == meldung._spur() == []
+    assert not (Path(os.environ["KS_NACHZUG_MERK_ORDNER"])).exists()
+
+
+@pytest.mark.parametrize("rolle", ["ks-pruefer", "ks-maschine"])
+@pytest.mark.parametrize("text", [FERTIG, "ohne Marke"])
+def test_t5175_4_maschinen_auch_im_zweiten_durchlauf_stumm(meldung, capsys, rolle, text):
+    aus, err = meldung.bericht(capsys, text, agent_name=rolle, stop_hook_active=True)
+    assert aus == ""
+    assert meldung.sendungen() == meldung._spur() == []
+    assert f"Maschinen-Rolle {rolle}: keine Meldung" in err
+
+
+@pytest.mark.parametrize("extra", [{"agent_name": "build"}, {}, {"agent_name": None},
+                                  {"agent_name": ["ks-pruefer"]}, {"agent_name": {"name": "ks-pruefer"}},
+                                  {"agent_name": 42}])
+@pytest.mark.parametrize("weg", ["orca", "kommentar"])
+def test_t5175_5_echte_sitzung_und_nicht_text_unveraendert(meldung, capsys, extra, weg):
+    if weg == "kommentar":
+        _kommentar_weg(meldung)
+    aus, err = meldung.bericht(capsys, "ohne Marke", **extra)
+    assert json.loads(aus)["decision"] == "block"
+    assert "Marke zuerst" in json.loads(aus)["reason"]
+    assert err == ""
+    assert meldung.sendungen() == meldung._spur() == []
+    aus, err = meldung.bericht(capsys, FERTIG, stop_hook_active=True, **extra)
+    assert aus == err == ""
+    assert len(meldung.sendungen()) == (1 if weg == "orca" else 0)
+    assert len(meldung.auto_staende()) == 1
+    assert len(meldung.kommentare()) == (1 if weg == "kommentar" else 0)
+    if weg == "kommentar":
+        assert meldung.kommentare()[0][:3] == ["issue", "comment", "872"]
+    meldung.bericht(capsys, FERTIG, stop_hook_active=True, **extra)
+    assert len(meldung.sendungen()) == (1 if weg == "orca" else 0)
+    assert len(meldung.kommentare()) == (1 if weg == "kommentar" else 0)
+    assert len(meldung.auto_staende()) == 1
 
 
 @pytest.mark.parametrize("marke,text", [

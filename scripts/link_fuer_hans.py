@@ -664,7 +664,7 @@ def _eigener_server(port, schau):
         return False
     soll = kennung_text(kennung)
     try:
-        with urllib.request.urlopen("http://127.0.0.1:%d/%s" % (port, KENNUNG_DATEI), timeout=2) as r:
+        with urllib.request.urlopen("http://127.0.0.1:%d/%s" % (port, KENNUNG_DATEI), timeout=2) as r:  # noqa: S310 - Fester Loopback-Host und feste Kennungsdatei
             if r.read(len(soll) + 8).decode("utf-8", "replace").strip() != soll.strip():
                 return False
     except (OSError, ValueError):
@@ -896,9 +896,12 @@ def _server_starten(schau):
                              "gestartet." % PORT_DATEI_DIENST)
         if os.path.isdir(schau):
             _kennung_schreiben(schau, token)
+        # cwd ist das Dach des Schaufensters (dauerhaft), nicht das Schaufenster selbst und nicht der
+        # Ticket-Ordner des Aufrufers: Windows sperrt das Loeschen eines Arbeitsordners (#5245).
         p = subprocess.Popen(
             [sys.executable, "-m", "http.server", str(PORT_DATEI_DIENST), "--bind", "127.0.0.1", "--directory", schau],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd=os.path.dirname(os.path.abspath(schau)),
             creationflags=flags_verborgen(subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0,
             start_new_session=(os.name != "nt"))
         _zustand_schreiben(schau, p.pid, token)

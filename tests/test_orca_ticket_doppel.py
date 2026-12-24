@@ -482,8 +482,10 @@ def test_ticket_holen_haengt_parent_an_und_nennt_bei_gh_fehler_den_reparaturweg(
     assert "ABBRUCH:" not in text          # Befund 7: das Praefix setzt nur main(), einmal
 
 
-def test_eltern_ticket_vermischt_sich_nicht_mit_eltern_worktree(w, capsys):
-    """T17: `--eltern` (Ticket-Verweis im Titel) aendert `--parent-worktree` (Orca-Ordner) nicht."""
+def test_eltern_ticket_ohne_orca_eintrag_nimmt_starter(w, capsys):
+    """T17: ohne Orca-Eintrag des Eltern-Tickets bleibt der Starter das Ordner-Ziel."""
+    # Umbenannt aus test_eltern_ticket_vermischt_sich_nicht_mit_eltern_worktree (#5165): Eltern-Ticket MIT Orca-Eintrag wird jetzt Ordner-Ziel.
+    # Kein lokaler Ordner zu #3236: der GitHub-Verweis allein ist kein Orca-Selektor.
     w.offene_liste = liste()
     assert ot.main(["auf", "--titel", TITEL_3639, "--eltern", "3236", "--trotz", "3236"], naht=w) == 0
     create = orca_calls(w, "worktree", "create")[0]

@@ -58,3 +58,60 @@ def test_lade_rechner_laut_bei_fehlender_oder_kaputter_datei(tmp_path, inhalt):
         pfad.write_text(inhalt, encoding="utf-8")
     with pytest.raises(ValueError, match="Rechner-Daten"):
         runner_namen.lade_rechner(pfad)
+
+
+# --- #5324 Startbremse je Rechner: start_grenze_prozent + Pflicht-Begleitfeld start_grenze_grund ---
+
+_GRUND = "Hans 2026-12-22, #5324: Lastgrenze Mini 90 statt 80"
+
+
+def _fall_roh(**aend):
+    """Wie _fall, aber NaN bleibt NaN (json.dumps schreibt das Wort NaN, json.loads liest es)."""
+    return _fall(**aend)
+
+
+@pytest.mark.parametrize("wert", ["90", True, 0, 101, float("nan"), -5, float("inf"), None,
+                                  pytest.param(10**400, id="riesenzahl")])
+def test_start_grenze_prozent_ungueltig_laut(tmp_path, wert):
+    """Beispiel 4. Faengt: eine ungueltige Grenze (Text, bool, <= 0, > 100, NaN, unendlich) wird still
+    angenommen; NaN wuerde die Bremse still ausschalten. Faengt nicht: ob 90 fachlich passt."""
+    pfad = tmp_path / "rechner.json"
+    pfad.write_text(_fall_roh(start_grenze_prozent=wert, start_grenze_grund=_GRUND), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"a\.start_grenze_prozent"):
+        runner_namen.lade_rechner(pfad)
+
+
+@pytest.mark.parametrize("grund", [None, "", "   ", 5, ["x"]])
+def test_start_grenze_ohne_grund_laut(tmp_path, grund):
+    """Beispiel 8 (Z2: Abweichung nur mit Begruendung). Faengt: eine Grenze ohne nichtleeren Text im
+    Begleitfeld start_grenze_grund wird angenommen."""
+    pfad = tmp_path / "rechner.json"
+    aend = {"start_grenze_prozent": 90}
+    if grund is not None:
+        aend["start_grenze_grund"] = grund
+    pfad.write_text(_fall(**aend), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"a\.start_grenze_grund"):
+        runner_namen.lade_rechner(pfad)
+
+
+def test_start_grenze_gueltig_und_ohne_feld_braucht_keinen_grund(tmp_path):
+    """Beispiel 8, Gegenprobe. Faengt: der Grund wird auch ohne Grenze verlangt, oder eine gueltige
+    Grenze (int, float, genau 100) wird abgelehnt."""
+    for wert in (90, 90.5, 100):
+        pfad = tmp_path / f"r{wert}.json"
+        pfad.write_text(_fall(start_grenze_prozent=wert, start_grenze_grund=_GRUND), encoding="utf-8")
+        assert runner_namen.lade_rechner(pfad)["a"]["start_grenze_prozent"] == wert
+    pfad = tmp_path / "ohne.json"
+    pfad.write_text(_fall(), encoding="utf-8")
+    assert "start_grenze_prozent" not in runner_namen.lade_rechner(pfad)["a"]
+
+
+def test_echte_datei_hans_mini_90_mit_grund_andere_ohne():
+    """Beispiel 1/2 an der echten Datei. Faengt: hans-mini ohne 90 oder ohne Grund; ein anderer
+    Rechner mit eigener Grenze (Z1: alle anderen bleiben bei 80)."""
+    rechner = runner_namen.lade_rechner(DATEI)
+    assert rechner["hans-mini"]["start_grenze_prozent"] == 90
+    assert rechner["hans-mini"]["start_grenze_grund"].strip()
+    for name, eintrag in rechner.items():
+        if name != "hans-mini":
+            assert "start_grenze_prozent" not in eintrag

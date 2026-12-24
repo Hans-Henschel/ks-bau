@@ -44,6 +44,7 @@ from time import monotonic as _uhr_monotonic
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import oc_sitzung_art  # SYS-FIXDIENST-01: eine Quelle der Maschinen-Rollen
 import ruhe  # noqa: E402  (SYS-RUHE-01: Marken-Leser)
 from sitzung_rolle import (ROLLE_PLANER, ROLLEN_DELEGATOR, rolle_aus_auftragstext,
                           rolle_veraltet_aus_auftragstext, veraltet_zeile)  # noqa: E402
@@ -781,6 +782,10 @@ def _bericht(daten, *, start=None):
     if "agent_id" in daten:
         return
     if _kindlauf(daten):
+        return
+    rolle = daten.get("agent_name")
+    if isinstance(rolle, str) and rolle in oc_sitzung_art.OC_MASCHINEN_ROLLEN:
+        _protokoll_zeile(f"Maschinen-Rolle {rolle}: keine Meldung")
         return
     cwd = _cwd(daten)
     if os.environ.get(STILL_ENV) == "1" or _rolle(cwd) != "ticket":

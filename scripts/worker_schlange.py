@@ -127,9 +127,9 @@ def hhmm(d):
 # --- Mergify ----------------------------------------------------------------------------------------------------
 def transport_standard(url, kopf, zeit):
     """(Status, Kopfzeilen, Text); HTTP-Fehler sind eine Antwort, alles andere eine Ausnahme."""
-    anfrage = urllib.request.Request(url, headers=kopf)
+    anfrage = urllib.request.Request(url, headers=kopf)  # noqa: S310 - Mergify-API-Endpunkt aus eigener Konfiguration
     try:
-        with urllib.request.urlopen(anfrage, timeout=zeit) as r:
+        with urllib.request.urlopen(anfrage, timeout=zeit) as r:  # noqa: S310 - Mergify-API-Endpunkt aus eigener Konfiguration
             return r.status, dict(r.headers), r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         return exc.code, dict(exc.headers), exc.read().decode("utf-8", "replace")

@@ -178,6 +178,8 @@ def _strenges_subprocess_run(gesehen, schalter):
         elif befehl[1] == "api":
             out = json.dumps({"check_runs": [{"name": "ks-vortest", "status": "completed",
                                               "conclusion": "success", "id": 1}]})
+            if "-i" in befehl:
+                out = 'HTTP/2.0 200 OK\r\nEtag: "e1"\r\n\r\n' + out
         return subprocess.CompletedProcess(befehl, 0, out, "")
     return run
 

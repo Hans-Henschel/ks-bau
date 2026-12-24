@@ -4,7 +4,7 @@
 
 Wie lange wartete ein Start, wie lange arbeitete er danach? GL-7b zeigt beides
 je lokaler Einlass-Stelle getrennt, zusätzlich die Wartezeit wegen Rangfolge,
-Last und Einschwingen. GitHub-Läufe stehen nicht im lokalen Einlass-Log.
+Last, Einschwingen und eine belegte Sperre. GitHub-Läufe stehen nicht im lokalen Einlass-Log.
 
 ```text
 python scripts/wartezeit_auswertung.py
@@ -45,7 +45,14 @@ Grund auf stderr; leeres Log: Exit 0, „keine Laeufe“. Keine Ersatzrechnung.
 - Grund-Sekunden = Zyklen × importiertes `ZYKLUS_SEKUNDEN` (15 s,
   `startkoordination.py:101/:827/:835`); `ueber_schwelle` (Form 1) zählt wie
   `grenze`. Fehlender Grund-Key bedeutet kein solcher Zyklus.
-  Rest = gemessene Wartezeit minus Zyklus-Summen, nicht auf Gründe verteilt.
+  Ab GL-47 kommt optional `sperre_wartezeit_sekunden` hinzu, gemessen mit `time.time`.
+  `sperre_wartezeit_sekunden` ist festgelegt als Zeit aller wegen belegter Sperre verworfenen Versuche und Durchläufe, samt der dabei verworfenen Messung und der Pause. Ohne die Messzeit läge sie im Rest, und `wartezeit_auswertung.py` ließe den Lauf als unplausibel aus (T18).
+  Ohne Feld zählt die Sperrwartezeit als 0; ältere Zeilen werden wie bisher ausgewertet.
+  Text und JSON geben die Summe plausibler Sperrwartezeiten als `s_sperre` aus,
+  Prometheus als `ks_wartezeit_grund_sekunden{stelle,grund="sperre"}`.
+  Rest = gemessene Wartezeit minus Zyklus-Summen minus Sperrwartezeit,
+  nicht auf Gründe verteilt. Negative, nicht endliche oder die Gesamtwartezeit
+  übersteigende Sperrwartezeit macht die Grund-Zerlegung ebenfalls unplausibel.
   Rest < 0 oder > 15 s: `n_unplausibel`, aus **allen** Grund-Summen entfernt,
   Wartezeit-Quantile bleiben erhalten. Der rohe Rest dieser Läufe bleibt als
   `s_rest_unplausibel` im Text/JSON sichtbar. Auch negative Zykluswerte gelten

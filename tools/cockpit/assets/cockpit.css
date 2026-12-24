@@ -1,3 +1,104 @@
+/* W14 E2: nur Detail-Kopf/-Liste; Maße aus handgriffe.html/zusatz.css.
+   84px Alter, 3:2 Text/Warum, eine Kurzzeile (Schnittstelle W14), voller Text im Klick.
+   1000px Umschaltung aus Entwurf: Karten/Körper einspaltig, Menü zweispaltig;
+   600px ergänzt für 400px-Prüfung: Menü einspaltig, keine Daten werden versteckt. */
+.detail-kopf{margin-bottom:14px;position:relative}
+/* E2b: Kopf bleibt semantischer Container; nur Navigation eingerahmt,
+   Kennzahlen als eigene Reihe außerhalb dieses sichtbaren Rahmens (Entwurf). */
+.dk-navigation{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--panel)}
+.dk-zeile,.dk-nachbarn{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dk-zurueck,.alle-seiten>summary{border:1px solid var(--line);border-radius:7px;padding:6px 12px;background:var(--panel2);cursor:pointer}
+.dk-stand{margin-left:auto;font-size:11px;color:var(--muted)}
+.dk-nachbarn{margin-top:8px}.dk-nachbarn a{border:1px solid var(--line);border-radius:20px;padding:3px 11px;color:var(--muted);font-size:11.5px}
+.dk-nachbarn a[aria-current=page]{color:var(--info);border-color:var(--info);background:var(--info-bg)}
+.detail-kopf h1{font-size:18px;margin:12px 0}
+.dk-menue{position:absolute;z-index:10;left:14px;right:14px;top:48px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;padding:16px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 12px 30px #0008}
+.dk-menue h3{font-size:11px;text-transform:uppercase;color:var(--muted);margin:0 0 6px}.dk-menue a{display:block;padding:3px 0}.dk-menue p{color:var(--muted)}
+.dk-zahlen{display:grid;grid-template-columns:1fr 1fr 2fr;gap:14px;margin-top:14px}
+.dk-kennzahl,.dk-verteilung{border:1px solid var(--line);border-radius:9px;padding:14px;background:var(--panel)}
+.dk-kennzahl>span,.dk-verteilung h2{font-size:11px;text-transform:uppercase;color:var(--muted);margin:0 0 8px}
+.dk-kennzahl>b{display:block;font-size:38px;line-height:1.2}.dk-kennzahl small{display:block;color:var(--muted)}
+.dk-verteilung p,.dk-verteilung summary{font-size:11px;color:var(--muted)}
+.dk-altersbalken{display:flex;height:14px;border-radius:4px;overflow:hidden;background:var(--track)}
+.dk-altersbalken i{background:#5aa9ff}.dk-altersbalken i:nth-child(2){background:#4985c5}.dk-altersbalken i:nth-child(3){background:#35648f}.dk-altersbalken i:nth-child(4){background:#254464}.dk-altersbalken i:nth-child(5){background:var(--muted)}
+/* Kein zusätzlicher allgemeiner 12px-pb-Spalt zwischen Bedienung und Liste. */
+.teil-handgriffe>.pb{gap:0}
+.dl-bedienung{display:flex;align-items:end;gap:14px;flex-wrap:wrap;padding:0 0 12px;white-space:normal}
+.dl-bedienung label,.dl-ansichten{display:grid;gap:4px;font-size:11px;color:var(--muted)}
+.dl-bedienung input,.dl-bedienung select{box-sizing:border-box;width:190px;height:30px}
+.dl-ansichten>[role=group]{display:flex}
+.dl-ansichten button{height:30px;border-radius:0}
+.dl-ansichten button:first-child{border-radius:7px 0 0 7px}.dl-ansichten button:last-child{border-radius:0 7px 7px 0}
+.dl-bedienung input,.dl-bedienung select,.dl-bedienung button{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:6px 10px}
+.dl-bedienung button{cursor:pointer}.dl-bedienung [aria-pressed=true]{color:var(--info);border-color:var(--info);background:var(--info-bg)}
+.dl-zaehler{color:var(--muted);font-size:11px;align-self:center}.dl-sammel{margin-left:auto;display:flex;gap:6px}
+.dl-spalten{display:grid;grid-template-columns:84px minmax(0,3fr) minmax(0,2fr);gap:14px;padding:8px 14px;font-size:11px;text-transform:uppercase;color:var(--muted)}
+.dl-gruppe{border-top:1px solid var(--line)}
+.dl-gruppe>summary{display:flex;align-items:center;gap:12px;padding:10px 14px;background:#131b25;cursor:pointer}
+.dl-gruppe>summary::before{content:'▸';color:var(--muted)}.dl-gruppe[open]>summary::before{content:'▾'}
+.dl-nummer,.dl-feld-ticket,.dl-ticket{color:var(--info);font-weight:700}.dl-gruppentitel{min-width:0;overflow-wrap:anywhere}.dl-gruppe>summary small{margin-left:auto;color:var(--muted);white-space:nowrap}
+.dl-eintrag{border-top:1px solid var(--line-soft)}
+.dl-eintrag>summary{display:grid;grid-template-columns:84px minmax(0,3fr) minmax(0,2fr) auto;gap:14px;align-items:center;padding:10px 14px;cursor:pointer;list-style:none}
+.dl-gruppe>summary,.dl-eintrag>summary{list-style:none}.dl-gruppe>summary::-webkit-details-marker,.dl-eintrag>summary::-webkit-details-marker{display:none}
+.dl-alter{text-align:right;font-weight:700}.dl-kurz,.dl-warum{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.dl-warum,.dl-marke{font-size:11px;color:var(--muted)}
+.dl-marke{border:1px solid var(--line);border-radius:4px;padding:2px 5px}
+/* E3e: bestehende Schlüsselspalte beibehalten; Ellipse statt Überlauf.
+   Voller Schlüssel im title aus der Vorlage, keine Grenze für die Quelldaten. */
+.dl-ticket{display:none;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.detail-liste[data-ansicht=alter] .dl-ticket{display:block}
+.detail-liste[data-ansicht=alter] .dl-eintrag>summary{grid-template-columns:84px 80px minmax(0,3fr) minmax(0,2fr) auto}
+/* E3b: Seiten ohne Alter brauchen keine leere Altersspalte; minmax verhindert
+   Textüberlauf ohne Inhaltsgrenze. Bestehende Handgriffe-Regeln bleiben gleich. */
+/* Optionale Spalten entfallen unabhängig voneinander. 84px Alter / 80px
+   Schlüssel und 3:2 Text/Nebenfeld stammen aus dem bestehenden E2-Raster;
+   ohne Nebenfeld erhält der Text den Rest. Keine Inhalts-/Zeilengrenze. */
+.dl-spalten.dl-ohne-alter{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
+.dl-spalten.dl-ohne-neben{grid-template-columns:84px minmax(0,1fr)}
+.dl-spalten.dl-ohne-alter.dl-ohne-neben{grid-template-columns:minmax(0,1fr)}
+.detail-liste.dl-ohne-alter .dl-eintrag>summary{grid-template-columns:minmax(0,3fr) minmax(0,2fr) auto}
+.detail-liste.dl-ohne-neben .dl-eintrag>summary{grid-template-columns:84px minmax(0,1fr) auto}
+.detail-liste.dl-ohne-alter.dl-ohne-neben .dl-eintrag>summary{grid-template-columns:minmax(0,1fr) auto}
+.detail-liste.dl-ohne-alter[data-ansicht=alter] .dl-eintrag>summary{grid-template-columns:80px minmax(0,3fr) minmax(0,2fr) auto}
+.detail-liste.dl-ohne-neben[data-ansicht=alter] .dl-eintrag>summary{grid-template-columns:84px 80px minmax(0,1fr) auto}
+.detail-liste.dl-ohne-alter.dl-ohne-neben[data-ansicht=alter] .dl-eintrag>summary{grid-template-columns:80px minmax(0,1fr) auto}
+.dl-eintrag[open]>summary{background:var(--panel2)}
+.dl-volltext{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:14px 28px;border-left:3px solid var(--info);padding:10px 14px 16px;background:#0f151d;overflow-wrap:anywhere}
+.dl-volltext h3{font-size:11px;text-transform:uppercase;color:var(--muted);margin:0 0 6px}.dl-volltext p{white-space:pre-wrap;margin:0 0 12px}
+/* W14 E2: Volltext muss auch bei der beauftragten 400px-Breite umbrechen;
+   pre behält sonst lange Befehlszeilen ungebrochen und schiebt die Seite breit. */
+.dl-roh{background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:10px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+.dl-volltext footer{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:12px}.dl-original{margin-left:auto;border:1px solid var(--line);border-radius:6px;padding:5px 10px}
+.dl-status{border:1px solid var(--line);border-radius:12px;padding:2px 7px}.dl-tage,.dl-hinweis{color:var(--muted);font-size:11px}
+/* E4: verständlicher Text ohne Rohtext-Marke; Nummer über Titel wie im Entwurf.
+   3:2 bleibt das E2-Raster, keine Kürzung der Daten im aufgeklappten Teil. */
+/* E4: optionale Feld-Koordinaten 1/2 aus dem gewählten Wartenden-Bild;
+   Titel als volle Zeile darunter, Stand links breit statt neben leerem Titel. */
+.dl-volltext-spalten>.dl-felder{display:contents}
+.dl-volltext-spalten>.dl-titelbereich{grid-column:1/-1;grid-row:3}
+.dl-klartext .dl-kurz{white-space:normal;overflow-wrap:anywhere}
+.dl-klartext .dl-eintrag>summary{grid-template-columns:84px minmax(0,3fr) minmax(0,2fr)}
+@media(max-width:1000px){
+/* E4 (a): 64px Alter/Schlüssel aus dem vorhandenen schmalen E2-Raster;
+   optionale Spalten entfallen, Text behält den Rest statt 80px zu erben. */
+.detail-liste.dl-ohne-alter .dl-eintrag>summary{grid-template-columns:minmax(0,3fr) minmax(0,2fr) auto}
+.detail-liste.dl-ohne-neben .dl-eintrag>summary{grid-template-columns:64px minmax(0,1fr) auto}
+.detail-liste.dl-ohne-alter.dl-ohne-neben .dl-eintrag>summary{grid-template-columns:minmax(0,1fr) auto}
+.detail-liste.dl-ohne-alter[data-ansicht=alter] .dl-eintrag>summary{grid-template-columns:64px minmax(0,3fr) minmax(0,2fr) auto}
+.detail-liste.dl-ohne-neben[data-ansicht=alter] .dl-eintrag>summary{grid-template-columns:64px 64px minmax(0,1fr) auto}
+.detail-liste.dl-ohne-alter.dl-ohne-neben[data-ansicht=alter] .dl-eintrag>summary{grid-template-columns:64px minmax(0,1fr) auto}
+.dl-volltext-spalten>.dl-felder>section{grid-column:1!important;grid-row:auto!important}.dl-volltext-spalten>.dl-titelbereich{grid-row:auto}
+.dk-zahlen{grid-template-columns:1fr 1fr}.dk-verteilung{grid-column:1/-1}.dk-menue{grid-template-columns:repeat(2,minmax(0,1fr))}.dl-volltext{grid-template-columns:1fr}.dl-eintrag>summary{gap:8px;grid-template-columns:64px minmax(0,3fr) minmax(0,2fr) auto}}
+@media(max-width:600px){
+/* E4: Klartext-Grundraster vor den Varianten ohne Alter; deren breite
+   Textspalte muss auch bei gleicher Spezifität die Kaskade gewinnen. */
+.detail-liste.dl-klartext .dl-eintrag>summary{grid-template-columns:64px minmax(0,1fr)}
+/* E4: ohne Alter steht der Text in der breiten ersten Zelle; in der
+   flachen Gruppenansicht bleibt der Schlüssel darunter. Keine Daten versteckt. */
+.detail-liste.dl-ohne-alter .dl-eintrag>summary,.detail-liste.dl-ohne-alter.dl-ohne-neben .dl-eintrag>summary{grid-template-columns:minmax(0,1fr)}
+.detail-liste.dl-ohne-neben .dl-eintrag>summary,.detail-liste.dl-ohne-neben[data-ansicht=alter] .dl-eintrag>summary{grid-template-columns:64px minmax(0,1fr)}
+.detail-liste.dl-ohne-alter[data-ansicht=alter] .dl-eintrag>summary,.detail-liste.dl-ohne-alter.dl-ohne-neben[data-ansicht=alter] .dl-eintrag>summary{grid-template-columns:64px minmax(0,1fr)}
+.detail-liste.dl-ohne-alter:not([data-ansicht=alter]) .dl-kurz,.detail-liste.dl-ohne-alter:not([data-ansicht=alter]) .dl-warum,.detail-liste.dl-ohne-alter:not([data-ansicht=alter]) .dl-marke{grid-column:1}
+.detail-liste.dl-ohne-alter[data-ansicht=alter] .dl-warum,.detail-liste.dl-ohne-alter[data-ansicht=alter] .dl-marke{grid-column:2}
+.dk-zahlen{grid-template-columns:1fr}.dk-menue{grid-template-columns:1fr;position:static;margin-top:8px}.dk-stand{margin-left:0}.dl-gruppe>summary{flex-wrap:wrap}.dl-gruppe>summary small{margin-left:0}.dl-eintrag>summary,.detail-liste[data-ansicht=alter] .dl-eintrag>summary{grid-template-columns:64px minmax(0,1fr)}.detail-liste[data-ansicht=alter] .dl-kurz{grid-column:2;grid-row:1 / span 2}.detail-liste[data-ansicht=alter] .dl-ticket{grid-column:1;grid-row:2}.dl-warum,.dl-marke{grid-column:2}.dl-spalten{display:none}.dl-bedienung input,.dl-bedienung select{max-width:100%}.dl-sammel{margin-left:0}}
 /* W9-A: ht_tafel allein; Entwurf Runde 5 a Bereich 2, keine andere Kachel. */
 .ks-tafel-cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .tzs{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px}
@@ -93,6 +194,12 @@ html.mo-open{overflow:hidden}.mdl{display:none;position:fixed;inset:0;z-index:30
 .mdl-kind{font-size:10.5px;text-transform:uppercase;color:var(--info)}.mdl-head h3{margin:0;font-size:15.5px;flex:1;overflow-wrap:anywhere}
 .mdl-x{flex:none;width:30px;height:30px;border-radius:8px;border:1px solid var(--line);display:grid;place-items:center;font-size:20px;color:var(--muted);background:var(--panel)}
 .mdl-body{padding:14px 18px 18px;display:flex;flex-direction:column;gap:12px}.mdl-body h4{font-size:11px;text-transform:uppercase;color:var(--muted)}
+/* W14 E1: vorhandene Fenster-Abstände/Farben, keine Text- oder Höhenkappe. */
+.mdl-kernzeile{margin:0;color:var(--muted);overflow-wrap:anywhere}
+.mdl-langtext{border:1px solid var(--line);border-radius:8px;padding:12px}
+.mdl-langtext>summary{cursor:pointer;color:var(--info)}
+.mdl-langtext[open]>summary{margin-bottom:12px}
+.mdl-langtext>.txt{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 dl.kv{display:grid;grid-template-columns:170px minmax(0,1fr);gap:7px 14px;margin:0}dl.kv dt{color:var(--muted)}dl.kv dd{margin:0;overflow-wrap:anywhere}
 .txt{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.coms{list-style:none;padding:0;display:flex;flex-direction:column;gap:7px}.coms li{padding-left:10px;border-left:2px solid var(--line)}.cd{font-size:11px;color:var(--muted)}
 .gh{display:inline-flex;align-items:center;font-weight:700;padding:5px 12px;border-radius:8px;background:#5aa9ff20;border:1px solid #5aa9ff55;color:var(--info)}

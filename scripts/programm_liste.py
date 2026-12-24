@@ -367,7 +367,7 @@ class Register:
     @staticmethod
     def json(url):
         try:
-            with urlopen(url) as response:
+            with urlopen(url) as response:  # noqa: S310 - Host immer fest, Paket- und Abbildnamen aus dem eigenen Inventar
                 return json.load(response)
         except HTTPError as exc:
             if exc.code == 404:

@@ -185,6 +185,46 @@ def test_ticket_offen_nullable_schema():
         ce.schema_pruefen('halte', d)
 
 
+@pytest.mark.parametrize('pfad', [
+    'scripts/cockpit_uebersetzer.py',
+    # Regel 2: chrome_lauf.py/surgite_lauf.py sind Papier-Skripte; deren
+    # AST-Pruefung laeuft unveraendert in kalter-stern, nicht im ks-bau-Codeklon.
+    'tests/test_cockpit_erzeuger.py'])
+def test_r2_fenster_pruefer_neue_starts(pfad):
+    # Bestand: test_adapter_starten_ohne_stoppuhr; neu: echte ks-gate-AST-Pruefung.
+    from fenster_pruefung import pruefe_quelle
+    text = (ce.ROOT / pfad).read_text(encoding='utf-8')
+    assert pruefe_quelle(text, range(1, len(text.splitlines()) + 1)) == []
+
+
+# W15 E2 (Testliste 12): Kurzfelder sind Pflichtfelder, nullable; bool bleibt bool.
+@pytest.mark.parametrize('ort', ['handgriffe', 'protokolle', 'kurzliste', 'sicht'])
+def test_schema_kurzfelder(ort):
+    def schema_zeile(d):
+        return (d['sicht']['handgriffe']['kurz'] if ort == 'sicht' else d[ort])[0]
+    import cockpit_quellen as cq
+    d = muster(ce.SCHEMATA['halte'])
+    d['offen_gesamt'], d['nicht_lesbar'] = 2, []  # Fachregel wie test_ticket_offen_nullable_schema
+    for key in ('handgriffe', 'protokolle'):
+        d[key][0]['ticket_offen'] = None  # sonst bleiben die Projektionen leer
+    cq.halte_auswahl(d)
+    ce.schema_pruefen('halte', d)  # Ausgang gueltig, auch vor E2
+    for feld, werte in (('kurz_text', [None, 'Kurz']), ('kurz_aktuell', [None, True, False])):
+        for wert in werte:
+            schema_zeile(d)[feld] = wert
+            ce.schema_pruefen('halte', d)
+    for feld, falsch in (('kurz_aktuell', 'x'), ('kurz_aktuell', 1), ('kurz_text', 5)):
+        probe = json.loads(json.dumps(d))
+        schema_zeile(probe)[feld] = falsch
+        with pytest.raises(ValueError):
+            ce.schema_pruefen('halte', probe)
+    for feld in ('kurz_text', 'kurz_aktuell'):
+        probe = json.loads(json.dumps(d))
+        del schema_zeile(probe)[feld]
+        with pytest.raises(ValueError):
+            ce.schema_pruefen('halte', probe)
+
+
 @pytest.mark.parametrize('fall', ['exit', 'schema', 'start'])
 def test_tafel_lauf_fehler_ersetzt_alte_stellungen(tmp_path, monkeypatch, fall):
     # Naechster Bestand test_huelle_letzte_gute_zahl_und_seit behaelt absichtlich
@@ -954,3 +994,63 @@ def test_mutation_trend_schema_juengste_zeile_muss_das_groesste_gezeigte_datum_s
     ce.schema_pruefen("mutation_trend", _mut_daten(2))
     with pytest.raises(ValueError, match="juengste_zeile"):
         ce.schema_pruefen("mutation_trend", _mut_daten(2, juengste=juengste))
+
+
+# ---------------------------------------------------------------------------
+# W14 E3: Datenvertrag (ausführlich im Kommentar „W14 E3: Datenvertrag“ in tests/test_cockpit_detail_w14.py).
+# ---------------------------------------------------------------------------
+def test_halte_schema_kurzfelder_nullable(monkeypatch):
+    """W14-A3: ticket_titel, kurz_text, kurz_aktuell sind Pflichtfelder und nullable; ebenso die Gruppen.
+
+    Nächster: test_ticket_offen_nullable_schema (nur ticket_offen);
+    nur neu: ein Schema, das die Hülle ohne Titel ablehnt, ein Feld nicht verlangt (alte Hülle ginge als gut
+    durch) oder jeden Typ annimmt. Grenze: Typprüfung auf Attrappen-Daten, kein echtes gh.
+    """
+    import cockpit_quellen as cq
+    text = ('Offen in der Abhak-Ansicht: 2\n'
+            '- #11 · Handgriff: H · Befehl: `x` · Warum nur Hans: Konto · 2 Tage alt · [Link](https://example.test/1)\n'
+            '- #13 · Halt h4 · Stellung aus · 1 Tage alt · Frage: Q · Wahl: W · Rückholweg: R · [Link](https://example.test/2)')
+    # #13 fehlt in der gh-Antwort: Protokoll ohne Titel muss durch das Schema gehen.
+    tickets = json.dumps([{'number': 11, 'state': 'OPEN', 'title': 'Titel elf'}])
+    monkeypatch.setattr(cq, 'aufruf', lambda args: tickets if args[0] == 'gh' else text)
+    roh = json.dumps(cq.halte())
+    ce.schema_pruefen('halte', json.loads(roh))
+
+    def fundstelle(d, pfad):
+        for schritt in pfad:
+            d = d[schritt]
+        return d
+
+    stellen = {'handgriffe': ('handgriffe', 0), 'protokolle': ('protokolle', 0),
+               'sicht.handgriffe.kurz': ('sicht', 'handgriffe', 'kurz', 0)}
+    faelle = [(ort, stelle, feld, gut, falsch) for ort, stelle in stellen.items()
+              for feld, gut, falsch in (('ticket_titel', 'Titel', 5), ('kurz_text', 'Kurz', 5),
+                                        ('kurz_aktuell', True, 'ja'))]
+    for name in ('handgriffe', 'protokolle'):
+        stelle = ('gruppen', name, 0)
+        faelle += [(f'gruppen.{name}', stelle, feld, gut, falsch) for feld, gut, falsch in (
+            ('titel', 'Titel', 5), ('aeltestes_alter', 3, 'alt'), ('nr', 7, None), ('anzahl', 1, None),
+            ('pos', 0, None), ('eintraege', [0], ['0']))]
+
+    def abgelehnt(d):
+        try:
+            ce.schema_pruefen('halte', d)
+        except ValueError:
+            return True
+        return False
+
+    for ort, stelle, feld, gut, falsch in faelle:
+        d = json.loads(roh)
+        assert feld in fundstelle(d, stelle), f'{ort}: Sammler liefert {feld} nicht'
+        fundstelle(d, stelle)[feld] = gut
+        assert not abgelehnt(d), f'{ort}.{feld}={gut!r} abgelehnt'
+        if feld in ('ticket_titel', 'kurz_text', 'kurz_aktuell', 'titel', 'aeltestes_alter'):
+            fundstelle(d, stelle)[feld] = None
+            assert not abgelehnt(d), f'{ort}.{feld}=null abgelehnt'
+        fundstelle(d, stelle)[feld] = falsch
+        assert abgelehnt(d), f'{ort}.{feld}={falsch!r} nicht abgelehnt'
+        del fundstelle(d, stelle)[feld]
+        assert abgelehnt(d), f'{ort}: fehlendes Feld {feld} nicht abgelehnt'
+    d = json.loads(roh)
+    del d['gruppen']
+    assert abgelehnt(d), 'fehlende Gruppierung nicht abgelehnt'

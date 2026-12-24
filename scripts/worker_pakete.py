@@ -2,15 +2,15 @@
 # -*- coding: utf-8 -*-
 """Worker-Routine `pakete` (SYS-WORKER-01 W5-E1, #1900): Sicherheitsluecken und Veraltetes in den Paketlisten.
 
-Liest die vier Python-Listen (`requirements-ci-hosted.txt`, `requirements-stack.txt`,
-`requirements-stack.lock.txt`, `requirements-adapter.txt`) und die npm-Sperrdatei `package-lock.json`.
+Liest die fuenf Python-Listen (`requirements-ci-hosted.txt`, `requirements-stack.txt`,
+`requirements-stack.lock.txt`, `requirements-adapter.txt`, `requirements-worker.txt`) und die npm-Sperrdatei `package-lock.json`.
 Die Listen kommen aus `origin/main` (`git show`), nicht aus dem Arbeitsbaum, und werden in einen Temp-Ordner
 ausserhalb des Arbeitsbaums kopiert; dort laufen `pip-audit` und `npm audit`. Mit `--nur-pruefen` (Probelauf
 des Starters) kommen Listen und Auftrag aus dem Arbeitsbaum. Das Skript liest nur: keine Liste wird geaendert,
 nichts installiert, nichts auf GitHub geschrieben.
 
 Aufruf: python scripts/worker_pakete.py [--json] [--nur-pruefen] [--listen <Datei> ...]
-`--listen` ersetzt die vier Python-Listen (nur fuer Tests; Dateien aus dem Arbeitsbaum, npm-Teil bleibt).
+`--listen` ersetzt die fuenf Python-Listen (nur fuer Tests; Dateien aus dem Arbeitsbaum, npm-Teil bleibt).
 
 Pruefumgebung fuer `pip-audit`: `%LOCALAPPDATA%\\ks-worker-venv` (Ueberschreibung: Umgebungsvariable
 `KS_PIPAUDIT_PYTHON` = Pfad zum Python dieser Umgebung); Einrichtung siehe `EINRICHTUNG` und docs/tech/SCRIPTS.md.
@@ -69,7 +69,7 @@ _REPO = worker_start.werkstatt_wurzel()  # Werkstatt: docs/worker/*
 
 ROUTINE = "pakete"
 LISTEN = ("requirements-ci-hosted.txt", "requirements-stack.txt",
-          "requirements-stack.lock.txt", "requirements-adapter.txt")
+          "requirements-stack.lock.txt", "requirements-adapter.txt", "requirements-worker.txt")
 NPM_SPERRE = "package-lock.json"
 NPM_PAKET = "package.json"
 AUFTRAG_REL = "docs/worker/pakete.md"
@@ -210,7 +210,7 @@ class Aussen:
     # -- PyPI --------------------------------------------------------------
     def pypi_json(self, name):
         url = "https://pypi.org/pypi/%s/json" % urllib.parse.quote(name)
-        with urllib.request.urlopen(url, timeout=PYPI_ZEITLIMIT) as antwort:
+        with urllib.request.urlopen(url, timeout=PYPI_ZEITLIMIT) as antwort:  # noqa: S310 - Fester HTTPS-Host pypi.org, Paketname URL-kodiert
             return json.loads(antwort.read().decode("utf-8"))
 
     # -- Stufen-Sortierung (#2590) -----------------------------------------
@@ -831,7 +831,7 @@ def main(argv=None, aussen=None, heute=None, out=None, err=None):
     ap.add_argument("--json", action="store_true", help="genau ein JSON-Objekt auf stdout")
     ap.add_argument("--nur-pruefen", action="store_true",
                     help="Probelauf des Starters: Listen und Auftrag aus dem Arbeitsbaum (das Skript liest ohnehin nur)")
-    ap.add_argument("--listen", nargs="+", metavar="DATEI", help="statt der vier Python-Listen (nur Tests)")
+    ap.add_argument("--listen", nargs="+", metavar="DATEI", help="statt der fuenf Python-Listen (nur Tests)")
     args = ap.parse_args(argv)
     try:
         if PACKAGING_FEHLT:

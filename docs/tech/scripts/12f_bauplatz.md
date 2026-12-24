@@ -1,6 +1,6 @@
 # Bau-Platz-Sperre — `scripts/bauplatz.py`
 
-Herkunft: SYS-BAUPLATZ-01, #4833, E1/E2. Bauplan:
+Herkunft: SYS-BAUPLATZ-01, #4833, E1/E1b/E1c/E2. Bauplan:
 [`BAUPLAN_SYS-BAUPLATZ-01.md`](../../vorhaben/bau-system/4833-sys-bauplatz-01/BAUPLAN_SYS-BAUPLATZ-01.md).
 
 ## Zweck
@@ -28,6 +28,7 @@ python scripts/bauplatz.py belegen mess
 python scripts/bauplatz.py freigeben bau [--ticket NR]
 python scripts/bauplatz.py freigeben bau --fuer NR [--ticket PLANER_NR]
 python scripts/bauplatz.py freigeben bau --fuer NR --erzwingen --grund "Text" [--ticket PLANER_NR]
+python scripts/bauplatz.py freigeben bau --fuer NR --erzwingen --grund "Text" --warteplatz [--ticket PLANER_NR]
 python scripts/bauplatz.py zeigen [--json]
 python scripts/bauplatz.py auswerten --seit JJJJ-MM-TT [--json]
 ```
@@ -62,15 +63,47 @@ Ein fremder lebender Eintrag bleibt ohne erzwungene Freigabe geschützt.
 Bei mehreren Sitzungen desselben Tickets wählt `--fuer` zuerst den belegten
 Platz; erst ohne Halter wird der älteste Warteplatz gewählt.
 
+`--fuer` löst den Eintrag **DIESES** Tickets (Ticket-Nummer des Eintrags), nicht
+„zugunsten von“ — der Hilfetext sagt es ausdrücklich. Trifft `--erzwingen`
+einen `wartet`-Eintrag einer **fremden lebenden** Sitzung, wird der Aufruf ohne
+`--warteplatz` mit Exit 2 abgewiesen; der Fehlertext nennt den getroffenen
+Eintrag („Warteplatz nr X von #Y — gemeint ist vermutlich die Belegung von
+#Z?“), der Warteplatz bleibt und es entsteht kein Ereignis `erzwungen`. Der
+Schalter `--warteplatz` (braucht `--fuer`, sonst Exit 2) ist der ausdrückliche
+Planer-Weg und löst **nur einen Eintrag im Zustand `wartet`**: er beschränkt
+die Kandidaten auf `wartet`-Einträge (Ziel = kleinste Nummer) und wählt nicht
+den `belegt`-Eintrag desselben Tickets an derselben Stelle. Er schreibt das
+Ereignis `erzwungen` mit Grund und Vermerk `von_warteplatz: true` und die Zeile
+`Rechner <r> Stelle <s> Warteplatz geloest (#<Ticket>, erzwungen: <Grund>) —
+bauplatz` an #1358 (keine „frei“-Zeile); die Stelle bleibt beim Halter. Bleibt
+kein `wartet`-Kandidat, existiert aber ein `belegt`-Eintrag desselben
+Tickets/Stelle (Übergabe im Sekundenfenster), endet der Aufruf mit Exit 2 und
+dem Hinweis „Eintrag ist inzwischen belegt — ohne --warteplatz erneut aufrufen,
+wenn die Belegung geloest werden soll“ statt einer stillen Zwangs-Freigabe der
+Belegung; ohne jeden Kandidaten bleibt es bei Exit 2 „kein eigener/fremder
+Eintrag gefunden“. Ein laufender `belegen`-Aufruf, dessen Warteplatz
+so gelöst wurde, reiht sich nicht neu ein: er erkennt das Ereignis (Eintrag
+fehlt, `erzwungen` mit `von_warteplatz` für seine Nummer) und endet mit Exit 6
+„Warteplatz wurde von #<Aufrufer> geloest: <Grund>“. Ein fremder Warteplatz
+mit **toter** Sitzung bleibt unverändert ohne Schalter lösbar (`warte-ende`,
+grund `Halter tot`).
+
 ## Exit-Codes
 
 - **0:** belegt/freigegeben/angezeigt/ausgewertet.
 - **1:** Ablage oder Ereignis-Protokoll gestört; niemals als „frei“ behandeln.
 - **2:** Eingabe-, Ticket- oder Halter-Fehler, kein eigener Eintrag bei Freigabe,
-  ungültiges Datum bzw. erzwungene Freigabe ohne Pflicht-Grund.
+  ungültiges Datum, erzwungene Freigabe ohne Pflicht-Grund, `--warteplatz` ohne
+  `--fuer`, `--warteplatz` auf einen inzwischen `belegt`-Eintrag bzw.
+  `--erzwingen` gegen den Warteplatz einer lebenden fremden Sitzung ohne
+  `--warteplatz`.
 - **3:** wartet (`--nicht-warten`); Nummer bleibt erhalten.
 - **4:** schon von dieser Sitzung belegt; seit/Paket werden ausgegeben, Fall gezählt.
-- **5:** fremder Halter lebt; ohne `--erzwingen` keine Freigabe.
+- **5:** fremder Halter lebt; ohne `--erzwingen` keine Freigabe (Meldung nennt
+  den Zwangs-Weg `--erzwingen --grund "<Text>"`).
+- **6:** eigener Warteplatz eines laufenden `belegen`-Aufrufs wurde per
+  `--warteplatz` gelöst; der Aufruf reiht sich nicht neu ein und meldet
+  „Warteplatz wurde von #<Aufrufer> geloest: <Grund>“.
 
 ## Ablage, Werte und Ereignisse
 
@@ -93,9 +126,15 @@ auch Test-Aufrufe von `zeigen` brauchen diesen Schalter, da sie bereinigen könn
   `fremd-frei`, `tot-frei`, `erzwungen`, `schon-belegt`, `warte-ende`, mit
   Rechner, UTC-Zeit und Identität. Ein
   erzwungener Eingriff gegen einen nur wartenden Eintrag (`--fuer --erzwingen
-  --grund`) trägt `aufrufer_ticket`, `erzwungen`, `grund` und `von_warteplatz`;
-  er zählt in `auswerten` als erzwungen, nicht als Doppelbelegung, und sendet
-  keine falsche „frei“-Zeile (die Stelle bleibt vergeben). Abbruch nach
+  --grund --warteplatz`) trägt `aufrufer_ticket`, `erzwungen`, `grund` und
+  `von_warteplatz`; er zählt in `auswerten` als erzwungen, nicht als
+  Doppelbelegung (kein Halter betroffen), und sendet die Zeile `Rechner <r>
+  Stelle <s> Warteplatz geloest (#<Ticket>, erzwungen: <Grund>) — bauplatz`
+  (keine „frei“-Zeile; ohne `--warteplatz` wird der Eingriff mit Exit 2
+  abgewiesen und erzeugt kein Ereignis). Ein toter fremder Warteplatz ist ohne
+  Schalter lösbar (`warte-ende`, keine Zeile); mit `--erzwingen --grund
+  --warteplatz` sendet er die Zeile `Warteplatz geloest (#<Ticket>, erzwungen:
+  <Grund>)`. Abbruch nach
   dem Zustands-Commit und vor dem Export: der nächste Zustands-Aufruf oder
   `auswerten` stellt die Sicht aus dem Commit wieder her, ohne Doppelzählung.
   Scheitert der Protokoll-Export **nach** dem Zustands-Commit, meldet das
@@ -128,8 +167,9 @@ Werte (Wert · Quelle · Konsequenz):
 Versand über `ticket_sitzung._gh()` und `absender_vormerkung.mit_sitzungsmarke()`:
 `Rechner <Name> Stelle <Stelle> belegt|wartet|frei (#<NR>[, <Paket>]) — bauplatz`.
 „wartet“ nur beim ersten Anstellen, nie in der Warteschleife; Tot-Freigaben
-nennen „Sitzung beendet“, erzwungene Freigaben den Grund, `warte-ende` (eigener
-Warteplatz) sendet keine Zeile. **Versand ist synchron im auslösenden Aufruf,
+nennen „Sitzung beendet“, erzwungene Freigaben den Grund, ein per `--warteplatz`
+gelöster Warteplatz sendet `Warteplatz geloest (#<Ticket>, erzwungen: <Grund>)`
+(keine „frei“-Zeile), `warte-ende` (eigener Warteplatz) sendet keine Zeile. **Versand ist synchron im auslösenden Aufruf,
 aber erst nach dem festgeschriebenen Zustand** (Zustand → Protokoll → Zeile).
 In jedem Wartetakt gilt die Reihenfolge: (1) Sperre, bereinigen, Übernahme
 prüfen und Zustand festschreiben, (2) Sperre lösen, (3) erst dann alle
@@ -179,13 +219,30 @@ Fehlendes oder unlesbares Protokoll ist Fehler 1, keine erfundene Null.
 
 ## Testgrenzen
 
-`tests/test_bauplatz.py`, T1–T17 und Regressionen aus Prüfrunde 1/2: echte kurze
+`tests/test_bauplatz.py`, T1–T18 und Regressionen aus Prüfrunde 1/2: echte kurze
 Python-Prozesse, echte Ordner und FileLock; Sitzungs-Lebensdauer mit echtem
 Python-Halter, Agent-Bildnamen bzw. Halter-Suche an der OS-Grenze ersetzt. T12
 prüft die Übergabe an die lebende Sitzung eines ruhenden Wartenden (Vermerk
 `uebergeben`, Zeile `belegt (#Nr)`), das Wegfallen einer toten Sitzung und den
 Exit 0 des noch laufenden Warte-Aufrufs; T17 prüft Beispiel 14 (C wartet hinter
-B, B's nächstes `belegen` endet mit Exit 4). T14
+B, B's nächstes `belegen` endet mit Exit 4). T18 prüft Beispiel 15 (E1c,
+Befund 196-t4833): `freigeben --fuer <B> --erzwingen --grund` gegen den
+Warteplatz einer fremden lebenden Sitzung endet mit Exit 2 und Hinweis auf
+Warteplatz-Nummer, Ticket und vermutete eigene Belegung, lässt den Warteplatz
+stehen und erzeugt kein Ereignis `erzwungen`; mit `--warteplatz` gelöst
+(Ereignis `erzwungen` mit Vermerk `von_warteplatz`, Zeile `Warteplatz geloest
+(#<Ticket>, erzwungen: <Grund>)` statt „frei“, `auswerten`: erzwungen 1,
+Doppelbelegungen 0); ein toter fremder Warteplatz bleibt ohne Schalter lösbar;
+`--warteplatz` ohne `--fuer` ist Exit 2. Regressionen aus dem Code-Review E1c:
+`--warteplatz` auf einen inzwischen `belegt`-Eintrag endet mit Exit 2 und
+Hinweis, ohne Zwangs-Freigabe; ein laufender `belegen`-Aufruf, dessen
+Warteplatz per `--warteplatz` gelöst wurde, reiht sich nicht neu ein und endet
+mit Exit 6 „Warteplatz wurde von #<Aufrufer> geloest: <Grund>“. Regression aus
+Audit E1c Runde 2 (cr-e24889576e8a-36c3dd6-1): hält #4505 `bau` und wartet eine
+zweite Sitzung desselben Tickets (#4505) an derselben Stelle, löst
+`--fuer 4505 --erzwingen --grund x --warteplatz` den Warteplatz der zweiten
+Sitzung (nicht den belegten Eintrag), der Halter bleibt, Ereignis `erzwungen`
+mit Vermerk Warteplatz, keine Doppelbelegung. T14
 treibt eine echte verschachtelte Elternkette mit synthetischen
 Codex-/opencode-Namen. Versand ist ausschließlich eine austauschbare Funktion,
 kein echter GitHub-Aufruf. T2 führt unter Windows ausdrücklich
@@ -215,4 +272,6 @@ oder echte GitHub-Zeilen (E4, Beispiel 12). Test-Takte 0,2/0,08 s (Takt-Zykluste
 die echten Konstanten pinnt ein eigener Test. Rechnerlast-Bezug:
 Vergleichslauf 27–43 s für vier Szenarien; Ziel für diese Testdatei unter 60 s
 (⚠ BAUCH, keine Laufzeit-Abnahme, keine Startkoordination nötig). Stand des
-Laufs: 39 Tests in 41,6 s auf Hans02.
+Laufs: 43 Tests in 62,6 s (E1c inkl. Code-Review-Regressionen cr-1/2/3 und
+Audit-Runde-2-Regression; ⚠ BAUCH um das 60-s-Ziel; Vergleichslauf 27–43 s für
+vier Szenarien).

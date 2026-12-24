@@ -25,6 +25,9 @@ def arbeitsordner_attrappe(tmp_path, monkeypatch):
         return folder, workspace, {'attrappe': True}
 
     monkeypatch.setattr(pr2, 'pr2_baue_arbeitsordner', bauen)
+    # E7g: source checkout is an OS boundary; synthetic manifest commit is not real.
+    monkeypatch.setattr(hv, '_eingefrorene_regeln', lambda stand: {
+        'regeln/_wegweiser/gilt-immer.md': b'frozen rules\r\n'})
 
 
 def vorbereiten(tmp_path):
@@ -143,19 +146,21 @@ def test_resume_behaelt_gemessene_kosten_ohne_neue_messung(tmp_path):
     """
     root, _ = vorbereiten(tmp_path)
     journal = tmp_path / 'journal'
-    first = fahren(root, journal, antwort, budget_usd=1.15)
+    # Hans 2026-12-22, Kommentar 7930637355: budget is display only.
+    first = fahren(root, journal, antwort, budget_usd=1.15, faelle_je_rolle={'plan': 1})
     assert len(first['slots']) == 2
 
     def kein_start(*a, **k):
         pytest.fail('Modell darf ohne neues Budget nicht starten')
 
-    resumed = fahren(root, journal, kein_start, budget_usd=1.15, messung_leser=lambda s: [])
+    resumed = fahren(root, journal, kein_start, budget_usd=1.15, messung_leser=lambda s: [],
+                     faelle_je_rolle={'plan': 1})
     assert [s['kosten_usd'] for s in resumed['slots']] == [0.1, 0.1]
     assert resumed['kosten_fehlend'] == 0
-    conflict = fahren(root, journal, kein_start, messung_leser=lambda s: [{
+    conflict = fahren(root, journal, kein_start, faelle_je_rolle={'plan': 1}, messung_leser=lambda s: [{
         'huelle_id': s['huelle_id'], 'trace_id': s['trace_id'], 'kosten_usd': 0.2}])
-    assert 'Widerspruechliche Messung' in conflict['stoppgrund']
-    assert all(s['kosten_usd'] == 0.1 and s['messkonflikt'] for s in conflict['slots'])
+    assert conflict['stoppgrund'] is None
+    assert all(s['kosten_usd'] == 0.1 and s['kostenkonflikt'] for s in conflict['slots'])
 
 
 def test_resume_bewahrt_ab_reihenfolge(tmp_path):
@@ -172,8 +177,9 @@ def test_resume_bewahrt_ab_reihenfolge(tmp_path):
         calls.append((k['slot']['fall'], k['slot']['harness']))
         return antwort()
 
+    # Hans 2026-12-22, Kommentar 7930637355: small budget does not truncate order.
     first = fahren(root, journal, adapter, budget_usd=1.15)
-    assert len(first['slots']) == 2  # 0.1 measured + 1 fits, 0.2 + 1 does not
+    assert len(first['slots']) == 60
     fahren(root, journal, adapter)
     order = manifest['rollen']['plan']['reihenfolge']
     assert calls == [(fid, cli) for i, fid in enumerate(order)
@@ -189,7 +195,7 @@ def test_budget_blockiert_bei_fehlenden_kosten(tmp_path, messungen):
     """Fängt Nullersatz/mehrdeutige Hüllen; nicht sicheren maximalen Spend.
 
     Nächster: test_resume_bewahrt_ab_reihenfolge (nur bekannte Kosten).
-    E7b Kosten-Reissleine: "Fehlender Preis/Verbrauch oder nicht abschätzbarer laufender Verbrauch → keine weiteren Starts, separat fehlend zählen, nie Null."
+    Hans 2026-12-22, Kommentar 7930637355: fehlende Kosten zaehlen, nur Huelle sperrt.
     """
     root, _ = vorbereiten(tmp_path)
     calls = []
@@ -200,9 +206,12 @@ def test_budget_blockiert_bei_fehlenden_kosten(tmp_path, messungen):
 
     for _ in range(2):
         result = fahren(root, tmp_path / 'journal', adapter, messung_leser=lambda s: messungen)
-        assert len(calls) == 1
-        assert result['kosten_fehlend'] == 1 and result['slots'][0]['kosten_usd'] is None
-        assert result['stoppgrund']
+        # Hans 2026-12-22, Kommentar 7930637355: only identity gaps block.
+        ambiguous = not messungen or len(messungen) != 1
+        assert len(calls) == (1 if ambiguous else 60)
+        assert result['kosten_fehlend'] == len(calls)
+        assert all(s['kosten_usd'] is None for s in result['slots'])
+        assert bool(result['stoppgrund']) == ambiguous
 
 
 def test_laufende_lebenszeichen_werden_nicht_durch_wartefrist_beendet(tmp_path):
@@ -237,26 +246,25 @@ def test_laufende_lebenszeichen_werden_nicht_durch_wartefrist_beendet(tmp_path):
         finally:
             weiter.set()
         result = future.result(timeout=10)
-    assert pulses == ['arbeitet', 'fertig']
-    assert result['slots'][0]['status'] == 'abgeschlossen'
+    # Hans 2026-12-22, Kommentar 7930637355: all 60 slots now run, not just one.
+    assert pulses == ['arbeitet', 'fertig'] * 60
+    assert all(s['status'] == 'abgeschlossen' for s in result['slots'])
 
 
 @pytest.mark.parametrize('budget,reservierung', [(None, 1), (100, None), (-1, 1),
                                                (float('inf'), 1), (0.5, 1)])
 def test_ohne_explizites_budget_keine_reservierung(tmp_path, budget, reservierung):
-    """E7b Kosten-Reissleine; fängt Start ohne Freigabe, nicht laufenden Spend.
+    """Hans 2026-12-22, Kommentar 7930637355: budget is display only.
 
-    Nächster: test_pr2_claude_sitzung_token_und_kosten (nur Verbrauchsleser).
-    E7b Kosten-Reissleine: "vor jeder Reservierung bereits gemessene Kosten **plus offene reservierte Kosten** gegen das vor der Serie ausdrücklich freigegebene Dollarbudget prüfen."
+    Faengt alte Budget-Startsperre; nicht laufenden Spend.
+    Naechster: test_budget_blockiert_bei_fehlenden_kosten prueft Messwerte.
     """
     root, _ = vorbereiten(tmp_path)
 
-    def verboten(*a, **k):
-        pytest.fail('Adapter darf ohne Budget/Schätzung nicht aufgerufen werden')
-
-    result = fahren(root, tmp_path / 'journal', verboten,
+    # Hans 2026-12-22, Kommentar 7930637355: missing budget permits starts.
+    result = fahren(root, tmp_path / 'journal', antwort,
                     budget_usd=budget, reservierung_usd=reservierung)
-    assert result['slots'] == [] and result['stoppgrund']
+    assert len(result['slots']) == 60 and result['stoppgrund'] is None
 
 
 def test_resume_verweigert_geaenderte_bedingungen(tmp_path):
@@ -288,9 +296,10 @@ def test_abgeschlossener_slot_wird_nur_angereichert(tmp_path):
 
     result = fahren(root, journal, adapter, messung_leser=lambda s: [])
     assert len(calls) == 1 and result['slots'][0]['status'] == 'abgeschlossen'
-    # Resume fills telemetry, then budget prevents a NEW slot. The old one stays.
+    # Hans 2026-12-22, Kommentar 7930637355: resume enriches, then continues.
+    old_id = result['slots'][0]['kennung']
     result = fahren(root, journal, adapter, budget_usd=1)
-    assert len(calls) == 1 and result['kosten_fehlend'] == 0
+    assert len(calls) == 60 and calls.count(old_id) == 1 and result['kosten_fehlend'] == 0
     assert result['slots'][0]['kosten_usd'] == 0.1
 
 
@@ -332,7 +341,8 @@ def test_resume_findet_gesicherten_abschluss_ohne_neustart(tmp_path):
 
     result = fahren(root, journal, verboten, budget_usd=1,
                     prozess_leser=lambda s: 'tot')
-    assert len(result['slots']) == 1 and result['slots'][0]['status'] == 'abgeschlossen'
+    # Hans 2026-12-22, Kommentar 7930637355: first run completes all slots.
+    assert len(result['slots']) == 60 and result['slots'][0]['status'] == 'abgeschlossen'
     assert result['slots'][0]['roh_vorhanden']
 
 
@@ -351,8 +361,9 @@ def test_journalsperre_verhindert_zweiten_koordinator(tmp_path):
             fahren(root, journal, antwort)
         return antwort()
 
+    # Hans 2026-12-22, Kommentar 7930637355: budget does not cap lock probes.
     result = fahren(root, journal, adapter, budget_usd=1)
-    assert len(result['slots']) == 1
+    assert len(result['slots']) == 60
 
 
 def test_adapter_transport_traegt_identitaet_und_unveraenderte_bytes(tmp_path, monkeypatch):
@@ -408,4 +419,5 @@ def test_rollenauswahl_sperrt_bau_bis_e7d(tmp_path):
         fahren(root, tmp_path / 'blocked', antwort)
     assert not (tmp_path / 'blocked' / 'journal.json').exists()
     result = fahren(root, tmp_path / 'checks', antwort, rollen=['plan'], budget_usd=0)
-    assert result['kopf']['rollen'] == ['plan'] and result['slots'] == []
+    # Hans 2026-12-22, Kommentar 7930637355: zero display budget permits plan.
+    assert result['kopf']['rollen'] == ['plan'] and len(result['slots']) == 60

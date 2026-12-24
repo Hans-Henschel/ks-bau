@@ -74,15 +74,12 @@ C5	.pi/extensions/ks_sitzung.js	1
 C5	.pre-commit-config.yaml	1
 C5	AGENTS.md	1
 C5	agents/_subagent_briefing_reminder.md	5
-C5	config/ks_bau_sortierung.json	13
 C5	config/langstack_ernte_urteil.md	2
 C5	config/mutation/schrumpf_pruefung.toml	1
 C5	config/mutation/ticket_sitzung.toml	1
 C5	config/mutation/welle_merge_schmal.toml	1
 C5	config/mutation/welle_merge_voll.toml	1
 C5	config/otel_collector.yaml	3
-C5	config/rechner_abweichungen.json	4
-C5	config/rechner_soll.json	29
 C5	docs/decisions/README.md	2
 C5	docs/decisions/adr_schlank_e5_merge_queue.md	2
 C5	docs/referenz/REFERENZ_Fremd-Integritaet.md	4
@@ -114,13 +111,11 @@ C5	docs/tech/scripts/10f_brief_preflight.md	2
 C5	docs/tech/scripts/11c_3_board_abgleich.md	1
 C5	docs/tech/scripts/11c_4_nachzug.md	2
 C5	docs/tech/scripts/11c_5_tempo_ableitung.md	1
-C5	docs/tech/scripts/11c_8_orca_ticket.md	2
 C5	docs/tech/scripts/11c_ticket_sitzung.md	9
 C5	docs/tech/scripts/11d_testgate_schalter_entfernt_mit_w_testgat.md	1
 C5	docs/tech/scripts/11f_kontext_fuellstand.md	1
 C5	docs/tech/scripts/11g0_programm_inventar_und_neuerungen.md	1
 C5	docs/tech/scripts/11g_worker_aufraeumen.md	3
-C5	docs/tech/scripts/11h_worker_start.md	2
 C5	docs/tech/scripts/11l_2_quarantaene_eintrag.md	1
 C5	docs/tech/scripts/11l_worker_wackler.md	1
 C5	docs/tech/scripts/11m_worker_pakete.md	1
@@ -238,7 +233,6 @@ C5	regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/feedback_sub_bericht_zuer
 C5	regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/feedback_subagent_health_monitoring_2026-09-09_claude-ext.md	1
 C5	regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/regel_lauf_protokoll_pruef_runden_2026-11-15_ticket-1978.md	1
 C5	requirements-stack.txt	1
-C5	ruff_neue_funde.toml	3
 C5	scripts/bench/pruefreihe2/lokal_server_start.ps1	1
 C5	scripts/bench/regelwirkung/README.md	2
 C5	scripts/code_eingang_docs.json	16
@@ -257,7 +251,6 @@ C5	scripts/worker_prueftermin.py	1
 C5	scripts/zaehlweg_leitung.py	1
 C5	tests/_ks_freigabe_hilfe.py	2
 C5	tests/_wksbau6_b4_welt.py	1
-C5	tests/fixtures/bauplaene_testdaten/KONZEPT_Beleg_Heimat.md	2
 C5	tests/fixtures/bauplaene_testdaten/PLAN_W-PR2-R1.md	8
 C5	tests/fixtures/bauplaene_testdaten/liste_w-abbau-11.txt	9
 C5	tests/fixtures/ks_bau_schnitt_2_2/gruppen.json	4
@@ -274,7 +267,6 @@ C5	tests/fixtures/worker/neuerungen.md	1
 C5	tests/fixtures/worker/vorschlaege.md	1
 C5	tests/fixtures/worker_deadcode/dead.txt	2
 C5	tests/fixtures/worker_vorlagen/docs/worker/herzschlag_anmeldung.task.xml	1
-C5	tests/test_audit_code_review.py	8
 C5	tests/test_beispiele_plan_umzug_4929.py	1
 C5	tests/test_brief_preflight_r17.py	1
 C5	tests/test_build_core_worktree_waechter.py	1

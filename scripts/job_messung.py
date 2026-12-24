@@ -101,6 +101,26 @@ class Job:
             raise MessFehler(
                 f"AssignProcessToJobObject fehlgeschlagen (Fehler {ctypes.get_last_error()})")
 
+    def prozess_zuweisen(self, prozess_handle) -> None:
+        """Fremden Prozess am vom Aufrufer gehaltenen Griff zuweisen.
+
+        Der Griff bleibt Eigentum des Aufrufers. Vor dem Fortsetzen zuweisen,
+        damit auch alle spaeteren Nachkommen (einschliesslich Waisen) erben.
+        """
+        ctypes, _wt, k, _ba, _mu = _bindung()
+        if not k.AssignProcessToJobObject(self._h, prozess_handle):
+            raise MessFehler(
+                f"AssignProcessToJobObject fehlgeschlagen (Fehler {ctypes.get_last_error()})")
+
+    def lebende_prozesse(self) -> int:
+        """Aktive Job-Mitglieder, auch hinter beendeten Zwischenprozessen.
+
+        Nur Klasse 1; kein Speicher-Messaufruf. Abfragefehler sind MessFehler,
+        niemals ein leerer Job.
+        """
+        _ctypes, _wt, _k, basic, _speicher = _bindung()
+        return int(self._abfragen(KLASSE_BASIC_ACCOUNTING, basic()).ActiveProcesses)
+
     def _abfragen(self, klasse: int, struktur):
         ctypes, wt, k, _ba, _mu = _bindung()
         n = wt.DWORD()

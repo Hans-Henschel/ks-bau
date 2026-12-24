@@ -5,7 +5,8 @@ Aufruf: python scripts/wartezeit_auswertung.py [--seit-tage N] [--json]
 Quelle der Werte: BAUPLAN_SYS-PCLAST-01_GL-7.md, E1-E3 / Werte und Grenzen.
 7 Tage Vorgabe (0 = ganzes Log), kontinuierliche Quantile 0.5/0.95;
 Gruende sind Zyklen * startkoordination.ZYKLUS_SEKUNDEN (15 s), kein Messwert
-mit feinerer Aufloesung. Rest ausserhalb [0, 15] macht die Grund-Zerlegung
+mit feinerer Aufloesung. Sperr-Wartezeit wird ab GL-47 gesondert gemessen und
+vom Rest abgezogen. Rest ausserhalb [0, 15] macht die Grund-Zerlegung
 unplausibel, nicht die gemessene Gesamtwartezeit. Kein Schreiben ins Log.
 DuckDB 1.5: docs/1.5/data/json/loading_json.html und clients/python/dbapi.html
 auf duckdb.org (abgerufen 2026-11-26): feste Spalten, fehlende Keys = NULL.
@@ -40,6 +41,7 @@ CREATE TABLE roh AS SELECT * FROM read_json(
         zeit: 'VARCHAR', ereignis: 'VARCHAR', form: 'INTEGER',
         stelle: 'VARCHAR', nr: 'BIGINT', modus: 'VARCHAR', grund: 'VARCHAR',
         wartezeit_sekunden: 'DOUBLE', laufzeit_sekunden: 'DOUBLE',
+        sperre_wartezeit_sekunden: 'DOUBLE',
         warte_gruende: 'STRUCT(nicht_vorne BIGINT, grenze BIGINT,
                              ueber_schwelle BIGINT, einschwingen BIGINT)'
     })
@@ -93,7 +95,7 @@ def auswerten(log: Path, seit_tage: float, jetzt: float) -> dict:
             doppelt = db.execute(f"""
                 SELECT nr FROM {table} WHERE {where} AND nr IS NOT NULL
                 GROUP BY nr HAVING count(*) > 1
-            """).fetchall()
+            """).fetchall()  # noqa: S608 - Tabelle und WHERE ausschliesslich aus den zwei festen Tupeln oben
             if doppelt:
                 raise ValueError(f"Mehrdeutige nr in {table}: {doppelt}")
         db.execute("""
@@ -103,14 +105,16 @@ def auswerten(log: Path, seit_tage: float, jetzt: float) -> dict:
                   coalesce(warte_gruende.nicht_vorne, 0) * $takt AS rangfolge,
                   (coalesce(warte_gruende.grenze, 0) +
                    coalesce(warte_gruende.ueber_schwelle, 0)) * $takt AS last,
-                  coalesce(warte_gruende.einschwingen, 0) * $takt AS einschwingen
+                  coalesce(warte_gruende.einschwingen, 0) * $takt AS einschwingen,
+                  coalesce(sperre_wartezeit_sekunden, 0) AS sperre
                 FROM einlass WHERE klasse='scharf'
             ), reste AS (
-                SELECT *, wartezeit_sekunden-rangfolge-last-einschwingen AS rest
+                SELECT *, wartezeit_sekunden-rangfolge-last-einschwingen-sperre AS rest
                 FROM grundwerte
             )
             SELECT e.* EXCLUDE (laufzeit_sekunden), f.laufzeit_sekunden,
                    rest >= 0 AND rest <= $takt
+                   AND isfinite(sperre) AND sperre >= 0 AND sperre <= e.wartezeit_sekunden
                    AND rangfolge >= 0 AND last >= 0 AND einschwingen >= 0 AS plausibel
             FROM reste e LEFT JOIN roh f
                  ON e.nr=f.nr AND f.ereignis='freigabe' AND f.form=2
@@ -133,6 +137,7 @@ def auswerten(log: Path, seit_tage: float, jetzt: float) -> dict:
                 sum(CASE WHEN plausibel THEN rangfolge ELSE 0 END) AS s_rangfolge,
                 sum(CASE WHEN plausibel THEN last ELSE 0 END) AS s_last,
                 sum(CASE WHEN plausibel THEN einschwingen ELSE 0 END) AS s_einschwingen,
+                sum(CASE WHEN plausibel THEN sperre ELSE 0 END) AS s_sperre,
                 sum(CASE WHEN plausibel THEN rest ELSE 0 END) AS s_rest,
                 sum(CASE WHEN NOT plausibel THEN rest ELSE 0 END) AS s_rest_unplausibel,
                 count(*) FILTER (WHERE rangfolge > 0) AS n_mit_rangfolge_warten,
@@ -192,7 +197,7 @@ def prom_text(ergebnis: dict) -> str:
                                   f'statistik="{statistik}"}} {wert:.12g}')
         # Bei ausschliesslich unplausiblen Laeufen keine schein-gemessenen Nullwerte.
         if s["n_unplausibel"] < s["n"]:
-            for grund in ("rangfolge", "last", "einschwingen", "rest"):
+            for grund in ("rangfolge", "last", "einschwingen", "sperre", "rest"):
                 zeilen.append(f'ks_wartezeit_grund_sekunden{{stelle="{stelle}",'
                               f'grund="{grund}"}} {s[f"s_{grund}"]:.12g}')
     zeilen.append("ks_wartezeit_auswertung_zeitpunkt_seconds " +

@@ -57,6 +57,9 @@ Vorflug-Kontrolle weist benannt ab, BEVOR der Graph laeuft:
   - Bau-Auftrag fuehrt kein mit --plan-doc gebundenes Plan-Papier als
     Schreib-Ziel im Block `Beruehrte Dateien` (#1863, #4379; lesende Nennung frei).
   - Test-Pfad liegt im Bau-Ordner (Aufruf-Vorlage §4).
+  - Test-Pfade existieren, sobald die Station `test` laeuft; fehlend nur
+    erlaubt, wenn der Bau laeuft und der Bau-Auftrag oder --beispiel-test die
+    neue Testdatei nennt (#5342).
   - --plan-auftrag (W-b7): Datei existiert (gelesen/veraendert wird sie nicht).
   - kein lebender Lauf derselben Kennung (Starter-Wache).
 Danach faehrt `_graph_kommando` den Graphen mit der Kennung, den Plan-Dokumenten
@@ -2126,6 +2129,111 @@ def _vorflug_bau_auftrag_plan(args, teil):
         + " Abbruch vor dem Graph-Start.")
 
 
+def _test_pfad_datei(roh: str) -> str:
+    """Der Dateipfad eines --test-path-Werts; ein angehaengter `::`-Teil
+    (pytest-Knoten) zaehlt nicht zum Dateipfad (#5342)."""
+    return str(roh).split("::", 1)[0]
+
+
+def _pfad_relativ_zu(basis: str, pfad: str):
+    """`pfad` relativ zu `basis`, Schraegstriche vereinheitlicht; None, wenn
+    nicht vergleichbar oder ausserhalb von `basis` (#5342)."""
+    try:
+        rel = os.path.relpath(os.path.realpath(pfad), os.path.realpath(basis))
+    except (ValueError, OSError):
+        return None
+    rel = rel.replace("\\", "/")
+    if rel == ".." or rel.startswith("../"):
+        return None
+    return rel
+
+
+def _beispiel_test_nennt(args, roh, datei):
+    """True, wenn ein --beispiel-test den Pfad nennt (#5342)."""
+    for eintrag in (getattr(args, "beispiel_test", None) or []):
+        kandidat = _test_pfad_datei(str(eintrag).strip()).replace("\\", "/")
+        if not kandidat:
+            continue
+        if kandidat in (str(roh).replace("\\", "/"), datei.replace("\\", "/")):
+            return True
+        if args.build_out_dir is not None:
+            rel = _pfad_relativ_zu(args.build_out_dir, datei)
+            if rel is not None and kandidat == rel:
+                return True
+        try:
+            if os.path.realpath(os.path.join(REPO_ROOT, kandidat)) == os.path.realpath(datei):
+                return True
+        except (ValueError, OSError):
+            continue
+    return False
+
+
+def _nennt_test_pfad_ganz(auftrag_text, rel, build_out_dir):
+    """True, wenn `auftrag_text` den Pfad `rel` als ganzen Pfad nennt
+    (#5342). Rechts darf der Pfad nicht weitergehen (kein Wortzeichen, kein
+    `-`, kein `/`, kein Punkt mit folgendem Wortzeichen); links darf kein
+    Pfadzeichen stehen (Wortzeichen, `.`, `/`, `~`, `-`) und kein einzeln
+    stehender Laufwerksbuchstabe mit Doppelpunkt, ausser `./` oder dem
+    Bau-Ordner selbst (Schraegstriche vereinheitlicht, Laufwerksbuchstabe
+    des Bau-Ordners ohne Ruecksicht auf Gross-/Kleinschreibung)."""
+    rel = str(rel).replace("\\", "/")
+    # Links darf kein Pfadzeichen stehen (Wortzeichen, `.`, `/`, `~`, `-`)
+    # und kein Laufwerksbuchstabe mit Doppelpunkt direkt davor, ausser dem
+    # optionalen `./` oder dem Bau-Ordner samt `/` davor; der
+    # Laufwerksbuchstabe des Bau-Ordners zaehlt ohne Ruecksicht auf Gross-/
+    # Kleinschreibung. Rechts gilt die bisherige Grenze.
+    kandidaten = [r"(?<![\w./~\-])(?<!\b[A-Za-z]:)(?:\./)?" + re.escape(rel)]
+    if build_out_dir is not None:
+        basis = str(build_out_dir).replace("\\", "/").rstrip("/") + "/"
+        if len(basis) >= 2 and basis[1] == ":" and basis[0].isalpha():
+            basis_muster = ("[%s%s]" % (basis[0].lower(), basis[0].upper())
+                            + re.escape(basis[1:]))
+        else:
+            basis_muster = re.escape(basis)
+        kandidaten.append(r"(?<![\w./~\-])" + basis_muster + re.escape(rel))
+    muster = re.compile("(?:" + "|".join(kandidaten) + r")(?![\w\-/]|\.\w)")
+    return muster.search(auftrag_text) is not None
+
+
+def _vorflug_test_pfade(args, teil):
+    """Fehlertext oder None (#5342): jeder `--test-path` muss existieren, sobald
+    die Station `test` im Teil liegt (Voll-Lauf: immer). Ein fehlender Pfad ist
+    nur erlaubt, wenn die Station `bau` laeuft und der Bau-Auftrag die neue
+    Testdatei nennt (relativ zu --build-out-dir), oder wenn --beispiel-test sie
+    nennt. Ein angehaengter `::`-Teil zaehlt nicht zum Dateipfad."""
+    if not (teil is None or "test" in teil["laeuft"]):
+        return None
+    if not args.test_path:
+        return None
+    bau_laeuft = teil is None or "bau" in teil["laeuft"]
+    auftrag_text = None
+    if bau_laeuft and args.build_out_dir is not None and args.build_task_file is not None:
+        try:
+            with open(args.build_task_file, encoding="utf-8") as f:
+                # #5342: Schraegstriche auf beiden Seiten vereinheitlichen, damit
+                # eine Nennung mit Windows-Trennzeichen nicht abgewiesen wird.
+                auftrag_text = f.read().replace("\\", "/")
+        except (OSError, UnicodeDecodeError):
+            auftrag_text = None  # den Lesefehler meldet _vorflug_bau_auftrag_plan
+    for roh in args.test_path:
+        datei = _test_pfad_datei(roh)
+        if os.path.exists(datei):
+            continue
+        if _beispiel_test_nennt(args, str(roh), datei):
+            continue
+        if auftrag_text is not None:
+            rel = _pfad_relativ_zu(args.build_out_dir, datei)
+            if rel is not None and _nennt_test_pfad_ganz(
+                    auftrag_text, rel, args.build_out_dir):
+                continue
+        return (f"--test-path {roh!r} existiert nicht ({datei}) — Grund: die "
+                f"Testdatei fehlt und weder der Bau-Auftrag (--build-task-file, "
+                f"relativ zu --build-out-dir) noch --beispiel-test nennt sie. "
+                f"Ausweg: Pfad berichtigen oder die neue Testdatei im "
+                f"Bau-Auftrag nennen. Abbruch vor dem Graph-Start.")
+    return None
+
+
 def _vorflug_rechnerlast_zeit(args, teil):
     """Fehlertext oder None (GL-37 #4261): jeder Bau-Auftrag (`--build-task-file`)
     traegt die Pflichtzeile `Rechnerlast/Zeit` (Wert/Quelle/Konsequenz oder
@@ -2588,6 +2696,11 @@ def starte(args) -> int:
             ok, grund = _test_pfad_im_bau_ordner(args.build_out_dir, pfad)
             if not ok:
                 return _fail(grund)
+
+    # Test-Pfade muessen existieren, ausser der Bau legt sie neu an (#5342).
+    fehler = _vorflug_test_pfade(args, teil)
+    if fehler:
+        return _fail(fehler)
 
     # W-b7 (K5): Plan-Auftrag. Der Starter liest und veraendert die Datei nicht;
     # er prueft nur, dass sie da ist — die Tor-Kopplung (beide scharf) ist mit
@@ -3248,14 +3361,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--plan-doc", action="append", default=[],
                    help="Plan-Dokument (wiederholbar) — wird zur Graph-Planliste "
                         "(--plan-docs). Pflicht im Voll-Lauf und fuer die "
-                        "Pruef-Stationen des Teils (Tafel `scripts/graph_teile.py`), "
-                        "XOR --plan-docs-from; bei `--von bau` optional, bindet dann "
-                        "den Pruefwert gegen Aenderung im Lauf. Der Bau-Auftrag "
+                        "Stationen des Teils, die sie in der Tafel "
+                        "`scripts/graph_teile.py` fuehren — plan (nur mit "
+                        "--plan-auftrag), kontra, gegencheck und pruefung; "
+                        "XOR --plan-docs-from; optional nur, wenn keine dieser "
+                        "Stationen im Teil liegt (z. B. --von bau --bis test); ein "
+                        "angegebenes Papier bindet den Pruefwert gegen Aenderung im Lauf. "
+                        "Der Bau-Auftrag "
                         "(--build-task-file) darf ein gebundenes Plan-Papier als "
                         "Schreib-Ziel nicht fuehren: steht es im Block "
                         "'Beruehrte Dateien', weist der Starter ihn vorab ab; "
                         "ohne Block weist jede Nennung ab (ein leerer Block "
-                        "genuegt); eine lesende Nennung im Fliesstext ist frei.")
+                        "genuegt); eine lesende Nennung im Fliesstext ist frei "
+                        "(#5342).")
     p.add_argument("--plan-docs-from", dest="plan_docs_from", default=None,
                    help="Datei mit einem Plan-Doc-Pfad je Zeile (Alternative zu "
                         "--plan-doc) — an den Graphen als --plan-docs-from.")
@@ -3295,7 +3413,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--build-out-dir", default=None,
                    help="Absoluter Bau-Ordner (--test-path muss darin liegen, §4).")
     p.add_argument("--test-path", action="append", default=None,
-                   help="Ein oder mehrere Test-Pfade; je Pfad --test-path wiederholen. Jeder muss INNERHALB --build-out-dir liegen (§4).")
+                   help="Ein oder mehrere Test-Pfade; je Pfad --test-path wiederholen. Jeder muss INNERHALB --build-out-dir liegen (§4) und existieren, sobald die Station `test` im Teil liegt; ein fehlender Pfad ist nur erlaubt, wenn der Bau laeuft und ihn der Bau-Auftrag (relativ zu --build-out-dir, nur als ganzer Pfad) oder --beispiel-test nennt (#5342).")
     p.add_argument("--state-out", default=None, help="Zustandsdatei (empfohlen).")
     p.add_argument("--workspace-root", dest="workspace_root", default=None,
                    help="OPTIONAL (W-FREMDKOPIE-2): Werkstueck-Baum, der gebaut "
@@ -3408,6 +3526,9 @@ def build_stopp_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv in (["--help"], ["-h"]):
+        build_parser().print_help()
+        return 0
     if argv and argv[0] == _LAUF_INTERN:
         return _lauf_intern(argv[1:])
     if argv and argv[0] in ("status", "stopp"):

@@ -778,8 +778,8 @@ def _xml_wert(wurzel, pfad_name: str):
 def pruefe_aufgabe(xml_ist: str, datei_soll: str) -> dict:
     """Angemeldete Aufgabe (`schtasks /query /xml`) gegen die erzeugte Datei: Befehl, Argumente, Startort."""
     try:
-        ist = ET.fromstring(_ohne_deklaration(xml_ist))
-        soll = ET.fromstring(_ohne_deklaration(_lies(datei_soll)))
+        ist = ET.fromstring(_ohne_deklaration(xml_ist))  # noqa: S314 - XML der lokalen schtasks-Abfrage
+        soll = ET.fromstring(_ohne_deklaration(_lies(datei_soll)))  # noqa: S314 - Selbst erzeugte Aufgaben-XML als Sollwert
     except ET.ParseError as exc:
         return {"ok": False, "text": "XML nicht lesbar: %s" % exc}
     felder = ("Command", "Arguments", "WorkingDirectory")
@@ -892,7 +892,7 @@ def _prometheus_yaml(url: str, datei) -> tuple:
         t = _lies(datei)
         return (t, "") if t else (None, "Konfigurationsdatei leer oder unlesbar: %s" % datei)
     try:
-        with urllib.request.urlopen(url, timeout=_URL_ZEIT) as r:
+        with urllib.request.urlopen(url, timeout=_URL_ZEIT) as r:  # noqa: S310 - Prometheus-Endpunkt aus eigener Umzugs-CLI-Konfiguration
             daten = json.loads(r.read().decode("utf-8"))
         return daten["data"]["yaml"], ""
     except (OSError, urllib.error.URLError, ValueError, KeyError, TypeError) as exc:

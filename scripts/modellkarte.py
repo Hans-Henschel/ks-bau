@@ -221,9 +221,11 @@ def kategorie_quelle() -> dict:
 _BAU_FREIGABEN = frozenset({"bau", "bau-aufsicht"})
 
 #: Messfakt, keine Freigabe: Alias des Agent-Werkzeugs -> Live-ID.
-#: Gemessen 2026-11-09 mit Claude Code 2.1.282 (Plan B.2/B.2a).
-AGENT_ALIAS_STAND = "2026-11-09, Claude Code 2.1.282"
+#: Gemessen 2026-11-09 mit Claude Code 2.1.282 (Plan B.2/B.2a);
+#: erneut gemessen 2026-12-21 (#5277): Aliasse liefern weiter 5.5.
+AGENT_ALIAS_STAND = "2026-11-09, Claude Code 2.1.282; erneut gemessen 2026-12-21 (#5277): Aliasse liefern weiter 5.5"
 _AGENT_ALIAS = {
+    # erneut gemessen 2026-12-21 (#5277): Aliasse liefern weiter 5.5
     "sonnet": "claude-sonnet-5-5",
     "opus": "claude-opus-5-5",
     "haiku": "claude-haiku-5-5",

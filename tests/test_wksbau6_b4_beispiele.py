@@ -297,6 +297,7 @@ def test_beispiel_5_roter_pflichtcheck_beendet_das_warten(tmp_path):
             return {k: v for k, v in daten.items() if k in felder}, ""
 
         mp.setattr(wm, "_gh_json", gh_json)
+        mp.setattr(wm, "_gh_bedingt", lambda *a, **k: ({"check_runs": []}, True, ""))
         # SYS-FIXDIENST-01 W2: nimmt den wartenden gh-Aufrufer als zusaetzliche
         # Positions-Argumente an, ignoriert sie; Pruefung unveraendert.
         mp.setattr(wm, "_mergify_lauf", lambda repo, kopf_, *_: (None, ""))

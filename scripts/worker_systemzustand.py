@@ -212,7 +212,7 @@ class Aussen:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # lokale Adressen, nie ueber Proxy
         t0 = time.monotonic()
         try:
-            with opener.open(urllib.request.Request(url, method="GET"), timeout=zeit) as antwort:
+            with opener.open(urllib.request.Request(url, method="GET"), timeout=zeit) as antwort:  # noqa: S310 - Lokale Monitoring-Endpunkte aus eigener Konfiguration
                 code = antwort.status
                 daten = antwort.read() if body else b""
         except urllib.error.HTTPError as exc:

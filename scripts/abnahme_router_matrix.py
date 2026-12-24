@@ -62,12 +62,12 @@ if hasattr(sys.stdout, "reconfigure"):
 
 ROUTERS = [
     ("opus",     "claude",   "opus",                    "Claude / Opus"),
-    ("sol",      "opencode", "openai/gpt-5.6-sol",      "OpenCode / GPT 5.6-sol"),
+    ("sol",      "opencode", "openai/gpt-6.1-sol",      "OpenCode / GPT 6.1-sol"),
 ]
 
 SUBS = [
     ("terra",     "opencode", "openai/gpt-5.6-terra",              "GPT 5.6-terra"),
-    ("sonnet-5.5", "claude",  "claude-sonnet-5-5",                 "Claude Sonnet 5.5"),
+    ("sonnet-5.6", "claude",  "claude-sonnet-5-6",                 "Claude Sonnet 5.6"),
     ("haiku-5.5", "claude",   "claude-haiku-5-5",                  "Claude Haiku 5.5"),
 ]
 
@@ -411,7 +411,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(prog="abnahme_router_matrix")
     ap.add_argument("--teil", choices=("a", "b", "all"), default="all")
     ap.add_argument("--only", default=None,
-                    help="Nur dieses Router-/Sub-Kuerzel fahren (z. B. opus, glm-5.2).")
+                    help="Nur dieses Router-/Sub-Kuerzel fahren (z. B. opus, glm-5.3-flash).")
     ap.add_argument("--retries", type=int, default=2, choices=range(0, 6),
                     metavar="{0..5}",
                     help="Wiederholungen bei LEERER Modell-Antwort (Default 2).")

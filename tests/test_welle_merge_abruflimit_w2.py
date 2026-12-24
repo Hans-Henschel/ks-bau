@@ -34,6 +34,12 @@ def _rc(args, rc=0, stdout="", stderr=""):
     return subprocess.CompletedProcess(list(args), rc, stdout, stderr)
 
 
+def _mit_http_kopf(args, out):
+    if "-i" in args and out.returncode == 0:
+        return _rc(args, 0, 'HTTP/2.0 200 OK\r\nEtag: "e1"\r\n\r\n' + out.stdout)
+    return out
+
+
 def _folge(*schritte):
     """Funktion ohne Argumente: gibt die Schritte der Reihe nach und wiederholt
     danach den letzten endlos (Letzter-gilt-Regel wie `_schlange_gh`)."""
@@ -87,9 +93,11 @@ def _schlange_gh(monkeypatch, aufrufe=None, *, pr_view=None, mergify=None,
         if args[:2] == ["pr", "view"]:
             return (pr_view or _folge(_rc(args, 0, json.dumps(_pr()))))()
         if args[0] == "api" and MERGIFY_URL in args[-1]:
-            return (mergify or _folge(_rc(args, 0, json.dumps({"check_runs": []}))))()
+            out = (mergify or _folge(_rc(args, 0, json.dumps({"check_runs": []}))))()
+            return _mit_http_kopf(args, out)
         if args[0] == "api" and f"check_name={wm.VORTEST_CHECK}" in args[-1]:
-            return (vortest or _folge(_rc(args, 0, json.dumps({"check_runs": []}))))()
+            out = (vortest or _folge(_rc(args, 0, json.dumps({"check_runs": []}))))()
+            return _mit_http_kopf(args, out)
         if args[0] == "api" and "/events" in args[-1]:
             return (events or _folge(_rc(args, 0, json.dumps([[]]))))()
         if args[:2] == ["pr", "comment"]:
@@ -287,7 +295,7 @@ def test_vorpruefung_unveraendert_nach_herausziehen(monkeypatch, tmp_path):
         if args[:2] == ["variable", "get"]:
             return schalter()
         if args[0] == "api" and f"check_name={wm.VORTEST_CHECK}" in args[-1]:
-            return vortest()
+            return _mit_http_kopf(args, vortest())
         raise AssertionError(f"unerwarteter gh-Aufruf {args}")
 
     monkeypatch.setattr(wm, "_gh", gh)

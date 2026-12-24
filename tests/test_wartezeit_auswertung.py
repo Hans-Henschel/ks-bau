@@ -189,3 +189,28 @@ def test_echtes_log_nur_lesend(modul, capsys, monkeypatch):
         assert 0 <= s["wartezeit_median"] <= s["wartezeit_p95"] <= s["wartezeit_max"]
         if s["laufzeit_median"] is not None:
             assert 0 <= s["laufzeit_median"] <= s["laufzeit_p95"] <= s["laufzeit_max"]
+
+
+def test_sperre_wartezeit_zaehlt_nicht_als_rest(modul, tmp_path, capsys):
+    # Audit cr-455444268de6-294421a-2: 150 s Last + 34 s belegte Sperre = 184 s gesamt ist plausibel.
+    log = log_schreiben(tmp_path, [einlass(wartezeit_sekunden=184, warte_gruende={"grenze": 10},
+                                           sperre_wartezeit_sekunden=34)])
+    s = ausgabe(modul, log, capsys)["stellen"][0]
+    assert s["s_last"] == 150 and s["n_unplausibel"] == 0
+    assert s["s_sperre"] == 34 and s["s_rest"] == pytest.approx(0)
+
+
+def test_ohne_sperrfeld_zaehlt_wie_bisher(modul, tmp_path, capsys):
+    log = log_schreiben(tmp_path, [einlass(wartezeit_sekunden=240.3, warte_gruende={"grenze": 16})])
+    s = ausgabe(modul, log, capsys)["stellen"][0]
+    assert s["s_last"] == 240 and s["n_unplausibel"] == 0 and s["s_rest"] == pytest.approx(0.3)
+    assert s["s_sperre"] == 0
+
+
+@pytest.mark.parametrize("sperre", [-1, 151])
+def test_ungueltige_sperre_wartezeit_ist_unplausibel(modul, tmp_path, capsys, sperre):
+    # negativ oder groesser als die Gesamtwartezeit (150 s)
+    log = log_schreiben(tmp_path, [einlass(wartezeit_sekunden=150, warte_gruende={"grenze": 10},
+                                           sperre_wartezeit_sekunden=sperre)])
+    s = ausgabe(modul, log, capsys)["stellen"][0]
+    assert s["n_unplausibel"] == 1

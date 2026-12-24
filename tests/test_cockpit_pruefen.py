@@ -552,18 +552,62 @@ def test_w8_detailseiten_vollstaendig_generisch(pruefer, tmp_path):
     with glance_starten(tmp_path / 'glance', True) as (url, ziel):
         huellen = {p.stem: json.loads(p.read_text(encoding='utf-8'))
                    for p in (ziel / 'assets/daten').glob('*.json') if p.stem != 'index'}
+        # W14 E2b: echte Quell-/DOM-Prüfung auch für heute, Einzahl und
+        # unbekanntes Alter; vorher enthielt die Fixture nur Mehrzahl-Alter.
+        from copy import deepcopy
+        import cockpit_erzeuger as ce
+        muster = huellen['halte']['daten']['handgriffe'][0]
+        zeilen = []
+        for i, alter in enumerate((0, 1, None, 'fehlend')):
+            r = deepcopy(muster)
+            r.update(nr=9300 + i, text=f'Altersprobe {i}', alter_tage=alter)
+            if alter == 'fehlend':
+                del r['alter_tage']
+            zeilen.append(r)
+        # Ursprüngliche Mehrzahl-/Feld-Fixture vollständig behalten.
+        huellen['halte']['daten']['handgriffe'].extend(zeilen)
+        # W14 E3: Rohzeilen-Mutation braucht neue Sammler-Gruppen. Das absichtlich
+        # fehlende Alter bleibt im getesteten JSON fehlend, nur die Ableitung normalisiert.
+        import cockpit_quellen as cq
+        ableitung = dict(huellen['halte']['daten'], handgriffe=[dict(r, alter_tage=r.get('alter_tage'))
+            for r in huellen['halte']['daten']['handgriffe']])
+        cq.halte_auswahl(ableitung)
+        huellen['halte']['daten']['gruppen'] = ableitung['gruppen']
+        ce.json_schreiben(ziel / 'assets/daten/halte.json', huellen['halte'])
+        # E4 Audit 1024c429018b: bestehender echter Soll/DOM-Vergleich jetzt
+        # ausdrücklich mit UTC-Tageswechsel im Winter UND Sommer; gleiche
+        # Vollständigkeit, kein fixer aktueller Ortszeit-Versatz im Prüfer.
+        for row, iso in zip(huellen['wartende']['daten']['eintraege'],
+                            ('2026-12-22T23:30:00Z', '2026-07-01T22:30:00Z'), strict=False):
+            row['zuletzt_aktiv'] = iso
+        ce.json_schreiben(ziel / 'assets/daten/wartende.json', huellen['wartende'])
         probe = pruefer.Probe.__new__(pruefer.Probe)
         with sync_playwright() as pw:
             br = pw.chromium.launch(executable_path=browser, headless=True)
             try:
                 page = br.new_page()
                 page.goto(url + '/uebersicht')
+                for ident in ('hg_tab', 'h_kpi'):
+                    with probe.detailseite(page, ident) as detail:
+                        for i, wort in enumerate(('heute', '1 Tag', 'Alter unbekannt', 'Alter unbekannt')):
+                            assert detail.locator(
+                                f'.dl-eintrag[data-nr="{9300 + i}"] .dl-tage').all_text_contents() == [wort]
                 assert hasattr(probe, 'detailseiten_vollstaendig'), 'Generischer Detail-Vertrag fehlt'
                 befunde = probe.detailseiten_vollstaendig(page, huellen)
                 import yaml
                 cfg = yaml.safe_load((pruefer.ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8').replace('@@PORT@@', '8081'))
                 assert set(befunde) == {p['slug'] for p in cfg['pages'][2:]}
                 assert all(b['ok'] for b in befunde.values()), json.dumps({k: v for k, v in befunde.items() if not v['ok']}, ensure_ascii=False, indent=2)
+                # E2d: echten mut_dom-Konsumenten durchspielen; Alter wurde in den Kopf verschoben.
+                # Vorher wartete dieser Leser trotz übernommener Daten vergeblich auf Alter in der Kachel.
+                probe.ziel, probe.ce = ziel, ce
+                probe.laden = lambda p: p.goto(url + '/uebersicht', wait_until='networkidle')
+                mut = probe.mut_dom(page, huellen['mutation_trend'])
+                assert mut['erzeugt'] and mut['alter']
+                assert mut['zustand'] == huellen['mutation_trend']['zustand']
+                with probe.detailseite(page, 'te_mut') as detail:
+                    assert detail.locator('#p-te_mut .ks-alter').count() == 0
+                    assert detail.locator('.detail-kopf .ks-alter').count() == 1
                 # Mutationen am echten DOM nach Navigation: nicht am Soll oder an der Quelle.
                 original = probe.detailseite
                 from contextlib import contextmanager
@@ -572,7 +616,8 @@ def test_w8_detailseiten_vollstaendig_generisch(pruefer, tmp_path):
                     def manipuliert(start, ident, mutation=mutation):
                         with original(start, ident) as detail:
                             detail.locator('#p-' + ident).evaluate('''(p,mutation)=>{
-                              const n=p.querySelector('.w8-quellzeilen>li') || p.querySelector('tbody tr:not(.detail-zusatz),li,dl.kv.top5>dt');
+                              // W14 E2: derselbe Verlust-/Kennungsangriff auf die neue Volltext-Zeile.
+                              const n=p.querySelector('.dl-eintrag') || p.querySelector('.w8-quellzeilen>li') || p.querySelector('tbody tr:not(.detail-zusatz),li,dl.kv.top5>dt');
                               if(n) { if(mutation==='n.remove()') n.remove(); else n.textContent='VERAENDERTE-KENNUNG'; }
                             }''', mutation)
                             yield detail
@@ -616,7 +661,16 @@ def test_w8_detailvergleich_zusatz_und_alle_zellen(pruefer, tmp_path):
                 faelle = [('ti_zuletzt', '.detail-zusatz .txt:first-child'),
                           ('ti_zuletzt', '.detail-zusatz .txt:last-child'),
                           ('ti_zuletzt', '.detail-zusatz .nolese'),
-                          ('hg_tab', '.detail-zusatz td')]
+                          # W14 E2: Vorgeschichte ist jetzt ein Volltext-Feld, kein Tabellenzusatz.
+                          ('hg_tab', '.dl-befehl'), ('h_kpi', '.dl-befehl')]
+                # Bestehender Zellverlust-Test deckt auch die übrigen Pflichtfelder beider Listen ab.
+                faelle += [(ident, feld) for ident in ('hg_tab', 'h_kpi')
+                           for feld in ('.dl-roh', '.dl-grund', '.dl-feld-ticket', '.dl-tage',
+                                        '.dl-status', 'a.dl-original')]
+                # W14 E4: derselbe Zellverlust-Vertrag am neuen Volltext-Ort;
+                # Quelle und Kennung dürfen nicht durch Suchmetadaten ersetzt werden.
+                faelle += [(ident, feld) for ident in ('w_kpi', 'w_tab', 'wv_kpi', 'wv_tab')
+                           for feld in ('.dl-roh', '.dl-alter', '.dl-volltext section:nth-child(2) p:last-child')]
                 faelle += [('te_mut', f'tbody tr td:nth-child({i})') for i in range(4, 12)]
                 fehler = []
                 for ident, selector, mutation in [(i, s, m) for i, s in faelle
@@ -671,6 +725,11 @@ def test_w8_detailvergleich_zusatz_zuordnung(pruefer, tmp_path):
                     'kommentare': [dict(muster['kommentare'][0], text=f'K7 Kommentar {i}')]}
                    if quelle == 'tickets' else
                    {'nr': 8800 + i, 'befehl': f'K7 Befehl {i}'})) for i in range(2)]
+            # W14 E3: geänderte Ticket-Nummern müssen auch in den gelieferten
+            # Gruppen stehen; die Vertauschungsprüfung darunter bleibt unverändert.
+            if quelle == 'halte':
+                import cockpit_quellen as cq
+                cq.halte_auswahl(huellen[quelle]['daten'])
             ce.json_schreiben(ziel / f'assets/daten/{quelle}.json', huellen[quelle])
         probe = pruefer.Probe.__new__(pruefer.Probe)
         with sync_playwright() as pw:
@@ -682,13 +741,16 @@ def test_w8_detailvergleich_zusatz_zuordnung(pruefer, tmp_path):
                 assert all(b['ok'] for b in gut.values()), gut
                 original = probe.detailseite
                 uebersehen = []
-                for ident in ('ti_zuletzt', 'hg_tab'):
+                # W14 E2: beide Handgriff-Seiten teilen den Zuordnungsvertrag.
+                for ident in ('ti_zuletzt', 'hg_tab', 'h_kpi'):
                     @contextmanager
                     def manipuliert(start, kennung):
                         with original(start, kennung) as detail:
                             if kennung == ident:
                                 detail.locator('#p-' + ident).evaluate('''p=>{
-                                  const z=[...p.querySelectorAll('.detail-zusatz')];
+                                  // W14 E2: vollständige Vorgeschichte zwischen den Einträgen
+                                  // vertauschen, die Ticket-Kennung bleibt am ursprünglichen Eintrag.
+                                  const z=[...p.querySelectorAll('.dl-befehl, .detail-zusatz')];
                                   if(z.length!==2 || z[0].textContent===z[1].textContent)
                                     throw new Error('K7 braucht zwei verschiedene Zusätze');
                                   const a=z[0].innerHTML;
@@ -1307,7 +1369,8 @@ def test_ampel_kollision_json_nur_zur_erkennung_einmal(pruefer, monkeypatch, fol
 
 def test_z5_liste_aller_gelesenen_knopfe_und_unbekannter_laut(pruefer, tmp_path):
     f = pruefer.z5_funde(pruefer.ROOT)
-    assert len(f['schaltflaechen']) == 6
+    # W14 E2: sechs bisherige Fundzeilen + vier Listenknöpfe + zwei Handler.
+    assert len(f['schaltflaechen']) == 12
     assert not f['schaltflaechen_mit_wirkung']
     assert all(r['handler'] and ':' in r['fundstelle'] and r['einordnung'] for r in f['schaltflaechen'])
     d = tmp_path / 'tools/cockpit'; d.mkdir(parents=True)
@@ -2205,3 +2268,50 @@ def test_cockpit_skript_selektor_trifft_versioniertes_skript(pruefer):
 
 # W10.1 (Ticket #3119, Hans-Go G1 2026-12-15, Kommentar 7718144775): Tests zu Wartenden Laeufen
 # und herzschlag-stau entfielen mit dem abgeschalteten Workflow ks-herzschlag; Abmeldung im Commit-Trailer.
+
+
+def test_e15_prueft_wiedervorlagen_mit_herkunftszahlen(pruefer, tmp_path):
+    """Code-Review cr-2fb4ec16057a-1ca29ae-1: Herkunftszahlen stehen im Kopf und werden dort geprüft.
+
+    Nächster: test_w8_detailseiten_vollstaendig_generisch (parks_nach_quelle leer);
+    nur neu: der Prüfer erwartet die Zahlen als Listenzeilen und meldet die richtige Seite als falsch, oder er lässt
+    sie ganz aus und eine fehlende Kopfzahl bleibt unbemerkt. Grenze: Fixture-Daten, echte Seiten wv_tab und wv_kpi.
+    """
+    from contextlib import contextmanager
+    from playwright.sync_api import sync_playwright
+    import cockpit_erzeuger as ce
+    from test_cockpit_seite import glance_starten
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    if not browser:
+        pytest.skip('bewusst: Echter Browser nur mit explizitem KS_COCKPIT_BROWSER')
+    herkunft = {'bauplan': 31, 'ticket': 33, 'register': 35}
+    with glance_starten(tmp_path / 'glance', True) as (url, ziel):
+        huellen = {p.stem: json.loads(p.read_text(encoding='utf-8'))
+                   for p in (ziel / 'assets/daten').glob('*.json') if p.stem != 'index'}
+        huellen['wiedervorlagen']['daten']['parks_nach_quelle'] = dict(herkunft)
+        ce.json_schreiben(ziel / 'assets/daten/wiedervorlagen.json', huellen['wiedervorlagen'])
+        probe = pruefer.Probe.__new__(pruefer.Probe)
+        with sync_playwright() as pw:
+            br = pw.chromium.launch(executable_path=browser, headless=True)
+            try:
+                page = br.new_page()
+                page.goto(url + '/uebersicht')
+                seiten = {'wv_tab', 'wv_kpi'}
+                gut = probe.detailseiten_vollstaendig(page, huellen, kennungen=seiten)
+                assert len(gut) == 2 and all(b['ok'] for b in gut.values()), gut
+                original = probe.detailseite
+                unbemerkt = []
+                for quelle in herkunft:
+                    @contextmanager
+                    def ohne_zahl(start, ident, quelle=quelle):
+                        with original(start, ident) as detail:
+                            feld = detail.locator(f'.detail-kopf [data-feld="daten.parks_nach_quelle.{quelle}"]')
+                            assert feld.count() == 1, f'Testaufbau: Kopfzahl {quelle} auf {ident}'
+                            feld.evaluate('n => n.remove()')
+                            yield detail
+                    probe.detailseite = ohne_zahl
+                    befunde = probe.detailseiten_vollstaendig(page, huellen, kennungen=seiten)
+                    unbemerkt += [f'{slug}: {quelle}' for slug, b in befunde.items() if b['ok']]
+                assert not unbemerkt, f'fehlende Kopfzahl nicht gemeldet: {unbemerkt}'
+            finally:
+                br.close()

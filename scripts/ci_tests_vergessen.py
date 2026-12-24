@@ -80,7 +80,7 @@ def _lies_einzeln(pfad: Path) -> tuple[set[str], dict[str, str]]:
     """({alle Test-IDs}, {ID: Grund} der echten Skips) einer JUnit-Datei. ID = `classname::name`
     (JUnit-Form wie im Belegbuch, z. B. `tests.test_x.TestK::test_y[p]`)."""
     try:
-        wurzel = ET.parse(pfad).getroot()
+        wurzel = ET.parse(pfad).getroot()  # noqa: S314 - JUnit-Bericht aus eigenem pytest-Lauf
     except (OSError, ET.ParseError) as exc:
         raise VergleichsFehler(f"JUnit unlesbar ({pfad}): {exc}") from exc
     gesehen: set[str] = set()

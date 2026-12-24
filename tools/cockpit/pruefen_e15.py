@@ -374,7 +374,44 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
             unbekannt = ' Zustand unbekannt' if r['ticket_offen'] is None else ''
             rows.append([dom_text(f"#{r['nr']} · {r['art']} · {r['kurztext']}" + unbekannt)])
         return rows, halte['weitere']
-    if alle and ident in {'w_kpi', 'h_kpi', 'hp_kpi', 'wv_kpi'}:
+    # W14 E2: beide Handgriff-Details haben denselben vollständigen Lesevertrag.
+    # Explizite Quellprojektion statt alter Tabellen-/Schlüsselbeschriftung;
+    # Wortlaut, Vorgeschichte, Grund, Alter, Ticket, Zustand und Link bleiben Pflicht.
+    if alle and ident in {'hg_tab', 'h_kpi'}:
+        for r in huelle['daten']['handgriffe']:
+            status = ('Ticket offen' if r.get('ticket_offen') is True else
+                      'Ticket geschlossen' if r.get('ticket_offen') is False else 'Zustand unbekannt')
+            tage = r.get('alter_tage')
+            alter = ('Alter unbekannt' if tage is None else 'heute' if tage == 0
+                     else '1 Tag' if tage == 1 else f'{tage} Tage')
+            rows.append([f"#{r['nr']}", dom_text(r['text']), dom_text(r['warum_nur_hans']),
+                         alter, dom_text(r['befehl']), r['url'], status,
+                         'Original-Kommentar am Ticket öffnen ↗'])
+    elif alle and ident in {'w_kpi', 'w_tab', 'wv_kpi', 'wv_tab'}:
+        # W14 E4: gleiche Quellwerte, jetzt aus den benannten Volltextfeldern;
+        # keine hidden-Suchmetadaten als Ersatz. Auch optionale Werte bleiben geprüft.
+        def e4_feld(wert):
+            # Unabhängiger Lesevertrag: leere Quellfelder nennen die Lücke;
+            # die Stand-Notiz hat ihren eigenen Text. Keine DOM-Übernahme.
+            return dom_text(wert) if wert not in (None, '', []) else 'Quelle liefert dazu nichts'
+
+        for r in huelle['daten']['eintraege']:
+            tage = r.get('alter_tage' if ident.startswith('w_') else 'tage_ueber')
+            alter = ('Alter unbekannt' if tage is None else 'heute' if tage == 0 else '1 Tag' if tage == 1 else f'{tage} Tage')
+            if ident.startswith('w_'):
+                zeit = r.get('zuletzt_aktiv')
+                # E4: unabhängig vom Go-Template in die System-Ortszeit umrechnen;
+                # astimezone am Zeitpunkt berücksichtigt Sommer/Winter, kein fixer Versatz.
+                zeit = datetime.fromisoformat(zeit).astimezone().strftime('%d.%m.%Y %H:%M') if zeit else ''
+                rows.append([f"#{r['nr']}", dom_text(r['titel'] or ''), e4_feld(r.get('frage')),
+                             dom_text(r.get('stand_notiz') or 'Keine Stand-Notiz am Ticket.'),
+                             e4_feld(' '.join(r.get('marken') or [])), e4_feld(zeit), alter, r.get('url') or ''])
+            else:
+                rows.append([dom_text(r.get('id') or ''), e4_feld(r.get('ausloeser')),
+                             e4_feld(r.get('review')), e4_feld(r.get('datei')),
+                             e4_feld(None if r.get('zeile') is None else str(r['zeile'])),
+                             e4_feld(r.get('quelle')), alter])
+    elif alle and ident == 'hp_kpi':
         feld = {'w_kpi': 'eintraege', 'h_kpi': 'handgriffe', 'hp_kpi': 'protokolle', 'wv_kpi': 'eintraege'}[ident]
         rows = [[w8_kv(r)] for r in huelle['daten'][feld]]
     elif alle and ident == 'mo_hinweis':
@@ -495,7 +532,10 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
             else:
                 rows.extend([[w8_kv(r) if typ == 'zeilen' else w8_text(r)] for r in value])
     # Auch Tabellen-Zusatzlisten teilen das Budget; keine fünf je Unterliste.
-    if art in {'tabelle', 'gruppen', 'tickets', 'quarantaene', 'einordnung'}:
+    # E4: Zusatzzahlen sind in den Kopf umgezogen, keine Listen-Datensätze.
+    # Der echte Kopf wird in detailseiten_vollstaendig separat abgeglichen.
+    if (art in {'tabelle', 'gruppen', 'tickets', 'quarantaene', 'einordnung'}
+            and not (alle and ident in {'w_kpi', 'w_tab', 'wv_kpi', 'wv_tab'})):
         for f in o.get('zusatz', []):
             v = w8_pfad(huelle, f['pfad'])
             if f.get('typ') == 'objekt':
@@ -955,6 +995,12 @@ def z5_funde(root):
     # Gelesene Handler: nur Darstellung/Navigation und lokaler Browser-Speicher.
     # Unbekannte Treffer bleiben laut ungeprüft und verfehlen (c), nie automatisch grün.
     gelesen = (
+        # W14 E2: vier neue Ansichts-Knöpfe und ihre zwei gelesenen Handler.
+        # Eng an Klasse/Bindungszeile: unbekannte Knöpfe bleiben ungeprüft.
+        ('<button type="button" class="dl-ansicht"', "bedienung.querySelectorAll('.dl-ansicht').forEach(b => b.addEventListener", 'Detail-Ansicht umstellen'),
+        ('<button type="button" class="dl-alle"', "bedienung.querySelectorAll('.dl-alle').forEach(b => b.addEventListener", 'Detail-Volltexte auf-/zuklappen'),
+        ("bedienung.querySelectorAll('.dl-ansicht').forEach(b => b.addEventListener", "bedienung.querySelectorAll('.dl-ansicht').forEach(b => b.addEventListener", 'Detail-Ansicht umstellen'),
+        ("bedienung.querySelectorAll('.dl-alle').forEach(b => b.addEventListener", "bedienung.querySelectorAll('.dl-alle').forEach(b => b.addEventListener", 'Detail-Volltexte auf-/zuklappen'),
         ('<button type="button" class="x"', "if (x) { dashboard.toggle", 'Browser-Auswahl entfernen'),
         ("element('button', 'pre'", 'if (pre) dashboard.preset', 'Browser-Auswahl voreinstellen'),
         ("element('button', 'btn'", "katbtn.addEventListener('click'", 'Katalog ein-/ausklappen'),
@@ -1251,7 +1297,29 @@ class Probe:
                 befunde[seite['slug']] = {'ok': False, 'grund': 'Quelle nicht auswertbar'}
                 continue
             soll, _ = w8_zeilen_soll(widget, h, alle=True)
+            kopf_soll, kopf_ist = {}, {}
             with self.detailseite(page, ident) as detail:
+                if ident in {'w_kpi', 'w_tab', 'wv_kpi', 'wv_tab'}:
+                    # Quelle -> unabhängiger Kopfvertrag, auch für leere Listen.
+                    # Jede Zahl muss genau einmal vorkommen; fehlend ist nicht 0.
+                    daten = h[q]['daten']
+                    felder = (('anzahl', 'aelteste_tage') if ident.startswith('w_') else
+                              ('faellig', 'laengste_ueberfaelligkeit_tage', 'gesamt',
+                               'stichtag', 'quellen_gelesen', 'messweg_fehlt'))
+                    kopf_soll = {'daten.' + f: [str(daten[f]) if daten[f] is not None else 'unbekannt']
+                                 for f in felder}
+                    for feld in widget['options'].get('kopf_verteilungen', []):
+                        kopf_soll.update({f'daten.{feld}.{k}': [str(v)] for k, v in daten[feld].items()})
+                    kopf_ist = detail.locator('.detail-kopf [data-feld]').evaluate_all(r'''nodes=>{
+                      const werte={};
+                      for(const n of nodes) {
+                        const b=n.querySelector('b');
+                        const text=(b || n).textContent.trim().replace(/\s+/g,' ');
+                        const wert=b ? text.replace(/ Tage$/, '') : text.slice(text.lastIndexOf(':')+1).trim();
+                        (werte[n.getAttribute('data-feld')] ||= []).push(wert);
+                      }
+                      return werte;
+                    }''')
                 ist = detail.locator('#p-' + ident).evaluate(r'''(n,ident)=>{
                     const c=n.cloneNode(true);
                     c.querySelectorAll('.mdl').forEach(x=>x.remove());
@@ -1264,6 +1332,29 @@ class Probe:
                     // W9-A: Blockabsatz vor dem Befehl trennt sichtbare Texte.
                     c.querySelectorAll('li>p').forEach(x=>x.prepend(' '));
                     const norm=x=>x.textContent.trim().replace(/\s+/g,' ');
+                    // W14 E2: aus den aufklappbaren Volltext-Feldern lesen, nicht
+                    // Kurzzeile/Tooltip/data-* als Ersatz für verlorenen Inhalt nehmen.
+                    if(['hg_tab','h_kpi'].includes(ident)) {
+                      const text=(e,s)=>{const x=e.querySelector(s);return x ? norm(x) : '';};
+                      return [...c.querySelectorAll('.detail-liste .dl-eintrag')].map(e=>[
+                        text(e,'.dl-feld-ticket'), text(e,'.dl-roh'), text(e,'.dl-grund'),
+                        text(e,'.dl-tage'), text(e,'.dl-befehl'),
+                        e.querySelector('a.dl-original')?.getAttribute('href') || '',
+                        text(e,'.dl-status'), text(e,'a.dl-original')]);
+                    }
+                    // E4: vollständige native Listeneinträge statt Tabellen-/KV-Zeilen.
+                    if(['w_kpi','w_tab','wv_kpi','wv_tab'].includes(ident)) {
+                      // Fehlende Pflichtzelle ergibt einen abweichenden Wert, keinen Prüfer-Absturz.
+                      const text=(e,s)=>{const x=e.querySelector(s);return x ? norm(x) : '';};
+                      const feld=(e,t)=>{const h=[...e.querySelectorAll('h3')].find(x=>x.textContent===t);return h?.nextElementSibling ? norm(h.nextElementSibling) : '';};
+                      return [...c.querySelectorAll('.dl-eintrag')].map(e=>ident.startsWith('w_') ? [
+                        text(e,'.dl-kurz a'), text(e,'.dl-roh'),
+                        feld(e,'Frage an Dich'), feld(e,'Stand laut Ticket'), feld(e,'Marken'),
+                        feld(e,'Zuletzt geändert'), text(e,'.dl-alter'),
+                        e.querySelector('a.dl-original')?.getAttribute('href') || ''] : [
+                        text(e,'.dl-roh'), feld(e,'Auslöser'), feld(e,'Prüfdatum'),
+                        feld(e,'Datei'), feld(e,'Zeile'), feld(e,'Quelle'), text(e,'.dl-alter')]);
+                    }
                     const sel=['w_kpi','h_kpi','hp_kpi','wv_kpi'].includes(ident)
                       ? '.w8-quellzeilen>li' : 'tbody tr,ul.top5>li,ol.top5>li,dl.kv.top5>dt';
                     // Einordnung benutzt einfache Listen; Zusatz-Auswertungen
@@ -1285,9 +1376,10 @@ class Probe:
                     }
                     return rows.filter(r=>r.length===0 || !r[0].startsWith('Keine Einträge'));
                 }''', ident)
-            befunde[seite['slug']] = {'ok': Counter(map(tuple, soll)) == Counter(map(tuple, ist)),
+            befunde[seite['slug']] = {'ok': (Counter(map(tuple, soll)) == Counter(map(tuple, ist))
+                                               and kopf_soll == kopf_ist),
                                       'anzahl_soll': len(soll), 'anzahl_ist': len(ist),
-                                      'soll': soll, 'ist': ist}
+                                      'soll': soll, 'ist': ist, 'kopf_soll': kopf_soll, 'kopf_ist': kopf_ist}
         return befunde
 
     def startseite_top5(self, page, h):
@@ -2105,9 +2197,10 @@ else:
             # W8: Tabellen-/Verlaufsvertrag auf Details, Ausfallisolation
             # weiterhin auf der unveränderten Startseite prüfen.
             with self.detailseite(page, 'te_mut') as detail:
+                # W14 E2: Frische steht genau einmal im Detailkopf, nicht mehr in der Kachel.
                 wert = detail.locator('#p-te_mut').evaluate('''n=>({zustand:n.dataset.zustand,ausfall:n.dataset.dienstAusfall||null,
               erzeugt:n.dataset.erzeugt||null,rot:n.classList.contains('ks-rot'),
-              text:n.textContent.replace(/\\s+/g,' ').trim(),alter:n.querySelector('.ks-alter')?.textContent||null,
+              text:n.textContent.replace(/\\s+/g,' ').trim(),alter:document.querySelector('.detail-kopf .ks-alter')?.textContent||null,
               rotzeilen:[...n.querySelectorAll('.ks-fehler')].map(e=>e.textContent.replace(/\\s+/g,' ').trim()),
               listenalter:n.querySelector('.ks-listenalter')?.textContent||null,
               listenstand:n.querySelector('[data-listenstand]')?.dataset.listenstand||null,
@@ -2541,7 +2634,7 @@ raise SystemExit(cq.main([sys.argv[1], *sys.argv[3:]]))
 
     # Quellen, die nachweislich kein gh aufrufen (Quelltext von cockpit_quellen.py gelesen); jede andere, auch eine neue,
     # zählt als gh-Quelle: ein Lauf ohne ihre Hülle ist unvollständig (Audit R3, vorher feste Liste ohne herzschlag, mutation_trend).
-    KEIN_GH = ('routinen', 'tests_quarantaene', 'system', 'leistung', 'graph', 'modelle', 'hooks_skripte', 'modell_hinweise')
+    KEIN_GH = ('limits', 'routinen', 'tests_quarantaene', 'system', 'leistung', 'graph', 'modelle', 'hooks_skripte', 'modell_hinweise')
 
     @classmethod
     def gh_quellen(cls):
@@ -3012,7 +3105,7 @@ raise SystemExit(cq.main([sys.argv[1], *sys.argv[3:]]))
             links = []
             for url in dom['links']:
                 try:
-                    with urlopen(url, timeout=V2) as antwort:
+                    with urlopen(url, timeout=V2) as antwort:  # noqa: S310 - Links des eigenen Cockpits in der lokalen Browser-Probe
                         links.append({'url': url, 'status': antwort.status, 'ok': 200 <= antwort.status < 400})
                 except (URLError, OSError) as exc:
                     links.append({'url': url, 'ok': False, 'nicht_messbar': str(exc)})

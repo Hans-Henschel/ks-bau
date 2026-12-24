@@ -206,12 +206,14 @@ def test_probelauf_laesst_offenen_pr_unveraendert(welt):
 def test_probelauf_und_beispiele_hans_go_schliessen_sich_aus(welt):
     w = welt
     ticket(w)
+    # W-FD-4: start liest Marken/Zustand; nur der abgewiesene landen-Aufruf muss gh-frei bleiben.
+    vorher = w["state"].read_bytes() if w["state"].exists() else None
 
     p = tool(w, "landen", "42", "--nur-pruefen", "--beispiele-hans-go", "Hans 2026-10-31: Ja")
 
     assert p.returncode == 2, p.stdout + p.stderr
     assert "schliessen sich aus" in p.stderr
-    assert not w["state"].exists()                            # nichts gelesen, nichts geschrieben
+    assert (w["state"].read_bytes() if w["state"].exists() else None) == vorher  # kein gh-Aufruf hinzugefuegt
 
 
 # --- U5-2: Testlisten-Pruefung (Funktion bleibt; `landen` startet sie seit GL-5 Landung 3 nicht mehr) -----
@@ -376,9 +378,11 @@ def test_ohne_testlauf_probelauf_mit_auswahl_landung_faehrt_ihn(welt):
 
 def test_ohne_testlauf_tests_schalter_ist_verboten(welt):
     ticket(welt)
+    # W-FD-4: start liest Marken/Zustand; nur der abgewiesene landen-Aufruf muss gh-frei bleiben.
+    vorher = welt["state"].read_bytes() if welt["state"].exists() else None
     p = tool(welt, "landen", "42", "--nur-pruefen", "--tests", "tests/test_welt_stamm.py")
     assert p.returncode == 2 and "schliessen sich aus" in p.stderr
-    assert not welt["state"].exists()
+    assert (welt["state"].read_bytes() if welt["state"].exists() else None) == vorher  # kein gh-Aufruf hinzugefuegt
 
 
 def test_landen_startet_keinen_schrumpf_fenster_gitleaks_pruefer(welt, monkeypatch, capsys):

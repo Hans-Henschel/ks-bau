@@ -92,8 +92,9 @@ def test_beispiel_2_abbruch_vor_wirkung(fern, capsys, pfade):
     assert ot.main(["auf", "2700", "--rechner", "mini"], naht=welt) != 0
     text = capsys.readouterr().err
     assert all(p in text for p in pfade)
-    assert "Registrierung in Orca berichtigen" in text
-    assert "orca repo add/remove --environment mini" in text
+    # E0-Vertrag: Anmeldung berichtigen, keinen ungueltigen Orca-Befehl empfehlen.
+    assert "Orca-Anmeldung berichtigen (Rechner mini)" in text
+    assert "orca repo add/remove" not in text
     assert not any(c[:2] == ["terminal", "create"] for c in calls())
     assert not welt.effects and not welt.ziele
 

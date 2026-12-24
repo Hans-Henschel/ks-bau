@@ -1,7 +1,7 @@
 """Startkoordination (SYS-PCLAST-01 W7, E1 Kern + E2 Sicht): gemeinsame Einlass-Stelle.
 
 Laien-Ebene: Schwere Starts (Modell-CLI, Pruefungen, Tests) warten scharf ab
-80 % Last nach Einlass in einer Reihe nach (Rang, Nummer).
+der Einlass-Grenze (Grundwert 80 % Last, je Rechner einstellbar) nach Einlass in einer Reihe nach (Rang, Nummer).
 Hans' Rangfolge 2026-11-24, #1321/7117133428: Helfer 2, Landen 3,
 Gegencheck 4, build/cli_adapter 5, ci/graph_pytest 6. Alle warten nach Rang;
 Hans (Rang 1) fragt nie an. Helfer sind ueber den Helferstart-Hook angebunden.
@@ -18,9 +18,9 @@ Plan: archivierter Bauplan SYS-PCLAST-01_W7_Startkoordination
 
 Zustand liegt im Ordner (Quelle der Wahrheit):
   nr_<nummer>.json   eine Datei je Wartenden/Halter (Prozess-ID + Startzeit)
-  zaehler.json       naechste Nummer, letzter Einlass, Einlaesse nach Stelle/Grund
+  zaehler.json       naechste Nummer, letzter Einlass, einlass_total + einlass_total_zusatz
   zaehler_zusatz.json letzter_einlass_scharf (nur Einlaesse mit gesetzter Schwelle)
-  zaehler_rang.json  Rang-Marken, frische Vorgriffe und Vorrang-Zaehler
+  zaehler_rang.json  Rang-Marken, frische Vorgriffe, einlass_rang_total + einlass_rang_total_zusatz
   ereignisse.jsonl   Form 2: Einlass und Freigabe getrennt; kein Rotieren, kein Kuerzen
   fehler.jsonl       je Fehlerfall eine Zeile (nur angehaengt, ohne Sperre -> kein
                      verlorener Zaehlschritt); Zaehlung = Zeilen je Art, sichtbar in ``status``
@@ -30,7 +30,8 @@ Das Modul beendet nie einen fremden Prozess; es schreibt und loescht nur eigene
 Nummern-Dateien bzw. Nummern-Dateien toter Prozesse (Funktionsweise 9).
 Fehlerwege an der Systemgrenze (Ordner, Sperre, Messung, Export) laufen laut ueber
 stderr und werden gezaehlt, soweit der Ordner das zulaesst; der Start wird nie
-durch Ordner-/Sperrfehler blockiert. Bei unbekannter Messung wartet das scharfe
+durch Ordnerfehler oder eine gestoerte Sperre blockiert: besetzte Sperre: warten,
+gestoerte Sperre: sofort starten. Bei unbekannter Messung wartet das scharfe
 Tor dagegen bis zur Rueckkehr einer Lastquelle (GL-12, Fehler-Art messung).
 """
 from __future__ import annotations
@@ -41,6 +42,8 @@ import getpass
 import json
 import math
 import os
+import re
+import socket
 import sys
 import time
 from dataclasses import dataclass
@@ -55,14 +58,44 @@ if _SKRIPTE not in sys.path:
     sys.path.insert(0, _SKRIPTE)
 
 import lastsicht  # noqa: E402  (gemeinsame Host-CPU-Lesung)
+import runner_namen  # noqa: E402  (Rechner-Daten, #5324: Einlass-Grenze je Rechner)
 import tor_metrik  # noqa: E402  (OS-Sperre, Label-Escaping)
 
 # --- Werte (Wert + Quelle + Konsequenz) -------------------------------------
 # Schwelle fuer Last nach Einlass (Messwert + frische und eigene Vorgriffe).
 # None = Beobachtungsmodus (jeder sofort).
-# Wert 80.0 %, Quelle: Hans 2026-11-20, #1321/7047707061, Memo GL-2 2026-11-21.
-# Konsequenz: ab 80 % warten alle Stellen nach Rang (Hans 2026-11-24). None = Beobachtung.
-GRENZE_PROZENT = 80.0
+# Grundwert 80.0 %, Quelle: Hans 2026-11-20, #1321/7047707061, Memo GL-2 2026-11-21.
+# Konsequenz: ab der Grenze warten alle Stellen nach Rang (Hans 2026-11-24). None = Beobachtung.
+# Je Rechner einstellbar (#5324): config/rechner.json, Feld start_grenze_prozent des Rechners
+# (Pflicht-Begleitfeld start_grenze_grund); hans-mini 90 (Hans 2026-12-22). Rechner ohne Feld,
+# unbekannte Namen und der neutrale Test-Name behalten den Grundwert; ein ungueltiger Wert
+# bricht den Import laut ab (ValueError), nie still. Rueckweg: Feld am Rechner loeschen.
+GRENZE_GRUNDWERT = 80.0
+
+
+def _rechnername() -> str:
+    """Rechnername: KS_RECHNER_NAME (nur Tests, wie KS_KERNE_GESAMT; leer = laut ValueError),
+    sonst socket.gethostname()."""
+    roh = os.environ.get("KS_RECHNER_NAME")
+    if roh is not None:
+        if not roh.strip():
+            raise ValueError("KS_RECHNER_NAME ist leer: nichtleeren Rechnernamen erwartet")
+        return roh.strip()
+    return socket.gethostname()
+
+
+def _grenze_lesen(name=None, rechner=None) -> float:
+    """Einlass-Grenze dieses Rechners: Feld start_grenze_prozent in config/rechner.json (Vergleich
+    ohne Gross-/Kleinschreibung), sonst GRENZE_GRUNDWERT. Fehler der Datei bleiben laut."""
+    name = _rechnername() if name is None else name
+    rechner = runner_namen.lade_rechner() if rechner is None else rechner
+    for schluessel, eintrag in rechner.items():
+        if schluessel.lower() == name.strip().lower() and "start_grenze_prozent" in eintrag:
+            return float(eintrag["start_grenze_prozent"])
+    return GRENZE_GRUNDWERT
+
+
+GRENZE_PROZENT = _grenze_lesen()
 # Derselbe Wert, keine zweite Zahl · Memo Schnittstelle #1672 · einziger Schalter.
 # Bei Rueckfall hier None setzen; GRENZE bleibt fuer die scharfe Schatten-Entscheidung.
 SCHWELLE = GRENZE_PROZENT
@@ -97,7 +130,8 @@ def _kerne_lesen():
 
 # Umrechnung Kern -> Prozentpunkte.
 KERNE_GESAMT = _kerne_lesen()
-# 40,0 Prozentpunkte · halbe Einlass-Grenze (GRENZE_PROZENT 80) · eigene Ableitung (BAUCH,
+# 40,0 Prozentpunkte · halbe Einlass-Grenze des Grundwerts 80, bewusst nicht an die je Rechner
+# einstellbare Grenze gekoppelt · eigene Ableitung (BAUCH,
 # Plan GL-11 E2). Bedingung: ein Vorgriff muss unter der Grenze bleiben, sonst laesst ein
 # ruhender Rechner nie ein. Konsequenz: Haupt-PC (24 Kerne, hoechster Vorgriff 20,8 %)
 # unveraendert; ab weniger als 12,5 Kernen deckelt der CI-Vorgriff (500/Kerne) bei 40 %.
@@ -179,7 +213,13 @@ ENV_VORRANG = "KS_START_VORRANG"  # Grund-Text · Hans/Memo · sofort, laut und 
 LOG_FORM = 2  # Memo Log Form 2 · Einlass und Laufzeit separat fuer GL-6a/7b.
 GRUENDE_EINLASS_RANG = ("vorrang",)  # Memo Versions-Mischung · nie in einlass_total.
 
-STELLEN = ("cli_adapter", "build", "gegencheck", "graph_pytest", "ci", "helfer", "landen", "wecker", "engine")
+CODE_STAND = "gl47"
+STELLEN_BASIS = ("cli_adapter", "build", "gegencheck", "graph_pytest", "ci", "helfer", "landen")
+ZAEHLER_AUSGELAGERT = ("wecker", "engine")
+ALT_MASKE = {"engine": "build"}
+OHNE_MASKE = {"wecker": "KINDER_NICHT_BEFREIT; keine verhaltensgleiche Maske (B5)"}
+# Neue Startarten ohne Maske: Einfuehrungsregel in 11p, Abschnitt Versions-Mischung.
+STELLEN = STELLEN_BASIS + ZAEHLER_AUSGELAGERT
 # GL-17B B6: sechs Modell-Kinder einer Routine fragen weiter einzeln an.
 KINDER_NICHT_BEFREIT = ("wecker",)
 # Gruende, die im Zaehler "Einlass nach Grund" stehen (kind wird nicht gezaehlt).
@@ -256,7 +296,7 @@ def _vorgriff(stelle):
 
 
 def _reihe(eintraege):
-    return [t["nr"] for t in sorted(eintraege, key=lambda t: (t.get("rang", _rang(t["stelle"])), t["nr"]))
+    return [t["nr"] for t in sorted(eintraege, key=lambda t: ((t["rang"] if "rang" in t else _rang(t["stelle"])), t["nr"]))
             if t["zustand"] == "wartet"]
 
 
@@ -271,6 +311,28 @@ def ordner(umgebung=None) -> Path:
     if roh:
         return Path(roh)
     return Path(umgebung.get("ProgramData", r"C:\ProgramData")) / "ks_startkoordination"
+
+
+_UNBEKANNT_GEMELDET = set()
+
+
+def _stelle_form(name):
+    # 24 Zeichen · Plan GL-47 E6 (BAUCH): doppelte Laenge von graph_pytest.
+    return isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,23}", name) is not None
+
+
+def _unbekannt_melden(ort, name):
+    schluessel = (os.getpid(), ort, name)
+    if schluessel not in _UNBEKANNT_GEMELDET:
+        _UNBEKANNT_GEMELDET.add(schluessel)
+        _meldung(f"{ort}: unbekannte Stelle {name!r} bleibt erhalten.")
+
+
+def _stelle_lesen(name, ort):
+    if not _stelle_form(name):
+        raise ValueError(f"{ort}: Stelle {name!r} hat keine gueltige Form")
+    if name not in STELLEN:
+        _unbekannt_melden(ort, name)
 
 
 def _stelle_pruefen(stelle: str) -> str:
@@ -331,7 +393,7 @@ def _atomar(pfad: Path, text: str, kodierung: str = "ascii") -> None:
         raise
 
 
-def _fehler_zaehlen(verz, art: str, text: str) -> None:
+def _fehler_zaehlen(verz, art: str, text: str, *, sperrgrund=None, warten=None) -> None:
     """Fehlerfall laut (stderr) UND gezaehlt: eine Zeile an ``fehler.jsonl`` anhaengen.
 
     Bewusst ohne Sperre: ein Anhaengen verliert keine Zeile eines anderen Prozesses
@@ -341,10 +403,16 @@ def _fehler_zaehlen(verz, art: str, text: str) -> None:
     damit bei Messausfall die Gruende beider Quellen erhalten bleiben. Wirft nie."""
     if art not in FEHLER_ARTEN:
         raise ValueError(f"unbekannte Fehler-Art {art!r}")
+    felder = {}
+    if sperrgrund is not None or warten is not None:
+        if sperrgrund not in ("belegt", "gestoert") or not isinstance(warten, bool):
+            raise ValueError("sperrgrund und warten muessen zusammen gueltig gesetzt sein")
+        felder = {"sperrgrund": sperrgrund, "warten": warten}
     _meldung(f"FEHLER {art}: {text}")
     try:
         with open(Path(verz) / "fehler.jsonl", "a", encoding="ascii", newline="\n") as fh:
-            fh.write(json.dumps({"zeit": _jetzt_iso(), "art": art, "text": str(text)},
+            fh.write(json.dumps({"zeit": _jetzt_iso(), "stand": CODE_STAND,
+                                 "art": art, "text": str(text), **felder},
                                 sort_keys=True) + "\n")
     except OSError as exc:
         _meldung(f"Fehler {art} NICHT gezaehlt ({exc}).")
@@ -388,13 +456,29 @@ def _jetzt_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class _SperreFehler(OSError):
+    def __init__(self, text, sperrgrund):
+        super().__init__(text)
+        self.sperrgrund = sperrgrund
+
+
+class _SperreBelegt(_SperreFehler):
+    """Nur vor Eintritt in den Sperr-Koerper; anfragen entscheidet ueber Neuversuch."""
+
+
+def _sperre_felder(exc, warten):
+    return {"sperrgrund": exc.sperrgrund, "warten": warten} if isinstance(exc, _SperreFehler) else {}
+
+
 @contextlib.contextmanager
 def _gesperrt(verz: Path):
     """OS-Sperre aus tor_metrik; wirft OSError, wenn Ordner/Sperre nicht erhaeltlich."""
     verz.mkdir(parents=True, exist_ok=True)
-    fh = tor_metrik._sperre_erwerben(str(verz), "einlass", "ks_start")
+    fh, grund = tor_metrik._sperre_erwerben_mit_grund(str(verz), "einlass", "ks_start")
     if fh is None:
-        raise OSError("Sperre nicht erhaeltlich")
+        if grund == tor_metrik.SPERRE_BELEGT:
+            raise _SperreBelegt("Sperre nicht erhaeltlich", "belegt")
+        raise _SperreFehler("Sperre nicht erhaeltlich", "gestoert")
     try:
         yield
     finally:
@@ -403,6 +487,14 @@ def _gesperrt(verz: Path):
 
 def _nr_pfad(verz: Path, nr: int) -> Path:
     return verz / f"nr_{nr:06d}.json"
+
+
+def _nr_text(eigen):
+    t = dict(eigen)
+    if t["stelle"] in ALT_MASKE:
+        t["stelle_echt"] = t["stelle"]
+        t["stelle"] = ALT_MASKE[t["stelle"]]
+    return json.dumps(t)
 
 
 def _eintraege(verz: Path) -> list:
@@ -418,6 +510,10 @@ def _eintraege(verz: Path) -> list:
         try:
             t = json.loads(f.read_text(encoding="utf-8"))
             _eintrag_pruefen(t)
+            # Unbekannte echte Stellen behalten die verhaltensgleiche Maske (T9),
+            # damit Kind-Befreiung und Export wie bei alten Lesern funktionieren.
+            if "stelle_echt" in t and t["stelle_echt"] in STELLEN:
+                t["stelle"] = t["stelle_echt"]
             out.append(t)
         except (OSError, ValueError, OverflowError) as exc:
             _fehler_zaehlen(verz, "nummer_unlesbar", f"{f.name} unlesbar ({exc})")
@@ -470,8 +566,16 @@ def _eintrag_pruefen(t) -> None:
         raise ValueError("Felder start/eintritt fehlen oder sind keine endlichen Zahlen")
     if t.get("zustand") not in ("wartet", "eingelassen"):
         raise ValueError("Feld zustand ungueltig")
-    if t.get("stelle") not in STELLEN:  # nicht-hashbarer Wert: "in" auf Tupel ist gleichheitsbasiert
-        raise ValueError("Feld stelle nicht aus der festen Menge")
+    for feld in ("stelle", "stelle_echt"):
+        if feld == "stelle_echt" and feld not in t:
+            continue
+        name = t.get(feld)
+        if not _stelle_form(name):
+            raise ValueError(f"Feld {feld} hat keine gueltige Form")
+        if name not in STELLEN:
+            if not _ganz(t.get("rang"), 2, 6) or "vorgriff" not in t:
+                raise ValueError(f"Feld {feld} unbekannt und ohne rang/vorgriff")
+            _unbekannt_melden("Nummern-Datei", name)
     if not isinstance(t.get("set"), str):
         raise ValueError("Feld set fehlt oder ist kein Text")
     if "runner" in t and not isinstance(t["runner"], str):  # optional (W7 E3b-Nachzug, #1670)
@@ -497,19 +601,42 @@ def _zaehler_pruefen(z) -> None:
         raise ValueError("naechste_nr fehlt oder ist keine positive Ganzzahl")
     if z.get("letzter_einlass") is not None and not _zahl(z.get("letzter_einlass")):
         raise ValueError("letzter_einlass ist weder null noch eine endliche Zahl")
-    total = z.get("einlass_total")
-    if not isinstance(total, dict):
-        raise ValueError("einlass_total fehlt oder ist kein Objekt")
-    for stelle, gruende in total.items():
-        if stelle not in STELLEN:
-            raise ValueError(f"einlass_total: Stelle {stelle!r} nicht aus der festen Menge")
-        if not isinstance(gruende, dict):
-            raise ValueError(f"einlass_total[{stelle}] ist kein Objekt")
-        for grund, anzahl in gruende.items():
-            if grund not in GRUENDE_EINLASS:
-                _meldung(f"einlass_total[{stelle}]: unbekannter Grund {grund!r} bleibt erhalten.")
-            if not _ganz(anzahl, 0):
-                raise ValueError(f"einlass_total[{stelle}][{grund}] ist keine nicht-negative Ganzzahl")
+    for schluessel in ("einlass_total", "einlass_total_zusatz"):
+        if schluessel.endswith("_zusatz") and schluessel not in z:
+            continue
+        total = z.get(schluessel)
+        if not isinstance(total, dict):
+            raise ValueError(f"{schluessel} fehlt oder ist kein Objekt")
+        for stelle, gruende in total.items():
+            _stelle_lesen(stelle, schluessel)
+            if not isinstance(gruende, dict):
+                raise ValueError(f"{schluessel}[{stelle}] ist kein Objekt")
+            for grund, anzahl in gruende.items():
+                if grund not in GRUENDE_EINLASS:
+                    _meldung(f"{schluessel}[{stelle}]: unbekannter Grund {grund!r} bleibt erhalten.")
+                if not _ganz(anzahl, 0):
+                    raise ValueError(f"{schluessel}[{stelle}][{grund}] ist keine nicht-negative Ganzzahl")
+
+
+def _total_zusammen(z, schluessel):
+    # Kanonische Lesesicht: Zusatz entfernen, sonst wuerde ein erneutes Schreiben
+    # und Lesen dieselben Werte noch einmal addieren. Alt-Schreiber werden addiert.
+    total = z[schluessel]
+    for stelle, gruende in z.pop(schluessel + "_zusatz", {}).items():
+        ziel = total.setdefault(stelle, {})
+        for grund, n in gruende.items():
+            ziel[grund] = ziel.get(grund, 0) + n
+
+
+def _total_zerlegen(z, schluessel):
+    # Neue Schreibsicht ohne Mutation der vom Aufrufer weiterbenutzten Lesesicht.
+    out = dict(z)
+    total = out[schluessel] = dict(z[schluessel])
+    zusatz = {s: total.pop(s) for s in list(total) if s not in STELLEN_BASIS}
+    out.pop(schluessel + "_zusatz", None)
+    if zusatz:
+        out[schluessel + "_zusatz"] = zusatz
+    return out
 
 
 def _zaehler_lesen(verz: Path) -> dict:
@@ -521,13 +648,14 @@ def _zaehler_lesen(verz: Path) -> dict:
     try:
         z = json.loads(pfad.read_text(encoding="utf-8"))
         _zaehler_pruefen(z)
+        _total_zusammen(z, "einlass_total")
     except OverflowError as exc:  # Lese-Grenze: nie als OverflowError nach aussen
         raise ValueError(f"zaehler.json: Zahl ausser Bereich ({exc})") from exc
     return z
 
 
 def _zaehler_schreiben(verz: Path, z: dict) -> None:
-    _atomar(verz / "zaehler.json", json.dumps(z, sort_keys=True))
+    _atomar(verz / "zaehler.json", json.dumps(_total_zerlegen(z, "einlass_total"), sort_keys=True))
 
 
 def _letzter_einlass_scharf(verz: Path):
@@ -560,12 +688,16 @@ def _rang_lesen(verz):
     if not isinstance(marken, dict) or any(
             r not in ("2", "3", "4", "5", "6") or not _zahl(v) or v < 0 for r, v in marken.items()):
         raise ValueError("zaehler_rang.json: letzter_einlass_rang ungueltig")
-    if not isinstance(total, dict):
-        raise ValueError("zaehler_rang.json: einlass_rang_total ungueltig")
-    for stelle, gruende in total.items():
-        if stelle not in STELLEN or not isinstance(gruende, dict) or any(
-                g not in GRUENDE_EINLASS_RANG or not _ganz(n, 0) for g, n in gruende.items()):
-            raise ValueError("zaehler_rang.json: einlass_rang_total ungueltig")
+    for schluessel in ("einlass_rang_total", "einlass_rang_total_zusatz"):
+        total = z.get(schluessel, {})
+        if not isinstance(total, dict):
+            raise ValueError(f"zaehler_rang.json: {schluessel} ungueltig")
+        for stelle, gruende in total.items():
+            _stelle_lesen(stelle, schluessel)
+            if not isinstance(gruende, dict) or any(
+                    g not in GRUENDE_EINLASS_RANG or not _ganz(n, 0) for g, n in gruende.items()):
+                raise ValueError(f"zaehler_rang.json: {schluessel} ungueltig")
+    _total_zusammen(z, "einlass_rang_total")
     if not isinstance(frisch, list) or any(
             not isinstance(e, dict) or not _zahl(e.get("zeit")) or e["zeit"] < 0
             or not _zahl(e.get("vorgriff")) or e["vorgriff"] < 0 for e in frisch):
@@ -576,7 +708,8 @@ def _rang_lesen(verz):
 
 def _rang_schreiben(verz, z, jetzt):
     z["frische_einlaesse"] = [e for e in z["frische_einlaesse"] if jetzt - e["zeit"] < VORGRIFF_SEKUNDEN]
-    _atomar(Path(verz) / "zaehler_rang.json", json.dumps(z, sort_keys=True))
+    _atomar(Path(verz) / "zaehler_rang.json",
+            json.dumps(_total_zerlegen(z, "einlass_rang_total"), sort_keys=True))
 
 
 def _entscheidung(verz, eintraege, eigen, wert, schwelle, einschwing, regeln):
@@ -606,7 +739,8 @@ def _zaehlen(z: dict, stelle: str, grund: str) -> None:
 
 
 def _ereignis(verz: Path, **felder) -> None:
-    felder = {"zeit": _jetzt_iso(), "ereignis": "einlass", **felder, "form": LOG_FORM}
+    felder = {"zeit": _jetzt_iso(), "ereignis": "einlass", **felder,
+              "form": LOG_FORM, "stand": CODE_STAND}
     # W7 E3b (#1670): im CI-Lauf (RUNNER_NAME gesetzt, z. B. ks-pc/ks-pc-2) steht der Runner in
     # jeder Zeile; ausserhalb von CI fehlt das Feld (kein Leerwert).
     runner = os.environ.get("RUNNER_NAME", "").strip()
@@ -626,6 +760,7 @@ def prom_text(eintraege: list, zaehler: dict, jetzt: float) -> str:
     for t in eintraege:
         stelle = t.get("stelle")
         if stelle not in STELLEN:
+            _unbekannt_melden("prom_text", stelle)
             continue
         runner = t.get("runner")
         schluessel = (stelle, _set_label(t.get("set")),
@@ -752,7 +887,8 @@ class Ticket:
 
 
 def _fehlerweg(stelle, set_id, grund, text, verz=None, nr=None, eintritt=None,
-               schwelle=_SCHWELLE_DEFAULT, umgebung=None) -> Ticket:
+               schwelle=_SCHWELLE_DEFAULT, umgebung=None,
+               sperre_wartezeit_sekunden=0.0) -> Ticket:
     """Start laeuft sofort, laut; Zaehlung/Log best effort (kein Ordner -> nicht zaehlbar, laut)."""
     umgebung = os.environ if umgebung is None else umgebung
     _meldung(f"{text} -- Start laeuft sofort (Grund {grund}).")
@@ -760,6 +896,8 @@ def _fehlerweg(stelle, set_id, grund, text, verz=None, nr=None, eintritt=None,
     jetzt = time.time()
     eintritt = jetzt if eintritt is None else eintritt
     wartezeit = max(0.0, jetzt - eintritt)
+    sperrfelder = ({"sperre_wartezeit_sekunden": round(sperre_wartezeit_sekunden, 3)}
+                   if sperre_wartezeit_sekunden > 0 else {})
     if verz is not None:
         if nr is not None:
             _eigene_datei_entfernen(verz, nr)  # sonst bliebe ein "Wartender" stehen
@@ -773,7 +911,8 @@ def _fehlerweg(stelle, set_id, grund, text, verz=None, nr=None, eintritt=None,
                           modus="beobachtung" if schwelle is None else "scharf",
                           eintritt=eintritt, eingelassen=jetzt, gebucht_prozentpunkte=0,
                           vorrang=umgebung.get(ENV_VORRANG, "")[:200] or None,
-                          schatten_grund=None, vorgriff_summe_prozentpunkte=None)
+                          schatten_grund=None, vorgriff_summe_prozentpunkte=None,
+                          grenze_prozent=schwelle, **sperrfelder)
                 _exportieren(verz, _bereinigen(verz), zaehler)
         except (OSError, ValueError) as exc:
             _meldung(f"Zaehlung von {grund} nicht moeglich ({exc}) -- NICHT gezaehlt.")
@@ -807,7 +946,9 @@ def _kind_von_halter(verz, eintraege: list, kind_von=None) -> bool:
         # Bestandsaufrufer prueften nur Eltern; der neue Filter teilt die oeffentliche
         # Selbst+Vorfahr-Sicht (wichtig auch fuer einen bereits gehaltenen ci-Platz).
         stellen = _halter_stellen(psutil.Process(), eintraege, selbst=kind_von is not None)
-        return (any(s not in KINDER_NICHT_BEFREIT for s in stellen) if kind_von is None
+        # Unbekannte Stellen koennten Kinder einzeln bremsen: nicht still befreien.
+        # Ihr Halter ist schon eingelassen; das Kind wartet nur auf Rang und Last.
+        return (any(s in STELLEN and s not in KINDER_NICHT_BEFREIT for s in stellen) if kind_von is None
                 else any(s in kind_von for s in stellen))
     except psutil.Error as exc:
         # Entscheid: Elternkette nicht lesbar -> weder "kein Kind" (das Kind wuerde sich hinter
@@ -864,79 +1005,97 @@ def anfragen(stelle: str, set_id: str, *, schwelle=_SCHWELLE_DEFAULT,
     nr = None
     ticket = None
     wert_beob = None
+    warten = schwelle is not None and not sofort
+    anmeldung = time.time()
+    letzte_meldung = anmeldung
+    sperre_gemeldet = False
+    sperre_wartezeit = 0.0
+
+    def sperre_melden():
+        nonlocal letzte_meldung, sperre_gemeldet
+        jetzt = time.time()
+        if not sperre_gemeldet or jetzt - letzte_meldung >= LEBENSZEICHEN_S:
+            _meldung(f"Sperre belegt, warte weiter, Platz bleibt, seit {jetzt - anmeldung:.0f} s.")
+            letzte_meldung = jetzt
+            sperre_gemeldet = True
+
     try:
-        if schwelle is None and not sofort:
-            # Beobachtungsmodus: die gemessene CPU gehoert in jede Einlass-Zeile (Plan Punkt 11,
-            # Daten fuer Hans' Schwelle). Die EINE Lesung (``messer``) laeuft vor der Nummer und
-            # ausserhalb der Sperre: niemand wartet auf Last, kein Fremder kommt zwischen
-            # Nummer und Einlass (das passiert spaeter im selben Sperr-Abschnitt). Kinder eines
-            # Halters messen nicht (Kurz-Pruefung unter der Sperre, danach die Lesung).
-            with _gesperrt(verz):
-                if _kind_von_halter(verz, _bereinigen(verz), kind_von):
-                    return Ticket(stelle, set_id, GRUND_KIND)
-            wert_beob = messer()
-        with _gesperrt(verz):
-            vorhanden = _bereinigen(verz)
-            if _kind_von_halter(verz, vorhanden, kind_von):
-                return Ticket(stelle, set_id, GRUND_KIND)
-            z = _zaehler_lesen(verz)
-            # Nummer > naechste_nr UND > jede vorhandene Nummern-Datei (fehlt/ist zurueckgesetzt
-            # zaehler.json, darf kein lebender Halter/Wartender ueberschrieben werden).
-            neu = max(int(z["naechste_nr"]), _hoechste_nr(verz) + 1)
-            eintritt = time.time()
-            eigen = {"nr": neu, "stelle": stelle, "set": set_id,
-                     "zustand": "eingelassen" if sofort else "wartet",
-                     "eintritt": eintritt, **_ident(),
-                     "rang": (regeln or {}).get("rang", RANG_JE_STELLE)[stelle],
-                     "vorgriff": _vorgriff(stelle), "vorrang": vorrang}
-            runner = umgebung.get("RUNNER_NAME", "").strip()  # nur im CI-Lauf gesetzt
-            if runner:
-                eigen["runner"] = runner
-            if quelle:
-                eigen["quelle"] = str(quelle)
-            # Exklusiv anlegen (``open(..., "x")``): eine vorhandene Nummern-Datei wird nie
-            # ueberschrieben; Kollision -> naechste Nummer. ``nr`` wird erst gesetzt, wenn die
-            # Datei uns gehoert -- nur dann raeumt der Fehlerweg sie ab.
-            while True:
-                eigen["nr"] = neu
-                try:
-                    with open(_nr_pfad(verz, neu), "x", encoding="ascii", newline="\n") as fh:
-                        fh.write(json.dumps(eigen))
-                    break
-                except FileExistsError:
-                    neu += 1
-            nr = neu
+        while True:
+            versuch_beginn = time.time()
             try:
-                z["naechste_nr"] = nr + 1
-                _zaehler_schreiben(verz, z)
-                if schwelle is None or sofort:
-                    # Beobachtungsmodus: Nummer ziehen UND einlassen im selben Sperr-Abschnitt. Es
-                    # steht kein eigener Wartender zwischen Nummer und Einlass, niemand wartet auf Last.
-                    # Nur Beobachtung: unbekannt -> ``messung_unbekannt`` (laut und gezaehlt).
-                    schatten = _entscheidung(verz, vorhanden + [eigen], eigen, wert_beob,
-                                             GRENZE_PROZENT if schwelle is None else schwelle,
-                                             einschwing, regeln)
-                    grund = (("beobachtung" if vorrang or wert_beob is not None else "messung_unbekannt")
-                             if schwelle is None else schatten.grund)
-                    ticket = _einlassen(verz, nr, eigen, z, grund, wert_beob,
-                                        scharf=schwelle is not None, warte_gruende={},
-                                        schatten_grund=schatten.grund if schwelle is None else None,
-                                        vorgriff_summe=schatten.vorgriff_summe,
-                                        messquelle=_LETZTE_MESSQUELLE,
-                                        prometheus_fehlt=_LETZTE_PROMETHEUS_FEHLT)
-                else:
-                    _exportieren(verz, _bereinigen(verz), z)
-            except Exception:
-                # Eigene (reservierte) Datei noch UNTER der Sperre abraeumen: danach vergibt
-                # niemand diese Nummer, und keine fremde Datei wird beruehrt.
-                _eigene_datei_entfernen(verz, nr)
-                raise
+                if schwelle is None and not sofort:
+                    # Eine Beobachtungs-Lesung vor der Nummer, ausserhalb der Sperre.
+                    # Kinder eines Halters messen nicht (Kurz-Pruefung unter der Sperre).
+                    with _gesperrt(verz):
+                        if _kind_von_halter(verz, _bereinigen(verz), kind_von):
+                            return Ticket(stelle, set_id, GRUND_KIND)
+                    wert_beob = messer()
+                with _gesperrt(verz):
+                    vorhanden = _bereinigen(verz)
+                    if _kind_von_halter(verz, vorhanden, kind_von):
+                        return Ticket(stelle, set_id, GRUND_KIND)
+                    z = _zaehler_lesen(verz)
+                    # Nummer > Zaehler UND > jede vorhandene Datei; nie fremde Plaetze ersetzen.
+                    neu = max(int(z["naechste_nr"]), _hoechste_nr(verz) + 1)
+                    eintritt = anmeldung if warten else time.time()
+                    eigen = {"nr": neu, "stelle": stelle, "set": set_id,
+                             "zustand": "eingelassen" if sofort else "wartet",
+                             "eintritt": eintritt, **_ident(),
+                             "rang": (regeln or {}).get("rang", RANG_JE_STELLE)[stelle],
+                             "vorgriff": _vorgriff(stelle), "vorrang": vorrang}
+                    runner = umgebung.get("RUNNER_NAME", "").strip()
+                    if runner:
+                        eigen["runner"] = runner
+                    if quelle:
+                        eigen["quelle"] = str(quelle)
+                    # Exklusiv anlegen: nr erst setzen, wenn die Datei uns gehoert.
+                    while True:
+                        eigen["nr"] = neu
+                        try:
+                            with open(_nr_pfad(verz, neu), "x", encoding="ascii", newline="\n") as fh:
+                                fh.write(_nr_text(eigen))
+                            break
+                        except FileExistsError:
+                            neu += 1
+                    nr = neu
+                    try:
+                        z["naechste_nr"] = nr + 1
+                        _zaehler_schreiben(verz, z)
+                        if schwelle is None or sofort:
+                            # Nummer ziehen UND einlassen im selben Sperr-Abschnitt.
+                            schatten = _entscheidung(verz, vorhanden + [eigen], eigen, wert_beob,
+                                                     GRENZE_PROZENT if schwelle is None else schwelle,
+                                                     einschwing, regeln)
+                            grund = (("beobachtung" if vorrang or wert_beob is not None else "messung_unbekannt")
+                                     if schwelle is None else schatten.grund)
+                            ticket = _einlassen(verz, nr, eigen, z, grund, wert_beob,
+                                                scharf=schwelle is not None, grenze_prozent=schwelle, warte_gruende={},
+                                                schatten_grund=schatten.grund if schwelle is None else None,
+                                                vorgriff_summe=schatten.vorgriff_summe,
+                                                messquelle=_LETZTE_MESSQUELLE,
+                                                prometheus_fehlt=_LETZTE_PROMETHEUS_FEHLT)
+                        else:
+                            _exportieren(verz, _bereinigen(verz), z)
+                    except Exception:
+                        # Eigene reservierte Datei noch UNTER der Sperre abraeumen.
+                        _eigene_datei_entfernen(verz, nr)
+                        raise
+                break
+            except _SperreBelegt:
+                if not warten:
+                    raise
+                sperre_wartezeit += time.time() - versuch_beginn
+                sperre_melden()
+                # Keine Pause hier: der Sperr-Versuch hat selbst bereits gewartet.
     except (OSError, ValueError, KeyError, psutil.Error) as exc:
         if not isinstance(exc, _SchonGezaehlt):
-            _fehler_zaehlen(verz, "sperre_ordner", f"Ordner/Sperre {verz}: {exc}")
+            _fehler_zaehlen(verz, "sperre_ordner", f"Ordner/Sperre {verz}: {exc}",
+                            **_sperre_felder(exc, warten))
         return _fehlerweg(stelle, set_id, "fehler", f"Ordner/Sperre {verz}: {exc} "
                           "(Ordner/Sperre selbst gestoert: Einlass-Zaehler nicht moeglich)",
-                          verz=None, schwelle=schwelle, umgebung=umgebung)
+                          verz=None, eintritt=anmeldung if warten else None,
+                          schwelle=schwelle, umgebung=umgebung,
+                          sperre_wartezeit_sekunden=sperre_wartezeit)
     if ticket is not None:
         _meldung(f"Einlass ({ticket.grund}"
                  + (", keine Schwelle gesetzt" if schwelle is None else "")
@@ -951,18 +1110,29 @@ def anfragen(stelle: str, set_id: str, *, schwelle=_SCHWELLE_DEFAULT,
     # `LEBENSZEICHEN_S` kommt. Das Warten selbst bleibt unbegrenzt (keine Frist).
     # Genommen wird die Modul-Uhr `time.time` — dieselbe Naht, ueber die der ganze
     # Warteweg seine Wartezeit misst; keine zweite Zeitquelle im selben Loop.
-    letzte_meldung = time.time()
     warte_gruende = {}
     messfehler_gemeldet = False
     while True:
+        versuch_beginn = time.time()
         try:
-            ergebnis = _zyklus(verz, nr, eigen, schwelle, einschwing, messer, warte_gruende, regeln)
+            ergebnis = _zyklus(verz, nr, eigen, schwelle, einschwing, messer, warte_gruende,
+                               regeln, sperre_wartezeit)
+        except _SperreBelegt:
+            if not warten:
+                raise
+            sperre_melden()
+            # Ganze Entscheidung verwerfen; der naechste Zyklus misst neu.
+            time.sleep(zyklus)
+            sperre_wartezeit += time.time() - versuch_beginn
+            continue
         except (OSError, ValueError, KeyError, psutil.Error) as exc:
             if not isinstance(exc, _SchonGezaehlt):
-                _fehler_zaehlen(verz, "sperre_ordner", f"Ordner/Sperre {verz}: {exc}")
+                _fehler_zaehlen(verz, "sperre_ordner", f"Ordner/Sperre {verz}: {exc}",
+                                **_sperre_felder(exc, warten))
             return _fehlerweg(stelle, set_id, "fehler", f"Ordner/Sperre {verz}: {exc}",
                               verz=verz, nr=nr, eintritt=eintritt, schwelle=schwelle,
-                              umgebung=umgebung)
+                              umgebung=umgebung,
+                              sperre_wartezeit_sekunden=sperre_wartezeit)
         if isinstance(ergebnis, Ticket):
             if schwelle is None or gemeldet or ergebnis.grund != "frei":
                 _meldung(f"Einlass ({ergebnis.grund}"
@@ -994,7 +1164,8 @@ def anfragen(stelle: str, set_id: str, *, schwelle=_SCHWELLE_DEFAULT,
         time.sleep(zyklus)
 
 
-def _zyklus(verz, nr, eigen, schwelle, einschwing, messer, warte_gruende, regeln=None):
+def _zyklus(verz, nr, eigen, schwelle, einschwing, messer, warte_gruende, regeln=None,
+            sperre_wartezeit_sekunden=0.0):
     """Ein Pruefzyklus. Rueckgabe: Ticket (eingelassen) oder (platz, grund, messwert)."""
     global _LETZTE_MESSQUELLE, _LETZTE_PROMETHEUS_FEHLT, _LETZTE_MESSGRUND
     with _gesperrt(verz):
@@ -1007,14 +1178,16 @@ def _zyklus(verz, nr, eigen, schwelle, einschwing, messer, warte_gruende, regeln
         if eigen["vorrang"]:
             e = _entscheidung(verz, eintraege, eigen, None, schwelle, einschwing, regeln)
             return _einlassen(verz, nr, eigen, z, e.grund, None,
-                              scharf=schwelle is not None, warte_gruende=warte_gruende,
-                              vorgriff_summe=e.vorgriff_summe)
+                              scharf=schwelle is not None, grenze_prozent=schwelle, warte_gruende=warte_gruende,
+                              vorgriff_summe=e.vorgriff_summe,
+                              sperre_wartezeit_sekunden=sperre_wartezeit_sekunden)
         if schwelle is None or not vorne:
             e = _entscheidung(verz, eintraege, eigen, None, schwelle, einschwing, regeln)
             if e.einlassen:
                 return _einlassen(verz, nr, eigen, z, e.grund, None,
-                                  scharf=schwelle is not None, warte_gruende=warte_gruende,
-                                  vorgriff_summe=e.vorgriff_summe)
+                                  scharf=schwelle is not None, grenze_prozent=schwelle, warte_gruende=warte_gruende,
+                                  vorgriff_summe=e.vorgriff_summe,
+                                  sperre_wartezeit_sekunden=sperre_wartezeit_sekunden)
             _exportieren(verz, _bereinigen(verz), z)
             return reihe.index(nr) + 1, e.grund, None
     _LETZTE_MESSQUELLE = None
@@ -1030,22 +1203,23 @@ def _zyklus(verz, nr, eigen, schwelle, einschwing, messer, warte_gruende, regeln
         e = _entscheidung(verz, eintraege, eigen, wert, schwelle, einschwing, regeln)
         if e.einlassen:
             return _einlassen(verz, nr, eigen, z, e.grund, wert,
-                              scharf=schwelle is not None, warte_gruende=warte_gruende,
+                              scharf=schwelle is not None, grenze_prozent=schwelle, warte_gruende=warte_gruende,
                               vorgriff_summe=e.vorgriff_summe,
                               messquelle=_LETZTE_MESSQUELLE,
-                              prometheus_fehlt=_LETZTE_PROMETHEUS_FEHLT)
+                              prometheus_fehlt=_LETZTE_PROMETHEUS_FEHLT,
+                              sperre_wartezeit_sekunden=sperre_wartezeit_sekunden)
         _exportieren(verz, _bereinigen(verz), z)
         return reihe.index(nr) + 1, e.grund, wert
 
 
-def _einlassen(verz, nr, eigen, z, grund, wert, *, scharf, warte_gruende,
+def _einlassen(verz, nr, eigen, z, grund, wert, *, scharf, warte_gruende, grenze_prozent=None,
                schatten_grund=None, vorgriff_summe=0.0, messquelle=None,
-               prometheus_fehlt=None) -> Ticket:
+               prometheus_fehlt=None, sperre_wartezeit_sekunden=0.0) -> Ticket:
     jetzt = time.time()
     rang_z = _rang_lesen(verz)
     eigen["zustand"] = "eingelassen"
     eigen["eingelassen"] = jetzt
-    _atomar(_nr_pfad(verz, nr), json.dumps(eigen))
+    _atomar(_nr_pfad(verz, nr), _nr_text(eigen))
     z["letzter_einlass"] = jetzt
     if grund != "vorrang":
         _zaehlen(z, eigen["stelle"], grund)
@@ -1070,6 +1244,8 @@ def _einlassen(verz, nr, eigen, z, grund, wert, *, scharf, warte_gruende,
     wartezeit = max(0.0, jetzt - float(eigen["eintritt"]))
     messfelder = ({"messquelle": messquelle, "prometheus_fehlt": prometheus_fehlt}
                   if messquelle is not None else {})
+    if sperre_wartezeit_sekunden > 0:
+        messfelder["sperre_wartezeit_sekunden"] = round(sperre_wartezeit_sekunden, 3)
     if eigen.get("quelle"):  # nur wenn gesetzt (E7.12e a); Hook-Helfer tragen es nicht
         messfelder["quelle"] = eigen["quelle"]
     _ereignis(verz, stelle=eigen["stelle"], set=eigen["set"], wartezeit_sekunden=round(wartezeit, 3),
@@ -1077,7 +1253,7 @@ def _einlassen(verz, nr, eigen, z, grund, wert, *, scharf, warte_gruende,
               nr=nr, rang=eigen["rang"], modus="scharf" if scharf else "beobachtung",
               eintritt=eigen["eintritt"], eingelassen=jetzt, gebucht_prozentpunkte=eigen["vorgriff"],
               vorgriff_summe_prozentpunkte=vorgriff_summe, schatten_grund=schatten_grund,
-              vorrang=eigen["vorrang"] or None, **messfelder)
+              vorrang=eigen["vorrang"] or None, grenze_prozent=grenze_prozent, **messfelder)
     _exportieren(verz, _bereinigen(verz), z)
     return Ticket(eigen["stelle"], eigen["set"], grund, nr, wartezeit, wert,
                   eigen["rang"], jetzt, eigen["vorrang"] or None)
@@ -1101,7 +1277,8 @@ def freigeben(ticket: Ticket, ordner_pfad=None) -> None:
             _exportieren(verz, _bereinigen(verz), _zaehler_lesen(verz))
     except (OSError, ValueError, psutil.Error) as exc:
         if not isinstance(exc, _SchonGezaehlt):
-            _fehler_zaehlen(verz, "sperre_ordner", f"Freigabe Nummer {ticket.nr}: {exc}")
+            _fehler_zaehlen(verz, "sperre_ordner", f"Freigabe Nummer {ticket.nr}: {exc}",
+                            **_sperre_felder(exc, False))
         _meldung(f"Freigabe von Nummer {ticket.nr} nicht moeglich ({exc}); "
                  "der Platz verschwindet mit dem Prozessende.")
 
@@ -1141,9 +1318,9 @@ def status() -> dict:
         aus["hinweis"] = f"Zustand nicht lesbar: {exc}"
         return aus
     jetzt = time.time()
-    for t in sorted(eintraege, key=lambda x: (x.get("rang", _rang(x["stelle"])), x["nr"])):
+    for t in sorted(eintraege, key=lambda x: ((x["rang"] if "rang" in x else _rang(x["stelle"])), x["nr"])):
         zeile = {"nr": t["nr"], "stelle": t.get("stelle"), "set": t.get("set"),
-                 "rang": t.get("rang", _rang(t["stelle"])),
+                 "rang": t["rang"] if "rang" in t else _rang(t["stelle"]),
                  "alter_sekunden": round(jetzt - float(t.get("eintritt", jetzt)), 1)}
         if t["zustand"] == "wartet":
             zeile["platz"] = len(aus["wartend"]) + 1

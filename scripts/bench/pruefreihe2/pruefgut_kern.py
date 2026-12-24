@@ -96,7 +96,7 @@ def stand_verbote(stand_ordner):
 
 def neue_id(kandidat, modell):
     roh = "%s|%s|%d" % (kandidat, modell, time.time_ns())
-    return "z" + hashlib.sha1(roh.encode("utf-8")).hexdigest()[:8]
+    return "z" + hashlib.sha1(roh.encode("utf-8")).hexdigest()[:8]  # noqa: S324 - Lauf-Kurzkennung, kein Sicherheitsmerkmal
 
 
 def kurz_begruendung(antwort):

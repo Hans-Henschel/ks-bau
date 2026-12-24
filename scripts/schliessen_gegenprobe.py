@@ -45,9 +45,11 @@ Fail-closed: jede Unklarheit sperrt; der Inhalt eines Geklaert-Satzes bleibt Erk
 """
 import datetime
 import re
+import sys
 
 from absender_vormerkung import marke_abtrennen
-from wartet_marke import grund_kennungen, ist_auto_stand, offene_gruende, wartet_zeile
+from wartet_marke import (ORT_ABSCHNITT, grund_kennungen, ist_auto_stand, offene_gruende,
+                          _neuer_freier_stand, wartet_zeile, widerspruch)
 
 URTEIL_DURCH, URTEIL_GESPERRT = "durch", "gesperrt"
 # Beleg-Auszug bei fehlendem Stand/Entscheid: 60 Zeichen | Quelle: Bauch, reine Lesehilfe im Beleg |
@@ -456,14 +458,36 @@ def _r3(traeger, heute):
     return None
 
 
+def _gruende_mit_historie(ticket, texte, rueckwirkend=False):
+    """Reicht Fassungen und echte Kommentarzeiten an die gemeinsame Lesung weiter.
+
+    Die Gegenprobe ist rein lesend/rechnend; ihr gh-Aufrufer liefert historie einmal je Kandidat.
+    Teil-Lesungen (Anker/Traeger) duerfen keine spaeteren Fassungen vorziehen.
+    """
+    kommentare, start = [], 0
+    original = ticket.get("comments") or []
+    for text in texte:
+        fund = next((i for i in range(start, len(original))
+                     if original[i]["body"].replace("\r\n", "\n") == text), None)
+        if fund is None:
+            kommentare.append({"body": text})
+        else:
+            kommentare.append(dict(original[fund], body=text))
+            start = fund + 1
+    zeit = kommentare[-1].get("createdAt") if rueckwirkend and kommentare else None
+    historie = ticket.get("wartet_historie")
+    if rueckwirkend and zeit is None:
+        historie = None  # ohne Zeitpunkt keine beweisbare rueckwirkende Neuordnung
+    return offene_gruende(ticket.get("body"), kommentare, historie=historie, zeit=zeit)
+
+
 def _erledigt_gehooben(ticket, traeger, davor, danach, gruende_offen):
     """Gruende k des Traegers, die die Lesung BIS zum Traeger offen fuehrt und die erst ein Kommentar DANACH
     schliesst (`Erledigt: <k>`, Lesung wie `wartet_marke`). Leere Menge ohne danach (kein Auto-Stand-Pfad):
     dann urteilt der Hand-Stand wie auf main, nichts wird aufgehoben."""
     if not danach:
         return frozenset()
-    offen_ohne = {k for k, _, _ in (offene_gruende(ticket.get("body"),
-                                                   [{"body": t} for t in davor + [traeger]]) or [])
+    offen_ohne = {k for k, _, _ in (_gruende_mit_historie(ticket, davor + [traeger], rueckwirkend=True) or [])
                   if k is not None}
     offen_mit = {k for k, _, _ in gruende_offen if k is not None}
     return frozenset(k for k in grund_kennungen(traeger) if k in offen_ohne and k not in offen_mit)
@@ -523,7 +547,7 @@ def _rest_sperre(rest, heute, nummer):
     return _traeger_pruefen({"number": nummer, "body": ""}, _hand_stand_text(rest, heute, nummer), [], [], heute)
 
 
-def _traeger_pruefen(ticket, traeger, davor, danach, heute):
+def _traeger_pruefen(ticket, traeger, davor, danach, heute, rueckwirkend=False):
     """R2-R4 auf EINEM Traeger-Text (`## Stand`/`## Entscheid`); `davor`/`danach` sind die uebrigen inhaltlichen
     Kommentare in Ticket-Reihenfolge (offene Gruende und Hans-Entscheide zaehlen ueber alle). None = keine Sperre.
     Danach-Kommentare gibt es nur im Auto-Stand-Pfad; nur dort hebt `Erledigt: <k>` aus einem spaeteren Kommentar
@@ -533,11 +557,13 @@ def _traeger_pruefen(ticket, traeger, davor, danach, heute):
     # R2: Wartet-Zeile (Lesung wie `wartet_marke`, nur der Traeger zaehlt, nie der Ticket-Text).
     # `wartet_zeile` liefert den Rohwert der Zeile (`inhalt`); `wartet_marke` liest "Nichts..." per startswith und
     # bleibt unveraendert (systemweit genutzt). Hier gilt nur der GANZE Wert Nichts/-/— (mit Satzpunkt) als erledigt.
-    gruende_offen = offene_gruende(ticket.get("body"),
-                                   [{"body": t} for t in davor + [traeger] + danach]) or []
-    for kennung, _, grund in gruende_offen:
+    gruende_offen = _gruende_mit_historie(ticket, davor + [traeger] + danach,
+                                         rueckwirkend=rueckwirkend) or []
+    for kennung, ort, grund in gruende_offen:
         if kennung is not None:
             return _gesperrt("S2", "Offener Grund [%s]: %s" % (kennung, grund))
+        if ort == ORT_ABSCHNITT and ticket.get("wartet_historie") is not None:
+            return _gesperrt("S2", "Offener Abschnitts-Stand: %s" % grund)
     zustand, _, inhalt = wartet_zeile("", [{"body": traeger}])
     if zustand is None:
         return _gesperrt("S5", "im letzten Stand fehlt die Zeile 'Wartet auf Hans'")
@@ -584,7 +610,7 @@ def _traeger_pruefen(ticket, traeger, davor, danach, heute):
     return None
 
 
-def _stand_urteil(ticket, texte, heute, danach=()):
+def _stand_urteil(ticket, texte, heute, danach=(), rueckwirkend=False):
     """Der Weg fuer Hand-Staende: Traeger = letzter Text; R1, dann `_traeger_pruefen`. `texte` nicht leer.
     `danach` = Kommentare hinter dem Traeger (Anker-Probe: damit `Erledigt:` des Auto-Stands fuer S2 zaehlt)."""
     traeger, frueher = texte[-1], texte[:-1]
@@ -594,7 +620,7 @@ def _stand_urteil(ticket, texte, heute, danach=()):
         if _HANS_FRAGE.search(traeger):
             return _gesperrt("S2", "letzter Kommentar ist kein Stand/Entscheid und nennt Hans: %s" % kopf)
         return _gesperrt("S5", "letzter inhaltlicher Kommentar ist kein Stand/Entscheid: %s" % kopf)
-    urteil = _traeger_pruefen(ticket, traeger, frueher, list(danach), heute)
+    urteil = _traeger_pruefen(ticket, traeger, frueher, list(danach), heute, rueckwirkend=rueckwirkend)
     return urteil or (URTEIL_DURCH, "", "letzter Stand ohne Offenes")
 
 
@@ -781,10 +807,15 @@ def _auto_urteil(ticket, paare, a, heute):
     return URTEIL_DURCH, "", "Auto-Stand: Anker und Lücke geklärt"
 
 
-def gegenprobe(ticket, heute=None):
-    """Siehe Modul-Docstring. ValueError bei unlesbarem Ticket."""
+def gegenprobe(ticket, heute=None, historie=None):
+    """Siehe Modul-Docstring. historie vom gh-Aufrufer; selbst keine Netz-Aufrufe."""
+    ticket = dict(ticket, wartet_historie=historie) if isinstance(ticket, dict) else ticket
     heute = heute or datetime.date.today()
-    paare = _lesen_paare(ticket)
+    paare = _lesen_paare(ticket)  # Eingabe-Vertrag vor dem Historien-Kandidaten pruefen.
+    if (widerspruch(ticket.get("body"), ticket.get("comments"))
+            and _neuer_freier_stand(historie, ticket.get("comments")) is None):
+        print("WARNUNG: Wartet-Historie oder Kommentar-Zeit unbekannt/unlesbar; "
+              "heutige Reihenfolge gilt (Kommentar gewinnt).", file=sys.stderr)
     if not paare:
         return _gesperrt("S5", "kein inhaltlicher Kommentar nach der Landung (nur Maschinenzeilen oder keine)")
     a = next((i for i in range(len(paare) - 1, -1, -1) if ist_auto_stand(paare[i][0])), None)
@@ -794,10 +825,11 @@ def gegenprobe(ticket, heute=None):
     return _auto_urteil(ticket, paare, a, heute)
 
 
-def luecke_vorlagen(ticket, heute=None):
+def luecke_vorlagen(ticket, heute=None, historie=None):
     """Lesehilfe fuer `ticket_sitzung.py luecke <nr>`: Zeilen mit Anker-Urteil, ungeklaerten Kommentaren (URL) und
     Vorlagen fuer `Geklärt:`/`Erledigt:` zum Einfuegen in den FERTIG-Bericht. Schreibt nichts, ruft kein gh.
     Rechnet, als wuerde der Auto-Stand jetzt ans Ende geschrieben (Anker = letzter Hand-Traeger)."""
+    ticket = dict(ticket, wartet_historie=historie)
     heute = heute or datetime.date.today()
     paare = _lesen_paare(ticket)
     texte = [t for t, _ in paare]
@@ -811,15 +843,17 @@ def luecke_vorlagen(ticket, heute=None):
     if anker is None:
         zeilen.append("Anker: Ticket-Beginn (keine Anker-Probe)")
     else:
-        urteil = _stand_urteil(ticket, texte[:anker + 1], heute)
+        # Gleicher Anker-Pfad wie _auto_urteil: heutiger Abschnitt und spaetere Erledigungen.
+        urteil = _stand_urteil(ticket, texte[:anker + 1], heute, texte[anker + 1:])
         probe = "durch" if urteil[0] == URTEIL_DURCH else "gesperrt %s: %s" % (urteil[1], urteil[2])
         zeilen.append("Anker: %s (Anker-Probe: %s)" % (paare[anker][1], probe))
         if urteil[0] == URTEIL_GESPERRT:
             if urteil[1] == "S2":
-                zeilen.append("  S2 am Anker: `Geklärt:` löst das nie; nur `Erledigt: <kennung>` oder ein Hans-Entscheid.")
+                zeilen.append("  S2 am Anker: `Geklärt:` löst das nie; offene Gründe unten ausdrücklich klären.")
             else:
                 zeilen.append("  Geklärt: %s · %s" % (paare[anker][1], satz))
-    offene = [(k, g) for k, _, g in offene_gruende(ticket.get("body"), [{"body": t} for t in texte]) or [] if k]
+    offene = [(k, g) for k, ort, g in _gruende_mit_historie(ticket, texte) or []
+              if k is not None or (not _leer(g) and (ort != ORT_ABSCHNITT or historie is not None))]
     ungeklaert = [i for i in luecke if not _luecke_form_ok(i, paare, luecke, nummer)
                   and not (_benannter_grund_kommentar(paare[i][0])
                            and _grund_kommentar_sperre(paare[i][0], heute, nummer) is None)]
@@ -828,6 +862,11 @@ def luecke_vorlagen(ticket, heute=None):
         zeilen.append("  ungeklärt: %s %s" % (_kurz(paare[i][0])[:KOPF_BELEG_MAX], paare[i][1]))
         zeilen.append("  Geklärt: %s · %s" % (paare[i][1], satz))
     for kennung, grund in offene:
-        zeilen.append("Offener Grund [%s]: %s" % (kennung, _kurz(grund)[:KOPF_BELEG_MAX]))
-        zeilen.append("  Erledigt: %s" % kennung)
+        if kennung is None:
+            zeilen.append("Offener Grund (freie Frage): %s" % _kurz(grund)[:KOPF_BELEG_MAX])
+            zeilen.append("  Keine Kennung: durch einen geklärten Wartet-Stand oder Hans-Entscheid lösen; "
+                          "bei belegter Abschnitts-Änderung auch den Abschnitt klären.")
+        else:
+            zeilen.append("Offener Grund [%s]: %s" % (kennung, _kurz(grund)[:KOPF_BELEG_MAX]))
+            zeilen.append("  Erledigt: %s" % kennung)
     return zeilen

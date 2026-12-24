@@ -26,6 +26,7 @@ if _SCRIPTS not in sys.path:
     sys.path.insert(0, _SCRIPTS)
 
 import cli_adapter as ca  # noqa: E402
+import gegencheck  # noqa: E402
 
 
 def test_pi_named_fail_closed_reasons():
@@ -37,6 +38,8 @@ def test_pi_named_fail_closed_reasons():
 def _heim_ohne_opencode_einstellung(tmp_path_factory, monkeypatch):
     """W-LADELAST-1: opencode-Laeufe lesen die globale opencode-Einstellung —
     hier zeigt das Heim auf einen leeren Ordner, nie auf die echte Datei."""
+    # E7-30: die Messprobe startet neutral; Adapter-Vertraege brauchen den Code-Baum.
+    monkeypatch.chdir(os.path.dirname(_SCRIPTS))
     heim = tmp_path_factory.mktemp("heim_ohne_opencode")
     monkeypatch.setattr(ca, "_opencode_global_dir",
                         lambda: heim / ".config" / "opencode", raising=False)
@@ -128,6 +131,72 @@ def test_stderr_tail_gedeckelt(monkeypatch, capsys, tmp_path):
     tail = env["meta"]["stderr_tail"]
     assert len(tail) == ca.STDERR_TAIL_MAX, "stderr_tail nicht auf Max gedeckelt"
     assert tail.endswith("ENDE"), "es muss das ENDE (Tail) sein, nicht der Anfang"
+
+
+def test_stderr_tail_ohne_bruchstueck_einer_protokollzeile(monkeypatch, capsys, tmp_path):
+    # #5345: der Tail schnitt mitten in eine INFO-Protokollzeile; dem Rest fehlte
+    # `level=INFO`, `ausfall_rohtext` lieferte das Bruchstueck als Ursache statt
+    # `abbruch_grund`.
+    zeile = ('timestamp=2026-12-17T03:56:47.903Z level=INFO run=306eeeaa '
+             'message="watcher started" role=server')
+    stderr = "\n".join([zeile] * 40)
+    code, env = _run(monkeypatch, capsys, tmp_path, ("", stderr, 1))
+    tail = env["meta"]["stderr_tail"]
+    assert tail.startswith("timestamp="), "Rest einer angeschnittenen INFO-Zeile steht am Tail-Anfang"
+    assert gegencheck.ausfall_rohtext(
+        {"stderr_tail": tail, "abbruch_grund": "still"}) == "still"
+
+
+def test_stderr_tail_schnitt_zwischen_cr_und_lf_unveraendert(monkeypatch, capsys, tmp_path):
+    # #5345 Runde 2: Windows-stderr traegt \r\n. Liegt der Schnitt genau zwischen
+    # \r und \n, ist die Zeile davor vollstaendig und der Tail bleibt zeichengleich
+    # (Nachbar test_stderr_tail_ohne_bruchstueck_einer_protokollzeile schneidet
+    # mitten in die Zeile, mit \n).
+    zeile = 'timestamp=2026-12-17T03:56:47.903Z level=INFO run=306ee role=server'
+    assert len(zeile) == 67, "67 Zeichen: 69er-Schritt trifft STDERR_TAIL_MAX glatt"
+    stderr = "\r\n".join([zeile] * 40)
+    start = len(stderr) - ca.STDERR_TAIL_MAX
+    assert stderr[start - 1] == "\r" and stderr[start] == "\n", (
+        "Vorbedingung: Schnitt nicht zwischen CR und LF")
+    code, env = _run(monkeypatch, capsys, tmp_path, ("", stderr, 1))
+    tail = env["meta"]["stderr_tail"]
+    assert tail == stderr[-ca.STDERR_TAIL_MAX:], "ganze CRLF-Protokollzeile am Schnitt entfallen"
+
+
+@pytest.mark.parametrize("trenner", ["\n", "\r\n"])
+def test_stderr_tail_schnitt_vor_zeilentrenner_unveraendert(
+        monkeypatch, capsys, tmp_path, trenner):
+    # #5345 R2-Nachbesserung (Einwand Klasse Rand): beginnt der Auszug unmittelbar
+    # VOR dem Zeilentrenner einer vollstaendigen INFO-Zeile, ist kein
+    # Zeileninhalt angeschnitten und der Zeilentrenner darf nicht entfallen.
+    # Nachbar test_stderr_tail_schnitt_zwischen_cr_und_lf_unveraendert schneidet
+    # IM Trenner; hier liegt der Schnitt davor.
+    zeile = 'level=INFO message="done"'
+    stderr = zeile + trenner + "E" * (ca.STDERR_TAIL_MAX - len(trenner))
+    start = len(stderr) - ca.STDERR_TAIL_MAX
+    assert start == len(zeile), "Vorbedingung: Zeile davor ist vollstaendig"
+    assert stderr[start:start + len(trenner)] == trenner, (
+        "Vorbedingung: Auszug beginnt unmittelbar vor dem Zeilentrenner")
+    code, env = _run(monkeypatch, capsys, tmp_path, ("", stderr, 1))
+    tail = env["meta"]["stderr_tail"]
+    assert tail == stderr[-ca.STDERR_TAIL_MAX:], (
+        "Zeilentrenner vor vollstaendiger Protokollzeile entfallen")
+
+
+def test_stderr_tail_behaelt_bruchstueck_einer_fehlerzeile(monkeypatch, capsys, tmp_path):
+    # #5345 Absicherung: eine angeschnittene FEHLERZEILE ist keine Protokollzeile
+    # und bleibt zeichengleich stehen; nur der reine Protokoll-Rest darf wegfallen.
+    info = ('timestamp=2026-12-17T03:56:47.903Z level=INFO run=306eeeaa '
+            'message="watcher started" role=server')
+    fehler = ('timestamp=2026-12-17T03:56:48.001Z level=ERROR run=306eeeaa '
+              'message="' + "z" * 2000 + '" error=boom-marker')
+    stderr = "\n".join([info] * 30 + [fehler])
+    cut = len(stderr) - ca.STDERR_TAIL_MAX
+    assert stderr[cut - 1] != "\n" and stderr.find("\n", cut) == -1
+    code, env = _run(monkeypatch, capsys, tmp_path, ("", stderr, 1))
+    tail = env["meta"]["stderr_tail"]
+    assert tail == stderr[-ca.STDERR_TAIL_MAX:]
+    assert "boom-marker" in tail, "angeschnittene Fehlerzeile ging verloren"
 
 
 # --- (C) kein Geheimnis-Riegel mehr (E1b-B); Testname historisch -----------

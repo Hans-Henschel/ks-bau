@@ -133,6 +133,18 @@ def test_e8_plan_auftrag_nutzt_tatsaechliches_plandoc_schreibmodell():
         "--plan-modell widerspricht dem Schreib-Modell bei --plan-auftrag.")
 
 
+def test_pruefung_braucht_plan_papier_und_bau_modell():
+    """#5342: `_audit_start()` in scripts/gegencheck.py verlangt Bau-Modell und
+    Plan-Papier; die Station `pruefung` muss beides in der Tafel fuehren."""
+    angaben = {k: v for k, v in VOLL.items() if k != "plan_auftrag"}
+    for feld, schalter in (("plan_doc", "--plan-doc"),
+                           ("build_model", "--build-model")):
+        with pytest.raises(gt.TeilFehler) as exc:
+            gt.teil_pruefen("pruefung", "pruefung", angaben | {feld: None})
+        assert "Station pruefung" in str(exc.value), str(exc.value)
+        assert schalter in str(exc.value), str(exc.value)
+
+
 def test_e8_modell_transport_teil_angaben_mit_bau_override():
     import graph_prototype_w_graph2 as gp
     import graph_starter as gs

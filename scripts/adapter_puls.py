@@ -833,7 +833,7 @@ def signatur(zeile: str, hash_len: int = SIGNATUR_HASH_LEN) -> str:
     Zeile. Zwei Zeilen mit derselben Signatur gelten fuer den
     Wiederholungs-Riegel als dieselbe Ausgabe."""
     roh = normalisiere(zeile).encode("utf-8", "replace")
-    return hashlib.sha1(roh).hexdigest()[:hash_len]
+    return hashlib.sha1(roh).hexdigest()[:hash_len]  # noqa: S324 - Ausgabe-Fingerabdruck fuer Wiederholungserkennung, keine Sicherheit
 
 
 class Treffer:
@@ -1056,6 +1056,8 @@ class Puls:
         Enkel erwischt.
         """
         with self._lock:
+            # Prozess-Start: Wartezeit vor dem Einlass ist keine Lauf-Stille.
+            self.started_at = self.last_activity_at = self._time()
             try:
                 self.fremd_pid = int(pid) if pid else None
             except (TypeError, ValueError):
@@ -1827,8 +1829,8 @@ ENKEL_UNBEKANNT = "unbekannt"
 """Keine Enkel-PID gemeldet (Puls noch ohne Feld / Lauf gerade gestartet).
 NICHT "kein Enkel" — nur "nicht belegbar"."""
 ENKEL_ABGEDECKT = "abgedeckt"
-"""Windows: das Baum-Kommando `taskkill /T` lief die Eltern-Kind-Kette ab und
-adressiert den Enkel damit mit. Quittiert wird er trotzdem nicht einzeln."""
+"""Windows: `taskkill /T` war erfolgreich (nicht einzeln quittiert), oder
+bei rc != 0 belegt der leere, vor dem Fortsetzen zugewiesene Job das Nachkommen-Ende."""
 ENKEL_GEKILLT = "gekillt"
 """POSIX: die EIGENE Prozessgruppe des Enkels wurde zusaetzlich gekillt."""
 ENKEL_FEHLSCHLAG = "fehlschlag"
@@ -1856,7 +1858,9 @@ class KillErgebnis:
         einen Code geliefert). Nur das entscheidet, ob ein wartender Aufrufer
         wieder freikommt.
       * `baum` — ein BAUM-Kommando (`taskkill /T` bzw. `killpg`) ist erfolgreich
-        durchgelaufen. Ein blosser `proc.kill()`-Rueckfall ist KEIN Baum-Kill:
+        durchgelaufen ODER bei taskkill rc != 0 ist der vor dem Fortsetzen
+        zugewiesene Job leer. Dieser erfasst auch verwaiste Nachkommen.
+        Ein blosser `proc.kill()`-Rueckfall ist KEIN Baum-Kill:
         Enkel-Prozesse (das Fremd-CLI unter `cli_adapter`) bleiben dann am Leben.
       * `weg` — welcher Weg gegriffen hat (Kurzmarke fuer Meldung/Test).
       * `grund` — Klartext; leer, wenn alles glatt lief.
@@ -1887,7 +1891,7 @@ class KillErgebnis:
 
     @property
     def voll_bestaetigt(self):
-        """Baum-Kommando gelaufen UND direktes Kind bestaetigt tot."""
+        """Direktes Kind tot UND Baum-Kommando erfolgreich oder Job leer."""
         return self.bestaetigt and self.baum
 
     def __bool__(self):
@@ -1901,7 +1905,10 @@ class KillErgebnis:
 
     def enkel_text(self):
         """Ein Halbsatz zur Nachkommen-Lage — immer nur so viel wie belegt."""
-        text = _ENKEL_TEXT.get(self.enkel_status, "Nachkommen-Lage unbekannt")
+        if self.voll_bestaetigt and self.weg == "taskkill_rc_job_leer":
+            text = "Nachkommen durch leeren Job als beendet belegt"
+        else:
+            text = _ENKEL_TEXT.get(self.enkel_status, "Nachkommen-Lage unbekannt")
         if self.enkel_grund:
             text += " (%s)" % self.enkel_grund
         return text
@@ -1911,11 +1918,13 @@ class KillErgebnis:
 
         WORTLAUT-RUECKSTUTZUNG (Fix-Runde 4, Blocker 2, beide Pruefer
         unabhaengig): der Erfolgsfall sagte "Prozessbaum bestaetigt tot".
-        Belegt ist aber nur, dass das Baum-Kommando lief und das DIREKTE Kind
-        tot ist — die Docstring von `kill_baum` sagt das selbst, die Meldung
-        widersprach ihr. Der Wortlaut nennt jetzt genau das, plus was ueber die
-        Nachkommen wirklich belegt ist.
+        Im normalen Kommando-Pfad ist nur belegt, dass das Baum-Kommando lief
+        und das DIREKTE Kind tot ist. Der Wortlaut nennt genau das, plus was
+        ueber die Nachkommen wirklich belegt ist. Der Sonderpfad
+        `taskkill_rc_job_leer` belegt dagegen das Ende aller Job-Mitglieder.
         """
+        if self.voll_bestaetigt and self.weg == "taskkill_rc_job_leer":
+            return "Job leer, direktes Kind bestaetigt tot (%s); %s" % (self.weg, self.grund)
         if self.voll_bestaetigt:
             kopf = ("Baum-Kill abgesetzt (%s), direktes Kind bestaetigt tot"
                     % self.weg)
@@ -1974,8 +1983,8 @@ def _zusatz_kill(pids, plattform, haupt, killpg_fn=None, getpgid_fn=None):
     `taskkill /T` die Eltern-Kind-Kette ablaeuft.
 
     PLATTFORM-LOGIK:
-      * Windows + Baum-Kommando lief -> `abgedeckt`, KEIN zweiter Kill
-        (Doppel-Kill-Risiko; `taskkill /T` hat den Enkel schon adressiert).
+      * Windows + Baum-Kommando erfolgreich oder Job leer -> `abgedeckt`,
+        KEIN zweiter Kill. Nur der leere Job belegt alle Nachkommen als beendet.
       * Windows + Baum-Kommando lief NICHT (z. B. das direkte Kind war schon
         weg) -> `nicht_adressiert`. Bewusst KEIN Kill auf die blosse PID:
         ohne Prozess-Handle laesst sich die Identitaet auf Windows nicht
@@ -1997,6 +2006,9 @@ def _zusatz_kill(pids, plattform, haupt, killpg_fn=None, getpgid_fn=None):
             continue
         if pid > 0 and pid not in sauber:
             sauber.append(pid)
+    if (plattform == "nt" and haupt is not None and haupt.voll_bestaetigt
+            and haupt.weg == "taskkill_rc_job_leer"):
+        return ENKEL_ABGEDECKT, "Job leer, alle Nachkommen beendet"
     if not sauber:
         return (ENKEL_UNBEKANNT,
                 "keine Fremd-CLI-PID bekannt — der Enkel ist nicht belegbar")
@@ -2054,7 +2066,7 @@ def _zusatz_kill(pids, plattform, haupt, killpg_fn=None, getpgid_fn=None):
 
 def kill_baum(proc, nachpruef_s=None, sleep_fn=time.sleep, run_fn=None,
               plattform=None, killpg_fn=None, getpgid_fn=None,
-              zusatz_pids=None):
+              zusatz_pids=None, job=None):
     """Den GANZEN Prozessbaum eines gestarteten Prozesses killen.
 
     `proc` = ein `subprocess.Popen` (oder eine Attrappe mit `pid`/`kill`/`poll`).
@@ -2070,8 +2082,8 @@ def kill_baum(proc, nachpruef_s=None, sleep_fn=time.sleep, run_fn=None,
     Kind und liefe weiter (belegter Befund Gegencheck 2026-07-28).
 
     FEHLSCHLAG-PFAD (der eigentliche Zweck dieser Fassung): scheitert der
-    Baum-Kill — `taskkill` mit rc != 0, `killpg` wirft, oder das Kind lebt nach
-    der Nachpruef-Spanne weiter —, wird
+    Baum-Kill — `taskkill` mit rc != 0 OHNE belegtes Baum-Ende, `killpg` wirft,
+    oder das Kind lebt nach der Nachpruef-Spanne weiter —, wird
       1. TROTZDEM `proc.kill()` nachgeschoben (der wartende Aufrufer soll
          wenigstens freikommen; ein Haenger ist der schlimmere Schaden), und
       2. das Ergebnis als NICHT bestaetigt zurueckgegeben, damit der Aufrufer es
@@ -2081,9 +2093,18 @@ def kill_baum(proc, nachpruef_s=None, sleep_fn=time.sleep, run_fn=None,
     formuliert (Fix-Runde 3; die frueher hier stehende Entwarnung berief sich
     allein auf das Containment von `panel_plan_dispatch.dispatch_one` und gilt
     fuer die inzwischen GETEILTE Funktion so nicht mehr):
-      * Bestaetigt wird immer nur das DIREKTE Kind. Ob jeder Nachkomme wirklich
-        tot ist, kann diese Funktion nicht belegen — `taskkill /T` und `killpg`
-        adressieren den Baum, quittieren ihn aber nicht einzeln.
+      * Bei rc == 0 / killpg wird nur das DIREKTE Kind bestaetigt;
+        die Kommandos adressieren den Baum, quittieren ihn nicht einzeln.
+        Bei taskkill rc != 0 kann der Aufrufer einen `job` (job_messung.Job
+        ohne Limits) mitgeben, dem das angehalten gestartete Kind VOR seinem
+        Fortsetzen zugewiesen wurde. Dann wird ZUERST das direkte Kind einmal
+        am eigenen Popen-Griff mit `proc.kill()` beendet, DANACH innerhalb EINER
+        Nachpruef-Frist auf leeren Job UND beendetes Kind geprueft. Nur wenn
+        dessen ActiveProcesses == 0 UND das direkte Kind beendet ist, gilt
+        `taskkill_rc_job_leer`. Auch Waisen bleiben Mitglieder. Ohne Job oder
+        bei Abfragefehler bleibt rc != 0 unbestaetigt; bei Abfragefehler wird
+        das Kind noch innerhalb derselben Frist nachgeprueft. Frist und Takt
+        bleiben unveraendert.
       * Ein uebersehener Prozess ist NICHT generell harmlos. Was ein Aufrufer
         seinem Kind erlaubt (Datei-Schreibzugriff, Netz, Kontingent-Verbrauch),
         weiss nur der Aufrufer; `gegencheck` und `panel_plan_dispatch` haben
@@ -2120,13 +2141,13 @@ def kill_baum(proc, nachpruef_s=None, sleep_fn=time.sleep, run_fn=None,
     (es lief kein Baum-Kommando) — also "war schon weg", nicht "gekillt".
 
     Schwelle `nachpruef_s`: Default `KILL_NACHPRUEF_S` (Wert/Quelle/Konsequenz
-    siehe dort, ⚠ BAUCH). `run_fn`/`plattform`/`killpg_fn`/`getpgid_fn` sind
+    siehe Mess-Kommentar dort; POSIX bleibt eine uebernommene Schaetzung). `run_fn`/`plattform`/`killpg_fn`/`getpgid_fn` sind
     reine TEST-NAEHTE (Default = echtes Verhalten), damit alle vier Pfade auf
     jedem Betriebssystem pruefbar sind.
     """
     plattform = os.name if plattform is None else plattform
     haupt = _kill_direkt(proc, nachpruef_s, sleep_fn, run_fn, plattform,
-                         killpg_fn, getpgid_fn)
+                         killpg_fn, getpgid_fn, job)
     haupt.enkel_status, haupt.enkel_grund = _zusatz_kill(
         zusatz_pids, plattform, haupt, killpg_fn=killpg_fn,
         getpgid_fn=getpgid_fn)
@@ -2134,7 +2155,7 @@ def kill_baum(proc, nachpruef_s=None, sleep_fn=time.sleep, run_fn=None,
 
 
 def _kill_direkt(proc, nachpruef_s, sleep_fn, run_fn, plattform,
-                 killpg_fn, getpgid_fn):
+                 killpg_fn, getpgid_fn, job=None):
     """Der Kill auf das DIREKTE Kind + sein Baum-Kommando (siehe `kill_baum`)."""
     if proc is None:
         return KillErgebnis(False, False, "kein_prozess",
@@ -2185,8 +2206,39 @@ def _kill_direkt(proc, nachpruef_s, sleep_fn, run_fn, plattform,
                             % (type(exc).__name__, exc))
         rc = getattr(res, "returncode", None)
         if rc != 0:
-            return _notfall("taskkill_rc",
-                            "taskkill rc=%s%s" % (rc, _lauf_kurz(res)))
+            grund = "taskkill rc=%s%s" % (rc, _lauf_kurz(res))
+            if job is not None:
+                try:
+                    proc.kill()
+                except Exception as exc:
+                    grund += " | auch proc.kill() scheiterte: %s: %s" % (
+                        type(exc).__name__, exc)
+                else:
+                    grund += " | proc.kill() nachgeschoben (nur direktes Kind)"
+                ende = time.monotonic() + max(0.0, frist or 0.0)
+                job_pruefbar = True
+                while True:
+                    if job_pruefbar:
+                        try:
+                            aktiv = job.lebende_prozesse()
+                        except Exception as exc:  # OS-Grenze: niemals leer raten
+                            job_pruefbar = False
+                            grund += "; Job-Nachpruefung fehlgeschlagen: %s: %s" % (
+                                type(exc).__name__, exc)
+                    tot = _kind_ist_weg(proc, 0, sleep_fn)
+                    if job_pruefbar and aktiv == 0 and tot:
+                        return KillErgebnis(
+                            True, True, "taskkill_rc_job_leer",
+                            grund + "; Job leer, direktes Kind beendet")
+                    rest = ende - time.monotonic()
+                    if rest <= 0 or (not job_pruefbar and tot):
+                        if job_pruefbar:
+                            grund += "; %s lebende Prozesse im Job" % aktiv
+                        grund += ("; direktes Kind ist tot, Nachkommen UNBEKANNT" if tot
+                                  else "; direktes Kind lebt weiter")
+                        return KillErgebnis(tot, False, "taskkill_rc", grund)
+                    sleep_fn(min(KILL_NACHPRUEF_TAKT_S, rest))
+            return _notfall("taskkill_rc", grund)
         if _kind_ist_weg(proc, frist, sleep_fn):
             return KillErgebnis(True, True, "taskkill_baum")
         return _notfall("taskkill_ohne_wirkung",

@@ -1,12 +1,13 @@
 ---
 name: Prüf-Stufe — Einstufung, Klassen, Schwelle und Tore je Stufe
-description: "[P1] Jedes Bau-Ticket trägt eine Prüf-Stufe (leicht, mittel, schwer) nach Rückholbarkeit und Reichweite; sie bestimmt Prüferzahl und Einwände, nicht Runden."
+description: "[P1] Jedes Bau-Ticket trägt eine Prüf-Stufe (leicht, mittel, schwer) nach Rückholbarkeit und Reichweite; sie bestimmt Prüferzahl und Einwände, nicht Runden; Hinweis: Außenblick bei neuer Wegfrage, auch vor Praxistest; Weg-Empfehlung trägt „Von außen geprüft: …“ oder „nicht geprüft, weil …“."
 metadata:
   type: regel
 lagen:
   - Vor jedem Bau-Schritt überhaupt
   - Bevor ein Bau-Plan an Hans geht
   - Bei Auditor-Lauf-Prüfung
+  - Bei Messungen, Spikes und Belegen
 bindung: P1
 maschinell geprüft: ""
 ---
@@ -35,13 +36,14 @@ Die Größe der Arbeit zählt nicht für die Stufe; für den Hinweis „Aufwand 
 
 Zusätzlich zur Stufe nennt `python scripts/pruef_stufe.py vorschlagen … --anlass <wert>` eine Faustregel nach der Größen-Klasse des Vorhabens, damit ein Ziel nicht ohne Alternativen steht und nichts neu gebaut wird, was es schon gibt. Die Stufe bleibt davon unberührt.
 
-| Anlass (`--anlass`) | Hinweis |
+| Anlass (`--anlass`, sonst Urteil der Sitzung) | Hinweis |
 |---|---|
 | `initiative`, `ziel-karte` | Blick nach außen samt Alternativen zum eigenen Weg |
 | `neue-faehigkeit` | Blick nach außen samt Fremdlösung (`WFB-FVE-01`) |
-| `reparatur`, Kleinkram, ohne Anlass | kein Hinweis |
+| neue Wegfrage im laufenden Vorhaben | Blick nach außen vor Praxistest und Empfehlung |
+| `reparatur`, Kleinkram, ohne erkannten Anlass | kein Hinweis |
 
-Der Hinweis ist eine Untergrenze und hat keine Obergrenze: Wer mehr Recherche, mehr Alternativen oder einen weiteren Außenblick für nützlich hält, tut das. **Recherche ist überall erlaubt, sobald sie nützt, auch bei einer kleinen Reparatur;** keine Stufe und kein Anlass begrenzt sie. Wer den Außenblick bei Initiative oder Ziel-Karte auslässt, sagt, warum; die Abweichung steht als Zeile in der Bilanz (`regel_hinweis_statt_grenze`, „Ausweis der Abweichung“). Bei einer neuen Fähigkeit gilt der Fremdlösungs-Nachweis `WFB-FVE-01` wie bisher verbindlich; der Hinweis ändert ihn nicht. Der Hinweis hält nichts an: kein Halt, kein Tor und kein Prüfer liest ihn. Modelle schätzen Aufwand schlecht; darum nennt der Hinweis Zweck und Anlass und gibt keine Zahl vor. Das Skript leitet den Anlass nur aus einem Titel mit „PLAN:“ ab (`scripts/ticket_sitzung.py`, `_pruef_anlass()`); jeden anderen Anlass setzt die Sitzung selbst.
+Der Hinweis ist eine Untergrenze und hat keine Obergrenze: Wer mehr Recherche, mehr Alternativen oder einen weiteren Außenblick für nützlich hält, tut das. **Recherche ist überall erlaubt, sobald sie nützt, auch bei einer kleinen Reparatur;** keine Stufe und kein Anlass begrenzt sie. **Neue Wegfrage mitten im Vorhaben:** Auch dort schaut das Set nach außen (Fall #5191), damit nicht nur der Start Alternativen sieht. Neu ist eine Wegfrage, wenn Hans oder das Set nach einem Weg, Workflow oder einer Werkzeug-Kette zu einem Ziel fragt, für das mehr als ein Weg denkbar ist und das im Vorhaben noch kein Außenblick gedeckt hat; Parameter- oder Form-Wahl innerhalb eines gewählten Wegs und eine Reparatur mit klarem Ziel sind keine. Im Regelfall läuft der Außenblick vor Praxistest und Empfehlung, durch einen Helfer neben der Arbeit; jede Weg-Empfehlung trägt „Von außen geprüft: <Kandidaten mit Quelle>“ oder „nicht geprüft, weil <Grund>“. Wer den Außenblick bei Initiative, Ziel-Karte oder neuer Wegfrage auslässt, sagt, warum; die Abweichung steht als Zeile in der Bilanz (`regel_hinweis_statt_grenze`, „Ausweis der Abweichung“). Bei einer neuen Fähigkeit gilt der Fremdlösungs-Nachweis `WFB-FVE-01` wie bisher verbindlich; der Hinweis ändert ihn nicht. Der Hinweis hält nichts an: kein Halt, kein Tor und kein Prüfer liest ihn. Modelle schätzen Aufwand schlecht; darum nennt der Hinweis Zweck und Anlass und gibt keine Zahl vor. Das Skript leitet den Anlass nur aus einem Titel mit „PLAN:“ ab (`scripts/ticket_sitzung.py`, `_pruef_anlass()`); jeden anderen Anlass setzt die Sitzung selbst.
 
 ## Wechsel
 

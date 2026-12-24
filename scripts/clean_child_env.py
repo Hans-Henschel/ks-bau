@@ -61,7 +61,7 @@ _ALLOW_UPPER = frozenset({
     "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
     "CODEX_HOME",
     # Python-IO (harmlos; von einigen Kind-Skripten genutzt)
-    "PYTHONIOENCODING",
+    "PYTHONIOENCODING", "PYTEST_CURRENT_TEST",
     # Locale (exakt; Prefix nur fuer LC_ unten — NICHT LANG-startswith, sonst
     # rutscht LANGCHAIN_API_KEY durch)
     "LANG", "LANGUAGE",

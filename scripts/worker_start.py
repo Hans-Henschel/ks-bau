@@ -1854,9 +1854,58 @@ def chat_ansicht(bericht, handlung_zeilen, gezaehlt=True):
     return text
 
 
-def start_marke_schreiben(routine):
+def start_marke_schreiben(routine, kennung=None):
     import worker_ablage
-    return worker_ablage.start_schreiben(routine)
+    return worker_ablage.start_schreiben(routine, kennung=kennung)
+
+
+# --------------------------------------------------------------------------- #
+# #5115 E4 (a): Kennung VOR dem Start. Der Prozess, der den Lauf ausfuehrt, erzeugt die Kennung K, bevor eine Marke
+# entsteht; sie gilt fuer Marke, Markensperre und Ergebnis dieses einen Laufs. Der Eltern-Weg eines abgekoppelten
+# Starts schreibt die Marke selbst und gibt K dem Kind mit (KS_LAUF_KENNUNG + KS_LAUF_MARKE_STEHT=1).
+# --------------------------------------------------------------------------- #
+KENNUNG_ENV = "KS_LAUF_KENNUNG"
+MARKE_STEHT_ENV = "KS_LAUF_MARKE_STEHT"
+_LAUF = {"kennung": None, "marke_steht": False}
+
+
+def _lauf_kennung():
+    """Kennung des gerade laufenden Starts (von `_echt_start` gesetzt), sonst None."""
+    return _LAUF["kennung"]
+
+
+def _marke_steht():
+    return bool(_LAUF["marke_steht"])
+
+
+class _lauf_kontext:
+    """Setzt Kennung und 'Marke steht' fuer die Dauer eines Laufs und stellt den alten Stand wieder her."""
+
+    def __init__(self, kennung, marke_steht):
+        self.neu = {"kennung": kennung, "marke_steht": marke_steht}
+
+    def __enter__(self):
+        self.alt = dict(_LAUF)
+        _LAUF.update(self.neu)
+        return self
+
+    def __exit__(self, *_):
+        _LAUF.update(self.alt)
+        return False
+
+
+def _nachtragen_melden():
+    """E4 (d): nach der eigenen Marke die faellige Ausfall-Nachtragung; nie ein Abbruch des Laufs.
+
+    Systemgrenze: ein Fehler des Nachtrags meldet sich laut auf stderr, der eigene Lauf geht weiter (er ist nicht
+    die Ursache). Alle Zeilen gehen auf stderr, damit der Ergebnis-Strom des Laufs unveraendert bleibt.
+    """
+    try:
+        for zeile in worker_ablage.ausfaelle_nachtragen():
+            print(zeile, file=sys.stderr, flush=True)
+    except Exception as exc:    # Systemgrenze Ablage/Sperre: laut, aber nicht fatal fuer den eigenen Lauf
+        print("WARNUNG · Ausfall-Nachtrag fehlgeschlagen: %s: %s"
+              % (type(exc).__name__, " ".join(str(exc).split())), file=sys.stderr, flush=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -1937,6 +1986,11 @@ def _einschraenkung_zeilen(lauf):
         return []
     text, n = geheimnisse_schwaerzen("\n".join(zeilen))
     return [*text.splitlines(), *([SCHWAERZ_HINWEIS % n] if n else [])]
+
+
+def _kennung_arg(kennung):
+    """`kennung=` nur, wenn der Start eine hat (Probelauf `trocken` schreibt weder Marke noch Zeile)."""
+    return {} if kennung is None else {"kennung": kennung}
 
 
 def _letzter_lauf(routine):
@@ -2033,6 +2087,7 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
     heute = heute or datetime.date.today()
     gestartet = datetime.datetime.now(datetime.timezone.utc)
     bericht = None
+    kennung = None      # E4: Kennung dieses Starts; nur ein echter Lauf (nicht `trocken`) traegt sie
     ideen_liste = None
     fortschritt = []
     if hasattr(aussen, "_worker_profile"):
@@ -2053,7 +2108,8 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
         if not trocken and not ablagefehler:
             try:
                 lauf_id = aussen.bericht_ablegen(routine, "fehler", text, [], True,
-                                                 lauf_datum=heute, gestartet=gestartet, exit_code=1)
+                                                 lauf_datum=heute, gestartet=gestartet, exit_code=1,
+                                                 **_kennung_arg(kennung))
             except WorkerFehler as exc:
                 ausgabe("FEHLER · %s" % fehlertext_schwaerzen(exc)[0])
                 # Zwei unabhängige Fehler: die fehlende Ablage darf die
@@ -2069,7 +2125,12 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
         if not trocken:
             # T5 (#1846): Start-Marke vor allem anderen; die Ablage-Zeile entsteht erst am Ende des Laufs.
             # Schlägt das fehl, ist das ein lauter Ablage-Fehler (kein stilles Weiterlaufen).
-            start_marke_schreiben(routine)
+            kennung = _lauf_kennung()
+            if not _marke_steht():
+                # Ohne Kennung vom Starter (direkter Aufruf) erzeugt die Ablage die Kennung selbst.
+                kennung = (start_marke_schreiben(routine, kennung=kennung) if kennung
+                           else start_marke_schreiben(routine))
+            _nachtragen_melden()
             startort_pruefen(root, main_root)
             aussen.git("fetch", "origin")
         auftrag = auftrag_lesen(aussen, root, routine, trocken)
@@ -2137,7 +2198,8 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
             if not trocken:
                 lauf_id = aussen.bericht_ablegen(routine, "bericht", bericht, None, marke,
                                                  lauf_datum=heute, gestartet=gestartet, modell="Schreiber",
-                                                 eingeschraenkt=eingeschraenkt, vorschlaege=ideen_liste)
+                                                 eingeschraenkt=eingeschraenkt, vorschlaege=ideen_liste,
+                                                 **_kennung_arg(kennung))
             einschraenkung_ausgeben(eingeschraenkt, routine, ausgabe)
             ausgabe(chat_ansicht(bericht, int(marke), gezaehlt=False))
             if trocken:
@@ -2244,7 +2306,8 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
                                              eingeschraenkt=eingeschraenkt, vorschlaege=ideen_liste,
                                              **({"beobachtungen": beobachtungen} if beobachtungen is not None else {}),
                                              **({"schliessen": schliessen} if schliessen is not None else {}),
-                                             **({"marke_bis": marke_bis} if marke_bis is not None else {}))
+                                             **({"marke_bis": marke_bis} if marke_bis is not None else {}),
+                                             **_kennung_arg(kennung))
         einschraenkung_ausgeben(eingeschraenkt, routine, ausgabe)
         ausgabe(chat_ansicht(bericht, handlung_zahl))
         for zeile in fortschritt:
@@ -2313,22 +2376,26 @@ def _ergebnis_text(aussen):
     return "\n".join([text, *hinweise])
 
 
-def _lauf_eintragen(aussen, tafel, routine, rc, st, text, zusatz=()):
-    """Ablage-Zeile schreiben, ERGEBNIS-Block drucken; Rueckgabe = Exit-Code der Routine."""
-    def letzte_id():
+def _lauf_eintragen(aussen, tafel, routine, rc, st, text, zusatz=(), *, kennung):
+    """Ablage-Zeile schreiben, ERGEBNIS-Block drucken; Rueckgabe = Exit-Code der Routine.
+
+    E4 (c): die neue Zeile erkennt der Aufruf an `lauf_marke` zur Kennung dieses Starts, nicht mehr am Vergleich
+    der hoechsten id (die Auswahl des juengsten Laufs geht jetzt nach `gestartet`).
+    """
+    def lauf_der_kennung():
         try:
-            lauf = _letzter_lauf(routine)[0]
+            return worker_ablage.lauf_id_zu_kennung(kennung)
         except Exception:   # Lesefehler: die neue Zeile ist nicht erkennbar, der Block meldet das
             return None
-        return 0 if lauf is None else lauf["id"]
 
-    vorher = letzte_id()
+    vorher = lauf_der_kennung()
     # `--text=<wert>` in einem Argument: ein Text mit fuehrendem "-" bliebe sonst fuer argparse eine Option.
-    eintrag = aussen.durchreichen([sys.executable, tafel, "lauf-eintragen", routine,
+    eintrag = aussen.durchreichen([sys.executable, tafel, "lauf-eintragen", routine, "--kennung", kennung,
                                    "--text=" + text, "--exit", str(rc), *zusatz])
     ende = eintrag or rc or st
-    nachher = letzte_id()
-    neu = vorher is not None and nachher is not None and nachher > vorher
+    nachher = lauf_der_kennung()
+    # Nur eine durch diesen Aufruf NEU entstandene Zuordnung zaehlt (eine alte Ausfall-Zuordnung derselben Kennung nicht).
+    neu = nachher is not None and nachher != vorher
     hinweise = []
     if st:
         hinweise.append("Start-Marke fehlgeschlagen (Exit %d)" % st)
@@ -2343,8 +2410,10 @@ def _lauf_eintragen(aussen, tafel, routine, rc, st, text, zusatz=()):
     return ende
 
 
-def _gekapselt_fehler(aussen, routine, exc, gestartet):
-    """Wie `starten`: Fehlerlauf eintragen, FEHLER-Zeile und ERGEBNIS-Block; Rueckgabe = Exit-Code."""
+def _gekapselt_fehler(aussen, routine, exc, gestartet, kennung=None):
+    """Wie `starten`: Fehlerlauf eintragen, FEHLER-Zeile und ERGEBNIS-Block; Rueckgabe = Exit-Code.
+
+    `kennung` (E4): die Start-Marke dieses Laufs; die Fehler-Zeile traegt sie als Ergebnis in `lauf_marke` ein."""
     heute = datetime.date.today()
     grund, geschwaerzt = fehlertext_schwaerzen(exc)
     grund = "unerwartet: %s: %s" % (type(exc).__name__, grund)
@@ -2354,7 +2423,8 @@ def _gekapselt_fehler(aussen, routine, exc, gestartet):
     lauf_id = None
     try:    # im eigenen Prozess: ein Kindstart kann gerade die Ursache sein
         lauf_id = aussen.bericht_ablegen(routine, "fehler", text, [], True, lauf_datum=heute,
-                                         gestartet=gestartet, exit_code=EXIT_FEHLSCHLAG)
+                                         gestartet=gestartet, exit_code=EXIT_FEHLSCHLAG,
+                                         **_kennung_arg(kennung))
     except Exception as ablage:     # die urspruengliche Ursache darf trotzdem nicht verloren gehen
         print("FEHLER · %s: %s" % (type(ablage).__name__, " ".join(fehlertext_schwaerzen(ablage)[0].split())),
               flush=True)
@@ -2370,10 +2440,13 @@ def _mit_fehlerbehandlung(routine):
         def lauf(aussen=None):
             aussen = aussen or Aussen(_repo())
             gestartet = datetime.datetime.now(datetime.timezone.utc)
-            try:
-                return schritte(aussen)
-            except Exception as exc:    # unerwartet: nie still
-                return _gekapselt_fehler(aussen, routine, exc, gestartet)
+            # Unter `_echt_start` steht die Kennung schon; direkte Aufrufe bekommen eine eigene (E4 a).
+            kennung = _lauf_kennung() or worker_ablage.neue_kennung()
+            with _lauf_kontext(kennung, _marke_steht()):
+                try:
+                    return schritte(aussen)
+                except Exception as exc:    # unerwartet: nie still
+                    return _gekapselt_fehler(aussen, routine, exc, gestartet, kennung=kennung)
         return lauf
     return huelle
 
@@ -2385,7 +2458,11 @@ def go_nachpruefung(aussen):
     sys.path.insert(0, str(root))
     import ablage_zustand
     tafel = str(root / "worker_tafel.py")
-    st = aussen.durchreichen([sys.executable, tafel, "start-eintragen", "go-nachpruefung"])
+    kennung = _lauf_kennung()
+    # E4 (a): ein abgekoppeltes Kind uebernimmt K; die Marke steht schon, keine zweite starts-Zeile.
+    st = 0 if _marke_steht() else aussen.durchreichen(
+        [sys.executable, tafel, "start-eintragen", "go-nachpruefung", "--kennung", kennung])
+    _nachtragen_melden()
     p = Path(ablage_zustand.pfad("go-nachpruefung-ziehung.json"))
     p.parent.mkdir(parents=True, exist_ok=True)
     rc = aussen.durchreichen([sys.executable, str(root / "langfuse_bewertung.py"), "stichprobe",
@@ -2393,7 +2470,8 @@ def go_nachpruefung(aussen):
     if rc == 0:
         rc = aussen.durchreichen([sys.executable, str(root / "go_nachpruefung.py"), "--datei", str(p)])
     zusatz = ["--eingeschraenkt-datei", str(p) + ".eingeschraenkt.json"] if rc == 0 else []
-    return _lauf_eintragen(aussen, tafel, "go-nachpruefung", rc, st, _ergebnis_text(aussen), zusatz)
+    return _lauf_eintragen(aussen, tafel, "go-nachpruefung", rc, st, _ergebnis_text(aussen), zusatz,
+                           kennung=kennung)
 
 
 @_mit_fehlerbehandlung("langfuse-sicherung")
@@ -2402,7 +2480,11 @@ def langfuse_sicherung(aussen):
     root = _hauptordner_scripts()
     tafel = str(root / "worker_tafel.py")
     exe = shutil.which("pwsh.exe")
-    st = aussen.durchreichen([sys.executable, tafel, "start-eintragen", "langfuse-sicherung"])
+    kennung = _lauf_kennung()
+    # E4 (a): ein abgekoppeltes Kind uebernimmt K; die Marke steht schon, keine zweite starts-Zeile.
+    st = 0 if _marke_steht() else aussen.durchreichen(
+        [sys.executable, tafel, "start-eintragen", "langfuse-sicherung", "--kennung", kennung])
+    _nachtragen_melden()
     if exe:
         rc = aussen.durchreichen([exe, "-NoProfile", "-File", SICHERUNG_PS1,
                                   "-AufraeumenTage", SICHERUNG_AUFRAEUMEN_TAGE,
@@ -2411,7 +2493,7 @@ def langfuse_sicherung(aussen):
         text = _ergebnis_text(aussen)
     else:
         rc, text = 127, "pwsh.exe nicht gefunden: Sicherung nicht gelaufen"
-    return _lauf_eintragen(aussen, tafel, "langfuse-sicherung", rc, st, text)
+    return _lauf_eintragen(aussen, tafel, "langfuse-sicherung", rc, st, text, kennung=kennung)
 
 
 @_mit_fehlerbehandlung("langfuse-preise")
@@ -2419,9 +2501,13 @@ def langfuse_preise(aussen):
     """E1: Tagespreise ohne Modell-Worker, Start-/Ergebnis-Zeile wie Sicherung."""
     root = _hauptordner_scripts()
     tafel = str(root / "worker_tafel.py")
-    st = aussen.durchreichen([sys.executable, tafel, "start-eintragen", "langfuse-preise"])
+    kennung = _lauf_kennung()
+    # E4 (a): ein abgekoppeltes Kind uebernimmt K; die Marke steht schon, keine zweite starts-Zeile.
+    st = 0 if _marke_steht() else aussen.durchreichen(
+        [sys.executable, tafel, "start-eintragen", "langfuse-preise", "--kennung", kennung])
+    _nachtragen_melden()
     rc = aussen.durchreichen([sys.executable, str(root / "langfuse_modelle.py"), "taeglich"])
-    return _lauf_eintragen(aussen, tafel, "langfuse-preise", rc, st, _ergebnis_text(aussen))
+    return _lauf_eintragen(aussen, tafel, "langfuse-preise", rc, st, _ergebnis_text(aussen), kennung=kennung)
 
 
 GEKAPSELTE_ROUTINEN = {"go-nachpruefung": go_nachpruefung,
@@ -2505,6 +2591,37 @@ def _seitendatei_lesen(log):
         return None
 
 
+def _seitendatei_kennung(log):
+    """Kennung des Starts aus der Seitendatei des Logs; None, wenn sie fehlt oder keine traegt (Lauf vor E4)."""
+    try:
+        kennung = json.loads(_pid_seitendatei(log).read_text(encoding="utf-8")).get("kennung")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return kennung if isinstance(kennung, str) and kennung else None
+
+
+def log_zu_kennung(routine, kennung, gestartet, toleranz_s):
+    """Dateiname des Lauf-Logs zur Marke (Hinweis im Ausfall-Text), sonst None.
+
+    Erst ueber die Seitendatei (`.pid.json` mit dieser Kennung), sonst ein `<routine>_<zeit>.log`, dessen Startzeit
+    hoechstens `toleranz_s` nach der Marke liegt. Nur lesend."""
+    ordner = _log_ordner()
+    if not ordner.is_dir():
+        return None
+    for seite in sorted(ordner.glob(routine + "_*.pid.json")):
+        if _seitendatei_kennung(seite.with_name(seite.name[:-len(".pid.json")] + ".log")) == kennung:
+            return seite.name[:-len(".pid.json")] + ".log"
+    try:
+        marke = datetime.datetime.fromisoformat(gestartet)
+    except (TypeError, ValueError):
+        return None
+    for log in sorted(ordner.glob(routine + "_*.log")):
+        start = _log_start_utc(log)
+        if start is not None and 0 <= (start - marke).total_seconds() <= toleranz_s:
+            return log.name
+    return None
+
+
 def _worker_zustand(pid, start):
     """(Zustand, Befund) eines abgekoppelten Kindes: ``lebt`` · ``tot`` · ``unbekannt``.
 
@@ -2546,18 +2663,28 @@ def _log_start_utc(log):
 def _toter_worker(routine, log, pid, ausgabe=print):
     """Tot-Fall: FEHLER-Zeile, EINE Ablage-Zeile `fehler`, ERGEBNIS-Block; Rueckgabe = Exit-Code.
 
-    Kein Anhaengen an das tote Log: ein wiederholter Aufruf legt eine weitere gleichartige
-    Fehler-Zeile in die Ablage; der Bot wiederholt nur bei Exit 3.
+    Kein Anhaengen an das tote Log. E4 (e): mit Kennung in der Seitendatei schreibt `ausfall_schreiben` genau eine
+    Zeile `kind tot` je Kennung; ein zweiter Aufruf (oder der spaetere Nachtrag) findet sie und schreibt nichts.
+    Ohne Kennung (Lauf vor dem Bau) legt jeder Aufruf wie bisher eine weitere Zeile an (Zusatz `ohne kennung`).
     """
-    gestartet = _log_start_utc(log)
+    kennung = _seitendatei_kennung(log)
     heute = datetime.date.today()
-    text = fehler_kommentar(routine, heute, "Worker beendet ohne Ergebnis (Prozess %d nicht mehr "
-                            "vorhanden, Log %s)" % (pid, log.name))
+    grund = "Worker beendet ohne Ergebnis (Prozess %d nicht mehr vorhanden, Log %s)" % (pid, log.name)
     lauf_id = None
     try:
-        lauf_id = Aussen(_repo()).bericht_ablegen(routine, "fehler", text, [], True,
-                                                lauf_datum=heute, gestartet=gestartet,
-                                                exit_code=EXIT_FEHLSCHLAG)
+        if kennung is not None:
+            # E4 (e): kennungsgebunden und wiederholungssicher; ein zweiter Aufruf findet den Eintrag.
+            text = worker_ablage.ausfall_text(routine, "kind tot", kennung, log.name)
+            lauf_id = worker_ablage.ausfall_schreiben(kennung, routine, "kind tot", "ausfall", log=log.name)
+            if lauf_id is None:
+                lauf_id = worker_ablage.lauf_id_zu_kennung(kennung)
+        else:
+            # Seitendatei ohne Kennung (Lauf vor dem Bau): Verhalten wie bisher, mit Vermerk.
+            gestartet = _log_start_utc(log)
+            text = fehler_kommentar(routine, heute, grund + " · ohne kennung")
+            lauf_id = Aussen(_repo()).bericht_ablegen(routine, "fehler", text, [], True,
+                                                    lauf_datum=heute, gestartet=gestartet,
+                                                    exit_code=EXIT_FEHLSCHLAG)
     except Exception as exc:    # Systemgrenze Ablage: der Todes-Befund darf nicht verschwinden
         ausgabe("FEHLER · %s · Ablage-Eintrag fehlgeschlagen: %s: %s"
                 % (routine, type(exc).__name__, " ".join(fehlertext_schwaerzen(exc)[0].split())),
@@ -2649,14 +2776,16 @@ def _lauf_sperre(routine):
     return tor_metrik._sperre_erwerben_mit_grund(str(ordner), routine, LAUF_SPERRE_PRAEFIX)
 
 
-def _routine_laeuft_laut_tafel(routine, jetzt=None):
+def _routine_laeuft_laut_tafel(routine, jetzt=None, eigene_kennung=None):
     """(läuft, Meldung) aus Start-Marke gegen die letzte Ablage-Zeile — dieselbe
     Vergleichs-Basis wie die Läuft-Erkennung der Tafel (worker_tafel.lage,
     T5/#1846): nur eine offene Marke innerhalb der Lauf-Frist heißt läuft.
     Nur lesend; als Rueckfall-Frage, wenn die OS-Sperre selbst gestoert ist."""
     import worker_ablage
     lage = worker_ablage.lage_lesen()
-    marken = [m["gestartet"] for m in lage.get("starts", []) if m["routine"] == routine]
+    # #5115 Audit: die eigene Marke (vom Eltern-Weg eines abgekoppelten Starts geschrieben) ist kein fremder Lauf.
+    marken = [m["gestartet"] for m in lage.get("starts", [])
+              if m["routine"] == routine and (eigene_kennung is None or m.get("kennung") != eigene_kennung)]
     if not marken:
         return False, ""
     letzte_marke = max(datetime.datetime.fromisoformat(m.replace("Z", "+00:00"))
@@ -2684,7 +2813,7 @@ def _block_abgelehnt(routine, grund):
     ])
 
 
-def _echt_start(routine, lauf, ausgabe=print, *, mit_einlass=True):
+def _echt_start(routine, lauf, ausgabe=print, *, mit_einlass=True, mit_marke=True):
     """Echter Lauf unter der Doppellauf-Sperre (#3028 Runde 2).
 
     Die OS-Sperre entscheidet; nur bei Mechanik-Fehler dient eine offene
@@ -2699,28 +2828,45 @@ def _echt_start(routine, lauf, ausgabe=print, *, mit_einlass=True):
         entscheidet die Start-Marke (Tafel) als Rueckfall: offene Marke ->
         laut abgelehnt; ohne offene Marke -> laute Warnung und Start ohne
         Sperre (fail-open wie startkoordination — kein stiller Weg daran
-        vorbei)."""
-    sperre, grund = _lauf_sperre(routine)
-    if sperre is None and grund == tor_metrik.SPERRE_BELEGT:
-        grund_text = ("läuft schon: Lauf-Sperre %s_%s.lock von einem anderen Prozess "
-                      "gehalten — kein zweiter Start" % (LAUF_SPERRE_PRAEFIX, routine))
-        ausgabe("ABGELEHNT · %s · %s" % (routine, grund_text), flush=True)
-        ausgabe(_block_abgelehnt(routine, grund_text), flush=True)
-        return 0
-    if sperre is None:
-        # Nur der Mechanik-Fall: Start-Marke (Tafel) als Rueckfall-Frage. Eine
-        # verwaiste Marke nach Harness-Kill haelt keine Sperre — der naechste
-        # Lauf bekommt sie und startet.
-        laeuft, meldung = _routine_laeuft_laut_tafel(routine)
-        if laeuft:
-            grund_text = ("läuft schon: %s; Sperre %s_%s.lock nicht bekommbar — kein zweiter Start"
-                          % (meldung, LAUF_SPERRE_PRAEFIX, routine))
+        vorbei).
+
+    #5115 E4: `mit_marke` (Grundstellung) erzeugt oder uebernimmt die Kennung des Starts und haelt die Sperre dieses
+    Starts (`ks_worker_marke_<K>.lock`) bis nach dem Ergebnis; der Eltern-Weg eines abgekoppelten Starts schreibt die
+    Marke selbst (`mit_marke=False`). Ein Start wird nie wegen E2 abgelehnt: waehrend der Schreib-Transaktion der
+    Reparatur wartet er hoechstens `SCHLOSS_TIMEOUT_S` auf die Ablage."""
+    kennung, marke_steht = _kennung_vorbereiten() if mit_marke else (None, False)
+    # E4 (b): die Sperre dieses Starts als erster Schritt; sie beweist allein, dass genau dieser Lauf lebt.
+    marken_sperre = None
+    if mit_marke:
+        marken_sperre, marken_grund = worker_ablage.sperre_nehmen(kennung, worker_ablage.MARKEN_SPERRE_PRAEFIX)
+        if marken_sperre is None:
+            ausgabe("[worker_start] Warnung: Marken-Sperre %s_%s.lock nicht bekommbar (%s) — Lauf ohne Nachweis, "
+                    "laut." % (worker_ablage.MARKEN_SPERRE_PRAEFIX, kennung, marken_grund), flush=True)
+            _ohne_sperre_vermerken(kennung, ausgabe)
+    sperre = None
+    try:
+        sperre, grund = _lauf_sperre(routine)
+        if sperre is None and grund == tor_metrik.SPERRE_BELEGT:
+            grund_text = ("läuft schon: Lauf-Sperre %s_%s.lock von einem anderen Prozess "
+                          "gehalten — kein zweiter Start" % (LAUF_SPERRE_PRAEFIX, routine))
             ausgabe("ABGELEHNT · %s · %s" % (routine, grund_text), flush=True)
             ausgabe(_block_abgelehnt(routine, grund_text), flush=True)
+            _abgelehnt_eintragen(routine, kennung, marke_steht, "abgelehnt: routine belegt", ausgabe)
             return 0
-        ausgabe("[worker_start] Warnung: Lauf-Sperre gestoert (Ordner/Sperre) — "
-                "Start läuft ohne Sperre weiter, laut.", flush=True)
-    try:
+        if sperre is None:
+            # Nur der Mechanik-Fall: Start-Marke (Tafel) als Rueckfall-Frage. Eine
+            # verwaiste Marke nach Harness-Kill haelt keine Sperre — der naechste
+            # Lauf bekommt sie und startet.
+            laeuft, meldung = _routine_laeuft_laut_tafel(routine, eigene_kennung=kennung)
+            if laeuft:
+                grund_text = ("läuft schon: %s; Sperre %s_%s.lock nicht bekommbar — kein zweiter Start"
+                              % (meldung, LAUF_SPERRE_PRAEFIX, routine))
+                ausgabe("ABGELEHNT · %s · %s" % (routine, grund_text), flush=True)
+                ausgabe(_block_abgelehnt(routine, grund_text), flush=True)
+                _abgelehnt_eintragen(routine, kennung, marke_steht, "abgelehnt: routine belegt", ausgabe)
+                return 0
+            ausgabe("[worker_start] Warnung: Lauf-Sperre gestoert (Ordner/Sperre) — "
+                    "Start läuft ohne Sperre weiter, laut.", flush=True)
         # Erst nach der Sperre warten: doppelte Starts lehnen sofort ab.
         # Nur Import/Eintritt sind fail-open, niemals eine Ausnahme aus lauf().
         from contextlib import ExitStack
@@ -2734,9 +2880,44 @@ def _echt_start(routine, lauf, ausgabe=print, *, mit_einlass=True):
                     ausgabe("[worker_start] Warnung: Starttor gestoert (%s) — "
                             "Start läuft sofort ohne Einlass weiter, laut."
                             % type(exc).__name__, flush=True)
+            if mit_marke:
+                with _lauf_kontext(kennung, marke_steht):
+                    return lauf()
             return lauf()
     finally:
         tor_metrik._sperre_freigeben(sperre)
+        tor_metrik._sperre_freigeben(marken_sperre)
+
+
+def _kennung_vorbereiten():
+    """(Kennung, Marke steht schon): ein abgekoppeltes Kind uebernimmt K vom Eltern-Weg, sonst entsteht K hier.
+
+    Die Umgebungsvariablen werden gelesen und entfernt, damit Enkel-Prozesse sie nicht erben."""
+    kennung = os.environ.pop(KENNUNG_ENV, None)
+    steht = os.environ.pop(MARKE_STEHT_ENV, None) == "1"
+    if kennung and steht:
+        return kennung, True
+    return worker_ablage.neue_kennung(), False
+
+
+def _ohne_sperre_vermerken(kennung, ausgabe):
+    """E4 (b): `lauf_marke(K, NULL, 'ohne_sperre')`; der Nachtrag meldet dann 'nachweis gestoert', ohne Tod zu behaupten."""
+    try:
+        worker_ablage.marke_offen_vermerken(kennung, "ohne_sperre")
+    except Exception as exc:    # Systemgrenze Ablage: ohne Vermerk bleibt die Sperr-Probe des Nachtrags (ebenfalls gestoert)
+        ausgabe("[worker_start] Warnung: ohne_sperre nicht vermerkt (%s: %s)"
+                % (type(exc).__name__, " ".join(str(exc).split())), flush=True)
+
+
+def _abgelehnt_eintragen(routine, kennung, marke_steht, zustand, ausgabe):
+    """E4 (d): ein abgekoppeltes Kind, dessen Marke steht und das abgelehnt wird, schreibt sofort seine Ausfall-Zeile."""
+    if not marke_steht:
+        return
+    try:
+        worker_ablage.ausfall_schreiben(kennung, routine, zustand, "abgelehnt")
+    except Exception as exc:    # Systemgrenze Ablage: die Ablehnung selbst bleibt gueltig, der Fehler wird laut
+        ausgabe("FEHLER · %s · Ablehnung nicht eingetragen: %s: %s"
+                % (routine, type(exc).__name__, " ".join(str(exc).split())), flush=True)
 
 
 def _abgekoppelt_starten(routine, ausgabe=print):
@@ -2748,18 +2929,31 @@ def _abgekoppelt_starten(routine, ausgabe=print):
     prüft sie erneut und entscheidet auch bei gleichzeitigem Start endgültig.
 
     Neben dem Log liegt die Seitendatei `_pid_seitendatei` mit PID + echter
-    Startzeit des Kindes (#1846): daran erkennt `warten` einen gestorbenen
-    Worker. Ist die Startzeit nicht lesbar, laeuft der Start trotzdem — laut
+    Startzeit des Kindes (#1846) und der Kennung des Starts (#5115 E4; nur dieser
+    Eltern-Weg schreibt sie, einmal): daran erkennt `warten` einen gestorbenen
+    Worker und schreibt den Ausfall zur richtigen Marke. Ist die Startzeit nicht lesbar, laeuft der Start trotzdem — laut
     gemeldet, aber ohne Tot-Urteil."""
     def vorpruefung():
         return None
 
-    # Der normale Sperrweg meldet Belegung und Mechanik-Fehler einheitlich.
-    ergebnis = _echt_start(routine, vorpruefung, ausgabe=ausgabe, mit_einlass=False)
+    # Der normale Sperrweg meldet Belegung und Mechanik-Fehler einheitlich; die Marke schreibt erst der Eltern-Weg
+    # selbst (unten), nicht diese Vorpruefung.
+    # E4 (a): der Eltern-Weg erzeugt die Kennung und schreibt die Start-Marke VOR dem Kindstart. Damit steht fuer jeden
+    # abgekoppelten Start ein dauerhafter Startnachweis, auch wenn das Kind vor seiner ersten Zeile stirbt.
+    kennung = worker_ablage.neue_kennung()
+    ergebnis = _echt_start(routine, vorpruefung, ausgabe=ausgabe, mit_einlass=False, mit_marke=False)
     if ergebnis is not None:
         return ergebnis
+    try:
+        start_marke_schreiben(routine, kennung=kennung)
+    except WorkerFehler as exc:
+        ausgabe("FEHLER · %s · Start-Marke nicht geschrieben: %s"
+                % (routine, fehlertext_schwaerzen(exc)[0]), flush=True)
+        # R6-1: ohne Block liest der Wecker-Chat per `warten` das Ergebnis des vorigen Laufs als heutiges.
+        ausgabe("ERGEBNIS · %s · Exit %d · Start-Marke nicht geschrieben · Lauf nicht gespeichert"
+                % (routine, EXIT_FEHLSCHLAG), flush=True)
+        return EXIT_FEHLSCHLAG
     log_ordner = _log_ordner()
-    log_ordner.mkdir(parents=True, exist_ok=True)
     stempel = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     log_pfad = log_ordner / ("%s_%s.log" % (routine, stempel))
     # CREATE_NO_WINDOW = eigene verborgene Konsole, kein Fenster (#3028 Runde 2;
@@ -2767,8 +2961,10 @@ def _abgekoppelt_starten(routine, ausgabe=print):
     # flags_verborgen ab). CREATE_NEW_PROCESS_GROUP = eigene Prozessgruppe, ein
     # Kill des Harness trifft das Kind nicht mehr. Nicht-Windows: 0.
     flags = flags_verborgen(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
+               **{KENNUNG_ENV: kennung, MARKE_STEHT_ENV: "1"})
     try:
+        log_ordner.mkdir(parents=True, exist_ok=True)    # im selben Fehlerpfad wie der Kindstart
         with open(log_pfad, "x", encoding="utf-8") as log:
             prozess = subprocess.Popen(
                 [sys.executable, str(Path(__file__).resolve()), routine],
@@ -2780,6 +2976,12 @@ def _abgekoppelt_starten(routine, ausgabe=print):
         grund, _ = fehlertext_schwaerzen(exc)
         text = "abgekoppelter Start fehlgeschlagen: %s: %s" % (type(exc).__name__, grund)
         ausgabe("FEHLER · %s · %s" % (routine, text), flush=True)
+        # E4: schon beim Kindstart gescheitert = sofort genau eine benannte Zeile, kein spaeterer zweiter Nachtrag.
+        try:
+            worker_ablage.ausfall_schreiben(kennung, routine, "abgekoppelter start fehlgeschlagen", "ausfall")
+        except Exception as ablage:     # Systemgrenze Ablage: der Kindstart-Fehler bleibt trotzdem laut
+            ausgabe("FEHLER · %s · Ausfall-Zeile nicht eingetragen: %s: %s"
+                    % (routine, type(ablage).__name__, " ".join(str(ablage).split())), flush=True)
         ausgabe("ERGEBNIS · %s · Exit %d · abgekoppelter Start fehlgeschlagen · Lauf nicht gespeichert"
                 % (routine, EXIT_FEHLSCHLAG), flush=True)
         return EXIT_FEHLSCHLAG
@@ -2793,7 +2995,7 @@ def _abgekoppelt_starten(routine, ausgabe=print):
     else:
         try:
             _pid_seitendatei(log_pfad).write_text(
-                json.dumps({"pid": prozess.pid, "start": start_zeit}), encoding="utf-8")
+                json.dumps({"pid": prozess.pid, "start": start_zeit, "kennung": kennung}), encoding="utf-8")
         except OSError as exc:
             ausgabe("WARNUNG · %s · Seitendatei %s nicht schreibbar: %s — kein Tot-Urteil fuer "
                     "diesen Lauf" % (routine, _pid_seitendatei(log_pfad).name, exc), flush=True)

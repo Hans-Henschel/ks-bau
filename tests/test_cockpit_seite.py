@@ -1080,6 +1080,31 @@ def test_w12_bereich8_9_bestand_und_css_scope_auf_fixture(ke_browser, glance, tm
             basis = BeautifulSoup(warte_auf(gleicher_stand, 'Lauf12: Fixture fehlt'), 'html.parser')
             neu = BeautifulSoup(http(glance[0] + '/api/pages/uebersicht/content/'), 'html.parser')
             w12_e5_bestand_ohne_zusatzlinks(neu)
+            # W14 E1: nur Hook-Fenster ändern gewollt Kopf/Kernzeile/Zweck.
+            # Erst den exakten neuen Feldvertrag prüfen, dann für den alten
+            # Panel-/Stilvergleich ausschließlich diese Hüllen zurückprojizieren.
+            # Bereich 9 selbst und alle anderen Fenster bleiben im Vergleich.
+            hook_referenz = {}
+            alte_hooks = basis.select('#p-ho_tab .mdl')
+            neue_hooks = neu.select('#p-ho_tab .mdl')
+            assert [n['id'] for n in alte_hooks] == [n['id'] for n in neue_hooks]
+            for altes, neues in zip(alte_hooks, neue_hooks, strict=True):
+                assert altes.attrs == neues.attrs
+                felder = {dt.text: dt.find_next_sibling('dd').text
+                          for dt in altes.select('dl.kv > dt')}
+                assert neues.select_one('.mdl-kind').text == 'Hook'
+                name = re.search(r'scripts/hooks/([\w.-]+)', felder['Hülle'])
+                assert neues.select_one('h3').text == (name[1] if name else felder['Hülle'])
+                assert neues.select_one('.mdl-kernzeile').text == (
+                    f'Ereignis: {felder["Ereignis"]} · Auslöser: {felder["Auslöser"]}')
+                langtext = neues.select_one('details.mdl-langtext')
+                assert langtext is not None and not langtext.has_attr('open')
+                assert langtext.select_one('summary').text == 'Zweck'
+                assert langtext.select_one('.txt').text == felder['Zweck']
+                assert [n.text for n in neues.select('dl.kv > dt, dl.kv > dd')] == ['Hülle', felder['Hülle']]
+                assert Counter(a.get('href') for a in altes.select('a')) == Counter(a.get('href') for a in neues.select('a'))
+                hook_referenz[altes['id']] = str(altes)
+                neues.replace_with(BeautifulSoup(str(altes), 'html.parser').select_one('.mdl'))
             # Lauf23: neue Referenz enthält auch Stand-Tooltip-Korrektur/E4.
             # Die alten Parameter-IDs bleiben als Zuordnung zu den Etappen.
             ausnahmen = bereiche  # Lauf23: auch alle später gebauten Bereiche schützen.
@@ -1094,6 +1119,9 @@ def test_w12_bereich8_9_bestand_und_css_scope_auf_fixture(ke_browser, glance, tm
                     page.wait_for_selector('#g9', timeout=BUDGET*1000)
                     page.eval_on_selector_all('details.ber', 'ns=>ns.forEach(n=>n.open=true)')
                     w12_e5_browser_ohne_zusatzlinks(page)
+                # E1-Hook-Feldvertrag oben geprüft; alte Stile nur außerhalb
+                # dieser gewollten Umgestaltung, ohne Bereich 9 auszunehmen.
+                pages[1].evaluate('referenz => {for (const [id, html] of Object.entries(referenz)) document.getElementById(id).outerHTML = html}', hook_referenz)
                 for bereich in bereiche:
                     for ident in IDS[bereich-1].split():
                         a, n = [p.locator('#p-'+ident) for p in pages]
@@ -1758,7 +1786,9 @@ def test_w12_bereich1_und_alle_details_gleich_auf_fixture(w12_glance, tmp_path, 
     """Absicherung: gleicher Quellstand gegen E1, kein Entwurfs-Zahlenwert.
 
     Nächster Bestand test_w8_detailseite_vollstaendig zählt nur einige Details;
-    hier wird der vollständige Kachel-Inhalt aller Details/Bereich 1 verglichen.
+    hier wird weiterhin der vollständige Kachel-Inhalt von Bereich 1 verglichen.
+    W14 E2 laut Bauplan: historischer Detail-HTML-Vergleich wird durch den
+    vollständigen Datenvertrag in test_cockpit_detail_w14 und E15 ersetzt.
     """
     # Plan-Basis des Laufs: E1 e989a38815. Nur git show, kein Checkout/Worktree.
     cp = subprocess.run(['git', 'show', 'e989a38815:tools/cockpit/glance.yml'],
@@ -1787,12 +1817,9 @@ def test_w12_bereich1_und_alle_details_gleich_auf_fixture(w12_glance, tmp_path, 
             for t in Seite(neu).teile:
                 if t['data-area'] == '1':
                     assert kachel_html(neu, t['data-id']) == kachel_html(basis, t['data-id']), t['data-id']
-            for page in config_lesen()['pages'][2:]:
-                slug = page['slug']
-                ident = page['columns'][0]['widgets'][0]['options']['teil']
-                neu = auf_quellstand(w12_glance[0], slug)
-                basis = auf_quellstand(alt_url, slug)
-                assert kachel_html(neu, ident) == kachel_html(basis, ident), slug
+            # W14 E2: Detail-Kopf ist neu; Roh-HTML-Gleichheit mit e989a38815
+            # wäre ein Verbot des beauftragten Umbaus. Feld-/Zeilenverlust prüfen
+            # weiterhin E15 (alle 37 Seiten) und die Detailseiten-Tests.
 
 
 def test_abschnitt_7_hat_fuenf_ke_kacheln_und_titel():
@@ -2427,16 +2454,25 @@ def test_tafel_detail_panel_identitaet_und_quellstand(glance):
     # Naechster Bestand: test_tafel_fehlende_aufgabe_und_detail_lesend prueft
     # Inhalte, nicht data-id/Quellmetadaten fuer kachel_html und cockpit.js.
     from html import unescape
+    from bs4 import BeautifulSoup
     url, ziel = glance
     huelle = json.loads((ziel / 'assets/daten/halte.json').read_text(encoding='utf-8'))
-    html = unescape(kachel_html(http(url + '/api/pages/ht_tafel-detail/content/'), 'ht_tafel'))
+    seiten_html = http(url + '/api/pages/ht_tafel-detail/content/')
+    html = unescape(kachel_html(seiten_html, 'ht_tafel'))
     panel = Seite(html).teile[0]
     assert panel['id'] == 'p-ht_tafel'
     assert panel['data-quelle'] == 'halte'  # Detail zeigt Zeilen, nicht Stellungen.
     assert panel['data-zustand'] == huelle['zustand']
     assert panel['data-erzeugt'] == huelle['erzeugt_um']
     assert panel['data-warn-ab-s'] == '900'  # Bestehender 15-Minuten-Zeilen-Takt.
-    assert re.search(r'class="ds"[^>]*>.*?class="ks-alter"', html, re.S)
+    # W14 E2b: Stand/Alter genau einmal im gemeinsamen Kopf statt doppelt im Körper;
+    # Quellidentität und voller Zeitstempel bleiben oben am Kopf und am Panel erhalten.
+    kopf = BeautifulSoup(seiten_html, 'html.parser').select_one('.detail-kopf')
+    assert kopf['data-erzeugt'] == huelle['erzeugt_um']
+    assert kopf['data-quelle'] == panel['data-quelle']
+    assert kopf['data-warn-ab-s'] == panel['data-warn-ab-s']
+    assert kopf.select_one('.ds .ks-alter') is not None
+    assert not BeautifulSoup(html, 'html.parser').select('.ks-alter')
     assert huelle['erzeugt_um'] in html
 
 
@@ -2531,7 +2567,8 @@ def test_alle_13_quellen_und_hinweise_sind_abgedeckt():
     widgets = teile(config_lesen())
     quellen = {Path(w["url"]).stem for w in widgets if "url" in w}
     # W9-A eigene Quelle ausserhalb des Gesamtlaufs ist absichtlich sichtbar.
-    assert quellen == set(ce.QUELLEN) | {'tafel'}
+    # W13 E3: Kachel kommt mit E5, dann entfällt die Ausnahme
+    assert quellen == (set(ce.QUELLEN) - {'limits'}) | {'tafel'}
     hints = {w["options"]["teil"] for w in widgets if w["options"]["art"] == "hinweis"}
     # W9-A ht_tafel ist eine echte Datenquelle, kein Quellenluecken-Hinweis.
     assert hints == set("mo_kz ke_woche ke_modelle ke_nein ke_merge ke_runden le_tor lf0 lf1 lf3 lf_weg".split())
@@ -2613,6 +2650,8 @@ def schema_probe(schema):
 
 def probedaten():
     daten = {q: schema_probe(ce.SCHEMATA[q]) for q in ce.QUELLEN}
+    # E3d: gefuellte Schema-Probe ist lesbar; Inhaltsvertrag bleibt unveraendert.
+    daten['limits'].update(lesbar=True, hinweis='')
     import cockpit_quellen as cq
     k = cq.tafel_konstanten()
     daten['tafel'] = {'stellungen': [dict(schluessel=s, stellung='aus', herkunft='Tafel',
@@ -3985,7 +4024,13 @@ def test_w8_detailseite_vollstaendig(w8_glance):
         assert 'template:' not in content.lower()
         assert Seite(kachel).fenster == [], ident
         assert 'class="mehr"' not in kachel, ident
-        if ident != 'ro_meld':
+        if ident in {'hg_tab', 'w_tab', 'wv_tab'}:
+            # W14 E2/E4: dieselben acht Datensätze als native Details statt Tabellenzeilen.
+            from bs4 import BeautifulSoup
+            dom = BeautifulSoup(kachel, 'html.parser')
+            assert len(dom.select('.detail-liste .dl-eintrag')) == 8
+            assert sorted(int(e['data-pos']) for e in dom.select('.dl-eintrag')) == list(range(8))
+        elif ident != 'ro_meld':
             tbody = re.search(r'<tbody>(.*?)</tbody>', kachel, re.S)[1]
             # Ergänzungszeilen enthalten weitere Felder desselben Datensatzes,
             # keine zusätzlichen Quell-Datensätze; sie bleiben sichtbar geprüft.
@@ -4018,8 +4063,18 @@ def test_echte_glance_templates_escape_kommentare_und_fenster(glance):
 
 
 def kachel_html(content, ident):
-    return next(t for t in re.findall(r"<section\b.*?</section>", content, re.S)
-                 if f'data-id="{ident}"' in t)
+    # W14 E2: Volltext enthält eigene <section>; das erste </section> ist
+    # nicht mehr das Panel-Ende. Exakten Quelltext behalten (Vorher/Nachher),
+    # aber verschachtelte Sections auszählen statt den Rest still abzuschneiden.
+    start = re.search(r'<section\b[^>]*\bdata-id="' + re.escape(ident) + r'"[^>]*>', content)
+    if start is None:
+        raise StopIteration(ident)
+    tiefe = 1
+    for tag in re.finditer(r'</?section\b[^>]*>', content[start.end():]):
+        tiefe += -1 if tag.group().startswith('</') else 1
+        if tiefe == 0:
+            return content[start.start():start.end() + tag.end()]
+    raise AssertionError('Panel-Ende fehlt: ' + ident)
 
 
 def warte_kachel(url, ident, marke, meldung):
@@ -4416,13 +4471,12 @@ def test_echte_auswertungen_listen_und_ticket_links(glance):
     alter = kachel_html(content, "hz_alter")
     assert [alter.index(name) for name, _, _ in baender] == sorted(alter.index(name) for name, _, _ in baender)
     assert '>Alter</th>' in kachel_html(content, "hz_prot")
-    # E22 Router-Entscheid B3 / V7: Quelle steht unverändert in einer
-    # detail-zusatz-Zeile, nicht als Überschrift des entfallenen Fensters.
+    # W14 E4: unveränderte Quelle im aufgeklappten Listeneintrag statt Tabellen-Zusatzzeile.
     wv_detail = kachel_html(http(url + '/api/pages/wv_tab-detail/content/'), 'wv_tab')
     from html import unescape
     quelle = probedaten()['wiedervorlagen']['eintraege'][0]['quelle']
-    assert re.search(r'<tr class="detail-zusatz"><td[^>]*><b>Quelle</b>:\s*'
-                     + re.escape(quelle) + r'\s*</td></tr>', unescape(wv_detail))
+    wv_dom = BeautifulSoup(wv_detail, 'html.parser')
+    assert wv_dom.select_one('.dl-volltext h3:-soup-contains("Quelle") + p').get_text(strip=True) == quelle
     for ident, titel in (("gl_tab", "Quittungen"),
                          ("ro_tab", "Exit-Code")):
         assert f'<h4>{titel}</h4>' in kachel_html(content, ident)
@@ -4978,7 +5032,62 @@ def test_echter_quellausfall_bleibt_lokal_und_alter_ehrlich(glance, art, guter_l
 @pytest.mark.parametrize("inhalt,art", [(None, "fehlt"), ("kein JSON", "ungueltig")])
 def test_echte_quell_datei_fehlt_oder_ist_ungueltig(glance, inhalt, art):
     """Echter HTTP-Dateipfad statt vorgefertigter Fehler-Hülle (W2 f1)."""
+    # E2c: derselbe Ausfallvertrag gilt auch für beide Handgriffe-Köpfe;
+    # gültig leer bleibt 0, unbekannt darf weder Kopf noch Liste als 0 ausgeben.
+    from bs4 import BeautifulSoup
     url, ziel = glance
+    halte_pfad = ziel / "assets/daten/halte.json"
+    halte_original = halte_pfad.read_text(encoding="utf-8")
+    try:
+        leer = json.loads(halte_original)
+        leer["daten"]["handgriffe"] = []
+        leer["daten"]["geschlossen_tickets"]["handgriffe"] = 0
+        # W14 E3: gültig leer benötigt auch leere Sammler-Gruppen, sonst
+        # verweist die Fixture auf entfernte Zeilen. Alle Ausfall-Assertions bleiben.
+        import cockpit_quellen as cq
+        cq.halte_auswahl(leer['daten'])
+        ausgefallen = json.loads(halte_original)
+        ausgefallen.update(zustand="ausgefallen", daten=None, erzeugt_um=None)
+        alt = json.loads(halte_original)
+        alt.update(zustand="ausgefallen")
+        for zustand in ("leer", "defekt", "ausgefallen", "alter_bestand"):
+            if zustand == "defekt" and inhalt is None:
+                halte_pfad.unlink()  # eigene nie versionierte Fixture
+            else:
+                ce.atomar(halte_pfad, inhalt if zustand == "defekt" else json.dumps(
+                    leer if zustand == "leer" else ausgefallen if zustand == "ausgefallen" else alt))
+            for slug in ("hg_tab", "h_kpi"):
+                def handgriff_stand():
+                    dom = BeautifulSoup(http(url + f"/api/pages/{slug}-detail/content/"), "html.parser")
+                    kopf = dom.select_one(".dk-zahlen")
+                    zaehler = dom.select_one(".dl-zaehler")
+                    if not kopf or not zaehler:
+                        return None
+                    if zustand == "leer":
+                        return dom if (kopf.select_one("b").get_text(strip=True) == "0"
+                            and zaehler.get_text(strip=True) == "0 von 0 Handgriffen") else None
+                    erwartet = len(alt["daten"]["handgriffe"]) if zustand == "alter_bestand" else 0
+                    return dom if ("Bestand nicht ermittelt" in kopf.get_text()
+                        and "Bestand nicht ermittelt" in zaehler.get_text()
+                        and len(dom.select(".dl-eintrag")) == erwartet) else None
+                dom = warte_auf(handgriff_stand, f"Handgriffe {slug}: {zustand} nicht übernommen")
+                if zustand != "leer":
+                    assert not re.search(r"\d", dom.select_one(".dk-zahlen").get_text())
+                    assert not re.search(r"\d", dom.select_one(".dl-zaehler").get_text())
+                    assert not dom.select(".dk-altersbalken")
+                    assert len(dom.select(".dl-eintrag")) == (len(alt["daten"]["handgriffe"])
+                        if zustand == "alter_bestand" else 0)
+        # Runde 3: der JSON-String "true" ist keine boolesche Freigabe.
+        kurz = json.loads(halte_original)
+        kurz["daten"]["handgriffe"][0].update(kurz_text="Ungepruefte Fixture-Kurzfassung", kurz_aktuell="true")
+        ce.json_schreiben(halte_pfad, kurz)
+        for slug in ("hg_tab", "h_kpi"):
+            def ungeprueft():
+                dom = BeautifulSoup(http(url + f"/api/pages/{slug}-detail/content/"), "html.parser")
+                return dom if 'Ungepruefte Fixture-Kurzfassung' not in dom.get_text() and dom.select_one(".dl-marke") and "Kurzfassung veraltet" in dom.get_text() else None
+            warte_auf(ungeprueft, "Typfalsche Kurzfreigabe muss Rohtext zeigen")
+    finally:
+        ce.atomar(halte_pfad, halte_original)
     pfad = ziel / "assets/daten/wartende.json"
     original = pfad.read_text(encoding="utf-8")
     vorher = {t["data-id"]: t for t in Seite(http(url + "/api/pages/uebersicht/content/")).teile}
@@ -5201,7 +5310,8 @@ await cmd('Target.closeTarget',{targetId});await cmd('Browser.close');ws.close()
 # Nicht aus den Optionen erzeugt: Entfernen einer Auswertung muss rot werden.
 ENTWURF_AUSWERTUNGEN = {
     "w_kpi": ["Älteste Tage", "älteste Tickets", "Markensummen", "Altersverteilung", "#2818"],
-    "h_kpi": ["Älteste Tage", "älteste Tickets", "Älter als 5 Tage: 1", "9 Tage: 1", "#2818"],
+    # W14 E2b: verständliche Beschriftung, dieselbe Alterszahl und Ticket-Zuordnung.
+    "h_kpi": ["Ältester wartet seit", "9 Tage", "älteste Tickets", "Älter als 5 Tage: 1", "9 Tage: 1", "#2818"],
     "wv_kpi": ["Stichtag", "Park-Einträge gesamt", "Messweg fehlt", "Befunde gesamt: 2", "Sonstige: 0"],
     "hp_kpi": ["Älteste Tage", "Offene Zeilen: 2", "Handgriffe: 1", "Verteilung nach Halt"],
     "hz_halt": ["Offene Zeilen gesamt: 2", "Handgriffe"],
@@ -5231,12 +5341,25 @@ def test_entwurf_alle_groessen_je_kennung_echt(glance, kennung):
     # Startseiten-Limit und N werden separat am echten Renderer geprüft.
     detail_slugs = {p['slug'] for p in config_lesen()['pages'][2:]}
     slug = kennung + '-detail' if kennung + '-detail' in detail_slugs else 'uebersicht'
-    html = kachel_html(http(glance[0] + f'/api/pages/{slug}/content/'), kennung)
-    text = unescape(re.sub(r"<[^>]+>", " ", html))
+    content = http(glance[0] + f'/api/pages/{slug}/content/')
+    html = kachel_html(content, kennung)
+    # W14 E2/E4: dieselben Kopfzahlen/Verteilungen außerhalb des Panels lesen.
+    text = unescape(re.sub(r"<[^>]+>", " ", content if kennung in {'hg_tab', 'h_kpi', 'w_kpi', 'w_tab', 'wv_kpi', 'wv_tab'} else html))
     widget = next(w for w in teile(config_lesen()) if w["options"]["teil"] == kennung)
     o = widget["options"]
     for feld in o["felder"] + o["zusatz"]:
-        assert feld["titel"] in text, (kennung, feld)
+        # W14 E2: Datenpfade unverändert; laienlesbare Namen im gewählten Bild.
+        titel = ({'Befehl': 'Was bisher geschah', 'Warum nur Hans': 'Warum nur Du',
+                  'Handgriff': 'Der Handgriff im Wortlaut', 'Tage': 'Wartet seit',
+                  'Alle Handgriffe': 'Handgriffe'}.get(feld['titel'], feld['titel'])
+                 if kennung in {'hg_tab', 'h_kpi'} else feld['titel'])
+        # W14 E4: Quellpfade bleiben; Beschriftungen folgen dem abgenommenen Seitenvertrag.
+        if kennung in {'w_kpi', 'w_tab', 'wv_kpi', 'wv_tab'}:
+            titel = {'Wartende': 'Tickets warten auf Deine Antwort', 'Älteste in Tagen': 'Das älteste ruht seit',
+                     'Frage': 'Frage an Dich', 'Stand': 'Stand laut Ticket', 'Tage seit Änderung': 'Ruht seit',
+                     'Fällig': 'Fällige Wiedervorlagen', 'Review': 'Prüfdatum',
+                     'Tage überfällig': 'Fällig seit', 'Einträge gesamt': 'Park-Einträge gesamt'}.get(titel, titel)
+        assert titel in text, (kennung, feld)
     for erwartung in ENTWURF_AUSWERTUNGEN.get(kennung, []):
         assert erwartung in text, (kennung, erwartung, text)
     if o["art"] == "hinweis":
@@ -5249,7 +5372,20 @@ def test_entwurf_alle_groessen_je_kennung_echt(glance, kennung):
         else:
             assert 'data-erzeugt=' not in html and 'class="ks-alter"' not in html
     else:
-        assert 'data-erzeugt=' in html and 'class="ks-alter"' in html
+        assert 'data-erzeugt=' in html
+        if slug in detail_slugs:
+            # W14 E2b: dieselbe Frischeanzeige einmal im Kopf, nicht nochmals im Körper.
+            from bs4 import BeautifulSoup
+            dom = BeautifulSoup(content, 'html.parser')
+            kopf = dom.select_one('.detail-kopf')
+            panel = dom.select_one('#p-' + kennung)
+            assert kopf['data-erzeugt'] == panel['data-erzeugt']
+            assert kopf['data-quelle'] == panel['data-quelle']
+            assert kopf['data-warn-ab-s'] == panel['data-warn-ab-s']
+            assert len(kopf.select('.ds .ks-alter')) == 1
+            assert not panel.select('.ks-alter')
+        else:
+            assert 'class="ks-alter"' in html
     if kennung == "ro_meld":
         # Genau die vollständigen Quelltexte und seit-Werte; keine Zusammenfassung.
         for fall in probedaten()["routinen"]["faelle"]:
@@ -5291,20 +5427,72 @@ def test_alterauswertung_rechnet_alle_zeilen_echt(glance, quelle, kennung, liste
         ce.json_schreiben(pfad, huelle)
         def neu():
             # W8: Altersverteilung vollständig auf Details, Kennzahl separat.
-            html = kachel_html(http(url + f"/api/pages/{kennung}-detail/content/"), kennung)
+            content = http(url + f"/api/pages/{kennung}-detail/content/")
+            # W14 E2: Altersverteilung im Kopf, weiter aus der echten Quelländerung prüfen.
+            # W14 E4: Wartenden-Altersverteilung liegt wie Handgriffe im Kopf.
+            html = content if kennung in {'h_kpi', 'w_kpi'} else kachel_html(content, kennung)
             return html if "3 Tage: 2" in html else None
         html = warte_auf(neu, "Altersverteilung nicht übernommen (V8)")
-        text = unescape(re.sub(r"<[^>]+>", " ", html))
-        for erwartung in ("Älteste Tage: 6", "0 Tage: 1", "3 Tage: 2", "6 Tage: 1", "Alter unbekannt: 1"):
+        text = ' '.join(unescape(re.sub(r"<[^>]+>", " ", html)).split())
+        # W14 E2b: nur der Handgriff-Kopf nennt das Alter jetzt mit Einheit;
+        # Wartende und Protokolle behalten den bisherigen Wortlaut.
+        aelteste = "Ältester wartet seit 6 Tage" if kennung == 'h_kpi' else "Älteste Tage: 6"
+        for erwartung in (aelteste, "0 Tage: 1", "3 Tage: 2", "6 Tage: 1", "Alter unbekannt: 1"):
             assert erwartung in text
         assert 'href="https://example.test/44">#44</a>' in html
         if kennung == "h_kpi":
             assert "Älter als 5 Tage: 1" in text
+            # W14 E2: null und 0 dürfen trotz gleichem numerischen Sortierwert
+            # keinen Datensatz verdoppeln oder verlieren; keine neue Test-ID.
+            from bs4 import BeautifulSoup
+            dom = BeautifulSoup(html, 'html.parser')
+            eintraege = dom.select('.dl-eintrag')
+            assert len(eintraege) == len(rows)
+            assert sorted(int(e['data-pos']) for e in eintraege) == list(range(len(rows)))
+            # E2b Audit: unbekannt ist kein bekanntes Alter von null Tagen.
+            assert dom.select_one('.dl-gruppe[data-nr="45"] > summary small').get_text(' ', strip=True) == '1 Handgriff · Alter unbekannt'
+            assert dom.select_one('.dl-gruppe[data-nr="41"] > summary small').get_text(' ', strip=True) == '1 Handgriff · ältester heute'
+            # E2d ersetzt Rang 0: null bleibt als leeres Attribut erkennbar, auch für den JS-Sortierer.
+            assert dom.select_one('.dl-gruppe[data-nr="45"] .dl-eintrag')['data-alter'] == ''
+            assert dom.select_one('.dl-gruppe[data-nr="41"] .dl-alter').get_text(strip=True) == 'heute'
+            # Dieselbe Test-ID deckt zusätzlich gemischte Gruppen, fehlende Felder
+            # und die Einzahl ab; die vollständigen Auswertungen oben bleiben bestehen.
+            for nr, tage in ((45, 1), (44, None), (46, None)):
+                row = deepcopy(rows[0])
+                row.update(nr=nr, alter_tage=tage)
+                if nr == 46:
+                    del row['alter_tage']
+                rows.append(row)
+            # W14 E3: auch nach dieser Rohzeilen-Erweiterung Gruppen neu liefern;
+            # das fehlende Altersfeld bleibt im tatsächlichen Test-JSON fehlend.
+            ableitung = dict(huelle['daten'], handgriffe=[dict(r, alter_tage=r.get('alter_tage')) for r in rows])
+            cq.halte_auswahl(ableitung)
+            huelle['daten']['gruppen'] = ableitung['gruppen']
+            ce.json_schreiben(pfad, huelle)
+            def gruppen_neu():
+                content = http(url + f'/api/pages/{kennung}-detail/content/')
+                dom = BeautifulSoup(content, 'html.parser')
+                return dom if len(dom.select('.dl-eintrag')) == len(rows) else None
+            dom = warte_auf(gruppen_neu, 'Gemischte Altersgruppen nicht übernommen')
+            for nr, erwartung in ((45, '2 Handgriffe · ältester 1 Tag'),
+                                  (44, '2 Handgriffe · ältester 6 Tage'),
+                                  (46, '1 Handgriff · Alter unbekannt')):
+                assert dom.select_one(f'.dl-gruppe[data-nr="{nr}"] > summary small').get_text(' ', strip=True) == erwartung
+            assert sorted(int(e['data-pos']) for e in dom.select('.dl-eintrag')) == list(range(len(rows)))
+            # W14 E3 Audit (cr-f0b2cb727875-0a45064-1): an das <li> der „Altersverteilung (Tage)“ gebunden, weil die
+            # Zahl auch in der Balken-Zeile darüber steht; erst ab zwei Unbekannten (hier null, null, fehlend) fällt
+            # der GJSON-Filter auf, der null nicht zählt.
+            verteilung = [li.get_text(' ', strip=True) for block in dom.select('details')
+                          if block.summary.get_text(strip=True) == 'Altersverteilung (Tage)' for li in block.select('li')]
+            assert 'Alter unbekannt: 3' in verteilung, verteilung
+            bekannt = dom.select('.dl-gruppe[data-nr="45"] .dl-eintrag[data-alter="1"]')[0]
+            assert bekannt.select_one('.dl-alter').get_text(strip=True) == '1 Tag'
+            assert bekannt.select_one('.dl-tage').get_text(strip=True) == '1 Tag'
         if kennung == "w_kpi":
             assert "wartet-auf-hans: 5" in text and "grund:ziel: 5" in text
     finally:
         ce.atomar(pfad, original)
-        warte_auf(lambda: "3 Tage: 2" not in kachel_html(http(url + f"/api/pages/{kennung}-detail/content/"), kennung),
+        warte_auf(lambda: "3 Tage: 2" not in http(url + f"/api/pages/{kennung}-detail/content/"),
                   "Ursprüngliche Altersquelle nicht wiederhergestellt")
 
 
@@ -5337,7 +5525,8 @@ def test_wiedervorlagen_befunde_nicht_von_parks_abziehen_echt(glance, monkeypatc
             # W8: keine Zusatzabsätze an der Kennzahl; voller Vertrag auf Details.
             detail = http(url + "/api/pages/wv_kpi-detail/content/")
             art_detail = http(url + '/api/pages/wv_art-detail/content/')
-            kacheln = [kachel_html(detail, "wv_kpi"), kachel_html(art_detail, "wv_art")]
+            # W14 E4: Befundsumme steht für wv_kpi im Kopf, wv_art bleibt gleich.
+            kacheln = [detail, kachel_html(art_detail, "wv_art")]
             kopf = f'Befund-Art ({len(arten)} Befunde bei {parkzahl} geparkten Einträgen)'
             tabelle = kachel_html(html, "wv_tab")
             # V8: jedes Widget hat einen eigenen Cache. Gleiche Summen können
@@ -5347,15 +5536,19 @@ def test_wiedervorlagen_befunde_nicht_von_parks_abziehen_echt(glance, monkeypatc
             # Die verlegte Quellenprüfung liest einen weiteren Widget-Cache:
             # auch dessen konkreten Eintrag abwarten, keine längere Zeitgrenze.
             tab_detail = unescape(kachel_html(http(url + '/api/pages/wv_tab-detail/content/'), 'wv_tab'))
-            detail_neu = (('<b>Quelle</b>: ticket' in tab_detail and eintrag['datei'] in tab_detail)
-                          if 'review_faellig' in arten else 'Keine Einträge im Schnappschuss.' in tab_detail)
+            # E4: gleicher Quellwert/Dateipfad im Volltext statt Tabellen-Zusatzzeile.
+            detail_neu = (('<h3>Quelle</h3><p>ticket</p>' in tab_detail and eintrag['datei'] in tab_detail)
+                          if 'review_faellig' in arten else 'Keine Einträge.' in tab_detail)
             return html if tabelle_neu and detail_neu and kopf in kachel_html(html, 'wv_art') and all(f"Befunde gesamt: {len(arten)} · Sonstige: {sonstige}" in k for k in kacheln) else None
         html = warte_auf(neu, "Befund-Zahlen nicht korrekt übernommen (V8)")
         assert f'Befund-Art ({len(arten)} Befunde bei {parkzahl} geparkten Einträgen)' in kachel_html(html, 'wv_art')
         for kennung in ("wv_kpi", "wv_art"):
-            kachel = kachel_html(http(url + f'/api/pages/{kennung}-detail/content/'), kennung)
+            content = http(url + f'/api/pages/{kennung}-detail/content/')
+            kachel = content if kennung == 'wv_kpi' else kachel_html(content, kennung)
             if kennung == "wv_kpi":
-                assert re.search(r"Park-Einträge gesamt</span>\s*<b[^>]*>" + str(parkzahl), kachel)
+                # E4: exakte Parkzahl am benannten Kopf-Feld statt im alten Facts-Block.
+                from bs4 import BeautifulSoup
+                assert BeautifulSoup(content, 'html.parser').select_one('[data-feld="daten.gesamt"]').get_text(strip=True) == f'Park-Einträge gesamt: {parkzahl}'
             else:
                 # G1 R2: dieselbe Quellzahl im Kennzahl-Kasten statt Rohabsatz;
                 # Wert/Zuordnung bleiben exakt, keine Abschwaechung des Solls.
@@ -5364,20 +5557,22 @@ def test_wiedervorlagen_befunde_nicht_von_parks_abziehen_echt(glance, monkeypatc
         if "review_faellig" in arten:
             kachel = unescape(kachel_html(http(url + '/api/pages/wv_tab-detail/content/'), "wv_tab"))
             assert "Quelle fehlt: Auslöser" in kachel
-            # E22 Router-Entscheid B3 / V7: unveränderte Detail-Tabelle statt
-            # entfallenem Fenster; Quellwert und fehlende Zeile bleiben geprüft.
-            assert re.search(r'<tr class="detail-zusatz"><td[^>]*><b>Quelle</b>:\s*ticket\s*</td></tr>', kachel)
-            assert re.search(r'<th>Zeile</th>', kachel)
-            rows = re.findall(r'<tr>(.*?)</tr>', kachel, re.DOTALL)
-            cells = [re.findall(r'<td\b[^>]*>(.*?)</td>', row, re.DOTALL) for row in rows]
-            cells = [row for row in cells if len(row) == 6]
-            assert cells
-            assert all(row[3] == eintrag['datei'] and row[4] == 'Quelle liefert dazu nichts'
-                       for row in cells)
+            # W14 E4: dieselben sechs Quellfelder und Quelle im nativen Aufklapper;
+            # E4 Code-Review 2fb4ec16057a: fehlende Zeile erhält wieder den
+            # bisherigen Lückenhinweis statt Leerraum/None/null; dieselbe Feldprüfung.
+            from bs4 import BeautifulSoup
+            rows = BeautifulSoup(kachel, 'html.parser').select('.dl-eintrag')
+            assert len(rows) == 1
+            row = rows[0]
+            for titel, wert in [('Kennung', eintrag['id']), ('Prüfdatum', eintrag['review']),
+                                ('Datei', eintrag['datei']), ('Zeile', 'Quelle liefert dazu nichts'),
+                                ('Auslöser', 'Quelle fehlt: Auslöser'), ('Quelle', 'ticket')]:
+                assert row.select_one(f'h3:-soup-contains("{titel}") + p, h3:-soup-contains("{titel}") + pre').get_text(strip=True) == wert
+            assert row.select_one('.dl-alter').get_text(strip=True) == '4 Tage'
     finally:
         ce.atomar(pfad, original)
         warte_auf(lambda: "Quelle fehlt: Auslöser" not in kachel_html(http(url + "/api/pages/uebersicht/content/"), "wv_tab")
-                  and "Befunde gesamt: 2 · Sonstige: 0" in kachel_html(http(url + "/api/pages/wv_kpi-detail/content/"), "wv_kpi"),
+                  and "Befunde gesamt: 2 · Sonstige: 0" in http(url + "/api/pages/wv_kpi-detail/content/"),
                   "Wiedervorlagen-Probe nicht wiederhergestellt")
 
 

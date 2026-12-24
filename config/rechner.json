@@ -45,7 +45,9 @@
         "ks-mini-vortest-1",
         "ks-mini-vortest-2"
       ],
-      "runner_gate": []
+      "runner_gate": [],
+      "start_grenze_prozent": 90,
+      "start_grenze_grund": "Hans 2026-12-22, #5324: Lastgrenze Mini 90 statt 80"
     }
   }
 }

@@ -497,6 +497,101 @@ def _gh_json(args_list: list[str], cwd: str, gh=None) -> tuple[object | None, st
         return None, f"gh {' '.join(args_list[:2])}: Antwort unlesbar"
 
 
+_HTTP_304 = re.compile(r"^(?:gh: HTTP 304|HTTP/\S+ 304)(?:\s|$)")
+
+
+def _ist_304(out):
+    if out.returncode == 0:
+        return bool(_HTTP_304.match(out.stdout) and out.stdout.startswith("HTTP/"))
+    return out.returncode == 1 and (
+        any(_HTTP_304.match(zeile) for zeile in out.stderr.splitlines()) or
+        any(zeile.startswith("HTTP/") and _HTTP_304.match(zeile)
+            for zeile in out.stdout.replace("\r\n", "\n").partition("\n\n")[0].splitlines()))
+
+
+def _gh_bedingt(url, merker, gh=None, *, cwd=".") -> tuple[object | None, bool, str]:
+    """Ein bedingter REST-Abruf; merker gilt nur fuer die aktuelle Schleife.
+
+    gh hat wie _gh den Vertrag (Argumente, Arbeitsordner). Der optionale
+    Arbeitsordner erhaelt die gh-Platzhalter-Aufloesung im Ziel-Repository.
+    """
+    etag, daten = merker.get(url, (None, None))
+    args = ["api", "-i"]
+    if etag:
+        args += ["-H", f"If-None-Match: {etag}"]
+    args.append(url)
+    out = _gh_ueber(_gh if gh is None else gh, args, cwd)
+    if _ist_304(out):
+        if not etag:
+            return None, False, "304 ohne bedingte Abfrage"
+        return daten, False, ""
+    if out.returncode != 0:
+        return None, False, f"gh api {url} gescheitert: {gekappt(out.stderr.strip(), 200)}"
+    roh = out.stdout.replace("\r\n", "\n")
+    kopf, trenn, koerper = roh.partition("\n\n")
+    status = kopf.splitlines()[0].split() if kopf else []
+    if not trenn or len(status) < 2 or not status[0].startswith("HTTP/"):
+        return None, False, "gh api: HTTP-Kopf fehlt"
+    if status[1] != "200":
+        return None, False, f"gh api: unerwarteter HTTP-Status {status[1]}"
+    try:
+        daten = json.loads(koerper)
+    except ValueError:
+        return None, False, "gh api: Antwort unlesbar"
+    etag = next((zeile.split(":", 1)[1].strip() for zeile in kopf.splitlines()[1:]
+                 if ":" in zeile and zeile.split(":", 1)[0].lower() == "etag"), None)
+    merker[url] = etag, daten
+    return daten, True, ""
+
+
+class _Abrufe:
+    """Pro Schleife: Antworten je Art, unabhaengig von Log-Drosselung.
+
+    Die Huelle sitzt ueber dem Limit-Warten: dessen Wiederholungen sind weder
+    volle (200) noch unveraenderte (304) Antworten und gehen nicht in diese
+    Messgroessen ein. Ereignis-Liste zaehlt Befehle, nicht einzelne Seiten.
+    """
+
+    def __init__(self, gh, kontext):
+        self.gh = gh
+        self.kontext = kontext
+        self.bedingt = {name: [0, 0] for name in (
+            "Vortest-Check-Run", "Mergify-Check-Run", "Vortest-Lauf", "Unbekannte Art")}
+        self.events = 0
+        self.pr = 0
+
+    def __call__(self, args, cwd):
+        if args[:2] == ["pr", "view"]:
+            self.pr += 1
+        if args[0] == "api" and "/events?" in args[-1]:
+            self.events += 1
+        out = self.gh(args, cwd)
+        if args[0] == "api" and "-i" in args:
+            url = args[-1]
+            art = ("Vortest-Lauf" if "/runs?" in url else
+                   "Vortest-Check-Run" if f"check_name={VORTEST_CHECK}" in url else
+                   "Mergify-Check-Run" if f"check_name={MERGIFY_CHECK_RUN.replace(' ', '%20')}" in url else
+                   "Unbekannte Art")
+            if out.returncode == 0 and re.match(r"^HTTP/\S+ 200(?:\s|$)", out.stdout):
+                self.bedingt[art][0] += 1
+            elif "-H" in args and _ist_304(out):
+                self.bedingt[art][1] += 1
+        return out
+
+    def __str__(self):
+        teile = [f"{name} {voll} voll / {gleich} unverändert"
+                 for name, (voll, gleich) in self.bedingt.items() if name != "Unbekannte Art"]
+        teile += [f"Ereignis-Liste {self.events}", f"pr view {self.pr}"]
+        voll, gleich = self.bedingt["Unbekannte Art"]
+        if voll + gleich:
+            teile.append(f"Unbekannte Art {voll} voll / {gleich} unverändert")
+        return "Abrufe seit Start: " + " · ".join(teile)
+
+    def schluss(self, ergebnis=None):
+        print(f"[pr-landen] {self.kontext}: {self}", flush=True)
+        return ergebnis
+
+
 def _ls_remote_begrenzt(repo: str, zweig: str) -> subprocess.CompletedProcess:
     """`git ls-remote origin refs/heads/<zweig>` fuer das Todeszeichen „Stand
     ueberschrieben" — mit Systemgrenze (Audit R1). WERT: GH_TIMEOUT_SECONDS
@@ -608,7 +703,7 @@ def _hauptordner_nachziehen(hauptordner: str) -> tuple[bool, str]:
     return True, "nachgezogen"
 
 
-def _mergify_lauf(repo: str, kopf: str, gh=None) -> tuple[dict | None, str]:
+def _mergify_lauf(repo: str, kopf: str, gh=None, merker=None) -> tuple[dict | None, str]:
     """W6 E5b — juengster Check-Run MERGIFY_CHECK_RUN am Kopf `kopf`.
     Liefert (Lauf, '') | (None, '') = keiner vorhanden | (None, Grund) =
     Lesefehler. Der Titel (`output.title`) steht nur hier, nicht im
@@ -617,8 +712,11 @@ def _mergify_lauf(repo: str, kopf: str, gh=None) -> tuple[dict | None, str]:
     SYS-FIXDIENST-01 W2 E1: `gh` ist der wartende gh-Aufrufer (None = Modul-
     `_gh`), damit die Beobachtung am Limit wartet statt zu scheitern."""
     name = MERGIFY_CHECK_RUN.replace(" ", "%20")
-    daten, grund = _gh_json(["api", f"repos/{{owner}}/{{repo}}/commits/{kopf}/check-runs"
-                             f"?check_name={name}"], repo, gh)
+    url = f"repos/{{owner}}/{{repo}}/commits/{kopf}/check-runs?check_name={name}"
+    if merker is None:
+        daten, grund = _gh_json(["api", url], repo, gh)
+    else:
+        daten, _, grund = _gh_bedingt(url, merker, gh, cwd=repo)
     if daten is None:
         return None, grund
     if not isinstance(daten, dict) or not isinstance(daten.get("check_runs"), list):
@@ -817,7 +915,9 @@ def _warteschlange_abwarten(repo: str, nummer: str, kopf: str, *, zweig: str = "
     # nicht ein zweites Mal).
     neu_eingereiht = 0
     behandelt = ""
-    wartend = _gh_wartend(schlafen, uhr)
+    merker = {}
+    abrufe = _Abrufe(_gh_wartend(schlafen, uhr), f"Warteschlange PR #{nummer} ({kopf[:12]})")
+    wartend = abrufe
 
     def _lebenszeichen(text: str, *, zwischen: bool = False) -> None:
         # Eine Pruefstelle fuer alle Lebenszeichen-Zeilen (Audit R2 E3b.4a).
@@ -825,7 +925,7 @@ def _warteschlange_abwarten(repo: str, nummer: str, kopf: str, *, zweig: str = "
         jetzt = uhr()
         if jetzt >= naechste_zeile + (KS_GATE_TAKT_SECONDS if zwischen else 0.0):
             print(f"[pr-landen] Warteschlange PR #{nummer} ({kopf[:12]}), wartet seit "
-                  f"{jetzt - start:.0f}s: {text}", flush=True)
+                  f"{jetzt - start:.0f}s: {text}; {abrufe}", flush=True)
             naechste_zeile = jetzt + KS_GATE_LEBENSZEICHEN_SECONDS
 
     def _fehlschlag(text: str) -> tuple[str, str] | None:
@@ -844,169 +944,173 @@ def _warteschlange_abwarten(repo: str, nummer: str, kopf: str, *, zweig: str = "
                                  f"Hauptordner nachziehen, NACHZUG_OFFEN-Fall)")
         return None
 
-    while True:
-        daten, grund = _gh_json(["pr", "view", nummer, "--json",
-                                 "state,mergeable,headRefOid,labels,comments,"
-                                 "statusCheckRollup"], repo, wartend)
-        if not isinstance(daten, dict):
-            ende = _fehlschlag(grund or "gh pr view: Antwort ist kein Objekt")
-            if ende:
-                return ende
-            schlafen(takt)
-            continue
-        _lebenszeichen(f"PR-Zustand gelesen (zuletzt: {letzter})", zwischen=True)
-        zustand = str(daten.get("state") or "").upper()
-        if zustand == "MERGED":
-            return "merged", f"PR #{nummer} ist MERGED"
-        if zustand == "CLOSED":
-            return "tot", (f"PR geschlossen: PR #{nummer} wurde waehrend des Wartens auf "
-                           f"die Warteschlange geschlossen")
-        if daten.get("headRefOid") != kopf:
-            if zweig:
-                ls = _ls_remote_begrenzt(repo, zweig)
-                if ls.returncode != 0:
-                    ende = _fehlschlag(f"ls-remote origin gescheitert: "
-                                       f"{gekappt(ls.stderr.strip(), 200)}")
-                    if ende:
-                        return ende
-                    schlafen(takt)
-                    continue
-                fern = (ls.stdout.split() or [""])[0]
-                if fern != kopf:
-                    return "tot", (f"Stand ueberschrieben: origin/{zweig} steht auf "
-                                   f"{fern[:12] or 'nichts (Zweig geloescht)'}, eingereihter "
-                                   f"Stand {kopf[:12]}")
-            fehlschlaege = 0
-            letzter = (f"PR-Kopf {str(daten.get('headRefOid'))[:12]} hinkt dem "
-                       f"eingereihten Stand {kopf[:12]} nach")
-            _lebenszeichen(letzter)
-            schlafen(takt)
-            continue
-        namen = {str(lab.get("name")) for lab in daten.get("labels") or []
-                 if isinstance(lab, dict)}
-        if _vortest_pflicht(repo) and NOTWEG_LABEL not in namen:
-            vortest, vgrund = _vortest_zustand(repo, kopf, wartend)
-            if vgrund:
-                _lebenszeichen(f"Vortest nicht lesbar: {vgrund}")
-            elif vortest in ("failure", "cancelled"):
-                return "raus", f"ks-vortest rot nach dem Einreihen am Kopf {kopf[:12]}{VORTEST_ROT_HINWEIS}"
-        # L8 (B'4.1): jeder Pflicht-Check aus den queue_conditions, nicht nur
-        # ks-vortest; rot ohne erfolgreichen/laufenden Lauf gleichen Namens beendet
-        # das Warten mit Namen und Kopf (Befund 17-t4422). Das Notweg-Label
-        # `ks-notweg` wirkt nur, wo die `.mergify.yml` eine Alternative
-        # `label = ks-notweg` fuehrt (Form `kalter-stern`) und nur so weit, wie
-        # dieser Regelzweig reicht; Form `ks-bau` kennt keinen Notweg fuer
-        # `ks-tests` (Nachbesserung Runde 2).
-        for pflicht_name in _queue_pflicht_checks(repo,
-                                                   notweg_label=NOTWEG_LABEL in namen):
-            if _rollup_rot(daten, pflicht_name):
-                return "raus", f"Pflicht-Check {pflicht_name} rot am Kopf {kopf[:12]}"
-        kommentare = [k for k in daten.get("comments") or [] if isinstance(k, dict)]
-        bezug = _einreih_zeit(kommentare)
-        for k in kommentare:
-            text = str(k.get("body") or "")
-            if bezug and _ist_mergify(k) and str(k.get("createdAt") or "") > bezug \
-                    and MERGIFY_ABLEHNUNG in text:
-                return "raus", f"Mergify lehnt Einreihen ab: {gekappt(text.strip(), 300)}"
-        # EINREIH-FIX-2: aeltester noch nicht behandelter Abbruch-Kommentar des
-        # Bots nach dem eigenen Einreihen (Kopf ist hier schon als eigener belegt).
-        abbrueche = sorted(
-            (k for k in kommentare if bezug and _ist_mergify(k)
-             and str(k.get("createdAt") or "") > max(bezug, behandelt)
-             and MERGIFY_ABBRUCH in str(k.get("body") or "")),
-            key=lambda k: str(k.get("createdAt") or ""))
-        abbruch = abbrueche[0] if abbrueche else None
-        if str(daten.get("mergeable") or "").upper() == "CONFLICTING":
-            return "raus", "rebase noetig: Mergify meldet Konflikt"
-        lauf, lgrund = _mergify_lauf(repo, kopf, wartend)
-        if lgrund:
-            ende = _fehlschlag(lgrund)
-            if ende:
-                return ende
-            schlafen(takt)
-            continue
-        _lebenszeichen(f"Check-Run gelesen (zuletzt: {letzter})", zwischen=True)
-        if abbruch is not None:
-            atext = str(abbruch.get("body") or "")
-            kurz = gekappt(" ".join(atext.split()), 200)
-            if MERGIFY_ABBRUCH_PUSH not in atext:
-                return "raus", f"Mergify hat die Einreihung abgebrochen: {kurz}"
-            if neu_eingereiht >= MERGIFY_NEU_EINREIHEN_MAX:
-                return "raus", (f"Mergify verwirft die Einreihung erneut ({kurz}) — nach "
-                                f"einmaligem Neu-Einreihen abgebrochen, PR #{nummer} bleibt "
-                                f"offen, main unberuehrt; Rueckweg: neue Commits pruefen und "
-                                f"von Hand {MERGIFY_EINREIHEN}")
-            seit = str(abbruch.get("createdAt") or "")
-            fehlschlaege = 0
-            if lauf is None or str(lauf.get("started_at") or "") < seit:
-                # Kein Zeitwert: Mergify legt den Lauf am neuen Kopf belegt 1–3 s
-                # nach dem Abbruch an (4/4); kommt er nie, bleibt es sichtbar.
-                letzter = (f"Mergify hat die Einreihung verworfen — warte, bis Mergify den "
-                           f"Kopf {kopf[:12]} verarbeitet hat, dann einmal neu einreihen")
-                _lebenszeichen(letzter)
-                schlafen(takt)
-                continue
-            print(f"[pr-landen] Warteschlange PR #{nummer} ({kopf[:12]}): Mergify hat die "
-                  f"Einreihung verworfen ({kurz}) — reihe einmal neu ein", flush=True)
-            ein_grund = _pr_einreihen(repo, nummer, kopf, wartend)
-            if ein_grund:
-                return "tot", ein_grund
-            neu_eingereiht += 1
-            behandelt = seit
-            letzter = f"nach Abbruch einmal neu eingereiht ({MERGIFY_EINREIHEN})"
-            schlafen(takt)
-            continue
-        titel = _mergify_titel(lauf)
-        status = str((lauf or {}).get("status") or "").lower()
-        # Ereignis-Liste nur, wenn noetig: Label `dequeued` gesetzt, oder ein
-        # nicht beendeter Lauf aelter als der Einreih-Kommentar (Audit R1:
-        # nach Konflikt bleibt er `in_progress` stehen, Austritt nur am Label).
-        alt_offen = lauf is not None and status != "completed" and (
-            not bezug or str(lauf.get("started_at") or "") < bezug)
-        dequeued: list[str] = []
-        if (bezug and MERGIFY_AUSTRITT_LABEL in namen) or alt_offen:
-            gelesen, egrund = _dequeued_zeiten(repo, nummer, wartend)
-            if gelesen is None:
-                ende = _fehlschlag(egrund)
+    try:
+        while True:
+            daten, grund = _gh_json(["pr", "view", nummer, "--json",
+                                     "state,mergeable,headRefOid,labels,comments,"
+                                     "statusCheckRollup"], repo, wartend)
+            if not isinstance(daten, dict):
+                ende = _fehlschlag(grund or "gh pr view: Antwort ist kein Objekt")
                 if ende:
                     return ende
                 schlafen(takt)
                 continue
-            dequeued = gelesen
-            _lebenszeichen(f"Ereignis-Liste gelesen (zuletzt: {letzter})", zwischen=True)
-        if alt_offen and _lauf_veraltet(lauf, dequeued):
-            # Veralteter Lauf einer frueheren Einreihung: weder Bezug noch
-            # Rueckmeldung; die Zeile meldet „ohne Rueckmeldung" (nie still).
-            lauf, titel, status = None, "", ""
-        if lauf is not None and status != "completed" and not bezug:
-            # Eingereiht ohne sichtbaren eigenen Kommentar (z. B. per Haken im
-            # Bot-Kommentar): Bezugszeit ist der Beginn des laufenden Check-Runs.
-            bezug = str(lauf.get("started_at") or "")
-        frisch = lauf is not None and bool(bezug) and (
-            status != "completed" or str(lauf.get("completed_at") or "") >= bezug)
-        if frisch and status == "completed":
-            schluss = str(lauf.get("conclusion") or "").lower()
-            if titel.startswith(MERGIFY_AUSTRITT_PRAEFIX) or schluss not in ("success", "neutral"):
-                return "raus", _austritt_text(lauf)
-        if bezug and MERGIFY_AUSTRITT_LABEL in namen:
-            neu = [z for z in dequeued if z > bezug]
-            if neu:
-                return "raus", (f"Mergify hat den PR aus der Warteschlange genommen (Label "
-                                f"{MERGIFY_AUSTRITT_LABEL} {max(neu)}, Check-Run: "
-                                f"{titel or 'keiner'})")
-        fehlschlaege = 0
-        if frisch:
-            zeile = f"Mergify: {titel or status}"
-        else:
-            zeile = (f"Mergify ohne Rueckmeldung seit {uhr() - start:.0f}s — Mergify-Status "
-                     f"pruefen (Check-Run „{MERGIFY_CHECK_RUN}“, Statuskommentar am PR) und "
-                     f"bei Bedarf neu einreihen ({MERGIFY_EINREIHEN}); an der Schlange vorbei "
-                     f"nur, wenn Hans die Regel „Restrict updates“ selbst lockert; oder Strg+C")
-        if not bezug:
-            zeile += " (eigener Einreih-Kommentar noch nicht sichtbar)"
-        letzter = zeile
-        _lebenszeichen(zeile)
-        schlafen(takt)
+            _lebenszeichen(f"PR-Zustand gelesen (zuletzt: {letzter})", zwischen=True)
+            zustand = str(daten.get("state") or "").upper()
+            if zustand == "MERGED":
+                return ("merged", f"PR #{nummer} ist MERGED")
+            if zustand == "CLOSED":
+                return ("tot", (f"PR geschlossen: PR #{nummer} wurde waehrend des Wartens auf "
+                                               f"die Warteschlange geschlossen"))
+            if daten.get("headRefOid") != kopf:
+                if zweig:
+                    ls = _ls_remote_begrenzt(repo, zweig)
+                    if ls.returncode != 0:
+                        ende = _fehlschlag(f"ls-remote origin gescheitert: "
+                                           f"{gekappt(ls.stderr.strip(), 200)}")
+                        if ende:
+                            return ende
+                        schlafen(takt)
+                        continue
+                    fern = (ls.stdout.split() or [""])[0]
+                    if fern != kopf:
+                        return ("tot", (f"Stand ueberschrieben: origin/{zweig} steht auf "
+                                                       f"{fern[:12] or 'nichts (Zweig geloescht)'}, eingereihter "
+                                                       f"Stand {kopf[:12]}"))
+                fehlschlaege = 0
+                letzter = (f"PR-Kopf {str(daten.get('headRefOid'))[:12]} hinkt dem "
+                           f"eingereihten Stand {kopf[:12]} nach")
+                _lebenszeichen(letzter)
+                schlafen(takt)
+                continue
+            namen = {str(lab.get("name")) for lab in daten.get("labels") or []
+                     if isinstance(lab, dict)}
+            if _vortest_pflicht(repo) and NOTWEG_LABEL not in namen:
+                vortest, vgrund = _vortest_zustand(repo, kopf, wartend, merker)
+                if vgrund:
+                    _lebenszeichen(f"Vortest nicht lesbar: {vgrund}")
+                elif vortest in ("failure", "cancelled"):
+                    return ("raus", f"ks-vortest rot nach dem Einreihen am Kopf {kopf[:12]}{VORTEST_ROT_HINWEIS}")
+            # L8 (B'4.1): jeder Pflicht-Check aus den queue_conditions, nicht nur
+            # ks-vortest; rot ohne erfolgreichen/laufenden Lauf gleichen Namens beendet
+            # das Warten mit Namen und Kopf (Befund 17-t4422). Das Notweg-Label
+            # `ks-notweg` wirkt nur, wo die `.mergify.yml` eine Alternative
+            # `label = ks-notweg` fuehrt (Form `kalter-stern`) und nur so weit, wie
+            # dieser Regelzweig reicht; Form `ks-bau` kennt keinen Notweg fuer
+            # `ks-tests` (Nachbesserung Runde 2).
+            for pflicht_name in _queue_pflicht_checks(repo,
+                                                       notweg_label=NOTWEG_LABEL in namen):
+                if _rollup_rot(daten, pflicht_name):
+                    return ("raus", f"Pflicht-Check {pflicht_name} rot am Kopf {kopf[:12]}")
+            kommentare = [k for k in daten.get("comments") or [] if isinstance(k, dict)]
+            bezug = _einreih_zeit(kommentare)
+            for k in kommentare:
+                text = str(k.get("body") or "")
+                if bezug and _ist_mergify(k) and str(k.get("createdAt") or "") > bezug \
+                        and MERGIFY_ABLEHNUNG in text:
+                    return ("raus", f"Mergify lehnt Einreihen ab: {gekappt(text.strip(), 300)}")
+            # EINREIH-FIX-2: aeltester noch nicht behandelter Abbruch-Kommentar des
+            # Bots nach dem eigenen Einreihen (Kopf ist hier schon als eigener belegt).
+            abbrueche = sorted(
+                (k for k in kommentare if bezug and _ist_mergify(k)
+                 and str(k.get("createdAt") or "") > max(bezug, behandelt)
+                 and MERGIFY_ABBRUCH in str(k.get("body") or "")),
+                key=lambda k: str(k.get("createdAt") or ""))
+            abbruch = abbrueche[0] if abbrueche else None
+            if str(daten.get("mergeable") or "").upper() == "CONFLICTING":
+                return ("raus", "rebase noetig: Mergify meldet Konflikt")
+            lauf, lgrund = _mergify_lauf(repo, kopf, wartend, merker)
+            if lgrund:
+                ende = _fehlschlag(lgrund)
+                if ende:
+                    return ende
+                schlafen(takt)
+                continue
+            _lebenszeichen(f"Check-Run gelesen (zuletzt: {letzter})", zwischen=True)
+            if abbruch is not None:
+                atext = str(abbruch.get("body") or "")
+                kurz = gekappt(" ".join(atext.split()), 200)
+                if MERGIFY_ABBRUCH_PUSH not in atext:
+                    return ("raus", f"Mergify hat die Einreihung abgebrochen: {kurz}")
+                if neu_eingereiht >= MERGIFY_NEU_EINREIHEN_MAX:
+                    return ("raus", (f"Mergify verwirft die Einreihung erneut ({kurz}) — nach "
+                                                   f"einmaligem Neu-Einreihen abgebrochen, PR #{nummer} bleibt "
+                                                   f"offen, main unberuehrt; Rueckweg: neue Commits pruefen und "
+                                                   f"von Hand {MERGIFY_EINREIHEN}"))
+                seit = str(abbruch.get("createdAt") or "")
+                fehlschlaege = 0
+                if lauf is None or str(lauf.get("started_at") or "") < seit:
+                    # Kein Zeitwert: Mergify legt den Lauf am neuen Kopf belegt 1–3 s
+                    # nach dem Abbruch an (4/4); kommt er nie, bleibt es sichtbar.
+                    letzter = (f"Mergify hat die Einreihung verworfen — warte, bis Mergify den "
+                               f"Kopf {kopf[:12]} verarbeitet hat, dann einmal neu einreihen")
+                    _lebenszeichen(letzter)
+                    schlafen(takt)
+                    continue
+                print(f"[pr-landen] Warteschlange PR #{nummer} ({kopf[:12]}): Mergify hat die "
+                      f"Einreihung verworfen ({kurz}) — reihe einmal neu ein", flush=True)
+                ein_grund = _pr_einreihen(repo, nummer, kopf, wartend)
+                if ein_grund:
+                    return ("tot", ein_grund)
+                neu_eingereiht += 1
+                behandelt = seit
+                letzter = f"nach Abbruch einmal neu eingereiht ({MERGIFY_EINREIHEN})"
+                schlafen(takt)
+                continue
+            titel = _mergify_titel(lauf)
+            status = str((lauf or {}).get("status") or "").lower()
+            # Ereignis-Liste nur, wenn noetig: Label `dequeued` gesetzt, oder ein
+            # nicht beendeter Lauf aelter als der Einreih-Kommentar (Audit R1:
+            # nach Konflikt bleibt er `in_progress` stehen, Austritt nur am Label).
+            alt_offen = lauf is not None and status != "completed" and (
+                not bezug or str(lauf.get("started_at") or "") < bezug)
+            dequeued: list[str] = []
+            if (bezug and MERGIFY_AUSTRITT_LABEL in namen) or alt_offen:
+                gelesen, egrund = _dequeued_zeiten(repo, nummer, wartend)
+                if gelesen is None:
+                    ende = _fehlschlag(egrund)
+                    if ende:
+                        return ende
+                    schlafen(takt)
+                    continue
+                dequeued = gelesen
+                _lebenszeichen(f"Ereignis-Liste gelesen (zuletzt: {letzter})", zwischen=True)
+            if alt_offen and _lauf_veraltet(lauf, dequeued):
+                # Veralteter Lauf einer frueheren Einreihung: weder Bezug noch
+                # Rueckmeldung; die Zeile meldet „ohne Rueckmeldung" (nie still).
+                lauf, titel, status = None, "", ""
+            if lauf is not None and status != "completed" and not bezug:
+                # Eingereiht ohne sichtbaren eigenen Kommentar (z. B. per Haken im
+                # Bot-Kommentar): Bezugszeit ist der Beginn des laufenden Check-Runs.
+                bezug = str(lauf.get("started_at") or "")
+            frisch = lauf is not None and bool(bezug) and (
+                status != "completed" or str(lauf.get("completed_at") or "") >= bezug)
+            if frisch and status == "completed":
+                schluss = str(lauf.get("conclusion") or "").lower()
+                if titel.startswith(MERGIFY_AUSTRITT_PRAEFIX) or schluss not in ("success", "neutral"):
+                    return ("raus", _austritt_text(lauf))
+            if bezug and MERGIFY_AUSTRITT_LABEL in namen:
+                neu = [z for z in dequeued if z > bezug]
+                if neu:
+                    return ("raus", (f"Mergify hat den PR aus der Warteschlange genommen (Label "
+                                                   f"{MERGIFY_AUSTRITT_LABEL} {max(neu)}, Check-Run: "
+                                                   f"{titel or 'keiner'})"))
+            fehlschlaege = 0
+            if frisch:
+                zeile = f"Mergify: {titel or status}"
+            else:
+                zeile = (f"Mergify ohne Rueckmeldung seit {uhr() - start:.0f}s — Mergify-Status "
+                         f"pruefen (Check-Run „{MERGIFY_CHECK_RUN}“, Statuskommentar am PR) und "
+                         f"bei Bedarf neu einreihen ({MERGIFY_EINREIHEN}); an der Schlange vorbei "
+                         f"nur, wenn Hans die Regel „Restrict updates“ selbst lockert; oder Strg+C")
+            if not bezug:
+                zeile += " (eigener Einreih-Kommentar noch nicht sichtbar)"
+            letzter = zeile
+            _lebenszeichen(zeile)
+            schlafen(takt)
+    finally:
+        print(f"[pr-landen] {abrufe.kontext}: Wartedauer {uhr() - start:.0f} s", flush=True)
+        abrufe.schluss()
 
 
 def _pr_nachziehen_und_nachweisen(repo: str, hauptordner: str, nummer: str,
@@ -1227,9 +1331,12 @@ def _vortest_schalter(repo: str, gh=None) -> tuple[str | None, str]:
     return None, f"KS_VORTEST hat ungueltigen Wert: {wert!r}"
 
 
-def _vortest_zustand(repo: str, kopf: str, gh=None) -> tuple[str, str]:
-    daten, grund = _gh_json(["api", f"repos/{{owner}}/{{repo}}/commits/{kopf}/check-runs"
-                             f"?check_name={VORTEST_CHECK}"], repo, gh)
+def _vortest_zustand(repo: str, kopf: str, gh=None, merker=None) -> tuple[str, str]:
+    url = f"repos/{{owner}}/{{repo}}/commits/{kopf}/check-runs?check_name={VORTEST_CHECK}"
+    if merker is None:
+        daten, grund = _gh_json(["api", url], repo, gh)
+    else:
+        daten, _, grund = _gh_bedingt(url, merker, gh, cwd=repo)
     if not isinstance(daten, dict) or not isinstance(daten.get("check_runs"), list):
         return "", grund or "Vortest-Check-Runs unlesbar"
     laeufe = [lauf for lauf in daten["check_runs"]
@@ -1258,10 +1365,14 @@ def _vortest_vorpruefung(repo, nummer, kopf, *, takt=None, schlafen=time.sleep,
     Der wartende gh-Aufrufer wird einmal gebaut und durchgereicht; `wm._gh` bleibt
     unberuehrt (kein Modul-Tausch, Audit Runde 1)."""
     wartend = _gh_wartend(schlafen, uhr)
-    return _vortest_vorpruefung_innen(repo, nummer, kopf, takt, schlafen, wartend)
+    return _vortest_vorpruefung_innen(repo, nummer, kopf, takt, schlafen, wartend, uhr=uhr)
 
 
-def _vortest_vorpruefung_innen(repo, nummer, kopf, takt, schlafen, gh) -> str:
+def _vortest_vorpruefung_innen(repo, nummer, kopf, takt, schlafen, gh, *, uhr=time.monotonic) -> str:
+    merker = {}
+    start = uhr()
+    abrufe = _Abrufe(gh, f"Vortest {kopf[:12]}")
+    gh = abrufe
     if not _vortest_pflicht(repo):
         return ""
     schalter, grund = _vortest_schalter(repo, gh)
@@ -1282,50 +1393,60 @@ def _vortest_vorpruefung_innen(repo, nummer, kopf, takt, schlafen, gh) -> str:
     lauf_fehlt = False
     anleitung = ('neuen Commit pushen (z. B. leerer Commit „vortest neu“) und erneut landen, '
                  'oder Hans setzt KS_VORTEST=aus (Notweg)')
-    while True:
-        zustand, grund = _vortest_zustand(repo, kopf, gh)
-        print(f"[pr-landen] Vortest {kopf[:12]}: {zustand or grund}; Takt {takt}s", flush=True)
-        if grund:
-            return grund
-        if zustand == "success":
-            return ""
-        if zustand in ("failure", "cancelled"):
-            return f"ks-vortest rot am Kopf {kopf[:12]}{VORTEST_ROT_HINWEIS}"
-        if zustand in ("skipped", "fehlt"):
-            if not neu:
-                laeufe, grund = _gh_json(["run", "list", "--workflow", VORTEST_WORKFLOW,
-                                          "--commit", kopf, "--json", "databaseId,status,conclusion", "--limit", "1"], repo, gh)
-                if grund or not isinstance(laeufe, list):
-                    return f"Vortest-Lauf nicht lesbar oder fehlt ({grund}): {anleitung}"
-                if not laeufe:
-                    if lauf_fehlt:
+    try:
+        while True:
+            zustand, grund = _vortest_zustand(repo, kopf, gh, merker)
+            print(f"[pr-landen] Vortest {kopf[:12]}: {zustand or grund}; Takt {takt}s; {abrufe}", flush=True)
+            if grund:
+                return grund
+            if zustand == "success":
+                return ""
+            if zustand in ("failure", "cancelled"):
+                return f"ks-vortest rot am Kopf {kopf[:12]}{VORTEST_ROT_HINWEIS}"
+            if zustand in ("skipped", "fehlt"):
+                if not neu:
+                    daten, _, grund = _gh_bedingt(
+                        f"repos/{{owner}}/{{repo}}/actions/workflows/{VORTEST_WORKFLOW}/runs"
+                        f"?head_sha={kopf}&per_page=1&exclude_pull_requests=true", merker, gh, cwd=repo)
+                    laeufe = daten.get("workflow_runs") if isinstance(daten, dict) else None
+                    if isinstance(laeufe, list):
+                        laeufe = [{"databaseId": r.get("id"), "status": r.get("status"),
+                                   "conclusion": r.get("conclusion")} if isinstance(r, dict) else r
+                                  for r in laeufe[:1]]
+                    if grund or not isinstance(laeufe, list):
                         return f"Vortest-Lauf nicht lesbar oder fehlt ({grund}): {anleitung}"
-                    lauf_fehlt = True
-                    schlafen(takt)
-                    continue
-                lauf_fehlt = False
-                lauf = laeufe[0]
-                if not isinstance(lauf, dict) or not lauf.get("databaseId"):
-                    return f"Vortest-Lauf nicht lesbar oder fehlt ({grund}): {anleitung}"
-                if lauf.get("status") in ("queued", "in_progress", "waiting", "pending", "requested"):
-                    fehlrunden = 0
-                    schlafen(takt)
-                    continue
-                if lauf.get("status") != "completed":
-                    return f"Vortest-Lauf hat unbekannten Status {lauf.get('status')!r}: {anleitung}"
-                out = _gh_ueber(gh, ["run", "rerun", str(laeufe[0]["databaseId"])], repo)
-                if out.returncode:
-                    return f"Vortest-Neustart gescheitert ({out.stderr.strip()}): {anleitung}"
-                neu = True
+                    if not laeufe:
+                        if lauf_fehlt:
+                            return f"Vortest-Lauf nicht lesbar oder fehlt ({grund}): {anleitung}"
+                        lauf_fehlt = True
+                        schlafen(takt)
+                        continue
+                    lauf_fehlt = False
+                    lauf = laeufe[0]
+                    if not isinstance(lauf, dict) or not lauf.get("databaseId"):
+                        return f"Vortest-Lauf nicht lesbar oder fehlt ({grund}): {anleitung}"
+                    if lauf.get("status") in ("queued", "in_progress", "waiting", "pending", "requested"):
+                        fehlrunden = 0
+                        schlafen(takt)
+                        continue
+                    if lauf.get("status") != "completed":
+                        return f"Vortest-Lauf hat unbekannten Status {lauf.get('status')!r}: {anleitung}"
+                    out = _gh_ueber(gh, ["run", "rerun", str(laeufe[0]["databaseId"])], repo)
+                    if out.returncode:
+                        return f"Vortest-Neustart gescheitert ({out.stderr.strip()}): {anleitung}"
+                    neu = True
+                else:
+                    fehlrunden += 1
+                    # Wert 2 Runden; Quelle GL-5 Bauplan Grenzwerte, ⚠ BAUCH;
+                    # Konsequenz: danach BLOCKED statt endlosem Warten auf den Check.
+                    if fehlrunden >= 2:
+                        return f"Vortest nach Neustart weiterhin {zustand}: {anleitung}"
             else:
-                fehlrunden += 1
-                # Wert 2 Runden; Quelle GL-5 Bauplan Grenzwerte, ⚠ BAUCH;
-                # Konsequenz: danach BLOCKED statt endlosem Warten auf den Check.
-                if fehlrunden >= 2:
-                    return f"Vortest nach Neustart weiterhin {zustand}: {anleitung}"
-        else:
-            fehlrunden = 0
-        schlafen(takt)
+                fehlrunden = 0
+            schlafen(takt)
+    finally:
+        print(f"[pr-landen] {abrufe.kontext}: Wartedauer {uhr() - start:.0f} s", flush=True)
+        abrufe.schluss()
 
 
 def _vortest_ausreihen(repo: str, nummer: str) -> None:

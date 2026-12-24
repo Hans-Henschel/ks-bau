@@ -17,10 +17,26 @@ function Resolve-ProbeWurzel([string]$Pfad) {
     . (Join-Path $PSScriptRoot 'einrichten_freigabe.ps1')
     return (Resolve-FreigabeWurzel $Pfad)
 }
+function Join-RunasZeile([string[]]$Argumente) {
+    # Windows command line per CommandLineToArgvW rules; PS 5.1 does not escape inner quotes for native calls.
+    $teile = foreach ($a in $Argumente) {
+        if ($a.Length -gt 0 -and $a -notmatch '[\s"]') { $a; continue }
+        $z = $a -replace '(\\*)"', '$1$1\"'
+        $z = $z -replace '(\\+)$', '$1$1'
+        '"' + $z + '"'
+    }
+    return ($teile -join ' ')
+}
 function Invoke-Runas([string[]]$Argumente) {
     if ($Wurzel -ine 'C:\ProgramData\KS-Freigabe') { throw 'Arbeiter-Start: uebersprungen (Test-Wurzel)' }
-    & runas.exe @Argumente
-    if ($LASTEXITCODE -ne 0) { throw 'runas: Start abgelehnt' }
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = Join-Path ([Environment]::SystemDirectory) 'runas.exe'
+    $info.WorkingDirectory = [Environment]::SystemDirectory
+    $info.Arguments = Join-RunasZeile $Argumente
+    $info.UseShellExecute = $false # no redirection: runas asks for the password in this console
+    $prozess = [Diagnostics.Process]::Start($info)
+    $prozess.WaitForExit()
+    if ($prozess.ExitCode -ne 0) { throw 'runas: Start abgelehnt' }
 }
 function Start-ProbeArbeiter([string]$Wurzel, [string]$Python, [string]$Rechner = $env:COMPUTERNAME) {
     # Single source of the B3 worker command. --probe reads bot/probe_antrag.json.

@@ -36,7 +36,7 @@ Wörtliche Kopie aus dem Bauplan (`BP:53-74`, zeilengleich übernommen; Quelle i
 | **Versuchsobjekt** | keins |
 | **Kernziele** | Z1–Z9 im Block direkt unter dieser Tabelle |
 
-**Kernziele Z1–Z9** — wörtliche Kopie aus [KONZEPT_SYS-BEWERTUNG-01_Pruefreihe-2](../../../konzepte/KONZEPT_SYS-BEWERTUNG-01_Pruefreihe-2.md); nichts gekürzt, nichts umformuliert:
+**Kernziele Z1–Z9** — wörtliche Kopie aus [KONZEPT_SYS-BEWERTUNG-01_Pruefreihe-2](KONZEPT_Beleg_Heimat.md); nichts gekürzt, nichts umformuliert:
 
 - **Z1 — Prüfsystem erneuern:** *„Wir nehmen hier wieder die LLM Prüfungen auf. Das prüfsystem würde ich einmal aktualisieren und optimieren"*
 - **Z2 — Reihe prüfen:** *„und dann eine Reihe von LLMs prüfen, zum Teil neu prüfen."*

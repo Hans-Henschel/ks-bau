@@ -61,6 +61,13 @@ import pytest
 # Zuweisung statt setdefault: eine fremde Variable im Aufrufer darf die Erwartungen nicht kippen.
 os.environ["KS_KERNE_GESAMT"] = "24"
 
+# #5324 Startbremse je Rechner: die Einlass-Grenze kommt aus config/rechner.json je Rechnername
+# (scripts/startkoordination.py _grenze_lesen). Die Bestandstests rechnen mit dem Grundwert 80;
+# darum sehen alle Tests (und ihre Kindprozesse) einen neutralen Namen OHNE Eintrag in der Datei,
+# unabhaengig vom echten Rechner (hans-mini steht dort auf 90). Tests der Grenze je Rechner setzen
+# den Namen selbst. Zuweisung statt setdefault, wie bei KS_KERNE_GESAMT.
+os.environ["KS_RECHNER_NAME"] = "test-neutral"
+
 # SYS-FENSTER-01 E3: Fenster-Schutz-Logik in `_fenster_schutz.py`; Import GANZ OBEN, damit die Signatur des
 # ORIGINAL-`Popen.__init__` (`ORIG_POPEN_SIG`) vor jedem Patch erfasst ist.
 # Geladen ueber den eigenen Ordner (nicht ueber `sys.path`): Kind-Projekte laden diese Datei aus einem anderen
@@ -147,6 +154,49 @@ def _e9_altwelt_eingaben(request):
         yield
 
 
+# #5464 N12: Diese Funktions-Tests brauchen Zeitplan-Eingaben, nicht das echte Papier.
+_5115_WERKSTATT_MODULE = {
+    "test_5115_beispiele", "test_5115_audit_r4", "test_5115_audit_r6",
+}
+
+
+@pytest.fixture(autouse=True)
+def _5115_wegwerf_werkstatt(request, tmp_path, monkeypatch):
+    """Nur die drei benannten Module lesen einen eigenen, echten JSON-Zeitplan."""
+    if request.module.__name__.split(".")[-1] not in _5115_WERKSTATT_MODULE:
+        return
+    import json
+    from _ort_hilfe import _WERKSTATT_KONSTANTEN
+
+    werkstatt = tmp_path / "werkstatt_5115"
+    zeitplan = werkstatt / "docs/worker/zeitplan.json"
+    zeitplan.parent.mkdir(parents=True)
+    # 240 min: bestehende Eingabe wie test_worker_ablage_reparatur::_wegwerf_werkstatt;
+    # keine neue Wartezeit. Nur Namen, die Reparatur/Beispiele tatsaechlich lesen.
+    zeitplan.write_text(json.dumps({
+        "zeitzone": "Europe/Berlin", "lauf_frist_min": 240,
+        # Tafel-Schema wie der synthetische Plan in test_5115_audit_r4:
+        # 120 min Toleranz, Tages-Soll 05:00, Erneuerung Mo/Mi/Fr 08:00.
+        # Nur Eingabedaten fuer Statuszeilen, kein gestarteter Dienst/Wecker.
+        "chats": {gruppe: {"ticket": None} for gruppe in ("system", "newsfeed")},
+        "toleranz_min": 120, "erneuern": "0 8 * * 1,3,5",
+        "routinen": [{"routine": name, "gruppe": "system", "cron": "0 5 * * *",
+                      "befehl": "x", "lang": False, "seit": "2026-11-16", "aktiv": True}
+                     for name in ("newsfeed", "pakete", "neuerungen", "langfuse-sicherung",
+                                  "go-nachpruefung", "langfuse-preise")],
+    }), encoding="utf-8")
+    # _skript_env erbt os.environ; der abgekoppelte Starter benutzt dagegen
+    # clean_child_env. Nur diese Testwelt gibt ihm die harmlose Orts-Naht mit.
+    import clean_child_env
+    monkeypatch.setenv("REPO_ROOT", str(werkstatt))
+    monkeypatch.setattr(clean_child_env, "_ALLOW_UPPER",
+                        clean_child_env._ALLOW_UPPER | {"REPO_ROOT"})
+    for modul, konstante in _WERKSTATT_KONSTANTEN:
+        if modul in sys.modules:
+            # setitem erhaelt auch das Fehlen eines lazy __getattr__-Attributs.
+            monkeypatch.setitem(vars(sys.modules[modul]), konstante, werkstatt)
+
+
 #: Testdateien, die Werkstatt-Daten (`docs/worker/*`) ueber die Werkstatt-Wurzel der Worker-Skripte lesen.
 _WERKSTATT_TESTS = ("test_worker_", "test_popup_block")
 
@@ -185,6 +235,25 @@ def _rot_tor_isoliert(request):
         patch.setattr(rot_tor, "rot_tor_pruefen",
                       lambda *a, **k: (0, "Rot-Tor: im Test ersetzt"))
         yield
+
+
+@pytest.fixture
+def monkeypatch(_rot_tor_isoliert, monkeypatch):
+    """#5385: `monkeypatch` wird erst NACH `_rot_tor_isoliert` aufgebaut.
+
+    Warum die Reihenfolge zaehlt: pytest baut in umgekehrter Reihenfolge ab.
+    Stand der Aufbau von `monkeypatch` vor der zentralen Isolation (viele
+    autouse-Fixtures hier fordern `monkeypatch` an), merkte sich monkeypatch
+    beim Ersetzen von `rot_tor_pruefen` die zentrale Attrappe als "alten" Wert
+    und schrieb sie beim eigenen Rueckbau zurueck -- nachdem der Kontext von
+    `_rot_tor_isoliert` schon das Original wiederhergestellt hatte. Tests mit
+    der Marke `rot_tor_echt` sahen dann die Attrappe. Mit dieser Reihenfolge
+    baut `monkeypatch` zuerst ab und `_rot_tor_isoliert` stellt danach das
+    Original her.
+
+    Rueckgabe ist unveraendert das eingebaute Objekt.
+    """
+    return monkeypatch
 
 
 @pytest.fixture(autouse=True)

@@ -2,7 +2,7 @@
 
 Snapshot schema: items (beispiele_lesen output), scores (go_scores_lesen
 output), huellen (historical observations, including extra.metadata).
-Only the explicit schnappschuss command fetches data through existing readers.
+Only explicit schnappschuss and messen commands fetch data through existing readers.
 Manifest admission and execution consume frozen local files. E7b reuses PR2's single-attempt runner with frozen bytes,
 not its retry loop or prompt wrapper/line-ending conversion.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import math
 import os
@@ -19,7 +20,7 @@ import sys
 import tempfile
 import uuid
 from collections import Counter, defaultdict
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 if __name__ == '__main__':
@@ -42,7 +43,16 @@ from scripts.langfuse_bewertung import (
     _go_kennung,
     audit_zuordnung,
 )
+
+# Value 1e-9 relative, source: E2 PREIS_TOLERANZ in langfuse_modelle.
+# Only floating-point rounding is accepted; larger metrics lag leaves costs missing.
+from scripts.langfuse_modelle import PREIS_TOLERANZ as MESSKOSTEN_REL_TOLERANZ
 from scripts.start_hilfe import verborgen_kwargs
+
+# Source: E7g cr-1 mandates 12 decimal places. Absolute tolerance is one unit
+# of that precision; relative tolerance above remains the existing price contract.
+MESSKOSTEN_NACHKOMMASTELLEN = 12
+MESSKOSTEN_ABS_TOLERANZ = 1e-12
 
 SCORE_NAMEN = (FUND_NAME, GO_NACHPRUEFUNG, GO_SICHTUNG, AUDIT_GO_NAME)
 # Source: E7a role contract (plan, audit, kontra, bau); other roles are rejected.
@@ -141,6 +151,179 @@ def schnappschuss_schreiben(datensaetze, ausgabe, *, beispiel_leser=None,
         for entry in ausgeschlossen:
             print(f"{entry['item_id']}: {entry['grund']}", file=sys.stderr)
     return snapshot
+
+
+def _mess_token_erwartung(slot):
+    """Use each harness's actual journal producer, not pi's flag for opencode."""
+    if slot.get('status') != 'abgeschlossen':
+        return None, (f"Messung von Hand noetig: Laufstatus {slot.get('status')}; "
+                      'abgeschlossener Lauf-Verbrauch nicht belegt')
+    verbrauch = (slot.get('ergebnis') or {}).get('verbrauch') or {}
+    harness = slot.get('harness')
+    if harness == 'pi':
+        if verbrauch.get('token_vollstaendig') is not True:
+            return None, 'Lauf oder Token-Verbrauch unvollstaendig'
+        felder = ('gesamt', 'ausgabe')
+    elif harness == 'opencode':
+        # Source: _pr2_sitzung_opencode exports these sums and spur_gelesen,
+        # not token_vollstaendig. OpencodeVerbrauch exports reasoning as output.
+        felder = ('gesamt', 'eingabe', 'ausgabe', 'denken', 'cache_lesen', 'cache_schreiben')
+        if verbrauch.get('spur_gelesen') is not True:
+            return None, 'opencode-Verbrauchsspur fehlt'
+    else:
+        return None, 'Harness fuer Token-Abgleich fehlt oder ist unbekannt'
+    if not all(type(verbrauch.get(k)) is int and verbrauch[k] >= 0 for k in felder):
+        return None, 'Token-Summen im Journal fehlen'
+    if harness == 'opencode' and verbrauch['gesamt'] != sum(
+            verbrauch[k] for k in felder if k != 'gesamt'):
+        return None, 'opencode-Token-Summen im Journal widersprechen sich'
+    ausgabe = verbrauch['ausgabe'] + (verbrauch['denken'] if harness == 'opencode' else 0)
+    if ausgabe > verbrauch['gesamt']:
+        return None, 'Token-Summen im Journal widersprechen sich'
+    return {'total': verbrauch['gesamt'], 'output': ausgabe,
+            'input': verbrauch['gesamt'] - ausgabe}, None
+
+
+def _messkosten_grund(slot, generationen):
+    """Validate complete usage and prices; no local token-to-price calculation."""
+    erwartet, grund = _mess_token_erwartung(slot)
+    if grund:
+        return grund
+    if not generationen:
+        return 'Generationen fehlen'
+    summen = dict.fromkeys(('input', 'output', 'total'), 0)
+    for g in generationen:
+        usage = g.get('usageDetails') or {}
+        # Source: e2_vorab_messung.md:38, Langfuse normalizes cache out of input.
+        # Absent cache subtypes mean unused; present nonnumeric values are gaps.
+        cache = [usage.get(k, 0) for k in ('input_cached_tokens', 'input_cache_creation')]
+        if (not g.get('endTime') or not all(type(usage.get(k)) is int and usage[k] >= 0
+                                           for k in summen)
+                or not all(type(n) is int and n >= 0 for n in cache)):
+            return 'Generationen oder Token-Aufschluesselung unvollstaendig'
+        eingabe = usage['input'] + sum(cache)
+        if eingabe + usage['output'] != usage['total']:
+            return 'Generationen oder Token-Aufschluesselung unvollstaendig'
+        preis = g.get('totalCost')
+        if (type(preis) not in (int, float) or not math.isfinite(preis) or preis < 0):
+            return 'Generation nicht bepreist'
+        summen['input'] += eingabe
+        summen['output'] += usage['output']
+        summen['total'] += usage['total']
+    if summen != erwartet:
+        return 'Generationen stimmen nicht mit Journal-Token-Summen ueberein'
+    return None
+
+
+def messen(journal, ausgabe, *, huellen_leser=None, kosten_leser=None,
+           beobachtungen_leser=None):
+    """E7f: derive the lauf measurement join without changing the journal.
+
+    Readers are injectable network boundaries; ambiguity and absent cost survive.
+    """
+    from scripts import spuren_backend
+
+    if huellen_leser is None:
+        huellen_leser = spuren_backend.huellen_zu_pruefung
+    if kosten_leser is None:
+        from scripts.langfuse_modell_bericht import kosten_holen
+        kosten_leser = kosten_holen
+    if beobachtungen_leser is None:
+        from scripts.langfuse_modelle import beobachtungen_holen
+        beobachtungen_leser = beobachtungen_holen
+    root = Path(journal).resolve()
+    target = Path(ausgabe)
+    resolved = target.resolve()
+    # Source: cr-3, every file beneath the journal belongs to run evidence.
+    if resolved == root or root in resolved.parents or (target.exists() and any(
+            target.samefile(p) for p in root.rglob('*') if p.is_file())):
+        raise ValueError('Ausgabe darf keine Datei des Journals ersetzen')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    from filelock import FileLock, Timeout
+
+    try:
+        # Source: cr-4, same nonblocking OS lock as lauf, not a model deadline.
+        with FileLock(str(root / 'journal.lock'), timeout=0):
+            state = json.loads((root / 'journal.json').read_bytes())
+    except Timeout:
+        raise ValueError('Journal ist belegt; lauf vor messen beenden') from None
+    # Source: E7f derived-file contract: prepare locally, replace only complete JSON.
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=target.name + '.',
+                                     suffix='.tmp', delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        result = {}
+        gruende = defaultdict(list)
+        offen = {}
+        for slot in state['slots']:
+            kennung = slot.get('kennung')
+            if (not kennung or slot.get('status') == 'reserviert'
+                    or kennung in result or kennung in offen):
+                continue
+            if (slot.get('status') == 'abgeschlossen' and not slot.get('messkonflikt')
+                    and slot.get('huelle_id') and slot.get('trace_id')
+                    and _geld(slot.get('kosten_usd'))):
+                result[kennung] = [{k: slot[k] for k in ('huelle_id', 'trace_id', 'kosten_usd')}]
+                continue
+            # Source: existing backend page size; full pool, never latest-only.
+            huellen = list(huellen_leser(
+                kennung, spuren_backend.LANGFUSE_MAX_LAUFE, vollstaendig=True))
+            _, verbrauch_grund = _mess_token_erwartung(slot)
+            if verbrauch_grund:
+                gruende[kennung].append(verbrauch_grund)
+            offen[kennung] = (slot, huellen, verbrauch_grund)
+        # Source: E7g cr-2, one complete project scan over the common window.
+        starts = [h['start_time'] for _, hs, grund in offen.values() if not grund for h in hs]
+        pool = list(beobachtungen_leser(min(starts), datetime.now(UTC).isoformat())) if starts else []
+        for kennung, (slot, huellen, verbrauch_grund) in offen.items():
+            bestaetigt = []
+            for h in huellen:
+                generationen = [g for g in pool if g.get('traceId') == h['trace_id']
+                                and g.get('type') == 'GENERATION']
+                grund = _messkosten_grund(slot, generationen)
+                bestaetigt.append((h, generationen, grund))
+            # Source: r3 cr-3. Only query metrics after complete generations;
+            # existing kosten_holen owns the price, the sum below is a consistency
+            # check of received totalCost values, never a second price calculation.
+            kosten = kosten_leser([
+                dict(h, traceId=h['trace_id'], startTime=h['start_time'])
+                for h, _, grund in bestaetigt if not grund])
+            rows = []
+            for h, generationen, grund in bestaetigt:
+                preis = kosten.get(h['trace_id'])
+                # Source: E7c, kosten_holen filters positive metrics only. A complete
+                # set of explicitly priced zero generations proves zero independently;
+                # absent or incomplete generation prices still remain unknown.
+                summe = math.fsum(g['totalCost'] for g in generationen) if not grund else None
+                if preis is None and summe == 0:
+                    preis = 0.0
+                if type(preis) not in (int, float) or not math.isfinite(preis) or preis < 0:
+                    grund = grund or 'Kostensumme fehlt'
+                if not grund and not math.isclose(
+                        preis, summe,
+                        rel_tol=MESSKOSTEN_REL_TOLERANZ, abs_tol=MESSKOSTEN_ABS_TOLERANZ):
+                    grund = 'Kostensumme stimmt nicht mit bestaetigten Generationen ueberein'
+                if grund:
+                    gruende[kennung].append(h['id'] + ': ' + grund)
+                rows.append({'huelle_id': h['id'], 'trace_id': h['trace_id'],
+                             # Source: E7g cr-1, stable confirmed-generation sum;
+                             # 12 decimal places suppress metrics summation noise.
+                             'kosten_usd': None if grund else round(
+                                 summe, MESSKOSTEN_NACHKOMMASTELLEN)})
+            result[kennung] = rows
+        with temporary.open('wb') as handle:
+            handle.write(_json_bytes(result))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    for kennung, rows in result.items():
+        vorhanden = sum(row['kosten_usd'] is not None for row in rows)
+        print(f'{kennung}: {len(rows)} Huellen, Kosten vorhanden {vorhanden}, '
+              f'fehlend {len(rows) - vorhanden}'
+              + ('; Grund: ' + '; '.join(gruende[kennung]) if gruende[kennung] else ''))
+    return result
 
 
 def _fallauswahl(values):
@@ -483,6 +666,13 @@ def _anreichern(slot, leser):
 
     None/missing is not zero. Identity ambiguity blocks even if costs are known.
     """
+    # Source: Hans 2026-12-22, comment 7930637355, including old journals.
+    previous = slot.get('messkonflikt')
+    if previous:
+        alt, neu = previous['bisher'], previous['neu']
+        if len(neu) == 1 and all(alt.get(k) and alt[k] == neu[0].get(k)
+                                 for k in ('huelle_id', 'trace_id')):
+            slot['kostenkonflikt'] = slot.pop('messkonflikt')
     rows = leser(dict(slot)) if leser is not None else []
     history = slot.setdefault('messung_historie', [])
     if rows not in history:
@@ -495,16 +685,62 @@ def _anreichern(slot, leser):
     if not conflict:
         row = rows[0]
         conflict = any(old[k] is not None and row.get(k) is not None
-                       and old[k] != row[k] for k in old)
+                       and old[k] != row[k] for k in ('huelle_id', 'trace_id'))
         conflict = conflict or not row.get('huelle_id') or not row.get('trace_id')
+        if (_geld(old['kosten_usd']) and _geld(row.get('kosten_usd'))
+                and not math.isclose(old['kosten_usd'], row['kosten_usd'],
+                                     rel_tol=MESSKOSTEN_REL_TOLERANZ,
+                                     abs_tol=MESSKOSTEN_ABS_TOLERANZ)):
+            # Source: Hans 2026-12-22, comment 7930637355: costs are display only.
+            slot['kostenkonflikt'] = {'bisher': old['kosten_usd'], 'neu': row['kosten_usd']}
     if conflict:
         slot['messkonflikt'] = {'bisher': old, 'neu': rows}
         return  # Keep measured costs; ambiguity is a visible starts barrier.
     slot['messung'] = rows
     for k in ('huelle_id', 'trace_id'):
         slot[k] = row[k]
-    if _geld(row.get('kosten_usd')):
+    if _geld(row.get('kosten_usd')) and not slot.get('kostenkonflikt'):
         slot['kosten_usd'] = row['kosten_usd']
+
+
+def _eingefrorene_regeln(eingabestand):
+    """Read exact tracked bytes from the case commit, never today's working tree."""
+    commit = (eingabestand or {}).get('commit')
+    if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-fA-F]{7,40}', commit):
+        raise ValueError('Eingabe-Commit fehlt oder ist ungueltig')
+    cwd = Path(__file__).resolve().parents[1]
+    cp = subprocess.run(['git', 'ls-tree', '-rz', commit, '--', 'regeln/'],
+                        cwd=cwd, capture_output=True, check=False, stdin=subprocess.DEVNULL,
+                        **verborgen_kwargs())
+    if cp.returncode or not cp.stdout:
+        raise ValueError('Eingabe-Commit oder regeln/ darin fehlt: ' + commit)
+    entries = []
+    for raw in cp.stdout.rstrip(b'\x00').split(b'\x00'):
+        meta, name = raw.split(b'\t', 1)
+        mode, typ, oid = meta.split()
+        path = Path(name.decode('utf-8'))
+        if (typ != b'blob' or mode not in (b'100644', b'100755')
+                or path.is_absolute() or '..' in path.parts or path.parts[0] != 'regeln'
+                or path.suffix == '.key' or path.name == '.env'):
+            raise ValueError('Unzulaessige Regel-Datei im Eingabe-Commit')
+        entries.append((path.as_posix(), oid))
+    # Git blobs, not archive: export-ignore and export-subst must not change bytes.
+    cp = subprocess.run(['git', 'cat-file', '--batch'], cwd=cwd, capture_output=True, check=False,
+                        input=b''.join(oid + b'\n' for _, oid in entries), **verborgen_kwargs())
+    if cp.returncode:
+        raise ValueError('Regel-Blobs im Eingabe-Commit nicht lesbar')
+    stream = io.BytesIO(cp.stdout)
+    files = {}
+    for name, oid in entries:
+        header = stream.readline().split()
+        if len(header) != 3 or header[:2] != [oid, b'blob']:
+            raise ValueError('Regel-Blob fehlt: ' + name)
+        size = int(header[2])
+        data = stream.read(size)
+        if len(data) != size or stream.read(1) != b'\n':
+            raise ValueError('Regel-Blob unvollstaendig: ' + name)
+        files[name] = data
+    return files
 
 
 def _pr2_versuch(fall, prompt, slot, root, *, modell, effort, adapter, sitzung_leser,
@@ -556,8 +792,9 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
          freigaben=None, faelle_je_rolle=None):
     """Serial E7 reservation/resume; injected readers never start a model.
 
-    Journal directory defaults at the CLI to _runtime/3583/e7/. A missing
-    budget/estimate/cost or ambiguous earlier start blocks EVERY new start.
+    Journal directory defaults at the CLI to _runtime/3583/e7/.
+    Only identity ambiguity, unclear starts and PR2 outage series block starts.
+    Budget, reservation and costs are display-only (Hans 2026-12-22).
     Version/effort/control commit are caller-supplied preflight facts, frozen in
     the head. No provider fallback, no best-of/last-result selection.
     """
@@ -651,8 +888,9 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
                 return 'Unbekannter Startstatus'
             if any(s.get('messkonflikt') for s in state['slots']):
                 return 'Widerspruechliche Messung; Ursachen klaeren'
-            if state['kosten_fehlend']:
-                return 'Kosten oder eindeutiger Huellen-Link fehlen'
+            if any(s['status'] == 'abgeschlossen' and (
+                    not s.get('huelle_id') or not s.get('trace_id')) for s in state['slots']):
+                return 'Eindeutiger Huellen-Link fehlt'
             # Keep the existing PR2 consecutive-outage rule; no retry loop.
             for harness in harness_paar:
                 history = [s for s in state['slots'] if s['harness'] == harness]
@@ -660,18 +898,10 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
                         s.get('ergebnis', {}).get('kat') in _PR2_LAUFAUSFALL_KAT
                         for s in history[-PR2_SERIEN_STOPP:]):
                     return 'PR2 Serien-Stopp: ' + harness
-            if not vor_start:
-                return None
-            if not _geld(budget_usd) or not _geld(reservierung_usd):
-                return 'Ausdrueckliches Budget oder Reservierung fehlt'
-            gemessen = sum(s['kosten_usd'] for s in state['slots'])
-            offen = sum(max(s['reserviert_usd'] - s['kosten_usd'], 0)
-                        for s in state['slots'] if s['status'] != 'abgeschlossen')
-            if gemessen + offen + reservierung_usd > budget_usd:
-                return 'Dollarbudget erschoepft'
             return None
 
         by_id = {f['fall']: f for f in manifest['faelle']}
+        regel_cache = {}
         for role in selected:
             status = manifest['rollen'][role]
             order = status['reihenfolge']
@@ -687,13 +917,25 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
                     if state['stoppgrund']:
                         _sichern(jp, state)
                         return state
+                    quelle = by_id[fid].get('eingabestand') or {}
+                    commit = quelle.get('commit')
+                    try:
+                        if commit not in regel_cache:
+                            regel_cache[commit] = _eingefrorene_regeln(quelle)
+                        regeln = regel_cache[commit]
+                    except ValueError as exc:
+                        state['stoppgrund'] = str(exc)
+                        state['fall_blockiert'] = fid
+                        _sichern(jp, state)
+                        return state
                     prompt = prompt_pruefen(root, by_id[fid])
                     # Consume the REAL loader, including head/block validation.
                     pgroot = root / ('pr2-' + role)
                     if not pgroot.exists():
                         pruefgut_exportieren(manifest, root, role)
                     pg = pr2_lade_pruefgut(1, belege=pgroot)
-                    fall = next(f for f in pg['faelle'] if f['fall'] == fid)
+                    fall = dict(next(f for f in pg['faelle'] if f['fall'] == fid),
+                                zusatzdateien=regeln)
                     ident = 'e7-' + uuid.uuid4().hex
                     slot = {'schluessel': key, 'manifest_sha256': mh, 'fall': fid,
                             'harness': harness, 'versuch': versuch, 'rolle': role,
@@ -702,6 +944,8 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
                             'audit': 'pruefer-audit', 'kontra': 'kontra'}[role],
                             'status': 'reserviert', 'reserviert_usd': reservierung_usd,
                             'budget_usd': budget_usd,
+                            'regeln_commit': commit,
+                            'regeln_sha256': {p: _sha(b) for p, b in regeln.items()},
                             'kosten_usd': None, 'huelle_id': None, 'trace_id': None,
                             'roh_datei': str(target / (key + '.roh.json')),
                             'roh_stdout': str(target / (key + '.stdout')),
@@ -950,14 +1194,17 @@ def main(argv=None):
     snapshot.add_argument('--datensatz', action='append', required=True,
                           help='Nur ausdruecklich genannte Pruefdatensaetze lesen; Bau gesperrt (E7d)')
     snapshot.add_argument('--ausgabe', type=Path, required=True)
+    measurement = sub.add_parser('messen', help='Bestandsmessungen als Offline-Join fuer lauf lesen')
+    measurement.add_argument('--journal', type=Path, required=True)
+    measurement.add_argument('--ausgabe', type=Path, required=True)
     manifest = sub.add_parser('manifest', help='Offline-Schnappschuss zulassen und PR2-Vertrag exportieren')
     manifest.add_argument('--schnappschuss', type=Path, required=True)
     manifest.add_argument('--ausgabe', type=Path, required=True)
     runner = sub.add_parser('lauf', help='E7b: serieller PR2-Anschluss mit Reservierung/Resume')
     runner.add_argument('--manifest', type=Path, required=True)
     runner.add_argument('--journal', type=Path, default=Path('_runtime/3583/e7'))
-    runner.add_argument('--budget-usd', type=float, help='Ohne Budget kein Start; kein Echtzeit-Spend-Cap')
-    runner.add_argument('--reservierung-usd', type=float, help='Explizite Preisschaetzung je Start; fehlt = Sperre')
+    runner.add_argument('--budget-usd', type=float, help='Optional, nur Anzeige; keine Startsperre')
+    runner.add_argument('--reservierung-usd', type=float, help='Optional, nur Anzeige; keine Startsperre')
     runner.add_argument('--harness-paar', nargs=2, default=['pi', 'opencode'])
     runner.add_argument('--rollen', nargs='+', choices=ROLLEN,
                         help='Explizite Rollenauswahl; Bau bleibt ohne Export-/Rechtenachweis gesperrt')
@@ -975,6 +1222,9 @@ def main(argv=None):
                         help='PR2-Tempbasis auf Nicht-Repo-Laufwerk; PR2-Abdichtung unveraendert')
     runner.add_argument('--messungen', type=Path, help='Offline-Join: Kennung -> Liste eindeutiger Messungen')
     args = parser.parse_args(argv)
+    if args.command == 'messen':
+        messen(args.journal, args.ausgabe)
+        return 0
     if args.command == 'schnappschuss':
         schnappschuss_schreiben(args.datensatz, args.ausgabe)
         return 0

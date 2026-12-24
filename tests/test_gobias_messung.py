@@ -2504,9 +2504,11 @@ def test_pr2_opencode_sitzung_abgewiesen_flag(tmp_path, monkeypatch):
     def fake_run(argv, **kw):
         gerufen.append(argv[1:3])
         assert kw.get("stdin") is gm.subprocess.DEVNULL
-        if argv[1] == "session":
+        # opencode 2.4.4, Kommentar 7930831229: list and export share session.
+        if argv[1:3] == ["session", "list"]:
             return _Cp(json.dumps(liste))
-        assert argv[1:] == ["export", "ses_1"]
+        # opencode 2.4.4, Kommentar 7930831229: session owns export now.
+        assert argv[1:] == ["session", "export", "ses_1"]
         return _Cp("Exporting session...\n" + json.dumps(export))
     monkeypatch.setattr(gm, "_pr2_opencode_exe", lambda: "opencode")
     monkeypatch.setattr(gm.subprocess, "run", fake_run)

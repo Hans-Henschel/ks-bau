@@ -75,7 +75,21 @@ def vergleich(grenze, routine, quelltext):
     neu_rc = ws.main([routine])
     # T2-I: einzige Abweichung vom Einzeiler ist der Berichtstext der Ablage-Zeile (im letzten Aufruf).
     assert any(str(a).startswith("--text=") for a in aufrufe[-1])
-    ohne_text = [[a for a in argv if not str(a).startswith("--text=")] for argv in aufrufe]
+    # #5115 E4 (a), Abweichung mit Begruendung: neu ist allein `--kennung <K>` an start-eintragen/lauf-eintragen
+    # (Plan E4 a); Kennung und Wert fallen hier heraus, alles andere (Routine, Reihenfolge, Argumente) bleibt gleich.
+    ohne_text = []
+    for argv in aufrufe:
+        gefiltert, i = [], 0
+        while i < len(argv):
+            if str(argv[i]).startswith("--text="):
+                i += 1
+            elif argv[i] == "--kennung":
+                assert i + 1 < len(argv) and argv[i + 1], "--kennung ohne Wert"
+                i += 2
+            else:
+                gefiltert.append(argv[i])
+                i += 1
+        ohne_text.append(gefiltert)
     assert (neu_rc, ohne_text) == (alt_rc, alt_aufrufe)
     return neu_rc, aufrufe
 
@@ -91,7 +105,8 @@ def test_go_nachpruefung_wie_frueher(grenze, codes, erwartet, anzahl):
     grenze[1].update(codes)
     rc, aufrufe = vergleich(grenze, "go-nachpruefung", ALT_GO)
     assert rc == erwartet and len(aufrufe) == anzahl
-    assert aufrufe[0][2:] == ["start-eintragen", "go-nachpruefung"]
+    # #5115 E4 (a), Abweichung mit Begruendung: der Start-Aufruf traegt zusaetzlich `--kennung <K>` am Ende.
+    assert aufrufe[0][2:4] == ["start-eintragen", "go-nachpruefung"] and aufrufe[0][4] == "--kennung" and aufrufe[0][5]
     assert Path(aufrufe[1][1]).name == "langfuse_bewertung.py"
 
 

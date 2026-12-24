@@ -302,11 +302,17 @@ def test_ohne_registrierten_ordner_tor_vor_protokoll(welt, monkeypatch, lesend):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(welt, "orca", orca)
+    # V7: E5 sperrt am Ziel ohne Ordner auch die Vorschau, bis der Aufrufer
+    # vollstaendige Fernsicht belegt hat. Das Praxis-Tor bleibt dahinter erhalten.
+    with pytest.raises(ot.Abbruch, match="kein Ordner zu #2118; nichts geaendert"):
+        ot.fern_beenden_vor_ort(welt, "2118", "ja", lesend)
+    assert welt.effects == []
     if lesend:
-        assert "keine Marke" in ot.fern_beenden_vor_ort(welt, "2118", "ja", True)
+        assert "keine Marke" in ot.fern_beenden_vor_ort(
+            welt, "2118", "ja", True, ordnerlos_erlaubt=True)
     else:
         with pytest.raises(ot.Abbruch, match="nichts geschlossen, nichts geraeumt"):
-            ot.fern_beenden_vor_ort(welt, "2118", "ja", False)
+            ot.fern_beenden_vor_ort(welt, "2118", "ja", False, ordnerlos_erlaubt=True)
     assert welt.effects == []
 
 

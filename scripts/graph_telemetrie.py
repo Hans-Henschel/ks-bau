@@ -56,7 +56,7 @@ def _basis_url():
 def _dienst_erreichbar(basis: str):
     """(ok, Fehlerart). Nur die Fehlerart, nie URL oder Antworttext."""
     try:
-        with urllib.request.urlopen(basis + "/api/public/health",
+        with urllib.request.urlopen(basis + "/api/public/health",  # noqa: S310 - Langfuse-Endpunkt aus eigener Umgebung
                                     timeout=HEALTH_TIMEOUT_S) as r:
             return (r.status == 200, "HTTP %s" % r.status)
     except Exception as exc:  # noqa: BLE001 — Systemgrenze, Grund wird gemeldet

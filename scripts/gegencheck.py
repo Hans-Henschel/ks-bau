@@ -2539,7 +2539,7 @@ if (set(LAUF_ROLLE_JE_PRUEF_ART) != set(TRACE_PRUEF_ARTEN)
 #: den Hinweisen schreibt: bei opencode stehen `[S1-1] Lauf arbeitet in …` und
 #: der `--add-dir`-Hinweis davor (gemessen 2026-11-29: die `FEHLER:`-Zeile
 #: beginnt erst bei Zeichen 532 — ein Anfangsschnitt traegt dann nur Hinweise).
-from ausfall_beleg import STDERR_GRUND_MAX, ohne_hinweise, schwaerze
+from ausfall_beleg import STDERR_GRUND_MAX, ist_protokollzeile, ohne_hinweise, schwaerze
 
 
 def _adapter_fehler_grund(stderr):
@@ -3646,25 +3646,9 @@ def ist_anbieter_absage(finding):
     return False, ""
 
 
-#: W-FIX-5 (a): Protokollzeile des Werkzeugs (`... level=INFO|DEBUG ...`, meist
-#: mit `timestamp=`) ist kein Abbruchgrund. Nur diese Form; neue Protokoll-Formen
-#: anderer Werkzeuge bleiben als Rohtext sichtbar (bekannte Grenze).
-_PROTOKOLLZEILE = re.compile(r"\blevel=(?:INFO|DEBUG)\b")
-#: Fehler-Merkmal in derselben Zeile (Runde 3 R3-5): dann ist es KEIN reines
-#: Protokoll und bleibt als Rohtext stehen. Der `timestamp=`-Wert wird vorher
-#: entfernt (Millisekunden wie `.503` sind keine Statuszahl).
-_FEHLER_MERKMAL = re.compile(r"error|fail|\b[45]\d\d\b", re.I)
-_ZEITSTEMPEL = re.compile(r"\btimestamp=\S+")
-
-
-def _ist_protokollzeile(zeile):
-    return (_PROTOKOLLZEILE.search(zeile) is not None
-            and _FEHLER_MERKMAL.search(_ZEITSTEMPEL.sub("", zeile)) is None)
-
-
 def _ohne_protokoll(text):
     return "\n".join(z for z in ohne_hinweise(text).splitlines()
-                     if not _ist_protokollzeile(z)).strip()
+                     if not ist_protokollzeile(z)).strip()
 
 
 def ausfall_rohtext(finding):
@@ -4458,30 +4442,45 @@ def _docwacht_tor_sicher(*args, **kwargs):
         f"({_grund}) — kein Halt"]
 
 
-def _audit_start(args, pruefung_id, pairing):
-    """#3236: Pflichtanschluss, unabhaengig vom Graph-/Hand-Aufrufer."""
-    if getattr(args, "pruef_art", None) != "audit":
-        return None
-    import audit_code_review
-    import pruef_zeilen
-    bau, grund = bau_familie(getattr(args, "bau_modell", None))
-    if grund is not None or bau is None:
-        raise pruef_zeilen.PruefZeilenFehler(
-            "Audit: Bau-Modell/Hersteller fehlt oder unbekannt; Bau-Bericht klaeren")
-    if not any(familie(m) is not None and familie(m) != bau for _, m in pairing):
-        raise pruef_zeilen.PruefZeilenFehler(
-            "Audit: kein anderer Hersteller als der Bauer; Pruefer-Override setzen")
-    repo = Path(getattr(args, "audit_workspace_root", None) or Path.cwd()).resolve()
+def _audit_pflichtangaben(args):
+    """#5342: die drei Anwesenheits-Pflichtangaben des Audits an EINER Stelle —
+    Bau-Modell, Ticket, Plan-Papier. Rueckgabe (bau, ticket, docs, grund):
+    `grund` ist None, wenn alle drei da sind. `_audit_start()` braucht die
+    Werte, `main()` prueft sie vor `cmd_check()` — damit der Abbruch vor Vorlauf
+    und Pruefer-Wahl kommt."""
+    bau, bau_grund = bau_familie(getattr(args, "bau_modell", None))
+    if bau_grund is not None or bau is None:
+        return (None, None, [], "Audit: Bau-Modell/Hersteller fehlt oder unbekannt "
+                "(--bau-modell) — Bau-Bericht klaeren")
     ticket = getattr(args, "audit_ticket", None)
     if ticket is None:
         kennung = getattr(args, "welle_id", None) or getattr(args, "set_id", None)
         if isinstance(kennung, str) and re.fullmatch(r"ticket-\d+", kennung):
             ticket = kennung.removeprefix("ticket-")
     if ticket is None:
-        raise pruef_zeilen.PruefZeilenFehler("Audit: Ticket fehlt (--audit-ticket)")
+        return (bau, None, [], "Audit: Ticket fehlt (--audit-ticket)")
     docs = getattr(args, "audit_plan_doc", None)
     if not docs:
         docs = getattr(args, "ketten_papier", None) or []
+    if not docs:
+        return (bau, ticket, [], "Audit: keine Plan-Dokumente angegeben "
+                "(--audit-plan-doc oder --ketten-papier)")
+    return bau, ticket, list(docs), None
+
+
+def _audit_start(args, pruefung_id, pairing):
+    """#3236: Pflichtanschluss, unabhaengig vom Graph-/Hand-Aufrufer."""
+    if getattr(args, "pruef_art", None) != "audit":
+        return None
+    import audit_code_review
+    import pruef_zeilen
+    bau, ticket, docs, grund = _audit_pflichtangaben(args)
+    if grund is not None:
+        raise pruef_zeilen.PruefZeilenFehler(grund)
+    if not any(familie(m) is not None and familie(m) != bau for _, m in pairing):
+        raise pruef_zeilen.PruefZeilenFehler(
+            "Audit: kein anderer Hersteller als der Bauer; Pruefer-Override setzen")
+    repo = Path(getattr(args, "audit_workspace_root", None) or Path.cwd()).resolve()
     # #3236: Plan liegt im Steuerordner, nicht zwingend im Werkstueck.
     # Ohne bezeichneten Plan laut abbrechen; der Temp-Pruefauftrag ist kein Plan.
     return audit_code_review.AuditLauf(
@@ -5582,7 +5581,7 @@ def main(argv=None):
         description="gegencheck — zwei freigegebene Modelle aus verschiedenen Familien parallel pruefen lassen.",
         epilog="Exit: 0=GO · 1=Lauf-/Aufruf-Fehler · 2=NO-GO · 3=Secret · 4=Verdikt unparsbar · 5=wartet auf Hans-Go.")
     parser.add_argument("--native", required=True,
-                        help="Router-Native: claude | codex | opencode:glm-5.2 | opencode:gpt-5.6-sol | opencode:deepseek-flash | agy:gemini-3.6-flash-low.")
+                        help="Router-Native: claude | codex | opencode:glm-5.3-flash | opencode:gpt-6.1-sol | opencode:deepseek-flash | agy:gemini-4-neon-low.")
     parser.add_argument("--prompt-file", required=True,
                         help="Pfad zu Code/Diff + Pruef-Frage.")
     parser.add_argument("--stand-commit", default=None,
@@ -5696,6 +5695,14 @@ def main(argv=None):
     # `unbekannt`.
     if args.welle_id is None:
         args.welle_id = _auto_welle_id()
+    if args.pruef_art == "audit":
+        # #5342: die Pflichtangaben (Bau-Modell, Ticket, Plan-Papier) pruefen,
+        # BEVOR cmd_check Vorlauf und Pruefer-Wahl fahrt; bewusst nicht in
+        # cmd_check, das viele Tests mit ersetztem `_audit_start` rufen.
+        _bau, _ticket, _docs, _grund = _audit_pflichtangaben(args)
+        if _grund is not None:
+            sys.stderr.write("FEHLER (Audit-Vertrag): %s\n" % _grund)
+            return EX_RUN_ERROR
     return cmd_check(args)
 
 

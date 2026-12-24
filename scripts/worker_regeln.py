@@ -195,7 +195,7 @@ def _norm_ws(text):
 
 
 def _sha8(text):
-    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]  # noqa: S324 - Text-Kurzkennung fuer Regelvergleich, keine Sicherheit
 
 
 def _jbytes(wert):

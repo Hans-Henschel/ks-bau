@@ -4510,8 +4510,13 @@ def _b1_main_faengt_args(welle_fn, argv_extra=()):
     try:
         with contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
+            # #5342: die drei Audit-Pflichtangaben (Bau-Modell, Ticket,
+            # Plan-Papier) prueft `main()` jetzt vor `cmd_check`; der Test gilt
+            # der Kennungs-Ableitung, darum alle drei beilegen.
             gc.main(["--native", "claude", "--prompt-file", tf.name,
-                     "--pruef-art", "audit", *argv_extra])
+                     "--pruef-art", "audit", "--bau-modell", _SONNET,
+                     "--audit-ticket", "5342", "--audit-plan-doc", tf.name,
+                     *argv_extra])
         return caught["args"]
     finally:
         gc.cmd_check = orig_check
@@ -4537,6 +4542,54 @@ def test_b1_kein_ticket_ordner_bleibt_unbekannt_kein_raten():
     """Ausserhalb eines Ticket-Ordners gibt es keine Kennung -> None."""
     args = _b1_main_faengt_args(lambda: None)
     assert args.welle_id is None, args
+
+
+def test_audit_pflichtangaben_vor_dem_vorlauf(tmp_path, monkeypatch, capsys):
+    """#5342: fehlen Bau-Modell, Ticket oder Plan-Papier, bricht ein Audit-Aufruf
+    in `main()` ab, BEVOR `cmd_check` (Vorlauf, Pruefer-Wahl) laeuft.
+    Hinweis Runde 1 #5342: geprueft werden Exit und der genannte fehlende
+    Schalter, keine feste Meldungsformulierung."""
+    prompt = tmp_path / "auftrag.md"
+    prompt.write_text("Pruefe den Bau.\n", encoding="utf-8")
+    gerufen = []
+    monkeypatch.setattr(gc, "cmd_check", lambda args: gerufen.append(args) or 0)
+    basis = ["--native", "claude", "--prompt-file", str(prompt),
+             "--pruef-art", "audit"]
+
+    # (1) Bau-Modell fehlt
+    werte = ["--audit-ticket", "5342", "--audit-plan-doc", str(prompt)]
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        assert gc.main(basis + werte) == gc.EX_RUN_ERROR
+    text = err.getvalue()
+    assert "--bau-modell" in text, text
+    assert gerufen == []
+
+    # (2) Ticket fehlt (keine ableitbare Kennung in dieser Umgebung)
+    monkeypatch.setattr(gc, "_auto_welle_id", lambda: None)
+    monkeypatch.setattr(gc, "_auto_set_id", lambda: None)
+    werte = ["--bau-modell", _SONNET, "--audit-plan-doc", str(prompt)]
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        assert gc.main(basis + werte) == gc.EX_RUN_ERROR
+    text = err.getvalue()
+    assert "--audit-ticket" in text, text
+    assert gerufen == []
+
+    # (3) Plan-Papier fehlt.
+    werte = ["--bau-modell", _SONNET, "--audit-ticket", "5342"]
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        assert gc.main(basis + werte) == gc.EX_RUN_ERROR
+    text = err.getvalue()
+    assert "--audit-plan-doc" in text or "--ketten-papier" in text, text
+    assert gerufen == []
+
+    # (4) Gegenprobe: alle drei da (--audit-plan-doc und --ketten-papier) -> cmd_check.
+    for papier in ("--audit-plan-doc", "--ketten-papier"):
+        werte = ["--bau-modell", _SONNET, "--audit-ticket", "5342",
+                 papier, str(prompt)]
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            assert gc.main(basis + werte) == 0
+        assert err.getvalue() == ""
+    assert len(gerufen) == 2 and all(a.audit_ticket == "5342" for a in gerufen)
 
 
 def test_b1_auto_welle_id_aus_ticket_ordner_ohne_sperrtafel(monkeypatch):

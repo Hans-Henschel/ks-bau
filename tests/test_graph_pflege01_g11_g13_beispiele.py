@@ -322,7 +322,7 @@ class GraphWelt:
         c.update_state(self._cfg(welle), werte, as_node="abbruch_node")
         assert tuple(c.get_state(self._cfg(welle)).next) == ()
 
-    def lauf2(self, von="bau", stopp=False, **kw):
+    def lauf2(self, von="bau", stopp=False, bis=None, **kw):
         """Neuer Lauf derselben Kennung. Der Eintritts-Zustand wird am ersten
         Knoten (`plan_node`) abgelesen; `stopp` beendet den Lauf dort (Attrappe
         hinter dem Erbe-Schritt), sonst laeuft der echte Knoten weiter.
@@ -342,6 +342,8 @@ class GraphWelt:
         laufargs = {"steuer_profil": "test"}
         if von is not None:
             laufargs["von"] = von
+        if bis is not None:
+            laufargs["bis"] = bis
         try:
             erg = gp.run(self.zustand(**kw), **laufargs)
         finally:
@@ -667,7 +669,10 @@ def test_beispiel_8_fehlender_fingerabdruck_beginnt_bei_null(welt):
     # Neuer Lauf ohne Plan-Papiere.
     b = welt()
     b.lauf1()
-    _erg, eintritt, err, _ab = b.lauf2(von="bau", stopp=True, plan_docs=[])
+    # #5342: Teil vor `pruefung` enden lassen — hier wird der fehlende Plan
+    # gebraucht, die Station pruefung verlangt ihn laut Tafel.
+    _erg, eintritt, err, _ab = b.lauf2(von="bau", stopp=True, plan_docs=[],
+                                      bis="test")
     _ist_null(eintritt)
     assert "Plan-Stand nicht vergleichbar" in _erbe_zeile(err)
 
@@ -1127,7 +1132,10 @@ def test_beispiel_21_pflichtpaare_laut_statt_pruefausfall(sw):
     sw.mp.setattr(gs, "_LAUF_DIR", str(sw.t / "leer"))
     sw.ablage = sw.t / "leer"
     sw.pfadtest.clear()
-    leer = sw.start(["--von", "test", "--test-path", sw.Eu, "--prompt-file", "pruef.md"])
+    leer = sw.start(["--von", "test", "--test-path", sw.Eu, "--prompt-file", "pruef.md",
+                     # #5342: Station pruefung verlangt --plan-doc und --build-model
+                     # laut Tafel; hier ohne Quittung ausdruecklich mitgegeben.
+                     "--plan-doc", "P.md", "--build-model", "m1"])
     assert leer.rc == 0, leer.err
     assert "Paar unvollständig" not in leer.err and sw.pfadtest == []
     sw.quittung(_ohne(sw.basis(), "--build-out-dir"), run_id="vorlauf-3")

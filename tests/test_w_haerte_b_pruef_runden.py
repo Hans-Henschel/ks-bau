@@ -620,8 +620,14 @@ def test_beispiel_12_audit_im_hand_weg_wird_nicht_gesperrt(welt):
     """Beispiel 12 (Gegenprobe, heute gruen): vier Laeufe --pruef-art audit im Hand-Weg -> der vierte wird nicht verweigert (E-7/P-3)."""
     for n in range(1, 5):
         welt.schreibe("brief_%d.md" % n, "Audit-Brief Fassung %d\n" % n)
+        # #5342: der Audit-Aufruf verlangt Bau-Modell, Ticket und Plan-Papier;
+        # Bau-Modell aus fremder Familie (anthropic) zum festen Pruefer-Paar
+        # (opencode/gpt + deepseek), damit die Wahl-Attrappe unveraendert greift.
         r = welt.inprozess(["--native", "claude", "--prompt-file", "brief_%d.md" % n,
-                            "--pruef-art", "audit"], urteile=KETTE)
+                            "--pruef-art", "audit",
+                            "--bau-modell", "claude-sonnet-5-5",
+                            "--audit-ticket", "495",
+                            "--audit-plan-doc", "brief_%d.md" % n], urteile=KETTE)
         assert r.code != 5 and r.gestartet, (n, r.err)
         assert MELDUNG not in r.err
 

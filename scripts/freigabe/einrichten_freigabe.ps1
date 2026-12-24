@@ -142,7 +142,8 @@ function Set-AufgabeExecute([string]$Benutzer) {
     $service.Connect()
     $task = $service.GetFolder('\').GetTask('KS-Freigabe-Lauf')
     $sd = New-Object Security.AccessControl.RawSecurityDescriptor($task.GetSecurityDescriptor(4))
-    $ace = New-Object Security.AccessControl.CommonAce('None','AccessAllowed',0x20000000,$sid,$false,$null)
+    # GENERIC_READ|GENERIC_EXECUTE: schtasks /run must read the task first; execute alone is "access denied".
+    $ace = New-Object Security.AccessControl.CommonAce('None','AccessAllowed',0xA0000000,$sid,$false,$null)
     $sd.DiscretionaryAcl.InsertAce($sd.DiscretionaryAcl.Count, $ace)
     $task.SetSecurityDescriptor($sd.GetSddlForm([Security.AccessControl.AccessControlSections]::Access), 0)
 }

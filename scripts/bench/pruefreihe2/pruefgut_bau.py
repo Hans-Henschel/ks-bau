@@ -1123,7 +1123,7 @@ def entferne_baum(pfad):
         return
 
     def _weg(funktion, p, _f):
-        os.chmod(p, 0o666)
+        os.chmod(p, 0o666)  # noqa: S103 - Schreibschutz im Wegwerf-Export vor rmtree aufheben
         funktion(p)
     if sys.version_info >= (3, 12):
         shutil.rmtree(pfad, onexc=_weg)

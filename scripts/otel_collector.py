@@ -173,6 +173,7 @@ liegen auch sie im Hauptordner."""
 
 
 import ks_paths  # noqa: E402 (Nachbar-Modul aus scripts/ wie wurzeln; #3236)
+from start_hilfe import verborgen_kwargs  # noqa: E402 (Fenster-Verbot; #5245)
 
 DEFAULT_EXE = ks_paths.user_home_fs() + "/tools/otelcol/otelcol-contrib.exe"
 """Installierter Standort des fremden Programms (v0.158.0, gemessen) — Standard
@@ -436,22 +437,25 @@ def starte_dienst():
             # Verwaiste PID-Datei (Prozess weg) — aufraeumen, sonst blockt sie.
             PID_PATH.unlink()
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        kwargs = {}
-        if os.name == "nt":
-            # Abgeloest vom Eltern-Konsolenfenster, kein eigenes Fenster.
-            kwargs["creationflags"] = (
-                subprocess.CREATE_NEW_PROCESS_GROUP |
-                getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
-        else:
-            kwargs["start_new_session"] = True
         log = open(LOG_PATH, "ab")  # Kind erbt den Handle; Eltern schliesst
         try:
             # env absichtlich NICHT gesetzt: das Kind ERBT die Umgebung des
             # Starters (dort steht LF_BASIC) — gewollt, einzige Stelle.
+            # cwd fest auf STATE_DIR: der Sammler ist ein Dauerprozess und darf
+            # nicht den Ticket-Ordner des Aufrufers halten (Windows sperrt das
+            # Loeschen eines Arbeitsordners, #5245). Programm und Konfiguration
+            # darum absolut, weil relative Pfade mit cwd anders aufgeloest wuerden.
+            # Abgeloest vom Eltern-Konsolenfenster, kein eigenes Fenster
+            # (Windows: CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW ueber die
+            # gemeinsame Start-Hilfe; sonst eigene Sitzung).
             proc = subprocess.Popen(
-                [exe, "--config", str(CONFIG_PATH)],
+                [os.path.abspath(exe), "--config",
+                 os.path.abspath(str(CONFIG_PATH))],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                **kwargs)
+                cwd=str(STATE_DIR.resolve()),
+                start_new_session=os.name != "nt",
+                **verborgen_kwargs(
+                    getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)))
         finally:
             log.close()
         PID_PATH.write_text("%d\n" % proc.pid, encoding="ascii")

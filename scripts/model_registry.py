@@ -378,9 +378,9 @@ UNTERPFAD_ANBIETER = frozenset({"commandcode"})
 #: `claude-haiku-5-5`, Antwort OK; Hans 2026-10-08).
 FAMILIEN_ALLOWLIST = {
     "anthropic": {
-        "claude-opus-5-5", "claude-sonnet-5-5",
+        "claude-opus-5-6", "claude-sonnet-5-6",
         "claude-haiku-5-5",
-    },                 # Sonnet 5 raus, Sonnet 5.5 rein: Hans 2026-10-01 (KADER); Kurzname sonnet raus: Hans 2026-10-02; Haiku 4.5/haiku raus, Haiku 5.5 rein: Hans 2026-10-08
+    },                 # Opus/Sonnet 5.5 raus, 5.6 rein: Hans 2026-12-21 (#5277); Beleg: Probelauf `claude -p --model claude-opus-5-6` bzw. `claude-sonnet-5-6` — `modelUsage` nennt die Kennung, Antwort OK (CLI warnt `unrecognized_model`, API bedient). Sonnet 5 raus, Sonnet 5.5 rein: Hans 2026-10-01 (KADER); Kurzname sonnet raus: Hans 2026-10-02; Haiku 4.5/haiku raus, Haiku 5.5 rein: Hans 2026-10-08
     "openai": {"gpt-6.1-sol", "gpt-6-luna", "gpt-6.1-terra"},  # GPT-6 Sol raus, GPT-6.1 Sol rein: Hans 2026-10-03 (SOL61-1); GPT-6.1 Terra rein: Hans 2026-11-04 (#1195)
     "google": {"gemini-4-neon"},  # Neon rein: Hans 2026-12-03 (#3126); 3.8 Flash und -lite raus: Hans 2026-12-04
     "deepseek": {"deepseek-v4.1-flash"},  # Direkt-Basisname raus: Hans #3360
@@ -430,6 +430,19 @@ RESERVE_CLI = "opencode"
 #: Das erlaubt nicht automatisch ihre Wahl: `sonnet` ist wegen der gemessenen
 #: Aufloesung auf Sonnet 5 nicht in FAMILIEN_ALLOWLIST.
 CLAUDE_ALIASE = ("fable", "opus", "sonnet", "haiku")
+
+#: Katalog-Verzug (#5277, Befund 1, Audit c58defa00d23): der herstellerneutrale
+#: Katalog (`~/.cache/opencode/models.json`) fuehrt auch nach
+#: `opencode models --refresh` (Router-Messung 2026-12-22) nur
+#: claude-opus-5-5/claude-sonnet-5-5, keine 5.6 — die 5.6-IDs waeren sonst
+#: GAR NICHT waehlbar (`pruefe_modellname` lehnte sie als "in der Zugangsliste
+#: nicht enthalten" ab, B13-Pfad). Diese Namen sind GEMESSEN (Probelauf
+#: 2026-12-21: `claude -p --model <id> --output-format json`, modelUsage nennt
+#: die Kennung, Antwort OK). Konsequenz: sie werden in `claude_modelle()` auf
+#: DEMSELBEN Weg wie `CLAUDE_ALIASE` in die Katalog-Namen eingemischt —
+#: Kandidat auch ohne Katalog-Eintrag, keine Doppelung (Mengen-Vereinigung).
+#: Entbehrlich, sobald der Katalog beide Kennungen fuehrt.
+CLAUDE_GEMESSEN = ("claude-opus-5-6", "claude-sonnet-5-6")
 
 #: Namens-Anfaenge — NUR fuer Namen GANZ OHNE Anbieter-Praefix.
 #:
@@ -1104,8 +1117,10 @@ def claude_modelle(
         modelle = sorted(eintraege or {}) if isinstance(eintraege, dict) else []
         if modelle:
             # Aliase gehoeren dazu: die CLI nimmt beide Schreibweisen an, und die
-            # heutige Paar-Tabelle benutzt den Alias.
-            ergebnis = (sorted(set(modelle) | set(CLAUDE_ALIASE)), "katalog")
+            # heutige Paar-Tabelle benutzt den Alias. GEMESSEN (#5277, oben):
+            # dieselbe Vereinigung, kein zweiter Weg.
+            ergebnis = (sorted(set(modelle) | set(CLAUDE_ALIASE)
+                               | set(CLAUDE_GEMESSEN)), "katalog")
         else:
             # Audit-Befund 2026-08-06 (B-Punkt, angenommen): vorher fiel ein
             # lesbarer Katalog ohne Anthropic-Modelle STUMM auf (None, None).

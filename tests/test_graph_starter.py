@@ -417,6 +417,9 @@ def test_fgh_starter_mehrere_test_pfade(tmp_path, monkeypatch):
     monkeypatch.setattr(model_registry, "pruefe_modellname", lambda cli, model: (True, ""))
     argv = _basis_args(tmp_path)
     zweiter = tmp_path / "baum" / "tests" / "b.py"
+    # #5342: der Starter verlangt, dass jeder --test-path existiert (oder im
+    # Bau-Auftrag steht); die Datei hier anlegen, die Erwartung bleibt.
+    zweiter.write_text("x = 1\n", encoding="utf-8")
     erster = argv[argv.index("--test-path") + 1]
     argv += ["--test-path", str(zweiter)]
     rc, rec = _run(monkeypatch, argv)
@@ -3176,6 +3179,124 @@ def test_e3_plan_doc_nur_wo_eine_station_es_braucht(
     assert rc == 2 and rec.calls == []
     fehler = capsys.readouterr().err
     assert "--plan-doc" in fehler and "Station gegencheck" in fehler, fehler
+
+
+def test_von_bau_bis_pruefung_ohne_plan_doc_startet_nicht(
+        tmp_path, monkeypatch, capsys):
+    """#5342: die Station `pruefung` verlangt laut Tafel --plan-doc; der Abbruch
+    kommt vor dem Start, nicht erst im Lauf nach dem Bau."""
+    argv = _ohne_schalter(_basis_args(tmp_path), "--plan-doc")
+    rc, rec = _run(monkeypatch, argv + ["--von", "bau", "--bis", "pruefung"])
+    assert rc == 2 and rec.calls == []
+    fehler = capsys.readouterr().err
+    assert "--plan-doc" in fehler and "Station pruefung" in fehler, fehler
+
+
+def test_fehlender_test_pfad(tmp_path, monkeypatch, capsys):
+    """#5342: ein --test-path, den es nicht gibt und den der Bau-Auftrag nicht
+    nennt, bricht vor dem Start ab; eine neue Testdatei, die der Bau-Auftrag
+    relativ zu --build-out-dir nennt, darf der Start nicht ablehnen."""
+    import model_registry
+    monkeypatch.setattr(model_registry, "pruefe_modellname", lambda cli, model: (True, ""))
+    bau = tmp_path / "baum"
+    # (1) vertippter Pfad: existiert nicht und steht in keinem Bau-Auftrag.
+    argv = _ohne_schalter(_basis_args(tmp_path), "--test-path") + [
+        "--test-path", str(bau / "tests" / "test_tippfehler.py")]
+    rc, rec = _run(monkeypatch, argv)
+    assert rc == 2 and rec.calls == []
+    fehler = capsys.readouterr().err
+    # Hinweis Runde 1 #5342: der Anforderungssatz legt keinen Meldungswortlaut
+    # fest; geprueft werden der genannte Pfad, Exit 2 und dass kein Lauf startet.
+    assert "test_tippfehler.py" in fehler, fehler
+
+    # (2) neue Testdatei des Bauers: der Auftrag nennt sie; ein angehaengter
+    #     `::`-Knoten zaehlt nicht zum Dateipfad.
+    auftrag = tmp_path / "auftrag_neu.md"
+    schreibe_bau_auftrag(auftrag, "Neue Testdatei: tests/test_neu.py")
+    argv = _ohne_schalter(_basis_args(tmp_path), "--build-task-file") + [
+        "--build-task-file", str(auftrag)]
+    argv = _ohne_schalter(argv, "--test-path") + [
+        "--test-path", str(bau / "tests" / "test_neu.py") + "::test_etwas"]
+    rc, rec = _run(monkeypatch, argv)
+    assert rc == 0, rc
+    assert rec.call_for("graph")
+
+    # (3) der Bau-Auftrag nennt den Pfad mit Windows-Trennzeichen: beide Seiten
+    #     werden vereinheitlicht (Einwand Runde 1 #5342).
+    auftrag_win = tmp_path / "auftrag_win.md"
+    schreibe_bau_auftrag(auftrag_win, "Neue Testdatei: tests\\test_neu_win.py")
+    argv = _ohne_schalter(_basis_args(tmp_path), "--build-task-file") + [
+        "--build-task-file", str(auftrag_win)]
+    argv = _ohne_schalter(argv, "--test-path") + [
+        "--test-path", str(bau / "tests" / "test_neu_win.py")]
+    rc, rec = _run(monkeypatch, argv)
+    assert rc == 0, rc
+    assert rec.call_for("graph")
+
+
+@pytest.mark.parametrize("nennung, erlaubt", [
+    ("tests/test_a.py.bak", False),
+    ("tests/test_a.pyx", False),
+    ("alt/tests/test_a.py", False),
+    ("mytests/test_a.py", False),
+    ("../tests/test_a.py", False),
+    ("tests/test_a.py", True),
+    ("`tests/test_a.py`", True),
+    ("**tests/test_a.py**", True),
+    ("„tests/test_a.py“", True),
+    ("|tests/test_a.py|", True),
+    ("Datei:tests/test_a.py", True),
+    ("D:tests/test_a.py", False),
+    ("--test-path=tests/test_a.py", True),
+    ("tests/test_a.py.", True),
+    ("tests/test_a.py::test_x", True),
+    ("./tests/test_a.py", True),
+    ("(tests/test_a.py)", True),
+    ("{ABS}", True),
+    ("{ABS_WIN}", True),
+], ids=[
+    "bak", "pyx", "alt", "mytests", "punkt-punkt", "ganz", "backtick",
+    "fett", "deutsche-anfuehrung", "tabelle", "datei-colon",
+    "laufwerk-colon", "gleichheitszeichen", "satzende",
+    "knoten", "punkt-slash", "klammer", "absolut-slash", "absolut-win",
+])
+def test_fehlender_test_pfad_zaehlt_nur_als_ganzer_pfad(
+        tmp_path, monkeypatch, capsys, nennung, erlaubt):
+    """#5342: ein fehlender --test-path gilt nur dann als im Bau-Auftrag
+    genannt, wenn der ganze Pfad dort steht; eine Nennung als Teil eines
+    laengeren Pfads (vorn oder hinten) laesst ihn nicht durch."""
+    import model_registry
+    monkeypatch.setattr(model_registry, "pruefe_modellname", lambda cli, model: (True, ""))
+    bau = tmp_path / "baum"
+    abs_pfad = str(bau / "tests" / "test_a.py")
+    text = ("Neue Testdatei: " + nennung.replace(
+        "{ABS_WIN}", abs_pfad.replace("\\", "/").replace("/", "\\")
+    ).replace("{ABS}", abs_pfad.replace("\\", "/")))
+    auftrag = tmp_path / "auftrag_nennung.md"
+    schreibe_bau_auftrag(auftrag, text)
+    argv = _ohne_schalter(_basis_args(tmp_path), "--test-path")
+    argv = _ohne_schalter(argv, "--build-task-file") + [
+        "--build-task-file", str(auftrag),
+        "--test-path", abs_pfad]
+    rc, rec = _run(monkeypatch, argv)
+    if erlaubt:
+        assert rc == 0, rc
+        assert rec.call_for("graph")
+    else:
+        assert rc == 2 and not rec.calls
+        assert "test_a.py" in capsys.readouterr().err
+    if nennung == "tests/test_a.py":
+        # Leerzeichen im Bau-Ordner: der absolute Pfad mit dem Bau-Ordner davor
+        # zaehlt weiter als ganze Nennung, der vordere Pfadteil `../` nicht.
+        # Nur beim Fall `ganz` geprueft, damit die alten Faelle auf dem alten
+        # Stand gruen bleiben und nur die neue Grenze rot wird.
+        bau_leer = tmp_path / "bau ordner"
+        abs_leer = str(bau_leer / "tests" / "test_a.py").replace("\\", "/")
+        assert gs._nennt_test_pfad_ganz(
+            "Neue Testdatei: " + abs_leer, "tests/test_a.py", str(bau_leer)) is True
+        assert gs._nennt_test_pfad_ganz(
+            "Neue Testdatei: ../tests/test_a.py", "tests/test_a.py",
+            str(bau_leer)) is False
 
 
 def test_e3_von_hinter_bis_und_vorfeld_aus_mit_von_brechen_vor_dem_lauf_ab(

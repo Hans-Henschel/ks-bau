@@ -82,7 +82,7 @@ def modul_welt(tmp_path_factory):
     w.abrufen()
     skripte = w.mini / "scripts"
     shutil.copytree(REPO / "scripts/hooks", skripte / "hooks")
-    for name in ("nachzug.py", "git_lesen.py", "ruhe.py", "start_hilfe.py", "sitzung_rolle.py"):
+    for name in ("nachzug.py", "git_lesen.py", "ruhe.py", "start_hilfe.py", "sitzung_rolle.py", "oc_sitzung_art.py"):
         shutil.copy2(REPO / "scripts" / name, skripte / name)
     w.ausgang = w.head()
     yield w

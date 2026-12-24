@@ -210,7 +210,7 @@ def durchlaufe(baum, pfad: str):
 
 
 def funktions_hash(knoten) -> str:
-    return hashlib.sha1(ast.dump(knoten, include_attributes=False).encode("utf-8")).hexdigest()
+    return hashlib.sha1(ast.dump(knoten, include_attributes=False).encode("utf-8")).hexdigest()  # noqa: S324 - AST-Fingerabdruck zur Verschiebungserkennung, keine Sicherheit
 
 
 def _von(knoten) -> int:

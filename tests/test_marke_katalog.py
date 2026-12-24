@@ -187,6 +187,28 @@ def treiber_ticket_sitzung(monkeypatch, tmp_path):
     assert ts._issue_kommentar('3119', 'Text', kopf='Kopf: ')
 
 
+def treiber_ticket_sitzung_pr_text_begrenzen(monkeypatch, tmp_path):
+    """#5344: echte PR-Auslagerung bis zur gh-Naht, ohne Git-Welt oder Netz."""
+    import ticket_sitzung as ts
+
+    def gh(*args):
+        assert args[:2] == ('issue', 'comment')
+        assert args[3] == '--body-file'
+        text = Path(args[4]).read_text(encoding='utf-8')
+        assert ts._github_text_laenge(text) <= ts.GITHUB_TEXT_GRENZE
+        melden(args[2], text)
+        return 'https://example.invalid/issues/3119#issuecomment-99'
+
+    monkeypatch.setattr(ts, '_gh', gh)
+    # Rest + Abschnitt ueberschreiten die PR-Grenze; der Abschnitt allein
+    # laesst 1024 Einheiten fuer Kopf, Zitat, CRLF und die 512er-Markenreserve.
+    text = 'Rest\n' + 'r' * 2048 + '\n\n## Beleg\n' + 'x' * (ts.GITHUB_TEXT_GRENZE - 1024)
+    assert ts._github_text_laenge(text) > ts.GITHUB_TEXT_GRENZE
+    ergebnis = ts._pr_text_begrenzen(text, '3119', {'kommentare': []})
+    assert ts._github_text_laenge(ergebnis) <= ts.GITHUB_TEXT_GRENZE
+    assert '[Teil 1](https://example.invalid/issues/3119#issuecomment-99)' in ergebnis
+
+
 def treiber_halte_tafel_setzen(monkeypatch, tmp_path):
     ht = _halte_tafel()
 
@@ -307,6 +329,8 @@ def treiber_pruef_stufe(monkeypatch, tmp_path):
 # (Name, (Datei, Funktion), Treiber); je Zeile: Fehler, den sie faengt = Schreiber sendet ohne/mit falscher Marke
 DIREKT_LEICHT = [
     ('ticket_sitzung', ('scripts/ticket_sitzung.py', '_issue_kommentar'), treiber_ticket_sitzung),
+    ('ticket_sitzung_pr_text_begrenzen', ('scripts/ticket_sitzung.py', '_pr_text_begrenzen'),
+     treiber_ticket_sitzung_pr_text_begrenzen),
     ('halte_tafel_setzen', ('scripts/halte_tafel.py', 'cmd_setzen'), treiber_halte_tafel_setzen),
     ('halte_tafel_mit_marke', ('scripts/halte_tafel.py', '_schreiben_mit_marke'), treiber_halte_tafel_mit_marke),
     ('halte_tafel_zeile_erledigen', ('scripts/halte_tafel.py', 'zeile_erledigen'),
@@ -594,14 +618,15 @@ def test_katalog_deckt_jede_marken_stelle():
     # #4649: +_ruhe_vermerk (scripts/orca_ticket.py): Katalog 19 -> 20, Aufrufe 20 -> 21.
     # #4833: +_kommentar_senden (scripts/bauplatz.py): Katalog 20 -> 21, Aufrufe 21 -> 22.
     # #3236 E9.4: ein zusaetzlicher echter Inventar-Erstversand.
-    assert len(katalog) == 22
+    # #5344: +_pr_text_begrenzen (scripts/ticket_sitzung.py): Katalog 22 -> 23, Aufrufe 23 -> 24.
+    assert len(katalog) == 23
     assert set(stellen) == katalog, f'fehlend: {set(stellen) - katalog}; verwaist: {katalog - set(stellen)}'
     aufrufe = sum(sum(isinstance(k, ast.Call) and isinstance(k.func, ast.Attribute)
                       and isinstance(k.func.value, ast.Name)
                       and k.func.value.id == 'absender_vormerkung'
                       and k.func.attr == 'mit_sitzungsmarke'
                       for k in ast.walk(ast.parse(q))) for q in stellen.values())
-    assert aufrufe == 23
+    assert aufrufe == 24
 
 
 # --------------------------------------------------------------------------- W10.3: keine Vormerkung

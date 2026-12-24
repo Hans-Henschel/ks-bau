@@ -696,7 +696,8 @@ def test_direct_child_without_hook_cannot_borrow_grandchild_ready(tmp_path):
      "process-guard"),
     ("import subprocess, sys\nsubprocess.run([sys.executable, '-W', 'ignore', '-S', '-c', 'pass'])\n",
      "process-guard"),
-    ("import socket\nsocket.socket().connect(('127.0.0.1', 9))\n", "network-guard"),
+    # E7-30: Loopback fuer Import-Pruefung/lokale Dienste erlaubt; aussen bleibt gesperrt.
+    ("import socket\nsocket.socket().connect(('192.0.2.1', 9))\n", "network-guard"),
 ])
 def test_help_effect_guards(tmp_path, source, reason):
     result, _ = run(tmp_path, source, kind="help")
@@ -1271,7 +1272,8 @@ def test_zaehler_muster_aus_teilen_unveraendert():
     import wurzeln
     papier = (wurzeln.REL_VORHABEN, wurzeln.REL_BEFUNDE, wurzeln.REL_BELEGE)
     assert all(re.search(m.C5_MUSTER, text) for text in (*papier, wurzeln.ARCHIV_ORDNER + "/x"))
-    assert m.BLOCKED_DIRS == (*papier, "regeln", wurzeln.ARCHIV_ORDNER, "_runtime")
+    # E7-30: eigene Regeln sind Produkt; fremde regeln bleiben im unveraenderten PATTERNS.
+    assert m.BLOCKED_DIRS == (*papier, wurzeln.ARCHIV_ORDNER, "_runtime")
     assert set(papier) <= set(m.PATTERNS) and len(m.PATTERNS) == 12
     assert (m.C23_MUSTER, m.C24_MUSTER, m.SH_MUSTER) == (
         "/" * 2 + "g/", '"' + 'G:"', "-".join(("self", "hosted")))
@@ -1561,7 +1563,7 @@ RESTZEILEN_2_3_FIXTURES = {
         "tests/fixtures/t5e6_doc_kopien/RENOVATION_PLAN_6df88e3bf.md": 3,
     },
     "C5": {
-        "tests/fixtures/bauplaene_testdaten/KONZEPT_Beleg_Heimat.md": 2,
+        # E7-25: lokale Beispiel-Ziele statt Archiv-Verweise: diese Datei hat 0 Restzeilen.
         "tests/fixtures/bauplaene_testdaten/PLAN_W-PR2-R1.md": 8,
         "tests/fixtures/t5e6_doc_kopien/BAUPLAN_SYS-BEFUNDAKTEN-01.md": 4,
         "tests/fixtures/t5e6_doc_kopien/BAUPLAN_SYS-GRAPH-INBETRIEBNAHME-01.md": 1,

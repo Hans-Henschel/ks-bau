@@ -149,3 +149,68 @@ def test_13_claude_bytes_und_rekursion(welt, monkeypatch):
     assert hook.marke_befehl(wrapper, str(cwd), 'test-adapter', werkzeug='pi') != wrapper
     zeilen = Path(hook.ablage_zustand.pfad(hook.PROTOKOLL_NAME)).read_text(encoding='utf-8')
     assert [json.loads(z)['werkzeug'] for z in zeilen.splitlines()] == ['claude', 'pi']
+
+
+# T31 | dieser Auftrag, F3 | T31: Datei mit Endmarke der Sitzung A, gesendet von B (Claude, Codex, pi) → genau die Marke von B.
+@pytest.mark.parametrize('werkzeug', ['codex', 'pi'])
+@pytest.mark.parametrize('anzahl', [1, 2])
+def test_w114_t31_adapter_fremde_dateimarke(welt, monkeypatch, werkzeug, anzahl):
+    # Naechster: 08; nur neu: fremde statt eigene Endmarke im Dateitransport.
+    cwd, hook = welt
+    av = hook.absender_vormerkung
+    (cwd / 'f').write_text('Text' + av.sitzungsmarke('A') * anzahl, encoding='utf-8')
+    roh = lauf(welt, monkeypatch, werkzeug, befehl='gh issue comment 3119 --body-file f')
+    assert roh
+    result = neu(roh, werkzeug)
+    assert list(hook.kommentare(result, str(cwd))) == [
+        ('3119', 'Text' + av.sitzungsmarke('test-adapter'))]
+    assert lauf(welt, monkeypatch, werkzeug, befehl=result) == b''
+
+
+# T32 | dieser Auftrag, F3 | T32: Marke mitten im Text zitiert → bleibt, eigene kommt ans Ende.
+@pytest.mark.parametrize('werkzeug', ['codex', 'pi'])
+def test_w114_t32_adapter_zitat(welt, monkeypatch, werkzeug):
+    # Naechster: 08; nur neu: zitierte Marke darf den Adapter nicht kurzschliessen.
+    cwd, hook = welt
+    av = hook.absender_vormerkung
+    text = 'Zitat:' + av.sitzungsmarke('A') + '\nweiter'
+    roh = lauf(welt, monkeypatch, werkzeug, befehl='gh issue comment 3119 --body ' + shlex.quote(text))
+    assert roh
+    assert list(hook.kommentare(neu(roh, werkzeug), str(cwd))) == [
+        ('3119', text + av.sitzungsmarke('test-adapter'))]
+
+
+# T14 | Plan W11.4 Testliste „T14“ | RED alt: `[]`.
+@pytest.mark.parametrize('shell', ['bash', 'powershell'])
+def test_w114_adapter_codex_und_kette(welt, monkeypatch, shell):
+    cwd, hook = welt
+    befehl = "cat > f <<'EOF' && gh issue comment 3119 --body-file f\nText\nEOF\n"
+    roh = lauf(welt, monkeypatch, werkzeug='codex', befehl=befehl, shell=shell)
+    if shell == 'powershell':
+        assert roh == b''
+    else:
+        result = neu(roh, 'codex')
+        assert result == befehl.replace('Text\nEOF', 'Text\n' + hook.absender_vormerkung.sitzungsmarke('test-adapter') + '\nEOF')
+        assert list(hook.kommentare(result, str(cwd))) == [
+            ('3119', 'Text\n' + hook.absender_vormerkung.sitzungsmarke('test-adapter') + '\n')]
+        assert lauf(welt, monkeypatch, werkzeug='codex', befehl=result, shell=shell) == b''
+
+
+# T37 | dieser Auftrag, G3 | Eine Marke am Ende einer Textzeile und ein Text, der nur aus einer Marke besteht, bleiben vollständig erhalten; die eigene Marke kommt dahinter.
+@pytest.mark.parametrize('werkzeug', ['codex', 'pi'])
+@pytest.mark.parametrize('form', ['inline', 'datei', 'stdin'])
+def test_w114_t37_adapter_zitierte_endmarke(welt, monkeypatch, werkzeug, form):
+    # Naechster Adapter T32: nur neu: zitierte Marke steht am Ende der Textzeile.
+    cwd, hook = welt
+    text = 'Falsche Marke im Kommentar: <!-- ks-sitzung A -->'
+    (cwd / 'f').write_text(text, encoding='utf-8')
+    befehl = {
+        'inline': 'gh issue comment 3119 --body ' + shlex.quote(text),
+        'datei': 'gh issue comment 3119 --body-file f',
+        'stdin': "gh issue comment 3119 --body-file - <<'EOF'\n" + text + '\nEOF\n',
+    }[form]
+    result = neu(lauf(welt, monkeypatch, werkzeug, befehl=befehl, shell='bash'), werkzeug)
+    original = text + ('\n' if form == 'stdin' else '')
+    assert list(hook.kommentare(result, str(cwd))) == [
+        ('3119', original + hook.absender_vormerkung.sitzungsmarke('test-adapter'))]
+    assert lauf(welt, monkeypatch, werkzeug, befehl=result, shell='bash') == b''

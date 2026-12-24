@@ -573,7 +573,7 @@ def junit_lesen(ctx, einheit):
                     if not xmls:
                         raise WacklerFehler("Artefakt %s ohne XML-Datei" % a["name"])
                     for n in xmls:
-                        wurzel = ET.fromstring(z.read(n))
+                        wurzel = ET.fromstring(z.read(n))  # noqa: S314 - JUnit-Artefakt der eigenen GitHub-Actions-Testlaeufe
                         for tc in wurzel.iter("testcase"):
                             schl = (*_junit_modul(tc.get("classname")), tc.get("name") or "")
                             ok = not any(tc.find(t) is not None for t in ("failure", "error", "skipped"))

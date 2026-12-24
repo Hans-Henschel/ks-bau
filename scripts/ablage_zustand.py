@@ -19,6 +19,7 @@ import json
 import os
 import sys
 import tempfile
+from functools import lru_cache
 
 _ORDNER = "ks-bau"
 ORDNER_ENV = "KS_ABLAGE_ORDNER"
@@ -37,11 +38,52 @@ def _rotation():
     return pruefer_rotation
 
 
+@lru_cache(maxsize=1)
+def konto_standardpfad():
+    """Standardablage aus dem Konto, unabhaengig von Umgebungsvariablen."""
+    if os.name == "nt":
+        import ctypes
+        import uuid
+        guid = (ctypes.c_ubyte * 16).from_buffer_copy(
+            uuid.UUID("F1B32785-6FBA-4FCF-9D55-7B8E7F157091").bytes_le)
+        ziel = ctypes.c_wchar_p()
+        shell = ctypes.WinDLL("shell32", use_last_error=True)
+        ole = ctypes.WinDLL("ole32", use_last_error=True)
+        shell.SHGetKnownFolderPath.argtypes = [ctypes.c_void_p, ctypes.c_uint32,
+                                               ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+        shell.SHGetKnownFolderPath.restype = ctypes.c_long
+        ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        code = shell.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(ziel))
+        if code:
+            raise OSError("SHGetKnownFolderPath fehlgeschlagen: %s" % code)
+        try:
+            return os.path.join(ziel.value, _ORDNER)
+        finally:
+            ole.CoTaskMemFree(ctypes.cast(ziel, ctypes.c_void_p))
+    from clean_child_env import echtes_home
+    return os.path.join(str(echtes_home()), ".cache", _ORDNER)
+
+
+def pruefe_testpfad(ziel):
+    """Verhindert waehrend eines Tests Zugriffe auf die Konto-Ablage."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        konto = konto_standardpfad()
+        norm = lambda p: os.path.normcase(os.path.realpath(p))
+        z, k = norm(ziel), norm(konto)
+        try:
+            darunter = os.path.commonpath((z, k)) == k
+        except ValueError:
+            darunter = False
+        if darunter:
+            raise RuntimeError("Test-Ablage gesperrt: Ziel %s; Konto %s" % (ziel, konto))
+    return ziel
+
+
 def ordner():
     """Ordner der Ablage-Dateien. Legt nichts an."""
     gesetzt = os.environ.get(ORDNER_ENV)
     if gesetzt:
-        return gesetzt
+        return pruefe_testpfad(gesetzt)
     wurzel = os.environ.get("LOCALAPPDATA")
     if not wurzel:
         hier = os.path.dirname(os.path.abspath(__file__))
@@ -49,7 +91,7 @@ def ordner():
             sys.path.insert(0, hier)
         from clean_child_env import echtes_home             # noqa: PLC0415
         wurzel = os.path.join(str(echtes_home()), ".cache")
-    return os.path.join(wurzel, _ORDNER)
+    return pruefe_testpfad(os.path.join(wurzel, _ORDNER))
 
 
 def pfad(name):

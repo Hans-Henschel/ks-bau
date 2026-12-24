@@ -7,9 +7,6 @@ from pathlib import Path
 
 import absender_vormerker as kern
 
-# Form ausschliesslich aus der kanonischen Funktion, kein zweites Markenformat.
-_MARKEN_ANFANG = kern.absender_vormerkung.sitzungsmarke('x').split(' x', 1)[0].lstrip('\n')
-
 
 def _git_gemeinsam(cwd):
     """Git-Ablage aus .git/commondir lesen, ohne drei git-Kindprozesse.
@@ -65,10 +62,6 @@ def main(argv=None):
                    os.environ.get(kern.absender_vormerkung.SESSION_ENV))
         if sitzung is not None and not kern.absender_vormerkung.sitzungsmarke(sitzung):
             kern._fehler('sitzungskennung_unlesbar')
-            return 0
-        # Der bestehende Claude-Kern markiert nicht idempotent. Nur der neue
-        # Transport schuetzt bereits markierte Texte, ohne Claude zu aendern.
-        if any(_MARKEN_ANFANG in text for _, text in kern.kommentare(befehl, cwd)):
             return 0
         neu = kern.marke_befehl(befehl, cwd, sitzung, powershell=powershell, werkzeug=werkzeug)
         if neu != befehl:

@@ -236,8 +236,13 @@ def lage_daten(plan, gruppe=None, jetzt=None, *, kurz=False, fenster_h=FENSTER_H
     handlung, ausgeblieben, verspaetet_offen, laeuft, zeilen = [], [], [], [], []
     verspaetet_offen_termine = []
     marken = {}
+    zugeordnet = {}  # R6-5: Marken mit `lauf_marke.lauf_id` (aus `lage_lesen`), gelten als erledigt
+    zugeordnete_kennungen = set(daten.get("zugeordnet", ()))
     for m in daten.get("starts", []):  # fehlt nur bei fehlender Ablage-Datei (nichts gelaufen)
-        marken.setdefault(m["routine"], []).append(lokal(m["gestartet"], zone).astimezone(timezone.utc))
+        marke_utc = lokal(m["gestartet"], zone).astimezone(timezone.utc)
+        marken.setdefault(m["routine"], []).append(marke_utc)
+        if m.get("kennung") in zugeordnete_kennungen:
+            zugeordnet.setdefault(m["routine"], set()).add(marke_utc)
     fall_zahl = {}  # offene Fälle je Routine
     faelle, routinen_daten = [], []
     # #3028 E2: keine Obergrenze; neue Fälle dürfen nicht hinter alten verschwinden.
@@ -278,9 +283,11 @@ def lage_daten(plan, gruppe=None, jetzt=None, *, kurz=False, fenster_h=FENSTER_H
                 handlung.append({"art": "eingeschraenkt", "text": "%s · EINGESCHRÄNKT · %s: %s (%s)" % (
                     name, *[" ".join(e[k].split()) for k in ("quelle", "grund", "auswirkung")])})
         for f in frueher.get(name, []):
-            handlung.append({"art": "frueherer_fehler", "text": "%s · FRÜHERER FEHLER · Lauf %s · %s · jüngster Lauf: %s %s" % (
-                name, zeit_text(lokal(f["gestartet"], zone)), fehler_grund(name, f["body"]),
-                f["juengste_art"], zeit_text(lokal(f["juengster_start"], zone)))})
+            # Ohne anderen Lauf der Routine (nur eine `abgelehnt`-Zeile) gibt es keinen juengsten Lauf zu nennen.
+            juengster = ("kein anderer Lauf der Routine" if f["juengster_start"] is None else "jüngster Lauf: %s %s" % (
+                f["juengste_art"], zeit_text(lokal(f["juengster_start"], zone))))
+            handlung.append({"art": "frueherer_fehler", "text": "%s · FRÜHERER FEHLER · Lauf %s · %s · %s" % (
+                name, zeit_text(lokal(f["gestartet"], zone)), fehler_grund(name, f["body"]), juengster)})
         if r.get("aktiv", True):
             # 120 min (W11, ⚠ BAUCH): 30 min Jitter + 90 min Spielraum.
             # Quelle/Konsequenz im Zeitplan; Ausfälle frühestens nach dieser Toleranz.
@@ -317,7 +324,8 @@ def lage_daten(plan, gruppe=None, jetzt=None, *, kurz=False, fenster_h=FENSTER_H
             # `gestartet`: der Starter schreibt `gestartet` vor der Marke, der Einzeiler setzt es auf die Endzeit.
             letzte_marke = max(marken[name])
             jetzt_utc = jetzt.astimezone(timezone.utc)
-            fertig = lauf is not None and lokal(lauf["beendet"], zone).astimezone(timezone.utc) >= letzte_marke
+            fertig = (letzte_marke in zugeordnet.get(name, ())
+                      or (lauf is not None and lokal(lauf["beendet"], zone).astimezone(timezone.utc) >= letzte_marke))
             alter = jetzt_utc - letzte_marke
             if not fertig and alter >= timedelta(0):
                 marke_text = zeit_text(letzte_marke.astimezone(zone))
@@ -426,8 +434,11 @@ def anleitung(plan, gruppe, *, erneuern=False):
 
 
 def lauf_eintragen(routine, exit_code, text, *, jetzt=None, eingeschraenkt=None,
-                   eingeschraenkt_datei=None):
+                   eingeschraenkt_datei=None, kennung=None):
     jetzt = lokale_zeit(jetzt)
+    if kennung is None:
+        # #5115 E4 (c): ohne --kennung gehoert das Ergebnis der juengsten offenen Hand-Marke dieser Routine.
+        kennung = ablage.offene_hand_kennung(routine, jetzt)
     art = "bericht" if exit_code == 0 else "fehler"
     body = text
     if exit_code != 0:
@@ -446,12 +457,13 @@ def lauf_eintragen(routine, exit_code, text, *, jetzt=None, eingeschraenkt=None,
         except (WorkerFehler, ValueError, OSError) as exc:
             body = "FEHLER · %s · ungültige Einschränkung: %s" % (routine, exc)
             ablage.lauf_schreiben(routine, "fehler", body, [], True,
-                                 gestartet=jetzt, beendet=jetzt, exit_code=1, modell="ohne Starter")
+                                 gestartet=jetzt, beendet=jetzt, exit_code=1, modell="ohne Starter",
+                                 kennung=kennung)
             raise WorkerFehler(body) from exc
     # Handeintrag macht keine Fall-Aussage (None): Fälle bleiben unverändert.
     ablage.lauf_schreiben(routine, art, body, None if art == "bericht" else [], exit_code != 0,
                          gestartet=jetzt, beendet=jetzt, exit_code=exit_code, modell="ohne Starter",
-                         eingeschraenkt=eintraege)
+                         eingeschraenkt=eintraege, kennung=kennung)
     return body
 
 
@@ -487,12 +499,17 @@ def ideen():
     return "\n".join(zeilen)
 
 
-def start_eintragen(routine, *, jetzt=None):
-    """T5: Start-Marke am Beginn eines Laufs (Routine, Startzeit, Lauf-Kennung)."""
+def start_eintragen(routine, *, jetzt=None, kennung=None):
+    """T5: Start-Marke am Beginn eines Laufs (Routine, Startzeit, Lauf-Kennung).
+
+    #5115 E4: `kennung` kommt vom ausfuehrenden Prozess (gekapselte Routinen); ohne sie ist es eine Hand-Marke und
+    steht sofort als `lauf_marke(K, NULL, 'hand')`.
+    """
     if not re.fullmatch(r"[a-z0-9_-]+", routine):
         raise WorkerFehler("start-eintragen: Routine-Name ungültig: %r" % routine)
     jetzt = lokale_zeit(jetzt)
-    kennung = ablage.start_schreiben(routine, gestartet=jetzt)
+    kennung = ablage.start_schreiben(routine, gestartet=jetzt, kennung=kennung,
+                                     quelle=None if kennung else "hand")
     return "Start eingetragen · %s · %s · Kennung %s" % (routine, zeit_text(jetzt), kennung)
 
 
@@ -547,8 +564,10 @@ def main(argv=None, *, zeitplan=None, jetzt=None, gh=None, sperre=None):
     optionen = e.add_mutually_exclusive_group()
     optionen.add_argument("--eingeschraenkt")
     optionen.add_argument("--eingeschraenkt-datei")
+    e.add_argument("--kennung", help="Kennung der Start-Marke dieses Laufs (gekapselte Routinen)")
     st = unter.add_parser("start-eintragen")
     st.add_argument("routine")
+    st.add_argument("--kennung", help="Kennung, die der ausfuehrende Prozess vor dem Start erzeugt hat")
     f = unter.add_parser("fall-erledigt")
     f.add_argument("routine")
     f.add_argument("--kennung")
@@ -579,11 +598,11 @@ def main(argv=None, *, zeitplan=None, jetzt=None, gh=None, sperre=None):
         elif args.befehl == "fall-fix":
             print(fall_fix(args.test, args.commit))
         elif args.befehl == "start-eintragen":
-            print(start_eintragen(args.routine, jetzt=jetzt))
+            print(start_eintragen(args.routine, jetzt=jetzt, kennung=args.kennung))
         elif args.befehl == "lauf-eintragen":
             print(lauf_eintragen(args.routine, args.exit_code, args.text, jetzt=jetzt,
                                 eingeschraenkt=args.eingeschraenkt,
-                                eingeschraenkt_datei=args.eingeschraenkt_datei))
+                                eingeschraenkt_datei=args.eingeschraenkt_datei, kennung=args.kennung))
         else:
             plan = zeitplan_lesen(zeitplan, jetzt=jetzt)
             if args.befehl == "lage":
