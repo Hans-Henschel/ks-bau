@@ -233,6 +233,53 @@ def test_uebersetzer_beleg_wird_dort_gelesen_wo_er_geschrieben_wird(tmp_path, mo
     assert "Papier" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("ort", ["haupt", "kopie", "5464"])
+@pytest.mark.parametrize("papier_variable", [None, "", "getrennt"])
+def test_beleg_freigabe_startet_ohne_papier_variable_keinen_prozess(
+        tmp_path, monkeypatch, capsys, ort, papier_variable):
+    """T7-84: Freigabe liest nur Dateien, auch im numerischen Ticket-Ordner.
+
+    Faengt: Git-Start beim Lesen und stilles Freigeben ohne lokalen Beleg.
+    Faengt nicht: echten Zeitplan oder den laufenden Cockpit-Dienst.
+    Naechster Bestand: T7-73 prueft getrennte Orte, verbietet aber keine Prozesse;
+    test_worker_ablage_reparatur prueft die andere Grenze (Wegwerf-Zeitplan).
+    """
+    from test_cockpit_uebersetzer import kurz_modul, freigabe_eintrag
+
+    kurz = kurz_modul()
+    root = tmp_path / ort
+    root.mkdir()
+    papier = tmp_path / "papier"
+    papier.mkdir()
+    monkeypatch.setattr(kurz, "ROOT", root)
+    freigabe = root / "freigabe.json"
+    monkeypatch.setattr(kurz, "FREIGABE_DATEI", freigabe)
+    monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    if papier_variable is not None:
+        monkeypatch.setenv("KS_PAPIER_ROOT", str(papier) if papier_variable else "")
+    relativ = Path("docs") / "belege" / "probe.json"
+    basis = papier if papier_variable else root
+    beleg = basis / relativ
+    beleg.parent.mkdir(parents=True)
+    beleg.write_text("{}", encoding="utf-8")
+    freigabe.write_text(json.dumps({"handgriff": freigabe_eintrag(relativ)}), encoding="utf-8")
+
+    def verboten(*args, **kwargs):
+        pytest.fail("Freigabe startet einen Prozess")
+
+    monkeypatch.setattr("subprocess.Popen", verboten)
+    monkeypatch.setattr("subprocess.run", verboten)
+    capsys.readouterr()
+    assert kurz.freigegeben("handgriff") is True
+    assert capsys.readouterr().err == ""
+    # Nur die eigene Wegwerf-Datei verschieben; ein fremder Beleg hilft nicht.
+    beleg.rename(beleg.with_suffix(".weg"))
+    assert kurz.freigegeben("handgriff") is False
+    meldung = capsys.readouterr().err
+    assert str(beleg) in meldung and "KS_PAPIER_ROOT" in meldung
+    assert len(meldung.splitlines()) == 1
+
+
 @pytest.mark.parametrize("herkunft", ["ks-bau", "kalter-stern"])
 def test_fern_lauf_vergleicht_den_commit_des_repos_am_ziel(tmp_path, monkeypatch, herkunft):
     """T7-74: Fern-Code wird ausgefuehrt; SHA stammt aus dem Ziel-Repo.

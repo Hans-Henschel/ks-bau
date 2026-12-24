@@ -5,6 +5,7 @@ Weitere Quellen werden erst in E5 im Sammler angereichert; Prozesswege: leer.
 """
 import hashlib
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +43,11 @@ def lesen(pfad):
 
 
 def freigegeben(sorte):
+    """Beleg nur lesen: expliziter Papier-Ort, sonst ROOT ohne Git-Abfrage.
+
+    Ohne lokalen Beleg bleibt die Sorte gesperrt; getrenntes Papier braucht
+    KS_PAPIER_ROOT, auch im numerischen Ticket-Ordner.
+    """
     e = lesen(FREIGABE_DATEI).get(sorte)
     if not isinstance(e, dict):
         return False
@@ -59,9 +65,18 @@ def freigegeben(sorte):
             and isinstance(e.get("beleg"), str) and e["beleg"]):
         return False
     try:
-        return (Path(wurzeln.papier_basis()) / e["beleg"]).is_file()
+        basis = Path(wurzeln.papier_basis()) if os.environ.get("KS_PAPIER_ROOT") else ROOT
+        beleg = basis / e["beleg"]
+        if beleg.is_file():
+            return True
+        ort = " ".join(str(beleg).splitlines())
+        print(f"Kurztext: Papier-Beleg fehlt: {ort}; Papier-Ort mit KS_PAPIER_ROOT setzen",
+              file=sys.stderr)
+        return False
     except (wurzeln.WurzelFehler, OSError, ValueError) as exc:
-        print(f"Kurztext: Papier-Beleg nicht pruefbar ({exc})", file=sys.stderr)
+        grund = " ".join(str(exc).splitlines())
+        print(f"Kurztext: Papier-Beleg nicht pruefbar ({grund}); KS_PAPIER_ROOT pruefen",
+              file=sys.stderr)
         return False
 
 

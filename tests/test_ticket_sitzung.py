@@ -28,14 +28,14 @@ _REL_BEFUNDE = _ort_wurzeln.REL_BEFUNDE
 _REL_VORHABEN = _ort_wurzeln.REL_VORHABEN
 
 
-def _netz_repo_gh(gh, repo):
+def _netz_repo_gh(attrappe, repo):
     # V7: B'7.3(e) bindet Issue-Abrufe an TICKET_REPO; alte E1Gh-Attrappe ohne Repo-Syntax weiterverwenden,
     # aber jeden Issue-Aufruf vor dem Abstreifen ausdruecklich auf die richtige Bindung pruefen.
     def gebunden(*args):
         if args[0] == "issue":
             assert args[-2:] == ("--repo", repo)
             args = args[:-2]
-        return gh(*args)
+        return attrappe(*args)
     return gebunden
 
 

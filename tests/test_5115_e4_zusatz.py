@@ -86,11 +86,20 @@ def test_gestoerte_markensperre_vermerkt_ohne_sperre_und_der_lauf_geht_weiter(ab
     assert marke and marke[0]["quelle"] == "ohne_sperre" and marke[0]["lauf_id"] is None
 
 
-def test_nachtrag_sperre_gestoert_ueberspringt_den_durchgang_laut_und_holt_spaeter_nach(ablage, monkeypatch):
+def test_nachtrag_sperre_gestoert_ueberspringt_den_durchgang_laut_und_holt_spaeter_nach(ablage, tmp_path, monkeypatch):
     """Faengt: eine GESTOERTE (nicht belegte) Nachtrag-Sperre laesst den Nachtrag ungesperrt weiterlaufen (zwei
     Nachtraege koennten gleichzeitig Markensperren pruefen) oder bricht ihn ab; Meldung nennt den Grund `gestoert`.
     Faengt nicht: die BELEGTE Nachtrag-Sperre und das Zusammenspiel zweier Prozesse (Beispiel 18; H8: dort geprueft,
     kein Doppel hier)."""
+    # Eigene Eingabe statt echtem Worker-Papier (plan_luecke6, Regel 1);
+    # der echte zeitplan_pfad()/JSON-Leseweg und alle Zusicherungen bleiben.
+    werkstatt = tmp_path / "werkstatt"
+    zeitplan = werkstatt / "docs/worker/zeitplan.json"
+    zeitplan.parent.mkdir(parents=True)
+    # 240 min wie in test_worker_ablage_reparatur._wegwerf_werkstatt:
+    # Mindestalter der Marke, keine Wartezeit/Timeout-Erhoehung (V7/V8).
+    zeitplan.write_text(json.dumps({"lauf_frist_min": 240}), encoding="utf-8")
+    monkeypatch.setenv("REPO_ROOT", str(werkstatt))
     _e2_repariert()
     worker_ablage.start_schreiben("runner", gestartet=ALT, kennung="knachtrag")
     echt = worker_ablage.sperre_nehmen
