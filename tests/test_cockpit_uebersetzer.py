@@ -78,6 +78,9 @@ class Welt:
         self.belege = tmp_path / "belege"
         self.belege.mkdir()
         self.freigabe = tmp_path / "freigabe.json"
+        # T7-73: auch absolute Belege brauchen einen brauchbaren Papier-Ort;
+        # Testwelt bindet ihn explizit an tmp, nie an Hans' Rechner.
+        monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path))
         monkeypatch.setenv("KS_COCKPIT_ORDNER", str(self.ziel))
         monkeypatch.setattr(self.kurz, "FREIGABE_DATEI", self.freigabe)
         monkeypatch.setattr(self.ue, "BELEG_ORDNER", self.belege)

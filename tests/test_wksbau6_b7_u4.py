@@ -56,15 +56,15 @@ def test_beispiel_papiere_haben_keine_toten_verweise_im_beispiel_ordner(tmp_path
     assert not fehler, fehler
 
 
-def _landen(tmp_path, monkeypatch, rolle, dateien):
+def _landen(tmp_path, monkeypatch, rolle, dateien, *, funde=None, schreiber=None, seiten=None):
     """Echter _cmd_landen-Weg; unabh. Formtore/PR/gh sind Systemgrenzen.
     Hier wird das Etikett nach LANDED, nicht der Form-/Transportweg geprueft.
     """
     import ticket_sitzung as ts
     import rot_tor
     ordner, steuer = tmp_path / "code", tmp_path / "steuer"
-    ordner.mkdir()
-    steuer.mkdir()
+    ordner.mkdir(exist_ok=True)
+    steuer.mkdir(exist_ok=True)
     args = SimpleNamespace(nr="5464", beispiele_hans_go=None, nur_pruefen=False,
                            tests=None, papier=rolle == "papier")
     mp = monkeypatch.setattr
@@ -77,14 +77,16 @@ def _landen(tmp_path, monkeypatch, rolle, dateien):
         rolle=rolle, projekt="ks-bau" if rolle == "code" else "fremd",
         ordner=steuer if rolle == "papier" else ordner, steuer=steuer))
     mp(ts, "papier_ordner_von", lambda *a: steuer)
-    mp(ts, "_seitenstand", lambda wm, ort, **k: "GELANDET" if rolle == "papier" and ort == ordner else "OFFEN")
+    mp(ts, "_seitenstand", lambda wm, ort, **k: (
+        seiten["code" if ort == ordner else "papier"] if seiten is not None
+        else "GELANDET" if rolle == "papier" and ort == ordner else "OFFEN"))
     mp(ts, "_uncommittet", lambda *a: [])
     mp(ts, "_landeordner_pruefen", lambda *a: "ticket/5464-u4")
     mp(ts, "_projekt_repo_erreichbar", lambda *a: None)
     mp(ts, "_bau_repo", lambda: "o/ks-bau")
     mp(ts, "_repo_von", lambda *a: "o/projekt")
     def reihe(*a, **k):
-        a[5].update(konflikt=False, zaehler=0, uebergabe="Uebergabe.md")
+        a[5].update(konflikt=False, zaehler=0, uebergabe="Uebergabe.md", audit_funde=funde or [])
         yield ts.FORM_ENDE
     mp(ts, "_pruefreihe", reihe)
     mp(ts, "_papiere_landen", lambda *a: None)
@@ -102,6 +104,8 @@ def _landen(tmp_path, monkeypatch, rolle, dateien):
     for name in ("_issue_kommentar", "_folge_uebersehen_schreiben", "_fund_einordnungen_schreiben",
                  "_merge_nachlese", "_board_abgleich", "_ersatz_kommentare"):
         mp(ts, name, lambda *a, **k: None)
+    if schreiber is not None:
+        mp(ts, "_fund_einordnungen_schreiben", schreiber)
     mp(ts, "_zustand_landen", lambda *a: [])
     mp(ts, "_landen_zeile", lambda *a, **k: "Landung")
     mp(ts, "_landestand_zeile", lambda *a: "Stand")
@@ -163,6 +167,124 @@ def test_neu_behobene_zugriffe_lesen_den_papier_ort(tmp_path, monkeypatch, skrip
         monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
         assert fn() == 1
         assert len(list((papier / "docs" / "belege" / "cockpit_w14").glob("messung_detailseiten-*.md"))) == 1
+
+
+def test_uebersetzer_beleg_wird_dort_gelesen_wo_er_geschrieben_wird(tmp_path, monkeypatch, capsys):
+    """T7-73: echter Stichproben-Schreiber und Freigabe mit getrennten Wurzeln.
+    Faengt nicht: Modell/Orca; nur Adapter ist eine Attrappe (bestehende Welt).
+    """
+    from test_cockpit_uebersetzer import Welt, freigabe_eintrag
+    welt = Welt(tmp_path, monkeypatch)
+    code, papier = tmp_path / "code", tmp_path / "papier"
+    code.mkdir()
+    papier.mkdir()
+    monkeypatch.setattr(welt.kurz, "ROOT", code)
+    monkeypatch.setattr(welt.ue, "BELEG_ORDNER", None)
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
+    welt.quellen(hand=[f"Dienst neu starten alpha{i}" for i in range(10)])
+    assert welt.ue.main(["--stichprobe", "handgriff", "--anzahl", "10"]) == 0
+    beleg = Path("docs") / "belege" / "cockpit_w15" / "stichprobe_handgriff.json"
+    assert (papier / beleg).is_file() and not (code / beleg).exists()
+    welt.freigabe.write_text(json.dumps({"handgriff": freigabe_eintrag(beleg)}), encoding="utf-8")
+    assert welt.kurz.freigegeben("handgriff") is True
+    # Nutzung muss neu aufloesen: auch ein alter absoluter Beleg darf einen
+    # unbrauchbaren Papier-Ort nicht verdecken; sperren und den Grund melden.
+    welt.freigabe.write_text(json.dumps({"handgriff": freigabe_eintrag(papier / beleg)}), encoding="utf-8")
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path / "papier-fehlt"))
+    capsys.readouterr()
+    assert welt.kurz.freigegeben("handgriff") is False
+    assert "Papier" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("herkunft", ["ks-bau", "kalter-stern"])
+def test_fern_lauf_vergleicht_den_commit_des_repos_am_ziel(tmp_path, monkeypatch, herkunft):
+    """T7-74: Fern-Code wird ausgefuehrt; SHA stammt aus dem Ziel-Repo.
+    Faengt nicht: echtes Orca/PowerShell/Fern-Git; Fern5329 ersetzt diese Grenzen.
+    """
+    from test_orca_ticket import Fake, Fern5329, ot
+    caller = Fake(tmp_path / "caller", monkeypatch)
+    target = Fake(tmp_path / "target", monkeypatch)
+    papier = caller.grundkopie_pfad("kalter-stern")
+    papier.mkdir()
+    caller.herkunft[ot.ROOT] = f"https://github.com/Hans-Henschel/{herkunft}.git"
+    original, gelesen = caller.git, []
+    def git(*args, **kw):
+        if args == ("merge-base", "HEAD", "origin/main"):
+            gelesen.append(kw.get("cwd", ot.ROOT))
+            return SimpleNamespace(stdout=("b" if Path(gelesen[-1]) == papier else "a") * 40,
+                                   returncode=0)
+        return original(*args, **kw)
+    monkeypatch.setattr(caller, "git", git)
+    fern = Fern5329(caller, target, monkeypatch)
+    args = SimpleNamespace(rechner="Hans02", ticket=2118, hans_wort="ja", pruefen=True)
+    assert "nur geprueft" in ot.fern_beenden(caller, args)
+    assert fern.target_git[0] == ["merge-base", "--is-ancestor",
+                                 ("b" if herkunft == "ks-bau" else "a") * 40, "HEAD"]
+    assert gelesen == [papier if herkunft == "ks-bau" else ot.ROOT]
+    assert target.effects == caller.effects == []
+
+
+@pytest.mark.parametrize("codestand,papierstand", [("OFFEN", "OFFEN"), ("OFFEN", "LEER"), ("LEER", "OFFEN")])
+def test_landen_code_seite_schreibt_fund_einordnungen_genau_einmal(tmp_path, monkeypatch, codestand, papierstand):
+    """T7-75: echter Landepfad, Code dann Papier und Wiederholungen.
+    Faengt nicht: echtes gh/Langfuse; Einordnungs-Schreibgrenze wird mitgezaehlt.
+    """
+    funde = [{"fund_id": "audit-fund-1", "einordnung": "A"}]
+    seiten, aufrufe = {"code": codestand, "papier": papierstand}, []
+    besitzer = "papier" if codestand == "LEER" else "code"
+    erwartet = [("5464", funde, tmp_path / ("steuer" if besitzer == "papier" else "code"))]
+    def schreiben(*args):
+        aufrufe.append(args)
+    for rolle in ("code", "code", "papier", "papier"):
+        with monkeypatch.context() as mp:
+            _landen(tmp_path, mp, rolle, ["neu.py"], funde=funde,
+                    schreiber=schreiben, seiten=seiten)
+        if rolle == "code":
+            assert aufrufe == (erwartet if besitzer == "code" else [])
+        if seiten[rolle] == "OFFEN":
+            seiten[rolle] = "GELANDET"
+    assert aufrufe == erwartet
+    # Fremd-Werkstueck bleibt ohne eigene Audit-Einordnungen wie zuvor.
+    with monkeypatch.context() as mp:
+        _landen(tmp_path, mp, "werkstueck", ["neu.py"], funde=funde, schreiber=schreiben)
+    assert len(aufrufe) == 1
+
+
+@pytest.mark.parametrize("erlaubt,fern", [(True, "Hans02"), (False, "Hans02"), (False, None)])
+def test_ruhen_kern_reicht_ordnerlos_freigabe_und_fern_ort_durch(tmp_path, monkeypatch, erlaubt, fern):
+    """T7-76: registrierter fehlender Code-Ordner, beide Seiten fehlen.
+    Echter ruhen_kern/ruhen_ks_bau-Vorlauf; Halt vor jeder Wirkung.
+    Faengt nicht: echtes Orca/Fernrechner oder spaeteres Raeumen.
+    """
+    import orca_ticket as ot
+    haupt = {art: tmp_path / art for art in ("ks-bau", "kalter-stern")}
+    for p in haupt.values():
+        (p / ".git").mkdir(parents=True)
+    ziel = SimpleNamespace(nr="5464", repo=haupt["ks-bau"], pfad=tmp_path / "code-fehlt")
+    naht = SimpleNamespace(grundkopie_pfad=lambda art: haupt[art],
+                           papier_soll=lambda nr: tmp_path / "papier-fehlt",
+                           papier_vorhanden=lambda *a: None)
+    monkeypatch.setattr(ot, "worktrees", lambda *a, **k: [ziel])
+    gesehen = []
+    class VorWirkung(Exception):
+        pass
+    def ordnerlos(*a, **k):
+        gesehen.append("ordnerlos")
+        raise VorWirkung("ordnerlos")
+    def warten(*a, **k):
+        gesehen.append("warten")
+        raise VorWirkung("warten")
+    monkeypatch.setattr(ot, "ordnerlos_pruefen", ordnerlos)
+    monkeypatch.setattr(ot, "_ruhe_abwarten", warten)
+    if fern and not erlaubt:
+        with pytest.raises(ot.Abbruch, match=f"am Rechner {fern} kein Ordner zu #5464; nichts geaendert"):
+            ot.ruhen_kern(naht, "5464", "ja", fern_ort=fern, ordnerlos_erlaubt=erlaubt)
+        assert gesehen == []
+    else:
+        erwartet = "warten" if erlaubt else "ordnerlos"
+        with pytest.raises(VorWirkung, match=erwartet):
+            ot.ruhen_kern(naht, "5464", "ja", fern_ort=fern, ordnerlos_erlaubt=erlaubt)
+        assert gesehen == [erwartet]
 
 
 def _hook(tmp_path):

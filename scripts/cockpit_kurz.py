@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import model_registry
+import wurzeln
 
 ROOT = Path(__file__).resolve().parents[1]
 # W15 Technik / Hans-Wort W9 B: Modellwechsel entwertet Cache und Freigabe.
@@ -57,7 +58,11 @@ def freigegeben(sorte):
                 ("claude", "anthropic", *model_registry.CLAUDE_ALIASE))
             and isinstance(e.get("beleg"), str) and e["beleg"]):
         return False
-    return (ROOT / e["beleg"]).is_file()
+    try:
+        return (Path(wurzeln.papier_basis()) / e["beleg"]).is_file()
+    except (wurzeln.WurzelFehler, OSError, ValueError) as exc:
+        print(f"Kurztext: Papier-Beleg nicht pruefbar ({exc})", file=sys.stderr)
+        return False
 
 
 def _sha(text):

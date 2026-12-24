@@ -4522,7 +4522,8 @@ def ruhen_kern(naht, nr, wort, *, fern_ort=None, ordnerlos_erlaubt=False):
         raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
     ziel = ziele[0] if ziele else None
     if ziel is not None and ziel.repo is not None:                                  # P2: Ordner aus ks-bau (B'7.3b (e))
-        return ruhen_ks_bau(naht, nr, wort, ziel)
+        return ruhen_ks_bau(naht, nr, wort, ziel, ordnerlos_erlaubt=ordnerlos_erlaubt,
+                            fern_ort=fern_ort)
     if ziel is None or not os.path.lexists(ziel.pfad):
         if fern_ort is not None and not ordnerlos_erlaubt:
             raise Abbruch(f"am Rechner {fern_ort} kein Ordner zu #{nr}; nichts geaendert")
@@ -4858,7 +4859,7 @@ def _ruhe_paare_ungelandet(naht, s, remote_paare):
             if naht.git("merge-base", "--is-ancestor", sha, "origin/main", erlaubt=(0, 1), cwd=s.haupt).returncode == 1}
 
 
-def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False):
+def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort=None):
     """B'7.3b (e) (V2, E7-20): `ruhen` fuer ein Ticket aus `ks-bau` (Papier-Ordner in `kalter-stern` und Code-Ordner im
     ks-bau-Klon). Gleiche Folge wie `ruhen()`, aber je Seite: (1) Vorpruefungen BEIDER Ordner vor jeder Wirkung,
     (2) sichern Papier zuerst, dann Code, `cwd` je Repo, (3) EIN Ruhe-Vermerk mit den Paaren beider Repos (Code-Paare
@@ -4871,6 +4872,10 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False):
             raise Abbruch(f"{s.art}: Repo {s.haupt} ist kein Git-Ordner; nichts geändert")
     vorhanden = [s for s in seiten if s.ordner is not None]
     if not vorhanden and not ordnerlos_erlaubt:
+        if fern_ort is not None:
+            # fern_lauf erkennt diesen Wortlaut und meldet _FernOrdnerFehlt
+            # an den Koordinator; nur er darf die Ordnerlos-Freigabe erteilen.
+            raise Abbruch(f"am Rechner {fern_ort} kein Ordner zu #{nr}; nichts geaendert")
         ordnerlos_pruefen(naht, nr, "ruhen")
     merker, gewartet, vorab = _WarteMerker(), None, None
     while True:
@@ -7369,7 +7374,13 @@ def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende"):
     """
     fern_sperre()                     # B'7.3 (b): vor klon_pfad und vor jeder Wirkung
     klon = klon_pfad(naht, umgebung)  # vor jeder Aenderung; bei Zweifel lauter Abbruch
-    sha = naht.git("merge-base", "HEAD", "origin/main").stdout.strip()
+    from ticket_sitzung import PAPIER_PROJEKT, _weg_herkunft
+    herkunft = naht.git("remote", "get-url", "origin").stdout
+    # klon_pfad waehlt kalter-stern (KS_KENNUNG), nie den ks-bau-Klon.
+    # Deshalb muss auch der lokale Vorfahr aus diesem Repo stammen.
+    commit_cwd = ({"cwd": Path(naht.grundkopie_pfad(PAPIER_PROJEKT))}
+                  if _weg_herkunft(herkunft) == "ks-bau" else {})
+    sha = naht.git("merge-base", "HEAD", "origin/main", **commit_cwd).stdout.strip()
     if not sha:
         raise Abbruch("Commit des Aufrufers nicht bestimmbar; nichts geaendert")
     namen = _fern_namen(funktionen)

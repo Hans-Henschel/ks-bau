@@ -5130,7 +5130,10 @@ def _cmd_landen(args, lauf):
     if res.status in ("LANDED", "NACHZUG_OFFEN"):
         # W2-E2: erst nach echter Landung (nicht im Probelauf, nicht bei gescheiterter Landung)
         _folge_uebersehen_schreiben(nr, stand.get("folge"), ordner)
-        if not stand["fremd"]:
+        # Zwei Seiten: die Code-Landung besitzt das Audit, Papier schreibt
+        # nur bei leerer Code-Seite. GELANDET-Wiederholungen enden oben.
+        if (ziel.rolle == "code" or (not stand["fremd"] and
+                (ziel.rolle != "papier" or lauf["seiten"]["code"] == "LEER"))):
             _fund_einordnungen_schreiben(nr, stand.get("audit_funde", []), ordner)
         _merge_nachlese(ordner)              # W2-E1: fail-soft, nach der Landung
     nach_rc = 0

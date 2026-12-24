@@ -181,7 +181,11 @@ class _FernNaht:
         self.befehle = []
 
     # V7: Fern-Lauf prueft jetzt Commit und Repo vor Versand; nur Systemgrenzen ersetzen.
+    # T7-74: neue lesende Herkunftsabfrage; diese Alt-Welt ist kalter-stern.
+    # Keine Assertion entfaellt: unbekannte Git-Aufrufe bleiben verboten.
     def git(self, *args, **kwargs):
+        if args == ("remote", "get-url", "origin"):
+            return SimpleNamespace(stdout="https://github.com/Hans-Henschel/kalter-stern.git")
         assert args == ("merge-base", "HEAD", "origin/main")
         return SimpleNamespace(stdout="a" * 40)
 
