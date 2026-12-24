@@ -1,0 +1,287 @@
+"""B'7.3c / T7-61..72: Ursachen gegen Wegwerf-Orte und Prozessgrenzen.
+Abhaengigkeiten: lastsicht, ticket_sitzung, die zwei Cockpit-Schreiber,
+ks_bau_a2_lauf, ks_bau_lauf_messung, secret_scan, graph_starter;
+Fixture-Papiere, Zaehlerlisten und deren Bestandstests. Weitere: leer.
+Faengt nicht: Linux-strace, volle Help-/collect-/tests-Probe, echtes gh.
+V1: die Audit-Probe braucht echte Kinder; 60 s aus bounded_execute (H6).
+"""
+import contextlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+from scripts import ks_bau_a2_lauf as a2
+from scripts import ks_bau_lauf_messung as m
+from test_ks_bau_lauf_messung import bounded_execute
+from start_hilfe import verborgen_kwargs
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_laufwerks_buchstaben_liest_nur_den_system_ort(tmp_path, monkeypatch):
+    """T7-61: ungebrauchte Wurzeln duerfen nicht einmal geprueft werden."""
+    import lastsicht
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path))
+    monkeypatch.delenv("KS_MAIN_ROOT", raising=False)
+    ohne = lastsicht._laufwerks_buchstaben()
+    koeder = str(tmp_path / "nicht-vorhanden")
+    monkeypatch.setenv("KS_MAIN_ROOT", koeder)
+    echt, zugriffe = os.path.isdir, []
+    def isdir(p):
+        zugriffe.append(os.fspath(p))
+        return echt(p)
+    monkeypatch.setattr(os.path, "isdir", isdir)
+    assert lastsicht._laufwerks_buchstaben() == ohne
+    assert koeder not in zugriffe
+
+
+def test_beispiel_papiere_haben_keine_toten_verweise_im_beispiel_ordner(tmp_path):
+    """T7-62: alle relativen Markdown-Ziele bleiben im kopierten Beispiel."""
+    a2.beispiel_bilden(ROOT / "tests/fixtures/bauplaene_testdaten", tmp_path)
+    fehler = []
+    for p in tmp_path.rglob("*.md"):
+        for link in re.findall(r"\]\(([^)]+)\)", p.read_text(encoding="utf-8")):
+            if re.match(r"[a-zA-Z]+:", link) or link.startswith("#"):
+                continue
+            ziel = (p.parent / link.split("#")[0]).resolve()
+            if not ziel.is_file() or tmp_path.resolve() not in ziel.parents:
+                fehler.append((p.name, link))
+    assert not fehler, fehler
+
+
+def _landen(tmp_path, monkeypatch, rolle, dateien):
+    """Echter _cmd_landen-Weg; unabh. Formtore/PR/gh sind Systemgrenzen.
+    Hier wird das Etikett nach LANDED, nicht der Form-/Transportweg geprueft.
+    """
+    import ticket_sitzung as ts
+    import rot_tor
+    ordner, steuer = tmp_path / "code", tmp_path / "steuer"
+    ordner.mkdir()
+    steuer.mkdir()
+    args = SimpleNamespace(nr="5464", beispiele_hans_go=None, nur_pruefen=False,
+                           tests=None, papier=rolle == "papier")
+    mp = monkeypatch.setattr
+    mp(ts, "basis", lambda a: tmp_path)
+    mp(ts, "_ablage", lambda: tmp_path / "ablage")
+    mp(ts, "_landeordner_suchen", lambda *a: ordner)
+    mp(ts, "_ist_ks_bau_ordner", lambda *a: rolle in ("code", "papier"))
+    mp(ts, "_ticket_lage", lambda *a: (False, 0))
+    mp(ts, "_landeziel", lambda *a, **k: SimpleNamespace(
+        rolle=rolle, projekt="ks-bau" if rolle == "code" else "fremd",
+        ordner=steuer if rolle == "papier" else ordner, steuer=steuer))
+    mp(ts, "papier_ordner_von", lambda *a: steuer)
+    mp(ts, "_seitenstand", lambda wm, ort, **k: "GELANDET" if rolle == "papier" and ort == ordner else "OFFEN")
+    mp(ts, "_uncommittet", lambda *a: [])
+    mp(ts, "_landeordner_pruefen", lambda *a: "ticket/5464-u4")
+    mp(ts, "_projekt_repo_erreichbar", lambda *a: None)
+    mp(ts, "_bau_repo", lambda: "o/ks-bau")
+    mp(ts, "_repo_von", lambda *a: "o/projekt")
+    def reihe(*a, **k):
+        a[5].update(konflikt=False, zaehler=0, uebergabe="Uebergabe.md")
+        yield ts.FORM_ENDE
+    mp(ts, "_pruefreihe", reihe)
+    mp(ts, "_papiere_landen", lambda *a: None)
+    mp(ts, "_ersatz_landen", lambda *a: [])
+    mp(ts, "_landestand_mangel", lambda *a: (None, None))
+    mp(rot_tor, "rot_tor_pruefen", lambda *a: (0, "Fake-Grenze"))
+    mp(ts, "_abschluss_baustein", lambda *a: None)
+    mp(ts, "git", lambda *a, **k: SimpleNamespace(stdout="\0".join(dateien) if a[0] == "diff" else "abc"))
+    mp(ts, "_pr_text", lambda *a: "PR")
+    mp(ts, "_pr_text_begrenzen", lambda text, *a, **k: text)
+    mp(ts, "_pr_lesen", lambda *a: None)
+    mp(ts, "_offene_prs_nachziehen", lambda *a: 0)
+    mp(ts, "_hauptordner", lambda *a: steuer)
+    mp(ts, "_pr_landen_mit_vortest", lambda *a, **k: SimpleNamespace(status="LANDED", message="Fake", pr="1"))
+    for name in ("_issue_kommentar", "_folge_uebersehen_schreiben", "_fund_einordnungen_schreiben",
+                 "_merge_nachlese", "_board_abgleich", "_ersatz_kommentare"):
+        mp(ts, name, lambda *a, **k: None)
+    mp(ts, "_zustand_landen", lambda *a: [])
+    mp(ts, "_landen_zeile", lambda *a, **k: "Landung")
+    mp(ts, "_landestand_zeile", lambda *a: "Stand")
+    mp(ts, "_nach_landen", lambda *a: 0)
+    aufrufe = []
+    mp(ts, "_praxis_nach_landung", lambda *a: aufrufe.append(a))
+    assert ts._cmd_landen(args, {}) == 0
+    return aufrufe, ordner, steuer
+
+
+@pytest.mark.parametrize("dateien", [["neu.py"], ["nur.md"]])
+def test_landen_code_seite_ks_bau_setzt_marke_art_code(tmp_path, monkeypatch, dateien):
+    """T7-63: code-Rolle verlangt auch fuer reines Markdown art=code."""
+    aufrufe, ordner, _ = _landen(tmp_path, monkeypatch, "code", dateien)
+    assert aufrufe == [(ordner, "5464", "code")]
+
+
+@pytest.mark.parametrize("rolle", ["werkstueck", "papier", "alt"])
+def test_landen_fremd_projekt_und_papier_seite_behalten_art_papier(tmp_path, monkeypatch, rolle):
+    """T7-64: Fremd/Papier bleiben im Steuer-Ort; alt behaelt praxis_art."""
+    aufrufe, ordner, steuer = _landen(tmp_path, monkeypatch, rolle, ["nur.md"])
+    assert aufrufe == [(ordner if rolle == "alt" else steuer, "5464", "papier")]
+
+
+@pytest.mark.parametrize("skript", ["uebersetzer", "detailseiten"])
+def test_neu_behobene_zugriffe_lesen_den_papier_ort(tmp_path, monkeypatch, skript):
+    """T7-65: echte Schreibwege loesen KS_PAPIER_ROOT erst bei Nutzung auf."""
+    papier = tmp_path / "papier"
+    papier.mkdir()
+    if skript == "uebersetzer":
+        import cockpit_uebersetzer as ue
+        monkeypatch.setattr(ue, "BELEG_ORDNER", None)
+        monkeypatch.setattr(ue, "ausgabeort", lambda: tmp_path / "ausgabe")
+        monkeypatch.setattr(ue, "lauf_sperre", lambda *a: contextlib.nullcontext())
+        monkeypatch.setattr(ue, "_lauf", lambda *a: [])
+        monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
+        assert ue.main(["--stichprobe", "handgriff", "--anzahl", "1"]) == 0
+        assert (papier / "docs" / "belege" / "cockpit_w15" / "stichprobe_handgriff.json").is_file()
+    else:
+        # Browser/Glance sind externe Grenzen. Leere Messmenge bleibt rot,
+        # treibt aber den echten Bericht-Schreibweg bis zum mkstemp-Ziel.
+        import types
+        api = types.ModuleType("playwright.sync_api")
+        api.sync_playwright = lambda: contextlib.nullcontext()
+        monkeypatch.setitem(sys.modules, "playwright.sync_api", api)
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+        monkeypatch.setattr(sys, "argv", ["messung_detailseiten.py"])
+        modul = runpy.run_path(str(ROOT / "tools/cockpit/messung_detailseiten.py"))
+        live = tmp_path / "live"
+        live.mkdir()
+        (live / "halte.json").write_text("{}", encoding="utf-8")
+        fn = modul["main"]
+        # Auch der alte, falsche Repo-Schreibort ist ein Wegwerf-Ort (H5).
+        code = tmp_path / "code"
+        (code / "tools/cockpit/assets").mkdir(parents=True)
+        monkeypatch.setitem(fn.__globals__, "ROOT", code)
+        monkeypatch.setitem(fn.__globals__, "LIVE", live)
+        monkeypatch.setitem(fn.__globals__, "STAENDE", [])
+        monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
+        assert fn() == 1
+        assert len(list((papier / "docs" / "belege" / "cockpit_w14").glob("messung_detailseiten-*.md"))) == 1
+
+
+def _hook(tmp_path):
+    """Echter Hook ohne globale Installation; Ereignisse explizit getrieben."""
+    code = tmp_path / "klon"
+    code.mkdir()
+    cfg = dict(log=str(tmp_path / "hook.jsonl"), blocked=[str(code / p) for p in m.BLOCKED_DIRS],
+               code_root=str(code), secrets=[], writable=str(tmp_path), owned=[],
+               probe="help", command=[], help_guard=True, hook_dir=str(tmp_path), patterns=list(m.PATTERNS))
+    ns = {"__name__": "test_hook"}
+    # Nur die irreversible Registrierung ersetzen, nicht die audit-Entscheidung.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("KS_PROBE_CONFIG", json.dumps(cfg))
+        mp.setattr(sys, "addaudithook", lambda f: None)
+        mp.setattr(__import__("atexit"), "register", lambda f: None)
+        exec(m.HOOK, ns)
+    return ns, code
+
+
+@pytest.mark.parametrize("text", [False, True])
+@pytest.mark.parametrize("prefix", [[], ["-C", "ein ordner"]])
+@pytest.mark.parametrize("befehl", [["rev-parse", "--show-toplevel"], ["worktree", "list", "--porcelain"]])
+def test_help_sperre_erlaubt_die_zwei_lesenden_git_aufrufe(tmp_path, text, prefix, befehl):
+    """T7-66: Liste und Windows-Kommandozeile, optional -C."""
+    import subprocess
+    ns, _ = _hook(tmp_path)
+    argv = ["git", *prefix, *befehl]
+    try:
+        ns["audit"]("subprocess.Popen", ("git", subprocess.list2cmdline(argv) if text else argv, None, None))
+    finally:
+        os.close(ns["fd"])
+
+
+@pytest.mark.parametrize("argv", [["git", "status"], ["git", "worktree", "add", "x"],
+    ["git", "-c", "a=b", "rev-parse", "HEAD"], ["git", "rev-parse", "--output=x", "HEAD"],
+    ["git", "worktree", "list", "--expire=now"], ["anderes", "rev-parse"],
+    ["git", "rev-parse", "--help"], ["git", "worktree", "list", "--help"]])
+@pytest.mark.parametrize("text", [False, True])
+def test_help_sperre_bleibt_fuer_jeden_anderen_prozess(tmp_path, argv, text):
+    """T7-67: keine generelle git-/Programm-Ausnahme oder Fremdoptionen."""
+    import subprocess
+    ns, _ = _hook(tmp_path)
+    try:
+        with pytest.raises(PermissionError, match="Kindprogramm"):
+            ns["audit"]("subprocess.Popen", (argv[0], subprocess.list2cmdline(argv) if text else argv, None, None))
+        with pytest.raises(PermissionError):
+            ns["audit"]("subprocess.Popen", ("anderes", ["git", "rev-parse", "HEAD"], None, None))
+    finally:
+        os.close(ns["fd"])
+
+
+def test_regeln_im_klon_kein_treffer_ausserhalb_treffer(tmp_path):
+    """T7-68: nur der eigene regeln-Teilbaum ist Produkt, fremde Kopie nicht."""
+    ns, code = _hook(tmp_path)
+    try:
+        ns["audit"]("open", (str(code / "regeln" / "x"), "r", 0))
+        for pfad in (tmp_path / "fremd" / "regeln" / "x", code / "fremde-kopie" / "regeln" / "x"):
+            with pytest.raises(PermissionError, match="sperrt Zugriff"):
+                ns["audit"]("open", (str(pfad), "r", 0))
+        assert len([r for r in m._rows(tmp_path / "hook.jsonl") if r["kind"] == "hit"]) == 2
+    finally:
+        os.close(ns["fd"])
+
+
+def test_help_netz_loopback_erlaubt_fremde_adresse_gesperrt(tmp_path):
+    """T7-69: lokale Imports/Dienste moeglich, externe Adresse gesperrt."""
+    ns, _ = _hook(tmp_path)
+    try:
+        for event in ("socket.bind", "socket.connect", "socket.getaddrinfo"):
+            for host in ("127.0.0.1", "::1", "localhost"):
+                ns["audit"](event, (host, 80) if event == "socket.getaddrinfo" else (None, (host, 80)))
+            with pytest.raises(PermissionError, match="network-guard"):
+                ns["audit"](event, ("192.0.2.1", 80) if event == "socket.getaddrinfo" else (None, ("192.0.2.1", 80)))
+    finally:
+        os.close(ns["fd"])
+
+
+def test_help_von_secret_scan_und_graph_starter_exit_0_ausserhalb_eines_ticket_ordners(tmp_path):
+    """T7-70: beide Help-Huellen unter echtem Effekt-Hook, neutraler leerer cwd."""
+    probes = [("help", [sys.executable, str(ROOT / "scripts" / (s + ".py")), "--help"])
+              for s in ("secret_scan", "graph_starter")]
+    result = m.run_probes(probes, [], tmp_path / "logs", ROOT, execute=bounded_execute)
+    assert result["denied"] == 0, result
+    assert result["failed_commands"] == 0, result
+    assert result["exit_code"] == 0, result
+
+
+def test_umgebung_entfernt_github_step_summary(tmp_path, monkeypatch):
+    """T7-71: geerbtes GitHub-Schreibziel wird explizit entfernt."""
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    for job in ("mess", "koeder"):
+        assert a2.umgebung(job, str(ROOT), str(tmp_path), "/ks-koeder-werkstatt-test")["GITHUB_STEP_SUMMARY"] is None
+
+
+def test_erzeugnis_schritt_ist_erste_probe_des_mess_jobs(tmp_path, monkeypatch):
+    """T7-72: erste A2-Probe unter gleichem Runner, drei echte Erzeugnisse im Klon.
+    Kein collect/tests-Lauf: nur diese erste Probe wird ausgefuehrt.
+    """
+    klon, papier = tmp_path / "klon", tmp_path / "papier"
+    klon.mkdir()
+    papier.mkdir()
+    (klon / "agents").mkdir()
+    # Wurzel-Vertrag verlangt einen eigenen Git-Bestand; 30 s H6-Sicherung.
+    subprocess.run(["git", "init", str(klon)], check=True, capture_output=True,
+                   stdin=subprocess.DEVNULL, timeout=30, **verborgen_kwargs())
+    shutil.copytree(ROOT / "scripts", klon / "scripts", ignore=shutil.ignore_patterns("__pycache__", "regeln_lagen.json"))
+    shutil.copytree(ROOT / "regeln", klon / "regeln", ignore=shutil.ignore_patterns("MEMORY.md", "_archive"))
+    shutil.copy2(ROOT / "utils.py", klon / "utils.py")
+    monkeypatch.setattr(a2, "hook_aufrufe", lambda *a, **k: [])
+    monkeypatch.setattr(a2, "huellen_mit_verworfenem_stderr", lambda *a: {})
+    menge = a2.proben("mess", str(klon), str(papier), str(tmp_path / "koeder"))
+    erste = menge[0]
+    assert erste["name"] == "erzeugnisse"
+    assert menge[1]["name"] == "messen"
+    env = dict(os.environ)
+    env.update(KS_PAPIER_ROOT=str(papier), KS_SYSTEM_ORT=str(tmp_path), PYTHONIOENCODING="utf-8")
+    env.pop("KS_MAIN_ROOT", None)
+    antwort = a2._starte(erste, env)
+    assert antwort == 0, antwort
+    assert (klon / "regeln" / "MEMORY.md").is_file()
+    assert (klon / "scripts" / "regeln_lagen.json").is_file()
+    assert (papier / "docs" / "referenz" / "REFERENZ_Regelkarte-Uebersicht.md").is_file()

@@ -1,6 +1,6 @@
 # KONZEPT — I-Beleg-Heimat (Check 17 befolgbar machen)
 
-**Stand:** 2026-07-12 (Initiative 3/3 abgeschlossen) · **Bauplan:** [BAUPLAN_Beleg_Heimat.md](../../../_archive/plan/bauplaene/BAUPLAN_Beleg_Heimat.md)
+**Stand:** 2026-07-12 (Initiative 3/3 abgeschlossen) · **Bauplan:** [BAUPLAN_Beleg_Heimat.md](PLAN_W-PR2-R1.md)
 
 > ⚠ **Test-Anker, nicht verschieben ohne Nachzug.** Dieses Konzept ist tech-frei und liegt als Testdatei hier; der Dogfood-Selbsttest des Hygiene-Wächters lädt genau diese Datei direkt (streng, ohne Papier-Auflösung), um zu beweisen, dass der strenge Pfad an einem echten Fall 0 Treffer liefert. Fehlt die Datei, meldet der Selbsttest rot.
 
@@ -68,4 +68,4 @@ Zugleich ist der Wächter **nicht** einfach „zu streng": Er setzt eine bewusst
 
 Ein Konzept könnte theoretisch **dauerhaft** ohne Bauplan bleiben und so als Technik-Deponie missbraucht werden (Weg-2-Duldung greift unbegrenzt). Bewertung: gering — praktisch bekommt jede Bau-reife Initiative einen Bauplan (Pflicht vor Bau), und der Fahrplan macht bauplan-lose Konzepte sichtbar. Mögliche spätere Härtung (eigenes Go): Alters-Nudge für Konzepte, die lange technisch **und** bauplan-los bleiben. Vorerst bewusst nicht gebaut.
 
-> **Technische Belege zu diesem Konzept** (betroffene Prüf-/Tor-Stellen, Marker-Zählungen, Migrations-Fundstellen): **[BAUPLAN_Beleg_Heimat.md](../../../_archive/plan/bauplaene/BAUPLAN_Beleg_Heimat.md), Ebene B.** — dieses Konzept bleibt bewusst tech-frei (dogfood der eigenen Regel).
+> **Technische Belege zu diesem Konzept** (betroffene Prüf-/Tor-Stellen, Marker-Zählungen, Migrations-Fundstellen): **[BAUPLAN_Beleg_Heimat.md](PLAN_W-PR2-R1.md), Ebene B.** — dieses Konzept bleibt bewusst tech-frei (dogfood der eigenen Regel).

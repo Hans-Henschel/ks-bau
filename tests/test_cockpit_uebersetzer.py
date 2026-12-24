@@ -17,7 +17,7 @@ W15 E2 Vertrag (vom Plan offen gelassene Namen, hier festgelegt)
     adapter_starten(argv) -> subprocess.CompletedProcess  # einzige Prozess-Grenze, keine Stoppuhr
       argv = [sys.executable, <Repo>/scripts/cli_adapter.py, "run", ...] ; stdout = Huelle des Adapters
     antwort_lesen(raw_output, ids) -> {id: kurz}  # nur gueltige Eintraege, sonst {}
-    BELEG_ORDNER: Path = <Repo>/docs/belege/cockpit_w15 ; Datei stichprobe_<sorte>.json
+    BELEG_ORDNER: Path | None = explizites Ziel oder Papier-Ort bei Nutzung; Datei stichprobe_<sorte>.json
   Prompt-Bloecke: <<<EINTRAG id=e1>>> Rohtext <<<ENDE>>>
   Sammler-Dateien: <Ausgabeort>/assets/daten/<quelle>.json, Nutzdaten unter "daten"
   Lauf-Zeile: aufrufe, eintraege (gesendete), dauer_s, fehler (Liste von str);
@@ -439,7 +439,8 @@ def test_stichprobe_weg(welt):
 
 def test_stichprobe_weg_beleg_ordner_im_repo():
     ue = importlib.import_module("cockpit_uebersetzer")
-    assert Path(ue.BELEG_ORDNER) == ROOT / "docs/belege/cockpit_w15"
+    # E7-27: ohne explizites Ziel erst bei Nutzung am Papier-Ort aufloesen (T7-65).
+    assert ue.BELEG_ORDNER is None
 
 
 # Attrappen-Token erst zur Laufzeit zusammengesetzt, damit kein Muster im Repo steht.

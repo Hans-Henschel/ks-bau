@@ -19,9 +19,11 @@ from cockpit_erzeuger import atomar, ausgabeort, lauf_sperre
 from hooks.checks.secret import _is_secret
 from secret_scan import scan_text
 from start_hilfe import verborgen_kwargs
+import wurzeln
 
 ROOT = Path(__file__).resolve().parents[1]
-BELEG_ORDNER = ROOT / "docs/belege/cockpit_w15"
+# None = erst beim Schreiben aufloesen; Tests koennen ein ausdrueckliches Ziel setzen.
+BELEG_ORDNER = None
 # W15 Technik / W9 B6: 8/8/7/7 erfolgreich; groessere Stapel ungemessen.
 STAPEL = 8
 # W15 Technik / W9 zahlen.txt: laengste Antwort 109-112 Zeichen;
@@ -468,8 +470,10 @@ def main(argv=None):
             # ersetzen niemals den Beleg einer bereits geprueften Freigabe.
             if belege is not None and not zeile["fehler"]:
                 try:
-                    BELEG_ORDNER.mkdir(parents=True, exist_ok=True)
-                    atomar(BELEG_ORDNER / f"stichprobe_{args.stichprobe}.json",
+                    beleg_ordner = (Path(wurzeln.papier_basis()) / wurzeln.REL_BELEGE / "cockpit_w15"
+                                    if BELEG_ORDNER is None else Path(BELEG_ORDNER))
+                    beleg_ordner.mkdir(parents=True, exist_ok=True)
+                    atomar(beleg_ordner / f"stichprobe_{args.stichprobe}.json",
                            json.dumps({"modell": kurz.MODELL,
                                        "prompt_fassung": kurz.PROMPT_FASSUNG,
                                        "eintraege": belege, "lauf": zeile}, ensure_ascii=False) + "\n")

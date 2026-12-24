@@ -815,7 +815,8 @@ def _laufwerks_buchstaben() -> str:
     aus ``wurzeln``; Buchstaben sortiert, ohne Doppelte; leer -> nur C:)."""
     import laufwerke  # noqa: PLC0415  (lazy: Modul-Import bleibt leicht)
     import wurzeln  # noqa: PLC0415  (lazy: Git-Standort-Lauf erst hier)
-    lws = laufwerke.laufwerke_fuer(wurzeln.systemorte().system_ort)
+    env = {k: v for k, v in os.environ.items() if k in wurzeln.ENV_SYSTEM_ORT}
+    lws = laufwerke.laufwerke_fuer(wurzeln.systemorte(env=env).system_ort)
     return "".join(sorted({lw.rstrip(":").upper() for lw in lws if lw})) or "C"
 
 

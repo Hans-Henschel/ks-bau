@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import cockpit_quellen as cq
 from start_hilfe import verborgen_kwargs
+import wurzeln
 
 # Pfade aus Messung E2 / Auftrag E3; Repo relativ zum Skript, Live nur Lesequelle.
 LIVE = Path(os.environ['LOCALAPPDATA']) / 'ks-bau/cockpit'
@@ -252,7 +253,7 @@ def main():
                 z.append(f'| {name} | {slug} | {vals} |')
     ausgabe = AUS
     if ausgabe is None:
-        ordner = ROOT / 'docs/belege/cockpit_w14'
+        ordner = Path(wurzeln.papier_basis()) / wurzeln.REL_BELEGE / 'cockpit_w14'
         ordner.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(prefix='messung_detailseiten-', suffix='.md', dir=ordner)
         os.close(fd)

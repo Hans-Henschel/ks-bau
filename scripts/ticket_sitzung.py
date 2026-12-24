@@ -5141,7 +5141,10 @@ def _cmd_landen(args, lauf):
             and abschluss and stand.get("aktivierung")):
         _aktivierung_abnehmen(nr)
     if res.status == "LANDED":
-        if stand["fremd"] or ziel.rolle == "papier":
+        if ziel.rolle == "code":
+            # Die Code-Seite braucht immer die Code-Marke, auch bei nur Markdown (E7-26).
+            _praxis_nach_landung(ordner, nr, "code")
+        elif stand["fremd"] or ziel.rolle == "papier":
             # #3236/B'4: die Skripte und die Uebergabe liegen im Steuer-Ordner.
             _praxis_nach_landung(steuer, nr, "papier")
         else:

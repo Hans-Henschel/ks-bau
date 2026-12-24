@@ -191,7 +191,8 @@ def umgebung(job, klon, beispiel=None, koeder=None):
     _pruefe_job(job, beispiel, koeder)
     # U3 a7: ohne `KS_START_DIR` legt `startkoordination.ordner()` auf Linux `C:\ProgramData/ks_startkoordination`
     # relativ zum `cwd` an; hier liegt der Zustand unter der Hook-Ablage (erlaubter Praefix, nie unter dem Koeder).
-    ablage = {"KS_RUHIG_DIR": hook_ablage(job, klon, beispiel) + "/ruhig",
+    ablage = {"GITHUB_STEP_SUMMARY": None,  # E7-30: kein geerbtes GitHub-Schreibziel der Proben
+              "KS_RUHIG_DIR": hook_ablage(job, klon, beispiel) + "/ruhig",
               "KS_EINORDNUNG_WAECHTER_PROTOKOLL": waechter_protokoll(job, klon, beispiel),
               "KS_START_DIR": hook_ablage(job, klon, beispiel) + "/start"}
     if job == "koeder":
@@ -407,6 +408,12 @@ def proben(job, klon, beispiel=None, koeder=None, python=None, settings=None):
                           ergebnis_datei=datei) if job == "mess"
              else probe_bilden("zaehler", "messlatte", [python, messlatte, "zaehler", "--wurzel", klon, "--result-file", datei],
                                ergebnis_datei=datei)]
+    if job == "mess":
+        # Eigene erste Probe im selben strace-/Runner-Protokoll wie messen.
+        # Kein ungemessener Vorschritt; nur die drei ignorierten Erzeugnisse.
+        erzeugen = "import regeln_index; regeln_index.stelle_erzeugnisse_bereit()"
+        argv = [python, "-c", "import sys; sys.path.insert(0, %r); %s" % (skripte, erzeugen)]
+        liste.insert(0, probe_bilden("erzeugnisse", "erzeugnisse", argv))
     settings = Path(settings or Path(klon) / ".claude" / "settings.json")
     # Huellen-Text und Einstellungen stammen aus demselben Baum (Einstellungen -> `.claude/..` -> Baum-Wurzel).
     huellen = huellen_mit_verworfenem_stderr(settings.parent.parent / "scripts" / "hooks")

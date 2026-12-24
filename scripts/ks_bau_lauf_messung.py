@@ -42,9 +42,9 @@ _PAPIER_ARTEN = ("vorhaben", "befunde", "belege")
 _PAPIER_ORDNER = tuple(_DOCS + "/" + art for art in _PAPIER_ARTEN)
 _ARCHIV = "_archive"
 
-# Wert: sechs Papier-/Laufzeit-Praefixe; Quelle: Brief 3543 Schritt 2.
+# Wert: fuenf Papier-/Laufzeit-Praefixe; Quelle: B'7.3c (g), regeln ist Produkt.
 # Konsequenz: Code darf geladen werden, Werkstatt-Daten duerfen es nicht.
-BLOCKED_DIRS = (*_PAPIER_ORDNER, "regeln", _ARCHIV, "_runtime")
+BLOCKED_DIRS = (*_PAPIER_ORDNER, _ARCHIV, "_runtime")
 # Wert: zwoelf Muster; Quelle: elf aus Abnahme A2 + regeln aus R2/E4
 # (fremde Werkstatt-Kopie unter Temp). Konsequenz: auch Zugriffe auf
 # andere Werkstatt-Kopien unter Temp sind rot. Nur der Code-Ort selbst (nicht
@@ -165,6 +165,41 @@ def start_kennung(env):
         env["KS_PROBE_START_TOKEN"] = token
     return token
 
+def lesendes_git(event, args):
+    # E7-30: nur diese beiden Git-Abfragen, keine globalen -c/--exec-path-
+    # Optionen oder unbekannten Unteroptionen (z.B. --output/--help).
+    if event != "subprocess.Popen":
+        return False
+    executable, argv, cwd, env = args
+    if isinstance(argv, str):
+        lexer = shlex.shlex(argv, posix=False)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        words = [w.strip('"') for w in lexer]
+    else:
+        words = [os.fsdecode(w) for w in argv]
+    if not words:
+        return False
+    program = words[0] if executable is None else os.fsdecode(executable)
+    if os.path.basename(program.replace("\\", "/")).lower() not in ("git", "git.exe"):
+        return False
+    if norm(shutil.which(program) or program) != norm(shutil.which(words[0]) or words[0]):
+        return False
+    tail = words[1:]
+    if tail[:1] == ["-C"]:
+        if len(tail) < 3 or not tail[1] or tail[1].startswith("-"):
+            return False
+        tail = tail[2:]
+    if tail[:2] == ["worktree", "list"]:
+        return all(w in ("--porcelain", "-z", "-v", "--verbose") for w in tail[2:])
+    if tail[:1] == ["rev-parse"]:
+        allowed = {"--show-toplevel", "--git-common-dir", "--git-dir", "--absolute-git-dir",
+                   "--path-format=absolute", "--path-format=relative", "--show-prefix",
+                   "--abbrev-ref", "--verify", "--quiet", "-q", "--is-inside-work-tree",
+                   "--is-bare-repository", "--is-inside-git-dir", "--show-cdup"}
+        return all(not w.startswith("-") or w in allowed for w in tail[1:])
+    return False
+
 def process_start(event, args):
     # CPython audit_events.html: Popen(executable,args,cwd,env),
     # spawn(mode,file,args,env), exec/posix_spawn(path,args,env).
@@ -239,10 +274,11 @@ def audit(event, args):
         local.busy = True
         try:
             safe, unsafe_python = process_start(event, args)
+            git_read = lesendes_git(event, args)
         finally:
             local.busy = False
         if (unsafe_python or cfg["help_guard"]
-                and (event != "subprocess.Popen" or not safe)):
+                and (event != "subprocess.Popen" or not (safe or git_read))):
             emit(dict(kind="denied", event=event, reason="process-guard",
                       path=event))
             raise PermissionError("KS-Probe verweigert ungeprueftes Kindprogramm")
@@ -250,12 +286,13 @@ def audit(event, args):
     network = event in ("socket.connect", "socket.bind", "socket.getaddrinfo",
                         "socket.gethostbyname", "socket.gethostbyaddr", "socket.sendto",
                         "socket.sendmsg")
-    if network and not cfg["help_guard"]:
+    if network:
         address = args[1] if event in ("socket.connect", "socket.bind", "socket.sendto",
                                        "socket.sendmsg") else args[0]
         host = address[0] if isinstance(address, tuple) else address
-        # Collection/Test darf lokale Test-Server pruefen, nicht nach aussen
-        # senden. --help bleibt auch fuer Loopback strikt netzfrei (R2/E1).
+        # Auch --help braucht Loopback: urllib3 prueft IPv6 per bind,
+        # build fragt lokales Prometheus. A2 misst Pfade, nicht lokales Netz;
+        # fremde Adressen bleiben in jeder Probe gesperrt (E7-30).
         if host in ("127.0.0.1", "::1", "localhost"):
             return
     if (network
@@ -314,7 +351,8 @@ def audit(event, args):
             checked = (candidate[len(code_root):]
                        if under(candidate, code_root) else candidate)
             pattern_hits.update("pattern:" + s for s in cfg["patterns"]
-                                if pattern_matches(checked.lower(), s))
+                                if not (s == "regeln" and under(candidate, code_root + "/regeln"))
+                                and pattern_matches(checked.lower(), s))
         matches = sorted(pattern_hits) + matches
         writing = mutation
         if event == "open":

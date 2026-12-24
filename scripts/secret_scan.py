@@ -856,6 +856,10 @@ def cmd_bestand(argv):
 
 
 def main():
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        print("secret_scan.py [bestand [Optionen]]\n"
+              "Ohne Argument: Commit-Riegel; bestand --help: Bestands-Scan.")
+        return 0
     if len(sys.argv) > 1:
         if sys.argv[1] != "bestand":
             sys.stderr.write("secret-scan: unbekannter Unterbefehl %r "

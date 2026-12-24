@@ -3526,6 +3526,9 @@ def build_stopp_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv in (["--help"], ["-h"]):
+        build_parser().print_help()
+        return 0
     if argv and argv[0] == _LAUF_INTERN:
         return _lauf_intern(argv[1:])
     if argv and argv[0] in ("status", "stopp"):

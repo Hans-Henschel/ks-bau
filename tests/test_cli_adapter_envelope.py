@@ -38,6 +38,8 @@ def test_pi_named_fail_closed_reasons():
 def _heim_ohne_opencode_einstellung(tmp_path_factory, monkeypatch):
     """W-LADELAST-1: opencode-Laeufe lesen die globale opencode-Einstellung —
     hier zeigt das Heim auf einen leeren Ordner, nie auf die echte Datei."""
+    # E7-30: die Messprobe startet neutral; Adapter-Vertraege brauchen den Code-Baum.
+    monkeypatch.chdir(os.path.dirname(_SCRIPTS))
     heim = tmp_path_factory.mktemp("heim_ohne_opencode")
     monkeypatch.setattr(ca, "_opencode_global_dir",
                         lambda: heim / ".config" / "opencode", raising=False)
