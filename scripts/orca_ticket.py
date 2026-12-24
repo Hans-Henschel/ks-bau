@@ -4957,6 +4957,7 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
     marke_ab = _ruhe_marke_ab(naht, nr, lage)                                       # W2
     fortsetzung = fertig and not lage.hat_marke
     vorab, geraeumt, registrierungen = None, set(), []
+    entfernte_reste = set()  # W5 kann mitten in einer Seite erneut warten.
 
     def stand():
         weg = [s for s in vorhanden if not os.path.lexists(s.ordner)]
@@ -4976,11 +4977,14 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
                     namen = {l: n for l, n, _ in sich[s.art] if l}
                     if s.ordner is None:
                         for e in reste:
+                            if e["id"] in entfernte_reste:
+                                continue
                             if (norm(e["path"]) == norm(papier.soll)) == (s.art == "papier"):
                                 _orca_rest_raeumen(
                                     naht, nr, e, vorbereitet="Marke ab, Zweig gesichert",
                                     arbeitet=lambda: _ruhe_w5_lesen(
                                         naht, nr, arbeit_pfade, marke_ab, stand, belege=belege))
+                                entfernte_reste.add(e["id"])
                         _ruhe_registrierung_austragen(naht, s)
                         registrierungen.append(f"{s.art}-Git-Eintrag geprueft/ausgetragen")
                     else:

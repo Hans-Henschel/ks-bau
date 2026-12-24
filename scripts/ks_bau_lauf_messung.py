@@ -175,13 +175,17 @@ def lesendes_git(event, args):
         lexer = shlex.shlex(argv, posix=False)
         lexer.whitespace_split = True
         lexer.commenters = ""
-        words = [w.strip('"') for w in lexer]
+        tokens = (w.strip('"') for w in lexer)
     else:
-        words = [os.fsdecode(w) for w in argv]
-    if not words:
-        return False
-    program = words[0] if executable is None else os.fsdecode(executable)
-    if os.path.basename(program.replace("\\", "/")).lower() not in ("git", "git.exe"):
+        tokens = (os.fsdecode(w) for w in argv)
+    try:
+        first = next(tokens, "")
+        program = first if executable is None else os.fsdecode(executable)
+        if os.path.basename(program.replace("\\", "/")).lower() not in ("git", "git.exe"):
+            return False
+        words = [first, *tokens]
+    except ValueError:
+        # Nicht zerlegbarer Windows-Text ist keine belegte Git-Leseausnahme.
         return False
     if norm(shutil.which(program) or program) != norm(shutil.which(words[0]) or words[0]):
         return False
@@ -274,7 +278,7 @@ def audit(event, args):
         local.busy = True
         try:
             safe, unsafe_python = process_start(event, args)
-            git_read = lesendes_git(event, args)
+            git_read = cfg["help_guard"] and lesendes_git(event, args)
         finally:
             local.busy = False
         if (unsafe_python or cfg["help_guard"]

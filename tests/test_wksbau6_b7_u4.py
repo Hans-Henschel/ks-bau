@@ -407,3 +407,151 @@ def test_erzeugnis_schritt_ist_erste_probe_des_mess_jobs(tmp_path, monkeypatch):
     assert (klon / "regeln" / "MEMORY.md").is_file()
     assert (klon / "scripts" / "regeln_lagen.json").is_file()
     assert (papier / "docs" / "referenz" / "REFERENZ_Regelkarte-Uebersicht.md").is_file()
+
+
+@pytest.mark.parametrize("skript", ["uebersetzer", "detailseiten"])
+@pytest.mark.parametrize("fehlerart", ["wurzel", "mkdir"])
+def test_uebersetzer_prueft_papier_ort_vor_den_modell_aufrufen(tmp_path, monkeypatch, capsys, skript, fehlerart):
+    """T7-77: unbrauchbarer Beleg-Ort bricht kontrolliert VOR teurer Arbeit ab.
+    Naechster Test T7-65 prueft nur erfolgreiches Schreiben, nicht Fehler/Reihenfolge.
+    Faengt nicht: echtes Modell, Browser oder Linux.
+    """
+    import cockpit_uebersetzer as ue
+    papier = tmp_path / "papier"
+    if fehlerart == "mkdir":
+        papier.mkdir()
+        (papier / "docs").write_text("kein Ordner", encoding="utf-8")
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
+    aufrufe = []
+    if skript == "uebersetzer":
+        monkeypatch.setattr(ue, "BELEG_ORDNER", None)
+        monkeypatch.setattr(ue, "ausgabeort", lambda: tmp_path / "ausgabe")
+        monkeypatch.setattr(ue, "lauf_sperre", lambda *a: contextlib.nullcontext())
+        monkeypatch.setattr(ue, "_lauf", lambda *a: aufrufe.append("modell") or [])
+        rc = ue.main(["--stichprobe", "handgriff", "--anzahl", "1"])
+    else:
+        import types
+        api = types.ModuleType("playwright.sync_api")
+        api.sync_playwright = lambda: aufrufe.append("browser") or contextlib.nullcontext()
+        monkeypatch.setitem(sys.modules, "playwright.sync_api", api)
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+        monkeypatch.setattr(sys, "argv", ["messung_detailseiten.py"])
+        fn = runpy.run_path(str(ROOT / "tools/cockpit/messung_detailseiten.py"))["main"]
+        live, code = tmp_path / "live", tmp_path / "code"
+        live.mkdir()
+        (live / "halte.json").write_text("{}", encoding="utf-8")
+        (code / "tools/cockpit/assets").mkdir(parents=True)
+        for k, v in {"ROOT": code, "LIVE": live, "STAENDE": []}.items():
+            monkeypatch.setitem(fn.__globals__, k, v)
+        rc = fn()
+    assert rc == 1
+    assert aufrufe == [], "Beleg-Ort muss vor Modell/Browser geprueft werden"
+    assert "Beleg nicht schreibbar:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("help_guard", [False, True])
+@pytest.mark.parametrize("program", ["anderes", "git"])
+def test_help_sperre_git_pruefung_stuerzt_an_fremder_befehlszeile_nicht_ab(tmp_path, monkeypatch, help_guard, program):
+    """T7-78: Windows-Text mit offener Quote: kein Parser-Absturz, Help bleibt zu.
+    T7-67 hat nur korrekt zerlegbare Zeilen; kein echtes Orca/Linux.
+    """
+    ns, _ = _hook(tmp_path)
+    ns["cfg"]["help_guard"] = help_guard
+    try:
+        # Erstes Argument vollstaendig, spaeteres Argument Windows-gueltig,
+        # fuer shlex jedoch unvollstaendig. process_start liest nur bis arg.
+        argv = program + ' arg "offen'
+        if not help_guard:
+            def verboten(*a):
+                pytest.fail("Git-Ausnahme darf ausserhalb help nicht geprueft werden")
+            monkeypatch.setitem(ns, "lesendes_git", verboten)
+        if help_guard:
+            with pytest.raises(PermissionError, match="Kindprogramm"):
+                ns["audit"]("subprocess.Popen", (program, argv, None, None))
+        else:
+            ns["audit"]("subprocess.Popen", (program, argv, None, None))
+        assert ns["lesendes_git"]("subprocess.Popen", (program, argv, None, None)) is False if help_guard else True
+    finally:
+        os.close(ns["fd"])
+
+
+def test_ruhen_ks_bau_raeumt_orca_rest_nach_warten_nicht_doppelt(tmp_path, monkeypatch):
+    """T7-79: zwei Reste derselben Seite, zweites rm wartet einmal.
+    Echter ruhen_ks_bau/_orca_rest_raeumen-Weg, Git/Orca sind Grenzen.
+    T7-53 prueft einen neuen Aufruf nach ganzer Teilseite, nicht W5-Wiederlauf.
+    Faengt nicht: echtes Orca, Modell, Linux.
+    """
+    import orca_ticket as ot
+    seiten = []
+    for art in ("papier", "code"):
+        haupt = tmp_path / art
+        (haupt / ".git").mkdir(parents=True)
+        seiten.append(SimpleNamespace(art=art, haupt=haupt, ordner=None,
+                                      soll=tmp_path / (art + "-fehlt"), praefix="ks-bau:" if art == "code" else ""))
+    reste = [{"id": str(i), "path": str(seiten[1].soll), "hostId": "local",
+              "branch": "refs/heads/ticket/5464-probe"} for i in (1, 2)]
+    da, rm, git_wirkungen = {"1", "2"}, [], []
+    registriert, zweig = {s.art: True for s in seiten}, {s.art: True for s in seiten}
+    wartet = [False]
+    def orca(*a):
+        if a[:2] == ("agent", "list"):
+            return {"agents": [], "truncated": False, "hostScope": {"omittedHostIds": []}}
+        if a[:2] == ("worktree", "list"):
+            return {"worktrees": [e for e in reste if e["id"] in da], "truncated": False,
+                    "hostScope": {"omittedHostIds": []}}
+        assert a[:3] == ("worktree", "rm", "--worktree")
+        ident = a[3][3:]
+        rm.append(ident)
+        assert ident in da, "schon entfernter Orca-Rest erneut geraeumt"
+        if ident == "2" and rm.count("2") == 1:
+            wartet[0] = True
+            raise ot.Abbruch("working")
+        da.remove(ident)
+        return {}
+    def git(*a, cwd=None, **kw):
+        art = Path(cwd).name
+        out = ""
+        if a[:2] == ("worktree", "list") and registriert[art]:
+            out = "worktree " + str(next(s.soll for s in seiten if s.art == art)) + "\0"
+        elif a[:2] == ("worktree", "remove"):
+            assert registriert[art]
+            registriert[art] = False
+            git_wirkungen.append((art, "registrierung"))
+        elif a[:2] == ("branch", "--list") and zweig[art]:
+            out = "ticket/5464-probe"
+        return SimpleNamespace(stdout=out, returncode=0)
+    naht = SimpleNamespace(orca=orca, git=git, werkstuecke=lambda nr: [], terminale_im=lambda *a, **k: [])
+    mp = monkeypatch.setattr
+    mp(ot, "_ruhe_seiten", lambda *a: seiten)
+    mp(ot, "_ruhe_abwarten", lambda *a, **k: (None, False))
+    mp(ot, "_ruhe_ticket", lambda *a: SimpleNamespace(kommentare=[], hat_marke=True, epoche=0))
+    mp(ot, "_ruhe_notiz_pflicht", lambda *a: None)
+    mp(ot, "_ticket_zweige", lambda *a: [("ticket/5464-probe", False)])
+    mp(ot, "_remote_ticket_zweige", lambda *a: [])
+    mp(ot, "_ruhe_arbeit_pruefen", lambda *a, **k: None)
+    def lesen(*a, **k):
+        if wartet[0]:
+            wartet[0] = False
+            return "sitzung"
+        return None
+    mp(ot, "_ruhe_w5_lesen", lesen)
+    mp(ot, "_ruhe_sichern_planen", lambda *a, **k: [])
+    mp(ot, "_ruhe_sichern_ausfuehren", lambda *a: [])
+    mp(ot, "_ruhe_vermerk", lambda *a: True)
+    mp(ot, "_ruhe_marke_ab", lambda *a: True)
+    mp(ot, "_ruhe_ergebnis", lambda *a: "ruht")
+    def entfernen(naht, name, **kw):
+        art = Path(kw["cwd"]).name
+        assert zweig[art]
+        zweig[art] = False
+        git_wirkungen.append((art, "zweig"))
+    mp(ot, "restzweig_entfernen", entfernen)
+    assert ot.ruhen_ks_bau(naht, "5464", "ja", ordnerlos_erlaubt=True) == "ruht"
+    assert rm == ["1", "2", "2"] and not da
+    assert git_wirkungen == [("papier", "registrierung"), ("papier", "zweig"),
+                            ("code", "registrierung"), ("code", "zweig")]
+    # Die zwei uebrigen Teil-Wirkungen lesen frisch; Wiederholung tut nichts.
+    for s in seiten:
+        ot._ruhe_registrierung_austragen(naht, s)
+        ot._ruhe_zweige_raeumen(naht, "5464", [("ticket/5464-probe", False)], {}, s.haupt)
+    assert len(git_wirkungen) == 4

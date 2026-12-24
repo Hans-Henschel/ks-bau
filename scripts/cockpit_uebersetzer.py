@@ -447,8 +447,17 @@ def main(argv=None):
              "eintraege": 0, "dauer_s": 0, "fehler": []}
     with lauf_sperre(ziel, "uebersetzer.lock"):
         belege = None
+        beleg_ordner = None
+        if args.stichprobe:
+            try:
+                beleg_ordner = (Path(wurzeln.papier_basis()) / wurzeln.REL_BELEGE / "cockpit_w15"
+                                if BELEG_ORDNER is None else Path(BELEG_ORDNER))
+                beleg_ordner.mkdir(parents=True, exist_ok=True)
+            except (OSError, wurzeln.WurzelFehler) as exc:
+                zeile["fehler"].append(f"Probe-Beleg nicht schreibbar: {type(exc).__name__}")
         try:
-            belege = _lauf(ziel, args, zeile)
+            if not zeile["fehler"]:
+                belege = _lauf(ziel, args, zeile)
         except LaufFehler as exc:
             zeile["fehler"].append(str(exc))
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
@@ -470,9 +479,6 @@ def main(argv=None):
             # ersetzen niemals den Beleg einer bereits geprueften Freigabe.
             if belege is not None and not zeile["fehler"]:
                 try:
-                    beleg_ordner = (Path(wurzeln.papier_basis()) / wurzeln.REL_BELEGE / "cockpit_w15"
-                                    if BELEG_ORDNER is None else Path(BELEG_ORDNER))
-                    beleg_ordner.mkdir(parents=True, exist_ok=True)
                     atomar(beleg_ordner / f"stichprobe_{args.stichprobe}.json",
                            json.dumps({"modell": kurz.MODELL,
                                        "prompt_fassung": kurz.PROMPT_FASSUNG,

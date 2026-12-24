@@ -177,6 +177,13 @@ def messen(pw, port, slug):
 
 def main():
     import shutil
+    try:
+        ordner = (Path(wurzeln.papier_basis()) / wurzeln.REL_BELEGE / 'cockpit_w14'
+                  if AUS is None else AUS.parent)
+        ordner.mkdir(parents=True, exist_ok=True)
+    except (OSError, wurzeln.WurzelFehler) as exc:
+        print(f'Messung-Beleg nicht schreibbar: {type(exc).__name__}', file=sys.stderr)
+        return 1
     t0 = time.perf_counter()
     live_json = next(LIVE.rglob('halte.json'))
     roh = json.loads(live_json.read_text(encoding='utf-8'))
@@ -253,8 +260,6 @@ def main():
                 z.append(f'| {name} | {slug} | {vals} |')
     ausgabe = AUS
     if ausgabe is None:
-        ordner = Path(wurzeln.papier_basis()) / wurzeln.REL_BELEGE / 'cockpit_w14'
-        ordner.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(prefix='messung_detailseiten-', suffix='.md', dir=ordner)
         os.close(fd)
         ausgabe = Path(name)
