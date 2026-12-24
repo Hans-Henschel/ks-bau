@@ -486,6 +486,77 @@ def test_uebersetzer_prueft_papier_ort_vor_den_modell_aufrufen(tmp_path, monkeyp
     assert "Beleg nicht schreibbar:" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("fall", ["working", "blocked", "waiting", "unlesbar", "eintrag-fehlt",
+                                  "rang-blocked", "rang-unlesbar", "unsauber", "unbekannt", "spaet-working", "ruhig"])
+def test_ruhen_ks_bau_schliesst_keine_shell_vor_der_pruefung_beider_ordner(tmp_path, monkeypatch, capsys, fall):
+    """T7-81: leere Papier-Shell erst nach BEIDEN Ordner-Vorpruefungen.
+    Unbekannte Dateien: zugesagte Handgriff-Zeile bleibt, keine Raeum-Wirkung.
+    T7-51 prueft rm/Vermerk/Marke, aber kein close einer leeren Papier-Shell.
+    Faengt nicht: echtes Orca/gh. Git bleibt echt, alle Orte sind temporaer.
+    """
+    from scripts import orca_ticket as ot
+    from test_wksbau6_b7_u3 import KWelt, RNR, _f_unbekannte_datei
+    from test_orca_ticket_ruhen import StartTerminals, ruhen_lauf, sitzung, handgriffe_abfangen
+    handgriffe = handgriffe_abfangen(monkeypatch)
+    w = KWelt(tmp_path / "w", monkeypatch)
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(w.haupt))
+    terminals = StartTerminals(w, monkeypatch)
+    original, aufrufe = ot._ruhe_abwarten, []
+    git_original, wechsel = w.git, []
+
+    def git(*args, **kwargs):
+        result = git_original(*args, **kwargs)
+        if fall == "spaet-working" and args == ("fetch", "origin") and not wechsel:
+            wechsel.append(1)
+            w.sitzungen[ot.norm(w.code)] = sitzung("working")
+        return result
+
+    monkeypatch.setattr(w, "git", git)
+
+    def warten(*args, **kwargs):
+        aufrufe.append(1)
+        if len(aufrufe) > 1:
+            assert not terminals.geschlossen(), "Papier-Shell vor Ruecksprung ins Warten geschlossen"
+            assert fall in ("working", "spaet-working"), "blocked/unlesbar muss vor working Vorrang haben"
+            w.sitzungen[ot.norm(w.code)] = sitzung("done")
+        result = original(*args, **kwargs)
+        if len(aufrufe) == 1:
+            # Zustandswechsel NACH P2a: echte P6-Lesung darf nicht umgangen werden.
+            if fall in ("working", "blocked", "waiting"):
+                w.sitzungen[ot.norm(w.code)] = sitzung(fall)
+            elif fall in ("unlesbar", "rang-unlesbar"):
+                w.sitzungen[ot.norm(w.code)] = ot.Abbruch("Code-Sitzung unlesbar")
+            elif fall == "rang-blocked":
+                w.sitzungen[ot.norm(w.code)] = sitzung("blocked")
+            elif fall == "eintrag-fehlt":
+                w.code_entry = False
+            elif fall == "unsauber":
+                (w.code / "lose.txt").write_text("x", encoding="utf-8")
+            elif fall == "unbekannt":
+                _f_unbekannte_datei(w)
+            if fall.startswith("rang-"):
+                w.sitzungen[ot.norm(w.target)] = sitzung("working")
+        return result
+
+    monkeypatch.setattr(ot, "_ruhe_abwarten", warten)
+    rc, out = ruhen_lauf(w, capsys, nr=RNR)
+    if fall in ("working", "spaet-working", "ruhig"):
+        assert rc == 0, out
+        assert len(terminals.geschlossen()) == 1
+        assert len(aufrufe) == {"ruhig": 1, "working": 2, "spaet-working": 3}[fall]
+    else:
+        assert rc != 0, out
+        assert not terminals.geschlossen(), "Papier-Shell vor Code-Vorpruefung geschlossen"
+        assert not w.wirkungen(), (w.wirkungen(), out)
+        assert not w.vermerke() and w.labels == {"laeuft"}, (w.vermerke(), w.labels, out)
+        assert w.target.exists() and w.code.exists()
+        if fall == "unbekannt":
+            assert len(handgriffe) == 1, (handgriffe, out)
+            assert "x.geheim" in out
+        else:
+            assert not handgriffe, (handgriffe, out)
+
+
 @pytest.mark.parametrize("help_guard", [False, True])
 @pytest.mark.parametrize("program", ["anderes", "git"])
 def test_help_sperre_git_pruefung_stuerzt_an_fremder_befehlszeile_nicht_ab(tmp_path, monkeypatch, help_guard, program):
@@ -498,16 +569,19 @@ def test_help_sperre_git_pruefung_stuerzt_an_fremder_befehlszeile_nicht_ab(tmp_p
         # Erstes Argument vollstaendig, spaeteres Argument Windows-gueltig,
         # fuer shlex jedoch unvollstaendig. process_start liest nur bis arg.
         argv = program + ' arg "offen'
+        git_aufrufe = []
         if not help_guard:
             def verboten(*a):
+                git_aufrufe.append(a)
                 pytest.fail("Git-Ausnahme darf ausserhalb help nicht geprueft werden")
             monkeypatch.setitem(ns, "lesendes_git", verboten)
         if help_guard:
             with pytest.raises(PermissionError, match="Kindprogramm"):
                 ns["audit"]("subprocess.Popen", (program, argv, None, None))
+            assert ns["lesendes_git"]("subprocess.Popen", (program, argv, None, None)) is False
         else:
             ns["audit"]("subprocess.Popen", (program, argv, None, None))
-        assert ns["lesendes_git"]("subprocess.Popen", (program, argv, None, None)) is False if help_guard else True
+            assert git_aufrufe == [], "Ohne Help darf lesendes_git nicht aufgerufen werden"
     finally:
         os.close(ns["fd"])
 

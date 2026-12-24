@@ -4804,7 +4804,9 @@ def _ruhe_ks_bau_ordnerlos(naht, nr):
 
 
 def _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln):
-    """Vorpruefung EINES vorhandenen Ordners vor jeder Wirkung. Rueckgabe: (Zweig, Orca-Eintrag, Orca-Beleg, Ziel)."""
+    """Lesende Ordner-Vorpruefung; Sitzungen prueft der Aufrufer gemeinsam fuer alle Seiten.
+    Rueckgabe: (Zweig, Orca-Eintrag, Orca-Beleg, Ziel).
+    """
     pfad = s.ordner
     if norm(pfad) == norm(Path.cwd()) or norm(Path.cwd()).startswith(norm(pfad) + os.sep):
         raise Abbruch("eigener Ordner als Ziel; nichts geändert")
@@ -4815,14 +4817,6 @@ def _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln):
     if eintrag is None:
         raise Abbruch(f"Orca-Eintrag fehlt fuer {pfad}; nichts geändert")
     beleg = lokal_belegt(daten, ordner=pfad)
-    sitzung, grund = _stand_im_ordner(naht, [pfad], True, belege={norm(pfad): beleg})
-    if grund is not None:
-        raise Abbruch(f"Orca-Zustand nicht bestimmbar: {grund}; nichts geaendert")
-    if sitzung is not None:
-        raise KindArbeitet("Kind arbeitet wieder; nichts geschlossen, nichts geraeumt", sitzung=sitzung)
-    rest = _leere_terminals_schliessen(naht, pfad)
-    if rest:
-        _terminal_sperrt(rest[0], "nach close noch lebend")
     zweig = naht.git("rev-parse", "--abbrev-ref", "HEAD", cwd=pfad).stdout.strip()
     ziel = Ziel(pfad, zweig, repo=s.haupt if s.art == "code" else None)
     if ziel.nr != nr:
@@ -4837,7 +4831,7 @@ def _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln):
                 "Stand-Notiz da, nichts geraeumt", "unbekannte Dateien im Ordner (Halt 2)")
             print("Handgriff: " + hinweis, file=sys.stderr)
         raise
-    return zweig, eintrag, lokal_belegt(daten, ordner=pfad), ziel
+    return zweig, eintrag, beleg, ziel
 
 
 def _ruhe_registrierung_austragen(naht, s):
@@ -4892,8 +4886,6 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
         gewartet, vorab = sid or gewartet, None
         lage = _ruhe_ticket(naht, nr)                                                   # P3
         _ruhe_notiz_pflicht(lage)                                                       # P4
-        for s in seiten:                                                                # P5
-            naht.git("fetch", "origin", cwd=s.haupt)
         repo_wurzeln = orca_repo_wurzeln(naht) if vorhanden else {}
         fremd = [p for p in naht.werkstuecke(nr) if norm(p) != norm(papier.ordner or "")]
         if fremd:
@@ -4901,11 +4893,19 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
         agenten_aus(naht.orca("agent", "list"), "nichts geraeumt", lokal=True)
         try:
             befund = {s.art: _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln) for s in vorhanden}  # P6, P7
+            belege.update({norm(s.ordner): befund[s.art][2] for s in vorhanden})
+            sitzung, grund = _stand_im_ordner(naht, [s.ordner for s in vorhanden], True, belege=belege)
+            if grund is not None:
+                raise Abbruch(f"Orca-Zustand nicht bestimmbar: {grund}; nichts geaendert")
+            if sitzung is not None:
+                raise KindArbeitet("Kind arbeitet wieder; nichts geschlossen, nichts geraeumt", sitzung=sitzung)
         except KindArbeitet as exc:
             if isinstance(exc.sitzung, dict) and exc.sitzung.get("state") == "working":
                 vorab = exc.sitzung.get("orcaSessionId") or "ohne Id"
                 continue
             raise
+        for s in seiten:                                                                # P5 nach den Ordner-/Sitzungspruefungen
+            naht.git("fetch", "origin", cwd=s.haupt)
         zweige = {s.art: _ticket_zweige(naht, nr, s.haupt) for s in seiten}
         remote = {s.art: _remote_ticket_zweige(naht, nr, s.haupt) for s in seiten}
         marken = _ruht_marken(lage.kommentare, nr)
@@ -4932,8 +4932,10 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
         belege.update({norm(p): True for p in rest_pfade})  # frischer lokaler Orca-Rest mit fehlendem Pfad
         arbeit_pfade = [s.ordner for s in vorhanden] + rest_pfade
         try:
+            # Hier nur Sitzungen: Start-Terminals bleiben bis nach jedem moeglichen
+            # Ruecksprung ins Warten offen. Terminal-Pruefung folgt beim Schliessen.
             neu = _ruhe_arbeit_pruefen(naht, nr, arbeit_pfade, False,
-                                       ordner=[s.ordner for s in vorhanden], merker=merker, belege=belege)
+                                       ordner=None, merker=merker, belege=belege)
         except KeyboardInterrupt:
             raise RuheAbgebrochen("ruhen beim Warten abgebrochen; nichts geraeumt") from None
         if neu:
@@ -4948,8 +4950,12 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
         break
     kopf = {a: naht.git("rev-parse", "HEAD", cwd=b[3].pfad).stdout.strip() for a, b in befund.items()}  # W4-Bindung
     plaene = {s.art: _ruhe_sichern_planen(naht, nr, zweige[s.art], lage.epoche, s.haupt, ks_bau=True)
-              for s in seiten}                                                       # P8, P9 lesend, beide Seiten vor der ersten Wirkung
-    sich = {s.art: _ruhe_sichern_ausfuehren(naht, plaene[s.art], s.haupt) for s in seiten}   # erste Wirkung erst hier, Papier zuerst
+              for s in seiten}                                                       # P8, P9 beide Seiten vor dem ersten Push
+    for s in vorhanden:
+        rest = _leere_terminals_schliessen(naht, s.ordner)
+        if rest:
+            _terminal_sperrt(rest[0], "nach close noch lebend")
+    sich = {s.art: _ruhe_sichern_ausfuehren(naht, plaene[s.art], s.haupt) for s in seiten}   # Papier zuerst
     vermerk = [(l, s.praefix + n, sha) for s in seiten for l, n, sha in sich[s.art]]
     if not sich["code"]:
         vermerk.append((None, code.praefix + RUHE_KEIN_ZWEIG, None))                # haelt den Weg `ks-bau` lesbar
