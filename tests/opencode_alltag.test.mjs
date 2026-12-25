@@ -418,6 +418,7 @@ async function mitUmgeworfenemEnv(aenderungen, arbeit) {
   // es offen (seg.length 2 oder 3). Die exakte Vollform-Feld-Folge ist in pytest
   // belegt (tests/test_session_label.py). NEU (E1): danach kommt KEIN Thema mehr.
   pruefe("S13 Vollform mit Zeit: GENAU EIN Write", voll.length === 1, JSON.stringify(voll));
+  console.log("DIAG S13 logs", JSON.stringify(c._logs));
   pruefe("S13 Vollform mit Zeit: Titel = Brückenwert, Feld 1 main, Feld 2 Zeit (UTC→Berlin)",
     seg.length >= 2 && seg[0] === "main" && seg[1] === ZEIT_BERLIN,
     JSON.stringify(voll));

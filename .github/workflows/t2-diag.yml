@@ -1,0 +1,54 @@
+# Wegwerf-Diagnose #5572 T2: nur Zweig probe/5572-t2, nie nach main.
+name: t2-diag
+on:
+  push:
+    branches: [probe/5572-t2]
+permissions:
+  contents: read
+concurrency:
+  group: t2-diag
+jobs:
+  diag:
+    strategy:
+      fail-fast: false
+      matrix:
+        fall: [titel, sperre, loesch]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - id: py
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.14.0'
+          enable-cache: true
+          cache-dependency-glob: requirements-ci-hosted.txt
+      - name: Umgebung Windows (venv, Pakete, PATH, Temp)
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+        env:
+          PY: ${{ steps.py.outputs.python-path }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $venv = Join-Path $env:RUNNER_TEMP 'ks-venv'
+          & $env:PY -m venv $venv
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::venv nicht anlegbar"; exit 1 }
+          $venvPy = Join-Path $venv 'Scripts\python.exe'
+          & uv pip install --python $venvPy --compile-bytecode -r requirements-ci-hosted.txt
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Pakete nicht installierbar (keine Ersatz-Pins)"; exit 1 }
+          $gitUsr = 'C:\Program Files\Git\usr\bin'
+          if (-not (Test-Path -LiteralPath $gitUsr)) { Write-Host "::error::Git-usr\bin fehlt ($gitUsr)"; exit 1 }
+          New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Temp\opencode" | Out-Null
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "KS_PY=$venvPy`n")
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "PATH=$((Split-Path -Parent $venvPy));$env:PATH;$gitUsr`n")
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n")
+
+      - name: Diagnose
+        shell: bash
+        run: |
+          "$KS_PY" -X utf8 -m pytest tests/test_t2_diag.py -k "t2_${{ matrix.fall }}" -s -q -p no:cacheprovider
