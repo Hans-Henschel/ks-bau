@@ -79,7 +79,7 @@ public static class KsNative {
     public static KsChecked Open(string path,string expected,bool directory,bool movable) {
         // OPEN_REPARSE_POINT | BACKUP_SEMANTICS; no write/delete sharing.
         uint access = 0x80020000U | (movable ? 0x00010000U : 0U);
-        SafeFileHandle h = CreateFileW(path,access,directory ? 3U : 1U,IntPtr.Zero,3,0x02200000U,IntPtr.Zero);
+        SafeFileHandle h = CreateFileW(path,access,directory ? 3U : 1U,IntPtr.Zero,3,directory ? 0x02200000U : 0x00200000U,IntPtr.Zero);
         if(h.IsInvalid) { h.Dispose(); throw new IOException("LESEN: Oeffnen fehlgeschlagen"); }
         try {
             Info info;

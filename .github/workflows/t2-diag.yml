@@ -45,10 +45,18 @@ jobs:
           if (-not (Test-Path -LiteralPath $gitUsr)) { Write-Host "::error::Git-usr\bin fehlt ($gitUsr)"; exit 1 }
           New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Temp\opencode" | Out-Null
           [IO.File]::AppendAllText($env:GITHUB_ENV, "KS_PY=$venvPy`n")
+          [IO.File]::AppendAllText($env:GITHUB_PATH, "$(Split-Path -Parent $venvPy)`n")
           [IO.File]::AppendAllText($env:GITHUB_ENV, "PATH=$((Split-Path -Parent $venvPy));$env:PATH;$gitUsr`n")
           [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n")
 
       - name: Diagnose
         shell: bash
         run: |
-          "$KS_PY" -X utf8 -m pytest tests/test_t2_diag.py -k "t2_${{ matrix.fall }}" -s -q -p no:cacheprovider
+          case "${{ matrix.fall }}" in
+            titel) t="tests/test_oc_startstellen_waechter.py::test_v2_session_title_behavior" ;;
+            sperre) t="tests/test_ks_freigabe_konsumentenpfad.py tests/test_ks_freigabe_probe.py" ;;
+            loesch) t="tests/test_t2_diag.py -k loesch_echter_test" ;;
+          esac
+          "$KS_PY" -X utf8 -c "import shutil;print('which python:',shutil.which('python'))"
+          "$KS_PY" -X utf8 -m pytest $t -q -s -p no:cacheprovider -n 0 || true
+          "$KS_PY" -X utf8 -m pytest $t -q -p no:cacheprovider -n 2 --dist=worksteal
