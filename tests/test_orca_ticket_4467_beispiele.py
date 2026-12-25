@@ -120,6 +120,9 @@ class Welt(Fake):
         if args[:2] == ("issue", "view"):
             feld = args[args.index("--json") + 1] if "--json" in args else "state"
             antwort = {}
+            # V7: Die neue Weg-Erkennung liest die unveraenderten Alt-Ticket-Labels.
+            if "labels" in feld:
+                antwort["labels"] = []
             if "state" in feld:
                 antwort["state"] = self.state
             if "stateReason" in feld:

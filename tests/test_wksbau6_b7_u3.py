@@ -304,12 +304,15 @@ def test_ende_ordnerloses_alt_ticket_unter_vorgabe_ks_bau_nimmt_das_alt_tor(tmp_
     assert "Praxis-Lauf: gruen" in antwort and "Landung in zwei Repos" not in antwort
     pr = [c for c in w.calls if c[:3] == ("gh", "pr", "list")]
     assert pr and all("--repo" not in c for c in pr)
+    vor = len(w.calls)
     w.branch = True                                           # Zweig im Klon: das ks-bau-Tor
     antwort = ot.ohne_ordner_beenden(w, "2118", "ja", True)
-    # V7 (B′7.3b (c), Ticket #5280): die Zeile "Landung in zwei Repos" entfaellt, das ks-bau-Tor ist jetzt das
-    # Code-Tor; gleiche Aussage: mit Zweig im Klon gilt nicht das Alt-Tor, die Code-Abfrage geht an `ks-bau`.
+    # V7 (B′7.3b (c), #5280; U6 F8): das ks-bau-Tor liest Code- und Papier-Antrag mit explizitem `--repo`;
+    # nach `w.branch = True` muss eine Abfrage mit `--repo Hans-Henschel/ks-bau` dabei sein und keine ohne `--repo`.
     assert "Landung in zwei Repos" not in antwort
-    assert [c for c in w.calls if c[:3] == ("gh", "pr", "list")][-1][-2:] == ("--repo", "Hans-Henschel/ks-bau")
+    pr_nach = [c for c in w.calls[vor:] if c[:3] == ("gh", "pr", "list")]
+    assert pr_nach and any(c[-2:] == ("--repo", "Hans-Henschel/ks-bau") for c in pr_nach)
+    assert all("--repo" in c for c in pr_nach)
 
 
 # --- T7-44 ----------------------------------------------------------------------------------------------------
@@ -866,6 +869,8 @@ def test_praxis_tor_fragt_den_code_antrag_im_ks_bau_repo_mit_cwd_im_ticket_ordne
     """T7-49 (V1): `pr list` traegt `--repo <Eigentuemer>/ks-bau`; `fetch` und `merge-base` laufen im Ticket-Ordner."""
     w = _FakeTor(tmp_path, monkeypatch)
     w.papier_prs = [_pr(w.zweig, "c" * 40)]            # ein Papier-Antrag, dessen Merge im ks-bau-Ordner fehlt
+    # V7 (U6 F8, Festlegung 9): gemergter Papier-Antrag verlangt eine gruene `art=papier`-Marke nach dem Merge.
+    w.praxis.append({"body": (_MARKE_TEXT % "GRUEN").replace("art=code", "art=papier"), "createdAt": "2026-12-04T00:00:00Z"})
     w.code_prs = []                                    # ohne Code-Antrag bleibt das Tor zu
     assert _ende(w, "--hans-wort", "ja") == 1
     w.code_prs = [_pr(w.zweig)]
@@ -886,15 +891,18 @@ def test_praxis_tor_fragt_den_code_antrag_im_ks_bau_repo_mit_cwd_im_ticket_ordne
 
 def test_ende_reines_papier_ticket_mit_leerer_code_seite_und_papier_antrag_schliesst(tmp_path, monkeypatch):
     """T7-58 (V1, LEER): `Landestand: code=LEER papier=GELANDET`, Code-Zweig ohne Commit, Ordner sauber, Papier-Antrag
-    in `kalter-stern` gemergt, Marke gruen: `ende` schliesst. Die Papier-Abfrage traegt `--repo` aus `TICKET_REPO`,
-    die Code-Seite wird nicht gefragt."""
+    in `kalter-stern` gemergt, Marke gruen: `ende` schliesst. Code-Antrag wird mit `--repo` des Code-Repos geprueft (U6 F1),
+    Papier-Antrag weiter mit `--repo` aus `TICKET_REPO`."""
     w = _FakeTor(tmp_path, monkeypatch)
     w.code_prs, w.papier_prs = [], [_pr(w.zweig)]
     w.landung("Landestand: code=LEER papier=GELANDET (PR #77)")
     assert _ende(w, "--hans-wort", "ja") == 0
     assert any(e[:3] == ("gh", "issue", "close") for e in w.effects)
     pr = [c for c in w.calls if c[:3] == ("gh", "pr", "list")]
-    assert pr and all("--repo" in c and c[c.index("--repo") + 1] == PAPIER_REPO for c in pr)
+    # V7 (U6 F1/F8, Festlegung 9): der Code-Antrag wird jetzt mit `--repo` des Code-Repos gefragt, der Papier-Antrag
+    # weiter mit `TICKET_REPO` (nie ohne `--repo`); beides wird ausdruecklich geprueft.
+    assert pr and all("--repo" in c for c in pr)
+    assert {c[c.index("--repo") + 1] for c in pr} == {CODE_REPO, PAPIER_REPO}
 
 
 def _leer_vor_main(w):
@@ -1525,7 +1533,9 @@ def test_praxis_tor_ks_bau_verlangt_auch_die_papier_seite(tmp_path, monkeypatch,
     assert w.effects == []
     # V7-Begruendung (Schluss-Audit 36dd6fb250e6, cr-4): ein gemergter Papier-Antrag belegt die Papier-Seite nur noch, wenn auch
     # der Papier-Zweig gelandet ist (`p_ancestor = 0`); mit ungelandetem Zweig bleibt das Tor zu (neuer Test unten).
+    # V7 (U6 F8, Festlegung 9): gemergter Papier-Antrag verlangt eine gruene `art=papier`-Marke nach dem Merge.
     w.papier_prs = [_pr(w.zweig)]                         # Papier-Antrag gemergt: die Papier-Seite ist belegt
+    w.praxis.append({"body": (_MARKE_TEXT % "GRUEN").replace("art=code", "art=papier"), "createdAt": "2026-12-04T00:00:00Z"})
     w.p_ancestor = 0
     frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
     assert frei is True, tor
@@ -1559,8 +1569,14 @@ def test_ruhen_ordnerlos_bricht_bei_unlesbarem_klon_vor_jeder_wirkung_ab(tmp_pat
     assert (len(w.effects), len(w.vermerke()), [a for _, a, _ in w.git_cwd if a[0] == "push"]) == vorher
 
 
-# V7-Begruendung (cr-3): `_ruhe_ks_bau_ordnerlos` liest bei einem Abbruch der Weg-Erkennung die Ticket-Kommentare (`gh`); Stub ohne Kommentare
-_STUB_NAHT = SimpleNamespace(gh=lambda *a, **k: json.dumps({"comments": []}))
+# V7-Begruendung (cr-3, U6 F3): `_ruhe_ks_bau_ordnerlos` liest bei Abbruch die Ticket-Kommentare (`gh`) und bei Alt-Befund die
+# Skript-Herkunft (`_skript_weg` ueber `git remote get-url origin`); Alt-Herkunft `kalter-stern` im Stub.
+def _stub_git(*a, **k):
+    assert a == ("remote", "get-url", "origin") and k.get("cwd") == ot.ROOT, (a, k)
+    return SimpleNamespace(stdout="https://github.com/Hans-Henschel/kalter-stern.git", returncode=0)
+
+
+_STUB_NAHT = SimpleNamespace(gh=lambda *a, **k: json.dumps({"comments": []}), git=_stub_git)
 
 
 def test_ruhen_ordnerlos_alt_befund_bleibt_der_alt_weg(monkeypatch):
@@ -1772,8 +1788,10 @@ def test_ohne_ordner_beenden_reicht_die_ticket_nummer_an_worktrees(tmp_path, mon
         aufrufe.append(nr)
         raise ot.Abbruch("Test-Ende")
     monkeypatch.setattr(ot, "worktrees", spaeh)
+    # V7 (U6 F3): `ohne_ordner_beenden` prueft zuerst die Skript-Herkunft (`_skript_weg`); Alt-Herkunft `kalter-stern` im Stub.
     naht = SimpleNamespace(
         orca=lambda *a: {"truncated": False, "hostScope": {"omittedHostIds": []}, "worktrees": []},
+        git=_stub_git,
         grundkopie_pfad=lambda projekt: tmp_path / "nix")
     with pytest.raises(ot.Abbruch, match="Test-Ende"):
         ot.ohne_ordner_beenden(naht, "9190", None, True)
@@ -2536,8 +2554,10 @@ def test_ruhen_ordnerlos_eindeutig_altes_ticket_liest_den_klon_nicht(monkeypatch
         raise ot.Abbruch("Weg von #9199 nicht bestimmbar: Klon nicht lesbar")
     monkeypatch.setattr(ot, "weg_erkennen", bricht)
     alt = [{"body": "<!-- ks-ruht #9199 ticket/9199-x@%s -->\nRuhen" % ("a" * 40), "createdAt": "2026-12-16T10:00:00Z"}]
-    # V7-Begruendung (Sammel-Nachbesserung 9): `labels: []` = Marke `projekt:ks-bau` nachweislich nicht gesetzt (Alt-Beleg).
-    naht = SimpleNamespace(gh=lambda *a: json.dumps({"labels": [], "comments": alt}), papier_soll=lambda nr: Path("papier") / nr)   # V7: cr-2
+    # V7-Begruendung (Sammel-Nachbesserung 9, U6 F3): `labels: []` = Marke `projekt:ks-bau` nachweislich nicht gesetzt (Alt-Beleg);
+    # `_skript_weg` prueft nur die Skript-Herkunft an `ot.ROOT` (`kalter-stern` im Stub), der Klon bleibt unberuehrt.
+    naht = SimpleNamespace(gh=lambda *a: json.dumps({"labels": [], "comments": alt}), git=_stub_git,
+                           papier_soll=lambda nr: Path("papier") / nr)   # V7: cr-2
     assert ot._ruhe_ks_bau_ordnerlos(naht, "9199") is False
 
 
@@ -2607,6 +2627,9 @@ def test_praxis_tor_ks_bau_gemergter_papier_antrag_genuegt_nicht_bei_ungelandete
     Gefangener Fehler: `_papier_seite_pruefen` gab bei gemergtem Papier-Antrag sofort frei, ohne die Zweige zu lesen."""
     w = _FakeTor(tmp_path, monkeypatch)
     w.papier_prs = [_pr(w.zweig)]
+    # V7 (U6 F8, Festlegung 9): gemergter Papier-Antrag verlangt eine gruene `art=papier`-Marke nach dem Merge;
+    # geprueft wird weiterhin, dass ein ungelandeter Papier-Zweig trotz gemergtem Antrag sperrt.
+    w.praxis.append({"body": (_MARKE_TEXT % "GRUEN").replace("art=code", "art=papier"), "createdAt": "2026-12-04T00:00:00Z"})
     w.p_ancestor = 1
     frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
     assert frei is False and "Papier" in tor, tor

@@ -1,0 +1,289 @@
+"""U6: fuenf Verlust-/Abschluss-Sperren; echte Kontrollfluesse, Fakes nur an Prozess-Naht.
+Faengt Entscheidungen, Meldungen, Aufruf-Folge; nicht echtes Orca, zweiten Rechner,
+GitHub-Antworten oder force-with-lease. V6: -n 8 laut gemessenem Bau-Brief.
+"""
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from scripts import orca_ticket as ot
+from test_orca_ticket import FakeAuf
+from test_wksbau6_b7_u3 import (
+    _FakeAufRuhe, _FakeEnde, _FakeTor, _ende, _pr, CODE_REPO,
+)
+
+
+def _marke(art, farbe="GRUEN", tag=6):
+    return {"body": f"PRAXIS-LAUF {farbe} commit={'a' * 40} datum=2026-12-0{tag} art={art}",
+            "createdAt": f"2026-12-0{tag}T00:00:00Z"}
+
+
+def _landung(art, tag=3):
+    return {"body": f"LANDE-TELEMETRIE Ticket #2118: test\nSeite {art}\nLandestand: code=GELANDET papier=GELANDET",
+            "createdAt": f"2026-12-0{tag}T00:00:00Z"}
+
+
+@pytest.mark.parametrize("code_farbe", [None, "ROT", "GRUEN", "kein-antrag"])
+def test_leer_fall_mit_gemergtem_code_antrag_prueft_die_code_marke(tmp_path, monkeypatch, capsys, code_farbe):
+    """T7-89: spaetere LEER-Zeile darf einen gemergten Code-Antrag nicht am Code-Beleg vorbeischleusen."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.papier_prs = [_pr(w.zweig)]
+    w.landung("Landestand: code=LEER papier=GELANDET")
+    w.praxis = [p for p in w.praxis if p["body"].startswith("LANDE-")] + [_marke("papier", tag=7)]
+    if code_farbe == "kein-antrag":
+        w.code_prs = []
+    elif code_farbe:
+        w.praxis.append(_marke("code", code_farbe))
+    frei = code_farbe in ("GRUEN", "kein-antrag")
+    assert _ende(w, "--hans-wort", "ja") == (0 if frei else 1)
+    if not frei:
+        assert "art=code" in capsys.readouterr().err or code_farbe == "ROT"
+        assert w.effects == [] and w.state == "OPEN"
+    else:
+        assert w.state == "CLOSED"
+    prs = [c for c in w.calls if c[:3] == ("gh", "pr", "list")]
+    assert any("--repo" in c and c[c.index("--repo") + 1] == CODE_REPO for c in prs)
+
+
+class _Ordnerlos(_FakeEnde):
+    def __init__(self, tmp_path, monkeypatch, *, weg="alt", herkunft="ks-bau"):
+        super().__init__(tmp_path, monkeypatch)
+        self.state = "OPEN"
+        self.papier.rmdir()
+        self.p_reg = self.p_branch = self.klon_wt = self.entry = self.branch = False
+        self.skript_herkunft = herkunft
+        self.kommentare = ([f"<!-- ks-ruht #2118 ticket/2118-x@{'d' * 40} -->\nRuhen"]
+                          if weg == "alt" else [])
+        if weg == "ks-bau":
+            self.marken = ["projekt:ks-bau"]
+            self.branch = True
+
+    def git(self, *args, **kw):
+        if args == ("remote", "get-url", "origin") and Path(kw.get("cwd", ot.ROOT)) == ot.ROOT:
+            self.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout=f"https://github.com/o/{self.skript_herkunft}.git", returncode=0)
+        return super().git(*args, **kw)
+
+    def gh(self, *args):
+        if args[:2] == ("issue", "view") and "labels" in args:
+            return json.dumps({"labels": [{"name": m} for m in self.marken]})
+        if args[:2] == ("issue", "view") and "comments" in args:
+            return json.dumps({"comments": [{"body": b, "createdAt": "2026-12-16T10:00:00Z"}
+                                           for b in self.kommentare]})
+        return super().gh(*args)
+
+
+@pytest.mark.parametrize("lage", ["ks-bau", "alt-ohne-vermerk", "alt-mit-code", "alt-mit-marke", "unklar-aus-ks-bau"])
+def test_verworfen_ohne_ordner_bricht_bei_ks_bau_ab(tmp_path, monkeypatch, lage):
+    """T7-90: kein fetch/Sichern/Schliessen bei Code; Alt ohne Vermerk bleibt erreichbar."""
+    w = _Ordnerlos(tmp_path, monkeypatch, weg="ks-bau" if lage == "ks-bau" else None,
+                   herkunft="ks-bau" if lage == "unklar-aus-ks-bau" else "kalter-stern")
+    # Ein Papier-Zweig ohne Vermerk ist heute nicht eindeutig. Nur ohne Code/Marke darf der Alt-Weg weiterlaufen.
+    original_git = w.git
+
+    def git(*args, **kw):
+        if args[:2] == ("branch", "--list") and Path(kw.get("cwd", ot.ROOT)) != w.klon:
+            return SimpleNamespace(stdout=w.zweig, returncode=0)
+        return original_git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    if lage == "alt-mit-code":
+        w.branch = True
+    if lage == "alt-mit-marke":
+        w.marken = ["projekt:ks-bau"]
+    if lage == "alt-ohne-vermerk":
+        # Am ersten Alt-Schritt stoppen: kein eigener Ersatz der Weg-Erkennung/Sperre.
+        def fetch_stop(*args, **kw):
+            if args[:2] == ("fetch", "origin"):
+                raise ot.Abbruch("ALT-WEG ERREICHT")
+            return git(*args, **kw)
+        monkeypatch.setattr(w, "git", fetch_stop)
+        with pytest.raises(ot.Abbruch, match="ALT-WEG ERREICHT"):
+            ot._verworfen_ohne_ordner(w, "2118", "ja")
+    else:
+        with pytest.raises(ot.Abbruch) as exc:
+            ot._verworfen_ohne_ordner(w, "2118", "ja")
+        if lage == "ks-bau":
+            assert str(exc.value) == ot._VERWERFEN_KS_BAU
+        assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
+    assert w.state == "OPEN" and w.effects == []
+
+
+@pytest.mark.parametrize("titel,schalter", [(False, False), (False, True), (True, True)])
+def test_auf_alt_ticket_aus_ks_bau_baum_legt_nichts_an(tmp_path, monkeypatch, capsys, titel, schalter):
+    """T7-91: Alt aus ks-bau sperrt vor Ticket-/Ordner-Anlage, auch --titel mit Schalter alt."""
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "ablage"))
+    w = FakeAuf(tmp_path, monkeypatch)
+    w.herkunft[ot.ROOT] = "https://github.com/o/ks-bau.git"
+    if schalter:
+        monkeypatch.setenv("KS_TICKET_WEG", "alt")
+    else:
+        w.ruhe_vermerk = True
+    # --titel braucht den expliziten Alt-Schalter; ohne ihn pruefen wir das bestehende Alt-Ticket.
+    args = ["auf", "--titel", "Alt Bau", "--eigenstaendig"] if titel and schalter else ["auf", "2700"]
+    assert ot.main(args, naht=w) == 1
+    text = capsys.readouterr().err
+    assert str(w.grundkopie_pfad("kalter-stern") / "scripts" / "orca_ticket.py") in text
+    assert "auf" in text and ("Alt Bau" in text if titel and schalter else "2700" in text)
+    assert "$env:KS_TICKET_WEG = 'alt'; " in text
+    assert w.log == [] and w.effects == []
+
+
+@pytest.mark.parametrize("weg", ["alt", None])
+@pytest.mark.parametrize("verworfen", [False, True])
+@pytest.mark.parametrize("zustand", ["OPEN", "CLOSED"])
+def test_ende_ohne_ordner_alt_aus_ks_bau_baum_bricht_ab(tmp_path, monkeypatch, weg, verworfen, zustand):
+    """T7-92: OPEN/CLOSED und --verworfen sperren vor PR-Frage, ohne Wirkung; --pruefen meldet Tor."""
+    w = _Ordnerlos(tmp_path, monkeypatch, weg=weg)
+    w.state = zustand
+    with pytest.raises(ot.Abbruch) as exc:
+        ot.ohne_ordner_beenden(w, "2118", "ja", False, verworfen=verworfen, ordnerlos_erlaubt=True)
+    text = str(exc.value)
+    assert str(w.grundkopie_pfad("kalter-stern") / "scripts" / "orca_ticket.py") in text
+    assert "ende --ticket 2118" in text
+    assert w.effects == [] and w.state == zustand
+    assert not any(c[:3] == ("gh", "pr", "list") for c in w.calls)
+    antwort = ot.ohne_ordner_beenden(w, "2118", None, True, ordnerlos_erlaubt=True)
+    assert "ende --ticket 2118" in antwort and "nichts geaendert" in antwort
+
+
+@pytest.mark.parametrize("weg", ["alt", None])
+def test_ruhen_ohne_ordner_alt_aus_ks_bau_baum_bricht_ab(tmp_path, monkeypatch, weg):
+    """T7-93: Alt/None aus ks-bau darf weder Ruhe-Vermerk schreiben noch laeuft abnehmen."""
+    w = _Ordnerlos(tmp_path, monkeypatch, weg=weg)
+    w.marken = ["laeuft"]
+    with pytest.raises(ot.Abbruch) as exc:
+        ot.ruhen_ohne_ordner(w, "2118", "ja", ordnerlos_erlaubt=True)
+    assert "ruhen --ticket 2118" in str(exc.value)
+    assert str(w.grundkopie_pfad("kalter-stern") / "scripts" / "orca_ticket.py") in str(exc.value)
+    assert w.effects == [] and w.marken == ["laeuft"]
+    assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
+
+
+class _Auf(_FakeAufRuhe):
+    """Repo-getrennte Fern-/Lokal-Zweige; Anlage/Kopf aus vorhandenen Auf-Fakes."""
+    def __init__(self, tmp_path, monkeypatch, vermerk, code=True, papier=True):
+        super().__init__(tmp_path, monkeypatch)
+        self.ruhe_vermerk = vermerk
+        self.fern = {self.klon: code, self.haupt: papier}
+        self.lokal = set()
+        self.belegt = True
+        self.auf_git = []
+
+    def weg_kommentare(self, nr):
+        return super().weg_kommentare(nr) if self.ruhe_vermerk else []
+
+    def gh(self, *args):
+        if args[:2] == ("issue", "view") and "labels,comments" in args:
+            return json.dumps({"labels": [{"name": "projekt:ks-bau"}] if self.belegt else [],
+                               "comments": self.weg_kommentare(args[2])})
+        return super().gh(*args)
+
+    def git(self, *args, cwd=ot.ROOT, **kw):
+        p = Path(cwd)
+        self.auf_git.append((args, p))
+        if args[:2] == ("branch", "--list"):
+            return SimpleNamespace(stdout=self.zweig if p in self.lokal else "", returncode=0)
+        if args[:3] == ("ls-remote", "--heads", "origin"):
+            return SimpleNamespace(stdout=(f"{'c' * 40}\trefs/heads/{self.zweig}\n" if self.fern.get(p) else ""), returncode=0)
+        return super().git(*args, cwd=cwd, **kw)
+
+
+def _auf_pruefen(w, code, papier):
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    create, = [c for c in w.log if c[:3] == ("orca", "worktree", "create")]
+    assert create[create.index("--branch") + 1] == w.zweig
+    assert create[create.index("--base-branch") + 1] == ("origin/" + w.zweig if code else "origin/main")
+    assert "-2" not in create[create.index("--branch") + 1]
+    assert [a[:2] for a in w.papier_add] == ([(w.zweig, "origin/" + w.zweig)] if papier else [])
+    if code:
+        assert (("rev-parse", "HEAD"), w.basis() / "2700") in w.auf_git
+    if papier:
+        assert (("rev-parse", "HEAD"), Path(w.papier_soll("2700"))) in w.auf_git
+        assert w.unterlaeufe == []
+
+
+@pytest.mark.parametrize("vermerk", [False, True])
+def test_auf_nur_papier_zweig_setzt_papier_auf_und_sagt_es(tmp_path, monkeypatch, capsys, vermerk):
+    """T7-95: gesichertes Papier nicht verlieren, Code-Neustart ab main sichtbar machen."""
+    w = _Auf(tmp_path, monkeypatch, vermerk, code=False)
+    _auf_pruefen(w, False, True)
+    text = capsys.readouterr().out
+    assert "HINWEIS:" in text and w.zweig in text and "Code-Ordner ab origin/main" in text
+
+
+@pytest.mark.parametrize("vermerk", [False, True])
+def test_auf_nur_code_zweig_setzt_code_auf(tmp_path, monkeypatch, vermerk):
+    """T7-96: gesicherter Code wird auch ohne Ruhe-Vermerk statt main aufgesetzt."""
+    _auf_pruefen(_Auf(tmp_path, monkeypatch, vermerk, papier=False), True, False)
+
+
+@pytest.mark.parametrize("vermerk", [False, True])
+def test_auf_fall_5280_beide_zweige_ohne_vermerk(tmp_path, monkeypatch, vermerk):
+    """T7-97: Fall 5280, beide Koepfe auf origin, kein neuer -2-Zweig/kein Papier-Abbruch."""
+    _auf_pruefen(_Auf(tmp_path, monkeypatch, vermerk), True, True)
+
+
+@pytest.mark.parametrize("vermerk", [False, True])
+@pytest.mark.parametrize("seite", ["code", "papier"])
+def test_auf_lokaler_zweig_ohne_ordner_bricht_ab(tmp_path, monkeypatch, capsys, vermerk, seite):
+    """T7-98: lokale ungesicherte Commits sperren vor create, statt Orca-Zahl-Suffix."""
+    w = _Auf(tmp_path, monkeypatch, vermerk)
+    w.lokal.add(w.klon if seite == "code" else w.haupt)
+    assert ot.main(["auf", "2700"], naht=w) == 1
+    assert "ruhen --ticket 2700" in capsys.readouterr().err
+    assert not any(c[:3] == ("orca", "worktree", "create") for c in w.log)
+    assert w.papier_add == []
+
+
+def test_auf_nur_papier_zweig_ohne_beleg_bleibt_nicht_eindeutig(tmp_path, monkeypatch, capsys):
+    """T7-99: Papier allein ohne Marke/Vermerk bleibt unklar, wird nicht ks-bau zugeordnet."""
+    w = _Auf(tmp_path, monkeypatch, False, code=False)
+    w.belegt = False
+    assert ot.main(["auf", "2700"], naht=w) == 1
+    assert "nicht eindeutig" in capsys.readouterr().err
+    assert w.log == [] and w.papier_add == []
+
+
+@pytest.mark.parametrize("farbe", [None, "ROT"])
+def test_ende_rote_papier_marke_bleibt_trotz_spaeterem_gruenem_code_lauf(tmp_path, monkeypatch, capsys, farbe):
+    """T7-100: gruener Code nach Papier-Landung ersetzt keinen gruenen Papier-Nachweis."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.praxis = [_landung("code"), _landung("papier", 4)]
+    if farbe:
+        w.praxis.append(_marke("papier", farbe, 5))
+    w.praxis.append(_marke("code", tag=7))
+    assert _ende(w, "--hans-wort", "ja") == 1
+    assert "--art papier" in capsys.readouterr().err
+    assert w.effects == [] and w.state == "OPEN"
+
+
+@pytest.mark.parametrize("papier", [False, True])
+def test_ende_ohne_papier_landung_verlangt_keine_papier_marke(tmp_path, monkeypatch, papier):
+    """T7-101: #5032 ohne Papier bleibt frei; #5532 mit gruener Papier-Marke ebenfalls."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.praxis = [_landung("code")]
+    if papier:
+        w.praxis += [_landung("papier", 4), _marke("papier", tag=5)]
+    w.praxis.append(_marke("code", tag=7))
+    assert _ende(w, "--hans-wort", "ja") == 0
+    assert w.state == "CLOSED"
+
+
+@pytest.mark.parametrize("fall", ["fehlt", "rot", "alt", "unlesbar", "gruen"])
+def test_ende_papier_antrag_ohne_telemetrie_braucht_gruene_papier_marke(tmp_path, monkeypatch, capsys, fall):
+    """T7-102: verlorene Telemetrie darf fehlende/rote/alte Marke oder unlesbares mergedAt nicht freigeben."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.papier_prs = [dict(_pr(w.zweig), mergedAt="unlesbar" if fall == "unlesbar" else "2026-12-05T00:00:00Z")]
+    w.praxis = [_landung("code")]
+    if fall != "fehlt":
+        w.praxis.append(_marke("papier", "ROT" if fall == "rot" else "GRUEN", 4 if fall == "alt" else 6))
+    w.praxis.append(_marke("code", tag=7))
+    assert _ende(w, "--hans-wort", "ja") == (0 if fall == "gruen" else 1)
+    if fall != "gruen":
+        assert "--art papier" in capsys.readouterr().err
+        assert w.effects == [] and w.state == "OPEN"
+    else:
+        assert w.state == "CLOSED"

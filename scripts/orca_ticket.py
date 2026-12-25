@@ -2208,6 +2208,30 @@ def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None):
         raise Abbruch(f"Werkstueck {p}: Raeum-Zustand unklar ({exc}); Steuer-Ordner bleibt stehen") from exc
 
 
+def _skript_weg(naht):
+    """Herkunft des Skript-Repos (ROOT), nicht des Tickets oder des aktuellen Terminals."""
+    from ticket_sitzung import _weg_herkunft
+    return _weg_herkunft(naht.git("remote", "get-url", "origin", cwd=ROOT).stdout)
+
+
+def _alt_aufruf(naht, befehl, nr=None, titel=None):
+    """U6 F3: vollstaendiger Ersatz-Aufruf aus dem Papier-Hauptordner."""
+    from ticket_sitzung import PAPIER_PROJEKT
+    skript = Path(naht.grundkopie_pfad(PAPIER_PROJEKT)) / "scripts" / "orca_ticket.py"
+    args = ["python", str(skript), befehl]
+    if titel is not None:
+        args += ["--titel", titel]
+    elif befehl == "auf":
+        args += [str(nr)]
+    else:
+        args += ["--ticket", str(nr)]
+    aufruf = subprocess.list2cmdline(args)
+    if befehl == "auf":
+        aufruf = "$env:KS_TICKET_WEG = 'alt'; " + aufruf
+    return ("Alt-Ticket aus einem ks-bau-Baum: Herkunft ist ks-bau, kalter-stern-Ordner sind hier nicht sichtbar; "
+            f"nichts geaendert. Aufruf im kalter-stern-Hauptordner: `{aufruf}`")
+
+
 def weg_erkennen(naht, nr, ordner=None):
     """Weg eines bestehenden Tickets (`ticket_sitzung.weg_von`) ueber die Prozess-Naht: `"ks-bau"`, `"alt"` oder
     `None` (Ticket ohne Weg); ein unklarer Fall endet als `Abbruch` vor jeder Wirkung (W-KSBAU-6 B'7.3b (b))."""
@@ -4054,7 +4078,38 @@ def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesicher
                       f"unvollstaendig; Handgriff-Zeile Exit {p.returncode}: {p.stderr.strip()}")
 
 
+_VERWERFEN_KS_BAU = "Verwerfen von Ticket-Ordnern aus ks-bau ist bis B′5.5 geparkt; nichts verworfen oder geraeumt"
+
+
+def _verworfen_alt_belegt(naht, nr):
+    """U6 F2: unklarer Papier-Zweig bleibt nur bei vollstaendig ausgeschlossenem Code der Alt-Weg."""
+    from ticket_sitzung import WERKZEUG_PROJEKT
+    try:
+        if _ks_bau_marke_gesetzt(naht, nr) is not False:
+            return False
+        marken = _ruht_marken(_verworfen_kommentare(naht, nr), nr)
+        if any(p.startswith(WERKZEUG_PROJEKT + ":") for m in marken for p in m):
+            return False
+        if os.path.lexists(naht.papier_soll(nr)):
+            return False
+        klon = Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
+        if not klon.exists():
+            return True
+        lokal = naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", cwd=klon).stdout.split()
+        return not lokal and not _remote_ticket_zweige(naht, nr, klon)
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def _verworfen_ohne_ordner(naht, nr, wort, *, ziel=None, handgriffe=None):
+    try:
+        weg = weg_erkennen(naht, nr)
+    except Abbruch:
+        if _skript_weg(naht) == "ks-bau" or not _verworfen_alt_belegt(naht, nr):
+            raise
+        weg = "alt"
+    if weg == "ks-bau":
+        raise Abbruch(_VERWERFEN_KS_BAU)
     naht.git("fetch", "origin")
     daten = naht.orca("worktree", "list")
     if (daten["truncated"] is not False
@@ -4109,7 +4164,7 @@ def _verworfen_ohne_ordner(naht, nr, wort, *, ziel=None, handgriffe=None):
 
 def verwerfen(naht, ziel, wort, repo_wurzeln, handgriffe=None):
     if ziel.repo is not None:
-        raise Abbruch("Verwerfen von Ticket-Ordnern aus ks-bau ist bis B′5.5 geparkt; nichts verworfen oder geraeumt")
+        raise Abbruch(_VERWERFEN_KS_BAU)
     if not wort or not wort.strip():
         raise Abbruch("--hans-wort Pflicht")
     if norm(ziel.pfad) in repo_wurzeln:
@@ -4949,15 +5004,19 @@ def _ruhe_ks_bau_ordnerlos(naht, nr):
     mit dem Handgriff-Text der Weg-Erkennung (Router-Entscheid A, wie `auf` und `ende`). Einzige Ausnahme ist der eindeutige Alt-Befund
     (`_weg_schon_alt`: Alt-Vermerk ohne `ks-bau:`-Paar bei unlesbarem Klon)."""
     try:
-        return weg_erkennen(naht, nr) == "ks-bau"
+        weg = weg_erkennen(naht, nr)
     except Abbruch as exc:
         # Sammel-Nachbesserung 2 (cr-3): ein unlesbarer Klon sperrt kein eindeutig altes Ticket (Alt-Vermerk ohne `ks-bau:`-Paar);
         # ein Widerspruch ("nicht eindeutig") und jedes andere Ticket bleiben Abbruch.
         if "nicht bestimmbar" in str(exc) and _weg_schon_alt(naht, nr, []):
             print(f"HINWEIS: ks-bau-Klon unlesbar, Weg von #{nr} ist am Alt-Vermerk eindeutig alt; ruhen laeuft auf dem Alt-Weg: {exc}",
                   file=sys.stderr)
-            return False
-        raise
+            weg = "alt"
+        else:
+            raise
+    if weg != "ks-bau" and _skript_weg(naht) == "ks-bau":
+        raise Abbruch(_alt_aufruf(naht, "ruhen", nr))
+    return weg == "ks-bau"
 
 
 def _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln):
@@ -5372,13 +5431,17 @@ def code_seite(naht, ordner=None):
 _LANDESTAND_LEER = re.compile(r"^Landestand: code=LEER papier=GELANDET(?: \(PR #\d+\))?\s*$", re.MULTILINE)
 
 
-def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, marke_zeit):
+def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, marke_zeit,
+               *, code_prs=None, papier_prs=None):
     """B'7.3b (c) (3): reines Papier-Ticket, Code-Seite nachweislich leer. `None`: die letzte Landung behauptet kein LEER.
     Sonst nur mit allen Nachweisen (Plan): `code=LEER papier=GELANDET`, kein Commit vor `origin/main`, Ordner sauber,
     Papier-Antrag in `kalter-stern` gemergt (`--repo` aus `TICKET_REPO`, nie ueber den `cwd`). Unlesbar = kein LEER."""
     from welle_merge import TICKET_REPO
 
     if not _LANDESTAND_LEER.search(kommentare[landung[1]]["body"]):
+        return None
+    # U6 F1: eine spaetere Papier-Landung macht gelandeten Code nicht wieder leer.
+    if (code_prs if code_prs is not None else _gemergte_ticket_prs(naht, nr, code.repo)):
         return None
     if not lesend:
         naht.git("fetch", "origin", "main", cwd=code.cwd)
@@ -5404,30 +5467,37 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
                            f"auf origin ist nicht in origin/main belegt; {handgriff}")
     if naht.git("status", "--porcelain", "--untracked-files=all", cwd=code.cwd).stdout.strip():
         return False, f"Praxis-Lauf: Code-Seite leer, aber Ordner {code.cwd} nicht sauber; {handgriff}"
-    papier_prs = _gemergte_ticket_prs(naht, nr, TICKET_REPO)
+    if papier_prs is None:
+        papier_prs = _gemergte_ticket_prs(naht, nr, TICKET_REPO)
     if not papier_prs:
         return False, f"Praxis-Lauf: Code-Seite leer, aber kein gemergter Papier-Antrag in {TICKET_REPO}; {handgriff}"
-    # Schluss-Audit 36dd6fb250e6 (cr-3): die gruene Marke muss den gemergten Papier-Stand belegen, also nicht aelter sein als der
-    # juengste Papier-Merge (Marken-Zeit = Zeit des Marken-Kommentars).
-    # Sammel-Nachbesserung 4 (gc-s0-v0-3): jeder unlesbare `mergedAt` eines passenden Antrags schliesst das Tor (nie still herausfiltern)
-    zeiten = []
-    for p in papier_prs:
-        zeit = p.get("mergedAt")
-        if not isinstance(zeit, str) or not zeit.endswith("Z"):
-            return False, f"Praxis-Lauf: Merge-Zeit nicht lesbar ({zeit!r}) im Papier-Antrag in {TICKET_REPO}; {handgriff}"
-        try:
-            zeiten.append(datetime.fromisoformat(zeit[:-1] + "+00:00"))
-        except ValueError:
-            return False, f"Praxis-Lauf: Merge-Zeit nicht lesbar ({zeit!r}) im Papier-Antrag in {TICKET_REPO}; {handgriff}"
-    merge_zeit = max(zeiten)
-    if marke_zeit < merge_zeit:
-        return False, (f"Praxis-Lauf: Code-Seite leer, aber die Marke ({marke['commit'][:12]}) ist aelter als der Merge des "
-                       f"Papier-Antrags in {TICKET_REPO} ({merge_zeit.isoformat()}); {handgriff}")
+    grund = _papier_merge_marke(papier_prs, marke, marke_zeit, handgriff)
+    if grund is not None:
+        return False, grund
     return True, (f"Praxis-Lauf: gruen {marke['commit'][:12]}, Code-Seite nachweislich leer "
                   f"(code=LEER), Papier-Antrag gemergt")
 
 
-def _papier_seite_pruefen(naht, nr, code, handgriff, lesend):
+def _papier_merge_marke(papier_prs, marke, marke_zeit, handgriff):
+    """U6 F8: Papier-Marke gegen jeden Merge lesen; unlesbare Zeit sperrt auch ausserhalb von LEER."""
+    from welle_merge import TICKET_REPO
+    zeiten = []
+    for p in papier_prs:
+        zeit = p.get("mergedAt")
+        if not isinstance(zeit, str) or not zeit.endswith("Z"):
+            return f"Praxis-Lauf: Merge-Zeit nicht lesbar ({zeit!r}) im Papier-Antrag in {TICKET_REPO}; {handgriff}"
+        try:
+            zeiten.append(datetime.fromisoformat(zeit[:-1] + "+00:00"))
+        except ValueError:
+            return f"Praxis-Lauf: Merge-Zeit nicht lesbar ({zeit!r}) im Papier-Antrag in {TICKET_REPO}; {handgriff}"
+    merge_zeit = max(zeiten, default=None)
+    if merge_zeit is not None and marke_zeit < merge_zeit:
+        return (f"Praxis-Lauf: die Marke ({marke['commit'][:12]}) ist aelter als der Merge des "
+                f"Papier-Antrags in {TICKET_REPO} ({merge_zeit.isoformat()}); {handgriff}")
+    return None
+
+
+def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None):
     """Runde 2, cr-6: bei einem `ks-bau`-Ticket muss auch die Papier-Seite belegt sein. `None` = belegt, sonst die Tor-Zeile.
     Belegt ist: ein gemergter Papier-Antrag in `kalter-stern` (`--repo` aus `TICKET_REPO`, nie ueber den `cwd`) ODER eine
     nachweislich leere Papier-Seite (jeder Papier-Zweig `ticket/<nr>-*`, lokal und auf origin, in origin/main enthalten, und der
@@ -5437,7 +5507,7 @@ def _papier_seite_pruefen(naht, nr, code, handgriff, lesend):
 
     # Schluss-Audit 36dd6fb250e6 (cr-4): auch ein gemergter Papier-Antrag belegt die Papier-Seite nicht, solange ein Papier-Zweig
     # `ticket/<nr>-*` (lokal oder auf origin) einen Commit vor origin/main traegt; unlesbar = kein Beleg.
-    gemergt = bool(_gemergte_ticket_prs(naht, nr, TICKET_REPO))
+    gemergt = bool(papier_prs if papier_prs is not None else _gemergte_ticket_prs(naht, nr, TICKET_REPO))
     haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
     if not lesend:
         naht.git("fetch", "origin", "main", cwd=haupt)
@@ -5529,6 +5599,22 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
         if grund is not None:
             return False, grund
         git_kw = {"cwd": code.cwd} if code is not None else {}
+        code_prs, papier_prs = None, None
+        if code is not None:
+            from welle_merge import TICKET_REPO
+            code_prs = _gemergte_ticket_prs(naht, nr, code.repo)
+            papier_prs = _gemergte_ticket_prs(naht, nr, TICKET_REPO)
+            # U6 F8: Papier-Landung ODER Papier-Antrag verlangen den eigenen Nachweis,
+            # unabhaengig von LEER. Antworten im ganzen Tor wiederverwenden.
+            if _letzte_landung(kommentare, nr, "papier") is not None or papier_prs:
+                papier_marken = [m for m in marken if m[2].get("art") == "papier"]
+                if not papier_marken:
+                    return False, f"Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; {handgriff}"
+                papier_eintrag = max(papier_marken, key=lambda m: (m[0], m[1]))
+                papier_grund = (marke_tor(papier_eintrag)
+                                or _papier_merge_marke(papier_prs, papier_eintrag[2], papier_eintrag[0], handgriff))
+                if papier_grund is not None:
+                    return False, papier_grund
         if code is not None and landung is not None:
             # Sammel-Nachbesserung 5 (gc-52a5711ea583-r0-s1-v0-4): im LEER-Fall belegt nur die neueste Marke `art=papier` den
             # Papier-Stand; eine `art=code`-Marke zaehlt dort nicht (ohne Papier-Marke: kein LEER-Beleg).
@@ -5537,24 +5623,25 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
             if papier_marken:
                 papier_eintrag = max(papier_marken, key=lambda m: (m[0], m[1]))
                 papier_grund = marke_tor(papier_eintrag, alle_seiten=True)   # LEER: gegen die Landung, die LEER behauptet (jede Seite)
-                leer = _leer_fall(naht, nr, code, kommentare, landung, papier_eintrag[2], handgriff, lesend, papier_eintrag[0])
+                leer = _leer_fall(naht, nr, code, kommentare, landung, papier_eintrag[2], handgriff, lesend, papier_eintrag[0],
+                                  code_prs=code_prs, papier_prs=papier_prs)
                 if leer is not None and papier_grund is not None:
                     return False, papier_grund
-            elif _LANDESTAND_LEER.search(kommentare[landung[1]]["body"]):
+            elif not code_prs and _LANDESTAND_LEER.search(kommentare[landung[1]]["body"]):
                 return False, f"Praxis-Lauf: Code-Seite leer, aber keine Marke art=papier fuer die Papier-Seite; {handgriff}"
             if leer is not None:
                 if leer[0]:
                     # Sammel-Nachbesserung 4 (gc-s0-v0-1): auch im LEER-Fall muss die Papier-Seite belegt sein (Papier-Zweige lokal und
                     # auf origin ohne ungelandeten Commit); sonst wuerde LEER die Papier-Pruefung umgehen.
-                    papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend)
+                    papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend, papier_prs=papier_prs)
                     if papier_grund is not None:
                         return False, papier_grund
                 return leer
         if code is not None:
-            papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend)  # Runde 2, cr-6: auch die Papier-Seite
+            papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend, papier_prs=papier_prs)
             if papier_grund is not None:
                 return False, papier_grund
-        passend = _gemergte_ticket_prs(naht, nr, code.repo if code is not None else None)
+        passend = code_prs if code is not None else _gemergte_ticket_prs(naht, nr)
         if not passend and code is not None:
             return False, (f"Praxis-Lauf: kein gemergter Code-Antrag in {code.repo} und die Code-Seite ist "
                            f"nicht als leer belegt; {handgriff}")
@@ -5887,6 +5974,18 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
     Kein Ordner wird geraten oder geloescht. Vor jeder Wirkung belegt der Aufrufer
     die vollstaendige Fernsicht; ein CLOSED-Nachzug behauptet keinen unbekannten Pfad.
     """
+    # U6 F3: auch geschlossene Tickets und --verworfen vor PR-Frage und jeder Wirkung sperren.
+    if _skript_weg(naht) == "ks-bau":
+        try:
+            frueher_weg = weg_erkennen(naht, nr)
+        except Abbruch:
+            pass  # unklarer Weg behaelt die bisherige Behandlung unten (bzw. in --verworfen)
+        else:
+            if frueher_weg != "ks-bau":
+                tor = _alt_aufruf(naht, "ende", nr)
+                if lesend:
+                    return f"#{nr}: nur geprueft · Tor gesperrt: {tor}"
+                raise Abbruch(tor)
     if not ordnerlos_erlaubt:
         ordnerlos_pruefen(naht, nr, "ende")
     if verworfen:
@@ -7529,12 +7628,11 @@ def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende"):
     """
     # B'7.5a (b): keine Zuweisung im Fern-Befehl und im Ersatz-Text; der Zielrechner erkennt den Weg am Ordner.
     klon = klon_pfad(naht, umgebung)  # vor jeder Aenderung; bei Zweifel lauter Abbruch
-    from ticket_sitzung import PAPIER_PROJEKT, _weg_herkunft
-    herkunft = naht.git("remote", "get-url", "origin").stdout
+    from ticket_sitzung import PAPIER_PROJEKT
     # klon_pfad waehlt kalter-stern (KS_KENNUNG), nie den ks-bau-Klon.
     # Deshalb muss auch der lokale Vorfahr aus diesem Repo stammen.
     commit_cwd = ({"cwd": Path(naht.grundkopie_pfad(PAPIER_PROJEKT))}
-                  if _weg_herkunft(herkunft) == "ks-bau" else {})
+                  if _skript_weg(naht) == "ks-bau" else {})
     sha = naht.git("merge-base", "HEAD", "origin/main", **commit_cwd).stdout.strip()
     if not sha:
         raise Abbruch("Commit des Aufrufers nicht bestimmbar; nichts geaendert")
@@ -8648,7 +8746,7 @@ def anlage_wiederaufnahme():
 
 
 def ruhe_zweig_suchen(naht, nr, weiter, cwd=None):
-    """E4 (a), (b): vor `orca worktree create` den gesicherten Zweig eines geruhten Tickets suchen.
+    """E4 (a), (b), U6 F4: vor `orca worktree create` den gesicherten Ticket-Zweig suchen (auch ohne Ruhe-Vermerk).
 
     Lokaler Zweig `ticket/<nr>-*` ohne Ordner: Abbruch (Orca vergaebe sonst ein Zahl-Suffix, der neue
     Ordner haette die Arbeit nicht). Kein Remote-Zweig: None (heutiger Weg). Genau einer: frisch geholt,
@@ -8697,12 +8795,10 @@ def ruhe_ordner_pruefen(naht, nr, ordner, zweig, weiter):
 
 
 def _papier_gesichert_suchen(naht, nr, weiter, code_ordner=None):
-    """Runde 2 (gc-s1-v0-2): gesicherter Papier-Zweig eines geruhten `ks-bau`-Tickets, je Seite unabhaengig vom Code-Ordner.
-    `None`, wenn der Papier-Ordner schon steht, kein Ruhe-Vermerk da ist oder kein Zweig auf origin liegt."""
+    """Gesicherter Papier-Zweig eines `ks-bau`-Tickets, unabhaengig von Ruhe-Vermerk und Code-Ordner.
+    `None`, wenn der Papier-Ordner schon steht oder kein Zweig auf origin liegt."""
     from ticket_sitzung import PAPIER_PROJEKT
     if os.path.lexists(naht.papier_soll(nr)):                  # Runde 3 (cr-3): derselbe Soll-Pfad, an dem `auf` unten anlegt
-        return None
-    if not _ruht_marken(_verworfen_kommentare(naht, nr), nr):
         return None
     return ruhe_zweig_suchen(naht, nr, weiter, cwd=Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))
 
@@ -8779,6 +8875,8 @@ def starten(naht, args):
         weg = weg_erkennen(naht, args.nr, quelle)
     try:
         weg = weg or ticket_weg()
+        if weg == "alt" and not args.rechner and _skript_weg(naht) == "ks-bau":
+            raise Abbruch(_alt_aufruf(naht, "auf", args.nr, args.titel))
         bau_klon = ks_bau_klon() if weg == "ks-bau" else None
         ticket_projekt_pruefen(args.projekt, weg)
     except SystemExit as exc:
@@ -8921,7 +9019,7 @@ def starten(naht, args):
     ruhe_weg = weg != "ks-bau"                       # E4 (a)-(c): nicht bei ks-bau (auch Worker prueft)
     ruhe_vorhanden = ruhe_weg and not worker         # E4 (d): zusaetzlich nicht bei Worker (Plan)
     gesichert = None                                 # (b): (Zweig, Kopf) des gesicherten origin-Zweigs
-    papier_gesichert = None                          # B'7.3b (e): dasselbe fuer den Papier-Zweig eines geruhten ks-bau-Tickets
+    papier_gesichert = None                          # gesicherter Papier-Zweig (auch ohne Ruhe-Vermerk)
     if vorhanden:
         # Wiederholung: Orca-Eintrag und vollstaendiger Checkout vor jeder Sitzungs-Anlage.
         ordner, zweig = vorhanden[0].pfad, vorhanden[0].zweig
@@ -8963,7 +9061,7 @@ def starten(naht, args):
             gesichert = ruhe_zweig_suchen(naht, str(nr), weiter)
             if gesichert is not None:
                 zweig, basis_ref = gesichert[0], "origin/" + gesichert[0]
-        elif _ruht_marken(_verworfen_kommentare(naht, str(nr)), str(nr)):     # B'7.3b (e): ks-bau, beide Repos
+        else:                                                        # U6 F4: ks-bau, immer beide Repos suchen
             gesichert = ruhe_zweig_suchen(naht, str(nr), weiter, cwd=bau_klon)
             papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter)
             if gesichert is not None and papier_gesichert is not None and gesichert[0] != papier_gesichert[0]:
@@ -8973,6 +9071,7 @@ def starten(naht, args):
                 zweig, basis_ref = gesichert[0], "origin/" + gesichert[0]
             elif papier_gesichert is not None:
                 zweig = papier_gesichert[0]
+                start_warnungen.append(f"HINWEIS: Papier-Zweig {zweig} gesichert; Code-Ordner ab origin/main")
         eltern = starter_selektor if worker else ordner_eltern(naht.basis() / nr, start_warnungen, repo)
         ferne_eltern = eltern if isinstance(eltern, tuple) else None
         eltern_flags = ("--no-parent",) if ferne_eltern is not None else ("--parent-worktree", eltern)

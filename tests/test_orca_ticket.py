@@ -313,7 +313,8 @@ def test_5329_t26_startfehler_gegen_unklar(tmp_path, monkeypatch, fehler):
     monkeypatch.setenv("KS_TICKET_WEG", "alt")
     caller = ot.Naht()
     monkeypatch.setattr(ot, "klon_pfad", lambda *_: str(tmp_path))
-    monkeypatch.setattr(caller, "git", lambda *a: SimpleNamespace(stdout="abc"))
+    # V7 (U6 F3): `_skript_weg` liest die Herkunft ausdruecklich mit `cwd=ROOT`.
+    monkeypatch.setattr(caller, "git", lambda *a, **kw: SimpleNamespace(stdout="abc"))
     calls = []
 
     def prozess(argv, **kw):
@@ -763,6 +764,9 @@ class FernNaht:
             schreiben(s)
         elif args[:3] == ("ls-remote", "--heads", "origin"):
             pass                      # V7 (B'7.3b, #5280): `weg_von()` liest origin; am razer steht dort kein Zweig
+        elif args[:3] == ("remote", "get-url", "origin"):
+            # V7 (U6 F3): `ohne_ordner_beenden` liest die Skript-Herkunft (`_skript_weg`); Alt-Klon am razer ist `kalter-stern`.
+            out = "https://github.com/Hans-Henschel/kalter-stern.git"
         elif args[:2] != ("fetch", "origin"):
             raise AssertionError(args)
         return SimpleNamespace(stdout=out, returncode=code)
@@ -4580,7 +4584,8 @@ def test_auf_unvollstaendige_sitzungsmetadaten_vor_jeder_wirkung(
     if isinstance(metadaten.get("hostScope"), dict) and metadaten["hostScope"].get("omittedHostIds"):
         erwartet.append(("orca", "worktree", "list"))
     assert w.log == erwartet
-    assert w.effects == [] and w.calls == []
+    # V7 (U6 F3): `starten` prueft bei Weg `alt` vor jeder Wirkung die Skript-Herkunft (`_skript_weg`); sonst keine Aufrufe.
+    assert w.effects == [] and w.calls == [("git", "remote", "get-url", "origin")]
     assert not (w.basis_dir / "2701").exists()
 
 
