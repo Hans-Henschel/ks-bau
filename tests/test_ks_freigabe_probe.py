@@ -129,11 +129,35 @@ def test_probe_c_befund_nennt_den_moeglichen_hardlink(tmp_path):
     assert 'Probe (c): nicht bestanden \u00b7 Hardlink auf geschuetzte Datei war moeglich' in text
 
 
+# GitHub-Rechner starten den Test mit aktiven Sicherungs-/Wiederherstellungs-Rechten; damit loescht der
+# Prozess trotz Verbot (Ticket #5658). Abgeschaltet wird nur im eigenen PowerShell-Testprozess.
+RECHTE_AUS = r"""
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class KsTestRechte {
+  [StructLayout(LayoutKind.Sequential, Pack=1)] public struct TP { public int Count; public long Luid; public int Attr; }
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr p, int a, out IntPtr t);
+  [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool LookupPrivilegeValueW(string s, string n, out long l);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool AdjustTokenPrivileges(IntPtr t, bool d, ref TP n, int len, IntPtr p, IntPtr r);
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  public static void Aus(string name) {
+    IntPtr t; TP tp = new TP(); tp.Count = 1; tp.Attr = 0;
+    if(!OpenProcessToken(GetCurrentProcess(), 0x28, out t)) throw new Exception("Token " + Marshal.GetLastWin32Error());
+    if(!LookupPrivilegeValueW(null, name, out tp.Luid)) throw new Exception("Lookup " + Marshal.GetLastWin32Error());
+    if(!AdjustTokenPrivileges(t, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero)) throw new Exception("Adjust " + Marshal.GetLastWin32Error());
+  }
+}
+'@
+[KsTestRechte]::Aus('SeBackupPrivilege')
+[KsTestRechte]::Aus('SeRestorePrivilege')
+"""
+
+
 def test_schreibprobe_bleibt_wahr_wenn_nur_das_loeschen_verweigert_ist(tmp_path):
     ordner = tmp_path / 'ziel'
     ordner.mkdir()
     # Loeschverbot nur auf dem eigenen Testordner, im finally wieder entfernt.
-    code = (
+    code = RECHTE_AUS + (
         '$d = ' + ps(ordner) + '\n'
         "$sid = '*' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value\n"
         '$null = icacls.exe $d /deny ($sid + \':(DC)\') ($sid + \':(OI)(IO)(DE)\')\n'

@@ -8,8 +8,8 @@
 # Jobs und Merge-Weg (Wert | Quelle | Folge):
 # - ks-gate, gitleaks: an jedem Merge-Antrag aus diesem Repo | Muster ks-gate-push.yml der Werkstatt, dort nur im
 #   Mergify-Pruefzweig | sie sind hier Einreih-Bedingung (.mergify.yml queue_conditions) und Merge-Bedingung.
-# - ks-tests-teil 1..5 + ks-tests: an jedem Merge-Antrag aus diesem Repo (auch im Mergify-Pruefzweig) und per
-#   Handlauf | Muster ks-tests-pc.yml (Weg github: 5 Teile, -n = Kernzahl, Teilung scripts/ci_teststufe.py) |
+# - ks-zeitwerte + ks-tests-teil 1..N + ks-tests: an jedem Merge-Antrag aus diesem Repo (auch im Mergify-Pruefzweig)
+#   und per Handlauf | N = 20 auf GitHub-Rechnern, 5 auf dem Mini; -n = Kernzahl, Teilung scripts/ci_teststufe.py |
 #   ks-tests ist Einreih- und Merge-Bedingung (.mergify.yml). Grund (Befund 144-t3547): ein Antrag auf dem Stand
 #   von main landet per Direct Merge ohne Pruefzweig; liefe ks-tests nur dort, landete er ungeprueft. Preis: ein
 #   zweiter Lauf, wenn Mergify doch einen Pruefzweig anlegt (main ist inzwischen weiter).
@@ -24,7 +24,7 @@
 # - Pakete requirements-ci-hosted.txt | pip freeze des Werkstatt-Runner-venvs (Kopf der Datei) | nicht installierbar: rot.
 # - timeout-minutes 90 je Teil | uebernommen aus ks-tests-pc.yml (BAUCH, dort begruendet) | laenger: Teil rot.
 # - --timeout 900 thread | uebernommen aus ks-tests-pc.yml (BAUCH) | Haenger: Lauf rot.
-# - Teile 5 | ks-tests-pc.yml Weg github, Messreihe M3 2026-11-05 | 5 Rechner je Landung.
+# - Teile 20 (GitHub) / 5 (Mini) | Ticket #5572: 20 Teile gemessen 8,7 und 8,6 min; uv 0.14.0 (setup-uv SHA-Pin).
 # - gitleaks v8.30.1 + SHA256 | ks-gate-push.yml (Pruefsumme aus gitleaks_8.30.1_checksums.txt) | falsche Summe: rot.
 # - junit-Artefakte 7 Tage | BAUCH wie ks-tests-pc.yml | nur Fehlersuche.
 name: ks-bau-pruefung
@@ -214,15 +214,102 @@ jobs:
           & $env:KS_GITLEAKS git --redact --verbose "--log-opts=$env:BEREICH" .
           exit $LASTEXITCODE
 
+  # Zeitwerte je Testdatei aus dem letzten gruenen Lauf (Ticket #5658). EINE Datei fuer alle Teile: jeder Teil rechnet
+  # die Verteilung selbst, verschiedene Staende wuerden Testdateien doppelt oder gar nicht laufen lassen. Systemgrenze:
+  # jeder Ausfall hier ist nur eine Warnung (frisch=nein), dann gilt in allen Teilen die eingecheckte Datei.
+  ks-zeitwerte:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ inputs.os || fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      frisch: ${{ steps.raus.outputs.frisch }}
+    steps:
+      - name: Checkout (exakt der PR-Kopf)
+        uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          clean: true
+
+      - name: Python
+        id: py
+        if: runner.environment == 'github-hosted'
+        uses: actions/setup-python@v5
+        continue-on-error: true
+        with:
+          python-version: '3.12.10'
+
+      # PowerShell: auf den Mini-Runnern gibt es kein bash im PATH. Python dort: KS_TEST_PYTHON des Runners.
+      - name: Zeitwerte aus dem letzten gruenen Lauf rechnen
+        id: rechnen
+        continue-on-error: true
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PY_BASIS: ${{ steps.py.outputs.python-path }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          function Ende($text) { Write-Host "::warning::Zeitwerte: $text"; exit 0 }
+          $py = if ($env:PY_BASIS) { $env:PY_BASIS } else { $env:KS_TEST_PYTHON }
+          if (-not $py) { Ende 'kein Python (KS_TEST_PYTHON fehlt)' }
+          if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Ende 'gh fehlt' }
+          $api = "repos/$env:GITHUB_REPOSITORY/actions"
+          $antwort = (& gh api "$api/workflows/ks-bau-pruefung.yml/runs?status=success&per_page=10" | Out-String)
+          if ($LASTEXITCODE -ne 0) { Ende 'Lauf-Liste nicht abrufbar' }
+          $nr = $null
+          foreach ($lauf in @(($antwort | ConvertFrom-Json).workflow_runs)) {
+            $liste = (& gh api "$api/runs/$($lauf.id)/artifacts?per_page=100" | Out-String)
+            if ($LASTEXITCODE -ne 0) { Ende "Artefakt-Liste von Lauf $($lauf.id) nicht abrufbar" }
+            $treffer = @(($liste | ConvertFrom-Json).artifacts | Where-Object { -not $_.expired -and $_.name -like 'junit-Windows-teil-*' })
+            if ($treffer.Count -gt 0) { $nr = "$($lauf.id)"; break }
+          }
+          if (-not $nr) { Ende 'kein gruener Lauf mit junit-Windows-teil-* unter den letzten 10' }
+          $ordner = Join-Path $env:RUNNER_TEMP 'zeitwerte-junit'
+          if (Test-Path -LiteralPath $ordner) { Remove-Item -LiteralPath $ordner -Recurse -Force }
+          & gh run download $nr --repo $env:GITHUB_REPOSITORY --pattern 'junit-Windows-teil-*' --dir (Join-Path $ordner $nr)
+          if ($LASTEXITCODE -ne 0) { Ende "Berichte von Lauf $nr nicht ladbar" }
+          & $py -X utf8 scripts/schwer_messung.py --junit-ordner $ordner --je-datei --ausgabe (Join-Path $env:RUNNER_TEMP 'zeitwerte\testdauer_je_datei.json')
+          if ($LASTEXITCODE -ne 0) { Ende "schwer_messung.py Exit $LASTEXITCODE" }
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "datei=ja`n")
+
+      - name: Zeitwerte als Artefakt
+        id: hochladen
+        if: steps.rechnen.outputs.datei == 'ja'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: zeitwerte
+          path: ${{ runner.temp }}/zeitwerte/testdauer_je_datei.json
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Ergebnis (frisch ja oder nein)
+        id: raus
+        if: always()
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+        env:
+          HOCH: ${{ steps.hochladen.outcome }}
+        run: |
+          $frisch = if ($env:HOCH -ceq 'success') { 'ja' } else { 'nein' }
+          if ($frisch -ceq 'nein') { Write-Host "::warning::Zeitwerte: kein frischer Stand, die Teile nutzen die eingecheckte Datei" }
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "frisch=$frisch`n")
+
   ks-tests-teil:
     name: ks-tests-teil ${{ matrix.teil }}
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: ks-zeitwerte
+    # !cancelled(): ein roter oder ausgefallener Zeitwerte-Job laesst die Teile trotzdem laufen.
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ${{ inputs.os || fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        teil: [1, 2, 3, 4, 5]
+        # GitHub-Rechner (Handlauf mit os oder KS_RUNNER leer): 20 Teile; Mini (KS_RUNNER gesetzt): 5. Gleiche Bedingung
+        # wie runs-on. KS_TEILE kommt unten aus strategy.job-total, damit die Zahl nur hier steht.
+        teil: ${{ fromJSON((inputs.os || !vars.KS_RUNNER) && '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]' || '[1,2,3,4,5]') }}
     env:
       PYTHONUTF8: "1"
       GIT_TERMINAL_PROMPT: "0"
@@ -233,7 +320,7 @@ jobs:
       GIT_AUTHOR_EMAIL: "ks-runner@ks-pc.invalid"
       GIT_COMMITTER_NAME: "ks-runner"
       GIT_COMMITTER_EMAIL: "ks-runner@ks-pc.invalid"
-      KS_TEILE: "5"
+      KS_TEILE: ${{ strategy.job-total }}
       KS_TEIL: ${{ matrix.teil }}
     steps:
       - name: Checkout (exakt der PR-Kopf)
@@ -250,6 +337,14 @@ jobs:
         with:
           python-version: '3.12.10'
 
+      # Ohne Zwischenspeicher: warm gemessen langsamer als kalt (64 gegen 55 s, Ticket #5572).
+      - name: uv
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.14.0'
+          enable-cache: false
+
       - name: Umgebung Windows (venv, Pakete, PATH, Temp)
         if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
@@ -261,12 +356,15 @@ jobs:
           & $env:PY -m venv $venv
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::venv nicht anlegbar"; exit 1 }
           $venvPy = Join-Path $venv 'Scripts\python.exe'
-          & $venvPy -m pip install -r requirements-ci-hosted.txt
+          & uv pip install --python $venvPy --compile-bytecode -r requirements-ci-hosted.txt
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::Pakete nicht installierbar (keine Ersatz-Pins)"; exit 1 }
           $gitUsr = 'C:\Program Files\Git\usr\bin'
           if (-not (Test-Path -LiteralPath $gitUsr)) { Write-Host "::error::Git-usr\bin fehlt ($gitUsr)"; exit 1 }
           New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Temp\opencode" | Out-Null
           [IO.File]::AppendAllText($env:GITHUB_ENV, "KS_PY=$venvPy`n")
+          # GITHUB_PATH steht vor dem PATH aus GITHUB_ENV: ohne diese Zeile faende ein nacktes `python` das
+          # setup-python-Python statt des venv (Ticket #5658).
+          [IO.File]::AppendAllText($env:GITHUB_PATH, "$((Split-Path -Parent $venvPy))`n")
           [IO.File]::AppendAllText($env:GITHUB_ENV, "PATH=$((Split-Path -Parent $venvPy));$env:PATH;$gitUsr`n")
           [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n")
 
@@ -321,11 +419,24 @@ jobs:
           echo "KS_PY=$RUNNER_TEMP/ks-venv/bin/python" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/ks-venv/bin" >> "$GITHUB_PATH"
 
-      - name: Teststufe waehlen (Teil ${{ matrix.teil }} von 5)
+      # Holen scheitert = dieser Teil rot: nie rechnet ein Teil still mit einem anderen Stand als die anderen.
+      - name: Zeitwerte holen
+        if: needs.ks-zeitwerte.outputs.frisch == 'ja'
+        uses: actions/download-artifact@v4
+        with:
+          name: zeitwerte
+          path: ${{ runner.temp }}/zeitwerte
+
+      - name: Teststufe waehlen (Teil ${{ matrix.teil }} von ${{ strategy.job-total }})
         id: stufe
         shell: bash
+        env:
+          FRISCH: ${{ needs.ks-zeitwerte.outputs.frisch }}
         run: |
+          if [ "$FRISCH" = "ja" ]; then cp "$RUNNER_TEMP/zeitwerte/testdauer_je_datei.json" scripts/testdauer_je_datei.json; fi
           "$KS_PY" -X utf8 scripts/ci_teststufe.py
+          # Die Tests sollen einen sauberen Baum sehen.
+          git checkout -- scripts/testdauer_je_datei.json
 
       - name: Erzeugnisse bereitstellen
         shell: bash
@@ -342,7 +453,7 @@ jobs:
           if [ -z "$AUSWAHL" ] || [ ! -f "$AUSWAHL" ]; then echo "::error::Auswahl-Datei fehlt ('$AUSWAHL')"; exit 1; fi
           n=$(nproc 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-}")
           if [ -z "$n" ]; then echo "::error::Kernzahl nicht bestimmbar"; exit 1; fi
-          # Eigener Rechner (5.3b): alle 5 Teile teilen sich einen Mini-Rechner; -n 2 je Teil = 10 Arbeiter wie die
+          # Eigener Rechner (5.3b): dort laufen 5 Teile, die sich einen Mini-Rechner teilen; -n 2 je Teil = 10 Arbeiter wie die
           # Werkstatt dort (ks-tests-pc.yml: 2 Teile je -n 5). Mit -n = Kernzahl je Teil lief der Rechner voll
           # (Lauf 48693181862: WinError 1455 Auslagerungsdatei, Zeitueberschreitungen in 15 Faellen).
           if [ "$KS_RECHNER" != "github-hosted" ]; then n=2; fi
