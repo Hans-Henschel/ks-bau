@@ -90,6 +90,9 @@ def _schreiben(ziel, nummer, bereit, start):
             assert schloss.hat
             with open(ziel, 'a', encoding='ascii') as fh:
                 fh.write(json.dumps([nummer, i, time.monotonic()]) + '\n')
+            # Haltezeit ist Teil des Geprueften: die anderen reihen sich ein, bevor freigegeben wird; ohne sie
+            # entscheidet auf langsamen Rechnern der Startversatz ueber die Verteilung (#5658). Schwelle unveraendert.
+            time.sleep(0.001)
 
 
 @SCHWER

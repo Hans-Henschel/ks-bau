@@ -77,9 +77,10 @@ public static class KsNative {
         return path.StartsWith(@"\\?\") ? path.Substring(4) : path;
     }
     public static KsChecked Open(string path,string expected,bool directory,bool movable) {
-        // OPEN_REPARSE_POINT | BACKUP_SEMANTICS; no write/delete sharing.
+        // OPEN_REPARSE_POINT always; BACKUP_SEMANTICS only for directories (needed to open them).
+        // On files it would let an enabled SeBackupPrivilege bypass the read lock. No write/delete sharing.
         uint access = 0x80020000U | (movable ? 0x00010000U : 0U);
-        SafeFileHandle h = CreateFileW(path,access,directory ? 3U : 1U,IntPtr.Zero,3,0x02200000U,IntPtr.Zero);
+        SafeFileHandle h = CreateFileW(path,access,directory ? 3U : 1U,IntPtr.Zero,3,directory ? 0x02200000U : 0x00200000U,IntPtr.Zero);
         if(h.IsInvalid) { h.Dispose(); throw new IOException("LESEN: Oeffnen fehlgeschlagen"); }
         try {
             Info info;
