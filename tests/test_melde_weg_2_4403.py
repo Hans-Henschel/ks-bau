@@ -56,11 +56,11 @@ with open(os.environ["KS_FAKE_ORCA_SPUR"], "a", encoding="utf-8") as fh:
 #   netz             Exit 1, stdout leer, stderr Netzfehler
 #   http500          Exit 1, stdout-JSON status "500"
 #   kaputt           Exit 0, stdout kein JSON
-FAKE_GH = r'''
-import json, os, sys
+FAKE_GH = f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n" + r'''
+import json, os
+from _spur_datei import zeile_anhaengen
 a = sys.argv[1:]
-with open(os.environ["KS_FAKE_GH_SPUR"], "a", encoding="utf-8") as fh:
-    fh.write(json.dumps(a, ensure_ascii=False) + "\n")
+zeile_anhaengen(os.environ["KS_FAKE_GH_SPUR"], json.dumps(a, ensure_ascii=False))
 if a[:2] == ["repo", "view"]:
     sys.stdout.write(json.dumps({"nameWithOwner": "Hans-Henschel/kalter-stern"}))
     sys.exit(0)

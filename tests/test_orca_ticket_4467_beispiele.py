@@ -98,6 +98,9 @@ class Welt(Fake):
     # ---- Git: echt, aber der Standard-Ordner (ROOT) ist der Temp-Hauptordner ----
     def git(self, *args, cwd=ot.ROOT, erlaubt=(0,)):
         self.git_log.append(tuple(args))
+        # V7/cr-5: neuer Code-origin-Lesepfad ohne Klon; dieser Alt-Fake hat dort keine Zweige, nie echtes Netz.
+        if args[:3] == ("ls-remote", "--heads", f"https://github.com/{ot.code_seite(self).repo}.git"):
+            return SimpleNamespace(stdout="", stderr="", returncode=0)
         if args and args[0] == "push" and self.push_fehler:
             raise ot.Abbruch("push abgewiesen (Test)")
         wo = self.haupt if Path(cwd) == Path(ot.ROOT) else cwd
@@ -120,6 +123,9 @@ class Welt(Fake):
         if args[:2] == ("issue", "view"):
             feld = args[args.index("--json") + 1] if "--json" in args else "state"
             antwort = {}
+            # V7: Die neue Weg-Erkennung liest die unveraenderten Alt-Ticket-Labels.
+            if "labels" in feld:
+                antwort["labels"] = []
             if "state" in feld:
                 antwort["state"] = self.state
             if "stateReason" in feld:

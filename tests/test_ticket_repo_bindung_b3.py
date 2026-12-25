@@ -77,10 +77,11 @@ def gh_welt(tmp_path, monkeypatch):
     for args in (["init"], ["remote", "add", "origin", "https://github.com/Hans-Henschel/ks-bau.git"]):
         subprocess.run(["git", *args], cwd=root, check=True, capture_output=True,
                        stdin=subprocess.DEVNULL, timeout=30, **verborgen_kwargs())
-    log = tmp_path / "gh.jsonl"
+    log = tmp_path / "gh-aufrufe"
+    log.mkdir()
     fake = tmp_path / "gh.py"
     fake.write_text("import sys\nsys.path.insert(0, " + repr(str(Path(wm.__file__).resolve().parent))
-                    + ")\nfrom start_hilfe import verborgen_kwargs\n" + '''import json, os, subprocess, sys
+                    + ")\nfrom start_hilfe import verborgen_kwargs\n" + '''import json, os, subprocess, sys, time
 from pathlib import Path
 a = sys.argv[1:]
 p = subprocess.run(["git", "config", "--get", "remote.origin.url"],
@@ -88,8 +89,10 @@ p = subprocess.run(["git", "config", "--get", "remote.origin.url"],
 repo = os.environ.get("GH_REPO") or p.stdout.strip().removeprefix("https://github.com/").removesuffix(".git")
 if "--repo" in a:
     repo = a[a.index("--repo") + 1]
-with open(os.environ["B3_GH_LOG"], "a", encoding="utf-8") as f:
-    f.write(json.dumps({"args": a, "repo": repo, "env_repo": os.environ.get("GH_REPO"), "cwd": os.getcwd()}) + "\\n")
+# Ein Prozess je Aufruf: eigene Datei statt konkurrierender Append-Schreibvorgaenge.
+stamp = time.time_ns()
+log = Path(os.environ["B3_GH_LOG"]) / (str(stamp) + "-" + str(os.getpid()) + ".json")
+log.write_text(json.dumps({"args": a, "repo": repo, "env_repo": os.environ.get("GH_REPO"), "cwd": os.getcwd(), "zeit_ns": stamp}), encoding="utf-8")
 if a[:2] == ["repo", "view"]:
     print(json.dumps({"nameWithOwner": repo}))
 elif a[:2] == ["issue", "view"]:
@@ -115,7 +118,8 @@ else:
     monkeypatch.setenv("B3_GH_LOG", str(log))
     monkeypatch.delenv("GH_REPO", raising=False)
     def aufrufe():
-        return [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+        return sorted((json.loads(p.read_text(encoding="utf-8")) for p in log.glob("*.json")),
+                      key=lambda x: x["zeit_ns"])
     return root, aufrufe
 
 
@@ -258,24 +262,33 @@ def test_halte_tafel_gh_issue_und_api_tragen_ticket_repo(gh_welt, monkeypatch):
     monkeypatch.setattr(ht, "SKRIPTE", root)
     daten, grund = ht.ticket_lesen("4606")
     assert grund is None and daten["number"] == 4606
-    assert ht._ticket_liste() == ([], None)
-    assert ht._kommentare_lesen("4606") == ([], None)
-    calls = log()
-    # #5423: REST bindet per URL statt GH_REPO; Kopf und Seite koennen vertauscht fertig werden.
-    rest = [c for c in calls if c["args"][1] != "graphql"]
-    # #5423: kleiner Kommentar-Sammler liest nur Seite 1, ohne zweiten Kopf-Aufruf.
-    assert len(rest) == 3 and all(c["env_repo"] is None for c in rest)
-    assert {c["args"][1] for c in rest} == {
+    lesen_calls = log()
+    # #5423: REST bindet per URL statt GH_REPO; ein langsamer Prozess darf bei 2,5 s einmal neu geholt werden.
+    assert all(c["env_repo"] is None for c in lesen_calls)
+    lesen_urls = [c["args"][1] for c in lesen_calls]
+    assert set(lesen_urls) == {
         "repos/" + wm.TICKET_REPO + "/issues/4606",
         "repos/" + wm.TICKET_REPO + "/issues/4606/comments?per_page=100&page=1"}
-    graphql = next(c for c in calls if c["args"][1] == "graphql")
+    assert all(1 <= lesen_urls.count(u) <= 2 for u in set(lesen_urls))
+    assert ht._ticket_liste() == ([], None)
+    liste_calls = log()[len(lesen_calls):]
+    graphql = next(c for c in liste_calls if c["args"][1] == "graphql")
     assert "owner=Hans-Henschel" in graphql["args"]
     assert "name=kalter-stern" in graphql["args"]
+    vor_kom = len(log())
+    assert ht._kommentare_lesen("4606") == ([], None)
+    kom_calls = log()[vor_kom:]
+    # #5423: kleiner Kommentar-Sammler liest nur Seite 1, ohne zweiten Kopf-Aufruf (hoechstens 1 Haenger-Neuversuch).
+    assert 1 <= len(kom_calls) <= 2 and all(c["env_repo"] is None for c in kom_calls)
+    assert {c["args"][1] for c in kom_calls} == {
+        "repos/" + wm.TICKET_REPO + "/issues/4606/comments?per_page=100&page=1"}
     # Ausdrueckliche fremde Kommentar-Repos bleiben moeglich.
+    vor_fremd = len(log())
     assert ht._kommentare_lesen("7", repo="wer/fremd") == ([], None)
-    # #5423: nur ein Kommentar-Seitenaufruf, weiterhin im ausdruecklichen fremden Repo.
-    assert log()[-1]["args"][1] == "repos/wer/fremd/issues/7/comments?per_page=100&page=1"
-    assert len(log()) == len(calls) + 1
+    fremd_calls = log()[vor_fremd:]
+    # #5423: nur der fremde Kommentar-Seitenaufruf (hoechstens 1 Haenger-Neuversuch).
+    assert 1 <= len(fremd_calls) <= 2 and all(c["env_repo"] is None for c in fremd_calls)
+    assert {c["args"][1] for c in fremd_calls} == {"repos/wer/fremd/issues/7/comments?per_page=100&page=1"}
 
 
 def test_worker_start_kommentar_gebunden_lesen_ohne_geerbte_repo_variable(tmp_path, monkeypatch):

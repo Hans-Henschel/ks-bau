@@ -141,7 +141,10 @@ def test_bericht_durchlass_aktiver_weg_schreibt_nichts_auf_stdout(tmp_path):
     marker, orca_bin = _fake_orca(tmp_path)
     eingabe = _stop_eingabe(tmp_path, "FERTIG: ok\nErgebnis: x\nBefunde: keine\nBelege: https://github.com/Hans-Henschel/kalter-stern/pull/1")
     gh = tmp_path / "fake_gh.py"
-    gh.write_text('''import json, sys
+    gh.write_text(
+        f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n"
+        + '''import json
+from _spur_datei import zeile_anhaengen
 if sys.argv[1:3] == ["repo", "view"]:
     print(json.dumps({"nameWithOwner": "test/repo"}))
     sys.exit(0)
@@ -149,7 +152,7 @@ if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
     print(json.dumps({"message": "No parent issue found", "status": "404"}))
     sys.exit(1)
 if sys.argv[1:3] == ["issue", "comment"]:   # #5107 E1: Auto-Stand bei FERTIG
-    open(sys.argv[0] + ".spur", "a", encoding="utf-8").write(json.dumps(sys.argv[1:]) + "\\n")
+    zeile_anhaengen(sys.argv[0] + ".spur", json.dumps(sys.argv[1:]))
     print("https://github.com/test/repo/issues/9#issuecomment-1")
     sys.exit(0)
 sys.exit(2)

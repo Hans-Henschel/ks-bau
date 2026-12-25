@@ -378,8 +378,10 @@ def test_gh_fehler_ueberlebt_und_wiederholung_uebernaechster_takt(
     log = (tmp_path / "lastwaechter.jsonl").read_text(encoding="utf-8")
     assert '"ereignis": "fehler"' in log
     # #3236: _gh meldet HTTP-Fehler seit E9 als benannten GitHubAbfrageFehler;
-    # Start-/Timeout-Fehler behalten SystemExit. Geheimnis- und Retry-Pruefung bleibt.
-    erwartet = "GitHubAbfrageFehler" if modus == "fehler" else "SystemExit"
+    # #5423: Zeitablauf hat jetzt den genauen Typ GitHubZeitueberschreitung;
+    # nur Startfehler behalten SystemExit. Geheimnis- und Retry-Pruefung bleibt.
+    erwartet = {"fehler": "GitHubAbfrageFehler", "fehlt": "SystemExit",
+                "timeout": "GitHubZeitueberschreitung"}[modus]
     assert f'"typ": "{erwartet}"' in log
     assert "NICHT_PROTOKOLLIEREN" not in log
     assert "fremdes geheimnis" not in log

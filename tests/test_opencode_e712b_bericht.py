@@ -287,8 +287,9 @@ FERTIG = "FERTIG: ticket-2982\nErgebnis: gebaut\nBefunde: keine\nBelege: https:/
 # Seit dd54edd92d geht an den Mini die Kurzfassung (Ergebnis, Belege, Befunde), nicht die Langfassung.
 FERTIG_KURZ = ("Ergebnis: gebaut\nBelege: https://github.com/Hans-Henschel/kalter-stern/pull/1\n"
                "Befunde: keine")
-AUFZEICHNER = r'''
-import json, pathlib, sys
+AUFZEICHNER = f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n" + r'''
+import json, pathlib
+from _spur_datei import zeile_anhaengen
 if sys.argv[1] == "gh":
     if sys.argv[2:4] == ["repo", "view"]:
         print(json.dumps({"nameWithOwner": "test/repo"}))
@@ -296,8 +297,7 @@ if sys.argv[1] == "gh":
     if sys.argv[2] == "api" and sys.argv[3].endswith("/parent"):
         print(json.dumps({"message": "No parent issue found", "status": "404"}))
         sys.exit(1)
-with (pathlib.Path(__file__).parent / (sys.argv[1] + ".jsonl")).open("a", encoding="utf-8") as f:
-    f.write(json.dumps(sys.argv[2:]) + "\n")
+zeile_anhaengen(pathlib.Path(__file__).parent / (sys.argv[1] + ".jsonl"), json.dumps(sys.argv[2:]))
 '''
 
 
