@@ -108,15 +108,15 @@ def test_nachzug_tabellen_5277():
     import langfuse_modelle as lm
     import modellkarte as mk
 
-    # (a) Modellkarte: Sonnet 5.6 erbt Freigabe von Sonnet 5.5, Opus 5.6 leer.
+    # (a) #5536: Sonnet 5.6 behaelt die Freigabe, 5.5 verliert die Alias-Ausnahme;
+    # Opus 5.6 traegt ausschliesslich das Zeichen fuer den festen Code-Review.
     quelle = mk.kategorie_quelle()
     assert ("claude", "claude-sonnet-5-6") in quelle, "claude-sonnet-5-6 fehlt in Modellkarte"
     assert ("claude", "claude-opus-5-6") in quelle, "claude-opus-5-6 fehlt in Modellkarte"
-    assert (quelle[("claude", "claude-sonnet-5-6")]["freigabe"]
-            == quelle[("claude", "claude-sonnet-5-5")]["freigabe"])
+    assert quelle[("claude", "claude-sonnet-5-5")]["freigabe"] == frozenset()
     assert quelle[("claude", "claude-sonnet-5-6")]["freigabe"] == frozenset(
         {"pruefung", "bau", "recon"})
-    assert quelle[("claude", "claude-opus-5-6")]["freigabe"] == frozenset()
+    assert quelle[("claude", "claude-opus-5-6")]["freigabe"] == frozenset({"code-review"})
 
     # (b) Kontext-Fuellstand: beide 5.6-IDs in nativer 1M-Liste.
     assert {"claude-opus-5-6", "claude-sonnet-5-6"} <= kf.CLAUDE_NATIVE_1M_MODELLE
@@ -142,10 +142,11 @@ def test_nachzug_tabellen_5277():
         assert eintrag["stufen"][0]["bedingung"] is None
         assert eintrag["stufen"][0]["preise"] == preise
 
-    # (d) Alias-Messfakt: sonnet/opus bleiben auf 5.5 (erneut gemessen 2026-12-21).
-    assert mk._AGENT_ALIAS["sonnet"] == "claude-sonnet-5-5"
-    assert mk._AGENT_ALIAS["opus"] == "claude-opus-5-5"
-    assert "2026-12-21" in mk.AGENT_ALIAS_STAND
+    # (d) Alias-Messfakt: Ziele aus Tabelle B (gemessen 2026-12-25, #5536).
+    assert mk.agent_alias("sonnet") == "claude-sonnet-5-6"
+    assert mk.agent_alias("opus") == "claude-opus-5-6"
+    assert mk.agent_alias("haiku") == "claude-haiku-5-5"
+    assert "2026-12-25" in mk.AGENT_ALIAS_STAND
 
 
 def test_register_modelle_deckung_5277():

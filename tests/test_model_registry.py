@@ -1228,16 +1228,16 @@ def test_w8_anthropic_alias_und_vollnamen_sind_abschliessend_kuratiert(tmp_path)
     assert {"claude-opus-5-6",
             "claude-sonnet-5-6", "claude-haiku-5-5"} <= modelle
     # Sonnet 5 ist draussen (KADER, Hans 2026-10-01); der Kurzname `sonnet`
-    # loest auf Sonnet 5 auf (gemessen 2026-10-02) und ist ebenfalls draussen.
+    # zeigt seit Messung 2026-12-25 auf 5.6, bleibt wegen wanderndem Ziel draussen.
     assert {"opus", "sonnet", "claude-opus-5", "claude-opus-4-8", "fable",
             "claude-fable-5", "claude-sonnet-5", "haiku", "claude-haiku-4-5"}.isdisjoint(modelle)
     assert "fable" in mr.CLAUDE_ALIASE  # expliziter Override bleibt gueltig
 
 
 def test_kurzname_sonnet_ist_nicht_in_der_anthropic_allowlist(tmp_path):
-    """Hans 2026-10-02: `sonnet` loest in der Claude CLI auf `claude-sonnet-5`
-    auf (gemessen) — Sonnet nur ueber den vollen Namen (seit Hans 2026-12-21
-    #5277 `claude-sonnet-5-6`). Fliegt LAUT raus."""
+    """`sonnet` zeigt auf 5.6 (Messung 2026-12-25, #5536), bleibt aber wegen
+    wanderndem Alias-Ziel aus der Wahl. Sonnet nur ueber den vollen Namen
+    (seit Hans 2026-12-21 #5277 `claude-sonnet-5-6`). Fliegt LAUT raus."""
     assert "sonnet" not in mr.FAMILIEN_ALLOWLIST["anthropic"]
     assert "claude-sonnet-5-6" in mr.FAMILIEN_ALLOWLIST["anthropic"]
     pfad = tmp_path / "models.json"

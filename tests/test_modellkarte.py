@@ -96,7 +96,8 @@ def test_e4_w5w6_nachtrag_joint_fehlerfrei():
 @pytest.mark.parametrize("schluessel,freigabe", [
     # Hans 2026-11-04, #1195: gemeinsame Pruef-Freigabe, Opus ohne Freigabe.
     (("claude", "claude-opus-5-5"), frozenset()),
-    (("claude", "claude-sonnet-5-5"), {"pruefung", "bau", "recon"}),
+    (("claude", "claude-sonnet-5-5"), frozenset()),
+    (("claude", "claude-sonnet-5-6"), {"pruefung", "bau", "recon"}),
     (("opencode", "openai/gpt-6.1-sol"), {"pruefung", "bau", "recon"}),
     (("opencode", "openai/gpt-6.1-terra"), {"pruefung", "bau", "recon", "routing"}),
     (("pi", "openai/gpt-6.1-terra"), {"pruefung", "bau", "recon", "routing"}),
@@ -132,21 +133,21 @@ def test_w1_alle_nicht_freigegebenen_basismodelle_sind_leer():
 
 def test_w1_alle_fuenf_tokens_und_kommaliste(tmp_path, monkeypatch):
     original = Path(modellkarte._REFERENZ_PFAD).read_text(encoding="utf-8")
-    # #5277: Sonnet 5.6 steht direkt ueber 5.5 mit gleicher Freigabe; Anker auf die 5.5-Zeile.
-    anker = "Bestand Hans 2026-10-01 | pruefung,bau,recon |"
+    # #5536: Sonnet 5.5 ist nicht mehr freigegeben; Anker auf die 5.6-Zeile.
+    anker = "Hans-Wort 2026-12-21 | pruefung,bau,recon |"
     assert anker in original
-    varianten = ("pruefung", "bau", "bau-aufsicht", "recon", "routing")
+    varianten = ("pruefung", "bau", "bau-aufsicht", "recon", "routing", "code-review")
     for token in varianten:
         pfad = tmp_path / "karte.md"
         pfad.write_text(original.replace(
             anker,
-            f"Bestand Hans 2026-10-01 | {token} |", 1), encoding="utf-8")
+            f"Hans-Wort 2026-12-21 | {token} |", 1), encoding="utf-8")
         monkeypatch.setattr(modellkarte, "_REFERENZ_PFAD", str(pfad))
         assert modellkarte.kategorie_quelle()[
-            ("claude", "claude-sonnet-5-5")]["freigabe"] == frozenset({token})
+            ("claude", "claude-sonnet-5-6")]["freigabe"] == frozenset({token})
     pfad.write_text(original, encoding="utf-8")
     assert modellkarte.kategorie_quelle()[
-        ("claude", "claude-sonnet-5-5")]["freigabe"] == frozenset(
+        ("claude", "claude-sonnet-5-6")]["freigabe"] == frozenset(
             {"pruefung", "bau", "recon"})
 
 
@@ -233,6 +234,76 @@ def test_w3_jev_nur_in_a_und_bau_freigabe_als_einzige_achse():
     assert quelle[("claude", "claude-opus-4-8")]["freigabe"] == frozenset()
     assert "bau" in quelle[("opencode", "openai/gpt-6.1-sol")]["freigabe"]
     assert "bau-aufsicht" in quelle[("opencode", "opencode-go/glm-5.3-flash")]["freigabe"]
+
+
+def test_alias_kommt_aus_tabelle_b(tmp_path, monkeypatch):
+    """#5536: gemessene Ziele und Kartenwechsel statt zweitem Alias-Satz im Code."""
+    quelle = modellkarte.kategorie_quelle()
+    erwartet = {
+        "sonnet": ("Claude Sonnet 5.6", "claude-sonnet-5-6"),
+        "opus": ("Claude Opus 5.6", "claude-opus-5-6"),
+        "haiku": ("Claude Haiku 5.5", "claude-haiku-5-5"),
+    }
+    for alias, (basis, ziel) in erwartet.items():
+        assert quelle[("claude", alias)]["basismodell"] == basis
+        assert modellkarte.agent_alias(alias) == ziel
+    assert modellkarte.agent_alias("fable") == "claude-fable-5"
+    for name in ("unbekannt", "claude-sonnet-5-6", "sonnet[1m]"):
+        assert modellkarte.agent_alias(name) == name
+
+    original = Path(modellkarte._REFERENZ_PFAD).read_text(encoding="utf-8")
+    pfad = tmp_path / "karte.md"
+    # Nur die Tabelle aendern: eine versteckte zweite Alias-Liste bliebe auf 5.6.
+    alt = "| claude | sonnet | Claude Sonnet 5.6 |"
+    neu = "| claude | sonnet | Claude Sonnet 5 |"
+    assert alt in original
+    pfad.write_text(original.replace(alt, neu, 1), encoding="utf-8")
+    monkeypatch.setattr(modellkarte, "_REFERENZ_PFAD", str(pfad))
+    assert modellkarte.agent_alias("sonnet") == "claude-sonnet-5"
+
+    # Die Tabellen-Reihenfolge entscheidet bei mehreren vollen Abrufnamen.
+    pfad.write_text(original.replace("| claude | haiku | Claude Haiku 5.5 |",
+                                    "| claude | haiku | Claude Haiku 4.5 |", 1),
+                    encoding="utf-8")
+    assert modellkarte.agent_alias("haiku") == "claude-haiku-4-5"
+    # Ohne vollen Claude-Zugang bleibt der Kurzname stehen, trotz fremder CLI.
+    pfad.write_text(original.replace("| claude | claude-haiku-5-5 |",
+                                    "| opencode | claude-haiku-5-5 |", 1),
+                    encoding="utf-8")
+    assert modellkarte.agent_alias("haiku") == "haiku"
+    pfad.write_text("\n".join(z for z in original.splitlines()
+                              if not z.startswith("| claude | haiku |")),
+                    encoding="utf-8")
+    assert modellkarte.agent_alias("haiku") == "haiku"
+    # Strukturfehler und Lesefehler duerfen nicht als unveraenderter Alias gelten.
+    pfad.write_text("keine Tabellen", encoding="utf-8")
+    with pytest.raises(modellkarte.ModellkarteError):
+        modellkarte.agent_alias("sonnet")
+    monkeypatch.setattr(modellkarte, "_REFERENZ_PFAD", str(tmp_path / "fehlt.md"))
+    with pytest.raises(modellkarte.ModellkarteError):
+        modellkarte.agent_alias("sonnet")
+
+
+def test_code_review_zeichen_macht_opus_nicht_waehlbar():
+    """#5536: Review-Erlaubnis ist weder allgemeine Pruef- noch Bau-Erlaubnis."""
+    import pruef_freigabe
+
+    opus = modellkarte.kategorie_quelle()[("claude", "claude-opus-5-6")]
+    assert opus["freigabe"] == frozenset({"code-review"})
+    for art in ("plan", "audit", "treue"):
+        gueltig, grund = pruef_freigabe.freigabe_gueltig("Claude Opus 5.6", art)
+        assert gueltig is False, (art, grund)
+        assert "keine Karten-Freigabe" in grund
+    assert modellkarte.bau_freigegeben("claude", "claude-opus-5-6") is False
+
+
+def test_review_modell_traegt_code_review_zeichen():
+    """#5536: Hans' festes Code-Review-Modell ist in der echten Karte vermerkt."""
+    import audit_code_review
+
+    review = modellkarte.kategorie_quelle()[("claude", audit_code_review.REVIEW_MODELL)]
+    assert "code-review" in review["freigabe"]
+
 
 # #1195 (Hans-Go 2026-11-04): Treue-Sondertests (eigene Freigabe treue, Platz 0, Opus-Tausch) entfernt; Abmeldung im Commit-Trailer Test-entfernt.
 

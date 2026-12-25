@@ -2114,6 +2114,9 @@ def test_modelle_echte_referenz_mit_kandidaten_attrappe(monkeypatch):
     freigaben = {r["basismodell"]: r["freigabe"].split(",") for r in a if r["freigabe"] not in ("", "—")}
     assert d["mit_freigabe"] == len(d["matrix"]) == len(freigaben)
     assert {r["modell"]: r["rollen"] for r in d["matrix"]} == freigaben
+    # #5536: feste Review-Erlaubnis sichtbar, beendete Sonnet-5.5-Ausnahme nicht.
+    assert freigaben["Claude Opus 5.6"] == ["code-review"]
+    assert "Claude Sonnet 5.5" not in freigaben
     neon = next(r for r in d["matrix"] if r["modell"] == "Gemini 4 Neon")
     # Ticket #3126 (V7): Neon traegt nach Hans-Wort 2026-12-04/07 bau,pruefung,recon,routing.
     assert neon["rollen"] == ["bau", "pruefung", "recon", "routing"]
