@@ -543,7 +543,8 @@ class Fake:
             return json.dumps({"comments": [{"body": "PRAXIS-LAUF GRUEN commit=" + "a" * 40
                 + " datum=2026-12-04 art=code", "createdAt": "2026-12-04T00:00:00Z"}]})
         if args[:2] == ("issue", "view"):
-            return json.dumps({"state": self.state})
+            # V7 (Audit 8b8145886679 cr-1): `_ks_bau_marke_gesetzt` liest `--json labels`; Alt-Fake hat keine Marken.
+            return json.dumps({"state": self.state, "labels": []})
         if self.gh_fehler:
             raise ot.Abbruch("gh kaputt")
         self.effects.append(("gh", *args))
@@ -782,7 +783,8 @@ class FernNaht:
             return json.dumps({"comments": [{"body": "PRAXIS-LAUF GRUEN commit=" + "a" * 40
                 + " datum=2026-12-04 art=code", "createdAt": "2026-12-04T00:00:00Z"}]})
         if args[:2] == ("issue", "view"):
-            return json.dumps({"state": lesen()["state"]})
+            # V7 (Audit 8b8145886679 cr-1): `_ks_bau_marke_gesetzt` liest `--json labels`; Alt-Fake hat keine Marken.
+            return json.dumps({"state": lesen()["state"], "labels": []})
         effekt(*args)
         return ""
 

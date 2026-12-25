@@ -3,15 +3,19 @@ Faengt Entscheidungen, Meldungen, Aufruf-Folge; nicht echtes Orca, zweiten Rechn
 GitHub-Antworten oder force-with-lease. V6: -n 8 laut gemessenem Bau-Brief.
 """
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from scripts import orca_ticket as ot
-from test_orca_ticket import FakeAuf
+from start_hilfe import verborgen_kwargs
+from test_orca_ticket import FakeAuf, FakeB2Auf
 from test_wksbau6_b7_u3 import (
-    _FakeAufRuhe, _FakeEnde, _FakeTor, _ende, _pr, CODE_REPO,
+    _FakeAufRuhe, _FakeEnde, _FakeTor, _bare, _ende, _g, _klonen, _pr,
+    CODE_REPO, PAPIER_REPO,
 )
 
 
@@ -75,7 +79,10 @@ class _Ordnerlos(_FakeEnde):
         return super().gh(*args)
 
 
-@pytest.mark.parametrize("lage", ["ks-bau", "alt-ohne-vermerk", "alt-mit-code", "alt-mit-marke", "unklar-aus-ks-bau"])
+@pytest.mark.parametrize(
+    "lage",
+    ["ks-bau", "alt-ohne-vermerk", "alt-mit-code", "alt-mit-marke", "alt-mit-telemetrie", "unklar-aus-ks-bau"],
+)
 def test_verworfen_ohne_ordner_bricht_bei_ks_bau_ab(tmp_path, monkeypatch, lage):
     """T7-90: kein fetch/Sichern/Schliessen bei Code; Alt ohne Vermerk bleibt erreichbar."""
     w = _Ordnerlos(tmp_path, monkeypatch, weg="ks-bau" if lage == "ks-bau" else None,
@@ -93,6 +100,8 @@ def test_verworfen_ohne_ordner_bricht_bei_ks_bau_ab(tmp_path, monkeypatch, lage)
         w.branch = True
     if lage == "alt-mit-marke":
         w.marken = ["projekt:ks-bau"]
+    if lage == "alt-mit-telemetrie":
+        w.kommentare = [_landung("code")["body"]]
     if lage == "alt-ohne-vermerk":
         # Am ersten Alt-Schritt stoppen: kein eigener Ersatz der Weg-Erkennung/Sperre.
         def fetch_stop(*args, **kw):
@@ -107,6 +116,8 @@ def test_verworfen_ohne_ordner_bricht_bei_ks_bau_ab(tmp_path, monkeypatch, lage)
             ot._verworfen_ohne_ordner(w, "2118", "ja")
         if lage == "ks-bau":
             assert str(exc.value) == ot._VERWERFEN_KS_BAU
+        elif lage == "alt-mit-telemetrie":
+            assert "nicht eindeutig" in str(exc.value)
         assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
     assert w.state == "OPEN" and w.effects == []
 
@@ -290,6 +301,34 @@ def test_verworfen_ohne_ordner_ohne_klon_prueft_code_origin(tmp_path, monkeypatc
     assert w.effects == [] and w.state == "OPEN"
 
 
+@pytest.mark.parametrize("herkunft", ["kalter-stern", "ks-bau"])
+@pytest.mark.parametrize("befehl", ["ende", "ende-pruefen", "ruhen", "verworfen"])
+def test_ordnerlos_weg_unlesbare_marken_bricht_ab(tmp_path, monkeypatch, herkunft, befehl):
+    """T7-92/T7-93/T7-90 (Audit 8b8145886679 cr-1): unlesbare Marken zaehlen nie als 'nicht gesetzt'."""
+    w = _Ordnerlos(tmp_path, monkeypatch, weg=None, herkunft=herkunft)
+    original_gh = w.gh
+
+    def gh(*args):
+        if args[:2] == ("issue", "view") and "labels" in args:
+            raise ot.Abbruch("gh labels timeout")
+        return original_gh(*args)
+
+    monkeypatch.setattr(w, "gh", gh)
+    if befehl == "ende":
+        with pytest.raises(ot.Abbruch, match="Ticket-Marken unlesbar; nichts geaendert"):
+            ot.ohne_ordner_beenden(w, "2118", "ja", False, ordnerlos_erlaubt=True)
+    elif befehl == "ende-pruefen":
+        text = ot.ohne_ordner_beenden(w, "2118", None, True, ordnerlos_erlaubt=True)
+        assert "Ticket-Marken unlesbar; nichts geaendert" in text and "Praxis-Tor entfaellt" not in text
+    elif befehl == "ruhen":
+        with pytest.raises(ot.Abbruch, match="Ticket-Marken unlesbar; nichts geaendert"):
+            ot.ruhen_ohne_ordner(w, "2118", "ja", ordnerlos_erlaubt=True)
+    else:
+        with pytest.raises(ot.Abbruch, match="Ticket-Marken unlesbar; nichts geaendert"):
+            ot._verworfen_ohne_ordner(w, "2118", "ja")
+    assert w.state == "OPEN" and w.effects == []
+
+
 @pytest.mark.parametrize("befehl", ["ende", "ruhen", "auf"])
 def test_ende_ohne_ordner_alt_aufruf_nennt_fehlende_schalter(tmp_path, monkeypatch, befehl):
     """T7-92/cr-4 (auch T7-93): Ersatz-Aufruf nennt Pflichtwort und ausgelassene Schalter."""
@@ -375,16 +414,124 @@ def test_auf_fall_5280_beide_zweige_ohne_vermerk(tmp_path, monkeypatch, vermerk)
     _auf_pruefen(_Auf(tmp_path, monkeypatch, vermerk), True, True)
 
 
+def _commits_auf_origin(repo, zweig, seite, anzahl=25):
+    """Legt `anzahl` echte Commits mit Datei-Inhalt auf `origin/<zweig>` an und loescht lokal + Tracking-Ref."""
+    daten = []
+    for i in range(1, anzahl + 1):
+        inhalt = f"{seite}-commit-{i}\n".encode("utf-8")
+        vorfahr = "from refs/heads/main^0\n" if i == 1 else ""
+        daten.append(
+            f"commit refs/heads/{zweig}\n"
+            f"committer t <t@t> {1700000000 + i} +0000\n"
+            f"data {len(f'c{i}')}\nc{i}\n"
+            f"{vorfahr}"
+            f"M 100644 inline stand.txt\n"
+            f"data {len(inhalt)}\n".encode("utf-8") + inhalt + b"\n"
+        )
+    p = subprocess.run(
+        ["git", "fast-import", "--quiet"],
+        cwd=str(repo), input=b"".join(daten), capture_output=True, timeout=30,
+        check=False, **verborgen_kwargs(),
+    )
+    assert p.returncode == 0, p.stderr.decode("utf-8", errors="replace")
+    _g(repo, "push", "origin", zweig)
+    sha = _g(repo, "rev-parse", f"refs/heads/{zweig}").strip()
+    _g(repo, "branch", "-D", zweig)
+    _g(repo, "update-ref", "-d", f"refs/remotes/origin/{zweig}")
+    return sha
+
+
+class _AufEchtGit(FakeB2Auf):
+    """T7-97 (Audit Einwand 2): zwei echte bare-Repos + Klone, 25 echte Commits auf origin, echtes `git worktree add`."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        super().__init__(tmp_path, monkeypatch)
+        shutil.rmtree(self.klon)
+        shutil.rmtree(self.haupt)
+        self.ks_bare = _bare(tmp_path, "ks-bau")
+        self.alt_bare = _bare(tmp_path, "kalter-stern")
+        self.klon = _klonen(self.ks_bare, self.ablage / "ks-bau" / "_haupt")
+        self.haupt = _klonen(self.alt_bare, tmp_path / "papier-haupt")
+        self.code_sha = _commits_auf_origin(self.klon, self.zweig, "code", 25)
+        self.papier_sha = _commits_auf_origin(self.haupt, self.zweig, "papier", 25)
+
+    def gh(self, *args):
+        if args[:2] == ("issue", "view") and "labels,comments" in args:
+            return json.dumps({"labels": [{"name": "projekt:ks-bau"}], "comments": []})
+        if args[:2] == ("issue", "view") and "comments" in args:
+            return json.dumps({"comments": []})
+        return super().gh(*args)
+
+    def git(self, *args, cwd=ot.ROOT, erlaubt=(0,), **kw):
+        p = Path(cwd)
+        if p == ot.ROOT:
+            if args == ("remote", "get-url", "origin"):
+                return SimpleNamespace(stdout="https://github.com/o/kalter-stern.git\n", returncode=0)
+            if args[:2] == ("worktree", "list"):
+                return SimpleNamespace(stdout="", returncode=0)
+            return super().git(*args, cwd=cwd, erlaubt=erlaubt, **kw)
+        if args[:2] == ("rev-parse", "--path-format=absolute") and "--git-path" in args and "index" in args:
+            return super().git(*args, cwd=cwd, erlaubt=erlaubt, **kw)
+        res = subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+            cwd=str(p), capture_output=True, text=True, timeout=30,
+            stdin=subprocess.DEVNULL, check=False, **verborgen_kwargs(),
+        )
+        if res.returncode not in erlaubt:
+            raise ot.Abbruch(f"git {' '.join(args)} Exit {res.returncode}: {res.stderr.strip()}")
+        if args[:3] == ("worktree", "add", "-b") and p == self.haupt:
+            pfad = Path(args[4])
+            self.kinder[pfad] = {
+                "id": "kind::" + str(pfad), "path": str(pfad), "branch": "refs/heads/" + args[3],
+                "repoId": self.repo_id(self.haupt), "childWorktreeIds": [], "parentWorktreeId": None,
+            }
+        return SimpleNamespace(stdout=res.stdout, stderr=res.stderr, returncode=res.returncode)
+
+    def orca(self, *args):
+        if args[:2] == ("worktree", "create"):
+            self.log.append(("orca", *args))
+            ordner = self.basis_dir / args[args.index("--name") + 1]
+            ordner.parent.mkdir(parents=True, exist_ok=True)
+            branch = args[args.index("--branch") + 1]
+            basis = args[args.index("--base-branch") + 1]
+            _g(self.klon, "worktree", "add", "-b", branch, str(ordner), basis)
+            self.ziele.append((ordner, branch))
+            selektor = None if "--no-parent" in args else args[args.index("--parent-worktree") + 1]
+            self.kind_eltern = selektor[3:] if selektor is not None and selektor.startswith("id:") else None
+            return {"worktree": {"path": str(ordner)}}
+        return super().orca(*args)
+
+
+def test_auf_fall_5280_beide_zweige_ohne_vermerk_mit_echten_commits(tmp_path, monkeypatch):
+    """T7-97 (Audit 8b8145886679 Einwand 2): Beispiel 1 mit echten 25 Commits auf beiden origin-Repos."""
+    w = _AufEchtGit(tmp_path, monkeypatch)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    code_ordner = w.basis_dir / "2700"
+    papier_ordner = Path(w.papier_soll("2700"))
+    for ordner, repo, sha, seite in (
+        (code_ordner, w.klon, w.code_sha, "code"),
+        (papier_ordner, w.haupt, w.papier_sha, "papier"),
+    ):
+        assert _g(ordner, "rev-parse", "--abbrev-ref", "HEAD").strip() == w.zweig
+        assert _g(ordner, "rev-list", "--count", "origin/main..HEAD").strip() == "25"
+        assert _g(ordner, "rev-parse", "HEAD").strip() == sha
+        assert _g(ordner, "rev-parse", f"origin/{w.zweig}").strip() == sha
+        assert (ordner / "stand.txt").read_text(encoding="utf-8") == f"{seite}-commit-25\n"
+        assert "-2" not in _g(repo, "branch", "-a")
+
+
 @pytest.mark.parametrize("vermerk", [False, True])
 @pytest.mark.parametrize("seite", ["code", "papier"])
 def test_auf_lokaler_zweig_ohne_ordner_bricht_ab(tmp_path, monkeypatch, capsys, vermerk, seite):
-    """T7-98: lokale ungesicherte Commits sperren vor create, statt Orca-Zahl-Suffix."""
+    """T7-98: lokale ungesicherte Commits sperren vor fetch/repo_id/create, statt Orca-Zahl-Suffix."""
     w = _Auf(tmp_path, monkeypatch, vermerk)
     w.lokal.add(w.klon if seite == "code" else w.haupt)
     assert ot.main(["auf", "2700"], naht=w) == 1
     assert "ruhen --ticket 2700" in capsys.readouterr().err
     assert not any(c[:3] == ("orca", "worktree", "create") for c in w.log)
     assert w.papier_add == []
+    assert not any(anlegen for _, anlegen in w.repo_aufrufe)
+    assert not any(args == ("fetch", "origin") for args, _ in w.auf_git)
 
 
 def test_auf_nur_papier_zweig_ohne_beleg_bleibt_nicht_eindeutig(tmp_path, monkeypatch, capsys):
@@ -420,6 +567,80 @@ def test_ende_ohne_papier_landung_verlangt_keine_papier_marke(tmp_path, monkeypa
     w.praxis.append(_marke("code", tag=7))
     assert _ende(w, "--hans-wort", "ja") == 0
     assert w.state == "CLOSED"
+
+
+@pytest.mark.parametrize(
+    "fall,herkunft",
+    [
+        ("rein", "kalter-stern"),
+        ("rein", "ks-bau"),
+        ("code-pr", "kalter-stern"),
+        ("papier-pr", "kalter-stern"),
+        ("landung", "kalter-stern"),
+        ("rote-marke", "kalter-stern"),
+        ("code-zweig", "kalter-stern"),
+    ],
+)
+def test_ende_nie_begonnenes_ks_bau_ticket_schliesst_ohne_praxis_marke(tmp_path, monkeypatch, fall, herkunft):
+    """T7-101 (Audit 8b8145886679 cr-3): Ausnahme #4324 fuer nie begonnene ks-bau-Tickets."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.papier.rmdir()
+    w.target.rmdir()
+    w.p_reg = w.p_branch = w.klon_wt = w.entry = w.branch = False
+    w.zweig_im_ordner = False
+    w.marken = ["projekt:ks-bau"]
+    w.praxis = []
+    w.code_prs = []
+    w.papier_prs = []
+    if fall == "code-pr":
+        w.code_prs = [_pr(w.zweig)]
+    elif fall == "papier-pr":
+        w.papier_prs = [_pr(w.zweig)]
+    elif fall == "landung":
+        w.praxis = [_landung("code")]
+    elif fall == "rote-marke":
+        w.praxis = [_marke("code", "ROT")]
+    elif fall == "code-zweig":
+        w.branch = True
+    original_git, original_gh = w.git, w.gh
+
+    def git(*args, **kw):
+        if args == ("remote", "get-url", "origin") and Path(kw.get("cwd", ot.ROOT)) == ot.ROOT:
+            return SimpleNamespace(stdout=f"https://github.com/o/{herkunft}.git", returncode=0)
+        return original_git(*args, **kw)
+
+    def gh(*args):
+        if args[:2] == ("issue", "view") and "labels" in args:
+            return json.dumps({"labels": [{"name": m} for m in w.marken]})
+        return original_gh(*args)
+
+    monkeypatch.setattr(w, "git", git)
+    monkeypatch.setattr(w, "gh", gh)
+    erkennen_aufrufe = []
+    original_erkennen = ot.weg_erkennen
+
+    def spy_erkennen(*a, **k):
+        erkennen_aufrufe.append(a)
+        return original_erkennen(*a, **k)
+
+    monkeypatch.setattr(ot, "weg_erkennen", spy_erkennen)
+    if fall == "rein":
+        pruef = ot.ohne_ordner_beenden(w, "2118", None, True, ordnerlos_erlaubt=True)
+        assert "Praxis-Tor entfaellt" in pruef and CODE_REPO in pruef and PAPIER_REPO in pruef
+        assert len(erkennen_aufrufe) == 1
+        assert w.state == "OPEN" and w.effects == []
+        erkennen_aufrufe.clear()
+        text = ot.ohne_ordner_beenden(w, "2118", "ja", False, ordnerlos_erlaubt=True)
+        assert "Praxis-Tor entfaellt" in text and CODE_REPO in text and PAPIER_REPO in text
+        assert len(erkennen_aufrufe) == 1
+        assert w.state == "CLOSED"
+        # Vorgabe des neuen Parameters bleibt False: direkter Aufruf ohne ihn sperrt weiter.
+        frei_direkt, _ = ot.praxis_freigabe(w, "2118", ohne_ordner=True, code=ot.code_seite(w))
+        assert frei_direkt is False
+    else:
+        with pytest.raises(ot.Abbruch):
+            ot.ohne_ordner_beenden(w, "2118", "ja", False, ordnerlos_erlaubt=True)
+        assert w.state == "OPEN" and w.effects == []
 
 
 @pytest.mark.parametrize("fall", ["fehlt", "rot", "alt", "unlesbar", "gruen"])

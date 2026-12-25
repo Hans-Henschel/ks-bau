@@ -2260,25 +2260,45 @@ def weg_erkennen(naht, nr, ordner=None):
         raise Abbruch(str(exc.code)) from exc
 
 
+def _ks_bau_ticket_belegt(naht, nr):
+    """Ticket-Metadaten fuer ks-bau: Marke `projekt:ks-bau`, `ks-bau:`-Ruhe-Paar oder eigene Landestand-Zeile.
+
+    Unlesbare Marken enden als `Abbruch`, nie als "nicht gesetzt" (Audit 8b8145886679 cr-1/cr-2).
+    """
+    from ticket_sitzung import WERKZEUG_PROJEKT
+    marke = _ks_bau_marke_gesetzt(naht, nr)
+    if marke is None:
+        raise Abbruch("Ticket-Marken unlesbar; nichts geaendert")
+    if marke:
+        return True
+    kommentare = _verworfen_kommentare(naht, nr)
+    if any(p.startswith(WERKZEUG_PROJEKT + ":") for m in _ruht_marken(kommentare, nr) for p in m):
+        return True
+    return any(k["body"].startswith(f"LANDE-TELEMETRIE Ticket #{nr}:")
+               and any(z.startswith("Landestand: code=") for z in k["body"].splitlines())
+               for k in kommentare)
+
+
+def _ordnerlos_weg_befund(naht, nr):
+    """Ordnerlose Ende-/Ruhe-Wege behalten ks-bau auch nach vollstaendiger Raeumung bei.
+
+    Liefert `(weg, ohne_zweig)`: `ohne_zweig` ist `True` genau dann, wenn `weg_erkennen()` `None` ergab
+    (kein Zweig in beiden Repos, kein Papier-Ordner), sodass `ohne_ordner_beenden()` `weg_erkennen()` nicht
+    doppelt rufen muss (Audit 8b8145886679 cr-3).
+    """
+    weg = weg_erkennen(naht, nr)
+    if weg is not None:
+        return weg, False
+    return ("ks-bau" if _ks_bau_ticket_belegt(naht, nr) else None), True
+
+
 def _ordnerlos_weg(naht, nr):
     """Ordnerlose Ende-/Ruhe-Wege behalten ks-bau auch nach vollstaendiger Raeumung bei.
 
     Nur `None` wird durch Ticket-Belege ergaenzt; Alt-Befund und Erkennungs-Abbruch bleiben erhalten.
     `auf` verwendet weiter die unveraenderte Weg-Erkennung.
     """
-    weg = weg_erkennen(naht, nr)
-    if weg is not None:
-        return weg
-    if _ks_bau_marke_gesetzt(naht, nr) is True:
-        return "ks-bau"
-    kommentare = _verworfen_kommentare(naht, nr)
-    if any(p.startswith("ks-bau:") for m in _ruht_marken(kommentare, nr) for p in m):
-        return "ks-bau"
-    if any(k["body"].startswith(f"LANDE-TELEMETRIE Ticket #{nr}:")
-           and any(z.startswith("Landestand: code=") for z in k["body"].splitlines())
-           for k in kommentare):
-        return "ks-bau"
-    return None
+    return _ordnerlos_weg_befund(naht, nr)[0]
 
 
 def _weg_schon_alt(naht, nr, ziele):
@@ -4111,10 +4131,7 @@ def _verworfen_alt_belegt(naht, nr):
     """U6 F2: unklarer Papier-Zweig bleibt nur bei vollstaendig ausgeschlossenem Code der Alt-Weg."""
     from ticket_sitzung import WERKZEUG_PROJEKT
     try:
-        if _ks_bau_marke_gesetzt(naht, nr) is not False:
-            return False
-        marken = _ruht_marken(_verworfen_kommentare(naht, nr), nr)
-        if any(p.startswith(WERKZEUG_PROJEKT + ":") for m in marken for p in m):
+        if _ks_bau_ticket_belegt(naht, nr):
             return False
         if os.path.lexists(naht.papier_soll(nr)):
             return False
@@ -5565,7 +5582,7 @@ def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None)
     return None
 
 
-def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=False, code=None):
+def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=False, code=None, ohne_zweig=False):
     """#3236: neueste gueltige Marke und juengsten Ticket-Merge belegen.
 
     Lesend bleibt fetch aus; ein lokal unbekannter Stand ist keine Freigabe.
@@ -5575,7 +5592,10 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
     B'7.3b (c): mit `code` (`CodeSeite`, Ticket aus `ks-bau`) werden Marken und Landungs-Zeilen weiter am Issue
     gelesen; der Code-Antrag wird mit `--repo <code.repo>` gefragt, `fetch`/`merge-base` laufen im Ordner
     `code.cwd`. Ohne Code-Antrag gibt nur der nachgewiesene LEER-Fall frei (`_leer_fall`); ein Papier-Antrag
-    allein belegt nichts, das Alt-Tor "nichts gelandet" gilt hier nicht.
+    allein belegt nichts, das Alt-Tor "nichts gelandet" gilt hier nicht. Ausnahme #4324 fuer nie begonnene
+    `ks-bau`-Tickets (Audit 8b8145886679 cr-3): nur wenn `ohne_ordner=True` und `ohne_zweig=True`
+    (ausschliesslich von `ohne_ordner_beenden()` gesetzt, wenn `weg_erkennen()` `None` ergab) und weder
+    Praxis-Marke noch Landungs-Zeile noch gemergter Antrag in `code.repo` oder `TICKET_REPO` vorliegen.
     """
     from praxis_lauf import marke_lesen
 
@@ -5600,6 +5620,12 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
             if code is None and ohne_ordner and not _gemergte_ticket_prs(naht, nr):
                 return True, ("Praxis-Tor entfaellt: kein Ticket-Ordner, "
                               "kein gemergter Ticket-PR (#4324)")
+            if code is not None and ohne_ordner and ohne_zweig and _letzte_landung(kommentare, nr) is None:
+                from welle_merge import TICKET_REPO
+                if (not _gemergte_ticket_prs(naht, nr, code.repo)
+                        and not _gemergte_ticket_prs(naht, nr, TICKET_REPO)):
+                    return True, (f"Praxis-Tor entfaellt: kein Ticket-Ordner, kein Zweig, keine Landung, "
+                                  f"kein gemergter Antrag in {code.repo} und {TICKET_REPO} (#4324)")
             return False, f"Praxis-Lauf: keine Marke; {handgriff}"
         landung = _letzte_landung(kommentare, nr)
 
@@ -6004,9 +6030,10 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
     die vollstaendige Fernsicht; ein CLOSED-Nachzug behauptet keinen unbekannten Pfad.
     """
     # U6 F3: auch geschlossene Tickets und --verworfen vor PR-Frage und jeder Wirkung sperren.
+    frueher = None
     if _skript_weg(naht) == "ks-bau":
         try:
-            frueher_weg = _ordnerlos_weg(naht, nr)
+            frueher = _ordnerlos_weg_befund(naht, nr)
         except Abbruch as exc:
             if _weg_schon_alt(naht, nr, []):
                 tor = _alt_aufruf(naht, "ende", nr, verworfen=verworfen)
@@ -6017,7 +6044,7 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
                 return f"#{nr}: nur geprueft · Tor gesperrt: {exc}"
             raise
         else:
-            if frueher_weg != "ks-bau":
+            if frueher[0] != "ks-bau":
                 tor = _alt_aufruf(naht, "ende", nr, verworfen=verworfen)
                 if lesend:
                     return f"#{nr}: nur geprueft · Tor gesperrt: {tor}"
@@ -6090,7 +6117,12 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
         # B'7.3b (V3): das Ticket entscheidet (Zweig im Klon, Papier-Ordner, Ruhe-Vermerk), nicht der Schalter;
         # Nur `None` ohne Zwei-Seiten-Ticket-Beleg zaehlt als Alt; ein unklarer Fall endet vor jeder Wirkung.
         try:
-            weg = "alt" if klon_alt else _ordnerlos_weg(naht, nr)
+            if klon_alt:
+                weg, ohne_zweig = "alt", False
+            elif frueher is not None:
+                weg, ohne_zweig = frueher
+            else:
+                weg, ohne_zweig = _ordnerlos_weg_befund(naht, nr)
         except Abbruch as exc:
             if not lesend:
                 if zweige:
@@ -6111,8 +6143,10 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
             # Lese-Modus (`ende --pruefen`, Runde 8 cr-4): der unklare Weg wird als gesperrtes Tor berichtet
             weg, frei, tor = None, False, f"Weg nicht bestimmbar/eindeutig: {exc}; nichts geaendert"
         else:
+            extra = {"ohne_zweig": True} if weg == "ks-bau" and ohne_zweig else {}
             frei, tor = praxis_freigabe(naht, nr, lesend=lesend, ohne_ordner=True,
-                                       code=code_seite(naht) if weg == "ks-bau" else None)
+                                       code=code_seite(naht) if weg == "ks-bau" else None,
+                                       **extra)
         if not frei and not lesend:
             raise Abbruch(f"{tor}; nichts geschlossen, nichts geraeumt")
     if lesend and zustand == "OPEN":
@@ -9084,20 +9118,8 @@ def starten(naht, args):
     else:
         if starter_selektor is None:
             starter_selektor = eltern_selektor(naht, sitzung)
-        try:
-            if weg == "ks-bau":
-                naht.git("fetch", "origin", cwd=bau_klon)
-                repo = naht.repo_id(bau_klon, anlegen=True)
-            else:
-                repo = naht.repo_id()
-        except Abbruch as exc:                    # Einwand 4: die Meldung nennt das angelegte Ticket.
-            raise Abbruch(f"{exc}{weiter('Ordner nicht')}") from exc
         basis_ref = "origin/main"
-        if ruhe_weg:                                                          # E4 (a), (b)
-            gesichert = ruhe_zweig_suchen(naht, str(nr), weiter)
-            if gesichert is not None:
-                zweig, basis_ref = gesichert[0], "origin/" + gesichert[0]
-        else:                                                        # U6 F4: ks-bau, immer beide Repos suchen
+        if weg == "ks-bau":                                          # U6 F4 / Audit Einwand 1: beide Suchen vor fetch/repo_id
             gesichert = ruhe_zweig_suchen(naht, str(nr), weiter, cwd=bau_klon)
             papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter)
             if gesichert is not None and papier_gesichert is not None and gesichert[0] != papier_gesichert[0]:
@@ -9108,6 +9130,18 @@ def starten(naht, args):
             elif papier_gesichert is not None:
                 zweig = papier_gesichert[0]
                 start_warnungen.append(f"HINWEIS: Papier-Zweig {zweig} gesichert; Code-Ordner ab origin/main")
+        try:
+            if weg == "ks-bau":
+                naht.git("fetch", "origin", cwd=bau_klon)
+                repo = naht.repo_id(bau_klon, anlegen=True)
+            else:
+                repo = naht.repo_id()
+        except Abbruch as exc:                    # Einwand 4: die Meldung nennt das angelegte Ticket.
+            raise Abbruch(f"{exc}{weiter('Ordner nicht')}") from exc
+        if ruhe_weg:                                                          # E4 (a), (b)
+            gesichert = ruhe_zweig_suchen(naht, str(nr), weiter)
+            if gesichert is not None:
+                zweig, basis_ref = gesichert[0], "origin/" + gesichert[0]
         eltern = starter_selektor if worker else ordner_eltern(naht.basis() / nr, start_warnungen, repo)
         ferne_eltern = eltern if isinstance(eltern, tuple) else None
         eltern_flags = ("--no-parent",) if ferne_eltern is not None else ("--parent-worktree", eltern)

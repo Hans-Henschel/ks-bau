@@ -1569,14 +1569,14 @@ def test_ruhen_ordnerlos_bricht_bei_unlesbarem_klon_vor_jeder_wirkung_ab(tmp_pat
     assert (len(w.effects), len(w.vermerke()), [a for _, a, _ in w.git_cwd if a[0] == "push"]) == vorher
 
 
-# V7-Begruendung (cr-3, U6 F3): `_ruhe_ks_bau_ordnerlos` liest bei Abbruch die Ticket-Kommentare (`gh`) und bei Alt-Befund die
-# Skript-Herkunft (`_skript_weg` ueber `git remote get-url origin`); Alt-Herkunft `kalter-stern` im Stub.
+# V7-Begruendung (cr-3, U6 F3, Audit 8b8145886679 cr-1): `_ruhe_ks_bau_ordnerlos` liest Ticket-Marken/-Kommentare (`gh`,
+# leere `labels` im Stub) und bei Alt-Befund die Skript-Herkunft (`_skript_weg` ueber `git remote get-url origin`); Alt-Herkunft `kalter-stern`.
 def _stub_git(*a, **k):
     assert a == ("remote", "get-url", "origin") and k.get("cwd") == ot.ROOT, (a, k)
     return SimpleNamespace(stdout="https://github.com/Hans-Henschel/kalter-stern.git", returncode=0)
 
 
-_STUB_NAHT = SimpleNamespace(gh=lambda *a, **k: json.dumps({"comments": []}), git=_stub_git)
+_STUB_NAHT = SimpleNamespace(gh=lambda *a, **k: json.dumps({"comments": [], "labels": []}), git=_stub_git)
 
 
 def test_ruhen_ordnerlos_alt_befund_bleibt_der_alt_weg(monkeypatch):
