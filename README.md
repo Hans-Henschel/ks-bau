@@ -125,3 +125,5 @@ der Entwurf ist keine abgeschlossene rechtliche Freigabe.
 Hinweis: Tickets landen in zwei Läufen, erst der Code, dann das Papier (Probe B'4.6).
 
 Hinweis: Wegwerf-Probe B'7.2 (Ticket #5031) prüft jeden gh-Aufruf mit issue auf das Repo kalter-stern.
+
+Hinweis: Neue Tickets entstehen ohne Schalter aus ks-bau, geprüft am Wegwerf-Ticket #5656 (Probe B'7.5).
