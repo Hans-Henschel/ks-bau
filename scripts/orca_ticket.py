@@ -2214,8 +2214,8 @@ def _skript_weg(naht):
     return _weg_herkunft(naht.git("remote", "get-url", "origin", cwd=ROOT).stdout)
 
 
-def _alt_aufruf(naht, befehl, nr=None, titel=None):
-    """U6 F3: vollstaendiger Ersatz-Aufruf aus dem Papier-Hauptordner."""
+def _alt_aufruf(naht, befehl, nr=None, titel=None, *, verworfen=False):
+    """U6 F3: Grund-Aufruf aus dem Papier-Hauptordner mit Hinweis auf weitere Schalter."""
     from ticket_sitzung import PAPIER_PROJEKT
     skript = Path(naht.grundkopie_pfad(PAPIER_PROJEKT)) / "scripts" / "orca_ticket.py"
     args = ["python", str(skript), befehl]
@@ -2225,11 +2225,16 @@ def _alt_aufruf(naht, befehl, nr=None, titel=None):
         args += [str(nr)]
     else:
         args += ["--ticket", str(nr)]
+    if befehl in ("ende", "ruhen"):
+        args += ["--hans-wort", "..."]
+    if befehl == "ende" and verworfen:
+        args += ["--verworfen"]
     aufruf = subprocess.list2cmdline(args)
     if befehl == "auf":
         aufruf = "$env:KS_TICKET_WEG = 'alt'; " + aufruf
     return ("Alt-Ticket aus einem ks-bau-Baum: Herkunft ist ks-bau, kalter-stern-Ordner sind hier nicht sichtbar; "
-            f"nichts geaendert. Aufruf im kalter-stern-Hauptordner: `{aufruf}`")
+            f"nichts geaendert. Aufruf im kalter-stern-Hauptordner: `{aufruf}`; "
+            "übrige Schalter wie im abgebrochenen Aufruf anhängen")
 
 
 def weg_erkennen(naht, nr, ordner=None):
@@ -2253,6 +2258,27 @@ def weg_erkennen(naht, nr, ordner=None):
                        papier_ordner=naht.papier_soll(nr))
     except SystemExit as exc:
         raise Abbruch(str(exc.code)) from exc
+
+
+def _ordnerlos_weg(naht, nr):
+    """Ordnerlose Ende-/Ruhe-Wege behalten ks-bau auch nach vollstaendiger Raeumung bei.
+
+    Nur `None` wird durch Ticket-Belege ergaenzt; Alt-Befund und Erkennungs-Abbruch bleiben erhalten.
+    `auf` verwendet weiter die unveraenderte Weg-Erkennung.
+    """
+    weg = weg_erkennen(naht, nr)
+    if weg is not None:
+        return weg
+    if _ks_bau_marke_gesetzt(naht, nr) is True:
+        return "ks-bau"
+    kommentare = _verworfen_kommentare(naht, nr)
+    if any(p.startswith("ks-bau:") for m in _ruht_marken(kommentare, nr) for p in m):
+        return "ks-bau"
+    if any(k["body"].startswith(f"LANDE-TELEMETRIE Ticket #{nr}:")
+           and any(z.startswith("Landestand: code=") for z in k["body"].splitlines())
+           for k in kommentare):
+        return "ks-bau"
+    return None
 
 
 def _weg_schon_alt(naht, nr, ziele):
@@ -4094,7 +4120,9 @@ def _verworfen_alt_belegt(naht, nr):
             return False
         klon = Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
         if not klon.exists():
-            return True
+            fern = naht.git("ls-remote", "--heads", f"https://github.com/{code_seite(naht).repo}.git",
+                            f"ticket/{nr}-*")
+            return not lesung_vollstaendig(fern, "Code-origin ohne Klon") and not fern.stdout.strip()
         lokal = naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", cwd=klon).stdout.split()
         return not lokal and not _remote_ticket_zweige(naht, nr, klon)
     except (Abbruch, OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -4103,7 +4131,7 @@ def _verworfen_alt_belegt(naht, nr):
 
 def _verworfen_ohne_ordner(naht, nr, wort, *, ziel=None, handgriffe=None):
     try:
-        weg = weg_erkennen(naht, nr)
+        weg = _ordnerlos_weg(naht, nr)
     except Abbruch:
         if _skript_weg(naht) == "ks-bau" or not _verworfen_alt_belegt(naht, nr):
             raise
@@ -4995,16 +5023,17 @@ def _ruhe_seiten(naht, nr, ziel):
 
 
 def _ruhe_ks_bau_ordnerlos(naht, nr):
-    """Ordnerloses Ticket: `ks-bau` nach derselben Erkennung wie `ende` und `auf` (`weg_erkennen()`, Runde 2 cr-5): Klon-Zweig,
+    """Ordnerloses Ticket: `ks-bau` nach derselben Erkennung wie `ende` (`_ordnerlos_weg()`): Klon-Zweig,
     Papier-Ordner und Ruhe-Vermerk zusammen, nicht nur der Klon-Zweig (ein Vermerk mit `ks-bau:`-Paar haelt den Weg auch dann, wenn der
     Klon-Zweig schon geraeumt ist).
 
-    Runde 3 (gc-s1-v0-2 / cr-2): fail-closed. `alt` und `None` fuehren auf den Alt-Weg; jeder `Abbruch` der Erkennung (Klon unlesbar,
+    Nach Raeumung erhalten Marke, Ruhe-Paar oder Zwei-Seiten-Landetelemetrie den ks-bau-Weg.
+    Runde 3 (gc-s1-v0-2 / cr-2): fail-closed. `alt` und unbelegtes `None` fuehren auf den Alt-Weg; jeder `Abbruch` der Erkennung (Klon unlesbar,
     `ls-remote` scheitert, Vermerk widerspricht dem Fundort, nur ein Papier-Zweig ohne Vermerk und Marke) endet hier vor jeder Wirkung
     mit dem Handgriff-Text der Weg-Erkennung (Router-Entscheid A, wie `auf` und `ende`). Einzige Ausnahme ist der eindeutige Alt-Befund
     (`_weg_schon_alt`: Alt-Vermerk ohne `ks-bau:`-Paar bei unlesbarem Klon)."""
     try:
-        weg = weg_erkennen(naht, nr)
+        weg = _ordnerlos_weg(naht, nr)
     except Abbruch as exc:
         # Sammel-Nachbesserung 2 (cr-3): ein unlesbarer Klon sperrt kein eindeutig altes Ticket (Alt-Vermerk ohne `ks-bau:`-Paar);
         # ein Widerspruch ("nicht eindeutig") und jedes andere Ticket bleiben Abbruch.
@@ -5977,12 +6006,19 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
     # U6 F3: auch geschlossene Tickets und --verworfen vor PR-Frage und jeder Wirkung sperren.
     if _skript_weg(naht) == "ks-bau":
         try:
-            frueher_weg = weg_erkennen(naht, nr)
-        except Abbruch:
-            pass  # unklarer Weg behaelt die bisherige Behandlung unten (bzw. in --verworfen)
+            frueher_weg = _ordnerlos_weg(naht, nr)
+        except Abbruch as exc:
+            if _weg_schon_alt(naht, nr, []):
+                tor = _alt_aufruf(naht, "ende", nr, verworfen=verworfen)
+                if lesend:
+                    return f"#{nr}: nur geprueft · Tor gesperrt: {tor}"
+                raise Abbruch(tor) from exc
+            if lesend:
+                return f"#{nr}: nur geprueft · Tor gesperrt: {exc}"
+            raise
         else:
             if frueher_weg != "ks-bau":
-                tor = _alt_aufruf(naht, "ende", nr)
+                tor = _alt_aufruf(naht, "ende", nr, verworfen=verworfen)
                 if lesend:
                     return f"#{nr}: nur geprueft · Tor gesperrt: {tor}"
                 raise Abbruch(tor)
@@ -6052,9 +6088,9 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
     weg = None
     if zustand == "OPEN":
         # B'7.3b (V3): das Ticket entscheidet (Zweig im Klon, Papier-Ordner, Ruhe-Vermerk), nicht der Schalter;
-        # `None` (kein Zweig, kein Ordner) zaehlt als Alt, ein unklarer Fall endet laut vor jeder Wirkung.
+        # Nur `None` ohne Zwei-Seiten-Ticket-Beleg zaehlt als Alt; ein unklarer Fall endet vor jeder Wirkung.
         try:
-            weg = "alt" if klon_alt else weg_erkennen(naht, nr)
+            weg = "alt" if klon_alt else _ordnerlos_weg(naht, nr)
         except Abbruch as exc:
             if not lesend:
                 if zweige:

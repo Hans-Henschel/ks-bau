@@ -162,6 +162,155 @@ def test_ruhen_ohne_ordner_alt_aus_ks_bau_baum_bricht_ab(tmp_path, monkeypatch, 
     assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
 
 
+@pytest.mark.parametrize("zustand,alt_vermerk", [("OPEN", True), ("CLOSED", False)])
+@pytest.mark.parametrize("verworfen", [False, True])
+def test_ende_ohne_ordner_alt_aus_ks_bau_baum_unklar_bleibt_gesperrt(
+        tmp_path, monkeypatch, zustand, alt_vermerk, verworfen):
+    """T7-92/cr-1: auch ein Erkennungs-Abbruch darf nie zur Wirkung im falschen Repo fuehren."""
+    w = _Ordnerlos(tmp_path, monkeypatch, weg="alt" if alt_vermerk else None)
+    w.state = zustand
+    original_git = w.git
+
+    def git(*args, **kw):
+        if alt_vermerk and Path(kw.get("cwd", ot.ROOT)) == w.klon:
+            raise ot.Abbruch("Klon nicht lesbar")
+        if not alt_vermerk and args[:2] == ("branch", "--list") and Path(kw.get("cwd", ot.ROOT)) != w.klon:
+            return SimpleNamespace(stdout=w.zweig, returncode=0)
+        return original_git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    for lesend in (False, True):
+        if lesend:
+            text = ot.ohne_ordner_beenden(w, "2118", "ja", True, verworfen=verworfen, ordnerlos_erlaubt=True)
+            assert "Tor gesperrt" in text
+        else:
+            with pytest.raises(ot.Abbruch) as exc:
+                ot.ohne_ordner_beenden(w, "2118", "ja", False, verworfen=verworfen, ordnerlos_erlaubt=True)
+            text = str(exc.value)
+        assert ("ende --ticket 2118" if alt_vermerk else "nicht eindeutig") in text
+        assert w.state == zustand and w.effects == []
+        assert not any(c[:3] == ("gh", "pr", "list") for c in w.calls)
+
+
+@pytest.mark.parametrize("herkunft", ["ks-bau", "kalter-stern"])
+@pytest.mark.parametrize("beleg", ["marke", "telemetrie", "ruhe"])
+@pytest.mark.parametrize("gruen", [False, True])
+def test_ende_ohne_ordner_geraeumtes_ks_bau_ticket_braucht_code_marke(
+        tmp_path, monkeypatch, herkunft, beleg, gruen):
+    """T7-92/cr-2: kein Zweig/Ordner, aber ks-bau-Beleg: Code-Tor in beiden Baeumen."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.papier.rmdir()
+    w.target.rmdir()
+    w.p_reg = w.p_branch = w.klon_wt = w.entry = w.branch = False
+    w.zweig_im_ordner = False
+    w.marken = ["projekt:ks-bau"] if beleg == "marke" else []
+    # V7: Papier ist gruen; nur die fehlende Code-Marke muss sperren, nicht schon eine generell fehlende Marke.
+    w.praxis = [_marke("papier")] + ([_marke("code")] if gruen else [])
+    if beleg == "telemetrie":
+        w.praxis.append(_landung("code"))
+    elif beleg == "ruhe":
+        w.praxis.append({"body": "<!-- ks-ruht #2118 ks-bau:kein-zweig -->", "createdAt": "2026-12-03T00:00:00Z"})
+    original_git, original_gh = w.git, w.gh
+
+    def git(*args, **kw):
+        if args == ("remote", "get-url", "origin") and Path(kw.get("cwd", ot.ROOT)) == ot.ROOT:
+            return SimpleNamespace(stdout=f"https://github.com/o/{herkunft}.git", returncode=0)
+        return original_git(*args, **kw)
+
+    def gh(*args):
+        if args[:2] == ("issue", "view") and "labels" in args:
+            return json.dumps({"labels": [{"name": m} for m in w.marken]})
+        return original_gh(*args)
+
+    monkeypatch.setattr(w, "git", git)
+    monkeypatch.setattr(w, "gh", gh)
+    if gruen:
+        text = ot.ohne_ordner_beenden(w, "2118", "ja", False, ordnerlos_erlaubt=True)
+        assert w.state == "CLOSED" and "zu" in text
+    else:
+        with pytest.raises(ot.Abbruch, match="keine Marke art=code"):
+            ot.ohne_ordner_beenden(w, "2118", "ja", False, ordnerlos_erlaubt=True)
+        assert w.state == "OPEN" and w.effects == []
+    assert any(c[:3] == ("gh", "pr", "list") and c[-2:] == ("--repo", CODE_REPO) for c in w.calls)
+
+
+@pytest.mark.parametrize("beleg", ["marke", "telemetrie", "ruhe", "fremd-telemetrie", "keiner"])
+@pytest.mark.parametrize("befehl", ["ruhen", "verworfen"])
+def test_ruhen_ohne_ordner_ks_bau_belege_bleiben_zugeordnet(tmp_path, monkeypatch, beleg, befehl):
+    """T7-93 (ruhen), T7-90 (verworfen)/cr-2: auch ohne Zweig bleiben Zwei-Seiten-Belege wirksam."""
+    w = _Ordnerlos(tmp_path, monkeypatch, weg=None, herkunft="kalter-stern")
+    w.marken = ["projekt:ks-bau"] if beleg == "marke" else []
+    if beleg in ("telemetrie", "fremd-telemetrie"):
+        w.kommentare = [_landung("code")["body"].replace("#2118:", "#9999:" if beleg == "fremd-telemetrie" else "#2118:")]
+    if beleg == "ruhe":
+        w.kommentare = ["<!-- ks-ruht #2118 ks-bau:kein-zweig -->"]
+    erwartet = beleg not in ("keiner", "fremd-telemetrie")
+    if befehl == "ruhen":
+        assert ot._ruhe_ks_bau_ordnerlos(w, "2118") is erwartet
+    else:
+        original_git = w.git
+
+        def git(*args, **kw):
+            if args[:2] == ("fetch", "origin"):
+                raise ot.Abbruch("ALT-WEG ERREICHT")
+            return original_git(*args, **kw)
+
+        monkeypatch.setattr(w, "git", git)
+        with pytest.raises(ot.Abbruch) as exc:
+            ot._verworfen_ohne_ordner(w, "2118", "ja")
+        assert str(exc.value) == (ot._VERWERFEN_KS_BAU if erwartet else "ALT-WEG ERREICHT")
+    assert w.state == "OPEN" and w.effects == []
+
+
+@pytest.mark.parametrize("fern", ["leer", "code", "unlesbar"])
+def test_verworfen_ohne_ordner_ohne_klon_prueft_code_origin(tmp_path, monkeypatch, fern):
+    """T7-90/cr-5: ohne Klon kein Alt-Beleg ohne frische lesbare Code-Fernsicht."""
+    w = _Ordnerlos(tmp_path, monkeypatch, weg=None, herkunft="kalter-stern")
+    w.klon.rmdir()
+    original_git = w.git
+    fern_aufrufe = []
+
+    def git(*args, **kw):
+        if args[:2] == ("branch", "--list"):
+            return SimpleNamespace(stdout=w.zweig, returncode=0)
+        if args[:2] == ("ls-remote", "--heads") and args[2].startswith("https://github.com/"):
+            fern_aufrufe.append(args)
+            if fern == "unlesbar":
+                raise ot.Abbruch("Code-origin nicht lesbar")
+            return SimpleNamespace(stdout=f"{'d' * 40}\trefs/heads/{w.zweig}\n" if fern == "code" else "", returncode=0)
+        if args[:2] == ("fetch", "origin"):
+            raise ot.Abbruch("ALT-WEG ERREICHT")
+        return original_git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    with pytest.raises(ot.Abbruch) as exc:
+        ot._verworfen_ohne_ordner(w, "2118", "ja")
+    assert ("ALT-WEG ERREICHT" in str(exc.value)) is (fern == "leer")
+    assert fern_aufrufe == [("ls-remote", "--heads", f"https://github.com/{CODE_REPO}.git", "ticket/2118-*")]
+    assert w.effects == [] and w.state == "OPEN"
+
+
+@pytest.mark.parametrize("befehl", ["ende", "ruhen", "auf"])
+def test_ende_ohne_ordner_alt_aufruf_nennt_fehlende_schalter(tmp_path, monkeypatch, befehl):
+    """T7-92/cr-4 (auch T7-93): Ersatz-Aufruf nennt Pflichtwort und ausgelassene Schalter."""
+    w = _Ordnerlos(tmp_path, monkeypatch)
+    if befehl == "ende":
+        with pytest.raises(ot.Abbruch) as exc:
+            ot.ohne_ordner_beenden(w, "2118", "ja", False, verworfen=True, ordnerlos_erlaubt=True)
+        text = str(exc.value)
+        assert "--verworfen" in text
+    elif befehl == "ruhen":
+        with pytest.raises(ot.Abbruch) as exc:
+            ot.ruhen_ohne_ordner(w, "2118", "ja", ordnerlos_erlaubt=True)
+        text = str(exc.value)
+    else:
+        text = ot._alt_aufruf(w, "auf", "2118")
+    if befehl != "auf":
+        assert "--hans-wort" in text
+    assert "übrige Schalter wie im abgebrochenen Aufruf anhängen" in text
+    assert w.effects == []
+
+
 class _Auf(_FakeAufRuhe):
     """Repo-getrennte Fern-/Lokal-Zweige; Anlage/Kopf aus vorhandenen Auf-Fakes."""
     def __init__(self, tmp_path, monkeypatch, vermerk, code=True, papier=True):
