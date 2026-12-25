@@ -570,6 +570,26 @@ def test_ende_rote_papier_marke_bleibt_trotz_spaeterem_gruenem_code_lauf(tmp_pat
     assert w.effects == [] and w.state == "OPEN"
 
 
+@pytest.mark.parametrize("ohne_ordner", [True, False])
+def test_praxis_papier_marke_fehlt_handgriff_mit_und_ohne_ordner(tmp_path, monkeypatch, ohne_ordner):
+    """T7-100 / Audit 3427661fcc22 cr-2: vor dem Papier-Lauf fehlende Ordner wieder aufsetzen."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    code = ot.code_seite(w, w.target)
+    w.papier_prs = [_pr(w.zweig)]
+    w.praxis = [_marke("code", tag=7)]
+    if ohne_ordner:
+        w.papier.rmdir()
+        w.target.rmdir()
+    frei, text = ot.praxis_freigabe(w, "2118", ohne_ordner=ohne_ordner, code=code)
+    handgriff = ("im Ticket-Ordner: python scripts/praxis_lauf.py 2118"
+                 " (bei Papier: im Ticket-Ordner: python scripts/praxis_lauf.py 2118 --art papier)")
+    if ohne_ordner:
+        handgriff = "Ticket-Ordner fehlt: zuerst python scripts/orca_ticket.py auf 2118, dann " + handgriff
+    assert frei is False
+    assert text == "Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; " + handgriff
+    assert w.effects == [] and w.state == "OPEN"
+
+
 @pytest.mark.parametrize("papier", [False, True])
 def test_ende_ohne_papier_landung_verlangt_keine_papier_marke(tmp_path, monkeypatch, papier):
     """T7-101: #5032 ohne Papier bleibt frei; #5532 mit gruener Papier-Marke ebenfalls."""
