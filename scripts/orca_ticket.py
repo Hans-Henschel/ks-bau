@@ -2214,22 +2214,31 @@ def _skript_weg(naht):
     return _weg_herkunft(naht.git("remote", "get-url", "origin", cwd=ROOT).stdout)
 
 
-def _alt_aufruf(naht, befehl, nr=None, titel=None, *, verworfen=False):
-    """U6 F3: Grund-Aufruf aus dem Papier-Hauptordner mit Hinweis auf weitere Schalter."""
+def _alt_aufruf(naht, befehl, nr=None, titel=None, *, verworfen=False, lesend=False):
+    """U6 F3: PowerShell-Aufruf aus dem Papier-Hauptordner; --pruefen bleibt lesend.
+
+    Pfad/Titel sind woertliche Argumente; <WORT> bleibt ein nicht ausfuehrbarer Platzhalter.
+    """
     from ticket_sitzung import PAPIER_PROJEKT
     skript = Path(naht.grundkopie_pfad(PAPIER_PROJEKT)) / "scripts" / "orca_ticket.py"
-    args = ["python", str(skript), befehl]
+
+    def ps_quote(text):
+        return "'" + str(text).replace("'", "''") + "'"
+
+    args = ["python", ps_quote(skript), befehl]
     if titel is not None:
-        args += ["--titel", titel]
+        args += ["--titel", ps_quote(titel)]
     elif befehl == "auf":
         args += [str(nr)]
     else:
         args += ["--ticket", str(nr)]
-    if befehl in ("ende", "ruhen"):
-        args += ["--hans-wort", "..."]
+    if befehl == "ende" and lesend:
+        args += ["--pruefen"]
+    elif befehl in ("ende", "ruhen"):
+        args += ["--hans-wort", "<WORT>"]
     if befehl == "ende" and verworfen:
         args += ["--verworfen"]
-    aufruf = subprocess.list2cmdline(args)
+    aufruf = " ".join(args)
     if befehl == "auf":
         aufruf = "$env:KS_TICKET_WEG = 'alt'; " + aufruf
     return ("Alt-Ticket aus einem ks-bau-Baum: Herkunft ist ks-bau, kalter-stern-Ordner sind hier nicht sichtbar; "
@@ -2279,17 +2288,31 @@ def _ks_bau_ticket_belegt(naht, nr):
                for k in kommentare)
 
 
-def _ordnerlos_weg_befund(naht, nr):
+def _ordnerlos_weg_befund(naht, nr, *, sperren=None):
     """Ordnerlose Ende-/Ruhe-Wege behalten ks-bau auch nach vollstaendiger Raeumung bei.
 
-    Liefert `(weg, ohne_zweig)`: `ohne_zweig` ist `True` genau dann, wenn `weg_erkennen()` `None` ergab
-    (kein Zweig in beiden Repos, kein Papier-Ordner), sodass `ohne_ordner_beenden()` `weg_erkennen()` nicht
-    doppelt rufen muss (Audit 8b8145886679 cr-3).
+    Liefert `(weg, ohne_zweig)`: `None` aus `weg_erkennen()` belegt Zweigfreiheit nur bei vorhandenem
+    Code-Klon oder lesbar leerem Code-origin. `sperren` nimmt fuer `ende` den Fern-Befund auf, damit
+    Treffer/unlesbare Antworten auch mit vorhandener Praxis-Marke sperren, ohne doppelte Fern-Abfrage.
     """
     weg = weg_erkennen(naht, nr)
     if weg is not None:
         return weg, False
-    return ("ks-bau" if _ks_bau_ticket_belegt(naht, nr) else None), True
+    if not _ks_bau_ticket_belegt(naht, nr):
+        return None, True
+    from ticket_sitzung import WERKZEUG_PROJEKT
+    if not Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT)).is_dir():
+        try:
+            fern = _code_origin_ohne_klon(naht, nr)
+            grund = f"Code-origin traegt Ticket-Zweige: {fern.strip()}" if fern.strip() else None
+        except (Abbruch, OSError) as exc:
+            grund = f"Code-origin ohne Klon nicht lesbar: {exc}"
+        if grund is not None:
+            if sperren is not None:
+                sperren.append(f"{grund}; nichts geschlossen oder geraeumt; "
+                               f"Code-Klon wiederherstellen und `python scripts/orca_ticket.py ende --ticket {nr} --pruefen`")
+            return "ks-bau", False
+    return "ks-bau", True
 
 
 def _ordnerlos_weg(naht, nr):
@@ -4127,6 +4150,16 @@ def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesicher
 _VERWERFEN_KS_BAU = "Verwerfen von Ticket-Ordnern aus ks-bau ist bis B′5.5 geparkt; nichts verworfen oder geraeumt"
 
 
+def _code_origin_ohne_klon(naht, nr):
+    """Ticket-Zweige direkt per Code-Adresse lesen; unvollstaendige Lesung ist nie leer."""
+    fern = naht.git("ls-remote", "--heads", f"https://github.com/{code_seite(naht).repo}.git",
+                    f"ticket/{nr}-*")
+    warn = lesung_vollstaendig(fern, "Code-origin ohne Klon")
+    if fern.returncode != 0 or warn:
+        raise Abbruch(warn or f"Code-origin ohne Klon: git Exit {fern.returncode}")
+    return fern.stdout
+
+
 def _verworfen_alt_belegt(naht, nr):
     """U6 F2: unklarer Papier-Zweig bleibt nur bei vollstaendig ausgeschlossenem Code der Alt-Weg."""
     from ticket_sitzung import WERKZEUG_PROJEKT
@@ -4137,9 +4170,7 @@ def _verworfen_alt_belegt(naht, nr):
             return False
         klon = Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
         if not klon.exists():
-            fern = naht.git("ls-remote", "--heads", f"https://github.com/{code_seite(naht).repo}.git",
-                            f"ticket/{nr}-*")
-            return not lesung_vollstaendig(fern, "Code-origin ohne Klon") and not fern.stdout.strip()
+            return not _code_origin_ohne_klon(naht, nr).strip()
         lokal = naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", cwd=klon).stdout.split()
         return not lokal and not _remote_ticket_zweige(naht, nr, klon)
     except (Abbruch, OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -5594,7 +5625,8 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
     `code.cwd`. Ohne Code-Antrag gibt nur der nachgewiesene LEER-Fall frei (`_leer_fall`); ein Papier-Antrag
     allein belegt nichts, das Alt-Tor "nichts gelandet" gilt hier nicht. Ausnahme #4324 fuer nie begonnene
     `ks-bau`-Tickets (Audit 8b8145886679 cr-3): nur wenn `ohne_ordner=True` und `ohne_zweig=True`
-    (ausschliesslich von `ohne_ordner_beenden()` gesetzt, wenn `weg_erkennen()` `None` ergab) und weder
+    (ausschliesslich von `ohne_ordner_beenden()` gesetzt, wenn die Zweigfreiheit durch
+    `_ordnerlos_weg_befund()` belegt ist, ohne Klon auch am Code-origin) und weder
     Praxis-Marke noch Landungs-Zeile noch gemergter Antrag in `code.repo` oder `TICKET_REPO` vorliegen.
     """
     from praxis_lauf import marke_lesen
@@ -6031,12 +6063,15 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
     """
     # U6 F3: auch geschlossene Tickets und --verworfen vor PR-Frage und jeder Wirkung sperren.
     frueher = None
+    fern_sperren = []
     if _skript_weg(naht) == "ks-bau":
         try:
-            frueher = _ordnerlos_weg_befund(naht, nr)
+            frueher = _ordnerlos_weg_befund(naht, nr, sperren=fern_sperren)
+            if fern_sperren:
+                raise Abbruch(fern_sperren[0])
         except Abbruch as exc:
-            if _weg_schon_alt(naht, nr, []):
-                tor = _alt_aufruf(naht, "ende", nr, verworfen=verworfen)
+            if not fern_sperren and _weg_schon_alt(naht, nr, []):
+                tor = _alt_aufruf(naht, "ende", nr, verworfen=verworfen, lesend=lesend)
                 if lesend:
                     return f"#{nr}: nur geprueft · Tor gesperrt: {tor}"
                 raise Abbruch(tor) from exc
@@ -6045,7 +6080,7 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
             raise
         else:
             if frueher[0] != "ks-bau":
-                tor = _alt_aufruf(naht, "ende", nr, verworfen=verworfen)
+                tor = _alt_aufruf(naht, "ende", nr, verworfen=verworfen, lesend=lesend)
                 if lesend:
                     return f"#{nr}: nur geprueft · Tor gesperrt: {tor}"
                 raise Abbruch(tor)
@@ -6122,7 +6157,9 @@ def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handg
             elif frueher is not None:
                 weg, ohne_zweig = frueher
             else:
-                weg, ohne_zweig = _ordnerlos_weg_befund(naht, nr)
+                weg, ohne_zweig = _ordnerlos_weg_befund(naht, nr, sperren=fern_sperren)
+            if fern_sperren:
+                raise Abbruch(fern_sperren[0])
         except Abbruch as exc:
             if not lesend:
                 if zweige:
@@ -9119,25 +9156,26 @@ def starten(naht, args):
         if starter_selektor is None:
             starter_selektor = eltern_selektor(naht, sitzung)
         basis_ref = "origin/main"
-        if weg == "ks-bau":                                          # U6 F4 / Audit Einwand 1: beide Suchen vor fetch/repo_id
-            gesichert = ruhe_zweig_suchen(naht, str(nr), weiter, cwd=bau_klon)
-            papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter)
-            if gesichert is not None and papier_gesichert is not None and gesichert[0] != papier_gesichert[0]:
-                raise Abbruch(f"Ticket #{nr}: die gesicherten Zweige heissen verschieden ({gesichert[0]} in ks-bau, "
-                              f"{papier_gesichert[0]} im Papier-Repo); nichts angelegt{weiter('Ordner nicht')}")
-            if gesichert is not None:
-                zweig, basis_ref = gesichert[0], "origin/" + gesichert[0]
-            elif papier_gesichert is not None:
-                zweig = papier_gesichert[0]
-                start_warnungen.append(f"HINWEIS: Papier-Zweig {zweig} gesichert; Code-Ordner ab origin/main")
         try:
+            if weg == "ks-bau":                                      # beide Suchen bleiben vor fetch/repo_id
+                gesichert = ruhe_zweig_suchen(naht, str(nr), weiter, cwd=bau_klon)
+                papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter)
+                if gesichert is not None and papier_gesichert is not None and gesichert[0] != papier_gesichert[0]:
+                    raise Abbruch(f"Ticket #{nr}: die gesicherten Zweige heissen verschieden ({gesichert[0]} in ks-bau, "
+                                  f"{papier_gesichert[0]} im Papier-Repo); nichts angelegt{weiter('Ordner nicht')}")
+                if gesichert is not None:
+                    zweig, basis_ref = gesichert[0], "origin/" + gesichert[0]
+                elif papier_gesichert is not None:
+                    zweig = papier_gesichert[0]
+                    start_warnungen.append(f"HINWEIS: Papier-Zweig {zweig} gesichert; Code-Ordner ab origin/main")
             if weg == "ks-bau":
                 naht.git("fetch", "origin", cwd=bau_klon)
                 repo = naht.repo_id(bau_klon, anlegen=True)
             else:
                 repo = naht.repo_id()
-        except Abbruch as exc:                    # Einwand 4: die Meldung nennt das angelegte Ticket.
-            raise Abbruch(f"{exc}{weiter('Ordner nicht')}") from exc
+        except Abbruch as exc:                    # Such-/Anlagefehler nennen das angelegte Ticket genau einmal.
+            zusatz = weiter('Ordner nicht')
+            raise Abbruch(str(exc) if zusatz in str(exc) else f"{exc}{zusatz}") from exc
         if ruhe_weg:                                                          # E4 (a), (b)
             gesichert = ruhe_zweig_suchen(naht, str(nr), weiter)
             if gesichert is not None:

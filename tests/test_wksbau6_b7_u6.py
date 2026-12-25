@@ -643,6 +643,131 @@ def test_ende_nie_begonnenes_ks_bau_ticket_schliesst_ohne_praxis_marke(tmp_path,
         assert w.state == "OPEN" and w.effects == []
 
 
+@pytest.mark.parametrize("origin", ["zweig", "unlesbar", "warnung", "exit", "leer"])
+@pytest.mark.parametrize("lesend", [False, True])
+def test_ende_ohne_klon_prueft_code_origin(tmp_path, monkeypatch, origin, lesend):
+    """T7-101 / cr-2: fehlender Klon ist kein Beweis fuer einen leeren Code-origin."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.papier.rmdir()
+    w.target.rmdir()
+    shutil.rmtree(w.klon)
+    w.p_reg = w.p_branch = w.klon_wt = w.entry = w.branch = False
+    w.zweig_im_ordner = False
+    w.marken = ["projekt:ks-bau"]
+    w.praxis = w.code_prs = w.papier_prs = []
+    original_git, original_gh = w.git, w.gh
+    fern_aufrufe = []
+
+    def git(*args, **kw):
+        if args[:3] == ("ls-remote", "--heads", f"https://github.com/{CODE_REPO}.git"):
+            fern_aufrufe.append(args)
+            if origin == "unlesbar":
+                raise ot.Abbruch("Code-origin nicht lesbar")
+            return SimpleNamespace(stdout=(f"{'c' * 40}\trefs/heads/{w.zweig}\n" if origin == "zweig" else ""),
+                                   stderr="warning: unvollstaendig" if origin == "warnung" else "",
+                                   returncode=128 if origin == "exit" else 0)
+        return original_git(*args, **kw)
+
+    def gh(*args):
+        if args[:2] == ("issue", "view") and "labels" in args:
+            return json.dumps({"labels": [{"name": m} for m in w.marken]})
+        return original_gh(*args)
+
+    monkeypatch.setattr(w, "git", git)
+    monkeypatch.setattr(w, "gh", gh)
+    if origin == "leer" or lesend:
+        text = ot.ohne_ordner_beenden(w, "2118", None if lesend else "ja", lesend, ordnerlos_erlaubt=True)
+        assert ("Praxis-Tor entfaellt" in text) == (origin == "leer")
+    else:
+        with pytest.raises(ot.Abbruch) as exc:
+            ot.ohne_ordner_beenden(w, "2118", "ja", False, ordnerlos_erlaubt=True)
+        text = str(exc.value)
+    assert len(fern_aufrufe) == 1
+    if origin == "zweig":
+        assert w.zweig in text and "Code-origin" in text
+    assert w.state == ("CLOSED" if origin == "leer" and not lesend else "OPEN")
+    if origin != "leer" or lesend:
+        assert w.effects == []
+
+
+def test_alt_ohne_klon_bekommt_keine_neue_fern_abfrage(tmp_path, monkeypatch):
+    """T7-101 / cr-2: die zusaetzliche Code-origin-Lesung gilt nie fuer unbelegte Alt-Tickets."""
+    w = _Ordnerlos(tmp_path, monkeypatch, weg=None, herkunft="kalter-stern")
+    shutil.rmtree(w.klon)
+    original_git = w.git
+
+    def git(*args, **kw):
+        assert not (args[:2] == ("ls-remote", "--heads") and "https://github.com/" in args[2])
+        return original_git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    assert ot._ordnerlos_weg_befund(w, "2118") == (None, True)
+    assert w.effects == []
+
+
+@pytest.mark.parametrize("seite", ["code", "papier", "lokal"])
+def test_auf_titel_suchfehler_nennt_angelegtes_ticket(tmp_path, monkeypatch, capsys, seite):
+    """T7-98 / cr-1: auch vor fetch entstandene Suchfehler nennen das bereits angelegte Ticket."""
+    w = _Auf(tmp_path, monkeypatch, False, code=False, papier=False)
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    original_git = w.git
+
+    def git(*args, cwd=ot.ROOT, **kw):
+        if args[:2] == ("branch", "--list") and Path(cwd) == w.klon and seite == "lokal":
+            return SimpleNamespace(stdout=w.zweig, returncode=0)
+        if args[:3] == ("ls-remote", "--heads", "origin") and Path(cwd) == (w.klon if seite == "code" else w.haupt):
+            raise ot.Abbruch("Suchfehler auf origin")
+        return original_git(*args, cwd=cwd, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    assert ot.main(["auf", "--titel", "Neues Ticket", "--eigenstaendig"], naht=w) == 1
+    text = capsys.readouterr().err
+    assert "Ticket #2701 angelegt" in text and "Ordner nicht" in text
+    assert text.count("Ticket #2701 angelegt") == 1
+    assert not any(c[:3] == ("orca", "worktree", "create") for c in w.log)
+    assert w.papier_add == [] and not any(anlegen for _, anlegen in w.repo_aufrufe)
+    assert not any(args == ("fetch", "origin") for args, _ in w.auf_git)
+
+
+@pytest.mark.parametrize("unklar", [False, True])
+@pytest.mark.parametrize("lesend", [False, True])
+def test_ende_alt_ersatzaufruf_bleibt_lesend_oder_hat_platzhalter(tmp_path, monkeypatch, unklar, lesend):
+    """T7-92 / cr-4: --pruefen bleibt lesend; ein wirkender Ersatz hat kein ausfuehrbares Hans-Wort."""
+    w = _Ordnerlos(tmp_path, monkeypatch)
+    original_git = w.git
+
+    def git(*args, **kw):
+        if unklar and Path(kw.get("cwd", ot.ROOT)) == w.klon:
+            raise ot.Abbruch("Klon nicht lesbar")
+        return original_git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    if lesend:
+        text = ot.ohne_ordner_beenden(w, "2118", None, True, ordnerlos_erlaubt=True)
+        assert "--pruefen" in text and "--hans-wort" not in text
+    else:
+        with pytest.raises(ot.Abbruch) as exc:
+            ot.ohne_ordner_beenden(w, "2118", "ja", False, ordnerlos_erlaubt=True)
+        text = str(exc.value)
+        assert "--hans-wort <WORT>" in text
+        assert "'<WORT>'" not in text and '"<WORT>"' not in text
+    assert w.effects == [] and w.state == "OPEN"
+
+
+def test_auf_alt_titel_ersatzaufruf_quotet_powershell(tmp_path, monkeypatch, capsys):
+    """T7-91 / cr-3: PowerShell darf Dollar, Semikolon und beide Anfuehrungszeichen nicht auswerten."""
+    w = FakeAuf(tmp_path, monkeypatch)
+    w.herkunft[ot.ROOT] = "https://github.com/o/ks-bau.git"
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")
+    titel = 'Preis $5; "neu" und Hans\' Bau'
+    assert ot.main(["auf", "--titel", titel, "--eigenstaendig"], naht=w) == 1
+    text = capsys.readouterr().err
+    skript = str(w.grundkopie_pfad("kalter-stern") / "scripts" / "orca_ticket.py")
+    assert "python '" + skript.replace("'", "''") + "' auf" in text
+    assert "--titel 'Preis $5; \"neu\" und Hans'' Bau'" in text
+    assert w.log == [] and w.effects == []
+
+
 @pytest.mark.parametrize("fall", ["fehlt", "rot", "alt", "unlesbar", "gruen"])
 def test_ende_papier_antrag_ohne_telemetrie_braucht_gruene_papier_marke(tmp_path, monkeypatch, capsys, fall):
     """T7-102: verlorene Telemetrie darf fehlende/rote/alte Marke oder unlesbares mergedAt nicht freigeben."""
