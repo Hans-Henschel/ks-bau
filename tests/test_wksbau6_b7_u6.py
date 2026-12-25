@@ -81,16 +81,23 @@ class _Ordnerlos(_FakeEnde):
 
 @pytest.mark.parametrize(
     "lage",
-    ["ks-bau", "alt-ohne-vermerk", "alt-mit-code", "alt-mit-marke", "alt-mit-telemetrie", "unklar-aus-ks-bau"],
+    [
+        "ks-bau", "alt-ohne-vermerk", "alt-mit-code", "alt-mit-marke",
+        "alt-mit-telemetrie", "unklar-aus-ks-bau",
+        "alt-vermerk-klon-unlesbar", "ohne-vermerk-klon-unlesbar",
+    ],
 )
-def test_verworfen_ohne_ordner_bricht_bei_ks_bau_ab(tmp_path, monkeypatch, lage):
-    """T7-90: kein fetch/Sichern/Schliessen bei Code; Alt ohne Vermerk bleibt erreichbar."""
-    w = _Ordnerlos(tmp_path, monkeypatch, weg="ks-bau" if lage == "ks-bau" else None,
+def test_verworfen_ohne_ordner_bricht_bei_ks_bau_ab(tmp_path, monkeypatch, capsys, lage):
+    """T7-90: kein fetch/Sichern/Schliessen bei Code; Alt ohne Vermerk oder mit Alt-Vermerk bei unlesbarem Klon bleibt erreichbar."""
+    weg = "ks-bau" if lage == "ks-bau" else ("alt" if lage == "alt-vermerk-klon-unlesbar" else None)
+    w = _Ordnerlos(tmp_path, monkeypatch, weg=weg,
                    herkunft="ks-bau" if lage == "unklar-aus-ks-bau" else "kalter-stern")
     # Ein Papier-Zweig ohne Vermerk ist heute nicht eindeutig. Nur ohne Code/Marke darf der Alt-Weg weiterlaufen.
     original_git = w.git
 
     def git(*args, **kw):
+        if lage in ("alt-vermerk-klon-unlesbar", "ohne-vermerk-klon-unlesbar") and Path(kw.get("cwd", ot.ROOT)) == w.klon:
+            raise ot.Abbruch("Klon nicht lesbar")
         if args[:2] == ("branch", "--list") and Path(kw.get("cwd", ot.ROOT)) != w.klon:
             return SimpleNamespace(stdout=w.zweig, returncode=0)
         return original_git(*args, **kw)
@@ -102,7 +109,7 @@ def test_verworfen_ohne_ordner_bricht_bei_ks_bau_ab(tmp_path, monkeypatch, lage)
         w.marken = ["projekt:ks-bau"]
     if lage == "alt-mit-telemetrie":
         w.kommentare = [_landung("code")["body"]]
-    if lage == "alt-ohne-vermerk":
+    if lage in ("alt-ohne-vermerk", "alt-vermerk-klon-unlesbar"):
         # Am ersten Alt-Schritt stoppen: kein eigener Ersatz der Weg-Erkennung/Sperre.
         def fetch_stop(*args, **kw):
             if args[:2] == ("fetch", "origin"):
@@ -111,6 +118,9 @@ def test_verworfen_ohne_ordner_bricht_bei_ks_bau_ab(tmp_path, monkeypatch, lage)
         monkeypatch.setattr(w, "git", fetch_stop)
         with pytest.raises(ot.Abbruch, match="ALT-WEG ERREICHT"):
             ot._verworfen_ohne_ordner(w, "2118", "ja")
+        if lage == "alt-vermerk-klon-unlesbar":
+            err = capsys.readouterr().err
+            assert "HINWEIS:" in err and "unlesbar" in err and "Alt-Weg" in err
     else:
         with pytest.raises(ot.Abbruch) as exc:
             ot._verworfen_ohne_ordner(w, "2118", "ja")
@@ -118,6 +128,9 @@ def test_verworfen_ohne_ordner_bricht_bei_ks_bau_ab(tmp_path, monkeypatch, lage)
             assert str(exc.value) == ot._VERWERFEN_KS_BAU
         elif lage == "alt-mit-telemetrie":
             assert "nicht eindeutig" in str(exc.value)
+        elif lage == "ohne-vermerk-klon-unlesbar":
+            assert "nicht bestimmbar" in str(exc.value)
+            assert "HINWEIS:" not in capsys.readouterr().err
         assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
     assert w.state == "OPEN" and w.effects == []
 

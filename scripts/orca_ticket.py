@@ -4180,10 +4180,19 @@ def _verworfen_alt_belegt(naht, nr):
 def _verworfen_ohne_ordner(naht, nr, wort, *, ziel=None, handgriffe=None):
     try:
         weg = _ordnerlos_weg(naht, nr)
-    except Abbruch:
-        if _skript_weg(naht) == "ks-bau" or not _verworfen_alt_belegt(naht, nr):
+    except Abbruch as exc:
+        if _skript_weg(naht) == "ks-bau":
             raise
-        weg = "alt"
+        # Audit 4690378f6faf (cr-2): wie in `_ruhe_ks_bau_ordnerlos()` sperrt ein unlesbarer ks-bau-Klon
+        # aus kalter-stern kein am Alt-Vermerk eindeutig altes Ticket.
+        if "nicht bestimmbar" in str(exc) and _weg_schon_alt(naht, nr, []):
+            print(f"HINWEIS: ks-bau-Klon unlesbar, Weg von #{nr} ist am Alt-Vermerk eindeutig alt; "
+                  f"--verworfen laeuft auf dem Alt-Weg: {exc}", file=sys.stderr)
+            weg = "alt"
+        elif _verworfen_alt_belegt(naht, nr):
+            weg = "alt"
+        else:
+            raise
     if weg == "ks-bau":
         raise Abbruch(_VERWERFEN_KS_BAU)
     naht.git("fetch", "origin")

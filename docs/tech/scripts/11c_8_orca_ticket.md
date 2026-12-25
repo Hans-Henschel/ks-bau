@@ -232,7 +232,7 @@ zuerst die Weg-Erkennung mit ordnerlosen Ticket-Belegen (`_ordnerlos_weg()`) und
 `verwerfen()` ab (`Verwerfen von Ticket-Ordnern aus ks-bau ist bis B′5.5 geparkt`); bei unklarem Weg laeuft der
 Alt-Weg nur aus `kalter-stern` und nur dann weiter, wenn Code vollstaendig ausgeschlossen ist
 (`_verworfen_alt_belegt()` über `_ks_bau_ticket_belegt()`: Marke `projekt:ks-bau` nicht gesetzt, kein `ks-bau:`-Paar im Ruhe-Vermerk, keine eigene `Landestand: code=`-Telemetrie, kein
-Papier-Ordner, kein lokaler oder origin-Code-Zweig im Klon; fehlt der Klon, muss `git ls-remote --heads https://github.com/<code.repo>.git ticket/<nr>-*` frisch lesbar und leer sein, sonst kein Alt-Beleg — Audit cr-5/cr-2). Ein verbleibender Orca-Eintrag
+Papier-Ordner, kein lokaler oder origin-Code-Zweig im Klon; fehlt der Klon, muss `git ls-remote --heads https://github.com/<code.repo>.git ticket/<nr>-*` frisch lesbar und leer sein, sonst kein Alt-Beleg — Audit cr-5/cr-2) oder wenn bei einem „nicht bestimmbar“-Abbruch (z. B. unlesbarer `ks-bau`-Klon) der Alt-Vermerk das Ticket eindeutig als alt belegt (`_weg_schon_alt()`, mit `HINWEIS:` auf stderr wie bei `ruhen` — Audit 4690378f6faf cr-2). Ein verbleibender Orca-Eintrag
 wird nur bei eindeutiger Zuordnung, lokalem Host, passender Repo-Kennung und
 nachweislich nicht vorhandenem Pfad entfernt. Ein noch in Git registrierter,
 fehlender Pfad wird gezielt mit `git worktree remove --force <pfad>`
