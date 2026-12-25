@@ -431,6 +431,46 @@ def test_sperre_erwerben_mit_grund_belegt_bei_gehaltener_sperre(
     assert fh is None and grund == tor_metrik.SPERRE_BELEGT
 
 
+def test_sperre_freie_sperre_nach_stillstand_vor_erstem_versuch(
+        tor_dir: Path, monkeypatch):
+    """#5658 T2: steht der Prozess zwischen Frist-Beginn und erstem Sperr-Versuch
+    laenger als die Frist (ueberlasteter Runner) und niemand haelt die Sperre,
+    wird sie versucht und erworben, nicht ungeprueft ``belegt`` gemeldet.
+    Scheinuhr statt Echtzeit (V3)."""
+
+    class _Scheinuhr:
+        def __init__(self):
+            self.jetzt = 1000.0
+
+        def monotonic(self):
+            return self.jetzt
+
+        def sleep(self, sekunden):
+            self.jetzt += sekunden
+
+        def __getattr__(self, name):  # uebrige ``time``-Attribute durchreichen
+            return getattr(time, name)
+
+    uhr = _Scheinuhr()
+    monkeypatch.setattr(tor_metrik, "time", uhr)
+    original = tor_metrik._sperre_anlegen
+
+    def _anlegen_mit_stillstand(pfad):
+        ergebnis = original(pfad)
+        uhr.jetzt += tor_metrik.SPERRE_WARTE_SEKUNDEN + 1.0
+        return ergebnis
+    monkeypatch.setattr(tor_metrik, "_sperre_anlegen", _anlegen_mit_stillstand)
+
+    fh, grund = tor_metrik._sperre_erwerben_mit_grund(
+        str(tor_dir), "set_stillstand", "ks_test")
+    try:
+        assert grund == tor_metrik.SPERRE_ERWORBEN
+        assert fh is not None
+    finally:
+        if fh is not None:
+            tor_metrik._sperre_freigeben(fh)
+
+
 def test_warte_bis_gelingt_nach_mehreren_runden_und_gibt_wahren_wert():
     """``warte_bis`` liest neu, bis die Bedingung wahr ist; Rückgabe ist der
     letzte wahre Wert."""

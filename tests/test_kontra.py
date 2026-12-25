@@ -79,6 +79,10 @@ sys.path.insert(0, str(_REPO))
 sys.path.insert(0, str(_REPO / "scripts"))
 
 import kontra  # noqa: E402
+# Schon beim Sammeln laden: papier_check startet beim Import selbst Kindprozesse (Wurzeln per git). Faellt der
+# Erst-Import in einen Lauf mit ersetztem subprocess.run (auch ueber _treue_lauf aus test_pruef_runden.py),
+# zaehlen diese Aufrufe als Pruefer-Starts mit (3 statt 1, #5658).
+import papier_check  # noqa: E402,F401
 from _ort_hilfe import wurzeln as _ort_wurzeln  # noqa: E402
 
 _REL_VORHABEN = _ort_wurzeln.REL_VORHABEN

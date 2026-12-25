@@ -186,8 +186,10 @@ def _sperre_erwerben_mit_grund(ordner: str, set_id: str, praefix: str = "ks_tor"
     Reihenfolge: (1) Anlegen falls fehlend, (2) Datei r+b oeffnen,
     (3) nicht-blockierend locken in einer Schleife bis Frist. Die Frist
     beginnt VOR dem ersten Anlege-Versuch und gilt fuer alle drei Schritte
-    gemeinsam (kein neuer Wert, keine laengere Gesamtfrist); jede Runde
-    prueft sie VOR dem naechsten Versuch. Ein ``PermissionError`` beim Anlegen
+    gemeinsam (kein neuer Wert, keine laengere Gesamtfrist). Der erste Anlege-
+    und der erste Sperr-Versuch laufen immer, auch wenn der Prozess davor
+    laenger als die Frist stand; geprueft wird sie nach einem vergeblichen
+    Versuch und der Takt-Pause. Ein ``PermissionError`` beim Anlegen
     zaehlt wie ,,gerade belegt'' und wird im Takt ``SPERRE_POLL_SEKUNDEN``
     wiederholt; endet die Frist darueber, steht eine laute Zeile ,,nicht
     anlegbar'' mit Fehlertext und die Rueckgabe ist ``(None, gestoert)`` (bis
@@ -230,14 +232,6 @@ def _sperre_erwerben_mit_grund(ordner: str, set_id: str, praefix: str = "ks_tor"
         _log(f"Sperre {pfad} nicht oeffenbar ({exc}) -- Schreibung uebersprungen.")
         return None, SPERRE_GESTOERT
     while True:
-        if time.monotonic() >= frist:
-            try:
-                fh.close()
-            except OSError:
-                pass
-            # Handle offen, Sperre von einem anderen Prozess gehalten: kein
-            # Defekt des Mechanismus, sondern ein belegter Doppellauf.
-            return None, SPERRE_BELEGT
         try:
             _os_lock_try(fh)
         except (PermissionError, BlockingIOError):
@@ -245,9 +239,17 @@ def _sperre_erwerben_mit_grund(ordner: str, set_id: str, praefix: str = "ks_tor"
             # meldet belegte Sperre unter Windows als PermissionError mit
             # errno 13, fcntl.flock als BlockingIOError; echte Rechtefehler treten
             # bereits beim Oeffnen auf).
-            # Frist erst am Kopf der naechsten Runde geprueft (s.o.) -- kein
-            # Pfad ohne Fristpruefung.
+            # Der erste Versuch laeuft immer; nach Takt-Pause wird die Frist
+            # geprueft, nach Fristablauf startet kein weiterer Versuch mehr.
             time.sleep(SPERRE_POLL_SEKUNDEN)
+            if time.monotonic() >= frist:
+                try:
+                    fh.close()
+                except OSError:
+                    pass
+                # Handle offen, Sperre von einem anderen Prozess gehalten: kein
+                # Defekt des Mechanismus, sondern ein belegter Doppellauf.
+                return None, SPERRE_BELEGT
             continue
         except OSError as exc:
             try:

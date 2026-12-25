@@ -77,10 +77,25 @@ public static class KsNative {
         return path.StartsWith(@"\\?\") ? path.Substring(4) : path;
     }
     public static KsChecked Open(string path,string expected,bool directory,bool movable) {
-        // OPEN_REPARSE_POINT | BACKUP_SEMANTICS; no write/delete sharing.
+        // OPEN_REPARSE_POINT always; BACKUP_SEMANTICS only for directories (needed to open them).
+        // On files it would let an enabled SeBackupPrivilege bypass the read lock. No write/delete sharing.
         uint access = 0x80020000U | (movable ? 0x00010000U : 0U);
-        SafeFileHandle h = CreateFileW(path,access,directory ? 3U : 1U,IntPtr.Zero,3,0x02200000U,IntPtr.Zero);
-        if(h.IsInvalid) { h.Dispose(); throw new IOException("LESEN: Oeffnen fehlgeschlagen"); }
+        SafeFileHandle h = CreateFileW(path,access,directory ? 3U : 1U,IntPtr.Zero,3,directory ? 0x02200000U : 0x00200000U,IntPtr.Zero);
+        if(h.IsInvalid) {
+            h.Dispose();
+            if(!directory) {
+                // A directory or junction in place of a file cannot be opened above: that is final, not LESEN.
+                // FILE_READ_ATTRIBUTES only, full sharing; this handle never reads content.
+                using(SafeFileHandle probe = CreateFileW(path,0x80U,7U,IntPtr.Zero,3,0x02200000U,IntPtr.Zero)) {
+                    Info kind;
+                    if(!probe.IsInvalid && GetFileInformationByHandle(probe,out kind)) {
+                        if((kind.Attributes & 0x400U)!=0) throw new IOException("REPARSE: Verknuepfung abgelehnt");
+                        if((kind.Attributes & 0x10U)!=0) throw new IOException("FORMAT: Dateityp falsch");
+                    }
+                }
+            }
+            throw new IOException("LESEN: Oeffnen fehlgeschlagen");
+        }
         try {
             Info info;
             if(!GetFileInformationByHandle(h,out info)) throw new IOException("LESEN: Dateiinformation fehlt");

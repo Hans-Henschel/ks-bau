@@ -350,6 +350,53 @@ def test_messung_cli_mit_ordner(tmp_path, capsys):
     capsys.readouterr()
 
 
+# --- #5658: Zeitwerte je Testdatei (--je-datei), gelesen von ci_teststufe.lies_dauern -----------------
+
+
+def _je_datei(ordner: Path, ziel: Path) -> int:
+    return sm.main(["--junit-ordner", str(ordner), "--je-datei", "--ausgabe", str(ziel)])
+
+
+def test_je_datei_summiert_je_testdatei(tmp_path):
+    # Aelterer Lauf 7 darf nicht einfliessen; 8 ist der neueste, 9 hat keinen auswertbaren Fall.
+    _junit(tmp_path / "l" / "7" / "teil", {"tests.test_a::t1": 100.0})
+    _junit(tmp_path / "l" / "8" / "junit-teil-1",
+           {"tests.test_a::t1": 1.21, "tests.test_a.TestK::t2": 2.0, "tests.test_a::weg": 50.0},
+           skip="tests.test_a::weg")
+    _junit(tmp_path / "l" / "8" / "junit-teil-2", {"tests.sub.test_b::t": 0.34})
+    _junit(tmp_path / "l" / "9", {})
+    assert _je_datei(tmp_path / "l", tmp_path / "d.json") == 0
+    daten = json.loads((tmp_path / "d.json").read_text(encoding="utf-8"))
+    assert daten["sekunden"] == {"tests/test_a.py": 3.2, "tests/sub/test_b.py": 0.3}
+    assert daten["quelle"]["laeufe"] == ["8"]
+
+
+def test_je_datei_ohne_berichte_exit_2(tmp_path, capsys):
+    (tmp_path / "l").mkdir()
+    assert _je_datei(tmp_path / "l", tmp_path / "d.json") == 2
+    assert not (tmp_path / "d.json").exists()
+    assert "kein auswertbarer Lauf" in capsys.readouterr().err
+    assert sm.main(["--holen", "--je-datei", "--gh-repo", "o/r", "--ausgabe", str(tmp_path / "d.json")]) == 2
+    assert "--je-datei" in capsys.readouterr().err
+
+
+def test_je_datei_form_liest_ci_teststufe(tmp_path):
+    import ci_teststufe
+    _junit(tmp_path / "l" / "1", {"tests.test_a::t": 4.0})
+    assert _je_datei(tmp_path / "l", tmp_path / "d.json") == 0
+    assert ci_teststufe.lies_dauern(tmp_path / "d.json") == {"tests/test_a.py": 4.0}
+
+
+def test_je_datei_lehnt_unbrauchbare_zeiten_ab(tmp_path, capsys):
+    # Faengt: nan/inf/negativ landet in der Zeitwert-Datei und macht spaeter alle Testteile rot.
+    for nr, wert in enumerate((float("nan"), float("inf"), -1.0)):
+        ordner, ziel = tmp_path / str(nr), tmp_path / ("d%d.json" % nr)
+        _junit(ordner / "1", {"tests.test_a::gut": 1.0, "tests.test_a::schlecht": wert})
+        assert _je_datei(ordner, ziel) == 2, wert
+        assert not ziel.exists(), wert
+        assert "tests/test_a.py::schlecht" in capsys.readouterr().err
+
+
 # --- SYS-PCLAST-01 W2 E6: nur Laeufe der eigenen Runner, N Teile aus den Job-Namen -------------------
 
 

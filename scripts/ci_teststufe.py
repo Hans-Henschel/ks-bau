@@ -19,13 +19,15 @@ das Skript mit Exit 1 und Klartext, nie mit einem stillen Voll-Lauf.
 
 Teile (W-TESTBAU-LAUF-1, ersetzt pytest-test-groups; SYS-PCLAST-01 W2: N Teile):
 `teile_nach_dauer` teilt die Auswahl je Datei auf `KS_TEILE` Teile (Vorgabe 2,
-lokaler Weg; der GitHub-Weg gibt 5). Dateien nach Dauer absteigend (Gleichstand
+lokaler Weg; der GitHub-Weg der Werkstatt gibt 5, `ks-bau-pruefung` 20 auf
+GitHub-Rechnern und 5 auf dem Mini). Dateien nach Dauer absteigend (Gleichstand
 nach Pfad), jede in den gerade leichtesten Teil (Gleichstand: Teil 1); eine
 Datei ohne Dauer zaehlt mit dem Mittelwert der bekannten Dauern der Auswahl
 (Muster pytest-split, `algorithms.py`). Gerechnet wird in Zehntelsekunden als
 ganze Zahl, damit alle Matrix-Jobs unabhaengig exakt dieselbe Teilung rechnen.
-Dauer-Quelle: `scripts/testdauer_je_datei.json` (einmalig aus JUnit-Medianen,
-Quellen-Vermerk im Schluessel `quelle`). Fehlt sie oder ist sie leer: Warnung,
+Dauer-Quelle: `scripts/testdauer_je_datei.json` (Quellen-Vermerk im Schluessel
+`quelle`); `ks-bau-pruefung` ersetzt sie vor diesem Skript durch die Werte des
+letzten gruenen Laufs (`schwer_messung.py --je-datei`), falls abrufbar. Fehlt sie oder ist sie leer: Warnung,
 alle Dateien gleich schwer (Teilung nach Anzahl) - kostet nur Balance, nie
 Korrektheit. Kaputt (kein JSON, falsche Form): Exit 1. Ein leerer Teil ist
 Exit 1 (heute waere er rot: pytest ohne Tests = Exit 5; eine leere @-Datei
@@ -50,11 +52,11 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-# Dauer je Testdatei (Worker-Sekunden) | einmalig aus JUnit-Medianen, Quelle im Schluessel `quelle` |
+# Dauer je Testdatei (Worker-Sekunden) | aus JUnit-Berichten, Quelle im Schluessel `quelle` |
 # veraltet = ungleichere Teile, nie ein falsches Ergebnis (jede Datei laeuft in genau einem Teil).
 DAUER_DATEI = ROOT / "scripts" / "testdauer_je_datei.json"
 # Teilezahl-Vorgabe 2 | Hans 29.10. (E3b.4c-2), lokaler Weg | unveraendert; der
-# GitHub-Weg gibt KS_TEILE=5, mehr Teile waeren eine neue Entscheidung.
+# GitHub-Weg gibt KS_TEILE selbst (Werkstatt 5; ks-bau-pruefung 20 bzw. 5 auf dem Mini).
 TEILE_VORGABE = 2
 SCHWER_DATEI_S = 60  # E-D, W3-E2: bekannte Dauer >= 60 Worker-s laeuft hosted.
 if str(ROOT / "scripts") not in sys.path:

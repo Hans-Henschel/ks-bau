@@ -8,7 +8,7 @@ import os
 import pytest
 
 from _ks_freigabe_hilfe import (Welt, besitzer_sid, ID, REPO, WRAPPER, hash_von, powershell, ps,
-                               schreibe_json, system_doppel, umgebung, winget_doppel)
+                               junction, schreibe_json, system_doppel, umgebung, winget_doppel)
 
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter='Die Kette Antrag, Freigabe, Wrapper und Protokoll braucht einen echten PowerShell-Prozess.',
@@ -184,3 +184,20 @@ def test_kette_voruebergehend_gesperrte_quelle_bleibt_liegen_und_laeuft_nach_fre
     assert w.datei.exists()
     assert not (w.wurzel / 'verbraucht' / (ID + '.json')).exists()
     w.erlaubt()
+
+
+# Audit 8a9729c70408 cr-1: Ohne BACKUP_SEMANTICS scheitert schon das Oeffnen eines Ordners an der Dateistelle;
+# das darf kein voruebergehendes LESEN sein. Nachbar: test_kette_voruebergehend_gesperrte_quelle_* (echte Sperre).
+@pytest.mark.parametrize('art, regel', [('ordner', 'FORMAT'), ('junction', 'REPARSE')])
+def test_kette_ordner_oder_verknuepfung_statt_datei_ist_endgueltig(tmp_path, art, regel):
+    w = Welt(tmp_path).freigabe()
+    stelle = w.ordner / 'skript.ps1'
+    stelle.unlink()
+    if art == 'ordner':
+        stelle.mkdir()
+    else:
+        ziel = tmp_path / 'ziel'
+        ziel.mkdir()
+        junction(stelle, ziel)
+    w.abgelehnt(regel)
+    assert (w.wurzel / 'verbraucht' / (ID + '.json')).is_file() and not w.datei.exists()

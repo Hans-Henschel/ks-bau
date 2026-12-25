@@ -28,6 +28,12 @@ Zwei Wege zur Eingabe:
     --holen              holt die Laeufe per `gh` (GH_REPO bzw. --gh-repo) in einen
                          Wegwerf-Ordner und rechnet dann wie oben (Workflow-Weg).
 
+Dritte Ausgabe (Ticket #5658):
+    --je-datei           nur mit --junit-ordner: statt des Stands die Sekunden je Testdatei aus
+                         dem neuesten auswertbaren Lauf, Form wie `scripts/testdauer_je_datei.json`
+                         ({"quelle": {...}, "sekunden": {pfad: s}}); Leser `ci_teststufe.lies_dauern`,
+                         Aufrufer Job `ks-zeitwerte` in `.github/workflows/ks-bau-pruefung.yml`.
+
 Stand-Datei (JSON, UTF-8), gelesen von `lies_stand` (einziger Leser):
     {"format": 1, "erstellt": "<ISO-UTC>", "status": "gemessen" | "nicht gemessen",
      "grund": "<Text>", "grenze_s": 10.0, "fenster_groesse": 5,
@@ -36,13 +42,15 @@ Stand-Datei (JSON, UTF-8), gelesen von `lies_stand` (einziger Leser):
     `tests` traegt nur Tests, die in mindestens einem Fenster ueber der Grenze liegen.
 
 Exit-Codes:
-    0  Stand geschrieben (auch "nicht gemessen" — das ist ein gueltiger Stand)
-    2  Eingabe-/Werkzeugfehler (Ordner fehlt, gh scheitert, Ausgabe nicht schreibbar)
+    0  Stand bzw. Zeitwerte geschrieben ("nicht gemessen" ist ein gueltiger Stand)
+    2  Eingabe-/Werkzeugfehler (Ordner fehlt, gh scheitert, Ausgabe nicht schreibbar; bei
+       --je-datei auch: kein auswertbarer Lauf, --holen dazu)
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import statistics
@@ -337,6 +345,28 @@ def hole_laeufe(repo: str, ziel: Path) -> tuple[int, int]:
     return ohne, gehostet
 
 
+def dauern_je_datei(laeufe: Sequence[tuple[str, dict[str, float]]]) -> dict:
+    """Zeitwerte je Testdatei aus dem neuesten auswertbaren Lauf (`--je-datei`, Ticket #5658).
+
+    `laeufe` wie aus `laeufe_aus_ordner` (neueste zuerst). Form wie `scripts/testdauer_je_datei.json`,
+    Leser: `ci_teststufe.lies_dauern`. Ohne Lauf mit Testfaellen oder mit nan/inf/negativer Zeit:
+    MessFehler.
+    """
+    nr, zeiten = next(((nr, z) for nr, z in laeufe if z), (None, None))
+    if nr is None:
+        raise MessFehler("kein auswertbarer Lauf fuer --je-datei")
+    summen: dict[str, float] = {}
+    for kennung, sekunden in zeiten.items():
+        if not math.isfinite(sekunden) or sekunden < 0:
+            raise MessFehler("unbrauchbare Zeit %s bei %s (Lauf %s)" % (sekunden, kennung, nr))
+        datei = kennung.split("::", 1)[0]
+        summen[datei] = summen.get(datei, 0.0) + sekunden
+    quelle = {"was": "Summe der testcase-Zeiten (JUnit) je Testdatei, ein Lauf; Worker-Sekunden",
+              "laeufe": [nr], "abgerufen": datetime.now(timezone.utc).date().isoformat(),
+              "erzeugt_von": "schwer_messung.py --je-datei"}
+    return {"quelle": quelle, "sekunden": {d: round(s, 1) for d, s in summen.items()}}
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -348,9 +378,19 @@ def main(argv: list[str] | None = None) -> int:
     quelle.add_argument("--holen", action="store_true", help="Laeufe per gh holen (Workflow)")
     parser.add_argument("--gh-repo", default=os.environ.get("GH_REPO", ""),
                         help="owner/name fuer --holen (Vorgabe: GH_REPO)")
-    parser.add_argument("--ausgabe", required=True, help="Ziel der Stand-Datei (JSON)")
+    parser.add_argument("--je-datei", action="store_true",
+                        help="statt Stand: Sekunden je Testdatei (nur mit --junit-ordner)")
+    parser.add_argument("--ausgabe", required=True, help="Ziel der Stand- bzw. Zeitwert-Datei (JSON)")
     args = parser.parse_args(argv)
     try:
+        if args.je_datei:
+            if args.holen:
+                raise MessFehler("--je-datei geht nur mit --junit-ordner, nicht mit --holen")
+            daten = dauern_je_datei(laeufe_aus_ordner(Path(args.junit_ordner))[0])
+            schreibe_stand(daten, Path(args.ausgabe))
+            print("schwer_messung: %s Testdatei(en) aus Lauf %s -> %s"
+                  % (len(daten["sekunden"]), daten["quelle"]["laeufe"][0], args.ausgabe))
+            return EX_OK
         if args.holen:
             if not args.gh_repo:
                 raise MessFehler("--holen braucht --gh-repo oder GH_REPO")
