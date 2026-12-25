@@ -39,7 +39,7 @@ def test_leer_fall_mit_gemergtem_code_antrag_prueft_die_code_marke(tmp_path, mon
     frei = code_farbe in ("GRUEN", "kein-antrag")
     assert _ende(w, "--hans-wort", "ja") == (0 if frei else 1)
     if not frei:
-        assert "art=code" in capsys.readouterr().err or code_farbe == "ROT"
+        assert ("Marke rot" if code_farbe == "ROT" else "keine Marke art=code") in capsys.readouterr().err
         assert w.effects == [] and w.state == "OPEN"
     else:
         assert w.state == "CLOSED"
@@ -256,7 +256,8 @@ def test_ende_rote_papier_marke_bleibt_trotz_spaeterem_gruenem_code_lauf(tmp_pat
         w.praxis.append(_marke("papier", farbe, 5))
     w.praxis.append(_marke("code", tag=7))
     assert _ende(w, "--hans-wort", "ja") == 1
-    assert "--art papier" in capsys.readouterr().err
+    text = capsys.readouterr().err
+    assert "--art papier" in text and ("Marke rot" if farbe else "keine Marke art=papier") in text
     assert w.effects == [] and w.state == "OPEN"
 
 
