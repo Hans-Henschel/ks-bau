@@ -5645,7 +5645,7 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
 
     handgriff = (f"im Ticket-Ordner: python scripts/praxis_lauf.py {nr}"
                  f" (bei Papier: im Ticket-Ordner: python scripts/praxis_lauf.py {nr} --art papier)")
-    if ohne_ordner:
+    if ohne_ordner and code is not None:
         handgriff = f"Ticket-Ordner fehlt: zuerst python scripts/orca_ticket.py auf {nr}, dann " + handgriff
     try:
         daten = json.loads(naht.gh("issue", "view", nr, "--json", "comments"))

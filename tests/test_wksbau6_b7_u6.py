@@ -628,6 +628,24 @@ def test_praxis_papier_marke_fehlt_handgriff_mit_und_ohne_ordner(tmp_path, monke
     assert w.effects == [] and w.state == "OPEN"
 
 
+def test_praxis_alt_marke_fehlt_ohne_ordner_handgriff_bleibt_alt(tmp_path, monkeypatch):
+    """T7-100 / Audit 47018528167a cr-1: Alt-Tor bleibt zu, ohne ks-bau-Neustart im Handgriff."""
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.praxis = []
+    w.code_prs = w.papier_prs = [_pr(w.zweig)]
+    w.papier.rmdir()
+    w.target.rmdir()
+    frei, text = ot.praxis_freigabe(w, "2118", code=None, ohne_ordner=True)
+    assert frei is False
+    assert "orca_ticket.py auf" not in text
+    # V7-Begruendung: wortgleichen Alt-Text aus 6b04938 pruefen; "am Issue" war ein Aufbau-Irrtum, keine Produktvorgabe.
+    assert text == ("Praxis-Lauf: keine Marke; "
+                    "im Ticket-Ordner: python scripts/praxis_lauf.py 2118"
+                    " (bei Papier: im Ticket-Ordner: python scripts/praxis_lauf.py 2118 --art papier)")
+    assert any(c[:3] == ("gh", "pr", "list") for c in w.calls)
+    assert w.effects == [] and w.state == "OPEN"
+
+
 @pytest.mark.parametrize("papier", [False, True])
 def test_ende_ohne_papier_landung_verlangt_keine_papier_marke(tmp_path, monkeypatch, papier):
     """T7-101: #5032 ohne Papier bleibt frei; #5532 mit gruener Papier-Marke ebenfalls."""
