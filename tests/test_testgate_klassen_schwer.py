@@ -387,6 +387,16 @@ def test_je_datei_form_liest_ci_teststufe(tmp_path):
     assert ci_teststufe.lies_dauern(tmp_path / "d.json") == {"tests/test_a.py": 4.0}
 
 
+def test_je_datei_lehnt_unbrauchbare_zeiten_ab(tmp_path, capsys):
+    # Faengt: nan/inf/negativ landet in der Zeitwert-Datei und macht spaeter alle Testteile rot.
+    for nr, wert in enumerate((float("nan"), float("inf"), -1.0)):
+        ordner, ziel = tmp_path / str(nr), tmp_path / ("d%d.json" % nr)
+        _junit(ordner / "1", {"tests.test_a::gut": 1.0, "tests.test_a::schlecht": wert})
+        assert _je_datei(ordner, ziel) == 2, wert
+        assert not ziel.exists(), wert
+        assert "tests/test_a.py::schlecht" in capsys.readouterr().err
+
+
 # --- SYS-PCLAST-01 W2 E6: nur Laeufe der eigenen Runner, N Teile aus den Job-Namen -------------------
 
 
