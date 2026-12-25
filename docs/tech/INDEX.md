@@ -3,7 +3,7 @@
 ## Einstieg
 
 - [README](../../README.md) beschreibt Zweck, Vorbereitung, erste Befehle und Grenzen des heutigen Produkts.
-- [Lizenzentwurf](../../LICENSE) enthält den MIT-Text mit noch offenem Inhabernamen.
+- [Lizenz](../../LICENSE): MIT-Lizenz, Inhaber ist Hans Henschel.
 - [Regelkern](../../AGENTS.md) legt Rollen, Haltepunkte und verbindliche Abläufe fest.
 - [Rollen-Übersicht](../../agents/_overview.md) ordnet Aufgaben den Rollen und ihren kanonischen Beschreibungen zu.
 - [Regel-Wegweiser](../../regeln/_wegweiser/) erschließen die ausführlichen Regeln nach Situation; Einstieg ist `gilt-immer.md`. Der zusätzliche Index `regeln/MEMORY.md` ist nicht eingecheckt und wird mit `python scripts/regeln_index.py erzeugen` lokal erzeugt.

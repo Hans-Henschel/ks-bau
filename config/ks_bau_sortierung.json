@@ -4,7 +4,7 @@
   "semantik": "Wurzelverankerte Globs: * ? [] je Komponente; ** null oder mehr Komponenten. Ausschluss gewinnt vor einzeln, dann produkt, Rest papier. Ueberlappende Produkt-Muster sind dieselbe Seite. Lokale Settings sind nicht exportierbar und werden als papier gefuehrt, ohne ihre Versionierung zu legitimieren.",
   "produkt": [
     {"muster": "README.md", "grund": "W-KSBAU-3.4: Produkteinstieg fuer Fremde mit Zweck, Installation, Nutzung und Grenzen muss im Export liegen."},
-    {"muster": "LICENSE", "grund": "W-KSBAU-3.4: MIT-Lizenzentwurf des Produkts; Inhaber bleibt bis vor W-KSBAU-7 offen."},
+    {"muster": "LICENSE", "grund": "W-KSBAU-3.4: MIT-Lizenz des Produkts; Inhaber ist Hans Henschel."},
     {"muster": "scripts/**", "grund": "Tabelle (a): Werkzeug-Code; Archive werden nachrangig nie exportiert, da Ausschluss Vorrang hat."},
     {"muster": "tests/**", "grund": "Tabelle (a): Tests und Fixtures des Werkzeugs; Export-Lauffaehigkeit bleibt gesondert nachzuweisen."},
     {"muster": "regeln/**", "grund": "Tabelle (a): Regeln sind Werkstueck; Kuratierung auf Benutzerpfade folgt in 3.3."},
