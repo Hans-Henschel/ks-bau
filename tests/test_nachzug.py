@@ -1277,14 +1277,14 @@ if os.environ.get("KS_FAKE_ORCA_FEHLER"):
     sys.exit(1)
 '''
 
-FAKE_GH_E710C = r'''
-import json, os, sys
+FAKE_GH_E710C = f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n" + r'''
+import json, os
+from _spur_datei import zeile_anhaengen
 # Die Bestandsspur beschreibt Repo/Versand; die neue Eltern-Lesung ist kein Versand.
 if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
     sys.stdout.write(json.dumps({"message": "No parent issue found", "status": "404"}))
     sys.exit(1)
-with open(os.environ["KS_FAKE_GH_SPUR"], "a", encoding="utf-8") as fh:
-    fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\n")
+zeile_anhaengen(os.environ["KS_FAKE_GH_SPUR"], json.dumps(sys.argv[1:], ensure_ascii=False))
 if sys.argv[1:3] == ["repo", "view"]:
     sys.stdout.write(json.dumps({"nameWithOwner": "Hans-Henschel/kalter-stern"}))
     sys.exit(0)

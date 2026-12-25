@@ -31,6 +31,69 @@ pytestmark = pytest.mark.schwer(
 )
 
 
+@pytest.mark.parametrize("fall,versuche", [("einmal", 2), ("zweimal", 2), ("gh_fehler", 1)])
+def test_halte_stellung_holt_haengende_seite_einmal_neu(monkeypatch, fall, versuche):
+    """#5423 / Kommentar 8027769242: Naht.halte_stellung muss den Neuversuch erreichen."""
+    from threading import Event, Lock, local
+    import welle_merge
+
+    naht = ot.Naht()
+    ht = naht.tafel
+    schloss = Lock()
+    jetzt = 0.0
+    aufrufe = []
+    kopf_gelesen = Event()
+    lokal = local()
+
+    def uhr():
+        with schloss:
+            wert = jetzt
+        if getattr(lokal, "kopf", False):
+            kopf_gelesen.set()
+        return wert
+
+    def run(args, **kw):
+        nonlocal jetzt
+        assert args[1] == "api", "Kein Netz, Schreiben oder issue-view-Rueckfall"
+        url = args[2]
+        if "/issues/1894" in url:
+            daten = [] if "/comments?" in url else {"body": "Tafel", "comments": 0}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(daten), stderr="")
+        if "/comments?" in url:
+            # Die andere Future hat ihre Zeitpruefung bereits abgeschlossen.
+            assert kopf_gelesen.wait(10), "REST-Kopf wurde nicht gelesen"
+            with schloss:
+                aufrufe.append(kw["timeout"])
+                haengt = fall == "zweimal" or (fall == "einmal" and len(aufrufe) == 1)
+                if haengt:
+                    jetzt += kw["timeout"]
+            if haengt:
+                raise subprocess.TimeoutExpired(args, kw["timeout"])
+            if fall == "gh_fehler":
+                return SimpleNamespace(returncode=1, stdout="", stderr="echter gh-Fehler")
+            daten = [{"id": 1, "node_id": "IC_test_1", "body": "Halte-Tafel: h7=aus",
+                      "created_at": "2026-12-24T10:00:00Z", "html_url": "https://example.test/1",
+                      "user": {"login": "hans"}}]
+        else:
+            daten = {"body": "Ticket", "comments": 1}
+            lokal.kopf = True
+        return SimpleNamespace(returncode=0, stdout=json.dumps(daten), stderr="")
+
+    monkeypatch.setattr(ht, "time", SimpleNamespace(monotonic=uhr))
+    monkeypatch.setattr(ht, "tafel_nr", lambda: "1894")
+    monkeypatch.setattr(welle_merge, "_gh_befehl", lambda: ["gh-attrappe"])
+    monkeypatch.setattr(naht.legacy.subprocess, "run", run)
+    if fall == "einmal":
+        stellung, _ = naht.halte_stellung("1358", "h7")
+        assert stellung == "aus"
+    else:
+        grund = "ohne Antwort" if fall == "zweimal" else "echter gh-Fehler"
+        with pytest.raises(ot.Abbruch, match=grund):
+            naht.halte_stellung("1358", "h7")
+    assert len(aufrufe) == versuche
+    assert aufrufe == ([2.5, 5.5] if versuche == 2 else [2.5])
+
+
 class Fern5329:
     """#5329: execute the shipped Python, replacing only git/Orca/GitHub boundaries.
 

@@ -1671,9 +1671,28 @@ def test_w12_mein_dashboard_gleiche_bausteine_auf_fixture(ke_browser, glance, tm
     Nächster Test: test_w12_e2_browser_tooltips_spalten_und_dashboard prüft
     nur ro_tab/ro_meld, nicht alle Teile oder die berechneten W12-Stile.
     Fängt fehlenden Dashboard-CSS-Scope; nicht Hans' Leseeindruck/Live-Daten.
+    Uhr: fängt unterschiedliche Altersangaben durch eine laufende Uhr zwischen
+    den Ladungen; fängt nicht falsch gerechnete Alterswerte, die auf beiden
+    Seiten gleich sind.
     """
     page, _ = ke_browser
     page.set_viewport_size({'width': 1600, 'height': 1000})
+    # #5496: uhr() rechnet jedes Alter aus Date.now(); beide Seiten laden unter
+    # derselben festen Uhr, sonst wird ein Minutensprung zwischen den Ladungen
+    # zum Altersunterschied („Daten vor 601 h 3 min“ gegen „… 601 h 4 min“).
+    # Der Minutensprung wird vor der festen Uhr angemeldet, damit er auf
+    # /mein-dashboard dauerhaft erzwungen bleibt, auch ohne feste Uhr.
+    page.context.add_init_script('''
+        (() => {
+            if (location.pathname !== '/mein-dashboard') return;
+            const echt = Date.now;
+            Date.now = () => echt() + 60000;
+        })()
+    ''')
+    page.clock.set_fixed_time(datetime.fromisoformat(
+        json.loads((glance[1] / 'assets/daten/system.json').read_text(encoding='utf-8'))['erzeugt_um']))
+    page.reload(wait_until='networkidle', timeout=BUDGET * 1000)
+    page.wait_for_selector('#p-ke_woche', timeout=BUDGET * 1000)
     page.locator('.ber').evaluate_all('ns=>ns.forEach(n=>n.open=true)')
     messen = '''ns=>Object.fromEntries(ns.map(n=>{
         const texts=s=>Array.from(n.querySelectorAll(s),x=>x.textContent.trim());
@@ -1700,6 +1719,8 @@ def test_w12_mein_dashboard_gleiche_bausteine_auf_fixture(ke_browser, glance, tm
     assert set(alt) == set(ids)
     # IDS ist der bestehende Teile-Vertrag, keine Zahl aus dem Entwurfsfoto.
     assert len(ids) == len(teile(config_lesen()))
+    # #5496: die Altersangabe bleibt im Vergleich (uhr() setzt sie aus Date.now()).
+    assert any('Daten vor' in text for text in alt['mo_hinweis']['pills']), alt['mo_hinweis']['pills']
     page.add_init_script('localStorage.setItem("ks_w1_r5b_auswahl_v1", ' + json.dumps(json.dumps(ids)) + ')')
     page.goto(glance[0] + '/mein-dashboard')
     page.wait_for_function('(ids)=>document.querySelectorAll("#dgrid > [data-id]").length===ids.length', arg=ids)

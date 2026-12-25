@@ -44,9 +44,9 @@
       {
         "id": "mcp:blender",
         "ist": "fehlt",
-        "grund": "Am Razer nicht in Orca eingetragen; Hans 2026-12-22: reicht übergangsweise",
-        "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/4646#issuecomment-7959204380",
-        "bis": "RV-6/RV-8"
+        "grund": "Hans 2026-12-24: \"ich brauche blender gar nicht am razer\"",
+        "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/5311#issuecomment-8013371528",
+        "bis": null
       },
       {
         "id": "mcp:comfy-mcp",
@@ -68,6 +68,13 @@
         "grund": "Am Razer nicht in Orca eingetragen; Hans 2026-12-22: reicht übergangsweise",
         "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/4646#issuecomment-7959204380",
         "bis": "RV-6/RV-8"
+      },
+      {
+        "id": "programm:OpenJS.NodeJS.LTS",
+        "ist": "fehlt",
+        "grund": "Node laeuft am razer ueber fnm (Schniz.fnm), nicht als winget-Paket.",
+        "quelle": "docs/belege/rechnerverbund/rv4_w2/probelauf_w2-5.md:33; https://github.com/Hans-Henschel/kalter-stern/issues/4648#issuecomment-8024109415",
+        "bis": null
       }
     ]
   },

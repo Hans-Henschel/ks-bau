@@ -1002,8 +1002,10 @@ def test_schritt_ohne_stderr_nicht_auf_stdout(welt, monkeypatch):
 
 
 def test_vergleich_echte_daten_razer_begruendet(tmp_path, monkeypatch, capsys):
-    # Faengt (W2-5): die vier razer-Eintraege fehlen oder nennen eine andere id/ein anderes ist; ein weiterer fehlender
-    # Dienst (mcp:notion) wird zu Unrecht begruendet. Echte drei Dateien, ist_fern() ersetzt.
+    # Faengt (W2-5/RV-6-W1): die vier MCP-Eintraege oder die fnm-begruendete Node-Abweichung am razer fehlen
+    # oder nennen eine andere id/ein anderes ist/einen falschen Grund; mcp:notion wird zu Unrecht begruendet.
+    # RV-6-W1: Blender hat Hans' neuen Verzicht als Grund, die drei anderen Dienste behalten den bisherigen.
+    # Echte drei Dateien, ist_fern() ersetzt; keine erwarteten Gruende aus der Datei ableiten.
     echt = WURZEL / "config"
     w = Welt(tmp_path, monkeypatch, capsys)
     w.soll = json.loads((echt / "rechner_soll.json").read_text(encoding="utf-8"))
@@ -1012,13 +1014,18 @@ def test_vergleich_echte_daten_razer_begruendet(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("COMPUTERNAME", "HANS02")
     dienste = ("mcp:blender", "mcp:comfy-mcp", "mcp:higgsfield", "mcp:magnific-job")
     w.werte = {"razer": {zid: "fehlt" for zid in dienste}}
+    w.werte["razer"]["programm:OpenJS.NodeJS.LTS"] = "fehlt"
     code, obj = w.json("--rechner", "razer")
     zeilen = {z["id"]: z for z in rechner(obj, "razer")["zeilen"]}
     for zid in dienste:
         assert zeilen[zid]["status"] == "begruendet", zid
+    assert zeilen["mcp:blender"]["grund"] == 'Hans 2026-12-24: "ich brauche blender gar nicht am razer"'
+    for zid in ("mcp:comfy-mcp", "mcp:higgsfield", "mcp:magnific-job"):
         assert zeilen[zid]["grund"] == "Am Razer nicht in Orca eingetragen; Hans 2026-12-22: reicht übergangsweise"
+    assert zeilen["programm:OpenJS.NodeJS.LTS"]["status"] == "begruendet"
+    assert zeilen["programm:OpenJS.NodeJS.LTS"]["grund"] == "Node laeuft am razer ueber fnm (Schniz.fnm), nicht als winget-Paket."
     assert zeilen["mcp:fal"]["status"] == "gleich" and zeilen["mcp:notion"]["status"] == "gleich"
-    assert code == 4  # razer-Ablage ist ungemessen (Exit 4); die vier Dienste sind kein Fehler
+    assert code == 4  # razer-Ablage ist ungemessen (Exit 4); die vier Dienste und Node sind kein Fehler
     w.werte["razer"]["mcp:notion"] = "fehlt"
     code, obj = w.json("--rechner", "razer")
     zeilen = {z["id"]: z for z in rechner(obj, "razer")["zeilen"]}

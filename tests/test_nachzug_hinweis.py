@@ -602,13 +602,14 @@ def test_hook_h7_restzeit_gemeinsame_frist(welt, echte_lesung, capsys):
     """T2.11 (6b): erste Lesung 4 s -> zweite bekommt ≈1 s; ab 5 s entfällt sie mit „Zeitgrenze erreicht“ (c)."""
     echte_lesung.lauf.verbrauch = [4.0, 0.0]
     messen(welt)
-    assert echte_lesung.aufrufe == [5, pytest.approx(1.0)]
+    # #5423/V7: erster Versuch auf 2,5 s begrenzt; synthetischer Verbrauch prueft weiter die Gesamtfrist.
+    assert echte_lesung.aufrufe == [2.5, pytest.approx(1.0)]
     assert hinweise(capsys)[0].startswith("`h7` steht auf `aus`")
     echte_lesung.aufrufe.clear()
     echte_lesung.lauf.verbrauch = [5.0, 0.0]
     messen(welt, 20, zeit=1100)                                       # unter die Schwelle: neuer Lauf
     messen(welt, zeit=1200)
-    assert echte_lesung.aufrufe == [5]                                # zweiter Aufruf entfiel
+    assert echte_lesung.aufrufe == [2.5]                              # #5423/V7: neue Einzelgrenze; zweite Lesung entfiel
     assert hinweise(capsys)[0].startswith("Tafel unlesbar")
 
 
@@ -644,11 +645,14 @@ def test_h7_zeit_parameter_vorgabe_unveraendert(monkeypatch):
     monkeypatch.setattr(halte_tafel, "time", types.SimpleNamespace(monotonic=uhr))
     monkeypatch.setattr(halte_tafel, "_gh", echt)
     st, _, meldungen = halte_tafel.stellung("4033", "h7")
-    assert (st, meldungen) == ("aus", []) and zeiten == [halte_tafel.LESE_ZEIT, halte_tafel.LESE_ZEIT] == [8, 8]
+    # #5423/V7: unveraenderte Gesamtfrist, aber jeder erste Versuch jetzt hoechstens 2,5 s.
+    assert halte_tafel.LESE_ZEIT == 8
+    assert (st, meldungen) == ("aus", []) and zeiten == [2.5, 2.5]
     zeiten.clear()
     uhr.t = 0.0
     assert halte_tafel.stellung("4033", "h7", zeit=5)[0] == "aus"
-    assert zeiten == [5, pytest.approx(3.5)]                          # 5 minus die 1,5 s der ersten Lesung
+    # #5423 Nachbesserung/V7: halbe Restzeit bei 3,5 s = 1,75 s; Gesamtfrist bleibt gleich.
+    assert zeiten == [2.5, 1.75]
     zeiten.clear()
 
     def langsam(args, **kw):
@@ -660,7 +664,7 @@ def test_h7_zeit_parameter_vorgabe_unveraendert(monkeypatch):
 
     monkeypatch.setattr(halte_tafel, "subprocess", types.SimpleNamespace(run=langsam, TimeoutExpired=subprocess.TimeoutExpired))
     st, _, meldungen = halte_tafel.stellung("4033", "h7", zeit=5)
-    assert zeiten == [5] and st == "an" and any("Zeitgrenze erreicht" in m for m in meldungen)
+    assert zeiten == [2.5] and st == "an" and any("Zeitgrenze erreicht" in m for m in meldungen)  # #5423/V7: neue Einzelgrenze
 
 
 def test_h7_wechsel_oberhalb_der_schwelle(welt, capsys):

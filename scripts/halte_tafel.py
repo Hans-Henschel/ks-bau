@@ -76,6 +76,18 @@ TAFEL_ENV = "KS_HALTE_TAFEL_TICKET"
 # Folge: Gesamtgrenze fuer Text + alle gleichzeitig geladenen Kommentarseiten, kein Limit je Seite.
 # Bei Ueberschreitung gilt "Tafel nicht lesbar, alle an"; kein Teilstand wird verwendet.
 LESE_ZEIT = 8
+# Wert: 2,5 s. Quelle: Messung 2026-12-24, 300 Seiten-Abrufe an #1358,
+# 10 gleichzeitig: Median 0,70 s, 99 % unter 1,27 s, Maximum 1,39 s.
+# Folge: ab 3 s Restzeit erster Versuch min(2,5 s, halbe Restzeit),
+# danach hoechstens ein zweiter Versuch mit der Restzeit.
+# Bei 4 s im Hook: 2 s + 2 s; bei 8 s: 2,5 s + 5,5 s.
+# Die Gesamtfrist bleibt unveraendert; hoechstens ein zusaetzlicher gh-Aufruf.
+LESE_HAENGER_ZEIT = 2.5
+# Wert: 3 s Restzeit. Quelle: obige Messung 2026-12-24, Maximum 1,39 s.
+# Folge: nur ab 3 s teilen (beide Versuche mindestens 1,5 s vorgesehen);
+# darunter genau ein Versuch mit der ganzen Restzeit statt nutzlosem Neuversuch.
+LESE_NEUVERSUCH_MIN_REST = 3.0
+_GH_ZEITUEBERSCHREITUNG = "gh ohne Antwort nach %g s"
 # Wert: 10 gh-Prozesse je Python-Prozess, auch bei Sammel-Lesungen.
 # Quelle: Messung 2026-12-24 an #1358, 954 Kommentare in 1,1-1,9 s.
 # Folge: weitere Seiten warten innerhalb der Gesamtfrist; kleine Kommentar-Lesungen
@@ -154,7 +166,7 @@ def _gh(args, zeit, eingabe=None):
                            timeout=zeit, cwd=str(SKRIPTE), input=eingabe, env=wm.gh_umgebung(args),
                            **verborgen_kwargs())
     except subprocess.TimeoutExpired:
-        return None, "gh ohne Antwort nach %d s" % zeit
+        return None, _GH_ZEITUEBERSCHREITUNG % zeit
     except (OSError, ValueError) as exc:
         return None, "gh nicht startbar: %s" % exc
     if p.returncode != 0:
@@ -231,21 +243,29 @@ def ticket_mit_kommentaren_lesen(nr, zeit=LESE_ZEIT, repo="", *, mit_text=True):
             with fehler_schloss:
                 if erster_fehler is not None:
                     raise erster_fehler
-            rest = ende - time.monotonic()
-            if rest <= 0:
-                raise ValueError("Zeitgrenze erreicht (Gesamtzeit der Lesung aufgebraucht)")
-            if not _LESE_PLAETZE.acquire(timeout=rest):
-                raise ValueError("Zeitgrenze erreicht (Warten auf gh-Platz)")
-            try:
-                with fehler_schloss:
-                    if erster_fehler is not None:
-                        raise erster_fehler
+            for versuch in range(2):
                 rest = ende - time.monotonic()
                 if rest <= 0:
                     raise ValueError("Zeitgrenze erreicht (Gesamtzeit der Lesung aufgebraucht)")
-                roh, grund = _gh(["api", url], rest)
-            finally:
-                _LESE_PLAETZE.release()
+                if not _LESE_PLAETZE.acquire(timeout=rest):
+                    raise ValueError("Zeitgrenze erreicht (Warten auf gh-Platz)")
+                try:
+                    with fehler_schloss:
+                        if erster_fehler is not None:
+                            raise erster_fehler
+                    rest = ende - time.monotonic()
+                    if rest <= 0:
+                        raise ValueError("Zeitgrenze erreicht (Gesamtzeit der Lesung aufgebraucht)")
+                    neuversuch_erlaubt = versuch == 0 and rest >= LESE_NEUVERSUCH_MIN_REST
+                    aufruf_zeit = min(LESE_HAENGER_ZEIT, rest / 2) if neuversuch_erlaubt else rest
+                    roh, grund = _gh(["api", url], aufruf_zeit)
+                finally:
+                    # Auch der Neuversuch muss sich einen freien gh-Platz holen.
+                    _LESE_PLAETZE.release()
+                if not (neuversuch_erlaubt and roh is None
+                        and grund == _GH_ZEITUEBERSCHREITUNG % aufruf_zeit
+                        and time.monotonic() < ende):
+                    break
             if roh is None:
                 raise GhLesefehler(grund)
             if time.monotonic() >= ende:

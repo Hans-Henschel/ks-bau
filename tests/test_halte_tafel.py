@@ -103,6 +103,121 @@ def _seiten_kommentar(i):
             "user": {"login": "helfer[bot]"}}
 
 
+@pytest.mark.parametrize("fall,ziel,versuche,lesbar,zeit", [
+    ("einmal", "kopf", 2, True, 4),
+    ("einmal", "1", 2, True, 4),
+    ("einmal", "3", 2, True, 4),
+    ("einmal", "3", 2, True, 3),
+    ("zweimal", "3", 2, False, 4),
+    ("gh_fehler", "3", 1, False, 4),
+    ("frist_aufgebraucht", "3", 1, False, 1.9),
+    ("frist_aufgebraucht", "3", 1, False, 2.5),
+    ("frist_aufgebraucht", "3", 1, False, 2.99),
+    ("zweiter_gh_fehler", "3", 2, False, 4),
+])
+def test_haengende_seite_wird_einmal_neu_geholt(monkeypatch, fall, ziel, versuche, lesbar, zeit):
+    """#5423 / Kommentar 8027769242: eine haengende Seite frueh abbrechen und einmal neu holen."""
+    from threading import BoundedSemaphore, Event, Lock, local
+    from types import SimpleNamespace
+    import subprocess
+    import welle_merge
+
+    ht = _modul()
+    schloss = Lock()
+    lokal = local()
+    jetzt = 0.0
+    aufrufe = {}
+    freigaben = []
+    andere_seite_gelesen = Event()
+
+    def uhr():
+        with schloss:
+            wert = jetzt
+        if getattr(lokal, "ort", None) == "2":
+            andere_seite_gelesen.set()
+        return wert
+
+    class BeobachteteSperre(BoundedSemaphore):
+        def release(self):
+            lokal.freigaben = getattr(lokal, "freigaben", 0) + 1
+            return super().release()
+
+    def run(args, **kwargs):
+        nonlocal jetzt
+        assert args[1] == "api", "Kein issue-view-Rueckfall oder Schreiben"
+        url = args[2]
+        ort = url.split("page=")[-1] if "/comments?" in url else "kopf"
+        # Seite 2 muss ihre Zeitpruefung hinter sich haben, bevor Seite 3
+        # die gemeinsame Uhr bis zur Gesamtfrist vorstellt (H2: Ereignis, kein Schlafen).
+        if fall in ("zweimal", "frist_aufgebraucht") and ort == ziel:
+            assert andere_seite_gelesen.wait(10), "Parallele Seite 2 wurde nicht gelesen"
+        with schloss:
+            zeiten = aufrufe.setdefault(ort, [])
+            zeiten.append(kwargs["timeout"])
+            nummer = len(zeiten)
+            if ort == ziel:
+                freigaben.append(getattr(lokal, "freigaben", 0))
+                haengt = (fall != "gh_fehler" and
+                          (nummer == 1 or fall == "zweimal"))
+                if haengt:
+                    jetzt += kwargs["timeout"]
+        if ort == ziel:
+            if haengt:
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+            if fall in ("gh_fehler", "zweiter_gh_fehler"):
+                return SimpleNamespace(returncode=1, stdout="", stderr="echter gh-Fehler")
+        daten = ({"body": "Ticket", "comments": 201} if ort == "kopf" else
+                 [_seiten_kommentar(i) for i in
+                  range((int(ort) - 1) * 100 + 1, min(int(ort) * 100, 201) + 1)])
+        lokal.ort = ort  # Naechster Uhr-Aufruf ist die Zeitpruefung nach der Antwort.
+        return SimpleNamespace(returncode=0, stdout=json.dumps(daten), stderr="")
+
+    monkeypatch.setattr(ht, "time", SimpleNamespace(monotonic=uhr))
+    monkeypatch.setattr(ht, "_LESE_PLAETZE", BeobachteteSperre(ht.LESE_PARALLEL))
+    monkeypatch.setattr(welle_merge, "_gh_befehl", lambda: ["gh-attrappe"])
+    monkeypatch.setattr(ht.subprocess, "run", run)
+    # Die Uhr schreitet nur im haengenden Aufruf voran, nie durch Thread-Scheduling.
+    daten, grund = ht.ticket_lesen("1358", zeit=zeit)
+    assert len(aufrufe[ziel]) == versuche
+    # #5423: ab 3 s fair aufteilen; darunter volle Restzeit fuer genau einen Versuch.
+    erste_zeit = min(2.5, zeit / 2) if zeit >= 3 else zeit
+    assert aufrufe[ziel][0] == erste_zeit
+    assert all(len(zeiten) == (versuche if ort == ziel else 1)
+               for ort, zeiten in aufrufe.items())
+    if versuche == 2:
+        assert aufrufe[ziel][1] == zeit - erste_zeit  # Unveraenderte Gesamtfrist.
+        assert freigaben[1] > freigaben[0], "gh-Platz muss vor Neuversuch frei sein"
+    if lesbar:
+        assert grund is None and daten["body"] == "Ticket"
+        assert [c["id"] for c in daten["comments"]] == ["IC_test_%s" % i for i in range(1, 202)]
+    else:
+        assert daten is None and grund
+        if fall in ("gh_fehler", "zweiter_gh_fehler"):
+            assert grund == "gh endete mit Exit 1: echter gh-Fehler"
+        if fall in ("zweimal", "frist_aufgebraucht"):
+            assert grund == "gh ohne Antwort nach %g s" % (zeit - erste_zeit if versuche == 2 else zeit)
+        stand, meldungen = ht.wirksam(None, None, grund, grund)
+        assert all(stellung == "an" for stellung, _ in stand.values()) and meldungen
+    assert ht._LESE_PLAETZE._value == ht.LESE_PARALLEL
+
+
+@pytest.mark.parametrize("args", [["issue", "comment", "1358"], ["api", "repos/test/issues/1358"]])
+def test_gh_timeout_bleibt_ohne_eigenen_neuversuch(monkeypatch, args):
+    import subprocess
+    import welle_merge
+    ht = _modul()
+    aufrufe = []
+
+    def run(befehl, **kwargs):
+        aufrufe.append(befehl)
+        raise subprocess.TimeoutExpired(befehl, kwargs["timeout"])
+
+    monkeypatch.setattr(welle_merge, "_gh_befehl", lambda: ["gh-attrappe"])
+    monkeypatch.setattr(ht.subprocess, "run", run)
+    assert ht._gh(args, 2.5, eingabe="Text") == (None, "gh ohne Antwort nach 2.5 s")
+    assert aufrufe == [["gh-attrappe", *args]]
+
+
 @pytest.mark.parametrize("fehler", [None, "uebergross", "luecke", "kurze_zwischenseite"])
 def test_letzte_volle_seite_liest_weiter(monkeypatch, fehler):
     ht = _modul()

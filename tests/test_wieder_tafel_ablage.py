@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import uuid
 
 import pytest
 
@@ -24,28 +25,36 @@ import ablage_zustand
 from start_hilfe import verborgen_kwargs
 import ticket_sitzung as ts
 
-FAKE = '''import json, os, sys, time, uuid
+FAKE = f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n" + '''import json, os, time
 from pathlib import Path
+from _spur_datei import zeile_anhaengen
 args = sys.argv[1:]
-# #5423: Single-Flight-Zaehler zaehlt Ticket-Koepfe, Seiten werden separat beantwortet.
+# #5423: Single-Flight-Zaehler zaehlt Ticket-Koepfe je Prozess (nicht je Haenger-Neuversuch), Seiten separat.
 nr = args[1].split("/issues/")[1].split("/")[0] if args[0] == "api" else args[2]
 if args[0] == "api" and "/comments?" in args[1]:
     print("[]")
     sys.exit(0)
 logs = Path(os.environ["GL26_LOG"])
-(logs / (nr + "_" + uuid.uuid4().hex)).write_text(str(time.monotonic()))
+proc = os.environ["GL26_PROC"]
+try:
+    fd = os.open(logs / (nr + "_" + proc), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+except FileExistsError:
+    pass
+else:
+    os.write(fd, str(time.monotonic()).encode("ascii"))
+    os.close(fd)
 if nr == "1894":
     mode = os.environ.get("GL26_MODE", "ok")
     if mode == "slow":
         time.sleep(12)
     elif mode == "fail_first":
-        try:
-            fd = os.open(logs / "first", os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            pass
-        else:
-            os.close(fd)
-            time.sleep(2)
+        order_file = logs / "first_order"
+        zeile_anhaengen(order_file, proc)
+        order = order_file.read_text(encoding="utf-8").splitlines()
+        if order[0] == proc:
+            if order.count(proc) == 1:
+                # #5423: deutlich unter LESE_HAENGER_ZEIT (2,5 s), ueberlappt Wartenden weiter.
+                time.sleep(0.6)
             sys.exit(1)
     elif mode == "fail":
         sys.stderr.write("network unavailable")
@@ -89,8 +98,10 @@ def _wave(world, count=1):
     repo, logs, cache = world
     def one(_):
         start = time.monotonic()
+        env = dict(os.environ)
+        env["GL26_PROC"] = uuid.uuid4().hex
         p = _run([sys.executable, str(SCRIPTS / "ticket_sitzung.py"), "wieder", "--kurz"], repo,
-                 dict(os.environ))
+                 env)
         assert p.returncode == 0, p.stderr
         assert "Halte-Tafel:" in p.stdout, p.stdout + p.stderr
         return p.stdout, time.monotonic() - start

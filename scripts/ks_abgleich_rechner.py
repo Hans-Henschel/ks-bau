@@ -54,7 +54,8 @@ SOLL_AUS_KLON = "config/rechner.json:klon"
 PFAD_ARTEN = ("ordner", "datei")
 PFAD_MUSTER = re.compile(r"^[A-Za-z]:[\\/]")
 UNGEMESSEN = "ungemessen:"
-SCHICHTEN = ("grund", "verbund")
+SCHICHTEN = ("grund", "verbund", "server")
+ROLLEN = ("server", "worker")
 # Bekannte Bloecke in Schichten und Rechner-Eintraegen; jeder andere Name ist ein Fehler.
 # Keine Notiz-Schluessel mit fuehrendem _ (die echten Dateien haben in Schichten/Bloecken keine).
 BLOECKE = ("programme", "pfade", "mcp", "routinen", "einstellungen", "anmeldungen", "ablage_ort", "zusaetze")
@@ -94,6 +95,7 @@ ART_SCHLUESSEL_DOPPELT = "schluessel_doppelt"
 ART_BIS = "bis"
 ART_RECHNER_FEHLT = "rechner_fehlt"
 ART_RECHNER_OHNE_ZEILE = "rechner_ohne_zeile"
+ART_ROLLEN = "rollen"
 
 
 @dataclass(frozen=True)
@@ -151,23 +153,26 @@ def _kopf(daten: dict, name: str, fehler: list) -> None:
 
 
 def _bloecke(teil):
-    """Alle Eintraege aus einem Dict von Listen; fehlerhafte Formen werden uebersprungen."""
+    """Zeilen aus Block-Listen, nie Rollen-Metadaten; fehlerhafte Formen werden uebersprungen."""
     if isinstance(teil, dict):
-        for liste in teil.values():
-            if isinstance(liste, list):
+        for block, liste in teil.items():
+            if block != "rollen" and isinstance(liste, list):
                 yield from liste
 
 
 def soll_zeilen(soll: dict, rechner: str) -> list:
-    """Zeilen, die fuer einen Rechner gelten: Schicht grund + verbund + eigener Block."""
+    """Grund + verbund + (nur mit Server-Rolle) server + eigene Rechner-Bloecke."""
     schichten = soll.get("schichten")
+    alle = soll.get("rechner")
+    eintrag = alle.get(rechner) if isinstance(alle, dict) else None
+    rollen = eintrag.get("rollen", []) if isinstance(eintrag, dict) else []
     zeilen = []
     if isinstance(schichten, dict):
         for schicht in SCHICHTEN:
+            if schicht == "server" and not (isinstance(rollen, list) and "server" in rollen):
+                continue
             zeilen += list(_bloecke(schichten.get(schicht)))
-    alle = soll.get("rechner")
-    if isinstance(alle, dict):
-        zeilen += list(_bloecke(alle.get(rechner)))
+    zeilen += list(_bloecke(eintrag))
     return [z for z in zeilen if isinstance(z, dict)]
 
 
@@ -281,11 +286,18 @@ def _lade_soll(pfad, rd: _RechnerDaten):
     _kopf(soll, name, fehler)
     rd.fehler = fehler
     schichten = soll.get("schichten")
+    rechner = soll.get("rechner")
+    braucht_server = isinstance(rechner, dict) and any(
+        isinstance(eintrag, dict) and isinstance(eintrag.get("rollen"), list)
+        and "server" in eintrag["rollen"] for eintrag in rechner.values()
+    )
     if isinstance(schichten, dict):
         for schicht in schichten:
             if schicht not in SCHICHTEN:
                 fehler.append(Fehler(ART_SCHICHT_UNBEKANNT, name, None, str(schicht), "unbekannte Schicht"))
     for schicht in SCHICHTEN:
+        if schicht == "server" and not braucht_server and (not isinstance(schichten, dict) or schicht not in schichten):
+            continue  # optional, solange kein Rechner die Server-Rolle traegt
         teil = schichten.get(schicht) if isinstance(schichten, dict) else None
         if not isinstance(teil, dict):
             fehler.append(Fehler(ART_SCHICHT, name, None, schicht, "Schicht fehlt oder ist kein Objekt"))
@@ -299,7 +311,6 @@ def _lade_soll(pfad, rd: _RechnerDaten):
                 continue
             for z in liste:
                 _soll_zeile(z, block, name, None, rd, fehler)
-    rechner = soll.get("rechner")
     if not isinstance(rechner, dict) or not rechner:
         fehler.append(Fehler(ART_RECHNER, name, None, None, "rechner fehlt oder ist leer"))
         return soll, fehler, True
@@ -308,6 +319,13 @@ def _lade_soll(pfad, rd: _RechnerDaten):
             fehler.append(Fehler(ART_RECHNER, name, rname, None, "Rechner-Eintrag ist kein Objekt"))
             continue
         for block, liste in bloecke.items():
+            if block == "rollen":
+                if (not isinstance(liste, list) or not liste
+                        or any(not isinstance(rolle, str) or rolle not in ROLLEN for rolle in liste)
+                        or len(set(liste)) != len(liste)):
+                    fehler.append(Fehler(ART_ROLLEN, name, rname, "rollen",
+                                         "rollen muss eine nicht leere Liste aus server und worker ohne Doppelte sein"))
+                continue
             if block not in BLOECKE:
                 fehler.append(Fehler(ART_BLOCK_UNBEKANNT, name, rname, str(block), "unbekannter Block"))
                 continue

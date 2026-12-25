@@ -29,15 +29,14 @@ pytestmark = pytest.mark.schwer(
     zustaendig="Ticket #1866 / W-HT-2",
 )
 
-FAKE_GH = r'''
+FAKE_GH = f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n" + r'''
 import json
 import os
 from pathlib import Path
-import sys
+from _spur_datei import zeile_anhaengen
 
 args = sys.argv[1:]
-with Path(os.environ["KS_HT_TEST_LOG"]).open("a", encoding="utf-8") as stream:
-    stream.write(json.dumps(args) + "\n")
+zeile_anhaengen(os.environ["KS_HT_TEST_LOG"], json.dumps(args))
 # #5423: echte Prozess-Attrappe liefert jetzt REST-Kopf und Einzelseiten.
 if args[:1] == ["api"] or args[:2] == ["issue", "view"]:
     nr = args[1].split("/issues/")[1].split("/")[0] if args[0] == "api" else args[2]

@@ -532,6 +532,10 @@ class GitHubAbfrageFehler(SystemExit):
         self.header = header
 
 
+class GitHubZeitueberschreitung(SystemExit):
+    """gh-Zeitablauf; Exit-Vertrag bleibt fuer alle bisherigen Nutzer unveraendert."""
+
+
 def _gh(*args, zeit=None):
     """gh-Aufruf an der Systemgrenze (Netz): jeder Fehler endet laut, ohne Wiederholung oder Ersatzweg.
     `zeit` = Zeitgrenze in Sekunden; ohne Angabe gilt GH_ZEITLIMIT (nur `wieder --kurz` setzt sie, W-WIEDEREINSTIEG-1)."""
@@ -553,7 +557,8 @@ def _gh(*args, zeit=None):
         sys.exit("ABBRUCH: `gh` nicht gefunden - Ticket-Verwaltung nicht erreichbar. %s"
                  % (folge if edit else "Nichts angelegt."))
     except subprocess.TimeoutExpired:
-        sys.exit("ABBRUCH: `gh %s` ohne Antwort nach %d s (Netz?). %s" % (" ".join(args[:2]), zeit, folge))
+        raise GitHubZeitueberschreitung(
+            "ABBRUCH: `gh %s` ohne Antwort nach %d s (Netz?). %s" % (" ".join(args[:2]), zeit, folge))
     if "--include" in args:
         def header_entnehmen(treffer):
             antwort_header.clear()

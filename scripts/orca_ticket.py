@@ -1136,7 +1136,14 @@ class Naht:
                 if args[-2:] != ["--body-file", "-"]:
                     raise Abbruch("Tafel-stdin ohne --body-file -; Naht-Vertrag pruefen")
                 args = [*args[:-2], "--body", eingabe]
-            return self.gh(*args, zeit=zeit), None
+            try:
+                return self.gh(*args, zeit=zeit), None
+            except Abbruch as exc:
+                # Nur der lesende Tafel-Weg darf den begrenzten Neuversuch steuern.
+                if (args[0] == "api" and eingabe is None
+                        and type(exc.__cause__) is self.legacy.GitHubZeitueberschreitung):
+                    return None, self.tafel._GH_ZEITUEBERSCHREITUNG % zeit
+                raise
 
         out, err = io.StringIO(), io.StringIO()
         with (patch.object(self.legacy, "_gh", legacy_gh), patch.object(self.tafel, "_gh", tafel_gh),

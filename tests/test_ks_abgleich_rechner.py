@@ -66,12 +66,74 @@ def _zeilen(soll):
                 yield None, block, z
     for name, bloecke in soll["rechner"].items():
         for block, liste in bloecke.items():
+            if block == "rollen":
+                continue
             for z in liste:
                 yield name, block, z
 
 
 def _zeile(soll, zid, rechner):
     return next(z for r, _, z in _zeilen(soll) if z["id"] == zid and (rechner is None or r == rechner))
+
+
+def test_server_zeilen_nur_mit_rolle_server(tmp_path):
+    # Faengt fehlende Rollen-Auswahl und als Zeilen gelesene Rollen; alte Schicht-Tests pruefen nur Namen.
+    soll = _echt(SOLL)
+    server = {"id": "routine:server_probe", "soll": "vorhanden", "quelle": "Test"}
+    soll["schichten"]["server"] = {"routinen": [server]}
+    for name in soll["rechner"]:
+        soll["rechner"][name]["rollen"] = ["worker"]
+    soll["rechner"]["hans-mini"]["rollen"] = ["server", "worker"]
+    assert server in kar.soll_zeilen(soll, "hans-mini")
+    assert server not in kar.soll_zeilen(soll, "hans02")
+    del soll["rechner"]["razer"]["rollen"]
+    assert server not in kar.soll_zeilen(soll, "razer")
+    assert _pruefe(tmp_path, soll=soll) == []
+    # Metadaten duerfen auch bei kaputter Form niemals als Soll-Zeilen durchrutschen.
+    soll["rechner"]["hans02"]["rollen"] = [{"id": "routine:keine_zeile"}]
+    assert {"id": "routine:keine_zeile"} not in kar.soll_zeilen(soll, "hans02")
+    soll["rechner"]["hans02"]["rollen"] = ["worker"]
+    for block, zeile, art in (
+        ("routinen", {"id": "routine:x", "soll": "vorhanden"}, "quelle"),
+        ("routinen", {"id": "routine:x", "quelle": "q"}, "soll"),
+        ("routinen", "kein Objekt", "zeile"),
+        ("rollen", "server", "block_unbekannt"),
+    ):
+        soll["schichten"]["server"] = {block: [zeile]}
+        assert _arten(_pruefe(tmp_path, soll=soll)) == [art]
+    soll["schichten"]["server"] = {"routinen": [server, server]}
+    assert [(f.art, f.rechner) for f in _pruefe(tmp_path, soll=soll)] == [("id_doppelt", "hans-mini")]
+
+
+@pytest.mark.parametrize("rollen", [
+    None, "", "server", 1, True, {}, [], ["unbekannt"], ["worker", "worker"],
+    [None], [1], [True], [["server"]], [{"id": "routine:keine_zeile"}],
+])
+def test_rollen_feld_fehlform_ist_fehler(tmp_path, rollen):
+    # Faengt Rollen-Fehlformen einschliesslich unhashbarer Werte, nicht nur unbekannte Bloecke.
+    soll = _echt(SOLL)
+    soll["rechner"]["hans02"]["rollen"] = rollen
+    fehler = _pruefe(tmp_path, soll=soll)
+    assert [(f.art, f.rechner, f.id) for f in fehler] == [("rollen", "hans02", "rollen")]
+    s, a, _ = _schreibe(tmp_path, soll=soll)
+    assert kar.main(["pruefen", "--soll", str(s), "--abweichungen", str(a)]) == 5
+
+
+@pytest.mark.parametrize("server", ["fehlt", None, [], "server", 1])
+def test_rolle_server_ohne_schicht_server_ist_fehler(tmp_path, server):
+    # Faengt die bedingte Pflicht statt nur der bisher festen Schichten grund/verbund.
+    soll = _echt(SOLL)
+    for eintrag in soll["rechner"].values():
+        eintrag.pop("rollen", None)
+    soll["schichten"].pop("server", None)
+    assert _pruefe(tmp_path, soll=soll) == []  # optional ohne Server-Rolle
+    soll["rechner"]["hans-mini"]["rollen"] = ["server"]
+    if server != "fehlt":
+        soll["schichten"]["server"] = server
+    fehler = _pruefe(tmp_path, soll=soll)
+    assert [(f.art, f.id) for f in fehler] == [("schicht", "server")]
+    s, a, _ = _schreibe(tmp_path, soll=soll)
+    assert kar.main(["pruefen", "--soll", str(s), "--abweichungen", str(a)]) == 5
 
 
 def test_fehlende_schicht_ist_fehler_kein_keyerror(tmp_path):
@@ -83,7 +145,9 @@ def test_fehlende_schicht_ist_fehler_kein_keyerror(tmp_path):
     assert sorted((f.art, f.id) for f in fehler) == [("schicht", "grund"), ("schicht", "verbund")]
     soll2 = _echt(SOLL)
     del soll2["schichten"]
-    assert sorted((f.art, f.id) for f in _pruefe(tmp_path, soll=soll2)) == [("schicht", "grund"), ("schicht", "verbund")]
+    # RV-6: mit Server-Rolle ist auch server Pflicht, wenn alle Schichten fehlen.
+    assert sorted((f.art, f.id) for f in _pruefe(tmp_path, soll=soll2)) == [
+        ("schicht", "grund"), ("schicht", "server"), ("schicht", "verbund")]
     s, a, r = _schreibe(tmp_path, soll=soll)
     assert kar.main(["pruefen", "--soll", str(s), "--abweichungen", str(a)]) == 5
 
@@ -217,7 +281,7 @@ def test_pfad_zeilen(tmp_path):
 @pytest.mark.parametrize("zid,rechner", [
     ("programm:Git.Git", None),
     ("mcp:fal", None),
-    ("routine:KS_wartezeit", "hans02"),
+    ("routine:KS_wartezeit", None),  # RV-6: Worker-Zeile jetzt in verbund statt hans02-Zusatz
     ("einstellung:autoCompactWindow", None),
     ("anmeldung:gh", None),
     ("ablage:worktrees", "hans02"),
@@ -649,9 +713,13 @@ def test_fragen_aus_soll():
     soll, fehler = kar.lade_soll()
     assert fehler == []
     fragen, vorab = kar.fragen_aus_soll(soll, "hans02")
-    assert fragen["programme"] == ["Git.Git", "GitHub.cli", "Python.Python.3.12", "OpenJS.NodeJS.LTS", "Gitleaks.Gitleaks"]
+    # RV-6: zwei Verbund-Programme und rollenabhaengige Routine-Mengen, weiterhin exakt.
+    assert fragen["programme"] == ["Git.Git", "GitHub.cli", "Python.Python.3.12", "OpenJS.NodeJS.LTS", "Gitleaks.Gitleaks",
+                                   "StablyAI.Orca", "Tailscale.Tailscale"]
     assert fragen["aufgaben"][:2] == ["KS-Herzschlag-Anmeldung", "KS_windows_exporter"]
-    assert "KS_wartezeit" in fragen["aufgaben"] and len(fragen["aufgaben"]) == 12
+    assert fragen["aufgaben"] == [
+        "KS-Herzschlag-Anmeldung", "KS_windows_exporter", "KS_lastwaechter", "KS_wartezeit",
+        "KS_cswap_auto", "KS-Links-Dienst", "KS_kurzlebig"]
     assert fragen["pfade"] == [{"id": "pfad:hauptklon", "art": "ordner", "pfad": "D:/00_AI_Projekte/01_Bau_System/Bau_System"}]
     assert fragen["einstellungen"] == [{"id": "einstellung:autoCompactWindow", "ort": "%USERPROFILE%\\.claude\\settings.json",
                                         "schluessel": "autoCompactWindow"}]
@@ -661,7 +729,11 @@ def test_fragen_aus_soll():
     assert razer["pfade"] == [{"id": "pfad:hauptklon", "art": "ordner", "pfad": _echt(RECHNER)["rechner"]["razer"]["klon"]}]
     assert razer["ablage"] is True
     mini, _ = kar.fragen_aus_soll(soll, "hans-mini")
-    assert mini["pfade"][0]["pfad"] == "C:/ks/Bau_System" and mini["aufgaben"] == ["KS-Herzschlag-Anmeldung", "KS_windows_exporter"]
+    assert mini["pfade"][0]["pfad"] == "C:/ks/Bau_System"
+    assert mini["aufgaben"] == [
+        "KS-Herzschlag-Anmeldung", "KS_windows_exporter", "KS_lastwaechter", "KS_wartezeit",
+        "KS_cswap_auto", "KS-Links-Dienst", "KS_prometheus", "KS_set_phase", "KS-Modell-Hinweise",
+        "KS_cockpit_takt", "KS_cockpit_tafel", "KS_cockpit_glance"]
     json.dumps(fragen)  # muss als Text in den Quelltext des Sammlers passen
 
 

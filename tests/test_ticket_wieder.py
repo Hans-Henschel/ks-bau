@@ -200,7 +200,8 @@ def test_schreibt_nichts_und_liest_den_stand_mit_einer_gh_abfrage(welt, capsys):
     # #5423: explizite Aufruf-Form jetzt Kopf + Seite statt einer seriellen issue-view-Lesung.
     assert len(welt.gh_aufrufe) == 2
     assert {args[1].split("/issues/")[1] for args, _ in welt.gh_aufrufe} == {NR, NR + "/comments?per_page=100&page=1"}
-    assert all(args[0] == "api" and kw == {"zeit": 8} for args, kw in welt.gh_aufrufe)
+    # #5423/V7: erster Einzelaufruf jetzt 2,5 s statt voller 8-s-Gesamtfrist.
+    assert all(args[0] == "api" and kw == {"zeit": 2.5} for args, kw in welt.gh_aufrufe)
 
 
 def test_vollform_gh_abfrage_ohne_8s_grenze(welt, monkeypatch, capsys):
@@ -208,10 +209,19 @@ def test_vollform_gh_abfrage_ohne_8s_grenze(welt, monkeypatch, capsys):
     monkeypatch.setattr(welt.ts, "_lage_text", lambda nr: ("l", None))
     monkeypatch.setattr(welt.ts, "_hans_punkte", lambda: ("Nichts", None))
     monkeypatch.setattr(welt.ts, "_park_lauf", lambda: ("Park: nichts faellig", None))
+    lesung = welt.ts.halte_tafel.ticket_mit_kommentaren_lesen
+    gesamtfristen = []
+
+    def lesen(nr, **kwargs):
+        gesamtfristen.append(kwargs["zeit"])
+        return lesung(nr, **kwargs)
+
+    monkeypatch.setattr(welt.ts.halte_tafel, "ticket_mit_kommentaren_lesen", lesen)
     rc, out = welt.lauf(capsys)
     assert rc == 0 and "Park-Wiedervorlage:\nPark: nichts faellig" in out
-    # #5423: gemeinsame Lesung erhaelt auch voll explizit die unveraenderte 60-s-Gesamtfrist.
-    assert all(kw == {"zeit": welt.ts.GH_ZEITLIMIT} for _, kw in welt.gh_aufrufe)
+    assert gesamtfristen == [welt.ts.GH_ZEITLIMIT]
+    # #5423/V7: auch bei 60-s-Gesamtfrist gilt die neue 2,5-s-Grenze fuer den ersten Versuch.
+    assert all(kw == {"zeit": 2.5} for _, kw in welt.gh_aufrufe)
 
 
 def test_gh_zeitparameter_an_gh(monkeypatch):

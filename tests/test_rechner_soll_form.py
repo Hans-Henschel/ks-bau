@@ -48,6 +48,42 @@ def test_rechner_namen_wie_rechner_json():
     assert set(_lade(ABW)["rechner"]) == namen
 
 
+def test_genau_ein_rechner_traegt_server():
+    # Der bisherige Namenstest bindet keine Rollen an einen Rechner.
+    rechner = _lade(SOLL)["rechner"]
+    assert {name: eintrag.get("rollen") for name, eintrag in rechner.items()} == {
+        "hans02": ["worker"], "hans-mini": ["server", "worker"], "razer": ["worker"],
+    }
+    assert [name for name, eintrag in rechner.items() if "server" in eintrag["rollen"]] == ["hans-mini"]
+
+
+def test_routinen_nach_rollen_verteilt():
+    # Pflichtzeilen RV-4 prueft Abweichungen/Einstellungen, nicht die Rollen-Verteilung.
+    soll = _lade(SOLL)
+    server = {
+        "routine:KS_prometheus", "routine:KS_set_phase", "routine:KS-Modell-Hinweise",
+        "routine:KS_cockpit_takt", "routine:KS_cockpit_tafel", "routine:KS_cockpit_glance",
+    }
+    worker = {
+        "routine:KS-Herzschlag-Anmeldung", "routine:KS_windows_exporter",
+        "routine:KS_lastwaechter", "routine:KS_wartezeit", "routine:KS_cswap_auto", "routine:KS-Links-Dienst",
+    }
+    assert {z["id"] for z in soll["schichten"].get("server", {}).get("routinen", [])} == server
+    assert {z["id"] for z in soll["schichten"]["verbund"]["routinen"]} == worker
+    assert {z["id"] for z in soll["schichten"]["verbund"]["programme"]} == {
+        "programm:StablyAI.Orca", "programm:Tailscale.Tailscale",
+    }
+    for name in soll["rechner"]:
+        ids = [z["id"] for z in kar.soll_zeilen(soll, name) if z["id"].startswith("routine:")]
+        erwartet = worker | (server if name == "hans-mini" else set())
+        if name == "hans02":
+            erwartet |= {"routine:KS_kurzlebig"}
+        assert set(ids) == erwartet
+        assert len(ids) == len(erwartet)
+    assert [z["id"] for z in soll["rechner"]["hans02"]["zusaetze"]] == ["routine:KS_kurzlebig"]
+    assert soll["rechner"]["hans-mini"]["zusaetze"] == soll["rechner"]["razer"]["zusaetze"] == []
+
+
 def test_jede_abweichung_hat_grund_und_quelle():
     fehler = kar.pruefe(SOLL, ABW, RECHNER)
     assert [f for f in fehler if f.art in (kar.ART_GRUND, kar.ART_QUELLE)] == []
@@ -65,10 +101,15 @@ def test_pflichtzeilen_rv4_vorhanden():
     assert mini["einstellung:autoCompactWindow"]["bis"] == "RV-6"
     assert mini["ablage:worktrees"]["quelle"].find("ABWEICHUNGEN_RV-3.md") >= 0
     assert "raeum_orte.json:7" in mini["ablage:worktrees"]["ist"]
-    # W2-5: razer fuehrt genau vier begruendete Abweichungen (Hans 2026-12-22: Dienste am Razer nicht in Orca eingetragen, reicht uebergangsweise)
+    # RV-6: vier MCP-Abweichungen plus Node ueber fnm statt winget (probelauf_w2-5.md:33); keine Luecke ausgenommen.
     razer = {e["id"]: e for e in abw["rechner"]["razer"]}
-    assert sorted(razer) == ["mcp:blender", "mcp:comfy-mcp", "mcp:higgsfield", "mcp:magnific-job"]
-    assert len(abw["rechner"]["razer"]) == 4 and {e["ist"] for e in razer.values()} == {"fehlt"}
+    assert sorted(razer) == ["mcp:blender", "mcp:comfy-mcp", "mcp:higgsfield", "mcp:magnific-job",
+                             "programm:OpenJS.NodeJS.LTS"]
+    assert len(abw["rechner"]["razer"]) == 5 and {e["ist"] for e in razer.values()} == {"fehlt"}
+    assert razer["mcp:blender"]["grund"] == 'Hans 2026-12-24: "ich brauche blender gar nicht am razer"'
+    assert razer["mcp:blender"]["bis"] is None
+    assert "Schniz.fnm" in razer["programm:OpenJS.NodeJS.LTS"]["grund"]
+    assert razer["programm:OpenJS.NodeJS.LTS"]["bis"] is None
     for name in soll["rechner"]:
         ids = {z["id"] for z in kar.soll_zeilen(soll, name)}
         assert {"einstellung:autoCompactWindow", "ablage:worktrees", "ablage:fremd"} <= ids

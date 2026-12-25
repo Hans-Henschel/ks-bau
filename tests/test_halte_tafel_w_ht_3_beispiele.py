@@ -66,17 +66,16 @@ pytestmark = pytest.mark.schwer(
     zustaendig="Ticket #1867 / W-HT-3",
 )
 
-FAKE_GH = r'''
+FAKE_GH = f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n" + r'''
 import json
 import os
 from pathlib import Path
 import re
-import sys
+from _spur_datei import zeile_anhaengen
 
 args = sys.argv[1:]
 pfad = Path(os.environ["KS_HT_TEST_DATEN"])
-with Path(os.environ["KS_HT_TEST_LOG"]).open("a", encoding="utf-8") as stream:
-    stream.write(json.dumps(args) + "\n")
+zeile_anhaengen(os.environ["KS_HT_TEST_LOG"], json.dumps(args))
 stand = json.loads(pfad.read_text(encoding="utf-8"))
 tickets = stand["tickets"]
 
