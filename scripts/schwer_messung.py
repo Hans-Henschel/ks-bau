@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import statistics
@@ -348,13 +349,16 @@ def dauern_je_datei(laeufe: Sequence[tuple[str, dict[str, float]]]) -> dict:
     """Zeitwerte je Testdatei aus dem neuesten auswertbaren Lauf (`--je-datei`, Ticket #5658).
 
     `laeufe` wie aus `laeufe_aus_ordner` (neueste zuerst). Form wie `scripts/testdauer_je_datei.json`,
-    Leser: `ci_teststufe.lies_dauern`. Ohne Lauf mit Testfaellen: MessFehler.
+    Leser: `ci_teststufe.lies_dauern`. Ohne Lauf mit Testfaellen oder mit nan/inf/negativer Zeit:
+    MessFehler.
     """
     nr, zeiten = next(((nr, z) for nr, z in laeufe if z), (None, None))
     if nr is None:
         raise MessFehler("kein auswertbarer Lauf fuer --je-datei")
     summen: dict[str, float] = {}
     for kennung, sekunden in zeiten.items():
+        if not math.isfinite(sekunden) or sekunden < 0:
+            raise MessFehler("unbrauchbare Zeit %s bei %s (Lauf %s)" % (sekunden, kennung, nr))
         datei = kennung.split("::", 1)[0]
         summen[datei] = summen.get(datei, 0.0) + sekunden
     quelle = {"was": "Summe der testcase-Zeiten (JUnit) je Testdatei, ein Lauf; Worker-Sekunden",

@@ -27,9 +27,9 @@
 # - Teile 20 (GitHub) / 5 (Mini) | Ticket #5572: 20 Teile gemessen 8,7 und 8,6 min; uv 0.14.0 (setup-uv SHA-Pin).
 # - gitleaks v8.30.1 + SHA256 | ks-gate-push.yml (Pruefsumme aus gitleaks_8.30.1_checksums.txt) | falsche Summe: rot.
 # - junit-Artefakte 7 Tage | BAUCH wie ks-tests-pc.yml | nur Fehlersuche.
-# - timeout-minutes 5 an den Schritten rechnen und hochladen (ks-zeitwerte) | gemessen 24 s und 1 s im Lauf 51807270180
-#   | laenger: Warnung, eingecheckte Zeitwerte; ohne Grenze hielte ein haengender Abruf alle Testteile bis zur
-#   360-Minuten-Vorgabe von GitHub auf.
+# - timeout-minutes 5 an den Schritten Checkout, Python, rechnen und hochladen (ks-zeitwerte) | gemessen 22 s, unter
+#   1 s, 24 s und 1 s im Lauf 51807270180 | laenger: eingecheckte Zeitwerte; ohne Grenze hielte ein haengender Schritt
+#   alle Testteile bis zur 360-Minuten-Vorgabe von GitHub auf.
 # - zeitwerte-Artefakt 30 Tage | GitHub erlaubt das erneute Laufen einzelner Jobs 30 Tage, frisch=ja bleibt dabei
 #   stehen | kuerzer: ein spaeter neu gestarteter Teil faende das Artefakt nicht und waere rot.
 name: ks-bau-pruefung
@@ -232,10 +232,12 @@ jobs:
       actions: read
     outputs:
       frisch: ${{ steps.raus.outputs.frisch }}
+      artefakt: ${{ steps.raus.outputs.artefakt }}
     steps:
       - name: Checkout (exakt der PR-Kopf)
         uses: actions/checkout@v4
         continue-on-error: true
+        timeout-minutes: 5
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           clean: true
@@ -245,6 +247,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: actions/setup-python@v5
         continue-on-error: true
+        timeout-minutes: 5
         with:
           python-version: '3.12.10'
 
@@ -268,6 +271,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Ende 'Lauf-Liste nicht abrufbar' }
           $nr = $null
           foreach ($lauf in @(($antwort | ConvertFrom-Json).workflow_runs)) {
+            # Nur Laeufe aus diesem Repo: ein fremder Antrag (Fork) darf keine Zeitwerte liefern, wichtig, sobald
+            # das Repo oeffentlich ist.
+            if ($lauf.head_repository.full_name -cne $env:GITHUB_REPOSITORY) { continue }
             $liste = (& gh api "$api/runs/$($lauf.id)/artifacts?per_page=100" | Out-String)
             if ($LASTEXITCODE -ne 0) { Ende "Artefakt-Liste von Lauf $($lauf.id) nicht abrufbar" }
             $treffer = @(($liste | ConvertFrom-Json).artifacts | Where-Object { -not $_.expired -and $_.name -like 'junit-Windows-teil-*' })
@@ -289,12 +295,12 @@ jobs:
         timeout-minutes: 5
         uses: actions/upload-artifact@v4
         with:
-          name: zeitwerte
+          # Name je Anlauf: ein spaeterer Anlauf kann den Stand frueherer Teile nicht ersetzen.
+          name: zeitwerte-${{ github.run_attempt }}
           path: ${{ runner.temp }}/zeitwerte/testdauer_je_datei.json
           # 30 Tage: so lange laesst GitHub einzelne Jobs neu laufen, und frisch=ja bleibt dabei stehen.
           retention-days: 30
           if-no-files-found: error
-          overwrite: true
 
       - name: Ergebnis (frisch ja oder nein)
         id: raus
@@ -306,6 +312,7 @@ jobs:
           $frisch = if ($env:HOCH -ceq 'success') { 'ja' } else { 'nein' }
           if ($frisch -ceq 'nein') { Write-Host "::warning::Zeitwerte: kein frischer Stand, die Teile nutzen die eingecheckte Datei" }
           [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "frisch=$frisch`n")
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "artefakt=zeitwerte-$env:GITHUB_RUN_ATTEMPT`n")
 
   ks-tests-teil:
     name: ks-tests-teil ${{ matrix.teil }}
@@ -434,7 +441,7 @@ jobs:
         if: needs.ks-zeitwerte.outputs.frisch == 'ja'
         uses: actions/download-artifact@v4
         with:
-          name: zeitwerte
+          name: ${{ needs.ks-zeitwerte.outputs.artefakt }}
           path: ${{ runner.temp }}/zeitwerte
 
       - name: Teststufe waehlen (Teil ${{ matrix.teil }} von ${{ strategy.job-total }})
