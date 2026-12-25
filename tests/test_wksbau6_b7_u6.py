@@ -186,6 +186,44 @@ def test_ruhen_ohne_ordner_alt_aus_ks_bau_baum_bricht_ab(tmp_path, monkeypatch, 
     assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
 
 
+@pytest.mark.parametrize("herkunft", ["ks-bau", "kalter-stern"])
+def test_ruhen_ohne_ordner_alt_vermerk_klon_unlesbar_hinweis_nur_auf_alt_weg(tmp_path, monkeypatch, capsys, herkunft):
+    """T7-93 (Audit 0262bff60129 gc-r0-s1-v0-1): HINWEIS 'ruhen laeuft auf dem Alt-Weg' nur wenn der Alt-Weg wirklich laeuft."""
+    w = _Ordnerlos(tmp_path, monkeypatch, weg="alt", herkunft=herkunft)
+    original_git, original_gh = w.git, w.gh
+
+    def git(*args, **kw):
+        if Path(kw.get("cwd", ot.ROOT)) == w.klon:
+            raise ot.Abbruch("Klon nicht lesbar")
+        if args[:2] == ("fetch", "origin"):
+            raise ot.Abbruch("ALT-WEG ERREICHT")
+        return original_git(*args, **kw)
+
+    def gh(*args):
+        if args[:2] == ("issue", "view") and "state,labels,comments" in args:
+            return json.dumps({
+                "state": "OPEN",
+                "labels": [{"name": m} for m in w.marken],
+                "comments": [{"body": b, "createdAt": "2026-12-16T10:00:00Z"} for b in w.kommentare],
+            })
+        return original_gh(*args)
+
+    monkeypatch.setattr(w, "git", git)
+    monkeypatch.setattr(w, "gh", gh)
+    with pytest.raises(ot.Abbruch) as exc:
+        ot.ruhen_ohne_ordner(w, "2118", "ja", ordnerlos_erlaubt=True)
+    err = capsys.readouterr().err
+    if herkunft == "ks-bau":
+        assert "ruhen --ticket 2118" in str(exc.value)
+        assert str(w.grundkopie_pfad("kalter-stern") / "scripts" / "orca_ticket.py") in str(exc.value)
+        assert "ruhen laeuft auf dem Alt-Weg" not in err and "HINWEIS:" not in err
+        assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
+    else:
+        assert "ALT-WEG ERREICHT" in str(exc.value)
+        assert "HINWEIS:" in err and "ruhen laeuft auf dem Alt-Weg" in err
+    assert w.effects == []
+
+
 @pytest.mark.parametrize("zustand,alt_vermerk", [("OPEN", True), ("CLOSED", False)])
 @pytest.mark.parametrize("verworfen", [False, True])
 def test_ende_ohne_ordner_alt_aus_ks_bau_baum_unklar_bleibt_gesperrt(
@@ -799,6 +837,24 @@ def test_auf_alt_titel_ersatzaufruf_quotet_powershell(tmp_path, monkeypatch, cap
     assert "python '" + skript.replace("'", "''") + "' auf" in text
     assert "--titel 'Preis $5; \"neu\" und Hans'' Bau'" in text
     assert w.log == [] and w.effects == []
+
+
+@pytest.mark.parametrize("fall", ["titel", "weglos", "ks-bau"])
+def test_auf_aus_ks_bau_baum_erlaubt_neues_und_ks_bau_ticket(tmp_path, monkeypatch, capsys, fall):
+    """T7-91 (Audit 0262bff60129 gc-r0-s1-v0-2): Positivfaelle aus ks-bau-Baum bei leerem Schalter."""
+    w = _Auf(tmp_path, monkeypatch, vermerk=False, code=(fall == "ks-bau"), papier=False)
+    w.belegt = fall == "ks-bau"
+    w.herkunft[ot.ROOT] = "https://github.com/o/ks-bau.git"
+    monkeypatch.delenv("KS_TICKET_WEG", raising=False)
+    args = ["auf", "--titel", "Neues ks-bau Ticket", "--eigenstaendig"] if fall == "titel" else ["auf", "2700"]
+    assert ot.main(args, naht=w) == 0
+    aus = capsys.readouterr()
+    sperre = str(w.grundkopie_pfad("kalter-stern") / "scripts" / "orca_ticket.py")
+    assert sperre not in aus.err and sperre not in aus.out
+    assert "KS_TICKET_WEG" not in aus.err and "ABBRUCH" not in aus.err
+    creates = [c for c in w.log if c[:3] == ("orca", "worktree", "create")]
+    assert len(creates) == 1
+    assert creates[0][creates[0].index("--repo") + 1] == "id:repo-ks-bau"
 
 
 @pytest.mark.parametrize("fall", ["fehlt", "rot", "alt", "unlesbar", "gruen"])

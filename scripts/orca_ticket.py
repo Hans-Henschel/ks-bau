@@ -5089,19 +5089,22 @@ def _ruhe_ks_bau_ordnerlos(naht, nr):
     `ls-remote` scheitert, Vermerk widerspricht dem Fundort, nur ein Papier-Zweig ohne Vermerk und Marke) endet hier vor jeder Wirkung
     mit dem Handgriff-Text der Weg-Erkennung (Router-Entscheid A, wie `auf` und `ende`). Einzige Ausnahme ist der eindeutige Alt-Befund
     (`_weg_schon_alt`: Alt-Vermerk ohne `ks-bau:`-Paar bei unlesbarem Klon)."""
+    hinweis = None
     try:
         weg = _ordnerlos_weg(naht, nr)
     except Abbruch as exc:
         # Sammel-Nachbesserung 2 (cr-3): ein unlesbarer Klon sperrt kein eindeutig altes Ticket (Alt-Vermerk ohne `ks-bau:`-Paar);
         # ein Widerspruch ("nicht eindeutig") und jedes andere Ticket bleiben Abbruch.
         if "nicht bestimmbar" in str(exc) and _weg_schon_alt(naht, nr, []):
-            print(f"HINWEIS: ks-bau-Klon unlesbar, Weg von #{nr} ist am Alt-Vermerk eindeutig alt; ruhen laeuft auf dem Alt-Weg: {exc}",
-                  file=sys.stderr)
+            hinweis = (f"HINWEIS: ks-bau-Klon unlesbar, Weg von #{nr} ist am Alt-Vermerk eindeutig alt; "
+                       f"ruhen laeuft auf dem Alt-Weg: {exc}")
             weg = "alt"
         else:
             raise
     if weg != "ks-bau" and _skript_weg(naht) == "ks-bau":
         raise Abbruch(_alt_aufruf(naht, "ruhen", nr))
+    if hinweis is not None:
+        print(hinweis, file=sys.stderr)
     return weg == "ks-bau"
 
 
