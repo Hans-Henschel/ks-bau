@@ -1,7 +1,9 @@
-"""Sitzungs-Platz-Sperre je Rechner, SYS-BAUPLATZ-01 E1/E1b/E1c/E2 (#4833).
+"""Sitzungs-Platz-Sperre je Rechner, SYS-BAUPLATZ-01 E1/E1b/E1c/E2/E8 (#4833).
 
 Kein Ablaufdatum: PID UND Startzeit des obersten Agenten halten den Platz.
 FileLock schuetzt nur die kurzen lokalen Transaktionen, nie den schweren Lauf.
+E8: nur der erzwungene Eingriff schreibt eine Zeile an #1358; der Stand wird
+mit zeigen abgefragt.
 Exit 6: eigener Warteplatz eines laufenden belegen-Aufrufs wurde per
 --warteplatz geloest; der Aufruf reiht sich nicht neu ein.
 """
@@ -83,6 +85,14 @@ def ordner():
     return Path(os.environ.get('ProgramData', r'C:\ProgramData')) / 'ks_bauplatz'
 
 
+def _warteplatz_hinweis(stelle):
+    # Cr-58ca36d6d069-ae5c26a-2: der Warteplatz bleibt der Sitzung und kann ihr
+    # automatisch zugeteilt werden; die Meldung nennt Weg und Rueckgabe.
+    return ('Warteplatz bleibt; der Platz kann dieser Sitzung automatisch zugeteilt '
+            f'werden; mit "zeigen" oder erneutem "belegen" nachsehen; nicht mehr '
+            f'gebraucht: "freigeben {stelle}"')
+
+
 def _zeit():
     return datetime.now(UTC).isoformat()
 
@@ -137,6 +147,10 @@ def _transaktion(root, pending=None, ohne=False):
             # Fail-closed: zustand.json fehlt, aber andere Ablage-Dateien liegen
             # (z. B. ereignisse.jsonl): niemals ueberschreiben, Exit 1.
             # Nur eine ganz leere Ablage (ggf. mit eigenem kurz.lock) neu anlegen.
+            # Cr-e58d21c31e09-8e81144-2: auch fehler.jsonl ist eine vorhandene
+            # Ablage; ein protokoll- oder versand-fehler darin beweist, dass es
+            # schon einen Zustand gab (auswerten auf leerer Ablage schreibt
+            # darum keinen fehler.jsonl-Eintrag mehr).
             andere = [p.name for p in root.iterdir() if p.name != 'kurz.lock']
             if andere:
                 raise ValueError('zustand.json fehlt bei vorhandenen Ablage-Dateien: '
@@ -185,28 +199,28 @@ def _ereignis(root, pending, entry, kind, *, warteplatz_schalter=False, **extra)
     event = {**entry, 'zeit': _zeit(), 'ereignis': kind,
              'rechner': socket.gethostname(), **extra}
     pending.append(event)
-    if kind in ('belegt', 'wartet', 'frei', 'fremd-frei', 'tot-frei', 'erzwungen'):
-        if extra.get('von_warteplatz'):
-            # Cr-2: ein geloester Warteplatz gibt keine Stelle frei; die Zeile
-            # nennt ausdruecklich "Warteplatz geloest" statt "frei". Ohne den
-            # Schalter --warteplatz bleibt nur der tote Fall (lebende fremde
-            # Sitzungen sind mit Exit 2 abgewiesen): Protokoll ja, keine Zeile.
-            if warteplatz_schalter:
-                event['zeile'] = (
-                    f"Rechner {event['rechner']} Stelle {entry['stelle']} "
-                    f"Warteplatz geloest (#{entry['ticket']}, erzwungen: {extra['grund']}) "
-                    f"\u2014 bauplatz")
-            return
-        status = kind if kind in ('belegt', 'wartet') else 'frei'
-        if kind == 'tot-frei':
-            status += ' (Sitzung beendet)'
-        elif kind == 'erzwungen':
-            status += f" (erzwungen: {extra['grund']})"
-        elif kind == 'fremd-frei':
-            status += f" ({extra['grund']})"
-        paket = f", {entry['paket']}" if entry['paket'] else ''
-        event['zeile'] = (f"Rechner {event['rechner']} Stelle {entry['stelle']} {status} "
-                          f"(#{entry['ticket']}{paket}) \u2014 bauplatz")
+    if kind != 'erzwungen':
+        # E8 (#4833, Auftrag #1358, Hans' "ja" 2026-12-24): belegt (auch
+        # Uebergabe), wartet, frei, fremd-frei und tot-frei schreiben keinen
+        # Kommentar mehr an #1358; der Planer liest den Stand mit zeigen.
+        # Das Ablage-Format bleibt unveraendert (alte Ereignisse mit `zeile`
+        # bleiben lesbar und werden nie nachgesendet).
+        return
+    if extra.get('von_warteplatz'):
+        # Cr-2: ein geloester Warteplatz gibt keine Stelle frei; die Zeile
+        # nennt ausdruecklich "Warteplatz geloest" statt "frei". Ohne den
+        # Schalter --warteplatz bleibt nur der tote Fall (lebende fremde
+        # Sitzungen sind mit Exit 2 abgewiesen): Protokoll ja, keine Zeile.
+        if warteplatz_schalter:
+            event['zeile'] = (
+                f"Rechner {event['rechner']} Stelle {entry['stelle']} "
+                f"Warteplatz geloest (#{entry['ticket']}, erzwungen: {extra['grund']}) "
+                f"\u2014 bauplatz")
+        return
+    paket = f", {entry['paket']}" if entry['paket'] else ''
+    event['zeile'] = (f"Rechner {event['rechner']} Stelle {entry['stelle']} "
+                      f"frei (erzwungen: {extra['grund']}) "
+                      f"(#{entry['ticket']}{paket}) \u2014 bauplatz")
 
 
 def _versenden(root, pending, ohne):
@@ -374,6 +388,8 @@ def _belegen(root, args, halter):
         # laut gemeldet und gezaehlt, aendert den Exit-Code nicht.
         _versenden(root, pending, args.ohne_zeile)
         if result != 3 or args.nicht_warten:
+            if result == 3 and args.nicht_warten:
+                message = f'{message}; {_warteplatz_hinweis(args.stelle)}'
             _ausgabe(message)
             return result
         now = time.monotonic()
@@ -505,6 +521,14 @@ def _datum(iso):
 
 
 def _auswerten(root, args):
+    # Cr-e58d21c31e09-8e81144-2: eine leere Ablage (kein zustand.json, kein
+    # ereignisse.jsonl) meldet laut Exit 1, legt aber nichts an (kein
+    # kurz.lock, kein fehler.jsonl): es gab nie einen Zustand, dessen Fehler zu
+    # zaehlen waere. fehler.jsonl allein ist darum wieder ein Grund fuer Exit 1
+    # in _transaktion (ein protokoll-/versand-fehler beweist einen Zustand).
+    if not (root / 'zustand.json').exists() and not (root / 'ereignisse.jsonl').exists():
+        raise _LeereAblage('leer: kein zustand.json und kein ereignisse.jsonl vorhanden; '
+                           'nichts angelegt, nichts gezaehlt')
     since = datetime.combine(date.fromisoformat(args.seit), datetime.min.time(), UTC)
     now = datetime.now(UTC)
     rows, intervals, opened = {}, [], {}
@@ -570,6 +594,10 @@ def _auswerten(root, args):
     return 0
 
 
+class _LeereAblage(ValueError):
+    """auswerten auf leerer Ablage: laut Exit 1, aber kein fehler.jsonl."""
+
+
 def _parser():
     p = argparse.ArgumentParser(
         description=__doc__,
@@ -604,6 +632,7 @@ def _parser():
 
 
 def main(argv=None):
+    args = None
     try:
         args = _parser().parse_args(argv)
         if args.befehl == 'auswerten':
@@ -652,6 +681,11 @@ def main(argv=None):
         if args.befehl == 'zeigen':
             return _zeigen(root, args)
         return _auswerten(root, args)
+    except _LeereAblage as exc:
+        # Leere Ablage: laut melden, aber keinen fehler.jsonl-Eintrag anlegen
+        # (der machte die Ablage nach cr-e58d21c31e09-8e81144-2 selbst kaputt).
+        _ausgabe(f'Ablage gestoert: {exc}', fehler=True)
+        return 1
     except (OSError, ValueError, KeyError, TypeError) as exc:
         _ausgabe(f'Ablage gestoert: {type(exc).__name__}: {exc}', fehler=True)
         try:
@@ -663,8 +697,16 @@ def main(argv=None):
             _ausgabe('Ablagefehler NICHT gezaehlt: Fehlerprotokoll unlesbar', fehler=True)
         return 1
     except KeyboardInterrupt:
-        # Nummer bleibt ruhend; kein stilles Zuteilen an beendete Aufrufe.
-        _ausgabe('Aufruf beendet; Warteplatz bleibt ruhend', fehler=True)
+        # Cr-58ca36d6d069-ae5c26a-2: Warteplatz bleibt der Sitzung und kann ihr
+        # automatisch zugeteilt werden; kein stilles Zuteilen an beendete Aufrufe.
+        # Cr-e58d21c31e09-8e81144-1: diesen Hinweis bekommt nur belegen, das
+        # ueberhaupt einen Warteplatz halten kann; jeder andere Befehl meldet
+        # neutral und empfiehlt kein "freigeben".
+        if getattr(args, 'befehl', None) == 'belegen':
+            stelle = getattr(args, 'stelle', None) or '<stelle>'
+            _ausgabe('Aufruf beendet; ' + _warteplatz_hinweis(stelle), fehler=True)
+        else:
+            _ausgabe('Aufruf beendet; Stand mit zeigen pruefen', fehler=True)
         return 2
 
 
