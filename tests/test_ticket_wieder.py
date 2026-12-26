@@ -120,6 +120,9 @@ def welt(tmp_path, monkeypatch):
     ticket_ordner = tmp_path / "ticket"
     ticket_ordner.mkdir()
     w = Welt(ts, ticket_ordner)
+    # #5711: nie echte Werkstuecke. Nur `_ablage` des geladenen Moduls, nicht KS_FREMD_ABLAGE: die Umgebung
+    # wuerde auch die Vorwaermung umlenken, deren Warnung dann vor `Wieder:` stuende.
+    monkeypatch.setattr(ts, "_ablage", lambda: tmp_path / "fremd_ablage")
     monkeypatch.setattr(ts, "_gh", w.gh)
     # #5423: neue gemeinsame Netznaht; ts._gh bleibt die dynamisch ersetzbare Test-Attrappe.
     def rest(args, zeit, eingabe=None):
@@ -794,3 +797,71 @@ def test_starter_zeile_liest_was_auf_schreibt(welt, capsys):
 
 # #4834 (E1d): Parameter-IDs der Rollen-Tests tragen seit E1d die neuen Werte manager/planer statt chef/mini
 # (alte IDs per Commit-Zeile Test-entfernt abgemeldet; die Faelle selbst bestehen weiter).
+
+
+# --- Spiele-Wissen (SPIELE-BASIS-01 W2-1, #5711) ----------------------------------------------------------
+
+SPIEL_ZEILE = ("Spiele-Wissen: Dieses Projekt ist ein Spiel. Vor dem Plan Basis-Abgleich nach "
+               "regeln/bei-spiele-arbeit-spiel-spielidee-prototyp-engine/"
+               "regel_spiele_wissen_abruf_2026-12-26_ticket-5711.md; Angebot, keine Sperre.")
+
+
+def _spiel_welt(welt, monkeypatch, tmp_path, werkstuecke):
+    """Werkstuecke {Projekt: Antwort von `git show origin/main:ks-projekt.json`} unter einer tmp-Ablage."""
+    ablage = tmp_path / "ablage"
+    ablage.mkdir(parents=True)
+    monkeypatch.setattr(welt.ts, "_ablage", lambda: ablage.resolve())
+    # Geprueft wird der `wieder`-Text; die Vorwaermung haengt am Zustand des Ordners, aus dem der Test laeuft.
+    monkeypatch.setattr(welt.ts, "_erzeugnisse_vorwaermen", lambda ordner: True)
+    for projekt in werkstuecke:
+        (ablage / projekt / NR).mkdir(parents=True)
+
+    def git(wo, *args):
+        if args[0] == "show":
+            assert args[1] == "origin/main:ks-projekt.json"
+            antwort = werkstuecke[Path(wo).parent.name]
+            if isinstance(antwort, Exception):
+                raise antwort
+            return antwort
+        return welt.git(wo, *args)
+
+    monkeypatch.setattr(welt.ts, "_wieder_git", git)
+
+
+def test_spiele_zeile_genau_einmal_mit_und_ohne_kurz(welt, monkeypatch, tmp_path, capsys):
+    _spiel_welt(welt, monkeypatch, tmp_path, {"Spielx": '{"spiel": true}'})
+    for argv in (["--kurz"], []):
+        rc, out = welt.lauf(capsys, *argv)
+        assert rc == 0 and out.startswith("Wieder: ticket-42")
+        assert out.splitlines().count(SPIEL_ZEILE) == 1
+
+
+@pytest.mark.parametrize("werkstuecke", [{"Spielx": '{"test": "x"}'}, {"Spielx": '{"spiel": false}'}, {},
+                                         {"kalter-stern": None}, {"ks-bau": None}])
+def test_spiele_zeile_fehlt_ohne_marke_oder_werkstueck(welt, monkeypatch, tmp_path, capsys, werkstuecke):
+    _spiel_welt(welt, monkeypatch, tmp_path, werkstuecke)
+    rc, out = welt.lauf(capsys, "--kurz")
+    assert rc == 0 and out.startswith("Wieder: ticket-42")
+    assert "Spiele-Wissen" not in out
+
+
+@pytest.mark.parametrize("antwort", ["{kaputt", None, RuntimeError("Leser wirft")])
+def test_spiele_zeile_warnt_ohne_abbruch(welt, monkeypatch, tmp_path, capsys, antwort):
+    _spiel_welt(welt, monkeypatch, tmp_path / "eins", {})
+    welt.lauf(capsys, "--kurz")                 # erster Lauf fuellt den Tafel-Zwischenspeicher, sonst zweierlei Zeile
+    ohne = welt.lauf(capsys, "--kurz")[1].splitlines()
+    _spiel_welt(welt, monkeypatch, tmp_path / "zwei", {"Spielx": antwort})
+    rc, out = welt.lauf(capsys, "--kurz")
+    assert rc == 0 and out.startswith("Wieder: ticket-42")
+    neu = [z for z in out.splitlines() if z.startswith("Spiele-Wissen")]
+    ordner = (tmp_path / "zwei" / "ablage" / "Spielx" / NR).resolve()
+    assert neu == ["Spiele-Wissen: ks-projekt.json in %s nicht lesbar" % ordner]
+    assert [z for z in out.splitlines() if z not in neu] == ohne
+
+
+def test_spiele_zeile_einmal_bei_zwei_werkstuecken_und_ohne_gh(welt, monkeypatch, tmp_path, capsys):
+    _spiel_welt(welt, monkeypatch, tmp_path, {"Spielx": '{"spiel": true}', "Spiely": '{"spiel": true}'})
+    welt.gh_fehler = "zeit"
+    rc, out = welt.lauf(capsys, "--kurz")
+    assert rc == 0 and "Ticket nicht lesbar (#42)" in out
+    assert out.splitlines().count(SPIEL_ZEILE) == 1

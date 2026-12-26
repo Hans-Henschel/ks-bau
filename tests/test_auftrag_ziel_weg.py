@@ -9,7 +9,10 @@ und den Ticket-Text richtig in Ziel, Weg/Beispiel und Alternative trennt.
 import re
 import types
 
+import pytest
+
 import nachzug
+import orca_ticket
 import ticket_sitzung as ts
 
 TICKET = "4848"
@@ -72,3 +75,94 @@ def test_rolle_setzen_laesst_den_abschnitt_ziel_und_weg_unberuehrt(tmp_path, mon
     assert "\n## Rolle\n" in nachher
     assert nachher.count("\n## Ziel und Weg\n") == 1
     assert _abschnitt(nachher) == _abschnitt(vorher)
+
+
+# --- Spiele-Wissen (SPIELE-BASIS-01 W2-1, #5711) ----------------------------------------------------------
+
+SPIEL_PROJEKT = "Spielx"
+WARNUNG = "Spiele-Wissen: ks-projekt.json in %s nicht lesbar"
+
+
+def _spiel_auftrag(tmp_path, monkeypatch, antwort, projekt=SPIEL_PROJEKT, *, werkstueck=True):
+    """Auftrag eines Tickets; `antwort` ist die Ausgabe von `git show origin/main:ks-projekt.json` (None: Fehler)."""
+    monkeypatch.delenv("KS_TICKET_WORKTREES", raising=False)
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "ablage"))
+    monkeypatch.setattr(ts, "_datei_ausschliessen", lambda ordner, name: None)
+    ordner = (tmp_path / "ablage" / (projekt or SPIEL_PROJEKT) / TICKET).resolve()
+    if werkstueck:
+        ordner.mkdir(parents=True, exist_ok=True)
+
+    def git(wo, *args):
+        assert args == ("show", "origin/main:ks-projekt.json") and wo == ordner
+        return antwort
+
+    monkeypatch.setattr(ts, "_wieder_git", git)
+    steuer = tmp_path / "steuer"
+    steuer.mkdir(exist_ok=True)
+    return _spiel_schreiben(steuer, projekt)
+
+
+def _spiel_schreiben(steuer, projekt):
+    labels = [{"name": "projekt:" + projekt}] if projekt else []
+    issue = {"number": TICKET, "title": "T", "body": TICKET_TEXT, "url": "u/issues/" + TICKET,
+             "labels": labels}
+    ts._auftrag_schreiben(steuer, issue, types.SimpleNamespace(rolle=None, worktrees_dir=None))
+    return (steuer / "Auftrag.md").read_text(encoding="utf-8")
+
+
+def _spiele_block(text):
+    return text.split("\n## Spiele-Wissen\n", 1)[1].split("\n## ", 1)[0]
+
+
+def test_spiele_abschnitt_bei_spiel_true_genau_einmal(tmp_path, monkeypatch):
+    text = _spiel_auftrag(tmp_path, monkeypatch, '{"spiel": true, "test": "x"}')
+    assert text.count("\n## Spiele-Wissen\n") == 1
+    assert text.index("## Werkstück") < text.index("## Spiele-Wissen") < text.index("## Erster Schritt")
+    block = _spiele_block(text)
+    for teil in ("https://github.com/Hans-Henschel/kalter-stern/blob/main/docs/referenz/REFERENZ_Spiele-Wissen.md",
+                 "`gh api repos/Hans-Henschel/kalter-stern/contents/docs/referenz/REFERENZ_Spiele-Wissen.md "
+                 '-H "Accept: application/vnd.github.raw"`',
+                 "Schritt vor dem Plan: Basis-Abgleich mit dem Vorhaben",
+                 "regeln/bei-spiele-arbeit-spiel-spielidee-prototyp-engine/"
+                 "regel_spiele_wissen_abruf_2026-12-26_ticket-5711.md",
+                 "`Spiele-Wissen-Abruf: <JJJJ-MM-TT>",
+                 "(Ticket #%s · u/issues/%s)" % (TICKET, TICKET)):
+        assert teil in block, teil
+    assert "Spiele-Wissen" not in nachzug._steuertext(text)
+    assert not [z for z in block.splitlines()
+                if z.startswith(("Starter:", "Starter-Ticket:", "Meldeweg:", "Alt-Chat:"))]
+
+
+@pytest.mark.parametrize("antwort", ['{"test": "x"}', '{"spiel": false}'])
+def test_spiele_abschnitt_fehlt_ohne_feld_und_bei_false(tmp_path, monkeypatch, capsys, antwort):
+    text = _spiel_auftrag(tmp_path, monkeypatch, antwort)
+    assert capsys.readouterr().out == ""
+    monkeypatch.setattr(ts, "_spiele_abschnitt", lambda *a: "")
+    assert _spiel_schreiben(tmp_path / "steuer", SPIEL_PROJEKT) == text
+
+
+@pytest.mark.parametrize("antwort", ['{kaputt', '["spiel"]', '{"spiel": "true"}', None])
+def test_spiele_abschnitt_warnt_bei_kaputter_projekt_datei(tmp_path, monkeypatch, capsys, antwort):
+    text = _spiel_auftrag(tmp_path, monkeypatch, antwort)
+    assert "Spiele-Wissen" not in text
+    ordner = (tmp_path / "ablage" / SPIEL_PROJEKT / TICKET).resolve()
+    assert capsys.readouterr().out.splitlines() == [WARNUNG % ordner]
+
+
+@pytest.mark.parametrize("projekt,werkstueck", [(None, True), ("ks-bau", True), (SPIEL_PROJEKT, False)])
+def test_spiele_abschnitt_fehlt_ohne_marke_und_bei_ks_bau(tmp_path, monkeypatch, capsys, projekt, werkstueck):
+    text = _spiel_auftrag(tmp_path, monkeypatch, None, projekt, werkstueck=werkstueck)
+    assert "Spiele-Wissen" not in text
+    assert capsys.readouterr().out == ""
+
+
+def test_spiele_abschnitt_bleibt_nach_werkstueck_und_rolle(tmp_path, monkeypatch):
+    vorher = _spiel_auftrag(tmp_path, monkeypatch, '{"spiel": true}')
+    steuer = tmp_path / "steuer"
+    orca_ticket.Naht.werkstueck_eintragen(None, steuer, {"number": TICKET, "url": "u/issues/" + TICKET},
+                                          SPIEL_PROJEKT, tmp_path / "neu", textblock="## Werkstück\nNEU\n\n")
+    ts._rolle_setzen(steuer, TICKET, "planer")
+    nachher = (steuer / "Auftrag.md").read_text(encoding="utf-8")
+    assert "\n## Werkstück\nNEU\n" in nachher and "\n## Rolle\n" in nachher
+    assert nachher.count("\n## Spiele-Wissen\n") == 1
+    assert _spiele_block(nachher) == _spiele_block(vorher)
