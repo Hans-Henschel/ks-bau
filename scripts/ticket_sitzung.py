@@ -966,17 +966,18 @@ def _hat_spiel_werkstueck(projekt, werkstueck):
 
 
 def _spiele_abschnitt(projekt, nr, verweis):
-    """Abschnitt „Spiele-Wissen“ der Auftragsdatei, leer ohne Spiel-Marke (Plan SPIELE-BASIS-01 W2-1)."""
+    """Abschnitt „Spiele-Wissen“ der Auftragsdatei, leer ohne Spiel-Marke (Plan SPIELE-BASIS-01 W2-1).
+    Warnungen gehen auf stderr: `auf` verspricht genau eine Zeile auf stdout."""
     if projekt is None:
         return ""
     werkstueck = _werkstueck_pfad(projekt, nr)
     if not _hat_spiel_werkstueck(projekt, werkstueck):
         if not (_ist_reserviert(projekt, PAPIER_PROJEKT) or _ist_reserviert(projekt, WERKZEUG_PROJEKT)):
-            print("Spiele-Wissen: Werkstück %s nicht gefunden, Marke nicht geprüft" % werkstueck)
+            print("Spiele-Wissen: Werkstück %s nicht gefunden, Marke nicht geprüft" % werkstueck, file=sys.stderr)
         return ""
     spiel, warnung = _spiel_marke(werkstueck)
     if warnung:
-        print(warnung)
+        print(warnung, file=sys.stderr)
     if not spiel:
         return ""
     return ("## Spiele-Wissen\n"

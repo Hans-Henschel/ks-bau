@@ -13,6 +13,7 @@
     {"pfad": "regeln/router_fuetter_fleet_spaeher.md", "leser": ["scripts/recon_abweichung.py:main"], "grund": "Die Beleg-Klammer, die §-Abschnitte und der Regelwerk-Pfad des Papiers entscheiden, ob die Spaeher-Pruefung eine Abweichung meldet.", "warum_md": "Das Papier ist zugleich die Regel, die Spaeher und Router lesen."}
   ],
   "nicht_steuer": [
+    {"pfad": "regeln/bei-spiele-arbeit-spiel-spielidee-prototyp-engine/regel_spiele_wissen_abruf_2026-12-26_ticket-5711.md", "grund": "Pfad-Verweis in scripts/ticket_sitzung.py (SPIELE_REGEL) fuer den Auftragsabschnitt und die `wieder`-Zeile; das Skript nennt nur den Pfad im Text und liest die Datei nicht, sie steuert keinen Code."},
     {"pfad": "docs/belege/3583/e0_messung_ausgabe.md", "grund": "Ausgabeziel BELEG von scripts/harness_vergleich_messung.py fuer die E0-Messung (#3583); der Beleg wird geschrieben, nicht als Steuer-Eingang gelesen."},
     {"pfad": "docs/vorhaben/bau-system/3129-sys-pruefer-01/BAUPLAN_SYS-PRUEFER-01.md", "grund": "Quellenzitat in scripts/pruefer_messung.py (PLAN) fuer Mess-Schwellen und Belege; der Plan wird zur Laufzeit nicht gelesen und steuert den Ablauf nicht."},
     {"pfad": "regeln/bei-modell-runner-und-pruefer-wahl/feedback_denkstufen_pruefer_2026-10-28.md", "grund": "Quellenzitat in scripts/pruefer_messung.py (EFFORT_QUELLE) fuer die Denktiefen-Ausgabe; der Regeltext wird zur Laufzeit nicht gelesen, die Leiter kommt aus eskalation.EFFORT_LEITER."},

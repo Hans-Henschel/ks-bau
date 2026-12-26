@@ -136,7 +136,7 @@ def test_spiele_abschnitt_bei_spiel_true_genau_einmal(tmp_path, monkeypatch):
 @pytest.mark.parametrize("antwort", ['{"test": "x"}', '{"spiel": false}'])
 def test_spiele_abschnitt_fehlt_ohne_feld_und_bei_false(tmp_path, monkeypatch, capsys, antwort):
     text = _spiel_auftrag(tmp_path, monkeypatch, antwort)
-    assert capsys.readouterr().out == ""
+    assert capsys.readouterr() == ("", "")
     monkeypatch.setattr(ts, "_spiele_abschnitt", lambda *a: "")
     assert _spiel_schreiben(tmp_path / "steuer", SPIEL_PROJEKT) == text
 
@@ -146,14 +146,17 @@ def test_spiele_abschnitt_warnt_bei_kaputter_projekt_datei(tmp_path, monkeypatch
     text = _spiel_auftrag(tmp_path, monkeypatch, antwort)
     assert "Spiele-Wissen" not in text
     ordner = (tmp_path / "ablage" / SPIEL_PROJEKT / TICKET).resolve()
-    assert capsys.readouterr().out.splitlines() == [WARNUNG % ordner]
+    aus = capsys.readouterr()
+    assert aus.out == "" and aus.err.splitlines() == [WARNUNG % ordner]
 
 
 @pytest.mark.parametrize("projekt,werkstueck", [(None, True), ("ks-bau", True), (SPIEL_PROJEKT, False)])
 def test_spiele_abschnitt_fehlt_ohne_marke_und_bei_ks_bau(tmp_path, monkeypatch, capsys, projekt, werkstueck):
     text = _spiel_auftrag(tmp_path, monkeypatch, None, projekt, werkstueck=werkstueck)
     assert "Spiele-Wissen" not in text
-    zeilen = capsys.readouterr().out.splitlines()
+    aus = capsys.readouterr()
+    assert aus.out == ""
+    zeilen = aus.err.splitlines()
     if werkstueck:
         assert zeilen == []
     else:                                               # Projekt-Marke ohne Ordner: kein Abschnitt, aber Warnzeile
@@ -183,17 +186,19 @@ def test_spiele_abschnitt_bei_marke_nur_im_arbeitsordner(tmp_path, monkeypatch, 
     _arbeitsdatei(tmp_path, '{"spiel": true}')
     text = _spiel_auftrag(tmp_path, monkeypatch, antwort)
     assert text.count("\n## Spiele-Wissen\n") == 1
-    assert capsys.readouterr().out == ""
+    assert capsys.readouterr() == ("", "")
     # Gegenbeispiel: kaputte Arbeitsdatei und `origin/main` ohne `true` gibt die Warnzeile, keinen Abschnitt
     _arbeitsdatei(tmp_path, "{kaputt")
     assert "Spiele-Wissen" not in _spiel_auftrag(tmp_path, monkeypatch, antwort)
     ordner = (tmp_path / "ablage" / SPIEL_PROJEKT / TICKET).resolve()
-    assert capsys.readouterr().out.splitlines() == [WARNUNG % ordner]
+    aus = capsys.readouterr()
+    assert aus.out == "" and aus.err.splitlines() == [WARNUNG % ordner]
 
 
 def test_spiele_abschnitt_warnt_bei_fehlendem_werkstueck(tmp_path, monkeypatch, capsys):
     text = _spiel_auftrag(tmp_path, monkeypatch, None, werkstueck=False)
     assert "Spiele-Wissen" not in text
     ordner = (tmp_path / "ablage" / SPIEL_PROJEKT / TICKET).resolve()
-    assert capsys.readouterr().out.splitlines() == [
-        "Spiele-Wissen: Werkstück %s nicht gefunden, Marke nicht geprüft" % ordner]
+    aus = capsys.readouterr()
+    assert aus.out == ""
+    assert aus.err.splitlines() == ["Spiele-Wissen: Werkstück %s nicht gefunden, Marke nicht geprüft" % ordner]
