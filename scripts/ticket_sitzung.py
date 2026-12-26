@@ -924,20 +924,39 @@ def _spiel_warnung(werkstueck):
     return "Spiele-Wissen: %s in %s nicht lesbar" % (PROJEKT_DATEI, werkstueck)
 
 
+def _spiel_feld(roh):
+    """Feld `spiel` aus dem Text einer Projekt-Datei: True/False, None bei kaputtem Inhalt. Fehlendes Feld ist False."""
+    try:
+        daten = json.loads(roh)
+    except ValueError:                                  # kaputtes JSON
+        return None
+    if not isinstance(daten, dict):
+        return None
+    spiel = daten.get("spiel", False)                   # schema-optionales Feld
+    return spiel if isinstance(spiel, bool) else None
+
+
 def _spiel_marke(werkstueck):
-    """(spiel, warnung): Feld `spiel` aus `ks-projekt.json` auf `origin/main` des Werkstuecks, rein lesend und
-    ohne Netz. `origin/main` statt Arbeitsordner: aeltere Zweige tragen die Datei noch ohne Feld. Fehlendes Feld
-    ist (False, None); eine nicht lesbare Datei ist (False, Warnzeile)."""
-    warnung = _spiel_warnung(werkstueck)
+    """(spiel, warnung): Feld `spiel` aus `ks-projekt.json` auf `origin/main` des Werkstuecks ODER in dessen
+    Arbeitsordner (neues Spiel, Marke noch nicht gelandet), rein lesend und ohne Netz. `true` in einer Quelle
+    genuegt: (True, None). Warnzeile nur, wenn keine Quelle gueltig lesbar ist oder eine vorhandene kaputt ist;
+    sonst (False, None)."""
+    quellen = []                                        # je vorhandene Quelle True/False, None = kaputt
     try:
         roh = _wieder_git(werkstueck, "show", "origin/main:" + PROJEKT_DATEI)
-        daten = None if roh is None else json.loads(roh)
-    except ValueError:                                  # kaputtes JSON oder keine UTF-8-Datei
-        return False, warnung
-    if not isinstance(daten, dict):
-        return False, warnung
-    spiel = daten.get("spiel", False)                   # schema-optionales Feld
-    return (spiel, None) if isinstance(spiel, bool) else (False, warnung)
+        if roh is not None:
+            quellen.append(_spiel_feld(roh))
+    except UnicodeDecodeError:
+        quellen.append(None)
+    try:
+        quellen.append(_spiel_feld((werkstueck / PROJEKT_DATEI).read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):                       # nicht lesbar oder keine UTF-8-Datei
+        quellen.append(None)
+    if True in quellen:
+        return True, None
+    return False, _spiel_warnung(werkstueck) if not quellen or None in quellen else None
 
 
 def _hat_spiel_werkstueck(projekt, werkstueck):
@@ -952,6 +971,8 @@ def _spiele_abschnitt(projekt, nr, verweis):
         return ""
     werkstueck = _werkstueck_pfad(projekt, nr)
     if not _hat_spiel_werkstueck(projekt, werkstueck):
+        if not (_ist_reserviert(projekt, PAPIER_PROJEKT) or _ist_reserviert(projekt, WERKZEUG_PROJEKT)):
+            print("Spiele-Wissen: Werkstück %s nicht gefunden, Marke nicht geprüft" % werkstueck)
         return ""
     spiel, warnung = _spiel_marke(werkstueck)
     if warnung:

@@ -153,7 +153,11 @@ def test_spiele_abschnitt_warnt_bei_kaputter_projekt_datei(tmp_path, monkeypatch
 def test_spiele_abschnitt_fehlt_ohne_marke_und_bei_ks_bau(tmp_path, monkeypatch, capsys, projekt, werkstueck):
     text = _spiel_auftrag(tmp_path, monkeypatch, None, projekt, werkstueck=werkstueck)
     assert "Spiele-Wissen" not in text
-    assert capsys.readouterr().out == ""
+    zeilen = capsys.readouterr().out.splitlines()
+    if werkstueck:
+        assert zeilen == []
+    else:                                               # Projekt-Marke ohne Ordner: kein Abschnitt, aber Warnzeile
+        assert len(zeilen) == 1 and zeilen[0].startswith("Spiele-Wissen: Werkstück ")
 
 
 def test_spiele_abschnitt_bleibt_nach_werkstueck_und_rolle(tmp_path, monkeypatch):
@@ -166,3 +170,30 @@ def test_spiele_abschnitt_bleibt_nach_werkstueck_und_rolle(tmp_path, monkeypatch
     assert "\n## Werkstück\nNEU\n" in nachher and "\n## Rolle\n" in nachher
     assert nachher.count("\n## Spiele-Wissen\n") == 1
     assert _spiele_block(nachher) == _spiele_block(vorher)
+
+
+def _arbeitsdatei(tmp_path, inhalt):
+    ordner = tmp_path / "ablage" / SPIEL_PROJEKT / TICKET
+    ordner.mkdir(parents=True, exist_ok=True)
+    (ordner / "ks-projekt.json").write_text(inhalt, encoding="utf-8")
+
+
+@pytest.mark.parametrize("antwort", ['{"test": "x"}', None, "{kaputt"])
+def test_spiele_abschnitt_bei_marke_nur_im_arbeitsordner(tmp_path, monkeypatch, capsys, antwort):
+    _arbeitsdatei(tmp_path, '{"spiel": true}')
+    text = _spiel_auftrag(tmp_path, monkeypatch, antwort)
+    assert text.count("\n## Spiele-Wissen\n") == 1
+    assert capsys.readouterr().out == ""
+    # Gegenbeispiel: kaputte Arbeitsdatei und `origin/main` ohne `true` gibt die Warnzeile, keinen Abschnitt
+    _arbeitsdatei(tmp_path, "{kaputt")
+    assert "Spiele-Wissen" not in _spiel_auftrag(tmp_path, monkeypatch, antwort)
+    ordner = (tmp_path / "ablage" / SPIEL_PROJEKT / TICKET).resolve()
+    assert capsys.readouterr().out.splitlines() == [WARNUNG % ordner]
+
+
+def test_spiele_abschnitt_warnt_bei_fehlendem_werkstueck(tmp_path, monkeypatch, capsys):
+    text = _spiel_auftrag(tmp_path, monkeypatch, None, werkstueck=False)
+    assert "Spiele-Wissen" not in text
+    ordner = (tmp_path / "ablage" / SPIEL_PROJEKT / TICKET).resolve()
+    assert capsys.readouterr().out.splitlines() == [
+        "Spiele-Wissen: Werkstück %s nicht gefunden, Marke nicht geprüft" % ordner]

@@ -865,3 +865,13 @@ def test_spiele_zeile_einmal_bei_zwei_werkstuecken_und_ohne_gh(welt, monkeypatch
     rc, out = welt.lauf(capsys, "--kurz")
     assert rc == 0 and "Ticket nicht lesbar (#42)" in out
     assert out.splitlines().count(SPIEL_ZEILE) == 1
+
+
+@pytest.mark.parametrize("antwort", ['{"test": "x"}', None, "{kaputt"])
+def test_spiele_zeile_bei_marke_nur_im_arbeitsordner(welt, monkeypatch, tmp_path, capsys, antwort):
+    """Neues Spiel: die Marke steht nur in der Datei des Arbeitsordners, `origin/main` traegt sie noch nicht."""
+    _spiel_welt(welt, monkeypatch, tmp_path, {"Spielx": antwort})
+    (tmp_path / "ablage" / "Spielx" / NR / "ks-projekt.json").write_text('{"spiel": true}', encoding="utf-8")
+    rc, out = welt.lauf(capsys, "--kurz")
+    assert rc == 0 and out.startswith("Wieder: ticket-42")
+    assert [z for z in out.splitlines() if z.startswith("Spiele-Wissen")] == [SPIEL_ZEILE]

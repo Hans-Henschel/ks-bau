@@ -17,25 +17,25 @@ maschinell geprüft: ""
 **Sammlung.** `docs/referenz/REFERENZ_Spiele-Wissen*.md` im Repo `Hans-Henschel/kalter-stern`, Einstieg https://github.com/Hans-Henschel/kalter-stern/blob/main/docs/referenz/REFERENZ_Spiele-Wissen.md
 
 **Ablauf.**
-1. Kopie holen (der Helfer darf nur lesen), Git Bash im Ticket-Ordner. Bricht der Block mit `ABBRUCH` ab, wird der Ordner nicht verwendet:
+1. Kopie holen (der Helfer darf nur lesen), Git Bash im Ticket-Ordner. Endet der Block nicht mit ‚Dateien geholt‘, wird der Ordner nicht verwendet.
 
 ```bash
 (
   set -euo pipefail
   d=_runtime/spiele-wissen
+  n=$d.neu
   r=repos/Hans-Henschel/kalter-stern/contents/docs/referenz
-  mkdir -p "$d"
+  trap '[ $? -eq 0 ] || echo "ABBRUCH: Ordner $d nicht verwenden" >&2' EXIT
+  mkdir -p "$d" "$n"
+  rm -f "$n"/REFERENZ_Spiele-Wissen*
   liste=$(gh api "$r" --jq '.[].name | select(startswith("REFERENZ_Spiele-Wissen"))')
-  [ -n "$liste" ] || { echo "ABBRUCH: keine Sammlungs-Datei gelistet" >&2; exit 1; }
+  [ -n "$liste" ] || { echo "keine Sammlungs-Datei gelistet" >&2; exit 1; }
   for f in $liste; do
-    if gh api "$r/$f" -H "Accept: application/vnd.github.raw" > "$d/$f.teil" && [ -s "$d/$f.teil" ]; then
-      mv "$d/$f.teil" "$d/$f"
-    else
-      rm -f "$d/$f.teil"
-      echo "ABBRUCH: $f nicht geholt, Ordner $d nicht verwenden" >&2
-      exit 1
-    fi
+    gh api "$r/$f" -H "Accept: application/vnd.github.raw" > "$n/$f"
+    [ -s "$n/$f" ] || { echo "$f ist leer" >&2; exit 1; }
   done
+  rm -f "$d"/REFERENZ_Spiele-Wissen*
+  mv "$n"/REFERENZ_Spiele-Wissen* "$d"/
   echo "$(echo "$liste" | wc -l) Dateien geholt"
 )
 ```
