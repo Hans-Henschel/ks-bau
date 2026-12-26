@@ -4,8 +4,11 @@ Kein Ablaufdatum: PID UND Startzeit des obersten Agenten halten den Platz.
 FileLock schuetzt nur die kurzen lokalen Transaktionen, nie den schweren Lauf.
 E8: nur der erzwungene Eingriff schreibt eine Zeile an #1358; der Stand wird
 mit zeigen abgefragt.
-Exit 6: eigener Warteplatz eines laufenden belegen-Aufrufs wurde per
---warteplatz geloest; der Aufruf reiht sich nicht neu ein.
+Exit 6: eigener Warteplatz eines laufenden belegen-Aufrufs ist weg (z. B. per
+--warteplatz geloest oder vom anderen Helfer freigegeben); der Aufruf reiht
+sich nie neu ein.
+E9: `laufen`, `nachsehen`, `abbrechen` (Huelle in scripts/bauplatz_lauf.py):
+der Platz haengt am Lauf und wird beim Ende des Befehls zurueckgegeben.
 """
 import argparse
 import json
@@ -35,6 +38,17 @@ START_TOLERANZ = .01
 ZIEL_TICKET = 1358
 # Nur Tests / Plan "Ablage" / Tests schreiben nie nach ProgramData.
 TEST_DIR_ENV = 'KS_BAUPLATZ_TEST_DIR'
+
+
+def _exit(code):
+    # E9: Exit-Codes ueber 31 Bit (z. B. 0xC0000005) verfaelscht sys.exit unter
+    # Windows (Probe e9_job_probe.log); ExitProcess nicht.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if os.name == 'nt' and not 0 <= code <= 0x7FFFFFFF:
+        import ctypes
+        ctypes.windll.kernel32.ExitProcess(ctypes.c_uint(code & 0xFFFFFFFF))
+    sys.exit(code)
 
 
 def _ausgabe(text, *, fehler=False):
@@ -246,11 +260,20 @@ def _versenden(root, pending, ohne):
                 _ausgabe('Versandfehler NICHT gezaehlt: Fehlerprotokoll unlesbar', fehler=True)
 
 
+def _abbruch_wartet(root, e):
+    import bauplatz_lauf  # erst hier: bauplatz_lauf importiert dieses Modul
+    return bauplatz_lauf.abbruch_wartet(root, e.get('lauf'))
+
+
 def _bereinigen(root, state, pending, ausnahme=None):
     for e in list(state['eintraege']):
         if e is ausnahme:
             continue
         if not _lebt(e['halter']):
+            if e.get('art') == 'lauf' and _abbruch_wartet(root, e):
+                # E9 Runde 3 cr-2: ein laufendes `abbrechen` wartet noch auf die Prozesse des
+                # Jobs; der Platz geht erst mit seinem Ende weiter (es faellt mit abbrechen).
+                continue
             if e['zustand'] == 'belegt':
                 _ereignis(root, pending, e, 'tot-frei', grund='Sitzung beendet')
             else:
@@ -322,16 +345,28 @@ def _belegen(root, args, halter):
             # weg, Ereignis erzwungen/von_warteplatz fuer diese Nummer), darf
             # dieser laufende Aufruf sich nicht neu einreihen: Exit 6.
             geloest = None
+            weg = None
             if own is None and meine_nr is not None:
                 geloest = next((ev for ev in state['ereignisse']
                                 if ev['ereignis'] == 'erzwungen'
                                 and ev.get('von_warteplatz')
                                 and ev.get('nr') == meine_nr
                                 and ev.get('stelle') == args.stelle), None)
+                weg = next((ev for ev in reversed(state['ereignisse'])
+                            if ev.get('nr') == meine_nr and ev.get('stelle') == args.stelle
+                            and ev['ereignis'] in ('warte-ende', 'fremd-frei', 'frei', 'tot-frei')),
+                           None)
             if geloest is not None:
                 result = 6
                 message = (f"Warteplatz wurde von #{geloest['aufrufer_ticket']} "
                            f"geloest: {geloest['grund']}")
+            elif own is None and meine_nr is not None:
+                # E9 Punkt 14: der eigene Eintrag eines laufenden Aufrufs ist weg
+                # (z. B. vom anderen Helfer derselben Sitzung freigegeben): nie neu
+                # einreihen, sondern mit Exit 6 und dem Grund enden.
+                result = 6
+                message = (f"Warteplatz nr {meine_nr} ist nicht mehr da "
+                           f"({(weg or {}).get('grund', 'freigegeben')}); nicht neu eingereiht")
             elif own and own['zustand'] == 'belegt':
                 if own.get('aufruf') == aufruf:
                     # Uebergabe an diesen noch laufenden Warte-Aufruf: belegt,
@@ -436,7 +471,17 @@ def _freigeben(root, args, halter):
                 result, message = 2, 'kein eigener/fremder Eintrag gefunden'
         else:
             alive = _lebt(target['halter'])
-            if args.fuer is not None and alive and not args.erzwingen:
+            # E9 Runde 6: ein Lauf mit toter Huelle, auf dessen Prozesse `abbrechen` noch wartet,
+            # gilt als noch gehalten (nicht als tot): ohne --erzwingen Exit 5, nichts wird
+            # uebergeben; mit --erzwingen zaehlt es als Doppelbelegung (halter_lebte).
+            gehalten = (not alive and target.get('art') == 'lauf'
+                        and _abbruch_wartet(root, target))
+            if args.fuer is not None and gehalten and not args.erzwingen:
+                result = 5
+                message = (f"Platz noch gehalten: `abbrechen` wartet auf die Prozesse des Laufs "
+                           f"{target['lauf']} (Huelle tot); Zwangs-Freigabe: "
+                           '--erzwingen --grund "<Text>"')
+            elif args.fuer is not None and alive and not args.erzwingen:
                 result = 5
                 message = (f"Halter lebt (Sitzung {target['halter']['pid']}, "
                            f"seit {target['seit']}); Zwangs-Freigabe: "
@@ -463,7 +508,7 @@ def _freigeben(root, args, halter):
                         # Halter, also kein Doppelbelegungs-Fall und keine
                         # falsche "frei"-Zeile an #1358.
                         kind = 'erzwungen'
-                        extra = {'aufrufer_ticket': args.ticket, 'halter_lebte': alive,
+                        extra = {'aufrufer_ticket': args.ticket, 'halter_lebte': alive or gehalten,
                                  'grund': args.grund, 'von_warteplatz': True}
                     elif args.fuer is not None:
                         kind = 'warte-ende'
@@ -475,7 +520,7 @@ def _freigeben(root, args, halter):
                         kind, extra = 'warte-ende', {'grund': 'freigegeben'}
                 elif args.fuer is not None:
                     kind = 'erzwungen' if args.erzwingen else 'fremd-frei'
-                    extra = {'aufrufer_ticket': args.ticket, 'halter_lebte': alive,
+                    extra = {'aufrufer_ticket': args.ticket, 'halter_lebte': alive or gehalten,
                              'grund': args.grund if args.erzwingen else 'Halter tot'}
                 _ereignis(root, pending, target, kind,
                           warteplatz_schalter=bool(args.warteplatz), **extra)
@@ -491,7 +536,22 @@ def _freigeben(root, args, halter):
     return result
 
 
+def _frueherer_versandfehler(root):
+    # E9 Punkt 19: die Meldung ueber frueher gezaehlte Versandfehler kommt nur noch
+    # bei zeigen (Bitte des Planers #1358), mit Zahl und Zeitpunkt des letzten.
+    errors = root / 'fehler.jsonl'
+    if not errors.exists():
+        return
+    with FileLock(str(root / 'kurz.lock')):
+        zeilen = [json.loads(line) for line in errors.read_text(encoding='utf-8').splitlines()]
+    fehler = [e for e in zeilen if e['ereignis'] in ('versand-fehler', 'versandstart-fehler')]
+    if fehler:
+        _ausgabe(f"{len(fehler)} protokollierte Versandfehler, zuletzt {fehler[-1]['zeit']}; "
+                 f'siehe {errors}', fehler=True)
+
+
 def _zeigen(root, args):
+    _frueherer_versandfehler(root)
     pending = []
     with _transaktion(root, pending, args.ohne_zeile) as state:
         _bereinigen(root, state, pending)
@@ -605,12 +665,29 @@ def _parser():
                '3 wartet (--nicht-warten), 4 schon von dieser Sitzung belegt, '
                '5 Halter lebt, 6 Warteplatz per --warteplatz geloest')
     sub = p.add_subparsers(dest='befehl', required=True)
-    for name in ('belegen', 'freigeben', 'zeigen', 'auswerten'):
-        q = sub.add_parser(name)
+    hilfe = {
+        'zeigen': 'Halter und Wartende je Stelle. aktiv = wartet und die Sitzung lebt; '
+                  'sagt nicht, ob etwas laeuft.',
+        'laufen': 'laufen <stelle> [--ticket NR] [--paket ID] [--env NAME]... -- <befehl ...>: '
+                  'Platz holen, Befehl laufen lassen, Platz beim Ende zurueckgeben. '
+                  'Die Huelle erbt die Umgebung (auch PATH) nicht: --env NAME einzeln oder '
+                  'volle Pfade; keine Zugangsdaten in Befehl oder --env (Lauf-Ordner unter '
+                  'ProgramData). Unreal ungemessen, im Zweifel Handpaar.',
+        'nachsehen': 'Ausgabe und Exit-Code eines Laufs ansehen (liest nur)',
+        'abbrechen': 'Lauf beenden (nur aus dessen Sitzung oder Ticket)',
+    }
+    for name in ('belegen', 'freigeben', 'zeigen', 'auswerten', 'laufen', 'nachsehen', 'abbrechen'):
+        q = sub.add_parser(name, description=hilfe.get(name), help=hilfe.get(name))
         q.add_argument('--ticket', type=int)
         q.add_argument('--ohne-zeile', action='store_true', help='nur fuer Tests')
-        if name in ('belegen', 'freigeben'):
+        if name in ('belegen', 'freigeben', 'laufen'):
             q.add_argument('stelle', choices=STELLEN)
+        if name in ('nachsehen', 'abbrechen'):
+            q.add_argument('lauf', help='Lauf-Nummer (steht in der ersten Zeile von laufen)')
+        if name == 'laufen':
+            q.add_argument('--paket', default='')
+            q.add_argument('--env', action='append', metavar='NAME',
+                           help='Umgebungsvariable des Aufrufers einzeln an den Befehl geben')
         if name == 'belegen':
             q.add_argument('--paket', default='')
             q.add_argument('--nicht-warten', action='store_true')
@@ -631,10 +708,45 @@ def _parser():
     return p
 
 
+def _stand_nach_unterbrechung(args, halter):
+    # E9 Punkt 13: die Meldung folgt dem Stand. Nicht lesbar -> alter Hinweis.
+    try:
+        with FileLock(str(ordner() / 'kurz.lock')):
+            state = _lesen(ordner() / 'zustand.json')
+        eigene = [e for e in state['eintraege'] if e['stelle'] == args.stelle
+                  and e['halter'] == halter]
+    except BaseException:  # noqa: BLE001 - Unterbrechung darf nie an der Meldung scheitern
+        return None
+    return eigene[0] if eigene else {}
+
+
+def _eigener_fehler(args):
+    # E9 Runde 2 (cr-5): eigene Fehler von laufen/nachsehen enden mit 125 (wie die Huelle),
+    # damit sie nie mit dem Exit 1 eines Befehls verwechselt werden.
+    return 125 if getattr(args, 'befehl', None) in ('laufen', 'nachsehen') else 1
+
+
 def main(argv=None):
     args = None
+    halter = None
     try:
+        argv = list(sys.argv[1:] if argv is None else argv)
+        lauf_befehl = None
+        if argv and argv[0] == 'laufen' and '--' in argv:
+            i = argv.index('--')
+            argv, lauf_befehl = argv[:i], argv[i + 1:]
         args = _parser().parse_args(argv)
+        args.lauf_befehl = lauf_befehl
+        if args.befehl in ('laufen', 'nachsehen', 'abbrechen'):
+            import bauplatz_lauf
+            return getattr(bauplatz_lauf, args.befehl)(args)
+        if args.befehl in ('belegen', 'freigeben'):
+            import bauplatz_lauf
+            lid = bauplatz_lauf.aus_lauf()
+            if lid:
+                rc, text = bauplatz_lauf.lauf_abweisung(args.befehl, args.stelle, lid)
+                _ausgabe(text, fehler=True)
+                return rc
         if args.befehl == 'auswerten':
             try:
                 date.fromisoformat(args.seit)
@@ -666,14 +778,6 @@ def main(argv=None):
                 _ausgabe(str(exc), fehler=True)
                 return 2
         root = ordner()
-        errors = root / 'fehler.jsonl'
-        if errors.exists():
-            with FileLock(str(root / 'kurz.lock')):
-                failures = sum(json.loads(line)['ereignis'] in ('versand-fehler', 'versandstart-fehler')
-                               for line in errors.read_text(encoding='utf-8').splitlines())
-            if failures:
-                _ausgabe(f'Zeile an #1358 nicht geschrieben: {failures} protokollierte '
-                         f'Versandfehler; siehe {errors}', fehler=True)
         if args.befehl == 'belegen':
             return _belegen(root, args, halter)
         if args.befehl == 'freigeben':
@@ -685,17 +789,25 @@ def main(argv=None):
         # Leere Ablage: laut melden, aber keinen fehler.jsonl-Eintrag anlegen
         # (der machte die Ablage nach cr-e58d21c31e09-8e81144-2 selbst kaputt).
         _ausgabe(f'Ablage gestoert: {exc}', fehler=True)
-        return 1
+        return _eigener_fehler(args)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         _ausgabe(f'Ablage gestoert: {type(exc).__name__}: {exc}', fehler=True)
         try:
             root = ordner()
-            with FileLock(str(root / 'kurz.lock')):
-                _log(root, 'fehler.jsonl', {'zeit': _zeit(), 'ereignis': 'ablage-fehler',
-                                          'typ': type(exc).__name__})
+            if (getattr(args, 'befehl', None) in ('laufen', 'nachsehen', 'abbrechen')
+                    and not (root / 'zustand.json').exists()):
+                # E9 Runde 3 cr-10: ohne Zustand gibt es nichts zu zaehlen; ein
+                # fehler.jsonl allein machte die Ablage fuer alle Sitzungen unbenutzbar
+                # (gleiches Muster wie auswerten aus E8).
+                _ausgabe('Ablagefehler nicht gezaehlt: noch keine Ablage (kein Zustand)',
+                         fehler=True)
+            else:
+                with FileLock(str(root / 'kurz.lock')):
+                    _log(root, 'fehler.jsonl', {'zeit': _zeit(), 'ereignis': 'ablage-fehler',
+                                              'typ': type(exc).__name__})
         except OSError:
             _ausgabe('Ablagefehler NICHT gezaehlt: Fehlerprotokoll unlesbar', fehler=True)
-        return 1
+        return _eigener_fehler(args)
     except KeyboardInterrupt:
         # Cr-58ca36d6d069-ae5c26a-2: Warteplatz bleibt der Sitzung und kann ihr
         # automatisch zugeteilt werden; kein stilles Zuteilen an beendete Aufrufe.
@@ -704,11 +816,20 @@ def main(argv=None):
         # neutral und empfiehlt kein "freigeben".
         if getattr(args, 'befehl', None) == 'belegen':
             stelle = getattr(args, 'stelle', None) or '<stelle>'
-            _ausgabe('Aufruf beendet; ' + _warteplatz_hinweis(stelle), fehler=True)
+            eigene = _stand_nach_unterbrechung(args, halter) if halter else None
+            if eigene and eigene['zustand'] == 'belegt':
+                # E9 Punkt 13: belegt ist kein Warteplatz; kein Rat zum Freigeben.
+                _ausgabe(f"Aufruf beendet; {stelle} ist von dieser Sitzung belegt "
+                         f"(seit {eigene['seit']}, Paket {eigene['paket']}); Stand mit zeigen pruefen",
+                         fehler=True)
+            elif eigene == {}:
+                _ausgabe('Aufruf beendet; kein eigener Eintrag; Stand mit zeigen pruefen', fehler=True)
+            else:
+                _ausgabe('Aufruf beendet; ' + _warteplatz_hinweis(stelle), fehler=True)
         else:
             _ausgabe('Aufruf beendet; Stand mit zeigen pruefen', fehler=True)
         return 2
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    _exit(main())
