@@ -114,6 +114,8 @@ def einrichten(name, ticket=None):
         print("Erstes Ticket eintragen: python scripts/projekt_einrichten.py %s --ticket <nr>" % name)
     print("Hinweis: Mergify ist fuer neue Repos automatisch aktiv; "
           "die erste Landung belegt die Warteschlange: %s" % (LINK % (EIGENTUEMER, name)))
+    print('Spiele-Projekt? In ks-projekt.json "spiel": true eintragen. Wissens-Sammlung: '
+          "https://github.com/Hans-Henschel/kalter-stern/blob/main/docs/referenz/REFERENZ_Spiele-Wissen.md")
 
 
 def _aufruf_lesen(argv):

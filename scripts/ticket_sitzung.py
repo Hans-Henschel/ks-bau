@@ -6,6 +6,7 @@
   `ticket_sitzung_auf_weg_auszug.py` im Skript-Archiv.
   wieder [--kurz]          nur lesend, Exit immer 0: Rolle, Stand-Notiz, Kommentare seit der Notiz, Ordner-Stand des
                            Ticket-Ordners (erste Marke `Wieder:`); `--kurz` fuer Ausloeser (eine gh-Abfrage, 8 s).
+                           Bei einem Werkstueck mit `"spiel": true` dazu eine Zeile „Spiele-Wissen“ (ohne gh).
   start <issue-nr> <kurz>  legt <worktrees>/<nr> mit Zweig ticket/<nr>-<kurz> ab origin/main an
   pruefung <nr>            Pruef-Kommentar am Ticket (#3187 W5, Handweg; in Plan-Dokumente wird nicht geschrieben):
                            `--nur-fingerabdruck --plan-doc …` (vor der Pruefung); schreiben mit --station,
@@ -149,6 +150,10 @@ _STANDARD_ORTE = {"STANDARD_BASIS": "arbeitsordner_dach", "STANDARD_ABLAGE": "fr
 ARCHIV_VORHABEN_REL = wurzeln.ARCHIV_ORDNER + "/" + wurzeln.REL_VORHABEN.rsplit("/", 1)[-1]   # repo-relativ (git)
 GRUNDKOPIE = "_haupt"              # beginnt nicht mit Ziffer: kollidiert nie mit einer Ticket-Nummer
 PROJEKT_DATEI = "ks-projekt.json"  # Projekt-Wurzel: `pruefung` (lokal/gehostet), lokal braucht `test`
+# SPIELE-BASIS-01 W2 (#5711): Verweise in Auftrag und `wieder`, Wortlaut aus dem Wellen-Plan.
+SPIELE_SAMMLUNG = "https://github.com/Hans-Henschel/kalter-stern/blob/main/docs/referenz/REFERENZ_Spiele-Wissen.md"
+SPIELE_REGEL = ("regeln/bei-spiele-arbeit-spiel-spielidee-prototyp-engine/"
+                "regel_spiele_wissen_abruf_2026-12-26_ticket-5711.md")
 MARKE_PROJEKT = "projekt:"         # Marke am Ticket: projekt:<name>; <name> wird Repo-Name und Ordner
 # W-KSBAU-6 B'1.1 (Plan Festlegung a/c): Papier-Rolle `<Ablage>/kalter-stern/<nr>`; Name ist als projekt:-Marke gesperrt.
 # Eigenwert, der Konstanten-Name ist Festlegung des Plans (Quelle der Pfadform: Hauptplan B'2); ein Ordnername, kein Pfad.
@@ -915,6 +920,102 @@ def _papier_abschnitt(nr, zweig, pfad):
             % (nr, pfad, zweig))
 
 
+def _spiel_warnung(werkstueck):
+    return "Spiele-Wissen: %s in %s nicht lesbar" % (PROJEKT_DATEI, werkstueck)
+
+
+def _spiel_feld(roh):
+    """Feld `spiel` aus dem Text einer Projekt-Datei: True/False, None bei kaputtem Inhalt. Fehlendes Feld ist False."""
+    try:
+        daten = json.loads(roh)
+    except ValueError:                                  # kaputtes JSON
+        return None
+    if not isinstance(daten, dict):
+        return None
+    spiel = daten.get("spiel", False)                   # schema-optionales Feld
+    return spiel if isinstance(spiel, bool) else None
+
+
+def _spiel_marke(werkstueck):
+    """(spiel, warnung): Feld `spiel` aus `ks-projekt.json` auf `origin/main` des Werkstuecks ODER in dessen
+    Arbeitsordner (neues Spiel, Marke noch nicht gelandet), rein lesend und ohne Netz. `true` in einer Quelle
+    genuegt: (True, None). Warnzeile nur, wenn keine Quelle gueltig lesbar ist oder eine vorhandene kaputt ist;
+    sonst (False, None)."""
+    quellen = []                                        # je vorhandene Quelle True/False, None = kaputt
+    try:
+        roh = _wieder_git(werkstueck, "show", "origin/main:" + PROJEKT_DATEI)
+        if roh is not None:
+            quellen.append(_spiel_feld(roh))
+    except UnicodeDecodeError:
+        quellen.append(None)
+    try:
+        quellen.append(_spiel_feld((werkstueck / PROJEKT_DATEI).read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):                       # nicht lesbar oder keine UTF-8-Datei
+        quellen.append(None)
+    if True in quellen:
+        return True, None
+    return False, _spiel_warnung(werkstueck) if not quellen or None in quellen else None
+
+
+def _hat_spiel_werkstueck(projekt, werkstueck):
+    """Nur ein vorhandenes Fremd-Werkstueck traegt eine Projekt-Datei: nicht der Papier-Ordner, nicht `ks-bau`."""
+    return (not _ist_reserviert(projekt, PAPIER_PROJEKT) and not _ist_reserviert(projekt, WERKZEUG_PROJEKT)
+            and werkstueck.is_dir())
+
+
+def _spiele_abschnitt(projekt, nr, verweis):
+    """Abschnitt „Spiele-Wissen“ der Auftragsdatei, leer ohne Spiel-Marke (Plan SPIELE-BASIS-01 W2-1).
+    Warnungen gehen auf stderr: `auf` verspricht genau eine Zeile auf stdout."""
+    if projekt is None:
+        return ""
+    werkstueck = _werkstueck_pfad(projekt, nr)
+    if not _hat_spiel_werkstueck(projekt, werkstueck):
+        if not (_ist_reserviert(projekt, PAPIER_PROJEKT) or _ist_reserviert(projekt, WERKZEUG_PROJEKT)):
+            print("Spiele-Wissen: Werkstück %s nicht gefunden, Marke nicht geprüft" % werkstueck, file=sys.stderr)
+        return ""
+    spiel, warnung = _spiel_marke(werkstueck)
+    if warnung:
+        print(warnung, file=sys.stderr)
+    if not spiel:
+        return ""
+    return ("## Spiele-Wissen\n"
+            "Dieses Projekt ist ein Spiel. Wissens-Sammlung (Einstieg): %s\n"
+            "Lesen aus jedem Ordner: `gh api repos/Hans-Henschel/kalter-stern/contents/docs/referenz/"
+            "REFERENZ_Spiele-Wissen.md -H \"Accept: application/vnd.github.raw\"`\n"
+            "Schritt vor dem Plan: Basis-Abgleich mit dem Vorhaben (dem Plan, falls einer da ist, sonst Ziel und "
+            "Rahmen aus diesem Auftrag bzw. dem Ticket-Text), nach `%s`. Legt ein späterer Plan wesentlich mehr "
+            "fest, darf der Lauf wiederholt werden.\n"
+            "Danach als Ticket-Kommentar: `Spiele-Wissen-Abruf: <JJJJ-MM-TT> · übernommen: <Kennungen|keine> · "
+            "ergänzt: <Kennungen|keine> · verworfen: <Kennung mit Grund|keine> · Showcase zuerst: "
+            "<Vorschlag|keiner, weil …>`\n"
+            "Die Einträge sind Angebot, keine Sperre.\n"
+            "(%s)\n\n" % (SPIELE_SAMMLUNG, SPIELE_REGEL, verweis))
+
+
+def _wieder_spiele_zeilen(nr):
+    """Hoechstens eine Spiel-Zeile fuer `wieder`, dazu je unlesbarer Projekt-Datei eine Warnzeile; ohne gh.
+    Ein Fehler wird zur Warnzeile: die uebrige `wieder`-Ausgabe bleibt."""
+    spiel_da, warnungen = False, []
+    try:
+        for werkstueck in _werkstuecke(nr):
+            if not _hat_spiel_werkstueck(werkstueck.parent.name, werkstueck):
+                continue
+            try:
+                spiel, warnung = _spiel_marke(werkstueck)
+            except Exception:                           # Systemgrenze: nie ein Abbruch von `wieder`
+                spiel, warnung = False, _spiel_warnung(werkstueck)
+            spiel_da = spiel_da or spiel
+            if warnung:
+                warnungen.append(warnung)
+    except Exception as exc:                            # Systemgrenze Platte (Ablage-Suche)
+        warnungen.append("Spiele-Wissen: Werkstücke nicht lesbar (%s: %s)" % (type(exc).__name__, exc))
+    zeile = ["Spiele-Wissen: Dieses Projekt ist ein Spiel. Vor dem Plan Basis-Abgleich nach %s; "
+             "Angebot, keine Sperre." % SPIELE_REGEL] if spiel_da else []
+    return zeile + warnungen
+
+
 def _rolle_block(rolle, nr):
     """Abschnitt `## Rolle` samt Leerzeile danach (Wortlaut Plan W-WIEDEREINSTIEG-1, Anhang)."""
     return "## Rolle\n%s%s\n\n" % (ROLLE_ANFANG[rolle] % nr, ROLLE_SCHLUSS)
@@ -956,6 +1057,7 @@ def _auftrag_schreiben(ordner, issue, args):
     ziel = _ziel_text(issue.get("body") or "") or "(Ticket ohne Beschreibung - Ziel dem Ticket-Titel entnehmen)"
     projekt = _issue_projekt(issue)
     werkstueck = "" if projekt is None else _werkstueck_abschnitt(projekt, nr, verweis)
+    spiele = _spiele_abschnitt(projekt, nr, verweis)
     gewaehlt = getattr(args, "rolle", None)        # ohne Angabe (Nachhol-Weg): kein Abschnitt, keine geratene Rolle
     rolle = "" if gewaehlt is None else _rolle_block(gewaehlt, nr)
     # Statischer Text (kein gh): die Stufe wird beim Start vorgeschlagen und am Ticket festgehalten.
@@ -965,13 +1067,13 @@ def _auftrag_schreiben(ordner, issue, args):
     text = ("# Auftrag zu Ticket #%s: %s\n\n## Ziel\n%s\n\n(%s)\n\n## Ziel und Weg\n%s\n(%s)\n\n"
             "## Kontext\nTicket-Titel: %s\n"
             "Arbeitsordner ist ein Wegwerf-Ordner; gelandet wird per `%s`.\n%s\n(%s)\n\n"
-            "## Landen\n%s\n(%s)\n\n## Form-Routine\n%s\n(%s)\n\n%s%s%s"
+            "## Landen\n%s\n(%s)\n\n## Form-Routine\n%s\n(%s)\n\n%s%s%s%s"
             "## Erster Schritt\n%s\n(%s)\n"
             % (nr, issue["title"], ziel, verweis, ZIEL_WEG_SATZ, verweis,
                issue["title"], _befehl(args, "landen", nr),
                SPERR_SATZ, verweis,
                LANDEN_SATZ % _befehl(args, "landen", nr), verweis,
-               FORM_SATZ, verweis, werkstueck, pruef_stufe, rolle, ERSTER_SCHRITT, verweis))
+               FORM_SATZ, verweis, werkstueck, spiele, pruef_stufe, rolle, ERSTER_SCHRITT, verweis))
     (ordner / AUFTRAG).write_text(text, encoding="utf-8")
     _datei_ausschliessen(ordner, AUFTRAG)
 
@@ -6462,6 +6564,7 @@ def _wieder_text(args, cwd):
                           % (zahl, "" if zahl == 1 else "s"))
     if rolle in (ROLLE_TICKET, ROLLE_PLANER):
         zeilen.extend(_plan_alter_zeilen(wurzel, nr, daten, args.kurz))
+    zeilen.extend(_wieder_spiele_zeilen(nr))
     zeilen.append(_wieder_ordner_zeile(wurzel))
     zeilen.append(_wieder_starter_zeile(wurzel))
     if rolle in ROLLEN:

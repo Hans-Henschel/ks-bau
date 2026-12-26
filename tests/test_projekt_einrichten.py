@@ -256,3 +256,11 @@ def test_schreibt_keine_datei(lauf, tmp_path, monkeypatch):
     rc, _ = lauf(Attrappe())
     assert rc == 0
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("ticket", [False, True])
+def test_spiele_hinweis_genau_einmal(lauf, capsys, ticket):
+    lauf(Attrappe(), *(["neu", "--ticket", "5"] if ticket else ["neu"]))
+    zeile = ('Spiele-Projekt? In ks-projekt.json "spiel": true eintragen. Wissens-Sammlung: '
+             "https://github.com/Hans-Henschel/kalter-stern/blob/main/docs/referenz/REFERENZ_Spiele-Wissen.md")
+    assert capsys.readouterr().out.splitlines().count(zeile) == 1
