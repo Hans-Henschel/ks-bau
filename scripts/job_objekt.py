@@ -15,6 +15,9 @@ CREATE_SUSPENDED = 0x00000004
 PROCESS_SET_QUOTA = 0x0100
 PROCESS_TERMINATE = 0x0001
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+# E9 (#4833): JobObjectBasicProcessIdList = 3 (Microsoft "QueryInformationJobObject"), ERROR_MORE_DATA = 234.
+JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
+ERROR_MORE_DATA = 234
 
 
 class _JobBasis(ctypes.Structure):
@@ -61,6 +64,9 @@ class Job:
         k.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
         k.IsProcessInJob.restype = wintypes.BOOL
         k.CloseHandle.argtypes = [wintypes.HANDLE]
+        k.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
+                                                ctypes.POINTER(wintypes.DWORD)]
+        k.QueryInformationJobObject.restype = wintypes.BOOL
         self._k = k
         self._sperre = threading.Lock()
         self._h = k.CreateJobObjectW(None, None)
@@ -97,6 +103,42 @@ class Job:
             return bool(drin.value)
         finally:
             k.CloseHandle(ph)
+
+    def entschaerfen(self):
+        """E9: Grenz-Flags 0 (KILL_ON_JOB_CLOSE geloescht): Schliessen beendet danach nichts mehr.
+        Nur fuer absichtlich ueberlebende Dienste; bestehende Aufrufer rufen das nie."""
+        k = self._k
+        info = _JobErweitert()
+        with self._sperre:
+            if not self._h:
+                return
+            if not k.SetInformationJobObject(self._h, JOB_OBJECT_EXTENDED_LIMIT_INFO, ctypes.byref(info),
+                                             ctypes.sizeof(info)):
+                raise ctypes.WinError(ctypes.get_last_error())
+
+    def pids(self, puffer=64):
+        """E9: PIDs der Prozesse, die jetzt im Job liegen (Frage an den Job selbst, kein Prozess-Durchlauf).
+        Bei ERROR_MORE_DATA wird der Puffer vergroessert und neu gefragt, ohne feste Hoechstzahl.
+        `puffer` ist nur die Start-Platzzahl (Test-Naht fuer den Wiederholungs-Zweig)."""
+        k = self._k
+        platz = max(1, int(puffer))
+        while True:
+            buf = (ctypes.c_char * (8 + 8 * platz))()
+            laenge = wintypes.DWORD(0)
+            with self._sperre:
+                if not self._h:
+                    return []
+                ok = k.QueryInformationJobObject(self._h, JOB_OBJECT_BASIC_PROCESS_ID_LIST, buf, ctypes.sizeof(buf),
+                                                 ctypes.byref(laenge))
+                fehler = ctypes.get_last_error()
+            zugewiesen, inliste = ctypes.c_uint32.from_buffer(buf, 0).value, ctypes.c_uint32.from_buffer(buf, 4).value
+            if not ok:
+                if fehler != ERROR_MORE_DATA:
+                    raise ctypes.WinError(fehler)
+                platz = max(platz * 2, zugewiesen + 1)
+                continue
+            ids = (ctypes.c_size_t * inliste).from_buffer(buf, 8)
+            return [int(i) for i in ids]
 
     def beenden(self):
         with self._sperre:                  # Hook-Thread und Haupt-Thread: kein Zugriff auf geschlossenen Handle

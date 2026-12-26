@@ -1,6 +1,6 @@
-# Bau-Platz-Sperre — `scripts/bauplatz.py`
+# Bau-Platz-Sperre — `scripts/bauplatz.py`, `scripts/bauplatz_lauf.py`
 
-Herkunft: SYS-BAUPLATZ-01, #4833, E1/E1b/E1c/E2/E8. Bauplan:
+Herkunft: SYS-BAUPLATZ-01, #4833, E1/E1b/E1c/E2/E8/E9. Bauplan:
 [`BAUPLAN_SYS-BAUPLATZ-01.md`](../../vorhaben/bau-system/4833-sys-bauplatz-01/BAUPLAN_SYS-BAUPLATZ-01.md).
 
 ## Zweck
@@ -33,6 +33,9 @@ python scripts/bauplatz.py freigeben bau --fuer NR --erzwingen --grund "Text" [-
 python scripts/bauplatz.py freigeben bau --fuer NR --erzwingen --grund "Text" --warteplatz [--ticket PLANER_NR]
 python scripts/bauplatz.py zeigen [--json]
 python scripts/bauplatz.py auswerten --seit JJJJ-MM-TT [--json]
+python scripts/bauplatz.py laufen bau|gui|mess --ticket NR [--paket ID] [--env NAME]... -- <befehl ...>
+python scripts/bauplatz.py nachsehen <lauf-nr>
+python scripts/bauplatz.py abbrechen <lauf-nr> [--ticket NR]
 ```
 
 Ticket aus `ticket_kennung_aus_cwd()`; außerhalb eines Ticket-Ordners explizit
@@ -117,9 +120,22 @@ grund `Halter tot`).
 - **4:** schon von dieser Sitzung belegt; seit/Paket werden ausgegeben, Fall gezählt.
 - **5:** fremder Halter lebt; ohne `--erzwingen` keine Freigabe (Meldung nennt
   den Zwangs-Weg `--erzwingen --grund "<Text>"`).
-- **6:** eigener Warteplatz eines laufenden `belegen`-Aufrufs wurde per
-  `--warteplatz` gelöst; der Aufruf reiht sich nicht neu ein und meldet
-  „Warteplatz wurde von #<Aufrufer> geloest: <Grund>“.
+- **6:** eigener Warteplatz eines laufenden `belegen`-Aufrufs (auch einer
+  wartenden Lauf-Hülle) ist weg: per `--warteplatz` gelöst („Warteplatz wurde von
+  #<Aufrufer> geloest: <Grund>“) oder vom anderen Helfer derselben Sitzung
+  freigegeben („Warteplatz nr X ist nicht mehr da (<Grund>)“, E9 Punkt 14); der
+  Aufruf reiht sich nie neu ein.
+- **`laufen`/`nachsehen`:** Exit-Code des Befehls (auch `0xC0000005`, über
+  `ExitProcess`); 125 eigener Fehler vor/beim Start (kaputte Ablage, Job-Aufbau,
+  Selbst-Verklemmung „erst freigeben“, Hülle tot ohne `ende.json`, Abbruch, eigene
+  Ablage-Fehler von `laufen` und `nachsehen`), 127 Befehl nicht gefunden. Liefert der Befehl selbst 125/127, entscheidet die
+  Ausgabezeile `bauplatz: lauf-ende exit=<n>`.
+- **`abbrechen`:** 0 beendet (auch: war schon beendet) · 2 Lauf unbekannt · 5
+  „Lauf <id> gehoert #<nr>; abbrechen nur aus dessen Sitzung oder Ticket“ · 1 Hülle
+  nicht beendbar · 2 auch: `--ticket` widerspricht dem Ticket-Ordner (bei `laufen`).
+  War der Befehl schon zu Ende und wurden nur noch Überlebende abgebrochen, kommt sein
+  Exit-Code an (Rufer, `ende.json`, `nachsehen`) mit dem Vermerk „Ueberlebende abgebrochen“
+  (E9 Runde 6); läuft der Befehl noch, bleibt es 125.
 
 ## Ablage, Werte und Ereignisse
 
@@ -171,7 +187,8 @@ Schalter nicht (für Zwangs-Wege in Tests bleibt er nötig).
   folgt dem wirklichen Sperrzustand (kein Exit 1 bei gehaltenem/freigegebenem
   Platz). Beide Dateien behalten die vollständige Historie ohne stilles Limit;
   Lesen/Schreiben wächst daher linear mit der Ereigniszahl.
-- `fehler.jsonl`: Versand-/Protokoll-/Ablagefehler, soweit die Ablage noch
+- `fehler.jsonl` (bei `laufen`/`nachsehen`/`abbrechen` nur, wenn `zustand.json` schon
+  existiert; sonst „nicht gezählt“): Versand-/Protokoll-/Ablagefehler, soweit die Ablage noch
   schreibbar ist; andernfalls laute Meldung, dass auch das Zählen nicht gelungen
   ist. Fehlt `zustand.json`, gilt die Datei als vorhandene Ablage (Exit 1, siehe
   `zustand.json`); ein Eintrag darin beweist einen früheren Zustand.
@@ -227,6 +244,144 @@ eine leere Ablage (kein `zustand.json`, kein `ereignisse.jsonl`) endet laut mit
 Exit 1, ohne `fehler.jsonl`-Eintrag und ohne angelegte Datei außer höchstens
 `kurz.lock`.
 
+## Lauf (E9, `bauplatz_lauf.py`): der Platz hängt am Lauf
+
+`laufen <stelle> -- <befehl>` startet immer eine **losgelöste Hülle per WMI**
+(Baustein `_WMI_START_PS1` aus `graph_starter.py`); Warten, Belegen und Lauf liegen
+in ihr, nie im Werkzeug-Aufruf. Der Rufer nennt die Lauf-Nummer (erste Zeile),
+zeigt die Ausgabe fortlaufend und endet mit dem Exit-Code des Befehls. Wird er
+beendet, läuft die Hülle weiter: `nachsehen <nr>` hängt sich wieder an,
+`abbrechen <nr>` beendet Hülle und Befehlsbaum **kooperativ** (E9 Runde 3): zuerst die
+Abbruch-Marke; die Hülle prüft sie höchstens jede Sekunde, beendet den Job, wartet auf
+dessen Prozesse, gibt frei und schreibt `ende.json` selbst und antwortet mit der Datei
+`abbruch-gesehen`. Antwortet sie nicht binnen 15 s (Takt 1 s + längste Datei-Sperre 10 s
++ 4 s Reserve; zu kurz: eine arbeitende Hülle stirbt ohne Ordnung, zu lang: längeres
+Warten bei hängender Hülle), wird sie samt ihren direkten Kindern hart beendet (so bleibt
+auch ein zwischen Start und Job-Zuweisung angehaltener Befehl nie zurück); danach wartet
+`abbrechen` auf die vorher aus dem Job in `job.json` notierten Prozesse (PID + Startzeit),
+und kein anderer Aufruf gibt den Platz der toten Hülle weiter, solange `abbruch-wartet`
+einen lebenden `abbrechen`-Aufruf nennt. Erst dann fällt der Eintrag. Ein Startfehler von
+`laufen` (WMI) nach bereits gestarteter Hülle bricht sie auf demselben Weg ab, bevor es
+„nicht gestartet“ meldet.
+
+- **Halter ist die Hülle** (PID + Startzeit); der Eintrag trägt `art: lauf`, `lauf`
+  (Lauf-Nummer), `sitzung` und, solange nur noch Überlebende halten, `ueberlebende`
+  als **Zusatzfelder** — das Ablage-Format (oberste Schlüssel) bleibt, alte Stände
+  lesen die Ablage weiter. Die Hülle entfernt am Ende nur ihre eigene Nummer.
+- **Lauf-Ordner** `%ProgramData%\ks_bauplatz_laeufe\<nr>\` (neben der Ablage; in
+  Tests `<Test-Ablage>_laeufe`): `auftrag.json`, `ausgabe.log`, `huelle.json`
+  (Startbeleg, PID + Startzeit der Hülle selbst), `ende.json`, `abbruch` (Marke),
+  `abbruch-gesehen` (Antwort der Hülle), `abbruch-wartet` (läuft ein `abbrechen`),
+  `job.json` (Prozesse des Jobs mit PID + Startzeit). Eine beschädigte `huelle.json` in
+  einem Ordner wird übersprungen und einmal gemeldet; sie sperrt nie andere Sitzungen.
+  **Das Programm löscht nichts;** der Ordner steht nicht in `raeum_orte.json`
+  (Räumen wäre ein Vorschlag an Hans, sobald die Messung Bedarf zeigt; Wachstum
+  ungemessen, Messweg: Ordnergröße nach einer Woche). **Befehlszeile und Ausgabe
+  liegen unter `%ProgramData%` und können für andere lokale Konten lesbar sein:
+  keine Zugangsdaten in Befehl oder `--env`.**
+- **Umgebung:** die Hülle erbt die Umgebung des Aufrufers **nicht**; Variablen einzeln
+  mit `--env NAME`. Auch der `PATH` der Sitzung wird nicht geerbt: Skripte, die
+  Werkzeuge daraus rufen, brauchen `--env PATH` oder volle Pfade. Dem Befehl
+  werden `PYTHONUNBUFFERED=1`, `PYTHONIOENCODING=utf-8` (ein eigenes `--env` gewinnt) und
+  `KS_BAUPLATZ_LAUF=<nr>` gesetzt; die Ausgabe wird als UTF-8 gelesen, was keines ist,
+  zeilenweise über die lokale Codepage, und ohne doppelte Zeilenumbrüche durchgereicht; Namen gelten ohne
+  Rücksicht auf Groß-/Kleinschreibung (kein doppelter Schlüssel). Das Programm wird als
+  absoluter Pfad im Auftrag gespeichert.
+- **Job-Objekt:** der Befehl startet angehalten (`CREATE_SUSPENDED`), liegt im Job,
+  wird dann fortgesetzt; kein Job: kein Start (125). Unmittelbar vor dem Start
+  prüft die Hülle noch einmal Sitzung, eigenen Eintrag und Abbruch-Marke; sonst gibt
+  sie zurück und startet nichts (auch einen von einem alten Stand übergebenen Platz).
+- **Normales Ende:** lebt im Job noch irgendein Prozess, der kein bekannter Dienst
+  ist, bleibt der Platz gehalten; die Ausgabe nennt ihn sofort und mit jedem
+  Lebenszeichen (Name, PID), `zeigen` zeigt `ueberlebende`, `abbrechen` beendet ihn.
+  Die Mitglieder kommen aus der PID-Liste des Jobs (`QueryInformationJobObject`,
+  Puffer wächst bei `ERROR_MORE_DATA`), nur für diese PIDs wird der Name gelesen.
+  **Kein Dienst:** `Unity.Licensing.Client.exe`, `UnityPackageManager.exe`,
+  `UnityCrashHandler64.exe`, `UnityAutoQuitter.exe`, `conhost.exe`,
+  `UnrealTraceServer.exe`, `VBCSCompiler.exe`, `dotnet.exe` mit `VBCSCompiler.dll`
+  (oder `MSBuild.dll` plus `/nodemode:`) und `MSBuild.exe` mit `/nodemode:`. Die
+  Kommandozeile wird nur bei `dotnet.exe`/`MSBuild.exe` unter den eigenen
+  Job-Mitgliedern gelesen, nur auf diese Kennzeichen geprüft und nie ausgegeben
+  oder gespeichert; unlesbar zählt als „hält“. Leben nur noch Dienste, werden sie
+  genannt, der Job entschärft (`Job.entschaerfen()`), geschlossen, freigegeben;
+  beendet wird nichts. „Nichts hält mehr“ gilt erst nach einem Durchgang ohne
+  verschwundene PID, sonst wird der Job erneut gefragt. Ein Fehler beim Setzen des
+  Zusatzfelds `ueberlebende` wird gemeldet (kurze Datei-Sperren werden wiederholt) und
+  beendet nichts; der Exit-Code des Befehls bleibt.
+- **Wartende Hülle und Sperren:** eine kurze Datei-Sperre (`PermissionError`) beim Warten
+  und unmittelbar vor dem Start wird bis zu 10 s wiederholt (wie beim Zusatzfeld); der
+  Warteplatz bleibt. Ein fehlender Arbeitsordner heißt „Arbeitsordner fehlt“ (125), nur ein
+  nicht gefundenes Programm heißt 127.
+- **Fehler nach dem Befehlsstart:** die Hülle beendet erst den Job, wartet auf das Ende
+  seiner Prozesse, gibt dann den Platz frei und schreibt `ende.json` (Exit 125, oder der
+  schon bekannte Exit-Code des Befehls). Ist der Job nicht beendbar/abfragbar, bleibt der
+  Platz gehalten, bis die Hülle endet (laut gemeldet; das Schließen des Jobs beendet den
+  Baum, der nächste Aufruf bereinigt). Ein gescheitertes Schreiben der Ausgabe oder eines
+  Lebenszeichens beendet nie einen Lauf; `ende.json` wird auf jedem Weg versucht.
+- **Selbst-Verklemmung:** `laufen` endet mit 125 „erst freigeben“, wenn dieselbe
+  Sitzung die Stelle oder eine mit `mess` unverträgliche von Hand hält oder (bau/gui)
+  ein `mess` vorne wartet — in jedem Takt. Ein Hand-Warteplatz derselben Sitzung und
+  Stelle wird vor dem Einreihen entfernt (`warte-ende`, „durch laufen ersetzt“). Ist der
+  eigene Eintrag inzwischen belegt (Übergabe), geht er über den normalen Freigabe-Weg
+  zurück (Ereignis `frei`, Übergabe an den Nächsten).
+- **Aus dem Lauf heraus** (`KS_BAUPLATZ_LAUF` oder Hülle in der Elternkette): `belegen`
+  der eigenen Stelle → Exit 4 „haelt der eigene Lauf schon“, andere Stelle → Exit 2
+  „wird nichts belegt“ (Hinweis auf `laufen mess`), `freigeben` → „gibt der Lauf
+  selbst frei“, `abbrechen` → Exit 2 „aus dem eigenen Lauf heraus wird nicht
+  abgebrochen“ (nichts wird beendet), `nachsehen` auf die eigene Lauf-Nummer → Exit 125
+  „wird abgelehnt“ (nichts wird in die eigene Ausgabe kopiert; fremde Nummern bleiben
+  lesbar, E9 Runde 6); bei `laufen mess` zählen `bau`/`gui` als gehalten.
+- **`laufen mess`** ist ein einzelner Eintrag und schließt `bau`/`gui` beidseitig aus;
+  Preis: wartet, bis beide frei sind, und neue `bau`/`gui` kommen nicht vor ihm dran.
+- **Sitzung stirbt:** eine wartende Hülle endet, eine laufende läuft zu Ende. Ohne
+  Agent-Kette (z. B. Aufruf aus einem weiteren Shell-Skript) läuft `laufen` trotzdem,
+  sagt das laut und prüft keine Sitzung; darum `laufen` direkt aufrufen, das Skript
+  hinter das `--` stellen.
+- **`abbrechen`** nur, wenn der Aufrufer die Sitzung oder das Ticket aus dem Auftrag
+  ist (Ticket aus dem Arbeitsordner; `--ticket` zählt nur außerhalb eines
+  Ticket-Ordners; `laufen` bestimmt es nach derselben Regel und lehnt ein abweichendes
+  `--ticket` im Ticket-Ordner mit Exit 2 ab), sonst Exit 5; kein Zwangs-Schalter. Ein Lauf mit
+  toter Hülle, auf dessen Prozesse `abbrechen` noch wartet, gilt als noch gehalten:
+  `freigeben --fuer` ohne `--erzwingen` endet mit Exit 5 und sagt warum, der Eintrag bleibt,
+  nichts wird übergeben; mit `--erzwingen` und Grund zählt es als Doppelbelegung
+  (`halter_lebte`, E9 Runde 6). `freigeben --erzwingen` beendet
+  nie einen Prozess; der Lauf arbeitet weiter (zählt als Doppelbelegung), eine nur
+  wartende Hülle endet mit Exit 6.
+- **Lebenszeichen** (300 s) nennen während des Laufs die Titel der sichtbaren Fenster
+  aller Prozesse im Job (`user32`, `EnumWindows`); ein hängender Dialog fällt so auf,
+  beendet wird nichts. Ohne Fenster keine Titel-Zeile.
+- **`zeigen`:** `aktiv` = wartet und die Sitzung lebt; sagt nicht, ob etwas läuft.
+  Die Meldung über früher gezählte Versandfehler („N protokollierte Versandfehler,
+  zuletzt <Zeit>“) kommt nur noch hier (stderr), nicht bei `belegen`, `freigeben`,
+  `laufen`, `auswerten`; ein gerade scheiternder Versand meldet weiter sofort.
+- **Unterbrochenes `belegen`:** die Meldung folgt dem Stand: Warteplatz →
+  Warteplatz-Hinweis; belegt → „ist von dieser Sitzung belegt“ ohne Rat zum Freigeben;
+  kein Eintrag → „Stand mit zeigen pruefen“.
+
+Werte (Wert · Quelle · Konsequenz): **Startbeleg 20 s** · `_START_BELEG_KAPPE_S` in
+`graph_starter.py` · meldet sich die Hülle nicht, Abbruch-Marke und 125, eine späte
+Hülle startet nichts · **WMI-Aufruf 60 s** · `graph_starter._starte_lauf` · danach 125 ·
+**Ersetzen von `ende.json` 10 s, Pause 0,02 s** · `_ERSETZ_KAPPE_S`/`_ERSETZ_PAUSE_S`
+dort · ein lesender Rufer blockiert unter Windows kurz, danach lauter Fehler ·
+**Takt 5 s / Lebenszeichen 300 s** · `WARTETAKT_S`/`LEBENSZEICHEN_S`, der Auftrag
+übernimmt die Werte des Aufrufers · Ausgabe, Ende und Überlebende höchstens 5 s
+verzögert · **Ausgabe-Lesen 0,25 s, Befehls-Ende 0,1 s** · reine Datei-/Handle-Abfragen
+ohne Prozess-Durchlauf · Start je `laufen` rund 0,8 s, zwei Python-Prozesse (Hülle
+rund 31 MB, Rufer gleich geschätzt). **Unreal ungemessen, im Zweifel Handpaar**
+(`belegen`/`freigeben`): ob `zenserver.exe` nach einem Lauf lebt und den Platz hält,
+ist offen; die erste Unreal-Sitzung über `laufen` notiert die Überlebenden als
+Beleg am Ticket #4833.
+
+Grenzen: per WMI oder Aufgabenplaner aus dem Lauf gestartete Prozesse gehören nicht
+zum Job (überleben den harten Tod der Hülle, zählen beim normalen Ende nicht); ein
+unbekannter Dauerdienst hält den Platz länger als nötig (sicherer Fehler); ein offen
+gelassener Editor oder hängender Lauf hält ihn (sichtbar in der Ausgabe, Ende mit
+`abbrechen`); alte Programm-Stände erkennen die eigene Hülle nicht und warten auf sie;
+`ShowWindow = 0` verbirgt Unity-Fenster nicht (ein Dialog hält den Lauf, bis jemand ihn
+bedient oder `abbrechen` ruft); ein Halter kann beim Warten auf den Last-Einlass den
+Platz halten. Abnahme vor dem Landen (durch den Router, nicht in den Tests): echter
+Unity-Lauf ohne Fenster, harter Hüllen-Tod mit Unity, echter Unity-Lauf mit Fenster.
+
 ## Dry-run, Risiko und Reißleine
 
 - **Dry-run:** kein allgemeiner Dry-run für Belegungen. `auswerten` liest nur;
@@ -249,7 +404,11 @@ Exit 1, ohne `fehler.jsonl`-Eintrag und ohne angelegte Datei außer höchstens
 
 ## Testgrenzen
 
-`tests/test_bauplatz.py`, T1–T18, T22 und Regressionen aus Prüfrunde 1/2/3: echte kurze
+`tests/test_bauplatz.py` (T1–T22 und Regressionen aus Prüfrunde 1/2/3) und
+`tests/test_bauplatz_lauf.py` (E9, T23–T65 mit den Code-Review-Funden; Helfer und
+Test-Läufer kommen aus `test_bauplatz.py`; `until(..., beobachte=<laufen-Aufruf>)`
+bricht mit der Ausgabe des Aufrufs ab, sobald dieser schon mit einem Fehler endete, statt
+die Frist auszusitzen): echte kurze
 Python-Prozesse, echte Ordner und FileLock; Sitzungs-Lebensdauer mit echtem
 Python-Halter, Agent-Bildnamen bzw. Halter-Suche an der OS-Grenze ersetzt. T12
 prüft die Übergabe an die lebende Sitzung eines ruhenden Wartenden (Vermerk
@@ -321,6 +480,20 @@ Start auf leerer Ablage, Ticket-Kollision bei totem wie lebendem Halter,
 Warteplatz-Freigabe ohne Zeile, Start-zu-Start-Taktzyklus und die echten
 Produktwerte 5 s / 300 s.
 
+E9 (T23–T39, Beispiele 21–34): echte Unterprozesse, **echtes Job-Objekt und echter
+WMI-Start** (T23, T24 ohne Patch; die übrigen Läufe mit WMI-Hülle, Seams nur bei den
+Fällen, die eine Naht brauchen: `_starte_huelle`, `_sitzung_lebt`, `_fenster_titel`,
+`Job`). Hilfsprozesse sind kurze Python-Kinder; Namen der Ausnahmeliste und von
+`dotnet.exe`/`MSBuild.exe` stellen Kopien von `python.exe` unter diesem Bildnamen
+nach (echte Bildnamen, echte Kommandozeilen). Die Tests beenden nur selbst gestartete
+Prozesse (PID + Startzeit) und räumen auch bei Fehlschlag auf. Fängt: Baum-Ende,
+Exit-Code-, Reihenfolge-, Freigabe-, Selbst-Verklemmungs- und Meldungs-Fehler.
+**Fängt nicht:** echte Unity-/Unreal-Läufe und echte Fenster (Abnahme vor dem Landen
+durch den Router), das Stoppen durch das echte Werkzeug (Tests nutzen `taskkill`),
+Sitzungs- und App-Ende, `.bat` mit Sonderzeichen, alte Programm-Stände in fremden
+Ticket-Ordnern (T35 stellt den alten Stand mit `belegen` nach), echte
+Codex-/opencode-Ketten.
+
 Fängt Ausschluss-, Reihenfolge-, Tot-Halter-, Übergabe-/Ruheplatz-,
 Versand-, Exit-Code- und Auswertungsfehler. Fängt **nicht** echte
 Claude/Codex/opencode-
@@ -331,8 +504,14 @@ einen wirklich gleichzeitig laufenden alten Prozess (T22 stellt die Ablage nach)
 0,4/0,2 s) statt 5/300 s sind nur die Test-Uhr-Naht, keine Produkt-Einstellung;
 die echten Konstanten pinnt ein eigener Test. Rechnerlast-Bezug:
 Vergleichslauf 27–43 s für vier Szenarien; Ziel für diese Testdatei unter 60 s
-(⚠ BAUCH, keine Laufzeit-Abnahme, keine Startkoordination nötig). Stand des
-Laufs: 46 Tests in 66,7 s (E8 Runde 3; die 5 neuen Fälle zusammen 1,3 s;
+(⚠ BAUCH, keine Laufzeit-Abnahme, keine Startkoordination nötig). **Stand E9:**
+46 Tests in `tests/test_bauplatz.py` (49,5 s) und 50 in `tests/test_bauplatz_lauf.py`
+(134,8 s, davon die E9-Tests T23–T65); zusammen mit `tests/test_marke_katalog.py` 181 Tests in
+187,9 s (Stand Runde 6, gemessen 2026-12-26). Das liegt über dem 60-s-Ziel und über dem Plan-Bezug (+30 bis 90 s):
+der größte Teil der Mehrzeit sind echte WMI-Starts (je Lauf rund 1–2 s, ⚠ BAUCH)
+und Prozess-Starts der Abfragen; die Takte sind über die Test-Naht (der Auftrag
+übernimmt 0,2 s/0,08 s des Aufrufers) schon verkürzt. Zuvor (E8): 46 Tests in 66,7 s
+ (E8 Runde 3; die 5 neuen Fälle zusammen 1,3 s;
 zuvor 41 Tests in 58,9 s in E8 Runde 2, 40 Tests in 53,4 s in E8 und 43
 Tests in 62,6 s in E1c; ⚠ BAUCH um das 60-s-Ziel; Vergleichslauf 27–43 s für
 vier Szenarien).

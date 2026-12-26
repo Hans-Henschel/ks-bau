@@ -7,6 +7,8 @@ ist. Kein Produkt-Timer; die echten Konstanten 5 s / 300 s pinnt
 test_produktwerte_takt_und_lebenszeichen.
 V5: Nachbardatei/Lastprobe bleibt dem Delegator; Auftrag erlaubt nur diese Datei.
 Vorab gefangene Fehler T1-T18: siehe TESTLISTE; kein vorhandener Bauplatz-Test.
+E9 (T23-T58, Lauf-Huelle): tests/test_bauplatz_lauf.py; die gemeinsamen Helfer (Welt,
+RUNNER-Familie, until, acquired) bleiben hier und werden von dort importiert.
 E1c (Beispiel 15, Befund 196): freigeben --fuer <B> --erzwingen --grund loeschte
 bisher den Warteplatz einer fremden lebenden Sitzung; jetzt Exit 2 mit Hinweis,
 nur --warteplatz loest ihn (Ereignis erzwungen mit Vermerk Warteplatz, Zeile).
@@ -132,6 +134,55 @@ b._kommentar_senden = send
 sys.exit(b.main(json.loads(sys.argv[4])))
 '''
 
+# E9: Aufrufer mit ExitProcess (grosse Exit-Codes, z. B. 0xC0000005, kommen
+# unverfaelscht an) und Test-Naht fuer die Huelle: ohne Umgebungsvariable startet
+# `laufen` die echte WMI-Huelle; KS_T_HUELLEPATCH startet die Huelle als normalen
+# Unterprozess mit einem Patch-Skript (Seams in bauplatz_lauf), KS_T_KEINE_HUELLE
+# startet gar keine (Startbeleg-Kappe, verkuerzt auf KS_T_KAPPE Sekunden).
+EXIT_RUNNER = RUNNER.replace('sys.exit(b.main(json.loads(sys.argv[4])))', """
+# V3-Abweichung (E9 Runde 4): Folge-Takt des Rufers 0,05 s statt 0,25 s. Er ist reiner Takt, mit
+# dem der Rufer ende.json abfragt (nur Datei-Stat); jeder laufen-/nachsehen-Aufruf endet im Mittel
+# 0,1 s frueher, ueber alle E9-Tests einige Sekunden, ohne dass eine Pruefung etwas anderes
+# sieht. Der Produktwert 0,25 s steht in bauplatz_lauf; kein Produkt-Timer.
+import bauplatz_lauf as _L0
+_L0.FOLGE_TAKT_S = 0.05
+b._exit(b.main(json.loads(sys.argv[4])))""")
+PATCH_RUNNER = EXIT_RUNNER.replace('b._exit(b.main(', """
+import bauplatz_lauf as L
+L.START_BELEG_KAPPE_S = float(os.environ.get('KS_T_KAPPE', L.START_BELEG_KAPPE_S))
+# V3-Abweichung (E9 Runde 3): Abbruch-Frist des Rufers auf Test-Mass; Produktwert 15 s (Quelle und
+# Konsequenz am Wert in bauplatz_lauf), sonst waere jeder Hart-Beenden-Test 15 s lang.
+if os.environ.get('KS_T_ABBRUCH_FRIST'):
+    L.ABBRUCH_FRIST_S = float(os.environ['KS_T_ABBRUCH_FRIST'])
+if os.environ.get('KS_T_RUFERPATCH'):
+    exec(open(os.environ['KS_T_RUFERPATCH']).read())
+if os.environ.get('KS_T_KEINE_HUELLE'):
+    L._starte_huelle = lambda lauf: None
+elif os.environ.get('KS_T_HUELLEPATCH'):
+    def eigene_huelle(lauf):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import bauplatz as b, bauplatz_lauf as L; "
+                "import os, json; exec(open(sys.argv[3]).read()); b._exit(L.huelle_main(sys.argv[2]))")
+        subprocess.Popen([sys.executable, '-c', code, sys.argv[1], str(lauf),
+                          os.environ['KS_T_HUELLEPATCH']], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+    L._starte_huelle = eigene_huelle
+    if os.environ.get('KS_T_START_FEHLER'):
+        _echt = L._starte_huelle
+        def _mit_fehler(lauf):
+            _echt(lauf)
+            while not os.path.exists(os.environ['KS_T_START_FEHLER']):
+                time.sleep(.02)
+            raise L.StartFehler('WMI-Start simuliert (Fehler nach dem Anlegen der Huelle)')
+        L._starte_huelle = _mit_fehler
+b._exit(b.main(""")
+assert PATCH_RUNNER != EXIT_RUNNER
+# Unterbrechung nach dem Stand (Beispiel 29): _belegen bricht sofort ab.
+INTR_RUNNER = RUNNER.replace(
+    'sys.exit(b.main(json.loads(sys.argv[4])))',
+    'b._belegen = lambda *a: (_ for _ in ()).throw(KeyboardInterrupt())\n'
+    'sys.exit(b.main(json.loads(sys.argv[4])))')
+assert INTR_RUNNER != RUNNER
+
 
 def _lesen_text(path, *, fehlt_ok=False):
     # Audit Runde 1 (Rand): das Produkt tauscht zustand.json und ereignisse.jsonl
@@ -152,13 +203,25 @@ def _lesen_text(path, *, fehlt_ok=False):
             time.sleep(.005)
 
 
-def until(fn, message):
+def until(fn, message, beobachte=None):
     # 10 s Test-Deckel (H2/H6), kein Ablauf-Timer fuer Belegungen.
+    # beobachte: der laufen-Aufruf (Popen), dessen Fehler-Ende die Bedingung unerreichbar macht.
+    # Ist er schon mit Exit != 0 zu Ende und die Bedingung (nach einer letzten Pruefung, weil
+    # sie zwischen beiden Blicken eintreten kann) nicht da, bricht der Test sofort mit seiner
+    # Ausgabe ab, statt die 10 s auszusitzen. Kein Skip, kein Versions-Schalter: auf dem Kopf
+    # gilt dieselbe Pruefung, sie ist dort nur schneller.
     end = time.monotonic() + 10
     while time.monotonic() < end:
         value = fn()
         if value:
             return value
+        if beobachte is not None and beobachte.poll() not in (None, 0):
+            value = fn()
+            if value:
+                return value
+            out, err = beobachte.communicate(timeout=10)
+            pytest.fail(f'{message} - beobachteter Aufruf endete vorher mit Exit '
+                        f'{beobachte.returncode}: {out!r} {err!r}')
         time.sleep(.01)
     pytest.fail(message)
 
@@ -169,6 +232,7 @@ class Welt:
         self.store = path / 'ablage'
         self.sent = path / 'versand.jsonl'
         self.processes = []
+        self.fremd = []  # (PID, Startzeit) selbst gestarteter Hilfsprozesse des Tests
 
     def session(self):
         p = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'],
@@ -177,16 +241,21 @@ class Welt:
         self.processes.append(p)  # Popen haelt den Prozessgriff bis zum Teardown.
         return p
 
-    def start(self, session, *args, ticket=4567, send='ok', names=None, runner=None):
-        env = dict(os.environ, KS_BAUPLATZ_TEST_DIR=str(self.store))
+    def start(self, session, *args, ticket=4567, send='ok', names=None, runner=None,
+              cwd=None, env_extra=None):
+        env = dict(os.environ, KS_BAUPLATZ_TEST_DIR=str(self.store), **(env_extra or {}))
         if names is None:
             names = {str(session.pid): 'claude.exe'} if session else {}
-        argv = list(args) + ['--ticket', str(ticket)]
+        if '--' in args:  # E9: --ticket gehoert vor das "--" von laufen
+            i = args.index('--')
+            argv = list(args[:i]) + ['--ticket', str(ticket)] + list(args[i:])
+        else:
+            argv = list(args) + ['--ticket', str(ticket)]
         p = subprocess.Popen([sys.executable, '-c', runner or RUNNER,
                               str(ROOT / 'scripts'), json.dumps(names),
                               str(self.sent) if send == 'ok' else send,
                               json.dumps(argv), runner or RUNNER],
-                             cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                             cwd=cwd or ROOT, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, encoding='utf-8', **verborgen_kwargs())
         self.processes.append(p)
@@ -242,8 +311,90 @@ class Welt:
         p.wait(timeout=10)
         assert p.poll() is not None
 
+    # ---- E9: Laeufe -------------------------------------------------------
+    @property
+    def laeufe(self):
+        return self.path / 'ablage_laeufe'
+
+    def lauf(self, session, stelle, *befehl, ticket=4567, env=('KS_BAUPLATZ_TEST_DIR',),
+             runner=None, opts=(), **kw):
+        args = ['laufen', stelle, '--ohne-zeile']
+        for name in env:
+            args += ['--env', name]
+        # E9 Runde 3 (cr-5): im Ticket-Ordner gilt dessen Nummer, ein abweichendes --ticket wird
+        # abgelehnt; die Tests laufen darum ausserhalb eines Ticket-Ordners (Test-Ordner).
+        kw.setdefault('cwd', self.path)
+        return self.start(session, *args, *opts, '--', *befehl, ticket=ticket,
+                          runner=runner or EXIT_RUNNER, **kw)
+
+    def lauf_ids(self):
+        return sorted(d.name for d in self.laeufe.iterdir()) if self.laeufe.exists() else []
+
+    def lauf_starten(self, session, stelle, code, **kw):
+        vorher = self.lauf_ids()
+        p = self.lauf(session, stelle, sys.executable, '-c', code, **kw)
+        lid = until(lambda: next((i for i in self.lauf_ids() if i not in vorher), None),
+                    'Lauf-Ordner fehlt', beobachte=p)
+        return p, lid
+
+    def lauf_log(self, lid):
+        return _lesen_text(self.laeufe / lid / 'ausgabe.log', fehlt_ok=True) or ''
+
+    def ende(self, lid):
+        text = _lesen_text(self.laeufe / lid / 'ende.json', fehlt_ok=True)
+        return json.loads(text) if text else None
+
+    def huelle_ident(self, lid):
+        return until(lambda: (json.loads(t) if (t := _lesen_text(
+            self.laeufe / lid / 'huelle.json', fehlt_ok=True)) else None), 'huelle.json fehlt')
+
+    def merke(self, pid):
+        self.fremd.append((pid, psutil.Process(pid).create_time()))
+
+    def tot(self, pid):
+        # Prozess weg oder PID neu vergeben (Startzeit abweichend).
+        ident = next((i for i in self.fremd if i[0] == pid), None)
+        try:
+            q = psutil.Process(pid)
+        except psutil.NoSuchProcess:
+            return True
+        return ident is not None and abs(q.create_time() - ident[1]) > .01
+
+    def kill_huelle(self, lid):
+        h = self.huelle_ident(lid)
+        subprocess.run(['taskkill', '/F', '/PID', str(h['pid'])], check=False, capture_output=True,
+                       **verborgen_kwargs())
+        until(lambda: not self._lebt_noch(h), 'Huelle lebt noch')
+
+    @staticmethod
+    def _lebt_noch(ident):
+        try:
+            return abs(psutil.Process(ident['pid']).create_time() - ident['start']) < .01
+        except psutil.NoSuchProcess:
+            return False
+
+    def _toeten(self, pid, start):
+        try:
+            q = psutil.Process(pid)
+            if abs(q.create_time() - start) < .01:
+                q.kill()
+        except psutil.Error:
+            pass
+
     def close(self):
         (self.path / 'netz-frei').touch()
+        # Nur eigene Huellen (Lauf-Ordner dieses Tests) und selbst gestartete
+        # Prozesse (PID + Startzeit) beenden; die Huelle zuerst, damit ihr Job
+        # den Befehlsbaum mitnimmt.
+        if self.laeufe.exists():
+            for f in self.laeufe.glob('*/huelle.json'):
+                try:
+                    h = json.loads(f.read_text(encoding='utf-8'))
+                    self._toeten(h['pid'], h['start'])
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
+        for pid, start in self.fremd:
+            self._toeten(pid, start)
         for p in reversed(self.processes):
             if p.poll() is None:
                 p.kill()
