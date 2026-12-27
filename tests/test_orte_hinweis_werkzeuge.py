@@ -715,7 +715,7 @@ def test_pi_pfad_wie_pi_aufgeloest(tmp_path):
     Nur die an Python uebergebenen Pfade messen; niemals echte Wurzeln beschreiben.
     """
     drive = tmp_path.drive[0].lower() if tmp_path.drive else "d"
-    pfade = ["neu", "@neu", "~/neu", "@~/neu", "mit\u202fplatz",
+    pfade = ["neu", "@neu", "~/neu", "@~/neu", "mit\u202fplatz",  # benutzerpfad-ok: nur Textvergleich der Pfad-Aufloesung, kein Dateizugriff
              f"/{drive}/probe/neu", f"/mnt/{drive}/probe/neu", f"/cygdrive/{drive}/probe/neu",
              (tmp_path / "url-probe").as_uri()]
     actions = []
@@ -729,7 +729,7 @@ def test_pi_pfad_wie_pi_aufgeloest(tmp_path):
     actions.append({"name": "context", "event": {"messages": []}})
     aus = node_lauf(tmp_path, "pi", actions)
     erwartet = [str(tmp_path / "neu"), str(tmp_path / "neu"),
-                str(Path.home() / "neu"), str(Path.home() / "neu"), str(tmp_path / "mit platz")]
+                str(Path.home() / "neu"), str(Path.home() / "neu"), str(tmp_path / "mit platz")]  # benutzerpfad-ok: nur Textvergleich der Pfad-Aufloesung, kein Dateizugriff
     erwartet += ([str(Path(f"{drive.upper()}:/probe/neu"))] * 3 if os.name == "nt"
                  else [f"/{drive}/probe/neu", f"/mnt/{drive}/probe/neu", f"/cygdrive/{drive}/probe/neu"])
     erwartet += [str(tmp_path / "url-probe")]
