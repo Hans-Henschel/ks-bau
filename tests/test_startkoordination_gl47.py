@@ -90,6 +90,9 @@ def umg(tmp_path, monkeypatch):
     for name in ("KS_START_KOORDINATION", "KS_START_VORRANG", "RUNNER_NAME"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sk, "_export_aus_gemeldet", False)
+    # Das Produkt meldet eine unbekannte Startart je Prozess nur einmal (gewollt). Ohne frisches Gedaechtnis
+    # haengt die erwartete Meldung davon ab, welche Tests vorher im selben Prozess liefen.
+    monkeypatch.setattr(sk, "_UNBEKANNT_GEMELDET", set())
     return SimpleNamespace(zustand=zustand, export=export, tmp=tmp_path)
 
 
