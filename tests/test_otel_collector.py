@@ -158,6 +158,7 @@ def test_yaml_gueltig_und_nur_traces_pipeline():
     assert "otlphttp/langsmith" not in doc["exporters"]
     erwartet = {
         "traces/langfuse": [
+            "filter/auto_freigabe",
             "attributes/gen_ai", "attributes/ks", "transform/ks_resource",
             "transform/huelle", "transform/baum", "transform/waise",
             "attributes/langfuse_ks", "transform/opencode_kosten",
@@ -1094,6 +1095,131 @@ def test_rechner_kennung_kommt_an(collector_exe, tmp_path):
     assert ressourcen["mit-sender-host"].get("host.name") == rechner, (
         "Sender-Wert nicht durch den Rechner-Namen ersetzt: %r" % ressourcen["mit-sender-host"])
     assert ressourcen["mit-sender-host"]["host.name"] != "SENDER-WERT"
+
+
+# --- 6c: E8 (#3583) — automatische Freigaben nicht nach Langfuse ------------ #
+
+def test_auto_freigabe_filter_hat_genau_die_eine_bedingung():
+    """Faengt eine verbreiterte Bedingung (etwa ohne `source`) oder eine zweite;
+    ob der Sammler sie so auswertet, prueft der Test darunter."""
+    block = DOC["processors"]["filter/auto_freigabe"]
+    assert block == {
+        "error_mode": "ignore",
+        "trace_conditions": [
+            ('span.name == "claude_code.tool.blocked_on_user" and '
+             'span.attributes["decision"] == "accept" and '
+             'span.attributes["source"] == "config"')],
+    }
+
+
+@pytest.mark.nur_lokal("Collector im Benutzerprofil; KS_OTELCOL_EXE bleibt Ausweg")
+def test_auto_freigabe_wird_verworfen_alles_andere_kommt_an(collector_exe, tmp_path):
+    """Echter Sammler, Attrappen-Empfaenger: genau der automatisch erlaubte
+    Eintrag fehlt am Ziel, alle anderen kommen mit ihrer Eltern-Kennung an.
+    Alle Eintraege gehen in EINER Anfrage raus: sind die erwarteten da, kann der
+    verworfene nicht mehr nachkommen."""
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+        ExportTraceServiceRequest,
+    )
+
+    reserviert = [socket.socket() for _ in range(3)]
+    try:
+        for sock in reserviert:
+            sock.bind(("127.0.0.1", 0))
+        grpc, http, ziel = [s.getsockname()[1] for s in reserviert]
+    finally:
+        for sock in reserviert:
+            sock.close()
+
+    doc = _config()
+    doc["extensions"]["file_storage/spur_puffer"]["directory"] = str(tmp_path / "puffer")
+    proto = doc["receivers"]["otlp"]["protocols"]
+    proto["grpc"]["endpoint"] = "127.0.0.1:%d" % grpc
+    proto["http"]["endpoint"] = "127.0.0.1:%d" % http
+    doc["service"]["telemetry"]["metrics"] = {"level": "none"}
+    doc["exporters"]["otlphttp/langfuse"]["endpoint"] = "http://127.0.0.1:%d/api/public/otel" % ziel
+    config = tmp_path / "collector.yaml"
+    config.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    env = os.environ.copy()
+    env["LF_BASIC"] = "ATTRAPPE"
+    log = tmp_path / "collector.log"
+
+    warten = "claude_code.tool.blocked_on_user"
+    wurzel, werkzeug = "%016x" % 99, "%016x" % 1
+    # (Kennung, Name, Merkmale, Eltern-Kennung)
+    verworfen = ("%016x" % 2, warten, {"decision": "accept", "source": "config"}, werkzeug)
+    bleibt = [
+        (werkzeug, "claude_code.tool", {}, wurzel),
+        ("%016x" % 3, warten, {"decision": "accept", "source": "hook"}, werkzeug),
+        ("%016x" % 4, warten, {"decision": "accept", "source": "user_temporary"}, werkzeug),
+        ("%016x" % 5, warten, {"decision": "reject", "source": "config"}, werkzeug),
+        ("%016x" % 6, warten, {"source": "config"}, werkzeug),
+        ("%016x" % 7, "claude_code.tool.execution", {}, werkzeug),
+        ("%016x" % 8, "fremd.name", {"decision": "accept", "source": "config"}, werkzeug),
+    ]
+    erhalten = {}  # Kennung -> (Name, Eltern-Kennung)
+
+    class Empfaenger(BaseHTTPRequestHandler):
+        def do_POST(self):
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.headers.get("Content-Encoding") == "gzip":
+                data = gzip.decompress(data)
+            request = ExportTraceServiceRequest.FromString(data)
+            for resource in request.resource_spans:
+                for scope in resource.scope_spans:
+                    for span in scope.spans:
+                        erhalten[span.span_id.hex()] = (span.name, span.parent_span_id.hex())
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    def warte(predicate, meldung, prozess):
+        ende = time.monotonic() + 60
+        while time.monotonic() < ende:
+            if predicate():
+                return
+            if prozess.poll() is not None:
+                break
+            time.sleep(0.1)
+        pytest.fail(meldung + "\n" + log.read_text(encoding="utf-8", errors="replace"))
+
+    server = ThreadingHTTPServer(("127.0.0.1", ziel), Empfaenger)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    prozess = None
+    with log.open("w", encoding="utf-8") as ausgabe:
+        try:
+            prozess = subprocess.Popen([str(collector_exe), "--config", str(config)],
+                                       stdin=subprocess.DEVNULL, stdout=ausgabe,
+                                       stderr=subprocess.STDOUT, env=env,
+                                       **verborgen_kwargs())
+            warte(lambda: oc.erreichbar("127.0.0.1", http, timeout=0.1),
+                  "Sammler startete nicht", prozess)
+            spans = [{
+                "traceId": "%032x" % 1, "spanId": kennung, "parentSpanId": eltern,
+                "name": name, "startTimeUnixNano": "1700000000000000000",
+                "endTimeUnixNano": "1700000000000000001",
+                "attributes": [{"key": k, "value": {"stringValue": v}}
+                               for k, v in merkmale.items()],
+            } for kennung, name, merkmale, eltern in [verworfen] + bleibt]
+            body = {"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]}
+            req = urllib.request.Request("http://127.0.0.1:%d/v1/traces" % http,
+                json.dumps(body).encode(), {"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=5) as response:
+                assert response.status == 200
+            warte(lambda: {e[0] for e in bleibt} <= set(erhalten),
+                  "Nicht alle bleibenden Eintraege angekommen: %r" % erhalten, prozess)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=10)
+            if prozess is not None and prozess.poll() is None:
+                prozess.kill()
+                prozess.wait(timeout=10)
+
+    assert erhalten == {kennung: (name, eltern) for kennung, name, _, eltern in bleibt}
 
 
 # --- 7: E1B-2 — ensure, Erreichbarkeits-Pruefung, Adapter-Warnung ----------- #
