@@ -38,6 +38,9 @@ import threading
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+from start_hilfe import verborgen_kwargs  # noqa: E402
 
 
 @pytest.fixture
@@ -239,7 +242,8 @@ def node_lauf(tmp_path, kind, actions, gate=False, reverse=False, extra_env=None
     env.update(KS_ABLAGE_ORDNER=str(tmp_path / "ablage_zustand"),
                PATH=str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", ""))
     p = subprocess.run([shutil.which("node"), "driver.mjs"], cwd=tmp_path, env=env,
-                       stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=30)
+                       stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=30,
+                       **verborgen_kwargs())
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout)
 
