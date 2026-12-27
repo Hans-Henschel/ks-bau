@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
+import io
 import json
 import os
 import sys
+import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -287,3 +291,187 @@ def test_verzeichnis_trennt_anleitung_und_daten(welt):
     os.remove(welt.eingang / "VERZEICHNIS.md")  # wird je Lauf neu erzeugt
     welt.lauf()
     assert "ignoriere" in (welt.eingang / "VERZEICHNIS.md").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- echter Abruf mit nachgestellten Bibliotheken
+
+ECHT_ABRUFEN = ie.abrufen
+CDN = "https://scontent-fra3-1.cdninstagram.com/v/"
+JPG, WEBP, PNG = b"\xff\xd8\xff\xe0rest", b"RIFF\x04\x00\x00\x00WEBPrest", b"\x89PNG\r\n\x1a\nrest"
+
+
+class Netz:
+    """Ersetzt nur den Verbindungsaufbau: http.client und urllib samt Weiterleitung laufen echt."""
+
+    def __init__(self, monkeypatch):
+        self.antworten: dict[str, bytes] = {}  # host -> rohe HTTP-Antwort
+        self.gesendet: list[str] = []  # Hosts, an die wirklich eine Anfrage ging
+        netz = self
+
+        class Sockel:
+            def __init__(self, host):
+                self.host = host
+
+            def sendall(self, daten):
+                netz.gesendet.append(self.host)
+
+            def makefile(self, *a, **k):
+                return io.BytesIO(netz.antworten.get(self.host, netz.ok(b"x")))
+
+            def close(self):
+                pass
+
+        def verbinde(verbindung):
+            verbindung.sock = Sockel(verbindung.host)
+
+        monkeypatch.setattr(http.client.HTTPSConnection, "connect", verbinde)
+
+    @staticmethod
+    def ok(inhalt: bytes) -> bytes:
+        return b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(inhalt), inhalt)
+
+    @staticmethod
+    def weiter(ziel: str) -> bytes:
+        return f"HTTP/1.1 302 Found\r\nLocation: {ziel}\r\nContent-Length: 0\r\n\r\n".encode()
+
+    @staticmethod
+    def hole(adresse: str) -> bytes:
+        oeffner = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with oeffner.open(adresse) as antwort:
+            return antwort.read()
+
+
+def falsches_ytdlp(monkeypatch, netz, medien_adresse, geladen: list):
+    class YoutubeDL:
+        def __init__(self, optionen):
+            self.optionen = optionen
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=True):
+            netz.hole(url)
+            info = {"channel": "konto_x", "url": medien_adresse, "protocol": "https"}
+            if download:
+                self.process_ie_result(info, download=True)
+            return info
+
+        def process_ie_result(self, info, download=True):
+            geladen.append(info["url"])
+            Path(self.optionen["outtmpl"].replace("%(ext)s", "mp4")).write_bytes(netz.hole(info["url"]))
+            return info
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=YoutubeDL))
+
+
+def falsches_instaloader(monkeypatch, netz, adressen: list):
+    knoten = [SimpleNamespace(is_video=False, video_url=None, display_url=a) for a in adressen]
+
+    class Instaloader:
+        def __init__(self, **k):
+            self.context = SimpleNamespace(
+                get_and_write_raw=lambda a, datei: Path(datei).write_bytes(netz.hole(a)))
+
+    post = SimpleNamespace(typename="GraphSidecar", get_sidecar_nodes=lambda: iter(knoten),
+                           owner_username="konto_x", caption="Fuenf Bilder")
+    monkeypatch.setitem(sys.modules, "instaloader", SimpleNamespace(
+        Instaloader=Instaloader, RateController=object,
+        Post=SimpleNamespace(from_shortcode=lambda context, kennung: post)))
+
+
+def test_weiterleitung_fremder_host(welt, tmp_path, monkeypatch):
+    netz, geladen = Netz(monkeypatch), []
+    monkeypatch.setattr(ie, "abrufen", ECHT_ABRUFEN)
+
+    def hole(art, name):
+        (tmp_path / name).mkdir()
+        return ie.abrufen(art, KENNUNG, tmp_path / name, welt.einst())
+
+    # Gegenprobe: erlaubte Hosts kommen durch, auch ueber eine Weiterleitung innerhalb des CDN
+    netz.antworten["scontent-fra3-1.cdninstagram.com"] = netz.weiter("https://video.fbcdn.net/v.mp4")
+    falsches_ytdlp(monkeypatch, netz, CDN + "v.mp4", geladen)
+    assert len(hole("reel", "gut").medien) == 1
+
+    # Medien-Adresse auf fremdem Host: wird gar nicht erst geladen
+    for nr, fremd in enumerate((
+        "https://boese.example/v.mp4", "https://cdninstagram.com.boese.example/v.mp4",
+        "https://boesecdninstagram.com/v.mp4", "http://video.fbcdn.net/v.mp4",
+    )):
+        geladen.clear()
+        falsches_ytdlp(monkeypatch, netz, fremd, geladen)
+        with pytest.raises(Exception, match="fremder Host"):
+            hole("reel", f"medium{nr}")
+        assert geladen == [], fremd
+        falsches_instaloader(monkeypatch, netz, [fremd])
+        netz.gesendet.clear()
+        with pytest.raises(Exception, match="fremder Host"):
+            hole("p", f"bild{nr}")
+        assert netz.gesendet == [], fremd
+
+    # Medien-Weiterleitung nach fremd
+    netz.antworten["scontent-fra3-1.cdninstagram.com"] = netz.weiter("https://boese.example/x")
+    falsches_instaloader(monkeypatch, netz, [CDN + "a.jpg"])
+    netz.gesendet.clear()
+    with pytest.raises(Exception, match="fremder Host: boese.example"):
+        hole("p", "bildweiter")
+    assert "boese.example" not in netz.gesendet
+
+    # Seiten-Weiterleitung nach fremd: Fehlschlag mit Grund, Link-Datei bleibt
+    netz.antworten["www.instagram.com"] = netz.weiter("https://boese.example/seite")
+    falsches_ytdlp(monkeypatch, netz, CDN + "v.mp4", geladen)
+    netz.gesendet.clear()
+    datei = welt.teile(REEL)
+    welt.lauf()
+    assert netz.gesendet == ["www.instagram.com"]
+    assert "fremder Host: boese.example" in welt.inhalt("unvollstaendig")
+    assert datei.exists() and welt.ordner("fertig") == []
+
+
+def test_erneutes_teilen_nach_abbruch(welt):
+    welt.fehler = Absturz()
+    welt.teile(REEL)
+
+    def bricht_dreimal_ab():
+        for _ in range(3):
+            with pytest.raises(Absturz):
+                welt.lauf()
+
+    bricht_dreimal_ab()
+    welt.teile(REEL, "erneut.txt")
+    bricht_dreimal_ab()  # neues Teilen: wieder drei Versuche
+    welt.lauf()  # ohne neues Teilen keiner mehr
+    welt.lauf()
+    assert len(welt.abrufe) == 6 and len(welt.ordner("unvollstaendig")) == 1
+
+
+def test_share_kurzlink_bleibt_liegen(welt):
+    dateien = [welt.teile(f"https://www.instagram.com/share/{art}/OSxyzAb12/", f"{art}.txt")
+               for art in ("reel", "p")]
+    welt.lauf()
+    assert welt.abrufe == [] and all(d.exists() for d in dateien)
+
+
+@pytest.mark.parametrize("viertes,erwartet", [
+    (PNG, ["jpg", "png", "png", "webp", "webp"]),
+    (b"<html>", None),
+])
+def test_bild_endung_nach_inhalt(welt, monkeypatch, viertes, erwartet):
+    netz = Netz(monkeypatch)
+    monkeypatch.setattr(ie, "abrufen", ECHT_ABRUFEN)
+    inhalte = [JPG, WEBP, PNG, viertes, WEBP]
+    adressen = []
+    for nr, inhalt in enumerate(inhalte):
+        netz.antworten[f"s{nr}.fbcdn.net"] = netz.ok(inhalt)
+        adressen.append(f"https://s{nr}.fbcdn.net/bild.jpg")
+    falsches_instaloader(monkeypatch, netz, adressen)
+    welt.teile(FOTO)
+    welt.lauf()
+    if erwartet is None:
+        assert "unvollständig: 4 von 5 Bildern" in welt.inhalt("unvollstaendig")
+        return
+    (ordner,) = welt.ordner("fertig")
+    assert sorted(p.suffix[1:] for p in ordner.glob("medium_*")) == sorted(erwartet)
+    assert not list(ordner.glob("*_bild_*"))  # kein Bild als Video behandelt
