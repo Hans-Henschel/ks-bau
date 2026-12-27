@@ -276,7 +276,8 @@ def test_bremse_beendet_lauf(welt, meldung):
     welt.lauf()
     assert len(welt.abrufe) == 1 and welt.pausen == []
     zustand = json.loads((welt.lokal / "zustand.json").read_text(encoding="utf-8"))
-    assert [e["versuche"] for e in zustand["beitraege"].values()] == [1]
+    # Frueher [1]: eine Bremse zaehlt nicht mehr als Versuch (Sperrzeit statt Versuch).
+    assert [e["versuche"] for e in zustand["beitraege"].values()] == [0]
 
 
 def test_verzeichnis_trennt_anleitung_und_daten(welt):
@@ -331,6 +332,10 @@ class Netz:
         return b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(inhalt), inhalt)
 
     @staticmethod
+    def status(zeile: str) -> bytes:
+        return f"HTTP/1.1 {zeile}\r\nContent-Length: 0\r\n\r\n".encode()
+
+    @staticmethod
     def weiter(ziel: str) -> bytes:
         return f"HTTP/1.1 302 Found\r\nLocation: {ziel}\r\nContent-Length: 0\r\n\r\n".encode()
 
@@ -341,7 +346,7 @@ class Netz:
             return antwort.read()
 
 
-def falsches_ytdlp(monkeypatch, netz, medien_adresse, geladen: list):
+def falsches_ytdlp(monkeypatch, netz, medien_adresse, geladen: list, eintraege: int = 1):
     class YoutubeDL:
         def __init__(self, optionen):
             self.optionen = optionen
@@ -355,11 +360,15 @@ def falsches_ytdlp(monkeypatch, netz, medien_adresse, geladen: list):
         def extract_info(self, url, download=True):
             netz.hole(url)
             info = {"channel": "konto_x", "url": medien_adresse, "protocol": "https"}
+            if eintraege > 1:
+                info = {"channel": "konto_x", "entries": [dict(info) for _ in range(eintraege)]}
             if download:
                 self.process_ie_result(info, download=True)
             return info
 
         def process_ie_result(self, info, download=True):
+            if "entries" in info:  # wie yt-dlp: gleicher Name, nur der erste Eintrag landet
+                info = info["entries"][0]
             geladen.append(info["url"])
             Path(self.optionen["outtmpl"].replace("%(ext)s", "mp4")).write_bytes(netz.hole(info["url"]))
             return info
@@ -368,7 +377,8 @@ def falsches_ytdlp(monkeypatch, netz, medien_adresse, geladen: list):
 
 
 def falsches_instaloader(monkeypatch, netz, adressen: list):
-    knoten = [SimpleNamespace(is_video=False, video_url=None, display_url=a) for a in adressen]
+    knoten = [SimpleNamespace(is_video=str(a).endswith(".mp4"), video_url=a, display_url=a)
+              for a in adressen]
 
     class Instaloader:
         def __init__(self, **k):
@@ -475,3 +485,252 @@ def test_bild_endung_nach_inhalt(welt, monkeypatch, viertes, erwartet):
     (ordner,) = welt.ordner("fertig")
     assert sorted(p.suffix[1:] for p in ordner.glob("medium_*")) == sorted(erwartet)
     assert not list(ordner.glob("*_bild_*"))  # kein Bild als Video behandelt
+
+
+# ---------------------------------------------------------------- Pruefrunde 2
+
+FOTO_KENNUNG = "FoToFoTo123"
+
+
+def zustand_von(welt) -> dict:
+    return json.loads((welt.lokal / "zustand.json").read_text(encoding="utf-8"))
+
+
+def test_gesichertes_bleibt(welt):
+    welt.bilder = (4, 5)
+    welt.teile(FOTO)
+    welt.lauf()
+    welt.fehler = RuntimeError("Netz weg")
+    for stunden in (1, 24):
+        welt.jetzt += timedelta(hours=stunden)
+        welt.lauf()
+    assert len(welt.abrufe) == 3
+    text = welt.inhalt("unvollstaendig")
+    assert "Zweite Zeile" in text and "Kurztext: Erste Zeile" in text and "medium_04.jpg" in text
+    assert "4 von 5 Bildern" in text
+
+
+def test_dauer_der_bildspur(monkeypatch):
+    class Behaelter:
+        duration = 10_000_000
+        streams = SimpleNamespace(video=[SimpleNamespace(duration=900, time_base=0.01)])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=lambda _: Behaelter(), time_base=1_000_000))
+    assert ie.video_dauer(Path("v.mp4")) == pytest.approx(9.0)
+
+
+def test_neun_einzelbilder_reichen(welt, monkeypatch):
+    monkeypatch.setattr(ie, "einzelbilder", lambda v, n, e: welt._einzelbilder(v, 9, e))
+    welt.teile(REEL)
+    welt.lauf()
+    assert "Einzelbilder medium_01.mp4: 9 von 10" in welt.inhalt("fertig")
+
+
+def test_bremse_sperrzeit(welt):
+    welt.fehler = RuntimeError("429 Too Many Requests")
+    welt.teile(REEL)
+    welt.lauf()
+    welt.jetzt += timedelta(minutes=15)
+    welt.teile(FOTO, "b.txt")
+    welt.lauf()
+    assert len(welt.abrufe) == 1  # Sperrzeit: auch kein anderer Beitrag
+    welt.jetzt += timedelta(hours=6)
+    welt.lauf()
+    assert len(welt.abrufe) == 2
+    for _ in range(20):  # bremst immer derselbe, endet es trotzdem
+        welt.jetzt += timedelta(hours=30)
+        welt.lauf()
+    assert welt.abrufe.count(KENNUNG) == 6 and welt.abrufe.count(FOTO_KENNUNG) == 6
+
+
+def test_ein_ordner_haelt_nicht_auf(welt, monkeypatch):
+    kaputt = welt.eingang / "unvollstaendig" / f"2026-01-01_x_{KENNUNG}"
+    kaputt.mkdir(parents=True)
+    (kaputt / "inhalt.md").write_text("x", encoding="utf-8")
+    echt = ie.kopfdaten
+
+    def gesperrt(ordner):
+        if ordner == kaputt:
+            raise PermissionError("gesperrt")
+        return echt(ordner)
+
+    monkeypatch.setattr(ie, "kopfdaten", gesperrt)
+    welt.teile(REEL, "a.txt")
+    welt.teile(FOTO, "b.txt")
+    welt.lauf()
+    assert welt.abrufe == [FOTO_KENNUNG] and len(welt.ordner("fertig")) == 1
+    assert "nicht lesbar" in (welt.lokal / "protokoll.log").read_text(encoding="utf-8")
+    assert kaputt.name in (welt.eingang / "VERZEICHNIS.md").read_text(encoding="utf-8")
+
+
+def test_verschieben_gesperrt(welt, monkeypatch):
+    welt.bilder = (4, 5)
+    datei = welt.teile(FOTO)
+    welt.lauf()
+    echt = Path.rename
+
+    def gesperrt(quelle, ziel):
+        if Path(ziel).parent.name == "fertig":
+            raise PermissionError("gesperrt")
+        return echt(quelle, ziel)
+
+    monkeypatch.setattr(Path, "rename", gesperrt)
+    welt.bilder = (5, 5)
+    welt.jetzt += timedelta(hours=1)
+    welt.lauf()
+    assert "medium_05.jpg" in welt.inhalt("unvollstaendig") and datei.exists()
+    assert FOTO_KENNUNG in (welt.eingang / "VERZEICHNIS.md").read_text(encoding="utf-8")
+    monkeypatch.setattr(Path, "rename", echt)
+    welt.lauf()
+    assert len(welt.abrufe) == 2 and len(welt.ordner("fertig")) == 1 and not datei.exists()
+
+
+def test_fertig_nie_zurueckgestuft(welt, monkeypatch):
+    echt, gebrochen = ie.Helfer.speichere, []
+
+    def einmal_gesperrt(helfer):
+        if welt.ordner("fertig") and not gebrochen:
+            gebrochen.append(1)
+            raise PermissionError("Virenscanner")
+        echt(helfer)
+
+    monkeypatch.setattr(ie.Helfer, "speichere", einmal_gesperrt)
+    welt.teile(REEL)
+    welt.lauf()
+    assert gebrochen and welt.ordner("unvollstaendig") == []
+    assert "Zweite Zeile" in welt.inhalt("fertig")
+
+
+@pytest.mark.parametrize("stelle", ["ton_zu_text", "einzelbilder"])
+def test_lokaler_fehler_behaelt_medien(welt, monkeypatch, stelle):
+    echt = getattr(ie, stelle)
+
+    def defekt(*a):
+        raise RuntimeError("Modell oder ffmpeg fehlt")
+
+    monkeypatch.setattr(ie, stelle, defekt)
+    welt.teile(REEL)
+    welt.lauf()
+    (ordner,) = welt.ordner("unvollstaendig")
+    assert (ordner / "medium_01.mp4").read_bytes() == b"video"
+    assert "Zweite Zeile" in welt.inhalt("unvollstaendig")
+    monkeypatch.setattr(ie, stelle, echt)
+    welt.fehler = RuntimeError("Beitrag inzwischen offline")  # Nachholen am Gesicherten
+    welt.jetzt += timedelta(hours=1)
+    welt.lauf()
+    text = welt.inhalt("fertig")
+    assert "Hallo Welt" in text and "medium_01_bild_10.jpg" in text and "Zweite Zeile" in text
+
+
+def test_kaputte_zustandsdatei(welt):
+    welt.lokal.mkdir()
+    (welt.lokal / "zustand.json").write_text("", encoding="utf-8")
+    welt.teile(REEL)
+    welt.lauf()
+    assert len(welt.ordner("fertig")) == 1
+    assert (welt.lokal / "zustand_defekt.json").is_file()
+    assert "kaputt" in (welt.lokal / "protokoll.log").read_text(encoding="utf-8")
+
+
+def test_zweiter_lauf_endet(welt, monkeypatch):
+    echt = ie.abrufen
+
+    def waehrenddessen(*a):
+        monkeypatch.setattr(ie, "abrufen", echt)
+        assert welt.lauf() == 0  # zweiter Lauf, waehrend der erste laedt
+        return echt(*a)
+
+    monkeypatch.setattr(ie, "abrufen", waehrenddessen)
+    welt.teile(REEL)
+    welt.lauf()
+    assert welt.abrufe == [KENNUNG] and len(welt.ordner("fertig")) == 1
+    welt.teile(FOTO, "b.txt")  # Sperre ist wieder frei
+    welt.lauf()
+    assert len(welt.abrufe) == 2
+
+
+@pytest.mark.parametrize("meldung,bremst", [
+    (("The webpage request was redirected to the login page. You have exceeded the rate-limit "
+      "for accessing posts anonymously. Use --cookies"), True),
+    ("Redirected to login page. Use --login or --load-cookies.", True),
+    ("This content is only available for registered users who follow this account", False),
+    ("Login required to access post AbCdEf12345.", False),
+])
+def test_bremswortlaut(meldung, bremst):
+    assert ie.ist_bremse(RuntimeError(meldung)) is bremst
+
+
+def test_medium_ohne_adresse(welt, monkeypatch):
+    netz = Netz(monkeypatch)
+    monkeypatch.setattr(ie, "abrufen", ECHT_ABRUFEN)
+    netz.antworten["scontent-fra3-1.cdninstagram.com"] = netz.ok(JPG)
+    falsches_instaloader(monkeypatch, netz, [CDN + "a.jpg", None])
+    welt.teile(FOTO)
+    welt.lauf()
+    text = welt.inhalt("unvollstaendig")
+    assert "1 von 2 Bildern" in text and "medium_01.jpg" in text and "Fuenf Bilder" in text
+    assert "fremder Host" not in text
+
+
+def test_mehrere_videos_hinter_reel(welt, monkeypatch):
+    netz = Netz(monkeypatch)
+    monkeypatch.setattr(ie, "abrufen", ECHT_ABRUFEN)
+    falsches_ytdlp(monkeypatch, netz, CDN + "v.mp4", [], eintraege=3)
+    falsches_instaloader(monkeypatch, netz, [CDN + f"{n}.mp4" for n in range(3)])
+    welt.teile(REEL)
+    welt.lauf()
+    (ordner,) = welt.ordner("fertig")
+    assert [p.name for p in sorted(ordner.glob("*.mp4"))] == [f"medium_0{n}.mp4" for n in (1, 2, 3)]
+
+
+def test_mehrere_links_in_einer_datei(welt):
+    welt.bilder = (4, 5)
+    datei = welt.teile(f"{REEL}\n{FOTO}\n")
+    welt.lauf()
+    assert sorted(welt.abrufe) == sorted([KENNUNG, FOTO_KENNUNG])
+    assert datei.exists() and len(welt.ordner("fertig")) == 1
+    welt.bilder = (5, 5)
+    welt.jetzt += timedelta(hours=1)
+    welt.lauf()
+    assert not datei.exists() and len(welt.ordner("fertig")) == 2
+    assert len(list(welt.eingang.glob("fertig/*/link_link.txt"))) == 1
+
+
+def test_sperre_an_einem_medium(welt, monkeypatch):
+    netz = Netz(monkeypatch)
+    monkeypatch.setattr(ie, "abrufen", ECHT_ABRUFEN)
+    netz.antworten["a.fbcdn.net"] = netz.ok(JPG)
+    netz.antworten["b.fbcdn.net"] = netz.status("403 Forbidden")
+    netz.antworten["c.fbcdn.net"] = netz.ok(JPG)
+    adressen = [f"https://{h}.fbcdn.net/x.jpg" for h in "abc"]
+    falsches_instaloader(monkeypatch, netz, adressen)
+    welt.teile(FOTO)
+    welt.lauf()
+    assert "2 von 3 Bildern" in welt.inhalt("unvollstaendig")
+    assert "gebremst_bis" not in zustand_von(welt)
+
+    # 429 mitten im Beitrag: Bremse, aber das schon Geladene bleibt
+    netz.antworten["a.fbcdn.net"] = netz.ok(JPG)
+    netz.antworten["b.fbcdn.net"] = netz.status("429 Too Many Requests")
+    falsches_instaloader(monkeypatch, netz, adressen)
+    welt.teile("https://www.instagram.com/p/ZwEiTeR12345/", "z.txt")
+    welt.lauf()
+    (zweiter,) = welt.eingang.glob("unvollstaendig/*ZwEiTeR12345")
+    assert (zweiter / "medium_01.jpg").is_file() and "gebremst_bis" in zustand_von(welt)
+
+
+def test_sperre_am_video_nutzt_ersatzweg(welt, monkeypatch):
+    netz = Netz(monkeypatch)
+    monkeypatch.setattr(ie, "abrufen", ECHT_ABRUFEN)
+    netz.antworten["v.fbcdn.net"] = netz.status("403 Forbidden")
+    falsches_ytdlp(monkeypatch, netz, "https://v.fbcdn.net/v.mp4", [])
+    falsches_instaloader(monkeypatch, netz, [CDN + "a.mp4"])
+    welt.teile(REEL)
+    welt.lauf()
+    assert len(welt.ordner("fertig")) == 1
