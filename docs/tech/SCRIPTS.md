@@ -1051,7 +1051,7 @@ nur meldend, Exit immer 0; Aufrufe, Grenzen und Rückweg in §15g der Detail-Dat
 
 ## Ideen-Eingang — `tools/ideen_eingang/ideen_eingang.py` *(IDEEN-EINGANG-01 W1, #5795)*
 
-**Zweck:** Link-Dateien (`.txt`, höchstens 4 KB, mit ganzem Instagram-Link) im Drive-Hauptordner oder in `Ideen-Eingang/` werden zu Beitrags-Ordnern `Ideen-Eingang/fertig/` bzw. `unvollstaendig/` (Video oder Bilder, 10 Einzelbilder je Video, Text, Ton als Text in `inhalt.md`); Übersicht `Ideen-Eingang/VERZEICHNIS.md`. Ohne Anmeldung und Cookies.
+**Zweck:** Link-Dateien (`.txt`, höchstens 4 KB, mit ganzem Instagram-Link) im Drive-Hauptordner oder in `Ideen-Eingang/` werden zu Beitrags-Ordnern `Ideen-Eingang/fertig/` bzw. `unvollstaendig/` (Video oder Bilder, 10 Einzelbilder je Video, Text, Ton als Text in `inhalt.md`); Übersicht `Ideen-Eingang/VERZEICHNIS.md`. Ohne Anmeldung und Cookies. Seiten samt Weiterleitungen nur von `instagram.com`, Medien nur von `*.cdninstagram.com`/`*.fbcdn.net` (sonst Fehlschlag mit Grund); Bild-Endung (jpg, png, webp) nach Inhalt.
 
 **Aufruf:** `python tools/ideen_eingang/ideen_eingang.py lauf [--probe] [--einstellung DATEI]` — ein Durchgang, dann Ende; `--probe` nennt nur, was geschähe. Auf einem anderen Rechner als `rechner` in `einstellung.json` tut er nichts (Exit 0). Exit 1: Drive-Pfad fehlt oder Lauf abgebrochen.
 
