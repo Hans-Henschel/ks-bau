@@ -3,11 +3,35 @@
 // bei block sofort zurueck. Helfer laden ks_gate.js ausdruecklich zuerst.
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 
 const PRUEFUNG = fileURLToPath(new URL("../../scripts/hooks/checks/orte_hinweis.py", import.meta.url));
 const NAMEN = {write: "Write", edit: "Edit", bash: "Bash", powershell: "PowerShell"};
 // 5000 ms, Quelle ks_gate.js / W-F-Brief. Ablauf/Startfehler: kein Hinweis, Durchlass.
 const TIMEOUT_MS = 5000;
+
+// Pi 1.4.0: tools/{write,edit}.js -> path-utils.js resolveToCwd() ->
+// utils/paths.js normalizePath()/resolvePath(). Keine privaten Paket-Imports:
+// dieselben Regeln am Anschluss, bevor Python den Pfad woertlich beurteilt.
+function resolveToCwd(input, cwd) {
+  const normalize = (value, toolPath = false) => {
+    let p = toolPath ? value.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ") : value;
+    if (toolPath && p.startsWith("@")) p = p.slice(1);
+    if (process.platform === "win32" && p.startsWith("/") && !p.startsWith("//") && !p.includes("\\")) {
+      const match = p.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
+      if (match) p = `${match[1].toUpperCase()}:\\${match[2]?.replaceAll("/", "\\") ?? ""}`;
+    }
+    if (p === "~") return homedir();
+    if (p.startsWith("~/") || (process.platform === "win32" && p.startsWith("~\\"))) {
+      return join(homedir(), p.slice(2));
+    }
+    if (/^file:\/\//.test(p)) return fileURLToPath(p);
+    return p;
+  };
+  const p = normalize(input, true);
+  return isAbsolute(p) ? resolve(p) : resolve(normalize(cwd), p);
+}
 
 export default function ksOrte(pi) {
   // Kandidaten je Aufruf: auch ein spaeterer Gate-Block darf keinen Text zustellen.
@@ -20,7 +44,7 @@ export default function ksOrte(pi) {
         if (!name) return undefined;
         const args = event.input || {};
         const eingabe = name === "Bash" || name === "PowerShell"
-          ? {command: args.command} : {file_path: args.path};
+          ? {command: args.command} : {file_path: resolveToCwd(args.path, ctx.cwd)};
         const text = execFileSync("python", [PRUEFUNG], {
           input: JSON.stringify({tool_name: name, tool_input: eingabe, cwd: ctx.cwd,
             session_id: ctx.sessionManager?.getSessionId?.()}),

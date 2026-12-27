@@ -162,6 +162,9 @@ def _check_bash(tool_input, cwd=None):
 # 5 s; Quelle: W-F-Brief / ks_gate.js (5000 ms). Folge: nur schon fertige Texte bei Ablauf,
 # das bereits gefaellte Gate-Urteil bleibt bestehen. Daemon wartet beim Prozessende nicht.
 ORTE_SEKUNDEN = 5
+# OpenCode: 5000 ms aussen minus Python-Start/Import und Ausgabe (S1 #5431).
+# 3 s innen: bereits fertige Texte verlassen den Prozess vor dessen Abschuss.
+ORTE_DIREKT_SEKUNDEN = 3
 
 
 def _orte_aufrufe(payload, shell=None):
@@ -185,13 +188,14 @@ def _orte_aufrufe(payload, shell=None):
     return []
 
 
-def _orte_hinweis(payload, shell=None):
+def _orte_hinweis(payload, shell=None, sekunden=None):
     """Getrennter fail-open-Teil; auch Import, SystemExit und falsche Formen sind still.
 
     Im Gate-Prozess, aber mit begrenztem Warten. Ein defekter haengender Kern darf
     dessen Erlauben nicht aufhalten; fertige Teiltexte bleiben bei Ablauf erhalten.
     Spaete Ergebnisse und weitere Dateien nach Ablauf werden nicht mehr angenommen.
     """
+    sekunden = ORTE_SEKUNDEN if sekunden is None else sekunden
     texte = []
     schloss = threading.Lock()
     beendet = threading.Event()
@@ -219,7 +223,7 @@ def _orte_hinweis(payload, shell=None):
             return None
         lauf = threading.Thread(target=pruefen, daemon=True)
         lauf.start()
-        lauf.join(ORTE_SEKUNDEN)
+        lauf.join(sekunden)
         with schloss:
             beendet.set()
             if not texte:
@@ -227,7 +231,7 @@ def _orte_hinweis(payload, shell=None):
             text = "\n".join(texte)
             if lauf.is_alive():
                 text += ("\nOrts-Pruefung nach %s s unvollstaendig; nur bereits gefundene "
-                         "Hinweise ausgegeben." % ORTE_SEKUNDEN)
+                         "Hinweise ausgegeben." % sekunden)
             return text
     except BaseException:
         return None
@@ -290,7 +294,8 @@ def _orte_direkt():
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         # OpenCode hat die Shell am Start ermittelt: Bash bleibt auch auf Windows Bash.
         shell = payload.get("tool_name")
-        text = _orte_hinweis(payload, shell=shell if shell in ("Bash", "PowerShell") else None)
+        text = _orte_hinweis(payload, shell=shell if shell in ("Bash", "PowerShell") else None,
+                             sekunden=ORTE_DIREKT_SEKUNDEN)
         if text:
             sys.stdout.buffer.write((text + "\n").encode("utf-8"))
     except BaseException:

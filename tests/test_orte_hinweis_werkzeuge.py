@@ -12,6 +12,13 @@ test_cli_adapter.py (Ruecknahme Runde 1) und Doku 11y.
 Abhaengigkeiten unveraendert/sauber: Orts-Kern, ablage_zustand, _v4a_patch,
 pi ks_orte, beide bestehenden JS-Gates und die Python-Sperrpruefungen.
 Neue Dateien/Inventar-Ergaenzungen: leer.
+Runde 3, notwendigkeit: muss. Vor Aenderung betroffene Dateien: dieser Test,
+codex_gate_adapter.py (Direktstart-Budget), agy_gate_adapter.py (nur Orts-Basis),
+.pi/extensions/ks_orte.js (Pfadnormalisierung), Doku 11y.
+Abhaengigkeiten unveraendert/sauber: Orts-Kern, Parser, Sperrpruefungen,
+agy Lifecycle, cli_adapter, OpenCode-Plugin (echte 5000-ms-Grenze bleibt).
+Verify RED: S1 verliert fertigen Text am echten Kindprozess; S2 ignoriert Cwd;
+S3 reicht rohe statt der vom pi-Werkzeug normalisierten Pfade weiter.
 """
 import io
 import json
@@ -191,7 +198,8 @@ print('Orts-Hinweis: Probe')
 '''
 
 
-def node_lauf(tmp_path, kind, actions, gate=False, reverse=False, extra_env=None, platform=None):
+def node_lauf(tmp_path, kind, actions, gate=False, reverse=False, extra_env=None, platform=None,
+              echter_adapter=False):
     tmp_path.mkdir(parents=True, exist_ok=True)
     for rel in (".pi/extensions/ks_orte.js", ".opencode/plugins/ks_orte/index.js",
                 ".opencode/plugins/ks_orte/package.json", ".pi/extensions/ks_gate.js",
@@ -203,6 +211,15 @@ def node_lauf(tmp_path, kind, actions, gate=False, reverse=False, extra_env=None
         target = tmp_path / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(JS_STUB, encoding="utf-8")
+    if echter_adapter:
+        # S1: echter Direktstart und Parser, nur der haengende Kern ist Test-Double.
+        for rel in ("scripts/hooks/codex_gate_adapter.py", "scripts/hooks/_v4a_patch.py"):
+            shutil.copy(ROOT / rel, tmp_path / rel)
+        (tmp_path / "scripts/hooks/checks/orte_hinweis.py").write_text(
+            'import threading\n'
+            'def hinweis(tool, args, *a, **k):\n'
+            '    if args["file_path"] == "eins": return "Orts-Hinweis: schon gefunden"\n'
+            '    threading.Event().wait()\n', encoding="utf-8")
     for rel in ("scripts/hooks/pi_gate_adapter.py", "scripts/hooks/opencode_gate_adapter.py"):
         (tmp_path / rel).write_text('import sys\nprint(\'{"erlaubt":false,"grund":"Probe-Sperre"}\')\n'
                                    'print("Probe-Sperre", file=sys.stderr)\nsys.exit(2)\n', encoding="utf-8")
@@ -240,7 +257,8 @@ def test_pi_hinweis_in_naechster_anfrage_einmal(tmp_path):
     assert aus["out"][5]["returns"] == [None]
     assert aus["out"][6]["returns"] == [None]
     assert [p["tool_name"] for p in aus["calls"]] == ["Write", "Bash"]
-    assert aus["calls"][0]["tool_input"] == {"file_path": "neu"}
+    # S3: pi schreibt resolveToCwd(path), daher denselben absoluten Pfad pruefen.
+    assert aus["calls"][0]["tool_input"] == {"file_path": str(tmp_path / "neu")}
     actions = []
     for tool in ("edit", "bash", "powershell"):
         actions.extend([
@@ -252,7 +270,7 @@ def test_pi_hinweis_in_naechster_anfrage_einmal(tmp_path):
     weitere = node_lauf(tmp_path / "abbildung", "pi", actions)
     assert [c["tool_name"] for c in weitere["calls"]] == ["Edit", "Bash", "PowerShell"]
     assert [c["tool_input"] for c in weitere["calls"]] == [
-        {"file_path": "ziel"}, {"command": "mkdir ziel"}, {"command": "mkdir ziel"}]
+        {"file_path": str(tmp_path / "abbildung" / "ziel")}, {"command": "mkdir ziel"}, {"command": "mkdir ziel"}]
     assert all(weitere["out"][i]["returns"][0]["messages"][-1]["role"] == "user" for i in (2, 5, 8))
 
 
@@ -446,6 +464,7 @@ def test_patch_mit_vielen_dateien_liefert_gefundene_hinweise(welt, monkeypatch, 
     """Der normale Patch-Test wartet nicht mitten in der zweiten Datei."""
     codex, _, _, kern, ort = welt
     monkeypatch.setattr(codex, "ORTE_SEKUNDEN", 0.02)  # V3: Produktgrenze als Naht.
+    monkeypatch.setattr(codex, "ORTE_DIREKT_SEKUNDEN", 0.02)  # S1 hat eigenes inneres Budget.
     data = {"tool_name": "apply_patch", "cwd": str(ort), "tool_input": {"command": patch(
         "*** Add File: eins", "+x", "*** Add File: zwei", "+x", "*** Add File: drei", "+x")}}
     for direkt in (False, True):
@@ -536,3 +555,89 @@ def test_nur_schreibende_helferlaeufe_laden_hinweis(welt, monkeypatch, tmp_path)
         plugins = json.loads(gesehen["extra_env"][ca.DIENST_SPERRE_ENV])["plugins"]
         assert ("ks_orte" in [Path(p).name for p in plugins]) == erwartet
     # Vorhandene Treue-/werkzeuglos-Tests bleiben unveraendert und laufen separat mit.
+
+
+@pytest.mark.schwer(
+    warum_nicht_leichter="S1 verlangt echten Python-Direktstart unter der echten 5000-ms-Aussengrenze",
+    zustaendig="ticket-5431",
+)
+def test_opencode_teiltexte_kommen_vor_der_aussengrenze(tmp_path):
+    """Nachbar test_patch_mit_vielen_dateien prueft nur im Prozess, nicht den Abschuss."""
+    aus = node_lauf(tmp_path, "oc", [
+        {"name": "execute.before", "event": {"tool": "apply_patch", "id": "a",
+         "input": {"patchText": patch("*** Add File: eins", "+x", "*** Add File: zwei", "+x")}}},
+        {"name": "execute.after", "event": {"id": "a", "result": {"content": []}}},
+    ], echter_adapter=True)
+    content = aus["out"][-1]["event"]["result"]["content"]
+    assert content, "5000-ms-Aussengrenze vernichtet bereits gefundene Teiltexte"
+    assert "Orts-Hinweis: schon gefunden" in content[-1]["text"]
+    assert "unvollstaendig" in content[-1]["text"]
+    assert "3 s" in content[-1]["text"]
+
+
+def test_agy_arbeitsordner_des_befehls_zaehlt(welt, monkeypatch, capsys):
+    """S2: agy.EXE Schema bei Byte 263963497: Cwd = working directory for the command.
+
+    Nachbar test_agy_vormerken_und_einmal_einsetzen hat keinen Befehls-cwd.
+    Relative Form als defensive Anschlussprobe; Schema-Beispiel benutzt absolute Cwd.
+    """
+    _, agy, lifecycle, kern, ort = welt
+    tief = ort / "tief"
+    tief.mkdir()
+    payload = {"conversationId": "cwd-probe", "cwd": str(tief), "toolCall": {
+        "name": "run_command", "args": {"CommandLine": "mkdir neu", "Cwd": str(ort)}}}
+    echt = kern.hinweis
+    basen = []
+
+    def messen(tool, args, basis, **kwargs):
+        basen.append(basis)
+        return echt(tool, args, basis, **kwargs)
+
+    monkeypatch.setattr(kern, "hinweis", messen)
+    for cwd in (str(ort), ".."):
+        payload["toolCall"]["args"]["Cwd"] = cwd
+        assert aufruf(agy, payload, monkeypatch, capsys) == {"decision": "allow"}
+        assert Path(basen[-1]) == ort
+        assert "Orts-Hinweis:" in lifecycle._orte_abholen(payload)
+    payload["cwd"] = str(ort)
+    payload["toolCall"]["args"]["Cwd"] = "tief"
+    assert aufruf(agy, payload, monkeypatch, capsys) == {"decision": "allow"}
+    assert Path(basen[-1]) == tief
+    assert lifecycle._orte_abholen(payload) == ""
+    # Ohne Feld gilt weiterhin die Nutzlast-Basis; Datei-Werkzeuge ignorieren Cwd.
+    del payload["toolCall"]["args"]["Cwd"]
+    aufruf(agy, payload, monkeypatch, capsys)
+    assert Path(basen[-1]) == ort
+    assert "Orts-Hinweis:" in lifecycle._orte_abholen(payload)
+    payload["toolCall"] = {"name": "write_file", "args": {"Path": "neu", "Cwd": str(tief)}}
+    aufruf(agy, payload, monkeypatch, capsys)
+    assert Path(basen[-1]) == ort
+    assert "Orts-Hinweis:" in lifecycle._orte_abholen(payload)
+
+
+def test_pi_pfad_wie_pi_aufgeloest(tmp_path):
+    """S3: write/edit -> resolveToCwd -> utils/paths.js; Nachbar prueft nur rohe Namen.
+
+    Nur die an Python uebergebenen Pfade messen; niemals echte Wurzeln beschreiben.
+    """
+    drive = tmp_path.drive[0].lower() if tmp_path.drive else "d"
+    pfade = ["neu", "@neu", "~/neu", "@~/neu", "mit\u202fplatz",
+             f"/{drive}/probe/neu", f"/mnt/{drive}/probe/neu", f"/cygdrive/{drive}/probe/neu",
+             (tmp_path / "url-probe").as_uri()]
+    actions = []
+    for tool in ("write", "edit"):
+        for i, p in enumerate(pfade):
+            id_ = tool + str(i)
+            actions.extend([
+                {"name": "tool_call", "event": {"toolName": tool, "toolCallId": id_, "input": {"path": p}}},
+                {"name": "tool_result", "event": {"toolName": tool, "toolCallId": id_}},
+            ])
+    actions.append({"name": "context", "event": {"messages": []}})
+    aus = node_lauf(tmp_path, "pi", actions)
+    erwartet = [str(tmp_path / "neu"), str(tmp_path / "neu"),
+                str(Path.home() / "neu"), str(Path.home() / "neu"), str(tmp_path / "mit platz")]
+    erwartet += ([str(Path(f"{drive.upper()}:/probe/neu"))] * 3 if os.name == "nt"
+                 else [f"/{drive}/probe/neu", f"/mnt/{drive}/probe/neu", f"/cygdrive/{drive}/probe/neu"])
+    erwartet += [str(tmp_path / "url-probe")]
+    assert [c["tool_input"]["file_path"] for c in aus["calls"]] == erwartet * 2
+    assert "Orts-Hinweis:" in aus["out"][-1]["returns"][0]["messages"][-1]["content"]

@@ -325,7 +325,14 @@ def _orte_vormerken(payload):
             import ablage_zustand
             call = payload.get("toolCall") or {}
             tool, args = call.get("name"), call.get("args") or {}
+            basis = _basis(payload)
             if tool == SHELL_WERKZEUG:
+                # Installiertes agy.EXE, Schema Byte 263963497: json:"Cwd",
+                # "The current working directory for the command" (S2 #5431).
+                # Nur Orts-Teil; die Basis der Sperr-Pruefung bleibt unveraendert.
+                cwd = args.get("Cwd")
+                if isinstance(cwd, str) and cwd:
+                    basis = os.path.normpath(os.path.join(basis, cwd))
                 # Gemessene Host-Shell, nicht der Werkzeugname (Abnahme #5431).
                 name = "PowerShell" if sys.platform == "win32" else "Bash"
                 aufrufe = [(name, {"command": args.get("CommandLine") or args.get("command")})]
@@ -335,7 +342,7 @@ def _orte_vormerken(payload):
                 return
             texte = []
             for name, eingabe in aufrufe:
-                text = hinweis(name, eingabe, _basis(payload),
+                text = hinweis(name, eingabe, basis,
                                session_id=payload["conversationId"],
                                agent_id=payload.get("parentConversationId"))
                 if isinstance(text, str) and text.strip() and text not in texte:
