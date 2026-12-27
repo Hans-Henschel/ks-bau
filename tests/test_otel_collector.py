@@ -1751,3 +1751,70 @@ def test_pid_uebergang_beide_fehlen_gibt_none(tmp_path, monkeypatch):
     monkeypatch.setattr(oc, "HAUPT_ORDNER", haupt)
     monkeypatch.setattr(oc, "PID_PATH", haupt / "_runtime" / "temp_reports" / "otelcol.pid")
     assert oc._pid_lesen() is None
+
+
+@pytest.mark.parametrize('zustand,pids', [('passt', '123'), ('fremd', '123'),
+    ('nicht_erreichbar', ''), ('nicht_ermittelbar', ''), ('nicht_ermittelbar', '123\n456')])
+def test_pruefe_dienst_liest_nur(tmp_path, monkeypatch, zustand, pids):
+    """B2 E7c: faengt falschen Listener und Schreibwirkung; nicht alte Konfigurationsbytes.
+
+    Naechster: test_fremde_konfiguration prueft keine Port-Zuordnung.
+    Rueckverfolgung B2 E7c: Kosten/Tokens aus vollstaendig zugeordneten Generationen.
+    """
+    from types import SimpleNamespace
+    calls = []
+    config = tmp_path / 'collector.yaml'
+    monkeypatch.setattr(oc, 'CONFIG_PATH', config)
+    monkeypatch.setenv('KS_OTEL_COLLECTOR_ENDPOINT', 'http://localhost:54321')
+    monkeypatch.setattr(oc, 'os', SimpleNamespace(**{**vars(os), 'name': 'nt'}))
+    monkeypatch.setattr(oc, 'erreichbar', lambda *a, **k: zustand != 'nicht_erreichbar')
+    monkeypatch.setattr(oc, 'starte_dienst', lambda: pytest.fail('Start in read-only proof'))
+    def run(argv, **kwargs):
+        calls.append(argv[-1])
+        if 'Get-NetTCPConnection' in argv[-1]:
+            assert '-LocalPort 54321 -State Listen' in argv[-1]
+            return SimpleNamespace(returncode=0, stdout=pids)
+        assert 'ProcessId=123' in argv[-1]
+        path = tmp_path / 'fremd.yaml' if zustand == 'fremd' else config
+        return SimpleNamespace(returncode=0, stdout=f'otelcol-contrib.exe --config "{path}"')
+    monkeypatch.setattr(oc.subprocess, 'run', run)
+    before = list(tmp_path.iterdir())
+    result = oc.pruefe_dienst()
+    assert result['zustand'] == zustand
+    assert result['adresse'] == 'http://localhost:54321'
+    assert list(tmp_path.iterdir()) == before
+    assert len(calls) <= 2
+
+
+def test_pruefe_dienst_laesst_langsame_abfrage_durch(tmp_path, monkeypatch):
+    """Faengt echten Prozess-Timeout; nicht Abfragen ueber 30 s unter Last.
+
+    Naechster: test_pruefe_dienst_liest_nur ersetzt run ohne echtes Zeitlimit.
+    V7/V8-Abweichung: Messung 2026-12-24: Port-Abfrage 4,7-5,9 s,
+    mit 60-s-Grenze passt nach 5,5 s; deshalb eigene 30-s-Grenze.
+    Schwere Probe: zwei Python-Kinder warten je 2,5 s; der echte Timeout
+    ist das Pruefgut (H2/V1/V3), keine Synchronisation per Schlafen.
+    Verify RED: 2-s-Grenze liefert nicht_ermittelbar statt passt.
+    """
+    config = tmp_path / 'collector.yaml'
+    monkeypatch.setattr(oc, 'CONFIG_PATH', config)
+    monkeypatch.setenv('KS_OTEL_COLLECTOR_ENDPOINT', 'http://localhost:54321')
+    monkeypatch.setattr(oc, 'os', types.SimpleNamespace(**{**vars(os), 'name': 'nt'}))
+    monkeypatch.setattr(oc, 'erreichbar', lambda *a, **k: True)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv[-1])
+        output = ('123' if 'Get-NetTCPConnection' in argv[-1]
+                  else f'otelcol-contrib.exe --config "{config}"')
+        # Only the foreign executable is replaced; timeout and hidden flags stay real.
+        child = 'import time; time.sleep(2.5); print(' + repr(output) + ')'
+        kwargs.pop('creationflags', None)
+        return subprocess.run([sys.executable, '-c', child], check=kwargs.pop('check', False),
+                              **kwargs, **verborgen_kwargs())
+
+    monkeypatch.setattr(oc, 'subprocess', types.SimpleNamespace(**{**vars(subprocess), 'run': run}))
+    assert oc.pruefe_dienst()['zustand'] == 'passt'
+    assert len(calls) == 2
+    assert oc.DIENST_PRUEF_TIMEOUT_S >= 30.0
+    assert oc.PS_TIMEOUT == 2.0

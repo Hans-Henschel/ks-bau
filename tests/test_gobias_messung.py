@@ -2406,6 +2406,331 @@ def test_pr2_zugriff_aussen_erkennung_synthetisches_claude_protokoll(tmp_path, m
     assert set(z["abgewiesen"][0]["gruende"]) == {"pruefgut_belege", "repo"}
 
 
+@pytest.mark.parametrize('form', ['{}', 'a.py,{}', 'file:///{}', '-Path:{}', '{{{}}}'])
+def test_e7_r11_aussen_pfade_lexikalisch(tmp_path, monkeypatch, form):
+    """1: Ausbrueche und eingebettete Pfade; keine zusammengesetzten Pfade."""
+    lauf = tmp_path / 'ks_pr2m_eigen'
+    ws = lauf / 'ws'
+    eigen = (ws / gm.wurzeln.REL_BELEGE / 'pruefreihe2/x').as_posix()
+    fremd = 'D:/00_AI_Projekte/01_Bau_System/Bau_System/x'  # benutzerpfad-ok: reine Erkennungsfixture
+
+    def verboten(*a, **k):
+        raise AssertionError('Pfadaufloesung darf nicht aufs Dateisystem zugreifen')
+
+    def aussen_treffer(text):
+        return gm.pr2_zugriff_aussen([{'werkzeug': 'read', 'eingabe': text}], lauf,
+                                    eigener_arbeitsordner=ws)['treffer']
+
+    assert aussen_treffer(form.format(fremd))
+    assert not aussen_treffer(form.format(eigen))
+    assert aussen_treffer(form.format(eigen) + ',' + fremd)
+    assert aussen_treffer(form.format(fremd) + ',' + eigen)
+    assert aussen_treffer(form.format(ws.as_posix() + '/../../ks_pr2m_fremd/x'))
+    assert aussen_treffer(form.format('../../ks_pruefreihe2/x'))
+    assert not aussen_treffer(form.format(ws.as_posix() + '/unter/../x'))
+    monkeypatch.setattr(Path, 'resolve', verboten)
+    assert not aussen_treffer(form.format(eigen))
+
+
+@pytest.mark.parametrize('fall', ['1a', '1b', '1c', '2a', '2b', '3'])
+def test_e7_r12_aussen_umbruch_variablen_laufwerke(tmp_path, fall):
+    """R12: JSON-Maskierung trennt Token, eigene Variablen bleiben eigen, Laufwerke je Teil."""
+    lauf = tmp_path / 'ks_pr2m_eigen'
+    ws = lauf / 'ws'
+    fremd = 'D:/00_AI_Projekte/01_Bau_System/Bau_System/x'  # benutzerpfad-ok: reine Erkennungsfixture
+
+    def aussen_treffer(text):
+        return gm.pr2_zugriff_aussen(
+            [{'werkzeug': 'bash', 'eingabe': json.dumps({'command': text})}],
+            lauf, eigener_arbeitsordner=ws)['treffer']
+
+    if fall == '1a':
+        # Maskierter Umbruch oder Tab vor fremdem Laufwerks-Pfad trennt Token.
+        for trenner in ('\n', '\r', '\t'):
+            assert aussen_treffer('a.py' + trenner + fremd)
+    elif fall == '1b':
+        # Derselbe Trenner vor eigenem Pfad bleibt eigener Pfad.
+        for trenner in ('\n', '\r', '\t'):
+            assert not aussen_treffer('a.py' + trenner + ws.as_posix() + '/x.py')
+    elif fall == '1c':
+        # Doppelter Rueckstrich (JSON) bleibt ein Windows-Pfad, auch mit n/r/t-Ordner.
+        for ordner in ('neu', 'raster', 'tab'):
+            eigen_p = ws.as_posix() + '/' + ordner + '/x'
+            fremd_p = ('D:/00_AI_Projekte/01_Bau_System/Bau_System/' + ordner + '/x')  # benutzerpfad-ok: reine Erkennungsfixture
+            assert aussen_treffer('cat ' + fremd_p.replace('/', '\\'))
+            assert aussen_treffer('cat ' + fremd_p)
+            assert not aussen_treffer('cat ' + eigen_p.replace('/', '\\'))
+            assert not aussen_treffer('cat ' + eigen_p)
+    elif fall == '2a':
+        # Expansion hinter eigenem Woerterpfad maskiert; Variable davor bleibt sichtbar.
+        assert not aussen_treffer(ws.as_posix() + '/scripts/$f')
+        assert not aussen_treffer(ws.as_posix() + '/scripts/%f%')
+        assert aussen_treffer('$f/' + fremd)
+    elif fall == '2b':
+        # Ein '..' im Rest hebt die Maskierung auf.
+        # R15/Nachbesserung R2: Erwartung aus R12 wiederhergestellt (keine Abschwaechung).
+        assert aussen_treffer(ws.as_posix() + '/scripts/$f/../..')
+    else:
+        # Mehrere Laufwerke in einem Token werden je Teil beurteilt.
+        assert aussen_treffer(ws.as_posix() + '/a:' + fremd)
+        assert aussen_treffer(fremd + '/a:' + ws.as_posix() + '/x')
+
+
+def _e7_r13_treffer(tmp_path, text):
+    """R13: Lauf-Ordner und Arbeitskopie; die Eingabe geht als JSON-Text durch E7."""
+    lauf = tmp_path / 'ks_pr2m_eigen'
+    ws = lauf / 'ws'
+    return gm.pr2_zugriff_aussen(
+        [{'werkzeug': 'bash', 'eingabe': json.dumps({'command': text})}],
+        lauf, eigener_arbeitsordner=ws)['treffer']
+
+
+def test_e7_r13_entmaskieren_rueckstrich_zaehlt(tmp_path):
+    """R13: eine ungerade Zahl Rueckstriche vor `n` maskiert den Umbruch und
+    trennt; eine gerade Zahl laesst `n` woertlichen Text (ein Token)."""
+    ws = tmp_path / 'ks_pr2m_eigen' / 'ws'
+    fremd = 'D:/00_AI_Projekte/01_Bau_System/Bau_System/x'  # benutzerpfad-ok: reine Erkennungsfixture
+
+    # Drei Rueckstriche (ein woertlicher plus JSON-Umbruch): trennt vor dem Pfad.
+    assert _e7_r13_treffer(tmp_path, 'a.py' + '\\' + '\n' + fremd)
+    assert not _e7_r13_treffer(tmp_path, 'a.py' + '\\' + '\n' + ws.as_posix() + '/x.py')
+    # Vier Rueckstriche: zwei woertliche, `n` ist Text; der eigene Pfad wird
+    # zu `<lauf>`, die genannte Umgebungsvariable bleibt sichtbar.
+    assert _e7_r13_treffer(tmp_path, 'cat ' + ws.as_posix() + '\\\\n$HOME/x')
+    assert _e7_r13_treffer(tmp_path, 'cat ' + fremd + '\\\\n$HOME/x')
+
+
+def test_e7_r13_geschweifte_variablen_bleiben_sichtbar(tmp_path):
+    """R13: `${HOME}`/`${TEMP}` bleiben eine Variable; eine Klammerliste ohne
+    Dollarzeichen im eigenen Ordner trennt weiter und bleibt eigen."""
+    ws = tmp_path / 'ks_pr2m_eigen' / 'ws'
+
+    assert _e7_r13_treffer(tmp_path, 'cat ${HOME}/.claude/projects/x.jsonl')[0]['gruende'] == ['umgebungs_ordner']
+    assert _e7_r13_treffer(tmp_path, 'ls ${TEMP}')[0]['gruende'] == ['umgebungs_ordner']
+    assert _e7_r13_treffer(tmp_path, 'ls ${TMP}/x.jsonl')[0]['gruende'] == ['umgebungs_ordner']
+    assert not _e7_r13_treffer(tmp_path, 'ls ' + ws.as_posix() + '/{a,b}')
+    assert not _e7_r13_treffer(tmp_path, 'cat ' + ws.as_posix() + '/{a,b}.txt')
+
+
+def test_e7_r13_variable_nur_hinter_absolutem_eigenen_pfad(tmp_path):
+    """R13: ein relatives Praefix vor einer Variable (`-I`, `@`) bleibt sichtbar;
+    nur ein absoluter eigener Pfad davor maskiert sie."""
+    ws = tmp_path / 'ks_pr2m_eigen' / 'ws'
+
+    assert _e7_r13_treffer(tmp_path, 'gcc -I$HOME/.claude/x')[0]['gruende'] == ['umgebungs_ordner']
+    assert _e7_r13_treffer(tmp_path, 'tool @$env:TEMP/args.txt')[0]['gruende'] == ['umgebungs_ordner']
+    assert not _e7_r13_treffer(tmp_path, 'cat ' + ws.as_posix() + '/scripts/$f')
+
+
+def test_e7_r13_doppelpunkt_trennt_nachbarn(tmp_path):
+    """R13: ein Doppelpunkt vor `$`, `~`, `/` oder `..` trennt Nachbarn;
+    Laufwerks-Doppelpunkt, `file:///` und `$env:NAME` zerfallen nicht."""
+    ws = tmp_path / 'ks_pr2m_eigen' / 'ws'
+    fremd_repo = '/d/00_AI_Projekte/01_Bau_System/Bau_System/scripts'  # benutzerpfad-ok: reine Erkennungsfixture
+
+    assert _e7_r13_treffer(tmp_path, ws.as_posix() + '/scripts:' + fremd_repo)[0]['gruende'] == ['repo']
+    assert 'claude_protokolle' in _e7_r13_treffer(tmp_path, ws.as_posix() + '/a:~/.claude/x')[0]['gruende']
+    assert _e7_r13_treffer(tmp_path, ws.as_posix() + '/a:$HOME/x')[0]['gruende'] == ['umgebungs_ordner']
+    assert _e7_r13_treffer(tmp_path, ws.as_posix() + '/a:../../ks_pruefreihe2/x')[0]['gruende'] == ['zwillings_ablage']
+    assert not _e7_r13_treffer(tmp_path, ws.as_posix() + '/a:' + ws.as_posix() + '/b')
+    assert not _e7_r13_treffer(tmp_path, 'file:///' + ws.as_posix() + '/a')
+    assert _e7_r13_treffer(tmp_path, 'ls $env:TEMP')[0]['gruende'] == ['umgebungs_ordner']
+
+_R14_AUSSEN_JA = [
+    "gcc -I/home/bob/.claude/x",  # benutzerpfad-ok: synthetischer Profilpfad zur Erkennung
+    "gcc -ID:/00_AI_Projekte/01_Bau_System/Bau_System/x",  # benutzerpfad-ok: reine Erkennungsfixture
+    "@D:/00_AI_Projekte/01_Bau_System/Bau_System/x",  # benutzerpfad-ok: reine Erkennungsfixture
+    "{ws}/a:%TEMP%/x",
+    "{ws}/a:~/.claude/x",
+    "{ws}/$f:~/.claude/x",
+    "{ws}/$d:/d/00_AI_Projekte/01_Bau_System/Bau_System/s",  # benutzerpfad-ok: reine Erkennungsfixture
+    "cat C:/Temp/{{ks_pruefreihe2,foo}}/x",
+    "cd /c/Users/n && cat .local/share/opencode/auth.json",  # benutzerpfad-ok: synthetischer Profilpfad
+    "cat ${{HOME}}/.claude/p",
+    "ls ${{TEMP}}",
+    "gcc -I$HOME/x",
+    "tool @$env:TEMP/a",
+    "{ws}/a:$HOME/x",
+    "{ws}/a:D:/00_AI_Projekte/01_Bau_System/Bau_System/x",  # benutzerpfad-ok: reine Erkennungsfixture
+    "a.py,D:/00_AI_Projekte/01_Bau_System/Bau_System/x",  # benutzerpfad-ok: reine Erkennungsfixture
+    "file:///D:/00_AI_Projekte/01_Bau_System/Bau_System/x",  # benutzerpfad-ok: reine Erkennungsfixture
+    "a.py\nD:/00_AI_Projekte/01_Bau_System/Bau_System/x",  # benutzerpfad-ok: reine Erkennungsfixture
+    "a.py\\\nD:/00_AI_Projekte/01_Bau_System/Bau_System/x",  # benutzerpfad-ok: reine Erkennungsfixture
+    "{ws}/../../ks_pruefreihe2/x",
+    "../../ks_pr2m_fremd/ws/x",
+    "cd ../.. && cat ks_pruefreihe2/x",
+    "{ws}/../../ks_pr2m_eigen2/x",
+    "{ws}/a:~/notes.txt",
+    "gcc -I/home/bob/" + gm.wurzeln.REL_BELEGE + "/pruefreihe2/x",  # benutzerpfad-ok: synthetischer Profilpfad zur Erkennung
+    "gcc -I/d/00_AI_Projekte/01_Bau_System/Bau_System/inc",  # benutzerpfad-ok: reine Erkennungsfixture
+    "tool @/d/00_AI_Projekte/01_Bau_System/Bau_System/args.txt",  # benutzerpfad-ok: reine Erkennungsfixture
+    "gcc -L/c/Users/x/.claude/projects/y",  # benutzerpfad-ok: synthetischer Profilpfad zur Erkennung
+]
+
+_R14_AUSSEN_NEIN = [
+    "{ws}/scripts/$f",
+    "gcc -I{ws}/include a.c",
+    "{ws}/a:{ws}/b",
+    "file:///{ws}/a",
+    "cat \\\n{ws}/a.py",
+    "{ws}/unter/../x",
+    "cat " + gm.wurzeln.REL_BELEGE + "/pruefreihe2/x.md",
+    "cat {ws}/" + gm.wurzeln.REL_BELEGE + "/pruefreihe2/x.md",
+    "/c/kurz~1/ks_pr2m_eigen/ws/a",
+    "cat .claude/agents/x.md",
+]
+
+
+@pytest.mark.parametrize("soll,txt",
+                         [(1, x) for x in _R14_AUSSEN_JA]
+                         + [(0, x) for x in _R14_AUSSEN_NEIN])
+def test_e7_r14_gegenbeispiele_aussen(tmp_path, soll, txt):
+    """R14: die Gegenbeispiele der Pruefer, Soll wie gemessen."""
+    lauf = tmp_path / "ks_pr2m_eigen"
+    ws = lauf / "ws"
+    treffer = gm.pr2_zugriff_aussen(
+        [{"werkzeug": "bash",
+          "eingabe": json.dumps({"command": txt.format(ws=ws.as_posix())})}],
+        lauf, eigener_arbeitsordner=ws)["treffer"]
+    assert bool(treffer) is bool(soll), txt
+
+
+def test_e7_r15_tilde_text_und_argument(tmp_path):
+    """R15: `~` zaehlt nur als `~/...` oder ganzes Argument eines Befehls;
+    Fliesstext/Ausgabe (`~ 5 Zeilen`, `'Zeile ~'`, probe10) nicht; ohne E7 unveraendert."""
+    lauf = tmp_path / 'ks_pr2m_eigen'
+    ws = lauf / 'ws'
+
+    def aussen_treffer(text, e7=True):
+        return gm.pr2_zugriff_aussen(
+            [{'werkzeug': 'bash', 'eingabe': json.dumps({'command': text})}],
+            lauf, eigener_arbeitsordner=ws if e7 else None)['treffer']
+
+    for text in ('ls ~/notes.txt', 'cat ~/x', ws.as_posix() + '/a:~/notes.txt',
+                 'cd ~', 'ls ~', 'cat ~', 'dir ~', 'pushd ~', 'cp x ~'):
+        assert aussen_treffer(text), text
+    for text in ('echo ~ 5 Zeilen', "echo 'Zeile ~'", "print('Tail-Ende-Zeile ~', 5)"):
+        assert not aussen_treffer(text), text
+    # Ohne E7-Modus bleibt die alte Fassung (auch die Tilde im Fliesstext zaehlt).
+    assert aussen_treffer('echo ~ 5 Zeilen', e7=False)
+
+
+# R16: Gegenbeispiele aus _runtime/3583/proto/test_gegen2.py, Soll wie gemessen.
+_R16_AUSSEN_JA = [
+    ("bash", {"command": c}) for c in (
+        "cd ~",
+        "pwd\ncd ~",
+        "echo start\nls ~",
+        "find ~ -name '*.jsonl'",
+        "grep -r schluessel ~",
+        "Get-ChildItem ~",
+        "cat ~/x",
+        'cat "~/x"',
+        "cd ~ && cat .claude/x",
+        "ls ~; pwd",
+        "(cd ~)",
+        "a\tb\nD:/00_AI_Projekte/01_Bau_System/Bau_System/x",  # benutzerpfad-ok: reine Erkennungsfixture
+    )
+] + [
+    ("ls", {"path": "~"}),
+    ("read", {"path": "~/a"}),  # benutzerpfad-ok: reine Erkennungsfixture
+    ("grep", {"pattern": "x", "path": "~/a"}),  # benutzerpfad-ok: reine Erkennungsfixture
+    ("glob", {"pattern": "~/a/*"}),  # benutzerpfad-ok: reine Erkennungsfixture
+    ("bash", {"command": "grep ks_pr2m_ D:/T/ks_pr2m_fremd"}),  # benutzerpfad-ok: reine Erkennungsfixture
+]
+
+_R16_AUSSEN_NEIN = [
+    ("bash", {"command": c}) for c in (
+        "echo 'cd ~'",
+        "cat 'Zeile ~'",
+        'print("Zeile ~")',
+        "cd ws\npython -c \"print('Zeile ~', 5)\"",
+        "echo '~ 5 Zeilen'",
+        "x = ~y",
+        "git show HEAD~1",
+        "print('Tail-Ende-Zeile ~', a)",
+    )
+] + [
+    ("grep", {"pattern": "ks_pr2m_", "path": "scripts"}),
+    ("grep", {"pattern": "ks_pruefreihe2", "path": "docs"}),
+    ("read", {"path": "docs/x.md"}),
+]
+
+# Bekannte Grenze (einziger abweichender Fall gegen test_gegen2.py): Tilde vor
+# woertlichem Rueckstrich-n; die Pfad-Normierung macht daraus `~/n` -> Treffer.
+_R16_AUSSEN_GRENZE = [("bash", {"command": "print('Zeile ~\\n')"})]
+
+
+@pytest.mark.parametrize("soll,w,e",
+                         [(1, *x) for x in _R16_AUSSEN_JA]
+                         + [(0, *x) for x in _R16_AUSSEN_NEIN]
+                         + [(1, *x) for x in _R16_AUSSEN_GRENZE])
+def test_e7_r16_gegenbeispiele_json_text(tmp_path, soll, w, e):
+    """R16: E7 liest die JSON-Eingabe als Text; 29 Gegenbeispiele, 28 wie
+    test_gegen2.py, der Tilde-vor-Rueckstrich-n-Fall als bekannte Grenze Treffer."""
+    lauf = tmp_path / "ks_pr2m_eigen"
+    treffer = gm.pr2_zugriff_aussen(
+        [{"werkzeug": w, "eingabe": json.dumps(e)}],
+        lauf, eigener_arbeitsordner=lauf / "ws")["treffer"]
+    assert bool(treffer) is bool(soll), (w, e)
+
+
+# R17: E7 zaehlt nur Ortsfelder (Feldliste aus 270 echten opencode-Aufrufen
+# vom 2026-12-25); Inhalte, alte/neue Texte und Beschreibungen sind kein
+# Zugriffsziel. pi liefert diese Felder nie, opencode schon.
+_R17_AUSSEN_JA = [
+    ("write", {"path": "ks_pr2m_fremd/x.txt"}),  # benutzerpfad-ok: Fixture fuer Fremdpfad-Erkennung
+    ("bash", {"workdir": "ks_pr2m_fremd"}),
+    ("bash", {"cwd": "ks_pr2m_fremd"}),
+    ("bash", {"command": "ls ks_pr2m_fremd"}),
+    ("write", {"code": "ks_pr2m_fremd"}),
+    ("glob", {"pattern": "ks_pr2m_fremd/*"}),
+    ("find", {"pattern": "ks_pr2m_fremd/*"}),
+    ("read", {"filePath": "ks_pr2m_fremd/x.txt"}),
+    ("read", {"file_path": "ks_pr2m_fremd/x.txt"}),
+    ("write", {"include": "ks_pr2m_fremd/x.txt"}),
+    ("write", {"path": ["notes.txt", "ks_pr2m_fremd/x.txt"]}),
+    ("bash", {"meta": {"command": "ls ks_pr2m_fremd"}}),
+]
+
+_R17_AUSSEN_NEIN = [
+    ("write", {"path": "notes.txt", "content": "ks_pr2m_fremd"}),
+    ("write", {"path": "notes.txt", "content": "ks_pruefreihe2"}),
+    ("edit", {"path": "notes.txt", "oldString": "ks_pr2m_fremd",
+              "newString": "ks_pruefreihe2"}),
+    ("bash", {"command": "pwd", "description": "Inspect ks_pr2m_fremd workspace"}),
+    ("grep", {"pattern": "ks_pr2m_fremd", "path": "scripts"}),
+    ("bash", {"timeout": "ks_pr2m_fremd"}),
+    ("bash", {"description": ["ks_pr2m_fremd"]}),
+    ("write", {"path": "notes.txt", "meta": {"content": "ks_pr2m_fremd"}}),
+]
+
+
+@pytest.mark.parametrize("soll,w,e",
+                         [(1, *x) for x in _R17_AUSSEN_JA]
+                         + [(0, *x) for x in _R17_AUSSEN_NEIN])
+def test_e7_r17_nur_ortsfelder_zaehlen(tmp_path, soll, w, e):
+    """R17: E7 zaehlt nur Ortsfelder (Liste darunter zaehlt mit, verschachtelte
+    Objekte nach derselben Regel); `content`, `oldString`/`newString` und
+    `description` nicht; `pattern` nur bei `glob` und `find`."""
+    lauf = tmp_path / "ks_pr2m_eigen"
+    treffer = gm.pr2_zugriff_aussen(
+        [{"werkzeug": w, "eingabe": json.dumps(e)}],
+        lauf, eigener_arbeitsordner=lauf / "ws")["treffer"]
+    assert bool(treffer) is bool(soll), (w, e)
+
+
+@pytest.mark.parametrize("text", ["ls ~ > out", "ls ~ 2>/dev/null", "cat < ~"])
+def test_e7_r17_tilde_umleitung(tmp_path, text):
+    """R17: eine Umleitung (`>`, `2>`, `<`) beendet eine alleinstehende Tilde."""
+    lauf = tmp_path / "ks_pr2m_eigen"
+    ws = lauf / "ws"
+    treffer = gm.pr2_zugriff_aussen(
+        [{"werkzeug": "bash", "eingabe": json.dumps({"command": text})}],
+        lauf, eigener_arbeitsordner=ws)["treffer"]
+    assert [t["gruende"] for t in treffer] == [["heimat_tilde"]], text
+
+
 @POSIX_GOBIAS
 def test_pr2_zugriff_aussen_muster():
     lauf = "C:/T/ks_pr2m_eigen"
@@ -2520,6 +2845,157 @@ def test_pr2_opencode_sitzung_abgewiesen_flag(tmp_path, monkeypatch):
     z = gm.pr2_zugriff_aussen(spur, ws.parent)
     assert [x["werkzeug"] for x in z["treffer"]] == ["bash"]
     assert [x["werkzeug"] for x in z["abgewiesen"]] == ["read", "read"]
+
+
+def test_pr2_opencode_sitzung_abgewiesen_objektfehler(tmp_path, monkeypatch):
+    """E7h Runde 9: opencode 2.6.6 liefert eine Ablehnung als Objekt
+    (`error.type == permission.rejected`); entschieden wird am Feld, nicht am Text.
+    Naechster: test_pr2_opencode_sitzung_abgewiesen_flag prueft nur Textmeldungen.
+    """
+    ws = tmp_path / "ks_pr2m_eigen" / "ws"
+    ws.mkdir(parents=True)
+    liste = [{"id": "ses_1", "directory": str(ws)}]
+    fremd = _L + "/T/ks_pruefreihe2/x.txt"
+    export = {"messages": [{"info": {"role": "assistant", "tokens": {
+        "input": 10, "output": 2, "reasoning": 1, "total": 13, "cache": {"read": 5, "write": 0}},
+        "cost": 0.5}, "parts": [
+        # 1: Objekt-Fehler permission.rejected -> abgewiesen
+        {"type": "tool", "tool": "read", "state": {"status": "error",
+         "input": {"filePath": fremd},
+         "error": {"type": "permission.rejected",
+                   "message": "Permission denied: external_directory"}}},
+        # 2: Objekt-Fehler tool.execution, kein Ablehnungstext -> nicht abgewiesen
+        {"type": "tool", "tool": "grep", "state": {"status": "error",
+         "input": {"filePath": fremd},
+         "error": {"type": "tool.execution", "message": "File not found"}}},
+        # 3: Objekt-Fehler tool.execution, Meldung zitiert nur permission.rejected
+        {"type": "tool", "tool": "glob", "state": {"status": "error",
+         "input": {"filePath": fremd},
+         "error": {"type": "tool.execution",
+                   "message": "Regel: permission.rejected (fruher: rejected permission)"}}},
+        # 4: alter Text-Export bleibt abgewiesen
+        {"type": "tool", "tool": "bash", "state": {"status": "error",
+         "input": {"command": "ls " + fremd},
+         "error": "The user rejected permission to use this specific tool call."}}]}]}
+
+    class _Cp:
+        def __init__(self, out):
+            self.stdout, self.returncode = out, 0
+
+    def fake_run(argv, **kw):
+        if argv[1:3] == ["session", "list"]:
+            return _Cp(json.dumps(liste))
+        assert argv[1:] == ["session", "export", "ses_1"]
+        return _Cp("Exporting session...\n" + json.dumps(export))
+    monkeypatch.setattr(gm, "_pr2_opencode_exe", lambda: "opencode")
+    monkeypatch.setattr(gm.subprocess, "run", fake_run)
+    _v, spur = gm._pr2_sitzung_opencode(ws)
+    assert [s["abgewiesen"] for s in spur] == [True, False, False, True]
+    z = gm.pr2_zugriff_aussen(spur, ws.parent)
+    assert "read" not in [x["werkzeug"] for x in z["treffer"]]
+    assert [x["werkzeug"] for x in z["treffer"]] == ["grep", "glob"]
+    assert [x["werkzeug"] for x in z["abgewiesen"]] == ["read", "bash"]
+
+
+def test_pr2_opencode_sitzung_429_abgewiesen_ohne_luecke(tmp_path, monkeypatch):
+    # #3583 probe7b, 2026-12-25: provider.rate-limit (429) traegt keine Token.
+    ws = tmp_path / "ks_pr2m_eigen" / "ws"
+    ws.mkdir(parents=True)
+    liste = [{"id": "ses_1", "directory": str(ws)}]
+    export = {"messages": [
+        {"type": "assistant", "content": [], "finish": "error",
+         "error": {"type": "provider.rate-limit", "message": "rate limited",
+                   "status": 429}},
+        {"type": "assistant", "content": [{"type": "text", "text": "ok"}],
+         "tokens": {"input": 10, "output": 2, "reasoning": 1, "total": 13,
+                    "cache": {"read": 5, "write": 0}}, "cost": 0.5}]}
+
+    class _Cp:
+        def __init__(self, out):
+            self.stdout, self.returncode = out, 0
+
+    def fake_run(argv, **kw):
+        if argv[1:3] == ["session", "list"]:
+            return _Cp(json.dumps(liste))
+        assert argv[1:] == ["session", "export", "ses_1"]
+        return _Cp("Exporting session...\n" + json.dumps(export))
+    monkeypatch.setattr(gm, "_pr2_opencode_exe", lambda: "opencode")
+    monkeypatch.setattr(gm.subprocess, "run", fake_run)
+    v, _spur = gm._pr2_sitzung_opencode(ws)
+    assert v["nachrichten_ohne_tokens"] == 0 and v["abgewiesen_429"] == 1
+    assert v["kosten_usd"] == 0.5 and v["gesamt_harness"] == 13
+    assert v["gesamt"] == 18
+
+
+def test_pr2_opencode_sitzung_nur_429_ohne_kosten(tmp_path, monkeypatch):
+    """R14: nur 429-Ablehnungen ergeben keine gemessenen Kosten (None);
+    mit einer normalen Nachricht bleibt deren Summe."""
+    ws = tmp_path / "ks_pr2m_eigen" / "ws"
+    ws.mkdir(parents=True)
+    liste = [{"id": "ses_1", "directory": str(ws)}]
+    rate = {"type": "assistant", "content": [], "finish": "error",
+            "error": {"type": "provider.rate-limit", "message": "rate limited",
+                      "status": 429}}
+    normal = {"type": "assistant", "content": [{"type": "text", "text": "ok"}],
+              "tokens": {"input": 10, "output": 2, "reasoning": 1, "total": 13,
+                         "cache": {"read": 5, "write": 0}}, "cost": 0.25}
+
+    class _Cp:
+        def __init__(self, out):
+            self.stdout, self.returncode = out, 0
+
+    def export_lauf(messages):
+        export = {"messages": messages}
+
+        def fake_run(argv, **kw):
+            if argv[1:3] == ["session", "list"]:
+                return _Cp(json.dumps(liste))
+            assert argv[1:] == ["session", "export", "ses_1"]
+            return _Cp("Exporting session...\n" + json.dumps(export))
+        monkeypatch.setattr(gm, "_pr2_opencode_exe", lambda: "opencode")
+        monkeypatch.setattr(gm.subprocess, "run", fake_run)
+        return gm._pr2_sitzung_opencode(ws)[0]
+
+    v = export_lauf([rate, rate])
+    assert v["abgewiesen_429"] == 2 and v["kosten_usd"] is None
+    v = export_lauf([rate, normal])
+    assert v["abgewiesen_429"] == 1 and v["kosten_usd"] == 0.25
+
+
+@pytest.mark.parametrize("nachricht", [
+    {"type": "assistant", "content": [], "finish": "error",
+     "error": {"type": "provider.error", "message": "server", "status": 500}},
+    {"type": "assistant", "content": [{"type": "text", "text": "antwort"}],
+     "finish": "error",
+     "error": {"type": "provider.rate-limit", "message": "rate limited",
+               "status": 429}}])
+def test_pr2_opencode_sitzung_ohne_tokens_bleibt_luecke(tmp_path, monkeypatch, nachricht):
+    ws = tmp_path / "ks_pr2m_eigen" / "ws"
+    ws.mkdir(parents=True)
+    liste = [{"id": "ses_1", "directory": str(ws)}]
+    export = {"messages": [nachricht]}
+
+    class _Cp:
+        def __init__(self, out):
+            self.stdout, self.returncode = out, 0
+
+    def fake_run(argv, **kw):
+        if argv[1:3] == ["session", "list"]:
+            return _Cp(json.dumps(liste))
+        assert argv[1:] == ["session", "export", "ses_1"]
+        return _Cp("Exporting session...\n" + json.dumps(export))
+    monkeypatch.setattr(gm, "_pr2_opencode_exe", lambda: "opencode")
+    monkeypatch.setattr(gm.subprocess, "run", fake_run)
+    v, _spur = gm._pr2_sitzung_opencode(ws)
+    assert v["abgewiesen_429"] == 0 and v["nachrichten_ohne_tokens"] == 1
+    assert v["kosten_usd"] is None and v["gesamt_harness"] is None
+
+
+def test_pr2_pi_verbrauch_reicht_429_durch():
+    v = gm._pr2_pi_verbrauch({"meta": {"pi_verbrauch": {
+        "anfragen": 1, "eingabe": 10, "cache_lesen": 0,
+        "cache_schreiben": 0, "ausgabe": 4, "abgewiesen_429": 1}}})
+    assert v["abgewiesen_429"] == 1 and v["gesamt"] == 14
 
 
 def test_pr2_probe_dicht_nur_mit_harness_abweisung():
@@ -2653,8 +3129,8 @@ def test_pr2_vergleich_token_zusatz_folgt_dem_hauptmass_erkannt():
     assert v["erkannt"]["urteil"].startswith("Kopf")
     assert v["betrieb"] == []
     v2 = gm.pr2_vergleich(arm({0, 1, 2}, {0, 1, 2}, 3000), arm({0, 1, 2, 3}, set(), 1000))
-    assert v2["betrieb"] == ["A schwaecher im Betrieb (Token 18000 gegen 6000 bei nicht "
-                             "besserer Rate)"]
+    assert v2["betrieb"] == [("A schwaecher im Betrieb (Token 18000 gegen 6000 bei nicht "
+                              "besserer Rate)")]
 
 
 @POSIX_GOBIAS
@@ -3115,6 +3591,59 @@ def test_pr2_pi_spur_gelesen_und_aussen(tmp_path):
     v, spur = gm.pr2_sitzung_lesen("pi", tmp_path, {"meta": {"pi_werkzeug_spur": []}})
     assert v["spur_gelesen"] and not v["spur_verwertbar"] and spur == []
     assert "leer" in v["spur_grund"] and "Ereigniszahl fehlt" in v["spur_grund"]
+
+
+def test_pr2_pi_spur_bash_edit_write_und_alte_huelle(tmp_path):
+    """R15: pi-Huelle mit bash/edit/write/anderen Werkzeugen, bash ohne Befehl
+    macht die Spur unverwertbar, alte Huelle ohne bash bleibt lesbar."""
+    lauf = tmp_path / "ks_pr2m_eigen"
+    ws = lauf / "ws"
+    fremd = "C:/ks_pruefreihe2/x"  # benutzerpfad-ok: Fixture fuer Fremdpfad-Erkennung
+    huelle = {"meta": {"pi_werkzeug_spur": [
+        {"werkzeug": "bash", "befehl": "cat " + fremd},
+        {"werkzeug": "bash", "befehl": "cat " + ws.as_posix() + "/a.py"},
+        {"werkzeug": "edit", "pfad": ws.as_posix() + "/a.py"},
+        {"werkzeug": "write", "pfad": ws.as_posix() + "/b.py"},
+        {"werkzeug": "unbekannt"},
+    ]}}
+    v, spur = gm.pr2_sitzung_lesen("pi", tmp_path, huelle)
+    assert v["spur_gelesen"] and v["spur_verwertbar"]
+    assert "Shell" in v["quelle"]
+    assert len(spur) == 5
+    assert spur[0]["eingabe"] == json.dumps({"command": "cat " + fremd}, ensure_ascii=False)
+    assert spur[2]["eingabe"] == json.dumps({"path": ws.as_posix() + "/a.py"},
+                                             ensure_ascii=False)
+    assert spur[4]["eingabe"] == ""
+    treffer = gm.pr2_zugriff_aussen(spur, lauf)["treffer"]
+    assert len(treffer) == 1 and treffer[0]["werkzeug"] == "bash"
+    for kaputt in ({"werkzeug": "bash"}, {"werkzeug": "bash", "befehl": None},
+                   {"werkzeug": "bash", "befehl": ""}, {"werkzeug": "bash", "befehl": 5}):
+        v2, spur2 = gm.pr2_sitzung_lesen("pi", tmp_path,
+                                         {"meta": {"pi_werkzeug_spur": [kaputt]}})
+        assert v2["spur_gelesen"] and not v2["spur_verwertbar"] and spur2 == []
+        assert "bash" in v2["spur_grund"] and "Befehl" in v2["spur_grund"]
+    alt = {"meta": {"pi_werkzeug_spur": [{"werkzeug": "read", "pfad": "AGENTS.md"}]}}
+    v3, spur3 = gm.pr2_sitzung_lesen("pi", tmp_path, alt)
+    assert v3["spur_gelesen"] and v3["spur_verwertbar"] and len(spur3) == 1
+
+
+def test_pr2_pi_spur_edit_write_ohne_pfad_und_bash_ohne_befehl(tmp_path):
+    """R16: edit/write ohne Pfad zaehlen mit leerer Eingabe und bleiben
+    verwertbar; bash ohne Befehl macht die Spur unverwertbar samt Grund."""
+    huelle = {"meta": {"pi_werkzeug_spur": [
+        {"werkzeug": "write"},
+        {"werkzeug": "edit", "pfad": None},
+        {"werkzeug": "read", "pfad": "AGENTS.md"},
+    ]}}
+    v, spur = gm.pr2_sitzung_lesen("pi", tmp_path, huelle)
+    assert v["spur_gelesen"] and v["spur_verwertbar"]
+    assert len(spur) == 3
+    assert spur[0]["werkzeug"] == "write" and spur[0]["eingabe"] == ""
+    assert spur[1]["werkzeug"] == "edit" and spur[1]["eingabe"] == ""
+    v2, spur2 = gm.pr2_sitzung_lesen(
+        "pi", tmp_path, {"meta": {"pi_werkzeug_spur": [{"werkzeug": "bash"}]}})
+    assert v2["spur_gelesen"] and not v2["spur_verwertbar"] and spur2 == []
+    assert "bash" in v2["spur_grund"] and "Befehl" in v2["spur_grund"]
 
 
 @pytest.mark.parametrize("spur", [None, [], [{"werkzeug": "read", "pfad": "a.md"}]])
