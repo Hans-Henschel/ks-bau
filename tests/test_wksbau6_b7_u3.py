@@ -1856,7 +1856,7 @@ def test_vier_skripte_loesen_den_papier_ort_ueber_papier_basis_auf(skript, tmp_p
             gesehen.append(pfad)
             raise RuntimeError("nach dem Ort")
         monkeypatch.setattr(modul, "pruefe_hashes", haken)
-        monkeypatch.setattr("sys.argv", ["zaehlweg_leitung.py"])
+        monkeypatch.setattr("sys.argv", ["zaehlweg_leitung.py", "--extern", str(tmp_path)])
         with pytest.raises(RuntimeError, match="nach dem Ort"):
             modul.main()
         _ort_pruefen(gesehen[0], papier)
