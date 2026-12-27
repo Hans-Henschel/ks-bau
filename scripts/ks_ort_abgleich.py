@@ -34,11 +34,13 @@ from xml.sax.saxutils import escape as xml_escape
 
 try:
     from scripts import wurzeln
+    from scripts import orte
     from scripts import ks_ort_git as og
     from scripts import ks_aussen_bindungen as ab
 except ImportError:  # Aufruf als `python scripts/ks_ort_abgleich.py`
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from scripts import wurzeln
+    from scripts import orte
     from scripts import ks_ort_git as og
     from scripts import ks_aussen_bindungen as ab
 from scripts import laufwerke  # noqa: E402  (eine Quelle der ueberwachten Laufwerke, #4205)
@@ -825,12 +827,25 @@ def _repo_vorgabe() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def vorgabe_ziel(ort: str) -> str:
+    """Ziel ohne `--ziel`: `<Zweck erzeugt>/ks_ort_abgleich` (Orts-Liste), ausserhalb des Hauptordners: ein Ziel im
+    echten Hauptordner verweigert `pruefe_ziel`. Uebergang: Liegt nur der fruehere Ordner `<Ort>/ks_ort_abgleich`
+    vor, bleibt es bei ihm (sonst waere `pruefen` rot und die Rueckweg-Sicherungen laegen getrennt); die Zeile dazu
+    geht auf stderr, damit `--json` auf stdout lesbar bleibt. Ein gesetztes `KS_ORT_ERZEUGT` gilt immer."""
+    neu = os.path.join(orte.zweck_ordner("erzeugt", ort=ort, anlegen=False), "ks_ort_abgleich")
+    alt = os.path.join(ort, "ks_ort_abgleich")
+    if not os.environ.get("KS_ORT_ERZEUGT") and os.path.isdir(alt) and not os.path.lexists(neu):
+        print("Uebergang: Vorgabe bleibt %s, bis der Ordner nach %s verschoben ist" % (alt, neu), file=sys.stderr)
+        return alt
+    return neu
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("modus", choices=("pruefen", "erzeugen", "anwenden"))
     ap.add_argument("--ort", default=None, help="Soll-Ort; Vorgabe: KS_SYSTEM_ORT (wurzeln), sonst Lage des Hauptordners")
     ap.add_argument("--alt-ort", action="append", default=None, help="alter Ort fuer die Pruefung von ks-projekt.json (mehrfach)")
-    ap.add_argument("--ziel", default=None, help="Ordner fuer erzeugte Dateien; Vorgabe: <Ort>/ks_ort_abgleich (ausserhalb des Hauptordners)")
+    ap.add_argument("--ziel", default=None, help="Ordner fuer erzeugte Dateien; Vorgabe: <Ort>/_sicherung/ks_ort_abgleich laut Orts-Liste (Zweck erzeugt)")
     ap.add_argument("--repo", default=None, help="Repo mit den Vorlagen; Vorgabe: Repo dieses Skripts")
     ap.add_argument("--hauptordner", default=None, help="nur Pruef-Gegenstand: muss dem aus --ort abgeleiteten Hauptordner entsprechen, sonst Abbruch")
     ap.add_argument("--codex-datei", default=None, help="Benutzer-Datei fuer den Codex-Trockenlauf (Vorgabe: ~/.codex/hooks.json, nur gelesen)")
@@ -846,9 +861,8 @@ def main(argv=None) -> int:
     try:
         repo = a.repo or _repo_vorgabe()
         ort = a.ort or wurzeln.systemorte().system_ort
-        # Vorgabe AUSSERHALB des Hauptordners (`<Ort>/ks_ort_abgleich`): ein Ziel im echten Hauptordner verweigert
-        # `pruefe_ziel`; so nutzen erzeugen, pruefen und die No-op-Wiederholung ohne `--ziel` denselben Ordner.
-        ziel = a.ziel or os.path.join(ort, "ks_ort_abgleich")
+        # erzeugen, pruefen und die No-op-Wiederholung ohne `--ziel` nutzen denselben Ordner.
+        ziel = a.ziel or vorgabe_ziel(ort)
         alt = a.alt_ort or ab._alt_vorgabe()
         abgeleitet = wurzeln.systemorte(system_ort=ort, env={}).hauptordner
         if a.hauptordner and os.path.normcase(os.path.abspath(a.hauptordner)) != os.path.normcase(os.path.abspath(abgeleitet)):
@@ -889,7 +903,7 @@ def main(argv=None) -> int:
             schritte = git_anwenden(p, a.ja_echt) if a.modus == "anwenden" else []
             ergebnis.update(geaendert=geaendert, git_schritte=schritte)
             protokoll(ziel, {"modus": a.modus, "ort": ort, "geaendert": geaendert, "git_schritte": schritte})
-    except (AbgleichFehler, og.OrtGitFehler, wurzeln.WurzelFehler, ab.AussenFehler, OSError) as exc:
+    except (AbgleichFehler, og.OrtGitFehler, wurzeln.WurzelFehler, orte.OrteFehler, ab.AussenFehler, OSError) as exc:
         print("FEHLER: %s" % exc, file=sys.stderr)
         return 2
     if a.json:
