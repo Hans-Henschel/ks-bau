@@ -62,6 +62,9 @@ export default function ksOrte(pi) {
       try {
         const text = kandidaten.get(event.toolCallId);
         kandidaten.delete(event.toolCallId);
+        if (event.isError && (event.toolName === "write" || event.toolName === "edit")) return undefined;
+        // Shell-Fehler bestaetigen trotzdem: vor dem Fehler kann schon etwas
+        // angelegt worden sein (bash/powershell, auch bei Exit ungleich null).
         if (text) bestaetigt.add(text);
       } catch (_) { /* kein Urteil */ }
       return undefined;

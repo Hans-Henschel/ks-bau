@@ -19,6 +19,12 @@ Abhaengigkeiten unveraendert/sauber: Orts-Kern, Parser, Sperrpruefungen,
 agy Lifecycle, cli_adapter, OpenCode-Plugin (echte 5000-ms-Grenze bleibt).
 Verify RED: S1 verliert fertigen Text am echten Kindprozess; S2 ignoriert Cwd;
 S3 reicht rohe statt der vom pi-Werkzeug normalisierten Pfade weiter.
+Runde 4, notwendigkeit: muss. Betroffen: dieses Testmodul, pi ks_orte,
+codex_gate_adapter._orte_hinweis und Doku 11y. Abhaengigkeiten sauber/unveraendert:
+cli_adapter.cmd_run/_pi_argv (nun echt getestet), agy, OC, Orts-Kern, Parser,
+alle Sperrpruefungen. Neue Dateien/Inventar-Ergaenzungen: leer.
+Verify RED: pi bestaetigt fehlerhafte write/edit; Patch-Ablauf ohne ersten
+Treffer bleibt ungemeldet. Nachbarn pruefen nur Erfolg bzw. fertige Teiltexte.
 """
 import io
 import json
@@ -274,6 +280,27 @@ def test_pi_hinweis_in_naechster_anfrage_einmal(tmp_path):
     assert all(weitere["out"][i]["returns"][0]["messages"][-1]["role"] == "user" for i in (2, 5, 8))
 
 
+def test_pi_gescheiterter_schreibaufruf_ohne_hinweis(tmp_path):
+    """U1: Nachbar Einmal-Test kennt nur erfolgreiche Werkzeug-Ergebnisse."""
+    for tool in ("write", "edit", "bash", "powershell"):
+        aus = node_lauf(tmp_path / tool, "pi", [
+            {"name": "tool_call", "event": {"toolName": tool, "toolCallId": "a",
+             "input": {"path": "neu", "command": "mkdir neu"}}},
+            {"name": "tool_result", "event": {"toolName": tool, "toolCallId": "a",
+             "isError": True, "content": []}},
+            {"name": "context", "event": {"messages": []}},
+            {"name": "context", "event": {"messages": []}},
+        ])
+        assert len(aus["calls"]) == 1
+        assert aus["out"][0]["returns"] == [None]
+        assert aus["out"][1]["returns"] == [None]
+        if tool in ("write", "edit"):
+            assert aus["out"][2]["returns"] == [None], "Fehlgeschlagener Schreibaufruf bestaetigt Hinweis"
+        else:
+            assert "Orts-Hinweis:" in aus["out"][2]["returns"][0]["messages"][-1]["content"]
+        assert aus["out"][3]["returns"] == [None]
+
+
 def test_opencode_hinweis_am_ergebnis(tmp_path):
     aus = node_lauf(tmp_path, "oc", [
         {"name": "execute.before", "event": {"tool": "shell", "id": "a", "input": {"command": "mkdir neu", "workdir": "anderer-ort"}}},
@@ -501,6 +528,53 @@ def test_patch_mit_vielen_dateien_liefert_gefundene_hinweise(welt, monkeypatch, 
         assert calls == ["eins", "zwei"], "Nach Ablauf keine weitere Datei pruefen"
 
 
+def test_patch_zeitablauf_ohne_treffer_wird_genannt(welt, monkeypatch, capsys):
+    """U2: Nachbar Viele-Dateien-Test hat vor dem Ablauf schon einen Treffer."""
+    codex, _, _, kern, ort = welt
+    monkeypatch.setattr(codex, "ORTE_SEKUNDEN", 0.02)
+    monkeypatch.setattr(codex, "ORTE_DIREKT_SEKUNDEN", 0.02)
+    for direkt in (False, True):
+        for tool, args in (("apply_patch", {"command": patch("*** Add File: neu", "+x")}),
+                           ("Bash", {"command": "mkdir neu"}),
+                           ("Write", {"file_path": "neu"})):
+            freigabe, beendet = threading.Event(), threading.Event()
+
+            def haengt(*a, **k):
+                try:
+                    freigabe.wait()
+                    return "Orts-Hinweis: zu spaet"
+                finally:
+                    beendet.set()
+
+            monkeypatch.setattr(kern, "hinweis", haengt)
+            data = {"tool_name": tool, "tool_input": args, "cwd": str(ort)}
+            try:
+                if direkt:
+                    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(
+                        io.BytesIO(json.dumps(data).encode()), encoding="utf-8"))
+                    assert codex._orte_direkt() == 0
+                    text = capsys.readouterr().out
+                elif tool == "Write":
+                    text = codex._orte_hinweis(data)  # Codex hat kein eigenes Write-Tool.
+                else:
+                    aus = aufruf(codex, data, monkeypatch, capsys)
+                    text = aus["hookSpecificOutput"]["additionalContext"] if aus else None
+                if tool == "apply_patch":
+                    assert text and "unvollstaendig" in text, "Patch-Ablauf ohne Treffer bleibt still"
+                    assert "zu spaet" not in text
+                else:
+                    assert not text, "Einzelaufruf bleibt bei Ablauf still"
+            finally:
+                freigabe.set()
+                assert beendet.wait(2), "Test-Worker muss freigegeben sein"
+        # Ein Prueffehler ist kein Zeitablauf und bleibt auch beim Patch still.
+        def kaputt(*a, **k):
+            raise SystemExit(7)
+        monkeypatch.setattr(kern, "hinweis", kaputt)
+        assert codex._orte_hinweis({"tool_name": "apply_patch", "tool_input": {
+            "command": patch("*** Add File: neu", "+x")}, "cwd": str(ort)}) is None
+
+
 def test_agy_abholen_wartet_kurz(welt, monkeypatch):
     """Vorhandener Einmal-Test prueft weder Schlossbudget noch leere Schreibungen."""
     import ablage_zustand
@@ -538,16 +612,32 @@ def test_agy_abholen_wartet_kurz(welt, monkeypatch):
 def test_nur_schreibende_helferlaeufe_laden_hinweis(welt, monkeypatch, tmp_path):
     """Echter argv-/cmd_run-Weg statt isolierter Bedingung; kein Modell."""
     import cli_adapter as ca
-    from test_cli_adapter import _ladelast_lauf
+    from test_cli_adapter import _args, _ladelast_lauf
     for nummer, (bau, pruef_art, erwartet) in enumerate(((False, None, False),
                                                        (True, None, True),
                                                        (True, "audit", False))):
-        args = ca._pi_argv("pi", "provider/modell", None, bau_modus=bau,
-                           orte_laden=not pruef_art)
-        namen = [Path(args[i+1]).name for i, a in enumerate(args) if a == "--extension"]
-        assert ("ks_orte.js" in namen) == erwartet
         lauf = tmp_path / str(nummer)
         lauf.mkdir()
+        prompt = lauf / "prompt.txt"
+        prompt.write_text("Harmloser Prompt", encoding="utf-8")
+        gesehen_pi = []
+
+        def spawn_pi(argv, *args, **kwargs):
+            gesehen_pi.append(argv)
+            kwargs["puls"].pi_settled = True  # Fremd-CLI-Ende, wie vorhandene cmd_run-Tests.
+            return "ok\n", "", 0
+
+        monkeypatch.delenv("KS_FAKE_CLI", raising=False)
+        monkeypatch.setattr(ca, "_resolve_bin", lambda c: "fake-bin")
+        monkeypatch.setattr(ca, "_spawn", spawn_pi)
+        # cmd_run weist orte_laden selbst zu; der echte argv-Bauer bleibt aktiv.
+        assert ca.cmd_run(_args(str(prompt), cli="pi",
+            model="commandcode/z-ai/glm-5.3-flash", workspace_root=str(lauf), control_root=str(ROOT),
+            erlaube_datei_schreiben=bau, pruef_art=pruef_art)) == ca.EX_OK
+        assert len(gesehen_pi) == 1
+        argv = gesehen_pi[0]
+        namen = [Path(argv[i+1]).name for i, a in enumerate(argv) if a == "--extension"]
+        assert ("ks_orte.js" in namen) == erwartet
         monkeypatch.setattr(ca, "_opencode_v2_gate", lambda: (ROOT / ".opencode/plugins/ks_gate_hook").resolve())
         code, _, err, gesehen = _ladelast_lauf(monkeypatch, lauf,
                                               erlaube_datei_schreiben=bau, pruef_art=pruef_art)

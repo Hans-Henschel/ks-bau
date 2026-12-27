@@ -226,12 +226,14 @@ def _orte_hinweis(payload, shell=None, sekunden=None):
         lauf.join(sekunden)
         with schloss:
             beendet.set()
-            if not texte:
+            abgelaufen = lauf.is_alive()
+            if not texte and not (abgelaufen and payload.get("tool_name") == "apply_patch"):
                 return None
             text = "\n".join(texte)
-            if lauf.is_alive():
-                text += ("\nOrts-Pruefung nach %s s unvollstaendig; nur bereits gefundene "
-                         "Hinweise ausgegeben." % sekunden)
+            if abgelaufen:
+                meldung = ("Orts-Pruefung nach %s s unvollstaendig; nur bereits gefundene "
+                           "Hinweise ausgegeben." % sekunden)
+                text = text + "\n" + meldung if text else meldung
             return text
     except BaseException:
         return None
