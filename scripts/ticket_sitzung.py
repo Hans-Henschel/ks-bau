@@ -65,6 +65,9 @@
                            gitleaks (fehlt es, ist das ein Mangel), Rebase, Testbefehl aus ks-projekt.json
                            (pruefung: gehostet ersetzt den lokalen Lauf durch die GitHub-Pruefung am PR). PR-Text
                             immer `Refs <owner>/kalter-stern#<nr>`; auch im Fremd-Weg kein Schliessen.
+                           B10-E3a: nur RTS-BR; ohne M1 streng lesende Obergrenze, mit M1 Raeumen;
+                           landen <nr> --messdaten-liste [PFAD ...] liest dieselbe Auswahl ohne Landung,
+                           ohne Dateiablage, fetch oder Pruefreihe; MB/GB sind dezimal.
                            Optionales Feld `nach_landen` (Liste): laeuft nur bei LANDED im Hauptordner des
                            Projekts; Exit != 0, nicht startbar oder ungueltig -> Zeile, Exit 4. Ohne Feld: nichts.
   landen <nr> --papier     Bau-System-Reihe im Steuer-Ordner, wie jeder Landeweg immer Refs (Commits des Steuer-Ordners eines Tickets
@@ -123,7 +126,7 @@ import tempfile
 import time
 import unicodedata
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 SKRIPTE = Path(__file__).resolve().parent
 if str(SKRIPTE) not in sys.path:
@@ -134,6 +137,7 @@ import board_abgleich
 import absender_vormerkung
 import halte_tafel
 import lastsicht
+import messdaten_raeumen
 import pruef_zeilen
 import schliessen_gegenprobe
 import testgate_klassen
@@ -3472,6 +3476,156 @@ def _fremd_nach_landen_befehl(ordner):
     return [sys.executable if befehl[0] == "python" else befehl[0], *befehl[1:]], None
 
 
+def _messdaten_pfade(pfade):
+    """Externe Projekt-/CLI-Eingabe: nur echte relative Unterpfade, keine Git-Pathspecs."""
+    if not isinstance(pfade, list) or not pfade:
+        raise ValueError("nach_landen_raeumen.pfade braucht eine nichtleere Liste")
+    sauber = []
+    for pfad in pfade:
+        if not isinstance(pfad, str) or not pfad or "\0" in pfad:
+            raise ValueError("nach_landen_raeumen.pfade: ungueltiger Pfad")
+        pfad = pfad.replace("\\", "/")
+        win = PureWindowsPath(pfad)
+        if win.drive or win.root or any(t in ("", ".", "..") for t in pfad.split("/")):
+            raise ValueError("nach_landen_raeumen.pfade: absolut, Wurzel oder .. verboten: %s" % pfad)
+        sauber.append(pfad)
+    return sorted(set(sauber))
+
+
+def _messdaten_einstellung(ordner, pfade=None):
+    """Fehlendes Feld ist beim Landen aus; CLI-Pfade erlauben den Abruf vor E2-Projekt.
+
+    E3a hat eine feste 10-MB-Regel; abweichende Projekt-Werte sind kein Loeschauftrag.
+    """
+    with (Path(ordner) / PROJEKT_DATEI).open(encoding="utf-8") as f:
+        daten = json.load(f)
+    if not isinstance(daten, dict):
+        raise ValueError("nach_landen_raeumen: Projekt-Datei ist kein Objekt")
+    if "nach_landen_raeumen" not in daten:
+        if pfade:
+            return _messdaten_pfade(pfade), 10
+        return None
+    feld = daten["nach_landen_raeumen"]
+    if not isinstance(feld, dict) or "pfade" not in feld or "ab_mb" not in feld:
+        raise ValueError("nach_landen_raeumen braucht pfade und ab_mb")
+    projekt_pfade = _messdaten_pfade(feld["pfade"])
+    ab = feld["ab_mb"]
+    if isinstance(ab, bool) or not isinstance(ab, (int, float)) or not 0 < ab < float("inf"):
+        raise ValueError("nach_landen_raeumen.ab_mb muss eine endliche positive Zahl sein")
+    if ab != 10:
+        raise ValueError("E3a verlangt die feste Grenze ab_mb=10")
+    return (_messdaten_pfade(pfade) if pfade else projekt_pfade), ab
+
+
+def _messdaten_kontext(ordner, steuer):
+    """Produktionsorte; Tests reichen systemorte mit Wegwerf-Orten hinein."""
+    orte = wurzeln.systemorte()
+    runtime = Path(orte.hauptordner) / "_runtime/messdaten_raeumen"
+    wurzeln_ticket = [Path(ordner)]
+    steuer_runtime = Path(steuer) / "_runtime"
+    if os.path.lexists(steuer_runtime):
+        wurzeln_ticket.append(steuer_runtime)
+    return wurzeln_ticket, runtime
+
+
+def _messdaten_ausgeben(liste, *, dateien=False):
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if liste["obergrenze"]:
+        if liste["belege_geprueft"]:
+            print("Messdaten: Obergrenze; Beleg-Verzeichnis %.0f s alt; lokale Zweige nicht aktualisiert."
+                  % liste["beleg_alter_s"])
+        else:
+            print("Messdaten: Obergrenze; Belege nicht geprueft (kein Beleg-Verzeichnis).")
+    for grund in liste["uebersprungen"]:
+        if isinstance(grund, dict):
+            print(f"uebersprungen: {grund['pfad']} ({grund['grund']})")
+        else:
+            print("uebersprungen: %s" % grund)
+    for grund, gruppe in liste["schutz"].items():
+        print("behalten: %s: %d (%.6f GB belegt)" % (grund, gruppe["anzahl"], gruppe["bytes"] / 1e9))
+    if dateien:
+        for eintrag in liste["entfernbar"]:
+            print("%s %d Byte belegt" % (eintrag["pfad"], eintrag["bytes"]))
+    print("Messdaten: entfernbar %d (%.6f GB belegt), Fehler %d%s"
+          % (liste["anzahl"], liste["bytes"] / 1e9, len(liste["fehler"]),
+             "; nur Liste, nichts geloescht." if liste["obergrenze"] else "; gepruefte Auswahl."), flush=True)
+    for fehler in liste["fehler"]:
+        print("WARNUNG nach_landen_raeumen: %s" % fehler, file=sys.stderr)
+
+
+def _nach_landen_raeumen(ordner, steuer, nr, res, *, projekt):
+    """Nur RTS-BR/LANDED. Ohne M1 strikt lesend; Nachlauf kippt nie die Landung."""
+    if res.status != "LANDED" or projekt != "RTS-BR":
+        return
+    try:
+        einstellung = _messdaten_einstellung(ordner)
+        if einstellung is None:
+            return
+        ws, runtime = _messdaten_kontext(ordner, steuer)
+        from orca_ticket import kern_raeum_orte_eingebaut, raeum_liste_lesen
+        orte = raeum_liste_lesen()
+        erlaubt = (messdaten_raeumen.freigegeben(orte, True)
+                   and kern_raeum_orte_eingebaut())
+        if not erlaubt:
+            _messdaten_ausgeben(messdaten_raeumen.messdaten_liste(nr, ws, runtime))
+            return
+        # Wie worker_start._abgekoppelt_starten: eigene verborgene
+        # Prozessgruppe, geerbtes Log-Handle; kein zweiter Loeschweg im Elternteil.
+        haupt = Path(wurzeln.systemorte().hauptordner)
+        skript = haupt / "scripts/messdaten_raeumen.py"
+        if not skript.is_file():
+            print(f"Messdaten: Hintergrund-Nachlauf nicht gestartet; Skript fehlt: {skript}", flush=True)
+            return
+        runtime.mkdir(parents=True, exist_ok=True)
+        stempel = datetime.datetime.now().strftime("%Y%m%dT%H%M%S_%f")
+        log = runtime / f"landung_{nr}_{stempel}.log"
+        with log.open("x", encoding="utf-8") as ausgabe:
+            subprocess.Popen(
+                [sys.executable, str(skript),
+                 "--nr", str(nr), "--ausfuehren", "--json"],
+                cwd=str(haupt), stdin=subprocess.DEVNULL,
+                stdout=ausgabe, stderr=subprocess.STDOUT,
+                env=dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8"),
+                start_new_session=os.name != "nt",
+                **verborgen_kwargs(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)))
+        print(f"Messdaten: Hintergrund-Nachlauf gestartet; Ausgabe: {log}", flush=True)
+    except (Exception, KeyboardInterrupt, SystemExit) as exc:  # noqa: BLE001 -- Total-Guard: Landeerfolg bleibt.
+        # Nachlauf-Systemgrenze; auch defektes stderr/__str__ kippt keine Landung.
+        try:
+            print("WARNUNG nach_landen_raeumen: nicht vollstaendig - Landung steht.", file=sys.stderr)
+            print("Ursache: %s" % exc, file=sys.stderr)
+        except (Exception, KeyboardInterrupt, SystemExit):  # noqa: BLE001, S110 -- Auch Fehlerausgabe darf nie werfen.
+            pass
+
+
+def _messdaten_liste(args):
+    """Vor jeder Lande-Pruefung: Werkstueck wie beim Landen finden, nur lesen."""
+    nr = nr_pruefen(args.nr)
+    try:
+        if args.papier:
+            raise ValueError("--messdaten-liste gilt nur dem Fremd-Werkstueck, nicht --papier")
+        ordner = _landeordner_suchen(args, nr)
+        projekt = _ticket_projekt(nr)
+        if projekt != "RTS-BR":
+            raise ValueError("--messdaten-liste gilt nur fuer RTS-BR")
+        werk, steuer = _fremd_orte(args, nr, projekt, ordner)
+        einstellung = _messdaten_einstellung(werk, args.messdaten_liste)
+        if einstellung is None:
+            raise ValueError("nach_landen_raeumen fehlt; PFAD angeben, z.B. --messdaten-liste messprotokoll")
+        ws, runtime = _messdaten_kontext(werk, steuer)
+        pfade = einstellung[0] if args.messdaten_liste else None
+        if pfade is not None:
+            print(f"Messdaten: Anzeige ausdruecklich eingeschraenkt auf Werkstueck-Pfade: {', '.join(pfade)}")
+        liste = messdaten_raeumen.messdaten_liste(nr, ws, runtime, pfade=pfade)
+        _messdaten_ausgeben(liste, dateien=True)
+        return 2 if liste["fehler"] else 0
+    except (OSError, ValueError, messdaten_raeumen.NichtPruefbar, wurzeln.WurzelFehler) as exc:
+        print("ABBRUCH nach_landen_raeumen: %s" % exc, file=sys.stderr)
+        return 2
+
+
 def _nach_landen(ordner, hauptordner, res):
     """Nachlauf des Projekts nach der Landung (nur Fremd-Weg). Rueckgabe 0 oder EXIT_NACHZUG_OFFEN."""
     befehl, mangel = _fremd_nach_landen_befehl(ordner)
@@ -4931,6 +5085,8 @@ def _ist_ks_bau_ordner(ordner):
 
 def cmd_landen(args):
     """Oeffentliche Naht: jeder Zwei-Seiten-Lauf endet mit seinem Landestand (L4)."""
+    if getattr(args, "messdaten_liste", None) is not None:
+        return _messdaten_liste(args)
     lauf = {}
     try:
         return _cmd_landen(args, lauf)
@@ -5261,6 +5417,8 @@ def _cmd_landen(args, lauf):
             _praxis_nach_landung(ordner, nr, praxis_art)
         if letzte_seite:
             _board_abgleich()
+        if stand["fremd"]:
+            _nach_landen_raeumen(ordner, steuer, nr, res, projekt=stand["projekt"])  # zuletzt
         return nach_rc
     if res.status == "NACHZUG_OFFEN":
         if letzte_seite:
@@ -6650,7 +6808,8 @@ def _landen_mit_hinweis(args):
     und mit Code 1 weitergereicht - derselbe Code, den der Interpreter fuer Text setzt; str(exc)
     bleibt der Text.
     """
-    lastsicht.messe_prozessbaum("landen")  # GL-18: Pflicht-Testlauf und git liegen im Baum
+    if getattr(args, "messdaten_liste", None) is None:
+        lastsicht.messe_prozessbaum("landen")  # GL-18: Pflicht-Testlauf und git liegen im Baum
     try:
         rc = cmd_landen(args)
     except SystemExit as exc:
@@ -6722,6 +6881,9 @@ def main(argv=None):
                                  "im Probe-Klon unter _runtime/praxis_lauf/")
             sp.add_argument("--papier", action="store_true",
                             help="Bau-System-Reihe im Steuer-Ordner, immer Refs (Papier eines Tickets mit Marke)")
+            sp.add_argument("--messdaten-liste", nargs="*", metavar="PFAD", default=None,
+                            help="Nur lesende Liste entfernbarer Messdateien, vor jeder Lande-Pruefung; "
+                            "ohne PFAD gilt nach_landen_raeumen aus ks-projekt.json")
             sp.add_argument("--tests", nargs="*", help="Testdateien fuer den Pflicht-Testlauf "
                             "(ergaenzen die Auswahl aus dem Diff; nach Konflikt bei leerer Auswahl Pflicht)")
             sp.add_argument("--beispiele-hans-go", metavar="WORTLAUT", default=None,

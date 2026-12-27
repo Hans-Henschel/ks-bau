@@ -414,6 +414,25 @@ def test_e16_zwei_prozesse_zwei_laufzeilen(tmp_path):
                 p.wait(timeout=30)
 
 
+def test_e3_sperre_belegt_ohne_warten(tmp_path):
+    # Plan E3 Sperre: Landung darf hinter dem Tageslauf nicht warten.
+    # Naechster Test: test_e16_halter_ende_ohne_freigabe_und_lebenszeichen;
+    # hier sofortiger Belegt-Befund statt Warten und Freigabe.
+    halter = _lauf_kind(tmp_path, "s=ce.lauf_sperre(Path(sys.argv[1])); s.__enter__(); "
+        "print('gesperrt',flush=True); sys.stdin.buffer.read(1); s.__exit__(None,None,None)")
+    try:
+        assert _kind_zeile(halter, halter.stdout).strip() == b"gesperrt"
+        with pytest.raises(BlockingIOError, match="belegt"), ce.lauf_sperre(tmp_path, warten=False):
+            pytest.fail("belegte Sperre erworben")
+        _kind_ende(halter, b"E")
+        with ce.lauf_sperre(tmp_path, warten=False):
+            pass
+    finally:
+        if halter.poll() is None:
+            halter.kill()
+            halter.wait(timeout=30)
+
+
 def test_e16_halter_ende_ohne_freigabe_und_lebenszeichen(tmp_path):
     # V1-Abweichung: OS muss die Sperre bei os._exit selbst freigeben.
     # Ereignis am stdout synchronisiert Halter, stderr des Wartenden die Freigabe.

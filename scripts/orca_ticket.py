@@ -10414,7 +10414,7 @@ def raeum_liste_lesen(pfad=None):
             or daten["version"] != 1 or not isinstance(daten.get("orte"), list)):
         raise Abbruch("Raeum-Liste: version/orte ungueltig")
     enums = {"laufwerk": ("C:", "D:"), "einheit": ("ordner", "datei", "worktree"),
-             "mechanik": ("orca-worktree-rm", "ps1-kindprozess"), "stellung": ("zaehlen", "raeumen")}
+             "mechanik": ("orca-worktree-rm", "ps1-kindprozess", "messdaten"), "stellung": ("zaehlen", "raeumen")}
     felder = ("id", "laufwerk", "wurzel", "einheit", "mechanik", "alter_tage", "schutz", "nie",
               "quelle", "stellung", "go")
     ids = set()

@@ -294,6 +294,126 @@ def test_adapter_ohne_json_ist_fehlschlag(ort):
     assert rc != 0 and len(marken(f)) == 1
 
 
+def test_vor7_orte_bericht_trotz_messdaten_exit1(ort, monkeypatch):
+    # Plan Punkt 7 / E3-4: naechster festes_skript_fehler_ist_fehlschlag
+    # prueft nur den Gesamtabbruch, nicht das strukturierte Teilergebnis.
+    from types import SimpleNamespace
+    daten = {"routine": "orte-raeumen", "eintraege": {"O1": {}, "C1": {}, "C2": {}, "M1": {}},
+             "geraeumt": [{"nr": "11", "ort": "O1", "grund": "weg", "detail": "ok"}],
+             "uebersprungen": [], "melden": [], "warnungen": [{"ort": "M1", "text": "GitHub offline"}]}
+    monkeypatch.setattr(ws, "_lauf", lambda *a, **k: SimpleNamespace(
+        returncode=1, stdout=json.dumps(daten), stderr="M1 offline"))
+    # Auftrag 1: Teilbericht bleibt vollstaendig im Fehler, nicht als Erfolg.
+    with pytest.raises(ws.WorkerFehler) as fehler:
+        ws.Aussen(ort).festes_skript(ort / "scripts/worker_orte_raeumen.py", False)
+    # Auftrag 2 verlangt mehrzeiliges JSON; der vollstaendige Inhalt bleibt Pflicht (V7).
+    assert json.loads(str(fehler.value).split("Bericht:\n", 1)[1]) == daten
+    assert "M1 offline" in str(fehler.value)
+    with pytest.raises(ws.WorkerFehler):
+        ws.Aussen(ort).festes_skript(ort / "scripts/anderes.py", False)
+
+
+def test_vor7_teilbericht_exit1_setzt_fehlermarke(ort, monkeypatch):
+    # Plan Punkt 7 / E3-4: Bestand test_vor7_orte_bericht_trotz_messdaten_exit1
+    # prueft den Teilbericht, nicht die Fehlermarke im echten Starter-Ablauf.
+    from types import SimpleNamespace
+    daten = {"routine": "orte-raeumen", "eintraege": {"O1": {}, "M1": {}},
+             "geraeumt": [{"nr": "11", "grund": "weg", "detail": "O1 fertig"}],
+             "uebersprungen": [], "melden": [], "warnungen": [{"text": "M1 offline"}]}
+    monkeypatch.setattr(ws, "_lauf", lambda *a, **k: SimpleNamespace(
+        returncode=1, stdout=json.dumps(daten), stderr=""))
+    f = Fake(ort, modell="nein")
+    monkeypatch.setattr(f, "festes_skript", lambda *a, **k: ws.Aussen(ort).festes_skript(
+        ort / "scripts/worker_orte_raeumen.py", False))
+    rc, _ = lauf(ort, f)
+    assert rc == 1
+    # Auftrag 2: Formatwechsel, keine Lockerung der Vollstaendigkeitspruefung (V7).
+    assert json.loads(kommentar_texte(f)[0].split("Bericht:\n", 1)[1]) == daten
+    assert "M1 offline" in kommentar_texte(f)[0]
+    assert marken(f) == [True]
+    assert f.laeufe[-1]["art"] == "fehler"
+    import worker_tafel
+    plan = {"zeitzone": "Europe/Berlin", "toleranz_min": 120, "routinen": [
+        {"routine": "aufraeumen", "gruppe": "system", "cron": "0 5 * * *", "seit": "2026-11-13"}]}
+    jetzt = datetime.datetime(2026, 11, 13, 12, tzinfo=datetime.UTC)
+    assert worker_tafel.lage_daten(plan, jetzt=jetzt)["gesamt_ampel"] == "rot"
+    daten["eintraege"] = {}
+    with pytest.raises(ws.WorkerFehler):
+        ws.Aussen(ort).festes_skript(ort / "scripts/worker_orte_raeumen.py", False)
+
+
+@pytest.mark.parametrize("rc", [1, 2])
+@pytest.mark.parametrize("stdout", [json.dumps({
+    "routine": "orte-raeumen", "eintraege": {}, "geraeumt": [],
+    "uebersprungen": [], "melden": [], "warnungen": ["Pflichtfeld go fehlt"]}), "kein JSON"])
+def test_rest1_fehlertext_auch_leere_eintraege_und_kein_json(ort, monkeypatch, stdout, rc):
+    # Auftrag 1 / E3-4; naechster vor7_teilbericht: dort nichtleere Eintraege.
+    from types import SimpleNamespace
+    monkeypatch.setattr(ws, "_lauf", lambda *a, **k: SimpleNamespace(
+        returncode=rc, stdout=stdout, stderr="Ursache auf stderr"))
+    with pytest.raises(ws.WorkerFehler) as fehler:
+        ws.Aussen(ort).festes_skript(ort / "scripts/worker_orte_raeumen.py", False)
+    assert f"Exit {rc}" in str(fehler.value)
+    assert "Ursache auf stderr" in str(fehler.value)
+    # Auftrag 2: JSON strukturell vollstaendig vergleichen, Nicht-JSON unveraendert (V7).
+    if stdout == "kein JSON":
+        assert stdout in str(fehler.value)
+    else:
+        assert json.loads(str(fehler.value).split("Bericht:\n", 1)[1]) == json.loads(stdout)
+
+
+@pytest.mark.parametrize("stderr", ["Vorlauf\nGitHub offline\n\n", ""])
+def test_audit_ursache_vor_langem_teilbericht(ort, monkeypatch, stderr):
+    # E3-4; naechster vor7_teilbericht: keine Verdraengung im ERGEBNIS-Block.
+    from types import SimpleNamespace
+    daten = dict(SKRIPT_AUS, uebersprungen=[{"nr": n, "grund": "offen"} for n in range(90)],
+                 warnungen=[{"text": "GitHub offline"}], detail="O1  fertig")
+    monkeypatch.setattr(ws, "_lauf", lambda *a, **k: SimpleNamespace(
+        returncode=1, stdout=json.dumps(daten), stderr=stderr))
+    f = Fake(ort, modell="nein")
+    monkeypatch.setattr(f, "festes_skript", lambda *a, **k: ws.Aussen(ort).festes_skript(
+        ort / "scripts/worker_orte_raeumen.py", False))
+    rc, ausgabe = lauf(ort, f)
+    assert rc == 1
+    gespeichert = kommentar_texte(f)[0]
+    zeilen, _, _ = ws._kernzeilen(gespeichert, False)
+    assert "GitHub offline" in zeilen[0]
+    assert "GitHub offline" in ausgabe.split("ERGEBNIS · ", 1)[1]
+    assert json.loads(gespeichert.split("Bericht:\n", 1)[1]) == daten
+    kurz = next(z for z in ausgabe.splitlines() if z.startswith("FEHLER ·"))
+    assert "GitHub offline" in kurz and "Bericht:" not in kurz and '"nr"' not in kurz
+
+
+def test_audit_schwaerzen_behaelt_teilbericht(ort, monkeypatch):
+    # E3-4/10; naechster e1_fehlertext_schwaerzt: kein JSON-Teilbericht.
+    from types import SimpleNamespace
+    koeder = "MERGIFY_" + "KEY=" + "nur_test_" + "x" * 32
+    daten = dict(SKRIPT_AUS, warnungen=[{"text": koeder}])
+    monkeypatch.setattr(ws, "_lauf", lambda *a, **k: SimpleNamespace(
+        returncode=1, stdout=json.dumps(daten), stderr=koeder))
+    with pytest.raises(ws.WorkerFehler) as fehler:
+        ws.Aussen(ort).festes_skript(ort / "scripts/worker_orte_raeumen.py", False)
+    text = ws.fehlertext_schwaerzen(fehler.value)[0]
+    assert koeder not in text and ws.GESCHWAERZT in text
+    assert '"nr": 1234' in text and '"geraeumt"' in text
+    assert '"ordner_gesamt": 3' in text
+    assert text.splitlines()[0] == ws.GESCHWAERZT
+
+
+def test_audit_m1_klartext_und_kopf_getrennt():
+    # E3-9/10; naechster e1_klartext_alte_routinen: kein M1 und keine Mengen.
+    daten = _e1_daten([], [{"nr": 5100, "ort": "O1"}] + [
+        {"nr": 5273, "ort": "M1", "anzahl": 4, "bytes": 1_400_000_000} for _ in range(3)])
+    assert ws.klartext_bericht(daten, [], 0).splitlines() == [
+        "Geräumt: #5100.",
+        "Alte Messdaten entfernt (Ordner bleibt): #5273 3 Einheiten, 12 Dateien, 4,2 GB"]
+    kopf = ws.kopfzeile("orte-raeumen", HEUTE, None, "nein", daten, [], "test", False)
+    assert " · geräumt 1 · " in kopf
+    daten["waere_geraeumt"] = daten["geraeumt"]
+    assert " · wäre geräumt 1 · " in ws.kopfzeile(
+        "orte-raeumen", HEUTE, None, "nein", daten, [], "test", True)
+
+
 def test_festes_skript_fehler_ist_fehlschlag(ort):
     f = Fake(ort, skript=ws.WorkerFehler("festes Skript endete mit Exit 1"))
     rc, _ = lauf(ort, f)

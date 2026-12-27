@@ -28,7 +28,7 @@ if __package__:
 else:
     from orca_ticket import Abbruch, kern_raeum_orte_eingebaut, raeum_liste_lesen
 
-MECHANIKEN = frozenset(("orca-worktree-rm", "ps1-kindprozess"))
+MECHANIKEN = frozenset(("orca-worktree-rm", "ps1-kindprozess", "messdaten"))
 ROOT = Path(__file__).resolve().parents[1]
 LISTEN = ("geraeumt", "uebersprungen", "melden", "warnungen")
 
@@ -129,17 +129,28 @@ def main(argv=None):
             try:
                 if ort["mechanik"] == "ps1-kindprozess":
                     argv_kind, kern_wartet = _ps1_argv(ort, args.ausfuehren)
-                else:
+                elif ort["mechanik"] == "messdaten":
+                    argv_kind = [sys.executable, str(ROOT / "scripts" / "messdaten_raeumen.py"), "--json"]
+                    if args.ausfuehren and ort["stellung"] == "raeumen":
+                        argv_kind.append("--ausfuehren")
+                elif ort["mechanik"] == "orca-worktree-rm":
                     argv_kind = [sys.executable, str(ROOT / "scripts" / "orca_ticket.py"), "wegwerf", "--json"]
                     if args.ausfuehren and ort["stellung"] == "raeumen":
                         argv_kind.append("--ausfuehren")
+                else:
+                    raise ValueError(f"Unbekannte Mechanik: {ort['mechanik']}")
                 kind_rc, stdout, stderr = _kind(argv_kind)
-                if kind_rc != 0:
+                if kind_rc != 0 and ort["mechanik"] != "messdaten":
                     raise ValueError(f"Kind-Exit {kind_rc}")
                 if ort["mechanik"] == "ps1-kindprozess":
                     teil = _ps1_teil(stdout, kennung, "-Ausfuehren" in argv_kind, kern_wartet)
                 else:
                     teil = _kind_json(stdout)
+                    if kind_rc != 0:
+                        rc = 1
+                        print(f"FEHLER: {kennung}: Kind-Exit {kind_rc}: {teil['warnungen']}", file=sys.stderr)
+                        if not teil["warnungen"]:
+                            teil["warnungen"].append(f"Kind-Exit {kind_rc}: {stderr.strip()}")
             except (ValueError, TypeError) as exc:
                 # Gesamtes stderr statt eines stillen Zeilenlimits: letzte Zeilen bleiben enthalten.
                 text = f"{exc}: {stderr.strip()}"
