@@ -112,6 +112,34 @@ def test_ort_nicht_bestimmbar_ist_frei_und_wird_vermerkt(tmp_path, monkeypatch):
     assert [z["art"] for z in zeilen] == ["fehler"] and "<Ort>" in zeilen[0]["meldung"]
 
 
+def test_system_ort_und_beurteile_fragen_ks_main_root_nie_ab(eigene_welt, tmp_path, monkeypatch):
+    """B (Runde 11): die `<Ort>`-Bestimmung haengt nicht an KS_MAIN_ROOT/MAIN_ROOT
+    (`systemorte()` bekommt eine Umgebung ohne sie); start_text() und beurteile() fragen den
+    Koeder-Pfad ueber isdir/exists/lexists nie ab."""
+    ort, _liste = eigene_welt
+    koeder = str(tmp_path / "koeder_ks_main_root")
+    monkeypatch.setenv("KS_MAIN_ROOT", koeder)
+    monkeypatch.setenv("MAIN_ROOT", koeder)
+    gesehen = []
+    echt_isdir, echt_exists, echt_lexists = os.path.isdir, os.path.exists, os.path.lexists
+
+    def merke(funktion):
+        def frage(pfad):
+            gesehen.append(str(pfad))
+            return funktion(pfad)
+        return frage
+
+    monkeypatch.setattr(os.path, "isdir", merke(echt_isdir))
+    monkeypatch.setattr(os.path, "exists", merke(echt_exists))
+    monkeypatch.setattr(os.path, "lexists", merke(echt_lexists))
+    text = orte.start_text()
+    assert "Orts-Liste:" in text
+    assert orte.beurteile(str(ort / "neu"))["gelistet"] is False
+    assert gesehen, "die Messung selbst muss Pfade gesehen haben"
+    koeder_v = koeder.replace("\\", "/").casefold()
+    assert not [p for p in gesehen if koeder_v in p.replace("\\", "/").casefold()], gesehen
+
+
 # --- Fehlformen --------------------------------------------------------------------
 
 @pytest.mark.parametrize("befehl, werkzeug", [
@@ -120,6 +148,9 @@ def test_ort_nicht_bestimmbar_ist_frei_und_wird_vermerkt(tmp_path, monkeypatch):
     ('mkdir "C\uf03aablageklebe"', "Bash"),
     ('mkdir "C:UsersprobeAppDataLocalTemp"', "PowerShell"),
     ("C\uf03aablageklebe/x.txt", "Write"),
+    # Runde 9, A: die aeussere Bash verschluckt die Schraegstriche vor `cmd /c` und `powershell -Command`.
+    (r"cmd //c mkdir D:\ablage\neu", "Bash"),
+    (r"powershell -Command New-Item -ItemType Directory D:\ablage\neu", "Bash"),
 ])
 def test_form_schraegstrich_verloren(befehl, werkzeug):
     assert orte.form_befund(befehl, werkzeug) == "schraegstrich-verloren"
@@ -131,7 +162,8 @@ def test_form_schraegstrich_verloren(befehl, werkzeug):
     ("python -c \"import os;os.makedirs('/d/neu')\"", "Bash"),
     ("D:/d/ablage/x.txt", "Write"),
 ])
-def test_form_laufwerk_als_ordner(befehl, werkzeug):
+def test_form_laufwerk_als_ordner(monkeypatch, befehl, werkzeug):
+    monkeypatch.setattr(orte, "_ist_windows", lambda: True)
     assert orte.form_befund(befehl, werkzeug) == "laufwerk-als-ordner"
 
 
@@ -141,10 +173,232 @@ def test_form_laufwerk_als_ordner(befehl, werkzeug):
     (r'mkdir "C:\Users\probe\AppData\Local\Temp\a"', "Bash"),
     (r"mkdir C:\Users\probe\AppData\Local\Temp\a", "PowerShell"),
     (r"grep C:UsersAppData protokoll.txt", "Bash"),
+    # Runde 6, A: das Bash-Merkmal des einzelnen Ziels entscheidet, nicht das aeussere Werkzeug.
+    ("bash -c 'echo x > /d/00_AI_Projekte/foo.txt'", "PowerShell"),
+    # Runde 6, B: Lesepfad mit /d/ und relativer Schreibpfad sind keine Fehlform.
+    ("python -c \"s=open('/d/in.txt').read(); open('out.txt','w').write(s)\"", "Bash"),
+    # Runde 7, D: Lesepfad in join, reine Leseform und Variable im Schreibaufruf sind keine Fehlform.
+    ("python -c \"open(os.path.join('/d/in.txt', 'x'))\"", "Bash"),
+    ("python -c \"from pathlib import Path; Path('/d/neu').read_text()\"", "Bash"),
+    ("python -c \"p='/d/neu'; import os; os.makedirs(p)\"", "Bash"),
+    # Runde 14, B: Lese-Modi mit x im Kompressions-Flag (tarfile.open) schreiben nicht.
+    ("python -c \"import tarfile; tarfile.open('/d/neu', 'r:xz')\"", "Bash"),
+    ("python -c \"import tarfile; tarfile.open('/d/neu', 'r|xz')\"", "Bash"),
 ])
 def test_form_still_bei_richtigen_und_nur_lesenden_befehlen(befehl, werkzeug):
     assert orte.form_befund(befehl, werkzeug) is None
 
+
+def _fall(fall, befehl, werkzeug, cwd, erwartet):
+    return pytest.param(befehl, werkzeug, cwd, erwartet, id=fall)
+
+
+@pytest.mark.parametrize("befehl, werkzeug, cwd, erwartet", [
+    # A: zwei verklebte Ziele -> zwei Eintraege; form_stelle gibt nur den ersten.
+    _fall("zwei-klebe",
+          r"mkdir C:\Users\probe\AppData\Local\Temp\a C:\Users\probe\AppData\Local\Temp\b",
+          "Bash", None,
+          [("schraegstrich-verloren", "C:UsersprobeAppDataLocalTempa", None),
+           ("schraegstrich-verloren", "C:UsersprobeAppDataLocalTempb", None)]),
+    # A: derselbe Pfad zweimal -> einmal.
+    _fall("gleiche-einmal", "mkdir D:/d/ablage D:/d/ablage", "Bash", None,
+          [("laufwerk-als-ordner", "D:/d/ablage", "D:/d")]),
+    # A: nicht aufloesbare Teile, oben bleibt der oberste Eintrag.
+    _fall("oben-variable", "mkdir -p D:/w/$NAME", "Bash", None,
+          [("laufwerk-als-ordner", "D:/w/$NAME", "D:/w")]),
+    _fall("oben-klammer", "mkdir -p D:/w/{a,b}", "Bash", None,
+          [("laufwerk-als-ordner", "D:/w/{a,b}", "D:/w")]),
+    _fall("dollar-braces", r"mkdir D:/d/${NAME}", "Bash", None,
+          [("laufwerk-als-ordner", "D:/d/${}", "D:/d")]),
+    # B: Programm-Code mit cwd auf D: -> D:/d/neu; ohne cwd bleibt der rohe Pfad.
+    pytest.param("python -c \"import os; os.makedirs('/d/neu')\"", "Bash", "D:/basis",
+                 [("laufwerk-als-ordner", "D:/d/neu", "D:/d")], id="b-mit-cwd",
+                 marks=pytest.mark.skipif(os.name != "nt",
+                                           reason="Laufwerks-Pfade (C:/, D:/) loest nur Windows auf")),
+    _fall("b-ohne-cwd", "python -c \"import os; os.makedirs('/d/neu')\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu", None)]),
+    # B: aufgeloest wird gegen den Arbeitsordner an der Stelle des Programms (`cd` davor zaehlt).
+    pytest.param("cd C:/work && python -c \"import os; os.makedirs('/d/neu')\"", "Bash", "D:/basis",
+                 [("laufwerk-als-ordner", "C:/d/neu", "C:/d")], id="b-cd-arbeitordner",
+                 marks=pytest.mark.skipif(os.name != "nt",
+                                           reason="Laufwerks-Pfade (C:/, D:/) loest nur Windows auf")),
+    # C: nur wenn das Programm nach den Huellen selbst der Befehl ist.
+    _fall("c-docker-exec", "docker exec app python -c \"import os; os.makedirs('/d/cache')\"",
+          "Bash", None, []),
+    _fall("c-ssh", "ssh host python -c \"import os; os.makedirs('/d/cache')\"", "Bash", None, []),
+    _fall("c-timeout-dauer", "timeout 5 python -c \"import os; os.makedirs('/d/neu')\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d/neu", None)]),
+    # D: Reihenfolge ueber beide Regeln hinweg: Shell-Ziele in Befehlsreihenfolge.
+    _fall("d-reihenfolge-shell", r"mkdir D:/d/new C:\Users\probe\AppData\a", "Bash", None,
+          [("laufwerk-als-ordner", "D:/d/new", "D:/d"),
+           ("schraegstrich-verloren", "C:UsersprobeAppDataa", None)]),
+    # A: Python-Code wird mit `ast.parse` zerlegt; Lesepfade und Variablen zaehlen nicht.
+    _fall("a-lesen-schreiben-ein-ausdruck",
+          "python -c \"from pathlib import Path; Path('/d/input').read_text(); "
+          "Path('out.txt').write_text('x')\"", "Bash", None, []),
+    _fall("a-lesen-schreiben-zwei-zeilen",
+          "python -c \"from pathlib import Path\nPath('/d/input').read_text()\n"
+          "Path('out.txt').write_text('x')\"", "Bash", None, []),
+    _fall("a-lesen-dann-neu",
+          "python -c \"from pathlib import Path\ns = Path('in.txt').read_text()\n"
+          "Path('/d/neu').write_text(s)\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("a-parent-mkdir",
+          "python -c \"from pathlib import Path; Path('/d/neu/x.txt').parent.mkdir(parents=True)\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("a-verknuepfung",
+          "python -c \"from pathlib import Path; (Path('/d/neu') / 'x.txt').write_text('x')\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d/neu/x.txt", None)]),
+    _fall("a-path-open-schreibend",
+          "python -c \"from pathlib import Path; Path('/d/neu').open('w')\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("a-ftext-mit-wert",
+          "python -c \"from pathlib import Path; n='x'; Path(f'/d/{n}').write_text('y')\"",
+          "Bash", None, []),
+    _fall("a-ast-kaputt", "python -c \"from pathlib import Path; Path('/d/neu'\"", "Bash", None, []),
+    # D: Programm-Code-Schreibformen, Lesepfad und Variable nicht.
+    _fall("node-nicht-erkannt", "node -e \"require('fs').mkdirSync('/d/neu')\"", "Bash", None, []),
+    _fall("d-roh-praefix", "python -c \"import os; os.makedirs(r'/d/neu')\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("d-named-name", "python -c \"import os; os.makedirs(name='/d/neu')\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("d-named-path", "python -c \"import os; os.mkdir(path='/d/neu')\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("d-named-file", "python -c \"open(file='/d/neu', mode='w')\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("d-open-append", "python -c \"open('/d/neu', 'a').write('x')\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("d-wrapper-join",
+          "python -c \"import os; os.makedirs(os.path.join('/d/neu', 'x'))\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu/x", None)]),
+    _fall("d-wrapper-path",
+          "python -c \"from pathlib import Path; Path(os.path.join('/d/neu', 'x')).write_text('x')\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d/neu/x", None)]),
+    _fall("d-path-write-text",
+          "python -c \"from pathlib import Path; Path('/d/neu').write_text('x')\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("d-lesepfad-davor",
+          "python -c \"import os; s=open('/c/in.txt').read(); os.makedirs('/d/neu')\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu", None)]),
+    # Runde 9, B: feste Teile von join, Path(a, b) und /-Ketten zusammensetzen, erst danach .parent.
+    _fall("b-join-zwei-teile",
+          "python -c \"import os; os.makedirs(os.path.join('/d', 'neu'))\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("b-path-verknuepfung",
+          "python -c \"from pathlib import Path; (Path('/d') / 'neu').mkdir()\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("b-parent-nach-kette",
+          "python -c \"from pathlib import Path; "
+          "(Path('/d/neu') / 'a' / 'x.txt').parent.mkdir(parents=True)\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu/a", None)]),
+    _fall("b-parent-unbekanntes-ende",
+          "python -c \"from pathlib import Path; p='x'; "
+          "(Path('/d/neu') / p).parent.mkdir(parents=True)\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("b-join-mit-unbekanntem-teil",
+          "python -c \"import os; p='x'; os.makedirs(os.path.join('/d', 'neu', p))\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu/", None)]),
+    # Runde 9, C: dirname (ein Teil weniger), abspath, normpath und str um einen festen Pfad.
+    _fall("c-dirname",
+          "python -c \"import os; os.makedirs(os.path.dirname('/d/neu/sub/x.txt'), exist_ok=True)\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d/neu/sub", None)]),
+    _fall("c-abspath",
+          "python -c \"import os; os.makedirs(os.path.abspath('/d/neu'))\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("c-normpath",
+          "python -c \"import os; os.makedirs(os.path.normpath('/d/neu/../neu2'))\"", "Bash", None,
+          [("laufwerk-als-ordner", "/d/neu2", None)]),
+    _fall("c-str",
+          "python -c \"from pathlib import Path; import os; os.makedirs(str(Path('/d/neu')))\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d/neu", None)]),
+    # Runde 10, C: feste Teile mit ntpath.join (Windows-Regeln) statt eigener Logik.
+    _fall("c-join-leerer-anfang",
+          "python -c \"import os; os.makedirs(os.path.join('', 'd/neu'))\"",
+          "Bash", None, []),
+    pytest.param("python -c \"import os; os.makedirs(os.path.join('D:/basis', '/d/neu'))\"",
+                 "Bash", "C:/basis",
+                 [("laufwerk-als-ordner", "D:/d/neu", "D:/d")], id="c-join-laufwerk-wurzel",
+                 marks=pytest.mark.skipif(os.name != "nt",
+                                           reason="Laufwerks-Pfade (C:/, D:/) loest nur Windows auf")),
+    # Runde 10, D: der Interpreter zaehlt an jeder Stelle des Befehls (wie auf origin/main).
+    _fall("d-uv-run-python",
+          "uv run python -c \"import os; os.makedirs('/d/neu')\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("d-timeout-kill-python",
+          "timeout -s KILL 5 python -c \"import os; os.makedirs('/d/neu')\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d/neu", None)]),
+    # Runde 11, E: _CODE_PFAD nimmt auch den Laufwerks-Ordner selbst an (/d, D:/d ohne Rest);
+    # relative Texte wie `d` zaehlen nicht.
+    _fall("e-laufwerk-ordner-parent",
+          "python -c \"from pathlib import Path; Path('/d/x.txt').parent.mkdir(parents=True)\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d", None)]),
+    _fall("e-laufwerk-ordner-makedirs", "python -c \"import os; os.makedirs('/d')\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d", None)]),
+    _fall("e-laufwerk-ordner-d-laufwerk", "python -c \"import os; os.makedirs('D:/d')\"",
+          "Bash", None, [("laufwerk-als-ordner", "D:/d", "D:/d")]),
+    _fall("e-relativ-d-zaehlt-nicht", "python -c \"import os; os.makedirs('d')\"",
+          "Bash", None, []),
+    # Runde 11, F: Platzhalter mitten im Ordnernamen -> fester Anfang nur bis zum letzten `/`
+    # vor dem Platzhalter.
+    _fall("f-platzhalter-im-ordnernamen",
+          "python -c \"import os; os.makedirs('D:/w$VER/out')\"", "Bash", None, []),
+    _fall("f-parent-platzhalter-im-namen",
+          "python -c \"from pathlib import Path; Path('/d/neu/a$X').parent.mkdir(parents=True)\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d/neu", None)]),
+    # Runde 10, E: Shell-Platzhalter vor ast.parse neutral ersetzen; Platzhalter im Pfadtext
+    # gilt wie ein unbekannter Teil.
+    _fall("e-platzhalter-im-ausdruck",
+          "python -c \"open('/d/neu/x.txt','w').write(str($N))\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d/neu/x.txt", None)]),
+    _fall("e-platzhalter-im-pfadtext",
+          "python -c \"from pathlib import Path; Path('/d/neu/$N/x.txt').write_text('x')\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d/neu/", None)]),
+    # Runde 14, B: der Teil vor dem ersten `:`/`|` entscheidet; `bw` schreibt trotz erstem `b`.
+    _fall("g-tar-schreiben",
+          "python -c \"import tarfile; tarfile.open('/d/neu', 'w:xz')\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d/neu", None)]),
+    _fall("g-modus-bw",
+          "python -c \"open('/d/neu', 'bw')\"",
+          "Bash", None, [("laufwerk-als-ordner", "/d/neu", None)]),
+])
+def test_form_stellen_je_fall(monkeypatch, befehl, werkzeug, cwd, erwartet):
+    monkeypatch.setattr(orte, "_ist_windows", lambda: True)
+    stellen = orte.form_stellen(befehl, werkzeug, cwd)
+    assert len(stellen) == len(erwartet), (befehl, stellen)
+    for stelle, (regel, pfad, oben) in zip(stellen, erwartet):
+        assert set(stelle) == {"regel", "pfad", "oben"}, (befehl, stelle)
+        assert stelle["regel"] == regel, (befehl, stelle)
+        assert _gleich(stelle["pfad"], pfad), (befehl, stelle)
+        if oben is None:
+            assert stelle["oben"] is None, (befehl, stelle)
+        else:
+            assert _gleich(stelle["oben"], oben), (befehl, stelle)
+    erste = orte.form_stelle(befehl, werkzeug, cwd)
+    if erwartet:
+        assert erste == {"regel": stellen[0]["regel"], "pfad": stellen[0]["pfad"]}, (befehl, erste)
+    else:
+        assert erste is None, (befehl, erste)
+
+
+def test_form_python_fester_anfang_vor_unbekanntem_teil_bleibt_mit_schraegstrich(monkeypatch):
+    monkeypatch.setattr(orte, "_ist_windows", lambda: True)
+    befehl = "python -c \"import os, pathlib; p='x'; "
+    befehl += "os.makedirs(pathlib.Path('/d') / 'neu' / p)\""
+    stellen = orte.form_stellen(befehl, "Bash")
+    assert [(s["regel"], s["pfad"]) for s in stellen] == [("laufwerk-als-ordner", "/d/neu/")]
+
+
+def test_form_stellen_uebrige_fernprogramme_bleiben_still():
+    """D: podman, kubectl, wsl und _FERN laufen woanders wie docker/ssh -> kein Programm-Code."""
+    for befehl in (
+        "podman exec app python -c \"import os; os.makedirs('/d/cache')\"",
+        "kubectl exec app -- python -c \"import os; os.makedirs('/d/cache')\"",
+        "wsl python -c \"import os; os.makedirs('/d/cache')\"",
+        "rsync host python -c \"import os; os.makedirs('/d/cache')\"",
+        "scp host python -c \"import os; os.makedirs('/d/cache')\"",
+        "sftp host python -c \"import os; os.makedirs('/d/cache')\"",
+    ):
+        assert orte.form_stellen(befehl, "Bash") == [], befehl
 
 # --- angelegte Ziele ---------------------------------------------------------------
 
@@ -583,3 +837,36 @@ def test_fehlender_ziel_ordner_wie_an_der_shell_gemessen(tmp_path, werkzeug, bef
 ])
 def test_text_parameter_und_umbenennen_wie_an_der_shell(tmp_path, befehl, erwartet):
     assert _runde_6(tmp_path, "PowerShell", befehl) == _unter(tmp_path, erwartet)
+
+
+def test_protokoll_schreiben_meldet_erfolg_und_fehler(tmp_path, monkeypatch):
+    """B (Runde 12): protokoll_schreiben() gibt True zurueck, wenn die Zeile geschrieben wurde,
+    und False, wenn das Schreiben scheitert; sonst verhaelt es sich wie bisher."""
+    monkeypatch.setenv("KS_ABLAGE_ORDNER", str(tmp_path / "ablage"))
+    assert orte.protokoll_schreiben("grund", None, grund="Test", cwd=str(tmp_path)) is True
+    assert [z["grund"] for z in orte.protokoll_lesen()] == ["Test"]
+    block = tmp_path / "datei"
+    block.write_text("x", encoding="utf-8")
+    monkeypatch.setenv("KS_ABLAGE_ORDNER", str(block / "ablage"))
+    assert orte.protokoll_schreiben("grund", None, grund="Test", cwd=str(tmp_path)) is False
+
+
+def test_form_laufwerk_als_ordner_schraegstrich_nur_unter_windows(monkeypatch):
+    """C (Runde 12): die Regel `laufwerk-als-ordner` fuer `/x/...` gilt nur unter Windows
+    (`orte._ist_windows()`), fuer Datei-Werkzeuge, Shell-Ziele und Programm-Code; `D:/d/...`
+    bleibt ueberall."""
+    monkeypatch.setattr(orte, "_ist_windows", lambda: False)
+    for befehl, werkzeug in (
+        ("/d/ablage/x.txt", "Write"),
+        ("New-Item -ItemType Directory /d/ablage", "PowerShell"),
+        ("python -c \"import os; os.makedirs('/d/neu')\"", "Bash"),
+    ):
+        assert orte.form_befund(befehl, werkzeug) is None, (befehl, werkzeug)
+    for befehl, werkzeug in (
+        ("D:/d/ablage/x.txt", "Write"),
+        ("mkdir -p D:/d/ablage", "Bash"),
+        ("python -c \"import os; os.makedirs('D:/d')\"", "Bash"),
+    ):
+        assert orte.form_befund(befehl, werkzeug) == "laufwerk-als-ordner", (befehl, werkzeug)
+    monkeypatch.setattr(orte, "_ist_windows", lambda: True)
+    assert orte.form_befund("/d/ablage/x.txt", "Write") == "laufwerk-als-ordner"

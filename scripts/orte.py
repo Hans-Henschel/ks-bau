@@ -18,6 +18,7 @@ import datetime
 import fnmatch
 import importlib
 import json
+import ntpath
 import os
 import re
 import sys
@@ -109,7 +110,11 @@ def _system_ort(ort) -> str:
     if ort is not None:
         return str(ort)
     try:
-        return _lade("scripts.wurzeln").systemorte().system_ort
+        # Der Ort haengt laut `wurzeln.systemorte()` nicht an KS_MAIN_ROOT/MAIN_ROOT; die zwei
+        # Namen werden fuer diese Frage ausgeblendet, damit diese Pfade nie abgefragt werden.
+        umgebung = {k: v for k, v in os.environ.items()
+                    if k not in ("KS_MAIN_ROOT", "MAIN_ROOT")}
+        return _lade("scripts.wurzeln").systemorte(env=umgebung).system_ort
     except (ImportError, RuntimeError) as exc:      # WurzelFehler ist ein RuntimeError
         raise OrteFehler("<Ort> nicht bestimmbar: %s" % exc) from exc
 
@@ -167,14 +172,32 @@ def zweck_ordner(zweck, *, ort=None, anlegen=True) -> str:
 
 def zonen(liste=None, *, ort=None):
     """(aufgeloester Zonen-Pfad, Eintraege) je erreichbarer Zone; gleiche Orte zusammengelegt.
-    `liste=None` heisst `laden()`; `OrteFehler`, wenn `<Ort>` nicht bestimmbar ist."""
+    `liste=None` heisst `laden()`; `OrteFehler`, wenn `<Ort>` nicht bestimmbar ist. Ein Aufruf mit
+    einer Liste merkt darin (`_aufgeloeste_zonen`) je rohem Zonen-Pfad den aufgeloesten Pfad oder
+    `None` (nicht erreichbar); ein weiterer Aufruf mit derselben Liste und ohne `ort` nimmt diese
+    Aufloesung, ohne `<Ort>` erneut aufzuloesen. Die Eintraege werden bei jedem Aufruf frisch aus
+    der Liste gelesen; auch nachtraeglich ergaenzte Eintraege und neue Zonen zaehlen."""
     liste = laden() if liste is None else liste
+    merker = None
+    if ort is None and isinstance(liste, dict):
+        merker = liste.get("_aufgeloeste_zonen")
+        if not isinstance(merker, dict):
+            merker = liste["_aufgeloeste_zonen"] = {}
     erg = {}
     for z in liste["zonen"]:
-        pfad = _einsetzen(z["pfad"], ort)
-        if not _erreichbar(pfad):
-            continue                    # Zone ohne Laufwerk auf diesem Rechner
-        pfad = os.path.normpath(pfad)
+        roh = z["pfad"]
+        if merker is not None and roh in merker:
+            pfad = merker[roh]
+        else:
+            aufgeloest = _einsetzen(roh, ort)
+            if _erreichbar(aufgeloest):
+                pfad = os.path.normpath(aufgeloest)
+            else:
+                pfad = None             # Zone ohne Laufwerk auf diesem Rechner
+            if merker is not None:
+                merker[roh] = pfad
+        if pfad is None:
+            continue
         erg.setdefault(os.path.normcase(pfad), (pfad, []))[1].extend(z["eintraege"])
     return list(erg.values())
 
@@ -267,10 +290,12 @@ _SCHLUESSEL = frozenset({"!", "do", "then", "else", "elif", "if", "while", "unti
 _BLOCK_AUF = frozenset({"if", "while", "until", "for", "case", "select", "{"})
 _BLOCK_ZU = frozenset({"done", "fi", "esac", "}"})
 _FELD = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")     # `name=(…)`, `name+=(…)`
-_INTERPRETER = re.compile(r"(?:python[0-9.]*|py|node)(?:\.exe)?")
+_INTERPRETER = re.compile(r"(?:python[0-9.]*|py)(?:\.exe)?")
 # Ausserhalb der Tabelle (nur `form_befund`): Wert eines Anmelde-Schalters bzw. `host:pfad`.
 _ANMELDE = re.compile(r"-[A-Za-z]*[uU]|--(?:proxy-)?user")
 _FERN = frozenset({"rsync", "scp", "sftp"})
+# Befehle, die das Programm woanders laufen lassen (nicht auf diesem Rechner/im Container).
+_FERN_ALL = _FERN | frozenset({"docker", "podman", "kubectl", "ssh", "wsl"})
 _PS_ZUWEISUNG = re.compile(r"^\$[\w:]+\+?=(.*)$")
 _LISTE = "\x01"           # trennt die Werte einer PowerShell-Komma-Liste in einem Wort
 _UNKLAR = "\0"            # markiert ein Wort, dessen Wert erst die Shell kennt
@@ -868,6 +893,12 @@ def _ps_ziele(cmd, args, basis, hinter_pipe=False):
     return [quelle or p.get("filepath")]
 
 
+def _ist_windows() -> bool:
+    """Urteil fuer die `/x/...`-Regel; eigene Funktion, damit Tests es umstellen koennen, ohne
+    `os.name` selbst zu aendern (das bricht `pathlib`)."""
+    return os.name == "nt"
+
+
 def _laufwerk_da(buchstabe: str) -> bool:
     return os.path.isdir(buchstabe + ":" + os.sep)
 
@@ -887,14 +918,19 @@ def _verlorene(cmd, args):
 
 
 def _sammle(befehl_text: str, werkzeug: str, cwd, programme=None):
-    """[(rohes Ziel, Basis-Ordner oder None, Bash-Regeln)] aller Ziele, die der Befehl anlegt.
+    """[(rohes Ziel, Basis-Ordner oder None, Bash-Regeln, durch Bash-Worttrennung)] aller Ziele,
+    die der Befehl anlegt. `Bash-Regeln` sind die Regeln der Shell, die das Ziel liest;
+    `durch Bash-Worttrennung` sagt, ob der Text vorher durch die Worttrennung einer aeusseren
+    Bash lief (dann kann die Schraegstrich-Verschluckung schon dort passiert sein).
     Mit `programme` (Liste, fuer `form_befund`) kommen von schreibenden Befehlen ausserhalb der Tabelle
-    die eindeutig verlorenen Pfade dazu, und die Liste erhaelt jeden Programmtext hinter `-c`/`-e`."""
+    die eindeutig verlorenen Pfade dazu, und die Liste erhaelt je Python-Programmtext hinter `-c`
+    den Text und den an dieser Stelle geltenden Arbeitsordner."""
     scanner = _lade("scripts.hooks._shell_write_scan")
     schreiber = _FORM_EXTRA.union(scanner.DEST_WRITERS, scanner.DOWNLOAD_WRITERS, scanner.ARCHIVE_CREATORS,
                                   scanner.ARCHIVE_EXTRACTORS,
                                   scanner.PS_FILE_WRITERS - {"clear-content", "clc"})
     ziele, stapel = [], []
+    aussen_bash = werkzeug == "Bash"
     basis, tiefe = [cwd], [0]
     vorher = [""]                       # Trenner hinter dem vorigen Befehl (Pipe-Erkennung)
     anfang = [(cwd, [])]                # Ordner am Anfang der `a && b`-Kette (fuer `&`)
@@ -903,7 +939,7 @@ def _sammle(befehl_text: str, werkzeug: str, cwd, programme=None):
     def merke(ziel, bash, ordner=None):
         for z in (ziel or "").split(_LISTE):
             if z:
-                ziele.append((z, basis[0] if ordner is None else ordner[0], bash))
+                ziele.append((z, basis[0] if ordner is None else ordner[0], bash, aussen_bash))
 
     @contextlib.contextmanager
     def kapsel():
@@ -1047,13 +1083,26 @@ def _sammle(befehl_text: str, werkzeug: str, cwd, programme=None):
             befehl(art, cmd, woerter[1:], davor == "|")
 
     def sammle_programm(woerter):
+        """Der Python-Interpreter zaehlt an jeder Stelle des Befehls (wie auf origin/main), ausser
+        der Befehl (nach `befehlswort()`) laeuft woanders: `docker`, `podman`, `kubectl`, `ssh`,
+        `wsl` und `_FERN` bleiben aussen vor. Je Programmtext kommen Text und der dort geltende
+        Arbeitsordner in die Liste."""
+        if not woerter:
+            return
+        erstes = scanner._basename(woerter[0]).lower()
+        if erstes.endswith(".exe"):
+            erstes = erstes[:-4]
+        if erstes in _FERN_ALL:
+            return
         for k, w in enumerate(woerter):
-            if _INTERPRETER.fullmatch(scanner._basename(w).lower()):
-                for j in range(k + 1, len(woerter) - 1):
-                    if woerter[j] in ("-c", "-e"):
-                        programme.append(woerter[j + 1])
-                        break
-                return
+            if not _INTERPRETER.fullmatch(scanner._basename(w).lower()):
+                continue
+            for j in range(k + 1, len(woerter) - 1):
+                if woerter[j] == "-c":
+                    if isinstance(woerter[j + 1], str):
+                        programme.append((woerter[j + 1], basis[0]))
+                    break
+            return
 
     def unter_shell(cmd, rest):
         if cmd not in ("cmd", "pwsh", "powershell"):
@@ -1103,7 +1152,7 @@ def angelegte_ziele(werkzeug, eingabe, cwd) -> list:
         roh = eingabe.get("file_path")
         pfade = [_datei_ziel(roh, basis)] if isinstance(roh, str) else []
     elif werkzeug in ("Bash", "PowerShell") and isinstance(eingabe.get("command"), str):
-        pfade = [_aufloesen(roh, b, bash) for roh, b, bash in _sammle(eingabe["command"], werkzeug, basis)]
+        pfade = [_aufloesen(roh, b, bash) for roh, b, bash, _aussen in _sammle(eingabe["command"], werkzeug, basis)]
     else:
         return []
     return list(dict.fromkeys(p for p in pfade if p))
@@ -1111,8 +1160,253 @@ def angelegte_ziele(werkzeug, eingabe, cwd) -> list:
 
 # --- Fehlformen --------------------------------------------------------------------
 
-_CODE_SCHREIBT = re.compile(r"makedirs|mkdir|write_text|write_bytes|writeFile|open\([^)]*,\s*['\"][wax]")
-_CODE_PFAD = re.compile(r"['\"](?:[A-Za-z]:)?/[A-Za-z]/[^'\"]*['\"]")
+_CODE_PFAD = re.compile(r"(?:[A-Za-z]:)?/[A-Za-z](?:/[^'\"]*)?")
+_NEUTRAL = "_ks_platzhalter"
+
+
+def _platzhalter_ende(text, i):
+    """Endindex eines Shell-Platzhalters ab `$` (`i` zeigt auf `$`); linear."""
+    n = len(text)
+    if i + 1 >= n:
+        return i + 1
+    zeichen = text[i + 1]
+    if zeichen in ("{", "("):
+        schluss = "}" if zeichen == "{" else ")"
+        tiefe, j = 1, i + 2
+        while j < n:
+            if text[j] == zeichen:
+                tiefe += 1
+            elif text[j] == schluss:
+                tiefe -= 1
+                if tiefe == 0:
+                    return j + 1
+            j += 1
+        return n
+    j = i + 1
+    while j < n and (text[j].isalnum() or text[j] == "_"):
+        j += 1
+    return j
+
+
+def _platzhalter_start(text):
+    """Index des ersten Shell-Platzhalters in einem Pfad-Text oder None."""
+    for i, zeichen in enumerate(text):
+        if zeichen in (_UNKLAR, _LISTE):
+            return i
+        if zeichen == "$":
+            folge = text[i + 1:i + 2]
+            if folge and (folge.isalnum() or folge in "{_("):
+                return i
+    return None
+
+
+def _platzhalter_ersetzen(code):
+    """Shell-Platzhalter (`$NAME`, `${…}`, `$(…)` samt interner Marken) vor `ast.parse` in einem
+    linearen Schritt durch einen neutralen Namen ersetzen; Python-Textliterale bleiben unberuehrt
+    (ein Pfad-Text mit Platzhalter gilt spaeter wie ein unbekannter Teil)."""
+    if not isinstance(code, str) or ("$" not in code and _UNKLAR not in code and _LISTE not in code):
+        return code
+    aus, i, n = [], 0, len(code)
+    anfuehrung = None
+    while i < n:
+        c = code[i]
+        if anfuehrung is not None:
+            aus.append(c)
+            if c == "\\" and i + 1 < n:
+                aus.append(code[i + 1])
+                i += 2
+                continue
+            if len(anfuehrung) == 1:
+                if c == anfuehrung:
+                    anfuehrung = None
+                i += 1
+                continue
+            if c == anfuehrung[0] and code.startswith(anfuehrung, i):
+                aus.append(code[i + 1:i + 3])
+                i += 3
+                anfuehrung = None
+                continue
+            i += 1
+            continue
+        if c in ("'", '"'):
+            anfuehrung = c * 3 if code.startswith(c * 3, i) else c
+            aus.append(anfuehrung)
+            i += len(anfuehrung)
+            continue
+        if c == "#":
+            ende = code.find("\n", i)
+            if ende < 0:
+                aus.append(code[i:])
+                i = n
+            else:
+                aus.append(code[i:ende])
+                i = ende
+            continue
+        if c == "$":
+            aus.append(_NEUTRAL)
+            i = _platzhalter_ende(code, i)
+            continue
+        if c in (_UNKLAR, _LISTE):
+            aus.append(_NEUTRAL)
+            i += 1
+            continue
+        aus.append(c)
+        i += 1
+    return "".join(aus)
+
+
+def _python_schreib_pfade(code):
+    """Schreibende Pfade aus Python-Code (`-c`) ueber `ast.parse`, in Reihenfolge des Codes.
+    Gelesen wird der erste Parameter (Position, `name=`, `path=`, `file=`) bzw. der
+    Path-Ausdruck, und nur, wenn er als Text feststeht (Text-Konstante, `os.path.join(…)`/`Path(…)`,
+    `/`-Verknuepfung mit Text-Konstante vorn, `.parent` darauf). Lässt sich der Code nicht zerlegen,
+    gibt es keinen Treffer. `ast` wird erst hier geladen."""
+    try:
+        import ast
+        import warnings
+        with warnings.catch_warnings():      # z. B. SyntaxWarning auf `'C:\Users'` im Code
+            warnings.simplefilter("ignore")
+            baum = ast.parse(_platzhalter_ersetzen(code))
+    except Exception:
+        return []
+
+    def name(knoten):
+        teile = []
+        while isinstance(knoten, ast.Attribute):
+            teile.append(knoten.attr)
+            knoten = knoten.value
+        if not isinstance(knoten, ast.Name):
+            return ""
+        teile.append(knoten.id)
+        return ".".join(reversed(teile))
+
+    def eltern(wert):
+        """Ein Teil weniger; auf einem Pfad mit unbekanntem Ende entfaellt nur der unbekannte Teil."""
+        if wert is None:
+            return None
+        text, offen = wert
+        if offen:
+            return (text, False)
+        basis = text.replace("\\", "/").rstrip("/")
+        if "/" not in basis:
+            return (basis, False)
+        return (basis.rsplit("/", 1)[0] or "/", False)
+
+    def verbinde(links, rechts):
+        """Zwei Pfadteile nach Windows-Regeln (`ntpath.join`) aneinanderhaengen; ein unbekannter
+        Teil beendet den festen Anfang."""
+        if links is None:
+            return None
+        ltext, loffen = links
+        if loffen:
+            return links
+        if rechts is None:
+            return (ltext, True)
+        rtext, roffen = rechts
+        if rtext:
+            ergebnis = ntpath.join(ltext, rtext).replace("\\", "/")
+        else:
+            ergebnis = ltext
+        return (ergebnis, True) if roffen else (ergebnis, False)
+
+    def wert(knoten):
+        """(fester Pfadtext, unbekannter Teil folgt) oder None (Variable, f-Text mit Werten, …)."""
+        if isinstance(knoten, ast.Constant):
+            if not isinstance(knoten.value, str):
+                return None
+            index = _platzhalter_start(knoten.value)
+            if index is None:
+                return (knoten.value, False)
+            # Ein Platzhalter mitten im Ordnernamen macht den ganzen Namen unbekannt: fester
+            # Anfang ist nur der Teil bis zum letzten `/` davor.
+            prefix = knoten.value[:index]
+            schnitt = prefix.rfind("/")
+            prefix = prefix[:schnitt] if schnitt >= 0 else ""
+            return (prefix, True) if prefix else None
+        if isinstance(knoten, ast.Attribute) and knoten.attr == "parent":
+            return eltern(wert(knoten.value))
+        if isinstance(knoten, ast.BinOp) and isinstance(knoten.op, ast.Div):
+            return verbinde(wert(knoten.left), wert(knoten.right))
+        if isinstance(knoten, ast.Call):
+            fn = name(knoten.func)
+            if fn in ("Path", "pathlib.Path", "PurePath", "pathlib.PurePath",
+                      "os.path.join", "path.join", "posixpath.join") and knoten.args:
+                ergebnis = wert(knoten.args[0])
+                for arg in knoten.args[1:]:
+                    ergebnis = verbinde(ergebnis, wert(arg))
+                return ergebnis
+            if fn in ("os.path.dirname", "path.dirname", "posixpath.dirname") and knoten.args:
+                return eltern(wert(knoten.args[0]))
+            if fn in ("os.path.abspath", "path.abspath", "posixpath.abspath",
+                      "str", "builtins.str") and knoten.args:
+                return wert(knoten.args[0])
+            if fn in ("os.path.normpath", "path.normpath", "posixpath.normpath") and knoten.args:
+                ergebnis = wert(knoten.args[0])
+                if ergebnis is None or ergebnis[1]:
+                    return ergebnis
+                return (os.path.normpath(ergebnis[0]).replace("\\", "/"), False)
+        return None
+
+    def pfad(knoten):
+        """Fertiger Pfadtext aus `(fester Anfang, unbekannter Teil folgt)` oder None."""
+        ergebnis = wert(knoten)
+        if ergebnis is None:
+            return None
+        text, offen = ergebnis
+        if not isinstance(text, str) or not text:
+            return None
+        return text.rstrip("/") + "/" if offen else text
+
+    def erstes(knoten):
+        """Pfad aus dem ersten Parameter (Position oder `name=`, `path=`, `file=`)."""
+        if knoten.args:
+            return pfad(knoten.args[0])
+        for kw in knoten.keywords:
+            if kw.arg in ("name", "path", "file"):
+                return pfad(kw.value)
+        return None
+
+    def modus(knoten, position):
+        """Schreibt der Modus (Position `position` oder `mode=`) in eine Datei (w/a/x)?
+        Bei Kompressions-Formen wie `r:xz`/`r|xz` zaehlt nur der Teil vor dem ersten `:` oder `|`."""
+        wert = knoten.args[position] if len(knoten.args) > position else None
+        for kw in knoten.keywords:
+            if kw.arg == "mode":
+                wert = kw.value
+        if not (isinstance(wert, ast.Constant) and isinstance(wert.value, str)):
+            return False
+        teil = re.split(r"[:|]", wert.value, 1)[0]
+        return any(z in teil for z in "wax")
+
+    erg = []
+    aufrufe = sorted((k for k in ast.walk(baum) if isinstance(k, ast.Call)),
+                     key=lambda k: (getattr(k, "lineno", 0), getattr(k, "col_offset", 0)))
+    for knoten in aufrufe:
+        kopf = knoten.func
+        if isinstance(kopf, ast.Attribute):
+            zweig, empfaenger = kopf.attr, pfad(kopf.value)
+            if zweig in ("write_text", "write_bytes", "touch"):
+                p = empfaenger
+            elif zweig == "mkdir":
+                p = empfaenger if empfaenger is not None else erstes(knoten)   # Path oder os.mkdir
+            elif zweig == "makedirs":
+                p = erstes(knoten)
+            elif zweig == "open" and modus(knoten, 0 if empfaenger is not None else 1):
+                p = empfaenger if empfaenger is not None else erstes(knoten)
+            else:
+                p = None
+        elif isinstance(kopf, ast.Name):
+            if kopf.id in ("makedirs", "mkdir"):
+                p = erstes(knoten)
+            elif kopf.id == "open" and modus(knoten, 1):
+                p = erstes(knoten)
+            else:
+                p = None
+        else:
+            p = None
+        if p and _CODE_PFAD.fullmatch(p):
+            erg.append(p)
+    return erg
 
 
 def _verschluckt(teil: str, bash: bool) -> bool:
@@ -1125,24 +1419,92 @@ def _verschluckt(teil: str, bash: bool) -> bool:
     return rest.startswith("Users") and "AppData" in rest
 
 
+def _fehl_pfad(roh, basis, bash, shell):
+    """Der beanstandete Pfad: aufgeloest wie in `angelegte_ziele()`, sonst das rohe Ziel ohne
+    interne Marken (nicht aufloesbare Teile bleiben lesbar)."""
+    if not (isinstance(roh, str) and roh):
+        return roh
+    geloest = _aufloesen(roh, basis, bash) if shell else _datei_ziel(roh, basis)
+    return geloest or roh.replace(_UNKLAR, "").replace(_LISTE, ",")
+
+
+def _pfad_schluessel(pfad):
+    return os.path.normcase(os.path.normpath(pfad.replace("\\", "/").replace(_UNKLAR, "")))
+
+
+def _oben(pfad):
+    """Oberster Eintrag als woertlicher Pfad (Laufwerk plus erster Ordner) oder None."""
+    if not isinstance(pfad, str):
+        return None
+    p = pfad.replace("\\", "/").replace(_UNKLAR, "").replace(_LISTE, ",")
+    m = re.match(r"^([A-Za-z]):/(.*)$", p)
+    if not m:
+        return None
+    erster = m.group(2).lstrip("/").split("/", 1)[0]
+    if not erster:
+        return None
+    return "%s:/%s" % (m.group(1), erster)
+
+
+def form_stellen(befehl, werkzeug, cwd=None):
+    """Alle Pfad-Fehlformen in Reihenfolge, gleiche Pfade einmal: je
+    `{"regel", "pfad", "oben"}`. `oben` ist der oberste Eintrag als woertlicher Pfad
+    (Laufwerk plus erster Ordner) oder None. Reihenfolge: erst die Shell-Ziele in der Reihenfolge
+    des Befehls, ueber beide Regeln hinweg (ein Durchlauf), danach die Pfade aus Programm-Code.
+    Bei Datei-Werkzeugen ist `befehl` der Pfad."""
+    shell = werkzeug in ("Bash", "PowerShell")
+    programme = []
+    ziele = _sammle(befehl, werkzeug, cwd, programme) if shell else [(befehl, cwd, False, False)]
+    stellen, gesehen = [], set()
+
+    def merke(regel, pfad):
+        if not isinstance(pfad, str) or not pfad:
+            return
+        schluessel = _pfad_schluessel(pfad)
+        if schluessel in gesehen:
+            return
+        gesehen.add(schluessel)
+        stellen.append({"regel": regel, "pfad": pfad, "oben": _oben(pfad)})
+
+    for roh, basis, ziel_bash, bash_aussen in ziele:
+        if any(_verschluckt(t, ziel_bash or bash_aussen) for t in re.split(r"[\\/]", roh)):
+            merke("schraegstrich-verloren", _fehl_pfad(roh, basis, ziel_bash, shell))
+        z = roh.replace("\\", "/")
+        if re.match(r"^[A-Za-z]:/+[A-Za-z](/|$)", z) or (
+                not ziel_bash and _ist_windows() and re.match(r"^/[A-Za-z]/", z)):
+            merke("laufwerk-als-ordner", _fehl_pfad(roh, basis, ziel_bash, shell))
+    # Pfade in Programm-Code wandelt Git-Bash nicht um: `/d/x` wird dort zu `<Laufwerk>/d/x`.
+    # Python auf Windows loest einen fuehrenden Schraegstrich gegen das Laufwerk des cwd auf;
+    # aufgeloest wird gegen den Arbeitsordner an der Stelle des Programms (wie bei Shell-Zielen).
+    # Nur der Pfad im schreibenden Aufruf selbst zaehlt, nicht ein Lesepfad davor. `/x/...` gilt
+    # nur unter Windows; `D:/d/...` bleibt ueberall.
+    for code, basis in programme:
+        for roh in _python_schreib_pfade(code):
+            if roh.startswith("/") and not _ist_windows():
+                continue
+            pfad = roh
+            if basis:
+                geloest = _anfuegen(roh, basis)
+                if geloest:
+                    pfad = geloest
+            merke("laufwerk-als-ordner", pfad)
+    return stellen
+
+
+def form_stelle(befehl, werkzeug, cwd=None):
+    """Erster Eintrag von `form_stellen()` als `{"regel", "pfad"}` oder None."""
+    stellen = form_stellen(befehl, werkzeug, cwd)
+    if not stellen:
+        return None
+    erste = stellen[0]
+    return {"regel": erste["regel"], "pfad": erste["pfad"]}
+
+
 def form_befund(befehl, werkzeug):
     """"schraegstrich-verloren" | "laufwerk-als-ordner" | None. Bei Datei-Werkzeugen ist `befehl`
     der Pfad."""
-    bash = werkzeug == "Bash"
-    shell = werkzeug in ("Bash", "PowerShell")
-    programme = []
-    ziele = [roh for roh, _basis, _bash in _sammle(befehl, werkzeug, None, programme)] if shell else [befehl]
-    for ziel in ziele:
-        if any(_verschluckt(t, bash) for t in re.split(r"[\\/]", ziel)):
-            return "schraegstrich-verloren"
-    for ziel in ziele:
-        z = ziel.replace("\\", "/")
-        if re.match(r"^[A-Za-z]:/+[A-Za-z](/|$)", z) or (not bash and re.match(r"^/[A-Za-z]/", z)):
-            return "laufwerk-als-ordner"
-    # Pfade in Programm-Code wandelt Git-Bash nicht um: `/d/x` wird dort zu `<Laufwerk>/d/x`.
-    if any(_CODE_SCHREIBT.search(p) and _CODE_PFAD.search(p) for p in programme):
-        return "laufwerk-als-ordner"
-    return None
+    befund = form_stelle(befehl, werkzeug)
+    return befund["regel"] if befund else None
 
 
 # --- Protokoll ---------------------------------------------------------------------
@@ -1163,9 +1525,10 @@ def _schreibe(art, pfad, felder) -> bool:
     return _lade("scripts.ablage_zustand").anhaengen(PROTOKOLL, zeile, timeout=_SCHLOSS_S)
 
 
-def protokoll_schreiben(art, pfad, **felder) -> None:
-    """Eine Zeile in den Merkzettel; ein Schreib-Ausfall wird gemeldet und bricht nichts ab."""
-    _schreibe(art, pfad, felder)
+def protokoll_schreiben(art, pfad, **felder) -> bool:
+    """Eine Zeile in den Merkzettel; ein Schreib-Ausfall wird gemeldet und bricht nichts ab.
+    Gibt True zurueck, wenn die Zeile geschrieben wurde, sonst False."""
+    return _schreibe(art, pfad, felder)
 
 
 def protokoll_lesen(seit=None) -> list:

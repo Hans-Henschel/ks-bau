@@ -328,7 +328,7 @@ C5	tools/cockpit/pruefen_e15.py	3
 C5	tools/lern_vergleich/anbindung.py	1
 C5	tools/monitoring/README.md	14
 C5	tools/monitoring/prometheus/ks_gruppen.rules.yml	1
-HOOK	.claude/settings.json	20
+HOOK	.claude/settings.json	22
 SH	docs/referenz/REFERENZ_SYS-CONTROLPLANE-01_Landkarte.md	2
 SH	docs/tech/SCRIPTS.md	1
 SH	docs/tech/scripts/15_ci_skripte_des_github_testlaufs.md	5

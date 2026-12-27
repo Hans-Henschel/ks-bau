@@ -2242,6 +2242,8 @@ def test_umgebung_setzt_ks_start_dir_unter_erlaubtem_praefix():
     assert mess["KS_START_DIR"].startswith("/w/bsp/lauf-tmp/")
     koeder = a2.umgebung("koeder", "/w/klon", koeder="/ks-koeder-werkstatt-ab12")
     assert koeder["KS_START_DIR"].startswith("/w/klon/") and not koeder["KS_START_DIR"].startswith("/ks-koeder")
+    assert mess["KS_SYSTEM_ORT"].startswith(a2.hook_ablage("mess", "/w/klon", "/w/bsp") + "/")
+    assert koeder["KS_SYSTEM_ORT"].startswith(a2.hook_ablage("koeder", "/w/klon") + "/")
 
 
 def _importe_eines_moduls(datei):
