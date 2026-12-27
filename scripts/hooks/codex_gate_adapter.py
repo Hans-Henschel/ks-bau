@@ -42,7 +42,9 @@ APPLY_PATCH-ZIELE: Codex' apply_patch nutzt das V4A-Patch-Format (`*** Begin Pat
   Patch-Text nicht extrahierbar oder Parser nicht ladbar -> fail-closed BLOCK (Ziel unbestimmbar).
 
 EXIT-KONVENTION (gemessen, Codex 0.144.1 Windows; die fruehere Doku-Lesart "exit 2 = Deny" ist
-fuer diese Version WIDERLEGT): Allow = exit 0, stdout leer. Deny = exit 0 + stdout genau
+fuer diese Version WIDERLEGT): Allow = exit 0, stdout ohne Orts-Hinweis leer. W-F (#5431,
+Messung 2026-12-27 mit 0.179.0): erlaubendes PreToolUse kann hookSpecificOutput mit
+hookEventName und additionalContext liefern, ohne permissionDecision. Deny = exit 0 + stdout genau
 `{"decision":"block","reason":...}`. Exit 2, stderr-Text und die Mischform mit `hookSpecificOutput`
 werden nicht durchgesetzt (Aufruf laeuft durch). Beleg: plan/_runtime/R6_REST3_messungen.md
 (Abschnitt "CW-Praxistest 2026-10-16", M1/Weg c). Das Claude-Verhalten (Exit 2) ist davon unberuehrt.
@@ -50,6 +52,7 @@ werden nicht durchgesetzt (Aufruf laeuft durch). Beleg: plan/_runtime/R6_REST3_m
 import json
 import os
 import sys
+import threading
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
@@ -156,6 +159,97 @@ def _check_bash(tool_input, cwd=None):
     return None
 
 
+# 5 s; Quelle: W-F-Brief / ks_gate.js (5000 ms). Folge: nur schon fertige Texte bei Ablauf,
+# das bereits gefaellte Gate-Urteil bleibt bestehen. Daemon wartet beim Prozessende nicht.
+ORTE_SEKUNDEN = 5
+# OpenCode: 5000 ms aussen minus Python-Start/Import und Ausgabe (S1 #5431).
+# 3 s innen: bereits fertige Texte verlassen den Prozess vor dessen Abschuss.
+ORTE_DIREKT_SEKUNDEN = 3
+
+
+def _orte_aufrufe(payload, shell=None):
+    """Nur Uebersetzung; EIN V4A-Parser auch fuer den OpenCode-Hinweis."""
+    tool = payload.get("tool_name")
+    args = payload.get("tool_input")
+    if not isinstance(args, dict):
+        return []
+    if tool == "apply_patch":
+        text = next((args[k] for k in ("command", "input", "patch", "diff", "content")
+                     if isinstance(args.get(k), str) and args[k].strip()), "")
+        paths = [p for kind, p, _ in _split_patch_sections(text) if kind != "Delete File"]
+        paths += [ziel for _, ziel in _split_move_targets(text)]
+        return [("Write", {"file_path": p}) for p in dict.fromkeys(paths)]
+    if tool == "Bash":
+        # Codex meldet Bash, fuehrt unter Windows aber pwsh aus (Abnahme #5431).
+        # Der Direktstart fuer OpenCode bekommt dessen bereits ermittelte Shell.
+        tool = shell or ("PowerShell" if sys.platform == "win32" else "Bash")
+    if tool in ("Bash", "PowerShell", "Write", "Edit", "MultiEdit"):
+        return [(tool, args)]
+    return []
+
+
+def _orte_hinweis(payload, shell=None, sekunden=None):
+    """Getrennter fail-open-Teil; auch Import, SystemExit und falsche Formen sind still.
+
+    Im Gate-Prozess, aber mit begrenztem Warten. Ein defekter haengender Kern darf
+    dessen Erlauben nicht aufhalten; fertige Teiltexte bleiben bei Ablauf erhalten.
+    Spaete Ergebnisse und weitere Dateien nach Ablauf werden nicht mehr angenommen.
+    """
+    sekunden = ORTE_SEKUNDEN if sekunden is None else sekunden
+    texte = []
+    schloss = threading.Lock()
+    beendet = threading.Event()
+
+    def pruefen():
+        try:
+            from checks.orte_hinweis import hinweis
+            for tool, args in _orte_aufrufe(payload, shell=shell):
+                if beendet.is_set():
+                    break
+                text = hinweis(tool, args, payload.get("cwd"),
+                               session_id=payload.get("session_id"),
+                               agent_id=payload.get("agent_id"))
+                with schloss:
+                    if beendet.is_set():
+                        break
+                    if isinstance(text, str) and text.strip() and text not in texte:
+                        texte.append(text)
+        except BaseException:
+            pass
+
+    try:
+        # Lesen/Suchen starten weder Thread noch Pruefung.
+        if payload.get("tool_name") not in ("Bash", "PowerShell", "Write", "Edit", "MultiEdit", "apply_patch"):
+            return None
+        lauf = threading.Thread(target=pruefen, daemon=True)
+        lauf.start()
+        lauf.join(sekunden)
+        with schloss:
+            beendet.set()
+            abgelaufen = lauf.is_alive()
+            if not texte and not (abgelaufen and payload.get("tool_name") == "apply_patch"):
+                return None
+            text = "\n".join(texte)
+            if abgelaufen:
+                meldung = ("Orts-Pruefung nach %s s unvollstaendig; nur bereits gefundene "
+                           "Hinweise ausgegeben." % sekunden)
+                text = text + "\n" + meldung if text else meldung
+            return text
+    except BaseException:
+        return None
+
+
+def _emit_orte(payload):
+    try:
+        text = _orte_hinweis(payload)
+        if text:
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "additionalContext": text}}, ensure_ascii=True))
+    except BaseException:
+        pass
+    return 0
+
+
 def main():
     try:
         # Hook-JSON ist UTF-8; sys.stdin.read() nutzt unter Windows cp1252 und verfaelscht Nicht-ASCII (#2477). Bytes selbst dekodieren.
@@ -182,7 +276,7 @@ def main():
             reason = None  # fail-open (Zusatzgurt)
         if reason:
             return _emit_block(reason)
-        return 0
+        return _emit_orte(payload)
 
     if tool_name == "Bash":
         try:
@@ -191,10 +285,25 @@ def main():
             reason = None
         if reason:
             return _emit_block(reason)
-        return 0
+        return _emit_orte(payload)
 
     return 0  # MCP/andere Tools -> ausserhalb des Pflichtumfangs, durchlassen
 
 
+def _orte_direkt():
+    """OpenCode: reiner Text, keine Gate-Ausfuehrung und kein zweiter JS-Patch-Parser."""
+    try:
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        # OpenCode hat die Shell am Start ermittelt: Bash bleibt auch auf Windows Bash.
+        shell = payload.get("tool_name")
+        text = _orte_hinweis(payload, shell=shell if shell in ("Bash", "PowerShell") else None,
+                             sekunden=ORTE_DIREKT_SEKUNDEN)
+        if text:
+            sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+    except BaseException:
+        pass
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_orte_direkt() if sys.argv[1:] == ["--orte-hinweis"] else main())
