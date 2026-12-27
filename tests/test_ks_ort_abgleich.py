@@ -17,6 +17,7 @@ from scripts.start_hilfe import verborgen_kwargs
 from scripts import ks_aussen_bindungen as ab
 from scripts import ks_ort_abgleich as oa
 from scripts import ks_ort_git as og
+from scripts import orte
 
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter="Git-Schicht, Codex-Trockenlauf und die CLI laufen als echte Kindprozesse; Text-Vergleiche allein belegten das Zusammenspiel nicht",
@@ -182,24 +183,71 @@ def test_pruefen_exit_1_bei_abweichung_und_0_nach_anwenden_und_zweimal_0_aenderu
     assert len(zeilen) == 2 and json.loads(zeilen[1])["geaendert"] == []   # Protokoll je Lauf
 
 
-def test_vorgabe_ziel_liegt_im_ort_ausserhalb_des_hauptordners_und_gilt_fuer_alle_modi(tmp_path, vorlagen_repo, codex_datei):
-    """Fehler, den nur dieser Test faengt: die Vorgabe von `--ziel` lag im Arbeitsbaum (`_runtime/...`); `pruefen` ohne
-    `--ziel` suchte dort die in `erzeugen` abgelegten Dateien (Abweichung) und vom Hauptordner aus scheiterte der Aufruf
-    am Schreibschutz (Exit 2) statt als No-op zu enden."""
+def _vorgabe_welt(tmp_path, vorlagen_repo, codex_datei, monkeypatch):
+    """Ort mit installierter Kopie und die Argumente ohne `--ziel`."""
+    for name in list(os.environ):
+        if name.upper().startswith("KS_ORT_"):
+            monkeypatch.delenv(name)
     a, _b = _orte(tmp_path)
     quelle = tmp_path / "ks-bau.git"
     # Neues Soll 6.1: fuer den alten Zielordner-Test eine passende Kopie vorhalten.
     git(a, "clone", "--branch", "main", str(quelle), str(a / oa.wurzeln.INSTALLIERT_NAME))
     basis = ["--ort", a, "--repo", vorlagen_repo, "--codex-datei", codex_datei, "--alt-ort", tmp_path / "alt",
              "--ks-bau-url", quelle, "--json"]
+    return a, basis
+
+
+def test_vorgabe_ziel_liegt_im_ort_ausserhalb_des_hauptordners_und_gilt_fuer_alle_modi(tmp_path, vorlagen_repo, codex_datei, monkeypatch):
+    """Fehler, den nur dieser Test faengt: die Vorgabe von `--ziel` lag im Arbeitsbaum (`_runtime/...`); `pruefen` ohne
+    `--ziel` suchte dort die in `erzeugen` abgelegten Dateien (Abweichung) und vom Hauptordner aus scheiterte der Aufruf
+    am Schreibschutz (Exit 2) statt als No-op zu enden."""
+    a, basis = _vorgabe_welt(tmp_path, vorlagen_repo, codex_datei, monkeypatch)
     e = lauf("erzeugen", *basis)
     assert e.returncode == 0, e.stderr
-    ziel = a / "ks_ort_abgleich"
+    ziel = a / "_sicherung" / "ks_ort_abgleich"
     assert json.loads(e.stdout)["ziel"] == str(ziel) and (ziel / "handgriffe.md").exists()
     assert not ((a / "Bau_System") / "ks_ort_abgleich").exists()
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(a))
+    urteile = {n: orte.beurteile(str(a / n)) for n in os.listdir(a)}
+    assert {n for n, u in urteile.items() if not u["gelistet"]} == set()   # oben nichts Ungelistetes
     assert lauf("pruefen", *basis).returncode == 0                       # derselbe Ordner ohne --ziel
     zweit = json.loads(lauf("erzeugen", *basis).stdout)
     assert zweit["geaendert"] == []                                       # No-op-Wiederholung
+
+
+def test_vorgabe_bleibt_beim_alten_ordner_bis_er_verschoben_ist(tmp_path, vorlagen_repo, codex_datei, monkeypatch):
+    # V1: echter Prozess, weil die Trennung stdout (JSON) / stderr (Uebergangs-Zeile) am Aufruf selbst gilt.
+    a, basis = _vorgabe_welt(tmp_path, vorlagen_repo, codex_datei, monkeypatch)
+    alt, neu = a / "ks_ort_abgleich", a / "_sicherung" / "ks_ort_abgleich"
+    assert lauf("erzeugen", *basis, "--ziel", alt).returncode == 0       # Bestand aus der Zeit vor der Umstellung
+    p = lauf("pruefen", *basis)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert json.loads(p.stdout)["ziel"] == str(alt)                      # stdout bleibt reines JSON
+    assert len([z for z in p.stderr.splitlines() if "Uebergang" in z]) == 1
+    assert not neu.exists()
+    neu.parent.mkdir()
+    alt.rename(neu)
+    p = lauf("pruefen", *basis)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert json.loads(p.stdout)["ziel"] == str(neu) and "Uebergang" not in p.stderr
+
+
+def test_ks_ort_erzeugt_gilt_auch_wenn_der_alte_ordner_noch_da_ist(tmp_path, monkeypatch):
+    # H1: der Uebergang gilt nur fuer die Vorgabe aus der Liste.
+    a, eigen = tmp_path / "ort", tmp_path / "eigen"
+    (a / "ks_ort_abgleich").mkdir(parents=True)
+    monkeypatch.setenv("KS_ORT_ERZEUGT", str(eigen))
+    assert oa.vorgabe_ziel(str(a)) == str(eigen / "ks_ort_abgleich")
+
+
+def test_ungueltige_orts_liste_ist_fehler_exit_2(tmp_path, monkeypatch, capsys):
+    a, _b = _orte(tmp_path)
+    liste = tmp_path / "orte.json"
+    liste.write_text("{kaputt", encoding="utf-8")
+    monkeypatch.setattr(orte, "LISTE_PFAD", str(liste))
+    monkeypatch.delenv("KS_ORT_ERZEUGT", raising=False)
+    assert oa.main(["pruefen", "--ort", str(a)]) == 2
+    assert "FEHLER:" in capsys.readouterr().err
 
 
 def test_pruefen_aendert_nichts_und_meldet_dateiabweichung(tmp_path, vorlagen_repo, codex_datei):
