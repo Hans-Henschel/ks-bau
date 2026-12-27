@@ -151,7 +151,7 @@
       "stand": "stimmt"
     },
     {
-      "fundstelle": "scripts/vergleichslauf_p0_pruefer.py:22,144",
+      "fundstelle": "scripts/vergleichslauf_p0_pruefer.py:22,173",
       "art": "außerhalb Umfang (nach RV-3-Start aus main gekommen)",
       "grund": "Herkunft Ticket #3382: fester Hauptordner des Prüfer-Vergleichslaufs und dessen Pfad-Erkennung; fremde Arbeit, nicht im RV-3-Umfang, hier nicht geändert.",
       "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 23",
