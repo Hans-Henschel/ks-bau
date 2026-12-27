@@ -43,6 +43,13 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from start_hilfe import verborgen_kwargs
 from cockpit_quellen import KARTE_ZEIT_S
 
+# W13 E5c: Soll-Menge aus der kanonischen Konfiguration, keine Kopie 57/8.
+_KONFIG = yaml.safe_load((ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8').replace('@@PORT@@', '8081'))
+_TEILE = _KONFIG['pages'][0]['columns'][0]['widgets']
+TEILZAHL = len(_TEILE)
+HINWEISFENSTER = sum(w['options']['art'] == 'hinweis' and bool(w['options'].get('fenster')) for w in _TEILE)
+REAL_IDS = frozenset(('ke_woche', 'ke_modelle', 'lf0'))
+
 # Plan E21 §8(d): vollstaendige harte Ersatzskript-Matrix; d6-Haenger separat.
 ROUTINEN_FAELLE = frozenset(('d1', 'd1a', 'd1c', 'd2', 'd3', 'd4-fehler',
     'd4-unbekannt', 'd5', 'd7', 'd1b-exit', 'd1b-muell', 'd1b-leer',
@@ -71,7 +78,7 @@ KENNUNGEN = ('P-Z2', 'P-Ampel', 'P-Test', 'P-Z5', 'P-Ausfall', 'P-Treue',
 PRUEFPLAN = {
     'P-LB': ('11.15.9(a)-(i): offene Zahlen/Zeilen, Balken, Tabellen, Raster, Frische, Fenster und Gestaltung',
              'unabhaengige Rohtext-/Ticket-Klammer A/B, Probe-Huellen und Edge bei 1600 px; Hoehenanker sind Messwerte'),
-    'P-Hinweise': ('E19c/A3: 11.12(a)-(i), 11.14(l) Modell-/Paar-Gleichheit und (m) Zeilenzahl/Höhe, Ausfallisolation, 47/49 h, 57 Teile/Chips, lesende Quelle; (j)/(k) bleiben offen',
+    'P-Hinweise': ('E19c/A3: 11.12(a)-(i), 11.14(l) Modell-/Paar-Gleichheit und (m) Zeilenzahl/Höhe, Ausfallisolation, 47/49 h, Teile/Chips aus glance.yml, lesende Quelle; (j)/(k) bleiben offen',
                    'echte Hinweis-Datei, Probe-Ablage, echter Sammler und Edge/Glance; fuenf Quelllaeufe, HTTP-Linkprobe'),
     'P-Routinen': ('E21: Zeilen, Abgleich, Ampel und Ausfall wie §8 P-Routinen',
                    'Karten-/Tafel-Klammer, KS_KARTE_SKRIPT, Probe-Hüllen und DOM; echte Orca-Schließung bleibt Messweg fehlt'),
@@ -80,12 +87,12 @@ PRUEFPLAN = {
     'P-Test': ('Einträge/Lauf gleich; Alter ≤1280 s; CI-Laufzeit gleich A und Laufalter wächst', 'V13: Quarantänedatei/gh A/B, Hüllen und DOM; CI-Alter zweimal'),
     'P-Z5': ('0 Browser-/Python-Schreibaufrufe und 0 Schaltflächen mit Systemwirkung', 'statische Muster, getrennte Dateiarten; alle Schaltflächen mit Fund-/Handlerzeile und Einordnung'),
     'P-Ausfall': ('f1–f8: nur eigene Kacheln; vergessen bleibt bei Wiedervorlagen-Ausfall ok; bei Ausfall `halte`: nolese-Kasten ‚Zum Abhaken nicht lesbar‘, keine alten Zahlen/Zeilen; unabhängige Tafel bleibt sichtbar', 'Probe-Hüllen, Edge-DOM; f3 ≥120 s; f7 Exit/f8 echter V2-Hänger'),
-    'P-Treue': ('12 Bereiche, 57 Teile', 'DOM zählen; Hans-Abnahme bleibt außerhalb der Zählung'),
+    'P-Treue': ('12 Bereiche, Teile aus glance.yml', 'DOM zählen; Hans-Abnahme bleibt außerhalb der Zählung'),
     'P-Reload': ('a/c1/c2 und wachsende Uhr; BAUCH 305s/5s/75s', 'Edge, wirkliche V5/V15-Zeit, performance.timeOrigin'),
     'P-Browser': ('geänderter Wert im DOM gleich Probe-Quelle', 'DOM nach wirklichem Auto-Erneuern'),
     'P-145': ('N_F=N_erwartet; alle auf/zu; BAUCH load ≤5s', 'Zeilen aus Hüllen, DOM, jedes Fenster, Navigation Timing'),
     'P-Esc': ('alle Fenster Esc/Tab/Fokusrückkehr', 'jedes echte DOM-Fenster öffnen, Tastaturereignisse'),
-    'P-Chip': ('57 Chips alle an/aus, Auswahl nach manuell/auto gleich', 'DOM-Klicks, localStorage und Auswahl-DOM'),
+    'P-Chip': ('Chips laut glance.yml alle an/aus, Auswahl nach manuell/auto gleich', 'DOM-Klicks, localStorage und Auswahl-DOM'),
     'P-Herzschlag': ('E18: Runner, Protokollzahlen gleich den Quellen (A=B); Ausfall-, Datei-, Zeilen-, Grenz-, Empfangs- und Färbefälle wie im Plan, nur eigene Kachel betroffen', 'echte Quelle gegen unabhängige Lesung; Attrappen über KS_GH_BIN/KS_ORCA_BIN/KS_ABLAGE_ORDNER nur im Probe-Ordner; DOM der Kachel'),
     'P-Mutation': ('E20: Kachel gleich der Tabelle aus `zeigen` (A = B, Abweichung 0); neun Ausfallfälle mit Grund und letzter guter Zahl, Verlauf-, Status-, Delta-, Fenster- und Alterfälle wie im Plan, 0 Schwellen, echter Holweg einmal (core <= 4, graphql <= 1, search = 0 nur unter Ruhe)', 'echte Quelle gegen `mutation_trend.py zeigen`; Attrappen über KS_GH_BIN/KS_COCKPIT_ORDNER nur im Probe-Ordner; DOM der Kachel'),
     'P-gh-Last': ('search=0; BAUCH core/graphql je ≤125', 'rate_limit vor/nach und alle 10 s während eines Sammler-Laufs; Abfragen belasten search nicht'),
@@ -125,13 +132,13 @@ def pid_bereit(pfad):
 
 
 def fenster_erwartet(huellen):
-    """W10: Top 5 plus acht gemessene Hinweisfenster (3 lf + 5 ke)."""
+    """W13: Top 5 plus die in glance.yml benannten Hinweisfenster."""
     for q, _ in LISTEN:
         if huellen[q]['daten'] is None:
             raise ValueError('P-145 ohne Daten nicht auswertbar: ' + q)
     # Quelle der Grenze 5: BAUPLAN W8 §2; te_quar teilt sie über beide Gruppen.
     quar = huellen['tests_quarantaene']['daten']
-    return (8 + min(5, len(quar['datei_zeilen']) + len(quar['test_zeilen']))
+    return (HINWEISFENSTER + min(5, len(quar['datei_zeilen']) + len(quar['test_zeilen']))
             + sum(min(5, len(huellen[q]['daten'][k])) for q, k in LISTEN
                   if q != 'tests_quarantaene'))
 
@@ -185,29 +192,57 @@ def dom_text(text):
     return ' '.join(norm(text).split())
 
 
-def langfuse_zahlen_vergleich(page, huelle):
+def kostenquellen(huelle, realkosten):
+    """Beide Quellen unabhaengig: Ausfall bleibt je Konsument ein Befund."""
+    kacheln, befunde = {}, {}
+    for name, h, ids in (
+            ('langfuse', huelle, {w['options']['teil'] for w in _TEILE
+                                 if w.get('url', '').endswith('/langfuse.json')
+                                 and (w['options'].get('fenster') or w['options'].get('bereich') == 7)}),
+            ('realkosten', realkosten, REAL_IDS)):
+        grund = ''
+        if not isinstance(h, dict):
+            grund = 'Hülle fehlt'
+        elif h.get('schema') != 1:
+            grund = 'Hülle nicht lesbar: Schema'
+        elif h.get('zustand') != 'ok' or not isinstance(h.get('daten'), dict):
+            fehler = h.get('fehler') or {}
+            grund = 'Quelle nicht auswertbar: ' + str(fehler.get('text') or h.get('zustand') or 'Daten fehlen')
+        elif name == 'langfuse' and h['daten'].get('angeschlossen') is False:
+            # Nicht-Anschluss ist ein gueltiger Quellzustand, kein Zahlenblock.
+            # Der regulaere DOM-Vergleich muss den Hinweis je Kachel nachweisen.
+            kacheln.update({ident: dict(text='nicht angeschlossen', fehler='', zeilen=[])
+                            for ident in ids})
+        elif not isinstance(h['daten'].get('kacheln'), dict):
+            grund = 'Quelle nicht auswertbar: Kacheln fehlen'
+        else:
+            for ident in ids:
+                k = h['daten']['kacheln'].get(ident)
+                if not isinstance(k, dict):
+                    befunde[ident] = dict(ok=False, grund=name + ': Kachel fehlt')
+                else:
+                    kacheln[ident] = k
+        if grund:
+            befunde.update({ident: dict(ok=False, grund=name + ': ' + grund) for ident in ids})
+    return kacheln, befunde
+
+
+def langfuse_zahlen_vergleich(page, huelle, realkosten=None):
     """W9 G/Z2: sichtbare Texte/Originalwerte gegen jeden Quellblock.
 
     Keine Probe-Konstanten und kein stilles Auslassen fehlender Zahlen.
     Rechenregeln aus Rohzeilen werden separat in den Quelltests geprueft.
     """
-    if huelle['zustand'] != 'ok' or huelle['daten'] is None:
-        return {'ke_woche': {'ok': False, 'grund': 'Langfuse-Quelle nicht auswertbar'}}
-    daten = huelle['daten']
-    if not daten['angeschlossen']:
-        # Gruppe g12 ist zugeklappt: inner_text liefert dann '', text_content nicht.
-        return {'ke_woche': {'ok': 'nicht angeschlossen' in page.locator('#p-ke_woche').text_content(),
-                        'grund': 'ohne Zugang: keine Zahlen erwartet'}}
-    if 'kacheln' not in daten:
-        return {'ke_woche': {'ok': False, 'grund': 'angeschlossen ohne Zahlen-Kacheln'}}
+    kacheln, befunde = kostenquellen(huelle, realkosten)
     def anzeige_text(text):
         # Bestehender G1-Vertrag cockpit.js kurzDatum: nur Datums-Schreibweise,
         # keine Zahlen-/Quote-Toleranz. Betrifft Tageslabels und Pruefstand.
         text = re.sub(r'(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?',
                       lambda m: f'{m[3]}.{m[2]}. {m[4]}:{m[5]}', text)
         return dom_text(re.sub(r'\b\d{4}-(\d{2})-(\d{2})\b', lambda m: f'{m[2]}.{m[1]}.', text))
-    befunde = {}
-    for ident, k in daten['kacheln'].items():
+    for ident, k in kacheln.items():
+        if ident.startswith('rk_'):
+            continue  # W13: anderer RK_KACHEL-Vertrag, nicht lf-zahlen.
         panel = page.locator('#p-' + ident)
         # Bereiche sind initial zugeklappt; textContent prueft auch B7,
         # ohne eine leere innerText-Antwort als Quellenfehler zu verwechseln.
@@ -239,20 +274,48 @@ def langfuse_zahlen_vergleich(page, huelle):
     return befunde
 
 
-def fenster_werte_vergleich(page, huelle):
-    """W10 H3: eigene Fensterlisten exakt gegen Quelle, keine Kachel-Kollision."""
-    if huelle['zustand'] != 'ok' or huelle['daten'] is None:
-        return {'ke_woche': {'ok': False, 'grund': 'Langfuse-Quelle nicht auswertbar'}}
-    if not huelle['daten']['angeschlossen']:
-        return {}
-    befunde = {}
-    for ident, feld in [('ke_woche', 'fenster_tage'), ('ke_modelle', 'fenster_modelle')]:
-        k = huelle['daten']['kacheln'][ident]
+def seitenzeilen(page, ident, seite=None):
+    """W13 E6: sichtbare Zeilen einer Detailseite als "Name[ · Anbieter]: Wert"."""
+    neu = None
+    if seite is None and hasattr(page, 'context'):
+        basis = urlsplit(page.url)
+        if basis.scheme not in ('http', 'https'):
+            # set_content hat keine Adresse: die Seiten prueft detailseiten_vollstaendig.
+            return None
+        seite = neu = page.context.browser.new_page()
+        seite.goto(basis.scheme + '://' + basis.netloc + '/' + ident + '-detail',
+                   wait_until='load', timeout=V2 * 1000)
+        seite.locator('#p-' + ident).wait_for(state='attached', timeout=V2 * 1000)
+    try:
+        return [dom_text(s) for s in (seite or page).locator(
+            '#p-' + ident + ' .detail-liste .dl-eintrag').evaluate_all('''ns=>ns.map(n=>{
+                const t=s=>n.querySelector('summary '+s).textContent.trim();
+                const name=t('.dl-name'), a=n.dataset.anbieter;
+                return (a && !name.endsWith(' · '+a) ? name+' · '+a : name)+': '+t('.dl-wert');
+            })''')]
+    finally:
+        if neu is not None:
+            neu.close()
+
+
+def fenster_werte_vergleich(page, huelle, realkosten=None, *, seiten=None):
+    """W10 H3 / W13 E6: eigene Listen (Seite bzw. lf0-Fenster) exakt gegen die Quelle."""
+    kacheln, fehler = kostenquellen(huelle, realkosten)
+    befunde = {k: v for k, v in fehler.items() if k in REAL_IDS}
+    for ident, feld in [('ke_woche', 'fenster_tage'), ('ke_modelle', 'fenster_modelle'), ('lf0', 'zeilen')]:
+        if ident not in kacheln:
+            continue
+        k = kacheln[ident]
         if k['fehler']:
             befunde[ident] = {'ok': 'nicht abgerufen' in page.locator('#p-' + ident).text_content(), 'grund': k['fehler']}
             continue
         soll = [dom_text(r['name'] + ': ' + w8_text(r['wert'])) for r in k[feld]]
-        ist = [dom_text(s) for s in page.locator('#m-' + ident + ' .ks-fenster-werte>li').all_text_contents()]
+        if ident == 'lf0':
+            ist = [dom_text(s) for s in page.locator('#m-' + ident + ' .ks-fenster-werte>li').all_text_contents()]
+        else:
+            ist = seitenzeilen(page, ident, (seiten or {}).get(ident))
+            if ist is None:
+                continue
         befunde[ident] = {'ok': soll == ist, 'soll': soll, 'ist': ist}
     return befunde
 
@@ -1286,7 +1349,7 @@ class Probe:
 
     def laden(self, page, slug='uebersicht'):
         page.goto('http://127.0.0.1:8081/' + slug, wait_until='load', timeout=V2 * 1000)
-        page.wait_for_function("document.querySelectorAll('.teil').length>=57 && document.querySelector('#ks-kopfzahlen .k')", timeout=V2 * 1000)
+        page.wait_for_function(f"document.querySelectorAll('.teil').length>={TEILZAHL} && document.querySelector('#ks-kopfzahlen .k')", timeout=V2 * 1000)
         return page.evaluate('performance.now()/1000')  # inklusive dynamischem DOM
 
     @contextmanager
@@ -1346,6 +1409,26 @@ class Probe:
             q = widget['url'].rsplit('/', 1)[-1].removesuffix('.json')
             if q not in h or h[q].get('zustand') != 'ok':
                 befunde[seite['slug']] = {'ok': False, 'grund': 'Quelle nicht auswertbar'}
+                continue
+            if widget['options'].get('kopfkarten') == 'rk':
+                # W13 E6: Bereich 7 liefert seine Seitenzeilen fertig im Feld detail.
+                daten = h[q]['daten']
+                k = daten.get('kachel') if ident == 'rk_voll' else (daten.get('kacheln') or {}).get(ident)
+                zeilen = ((k or {}).get('detail') or {}).get('eintraege')
+                if zeilen is None:
+                    # Nur ohne Anschluss erlaubt: dann steht der Quellhinweis als Zeile da.
+                    soll = ([(daten.get('hinweis'), '')] if daten.get('angeschlossen') is False
+                            else [('Detaildaten fehlen', '')])
+                else:
+                    soll = [(e['name'], e['wert']) for e in zeilen] or [('Keine Einträge.', '')]
+                with self.detailseite(page, ident) as detail:
+                    ist = detail.locator(
+                        '#p-' + ident + ' .detail-liste .dl-eintrag, #p-' + ident + ' .w8-quellzeilen>li'
+                    ).evaluate_all('''ns=>ns.map(n=>n.matches('li') ? [n.textContent,''] :
+                        ['.dl-name','.dl-wert'].map(s=>n.querySelector('summary '+s)?.textContent || ''))''')
+                soll = Counter((dom_text(a or ''), dom_text(b)) for a, b in soll)
+                ist = Counter((dom_text(a), dom_text(b)) for a, b in ist)
+                befunde[seite['slug']] = {'ok': soll == ist, 'soll': sorted(soll), 'ist': sorted(ist)}
                 continue
             soll, _ = w8_zeilen_soll(widget, h, alle=True)
             kopf_soll, kopf_ist = {}, {}
@@ -1488,9 +1571,8 @@ class Probe:
         """K2: echte angezeigte Zeilen gegen Quell-Top-5, nicht nur Details."""
         cfg = yaml.safe_load((ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8').replace('@@PORT@@', '8081'))
         # G ist trotz bisheriger art=hinweis eine echte lesende Zahlenquelle.
-        befunde = langfuse_zahlen_vergleich(page, h['langfuse']) if 'langfuse' in h else {}
-        if 'langfuse' in h:
-            befunde.update({'fenster-' + k: v for k, v in fenster_werte_vergleich(page, h['langfuse']).items()})
+        befunde = langfuse_zahlen_vergleich(page, h.get('langfuse'), h.get('realkosten'))
+        befunde.update({'fenster-' + k: v for k, v in fenster_werte_vergleich(page, h.get('langfuse'), h.get('realkosten')).items()})
         for widget in cfg['pages'][0]['columns'][0]['widgets']:
             o = widget['options']
             ident = o['teil']
@@ -1658,7 +1740,7 @@ class Probe:
             ('fokus', 'tab', 'ruecktab', 'zu', 'zurueck')) for r in rows), {'N_F': actual, 'fenster': rows})
         self.treue(page)
         self.laden(page, 'mein-dashboard')
-        page.wait_for_function("document.querySelectorAll('.chip').length===57")
+        page.wait_for_function(f"document.querySelectorAll('.chip').length==={TEILZAHL}")
         chips = page.evaluate('''() => [...document.querySelectorAll('.chip')].map(c=>{
           const vorher=c.getAttribute('aria-pressed');c.click();
           const um=c.getAttribute('aria-pressed')!==vorher;
@@ -1675,7 +1757,7 @@ class Probe:
     def treue(self, page):
         teile = page.locator('.teil').evaluate_all('ns=>ns.map(n=>({id:n.dataset.id,bereich:n.dataset.area,fehlt:n.hasAttribute("data-fehlt")}))')
         echte = [n for n in teile if not n['fehlt']]
-        self.ergebnis('P-Treue', len(echte) == len({n['id'] for n in echte}) == 57
+        self.ergebnis('P-Treue', len(echte) == len({n['id'] for n in echte}) == TEILZAHL
             and len({n['bereich'] for n in echte}) == page.locator('.ber').count() == 12
             and not any(n['fehlt'] for n in teile),
             {'bereiche': page.locator('.ber').count(), 'teile': len(echte),
@@ -1768,7 +1850,7 @@ class Probe:
                 if data is not None and changed:
                     mess[k] = {'t_s':t, **data, 'epoch':time.time(), 'seit_load_s':(time.time()*1000-starts[k])/1000}
             if 'chip_auto' not in mess and self.lesen_nach_navigation(chip_page, 'performance.timeOrigin') != chip['start_origin']:
-                chip_page.wait_for_function("document.querySelectorAll('.chip').length===57")
+                chip_page.wait_for_function(f"document.querySelectorAll('.chip').length==={TEILZAHL}")
                 mess['chip_auto'] = chip_page.evaluate("localStorage.getItem('ks_w1_r5b_auswahl_v1')")
                 mess['chip_dom'] = chip_page.locator('#dgrid .teil').evaluate_all('ns=>ns.map(n=>n.dataset.id).sort()')
             if all(k in mess for k in pages) and 'chip_auto' in mess:
@@ -1787,7 +1869,7 @@ class Probe:
             befunde.append(f"§8 BAUCH c1: {mess['c1']['t_s']-mess['c1_close_t']} s")
         self.ergebnis('P-Reload',hart,{'starts':starts,'messungen':mess,'alter':ages,'uhr_lesungen':ticks},befunde)
         self.ergebnis('P-Browser',all(k in mess for k in pages),mess)
-        self.ergebnis('P-Chip',len(chip['chips']) == 57 and all(all(r[k] for k in ('um','sicht','zurueck')) for r in chip['chips'])
+        self.ergebnis('P-Chip',len(chip['chips']) == TEILZAHL and all(all(r[k] for k in ('um','sicht','zurueck')) for r in chip['chips'])
             and chip['auswahl'] == chip['nach_reload'] == mess.get('chip_auto')
             and sorted(json.loads(chip['auswahl'])) == chip['dom_nach_reload'] == mess.get('chip_dom'),
             {'chip':chip,'nach_auto':mess.get('chip_auto'),'dom_auto':mess.get('chip_dom')})
@@ -2736,7 +2818,7 @@ raise SystemExit(cq.main([sys.argv[1], *sys.argv[3:]]))
 
     # Quellen, die nachweislich kein gh aufrufen (Quelltext von cockpit_quellen.py gelesen); jede andere, auch eine neue,
     # zählt als gh-Quelle: ein Lauf ohne ihre Hülle ist unvollständig (Audit R3, vorher feste Liste ohne herzschlag, mutation_trend).
-    KEIN_GH = ('limits', 'routinen', 'tests_quarantaene', 'system', 'leistung', 'graph', 'modelle', 'hooks_skripte', 'modell_hinweise')
+    KEIN_GH = ('realkosten', 'limits', 'routinen', 'tests_quarantaene', 'system', 'leistung', 'graph', 'modelle', 'hooks_skripte', 'modell_hinweise')
 
     @classmethod
     def gh_quellen(cls):
@@ -3200,10 +3282,10 @@ raise SystemExit(cq.main([sys.argv[1], *sys.argv[3:]]))
             self.laden(page)
             zahlen = {'bereiche': page.locator('.ber').count(), 'teile': page.locator('.teil').count()}
             self.laden(page, 'mein-dashboard')
-            page.wait_for_function("document.querySelectorAll('.chip').length===57", timeout=V2 * 1000)
+            page.wait_for_function(f"document.querySelectorAll('.chip').length==={TEILZAHL}", timeout=V2 * 1000)
             zahlen['chips'] = page.locator('.chip').count()
             self.laden(page)
-            messung['d'] = {'ok': zahlen == {'bereiche': 12, 'teile': 57, 'chips': 57}, **zahlen}
+            messung['d'] = {'ok': zahlen == {'bereiche': 12, 'teile': TEILZAHL, 'chips': TEILZAHL}, **zahlen}
             links = []
             for url in dom['links']:
                 try:

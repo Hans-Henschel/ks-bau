@@ -227,5 +227,11 @@
     "neu": "○",
     "herkunft": "abd9487bac",
     "plan": "E3"
-  }
+  },
+  {"bereich": 7, "kachel": "rk_zahlt", "art": "kopfzahl", "alt": "", "neu": "Was Du zahlst"},
+  {"bereich": 7, "kachel": "rk_voll", "art": "kopfzahl", "alt": "", "neu": "Wie voll die Abos sind"},
+  {"bereich": 7, "kachel": "rk_bringt", "art": "kopfzahl", "alt": "", "neu": "Was das Abo bringt"},
+  {"bereich": 7, "kachel": "ke_woche", "art": "rohwert", "alt": "langfuse", "neu": "realkosten"},
+  {"bereich": 7, "kachel": "ke_modelle", "art": "rohwert", "alt": "langfuse", "neu": "realkosten"},
+  {"bereich": 12, "kachel": "lf0", "art": "rohwert", "alt": "langfuse", "neu": "realkosten"}
 ]

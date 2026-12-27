@@ -1,5 +1,36 @@
 # Standard-Scripts / Checks — Katalog
 
+## Runden je Welle — `scripts/pruef_runden.py` (W13 E8a)
+
+`runden_je_plan()` liest das Prüf-Buch über einen abgeleiteten Zwischenspeicher
+`.git/ks_pruef_runden_verdichtet.json`, neben (nicht in) `ks_pruef_runden/`.
+Je Buchdatei werden Größe und `st_mtime_ns` vor dem Öffnen erfasst; unveränderte
+Dateien werden nicht erneut geöffnet, gelöschte fallen heraus. Der Speicher
+enthält den Buch-Beginn je Datei und nur die benötigten Plan-Felder. Das Buch
+bleibt Wahrheit; andere Buch-Leser und `Buch.schreiben()` bleiben unverändert.
+Fehlender Speicher, ungültiger Inhalt oder fremde Form-Nummer bedeutet
+Neuaufbau. Andere Lesefehler (etwa eine kurzzeitige Zugriffssperre) bleiben
+Fehler dieses Takts; der gesunde Speicher wird nicht überschrieben.
+Unbekannte Stufentexte bleiben wie beim Voll-Lesen erhalten, auch dessen
+Rechenfehler bleiben sichtbar. Ungültige oder zwischen Liste und Öffnen
+verschwundene Buchdateien bleiben Fehler des Takts.
+
+Lesezeit: `RUNDEN_LESEZEIT_S = 20` Sekunden (⚠ BAUCH, W13: 30 Sekunden
+Quellenfrist minus Reserve). Der Cockpit-Aufruf begrenzt diese Lesezeit zusätzlich
+auf seine eigene verbleibende Wartezeit minus `LF_BUCH_RESERVE_S = 1` Sekunde
+(⚠ BAUCH, W13 E8a Runde 3: Reserve für Sichern und Thread-Rückgabe).
+Die Zeitprüfung gilt auch beim Abgleich unveränderter Einträge in jeder Runde.
+Fortschritt sichern: `RUNDEN_SICHERN_S = 5` Sekunden (⚠ BAUCH, W13).
+Bei Zeitende erscheint ausschließlich
+„Buch wird eingelesen: x von y“, keine halbe Zahl; der nächste Takt setzt fort.
+Schreiben nur bei Änderungen, über eine eigene Zwischendatei je Schreiber und
+`os.replace`; Schreibfehler werden auf stderr gemeldet, das Leseergebnis gilt.
+Ein verspäteter paralleler Schreiber kann den Aufbau um mehrere Takte
+zurückwerfen. Vor jeder Zahl wird trotzdem der ganze Bestand abgeglichen:
+kein Schloss, keine Teilzahl. Gleiche Größe und Änderungszeit bei verändertem
+Inhalt werden nicht erkannt. Tests lenken `git_orte()` in Wegwerf-Orte um;
+die Laufzeit am echten Buch ist erst nach der Landung zu prüfen.
+
 ## Review-Bot-Vertretung — `scripts/vertretung_schalter.py` (#4979, B2)
 
 Zweck: geschützten Schalter-Verlauf und Bot-Abnahmen lokal prüfen (S1/S4/S5).

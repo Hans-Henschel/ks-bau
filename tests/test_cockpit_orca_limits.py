@@ -27,6 +27,7 @@ def punkt(text, prozent, reset):
 
 @pytest.fixture
 def welt(tmp_path, monkeypatch):
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
     reihen = {}
     for ident, punkte in zip(IDS, (
         [punkt('12-13T22:20', 100, '12-17T08:00'),
@@ -75,10 +76,283 @@ def welt(tmp_path, monkeypatch):
             if prozessfehler is not None:
                 raise prozessfehler
             text = json.dumps(antwort if kommando is None else kommando) if kommando_text is None else kommando_text
-            return CompletedProcess(args, returncode, text, 'PRIVATE-STDERR')
+            return CompletedProcess(args, returncode,
+                                    text.encode('utf-8') if isinstance(text, str) else text,
+                                    b'PRIVATE-STDERR\xff')
         monkeypatch.setattr('cockpit_orca_limits.subprocess.run', lauf)
         return limits.lesen(jetzt=jetzt)
     return roh, antwort, lesen, aufrufe
+
+
+# E5a: Abhaengigkeiten vor Aenderung: _kommando/_antwort/_verlauf -> lesen
+# -> _zeile/Reset-Zuordnung/ausgeschoepft -> SCHEMATA.LIMIT_WOCHE.
+# Andere Konsumenten bleiben unveraendert; weitere Schreibstellen: leer.
+# Alle Tests benutzen nur tmp_path und Prozess-Attrappen als Text-Ziel.
+
+
+# W13 E8a notwendigkeit: muss. lesen -> ausgewaehlte _zeile -> laufende_woche
+# -> Kacheln/Details. Rechenkern, Historie, Schema und Template: leer.
+def _e8a_staende(welt, prozent=3, reset='12-27T10:00', normal=False, verlauf_neuer=False):
+    roh, antwort, lesen, _ = welt
+    roh['series'].pop('local|claude|default|weekly', None)
+    roh['series']['local|claude|' + IDS[2] + '|weekly']['points'] = [
+        punkt('12-16T20:32', 100, '12-19T10:00'),
+        punkt('12-21T02:22', 8 if normal else 100, '12-26T10:00')]
+    rates = antwort['result']['rateLimits']
+    rates['claude']['weekly'].update(usedPercent=prozent,
+        resetsAt=zeit(reset) * 1000 if reset else None)
+    if verlauf_neuer:
+        roh['series']['local|claude|' + IDS[2] + '|weekly']['points'].append(
+            [zeit('12-21T05:00'), 80, None])
+    return lesen()
+
+
+def test_e8a_voll_dann_juengerer_stand_niedrig(welt):
+    aus = _e8a_staende(welt)
+    c = next(k for k in aus['konten'] if k['konto'] == 'C')
+    assert c['prozent'] == 3
+    w = aus['tatsache']['konten']['C']['laufende_woche']
+    assert w['seit'] is None and w['max_prozent'] == 3
+    assert w['reset'] == datetime.fromtimestamp(zeit('12-27T10:00'), ZONE).isoformat()
+    assert w['letzte_messung'] == c['stand']
+    assert aus['kachel']['text'] == '2 von 3 voll'
+    assert aus['tatsache']['konten']['C']['letzte_woche']['seit'] is not None
+    assert aus['tatsache']['ausgeschoepft'] == 3
+    assert 'höchstens 3 %' in str(aus['kachel'])
+    gegenfall = _e8a_staende(welt, prozent=100)
+    assert gegenfall['tatsache']['konten']['C']['laufende_woche']['seit'] is not None
+    assert aus['tatsache']['konten']['C']['letzte_woche'] == gegenfall['tatsache']['konten']['C']['letzte_woche']
+    assert aus['tatsache']['text'] == gegenfall['tatsache']['text']
+
+
+def test_e8a_ersatzwoche_aus_angezeigtem_stand(welt):
+    aus = _e8a_staende(welt, verlauf_neuer=True)
+    assert next(k for k in aus['konten'] if k['konto'] == 'C')['prozent'] == 80
+    assert aus['tatsache']['konten']['C']['laufende_woche'] is None
+    assert 'höchstens 3 %' not in str(aus)
+
+
+def test_e8a_juengerer_stand_ohne_reset(welt):
+    aus = _e8a_staende(welt, reset=None)
+    assert aus['tatsache']['konten']['C']['laufende_woche'] is None
+    detail = aus['kachel']['detail']
+    c = next(e for e in detail['eintraege'] if e['name'] == 'Claude-Konto C')
+    # W13 E8a: die letzte volle Woche bleibt absichtlich unveraendert;
+    # das Verbot betrifft nur die laufende Woche, nicht deren historische Zeile.
+    assert 'laufende Woche: unbekannt' in c['info']
+    assert all('voll spätestens seit' not in text for text in c['info']
+               if not text.startswith('letzte volle Woche'))
+
+
+def test_e8a_normalbetrieb_bleibt_unveraendert(welt):
+    aus = _e8a_staende(welt, prozent=21, reset='12-26T10:00', normal=True)
+    w = aus['tatsache']['konten']['C']['laufende_woche']
+    assert w['max_prozent'] == 8 and w['seit'] is None
+    assert w['letzte_messung'] == datetime.fromtimestamp(zeit('12-21T02:22'), ZONE).isoformat()
+    assert next(k for k in aus['konten'] if k['konto'] == 'C')['prozent'] == 21
+
+
+@pytest.mark.parametrize('reset_abstand', [0, -1, 0.5, 1])
+def test_e8a_gleicher_reset_behaelt_volle_woche(welt, reset_abstand):
+    # RED: 95 -> 94 mit gleichem Reset loescht heute die gemessene volle Woche.
+    # Toleranzgrenze wird am echten lesen/Kachel-Weg geprueft.
+    import cockpit_orca_limits as limits
+    roh, antwort, lesen, _ = welt
+    roh['series'].pop('local|claude|default|weekly', None)
+    punkte = roh['series']['local|claude|' + IDS[2] + '|weekly']['points']
+    punkte[:] = [punkt('12-21T02:22', 95, '12-26T10:00')]
+    rates = antwort['result']['rateLimits']['claude']
+    rates['weekly'].update(usedPercent=95, resetsAt=zeit('12-26T10:00') * 1000)
+    vorher = lesen()['tatsache']['konten']['C']['laufende_woche']
+    rates['weekly'].update(usedPercent=94,
+        resetsAt=(zeit('12-26T10:00') + reset_abstand * limits.RESET_TOLERANZ.total_seconds()) * 1000)
+    aus = lesen()
+    woche = aus['tatsache']['konten']['C']['laufende_woche']
+    assert next(k for k in aus['konten'] if k['konto'] == 'C')['prozent'] == 94
+    if abs(reset_abstand) < 1:
+        assert woche == vorher
+        assert 'voll spätestens seit' in str(aus['kachel'])
+    else:
+        assert woche['seit'] is None and woche['max_prozent'] == 94
+
+
+def test_e5h_messpunkt_ohne_reset_nach_reset(welt):
+    # RED: frischer Punkt ohne Reset ueberlebt den bekannten Reihen-Reset.
+    # Naechster: test_e5e_messpunkt_ohne_reset_veraltet (nur acht Tage alt).
+    roh, antwort, lesen, _ = welt
+    for row in roh['series'].values():
+        row['points'] = [punkt('12-18T04:00', 100, '12-20T08:00'),
+                         [zeit('12-19T04:00'), 100, None]]
+    rates = antwort['result']['rateLimits']
+    rates['claude']['weekly'].update(resetsAt=None, usedPercent=100)
+    rates['claude']['updatedAt'] = zeit('12-19T04:00') * 1000
+    rates['inactiveClaudeAccounts'] = []
+    aus = lesen()
+    assert all(k['prozent'] is None and 'unbekannt' in k['text'] for k in aus['konten'])
+    assert aus['kachel']['text'] == '0 von 3 voll'
+
+
+def test_e5e_messpunkt_ohne_reset_veraltet(welt):
+    # RED: Ein acht Tage alter Wochen-Messpunkt ohne Reset bleibt 100 %.
+    # Naechster: test_e5a_limits_juengster_punkt_ohne_reset (nur frischer Stand).
+    roh, antwort, lesen, _ = welt
+    for row in roh['series'].values():
+        row['points'] = [[zeit('12-13T04:00'), 100, None]]
+    rates = antwort['result']['rateLimits']
+    rates['claude']['weekly']['resetsAt'] = None
+    rates['claude']['weekly']['usedPercent'] = 100
+    rates['claude']['updatedAt'] = zeit('12-13T04:00') * 1000
+    rates['inactiveClaudeAccounts'] = []
+    aus = lesen()
+    assert aus['lesbar']
+    assert aus['konten']
+    assert all(k['prozent'] is None and 'unbekannt' in k['text'] for k in aus['konten'])
+    assert aus['kachel']['text'] == '0 von 3 voll'
+    assert all(k['wert'] == 'unbekannt' for k in aus['kachel']['konten'])
+    # Ein frischer Messpunkt ohne Reset bleibt dagegen nutzbar.
+    rates['claude']['updatedAt'] = zeit('12-21T04:00') * 1000
+    frisch = lesen()
+    konto_c = next(k for k in frisch['konten'] if k['konto'] == 'C')
+    assert konto_c['prozent'] == 100
+    assert frisch['kachel']['text'] == '1 von 3 voll'
+
+
+def test_e5a_limits_ausgabe_nicht_utf8(welt, monkeypatch):
+    # RED: Bytes werden im Prozess-Thread statt kontrolliert dekodiert.
+    # Naechster: test_beispiel05_format_unbekannt (nur dekodierter Nicht-JSON-Text).
+    _, antwort, lesen, _ = welt
+    import subprocess
+    import cockpit_orca_limits as limits
+    lesen()  # Fixture stellt den echten Quellenweg mit Prozess-Naht her.
+    def lauf(args, **kw):
+        assert kw.get('stdout') == subprocess.PIPE
+        assert kw.get('stderr') == subprocess.DEVNULL
+        assert not kw.get('text') and 'encoding' not in kw
+        return subprocess.CompletedProcess(args, 0, ausgabe[0])
+    monkeypatch.setattr('cockpit_orca_limits.subprocess.run', lauf)
+    ausgabe = [b'\xff']
+    d = limits.lesen(jetzt=JETZT)
+    assert d['hinweis'] == 'Quelle nicht lesbar: Kommando'
+    assert not d['lesbar'] and d['konten'] == []
+    ausgabe[0] = json.dumps(antwort).encode('utf-8')
+    assert limits.lesen(jetzt=JETZT)['lesbar']
+
+
+def test_e5a_limits_winterzeit_in_utc(welt):
+    # RED: 02:50 Sommerzeit wird nach 02:10 Winterzeit als Zukunft verworfen.
+    # Naechster: test_limits_e3b_juengerer_stand (keine doppelte Stunde).
+    roh, antwort, lesen, _ = welt
+    messung = datetime(2026, 10, 25, 2, 50, tzinfo=ZONE, fold=0)
+    jetzt = datetime(2026, 10, 25, 2, 10, tzinfo=ZONE, fold=1)
+    reset = datetime(2026, 10, 26, 8, tzinfo=ZONE)
+    roh['series'] = {f'local|claude|{IDS[0]}|weekly': dict(points=[
+        [messung.timestamp(), 99, reset.timestamp()]])}
+    rates = antwort['result']['rateLimits']
+    rates['inactiveClaudeAccounts'] = []
+    rates['claude'].update(updatedAt=messung.timestamp() * 1000,
+        usageMetadata={'readingAccount': {'accountId': IDS[0]}})
+    rates['claude']['weekly'].update(usedPercent=99, resetsAt=reset.timestamp() * 1000)
+    d = lesen(jetzt=jetzt)
+    assert d['konten'][0]['prozent'] == 99
+    assert d['konten'][0]['stand'] == messung.isoformat()
+    w = d['tatsache']['konten']['A']['laufende_woche']
+    assert w is not None and w['max_prozent'] == 99
+    assert w['seit'].endswith('+02:00')
+    assert '02:50' in w['seit_text']
+    assert lesen(jetzt=datetime(2026, 10, 26, 9, tzinfo=ZONE))['konten'][0]['prozent'] is None
+
+
+def test_e5a_limits_anmeldung_am_versuchten_konto(welt):
+    # RED: Fehler des versuchten B wird faelschlich Messkonto A gegeben.
+    # Naechster: test_limits_e3d_anmeldung_bleibt (kein attemptedAccount).
+    _, antwort, lesen, _ = welt
+    rates = antwort['result']['rateLimits']
+    rates['inactiveClaudeAccounts'] = []
+    antwort['result']['claude']['activeAccountId'] = IDS[1]
+    rates['claude'].update(error='Sign in again to use this account.',
+        usageMetadata={'readingAccount': {'accountId': IDS[0]},
+                       'attemptedAccount': {'accountId': IDS[1]}})
+    rates['claude']['weekly'].update(usedPercent=77, resetsAt=zeit('12-24T08:00') * 1000)
+    d = lesen()
+    assert d['konten'][0]['prozent'] == 77
+    assert 'Anmeldung abgelaufen' not in d['konten'][0]['text']
+    assert d['konten'][1]['text'] == 'Anmeldung abgelaufen, Stand vom 18.12. 19:05: 100 %'
+    del rates['claude']['usageMetadata']['attemptedAccount']
+    assert lesen()['konten'][1]['text'].startswith('Anmeldung abgelaufen')
+
+
+@pytest.mark.parametrize('ident', [None, ''])
+def test_e5a_limits_leere_messkonto_id(welt, ident):
+    # RED: explizit leere ID wird aktivem C gegeben oder Formatfehler.
+    # Naechster: test_limits_e3b_gemessenes_konto (readingAccount fehlt ganz).
+    _, antwort, lesen, _ = welt
+    cmd = antwort['result']['rateLimits']['claude']
+    cmd.update(updatedAt=zeit('12-21T05:10') * 1000,
+               usageMetadata={'readingAccount': {'accountId': ident}})
+    cmd['weekly'].update(usedPercent=77, resetsAt=zeit('12-24T08:00') * 1000)
+    d = lesen()
+    assert d['lesbar'] and d['konten'][0]['prozent'] == 77
+    assert d['konten'][2]['prozent'] == 8
+    cmd['weekly']['resetsAt'] = zeit('12-29T08:00') * 1000
+    d = lesen()
+    assert d['nicht_zugeordnet'] == 1 and d['konten'][2]['prozent'] == 8
+
+
+def test_e5a_limits_schluesselform_und_unbekanntes_konto(welt):
+    # RED: unbekannte Schluesselform als leer akzeptiert; fremder Stand verschwindet.
+    # Naechster: test_beispiel05_format_unbekannt (Version/Punkt, nicht Schluessel).
+    roh, antwort, lesen, _ = welt
+    falsch = {'version': 1, 'series': {'neue-form': {'points': []}}}
+    d = lesen(daten=falsch)
+    assert not d['lesbar'] and d['hinweis'] == 'Quelle nicht lesbar: Verlauf'
+    assert lesen(daten={'version': 1, 'series': {}})['lesbar']
+    roh['series']['fremde-form'] = {'points': []}
+    cmd = antwort['result']['rateLimits']['claude']
+    cmd['usageMetadata'] = {'readingAccount': {'accountId': 'zzzz-unbekannt'}}
+    d = lesen()
+    assert d['lesbar'] and d['nicht_zugeordnet'] == 1
+    assert len(d['konten']) == 3
+
+
+def test_e5a_limits_woche_nicht_zu_ende_gemessen(welt):
+    # RED: unter 95 % und Tage vor Reset beendet bleibt ohne Hinweis.
+    # Naechster: test_limits_e3b_vorgezogener_reset_luecke (bereits ausgeschoepft).
+    roh, _, lesen, _ = welt
+    roh['series']['local|claude|default|weekly']['points'] = []
+    roh['series'][f'local|claude|{IDS[0]}|weekly']['points'] = [
+        punkt('12-13T22:20', 60, '12-17T08:00')]
+    t = lesen()['tatsache']
+    assert t['konten']['A']['letzte_woche']['unvollstaendig'] is True
+    assert t['ausgeschoepft'] == 2
+    assert t['text'].endswith(', 1 nicht bis zum Ende gemessen')
+    assert t['konten']['B']['letzte_woche']['unvollstaendig'] is False
+    ce.schema_pruefen('limits', lesen())
+    roh['series'][f'local|claude|{IDS[0]}|weekly']['points'].append(
+        punkt('12-17T07:00', 60, '12-17T08:00'))
+    t = lesen()['tatsache']
+    assert t['konten']['A']['letzte_woche']['unvollstaendig'] is False
+    assert 'nicht bis zum Ende gemessen' not in t['text']
+
+
+def test_e5a_limits_juengster_punkt_ohne_reset(welt):
+    # RED: juengster resetloser Verlaufspunkt wird fuer Anzeige verworfen.
+    # Naechster: test_limits_e3b_reset_fehlt (Reset fehlt nur im Kommando sichtbar).
+    roh, antwort, lesen, _ = welt
+    antwort['result']['rateLimits']['codex']['status'] = 'error'
+    roh['series']['local|codex|default|weekly']['points'].append(
+        [zeit('12-21T05:10'), 99, None])
+    roh['series'][f'local|claude|{IDS[0]}|weekly']['points'].append(
+        [zeit('12-21T05:10'), 88, None])
+    roh['series']['local|claude|default|weekly']['points'].append(
+        [zeit('12-21T05:10'), 90, None])
+    d = lesen()
+    assert d['anbieter'][0]['prozent'] == 99
+    assert d['konten'][0]['prozent'] == 88
+    assert d['konten'][0]['reset'] is None
+    assert 'Reset unbekannt' in d['anbieter'][0]['pillen']
+    assert d['nicht_zugeordnet'] == 0  # Kein Zuordnungsbeleg ohne Reset.
+    # W13 E8a: juengerer Stand 88 % ohne Reset ersetzt die alte volle Woche durch unbekannt.
+    assert d['tatsache']['konten']['A']['laufende_woche'] is None
 
 
 # E3b RED-Ziele: frische Woche falsch alt; Uhr vor Aufruf; null-Reset;
@@ -123,7 +397,9 @@ def test_limits_e3d_anmeldung_bleibt(welt):
     rates['inactiveClaudeAccounts'][0]['rateLimits'] = neuer
     d = lesen()
     assert d['konten'][0]['prozent'] == 78
-    assert 'Anmeldung abgelaufen' in d['konten'][0]['text']
+    # W13 E5a: ohne attemptedAccount gehoert der Fehler dem aktiven B, nicht A.
+    assert 'Anmeldung abgelaufen' not in d['konten'][0]['text']
+    assert 'Anmeldung abgelaufen' in d['konten'][1]['text']
 
 
 def test_limits_e3d_entfernte_reihe_mehrdeutig(welt):
@@ -251,7 +527,8 @@ def test_limits_e3b_reset_fehlt(welt):
     roh['series']['local|codex|default|weekly']['points'].append([JETZT.timestamp(), 99, None])
     d = lesen()
     assert d['lesbar'] is True
-    assert d['anbieter'][0]['prozent'] == 22
+    # W13 E5a: juengster resetloser Verlaufspunkt bleibt fuer die Anzeige erhalten.
+    assert d['anbieter'][0]['prozent'] == 99
     assert d['anbieter'][0]['reset'] is None
     assert 'Reset unbekannt' in d['anbieter'][0]['pillen']
     for objekt, feld in ((antwort['result']['rateLimits']['antigravity'], 'buckets'),
@@ -342,12 +619,15 @@ def test_limits_e3b_entferntes_konto(welt):
 
 
 def test_limits_e3b_schema_unlesbar(welt):
+    import cockpit_orca_limits as cl
     _, _, lesen, _ = welt
     gut = lesen()
     # Damit RED den fehlenden Inhaltsvertrag belegt, nicht nur das neue Pflichtfeld.
     gut.setdefault('entfernte_konten', 0)
     unlesbar = dict(lesbar=False, hinweis='Quelle nicht lesbar', konten=[], anbieter=[],
-                    tatsache=None, nicht_zugeordnet=None, entfernte_konten=None)
+                    tatsache=None, nicht_zugeordnet=None, entfernte_konten=None,
+                    kachel=cl._unlesbar('Fixture')['kachel'])
+    # W13 E5b2: neue Anzeige-Projektion, Inhaltsvertrag bleibt je Abweichung streng.
     ce.schema_pruefen('limits', unlesbar)
     for feld, wert in (('konten', gut['konten']), ('anbieter', gut['anbieter']),
                        ('tatsache', gut['tatsache']), ('nicht_zugeordnet', 0),

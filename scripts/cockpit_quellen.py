@@ -1721,6 +1721,9 @@ LF_BUDGET_S = 90
 LF_QUALITAET_TAGE = 30
 # W10 H2: 5,26 s warm gemessen; 30 s Frist BAUCH, Kaltlesen ungemessen.
 LF_BUCH_FRIST_S = 30
+# W13 E8a Runde 3: BAUCH-Reserve 1 s fuer Sichern/Thread-Rueckgabe.
+# Konsequenz: bei knappem Restbudget Aufbau-Text statt aeusserem Fristfehler.
+LF_BUCH_RESERVE_S = 1
 from time import monotonic as _lf_uhr
 
 
@@ -1868,17 +1871,25 @@ def _lf_tagesreihe(tage, heute):
     return segmente
 
 
-def _lf_lesen(leser, ende, frist):
+def _lf_lesen(leser, ende, frist, *, buch=False):
     """Systemgrenze Score-Netz/Buch: Frist und Gesamtbudget gelten gemeinsam."""
     import threading
     rest = ende - _lf_uhr()
     if rest <= 0:
         return {'fehler': 'nicht abgerufen (Budget 90 s)'}
     result = []
+    warte_ende = min(ende, _lf_uhr() + frist)
     def lesen():
         import spuren_backend as sb
+        from pruef_runden import BuchWirdEingelesen
         try:
-            result.append({'daten': leser()})
+            if buch:
+                daten = leser(lesezeit_s=max(0, warte_ende - _lf_uhr() - LF_BUCH_RESERVE_S))
+            else:
+                daten = leser()
+            result.append({'daten': daten})
+        except BuchWirdEingelesen as exc:
+            result.append({'fehler': str(exc)})
         except (OSError, ValueError, KeyError, TypeError, sb.SpurenBackendFehler):
             result.append({'fehler': 'nicht abgerufen (Score-/Buchquelle ungültig oder ausgefallen)'})
     worker = threading.Thread(target=lesen, daemon=True)
@@ -2225,7 +2236,8 @@ def langfuse(*, jetzt=None):
     from pruef_runden import runden_je_plan
     daten['zahlen']['merge_scores'] = _lf_lesen(_lf_merge_scores, ende, LF_FRIST_S)
     # Zahlenblock-Vertrag cockpit_erzeuger.schema_pruefen: immer Liste von Objekten.
-    daten['zahlen']['pruef_runden'] = _lf_lesen(lambda: [runden_je_plan()], ende, LF_BUCH_FRIST_S)
+    daten['zahlen']['pruef_runden'] = _lf_lesen(
+        lambda **kw: [runden_je_plan(**kw)], ende, LF_BUCH_FRIST_S, buch=True)
     daten['kacheln'] = _lf_kacheln(daten['zahlen'], jetzt)
     daten.update(angeschlossen=True, hinweis="Keine Beobachtungen im Frischefenster (24 h); Datenstand unbekannt")
     if not antwort["data"]:
@@ -2401,7 +2413,12 @@ def limits():
     return lesen()
 
 
-LESER = {"limits": limits, "tafel": tafel_lesen, "wartende": wartende, "halte": halte, "handgriffe": halte,
+def realkosten():
+    from cockpit_realkosten_quelle import lesen
+    return lesen()
+
+
+LESER = {"realkosten": realkosten, "limits": limits, "tafel": tafel_lesen, "wartende": wartende, "halte": halte, "handgriffe": halte,
          "wiedervorlagen": wiedervorlagen, "routinen": routinen,
          "tests_quarantaene": tests_quarantaene, "tests_ci": tests_ci,
          "system": system, "leistung": leistung, "graph": graph, "tickets": tickets,
