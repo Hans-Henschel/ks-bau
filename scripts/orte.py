@@ -4,8 +4,9 @@ Laien-Ebene: Eine Liste sagt, was auf den Laufwerken ganz oben liegen darf und w
 Datei gehoert. Dieses Modul liest sie, beurteilt Pfade, erkennt zwei verlorene Pfad-Schreibweisen
 und fuehrt den Merkzettel. Es sperrt nichts.
 
-Listen: `config/orte.json` (neutral, Produkt) und daneben, falls vorhanden, `orte_rechner.json`
-(dieser Rechner). Laeuft in einem Hook bei jedem Schreibaufruf mit: nur Standardbibliothek,
+Listen: `config/orte.json` (neutral, Produkt) und `orte_rechner.json` (dieser Rechner) in der
+rechnerweiten Ablage (`ablage_zustand`, sonst `%LOCALAPPDATA%/ks-bau`); fehlt die Rechner-Liste,
+wird das laut gemeldet. Laeuft in einem Hook bei jedem Schreibaufruf mit: nur Standardbibliothek,
 `wurzeln`, `ablage_zustand`, `_shell_write_scan` (nur Namens-Mengen); alles Schwere wird erst beim Gebrauch geladen.
 
 Aufrufe: `zeigen` · `text` · `grund <pfad> "<Grund>"` · `aufgehalten "<was>"`.
@@ -34,6 +35,7 @@ _FELDER = ("werkzeug", "sitzung", "helfer", "cwd", "regel", "grund")
 # Wert 0,5 s · Quelle: Bauplan „Gemeinsame Schnittstellen" (BAUCH) · Folge: unter Gedraenge fehlt
 # eine Protokoll-Zeile (mit Meldung), nie haengt ein Aufruf.
 _SCHLOSS_S = 0.5
+_GEMELDET = set()       # fehlende Rechner-Listen, die dieser Prozess schon nach stderr gemeldet hat
 # Wert 15 Zeilen · Quelle: Bauplan `start_text()` (BAUCH, wenig Kontext je Sitzung) · Folge: laengere
 # Listen werden gekuerzt, die letzte Zeile sagt es.
 TEXT_ZEILEN = 15
@@ -86,14 +88,25 @@ def _datei(pfad: str) -> dict:
     return d
 
 
+def _fehlt_meldung(rechner: str) -> str:
+    return ("ACHTUNG Orts-Liste: Rechner-Liste fehlt, erwartet %s. Es gelten nur die Zonen aus "
+            "config/orte.json; die Laufwerke dieses Rechners sind nicht geregelt." % rechner)
+
+
 def laden(pfad=None) -> dict:
-    """`orte.json` und, wenn daneben, `orte_rechner.json`: Zonen mit gleichem Pfad werden
-    zusammengelegt, `zwecke` ueberschrieben."""
+    """`orte.json` (`pfad`) und `orte_rechner.json` aus der rechnerweiten Ablage (auch bei
+    ausdruecklichem `pfad`, nie neben `orte.json`): Zonen mit gleichem Pfad werden
+    zusammengelegt, `zwecke` ueberschrieben. Fehlt die Rechner-Liste, traegt das Ergebnis
+    `rechner_fehlt` (voller erwarteter Pfad), und je Prozess und Pfad geht eine Zeile nach stderr."""
     pfad = LISTE_PFAD if pfad is None else str(pfad)
     dateien = [_datei(pfad)]
-    rechner = os.path.join(os.path.dirname(os.path.abspath(pfad)), RECHNER_DATEI)
-    if os.path.lexists(rechner):
+    rechner = os.path.abspath(_lade("scripts.ablage_zustand").pfad(RECHNER_DATEI))
+    fehlt = not os.path.lexists(rechner)
+    if not fehlt:
         dateien.append(_datei(rechner))
+    elif rechner not in _GEMELDET:
+        _GEMELDET.add(rechner)
+        print(_fehlt_meldung(rechner), file=sys.stderr)
     zwecke, zonen = {}, {}
     for d in dateien:
         zwecke.update(d["zwecke"])
@@ -101,7 +114,10 @@ def laden(pfad=None) -> dict:
             schluessel = z["pfad"].replace("\\", "/").rstrip("/").casefold()
             ziel = zonen.setdefault(schluessel, {"pfad": z["pfad"], "eintraege": []})
             ziel["eintraege"] += z["eintraege"]
-    return {"version": 1, "zwecke": zwecke, "zonen": list(zonen.values())}
+    erg = {"version": 1, "zwecke": zwecke, "zonen": list(zonen.values())}
+    if fehlt:
+        erg["rechner_fehlt"] = rechner
+    return erg
 
 
 # --- Aufloesen ---------------------------------------------------------------------
@@ -1558,8 +1574,16 @@ def _anzeige(pfad: str) -> str:
 
 
 def start_text() -> str:
-    """Kurztext fuer den Sitzungs-Start: nur vorhandene Orte, hoechstens `TEXT_ZEILEN` Zeilen."""
+    """Kurztext fuer den Sitzungs-Start: nur vorhandene Orte, hoechstens `TEXT_ZEILEN` Zeilen.
+    Eine kaputte Liste ergibt statt `OrteFehler` eine `ACHTUNG`-Zeile (der Start-Hook zeigt
+    Ausnahmen nicht)."""
+    try:
+        liste = laden()
+    except OrteFehler as exc:
+        return "ACHTUNG Orts-Liste: %s. Bis zur Reparatur gibt es keine Orts-Hinweise." % exc
     zeilen = ["Orts-Liste: Dateien an den vorgesehenen Ort; ganz oben nichts Neues, das nicht gelistet ist."]
+    if "rechner_fehlt" in liste:
+        zeilen.append(_fehlt_meldung(liste["rechner_fehlt"]))
     for zweck in ZWECKE:
         try:
             ordner = zweck_ordner(zweck, anlegen=False)
@@ -1569,7 +1593,7 @@ def start_text() -> str:
             zeilen.append("- %s: %s" % (zweck, _anzeige(ordner)))
     zeilen.append('Abweichung: `python scripts/orte.py grund <pfad> "<Grund>"`; '
                   'aufgehalten: `python scripts/orte.py aufgehalten "<was>"`.')
-    for zone, eintraege in zonen():
+    for zone, eintraege in zonen(liste):
         if os.path.isdir(zone):
             namen = dict.fromkeys(e["name"] for e in eintraege)
             zeilen.append("Oben in %s: %s" % (_anzeige(zone), ", ".join(namen)))
@@ -1580,7 +1604,8 @@ def start_text() -> str:
 
 def _zeigen() -> str:
     liste = laden()
-    zeilen = ["Zwecke:"]
+    zeilen = [_fehlt_meldung(liste["rechner_fehlt"])] if "rechner_fehlt" in liste else []
+    zeilen.append("Zwecke:")
     for zweck in ZWECKE:
         try:
             zeilen.append("  %-10s %s" % (zweck, _anzeige(zweck_ordner(zweck, anlegen=False))))
