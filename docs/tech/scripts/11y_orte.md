@@ -1,6 +1,6 @@
 # Orts-Liste — `scripts/orte.py`
 
-W-A, Ticket #5427. Eingaben: `config/orte.json` (Produkt: Zwecke, Zone `<Ort>`) und daneben, falls vorhanden, `config/orte_rechner.json` (Werkstatt: Laufwerke dieses Rechners). Konsumenten: `scripts/ks_ort_abgleich.py` (Vorgabe-Ziel). Hooks und Settings: nicht betroffen. Dieser Katalogtext ist wie die Nachbarblätter eine eigene Datei.
+W-A, Ticket #5427. Eingaben: `config/orte.json` (Produkt: Zwecke, Zone `<Ort>`) und `orte_rechner.json` (Werkstatt: Laufwerke dieses Rechners) in der rechnerweiten Ablage (`%LOCALAPPDATA%/ks-bau`, ohne `LOCALAPPDATA` `~/.cache/ks-bau`, umstellbar mit `KS_ABLAGE_ORDNER`), je Rechner einmal; eine Datei dieses Namens neben `orte.json` zählt nicht. Konsumenten: `scripts/ks_ort_abgleich.py` (Vorgabe-Ziel). Hooks und Settings: nicht betroffen. Dieser Katalogtext ist wie die Nachbarblätter eine eigene Datei.
 
 ## Zweck
 
@@ -19,7 +19,9 @@ python scripts/orte.py aufgehalten "<was>"
 
 ## Liste
 
-Zone: `{"pfad", "eintraege": [{"name", "grund"}]}`; `name` ist ein `fnmatch`-Muster ohne Groß/Klein, `grund` ist Pflicht. `%TEMP%` und `<Ort>` löst der Leser auf, `KS_ORT_<ZWECK>` übersteuert einen Zweck. Gleiche Zonen-Pfade beider Dateien werden zusammengelegt, `zwecke` überschreiben. Liegt ein Zweck auf einem fehlenden Laufwerk, gibt es keinen Ersatz: `OrteFehler` nennt Zweck, Pfad und Variable. Eine Zone ohne Laufwerk wird übersprungen; ein Laufwerk ohne Zone ist nicht geregelt.
+Zone: `{"pfad", "eintraege": [{"name", "grund"}]}`; `name` ist ein `fnmatch`-Muster ohne Groß/Klein, `grund` ist Pflicht. `%TEMP%` und `<Ort>` löst der Leser auf, `KS_ORT_<ZWECK>` übersteuert einen Zweck. Gleiche Zonen-Pfade von `orte.json` und der Rechner-Liste werden zusammengelegt, `zwecke` der Rechner-Liste überschreiben; das gilt auch, wenn `laden` einen ausdrücklichen `orte.json`-Pfad bekommt. Fehlt die Rechner-Liste, gelten nur die Zonen aus `orte.json`: `laden` setzt `rechner_fehlt` (voller erwarteter Pfad) und schreibt je Prozess und Pfad einmal eine `ACHTUNG`-Zeile nach stderr; dieselbe Zeile steht in `text` als zweite und in `zeigen` als erste Zeile. Ist am Platz etwas, das sich nicht als gültige Liste lesen lässt, gibt es `OrteFehler`. Liegt ein Zweck auf einem fehlenden Laufwerk, gibt es keinen Ersatz: `OrteFehler` nennt Zweck, Pfad und Variable. Eine Zone ohne Laufwerk wird übersprungen; ein Laufwerk ohne Zone ist nicht geregelt.
+
+**Rechner-Liste anlegen:** Datei `orte_rechner.json` in den oben genannten Ablage-Ordner legen (den vollen Pfad nennt die `ACHTUNG`-Zeile), Form wie `config/orte.json`, etwa `{"version": 1, "zwecke": {}, "zonen": [{"pfad": "D:/", "eintraege": [{"name": "beispiel_ordner", "grund": "Beispiel"}]}]}`; danach zeigt `python scripts/orte.py zeigen` keine `ACHTUNG`-Zeile mehr. Die Datei bleibt auf dem Rechner und wird nicht versioniert.
 
 ## Funktionen
 
