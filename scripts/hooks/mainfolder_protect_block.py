@@ -20,6 +20,8 @@ FAILURE-MODE:
 - Jeder andere Ort -> exit 0.
 - Eigener Ausfall der Pruefung -> block mit benanntem Grund (ein unsicheres Urteil wird nicht
   still durchgelassen).
+- Im Durchlass-Pfad (nach dem Sperr-Urteil) kann ein Orts-Hinweis als `additionalContext` folgen
+  (W-B #5428, `checks/orte_hinweis.py`); jeder Fehler dort laesst durch und aendert kein Urteil.
 
 Basis-Pfad (Adapter-Aufgabe; der Kern bleibt kontext-frei): OBERSTES cwd der Nutzlast ->
 CLAUDE_PROJECT_DIR -> getcwd. `tool_input.cwd` ist bewusst NICHT in der Kette: das Feld gehoert
@@ -63,6 +65,29 @@ def _emit_block(reason, prefix="SYS-ENF-01 Hauptordner-Sperre"):
     return 2
 
 
+def _orte_hinweis(tool, tool_input, base, data):
+    """Orts-Hinweis (W-B #5428): eigener try, auch gegen SystemExit; Ausgabe nur additionalContext."""
+    try:
+        from checks import orte_hinweis
+        text = orte_hinweis.hinweis(tool, tool_input, base,
+                                    session_id=data.get("session_id"),
+                                    agent_id=data.get("agent_id"))
+    except BaseException:
+        return
+    if not text:
+        return
+    try:
+        sys.stdout.write(json.dumps({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "additionalContext": text,
+            }
+        }, ensure_ascii=True) + "\n")
+        sys.stdout.flush()
+    except BaseException:
+        pass
+
+
 def main():
     # Stufe 0 - unlesbare/uninteressante Hook-Eingabe: kein beurteilbares Schreib-Ziel -> exit 0.
     try:
@@ -100,6 +125,7 @@ def main():
             return 0  # Shell-Kanal: fail-open (Shell-Doktrin, s. oben)
         if urteil.blockiert:
             return _emit_block(urteil.grund, "SYS-ENF-01 Hauptordner-Sperre (Shell)")
+        _orte_hinweis(tool, tool_input, base, data)
         return 0
 
     if tool not in ("Edit", "Write", "MultiEdit"):
@@ -117,6 +143,7 @@ def main():
             % (file_path, type(exc).__name__, exc))
 
     if not urteil.blockiert:
+        _orte_hinweis(tool, tool_input, base, data)
         return 0
     return _emit_block(urteil.grund)
 

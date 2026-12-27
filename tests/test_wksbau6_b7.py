@@ -419,9 +419,11 @@ def test_messlauf_koeder_setzt_beide_einstellungen(tmp_path):
     assert re.fullmatch(r"/ks-koeder-werkstatt-[0-9a-f]{8}", zufall)
     k = a2.umgebung("koeder", klon, koeder=koeder)
     assert k["KS_MAIN_ROOT"] == koeder and k["KS_PAPIER_ROOT"] == koeder and k["CLAUDE_PROJECT_DIR"] == klon
+    assert k["KS_SYSTEM_ORT"].startswith(a2.hook_ablage("koeder", klon) + "/")
     m = a2.umgebung("mess", klon, beispiel=beispiel)
     assert m["KS_PAPIER_ROOT"] == beispiel and m["CLAUDE_PROJECT_DIR"] == klon
     assert m["KS_MAIN_ROOT"] is None                          # None = aus der Umgebung entfernen
+    assert m["KS_SYSTEM_ORT"].startswith(a2.hook_ablage("mess", klon, beispiel) + "/")
     for job, kw in (("mess", dict(beispiel=beispiel)), ("koeder", dict())):
         erlaubt = a2.erlaubt_praefixe(job, klon, **kw)
         assert klon in erlaubt
@@ -707,6 +709,7 @@ _KERN_JE_HUELLE = {
     "wieder_melder.sh": "scripts/hooks/wieder_melder.py",
     "ruhig_marke.sh": "scripts/hooks/ruhig_marke.py",
     "selbstanklage_waechter.sh": "scripts/hooks/selbstanklage_waechter.py",
+    "orte_start.sh": "scripts/hooks/orte_start.py",
 }
 
 
@@ -1001,7 +1004,7 @@ def test_messlauf_selbst_abgefangener_kern_absturz_ist_nicht_gelaufen(tmp_path):
         env = a2.umgebung(job, klon, **kw)
         erlaubt = [p.replace("\\", "/") for p in a2.erlaubt_praefixe(job, klon, beispiel=beispiel if job == "mess" else None)]
         assert env["KS_EINORDNUNG_WAECHTER_PROTOKOLL"].endswith("/einordnung_waechter_protokoll.jsonl")
-        for name in ("KS_EINORDNUNG_WAECHTER_PROTOKOLL", "KS_RUHIG_DIR"):
+        for name in ("KS_EINORDNUNG_WAECHTER_PROTOKOLL", "KS_RUHIG_DIR", "KS_SYSTEM_ORT"):
             assert env[name].replace("\\", "/").startswith(wurzel.replace("\\", "/") + "/"), (job, name)
             assert any(env[name].replace("\\", "/").startswith(p.rstrip("/") + "/") for p in erlaubt), (job, name)
             assert not env[name].startswith(koeder)

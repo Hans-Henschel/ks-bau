@@ -139,6 +139,7 @@ EREIGNIS_EINGABE = {
     # `background_tasks` traegt jedes echte Stop-Ereignis; `ruhig_marke.py` meldet ohne die Liste „keine Marke“.
     "Stop": {"stop_hook_active": False, "background_tasks": []},
     "SessionStart": {"source": "startup"},
+    "SubagentStart": {"agent_id": "a2-helfer", "agent_type": "general-purpose"},
     "UserPromptSubmit": {"prompt": "Beispiel-Eingabe fuer den Messlauf"},
     "Notification": {"message": "Beispiel-Hinweis fuer den Messlauf"},
 }
@@ -194,7 +195,9 @@ def umgebung(job, klon, beispiel=None, koeder=None):
     ablage = {"GITHUB_STEP_SUMMARY": None,  # E7-30: kein geerbtes GitHub-Schreibziel der Proben
               "KS_RUHIG_DIR": hook_ablage(job, klon, beispiel) + "/ruhig",
               "KS_EINORDNUNG_WAECHTER_PROTOKOLL": waechter_protokoll(job, klon, beispiel),
-              "KS_START_DIR": hook_ablage(job, klon, beispiel) + "/start"}
+              "KS_START_DIR": hook_ablage(job, klon, beispiel) + "/start",
+              # <Ort> der Orts-Liste liegt unter der Hook-Ablage (erlaubter Praefix, nie am echten Ort)
+              "KS_SYSTEM_ORT": hook_ablage(job, klon, beispiel) + "/system-ort"}
     if job == "koeder":
         return {"CLAUDE_PROJECT_DIR": klon, "KS_MAIN_ROOT": koeder, "KS_PAPIER_ROOT": koeder, **ablage}
     temp = lauf_tmp(beispiel)
@@ -530,6 +533,7 @@ def lauf(job, klon, *, beispiel=None, koeder=None, runner=None, ergebnis=None, s
     protokoll = Path(env["KS_EINORDNUNG_WAECHTER_PROTOKOLL"])
     try:
         protokoll.parent.mkdir(parents=True, exist_ok=True)
+        Path(env["KS_SYSTEM_ORT"]).mkdir(parents=True, exist_ok=True)
         protokoll.unlink(missing_ok=True)
     except OSError as exc:
         print("ABBRUCH: Ablage der Hook-Spuren nicht bereitzustellen (%s): nicht messbar" % exc, file=sys.stderr)

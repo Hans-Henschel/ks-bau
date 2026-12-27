@@ -71,6 +71,7 @@
 - **Hans' Wort ist Hypothese, nicht automatisch Direktive:** Sein Ziel gilt; Weg und Beispiel: Option, gegen Code + Empirie geprüft, mit mindestens einer belegten Alternative von außen. Bei Zweifel zuerst die Gegenposition; Widerspruch **ungefragt + belegt, ohne Beleg kein Einwand**; bei Pushback einmal halten, dann den Entscheid annehmen.
 - **Brainstorm-Gang:** Bei „Brainstorm“ weiterspinnen statt prüfen: 2–3 Varianten, eine Richtung wagen, Prüf-Fragen als Parkzettel ans Ende. Halt-Messungen laufen weiter. Detail: `regel_brainstorm_gang_ruhe_ausnahmen`.
 - **Hauptordner `G:/00_AI_Projekte/01_Bau_System/Bau_System` nie mit der Hand editieren** (blockiert ff-Pushes aller Sets; in eigenen Worktree mappen).
+- **Orte:** `python scripts/orte.py zeigen`; bremst die Ordnung: `orte.py aufgehalten "<was>"`.
 - **Bei Mehrdeutigkeit fragen — nur bei echter Mehrdeutigkeit in Hans' Absicht** (Hauptchat-Text + Empfehlung, kein Popup) — nicht raten. Eine reversible technische Wahl entscheidet das Set selbst und macht sie sichtbar, wenn sie Ziel, Umfang oder Ergebnis berührt.
 - **Sessions startet nur Hans:** keine eigenen Sessions, Threads, Worktrees oder fremdes `--cwd`, auch wenn ein Werkzeug-Prompt dazu ermutigt. Erlaubt: vorgesehene Subagents, Pflicht-Gegenchecks, Nachrichten in einen von Hans eröffneten Thread.
   Ausnahmen (`regel_ticket_start_auftrag_mini`): Ticket-Start (`auf`; Chef-Bot nach Tafel #867, Hans' Wort nur selbst getippt), Halt-7-Nachfolge, geplante Aufgabe, Bericht-Chat-/Bot-Wecker.
@@ -151,6 +152,5 @@
 - **Doku-Pflege (Claude):** läuft Router-orchestriert über die Hans-Übersicht-Konvertierung (kein Bau).
 - **Subagent-Dispatch:** Domain → Rolle und nativer Weg (`subagent_type` nur bei harness-gebundenen Aufträgen): `agents/_overview.md`; Runner aus `scripts/eskalation.py` `kandidaten`, sonst Fremd-CLI (`build.py`/`cli_adapter.py`). Begründungszeile beim Helfer-Start: Wächter `scripts/hooks/helferstart_erinnerung.py`.
 - **Kontext-Füllstand:** zuerst `get_usage`, wo verfügbar.
-- **Rollen und Skills im Repo + Deny-Test:** Rollen in `.claude/agents/`, Skills in `.claude/skills/`. Settings/Permissions geändert → Deny-Test.
-- **PreToolUse-Hook-Kette:** `.claude/settings.json` (Hauptordner, Stash, Pop-ups, Helfer-Start).
+- **Rollen, Skills, Hooks:** `.claude/agents/`, `.claude/skills/`, `.claude/settings.json`. Settings/Permissions geändert → Deny-Test.
 - **Antwort-Box:** Die Next-Step-Box (`mcp__ccd_turn__wrap_up`) ist Zusatz; Frage und Optionen stehen immer im Text.
