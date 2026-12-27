@@ -135,6 +135,22 @@ def test_kaputte_rechner_liste_in_der_ablage_wirft(tmp_path):
         orte.laden()
 
 
+def test_start_text_nennt_kaputte_rechner_liste(tmp_path, capsys):
+    rechner = _rechner_datei(tmp_path)
+    rechner.write_text("{kaputt", encoding="utf-8")
+    with pytest.raises(orte.OrteFehler) as fehler:
+        orte.laden()
+    ursache = str(fehler.value)
+    assert os.path.abspath(str(rechner)) in ursache and "Expecting property name" in ursache
+
+    assert orte.start_text().splitlines() == [
+        "ACHTUNG Orts-Liste: %s. Bis zur Reparatur gibt es keine Orts-Hinweise." % ursache]
+
+    capsys.readouterr()
+    assert orte.main(["zeigen"]) == 2
+    assert capsys.readouterr().err.splitlines() == ["FEHLER: %s" % ursache]
+
+
 @pytest.mark.parametrize("inhalt", [
     "{kaputt",
     '{"version": 2, "zwecke": {}, "zonen": []}',

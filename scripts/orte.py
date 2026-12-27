@@ -1574,8 +1574,13 @@ def _anzeige(pfad: str) -> str:
 
 
 def start_text() -> str:
-    """Kurztext fuer den Sitzungs-Start: nur vorhandene Orte, hoechstens `TEXT_ZEILEN` Zeilen."""
-    liste = laden()
+    """Kurztext fuer den Sitzungs-Start: nur vorhandene Orte, hoechstens `TEXT_ZEILEN` Zeilen.
+    Eine kaputte Liste ergibt statt `OrteFehler` eine `ACHTUNG`-Zeile (der Start-Hook zeigt
+    Ausnahmen nicht)."""
+    try:
+        liste = laden()
+    except OrteFehler as exc:
+        return "ACHTUNG Orts-Liste: %s. Bis zur Reparatur gibt es keine Orts-Hinweise." % exc
     zeilen = ["Orts-Liste: Dateien an den vorgesehenen Ort; ganz oben nichts Neues, das nicht gelistet ist."]
     if "rechner_fehlt" in liste:
         zeilen.append(_fehlt_meldung(liste["rechner_fehlt"]))
