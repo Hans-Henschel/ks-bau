@@ -159,12 +159,12 @@ def _check_bash(tool_input, cwd=None):
     return None
 
 
-# 5 s; Quelle: W-F-Brief / ks_gate.js (5000 ms). Folge: kein Hinweis bei Ablauf,
+# 5 s; Quelle: W-F-Brief / ks_gate.js (5000 ms). Folge: nur schon fertige Texte bei Ablauf,
 # das bereits gefaellte Gate-Urteil bleibt bestehen. Daemon wartet beim Prozessende nicht.
 ORTE_SEKUNDEN = 5
 
 
-def _orte_aufrufe(payload):
+def _orte_aufrufe(payload, shell=None):
     """Nur Uebersetzung; EIN V4A-Parser auch fuer den OpenCode-Hinweis."""
     tool = payload.get("tool_name")
     args = payload.get("tool_input")
@@ -176,31 +176,40 @@ def _orte_aufrufe(payload):
         paths = [p for kind, p, _ in _split_patch_sections(text) if kind != "Delete File"]
         paths += [ziel for _, ziel in _split_move_targets(text)]
         return [("Write", {"file_path": p}) for p in dict.fromkeys(paths)]
+    if tool == "Bash":
+        # Codex meldet Bash, fuehrt unter Windows aber pwsh aus (Abnahme #5431).
+        # Der Direktstart fuer OpenCode bekommt dessen bereits ermittelte Shell.
+        tool = shell or ("PowerShell" if sys.platform == "win32" else "Bash")
     if tool in ("Bash", "PowerShell", "Write", "Edit", "MultiEdit"):
         return [(tool, args)]
     return []
 
 
-def _orte_hinweis(payload):
+def _orte_hinweis(payload, shell=None):
     """Getrennter fail-open-Teil; auch Import, SystemExit und falsche Formen sind still.
 
     Im Gate-Prozess, aber mit begrenztem Warten. Ein defekter haengender Kern darf
-    dessen Erlauben nicht aufhalten; nach Ablauf wird sein Ergebnis nie zugestellt.
+    dessen Erlauben nicht aufhalten; fertige Teiltexte bleiben bei Ablauf erhalten.
+    Spaete Ergebnisse und weitere Dateien nach Ablauf werden nicht mehr angenommen.
     """
-    ergebnis = []
+    texte = []
+    schloss = threading.Lock()
+    beendet = threading.Event()
 
     def pruefen():
         try:
             from checks.orte_hinweis import hinweis
-            texte = []
-            for tool, args in _orte_aufrufe(payload):
+            for tool, args in _orte_aufrufe(payload, shell=shell):
+                if beendet.is_set():
+                    break
                 text = hinweis(tool, args, payload.get("cwd"),
                                session_id=payload.get("session_id"),
                                agent_id=payload.get("agent_id"))
-                if isinstance(text, str) and text.strip() and text not in texte:
-                    texte.append(text)
-            if texte:
-                ergebnis.append("\n".join(texte))
+                with schloss:
+                    if beendet.is_set():
+                        break
+                    if isinstance(text, str) and text.strip() and text not in texte:
+                        texte.append(text)
         except BaseException:
             pass
 
@@ -211,7 +220,15 @@ def _orte_hinweis(payload):
         lauf = threading.Thread(target=pruefen, daemon=True)
         lauf.start()
         lauf.join(ORTE_SEKUNDEN)
-        return ergebnis[0] if not lauf.is_alive() and ergebnis else None
+        with schloss:
+            beendet.set()
+            if not texte:
+                return None
+            text = "\n".join(texte)
+            if lauf.is_alive():
+                text += ("\nOrts-Pruefung nach %s s unvollstaendig; nur bereits gefundene "
+                         "Hinweise ausgegeben." % ORTE_SEKUNDEN)
+            return text
     except BaseException:
         return None
 
@@ -271,7 +288,9 @@ def _orte_direkt():
     """OpenCode: reiner Text, keine Gate-Ausfuehrung und kein zweiter JS-Patch-Parser."""
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
-        text = _orte_hinweis(payload)
+        # OpenCode hat die Shell am Start ermittelt: Bash bleibt auch auf Windows Bash.
+        shell = payload.get("tool_name")
+        text = _orte_hinweis(payload, shell=shell if shell in ("Bash", "PowerShell") else None)
         if text:
             sys.stdout.buffer.write((text + "\n").encode("utf-8"))
     except BaseException:

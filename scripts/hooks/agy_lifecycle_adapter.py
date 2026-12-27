@@ -146,10 +146,12 @@ def _orte_abholen(payload):
         if os.environ.get("KS_AGY_PRUEFER") or not payload.get("conversationId"):
             return ""
         import ablage_zustand
-        from agy_gate_adapter import ORTE_ABLAGE, ORTE_ALTER_S, ORTE_SEKUNDEN
+        from agy_gate_adapter import ORTE_ABLAGE, ORTE_ALTER_S
         texte = []
 
         def leeren(eintraege):
+            if payload["conversationId"] not in eintraege:
+                return None  # Kein Eintrag: unter dem Schloss nichts schreiben.
             eintrag = eintraege.pop(payload["conversationId"], None)
             if isinstance(eintrag, dict) and isinstance(eintrag.get("zeit"), (int, float)) \
                     and time.time() - eintrag["zeit"] <= ORTE_ALTER_S:
@@ -158,7 +160,9 @@ def _orte_abholen(payload):
                     texte.extend(t for t in werte if isinstance(t, str) and t.strip())
             return eintraege
 
-        if ablage_zustand.aendere(ORTE_ABLAGE, leeren, timeout=ORTE_SEKUNDEN):
+        # 0,5 s: Plan, Gemeinsame Schnittstellen. Mit 16 s Nachzug bleibt der
+        # 20-s-Hook frei; bei belegtem Schloss bleibt der Text bis zur Folgeanfrage.
+        if ablage_zustand.aendere(ORTE_ABLAGE, leeren, timeout=0.5):
             return "\n".join(dict.fromkeys(texte))
     except BaseException:
         pass

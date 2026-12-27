@@ -326,7 +326,9 @@ def _orte_vormerken(payload):
             call = payload.get("toolCall") or {}
             tool, args = call.get("name"), call.get("args") or {}
             if tool == SHELL_WERKZEUG:
-                aufrufe = [("Bash", {"command": args.get("CommandLine") or args.get("command")})]
+                # Gemessene Host-Shell, nicht der Werkzeugname (Abnahme #5431).
+                name = "PowerShell" if sys.platform == "win32" else "Bash"
+                aufrufe = [(name, {"command": args.get("CommandLine") or args.get("command")})]
             elif tool in EDIT_WERKZEUGE:
                 aufrufe = [("Write", {"file_path": p}) for p in dict.fromkeys(_pfade(args))]
             else:
@@ -338,9 +340,13 @@ def _orte_vormerken(payload):
                                agent_id=payload.get("parentConversationId"))
                 if isinstance(text, str) and text.strip() and text not in texte:
                     texte.append(text)
+            if not texte:
+                return  # Kein Treffer: auch keine leere Ablage/Schreibung erzeugen.
             jetzt = time.time()
 
             def aendern(eintraege):
+                if abgelaufen.is_set():
+                    return None  # aendere: None bedeutet nicht schreiben.
                 eintraege = {k: v for k, v in eintraege.items()
                              if isinstance(v, dict) and isinstance(v.get("zeit"), (int, float))
                              and jetzt - v["zeit"] <= ORTE_ALTER_S}

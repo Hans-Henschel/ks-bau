@@ -4,7 +4,14 @@ Abhaengigkeiten: codex/agy Gate, agy Lifecycle, cli_adapter._pi_argv,
 checks.orte_hinweis, ablage_zustand, _v4a_patch; JS nur Node/Python-Systemgrenze.
 Neue Anschluesse: .pi/extensions/ks_orte.js, .opencode/plugins/ks_orte/{index.js,package.json}.
 Saubere/unveraenderte Abhaengigkeiten: Orts-Kern, bestehende pi/OC-Gates und Melder.
-Verify RED: Codex erlaubt heute still statt additionalContext auszugeben.
+Runde 2 / Verify RED: falsche Shell-Grammatik, Verlust fertiger Patch-Texte,
+5-s-Abholschloss mit leeren Schreibungen und Orts-Ladung in schreiblosen Laeufen.
+Betroffene Dateien: codex_gate_adapter.py, agy_gate_adapter.py,
+agy_lifecycle_adapter.py, cli_adapter.py, OC ks_orte/index.js, dieses Testmodul,
+test_cli_adapter.py (Ruecknahme Runde 1) und Doku 11y.
+Abhaengigkeiten unveraendert/sauber: Orts-Kern, ablage_zustand, _v4a_patch,
+pi ks_orte, beide bestehenden JS-Gates und die Python-Sperrpruefungen.
+Neue Dateien/Inventar-Ergaenzungen: leer.
 """
 import io
 import json
@@ -137,6 +144,7 @@ def test_agy_hinweis_auch_fuer_unter_agent_und_kindlauf(welt, monkeypatch, capsy
 JS_DRIVER = r'''
 import fs from 'node:fs';
 const cfg = JSON.parse(fs.readFileSync('config.json', 'utf8'));
+if (cfg.platform) Object.defineProperty(process, 'platform', {value: cfg.platform});
 const h = new Map(), out = [];
 const on = (n, f) => {if (!h.has(n)) h.set(n, []); h.get(n).push(f);};
 const pi = {on};
@@ -183,7 +191,7 @@ print('Orts-Hinweis: Probe')
 '''
 
 
-def node_lauf(tmp_path, kind, actions, gate=False, reverse=False):
+def node_lauf(tmp_path, kind, actions, gate=False, reverse=False, extra_env=None, platform=None):
     tmp_path.mkdir(parents=True, exist_ok=True)
     for rel in (".pi/extensions/ks_orte.js", ".opencode/plugins/ks_orte/index.js",
                 ".opencode/plugins/ks_orte/package.json", ".pi/extensions/ks_gate.js",
@@ -200,10 +208,14 @@ def node_lauf(tmp_path, kind, actions, gate=False, reverse=False):
                                    'print("Probe-Sperre", file=sys.stderr)\nsys.exit(2)\n', encoding="utf-8")
     (tmp_path / "package.json").write_text('{"type":"module"}', encoding="utf-8")
     (tmp_path / "driver.mjs").write_text(JS_DRIVER, encoding="utf-8")
-    (tmp_path / "config.json").write_text(json.dumps({"kind": kind, "actions": actions, "gate": gate, "reverse": reverse}), encoding="utf-8")
-    env = dict(os.environ, KS_ABLAGE_ORDNER=str(tmp_path / "ablage_zustand"),
-               PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", ""))
-    p = subprocess.run(["node", "driver.mjs"], cwd=tmp_path, env=env,
+    (tmp_path / "config.json").write_text(json.dumps({"kind": kind, "actions": actions, "gate": gate, "reverse": reverse, "platform": platform}), encoding="utf-8")
+    shell = tmp_path / "bash.exe"
+    shell.write_bytes(b"probe")
+    env = dict(os.environ, SHELL=str(shell), MSYSTEM="")
+    env.update(extra_env or {})
+    env.update(KS_ABLAGE_ORDNER=str(tmp_path / "ablage_zustand"),
+               PATH=str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", ""))
+    p = subprocess.run([shutil.which("node"), "driver.mjs"], cwd=tmp_path, env=env,
                        stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=30)
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout)
@@ -357,13 +369,170 @@ def test_pi_helferlauf_laedt_orte_erweiterung(welt, monkeypatch, tmp_path, capsy
     for name in ("ks_gate.js", "ks_orte.js"):
         (ext / name).write_text("// probe", encoding="utf-8")
     (tmp_path / "AGENTS.md").write_text("Probe", encoding="utf-8")
-    args = cli_adapter._pi_argv("pi", "provider/modell", None, control_root=tmp_path)
+    args = cli_adapter._pi_argv("pi", "provider/modell", None, control_root=tmp_path, bau_modus=True)
     names = [Path(args[i+1]).name for i, a in enumerate(args) if a == "--extension"]
     assert names == ["ks_gate.js", "ks_orte.js"]
     args = cli_adapter._pi_argv("pi", "provider/modell", None, control_root=tmp_path, treue=True)
     assert str(ext / "ks_orte.js") not in args
     # Nur eigene unversionierte Wegwerfdatei im temporaeren Testort entfernen.
     (ext / "ks_orte.js").unlink()
-    args = cli_adapter._pi_argv("pi", "provider/modell", None, control_root=tmp_path)
+    args = cli_adapter._pi_argv("pi", "provider/modell", None, control_root=tmp_path, bau_modus=True)
     assert str(ext / "ks_gate.js") in args
     assert "ks_orte.js" in capsys.readouterr().err
+
+
+def test_shell_name_folgt_der_wirklichen_shell(welt, monkeypatch, capsys, tmp_path):
+    """Nur Runde 2: alter Shell-/Patch-Test faengt keine PowerShell-Grammatik."""
+    codex, agy, lifecycle, kern, ort = welt
+    echt = kern.hinweis
+    calls = []
+
+    def messen(name, *args, **kwargs):
+        calls.append(name)
+        return echt(name, *args, **kwargs)
+
+    monkeypatch.setattr(kern, "hinweis", messen)
+    for platform, name, command in (("win32", "PowerShell", "New-Item -ItemType Directory -Path neu"),
+                                     ("linux", "Bash", "mkdir neu")):
+        monkeypatch.setattr(sys, "platform", platform)
+        aus = aufruf(codex, {"tool_name": "Bash", "tool_input": {"command": command},
+                            "cwd": str(ort)}, monkeypatch, capsys)
+        assert calls[-1] == name
+        assert "Orts-Hinweis:" in aus["hookSpecificOutput"]["additionalContext"]
+        payload = agy_payload(ort)
+        payload["toolCall"] = {"name": "run_command", "args": {"CommandLine": command}}
+        assert aufruf(agy, payload, monkeypatch, capsys) == {"decision": "allow"}
+        assert calls[-1] == name
+        assert "Orts-Hinweis:" in lifecycle._orte_abholen(payload)
+    monkeypatch.setattr(sys, "platform", "win32")
+    tief = ort / "tief"
+    tief.mkdir()
+    command = "mkdir " + str(tief / "neu").replace("/", "\\")
+    assert aufruf(codex, {"tool_name": "Bash", "tool_input": {"command": command},
+                          "cwd": str(ort)}, monkeypatch, capsys) is None
+    payload["toolCall"]["args"]["CommandLine"] = command
+    assert aufruf(agy, payload, monkeypatch, capsys) == {"decision": "allow"}
+    assert lifecycle._orte_abholen(payload) == ""
+    # OpenCode-Direktstart: schon bestimmte Bash darf unter Windows NICHT
+    # nachtraeglich durch die Codex-Host-Heuristik zu PowerShell werden.
+    daten = {"tool_name": "Bash", "tool_input": {"command": "New-Item -ItemType Directory -Path neu"},
+             "cwd": str(ort)}
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(
+        io.BytesIO(json.dumps(daten).encode()), encoding="utf-8"))
+    assert codex._orte_direkt() == 0
+    assert capsys.readouterr().out == ""
+    assert calls[-1] == "Bash"
+
+    # Systemgrenze: nur ausfuehrbare Pfade nachbilden, keine echte Shell starten.
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    for name in ("pwsh.exe", "bash.exe", "fish.exe"):
+        (binaries / name).write_bytes(b"probe")
+    for nummer, (shell, expected) in enumerate(((str(binaries / "bash.exe"), "Bash"),
+                                               ("", "PowerShell"),
+                                               (str(binaries / "pwsh.exe"), "PowerShell"),
+                                               (str(binaries / "fish.exe"), None))):
+        aus = node_lauf(tmp_path / str(nummer), "oc", [
+            {"name": "execute.before", "event": {"id": "a", "tool": "shell",
+             "input": {"command": "New-Item neu"}}},
+            {"name": "execute.after", "event": {"id": "a", "result": {"content": []}}},
+        ], extra_env={"SHELL": shell, "MSYSTEM": "", "PATH": str(binaries)}, platform="win32")
+        assert [c["tool_name"] for c in aus["calls"]] == ([] if expected is None else [expected])
+        content = aus["out"][-1]["event"]["result"]["content"]
+        assert bool(content) == (expected is not None)
+
+
+def test_patch_mit_vielen_dateien_liefert_gefundene_hinweise(welt, monkeypatch, capsys):
+    """Der normale Patch-Test wartet nicht mitten in der zweiten Datei."""
+    codex, _, _, kern, ort = welt
+    monkeypatch.setattr(codex, "ORTE_SEKUNDEN", 0.02)  # V3: Produktgrenze als Naht.
+    data = {"tool_name": "apply_patch", "cwd": str(ort), "tool_input": {"command": patch(
+        "*** Add File: eins", "+x", "*** Add File: zwei", "+x", "*** Add File: drei", "+x")}}
+    for direkt in (False, True):
+        freigabe, beendet = threading.Event(), threading.Event()
+        calls = []
+
+        def hinweis(tool, args, *a, **k):
+            calls.append(args["file_path"])
+            if args["file_path"] == "eins":
+                return "Orts-Hinweis: schon gefunden"
+            try:
+                freigabe.wait()
+                return "Orts-Hinweis: zu spaet"
+            finally:
+                beendet.set()
+
+        monkeypatch.setattr(kern, "hinweis", hinweis)
+        try:
+            if direkt:
+                monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(
+                    io.BytesIO(json.dumps(data).encode()), encoding="utf-8"))
+                assert codex._orte_direkt() == 0
+                text = capsys.readouterr().out
+            else:
+                aus = aufruf(codex, data, monkeypatch, capsys)
+                assert aus is not None, "Schon fertige Hinweise gehen bei Patch-Zeitablauf verloren"
+                text = aus["hookSpecificOutput"]["additionalContext"]
+            assert "Orts-Hinweis: schon gefunden" in text
+            assert "zu spaet" not in text
+            assert "unvollstaendig" in text
+        finally:
+            freigabe.set()
+            assert beendet.wait(2), "Test-Worker muss freigegeben sein"
+        assert calls == ["eins", "zwei"], "Nach Ablauf keine weitere Datei pruefen"
+
+
+def test_agy_abholen_wartet_kurz(welt, monkeypatch):
+    """Vorhandener Einmal-Test prueft weder Schlossbudget noch leere Schreibungen."""
+    import ablage_zustand
+    _, agy, lifecycle, _, ort = welt
+    payload = agy_payload(ort)
+    assert lifecycle._orte_abholen(payload) == ""
+    assert not Path(ablage_zustand.pfad(agy.ORTE_ABLAGE)).exists()
+    payload["toolCall"]["args"]["Path"] = str(ort / "vorhanden")
+    (ort / "vorhanden").write_text("x", encoding="utf-8")
+    agy._orte_vormerken(payload)
+    assert not Path(ablage_zustand.pfad(agy.ORTE_ABLAGE)).exists()
+    payload["toolCall"]["args"]["Path"] = str(ort / "neu")
+    agy._orte_vormerken(payload)
+    datei = Path(ablage_zustand.pfad(agy.ORTE_ABLAGE))
+    vorher = datei.read_bytes(), datei.stat().st_mtime_ns
+    assert lifecycle._orte_abholen({"conversationId": "fremd"}) == ""
+    assert (datei.read_bytes(), datei.stat().st_mtime_ns) == vorher
+    aendere = ablage_zustand.aendere
+    zeiten = []
+
+    def belegt(name, funktion, **kwargs):
+        zeiten.append(kwargs["timeout"])
+        return False  # Schloss nicht bekommen: Bestand muss unveraendert bleiben.
+
+    with monkeypatch.context() as m:
+        m.setattr(ablage_zustand, "aendere", belegt)
+        assert lifecycle._orte_abholen(payload) == ""
+    assert zeiten == [0.5]
+    assert (datei.read_bytes(), datei.stat().st_mtime_ns) == vorher
+    assert aendere is ablage_zustand.aendere
+    assert "Orts-Hinweis:" in lifecycle._orte_abholen(payload)
+    assert lifecycle._orte_abholen(payload) == ""
+
+
+def test_nur_schreibende_helferlaeufe_laden_hinweis(welt, monkeypatch, tmp_path):
+    """Echter argv-/cmd_run-Weg statt isolierter Bedingung; kein Modell."""
+    import cli_adapter as ca
+    from test_cli_adapter import _ladelast_lauf
+    for nummer, (bau, pruef_art, erwartet) in enumerate(((False, None, False),
+                                                       (True, None, True),
+                                                       (True, "audit", False))):
+        args = ca._pi_argv("pi", "provider/modell", None, bau_modus=bau,
+                           orte_laden=not pruef_art)
+        namen = [Path(args[i+1]).name for i, a in enumerate(args) if a == "--extension"]
+        assert ("ks_orte.js" in namen) == erwartet
+        lauf = tmp_path / str(nummer)
+        lauf.mkdir()
+        monkeypatch.setattr(ca, "_opencode_v2_gate", lambda: (ROOT / ".opencode/plugins/ks_gate_hook").resolve())
+        code, _, err, gesehen = _ladelast_lauf(monkeypatch, lauf,
+                                              erlaube_datei_schreiben=bau, pruef_art=pruef_art)
+        assert code == ca.EX_OK, err
+        plugins = json.loads(gesehen["extra_env"][ca.DIENST_SPERRE_ENV])["plugins"]
+        assert ("ks_orte" in [Path(p).name for p in plugins]) == erwartet
+    # Vorhandene Treue-/werkzeuglos-Tests bleiben unveraendert und laufen separat mit.
