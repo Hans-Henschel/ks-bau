@@ -55,6 +55,8 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -307,6 +309,68 @@ def pruefe(payload):
     return None
 
 
+ORTE_ABLAGE = "agy_orte_hinweise.json"
+# 24 h (BAUCH, W-F-Brief): liegen gebliebene Texte verschwinden beim naechsten
+# Schreiben, statt spaeter in einer wiederverwendeten conversationId aufzutauchen.
+ORTE_ALTER_S = 24 * 60 * 60
+# 5 s; Quelle W-F-Brief / ks_gate.js. Ablauf: Durchlass ohne Orts-Hinweis.
+ORTE_SEKUNDEN = 5
+
+
+def _orte_vormerken(payload):
+    """Nach allow, ausserhalb des fail-closed-Zweigs; niemals Befehlstext ablegen."""
+    def schreiben():
+        try:
+            from checks.orte_hinweis import hinweis
+            import ablage_zustand
+            call = payload.get("toolCall") or {}
+            tool, args = call.get("name"), call.get("args") or {}
+            if tool == SHELL_WERKZEUG:
+                aufrufe = [("Bash", {"command": args.get("CommandLine") or args.get("command")})]
+            elif tool in EDIT_WERKZEUGE:
+                aufrufe = [("Write", {"file_path": p}) for p in dict.fromkeys(_pfade(args))]
+            else:
+                return
+            texte = []
+            for name, eingabe in aufrufe:
+                text = hinweis(name, eingabe, _basis(payload),
+                               session_id=payload["conversationId"],
+                               agent_id=payload.get("parentConversationId"))
+                if isinstance(text, str) and text.strip() and text not in texte:
+                    texte.append(text)
+            jetzt = time.time()
+
+            def aendern(eintraege):
+                eintraege = {k: v for k, v in eintraege.items()
+                             if isinstance(v, dict) and isinstance(v.get("zeit"), (int, float))
+                             and jetzt - v["zeit"] <= ORTE_ALTER_S}
+                if texte and not abgelaufen.is_set():
+                    alt = eintraege.get(payload["conversationId"], {}).get("texte", [])
+                    alt = [t for t in alt if isinstance(t, str)] if isinstance(alt, list) else []
+                    eintraege[payload["conversationId"]] = {
+                        "zeit": jetzt, "texte": list(dict.fromkeys(alt + texte))}
+                return eintraege
+
+            if not abgelaufen.is_set():
+                ablage_zustand.aendere(ORTE_ABLAGE, aendern, timeout=ORTE_SEKUNDEN)
+        except BaseException:
+            pass
+
+    try:
+        if os.environ.get(PRUEFER_ENV) or not payload.get("conversationId"):
+            return
+        call = payload.get("toolCall") or {}
+        if call.get("name") not in (SHELL_WERKZEUG, *EDIT_WERKZEUGE):
+            return
+        abgelaufen = threading.Event()
+        lauf = threading.Thread(target=schreiben, daemon=True)
+        lauf.start()
+        lauf.join(ORTE_SEKUNDEN)
+        abgelaufen.set()
+    except BaseException:
+        pass
+
+
 def main():
     try:
         # Bytes selbst als UTF-8 dekodieren (Windows-Codepage wuerde Nicht-ASCII verfaelschen, #2477).
@@ -320,6 +384,12 @@ def main():
         grund = ("KS-Gate: Hook-Eingabe nicht pruefbar (%s) - blockiert (fail-closed)."
                  % type(exc).__name__)
     urteil = {"decision": "deny", "reason": grund} if grund else {"decision": "allow"}
+    if not grund:
+        # Eigener BaseException-Guard: Orts-Fehler duerfen nie ins fail-closed oben gelangen.
+        try:
+            _orte_vormerken(payload)
+        except BaseException:
+            pass
     sys.stdout.write(json.dumps(urteil, ensure_ascii=True) + "\n")
     sys.stdout.flush()
     return 0

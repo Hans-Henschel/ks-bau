@@ -9,12 +9,13 @@ Duenne Uebersetzung auf bestehende Kerne (kein eigener Pruef- oder Nachzug-Code)
                           (erster Modellaufruf einer Nutzer-Eingabe, nicht je Werkzeug-Schleife).
 
 stdout: {"injectSteps": [{"systemMessage": {"systemMessage": "..."}}]} oder {} - immer Exit 0, ASCII.
-Unter-Agent (`parentConversationId` gesetzt): {}.
+Unter-Agent (`parentConversationId` gesetzt): nur vorgemerkter Orts-Hinweis, sonst {}.
 `conversationId` geht als `session_id` an nachzug.py: ohne sie fuehrt der Kern weder den
 Start-Zustand noch den Nachzug (scripts/nachzug.py `_start`, `_lesen_und_melden`).
 Fail-open je Teil-Lauf, jeder Ausfall als stderr-Zeile.
-Fremd-CLI-Kindlauf (`KS_SELBSTLAUF_STILL=1`, gesetzt in scripts/cli_adapter.py): sofort {}, kein
-Unterlauf und kein Disziplin-Block - Pruefer- und Bau-Laeufe bleiben unbeeinflusst.
+Fremd-CLI-Kindlauf (`KS_SELBSTLAUF_STILL=1`, gesetzt in scripts/cli_adapter.py): kein
+Unterlauf und kein Disziplin-Block, aber Orts-Hinweise in PreInvocation (jede invocationNum).
+KS_AGY_PRUEFER: kein Orts-Teil. Orts-Merker werden unter dem Bestandsschloss einmal abgeholt.
 
 Aeussere Grenzen in .agents/hooks.json:
   SessionStart  15 s (Quelle .claude/settings.json / wieder_melder.py). Die zwei Start-Unterlaeufe
@@ -27,6 +28,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -138,16 +140,37 @@ def pre_invocation(payload):
     return text if isinstance(text, str) else ""
 
 
+def _orte_abholen(payload):
+    """Abholen UND Leeren in derselben Bestandsschloss-Transaktion, einmal je Text."""
+    try:
+        if os.environ.get("KS_AGY_PRUEFER") or not payload.get("conversationId"):
+            return ""
+        import ablage_zustand
+        from agy_gate_adapter import ORTE_ABLAGE, ORTE_ALTER_S, ORTE_SEKUNDEN
+        texte = []
+
+        def leeren(eintraege):
+            eintrag = eintraege.pop(payload["conversationId"], None)
+            if isinstance(eintrag, dict) and isinstance(eintrag.get("zeit"), (int, float)) \
+                    and time.time() - eintrag["zeit"] <= ORTE_ALTER_S:
+                werte = eintrag.get("texte")
+                if isinstance(werte, list):
+                    texte.extend(t for t in werte if isinstance(t, str) and t.strip())
+            return eintraege
+
+        if ablage_zustand.aendere(ORTE_ABLAGE, leeren, timeout=ORTE_SEKUNDEN):
+            return "\n".join(dict.fromkeys(texte))
+    except BaseException:
+        pass
+    return ""
+
+
 EREIGNISSE = {"session-start": session_start, "pre-invocation": pre_invocation}
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     ergebnis = {}
-    if os.environ.get(STILL_ENV) == "1":
-        sys.stdout.write(json.dumps(ergebnis) + "\n")
-        sys.stdout.flush()
-        return 0
     try:
         if len(argv) != 2 or argv[0] != "--event" or argv[1] not in EREIGNISSE:
             raise ValueError("Aufruf: --event session-start|pre-invocation, erhalten %r" % (argv,))
@@ -155,10 +178,19 @@ def main(argv=None):
         payload = json.loads(roh)
         if not isinstance(payload, dict):
             raise ValueError("Hook-Eingabe ist kein JSON-Objekt")
-        if not payload.get("parentConversationId"):
+        schritte = []
+        # Orts-Teil gilt fuer JEDE Modell-Anfrage, auch Unter-Agent und stiller Kindlauf.
+        ort = _orte_abholen(payload) if argv[1] == "pre-invocation" else ""
+        if ort:
+            schritte.append({"systemMessage": {"systemMessage": ort}})
+        if schritte:
+            ergebnis = {"injectSteps": schritte}
+        if not payload.get("parentConversationId") and os.environ.get(STILL_ENV) != "1":
             text = EREIGNISSE[argv[1]](payload)
             if text:
-                ergebnis = {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+                # Nachzug bleibt exakt bei invocationNum == 1; Orts-Text ist ein weiterer Schritt.
+                schritte.insert(0, {"systemMessage": {"systemMessage": text}})
+                ergebnis = {"injectSteps": schritte}
     except Exception as exc:  # noqa: BLE001 - der Hook haelt nie an
         _log("interner Fehler %s: %s" % (type(exc).__name__, exc))
     sys.stdout.write(json.dumps(ergebnis, ensure_ascii=True) + "\n")

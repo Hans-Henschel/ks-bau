@@ -36,7 +36,7 @@ from _ort_hilfe import PROBE_ORT  # noqa: E402
 def _oc_v2_base():
     return {"plugins": [str((_REPO / '.opencode/plugins' / name).resolve()) for name in (
                 'ks_gate_hook', 'ks_disziplin_reminder', 'ks_kontext_melder',
-                'ks_wieder', 'ks_session_title', 'ks_bericht')],
+                'ks_wieder', 'ks_session_title', 'ks_bericht', 'ks_orte')],
             "small_model": model_registry.OPENCODE_TITEL_MODELL}
 
 

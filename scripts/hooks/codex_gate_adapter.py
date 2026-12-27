@@ -42,7 +42,9 @@ APPLY_PATCH-ZIELE: Codex' apply_patch nutzt das V4A-Patch-Format (`*** Begin Pat
   Patch-Text nicht extrahierbar oder Parser nicht ladbar -> fail-closed BLOCK (Ziel unbestimmbar).
 
 EXIT-KONVENTION (gemessen, Codex 0.144.1 Windows; die fruehere Doku-Lesart "exit 2 = Deny" ist
-fuer diese Version WIDERLEGT): Allow = exit 0, stdout leer. Deny = exit 0 + stdout genau
+fuer diese Version WIDERLEGT): Allow = exit 0, stdout ohne Orts-Hinweis leer. W-F (#5431,
+Messung 2026-12-27 mit 0.179.0): erlaubendes PreToolUse kann hookSpecificOutput mit
+hookEventName und additionalContext liefern, ohne permissionDecision. Deny = exit 0 + stdout genau
 `{"decision":"block","reason":...}`. Exit 2, stderr-Text und die Mischform mit `hookSpecificOutput`
 werden nicht durchgesetzt (Aufruf laeuft durch). Beleg: plan/_runtime/R6_REST3_messungen.md
 (Abschnitt "CW-Praxistest 2026-10-16", M1/Weg c). Das Claude-Verhalten (Exit 2) ist davon unberuehrt.
@@ -50,6 +52,7 @@ werden nicht durchgesetzt (Aufruf laeuft durch). Beleg: plan/_runtime/R6_REST3_m
 import json
 import os
 import sys
+import threading
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
@@ -156,6 +159,74 @@ def _check_bash(tool_input, cwd=None):
     return None
 
 
+# 5 s; Quelle: W-F-Brief / ks_gate.js (5000 ms). Folge: kein Hinweis bei Ablauf,
+# das bereits gefaellte Gate-Urteil bleibt bestehen. Daemon wartet beim Prozessende nicht.
+ORTE_SEKUNDEN = 5
+
+
+def _orte_aufrufe(payload):
+    """Nur Uebersetzung; EIN V4A-Parser auch fuer den OpenCode-Hinweis."""
+    tool = payload.get("tool_name")
+    args = payload.get("tool_input")
+    if not isinstance(args, dict):
+        return []
+    if tool == "apply_patch":
+        text = next((args[k] for k in ("command", "input", "patch", "diff", "content")
+                     if isinstance(args.get(k), str) and args[k].strip()), "")
+        paths = [p for kind, p, _ in _split_patch_sections(text) if kind != "Delete File"]
+        paths += [ziel for _, ziel in _split_move_targets(text)]
+        return [("Write", {"file_path": p}) for p in dict.fromkeys(paths)]
+    if tool in ("Bash", "PowerShell", "Write", "Edit", "MultiEdit"):
+        return [(tool, args)]
+    return []
+
+
+def _orte_hinweis(payload):
+    """Getrennter fail-open-Teil; auch Import, SystemExit und falsche Formen sind still.
+
+    Im Gate-Prozess, aber mit begrenztem Warten. Ein defekter haengender Kern darf
+    dessen Erlauben nicht aufhalten; nach Ablauf wird sein Ergebnis nie zugestellt.
+    """
+    ergebnis = []
+
+    def pruefen():
+        try:
+            from checks.orte_hinweis import hinweis
+            texte = []
+            for tool, args in _orte_aufrufe(payload):
+                text = hinweis(tool, args, payload.get("cwd"),
+                               session_id=payload.get("session_id"),
+                               agent_id=payload.get("agent_id"))
+                if isinstance(text, str) and text.strip() and text not in texte:
+                    texte.append(text)
+            if texte:
+                ergebnis.append("\n".join(texte))
+        except BaseException:
+            pass
+
+    try:
+        # Lesen/Suchen starten weder Thread noch Pruefung.
+        if payload.get("tool_name") not in ("Bash", "PowerShell", "Write", "Edit", "MultiEdit", "apply_patch"):
+            return None
+        lauf = threading.Thread(target=pruefen, daemon=True)
+        lauf.start()
+        lauf.join(ORTE_SEKUNDEN)
+        return ergebnis[0] if not lauf.is_alive() and ergebnis else None
+    except BaseException:
+        return None
+
+
+def _emit_orte(payload):
+    try:
+        text = _orte_hinweis(payload)
+        if text:
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "additionalContext": text}}, ensure_ascii=True))
+    except BaseException:
+        pass
+    return 0
+
+
 def main():
     try:
         # Hook-JSON ist UTF-8; sys.stdin.read() nutzt unter Windows cp1252 und verfaelscht Nicht-ASCII (#2477). Bytes selbst dekodieren.
@@ -182,7 +253,7 @@ def main():
             reason = None  # fail-open (Zusatzgurt)
         if reason:
             return _emit_block(reason)
-        return 0
+        return _emit_orte(payload)
 
     if tool_name == "Bash":
         try:
@@ -191,10 +262,22 @@ def main():
             reason = None
         if reason:
             return _emit_block(reason)
-        return 0
+        return _emit_orte(payload)
 
     return 0  # MCP/andere Tools -> ausserhalb des Pflichtumfangs, durchlassen
 
 
+def _orte_direkt():
+    """OpenCode: reiner Text, keine Gate-Ausfuehrung und kein zweiter JS-Patch-Parser."""
+    try:
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        text = _orte_hinweis(payload)
+        if text:
+            sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+    except BaseException:
+        pass
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_orte_direkt() if sys.argv[1:] == ["--orte-hinweis"] else main())
