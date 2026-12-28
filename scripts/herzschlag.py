@@ -642,9 +642,12 @@ def kommentar_zustellen(*, ticket, kommentar_id, url, erstellt, autor, text):
     felder = dict(ticket=ticket, kommentar_id=kommentar_id, url=url, erstellt=erstellt,
                   autor=autor, text=text)
     try:
-        return _direkt_zustellen(**felder)
-    finally:
+        ergebnis = _direkt_zustellen(**felder)
+    except Exception:
         _planer_zusatz(**felder)
+        raise
+    _planer_zusatz(**felder)
+    return ergebnis
 
 
 def _direkt_zustellen(*, ticket, kommentar_id, url, erstellt, autor, text):
@@ -724,6 +727,10 @@ PLANER_RESERVIERUNG = "herzschlag_planer.json"
 PLANER_PROTOKOLL = "herzschlag_planer.jsonl"
 # Wert 4000 · Quelle V-7-Brief, ⚠ BAUCH · Rest hinter Original-Link; Kuerzung sichtbar.
 PLANER_TEXT_ZEICHEN = 4000
+# Wert 14 Tage · Quelle V-7-Runde-2-Brief, ⚠ BAUCH · Beim Reservieren bereinigen.
+# Folge: Nur ein Kommentar mit laenger als 14 Tage scheiterndem Direktweg koennte
+# ein zweites Mal gehen. Unlesbare Zeiten bleiben erhalten.
+PLANER_RESERVIERUNG_FENSTER_S = 14 * 24 * 3600
 
 
 def _planer_ablage_fehler(text):
@@ -735,6 +742,14 @@ def _planer_sitzungen():
     """Nur Zahlen-Ordner mit Planer-Rolle, eine globale Liste, ausschliesslich local."""
     from sitzung_rolle import rolle_aus_auftragstext
     ordner = {}
+    fehler = {}
+
+    def ordnerfehler(pfad, exc):
+        grund = "%s: %s: %s" % (pfad, type(exc).__name__, exc)
+        grund = " ".join(grund.splitlines())
+        fehler[pfad.name] = grund
+        print("FEHLER: Planer-Ordner " + grund, file=sys.stderr)
+
     for pfad in Path(_arbeitsordner_dach()).iterdir():
         if not pfad.name.isascii() or not pfad.name.isdecimal() or not pfad.is_dir():
             continue
@@ -742,49 +757,68 @@ def _planer_sitzungen():
             text = (pfad / "Auftrag.md").read_text(encoding="utf-8")
         except FileNotFoundError:
             continue
+        except (OSError, UnicodeError) as exc:
+            ordnerfehler(pfad, exc)
+            continue
         if rolle_aus_auftragstext(text) == "planer":
             ordner[pfad.name] = pfad
     if not ordner:
-        return {}
+        return {}, fehler
     p = _lauf([*_orca_weg(), "agent", "list", "--json"], ORCA_SEKUNDEN, "orca agent list")
     agenten = _agenten_aus_json(json.loads(p.stdout))
-    norm = lambda p: os.path.normcase(os.path.realpath(p))
+    # Einmal je Sitzungs-Eintrag, nicht fuer jedes Paar Ordner/Sitzung aufloesen.
+    nach_pfad = {}
+    for agent in agenten:
+        if not isinstance(agent, dict) or agent.get("hostId") != "local":
+            continue
+        wid = agent.get("worktreeId")
+        if not isinstance(wid, str) or "::" not in wid:
+            continue
+        pfad = os.path.normcase(os.path.realpath(wid.split("::", 1)[1]))
+        nach_pfad.setdefault(pfad, []).append(agent)
     lokal = {}
     for nr, pfad in ordner.items():
-        passende = []
-        for agent in agenten:
-            if not isinstance(agent, dict) or agent.get("hostId") != "local":
-                continue
-            wid = agent.get("worktreeId")
-            if not isinstance(wid, str) or "::" not in wid:
-                continue
-            if norm(wid.split("::", 1)[1]) == norm(pfad):
-                passende.append(agent)
-        sitzung = _sitzung_waehlen(passende, alt_chats=_alt_chats_lesen(pfad))
+        try:
+            normpfad = os.path.normcase(os.path.realpath(pfad))
+            sitzung = _sitzung_waehlen(nach_pfad.get(normpfad, []), alt_chats=_alt_chats_lesen(pfad))
+        except (HerzschlagFehler, OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
+            ordnerfehler(pfad, exc)
+            continue
         if sitzung:
             lokal[nr] = sitzung
-    return lokal
+    return lokal, fehler
 
 
 def _planer_reservieren(basis):
     doppelt = False
+    bereinigt = False
+    jetzt = _jetzt().timestamp()
 
     def reservieren(eintraege):
-        nonlocal doppelt
+        nonlocal doppelt, bereinigt
+        for kennung, eintrag in list(eintraege.items()):
+            # Ablage-Grenze: unlesbare Zeit niemals als alt/leer behandeln.
+            if not isinstance(eintrag, dict) or not isinstance(eintrag.get("zeit"), str):
+                continue
+            try:
+                zeit = _epoch(eintrag["zeit"], "Reservierungszeit")
+            except HerzschlagFehler:
+                continue
+            if jetzt - zeit > PLANER_RESERVIERUNG_FENSTER_S:
+                del eintraege[kennung]
+                bereinigt = True
         kennung = str(basis["kommentar_id"])
         if kennung in eintraege:
             doppelt = True
-            return None  # aendere schreibt bei unveraendertem Zustand nichts.
+            return eintraege if bereinigt else None
         eintraege[kennung] = dict(basis)
         return eintraege
 
     erfolg = ablage_zustand.aendere(PLANER_RESERVIERUNG, reservieren,
                                     melder=_planer_ablage_fehler)
-    if doppelt:
-        return False
-    if not erfolg:
+    if not erfolg and (not doppelt or bereinigt):
         raise HerzschlagFehler("Planer-Reservierung nicht geschrieben")
-    return True
+    return not doppelt
 
 
 def _planer_reservierung_ziel(basis):
@@ -860,8 +894,10 @@ def _planer_zusatz(*, ticket, kommentar_id, url, erstellt, autor, text, trocken=
         if grund is not None:
             _planer_ergebnis(basis, "gefiltert", grund, trocken=trocken)
             return
-        sitzungen = _planer_sitzungen()
+        sitzungen, ordnerfehler = _planer_sitzungen()
         if not sitzungen:
+            if ordnerfehler:
+                raise HerzschlagFehler("Oertliche Planer-Suche unvollstaendig: " + "; ".join(ordnerfehler.values()))
             _planer_ergebnis(basis, "planer_nicht_hier", "keine oertliche Planer-Sitzung", trocken=trocken)
             return
         kandidaten = {nr: sid for nr, sid in sitzungen.items() if sid != marke}
@@ -888,9 +924,11 @@ def _planer_zusatz(*, ticket, kommentar_id, url, erstellt, autor, text, trocken=
             _planer_ergebnis(basis, "laeuft_ohne_kinder", "nur Direktweg", trocken=trocken)
         elif fehler or planer is None:
             _planer_ergebnis(basis, "zustaendigkeitsluecke", fehler or "Planer-Zeile fehlt; Manager klaert",
-                             nachliefern=True, trocken=trocken)
+                             trocken=trocken)
         elif planer == str(ticket):
             _planer_ergebnis(basis, "selbst", "keine Selbstumleitung", trocken=trocken)
+        elif planer in ordnerfehler:
+            _planer_ergebnis(basis, "fehler", ordnerfehler[planer], nachliefern=True, trocken=trocken)
         elif planer not in kandidaten:
             eigen = planer in sitzungen
             basis["sitzung"] = sitzungen.get(planer)
@@ -940,10 +978,9 @@ def _planer_lage(jetzt):
         zaehler[ergebnis] = zaehler.get(ergebnis, 0) + 1
     print("Planer-Zusatzweg (letzte 24 h): " + json.dumps(zaehler, ensure_ascii=True, sort_keys=True))
     for z in frisch:
-        if z["nachliefern"] == "ja":
-            wer = "Manager" if z["ergebnis"] == "zustaendigkeitsluecke" else "Planer"
-            print("  Nachlieferbedarf (%s klaert): Ticket %s | Planer %s | %s | %s" %
-                  (wer, z["ticket"], z["planer"], z["link"], z["grund"]))
+        if z["nachliefern"] == "ja" and z["ergebnis"] != "zustaendigkeitsluecke":
+            print("  Nachlieferbedarf (Planer klaert): Ticket %s | Planer %s | %s | %s" %
+                  (z["ticket"], z["planer"], z["link"], z["grund"]))
     luecken = sorted({str(z["ticket"]) for z in frisch if z["ergebnis"] == "zustaendigkeitsluecke"})
     print("Zustaendigkeitsluecken (Manager klaert): " + (", ".join(luecken) if luecken else "keine"))
     reserviert = ablage_zustand.lies(PLANER_RESERVIERUNG, melder=_planer_ablage_fehler)
@@ -960,9 +997,12 @@ def _planer_lage(jetzt):
 def cmd_trocken(args):
     """Beide Wege lesend pruefen, ohne Versand, Reservierung oder Protokoll."""
     try:
-        return _direkt_trocken(args)
-    finally:
+        ergebnis = _direkt_trocken(args)
+    except Exception:
         _planer_zusatz(**_ereignis_felder(), trocken=True)
+        raise
+    _planer_zusatz(**_ereignis_felder(), trocken=True)
+    return ergebnis
 
 
 def _direkt_trocken(args):

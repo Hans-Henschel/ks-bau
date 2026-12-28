@@ -1,7 +1,5 @@
 # Standard-Scripts / Checks — Katalog
 
-Herzschlag #5448: [örtlicher Planer-Zusatzweg, Ablage und Betriebsnachweis](scripts/16_herzschlag.md#5448--kommentare-zusätzlich-an-den-örtlichen-planer).
-
 ## Runden je Welle — `scripts/pruef_runden.py` (W13 E8a)
 
 `runden_je_plan()` liest das Prüf-Buch über einen abgeleiteten Zwischenspeicher
@@ -254,6 +252,8 @@ Planer-Einzel-`ende` erinnert nach dem letzten geschlossenen Unter-Ticket an Zie
 Text: `docs/tech/scripts/11c_8_orca_ticket.md` (Abschnitt „Praxis-Lauf“) — `praxis_lauf.py <nr> [--art code|papier]` prüft nach dem Merge die echte Ticket-Kette (Exit 0 grün · 1 rot oder nicht prüfbar · 2 Aufruf · 3 abgebrochen) und schreibt die Marke `PRAXIS-LAUF GRUEN|ROT|NICHT-PRUEFBAR`; `landen` startet ihn nach `LANDED`, `ende` schließt ein offenes Ticket mit gemergtem PR nur mit grüner Marke (`praxis_freigabe()`); ohne Ticket-Ordner und ohne gemergten PR, und bei verworfenen Tickets ohne Landungsbeleg und ohne gemergten PR, entfällt das Tor (Blatt `11c_8_orca_ticket.md`).
 
 ## JSONL-Anhängen — `scripts/ablage_zustand.py` (W11.3.4, #3119)
+
+Herzschlag #5448: [örtlicher Planer-Zusatzweg, Ablage und Betriebsnachweis](scripts/16_herzschlag.md#5448--kommentare-zusätzlich-an-den-örtlichen-planer).
 
 `anhaengen(name, zeile, melder=None, timeout=None) -> bool` ergänzt die JSON-Ablage (`lies`/`aendere`): eine ASCII-sichere JSON-Zeile unter dem Bestandsschloss, inklusive Heilung eines fehlenden Zeilenendes, ohne Rotation oder Gesamtdatei-Lesen. Ort `KS_ABLAGE_ORDNER`, sonst Benutzer-Ablage `ks-bau`; Sidecar `<datei>.lock`. Jeder Fehler meldet eine Zeile und `False`, auch ein defekter Melder wirft nicht. Default-Schloss 5,0 s aus `pruefer_rotation`; Poll 0,05 s nur außerhalb von Windows, unter Windows OS-Warteschlange; Hook setzt 0 s, um vom 10-s-Hook-Timeout kein Wartebudget zu verbrauchen (Konflikt: stderr, keine Log-Zeile, Versand unverändert). Aufrufer: `herzschlag._protokoll_schreiben()` und Claude-Hook (`absender_hook.jsonl`). Keine CLI, kein Dry-run; Risiko: eine zusätzliche Datei je Protokoll und ungekürztes Wachstum. Rücknahme: `git revert`, vorhandene Protokolle nicht löschen. Details/Grenzen: [Herzschlag](scripts/16_herzschlag.md#W1134--hook-abgleich-und-gesperrtes-anhängen).
 

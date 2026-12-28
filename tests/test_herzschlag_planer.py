@@ -281,6 +281,121 @@ def test_5448_zusatzweg_erledigt_direktweg_nicht(welt, direkt):
     assert sum(s["--to"] == "orca_session_id:plan" for s in welt.sends) == 1
 
 
+@pytest.mark.parametrize("body", ["", "Planer: #0"])
+def test_5448_luecke_nur_als_liste(welt, capsys, body):
+    # Fehler: Altbestand-Luecken ueberdecken echte Sendefehler auf stderr/in lage.
+    welt.ordner(100, session="plan")
+    welt.issue["body"] = body
+    welt.run()
+    welt.run(kommentar_id="301")
+    assert capsys.readouterr().err == ""
+    assert all(z["nachliefern"] == "nein" for z in welt.zeilen())
+    assert hz.main(["lage"]) == 0
+    aus = capsys.readouterr()
+    assert aus.err == "" and "Nachlieferbedarf" not in aus.out
+    assert '"zustaendigkeitsluecke": 2' in aus.out
+    assert "Zustaendigkeitsluecken (Manager klaert): 200" in aus.out
+    assert welt.felder["url"] not in aus.out
+    assert welt.anzahl() == (2, 2) and not welt.sends
+
+
+def test_5448_reservierung_verfaellt_nach_14_tagen(welt, monkeypatch):
+    # Fehler: alte IDs wachsen unbegrenzt; frische/unlesbare Zeiten duerfen nicht verfallen.
+    welt.ordner(100, session="plan")
+    jetzt = hz._jetzt()
+    eintraege = {}
+    for kennung, alter in [("alt", 14 * 86400 + 1), ("grenze", 14 * 86400), ("frisch", 1)]:
+        eintraege[kennung] = dict(zeit=(jetzt - datetime.timedelta(seconds=alter)).isoformat())
+    eintraege["unlesbar"] = dict(zeit="keine Zeit")
+    assert hz.ablage_zustand.aendere(hz.PLANER_RESERVIERUNG, lambda _: eintraege)
+    welt.run()
+    bestand = hz.ablage_zustand.lies(hz.PLANER_RESERVIERUNG)
+    assert set(bestand) == {"grenze", "frisch", "unlesbar", "300"}
+    welt.run()
+    assert welt.anzahl() == (2, 1) and len(welt.sends) == 1
+    # Auch beim Duplikat muss die Bereinigung gespeichert werden.
+    monkeypatch.setattr(hz, "_jetzt", lambda: jetzt + datetime.timedelta(seconds=2))
+    welt.run()
+    assert "grenze" not in hz.ablage_zustand.lies(hz.PLANER_RESERVIERUNG)
+    assert len(welt.sends) == 1
+    monkeypatch.setattr(hz, "_jetzt", lambda: jetzt + datetime.timedelta(days=14, seconds=1))
+    welt.run()
+    assert len(welt.sends) == 2 and welt.anzahl()[1] == 2
+    assert "unlesbar" in hz.ablage_zustand.lies(hz.PLANER_RESERVIERUNG)
+
+
+@pytest.mark.parametrize("defekt", ["auftrag", "sitzungswahl", "alt_chats"])
+@pytest.mark.parametrize("ziel", ["gesund", "defekt", "allein"])
+def test_5448_unlesbarer_ordner_sperrt_andere_planer_nicht(welt, monkeypatch, capsys, defekt, ziel):
+    # Fehler: ein defekter Ordner legt alle still oder erscheint als nicht oertlich.
+    kaputt = welt.ordner(101, session="defekt")
+    if ziel != "allein":
+        welt.ordner(100, session="plan")
+    welt.issue["body"] = "Planer: #" + ("100" if ziel == "gesund" else "101")
+    if defekt == "auftrag":
+        (kaputt / "Auftrag.md").write_bytes(b"\xff")
+    elif defekt == "sitzungswahl":
+        welt.agents.append(dict(welt.agents[0], orcaSessionId="defekt2", updatedAt="kaputt"))
+    else:
+        original = hz._alt_chats_lesen
+        def lesen(pfad):
+            if pfad == kaputt:
+                raise hz.HerzschlagFehler("Alt-Chats unlesbar")
+            return original(pfad)
+        monkeypatch.setattr(hz, "_alt_chats_lesen", lesen)
+    original_realpath = hz.os.path.realpath
+    aufloesungen = []
+    def realpath(pfad, *args, **kwargs):
+        aufloesungen.append(str(pfad))
+        return original_realpath(pfad, *args, **kwargs)
+    monkeypatch.setattr(hz.os.path, "realpath", realpath)
+    assert welt.run() == (0, "keine_sitzung")
+    err = capsys.readouterr().err
+    assert str(kaputt) in err and ("Error" in err or "unlesbar" in err or "Zahl" in err)
+    [zeile] = welt.zeilen()
+    if ziel == "gesund":
+        assert zeile["ergebnis"] == "gesendet"
+        assert [s["--to"] for s in welt.sends] == ["orca_session_id:plan"]
+        assert "Nachlieferbedarf" not in err
+    else:
+        assert zeile["ergebnis"] == "fehler" and zeile["nachliefern"] == "ja"
+        assert "Nachlieferbedarf" in err and not welt.sends
+    assert welt.anzahl()[1] == (0 if ziel == "allein" else 1)
+    assert welt.anzahl()[0] <= 1
+    # Je gueltigem Sitzungs-Eintrag plus je Planer-Ordner, nicht je Vergleichspaar.
+    if defekt == "sitzungswahl" and ziel == "gesund":
+        assert aufloesungen.count(str(kaputt)) <= 3
+        assert aufloesungen.count(str(welt.root / "100")) <= 2
+
+
+@pytest.mark.parametrize("weg", ["ereignis", "trocken"])
+@pytest.mark.parametrize("ausnahme", [KeyboardInterrupt, SystemExit, RuntimeError])
+def test_5448_abbruch_startet_keinen_zusatzweg(welt, monkeypatch, weg, ausnahme):
+    # Fehler: finally sendet nach Strg+C/SystemExit weiter; normale Fehler bleiben unveraendert.
+    welt.ordner(100, session="plan")
+    welt.ordner(200, "Ticket-Sitzung", "direkt")
+    for key, name in [("ticket", "KS_ISSUE"), ("kommentar_id", "KS_KOMMENTAR_ID"),
+                      ("url", "KS_KOMMENTAR_URL"), ("erstellt", "KS_KOMMENTAR_ZEIT"),
+                      ("text", "KS_KOMMENTAR_TEXT")]:
+        monkeypatch.setenv(name, welt.felder[key])
+    original = welt.lauf
+    fehler = ausnahme("Direktweg unterbrochen")
+    def lauf(befehl, sekunden, was):
+        if "--worktree" in befehl:
+            raise fehler
+        return original(befehl, sekunden, was)
+    monkeypatch.setattr(hz, "_lauf", lauf)
+    with pytest.raises(ausnahme) as exc:
+        welt.run() if weg == "ereignis" else hz.cmd_trocken(None)
+    assert exc.value is fehler
+    if ausnahme is RuntimeError:
+        assert welt.anzahl() == (1, 1)
+        assert len(welt.sends) == (1 if weg == "ereignis" else 0)
+    else:
+        assert welt.anzahl() == (0, 0) and not welt.sends
+        assert not welt.ablage.exists()
+
+
 def test_5448_trocken_und_lage(welt, monkeypatch, capsys):
     welt.ordner(100, session="plan")
     for key, name in [("ticket", "KS_ISSUE"), ("kommentar_id", "KS_KOMMENTAR_ID"), ("url", "KS_KOMMENTAR_URL"),
