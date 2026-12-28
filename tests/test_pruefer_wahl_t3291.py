@@ -153,6 +153,9 @@ def check(monkeypatch, tmp_path, capsys):
     def lauf(paare, frei=None, ausfall=True, art="audit", stufe="schwer", bau=SONNET[1]):
         familien = {SOL[1]: "openai", DS[1]: "deepseek", GO_GLM[1]: "zai",
                     TERRA[1]: "openai", SONNET[1]: "anthropic", GEM[1]: "google"}
+        # #5420 (Hans 2026-12-24, Neon ueberall medium): --bau-modell zaehlt unter dem
+        # Startnamen; die nachgebildete Herstellerliste muss auch ihn kennen.
+        familien[mr.startname(GEM[1])] = "google"
         for c, m in paare:
             if m.startswith("google/"):
                 familien[m] = "google"

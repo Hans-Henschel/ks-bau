@@ -3328,11 +3328,19 @@ def modell_aufloesen(werkzeug, modell):
     der Karte anders als in Orca, gilt `MODELLKARTE_CLI_ALIAS`. Fuehrt die Karte fuer das
     Werkzeug ein Praefix (`MODELLKARTE_MODELL_PRAEFIX`), wird mit und ohne Praefix angenommen,
     zurueckgegeben und in der Ablehnung genannt wird die ID ohne Praefix. Eine unlesbare Karte
-    bricht als Lese-Ausfall ab, nicht als "keines freigegeben"."""
+    bricht als Lese-Ausfall ab, nicht als "keines freigegeben". Bei `antigravity` wird zuerst
+    auf den Startnamen (`model_registry.STARTNAMEN`, #5420) umgeschrieben und dessen
+    Freigabe geprueft."""
     if modell is None:
         if werkzeug != "opencode":
             return None
         modell = OPENCODE_VORGABE_MODELL
+    if werkzeug == "antigravity":
+        import model_registry
+        start: str = model_registry.startname(modell)
+        if start != modell:
+            print(f"HINWEIS (Startname): {modell} startet als {start}", file=sys.stderr)
+            modell = start
     import modellkarte
     karten_cli = MODELLKARTE_CLI_ALIAS.get(werkzeug, werkzeug)
     try:
