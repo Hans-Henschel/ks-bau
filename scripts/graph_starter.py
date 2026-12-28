@@ -79,6 +79,8 @@ Nachbesserung 1 (W-GRAPH-LAUF-UEBERLEBT-1, Code-Audit Runde 1):
   gelesen, geschrieben oder weitergereicht.
 """
 import argparse
+import contextlib
+import io
 import json
 import os
 import re
@@ -2234,6 +2236,55 @@ def _vorflug_test_pfade(args, teil):
     return None
 
 
+def _hinweis_auftrag_self_check(args, teil):
+    """W12-C4: urspruenglichen Bau-Brief einmal melden, nie den Start sperren."""
+    if (args.fortsetzen is not None or not args.build_task_file
+            or (teil is not None and "bau" not in teil["laeuft"])):
+        return
+    puffer = io.StringIO()
+    noch_nicht_pruefbar = []
+    try:
+        import brief_preflight
+        cmd = ["self-check", "--brief-file", args.build_task_file,
+               "--welle-id", args.welle_id, "--set-id", args.set_id,
+               "--repo-root", str(REPO_ROOT), "--main-root", str(REPO_ROOT)]
+        for doc in _plan_doc_liste(args):
+            pfad = Path(doc)
+            absolut = pfad if pfad.is_absolute() else Path(REPO_ROOT) / pfad
+            if args.plan_auftrag is not None and not absolut.exists():
+                noch_nicht_pruefbar.append(
+                    f"[graph-starter] Plan-Papier {doc}: noch nicht pruefbar "
+                    "(wird erst mit --plan-auftrag erzeugt).")
+                continue
+            if absolut.name.startswith("BAUPLAN_") and absolut.name.endswith(".md"):
+                cmd += ["--plan-papier", str(absolut)]
+            # build_node(): jedes gebundene Papier, repo-relativ, fuer Punkt 24.
+            relativ = os.path.relpath(absolut, REPO_ROOT).replace("\\", "/")
+            cmd += ["--plan-doc", relativ]
+        with contextlib.redirect_stdout(puffer), contextlib.redirect_stderr(puffer):
+            rc = brief_preflight.main(cmd)
+        if rc == 0:
+            zeilen = ["[graph-starter] Auftrag: self-check OK."]
+        else:
+            zeilen = [z for z in puffer.getvalue().splitlines() if "🔴" in z]
+            zeilen.append(f"[graph-starter] Auftrag: self-check Exit {rc}; "
+                          "der Lauf startet trotzdem.")
+    except (Exception, SystemExit) as exc:
+        ursache = type(exc).__name__
+        try:
+            ursache += ": " + " ".join(str(exc).splitlines())
+        except Exception:
+            pass  # Fehlermeldung bleibt auch bei defekter Exception-Darstellung laut.
+        zeilen = [z for z in puffer.getvalue().splitlines() if "🔴" in z]
+        zeilen.append("[graph-starter] Auftrags-Pruefung ausgefallen "
+                      f"({ursache}); der Lauf startet trotzdem.")
+    for zeile in noch_nicht_pruefbar + zeilen:
+        # Wortlaut auf Unicode-Ausgaben; auf cp1252 unkodierbare Zeichen escapen,
+        # statt nach bestandenen Vorfluegen den Graph-Start abzubrechen.
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        print(zeile.encode(encoding, errors="backslashreplace").decode(encoding))
+
+
 def _vorflug_rechnerlast_zeit(args, teil):
     """Fehlertext oder None (GL-37 #4261): jeder Bau-Auftrag (`--build-task-file`)
     traegt die Pflichtzeile `Rechnerlast/Zeit` (Wert/Quelle/Konsequenz oder
@@ -2715,6 +2766,10 @@ def starte(args) -> int:
             return _fail(f"--plan-auftrag {args.plan_auftrag!r} existiert nicht — "
                          f"der Starter schreibt keinen Auftragstext, er verlangt "
                          f"ihn als Eingabe.")
+
+    # W12-C4: lesender Self-Check vor Wache und allen schreibenden Vorfluegen;
+    # keine zusaetzliche Arbeit im Fenster zwischen Quittung und Prozessstart.
+    _hinweis_auftrag_self_check(args, teil)
 
     # Starter-Wache gegen Doppelstart (W-GRAPH-ABSCHLUSS-KNOTEN-1 E2): lebt der
     # Prozess der juengsten Quittung dieser Kennung oder ist das nicht sicher
