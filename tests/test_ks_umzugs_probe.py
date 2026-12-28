@@ -403,6 +403,31 @@ def test_arguments_anfuehrungszeichen_bestimmen_die_argumentgrenzen(tmp_path):
     assert up.pruefe_aufgabe(mit, str(soll))["ok"] is True
 
 
+def _zwei_aktionen(anmelden_args="-B anmelden.py", anmelden_dir="D:/probe/Bau_System", aktionen=2):
+    """#5840: Nachzug vor anmelden. `aktionen` = 1 laesst anmelden weg."""
+    def exec_(args, ordner):
+        return ("<Exec><Command>pythonw.exe</Command><Arguments>%s</Arguments>"
+                "<WorkingDirectory>%s</WorkingDirectory></Exec>" % (args, ordner))
+    zweite = [exec_(anmelden_args, anmelden_dir), exec_("-B extra.py", "D:/probe")]
+    return ("<Task><Actions>%s%s</Actions></Task>"
+            % (exec_("-B nachzug.py", "D:/probe/Bau_System"), "".join(zweite[:aktionen - 1])))
+
+
+@pytest.mark.parametrize("ist,ok,nennt", [
+    (_zwei_aktionen(), True, "keine"),
+    (_zwei_aktionen(anmelden_args="-B anderes.py"), False, "Aktion 2: Arguments"),
+    (_zwei_aktionen(anmelden_dir="E:/alt"), False, "Aktion 2: WorkingDirectory"),
+    (_zwei_aktionen(aktionen=1), False, "Anzahl Aktionen: ist 1, soll 2"),
+    (_zwei_aktionen(aktionen=3), False, "Anzahl Aktionen: ist 3, soll 2"),
+], ids=["gleich", "anmelden_args", "anmelden_ordner", "fehlt", "zuviel"])
+def test_aufgabe_vergleicht_alle_aktionen(tmp_path, ist, ok, nennt):
+    """Faengt: nur die erste Aktion wurde verglichen; eine falsche oder fehlende `anmelden`-Aktion galt als gleich."""
+    soll = tmp_path / "z.task.xml"
+    soll.write_text(_zwei_aktionen(), encoding="utf-8")
+    r = up.pruefe_aufgabe(ist, str(soll))
+    assert r["ok"] is ok and nennt in r["text"], r["text"]
+
+
 # --- Audit (letzter Einwand): hooksPath der Fremd-Kopie, Zugriffssperre per icacls ------------------------
 
 

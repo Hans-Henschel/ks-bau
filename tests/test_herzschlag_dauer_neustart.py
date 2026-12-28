@@ -5,8 +5,11 @@ nach dem Kindstart gelesen. Naechster Bestand: Stempel-Tests in
 test_herzschlag_dauer.py und der Kindstart-Test in ..._wiederanlauf.py kennen
 keinen Code-Stand.
 """
+import ast
 import json
+from pathlib import Path
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -70,6 +73,7 @@ def naht(monkeypatch, klon):
             raise hd.hz.HerzschlagFehler("Stand nicht lesbar: Test")
         return klon["stand"]
     monkeypatch.setattr(hd, "_stand_lesen", lesen)
+    monkeypatch.setattr(hd, "_startprobe", lambda: "", raising=False)
 
 
 @pytest.mark.parametrize("fall", ["geaendert", "gleich", "unlesbar", "unlesbar_ab_start",
@@ -107,6 +111,7 @@ def test_ende_erst_nach_vollem_takt(monkeypatch, ablage, fall):
 def test_lauf_endet_bei_neuem_stand_mit_exit_0(monkeypatch):
     monkeypatch.setenv(hd.STAND_ENV, "alt")
     monkeypatch.setattr(hd, "_stand_lesen", lambda: "neu")
+    monkeypatch.setattr(hd, "_startprobe", lambda: "", raising=False)
     takte = []
 
     def takt():
@@ -121,6 +126,92 @@ def test_lauf_endet_bei_neuem_stand_mit_exit_0(monkeypatch):
         letzter_kommentar_id=None, takt=takt))
     assert hd.main(["lauf"]) == 0
     assert takte == [1]
+
+
+def test_kaputter_stand_wird_nicht_uebernommen(monkeypatch, ablage):
+    """Faengt: gesunder Lauf endet fuer Code, der nicht startet; Zeile oder Probe je Takt."""
+    monkeypatch.setenv(hd.STAND_ENV, "alt")
+    klon = {"stand": "kaputt-1"}
+    naht(monkeypatch, klon)
+    proben = []
+
+    def probe():
+        proben.append(klon["stand"])
+        return "" if klon["stand"] == "heil" else "SyntaxError: kaputt"
+
+    monkeypatch.setattr(hd, "_startprobe", probe, raising=False)
+    folge = iter(["kaputt-1", "kaputt-1", "kaputt-2", "kaputt-2", "heil"])
+    verlauf, geendet = laufen(klon, takte_bis_abbruch=6,
+                              im_takt=lambda k: k.update(stand=next(folge)))
+
+    assert geendet and verlauf.count("takt_ende") == 5
+    assert proben == ["kaputt-1", "kaputt-2", "heil"]
+    kaputt = ereignisse(ablage, "dauer_code_kaputt")
+    assert [(z["stand"], z["grund"]) for z in kaputt] == [
+        ("kaputt-1", "SyntaxError: kaputt"), ("kaputt-2", "SyntaxError: kaputt")]
+    [neu] = ereignisse(ablage, "dauer_code_neu")
+    assert neu["neu"] == "heil"
+
+
+def test_nachzug_waehrend_der_probe_entscheidet_erst_der_naechste_takt(monkeypatch, ablage):
+    """Faengt: Ergebnis einer Probe am Mischstand wird dem Stand zugeschrieben."""
+    monkeypatch.setenv(hd.STAND_ENV, "alt")
+    klon = {"stand": "alt"}
+    naht(monkeypatch, klon)
+    ergebnisse = iter([("b", "ImportError: halb"), ("c", ""), ("c", "")])
+
+    def probe():
+        klon["stand"], grund = next(ergebnisse)
+        return grund
+
+    monkeypatch.setattr(hd, "_startprobe", probe, raising=False)
+    verlauf, geendet = laufen(klon, takte_bis_abbruch=5,
+                              im_takt=lambda k: k.update(stand="a") if k["stand"] == "alt" else None)
+    assert geendet and verlauf.count("takt_ende") == 3
+    assert not ereignisse(ablage, "dauer_code_kaputt")
+
+
+@pytest.mark.schwer(warum_nicht_leichter="die Startprobe ist ein echter Kindinterpreter",
+                    zustaendig="ticket-5840")
+@pytest.mark.parametrize("inhalt,grund", [
+    ("x = 1\n", ""),
+    ("def (\n", "SyntaxError"),
+    ("import gibt_es_nicht\n", "ModuleNotFoundError"),
+    ("def spaete_module_laden():\n    import gibt_es_nicht\n", "ModuleNotFoundError"),
+], ids=["heil", "syntax", "import", "spaetes_modul"])
+def test_startprobe_prueft_den_stand_im_ordner(monkeypatch, tmp_path, inhalt, grund):
+    skripte = tmp_path / "scripts"
+    skripte.mkdir()
+    (skripte / "herzschlag_dauer.py").write_text(inhalt, encoding="utf-8")
+    monkeypatch.setattr(hd, "_SKRIPTE", skripte)
+    ergebnis = hd._startprobe()
+    assert ergebnis.startswith(grund) and bool(ergebnis) is bool(grund), ergebnis
+    assert not list(skripte.rglob("*.pyc"))
+
+
+@pytest.mark.schwer(warum_nicht_leichter="die Startprobe ist ein echter Kindinterpreter",
+                    zustaendig="ticket-5840")
+def test_startprobe_am_echten_stand_schreibt_nichts(ablage):
+    assert hd._startprobe() == ""
+    assert not list(ablage.iterdir())
+
+
+def test_spaet_geladene_module_stehen_in_der_liste():
+    """Faengt: neue Nachlade-Stelle im Takt-Weg, die ein alter Prozess aus neuem Baum holte."""
+    skripte = Path(hd.__file__).parent
+    spaet, oben = set(), set()
+    for name in ("herzschlag_dauer", "herzschlag", "ablage_zustand"):
+        baum = ast.parse((skripte / (name + ".py")).read_text(encoding="utf-8"))
+        for knoten in ast.walk(baum):
+            if not isinstance(knoten, (ast.Import, ast.ImportFrom)):
+                continue
+            namen = ([a.name for a in knoten.names] if isinstance(knoten, ast.Import)
+                     else [knoten.module])
+            lokal = {n for n in namen if (skripte / (n + ".py")).exists()}
+            (oben if knoten in baum.body else spaet).update(lokal)
+    assert spaet - oben <= set(hd.SPAET_GELADEN), spaet - oben - set(hd.SPAET_GELADEN)
+    hd.spaete_module_laden()
+    assert set(hd.SPAET_GELADEN) <= set(sys.modules)
 
 
 @pytest.mark.parametrize("lesbar", [True, False])

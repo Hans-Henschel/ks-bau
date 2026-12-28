@@ -1283,15 +1283,24 @@ def _xml_wert(wurzel, pfad_name: str):
     return None
 
 
+def _exec_aktionen(wurzel) -> list:
+    return [e for e in wurzel.iter() if e.tag.split("}")[-1] == "Exec"]
+
+
 def pruefe_aufgabe(xml_ist: str, datei_soll: str) -> dict:
-    """Angemeldete Aufgabe (`schtasks /query /xml`) gegen die erzeugte Datei: Befehl, Argumente, Startort."""
+    """Angemeldete Aufgabe (`schtasks /query /xml`) gegen die erzeugte Datei: je Exec-Aktion in Reihenfolge Befehl,
+    Argumente, Startort; die Anzahl muss gleich sein."""
     try:
         ist = ET.fromstring(_ohne_deklaration(xml_ist))  # noqa: S314 - XML der lokalen schtasks-Abfrage
         soll = ET.fromstring(_ohne_deklaration(_lies(datei_soll)))  # noqa: S314 - Selbst erzeugte Aufgaben-XML als Sollwert
     except ET.ParseError as exc:
         return {"ok": False, "text": "XML nicht lesbar: %s" % exc}
     felder = ("Command", "Arguments", "WorkingDirectory")
-    abw = [f for f in felder if _feld_ungleich(f, _xml_wert(ist, f), _xml_wert(soll, f))]
+    ist_a, soll_a = _exec_aktionen(ist), _exec_aktionen(soll)
+    abw = [] if len(ist_a) == len(soll_a) else ["Anzahl Aktionen: ist %d, soll %d" % (len(ist_a), len(soll_a))]
+    for nr, (i, s) in enumerate(zip(ist_a, soll_a), 1):
+        vor = "Aktion %d: " % nr if len(soll_a) > 1 else ""
+        abw += [vor + f for f in felder if _feld_ungleich(f, _xml_wert(i, f), _xml_wert(s, f))]
     return {"ok": not abw, "text": "Felder verglichen: %s (Command als eingesetzt: nur Dateiname); abweichend: %s"
                                    % (", ".join(felder), ", ".join(abw) or "keine")}
 

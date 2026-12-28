@@ -8,12 +8,13 @@ Der Stempel tickt auch in der Abfragepause; ein blockierter Abruf laesst ihn alt
 `offene-laeufe` beweist vollstaendigen Leerstand (Exit 0), sonst Exit 1.
 Zustellung und toleranter Protokoll-Leser benutzen den gemeinsamen Herzschlag-Kern.
 `schleife` startet `lauf` nach jedem Ende neu; `lauf` endet nach einem Takt selbst,
-sobald sich `scripts/` im Klon geaendert hat (#5840); `sperre an|aus|zeigen` verwaltet
+sobald sich `scripts/` im Klon geaendert hat und der neue Stand startet (#5840); `sperre an|aus|zeigen` verwaltet
 die lokale Freigabe (Vorgabe gesperrt).
 Die Anmelde-Aufgabe (W9.8 (2)) startet `schleife` nur auf Rechnern, deren Sperre frei ist.
 """
 import argparse
 import datetime
+import importlib
 import json
 import os
 from pathlib import Path
@@ -53,6 +54,12 @@ SPERRE_NAME = "herzschlag_dauer_sperre.json"
 WIEDERANLAUF_PAUSE_S = 10
 # #5840: Stand von scripts/, mit dem das Kind gestartet wurde (`schleife` setzt ihn).
 STAND_ENV = "KS_HERZSCHLAG_STAND"
+# #5840: Grenze der Startprobe, gleich ORCA_SEKUNDEN in herzschlag (BAUCH). Ein haengender
+# Import hielte sonst die Zustellung an. Folge: Stand gilt als kaputt, der alte Lauf bleibt.
+STARTPROBE_S = 60
+# Module aus scripts/, die der Takt-Weg erst spaeter importiert. `lauf` laedt sie beim
+# Start: Ein weiterlaufender alter Prozess holt sie so nie aus einem kaputten neuen Stand.
+SPAET_GELADEN = ("pruefer_rotation", "clean_child_env", "job_objekt", "job_messung")
 ERLEDIGT = frozenset({"gesendet", "eigen", "gefiltert", "keine_sitzung"})
 OFFEN = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 
@@ -115,6 +122,31 @@ def _stand_lesen():
     if p.returncode:
         raise hz.HerzschlagFehler("Stand nicht lesbar: " + p.stderr.strip())
     return p.stdout.strip()
+
+
+def spaete_module_laden():
+    for name in SPAET_GELADEN:
+        importlib.import_module(name)
+
+
+def _startprobe():
+    """Startet der Stand auf der Platte? '' = ja, sonst die letzte Fehlerzeile.
+
+    Eigener Interpreter mit nur Importen: kein Netz, keine Zustellung, keine Ablage,
+    mit -B kein Bytecode. `getattr`: ein zurueckgenommener Stand hat die Liste nicht.
+    """
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import herzschlag_dauer as d; "
+            "getattr(d, 'spaete_module_laden', lambda: None)()")
+    try:
+        p = subprocess.run([sys.executable, "-B", "-c", code, str(_SKRIPTE)],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=STARTPROBE_S,
+                           **verborgen_kwargs())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "%s: %s" % (type(exc).__name__, exc)
+    if p.returncode:
+        return (p.stderr.strip().splitlines() or ["exit %d" % p.returncode])[-1]
+    return ""
 
 
 def _starte_lauf():
@@ -384,13 +416,15 @@ def lauf_takte(abfrager, *, uhr=None, schlaf=None):
     """Ein Faden: sofort stempeln, abrufen, volle Pause mit Stempel-Scheiben.
 
     Kehrt nach einem vollstaendigen Takt zurueck, wenn sich der Stand von scripts/
-    geaendert hat (`schleife` startet neu). Unlesbarer Stand: kein Ende, eine Zeile.
+    geaendert hat und die Startprobe gelingt (`schleife` startet neu). Kaputter Stand:
+    eine Zeile je Stand, weiterlaufen. Unlesbarer Stand: kein Ende, eine Zeile.
     Uhr/Schlaf standardmaessig monotonic/sleep (zur Laufzeit fuer Test-Naehte).
     Ueberfaelliges einmal schreiben, nie nachholen. Keine Stempel in takt().
     """
     uhr = time.monotonic if uhr is None else uhr
     schlaf = time.sleep if schlaf is None else schlaf
     unlesbar_gemeldet = False
+    kaputt = None  # Zuletzt gescheiterter Stand; erneut geprobt erst bei anderem.
 
     def stand_oder_nichts():
         nonlocal unlesbar_gemeldet
@@ -409,9 +443,18 @@ def lauf_takte(abfrager, *, uhr=None, schlaf=None):
         abfrager.takt()
         if stand is not None:  # Ohne Ausgangsstand gibt es nichts zu vergleichen.
             neu = stand_oder_nichts()
-            if neu is not None and neu != stand:
-                _protokoll("dauer_code_neu", grund="neuer Stand, starte neu", alt=stand, neu=neu)
-                return
+            if neu not in (None, stand, kaputt):
+                grund = _startprobe()
+                # Zog waehrend der Probe ein Nachzug, gilt ihr Ergebnis fuer keinen Stand.
+                if stand_oder_nichts() == neu:
+                    if not grund:
+                        _protokoll("dauer_code_neu", grund="neuer Stand, starte neu",
+                                   alt=stand, neu=neu)
+                        return
+                    kaputt = neu
+                    _protokoll("dauer_code_kaputt", grund=grund, stand=neu)
+                    print("Neuer Stand startet nicht, alter laeuft weiter: " + grund,
+                          file=sys.stderr, flush=True)
         pause_bis = uhr() + ABFRAGE_TAKT_S
         while True:
             jetzt = uhr()
@@ -536,6 +579,7 @@ def main(argv=None):
         if args.abgeschaltet_am:
             seit = _zeit(args.abgeschaltet_am) - UMSCHALT_PUFFER_S
             since = datetime.datetime.fromtimestamp(seit, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+        spaete_module_laden()
         abfrager = Abfrager(since=since)
         lauf_takte(abfrager)
         return 0

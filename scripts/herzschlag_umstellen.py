@@ -36,12 +36,12 @@ AUFGABE = "KS-Herzschlag-Anmeldung"
 SICHERUNG_ORDNER = "herzschlag_umstellung"
 SICHERUNG_NAME = "aufgabe_vorher.xml"
 VERMERK_NAME = "vorher_keine_aufgabe.txt"
-# 600 s | ExecutionTimeLimit PT10M der Aufgabe (Plan c, Schritt 2) | laenger laeuft kein Lauf;
-# danach Abbruch, die alte Aufgabe wird wieder aktiv.
-LAUF_ENDE_S = 600
-# 900 s | Plan c, Wartegrenze (BAUCH: ein Aufgaben-Lauf 600 s + ein Takt 300 s) | danach
-# "noch nicht bestaetigt", kein "gescheitert".
-START_GRENZE_S = 900
+# 1200 s = PT20M | 20 s Sperre + 240 s Abruf + zweiter Abruf und Merge + bis 504 s anmelden laut
+# Doku = rund 764 s, Reserve BAUCH | so lange darf ein Lauf der neuen Aufgabe dauern; dieselbe Zahl
+# begrenzt das Warten auf eine laufende Aufgabe (deren eigene Grenze gilt, wenn sie kleiner ist).
+AUFGABE_GRENZE_S = 1200
+# Ein ganzer Aufgaben-Lauf + ein Takt PT5M (BAUCH) | danach "noch nicht bestaetigt".
+START_GRENZE_S = AUFGABE_GRENZE_S + 300
 # 30 s | eigene Wahl (BAUCH): beendete Prozesse verschwinden in Sekunden | danach Abbruch.
 PROZESS_ENDE_S = 30
 # 5 s | eigene Wahl fuer alle Warteschleifen | hoechstens 5 s Verzug, ohne Dauerlast.
@@ -72,6 +72,12 @@ class UmstellFehler(RuntimeError):
 # WurzelFehler schliesst StandortRegisterFehler ein; AufrufFehler und StartpunktFehler sind ValueError.
 FEHLER = (UmstellFehler, runner.RunnerFehler, hz.HerzschlagFehler, wurzeln.WurzelFehler, OSError,
           ValueError, subprocess.SubprocessError, ET.ParseError)
+# Strg+C wird wie ein Fehler behandelt: erst wieder in Ordnung bringen, dann melden.
+ABBRUECHE = FEHLER + (KeyboardInterrupt,)
+
+
+def _grund(exc):
+    return "mit Strg+C abgebrochen" if isinstance(exc, KeyboardInterrupt) else str(exc)
 
 
 class Aussen:
@@ -153,6 +159,24 @@ class Aussen:
 
     def datei_da(self, pfad):
         return os.path.isfile(pfad)
+
+    def dauerhaft(self, name):
+        """Dauerhafter Wert aus der Benutzer-, sonst der Maschinen-Umgebung: den sieht die
+        geplante Aufgabe, nicht den der aktuellen Konsole."""
+        import winreg
+        for wurzel, schluessel in (
+                (winreg.HKEY_CURRENT_USER, "Environment"),
+                (winreg.HKEY_LOCAL_MACHINE,
+                 r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")):
+            try:
+                with winreg.OpenKey(wurzel, schluessel) as offen:
+                    return os.path.expandvars(winreg.QueryValueEx(offen, name)[0])
+            except FileNotFoundError:
+                continue  # in dieser Umgebung nicht gesetzt
+        return None
+
+    def aufgeloest(self, pfad):
+        return os.path.realpath(os.path.expandvars(pfad))
 
     def python(self):
         return sys.executable
@@ -263,7 +287,63 @@ def _neue_aufgabe(quelle, klon):
                            ("WorkingDirectory", str(klon))):
             ET.SubElement(aktion, "{%s}%s" % (NS, name)).text = wert
     _setze_aktiv(wurzel, False)
+    einstellungen = wurzel.find("{%s}Settings" % NS)
+    grenze = einstellungen.find("{%s}ExecutionTimeLimit" % NS)
+    if grenze is None:
+        grenze = ET.SubElement(einstellungen, "{%s}ExecutionTimeLimit" % NS)
+    grenze.text = "PT%dM" % (AUFGABE_GRENZE_S // 60)
     return _als_text(wurzel)
+
+
+def _zeitgrenze_s(wurzel):
+    return (wurzel.findtext("{%s}Settings/{%s}ExecutionTimeLimit" % (NS, NS)) or "").strip()
+
+
+def _warte_grenze_s(wurzel):
+    """Zeitgrenze der Aufgabe in Sekunden, hoechstens AUFGABE_GRENZE_S (auch ohne Angabe)."""
+    treffer = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?", _zeitgrenze_s(wurzel))
+    sekunden = sum(int(w or 0) * f for w, f in zip(treffer.groups(), (86400, 3600, 60, 1))) if treffer else 0
+    return min(sekunden or AUFGABE_GRENZE_S, AUFGABE_GRENZE_S)
+
+
+def _definition(wurzel):
+    """Die ganze Aufgabe ohne den Ein/Aus-Zustand, zum Vergleichen."""
+    kopie = _baum(_als_text(wurzel))
+    _setze_aktiv(kopie, True)
+    return ET.canonicalize(ET.tostring(kopie, encoding="unicode"), strip_text=True)
+
+
+def _skript_ordner(wurzel):
+    """Ordner des Runners, den die Aufgabe startet: absoluter Pfad aus den Argumenten, sonst
+    relativ zum Arbeitsordner."""
+    _, argumente, ordner = _anmelden_aktion(wurzel)
+    for teil in re.findall(r'"[^"\r\n]*"|\S+', argumente):
+        teil = teil.strip('"')
+        if ntpath.basename(teil).lower() == "herzschlag_runner.py":
+            return (ntpath.dirname(teil) if ntpath.isabs(teil)
+                    else ntpath.join(ordner, ntpath.dirname(teil)))
+    raise UmstellFehler("Die Aufgabe nennt kein herzschlag_runner.py")
+
+
+def _pruefe_argumente(argumente):
+    """Die Argumente vorab mit dem Parser des neuen Runners lesen, ohne sein Protokoll."""
+    teile = [t.strip('"') for t in re.findall(r'"[^"\r\n]*"|\S+', argumente)]
+    start = next((i for i, t in enumerate(teile)
+                  if ntpath.basename(t).lower() == "herzschlag_runner.py"), None)
+    if start is None:
+        raise UmstellFehler("Argumente ohne herzschlag_runner.py")
+
+    def melden(_parser, text):
+        raise UmstellFehler("der neue Runner versteht die Argumente nicht: %s" % text)
+
+    alt = runner._ArgumentParser.error
+    runner._ArgumentParser.error = melden  # sonst schriebe der Parser ins Protokoll
+    try:
+        gelesen = runner._parser().parse_args(teile[start + 1:])
+    finally:
+        runner._ArgumentParser.error = alt
+    if gelesen.wartezeit < 1 or gelesen.takt < 1:
+        raise UmstellFehler("Argumente: --wartezeit und --takt muessen mindestens 1 sein")
 
 
 def _erst_aufgabe(befehl, orca_bin, konto, klon):
@@ -339,6 +419,7 @@ class Umstellung:
         self.sicherung = self.ordner / SICHERUNG_NAME
         self.vermerk = self.ordner / VERMERK_NAME
         self.schritt = "0 (Vorpruefung)"
+        self.beendet = False  # True, sobald ein Prozess beendet wurde: ab dann gibt es kein Zurueck.
 
     # --- Aufgabe ---
 
@@ -385,15 +466,22 @@ class Umstellung:
                           for t in (gruppe if gruppe is not None else []))
 
         if (_aktionen(ist) != _aktionen(soll) or _aktiv(ist) != _aktiv(soll)
+                or _zeitgrenze_s(ist) != _zeitgrenze_s(soll)
                 or ausloeser(ist) != ausloeser(soll)):
             raise UmstellFehler("Die zurueckgelesene Aufgabe stimmt nicht mit der geschriebenen")
 
-    def _aufgabe_anhalten(self):
+    def _aufgabe_anhalten(self, laufend):
+        grenze = _warte_grenze_s(_baum(laufend))
         self._sch("/change", "/tn", AUFGABE, "/disable")
-        frist = self.a.uhr() + LAUF_ENDE_S
+        frist = self.a.uhr() + grenze
+        gemeldet = False
         while self.a.aufgabe_laeuft():
             if self.a.uhr() >= frist:
-                raise UmstellFehler("Die Aufgabe laeuft nach %d s noch" % LAUF_ENDE_S)
+                raise UmstellFehler("Die Aufgabe laeuft nach %d s noch" % grenze)
+            if not gemeldet:
+                gemeldet = True
+                print("Warte, bis der laufende Aufgaben-Lauf endet (hoechstens %d Minuten)."
+                      % (grenze // 60))
             self.a.schlaf(TAKT_S)
 
     def _ersetzen(self, neu, vorher, aktivieren):
@@ -402,14 +490,31 @@ class Umstellung:
         try:
             if vorher is not None:
                 self.schritt = "2 (alte Aufgabe anhalten)"
-                self._aufgabe_anhalten()
+                self._aufgabe_anhalten(vorher)
             self.schritt = "3 (neue Aufgabe schreiben)"
             self._anlegen_und_pruefen(neu)
-        except FEHLER as exc:
+        except ABBRUECHE as exc:
             rest = self._wiederherstellen(vorher, aktivieren)
             raise UmstellFehler(
                 "%s\nKein Prozess wurde beendet. %s\nBitte in einer PowerShell als Administrator "
-                "wiederholen." % (exc, rest)) from exc
+                "wiederholen." % (_grund(exc), rest)) from exc
+
+    def _auffangen(self, exc, vorher, aktivieren, welche, erst=False):
+        """Fehler nach dem Schreiben der Aufgabe. Ohne beendeten Prozess: Stand von vorher.
+        Sonst wird die geschriebene Aufgabe `welche` aktiv, damit wieder ein Herzschlag startet."""
+        if self.beendet:
+            try:
+                self._sch("/change", "/tn", AUFGABE, "/enable")
+                rest = "Aktiv ist jetzt %s; sie startet den Herzschlag beim naechsten Takt." % welche
+            except FEHLER as fehler:
+                rest = ("ACHTUNG: %s ist nicht aktiv (%s), es laeuft kein Herzschlag. Von Hand in "
+                        "einer PowerShell als Administrator:\nschtasks /change /tn %s /enable"
+                        % (welche, fehler, AUFGABE))
+        elif erst or vorher is None:
+            rest = ""  # Ersteinrichtung: derselbe Befehl bringt den Stand zu Ende
+        else:
+            rest = "Kein Prozess wurde beendet. " + self._wiederherstellen(vorher, aktivieren)
+        return UmstellFehler(("%s\n%s" % (_grund(exc), rest)).strip())
 
     def _wiederherstellen(self, vorher, aktivieren):
         if vorher is None:
@@ -424,7 +529,7 @@ class Umstellung:
         try:
             try:
                 jetzt = self.aufgabe()
-                unveraendert = jetzt is not None and _aktionen(_baum(jetzt)) == _aktionen(alt)
+                unveraendert = jetzt is not None and _definition(_baum(jetzt)) == _definition(alt)
             except FEHLER:
                 # Nicht lesbar heisst nicht unveraendert: neu schreiben. Der Grund steht schon
                 # im Abbruch, der diese Wiederherstellung ausgeloest hat.
@@ -432,6 +537,9 @@ class Umstellung:
             if not unveraendert:
                 self._anlegen(vorher, pfad.name)
             if not aktivieren:
+                # Neu geschrieben traegt sie den Aus-Zustand schon selbst.
+                if unveraendert and _aktiv(_baum(jetzt)):
+                    self._sch("/change", "/tn", AUFGABE, "/disable")
                 return "Die Aufgabe bleibt wie vorher ausgeschaltet."
             self._sch("/change", "/tn", AUFGABE, "/enable")
         except FEHLER as exc:
@@ -467,8 +575,10 @@ class Umstellung:
                     continue
                 # Unmittelbar davor erneut lesen: PID und Startzeit muessen noch passen.
                 if ziel in self.herzschlag_prozesse()[0]:
+                    self.beendet = True
                     self.a.beenden(ziel[1], ziel[2])
         frist = self.a.uhr() + PROZESS_ENDE_S
+        gemeldet = False
         while True:
             rest, unlesbar = self.herzschlag_prozesse()
             if not rest:
@@ -476,6 +586,9 @@ class Umstellung:
             if self.a.uhr() >= frist:
                 raise UmstellFehler("Noch laufend: %s"
                                     % ", ".join("%s PID %d" % (z[0], z[1]) for z in rest))
+            if not gemeldet:
+                gemeldet = True
+                print("Warte, bis die alten Prozesse beendet sind (hoechstens %d s)." % PROZESS_ENDE_S)
             self.a.schlaf(TAKT_S)
         if unlesbar:
             print("Hinweis: %d Python-Prozess(e) nicht lesbar (PID %s), nicht angefasst."
@@ -489,13 +602,28 @@ class Umstellung:
         return [t for t in runner._terminale(daten)
                 if (t.get("title") or "").strip() == runner.TITEL_DAUER]
 
+    def orca_erreichbar(self, orca_bin):
+        try:
+            self._terminals(orca_bin)
+        except FEHLER as exc:
+            raise UmstellFehler("Orca antwortet nicht, bitte Orca oeffnen (%s)" % exc) from exc
+
     def terminals_schliessen(self, orca_bin):
-        for terminal in self._terminals(orca_bin):
-            if not terminal.get("handle"):
-                raise UmstellFehler("Ein altes Herzschlag-Terminal hat keine Kennung")
-            self.a.orca(orca_bin, ["terminal", "close", "--terminal", terminal["handle"]])
-        if self._terminals(orca_bin):
-            raise UmstellFehler("Ein Terminal '%s' ist noch offen" % runner.TITEL_DAUER)
+        """Nach dem Beenden der Prozesse: was sich nicht schliessen laesst, ist nur eine Warnung
+        (wie runner._tote_terminals_schliessen(); ein totes Fenster haelt keinen Start auf)."""
+        try:
+            for terminal in self._terminals(orca_bin):
+                try:
+                    if not terminal.get("handle"):
+                        raise UmstellFehler("ohne Kennung")
+                    self.a.orca(orca_bin, ["terminal", "close", "--terminal", terminal["handle"]])
+                except FEHLER as exc:
+                    print("Warnung: ein altes Terminal liess sich nicht schliessen: %s" % exc)
+            self.a.schlaf(TAKT_S)  # Orca kurz Zeit geben, dann erneut lesen
+            if self._terminals(orca_bin):
+                print("Warnung: ein Terminal '%s' ist noch offen." % runner.TITEL_DAUER)
+        except FEHLER as exc:
+            print("Warnung: die alten Terminals sind nicht pruefbar: %s" % exc)
 
     # --- Start beobachten ---
 
@@ -518,8 +646,8 @@ class Umstellung:
         dauer_prozesse = [z for z in self.herzschlag_prozesse()[0] if z[0] != "runner"]
         if sorted(z[0] for z in dauer_prozesse) != ["lauf", "schleife"]:
             return False
-        soll = ntpath.join(str(skript_ordner), "herzschlag_dauer.py")
-        if not all(_gleich(z[3], soll) for z in dauer_prozesse):
+        soll = self.a.aufgeloest(ntpath.join(str(skript_ordner), "herzschlag_dauer.py"))
+        if not all(_gleich(self.a.aufgeloest(z[3]), soll) for z in dauer_prozesse):
             return False
         stempel = ablage_zustand.lies(dauer.STEMPEL_NAME)
         lauf = next(z[1] for z in dauer_prozesse if z[0] == "lauf")
@@ -533,9 +661,10 @@ class Umstellung:
         self._sch("/change", "/tn", AUFGABE, "/enable")
         self._sch("/run", "/tn", AUFGABE)
         frist = self.a.uhr() + START_GRENZE_S
+        print("Warte, bis der Herzschlag laeuft (hoechstens %d Minuten)." % (START_GRENZE_S // 60))
         gemeldet = False
         annahme = ("anmelden_dauer_angelegt", "anmelden_dauer_vorhanden")
-        fehler = ("anmelden_fehler", "anmelden_dauer_gesperrt")
+        fehler = ("anmelden_fehler", "anmelden_dauer_gesperrt", "aufruf_fehler")
         while True:
             # Bis zur Bestaetigung jede Runde neu lesen; das juengste Ereignis entscheidet.
             juengste = None
@@ -574,19 +703,29 @@ class Umstellung:
         return aktuell, erneut
 
     def quelle(self, aktuell):
-        """XML, aus dem Programm, Argumente, Ausloeser und Konto kommen (None: selbst bauen)."""
-        if self.sicherung.exists() and not self.neuer_ursprung(aktuell):
-            return self._lies_xml(self.sicherung)
-        return aktuell
+        """XML, aus dem Programm, Argumente, Ausloeser und Konto kommen (None: selbst bauen).
+        Die vorhandene Aufgabe ist die Quelle; die Sicherung nur, wenn es keine gibt oder eine
+        ausgeschaltete noch auf die alte Kopie zeigt."""
+        if not self.sicherung.exists():
+            return aktuell
+        if aktuell is not None:
+            baum = _baum(aktuell)
+            if _zeigt_auf(baum, self.klon) or _aktiv(baum):
+                return aktuell
+        return self._lies_xml(self.sicherung)
 
     def neuer_ursprung(self, aktuell):
         """Muss `aktuell` als Sicherung geschrieben werden? Eine vorhandene Sicherung wird nur
         durch eine eingeschaltete Aufgabe mit anderen Aktionen abgeloest: eine ausgeschaltete oder
         von Windows umgeschriebene Fassung derselben Aufgabe ist kein neuer Ursprung."""
-        if aktuell is None or _zeigt_auf(_baum(aktuell), self.klon):
+        if aktuell is None:
             return False
         if not self.sicherung.exists():
-            return True
+            # Auch eine Aufgabe, die schon auf den Klon zeigt, wird gesichert; nur nicht die, die
+            # dieser Befehl bei einer Ersteinrichtung selbst angelegt hat (Vermerk).
+            return not (self.vermerk.exists() and _zeigt_auf(_baum(aktuell), self.klon))
+        if _zeigt_auf(_baum(aktuell), self.klon):
+            return False
         alt = _baum(self._lies_xml(self.sicherung))
         return _aktiv(_baum(aktuell)) and _aktionen(_baum(aktuell)) != _aktionen(alt)
 
@@ -625,8 +764,14 @@ class Umstellung:
                 return "die Werkzeug-Kopie hat eigene Aenderungen: %s" % aus[:200]
 
         def ort():
-            if not (self.a.env.get("KS_SYSTEM_ORT") or "").strip():
+            sitzung = (self.a.env.get("KS_SYSTEM_ORT") or "").strip()
+            if not sitzung:
                 return "KS_SYSTEM_ORT ist nicht gesetzt"
+            dauerhaft = (self.a.dauerhaft("KS_SYSTEM_ORT") or "").strip()
+            if not dauerhaft or not _gleich(dauerhaft, sitzung):
+                return ("KS_SYSTEM_ORT ist dauerhaft %s, in dieser Sitzung aber %r; die Aufgabe sieht "
+                        "nur den dauerhaften Wert" % (repr(dauerhaft) if dauerhaft else "nicht gesetzt",
+                                                      sitzung))
             self.a.hauptordner()
 
         def sicherung():
@@ -637,9 +782,16 @@ class Umstellung:
                     return "die Sicherung %s ist unlesbar, ich ersetze sie nicht (%s)" % (self.sicherung, exc)
 
         def orca():
-            pfad = self.orca_pfad(self.quelle(aktuell))
+            quelle = self.quelle(aktuell)
+            pfad = self.orca_pfad(quelle)
             if not self.a.datei_da(pfad):
                 return "Orca fehlt unter %s" % pfad
+            self.orca_erreichbar(pfad)
+
+        def argumente():
+            quelle = self.quelle(aktuell)
+            if quelle is not None:
+                _pruefe_argumente(_anmelden_aktion(_baum(_neue_aufgabe(quelle, self.klon)))[1])
 
         def github():
             rc, fehl = self.a.gh()
@@ -656,7 +808,8 @@ class Umstellung:
 
         ergebnis = []
         for name, pruefung in (("Zweig main", klon_main), ("Kopie sauber", klon_sauber),
-                               ("Sicherung lesbar", sicherung), ("Ort", ort), ("Orca", orca), ("GitHub", github),
+                               ("Sicherung lesbar", sicherung), ("Ort", ort), ("Orca", orca),
+                               ("Argumente", argumente), ("GitHub", github),
                                ("Sperre frei", sperre), ("kein Herzschlag ohne Aufgabe", ohne_aufgabe)):
             try:
                 grund = pruefung()
@@ -693,68 +846,101 @@ class Umstellung:
         if erst and not self.sicherung.exists():
             self.vermerk.parent.mkdir(parents=True, exist_ok=True)
             self.vermerk.write_text("vorher keine Aufgabe\n", encoding="utf-8")
-        self._ersetzen(neu, aktuell, aktivieren=not erst)
-        if erst:
-            self.schritt = "3 (Ersteinrichtung freigeben)"
-            if not self.sicherung.exists():
-                if not Path(ablage_zustand.pfad(dauer.MERKZETTEL_NAME)).exists():
-                    seit = self.a.jetzt() - datetime.timedelta(seconds=dauer.UMSCHALT_PUFFER_S)
-                    dauer.startpunkt_setzen(seit.isoformat())
-                if not dauer.sperre_setzen(False):
-                    raise UmstellFehler("Die Freigabe konnte nicht geschrieben werden")
-        else:
-            self.schritt = "4 (alten Herzschlag beenden)"
-            self.prozesse_beenden()
-            self.schritt = "5 (alte Terminals schliessen)"
-            self.terminals_schliessen(orca_bin)
-
-        if not self.starten_und_pruefen(self.klon / "scripts"):
+        war_aktiv = aktuell is not None and _aktiv(_baum(aktuell))
+        self._ersetzen(neu, aktuell, aktivieren=war_aktiv)
+        try:
+            if erst:
+                self.schritt = "3 (Ersteinrichtung freigeben)"
+                if not self.sicherung.exists():
+                    self._startpunkt()
+                    if not dauer.sperre_setzen(False):
+                        raise UmstellFehler("Die Freigabe konnte nicht geschrieben werden")
+            else:
+                self.schritt = "4 (alten Herzschlag beenden)"
+                self.orca_erreichbar(orca_bin)
+                self.prozesse_beenden()
+                self.schritt = "5 (alte Terminals schliessen)"
+                self.terminals_schliessen(orca_bin)
+            bestaetigt = self.starten_und_pruefen(self.klon / "scripts")
+        except ABBRUECHE as exc:
+            raise self._auffangen(exc, aktuell, war_aktiv,
+                                  "die neue Aufgabe aus %s" % self.klon, erst) from exc
+        if not bestaetigt:
             print("Noch nicht bestaetigt, bitte spaeter mit --pruefen nachsehen.")
             return 3
         print("Fertig: genau ein Herzschlag aus der neuen Kopie, keiner aus der alten.")
         return 0
 
+    def _startpunkt(self):
+        """Startpunkt auf jetzt minus Puffer; ein spaeterer Merkzettel bleibt (nie zurueck)."""
+        seit = self.a.jetzt() - datetime.timedelta(seconds=dauer.UMSCHALT_PUFFER_S)
+        try:
+            dauer.startpunkt_setzen(seit.isoformat())
+        except dauer.StartpunktFehler:
+            print("Hinweis: der vorhandene Startpunkt liegt spaeter und bleibt.")
+
     def zurueck(self):
         aktuell = self.aufgabe()
         if not self.sicherung.exists():
             return self._zurueck_ohne_aufgabe(aktuell)
-        self.schritt = "1 (Sicherung lesen)"
         alt = _baum(self._lies_xml(self.sicherung))
-        ordner = _anmelden_aktion(alt)[2]
+        ordner = _skript_ordner(alt)
         orca_bin = _orca_aus(alt)
+        self.orca_erreichbar(orca_bin)
+        self.schritt = "1 (Sicherung lesen)"
+        war_aktiv = aktuell is not None and _aktiv(_baum(aktuell))
+        welche = ("der gesicherte Stand" if _zeigt_auf(alt, self.klon) else "die alte Aufgabe")
         _setze_aktiv(alt, False)
-        self._ersetzen(_als_text(alt), aktuell,
-                       aktivieren=aktuell is not None and _aktiv(_baum(aktuell)))
-        self.schritt = "4 (neuen Herzschlag beenden)"
-        self.prozesse_beenden()
-        self.schritt = "5 (Terminals schliessen)"
-        self.terminals_schliessen(orca_bin)
-        if not self.starten_und_pruefen(ntpath.join(ordner, "scripts")):
+        self._ersetzen(_als_text(alt), aktuell, aktivieren=war_aktiv)
+        try:
+            self.schritt = "4 (neuen Herzschlag beenden)"
+            self.orca_erreichbar(orca_bin)
+            self.prozesse_beenden()
+            self.schritt = "5 (Terminals schliessen)"
+            self.terminals_schliessen(orca_bin)
+            bestaetigt = self.starten_und_pruefen(ordner)
+        except ABBRUECHE as exc:
+            raise self._auffangen(exc, aktuell, war_aktiv,
+                                  "%s aus %s" % (welche, ordner)) from exc
+        if not bestaetigt:
             print("Noch nicht bestaetigt, bitte spaeter mit --pruefen nachsehen.")
             return 3
-        print("Zurueck: genau ein Herzschlag aus der alten Kopie.")
+        print("Zurueck: genau ein Herzschlag aus dem gesicherten Stand." if welche.startswith("der")
+              else "Zurueck: genau ein Herzschlag aus der alten Kopie.")
         return 0
 
     def _zurueck_ohne_aufgabe(self, aktuell):
-        """Rueckweg einer Ersteinrichtung: ausschalten (nicht loeschen), beenden, sperren."""
+        """Rueckweg einer Ersteinrichtung: ausschalten (nicht loeschen), sperren, beenden."""
         if not self.vermerk.exists():
             raise UmstellFehler("Es gibt keine Sicherung und keinen Vermerk; nichts zurueckzustellen")
         orca_bin = self.orca_pfad(aktuell)
-        if aktuell is not None:
-            self.schritt = "2 (Aufgabe ausschalten)"
-            try:
-                self._aufgabe_anhalten()
-            except FEHLER as exc:
-                rest = self._wiederherstellen(aktuell, _aktiv(_baum(aktuell)))
-                raise UmstellFehler("%s\nKein Prozess wurde beendet. %s\nBitte in einer PowerShell "
-                                    "als Administrator wiederholen." % (exc, rest)) from exc
-        self.schritt = "4 (Herzschlag beenden)"
-        self.prozesse_beenden()
-        self.schritt = "5 (Terminals schliessen)"
-        self.terminals_schliessen(orca_bin)
-        self.schritt = "6 (sperren)"
-        if not dauer.sperre_setzen(True):
-            raise UmstellFehler("Die Sperre konnte nicht geschrieben werden")
+        self.orca_erreichbar(orca_bin)
+        war_aktiv = aktuell is not None and _aktiv(_baum(aktuell))
+        war_gesperrt = dauer.ist_gesperrt()
+        try:
+            if aktuell is not None:
+                self.schritt = "2 (Aufgabe ausschalten)"
+                self._aufgabe_anhalten(aktuell)
+            # Erst sperren, dann beenden: so scheitert die Sperre, solange noch alles laeuft.
+            self.schritt = "3 (sperren)"
+            if not dauer.sperre_setzen(True):
+                raise UmstellFehler("Die Sperre konnte nicht geschrieben werden")
+            self.schritt = "4 (Herzschlag beenden)"
+            self.orca_erreichbar(orca_bin)
+            self.prozesse_beenden()
+            self.schritt = "5 (Terminals schliessen)"
+            self.terminals_schliessen(orca_bin)
+        except ABBRUECHE as exc:
+            frei = war_gesperrt or dauer.sperre_setzen(False)
+            if aktuell is None:
+                rest = "Es gibt keine Aufgabe."
+            else:
+                rest = self._wiederherstellen(aktuell, war_aktiv or self.beendet)
+            if not frei:
+                rest += " ACHTUNG: die Sperre liess sich nicht wieder aufheben."
+            if not self.beendet:
+                rest = "Kein Prozess wurde beendet. " + rest
+            raise UmstellFehler("%s\n%s" % (_grund(exc), rest)) from exc
         print("Zurueck: Aufgabe ausgeschaltet, Herzschlag beendet und gesperrt.")
         return 0
 
@@ -823,8 +1009,8 @@ def main(argv=None, *, aussen=None, klon=None):
         if args.pruefen:
             return lauf.pruefen()
         return lauf.zurueck() if args.zurueck else lauf.umstellen()
-    except FEHLER as exc:
-        return lauf.abbruch(exc, rueckweg=not args.pruefen)
+    except ABBRUECHE as exc:
+        return lauf.abbruch(_grund(exc), rueckweg=not args.pruefen)
 
 
 if __name__ == "__main__":

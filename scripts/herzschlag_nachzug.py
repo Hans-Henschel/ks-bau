@@ -21,7 +21,9 @@ import tempfile
 ORDNER_ENV = "KS_ABLAGE_ORDNER"
 PROTOKOLL_NAME = "herzschlag_runner.jsonl"
 # 240 s, Plan #5840 a (BAUCH). Grenze des ersten Abrufs: ohne sie koennte das Limit
-# der Aufgabe (PT10M) mitten in den Merge fallen. Folge: kein Merge in diesem Takt.
+# der Aufgabe (PT20M = 1200 s) mitten in den Merge fallen oder `anmelden` (bis 504 s)
+# abschneiden. 20 + 240 + 504 s lassen dem zweiten Abruf und Merge rund 430 s.
+# Folge bei Ablauf: kein Merge in diesem Takt.
 ABRUF_S = 240
 # 20 s, `PRECHECK_SPERRE_S` in worker_automationen. Folge: Sperre belegt -> naechster Takt.
 SPERRE_S = 20
