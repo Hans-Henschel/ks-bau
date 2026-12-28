@@ -3,6 +3,7 @@
 # Nur Shell-Bordmittel, auch ohne PATH. Keine Nutzlast in Meldung oder Urteil.
 # Eingabe: EINGABE und WAECHTER (fest durch die jeweilige Huelle gesetzt).
 # Kein JSON-/Shell-Parser: konservativer Wortfilter, nur bei eigenem Ausfall.
+# Helfer-Start umgeht ihn immer: Auftragstext ist kein Shell-Befehl.
 
 ausfall_melden() {
     WERKZEUG=""
@@ -30,8 +31,9 @@ ausfall_melden() {
     LOESCHEN=0
     # #5640 Runde 2: Edit-Inhalte gar nicht filtern. Shell/unklares Werkzeug:
     # zwei lineare POSIX-Wortteilungen statt quadratischer Zeichen-Schleife.
-    case "$WERKZEUG" in
-        Bash|PowerShell|'')
+    case "$WAECHTER:$WERKZEUG" in
+        helferstart_erinnerung:*) ;;  # nie Auftragstext filtern, auch bei unbekanntem Werkzeug
+        *:Bash|*:PowerShell|*:)
             # #5640 Runde 4: nur command beurteilen, nie cwd/description.
             # Ist kein String-Feld abgrenzbar, bleibt die gesamte Eingabe.
             FILTER=$EINGABE
@@ -107,6 +109,8 @@ ausfall_melden() {
         printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$TEXT"
     else
         case "$WAECHTER" in
+            helferstart_erinnerung)
+                TEXT='helferstart_erinnerung ausgefallen: Modellwahl, Weg-Zeile, Bau-Freigabe und Einlass blieben ungeprueft. Helfer startet; Waechter reparieren und erneut pruefen.' ;;
             einordnung_waechter)
                 TEXT='einordnung_waechter ausgefallen: Loesch-, Kern-/Regel-Pfad- und Ziel-Karten-Pruefung blieben ungeprueft. Aktion laeuft durch. Waechter reparieren und erneut pruefen.'
                 case "$WERKZEUG" in
