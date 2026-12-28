@@ -804,6 +804,42 @@ def test_huellen_seitengrenze_bricht_laut_ab(fake, monkeypatch):
         mb.bericht(date(2026, 11, 1), date(2026, 11, 4), HEUTE, kosten_lesen=False)
 
 
+def test_ohne_auftrag_steht_sichtbar_im_bericht(fake):
+    """Fehler: unbekannte Welle verschwindet und erbt eine fremde Landung.
+    Naechster: test_kosten_je_spur_mittel prueft nur vorhandene Auftraege.
+    """
+    hs = [huelle(1, welle="unbekannt", rolle="pruefer"),
+          huelle(2, welle=None, rolle="pruefer")]
+    fake(Fake(hs, [(mb.N_URTEIL, "GO", "o1", "2026-11-02"),
+                   (mb.N_LANDEN, True, "o1", "2026-11-01")], kosten={"t1": 0.4}))
+    b = mb.bericht(date(2026, 11, 1), HEUTE, heute=date(2026, 12, 1))
+    assert "## Ohne Auftrag" in mb.text(b)
+    assert b["ohne_auftrag"] == [{"rolle": "pruefer", "laeufe": 2,
+                                  "kosten_usd": 0.4, "kosten_n": 1}]
+    assert b["warnungen"]["go_ohne_landedatum"] == 1
+
+
+def test_abo_ohne_betrag_ist_nicht_preis_fehlt(fake):
+    """Fehler: Abo ohne Listenpreis bleibt unsichtbar.
+    Naechster: test_kosten_legende_nennt_einheitlichen_listenpreis_gegenwert
+    prueft die Legende, nicht die getrennten Fallzahlen.
+    """
+    hs = [huelle(i) for i in range(1, 5)]
+    for h, art in zip(hs, ["abo", "abo", "ungewiss", None]):
+        if art is not None:
+            h["metadata"]["kostenart"] = art
+    fake(Fake(hs, kosten={"t1": 0.5}))
+    b = mb.bericht(date(2026, 11, 1), HEUTE, heute=HEUTE)
+    assert b["kostenarten"] == {
+        "abo": {"mit_listenpreis": 1, "ohne_listenpreis": 1},
+        "ungewiss": {"mit_listenpreis": 0, "ohne_listenpreis": 1},
+        "vor_e1": {"mit_listenpreis": 0, "ohne_listenpreis": 1}}
+    t = mb.text(b)
+    assert "## Kosten-Art" in t
+    assert "Abo: 2" in t and "Kontingent: ungewiss" in t
+    assert "vor E1" in t
+
+
 def test_kosten_je_spur_mittel(fake):
     fake(Fake([huelle(1), huelle(2), huelle(3)], kosten={"t1": 2.0, "t2": 4.0}))
     b = mb.bericht(date(2026, 11, 1), date(2026, 11, 4), HEUTE)

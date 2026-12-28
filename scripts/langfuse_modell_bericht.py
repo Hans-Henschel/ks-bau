@@ -366,6 +366,9 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
     for s in scores.get(N_URTEIL, []) + nachlauf.get(N_URTEIL, []):
         urteile_je_lauf[s["obs"]].add(s["wert"])
     ok_gesamt = ok_nicht_verwertbar = 0
+    ohne_auftrag = defaultdict(lambda: {"laeufe": 0, "kosten": []})
+    kostenarten = {a: {"mit_listenpreis": 0, "ohne_listenpreis": 0}
+                   for a in ("abo", "ungewiss", "vor_e1")}
     for h in huellen:
         if h["id"] in im_fenster:
             z = zellen[zelle_von(h)]
@@ -374,6 +377,16 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
             if out is None:
                 warn["nicht_lesbar"] += 1
             meta = _meta(h)
+            hat_preis = h.get("traceId") in kosten
+            kostenart = meta.get("kostenart", "vor_e1")
+            if kostenart not in kostenarten:
+                kostenart = "ungewiss"
+            kostenarten[kostenart]["mit_listenpreis" if hat_preis else "ohne_listenpreis"] += 1
+            if not meta.get("welle_id") or meta["welle_id"] == "unbekannt":
+                o = ohne_auftrag[zelle_von(h)[1]]
+                o["laeufe"] += 1
+                if hat_preis:
+                    o["kosten"].append(kosten[h["traceId"]])
             art = meta.get("pruef_art")
             if (meta.get("anlass") == "pruefung"
                     and (art in ("plan", "audit", "kontra", "treue")
@@ -395,7 +408,8 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
     landung: dict = {}
     for s in nachlauf.get(N_LANDEN, []):
         h = nach_id.get(s["obs"])
-        if h is not None and s["wert"] is True and _meta(h).get("welle_id"):
+        if (h is not None and s["wert"] is True and _meta(h).get("welle_id")
+                and _meta(h)["welle_id"] != "unbekannt"):
             w = _meta(h)["welle_id"]
             landung[w] = max(landung.get(w, ""), s["tag"])
     # Audit-Kennzahl zaehlt Laeufe, nicht alte und neue Score-IDs. Bei
@@ -541,6 +555,11 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
                           "ohne_huelle": dict(warn["ohne_huelle"]),
                           "go_ohne_landedatum": warn["ohne_landedatum"],
                           "go_zu_jung": warn["zu_jung"]},
+            "ohne_auftrag": [{"rolle": r, "laeufe": o["laeufe"],
+                               "kosten_usd": sum(o["kosten"]) if o["kosten"] else None,
+                               "kosten_n": len(o["kosten"])}
+                              for r, o in sorted(ohne_auftrag.items())],
+            "kostenarten": kostenarten,
             "einwand_enden": einwand_enden(scores.get(FUND_EINORDNUNG_NAME, [])),
             "zellen": zeilen}
 
@@ -585,6 +604,20 @@ def text(b: dict) -> str:
             n["hinweis_ungesichtet"], n["bestaetigt"], n["verworfen"], _q(n["praezision"]), n["unentscheidbar"],
             _q(r["erstrunden_go"]), _q(r["einigkeit"]),
             "%.0f" % r["dauer_s"] if r["dauer_s"] is not None else "keine Werte", kosten))
+    z += ["", "## Ohne Auftrag", "Zahl und Listenpreis-Gegenwert je Rolle (nur Laeufe im Fenster)."]
+    if not b["ohne_auftrag"]:
+        z.append("Keine Laeufe ohne Auftrag.")
+    for o in b["ohne_auftrag"]:
+        preis = ("%.2f USD" % o["kosten_usd"]) if o["kosten_usd"] is not None else "ungewiss"
+        z.append("- %s: %d Laeufe; %s (mit Listenpreis: %d, ohne: %d)." % (
+            o["rolle"], o["laeufe"], preis, o["kosten_n"], o["laeufe"] - o["kosten_n"]))
+    z += ["", "## Kosten-Art"]
+    for art, titel in (("abo", "Abo"), ("ungewiss", "ungewiss"), ("vor_e1", "vor E1 (ohne Merkmal)")):
+        k = b["kostenarten"][art]
+        z.append("- %s: %d Laeufe; mit Listenpreis: %d, ohne Listenpreis: %d." % (
+            titel, sum(k.values()), k["mit_listenpreis"], k["ohne_listenpreis"]))
+    z.append("Abo ist keine fehlende Preisangabe und keine Null-Dollar-Rechnung; Kontingent: ungewiss. "
+             "Listenpreis bleibt ein eigener Gegenwert, nicht der bezahlte Betrag.")
     enden = b["einwand_enden"]
     z += ["", "## Einwand-Enden je Prüfer",
           "| Prüfer | Tickets | A | B | C | D | G | Anteil D+G (Einwände; code-review: Funde) | Hinweise | Unbekannt | Review-Funde |",

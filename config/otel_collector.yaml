@@ -218,6 +218,19 @@ processors:
       - key: langfuse.trace.metadata.pruef_runde
         from_attribute: langsmith.metadata.pruef_runde
         action: upsert
+      # W-MW-1a: bestaetigter Wasserstand der Sitzungs-Generation.
+      - key: langfuse.trace.metadata.verbrauch_von
+        from_attribute: langsmith.metadata.verbrauch_von
+        action: upsert
+      - key: langfuse.trace.metadata.verbrauch_bis
+        from_attribute: langsmith.metadata.verbrauch_bis
+        action: upsert
+      - key: langfuse.trace.metadata.verbrauch_nachrichten
+        from_attribute: langsmith.metadata.verbrauch_nachrichten
+        action: upsert
+      - key: langfuse.trace.metadata.rolle
+        from_attribute: langsmith.metadata.rolle
+        action: upsert
       # W-MW-1a: Konto-Routen und lokale Messung, keine Anmelde-Kennungen.
       - key: langfuse.trace.metadata.konto
         from_attribute: langsmith.metadata.konto
@@ -272,6 +285,14 @@ processors:
   # statt input_token_details (Python-dict als Text, kein JSON). Langfuse
   # usage.rs GENERIC_USAGE/normalize_generic_usage liest diese gen_ai-Arten
   # und zieht sie von input ab. Kein weiterer Aufschlag fuer pi.
+  # W-MW-1a: nur neue Sitzungs-Generation. JSON-Nutzungsarten haben laut
+  # https://langfuse.com/docs/opentelemetry/overview Vorrang vor gen_ai.usage.*.
+  # input OHNE Cache; getrennte 5m-/1h-Schluessel aus PREIS_SCHLUESSEL.
+  transform/sitzungs_usage:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["langfuse.observation.usage_details"], span.attributes["langsmith.metadata.ks_sitzungs_usage"]) where span.name == "cli_adapter.verbrauch" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "sitzung" and span.attributes["langsmith.metadata.ks_sitzungs_usage"] != nil
+
   transform/pi_cache:
     error_mode: ignore
     trace_statements:
@@ -454,5 +475,5 @@ service:
       # Baum); Huellen-Umschreiben MUSS VOR `attributes/langfuse_ks` stehen
       # (Vertrags-Reihenfolge). `transform/waise` bleibt nur fuer Spuren
       # ohne Faden.
-      processors: [filter/auto_freigabe, attributes/gen_ai, attributes/ks, transform/ks_resource, transform/huelle, transform/baum, transform/waise, attributes/langfuse_ks, transform/opencode_kosten, transform/pi_cache, transform/opencode_cache, transform/cache_input, resource_detection/rechner, batch]
+      processors: [filter/auto_freigabe, attributes/gen_ai, attributes/ks, transform/ks_resource, transform/huelle, transform/baum, transform/waise, attributes/langfuse_ks, transform/opencode_kosten, transform/pi_cache, transform/opencode_cache, transform/sitzungs_usage, transform/cache_input, resource_detection/rechner, batch]
       exporters: [otlphttp/langfuse]

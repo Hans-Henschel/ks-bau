@@ -431,6 +431,7 @@ TRACE_METADATA_FELDER = (
     "prompt_fassung",
     "konto", "kostenart", "kontingent_start",
     "bau_versuch", "bau_stufe", "bau_wechsel", "bau_weiterzug",
+    "verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten",
 )
 """Welche unserer Felder als METADATEN mitgehen statt nur als Eingabe.
 Quelle: `langsmith/_internal/otel/_otel_exporter.py:101,588-595` — der Exporter
@@ -662,7 +663,7 @@ def _trace_an():
     return os.environ.get(TRACE_SCHALTER_VAR, "").strip().lower() in TRACE_AN_WERTE
 
 
-TRACE_ANLAESSE = ("bau", "pruefung", "panel", "abnahme", "smoke")
+TRACE_ANLAESSE = ("bau", "pruefung", "panel", "abnahme", "smoke", "sitzung")
 """S1c — WOFUER ein Lauf gefahren wurde. GESCHLOSSENE Wertemenge, je ein Wert
 je Aufrufer: `bau` (build.py) · `pruefung` (gegencheck.py, inkl. Kontra- und
 Code-Audit-Laeufen, die ueber dasselbe Werkzeug gehen) · `panel`
@@ -700,6 +701,7 @@ TRACE_LAUF_ROLLEN = (
     "bauer", "planer", "pruefer", "pruefer-audit", "pruefer-plan", "kontra",
     "treue", "smoke", "spaeher", "klassifikator", "abnahme", "messung", "worker",
     "pruefer-beispiel", "go_nachpruefung", "go_sichtung", "test-schreiber",
+    "hauptsitzung", "helfer",
 )
 """W1c-E1 (#1502) — IN WELCHER ROLLE das Modell arbeitet, als reines
 Mitschrift-Etikett (`--lauf-rolle`, Merkmal `rolle` an der Huelle).
@@ -789,6 +791,7 @@ def _trace_felder(args, *, mit_kontingent=True):
     for name in (
         "effort", "pruefung_id", "pruef_runde", "pruef_platz",
         "pruef_versuch", "prompt_fassung",
+        "verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten",
     ):
         wert = getattr(args, name, None)
         if wert:
@@ -1036,7 +1039,11 @@ def _verbrauch_in_spur(kurzname, modell, zahlen):
     traegt `"unvollstaendig"`. Scheitert der Export trotz echter Zahlen, traegt
     sie `"export_fehler"` (stderr laut, Lauf bricht nicht).
 
-    Eingabe-Semantik: `input_tokens` ist die Eingabe GESAMT inkl. Cache-Anteil
+    W-MW-1a: `kurzname="sitzung"` traegt zusaetzlich `sitzungs_usage` als
+    exakten Nutzungsarten-JSON-Text zum Collector. Nur hier ist input_tokens
+    OHNE Cache; getrenntes 5m-/1h-Schreiben steht in diesen Nutzungsarten.
+
+    Eingabe-Semantik der bisherigen CLI-Laeufe: `input_tokens` ist die Eingabe GESAMT inkl. Cache-Anteil
     (Langfuse/OpenAI-Semantik, wie der Sammel-Dienst bei Claude), ausser bei
     `cache_fehlt` (dann nur gemeldete Eingabe, Cache unbekannt); der Exporter
     verwirft `total_tokens` und bildet `input + output`, `cache_read`/
@@ -1106,6 +1113,10 @@ def _verbrauch_in_spur(kurzname, modell, zahlen):
                     _stapel, _HUELLE_FADEN["tp"]):
                 _kw["parent"] = "ignore"
             metadata = {"ls_model_name": modell, "ks_verbrauch_cli": kurzname}
+            if kurzname == "sitzung":
+                # W-MW-1a: JSON-Text hat in Langfuse Vorrang vor gen_ai.usage.
+                # input ist hier OHNE Cache; 5m und 1h bleiben eigene Preisarten.
+                metadata["ks_sitzungs_usage"] = json.dumps(zahlen["sitzungs_usage"])
             if kurzname in ("pi", "opencode"):
                 # E2/D: Exporter 0.10.10 schreibt input_token_details nur als
                 # Text. Freie numerische Metadaten bleiben numerisch; der
@@ -1330,6 +1341,18 @@ def _mit_trace(fn, args):
             _TRACEPARENT[TRACEPARENT_VAR] = faden
         try:
             zustand["rc"] = fn(args)
+            if (_felder.get("anlass") == "sitzung"
+                    and _LETZTER_LAUF.get("verbrauch_quelle") == "sitzung"):
+                # Eine Endmarke darf nur eine erzeugte Generation bestaetigen.
+                # Bei Exportfehler bleibt die Huelle ohne Wasserstand; nachholen.
+                from langsmith import get_current_run_tree
+                lauf = get_current_run_tree()
+                if lauf is not None:
+                    lauf.add_metadata({n: _felder[n] for n in (
+                        "verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten")})
+                else:
+                    sys.stderr.write("[trace] Sitzungs-Endmarke nicht gesetzt (keine Huelle); "
+                                     "naechstes Landen holt nach.\n")
         except BaseException as exc:      # nur markieren, sofort weiterwerfen
             zustand["exc"] = exc
             raise
@@ -1352,7 +1375,9 @@ def _mit_trace(fn, args):
         # Anbieters macht daraus `langsmith.metadata.<name>` — die Benennung, die
         # der Empfaenger annimmt (Messung VII). Die Eingabe-Felder bleiben
         # unveraendert daneben stehen.
-        metadaten = {n: felder[n] for n in TRACE_METADATA_FELDER if n in felder}
+        metadaten = {n: felder[n] for n in TRACE_METADATA_FELDER if n in felder
+                     and not (felder.get("anlass") == "sitzung"
+                              and n.startswith("verbrauch_"))}
         # BAUM-1 E0 (W-LANGFUSE-BAUM-1): die Run-ID VORAB festlegen — deshalb
         # ist der Faden schon vor dem Kind-Start bekannt (`inject()` folgt der
         # Run-ID, E0 gemessen) und geht als Huellen-Merkmal `ks_tp` mit; der
