@@ -6389,12 +6389,14 @@ E8_SPALTEN = {E8_MUT: ['Datum', 'Ziel', 'Status', 'Quote'], E8_QUAR: ['Art', 'Pf
               E8_DIENSTE: ['Art', 'Name', 'Lage', 'Info']}
 E8_LINKS = ('http://localhost:3000', 'http://localhost:3100', 'http://localhost:3000/d/ks-last-tor',
             'http://localhost:3000/d/ks-langfuse-laeufe',
-            'https://github.com/Hans-Henschel/kalter-stern/actions/workflows/ks-tests-pc.yml',
+            # E16: die Werkzeug-Pruefung lebt in ks-bau, nicht im Stoff-Projekt.
+            'https://github.com/Hans-Henschel/ks-bau/actions/workflows/ks-bau-pruefung.yml',
             'https://github.com/Hans-Henschel/kalter-stern/issues/2618')
 E8_RAM_SATZ = 'Gesamt-RAM: nicht erhoben. Grafana-Panelwerte brauchen Zugangsdaten, keine Schlüssel gelesen.'
 E8_MUT_SATZ = 'Kein Tor, kein Zielwert; ein Δ ist kein Urteil, die Zahlen schwanken zwischen Läufen.'
 E8_MUT_LINK = 'https://github.com/Hans-Henschel/kalter-stern/actions/workflows/ks-mutation-trend.yml'
-E8_CI_LINK = 'https://github.com/Hans-Henschel/kalter-stern/actions/workflows/ks-tests-pc.yml'
+# E16: gleiche Werkzeug-CI auf Start- und Detailseite; Mutation-Link bleibt.
+E8_CI_LINK = 'https://github.com/Hans-Henschel/ks-bau/actions/workflows/ks-bau-pruefung.yml'
 E8_ALT_HUELLE = 'nicht abgerufen: Gruppierung fehlt im alten Datenstand'
 # Zustände: Rohwert -> (Wort, Farbe).
 E8_Z_CI = {'success': ('bestanden', 'ok'), 'failure': ('fehlgeschlagen', 'bad'), 'skipped': ('übersprungen', 'mute'),
@@ -7289,6 +7291,9 @@ def test_e8_kein_feld_fehlt_gegenueber_vorher(e2, tmp_path):
             gezeigt = [(f, v) for f, v in werte[slug] if _e7_steht(v, vorher)]
             gefunden[slug] = len(gezeigt)
             fehlt += [f'{slug}: {f} = {v[0]!r}' for f, v in gezeigt if not _e7_steht(v, nachher)]
+            # E16 / V7: nur der beauftragte CI-Link wechselt, jeder andere Link bleibt Pflicht.
+            if slug in (E8_CI, E8_DIENSTE) and bestand.E16_CI_ALT in links:
+                links = (links - {bestand.E16_CI_ALT}) | {bestand.E16_CI_NEU}
             fehlt += [f'{slug}: Link {h}' for h in sorted(links - neue_links) if h.startswith('http')]
             assert quelle, f'{slug}: Testaufbau ohne Quellen-Zeile'
             if neue_quelle != quelle:
@@ -7305,7 +7310,11 @@ def test_e8_kein_feld_fehlt_gegenueber_vorher(e2, tmp_path):
                 return teile if all(f'data-erzeugt="{marke}"' in t for t in teile) else None
             return bestand.warte_auf(lesen, 'Startseite zeigt die Daten nicht')
 
-        _e11_startseite_vergleichen(kacheln, startseite(e2.url), startseite(alt_url))
+        # E16 / V7: historisches Soll nur beim exakten href der beiden CI-Kacheln nachziehen.
+        vorher_kacheln = [k.replace(f'href="{bestand.E16_CI_ALT}"', f'href="{bestand.E16_CI_NEU}"')
+                          if ident in ('te_ci', 'sy_dienste') else k
+                          for ident, k in zip(kacheln, startseite(alt_url), strict=True)]
+        _e11_startseite_vergleichen(kacheln, startseite(e2.url), vorher_kacheln)
 
 
 def test_e8_ausfall_zeigt_letzten_datenstand(e2):
@@ -7582,7 +7591,12 @@ def test_e8_pruefer_liest_neue_seiten(e2, tmp_path, monkeypatch):
                    stdin=subprocess.DEVNULL, **verborgen_kwargs())
     quar = _e8_quar()
     anzahl = len(quar['datei_zeilen']) + len(quar['test_zeilen'])
-    ci = _e8_ci()
+    # E16 / V7: der Pruefer nutzt jetzt die echte Auswahl statt ci_parse([]).
+    # Rohlaeufe und sichtbare Huelle stammen aus derselben Auswahl; alle Verlust-Pruefungen bleiben.
+    ci_roh = [dict(createdAt=r['zeit'], conclusion=r['ergebnis'],
+                   status='in_progress' if r['ergebnis'] == 'in_progress' else 'completed',
+                   displayTitle=r['titel'], url=r['url']) for r in _e8_ci()['laeufe']]
+    ci = cq.ci_auswahl(ci_roh)
     probe = object.__new__(pe.Probe)
     probe.ziel, probe.ce, probe.cq = e2.ziel, bestand.ce, cq
     probe.laden = lambda p: p.goto(e2.url + '/uebersicht', wait_until='networkidle')
@@ -7606,9 +7620,8 @@ def test_e8_pruefer_liest_neue_seiten(e2, tmp_path, monkeypatch):
 
     def p_test(page, huellen):
         probe.ergebnisse = {'P-Z2': {}, 'P-Ampel': {}}
-        roh = {'beginn_epoch': 0, 'tests_ci': json.dumps([]),
+        roh = {'beginn_epoch': 0, 'tests_ci': json.dumps(ci_roh),
                'quarantaene': ''.join(f'zeile {i}\n' for i in range(anzahl))}
-        monkeypatch.setattr(cq, 'ci_parse', lambda _: ci)
         probe.vergleich(page, roh, dict(roh), huellen)
         return probe.ergebnisse['P-Test']['messung']
 

@@ -1266,7 +1266,7 @@ define:
             <p>7 Tage: {{ .JSON.Int "daten.nachholen_7d.puenktlich" }} pünktlich · {{ .JSON.Int "daten.nachholen_7d.nachgeholt" }} nachgeholt · {{ .JSON.Int "daten.nachholen_7d.uebersprungen" }} übersprungen · {{ .JSON.Int "daten.nachholen_7d.fehlgeschlagen" }} fehlgeschlagen (ohne ausstehende, laufende, ausgebliebene und {{ if .JSON.Exists "daten.nachholen_7d.nicht_messbar" }}{{ .JSON.Int "daten.nachholen_7d.nicht_messbar" }} nicht messbare Termine{{ else }}nicht messbare Termine; Anzahl nicht messbar{{ end }})</p>{{ end }}
           {{ end }}
           {{/* V12/E80: Laufalter getrennt vom Sammelalter; V15/V19 rechnen im bestehenden Uhr-Takt. */}}
-          {{ if and (not $detail) (eq $id "te_ci") }}{{ if ne (.JSON.String "daten.letzter_aussagekraeftiger.zeit") "" }}<p>Letzter aussagekräftiger Lauf: <span class="ks-laufalter" data-laufzeit="{{ .JSON.String "daten.letzter_aussagekraeftiger.zeit" }}"></span></p>{{ else }}<p class="nolese">Noch kein aussagekräftiger Lauf</p>{{ end }}<a href="https://github.com/Hans-Henschel/kalter-stern/actions/workflows/ks-tests-pc.yml">Details aller CI-Läufe auf GitHub ↗</a>{{ end }}
+          {{ if and (not $detail) (eq $id "te_ci") }}{{ if ne (.JSON.String "daten.letzter_aussagekraeftiger.zeit") "" }}<p>Letzter aussagekräftiger Lauf: <span class="ks-laufalter" data-laufzeit="{{ .JSON.String "daten.letzter_aussagekraeftiger.zeit" }}"></span></p>{{ else }}<p class="nolese">Noch kein aussagekräftiger Lauf</p>{{ end }}<a href="https://github.com/Hans-Henschel/ks-bau/actions/workflows/ks-bau-pruefung.yml">Details aller CI-Läufe auf GitHub ↗</a>{{ end }}
           {{ if and (not $detail) (eq $id "sy_tacho") }}{{ range .JSON.Array "[daten.cpu_je_tag_14d]" }}{{ template "verlauf-lesbar" . }}{{ end }}{{ end }}{{/* E19 §11.6: nur Anzeige; kein Filter, keine Umordnung. */}}
           {{ if eq $id "mo_hinweis" }}
             {{ $erklaerung := printf "Gemessen wird: Ausgewertet werden die Beanstandungen eines Prüfer-Modells, zu denen das Set ein Urteil (bestätigt oder verworfen) abgegeben hat; die Prozent sind der Anteil der bestätigten. Gezeigt werden nur Paare, bei denen der Unterschied größer ist als die Unsicherheit (je Modell mindestens %d geprüfte Beanstandungen, Zeitraum %s bis %s)." (.JSON.Int "daten.min_faelle") (.JSON.String "daten.von") (.JSON.String "daten.bis") }}
@@ -1338,7 +1338,7 @@ define:
               {{ if gt (.JSON.Int "daten.empfang.ohne_sitzung_3h") 0 }}<p>ohne Sitzung: {{ .JSON.Int "daten.empfang.ohne_sitzung_3h" }} (3 h)</p>{{ end }}</div>{{ end }}
             </div>{{ end }}
           {{ if eq $id "vg_ideen" }}<a href="https://github.com/Hans-Henschel/kalter-stern/issues/2618">Ideen-Sammelstelle #2618 ansehen ↗</a>{{ end }}
-          {{ if eq $id "sy_dienste" }}<nav aria-label="Dienste und Dashboards"><a href="http://localhost:3000">Grafana ↗</a> · <a href="http://localhost:3100">Langfuse ↗</a> · <a href="http://localhost:3000/d/ks-last-tor">KS - Last &amp; Tor ↗</a> · <a href="http://localhost:3000/d/ks-langfuse-laeufe">Langfuse - Läufe und Kosten ↗</a> · <a href="https://github.com/Hans-Henschel/kalter-stern/actions/workflows/ks-tests-pc.yml">CI-Läufe ↗</a> · <a href="https://github.com/Hans-Henschel/kalter-stern/issues/2618">Ideen-Sammelstelle #2618 ↗</a></nav>{{ end }}
+          {{ if eq $id "sy_dienste" }}<nav aria-label="Dienste und Dashboards"><a href="http://localhost:3000">Grafana ↗</a> · <a href="http://localhost:3100">Langfuse ↗</a> · <a href="http://localhost:3000/d/ks-last-tor">KS - Last &amp; Tor ↗</a> · <a href="http://localhost:3000/d/ks-langfuse-laeufe">Langfuse - Läufe und Kosten ↗</a> · <a href="https://github.com/Hans-Henschel/ks-bau/actions/workflows/ks-bau-pruefung.yml">CI-Läufe ↗</a> · <a href="https://github.com/Hans-Henschel/kalter-stern/issues/2618">Ideen-Sammelstelle #2618 ↗</a></nav>{{ end }}
           {{/* K8: Ideen-Details bleiben auch ohne Rest erreichbar; Grenze unverändert aus W8 §2. */}}
           {{ if and (not $detail) (or (gt $gesamt $sichtbar) (eq $id "vg_ideen")) }}<a class="mehr" href="/{{ $id }}-detail">{{ if gt $gesamt $sichtbar }}weitere {{ sub $gesamt $sichtbar }} · {{ end }}mehr → Detail-Seite</a>{{ end }}
           {{ if and (not $detail) (or (eq $id "w_kpi") (eq $id "h_kpi") (eq $id "hp_kpi") (eq $id "wv_kpi") (eq $id "te_ci") (eq $id "te_mut") (eq $id "mo_hinweis")) }}<a class="mehr" href="/{{ template "detail-ziel" $id }}-detail">mehr → Detail-Seite</a>{{ end }}
@@ -1587,7 +1587,7 @@ pages:
               art: hinweis
               saetze:
                 sagt: 'Welcher Anteil der Tickets im ersten gespeicherten Merge-Lauf einen grünen automatischen Test hatte, gezählt über das Fenster, das die letzte Zeile der Kachel nennt.'
-                tun: 'Bei Abfall die roten Merge-Läufe in der CI-Kachel (Abschnitt 6) ansehen; liegt eine gemeinsame Ursache nahe, ein Ticket dafür anlegen, statt einzeln neu zu starten.'
+                tun: 'Bei Abfall die roten Merge-Läufe auf GitHub unter „Actions“ ansehen; liegt eine gemeinsame Ursache nahe, ein Ticket dafür anlegen, statt einzeln neu zu starten.'
                 unklar: '„Merge“ ist das Zusammenführen der fertigen Arbeit in die gemeinsame Hauptlinie. Die Hauptzahl zählt je Ticket nur den ersten gespeicherten Lauf, die Nebenzeile „je Lauf“ zählt jeden gespeicherten Lauf; beide haben verschiedene Bezugsgrößen und sind nicht gegeneinander zu bewerten. Läufe mit mehreren Pull-Requests oder ohne zuordenbares Ergebnis speichert die Quelle nicht; fehlt ein früherer Lauf, steht ein späterer an seiner Stelle. Die Zeile „Beim Landen vorher grün“ ist eine eigene Zählung vor dem Landen; sie sagt nichts darüber, warum der erste Merge-Lauf grün oder rot war.'
           - <<: *teil
             url: http://127.0.0.1:@@PORT@@/assets/daten/langfuse.json
@@ -2025,7 +2025,7 @@ pages:
               merkfelder: [{feld: url, sonst_felder: [titel, zeit]}]
               anzeigefelder: []
               linkfeld: url
-              listen_links: [{href: 'https://github.com/Hans-Henschel/kalter-stern/actions/workflows/ks-tests-pc.yml', titel: 'Details aller CI-Läufe auf GitHub ↗'}]
+              listen_links: [{href: 'https://github.com/Hans-Henschel/ks-bau/actions/workflows/ks-bau-pruefung.yml', titel: 'Details aller CI-Läufe auf GitHub ↗'}]
     slug: te_ci-detail
     columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/tests_ci.json', options: {<<: *o_te_ci_d}}]}]
   - name: Last-Gruppen vollständig
