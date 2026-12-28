@@ -2,8 +2,9 @@
 """W-RG-4 / RB-E11 (#2916): Mitschrift der drei Muster; ein SICHERER Treffer sperrt ueber die Hook-Ausgabe.
 
 E1-E9: BAUPLAN_SYS-DECISION-LAYER-01.md, Sperre: BAUPLAN_SYS-DECISION-LAYER-01_RB.md Teil 6. Keine Befehle/Inhalte
-im Log. Exit immer 0 (ausser Python-Exit 3 beim Wurzel-Import). Die Hook-Grenze faengt Fehler und laesst dann durch
-(fail-open); intern werden keine Ersatzdaten erfunden.
+im Log. Gesund Exit 0; eigener Ausfall Exit 4 nach datensparsamer Mitschrift (Wurzel-Import: 3).
+#5640: die Huelle entscheidet bei Ausfall: Loeschbefehl sperren, sonst laut durchlassen.
+Unklare Ziele, Tafel- und Go-Pruefung im gesunden Betrieb bleiben unveraendert.
 """
 from collections import Counter
 import contextlib
@@ -148,8 +149,8 @@ def _editor_ziele(cmdword, args):
     """Nur Dateioperanden, nie Programme/Optionswerte an den Sammler geben.
 
     Quellen: GNU sed manual, Command-Line Options; perldoc perlrun,
-    Command Switches (Abruf 2026-11-06). Unbekannte Optionen sind ein
-    Parsefehler an der Hook-Grenze (absturz ohne Fehlertext), kein geratenes Ziel.
+    Command Switches (Abruf 2026-11-06). Unbekannte Optionen sind eine
+    Luecke des Segments (ohne Nutzlast im Protokoll), kein geratenes Ziel.
     Der gemeinsame Schutz-Scanner bleibt unveraendert: dessen konservative
     Block-Kandidaten sind nicht als datensparsame Protokoll-Ziele geeignet.
     """
@@ -215,7 +216,8 @@ def _editor_ziele(cmdword, args):
     return operanden if programm else operanden[1:]
 
 
-def _shell_lage(command, cwd, root, regeln):
+def _shell_lage(command, cwd, root, regeln, lage=None):
+    """Ziele sammeln; optional Luecken in die Lage des Hook-Aufrufs schreiben."""
     from _shell_write_scan import ShellWriteScan, _expand_ps_colon
     from einordnung import pfad_unter
 
@@ -236,6 +238,7 @@ def _shell_lage(command, cwd, root, regeln):
             super().__init__(is_file_target=sammeln, is_path_target=sammeln)
             self.segmente = []
             self.unzerlegbar = False
+            self.editor_luecke = False
 
         def writes(self, command, _depth=0):
             from _shell_write_scan import _split
@@ -248,7 +251,14 @@ def _shell_lage(command, cwd, root, regeln):
         def _segment_writes(self, cmdword, args):
             self.segmente.append((cmdword, _expand_ps_colon(args)))
             if cmdword in {"sed", "perl"}:
-                for ziel in _editor_ziele(cmdword, args):
+                try:
+                    ziele = _editor_ziele(cmdword, args)
+                except ValueError:
+                    # #5640 Runde 4: unbekannte Optionen sind keine Stoerung
+                    # des Waechters. Nur dieses Segment liefert keine Ziele.
+                    self.editor_luecke = True
+                    return False
+                for ziel in ziele:
                     sammeln(ziel)
                 return False  # Redirections/Wrapper bleiben beim gemeinsamen Scanner.
             if cmdword in _PS_MEHRWERT_CMDLETS:
@@ -262,6 +272,8 @@ def _shell_lage(command, cwd, root, regeln):
 
     scan = SammelScan()
     scan.writes(command)
+    if scan.editor_luecke and lage is not None:
+        lage["lesefehler"] = "Editor-Option unbekannt"
     # Quelle E6: nur diese Loeschwoerter, mv ist ausdruecklich nicht dabei.
     loeschwoerter = {"rm", "unlink", "shred", "del", "erase", "rd", "rmdir", "remove-item", "ri"}
     loescht = []
@@ -487,7 +499,7 @@ def baue_lage(payload, regeln):
         if not isinstance(command, str):
             lage["lesefehler"] = "command fehlt oder ist kein Text"
         else:
-            lage["pfade"], lage["loescht"] = _shell_lage(command, cwd, root, regeln)
+            lage["pfade"], lage["loescht"] = _shell_lage(command, cwd, root, regeln, lage)
     elif werkzeug in ("Edit", "Write", "MultiEdit"):
         ziel = eingabe.get("file_path")
         if not isinstance(ziel, str) or not ziel:
@@ -585,7 +597,10 @@ def main():
     try:
         from einordnung import lade_regeln, urteile, protokolliere
         # Hook-JSON ist UTF-8; sys.stdin.read() dekodiert unter Windows mit cp1252 und verfälscht Nicht-cp1252-Zeichen.
-        payload = json.loads(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
+        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+        if not raw.strip():  # #5640: leere Eingabe ist kein eigener Ausfall.
+            return 0
+        payload = json.loads(raw)
         # Nur der Werkzeug-Name, nie beliebige Nutzlast-Texte im Absturz-Datensatz.
         if isinstance(payload, dict) and payload.get("tool_name") in ("Bash", "PowerShell", "Edit", "Write", "MultiEdit"):
             werkzeug = payload["tool_name"]
@@ -594,7 +609,15 @@ def main():
         if len(regeln) != len(DREI_MUSTER):
             raise RuntimeError("Regel-Datei ohne die drei Muster")   # Absturz-Zeile, nie still
         lage = baue_lage(payload, regeln)
+        # #5640 Runde 4: die lokale Editor-Luecke erst nach dem Urteil setzen.
+        # urteile() behandelt lesefehler sonst global als Luecke und koennte
+        # einen sicheren Loesch-Treffer in einem anderen Segment aufheben.
+        editor_luecke = lage["lesefehler"] == "Editor-Option unbekannt"
+        if editor_luecke:
+            lage["lesefehler"] = None
         erg = urteile(lage, regeln)
+        if editor_luecke:
+            lage["lesefehler"] = "Editor-Option unbekannt"
         # Sicherer Treffer = Treffer, der nicht in `unklar_regeln` steht. Feld-Stoerungen und Luecken-Meldungen
         # (`lage.lesefehler`) bleiben sichtbar; `weiter` und reine `unklar`-Treffer entfallen.
         sicher = erg["urteil"] != "weiter" and any(r not in erg["unklar_regeln"] for r in erg["treffer"])
@@ -610,11 +633,12 @@ def main():
                 sys.__stdout__.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                     "permissionDecision": "deny", "permissionDecisionReason": grund}}))
                 sys.__stdout__.flush()
-    except BaseException as exc:  # E4: Hook ist Systemgrenze; ein Fehler laesst durch (fail-open).
+    except BaseException as exc:  # #5640: Hook-Systemgrenze; Urteil allein durch die Huelle.
         try:
             _absturz(exc, protokoll, werkzeug)
-        except OSError:  # Log-Schreibausfall kann nicht ins defekte Log; trotzdem Exit 0.
+        except BaseException:  # Auch ein defektes Fehler-Log darf den Ausfall-Code nicht verlieren.
             pass
+        return 4  # Mitschrift versucht; Huelle schreibt keine zweite Zeile.
     return 0
 
 

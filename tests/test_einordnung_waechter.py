@@ -64,6 +64,21 @@ def _deny(stdout):
     return aus
 
 
+def _laut(stdout):
+    # #5640: Ausfall-Durchlass muss genau eine laute stdout-JSON-Zeile liefern.
+    assert len(stdout.splitlines()) == 1, stdout
+    daten = json.loads(stdout)
+    assert set(daten) == {"systemMessage", "hookSpecificOutput"}
+    specific = daten["hookSpecificOutput"]
+    assert set(specific) == {"hookEventName", "additionalContext"}
+    assert specific["hookEventName"] == "PreToolUse"
+    assert daten["systemMessage"] == specific["additionalContext"]
+    text = daten["systemMessage"]
+    assert "einordnung_waechter" in text and "ausgefallen" in text and "ungeprueft" in text
+    assert "GEHEIM" not in stdout
+    return text
+
+
 def _lauf(tmp_path, werkzeug="Bash", eingabe=None, *, hook=HOOK, env_extra=None, payload=None):
     log = tmp_path / "waechter.jsonl"
     env = dict(os.environ, KS_EINORDNUNG_WAECHTER_PROTOKOLL=str(log),
@@ -75,7 +90,9 @@ def _lauf(tmp_path, werkzeug="Bash", eingabe=None, *, hook=HOOK, env_extra=None,
         payload = {"tool_name": werkzeug, "tool_input": eingabe, "cwd": str(repo)}
     vorher = len(_log_zeilen(log))
     start = time.perf_counter()
-    p = subprocess.run([SH, str(hook)], input=json.dumps(payload), cwd=repo, env=env,
+    # #5640: POSIX-Pfad fuer ${0%/*} der Huelle, auch auf Windows; sonst
+    # prueft jeder Fall nur einen fehlenden Python-Teil statt den echten Hook.
+    p = subprocess.run([SH, hook.as_posix()], input=json.dumps(payload), cwd=repo, env=env,
                        text=True, encoding="utf-8", capture_output=True, timeout=TEST_TIMEOUT,
                        **verborgen_kwargs())
     dauer = time.perf_counter() - start
@@ -85,9 +102,15 @@ def _lauf(tmp_path, werkzeug="Bash", eingabe=None, *, hook=HOOK, env_extra=None,
         assert p.stdout == ""
         return None, dauer, None
     eintrag = json.loads(zeilen[-1])
-    if p.stdout:  # RB-E11: nur die Sperr-Zeile; sie steht dann unter `ausgabe` im Rueckgabe-Eintrag.
-        eintrag["ausgabe"] = _deny(p.stdout)
-        assert eintrag["lage"]["sperre"] == "gesperrt"
+    if p.stdout:
+        # #5640: eigener Absturz hat keine lage; erlaubt sind Sperre ODER
+        # exakt lautes Durchlassen, niemals stilles Fail-open.
+        if eintrag["urteil"] == "absturz" and "systemMessage" in json.loads(p.stdout):
+            eintrag["ausfall"] = _laut(p.stdout)
+        else:
+            eintrag["ausgabe"] = _deny(p.stdout)
+            if eintrag["urteil"] != "absturz":
+                assert eintrag["lage"]["sperre"] == "gesperrt"
     return eintrag, dauer, zeilen[-1]
 
 
@@ -215,12 +238,16 @@ def test_editor_programme_sind_keine_logpfade(tmp_path, waechter, command, pfade
 @pytest.mark.parametrize("command", [
     "sed -i --unbekannt .claude/GEHEIM AGENTS.md",
     "perl -pi -Z .claude/GEHEIM AGENTS.md",
-    "sed -i -e", "perl -pi -e",
+    "sed -i -e", "perl -pi -e", "sed --version", "perl -v",
 ])
 def test_editor_unklare_option_ohne_nutzlast_im_absturz(tmp_path, command):
     e, _, roh = _lauf(tmp_path, eingabe={"command": command})
-    assert e["urteil"] == "absturz"
-    assert e["grund"].startswith("ValueError @ ")
+    # #5640 Runde 4: unbekannte Optionen sind eine protokollierte Luecke,
+    # kein eigener Ausfall; der gesunde Durchlass bleibt ohne Meldung.
+    assert e["urteil"] == "weiter"
+    assert e["lage"]["lesefehler"] == "Editor-Option unbekannt"
+    assert e["lage"]["pfade"] == [] and e["lage"]["loescht"] == []
+    assert "ausgabe" not in e and "ausfall" not in e
     assert "GEHEIM" not in roh
 
 
@@ -303,16 +330,22 @@ def test_kaputte_regeln(tmp_path):
     assert e["urteil"] == "absturz"
     assert "JSONDecodeError @ " in e["grund"]
     assert "GEHEIM" not in roh
-    assert set(e) == {"zeit", "urteil", "grund", "werkzeug"}
+    # #5640: kaputte Regeln ohne Loeschbefehl muessen laut durchlassen.
+    assert "Aktion laeuft durch" in e["ausfall"]
+    assert set(e) == {"zeit", "urteil", "grund", "werkzeug", "ausfall"}
 
 
 def test_a5_syntaxfehler_in_kopie(tmp_path):
     kopie = tmp_path / "einordnung_waechter.sh"
     shutil.copy2(HOOK, kopie)
+    # #5640: auch die echte Ausfall-Entscheidung neben die Wegwerf-Huelle kopieren.
+    shutil.copy2(HOOK.with_name("ausfall_melden.sh"), tmp_path / "ausfall_melden.sh")
     kopie.with_suffix(".py").write_text("def kaputt(:\nGEHEIM\n", encoding="utf-8")
     e, _, roh = _lauf(tmp_path, hook=kopie, eingabe={"command": "echo GEHEIM"})
     assert e["urteil"] == "absturz"
     assert e["grund"] == "python-exit-1"
+    # #5640: Syntaxfehler im Python-Teil meldet ungeprueften Durchlass laut.
+    assert "Aktion laeuft durch" in e["ausfall"]
     assert "GEHEIM" not in roh
 
 
@@ -321,6 +354,8 @@ def test_import_schichten(tmp_path, wurzel_kaputt):
     hooks = tmp_path / "scripts/hooks"
     hooks.mkdir(parents=True)
     shutil.copy2(HOOK, hooks / HOOK.name)
+    # #5640: Import-Ausfall ueber echten Melder statt Ersatzmeldung pruefen.
+    shutil.copy2(HOOK.with_name("ausfall_melden.sh"), hooks / "ausfall_melden.sh")
     shutil.copy2(HOOK.with_suffix(".py"), hooks / "einordnung_waechter.py")
     wurzel = hooks.parent / "wurzeln.py"
     wurzel.write_text("raise RuntimeError('GEHEIM')\n" if wurzel_kaputt else "DEFAULT_MAIN_ROOT = '.'\n", encoding="utf-8")
@@ -330,16 +365,21 @@ def test_import_schichten(tmp_path, wurzel_kaputt):
         assert e["grund"] == "python-exit-3"
     else:
         assert "ModuleNotFoundError @ " in e["grund"]
+    # #5640: beide Import-Schichten lassen harmlose Befehle nur laut durch.
+    assert "Aktion laeuft durch" in e["ausfall"]
     assert "GEHEIM" not in roh
 
 
 def test_python_fehlt(tmp_path):
-    # Git-Bash liefert Unix-Werkzeuge, aber kein Python. Keine Systemdatei aendern.
+    # #5640: PATH leer statt /usr/bin (dort kann auf POSIX Python liegen).
+    # $0 ist die echte Huelle, damit auch der echte Melder gefunden wird.
     log = tmp_path / "waechter.jsonl"
     env = dict(os.environ, KS_EINORDNUNG_WAECHTER_PROTOKOLL=str(log))
-    p = subprocess.run([SH, "-c", 'PATH=/usr/bin:/bin; export PATH; . "$1"', "sh", HOOK.as_posix()],
-                       input="{}", capture_output=True, text=True, env=env, cwd=ROOT, timeout=TEST_TIMEOUT)
-    assert p.returncode == 0 and p.stdout == ""
+    p = subprocess.run([SH, "-c", 'PATH=; export PATH; . "$0"', HOOK.as_posix()],
+                       input="{}", capture_output=True, text=True, env=env, cwd=tmp_path, timeout=TEST_TIMEOUT,
+                       **verborgen_kwargs())
+    assert p.returncode == 0
+    assert "Aktion laeuft durch" in _laut(p.stdout)
     assert json.loads(log.read_text(encoding="utf-8"))["grund"] == "python-fehlt"
 
 
@@ -360,14 +400,16 @@ def _sh_ohne_werkzeuge(tmp_path, *, common="", env_extra=None):
         '. "$0"'
     )
     return subprocess.run([SH, "-c", skript, HOOK.as_posix()], cwd=tmp_path, env=env,
-                          capture_output=True, text=True, timeout=TEST_TIMEOUT)
+                          input="", capture_output=True, text=True, timeout=TEST_TIMEOUT,
+                          **verborgen_kwargs())
 
 
 def test_sh_ohne_git_und_ohne_naht_kein_streufile(tmp_path):
     """Runde 2: kein `./einordnung...` im cwd, wenn der Hauptordner unbekannt ist."""
     p = _sh_ohne_werkzeuge(tmp_path)
     assert p.returncode == 0, p.stderr
-    assert p.stdout == ""
+    # #5640: kein Streufile, aber fehlendes Python muss laut gemeldet werden.
+    assert "Aktion laeuft durch" in _laut(p.stdout)
     assert not (tmp_path / "einordnung_waechter_protokoll.jsonl").exists()
 
 
@@ -375,6 +417,8 @@ def test_sh_relatives_git_ergebnis_kein_streufile(tmp_path):
     """Altes Git ohne --path-format=absolute liefert ".git": nie ins cwd schreiben."""
     p = _sh_ohne_werkzeuge(tmp_path, common=".git")
     assert p.returncode == 0, p.stderr
+    # #5640: relativer Log-Ort aendert nichts an der Pflicht zur lauten Meldung.
+    assert "Aktion laeuft durch" in _laut(p.stdout)
     assert not (tmp_path / "einordnung_waechter_protokoll.jsonl").exists()
 
 
@@ -385,6 +429,8 @@ def test_sh_rueckfall_nutzt_git_common_dir(tmp_path):
     (main / ".git").mkdir(parents=True)
     p = _sh_ohne_werkzeuge(tmp_path, common=(main / ".git").as_posix())
     assert p.returncode == 0, p.stderr
+    # #5640: Protokoll allein reicht nicht; stdout muss den Ausfall melden.
+    assert "Aktion laeuft durch" in _laut(p.stdout)
     zeilen = (main / "einordnung_waechter_protokoll.jsonl").read_text(encoding="utf-8").splitlines()
     assert json.loads(zeilen[-1]) == {"zeit": "2026-01-01T00:00:00Z",
                                       "urteil": "absturz", "grund": "python-fehlt"}
@@ -396,6 +442,8 @@ def test_sh_rueckfall_projektordner(tmp_path):
     projekt.mkdir()
     p = _sh_ohne_werkzeuge(tmp_path, env_extra={"CLAUDE_PROJECT_DIR": str(projekt)})
     assert p.returncode == 0, p.stderr
+    # #5640: auch mit Projekt-Log bleibt lauter Durchlass verpflichtend.
+    assert "Aktion laeuft durch" in _laut(p.stdout)
     assert (projekt / "einordnung_waechter_protokoll.jsonl").is_file()
     assert not (tmp_path / "einordnung_waechter_protokoll.jsonl").exists()
 
@@ -602,10 +650,14 @@ def test_rb_e11_loeschwoerter_sperren(tmp_path, werkzeug, command):
 
 
 def test_rb_e11_zerleger_fehler_laesst_durch(tmp_path):
-    # Belegtes Restrisiko (Fund B): unbekannte Editor-Option -> ValueError, der ganze Befehl wird nicht geprueft.
+    # #5640 Runde 4: Editor-Luecke darf das sichere Loesch-Urteil des
+    # gesunden Weges nicht aufheben; kein Ersatz durch den Ausfall-Notfilter.
     e, _, _ = _lauf(tmp_path, eingabe={"command": "sed -n --foo 1p x; rm scripts/einordnung.py"})
-    assert e["urteil"] == "absturz" and e["grund"].startswith("ValueError @ ")
-    assert "ausgabe" not in e
+    assert e["urteil"] == "hans_jetzt" and e["treffer"] == ["loeschen"]
+    assert e["lage"]["lesefehler"] == "Editor-Option unbekannt"
+    assert e["lage"]["sperre"] == "gesperrt"
+    assert "ausgefallen" not in e["ausgabe"]["permissionDecisionReason"]
+    assert "Löschen" in e["ausgabe"]["permissionDecisionReason"]
 
 
 def test_rb_e11_absturz_und_luecke_sperren_nie(tmp_path):
@@ -613,7 +665,10 @@ def test_rb_e11_absturz_und_luecke_sperren_nie(tmp_path):
     regel.write_text("kein JSON", encoding="utf-8")
     e, _, _ = _lauf(tmp_path, eingabe={"command": "rm scripts/einordnung.py"},
                     env_extra={"KS_EINORDNUNG_REGELN": str(regel)})
-    assert e["urteil"] == "absturz" and "ausgabe" not in e
+    # #5640: Absturz mit Loeschwort sperrt jetzt; gesunde Schema-Luecke bleibt offen.
+    assert e["urteil"] == "absturz"
+    assert "ausgefallen" in e["ausgabe"]["permissionDecisionReason"]
+    assert "gesperrt" in e["ausgabe"]["permissionDecisionReason"]
     e, _, _ = _lauf(tmp_path, eingabe={})
     assert e["lage"]["lesefehler"] and e["lage"]["sperre"] is None and "ausgabe" not in e
 
