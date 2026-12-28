@@ -1913,6 +1913,39 @@ def test_pruefe_dienst_liest_nur(tmp_path, monkeypatch, zustand, pids):
     assert len(calls) <= 2
 
 
+def test_langsame_dienst_abfrage_sperrt_nicht(tmp_path, monkeypatch):
+    """Fehler: 2-s-CIM-Grenze sperrt einen korrekt eingestellten Dienst.
+
+    Nachbar test_pruefe_dienst_laesst_langsame_abfrage_durch prueft pruefe_dienst,
+    nicht den Schreibschutz schritt_aktiv. Keine echte CIM-/Langfuse-API-Probe.
+    V8: Produktaenderung laut Auftrag, bestehendes 30-s-Budget; keine Testfrist
+    wird erhoeht. V3/H2: nur die Prozessgrenze simuliert Dauer, kein Schlafen.
+    """
+    import json
+    from datetime import datetime, timezone
+    config = tmp_path / 'collector.yaml'
+    config.write_text('processors:\n  transform/sitzungs_usage: {}\nservice:\n'
+                      '  pipelines:\n    traces/langfuse:\n'
+                      '      processors: [transform/sitzungs_usage]\n', encoding='utf-8')
+    start = datetime.fromtimestamp(config.stat().st_mtime + 1, timezone.utc).isoformat()
+    aufrufe = []
+
+    def run(argv, **kwargs):
+        aufrufe.append(kwargs)
+        # Deterministische Fremdprozess-Grenze: drei Sekunden bis zur Antwort.
+        if kwargs['timeout'] < 3.0:
+            raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+        return types.SimpleNamespace(returncode=0, stdout=json.dumps({
+            'CommandLine': f'otelcol-contrib.exe --config "{config}"', 'Start': start}))
+
+    monkeypatch.setattr(oc, 'os', types.SimpleNamespace(**{**vars(os), 'name': 'nt'}))
+    monkeypatch.setattr(oc.subprocess, 'run', run)
+    assert oc.schritt_aktiv('transform/sitzungs_usage') is True
+    assert len(aufrufe) == 1
+    assert aufrufe[0]['timeout'] == oc.DIENST_PRUEF_TIMEOUT_S == 30.0
+    assert oc.PS_TIMEOUT == 2.0
+
+
 def test_pruefe_dienst_laesst_langsame_abfrage_durch(tmp_path, monkeypatch):
     """Faengt echten Prozess-Timeout; nicht Abfragen ueber 30 s unter Last.
 
