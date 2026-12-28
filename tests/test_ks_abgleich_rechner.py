@@ -887,9 +887,9 @@ def test_fragen_aus_soll():
     soll, fehler = kar.lade_soll()
     assert fehler == []
     fragen, vorab = kar.fragen_aus_soll(soll, "hans02")
-    # RV-6: zwei Verbund-Programme und rollenabhaengige Routine-Mengen, weiterhin exakt.
-    assert fragen["programme"] == ["Git.Git", "GitHub.cli", "Python.Python.3.12", "OpenJS.NodeJS.LTS", "Gitleaks.Gitleaks",
-                                   "StablyAI.Orca", "Tailscale.Tailscale"]
+    # RV-5-W1: Node im Verbund, Claude Code in grund; weiterhin exakt.
+    assert fragen["programme"] == ["Git.Git", "GitHub.cli", "Python.Python.3.12", "Gitleaks.Gitleaks", "Anthropic.ClaudeCode",
+                                   "StablyAI.Orca", "Tailscale.Tailscale", "OpenJS.NodeJS.LTS"]
     assert fragen["aufgaben"][:2] == ["KS-Herzschlag-Anmeldung", "KS_windows_exporter"]
     assert fragen["aufgaben"] == [
         "KS-Herzschlag-Anmeldung", "KS_windows_exporter", "KS_lastwaechter", "KS_wartezeit",
