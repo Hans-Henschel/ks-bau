@@ -135,17 +135,24 @@ def _zeit(text):
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
 
 
-def sammle(laeufe, workflow, gh=_gh):
-    """Je abgeschlossenem Lauf: Wartezeit und Dauer der Prueffreihe, Pruefungen aus dem Job-Log."""
+def sammle(laeufe, workflow, gh=_gh, leer=None):
+    """Je abgeschlossenem Lauf: Wartezeit und Dauer der Prueffreihe, Pruefungen aus dem Job-Log.
+    Jeder abgeschlossene Lauf ohne verwertbare Pruefzeilen (abgebrochen, uebersprungen, kein Pruef-Job, keine
+    Pruefzeilen im Log) bleibt aus der Auswertung; seine Kennung geht in die Liste `leer`."""
     antwort = json.loads(gh(["repos/{owner}/{repo}/actions/workflows/%s/runs?status=completed&per_page=%d"
                              % (workflow, laeufe)]))
     ergebnisse = []
     for lauf in antwort.get("workflow_runs", [])[:laeufe]:
         jobs = json.loads(gh(["repos/{owner}/{repo}/actions/runs/%s/jobs?per_page=100" % lauf["id"]]))["jobs"]
-        test = next((j for j in jobs if j["name"] == "ks-vortest-test" and j.get("conclusion") in ("success", "failure")), None)
-        if test is None:
+        # Mit `ks-vortest-test` (kalter-stern) ist `ks-vortest` nur der Ergebnis-Job; sonst prueft er selbst (ks-bau).
+        pruefjob = "ks-vortest-test" if any(j["name"] == "ks-vortest-test" for j in jobs) else "ks-vortest"
+        test = next((j for j in jobs if j["name"] == pruefjob and j.get("conclusion") in ("success", "failure")), None)
+        pruefungen = [] if test is None else lies_pruefungen(
+            gh(["repos/{owner}/{repo}/actions/jobs/%s/logs" % test["id"]]))
+        if not pruefungen:
+            if leer is not None:
+                leer.append(lauf["id"])
             continue
-        pruefungen = lies_pruefungen(gh(["repos/{owner}/{repo}/actions/jobs/%s/logs" % test["id"]]))
         ergebnisse.append({
             "lauf": lauf["id"], "ergebnis": test["conclusion"], "runner": test.get("runner_name"),
             "wartezeit_s": (_zeit(test["started_at"]) - _zeit(test["created_at"])).total_seconds(),
@@ -155,16 +162,17 @@ def sammle(laeufe, workflow, gh=_gh):
     return ergebnisse
 
 
-def auswerten(ergebnisse):
+def auswerten(ergebnisse, uebersprungen=0):
     """Zeilen der Auswertung: Median der Summe, je Pruefung Median/Maximum, Wartezeit."""
+    hinweis = ["Ohne verwertbare Pruefzeilen uebersprungen: %d" % uebersprungen] if uebersprungen else []
     if not ergebnisse:
-        return ["keine auswertbaren Laeufe (Job `ks-vortest-test` abgeschlossen)"]
+        return ["keine auswertbaren Laeufe (Job `ks-vortest-test` bzw. `ks-vortest` abgeschlossen)", *hinweis]
     je = {}
     for e in ergebnisse:
         for _id, name, _erg, s in e["pruefungen"]:
             if s is not None:
                 je.setdefault(name + (" (Ausloeser)" if _id in AUSLOESER_PRUEFER else ""), []).append(s)
-    zeilen = ["Laeufe: %d" % len(ergebnisse),
+    zeilen = ["Laeufe: %d" % len(ergebnisse), *hinweis,
               "Summe der Pruefschritte: Median %.2f s, Maximum %.2f s (Grenze %d s)" % (
                   statistics.median(e["summe_s"] for e in ergebnisse), max(e["summe_s"] for e in ergebnisse), GRENZE_S),
               "Wartezeit des Jobs (started_at - created_at): Median %.1f s, Maximum %.1f s" % (
@@ -181,12 +189,13 @@ def auswerten(ergebnisse):
 
 
 def cmd_zeiten(laeufe, workflow):
+    leer = []
     try:
-        ergebnisse = sammle(laeufe, workflow)
+        ergebnisse = sammle(laeufe, workflow, leer=leer)
     except (RuntimeError, ValueError, KeyError) as exc:
         print("vortest_zeiten: %s" % exc, file=sys.stderr)
         return 1
-    print("\n".join(auswerten(ergebnisse)))
+    print("\n".join(auswerten(ergebnisse, len(leer))))
     return 0
 
 

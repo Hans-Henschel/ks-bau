@@ -1041,6 +1041,11 @@ def pruefe(bereich):
     uebergangen = 0
     try:
         ausnahmen = lies_ausnahmen(bereich)
+        # Ohne `reset --soft <Basis>` ist der Index leer und die Pruefung laese nichts: nicht gruen melden.
+        if not _git("diff", "--cached", "--name-only") and _git("--no-optional-locks", "diff", "--name-only", bereich):
+            basis = bereich.split("..")[0]
+            return 1, [_ascii(f"ROT (nicht pruefbar): nichts vorgemerkt, der Bereich {bereich} hat aber "
+                              f"Aenderungen. Abhilfe: `git reset --soft {basis}`.")]
         eintraege = lies_dateien()
         umzug = _Umzug(eintraege)
         for status, alt, neu in eintraege:

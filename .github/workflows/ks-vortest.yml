@@ -1,0 +1,211 @@
+# ks-bau: kurze Pruefreihe (Vortest) am Antrag (SYS-FIXDIENST-01 L1, Ticket #5809). Die Reihe sind die Haken der
+# Stufe manual in .pre-commit-config.yaml. Die volle Testreihe laeuft erst im Pruefzweig der Warteschlange
+# (ks-bau-pruefung.yml), dort laeuft dieser Ablauf nicht; Fork-Antraege bekommen keinen Lauf (sie kommen auch nicht
+# in die Schlange). Der Vortest ist noch keine Bedingung der Warteschlange: ein roter Lauf zeigt den Fehler am Antrag,
+# haelt aber nichts an.
+# Feste Regel: tests/test_ks_bau_pruefweg.py.
+#
+# Werte (Wert | Quelle | Folge):
+# - Rechner KS_RUNNER_VORTEST, sonst KS_RUNNER, sonst windows-latest | Repo-Variablen, Plan L1 | eigene Rechner nur,
+#   solange eine der Variablen gesetzt ist; sonst GitHub-Rechner (Speicher dafuer: ks-cache-main.yml).
+# - Python 3.12.10, pre-commit 4.7.0 | ks-bau-pruefung.yml | andere Version: rot.
+# - Pakete requirements-ci-hosted.txt | nur GitHub-Rechner; eigene Rechner nutzen ihr KS_TEST_PYTHON | nicht
+#   installierbar: rot.
+# - gitleaks v8.30.1 + SHA256 | ks-bau-pruefung.yml | falsche Summe: rot.
+# - Textfile-Ordner C:\prometheus\textfile | ks-bau-pruefung.yml | nur eigene Rechner: Erfassung der Testlast.
+# - keine Job-Stoppuhr | Regel Lebenszeichen vor Stoppuhr, kein Haenger belegt | ein Haenger haelt einen Rechner bis
+#   zum naechsten Push (cancel-in-progress) oder Abbruch.
+# - Dauer auf GitHub-Rechnern, Lauf 52275774747 am eigenen Antrag | ohne Speicher 3 min 58 s, mit Speicher 2 min 28 s
+#   (je ein Lauf), Pruefschritte 8,2 und 14,7 s; Probe davor rund 9,5 min | Speicher: ks-cache-main.yml.
+# - mit vortest-bestand | Lauf 52280041075 auf GitHub | Pruefschritte 21,11 s, davon bestand 10,89 s.
+# - Summe der Pruefschritte <= 60 s | vortest_zeiten.GRENZE_S | Ueberschreitung ist ein Hinweis, kein Rot.
+name: ks-vortest
+
+on:
+  pull_request:
+    branches: [main]
+    # Ohne ready_for_review: der Vortest laeuft schon am Entwurf. `landen` schiebt den Zweig und setzt danach auf
+    # bereit; ein zweiter Lauf braeche den ersten ab (cancel-in-progress), und `landen` liest den Abbruch als rot.
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ks-vortest-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ks-vortest:
+    name: ks-vortest
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'mergify/merge-queue/') }}
+    runs-on: ${{ fromJSON(vars.KS_RUNNER_VORTEST || vars.KS_RUNNER || '"windows-latest"') }}
+    env:
+      PYTHONUTF8: "1"
+      GIT_TERMINAL_PROMPT: "0"
+      GIT_EDITOR: "true"
+      # Test-Commits brauchen eine Identitaet, ohne Dienst- oder Systemkonfiguration zu aendern.
+      GIT_AUTHOR_NAME: "ks-runner"
+      GIT_AUTHOR_EMAIL: "ks-runner@example.invalid"
+      GIT_COMMITTER_NAME: "ks-runner"
+      GIT_COMMITTER_EMAIL: "ks-runner@example.invalid"
+      KOPF_SHA: ${{ github.event.pull_request.head.sha }}
+    defaults:
+      run:
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+    steps:
+      - name: Checkout (voller Verlauf, Antrags-Kopf)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+          clean: true
+
+      - name: Python 3.12.10
+        id: py
+        if: runner.environment == 'github-hosted'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          cache: pip
+          cache-dependency-path: requirements-ci-hosted.txt
+
+      - name: Umgebung GitHub-Rechner (venv, Pakete, PATH, Temp)
+        if: runner.environment == 'github-hosted'
+        env:
+          PY: ${{ steps.py.outputs.python-path }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $venv = Join-Path $env:RUNNER_TEMP 'ks-venv'
+          & $env:PY -m venv $venv
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::venv nicht anlegbar"; exit 1 }
+          $venvPy = Join-Path $venv 'Scripts\python.exe'
+          & $venvPy -m pip install -r requirements-ci-hosted.txt
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Pakete nicht installierbar (keine Ersatz-Pins)"; exit 1 }
+          $gitUsr = 'C:\Program Files\Git\usr\bin'
+          if (-not (Test-Path -LiteralPath $gitUsr)) { Write-Host "::error::Git-usr\bin fehlt ($gitUsr)"; exit 1 }
+          New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Temp\opencode" | Out-Null
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "KS_PY=$venvPy`n")
+          # GITHUB_PATH steht vor dem PATH aus GITHUB_ENV: so findet ein nacktes `python` das venv.
+          [IO.File]::AppendAllText($env:GITHUB_PATH, "$((Split-Path -Parent $venvPy))`n")
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "PATH=$env:PATH;$gitUsr`n")
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n")
+
+      # Wie der Schritt gleichen Namens in ks-bau-pruefung.yml: Python ist das venv des Runners, kein pip-Lauf.
+      - name: Umgebung eigener Rechner (git, Python, PATH, Temp)
+        if: runner.environment != 'github-hosted'
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $fehler = @()
+          $git = Get-Command git -ErrorAction SilentlyContinue
+          if ($git) { Write-Host "git      : $($git.Source) -> $(git --version)" } else { $fehler += "git nicht im PATH des Dienstes" }
+          $kandidaten = @($env:KS_TEST_PYTHON, 'C:\Program Files\Python312\python.exe')
+          $imPath = Get-Command python -ErrorAction SilentlyContinue
+          if ($imPath -and $imPath.Source -notmatch 'WindowsApps') { $kandidaten += $imPath.Source }
+          $py = $kandidaten | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+          $pfadVorn = ''
+          if (-not $py) { $fehler += "Kein Python fuer den Dienst-Benutzer (KS_TEST_PYTHON fehlt)" } else {
+            $ver = (& $py -c "import sys;print('%d.%d.%d' % sys.version_info[:3])").Trim()
+            Write-Host "python   : $py -> $ver"
+            if ($ver -cne '3.12.10') { $fehler += "Python $ver gefunden, erwartet 3.12.10 (gleiche Version wie gehostet)" }
+            [IO.File]::AppendAllText($env:GITHUB_ENV, "KS_PY=$py`n")
+            $pfadVorn = (Split-Path -Parent $py) + ';'
+          }
+          $gitUsr = 'C:\Program Files\Git\usr\bin'
+          if (-not (Test-Path -LiteralPath $gitUsr)) { $fehler += "Git-usr\bin fehlt ($gitUsr)" } else {
+            [IO.File]::AppendAllText($env:GITHUB_ENV, "PATH=$pfadVorn$env:PATH;$gitUsr`n")
+            # shell: bash sucht der Runner nur ueber GITHUB_PATH; Git\bin enthaelt nur bash, sh und git.
+            $gitBin = 'C:\Program Files\Git\bin'
+            if (Test-Path -LiteralPath (Join-Path $gitBin 'bash.exe')) { [IO.File]::AppendAllText($env:GITHUB_PATH, "$gitBin`n") } else { $fehler += "bash fehlt ($gitBin)" }
+          }
+          New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Temp\opencode" | Out-Null
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "TEMP=$env:RUNNER_TEMP`nTMP=$env:RUNNER_TEMP`n")
+          if ($fehler.Count -gt 0) { $fehler | ForEach-Object { Write-Host "::error::Umgebung: $_" }; exit 1 }
+          Write-Host "Umgebung eigener Rechner ok."
+
+      # Die Haken rufen `python` aus dem PATH (`language: system`): es muss das venv-Python mit PyYAML sein.
+      - name: Projekt-Python pruefen
+        if: runner.environment == 'github-hosted'
+        run: |
+          $py = (Get-Command python -ErrorAction Stop).Source
+          Write-Host "python im PATH: $py (KS_PY: $env:KS_PY)"
+          if ($py -ne $env:KS_PY) { Write-Host "::error::python im PATH ist nicht das venv-Python (KS_PY)"; exit 1 }
+          & $py -c "import yaml"
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::PyYAML fehlt im venv-Python"; exit 1 }
+          exit 0
+
+      - name: pre-commit-Cache GitHub-Rechner
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\pre-commit
+          key: pre-commit-${{ runner.os }}-py3.12.10-${{ hashFiles('.pre-commit-config.yaml') }}
+
+      # HEAD = Abzweig-Basis, Index = Kopf: Secret-Datei-Schutz, Schrumpf-Pruefung und Fenster-Verbot lesen den Index.
+      # Dazu die lokale Ref `main`. Kein Rueckfall: fehlt origin/main oder die Abzweig-Basis, ist der Job rot.
+      - name: Index herstellen
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::git fetch origin main gescheitert (Job rot)"; exit 1 }
+          git branch --force main origin/main
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::git branch --force main origin/main gescheitert (Job rot)"; exit 1 }
+          $base = (git merge-base origin/main $env:KOPF_SHA)
+          if ($LASTEXITCODE -ne 0 -or -not $base) { Write-Host "::error::merge-base(origin/main, $env:KOPF_SHA) nicht bestimmbar (Job rot)"; exit 1 }
+          $base = "$base".Trim()
+          Write-Host "Vortest-Bereich: merge-base $base .. $env:KOPF_SHA"
+          git reset --soft $base
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::git reset --soft $base gescheitert (Job rot)"; exit 1 }
+
+      - name: gitleaks v8.30.1 laden und Pruefsumme pruefen
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $v = '8.30.1'
+          $sha256 = 'd29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e'
+          $zip = Join-Path $env:RUNNER_TEMP "gitleaks_${v}_windows_x64.zip"
+          $ziel = Join-Path $env:RUNNER_TEMP 'gitleaks'
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/gitleaks/gitleaks/releases/download/v$v/gitleaks_${v}_windows_x64.zip" -OutFile $zip -ErrorAction Stop
+          $ist = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          if ($ist -ne $sha256) { Write-Host "::error::gitleaks-Pruefsumme falsch: $ist (erwartet $sha256)"; exit 1 }
+          Expand-Archive -LiteralPath $zip -DestinationPath $ziel -Force -ErrorAction Stop
+          $exe = Join-Path $ziel 'gitleaks.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { Write-Host "::error::gitleaks.exe fehlt im Archiv"; exit 1 }
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "KS_GITLEAKS=$exe`n")
+
+      - name: Erzeugnisse bereitstellen
+        run: |
+          & $env:KS_PY -X utf8 -c "import sys; sys.path.insert(0,'scripts'); import regeln_index; regeln_index.stelle_erzeugnisse_bereit()"
+          exit $LASTEXITCODE
+
+      # Alle Haken laufen, auch nach einem roten; `-v` weist die Dauer je Haken aus. Eigener Rechner: Rechte-Probe
+      # (nur Logbefund) und Reihe ueber den Einlass der Testlast-Erfassung.
+      - name: Pruefreihe ausfuehren
+        id: reihe
+        env:
+          KS_RECHNER: ${{ runner.environment }}
+          TEIL: vortest
+          KS_TESTBAUM_RUNNER: ${{ runner.name }}
+          KS_TOR_TEXTFILE_DIR: C:\prometheus\textfile
+        run: |
+          $ver = (& $env:KS_PY -m pre_commit --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $ver -cne 'pre-commit 4.7.0') { Write-Host "::error::pre-commit 4.7.0 fehlt (gefunden: '$ver')"; exit 1 }
+          $log = Join-Path $env:RUNNER_TEMP 'vortest-pruefreihe.txt'
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText($log, '', $utf8)
+          if ($env:KS_RECHNER -cne 'github-hosted') {
+            # Cache zwischen Laeufen im Werkzeug-Cache des Runners.
+            $env:PRE_COMMIT_HOME = Join-Path $env:RUNNER_TOOL_CACHE 'pre-commit'
+            & $env:KS_PY -X utf8 scripts/startkoordination.py rechteprobe
+            & $env:KS_PY -X utf8 scripts/testlast_erfassung.py --runner $env:KS_TESTBAUM_RUNNER --textfile-dir $env:KS_TOR_TEXTFILE_DIR -- -X utf8 -m pre_commit run --hook-stage manual --from-ref origin/main --to-ref $env:KOPF_SHA -v | ForEach-Object { Write-Host $_; [IO.File]::AppendAllText($log, "$_`n", $utf8) }
+          } else {
+            # Ordner des Schritts "pre-commit-Cache GitHub-Rechner".
+            $env:PRE_COMMIT_HOME = Join-Path $env:RUNNER_TEMP 'pre-commit'
+            & $env:KS_PY -X utf8 -m pre_commit run --hook-stage manual --from-ref origin/main --to-ref $env:KOPF_SHA -v | ForEach-Object { Write-Host $_; [IO.File]::AppendAllText($log, "$_`n", $utf8) }
+          }
+          exit $LASTEXITCODE
+
+      - name: Sekunden je Pruefung
+        if: ${{ always() && steps.reihe.conclusion != 'skipped' }}
+        run: |
+          & $env:KS_PY -X utf8 scripts/vortest_zeiten.py summe --log (Join-Path $env:RUNNER_TEMP 'vortest-pruefreihe.txt')
+          exit $LASTEXITCODE
