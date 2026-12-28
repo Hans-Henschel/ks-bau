@@ -807,6 +807,44 @@ def test_langfuse_zahlen_aus_antwort(lf_g):
         assert d['zahlen'][key]['daten'] == lf_g.probe[key]['daten']
 
 
+def test_kostenkacheln_lassen_sitzungs_pakete_aus(lf_g, monkeypatch):
+    """Faengt springende Kosten-Kacheln durch nachgetragene Sitzungs-Pakete.
+    Nachbar test_langfuse_zahlen_aus_antwort prueft nur Antworten ohne Pakete.
+    Grenze: echter Quellen-/Kachelpfad, nicht die Langfuse-Filter-Schnittstelle.
+    Rueckverfolgung: BAUPLAN_SYS-MODELLWAHL-NEU-01.md, Messen (W-MW-1),
+    Ebene B: „nichts Altes wird umgedeutet“.
+    """
+    vorher = cq.langfuse(jetzt=lf_g.jetzt)
+    lf_g.queries.clear()
+    ausschluss = dict(column='name', operator='does not contain',
+                      value='cli_adapter.sitzung', type='string')
+    kostenabfragen = []
+
+    def mit_paket(methode, pfad, params):
+        q = json.loads(params['query'])
+        antwort = lf_g.anfrage(methode, pfad, params)
+        if q['view'] == 'observations' and any(m['measure'] == 'totalCost' for m in q['metrics']):
+            kostenabfragen.append(q)
+            if ausschluss not in q['filters']:
+                for zeile in antwort['data']:
+                    zeile['sum_totalCost'] += 123.45  # erfundener Sitzungs-Verbrauch
+        return antwort
+
+    monkeypatch.setattr(lf_g.sb, '_anfrage', mit_paket)
+    nachher = cq.langfuse(jetzt=lf_g.jetzt)
+    for key in ('kosten_je_tag_14d', 'kosten_je_modell_7d', 'gesamtkosten_7d',
+                'kosten_je_tagkombination_7d'):
+        assert nachher['zahlen'][key] == vorher['zahlen'][key]
+    for key in ('ke_woche', 'lf0', 'ke_modelle', 'lf1'):
+        assert nachher['kacheln'][key] == vorher['kacheln'][key]
+    assert len(kostenabfragen) == 4
+    assert all(q['filters'] == [ausschluss] for q in kostenabfragen)
+    urteile = next(q for q in lf_g.queries if q['view'] == 'scores-categorical')
+    assert urteile['filters'] == [dict(column='name', operator='=',
+                                      value='pruef_urteil', type='string')]
+    assert len(lf_g.queries) == 10  # keine zusaetzliche Abfrage
+
+
 def test_nogo_quote_rechnung(lf_g):
     # W10: Kennung verschoben; Nenner unverändert, Ausfälle nun eigene Zeile.
     k = cq.langfuse(jetzt=lf_g.jetzt)['kacheln']['ke_nein']

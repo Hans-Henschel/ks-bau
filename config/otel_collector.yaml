@@ -294,8 +294,8 @@ processors:
   transform/sitzungs_usage:
     error_mode: ignore
     trace_statements:
-      - set(span.attributes["langfuse.observation.usage_details"], span.attributes["langsmith.metadata.ks_sitzungs_usage"]) where span.name == "cli_adapter.verbrauch" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "sitzung" and span.attributes["langsmith.metadata.ks_sitzungs_usage"] != nil
-      - set(span.attributes["langfuse.observation.cost_details"], span.attributes["langsmith.metadata.ks_sitzungs_kosten"]) where span.name == "cli_adapter.verbrauch" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "sitzung" and span.attributes["langsmith.metadata.ks_sitzungs_kosten"] != nil
+      - set(span.attributes["langfuse.observation.usage_details"], span.attributes["langsmith.metadata.ks_sitzungs_usage"]) where span.name == "cli_adapter.sitzung" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "sitzung" and span.attributes["langsmith.metadata.ks_sitzungs_usage"] != nil
+      - set(span.attributes["langfuse.observation.cost_details"], span.attributes["langsmith.metadata.ks_sitzungs_kosten"]) where span.name == "cli_adapter.sitzung" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "sitzung" and span.attributes["langsmith.metadata.ks_sitzungs_kosten"] != nil
 
   transform/pi_cache:
     error_mode: ignore

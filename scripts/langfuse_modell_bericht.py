@@ -367,6 +367,10 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
         s = sitzungen.setdefault((modell, rolle), dict(
             modell=modell, rolle=rolle, pakete=0, nachrichten=0,
             kosten_usd=None, export_fehler=0))
+        out = ausgabe_von(h)
+        if out and out.get("run_status") == "run_error":
+            s["export_fehler"] += 1
+            continue
         s["pakete"] += 1
         try:
             n = int(_meta(h)["verbrauch_nachrichten"])
@@ -380,8 +384,6 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
         if kosten_lesen and h.get("traceId") in kosten:
             preis = kosten[h["traceId"]]
             s["kosten_usd"] = preis if s["kosten_usd"] is None else s["kosten_usd"] + preis
-        out = ausgabe_von(h)
-        s["export_fehler"] += bool(out and out.get("run_status") == "run_error")
     huellen = [h for h in huellen if h["id"] not in sitzungs_ids]
     im_fenster = im_fenster - sitzungs_ids
     # fund_einordnung hat bewusst keinen Huelle-Anker (Quelle im Kommentar).
