@@ -281,6 +281,10 @@ def welt(tmp_path, monkeypatch):
         monkeypatch.delenv(name)
     monkeypatch.setenv('KS_SYSTEM_ORT', str(w.ort))
     monkeypatch.setenv('LOCALAPPDATA', str(w.local))
+    w.daten = tmp_path / 'cockpit/assets/daten'
+    w.daten.mkdir(parents=True)
+    (w.daten / 'tickets.json').write_text(json.dumps(dict(zustand='ok', daten={})), encoding='utf-8')
+    monkeypatch.setenv('KS_COCKPIT_ORDNER', str(w.daten.parent.parent))
     # Das Skript liegt in der Kopie: so leitet es sie aus __file__ ab.
     ziel = w.kopie / 'scripts/cockpit_umstellen.py'
     shutil.copyfile(quelle, ziel)
@@ -289,6 +293,9 @@ def welt(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, spec.name, modul)
     spec.loader.exec_module(modul)
     w.ergebnis_echt = modul.aufgabe_ergebnis
+    w.info_echt = modul._aufgabe_info
+    monkeypatch.setattr(modul, '_aufgabe_info', lambda name: dict(
+        start=w.startzeiten[name], laeuft=name in w.laeufe, exit=w.exit.get(name, 0)))
     for naht in ('schtasks', 'prozessliste', 'warten', 'uhr',
                  'aufgabe_startzeit', 'aufgabe_ergebnis', 'git'):
         monkeypatch.setattr(modul, naht, getattr(w, naht))
@@ -328,6 +335,108 @@ def _lauf(welt, capsys, *argv):
 def _wie_vorher(welt, vorher):
     assert welt.stand() == vorher
     assert all(aktiv for _, aktiv in welt.stand().values())
+
+
+def test_index_datei_ist_keine_quellenhuelle(welt, capsys):
+    (welt.daten / 'index.json').write_text(json.dumps(dict(schema=1, quellen=['tickets'],
+        sammler_lauf_um='2026-12-28T10:00:00Z')), encoding='utf-8')
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    assert 'Quellen ok: 1' in text
+    assert welt.stand() == welt.neu()
+
+
+def test_tafel_aussetzer_rollt_nicht_zurueck(welt, capsys):
+    welt.exit[NAMEN[1]] = 1
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    assert welt.stand() == welt.neu()
+    assert 'exit=1' in text and 'Aussetzer' in text
+    assert len(welt.stellen('create', NAMEN[0])) == 1
+
+
+@pytest.mark.parametrize('zustand', ['ausgefallen', 'ungueltig', 'fehlt'])
+@pytest.mark.parametrize('beim_aktivieren', [False, True])
+def test_quelle_faellt_nach_umstellung_aus(welt, capsys, monkeypatch, zustand, beim_aktivieren):
+    original = welt.modul.aufgabe_ergebnis
+    planer = welt.modul.schtasks
+    def ausfall():
+        p = welt.daten / 'tickets.json'
+        if zustand == 'fehlt':
+            p.unlink(missing_ok=True)
+        else:
+            p.write_text(json.dumps(dict(zustand=zustand, daten=None)), encoding='utf-8')
+    def ergebnis(name, nach=None):
+        code = original(name, nach)
+        if name == NAMEN[0] and code == 0 and not beim_aktivieren:
+            ausfall()
+        return code
+    def schtasks(args):
+        result = planer(args)
+        if beim_aktivieren and '/enable' in args:
+            ausfall()  # Planmaessiger Takt darf sofort nach Aktivierung enden.
+        return result
+    monkeypatch.setattr(welt.modul, 'schtasks', schtasks)
+    monkeypatch.setattr(welt.modul, 'aufgabe_ergebnis', ergebnis)
+    rc, text = _lauf(welt, capsys)
+    assert rc != 0, text
+    _wie_vorher(welt, welt.alt)
+    assert 'tickets' in text
+
+
+@pytest.mark.parametrize('fremdstart', [False, True])
+def test_start_waehrend_eigener_takt_laeuft(welt, capsys, monkeypatch, fremdstart):
+    original = welt.modul.schtasks
+    info = welt.modul._aufgabe_info
+    abfragen = 0
+    def zustand(name):
+        nonlocal abfragen
+        if name == NAMEN[0] and welt.stellen('enable', name) and not welt.stellen('run', name):
+            abfragen += 1
+            if abfragen <= 2:
+                if fremdstart:
+                    welt.startzeiten[name] = 2
+                    welt.gestartet.add(name)
+                return dict(start=welt.startzeiten[name], laeuft=True, exit=267009)
+        return info(name)
+    def planer(args):
+        if args[0] == '/run' and args[-1] == NAMEN[0]:
+            assert abfragen >= 3, 'run vor Ende der bereits laufenden Instanz'
+        return original(args)
+    monkeypatch.setattr(welt.modul, '_aufgabe_info', zustand)
+    monkeypatch.setattr(welt.modul, 'schtasks', planer)
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    assert welt.stand() == welt.neu()
+    assert len(welt.stellen('run', NAMEN[0])) == (0 if fremdstart else 1)
+
+
+@pytest.mark.parametrize('mit_klammer', [False, True])
+def test_rueckweg_zeile_ist_kopierbar(welt, capsys, monkeypatch, mit_klammer):
+    if mit_klammer:
+        welt.local = welt.local / 'Ordner (alt)'
+        welt.sicherung = welt.local / 'ks-bau/cockpit_umstellung/sicherung'
+        monkeypatch.setenv('LOCALAPPDATA', str(welt.local))
+    original = welt.modul.schtasks
+    def planer(args):
+        if args[0] == '/create':
+            raise RuntimeError('dauerhaft')
+        return original(args)
+    monkeypatch.setattr(welt.modul, 'schtasks', planer)
+    rc, text = _lauf(welt, capsys)
+    assert rc != 0
+    zeilen = [z for z in text.splitlines() if z.startswith('schtasks /create')]
+    assert len(zeilen) == 2
+    assert all(z.endswith(' /f') and ' (stellt' not in z for z in zeilen)
+    assert 'stellt die gesicherte Definition wieder her' in text
+
+
+@pytest.mark.parametrize('papier', ['', '   '])
+def test_vorpruefung_leerer_papier_ort(welt, capsys, monkeypatch, papier):
+    monkeypatch.setenv('KS_PAPIER_ROOT', papier)
+    rc, text = _lauf(welt, capsys, '--pruefen')
+    assert rc == 0, text
+    assert welt.aendernde() == []
 
 
 def test_reihenfolge_und_beleg(welt, capsys):
@@ -446,6 +555,7 @@ def test_altes_ergebnis_zaehlt_nicht(welt, capsys, monkeypatch, startet):
     monkeypatch.setattr(welt.modul, 'schtasks', schtasks)
     monkeypatch.setattr(welt.modul, 'prozessliste', prozesse)
     monkeypatch.setattr(welt.modul, 'aufgabe_ergebnis', welt.ergebnis_echt)
+    monkeypatch.setattr(welt.modul, '_aufgabe_info', welt.info_echt)
     monkeypatch.setattr(welt.modul, '_powershell', powershell)
     monkeypatch.setattr(welt.modul, 'warten', warten)
     rc, text = _lauf(welt, capsys)
@@ -635,8 +745,11 @@ def test_pruefen_aendert_nichts(welt, capsys):
     _wie_vorher(welt, welt.alt)
 
 
-def test_enabled_feld_fehlt_wie_bei_windows(welt, capsys):
-    """Aktiv: kein Enabled; deaktiviert: Enabled=false (echte Windows-Form)."""
+def test_vorher_deaktivierte_aufgabe_wird_aktiv(welt, capsys):
+    """E16-1: explizites Enabled=false vor dem Aufruf, danach beide aktiv."""
+    for a in welt.aufgaben.values():
+        a['aktiv'] = False
+        a['xml'] = a['xml'].replace('</Settings>', '<Enabled>false</Enabled></Settings>')
     rc, text = _lauf(welt, capsys)
     assert rc == 0, text
     assert welt.stand() == welt.neu()
@@ -699,8 +812,9 @@ def test_zurueck_ohne_saubere_kopie(welt, capsys, monkeypatch):
     assert welt.stand() == welt.alt
 
 
-@pytest.mark.parametrize('code', [267009, 267011])
+@pytest.mark.parametrize('code', [267009, 267011, 0x800710E0, 0x800710E0 - 2**32])
 def test_laeuft_code_ist_kein_fehler(welt, monkeypatch, code):
+    monkeypatch.setattr(welt.modul, '_aufgabe_info', welt.info_echt)
     monkeypatch.setattr(welt.modul, '_powershell', lambda _: json.dumps(
         dict(start=2, laeuft=False, exit=code)))
     assert welt.ergebnis_echt(NAMEN[0], 1) is None

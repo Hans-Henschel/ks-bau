@@ -6389,12 +6389,14 @@ E8_SPALTEN = {E8_MUT: ['Datum', 'Ziel', 'Status', 'Quote'], E8_QUAR: ['Art', 'Pf
               E8_DIENSTE: ['Art', 'Name', 'Lage', 'Info']}
 E8_LINKS = ('http://localhost:3000', 'http://localhost:3100', 'http://localhost:3000/d/ks-last-tor',
             'http://localhost:3000/d/ks-langfuse-laeufe',
-            'https://github.com/Hans-Henschel/kalter-stern/actions/workflows/ks-tests-pc.yml',
+            # E16: die Werkzeug-Pruefung lebt in ks-bau, nicht im Stoff-Projekt.
+            'https://github.com/Hans-Henschel/ks-bau/actions/workflows/ks-bau-pruefung.yml',
             'https://github.com/Hans-Henschel/kalter-stern/issues/2618')
 E8_RAM_SATZ = 'Gesamt-RAM: nicht erhoben. Grafana-Panelwerte brauchen Zugangsdaten, keine Schlüssel gelesen.'
 E8_MUT_SATZ = 'Kein Tor, kein Zielwert; ein Δ ist kein Urteil, die Zahlen schwanken zwischen Läufen.'
 E8_MUT_LINK = 'https://github.com/Hans-Henschel/kalter-stern/actions/workflows/ks-mutation-trend.yml'
-E8_CI_LINK = 'https://github.com/Hans-Henschel/kalter-stern/actions/workflows/ks-tests-pc.yml'
+# E16: gleiche Werkzeug-CI auf Start- und Detailseite; Mutation-Link bleibt.
+E8_CI_LINK = 'https://github.com/Hans-Henschel/ks-bau/actions/workflows/ks-bau-pruefung.yml'
 E8_ALT_HUELLE = 'nicht abgerufen: Gruppierung fehlt im alten Datenstand'
 # Zustände: Rohwert -> (Wort, Farbe).
 E8_Z_CI = {'success': ('bestanden', 'ok'), 'failure': ('fehlgeschlagen', 'bad'), 'skipped': ('übersprungen', 'mute'),
