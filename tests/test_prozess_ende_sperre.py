@@ -85,6 +85,7 @@ def urteil(request, module_laden, monkeypatch, tmp_path, capsys):
     "Get-Process python | Stop-Process -Force", "pkill -f python", "sudo killall python",
     "taskkill /PID 4711 /IM python.exe", "gps -Name python | spps",
     "pkill -v python", "killall -v python", "taskkill /F \\\n/IM python.exe",
+    "pkill -PIPE python", "pkill -FPE python", "git status; pkill x",
 ])
 def test_sperrt_direkte_formen(urteil, command):
     erlaubt, grund = urteil(command)
@@ -108,6 +109,13 @@ def test_sperrt_direkte_formen(urteil, command):
     "sed -n 1,20p scripts/x.py", "git diff origin/main",
     "python -m pytest -q tests/test_x.py 2>&1 | tail -5",
     "python <<'PY'\ntaskkill /F /IM python.exe\nPY",
+    "git status;# suche pkill; pkill x", 'pkill -P"$PID"',
+    chr(10).join([
+        "git commit -m \"$(cat <<'EOF'",
+        'Sperrt "cd x && pkill -f python"',
+        "EOF",
+        ')"',
+    ]),
 ])
 def test_laesst_uebliche_befehle_durch(urteil, command):
     erlaubt, grund = urteil(command)

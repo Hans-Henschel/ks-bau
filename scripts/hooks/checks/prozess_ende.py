@@ -5,16 +5,17 @@ Variablen als Befehl, Einsetzungen, Skripte, kombinierte Filter und vorgeschalte
 Programme wie timeout/xargs werden nicht aufgeloest. Ebenso nicht: Klammern und
 Steuerwoerter ((, {, then, do), sudo mit Optionen, Programmpfade in Quotes,
 abgekuerzte oder mit : gebundene PowerShell-Schalter, Aliase kill/ps und
-Get-Process mit weiteren Schaltern. Im Zweifel durchlassen. Zeilen nach << oder
-<<< werden nicht geprueft; Pfadende Backslash + Anfuehrungszeichen in PowerShell
-wird nicht als Quote-Ende erkannt.
+Get-Process mit weiteren Schaltern, Fortsetzung mit Backtick und Zeilenwechsel
+nach der Pipe. Im Zweifel durchlassen. Zeilen nach << oder <<< werden auch in
+Anfuehrungszeichen nicht geprueft; Pfadende Backslash + Anfuehrungszeichen in
+PowerShell wird nicht als Quote-Ende erkannt.
 """
 import re
 
 GRUND = ("Beenden nach Programmnamen ist gesperrt, weil es alle gleichnamigen Programme "
          "des Rechners trifft, auch fremde Laeufe; eigenen Lauf nur ueber seine Nummer "
          "beenden (taskkill /PID <nr> /T /F, Stop-Process -Id <nr>, kill <nr>).")
-_LEX = re.compile(r'''"(?:\\.|[^"\\])*"|'[^']*'|(?<!\S)\#[^\n]*|\\.|<<|\n|2>&1|&>|&&|\|\||[;|&]|.''',
+_LEX = re.compile(r'''"(?:\\.|[^"\\])*"|'[^']*'|(?<![^\s;&|(])\#[^\n]*|\\.|\n|2>&1|&>|&&|\|\||[;|&]|.''',
                   re.DOTALL)
 _ZUWEISUNG = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
@@ -23,13 +24,8 @@ def _teile(command):
     """Ein Durchgang: Quotes/Kommentare maskieren und echte Trenner halten."""
     teile = []
     text = []
-    heredoc = False
     for treffer in _LEX.finditer(command):
         token = treffer.group()
-        if token == "\n" and heredoc:
-            break
-        if token == "<<":
-            heredoc = True
         if token.startswith(('"', "'")):
             text.append("__arg__")
         elif token.startswith("#"):
@@ -55,6 +51,11 @@ def _befehl(text):
 
 def beendet_nach_namen(command: str) -> str | None:
     """Grund bei gelisteter direkter Namens-Beendigung, sonst None; kein IO."""
+    heredoc = command.find("<<")
+    if heredoc != -1:
+        zeilenende = command.find("\n", heredoc)
+        if zeilenende != -1:
+            command = command[:zeilenende]
     teile = _teile(command)
     for index, (text, trenner) in enumerate(teile):
         name, args = _befehl(text)
@@ -81,7 +82,8 @@ def beendet_nach_namen(command: str) -> str | None:
             if name == "killall" and any(arg in {"-l", "--list"} for arg in args):
                 continue
             if name == "pkill" and any(
-                    arg.startswith(("-P", "-g", "-F"))
+                    arg in {"-P", "-g", "-F"}
+                    or re.match(r"^-[Pg](?:[0-9$,]|__arg__)", arg)
                     or arg.split("=", 1)[0] in {"--parent", "--pgroup", "--pidfile"}
                     for arg in args):
                 continue
