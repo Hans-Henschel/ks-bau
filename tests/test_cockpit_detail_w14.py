@@ -346,7 +346,7 @@ def _mit_review_spalte(vorher):
     review = [eintrag for eintrag in re.findall(r'\{[^{}]+\}', heute[0])
               if yaml.safe_load(eintrag)['name'] == 'code-review']
     assert len(review) == 1, 'mo_matrix: Review-Spalte fehlt oder steht mehrfach'
-    assert yaml.safe_load(review[0])['titel'] == 'Review', 'mo_matrix: Review-Titel geändert'
+    assert yaml.safe_load(review[0])['titel'] == 'Rev.', 'mo_matrix: Review-Titel geändert'
     alt = list(re.finditer(muster, vorher))
     assert len(alt) == 1, 'mo_matrix: alter rollen_satz fehlt oder steht mehrfach'
     rollen = yaml.safe_load('[' + alt[0].group(1) + ']')

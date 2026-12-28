@@ -19,6 +19,7 @@ import cockpit_erzeuger as ce
 import cockpit_quellen as cq
 import halte_tafel as ht
 import start_hilfe
+from model_registry import alle_kandidaten as _echte_modell_kandidaten
 
 
 pytestmark = pytest.mark.schwer(
@@ -2263,6 +2264,48 @@ def test_modelle_echte_referenz_mit_kandidaten_attrappe(monkeypatch):
     assert any(r["modell"] == "GPT-6.1 Sol" for r in d["matrix"])
     with pytest.raises(ValueError):
         cq.modell_tabellen("keine Tabellen")
+
+
+def test_modelle_meldet_kartenfehler_als_ungueltige_daten(tmp_path, monkeypatch, capsys):
+    """#5536 / Entscheide-Papier 3a, Nr. 7: Kartenfehler bleiben lesbare Quelldaten.
+
+    Naechster: test_modelle_echte_referenz_mit_kandidaten_attrappe ersetzt
+    die Kandidatensuche; nur hier erreicht ein semantischer Kartenfehler main().
+    Faengt Traceback statt JSON/Exit 0, nicht die Darstellung im Browser.
+    """
+    import model_registry
+    import modellkarte_tabellen
+    import pruefer_rotation
+
+    karte = tmp_path / "docs/referenz/REFERENZ_Modell-Kategorien-v0.md"
+    karte.parent.mkdir(parents=True)
+    karte.write_text(
+        "| basismodell | hersteller | stärke | klein | freigabe |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| Testmodell | Testhersteller | frontier | — | pruefng |\n\n"
+        "| cli | model | basismodell | abstellgleis |\n"
+        "| --- | --- | --- | --- |\n"
+        "| claude | testmodell | Testmodell | — |\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cq, "ROOT", tmp_path)
+    monkeypatch.setattr(modellkarte_tabellen, "_REFERENZ_PFAD", str(karte))
+    monkeypatch.setattr(model_registry, "_KARTENLISTEN", None)
+    # Die autouse-Fixture ersetzt alle_kandidaten; hier den echten Kartenweg pruefen.
+    monkeypatch.setattr(model_registry, "alle_kandidaten", _echte_modell_kandidaten)
+    monkeypatch.setattr(pruefer_rotation, "speicher_pfad", lambda: str(tmp_path / "rotation.json"))
+    monkeypatch.setenv("KS_COCKPIT_ORDNER", str(tmp_path / "cockpit"))
+    monkeypatch.setenv("KS_MODELLE_OHNE_ABLAGE", "vorher")
+
+    assert cq.main(["modelle"]) == 0
+    ausgabe = capsys.readouterr()
+    fehler = json.loads(ausgabe.out)
+    assert isinstance(fehler, str)
+    assert fehler.startswith("Modell-Referenz ungueltig: ")
+    assert "Unbekanntes Freigabe-Token ['pruefng']" in fehler
+    assert ausgabe.err == f"FEHLER: {fehler}\n"
+    assert "Traceback" not in ausgabe.out + ausgabe.err
+    assert os.environ["KS_MODELLE_OHNE_ABLAGE"] == "vorher"
 
 
 def test_modell_kandidaten_keine_echte_rotationsmigration(tmp_path, monkeypatch):

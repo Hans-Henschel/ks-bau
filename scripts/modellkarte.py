@@ -12,7 +12,7 @@ und verbindet sie ueber die Spalte `basismodell`. Das Verdrahten dieser Werte in
 die Pruefer-/Bauer-Sortierung ist NICHT Teil dieser Welle.
 
 Datenvertrag (Referenz-Datei ist die Wahrheit):
-- Tabelle A: `basismodell · hersteller · staerke · einsatz_primaer · einsatz_zweit
+- Tabelle A: `basismodell · hersteller · staerke · klein · einsatz_primaer · einsatz_zweit
   · quelle · beleg/ableitung · freigabe` — das Urteil je echtem Modell.
 - Tabelle B: `cli · model · basismodell · abo · denkstufe · speed_variante ·
   abstellgleis` — alle Abrufnamen; Join-Schluessel ist `basismodell`.
@@ -30,16 +30,24 @@ entfallen — ein uebrig gebliebenes Token bricht laut ab.
 from __future__ import annotations
 
 import os
+import sys
 from typing import Optional
+
+_HIER = os.path.dirname(os.path.abspath(__file__))
+if _HIER not in sys.path:
+    sys.path.insert(0, _HIER)
+import modellkarte_tabellen as _tabellen
+from modellkarte_tabellen import (
+    _REFERENZ_PFAD,
+    _parse_tabelle, _finde_header, ModellkarteError, lese_zeilen,
+)
 
 import model_registry
 
-# Referenz-Pfad CWD-unabhaengig auf __file__ ankern: scripts/ liegt unter
-# Repo-Root, die Referenz unter docs/referenz/ (SYS-SCHLANK-01 E4, #1398).
-_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_REFERENZ_PFAD = os.path.join(
-    _REPO_ROOT, "docs", "referenz", "REFERENZ_Modell-Kategorien-v0.md"
-)
+# Bestehende Konsumenten (pruef_freigabe) und Test-Naht bleiben wirksam.
+_REPO_ROOT = _tabellen._REPO_ROOT
+# Bestehende Konsumenten lesen denselben Token-Satz, keine zweite Definition.
+_FREIGABEN = _tabellen._FREIGABEN
 
 # Staerke-Label -> Rang. frontier stark, leicht-schnell schwach.
 _RANG_MAP = {
@@ -47,13 +55,6 @@ _RANG_MAP = {
     "stark": 1,
     "leicht-schnell": 0,
 }
-
-_FREIGABEN = frozenset({"pruefung", "bau", "bau-aufsicht", "recon", "routing", "code-review"})
-
-
-class ModellkarteError(Exception):
-    """Daten-Drift in der Referenz-Datei (z.B. Join-Schluessel ohne Tabelle-A-Zeile)."""
-
 
 def _leere(zelle: str) -> Optional[str]:
     """`—` oder leer -> None; sonst der ge-strippte Wert."""
@@ -63,79 +64,12 @@ def _leere(zelle: str) -> Optional[str]:
     return wert
 
 
-def _split_zeile(zeile: str) -> list[str]:
-    """Eine Markdown-Tabellenzeile in ihre Zellen zerlegen (aeussere Pipes weg)."""
-    roh = zeile.strip()
-    # Fuehrende/abschliessende Pipe entfernen, dann an `|` splitten.
-    if roh.startswith("|"):
-        roh = roh[1:]
-    if roh.endswith("|"):
-        roh = roh[:-1]
-    return [z.strip() for z in roh.split("|")]
-
-
-def _ist_trennzeile(zeile: str) -> bool:
-    """Trennzeile unter dem Header (`|---|---|`) — nur Pipes, Striche, Doppelpunkte."""
-    kern = (
-        zeile.strip()
-        .replace("|", "")
-        .replace("-", "")
-        .replace(":", "")
-        .replace(" ", "")
-    )
-    return kern == "" and "-" in zeile
-
-
-def _parse_tabelle(zeilen: list[str], start_idx: int) -> list[dict]:
-    """Liest die Datenzeilen einer Markdown-Tabelle ab dem Header-Index.
-
-    Erwartet, dass `zeilen[start_idx]` die Header-Zeile ist. Liest Header,
-    ueberspringt die Trennzeile und sammelt die Datenzeilen bis zur naechsten
-    Leerzeile / `---`-Trennung / `##`-Ueberschrift / Nicht-Tabellen-Zeile.
-    Gibt je Datenzeile ein dict {header_spalte: wert} zurueck.
-    """
-    header = _split_zeile(zeilen[start_idx])
-    zeilen_out: list[dict] = []
-    i = start_idx + 1
-    # Trennzeile ueberspringen.
-    if i < len(zeilen) and _ist_trennzeile(zeilen[i]):
-        i += 1
-    while i < len(zeilen):
-        roh = zeilen[i].strip()
-        if roh == "" or roh.startswith("---") or roh.startswith("##"):
-            break
-        if not roh.startswith("|"):
-            break
-        zellen = _split_zeile(zeilen[i])
-        # Header und Datenzeile per Spaltenposition verheiraten.
-        satz = {}
-        for spalte, zelle in zip(header, zellen):
-            satz[spalte] = zelle
-        zeilen_out.append(satz)
-        i += 1
-    return zeilen_out
-
-
-def _finde_header(zeilen: list[str], erste_spalte: str, zweite_spalte: str) -> int:
-    """Index der Header-Zeile finden, deren erste zwei Spalten passen."""
-    for idx, zeile in enumerate(zeilen):
-        roh = zeile.strip()
-        if not roh.startswith("|"):
-            continue
-        zellen = _split_zeile(zeile)
-        if len(zellen) >= 2 and zellen[0] == erste_spalte and zellen[1] == zweite_spalte:
-            return idx
-    raise ModellkarteError(
-        f"Tabellen-Header nicht gefunden (erwartet Spalten '{erste_spalte}' | '{zweite_spalte}')"
-    )
-
-
 def kategorie_quelle() -> dict:
     """Liest die Referenz-Datei und liefert je Abrufname (cli, model) das Urteil.
 
     Rueckgabe:
         {(cli, model): {"rang": int, "einsatz": str|None, "abgestellt": bool,
-                         "freigabe": frozenset[str],
+                         "freigabe": frozenset[str], "klein": bool,
                          "basismodell": str}}
         - rang: aus Tabelle-A-`staerke` (frontier=2, stark=1, leicht-schnell=0)
         - einsatz: aus Tabelle-A-`einsatz_primaer` (String oder None)
@@ -147,16 +81,9 @@ def kategorie_quelle() -> dict:
     Wirft ModellkarteError, wenn ein Tabelle-B-`basismodell` in Tabelle A fehlt
     (Daten-Drift), ein Staerke-Label oder ein Freigabe-Token unbekannt ist.
     """
-    with open(_REFERENZ_PFAD, encoding="utf-8") as f:
-        zeilen = f.read().splitlines()
+    zeilen = lese_zeilen(_REFERENZ_PFAD)
 
-    # Tabelle A: Header beginnt mit `basismodell | hersteller`.
-    idx_a = _finde_header(zeilen, "basismodell", "hersteller")
-    rohe_a = _parse_tabelle(zeilen, idx_a)
-
-    # Tabelle B: Header beginnt mit `cli | model`.
-    idx_b = _finde_header(zeilen, "cli", "model")
-    rohe_b = _parse_tabelle(zeilen, idx_b)
+    rohe_a, rohe_b = _tabellen.pruefe_tabellen(zeilen, _REFERENZ_PFAD)
 
     # Tabelle A nach basismodell indizieren.
     urteil_je_basis: dict[str, dict] = {}
@@ -170,17 +97,12 @@ def kategorie_quelle() -> dict:
                 f"Unbekanntes Stärke-Label '{staerke}' bei basismodell '{basis}' "
                 f"(erlaubt: {sorted(_RANG_MAP)})"
             )
-        roh_freigabe = satz.get("freigabe", "").strip()
-        freigabe = frozenset(
-            token.strip() for token in roh_freigabe.split(",")
-        ) if roh_freigabe and roh_freigabe != "—" else frozenset()
-        unbekannt = freigabe - _FREIGABEN
-        if unbekannt:
-            raise ModellkarteError(
-                f"Unbekanntes Freigabe-Token {sorted(unbekannt)} bei basismodell "
-                f"'{basis}' (erlaubt: {sorted(_FREIGABEN)})"
-            )
+        freigabe = _tabellen.freigaben(satz["freigabe"])
+        klein_wert = satz["klein"].strip()
+        if klein_wert not in {"ja", "—"}:
+            raise ModellkarteError(f"Unbekanntes klein-Kennzeichen '{klein_wert}' bei '{basis}'")
         urteil_je_basis[basis] = {
+            "klein": klein_wert == "ja",
             "rang": _RANG_MAP[staerke],
             "einsatz": _leere(satz.get("einsatz_primär", "")),
             "freigabe": freigabe,
@@ -207,6 +129,7 @@ def kategorie_quelle() -> dict:
                          or (cli == "claude" and model in model_registry.CLAUDE_ALIASE))
         freigabe = frozenset() if ohne_freigabe else urteil["freigabe"]
         ergebnis[(cli, model)] = {
+            "klein": urteil["klein"],
             "rang": urteil["rang"],
             "einsatz": urteil["einsatz"],
             "abgestellt": abgestellt,
@@ -214,6 +137,18 @@ def kategorie_quelle() -> dict:
             "basismodell": basis,
         }
     return ergebnis
+
+
+def klein(cli: str, model: str) -> bool:
+    """Kleinliste laut Tabelle A; unabhaengig von Staerke und Freigabe."""
+    urteil = kategorie_quelle().get((cli, model))
+    return urteil is not None and urteil["klein"]
+
+
+def einzweck_modelle() -> list[dict]:
+    """Feste Wahlen aus Tabelle C, keine Freigabe und keine Skript-Umschaltung."""
+    zeilen = lese_zeilen(_REFERENZ_PFAD)
+    return _parse_tabelle(zeilen, _finde_header(zeilen, "zweck", "fundstelle"))
 
 
 # --------------------------------------------------------------------------- #

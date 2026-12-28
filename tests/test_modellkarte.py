@@ -229,7 +229,8 @@ def test_w3_jev_nur_in_a_und_bau_freigabe_als_einzige_achse():
     assert soll == {len(b)}, soll
     assert len(modellkarte.kategorie_quelle()) == len(b)
     quelle = modellkarte.kategorie_quelle()
-    assert all(set(u) == {"rang", "einsatz", "abgestellt", "freigabe", "basismodell"}
+    # #5536: eigenstaendiges Klein-Kennzeichen erweitert den Datenvertrag.
+    assert all(set(u) == {"rang", "einsatz", "abgestellt", "freigabe", "basismodell", "klein"}
                for u in quelle.values())
     assert quelle[("claude", "claude-opus-4-8")]["freigabe"] == frozenset()
     assert "bau" in quelle[("opencode", "openai/gpt-6.1-sol")]["freigabe"]
