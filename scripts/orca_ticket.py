@@ -962,7 +962,10 @@ class Naht:
 
     def auftrag_offen(self, ordner, nr):
         """Legacy-Pruefung: Auftragsdatei fehlt oder ist unvollstaendig (dann nachholen, wie Legacy)."""
-        return self.legacy._auftrag_offen(Path(ordner), nr)
+        try:
+            return self.legacy._auftrag_offen(Path(ordner), nr)
+        except SystemExit as exc:
+            raise Abbruch(str(exc.code)) from exc
 
     def starter_setzen(self, datei, sitzung):
         """Einwand 1 (Runde 5): die Starter-Zeile liegt in Schritt (3) zusammen mit Auftrag.md,
@@ -7370,7 +7373,7 @@ def neustart_done_pruefen(eintraege, sitzungen):
 def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, projekt, rolle,
                     rolle_angegeben, werkzeug, eltern, angelegt, wiederholung, ignorieren=(), worker=False,
                     starter_behalten=False, starter_ticket=None, eltern_nachsetzen=False,
-                    ordner_eltern=None, ordner_suche=None):
+                    ordner_eltern=None, ordner_suche=None, erreichbare_rolle_setzen=False):
     """Schritte (3) bis (5) aus `auf`, gemeinsam mit `neustart` genutzt (E7.11h).
 
     Herausgeloest, nicht kopiert: `auf` und `neustart` laufen nach demselben Kern (Auftrag.md samt
@@ -7379,7 +7382,9 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
     auf einem Bestandsordner ohne laufende Sitzung die belegte Eltern-Ergaenzung; `neustart`
     behaelt die Vorgabe False. `ignorieren` nennt Sitzungs-Ids, die als nicht
     erreichbar gelten - beim Neustart der Ziel-Chat und eingetragene Alt-Chats mit frischem
-    done (E7.11h 5d); bei `auf` leer. Rueckgabe: (Stand/Abbruchtext, Warnungen, startbereit).
+    done (E7.11h 5d); bei `auf` leer. `erreichbare_rolle_setzen` erlaubt ausschliesslich
+    `auf --ohne-start` die Rollen-Schreibung bei erreichbarer Sitzung, nie `neustart`.
+    Rueckgabe: (Stand/Abbruchtext, Warnungen, startbereit).
     """
     datei = Path(ordner) / "Auftrag.md"
     starter_zeilen = ([z for z in datei.read_text(encoding="utf-8").splitlines(keepends=True)
@@ -7400,9 +7405,26 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
                     f"Sitzung {a.get('orcaSessionId')} ist erreichbar ({a.get('state')})"
                     for a in laufend)
                 # Maschinenlesbarer Beleg fuer den Koordinator von auf --rechner.
-                # Der Worker aendert nichts; der Koordinator kann Kinder ohne Neustart nachhaengen.
-                print("KS_AUF_ERREICHBAR " + json.dumps({"ordner": str(ordner), "sitzungen": gefunden}))
-                raise Abbruch(f"#{nr}: Ordner {ordner} · {gefunden}; nichts gestartet")
+                # Nur die ausdrueckliche Rolle aendern, nie Auftrag/Starter nachholen oder starten.
+                # Der Koordinator prueft den Rollen-Beleg vor dem Nachhaengen der Kinder.
+                beleg = {"ordner": str(ordner), "sitzungen": gefunden}
+                rollen_stand = ""
+                if erreichbare_rolle_setzen and rolle_angegeben:
+                    try:
+                        if not datei.is_file():
+                            raise Abbruch("Auftrag.md fehlt")
+                        if naht.auftrag_offen(ordner, nr):
+                            raise Abbruch("Auftrag.md ist unvollständig")
+                        naht.rolle_setzen(ordner, nr, rolle)
+                    except (Abbruch, OSError, ValueError) as exc:
+                        beleg["rolle"] = None
+                        beleg["rolle_fehler"] = str(exc)
+                        rollen_stand = f"; Rolle nicht gesetzt: {exc}"
+                    else:
+                        beleg["rolle"] = rolle
+                        rollen_stand = "; Rolle gesetzt, Auftrag.md blieb sonst unverändert"
+                print("KS_AUF_ERREICHBAR " + json.dumps(beleg))
+                raise Abbruch(f"#{nr}: Ordner {ordner} · {gefunden}{rollen_stand}; nichts gestartet")
         from ticket_sitzung import PAPIER_PROJEKT, _papier_abschnitt
         papier = None
         if weg_erkennen(naht, nr, ordner) == "ks-bau":      # B'7.3b (V8): ein Alt-Ordner bekommt kein Papier-Werkstueck
@@ -8796,7 +8818,10 @@ def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
                 if zeile.startswith("KS_AUF_ERREICHBAR "):
                     beleg = json.loads(zeile[len("KS_AUF_ERREICHBAR "):])
                     if (not isinstance(beleg, dict) or not isinstance(beleg.get("ordner"), str)
-                            or not beleg["ordner"] or not isinstance(beleg.get("sitzungen"), str)):
+                            or not beleg["ordner"] or not isinstance(beleg.get("sitzungen"), str)
+                            or ("rolle" in beleg and beleg["rolle"] is not None
+                                and not isinstance(beleg["rolle"], str))
+                            or ("rolle_fehler" in beleg and not isinstance(beleg["rolle_fehler"], str))):
                         raise ValueError("Erreichbarkeits-Beleg unlesbar")
                     erreichbar = beleg
                 if re.fullmatch(r"KS_AUF_ENDE -?\d+", zeile):
@@ -8843,6 +8868,20 @@ def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
             warnungen.append("Lokale Repo-Id nicht lesbar: " + repo_fehler
                              + "; Konsequenz: lokale Kinder-Ordner nicht zuordenbar; Sitzung bleibt erreichbar")
         text = f"#{args.nr}: Ticket-Ordner: {ordner}; {erreichbar['sitzungen']}; nichts gestartet"
+        if args.rolle:
+            if erreichbar.get("rolle") != args.rolle:
+                if "rolle" not in erreichbar:
+                    grund = ("Rollen-Beleg fehlt; vermutlich veralteter Klon am Ziel "
+                             f"({umgebung}, {klon}); dort git pull --ff-only ausführen")
+                else:
+                    grund = f"Rollen-Beleg {erreichbar['rolle']!r} stimmt nicht mit {args.rolle!r} überein"
+                    if "rolle_fehler" in erreichbar:
+                        grund += ": " + erreichbar["rolle_fehler"]
+                raise Abbruch("\n".join([*(w if w.startswith("HINWEIS:") else "WARNUNG: " + w
+                                          for w in warnungen),
+                                        text + f"; Rolle {args.rolle} nicht gesetzt: {grund}"]))
+            text += (f"; Rolle {args.rolle} gesetzt, Auftrag.md blieb sonst unverändert; "
+                     "der offene Chat liest die neue Rolle erst nach einer Nachricht oder `wieder`")
         print("\n".join([*(w if w.startswith("HINWEIS:") else "WARNUNG: " + w
                             for w in warnungen), text]), flush=True)
         return kinder_nachhaengen(naht, args.nr, umgebung, ordner, suche, lokales_repo)
@@ -9357,7 +9396,8 @@ def starten(naht, args):
             eltern_nachsetzen=bool(vorhanden) and not worker,
             ordner_eltern=ordner_eltern, ordner_suche=suche,
             wiederholung=f"Wiederholen: {befehl}",
-            **({"worker": True, "starter_ticket": args.starter_ticket} if worker else {}))
+            **({"worker": True, "starter_ticket": args.starter_ticket,
+                "erreichbare_rolle_setzen": True} if worker else {}))
     except Abbruch as exc:
         if start_warnungen:
             raise Abbruch(f"{exc}\nWARNUNG: " + "; ".join(start_warnungen)) from exc
