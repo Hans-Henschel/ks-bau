@@ -50,6 +50,43 @@ def test_vorflug_findet_plan_im_papier_ordner(welt, monkeypatch, fall):
         assert fehler is None, fehler
 
 
+@pytest.mark.parametrize("plan_auftrag", [False, True])
+def test_auftrag_hinweis_findet_plan_im_papier_ordner(
+        welt, monkeypatch, capsys, plan_auftrag):
+    """Faengt falsche Hinweis-Wurzel und falsches 'noch nicht pruefbar', nicht Graph-Start."""
+    import brief_preflight
+    baum(welt.haupt, welt.papier)
+    doc = "BAUPLAN_x.md"
+    papier = welt.papier / doc
+    papier.write_text("# Papierplan\n", encoding="utf-8")
+    assert not (welt.ticket / doc).exists()
+    monkeypatch.setattr(starter, "REPO_ROOT", str(welt.ticket))
+    gesehen = []
+
+    def pruefen(cmd):
+        gesehen.append(cmd)
+        return 0
+
+    monkeypatch.setattr(brief_preflight, "main", pruefen)
+    flags = ["--plan-doc", doc, "--build-task-file", str(welt.ticket / "auftrag.md")]
+    if plan_auftrag:
+        flags += ["--plan-auftrag", "plan_auftrag.md"]
+    args = starter.build_parser().parse_args(flags)
+    args.welle_id = "ticket-9102"
+    args.set_id = "ticket-9102"
+    starter._hinweis_auftrag_self_check(args, {"laeuft": ["bau"]})
+    out = capsys.readouterr().out
+    assert "noch nicht pruefbar" not in out
+    assert len(gesehen) == 1
+    cmd = gesehen[0]
+    assert Path(cmd[cmd.index("--plan-papier") + 1]) == papier
+    assert Path(cmd[cmd.index("--plan-papier") + 1]).is_file()
+    assert cmd[cmd.index("--plan-doc") + 1] == doc
+    assert cmd[cmd.index("--repo-root") + 1] == str(welt.ticket)
+    assert cmd[cmd.index("--main-root") + 1] == str(welt.ticket)
+    assert "Auftrag: self-check OK." in out
+
+
 def test_vorflug_weist_papier_eines_anderen_tickets_ab(welt, monkeypatch):
     """Faengt fremdes Ticket-Papier ueber KS_PAPIER_ROOT, nicht ordnerfremdes Papier ohne Ticket-Zweig."""
     git(welt.haupt, "worktree", "add", "-b", "ticket/9101-x", str(welt.papier))
