@@ -99,7 +99,8 @@ def test_e4b_3_hinweis_haelt_nie(tmp_path):
 @pytest.mark.parametrize("doc_typ", ["bauplan", "wellenbauplan"])
 def test_e4b_4_geruest_enthaelt_zeile(doc_typ):
     text = gv._rendere_skelett(doc_typ, "Probe", "2026-12-18", "kopf",
-                               hauptplan="HP.md", uebersicht="U.md", ticket="1")
+                               hauptplan="HP.md", uebersicht="U.md", ticket="1",
+                               kernziele=["Z1"], versuchsobjekt="keins")
     assert "**Passt in eine Sitzung:**" in text
 
 
@@ -170,7 +171,8 @@ LEITUNG_NEU = (Path(__file__).resolve().parents[1] / "docs/vorhaben/bau-system/1
 def _geruest_etappe(doc_typ, mit_zeile):
     """Etappen-Abschnitt aus dem echten Gerüst, Platzhalter konsistent ausgefüllt (Kennung E7)."""
     text = gv._rendere_skelett(doc_typ, "Probe", "2026-12-18", "kopf",
-                               hauptplan="HP.md", uebersicht="U.md", ticket="1")
+                               hauptplan="HP.md", uebersicht="U.md", ticket="1",
+                               kernziele=["Z1"], versuchsobjekt="keins")
     teil = text[text.index("#### <Klartext-Name> (W-X-1)"):]
     teil = teil.replace("<Klartext-Name> (W-X-1)", "Daten lesen (E7)")
     if not mit_zeile:
