@@ -465,10 +465,10 @@ def test_max_tokens_und_refusal_sind_kein_erfolg(lauf, cli, grund, fehler, rc):
 
 
 def _prozessgrenze(monkeypatch, rows, *, fehler=None, vor_lesen=None, stderr=b""):
-    """Existing Popen seam (3d7abff): only OS bytes/status replaced, not parser."""
+    """Existing lastsicht.starte seam (3d7abff): only OS bytes/status replaced, not parser."""
     fertig = threading.Event()
     stderr_fertig = threading.Event()
-    echt = subprocess.Popen
+    echt = cli_adapter.lastsicht.starte
 
     class FehlerStrom(io.BytesIO):
         def close(self):
@@ -504,12 +504,12 @@ def _prozessgrenze(monkeypatch, rows, *, fehler=None, vor_lesen=None, stderr=b""
                 raise fehler
             return self.returncode
 
-    def popen(argv, *args, **kwargs):
+    def starte(popen, argv, *args, **kwargs):
         if any("wiedergabe.py" in str(a) for a in argv):
             return Prozess()
-        return echt(argv, *args, **kwargs)
+        return echt(popen, argv, *args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(cli_adapter.lastsicht, "starte", starte)
 
 
 @pytest.mark.parametrize("cli", PROGRAMME)
