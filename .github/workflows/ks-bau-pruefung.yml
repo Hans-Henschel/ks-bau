@@ -460,11 +460,16 @@ jobs:
         run: |
           "$KS_PY" -X utf8 -c "import sys; sys.path.insert(0, 'scripts'); import regeln_index; regeln_index.stelle_erzeugnisse_bereit()"
 
+      # Einlass nur auf eigenen Rechnern (Wert | Quelle | Folge): startkoordination.py rechteprobe, dann pytest ueber
+      # testlast_erfassung.py | ks-tests-pc.yml der Werkstatt, Ticket #5804 | voller Rechner: der Teil wartet (zaehlt in
+      # timeout-minutes); Runner-Name ohne CPU-Reihe (Zeile "unbekannt"); Rechte-Probe faerbt nie rot.
       - name: Testlauf
         shell: bash
         env:
           AUSWAHL: ${{ steps.stufe.outputs.auswahl_mein_teil }}
           KS_RECHNER: ${{ runner.environment }}
+          TEIL: ${{ matrix.teil }}
+          KS_TOR_TEXTFILE_DIR: C:\prometheus\textfile
         run: |
           set -uo pipefail
           if [ -z "$AUSWAHL" ] || [ ! -f "$AUSWAHL" ]; then echo "::error::Auswahl-Datei fehlt ('$AUSWAHL')"; exit 1; fi
@@ -476,10 +481,16 @@ jobs:
           if [ "$KS_RECHNER" != "github-hosted" ]; then n=2; fi
           echo "Teil $KS_TEIL (${{ runner.os }}, -n $n): $(wc -l < "$AUSWAHL") Testdateien"
           start=$(date +%s)
-          "$KS_PY" -X utf8 -m pytest "@$AUSWAHL" -p no:cacheprovider -n "$n" --dist=worksteal \
-            --timeout=900 --timeout-method=thread \
-            --basetemp="$RUNNER_TEMP/pytest-basetemp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$KS_TEIL" \
-            -ra -q --junitxml="$RUNNER_TEMP/junit.xml"
+          args=("@$AUSWAHL" -p no:cacheprovider -n "$n" --dist=worksteal
+            --timeout=900 --timeout-method=thread
+            --basetemp="$RUNNER_TEMP/pytest-basetemp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$KS_TEIL"
+            -ra -q --junitxml="$RUNNER_TEMP/junit.xml")
+          if [ "$KS_RECHNER" != "github-hosted" ]; then
+            "$KS_PY" -X utf8 scripts/startkoordination.py rechteprobe
+            "$KS_PY" -X utf8 scripts/testlast_erfassung.py --runner "$RUNNER_NAME" --textfile-dir "$KS_TOR_TEXTFILE_DIR" -- -X utf8 -m pytest "${args[@]}"
+          else
+            "$KS_PY" -X utf8 -m pytest "${args[@]}"
+          fi
           rc=$?
           echo "ks-tests-teil $KS_TEIL (${{ runner.os }}, -n $n): $(( $(date +%s) - start )) s, Exit $rc" >> "$GITHUB_STEP_SUMMARY"
           exit $rc

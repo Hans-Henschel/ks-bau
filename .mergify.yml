@@ -3,9 +3,11 @@
 # ks-vortest und ks-papier gibt es hier nicht. Landen laeuft unveraendert ueber `@mergifyio queue`
 # (welle_merge.pr_landen); Pruefungen in .github/workflows/ks-bau-pruefung.yml, Rechner ueber KS_RUNNER (Etappe 5.3b).
 # Werte (Wert | Quelle | Folge):
-# - queue_conditions ks-gate, gitleaks, ks-tests am Merge-Antrag | Befund 144-t3547 (Direct Merge ohne Pruefzweig,
-#   wenn der Antrag auf dem Stand von main ist) | Einreihen erst nach gruenem Gate, Geheimnis-Scan und Testreihe.
-# - merge_conditions dieselben | gelten auch im Pruefzweig, wenn Mergify einen anlegt.
+# - queue_conditions base = main, -from-fork | BAUPLAN W-KSBAU-6 (L1), Mergify-Doku "Two-step" | Einreihen ohne
+#   Vorpruefung am Antrag; ein Fork-Antrag kommt nicht in die Schlange (kein fremder Code auf eigenen Runnern).
+# - merge_conditions ks-gate, gitleaks, ks-tests | bewusst ungleich zu queue_conditions | Mergify prueft in einem
+#   Pruefzweig; erst gruen wird gelandet. Befund 144-t3547 landete auf einem Stand ohne .mergify.yml, sein Schluss
+#   ist damit nicht belegt.
 # - max_parallel_checks 1, batch_size 1, merge_method merge | unveraendert aus der Werkstatt-Datei | ein PR je
 #   Pruef-Lauf; jeder Original-PR steht einzeln auf MERGED (welle_merge.py liest das).
 merge_queue:
@@ -14,9 +16,8 @@ queue_rules:
   - name: default
     branch_protection_injection_mode: merge
     queue_conditions:
-      - check-success = ks-gate
-      - check-success = gitleaks
-      - check-success = ks-tests
+      - base = main
+      - -from-fork
     merge_conditions:
       - check-success = ks-gate
       - check-success = gitleaks

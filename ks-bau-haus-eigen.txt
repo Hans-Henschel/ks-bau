@@ -10,3 +10,4 @@ ks-projekt.json | Projekt-Datei des Hauses, Feld pruefung gehostet (Etappe 4.2)
 ks-bau-haus-eigen.txt | diese Liste selbst
 # Probe B'0 nebeneinander (Hans-Henschel/kalter-stern#4422): Kommentarzeile als Lande-Probe, Rueckbau mit B'9.
 # Probe B'0 ineinander (Hans-Henschel/kalter-stern#4421): Kommentarzeile als Lande-Probe, Rueckbau mit B'9.
+tests/test_ks_bau_pruefweg.py | Regel-Test des Landewegs: Schlange und Einlass (W-KSBAU-6)
