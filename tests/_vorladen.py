@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib
 import os
 import sys
+import warnings
 from pathlib import Path
 
 # Diese Module fragen beim Laden Git/Orte ab; beide Importnamen besitzen
@@ -52,6 +53,9 @@ def vorladen():
 
     def vorbereiten():
         cwd, pfade = os.getcwd(), list(sys.path)
+        stroeme = [(s, s.encoding, s.errors) for s in (sys.stdout, sys.stderr)
+                   if hasattr(s, "reconfigure")]
+        warnfilter = list(warnings.filters)
         try:
             module_laden()
         finally:
@@ -59,6 +63,10 @@ def vorladen():
                 laden("Git-Merker wiederherstellen." + name, lambda: setattr(w, name, funktion))
             sys.path[:] = pfade
             laden("cwd wiederherstellen", lambda: os.chdir(cwd) if os.getcwd() != cwd else None)
+            for strom, encoding, errors in stroeme:
+                laden("Ausgabestrom wiederherstellen",
+                      lambda: strom.reconfigure(encoding=encoding, errors=errors))
+            warnings.filters[:] = warnfilter
 
     def module_laden():
         root = Path(__file__).resolve().parents[1]
@@ -94,6 +102,14 @@ def vorladen():
                 laden(name + ".pr2_pruefgut_modul()", lambda: modul.pr2_pruefgut_modul())
             elif name in ("bench.pruefreihe2.pruefgut_bau", "scripts.bench.pruefreihe2.pruefgut_bau"):
                 laden(name + "._gobias()", lambda: modul._gobias())
+            elif name == "scripts.bench.pruefreihe2.pruefgut_kern":
+                # P und gm sind eigene Modulobjekte, keine der Importnamen oben.
+                # Auch deren direkt erzeugte Kopie hat einen eigenen Merker.
+                laden(name + ".P._gobias().pr2_pruefgut_modul()",
+                      lambda: modul.P._gobias().pr2_pruefgut_modul())
+            elif name == "scripts.bench.qwen_1292.gegenueberstellung":
+                laden(name + ".gm.pr2_pruefgut_modul()._gobias()",
+                      lambda: modul.gm.pr2_pruefgut_modul()._gobias())
 
     laden("Vorbereitung", vorbereiten)
     return ausfaelle

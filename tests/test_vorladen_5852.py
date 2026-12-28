@@ -10,12 +10,16 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
 import time
+import threading
 import traceback
+import warnings
 
 import pytest
 
@@ -46,10 +50,63 @@ def _waechter(zusatz=None):
     sys.path[:0] = [str(ROOT / "tests"), str(ROOT), str(ROOT / "scripts")]
     from _vorladen import MODULE, vorladen
 
+    def zustand():
+        logger = logging.getLogger()
+        return {
+            "stroeme": [(s, s.encoding, s.errors) for s in (sys.stdout, sys.stderr)],
+            "warnfilter": list(warnings.filters),
+            "signale": {s: signal.getsignal(s) for s in signal.valid_signals()},
+            "logger": (logger.level, list(logger.handlers), list(logger.filters), logger.disabled),
+            "faeden": set(threading.enumerate()),
+        }
+
+    for strom in (sys.stdout, sys.stderr):
+        strom.reconfigure(errors="replace")
+    prozess_vorher = zustand()
     vorher = (dict(os.environ), os.getcwd(), list(sys.path))
     beginn = time.perf_counter()
     diagnosezeilen = vorladen()
     dauer = time.perf_counter() - beginn
+    prozess_nachher = zustand()
+    nebenwirkungen = [k for k in prozess_vorher if prozess_vorher[k] != prozess_nachher[k]]
+    # Auch ein Import, der erst Zustand veraendert und dann scheitert, muss
+    # denselben Rueckbau durchlaufen. Kein weiterer Kindprozess dafuer.
+    import _vorladen
+    echtes_laden, module = _vorladen.importlib.import_module, _vorladen.MODULE
+
+    def ladeausfall(name):
+        if name == "vorlade_nebenwirkung_5852":
+            sys.stdout.reconfigure(encoding="utf-8", errors="strict")
+            sys.stderr.reconfigure(encoding="utf-8", errors="strict")
+            warnings.simplefilter("ignore", ResourceWarning)
+            raise ValueError("absichtlicher Ladeausfall")
+        return echtes_laden(name)
+
+    try:
+        _vorladen.MODULE = ("vorlade_nebenwirkung_5852",)
+        _vorladen.importlib.import_module = ladeausfall
+        for strom in (sys.stdout, sys.stderr):
+            strom.reconfigure(errors="replace")
+        fehler_vorher = zustand()
+        ausfaelle = vorladen()
+        assert len(ausfaelle) == 1 and "absichtlicher Ladeausfall" in ausfaelle[0], ausfaelle
+        fehler_nachher = zustand()
+        nebenwirkungen.extend("Ladeausfall." + k for k in fehler_vorher
+                              if fehler_vorher[k] != fehler_nachher[k])
+    finally:
+        _vorladen.importlib.import_module, _vorladen.MODULE = echtes_laden, module
+
+    # Nur die Merker lesen: ein pruefender Methodenaufruf wuerde die Luecke heilen.
+    kern = sys.modules["scripts.bench.pruefreihe2.pruefgut_kern"]
+    vergleich = sys.modules["scripts.bench.qwen_1292.gegenueberstellung"]
+    kopien = {
+        "pruefgut_kern.P._GM": "m" in kern.P._GM,
+        "gegenueberstellung.gm._PR2_PG": "m" in vergleich.gm._PR2_PG,
+    }
+    if kopien["pruefgut_kern.P._GM"]:
+        kopien["P._GM.m._PR2_PG"] = "m" in kern.P._GM["m"]._PR2_PG
+    if kopien["gegenueberstellung.gm._PR2_PG"]:
+        kopien["gm._PR2_PG.m._GM"] = "m" in vergleich.gm._PR2_PG["m"]._GM
     nachher = dict(os.environ)
     geaendert = {n for n in vorher[0].keys() | nachher.keys()
                  if vorher[0].get(n) != nachher.get(n)}
@@ -134,10 +191,11 @@ def _waechter(zusatz=None):
         subprocess.Popen.__init__ = original
         for w, name, funktion in originale:
             setattr(w, name, funktion)
-    return {"befunde": befunde, "vorladen_s": dauer}
+    return {"befunde": befunde, "vorladen_s": dauer,
+            "nebenwirkungen": nebenwirkungen, "kopien": kopien}
 
 
-def _kind(zusatz=None):
+def _kind(zusatz=None, *, voll=False):
     # Ohne Timeout: der Auftrag verlangt Lebenszeichen statt stiller Limits.
     args = [sys.executable, str(Path(__file__).resolve()), "--waechter"]
     if zusatz is not None:
@@ -150,16 +208,29 @@ def _kind(zusatz=None):
     daten = json.loads(lauf.stdout.split("KS_WAECHTER_JSON=", 1)[1])
     print(f"Waechter-Kindprozess: {time.perf_counter() - beginn:.3f}s; "
           f"vorladen(): {daten['vorladen_s']:.3f}s")
-    return daten["befunde"]
+    return daten if voll else daten["befunde"]
 
 
 @pytest.fixture(scope="session")
 def bestandsprobe():
-    return _kind()
+    return _kind(voll=True)
 
 
 def test_kein_modul_fragt_nach_dem_vorladen_git_oder_orte_ab(bestandsprobe):
-    assert bestandsprobe == [], json.dumps(bestandsprobe, indent=2, ensure_ascii=False)
+    assert bestandsprobe["befunde"] == [], json.dumps(bestandsprobe, indent=2, ensure_ascii=False)
+
+
+def test_vorladen_hinterlaesst_keine_nebenwirkung(bestandsprobe):
+    assert bestandsprobe["nebenwirkungen"] == []
+
+
+def test_nackte_kopien_sind_vorbereitet(bestandsprobe):
+    assert bestandsprobe["kopien"] == {
+        "pruefgut_kern.P._GM": True,
+        "gegenueberstellung.gm._PR2_PG": True,
+        "P._GM.m._PR2_PG": True,
+        "gm._PR2_PG.m._GM": True,
+    }
 
 
 @pytest.mark.parametrize("abfrage", [
