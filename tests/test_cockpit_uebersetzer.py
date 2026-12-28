@@ -455,10 +455,13 @@ def test_stichprobe_weg(welt):
                          ids=["ohne_variable", "leer", "leerzeichen", "variable", "randleerraum",
                               "ohne_unterordner", "beleg_ordner"])
 def test_stichprobe_beleg_im_papier_ort(welt, tmp_path, monkeypatch, papier_wahl):
+    # Router-Entscheid Runde 3: ohne Variable Ticket-Papier statt gemeinsamen Hauptordner erwarten.
     # Nachbar test_stichprobe_weg setzt BELEG_ORDNER; er faengt keine falsche Ortsaufloesung.
     system = tmp_path / "system"
     haupt = system / "Bau_System"
     gesetzt = tmp_path / "papier"
+    ticket = tmp_path / "ticket-papier"
+    ticket.mkdir()
     aufruf = tmp_path / "aufruf"
     code = tmp_path / "code"
     for root in (haupt, gesetzt):
@@ -472,6 +475,13 @@ def test_stichprobe_beleg_im_papier_ort(welt, tmp_path, monkeypatch, papier_wahl
     # Arbeitsbaum und Papier bewusst trennen: ohne Git faellt papier_basis sonst auf haupt.
     monkeypatch.setenv("REPO_ROOT", str(aufruf))
     monkeypatch.setattr(welt.ue, "ROOT", code)
+    ticket_aufrufe = []
+
+    def ticket_ort(root):
+        ticket_aufrufe.append(root)
+        return str(ticket)
+
+    monkeypatch.setattr(welt.ue.wurzeln, "ticket_papier_ordner", ticket_ort)
     monkeypatch.setattr(welt.ue, "BELEG_ORDNER", None)
     monkeypatch.setenv("KS_SYSTEM_ORT", str(system))
     monkeypatch.delenv("KS_MAIN_ROOT", raising=False)
@@ -481,7 +491,7 @@ def test_stichprobe_beleg_im_papier_ort(welt, tmp_path, monkeypatch, papier_wahl
     if papier_wahl is not None:
         wert = str(gesetzt) if variable else papier_wahl
         monkeypatch.setenv("KS_PAPIER_ROOT", f"  {wert}  " if papier_wahl == "rand" else wert)
-    erwartet = (gesetzt if variable else haupt) / welt.ue.wurzeln.REL_BELEGE / "cockpit_w15"
+    erwartet = (gesetzt if variable else ticket) / welt.ue.wurzeln.REL_BELEGE / "cockpit_w15"
     if papier_wahl == "explizit":
         monkeypatch.setattr(welt.ue, "BELEG_ORDNER", welt.belege)
         monkeypatch.setenv("KS_SYSTEM_ORT", "relativ/ungueltig")
@@ -492,18 +502,22 @@ def test_stichprobe_beleg_im_papier_ort(welt, tmp_path, monkeypatch, papier_wahl
     assert beleg.is_file()
     assert len(json.loads(beleg.read_text(encoding="utf-8"))["eintraege"]) == 10
     assert len(welt.aufrufe) == 2
+    assert ticket_aufrufe == ([] if variable or papier_wahl == "explizit" else [code])
+    assert not list(haupt.rglob("stichprobe_*.json"))
     assert not list(aufruf.rglob("stichprobe_*.json"))
     assert not list(code.rglob("stichprobe_*.json"))
 
 
-@pytest.mark.parametrize("fall,fehlerart", [("fehlt", "FileNotFoundError"),
+@pytest.mark.parametrize("fall,fehlerart", [("fehlt", None), ("leer", None),
+                                          ("leerraum", None),
+                                          ("datei", "FileNotFoundError"),
                                           ("wurzel", "WurzelFehler"),
                                           ("ungueltig", "ValueError"),
                                           ("relativ", "WurzelFehler")])
 def test_stichprobe_ohne_papier_ort_kein_modellaufruf(welt, tmp_path, monkeypatch, capsys,
                                                   fall, fehlerart):
+    # Router-Entscheid Runde 3: fehlendes Ticket-Papier darf nie auf den Hauptordner ausweichen.
     # Nachbar test_r5_probe_ablehnungsgrund_klartext prueft Anzahl, nicht Papier vor Versand.
-    import cockpit_quellen  # noqa: F401 (keine Attrappe der geprueften Ortsaufloesung)
     aufruf = tmp_path / "aufruf"
     aufruf.mkdir()
     monkeypatch.chdir(aufruf)
@@ -514,24 +528,35 @@ def test_stichprobe_ohne_papier_ort_kein_modellaufruf(welt, tmp_path, monkeypatc
     monkeypatch.delenv("KS_MAIN_ROOT", raising=False)
     monkeypatch.delenv("MAIN_ROOT", raising=False)
     monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    ticket_aufrufe = []
+
+    def ticket_ort(root):
+        ticket_aufrufe.append(root)
+        if fehlerart is not None and fall != "relativ":
+            klasse = {"FileNotFoundError": FileNotFoundError,
+                      "WurzelFehler": welt.ue.wurzeln.WurzelFehler,
+                      "ValueError": ValueError}[fehlerart]
+            raise klasse("synthetisches Ortsdetail")
+        return None
+
+    monkeypatch.setattr(welt.ue.wurzeln, "ticket_papier_ordner", ticket_ort)
+    if fall in {"leer", "leerraum"}:
+        monkeypatch.setenv("KS_PAPIER_ROOT", "" if fall == "leer" else "   ")
     if fall == "relativ":
         # Ein existierender relativer Ort darf nicht als Papier-Basis gelten.
         for rel in (welt.ue.wurzeln.REL_VORHABEN, "docs/worker"):
             (aufruf / "papier" / rel).mkdir(parents=True)
         monkeypatch.setenv("KS_PAPIER_ROOT", "papier")
-    elif fall == "wurzel":
-        monkeypatch.setenv("KS_SYSTEM_ORT", "relativ/ungueltig")
-    elif fall == "ungueltig":
-        # Plattformunabhaengige Fehler-Injektion nur fuer den ungueltigen Ort.
-        def ungueltiger_ort(root):
-            raise ValueError("synthetisches Ortsdetail")
-        monkeypatch.setattr(cockpit_quellen, "_papier_pruefen", ungueltiger_ort)
     welt.quellen(hand=[f"Dienst starten n{i}" for i in range(10)])
     assert welt.ue.main(["--stichprobe", "handgriff", "--anzahl", "10"]) == 1
     assert welt.aufrufe == []
     aus = capsys.readouterr()
-    assert json.loads(aus.err)["fehler"] == [f"Probe-Beleg nicht schreibbar: {fehlerart}"]
+    erwartet = (f"Probe-Beleg nicht schreibbar: {fehlerart}" if fehlerart else
+                "Probe-Beleg ohne Papier-Ort: KS_PAPIER_ROOT auf den Papier-Ordner des Tickets setzen")
+    assert json.loads(aus.err)["fehler"] == [erwartet]
+    assert ticket_aufrufe == ([] if fall == "relativ" else [welt.ue.ROOT])
     assert "Traceback" not in aus.err
+    assert "synthetisches Ortsdetail" not in aus.err
     assert not list(aufruf.rglob("stichprobe_*.json"))
     assert not list(welt.belege.iterdir())
     freigabe_schreiben(welt.freigabe)  # lauf bleibt auch ohne Papier-Ort unveraendert.
@@ -539,39 +564,46 @@ def test_stichprobe_ohne_papier_ort_kein_modellaufruf(welt, tmp_path, monkeypatc
     assert welt.aufrufe == []
 
 
-@pytest.mark.parametrize("wahl", ["explizit", "variable", "ohne_variable", "lauf"])
-def test_stichprobe_quellen_import_nur_bei_bedarf(welt, monkeypatch, wahl):
-    # Nachbar test_stichprobe_weg prueft den Beleg, nicht die Import-Grenze.
-    import builtins
-    original_import = builtins.__import__
-    importe = []
+@pytest.mark.parametrize("papier_variable", [None, "", "   "],
+                         ids=["ohne_variable", "leer", "leerraum"])
+def test_stichprobe_hauptordner_beleg_bleibt_unveraendert(
+        welt, tmp_path, monkeypatch, capsys, papier_variable):
+    # Router-Entscheid Runde 3: Import-Test entfaellt mit dem Import; stattdessen
+    # Schutz eines freigegebenen Hauptordner-Belegs, den test_stichprobe_weg nicht prueft.
+    system = tmp_path / "system"
+    haupt = system / "Bau_System"
+    for rel in (welt.ue.wurzeln.REL_VORHABEN, "docs/worker"):
+        (haupt / rel).mkdir(parents=True)
+    beleg = haupt / welt.ue.wurzeln.REL_BELEGE / "cockpit_w15" / "stichprobe_handgriff.json"
+    beleg.parent.mkdir(parents=True)
+    beleg.write_bytes(b'{"freigegeben": true}\n')
+    vorher = {p.relative_to(haupt): p.read_bytes() for p in haupt.rglob("*") if p.is_file()}
+    aufruf = tmp_path / "aufruf"
+    aufruf.mkdir()
+    monkeypatch.chdir(aufruf)
+    monkeypatch.setenv("REPO_ROOT", str(aufruf))
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(system))
+    for name in ("KS_MAIN_ROOT", "MAIN_ROOT", "KS_PAPIER_ROOT"):
+        monkeypatch.delenv(name, raising=False)
+    if papier_variable is not None:
+        monkeypatch.setenv("KS_PAPIER_ROOT", papier_variable)
+    monkeypatch.setattr(welt.ue, "BELEG_ORDNER", None)
+    ticket_aufrufe = []
 
-    def importieren(name, *args, **kwargs):
-        if name == "cockpit_quellen":
-            importe.append(name)
-            raise ImportError("synthetisch fehlende Installation")
-        return original_import(name, *args, **kwargs)
+    def kein_ticket(root):
+        ticket_aufrufe.append(root)
+        return None
 
-    monkeypatch.setattr(builtins, "__import__", importieren)
-    if wahl != "explizit":
-        monkeypatch.setattr(welt.ue, "BELEG_ORDNER", None)
-    if wahl == "ohne_variable":
-        monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    monkeypatch.setattr(welt.ue.wurzeln, "ticket_papier_ordner", kein_ticket)
     welt.quellen(hand=[f"Dienst starten n{i}" for i in range(10)])
-    args = ["--stichprobe", "handgriff", "--anzahl", "10"]
-    if wahl == "ohne_variable":
-        with pytest.raises(ImportError, match="synthetisch fehlende Installation"):
-            welt.ue.main(args)
-        assert importe == ["cockpit_quellen"]
-        assert welt.aufrufe == []
-        assert not list(welt.belege.iterdir())
-    else:
-        if wahl == "lauf":
-            freigabe_schreiben(welt.freigabe)
-            args = ["lauf"]
-        assert welt.ue.main(args) == 0
-        assert importe == []
-        assert len(welt.aufrufe) == (0 if wahl == "lauf" else 2)
+    assert welt.ue.main(["--stichprobe", "handgriff", "--anzahl", "10"]) == 1
+    assert welt.aufrufe == []
+    assert ticket_aufrufe == [welt.ue.ROOT]
+    assert json.loads(capsys.readouterr().err)["fehler"] == [
+        "Probe-Beleg ohne Papier-Ort: KS_PAPIER_ROOT auf den Papier-Ordner des Tickets setzen"]
+    assert {p.relative_to(haupt): p.read_bytes() for p in haupt.rglob("*") if p.is_file()} == vorher
+    assert not list(aufruf.rglob("stichprobe_*.json"))
+    assert not list(welt.belege.iterdir())
 
 
 def test_stichprobe_weg_beleg_ordner_im_repo():

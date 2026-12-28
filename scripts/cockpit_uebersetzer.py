@@ -2,9 +2,9 @@
 
 Abhaengigkeiten: cockpit_kurz (Vertrag/Cache/Freigabe), cockpit_erzeuger
 (atomar/ausgabeort/lauf_sperre), cli_adapter.py (einzige Prozessgrenze),
-secret_scan und hooks.checks.secret (Versandriegel), cockpit_quellen.papier_ort
-(nur Stichprobe ohne explizites Ziel/Variable), wurzeln
-(papier_basis/REL_BELEGE/WurzelFehler), os.environ (Papier-Variable).
+secret_scan und hooks.checks.secret (Versandriegel), wurzeln
+(papier_basis/ticket_papier_ordner/REL_BELEGE/WurzelFehler;
+Ortsaufloesung nur bei Stichprobe), os.environ (Papier-Variable).
 Anzeige/Aufgaben: leer.
 """
 import argparse
@@ -491,11 +491,15 @@ def main(argv=None):
                     if (os.environ.get("KS_PAPIER_ROOT") or "").strip():
                         papier = Path(wurzeln.papier_basis())
                     else:
-                        # Nur die automatische Suche braucht den Quellen-Import.
-                        from cockpit_quellen import papier_ort
-                        papier = papier_ort()
-                    beleg_ordner = papier / wurzeln.REL_BELEGE / "cockpit_w15"
+                        # Nur Ticket-Papier am Code-Ort; niemals den Hauptordner beschreiben.
+                        papier = wurzeln.ticket_papier_ordner(ROOT)
+                        if papier is None:
+                            raise LaufFehler(
+                                "Probe-Beleg ohne Papier-Ort: KS_PAPIER_ROOT auf den Papier-Ordner des Tickets setzen")
+                    beleg_ordner = Path(papier) / wurzeln.REL_BELEGE / "cockpit_w15"
                 beleg_ordner.mkdir(parents=True, exist_ok=True)
+            except LaufFehler as exc:
+                zeile["fehler"].append(str(exc))
             except (OSError, ValueError, wurzeln.WurzelFehler) as exc:
                 zeile["fehler"].append(f"Probe-Beleg nicht schreibbar: {type(exc).__name__}")
         try:
