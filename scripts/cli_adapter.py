@@ -84,8 +84,8 @@ import wurzeln  # noqa: E402
 from clean_child_env import clean_child_env, echtes_home  # noqa: E402
 import lastsicht  # noqa: E402  (W-TESTGATE-LASTSICHT-1: Prozessstart-Zaehlstelle, gleicher Ordner)
 from start_hilfe import verborgen_kwargs  # noqa: E402
-import startkoordination  # noqa: E402
-from vergleichslauf_p0_pruefer import SCHREIB_TOOLS  # noqa: E402 (existing write-tool names)  (SYS-PCLAST-01 W7 E3: Einlass vor dem Modell-Start)
+import startkoordination  # noqa: E402  (SYS-PCLAST-01 W7 E3: Einlass vor dem Modell-Start)
+from vergleichslauf_p0_pruefer import SCHREIB_TOOLS  # noqa: E402 (existing write-tool names)
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
