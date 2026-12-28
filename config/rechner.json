@@ -32,6 +32,7 @@
       "fern_zugang": "hansh@razer"
     },
     "hans-mini": {
+      "vorspulen": false,
       "runner_praefix": "ks-mini-",
       "runner_test": [
         "ks-mini-test-1",

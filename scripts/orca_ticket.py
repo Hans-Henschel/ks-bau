@@ -4120,6 +4120,10 @@ def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesicher
     dann `_ErneutWarten` statt Handgriff (nur `ruhen`, #4649 E12 W5)."""
     if eintrag is None:
         return
+    env = None
+    if getattr(naht, "_ende_ticket", None) == str(nr):
+        from absender_vormerkung import SESSION_ENV, ende_kennung
+        env = dict(os.environ, **{SESSION_ENV: ende_kennung(nr)})
     try:
         naht.orca("worktree", "rm", "--worktree", "id:" + eintrag["id"])
     except (Abbruch, OSError) as exc:
@@ -4131,7 +4135,7 @@ def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesicher
             [sys.executable, str(ROOT / "scripts" / "halte_tafel.py"), "handgriff",
              "--ticket", nr, "--handgriff", handgriff, "--vorbereitet",
              vorbereitet, "--warum", "Orca verweigert rm"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+            env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
             **verborgen_kwargs())
         raise Abbruch(f"Handgriff: {handgriff}; Orca verweigert rm: {exc}; "
                       f"Handgriff-Zeile Exit {p.returncode}: {p.stderr.strip()}") from exc
@@ -4144,7 +4148,7 @@ def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesicher
             [sys.executable, str(ROOT / "scripts" / "halte_tafel.py"), "handgriff",
              "--ticket", nr, "--handgriff", handgriff, "--vorbereitet",
              vorbereitet, "--warum", "Orca-Eintrag nach rm noch da"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+            env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
             check=False, **verborgen_kwargs())
         raise Abbruch(f"Handgriff: {handgriff}; Orca-Eintrag nach rm noch da oder Gegenlesung "
                       f"unvollstaendig; Handgriff-Zeile Exit {p.returncode}: {p.stderr.strip()}")
@@ -4181,6 +4185,11 @@ def _verworfen_alt_belegt(naht, nr):
 
 
 def _verworfen_ohne_ordner(naht, nr, wort, *, ziel=None, handgriffe=None):
+    with ende_kommentare(naht, nr):
+        return _verworfen_ohne_ordner_markiert(naht, nr, wort, ziel=ziel, handgriffe=handgriffe)
+
+
+def _verworfen_ohne_ordner_markiert(naht, nr, wort, *, ziel=None, handgriffe=None):
     try:
         weg = _ordnerlos_weg(naht, nr)
     except Abbruch as exc:
@@ -4251,6 +4260,11 @@ def _verworfen_ohne_ordner(naht, nr, wort, *, ziel=None, handgriffe=None):
 
 
 def verwerfen(naht, ziel, wort, repo_wurzeln, handgriffe=None):
+    with ende_kommentare(naht, ziel.nr):
+        return _verwerfen_markiert(naht, ziel, wort, repo_wurzeln, handgriffe)
+
+
+def _verwerfen_markiert(naht, ziel, wort, repo_wurzeln, handgriffe=None):
     if ziel.repo is not None:
         raise Abbruch(_VERWERFEN_KS_BAU)
     if not wort or not wort.strip():
@@ -5780,7 +5794,36 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
         return False, f"Praxis-Lauf nicht belegbar: {exc}; {handgriff}"
 
 
+@contextmanager
+def ende_kommentare(naht, nr):
+    """Nur Kommentare dieses Abschluss-Tickets markieren, auch ueber gebunden()."""
+    from absender_vormerkung import mit_endemarke
+    gh = naht.gh
+
+    def markiert(*args, **kwargs):
+        if (len(args) >= 3 and args[0] == "issue"
+                and args[1] in ("comment", "close", "reopen") and str(args[2]) == str(nr)):
+            neu = list(args)
+            i = 3
+            while i < len(args) - 1:
+                if args[i] in ("--body", "--comment"):
+                    neu[i + 1] = mit_endemarke(args[i + 1], nr)
+                    i += 2
+                else:
+                    i += 1
+            args = tuple(neu)
+        return gh(*args, **kwargs)
+
+    with patch.object(naht, "gh", markiert), patch.object(naht, "_ende_ticket", str(nr), create=True):
+        yield
+
+
 def beenden(naht, b, wort, *, sammel=False, handgriffe=None):
+    with ende_kommentare(naht, b.ziel.nr):
+        return _beenden_mit_ruecknahme(naht, b, wort, sammel=sammel, handgriffe=handgriffe)
+
+
+def _beenden_mit_ruecknahme(naht, b, wort, *, sammel=False, handgriffe=None):
     """Der V6-Abschluss gehoert auch bei fruehen Fehlern zum selben Lauf.
 
     Nur vor der ersten Raeumanforderung darf ein V6-Abschluss zurueckgenommen
@@ -6073,6 +6116,12 @@ def nachzug_ohne_worktree(naht, nr, wort, lesend, verworfen=False, handgriffe=No
 
 
 def ohne_ordner_beenden(naht, nr, wort, lesend, ort=None, verworfen=False, handgriffe=None, *, ordnerlos_erlaubt=False):
+    with ende_kommentare(naht, nr):
+        return _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort, verworfen, handgriffe,
+                                            ordnerlos_erlaubt=ordnerlos_erlaubt)
+
+
+def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=False, handgriffe=None, *, ordnerlos_erlaubt=False):
     """Gemeinsamer Abschluss ohne registrierten Steuer-Ordner oder Werkstueck.
 
     Kein Ordner wird geraten oder geloescht. Vor jeder Wirkung belegt der Aufrufer
@@ -7755,7 +7804,7 @@ def fern_beenden(naht, args, handgriffe=None):
     def lauf(erlaubt):
         aufruf = (f"fern_beenden_vor_ort(Naht(), {nr!r}, {args.hans_wort!r}, "
                   f"{args.pruefen!r}, {ort!r}, {handgriffe!r}, ordnerlos_erlaubt={erlaubt!r})")
-        return fern_lauf(naht, args.rechner, nr, funktionen, aufruf, ort)
+        return fern_lauf(naht, args.rechner, nr, funktionen, aufruf, ort, nur_lesen=args.pruefen)
     try:
         return lauf(False)
     except _FernOrdnerFehlt as exc:
@@ -7763,7 +7812,7 @@ def fern_beenden(naht, args, handgriffe=None):
         return lauf(True)
 
 
-def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende"):
+def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende", nur_lesen=False):
     """Expliziter Fernweg; Terminal-Schema und Lebenszeichen wie bei fern_starten.
 
     Wert: FERN_LESEPAUSE_S=0.5 s, Quelle: bestehender #3202-Fernweg; Konsequenz:
@@ -7781,6 +7830,15 @@ def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende"):
         raise Abbruch("Commit des Aufrufers nicht bestimmbar; nichts geaendert")
     namen = [f.__name__ for f in funktionen]
     veraltet = f"Klon am Rechner {ort} veraltet: dort git pull --ff-only"
+    rechner_daten = lade_rechner()
+    passende = [eintrag for name, eintrag in rechner_daten.items()
+                if name.strip().lower() == umgebung.strip().lower()]
+    vorspulen = bool(passende) and all(e.get("vorspulen", True) is not False for e in passende)
+    rueckhalt = ("Vorspulen fuer diesen Rechner zurueckgehalten" if passende
+                 else "Rechner nicht in config/rechner.json")
+    if nur_lesen and vorspulen:
+        rueckhalt = "--pruefen liest nur; ohne --pruefen wird vorgespult"
+        vorspulen = False
     ticket_arg = str(nr) if befehl == "neustart" else "--ticket " + str(nr)
     wort = "" if befehl == "neustart" else " mit demselben Hans-Wort"
     ersatz = (f'Ersatz: am {ort} im Klon {klon} als Planer/Manager '
@@ -7815,13 +7873,16 @@ def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende"):
         # deshalb traegt nur diese Zeile den Grund des Exit 1 zurueck.
         # Zusatz-Code benutzt ausschliesslich die Standardbibliothek, auch beim Importfehler
         # eines alten Ziel-Klons. Vorherige Git-Pfade bleiben fuer die Existenz-Nachlese erhalten.
-        code = ("import sys, json, subprocess\nfrom pathlib import Path\n"
+        code = ("import sys, json, subprocess, os\nfrom pathlib import Path\n"
                 "sys.path.insert(0, 'scripts')\n"
+                "_ks_env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GCM_INTERACTIVE='never', GIT_HTTP_LOW_SPEED_LIMIT='1000', GIT_HTTP_LOW_SPEED_TIME='20')\n"
+                "_ks_count = int(_ks_env.get('GIT_CONFIG_COUNT', '0'))\n"
+                "_ks_env.update({'GIT_CONFIG_COUNT': str(_ks_count + 1), 'GIT_CONFIG_KEY_' + str(_ks_count): 'advice.diverging', 'GIT_CONFIG_VALUE_' + str(_ks_count): 'false'})\n"
                 + "_ks_klon = " + repr(klon) + "\n_ks_nr = " + repr(nr) + "\n"
                 + '''def _ks_git(*args):
     return subprocess.run(['git', *args], cwd=_ks_klon, check=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          stdin=subprocess.DEVNULL, encoding='utf-8').stdout
+                          stdin=subprocess.DEVNULL, encoding='utf-8', errors='replace', env=_ks_env).stdout
 
 def _ks_ticket_pfade():
     pfade = set()
@@ -7846,7 +7907,23 @@ try:
 '''
                 # Erste Zeile im try: nur lesender Vorfahr-Test; Exit 1 UND 128 sperren.
                 + "    try: _ks_git('merge-base', '--is-ancestor', " + repr(sha) + ", 'HEAD')\n"
-                + "    except (OSError, subprocess.SubprocessError): raise RuntimeError(" + repr(veraltet) + ") from None\n"
+                + "    except (OSError, subprocess.SubprocessError):\n"
+                + ("        raise RuntimeError(" + repr(veraltet + "; " + rueckhalt) + ")\n" if not vorspulen else
+                   "        _ks_gruende = []\n"
+                   "        for _ks_versuch in range(2):\n"
+                   "            try:\n"
+                   "                _ks_git('fetch', 'origin', 'main')\n"
+                   "                break\n"
+                   "            except (OSError, subprocess.SubprocessError) as _ks_e: _ks_gruende.append(getattr(_ks_e, 'stderr', None) or str(_ks_e))\n"
+                   "        try:\n"
+                   "            _ks_n = subprocess.run([sys.executable, '-X', 'utf8', 'scripts/worker_automationen.py', 'nachziehen-kind', '--wurzel', _ks_klon], cwd=_ks_klon, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, encoding='utf-8', errors='replace', env=_ks_env)\n"
+                   "            _ks_gruende.append(_ks_n.stdout)\n"
+                   "        except (OSError, subprocess.SubprocessError) as _ks_e: _ks_gruende.append(str(_ks_e))\n"
+                   "        try: _ks_git('merge-base', '--is-ancestor', " + repr(sha) + ", 'HEAD')\n"
+                   "        except (OSError, subprocess.SubprocessError) as _ks_e:\n"
+                   "            _ks_gruende.append(getattr(_ks_e, 'stderr', None) or str(_ks_e))\n"
+                   "            raise RuntimeError(" + repr(veraltet) + " + ': ' + ' '.join(' '.join(g.split()) for g in _ks_gruende if g)) from None\n"
+                   "        print('Klon vorgespult')\n")
                 + "    try:\n"
                 + "        import orca_ticket as _ks_modul\n"
                 + "        for _ks_name in " + repr(namen) + ": getattr(_ks_modul, _ks_name)\n"
@@ -9929,7 +10006,7 @@ def fern_neustart(naht, args, sitzung):
     try:
         text = fern_lauf(naht, args.rechner, args.nr,
                          [fern_neustart_vor_ort],
-                         aufruf, ort, befehl="neustart")
+                         aufruf, ort, befehl="neustart", nur_lesen=args.pruefen)
     except _FernOrdnerFehlt as exc:
         # E5: nur der Aufrufer liest die volle Fernsicht. Neustart hat keinen ordnerlosen Kern.
         ordnerlos_pruefen(naht, args.nr, "neustart", rest_rechner=exc.umgebung, abwesend=exc.abwesend)
@@ -9950,7 +10027,8 @@ def fern_neustart(naht, args, sitzung):
     aufruf = (f"fern_neustart_abschliessen(Naht(), {args.nr!r}, {ergebnis['ordner']!r}, "
               f"{ergebnis['reservierung']!r}, {beleg['neue_sitzung']!r})")
     try:
-        fern_lauf(naht, args.rechner, args.nr, [fern_neustart_abschliessen], aufruf, ort, befehl="neustart")
+        fern_lauf(naht, args.rechner, args.nr, [fern_neustart_abschliessen], aufruf, ort,
+                  befehl="neustart", nur_lesen=args.pruefen)
     except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
         raise Abbruch(f"Neuer Chat gestartet, Abschluss am Ziel nicht bestaetigt: {exc}; "
                       "in Orca und Nachfolge-Merker pruefen, kein zweiter Start") from exc

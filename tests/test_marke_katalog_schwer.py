@@ -53,6 +53,8 @@ def treiber_orca_ticket(monkeypatch, tmp_path):
 
     def gh(*args):
         if args[:2] == ('issue', 'comment'):
+            # #5586: dieser Treiber faehrt nur ende am eigenen Ticket; Wegwerf/Abhaken bleiben Aufrufer-Wege.
+            assert args[2] == '2118'
             melden(args[2], args[4])
         return original(*args)
 
