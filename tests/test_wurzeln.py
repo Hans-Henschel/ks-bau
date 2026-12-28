@@ -32,12 +32,27 @@ from start_hilfe import verborgen_kwargs  # noqa: E402
 from _ort_hilfe import REPO, _ORTS_VARIABLEN, frisch, ohne_orte  # noqa: E402,F401
 from _ort_hilfe import PROBE_ORT  # noqa: E402
 
+@pytest.fixture(scope="module")
+def _neutraler_arbeitsbaum(tmp_path_factory):
+    """Allgemeiner Wurzel-Vertrag an einem echten fremden Git-Baum."""
+    haupt = _bestand(tmp_path_factory.mktemp("wurzel_vertrag") / "Werkstatt")
+    (haupt / "tests").mkdir()
+    return haupt
+
+
 @pytest.fixture(autouse=True)
-def _ohne_orts_einstellung(monkeypatch):
+def _ohne_orts_einstellung(monkeypatch, _neutraler_arbeitsbaum):
     """Eine am Rechner gesetzte Ort-Einstellung darf keinen Test verschieben
     (auch nicht die Kindprozesse, die `os.environ` erben)."""
     for name in ("KS_SYSTEM_ORT", "KS_PAPIER_ROOT"):
         monkeypatch.delenv(name, raising=False)
+    # V7: Keine Pruefung abschwaechen: Die allgemeinen Vorgabe-Tests brauchen
+    # einen fremden Git-Baum, nicht den echten ks-bau-Ticketbaum mit Pflicht-
+    # Papier. Git und Papier-Schutz bleiben echt; Erwartungen unveraendert.
+    # _HIER ist hier nur der Test-CWD; _SCRIPTS und __file__ bleiben am Code.
+    monkeypatch.chdir(_neutraler_arbeitsbaum)
+    monkeypatch.setattr(sys.modules[__name__], "_HIER",
+                        str(_neutraler_arbeitsbaum / "tests"))
 
 
 # W9.12: _git_toplevel -> workspace_root; _finde_bau_system_standort ->
