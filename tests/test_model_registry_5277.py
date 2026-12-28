@@ -72,7 +72,7 @@ def test_claude_gemessen_ergaenzt_katalog_5277(tmp_path):
     auch nach `opencode models --refresh`) nur claude-opus-5-5/claude-sonnet-5-5,
     keine 5.6. Opus/Sonnet verschwanden dann komplett aus der Kandidatenmenge
     und `pruefe_modellname` lehnte die 5.6-IDs als "in der Zugangsliste nicht
-    enthalten" ab. Fix: benannte Ergaenzungs-Konstante `CLAUDE_GEMESSEN`.
+    enthalten" ab. Seit #5536 liefert die Modellkarte alle Claude-Namen.
     """
     mr._CACHE.clear()
     pfad = tmp_path / "models.json"
@@ -83,7 +83,8 @@ def test_claude_gemessen_ergaenzt_katalog_5277(tmp_path):
     meldungen = []
     liste, quelle = mr.claude_modelle(
         pfad=str(pfad), cache=False, melder=meldungen.append)
-    assert quelle == "katalog", (quelle, meldungen)
+    # #5536: Kartenquelle statt Katalog-Ergaenzung; dieselben 5.6-IDs bleiben Pflicht.
+    assert quelle == "modellkarte", (quelle, meldungen)
     # Die gemessenen 5.6-IDs sind Kandidat, auch ohne Katalog-Eintrag.
     assert {"claude-opus-5-6", "claude-sonnet-5-6"} <= set(liste), liste
     # Keine Doppelung, wenn der Katalog einen Namen schon fuehrt.

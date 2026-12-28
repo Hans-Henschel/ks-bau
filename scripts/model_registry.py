@@ -37,6 +37,8 @@ import re
 import subprocess
 import sys
 
+import modellkarte_tabellen as _kartentabellen
+
 #: S3.5 — die Registry wird je Lauf EINMAL abgefragt, nicht je Pruefer.
 #: Wert + Konsequenz (kein stilles Limit): ein Zusatz-Prozessstart pro Lauf;
 #: gemessen 2026-08-06 antwortet `opencode models` in unter zwei Sekunden.
@@ -431,24 +433,8 @@ UNTERPFAD_ANBIETER = frozenset({"commandcode"})
 #: Die Ziele stehen in Tabelle B der Modellkarte, `fable` bleibt ungemessen.
 #: Die Kurznamen bleiben aus der Wahl, weil ihr Ziel bei einer neuen Version
 #: wandern kann; gewaehlt werden die vollen Kennungen.
-FAMILIEN_ALLOWLIST = {
-    "anthropic": {
-        "claude-opus-5-6", "claude-sonnet-5-6",
-        "claude-haiku-5-5",
-    },                 # Opus/Sonnet 5.5 raus, 5.6 rein: Hans 2026-12-21 (#5277); Beleg: Probelauf `claude -p --model claude-opus-5-6` bzw. `claude-sonnet-5-6` — `modelUsage` nennt die Kennung, Antwort OK (CLI warnt `unrecognized_model`, API bedient). Sonnet 5 raus, Sonnet 5.5 rein: Hans 2026-10-01 (KADER); Kurzname sonnet raus: Hans 2026-10-02; Haiku 4.5/haiku raus, Haiku 5.5 rein: Hans 2026-10-08
-    "openai": {"gpt-6.1-sol", "gpt-6-luna", "gpt-6.1-terra"},  # GPT-6 Sol raus, GPT-6.1 Sol rein: Hans 2026-10-03 (SOL61-1); GPT-6.1 Terra rein: Hans 2026-11-04 (#1195)
-    "google": {"gemini-4-neon"},  # Neon rein: Hans 2026-12-03 (#3126); 3.8 Flash und -lite raus: Hans 2026-12-04
-    "deepseek": {"deepseek-v4.1-flash"},  # Direkt-Basisname raus: Hans #3360
-    "zai": {"glm-5.3-flash"},
-    "alibaba": {"qwen3.8-flash"},
-    # "meta" (Muse Spark) und "moonshot" (Kimi) entfernt: Hans 2026-10-01
-    # (KADER — Kimi-Abo beendet, Muse Spark raus). Fehlende Familie = LAUTER
-    # Ausschluss (Kommentar oben), keine leere Menge.
-    # "minimax" (MiniMax M3) entfernt: Hans 2026-10-04 — generell raus, 8 von 14
-    # Bau-Einsaetzen ohne verwertbares Ergebnis (PROT-Auszaehlung 2026-10-04;
-    # Akte MEMO_Pruefer-Ausfaelle.md:1274/:1290). Gilt fuer
-    # Normal-Topf UND Zen-Reserve (dieselbe Familien-Regel).
-}
+# W-MW-3 (#5536): Ableitung nach _basisname_fuer_familie().
+# Datierte Hans-Entscheide der frueheren Liste stehen in der Karte.
 
 #: Nur diese belegten Laufvarianten werden auf ihr Basismodell gezogen. Unbekannte
 #: Suffixe bleiben stehen und fallen dadurch sicher aus der Positivliste, statt
@@ -486,19 +472,6 @@ RESERVE_CLI = "opencode"
 #: (Claude Code 2.1.356: sonnet/opus -> 5.6, haiku -> 5.5, #5536) bleiben die
 #: Kurznamen aus FAMILIEN_ALLOWLIST, weil ihr Ziel mit neuen Versionen wandert.
 CLAUDE_ALIASE = ("fable", "opus", "sonnet", "haiku")
-
-#: Katalog-Verzug (#5277, Befund 1, Audit c58defa00d23): der herstellerneutrale
-#: Katalog (`~/.cache/opencode/models.json`) fuehrt auch nach
-#: `opencode models --refresh` (Router-Messung 2026-12-22) nur
-#: claude-opus-5-5/claude-sonnet-5-5, keine 5.6 — die 5.6-IDs waeren sonst
-#: GAR NICHT waehlbar (`pruefe_modellname` lehnte sie als "in der Zugangsliste
-#: nicht enthalten" ab, B13-Pfad). Diese Namen sind GEMESSEN (Probelauf
-#: 2026-12-21: `claude -p --model <id> --output-format json`, modelUsage nennt
-#: die Kennung, Antwort OK). Konsequenz: sie werden in `claude_modelle()` auf
-#: DEMSELBEN Weg wie `CLAUDE_ALIASE` in die Katalog-Namen eingemischt —
-#: Kandidat auch ohne Katalog-Eintrag, keine Doppelung (Mengen-Vereinigung).
-#: Entbehrlich, sobald der Katalog beide Kennungen fuehrt.
-CLAUDE_GEMESSEN = ("claude-opus-5-6", "claude-sonnet-5-6")
 
 #: Namens-Anfaenge — NUR fuer Namen GANZ OHNE Anbieter-Praefix.
 #:
@@ -568,6 +541,37 @@ def _basisname_fuer_familie(model_id):
         if basisname.endswith(suffix) and len(basisname) > len(suffix):
             return basisname[:-len(suffix)]
     return basisname
+
+
+def _kartenlisten():
+    """Ein Karten-Lesen je Import: erlaubte Basisnamen und Claude-Zugaenge.
+
+    Jede Freigabe aus A zaehlt; B liefert die normalisierten Abrufnamen. Kein
+    Katalog, kein Registry-Rueckimport und kein stiller Ersatz bei Lesefehlern.
+    """
+    zeilen = _kartentabellen.lese_zeilen()
+    tabelle_a = _kartentabellen._parse_tabelle(
+        zeilen, _kartentabellen._finde_header(zeilen, "basismodell", "hersteller"))
+    tabelle_b = _kartentabellen._parse_tabelle(
+        zeilen, _kartentabellen._finde_header(zeilen, "cli", "model"))
+    basis = {s["basismodell"]: s for s in tabelle_a}
+    familien = {}
+    claude = set(CLAUDE_ALIASE)
+    for satz in tabelle_b:
+        urteil = basis[satz["basismodell"]]
+        name = satz["model"]
+        if satz["cli"] == "claude" and name not in CLAUDE_ALIASE:
+            claude.add(name)
+        if name in CLAUDE_ALIASE:
+            continue  # wandernde Ziele sind keine erlaubten Basisnamen
+        if urteil["freigabe"].strip() not in {"", "—"}:
+            familien.setdefault(urteil["hersteller"], set()).add(
+                _basisname_fuer_familie(name))
+    return familien, tuple(sorted(claude))
+
+
+# Woerterbuch bleibt patchbar; {} bleibt der laute Notschalter.
+FAMILIEN_ALLOWLIST, _CLAUDE_KARTENNAMEN = _kartenlisten()
 
 
 def _familie_erlaubt(model_id, familie):
@@ -1126,8 +1130,8 @@ def katalog(pfad=None, melder=None):
             return json.load(fh)
     except Exception as exc:                                  # noqa: BLE001
         melder(
-            "KATALOG-AUSFALL: %r nicht lesbar (%s) — die Claude-Namen fallen auf "
-            "die fest verdrahtete Liste zurueck." % (ziel, exc)
+            "KATALOG-AUSFALL: %r nicht lesbar (%s) — Hersteller-Zuordnung der "
+            "Durchreicher eingeschraenkt; Claude-Namen kommen aus der Modellkarte." % (ziel, exc)
         )
         return None
 
@@ -1135,56 +1139,14 @@ def katalog(pfad=None, melder=None):
 def claude_modelle(
         pfad=None, melder=None, cache=True,
         katalog_daten=_KATALOG_NICHT_GELADEN):
-    """(liste, quelle) — Claude-Modellnamen aus dem Katalog, oder (None, None).
+    """(liste, 'modellkarte') — volle Claude-Namen aus Tabelle B plus Aliasse.
 
-    Es wird NICHT gefiltert: was der Katalog als Anthropic-Modell fuehrt, ist
-    Kandidat. Ob es im Konto antwortet, zeigt der Betrieb (Leitsatz Punkt 3).
+    pfad/katalog_daten bleiben als Aufrufer-Parameter akzeptiert, sind aber
+    ausdruecklich KEINE Namensquelle mehr. melder/cache loesen keinen I/O aus:
+    die Karte wurde beim Import einmal gelesen. Eine neue Liste schuetzt den
+    Prozessbestand vor Aenderungen durch Aufrufer.
     """
-    if cache and "claude" in _CACHE:
-        return _CACHE["claude"]
-    melder = melder or (lambda text: sys.stderr.write(text + "\n"))
-    daten = (katalog(pfad, melder)
-             if katalog_daten is _KATALOG_NICHT_GELADEN else katalog_daten)
-    ergebnis = (None, None)
-    if daten is None:
-        pass                     # `katalog()` hat bereits laut gemeldet.
-    elif not isinstance(daten, dict) or not daten:
-        # Audit-Runde 2 (B-Punkt, angenommen): ein lesbarer, aber leerer oder
-        # struktur-fremder Katalog (`{}`, `[]`) fiel vorher STUMM durch.
-        melder("KATALOG-AUSFALL: der Katalog ist lesbar, aber leer oder kein "
-               "Objekt (%s) — die Claude-Namen fallen zurueck." % type(daten).__name__)
-    else:
-        # Audit-Runde 2 (B-Punkt): `{"anthropic": [1]}` liess `.get("models")`
-        # auf einer Liste abstuerzen, statt vertragsgemaess laut zurueckzufallen.
-        # Fremde Struktur ist ein Ausfall wie jeder andere, kein Absturz — und
-        # jeder Ausfall meldet GENAU EINMAL, mit dem Grund.
-        abschnitt = daten.get("anthropic")
-        eintraege = abschnitt.get("models") if isinstance(abschnitt, dict) else None
-        if not isinstance(abschnitt, dict):
-            grund = ("der Anthropic-Abschnitt fehlt" if abschnitt is None
-                     else "der Anthropic-Abschnitt ist kein Objekt (%s)"
-                          % type(abschnitt).__name__)
-        elif eintraege is not None and not isinstance(eintraege, dict):
-            grund = ("der Anthropic-Modellblock ist kein Objekt (%s)"
-                     % type(eintraege).__name__)
-            eintraege = None
-        else:
-            grund = "" if eintraege else "der Katalog fuehrt KEINE Anthropic-Modelle"
-        modelle = sorted(eintraege or {}) if isinstance(eintraege, dict) else []
-        if modelle:
-            # Aliase gehoeren dazu: die CLI nimmt beide Schreibweisen an, und die
-            # heutige Paar-Tabelle benutzt den Alias. GEMESSEN (#5277, oben):
-            # dieselbe Vereinigung, kein zweiter Weg.
-            ergebnis = (sorted(set(modelle) | set(CLAUDE_ALIASE)
-                               | set(CLAUDE_GEMESSEN)), "katalog")
-        else:
-            # Audit-Befund 2026-08-06 (B-Punkt, angenommen): vorher fiel ein
-            # lesbarer Katalog ohne Anthropic-Modelle STUMM auf (None, None).
-            melder("KATALOG-AUSFALL: %s — die Claude-Namen fallen auf die fest "
-                   "verdrahtete Liste zurueck." % grund)
-    if cache:
-        _CACHE["claude"] = ergebnis
-    return ergebnis
+    return list(_CLAUDE_KARTENNAMEN), "modellkarte"
 
 
 # --------------------------------------------------------------------------- #
