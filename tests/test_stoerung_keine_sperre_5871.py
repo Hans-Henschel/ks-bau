@@ -427,3 +427,77 @@ def test_erholter_lauf_mit_anderem_ende_ist_keine_stoerung(
     assert code == s.build.EX_RUN_ERROR and len(laeufe) == 1, stderr
     assert "Anbieter-Stoerung" not in stderr, stderr
     assert '"abbruch_grund": "still"' in stdout, stdout
+
+
+# --- Audit Runde 3: im Zweifel keine Stoerung ------------------------------------ #
+
+def test_im_zweifel_keine_stoerung():
+    """Ticket #5871, issuecomment-8157351500: "„insufficient credits“, Status 402
+    und „quota reached“ sperren weiter"."""
+    mehrzeilig = ("level=ERROR error.error=provider refusal:\n"
+                  "statusCode: 402\nmessage: quota reached")
+    danach_trace = (_STOERUNG_STDERR + "\nTraceback (most recent call last):\n"
+                    '  File "x.py", line 1, in <module>\nRuntimeError: boom')
+    faelle = {
+        "getypt+mehrzeilig": _finding(_STOERUNG, stderr=mehrzeilig),
+        "getypt+kanal402": _finding(
+            _STOERUNG, stderr='level=ERROR error.error="402 Payment Required"'),
+        "kanal402+wortlaut": _finding(
+            stderr='level=ERROR error.error="402: %s"' % _STOERUNG),
+        "kanal402 ohne anfuehrung": _finding(
+            stderr="level=ERROR error.error=402: " + _STOERUNG),
+        "danach traceback": _finding(stderr=danach_trace),
+        "danach error-zeile": _finding(
+            stderr=_STOERUNG_STDERR + '\nlevel=ERROR message="tool failed"'),
+    }
+    falsch = [name for name, f in faelle.items()
+              if gc.ist_anbieter_stoerung(f) != (False, "")]
+    assert falsch == []
+
+
+def test_ereignis_provider_quota_behaelt_etikett():
+    """Ticket #5871, issuecomment-8157351500: "sperren weiter"."""
+    def befund(status, exit_code):
+        puls = ap.Puls()
+        puls.notiere_ereignis(ap.LaufEreignis(
+            kind=ap.KIND_PROVIDER_ERROR, source=ap.SOURCE_PROVIDER,
+            text=_STOERUNG, status=status, exit_code=exit_code))
+        t = puls.pruefe()
+        return _finding(_STOERUNG, t.grund_code if t else "",
+                        abbruch_beleg=t.belegzeile if t else "")
+
+    for fall in (("provider.quota", None), ("provider.quota", 429),
+                 ("provider.rate_limit", 402)):
+        f = befund(*fall)
+        assert f["abbruch_grund"] == "kontingent_erschoepft", fall
+        # Das Etikett muss auch bei der Sperr-Entscheidung ankommen.
+        assert gc._ist_ersetzbar(f)[:2] == (True, "konto"), fall
+        assert gc.ist_anbieter_absage(f)[0], fall
+    for fall in (("provider.rate_limit", None), ("provider.rate_limit", 429),
+                 ("provider.unknown", 429)):
+        f = befund(*fall)
+        assert f["abbruch_grund"] == "", fall
+        assert gc.ist_anbieter_stoerung(f)[0], fall
+
+
+def test_bau_stoerung_mit_geaenderten_dateien_zaehlt_nicht_als_ausfall(
+        tmp_path, monkeypatch):
+    """Ticket #5871, issuecomment-8157351500: "Diese Meldung ist voruebergehend"."""
+    # Der Import braucht einen Papier-Ordner; der Test haengt nicht am echten.
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path))
+    import test_build_bauschleife as s
+    stoerung = {"adapter_exit": 1, "returncode": None, "error": "",
+                "abbruch_grund": "opencode_strukturierter_fehler",
+                "raw_output": "", "strukturierter_fehler_art": "provider",
+                "strukturierter_fehler_text": _STOERUNG_429,
+                "schreibe": ["halb.txt"]}
+    pool, karte = s._pool(s._k("opencode", "konto-a/m1", "konto-a"))
+    ziel = tmp_path / "ziel"
+    ziel.mkdir()
+    s._git(ziel, "init", "-q")
+    code, _laeufe, stderr, _stdout, _berichte, ausfall = s._lauf(
+        monkeypatch, tmp_path, pool, karte, [stoerung], modellwahl=None,
+        model="konto-a/m1", out_dir=ziel)
+    assert code == s.build.EX_KONTINGENT, stderr
+    assert "git-Stand unter --out-dir" in stderr, stderr
+    assert ausfall == [], ausfall

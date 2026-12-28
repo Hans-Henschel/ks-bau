@@ -50,7 +50,10 @@ und JSON gegeneinander abgleichen kann.
 Kontingent-Mangel (#3839 E10b): scheitert ein Lauf (Exit 1) NUR daran, dass die
 geforderte Prueferzahl wegen erschoepftem Kontingent nicht erreicht wird, traegt
 das JSON zusaetzlich "nicht_pruefbar": "kontingent" (und "kontingent_bis", wenn
-bekannt). Der Exit-Code bleibt 1; jede andere Ursache setzt das Feld nicht.
+bekannt). Ist ein gescheiterter Lauf dabei eine belegte voruebergehende
+Anbieter-Stoerung (#5871), steht dort "nicht_pruefbar": "anbieter_stoerung" ohne
+"kontingent_bis". Der Exit-Code bleibt 1; jede andere Ursache setzt das Feld
+nicht.
 
 Jedes finding traegt zusaetzlich "raw_output" (voller Pruefer-Rohtext) und
 "raw_output_truncated" (bool). Damit ist ein UNPARSBAR-Verdikt (Exit 4) kein
@@ -3418,14 +3421,17 @@ def ist_anbieter_stoerung(finding):
     Anbieter-Stoerung (#5871)? Dann naechstes Modell, keine Konto-Sperre.
 
     Die EINE Stelle dafuer; auch `eskalation.classify` fragt sie.
-    Quellen sind nur Anbieter-Felder: `strukturierter_fehler_text` bei Art
-    "provider", Anbieter-Kanal-Zeilen und im Rueckfall `stderr_tail`; nie
-    `raw_output`, nie `note`, keine `small=true`-Zeile (Titelmodell), keine
-    Exporter- und keine reine Protokoll-Zeile. Der getypte Endfehler
-    entscheidet. Die Zeilen sind nur Rueckfall, und nur ohne `abbruch_grund`,
-    nach `kontingent*` oder einem getypten Anbieter-Fehler; dort ist eine eigene
-    Kanal-Zeile mit Limit-Wort ohne Stoerungs-Wortlaut ein eigener Fehler.
-    Steht in irgendeiner dieser Quellen eine echte Absage, gewinnt die Absage.
+    Im Zweifel nein. Belege sind immer alle zusammen: `strukturierter_fehler_text`
+    bei Art "provider", Anbieter-Kanal-Zeilen, `stderr_tail` und bei
+    `abbruch_grund` `kontingent*` der `abbruch_beleg`; nie `raw_output`, nie
+    `note`, keine `small=true`-Zeile (Titelmodell), keine Exporter- und keine
+    reine Protokoll-Zeile. Steht irgendwo darin eine echte Absage, gewinnt die
+    Absage.
+    Der getypte Endfehler entscheidet, ob ueberhaupt eine Stoerung vorliegt. Ohne
+    ihn gilt der Rueckfall nur ohne `abbruch_grund`, nach `kontingent*` oder
+    einem getypten Anbieter-Fehler; dort ist eine eigene Kanal-Zeile mit
+    Limit-Wort ohne Stoerungs-Wortlaut ein eigener Fehler, ebenso jede
+    `level=ERROR`- oder Traceback-Zeile nach der letzten Stoerungs-Zeile.
     Geheimnis-Riegel und erfolgreiche Laeufe sind nie eine Stoerung.
     """
     if finding.get("adapter_exit") == _ADAPTER_EXIT_SECRET:
@@ -3437,14 +3443,19 @@ def ist_anbieter_stoerung(finding):
                 and "failed to export span batch" not in zeile.lower())
 
     texte = [z for z in _anbieter_zeilen(dict(finding, note="")) if brauchbar(z)]
+    stderr = [z for z in str(finding.get("stderr_tail") or "").splitlines()
+              if brauchbar(z)]
     art = finding.get("strukturierter_fehler_art")
     getypt = finding.get("strukturierter_fehler_text")
+    grund = str(finding.get("abbruch_grund") or "")
+    if grund.startswith("kontingent"):
+        # Der Beleg traegt den getypten Quota-Typ bzw. Status 402 des Ereignisses.
+        texte += str(finding.get("abbruch_beleg") or "").splitlines()
     if art == "provider" and isinstance(getypt, str) and getypt.strip():
         if not adapter_puls._ANBIETER_STOERUNG.search(getypt):
             return False, ""
         texte.append(getypt)
     else:
-        grund = str(finding.get("abbruch_grund") or "")
         if art == "local" or (grund and art != "provider"
                               and not grund.startswith("kontingent")):
             return False, ""
@@ -3454,9 +3465,14 @@ def ist_anbieter_stoerung(finding):
                for z in texte if adapter_puls.ist_anbieter_zeile(z)
                or finding.get("cli") == "agy"):
             return False, ""
-        # Mehrzeilige Stoerung: Wortlaut und Status stehen ohne Kanal-Merkmal da.
-        texte += [z for z in str(finding.get("stderr_tail") or "").splitlines()
-                  if brauchbar(z) and not ist_protokollzeile(z)]
+        # Nach der Stoerung ein anderer Fehler: der Lauf endete nicht an ihr.
+        stellen = [i for i, z in enumerate(stderr)
+                   if adapter_puls._ANBIETER_STOERUNG.search(z)]
+        if stellen and any("level=ERROR" in z or "Traceback" in z
+                           for z in stderr[stellen[-1] + 1:]):
+            return False, ""
+    # Mehrzeilige Meldung: Wortlaut und Status stehen ohne Kanal-Merkmal da.
+    texte += [z for z in stderr if not ist_protokollzeile(z)]
     if not adapter_puls.ist_anbieter_stoerung("\n".join(texte)):
         return False, ""
     return True, "Voruebergehende Anbieter-Stoerung (kein Konto-Limit)"

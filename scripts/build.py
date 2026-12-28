@@ -2489,7 +2489,7 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         ja, sgrund = _ist_stoerungs_ende(res, args.cli)
         if ja:
             return _ende_bei_stoerung(res, args, set_id, sgrund, vorgaenger,
-                                      kontext)
+                                      kontext, stand_vorher, out_dir)
     if adapter_exit != 0:
         sys.stderr.write("FEHLER: Adapter-Lauf fehlgeschlagen (Exit %s)%s -> build.py hat "
                          "nichts geschrieben (das Modell kann teilweise gelaufen sein und "

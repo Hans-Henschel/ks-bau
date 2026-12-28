@@ -601,10 +601,11 @@ def agy_ist_anbieter_zeile(zeile):
 _ANBIETER_STOERUNG = re.compile(
     r"upstream model provider is temporarily unavailable", re.IGNORECASE)
 
-#: #5871: 402 nur in Status-Form (Zeilenanfang "402:", status/statusCode 402),
-#: nie als Ziffernfolge in Zeitstempel oder Kennung.
+#: #5871: 402 nur in Status-Form (Zeilenanfang "402:", status/statusCode 402,
+#: direkt nach `error.error=`), nie als Ziffernfolge in Zeitstempel oder Kennung.
 _STATUS_402 = re.compile(
-    r"""^\s*402\s*:|\bstatus(?:_?code)?["']?\s*[=:]\s*402\b""",
+    r"""^\s*402\s*:|\bstatus(?:_?code)?["']?\s*[=:]\s*402\b"""
+    r"""|\berror\.error=["']?402\b""",
     re.IGNORECASE | re.MULTILINE)
 
 
@@ -1051,16 +1052,25 @@ class Puls:
             # no response.body parsing, no stderr/model-text guessing.
             # #5871: a proven transient outage also arrives as rate_limit/429;
             # it says nothing about the account, so it gets no quota label.
+            # A typed provider.quota or HTTP 402 is never exempt.
             if (self._treffer is None
                     and ereignis.kind == KIND_PROVIDER_ERROR
                     and ereignis.source == SOURCE_PROVIDER
                     and isinstance(ereignis.status, str)
                     and ereignis.status.startswith("provider.")
                     and (ereignis.status in ("provider.quota", "provider.rate_limit")
-                         or ereignis.exit_code == 429)
-                    and not ist_anbieter_stoerung(ereignis.text)):
-                self._treffer = Treffer(
-                    "kontingent_erschoepft", ereignis.text, KLASSE_BLEIBEND, "signal")
+                         or ereignis.exit_code == 429)):
+                beleg = ereignis.text
+                stoerung = ist_anbieter_stoerung(beleg)
+                # Status und Exit-Code reisen nicht zum Gegencheck: bei Stoerungs-
+                # Wortlaut muss der Beleg selbst die Absage tragen.
+                if stoerung and ereignis.status == "provider.quota":
+                    beleg, stoerung = "provider.quota: %s" % beleg, False
+                elif stoerung and ereignis.exit_code == 402:
+                    beleg, stoerung = "402: %s" % beleg, False
+                if not stoerung:
+                    self._treffer = Treffer(
+                        "kontingent_erschoepft", beleg, KLASSE_BLEIBEND, "signal")
             if not ereignis.ist_modellantwort():
                 return False
             if self.antwort_begonnen:
