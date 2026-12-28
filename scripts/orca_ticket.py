@@ -2736,15 +2736,17 @@ def halter_nach_fehler(naht, nr, pfad, fehlertext):
         registriert, h.fehler = None, [*h.fehler, f"Registrierung nicht lesbar: {exc}"]
     if registriert is not True:
         zusatz = "" if registriert is False else " (Registrierung nicht bestimmbar)"
-        return (f"Rest ohne Registrierung (GL39-P1 geparkt): Handgriff an Hans, Ordner von Hand pruefen{zusatz}; "
-                f"{halter_text(h)} · Handgriff ablegen: python scripts/halte_tafel.py handgriff --ticket {nr} "
-                '--handgriff "<Ordner pruefen>" --warum "Rest ohne Registrierung"')
+        return (f"Rest ohne Registrierung (GL39-P1 geparkt): die Sitzung prueft den Ordner selbst{zusatz}; "
+                f"{halter_text(h)} · Handgriff nur, wenn geloescht werden muss: "
+                f"python scripts/halte_tafel.py handgriff --ticket {nr} "
+                '--handgriff "Loeschen freigeben: <Ordner>" --vorbereitet "<Pruefergebnis>" '
+                '--warum "Rest ohne Registrierung" --fester-halt loeschung')
     if h.treffer:
         return f"Rest-Ordner, {halter_text(h)} · erneut `ende`, sobald die Halter weg sind"
     if h.fehler:
-        return f"Rest-Ordner, {halter_text(h)} · nichts geaendert; Handgriff an Hans"
+        return f"Rest-Ordner, {halter_text(h)} · nichts geaendert; Die Sitzung prueft selbst; Handgriff nur zum Loeschen"
     return (f"Rest-Ordner, {halter_text(h)}, `rm` scheitert erneut ({fehlertext}) · wiederholtes `ende` aendert "
-            "nichts: Befund ueber `scripts/befunde.py`, Handgriff an Hans")
+            "nichts: Befund ueber `scripts/befunde.py`, Die Sitzung prueft selbst; Handgriff nur zum Loeschen")
 
 
 def ursache_text(b):
@@ -2879,9 +2881,10 @@ def rest_pruefen(naht, ziel, zustand, status):
 def ordner_fehlt_text(nr):
     """GL-39 N6: benannter Abbruch statt rohem OSError, wenn die Registrierung steht (prunable) und der Ordner fehlt."""
     return ("Ordner fehlt auf der Platte, Registrierung steht noch (prunable); nichts geändert · "
-            "Handgriff an Hans/Planer: Registrierung von Hand prüfen · Handgriff ablegen: "
+            "Registrierung selbst prüfen (git worktree list, Ordner ansehen); Handgriff nur zum Löschen: "
             f"python scripts/halte_tafel.py handgriff --ticket {nr} "
-            '--handgriff "Registrierung ohne Ordner pruefen" --warum "Ordner fehlt, Registrierung steht"')
+            '--handgriff "Loeschen freigeben: <Ordner>" --vorbereitet "<Pruefergebnis>" '
+            '--warum "Ordner fehlt, Registrierung steht" --fester-halt loeschung')
 
 
 def verknuepfung_registrierung(naht, ziel):
@@ -4138,11 +4141,13 @@ def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesicher
         kennung = arbeitet() if arbeitet is not None else None
         if kennung:
             raise _ErneutWarten(kennung) from exc
-        handgriff = f"orca worktree rm --worktree id:{eintrag['id']}"
+        versuch = f"orca worktree rm --worktree id:{eintrag['id']}"
+        handgriff = f"Arbeitsordner-Eintrag id:{eintrag['id']} in der Orca-App entfernen"
         p = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "halte_tafel.py"), "handgriff",
              "--ticket", nr, "--handgriff", handgriff, "--vorbereitet",
-             vorbereitet, "--warum", "Orca verweigert rm"],
+             vorbereitet, "--warum", "Orca verweigert rm", f"--versuch={versuch}",
+             "--fehler=" + (str(exc).strip() or type(exc).__name__)],
             env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
             **verborgen_kwargs())
         raise Abbruch(f"Handgriff: {handgriff}; Orca verweigert rm: {exc}; "
@@ -4151,11 +4156,13 @@ def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesicher
     if nach["truncated"] is not False or any(e["id"] == eintrag["id"] for e in nach["worktrees"]):
         if not tafel_nach_rm:
             raise Abbruch("Orca-Eintrag nach rm noch da oder Gegenlesung unvollstaendig")
-        handgriff = f"orca worktree rm --worktree id:{eintrag['id']}"
+        versuch = f"orca worktree rm --worktree id:{eintrag['id']}"
+        handgriff = f"Arbeitsordner-Eintrag id:{eintrag['id']} in der Orca-App entfernen"
         p = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "halte_tafel.py"), "handgriff",
              "--ticket", nr, "--handgriff", handgriff, "--vorbereitet",
-             vorbereitet, "--warum", "Orca-Eintrag nach rm noch da"],
+             vorbereitet, "--warum", "Orca-Eintrag nach rm noch da", f"--versuch={versuch}",
+             "--fehler=Orca-Eintrag nach rm noch da oder Gegenlesung unvollstaendig"],
             env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
             check=False, **verborgen_kwargs())
         raise Abbruch(f"Handgriff: {handgriff}; Orca-Eintrag nach rm noch da oder Gegenlesung "
@@ -4701,10 +4708,10 @@ def _ruhe_zweige_raeumen(naht, nr, zweige, remote_namen, cwd=None):
         raise Abbruch("Zweige noch da: " + ", ".join(rest))
 
 
-def _handgriff_ablegen(nr, handgriff, vorbereitet, warum):
+def _handgriff_ablegen(nr, handgriff, vorbereitet, warum, nachweis):
     p = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "halte_tafel.py"), "handgriff",
-         "--ticket", nr, "--handgriff", handgriff, "--vorbereitet", vorbereitet, "--warum", warum],
+         "--ticket", nr, "--handgriff", handgriff, "--vorbereitet", vorbereitet, "--warum", warum, *nachweis],
         check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
         **verborgen_kwargs())
     return f"Handgriff-Zeile Exit {p.returncode}: {p.stderr.strip()}"
@@ -4892,8 +4899,9 @@ def ruhen_kern(naht, nr, wort, *, fern_ort=None, ordnerlos_erlaubt=False):
         unbekannt = [str(p) for p, _, bekannt in ignorierte_dateien(naht, pfad) if not bekannt]
         if unbekannt:
             hinweis = _handgriff_ablegen(
-                nr, f"{', '.join(unbekannt)} einchecken oder als Wegwerf freigeben",
-                "Stand-Notiz da, nichts geraeumt", "unbekannte Dateien im Ordner (Halt 2)")
+                nr, f"Löschen von {', '.join(unbekannt)} freigeben (Einchecken macht die Sitzung selbst, dann ist diese Zeile hinfällig)",
+                "Stand-Notiz da, nichts geraeumt", "unbekannte Dateien im Ordner (Halt 2)",
+                ["--fester-halt", "loeschung"])
             print("Handgriff: " + hinweis, file=sys.stderr)
         raise
     for w in werk:                                                                # P7: vor W1, Halt 2
@@ -4910,8 +4918,9 @@ def ruhen_kern(naht, nr, wort, *, fern_ort=None, ordnerlos_erlaubt=False):
             unbekannt = [str(p) for p, _, bekannt in ignorierte_dateien(naht, w.ziel.pfad) if not bekannt]
             if unbekannt:
                 hinweis = _handgriff_ablegen(
-                    nr, f"{', '.join(unbekannt)} einchecken oder als Wegwerf freigeben",
-                    "Stand-Notiz da, nichts geraeumt", "unbekannte Dateien im Werkstueck (Halt 2)")
+                    nr, f"Löschen von {', '.join(unbekannt)} freigeben (Einchecken macht die Sitzung selbst, dann ist diese Zeile hinfällig)",
+                    "Stand-Notiz da, nichts geraeumt", "unbekannte Dateien im Werkstueck (Halt 2)",
+                    ["--fester-halt", "loeschung"])
                 print("Handgriff: " + hinweis, file=sys.stderr)
             raise
         weitere = [z for z in _ticket_zweige_lokal(naht, w.grundkopie, nr) if z != w.ziel.zweig]
@@ -4971,8 +4980,11 @@ def ruhen_kern(naht, nr, wort, *, fern_ort=None, ordnerlos_erlaubt=False):
                 vorab = _ruhe_w5_lesen(naht, nr, pfade, marke_ab, stand, belege=belege)
                 if vorab:                                                           # Orca verweigert, Sitzung arbeitet: zurueck zu W3
                     continue
-                handgriff = f"orca worktree rm --worktree id:{eintrag['id']}"
-                hinweis = _handgriff_ablegen(nr, handgriff, "Marke ab, Zweig gesichert", "Orca verweigert rm")
+                versuch = f"orca worktree rm --worktree id:{eintrag['id']}"
+                handgriff = f"Arbeitsordner-Eintrag id:{eintrag['id']} in der Orca-App entfernen"
+                hinweis = _handgriff_ablegen(nr, handgriff, "Marke ab, Zweig gesichert", "Orca verweigert rm",
+                                            [f"--versuch={versuch}",
+                                             "--fehler=" + (str(exc).strip() or type(exc).__name__)])
                 raise Abbruch(f"Handgriff: {handgriff}; Orca verweigert rm: {exc}; {hinweis}") from exc
             break
         if os.path.isdir(pfad):
@@ -5263,8 +5275,9 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
                     handgriffe.append(unbekannt)
         for unbekannt in handgriffe:
             hinweis = _handgriff_ablegen(
-                nr, f"{', '.join(unbekannt)} einchecken oder als Wegwerf freigeben",
-                "Stand-Notiz da, nichts geraeumt", "unbekannte Dateien im Ordner (Halt 2)")
+                nr, f"Löschen von {', '.join(unbekannt)} freigeben (Einchecken macht die Sitzung selbst, dann ist diese Zeile hinfällig)",
+                "Stand-Notiz da, nichts geraeumt", "unbekannte Dateien im Ordner (Halt 2)",
+                ["--fester-halt", "loeschung"])
             print("Handgriff: " + hinweis, file=sys.stderr)
         if fehler:
             raise fehler[0]
@@ -5368,8 +5381,11 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
                             sid = _ruhe_w5_lesen(naht, nr, arbeit_pfade, marke_ab, stand, belege=belege)
                             if sid:
                                 raise _ErneutWarten(sid) from exc
-                            handgriff = f"orca worktree rm --worktree id:{eintrag['id']}"
-                            hinweis = _handgriff_ablegen(nr, handgriff, "Marke ab, Zweig gesichert", "Orca verweigert rm")
+                            versuch = f"orca worktree rm --worktree id:{eintrag['id']}"
+                            handgriff = f"Arbeitsordner-Eintrag id:{eintrag['id']} in der Orca-App entfernen"
+                            hinweis = _handgriff_ablegen(nr, handgriff, "Marke ab, Zweig gesichert", "Orca verweigert rm",
+                                                        [f"--versuch={versuch}",
+                                                         "--fehler=" + (str(exc).strip() or type(exc).__name__)])
                             raise Abbruch(f"Handgriff: {handgriff}; Orca verweigert rm: {exc}; {hinweis}") from exc
                         if os.path.isdir(s.ordner):
                             raise Abbruch("rm Exit 0, Ordner noch da")
@@ -11060,11 +11076,11 @@ def neustart_ausfuehren(naht, plan, args, *, fern=False, starter_ticket=None):
                       f"{neustart_handgriff(nr, plan['wahl'])}") from exc
     if alt is None:
         text = (f"#{nr}: kein erneutes Umbenennen (eingetragene Alt-Chats: "
-                f"{', '.join(sorted(plan['ignorieren']))}) · {text} · alte Tabs bleiben, "
-                "bitte bei Gelegenheit schließen")
+                f"{', '.join(sorted(plan['ignorieren']))}) · {text} · alte Tabs bleiben "
+                "(Titel „alt – nicht benutzen“, nichts zu tun)")
     else:
         text = (f"#{nr}: alter Chat umbenannt (Sitzung {alt}; alter Titel: {plan['alt_titel']!r}) · "
-                f"{text} · alter Tab bleibt, bitte bei Gelegenheit schließen")
+                f"{text} · alter Tab bleibt (Titel „alt – nicht benutzen“, nichts zu tun)")
     if plan.get("werkzeug_abweichung"):
         # E7.11h (Befund #1123): `--agent` weicht vom Werkzeug des alten Chats ab - laut benannt,
         # keine stille Aenderung.
@@ -11125,7 +11141,7 @@ def neustart_start_unklar(naht, plan, meldung):
         neu.append(sid)
     if len(neu) == 1:
         return (f"#{nr}: Start unklar: neuer Chat gefunden ({neu[0]}); kein zweiter Start. "
-                f"{bleibt}; {tabs}, bitte bei Gelegenheit schließen")
+                f"{bleibt}; {tabs} (Titel „alt – nicht benutzen“, nichts zu tun)")
     grund = "neuer Chat nicht gefunden" if not neu else f"{len(neu)} neue Chats gefunden"
     raise Abbruch(f"{bleibt}; Start unklar: {meldung}; {grund}; "
                   f"kein zweiter Start. {neustart_unklar_handgriff(nr, plan['wahl'])}")

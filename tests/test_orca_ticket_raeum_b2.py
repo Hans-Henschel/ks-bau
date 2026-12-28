@@ -835,7 +835,7 @@ def test_gl39_n6_22_ordner_fehlt_benannter_abbruch(vwelt, monkeypatch, capsys):
         ausgabe = capsys.readouterr()
         text = ausgabe.out + ausgabe.err
         assert rc == 1, text
-        assert WORT_ORDNER_FEHLT in text and "Registrierung von Hand prüfen" in text, text
+        assert WORT_ORDNER_FEHLT in text and "Registrierung selbst prüfen" in text, text
         assert "halte_tafel.py handgriff --ticket 2118" in text, text
     assert not vwelt.target.exists() and _nichts_angefasst(vwelt)
 

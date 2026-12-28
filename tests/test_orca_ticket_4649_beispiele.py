@@ -367,7 +367,9 @@ def test_beispiel_3(tmp_path, monkeypatch, capsys, handgriffe):
     (b.target / "plan" / "_runtime" / "x.json").write_text("{}", encoding="utf-8")
     rc, out = ruhen_lauf(b, capsys)
     assert rc == 1 and "x.json" in out, out
-    assert len(handgriffe) == 1 and "einchecken oder als Wegwerf freigeben" in " ".join(handgriffe[0])
+    assert len(handgriffe) == 1 and "Löschen von" in " ".join(handgriffe[0])
+    assert "Einchecken macht die Sitzung selbst, dann ist diese Zeile hinfällig" in " ".join(handgriffe[0])
+    assert handgriffe[0][-2:] == ["--fester-halt", "loeschung"]
     assert (b.target / "plan" / "_runtime" / "x.json").exists() and b.wirkungen() == []
 
 

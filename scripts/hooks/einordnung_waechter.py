@@ -48,7 +48,7 @@ SPERR_WEG = {
                  ", außer bei Kern-, Regel- und Hook-Pfaden: dort gilt auch fürs Verschieben `h4`. "
                  "Reicht das nicht und ist echtes Löschen nötig, eine Handgriff-Zeile an Hans ablegen "
                  "(python scripts/halte_tafel.py handgriff --ticket <nr> --handgriff '<Befehl>' "
-                 "--vorbereitet '<was bereitliegt>' --warum '<Halt (2) und Pfad>') und mit allem anderen weiterarbeiten."),
+                 "--vorbereitet '<was bereitliegt>' --warum '<Halt (2) und Pfad>' --fester-halt loeschung) und mit allem anderen weiterarbeiten."),
     "kern_regel_pfad": ("Kern-/Regel-/Hook-Pfad: zuerst `python scripts/halte_tafel.py zeigen <nr>` prüfen. "
                         "Der Pfad bleibt gesperrt, solange die Halte-Tafel `h4` für dieses Ticket `an` sagt; "
                         "bei `semi` oder `aus` läuft die Aktion, sofern kein anderes Muster sie sperrt. "

@@ -25,7 +25,7 @@
 - **Tafel** (nur in belegten Sitzungswegen; sonst alle Halte an): Jede Halte-Zeile außer den fest an genannten hat eine Stellung `an` · `semi` · `aus` (`python scripts/halte_tafel.py zeigen <nr>`; Start überall `an`); `sonstig` fängt den Rest.
   Bei `an` hält das Set an; bei `semi`/`aus` entscheidet es selbst, schreibt die Protokoll-Zeile (`halte_tafel.py protokoll`) und arbeitet weiter (`semi`: vorläufig bis Hans abhakt). Ein Gegencheck folgt dem Grund, nicht der Stellung.
 - **Nicht schaltbar (fest an):** (2), „Halt“, echte Mehrdeutigkeit und die Ziel-Karten-Abnahme; sie gelten vor jeder schaltbaren Zeile, auch vor `sonstig`; fällt ein Halt auch unter (2), hält die Sitzung an.
-  Geht ein Handgriff technisch nicht ohne Hans, legt die Sitzung die Handgriff-Zeile ab (`halte_tafel.py handgriff`; bei `vertretung=an` als Bot-Antrag) und arbeitet an allem weiter, was nicht daran hängt (kein Schalter).
+- **Handgriff** nur, wenn es technisch nicht ohne Hans geht: Zeile (`halte_tafel.py handgriff`; `vertretung=an`: Bot-Antrag) mit Fehlermeldung des eigenen Versuchs oder festem Halt; der Rest läuft weiter (kein Schalter).
 - `start` (soweit die App es zulässt; Ausnahme zu „Sessions startet nur Hans“) und `beispiele` sind schaltbar, ebenso `vertretung` (`an`/`aus`, Grundstellung `aus`); Einzelheiten: `regel_ticket_start_auftrag_mini`, „Halte-Tafel“.
 - Die Stellung jedes Schalters setzt nur Hans (`vertretung` im eigenen Terminal); sie gilt als sein stehendes Wort.
 - Das Veröffentlichen einer geprüften Welle ist Teil der Welle, nie eine eigene Frage; ebenso Doku-/Protokoll-Nachzug.

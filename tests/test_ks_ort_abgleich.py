@@ -308,6 +308,8 @@ def test_handgriff_liste_je_zeile_befehl_vorbereitet_grund(tmp_path, vorlagen_re
         assert {"befehl", "vorbereitet", "grund", "rueckweg"} <= set(h) <= {"befehl", "vorbereitet", "grund", "rueckweg", "sicherung"}
         assert all(h[k].strip() for k in h), h
         assert ("schtasks /create" in h["befehl"]) == ("sicherung" in h), h
+        if "schtasks /create" in h["befehl"]:
+            assert h["grund"] == "Geplante Aufgabe: die Sitzung legt sie nach Hans' Ja im Chat selbst an"
     befehle = " ".join(h["befehl"] for h in zeilen)
     for muss in ("schtasks /create", "rule_files", "benutzer_hooks.ps1", "benutzer_path.ps1",
                  "codex_haken_einrichten.py --schreiben", "orca_befehle.ps1", "runner_sperrpfad.ps1", "rezepte.ps1", "--ja-echt"):
@@ -603,6 +605,10 @@ def test_registrierte_aufgabe_ohne_vorlage_bekommt_datei_sicherung_und_rueckweg(
     assert erg["registriert_status"] == {"KS_kurzlebig": "umzustellen", "KS_wartezeit": "im Soll"}
     zeile = [h for h in erg["handgriffe"] if 'tn "KS_kurzlebig"' in h["befehl"]]
     assert len(zeile) == 1
+    assert zeile[0]["grund"] == "Aufgabe ohne Vorlage im Repo: ersetzt eine bestehende, Hans entscheidet"
+    vorlage = [h for h in erg["handgriffe"] if 'tn "KS-Worker-pr-tag"' in h["befehl"]]
+    assert len(vorlage) == 1
+    assert vorlage[0]["grund"] == "Geplante Aufgabe: die Sitzung legt sie nach Hans' Ja im Chat selbst an"
     z = oa.ort_win(str(tmp_path / "z"))
     assert zeile[0]["befehl"] == 'schtasks /create /tn "KS_kurzlebig" /xml "%s\\aufgaben_registriert\\KS_kurzlebig.xml" /f' % z
     assert 'schtasks /query /tn "KS_kurzlebig" /xml > "%s\\sicherung\\KS_kurzlebig.xml"' % z in zeile[0]["sicherung"]

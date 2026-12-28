@@ -1082,6 +1082,25 @@ def test_ke_modelle_ohne_modellname_und_limit(lf_g, monkeypatch):
     assert 'Liste bei 1.000 abgeschnitten' in _ke_text(k)
 
 
+@pytest.mark.parametrize("nachweis,zusatz", [
+    ("Fester Halt: Zugangsdaten/Anmeldung", "fester Halt Zugangsdaten/Anmeldung"),
+    ("Versuch: x\nFehlermeldung: Zugriff verweigert", "Versuch, Befehl und Meldung am Link"),
+])
+def test_offen_zeile_mit_nachweis(monkeypatch, nachweis, zusatz):
+    # Naechster test_halte_beide_echten_zeilenformen hat keinen Nachweis.
+    monkeypatch.setattr(ht, "_alter", lambda zeit: "3 Tage alt")
+    zeile = ht._eintrag(2818, {"art": "handgriff", "k": {
+        "createdAt": "2026-11-26T12:00:00Z", "url": "https://example.test/1",
+        "body": "Handgriff: Anmelden\nVorbereitet: x\nWarum nur Hans: Konto\n" + nachweis}})
+    assert "Warum nur Hans: Konto (Nachweis: " + zusatz + ") · " in zeile
+    d = cq.halte_parse("Offen in der Abhak-Ansicht: 1\n" + zeile)
+    ce.schema_pruefen("halte", d)
+    assert d["nicht_lesbar"] == [] and len(d["handgriffe"]) == 1
+    assert d["handgriffe"][0]["befehl"] == "x"
+    assert d["handgriffe"][0]["text"] == "Anmelden"
+    assert d["handgriffe"][0]["alter_tage"] == 3
+
+
 def test_halte_beide_echten_zeilenformen(monkeypatch):
     # Echte Zeilen aus dem produktiven _eintrag, der auch `offen` formatiert.
     # _alter ist eine Uhr-Grenze; wir setzen keinen echten GitHub-Aufruf ab.
