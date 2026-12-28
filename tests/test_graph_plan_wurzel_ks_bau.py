@@ -14,6 +14,7 @@ import pytest
 import graph_prototype_w_graph2 as g
 import graph_starter as starter
 import gate_vorflug as gv
+from start_hilfe import verborgen_kwargs
 from tests.test_wurzeln_ticket_papier import welt as _welt, baum, repo, git, echt_run
 
 pytestmark = pytest.mark.schwer(
@@ -178,7 +179,7 @@ def test_testreihe_ohne_geerbten_papier_ort(tmp_path):
          str(root / "tests/conftest.py")],
         cwd=root, env={**os.environ, "KS_PAPIER_ROOT": str(papier)},
         capture_output=True, text=True, encoding="utf-8",
-        stdin=subprocess.DEVNULL, timeout=60)
+        stdin=subprocess.DEVNULL, timeout=60, **verborgen_kwargs())
     assert out.returncode == 0, out.stdout + out.stderr
 
 
