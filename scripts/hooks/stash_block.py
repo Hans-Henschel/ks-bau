@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""W-Disz-StashGuard-1 - Git-Stash-Waechter fuer den Shell-Kanal (Claude Code PreToolUse).
+"""W-Disz-StashGuard-1 - Stash-/Namens-Beendigungs-Waechter (Claude Code PreToolUse).
 
 Matcher: Bash|PowerShell. Reine Stdlib, kein Fremd-SDK. 1:1-Adapter-Vorbild
-(Claude-Hook: stdin/JSON rein, exit-2/stderr + deny-JSON raus) - die Erkennungs-Logik `uses_git_stash` + alle
+(Claude-Hook: stdin/JSON rein, exit-2/stderr + deny-JSON raus) - die Stash-Erkennungs-Logik `uses_git_stash` + ihre
 Helfer liegen in checks/git_stash.py (Ein-Werkzeug-Prinzip, EIN Ort fuer Claude-Hook
 UND den neutralen Kern ks_gate). Diese Datei ist nur der Claude-Adapter: stdin/JSON
 rein, gesund exit-2/stderr + deny-JSON raus; eigener Stash-Ausfall Exit 3 an die Huelle.
@@ -23,12 +23,14 @@ Invoke-Expression. Lese-/Hilfe-Zugriffe (`list`, `show`, `-h`/`--help`) bleiben
 erlaubt (Diagnose muss moeglich bleiben). Tokenisierung + alle Grenzen/Luecken:
 checks/git_stash.py (Modul-Docstring).
 
-#5640: Import-/Laufzeitfehler und kaputtes JSON -> Exit 3; die Huelle sperrt
+#5640: Stash-Import-/Stash-Laufzeitfehler und kaputtes JSON -> Exit 3; die Huelle sperrt
 bei eigenem Ausfall git+stash (auch lesend), alles andere laeuft laut durch.
 Leere Eingabe, fremdes Werkzeug und fehlende Felder bleiben Exit 0.
-Gesund sperrt nur ein positiv erkannter Stash-SCHREIB-Aufruf (Exit 2).
+Gesund sperrt nur ein positiv erkannter Stash-SCHREIB-Aufruf oder eine direkte
+Namens-Beendigung (Exit 2).
 Unbalancierte Quotes bleiben das unveraenderte Kern-Verhalten.
-Tests: tests/test_stash_block.py, tests/test_waechter_ausfall.py.
+Tests: tests/test_stash_block.py, tests/test_waechter_ausfall.py,
+tests/test_prozess_ende_sperre.py.
 """
 import json
 import os
