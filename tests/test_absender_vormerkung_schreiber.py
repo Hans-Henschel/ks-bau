@@ -28,12 +28,20 @@ def pruefe(request, tmp_path, monkeypatch):
         monkeypatch.delenv(av.SESSION_ENV, raising=False)
     gesehen = []
 
-    def beleg(nr, text):
+    # #5586: die Endmarken-Ausnahme gilt nur fuer den expliziten Beenden-Weg, nie fuer andere Schreiber.
+    def beleg(nr, text, *, weg=None):
         # W10.3 / Hans-Go G2: Marke bleibt, Vormerk-Effekt entfaellt.
         assert not list(tmp_path.rglob('absender.json'))
         from herzschlag import marke_abtrennen
         rest, sitzung = marke_abtrennen(text)
-        if request.param:
+        # #5586: ende sendet mit/ohne Aufrufer genau eine feste Endmarke samt unveraendertem Urtext.
+        if weg == 'orca_ticket':
+            assert str(nr) == '2118'
+            assert sitzung == 'ende-2118'
+            assert text.count('<!-- ks-sitzung ') == 1
+            assert text == rest + '\n\n<!-- ks-sitzung ende-2118 -->'
+            assert rest
+        elif request.param:
             assert sitzung == 'test-schreiber-sitzung'
             assert text.endswith('\n\n<!-- ks-sitzung test-schreiber-sitzung -->')
             assert rest
@@ -207,7 +215,8 @@ def test_halte_tafel_lesen_mit_marke_unveraendert(monkeypatch):
     assert ps.journal_lesen(markiert) == ps.journal_lesen(kommentare)
 
 
-def test_orca_ticket(pruefe, monkeypatch, tmp_path):
+# #5586: stderr liefert den echten Urtext als unabhaengigen, unveraenderten Vergleich fuer den Versand.
+def test_orca_ticket(pruefe, monkeypatch, tmp_path, capsys):
     from test_orca_ticket import Fake, run
     w = Fake(tmp_path, monkeypatch)
     w.st = 'semi'
@@ -215,8 +224,12 @@ def test_orca_ticket(pruefe, monkeypatch, tmp_path):
 
     def gh(*args):
         if args[:2] == ('issue', 'comment'):
-            pruefe(args[2], args[4])
+            # #5586: nur dieser Aufruf ist ende, nicht wegwerf oder halte_tafel abhaken.
+            pruefe(args[2], args[4], weg='orca_ticket')
         return original(*args)
 
     monkeypatch.setattr(w, 'gh', gh)
     assert run(w) == 0
+    # #5586: kein Normalisieren/Teilstringvergleich; nur die feste Endmarke kommt zum Urtext dazu.
+    kommentar = next(e[-1] for e in w.effects if e[:3] == ('gh', 'issue', 'comment'))
+    assert kommentar == capsys.readouterr().err + '\n<!-- ks-sitzung ende-2118 -->'

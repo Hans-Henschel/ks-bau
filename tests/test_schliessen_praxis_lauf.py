@@ -497,7 +497,9 @@ def test_4324_ordnerlos_ohne_pr_ohne_marke_schliesst(welt, monkeypatch):
     text = ot.ohne_ordner_beenden(welt, "2118", "ja", False)
     assert "Praxis-Tor entfaellt" in text
     assert welt.state == "CLOSED"
-    assert ("gh", "issue", "close", "2118", "--comment", "ja") in welt.effects
+    # #5586: ende ergaenzt auch ordnerlos exakt die Endmarke; das Hans-Wort davor bleibt unveraendert.
+    assert ("gh", "issue", "close", "2118", "--comment",
+            "ja\n\n<!-- ks-sitzung ende-2118 -->") in welt.effects
 
 
 def test_4324_ordnerlos_mit_pr_ohne_marke_sperrt(welt, monkeypatch):

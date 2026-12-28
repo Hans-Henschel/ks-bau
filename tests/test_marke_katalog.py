@@ -372,11 +372,22 @@ def pruefe_direktschreiber(name, treiber, monkeypatch, tmp_path):
         return GESENDET[0]
 
     nr_a, original = lauf('lauf_ohne', None)
-    assert KENNWORT not in original, f'{name}: ohne Kennung trotzdem Marke: {original!r}'
+    # #5586: nur ende markiert auch ohne Aufrufer-Kennung; Text-Rundlauf und Markenanzahl bleiben exakt.
+    if name == 'orca_ticket':
+        assert nr_a == '2118'
+        assert original.count(MARKE_KOPF) == 1, f'{name}: nicht genau eine Marke in {original!r}'
+        urtext, endekennung = marke_abtrennen(original)
+        assert endekennung == 'ende-2118'
+        assert original == urtext + '\n\n' + MARKE_KOPF + 'ende-2118 -->'
+        original = urtext
+    else:
+        assert KENNWORT not in original, f'{name}: ohne Kennung trotzdem Marke: {original!r}'
     nr_b, gesendet = lauf('lauf_mit', kennung)
     assert nr_b == nr_a, f'{name}: andere Ticketnummer {nr_a} / {nr_b}'
     assert gesendet.count(MARKE_KOPF) == 1, f'{name}: nicht genau eine Marke in {gesendet!r}'
-    assert marke_abtrennen(gesendet) == (original, kennung), f'{name}: Rundlauf falsch: {gesendet!r}'
+    # #5586: nur ende ignoriert die Aufrufer-ID; der Urtext bleibt in beiden Laeufen bytegleich.
+    assert marke_abtrennen(gesendet) == (original, 'ende-2118' if name == 'orca_ticket' else kennung), \
+        f'{name}: Rundlauf falsch: {gesendet!r}'
 
 
 @pytest.mark.parametrize('name,treiber', [(n, t) for n, _, t in DIREKT_LEICHT],

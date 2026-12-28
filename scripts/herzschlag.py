@@ -84,7 +84,9 @@ KEINE_SITZUNG_FENSTER_S = 24 * 3600
 # auf der Liste steht, weckt (Plan "Maschinenzeilen-Liste ist abschliessend").
 MASCHINEN_ANFAENGE = tuple(schliessen_gegenprobe.MASCHINEN_ANFAENGE) + ("@mergifyio",)
 LAUFKOPF_RE = re.compile(worker_start.KOPF_ROUTINE_RE % r"[^\s\u00b7]+")
-from absender_vormerkung import SITZUNGSMARKE_RE, marke_abtrennen  # noqa: F401
+from absender_vormerkung import SITZUNGSMARKE_RE as _SITZUNGSMARKE_RE, marke_abtrennen, ende_kennung
+
+SITZUNGSMARKE_RE = _SITZUNGSMARKE_RE  # Bestehender Re-Export fuer Leser.
 
 # Wert True · Quelle: W10.3, Ziel-Karte Absender-Marke (Hans 7716575574).
 # Folge: Allein die Marke der gefundenen eigenen Sitzung stellt still; kein Abgleich.
@@ -258,8 +260,10 @@ def _ist_umgezogenes_protokoll(text):
     return bool(_UMGEZOGENES_PROTOKOLL_RE.match(text.replace("\r\n", "\n")))
 
 
-def _filtergrund(text):
+def _filtergrund(text, kennung=None, ticket=None):
     """Gemeinsame Filterentscheidung fuer ereignis und trocken, vor der Sitzungssuche."""
+    if ticket is not None and kennung == ende_kennung(ticket):
+        return "ende_kommentar"
     if _ist_maschine(text):
         return "leer" if not _text_zeilen(text) else "maschinenzeile"
     if _ist_umgezogenes_protokoll(text):
@@ -648,7 +652,7 @@ def kommentar_zustellen(*, ticket, kommentar_id, url, erstellt, autor, text):
              "autor": felder["autor"], "marke": "fremd" if marken_sitzung else "keine",
              "orca_bin": orca_befehl[0],
              "orca_quelle": orca_quelle}
-    grund = _filtergrund(felder["text"])
+    grund = _filtergrund(felder["text"], marken_sitzung, felder["ticket"])
     if grund is not None:
         _protokoll_schreiben({**basis, "ergebnis": "gefiltert", "grund": grund,
                               "sitzung": None, "verzug_s": None})
@@ -710,7 +714,7 @@ def cmd_trocken(args):
     del args
     felder = _ereignis_felder()
     felder["text"], marken_sitzung = marke_abtrennen(felder["text"])
-    grund = _filtergrund(felder["text"])
+    grund = _filtergrund(felder["text"], marken_sitzung, felder["ticket"])
     if grund is not None:
         print("trocken: Kommentar %s an #%s wuerde gefiltert (%s)"
               % (felder["kommentar_id"], felder["ticket"], grund))
