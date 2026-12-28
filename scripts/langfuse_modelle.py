@@ -82,10 +82,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_HIER = str(Path(__file__).resolve().parent)
+if _HIER not in sys.path:
+    sys.path.insert(0, _HIER)
 
-from scripts import model_registry
+import model_registry
 
 
 PREISQUELLE = "https://platform.claude.com/docs/en/about-claude/pricing"
@@ -346,19 +347,29 @@ def _alle_definitionen(umg):
 # --------------------------------------------------------------------------- #
 # Register und Tabelle
 # --------------------------------------------------------------------------- #
-def _register_modelle():
-    """Freigegebene Claude-Namen mit Preis; fehlende Preise sperren nur das Modell."""
-    namen = sorted(model_registry.FAMILIEN_ALLOWLIST.get("anthropic") or ())
+def _register_modelle(ohne_preis=None):
+    """Freigegebene Namen mit Preis; optionale Befundliste fuer den Aufrufer."""
+    try:
+        namen = sorted(model_registry.FAMILIEN_ALLOWLIST.get("anthropic") or ())
+    except model_registry._kartentabellen.ModellkarteError as exc:
+        sys.stderr.write("[LANGFUSE-MODELLE] Modellkarte nicht lesbar: %s\n" % exc)
+        return None
     if not namen:
         sys.stderr.write("[LANGFUSE-MODELLE] Register fuehrt keine "
                          "Anthropic-Modelle — Abbruch.\n")
         return None
     for name in namen:
         if name not in MODELLE:
+            if ohne_preis is not None:
+                ohne_preis.append(name)
             sys.stderr.write(
                 "[LANGFUSE-MODELLE] HINWEIS: %s ohne Preiszeile — nur dieses Modell "
                 "uebersprungen, keine Fantasie-Preise.\n" % name)
-    return [name for name in namen if name in MODELLE]
+    mit_preis = [name for name in namen if name in MODELLE]
+    if not mit_preis:
+        sys.stderr.write("[LANGFUSE-MODELLE] Kein freigegebenes Modell mit Preis — Abbruch.\n")
+        return None
+    return mit_preis
 
 
 # --------------------------------------------------------------------------- #
@@ -608,7 +619,7 @@ def _definitionen(name, alle):
     return [m for m in treffer if rang(m) == bester]
 
 
-def _pruefen(umg, namen):
+def _pruefen(umg, namen, ohne_preis=()):
     alle = _alle_definitionen(umg)
     if alle is None:
         return 3
@@ -636,8 +647,9 @@ def _pruefen(umg, namen):
             print(zeile)
         if not ok:
             befunde += 1
-    print("Ergebnis: %d von %d deckungsgleich." % (len(namen) - befunde, len(namen)))
-    return 0 if befunde == 0 else 1
+    print("Ergebnis: %d von %d deckungsgleich."
+          % (len(namen) - befunde, len(namen) + len(ohne_preis)))
+    return 0 if befunde == 0 and not ohne_preis else 1
 
 
 def _zeigen(umg, namen):
@@ -726,15 +738,17 @@ def main(argv=None):
     if args.befehl == "taeglich":
         return taeglich(args.namensliste, args.bericht)
 
-    namen = _register_modelle()
+    ohne_preis = []
+    namen = _register_modelle(ohne_preis)
     if namen is None:
         return 3
     umg = _umgebung()
     if umg is None:
         return 2
     _kopf()
-    return {"zeigen": _zeigen, "pruefen": _pruefen,
-            "anlegen": _anlegen}[args.befehl](umg, namen)
+    if args.befehl == "pruefen":
+        return _pruefen(umg, namen, ohne_preis)
+    return {"zeigen": _zeigen, "anlegen": _anlegen}[args.befehl](umg, namen)
 
 
 # --------------------------------------------------------------------------- #

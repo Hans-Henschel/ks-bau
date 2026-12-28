@@ -12,6 +12,8 @@ der Referenz, gelesen ueber `modellkarte.kategorie_quelle()`) und den LIVE-Zugae
 (`model_registry.bekannte_namen()`, fuer Claude unabhaengig
 `model_registry.claude_katalog_modelle()` aus `anthropic.models`). Beide Richtungen:
   1. Toter Zugang     : (cli, model) in Tabelle B, aber live nicht vorhanden.
+     Claude-Ausnahme: Kurznamen werden nicht mit Katalog-IDs verglichen;
+     fehlende volle Namen melden nur Katalog-Verzug (kein Zugangsbeweis, #5277).
   2. Uneingeordneter  : (cli, model) live vorhanden, aber nicht in Tabelle B.
 
 INVENTAR statt gefilterter Auswahl (SYS-MODELLWAHL-01 E0): der Live-Read zieht
@@ -177,6 +179,7 @@ def pruefe(kategorie_fn=None, namen_fn=None):
     Rueckgabe (dict):
         tot            : sortierte Liste (cli, model) — gelistet, aber live weg.
         uneingeordnet  : sortierte Liste (cli, model) — live, aber nicht gelistet.
+        nicht_gefuehrt : sortierte Claude-Paare — nur im Katalog fehlend, kein Drift.
         ausgeschlossen : sortierte Liste (cli, model) — bewusst gesperrtes Konto.
         fehler         : Liste von {quelle, text} — ausgefallene Leser (leer = clean).
         n_gelistet     : Anzahl gelisteter Paare.
@@ -192,9 +195,17 @@ def pruefe(kategorie_fn=None, namen_fn=None):
     gelistet, gelistet_ok = _lade_gelistet(kategorie_fn, fehler)
     live, live_ok = _lade_live(namen_fn, fehler)
 
+    nicht_gefuehrt = []
     if gelistet_ok and live_ok:
         import model_registry  # lazy: Kartenfehler werden oben als Befund gefangen
-        tot = sorted(gelistet - live)
+        # Kurznamen sind CLI-Aliasse, keine Katalog-Kennungen. Claude fehlt im
+        # Katalog != Zugang tot: belegter Katalog-Verzug (#5277).
+        aliase = {("claude", name) for name in model_registry.CLAUDE_ALIASE}
+        gelistet = gelistet - aliase
+        live = live - aliase
+        fehlend = gelistet - live
+        nicht_gefuehrt = sorted(paar for paar in fehlend if paar[0] == "claude")
+        tot = sorted(fehlend - set(nicht_gefuehrt))
         ausgeschlossen = sorted(
             (cli, model) for cli, model in live - gelistet
             if model_registry.konto(model) in model_registry.CLI_KONTO_AUSSCHLUSS.get(cli, ()))
@@ -207,6 +218,7 @@ def pruefe(kategorie_fn=None, namen_fn=None):
 
     return {
         "tot": tot,
+        "nicht_gefuehrt": nicht_gefuehrt,
         "uneingeordnet": uneingeordnet,
         "ausgeschlossen": ausgeschlossen,
         "fehler": fehler,
@@ -217,14 +229,14 @@ def pruefe(kategorie_fn=None, namen_fn=None):
     }
 
 
-# --- Report (ASCII-sicher; dieses Windows crasht auf → im nackten stdout) --
+# --- Report (UTF-8 ueber stdout.buffer, auch bei Windows-Konsole) ----------
 def _fmt_paar(paar):
     cli, model = paar
     return "%s/%s" % (cli, model)
 
 
 def render_report(ergebnis):
-    """Mensch-Ausgabe: beide Richtungen getrennt, mit Anzahl. ASCII-only."""
+    """Mensch-Ausgabe: Drift und Katalog-Hinweise getrennt, mit Anzahl."""
     L = []
     L.append("# Modellkarte-Waechter -- Tabelle B vs. Live-Zugaenge")
     L.append("")
@@ -255,6 +267,12 @@ def render_report(ergebnis):
             L.append("- %s" % _fmt_paar(paar))
     L.append("")
 
+    L.append("## Claude -- im Katalog nicht geführt (%d)" % len(ergebnis["nicht_gefuehrt"]))
+    L.append("")
+    for paar in ergebnis["nicht_gefuehrt"]:
+        L.append("- %s (im Katalog nicht geführt; kein Beleg fuer toten Zugang)" % _fmt_paar(paar))
+    L.append("")
+
     L.append("## Uneingeordneter Zugang -- live, nicht in Tabelle B (%d)"
              % len(uneingeordnet))
     L.append("")
@@ -277,7 +295,10 @@ def render_report(ergebnis):
     L.append("")
 
     if not fehler and not tot and not uneingeordnet:
-        L.append("**OK: deckungsgleich** -- Tabelle B und Live-Zugaenge decken sich.")
+        if ergebnis["nicht_gefuehrt"]:
+            L.append("**OK: kein Zugangsausfall belegt** -- Claude-Katalog unvollstaendig.")
+        else:
+            L.append("**OK: deckungsgleich** -- Tabelle B und Live-Zugaenge decken sich.")
         L.append("")
 
     return "\n".join(L) + "\n"
@@ -305,8 +326,8 @@ def main(argv=None):
                   if z.startswith("- ") or z.startswith("## ")]
         text = "\n".join(zeilen) + "\n"
 
-    # Konsole kann cp1252 sein (Windows) — Text ist ASCII, daher unkritisch;
-    # UTF-8-Bytes in den Buffer wie owner_drift_check, mit Fallback.
+    # Konsole kann cp1252 sein (Windows): UTF-8-Bytes in den Buffer wie
+    # owner_drift_check; StringIO und andere bufferlose Senken bekommen Text.
     try:
         sys.stdout.buffer.write(text.encode("utf-8"))
     except (AttributeError, ValueError):

@@ -37,12 +37,11 @@ import re
 import subprocess
 import sys
 
-# Paket- und Skript-Aufruf verwenden dieselbe kanonische Fehlerklasse.
+# Direkter Modulname: kein Konflikt mit fremden Paketen namens scripts.
 _HIER = os.path.dirname(os.path.abspath(__file__))
-for _pfad in (_HIER, os.path.dirname(_HIER)):
-    if _pfad not in sys.path:
-        sys.path.insert(0, _pfad)
-from scripts import modellkarte_tabellen as _kartentabellen
+if _HIER not in sys.path:
+    sys.path.insert(0, _HIER)
+import modellkarte_tabellen as _kartentabellen
 
 #: S3.5 — die Registry wird je Lauf EINMAL abgefragt, nicht je Pruefer.
 #: Wert + Konsequenz (kein stilles Limit): ein Zusatz-Prozessstart pro Lauf;
@@ -549,7 +548,7 @@ def _basisname_fuer_familie(model_id):
 
 
 def _kartenlisten():
-    """Ein Karten-Lesen je Import: erlaubte Basisnamen und Claude-Zugaenge.
+    """Erlaubte Basisnamen und Claude-Zugaenge beim ersten Bedarf ableiten.
 
     Jede Freigabe aus A zaehlt; B liefert die normalisierten Abrufnamen. Kein
     Katalog, kein Registry-Rueckimport und kein stiller Ersatz bei Lesefehlern.
@@ -575,21 +574,52 @@ def _kartenlisten():
     return familien, tuple(sorted(claude))
 
 
-# {} wirkt nur bei ausdruecklicher Setzung im Prozess als lauter Notschalter.
-FAMILIEN_ALLOWLIST, _CLAUDE_KARTENNAMEN = _kartenlisten()
+# Kein Karten-I/O beim Import. Auch Fehler werden gemerkt: hoechstens ein
+# Leseversuch je Prozess; eine kaputte Karte ist niemals eine leere Liste.
+_KARTENLISTEN = None
+_KARTENFEHLER = None
+
+
+def _kartenbestand():
+    global _KARTENLISTEN, _KARTENFEHLER
+    if _KARTENFEHLER is not None:
+        raise _KARTENFEHLER
+    if _KARTENLISTEN is None:
+        try:
+            _KARTENLISTEN = _kartenlisten()
+        except _kartentabellen.ModellkarteError as exc:
+            _KARTENFEHLER = exc
+            raise
+    return _KARTENLISTEN
+
+
+def __getattr__(name):
+    if name == "FAMILIEN_ALLOWLIST":
+        return _kartenbestand()[0]
+    if name == "_CLAUDE_KARTENNAMEN":
+        return _kartenbestand()[1]
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
+
+
+def _familien_allowlist():
+    # Modul-interne globale Zugriffe rufen PEP 562 nicht auf. Eine explizite
+    # Setzung (auch {}) hat Vorrang, damit monkeypatch/Notschalter wirken.
+    if "FAMILIEN_ALLOWLIST" in globals():
+        return globals()["FAMILIEN_ALLOWLIST"]
+    return __getattr__("FAMILIEN_ALLOWLIST")
 
 
 def _familie_erlaubt(model_id, familie):
     """Eine gemeinsame Familien-Regel fuer Normal-Topf und Zen-Reserve."""
-    if not FAMILIEN_ALLOWLIST:
+    if not _familien_allowlist():
         return True  # Reissleine: nur der Familien-Filter ist ausgeschaltet.
-    erlaubt = FAMILIEN_ALLOWLIST.get(familie)
+    erlaubt = _familien_allowlist().get(familie)
     return erlaubt is not None and _basisname_fuer_familie(model_id) in erlaubt
 
 
 def _melde_familien_reissleine(melder, ort):
     """Die leere Familien-Tabelle ist ein lauter, bewusst breiter Notbetrieb."""
-    if FAMILIEN_ALLOWLIST:
+    if _familien_allowlist():
         return
     melder("[model_registry] HINWEIS: FAMILIEN_ALLOWLIST ist leer (%s) — "
            "Familien-Filter AUS, Kandidatenmenge breiter als kuratiert, "
@@ -1172,10 +1202,10 @@ def claude_modelle(
 
     pfad/katalog_daten bleiben als Aufrufer-Parameter akzeptiert, sind aber
     ausdruecklich KEINE Namensquelle mehr. melder/cache loesen keinen I/O aus:
-    die Karte wurde beim Import einmal gelesen. Eine neue Liste schuetzt den
+    die Karte wird beim ersten Bedarf einmal gelesen. Eine neue Liste schuetzt den
     Prozessbestand vor Aenderungen durch Aufrufer.
     """
-    return list(_CLAUDE_KARTENNAMEN), "modellkarte"
+    return list(_kartenbestand()[1]), "modellkarte"
 
 
 # --------------------------------------------------------------------------- #
@@ -1402,6 +1432,12 @@ def alle_kandidaten(runner=None, katalog_pfad=None, melder=None):
         runner=runner, katalog_pfad=katalog_pfad, melder=melder,
         katalog_daten=katalog_daten,
         ohne_clis=tuple(PILOT_CLIS) + tuple(gesperrt))
+    # Karten-Namen allein beweisen keine antwortende Zugangsliste. Das leere
+    # Ergebnis bleibt das Ausfall-Signal fuer gegencheck und eskalation.
+    if katalog_daten is None and not any(
+            modelle for cli, modelle in namen.items() if cli != "claude"):
+        melder("REGISTRY-AUSFALL: weder Zugangsliste noch Katalog antwortet; keine Kandidaten.")
+        return []
     gesperrt_gefunden = []
     cli_ausgeschlossen = []
     allowlist_verworfen = []
@@ -1495,10 +1531,10 @@ def alle_kandidaten(runner=None, katalog_pfad=None, melder=None):
     # W8/E2: Wirkung je Ziel ehrlich nach Auswahlbereich ausweisen. Der Normal-
     # Topf zaehlt nur Modelle, die GESPERRT/KONTO/Zen ueberlebt haben; die Reserve
     # nur live vorhandene ZEN_RESERVE-IDs, die auch den Familien-Filter bestehen.
-    for fam in sorted(FAMILIEN_ALLOWLIST):
+    for fam in sorted(_familien_allowlist()):
         normal = normal_basisnamen_je_familie.get(fam, set())
         reserve = reserve_basisnamen_je_familie.get(fam, set())
-        for basisname in sorted(FAMILIEN_ALLOWLIST[fam]):
+        for basisname in sorted(_familien_allowlist()[fam]):
             wirkt_normal = basisname in normal
             wirkt_reserve = basisname in reserve
             if not wirkt_normal and not wirkt_reserve:

@@ -333,6 +333,7 @@ def _canned(tot=(), uneingeordnet=(), fehler=()):
     """Fertiges pruefe()-Ergebnis, um main()s Exit-Logik direkt zu testen."""
     return {
         "tot": list(tot), "uneingeordnet": list(uneingeordnet), "ausgeschlossen": [],
+        "nicht_gefuehrt": [],
         "fehler": list(fehler), "n_gelistet": 1, "n_live": 1,
         "gelistet_ok": not fehler, "live_ok": not fehler,
     }
