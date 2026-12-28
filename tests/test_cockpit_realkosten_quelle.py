@@ -11,6 +11,8 @@ fehlender Anschluss liefert keine Wochen-/Modell-/Indiz-/Heute-/Ausfalldaten.
 from copy import deepcopy
 from datetime import datetime, time, timedelta, timezone
 import importlib
+import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -726,6 +728,59 @@ def test_beispiel04_realkosten_woche_und_modelle(daten):
     assert aus['modelle'][OPUS]['anteil'] == pytest.approx(1)
     assert aus['modelle'][MODELL]['anteil'] is None
     assert len(aus['woche']['reihe']) == 14
+
+
+def test_kostenabfragen_schliessen_sitzungs_pakete_aus(monkeypatch):
+    """Fehler: nachgetragener Verbrauch veraendert bestehende Kostenzahlen.
+    Nachbar test_indiz_laesst_sitzungs_pakete_aus prueft nur die Token-Abfrage.
+    Grenze: echte _lf_zahlen und Kacheln an erfundener Metrics-Netzgrenze;
+    keine Absicherung gegen Aenderung der Langfuse-Schnittstelle.
+    """
+    import spuren_backend as sb
+    import langfuse_modelle as lm
+    for name in lm.UMGEBUNG:
+        monkeypatch.setenv(name, 'fixture')
+    ausschluss = dict(column='name', operator='does not contain',
+                      value='cli_adapter.sitzung', type='string')
+    abfragen = []
+    paket = SimpleNamespace(usd=0.)
+
+    def metrics(methode, pfad, params):
+        assert (methode, pfad) == ('GET', '/api/public/v2/metrics')
+        q = json.loads(params['query'])
+        abfragen.append(q)
+        if not any(m['measure'] == 'totalCost' for m in q['metrics']):
+            return {'data': []}
+        kosten = 7. + (paket.usd if ausschluss not in q['filters'] else 0.)
+        row = {m['aggregation'] + '_' + m['measure']:
+               kosten if m['measure'] == 'totalCost' else 100 for m in q['metrics']}
+        row.update({d['field']: ['welle:fixture'] if d['field'] == 'tags' else 'fixture'
+                    for d in q['dimensions']})
+        if 'timeDimension' in q:
+            row['time_dimension'] = '2026-12-20T00:00:00+00:00'
+        return {'data': [row]}
+
+    monkeypatch.setattr(sb, '_anfrage', metrics)
+    # Unabhaengige Score-/Buch-Netzwege sind nicht Gegenstand dieses Tests.
+    monkeypatch.setattr(cq, '_lf_lesen', lambda *a, **kw: {'fehler': 'fixture: nicht abgefragt'})
+    vorher = cq.langfuse(jetzt=JETZT)
+    abfragen.clear()
+    paket.usd = 123.45
+    nachher = cq.langfuse(jetzt=JETZT)
+    kostenabfragen = [q for q in abfragen if q['view'] == 'observations'
+                     and any(m['measure'] == 'totalCost' for m in q['metrics'])]
+    assert len(kostenabfragen) == 4
+    assert all(q['filters'] == [ausschluss] for q in kostenabfragen)
+    urteile = next(q for q in abfragen if q['view'] == 'scores-categorical')
+    assert urteile['filters'] == [dict(column='name', operator='=',
+                                      value='pruef_urteil', type='string')]
+    assert len(abfragen) == 10  # Neun _lf_zahlen-Abfragen plus Frischeprobe.
+    for key in ('kosten_je_tag_14d', 'kosten_je_modell_7d', 'gesamtkosten_7d',
+                'kosten_je_tagkombination_7d'):
+        assert nachher['zahlen'][key] == vorher['zahlen'][key]
+        assert [r['sum_totalCost'] for r in nachher['zahlen'][key]['daten']] == [7.]
+    for key in ('ke_woche', 'ke_modelle', 'lf0', 'lf1'):
+        assert nachher['kacheln'][key] == vorher['kacheln'][key]
 
 
 def test_indiz_laesst_sitzungs_pakete_aus(daten, monkeypatch):

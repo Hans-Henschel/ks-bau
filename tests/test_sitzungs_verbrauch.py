@@ -133,7 +133,9 @@ def sender(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "langsmith", sdk)
     # Nur die SDK-/OTel-Systemgrenze ersetzt, der echte Leer-Weg laeuft.
     monkeypatch.setitem(sys.modules, "langsmith.run_trees", SimpleNamespace(
-        get_cached_client=lambda: SimpleNamespace(flush=lambda **kw: None), RunTree=RunTree))
+        get_cached_client=lambda: SimpleNamespace(
+            flush=lambda **kw: None, tracing_queue=SimpleNamespace(unfinished_tasks=0)),
+        RunTree=RunTree))
     from opentelemetry import trace as otel_trace
     monkeypatch.setattr(otel_trace, "get_tracer_provider", lambda: SimpleNamespace(
         force_flush=lambda **kw: True))
@@ -378,6 +380,65 @@ def test_haengender_versand_bricht_nach_der_ersten_frist_ab(welt, sender, monkey
         assert fertig.wait(5)
 
 
+@pytest.mark.parametrize('queue', [SimpleNamespace(unfinished_tasks=1), None, SimpleNamespace()])
+def test_stiller_fristablauf_im_ersten_leeren_bucht_nicht(welt, sender, monkeypatch, queue):
+    """Fehler: stilles SDK-Timeout bestaetigt noch wartende Nachrichten.
+    Nachbar test_haengender_versand_bricht_nach_der_ersten_frist_ab prueft
+    einen blockierten OTel-Aufruf, nicht den still zurueckkehrenden Client.
+    Grenze: echte Buchung/Leerung; keine HTTP-Annahme oder SDK-Aenderung.
+    """
+    import ablage_zustand as az
+    from opentelemetry import trace
+    ziel, projects, projekt = welt
+    spur(projekt / 's.jsonl', zeile(ziel))
+    spur(projekt / 's' / 'subagents' / 'agent-x.jsonl', zeile(ziel, 'zweites'))
+    aufrufe, otel = [], []
+    client = SimpleNamespace(tracing_queue=queue, flush=lambda **kw: aufrufe.append(kw))
+    monkeypatch.setattr(sys.modules['langsmith.run_trees'], 'get_cached_client', lambda: client)
+    monkeypatch.setattr(trace, 'get_tracer_provider', lambda: SimpleNamespace(
+        force_flush=lambda **kw: otel.append(kw) or True))
+    e = sv.schreiben(5533, ziel, projects=projects)
+    assert e['geschrieben'] == 0 and len(e['offen']) == 2
+    assert len(sender[1]) == len(aufrufe) == 1
+    assert aufrufe == [{'timeout': 5.0}] and otel == []
+    assert az.lies(sv._zaehlbuch_name(5533)) == {}
+
+
+def test_gerade_geschriebene_letzte_zeile_ist_offen_nicht_kaputt(
+        welt, sender, lande_sender, monkeypatch, capsys):
+    """Fehler: halbe Schlusszeile wird zur dauerhaften Zahl-Luecke (Exit 3).
+    Nachbar test_nur_unlesbare_zeilen_nennen_keinen_nachhol_befehl hat
+    abgeschlossene kaputte Zeilen, nicht eine noch schreibbare Schlusszeile.
+    Grenze: Lesen/Buchen/CLI/Landen; kein echter Mitschrift-Schreiber oder Netz.
+    """
+    import ablage_zustand as az
+    import ticket_sitzung as ts
+    ziel, projects, projekt = welt
+    monkeypatch.setenv('KS_CLAUDE_PROJECTS_DIR', str(projects))
+    pfad = projekt / 's.jsonl'
+    zweite = json.dumps(zeile(ziel, 'zweites', sek=2))
+    erste = json.dumps(zeile(ziel)) + '\n'
+    pfad.write_text(erste + zweite[:len(zweite) // 2], encoding='utf-8')
+    argv = ['5533', '--schreiben', '--steuer-ordner', str(ziel)]
+    assert sv.main(argv) == 1
+    aus = json.loads(capsys.readouterr().out)
+    assert aus['geschrieben'] == 1 and aus['unlesbar'] == 0
+    assert az.lies(sv._zaehlbuch_name(5533)) == {'m1': True}
+    assert len(sender[1]) == 1 and 'verbrauch_unlesbar' not in sender[0][0]
+    ts._sitzungs_verbrauch(5533, SimpleNamespace(steuer=ziel))
+    assert 'Nachholen:' in capsys.readouterr().err
+    # Vollstaendige Schlusszeile ist auch ohne LF lesbar und nachholbar.
+    pfad.write_text(erste + zweite, encoding='utf-8')
+    assert sv.main(argv) == 0
+    assert len(sender[1]) == 2
+    assert az.lies(sv._zaehlbuch_name(5533)) == {'m1': True, 'zweites': True}
+    capsys.readouterr()
+    # Mit Zeilenende bleibt derselbe Formatfehler eine dauerhafte Luecke.
+    pfad.write_text(erste + zweite + '\n{\n', encoding='utf-8')
+    assert sv.main(argv) == 3
+    assert json.loads(capsys.readouterr().out)['unlesbar'] == 1
+
+
 def test_dienst_ausfall_beim_leeren_bucht_nicht(welt, sender, monkeypatch):
     """Faengt Buchung nach Diensttod trotz Flush-True; nicht Ablehnung dahinter.
     Naechster: test_exportfehler_bestaetigt_keinen_wasserstand wirft beim Erzeugen.
@@ -432,7 +493,7 @@ def test_schreiben_gibt_nur_zaehler_und_den_nachhol_befehl_aus(welt, sender, lan
     monkeypatch.setattr(oc, 'erreichbar', lambda: False)
     ts._sitzungs_verbrauch(5533, SimpleNamespace(steuer=ziel))
     aus = capsys.readouterr()
-    assert json.loads(aus.out) == dict(pakete=1, geschrieben=0, offen=1, unlesbar=0)
+    assert json.loads(aus.out) == dict(pakete=1, geschrieben=0, offen=1, zeilen_offen=0, unlesbar=0)
     assert 'kennung' not in aus.out + aus.err
     assert '5533 --schreiben --steuer-ordner' in aus.err
     assert ts.subprocess.list2cmdline([str(Path(ts.wurzeln.hauptordner_ort()).resolve()
@@ -1146,7 +1207,7 @@ def test_otlp_puffer_wird_begrenzt_geleert(welt, sender, monkeypatch, capsys):
             fertig.set()
 
     monkeypatch.setattr(sys.modules["langsmith.run_trees"], "get_cached_client",
-                        lambda: SimpleNamespace(flush=flush))
+                        lambda: SimpleNamespace(flush=flush, tracing_queue=SimpleNamespace(unfinished_tasks=0)))
     monkeypatch.setattr(trace, "get_tracer_provider", lambda: SimpleNamespace(force_flush=force_flush))
     try:
         assert sv.main(["5533", "--schreiben", "--steuer-ordner", str(ziel)]) == 1
