@@ -40,18 +40,21 @@ def _warn(text):
 def _datei(pfad):
     """Externe JSONL-Grenze: nur Kennung, Ort, Herkunft, Zeit und Usage behalten.
 
-    Keine Rohzeile/Exception im Fehlerkanal. Formatfehler sperren Schreiben,
-    damit kein Wasserstand Luecken zudeckt.
+    Keine Rohzeile/Exception im Fehlerkanal. Kaputte Zeilen werden gezaehlt;
+    nur ein Dateilesefehler sperrt Schreiben bis zum naechsten Landen.
     """
     cwd = None
     adapter = False
     nachrichten = {}
     fehler = 0
+    dateifehler = 0
     try:
-        with pfad.open("r", encoding="utf-8") as quelle:
+        with pfad.open("rb") as quelle:
             for zeile in quelle:
                 try:
-                    e = json.loads(zeile)
+                    if b"\x00" in zeile:
+                        raise ValueError("Nullbytes")
+                    e = json.loads(zeile.decode("utf-8"))
                     if not isinstance(e, dict):
                         raise ValueError("kein Objekt")
                     if cwd is None and "cwd" in e:
@@ -83,9 +86,9 @@ def _datei(pfad):
                     nachrichten[ident] = (modell, _zeit(e["timestamp"]), dict(zip(NUTZUNG, werte)))
                 except (ValueError, KeyError, TypeError, AttributeError):
                     fehler += 1
-    except (OSError, UnicodeError):
-        fehler += 1
-    return cwd, adapter, nachrichten, fehler
+    except OSError:
+        dateifehler = 1
+    return cwd, adapter, nachrichten, fehler, dateifehler
 
 
 def lesen(ticket_ordner, *, projects=None, nach=None):
@@ -106,7 +109,8 @@ def lesen(ticket_ordner, *, projects=None, nach=None):
     daten = {p: _datei(p) for p in dateien}
     alle = {}
     fehler = sum(d[3] for d in daten.values())
-    for p, (cwd, adapter, nachrichten, _f) in daten.items():
+    dateifehler = sum(d[4] for d in daten.values())
+    for p, (cwd, adapter, nachrichten, _f, _df) in daten.items():
         rolle = "hauptsitzung" if p.parent == projekt else "helfer"
         if rolle == "helfer":
             eltern = daten.get(projekt / (p.parent.parent.name + ".jsonl"))
@@ -131,8 +135,10 @@ def lesen(ticket_ordner, *, projects=None, nach=None):
         g["verbrauch_von"] = min(g["verbrauch_von"], zeit)
         g["verbrauch_bis"] = max(g["verbrauch_bis"], zeit)
     if fehler:
-        _warn("%d unlesbare Zeilen/Dateien; Schreiben gesperrt, naechstes Landen holt nach." % fehler)
-    return dict(dateien=len(dateien), unlesbar=fehler,
+        _warn("%d unlesbare Zeilen; lesbarer Verbrauch wird erfasst, Luecke als verbrauch_unlesbar markiert." % fehler)
+    if dateifehler:
+        _warn("%d unlesbare Dateien; Schreiben gesperrt, naechstes Landen holt nach." % dateifehler)
+    return dict(dateien=len(dateien), unlesbar=fehler, dateien_unlesbar=dateifehler,
                 gruppen=[gruppen[k] for k in sorted(gruppen)])
 
 
@@ -167,7 +173,7 @@ def schreiben(nr, ticket_ordner, *, projects=None):
         _warn("Spur nicht vollstaendig lesbar; NICHTS geschrieben, naechstes Landen holt nach.")
         return None
     erg = lesen(ticket_ordner, projects=projects, nach=nach)
-    if erg["unlesbar"]:
+    if erg["dateien_unlesbar"]:
         return erg
     for g in erg["gruppen"]:
         args = SimpleNamespace(cli="claude", model=g["model"], lauf_rolle=g["rolle"],
@@ -175,6 +181,8 @@ def schreiben(nr, ticket_ordner, *, projects=None):
                                anlass="sitzung", verbrauch_von=g["verbrauch_von"],
                                verbrauch_bis=g["verbrauch_bis"],
                                verbrauch_nachrichten=str(g["nachrichten"]))
+        if erg["unlesbar"]:
+            args.verbrauch_unlesbar = str(erg["unlesbar"])
 
         def senden(a):
             quelle = ca._verbrauch_in_spur("sitzung", a.model, {
@@ -201,7 +209,7 @@ def main(argv=None):
         _warn("Mitschriften nicht lesbar; keine Inhalte ausgegeben oder gesendet.")
         return 1
     print(json.dumps(erg, ensure_ascii=True))
-    return 0 if erg is not None and not erg["unlesbar"] else 1
+    return 0 if erg is not None and not (erg["unlesbar"] or erg["dateien_unlesbar"]) else 1
 
 
 if __name__ == "__main__":
