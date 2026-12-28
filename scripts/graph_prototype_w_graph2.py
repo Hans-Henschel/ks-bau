@@ -2083,6 +2083,15 @@ def build_node(state: GraphState) -> dict:
         "--set-id",
         state["set_id"],
     ]
+    # W-MW-1a: nur gesetzte Folge-Bau-Merkmale; Erstbau bleibt byte-gleich.
+    bau_versuch = sum(state.get(name, 0) for name in (
+        "versuche_inhalt", "versuche_infra", "versuche_stale", "versuche_kontingent"))
+    if bau_versuch > 0:
+        cmd += ["--bau-versuch", str(bau_versuch)]
+    if state.get("stufe", 0) > 0:
+        cmd += ["--bau-stufe", str(state["stufe"])]
+    if wechsel:
+        cmd += ["--bau-wechsel", wechsel["art"]]
     # S1-2: WO gebaut wird, reist als Parameter mit — bisher stand das Ziel nur
     # im Prompt. Nur anhaengen, wenn ausdruecklich gesetzt: ohne
     # `--workspace-root` ist das Kommando byte-gleich zu vor dieser Welle.
