@@ -31,9 +31,18 @@ DOCS_ROHDATEN_ENDUNGEN = frozenset({
     ".txt", ".log", ".json", ".jsonl", ".csv", ".tsv", ".xml", ".html", ".svg",
 })
 ALLGEMEINE_ROHDATEN_ENDUNGEN = frozenset({".jsonl", ".csv", ".tsv", ".log"})
-# Quelle: pytest.ini testpaths=tests, pytest-Standard python_files. Konsequenz:
-# geaenderte Fixtures/Daten unter tests/ sind allein noch keine neuen Tests.
-TEST_DATEI_MUSTER = ("test_*.py", "*_test.py")
+# Quelle: #5815 Nachbesserung, Fund 3: auch fremde Test-Layouts erkennen.
+# Konsequenz: nur Code-Endungen; Fixtures/Rohdaten sind keine Testdateien.
+TEST_ORDNER = frozenset({"test", "tests", "__tests__", "spec"})
+TEST_DATEI_MUSTER = ("test_*", "*_test.*", "*.test.*", "*.spec.*")
+TEST_CODE_ENDUNGEN = CODE_ENDUNGEN - frozenset({
+    ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".properties",
+})
+# Git-Einstellungen duerfen Inventar und Patch weder umformen noch umordnen.
+GIT_DIFF_CONFIG = ("-c", "diff.renames=true",
+                   "-c", "diff.relative=false", "-c", "core.quotePath=true")
+GIT_DIFF_OPTIONEN = ("--no-ext-diff", "--no-textconv", "--no-color",
+                     "--submodule=short", "--find-renames", "-O/dev/null")
 # Vorhandener E3-Wert: Hinweis ab 200000 Zeichen, niemals Kappung.
 E3_DIFF_GROSS_ZEICHEN = 200_000
 
@@ -54,8 +63,9 @@ def rohdaten_grund(pfad: str) -> str:
         return ""
     if p.parts[:2] == ("docs", "belege"):
         return "docs/belege/: weder Markdown noch Code"
-    if p.parts[0] == "docs" and endung in DOCS_ROHDATEN_ENDUNGEN:
-        return "docs/: Rohdaten-Endung " + endung
+    if (p.parts[:2] in (("docs", "befunde"), ("docs", "vorhaben"))
+            and endung in DOCS_ROHDATEN_ENDUNGEN):
+        return "/".join(p.parts[:2]) + "/: Rohdaten-Endung " + endung
     if endung in ALLGEMEINE_ROHDATEN_ENDUNGEN:
         return "Rohdaten-Endung " + endung + " ausserhalb geschuetzter Ordner"
     return ""
@@ -63,14 +73,18 @@ def rohdaten_grund(pfad: str) -> str:
 
 def _git(wurzel, *args, errors="strict") -> str:
     result = subprocess.run(
-        ["git", "-C", str(wurzel), *args], capture_output=True, text=True,
-        encoding="utf-8", errors=errors, stdin=subprocess.DEVNULL,
-        **start_hilfe.verborgen_kwargs())
+        ["git", "-C", str(wurzel), *args], capture_output=True,
+        stdin=subprocess.DEVNULL, **start_hilfe.verborgen_kwargs())
     if result.returncode != 0:
         raise RuntimeError(
             f"git {' '.join(args)} in {wurzel} fehlgeschlagen "
-            f"(returncode={result.returncode}): {result.stderr.strip()}")
-    return result.stdout
+            f"(returncode={result.returncode}): "
+            + result.stderr.decode("utf-8", errors="replace").strip())
+    try:
+        return result.stdout.decode("utf-8", errors=errors)
+    except UnicodeDecodeError as exc:
+        raise RuntimeError(
+            f"git {' '.join(args)} in {wurzel}: UTF-8-Dekodierung fehlgeschlagen: {exc}") from exc
 
 
 @dataclass(frozen=True)
@@ -91,8 +105,8 @@ class Aenderung:
 
 def _aenderungen(wurzel, bereich) -> list[Aenderung]:
     """Ein --numstat-Lauf mit --raw, beide NUL-separiert (auch Rename/Binaer)."""
-    teile = _git(wurzel, "diff", "--raw", "--numstat", "-z", "--find-renames",
-                 bereich).split("\0")
+    teile = _git(wurzel, *GIT_DIFF_CONFIG, "diff", *GIT_DIFF_OPTIONEN,
+                 "--raw", "--numstat", "-z", bereich).split("\0")
     i, raw = 0, []
     while teile[i].startswith(":"):
         art = teile[i].rsplit(" ", 1)[1]
@@ -141,6 +155,7 @@ def _diff_pfad(pfad: str) -> str:
 
 def diff_aufteilen(wurzel, bereich="origin/main...HEAD") -> tuple[str, str, list[Aenderung]]:
     """Verweisblock, ungekappter Code-Diff, Inventar (auch fuer Gegenproben)."""
+    wurzel = Path(wurzel).resolve()
     inventar = _aenderungen(wurzel, bereich)
     roh = [a for a in inventar if a.grund]
     zeilen = ["## Nur als Verweis", ""]
@@ -161,7 +176,7 @@ def diff_aufteilen(wurzel, bereich="origin/main...HEAD") -> tuple[str, str, list
     else:
         zeilen.append("Keine Rohdaten: keine Dateien nur als Verweis.")
     # Keine pfadabhaengig wachsende Befehlszeile; auch aus Unterordnern alles.
-    diff = _git(wurzel, "-c", "core.quotePath=true", "diff", "--find-renames",
+    diff = _git(wurzel, *GIT_DIFF_CONFIG, "diff", *GIT_DIFF_OPTIONEN,
                 "--src-prefix=a/", "--dst-prefix=b/", bereich, errors="replace")
     # Nur LF trennt Git-Zeilen: splitlines() wuerde Code-Inhalte veraendern.
     diff_zeilen = diff.split("\n")
@@ -192,8 +207,15 @@ def diff_aufteilen(wurzel, bereich="origin/main...HEAD") -> tuple[str, str, list
     return "\n".join(zeilen), "".join(behalten), inventar
 
 
-def _bau_lauf_hinweise(runtime, ausgaben) -> list[str]:
-    """Dateisystem-/JSONL-Grenze: fehlende und unlesbare Belege nur benennen."""
+def _bau_ausgaben(runtime) -> tuple[list[Path], list[str]]:
+    """Nur Werkstueck-Dateien und explizite Quittungs-Pfade; keine Steuerbaum-Suche.
+
+    Altbestand ohne das optionale Feld ausgabe wird ausschliesslich gegen
+    die uebrigen lokalen Dateien gezaehlt. Neue Quittungen werden einzeln geprueft.
+    """
+    lokale_ausgaben = {p.resolve() for p in runtime.glob("build_*_out.txt")}
+    dateien = set(lokale_ausgaben)
+    zugeordnet = set()
     laeufe = erfolgreich = 0
     hinweise = []
     for p in sorted((runtime / "bau_berichte").glob("*.jsonl")):
@@ -210,25 +232,44 @@ def _bau_lauf_hinweise(runtime, ausgaben) -> list[str]:
                     except (UnicodeError, ValueError) as exc:
                         hinweise.append(f"Unlesbare Bau-Bericht-Zeile {p}:{nummer}: {exc}")
                         continue
-                    laeufe += 1
-                    erfolgreich += int(eintrag["erfolg"])
+                    if "ausgabe" not in eintrag:
+                        laeufe += 1
+                        erfolgreich += int(eintrag["erfolg"])
+                        continue
+                    ausgabe = eintrag["ausgabe"]
+                    if ausgabe is None:
+                        hinweise.append(f"Bau-Bericht fehlt: {p}:{nummer}: ausgabe=null")
+                    elif not isinstance(ausgabe, str) or not Path(ausgabe).is_absolute():
+                        hinweise.append(f"Unlesbare Bau-Bericht-Zeile {p}:{nummer}: "
+                                        "ausgabe muss ein absoluter Pfad oder null sein")
+                    else:
+                        ziel = Path(ausgabe).resolve()
+                        zugeordnet.add(ziel)
+                        if ziel.is_file():
+                            dateien.add(ziel)
+                        else:
+                            hinweise.append(f"Bau-Bericht fehlt: {p}:{nummer}: "
+                                            f"Ausgabedatei fehlt: {ziel}")
         except OSError as exc:
             hinweise.append(f"Bau-Bericht-Datei nicht lesbar: {p}: {exc}")
+    ausgaben = len(lokale_ausgaben - zugeordnet)
     if laeufe > ausgaben:
         hinweise.append(f"{laeufe} Bau-Läufe, davon {erfolgreich} erfolgreich; "
                         f"{ausgaben} Bau-Ausgaben; Berichte fehlen. "
                         "Zuordnung einzelner Läufe zu Dateien nicht geprüft.")
-    return hinweise
+    return sorted(dateien, key=lambda p: (p.name, str(p))), hinweise
+
+
+def _ist_testdatei(pfad: str) -> bool:
+    p = PurePosixPath(pfad)
+    return p.suffix.lower() in TEST_CODE_ENDUNGEN and (
+        any(teil in TEST_ORDNER for teil in p.parts[:-1])
+        or any(p.match(muster) for muster in TEST_DATEI_MUSTER))
 
 
 def _bericht_block(wurzel, bau_bericht, inventar) -> str:
     runtime = runtime_pfad(wurzel).resolve()
-    # Wie build._rohausgabe_pfad(): Steuerbaum an __file__, nicht am CWD.
-    steuer_runtime = runtime_pfad(Path(__file__).resolve().parent.parent).resolve()
-    suchorte = list(dict.fromkeys((runtime, steuer_runtime)))
-    dateien = sorted({p.resolve() for ort in suchorte
-                      for p in ort.glob("build_*_out.txt")},
-                     key=lambda p: (p.name, str(p)))
+    dateien, hinweise = _bau_ausgaben(runtime)
     teile = []
     if bau_bericht.strip():
         teile.append(bau_bericht)
@@ -236,32 +277,38 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
             teile.append("Bau-Ausgaben (nur Pfade; Bericht oben):\n" +
                          "\n".join(str(p) for p in dateien))
     else:
-        teile.extend(_bau_lauf_hinweise(runtime, len(dateien)))
+        teile.extend(hinweise)
         hat_bericht = False
         for p in dateien:
-            text = p.read_text(encoding="utf-8", errors="replace")
-            hat_bericht = hat_bericht or bool(text.strip())
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                teile.append(f"Bau-Ausgabe nicht lesbar: {p}: {exc}")
+                continue
+            # Nur der von build.py gesicherte Bericht-Kopf ist ein Bericht,
+            # nicht beliebiger Inhalt oder eine gescheiterte Adapter-Ausgabe.
+            hat_bericht = hat_bericht or bool(re.match(
+                r"\A(?:#[^\n]*\n)*?# Grund: Bericht-Volltext(?:[ (\r\n]|$)", text))
             teile.append(f"### {p.name}\n\nFundort: {p}\n"
                          "Zuordnung zum geprüften Kopf nicht geprüft\n\n" + text)
         if not hat_bericht:
-            hat_tests = any(a.art[0] != "D" and
-                            PurePosixPath(a.nachher).parts[0] == "tests" and
-                            any(PurePosixPath(a.nachher).match(muster)
-                                for muster in TEST_DATEI_MUSTER)
+            hat_tests = any(a.art[0] != "D" and _ist_testdatei(a.nachher)
                             for a in inventar)
             if hat_tests:
                 teile.append("PRUEFBLOCKADE: Bau-Bericht fehlt; Pflichtfeld nicht pruefbar.")
             else:
                 teile.append("Bau-Bericht fehlt; der Diff enthält keinen neuen oder "
                              "geänderten Test; die Testfrage entfällt deshalb.")
-            teile.append("Gesucht: übergebener Bau-Bericht und " +
-                         ", ".join(str(ort / "build_*_out.txt") for ort in suchorte))
+            teile.append("Gesucht: übergebener Bau-Bericht, " +
+                         str(runtime / "build_*_out.txt") + " und ausgabe-Pfade aus " +
+                         str(runtime / "bau_berichte" / "*.jsonl"))
     return "\n\n".join(teile)
 
 
 def auftrag_text(prompt_file: str, wurzel: str, beispiele_text: str = "",
                   rueckverfolgung_text: str = "", bau_bericht: str = "", *,
                   diff_gross_zeichen: int = E3_DIFF_GROSS_ZEICHEN) -> str:
+    wurzel = str(Path(wurzel).resolve())
     verweise, diff, inventar = diff_aufteilen(wurzel)
     if len(diff) > diff_gross_zeichen:
         _stderr("[PRUEFEN] Hinweis: Bau-Diff ist gross (%d Zeichen, Schwelle %d, "
@@ -271,7 +318,7 @@ def auftrag_text(prompt_file: str, wurzel: str, beispiele_text: str = "",
     kopf = _git(wurzel, "rev-parse", "HEAD").strip()
     if not basis or not kopf:
         raise RuntimeError("Audit-Bereich nicht lesbar: leere Basis oder Kopf")
-    commits = _git(wurzel, "log", "--format=%h %s", "origin/main..HEAD")
+    commits = _git(wurzel, "log", "--format=%h %s", "origin/main..HEAD", errors="replace")
     auftrag = Path(prompt_file).read_text(encoding="utf-8")
     auftrag += ("\n\n## Audit-Bereich (#3236)\n\n"
                 f"Basis: {basis}\nKopf: {kopf}\nWerkstueck: {wurzel}\n"
@@ -340,7 +387,7 @@ def main(argv=None) -> int:
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     try:
-        text = auftrag_text(args.prompt_file, args.wurzel)
+        text = auftrag_text(args.prompt_file, str(Path(args.wurzel).resolve()))
         Path(args.out).write_text(text, encoding="utf-8", newline="")
     except (OSError, UnicodeError, RuntimeError, subprocess.SubprocessError) as exc:
         _stderr(f"FEHLER: Pruef-Unterlagen nicht erstellt: {exc}\n")

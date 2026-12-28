@@ -121,7 +121,11 @@ def _lauf_pruefen(monkeypatch, tmp_path, plan_text, runden=1):
 
     def fake_run(cmd, **kw):
         if cmd[0] == "git":
-            return subprocess.CompletedProcess(cmd, 0, _git_ausgabe(cmd), "")
+            # #5815: Git-Grenze liefert ohne text=True Bytes; Zusicherungen bleiben gleich.
+            ausgabe = _git_ausgabe(cmd)
+            if not kw.get("text"):
+                return subprocess.CompletedProcess(cmd, 0, ausgabe.encode("utf-8"), b"")
+            return subprocess.CompletedProcess(cmd, 0, ausgabe, "")
         gesehen.append(Path(cmd[cmd.index("--prompt-file") + 1]).read_text(
             encoding="utf-8"))
         return subprocess.CompletedProcess(cmd, 0, "{}", "")

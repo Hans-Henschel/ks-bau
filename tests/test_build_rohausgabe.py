@@ -263,6 +263,64 @@ def test_kurzer_erfolgsbericht_wird_abgelegt(tmp_path, monkeypatch, capsys,
         assert "Volltext:" not in err
 
 
+@pytest.mark.parametrize("art", ["erfolg", "adapter", "modell", "envelope", "meldung", "secret", "leer", "schreibfehler"])
+def test_quittung_nennt_die_ausgabedatei(tmp_path, monkeypatch, art):
+    # Nachbar test_kurzer_erfolgsbericht_wird_abgelegt prueft keine JSONL-Zuordnung.
+    import json
+    import subprocess
+    from start_hilfe import verborgen_kwargs
+
+    for argv in (["init"], ["config", "user.name", "Test"],
+                 ["config", "user.email", "test@example.invalid"]):
+        subprocess.run(["git", "-C", str(tmp_path), *argv], check=True,
+                       capture_output=True, stdin=subprocess.DEVNULL, timeout=15,
+                       **verborgen_kwargs())
+    ziel = tmp_path / "steuer" / "build_TEST_out.txt"
+    monkeypatch.setattr(build, "_rohausgabe_pfad", lambda stempel=None: ziel)
+    env = "<<<KS_BUILD_BEGIN>>>" + json.dumps({
+        "files": [{"path": "a.txt"}], "bericht": "BERICHT"}) + "<<<KS_BUILD_END>>>"
+    if art == "meldung":
+        env = '<<<KS_BUILD_BEGIN>>>{"files":[],"bericht":"blockiert","meldung_art":"blockiert"}<<<KS_BUILD_END>>>'
+    if art == "leer":
+        env = '<<<KS_BUILD_BEGIN>>>{"files":[{"path":"a.txt"}]}<<<KS_BUILD_END>>>'
+    res = {"adapter_exit": 3 if art == "secret" else 1 if art == "adapter" else 0,
+           "raw_output": "ROHAUSGABE" if art in ("adapter", "modell", "envelope") else env,
+           "returncode": 1 if art == "modell" else 0, "error": "", "run_status": "ok"}
+    if art == "schreibfehler":
+        ziel.parent.write_text("kein Ordner", encoding="utf-8")
+    monkeypatch.setattr(build, "run_adapter", lambda *a, **k: res)
+    args = _args(out_dir=str(tmp_path))
+    args.welle_id, args.set_id = "W", "S"
+    # Ein alter args-Wert darf keinen Lauf ohne Ausgabe entwarnen.
+    args._bericht_ausgabe = tmp_path / "ALT.txt"
+    args._bericht_pfade, args._bericht_quittung = [], False
+    rc = build._cmd_build_inner(args, "auftrag", tmp_path, "W", "S", None)
+    build._schreibe_bau_bericht(args, rc)
+    quittung = json.loads((tmp_path / "_runtime/bau_berichte/W.jsonl").read_text(encoding="utf-8"))
+    assert "ausgabe" in quittung
+    if art in ("secret", "leer", "schreibfehler"):
+        assert quittung["ausgabe"] is None
+    else:
+        assert quittung["ausgabe"] == str(ziel.resolve())
+        assert ziel.is_file()
+    assert rc == (build.EX_SECRET if art == "secret" else
+                  build.EX_RUN_ERROR if art in ("adapter", "modell") else
+                  build.EX_ENVELOPE if art in ("envelope", "meldung") else build.EX_OK)
+    # Additives Quittungsfeld: echte Leser und Nachtrag muessen es erhalten.
+    from datetime import datetime
+    import bau_umfang
+    import bilanz_belege
+    import langfuse_verlust_bericht
+    zeit = datetime.fromisoformat(quittung["ts"])
+    modelle, pfade = bilanz_belege.bau_berichte("W", tmp_path)
+    assert bool(modelle) is quittung["erfolg"]
+    assert bool(pfade) is quittung["erfolg"]
+    assert len(langfuse_verlust_bericht.bau_berichte_lesen([(tmp_path, "S")], zeit, zeit)) == 1
+    assert bau_umfang.nachtragen(tmp_path, "W", "S", {}, t0=zeit)
+    nachher = json.loads((tmp_path / "_runtime/bau_berichte/W.jsonl").read_text(encoding="utf-8"))
+    assert nachher == dict(quittung, umfang={})
+
+
 def test_erfolg_zeigt_optionalen_bericht(tmp_path, monkeypatch, capsys):
     """Handgriff 1: ein Umschlag mit 'bericht' zeigt den Text nach Erfolg auf stderr."""
     monkeypatch.setattr(build, "_rohausgabe_pfad",

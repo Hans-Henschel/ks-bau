@@ -850,6 +850,7 @@ def _melde_sicherung(raw_output, grund, args):
         pfad = sichere_rohausgabe(raw_output, grund,
                                   getattr(args, "cli", None),
                                   getattr(args, "model", None))
+        args._bericht_ausgabe = pfad
         if pfad is not None:
             sys.stderr.write("  Rohausgabe gesichert: %s (%d Zeichen)\n"
                              % (pfad, len(raw_output)))
@@ -1686,6 +1687,7 @@ def cmd_build(args):
     """SYS-BILANZ-BAUER-01: genau eine Quittung je gekennzeichnetem Aufruf."""
     args._bericht_pfade = []
     args._bericht_quittung = False
+    args._bericht_ausgabe = None
     # W-TESTGATE-LASTSICHT-1 / GL-18: Set-Zuordnung VOR jedem Vorlauf/git-Start (die
     # Messung laeuft seit main()-Beginn; spaeter gesetzt, stuende CPU unter dem
     # abgeleiteten Set und wird nicht umgebucht). Vorrang: --set-id > KS_SET_ID >
@@ -1733,12 +1735,16 @@ def _schreibe_bau_bericht(args, exit_code):
         paths = [(target / rel).relative_to(root).as_posix()
                  for rel in args._bericht_pfade]
         receipt = bool(args._bericht_quittung)
+        # Optional bei direkten Quittungs-Aufrufern; cmd_build und jeder
+        # Modell-Zug initialisieren den Wert vor dem Lauf, auch bei Fehlern.
+        ausgabe = getattr(args, "_bericht_ausgabe", None)
         record = {"ts": datetime.now(timezone.utc).isoformat(),
                   "welle_id": welle, "set_id": args.set_id,
                   "cli": getattr(args, "cli", None),
                   "model": getattr(args, "model", None), "exit": exit_code,
                   "quittung": receipt, "gemeldet": paths,
-                  "erfolg": receipt and bool(paths)}
+                  "erfolg": receipt and bool(paths),
+                  "ausgabe": str(Path(ausgabe).resolve()) if ausgabe is not None else None}
         directory = wurzeln.runtime_pfad(root, "bau_berichte")
         directory.mkdir(parents=True, exist_ok=True)
         from bau_umfang import bericht_sperre
@@ -2205,6 +2211,7 @@ def _cmd_build_inner(args, task_text, out_dir, welle_id, set_id, main_root,
     `KERN-SCHALTER-BEFUND:`) kehrt NICHT vorzeitig zurueck: der innere Lauf wertet unveraendert aus; nur
     ein sonst gruener Exit 0 oder `EX_KONTINGENT` wird `EX_RUN_ERROR` (kein Weiterziehen); jeder andere
     Nicht-0-Exit (`EX_PATH`, `EX_SECRET`, ...) bleibt stehen. Kein Selbst-Heilen."""
+    args._bericht_ausgabe = None
     waechter = _kern_waechter_anlegen(out_dir)
     rc = _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
                                vorgaenger, kontext, waechter)
@@ -2453,6 +2460,7 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
             pfad = sichere_rohausgabe(roh, "Bauer-Meldung ohne Dateien",
                                       getattr(args, "cli", None),
                                       getattr(args, "model", None))
+            args._bericht_ausgabe = pfad
             pfad_txt = str(pfad) if pfad is not None else "<nicht gesichert>"
             sys.stderr.write("BAUER-MELDUNG (Exit 3, keine Dateien gemeldet): %s\n"
                              % meldung)
@@ -2471,6 +2479,7 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         pfad = sichere_rohausgabe(roh, "Envelope nicht verwertbar: %s" % err,
                                   getattr(args, "cli", None),
                                   getattr(args, "model", None))
+        args._bericht_ausgabe = pfad
         # Blocker 2: den bereits gesicherten Pfad hereinreichen, damit
         # _zeige_bericht bei >Deckel darauf verweist statt doppelt zu sichern.
         _zeige_bericht(roh, "Rohausgabe ohne verwertbaren Umschlag",
@@ -2530,6 +2539,7 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         # Ohne args an der Anzeige erfolgt bei Schreibfehlern kein Neuversuch.
         pfad = sichere_rohausgabe(bericht, "Bericht-Volltext (%s/%s)" %
                                   (args.cli, args.model), args.cli, args.model)
+        args._bericht_ausgabe = pfad
         if pfad is None:
             sys.stderr.write("  Bericht konnte NICHT gesichert werden.\n")
         _zeige_bericht(bericht, "%s/%s" % (args.cli, args.model), volltext_pfad=pfad)

@@ -44,11 +44,15 @@ def _welt_5341(w, monkeypatch, *, bau=None, audit_go_ab=None):
     def prozess(cmd, *args, **kwargs):
         teile = [str(c) for c in cmd]
         if teile[0] == "git" and ("merge-base" in teile or "rev-parse" in teile):
-            return _Prozess(0, "fixture-head\n")
+            # #5815: Git ohne text=True liefert Bytes statt dekodiertem Text.
+            return _Prozess(0, "fixture-head\n", "") if kwargs.get("text") else _Prozess(0, b"fixture-head\n", b"")
         if str(gp.GEGENCHECK_SCRIPT) in teile:
             prompt = Path(teile[teile.index("--prompt-file") + 1])
             w.ereignisse.append(("pruefauftrag", prompt.read_text(encoding="utf-8")))
         ergebnis = w._prozess(cmd, *args, **kwargs)
+        if teile[0] == "git" and not kwargs.get("text"):
+            return _Prozess(ergebnis.returncode, ergebnis.stdout.encode("utf-8"),
+                            ergebnis.stderr.encode("utf-8"))
         if str(gp.BUILD_SCRIPT) in teile and bau is not None:
             return bau(len(w.baue()))
         if (str(gp.GEGENCHECK_SCRIPT) in teile and audit_go_ab is not None

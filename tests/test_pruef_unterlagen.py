@@ -23,7 +23,7 @@ def git(repo, *args):
 
 @pytest.fixture
 def werk(tmp_path, monkeypatch):
-    # Neue Steuerbaum-Suche darf keine echten Lauf-Ausgaben in Tests einlesen.
+    # Fremde Steuerbaum-Ausgaben duerfen nie im Werkstueck-Auftrag landen.
     import pruef_unterlagen
     monkeypatch.setattr(pruef_unterlagen, "__file__",
                         str(tmp_path / "steuer" / "scripts" / "pruef_unterlagen.py"))
@@ -133,8 +133,8 @@ def test_bau_laeufe_ohne_ausgabe_werden_genannt(werk, tmp_path, kaputt):
 
 
 @pytest.mark.parametrize("gleicher_ordner", [False, True])
-def test_bau_ausgaben_auch_aus_dem_steuerordner(werk, tmp_path, monkeypatch,
-                                              gleicher_ordner):
+def test_nur_ausgaben_des_werkstuecks_und_seiner_quittungen(werk, tmp_path, monkeypatch,
+                                                         gleicher_ordner):
     # Nachbar: test_ohne_zustand_kommen_bau_ausgaben_des_werkstuecks
     # prueft nur Werkstueck-Dateien, nicht die __file__-verankerte Bau-Ablage.
     import pruef_unterlagen
@@ -142,17 +142,77 @@ def test_bau_ausgaben_auch_aus_dem_steuerordner(werk, tmp_path, monkeypatch,
     (steuer / "scripts").mkdir(parents=True)
     monkeypatch.setattr(pruef_unterlagen, "__file__",
                         str(steuer / "scripts" / "pruef_unterlagen.py"))
-    monkeypatch.chdir(tmp_path)  # Nicht CWD, sondern den Skript-Ort durchsuchen.
+    monkeypatch.chdir(tmp_path)  # Quittungs-Pfade sind absolut, nie CWD-relativ.
     for root, inhalt in ((werk, "WERK-AUSGABE"), (steuer, "STEUER-AUSGABE")):
         runtime = root / "_runtime"
         runtime.mkdir(exist_ok=True)
         (runtime / "build_01_out.txt").write_text(inhalt, encoding="utf-8")
+    quittungen = werk / "_runtime" / "bau_berichte"
+    quittungen.mkdir()
+    ausgabe = steuer / "_runtime" / "build_01_out.txt"
+    (quittungen / "welle.jsonl").write_text(
+        json.dumps({"erfolg": True, "ausgabe": str(ausgabe)}) + "\n" +
+        json.dumps({"erfolg": True, "ausgabe": str(ausgabe)}) + "\n", encoding="utf-8")
+    (steuer / "_runtime" / "build_fremd_out.txt").write_text("FREMDER_BERICHT", encoding="utf-8")
     text = auftrag(werk, tmp_path)
+    assert ("FREMDER_BERICHT" in text) is gleicher_ordner
     assert text.count("STEUER-AUSGABE") == 1
     assert ("WERK-AUSGABE" in text) is not gleicher_ordner
     text = auftrag(werk, tmp_path, "ZUSTANDSBERICHT")
     assert str(steuer / "_runtime" / "build_01_out.txt") in text
     assert "STEUER-AUSGABE" not in text
+
+
+def test_quittungen_mit_ausgabe_werden_einzeln_geprueft(werk, tmp_path):
+    # Nachbar test_bau_laeufe_ohne_ausgabe_werden_genannt zaehlt nur Altbestand.
+    runtime = werk / "_runtime"
+    quittungen = runtime / "bau_berichte"
+    quittungen.mkdir(parents=True)
+    vorhanden = runtime / "build_01_out.txt"
+    vorhanden.write_text("# Grund: Bericht-Volltext (fixture)\nBERICHT", encoding="utf-8")
+    (runtime / "build_02_out.txt").write_text("ALTBESTAND", encoding="utf-8")
+    fehlt = tmp_path / "steuer" / "build_fehlt_out.txt"
+    eintraege = [{"erfolg": True, "ausgabe": str(vorhanden)},
+                {"erfolg": True, "ausgabe": str(fehlt)},
+                {"erfolg": False, "ausgabe": None},
+                {"erfolg": True}, {"erfolg": True}]
+    (quittungen / "welle.jsonl").write_text(
+        "".join(json.dumps(e) + "\n" for e in eintraege), encoding="utf-8")
+    text = auftrag(werk, tmp_path)
+    assert "welle.jsonl:2" in text and str(fehlt) in text
+    assert "welle.jsonl:3" in text and "ausgabe=null" in text
+    assert "2 Bau-Läufe, davon 2 erfolgreich; 1 Bau-Ausgaben; Berichte fehlen" in text
+    assert "welle.jsonl:1:" not in text
+
+
+def test_gescheiterte_ausgabe_ersetzt_keinen_bericht(werk, tmp_path):
+    # Nachbar test_ohne_zustand_kommen_bau_ausgaben_des_werkstuecks prueft nur Transport.
+    commit(werk, {"tests/test_neu.py": "assert True\n"})
+    runtime = werk / "_runtime"
+    runtime.mkdir()
+    p = runtime / "build_01_out.txt"
+    p.write_text("# Grund: Adapter-Exit 1\nFEHLER_AUSGABE", encoding="utf-8")
+    text = auftrag(werk, tmp_path)
+    assert "FEHLER_AUSGABE" in text
+    assert "PRUEFBLOCKADE" in text
+    p.write_text("# build.py\n# Grund: Bericht-Volltext (fixture)\nBERICHT", encoding="utf-8")
+    assert "PRUEFBLOCKADE" not in auftrag(werk, tmp_path)
+
+
+@pytest.mark.parametrize("pfad,ist_test", [
+    ("src/Button.test.tsx", True), ("backend/tests/api.py", True),
+    ("pkg/test/api.go", True), ("src/__tests__/Button.ts", True),
+    ("backend/spec/api.rb", True), ("src/test_api.py", True),
+    ("src/api_test.go", True), ("src/api.spec.js", True),
+    ("tests/fixture.json", False), ("spec/snapshot.txt", False),
+    ("src/api.test.csv", False), ("src/normal.ts", False),
+])
+def test_testdateien_fremder_projekte_werden_erkannt(werk, tmp_path, pfad, ist_test):
+    # Nachbar test_ohne_bericht_entscheidet_der_test_diff_ueber_die_blockade ist Python/top-level.
+    commit(werk, {pfad: "TESTINHALT\n"})
+    text = auftrag(werk, tmp_path)
+    assert ("PRUEFBLOCKADE" in text) is ist_test
+    assert ("die Testfrage entfällt" in text) is not ist_test
 
 
 @pytest.mark.parametrize("test_art", ["neu", "geaendert", "geloescht", "kein", "testdaten"])
@@ -185,7 +245,10 @@ def test_rohdaten_nur_als_verweis_code_bleibt_vollstaendig(werk, tmp_path):
     git(werk, "mv", "docs/alt.csv", "docs/ä neu.csv")
     git(werk, "mv", "scripts/wechsel.py", "docs/wechsel.csv")
     git(werk, "rm", "docs/weg.log")
-    files = {"docs/belege/mess.dat": "ROHDATEN_DAT\n", "docs/mess.json": "ROHDATEN_JSON\n",
+    files = {"docs/belege/mess.dat": "ROHDATEN_DAT\n", "docs/befunde/mess.json": "ROHDATEN_JSON\n",
+             "docs/vorhaben/mess.txt": "ROHDATEN_TXT\n",
+             "docs/worker/zeitplan.json": "KONFIG_ZEITPLAN\n",
+             "docs/mess.json": "KONFIG_DOCS\n",
              "docs/bin.log": bytes([0, 1, 2]), "sonst/mess.tsv": "ROHDATEN_TSV\n",
              "scripts/daten.csv": "CODE_CSV\n", "tests/daten.log": "TEST_LOG\n",
              "config/daten.jsonl": "KONFIG_JSONL\n", ".github/daten.csv": "GITHUB_CSV\n",
@@ -195,11 +258,11 @@ def test_rohdaten_nur_als_verweis_code_bleibt_vollstaendig(werk, tmp_path):
     verweise, diff = text.split("## Bau-Diff", 1)
     # V7: git -C <Werkstueck> diff ist der geforderte fertige Befehl, nicht 'git diff'.
     assert "Nur als Verweis" in verweise and "Ansehen: git -C" in verweise and " diff " in verweise
-    for name in ("docs/ä neu.csv", "docs/weg.log", "docs/bin.log", "docs/mess.json"):
+    for name in ("docs/ä neu.csv", "docs/weg.log", "docs/bin.log", "docs/befunde/mess.json", "docs/vorhaben/mess.txt"):
         assert name in verweise
-    for roh in ("ROHDATEN_DAT", "ROHDATEN_JSON", "ROHDATEN_TSV", "loesch_inhalt", "rename_inhalt"):
+    for roh in ("ROHDATEN_DAT", "ROHDATEN_JSON", "ROHDATEN_TXT", "ROHDATEN_TSV", "loesch_inhalt", "rename_inhalt"):
         assert roh not in diff
-    for code in ("CODE_CSV", "TEST_LOG", "KONFIG_JSONL", "GITHUB_CSV", "CODE_PY", "MARKDOWN"):
+    for code in ("CODE_CSV", "TEST_LOG", "KONFIG_JSONL", "GITHUB_CSV", "CODE_PY", "MARKDOWN", "KONFIG_ZEITPLAN", "KONFIG_DOCS"):
         assert code in diff
     # V7: unveraenderte Renames haben im echten Git-Diff keinen Inhaltshunk.
     # Beide Rename-Zeilen belegen, dass der Code/Rohdaten-Wechsel NICHT entfiel.
@@ -207,7 +270,7 @@ def test_rohdaten_nur_als_verweis_code_bleibt_vollstaendig(werk, tmp_path):
     assert "rename to docs/wechsel.csv" in diff
     assert "Bau mit Umlauten" in verweise
     assert "Binaer" in verweise and "R100" in verweise and "Dateien" in verweise
-    assert "6 Dateien" in verweise and "+3/-1" in verweise
+    assert "7 Dateien" in verweise and "+4/-1" in verweise
     assert git(werk, "rev-parse", "--short", "HEAD").strip() in verweise
     # Nicht nur lesbar: fertige Befehle mit Leerzeichen/Umlaut wirklich ausfuehren.
     for zeile in verweise.splitlines():
@@ -315,6 +378,92 @@ def test_auftrag_nennt_bericht_als_moeglichen_auszug(werk, tmp_path):
     assert "Volltext:" in fundort
     assert "vollstaendiger Bau-Bericht im folgenden Block" not in text
     assert "ANZEIGE_AUSZUG\nVolltext: _runtime/voll.txt" in text
+
+
+def test_commit_kodierung_und_strenger_pfadfehler(werk, tmp_path, monkeypatch, capsys):
+    # Nachbar test_viele_rohdaten_und_fremde_kodierung_brechen_den_auftrag_nicht:
+    # nur Diff/Bau-Inhalt; hier Log-Kodierung und strenge Inventar-Grenze.
+    import pruef_unterlagen as pu
+    commit(werk, {"scripts/code.py": "CODE\n"})
+    git(werk, "commit", "--allow-empty", "-m", "Prüfer")
+    git(werk, "config", "i18n.logOutputEncoding", "ISO-8859-1")
+    assert "Pr\ufffdfer" in auftrag(werk, tmp_path)
+    git(werk, "config", "core.quotePath", "false")
+    with pytest.raises(RuntimeError, match="UTF-8"):
+        pu._git(werk, "log", "--format=%s")
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("PRUEFTEXT", encoding="utf-8")
+    echt = subprocess.run
+
+    def run(argv, **kwargs):
+        if "--raw" in argv:
+            # OS-Grenze: ungueltige Pfad-Bytes, kein Leser-Thread im Kindprozess.
+            if kwargs.get("text"):
+                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "Pfad")
+            return subprocess.CompletedProcess(argv, 0, b"\xff", b"")
+        return echt(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert pu.main(["--prompt-file", str(prompt), "--wurzel", str(werk),
+                    "--out", str(tmp_path / "out.md")]) == 1
+    err = capsys.readouterr().err
+    assert "UTF-8" in err and "Traceback" not in err
+
+
+@pytest.mark.parametrize("hand", [False, True])
+def test_relative_wurzel_wird_absolut(werk, tmp_path, monkeypatch, hand):
+    # Nachbar test_wurzel_im_unterordner_laesst_nichts_weg hat absolute Pfade.
+    import pruef_unterlagen as pu
+    commit(werk, {"docs/daten.csv": "DATEN\n"})
+    monkeypatch.chdir(werk)
+    if hand:
+        prompt = tmp_path / "prompt.md"
+        prompt.write_text("PRUEFTEXT", encoding="utf-8")
+        out = tmp_path / "out.md"
+        assert pu.main(["--prompt-file", str(prompt), "--wurzel", ".", "--out", str(out)]) == 0
+        text = out.read_text(encoding="utf-8")
+    else:
+        text = auftrag(".", tmp_path)
+    assert f"Werkstueck: {werk}" in text
+    for zeile in text.splitlines():
+        if zeile.startswith("  Ansehen: "):
+            assert shlex.split(zeile.removeprefix("  Ansehen: "))[2] == str(werk)
+
+
+@pytest.mark.parametrize("einstellung", [
+    ("color.ui", "always"), ("diff.external", "nicht-vorhandener-differ"),
+    ("diff.orderFile", "FEHLENDE_ORDER_DATEI"), ("diff.renames", "copies"),
+    ("diff.relative", "true"), ("diff.submodule", "log"),
+    ("diff.mnemonicPrefix", "true"),
+])
+def test_eigene_git_einstellungen_brechen_den_auftrag_nicht(werk, tmp_path, einstellung):
+    # Nachbar test_wurzel_im_unterordner_laesst_nichts_weg: keine Git-Format-Konfiguration.
+    import pruef_unterlagen as pu
+    commit(werk, {"innen/a.py": "ALT\n", "aussen/z.py": "AUSSEN\n"})
+    # Ein echter Gitlink-Wechsel treibt diff.submodule=log, ohne Fremd-Repo/Netz.
+    alt = git(werk, "rev-parse", "HEAD").strip()
+    git(werk, "update-index", "--add", "--cacheinfo", f"160000,{alt},modul")
+    git(werk, "commit", "-m", "Gitlink im Index")
+    git(werk, "branch", "-f", "origin/main", "HEAD")
+    neu = git(werk, "rev-parse", "HEAD").strip()
+    git(werk, "mv", "innen/a.py", "innen/b.py")
+    commit(werk, {"aussen/z.py": "NEU\n"})
+    git(werk, "update-index", "--add", "--cacheinfo", f"160000,{neu},modul")
+    git(werk, "commit", "-m", "Gitlink geaendert")
+    erwartet = pu.diff_aufteilen(werk / "innen")
+    assert "Subproject commit" in erwartet[1]
+    git(werk, "config", *einstellung)
+    assert pu.diff_aufteilen(werk / "innen") == erwartet
+
+
+def test_textconv_wird_nicht_ausgefuehrt(werk, tmp_path):
+    # Nachbar Git-Einstellungen testet keinen per .gitattributes gewaehlten Treiber.
+    import pruef_unterlagen as pu
+    commit(werk, {".gitattributes": "*.py diff=fixture\n", "code.py": "ALT\n"})
+    git(werk, "branch", "-f", "origin/main", "HEAD")
+    commit(werk, {"code.py": "NEU\n"})
+    git(werk, "config", "diff.fixture.textconv", "nicht-vorhandener-konverter")
+    assert "+NEU" in pu.diff_aufteilen(werk)[1]
 
 
 def test_handbefehl_schreibt_denselben_auftrag(werk, tmp_path):
