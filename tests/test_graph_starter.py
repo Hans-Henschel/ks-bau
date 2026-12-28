@@ -3972,3 +3972,148 @@ def test_bauer_vorflug_rechnerlast_zeit_bricht_in_starte_ab(tmp_path, monkeypatc
     argv = _basis_args(tmp_path)
     (tmp_path / "auftrag.md").write_text("Auftrag", encoding="utf-8")
     _vorflug_abgelehnt(monkeypatch, capsys, argv, "Rechnerlast/Zeit")
+
+
+def test_plan_auftrag_mit_neuem_papier_ohne_falschen_block(tmp_path, monkeypatch, capsys):
+    # Fund 1: ein erst vom Plan-Knoten erzeugtes Papier darf keinen Datei-fehlt-Block liefern.
+    import brief_preflight
+    _modell_ok(monkeypatch)
+    argv = _basis_args(tmp_path, plan_auftrag=str(_plan_auftrag_datei(tmp_path)))
+    neu = str(Path(_PLAN_FENSTER).with_name("BAUPLAN_neu.md")).replace("\\", "/")
+    argv += ["--plan-doc", neu]
+    original = brief_preflight.main
+    gesehen = []
+
+    def pruefen(cmd):
+        gesehen.append(cmd)
+        return original(cmd)
+
+    monkeypatch.setattr(brief_preflight, "main", pruefen)
+    rc, rec = _run(monkeypatch, argv)
+    assert rc == 0 and rec.count("graph") == 1 and len(gesehen) == 1
+    cmd = gesehen[0]
+    assert _wert(cmd, "--plan-papier") == str(Path(gs.REPO_ROOT) / _PLAN_FENSTER)
+    assert _wert(cmd, "--plan-doc") == _PLAN_FENSTER
+    assert neu not in cmd and str(Path(gs.REPO_ROOT) / neu) not in cmd
+    out = capsys.readouterr().out
+    assert "noch nicht pruefbar" in out and neu in out
+    assert not any("🔴" in z and "Datei existiert nicht" in z and neu in z
+                   for z in out.splitlines())
+
+
+def test_auftrags_pruefung_laeuft_vor_doppelstart_wache_und_quittung(tmp_path, monkeypatch):
+    # Fund 2: Self-Check verlaengert nicht das Fenster hinter Wache/Quittung.
+    _modell_ok(monkeypatch)
+    gesehen = []
+    for name in ("_vorflug_test_pfade", "_hinweis_auftrag_self_check", "_lebender_lauf",
+                 "_vorflug_regel_draft", "_schreibe_json_atomar"):
+        original = getattr(gs, name)
+
+        def protokoll(*a, _name=name, _original=original, **kw):
+            gesehen.append(_name)
+            return _original(*a, **kw)
+
+        monkeypatch.setattr(gs, name, protokoll)
+    recorder = Recorder()
+
+    def start(*a, **kw):
+        gesehen.append("_starte_lauf")
+        return recorder(*a, **kw)
+
+    monkeypatch.setattr(gs, "_starte_lauf", start)
+    assert gs.main(_basis_args(tmp_path)) == 0
+    assert recorder.count("graph") == 1
+    assert gesehen == ["_vorflug_test_pfade", "_hinweis_auftrag_self_check", "_lebender_lauf",
+                       "_vorflug_regel_draft", "_schreibe_json_atomar", "_starte_lauf"]
+
+
+@pytest.mark.parametrize("listen_datei", [False, True])
+@pytest.mark.parametrize("bauplan", [False, True])
+def test_urspruenglicher_auftrag_wird_gemeldet_und_startet(
+        tmp_path, monkeypatch, capsys, listen_datei, bauplan):
+    import brief_preflight
+    _modell_ok(monkeypatch)
+    argv = _basis_args(tmp_path)
+    plan_doc = _wert(argv, "--plan-doc")
+    if not bauplan:
+        plan_doc = "memo.md"
+        (Path(gs.REPO_ROOT) / plan_doc).write_text(_PLAN_PROBE_TEXT, encoding="utf-8")
+        argv[argv.index("--plan-doc") + 1] = plan_doc
+    if listen_datei:
+        liste = tmp_path / "papiere.txt"
+        liste.write_text(plan_doc + "\n", encoding="utf-8")
+        argv = _ohne_schalter(argv, "--plan-doc") + ["--plan-docs-from", str(liste)]
+    original = brief_preflight.main
+    gesehen, block_zeilen = [], []
+
+    def pruefen(cmd):
+        gesehen.append(cmd)
+        # Die neue Pruefung laeuft wirklich; nur ihre Ausgabe mitlesen.
+        import contextlib
+        import io
+        puffer = io.StringIO()
+        with contextlib.redirect_stdout(puffer), contextlib.redirect_stderr(puffer):
+            rc = original(cmd)
+        block_zeilen.extend(z for z in puffer.getvalue().splitlines() if "🔴" in z)
+        print(puffer.getvalue(), end="")
+        return rc
+
+    monkeypatch.setattr(brief_preflight, "main", pruefen)
+    rc, rec = _run(monkeypatch, argv)
+    assert rc == 0 and rec.count("graph") == 1
+    assert len(gesehen) == 1
+    cmd = gesehen[0]
+    assert cmd[:3] == ["self-check", "--brief-file", str(tmp_path / "auftrag.md")]
+    assert _wert(cmd, "--plan-doc") == plan_doc
+    if bauplan:
+        assert _wert(cmd, "--plan-papier") == str(Path(gs.REPO_ROOT) / plan_doc)
+    else:
+        assert "--plan-papier" not in cmd
+    out = capsys.readouterr().out
+    assert "fehlende Pflicht-Sektion(en): CWD-Konvention, Harte Regeln, Bericht-Format" in out
+    assert block_zeilen and all(z in out for z in block_zeilen)
+    assert "der Lauf startet trotzdem" in out
+
+
+@pytest.mark.parametrize("fehler", [RuntimeError("Pruefausfall"), SystemExit("Pruefausfall")])
+def test_auftrags_pruefung_ausfall_ist_laut_und_startet(tmp_path, monkeypatch, capsys, fehler):
+    import brief_preflight
+    _modell_ok(monkeypatch)
+    aufrufe = []
+
+    def kaputt(cmd):
+        aufrufe.append(cmd)
+        raise fehler
+
+    monkeypatch.setattr(brief_preflight, "main", kaputt)
+    rc, rec = _run(monkeypatch, _basis_args(tmp_path))
+    assert rc == 0 and rec.count("graph") == 1 and len(aufrufe) == 1
+    out = capsys.readouterr().out
+    assert "Auftrags-Pruefung ausgefallen" in out
+    assert type(fehler).__name__ in out and "der Lauf startet trotzdem" in out
+
+
+@pytest.mark.parametrize("modus", ["bau", "test", "fortsetzen"])
+def test_auftrags_pruefung_gruen_oder_nicht_noetig(tmp_path, monkeypatch, capsys, modus):
+    import brief_preflight
+    _modell_ok(monkeypatch)
+    argv = _basis_args(tmp_path)
+    if modus == "test":
+        argv += ["--von", "test", "--bis", "test"]
+    elif modus == "fortsetzen":
+        argv += ["--fortsetzen", "go"]
+    aufrufe = []
+
+    def gruen(cmd):
+        # Systemgrenze Self-Check-Ergebnis: seine Fachpruefungen laufen oben echt.
+        aufrufe.append(cmd)
+        print("interne gruene Detail-Ausgabe")
+        return 0
+
+    monkeypatch.setattr(brief_preflight, "main", gruen)
+    rc, rec = _run(monkeypatch, argv)
+    assert rc == 0 and rec.count("graph") == 1
+    assert len(aufrufe) == (1 if modus == "bau" else 0)
+    out = capsys.readouterr().out
+    assert ("Auftrag: self-check OK." in out) == (modus == "bau")
+    assert "interne gruene Detail-Ausgabe" not in out
