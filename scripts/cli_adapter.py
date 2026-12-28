@@ -431,7 +431,7 @@ TRACE_METADATA_FELDER = (
     "pruefung_id", "pruef_runde", "pruef_platz", "pruef_versuch",
     "prompt_fassung",
     "konto", "kostenart", "kontingent_start",
-    "bau_versuch", "bau_stufe", "bau_wechsel",
+    "bau_versuch", "bau_stufe", "bau_wechsel", "bau_weiterzug",
 )
 """Welche unserer Felder als METADATEN mitgehen statt nur als Eingabe.
 Quelle: `langsmith/_internal/otel/_otel_exporter.py:101,588-595` — der Exporter
@@ -794,7 +794,7 @@ def _trace_felder(args, *, mit_kontingent=True):
         wert = getattr(args, name, None)
         if wert:
             felder[name] = str(wert)
-    for name in ("bau_versuch", "bau_stufe", "bau_wechsel"):
+    for name in ("bau_versuch", "bau_stufe", "bau_wechsel", "bau_weiterzug"):
         wert = getattr(args, name, None)
         if wert is not None:
             felder[name] = str(wert)
@@ -6762,6 +6762,8 @@ def main(argv=None):
                     help="OPTIONAL: Pruefer-Platz fuer die Mitschrift.")
     pr.add_argument("--bau-versuch", type=int, default=None,
                     help="Bau-Versuch ab 1, nur Mitschrift.")
+    pr.add_argument("--bau-weiterzug", type=int, default=None,
+                    help="Weiterer Zug im selben Bau-Aufruf ab 1, nur Mitschrift.")
     pr.add_argument("--bau-stufe", type=int, default=None,
                     help="Bau-Stufe ab 0, nur Mitschrift.")
     pr.add_argument("--bau-wechsel", choices=("modell", "konto"), default=None,
@@ -6882,7 +6884,7 @@ def main(argv=None):
                     help="Bezeichnete Papier-Fassung, wiederholbar; Treue genau zwei.")
     args = parser.parse_args(argv)
     if args.cmd == "run":
-        for name, minimum in (("bau_versuch", 1), ("bau_stufe", 0)):
+        for name, minimum in (("bau_versuch", 1), ("bau_stufe", 0), ("bau_weiterzug", 1)):
             wert = getattr(args, name, None)
             if wert is not None and wert < minimum:
                 parser.error("--%s muss mindestens %d sein" % (name.replace("_", "-"), minimum))

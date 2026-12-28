@@ -785,6 +785,7 @@ class GraphState(TypedDict):
     # leeren Konten kommt aus dem endlichen Konto-Pool des Werkzeugs
     # (BAU_KEIN_MODELL). Alt-Zustaende ohne das Feld gelten als 0.
     versuche_kontingent: int
+    bau_laeufe: int  # beendete build.py-Laeufe; fehlend in Alt-Checkpoints = 0
     # SYS-GRAPH-PFLEGE-01 (Befund 76-t1265): zaehlt NUR belegte Audit-NO-GOs
     # (Situation PRUEF_NO_GO), nicht TEST_ROT/BAU_FEHLER/PRUEF_UNPARSBAR. Grenze
     # `max_audit_runden` (eskalation.py). Reset bei GRUEN nach Pruefung.
@@ -2084,8 +2085,7 @@ def build_node(state: GraphState) -> dict:
         state["set_id"],
     ]
     # W-MW-1a: nur gesetzte Folge-Bau-Merkmale; Erstbau bleibt byte-gleich.
-    bau_versuch = sum(state.get(name, 0) for name in (
-        "versuche_inhalt", "versuche_infra", "versuche_stale", "versuche_kontingent"))
+    bau_versuch = state.get("bau_laeufe", 0)
     if bau_versuch > 0:
         cmd += ["--bau-versuch", str(bau_versuch)]
     if state.get("stufe", 0) > 0:
@@ -2256,7 +2256,8 @@ def build_node(state: GraphState) -> dict:
             bericht = alter_bericht
     return dict(e2_updates, **e1_updates, **updates, **marke_updates,
                 bau_bericht=bericht,
-                build_returncode=result.returncode)
+                build_returncode=result.returncode,
+                bau_laeufe=bau_versuch + 1)
 
 
 def _parse_verdict(stdout: str, returncode: int) -> str:
@@ -10175,6 +10176,7 @@ def main(argv: Optional[list] = None) -> int:
         "versuche_infra": 0,
         "versuche_stale": 0,
         "versuche_kontingent": 0,
+        "bau_laeufe": 0,
         "audit_nogo_runden": 0,
         "modell_wechsel": 0,
         "fingerprint_historie": [],

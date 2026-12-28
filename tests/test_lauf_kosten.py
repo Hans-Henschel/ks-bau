@@ -172,18 +172,18 @@ def test_bau_versuch_reist_vom_graphen_bis_zur_huelle(monkeypatch, tmp_path):
     state = dict(welle_id="TEST-5533", set_id="TEST-5533", native="claude",
                  build_cli="pi", build_model="openai/test", build_task_file="task.md",
                  build_out_dir=str(tmp_path), versuche_inhalt=1, versuche_infra=2,
-                 versuche_stale=3, versuche_kontingent=4, stufe=2,
+                 versuche_stale=3, versuche_kontingent=4, bau_laeufe=1, stufe=2,
                  bau_wechsel_ausschluss={"art": "konto", "cli": "pi", "model": "openai/test"})
     with pytest.raises(Erreicht):
         gp.build_node(state)
-    for feld, wert in (("bau_versuch", "10"), ("bau_stufe", "2"), ("bau_wechsel", "konto")):
+    for feld, wert in (("bau_versuch", "1"), ("bau_stufe", "2"), ("bau_wechsel", "konto")):
         assert gesehen[feld] == wert
         assert gesehen["langsmith_extra"]["metadata"][feld] == wert
         assert cmds[0][cmds[0].index("--" + feld.replace("_", "-")) + 1] == wert
         assert adapter_argv[0][adapter_argv[0].index("--" + feld.replace("_", "-")) + 1] == wert
     gesehen.clear()
     state.update(versuche_inhalt=0, versuche_infra=0, versuche_stale=0,
-                 versuche_kontingent=0, stufe=0, bau_wechsel_ausschluss=None)
+                 versuche_kontingent=0, bau_laeufe=0, stufe=0, bau_wechsel_ausschluss=None)
     with pytest.raises(Erreicht):
         gp.build_node(state)
     for feld in ("bau_versuch", "bau_stufe", "bau_wechsel"):
@@ -194,11 +194,92 @@ def test_bau_versuch_reist_vom_graphen_bis_zur_huelle(monkeypatch, tmp_path):
                                               "--prompt-file", "task.md"]),
                              (build.main, ["--cli", "pi", "--model", "openai/test",
                                            "--task-file", "task.md", "--out-dir", str(tmp_path)])):
-        for schalter, wert in (("--bau-versuch", "0"), ("--bau-stufe", "-1"),
+        for schalter, wert in (("--bau-versuch", "0"), ("--bau-weiterzug", "0"), ("--bau-stufe", "-1"),
                                 ("--bau-wechsel", "falsch")):
             with pytest.raises(SystemExit) as exc:
                 cli_main(prefix + [schalter, wert])
             assert exc.value.code == 2
+
+
+def test_pruefer_wiederholung_erhoeht_bau_versuch_nicht(monkeypatch, tmp_path):
+    # Verify RED: Eskalationsversuche sind keine Bau-Laeufe. Bestand:
+    # test_bau_versuch_reist_vom_graphen_bis_zur_huelle treibt keine Eskalation.
+    import graph_prototype_w_graph2 as gp
+    monkeypatch.setattr(gp, "_require_test_welle", lambda *a, **k: None)
+    monkeypatch.setattr(gp, "plan_wurzel", lambda *a: tmp_path)
+    monkeypatch.setattr(gp, "_check_test_gate", lambda st: (True, ""))
+    monkeypatch.setattr(gp.eskalation, "lade_policy", lambda: gp.eskalation.DEFAULT_POLICY)
+    cmds = []
+    def starten(cmd, **kw):
+        cmds.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(gp, "subprocess", types.SimpleNamespace(run=starten))
+    # Alter Checkpoint ohne bau_laeufe: der erste echte Bau beginnt bei 0.
+    state = dict(welle_id="TEST-5533", set_id="TEST-5533", native="claude",
+                 build_cli="pi", build_model="openai/test", build_task_file="task.md",
+                 build_out_dir=str(tmp_path), eskalation_aktiv=True)
+    state.update(gp.build_node(state))
+    assert "--bau-versuch" not in cmds[0]
+    state.update(letzte_quelle="pruefung", pruefen_returncode=1,
+                 pruefen_report={"findings": [{"adapter_exit": 1}]})
+    state.update(gp.eskalation_node(state))
+    assert state["naechstes_ziel"] == "pruefen"
+    state.update(letzte_quelle="test", test_returncode=-4048)
+    state.update(gp.eskalation_node(state))
+    assert state["naechstes_ziel"] == "testen"
+    assert state["versuche_infra"] == 2  # bestehender Eskalationszaehler bleibt
+    state.update(gp.build_node(state))
+    assert cmds[1][cmds[1].index("--bau-versuch") + 1] == "1"
+    assert state["bau_laeufe"] == 2
+    # Auch Fehler und Kontingent-Ende sind beendete Bau-Laeufe.
+    for code in (1, gp.eskalation.BAU_EX_KONTINGENT):
+        monkeypatch.setattr(gp, "subprocess", types.SimpleNamespace(
+            run=lambda *a, **k: types.SimpleNamespace(returncode=code, stdout="", stderr="")))
+        vorher = state["bau_laeufe"]
+        state.update(gp.build_node(state))
+        assert state["bau_laeufe"] == vorher + 1
+
+
+def test_weiterziehen_in_build_traegt_eigenes_merkmal(monkeypatch, tmp_path):
+    # Verify RED: zweiter/dritter Zug sehen an der Spur wie der erste aus.
+    # Bestand: test_a_zwei_leere_konten_dann_erfolg_ein_aufruf_drei_laeufe
+    # prueft Wechsel/Exits, aber keine durch die Huelle transportierten Merkmale.
+    import build
+    import cockpit_orca_limits as limits
+    gesehen = _huelle(monkeypatch)
+    monkeypatch.setattr(limits, "VERLAUF_PFAD", tmp_path / "fehlt.json")
+    monkeypatch.setattr(build, "_git_stand", lambda *a: {})
+    paare = iter([("pi", "openai/test"), ("claude", "test"), ("opencode", "test")])
+    monkeypatch.setattr(build, "_waehle_bau_modell", lambda **kw: next(paare))
+    monkeypatch.setattr(build, "_bau_vorlauf", lambda a: (None, "Auftrag", tmp_path))
+    merkmale, argv_liste = [], []
+    def warte(argv, *a, **kw):
+        argv_liste.append(list(argv))
+        cli_adapter.main(argv[2:])
+        merkmale.append(dict(gesehen["langsmith_extra"]["metadata"]))
+        return 4, "", ""
+    monkeypatch.setattr(build.adapter_puls, "warte_beobachtet", warte)
+    monkeypatch.setattr(cli_adapter, "cmd_run", lambda a: 0)
+    inner = build._cmd_build_inner
+    def lauf(args, *a, kontext, **kw):
+        assert inner(args, *a, kontext=kontext, **kw) == build.EX_RUN_ERROR
+        kontext["konto"] = args.cli
+        return build.EX_KONTINGENT if len(merkmale) < 3 else 0
+    monkeypatch.setattr(build, "_cmd_build_inner", lauf)
+    args = Namespace(modellwahl="bauer", cli=None, model=None, timeout=0, effort=None,
+                     bau_versuch=2, bau_stufe=1, bau_wechsel="modell")
+    vorher = vars(args).copy()
+    assert build._weiterzieh_zuege(args, None, None, set(), set(), []) == 0
+    assert "bau_weiterzug" not in merkmale[0]
+    assert "--bau-weiterzug" not in argv_liste[0]
+    assert merkmale[0]["bau_wechsel"] == "modell"
+    for nr in (1, 2):
+        assert merkmale[nr].get("bau_weiterzug") == str(nr)
+        assert merkmale[nr]["bau_wechsel"] == "konto"
+        assert merkmale[nr]["bau_versuch"] == "2"
+        assert merkmale[nr]["bau_stufe"] == "1"
+        assert argv_liste[nr][argv_liste[nr].index("--bau-weiterzug") + 1] == str(nr)
+    assert vars(args) == vorher
 
 
 def test_sammel_dienst_bildet_alle_neuen_merkmale_ab():
@@ -206,7 +287,7 @@ def test_sammel_dienst_bildet_alle_neuen_merkmale_ab():
     config = yaml.safe_load((Path(__file__).resolve().parents[1] /
                              "config/otel_collector.yaml").read_text(encoding="utf-8"))
     actions = config["processors"]["attributes/langfuse_ks"]["actions"]
-    for name in ("konto", "kostenart", "kontingent_start", "bau_versuch", "bau_stufe", "bau_wechsel"):
+    for name in ("konto", "kostenart", "kontingent_start", "bau_versuch", "bau_stufe", "bau_wechsel", "bau_weiterzug"):
         assert name in cli_adapter.TRACE_METADATA_FELDER
         assert {"key": "langfuse.trace.metadata." + name,
                 "from_attribute": "langsmith.metadata." + name, "action": "upsert"} in actions
