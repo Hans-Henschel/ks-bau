@@ -24,14 +24,18 @@ from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
+import wurzeln
 from start_hilfe import verborgen_kwargs
 from testgate_klassen import _parse_ausnahmen
 
 ROOT = Path(__file__).resolve().parents[1]
 # V17: 1000 (Plan §2, BAUCH); voller Abruf ist ungültig statt still abgeschnitten.
 TICKET_LIMIT = 1000
-# V12: zehn Läufe (Plan §2, BAUCH), dazu jüngster abgeschlossener nicht-skipped Lauf.
+# V12: zehn nicht-uebersprungene Laeufe (Plan §2, BAUCH).
 TEST_LIMIT = 10
+# E16: 62/100 am 2026-12-28 uebersprungen (Audit-Messung im Auftrag).
+# Erst 100 holen, dann filtern: volle 10 bleiben trotz leerer Antrag-Laeufe sichtbar.
+TEST_ABRUF_LIMIT = 100
 # V2: jede Quelle läuft außen höchstens 120 s; auch direkte Aufrufe sind begrenzt.
 ZEITGRENZE_S = 120
 ALTER = r"(?:(?P<tage>\d+) Tage alt|Alter unbekannt)"
@@ -288,8 +292,31 @@ def wartende(*, jetzt=None):
     return daten
 
 
+def _papier_pruefen(root, ordner=("docs/vorhaben", "docs/worker")):
+    root = Path(root)
+    for rel in ordner:
+        if not (root / rel).is_dir():
+            raise FileNotFoundError(f"Papier-Ort fehlt: {root / rel}")
+    return root
+
+
+def papier_ort():
+    """E16: Papier bleibt in der Werkstatt, auch beim direkten Quellen-Aufruf."""
+    import wurzeln
+    gesetzt = os.environ.get('KS_PAPIER_ROOT', '')
+    if gesetzt.strip():
+        root = Path(gesetzt)
+    else:
+        root = Path(wurzeln.systemorte().hauptordner)
+    return _papier_pruefen(root)
+
+
+def wiedervorlagen_befehl():
+    return skript('park_wiedervorlage.py', '--json', '--alle', '--root', str(papier_ort()), '--github')
+
+
 def wiedervorlagen():
-    roh = json.loads(aufruf(skript("park_wiedervorlage.py", "--json", "--alle")))
+    roh = json.loads(aufruf(wiedervorlagen_befehl()))
     if any(q["status"] != "gelesen" for q in roh["quellen"]):
         raise ValueError("wiedervorlagen: mindestens eine Quell-Datei nicht lesbar")
     namen = {"bauplan": "bauplan", "github_ticket": "ticket", "park_register": "register"}
@@ -342,8 +369,9 @@ def _faelle_gleich(handlung, faelle, zeitzone='Europe/Berlin'):
 
 
 def routinen():
+    from worker_tafel import zeitplan_lesen, werkstatt_wurzel
+    _papier_pruefen(werkstatt_wurzel(), ('docs/worker',))
     from cockpit_erzeuger import routinen_kartendaten_pruefen
-    from worker_tafel import zeitplan_lesen
     d = json.loads(aufruf(skript("worker_tafel.py", "lage", "--json")))
     plan = zeitplan_lesen()
     karten_befehl = ([sys.executable, os.environ["KS_KARTE_SKRIPT"]]
@@ -587,9 +615,28 @@ def ci_parse(roh):
     return {"zaehlung": zaehlung, "laeufe": laeufe, "letzter_aussagekraeftiger": aussage[0] if aussage else None}
 
 
+def tests_ci_befehl():
+    return ["gh", "run", "list", "-R", "Hans-Henschel/ks-bau", "--workflow", "ks-bau-pruefung.yml",
+            "--limit", str(TEST_ABRUF_LIMIT), "--json", "createdAt,conclusion,status,displayTitle,url"]
+
+
+def ci_auswahl(roh):
+    laeufe = sorted((r for r in roh if r['conclusion'] not in ('skipped', 'cancelled')),
+                    key=lambda r: r['createdAt'], reverse=True)[:TEST_LIMIT]
+    if not laeufe:
+        raise ValueError('tests_ci: keine nicht-uebersprungenen Laeufe im Abruf')
+    # zaehlung.skipped bleibt fuer Schema/Seite vorhanden (fuer die Auswahl 0).
+    return ci_parse(laeufe)
+
+
 def tests_ci():
-    return ci_parse(json.loads(aufruf(["gh", "run", "list", "--workflow", "ks-tests-pc.yml",
-        "--limit", str(TEST_LIMIT), "--json", "createdAt,conclusion,status,displayTitle,url"])))
+    return ci_auswahl(json.loads(aufruf(tests_ci_befehl())))
+
+
+def ticket_repo_binden(env=None):
+    from welle_merge import TICKET_REPO
+    ziel = os.environ if env is None else env
+    ziel['GH_REPO'] = TICKET_REPO
 
 
 # E6: dieselben Ausdrücke wie ks_last_und_tor.json; keine erfundenen Nullzahlen.
@@ -987,8 +1034,13 @@ def graph_checkpoint_ende(q, root):
 def graph(*, hauptordner=None, arbeitsordner=None):
     import prozess_kennung
     import wurzeln
-    main = Path(wurzeln.DEFAULT_MAIN_ROOT if hauptordner is None else hauptordner)
-    basis = main.parent / (main.name + ".worktrees") if arbeitsordner is None else Path(arbeitsordner)
+    orte = wurzeln.systemorte()
+    main = Path(orte.hauptordner if hauptordner is None else hauptordner)
+    basis = Path(orte.arbeitsordner_dach if hauptordner is None else main.parent / (main.name + ".worktrees")) if arbeitsordner is None else Path(arbeitsordner)
+    # Explizite Test-/Probe-Orte begrenzen die Suche; Produktion liest beide Projekte.
+    daechern = [basis]
+    if hauptordner is None and arbeitsordner is None:
+        daechern.append(Path(orte.fremd_ordner) / "ks-bau")
     # E7: Hauptordner ausdrücklich dabei, unabhängig davon, wo der Sammler läuft.
     nicht_lesbar = []
 
@@ -997,11 +1049,12 @@ def graph(*, hauptordner=None, arbeitsordner=None):
         nicht_lesbar.append(text)
         print(f"graph ungeprüft: {text}", file=sys.stderr)
 
-    try:
-        worktrees = sorted(p for p in basis.iterdir() if p.is_dir())
-    except OSError as exc:
-        melden(basis, exc)
-        worktrees = []  # Unbekannter Bestand ausdrücklich in nicht_lesbar, nicht als Erfolg verschwiegen.
+    worktrees = []
+    for dach in daechern:
+        try:
+            worktrees.extend(sorted(p for p in dach.iterdir() if p.is_dir()))
+        except OSError as exc:
+            melden(dach, exc)  # Unbekannter Bestand bleibt ausdrücklich ungeprüft.
     gruppen, anzahl = {}, 0
     for root in [main, *worktrees]:
         laufdir = root / "_runtime/graph_laeufe"
@@ -1467,7 +1520,7 @@ def vergessen(*, jetzt=None, wiedervorlagen_datei=None):
             if h["zustand"] != "ok":
                 raise ValueError(h["fehler"]["text"])
             faellige_wiedervorlagen = h["daten"]["faellig"]
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, wurzeln.WurzelFehler) as exc:
         # §4: nur der nullable Einzelwert dieser externen Quelle fehlt.
         # Wurzel: ihre Abfrage darf unabhängige Vergessen-Zähler nicht ausfällen.
         faellige_wiedervorlagen = None
@@ -2162,7 +2215,7 @@ def _lf_lesen(leser, ende, frist, *, buch=False):
             result.append({'daten': daten})
         except BuchWirdEingelesen as exc:
             result.append({'fehler': str(exc)})
-        except (OSError, ValueError, KeyError, TypeError, sb.SpurenBackendFehler):
+        except (OSError, ValueError, KeyError, TypeError, sb.SpurenBackendFehler, wurzeln.WurzelFehler):
             result.append({'fehler': 'nicht abgerufen (Score-/Buchquelle ungültig oder ausgefallen)'})
     worker = threading.Thread(target=lesen, daemon=True)
     worker.start()
@@ -2505,11 +2558,10 @@ def langfuse(*, jetzt=None):
         # Wie beim Frische-Ausfall: CLI Exit 1 -> Sammlerzustand ausgefallen.
         # Ein einzelner erfolgreicher Zahlenblock bleibt dagegen Teilresultat.
         raise OSError('Langfuse: alle Zahlenabfragen fehlgeschlagen')
-    from pruef_runden import runden_je_plan
     daten['zahlen']['merge_scores'] = _lf_lesen(_lf_merge_scores, ende, LF_FRIST_S)
     # Zahlenblock-Vertrag cockpit_erzeuger.schema_pruefen: immer Liste von Objekten.
     daten['zahlen']['pruef_runden'] = _lf_lesen(
-        lambda **kw: [runden_je_plan(**kw)], ende, LF_BUCH_FRIST_S, buch=True)
+        lambda **kw: [pruef_runden_lesen(**kw)], ende, LF_BUCH_FRIST_S, buch=True)
     daten['kacheln'] = _lf_kacheln(daten['zahlen'], jetzt)
     daten.update(angeschlossen=True, hinweis="Keine Beobachtungen im Frischefenster (24 h); Datenstand unbekannt")
     if not antwort["data"]:
@@ -2528,6 +2580,14 @@ def langfuse(*, jetzt=None):
     daten.update(datenstand=stand.isoformat(), alter_s=alter, veraltet=alter >= 900,
                  hinweis="Angeschlossen · Kosten rechnerisch · Tag (UTC)")
     return daten
+
+
+def pruef_runden_lesen(**kw):
+    import wurzeln
+    from pruef_runden import runden_je_plan
+    orte = wurzeln.systemorte()
+    return runden_je_plan(projekte=[Path(orte.hauptordner),
+        Path(orte.fremd_ordner) / 'ks-bau/_haupt'], **kw)
 
 
 def modell_hinweise():
@@ -2773,6 +2833,8 @@ def diagramm_anteile(quelle, daten):
 
 
 def main(argv=None):
+    import wurzeln
+    ticket_repo_binden()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("quelle", choices=(*LESER, "test"))
     parser.add_argument("--fall", choices=("gut", "muell", "haengt", "fehlt"), default="gut")
@@ -2810,7 +2872,7 @@ def main(argv=None):
         print(json.dumps({'art': exc.art, 'text': str(exc)}, ensure_ascii=False))
         print(f'{exc.art}: {exc}', file=sys.stderr)
         return 1
-    except (ValueError, KeyError, TypeError) as exc:
+    except (ValueError, KeyError, TypeError, wurzeln.WurzelFehler) as exc:
         # §4: lesbarer Prozess, aber ungültige Daten => Exit 0, ungültiges Quell-Schema.
         # Kein Ersatzwert: der Sammler weist diese Ausgabe als ungueltig zurück.
         print(f"FEHLER: {exc}", file=sys.stderr)

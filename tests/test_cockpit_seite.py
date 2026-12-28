@@ -100,6 +100,9 @@ W12_LF_ZIELE = {
 
 # E13: nur die vier abgenommenen Link-Ziele in historischen Referenzen nachziehen.
 E13_ZIELE = {'w_kpi': 'w_tab', 'h_kpi': 'hg_tab', 'wv_kpi': 'wv_tab', 'hp_kpi': 'hz_prot'}
+# E16 / V7: genau dieser beauftragte CI-Link wechselt; alle anderen hrefs bleiben streng.
+E16_CI_ALT = 'https://github.com/Hans-Henschel/kalter-stern/actions/workflows/ks-tests-pc.yml'
+E16_CI_NEU = 'https://github.com/Hans-Henschel/ks-bau/actions/workflows/ks-bau-pruefung.yml'
 
 
 def _e13_alte_linkziele(html):
@@ -185,6 +188,10 @@ def test_w12_e5_dashboard_links_und_alte_href(w12_glance, tmp_path, slug):
                 alte_links = Counter('/' + E13_ZIELE[ident] + '-detail'
                                      if ident in E13_ZIELE and h == '/' + ident + '-detail' else h
                                      for h in alt[ident]['links'])
+                # E16 / V7: nur das exakte CI-Ziel in te_ci und sy_dienste ersetzen,
+                # mit unveraenderter Vielfachheit; kein Freibrief fuer andere Links.
+                if ident in ('te_ci', 'sy_dienste') and E16_CI_ALT in alte_links:
+                    alte_links[E16_CI_NEU] += alte_links.pop(E16_CI_ALT)
                 links = Counter(neu[ident]['links'])
                 # W13 E6: „Details ▸“ der Bereich-7-Kacheln und die lf0-Ziele fuehren auf Seiten.
                 seiten = KE_IDS if ident in KE_IDS else ('ke_nein', 'ke_merge', 'ke_modelle') if ident == 'lf0' else ()
@@ -5217,10 +5224,11 @@ def test_audit_messgroesse_listenstand_und_links_echt(glance, tmp_path, listenst
             for uid in ("ks-last-tor", "ks-langfuse-laeufe"):
                 assert f'href="http://localhost:3000/d/{uid}"' in kachel_html(html, "sy_dienste")
             for ziel_link in ("http://localhost:3000", "http://localhost:3100",
-                "https://github.com/Hans-Henschel/kalter-stern/actions/workflows/ks-tests-pc.yml",
+                # E16: Werkzeug-CI ist nach ks-bau umgezogen, Mutation bleibt unveraendert.
+                "https://github.com/Hans-Henschel/ks-bau/actions/workflows/ks-bau-pruefung.yml",
                 "https://github.com/Hans-Henschel/kalter-stern/issues/2618"):
                 assert f'href="{ziel_link}"' in kachel_html(html, "sy_dienste")
-            assert 'actions/workflows/ks-tests-pc.yml' in kachel_html(html, "te_ci")
+            assert 'ks-bau/actions/workflows/ks-bau-pruefung.yml' in kachel_html(html, "te_ci")
             assert 'issues/2618' in kachel_html(html, "vg_ideen")
             for uid in ("ks-last-tor", "ks-langfuse-laeufe"):
                 assert f'href="http://localhost:3000/d/{uid}"' in kachel_html(html, "lf_weg")
@@ -6517,8 +6525,12 @@ def test_alterauswertung_rechnet_alle_zeilen_echt(glance, quelle, kennung, liste
     (3, ["review_faellig", "messweg_fehlt", "ausloeser_fehlt", "review_fehlt"], 2),
     (2, [], 0),
 ])
-def test_wiedervorlagen_befunde_nicht_von_parks_abziehen_echt(glance, monkeypatch, parkzahl, arten, sonstige):
+def test_wiedervorlagen_befunde_nicht_von_parks_abziehen_echt(glance, monkeypatch, tmp_path, parkzahl, arten, sonstige):
     """CLI-Grenze ersetzt, Leser/Schema/Glance echt: Überlappung und Parks ohne Befund."""
+    # E16: Papier-Ort ist eine Eingabe, nicht die produktive Werkstatt.
+    for rel in ('docs/vorhaben', 'docs/worker'):
+        (tmp_path / rel).mkdir(parents=True)
+    monkeypatch.setenv('KS_PAPIER_ROOT', str(tmp_path))
     import cockpit_quellen as cq
     from html import unescape
     eintrag = {"quelle": "github_ticket", "id": "#7", "review": "2026-11-25",

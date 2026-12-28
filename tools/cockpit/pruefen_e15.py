@@ -1453,21 +1453,24 @@ class Probe:
         return {r['titel']: r for r in rows}
 
     def direkt(self, suffix):
+        import wurzeln
+        self.cq.ticket_repo_binden(self.env)
         anfang, snapshots = {}, {}
         commands = {
             'wartende': [sys.executable, 'scripts/wartet_liste.py'],
             'halte': [sys.executable, 'scripts/halte_tafel.py', 'offen'],
             'halte_tickets': ['gh', 'issue', 'list', '--label', 'halte-offen', '--state', 'all',
                               '--limit', '500', '--json', 'number,state'],
-            'wiedervorlagen': [sys.executable, 'scripts/park_wiedervorlage.py', '--json', '--alle'],
+            'wiedervorlagen': None,  # Papier-Ort erst im Leser: Ausfall bleibt quellbezogen.
             'routinen': [sys.executable, 'scripts/worker_tafel.py', 'lage'],
-            'tests_ci': ['gh', 'run', 'list', '--workflow', 'ks-tests-pc.yml', '--limit', '10',
-                         '--json', 'createdAt,conclusion,status,displayTitle,url'],  # V12
+            'tests_ci': self.cq.tests_ci_befehl(),
         }
         def lesen(item):
             q, cmd = item
             try:
                 anfang[q] = time.time()
+                if q == 'wiedervorlagen':
+                    cmd = self.cq.wiedervorlagen_befehl()
                 if q == 'routinen':
                     json_cmd = [*cmd, '--json']
                     vorher = self.aufruf(json_cmd, 'P-Ampel', suffix + '-tafel-vorher')
@@ -1485,7 +1488,7 @@ class Probe:
                     return q, text
                 return q, self.aufruf(cmd, 'P-Z2' if q in ('wartende', 'halte', 'halte_tickets', 'wiedervorlagen')
                     else ('P-Ampel' if q == 'routinen' else 'P-Test'), suffix + '-' + q)
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            except (OSError, ValueError, subprocess.SubprocessError, wurzeln.WurzelFehler) as exc:
                 # Ein externer Leser-Ausfall ist kein Beweis einer DOM-Abweichung.
                 return q, {'fehler': f'{type(exc).__name__}: {exc}'}
         with ThreadPoolExecutor(max_workers=4) as pool:  # V3: schonender Fächer
@@ -2050,7 +2053,7 @@ class Probe:
                   'frische': {'beginn_epoch': a['beginn_epoch'], 'sammler_lauf_um': stand, 'dom': dom_stand}})
         if ('P-Test' not in self.ergebnisse and json.loads(a['tests_ci']) == json.loads(b['tests_ci'])
                 and a['quarantaene'] == b['quarantaene']):
-            ci = self.cq.ci_parse(json.loads(a['tests_ci']))
+            ci = self.cq.ci_auswahl(json.loads(a['tests_ci']))
             # §8 P-Test/V13: unabhängiges Soll aus ALLEN aktiven Rohzeilen,
             # nicht aus dem Produkt-Parser (auch defekte/doppelte Zeilen zählen).
             erwartet = sum(bool(z.strip()) and not z.lstrip().startswith('#')
