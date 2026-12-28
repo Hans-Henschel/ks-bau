@@ -5010,11 +5010,12 @@ def test_e16_graph_beide_projekte(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('papier_variable', [None, '', '   ', 'gesetzt'])
-def test_e16_freigabe_findet_beleg_ohne_variable(tmp_path, monkeypatch, papier_variable):
+def test_e16_freigabe_findet_beleg_ohne_variable(tmp_path, monkeypatch, capsys, papier_variable):
     import cockpit_kurz as kurz
     from test_cockpit_uebersetzer import freigabe_eintrag
     _e16_umgebung(monkeypatch, tmp_path)
-    papier = cq.papier_ort()
+    haupt = cq.papier_ort()
+    papier = haupt
     if papier_variable == 'gesetzt':
         papier = tmp_path / 'anderes_papier'
         papier.mkdir()
@@ -5033,8 +5034,31 @@ def test_e16_freigabe_findet_beleg_ohne_variable(tmp_path, monkeypatch, papier_v
     beleg.write_text('{}', encoding='utf-8')
     assert kurz.freigegeben('handgriff')
     beleg.rename(papier / 'beleg.weg')
-    (code / 'beleg.json').write_text('{}', encoding='utf-8')
-    assert not kurz.freigegeben('handgriff')  # Code-Beleg ersetzt Papier niemals.
+    code_beleg = code / 'beleg.json'
+    code_beleg.write_text('{}', encoding='utf-8')
+    # Auftrag bau_m: main-Vertrag gilt auch in E16 — ohne Variable ROOT zuerst.
+    if papier_variable == 'gesetzt':
+        haupt_beleg = haupt / 'beleg.json'
+        haupt_beleg.write_text('{}', encoding='utf-8')
+        assert not kurz.freigegeben('handgriff')  # Weder ROOT noch Hauptordner zaehlen.
+        meldung = capsys.readouterr().err
+        assert str(beleg) in meldung and 'KS_PAPIER_ROOT' in meldung
+        assert str(code_beleg) not in meldung and str(haupt_beleg) not in meldung
+        haupt_beleg.rename(haupt / 'beleg.weg')
+    else:
+        def hauptordner_verboten():
+            pytest.fail('ROOT-Beleg muss vor der Hauptordner-Aufloesung genuegen')
+
+        with monkeypatch.context() as mp:
+            mp.setattr(kurz.wurzeln, 'systemorte', hauptordner_verboten)
+            assert kurz.freigegeben('handgriff')
+    code_beleg.rename(code / 'beleg.weg')
+    assert not kurz.freigegeben('handgriff')
+    meldung = capsys.readouterr().err
+    assert str(beleg) in meldung and 'KS_PAPIER_ROOT' in meldung
+    if papier_variable != 'gesetzt':
+        assert str(code_beleg) in meldung  # Fehlender Beleg nennt beide Suchpfade.
+    assert len(meldung.splitlines()) == 1
 
 
 def test_e16_vergessen_ueberlebt_kaputten_ort(tmp_path, monkeypatch):

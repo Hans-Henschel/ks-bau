@@ -160,9 +160,11 @@ Kein verbleibender Lauf ist ein Fehler statt Leere. `zaehlung.skipped` bleibt
 für Schema und Seite vorhanden, in der Auswahl ist es 0. Die drei CI-Links
 zeigen auf denselben ks-bau-Ablauf, `ks-mutation-trend.yml` bleibt unverändert.
 `pruefen_e15.Probe.direkt()` nutzt dieselben Befehls-/Ortsfunktionen.
-`cockpit_kurz.freigegeben()` sucht den unverändert streng geprüften Beleg am
-selben Papier-Ort (Variable, sonst Hauptordner), nie ersatzweise neben dem Code.
-Fehlt er dort, bleibt die Freigabe zu. `vergessen()` und `_lf_lesen()` behandeln
+`cockpit_kurz.freigegeben()` sucht den unverändert streng geprüften Beleg bei
+nichtleerem `KS_PAPIER_ROOT` nur dort, sonst zuerst unter `ROOT` neben dem Code
+und danach unter `wurzeln.systemorte().hauptordner`. Fehlt er an beiden Orten,
+bleibt die Freigabe mit einer Zeile zu beiden Pfaden und `KS_PAPIER_ROOT` zu;
+ist der Hauptordner nicht bestimmbar, bleibt sie mit Grund gesperrt. `vergessen()` und `_lf_lesen()` behandeln
 auch `wurzeln.WurzelFehler` an ihren Quellgrenzen: nur der betroffene Einzelwert
 fehlt mit sichtbarem Fehler; unabhängige Zahlen bleiben erhalten.
 Prüf-Runden zählen die Bücher beider Projekte (Hauptordner und

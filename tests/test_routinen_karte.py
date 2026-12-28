@@ -581,12 +581,12 @@ def test_e16_karte_aus_werkstatt(tmp_path, monkeypatch):
                    zweck="Ort-Beleg", ticket="5201", warum_ausserhalb="Test", lesen="ks-probe-worker")
     (worker / "routinen_ausserhalb.json").write_text(json.dumps([eintrag]), encoding="utf-8")
     monkeypatch.setenv("KS_SYSTEM_ORT", str(ort))
-    # Frisch geladen unter eigenem Namen: KARTEN_PFAD entsteht beim Import, andere Tests bleiben heil.
+    # Frisch geladen unter eigenem Namen: erst der Aufruf bestimmt den Karten-Ort.
     spec = importlib.util.spec_from_file_location("routinen_karte_e16", scripts / "routinen_karte.py")
     modul = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, modul)
     spec.loader.exec_module(modul)
-    assert Path(modul.KARTEN_PFAD) == worker / "routinen_ausserhalb.json"
+    assert modul.karten_pfad() == worker / "routinen_ausserhalb.json"
     monkeypatch.setattr(modul, "windows_liste_lesen", lambda: {})
     d = modul.routinen_lesen()
     assert [r["name"] for r in d["routinen"] or []] == ["E16-Werkstatt"], d

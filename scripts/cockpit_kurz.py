@@ -71,9 +71,9 @@ def lesen(pfad):
 
 
 def freigegeben(sorte):
-    """Beleg nur lesen: wie papier_ort() Variable, sonst Hauptordner.
+    """Beleg nur lesen: Variable allein, sonst zuerst ROOT, dann Hauptordner.
 
-    Fehlender oder nicht pruefbarer Papier-Beleg bleibt gesperrt.
+    Fehlender oder nicht pruefbarer Papier-Beleg bleibt gesperrt, mit Grund.
     """
     e = lesen(FREIGABE_DATEI).get(sorte)
     if not isinstance(e, dict):
@@ -91,22 +91,30 @@ def freigegeben(sorte):
                 ("claude", "anthropic", *model_registry.CLAUDE_ALIASE))
             and isinstance(e.get("beleg"), str) and e["beleg"]):
         return False
+    orte = []
     try:
         # Dieselbe Frage wie _env_text in wurzeln: reiner Leerraum ist leer und
         # traegt keinen Ort; sonst faellt der Zweig in papiersuchende Git-Abfragen.
         papier_variable = (os.environ.get("KS_PAPIER_ROOT") or "").strip()
-        basis = (Path(wurzeln.papier_basis()) if papier_variable
-                 else Path(wurzeln.systemorte().hauptordner))
+        basis = Path(wurzeln.papier_basis()) if papier_variable else ROOT
         beleg = basis / e["beleg"]
+        orte = [beleg]
         if beleg.is_file():
             return True
-        ort = " ".join(str(beleg).splitlines())
+        if not papier_variable:
+            beleg = Path(wurzeln.systemorte().hauptordner) / e["beleg"]
+            orte.append(beleg)
+            if beleg.is_file():
+                return True
+        ort = "; ".join(" ".join(str(pfad).splitlines()) for pfad in orte)
         print(f"Kurztext: Papier-Beleg fehlt: {ort}; Papier-Ort mit KS_PAPIER_ROOT setzen",
               file=sys.stderr)
         return False
     except (wurzeln.WurzelFehler, OSError, ValueError) as exc:
         grund = " ".join(str(exc).splitlines())
-        print(f"Kurztext: Papier-Beleg nicht pruefbar ({grund}); KS_PAPIER_ROOT pruefen",
+        ort = "; ".join(" ".join(str(pfad).splitlines()) for pfad in orte)
+        print(f"Kurztext: Papier-Beleg nicht pruefbar ({grund}); "
+              f"gepruefte Pfade: {ort}; KS_PAPIER_ROOT pruefen",
               file=sys.stderr)
         return False
 
