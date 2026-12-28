@@ -24,6 +24,7 @@ from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
+import wurzeln
 from start_hilfe import verborgen_kwargs
 from testgate_klassen import _parse_ausnahmen
 
@@ -620,7 +621,7 @@ def tests_ci_befehl():
 
 
 def ci_auswahl(roh):
-    laeufe = sorted((r for r in roh if r['conclusion'] != 'skipped'),
+    laeufe = sorted((r for r in roh if r['conclusion'] not in ('skipped', 'cancelled')),
                     key=lambda r: r['createdAt'], reverse=True)[:TEST_LIMIT]
     if not laeufe:
         raise ValueError('tests_ci: keine nicht-uebersprungenen Laeufe im Abruf')
@@ -1519,7 +1520,7 @@ def vergessen(*, jetzt=None, wiedervorlagen_datei=None):
             if h["zustand"] != "ok":
                 raise ValueError(h["fehler"]["text"])
             faellige_wiedervorlagen = h["daten"]["faellig"]
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, wurzeln.WurzelFehler) as exc:
         # §4: nur der nullable Einzelwert dieser externen Quelle fehlt.
         # Wurzel: ihre Abfrage darf unabhängige Vergessen-Zähler nicht ausfällen.
         faellige_wiedervorlagen = None
@@ -2214,7 +2215,7 @@ def _lf_lesen(leser, ende, frist, *, buch=False):
             result.append({'daten': daten})
         except BuchWirdEingelesen as exc:
             result.append({'fehler': str(exc)})
-        except (OSError, ValueError, KeyError, TypeError, sb.SpurenBackendFehler):
+        except (OSError, ValueError, KeyError, TypeError, sb.SpurenBackendFehler, wurzeln.WurzelFehler):
             result.append({'fehler': 'nicht abgerufen (Score-/Buchquelle ungültig oder ausgefallen)'})
     worker = threading.Thread(target=lesen, daemon=True)
     worker.start()

@@ -100,6 +100,9 @@ W12_LF_ZIELE = {
 
 # E13: nur die vier abgenommenen Link-Ziele in historischen Referenzen nachziehen.
 E13_ZIELE = {'w_kpi': 'w_tab', 'h_kpi': 'hg_tab', 'wv_kpi': 'wv_tab', 'hp_kpi': 'hz_prot'}
+# E16 / V7: genau dieser beauftragte CI-Link wechselt; alle anderen hrefs bleiben streng.
+E16_CI_ALT = 'https://github.com/Hans-Henschel/kalter-stern/actions/workflows/ks-tests-pc.yml'
+E16_CI_NEU = 'https://github.com/Hans-Henschel/ks-bau/actions/workflows/ks-bau-pruefung.yml'
 
 
 def _e13_alte_linkziele(html):
@@ -185,6 +188,10 @@ def test_w12_e5_dashboard_links_und_alte_href(w12_glance, tmp_path, slug):
                 alte_links = Counter('/' + E13_ZIELE[ident] + '-detail'
                                      if ident in E13_ZIELE and h == '/' + ident + '-detail' else h
                                      for h in alt[ident]['links'])
+                # E16 / V7: nur das exakte CI-Ziel in te_ci und sy_dienste ersetzen,
+                # mit unveraenderter Vielfachheit; kein Freibrief fuer andere Links.
+                if ident in ('te_ci', 'sy_dienste') and E16_CI_ALT in alte_links:
+                    alte_links[E16_CI_NEU] += alte_links.pop(E16_CI_ALT)
                 links = Counter(neu[ident]['links'])
                 # W13 E6: „Details ▸“ der Bereich-7-Kacheln und die lf0-Ziele fuehren auf Seiten.
                 seiten = KE_IDS if ident in KE_IDS else ('ke_nein', 'ke_merge', 'ke_modelle') if ident == 'lf0' else ()
