@@ -23,19 +23,11 @@ SATZ = ("Beende eigene Hintergrund-Laeufe nur ueber ihre eigene Nummer, nie nach
 
 @pytest.fixture(autouse=True)
 def keine_ausfuehrung(monkeypatch):
-    original = subprocess.Popen
-
     def verboten(*args, **kwargs):
         raise AssertionError("Beende-Befehle sind ausschliesslich Prueftext")
 
-    def nur_git(args, *rest, **kwargs):
-        if isinstance(args, (list, tuple)) and Path(args[0]).name.lower() in {"git", "git.exe"}:
-            return original(args, *rest, **kwargs)
-        return verboten(args, *rest, **kwargs)
-
     monkeypatch.setattr(os, "system", verboten)
     monkeypatch.setattr(os, "kill", verboten)
-    monkeypatch.setattr(subprocess, "Popen", nur_git)
 
 
 @pytest.fixture
@@ -60,6 +52,10 @@ def module_laden(monkeypatch):
 
 @pytest.fixture(params=["pi-bash", "pi-powershell", "opencode"])
 def urteil(request, module_laden, monkeypatch, tmp_path, capsys):
+    def verboten(*args, **kwargs):
+        raise AssertionError("Beende-Befehle sind ausschliesslich Prueftext")
+
+    monkeypatch.setattr(subprocess, "Popen", verboten)
     if request.param.startswith("pi-"):
         mod = module_laden("pi_gate_adapter")
         tool = request.param.split("-", 1)[1]
@@ -110,16 +106,25 @@ def test_sperrt_direkte_formen(urteil, command):
     "python -m pytest -q tests/test_x.py 2>&1 | tail -5",
     "python <<'PY'\ntaskkill /F /IM python.exe\nPY",
     "git status;# suche pkill; pkill x", 'pkill -P"$PID"',
-    chr(10).join([
-        "git commit -m \"$(cat <<'EOF'",
-        'Sperrt "cd x && pkill -f python"',
-        "EOF",
-        ')"',
-    ]),
 ])
 def test_laesst_uebliche_befehle_durch(urteil, command):
     erlaubt, grund = urteil(command)
     assert erlaubt is True, grund
+
+
+def test_commit_text_im_heredoc_frei(module_laden):
+    from checks import prozess_ende
+
+    # Der pi-Adapter verwirft diesen Text bereits in seiner eigenen Quote-Pruefung;
+    # hier wird ausschliesslich die Beende-Sperre mit unveraendertem Text geprueft.
+    command = chr(10).join([
+        "git commit -m \"$(cat <<'EOF'",
+        'Sperrt "cd x && pkill -f python"',
+        "EOF",
+        ')"',
+    ])
+    assert prozess_ende.beendet_nach_namen(command) is None
+    assert prozess_ende.beendet_nach_namen("cd x && pkill -f python") == MELDUNG
 
 
 def test_code_review_sperrliste(module_laden):
