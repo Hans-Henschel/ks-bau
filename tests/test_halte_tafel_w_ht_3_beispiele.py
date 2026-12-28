@@ -335,7 +335,8 @@ def test_beispiel_5_handgriff_erscheint_in_offen_ohne_frage_und_wahl(welt):
     """**Gegeben** ein vorbereiteter Handgriff, **wenn** `handgriff` läuft, **dann** erscheint er in
     `offen` mit Befehl und ohne die Felder Frage und Wahl."""
     lauf = _lauf(welt, "handgriff", "--ticket", "1844", "--handgriff", "PR 77 mergen",
-                 "--vorbereitet", "gh pr merge 77 --squash", "--warum", "Nur Hans darf freigeben")
+                 "--vorbereitet", "gh pr merge 77 --squash", "--warum", "Nur Hans darf freigeben",
+                 "--fester-halt", "urteil")
     assert lauf.returncode == 0, _ausgabe(lauf)
     eintraege = _offen(welt)
     assert len(eintraege) == 1, eintraege

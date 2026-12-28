@@ -1664,7 +1664,9 @@ def test_t09(tmp_path, monkeypatch, capsys, handgriffe):
     rc, out = ruhen_lauf(b, capsys)
     assert rc == 1 and "x.json" in out, out
     assert b.wirkungen() == [] and (b.target / "plan" / "_runtime" / "x.json").exists()
-    assert len(handgriffe) == 1 and "einchecken oder als Wegwerf freigeben" in " ".join(handgriffe[0])
+    assert len(handgriffe) == 1 and "Löschen von" in " ".join(handgriffe[0])
+    assert "Einchecken macht die Sitzung selbst, dann ist diese Zeile hinfällig" in " ".join(handgriffe[0])
+    assert handgriffe[0][-2:] == ["--fester-halt", "loeschung"]
 
 
 def test_t10(w, capsys):
@@ -1801,7 +1803,8 @@ def test_t19(w, capsys):
     assert len(w.effects) == vorher
 
 
-def test_t20(tmp_path, monkeypatch, capsys, handgriffe):
+@pytest.mark.parametrize("meldung", ["Orca verweigert rm", "   ", "--Orca verweigert rm"])
+def test_t20(tmp_path, monkeypatch, capsys, handgriffe, meldung):
     """Nur Orca-Eintrag ohne Ordner -> Nachweis erfuellt -> rm ohne Gewalt, Gegenlesung; Orca verweigert ->
     Handgriff-Zeile, Exit 1."""
     def nur_eintrag(name):
@@ -1817,10 +1820,21 @@ def test_t20(tmp_path, monkeypatch, capsys, handgriffe):
     rm = [e for e in ok.effects if e[0] == "orca"]
     assert len(rm) == 1 and "--force" not in rm[0] and "--delete-branch" not in rm[0] and ok.entry is False
     nein = nur_eintrag("nein")
-    nein.rm_verweigert = True
+    echt = nein.orca
+
+    def verweigern(*args):
+        if args[:2] == ("worktree", "rm"):
+            raise ot.Abbruch(meldung)
+        return echt(*args)
+
+    monkeypatch.setattr(nein, "orca", verweigern)
     rc, out = ruhen_lauf(nein, capsys)
     assert rc == 1 and "Orca verweigert rm" in out, out
     assert len(handgriffe) == 1 and "orca worktree rm --worktree id:" in " ".join(handgriffe[0])
+    args = handgriffe[0]
+    assert "Arbeitsordner-Eintrag id:" in args[args.index("--handgriff") + 1]
+    assert any(arg.startswith("--versuch=orca worktree rm --worktree id:") for arg in args)
+    assert "--fehler=" + (meldung.strip() or "Abbruch") in args
     assert nein.entry is True
 
 
@@ -2234,7 +2248,8 @@ def rm_verweigern_einmal(welt):
     return aufrufe
 
 
-def test_t42(tmp_path, monkeypatch, capsys, handgriffe):
+@pytest.mark.parametrize("meldung", ["Orca verweigert (Test)", "   ", "--Orca verweigert rm"])
+def test_t42(tmp_path, monkeypatch, capsys, handgriffe, meldung):
     """W5: Orca verweigert `rm`, frische Lesung `working` -> Warten, zweiter `rm` mit Exit 0, keine Handgriff-Zeile;
     ohne `working` -> Handgriff-Zeile wie heute, genau ein `rm`."""
     a = welt_neu(tmp_path, monkeypatch, "a")
@@ -2246,10 +2261,20 @@ def test_t42(tmp_path, monkeypatch, capsys, handgriffe):
     assert rc == 0 and len(aufrufe) == 2 and handgriffe == [], out
     assert not a.target.exists()
     b = welt_neu(tmp_path, monkeypatch, "b")
-    aufrufe = rm_verweigern_einmal(b)
+    echt, aufrufe = b.orca, []
+
+    def verweigern(*args):
+        if args[:2] == ("worktree", "rm"):
+            aufrufe.append(args)
+            raise ot.Abbruch(meldung)
+        return echt(*args)
+
+    monkeypatch.setattr(b, "orca", verweigern)
     rc, out = ruhen_lauf(b, capsys)
-    assert rc == 1 and "Handgriff: orca worktree rm" in out and len(aufrufe) == 1, out
+    assert rc == 1 and "Handgriff: Arbeitsordner-Eintrag id:" in out and len(aufrufe) == 1, out
     assert len(handgriffe) == 1 and b.pausen == 0 and b.target.exists()
+    assert any(arg.startswith("--versuch=orca worktree rm --worktree id:") for arg in handgriffe[0])
+    assert "--fehler=" + (meldung.strip() or "Abbruch") in handgriffe[0]
 
 
 def test_t43(w, capsys):

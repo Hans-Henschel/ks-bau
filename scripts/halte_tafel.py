@@ -17,7 +17,7 @@ Aufruf:
   python scripts/halte_tafel.py protokoll --ticket N --schluessel S --stellung semi|aus --frage T --wahl T --grund T
                                           --rueckholweg T --gegencheck T [--verworfen T]   (`mehrdeutig` und `zielkarte` sind fest an, kein Schalter)
       Gegencheck: `Grund + Lauf-Kennung + Urteile` oder `entfällt, weil kein Grund`; setzt die Marke `halte-offen`.
-  python scripts/halte_tafel.py handgriff --ticket N --handgriff T --vorbereitet T --warum T
+  python scripts/halte_tafel.py handgriff --ticket N --handgriff T --vorbereitet T --warum T --versuch B --fehler M
   python scripts/halte_tafel.py abhaken --ticket N --zeile <kommentar-nr> --wortlaut T [--zurueckgeholt]
       nimmt die Marke weg, wenn keine offene Zeile am Ticket bleibt.
   python scripts/halte_tafel.py offen      Markdown-Liste aller offenen Zeilen (offene UND geschlossene Tickets, Marke `halte-offen`)
@@ -624,7 +624,7 @@ STICHWORTE = (("mehrdeutig", FEST), ("ziel-karte", FEST), ("zielkarte", FEST),
               ("schließen", "abschluss"), ("archiv", "abschluss"), ("kontext", "h7"), ("compact", "h7"),
               ("kern", "h4"), ("regel", "h4"), ("start", "start"))
 SONSTIG = "sonstig"
-_FELD = re.compile(r"^(Frage|Wahl|Grund|Rückholweg|Gegencheck|Verworfen|Zustand|Handgriff|Vorbereitet|Warum nur Hans|Herkunft):\s*(.*)$")
+_FELD = re.compile(r"^(Frage|Wahl|Grund|Rückholweg|Gegencheck|Verworfen|Zustand|Handgriff|Vorbereitet|Warum nur Hans|Fester Halt|Versuch|Fehlermeldung|Nach Ja|Herkunft):\s*(.*)$")
 _KOPF_PROTOKOLL = re.compile(r"^## Halt-Protokoll (\d{4}-\d{2}-\d{2}) \(ticket-(\d+)\) — (\S+) · (semi|aus)\s*$")
 _KOPF_HANDGRIFF = re.compile(r"^## Handgriff-Vorbereitung (\d{4}-\d{2}-\d{2}) \(ticket-(\d+)\)\s*$")
 _KOPF_ABHAKEN = re.compile(r"^## Halt-Abhaken \d{4}-\d{2}-\d{2} \(ticket-(\d+)\) — Zeile (\d+) · (abgehakt|zurückgeholt|mitgeschlossen|weitergereicht an #\d+)\s*$")
@@ -935,8 +935,44 @@ def _handgriff_sitzungs_grund(grund):
     return False
 
 
+HANDGRIFF_FESTE_HALTE = {
+    "loeschung": "Löschung", "nachricht": "Nachricht nach außen",
+    "zugang": "Zugangsdaten/Anmeldung", "geld": "Geld/Lizenz",
+    "geraet": "am Gerät", "urteil": "eigenes Urteil",
+}
+HANDGRIFF_NACHWEIS_FELDER = ("Fester Halt", "Versuch", "Fehlermeldung", "Nach Ja")
+_HANDGRIFF_INSTALLATION = re.compile(
+    r"\b(installieren|installiere|herunterladen|downloaden)\b|\blade\b.*\bherunter\b|"
+    r"\b(winget|npm|pip|choco|scoop)\b[^.;]*\binstall\b", re.I)
+_HANDGRIFF_RECHTEPRUEFUNG = re.compile(
+    r"(?:commands?|parts?|operations?) requires? approval|requested permissions to .* but you haven't granted it|"
+    r"Permission to use .* has been denied|denied by your permission settings|"
+    r"denied by the Claude Code auto mode classifier|"
+    r"rejected permission to use this specific tool call", re.I)
+
+
+_HANDGRIFF_PLATZHALTER = re.compile(r"<[^<>\s]{1,40}>|\$\{?\w+\}?|%[A-Za-z_]\w*%")
+_HANDGRIFF_GEHEIMNIS = re.compile(r"\bBearer\s+(?=[\w.~+/=-]*\d)[\w.~+/=-]{6,}|\bBasic\s+[\w+/=]{8,}"
+ r"|://[^\s/:@]+:[^\s/@]+@"
+ r"|--(?:password|passwd|token|api-?key|secret)(?:=|\s+)[^\s-]\S*"
+ r"|\b\w*(?:password|passwd|passwort|token|api_?key|secret)=[^\s\"']\S*"
+ r"|\bx-api-key:\s*\S{6,}"
+ r"|(?<!\S)(?:-u\s*|--user(?:=|\s+))(?!\d+:\d+(?!\S))[^\s:]+:[^\s]+",re.I)
+
+
 def cmd_handgriff(args):
     import datetime
+    from secret_scan import scan_text
+
+    # Vor jeder Ausgabe mit Feldinhalten und vor jedem Schreiben pruefen.
+    for feld, name in (*HANDGRIFF_FELDER, ("versuch", "Versuch"),
+                       ("fehler", "Fehlermeldung"), ("nach_ja", "Nach Ja")):
+        text = getattr(args, feld) or ""
+        kopie = _HANDGRIFF_PLATZHALTER.sub("", text)
+        if scan_text(kopie) or _HANDGRIFF_GEHEIMNIS.search(kopie):
+            return _formfehler([
+                'Feld %s enthält vermutlich einen Zugangsschlüssel. '
+                'Ersetze ihn durch <geschwärzt> und rufe erneut auf.' % name])
     fehler = []
     nr = _nr_pruefen(args.ticket) if args.ticket is not None else None
     if nr is None:
@@ -947,8 +983,37 @@ def cmd_handgriff(args):
             fehler.append("Feld %s fehlt oder ist leer" % name)
     if fehler:
         return _formfehler(fehler)
+    versuch, meldung, halt, nach_ja = (_einzeilig(getattr(args, name))
+                                      for name in ("versuch", "fehler", "fester_halt", "nach_ja"))
+    if halt and (versuch or meldung):
+        return _formfehler(["Nur ein Nachweis: entweder --versuch mit --fehler oder --fester-halt."])
+    if not (versuch or meldung or halt):
+        return _formfehler([
+            'Nachweis fehlt: --versuch "<Befehl>" mit --fehler "<Meldung wörtlich>", oder '
+            '--fester-halt <loeschung|nachricht|zugang|geld|geraet|urteil>. Noch nicht versucht? '
+            'Dann jetzt selbst versuchen; gelingt es, braucht es keinen Handgriff.'])
+    if bool(versuch) != bool(meldung):
+        return _formfehler(['--versuch und --fehler gehören zusammen; es fehlt --%s.'
+                           % ("fehler" if versuch else "versuch")])
+    if halt and halt not in HANDGRIFF_FESTE_HALTE:
+        return _formfehler([
+            '--fester-halt kennt nur loeschung, nachricht, zugang, geld, geraet, urteil. '
+            'Fehlende Admin-Rechte sind keiner: Befehl ausführen und die Meldung mit '
+            '--versuch/--fehler beilegen.'])
+    if versuch and _HANDGRIFF_RECHTEPRUEFUNG.search(meldung) and not nach_ja:
+        return _formfehler([
+            'Das ist eine Sperre der Rechteprüfung Deiner Sitzung, noch kein Handgriff. '
+            'Frag Hans im Chat mit genauem Befehl und Wirkung und führe ihn nach seinem Ja '
+            'selbst aus. Bleibt er danach gesperrt, lege die Zeile mit --nach-ja "<Hans\' Wort>" '
+            'ab. Löschen, Anmeldung und Befehle, die eine Regel Hans vorbehält: --fester-halt.'])
+    if halt in ("zugang", "geld", "nachricht", "urteil") and _HANDGRIFF_INSTALLATION.search(werte["Handgriff"]):
+        return _formfehler([
+            'Installation oder Download zusammen mit einem festen Halt. Trenne: installiere '
+            'selbst; Hans bekommt nur, was nur Hans kann (z. B. die Anmeldung). Scheitert die '
+            'Installation, lege sie mit --versuch/--fehler ab.'])
     # Rohtext pruefen: _einzeilig() wuerde getrennte Saetze samt Verneinung zusammenziehen.
-    if _handgriff_sitzungs_grund(args.warum) and not _handgriff_fester_halt(args.warum):
+    if (_handgriff_sitzungs_grund(args.warum) and halt not in ("loeschung", "nachricht", "zugang")
+            and not _handgriff_fester_halt(args.warum)):
         herkunft = {}
         start = rand_stellungen(nr, ("start",), tafel_gilt(), herkunft)["start"]
         if start in ("semi", "aus"):
@@ -961,9 +1026,17 @@ def cmd_handgriff(args):
                 'außen, nenne `Halt 2` im Grund.' % (nr, start, herkunft["start"])])
     zeilen = ["## Handgriff-Vorbereitung %s (ticket-%s)" % (datetime.date.today().isoformat(), nr)]
     zeilen += ["%s: %s" % (name, werte[name]) for _, name in HANDGRIFF_FELDER]
+    if halt:
+        zeilen.append("Fester Halt: " + HANDGRIFF_FESTE_HALTE[halt])
+    else:
+        zeilen += ["Versuch: " + versuch, "Fehlermeldung: " + meldung]
+    if nach_ja:
+        zeilen.append("Nach Ja: " + nach_ja)
     rc = _nach_aussen(_schreiben_mit_marke(nr, "\n".join(zeilen), "Handgriff-Vorbereitung"))
-    hinweis_text = "\n".join(getattr(args, feld) for feld, _ in HANDGRIFF_FELDER)
-    if (rc == 0 and not _handgriff_fester_halt(hinweis_text, verneinung_pruefen=False)
+    hinweis_text = "\n".join([*(getattr(args, feld) for feld, _ in HANDGRIFF_FELDER),
+                              versuch, meldung])
+    if (rc == 0 and versuch and not nach_ja
+            and not _handgriff_fester_halt(hinweis_text, verneinung_pruefen=False)
             and not re.search(r"\b(?:" + "|".join(re.escape(wort) for wort in HANDGRIFF_LOESCHWOERTER)
                               + r")\b", hinweis_text, re.I)):
         print("Hinweis: Scheitert das nur an einer Berechtigung, die Hans im Chat geben kann? "
@@ -1205,6 +1278,10 @@ def ziel_zeile_anlegen(quelle_nr, zeile, ziel):
     if protokoll:
         text += " — %s · %s" % (zeile["schluessel"], zeile["stellung"])
     text += "\n" + "\n".join("%s: %s" % (name, f[name]) for _, name in felder)
+    if not protokoll:
+        for name in HANDGRIFF_NACHWEIS_FELDER:
+            if name in f:
+                text += "\n%s: %s" % (name, f[name])
     if protokoll:
         if f.get("Verworfen"):
             text += "\nVerworfen: " + f["Verworfen"]
@@ -1445,8 +1522,13 @@ def _eintrag(nr, z):
     k = z["k"]
     f = _felder(k["body"])
     if z["art"] == "handgriff":
+        warum = f.get("Warum nur Hans", "")
+        if "Fester Halt" in f:
+            warum += " (Nachweis: fester Halt %s)" % f["Fester Halt"]
+        elif "Versuch" in f and "Fehlermeldung" in f:
+            warum += " (Nachweis: Versuch, Befehl und Meldung am Link)"
         return ("- #%s · Handgriff: %s · Befehl: `%s` · Warum nur Hans: %s · %s · [Link](%s)"
-                % (nr, f.get("Handgriff", ""), f.get("Vorbereitet", ""), f.get("Warum nur Hans", ""), _alter(k["createdAt"]), k["url"]))
+                % (nr, f.get("Handgriff", ""), f.get("Vorbereitet", ""), warum, _alter(k["createdAt"]), k["url"]))
     return ("- #%s · Halt %s · Stellung %s · %s · Frage: %s · Wahl: %s · Rückholweg: %s · [Link](%s)"
             % (nr, z["schluessel"], z["stellung"], _alter(k["createdAt"]), f.get("Frage", ""), f.get("Wahl", ""),
                f.get("Rückholweg", ""), k["url"]))
@@ -1740,6 +1822,12 @@ def main(argv=None):
     hg = sub.add_parser("handgriff", help="vorbereiteten Handgriff ablegen (Marke halte-offen setzen)")
     for n in ("ticket", "handgriff", "vorbereitet", "warum"):
         hg.add_argument("--" + n)
+    hg.add_argument("--versuch", help="selbst versuchter Befehl ohne Zugangsschlüssel (mit --fehler)")
+    hg.add_argument("--fehler", help="Fehlermeldung woertlich und ungekuerzt ohne Zugangsschlüssel (mit --versuch)")
+    hg.add_argument("--fester-halt", help=(
+        "loeschung, nachricht, zugang, geld, geraet, urteil; geraet gilt fuer eine Bestaetigung "
+        "am Bildschirm nur, wenn der Befehl schon laeuft und auf den Klick wartet"))
+    hg.add_argument("--nach-ja", help="Hans' Wortlaut, wenn die Rechtepruefung auch nach seinem Ja sperrt")
     hg.set_defaults(fn=cmd_handgriff)
     ab = sub.add_parser("abhaken", help="Zeile abhaken oder zurueckholen (Hans' Wort)")
     for n in ("ticket", "zeile", "wortlaut"):

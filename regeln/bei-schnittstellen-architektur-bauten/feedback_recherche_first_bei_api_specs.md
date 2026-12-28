@@ -28,7 +28,7 @@ Bei einem Bau, der gegen externe API-Werte/Strings/Formate arbeitet (image_size,
 **Bei Bot-Block kein Mirror-Ausweich (Regelfall):**
 - Bei HTTP 446 / Cloudflare-Wall / JS-Wall / Login-Wall: Recherche-Ergebnis ist „Quelle nicht erreichbar"
 - Subagent meldet das wörtlich, schlägt im Regelfall keinen Mirror als Ersatz vor, damit keine falschen Felder in den Bau kommen
-- Router legt die Handgriff-Zeile ab (`halte_tafel.py handgriff`, Kern `AGENTS.md` §„Halte-Liste“): Hans liefert die manuelle Browser-Kopie nach `docs/referenz/REFERENZ_<system>_official_api_doc.md`; die Sitzung arbeitet an allem weiter, was nicht daran hängt
+- Zuerst versucht die Sitzung das Browser-Werkzeug (Orca oder eingebaut). Nur wenn das an Login, Captcha oder Sperre scheitert, legt sie die Handgriff-Zeile mit Meldung ab (`halte_tafel.py handgriff`, Kern `AGENTS.md`): Hans liefert die manuelle Browser-Kopie nach `docs/referenz/REFERENZ_<system>_official_api_doc.md`; die Sitzung arbeitet an allem weiter, was nicht daran hängt
 - Konzept-Skizze und Bau-Plan folgen im Regelfall nach der Doku-Lieferung, damit sie auf dem echten Vertrag stehen
 - Im Regelfall kein Mirror-Ausweich und kein Wrapper-SDK-README als Schema-Quelle (Mirror-Felder entsprechen der echten API nicht).
 
@@ -64,6 +64,7 @@ Bei einem Bau, der gegen externe API-Werte/Strings/Formate arbeitet (image_size,
 Abweichung vom Regelfall mit Grund offen ausweisen (`regel_hinweis_statt_grenze`); der Handgriff bei Bot-Block (Z. 31, Kern `AGENTS.md` §„Halte-Liste“) und die Zeile zum Recherchieren im Subagent (Z. 36, Kern `AGENTS.md` §„Der Router erzeugt nichts“) stehen wörtlich.
 
 **Herkunft (Entscheidung mit Begründung, 2026-04-30):**
+Abgelöst am 2026-12-25 (#5574), Grund: Browser-Werkzeug zuerst selbst versuchen (Plan E3 Nr. 13); alter Wortlaut: „- Router legt die Handgriff-Zeile ab (`halte_tafel.py handgriff`, Kern `AGENTS.md` §„Halte-Liste“): Hans liefert die manuelle Browser-Kopie nach“.
 - Erste-Hand-Quelle Pflicht (verschärft 2026-04-30_c)
 - Bot-Block ist Stop, kein Mirror-Ausweich (neu 2026-04-30_c)
 - Mindestens 1, empfohlen 2 parallele Recherche-Subagents (neu 2026-04-30_c)

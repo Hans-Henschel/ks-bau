@@ -154,7 +154,7 @@ Nachbar: test_e711b_ende_schaden_laesst_das_paar_stehen[orca_bleibt] (tests/test
     assert w.lauf("--hans-wort", "ja") == 1
     text = "".join(capsys.readouterr())
     assert "Orca verweigert rm" in text
-    assert "Handgriff: orca worktree rm --worktree id:" in text
+    assert "Handgriff: Arbeitsordner-Eintrag id:" in text
     assert handgriffe and any("orca worktree rm --worktree id:" in " ".join(h) for h in handgriffe)
     assert w.wt_entry is True and w.steuer.exists()
 

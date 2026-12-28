@@ -60,6 +60,20 @@ def test_h4(journal):
     assert journal.abhaken_zustaende("900") == [("11", "weitergereicht an #910")]
 
 
+@pytest.mark.parametrize("nachweis", [
+    "Fester Halt: Löschung",
+    "Versuch: orca worktree rm --worktree id:x\nFehlermeldung: requires approval\nNach Ja: Ja, tu es",
+])
+def test_weiterreichen_nimmt_nachweis_mit(journal, nachweis):
+    # Naechster test_h4 kopiert nur die drei Pflichtfelder, nicht Nachweise.
+    kommentar = next(k for k in journal.tickets["900"]["comments"] if str(k["id"]) == "11")
+    kommentar["body"] += "\n" + nachweis
+    assert lauf("--alle", "weiter:910") == 0
+    ziel = journal.neue_handgriffe("910")
+    assert len(ziel) == 1
+    assert all(z in ziel[0]["body"].splitlines() for z in nachweis.splitlines())
+
+
 def test_h5(journal):
     journal.fehler.append(lambda nr, body: nr == "900")
     assert lauf("--alle", "weiter:910") == 1
