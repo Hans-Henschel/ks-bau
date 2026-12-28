@@ -4184,6 +4184,10 @@ def _spawn(argv, prompt_text, timeout, puls=None,
     # Umgebung ueberleben, sonst messen KS-Werkzeuge unter dem Modell-CLI doppelt.
     extra_env = {**(extra_env or {}), **_mcporter_huerde_env(),
                  **SELBSTLAUF_STILL_ENV, **lastsicht.kind_umgebung()}
+    # Nicht die allgemeine Allowlist oeffnen: nur die vom Worker gesetzte
+    # Nicht-Secret-Marke gezielt an Modell und dessen Helfer weiterreichen.
+    if os.environ.get('KS_VERTEILER_WORKER'):
+        extra_env['KS_VERTEILER_WORKER'] = os.environ['KS_VERTEILER_WORKER']
     kwargs = {}
     if os.name == "nt":
         kwargs["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP |
@@ -5169,7 +5173,72 @@ def _helfer_lauf_widerspruch(args):
     return None
 
 
+def _verteiler_befehl(args, ticket):
+    """Namespace des run-Parsers verlustfrei als Worker-Aufruf (auch append)."""
+    argv = [sys.executable, str(ticket / "scripts/cli_adapter.py"), "run"]
+    # Bestehender Wurzel-Vertrag: Parameter vor REPO_ROOT. Die Umgebung
+    # muss als expliziter Pfad mitreisen, sonst zeigt sie auf dem Worker
+    # weiter ins urspruengliche Ticket statt in die eigene Kopie.
+    if getattr(args, "workspace_root", None) is None and "REPO_ROOT" in os.environ:
+        argv.extend(["--workspace-root", os.environ["REPO_ROOT"]])
+    for name, wert in vars(args).items():
+        if name == "cmd" or wert is None or wert is False:
+            continue
+        schalter = "--" + name.replace("_", "-")
+        if wert is True:
+            argv.append(schalter)
+        else:
+            for einzel in wert if isinstance(wert, list) else [wert]:
+                argv.extend([schalter, str(einzel)])
+    return argv
+
+
+def _verteiler_abbruch(args, code, stderr):
+    """Transportfehler ohne Worker-Envelope: gleicher Fehlervertrag wie lokal."""
+    grund = stderr.partition(":")[0]
+    if not grund.startswith(("verteiler_", "auftragsliste_")):
+        grund = "verteiler_abbruch"
+    meta = {"duration_s": 0.0, "returncode": None, "run_status": "run_error",
+            "abbruch_grund": grund, "abbruch_beleg": stderr, "stderr_tail": stderr}
+    _LETZTER_LAUF.update(meta)
+    sys.stdout.write(json.dumps({"cli": args.cli, "model": args.model,
+                                 "raw_output": "", "meta": meta}, ensure_ascii=False) + "\n")
+    sys.stderr.write(stderr + "\n")
+    return code
+
+
 def cmd_run(args):
+    import verteiler
+    verteiler_an = verteiler.aktiv()
+    if verteiler_an:
+        _LETZTER_LAUF.clear()
+        try:
+            # Nur der eingeschaltete Weg braucht Git. Auch aus Unterordnern
+            # reist der ganze Ticket-Baum, nie die Steuerfassung des Werkzeugs.
+            try:
+                ticket = Path(verteiler.w.textgit(Path.cwd(), 'rev-parse', '--show-toplevel')).resolve()
+            except verteiler.w.TransportFehler:
+                # Git-Grenze: Temp-/Projektordner ohne Repository laufen lokal.
+                ticket = None
+            befehl = _verteiler_befehl(args, ticket) if ticket is not None else None
+            bauziel = getattr(args, "out_dir", None)
+            externes_ziel = (ticket is not None and bauziel is not None and
+                             not Path(bauziel).resolve().is_relative_to(ticket))
+            if (ticket is None or not (ticket / 'config/verteiler.json').is_file() or
+                    externes_ziel or verteiler.projekt_ticket(befehl, ticket)):
+                sys.stderr.write("[verteiler] Projekt-Ordner: bis E4 oertlicher Lauf; Adapter holt Einlass.\n")
+            else:
+                ergebnis = verteiler.vertreten(
+                    befehl, ticket_ordner=ticket,
+                    puls_datei=getattr(args, "puls_datei", None))
+                code, stdout, stderr = ergebnis
+                if code and not isinstance(ergebnis, verteiler.ModellErgebnis):
+                    return _verteiler_abbruch(args, code, stderr)
+                sys.stdout.write(stdout)
+                sys.stderr.write(stderr)
+                return code
+        except (verteiler.VerteilerFehler, OSError, ValueError) as exc:
+            return _verteiler_abbruch(args, EX_RUN_ERROR, "verteiler_abbruch: " + str(exc))
     # S1a-1: der Uebergabe-Slot gehoert diesem Lauf. Er wird HIER geleert und
     # nicht nur in der Trace-Huelle — sonst koennte ein direkter cmd_run-Aufruf
     # (Tests/Fixtures) die Werte eines frueheren Laufs stehen lassen und ein
@@ -6278,6 +6347,9 @@ def main(argv=None):
     # Adapter exakt wie vor dieser Welle (das Kind erbt unser Verzeichnis).
     # Aufgeloest wird ueber `scripts/wurzeln.py` (S0-2), damit es EINE
     # Vorrang-Kette gibt und nicht hier eine zweite entsteht.
+    pr.add_argument("--out-dir", default=None,
+                    help="OPTIONAL: Schreibziel des Bau-Aufrufs; ausserhalb des Tickets "
+                         "bis E4 oertlicher Lauf. Aendert nicht das Arbeitsverzeichnis.")
     pr.add_argument("--workspace-root", default=None,
                     help="OPTIONAL (S1-1): Verzeichnis, in dem der Lauf "
                          "ARBEITEN soll. Wirkt dreifach: `cwd` des Kindes, "
