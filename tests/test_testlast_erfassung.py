@@ -350,7 +350,13 @@ def test_windows_gehaltene_handles_nested_ende_cpu(tmp_path, monkeypatch, scrape
     # hosted liegt pywin32 nur im venv (Lauf 43455586848).
     # Hans' Entscheid 2026-11-13: Obergrenzen bleiben draussen, bis der eine
     # rote Lauf aus 300 aufgeklaert ist.
-    # Kein CPU-Lastgenerator: Enkel macht nur Python-Start/pass. Keine Sleeps.
+    # Enkel rechnet 0,5 s eigene Prozesszeit (Auftrag SYS-FIXDIENST-01, Punkt 2),
+    # nicht Wanduhr: fehlendes Kind bleibt trotz Accounting-Spielraum erkennbar.
+    # Wert 156250 FILETIME-Ticks = 15,625 ms je Zaehler; Quelle: Windows-Messung
+    # Lauf 52346896025 (8576 Proben). Job kann dauerhaft einen Schritt weniger
+    # als GetProcessTimes melden; Warten hilft nicht. V7: nur diese Messabweichung
+    # zulassen, nicht ein ganz fehlendes Kind (eigene User-CPU-Zeit unten geprueft).
+    ACCOUNTING_SPIELRAUM_TICKS = 156250
     # 30 s (2 x 15 s Plan-Frischefenster) ist nur Test-Haengeschutz, kein
     # Messbeleg, keine Accounting-Toleranz und kein Limit im Produktivadapter.
     import win32process
@@ -376,7 +382,8 @@ limits = win32job.QueryInformationJobObject(inner, win32job.JobObjectExtendedLim
 limits['BasicLimitInformation']['LimitFlags'] = win32job.JOB_OBJECT_LIMIT_BREAKAWAY_OK
 win32job.SetInformationJobObject(inner, win32job.JobObjectExtendedLimitInformation, limits)
 win32job.AssignProcessToJobObject(inner, win32api.GetCurrentProcess())
-p = subprocess.Popen([sys.executable, '-c', 'pass'], stdin=subprocess.DEVNULL)
+p = subprocess.Popen([sys.executable, '-c',
+    'import time\\nwhile time.process_time() < 0.5:\\n    pass'], stdin=subprocess.DEVNULL)
 assert win32job.IsProcessInJob(int(p._handle), inner)
 assert p.wait(timeout=30) == 0
 t = win32process.GetProcessTimes(int(p._handle))
@@ -410,7 +417,8 @@ inner.Close()
     # hosted liegt pywin32 nur im venv (Lauf 43455586848).
     # Hans' Entscheid 2026-11-13: Obergrenzen bleiben draussen, bis der eine
     # rote Lauf aus 300 aufgeklaert ist.
-    assert state["user_ticks"] >= child["user"]
-    assert state["kernel_ticks"] >= child["kernel"]
+    assert held["UserTime"] < child["user"] - ACCOUNTING_SPIELRAUM_TICKS
+    assert state["user_ticks"] >= child["user"] - ACCOUNTING_SPIELRAUM_TICKS
+    assert state["kernel_ticks"] >= child["kernel"] - ACCOUNTING_SPIELRAUM_TICKS
     assert state["user_ticks"] + state["kernel_ticks"] > 0
     assert state["ActiveProcesses"] == 0 and state["TotalProcesses"] == 2
