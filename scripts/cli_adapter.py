@@ -3035,6 +3035,12 @@ def _opencode_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakte
               stream=stream, text=roh, session_id=sid)
 
 
+class _ClaudeKontingentAbsage(adapter_puls.LaufEreignis):
+    """Nur nativ rejected ohne aktive Overage; kein neues Ereignis-/Huellenfeld."""
+
+    __slots__ = ()
+
+
 def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakten=None):
     """Eine JSONL-Zeile aus `claude --output-format stream-json` in ein
     `LaufEreignis` typen (SYS-HERKUNFT-01 E3 Teil 1). Rein, seiteneffektfrei, je
@@ -3144,7 +3150,12 @@ def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakten=
         info = obj.get("rate_limit_info")
         rl_status = info.get("status") if isinstance(info, dict) else None
         if rl_status == "rejected":
-            return LE(kind=adapter_puls.KIND_PROVIDER_ERROR,
+            # MW9 E2: Overage laesst das Konto-Ende zweifelhaft; der bisherige
+            # Anbieterfehler bleibt. Nur die native Form markiert den Grund,
+            # niemals Modell-/Werkzeugtext oder overageStatus.
+            ereignis_klasse = (LE if info.get("isUsingOverage") is True
+                               else _ClaudeKontingentAbsage)
+            return ereignis_klasse(kind=adapter_puls.KIND_PROVIDER_ERROR,
                       source=adapter_puls.SOURCE_PROVIDER, stream=stream,
                       text="rate_limit_event status=rejected (hartes Limit erreicht)",
                       status=rl_status, session_id=sid)
@@ -4655,7 +4666,8 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                 # returncode/Kill. Der Sofort-Kill bleibt der schnelle Normalpfad;
                 # dies ist allein die Absicherung fuer das Rennen. Merkername
                 # CLI-neutral (E3): `cmd_run` uebersetzt ihn per CLI in den benannten
-                # `abbruch_grund` (opencode_strukturierter_fehler | claude_result_is_error).
+                # `abbruch_grund` (bei Claude native Endabsage: kontingent_erschoepft,
+                # sonst claude_result_is_error; OpenCode unveraendert).
                 puls.lauf_strukturierter_fehler = True
                 # SYS-PRUEFER-ROBUST-01 W-D2-ADAPTER: den WORTLAUT + die ART des
                 # getypten Anbieter-/Lokal-Fehlers additiv festhalten — notbremse-
@@ -4669,12 +4681,17 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                 # Match nur bei "provider" auswertet (Verfeinerung A). Dynamische
                 # Zusatz-Attribute auf der Puls-Instanz, analog zu
                 # `lauf_strukturierter_fehler` — adapter_puls.py bleibt unediert.
-                puls.strukturierter_fehler_text = (
-                    ereignis.text or getattr(ereignis, "status", None) or "")
-                puls.strukturierter_fehler_art = (
-                    "provider"
-                    if ereignis.kind == adapter_puls.KIND_PROVIDER_ERROR
-                    else "local")
+                # Eine belegte Claude-Endabsage samt Herkunft/Text verriegeln;
+                # spaetere allgemeine Fehler duerfen ihren Beleg nicht ersetzen.
+                if not getattr(puls, "claude_kontingent_erschoepft", False):
+                    puls.strukturierter_fehler_text = (
+                        ereignis.text or getattr(ereignis, "status", None) or "")
+                    puls.strukturierter_fehler_art = (
+                        "provider"
+                        if ereignis.kind == adapter_puls.KIND_PROVIDER_ERROR
+                        else "local")
+                if cli == "claude" and isinstance(ereignis, _ClaudeKontingentAbsage):
+                    puls.claude_kontingent_erschoepft = True
         if ereignis.kind == adapter_puls.KIND_UNKNOWN and puls is not None:
             # SYS-HERKUNFT-01 E2/E3 fail-closed (Audit-Nachbesserung): ein unbekanntes/
             # unparsebares Ereignis im STRUKTURIERTEN Strom (opencode/claude) — nur dort
@@ -6330,11 +6347,14 @@ def cmd_run(args):
         abbruch_beleg = getattr(puls, "unauswertbar_beleg", "") or (
             "Antwortzeile ueber %d Bytes" % PI_ZEILE_MAX)
     elif strukturierter_fehler:
-        # E3: benannter Grund je CLI (opencode_strukturierter_fehler |
-        # claude_result_is_error). Fallback nur, falls eine neue CLI den Merker setzt,
-        # bevor sie hier eingetragen ist — nie stilles Verschlucken.
-        abbruch_grund, abbruch_beleg = _GRUND_STRUKTURIERTER_FEHLER.get(
-            args.cli, "strukturierter_fehler"), ""
+        # MW9 E2: nur native Claude-Endabsage, hinter allen bestehenden
+        # Vorrang-Riegeln. Kein Puls-Signal: Timeout/Exit/Status bleiben gleich.
+        if args.cli == "claude" and getattr(puls, "claude_kontingent_erschoepft", False):
+            abbruch_grund, abbruch_beleg = "kontingent_erschoepft", ""
+        else:
+            # E3: benannter Grund je CLI; Rueckfall nur fuer neue CLIs.
+            abbruch_grund, abbruch_beleg = _GRUND_STRUKTURIERTER_FEHLER.get(
+                args.cli, "strukturierter_fehler"), ""
     elif fakten_fehler is not None or unauswertbar:
         abbruch_grund = fakten_fehler if fakten_fehler is not None else _GRUND_UNAUSWERTBAR.get(
             args.cli, "unbekanntes_ereignis")
