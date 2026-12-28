@@ -338,6 +338,23 @@ def _e13_alte_links(html):
     return html
 
 
+def _mit_review_spalte(vorher):
+    # #5536: nur die gewollte Review-Spalte in der alten Vorlage ergänzen; alle Vergleiche bleiben vollständig.
+    muster = r'(?m)^ *options: &o_mo_matrix .*?rollen_satz: \[(.*?)\]'
+    heute = re.findall(muster, (ECHTE_VORLAGE / 'glance.yml').read_text(encoding='utf-8'))
+    assert len(heute) == 1, 'mo_matrix: heutiger rollen_satz fehlt oder steht mehrfach'
+    review = [eintrag for eintrag in re.findall(r'\{[^{}]+\}', heute[0])
+              if yaml.safe_load(eintrag)['name'] == 'code-review']
+    assert len(review) == 1, 'mo_matrix: Review-Spalte fehlt oder steht mehrfach'
+    assert yaml.safe_load(review[0])['titel'] == 'Review', 'mo_matrix: Review-Titel geändert'
+    alt = list(re.finditer(muster, vorher))
+    assert len(alt) == 1, 'mo_matrix: alter rollen_satz fehlt oder steht mehrfach'
+    rollen = yaml.safe_load('[' + alt[0].group(1) + ']')
+    assert not any(r['name'] == 'code-review' for r in rollen), 'mo_matrix: Vorher-Stand enthält bereits Review'
+    ende = alt[0].end(1)
+    return vorher[:ende] + ', ' + review[0] + vorher[ende:]
+
+
 def _e11_startseite_vergleichen(namen, neu, alt, ohne_titel=False):
     """W14 E11 Begründung (V7): die Fenster in den Kacheln ändern sich gewollt (Beispiel 16). Außerhalb der Fenster
     bleibt der Vergleich zeichengenau, im Fenster gilt „kein Feld fehlt“ (Beispiel 1) statt Zeichengleichheit."""
@@ -8245,6 +8262,8 @@ def test_e9_kein_feld_fehlt_gegenueber_vorher(e2, tmp_path):
     for pfad in ('glance.yml', 'assets/cockpit.css', 'assets/cockpit.js'):
         inhalt = subprocess.run(['git', 'show', f'{VOR_E9}:tools/cockpit/{pfad}'], cwd=bestand.ROOT,
             capture_output=True, check=True, timeout=60, stdin=subprocess.DEVNULL, **verborgen_kwargs()).stdout
+        if pfad == 'glance.yml':
+            inhalt = _mit_review_spalte(inhalt.decode('utf-8')).encode('utf-8')
         (alt / pfad).write_bytes(inhalt)
     gefunden, fehlt = {}, []
     with _e9_daten(e2) as erzeugt, _vorlage(alt), \
@@ -10148,8 +10167,11 @@ def e11(tmp_path_factory):
     alt = tmp / 'alt-vorlage'
     shutil.copytree(ECHTE_VORLAGE, alt)
     for pfad in ('glance.yml', 'assets/cockpit.css', 'assets/cockpit.js'):
-        (alt / pfad).write_bytes(subprocess.run(['git', 'show', f'{E11_VORHER}:tools/cockpit/{pfad}'],
-            cwd=bestand.ROOT, capture_output=True, check=True, **verborgen_kwargs()).stdout)
+        inhalt = subprocess.run(['git', 'show', f'{E11_VORHER}:tools/cockpit/{pfad}'],
+            cwd=bestand.ROOT, capture_output=True, check=True, **verborgen_kwargs()).stdout
+        if pfad == 'glance.yml':
+            inhalt = _mit_review_spalte(inhalt.decode('utf-8')).encode('utf-8')
+        (alt / pfad).write_bytes(inhalt)
     daten = _e11_daten(tmp_path_factory.mktemp('w14-e11-sammler'))
     with _e11_glance(ECHTE_VORLAGE, tmp / 'neu') as neu, _e11_glance(alt, tmp / 'alt') as vorher:
         instanz = _E11(neu, vorher, daten)
