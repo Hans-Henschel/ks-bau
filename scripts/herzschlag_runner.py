@@ -59,7 +59,7 @@ TAKT_VORGABE_S = 2
 # `orca` endet laut (Exit 1).
 ORCA_SEKUNDEN = 60
 # Wert: 20 s je Prozess-Abfrage · Quelle: Plan W7a.3, ⚠ BAUCH (rund das 40-fache der gemessenen
-# 0,5 s, weit unter ORCA_SEKUNDEN 60 und unter dem ExecutionTimeLimit PT10M der Aufgabe) ·
+# 0,5 s, weit unter ORCA_SEKUNDEN 60 und unter dem ExecutionTimeLimit der Aufgabe, PT10M alt, PT20M neu) ·
 # Folge: ein haengendes PowerShell endet laut (keine Neuanlage, naechste 5-min-Wiederholung
 # fragt neu), kein stilles Weiterlaufen.
 PROZESS_SEKUNDEN = 20
