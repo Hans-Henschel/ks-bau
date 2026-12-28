@@ -1316,6 +1316,20 @@ def hauptplan_verweis_im_block(block, hauptplan, pfad):
                for m in re.finditer(r"\[[^\]]+\]\(([^)]+)\)", block))
 
 
+def _hauptplan_zielwerte(text):
+    """Liest Ziel-Karten-Block, geordnete Z-Kennungen und rohes Versuchsobjekt.
+
+    Keine Bewertung: der Ziel-Faden-Leser behaelt sein bisheriges Urteil;
+    der Skelett-Schreiber prueft die Werte vor jeder Dateianlage.
+    """
+    block = _ziel_karte_block(_text_ohne_code_fences(text))
+    if block is None:
+        return None, [], None
+    ids = list(dict.fromkeys(re.findall(r"^\s*-\s*\*\*(Z\d+)\b", block, re.MULTILINE)))
+    versuch = re.search(r"^\|\s*\*\*Versuchsobjekt\*\*\s*\|\s*([^|]+)\|", block, re.MULTILINE)
+    return block, ids, versuch.group(1).strip() if versuch else None
+
+
 def zielfaden_defekte(doc_typ, text, pfad=None):
     """Fehlende Ziel-Faden-Pflichtteile für `doc_typ` — reine Präsenz-Prüfung,
     OHNE Altbestand-Ausnahme (die macht `zielfaden_tor_defekte`).
@@ -1352,18 +1366,17 @@ def zielfaden_defekte(doc_typ, text, pfad=None):
     if haupt is not None and block is not None:
         ziel, haupt_text = haupt
         referenz = _HTML_KOMMENTAR_RE.sub("", block)
-        haupt_block = _ziel_karte_block(_text_ohne_code_fences(haupt_text))
-        ids = set(re.findall(r"^\s*-\s*\*\*(Z\d+)\b", haupt_block, re.MULTILINE))
+        _haupt_block, haupt_ids, haupt_versuch = _hauptplan_zielwerte(haupt_text)
+        ids = set(haupt_ids)
         kern = re.search(r"\*\*Kernziele:\*\*\s*([^\n·]+)", referenz)
         genannt = set(re.findall(r"\bZ\d+\b", kern.group(1))) if kern else set()
         versuch = re.search(r"\*\*Versuchsobjekt:\*\*\s*(SYS-[A-Za-z0-9-]+|I-[A-Za-z0-9_-]+|keins)\s*(?:$|[·\n])", referenz)
-        haupt_versuch = re.search(r"^\|\s*\*\*Versuchsobjekt\*\*\s*\|\s*([^|]+)\|", haupt_block, re.MULTILINE)
         fehler = []
         if not hauptplan_verweis_im_block(referenz, ziel, pfad):
             fehler.append("Ziel-Karte-Verweis auf Hauptplan fehlt")
         if not genannt or not genannt <= ids or (kern and "<" in kern.group(1)):
             fehler.append("Kernziel-IDs aus Hauptplan fehlen/ungueltig")
-        if versuch is None or haupt_versuch is None or versuch.group(1) != haupt_versuch.group(1).strip():
+        if versuch is None or haupt_versuch is None or versuch.group(1) != haupt_versuch:
             fehler.append(ZIELFADEN_VERSUCHSOBJEKT_NAME)
         return fehler
     return fehlend
@@ -1803,7 +1816,8 @@ _BAUPLAN_ETAPPE = (
 
 
 def _rendere_skelett(doc_typ, titel, stand, header_body,
-                     hauptplan=None, uebersicht=None, ticket=None, code_stand="<Code-Stand>"):
+                     hauptplan=None, uebersicht=None, ticket=None, code_stand="<Code-Stand>",
+                     kernziele=None, versuchsobjekt=None):
     """Rendert den Skelett-Text: Konzept, Hauptplan (`bauplan`/`hauptplan`) oder
     Wellen-Bauplan (`wellenbauplan`).
 
@@ -1855,6 +1869,8 @@ def _rendere_skelett(doc_typ, titel, stand, header_body,
     else:
         rueck = "> ⬆ **Übersicht:** [Ticket #<n>](<Ticket-URL>)\n"
     if doc_typ == "wellenbauplan":
+        if not kernziele or not versuchsobjekt:
+            raise ValueError("Wellen-Geruest braucht gepruefte Kernziele und Versuchsobjekt")
         header_body = (
             "## Hans-Übersicht\n\n**Was die Welle tut:** <1-2 Sätze>\n\n"
             "| Welle | Was sie tut (in einfach) | notwendigkeit | Status |\n"
@@ -1872,7 +1888,7 @@ def _rendere_skelett(doc_typ, titel, stand, header_body,
                 f"{header_body}\n\n"
                 "---\n\n"
                 "## Ziel-Karte\n\n"
-                f"**Verweis:** [Ziel-Karte im Hauptplan]({hauptplan}#ziel-karte) · **Kernziele:** <IDs aus Hauptplan> · **Versuchsobjekt:** <Wert aus Hauptplan>\n\n"
+                f"**Verweis:** [Ziel-Karte im Hauptplan]({hauptplan}#ziel-karte) · **Kernziele:** {', '.join(kernziele)} · **Versuchsobjekt:** {versuchsobjekt}\n\n"
                 "## Vision-Anker\n\n"
                 f"**Verweis:** [Vision im Hauptplan]({hauptplan}#vision-anker) · <1-3 Sätze zur Aenderung>\n\n"
                 "---\n\n"
@@ -1912,13 +1928,15 @@ SKELETT_DOC_TYPEN = ("konzept", "hauptplan", "bauplan", "wellenbauplan")
 
 
 def write_skelett(doc_typ, ziel, repo_root, titel=None, stand=None, hauptplan=None,
-                  uebersicht=None, ordner_anlegen=False, ticket=None):
+                  uebersicht=None, ordner_anlegen=False, ticket=None, kernziele=None):
     """Legt eine Skelett-Datei an (Konzept, Design-Dokument oder Wellen-Datei).
 
     Rückgabe: (exit_code, message). exit_code:
       * 0 = Skelett geschrieben
       * 2 = ungültige Argumente (auch leerer Hauptplan/nicht relativ
-            darstellbarer Link) ODER Zieldatei existiert ODER Parent-Ordner
+            darstellbarer Link, Kernziele fehlen/leer/unbekannt, Hauptplan oder
+            Versuchsobjekt nicht lesbar, Hauptplan ohne Ziel-Karte/Z-Kennungen,
+            --kernziele bei anderem Doc-Typ) ODER Zieldatei existiert ODER Parent-Ordner
             fehlt (fail-closed — der Autor muss den Ort bewusst wählen)
       * 1 = IO-Fehler beim Schreiben des Ziels
     `repo_root` bleibt für die Aufrufer stehen; das Bauplan-Gerüst liest wieder
@@ -1928,8 +1946,10 @@ def write_skelett(doc_typ, ziel, repo_root, titel=None, stand=None, hauptplan=No
     stiller Fallback. Alles reist im Rückgabe-Text; der CLI-Wrapper druckt ihn.
     Hauptplan und explizite Übersicht: Dateipfad absolut oder relativ zum CWD,
     nicht zum Zielordner/repo_root. Ausgabe jeweils relativ zur Zieldatei.
-    Der Hauptplan darf ein zukünftiger Autor-Platzhalter sein; ein geschriebenes
-    Gerüst ist kein Tor-GO und bestätigt weder Linkexistenz noch Hauptplanform.
+    Nur bei Nicht-Teil-Plaenen darf der Hauptplan ein zukünftiger Autor-Platzhalter
+    sein. Wellen-Plaene brauchen eine lesbare Ziel-Karte, bekannte --kernziele und
+    ein lesbares Versuchsobjekt; sonst Exit 2 vor mkdir/Write. Ein geschriebenes
+    Gerüst ist kein Tor-GO und bestätigt nicht die gesamte Hauptplanform.
     Ohne Übersicht: Wellen-Plan → Hauptplan, Hauptplan/Einzelplan → Ticket.
     `ticket=None`: sichtbarer Ticket-Platzhalter mit Info-Zeile statt geratenem Link.
     `ordner_anlegen=True` (nur der Weg `--ticket`/`--name`): der Ticket-Ordner der neuen Tiefe
@@ -1973,6 +1993,32 @@ def write_skelett(doc_typ, ziel, repo_root, titel=None, stand=None, hauptplan=No
             haupt_link = os.path.relpath(os.path.abspath(hauptplan), parent).replace("\\", "/")
         except ValueError as exc:
             return 2, f"--hauptplan nicht relativ zur Zieldatei darstellbar: {exc}"
+    ziel_ids, versuchsobjekt = None, None
+    if doc_typ != "wellenbauplan" and kernziele is not None:
+        return 2, "--kernziele nur bei wellenbauplan erlaubt"
+    if doc_typ == "wellenbauplan":
+        if kernziele is None:
+            return 2, "--kernziele fehlt: Kernziele aus dem Hauptplan angeben"
+        ziel_ids = list(dict.fromkeys(kennung for kennung in re.split(r"[,\s]+", kernziele)
+                                      if kennung))
+        if not ziel_ids:
+            return 2, "--kernziele leer: mindestens eine Kennung erforderlich"
+        try:
+            with open(os.path.abspath(hauptplan), encoding="utf-8") as f:
+                haupt_text = f.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            return 2, f"Hauptplan nicht lesbar: {hauptplan}: {exc}"
+        block, vorhandene_ids, versuchsobjekt = _hauptplan_zielwerte(haupt_text)
+        if block is None:
+            return 2, "Hauptplan ohne Ziel-Karte"
+        if not vorhandene_ids:
+            return 2, "Hauptplan ohne Z-Kennungen"
+        unbekannt = [kennung for kennung in ziel_ids if kennung not in vorhandene_ids]
+        if unbekannt:
+            return 2, (f"unbekannte Kernziele: {', '.join(unbekannt)}; "
+                       f"vorhanden: {', '.join(vorhandene_ids)}")
+        if versuchsobjekt is None or not re.fullmatch(r"SYS-[A-Za-z0-9-]+|I-[A-Za-z0-9_-]+|keins", versuchsobjekt):
+            return 2, "Versuchsobjekt nicht lesbar im Hauptplan (erwartet SYS-…, I-… oder keins)"
     # Header-Reha SYS-SCHLANK-01 E2b: nur das Bauplan-Skelett lädt den Copy-Anker;
     # Konzept und Wellen-Bauplan tragen keinen Anker-Header (wellenbauplan rendert
     # seinen Header selbst).
@@ -1995,7 +2041,8 @@ def write_skelett(doc_typ, ziel, repo_root, titel=None, stand=None, hauptplan=No
         code_grund = str(exc)
     inhalt = _rendere_skelett(doc_typ, titel, stand, header_body,
                               hauptplan=haupt_link, uebersicht=uebersicht_link, ticket=ticket,
-                              code_stand=code_stand)
+                              code_stand=code_stand, kernziele=ziel_ids,
+                              versuchsobjekt=versuchsobjekt)
     try:
         if ordner_anlegen:
             os.makedirs(parent, exist_ok=True)
@@ -2018,7 +2065,7 @@ def _docwacht_hauptplan_anzeige(hauptplan_abs):
     Anzeige (B4 = B), der Exit-Vertrag von write_skelett bleibt unberührt. stderr,
     weil `skelett --json` stdout als JSON-Strom braucht. Lazy-Import: der Wächter
     importiert seinerseits gate_vorflug. Lade-/Lesefehler = eine laute Zeile, kein
-    Retry (der Hauptplan darf ein künftiger Autor-Platzhalter sein)."""
+    Retry (nur bei Nicht-Teil-Plaenen darf der Hauptplan ein künftiger Autor-Platzhalter sein)."""
     try:
         import docwacht_bauplan_waechter as wd
         with open(hauptplan_abs, encoding="utf-8") as fh:
@@ -2394,12 +2441,17 @@ def main(argv=None):
     p_skel.add_argument("--doc-typ", required=True,
                         choices=list(SKELETT_DOC_TYPEN),
                         help="konzept wird abgelehnt; bauplan ist Alias fuer hauptplan (Design-Dokument); "
-                             "wellenbauplan (Wellen-Datei) braucht --hauptplan")
+                             "wellenbauplan (Wellen-Datei) braucht --hauptplan und --kernziele")
     p_skel.add_argument("--hauptplan", default=None,
                          help="Dateipfad des Hauptplans: relativ zum CWD (auch ein Dateiname) oder absolut, "
                               "nicht zu --ziel/--repo-root; Link wird relativ zur Zieldatei ausgegeben. "
-                              "Leer/nicht relativ darstellbar: Exit 2 vor Write. Darf ein zukünftiger "
-                              "Autor-Platzhalter sein; Gerüst geschrieben bedeutet kein Tor-GO")
+                              "Leer/nicht relativ darstellbar: Exit 2 vor Write. Nur bei Nicht-Teil-Plaenen "
+                              "darf er ein zukünftiger Autor-Platzhalter sein; beim Wellenplan vorhandene "
+                              "Datei mit Ziel-Karte und lesbarem Versuchsobjekt erforderlich. Kein Tor-GO")
+    p_skel.add_argument("--kernziele", default=None,
+                        help='Pflicht nur bei wellenbauplan: Kennungen aus dem Hauptplan, z. B. "Z1, Z3"; '
+                             "Komma oder Leerraum trennt, doppelte einmal in Eingabe-Reihenfolge. "
+                             "Fehlend/leer/unbekannt oder anderer Doc-Typ: Exit 2 vor Write")
     p_skel.add_argument("--uebersicht", default=None,
                         help="Echte Übersichts-Datei, Quelle ist der Aufrufer: relativ zum CWD (auch ein Dateiname) "
                              "oder absolut, nicht zu --ziel/--repo-root; Link relativ zur Zieldatei. "
@@ -2464,7 +2516,7 @@ def main(argv=None):
         rc_s, msg = write_skelett(args.doc_typ, ziel, args.repo_root,
                                   titel=args.titel, stand=args.stand, hauptplan=args.hauptplan,
                                   uebersicht=args.uebersicht, ordner_anlegen=ordner_anlegen,
-                                  ticket=args.ticket)
+                                  ticket=args.ticket, kernziele=args.kernziele)
         if args.json:
             print(json.dumps({"cmd": "skelett", "exit": rc_s, "message": msg},
                              ensure_ascii=False, indent=2))

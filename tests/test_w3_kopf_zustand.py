@@ -65,7 +65,7 @@ def test_e1_kopf_gemeinsame_leser(repo, typ):
     (repo / "a").write_text("basis", encoding="utf-8")
     sha = commit(repo, "Basis")
     ziel = repo / "BAUPLAN_Neu.md"
-    kw = {"hauptplan": str(repo / "BAUPLAN_Haupt.md")} if typ == "wellenbauplan" else {}
+    kw = {"hauptplan": str(repo / "BAUPLAN_Haupt.md"), "kernziele": "Z1"} if typ == "wellenbauplan" else {}
     if typ == "wellenbauplan":
         from test_docwacht_bauplan_waechter import haupt_text
         (repo / "BAUPLAN_Haupt.md").write_text(haupt_text(), encoding="utf-8")

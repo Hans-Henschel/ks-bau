@@ -21,6 +21,7 @@ gv = importlib.import_module("gate_vorflug")
 h = importlib.import_module("hygiene_checks")
 pc = importlib.import_module("papier_check")
 w = importlib.import_module("docwacht_bauplan_waechter")
+from test_docwacht_bauplan_waechter import haupt_text  # noqa: E402
 
 
 def _cli(*args, cwd=None):
@@ -36,7 +37,8 @@ def test_drei_skelett_cli_real(tmp_path, typ, name):
     ziel = tmp_path / name
     args = ["skelett", "--doc-typ", typ, "--ziel", str(ziel)]
     if typ == "wellenbauplan":
-        args += ["--hauptplan", str(tmp_path / "BAUPLAN_Main.md")]
+        (tmp_path / "BAUPLAN_Main.md").write_text(haupt_text(), encoding="utf-8")
+        args += ["--hauptplan", str(tmp_path / "BAUPLAN_Main.md"), "--kernziele", "Z1"]
     r = _cli(*args)
     assert r.returncode == 0, r.stdout + r.stderr
     text = ziel.read_text(encoding="utf-8")
@@ -47,6 +49,82 @@ def test_drei_skelett_cli_real(tmp_path, typ, name):
     if typ == "hauptplan":
         assert gv.zielfaden_defekte("bauplan", text, pfad=str(ziel))
     assert _cli(*args).returncode == 2  # kein Ueberschreiben
+
+
+@pytest.mark.parametrize("versuchsobjekt", ["keins", "SYS-PROBE-01", "I-Probe_1"])
+def test_wellen_skelett_fuellt_verweis_zeile(tmp_path, versuchsobjekt):
+    # W13-D6: gespeicherte Platzhalter erzwingen sonst eine gesperrte Karten-Aenderung.
+    from test_docwacht_bauplan_waechter import haupt_text
+    from hooks.einordnung_waechter import _ziel_karte
+
+    haupt = tmp_path / "BAUPLAN_Main.md"
+    haupt.write_text(haupt_text().replace("- **Z1", "- **Z3 — Drittes Ziel:** Probe.\n- **Z1")
+                     .replace("| keins |", f"| {versuchsobjekt} |"), encoding="utf-8")
+    ziel = tmp_path / "BAUPLAN_W.md"
+    result = _cli("skelett", "--doc-typ", "wellenbauplan", "--ziel", str(ziel),
+                  "--hauptplan", str(haupt), "--kernziele", "Z3, Z1 Z3")
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = ziel.read_text(encoding="utf-8")
+    block = gv._ziel_karte_block(text)
+    assert "<" not in block
+    assert "**Kernziele:** Z3, Z1" in block
+    assert f"**Versuchsobjekt:** {versuchsobjekt}" in block
+    assert gv.zielfaden_defekte("bauplan", text, pfad=str(ziel)) == []
+    assert _ziel_karte("Edit", {"old_string": "<1-2 Sätze>",
+                                "new_string": "Die Welle repariert das Geruest."}, ziel) is False
+
+
+@pytest.mark.parametrize("fall,grund", [
+    ("fehlt", "--kernziele fehlt"), ("leer", "--kernziele leer"),
+    ("unbekannt", "unbekannte Kernziele: Z99; vorhanden: Z1"),
+    ("haupt-fehlt", "Hauptplan nicht lesbar"),
+    ("haupt-encoding", "Hauptplan nicht lesbar"),
+    ("karte", "Hauptplan ohne Ziel-Karte"),
+    ("ids", "Hauptplan ohne Z-Kennungen"),
+    ("versuch-fehlt", "Versuchsobjekt nicht lesbar"),
+    ("versuch-zeile-fehlt", "Versuchsobjekt nicht lesbar"),
+    ("versuch-platzhalter", "Versuchsobjekt nicht lesbar"),
+    ("versuch-falsch", "Versuchsobjekt nicht lesbar"),
+    ("anderer-typ", "--kernziele nur bei wellenbauplan"),
+])
+@pytest.mark.parametrize("ticketweg", [False, True])
+def test_wellen_skelett_bricht_ohne_datei_ab(tmp_path, capsys, monkeypatch, fall, grund, ticketweg):
+    # Naechster Test prueft nur --hauptplan leer; hier muss jeder neue Abbruch vor mkdir liegen.
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path))
+    from test_docwacht_bauplan_waechter import haupt_text
+    haupt = tmp_path / "BAUPLAN_Main.md"
+    text = haupt_text()
+    if fall == "karte":
+        text = text.replace("## Ziel-Karte", "## Andere Karte")
+    elif fall == "ids":
+        text = text.replace("- **Z1", "- **X1")
+    elif fall == "versuch-zeile-fehlt":
+        text = text.replace("| **Versuchsobjekt** | keins |\n", "")
+    elif fall.startswith("versuch-"):
+        wert = {"versuch-fehlt": "", "versuch-platzhalter": "<Initiative-ID> \\| keins",
+                "versuch-falsch": "anderes"}[fall]
+        text = text.replace("| **Versuchsobjekt** | keins |", f"| **Versuchsobjekt** | {wert} |")
+    if fall == "haupt-encoding":
+        haupt.write_bytes(b"\xff")
+    elif fall != "haupt-fehlt":
+        haupt.write_text(text, encoding="utf-8")
+    ziel = tmp_path / "BAUPLAN_W.md"
+    args = ["--repo-root", str(tmp_path), "skelett", "--doc-typ",
+            "bauplan" if fall == "anderer-typ" else "wellenbauplan",
+            "--hauptplan", str(haupt)]
+    if ticketweg:
+        ziel = tmp_path / _REL_VORHABEN / "bau-system/1501-probew/BAUPLAN_probew.md"
+        args += ["--ticket", "1501", "--name", "probew", "--marken-json", "[]"]
+    else:
+        args += ["--ziel", str(ziel)]
+    if fall != "fehlt":
+        args += ["--kernziele", " , \t" if fall == "leer" else "Z99" if fall == "unbekannt" else "Z1"]
+    assert gv.main(args) == 2
+    ausgabe = capsys.readouterr()
+    assert grund in ausgabe.out + ausgabe.err
+    assert not ziel.exists()
+    if ticketweg:
+        assert not ziel.parent.exists()
 
 
 def test_skelett_akte_entfaellt(tmp_path):
@@ -102,9 +180,13 @@ def test_hauptplan_zukuenftiger_link_cwd_semantik_bleibt(tmp_path, typ):
     parent.mkdir()
     ziel = parent / "BAUPLAN_W.md"
     result = _cli("skelett", "--doc-typ", typ, "--ziel", str(ziel),
-                  "--hauptplan", "BAUPLAN_Zukunft.md", cwd=tmp_path)
+                  "--hauptplan", "BAUPLAN_Zukunft.md", "--kernziele", "Z1", cwd=tmp_path)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert not ziel.exists()
+    (tmp_path / "BAUPLAN_Zukunft.md").write_text(haupt_text(), encoding="utf-8")
+    result = _cli("skelett", "--doc-typ", typ, "--ziel", str(ziel),
+                  "--hauptplan", "BAUPLAN_Zukunft.md", "--kernziele", "Z1", cwd=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert not (tmp_path / "BAUPLAN_Zukunft.md").exists()
     assert "[Hauptplan](../BAUPLAN_Zukunft.md)" in ziel.read_text(encoding="utf-8")
 
 
@@ -117,12 +199,12 @@ def test_skelett_generisches_projekt_echte_uebersicht(tmp_path, typ, relativ):
     uebersicht = projekt / "Drehplan.md"
     uebersicht.write_text("# Unsere Übersicht\n", encoding="utf-8")
     hauptplan = projekt / "BAUPLAN_Film.md"
-    hauptplan.write_text("# Hauptplan\n", encoding="utf-8")
+    hauptplan.write_text(haupt_text(), encoding="utf-8")
     ziel = ablage / "BAUPLAN_Welle.md"
     args = ["skelett", "--doc-typ", typ, "--ziel", str(ziel),
             "--uebersicht", uebersicht.name if relativ else str(uebersicht)]
     if typ == "wellenbauplan":
-        args += ["--hauptplan", hauptplan.name if relativ else str(hauptplan)]
+        args += ["--hauptplan", hauptplan.name if relativ else str(hauptplan), "--kernziele", "Z1"]
     result = _cli(*args, cwd=projekt)
     assert result.returncode == 0, result.stdout + result.stderr
     text = ziel.read_text(encoding="utf-8")
@@ -143,8 +225,10 @@ def test_skelett_plan_ablage_ist_keine_sonderregel_mehr(tmp_path, typ):
     ablage = tmp_path / "plan/bauplaene"
     ablage.mkdir(parents=True)
     ziel = ablage / "BAUPLAN_Test.md"
+    (tmp_path / "BAUPLAN_Main.md").write_text(haupt_text(), encoding="utf-8")
+    args = ["--kernziele", "Z1"] if typ == "wellenbauplan" else []
     result = _cli("skelett", "--doc-typ", typ, "--ziel", str(ziel),
-                  "--hauptplan", str(tmp_path / "BAUPLAN_Main.md"))
+                  "--hauptplan", str(tmp_path / "BAUPLAN_Main.md"), *args)
     assert result.returncode == 0, result.stdout + result.stderr
     # W7-E6: kein Ablage-Sonderfall; ohne Ticket gibt es nun einen sichtbaren Platzhalter.
     if typ in ("hauptplan", "bauplan"):
@@ -204,7 +288,8 @@ def test_skelett_help_uebersicht_quelle_und_konsequenz():
         assert wort in helptext
 
 
-def test_w7_hauptplan_ticket_link_und_kopf_gleiche_nummer(tmp_path):
+def test_w7_hauptplan_ticket_link_und_kopf_gleiche_nummer(tmp_path, monkeypatch):
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path))
     assert gv.main(["--repo-root", str(tmp_path), "skelett", "--doc-typ", "hauptplan",
                     "--ticket", "1500", "--name", "probe", "--marken-json", "[]"]) == 0
     ziel = tmp_path / (_REL_VORHABEN + "/bau-system/1500-probe/BAUPLAN_probe.md")
@@ -214,13 +299,15 @@ def test_w7_hauptplan_ticket_link_und_kopf_gleiche_nummer(tmp_path):
     assert gv.ticket_nummern(text) == [1500]
 
 
-def test_w7_wellenplan_verlinkt_existierenden_hauptplan_relativ(tmp_path):
+def test_w7_wellenplan_verlinkt_existierenden_hauptplan_relativ(tmp_path, monkeypatch):
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path))
     haupt = tmp_path / (_REL_VORHABEN + "/bau-system/1500-probe/BAUPLAN_probe.md")
     assert gv.write_skelett("hauptplan", str(haupt), str(ROOT), ticket=1500,
                             ordner_anlegen=True)[0] == 0
+    haupt.write_text(haupt_text(), encoding="utf-8")
     assert gv.main(["--repo-root", str(tmp_path), "skelett", "--doc-typ", "wellenbauplan",
                     "--ticket", "1501", "--name", "probew", "--hauptplan", str(haupt),
-                    "--marken-json", "[]"]) == 0
+                    "--kernziele", "Z1", "--marken-json", "[]"]) == 0
     ziel = tmp_path / (_REL_VORHABEN + "/bau-system/1501-probew/BAUPLAN_probew.md")
     zeile = ziel.read_text(encoding="utf-8").splitlines()[0]
     assert zeile == "> ⬆ **Übersicht:** [Hauptplan](../1500-probe/BAUPLAN_probe.md)"
@@ -234,7 +321,8 @@ def test_w7_explizite_uebersicht_hat_vorrang_vor_ticket_und_hauptplan(tmp_path):
     uebersicht = tmp_path / "Projektuebersicht.md"
     uebersicht.write_text("# Übersicht\n", encoding="utf-8")
     ziel = tmp_path / "BAUPLAN_Welle.md"
-    assert gv.write_skelett("wellenbauplan", str(ziel), str(ROOT),
+    (tmp_path / "BAUPLAN_Main.md").write_text(haupt_text(), encoding="utf-8")
+    assert gv.write_skelett("wellenbauplan", str(ziel), str(ROOT), kernziele="Z1",
                             hauptplan=str(tmp_path / "BAUPLAN_Main.md"),
                             ticket=1501, uebersicht=str(uebersicht))[0] == 0
     assert ziel.read_text(encoding="utf-8").splitlines()[0] == (
