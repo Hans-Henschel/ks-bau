@@ -1399,6 +1399,58 @@ def test_reissleine_env_und_cli():
 # =========================================================================== #
 # 12 — Budgets: jede Grenze loest den Abbruch-Weg aus und nennt sich im Grund
 # =========================================================================== #
+def _5812_bau_grund(runde, art="pi_antwort_zu_lang", typ="tool_execution_end",
+                    subtype="-"):
+    import adapter_puls
+    import cli_adapter
+    import graph_prototype_w_graph2 as graph
+
+    roh = json.dumps({"type": typ, "subtype": subtype,
+                      "toolCallId": "read-runde-%d" % runde,
+                      "result": "x" * (cli_adapter.PI_ZEILE_MAX + runde)})
+    beleg = cli_adapter._unauswertbar_beleg(roh, fall_art=art)
+    grund = adapter_puls.grund_text({"abbruch_grund": "pi_antwort_zu_lang",
+                                    "run_status": "run_error", "abbruch_beleg": beleg})
+    stderr = "FEHLER: Adapter-Lauf fehlgeschlagen (Exit 1) — " + grund
+    return graph.e1_fehlergrund("", stderr), graph.e1_ausgabe_schwanz("", stderr)
+
+
+def test_5812_gleiche_ursache_mit_wechselndem_rohtext_endet_beim_dritten_bau():
+    # test_budget_max_stufen seeds a fingerprint; here real adapter evidence
+    # must converge despite changing IDs/byte counts and a green test result.
+    st = _state(build_returncode=1, test_returncode=0, e1_bau_ausgabe_scharf=True)
+    fingerprints = []
+    belege = []
+    for runde in (1, 2, 3):
+        grund, tail = _5812_bau_grund(runde)
+        belege.append(grund)
+        st.update(build_fehlergrund=list(grund), build_output_tail=list(tail))
+        ent = es.entscheide(st, None, "bau", jetzt=1001.0)
+        fingerprints.append(ent.fingerprint)
+        assert ent.situation is S.BAU_FEHLER
+        assert st["build_fehlergrund"] == grund
+        assert st["build_output_tail"] == tail
+        assert ent.abbruch is (runde == 3), ent.grund
+        if runde == 3:
+            assert "max_stufen=2" in ent.grund
+        else:
+            st = _bucht_wie_knoten(st, ent)
+    assert len(set(fingerprints)) == 1
+    assert len({tuple(grund) for grund in belege}) == 3
+
+
+@pytest.mark.parametrize("abweichung", [
+    {"art": "zeile_zu_lang"}, {"typ": "message_end"}, {"subtype": "anderer"},
+])
+def test_5812_andere_art_oder_typ_bleibt_anderer_fingerabdruck(abweichung):
+    basis, _ = _5812_bau_grund(1)
+    anders, _ = _5812_bau_grund(1, **abweichung)
+    st = _state(build_returncode=1, e1_bau_ausgabe_scharf=True)
+    a = es.fingerprint(S.BAU_FEHLER, dict(st, build_fehlergrund=basis), None)
+    b = es.fingerprint(S.BAU_FEHLER, dict(st, build_fehlergrund=anders), None)
+    assert a != b
+
+
 def test_budget_max_stufen():
     rep = _no_go_report()
     fp = es.fingerprint(S.PRUEF_NO_GO, _state(), rep)

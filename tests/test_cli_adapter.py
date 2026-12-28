@@ -131,6 +131,37 @@ def test_3297_pi_agent_end_groesser_1mib_ist_keine_antwort(
 
 
 @pytest.mark.parametrize("ganz", [False, True])
+@pytest.mark.parametrize("typ", [
+    "tool_execution_update", "tool_execution_end", "message_start", "message_end", "turn_end", "alle",
+])
+def test_5812_pi_uebergrosse_werkzeug_zeilen_sind_keine_antwort(
+        monkeypatch, tmp_path, ganz, typ):
+    # Unlike agent_end history, read output is repeated in several event shapes.
+    result = {"role": "toolResult", "toolCallId": "read-5812", "toolName": "read",
+              "content": [{"type": "text", "text": "x" * (ca.PI_ZEILE_MAX + 1000)}]}
+    typen = ("tool_execution_update", "tool_execution_end", "message_start", "message_end", "turn_end")
+    zeilen = []
+    for ereignis_typ in typen if typ == "alle" else (typ,):
+        if ereignis_typ.startswith("tool_execution_"):
+            event = {"type": ereignis_typ, "toolCallId": "read-5812", "toolName": "read",
+                     "partialResult" if ereignis_typ.endswith("update") else "result": result}
+        elif ereignis_typ == "turn_end":
+            event = {"type": ereignis_typ, "message": result, "toolResults": [result]}
+        else:
+            event = {"type": ereignis_typ, "message": result}
+        zeile = json.dumps(event)
+        assert len(zeile.encode("utf-8")) > ca.PI_ZEILE_MAX
+        zeilen.append(zeile)
+    strom = ("\n".join(zeilen) + "\n" + _3297_pi_antwort("ANTWORT VOLLSTAENDIG")
+             + '{"type":"agent_settled","aborted":false}\n')
+    code, envelope = _3297_pi_strom_lauf(monkeypatch, tmp_path, strom, ganz)
+    assert code == ca.EX_OK
+    assert envelope["meta"]["run_status"] == "ok"
+    assert envelope["meta"]["abbruch_grund"] is None
+    assert envelope["raw_output"] == "ANTWORT VOLLSTAENDIG"
+
+
+@pytest.mark.parametrize("ganz", [False, True])
 def test_3297_pi_echte_ueberlange_antwort_bleibt_laut(monkeypatch, tmp_path, ganz):
     # Even embedded history type strings must not exempt a message_end line.
     text = 'not a header: {"type":"agent_end"} ' + "x" * ca.PI_ZEILE_MAX

@@ -2013,9 +2013,15 @@ als eigener Grund `pi_antwort_zu_lang` gemeldet (run_error, Byte-Zahl im Beleg);
 Ausnahme W-PRF-Z1 E5: `agent_end` kopiert das gesamte Gespraech samt Systemtext
 (t1825_20261127T222446Z_a1e8e6, t2678_20261126T225722Z_e84736: Typ agent_end,
 1052672 B am Messpunkt), nicht die Antwort. Sein Payload wird oberhalb desselben
-Deckels stromweise verworfen, nur das Struktur-Lebenszeichen bleibt. Antworten
-kommen ausschliesslich aus `message_end`; deren Deckel bleibt unveraendert.
-der Restpuffer haelt hoechstens 1 MiB je Zeile. Wert/Quelle/Konsequenz bleiben
+Deckels stromweise verworfen, nur das Struktur-Lebenszeichen bleibt.
+#5812 (Pi 1.4.0, read-Ausgabe 1052672 B): dasselbe gilt fuer
+`tool_execution_update`, `tool_execution_end`, `turn_end` sowie `message_start`
+und `message_end` mit `message.role=toolResult` als erstem message-Feld.
+Erkennung nur am Zeilenanfang mit `type` zuerst, bei message-Typen danach
+`message`; andere Feldreihenfolgen bleiben laut. Folge: bei einer verworfenen
+`tool_execution_end`-Zeile fehlt der Lese-Beleg im Leseprotokoll. Antworten
+kommen ausschliesslich aus assistant-`message_end`; deren Deckel bleibt
+unveraendert. Der Restpuffer haelt hoechstens 1 MiB je Zeile. Wert/Quelle/Konsequenz bleiben
 hier benannt — kein stilles Limit.
 """
 
@@ -4338,15 +4344,26 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         """One limit for complete lines and chunked lines, never for history size.
 
         PI_ZEILE_MAX stays 1048576 bytes (source/consequence at the constant).
-        Only a measured top-level first-key agent_end may shed its conversation
-        copy. No embedded type string, message_end or unknown line is exempt.
+        Discard only anchored first-key agent_end/tool_execution_update/
+        tool_execution_end/turn_end or message_start/message_end followed by
+        message with role=toolResult first. Keep a typed heartbeat, not payload;
+        discarded tool_execution_end loses its read evidence in the read log.
+        Embedded type strings, assistant answers and unknown layouts stay loud.
         """
         if cli != "pi" or len(zeile.encode("utf-8", "replace")) <= PI_ZEILE_MAX:
             return False
-        if re.match(r'^\s*\{\s*"type"\s*:\s*"agent_end"\s*[,}]', zeile):
+        m = re.match(
+            r'^\s*\{\s*"type"\s*:\s*(?:'
+            r'"(agent_end|tool_execution_update|tool_execution_end|turn_end)"\s*[,}]'
+            r'|"(message_start|message_end)"\s*,\s*"message"\s*:\s*\{\s*'
+            r'"role"\s*:\s*"toolResult"\s*[,}])', zeile)
+        if m:
+            typ = m.group(1) or m.group(2)
+            werkzeug = typ in ("tool_execution_update", "tool_execution_end")
             _verbuche_strukturiertes_ereignis(_PiEreignis(
-                kind=adapter_puls.KIND_ACTIVITY, source=adapter_puls.SOURCE_CLI,
-                stream=adapter_puls.STREAM_STDOUT, status="agent_end"))
+                kind=adapter_puls.KIND_TOOL if werkzeug else adapter_puls.KIND_ACTIVITY,
+                source=adapter_puls.SOURCE_TOOL if werkzeug else adapter_puls.SOURCE_CLI,
+                stream=adapter_puls.STREAM_STDOUT, status=typ))
         else:
             _verbuche_strukturiertes_ereignis(adapter_puls.LaufEreignis(
                 kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
