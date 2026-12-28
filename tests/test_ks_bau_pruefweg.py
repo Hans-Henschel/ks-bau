@@ -278,3 +278,46 @@ def test_gegenproben_rot():
     for titel, (probe, erwartet) in proben.items():
         fehler = _verstoesse_pruefzweig(probe)
         assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"
+
+
+def _verstoesse_buendel(text: str) -> list[str]:
+    """Buendel nur ohne Teilen und ohne parallele Laeufe; beides hiesse weitere volle Laeufe."""
+    konfig = yaml.safe_load(text)
+    parallel = (konfig.get("merge_queue") or {}).get("max_parallel_checks")
+    fehler = []
+    for regel in konfig.get("queue_rules") or []:
+        ort = f"{MERGIFY}: Regel {regel.get('name')}"
+        groesse = regel.get("batch_size", 1)
+        if isinstance(groesse, dict):
+            groesse = groesse.get("max")
+        if groesse == 1:
+            continue
+        if regel.get("batch_max_failure_resolution_attempts") != 0:
+            fehler.append(f"{ort}: batch_max_failure_resolution_attempts ist nicht 0")
+        if parallel != 1:
+            fehler.append(f"{ort}: max_parallel_checks ist nicht 1")
+    return fehler
+
+
+def test_buendel_wird_nicht_geteilt():
+    stand = _echter_stand()
+    assert _verstoesse_buendel(stand[MERGIFY]) == []
+    zusatz = "    batch_max_failure_resolution_attempts: 0\n"
+    ohne = yaml.safe_load(_ersetzt(stand, MERGIFY, zusatz, "")[MERGIFY])
+    regel = ohne["queue_rules"][0]
+
+    def befunde(parallel: int = 1, **anders) -> list[str]:
+        konfig = {"merge_queue": {"max_parallel_checks": parallel}, "queue_rules": [{**regel, **anders}]}
+        return _verstoesse_buendel(yaml.safe_dump(konfig))
+
+    teilt = "batch_max_failure_resolution_attempts ist nicht 0"
+    for titel, fehler, erwartet in (
+            ("Zusatz fehlt", befunde(batch_size=4), teilt),
+            ("Teilen erlaubt", befunde(batch_size=4, batch_max_failure_resolution_attempts=1), teilt),
+            ("min/max ohne Zusatz", befunde(batch_size={"min": 1, "max": 4}), teilt),
+            ("parallele Laeufe", befunde(2, batch_size=4, batch_max_failure_resolution_attempts=0),
+             "max_parallel_checks ist nicht 1")):
+        assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"
+    assert befunde(batch_size=1) == []
+    assert befunde(2, batch_size=1) == []
+    assert befunde(batch_size={"min": 1, "max": 4}, batch_max_failure_resolution_attempts=0) == []
