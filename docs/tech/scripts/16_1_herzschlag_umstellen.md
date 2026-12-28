@@ -28,7 +28,9 @@ Aufgabe, die schon auf den Klon zeigt, wird gesichert, wenn weder Sicherung noch
 
 **Vorprüfung** (ändert nichts): Klon auf `main` und sauber, `KS_SYSTEM_ORT` **dauerhaft** (Benutzer- oder
 Maschinen-Umgebung) und gleich dem Wert der Konsole, Orca erreichbar (`terminal list`; Orca vorher öffnen),
-Argumente für den neuen Runner lesbar, GitHub-Zugriff, Sperre. Orca wird vor dem Beenden der Prozesse erneut
+Argumente für den neuen Runner lesbar, GitHub-Zugriff, Sperre, keine
+virtuelle Python-Umgebung (weder Konsole noch Aufgabe). `--zurueck` prüft vorab, dass Interpreter und Skripte
+der alten Aufgabe noch da sind und (mit Sicherung) die Sperre frei ist. Orca wird vor dem Beenden der Prozesse erneut
 geprüft.
 
 **Sperre:** Auf einem Rechner mit Aufgabe wird sie nie geändert; ist sie gesetzt, bricht der Befehl ab.

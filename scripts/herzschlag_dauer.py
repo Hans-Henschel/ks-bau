@@ -55,8 +55,12 @@ WIEDERANLAUF_PAUSE_S = 10
 # #5840: Stand von scripts/, mit dem das Kind gestartet wurde (`schleife` setzt ihn).
 STAND_ENV = "KS_HERZSCHLAG_STAND"
 # #5840: Grenze der Startprobe, gleich ORCA_SEKUNDEN in herzschlag (BAUCH). Ein haengender
-# Import hielte sonst die Zustellung an. Folge: Stand gilt als kaputt, der alte Lauf bleibt.
+# Import hielte sonst die Zustellung an. Folge: Ergebnis unbekannt, der alte Lauf bleibt.
 STARTPROBE_S = 60
+# 300 s bis zur Wiederholung einer unklaren Probe, gleich dem Aufgaben-Takt PT5M (BAUCH).
+# Folge: eine haengende Probe haelt die Zustellung hoechstens 60 s je rund 6 min auf
+# (mit 30 s Takt unter VERSPAETUNG_S 120 s); ein heiler Stand kommt bis 5 min spaeter.
+PROBE_WIEDERHOLEN_S = 300
 # Module aus scripts/, die der Takt-Weg erst spaeter importiert. `lauf` laedt sie beim
 # Start: Ein weiterlaufender alter Prozess holt sie so nie aus einem kaputten neuen Stand.
 SPAET_GELADEN = ("pruefer_rotation", "clean_child_env", "job_objekt", "job_messung")
@@ -132,6 +136,9 @@ def spaete_module_laden():
 def _startprobe():
     """Startet der Stand auf der Platte? '' = ja, sonst die letzte Fehlerzeile.
 
+    Nur ein Exit ungleich 0 heisst kaputt. Zeitablauf oder OSError sagen nichts ueber
+    den Stand: HerzschlagFehler, der Aufrufer probt spaeter erneut.
+
     Eigener Interpreter mit nur Importen: kein Netz, keine Zustellung, keine Ablage,
     mit -B kein Bytecode. `getattr`: ein zurueckgenommener Stand hat die Liste nicht.
     """
@@ -143,7 +150,7 @@ def _startprobe():
                            encoding="utf-8", errors="replace", timeout=STARTPROBE_S,
                            **verborgen_kwargs())
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return "%s: %s" % (type(exc).__name__, exc)
+        raise hz.HerzschlagFehler("%s: %s" % (type(exc).__name__, exc)) from exc
     if p.returncode:
         return (p.stderr.strip().splitlines() or ["exit %d" % p.returncode])[-1]
     return ""
@@ -417,7 +424,8 @@ def lauf_takte(abfrager, *, uhr=None, schlaf=None):
 
     Kehrt nach einem vollstaendigen Takt zurueck, wenn sich der Stand von scripts/
     geaendert hat und die Startprobe gelingt (`schleife` startet neu). Kaputter Stand:
-    eine Zeile je Stand, weiterlaufen. Unlesbarer Stand: kein Ende, eine Zeile.
+    eine Zeile je Stand, weiterlaufen. Unklare Probe: eine Zeile je Stand, nach
+    PROBE_WIEDERHOLEN_S erneut. Unlesbarer Stand: kein Ende, eine Zeile.
     Uhr/Schlaf standardmaessig monotonic/sleep (zur Laufzeit fuer Test-Naehte).
     Ueberfaelliges einmal schreiben, nie nachholen. Keine Stempel in takt().
     """
@@ -425,6 +433,8 @@ def lauf_takte(abfrager, *, uhr=None, schlaf=None):
     schlaf = time.sleep if schlaf is None else schlaf
     unlesbar_gemeldet = False
     kaputt = None  # Zuletzt gescheiterter Stand; erneut geprobt erst bei anderem.
+    unklar, naechste_probe = None, 0  # Stand ohne Proben-Ergebnis und dessen Wiederholzeit.
+    unklar_gemeldet = set()
 
     def stand_oder_nichts():
         nonlocal unlesbar_gemeldet
@@ -443,18 +453,25 @@ def lauf_takte(abfrager, *, uhr=None, schlaf=None):
         abfrager.takt()
         if stand is not None:  # Ohne Ausgangsstand gibt es nichts zu vergleichen.
             neu = stand_oder_nichts()
-            if neu not in (None, stand, kaputt):
-                grund = _startprobe()
-                # Zog waehrend der Probe ein Nachzug, gilt ihr Ergebnis fuer keinen Stand.
-                if stand_oder_nichts() == neu:
-                    if not grund:
-                        _protokoll("dauer_code_neu", grund="neuer Stand, starte neu",
-                                   alt=stand, neu=neu)
-                        return
-                    kaputt = neu
-                    _protokoll("dauer_code_kaputt", grund=grund, stand=neu)
-                    print("Neuer Stand startet nicht, alter laeuft weiter: " + grund,
-                          file=sys.stderr, flush=True)
+            if neu not in (None, stand, kaputt) and (neu != unklar or uhr() >= naechste_probe):
+                try:
+                    grund = _startprobe()
+                except hz.HerzschlagFehler as exc:
+                    unklar, naechste_probe = neu, uhr() + PROBE_WIEDERHOLEN_S
+                    if neu not in unklar_gemeldet:
+                        unklar_gemeldet.add(neu)
+                        _protokoll("dauer_probe_unklar", grund=str(exc), stand=neu)
+                else:
+                    # Zog waehrend der Probe ein Nachzug, gilt ihr Ergebnis fuer keinen Stand.
+                    if stand_oder_nichts() == neu:
+                        if not grund:
+                            _protokoll("dauer_code_neu", grund="neuer Stand, starte neu",
+                                       alt=stand, neu=neu)
+                            return
+                        kaputt = neu
+                        _protokoll("dauer_code_kaputt", grund=grund, stand=neu)
+                        print("Neuer Stand startet nicht, alter laeuft weiter: " + grund,
+                              file=sys.stderr, flush=True)
         pause_bis = uhr() + ABFRAGE_TAKT_S
         while True:
             jetzt = uhr()

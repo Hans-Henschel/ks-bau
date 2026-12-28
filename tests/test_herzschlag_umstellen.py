@@ -59,6 +59,9 @@ class Welt:
         self.t = 0.0
         self.geplant = []
         self.naechste_pid = 100
+        self.fehlt = set()
+        self.venv = set()
+        self.venv_konsole = False
         self.beim_start = self.normaler_start
 
     # Uhr
@@ -158,7 +161,13 @@ class Welt:
         return r"X:\erfunden\haupt"
 
     def datei_da(self, pfad):
-        return True
+        return ntpath.basename(pfad) not in self.fehlt | {"pyvenv.cfg"} or pfad in self.venv
+
+    def im_pfad(self, name):
+        return name not in self.fehlt
+
+    def in_venv(self):
+        return self.venv_konsole
 
     def dauerhaft(self, name):
         return self.env.get(name)
@@ -895,3 +904,50 @@ def test_geaenderte_ausloeser_werden_auch_beim_zweiten_lauf_zurueckgeschrieben(k
     welt.schtasks = schtasks
     assert lauf(welt) == 1
     assert "PT5M<" in welt.xml and aktiv(welt)
+
+
+@pytest.mark.parametrize("fehlt", ["herzschlag_runner.py", "herzschlag_dauer.py", "pythonw.exe"])
+def test_zurueck_ohne_alte_kopie_aendert_nichts(klon, capsys, fehlt):
+    welt = alter_rechner(klon)
+    assert lauf(welt) == 0
+    welt.ereignisse.clear()
+    welt.fehlt = {fehlt}
+    assert lauf(welt, "--zurueck") == 1
+    aus = capsys.readouterr().out
+    assert fehlt in aus and "abgebrochen bei Schritt 0" in aus
+    assert welt.ereignisse == [] and len(welt.proz) == 2
+
+
+def test_sperre_gilt_auch_ohne_aufgabe_mit_sicherung(klon, capsys):
+    welt = alter_rechner(klon)
+    assert lauf(welt) == 0
+    welt.xml, welt.proz = None, []
+    assert dauer.sperre_setzen(True)
+    welt.ereignisse.clear()
+    for argv in (("--pruefen",), ()):
+        assert lauf(welt, *argv) == 1
+        assert "nicht selbst frei" in capsys.readouterr().out
+    assert welt.ereignisse == [] and welt.xml is None
+
+
+def test_zurueck_bei_sperre_aendert_nichts(klon, capsys):
+    welt = alter_rechner(klon)
+    assert lauf(welt) == 0
+    welt.ereignisse.clear()
+    assert dauer.sperre_setzen(True)
+    assert lauf(welt, "--zurueck") == 1
+    aus = capsys.readouterr().out
+    assert "gesperrt" in aus and "abgebrochen bei Schritt 0" in aus
+    assert welt.ereignisse == [] and len(welt.proz) == 2
+
+
+@pytest.mark.parametrize("wo", ["konsole", "neben", "darueber"])
+def test_virtuelle_umgebung_stoppt_in_der_vorpruefung(klon, capsys, wo):
+    welt = alter_rechner(klon)
+    ordner = ntpath.dirname(PY)
+    if wo == "konsole":
+        welt.venv_konsole = True
+    else:
+        welt.venv = {ntpath.join(ordner if wo == "neben" else ntpath.dirname(ordner), "pyvenv.cfg")}
+    assert lauf(welt) == 1
+    assert "virtuelle" in capsys.readouterr().out and welt.ereignisse == []
