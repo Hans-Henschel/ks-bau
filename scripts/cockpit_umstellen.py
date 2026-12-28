@@ -23,6 +23,10 @@ SKRIPTE = ("cockpit_takt_start.py", "cockpit_erzeuger.py", "cockpit_quellen.py")
 NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
 schtasks = abgleich._schtasks
 warten = time.sleep
+uhr = time.monotonic  # Nur Lebenszeichen planen, niemals einen Abbruch.
+# Auftrag: kurze Suche, Lebenszeichen alle zehn Sekunden; keine Gesamtdauer.
+SUCHABSTAND = 0.5
+MELDEABSTAND = 10
 
 
 def _run(args, **kw):
@@ -51,14 +55,24 @@ def prozessliste():
         "ConvertTo-Json -InputObject $p -Compress"))
 
 
-def aufgabe_ergebnis(name):
+def _aufgabe_info(name):
     if name not in NAMEN:
         raise ValueError(f"Unbekannte Aufgabe: {name}")
     d = json.loads(_powershell(
         f"$t=Get-ScheduledTask -TaskName '{name}'; "
         "$i=$t | Get-ScheduledTaskInfo; "
-        "@{laeuft=($t.State -eq 'Running');exit=[long]$i.LastTaskResult} | ConvertTo-Json -Compress"))
-    return None if d["laeuft"] else d["exit"]
+        "@{laeuft=($t.State -eq 'Running');exit=[long]$i.LastTaskResult;"
+        "start=[long]$i.LastRunTime.Ticks} | ConvertTo-Json -Compress"))
+    return d
+
+
+def aufgabe_startzeit(name):
+    return _aufgabe_info(name)["start"]
+
+
+def aufgabe_ergebnis(name, nach):
+    d = _aufgabe_info(name)
+    return None if d["start"] <= nach or d["laeuft"] else d["exit"]
 
 
 def _norm(text):
@@ -147,22 +161,40 @@ def _vorpruefung(kopie):
 
 def _starten(kopie):
     for name in NAMEN:
+        vorher = aufgabe_startzeit(name)
         schtasks(["/run", "/tn", name])
-        prozesse = prozessliste()
-        zeilen = [p["befehlszeile"] for p in prozesse
-                  if _norm(kopie / "scripts/cockpit_takt_start.py") in _norm(p["befehlszeile"])]
-        if not zeilen:
-            raise ValueError(f"{name}: Prozess-Pfad der Kopie nicht belegt: {kopie}")
-        for zeile in zeilen:
-            print(f"{name}: Prozess {zeile}", flush=True)
+        gesehen = False
+        letzte_meldung = None  # Auch einen noch ausstehenden Start sofort zeigen.
         while True:
-            code = aufgabe_ergebnis(name)
+            # --tafel trennt die beiden ansonsten gleichnamigen Takt-Prozesse.
+            for p in prozessliste():
+                zeile = p["befehlszeile"]
+                if ("cockpit_takt_start.py" not in zeile.lower()
+                        or ("--tafel" in zeile.lower()) != name.endswith("tafel")):
+                    continue
+                if _norm(kopie / "scripts/cockpit_takt_start.py") not in _norm(zeile):
+                    raise ValueError(f"{name}: Prozess-Pfad der Kopie nicht belegt: {zeile}")
+                if not gesehen:
+                    print(f"{name}: Prozess {zeile}", flush=True)
+                gesehen = True
+            code = aufgabe_ergebnis(name, vorher)
             if code is not None:
+                if code != 0:
+                    raise ValueError(f"{name}: exit={code}")
+                if not gesehen:
+                    if not _aus_kopie(_lesen(name), kopie):
+                        raise ValueError(f"{name}: Aufgaben-Definition zeigt nicht auf {kopie}")
+                    print(f"{name}: Kein Prozess gesehen; Aufgaben-Definition aus {kopie}, "
+                          "neue Startzeit und exit=0 belegt", flush=True)
                 break
-            print(f"{name}: laeuft aus {kopie}", flush=True)
-            warten(10)
-        if code != 0:
-            raise ValueError(f"{name}: exit={code}")
+            jetzt = uhr()
+            if letzte_meldung is None or jetzt - letzte_meldung >= MELDEABSTAND:
+                stand = ("noch nicht neu gestartet" if aufgabe_startzeit(name) <= vorher
+                         else "neuer Lauf noch nicht beendet")
+                print(f"{name}: Warten: {stand}; Prozess-Pfad "
+                      f"{'gesehen' if gesehen else 'noch nicht gesehen'}", flush=True)
+                letzte_meldung = jetzt
+            warten(SUCHABSTAND)
         print(f"{name}: {kopie}, exit=0", flush=True)
 
 
@@ -256,6 +288,10 @@ def main(argv=None):
                 raise
     except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - CLI meldet jeden Abbruch, kein Ersatz-Erfolg
         grund = "Strg+C" if isinstance(exc, KeyboardInterrupt) else str(exc)
+        if isinstance(exc, subprocess.CalledProcessError):
+            fehlertext = "\n".join(str(t).strip() for t in (exc.stderr, exc.stdout) if t)
+            if fehlertext:
+                grund += f": {fehlertext}"
         print(f"Abbruch Schritt {schritt}: {grund}.", file=sys.stderr)
         print(f'Rueckweg: python "{Path(__file__).resolve()}" --zurueck', file=sys.stderr)
         return 1
