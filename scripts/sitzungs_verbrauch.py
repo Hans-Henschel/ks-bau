@@ -104,51 +104,58 @@ def _datei(pfad):
     return cwd, adapter, nachrichten, fehler, dateifehler
 
 
-def _gruppen(alle, gezaehlt):
-    """Volle Nachrichten nach Rolle, Modell und eigener Preisstufe packen.
+def _listenpreis(modell, usage):
+    """USD je voller Anfrage; unbekannte Modelle bleiben Langfuses Rechnung.
 
-    Stufen ausschliesslich aus MODELLE. Derzeit: gt auf Eingabe samt Cache.
-    Andere Bedingungen sperren laut, statt falsch zu rechnen. Niedrige Pakete
-    duerfen die naechste Schwelle nicht ueberschreiten.
+    MODELLE/PREIS_SCHLUESSEL sind die einzige Preistabelle. Die derzeitigen
+    Bedingungen gelten fuer Eingabe SAMT allen Cache-Arten je Nachricht.
     """
-    from langfuse_modelle import MODELLE
+    from langfuse_modelle import MODELLE, PREIS_SCHLUESSEL
+    if modell not in MODELLE:
+        return None
+    stufen = MODELLE[modell]["stufen"]
+    preise = stufen[0]["preise"]
+    eingabe = sum(v for k, v in usage.items() if k != "output")
+    for stufe in stufen[1:]:
+        bed = stufe["bedingung"]
+        if (bed is None or bed["operator"] != "gt" or
+                bed["usageDetailPattern"] != "(input|prompt|cached)" or
+                bed["caseSensitive"]):
+            raise ValueError("Unbekannte Preisbedingung; nichts geschrieben")
+        if eingabe > bed["value"]:
+            preise = stufe["preise"]
+    je_token = {alias: preise[name] / 1e6
+                for name, aliase in PREIS_SCHLUESSEL.items() for alias in aliase}
+    return sum(tokens * je_token[art] for art, tokens in usage.items())
+
+
+def _gruppen(alle, gezaehlt):
+    """Ein Paket je Rolle/Modell/UTC-Tag; Preis zuerst je Nachricht rechnen."""
     pakete = {}
     for ident, (rolle, modell, zeit, usage) in alle.items():
         if ident in gezaehlt:
             continue
-        grenzen = []
-        if modell in MODELLE:
-            for stufe in MODELLE[modell]["stufen"]:
-                bed = stufe["bedingung"]
-                if bed is None:
-                    continue
-                if (bed["operator"] != "gt" or
-                        bed["usageDetailPattern"] != "(input|prompt|cached)" or
-                        bed["caseSensitive"]):
-                    raise ValueError("Unbekannte Preisbedingung; nichts geschrieben")
-                grenzen.append(bed["value"])
-        grenzen.sort()
-        eingabe = sum(v for k, v in usage.items() if k != "output")
-        rang = sum(eingabe > grenze for grenze in grenzen)
-        deckel = grenzen[rang] if rang < len(grenzen) else None
-        liste = pakete.setdefault((rolle, modell, rang), [])
-        if (not liste or (deckel is not None and
-                sum(v for k, v in liste[-1]["usage"].items() if k != "output")
-                + eingabe > deckel)):
-            liste.append(dict(rolle=rolle, model=modell, usage=dict.fromkeys(NUTZUNG, 0),
-                              ids=[], nachrichten=0, verbrauch_von=zeit, verbrauch_bis=zeit))
-        g = liste[-1]
+        key = (rolle, modell, zeit[:10])  # _zeit liefert immer UTC.
+        preis = _listenpreis(modell, usage)
+        if key not in pakete:
+            pakete[key] = dict(rolle=rolle, model=modell, usage=dict.fromkeys(NUTZUNG, 0),
+                               ids=[], nachrichten=0, verbrauch_von=zeit, verbrauch_bis=zeit)
+            if preis is not None:
+                pakete[key]["kosten"] = {"total": 0.0}
+        g = pakete[key]
+        if preis is not None:
+            g["kosten"]["total"] += preis
         for k in NUTZUNG:
             g["usage"][k] += usage[k]
         g["ids"].append(ident)
         g["nachrichten"] += 1
         g["verbrauch_von"] = min(g["verbrauch_von"], zeit)
         g["verbrauch_bis"] = max(g["verbrauch_bis"], zeit)
-    return [g for k in sorted(pakete) for g in pakete[k]]
+    return [pakete[k] for k in sorted(pakete)]
 
 
 def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
-    """Zahlen je Rolle/Modell/Preisstufe; keine Langfuse-Abfrage.
+    """Zahlen je Rolle/Modell/UTC-Tag; keine Langfuse-Abfrage.
 
     Alle Dateien einmal, ohne Anzahl-/Zeitlimit. Erster cwd entscheidet auch
     bei spaeterem Ordnerwechsel; Helfer folgen bekannten Eltern allein.
@@ -184,17 +191,21 @@ def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
         fehler += f
         dateifehler += df
         if cwd != ziel:
+            if nachrichten and not df:
+                dateifehler += 1  # Nutzung ohne zuordenbaren Ort ist eine Luecke.
             continue
         for ident, (modell, zeit, usage) in nachrichten.items():
             if ident not in alle:
                 alle[ident] = (rolle, modell, zeit, usage)
-    gruppen = _gruppen(alle, gezaehlt)
+    leere = [ident for ident, (_, _, _, usage) in alle.items()
+             if ident not in gezaehlt and sum(usage.values()) == 0]
+    gruppen = _gruppen(alle, set(gezaehlt).union(leere))
     if fehler:
         _warn("%d unlesbare Zeilen; lesbarer Verbrauch wird erfasst, Luecke als verbrauch_unlesbar markiert." % fehler)
     if dateifehler:
         _warn("%d unlesbare Dateien; Schreiben gesperrt, naechstes Landen holt nach." % dateifehler)
     return dict(dateien=len(dateien), unlesbar=fehler, dateien_unlesbar=dateifehler,
-                gruppen=gruppen)
+                gruppen=gruppen, leere=leere)
 
 
 def _zaehlbuch_name(nr):
@@ -203,7 +214,8 @@ def _zaehlbuch_name(nr):
 
 VERSAND_WARTE_MS = 5000
 """Wert 5000 ms, Quelle: oertliche OTLP-Grenze, Router-Auftrag begrenztes
-Leeren (BAUCH, ungemessen). Folge bei Frist/Fehler: Gruppe bleibt offen.
+Leeren (BAUCH, ungemessen). Folge beim ersten Fristablauf/Fehler: diese
+und alle weiteren Gruppen bleiben ohne weiteren Versuch offen.
 Client.flush leert NICHT den OTel-Puffer (langsmith 0.18.2); der aktive
 TracerProvider.force_flush leert ihn. OTel 1.45.2 ignoriert timeout_millis,
 deshalb umfasst die Frist BEIDE Aufrufe in einem Daemon-Faden. Nach Frist
@@ -259,32 +271,41 @@ def schreiben(nr, ticket_ordner, *, projects=None):
         if any(not isinstance(k, str) or not k or v is not True for k, v in buch.items()):
             raise ValueError("Zaehlbuch hat ungueltige Eintraege")
         erg = lesen(ticket_ordner, projects=projects, gezaehlt=buch)
-        erg["offen"] = []
         erg["geschrieben"] = 0
+        erg["offen"] = [g["ids"] for g in erg["gruppen"]]
         if erg["dateien_unlesbar"]:
             return buch
-        if erg["gruppen"] and (not ca._collector_sicherstellen() or
+        # Ganz leere Nachrichten benoetigen weder Huelle noch lebenden Dienst,
+        # auch nicht neben Nachrichten mit Token desselben Modells/Tags.
+        buch.update(dict.fromkeys(erg["leere"], True))
+        erg["geschrieben"] += len(erg["leere"])
+        pakete = erg["gruppen"]
+        if pakete and (not ca._collector_sicherstellen() or
                 not otel_collector.schritt_aktiv("transform/sitzungs_usage")):
             _warn("Sammel-Dienst nicht erreichbar oder Einstellung nicht aktuell/feststellbar; "
                   "NICHTS geschrieben. Neustart: python scripts/otel_collector.py stop; "
                   "python scripts/otel_collector.py start")
-            erg["offen"] = [g["ids"] for g in erg["gruppen"]]
             return buch
-        for g in erg["gruppen"]:
+        for g in pakete:
             args = SimpleNamespace(cli="claude", model=g["model"], lauf_rolle=g["rolle"],
                                    set_id="ticket-" + str(nr), welle_id="ticket-" + str(nr),
                                    anlass="sitzung", verbrauch_von=g["verbrauch_von"],
                                    verbrauch_bis=g["verbrauch_bis"],
-                                   verbrauch_nachrichten=str(g["nachrichten"]))
+                                   verbrauch_nachrichten=str(g["nachrichten"]),
+                                   sitzungs_startzeit=datetime.fromisoformat(g["verbrauch_bis"]))
             if erg["unlesbar"]:
                 args.verbrauch_unlesbar = str(erg["unlesbar"])
             erzeugt = False
 
             def senden(a):
                 nonlocal erzeugt
-                quelle = ca._verbrauch_in_spur("sitzung", a.model, {
-                    "input_tokens": g["usage"]["input"], "output_tokens": g["usage"]["output"],
-                    "sitzungs_usage": g["usage"]})
+                zahlen = {"input_tokens": g["usage"]["input"],
+                          "output_tokens": g["usage"]["output"],
+                          "sitzungs_usage": g["usage"]}
+                if "kosten" in g:
+                    zahlen["sitzungs_kosten"] = g["kosten"]
+                quelle = ca._verbrauch_in_spur("sitzung", a.model, zahlen,
+                                               startzeit=a.sitzungs_startzeit)
                 erzeugt = quelle == "sitzung"
                 ca._LETZTER_LAUF.update(run_status="ok" if erzeugt else "run_error",
                                         returncode=0 if erzeugt else 1)
@@ -292,15 +313,17 @@ def schreiben(nr, ticket_ordner, *, projects=None):
 
             try:
                 ca._mit_trace(senden, args)
-                ok = erzeugt and _versand_leeren()
+                ok = erzeugt and _versand_leeren() and otel_collector.erreichbar()
             except Exception:  # SDK-/Versandgrenze: keine Fremdtexte ausgeben
                 ok = False
             if ok:
                 buch.update(dict.fromkeys(g["ids"], True))
                 erg["geschrieben"] += g["nachrichten"]
+                erg["offen"].remove(g["ids"])
             else:
-                erg["offen"].append(g["ids"])
-                _warn("Verbrauch nicht exportiert/geleert; Gruppe bleibt offen, naechstes Landen holt nach.")
+                _warn("Verbrauch nicht exportiert/geleert oder Dienst ausgefallen; "
+                      "Gruppe bleibt offen, weitere Pakete ohne Versuch offen.")
+                break
         return buch
 
     try:
@@ -328,7 +351,13 @@ def main(argv=None):
     except (OSError, ValueError):
         _warn("Mitschriften nicht lesbar; keine Inhalte ausgegeben oder gesendet.")
         return 1
-    print(json.dumps(erg, ensure_ascii=True))
+    if args.schreiben:
+        print(json.dumps(dict(pakete=len(erg["gruppen"]) if erg is not None else 0,
+                              geschrieben=erg["geschrieben"] if erg is not None else 0,
+                              offen=sum(len(ids) for ids in erg["offen"]) if erg is not None else None,
+                              unlesbar=erg["unlesbar"] + erg["dateien_unlesbar"] if erg is not None else None)))
+    else:
+        print(json.dumps(erg, ensure_ascii=True))
     return 0 if erg is not None and not (erg["unlesbar"] or erg["dateien_unlesbar"] or erg.get("offen")) else 1
 
 

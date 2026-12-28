@@ -54,8 +54,17 @@ def _quelle(b):
     return "unbekannt"
 
 
+def _ohne_sitzungen(beobachtungen):
+    """Sitzungs-Huellen samt Kindern gehoeren nicht zur Adapter-Stichprobe."""
+    sitzungen = {b["traceId"] for b in beobachtungen
+                 if _meta(b, "anlass") == "sitzung" and b.get("traceId")}
+    return [b for b in beobachtungen
+            if _meta(b, "anlass") != "sitzung" and b.get("traceId") not in sitzungen]
+
+
 def rollen_anteile(beobachtungen):
     """Spuren je Quelle, nicht Kind-Beobachtungen als unabhaengige Faelle zaehlen."""
+    beobachtungen = _ohne_sitzungen(beobachtungen)
     spuren = defaultdict(dict)
     quellkarte = {b.get("traceId"): _quelle(b) for b in beobachtungen
                   if b.get("name") == "cli_adapter.run" and b.get("traceId")}
@@ -200,6 +209,7 @@ def vorrang_auswerten(probe):
 
 
 def messen(beobachtungen, preise, jetzt, probe=None, kostenexport=None):
+    beobachtungen = _ohne_sitzungen(beobachtungen)
     bis = jetzt.isoformat()
     von = (jetzt - timedelta(days=ROLLEN_TAGE)).isoformat()
     fenster = [b for b in beobachtungen if von <= (b.get("startTime") or "") < bis]
