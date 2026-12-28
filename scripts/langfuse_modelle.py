@@ -47,7 +47,8 @@ API-FORM (gemessen an der laufenden Instanz, 2026-10-22, Langfuse 4.62.0 —
 EXIT-VERTRAG
   0  alles wie erwartet (auch: nichts zu tun)
   1  Befund: Definition fehlt/doppelt, Preise weichen ab, oder eingebaute
-     Definition weicht ab und ist nicht aenderbar
+     Definition weicht ab und ist nicht aenderbar; bei pruefen/anlegen auch
+     freigegebenes Modell ohne Preiszeile (zeigen meldet es, Exit unveraendert)
   2  Aufruffehler: unbekannter Unterbefehl oder Pflicht-Variable fehlt
   3  Langfuse nicht erreichbar, Antwort unbrauchbar oder leeres Register
 
@@ -83,8 +84,11 @@ import urllib.request
 from pathlib import Path
 
 _HIER = str(Path(__file__).resolve().parent)
-if _HIER not in sys.path:
-    sys.path.insert(0, _HIER)
+_ROOT = str(Path(__file__).resolve().parents[1])
+for _pfad in (_ROOT, _HIER):
+    if _pfad in sys.path:
+        sys.path.remove(_pfad)
+    sys.path.insert(0, _pfad)
 
 import model_registry
 
@@ -652,11 +656,13 @@ def _pruefen(umg, namen, ohne_preis=()):
     return 0 if befunde == 0 and not ohne_preis else 1
 
 
-def _zeigen(umg, namen):
+def _zeigen(umg, namen, ohne_preis=()):
     alle = _alle_definitionen(umg)
     if alle is None:
         return 3
     print("Definitionen in Langfuse gesamt: %d" % len(alle))
+    for name in ohne_preis:
+        print("%-24s OHNE PREISZEILE (uebersprungen)" % name)
     for name in namen:
         defs = _definitionen(name, alle)
         if not defs:
@@ -672,13 +678,15 @@ def _zeigen(umg, namen):
     return 0
 
 
-def _anlegen(umg, namen):
+def _anlegen(umg, namen, ohne_preis=()):
     alle = _alle_definitionen(umg)
     if alle is None:
         return 3
     vorher = len(alle)
     angelegt = aktualisiert = unveraendert = 0
-    befunde = 0
+    befunde = len(ohne_preis)
+    for name in ohne_preis:
+        print("%-24s OHNE PREISZEILE (uebersprungen)" % name)
     for name in namen:
         defs = _definitionen(name, alle)
         if len(defs) > 1:
@@ -748,7 +756,7 @@ def main(argv=None):
     _kopf()
     if args.befehl == "pruefen":
         return _pruefen(umg, namen, ohne_preis)
-    return {"zeigen": _zeigen, "anlegen": _anlegen}[args.befehl](umg, namen)
+    return {"zeigen": _zeigen, "anlegen": _anlegen}[args.befehl](umg, namen, ohne_preis)
 
 
 # --------------------------------------------------------------------------- #

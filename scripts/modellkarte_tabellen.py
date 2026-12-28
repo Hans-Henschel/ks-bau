@@ -86,8 +86,8 @@ def freigaben(wert):
 def pruefe_tabellen(zeilen, pfad=None):
     """Gemeinsamer Datenvertrag A/B; ungueltig ist nie eine leere Freigabeliste.
 
-    Liefert die geprueften Rohzeilen. Kein Registry-Import: die Registry kann
-    diesen Vertrag bereits waehrend ihres Imports anwenden.
+    Liefert die geprueften Rohzeilen ohne Registry-Import. Die Registry wendet
+    diesen Vertrag beim ersten Zugriff auf die Kartenliste an, nicht beim Import.
     """
     ziel = _REFERENZ_PFAD if pfad is None else pfad
     try:

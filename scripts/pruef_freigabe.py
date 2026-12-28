@@ -70,6 +70,8 @@ def _karte(pfad):
     zeilen = Path(pfad).read_text(encoding="utf-8").splitlines()
     try:
         saetze = _parse_tabelle(zeilen, _finde_header(zeilen, "basismodell", "hersteller"))
+        for satz in saetze:
+            modellkarte_tabellen.freigaben(satz["freigabe"])
     except modellkarte_tabellen.ModellkarteError as exc:
         raise ValueError("Modellkarte nicht lesbar: " + str(exc)) from exc
     result = {}
