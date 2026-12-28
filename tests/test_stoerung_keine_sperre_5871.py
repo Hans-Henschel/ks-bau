@@ -211,7 +211,9 @@ def test_bau_zieht_bei_stoerung_naechstes_modell(tmp_path, monkeypatch):
                 "strukturierter_fehler_text": _STOERUNG_429}
     pool, karte = s._pool(s._k("opencode", "konto-a/m1", "konto-a"),
                           s._k("opencode", "konto-a/m2", "konto-a"))
-    sperren = []
+    sperren, arten, echt = [], [], s.build._cmd_build_inner
+    monkeypatch.setattr(s.build, "_cmd_build_inner", lambda args, *a, **kw: (
+        arten.append(getattr(args, "bau_wechsel", None)) or echt(args, *a, **kw)))
     for i, ergebnisse in enumerate(([stoerung, s._ERFOLG_RES], [stoerung])):
         ordner = tmp_path / str(i)
         ordner.mkdir()
@@ -222,6 +224,7 @@ def test_bau_zieht_bei_stoerung_naechstes_modell(tmp_path, monkeypatch):
         assert code == (0 if i == 0 else s.build.EX_RUN_ERROR), stderr
         assert sperren == [], sperren
         assert "Anbieter-Stoerung" in stderr and "leer:" not in stderr, stderr
+    assert arten == [None, "modell"] * 2     # Mitschrift: kein Konto-Wechsel
     fest = tmp_path / "fest"
     fest.mkdir()
     code, laeufe, stderr, *_rest = s._lauf(
