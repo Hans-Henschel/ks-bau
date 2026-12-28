@@ -432,7 +432,7 @@ TRACE_METADATA_FELDER = (
     "prompt_fassung",
     "konto", "kostenart", "kontingent_start",
     "bau_versuch", "bau_stufe", "bau_wechsel", "bau_weiterzug",
-    "verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten",
+    "verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten", "verbrauch_unlesbar",
 )
 """Welche unserer Felder als METADATEN mitgehen statt nur als Eingabe.
 Quelle: `langsmith/_internal/otel/_otel_exporter.py:101,588-595` — der Exporter
@@ -792,7 +792,7 @@ def _trace_felder(args, *, mit_kontingent=True):
     for name in (
         "effort", "pruefung_id", "pruef_runde", "pruef_platz",
         "pruef_versuch", "prompt_fassung",
-        "verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten",
+        "verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten", "verbrauch_unlesbar",
     ):
         wert = getattr(args, name, None)
         if wert:
@@ -1378,7 +1378,7 @@ def _mit_trace(fn, args):
         # unveraendert daneben stehen.
         metadaten = {n: felder[n] for n in TRACE_METADATA_FELDER if n in felder
                      and not (felder.get("anlass") == "sitzung"
-                              and n.startswith("verbrauch_"))}
+                              and n in ("verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten"))}
         # BAUM-1 E0 (W-LANGFUSE-BAUM-1): die Run-ID VORAB festlegen — deshalb
         # ist der Faden schon vor dem Kind-Start bekannt (`inject()` folgt der
         # Run-ID, E0 gemessen) und geht als Huellen-Merkmal `ks_tp` mit; der

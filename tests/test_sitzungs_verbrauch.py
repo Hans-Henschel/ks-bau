@@ -177,6 +177,7 @@ def test_huelle_traegt_rolle_ticket_und_nutzung_mit_1h_cache(welt, sender):
     assert h["konto"] == "claude:anthropic" and h["kostenart"] == "abo"
     assert h["cli"] == "claude" and h["model"] == "claude-sonnet-5-6"
     assert h["verbrauch_von"] == h["verbrauch_bis"] == "2026-12-25T10:00:01+00:00"
+    assert "verbrauch_unlesbar" not in h
     assert "hauptsitzung" in ca.TRACE_LAUF_ROLLEN and "helfer" in ca.TRACE_LAUF_ROLLEN
     assert "sitzung" in ca.TRACE_ANLAESSE
     usage = json.loads(g["metadata"]["ks_sitzungs_usage"])
@@ -189,17 +190,53 @@ def test_huelle_traegt_rolle_ticket_und_nutzung_mit_1h_cache(welt, sender):
     assert "transform/sitzungs_usage" in config["service"]["pipelines"]["traces/langfuse"]["processors"]
 
 
-def test_unlesbare_mitschrift_sperrt_wasserstand(welt, sender, capsys):
-    """Faengt Formatluecken vor Wasserstand; nicht verlorene Dateien.
+@pytest.mark.parametrize("kaputt", [b"{\n", b"\x00\n", b"\xff\n"])
+def test_kaputte_zeile_sperrt_nicht_und_steht_an_der_huelle(welt, sender, capsys, kaputt):
+    """Faengt Dauersperre, verschwiegenes Loch und UTF-8-Abbruch vor dem Rest.
+    Faengt nicht die Tokenzahl der kaputten Zeile.
+    Naechster: test_unlesbare_mitschrift_sperrt_wasserstand prueft Dateiausfall.
+    """
+    ziel, projects, projekt = welt
+    pfad = projekt / "s.jsonl"
+    pfad.write_bytes(json.dumps(zeile(ziel)).encode("utf-8") + b"\n" + kaputt
+                     + json.dumps(zeile(ziel, ident="m2", sek=2, output=17)).encode("utf-8") + b"\n")
+    spur(projekt / "s" / "subagents" / "agent-x.jsonl", zeile(ziel, ident="h1"))
+    e = sv.schreiben(5533, ziel, projects=projects)
+    assert e["unlesbar"] == 1
+    assert len(sender[0]) == len(sender[1]) == 2
+    assert [g["outputs"]["usage_metadata"]["output_tokens"] for g in sender[1]] == [24, 7]
+    assert all(h["verbrauch_unlesbar"] == "1" for h in sender[0])
+    assert all("verbrauch_bis" in h for h in sender[0])
+    assert "1 unlesbare Zeilen" in capsys.readouterr().err
+    sv.schreiben(5533, ziel, projects=projects)
+    assert len(sender[0]) == 2
+    assert "verbrauch_unlesbar" in ca.TRACE_METADATA_FELDER
+    config = yaml.safe_load((Path(__file__).resolve().parents[1] / "config/otel_collector.yaml").read_text(encoding="utf-8"))
+    assert {"key": "langfuse.trace.metadata.verbrauch_unlesbar",
+            "from_attribute": "langsmith.metadata.verbrauch_unlesbar",
+            "action": "upsert"} in config["processors"]["attributes/langfuse_ks"]["actions"]
+
+
+def test_unlesbare_mitschrift_sperrt_wasserstand(welt, sender, monkeypatch, capsys):
+    """Dateiausfall sperrt weiter, auch wenn andere Dateien lesbar sind.
     Naechster: test_unlesbare_spur_schreibt_nichts_und_landen_laeuft_weiter prueft Netz.
     """
     ziel, projects, projekt = welt
     spur(projekt / "s.jsonl", zeile(ziel))
-    with (projekt / "s.jsonl").open("a", encoding="utf-8") as f:
-        f.write("{\n")
+    kaputt = projekt / "kaputt.jsonl"
+    spur(kaputt, zeile(ziel, ident="m2"))
+    original = Path.open
+
+    def oeffnen(pfad, *args, **kwargs):
+        if pfad == kaputt:
+            raise OSError("erfundener Dateiausfall")
+        return original(pfad, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", oeffnen)
     e = sv.schreiben(5533, ziel, projects=projects)
-    assert e["unlesbar"] == 1 and sender[0] == []
-    assert "1 unlesbare" in capsys.readouterr().err
+    assert e["dateien_unlesbar"] == 1 and e["unlesbar"] == 0
+    assert sender[0] == sender[1] == []
+    assert "Schreiben gesperrt" in capsys.readouterr().err
 
 
 def test_exportfehler_bestaetigt_keinen_wasserstand(welt, sender, monkeypatch, capsys):
