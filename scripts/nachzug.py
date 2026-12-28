@@ -472,15 +472,19 @@ def _text_bei_neuem_stand(cwd, ziel, gemerkt, wiederholung=False):
 
 # --- Aufrufe ---------------------------------------------------------------------------------------------
 
-def _eingabe_lesen():
-    """Hook-Eingabe von stdin als dict; leer bei tty, Fehler oder Nicht-Objekt."""
+def _eingabe_lesen(*, streng=False):
+    """Hook-Eingabe als dict; --bericht meldet kaputtes JSON/Nicht-Objekt statt stiller Leere."""
     try:
         if sys.stdin is None or sys.stdin.isatty():
             return {}
         roh = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-        daten = json.loads(roh) if roh.strip() else {}
+        daten = json.loads(roh) if streng or roh.strip() else {}
     except (OSError, ValueError):
+        if streng:
+            raise
         return {}
+    if streng and not isinstance(daten, dict):
+        raise ValueError("Eingabe ist kein JSON-Objekt")
     return daten if isinstance(daten, dict) else {}
 
 
@@ -768,7 +772,12 @@ def _kindlauf(daten):
 @_hook_frist
 def _bericht(daten, *, start=None):
     """SYS-RUHE-01 E4: Zug-Ende einer Ticket-Sitzung. Der Bericht muss mit einer Marke beginnen; sonst einmal
-    zurueck (`stop_hook_active` laesst durch). Fail-open: nur der bewusste Block bei sicher fehlender Marke.
+    zurueck (`stop_hook_active` laesst durch). H19/H21/H22 blocken einmal; H20 meldet fehlende Zeilen.
+    Kein Empfaenger ist kein Versandfehler; Ersatz am eigenen Ticket ist keine Zustellung ans Ziel.
+    Feldnamen gelten nur ohne Auszeichnung am Zeilenanfang; Rohtext bleibt unveraendert.
+    Nur bei fehlenden Pflichtzeilen braucht die FERTIG-Marke direkt einen Doppelpunkt (Ticket/Klammer erlaubt).
+    Sichere Versandfehler blocken einmal; nur ungewisse Zielversuche werden nichtblockend gemerkt.
+    Eigene Fehler ausserhalb des Versandwegs werden durch main() laut durchgelassen.
     E4-0: das Stop-Hook-Eingabefeld trennt Hans' getippte Zuege nicht von selbst ausgeloesten (nicht bestaetigt),
     darum traegt jeder Zug einer Ticket-Sitzung eine Marke.
 
@@ -802,11 +811,17 @@ def _bericht(daten, *, start=None):
         _bericht_formfehler(daten, cwd, m, text,
                             "Der Bericht beginnt nicht mit FERTIG:, BLOCKER:, ENTSCHEIDUNG: oder ZWISCHENSTAND:.")
         return
-    if m == "FERTIG" and not all(re.search(r"^%s:" % z, text, re.M) for z in ("Ergebnis", "Befunde", "Belege")):
+    fehlend = [z + ":" for z in ("Ergebnis", "Befunde", "Belege")
+               if not re.search(r"^%s:" % z, text, re.M)]
+    if m == "FERTIG" and fehlend and not re.match(
+            r"[*_]*[ \t]*(?:(?:#|ticket-)\d+|\([^\r\n)]*\))?[*_]*[ \t]*:",
+            text[ruhe.ANFANG.match(text).end():]):
         _bericht_formfehler(daten, cwd, m, text,
-                            "FERTIG: braucht die Zeilen Ergebnis:, Befunde: und Belege: (leer: Befunde: keine).")
+                            "FERTIG: Doppelpunkt in der Marken-Zeile fehlt; fehlende Zeilen %s."
+                            % ", ".join(fehlend))
         return
-    if m == "FERTIG":
+    # H21/H22 bleiben vorrangig: eine vorhandene Belege-Zeile wird weiterhin geprueft.
+    if m == "FERTIG" and "Belege:" not in fehlend:
         try:
             belegt = any(_beleg_gueltig(cwd, b) for b in _beleg_eintraege(_bericht_feld(text, "Belege")))
         except TimeoutError as exc:
@@ -815,9 +830,24 @@ def _bericht(daten, *, start=None):
                                      "Meldung noch nicht zugestellt")
             return
         if not belegt:
-            _bericht_formfehler(daten, cwd, m, text,
-                                "FERTIG: Belege: braucht mindestens einen dauerhaften Link oder Pfad auf origin/main.")
+            grund = "FERTIG: Belege: braucht mindestens einen dauerhaften Link oder Pfad auf origin/main."
+            if fehlend:
+                grund += " FERTIG: fehlende Zeilen %s." % ", ".join(fehlend)
+            _bericht_formfehler(daten, cwd, m, text, grund)
             return
+    if m == "FERTIG" and fehlend:
+        grund = ("FERTIG: fehlende Zeilen %s; Feldnamen muessen ohne Auszeichnung am Zeilenanfang stehen; "
+                 "kein Abschluss-Stand geschrieben.") % ", ".join(fehlend)
+        try:
+            zugestellt, versand = _formfehler_melden(daten, cwd, m, text, grund, protokoll=False, h20=True)
+        except Exception as exc:  # HF33: Versandfehler bleibt einmal blockend, nie ein zweites JSON.
+            zugestellt = False
+            versand = "Formfehler-Meldung NICHT ZUGESTELLT (Hook-Fehler %s)" % type(exc).__name__
+        if zugestellt is not False:  # None: kein Empfaenger oder ungewisser Versuch, kein Versandfehler.
+            _bericht_hinweis(grund + " " + versand)
+        else:
+            _bericht_fehler_ausgeben(daten, versand + "; " + grund)
+        return
     if m == "FERTIG":
         for hinweis in _geklaert_hinweise(text):      # laut, kein Block: der Stand geht trotzdem raus (#5107 E1)
             _protokoll_zeile(_einzeilig("Hinweis Geklärt-Zeile im FERTIG-Bericht: %s; Gegenprobe wuerde sperren" % hinweis))
@@ -835,14 +865,37 @@ def _geklaert_hinweise(text):
     return schliessen_gegenprobe.geklaert_form_hinweise("\n".join(_uebernommene_zeilen(text, ("Geklärt",))))
 
 
-def _bericht_block(daten, grund):
-    """Block mit Neuschreib-Auftrag; nur im ersten Durchlauf gerufen (Schleifen-Schutz in _bericht_formfehler)."""
-    sys.stdout.write(json.dumps({"decision": "block", "reason": grund + " Schreibe die Antwort neu, die Marke zuerst."}))
+_BERICHT_JSON_GESCHRIEBEN = False
+
+
+def _bericht_json(daten):
+    """Genau ein JSON pro --bericht-Lauf, auch bei Fehler nach bereits erfolgter Ausgabe."""
+    global _BERICHT_JSON_GESCHRIEBEN
+    _BERICHT_JSON_GESCHRIEBEN = True
+    sys.stdout.write(json.dumps(daten, ensure_ascii=True) + "\n")
     sys.stdout.flush()
 
 
+def _bericht_hinweis(text, *, nur_stderr=False):
+    """Absturzsichere Systemgrenze; Stop bekommt nie additionalContext."""
+    if not nur_stderr:
+        try:
+            _bericht_json({"systemMessage": text})
+        except Exception:
+            pass
+    try:
+        _protokoll_zeile(_einzeilig(text))
+    except Exception:
+        pass
+
+
+def _bericht_block(daten, grund):
+    """Block mit Neuschreib-Auftrag; nur im ersten Durchlauf gerufen (Schleifen-Schutz in _bericht_formfehler)."""
+    _bericht_json({"decision": "block", "reason": grund + " Schreibe die Antwort neu, die Marke zuerst."})
+
+
 def _bericht_formfehler(daten, cwd, marke, text, grund):
-    """Formfehler im Bericht. Erster Durchlauf: Block (Modell schreibt neu). Zweiter Durchlauf: nie still und
+    """H19/H21: fehlende Marke/ungueltiger Beleg. Erster Durchlauf: Block. Zweiter Durchlauf: nie still und
     kein weiterer Block (Schleifen-Schutz) - die Meldung wird mit Warnvermerk trotzdem zugestellt (#3349)."""
     if daten.get("stop_hook_active") is not True:
         _bericht_block(daten, grund)
@@ -854,12 +907,22 @@ def _bericht_formfehler(daten, cwd, marke, text, grund):
                                     % (type(exc).__name__, exc, grund)))
 
 
-def _formfehler_melden(daten, cwd, marke, text, grund):
-    """Zweiter Durchlauf mit Formfehler: Orca-Nachricht (wo vorgesehen) + Ticket-Kommentar + Protokollzeile.
-    Ohne Marke wird nichts gesendet (Absicht unklar), aber die Zeile steht."""
+# Belegte Fuehrung (Quelle aus _melde_ziel) geht dem alten Worker-Belegweg vor; gilt fuer Bericht und Formfehler.
+ZIEL_VOR_WORKER = ("GitHub-Eltern", "Planer (örtlich)", "Planer (GitHub)")
+
+
+def _formfehler_melden(daten, cwd, marke, text, grund, *, protokoll=True, h20=False):
+    """Formfehler zustellen, ohne Abschluss-Stand; liefert (Zustellung, Protokolltext).
+    H20 sofort: True nur am vorgesehenen Ziel, False bei sicherem Versandfehler,
+    None ohne Empfaenger oder nach ungewissem Zielversuch (nicht erneut senden).
+    Ersatz-Kommentare haben eigene Merker, gelten nie als Zustellung ans Ziel und
+    aendern dessen sicheren Fehler nicht in ungewiss; ihr Merker verhindert nur den zweiten Ersatz.
+    H19/H21 behalten ihren zweiten Durchlauf; protokoll=False buendelt H20 auf eine stderr-Zeile."""
     if marke is None:
-        _protokoll_zeile("Bericht ohne Marke im zweiten Durchlauf, nichts gesendet: " + grund)
-        return
+        zeile = "Bericht ohne Marke im zweiten Durchlauf, nichts gesendet: " + grund
+        if protokoll:
+            _protokoll_zeile(zeile)
+        return False, zeile
     ordner = _auftrag_ordner(cwd)
     starter, starter_grund = _starter(ordner)
     voll = text.strip()
@@ -877,22 +940,45 @@ def _formfehler_melden(daten, cwd, marke, text, grund):
         weg = _meldeweg(ordner)
         ziel_info = _melde_ziel(ordner, cwd)
         kommentar_weg = ziel_info[1] == "Lesefehler" or _kommentar_meldeweg(ordner, weg, ziel_info[0])
+        if h20 and weg == "worker" and ziel_info[1] not in (*ZIEL_VOR_WORKER, "Lesefehler"):
+            kommentar_weg = False  # Der Worker-Bericht hat das eigene Ticket als vorgesehenes Ziel.
         weg_fehler = None
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         weg, weg_fehler = None, "Meldeweg nicht lesbar: %s" % exc
         kommentar_weg = False
     # Erst nach der Zielwahl ist klar, ob ueberhaupt ein Orca-Starter benoetigt wird.
-    if not kommentar_weg and not weg_fehler and starter is None and starter_grund is None:
-        _protokoll_zeile("kein Starter: — Formfehler-Meldung nicht gesendet (%s: %s)" % (marke, grund))
-        return
     worker = weg == "worker" and not kommentar_weg
+    if not kommentar_weg and not weg_fehler and starter is None and starter_grund is None and not (h20 and worker):
+        zeile = "kein Starter: — Formfehler-Meldung nicht gesendet (%s: %s)" % (marke, grund)
+        if protokoll:
+            _protokoll_zeile(zeile)
+        return (None if h20 else False), zeile
+    ziel_fehler = ziel_info[2] if not weg_fehler and ziel_info[1] == "Lesefehler" else None
+    if h20 and (ziel_fehler or (not worker and not kommentar_weg)):
+        # Eigener Beleg/Ersatz ist nicht der Kommentar ans Ziel; ein spaeter lesbares Eltern
+        # bekommt seinen eigenen Versand, ohne den Ersatz erneut zu schreiben.
+        merk_komm = merk[:-len(".json")] + ".ff-ersatz.json"
     orca_noetig = not worker and not kommentar_weg and starter is not None and not weg_fehler
-    orca_fertig = (_merk_lesen(merk_orca) or "") == stand
-    komm_fertig = (_merk_lesen(merk_komm) or "") == stand
-    if komm_fertig and (orca_fertig or not orca_noetig) and not weg_fehler:
-        _protokoll_zeile("Formfehler-Meldung (%s) schon zugestellt, kein zweiter Versand" % marke)
-        return
+    orca_stand = _merk_lesen(merk_orca) or ""
+    komm_stand = _merk_lesen(merk_komm) or ""
+    kommentar_ziel = not weg_fehler and not ziel_fehler and (worker or kommentar_weg)
+    if h20 and ((orca_noetig and orca_stand == "ungewiss:" + stand)
+                or (kommentar_ziel and komm_stand == "ungewiss:" + stand)):
+        zeile = "Formfehler-Meldung: Zustellung ungewiss; Versuch gemerkt, kein zweiter Versand"
+        if protokoll:
+            _protokoll_zeile(zeile)
+        return None, zeile
+    orca_fertig = orca_stand == stand
+    komm_fertig = komm_stand == stand
+    ziel_erreicht = (not ziel_fehler
+                     and (orca_fertig if orca_noetig else komm_fertig if worker or kommentar_weg else False))
+    if komm_fertig and (orca_fertig or not orca_noetig) and not weg_fehler and (not h20 or ziel_erreicht):
+        zeile = "Formfehler-Meldung (%s) schon zugestellt, kein zweiter Versand" % marke
+        if protokoll:
+            _protokoll_zeile(zeile)
+        return True, zeile
     merker_fehler = ""
+    ungewiss = False
     if worker:
         orca = "nicht gesendet (Meldeweg worker, der Kommentar ist der Bericht)"
     elif kommentar_weg:
@@ -903,33 +989,47 @@ def _formfehler_melden(daten, cwd, marke, text, grund):
         orca = "schon gesendet"
     else:
         fehler = _orca_senden(starter, betreff, koerper)
-        if fehler is None:
-            orca = "gesendet"
-            orca_fertig = True
-            if not _merk_schreiben(os.path.dirname(merk_orca), merk_orca, stand):
+        if fehler is None or (h20 and fehler == ORCA_UNGEWISS):
+            ungewiss = fehler == ORCA_UNGEWISS
+            orca = "Zustellung ungewiss" if ungewiss else "gesendet"
+            orca_fertig = not ungewiss
+            if not _merk_schreiben(os.path.dirname(merk_orca), merk_orca,
+                                   "ungewiss:" + stand if ungewiss else stand):
                 merker_fehler += " | Orca-Merker nicht geschrieben (Doppelsendung moeglich)"
         else:
             orca = "NICHT gesendet (%s)" % fehler
     if komm_fertig:
         kommentar = "schon geschrieben"
+    elif h20 and komm_stand == "ungewiss:" + stand:
+        kommentar = "Ersatz-Zustellung ungewiss, kein zweiter Ersatz-Kommentar"
     else:
         if kommentar_weg:                                # Uebergabe ans ermittelte Ziel, Lesefehler ans eigene Ticket
             kommentar, hinweis = _uebergabe_kommentar(
                 ordner, cwd, marke + " FORMFEHLER", betreff, koerper_voll,
-                "Bericht mit Formfehler im zweiten Stop-Durchlauf (%s)" % grund, ziel_info)
+                "Bericht mit Formfehler (%s)" % grund, ziel_info)
             if hinweis:
                 merker_fehler += " | %s" % hinweis
         else:
             kommentar = _ticket_kommentar(ordner, cwd, betreff, koerper_voll,
-                                          kopf="WARNUNG: Bericht mit Formfehler im zweiten Stop-Durchlauf (%s)" % grund)
-        if kommentar == "geschrieben":
-            komm_fertig = True
-            if not _merk_schreiben(os.path.dirname(merk_komm), merk_komm, stand):
+                                          kopf="WARNUNG: Bericht mit Formfehler (%s)" % grund)
+        if kommentar == "geschrieben" or (h20 and kommentar == KOMMENTAR_UNGEWISS):
+            komm_fertig = kommentar == "geschrieben"
+            ungewiss = ungewiss or (kommentar_ziel and kommentar == KOMMENTAR_UNGEWISS)
+            if not _merk_schreiben(os.path.dirname(merk_komm), merk_komm,
+                                   stand if komm_fertig else "ungewiss:" + stand):
                 merker_fehler += " | Kommentar-Merker nicht geschrieben (Doppelsendung moeglich)"
     ok = orca_fertig or komm_fertig
+    if h20:
+        ok = (not weg_fehler and not ziel_fehler
+              and (orca_fertig if orca_noetig else komm_fertig if worker or kommentar_weg else False))
+        if ungewiss:
+            ok = None
     zeile = "Formfehler-Meldung %s (%s): %s | Orca: %s | Kommentar am Ticket: %s%s" % (
-        "zugestellt" if ok else "NICHT ZUGESTELLT", marke, grund, orca, kommentar, merker_fehler)
-    _protokoll_zeile(_einzeilig(zeile))
+        "Zustellung ungewiss" if ok is None else "zugestellt" if ok else "NICHT ZUGESTELLT",
+        marke, grund, orca, kommentar, merker_fehler)
+    if protokoll:
+        _protokoll_zeile(_einzeilig(zeile))
+    return ok, _einzeilig(zeile)
 
 
 def _protokoll_zeile(inhalt):
@@ -974,8 +1074,7 @@ def _bericht_fehler_ausgeben(daten, inhalt):
     if daten.get("stop_hook_active") is True:
         _protokoll_zeile(inhalt)
         return
-    sys.stdout.write(json.dumps({"decision": "block", "reason": inhalt}))
-    sys.stdout.flush()
+    _bericht_json({"decision": "block", "reason": inhalt})
 
 
 def _bericht_hook_fehler(daten, cwd, marke, text, exc):
@@ -1118,7 +1217,7 @@ def _mini_melden(cwd, session, marke, text, zweiter):
             return "fehler", ziel_hinweis
         return "fehler", _versand_gescheitert(ordner, cwd, merk, betreff, koerper, ziel_hinweis)
     # Belegte Fuehrung geht vor dem alten Worker-Belegweg.
-    worker = weg == "worker" and quelle not in ("GitHub-Eltern", "Planer (örtlich)", "Planer (GitHub)")
+    worker = weg == "worker" and quelle not in ZIEL_VOR_WORKER
     kommentar_weg = not worker and _kommentar_meldeweg(ordner, weg, ziel)
     if not kommentar_weg and starter is None:
         if grund is None:  # Kein Eltern und kein lokaler Kommentar-Weg: Legacy wie bisher.
@@ -2052,10 +2151,15 @@ def _fuellstand(daten, argv=(), start=None):
 
 
 def main(argv=None):
-    start = _monotonic()      # Hook-Frist: feste Deadline ab Eintritt (HOOK_FRIST_SEKUNDEN)
+    global _BERICHT_JSON_GESCHRIEBEN
+    _BERICHT_JSON_GESCHRIEBEN = False
     argv = sys.argv[1:] if argv is None else argv
     try:
-        daten = {} if "--zug" in argv else _eingabe_lesen()
+        start = _monotonic()  # bestehende Hook-Frist, keine zusaetzliche Zeitgrenze
+        if "--bericht" in argv:
+            daten = _eingabe_lesen(streng=True)
+        else:
+            daten = {} if "--zug" in argv else _eingabe_lesen()
         if "--zugestellt" in argv:
             _zugestellt(argv)
         elif "--fuellstand" in argv:
@@ -2074,8 +2178,13 @@ def main(argv=None):
             _abruf(daten)
         else:
             _lesen_und_melden(daten)
-    except Exception:                                   # Systemgrenze: jeder Fehler stumm, Exit 0
-        pass
+    except Exception as exc:  # HF32: nur --bericht laut; alle anderen Aufrufe bleiben stumm.
+        if "--bericht" in argv:
+            try:
+                _bericht_hinweis("Nachzug-Bericht: Pruefung nicht gelaufen (%s)" % type(exc).__name__,
+                                 nur_stderr=_BERICHT_JSON_GESCHRIEBEN)
+            except Exception:
+                pass
     return 0
 
 

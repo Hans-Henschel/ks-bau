@@ -1381,24 +1381,6 @@
       ]
     },
     {
-      "werkzeug": "`uebergabe_waechter.py` [Haken]",
-      "haelt_an_bei": "Übergabe-Kommentar an ein geschlossenes Ticket ohne Sitzung",
-      "dateien": [
-        "scripts/hooks/uebergabe_waechter.py",
-        "scripts/hooks/uebergabe_waechter.sh"
-      ],
-      "symbole": [],
-      "deny": [],
-      "jobs": [],
-      "haken": [
-        "uebergabe_waechter"
-      ],
-      "saetze": [
-        "c03b8532ed59",
-        "028c5e2bdf5c"
-      ]
-    },
-    {
       "werkzeug": "`stash_block.py` [Haken]",
       "haelt_an_bei": "schreibendes `git stash`; siehe Abweichung 15",
       "dateien": [
@@ -1413,25 +1395,6 @@
       ],
       "saetze": [
         "8919f500a4ff"
-      ]
-    },
-    {
-      "werkzeug": "`selbstanklage_waechter.py` [Haken, Stop]",
-      "haelt_an_bei": "Selbstanklage und unbelegte Zustimmung, höchstens einmal je Antwort-Kette",
-      "dateien": [
-        "scripts/hooks/selbstanklage_waechter.py",
-        "scripts/hooks/selbstanklage_waechter.sh"
-      ],
-      "symbole": [],
-      "deny": [],
-      "jobs": [],
-      "haken": [
-        "selbstanklage_waechter"
-      ],
-      "saetze": [
-        "560f70cd0b87",
-        "8b2d649c36ee",
-        "e599e5374743"
       ]
     },
     {
@@ -1833,7 +1796,7 @@
     },
     {
       "werkzeug": "`nachzug.py --bericht` (Stop-Haken, `_bericht_block()`)",
-      "haelt_an_bei": "Zug-Ende einer Ticket-Sitzung ohne Marke (`FERTIG:`, `BLOCKER:` …) oder ohne Pflichtzeilen, je einmal",
+      "haelt_an_bei": "Zug-Ende einer Ticket-Sitzung ohne Marke (`FERTIG:`, `BLOCKER:` …), bei `Belege:` ohne gültigen Beleg oder nicht zugestellter Meldung, je einmal; fehlende Pflichtzeilen melden nur",
       "dateien": [
         "scripts/hooks/nachzug_melder.sh",
         "scripts/nachzug.py"
@@ -2148,6 +2111,16 @@
       "haken": "orte_start",
       "starter": "scripts/hooks/orte_start.sh",
       "grund": "main() in scripts/hooks/orte_start.py liefert nur additionalContext, keine Sperr-Entscheidung, und gibt immer 0 zurück. scripts/hooks/orte_start.sh endet mit exit 0."
+    },
+    {
+      "haken": "uebergabe_waechter",
+      "starter": "scripts/hooks/uebergabe_waechter.sh",
+      "grund": "main() in scripts/hooks/uebergabe_waechter.py:125 gibt immer 0 zurück; _ausgabe():140 liefert nur systemMessage und additionalContext, keine Sperr-Entscheidung. scripts/hooks/uebergabe_waechter.sh endet auch bei Fehlern mit exit 0."
+    },
+    {
+      "haken": "selbstanklage_waechter",
+      "starter": "scripts/hooks/selbstanklage_waechter.sh",
+      "grund": "_melden() in scripts/hooks/selbstanklage_waechter.py:108 schreibt nur systemMessage und stderr, kein decision; main():222 gibt immer 0 zurück. scripts/hooks/selbstanklage_waechter.sh endet auch bei Fehlern mit exit 0."
     }
   ]
 }
