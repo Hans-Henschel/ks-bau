@@ -561,27 +561,35 @@ def test_zeiten_ueberspringt_laeufe_ohne_pruefzeilen(monkeypatch, capsys):
     import json
     logs = {"10": LOG, "20": "Error: The operation was canceled."}
 
+    # Lauf 3: durch den naechsten Push abgebrochen; 4: Job uebersprungen; 5: kein Pruef-Job.
+    ende = {3: "cancelled", 4: "skipped"}
+
     def gh(args):
         pfad = args[0]
         if "/workflows/" in pfad:
-            return json.dumps({"workflow_runs": [{"id": 1}, {"id": 2}]})
+            return json.dumps({"workflow_runs": [{"id": n} for n in range(1, 6)]})
         if pfad.endswith("per_page=100"):
             lauf = int(pfad.split("/runs/")[1].split("/")[0])
-            return json.dumps({"jobs": [{"id": lauf * 10, "name": "ks-vortest", "conclusion": "failure",
+            if lauf == 5:
+                return json.dumps({"jobs": []})
+            return json.dumps({"jobs": [{"id": lauf * 10, "name": "ks-vortest",
+                                         "conclusion": ende.get(lauf, "failure"),
                                          "runner_name": "r", "created_at": "2026-11-24T10:00:00Z",
                                          "started_at": "2026-11-24T10:00:02Z"}]})
         return logs[pfad.split("/jobs/")[1].split("/")[0]]
 
     sammle = functools.partial(vortest_zeiten.sammle, gh=gh)
-    assert [e["lauf"] for e in sammle(20, "ks-vortest.yml")] == [1]
+    leer = []
+    assert [e["lauf"] for e in sammle(20, "ks-vortest.yml", leer=leer)] == [1]
+    assert leer == [2, 3, 4, 5]
     monkeypatch.setattr(vortest_zeiten, "sammle", sammle)
     assert vortest_zeiten.main(["zeiten"]) == 0
     aus = capsys.readouterr().out
-    assert "Laeufe: 1" in aus and "Ohne Pruefzeilen uebersprungen: 1" in aus
+    assert "Laeufe: 1" in aus and "Ohne verwertbare Pruefzeilen uebersprungen: 4" in aus
     logs["10"] = logs["20"]
     assert vortest_zeiten.main(["zeiten"]) == 0
     aus = capsys.readouterr().out
-    assert "keine auswertbaren Laeufe" in aus and "Ohne Pruefzeilen uebersprungen: 2" in aus
+    assert "keine auswertbaren Laeufe" in aus and "Ohne verwertbare Pruefzeilen uebersprungen: 5" in aus
 
 
 # --- geaenderte Papiere (Auswahl wie frueher `ticket_sitzung._papier_pruefen`) ---------------------

@@ -137,7 +137,8 @@ def _zeit(text):
 
 def sammle(laeufe, workflow, gh=_gh, leer=None):
     """Je abgeschlossenem Lauf: Wartezeit und Dauer der Prueffreihe, Pruefungen aus dem Job-Log.
-    Laeufe ohne Pruefzeilen (abgebrochen, Einrichtung rot) zaehlen nicht; ihre Kennung geht in die Liste `leer`."""
+    Jeder abgeschlossene Lauf ohne verwertbare Pruefzeilen (abgebrochen, uebersprungen, kein Pruef-Job, keine
+    Pruefzeilen im Log) bleibt aus der Auswertung; seine Kennung geht in die Liste `leer`."""
     antwort = json.loads(gh(["repos/{owner}/{repo}/actions/workflows/%s/runs?status=completed&per_page=%d"
                              % (workflow, laeufe)]))
     ergebnisse = []
@@ -146,9 +147,8 @@ def sammle(laeufe, workflow, gh=_gh, leer=None):
         # Mit `ks-vortest-test` (kalter-stern) ist `ks-vortest` nur der Ergebnis-Job; sonst prueft er selbst (ks-bau).
         pruefjob = "ks-vortest-test" if any(j["name"] == "ks-vortest-test" for j in jobs) else "ks-vortest"
         test = next((j for j in jobs if j["name"] == pruefjob and j.get("conclusion") in ("success", "failure")), None)
-        if test is None:
-            continue
-        pruefungen = lies_pruefungen(gh(["repos/{owner}/{repo}/actions/jobs/%s/logs" % test["id"]]))
+        pruefungen = [] if test is None else lies_pruefungen(
+            gh(["repos/{owner}/{repo}/actions/jobs/%s/logs" % test["id"]]))
         if not pruefungen:
             if leer is not None:
                 leer.append(lauf["id"])
@@ -164,7 +164,7 @@ def sammle(laeufe, workflow, gh=_gh, leer=None):
 
 def auswerten(ergebnisse, uebersprungen=0):
     """Zeilen der Auswertung: Median der Summe, je Pruefung Median/Maximum, Wartezeit."""
-    hinweis = ["Ohne Pruefzeilen uebersprungen: %d" % uebersprungen] if uebersprungen else []
+    hinweis = ["Ohne verwertbare Pruefzeilen uebersprungen: %d" % uebersprungen] if uebersprungen else []
     if not ergebnisse:
         return ["keine auswertbaren Laeufe (Job `ks-vortest-test` bzw. `ks-vortest` abgeschlossen)", *hinweis]
     je = {}
