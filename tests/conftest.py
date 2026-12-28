@@ -853,6 +853,8 @@ def pytest_sessionstart(session):
     starten erst danach. Nur das echte Repo, Wegwerf-Welten der Tests bekommen ihre Erzeugnisse selbst.
     Ein Fehler wird laut als Warnung gemeldet, nie still.
     """
+    for zeile in _VORLADE_AUSFAELLE:
+        warnings.warn(zeile, UserWarning)
     if hasattr(session.config, "workerinput"):
         return
     try:
@@ -1031,6 +1033,7 @@ os.environ[_ZU_HANS_SPERRE] = "1"    # Import-Zeit: gilt auch fuer Fixtures/Samm
 # #5852: Erstimport-Abfragen einmal vor Test-Sperren, nach allen Umleitungen.
 # Mini-Projekte ohne scripts/wurzeln.py haben keine Repo-Module vorzuladen;
 # im echten Repo bleibt eine fehlende _vorladen.py dagegen ein Ladefehler.
+_VORLADE_AUSFAELLE = []
 if (_REPO_ROOT / "scripts" / "wurzeln.py").is_file():
     _VL_NAME = "_vorladen"
     if _VL_NAME in sys.modules:
@@ -1040,7 +1043,7 @@ if (_REPO_ROOT / "scripts" / "wurzeln.py").is_file():
         _vorladen = _ilu.module_from_spec(_vl_spec)
         sys.modules[_VL_NAME] = _vorladen
         _vl_spec.loader.exec_module(_vorladen)
-    _vorladen.vorladen()
+    _VORLADE_AUSFAELLE = _vorladen.vorladen()
 
 
 @pytest.fixture(autouse=True)

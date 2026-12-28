@@ -8,14 +8,12 @@ H6: kein Stoppuhr-Abbruch: Import-Fortschritt ist das Lebenszeichen.
 """
 from __future__ import annotations
 
-from contextlib import redirect_stderr
 import importlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import time
 import traceback
 
@@ -34,6 +32,9 @@ pytestmark = pytest.mark.schwer(
 
 # Keine allgemeinen Importfehler ausnehmen: nur diese nicht eigenstaendig
 # ladbaren Vorlagen/Adapter, mit dem heute belegten Grund.
+# Unabhaengig von der Vorladeliste: diese nackten Namen haben echte Konsumenten.
+BENCH_NACKT = ("bench.pruefreihe2.pruefgut_bau", "bench.gobias.gobias_messung")
+
 LADE_AUSNAHMEN = {
     "tier1_smoke_template": "Vorlage: benoetigt das Platzhalter-Modul scripts.MODUL",
     "scripts.tier1_smoke_template": "Vorlage: benoetigt das Platzhalter-Modul scripts.MODUL",
@@ -43,16 +44,11 @@ LADE_AUSNAHMEN = {
 
 def _waechter(zusatz=None):
     sys.path[:0] = [str(ROOT / "tests"), str(ROOT), str(ROOT / "scripts")]
-    from _vorladen import vorladen
+    from _vorladen import MODULE, vorladen
 
     vorher = (dict(os.environ), os.getcwd(), list(sys.path))
     beginn = time.perf_counter()
-    # Echte Textdatei: einige Erstimporte rufen stderr.reconfigure() auf.
-    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as diagnosen:
-        with redirect_stderr(diagnosen):
-            vorladen()
-        diagnosen.seek(0)
-        diagnosezeilen = diagnosen.read().splitlines()
+    diagnosezeilen = vorladen()
     dauer = time.perf_counter() - beginn
     nachher = dict(os.environ)
     geaendert = {n for n in vorher[0].keys() | nachher.keys()
@@ -62,6 +58,11 @@ def _waechter(zusatz=None):
     wurzeln = [importlib.import_module(n) for n in ("wurzeln", "scripts.wurzeln")]
     befunde = [{"modul": "Vorladen", "datei": "Import", "zeile": 0, "abfrage": zeile}
                for zeile in diagnosezeilen]
+    # Transitive Imports koennen einen gestrichenen Eintrag bereits geladen haben.
+    # Auch dann muss der geforderte Listeneintrag als fehlend gemeldet werden.
+    befunde.extend({"modul": name, "datei": "_vorladen.MODULE", "zeile": 0,
+                    "abfrage": "Vorlade-Eintrag fehlt"}
+                   for name in BENCH_NACKT if name not in MODULE)
     aktuell = ""
 
     class Abfrage(BaseException):
@@ -108,6 +109,10 @@ def _waechter(zusatz=None):
                 namen.extend((name, "scripts." + name))
             else:
                 namen.append("scripts." + name)
+                if name in BENCH_NACKT:
+                    # Unabhaengig von MODULE: gestrichene Eintraege muessen rot werden.
+                    # Nur diese beiden Bench-Module haben nackte Konsumenten.
+                    namen.append(name)
     if zusatz is not None:
         datei = Path(zusatz)
         sys.path.insert(0, str(datei.parent))
@@ -195,9 +200,39 @@ assert 'gate_vorflug' in sys.modules, 'conftest hat gate_vorflug nicht vorgelade
     print(f"Echter conftest-Kindprozess: {time.perf_counter() - beginn:.3f}s")
 
 
+def test_ausfall_steht_in_der_pytest_ausgabe(tmp_path):
+    # V1: Die Ausgabe-Erfassung eines normalen pytest-Laufs ist das Pruefobjekt.
+    probe = tmp_path / "test_vorlade_ausgabe.py"
+    probe.write_text("def test_laeuft_trotzdem():\n    assert True\n", encoding="utf-8")
+    (tmp_path / "conftest.py").write_text(
+        "import runpy\n"
+        f"daten = runpy.run_path({str(ROOT / 'tests/conftest.py')!r})\n"
+        "globals().update({k: v for k, v in daten.items() if not k.startswith('__')})\n",
+        encoding="utf-8")
+    code = """
+import sys
+import pytest
+sys.path.insert(0, str(__import__('pathlib').Path.cwd() / 'tests'))
+import _vorladen
+_vorladen.MODULE = ('vorlade_absichtlich_fehlend_5852',)
+raise SystemExit(pytest.main(['-q', sys.argv[1]]))
+"""
+    lauf = subprocess.run([sys.executable, "-c", code, str(probe)], cwd=ROOT,
+                          stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, encoding="utf-8", **verborgen_kwargs())
+    ausgabe = lauf.stdout + lauf.stderr
+    assert lauf.returncode == 0, ausgabe
+    assert "1 passed" in ausgabe
+    assert ("Vorladen: vorlade_absichtlich_fehlend_5852: ModuleNotFoundError: "
+            "No module named 'vorlade_absichtlich_fehlend_5852'") in ausgabe
+
+
 @pytest.mark.parametrize("fehlerart", ["ort", "anderer", "exit"])
-@pytest.mark.parametrize("ziel", ["modul", "wurzeln", "scripts.wurzeln"])
-def test_ladefehler_hindert_den_start_nicht(tmp_path, monkeypatch, capsys, ziel, fehlerart):
+@pytest.mark.parametrize("ziel", [
+    "modul", "wurzeln", "scripts.wurzeln", "git-attribut",
+    "scripts-git-attribut", "pr2-attribut", "gobias-attribut",
+])
+def test_ladefehler_hindert_den_start_nicht(tmp_path, monkeypatch, ziel, fehlerart):
     import _vorladen
 
     fehler = tmp_path / "vorlade_fehler_5852.py"
@@ -212,7 +247,27 @@ def test_ladefehler_hindert_den_start_nicht(tmp_path, monkeypatch, capsys, ziel,
     klassen = {"ort": wurzeln[0].WurzelFehler, "anderer": ValueError, "exit": SystemExit}
     klasse = klassen[fehlerart]
     grund = "Testort nicht bestimmbar" if fehlerart == "ort" else "anderer Ladefehler"
-    ziel_name = fehler.stem if ziel == "modul" else ziel
+    attribut_ziele = {
+        "git-attribut": ("wurzeln", "_git_toplevel"),
+        "scripts-git-attribut": ("scripts.wurzeln", "_ticket_git"),
+        "pr2-attribut": ("scripts.bench.gobias.gobias_messung", "pr2_pruefgut_modul"),
+        "gobias-attribut": ("scripts.bench.pruefreihe2.pruefgut_bau", "_gobias"),
+    }
+    if ziel in attribut_ziele:
+        ziel_name, attribut = attribut_ziele[ziel]
+        diagnose_name = ziel_name + "." + attribut
+        if not ziel.endswith("git-attribut"):
+            diagnose_name += "()"
+    else:
+        ziel_name = fehler.stem if ziel == "modul" else ziel
+        diagnose_name = ziel_name
+
+    class DefektesAttribut:
+        def __getattr__(self, name):
+            if name == attribut:
+                raise klasse(grund)
+            return getattr(echtes_importieren(ziel_name), name)
+
     # Nur die Import-Grenze faelschen: vorladen selbst und der Folgeimport sind echt.
     echtes_importieren = importlib.import_module
     versucht = []
@@ -220,17 +275,20 @@ def test_ladefehler_hindert_den_start_nicht(tmp_path, monkeypatch, capsys, ziel,
     def importieren(name, *args, **kwargs):
         versucht.append(name)
         if name == ziel_name:
+            if ziel in attribut_ziele:
+                return DefektesAttribut()
             raise klasse(grund)
         return echtes_importieren(name, *args, **kwargs)
 
     monkeypatch.setattr(_vorladen.importlib, "import_module", importieren)
-    monkeypatch.setattr(_vorladen, "MODULE", (ziel_name, weiter.stem))
+    module = (weiter.stem,) if ziel_name in ("wurzeln", "scripts.wurzeln") else (ziel_name, weiter.stem)
+    monkeypatch.setattr(_vorladen, "MODULE", module)
     try:
-        _vorladen.vorladen()
+        ausfaelle = _vorladen.vorladen()
         assert sys.modules[weiter.stem].geladen is True
         assert versucht.index(ziel_name) < versucht.index(weiter.stem)
-        assert capsys.readouterr().err.splitlines() == [
-            f"Vorladen: {ziel_name}: {klasse.__name__}: {grund}"]
+        assert ausfaelle == [
+            f"Vorladen: {diagnose_name}: {klasse.__name__}: {grund}"]
         assert all(getattr(w, n) is f for w, n, f in originale)
     finally:
         for name in (fehler.stem, weiter.stem):

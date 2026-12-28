@@ -9,7 +9,7 @@ from pathlib import Path
 # Diese Module fragen beim Laden Git/Orte ab; beide Importnamen besitzen
 # getrennten Modulzustand und muessen vor den Sperren des ersten Tests stehen.
 _PAARE = (
-    "wurzeln", "set_schalter", "hygiene_checks", "gate_vorflug",
+    "set_schalter", "hygiene_checks", "gate_vorflug",
     "papier_check", "befunde", "kontra", "regeln_index", "otel_collector",
     "bench_live_record", "bench_live_replay_validator", "bench_live_plan_import",
     "pruefer_messung", "worker_tafel", "worker_systemzustand",
@@ -28,34 +28,49 @@ MODULE = tuple(name for modul in _PAARE for name in (modul, "scripts." + modul))
 
 
 def vorladen():
-    """Einmal durch conftest; Ladefehler melden, nicht alle Tests blockieren.
+    """Einmal durch conftest; Ladefehler als Diagnosezeilen zurueckgeben.
 
     Git-Antworten werden ausschliesslich waehrend dieses Aufrufs geteilt.
     Der Waechter prueft Ladeausfaelle; KeyboardInterrupt bleibt unberuehrt.
     Importseitige Umgebungswerte (PYTHONIOENCODING) bleiben erhalten.
     """
-    cwd, pfade = os.getcwd(), list(sys.path)
+    ausfaelle = []
     originale = []
     merker = {}
-    try:
+
+    def laden(name, aktion):
+        try:
+            return aktion()
+        except (Exception, SystemExit) as exc:
+            # Die Import-Grenze darf die uebrige Testsitzung nicht verhindern.
+            try:
+                grund = " ".join(str(exc).splitlines())
+            except (Exception, SystemExit) as textfehler:
+                grund = f"Fehlertext nicht lesbar ({type(textfehler).__name__})"
+            ausfaelle.append(f"Vorladen: {name}: {type(exc).__name__}: {grund}")
+            return None
+
+    def vorbereiten():
+        cwd, pfade = os.getcwd(), list(sys.path)
+        try:
+            module_laden()
+        finally:
+            for w, name, funktion in originale:
+                laden("Git-Merker wiederherstellen." + name, lambda: setattr(w, name, funktion))
+            sys.path[:] = pfade
+            laden("cwd wiederherstellen", lambda: os.chdir(cwd) if os.getcwd() != cwd else None)
+
+    def module_laden():
         root = Path(__file__).resolve().parents[1]
         sys.path[:0] = [str(root), str(root / "scripts")]
-        def laden(name, aktion):
-            try:
-                return aktion()
-            except (Exception, SystemExit) as exc:
-                # Ein defekter Erstimport soll nur seine eigenen Tests treffen.
-                # Auch mehrzeilige Gruende bleiben genau eine Diagnosezeile.
-                grund = " ".join(str(exc).splitlines())
-                print(f"Vorladen: {name}: {type(exc).__name__}: {grund}", file=sys.stderr)
-                return None
-
         for wurzel_name in ("wurzeln", "scripts.wurzeln"):
             w = laden(wurzel_name, lambda: importlib.import_module(wurzel_name))
             if w is None:
                 continue
             for name in ("_git_toplevel", "_ticket_git"):
-                funktion = getattr(w, name)
+                funktion = laden(wurzel_name + "." + name, lambda: getattr(w, name))
+                if funktion is None:
+                    continue
                 originale.append((w, name, funktion))
 
                 def gemerkt(ort, *argumente, _name=name, _funktion=funktion):
@@ -64,21 +79,16 @@ def vorladen():
                         merker[frage] = _funktion(ort, *argumente)
                     return merker[frage]
 
-                setattr(w, name, gemerkt)
+                laden(wurzel_name + "." + name, lambda: setattr(w, name, gemerkt))
 
         for name in MODULE:
-            if name in ("wurzeln", "scripts.wurzeln"):
-                continue  # Oben bereits versucht, auch bei einem Ladefehler.
             modul = laden(name, lambda: importlib.import_module(name))
             if modul is None:
                 continue
             if name in ("bench.gobias.gobias_messung", "scripts.bench.gobias.gobias_messung"):
-                laden(name + ".pr2_pruefgut_modul()", modul.pr2_pruefgut_modul)
+                laden(name + ".pr2_pruefgut_modul()", lambda: modul.pr2_pruefgut_modul())
             elif name in ("bench.pruefreihe2.pruefgut_bau", "scripts.bench.pruefreihe2.pruefgut_bau"):
-                laden(name + "._gobias()", modul._gobias)
-    finally:
-        for w, name, funktion in originale:
-            setattr(w, name, funktion)
-        sys.path[:] = pfade
-        if os.getcwd() != cwd:
-            os.chdir(cwd)
+                laden(name + "._gobias()", lambda: modul._gobias())
+
+    laden("Vorbereitung", vorbereiten)
+    return ausfaelle
