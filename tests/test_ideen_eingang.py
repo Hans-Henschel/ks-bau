@@ -48,6 +48,7 @@ class Welt:
         monkeypatch.setattr(ie, "hat_tonspur", lambda video: self.tonspur)
         monkeypatch.setattr(ie, "ton_zu_text", lambda video, einst: list(self.saetze))
         monkeypatch.setattr(ie, "einzelbilder", self._einzelbilder)
+        monkeypatch.setattr(ie, "video_lesbar", lambda video: video.read_bytes() != b"kaputt", raising=False)
 
     def _abrufen(self, art, kennung, ziel: Path, einst):
         self.abrufe.append(kennung)
@@ -276,8 +277,7 @@ def test_bremse_beendet_lauf(welt, meldung):
     welt.lauf()
     assert len(welt.abrufe) == 1 and welt.pausen == []
     zustand = json.loads((welt.lokal / "zustand.json").read_text(encoding="utf-8"))
-    # Frueher [1]: eine Bremse zaehlt nicht mehr als Versuch (Sperrzeit statt Versuch).
-    assert [e["versuche"] for e in zustand["beitraege"].values()] == [0]
+    assert [e["versuche"] for e in zustand["beitraege"].values()] == [1]
 
 
 def test_verzeichnis_trennt_anleitung_und_daten(welt):
@@ -542,11 +542,11 @@ def test_bremse_sperrzeit(welt):
     assert len(welt.abrufe) == 1  # Sperrzeit: auch kein anderer Beitrag
     welt.jetzt += timedelta(hours=6)
     welt.lauf()
-    assert len(welt.abrufe) == 2
-    for _ in range(20):  # bremst immer derselbe, endet es trotzdem
+    assert welt.abrufe == [KENNUNG, FOTO_KENNUNG]  # weniger Versuche zuerst, obwohl juenger
+    for _ in range(20):  # jeder Versuch zaehlt: auch mit Bremse ist nach drei Schluss
         welt.jetzt += timedelta(hours=30)
         welt.lauf()
-    assert welt.abrufe.count(KENNUNG) == 6 and welt.abrufe.count(FOTO_KENNUNG) == 6
+    assert welt.abrufe.count(KENNUNG) == 3 and welt.abrufe.count(FOTO_KENNUNG) == 3
 
 
 def test_ein_ordner_haelt_nicht_auf(welt, monkeypatch):
@@ -655,15 +655,16 @@ def test_zweiter_lauf_endet(welt, monkeypatch):
     assert len(welt.abrufe) == 2
 
 
-@pytest.mark.parametrize("meldung,bremst", [
+@pytest.mark.parametrize("meldung,klasse", [
     (("The webpage request was redirected to the login page. You have exceeded the rate-limit "
-      "for accessing posts anonymously. Use --cookies"), True),
-    ("Redirected to login page. Use --login or --load-cookies.", True),
-    ("This content is only available for registered users who follow this account", False),
-    ("Login required to access post AbCdEf12345.", False),
+      "for accessing posts anonymously. Use --cookies"), "LoginUmleitung"),
+    ("Redirected to login page. Use --login or --load-cookies.", "LoginUmleitung"),
+    ("This content is only available for registered users who follow this account", None),
+    ("Login required to access post AbCdEf12345.", None),
 ])
-def test_bremswortlaut(meldung, bremst):
-    assert ie.ist_bremse(RuntimeError(meldung)) is bremst
+def test_bremswortlaut(meldung, klasse):
+    erhalten = ie.einordnen(RuntimeError(meldung))
+    assert (erhalten and erhalten.__name__) == klasse
 
 
 def test_medium_ohne_adresse(welt, monkeypatch):
@@ -734,3 +735,138 @@ def test_sperre_am_video_nutzt_ersatzweg(welt, monkeypatch):
     welt.teile(REEL)
     welt.lauf()
     assert len(welt.ordner("fertig")) == 1
+
+
+# ---------------------------------------------------------------- Pruefrunde 3
+
+
+def test_defektes_video_wird_ersetzt(welt, monkeypatch):
+    inhalt = [b"kaputt"]
+
+    def abruf(art, kennung, ziel, einst):
+        (ziel / "medium_01.mp4").write_bytes(inhalt[0])
+        return ie.Abruf("konto_x", "Text", [ziel / "medium_01.mp4"], 1)
+
+    monkeypatch.setattr(ie, "abrufen", abruf)
+    welt.teile(REEL)
+    welt.lauf()
+    assert "0 von 1 Videos" in welt.inhalt("unvollstaendig")
+    (ordner,) = welt.ordner("unvollstaendig")
+    (ordner / "medium_01.mp4").write_bytes(b"kaputt")  # schon defekt gesichert
+    inhalt[0] = b"video"
+    welt.jetzt += timedelta(hours=1)
+    welt.lauf()
+    (ordner,) = welt.ordner("fertig")
+    assert (ordner / "medium_01.mp4").read_bytes() == b"video"
+    assert (ordner / "defekt_medium_01.mp4").read_bytes() == b"kaputt"
+
+
+def test_verzeichnis_nicht_utf8(welt):
+    (welt.eingang / "VERZEICHNIS.md").write_bytes("Übersicht".encode("utf-16"))
+    welt.teile(REEL)
+    assert welt.lauf() == 0
+    assert KENNUNG in (welt.eingang / "VERZEICHNIS.md").read_text(encoding="utf-8")
+
+
+def test_geaenderte_link_datei_bleibt(welt, monkeypatch):
+    echt = ie.abrufen
+    datei = welt.teile(REEL)
+
+    def waehrenddessen(*a):
+        monkeypatch.setattr(ie, "abrufen", echt)
+        datei.write_text(f"{REEL}\n{FOTO}\n", encoding="utf-8")
+        return echt(*a)
+
+    monkeypatch.setattr(ie, "abrufen", waehrenddessen)
+    welt.lauf()
+    assert datei.exists() and len(welt.ordner("fertig")) == 1
+    welt.lauf()
+    assert len(welt.ordner("fertig")) == 2 and not datei.exists()
+
+
+def test_fertig_vor_dem_verschieben_bleibt(welt, monkeypatch):
+    welt.teile(REEL)
+    monkeypatch.setattr(ie, "ton_zu_text", lambda v, e: (_ for _ in ()).throw(RuntimeError("Modell")))
+    welt.lauf()
+    monkeypatch.setattr(ie, "ton_zu_text", lambda v, e: [])
+    echt = Path.rename
+
+    def gesperrt(quelle, ziel):
+        if Path(ziel).parent.name == "fertig":
+            raise PermissionError("gesperrt")
+        return echt(quelle, ziel)
+
+    def mit_bremse(art, kennung, ziel, einst):
+        fehler = RuntimeError("429 Too Many Requests")
+        fehler.teil = ie.Abruf("konto_x", "Text", [], 1)
+        raise fehler
+
+    monkeypatch.setattr(Path, "rename", gesperrt)
+    monkeypatch.setattr(ie, "abrufen", mit_bremse)
+    welt.jetzt += timedelta(hours=1)
+    welt.lauf()
+    assert "Zustand: fertig" in welt.inhalt("unvollstaendig")
+
+
+def test_fehlendes_dash_stueck_ist_fehler(welt, tmp_path, monkeypatch):
+    netz, optionen = Netz(monkeypatch), []
+    falsches_ytdlp(monkeypatch, netz, CDN + "v.mp4", [])
+    echt = sys.modules["yt_dlp"].YoutubeDL
+    monkeypatch.setattr(sys.modules["yt_dlp"], "YoutubeDL", lambda o: optionen.append(o) or echt(o))
+    ECHT_ABRUFEN("reel", KENNUNG, tmp_path, welt.einst())
+    assert optionen[0]["skip_unavailable_fragments"] is False
+
+
+def test_login_umleitung_erst_beim_zweiten_bremse(welt):
+    welt.fehler = RuntimeError("Redirected to login page. Use --login or --load-cookies.")
+    welt.teile(REEL, "a.txt")
+    welt.lauf()
+    assert "gebremst_bis" not in zustand_von(welt)
+    welt.fehler = None
+    welt.teile(FOTO, "b.txt")
+    welt.lauf()  # ein oeffentlicher Beitrag kommt weiter durch
+    assert len(welt.ordner("fertig")) == 1
+    welt.fehler = RuntimeError("Redirected to login page. Use --login or --load-cookies.")
+    for nr in (1, 2, 3):
+        welt.teile(f"https://www.instagram.com/p/UmLeItUnG{nr}/", f"u{nr}.txt")
+    welt.abrufe.clear()
+    welt.lauf()
+    assert len(welt.abrufe) == 2 and "gebremst_bis" in zustand_von(welt)
+
+
+@pytest.mark.parametrize("stelle", ["ohne_bilder", "nach_dem_ersten"])
+def test_ffmpeg_fehler_ist_mangel(welt, monkeypatch, stelle):
+    def bricht(video, anzahl, einst):
+        if stelle == "nach_dem_ersten":
+            welt._einzelbilder(video, 1, einst)
+        raise RuntimeError("Platte voll")
+
+    monkeypatch.setattr(ie, "einzelbilder", bricht)
+    welt.teile(REEL)
+    welt.lauf()
+    assert "Platte voll" in welt.inhalt("unvollstaendig") and welt.ordner("fertig") == []
+    monkeypatch.setattr(ie, "einzelbilder", welt._einzelbilder)
+    welt.jetzt += timedelta(hours=1)
+    welt.lauf()
+    (ordner,) = welt.ordner("fertig")
+    assert len(list(ordner.glob("*_bild_*.jpg"))) == 10
+
+
+@pytest.mark.parametrize("meldung", [
+    "Failed to resolve 'www.instagram.com' ([Errno 11001] getaddrinfo failed)",
+    "Failed to establish a new connection: [Errno 10051] Netzwerk nicht erreichbar",
+])
+def test_ohne_netz_kein_versuch(welt, meldung):
+    welt.fehler = RuntimeError(meldung)
+    welt.teile(REEL, "a.txt")
+    welt.teile(FOTO, "b.txt")
+    for _ in range(5):
+        welt.lauf()
+    zustand = zustand_von(welt)
+    assert len(welt.abrufe) == 5 and "gebremst_bis" not in zustand
+    assert [e["versuche"] for e in zustand["beitraege"].values()] == [0]
+    assert welt.ordner("unvollstaendig") == []
+    assert "keine Verbindung" in (welt.lokal / "protokoll.log").read_text(encoding="utf-8")
+    welt.fehler = None
+    welt.lauf()
+    assert len(welt.ordner("fertig")) == 2

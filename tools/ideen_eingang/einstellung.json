@@ -9,6 +9,5 @@
   "pause_sekunden": 60,
   "versuch_pausen_stunden": [0, 1, 24],
   "bremse_sperrzeit_stunden": 6,
-  "bremse_ohne_versuch_max": 3,
   "einzelbilder": 10
 }
