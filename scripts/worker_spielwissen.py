@@ -80,14 +80,15 @@ def fehler_kurz(fehler):
     # Closed vocabulary, not redaction of arbitrary machine/user names.
     for wort in ('unexpected error happened', 'command exited', 'no-result',
                  'version string not found', 'remote offline', 'offline',
+                 'command timed out', 'header not found or is empty',
                  'Zeitgrenze', 'Startfehler', 'ConnectionRefusedError',
                  'ConnectionError', 'TimeoutError', 'TimeoutExpired', 'HTTPError', 'OSError',
                  'FileNotFoundError', 'PermissionError'):
         if wort in text and not any(wort in t for t in teile):
             teile.append(wort)
-    status = re.search(r'\bHTTP(?:Error)?[ :]+([1-5]\d\d)\b', text, re.IGNORECASE)
+    status = re.search(r'\b(?:HTTP(?:Error)?[ :]+|(?:HTTPError|TemporaryError)\()([1-5]\d\d)\b', text, re.IGNORECASE)
     if status:
-        teile.append('HTTP ' + status[1])
+        teile.append('599: keine Antwort/Zeitgrenze' if status[1] == '599' else 'HTTP ' + status[1])
     rc = re.search(r'\bExit (-?\d+)\b', text)
     if rc:
         teile.append('Exit ' + rc[1])
@@ -254,7 +255,11 @@ def sammlung_lesen(root):
         text = pfad.read_text(encoding="utf-8-sig")
         matches = list(BLOCK.finditer(text))
         bloecke = [m[1] for m in matches]
-        starts = list(re.finditer(r"^```spielwissen[^\S\n]*$", text, re.MULTILINE))
+        starts = list(re.finditer(r"^[^\S\n]*`{3,}[^\n]*\bspielwissen\b[^\n]*$", text, re.MULTILINE | re.IGNORECASE))
+        for start in starts:
+            if not re.fullmatch(r"```spielwissen[^\S\n]*", start[0]):
+                zeile = text.count('\n', 0, start.start()) + 1
+                raise Abbruch(f"Sammlung {pfad.name}, Zeile {zeile}: nicht gelesener spielwissen-Block")
         geschlossen = {m.start(): m.end() for m in matches}
         for i, start in enumerate(starts):
             ende = starts[i + 1].start() if i + 1 < len(starts) else len(text)
@@ -322,9 +327,17 @@ def git_adresse_gueltig(url):
     return re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*", url) is not None
 
 
+def adresse_bereinigen(url):
+    """Only trailing prose punctuation; balanced URL parentheses stay intact."""
+    url = url.rstrip(';,.')
+    while url.endswith(')') and url.count(')') > url.count('('):
+        url = url[:-1].rstrip(';,.')
+    return url
+
+
 def quelle_ableiten(text):
     """Erste brauchbare Adresse; nackte GitHub-Repos erst nach allen anderen."""
-    urls = [teil.split()[0] for teil in text.split(" | ") if teil.split()]
+    urls = [adresse_bereinigen(teil.split()[0]) for teil in text.split(" | ") if teil.split()]
     wurzel = r"https://(?:github\.com|api\.github\.com/repos)/[^/]+/[^/?#]+/?$"
     urls = [u for u in urls if not re.fullmatch(wurzel, u)] + [u for u in urls if re.fullmatch(wurzel, u)]
     for u in urls:
@@ -371,7 +384,7 @@ def tag_form(e, n, tags, repo=None):
                 r'([^/]+/[^/?#]+)/releases/tags?/([^\s|?#]+)',
                 e['quelle']):
             if pfad.lower().removesuffix('.git') == repo_pfad:
-                links.append(unquote(t))
+                links.append(unquote(adresse_bereinigen(t)))
     passend = [t for t in links if t in kandidaten]
     if passend:
         pick = passend[0]
