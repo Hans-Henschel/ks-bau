@@ -26,13 +26,6 @@
         "bis": null
       },
       {
-        "id": "einstellung:autoCompactWindow",
-        "ist": "fehlt",
-        "grund": "Auf hans-mini nicht gesetzt (laut Uebergabe, hier nicht neu gemessen); RV-6 setzt die Zeile, bis dahin Abweichung.",
-        "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/4646#issuecomment-7791484735; Plan BAUPLAN_SYS-RECHNERVERBUND-01.md Karte RV-4 (c)",
-        "bis": "RV-6"
-      },
-      {
         "id": "ablage:worktrees",
         "ist": "scripts/raeum_orte.json:7 (O1) nennt fest D:/00_AI_Projekte/01_Bau_System/Bau_System.worktrees",
         "grund": "Lösch-Konfiguration der Räum-Orte (Halt 2, regel_raeum_orte), nicht in RV-3 geändert; die feste O1-Wurzel gilt nur fuer Hans02, nicht fuer den Ablage-Ort dieses Rechners. RV-4 fuehrt sie als Abweichung und stellt sie nicht um; die Umstellung liegt bei #4611 B'8.1.",

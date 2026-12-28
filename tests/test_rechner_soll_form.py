@@ -98,7 +98,8 @@ def test_pflichtzeilen_rv4_vorhanden():
     mini = {e["id"]: e for e in abw["rechner"]["hans-mini"]}
     for dienst in ("mcp:blender", "mcp:comfy-mcp", "mcp:higgsfield"):
         assert mini[dienst]["grund"] == "Orca ohne Anlege-Befehl, Hans-Entscheid 2026-12-18"
-    assert mini["einstellung:autoCompactWindow"]["bis"] == "RV-6"
+    # RV-6: die Einstellung ist auf hans-mini gesetzt (Ist 1000000 = Soll), der Abweichungs-Eintrag ist entfernt.
+    assert "einstellung:autoCompactWindow" not in mini
     assert mini["ablage:worktrees"]["quelle"].find("ABWEICHUNGEN_RV-3.md") >= 0
     assert "raeum_orte.json:7" in mini["ablage:worktrees"]["ist"]
     # RV-6: vier MCP-Abweichungen plus Node ueber fnm statt winget (probelauf_w2-5.md:33); keine Luecke ausgenommen.
