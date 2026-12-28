@@ -37,6 +37,10 @@ AUFGABE = "KS-Herzschlag-Anmeldung"
 SICHERUNG_ORDNER = "herzschlag_umstellung"
 SICHERUNG_NAME = "aufgabe_vorher.xml"
 VERMERK_NAME = "vorher_keine_aufgabe.txt"
+# Inhalt des Vermerks: nach bestaetigter Ersteinrichtung "eingerichtet" - dann ist eine spaeter
+# ausgeschaltete Aufgabe keine Ersteinrichtung mehr; der Rueckweg setzt ihn wieder zurueck.
+VERMERK_OFFEN = "vorher keine Aufgabe\n"
+VERMERK_EINGERICHTET = "vorher keine Aufgabe; eingerichtet\n"
 # 1200 s = PT20M | 20 s Sperre + 240 s Abruf + zweiter Abruf und Merge + bis 504 s anmelden laut
 # Doku = rund 764 s, Reserve BAUCH | so lange darf ein Lauf der neuen Aufgabe dauern; dieselbe Zahl
 # begrenzt das Warten auf eine laufende Aufgabe (deren eigene Grenze gilt, wenn sie kleiner ist).
@@ -75,6 +79,9 @@ FEHLER = (UmstellFehler, runner.RunnerFehler, hz.HerzschlagFehler, wurzeln.Wurze
           ValueError, subprocess.SubprocessError, ET.ParseError)
 # Strg+C wird wie ein Fehler behandelt: erst wieder in Ordnung bringen, dann melden.
 ABBRUECHE = FEHLER + (KeyboardInterrupt,)
+
+
+AUFRAEUMEN = "Raeume auf, bitte nicht erneut abbrechen (kann einige Sekunden dauern)."
 
 
 def _grund(exc):
@@ -184,6 +191,9 @@ class Aussen:
 
     def im_pfad(self, name):
         return shutil.which(name) is not None
+
+    def orca_weg(self):
+        return hz._orca_weg()
 
     def in_venv(self):
         return sys.prefix != sys.base_prefix
@@ -427,6 +437,9 @@ class Umstellung:
         self.vermerk = self.ordner / VERMERK_NAME
         self.schritt = "0 (Vorpruefung)"
         self.beendet = False  # True, sobald ein Prozess beendet wurde: ab dann gibt es kein Zurueck.
+        self.gestartet = False  # True, sobald die geschriebene Aufgabe eingeschaltet ist: ebenso.
+        self.abfrage_grund = None  # letzte gescheiterte Prozessabfrage beim Bestaetigen
+        self.unlesbar = []  # PIDs der Python-Prozesse ohne lesbare Befehlszeile
 
     # --- Aufgabe ---
 
@@ -509,14 +522,15 @@ class Umstellung:
     def _auffangen(self, exc, vorher, aktivieren, welche, erst=False):
         """Fehler nach dem Schreiben der Aufgabe. Ohne beendeten Prozess: Stand von vorher.
         Sonst wird die geschriebene Aufgabe `welche` aktiv, damit wieder ein Herzschlag startet."""
-        if self.beendet:
+        if self.beendet or self.gestartet:
+            print(AUFRAEUMEN, flush=True)
             try:
                 self._sch("/change", "/tn", AUFGABE, "/enable")
                 rest = "Aktiv ist jetzt %s; sie startet den Herzschlag beim naechsten Takt." % welche
-            except FEHLER as fehler:
+            except ABBRUECHE as fehler:
                 rest = ("ACHTUNG: %s ist nicht aktiv (%s), es laeuft kein Herzschlag. Von Hand in "
                         "einer PowerShell als Administrator:\nschtasks /change /tn %s /enable"
-                        % (welche, fehler, AUFGABE))
+                        % (welche, _grund(fehler), AUFGABE))
         elif erst or vorher is None:
             rest = ""  # Ersteinrichtung: derselbe Befehl bringt den Stand zu Ende
         else:
@@ -524,9 +538,14 @@ class Umstellung:
         return UmstellFehler(("%s\n%s" % (_grund(exc), rest)).strip())
 
     def _wiederherstellen(self, vorher, aktivieren):
+        print(AUFRAEUMEN, flush=True)
         if vorher is None:
             # Eine halb angelegte Aufgabe bleibt aus, sonst haelt der naechste Lauf sie fuer fertig.
-            rc, _, fehl = self.a.schtasks("/change", "/tn", AUFGABE, "/disable")
+            try:
+                rc, _, _ = self.a.schtasks("/change", "/tn", AUFGABE, "/disable")
+            except ABBRUECHE:
+                return ("Es gab vorher keine Aufgabe. Von Hand ausschalten: "
+                        "schtasks /change /tn %s /disable" % AUFGABE)
             return "Es gab vorher keine Aufgabe%s." % (
                 "; die neue bleibt ausgeschaltet" if rc == 0 else "")
         pfad = self.ordner / "aufgabe_wiederherstellen.xml"
@@ -537,7 +556,7 @@ class Umstellung:
             try:
                 jetzt = self.aufgabe()
                 unveraendert = jetzt is not None and _definition(_baum(jetzt)) == _definition(alt)
-            except FEHLER:
+            except ABBRUECHE:
                 # Nicht lesbar heisst nicht unveraendert: neu schreiben. Der Grund steht schon
                 # im Abbruch, der diese Wiederherstellung ausgeloest hat.
                 unveraendert = False
@@ -549,7 +568,7 @@ class Umstellung:
                     self._sch("/change", "/tn", AUFGABE, "/disable")
                 return "Die Aufgabe bleibt wie vorher ausgeschaltet."
             self._sch("/change", "/tn", AUFGABE, "/enable")
-        except FEHLER as exc:
+        except ABBRUECHE as exc:
             # Nach halbem Schreiben reicht /enable nicht: erst den alten Inhalt einspielen. Die
             # Sicherung, wenn sie genau dieser Stand ist, sonst die Datei des Stands von eben.
             if not (self.sicherung.exists() and self._lies_xml(self.sicherung) == vorher):
@@ -560,7 +579,7 @@ class Umstellung:
             if aktivieren:
                 befehle.append("schtasks /change /tn %s /enable" % AUFGABE)
             return ("ACHTUNG: %s ist nicht wiederhergestellt (%s). Von Hand in einer "
-                    "PowerShell als Administrator:\n%s\n" % (stand, exc, "\n".join(befehle)))
+                    "PowerShell als Administrator:\n%s\n" % (stand, _grund(exc), "\n".join(befehle)))
         return "%s ist wieder aktiv." % (stand[0].upper() + stand[1:])
 
     # --- Prozesse und Terminals ---
@@ -650,7 +669,14 @@ class Umstellung:
 
     def _bestaetigt(self, skript_ordner, seit):
         """Genau eine Schleife und ein Lauf aus `skript_ordner`, Lebenszeichen vom Lauf."""
-        dauer_prozesse = [z for z in self.herzschlag_prozesse()[0] if z[0] != "runner"]
+        try:
+            treffer, self.unlesbar = self.herzschlag_prozesse()
+        except (UmstellFehler, OSError, subprocess.SubprocessError) as exc:
+            # Unter Last kann eine einzelne Abfrage scheitern: noch nicht bestaetigt, erneut.
+            self.abfrage_grund = str(exc)
+            return False
+        self.abfrage_grund = None
+        dauer_prozesse = [z for z in treffer if z[0] != "runner"]
         if sorted(z[0] for z in dauer_prozesse) != ["lauf", "schleife"]:
             return False
         soll = self.a.aufgeloest(ntpath.join(str(skript_ordner), "herzschlag_dauer.py"))
@@ -665,7 +691,12 @@ class Umstellung:
         """True: bestaetigt. False: Wartegrenze abgelaufen (kein Fehler)."""
         self.schritt = "6 (neue Aufgabe starten)"
         seit = self.a.jetzt()
-        self._sch("/change", "/tn", AUFGABE, "/enable")
+        self.gestartet = True
+        try:
+            self._sch("/change", "/tn", AUFGABE, "/enable")
+        except UmstellFehler:
+            self.gestartet = False  # abgelehnt: die Aufgabe ist noch aus
+            raise
         self._sch("/run", "/tn", AUFGABE)
         frist = self.a.uhr() + START_GRENZE_S
         print("Warte, bis der Herzschlag laeuft (hoechstens %d Minuten)." % (START_GRENZE_S // 60))
@@ -690,7 +721,8 @@ class Umstellung:
                 # Ein schon bestaetigter Herzschlag gilt auch trotz Fehlerzeile.
                 if self._bestaetigt(skript_ordner, seit):
                     return True
-                if juengste["ereignis"] in fehler:
+                # Ohne gelungene Abfrage ist offen, ob er laeuft: weiter bis zur Grenze.
+                if juengste["ereignis"] in fehler and self.abfrage_grund is None:
                     raise UmstellFehler("Die Aufgabe meldet %s: %s"
                                         % (juengste["ereignis"],
                                            juengste.get("grund", "Herzschlag gesperrt")))
@@ -706,7 +738,8 @@ class Umstellung:
         if aktuell is None:
             return None, True
         erneut = (self.vermerk.exists() and not self.sicherung.exists()
-                  and not _aktiv(_baum(aktuell)))
+                  and not _aktiv(_baum(aktuell))
+                  and self.vermerk.read_text(encoding="utf-8") != VERMERK_EINGERICHTET)
         return aktuell, erneut
 
     def quelle(self, aktuell):
@@ -753,10 +786,11 @@ class Umstellung:
     def orca_pfad(self, quelle):
         if quelle is not None:
             return _orca_aus(_baum(quelle))
-        wurzel = self.a.env.get("LOCALAPPDATA")
-        if not wurzel:
-            raise UmstellFehler("LOCALAPPDATA ist nicht gesetzt")
-        return os.path.join(wurzel, "Programs", "orca", "resources", "bin", "orca.exe")
+        befehl = self.a.orca_weg()
+        if len(befehl) != 1 or not ntpath.isabs(befehl[0]):
+            raise UmstellFehler("Orca nicht gefunden (KS_ORCA_BIN, PATH, Standard-Installation): %r"
+                                % befehl)
+        return befehl[0]
 
     def vorpruefung(self, aktuell, erst):
         """[(Name, Grund oder None)] - aendert nichts."""
@@ -764,6 +798,15 @@ class Umstellung:
             rc, aus = self.a.git(self.klon, "symbolic-ref", "--short", "HEAD")
             if rc != 0 or aus != "main":
                 return "die Werkzeug-Kopie steht nicht auf main (%s)" % aus
+
+        def ks_bau():
+            # Kein fester Pfad (der Ort zieht mit #4611 um): Endung und Herkunft zaehlen.
+            endung = tuple(t.casefold() for t in self.klon.parts[-2:])
+            rc, adresse = self.a.git(self.klon, "remote", "get-url", "origin")
+            name = re.split(r"[/:\\]", adresse.rstrip("/"))[-1].removesuffix(".git")
+            if endung != wurzeln.KLON_PAAR or rc != 0 or name.casefold() != wurzeln.KLON_PAAR[0]:
+                return ("%s ist nicht der ks-bau-Klon; bitte den Befehl aus %s starten"
+                        % (self.klon, "\\".join(wurzeln.KLON_PAAR)))
 
         def klon_sauber():
             rc, aus = self.a.git(self.klon, "status", "--porcelain")
@@ -829,7 +872,8 @@ class Umstellung:
                 return "ohne Aufgabe laeuft schon ein Herzschlag-Prozess; bitte erst beenden"
 
         ergebnis = []
-        for name, pruefung in (("Zweig main", klon_main), ("Kopie sauber", klon_sauber),
+        for name, pruefung in (("ks-bau-Klon", ks_bau), ("Zweig main", klon_main),
+                               ("Kopie sauber", klon_sauber),
                                ("Sicherung lesbar", sicherung), ("Ort", ort), ("Orca", orca),
                                ("Argumente", argumente), ("GitHub", github),
                                ("Sperre frei", sperre), ("kein Herzschlag ohne Aufgabe", ohne_aufgabe),
@@ -868,7 +912,7 @@ class Umstellung:
         # dass es vorher keine Aufgabe gab (Wiederholen und --zurueck).
         if erst and not self.sicherung.exists():
             self.vermerk.parent.mkdir(parents=True, exist_ok=True)
-            self.vermerk.write_text("vorher keine Aufgabe\n", encoding="utf-8")
+            self.vermerk.write_text(VERMERK_OFFEN, encoding="utf-8")
         war_aktiv = aktuell is not None and _aktiv(_baum(aktuell))
         self._ersetzen(neu, aktuell, aktivieren=war_aktiv)
         try:
@@ -890,9 +934,24 @@ class Umstellung:
                                   "die neue Aufgabe aus %s" % self.klon, erst) from exc
         if not bestaetigt:
             print("Noch nicht bestaetigt, bitte spaeter mit --pruefen nachsehen.")
-            return 3
-        print("Fertig: genau ein Herzschlag aus der neuen Kopie, keiner aus der alten.")
+            return self._unbestaetigt()
+        if self.vermerk.exists() and not self.sicherung.exists():
+            self.vermerk.write_text(VERMERK_EINGERICHTET, encoding="utf-8")
+        self._fertig("Fertig: genau ein Herzschlag aus der neuen Kopie", ", keiner aus der alten.")
         return 0
+
+    def _unbestaetigt(self):
+        if self.abfrage_grund:
+            print("Letzte Prozessabfrage scheiterte: %s" % self.abfrage_grund)
+        print("Noch nicht bestaetigt, bitte spaeter mit --pruefen nachsehen.")
+        return 3
+
+    def _fertig(self, anfang, ende):
+        """Letzte Zeile; bei unlesbaren Prozessen wird nichts ueber alte Herzschlaege behauptet."""
+        if self.unlesbar:
+            ende = ("; %d Python-Prozess(e) nicht lesbar (PID %s), ob darunter ein weiterer "
+                    "Herzschlag ist, ist offen." % (len(self.unlesbar), ", ".join(map(str, self.unlesbar))))
+        print(anfang + ende)
 
     def _startpunkt(self):
         """Startpunkt auf jetzt minus Puffer; ein spaeterer Merkzettel bleibt (nie zurueck)."""
@@ -932,9 +991,9 @@ class Umstellung:
                                   "%s aus %s" % (welche, ordner)) from exc
         if not bestaetigt:
             print("Noch nicht bestaetigt, bitte spaeter mit --pruefen nachsehen.")
-            return 3
-        print("Zurueck: genau ein Herzschlag aus dem gesicherten Stand." if welche.startswith("der")
-              else "Zurueck: genau ein Herzschlag aus der alten Kopie.")
+            return self._unbestaetigt()
+        self._fertig("Zurueck: genau ein Herzschlag aus %s" % (
+            "dem gesicherten Stand" if welche.startswith("der") else "der alten Kopie"), ".")
         return 0
 
     def _alte_kopie_da(self, alt, ordner):
@@ -971,6 +1030,7 @@ class Umstellung:
             self.schritt = "5 (Terminals schliessen)"
             self.terminals_schliessen(orca_bin)
         except ABBRUECHE as exc:
+            print(AUFRAEUMEN, flush=True)
             frei = war_gesperrt or dauer.sperre_setzen(False)
             if aktuell is None:
                 rest = "Es gibt keine Aufgabe."
@@ -981,6 +1041,8 @@ class Umstellung:
             if not self.beendet:
                 rest = "Kein Prozess wurde beendet. " + rest
             raise UmstellFehler("%s\n%s" % (_grund(exc), rest)) from exc
+        # Der Rechner darf wieder neu eingerichtet werden.
+        self.vermerk.write_text(VERMERK_OFFEN, encoding="utf-8")
         print("Zurueck: Aufgabe ausgeschaltet, Herzschlag beendet und gesperrt.")
         return 0
 

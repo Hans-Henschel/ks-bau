@@ -169,6 +169,38 @@ def test_klon_kommt_aus_dem_skriptpfad(monkeypatch, tmp_path):
     assert klone == [str(tmp_path / "erfunden")]
 
 
+def test_kein_anmeldefenster_beim_abruf(monkeypatch, welt):
+    """Faengt: Git Credential Manager oeffnet je Takt ein Anmeldefenster."""
+    monkeypatch.setenv("GCM_INTERACTIVE", "vorher")
+    echt, gesehen = hn._warten, []
+
+    def warten(prozess, sekunden):
+        if "fetch" in prozess.args:
+            gesehen.append(os.environ.get("GCM_INTERACTIVE"))
+        return echt(prozess, sekunden)
+
+    monkeypatch.setattr(hn, "_warten", warten)
+    assert hn.nachziehen(str(welt)) == 0
+    assert gesehen == ["never"]
+
+
+def test_abruf_ohne_sperre_und_protokoll_nennt_den_eigenen_schritt(monkeypatch, tmp_path, welt):
+    """Faengt: haengender Abruf blockiert Landungen; fremder Nachzug als eigener protokolliert."""
+    echt = hn._warten
+
+    def warten(prozess, sekunden):
+        echt(prozess, sekunden)
+        if "fetch" in prozess.args:  # Waehrend des Abrufs zieht ein anderer nach.
+            with wm.MainTxnLock(str(welt), timeout=0):
+                git(welt, "merge", "-q", "--ff-only", "refs/remotes/origin/main")
+
+    monkeypatch.setattr(hn, "_warten", warten)
+    assert hn.nachziehen(str(welt)) == 0
+    ende = zeilen(tmp_path)[-1]
+    assert ende["ereignis"] == "nachzug_unveraendert", ende
+    assert ende["stand"] == git(welt, "rev-parse", "HEAD")
+
+
 # Ersatz fuer git: beim Abruf ein Enkel (wie git-remote-https), der haengen bleibt.
 FAKE_GIT = """import subprocess, sys, time
 from pathlib import Path
