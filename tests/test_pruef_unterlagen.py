@@ -730,7 +730,8 @@ def test_bericht_rolle_im_auftrag(werk_mit_test, tmp_path, monkeypatch, rolle, t
 
 def test_commit_kodierung_und_strenger_pfadfehler(werk, tmp_path, monkeypatch, capsys):
     # Nachbar test_ersetzte_zeichen_werden_genannt: nur Inhalts-Ersatz;
-    # hier Log-Kodierung und strenge Inventar-Grenze.
+    # hier Log-Kodierung und verlustfreies Inventar trotz fremder Pfad-Bytes.
+    # Geaenderter Vertrag: solche Pfade melden statt das Audit abzubrechen.
     import pruef_unterlagen as pu
     commit(werk, {"scripts/code.py": "CODE\n"})
     git(werk, "commit", "--allow-empty", "-m", "Prüfer")
@@ -747,15 +748,41 @@ def test_commit_kodierung_und_strenger_pfadfehler(werk, tmp_path, monkeypatch, c
             # OS-Grenze: ungueltige Pfad-Bytes, kein Leser-Thread im Kindprozess.
             if kwargs.get("text"):
                 raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "Pfad")
-            return subprocess.CompletedProcess(argv, 0, b"\xff", b"")
+            # Zwei verschiedene Namen duerfen durch Ersatzzeichen nicht
+            # zusammenfallen; einer bleibt als neue Testdatei erkennbar.
+            roh = (b":000000 100644 0000000 1234567 A\0tests/test_\xff.py\0"
+                   b":000000 100644 0000000 1234567 A\0tests/test_\xfe.py\0"
+                   b"1\t0\ttests/test_\xff.py\0"
+                   b"1\t0\ttests/test_\xfe.py\0")
+            return subprocess.CompletedProcess(argv, 0, roh, b"")
         return echt_run(argv, **{k: v for k, v in kwargs.items() if k != "creationflags"},
                         creationflags=flags_verborgen(kwargs.get("creationflags", 0)))
 
     monkeypatch.setattr(subprocess, "run", run)
+    out = tmp_path / "out.md"
     assert pu.main(["--prompt-file", str(prompt), "--wurzel", str(werk),
-                    "--out", str(tmp_path / "out.md")]) == 1
+                    "--out", str(out)]) == 0
+    text = out.read_text(encoding="utf-8")
+    assert "UTF-8-Dekodierung Inventar: 2 Namen mit ersetzten Zeichen." in text
+    assert "PRUEFBLOCKADE" in text
+    inventar = pu._aenderungen(werk, "origin/main...HEAD")
+    assert inventar[0].nachher == "tests/test_\udcff.py"
+    assert inventar[1].nachher == "tests/test_\udcfe.py"
+    # Surrogate aus zugeliefertem Bericht ebenfalls an der Ausgabegrenze
+    # sichtbar machen: Graph-Tempdatei, CLI-Datei und cp1252-Konsole.
+    bericht = "--- Modell-Bericht (fixture) ---\nPfad tests/test_\udcff.py"
+    pfad = pu.auftrag_mit_diff(str(prompt), str(werk), bau_bericht=bericht)
+    assert "tests/test_\\udcff.py" in Path(pfad).read_text(encoding="utf-8")
+    import io
+    puffer = io.BytesIO()
+    konsole = io.TextIOWrapper(puffer, encoding="cp1252")
+    with monkeypatch.context() as m:
+        m.setattr(pu.sys, "stderr", konsole)
+        pu._stderr(bericht)
+    konsole.flush()
+    assert b"tests/test_\\udcff.py" in puffer.getvalue()
     err = capsys.readouterr().err
-    assert "UTF-8" in err and "Traceback" not in err
+    assert "Traceback" not in err
 
 
 @pytest.mark.parametrize("hand", [False, True])

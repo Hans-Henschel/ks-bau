@@ -162,7 +162,8 @@ class Aenderung:
 def _aenderungen(wurzel, bereich) -> list[Aenderung]:
     """Ein --numstat-Lauf mit --raw, beide NUL-separiert (auch Rename/Binaer)."""
     teile = _git(wurzel, *GIT_DIFF_CONFIG, "diff", *GIT_DIFF_OPTIONEN,
-                 "--raw", "--numstat", "-z", bereich).split("\0")
+                 "--raw", "--numstat", "-z", bereich,
+                 errors="surrogateescape").split("\0")
     i, raw = 0, []
     while teile[i].startswith(":"):
         art = teile[i].rsplit(" ", 1)[1]
@@ -382,6 +383,13 @@ def auftrag_text(prompt_file: str, wurzel: str, beispiele_text: str = "",
                 "Weitere Bau-Ausgaben mit Fundort.\n\n"
                 "## Commits im geprueften Bereich\n\n" +
                 (commits if commits.strip() else "Keine Commits im Bereich.\n"))
+    # Byte-Identitaet bleibt im Inventar erhalten (auch beim Rename).
+    # Jeden betroffenen Namen einmal zaehlen, nicht raw/numstat doppelt.
+    fremde_namen = {name for a in inventar for name in (a.vorher, a.nachher)
+                    if any("\udc80" <= zeichen <= "\udcff" for zeichen in name)}
+    if fremde_namen:
+        auftrag += (f"\nUTF-8-Dekodierung Inventar: {len(fremde_namen)} Namen "
+                    "mit ersetzten Zeichen.\n")
     if diff_ersetzungen[0]:
         befehl = shlex.join(["git", "-C", wurzel, *diff_befehl])
         auftrag += (f"\nUTF-8-Dekodierung Diff: {diff_ersetzungen[0]} ersetzte Stellen."
@@ -392,7 +400,9 @@ def auftrag_text(prompt_file: str, wurzel: str, beispiele_text: str = "",
     for block in (beispiele_text, rueckverfolgung_text):
         if block:
             auftrag += "\n\n" + block + "\n"
-    return auftrag
+    # Ausgabegrenze fuer Graph-Datei, Hand-Audit und Konsole: Surrogate aus
+    # fremden Dateinamen/Berichten sichtbar escapen, gueltiges UTF-8 erhalten.
+    return auftrag.encode("utf-8", errors="backslashreplace").decode("utf-8")
 
 
 def auftrag_mit_diff(prompt_file: str, wurzel: str, beispiele_text: str = "",

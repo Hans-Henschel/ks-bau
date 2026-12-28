@@ -413,8 +413,9 @@ def test_kurzer_erfolgsbericht_wird_abgelegt(tmp_path, monkeypatch, capsys,
         assert "Volltext:" not in err
 
 
+@pytest.mark.parametrize("weg", ["direkt", "modellwahl"])
 @pytest.mark.parametrize("art", ["erfolg", "adapter", "modell", "envelope", "meldung", "secret", "leer", "schreibfehler"])
-def test_quittung_nennt_die_ausgabedatei(tmp_path, monkeypatch, art):
+def test_quittung_nennt_die_ausgabedatei(tmp_path, monkeypatch, art, weg):
     # Nachbar test_kurzer_erfolgsbericht_wird_abgelegt prueft keine JSONL-Zuordnung.
     import json
     import subprocess
@@ -443,8 +444,20 @@ def test_quittung_nennt_die_ausgabedatei(tmp_path, monkeypatch, art):
     # Ein alter args-Wert darf keinen Lauf ohne Ausgabe entwarnen.
     args._bericht_ausgabe = tmp_path / "ALT.txt"
     args._bericht_pfade, args._bericht_quittung = [], False
-    rc = build._cmd_build_inner(args, "auftrag", tmp_path, "W", "S", None)
-    build._schreibe_bau_bericht(args, rc)
+    if weg == "modellwahl":
+        # Echter cmd_build-/Kopierweg; nur Modellprozess und dessen Auswahl
+        # sind ersetzt, Vorlauf, Bericht-Sicherung und Quittung bleiben echt.
+        monkeypatch.setenv("KS_FAKE_CLI", "1")
+        monkeypatch.setattr(build, "_waehle_bau_modell", lambda **kw: ("opencode", "m/x"))
+        monkeypatch.setattr(build, "_bau_karte", lambda: {
+            ("opencode", "m/x"): {"freigabe": frozenset({"bau"})}})
+        args.modellwahl = "bauer"
+        args.task_file = str(tmp_path / "auftrag.txt")
+        Path(args.task_file).write_text("auftrag", encoding="utf-8")
+        rc = build.cmd_build(args)
+    else:
+        rc = build._cmd_build_inner(args, "auftrag", tmp_path, "W", "S", None)
+        build._schreibe_bau_bericht(args, rc)
     quittung = json.loads((tmp_path / "_runtime/bau_berichte/W.jsonl").read_text(encoding="utf-8"))
     assert "ausgabe" in quittung
     if art in ("secret", "leer", "schreibfehler"):

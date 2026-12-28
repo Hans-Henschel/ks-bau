@@ -2188,7 +2188,7 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
                 vorgaenger=copy.copy(vorgaenger), kontext=kontext)
         finally:
             if bericht_args is not None:
-                for name in ("_bericht_pfade", "_bericht_quittung"):
+                for name in ("_bericht_pfade", "_bericht_quittung", "_bericht_ausgabe"):
                     if hasattr(args, name):
                         setattr(bericht_args, name, getattr(args, name))
         if ergebnis != EX_KONTINGENT:
