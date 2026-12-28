@@ -65,7 +65,10 @@ def test_beispiel_7_fremder_dach_ordner_ohne_ticketnummer(tmp_path):
 def test_beispiel_8_rest_im_code_nur_pruef_runden():
     treffer = _git_grep(["-n"], ["scripts", ".opencode", "docs/tech"])
     assert len(treffer) == 1, treffer
-    assert treffer[0].startswith("scripts/pruef_runden.py:87:")
+    # W13 E8a (#5171): Inhalt statt Zeilennummer, neue Zeilen darueber verschieben den Kommentar.
+    pfad, _zeile, text = treffer[0].split(":", 2)
+    assert pfad == "scripts/pruef_runden.py", treffer
+    assert text.strip() == "# GRAPH-PFLEGE FGH, HELFER-FREIGABE, " + PRODUKT.upper() + "-AQ W6REST.", treffer
 
 
 def test_beispiel_10_heim_bleibt_fremdes_home_wird_ersetzt(monkeypatch, tmp_path):
