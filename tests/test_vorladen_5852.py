@@ -21,12 +21,17 @@ import traceback
 
 import pytest
 
+ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+
+from scripts.start_hilfe import verborgen_kwargs
+
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter="Erstimporte und der echte conftest-Start brauchen frische Kindprozesse ohne Modulcache",
     zustaendig="#5852",
 )
 
-ROOT = Path(__file__).resolve().parents[1]
 # Keine allgemeinen Importfehler ausnehmen: nur diese nicht eigenstaendig
 # ladbaren Vorlagen/Adapter, mit dem heute belegten Grund.
 LADE_AUSNAHMEN = {
@@ -128,8 +133,6 @@ def _waechter(zusatz=None):
 
 
 def _kind(zusatz=None):
-    from scripts.start_hilfe import verborgen_kwargs
-
     # Ohne Timeout: der Auftrag verlangt Lebenszeichen statt stiller Limits.
     args = [sys.executable, str(Path(__file__).resolve()), "--waechter"]
     if zusatz is not None:
@@ -171,8 +174,6 @@ def test_waechter_meldet_ein_neues_modul(tmp_path, abfrage):
 
 
 def test_conftest_laedt_im_repo_vor():
-    from scripts.start_hilfe import verborgen_kwargs
-
     # V1: Nur ein frischer Interpreter kann den echten Erstimport belegen.
     code = """
 import runpy
