@@ -89,6 +89,7 @@ def test_routinen_nach_rollen_verteilt():
     assert {z["id"] for z in soll["schichten"]["verbund"]["programme"]} == {
         "programm:StablyAI.Orca", "programm:Tailscale.Tailscale", "programm:OpenJS.NodeJS.LTS",
         "befehl:codex", "befehl:opencode", "befehl:pi", "befehl:cswap", "befehl:pwsh",
+        "pypaket:requirements-worker.txt",
     }
     for name in soll["rechner"]:
         ids = [z["id"] for z in kar.soll_zeilen(soll, name) if z["id"].startswith("routine:")]

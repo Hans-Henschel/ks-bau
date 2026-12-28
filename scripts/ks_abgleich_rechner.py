@@ -515,7 +515,8 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
     return p.returncode, roh[0].decode("utf-8", "replace")
 
 
-# Ist-Sammler fuer sieben Soll-Arten (Programme, Befehle, Aufgaben, Einstellung, Ablage-Ort, Pfade, Anmeldungen fuer sieben Programme).
+# Ist-Sammler fuer acht Soll-Arten (Programme, Befehle, Aufgaben, Einstellung, Ablage-Ort, Pfade, Anmeldungen fuer
+# sieben Programme, Pakete).
 #
 # Laien-Ebene: Fragt den Rechner, auf dem er laeuft, was dort wirklich da ist, und schreibt nur auf, was er
 # sieht; er urteilt nicht.
@@ -524,8 +525,15 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # nie Namen dieser Datei ausser `verborgen_kwargs`, `_kind` und den HINWEIS-Konstanten, die sammler_quelltext() vor die
 # Funktion setzt.
 # `fragen` kommt vom Aufrufer (`fragen_aus_soll()`): programme [ID], befehle [Name], aufgaben [Name],
-# pfade [{id, art, pfad}], einstellungen [{id, ort, schluessel}], ablage (bool), anmeldung [Programm-Name].
+# pfade [{id, art, pfad}], einstellungen [{id, ort, schluessel}], ablage (bool), anmeldung [Programm-Name],
+# pakete [{id, pakete: [{name, pin}]}] (RV-6-W2 E4; fehlt der Schluessel, wird keine Paket-Zeile gemessen).
 # Befehle: `shutil.which(name)` (Standardbibliothek, kein Unterprozess) ergibt "vorhanden" oder "fehlt".
+# Pakete (RV-6-W2 E4): erst die Interpreter-Pruefung (`shutil.which("python")`; leer oder nach normcase(realpath())
+# eine andere Datei als `sys.executable`: nicht messbar mit festem Hinweis), dann je Paket
+# `importlib.metadata.version()` (Standardbibliothek, kein Unterprozess). Ist "vorhanden" oder "fehlt: a, b;
+# anders: c 1.2, d" (erst fehlt, dann anders, je in Frage-Reihenfolge; eine Version erscheint nur, wenn sie aus
+# [0-9A-Za-z.+!-] besteht). "Paket nicht gefunden" heisst fehlt; jeder andere Fehler und eine Version, die kein Text
+# ist, machen die Zeile nicht messbar, nur mit dem Typnamen. Ein Fehler bleibt auf diese Zeile begrenzt.
 # Pfad `pfad:otelcol` (Frage mit soll_aus = scripts/otel_collector.py:_exe): `otel_collector` aus dem Klon importieren,
 # `_exe()` rufen, Pfad mit `os.stat` pruefen; fehlt `config/otel_collector.yaml` im Klon, wird ohne Import nicht messbar
 # gemeldet. Fuer den Import steht `KS_MAIN_ROOT` auf dem Klon und wird danach exakt wiederhergestellt (vorheriger Wert,
@@ -606,6 +614,52 @@ def sammle(fragen, wurzel=None):
             zeile(zid, None, "Befehl nicht pruefbar (%s)" % type(exc).__name__)
             continue
         zeile(zid, "fehlt" if gefunden is None else "vorhanden")
+
+    pakete = fragen.get("pakete", [])
+    if pakete:
+        import importlib.metadata  # Standardbibliothek, kein Unterprozess
+        import re
+    for f in pakete:
+        zid = f["id"]
+        schritt("Pakete " + zid)
+        try:
+            im_path = shutil.which("python")
+        except (OSError, ValueError) as exc:
+            zeile(zid, None, "Interpreter nicht pruefbar (%s)" % type(exc).__name__)
+            continue
+        if im_path is None or (os.path.normcase(os.path.realpath(im_path))
+                               != os.path.normcase(os.path.realpath(sys.executable))):
+            zeile(zid, None, "laufender Interpreter ist nicht das python im PATH")
+            continue
+        fehlt, anders, fehler = [], [], None
+        for paket in f["pakete"]:
+            name, pin = paket["name"], paket.get("pin")
+            try:
+                version = importlib.metadata.version(name)
+            except importlib.metadata.PackageNotFoundError:
+                fehlt.append(name)
+                continue
+            except (Exception, SystemExit) as exc:  # Abfrage-Grenze: nur diese Zeile, nur der Typname
+                fehler = "Paketabfrage nicht messbar (%s)" % type(exc).__name__
+                break
+            if not isinstance(version, str):
+                fehler = "Paketabfrage nicht messbar (%s)" % type(version).__name__
+                break
+            if pin is None or version == pin:
+                continue
+            anders.append("%s %s" % (name, version) if re.fullmatch(r"[0-9A-Za-z.+!-]+", version) else name)
+        if fehler is not None:
+            zeile(zid, None, fehler)
+            continue
+        if not fehlt and not anders:
+            zeile(zid, "vorhanden")
+            continue
+        teile = []
+        if fehlt:
+            teile.append("fehlt: " + ", ".join(fehlt))
+        if anders:
+            teile.append("anders: " + ", ".join(anders))
+        zeile(zid, "; ".join(teile))
 
     aufgaben = list(fragen["aufgaben"])
     if aufgaben:
@@ -839,17 +893,47 @@ def sammler_quelltext(fragen):
             + " + _json.dumps(sammle(" + repr(fragen) + "), ensure_ascii=True))\n")
 
 
+def _pakete_aus_datei(ordner: Path, dateiname: str):
+    """Paket-Liste aus requirements-*.txt im Wurzelordner (RV-6-W2 E4): Rueckgabe (Liste [{name, pin}], None) oder
+    (None, fester Hinweis ohne Datei-Inhalt). Nur ganze Kommentarzeilen und Leerzeilen; jede Paketzeile heisst
+    `name` oder `name==version`, alles andere ist fremde Form."""
+    if "/" in dateiname or "\\" in dateiname or not REQUIREMENTS_MUSTER.match(dateiname):
+        return None, "Dateiname nicht requirements-*.txt im Wurzelordner"
+    try:
+        text = (Path(ordner) / dateiname).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None, "Anforderungs-Datei fehlt"
+    except (OSError, UnicodeError) as exc:  # Lesegrenze: nur der Typname, nie der Datei-Inhalt
+        return None, "Anforderungs-Datei nicht lesbar (%s)" % type(exc).__name__
+    pakete = []
+    for zeile in text.splitlines():
+        roh = zeile.strip()
+        if not roh or roh.startswith("#"):
+            continue
+        treffer = REQUIREMENTS_ZEILE.match(roh)
+        if treffer is None:
+            return None, "Anforderungs-Datei hat fremde Form"
+        pakete.append({"name": treffer.group(1), "pin": treffer.group(2)})
+    if not pakete:
+        return None, "Anforderungs-Datei ohne Paket-Zeile"
+    return pakete, None
+
+
 def fragen_aus_soll(soll, rechner, rechner_pfad=RECHNER_DATEI, rechner_daten=None):
-    """Fragen fuer sammle() aus den Soll-Zeilen eines Rechners (sieben Arten; MCP fragt der Aufrufer zentral).
+    """Fragen fuer sammle() aus den Soll-Zeilen eines Rechners (acht Arten; MCP fragt der Aufrufer zentral).
 
     Rueckgabe (fragen, vorab): vorab = {id: Hinweis} fuer Zeilen, zu denen keine Frage formulierbar ist
     (kein Soll-Pfad, kein Ort, unbekannte Art); sie werden in ist_lokal() zu "nicht messbar".
     `soll_aus` einer Pfad-Zeile wird ueber config/rechner.json aufgeloest (Lader-Weg); `rechner_daten` (ein vom Lader
     gemerktes _RechnerDaten) ersetzt `rechner_pfad`, damit abgleich() die Datei nicht noch einmal liest.
     Der zweite Wert scripts/otel_collector.py:_exe braucht keinen Rechner und bekommt in fragen["pfade"] einen
-    Eintrag mit Anzeigetext scripts/otel_collector.py:_exe() und dem Merkmal soll_aus."""
+    Eintrag mit Anzeigetext scripts/otel_collector.py:_exe() und dem Merkmal soll_aus.
+    Die Art `pypaket:<datei>` liest die Datei beim Aufruf aus WURZEL (`requirements-*.txt` im Wurzelordner, nur `name`
+    oder `name==version`, ganze Kommentarzeilen und Leerzeilen) und legt in fragen["pakete"] einen Eintrag
+    {id, pakete: [{name, pin}]} an; falscher Name, fehlende oder unlesbare Datei, fremde Form und eine Datei ohne
+    Paket-Zeile ergeben vorab[zid] mit festem Text ohne Datei-Inhalt."""
     fragen = {"programme": [], "befehle": [], "aufgaben": [], "pfade": [], "einstellungen": [], "ablage": False,
-              "anmeldung": []}
+              "anmeldung": [], "pakete": []}
     vorab: dict = {}
     rd = _RechnerDaten(rechner_pfad, []) if rechner_daten is None else rechner_daten
     for z in soll_zeilen(soll, rechner):
@@ -896,6 +980,12 @@ def fragen_aus_soll(soll, rechner, rechner_pfad=RECHNER_DATEI, rechner_daten=Non
                     fragen["anmeldung"].append(name)
             else:
                 vorab[zid] = HINWEIS_PROGRAMM_UNBEKANNT
+        elif art == "pypaket":
+            pakete, hinweis = _pakete_aus_datei(WURZEL, name)
+            if hinweis is not None:
+                vorab[zid] = hinweis
+            elif pakete is not None:
+                fragen["pakete"].append({"id": zid, "pakete": pakete})
         elif art != "mcp":
             vorab[zid] = "Soll-Art unbekannt"
     return fragen, vorab
@@ -1022,12 +1112,13 @@ def _ist_zeilen(zeilen, vorab, namen, mcp_hinweis, roh, ohne_roh, nicht_erreichb
 
 
 def ist_lokal(soll, rechner, rechner_pfad=RECHNER_DATEI, orca_befehl=None, wurzel=None, rechner_daten=None):
-    """Ist-Stand dieses Rechners zu jeder Soll-Zeile von `rechner` (acht Soll-Arten), nur lesend.
+    """Ist-Stand dieses Rechners zu jeder Soll-Zeile von `rechner` (neun Soll-Arten), nur lesend.
 
     Laien-Ebene: Schaut nach, was auf diesem Rechner wirklich da ist, ohne zu bewerten.
     Technik, Ergebnisform (W2-3 und W2-4 setzen darauf auf): Liste in der Reihenfolge von soll_zeilen(), je Soll-Zeile
     genau ein Eintrag {"id", "ist", "lage", "hinweis"}. lage "gemessen": ist ist der gemessene Wert (Programme,
-    Befehle, Aufgaben, MCP: "vorhanden" | "fehlt"; Pfade: "vorhanden" | "fehlt" | "ist datei" | "ist ordner"; Einstellung:
+    Befehle, Aufgaben, MCP: "vorhanden" | "fehlt"; Pakete (RV-6-W2 E4): "vorhanden" | "fehlt: ...; anders: ...";
+    Pfade: "vorhanden" | "fehlt" | "ist datei" | "ist ordner"; Einstellung:
     die Zahl aus CLAUDE_CODE_AUTO_COMPACT_WINDOW oder der unveraenderte Datei-Wert (int, Text, bool), sonst "fehlt"; Ablage-Ort: Pfad mit Schraegstrichen; Anmeldung (anmeldung:<Programm>): "vorhanden" | "Anmeldung offen").
     lage "nicht_messbar": ist None, hinweis nennt die Ursache (nie Fremdinhalt); nie "fehlt", nie "gleich".
     Das Soll wird nicht gelesen oder verglichen; ein Soll-Wert null aendert die Messung nicht.
@@ -1062,6 +1153,9 @@ HINWEIS_NICHT_STARTBAR = "Programm nicht startbar"
 HINWEIS_ANTWORT_UNPASSEND = "Antwort passt nicht"
 HINWEIS_PROGRAMM_UNBEKANNT = "Anmelde-Programm unbekannt"
 ANMELDE_PROGRAMME = ("gh", "claude", "codex", "opencode", "pi", "agy", "tailscale")
+# RV-6-W2 E4: Anforderungs-Dateien im Wurzelordner und erlaubte Form ihrer Zeilen (Paketname oder Paketname==Version).
+REQUIREMENTS_MUSTER = re.compile(r"^requirements-[A-Za-z0-9._-]+\.txt$")
+REQUIREMENTS_ZEILE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:==([A-Za-z0-9.+!-]+))?$")
 SATZ_VORHANDEN = "vorhanden = Zugang liegt da, Gültigkeit nicht geprüft"
 ZEILE_NICHT_GEMESSEN = "Nicht gemessen, von Hand prüfen: Runner-Anmeldung, claude-swap (Installation und Konten), Anmeldungen in Orca-Profilen, weitere pi-Anbieter, Berechtigungen"
 ERHOBEN, NICHT_ERREICHBAR, NICHT_MESSBAR = "erhoben", "nicht_erreichbar", "nicht_messbar"
