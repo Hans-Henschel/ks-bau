@@ -15,6 +15,10 @@ _PAARE = (
     "bench_live_record", "bench_live_replay_validator", "bench_live_plan_import",
     "pruefer_messung", "worker_tafel", "worker_systemzustand",
     "worker_automationen", "worker_newsfeed", "worker_pakete", "worker_regeln",
+    # #5852, Lauf 52366406560 Teil 7: _RECHNER = lade_rechner() liest beim
+    # Erstimport config/rechner.json; sonst zaehlt ein erster Vergleichstest
+    # dieses Laden als zweiten Zugriff mit. Beide Importnamen vor Test-Sperren.
+    "runner_namen",
 )
 # gobias/pruefreihe2 werden auch von pruefer_messung und Bestandstests als
 # bench.… geladen; tempo_lauf hat dagegen nur scripts.bench.…-Konsumenten.
