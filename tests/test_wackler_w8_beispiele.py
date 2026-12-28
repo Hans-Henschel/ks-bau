@@ -30,6 +30,7 @@ from pathlib import Path
 
 import pytest
 
+from _lebenszeichen_uhr import LebenszeichenUhr
 from scripts.start_hilfe import verborgen_kwargs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +50,8 @@ pytestmark = pytest.mark.schwer(
 )
 
 CONFTEST = '''# Wegwerf-Infrastruktur W8: Zähler außerhalb des Klons steuert Rot/Grün je Lauf.
+# #5577: lebendig/still warten auf die Freigabe-Datei der Testuhr (H2: kurz neu lesen,
+# 60 s Deckel als reiner Haengerschutz, Ende mit klarer Ausnahme).
 import os
 import time
 from pathlib import Path
@@ -57,9 +60,16 @@ import pytest
 
 ZAEHLER = Path({zaehler!r})
 LOG = Path({log!r})
+FREIGABE = Path({freigabe!r})
 MUSTER = {muster!r}
 MODUS = {modus!r}
-DAUER = {dauer!r}
+TAKT = 0.05
+DECKEL = 60.0
+
+
+def _haenger(was):
+    raise AssertionError(
+        f"{{was}}: Freigabe-Datei {{FREIGABE}} nach {{DECKEL}} s nicht erschienen")
 
 
 @pytest.fixture
@@ -71,13 +81,19 @@ def wechsel(request, capsys):
     if MODUS == "absturz":
         os._exit(7)
     if MODUS == "still":
-        time.sleep(DAUER)
+        ende = time.monotonic() + DECKEL
+        while not FREIGABE.exists():
+            if time.monotonic() >= ende:
+                _haenger("still")
+            time.sleep(TAKT)
     if MODUS == "lebendig":
-        ende = time.monotonic() + DAUER
+        ende = time.monotonic() + DECKEL
         with capsys.disabled():
-            while time.monotonic() < ende:
+            while not FREIGABE.exists():
+                if time.monotonic() >= ende:
+                    _haenger("lebendig")
                 print("lebenszeichen", flush=True)
-                time.sleep(0.2)
+                time.sleep(TAKT)
     return MUSTER[min(n, len(MUSTER) - 1)]
 '''
 
@@ -184,17 +200,19 @@ def q(monkeypatch):
 class Welt:
     """Wegwerf-Repo mit lokalem Bare-Ursprung; der Prüfzweig ändert nur `scripts/b.py` (S1a: unberührt)."""
 
-    def __init__(self, tmp_path, q, monkeypatch, *, muster="RG", modus="", dauer=0.0, test=TEST_STANDARD,
+    def __init__(self, tmp_path, q, monkeypatch, *, muster="RG", modus="", test=TEST_STANDARD,
                  aenderung=None, liste=ALT):
         self.tmp, self.q, self.mp = tmp_path, q, monkeypatch
         self.root = tmp_path / "zweig"
         self.zaehler = tmp_path / "zaehler.txt"
         self.log = tmp_path / "laeufe.log"
+        self.freigabe = tmp_path / "freigabe.txt"
         self.root.mkdir()
         dateien = {
             "scripts/__init__.py": "", "tests/__init__.py": "",
             "tests/conftest.py": CONFTEST.format(zaehler=str(self.zaehler), log=str(self.log),
-                                                 muster=muster, modus=modus, dauer=float(dauer)),
+                                                 freigabe=str(self.freigabe),
+                                                 muster=muster, modus=modus),
             "scripts/b.py": "X = 1\n", "scripts/c.py": "X = 1\n",
             "tests/test_a.py": test,
             "tests/test_alt_eins.py": "def test_alt(): assert True\n",
@@ -528,12 +546,30 @@ def test_beispiel_6_mehrere_kennungen_oder_datei_ohne_teststart(welt, capsys, ke
 # --- Beispiel 7 ---------------------------------------------------------------------------------------------
 def test_beispiel_7_laufende_ausgabe_verlaengert_den_lauf(welt, capsys, monkeypatch):
     """Ein Test mit laufender echter Ausgabe über die Lebenszeichen-Grenze hinaus läuft weiter."""
-    w = welt(muster="RG", modus="lebendig", dauer=3.0)
+    w = welt(muster="RG", modus="lebendig")
     neustart_bekannt(w.q, capsys)
-    monkeypatch.setattr(w.q, "MAIN_LAUF_LEBENSZEICHEN_SECONDS", 1)
+    # #5577: Vor dem fertigen Zaehler und Log steht die Uhr trotz Startausgabe.
+    # Je Lauf neue Runde: Nur gemessene Testkoerper-Ausgabe darf ihn freigeben.
+    uhr = LebenszeichenUhr(
+        w.q, monkeypatch, freigabe=w.freigabe,
+        begonnen=lambda: bool(w.pytest_laeufe) and len(w.log_zeilen()) >= len(w.pytest_laeufe),
+    )
+    uhr.neue_runde()
+    staende = []
+
+    def je_lauf(nr, ergebnis):
+        assert ergebnis[1].count("lebenszeichen") >= 3, ergebnis[1]
+        assert w.freigabe.exists(), "Ueberwachung hat > 3 G gemessen"
+        staende.append(uhr.stand)
+        if nr == 1:
+            uhr.neue_runde()
+        return ergebnis
+
+    w.nach_pytest = je_lauf
     assert w.cli() == 0, ausgabe(capsys)
     assert w.laeufe() == 2 and len(w.pytest_laeufe) == 2
     assert len(w.neue_zeilen()) == 1
+    assert len(staende) == 2 and all(s > uhr.grenze for s in staende), staende
     w.aufgeraeumt()
 
 
@@ -541,10 +577,15 @@ def test_beispiel_7_laufende_ausgabe_verlaengert_den_lauf(welt, capsys, monkeypa
 def test_beispiel_7_kein_lebenszeichen_absturz_unlesbar_fetch_ohne_eintrag(welt, capsys, monkeypatch, fall):
     """Ausbleibende Lebenszeichen, Absturz oder unvollständig lesbares Ergebnis: Ende ohne Eintrag mit
     nachprüfbarem Grund, eigene Kopie aufgeräumt; gescheitertes fetch: „main-Lauf nicht möglich“, Exit 2."""
-    w = welt(muster="RG", modus={"still": "still", "absturz": "absturz"}.get(fall, ""), dauer=4.0)
+    w = welt(muster="RG", modus={"still": "still", "absturz": "absturz"}.get(fall, ""))
     neustart_bekannt(w.q, capsys)
     if fall == "still":
-        monkeypatch.setattr(w.q, "MAIN_LAUF_LEBENSZEICHEN_SECONDS", 1)
+        # #5577: Nur der Ueberwachungs-Takt bewegt die Uhr nach fertigem Log;
+        # den Zaehler waehrend des Schreibens nie lesen (halb geschriebene Datei).
+        LebenszeichenUhr(
+            w.q, monkeypatch, freigabe=w.freigabe, stille=True,
+            begonnen=lambda: bool(w.pytest_laeufe) and len(w.log_zeilen()) >= len(w.pytest_laeufe),
+        )
     if fall == "unlesbar":
         w.nach_pytest = lambda nr, erg: (erg[0], erg[1], "<testsuites><testsuite name=")
     if fall == "fetch":
@@ -556,6 +597,9 @@ def test_beispiel_7_kein_lebenszeichen_absturz_unlesbar_fetch_ohne_eintrag(welt,
     if fall == "still":
         # Nachprüfbar heißt: der Grund nennt den Abbruch, nicht nur die Folge „JUnit fehlt“.
         assert re.search(r"Lebenszeichen|ohne Ausgabe|abgebrochen", text, re.I), text
+        # #5577: abgebrochen wurde im stillen Testkoerper kurz nach der Grenze, nicht im Start.
+        assert w.laeufe() == 1, "Abbruch im stillen Testkörper, nicht im Start"
+        assert not w.freigabe.exists(), "noch keine Freigabe: Abbruch kurz nach der Grenze"
     if fall == "unlesbar":
         assert re.search(r"lesbar|Ergebnis|JUnit", rest, re.I), text
     if fall == "fetch":
