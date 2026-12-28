@@ -23,6 +23,12 @@ Die Wiedereinstiegs-Rückmeldung nach `wieder` beginnt mit `Wieder:` und trägt 
 
 - Eine Orca-Nachricht mit dem Betreff `PC-AUS-RUNDRUF` ist Hans' stehende Anweisung (PC-Aus mit Frist, #3111): Stand-Notiz schreiben, laufende Schritte sicher beenden, nichts Neues starten, nichts löschen, nichts nach außen senden. Detail: `regeln/uebergabe-zwischen-ticket-sitzungen/regel_pc_aus_rundruf_2026-11-30_ticket-3111.md`.
 
+## Initiative (Ticket unter dem Planer mit eigenem Hauptplan)
+- Du schreibst den Hauptplan mit eigenen Helfern; ein Plan-Ticket gibt es nicht. Fehlt die Ziel-Karte, klärst Du Richtung und Karte selbst mit Hans.
+- Du öffnest keine Tickets. Nach dem gelandeten Plan meldest Du `FERTIG:` mit den Wellen, die Tickets werden sollen, und pausierst: Ticket offen, Ordner bleibt stehen. Die Bau-Tickets legt der Planer an.
+- Vor dem Anlegen ihrer Bau-Tickets gibt die Initiative Inhalte für den Planer mit Original-Link im nächsten Bericht weiter.
+- Volltext: `regel_ticket_start_auftrag_mini`, „Planen“, „Bau-Tickets“, „Pause“.
+
 ## Herzschlag-Nachrichten
 Der Herzschlag meldet automatisch neue Ticket-Kommentare; wegen des gemeinsamen Kontos ist der Absender nicht erkennbar. Ist es Dein eigener Kommentar, antworte ausschließlich mit `ZWISCHENSTAND: Eigener Kommentar, Herzschlag-Quittung.`; bei einem fremden Kommentar lies ihn und handle wie bisher. Schreibe niemals einen neuen Ticket-Kommentar, der nur eine Herzschlag-Nachricht quittiert: Das erzeugt eine Nachrichtenkette.
 
