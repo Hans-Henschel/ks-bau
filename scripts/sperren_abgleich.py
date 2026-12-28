@@ -17,6 +17,9 @@ lokale settings-Dateien. Rechte je Agent in opencode.json
 nicht gelesen. Workflow-Jobs werden nur als Job-Schlüssel geprüft. Streng
 werden nur die in job_bedingungen genannten Workflows gelesen; alle anderen
 Workflows werden lediglich nach gleichnamigen Jobs durchsucht.
+Sperren-Go gilt nur fuer Sperren und zugeordnete Haken, OpenCode-Verbote und
+Jobs (Basis oder Kopf, bei Ersatz alte und neue Zeile). Reines Inventar ist
+frei; unbekannte Listen und nicht zuordenbare Haken bleiben go-pflichtig.
 Kein YAML-Vollparser: liest die eingerückten queue_rules und check-Bedingungen;
 eine nicht lesbare Regel oder fehlende Jobs sind Eingabefehler, niemals Grün.
 """
@@ -24,6 +27,8 @@ eine nicht lesbare Regel oder fehlende Jobs sind Eingabefehler, niemals Grün.
 import argparse
 import ast
 from collections import Counter
+from datetime import date
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,6 +38,15 @@ import sys
 
 VERZEICHNIS = 'scripts/sperren_verzeichnis.json'
 MARKEN = {'Haken Claude', 'Haken andere', 'CI', 'Server', 'Skript', 'Graph', 'Sammel', 'Melder'}
+GO_ZEILE = re.compile(
+    r'Sperren-Go:\s+(?P<datum>\d{4}-\d{2}-\d{2})\s+sha:(?P<sha>[0-9a-f]{12})\s+'
+    r'(?:„(?P<wort_de>[^“\r\n]+)“|"(?P<wort_ascii>[^"\r\n]+)")\s+'
+    r'https://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)/'
+    r'(?:issues|pull)/(?P<nummer>[1-9][0-9]*)#issuecomment-(?P<kommentar>[1-9][0-9]*)\s*')
+GO_REPO = ('Hans-Henschel', 'kalter-stern')
+GO_BASIS_REF = 'refs/remotes/origin/main'
+# W11 E3: Netzaufruf im Pflicht-Job, Ablauf ist R3, keine Entwarnung.
+GO_ZEIT = 30
 
 
 class Eingabefehler(ValueError):
@@ -68,7 +82,8 @@ def pfad(wert, ort):
     return wert
 
 
-def lies_json(wurzel, rel):
+def json_lesen(quelle, rel):
+    """Auch Git-Objekte unter demselben strengen JSON-Vertrag lesen."""
     def eindeutig(paare):
         d = {}
         for k, v in paare:
@@ -77,9 +92,17 @@ def lies_json(wurzel, rel):
             d[k] = v
         return d
     try:
-        return json.loads((wurzel / rel).read_text(encoding='utf-8-sig'), object_pairs_hook=eindeutig)
-    except (OSError, ValueError) as exc:
+        return json.loads(quelle, object_pairs_hook=eindeutig)
+    except ValueError as exc:
         raise Eingabefehler(f'{rel}: {exc}') from exc
+
+
+def lies_json(wurzel, rel):
+    try:
+        quelle = (wurzel / rel).read_text(encoding='utf-8-sig')
+    except OSError as exc:
+        raise Eingabefehler(f'{rel}: {exc}') from exc
+    return json_lesen(quelle, rel)
 
 
 def dateiliste(wurzel):
@@ -101,6 +124,11 @@ def pruefe_form(verz):
     if type(verz.get('version')) is not int or verz['version'] != 1:
         raise Eingabefehler(f'{VERZEICHNIS}: version 1 erwartet')
     text(verz.get('_hinweis'), '_hinweis')
+    for name, wert in verz.items():
+        if name not in {'_hinweis', 'version', 'sperren_go'}:
+            liste(wert, name)  # Auch kuenftige Listen ganz vergleichen, nie still ignorieren.
+    for nr, zeile in enumerate(liste(verz.get('sperren_go', []), 'sperren_go'), 1):
+        go_lesen(zeile, f'sperren_go[{nr}]')
     for s in liste(verz.get('sperren'), 'sperren'):
         objekt(s, 'Sperre')
         k = text(s.get('kennung'), 'kennung')
@@ -179,6 +207,212 @@ def pruefe_form(verz):
 def genau(obj):
     """JSON-Vergleich samt Feldtypen, unabhängig von der Schlüsselfolge."""
     return json.dumps(obj, sort_keys=True, ensure_ascii=False)
+
+
+def go_lesen(zeile, ort):
+    text(zeile, ort)
+    treffer = GO_ZEILE.fullmatch(zeile)
+    if treffer is None or '\n' in zeile or '\r' in zeile:
+        raise Eingabefehler(f'{ort}: ungueltige Sperren-Go-Zeile: {zeile!r}')
+    try:
+        date.fromisoformat(treffer['datum'])
+    except ValueError as exc:
+        raise Eingabefehler(f'{ort}: ungueltiges Kalenderdatum: {zeile!r}') from exc
+    wort = treffer['wort_de'] if treffer['wort_de'] is not None else treffer['wort_ascii']
+    if len(' '.join(wort.split())) < 2:
+        raise Eingabefehler(f'{ort}: Wortlaut braucht mindestens 2 Zeichen: {zeile!r}')
+    return treffer
+
+
+def sperren_abdruck(name, art, zeile):
+    """Oeffentlicher Fingerabdruck: genau([Listenname, Art, volle Zeile])."""
+    return hashlib.sha256(genau([name, art, zeile]).encode('utf-8')).hexdigest()[:12]
+
+
+def zeilen_schluessel(name, zeile):
+    felder = {'sperren': ('kennung',), 'blockt_ohne_sperre': ('werkzeug',),
+              'meldet_nur': ('haken',), 'opencode_deny': ('werkzeug', 'muster'),
+              'job_bedingungen': ('regel', 'abschnitt', 'job')}
+    if name == 'haken_eintraege':
+        hook = zeile['haken']
+        return genau([zeile['ereignis'], zeile['matcher'],
+                      hook['command'] if 'command' in hook else hook])
+    if name in felder:
+        return genau([zeile[f] for f in felder[name]])
+    return genau(zeile)  # Kuenftige Liste: ganze Zeile, keine unbelegten Feldannahmen.
+
+
+def go_aenderungen(alt, neu):
+    """Alle Aenderungen samt Go-Pflicht; Ersatz bewahrt auch die alte Zuordnung."""
+    sperren = [s for verz in (alt, neu) for s in verz['sperren']]
+    kennungen = {s['kennung'] for s in sperren}
+    durchsetzer = [d for s in sperren for d in s['durchsetzer'] + s['melder']]
+    jobs = {d['job'] for d in durchsetzer if 'job' in d}
+    pfade = {d[feld] for d in durchsetzer for feld in ('datei', 'starter') if feld in d}
+    # Wie abgleichen(): gleichnamige Shell-Huelle/Python-Datei im selben Ordner.
+    pfade |= {str(Path(p).with_suffix(endung)).replace('\\', '/')
+              for p in pfade if p.endswith(('.sh', '.py')) for endung in ('.sh', '.py')}
+
+    def pflicht(name, zeile):
+        if name in {'blockt_ohne_sperre', 'meldet_nur'}:
+            return False
+        if name == 'opencode_deny':
+            return zeile['gehoert_zu'] in kennungen
+        if name == 'job_bedingungen':
+            return zeile['job'] in jobs
+        if name == 'haken_eintraege':
+            if 'command' not in zeile['haken']:
+                return True  # Ohne Befehl ist keine Skript-Zuordnung moeglich.
+            genannt = haken_pfade(zeile['haken']['command'])
+            return not genannt or bool(pfade.intersection(genannt))
+        return True  # Sperren und unbekannte kuenftige Listen bleiben Pflicht.
+
+    ergebnis = []
+    for name in sorted((alt.keys() | neu.keys()) - {'_hinweis', 'version', 'sperren_go'}):
+        gruppen = []
+        for verz in (alt, neu):
+            gruppe = {}
+            for zeile in verz.get(name, []):  # Eine neue/gestrichene oberste Liste ist erlaubt.
+                gruppe.setdefault(zeilen_schluessel(name, zeile), Counter())[genau(zeile)] += 1
+            gruppen.append(gruppe)
+        vorher, nachher = gruppen
+        for key in sorted(vorher.keys() | nachher.keys()):
+            alte = vorher.get(key, Counter())
+            neue = nachher.get(key, Counter())
+            weg = sorted((alte - neue).elements())
+            dazu = sorted((neue - alte).elements())
+            # Die ersten alten Zeilen werden durch die neuen ersetzt; Rest ist Streichung.
+            for art, zeilen in (('neu', dazu), ('weg', weg[len(dazu):])):
+                for nr, roh in enumerate(zeilen):
+                    zeile = json.loads(roh)
+                    braucht_go = pflicht(name, zeile)
+                    if art == 'neu' and nr < len(weg):
+                        braucht_go |= pflicht(name, json.loads(weg[nr]))
+                    ergebnis.append((name, key, art, sperren_abdruck(name, art, zeile), braucht_go))
+    return ergebnis
+
+
+def go_basis(wurzel):
+    """Zwei Git-Aufrufe im Normalfall, hoechstens drei bei fehlenden Refs."""
+    # Der oeffentliche --wurzel-Vertrag umfasst auch reine Eingabekopien.
+    # Ohne Git-Metadaten gibt es dort nachweislich keine Vergleichsbasis.
+    if not (wurzel / '.git').exists():
+        return None
+
+    def git(*args):
+        return subprocess.run(
+            ['git', '-C', str(wurzel), *args], capture_output=True,
+            stdin=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+
+    basis = git('merge-base', GO_BASIS_REF, 'HEAD')
+    if basis.returncode:
+        # Nur nachgewiesen fehlende Refs duerfen den lokalen Warnweg nehmen.
+        refs = [git('rev-parse', '--verify', '--quiet', ref + '^{commit}')
+                for ref in (GO_BASIS_REF, 'HEAD')]
+        if any(r.returncode == 1 for r in refs) and all(r.returncode in {0, 1} for r in refs):
+            return None
+        raise Eingabefehler('Sperren-Go: merge-base nicht bestimmbar: ' +
+                            basis.stderr.decode('utf-8', 'replace'))
+    sha = basis.stdout.decode('ascii').strip()
+    if not re.fullmatch(r'[0-9a-f]{40,64}', sha):
+        raise Eingabefehler('Sperren-Go: ungueltige merge-base-Ausgabe')
+    lauf = git('show', sha + ':' + VERZEICHNIS)
+    if lauf.returncode:
+        raise Eingabefehler('Sperren-Go: Verzeichnis der Basis unlesbar: ' +
+                            lauf.stderr.decode('utf-8', 'replace'))
+    alt = json_lesen(lauf.stdout.decode('utf-8-sig'), VERZEICHNIS + ' (Basis)')
+    pruefe_form(alt)
+    return alt
+
+
+def wort_im_kommentar(wort, kommentar):
+    # Wie beim Ziel-Karten-Go: sha darf keine neue Wortfolge zusammenfuegen.
+    rest = ' '.join(re.sub(r'sha:[0-9a-fA-F]+', '\x00', kommentar).split())
+    return re.search(r'(?<!\w)' + re.escape(wort) + r'(?!\w)', rest) is not None
+
+
+def go_link(treffer, wurzel):
+    """Eine gh-Lesung. Ein Fehler oder eine unlesbare Antwort ist R3."""
+    try:
+        lauf = subprocess.run(
+            ['gh', 'api', f'repos/{treffer["owner"]}/{treffer["repo"]}/issues/comments/{treffer["kommentar"]}'],
+            cwd=str(wurzel), capture_output=True, text=True, encoding='utf-8',
+            stdin=subprocess.DEVNULL, timeout=GO_ZEIT,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        if lauf.returncode:
+            return 'gh-Lesung gescheitert'
+        obj = json_lesen(lauf.stdout, 'gh-Kommentar')
+        issue = text(objekt(obj, 'gh-Kommentar').get('issue_url'), 'issue_url')
+        body = text(obj.get('body'), 'body', leer=True)
+        if obj.get('author_association') not in ('OWNER', 'MEMBER', 'COLLABORATOR'):
+            return 'Kommentar nicht belegt: author_association muss OWNER, MEMBER oder COLLABORATOR sein'
+        # Nur eigenstaendige Bot-Zeilen sperren, nicht Zitat oder Erwaehnung.
+        # Koepfe aus review_antrag.py, ohne Import (autarke Skript-Kopie).
+        # Auch eine unvollstaendige Bot-Zeile ist keine persoenliche Freigabe.
+        if re.search(r'^[ \t]*(?:\*\*Vom Review-Bot abgenommen am|'
+                     r'## (?:Bot-Entscheid|Antrag an Review-Bot)(?=\s|$))', body, re.MULTILINE):
+            return 'Review-Bot-Kommentar belegt keine Sperren-Go-Zeile'
+        wort = treffer['wort_de'] if treffer['wort_de'] is not None else treffer['wort_ascii']
+        if (issue.endswith('/issues/' + treffer['nummer'])
+                and wort_im_kommentar(' '.join(wort.split()), body)
+                and re.search(r'(?<!\w)sha:' + treffer['sha'] + r'(?![0-9a-fA-F])', body)):
+            return None
+        return 'Kommentar belegt Nummer, Wortlaut und sha nicht'
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return f'Kommentar nicht lesbar ({type(exc).__name__})'
+
+
+def go_pruefen(wurzel, neu, link_pruefen):
+    alt = go_basis(wurzel)
+    if alt is None:
+        return [], ['::warning::Sperren-Go: ungeprueft, keine Vergleichsbasis']
+    funde = []
+    alt_go = Counter(' '.join(z.split()) for z in alt.get('sperren_go', []))
+    neu_go = Counter(' '.join(z.split()) for z in neu.get('sperren_go', []))
+    for zeile, anzahl in (alt_go - neu_go).items():
+        funde.append(f'R3 sperren_go/Historie: alte Go-Zeile fehlt oder wurde geaendert ({anzahl}): {zeile}')
+    alte_paare = set()
+    for zeile in alt_go:
+        treffer = go_lesen(zeile, 'sperren_go (Basis)')
+        alte_paare.add((treffer['kommentar'], treffer['sha']))
+    neue = []
+    neue_paare = set()
+    for zeile in (neu_go - alt_go).elements():
+        treffer = go_lesen(zeile, 'sperren_go')
+        paar = (treffer['kommentar'], treffer['sha'])
+        if zeile in alt_go or paar in alte_paare:
+            funde.append(f'R3 sperren_go/wiederverwendet: alte Freigabe (Text oder Kommentar/sha-Paar): {zeile}')
+        elif paar in neue_paare:
+            funde.append(f'R3 sperren_go/wiederverwendet: neues Kommentar/sha-Paar mehrfach: {zeile}')
+        else:
+            neue_paare.add(paar)
+            neue.append((zeile, treffer))
+    ungeprueft = 0
+    for nr, (name, key, art, sha, pflicht) in enumerate(go_aenderungen(alt, neu), 1):
+        ort = name + '/' + ','.join(str(x) for x in json.loads(key)) if name in {
+            'sperren', 'blockt_ohne_sperre', 'meldet_nur', 'haken_eintraege',
+            'opencode_deny', 'job_bedingungen'} else name + '/' + key
+        passend = next((i for i, (_, t) in enumerate(neue) if t['sha'] == sha), None)
+        if passend is None:
+            if not pflicht:
+                continue  # Freiwillige passende Go-Zeilen werden unten trotzdem geprueft.
+            funde.append(f'R3 {ort}: {art}, neue Go-Zeile fehlt (Aenderung {nr}); sha:{sha}; '
+                         f'Sperren-Go: <Datum> sha:{sha} „<Hans-Wortlaut>“ <Kommentar-Link>')
+            continue
+        zeile, treffer = neue.pop(passend)
+        if (treffer['owner'], treffer['repo']) != GO_REPO:
+            funde.append(f'R3 {ort}: falsches Repo im Kommentar-Link: {zeile}')
+        elif link_pruefen or os.environ.get('GH_TOKEN'):
+            fehler = go_link(treffer, wurzel)
+            if fehler:
+                funde.append(f'R3 {ort}: {fehler}: {zeile}')
+        else:
+            ungeprueft += 1
+    for zeile, _ in neue:
+        funde.append(f'R3 sperren_go/ohne_Aenderung: neue Go-Zeile passt zu keiner Aenderung: {zeile}')
+    warnungen = [f'::warning::Sperren-Go: Link ungeprueft ({ungeprueft})'] if ungeprueft else []
+    return funde, warnungen
 
 
 def haken_eintrag(ereignis, gruppe, haken):
@@ -623,14 +857,21 @@ def main(argv=None):
     try:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument('--wurzel', type=Path, default=Path(__file__).resolve().parents[1])
+        parser.add_argument('--link-pruefen', action='store_true', help='Neue Sperren-Go-Links mit gh lesen')
         args = parser.parse_args(argv)
         funde, zahlen = abgleichen(args.wurzel)
+        go_funde, warnungen = go_pruefen(args.wurzel, lies_json(args.wurzel, VERZEICHNIS), args.link_pruefen)
+        funde = sorted(funde + go_funde)
         for zeile in funde:
             ausgabe(zeile)
         if funde:
+            for zeile in warnungen:
+                ausgabe(zeile)
             ausgabe(f'{len(funde)} Befunde: Verzeichnis-Zeile nachziehen oder Durchsetzer wiederherstellen.')
             return 1
         ausgabe('OK: %d Sperren, %d Durchsetzer, %d ohne Durchsetzer, %d Haken, %d deny, %d Jobs.' % zahlen)
+        for zeile in warnungen:
+            ausgabe(zeile)
         return 0
     except Exception as exc:
         ausgabe(f'Eingabefehler: {type(exc).__name__}: {exc}')
