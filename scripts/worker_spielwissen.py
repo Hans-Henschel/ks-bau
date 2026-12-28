@@ -39,6 +39,8 @@ PARALLEL = 20
 # 180 Tage, Entscheid 4 (BAUCH): strikt aelter meldet einen Monats-Sammelfall.
 FRIST_TAGE = 180
 PRE = re.compile(r"(?<![a-z])(?:alpha|beta|preview|rc|dev|pre|exp|experimental|canary|nightly|snapshot)(?![a-z])|\d(?:a|b|c|m|rc)\d", re.IGNORECASE)
+# Positive grammar shared by judgement, tag search and generated nvchecker form.
+NUMMER_MUSTER = r"\d+(?:\.\d+)*(?:\.post\d+|(?![abcm]\d)[a-z]\d*)?"
 BLOCK = re.compile(r"^```spielwissen[^\S\n]*\n(.*?)^```[^\S\n]*$", re.MULTILINE | re.DOTALL)
 
 
@@ -135,36 +137,57 @@ def tags_abrufen(repo, env):
     return [zeile.split("\trefs/tags/", 1)[1] for zeile in text.splitlines() if "\trefs/tags/" in zeile]
 
 
-def nummer(wert):
-    """Nur planmaessige Schreibweisen angleichen; Vorabfassungen bleiben draussen."""
+def fassungsurteil(wert, *, tag=False, gesucht=None):
+    """One judgement: fertig / vorab / keine Nummer, normalized number and span.
+
+    Tag framing is explicit: fixed non-prerelease suffixes are allowed there,
+    never in a collection/source word. Unknown suffixes on those words fail shut.
+    """
     if not isinstance(wert, str) or not wert.strip():
-        return None
+        return 'keine Nummer', None, None
+    if tag:
+        for m in re.finditer(r'(?<![\d.])' + NUMMER_MUSTER + r'(?![\w.])', wert):
+            pre, suf = wert[:m.start()], wert[m.end():]
+            # Ignore a standalone v plus separators, not package words in pre.
+            davor = re.search(r'([a-zA-Z]+)[^a-zA-Z0-9]*$', re.sub(r'(?<![a-zA-Z])v[^a-zA-Z0-9]*$', '', pre))
+            if davor and (PRE.fullmatch(davor[1]) or re.fullmatch(r'[abcm]', davor[1], re.IGNORECASE)):
+                continue
+            status, n, _ = fassungsurteil(m[0])
+            if status != 'fertig':
+                continue
+            # Fixed platform words are framing; -a1/-M1/-next.3 are not.
+            if (suf and not re.fullmatch(r'-stable|\+[0-9A-Za-z.-]+', suf)
+                    and (PRE.search(suf) or re.match(r'[-_.](?:a|b|c|m|rc)\d', suf, re.IGNORECASE)
+                         or not re.fullmatch(r'[-_][A-Za-z][A-Za-z0-9_-]*', suf))):
+                continue
+            if gesucht is not None and (('.' in gesucht.split('.post')[0] and '.' not in n.split('.post')[0])
+                    or re.sub(r'(?:\.0)+$', '', n) != re.sub(r'(?:\.0)+$', '', gesucht)):
+                continue
+            return 'fertig', n, m.span()
+        return 'vorab' if re.search(r'\d', wert) else 'keine Nummer', None, None
     t = wert.strip()
-    eingebettet = None if re.match(r"v?\d", t) else re.search(r"(?:Schema|Unreal Engine) ([\d.]+)", t)
-    if eingebettet:
-        t = eingebettet[1]
-    t = t.split()[0].removeprefix("v").rstrip(";,.")
-    t = re.sub(r"\+[0-9A-Za-z.-]+$", "", t)
-    t = re.sub(r"-stable$", "", t)
-    return t if not PRE.search(t) and re.fullmatch(r"\d+(?:\.\d+)*(?:\.post\d+|[a-z]\d*)?", t) else None
+    embedded = None if re.match(r'v?\d', t) else re.search(r'(?:Schema|Unreal Engine) (\S+)', t)
+    t = (embedded[1] if embedded else t.split()[0]).removeprefix('v').rstrip(';,.')
+    t = re.sub(r'\+[0-9A-Za-z.-]+$', '', t).removesuffix('-stable')
+    if re.fullmatch(NUMMER_MUSTER, t):
+        return 'fertig', t, None
+    return 'vorab' if re.search(r'\d', t) else 'keine Nummer', None, None
+
+
+def nummer(wert):
+    return fassungsurteil(wert)[1]
 
 
 def versions_schluessel(wert, parse_version):
-    """Adapt raw tags AND plain pairs; ordering stays with the supplied parser.
-
-    nvchecker sorts BEFORE from_pattern. Strip tag framing, then represent the
-    final-letter suffix as PEP-440 local metadata, with a separate numeric part.
-    Dependency injection permits the same adapter contract with packaging in CI.
-    """
-    wert = re.sub(r'\+[0-9A-Za-z.-]+$', '', wert)
-    if PRE.search(wert):
-        return (0, parse_version("0"))  # Every prerelease ranks below every final.
-    m = re.search(r"\d+(?:\.\d+)*(?:\.post\d+|[a-z]\d*)?", wert)
-    if m is None:
-        raise ValueError("keine Nummer im Versionsschluessel: " + wert)
-    n = m[0]
-    if ".post" not in n:
-        n = re.sub(r"([a-z])(\d*)$", lambda x: "+" + x[1] + ("." + x[2] if x[2] else ""), n)
+    """Only final judgements reach nvchecker's parser; no-number sorts lowest."""
+    _, n, _ = fassungsurteil(wert)
+    # Direct raw-tag callers; production unframes each entry before this call.
+    if n is None and not re.match(r'v?\d', wert) and not re.search(r'\s', wert):
+        _, n, _ = fassungsurteil(wert, tag=True)
+    if n is None:
+        return (0, parse_version('0'))
+    if '.post' not in n:
+        n = re.sub(r'([a-z])(\d*)$', lambda x: '+' + x[1] + ('.' + x[2] if x[2] else ''), n)
     return (1, parse_version(n))
 
 
@@ -275,41 +298,33 @@ def quelle_ableiten(text):
     return None
 
 
-def tag_form(e, n, tags):
+def tag_form(e, n, tags, repo=None):
     """Kuerzestes stabiles Form-Tag, Link bevorzugt; keine Versions-Sortierung."""
-    # Consume the whole version, including any directly attached letter. Compare
-    # end-zero-normalized tokens, never turn a version letter into fixed framing.
-    pattern = re.compile(r"(?<![\d.])\d+(?:\.\d+)*(?:\.post\d+|[a-z]\d*)?(?![\w.])")
     kandidaten = {}
     mehrteilig = '.' in n.split('.post', 1)[0]
     for t in tags:
-        treffer = []
-        for m in pattern.finditer(t):
-            # Only the word immediately before the number can mark a
-            # prerelease series; package words in fixed framing cannot.
-            davor = re.search(r'([a-zA-Z]+)[^a-zA-Z0-9]*$', t[:m.start()])
-            if ((not mehrteilig or '.' in m[0].split('.post', 1)[0])
-                    and re.sub(r'(?:\.0)+$', '', m[0]) == re.sub(r'(?:\.0)+$', '', n)
-                    and not PRE.search(t[m.start():])
-                    and not (davor and PRE.fullmatch(davor[1]))):
-                treffer.append(m)
-        if treffer:
-            kandidaten[t] = min(treffer, key=lambda m: (m[0] != n, -m[0].count('.')))
-    links = [unquote(t) for t in re.findall(r"/releases/tag/([^\s|?#]+)", e["quelle"])]
+        status, _, span = fassungsurteil(t, tag=True, gesucht=n)
+        if status == 'fertig':
+            kandidaten[t] = span
+    if repo is None:
+        c = quelle_ableiten(e['quelle'])
+        repo = c['git'] if c is not None and c['source'] == 'git' else None
+    links = [] if repo is None else [unquote(t) for t in re.findall(
+        r'(?<!\S)' + re.escape(repo) + r'/releases/tag/([^\s|?#]+)', e['quelle'])]
     passend = [t for t in links if t in kandidaten]
     if passend:
         pick = passend[0]
     elif kandidaten:
-        pick = min(kandidaten, key=lambda t: (kandidaten[t][0] != n,
-                   t[kandidaten[t].end():] not in ("", "-stable"), len(t), t))
+        pick = min(kandidaten, key=lambda t: (
+            t[kandidaten[t][1]:] not in ('', '-stable'), len(t),
+            t[slice(*kandidaten[t])] != n, t))
     else:
         return None
-    m = kandidaten[pick]
-    pre, suf = re.escape(pick[:m.start()]), re.escape(pick[m.end():])
-    # >=2 Abschnitte im Bestand -> >=2 im Tag, niemals Zeiger wie v5.
-    body = r"\d+(?:\.\d+)+" if mehrteilig else r"\d+(?:\.\d+)*"
-    body += r"(?:\.post\d+|[a-z]\d*)?"
-    form = {"include_regex": pre + "(?!.*(?i:" + PRE.pattern + "))" + body + suf,
+    start, ende = kandidaten[pick]
+    pre, suf = re.escape(pick[:start]), re.escape(pick[ende:])
+    # Same positive grammar, with >=2 sections when the collection has >=2.
+    body = NUMMER_MUSTER.replace(r'(?:\.\d+)*', r'(?:\.\d+)+', 1) if mehrteilig else NUMMER_MUSTER
+    form = {"include_regex": pre + body + suf,
             "from_pattern": "^" + pre + "(" + body + ")" + suf + "$", "to_pattern": r"\1"}
     if not re.fullmatch(form['include_regex'], pick):
         return None
@@ -355,6 +370,7 @@ def nvchecker_aufrufen(config, old, env):
                      "\n")
         bootstrap += "import re\nfrom nvchecker.sortversion import sort_version_keys\n"
         bootstrap += "PRE=re.compile(" + repr(PRE.pattern) + ",re.IGNORECASE)\n"
+        bootstrap += 'NUMMER_MUSTER=' + repr(NUMMER_MUSTER) + '\n' + inspect.getsource(fassungsurteil) + '\n'
         bootstrap += inspect.getsource(versions_schluessel) + "\n" + inspect.getsource(eintrag_schluessel) + "\n"
         bootstrap += "parser=sort_version_keys['parse_version']\n"
         (root / 'config.json').write_text(json.dumps(config), encoding='utf-8')
@@ -395,7 +411,7 @@ def nvchecker_aufrufen(config, old, env):
             except ValueError:
                 continue  # Foreign log boundary: raw text retained for missing results below.
             if event.get("level") in ("error", "warning") and "name" in event:
-                errors[event["name"]] = json.dumps(event, ensure_ascii=True)
+                errors.setdefault(event['name'], json.dumps(event, ensure_ascii=True))
         try:
             data = json.loads((root / "newver.json").read_text(encoding="utf-8"))
             if data["version"] != 2 or not isinstance(data["data"], dict):
@@ -480,7 +496,7 @@ def laufen(*, heute=None, stand=None, nur_pruefen=False):
             del config[k]
             del old[k]
             continue
-        form = tag_form(e, old[k], tags)
+        form = tag_form(e, old[k], tags, repo=config[k]['git'])
         if form is None:
             nicht(e, "kein Tag zur Version")
             del config[k]
