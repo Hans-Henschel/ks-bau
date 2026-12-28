@@ -280,7 +280,8 @@ def quellen_laufen(befehle=None, frist_s=None):
         frist_s = LESE_FRIST_S
     ende = time.monotonic() + frist_s
     ergebnis, prozesse = {}, {}
-    with tempfile.TemporaryDirectory(prefix="chef-leser-") as temp:
+    # Ein Nachzügler im Baum kann eine Ausgabedatei noch halten (WinError 32): Rest bleibt liegen statt Absturz.
+    with tempfile.TemporaryDirectory(prefix="chef-leser-", ignore_cleanup_errors=True) as temp:
         try:
             for i, (name, argv) in enumerate(befehle.items()):
                 aus = open(Path(temp) / (str(i) + ".out"), "w+b")
@@ -319,6 +320,8 @@ def quellen_laufen(befehle=None, frist_s=None):
                 if proc is not None and proc.poll() is None:
                     adapter_puls.kill_baum(proc)
                 aus.close(); err.close()
+    if os.path.exists(temp):
+        print(json.dumps(lesefehler("Leser-Aufräumen", "fehler", "Ordner blieb liegen: " + temp), ensure_ascii=False), file=sys.stderr)
     return ergebnis
 
 
