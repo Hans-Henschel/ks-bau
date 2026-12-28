@@ -59,6 +59,7 @@ if str(REPO) not in sys.path:
 
 import experiment_backend  # noqa: E402
 import wurzeln  # noqa: E402  (der EINE Wegwerf-Ort: `_runtime/` am Wurzel-Ordner)
+from scripts.start_hilfe import verborgen_kwargs
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -1131,15 +1132,16 @@ def entferne_baum(pfad):
         shutil.rmtree(pfad, onerror=_weg)
 
 
-def exportiere_stand(commit, ziel):
+def exportiere_stand(commit, ziel, ausschluss=()):
     """git archive <commit> | tar -x nach `ziel` (außerhalb jedes Git-Baums)."""
     ziel = Path(ziel)
     entferne_baum(ziel)
     ziel.mkdir(parents=True)
     tar_pfad = ziel.parent / (ziel.name + ".tar")
     with open(tar_pfad, "wb") as f:
-        cp = subprocess.run(["git", "archive", "--format=tar", commit], cwd=str(REPO),
-                            stdout=f, stderr=subprocess.PIPE)
+        pfade = ['.', *(':(exclude,literal)' + p for p in ausschluss)] if ausschluss else []
+        cp = subprocess.run(["git", "archive", "--format=tar", commit, *pfade], cwd=str(REPO),
+                            stdout=f, stderr=subprocess.PIPE, **verborgen_kwargs())
     if cp.returncode != 0:
         raise RuntimeError("git archive %s: %s" % (commit, cp.stderr[:200]))
     with tarfile.open(tar_pfad) as tf:

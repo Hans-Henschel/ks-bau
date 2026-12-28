@@ -47,6 +47,19 @@ receivers:
         endpoint: 127.0.0.1:4318
 
 processors:
+  # E8 (#3583): automatisch erlaubte Freigaben gehen nicht nach Langfuse.
+  # Gemessen 2026-12-27, 30 Tage: 1.794.646 Eintraege, davon 386.669
+  # `claude_code.tool.blocked_on_user`; 373.991 davon `decision=accept` und
+  # `source=config` (Median 18 ms), kein Leser im Repo. Ihre Dauer bleibt
+  # ableitbar: Eltern-Element minus `claude_code.tool.execution`.
+  # BEWUSST BLEIBEN: Ablehnungen, Freigaben durch Hook oder Hans, und
+  # `claude_code.tool.execution` (Eintraege der Unter-Helfer haengen daran,
+  # nur dort steht Erfolg/Fehler). Rueckweg: Prozessor aus der Strecke nehmen.
+  filter/auto_freigabe:
+    error_mode: ignore
+    trace_conditions:
+      - span.name == "claude_code.tool.blocked_on_user" and span.attributes["decision"] == "accept" and span.attributes["source"] == "config"
+
   # Die drei Umbenennungen (Beleg: Bauplan, Abschnitt "Wie klein die Zuordnung
   # wirklich ist"). Aktions-Semantik aus dem attributesprocessor-README
   # (v0.158.0): `upsert` + `from_attribute` kopiert den Wert unter den neuen
@@ -419,5 +432,5 @@ service:
       # Baum); Huellen-Umschreiben MUSS VOR `attributes/langfuse_ks` stehen
       # (Vertrags-Reihenfolge). `transform/waise` bleibt nur fuer Spuren
       # ohne Faden.
-      processors: [attributes/gen_ai, attributes/ks, transform/ks_resource, transform/huelle, transform/baum, transform/waise, attributes/langfuse_ks, transform/opencode_kosten, transform/pi_cache, transform/opencode_cache, transform/cache_input, resource_detection/rechner, batch]
+      processors: [filter/auto_freigabe, attributes/gen_ai, attributes/ks, transform/ks_resource, transform/huelle, transform/baum, transform/waise, attributes/langfuse_ks, transform/opencode_kosten, transform/pi_cache, transform/opencode_cache, transform/cache_input, resource_detection/rechner, batch]
       exporters: [otlphttp/langfuse]

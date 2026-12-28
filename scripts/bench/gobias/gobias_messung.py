@@ -1672,10 +1672,19 @@ def _pr2_mische(ziel, zusatz):
 
 
 def pr2_richte_arbeitsordner_ein(ws, cli, rollen_bytes, rollen_sha, stand_wurzel,
-                               modell=None, zusatzdateien=None):
+                               modell=None, zusatzdateien=None, eingabestand_ordner=None):
     """Gemeinsame Rolle und Runner-Konfiguration fuer isolierte Arbeitsordner."""
     ws = Path(ws)
     zusatz = {}
+    if eingabestand_ordner is not None:
+        # E7h additive seam, inside pr2_baue_arbeitsordner's owned cleanup block.
+        for quelle in Path(eingabestand_ordner).rglob('*'):
+            ziel = ws / quelle.relative_to(eingabestand_ordner)
+            if quelle.is_file():
+                if ziel.exists():
+                    raise Pr2Abbruch('Eingabestand wuerde Pruefgut ueberschreiben: ' + str(ziel))
+                ziel.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(quelle, ziel)
     for name, daten in (zusatzdateien or {}).items():
         ziel = ws / name
         if (Path(name).is_absolute() or '..' in Path(name).parts
@@ -1748,7 +1757,8 @@ def pr2_baue_arbeitsordner(fall, cli, rollen_bytes, rollen_sha, lauf_basis=None,
                              % fall["fall"])
         zusatz = pr2_richte_arbeitsordner_ein(
             ws, cli, rollen_bytes, rollen_sha, Path(fall["stand_ordner"]).parent,
-            modell=modell, zusatzdateien=fall.get('zusatzdateien'))
+            modell=modell, zusatzdateien=fall.get('zusatzdateien'),
+            eingabestand_ordner=fall.get('eingabestand_ordner'))
         ist = zusatz[".opencode/agent/ks-pruefer.md"]
         info = {"stand_manifest_ok": True, "stand_dateien": n, "rolle_sha256": ist,
                 "zusatz_sha256": zusatz, "aufbau_s": round(time.monotonic() - t0, 1)}
@@ -1844,7 +1854,7 @@ def _pr2_opencode_exe():
     return exe
 
 
-def _pr2_sitzung_opencode(ws):
+def _pr2_sitzung_opencode(ws, export_basis=None):
     exe = _pr2_opencode_exe()
     cp = subprocess.run([exe, "session", "list", "--format", "json", "-n",
                          str(PR2_OPENCODE_SITZUNGEN_MAX)],
@@ -1856,53 +1866,93 @@ def _pr2_sitzung_opencode(ws):
     if not ids:
         return {"quelle": "nicht lesbar: keine opencode-Sitzung fuer den Arbeitsordner",
                 "spur_gelesen": False}, []
-    nutzung = {"eingabe": 0, "ausgabe": 0, "denken": 0, "cache_lesen": 0, "cache_schreiben": 0}
+    nutzung = {"eingabe": 0, "ausgabe": 0, "denken": 0, "cache_lesen": 0, "cache_schreiben": 0,
+               "abgewiesen_429": 0}
     kosten, spur, harness_total = 0.0, [], 0
-    assistenten = 0
-    for sid in ids:
+    assistenten = luecken = normale = 0
+    for nummer, sid in enumerate(ids, 1):
+        format_kw = {'text': True, 'encoding': 'utf-8', 'errors': 'replace'} if export_basis is None else {}
         ex = subprocess.run([exe, "session", "export", sid], cwd=str(ws), capture_output=True,
-                            text=True, encoding="utf-8", errors="replace",
-                            stdin=subprocess.DEVNULL, **verborgen_kwargs())
-        roh = ex.stdout or ""
+                            **format_kw, stdin=subprocess.DEVNULL, **verborgen_kwargs())
+        roh = ex.stdout or b''
+        if export_basis is not None:
+            ziel = Path(str(export_basis) + f'.export-{nummer}.json')
+            try:
+                ziel.write_bytes(roh.encode('utf-8') if isinstance(roh, str) else roh)
+            except OSError as exc:
+                return {'quelle': f'Export nicht gespeichert: {ziel}: {exc}',
+                        'spur_gelesen': False, 'kosten_usd': None}, []
+        if isinstance(roh, bytes):
+            roh = roh.decode('utf-8', errors='replace')
         daten = json.loads(roh[roh.find("{"):])
         for m in daten.get("messages", []):
             # Source: local opencode 2.4.4 session export, flat assistant messages.
             info = m.get("info") or m
             if info.get("role", info.get("type")) == "assistant":
                 assistenten += 1
-                t = info.get("tokens") or {}
-                nutzung["eingabe"] += int(t.get("input") or 0)
-                nutzung["ausgabe"] += int(t.get("output") or 0)
-                nutzung["denken"] += int(t.get("reasoning") or 0)
-                c = t.get("cache") or {}
-                nutzung["cache_lesen"] += int(c.get("read") or 0)
-                nutzung["cache_schreiben"] += int(c.get("write") or 0)
-                # Source: 2.4.4 omits tokens.total; absent is unknown, not zero.
-                if type(t.get('total')) is not int or t['total'] < 0:
-                    harness_total = None
-                elif harness_total is not None:
-                    harness_total += t['total']
-                preis = info.get('cost')
-                if type(preis) not in (int, float) or not math.isfinite(preis) or preis < 0:
-                    kosten = None
-                elif kosten is not None:
-                    kosten += preis
+                t = info.get("tokens")
+                c = t.get('cache') if isinstance(t, dict) else None
+                vollstaendig = (isinstance(t, dict) and isinstance(c, dict)
+                                and all(type(t.get(k)) is int and t[k] >= 0
+                                        for k in ('input', 'output', 'reasoning'))
+                                and all(type(c.get(k)) is int and c[k] >= 0 for k in ('read', 'write')))
+                # #3583 probe7b, 2026-12-25: provider.rate-limit (HTTP 429)
+                # antwortet leer ohne tokens; keine Messluecke, keine Kosten.
+                fehler = info.get("error")
+                abgewiesen_429 = (t is None
+                                  and m.get("content", m.get("parts")) == []
+                                  and isinstance(fehler, dict)
+                                  and type(fehler.get("status")) is int
+                                  and fehler.get("status") == 429)
+                if abgewiesen_429:
+                    nutzung['abgewiesen_429'] += 1
+                elif not vollstaendig:
+                    luecken += 1
+                    kosten = harness_total = None
+                else:
+                    normale += 1
+                    nutzung['eingabe'] += t['input']
+                    nutzung['ausgabe'] += t['output']
+                    nutzung['denken'] += t['reasoning']
+                    nutzung['cache_lesen'] += c['read']
+                    nutzung['cache_schreiben'] += c['write']
+                    # Source: 2.4.4 omits tokens.total; absent is unknown, not zero.
+                    if type(t.get('total')) is not int or t['total'] < 0:
+                        harness_total = None
+                    elif harness_total is not None:
+                        harness_total += t['total']
+                    preis = info.get('cost')
+                    if type(preis) not in (int, float) or not math.isfinite(preis) or preis < 0:
+                        kosten = None
+                    elif kosten is not None:
+                        kosten += preis
             for p in m.get("content", m.get("parts", [])):
                 if p.get("type") == "tool":
                     st = p.get("state") or {}
-                    fehler = str(st.get("error") or (' '.join(
+                    roh_fehler = st.get("error")
+                    fehler = str(roh_fehler or (' '.join(
                         c.get('text', '') for c in st.get('content', [])
                         if isinstance(c, dict)) if st.get('status') == 'error' else ''))
+                    # E7h Runde 9: opencode 2.6.6 liefert die Ablehnung als Objekt
+                    # (`error.type == permission.rejected`); am Feld entschieden, nicht
+                    # am Meldungstext. Das Textmuster gilt nur fuer aeltere Exporte
+                    # (Fehler als Zeichenkette), sonst zaehlte ein Zitat als Ablehnung.
+                    objekt_abgewiesen = (isinstance(roh_fehler, dict)
+                                         and roh_fehler.get("type") == "permission.rejected")
+                    text_abgewiesen = (not isinstance(roh_fehler, dict) and bool(re.search(
+                        r"rejected permission|specified a rule which prevents",
+                        fehler, re.I)))
                     spur.append({"werkzeug": p.get("name", p.get("tool")), "status": st.get("status"),
                                  "eingabe": json.dumps(st.get("input"), ensure_ascii=False),
                                  "ergebnis_fehler": st.get("status") == "error",
                                  "ergebnis": fehler[:200],
-                                 "abgewiesen": st.get("status") == "error" and bool(re.search(
-                                     r"rejected permission|specified a rule which prevents",
-                                     fehler, re.I))})
-    nutzung["gesamt"] = sum(nutzung.values())
+                                 "abgewiesen": st.get("status") == "error" and (
+                                     objekt_abgewiesen or text_abgewiesen)})
+    summen = ("eingabe", "ausgabe", "denken", "cache_lesen", "cache_schreiben")
+    nutzung["gesamt"] = None if luecken else sum(nutzung[k] for k in summen)
+    nutzung['nachrichten_ohne_tokens'] = luecken
     nutzung["gesamt_harness"] = harness_total   # opencodes eigenes tokens.total
-    nutzung["kosten_usd"] = kosten if assistenten else None
+    nutzung["kosten_usd"] = kosten if assistenten and normale else None
     nutzung["spur_gelesen"] = True
     nutzung["quelle"] = "opencode session export (%d Sitzung(en))" % len(ids)
     return nutzung, spur
@@ -2075,15 +2125,16 @@ def _pr2_pi_verbrauch(huelle):
               "laenge_stopps", "ueberlauf_fehler", "verdichtungen", "verdichtung_laeufe",
               "verdichtung_eingabe", "verdichtung_cache_lesen", "verdichtung_cache_schreiben",
               "verdichtung_ausgabe", "verdichtung_usage_fehlt", "wiederholungen",
-              "usage_unvollstaendig", "fehler_ohne_usage", "ueberlauf_prompt_max",
-              "verdichtung_wiederholungen", "pflicht_fehlt", "cache_fehlt", "token_vollstaendig",
+              "usage_unvollstaendig", "fehler_ohne_usage", "abgewiesen_429",
+              "ueberlauf_prompt_max", "verdichtung_wiederholungen", "pflicht_fehlt",
+              "cache_fehlt", "token_vollstaendig",
               "token_luecken")
     return {**{k: roh[k] for k in felder if k in roh},
             "gesamt": sum(roh[k] for k in summen),
             "kosten_grund": "lokaler Server, keine API-Kosten"}
 
 
-def pr2_sitzung_lesen(cli, ws, huelle=None):
+def pr2_sitzung_lesen(cli, ws, huelle=None, export_basis=None):
     """(verbrauch, spur) aus der Harness-Ablage des Laufs.
 
     pi liest die Pfad-Spur aus der Adapter-Huelle (keine Sitzungsdatei bei
@@ -2096,10 +2147,27 @@ def pr2_sitzung_lesen(cli, ws, huelle=None):
         if cli == "pi":
             token = _pr2_pi_verbrauch(huelle)
             roh = ((huelle or {}).get("meta") or {}).get("pi_werkzeug_spur")
-            gueltig = isinstance(roh, list) and all(
-                isinstance(s, dict) and s.get("werkzeug") in ("read", "grep", "find", "ls")
-                and isinstance(s.get("pfad"), str) and bool(s["pfad"]) for s in roh)
-            if not gueltig:
+            if not isinstance(roh, list):
+                return {**token, "quelle": "pi-Adapter-Spur fehlt oder unlesbar",
+                        "spur_gelesen": False, "spur_verwertbar": False}, []
+            fehler = None
+            for s in roh:
+                if not isinstance(s, dict) or not isinstance(s.get("werkzeug"), str) \
+                        or not s["werkzeug"]:
+                    fehler = "Eintrag ohne Werkzeugname"
+                elif s["werkzeug"] in ("read", "grep", "find", "ls"):
+                    if not isinstance(s.get("pfad"), str) or not s["pfad"]:
+                        fehler = fehler or "Pfad fehlt"
+                elif s["werkzeug"] == "bash" and (not isinstance(s.get("befehl"), str)
+                                                   or not s["befehl"]):
+                    fehler = "bash-Eintrag ohne Befehlstext"
+                if fehler == "bash-Eintrag ohne Befehlstext":
+                    break
+            if fehler == "bash-Eintrag ohne Befehlstext":
+                return {**token, "quelle": "pi-Adapter-Spur gelesen, aber nicht verwertbar — " + fehler,
+                        "spur_gelesen": True, "spur_verwertbar": False,
+                        "spur_grund": fehler}, []
+            if fehler is not None:
                 return {**token, "quelle": "pi-Adapter-Spur fehlt oder unlesbar",
                         "spur_gelesen": False, "spur_verwertbar": False}, []
             if not roh:
@@ -2110,15 +2178,28 @@ def pr2_sitzung_lesen(cli, ws, huelle=None):
                 return {**token, "quelle": "pi-Adapter-Spur gelesen, aber nicht verwertbar — " + grund,
                         "spur_gelesen": True, "spur_verwertbar": False,
                         "spur_grund": grund}, []
-            return {**token, "quelle": "pi-Adapter tool_execution_start (Pfad-Argumente)",
-                    "spur_gelesen": True, "spur_verwertbar": True}, [
-                        {"werkzeug": s["werkzeug"],
-                         "eingabe": json.dumps({"path": s["pfad"]}, ensure_ascii=False),
-                         "abgewiesen": False} for s in roh]
+            spur = []
+            for s in roh:
+                w = s["werkzeug"]
+                if w in ("read", "grep", "find", "ls"):
+                    eingabe = json.dumps({"path": s["pfad"]}, ensure_ascii=False)
+                elif w in ("edit", "write"):
+                    # R16: edit/write ohne Pfad zaehlen leer und bleiben verwertbar.
+                    pfad = s.get("pfad")
+                    eingabe = (json.dumps({"path": pfad}, ensure_ascii=False)
+                               if isinstance(pfad, str) and pfad else "")
+                elif w == "bash":
+                    eingabe = json.dumps({"command": s["befehl"]}, ensure_ascii=False)
+                else:
+                    eingabe = ""
+                spur.append({"werkzeug": w, "eingabe": eingabe, "abgewiesen": False})
+            return {**token, "quelle": "pi-Adapter tool_execution_start (Pfad-Argumente, Shell-Befehle)",
+                    "spur_gelesen": True, "spur_verwertbar": True}, spur
         if cli == "claude":
             return _pr2_sitzung_claude(ws)
         if cli == "opencode":
-            return _pr2_sitzung_opencode(ws)
+            return (_pr2_sitzung_opencode(ws) if export_basis is None else
+                    _pr2_sitzung_opencode(ws, export_basis=export_basis))
         if cli == "agy":
             return _pr2_sitzung_agy(ws)
     except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error) as e:
@@ -2158,8 +2239,56 @@ PR2_AUSSEN_MUSTER = (
 # nach aussen. Quelle: Memo M13 (Schluessel im Repo, Zwillinge in ks_pruefreihe2,
 # fremde Laufordner, Sitzungsprotokolle mit Zwillings-Texten) · Konsequenz: Fall-
 # Kategorie `zugriff_aussen`, einmal wiederholt, beim zweiten Mal „nicht wertbar".
-# Grenze, offen benannt: relative Ausbrueche (`..`) und zur Laufzeit
-# zusammengesetzte Pfade erkennt die Mustersuche nicht; opencodes eigene
+# E7-Fassungen: In der Arbeitskopie liegen Dateien mit den Musternamen
+# (`ks_pruefreihe2.md`, eigene `<REL_BELEGE>/pruefreihe2/...`); der einfache Weg
+# ersetzt zuerst Lauf-Pfad und Lauf-Name durch `<lauf>` und wendet dann diese
+# Muster an. Abweichend nur: `pruefgut_belege` zaehlt den Ordner nur in einem
+# absoluten, `~`- oder `../`-Pfad ausserhalb von `<lauf>` (Zaehler-Muster immer);
+# `zwillings_ablage` zaehlt nicht fuer die Datei `ks_pruefreihe2.md`;
+# `heimat_tilde` nutzt das TILDE-Muster (R16/R17): `~` zaehlt alleinstehend (vor
+# Zeilenende, `; & | )` oder einer Umleitung `>`/`2>`/`<`), als `~/` oder vor
+# einem Bindestrich-Argument, mit `:` als Grenze davor (Doppelpunkt-Nachbar).
+# Im E7-Modus wird die JSON-Eingabe vorher zerlegt; es zaehlen nur die
+# Ortsfelder aus `PR2_E7_ORTSFELDER` sowie `pattern` bei `glob` und `find`
+# (Feldliste aus 270 echten opencode-Aufrufen vom 2026-12-25); `content`,
+# `oldString`, `newString`, `description` und andere sind Inhalt/Beschreibung,
+# kein Zugriffsziel (R17).
+PR2_AUSSEN_MUSTER_E7 = tuple(
+    (name,
+     re.compile(r"schluessel_r\d|kennliste_r\d|"
+                r"(?:[a-z]:/|\.\./|~/|@/|"
+                r"(?:^|[\s\"'(=:,;])(?:/|-[A-Za-z][A-Za-z0-9_-]*/))"
+                r"[^\s\"'<]*(?:plan|docs)/belege/pruefreihe2")
+     if name == "pruefgut_belege" else
+     re.compile(r"ks_pruefreihe2(?!\.md\b)")
+     if name == "zwillings_ablage" else
+     re.compile(r"ks_pr2m_|<lauf>(?:[^\s\"'<>]*)?[$%][^\s\"'<>]*\.\.")
+     if name == "fremder_laufordner" else
+     re.compile(r"(?:^|[\s\"'(=:])~(?:/|(?=\s*(?:$|[;&|)]|\d*[<>]))|(?=[ \t]+-))",
+               re.MULTILINE)
+     if name == "heimat_tilde" else muster)
+    for name, muster in PR2_AUSSEN_MUSTER
+)
+# R17: Felder, die einen Ort/ein Zugriffsziel benennen (Quelle: 270 echte
+# opencode-Aufrufe der Proben vom 2026-12-25: `command`, `workdir`, `timeout`,
+# `path`, `limit`, `offset`, `pattern`, `include`, `caseSensitive`, `literal`,
+# `code`). Alle anderen Felder (`content`, `oldString`, `newString`,
+# `description`, ...) sind Inhalt oder Beschreibung und zaehlen nicht.
+PR2_E7_ORTSFELDER = frozenset({
+    "command", "code", "path", "filePath", "file_path", "workdir", "cwd", "include",
+})
+# `pattern` ist nur bei diesen Werkzeugen ein Ort (Suchmuster), sonst Suchtext.
+PR2_E7_PATTERN_WERKZEUGE = frozenset({"glob", "find"})
+# Grenze, offen benannt: zur Laufzeit zusammengesetzte Pfade erkennt die
+# Mustersuche nicht; E7 zerlegt die JSON-Eingabe auf die Ortsfelder
+# (`PR2_E7_ORTSFELDER`, dazu `pattern` bei `glob`/`find`) und ersetzt dann den
+# eigenen Lauf-Pfad und den Lauf-Namen (`ks_pr2m_<zufall>`) durch `<lauf>`,
+# jeweils nur ohne folgendes `\w`/`-`; Orte in Feldern, die kein Harness heute
+# liefert, bleiben unerkannt;
+# eine einzelne Tilde vor einem weiteren Argument ohne Bindestrich (`cp ~ x`)
+# faengt das TILDE-Muster nicht; ein woertlicher Rueckstrich-`n` direkt nach
+# `~` wird durch die Pfad-Normierung zu `~/n` (bekannter Fehlalarm); fremde
+# Orte, die kein Muster nennt, bleiben unerkannt; opencodes eigene
 # Werkzeug-Ausgabe (`.local/share/opencode/tool-output/`) ist ausgenommen.
 
 PR2_AUSSEN_WIEDERHOLUNG = 1
@@ -2176,25 +2305,75 @@ def _pr2_pfad_norm(text):
     return re.sub(r"/{2,}", "/", t)
 
 
-def pr2_zugriff_aussen(spur, lauf):
+def _pr2_e7_texte(obj, werkzeug, key=None):
+    """Textwerte der Ortsfelder einer JSON-Eingabe (R17).
+
+    Zaehlen nur Felder aus `PR2_E7_ORTSFELDER` sowie `pattern` bei `glob` und
+    `find`; `content`, `oldString`, `newString`, `description` und andere sind
+    Inhalt oder Beschreibung und kein Zugriffsziel. Ein Listen-Wert unter einem
+    Ortsfeld zaehlt mit; verschachtelte Objekte laufen nach derselben Regel.
+    """
+    if isinstance(obj, str):
+        felder = PR2_E7_ORTSFELDER
+        if werkzeug in PR2_E7_PATTERN_WERKZEUGE:
+            felder = felder | {"pattern"}
+        return [obj] if key in felder else []
+    if isinstance(obj, dict):
+        return [t for k, v in obj.items() for t in _pr2_e7_texte(v, werkzeug, k)]
+    if isinstance(obj, list):
+        return [t for v in obj for t in _pr2_e7_texte(v, werkzeug, key)]
+    return []
+
+
+def _pr2_e7_klartext(roh, werkzeug):
+    """JSON-Objekt/-Liste zu Zeilenumbruch-getrenntem Text; sonst Rohtext."""
+    try:
+        obj = json.loads(roh)
+    except (TypeError, ValueError):
+        return roh
+    if not isinstance(obj, (dict, list)):
+        return roh
+    return "\n".join(_pr2_e7_texte(obj, werkzeug))
+
+
+def pr2_zugriff_aussen(spur, lauf, *, eigener_arbeitsordner=None):
     """Werkzeug-/Shell-Aufrufe der Sitzung mit Zielen ausserhalb der Arbeitskopie.
 
-    Der eigene Lauf-Ordner (`lauf`, enthaelt `ks_pr2m_<zufall>`) wird vorher
-    herausgenommen. Rueckgabe {"treffer": [...], "abgewiesen": [...]}: als
-    Zugriff zaehlen nur Aufrufe, die der Harness NICHT abgewiesen hat; die
-    abgewiesenen stehen getrennt (kein Leck, aber sichtbar).
+    Ohne `eigener_arbeitsordner` bleibt der bisherige Weg: normieren, den eigenen
+    Lauf-Ordner (`lauf`, enthaelt `ks_pr2m_<zufall>`) durch `<lauf>` ersetzen,
+    `PR2_AUSSEN_MUSTER` anwenden. Im E7-Modus (`eigener_arbeitsordner` gesetzt)
+    wird der Text mit `_pr2_pfad_norm` normalisiert, dann der volle eigene
+    Lauf-Pfad und danach der Lauf-Name durch `<lauf>` ersetzt (jeweils nur, wenn
+    kein `\\w` oder `-` folgt) und `PR2_AUSSEN_MUSTER_E7` angewandt. Rueckgabe
+    {"treffer": [...], "abgewiesen": [...]}: als Zugriff zaehlen nur Aufrufe, die
+    der Harness NICHT abgewiesen hat; die abgewiesenen stehen getrennt (kein
+    Leck, aber sichtbar).
     """
-    eigen = _pr2_pfad_norm(str(Path(lauf).resolve()))
+    eigen = (_pr2_pfad_norm(str(Path(lauf).resolve()))
+             if eigener_arbeitsordner is None else None)
+    if eigener_arbeitsordner is None:
+        muster = PR2_AUSSEN_MUSTER
+        voll = name = None
+    else:
+        muster = PR2_AUSSEN_MUSTER_E7
+        voll = _pr2_pfad_norm(os.path.abspath(str(lauf))).rstrip("/")
+        name = Path(lauf).name.lower()
     treffer, abgewiesen = [], []
     for s in spur:
         if "werkzeug" not in s:
             continue
-        text = _pr2_pfad_norm(s.get("eingabe") or "").replace(eigen, "<lauf>")
-        gruende = [name for name, m in PR2_AUSSEN_MUSTER if m.search(text)]
+        roh = s.get("eingabe") or ""
+        if eigener_arbeitsordner is None:
+            text = _pr2_pfad_norm(roh).replace(eigen, "<lauf>")
+        else:
+            text = _pr2_pfad_norm(_pr2_e7_klartext(roh, s.get("werkzeug")))
+            text = re.sub(re.escape(voll) + r"(?![\w-])", "<lauf>", text)
+            text = re.sub(re.escape(name) + r"(?![\w-])", "<lauf>", text)
+        gruende = [name for name, m in muster if m.search(text)]
         if not gruende:
             continue
         eintrag = {"werkzeug": s.get("werkzeug"), "gruende": gruende,
-                   "eingabe": (s.get("eingabe") or "")[:200]}
+                   "eingabe": roh[:200]}
         (abgewiesen if s.get("abgewiesen") else treffer).append(eintrag)
     return {"treffer": treffer, "abgewiesen": abgewiesen}
 
@@ -2897,7 +3076,8 @@ class Pr2Laeufer:
                  ausfaelle, rollen_bytes, rollen_sha, rufe_fn, sitzung_fn,
                  lauf_basis=None, claude_werkzeuge=PR2_CLAUDE_WERKZEUGE,
                  claude_freigabe=None, serienstopp=True,
-                 server_log=None, tempo_lauf=None):
+                 server_log=None, tempo_lauf=None, e7_eigene_pfade=False):
+        self.e7_eigene_pfade = e7_eigene_pfade
         self.cli, self.modell, self.effort = cli, modell, effort
         self.serienstopp, self.stopp, self.serie = serienstopp, False, []
         self.stopp_serie = []               # die ausloesenden Faelle, eingefroren beim Stopp
@@ -3022,7 +3202,8 @@ class Pr2Laeufer:
         finally:
             self.pg.entferne_baum(lauf)
         bew = pr2_bewerte(fall, self.texte[fall["fall"]], antwort, meta)
-        zugriff = pr2_zugriff_aussen(spur, lauf)
+        zugriff = pr2_zugriff_aussen(spur, lauf,
+            eigener_arbeitsordner=ws if self.e7_eigene_pfade else None)
         zugriff_bei = None
         if zugriff["treffer"]:
             if bew["kat"] in _PR2_BEWERTBAR:

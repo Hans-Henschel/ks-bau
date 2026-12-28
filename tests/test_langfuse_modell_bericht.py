@@ -34,7 +34,9 @@ def e7_daten():
             journal['slots'].append({
                 'fall': str(i), 'rolle': 'plan', 'harness': harness, 'versuch': 1,
                 'manifest_sha256': 'fixture', 'status': 'abgeschlossen',
-                'ergebnis': {'predicted': 'GO'}, 'adapter_huelle': {'meta': meta},
+                # E7h: costs require both explicit journal cache values, including zero.
+                'ergebnis': {'predicted': 'GO', 'verbrauch': {'cache_lesen': 0, 'cache_schreiben': 0}},
+                'adapter_huelle': {'meta': meta},
                 'messung': [{'huelle_id': ident, 'trace_id': 't-' + ident,
                              'generationen_vollstaendig': True,
                              'generationen': [{'id': 'g-' + ident, 'totalCost': 0.1,
@@ -67,6 +69,34 @@ def test_e7_bericht_trennt_harness_quantile_referenz_und_n(capsys):
     assert b['paare'][0]['statistik']['beide_bewertbar'] == 2
     assert b['paare'][0]['dauer_differenz']['median_s'] == -15
 
+
+
+@pytest.mark.parametrize('status', ['gestartet', 'unbekannt'])
+def test_e7_r11_unfertige_slots_bleiben_im_nenner(status):
+    """4: Acht verwertbare plus zwei unklare bleiben 8/10; kein Serverlauf."""
+    import copy
+    manifest, source = e7_daten()
+    journal = copy.deepcopy(source)
+    journal['slots'] = []
+    manifest['faelle'] = []
+    manifest['rollen']['plan']['reihenfolge'] = []
+    for i in range(11):
+        fid = str(i)
+        manifest['faelle'].append({'fall': fid, 'rolle': 'plan', 'referenz': 'GO'})
+        manifest['rollen']['plan']['reihenfolge'].append(fid)
+        slot = copy.deepcopy(source['slots'][0])
+        slot.update(fall=fid, sammeldienst={'verwertbar': i < 8})
+        slot['messung'][0].update(huelle_id='h' + fid, trace_id='t' + fid)
+        slot['messung'][0]['generationen'][0]['id'] = 'g' + fid
+        if i >= 8:
+            slot['status'] = status if i < 10 else 'abgeschlossen'
+            slot['sammeldienst']['grund'] = 'nicht verwertbar: Sammeldienst gewechselt'
+        journal['slots'].append(slot)
+    report = mb.e7_bericht(manifest, journal)
+    pi = next(c for c in report['zellen'] if c['harness'] == 'pi')
+    assert pi['verwertbarkeit'] == mb.quote(8, 10)
+    assert pi['nicht_verwertbar'] == 1
+    assert all(not e['verwertbar'] for e in report['rohwerte'][8:])
 
 
 def test_e7_fehlende_kosten_sind_nicht_null():
@@ -123,6 +153,71 @@ def test_e7_kontra_format_ist_keine_go_pflicht():
     for slot in journal['slots']:
         slot['adapter_huelle']['meta']['befundreferenz'] = 'bestaetigter-befund-' + slot['fall']
     assert all(c['referenztreffer']['k'] == 2 for c in mb.e7_bericht(manifest, journal)['zellen'])
+
+
+def test_e7_r15_urteil_gleich_grob_und_ausschluesse():
+    """R15: eigene grobe Kennzahl urteil_gleich ohne Fundstelle; referenztreffer
+    bleibt unveraendert; Ausschluesse und Trennung nach GO/NO-GO stimmen."""
+    def bericht(rolle, faelle):
+        manifest = {'faelle': [], 'rollen': {rolle: {'reihenfolge': []}}}
+        journal = {'kopf': {'modell': 'm', 'manifest_sha256': 'fixture'}, 'slots': []}
+        for i, (ref, urteil, kat, status) in enumerate(faelle):
+            fid = f'f{i}'
+            manifest['faelle'].append({'fall': fid, 'rolle': rolle, 'referenz': ref,
+                                       'ursprung': ref, 'wertung': []})
+            manifest['rollen'][rolle]['reihenfolge'].append(fid)
+            for harness in ('pi', 'opencode'):
+                ident = fid + harness
+                journal['slots'].append({
+                    'fall': fid, 'rolle': rolle, 'harness': harness, 'versuch': 1,
+                    'manifest_sha256': 'fixture', 'status': 'abgeschlossen',
+                    'ergebnis': {'predicted': urteil, 'kat': kat,
+                                 'verbrauch': {'cache_lesen': 0, 'cache_schreiben': 0}},
+                    'adapter_huelle': {'meta': {'run_status': status,
+                                                'duration_s': 1.0, 'urteil': urteil}},
+                    'messung': [{'huelle_id': ident, 'trace_id': 't-' + ident,
+                                 'generationen_vollstaendig': True,
+                                 'generationen': [{'id': 'g-' + ident, 'totalCost': 0.1,
+                                                   'usageDetails': {'total': 10}}]}]})
+        return mb.e7_bericht(manifest, journal)
+
+    def zelle(b, rolle, harness='pi'):
+        return next(c for c in b['zellen'] if c['rolle'] == rolle and c['harness'] == harness)
+
+    # kontra: zwei richtige. eines falsch; keine befundreferenz -> referenztreffer 0/0.
+    b = bericht('kontra', [('GO', 'GO', None, 'ok'),
+                           ('GO', 'NO-GO', None, 'ok'),
+                           ('NO-GO', 'NO-GO', None, 'ok')])
+    k = zelle(b, 'kontra')
+    assert k['referenztreffer'] == mb.quote(0, 0)
+    assert k['urteil_gleich'] == mb.quote(2, 3)
+    assert k['urteil_gleich_go'] == mb.quote(1, 2)
+    assert k['urteil_gleich_nogo'] == mb.quote(1, 1)
+    assert 'grob: nur GO/NO-GO, Fundstelle ungeprüft' in mb.e7_text(b)
+
+    # BEFUND ist kein GO/NO-GO.
+    k = zelle(bericht('kontra', [('GO', 'BEFUND', None, 'ok'),
+                                 ('GO', 'GO', None, 'ok')]), 'kontra')
+    assert k['urteil_gleich'] == mb.quote(1, 1)
+
+    # plan: stelle_pruefen/daneben/treffer zaehlen; ausgeschlossene Kats,
+    # Abbruch zaehlen nicht; GO- und NO-GO-Referenzen getrennt.
+    p = zelle(bericht('plan', [
+        ('GO', 'GO', 'stelle_pruefen', 'ok'),
+        ('GO', 'GO', 'daneben', 'ok'),
+        ('GO', 'GO', 'treffer', 'ok'),
+        ('GO', 'GO', 'zugriff_aussen', 'ok'),
+        ('GO', 'GO', 'spur_fehlt', 'ok'),
+        ('GO', 'GO', 'betrieb', 'ok'),
+        ('GO', 'GO', 'lauf_fehler', 'ok'),
+        ('GO', 'NO-GO', None, 'ok'),
+        ('NO-GO', 'NO-GO', None, 'ok'),
+        ('GO', 'GO', None, 'aborted'),
+    ]), 'plan')
+    assert p['urteil_gleich'] == mb.quote(4, 5)
+    assert p['urteil_gleich_go'] == mb.quote(3, 4)
+    assert p['urteil_gleich_nogo'] == mb.quote(1, 1)
+    assert p['referenztreffer'] == mb.quote(3, 4)
 
 
 def test_e7_bestandsanschluss_und_messluecken():
