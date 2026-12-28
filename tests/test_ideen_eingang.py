@@ -1001,3 +1001,52 @@ def test_ohne_bekannte_zahl_nie_fertig(welt, monkeypatch):
     welt.lauf()
     assert "erwartete Zahl unbekannt" in protokoll.read_text(encoding="utf-8")
     assert welt.ordner("fertig") == [] and datei.exists()
+
+
+# ---------------------------------------------------------------- oertlicher Drive-Pfad
+
+
+def einstellung_datei(welt, tmp_path: Path, **extra) -> str:
+    """Einstellung wie im Repo (ohne drive), lokaler Ordner im Test."""
+    werte = json.loads((SKRIPT.parent / "einstellung.json").read_text(encoding="utf-8"))
+    assert "drive" not in werte  # der persoenliche Pfad gehoert nicht ins Repo
+    werte.update(lokal=str(welt.lokal))
+    werte.update(extra)
+    datei = tmp_path / "einstellung.json"
+    datei.write_text(json.dumps(werte), encoding="utf-8")
+    return str(datei)
+
+
+def test_drive_kommt_aus_oertlicher_datei(welt, tmp_path, monkeypatch):
+    monkeypatch.setattr(ie.platform, "node", lambda: "Hans02")
+    welt.lokal.mkdir()
+    (welt.lokal / "ort.json").write_text(  # mit BOM, wie Windows PowerShell schreibt
+        json.dumps({"drive": str(welt.drive), "rechner": "fremd"}), encoding="utf-8-sig")
+    welt.teile(REEL)
+    datei = einstellung_datei(welt, tmp_path, drive=str(tmp_path / "gibt_es_nicht"))
+    assert ie.main(["lauf", "--einstellung", datei]) == 0
+    assert welt.abrufe == [KENNUNG] and len(welt.ordner("fertig")) == 1
+
+
+@pytest.mark.parametrize("extra", [{}, {"drive": ""}], ids=["fehlt", "leer"])
+def test_ohne_drive_kein_lauf_im_arbeitsordner(welt, tmp_path, monkeypatch, extra):
+    rechner = ["Hans02"]
+    monkeypatch.setattr(ie.platform, "node", lambda: rechner[0])
+    arbeitsordner = tmp_path / "arbeitsordner"
+    arbeitsordner.mkdir()
+    monkeypatch.chdir(arbeitsordner)
+    link = welt.teile(REEL, wo=arbeitsordner)
+    aufruf = ["lauf", "--einstellung", einstellung_datei(welt, tmp_path, **extra)]
+    protokoll = welt.lokal / "protokoll.log"
+
+    assert ie.main(aufruf) == 1
+    text = protokoll.read_text(encoding="utf-8")
+    assert "Drive-Pfad fehlt" in text and "einrichten.ps1 -Drive" in text
+
+    (welt.lokal / "ort.json").write_text("{kaputt", encoding="utf-8")
+    assert ie.main(aufruf) == 1
+    assert "ort.json" in protokoll.read_text(encoding="utf-8")
+
+    rechner[0] = "fremd"
+    assert ie.main(aufruf) == 0
+    assert welt.abrufe == [] and list(arbeitsordner.iterdir()) == [link]
