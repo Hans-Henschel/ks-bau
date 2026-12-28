@@ -796,3 +796,204 @@ def test_setzen_gh_fehler_beim_kommentar_exit_1(welt, capsys):
     welt.schreib_fehler = "gh weg"
     rc, _, err = welt.lauf(capsys, "setzen", "--ticket", "1844", "h5=aus", "--wortlaut", "x", "--fundort", "Chat")
     assert rc == 1 and "gh weg" in err
+
+
+# RV-9: Alle Aufrufe laufen ueber main() und die gh-Attrappe der Welt.
+SITZUNGS_GRUENDE = [
+    "Sessions startet nur Hans",
+    "Sitzungen startet nur Hans (Kern P0)",
+    "Nur Hans startet Sitzungen",
+    "Eine Sitzung startet nur Hans",
+    # RV-9 Runde 4: gebeugte Einzahl, verbundene Taetigkeiten, Ortswort-Ausnahme.
+    "Einen neuen Chat startet nur Hans",
+    "Start einer neuen Sitzung darf nur Hans",
+    "Neue Sitzungen anlegen und starten kann nur Hans",
+    "Aus Prinzip startet Sitzungen nur Hans",
+    *[f"{ort} Prinzip startet Sitzungen nur Hans" for ort in (
+        "In", "Im", "Während", "Innerhalb", "Für", "Nach", "Bei", "Mit")],
+    "Eine Session startet nur Hans",
+    "Einen Chat startet nur Hans",
+    "Neue Chats darf nur Hans öffnen",
+    "Neue Chats öffnet nur Hans",
+    "Neue Sitzungen eröffnet nur Hans",
+    "Sessions nur Hans",
+    "Zwei echte, getrennte Sitzungen je Rechner kann nur Hans starten",
+    "Sessions startet nur Hans; keine Anmeldung nötig",
+    "Sessions startet nur Hans, ohne Login",
+    "Sessions startet nur Hans (kein Halt 2)",
+    "Sessions startet nur Hans\nkeine weiteren Hindernisse",
+    "Neue Chats oeffnet nur Hans",
+    "Neue Sitzungen eroeffnet nur Hans",
+    "Sitzungsstart darf nur Hans",
+    "SESSIONS STARTET NUR HANS",
+    "Neue Sitzungen kann in dieser Lage nur Hans starten",
+    "Neue Sitzungen startet nur Hans; Stoppuhr geht nur von Hand",
+    "Sessions startet nur Hans; die Sitzung kann sich nicht anmelden",
+    "Sessions startet nur Hans (nicht Halt 2)",
+    "Sessions startet nur Hans (ohne Halt (2))",
+    "Sessions startet nur Hans und nicht die Sitzung selbst",
+    "Sessions startet nur Hans – kein Agent",
+    "Sessions startet nur Hans — kein Agent",
+    "Neue Sitzungen startet nur Hans; Stoppuhr und App-Neustart gehen nur von Hand",
+    "Orca erreicht den Mini nur ueber eine neue Terminal-Sitzung (verboten: Sessions startet nur Hans); "
+    "ohne Beleg ist offen, welche Engine der Mini tragen kann",
+    "Zwei echte, getrennte Sitzungen je Rechner kann nur Hans starten (Kern: Sessions startet nur Hans); "
+    "Helfer dieser Sitzung gelten als dieselbe Sitzung (Exit 4).",
+]
+
+
+def _handgriff(welt, capsys, grund):
+    return welt.lauf(capsys, "handgriff", "--ticket", "1844", "--handgriff", "Probe-Befehl",
+                     "--vorbereitet", "Probe liegt bereit", "--warum", grund)
+
+
+@pytest.mark.parametrize("stellung", ["aus", "semi"])
+@pytest.mark.parametrize("grund", SITZUNGS_GRUENDE)
+def test_handgriff_sitzungs_grund_abgewiesen(welt, monkeypatch, capsys, stellung, grund):
+    # Fehler: der nicht mehr geltende Sitzungs-Satz erzeugt trotzdem eine Aufgabe fuer Hans.
+    monkeypatch.setenv("CLAUDECODE", "1")
+    welt.tickets[TAFEL]["comments"] = [_k("Halte-Tafel: start=" + stellung)]
+    rc, out, err = _handgriff(welt, capsys, grund)
+    assert rc == 2
+    assert welt.schreibend() == [] and out == ""
+    assert err == (
+        'FEHLER: „Sessions startet nur Hans“ trägt hier nicht: Die Halte-Tafel-Zeile `start` '
+        'steht für #1844 auf `%s` (Tafel). Starte selbst, soweit die App es zulässt '
+        '(`python scripts/orca_ticket.py auf <Nummer des zu startenden Tickets>`). Geht es '
+        'technisch nicht, nenne als Grund nur das Hindernis (Fehlermeldung, fehlender Befehl), '
+        'ohne den Sitzungs-Satz. Geht es um Anmeldung, Zugangsdaten oder eine Nachricht nach '
+        'außen, nenne `Halt 2` im Grund.\nNichts geschrieben.\n' % stellung)
+
+
+def test_handgriff_sitzungs_grund_bei_start_an(welt, monkeypatch, capsys):
+    # Fehler: eine pauschale Abweisung wuerde auch die noch geltende Start-Sperre abweisen.
+    monkeypatch.setenv("CLAUDECODE", "1")
+    welt.tickets[TAFEL]["comments"] = [_k("Halte-Tafel: start=an")]
+    rc, _, err = _handgriff(welt, capsys, "Sessions startet nur Hans")
+    assert rc == 0 and err == ""
+    assert len(welt.tickets["1844"]["comments"]) == 1
+    assert {a[2] for a, _ in welt.aufrufe if a[:2] == ["issue", "view"]} == {TAFEL, "1844"}
+
+
+FESTE_GRUENDE = [
+    "Sessions startet nur Hans; /clear löscht den bisherigen Verlauf",
+    "Job-Chat im Browser mit Login starten darf nur Hans",
+    "Sessions startet nur Hans, allein geht es nicht\nHalt 2",
+    *["Sessions startet nur Hans; " + grund for grund in (
+        "anzumelden", "Anmeldedaten eingeben", "einzuloggen", "gelöscht", "Passwörter",
+        "Loeschung im Hauptordner", "Schluessel eingeben", "Nachricht nach aussen")],
+    "Anmeldung (Halt 2): die Browser-Sitzung kann nur Hans öffnen",
+    "Anmeldung bei MJ und Start einer Claude-in-Chrome-Sitzung kann nur Hans (Halt 2, Sessions nur Hans)",
+    *["Sessions startet nur Hans; " + grund for grund in (
+        "Konto bei fal", "Zugangsdaten eingeben", "Nachricht nach außen",
+        "Halt (2), geht nicht anders", "Halt 2, geht nicht anders", "Passwort eingeben",
+        "Token eingeben", "Schlüssel eingeben", "einloggen", "eingeloggt bleiben", "anmelden",
+        "OAuth führen", "/clear", "Löschung", "löschen", "löscht", "Löschungs-Tor",
+        "mehrdeutig", "Ziel-Karte", "Zielkarte", "Halt 2 ist nicht verhandelbar")],
+]
+
+
+@pytest.mark.parametrize("grund", FESTE_GRUENDE)
+def test_handgriff_halt_2_ohne_meldung(welt, monkeypatch, capsys, grund):
+    # Fehler: Sitzungs-Erkennung darf feste Halte weder abweisen noch zur Rechte-Frage umdeuten.
+    monkeypatch.setenv("CLAUDECODE", "1")
+    welt.tickets[TAFEL]["comments"] = [_k("Halte-Tafel: start=aus")]
+    rc, out, err = _handgriff(welt, capsys, grund)
+    assert rc == 0 and err == ""
+    assert len(welt.tickets["1844"]["comments"]) == 1
+    assert "Hinweis:" not in out
+    assert not any(a[:2] == ["issue", "view"] for a, _ in welt.aufrufe)
+
+
+@pytest.mark.parametrize("fall", ["tafel", "ticket", "gilt_nicht", "ungueltig"])
+def test_handgriff_tafel_unlesbar_schreibt(welt, monkeypatch, capsys, fall):
+    # Fehler: aus Lesefehlern/ungueltigen Stellungen darf keine Abweisung entstehen.
+    monkeypatch.setenv("CLAUDECODE", "1")
+    welt.tickets[TAFEL]["comments"] = [_k("Halte-Tafel: start=aus")]
+    if fall in ("tafel", "ticket"):
+        welt.fehler[TAFEL if fall == "tafel" else "1844"] = "Probe-Lesefehler"
+    elif fall == "gilt_nicht":
+        monkeypatch.delenv("CLAUDECODE", raising=False)
+        monkeypatch.delenv("ORCA_AGENT_SESSION_ID", raising=False)
+    else:
+        welt.tickets[TAFEL]["comments"].append(_k("Halte-Tafel: start=ungueltig"))
+    rc, _, err = _handgriff(welt, capsys, "Sessions startet nur Hans")
+    assert rc == 0
+    assert len(welt.tickets["1844"]["comments"]) == 1
+    assert "[HALTE-TAFEL]" in err
+
+
+@pytest.mark.parametrize("grund", [
+    "Den Dienst starten darf nur Hans, die Sitzung hat keine Rechte",
+    *["Den Runner-Dienst kann " + ort + " nur Hans starten" for ort in (
+        "in dieser Sitzung", "in der Sitzung", "aus dieser Session", "in einem Chat", "in meiner Sitzung")],
+    "Im Chat kann den Dienst nur Hans starten",
+    "Während der laufenden Sitzung kann den Dienst nur Hans starten",
+    "Den Chat-Dienst kann nur Hans starten",
+    "Den Dienst für neue Sitzungen starten darf nur Hans",
+    *[f"Den Dienst {ort} neue Sitzungen starten darf nur Hans" for ort in (
+        "nach", "bei", "mit")],
+    "Orca kann keinen Chat per Befehl schließen (M34(c))",
+    "Orca verweigert rm",
+    "Den Dienst kann die Sitzung nicht starten das darf nur Hans",
+    "Neue Sitzungen kann nicht nur Hans starten",
+    "Kern verbietet eigene Sessions", "ich darf keine eigenen Sitzungen starten",
+    "Sessions startet nur von Hans", "Sitzungsstart: nur Hans",
+    "Sessions startet nur Hansel", "Supersessions startet nur Hans", "Sessions vorstartet nur Hans",
+])
+def test_handgriff_anderer_grund_liest_tafel_nicht(welt, monkeypatch, capsys, grund):
+    # Fehler: eine zu breite Erkennung liest die Tafel auch fuer fachfremde/verneinte Gruende.
+    monkeypatch.setenv("CLAUDECODE", "1")
+    welt.tickets[TAFEL]["comments"] = [_k("Halte-Tafel: start=aus")]
+    rc, _, err = _handgriff(welt, capsys, grund)
+    assert rc == 0 and err == ""
+    assert len(welt.tickets["1844"]["comments"]) == 1
+    assert not any(a[:2] == ["issue", "view"] for a, _ in welt.aufrufe)
+
+
+@pytest.mark.parametrize("feld", ["handgriff", "vorbereitet", "warum"])
+@pytest.mark.parametrize("grund,hinweis", [
+    ("Dienst meldet Zugriff verweigert", True),
+    *[(befehl, False) for befehl in ("rm alt.py", "git rm alt.py", "del alt.py",
+                                   "Remove-Item alt.py", "rmdir alt", "unlink alt.py", "shred alt.py",
+                                   "erase alt.py", "rd alt", "ri alt.py")],
+    ("Sitzung kann OAuth nicht selbst führen", False),
+    *[(grund, False) for grund in (
+        "Loeschung im Hauptordner", "anzumelden", "Anmeldedaten eingeben",
+        "einzuloggen", "gelöscht", "Passwörter")],
+    ("kein Halt 2, nur fehlende Rechte", False),
+    ("Sessions startet nur Hans; keine Anmeldung nötig", False),
+])
+def test_handgriff_hinweis_berechtigungs_frage(welt, monkeypatch, capsys, grund, hinweis, feld):
+    # Fehler: nach erfolgreichem Schreiben fehlt die Frage; feste Stichworte brauchen sie auch verneint nicht.
+    monkeypatch.setenv("CLAUDECODE", "1")
+    welt.tickets[TAFEL]["comments"] = [_k("Halte-Tafel: start=an")]
+    werte = {"handgriff": "Probe-Befehl", "vorbereitet": "Probe liegt bereit",
+             "warum": "Dienst meldet Zugriff verweigert"}
+    werte[feld] = grund
+    argv = ["handgriff", "--ticket", "1844"]
+    for name, wert in werte.items():
+        argv.extend(["--" + name, wert])
+    rc, out, err = welt.lauf(capsys, *argv)
+    assert rc == 0 and err == ""
+    text = ("Hinweis: Scheitert das nur an einer Berechtigung, die Hans im Chat geben kann? "
+            "Dann frag ihn jetzt im Chat mit dem genauen Befehl und seiner Wirkung, führe ihn nach "
+            "seinem Ja selbst aus und hake diese Zeile mit seinem Wortlaut ab. "
+            "Das gilt nicht für Löschen, Anmeldungen, Zugangsdaten und Befehle, die eine Regel "
+            "Hans' eigenem Terminal vorbehält: Die bleiben Handgriff.\n")
+    assert (text in out) is hinweis
+    if feld == "handgriff" and grund == "ri alt.py":
+        # Listenvertrag ohne Hook-Import; oben treibt main() das echte Verhalten.
+        import ast
+        baum = ast.parse((SKRIPTE / "hooks/einordnung_waechter.py").read_text(encoding="utf-8"))
+        hook_woerter = next(ast.literal_eval(knoten.value) for knoten in ast.walk(baum)
+                           if isinstance(knoten, ast.Assign) and any(
+                               isinstance(ziel, ast.Name) and ziel.id == "loeschwoerter"
+                               for ziel in knoten.targets))
+        assert welt.ht.HANDGRIFF_LOESCHWOERTER == hook_woerter
+    if not hinweis:
+        assert "Hinweis:" not in out
+    # Ein fehlgeschlagener Schreibaufruf darf keinen Erfolgs-Hinweis erzeugen.
+    welt.schreib_fehler = "Probe-Schreibfehler"
+    rc, out, err = welt.lauf(capsys, *argv)
+    assert rc == 1 and "Probe-Schreibfehler" in err and "Hinweis:" not in out

@@ -485,7 +485,8 @@ def test_fern_hinweis_ohne_fremdtext(monkeypatch):
     assert erg["zustand"] == "erhoben" and GEHEIM not in json.dumps(erg)
     hinweise = {z["id"]: z["hinweis"] for z in erg["ist"]}
     assert hinweise["pfad:klon"] == "am Rechner nicht messbar"
-    assert hinweise["anmeldung:gh"] == "gh: nicht angemeldet oder nicht pruefbar"
+    # RV-6-W4 E1 (Plan E1): der feste Hinweis fuer offene Anmeldungen heisst "nicht angemeldet".
+    assert hinweise["anmeldung:gh"] == "nicht angemeldet"
     assert hinweise["programm:Git.Git"] is None and hinweise["routine:KS-A"] is None
 
 
@@ -758,3 +759,30 @@ def test_fern_beendet_ohne_latest_cursor_liest_rest(monkeypatch, welt):
     erg = lauf()
     nur_mcp_gemessen(erg)
     assert orca.lesungen == 2 and welt == []
+
+
+def test_fern_befehl_unter_windows_grenze():
+    # Faengt: der Fern-Befehl eines Rechners der echten Soll-Datei ueberschreitet die Windows-Grenze 32766 Zeichen
+    # (WinError 206, #5329) und bricht den Abgleich erst am Zielrechner ab. Durchlaufen wird jeder Rechner der Datei;
+    # mindestens einer muss vorhanden sein.
+    soll, fehler = kar.lade_soll()
+    assert fehler == []
+    assert soll["rechner"], "kein Rechner in der Soll-Datei"
+    for rechner in soll["rechner"]:
+        fragen, _ = kar.fragen_aus_soll(soll, rechner)
+        befehl = kar._fern_befehl(r"C:\ks\Bau_System", fragen)
+        assert len(befehl) < 32766, (rechner, len(befehl))
+
+
+def test_fern_anmeldung_eigene_hinweise():
+    # RV-6-W4 E1 (Plan Abschnitt d): Faengt: Fremdtext kommt durch, oder "Programm nicht gefunden" geht fern verloren.
+    daten = [
+        {"id": "anmeldung:claude", "ist": "Anmeldung offen", "lage": "gemessen", "hinweis": "fremd " + GEHEIM},
+        {"id": "anmeldung:pi", "ist": None, "lage": "nicht_messbar", "hinweis": "Programm nicht gefunden"},
+        {"id": "anmeldung:codex", "ist": None, "lage": "nicht_messbar", "hinweis": "Programm nicht gefunden: " + GEHEIM},
+    ]
+    roh = kar._fern_ist_form(daten)
+    assert roh["anmeldung:claude"]["hinweis"] == "nicht angemeldet"
+    assert roh["anmeldung:pi"]["hinweis"] == "Programm nicht gefunden"
+    assert roh["anmeldung:codex"]["hinweis"] == "am Rechner nicht messbar"
+    assert GEHEIM not in json.dumps(roh)
