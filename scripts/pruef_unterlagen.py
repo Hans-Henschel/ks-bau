@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import codecs
+from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import os
@@ -122,20 +124,28 @@ def rohdaten_grund(pfad: str) -> str:
     return ""
 
 
+# Einmal registrierter Handler, aber aufruflokale Zaehler auch in Threads.
+_DEKODIER_ZAHL: ContextVar[int] = ContextVar("pruef_unterlagen_dekodier_zahl")
+_DEKODIER_HANDLER = __name__ + ".utf8_ersetzungen"
+
+
+def _dekodier_fehler(exc: UnicodeDecodeError) -> tuple[str, int]:
+    ersatz = codecs.replace_errors(exc)
+    _DEKODIER_ZAHL.set(_DEKODIER_ZAHL.get() + 1)
+    return ersatz
+
+
+codecs.register_error(_DEKODIER_HANDLER, _dekodier_fehler)
+
+
 def _dekodiere(roh: bytes) -> tuple[str, int]:
-    """UTF-8-Ersatzstellen aus Decoder-Fehlern zaehlen, nicht aus U+FFFD."""
-    teile = []
-    anfang = zahl = 0
-    while anfang < len(roh):
-        try:
-            teile.append(roh[anfang:].decode("utf-8"))
-            break
-        except UnicodeDecodeError as exc:
-            teile.append(roh[anfang:anfang + exc.start].decode("utf-8"))
-            teile.append("\ufffd")
-            zahl += 1
-            anfang += exc.end
-    return "".join(teile), zahl
+    """In einem Durchgang wie errors='replace' dekodieren und Fehler zaehlen."""
+    token = _DEKODIER_ZAHL.set(0)
+    try:
+        text = roh.decode("utf-8", errors=_DEKODIER_HANDLER)
+        return text, _DEKODIER_ZAHL.get()
+    finally:
+        _DEKODIER_ZAHL.reset(token)
 
 
 def _lese_bau_ausgabe(pfad: Path) -> str:

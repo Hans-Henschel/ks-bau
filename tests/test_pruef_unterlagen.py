@@ -143,6 +143,15 @@ def test_wortgleiche_runde_bleibt_als_runde_sichtbar(werk, tmp_path, altbestand)
 def test_ersetzte_zeichen_werden_genannt(werk, tmp_path, monkeypatch, quelle):
     # A5: Kodierungs-Nachbarn pruefen nur Ueberleben, nicht Verlust-Hinweis
     # und Zahl. Ein echtes U+FFFD darf keinen Ersatz-Hinweis ausloesen.
+    from pruef_unterlagen import _dekodiere
+    for roh, zahl in (
+        (b"", 0), (b"ASCII", 0), ("\ufffd\u00e4".encode("utf-8"), 0),
+        (b"\xe4\xff\xe2\x82", 3), (b"\xe2\x82", 1),
+        (b"\xf0\x9f\x92", 1), (b"\xe2(\xa1", 2),
+        (b"\xed\xa0\x80", 3), (b"\xf0\x80\x80\x80", 4),
+        (b"\xef\xbf\xbd\xff", 1), (b"danach wieder gueltig", 0),
+    ):
+        assert _dekodiere(roh) == (roh.decode("utf-8", errors="replace"), zahl)
     ungueltig = b"\xe4\xff\xe2\x82"  # drei Decoder-Fehler, der letzte umfasst zwei Bytes
     echt = "\ufffd".encode("utf-8")
     files = {"scripts/code.py": b"# " + echt + (ungueltig if quelle == "diff" else b"") + b"\n"}
