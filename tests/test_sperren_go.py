@@ -435,12 +435,14 @@ def test_link_pruefung(welt, capsys, monkeypatch, fall):
     schreiben(welt, daten)
     if fall != 'schalter':
         monkeypatch.setenv('GH_TOKEN', 'nur-test-kein-token')
-    echt = subprocess.run
     aufrufe = []
 
     def run(args, **kwargs):
         if args[0] != 'gh':
-            return echt(args, **kwargs)
+            kwargs.pop('creationflags')
+            return subprocess.run(
+                args, **kwargs,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
         aufrufe.append(args)
         assert args == ['gh', 'api', 'repos/Hans-Henschel/kalter-stern/issues/comments/124']
         assert kwargs['timeout'] == 30
@@ -489,7 +491,13 @@ def test_link_pruefung(welt, capsys, monkeypatch, fall):
         return subprocess.CompletedProcess(args, 1 if fall == 'gh_fehler' else 0,
                                            'kaputt' if fall == 'json' else json.dumps(obj), 'Lesefehler')
 
-    monkeypatch.setattr(abgleich.subprocess, 'run', run)
+    class SubprocessErsatz:
+        def __getattr__(self, name):
+            return getattr(subprocess, name)
+
+    ersatz = SubprocessErsatz()
+    ersatz.run = run
+    monkeypatch.setattr(abgleich, 'subprocess', ersatz)
     code, aus = lauf(welt, capsys, *(['--link-pruefen'] if fall == 'schalter' else []))
     assert code == (0 if fall in {'ok', 'schalter', 'pull', 'zwei_zeilen', 'member',
                                  'collaborator', 'bot_zitat', 'bot_erwaehnung',
