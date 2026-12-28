@@ -138,6 +138,7 @@ C5	docs/tech/scripts/11s_mutation_trend.md	2
 C5	docs/tech/scripts/11y_ks_bau_sortierung.md	1
 C5	docs/tech/scripts/11za_ks_daten_umzug.md	1
 C5	docs/tech/scripts/11zb_ks_freigabe_wrapper.md	3
+C5	docs/tech/scripts/11zd_ereignis.md	2
 C5	docs/tech/scripts/12_befunde.md	2
 C5	docs/tech/scripts/12a_befunde_schutz.md	2
 C5	docs/tech/scripts/12b_gobias_messung.md	2

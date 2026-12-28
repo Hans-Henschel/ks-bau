@@ -262,6 +262,8 @@ def test_soul_angleichen_setzt_hauptordner_platzhalter_ein(tmp_path, monkeypatch
     monkeypatch.setenv("KS_SYSTEM_ORT", str(system_ort))
     for name in ("KS_MAIN_ROOT", "MAIN_ROOT"):
         monkeypatch.delenv(name, raising=False)
+    for name in (*wau.wurzeln.ENV_ARBEITSORDNER_DACH, *wau.wurzeln.ENV_FREMD_ORDNER):
+        monkeypatch.delenv(name, raising=False)
     haupt = wau.hauptordner_text()
     assert haupt == (system_ort / "Bau_System").as_posix()
     quelle = tmp_path / "repo/docs/worker/bots/x.SOUL.md"
@@ -299,6 +301,8 @@ def test_hauptordner_meldungen_gehen_als_warnung_an_ausgabe(tmp_path, monkeypatc
     monkeypatch.setenv("KS_SYSTEM_ORT", str(system_ort))
     monkeypatch.setenv("KS_MAIN_ROOT", str(anderer))
     monkeypatch.delenv("MAIN_ROOT", raising=False)
+    for name in (*wau.wurzeln.ENV_ARBEITSORDNER_DACH, *wau.wurzeln.ENV_FREMD_ORDNER):
+        monkeypatch.delenv(name, raising=False)
     zeilen = []
     haupt = wau.hauptordner_text(zeilen.append)
     assert haupt == anderer.as_posix()

@@ -1,0 +1,886 @@
+"""KO-2: Ereignisse anhaengen/pruefen/lesen; reine Parser und Journal-Lesung fuer KO-3..6.
+
+Abhaengigkeiten: absender_marke (auch direkt von Start-Auftrag und Wecker importiert).
+GitHub: halte_tafel._gh, absender_vormerkung; Sicherheitsgrenze: secret_scan.
+Regeln/Skills/Hooks/AGENTS/halte_tafel/absender_vormerkung/herzschlag: Aenderungsbedarf leer.
+Kein Modell, Dienst oder eigener Chat-Speicher. Lesen hat niemals externe Schreibwirkung.
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import sys
+from time import sleep
+
+import absender_marke
+
+# Re-Exporte erhalten die oeffentliche Schnittstelle fuer bestehende Leser.
+ABSENDER_MARKE = absender_marke.ABSENDER_MARKE
+hat_absender_marke = absender_marke.hat_absender_marke
+ohne_absender_marke = absender_marke.ohne_absender_marke
+mit_absender_marke = absender_marke.mit_absender_marke
+# Wert 600, Quelle BAUPLAN KO-2, ungemessener Richtwert (BAUCH).
+# Folge: nur der Auszug wird sichtbar mit ... (U+2026) gekuerzt, nicht Zitat/Fundstelle.
+AUSZUG_MAX = 600
+# Wert 100, Quelle Nachtrag #5477 / KO-2: Orca-Rueckfallfenster, kein Vollstaendigkeitsbeweis.
+RUECKFALL_ANZAHL = 100
+# Wert 8, Quelle GitHub-Sub-Issue-Grenze im BAUPLAN KO-3. Ueberschreiten ist Fehler, kein Cut.
+VORFAHREN_MAX = 8
+# Wert 100, Quelle REST per_page Maximum. ALLE Seiten, keine Mengen-/Zeitobergrenze.
+PRO_SEITE = 100
+# Wert 2 weitere Versuche, Quelle Nachbesserung 5 Punkt 4: ⚠ BAUCH, Setzung.
+# Folge: bis zu zwei zusaetzliche Vollabrufe (rund 2 s laut Auftrag) nur bei Zaehldifferenz;
+# danach lauter Fehler, niemals eine Teilliste. Kein Warten und kein erneuter Versand.
+KOMMENTAR_NACHLESE_VERSUCHE = 2
+GEWICHTE = ('Kleinigkeit', 'Auftrag mit Deutung', 'Idee')
+NUMMER = re.compile(r'\A(?:[^\S\n]*\n)*## (?:Ereignis|Entscheidung) E([1-9]\d*)\b')
+KOPF = re.compile(r'^## Ereignis E([1-9]\d*) · (\d{4}-\d{2}-\d{2}) · ([^\n]+)$')
+FELDER = ('Hans (wörtlich)', 'Fundstelle', 'Chat-Auszug', 'Gilt für', 'Ersetzt',
+          'Außenblick', 'Rückspiegelung', 'Fingerabdruck')
+TRENNER = re.compile(r' · (?=(?:Hans \(wörtlich\)|Fundstelle|Chat-Auszug|Lesart [^:\n]+|'
+                     r'Gilt für|Ersetzt|Außenblick|Rückspiegelung|Fingerabdruck): )')
+
+
+@dataclass(frozen=True)
+class Nachricht:
+    item_id: str
+    zeitpunkt: str
+    text: str
+    hans: bool
+    beleg: str
+
+
+@dataclass(frozen=True)
+class ChatLesung:
+    """pruefbar=False: grund laut an den Nutzer geben; nie als leeren Erfolg werten."""
+    pruefbar: bool
+    grund: str
+    nachrichten: list[Nachricht]
+    sitzung: str
+
+
+def journal_pfad() -> Path:
+    appdata = os.environ.get('APPDATA')
+    if not appdata:
+        raise ValueError('APPDATA fehlt')
+    return Path(appdata) / 'orca' / 'agent-session-domain.db'
+
+
+def journal_lesen(pfad=None, sitzung=None) -> ChatLesung:
+    """Nur eigene user-Zeilen, mode=ro; keine Ausgabe/exit, kein CLI-Rueckfall (KO-5).
+
+    Schemaquelle: NACHTRAG-5477 und gemessene Form im Auftrag #5614 (2026-12-25).
+    Ein unbekannter Datensatz macht die ganze Lesung nicht pruefbar, nie einen Teilstand.
+    """
+    sid = os.environ.get('ORCA_AGENT_SESSION_ID') if sitzung is None else sitzung
+    def fehlend(grund):
+        return ChatLesung(False, 'Chat nicht prüfbar: ' + grund, [], sid or '')
+    if not isinstance(sid, str) or not sid.strip():
+        return fehlend('ORCA_AGENT_SESSION_ID fehlt')
+    try:
+        p = Path(journal_pfad() if pfad is None else pfad).resolve()
+        if not p.is_file():
+            return fehlend('Journal-Datei fehlt')
+        # SQLite-Standard-Busy-Wartezeit 0: nur lesender Snapshot, Sperre wird laut Fehler.
+        # Keine Laufzeit-Stoppuhr; Verbindung auch bei Ausnahme explizit schliessen.
+        c = sqlite3.connect(p.as_uri() + '?mode=ro', uri=True, timeout=0)
+        try:
+            c.execute('BEGIN')
+            if c.execute('PRAGMA user_version').fetchone()[0] != 2:
+                return fehlend('unbekanntes user_version')
+            if not c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='journal_items'").fetchone():
+                return fehlend('Tabelle journal_items fehlt')
+            spalten = {r[1] for r in c.execute('PRAGMA table_info(journal_items)')}
+            benutzt = {'session_id', 'epoch', 'item_id', 'sequence', 'sequence_index',
+                       'message_role', 'hidden', 'payload_json'}
+            if not benutzt <= spalten:
+                return fehlend('benutzte Journal-Spalte fehlt')
+            rows = c.execute("SELECT epoch, item_id, sequence, sequence_index, hidden, payload_json FROM journal_items "
+                             "WHERE session_id = ? AND message_role = 'user' ORDER BY epoch, sequence, sequence_index", (sid,)).fetchall()
+        finally:
+            c.close()
+        if not rows:
+            return fehlend('keine Nutzer-Zeile zur eigenen Sitzung')
+        nachrichten, ids, epochen = [], set(), set()
+        for epoch, item, seq, idx, hidden, payload in rows:
+            if (not isinstance(item, str) or not item or not isinstance(epoch, str) or not epoch.strip()
+                    or type(seq) is not int or type(idx) is not int or hidden != 0):
+                return fehlend('unbekannte Zeilen-Form')
+            epochen.add(epoch)
+            if item in ids or len(epochen) != 1:
+                return fehlend('mehrdeutige item_id oder mehrere epoch, Schema nicht belegt')
+            ids.add(item)
+            d = json.loads(payload)
+            if not isinstance(d, dict) or d.get('itemId') != item:
+                return fehlend('unbekannte Zeilen-Form: itemId')
+            observed, body = d.get('observedAt'), d.get('body')
+            if (type(observed) not in (int, float) or not isinstance(body, dict)
+                    or body.get('role') != 'user' or body.get('kind') != 'message'):
+                return fehlend('unbekannte Zeilen-Form: body/Zeit')
+            blocks = body.get('blocks')
+            if not isinstance(blocks, list) or not blocks or any(
+                not isinstance(b, dict) or b.get('type') != 'text' or not isinstance(b.get('text'), str) for b in blocks
+            ):
+                return fehlend('unbekannte Zeilen-Form: blocks')
+            text = '\n'.join(b['text'] for b in blocks)
+            if 'from' in body and body['from'] is not None:
+                hans, beleg = False, 'body.from gesetzt'
+            elif hat_absender_marke(text):
+                hans, beleg = False, 'Absender-Marke'
+            else:
+                hans, beleg = True, 'unmarkiert'
+            if 'typedBy' in body:
+                beleg += '; typedBy als Zusatzbeleg'
+            zeit = datetime.fromtimestamp(observed / 1000, timezone.utc).isoformat()
+            nachrichten.append(Nachricht(item, zeit, text, hans, beleg))
+        return ChatLesung(True, '', nachrichten, sid)
+    except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
+        # Nur Exception-Klasse, niemals Exception-Texte mit moeglichen Chat-Inhalten.
+        return fehlend('SQLite-, Datei- oder unbekannter Zeilen-Form-Fehler (' + type(exc).__name__ + ')')
+
+
+def orca_lauf(args):
+    """Vorhandener Adapter haelt Batch-/verborgene Windows-Prozess-Regeln ein."""
+    from worker_automationen import orca_lauf as lauf
+    return lauf(args)
+
+
+def zitat_rueckfall(sitzung: str) -> ChatLesung:
+    """NUR Zitat-Suche: letztes 100er-Fenster ohne stabile IDs/Zeiten; nie KO-5."""
+    if not sitzung:
+        return ChatLesung(False, 'Rückfall nicht prüfbar: Sitzung fehlt', [], '')
+    try:
+        from wurzeln import WurzelFehler
+    except (ImportError, OSError, RuntimeError):
+        # WurzelFehler (RuntimeError) ist bei gescheitertem Import noch nicht gebunden.
+        return ChatLesung(False, 'Rückfall nicht prüfbar: Wurzeln-Import fehlgeschlagen', [], sitzung)
+    try:
+        # Auch dieser Import kann beim Ermitteln des Hauptordners scheitern.
+        from worker_ablage import WorkerFehler
+    except WurzelFehler:
+        return ChatLesung(False, 'Rückfall nicht prüfbar: Hauptordner nicht bestimmbar', [], sitzung)
+    try:
+        rc, out, _ = orca_lauf(['agent', 'read', sitzung, '--limit', str(RUECKFALL_ANZAHL), '--json'])
+        if rc:
+            raise ValueError('Orca-Fehler')
+        d = json.loads(out)
+        if d['ok'] is not True:
+            raise ValueError('Orca-Fehler')
+        entries = d['result']['entries']
+        if not isinstance(entries, list):
+            raise ValueError('Eintraege fehlen')
+        nachrichten = []
+        for entry in entries:
+            if not isinstance(entry, dict) or 'kind' not in entry:
+                raise ValueError('Eintragsform unbekannt')
+            if entry['kind'] != 'message':
+                continue
+            if 'role' not in entry:
+                raise ValueError('Eintragsform unbekannt')
+            if entry['role'] != 'user':
+                continue
+            if (not isinstance(entry.get('text'), str)
+                    or ('shortened' in entry and type(entry['shortened']) is not bool)):
+                raise ValueError('Textform unbekannt')
+            # Orca laesst das optionale Feld bei ungekuerztem Text weg.
+            if 'shortened' in entry and entry['shortened']:
+                continue  # Teiltexte sind kein Beleg fuer den vollen Wortlaut.
+            text = entry['text']
+            erste_zeile = next((z for z in text.splitlines() if z.strip()), '')
+            from_kopf = re.sub(r'^[\s─-]*', '', erste_zeile).startswith('From: ')
+            checksum = hashlib.sha256(text.encode('utf-8')).hexdigest()[:12]
+            nachrichten.append(Nachricht(checksum, datetime.now().date().isoformat(), text,
+                                          not (from_kopf or hat_absender_marke(text)),
+                                          'eingeschränkt prüfbar'))
+        return ChatLesung(False, 'Rückfall eingeschränkt prüfbar (nur letzte 100 Einträge)', nachrichten, sitzung)
+    except (OSError, ValueError, KeyError, TypeError, WorkerFehler, WurzelFehler):
+        return ChatLesung(False, 'Rückfall nicht prüfbar: Orca-Ausgabe unlesbar', [], sitzung)
+
+
+def _normal(text):
+    return ' '.join(text.split())
+
+
+def _zitat_treffer(text, zitat):
+    """Gemeinsame Grenzen fuer Suche/Auszug/Fenster; keine Kennungs-/Zahlenteile."""
+    gesucht = _normal(zitat)
+    if not gesucht:
+        return None
+    muster = re.compile(r'\s+'.join(re.escape(wort) for wort in gesucht.split(' ')))
+    links_wort = re.match(r'\w', gesucht[0]) is not None
+    rechts_wort = re.match(r'\w', gesucht[-1]) is not None
+    position = 0
+    while (treffer := muster.search(text, position)) is not None:
+        davor = text[max(0, treffer.start() - 2):treffer.start()]
+        danach = text[treffer.end():treffer.end() + 2]
+        wortgrenze = ((links_wort and re.search(r'\w\Z', davor))
+                      or (rechts_wort and re.match(r'\w', danach)))
+        kennung = ((links_wort and (davor.endswith('#') or re.search(r'\w[-#/_]\Z', davor)))
+                   or (rechts_wort and re.match(r'[-#/_]\w', danach)))
+        zahl = ((gesucht[0].isdigit() and re.search(r'\d[.,:]\Z', davor))
+                or (gesucht[-1].isdigit() and re.match(r'[.,:]\d', danach)))
+        if not (wortgrenze or kennung or zahl):
+            return treffer
+        # Auch ueberlappende und spaetere Vorkommen einzeln pruefen.
+        position = treffer.start() + 1
+    return None
+
+
+def zitat_suchen(lesung: ChatLesung, zitat: str, item=None) -> list[Nachricht]:
+    """Normalisierter Leerraum, sonst exakt; gemeinsame Wort-/Kennungs-/Zahlengrenzen."""
+    return [n for n in lesung.nachrichten if n.hans and (item is None or n.item_id == item)
+            and _zitat_treffer(n.text, zitat)]
+
+
+def _auszug_fenster(text, zitat):
+    """600 Zeichen einschliesslich Kuerzungsmarken um den belegten Treffer.
+
+    Laengere Zitate stehen separat ungekuerzt; das Fenster zeigt dann ihren Anfang.
+    """
+    if len(text) <= AUSZUG_MAX:
+        return text
+    treffer = _zitat_treffer(text, zitat)
+    platz = AUSZUG_MAX - 2  # Je eine sichtbare Marke an beiden gekuerzten Enden.
+    start = max(0, treffer.start() - max(0, platz - len(treffer[0])) // 2)
+    start = min(start, len(text) - platz)
+    ende = start + platz
+    if start == 0:
+        ende += 1
+    elif ende == len(text):
+        start -= 1
+    return ('…' if start else '') + text[start:ende] + ('…' if ende < len(text) else '')
+
+
+def _freitext_schuetzen(text):
+    # Rohes U+200B separat schuetzen, damit nur das eingefuegte Zeichen entfaellt.
+    return (text.replace('\\', '\\\\').replace('\u200b', '\\\u200b')
+            .replace('<', r'\<').replace('@', '@\u200b'))
+
+
+def _freitext_lesen(text, zitat=False):
+    zeichen, i = [], 0
+    erlaubt = ('\\', '<', '\u200b', 'n', 'r', '„', '“') if zitat else ('\\', '<', '\u200b')
+    while i < len(text):
+        char = text[i]
+        if char == '\\':
+            i += 1
+            if i == len(text) or text[i] not in erlaubt:
+                raise ValueError('Unbekannter oder unvollstaendiger Freitext-Escape')
+            zeichen.append({'n': '\n', 'r': '\r'}.get(text[i], text[i]) if zitat else text[i])
+        elif char == '@' and text[i + 1:i + 2] == '\u200b':
+            zeichen.append('@')
+            i += 1
+        elif zitat and char in ('„', '“'):
+            raise ValueError('Ungeschuetzte innere Anfuehrung')
+        else:
+            zeichen.append(char)
+        i += 1
+    return ''.join(zeichen)
+
+
+def _zitat(text):
+    # Gerade Quotes bleiben im Kommentar lesbar.
+    innen = (_freitext_schuetzen(text).replace('\r', r'\r').replace('\n', r'\n')
+             .replace('„', r'\„').replace('“', r'\“'))
+    return '„' + innen + '“'
+
+
+def _entpacken(text):
+    if not (text.startswith('„') and text.endswith('“')):
+        raise ValueError('Zitat ohne Anfuehrung')
+    return _freitext_lesen(text[1:-1], zitat=True)
+
+
+def _teile(text):
+    """Feldtrenner nur ausserhalb eines deutschen Anfuehrungs-Paars erkennen."""
+    teile, anfang, innen, escape = [], 0, False, False
+    for i, char in enumerate(text):
+        if escape:
+            escape = False
+            continue
+        if char == '\\' and innen:
+            escape = True
+        elif char == '„':
+            innen = True
+        elif char == '“':
+            innen = False
+        elif not innen and TRENNER.match(text, i):
+            teile.append(text[anfang:i])
+            anfang = i + 3
+    teile.append(text[anfang:])
+    return teile
+
+
+def fingerabdruck(text):
+    return 'sha:' + hashlib.sha256(text.encode('utf-8')).hexdigest()[:12]
+
+
+def ereignis_parsen(text: str) -> dict:
+    """Reiner Parser: nummer/gewicht/felder/fehler/altform. Kein I/O oder sys.exit.
+
+    Erhaelt alle Formmaengel; Nummern reserviert der separate NUMMER-Scan auch bei Fehlern.
+    Altform E4/E5 bleibt lesbar ohne nachtraeglich erfundenen Fingerabdruck.
+    """
+    from absender_vormerkung import marke_abtrennen
+    body, _ = marke_abtrennen(text.rstrip('\r\n'))
+    body = body.replace('\r\n', '\n').lstrip('\r\n \t')
+    zeilen = body.split('\n')
+    if len(zeilen) == 1:
+        zeilen = _teile(body)
+    nummer = NUMMER.match(body)
+    result = {'nummer': int(nummer[1]) if nummer else None, 'gewicht': None,
+              'felder': {}, 'fehler': [], 'altform': body.startswith('## Entscheidung E')}
+    errors, fields = result['fehler'], result['felder']
+    if result['altform']:
+        if not re.fullmatch(r'## Entscheidung E[1-9]\d*(?: · [^\n]+)?', zeilen[0]):
+            errors.append('Altform-Kopf ungültig')
+    else:
+        kopf = KOPF.fullmatch(zeilen[0])
+        if not kopf:
+            errors.append('Kopf ungültig')
+        else:
+            result['gewicht'] = kopf[3]
+            try:
+                datetime.strptime(kopf[2], '%Y-%m-%d')
+            except ValueError:
+                errors.append('Kopf-Datum ungültig')
+            if kopf[3] not in GEWICHTE:
+                errors.append('Gewicht ungültig')
+    for line in zeilen[1:]:
+        key, sep, value = line.partition(': ')
+        if not sep or not (key in FELDER or key.startswith('Lesart ')
+                           or (result['altform'] and key in ('Entschieden', 'Offen (Lesart Planer)'))):
+            errors.append('unbekanntes oder fehlerhaftes Feld')
+            continue
+        if not result['altform']:
+            try:
+                if key.startswith('Lesart '):
+                    key = 'Lesart ' + _freitext_lesen(key.removeprefix('Lesart '))
+                if key in ('Fundstelle', 'Außenblick', 'Rückspiegelung') or key.startswith('Lesart '):
+                    value = _freitext_lesen(value)
+            except ValueError:
+                errors.append('Freitext-Form ungültig')
+        if key in fields:
+            errors.append('Feld doppelt: ' + key)
+        if key in ('Hans (wörtlich)', 'Chat-Auszug'):
+            try:
+                if result['altform'] and value.startswith('„') and value.endswith('“'):
+                    value = value[1:-1]  # Altform war nicht JSON-escaped; niemals umschreiben.
+                else:
+                    value = _entpacken(value)
+            except (ValueError, TypeError):
+                errors.append('Zitat-Form ungültig: ' + key)
+        fields[key] = value
+    pflicht = ['Hans (wörtlich)', 'Fundstelle']
+    if result['altform']:
+        pflicht += ['Entschieden']
+    else:
+        pflicht += ['Chat-Auszug', 'Gilt für', 'Fingerabdruck']
+        lesarten = [k for k in fields if k.startswith('Lesart ')]
+        if len(lesarten) != 1 or not lesarten[0].removeprefix('Lesart ').strip():
+            errors.append('Lesart ohne eindeutige Rolle')
+        elif not fields[lesarten[0]].strip():
+            errors.append('Lesart fehlt')
+        if result['gewicht'] == 'Idee':
+            pflicht += ['Außenblick', 'Rückspiegelung']
+        if 'Gilt für' in fields and not re.fullmatch(r'(?:#[1-9]\d*(?:, #[1-9]\d*)*|Vorhaben)', fields['Gilt für']):
+            errors.append('Gilt für ungültig')
+        if result['gewicht'] == 'Kleinigkeit':
+            if '\n' in body or fields.get('Chat-Auszug') != fields.get('Hans (wörtlich)'):
+                errors.append('Kleinigkeit muss eine Zeile mit Auszug = Wortlaut sein')
+            if len(lesarten) == 1 and fields[lesarten[0]] != 'keine Deutung':
+                errors.append('Kleinigkeit mit Deutung: Gewicht anheben')
+        sep = ' · ' if '\n' not in body else '\n'
+        prefix, found, checksum = body.rpartition(sep + 'Fingerabdruck: ')
+        if not found or checksum != fingerabdruck(prefix):
+            errors.append('Fingerabdruck falsch oder fehlt')
+    if 'Ersetzt' in fields and not re.fullmatch(r'E[1-9]\d*', fields['Ersetzt']):
+        errors.append('Ersetzt ungültig')
+    for key in pflicht:
+        if key not in fields or not fields[key].strip():
+            errors.append(key + ' fehlt oder leer')
+    return result
+
+
+def ereignis_bauen(nummer, datum, gewicht, felder):
+    """Form-Erzeuger, Felder in Einfuege-Reihenfolge; eigenes Ruecklesen vor Versand."""
+    sep = ' · ' if gewicht == 'Kleinigkeit' else '\n'
+    lines = [f'## Ereignis E{nummer} · {datum} · {gewicht}']
+    for key, value in felder.items():
+        if key in ('Hans (wörtlich)', 'Chat-Auszug'):
+            value = _zitat(value)
+        elif key in ('Fundstelle', 'Außenblick', 'Rückspiegelung') or key.startswith('Lesart '):
+            value = _freitext_schuetzen(value)
+        if key.startswith('Lesart '):
+            key = 'Lesart ' + _freitext_schuetzen(key.removeprefix('Lesart '))
+        lines.append(key + ': ' + value)
+    body = sep.join(lines)
+    return body + sep + 'Fingerabdruck: ' + fingerabdruck(body)
+
+
+class UmgebungFehler(Exception):
+    pass
+
+
+class FormFehler(Exception):
+    def __init__(self, maengel):
+        self.maengel = maengel
+        super().__init__('; '.join(maengel))
+
+
+def _gh(args, zeit=None, eingabe=None):
+    from halte_tafel import _gh as lauf
+    return lauf(args, zeit, eingabe)
+
+
+def _api(args, eingabe=None):
+    roh, grund = _gh(args, None, eingabe)
+    if roh is None:
+        raise UmgebungFehler('gh nicht lesbar/erfolgreich (keine Chat-Inhalte ausgegeben)')
+    try:
+        d = json.loads(roh)
+        if isinstance(d, dict) and d.get('errors'):
+            raise ValueError('GraphQL errors')
+        return d
+    except (ValueError, TypeError):
+        raise UmgebungFehler('gh-Antwort unlesbar') from None
+
+
+def _repo():
+    from welle_merge import TICKET_REPO
+    return TICKET_REPO
+
+
+class KommentarAnzahlFehler(UmgebungFehler):
+    """Nur die Kommentarzahl ist noch nicht konsistent, kein API-/Schemafehler."""
+
+
+def kommentare_lesen(nr, *, nachlesen=True):
+    """Alle Seiten und Zaehlbeweis, REST behaelt updated_at (Bestandshelfer verliert es)."""
+    pfad = f'repos/{_repo()}/issues/{nr}'
+    try:
+        versuche = KOMMENTAR_NACHLESE_VERSUCHE if nachlesen else 0
+        for versuch in range(versuche + 1):
+            issue = _api(['api', pfad])
+            seiten = _api(['api', pfad + f'/comments?per_page={PRO_SEITE}', '--paginate', '--slurp'])
+            anzahl = issue['comments']
+            if type(anzahl) is not int or anzahl < 0 or not isinstance(seiten, list) or not seiten:
+                raise ValueError('keine vollstaendige Seitenliste')
+            if any(not isinstance(s, list) for s in seiten):
+                raise ValueError('ungueltige Seite')
+            comments = [c for s in seiten for c in s]
+            if len(comments) == anzahl:
+                break
+            if versuch == versuche:
+                raise KommentarAnzahlFehler('Kommentare nicht vollständig lesbar')
+        if len({c['id'] for c in comments}) != anzahl:
+            raise ValueError('Kommentare unvollstaendig oder waehrend Lesung veraendert')
+        for c in comments:
+            if type(c['id']) is not int or not isinstance(c['node_id'], str) or not c['node_id']:
+                raise ValueError('Kennung fehlt')
+            if c['body'] is None:  # REST nullable Text (z.B. geloeschter Inhalt).
+                c['body'] = ''
+            if not isinstance(c['body'], str):
+                raise ValueError('Text unlesbar')
+            for k in ('created_at', 'updated_at'):
+                if not isinstance(c[k], str):
+                    raise ValueError('Zeit fehlt')
+                datetime.fromisoformat(c[k].replace('Z', '+00:00'))
+        return sorted(comments, key=lambda c: (c['created_at'], c['id']))
+    except (KeyError, ValueError, TypeError):
+        raise UmgebungFehler('Kommentare nicht vollständig lesbar') from None
+
+
+def erstfassung_lesen(kommentar):
+    """userContentEdits.diff = voller Text, Quelle wartet_marke.historie_lesen.
+
+    Connection seitenweise bis Ende; fehlender/unvollstaendiger Verlauf ist kein Beweis.
+    """
+    query = ('query($node:ID!,$endCursor:String){node(id:$node){... on IssueComment {'
+             'userContentEdits(first:100,after:$endCursor){totalCount pageInfo{hasNextPage endCursor}'
+             'nodes{editedAt diff}}}}}')
+    try:
+        seiten = _api(['api', 'graphql', '--paginate', '--slurp', '-f', 'node=' + kommentar['node_id'],
+                       '-f', 'query=' + query])
+        if not isinstance(seiten, list) or not seiten:
+            return None
+        alle, total = [], None
+        for i, seite in enumerate(seiten):
+            edits = seite['data']['node']['userContentEdits']
+            if total is None:
+                total = edits['totalCount']
+            if type(total) is not int or edits['totalCount'] != total:
+                return None
+            nodes = edits['nodes']
+            if not isinstance(nodes, list):
+                return None
+            alle.extend(nodes)
+            info = edits['pageInfo']
+            if type(info['hasNextPage']) is not bool or info['hasNextPage'] != (i < len(seiten) - 1):
+                return None
+            if info['hasNextPage'] and (not isinstance(info['endCursor'], str) or not info['endCursor']):
+                return None
+        if not alle or len(alle) != total:
+            return None
+        for n in alle:
+            if not isinstance(n['diff'], str):
+                return None
+            datetime.fromisoformat(n['editedAt'].replace('Z', '+00:00'))
+        erstes = min(alle, key=lambda n: datetime.fromisoformat(n['editedAt'].replace('Z', '+00:00')))
+        zeit = datetime.fromisoformat(erstes['editedAt'].replace('Z', '+00:00'))
+        if len({n['diff'] for n in alle
+                if datetime.fromisoformat(n['editedAt'].replace('Z', '+00:00')) == zeit}) != 1:
+            return None
+        # Nur die bei Anlage belegte Fassung ist Erstfassung, nicht die erste spaetere Aenderung.
+        if datetime.fromisoformat(erstes['editedAt'].replace('Z', '+00:00')) != datetime.fromisoformat(
+                kommentar['created_at'].replace('Z', '+00:00')):
+            return None
+        return erstes['diff']
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def ereignisse_lesen(nr, kommentare=None):
+    """Importierbarer Leser, keine Ausgabe/exit. Liste mit Fehlern und Erstfassung.
+
+    Auch ungueltige Ereignisse werden geliefert. Duplikat: der fruehere Kommentar gewinnt.
+    Ersetzt gilt nur aus gueltigem Text oder gueltiger, belegter Erstfassung.
+    """
+    comments = kommentare_lesen(nr) if kommentare is None else kommentare
+    events, vergeben = [], set()
+    for c in comments:
+        geaendert = c['updated_at'] != c['created_at']
+        original = erstfassung_lesen(c) if geaendert else None
+        def ist_ereignis(body):
+            return NUMMER.match(body) is not None
+        # Auch eine weg-editierte Kopfzeile darf ein belegtes Ereignis nicht verschwinden lassen.
+        if not ist_ereignis(c['body']) and not (original is not None and ist_ereignis(original)):
+            if geaendert and original is None:
+                events.append({'nummer': None, 'gewicht': None, 'felder': {},
+                               'warnungen': [],
+                               'fehler': ['bearbeitet, Erstfassung nicht abrufbar; '
+                                          'ob es ein Ereignis war, ist unbekannt'],
+                               'altform': False, 'ticket': nr, 'kommentar': c['id'],
+                               'gueltig': False, 'unbestimmt': True,
+                               'massgebliche_erstfassung': None, 'ersetzt_durch': None})
+            continue
+        ev = ereignis_parsen(c['body'])
+        ev.update({'ticket': nr, 'kommentar': c['id'], 'gueltig': not ev['fehler'], 'warnungen': [],
+                   'unbestimmt': False, 'massgebliche_erstfassung': None, 'ersetzt_durch': None})
+        bearbeitet = geaendert or any('Fingerabdruck' in f for f in ev['fehler'])
+        if bearbeitet:
+            ev['fehler'].append('bearbeitet: aktueller Kommentar ungültig')
+            ev['aktuelle_nummer'] = ev['nummer']
+            if not geaendert:
+                original = erstfassung_lesen(c)
+            else:
+                # Nur die belegte Erstfassung darf anderen Ereignissen eine Nummer nehmen.
+                ev['nummer'] = None
+            if original is None:
+                ev['fehler'].append('bearbeitet, Erstfassung nicht abrufbar')
+            elif ist_ereignis(original):
+                erste = ereignis_parsen(original)
+                ev['nummer'] = erste['nummer']  # Auch Formfehler geben die Nummer nicht frei.
+                if not erste['fehler']:
+                    ev['massgebliche_erstfassung'] = erste
+                else:
+                    ev['fehler'].append('Erstfassung ungültig')
+            else:
+                ev['fehler'].append('Erstfassung ist kein Ereignis')
+            ev['unbestimmt'] = ev['nummer'] is None
+        if ev['nummer'] is not None:
+            if ev['nummer'] in vergeben:
+                ev['fehler'].append(f'E{ev["nummer"]} doppelt vergeben, erneut anhängen')
+                ev['massgebliche_erstfassung'] = None
+            vergeben.add(ev['nummer'])
+        ev['gueltig'] = not ev['fehler']
+        events.append(ev)
+    bekannte = {ev['nummer']: ev for ev in reversed(events) if ev['nummer'] is not None}
+    nachfolger = {}
+    for ev in events:
+        quelle = ev if ev['gueltig'] else ev['massgebliche_erstfassung']
+        if quelle is None or 'Ersetzt' not in quelle['felder']:
+            continue
+        ziel = int(quelle['felder']['Ersetzt'][1:])
+        if ziel >= ev['nummer']:
+            ev['fehler'].append('Ersetzt ohne vorhandenes früheres Ziel')
+            ev['gueltig'] = False
+            ev['massgebliche_erstfassung'] = None
+            continue
+        if ziel not in bekannte:
+            ev['warnungen'].append(f'ersetztes E{ziel} nicht auffindbar (gelöscht oder bearbeitet)')
+        nachfolger.setdefault(ziel, []).append(ev)
+    for ziel, gruppe in nachfolger.items():
+        if ziel in bekannte:
+            bekannte[ziel]['ersetzt_durch'] = gruppe[0]['nummer']
+        if len(gruppe) > 1:
+            warnung = f'E{ziel} mehrfach ersetzt: ' + ', '.join(f'E{ev["nummer"]}' for ev in gruppe)
+            for ev in gruppe:
+                ev['warnungen'].append(warnung)
+    return events
+
+
+def vorfahren_lesen(nr):
+    """Bis Wurzel, keine Teilmenge bei Kreis/Fehler. GraphQL parent: null = Wurzel."""
+    owner, name = _repo().split('/')
+    query = ('query($owner:String!,$name:String!,$nr:Int!){repository(owner:$owner,name:$name)'
+             '{issue(number:$nr){parent{number repository{nameWithOwner}}}}}')
+    gesehen, eltern = {nr}, []
+    while True:
+        # GraphQL: fehlender Elternteil ist null; REST-404 waere nicht eindeutig Wurzel/Fehler.
+        data = _api(['api', 'graphql', '-f', 'owner=' + owner, '-f', 'name=' + name,
+                     '-F', 'nr=' + str(nr), '-f', 'query=' + query])
+        try:
+            parent = data['data']['repository']['issue']['parent']
+            if parent is None:
+                return eltern
+            repo = parent['repository']['nameWithOwner']
+            if not isinstance(repo, str) or repo.casefold() != _repo().casefold():
+                raise ValueError('Vorfahre in fremdem Repository')
+            nr = parent['number']
+            if type(nr) is not int or nr <= 0 or nr in gesehen or len(eltern) >= VORFAHREN_MAX:
+                raise ValueError('Kreis oder Tiefe unbekannt')
+            gesehen.add(nr)
+            eltern.append(nr)
+        except (KeyError, TypeError, ValueError):
+            raise UmgebungFehler('Vorfahren nicht vollständig lesbar (Kreis, Tiefe oder Schema)') from None
+
+
+def _warnungen(events):
+    for ev in events:
+        for mangel in ev['fehler']:
+            print(f'Kommentar {ev["kommentar"]} ungültig: {mangel}', file=sys.stderr)
+        for warnung in ev['warnungen']:
+            print(f'Kommentar {ev["kommentar"]} Warnung: {warnung}', file=sys.stderr)
+
+
+def _anhaengen(a):
+    errors = []
+    from secret_scan import scan_text
+    # Unescaped und ungekuerzt pruefen, bevor Fehlertexte oder Ausgaben entstehen.
+    if any(scan_text(wert) for wert in vars(a).values() if isinstance(wert, str)):
+        raise FormFehler(['Geheimnis-Prüfung: Versand gesperrt (Treffer nicht ausgegeben)'])
+    for feld in ('gewicht', 'zitat', 'lesart', 'rolle', 'gilt_fuer'):
+        wert = getattr(a, feld)
+        if not isinstance(wert, str) or not wert.strip():
+            errors.append('--' + feld.replace('_', '-') + ' fehlt oder leer')
+    if a.gewicht not in GEWICHTE:
+        errors.append('Gewicht ungültig')
+    if a.gewicht == 'Idee':
+        for feld in ('aussenblick', 'rueckspiegelung'):
+            if not getattr(a, feld):
+                errors.append('--' + feld + ' fehlt oder leer')
+    else:
+        for feld in ('aussenblick', 'rueckspiegelung'):
+            if getattr(a, feld) is not None:
+                errors.append(f'--{feld} bei Gewicht {a.gewicht} unzulässig (nur Idee); nichts geschrieben')
+    if (a.gewicht == 'Kleinigkeit' and a.lesart == 'keine Deutung'
+            and a.chat_auszug is not None and a.chat_auszug != a.zitat):
+        errors.append('--chat-auszug muss bei Gewicht Kleinigkeit ohne Deutung genau dem Zitat entsprechen; nichts geschrieben')
+    if a.chat_auszug is not None:
+        if not a.chat_auszug.strip():
+            errors.append('--chat-auszug leer')
+        elif not _zitat_treffer(a.chat_auszug, a.zitat or ''):
+            errors.append('Chat-Auszug enthält das Zitat nicht')
+    for feld in ('rolle', 'lesart', 'gilt_fuer', 'aussenblick', 'rueckspiegelung', 'fundstelle_frei'):
+        wert = getattr(a, feld)
+        if wert is not None and ('\n' in wert or '\r' in wert or TRENNER.search(wert)):
+            errors.append('--' + feld.replace('_', '-') + ': Feldtrenner/Umbruch unzulässig')
+    if a.ersetzt is not None and not re.fullmatch(r'E[1-9]\d*', a.ersetzt):
+        errors.append('Ersetzt ungültig')
+    if errors:
+        raise FormFehler(errors)
+    gewicht = a.gewicht
+    if gewicht == 'Kleinigkeit' and a.lesart != 'keine Deutung':
+        gewicht = 'Auftrag mit Deutung'
+        print('Kleinigkeit mit Deutung: auf Auftrag mit Deutung angehoben', file=sys.stderr)
+    lesung = journal_lesen()
+    rueckfall = False
+    if not lesung.pruefbar:
+        print(lesung.grund, file=sys.stderr)
+        lesung = zitat_rueckfall(lesung.sitzung)
+        print(lesung.grund, file=sys.stderr)
+        rueckfall = True
+    treffer = zitat_suchen(lesung, a.zitat, a.item)
+    if a.item is not None and not treffer:
+        raise FormFehler(['--item: keine zum Zitat passende Hans-Nachricht mit dieser Kennung; nichts geschrieben'])
+    if a.fundstelle_frei is not None:
+        if not rueckfall:
+            raise FormFehler(['--fundstelle-frei bei prüfbarem Chat unzulässig'])
+        if treffer:
+            raise FormFehler(['--fundstelle-frei unzulässig: Zitat maschinell gefunden; nichts geschrieben'])
+    if not treffer:
+        if not rueckfall:
+            raise FormFehler(['Zitat nicht im eigenen Chat gefunden'])
+        if not a.fundstelle_frei:
+            raise FormFehler(['Zitat nicht im eigenen Chat gefunden; Chat nicht prüfbar: --fundstelle-frei erforderlich'])
+        if not re.fullmatch(r'.+ · \d{4}-\d{2}-\d{2} · .+', a.fundstelle_frei):
+            raise FormFehler(['--fundstelle-frei braucht Chat · Datum · Rolle'])
+        fundstelle = a.fundstelle_frei + ' (nicht maschinell prüfbar)'
+        auszug = a.zitat if a.chat_auszug is None else a.chat_auszug
+        print('Freie Fundstelle: nicht maschinell prüfbar', file=sys.stderr)
+    else:
+        # UTC-ISO-Zeit ist sortierbar; Gleichstand: spaeterer Journal-Sequenzeintrag.
+        n = max(enumerate(treffer), key=lambda x: (x[1].zeitpunkt, x[0]))[1]
+        if len(treffer) > 1:
+            print(f'{len(treffer)} Treffer, jüngste Nachricht gewählt; gezielt mit --item <item_id>', file=sys.stderr)
+            for kandidat in sorted(treffer, key=lambda nachricht: nachricht.zeitpunkt):
+                marke = ' · gewählt' if kandidat is n else ''
+                print(f'{kandidat.item_id} · {kandidat.zeitpunkt}{marke}', file=sys.stderr)
+        if scan_text(n.text):
+            raise FormFehler(['Geheimnis-Prüfung: Versand gesperrt (Treffer nicht ausgegeben)'])
+        if a.chat_auszug is not None and not _zitat_treffer(n.text, a.chat_auszug):
+            raise FormFehler(['Chat-Auszug nicht in der gefundenen Nachricht'])
+        marker = '~' if rueckfall else '#'
+        zeit = ('abgerufen ' if rueckfall else '') + n.zeitpunkt
+        fundstelle = f'orca:{lesung.sitzung}{marker}{n.item_id} · {zeit}'
+        if rueckfall:
+            fundstelle += ' (eingeschränkt prüfbar)'
+        auszug = _auszug_fenster(n.text, a.zitat) if a.chat_auszug is None else a.chat_auszug
+    if gewicht == 'Kleinigkeit':
+        auszug = a.zitat
+    elif len(auszug) > AUSZUG_MAX:
+        auszug = _auszug_fenster(auszug, a.zitat)
+    comments = kommentare_lesen(a.nr)
+    nummern = [int(m[1]) for c in comments if (m := NUMMER.match(c['body']))]
+    # Auch eine in der Bearbeitung verschwundene Nummer bleibt durch die Erstfassung reserviert.
+    bestand = ereignisse_lesen(a.nr, comments)
+    _warnungen([ev for ev in bestand if ev['unbestimmt']])
+    nummern.extend(ev['nummer'] for ev in bestand if ev['nummer'] is not None)
+    if a.ersetzt:
+        ziel = next((ev for ev in bestand if ev['nummer'] == int(a.ersetzt[1:])), None)
+        if ziel is None:
+            errors.append('Ersetzt ohne vorhandenes Ziel')
+        elif ziel['ersetzt_durch'] is not None:
+            errors.append(f'{a.ersetzt} bereits durch E{ziel["ersetzt_durch"]} ersetzt')
+    nummer = max(nummern, default=0) + 1
+    fields = {'Hans (wörtlich)': a.zitat, 'Fundstelle': fundstelle, 'Chat-Auszug': auszug,
+              'Lesart ' + a.rolle: a.lesart, 'Gilt für': a.gilt_fuer}
+    if a.ersetzt:
+        fields['Ersetzt'] = a.ersetzt
+    if gewicht == 'Idee':
+        fields.update({'Außenblick': a.aussenblick, 'Rückspiegelung': a.rueckspiegelung})
+    body = ereignis_bauen(nummer, datetime.now().date().isoformat(), gewicht, fields)
+    parsed = ereignis_parsen(body)
+    errors += parsed['fehler']
+    if parsed['felder'] != {**fields, 'Fingerabdruck': fingerabdruck(body.rsplit(
+            (' · ' if gewicht == 'Kleinigkeit' else '\n') + 'Fingerabdruck: ', 1)[0])}:
+        errors.append('Ruecklesen weicht ab')
+    from absender_vormerkung import mit_sitzungsmarke
+    body = mit_sitzungsmarke(body)
+    if any(scan_text(wert) for wert in fields.values()) or scan_text(body):
+        errors.append('Geheimnis-Prüfung: Versand gesperrt (Treffer nicht ausgegeben)')
+    if errors:
+        raise FormFehler(errors)
+    if a.trocken:
+        print(body)
+        return 0
+    try:
+        antwort = _api(['api', f'repos/{_repo()}/issues/{a.nr}/comments', '--method', 'POST', '--input', '-'],
+                       json.dumps({'body': body}))
+        if not isinstance(antwort, dict) or type(antwort.get('id')) is not int:
+            raise UmgebungFehler('Schreibantwort unlesbar')
+    except UmgebungFehler:
+        raise UmgebungFehler(f'Wirkung unbekannt, vor Wiederholung `lesen {a.nr}`') from None
+    try:
+        # Nachbesserung 8: fehlende ID und Zaehldifferenz teilen sich
+        # hoechstens zwei Pausen zu je 1 s (Auftrag; BAUCH, Setzung).
+        for versuch in range(3):
+            try:
+                nachher = kommentare_lesen(a.nr, nachlesen=False)
+            except KommentarAnzahlFehler:
+                if versuch == 2:
+                    raise
+            else:
+                eigene = next((c for c in nachher if c['id'] == antwort['id']), None)
+                if eigene is not None or versuch == 2:
+                    break
+            sleep(1)
+        if eigene is None:
+            raise UmgebungFehler('Geschriebener Kommentar nicht nachlesbar')
+        davor = [c for c in nachher if (c['created_at'], c['id']) < (eigene['created_at'], eigene['id'])]
+        if any(ev['nummer'] == nummer for ev in ereignisse_lesen(a.nr, davor)):
+            raise UmgebungFehler(f'E{nummer} doppelt vergeben, erneut anhängen')
+    except UmgebungFehler as exc:
+        raise UmgebungFehler(f'E{nummer} geschrieben, Kommentar {antwort["id"]}, '
+                             f'Nachprüfung fehlgeschlagen: {exc}') from None
+    if (eigene['body'].rstrip('\r\n') != body.rstrip('\r\n')
+            or ereignis_parsen(eigene['body'])['fehler']):
+        raise UmgebungFehler(f'E{nummer} geschrieben, Kommentar {antwort["id"]}, '
+                             'aber verändert gespeichert')
+    print(f'E{nummer} angehängt, Kommentar {antwort["id"]}')
+    return 0
+
+
+def main(argv=None):
+    for strom in (sys.stdout, sys.stderr):
+        if hasattr(strom, 'reconfigure'):
+            strom.reconfigure(encoding='utf-8', errors='replace')
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='befehl', required=True)
+    an = sub.add_parser('anhaengen')
+    an.add_argument('nr', type=int)
+    for flag in ('gewicht', 'zitat', 'lesart', 'rolle', 'gilt-fuer', 'chat-auszug', 'ersetzt',
+                 'aussenblick', 'rueckspiegelung', 'item', 'fundstelle-frei'):
+        an.add_argument('--' + flag)
+    an.add_argument('--trocken', action='store_true')
+    pr = sub.add_parser('pruefen')
+    pr.add_argument('nr', type=int)
+    pr.add_argument('--kommentar', required=True)
+    le = sub.add_parser('lesen')
+    le.add_argument('nr', nargs='?', type=int)
+    le.add_argument('--vorfahren', type=int)
+    le.add_argument('--json', action='store_true')
+    a = parser.parse_args(argv)
+    try:
+        nummern = [a.nr]
+        if a.befehl == 'lesen':
+            nummern.append(a.vorfahren)
+        if any(n is not None and n <= 0 for n in nummern):
+            raise FormFehler(['Ticket-Nummer muss positiv sein'])
+        if a.befehl == 'anhaengen':
+            return _anhaengen(a)
+        if a.befehl == 'lesen':
+            if (a.nr is None) == (a.vorfahren is None):
+                raise FormFehler(['lesen: genau Ticket oder --vorfahren angeben'])
+            tickets = [a.nr] if a.nr is not None else vorfahren_lesen(a.vorfahren)
+            events = [ev for nr in tickets for ev in ereignisse_lesen(nr)]
+            _warnungen(events)
+            if a.json:
+                print(json.dumps(events, ensure_ascii=False))
+            else:
+                for ev in events:
+                    kennung = 'unbestimmt' if ev['unbestimmt'] else f'E{ev["nummer"]}'
+                    print(f'#{ev["ticket"]} {kennung} · ' + ('gültig' if ev['gueltig'] else 'ungültig')
+                          + (f' · ersetzt durch E{ev["ersetzt_durch"]}' if ev['ersetzt_durch'] else ''))
+                    quelle = ev if ev['gueltig'] else ev['massgebliche_erstfassung']
+                    if quelle:
+                        print(json.dumps(quelle['felder'], ensure_ascii=False))
+            return 0
+        events = ereignisse_lesen(a.nr)
+        event = next((ev for ev in events if str(ev['kommentar']) == a.kommentar), None)
+        if event is None:
+            raise FormFehler(['Kommentar ohne lesbares Ereignis oder nicht vorhanden'])
+        _warnungen([event])
+        if event['gueltig']:
+            print('gültig')
+            return 0
+        return 2
+    except FormFehler as exc:
+        for mangel in exc.maengel:
+            print(mangel, file=sys.stderr)
+        return 2
+    except UmgebungFehler as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
