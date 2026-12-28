@@ -160,6 +160,33 @@ def test_helferstart_huelle_ausfall_ist_laut_und_sperrt_nie(tmp_path, fehler, co
     assert "PYTHON_UNERLAUBT" not in p.stderr
 
 
+# Runde 3 Verify RED: Ausfall-JSON war laut, aber die Huelle verschwieg ihre Ursache.
+# V1/V4: echte kopierte Huelle; nur die Eingabe-/Interpreter-/Dateigrenze stoeren.
+@pytest.mark.parametrize("fehler,ursache", [
+    ("puffer", "Eingabe nicht lesbar"),
+    ("skript", "Pruefkern nicht gefunden"),
+    ("python", "kein Python gefunden"),
+    ("python_exit2", "Python-Code 2"),
+    ("absturz", "Python-Code 1"),
+    ("import", "Python-Code 1"),
+])
+def test_helferstart_huelle_nennt_die_ursache_auf_stderr(tmp_path, fehler, ursache):
+    p = _lauf(tmp_path, "helferstart_erinnerung", tool="", fehler=fehler)
+    assert p.returncode == 0
+    assert len(p.stdout.splitlines()) == 1 and p.stdout.isascii()
+    obj = json.loads(p.stdout)
+    h = obj["hookSpecificOutput"]
+    assert h["hookEventName"] == "PreToolUse" and "permissionDecision" not in h
+    assert obj["systemMessage"] == h["additionalContext"]
+    zeilen = [z for z in p.stderr.splitlines() if z.startswith("[helferstart_erinnerung.sh]")]
+    assert len(zeilen) == 1, p.stderr
+    assert zeilen[0].startswith("[helferstart_erinnerung.sh] " + ursache)
+    assert zeilen[0].isascii() and "GEHEIM" not in zeilen[0]
+    if fehler == "skript":
+        # V7: Pfadwert unveraendert pruefen, nur Windows-/POSIX-Trenner normalisieren.
+        assert Path(zeilen[0].split(": ", 1)[1]) == tmp_path / "scripts/hooks/helferstart_erinnerung.py"
+
+
 # Verify RED: leere stdin wurde bisher still durchgereicht; echte Abweisung bleibt daneben Pflicht.
 @pytest.mark.parametrize("fall", ["gesund", "durchlass", "leer", "kandidat49", "kandidat126", "kandidat127"])
 @pytest.mark.parametrize("helfer_args", ["--werkzeug claude", "claude --weiteres-argument", "codex --weiteres-argument"])

@@ -357,9 +357,14 @@ def bau_freigabe_deny(werkzeug, call_model):
     except Exception as exc:
         diagnose("Freigegebene Bauer nicht lesbar: %s" % ausnahme_ursache(exc))
         liste = "nicht lesbar"
+    try:
+        stand = modellkarte.AGENT_ALIAS_STAND
+    except Exception as exc:
+        diagnose("Alias-Stand nicht lesbar: %s" % ausnahme_ursache(exc))
+        stand = "nicht lesbar"
     return "deny", TEXT_FREIGABE.format(
         call_model=call_model, cli=werkzeug, schluessel=schluessel,
-        tokens=tokens, liste=liste, stand=modellkarte.AGENT_ALIAS_STAND)
+        tokens=tokens, liste=liste, stand=stand)
 
 
 def normalisiere(werkzeug, payload):

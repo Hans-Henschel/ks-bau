@@ -717,13 +717,16 @@ def test_einlass_ausfall_und_abschnitts_hinweis_sind_ein_json(werkzeug, karte_au
 
 # Runde 2 Verify RED: bekanntes Nein wurde bei defektem Erlaeuterungstext zum Durchlass.
 @pytest.mark.parametrize("werkzeug,check", [("claude", ist_claude_deny), ("codex", ist_codex_deny)])
-@pytest.mark.parametrize("stelle", ["tokens", "liste"])
+@pytest.mark.parametrize("stelle", ["tokens", "liste", "alias_stand"])
 def test_abweisung_haelt_auch_wenn_die_freigaben_liste_ausfaellt(koordination, werkzeug, check, stelle):
     vorlauf = ("import modellkarte; "
                "modellkarte.kategorie_quelle = lambda: {('claude', 'x'): {}, ('codex', 'x'): {}}; "
                "modellkarte.bau_freigegeben = lambda *a: False; ")
     if stelle == "liste":
         vorlauf += "modellkarte.bau_freigegebene = lambda: (_ for _ in ()).throw(OSError('Kartenursache')); "
+    elif stelle == "alias_stand":
+        # Runde 3 Verify RED: fehlender Alias-Stand hob das feststehende Nein auf.
+        vorlauf += "del modellkarte.AGENT_ALIAS_STAND; "
     else:
         vorlauf += ("modellkarte.kategorie_quelle = lambda: {('claude', 'claude-sonnet-5-6'): "
                     "{'freigabe': [None, 'bau']}, ('codex', 'claude-sonnet-5-6'): "
@@ -733,6 +736,9 @@ def test_abweisung_haelt_auch_wenn_die_freigaben_liste_ausfaellt(koordination, w
     text = check(out)
     assert "keine Bau-Freigabe" in text and "nicht lesbar" in text
     assert "ausgefallen" not in out and "Abweisung" in err
+    if stelle == "alias_stand":
+        assert "Alias-Stand: nicht lesbar" in text
+        assert "Alias-Stand nicht lesbar: AttributeError" in err
     assert not _ereignisse(koordination[0])
 
 

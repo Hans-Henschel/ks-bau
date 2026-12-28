@@ -26,6 +26,7 @@ else
     EINGABE="$(while IFS= read -r ZEILE || [ -n "$ZEILE" ]; do printf '%s\n' "$ZEILE"; done)" || EINGABE_RC=$?
 fi
 RC=127
+PYBIN=""
 if [ "$EINGABE_RC" = 0 ] && [ -f "$SCRIPT" ]; then
     for cand in python3 python py; do
         if command -v "$cand" >/dev/null 2>&1; then
@@ -38,6 +39,15 @@ if [ "$EINGABE_RC" = 0 ] && [ -f "$SCRIPT" ]; then
             esac
         fi
     done
+fi
+if [ "$EINGABE_RC" != 0 ]; then
+    printf '%s\n' '[helferstart_erinnerung.sh] Eingabe nicht lesbar' >&2
+elif [ ! -f "$SCRIPT" ]; then
+    printf '[helferstart_erinnerung.sh] Pruefkern nicht gefunden: %s\n' "$SCRIPT" >&2
+elif [ -z "$PYBIN" ]; then
+    printf '%s\n' '[helferstart_erinnerung.sh] kein Python gefunden' >&2
+else
+    printf '[helferstart_erinnerung.sh] Python-Code %s\n' "$RC" >&2
 fi
 MELDUNG="$(. "$SCRIPT_DIR/ausfall_melden.sh" 2>/dev/null && ausfall_melden)"
 if [ -n "$MELDUNG" ]; then
