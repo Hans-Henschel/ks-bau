@@ -2969,10 +2969,15 @@ def test_4029_fern_beleg_fehlt_warnt_laut(fern_3202, monkeypatch, capsys, kind):
     monkeypatch.setenv("FERN_KIND", kind)  # Absichtlich fehlender/abweichender Nachher-Beleg.
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     capture = capsys.readouterr()
-    # #5444 V-3a-2: einheitliche Warnung und ticketbasierter Reparaturbefehl.
+    # #5444 V-3a-2: parent:null ist belegt; der fehlende Starter-Beleg braucht
+    # den direkten Set-Handgriff, nicht das hier wirkungslose einhaengen.
     assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.out
     assert "nicht belegt" in capture.out
-    assert "python scripts/orca_ticket.py einhaengen 2700" in capture.out
+    assert "kein Eltern-Ticket auf GitHub (parent:null belegt)" in capture.out
+    assert "Starter nicht eingehaengt:" in capture.out
+    assert "Eltern-Ticket nicht lesbar:" not in capture.out
+    assert "python scripts/orca_ticket.py einhaengen 2700" not in capture.out
+    assert subprocess.list2cmdline(["orca", *kind_set_4029(w)]) in capture.out
     assert "Sitzung: fern-1" in capture.out
     # Audit Runde 3: Neuanlage braucht keine Vorfahren-Lesung, beide Kind-Belege bleiben.
     shows = [c for c in fern_calls_4029(spur) if c[:2] == ["worktree", "show"]]
@@ -2986,9 +2991,14 @@ def test_4029_fern_set_scheitert_warnt_mit_handgriff(fern_3202, monkeypatch, cap
     monkeypatch.setenv("FERN_KIND", "set-fehler")
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     capture = capsys.readouterr()
-    # #5444 V-3a-2: Set-Fehler bleibt laut, ohne Starter-Ersatz oder geratenen Set-Handgriff.
+    # #5444 V-3a-2: bei parent:null ist der Starter das Soll, kein Ersatz.
+    # Sein gescheitertes Set braucht den Handgriff mit dem belegten Selektor.
     assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.out and "Einhaengen kaputt" in capture.out
-    assert "python scripts/orca_ticket.py einhaengen 2700" in capture.out
+    assert "kein Eltern-Ticket auf GitHub (parent:null belegt)" in capture.out
+    assert "Starter nicht eingehaengt:" in capture.out
+    assert "Eltern-Ticket nicht lesbar:" not in capture.out
+    assert "python scripts/orca_ticket.py einhaengen 2700" not in capture.out
+    assert subprocess.list2cmdline(["orca", *kind_set_4029(w)]) in capture.out
     assert [c for c in fern_calls_4029(spur) if c[:2] == ["worktree", "set"]] == [kind_set_4029(w)]
     assert "Sitzung: fern-1" in capture.out
     assert [c[:2] for c in fern_calls_4029(spur)[-3:]] == [["agent", "launch"], ["chat", "rename"], ["agent", "list"]]
@@ -3093,9 +3103,13 @@ def test_4029_fern_worker_start_scheitert_nach_einhaenge_warnung_traegt_warnung_
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 1
     capture = capsys.readouterr()
     assert not capture.out
-    # #5444 V-3a-2: auch der Abbruch behaelt die neue Eltern-Warnung samt Selbstheil-Befehl.
+    # #5444 V-3a-2: auch der Abbruch behaelt bei parent:null den direkten
+    # Starter-Handgriff; der bedingte Fern-Ersatztext allein belegt das nicht.
     assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.err and "Einhaengen kaputt" in capture.err
-    assert "python scripts/orca_ticket.py einhaengen 2700" in capture.err
+    assert "kein Eltern-Ticket auf GitHub (parent:null belegt)" in capture.err
+    assert "Starter nicht eingehaengt:" in capture.err
+    assert "Eltern-Ticket nicht lesbar:" not in capture.err
+    assert subprocess.list2cmdline(["orca", *kind_set_4029(w)]) in capture.err
     assert "Start von Hand: orca agent launch --environment razer" in capture.err
     assert "Start-Zustand unklar" in capture.err
     calls = fern_calls_4029(spur)
@@ -3113,10 +3127,15 @@ def test_gl31_chat_pruefung_fehler_behaelt_warnungen(fern_3202, monkeypatch, cap
     assert not capture.out
     assert "Fern-Sitzung nicht als Chat gestartet (kind='terminal')" in capture.err
     assert "laeuft schon und wurde nicht beendet" in capture.err
-    # #5444 V-3a-2: Chat-Pruefungsabbruch verliert die einheitliche Warnung nicht.
+    # #5444 V-3a-2: Chat-Pruefungsabbruch verliert bei belegtem parent:null
+    # weder die Starter-Ursache noch den direkten Set-Handgriff.
     assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.err
     assert "Einhaengen kaputt" in capture.err
-    assert "python scripts/orca_ticket.py einhaengen 2700" in capture.err
+    assert "kein Eltern-Ticket auf GitHub (parent:null belegt)" in capture.err
+    assert "Starter nicht eingehaengt:" in capture.err
+    assert "Eltern-Ticket nicht lesbar:" not in capture.err
+    assert "python scripts/orca_ticket.py einhaengen 2700" not in capture.err
+    assert subprocess.list2cmdline(["orca", *kind_set_4029(w)]) in capture.err
     assert "WARNUNG: Chat-Name nicht gesetzt" in capture.err
     assert "Umbenennen kaputt" in capture.err
     assert [c[:2] for c in fern_calls_4029(spur)[-3:]] == [
@@ -10207,7 +10226,10 @@ def test_razer_klon_und_ssh_aus_rechner_daten_ohne_abfrage():
     text = ot.fern_ersatz("9", "sess-1", None, "razer", RAZER_KLON_DATEN)
     assert text == (f'Ersatz: ssh {RAZER_SSH_DATEN} "set KS_TICKET_WEG={ot.fern_weg_wert()}&& cd {RAZER_KLON_DATEN} && python scripts/orca_ticket.py '
                     'auf 9 --starter orca_session_id:sess-1 --ohne-start" und danach '
-                    '`orca agent launch --environment razer --surface chat ...` von Hand')   # GL-31: kein worker-start
+                    # #5444 V-3a-2: Worker legt ohne Eltern an; der Hand-Ersatz
+                    # nennt deshalb nach dem Launch den bedingten Einhaenge-Weg.
+                    '`orca agent launch --environment razer --surface chat ...` von Hand; '
+                    'bei Eltern-Ticket auf GitHub danach `python scripts/orca_ticket.py einhaengen 9`')   # GL-31: kein worker-start
 
 
 def test_klon_pfad_kein_namenszweig(monkeypatch):
