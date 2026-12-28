@@ -297,6 +297,7 @@ def test_verzeichnis_trennt_anleitung_und_daten(welt):
 # ---------------------------------------------------------------- echter Abruf mit nachgestellten Bibliotheken
 
 ECHT_ABRUFEN = ie.abrufen
+ECHT_EINZELBILDER = ie.einzelbilder
 CDN = "https://scontent-fra3-1.cdninstagram.com/v/"
 JPG, WEBP, PNG = b"\xff\xd8\xff\xe0rest", b"RIFF\x04\x00\x00\x00WEBPrest", b"\x89PNG\r\n\x1a\nrest"
 
@@ -661,6 +662,7 @@ def test_zweiter_lauf_endet(welt, monkeypatch):
     ("Redirected to login page. Use --login or --load-cookies.", "LoginUmleitung"),
     ("This content is only available for registered users who follow this account", None),
     ("Login required to access post AbCdEf12345.", None),
+    ("Requested content is not available, rate-limit reached or login required", None),
 ])
 def test_bremswortlaut(meldung, klasse):
     erhalten = ie.einordnen(RuntimeError(meldung))
@@ -870,3 +872,72 @@ def test_ohne_netz_kein_versuch(welt, meldung):
     welt.fehler = None
     welt.lauf()
     assert len(welt.ordner("fertig")) == 2
+
+
+# ---------------------------------------------------------------- Pruefrunde 4
+
+
+def test_bremse_ueberlebt_fehler_beim_ablegen(welt, monkeypatch):
+    def mit_bremse(art, kennung, ziel, einst):
+        welt.abrufe.append(kennung)
+        fehler = RuntimeError("429 Too Many Requests")
+        fehler.teil = ie.Abruf("konto_x", "Text", [], 1)
+        raise fehler
+
+    def gesperrt(*a):
+        raise PermissionError("Drive gesperrt")
+
+    monkeypatch.setattr(ie, "abrufen", mit_bremse)
+    monkeypatch.setattr(ie, "schreibe_inhalt", gesperrt)
+    welt.teile(REEL, "a.txt")
+    welt.teile(FOTO, "b.txt")
+    welt.lauf()
+    assert len(welt.abrufe) == 1 and "gebremst_bis" in zustand_von(welt)
+    assert "Drive gesperrt" in (welt.lokal / "protokoll.log").read_text(encoding="utf-8")
+
+
+def test_medien_host_weg_ist_fehlendes_medium(welt, monkeypatch):
+    netz = Netz(monkeypatch)
+    monkeypatch.setattr(ie, "abrufen", ECHT_ABRUFEN)
+
+    def hole(adresse):
+        if "weg" in adresse:
+            raise OSError("Failed to resolve 'weg.fbcdn.net' ([Errno 11001] getaddrinfo failed)")
+        return JPG
+
+    netz.hole = hole
+    falsches_instaloader(monkeypatch, netz, ["https://da.fbcdn.net/a.jpg", "https://weg.fbcdn.net/b.jpg"])
+    welt.teile(FOTO, "a.txt")
+    welt.teile("https://www.instagram.com/p/ZwEiTeR12345/", "b.txt")
+    welt.lauf()
+    assert [e["versuche"] for e in zustand_von(welt)["beitraege"].values()] == [1, 1]
+    assert "1 von 2 Bildern" in (welt.ordner("unvollstaendig")[0] / "inhalt.md").read_text(encoding="utf-8")
+
+
+def test_ffmpeg_zeitgrenze_ist_mangel(welt, monkeypatch):
+    grenzen = []
+
+    def haengt(befehl, **k):
+        grenzen.append(k.get("timeout"))
+        raise ie.subprocess.TimeoutExpired(befehl, k.get("timeout") or 0)
+
+    monkeypatch.setattr(ie, "einzelbilder", ECHT_EINZELBILDER)
+    monkeypatch.setattr(ie, "video_dauer", lambda v: 10.0)
+    monkeypatch.setattr(ie.subprocess, "run", haengt)
+    welt.teile(REEL)
+    welt.lauf()
+    assert grenzen == [120] and "TimeoutExpired" in welt.inhalt("unvollstaendig")
+
+
+def test_probe_schreibt_kein_protokoll(welt, monkeypatch, capsys):
+    welt.teile(REEL)
+    echt = Path.read_text
+
+    def gesperrt(pfad, *a, **k):
+        if pfad.name == "link.txt":
+            raise PermissionError("gesperrt")
+        return echt(pfad, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", gesperrt)
+    assert ie.lauf(welt.einst(), probe=True, rechner="Hans02") == 0
+    assert "nicht lesbar" in capsys.readouterr().out and not welt.lokal.exists()

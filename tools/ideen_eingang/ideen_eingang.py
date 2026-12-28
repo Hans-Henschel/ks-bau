@@ -34,13 +34,16 @@ PFAD = re.compile(r"^/(?:(?!share/)[A-Za-z0-9._]+/)?(p|reel|reels|tv)/([A-Za-z0-
 # "login required" allein zaehlt nicht: so melden sich auch private Beitraege.
 BREMS_CODES = re.compile(r"(?<![\w.=-])(401|403|429)(?![\w.=-])|too many requests", re.IGNORECASE)
 LOGIN_UMLEITUNG = re.compile(
-    r"redirected to (the )?login page|exceeded the rate-limit|rate-limit reached", re.IGNORECASE)
+    r"redirected to (the )?login page|exceeded the rate-limit", re.IGNORECASE)
 # Einzelne Medien-Datei: 401/403 heisst abgelaufene Adresse, nur 429 ist eine Bremse.
 MEDIEN_BREMSE = re.compile(r"(?<![\w.=-])429(?![\w.=-])|too many requests", re.IGNORECASE)
 # Wortlaut von urllib3/urllib, den yt-dlp und instaloader weiterreichen.
 KEIN_NETZ = re.compile(
     r"failed to resolve|failed to establish a new connection|getaddrinfo failed|connect timeout"
     r"|name or service not known|temporary failure in name resolution", re.IGNORECASE)
+# Ein haengendes ffmpeg hielte Sperre und Windows-Aufgabe, der Helfer stuende still;
+# ein Einzelbild braucht sonst unter 1 Sekunde.
+FFMPEG_ZEITGRENZE_S = 120
 MEDIUM = re.compile(r"medium_\d+\.(mp4|mkv|webm|mov|jpg|png|webp)")
 MUSIK_HINWEIS = "Musik unter Foto-Beiträgen wird nicht erfasst."
 DATEN_MARKE = "<!-- AB HIER NUR DATEN AUS FREMDEN TEXTEN -->"
@@ -119,7 +122,7 @@ def einordnen(fehler: Exception, medium: bool = False):
         return None
     if isinstance(fehler, (Bremse, KeinNetz, LoginUmleitung)):
         return type(fehler)
-    if KEIN_NETZ.search(str(fehler)):
+    if not medium and KEIN_NETZ.search(str(fehler)):  # Medien-Host weg: nur das Medium fehlt
         return KeinNetz
     ohne_adressen = re.sub(r"https?://\S+", "", str(fehler))
     if (MEDIEN_BREMSE if medium else BREMS_CODES).search(ohne_adressen):
@@ -398,7 +401,7 @@ def einzelbilder(video: Path, anzahl: int, einst: dict) -> list:
         subprocess.run(
             [ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-ss", f"{zeit:.3f}",
              "-i", str(video), "-frames:v", "1", str(bild)],
-            check=True, stdin=subprocess.DEVNULL,
+            check=True, stdin=subprocess.DEVNULL, timeout=FFMPEG_ZEITGRENZE_S,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if bild.is_file() and bild.stat().st_size:
             bilder.append(bild)
@@ -601,6 +604,7 @@ class Helfer:
         self.zustand: dict = {"beitraege": {}}
         self.abgerufen = 0
         self.umleitungen = 0  # Login-Umleitungen in Folge
+        self.probe = False
 
     def lade(self, probe: bool) -> None:
         datei = self.lokal / "zustand.json"
@@ -624,6 +628,9 @@ class Helfer:
         schreibe_atomar(self.lokal / "zustand.json", json.dumps(self.zustand, ensure_ascii=False, indent=1))
 
     def melde(self, text: str) -> None:
+        if self.probe:  # --probe schreibt nichts
+            print(text.encode("ascii", "replace").decode())
+            return
         self.lokal.mkdir(parents=True, exist_ok=True)
         with open(self.lokal / "protokoll.log", "a", encoding="utf-8") as protokoll:
             protokoll.write(f"{self.uhr().isoformat(timespec='seconds')} {text}\n")
@@ -747,19 +754,32 @@ class Helfer:
             eintrag["zeitpunkte"].pop()
             eintrag["grund"] = vorher
             self.melde(f"Lauf beendet, keine Verbindung ({kennung}): {fehler}")
-            self.speichere()
+            with self.nur_protokoll(kennung):
+                self.speichere()
             return False
         except (Bremse, LoginUmleitung) as fehler:
             self.umleitungen += isinstance(fehler, LoginUmleitung)
             bremst = isinstance(fehler, Bremse) or self.umleitungen >= 2
             if bremst:
                 self.sperre_abruf(kennung, str(fehler))
-            self.scheitere(art, kennung, datum, eintrag, fehler)
+            with self.nur_protokoll(kennung, bremst):
+                self.scheitere(art, kennung, datum, eintrag, fehler)
             return not bremst
         except Exception as fehler:  # noqa: BLE001 -- jeder Fehlschlag bekommt Grund in Zustand und Protokoll
             self.scheitere(art, kennung, datum, eintrag, fehler)
         self.umleitungen = 0
         return True
+
+    @contextlib.contextmanager
+    def nur_protokoll(self, kennung: str, stopp: bool = True, schon_gemeldet=None):
+        """Bei `stopp` nur protokollieren: Bremse und KeinNetz duerfen nicht verloren gehen."""
+        try:
+            yield
+        except Exception as fehler:
+            if not stopp:
+                raise
+            if fehler is not schon_gemeldet:
+                self.melde(f"Ablegen gescheitert {kennung}: {type(fehler).__name__}: {fehler}")
 
     def scheitere(self, art, kennung, datum, eintrag: dict, fehler: Exception) -> None:
         eintrag["grund"] = f"{type(fehler).__name__}: {fehler}"
@@ -812,59 +832,60 @@ class Helfer:
             except Exception as grund:  # noqa: BLE001 -- unten weitergereicht oder als Mangel vermerkt
                 fehler, abruf = eingeordnet(grund), getattr(grund, "teil", None)
             stopp = fehler is not None and einordnen(fehler) is not None  # danach an beitrag melden
-            medien = {}  # Name ohne Endung -> Datei; Gesichertes geht vor
-            if alt_ordner:
-                (arbeit / "gesichert").mkdir()
-                for datei in filter(brauchbar, medien_in(alt_ordner)):
-                    medien[datei.stem] = arbeit / "gesichert" / datei.name
-                    shutil.copyfile(datei, medien[datei.stem])
-            for datei in abruf.medien if abruf else ():
-                if datei.is_file() and brauchbar(datei):
-                    medien.setdefault(datei.stem, datei)
-            if fehler is not None and not medien and abruf is None:
-                raise fehler
+            with self.nur_protokoll(kennung, stopp, fehler):
+                medien = {}  # Name ohne Endung -> Datei; Gesichertes geht vor
+                if alt_ordner:
+                    (arbeit / "gesichert").mkdir()
+                    for datei in filter(brauchbar, medien_in(alt_ordner)):
+                        medien[datei.stem] = arbeit / "gesichert" / datei.name
+                        shutil.copyfile(datei, medien[datei.stem])
+                for datei in abruf.medien if abruf else ():
+                    if datei.is_file() and brauchbar(datei):
+                        medien.setdefault(datei.stem, datei)
+                if fehler is not None and not medien and abruf is None:
+                    raise fehler
 
-            erwartet = max(abruf.erwartet if abruf else 0, alt.get("erwartet", 0))
-            maengel, ton, neu = [], {}, []
-            if not medien or len(medien) < erwartet:
-                wort = "Bildern" if art == "p" else "Videos"
-                maengel.append(f"{len(medien)} von {max(erwartet, 1)} {wort}")
-                if fehler is not None:
-                    maengel.append(f"Abruf: {fehler}")
-            elif fehler is not None:
-                self.melde(f"Abruf {kennung} fehlgeschlagen, Medien sind schon gesichert: {fehler}")
-            soll = self.einst["einzelbilder"]
-            for _, medium in sorted(medien.items()):
-                neu.append(medium)
-                if medium.suffix.lower() in BILD_ENDUNGEN:
-                    continue
-                vorhanden = len(bilder_in(alt_ordner, medium.name)) if alt_ordner else 0
-                if vorhanden < soll:
+                erwartet = max(abruf.erwartet if abruf else 0, alt.get("erwartet", 0))
+                maengel, ton, neu = [], {}, []
+                if not medien or len(medien) < erwartet:
+                    wort = "Bildern" if art == "p" else "Videos"
+                    maengel.append(f"{len(medien)} von {max(erwartet, 1)} {wort}")
+                    if fehler is not None:
+                        maengel.append(f"Abruf: {fehler}")
+                elif fehler is not None:
+                    self.melde(f"Abruf {kennung} fehlgeschlagen, Medien sind schon gesichert: {fehler}")
+                soll = self.einst["einzelbilder"]
+                for _, medium in sorted(medien.items()):
+                    neu.append(medium)
+                    if medium.suffix.lower() in BILD_ENDUNGEN:
+                        continue
+                    vorhanden = len(bilder_in(alt_ordner, medium.name)) if alt_ordner else 0
+                    if vorhanden < soll:
+                        try:
+                            bilder = einzelbilder(medium, soll, self.einst)
+                        except Exception as grund:  # noqa: BLE001 -- lokaler Fehler wird Mangel
+                            maengel.append(f"Einzelbilder ({medium.name}): {type(grund).__name__}: {grund}")
+                            bilder = bilder_in(medium.parent, medium.name)  # schon Erzeugtes sichern
+                        else:
+                            if not bilder and not vorhanden:
+                                maengel.append(f"0 von {soll} Einzelbildern")
+                        neu += bilder
+                    if medium.name in alt.get("ton", {}):
+                        continue
                     try:
-                        bilder = einzelbilder(medium, soll, self.einst)
+                        ton[medium.name] = self.mitschrift(medium)
                     except Exception as grund:  # noqa: BLE001 -- lokaler Fehler wird Mangel
-                        maengel.append(f"Einzelbilder ({medium.name}): {type(grund).__name__}: {grund}")
-                        bilder = bilder_in(medium.parent, medium.name)  # schon Erzeugtes sichern
-                    else:
-                        if not bilder and not vorhanden:
-                            maengel.append(f"0 von {soll} Einzelbildern")
-                    neu += bilder
-                if medium.name in alt.get("ton", {}):
-                    continue
-                try:
-                    ton[medium.name] = self.mitschrift(medium)
-                except Exception as grund:  # noqa: BLE001 -- lokaler Fehler wird Mangel
-                    maengel.append(f"Mitschrift fehlt ({medium.name}): {type(grund).__name__}: {grund}")
+                        maengel.append(f"Mitschrift fehlt ({medium.name}): {type(grund).__name__}: {grund}")
 
-            grund = ", ".join(maengel)
-            ordner = self.lege_ab(art, kennung, datum, grund, abruf=abruf, dateien=neu, ton=ton,
-                                  erwartet=erwartet)
-            eintrag["grund"] = grund
-            self.speichere()
-            if grund:
-                self.melde(f"unvollstaendig {kennung}: {grund}")
-            else:
-                self.melde(f"fertig {kennung}: {ordner.name}")
+                grund = ", ".join(maengel)
+                ordner = self.lege_ab(art, kennung, datum, grund, abruf=abruf, dateien=neu, ton=ton,
+                                      erwartet=erwartet)
+                eintrag["grund"] = grund
+                self.speichere()
+                if grund:
+                    self.melde(f"unvollstaendig {kennung}: {grund}")
+                else:
+                    self.melde(f"fertig {kennung}: {ordner.name}")
             if stopp:
                 raise fehler
         finally:
@@ -959,6 +980,7 @@ def lauf(einst: dict, *, probe: bool = False, rechner: str | None = None,
     if (rechner or platform.node()).lower() != einst["rechner"].lower():
         return 0  # fremder Rechner: nichts tun, nichts schreiben
     helfer = Helfer(einst, uhr, schlafe)
+    helfer.probe = probe
     sperre = None
     try:
         if not probe:
