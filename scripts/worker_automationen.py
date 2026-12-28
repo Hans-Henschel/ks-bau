@@ -70,6 +70,11 @@ EXIT_ABWEICHUNG = 1
 EXIT_FEHLER = 2
 
 NAMENS_VORSATZ = "KS-Worker-"  # Quelle: Elternplan Beispiel 4; Folge: `zeigen` ordnet Wecker nur ueber den Namen zu.
+# Wecker ausserhalb des Zeitplans: Wecker-Name -> Routine, deren Bot ihn laut Zeitplan traegt (kein Bot-Name
+# im Skript). Quelle: Regel `regel_ticket_start_auftrag_mini`, Absatz "Ausnahme Morgen-Briefing" (#5206).
+# Geprueft wird nur die Anzahl (hoechstens einer). Takt und runsIn nicht: ihr Soll steht allein im Regeltext,
+# nicht im Zeitplan; eine Kopie hier waere eine zweite Quelle, die davon abdriften kann.
+WECKER_AUSSER_ZEITPLAN = {"KS-Morgen-Briefing": "newsfeed"}
 # Gemessene Orca-Agent-IDs mit ihrer Groessen-Grenze "hoechstens Sonnet" (E1). Quelle: einziger gemessener
 # Bot-Agent ist `claude` (`orca bot list --json`, T0). Folge: jede andere ID bricht laut ab, bis M1b sie misst;
 # ein Modell ausserhalb haiku/sonnet (Opus, darueber, unbekannt) bricht laut ab, ohne Ersatz.
@@ -456,11 +461,20 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
                 ausgabe("%s · stimmt überein" % name)
             ausgabe("%s · Info · %s" % (name, _zustand(w)))
     erwartet = {NAMENS_VORSATZ + wecker_name(r) for r in eigene}
+    ausnahmen = {}
     for w in wecker:
         da, ziel = _feld(w, "bot", "botId")
         if kennung is not None and da and ziel == kennung and w.get("name") not in erwartet:
+            if WECKER_AUSSER_ZEITPLAN.get(w.get("name")) in {wecker_name(r) for r in eigene}:
+                ausnahmen[w["name"]] = ausnahmen.get(w["name"], 0) + 1
+                ausgabe(f"{w['name']} · Info · außerhalb des Zeitplans laut Regel (#5206) · {_zustand(w)}")
+                continue
             abweichungen += 1
             ausgabe("ABWEICHUNG · Wecker %r am Bot %s steht nicht im Zeitplan" % (w.get("name"), bot))
+    for name, anzahl in ausnahmen.items():
+        if anzahl > 1:
+            abweichungen += 1
+            ausgabe(f"{name} · ABWEICHUNG · {anzahl} Wecker mit dem Namen {name}")
     aktive_ohne_bot = [r["routine"] for r in plan["routinen"]
                        if r.get("aktiv", True) and not r.get("bot")]
     if aktive_ohne_bot:
