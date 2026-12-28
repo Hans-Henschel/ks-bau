@@ -496,6 +496,10 @@ def test_anweisungstext_zweige_stellung_zuerst_ohne_compact():
         for verboten in VERBOTEN:
             assert verboten not in text.lower()
     assert "bitte Hans um nichts" in b_aus and "neustart 4033 --selbst" in b_aus and "konkreten Grund" in b_aus
+    for text in (b_aus, b_semi):
+        assert "Handgriff-Zeile" not in text
+        assert "ziehe Stand-Notiz und Protokoll-Zeile" in text
+        assert "offen) nach (Regel" in text
     assert "Hans die Wahl" not in b_aus
     assert "Hans wählt" in a and "Füllstand" in a
     assert "Tafel unlesbar" in c and "neustart 4033 --selbst" in c and "halte_tafel.py zeigen 4033 h7" in c

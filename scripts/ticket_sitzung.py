@@ -490,7 +490,7 @@ PRUEF_STUFE_SATZ = (
     "Die Start-Meldung nennt Stufe und Grund. Hochstufen jederzeit mit Grund-Zeile; herabsetzen nur "
     "Hans im eigenen Terminal (`python scripts/pruef_stufe.py herabsetzen %s --stufe <stufe> "
     "--grund \"<Grund>\"`) — dafür legt die Sitzung eine Handgriff-Zeile ab "
-    "(`python scripts/halte_tafel.py handgriff`). Feste Halte lesen die Stufe nie; sie gelten in "
+    "(`python scripts/halte_tafel.py handgriff … --fester-halt urteil`). Feste Halte lesen die Stufe nie; sie gelten in "
     "jeder Stufe gleich. Den Anlass (`--anlass ziel-karte|initiative|neue-faehigkeit|reparatur`) "
     "ergänzt die Sitzung selbst, wenn das Ticket eine Initiative, Ziel-Karte oder neue Fähigkeit ist."
 )

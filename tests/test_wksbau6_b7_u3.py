@@ -1162,7 +1162,12 @@ def test_ruhen_ks_bau_bricht_ohne_wirkung_ab_bei_unsauberem_ordner_unbekannter_d
     assert rc != 0, out
     assert w.wirkungen() == [] and w.vermerke() == [] and "laeuft" in w.labels, (w.wirkungen(), out)
     if fall is _f_unbekannte_datei:
-        assert handgriffe, "Handgriff-Zeile fehlt"
+        assert len(handgriffe) == 1, "Genau eine Handgriff-Zeile erwartet"
+        aufruf = handgriffe[0]
+        assert aufruf[aufruf.index("--fester-halt") + 1] == "loeschung"
+        assert aufruf[aufruf.index("--handgriff") + 1] == (
+            "Löschen von x.geheim freigeben "
+            "(Einchecken macht die Sitzung selbst, dann ist diese Zeile hinfällig)")
     assert w.code.exists() and (w.target.exists() or fall is _f_teilzustand_ohne_vermerk)
     if fall is _f_arbeitende_sitzung:
         w.sitzungen[ot.norm(w.code)] = sitzung("waiting")
@@ -1206,11 +1211,18 @@ def test_ruhen_ks_bau_wiederholung_nach_teilraeumung_setzt_fort(tmp_path, monkey
     vor jeder Wirkung ab (T7-51).
 
     Gefangener Fehler: der Widerspruch "beide Eintraege vor jeder Wirkung" gegen "Fortsetzung" und ein doppelter Vermerk."""
-    handgriffe_abfangen(monkeypatch)
+    handgriffe = handgriffe_abfangen(monkeypatch)
     w = KWelt(tmp_path / "w", monkeypatch)
     w.rm_verweigert_ab = 2
     rc, out = ruhen_lauf(w, capsys)
     assert rc != 0 and "derselbe Befehl setzt fort" in out, out
+    assert len(handgriffe) == 1, "Genau eine Handgriff-Zeile erwartet"
+    aufruf = handgriffe[0]
+    assert f"--versuch=orca worktree rm --worktree id:repo-code::{w.code}" in aufruf
+    meldungen = [a.removeprefix("--fehler=") for a in aufruf if a.startswith("--fehler=")]
+    assert meldungen == ["Orca verweigert rm (Test)"]
+    assert aufruf[aufruf.index("--handgriff") + 1] == (
+        f"Arbeitsordner-Eintrag id:repo-code::{w.code} in der Orca-App entfernen")
     assert not w.target.exists() and w.code.exists() and len(w.vermerke()) == 1
     w.rm_verweigert_ab = None
     rc, out = ruhen_lauf(w, capsys)

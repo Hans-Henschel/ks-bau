@@ -945,6 +945,8 @@ Text: `docs/tech/scripts/11c_6_park_neutaktung.md`
 
 Text: `docs/tech/scripts/11c_7_halte_tafel.md`
 
+E1 #5574: `handgriff --ticket <nr> --handgriff "<Aufgabe>" --vorbereitet "<Stand>" --warum "<Grund>"` verlangt genau einen Nachweis: `--versuch "<Befehl>" --fehler "<Meldung wörtlich>"` oder `--fester-halt <loeschung|nachricht|zugang|geld|geraet|urteil>`. Sperrt die Rechteprüfung der Sitzung, erst im Chat mit Befehl und Wirkung fragen und nach Hans' Ja selbst ausführen; bleibt die Sperre, `--nach-ja "<Hans' Wort>"` ergänzen. Installation/Download und fester Halt werden getrennt. Keine neuen Prozesse oder Laufzeitgrenzen; reine Argument-Prüfung.
+
 ## 11d. Testgate-Schalter *(entfernt mit W-TESTGATE-LOKAL-ABBAU-1, 2026-10-30)*
 
 Text: `docs/tech/scripts/11d_testgate_schalter_entfernt_mit_w_testgat.md`

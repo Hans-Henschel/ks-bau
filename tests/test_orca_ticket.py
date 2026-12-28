@@ -7894,7 +7894,7 @@ def test_neustart_normalfall_markiert_und_startet(neustart_welt, capsys):
     assert len(orca_calls(w, "agent", "launch")) == 1
     out = capsys.readouterr().out
     assert "alt-1" in out and "neu-1" in out and "alter Titel: 'Arbeit alt-1'" in out
-    assert "alter Tab bleibt, bitte bei Gelegenheit schließen" in out
+    assert "alter Tab bleibt (Titel „alt – nicht benutzen“, nichts zu tun)" in out
 
 
 def test_neustart_zweiter_lauf_beispiel_35(neustart_welt, capsys):
@@ -11248,8 +11248,9 @@ def test_gl39_halter_meldung_ohne_registrierung(welt, capsys):
     welt.halter = _halter(treffer=[(4711, "python.exe")])
     assert run(welt, "--hans-wort", "ja") == 1
     err = capsys.readouterr().err
-    assert "Rest ohne Registrierung (GL39-P1 geparkt): Handgriff an Hans, Ordner von Hand pruefen" in err
-    assert 'halte_tafel.py handgriff --ticket 2118 --handgriff "<Ordner pruefen>"' in err
+    assert "Rest ohne Registrierung (GL39-P1 geparkt): die Sitzung prueft den Ordner selbst" in err
+    assert 'halte_tafel.py handgriff --ticket 2118 --handgriff "Loeschen freigeben: <Ordner>"' in err
+    assert '--vorbereitet "<Pruefergebnis>"' in err and '--fester-halt loeschung' in err
     assert "sobald die Halter weg sind" not in err
     assert welt.target.is_dir()
     assert len([e for e in welt.effects if e[:3] == ("orca", "worktree", "rm")]) == 1
