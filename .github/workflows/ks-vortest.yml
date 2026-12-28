@@ -40,6 +40,10 @@ jobs:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'mergify/merge-queue/') }}
     runs-on: ${{ fromJSON(vars.KS_RUNNER_VORTEST || vars.KS_RUNNER || '"windows-latest"') }}
     env:
+      # W13-C1a: ein zusaetzlicher Start kostet 0,73-0,76 s (Messung 2026-12-25, 3 Laeufe).
+      # Keine neue Zeitgrenze; jeder Haken genau einer Liste zugeordnet.
+      KS_WEICH: ruff-erweitert,bandit,osv-scanner,typ-tor
+      KS_HART: ruff-basis,check-added-large-files,vortest-secret,vortest-schrumpf,vortest-fenster,vortest-bestand,vortest-testlisten,vortest-schwer,vortest-integritaet,vortest-sperren,vortest-docwacht,vortest-papier-check,vortest-befund-schutz,vortest-gitleaks,vortest-kerntest,vortest-testliste
       PYTHONUTF8: "1"
       GIT_TERMINAL_PROMPT: "0"
       GIT_EDITOR: "true"
@@ -176,11 +180,44 @@ jobs:
           & $env:KS_PY -X utf8 -c "import sys; sys.path.insert(0,'scripts'); import regeln_index; regeln_index.stelle_erzeugnisse_bereit()"
           exit $LASTEXITCODE
 
-      # Alle Haken laufen, auch nach einem roten; `-v` weist die Dauer je Haken aus. Eigener Rechner: Rechte-Probe
-      # (nur Logbefund) und Reihe ueber den Einlass der Testlast-Erfassung.
+      # Weich vor hart: auch nach Fund/Ausfall laeuft der harte Schritt und bestimmt das Ergebnis.
+      - name: Weiche Pruefungen ausfuehren
+        id: weich
+        continue-on-error: true
+        env:
+          SKIP: ${{ env.KS_HART }}
+          KS_RECHNER: ${{ runner.environment }}
+          TEIL: vortest
+          KS_TESTBAUM_RUNNER: ${{ runner.name }}
+          KS_TOR_TEXTFILE_DIR: C:\prometheus\textfile
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'vortest-weich.txt'
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText($log, '', $utf8)
+          $ver = (& $env:KS_PY -m pre_commit --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $ver -cne 'pre-commit 4.7.0') { Write-Host "::warning::pre-commit 4.7.0 fehlt (gefunden: '$ver')"; exit 1 }
+          if ($env:KS_RECHNER -cne 'github-hosted') {
+            $env:PRE_COMMIT_HOME = Join-Path $env:RUNNER_TOOL_CACHE 'pre-commit'
+            & $env:KS_PY -X utf8 scripts/startkoordination.py rechteprobe
+            & $env:KS_PY -X utf8 scripts/testlast_erfassung.py --runner $env:KS_TESTBAUM_RUNNER --textfile-dir $env:KS_TOR_TEXTFILE_DIR -- -X utf8 -m pre_commit run --hook-stage manual --from-ref origin/main --to-ref $env:KOPF_SHA -v | ForEach-Object { Write-Host $_; [IO.File]::AppendAllText($log, "$_`n", $utf8) }
+          } else {
+            $env:PRE_COMMIT_HOME = Join-Path $env:RUNNER_TEMP 'pre-commit'
+            & $env:KS_PY -X utf8 -m pre_commit run --hook-stage manual --from-ref origin/main --to-ref $env:KOPF_SHA -v | ForEach-Object { Write-Host $_; [IO.File]::AppendAllText($log, "$_`n", $utf8) }
+          }
+          exit $LASTEXITCODE
+
+      - name: Weiche Pruefungen melden
+        if: ${{ steps.weich.outcome == 'failure' }}
+        continue-on-error: true
+        run: |
+          & $env:KS_PY -X utf8 scripts/vortest_zeiten.py weich --log (Join-Path $env:RUNNER_TEMP 'vortest-weich.txt')
+          exit $LASTEXITCODE
+
+      # Harte Haken bleiben rot, auch wenn pre-commit fehlt. Beide Rechner-Wege durch den bisherigen Einlass.
       - name: Pruefreihe ausfuehren
         id: reihe
         env:
+          SKIP: ${{ env.KS_WEICH }}
           KS_RECHNER: ${{ runner.environment }}
           TEIL: vortest
           KS_TESTBAUM_RUNNER: ${{ runner.name }}
@@ -206,5 +243,5 @@ jobs:
       - name: Sekunden je Pruefung
         if: ${{ always() && steps.reihe.conclusion != 'skipped' }}
         run: |
-          & $env:KS_PY -X utf8 scripts/vortest_zeiten.py summe --log (Join-Path $env:RUNNER_TEMP 'vortest-pruefreihe.txt')
+          & $env:KS_PY -X utf8 scripts/vortest_zeiten.py summe --log (Join-Path $env:RUNNER_TEMP 'vortest-pruefreihe.txt') --log-weich (Join-Path $env:RUNNER_TEMP 'vortest-weich.txt')
           exit $LASTEXITCODE

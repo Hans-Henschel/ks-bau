@@ -109,7 +109,7 @@ def test_nosec_nennt_regel_und_grund(_versionierte_python_dateien):
 
 def test_ruff_erweitert_pin_und_abhaengigkeiten():
     repo, hook = _haken("ruff-erweitert")
-    basis_repo, _ = _haken("ruff")
+    basis_repo, _ = _haken("ruff-basis")
     assert repo["repo"] == "https://github.com/astral-sh/ruff-pre-commit"
     assert re.fullmatch(r"[0-9a-f]{40}", repo["rev"])
     assert repo == basis_repo
@@ -311,10 +311,11 @@ def test_noqa_der_neuen_s_regeln_traegt_einen_grund(_versionierte_python_dateien
 
 
 def test_bestehender_ruff_haken_bleibt_unveraendert():
-    repo, hook = _haken("ruff")
+    # W13-C1a: nur der Alias aendert sich; Regeln, Stufen und Ausnahmen bleiben exakt.
+    repo, hook = _haken("ruff-basis")
     assert repo["rev"] == "f368fb366ff7f2f808dd324b83a6d32267799e19"
     assert hook == {
-        "id": "ruff", "args": ["--select", "E9,F63,F7,F82"],
+        "id": "ruff", "alias": "ruff-basis", "args": ["--select", "E9,F63,F7,F82"],
         "stages": ["pre-commit", "manual"], "exclude": BENCHMARK_EXCLUDE,
     }
     for name in ("ruff.toml", ".ruff.toml", "pyproject.toml"):
