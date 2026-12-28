@@ -382,6 +382,7 @@ def test_beispiel_1_fehlendes_werkzeug_ist_rot_und_nennt_die_zeile(kopie):
 # durch `raise SystemExit(0)` entschärft (eine Entschärfung im selben
 # Pull-Request); das belegt zugleich, dass der Schritt die Fassung aus
 # `origin/main` läuft. Beide Läufe zusammen unter 15 s.
+@pytest.mark.skipif(sys.platform != "win32", reason="CI-Schritt benötigt Windows PowerShell")
 def test_schritt_im_pull_request_ist_rot_bei_abweichung_und_gruen_ohne(
         kopie, tmp_path):
     text = _schritt_run_text(_abgleich_schritt())

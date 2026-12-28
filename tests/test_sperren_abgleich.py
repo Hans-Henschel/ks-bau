@@ -11,6 +11,7 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import sys
 
 import pytest
 
@@ -121,6 +122,7 @@ def welt(grund, originale, monkeypatch):
             zweiter_workflow.unlink()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="CI-Schritt benötigt Windows PowerShell")
 @pytest.mark.parametrize('datei_auf_platte', [False, True])
 def test_pr_kopf_ohne_versioniertes_verzeichnis_verlangt_rebase(grund, tmp_path, datei_auf_platte):
     """Audit #5569 Punkt 4: älterer/gelöschter Index-Eintrag, auch mit Restdatei.
