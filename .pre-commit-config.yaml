@@ -134,12 +134,13 @@ repos:
         always_run: true
         stages: [manual]
       # #5578: Benutzerpfade/UTF-8 nur auf geaenderten Dateien, dann Marke bestand aus bau_auswahl.
-      # In ks-bau ruft noch kein Ablauf die Vortest-Reihe auf (ks-vortest.yml fehlt hier); der Hook wirkt
-      # erst, wenn sie angeschlossen ist. Von Hand: PRE_COMMIT_FROM_REF und PRE_COMMIT_TO_REF setzen, dann
-      # `python -X utf8 scripts/vortest_hook.py bestand`.
+      # In ks-bau ruft ks-vortest.yml die Vortest-Reihe an jedem Antrag aus diesem Repo auf. Von Hand:
+      # PRE_COMMIT_FROM_REF und PRE_COMMIT_TO_REF setzen, dann `python -X utf8 scripts/vortest_hook.py bestand`.
       # Gemessen in kalter-stern (22 markierte Tests): Hook 22,06 s, ganze Reihe 52,85 s; Lauf 51706816060,
       # eigener Runner bei 58 % Last. ks-bau (11 Tests, 2026-12-28 lokal): Hook 16,8 s mit Start, davon
-      # pytest 9,6 s; ganze Reihe nicht gemessen. Grenze 60 s; ein neuer Bestands-Test muss das einhalten.
+      # pytest 9,6 s. ks-bau auf GitHub-Rechnern (Lauf 52275774747): Pruefschritte 8,2 und 14,7 s.
+      # Mit vortest-bestand, Lauf 52280041075: Pruefschritte 21,11 s, davon bestand 10,89 s. Grenze 60 s; ein
+      # neuer Bestands-Test muss das einhalten.
       # Ein Prozess; bau_auswahl liest nur Listen und Dateinamen, keine Testinhalte.
       # Gesamtreihe ohne Ausloeser <= 60 s; gemessen in kalter-stern: Basis 21,79 s inkl. Integritaet 0,94 s
       # (51686319253).
@@ -168,6 +169,15 @@ repos:
         name: Integritaet (integrity_check.py --check)
         language: system
         entry: python -X utf8 scripts/vortest_hook.py integritaet
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
+      # #5809: derselbe Abgleich wie im Job ks-gate (dort erst im Pruefzweig). Wert | Quelle | Folge: rund 2 s lokal |
+      # Messung 2026-12-28 | weit unter der Aufnahme-Grenze (Summe <= 60 s).
+      - id: vortest-sperren
+        name: Sperren-Abgleich (scripts/sperren_abgleich.py)
+        language: system
+        entry: python -X utf8 scripts/vortest_hook.py sperren
         pass_filenames: false
         always_run: true
         stages: [manual]
@@ -202,12 +212,12 @@ repos:
       # Kern-Test bei geaenderter AGENTS.md (Hans 2026-11-25, Chat #2683, Wortlaut: "Doch agents.md wurde ja extra
       # reingenommen, weil das staendig zu roten laeufen gefuehrt hat. Wenn die agents.md geaendert wird, dann muss
       # das in den Vortest rein."). Der Kern-Test laeuft nur bei Anlass; schnelle Bestands-Tests
-      # gehoeren mit vortest-bestand (#5578) zur Reihe (in ks-bau noch nicht angeschlossen, siehe dort).
+      # gehoeren mit vortest-bestand (#5578) zur Reihe.
       # Wert | Quelle | Folge: Laufzeit 12 s | 3 Laeufe 11,4-12,4 s, gemessen 2026-11-25 | unter 60 s je Pruefschritt.
       # Ausloeser 25 von 346 PRs (7,2 %) | PR-Auswertung | der Hook laeuft nur dann (`files`, KEIN `always_run`;
       # ohne AGENTS.md im Bereich from-ref..to-ref meldet pre-commit "Skipped"). Beleg: Anlass #789/U5-7.
       - id: vortest-kerntest
-        name: Kern-Test bei geaenderter AGENTS.md (tests/test_kernumbau3_beispiele.py)
+        name: Kern-Test bei geaenderter AGENTS.md (tests/test_kernumbau_beispiele.py)
         language: system
         entry: python -X utf8 scripts/vortest_hook.py kerntest
         files: ^AGENTS\.md$
