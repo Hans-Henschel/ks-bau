@@ -68,10 +68,13 @@ os.environ["KS_KERNE_GESAMT"] = "24"
 # den Namen selbst. Zuweisung statt setdefault, wie bei KS_KERNE_GESAMT.
 os.environ["KS_RECHNER_NAME"] = "test-neutral"
 
-# #5810: Wert: KS_PAPIER_ROOT entfernt; Quelle: scripts/wurzeln.py papier_basis.
-# Folge: ein vom Graph-Starter geerbter Papier-Ort lenkt die Test-Welten nicht
-# auf Sitzungs-Papier um. Tests mit eigenem Papier-Ort setzen ihn selbst.
-os.environ.pop("KS_PAPIER_ROOT", None)
+# #5810: Werte: KS_PAPIER_ROOT, KS_FREMD_ABLAGE, KS_WORKTREES_ROOT entfernt;
+# Quelle: scripts/wurzeln.py papier_basis/systemorte und graph_starter._STEUER_ENV.
+# Folge: neu durchgereichte Sitzungs-Orte lenken die Test-Welten nicht um.
+# Tests mit eigenen Orten setzen sie selbst. KS_SYSTEM_ORT und KS_TICKET_WORKTREES
+# bleiben: dauerhaft am Rechner gesetzt und schon vorher an Tests durchgereicht.
+for _orts_variable in ("KS_PAPIER_ROOT", "KS_FREMD_ABLAGE", "KS_WORKTREES_ROOT"):
+    os.environ.pop(_orts_variable, None)
 
 # SYS-FENSTER-01 E3: Fenster-Schutz-Logik in `_fenster_schutz.py`; Import GANZ OBEN, damit die Signatur des
 # ORIGINAL-`Popen.__init__` (`ORIG_POPEN_SIG`) vor jedem Patch erfasst ist.

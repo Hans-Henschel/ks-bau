@@ -2092,11 +2092,17 @@ def _vorflug_plan_docs(args):
                         f"(normalisiert {schluessel!r}, zuerst als "
                         f"{gesehen[schluessel]!r}). Abbruch vor dem Graph-Start.")
             gesehen[schluessel] = roh
-        return None
-    fp, grund, _anzeige = plan_fingerprint.plan_fingerprint(wurzel, docs)
-    if fp is None:
-        return (f"Plan-Doc ungueltig: {grund} (Wurzel {wurzel}). "
-                f"Abbruch vor dem Graph-Start.")
+    else:
+        fp, grund, _anzeige = plan_fingerprint.plan_fingerprint(wurzel, docs)
+        if fp is None:
+            return (f"Plan-Doc ungueltig: {grund} (Wurzel {wurzel}). "
+                    f"Abbruch vor dem Graph-Start.")
+    for name in _wurzeln.ENV_PAPIER_ROOT:
+        if os.environ.get(name, "").strip():
+            print(f"[graph-starter] Plan-Wurzel: {wurzel} "
+                  f"(aus {name}, Vorrang vor dem Papier-Ordner des Tickets)",
+                  file=sys.stderr)
+            break
     return None
 
 
