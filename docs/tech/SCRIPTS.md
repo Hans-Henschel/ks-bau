@@ -893,7 +893,7 @@ Bibliotheks-Lücken: Hook `osv-scanner` prüft alle fünf `requirements*.txt` de
 
 pre-commit verwaltet die exakt gepinnte Umgebung des Typ-Tors; Paketliste und Runner-venv bleiben für dieses unverändert. mypy läuft aus `scripts/`, folgt Importen still, ignoriert fehlende Imports und prüft für Python 3.12/win32; UTF-8 und Fenster-Schutz gelten für Kindprozesse. Cache: System-Temp unter `ks-typ-tor`, nach Worktree-Pfad gehasht. Grenze: nur zwei Skripte, reine Änderungen an anderen Importen lösen nichts aus. Wert: 2,7 s kalt / 0,4 s warm | Quelle: Messung 2026-12-21 auf `b16a7686ec` | Folge: tragbar unter der 60-s-PR-Grenze, keine eigene Stoppuhr.
 
-Kern-Test: Hook `vortest-kerntest` (`files: ^AGENTS\.md$`, ohne `always_run`) startet `tests/test_kernumbau3_beispiele.py` nur, wenn `AGENTS.md` im Bereich geändert ist (Hans 2026-11-25; Laufzeit 12 s, Auslöser 25 von 346 PRs), sonst „Skipped“.
+Kern-Test: Hook `vortest-kerntest` (`files: ^AGENTS\.md$`, ohne `always_run`) startet `tests/test_kernumbau_beispiele.py` nur, wenn `AGENTS.md` im Bereich geändert ist (Hans 2026-11-25; Laufzeit 12 s, Auslöser 25 von 346 PRs), sonst „Skipped“.
 
 Testlisten-Vergleich: Hook `vortest-testliste` (`always_run`, Vorfilter `ci_testliste_vergleich.testliste_verdacht`) vergleicht die Testlisten von Basis und Kopf samt `Test-entfernt:`-Trailern nur, wenn der PR Tests entfernt oder umbenennt (sonst „übersprungen“, 0,4 s); mit Verdacht 63–155 s (155 s im kalten Erstlauf; Klon-Messung 2026-11-25).
 
