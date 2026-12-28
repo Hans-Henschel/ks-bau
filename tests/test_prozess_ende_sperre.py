@@ -84,6 +84,7 @@ def urteil(request, module_laden, monkeypatch, tmp_path, capsys):
     "Stop-Process -Name python -Force", "spps -ProcessName python",
     "Get-Process python | Stop-Process -Force", "pkill -f python", "sudo killall python",
     "taskkill /PID 4711 /IM python.exe", "gps -Name python | spps",
+    "pkill -v python", "killall -v python", "taskkill /F \\\n/IM python.exe",
 ])
 def test_sperrt_direkte_formen(urteil, command):
     erlaubt, grund = urteil(command)
@@ -98,6 +99,8 @@ def test_sperrt_direkte_formen(urteil, command):
     "pkill --help", "pkill -V", "pkill -P 4711", "killall -l", "killall --version",
     "pkill -9 -P 4711", "pkill -TERM -P 4711", "pkill -P $$", "pkill -P $PID",
     "pkill -g 4711", "killall --list",
+    r"echo marker\; pkill x", r"grep -rn taskkill\|pkill scripts",
+    "pkill -F server.pid", "pkill -P4711", "killall -V",
     "tasklist", "pgrep python", "Get-Process python", "command -v pkill",
     'grep -rn "taskkill /IM" scripts', 'rg "taskkill|pkill -f x"', "rg pkill",
     "git log --grep=killall", 'git grep "Stop-Process -Name"',
