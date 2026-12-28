@@ -3479,13 +3479,23 @@ def commit_node(state: GraphState) -> dict:
             return "Null-Byte im Dateiinhalt"
         return None
 
-    def pruefe_datei(pfad):
+    def pruefe_datei(pfad, ref=None):
         datei = Path(wurzel) / pfad
-        if (datei.suffix.lower() not in {
+        if datei.suffix.lower() not in {
                 ".py", ".json", ".md", ".yml", ".yaml", ".toml",
-                ".js", ".css", ".html", ".sh"} or not datei.is_file()):
+                ".js", ".css", ".html", ".sh"}:
             return None
-        fehler = datei_fehler(datei.read_bytes(), pfad)
+        if ref is not None:
+            blob = subprocess.run(["git", "show", "%s:%s" % (ref, pfad)],
+                                  cwd=wurzel, capture_output=True)
+            if blob.returncode != 0:
+                return "%s: committierter Inhalt nicht lesbar" % _pfad_anzeige(pfad)
+            inhalt = blob.stdout
+        else:
+            if not datei.is_file():
+                return None
+            inhalt = datei.read_bytes()
+        fehler = datei_fehler(inhalt, pfad)
         if fehler is None:
             return None
         basis = state.get("bau_start_head") or "HEAD"
@@ -3566,6 +3576,7 @@ def commit_node(state: GraphState) -> dict:
                 # Historie bleibt unangetastet, ein Runden-Brief im
                 # Selbst-Commit des Bauers wird nur laut gemeldet.
                 diff = _git_im_ordner(wurzel, "diff", "--name-only", "-z",
+                                      "--diff-filter=d",
                                       "%s..%s" % (start_head, jetzt_head),
                                       fehler="surrogateescape")
                 if diff.returncode != 0:
@@ -3575,8 +3586,11 @@ def commit_node(state: GraphState) -> dict:
                 else:
                     vorab = state.get("bau_start_stand")
                     for p in (diff.stdout or "").split(chr(0)):
-                        if p:
-                            fehler = pruefe_datei(p)
+                        # Offene Bau-Dateien werden unten in der Fassung
+                        # geprueft, die wir neu committen. Fuer alle anderen
+                        # zaehlt nur der Blob im Bauer-Commit, nicht der Ordner.
+                        if p and p not in kandidaten:
+                            fehler = pruefe_datei(p, ref=jetzt_head)
                             if fehler is not None:
                                 return block(fehler)
                         if p and _E2_RUNDEN_BRIEF.search(
@@ -7195,22 +7209,31 @@ def _treue_luecken_zeilen(treue_report) -> list:
                 if urteil == "lücke" and spalten[0]:
                     tabellen.append((normalisiert(spalten[0]), line.strip()))
             kopf = re.match(r"^(?:gesonderte\s+)?lückenliste\b\s*:?(.*)$",
-                            normalisiert(line))
+                            re.sub(r"[*_`#]", "", line).strip(), re.IGNORECASE)
             if kopf:
                 in_liste = True
-                rest = kopf.group(1).strip()
-                leer_kopf = re.match(r"^(?:keine(?: lücken)?|entfällt)[.;]\s*(.*)$", rest)
+                rest = normalisiert(kopf.group(1))
+                leer_kopf = re.match(r"^(?:keine(?: lücken)?|entfällt)[.;]\s*(.*)$",
+                                     kopf.group(1).strip(), re.IGNORECASE)
                 if leer_kopf:
                     folge = leer_kopf.group(1)
                     signal = re.search(
                         r"\b(?:aber|jedoch|allerdings|außer|ausgenommen|bis auf|"
-                        r"fehl\w*|ungedeckt|offen|[a-z]+\d+[a-z]*)\b|"
+                        r"fehl\w*|ungedeckt|offen|offene|offenen|[a-z]+\d+[a-z]*)\b|"
                         r"\bnicht\s+(?:abgedeckt|gedeckt|enthalten|geliefert|"
-                        r"übernommen|umgesetzt|eingearbeitet|erfüllt)\b", folge)
-                    luecken_satz = any(
-                        re.search(r"\blücke\b", s) and not re.search(r"\b(?:kein\w*|nicht)\b", s)
-                        for s in re.split(r"[.;!?]", folge))
-                    if not signal and not luecken_satz:
+                        r"übernommen|umgesetzt|eingearbeitet|erfüllt)\b",
+                        folge, re.IGNORECASE)
+                    # Vor dem Kleinschreiben trennen: Abkuerzungen (u. a.,
+                    # Z. 425) und Semikola sind keine Satzgrenzen.
+                    saetze = re.split(
+                        r'(?:(?<=[^\W\d_]{3})|(?<=[)"„“”»«]))[.!?]'
+                        r'["„“”»«]*\s+(?=[A-ZÄÖÜ"„“”»«])', folge)
+                    alle_verneint = all(
+                        re.search(r'\bkein(?:e|en)?\b.*?\blücken?\b|'
+                                  r'\bnicht\s+als\s+["„“”»«]*lücken?\b',
+                                  s, re.IGNORECASE)
+                        for s in saetze if s.strip())
+                    if not signal and alle_verneint:
                         continue
                 if rest and rest not in ("keine", "keine lücken", "entfällt", "—", "-"):
                     listen.append((normalisiert(rest), line.strip()))
