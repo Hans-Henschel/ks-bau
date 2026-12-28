@@ -748,12 +748,33 @@ def test_python_fehlertext_mit_umlaut(welt, monkeypatch, ohne_konsole):
 # 120 s aus lauf(): Test-Haengerschutz, kein neues Produkt-Limit.
 def git_programm():
     pfad = Path(shutil.which('git'))
-    # Git Bash findet die interne mingw64-Exe zuerst; mit isoliertem PATH
-    # braucht Windows den installierten cmd-Launcher fuer DLLs/Kindprozesse.
-    if pfad.parent.name == 'bin' and pfad.parent.parent.name == 'mingw64':
+    # Git Bash kann eine interne <Architektur>/bin-Exe zuerst finden; bei
+    # isoliertem PATH brauchen Kindprozesse den installierten cmd-Launcher.
+    # Das aeussere bin hat cmd direkt daneben, interne bin-Ordner nicht.
+    if pfad.parent.name == 'bin' and not (pfad.parent.parent / 'cmd').is_dir():
         pfad = pfad.parents[2] / 'cmd/git.exe'
     assert pfad.is_file()
     return str(pfad)
+
+
+@pytest.mark.parametrize('ordner', ['mingw64', 'ucrt64', 'clangarm64', 'cmd', 'bin'])
+def test_git_programm_nimmt_den_installierten_launcher(tmp_path, monkeypatch, ordner):
+    installation = tmp_path / 'Git'
+    launcher = installation / 'cmd/git.exe'
+    launcher.parent.mkdir(parents=True)
+    launcher.touch()
+    intern = ordner not in ('cmd', 'bin')
+    fund = installation / ordner / 'bin/git.exe' if intern else installation / ordner / 'git.exe'
+    fund.parent.mkdir(parents=True, exist_ok=True)
+    fund.touch()
+    monkeypatch.setattr(shutil, 'which', lambda name: str(fund) if name == 'git' else None)
+
+    assert Path(git_programm()) == (launcher if intern else fund)
+    if intern:
+        launcher.rename(launcher.with_suffix('.fehlt'))
+        # Kein stiller Rueckfall auf die interne Exe bei fehlendem Starter.
+        with pytest.raises(AssertionError):
+            git_programm()
 
 
 def git_mini(ort, *args):
@@ -1123,6 +1144,8 @@ def test_belegtes_ziel_ohne_git_meldet_klartext(welt, fehlt):
         assert proben(welt) == ['gh --version', 'gitleaks version', 'claude --version']
         assert aufrufe(welt, 'install', 'Git.Git')
         assert 'Git.Git | fehler |' in r.stdout and 'KS | uebersprungen' in r.stdout
+        assert 'Programm startet nicht: Befehl nicht gefunden' in r.stdout
+        assert 'KS-Git-Probe fehlgeschlagen: Befehl nicht gefunden' in r.stdout
     assert 'CommandNotFound' not in r.stdout and 'not recognized' not in r.stdout
 
 

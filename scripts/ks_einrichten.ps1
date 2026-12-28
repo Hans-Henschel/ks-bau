@@ -339,10 +339,13 @@ function Invoke-Programm([string]$Id) {
         & $Programm.Source @ProbeArgumente
         if ($LASTEXITCODE -ne 0) { throw 'Programm startet nicht erfolgreich' }
         if ($Id -eq 'Git.Git') { $script:GitPfad = $Programm.Source }
+    } catch [System.Management.Automation.CommandNotFoundException] {
+        $Status = 'fehler'
+        $Hinweis = 'Programm startet nicht: Befehl nicht gefunden'
+        if ($NeustartHinweis) { $Hinweis += ' | ' + $NeustartHinweis }
     } catch {
         $Status = 'fehler'
         $Hinweis = $_.Exception.Message
-        if ($_.FullyQualifiedErrorId -like '*CommandNotFound*') { $Hinweis = 'Programm startet nicht: Befehl nicht gefunden' }
         if ($NeustartHinweis) { $Hinweis += ' | ' + $NeustartHinweis }
     }
     $Exits = "Versuch 1: $(Format-Exit $Erster); Versuch 2: $(Format-Exit $Zweiter)"
@@ -460,6 +463,8 @@ function Invoke-KS {
             Invoke-KSNative -Programm $Git -Argumente @('--version')
             if ($script:KSNativeCode -eq 0) { $script:GitPfad = $Git }
             else { Write-Host ("KS-Git-Probe: Exit $script:KSNativeCode") }
+        } catch [System.Management.Automation.CommandNotFoundException] {
+            Write-Host 'KS-Git-Probe fehlgeschlagen: Befehl nicht gefunden'
         } catch { Write-Host ('KS-Git-Probe fehlgeschlagen: ' + $_.Exception.Message) }
     }
     if (-not $script:GitPfad -or -not $script:PythonPfad) {
