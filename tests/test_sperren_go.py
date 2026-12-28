@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -491,13 +492,7 @@ def test_link_pruefung(welt, capsys, monkeypatch, fall):
         return subprocess.CompletedProcess(args, 1 if fall == 'gh_fehler' else 0,
                                            'kaputt' if fall == 'json' else json.dumps(obj), 'Lesefehler')
 
-    class SubprocessErsatz:
-        def __getattr__(self, name):
-            return getattr(subprocess, name)
-
-    ersatz = SubprocessErsatz()
-    ersatz.run = run
-    monkeypatch.setattr(abgleich, 'subprocess', ersatz)
+    monkeypatch.setattr(abgleich, 'subprocess', SimpleNamespace(**{**vars(subprocess), 'run': run}))
     code, aus = lauf(welt, capsys, *(['--link-pruefen'] if fall == 'schalter' else []))
     assert code == (0 if fall in {'ok', 'schalter', 'pull', 'zwei_zeilen', 'member',
                                  'collaborator', 'bot_zitat', 'bot_erwaehnung',
