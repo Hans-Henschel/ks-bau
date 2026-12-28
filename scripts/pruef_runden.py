@@ -34,10 +34,10 @@ MESS_ERKLAERUNG = (
     "Die Messgröße Z5 zählt Prüfläufe Plan-Gegencheck + Audit.")
 
 
-def git_orte():
-    """WG-6: .git/commondir lesen, ohne fremde Subprozess-Aufrufe einzuführen."""
-    cwd = Path.cwd().resolve()
-    for repo in (cwd, *cwd.parents):
+def git_orte(start=None):
+    """WG-6: .git/commondir lesen; explizite Projektwurzel ohne Elternsuche."""
+    cwd = Path.cwd().resolve() if start is None else Path(start).resolve()
+    for repo in ((cwd, *cwd.parents) if start is None else (cwd,)):
         marker = repo / ".git"
         if marker.is_dir():
             gitdir = marker
@@ -443,18 +443,39 @@ def _runden_verdichtet(ordner, lesezeit_s=None):
     return dateien
 
 
-def runden_je_plan(*, lesezeit_s=None):
+def runden_je_plan(*, lesezeit_s=None, projekte=None):
     """W10 H2: lesend Fassungen je Freigabekette, keine Audit-Ersatzzahl.
 
     Platz-/GO-Regel wie stand(); wiederholte Läufe derselben Fassung werden
     vor dem Urteil vereinigt. Fehlendes Buch ist keine gemessene Null.
     """
-    _, ordner = git_orte()
-    if not ordner.is_dir():
+    if projekte is None:
+        _, ordner = git_orte()
+        ordner_liste = [ordner]
+    else:
+        ordner_liste = []
+        for root in projekte:
+            if not (Path(root) / '.git').exists():
+                continue  # Projekt noch nicht eingerichtet: anderes Buch zaehlt.
+            _, ordner = git_orte(root)
+            if ordner.is_dir() and ordner not in ordner_liste:
+                ordner_liste.append(ordner)
+    if not ordner_liste or not all(p.is_dir() for p in ordner_liste):
         raise FileNotFoundError('Prüf-Runden-Buch fehlt')
-    dateien = _runden_verdichtet(ordner, lesezeit_s=lesezeit_s)
-    echt = [e[3] for e in dateien.values() if e[3] is not None]
-    return _runden_rechnen(echt, min((e[2] for e in dateien.values()), default=None))
+    start = time.monotonic()
+    ergebnisse = []
+    for ordner in ordner_liste:
+        # Dasselbe Gesamtbudget fuer alle Buecher, kein zweiter voller Zeitdeckel.
+        rest = None if lesezeit_s is None else max(0, lesezeit_s - (time.monotonic() - start))
+        dateien = _runden_verdichtet(ordner, lesezeit_s=rest)
+        echt = [e[3] for e in dateien.values() if e[3] is not None]
+        # Gleichnamige Tickets/Plaene zweier Projekte bilden KEINE Freigabekette.
+        ergebnisse.append(_runden_rechnen(echt, min((e[2] for e in dateien.values()), default=None)))
+    runden = [r for e in ergebnisse for r in e['runden']]
+    return dict(runden=runden, freigegeben=len(runden), offen=sum(e['offen'] for e in ergebnisse),
+                mittel=statistics.mean(runden) if runden else None,
+                median=statistics.median(runden) if runden else None,
+                beginn=min((e['beginn'] for e in ergebnisse if e['beginn'] is not None), default=None))
 
 
 def _runden_rechnen(echt, beginn):
