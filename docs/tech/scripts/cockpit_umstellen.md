@@ -62,8 +62,10 @@ unzulässige Schalter meldet argparse mit Exit 2.
    267011 (noch nie gelaufen) sowie 0x800710E0 (Start wegen laufender Instanz
    abgelehnt, auch als vorzeichenbehafteter Wert) bedeuten „noch kein Ergebnis“.
    Liefert `/run` selbst 0x800710E0, auch als `schtasks`-Fehler, wird der inzwischen
-   planmäßig gestartete Lauf abgewartet, nicht zurückgerollt. Andere Startfehler
-   bleiben ein Abbruch. „Aufgabe läuft bereits“ erscheint höchstens alle zehn Sekunden.
+   planmäßig gestartete Lauf abgewartet, nicht zurückgerollt. Bei jedem `/run`-Fehler
+   wird der Aufgabenstand erneut gelesen: Läuft die Aufgabe oder ist ihre Startzeit
+   neuer als zuvor, diesen Lauf mit Meldung abwarten. Ohne diesen Beleg bleiben
+   andere Startfehler ein Abbruch. „Aufgabe läuft bereits“ erscheint höchstens alle zehn Sekunden.
    Die Prozessliste alle **0,5 Sekunden**
    durchsuchen (kurzer Suchabstand für die Start-Lücke); alle **10 Sekunden**
    den Wartestand melden (Auftrag E16), ohne Zeitgrenze. Ein ausbleibender Start
@@ -74,8 +76,10 @@ unzulässige Schalter meldet argparse mit Exit 2.
    ausgeben. Beim Takt ist Exit ungleich 0 ein Abbruch. Vor dem Aktivieren
    außerdem den `zustand` aus `ausgabeort()/assets/daten/tafel.json` merken;
    eine fehlende oder unlesbare Hülle zählt sichtbar als „vorher nicht ok“.
-   Für die Tafel zusammen mit der Startzeit vor dem Lauf den bisherigen
-   `versuch_um` lesen: Nur ein geänderter, nichtleerer `versuch_um` belegt eine
+   Für die Tafel vor dem ersten Lauf und beim Warten auf den zweiten zuerst die
+   Hülle mit dem bisherigen `versuch_um`, dann die Startzeit lesen, damit ein Lauf
+   dazwischen nicht seinen eigenen Vergleichswert überschreibt:
+   Nur ein geänderter, nichtleerer `versuch_um` belegt eine
    frisch geschriebene Hülle. War die Tafel vorher `ok`, müssen zusätzlich
    der neue Zustand `ok` und der Exit 0 sein. War sie vorher nicht `ok`, reicht
    die frische Hülle; Exit, Zustand und Fehlertext werden trotzdem gemeldet.
@@ -92,8 +96,13 @@ unzulässige Schalter meldet argparse mit Exit 2.
    Vor dem Aktivieren die Hüllen unter `cockpit_erzeuger.ausgabeort()/assets/daten/*.json`
    lesen, ausschließlich Quellen aus `cockpit_erzeuger.QUELLEN`
    (`index.json` ist das Verzeichnis, `tafel` gehört zum getrennten Tafel-Lauf), nach dem Takt
-   erneut vergleichen: war eine Quelle vorher `ok` und ist
-   sie jetzt nicht mehr `ok` oder fehlt, Abbruch mit Quellnamen und Rückrollen.
+   erneut vergleichen: War eine Quelle vorher `ok` und ist sie jetzt nicht mehr
+   `ok` oder fehlt, die betroffenen Namen melden und den Takt genau einmal über
+   denselben Startweg erneut starten, mit neuer Startzeit und Prozess- oder
+   Definitionsbeleg, statt auf den 15-Minuten-Takt zu warten. Danach nochmals
+   gegen den Stand vor der Umstellung vergleichen; fehlt weiterhin eine vorher
+   heile Quelle oder ist sie nicht `ok`, mit ihren Namen abbrechen und zurückrollen.
+   Exit ungleich 0 bleibt schon beim ersten Takt ein sofortiger Abbruch.
    Sonst die Zahl der Quellen `ok` ausgeben. Fehlende Hüllen vorab sind ein Fehler.
    Beim erneuten Aufruf
    unverändert umgestellter Aufgaben ebenfalls den Tafel-Vorzustand vor dem

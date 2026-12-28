@@ -1587,7 +1587,7 @@ pages:
               art: hinweis
               saetze:
                 sagt: 'Welcher Anteil der Tickets im ersten gespeicherten Merge-Lauf einen grünen automatischen Test hatte, gezählt über das Fenster, das die letzte Zeile der Kachel nennt.'
-                tun: 'Bei Abfall die roten Merge-Läufe in der CI-Kachel (Abschnitt 6) ansehen; liegt eine gemeinsame Ursache nahe, ein Ticket dafür anlegen, statt einzeln neu zu starten.'
+                tun: 'Bei Abfall die roten Merge-Läufe auf GitHub unter „Actions“ ansehen; liegt eine gemeinsame Ursache nahe, ein Ticket dafür anlegen, statt einzeln neu zu starten.'
                 unklar: '„Merge“ ist das Zusammenführen der fertigen Arbeit in die gemeinsame Hauptlinie. Die Hauptzahl zählt je Ticket nur den ersten gespeicherten Lauf, die Nebenzeile „je Lauf“ zählt jeden gespeicherten Lauf; beide haben verschiedene Bezugsgrößen und sind nicht gegeneinander zu bewerten. Läufe mit mehreren Pull-Requests oder ohne zuordenbares Ergebnis speichert die Quelle nicht; fehlt ein früherer Lauf, steht ein späterer an seiner Stelle. Die Zeile „Beim Landen vorher grün“ ist eine eigene Zählung vor dem Landen; sie sagt nichts darüber, warum der erste Merge-Lauf grün oder rot war.'
           - <<: *teil
             url: http://127.0.0.1:@@PORT@@/assets/daten/langfuse.json
