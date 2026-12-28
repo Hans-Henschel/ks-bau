@@ -185,13 +185,24 @@ def test_weiche_funde_werden_als_warnung_gemeldet(tmp_path, monkeypatch, capsys)
     hart.write_text("Ruff erweitert........Skipped\n- hook id: ruff\n"
                     "Bandit........Skipped\n- hook id: bandit\n"
                     "Basis........Passed\n- hook id: ruff-basis\n- duration: 0.3s\n", encoding="utf-8")
-    assert vortest_zeiten.main(["summe", "--log", str(log), "--log", str(hart)]) == 0
+    assert vortest_zeiten.main(["summe", "--log", str(hart), "--log-weich", str(log)]) == 0
     aus = capsys.readouterr().out
     assert "**0.60**" in aus and aus.count("| Ruff erweitert |") == 1
     # Ein Job-Log enthaelt beide Laeufe; identische Deduplizierung wie summe.
     pruefungen = vortest_zeiten.lies_pruefungen(log.read_text() + hart.read_text())
     assert len(pruefungen) == 3
     assert vortest_zeiten.tabelle(pruefungen)[1] == pytest.approx(0.6)
+    # Runde 2: ein fehlendes/unlesbares weiches Log darf den harten Lauf nicht rot machen.
+    for optional in (tmp_path / "fehlt", tmp_path):
+        assert vortest_zeiten.main(["summe", "--log", str(hart), "--log-weich", str(optional)]) == 0
+        aus = capsys.readouterr().out
+        assert aus.count("::warning::") == 1 and "**0.30**" in aus
+    # Das optionale Log darf ein fehlendes/unlesbares/leeres hartes Log nicht ersetzen.
+    leer = tmp_path / "leer.log"
+    leer.write_text("Einrichtung fehlgeschlagen", encoding="utf-8")
+    for pflicht in (tmp_path / "fehlt", tmp_path, leer):
+        assert vortest_zeiten.main(["summe", "--log", str(pflicht), "--log-weich", str(log)]) == 1
+        capsys.readouterr()
     import json
     def gh(args):
         if "workflows/" in args[0]:

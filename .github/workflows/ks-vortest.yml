@@ -195,7 +195,7 @@ jobs:
           $utf8 = New-Object System.Text.UTF8Encoding($false)
           [IO.File]::WriteAllText($log, '', $utf8)
           $ver = (& $env:KS_PY -m pre_commit --version | Out-String).Trim()
-          if ($LASTEXITCODE -ne 0 -or $ver -cne 'pre-commit 4.7.0') { Write-Host "::error::pre-commit 4.7.0 fehlt (gefunden: '$ver')"; exit 1 }
+          if ($LASTEXITCODE -ne 0 -or $ver -cne 'pre-commit 4.7.0') { Write-Host "::warning::pre-commit 4.7.0 fehlt (gefunden: '$ver')"; exit 1 }
           if ($env:KS_RECHNER -cne 'github-hosted') {
             $env:PRE_COMMIT_HOME = Join-Path $env:RUNNER_TOOL_CACHE 'pre-commit'
             & $env:KS_PY -X utf8 scripts/startkoordination.py rechteprobe
@@ -243,5 +243,5 @@ jobs:
       - name: Sekunden je Pruefung
         if: ${{ always() && steps.reihe.conclusion != 'skipped' }}
         run: |
-          & $env:KS_PY -X utf8 scripts/vortest_zeiten.py summe --log (Join-Path $env:RUNNER_TEMP 'vortest-pruefreihe.txt') --log (Join-Path $env:RUNNER_TEMP 'vortest-weich.txt')
+          & $env:KS_PY -X utf8 scripts/vortest_zeiten.py summe --log (Join-Path $env:RUNNER_TEMP 'vortest-pruefreihe.txt') --log-weich (Join-Path $env:RUNNER_TEMP 'vortest-weich.txt')
           exit $LASTEXITCODE

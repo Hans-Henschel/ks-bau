@@ -5,10 +5,11 @@ Klebecode ohne neue Faehigkeit: liest die Zeiten, die `pre-commit run -v` je Hoo
 
   python scripts/vortest_zeiten.py weich --log <Datei>
       Rote weiche Haken als Warnung und Job-Zusammenfassung; fehlt ein Fund im Log: nicht gelaufen. Exit 0.
-  python scripts/vortest_zeiten.py summe --log <Datei> [--log <Datei>]
+  python scripts/vortest_zeiten.py summe --log <Datei> [--log-weich <Datei>]
       Tabelle `Pruefung | Ergebnis | Sekunden` und die Summe aus der Ausgabe von `pre-commit run -v`;
       haengt sie an GITHUB_STEP_SUMMARY, wenn die Variable gesetzt ist (Job-Zusammenfassung).
-      Keine Pruefung gefunden: Exit 1 (kein stilles Gruen). Die Summe ueber der Grenze ist nur ein Hinweis,
+      Hartes Log fehlt oder ohne Pruefung: Exit 1. Weiches Log nicht lesbar: Warnung, harte Summe bleibt.
+      Die Summe ueber der Grenze ist nur ein Hinweis,
       kein Fehler: die Grenze steht im Plan (Summe der Pruefschritte <= 60 s), eine Job-Stoppuhr gibt es nicht.
   python scripts/vortest_zeiten.py zeiten --laeufe 20 [--workflow ks-vortest.yml]
       Die letzten N abgeschlossenen Laeufe: Median der Summe, Median und Maximum je Pruefung, Wartezeit des
@@ -128,16 +129,23 @@ def cmd_weich(log):
     return 0
 
 
-def cmd_summe(logs):
+def cmd_summe(log, log_weich=None):
     try:
-        text = "\n".join(Path(p).read_text(encoding="utf-8", errors="replace") for p in logs)
+        text = Path(log).read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         print("vortest_zeiten: Log nicht lesbar: %s" % exc, file=sys.stderr)
         return 1
     pruefungen = lies_pruefungen(text)
     if not pruefungen:
-        print("vortest_zeiten: keine Pruefung in %s gefunden (kein `pre-commit run -v`-Log?)" % ", ".join(logs), file=sys.stderr)
+        print("vortest_zeiten: keine Pruefung in %s gefunden (kein `pre-commit run -v`-Log?)" % log, file=sys.stderr)
         return 1
+    if log_weich is not None:
+        try:
+            weich = Path(log_weich).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            print("::warning::Weiches Log nicht lesbar; Summe nur aus hartem Log, haelt nicht an")
+        else:
+            pruefungen = lies_pruefungen(text + "\n" + weich)
     zeilen, summe = tabelle(pruefungen)
     zeilen.append("")
     zeilen.append("Grenze laut Plan: Summe <= %d s (ohne Checkout, Einrichtung und Einlass-Wartezeit)%s"
@@ -235,7 +243,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("summe", help="Tabelle und Summe aus einem `pre-commit run -v`-Log")
-    s.add_argument("--log", required=True, action="append")
+    s.add_argument("--log", required=True)
+    s.add_argument("--log-weich", help="Optionales Log der weichen Pruefungen; Lesefehler warnen nur")
     w = sub.add_parser("weich", help="Weiche Pruefungen als Warnung melden")
     w.add_argument("--log", required=True)
     z = sub.add_parser("zeiten", help="Auswertung der letzten Laeufe ueber die Jobs-Schnittstelle")
@@ -243,7 +252,7 @@ def main(argv=None):
     z.add_argument("--workflow", default="ks-vortest.yml")
     a = p.parse_args(argv)
     if a.cmd == "summe":
-        return cmd_summe(a.log)
+        return cmd_summe(a.log, a.log_weich)
     if a.cmd == "weich":
         return cmd_weich(a.log)
     return cmd_zeiten(a.laeufe, a.workflow)
