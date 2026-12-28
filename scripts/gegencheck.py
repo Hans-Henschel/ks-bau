@@ -4539,18 +4539,12 @@ def _audit_start(args, pruefung_id, pairing):
     except wurzeln.WurzelFehler as exc:
         raise pruef_zeilen.PruefZeilenFehler(f"Audit: {exc}") from exc
 
-    def enthaelt_alle_papiere(basis):
-        basis = basis.resolve()
-        for doc in docs:
-            pfad = (basis / doc).resolve()
-            if not pfad.is_relative_to(basis) or not pfad.is_file():
-                return False
-        return True
-
-    # Handweg bleibt moeglich, aber nur wenn alle Papiere allein im Codebaum
-    # liegen. Sonst Papier bevorzugen; fehlende Papiere meldet plan_stand laut.
-    if (not enthaelt_alle_papiere(plan_wurzel)
-            and enthaelt_alle_papiere(_HERE.parent)):
+    # Handweg nur bei ausschliesslich absoluten Papier-Pfaden im Codebaum.
+    # Relative Pfade bleiben im Papier-Ordner, unabhaengig von ihrer Existenz;
+    # fehlende Papiere meldet plan_stand laut, nie durch stillen Planwechsel.
+    if all(Path(doc).is_absolute()
+           and Path(doc).resolve().is_relative_to(_HERE.parent.resolve())
+           for doc in docs):
         plan_wurzel = _HERE.parent
     return audit_code_review.AuditLauf(
         repo, ticket, pruefung_id, docs, plan_wurzel=plan_wurzel)

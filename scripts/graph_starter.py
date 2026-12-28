@@ -2050,7 +2050,11 @@ def _plan_doc_liste(args):
 
 def _plan_wurzel():
     """Plan-Papiere wie im Graphen aufloesen; Code und Papier koennen getrennt sein."""
-    return _gp().plan_wurzel({"workspace_root": str(REPO_ROOT)})
+    try:
+        return _gp().plan_wurzel({"workspace_root": str(REPO_ROOT)})
+    except (OSError, UnicodeDecodeError) as exc:
+        raise _wurzeln.WurzelFehler(
+            f"Plan-Wurzel fuer {REPO_ROOT} nicht lesbar: {exc}") from exc
 
 
 def _vorflug_plan_docs(args):
