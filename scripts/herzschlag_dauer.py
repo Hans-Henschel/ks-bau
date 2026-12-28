@@ -6,7 +6,9 @@ Der Stempel tickt auch in der Abfragepause; ein blockierter Abruf laesst ihn alt
 `lauf --abgeschaltet-am <T_ab>` startet mit T_ab minus Umschalt-Puffer;
 `--since <ISO>` ist die explizite Start-Naht. Ein vorhandener Merkzettel gewinnt.
 `offene-laeufe` beweist vollstaendigen Leerstand (Exit 0), sonst Exit 1.
-Zustellung und toleranter Protokoll-Leser benutzen den gemeinsamen Herzschlag-Kern.
+Zustellung (Direktweg plus oertlicher Planer-Zusatzweg #5448) und toleranter
+Direktprotokoll-Leser benutzen den gemeinsamen Herzschlag-Kern. ERLEDIGT bewertet
+nur den Direktweg; Planer-Reservierungen verhindern wiederholte Zusatzversuche.
 `schleife` startet `lauf` nach jedem Ende neu; `lauf` endet nach einem Takt selbst,
 sobald sich `scripts/` im Klon geaendert hat und der neue Stand startet (#5840); `sperre an|aus|zeigen` verwaltet
 die lokale Freigabe (Vorgabe gesperrt).
@@ -68,7 +70,8 @@ STAND_LESEN_S = 60
 PROBE_WIEDERHOLEN_S = 300
 # Module aus scripts/, die der Takt-Weg erst spaeter importiert. `lauf` laedt sie beim
 # Start: Ein weiterlaufender alter Prozess holt sie so nie aus einem kaputten neuen Stand.
-SPAET_GELADEN = ("pruefer_rotation", "clean_child_env", "job_objekt", "job_messung")
+SPAET_GELADEN = ("pruefer_rotation", "clean_child_env", "job_objekt", "job_messung",
+                 "sitzung_rolle", "nachzug")  # die letzten zwei: Planer-Zusatzweg #5448
 ERLEDIGT = frozenset({"gesendet", "eigen", "gefiltert", "keine_sitzung"})
 OFFEN = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 
@@ -215,7 +218,11 @@ def cmd_schleife(pause):
 
 
 def zustellen(kommentar):
-    """Rohes GitHub-Objekt an den gemeinsamen Kern; nur ERLEDIGT ist bearbeitet."""
+    """Rohes GitHub-Objekt an beide Wege; nur der Direktweg bestimmt ERLEDIGT.
+
+    Bearbeitet ist kein Empfangsbeweis beim Planer. Zusatzfehler stehen getrennt
+    in herzschlag_planer.jsonl/stderr/lage, niemals als Erfolg im Direktprotokoll.
+    """
     issue_pfad = urlsplit(kommentar.get("issue_url") or "").path
     nr = issue_pfad.rsplit("/", 1)[-1]
     if not nr.isascii() or not nr.isdecimal() or int(nr) <= 0:
