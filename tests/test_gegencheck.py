@@ -1741,7 +1741,7 @@ def test_fremdheit_riegel_deepseek_pairing():
     Paar wird weiter fail-closed abgelehnt (egal ob als native-eigen
     erkannt oder als Familie-unbekannt — beides lehnt ab)."""
     ok, grund = gc.assert_pairing_fremd(
-        "opencode:deepseek", [("claude", "claude-sonnet-5-5"), ("opencode", _GPT)])
+        "opencode:deepseek", [("claude", "claude-sonnet-5-6"), ("opencode", _GPT)])
     assert ok, grund
     # Belegtes deepseek-Modell mit Freigabe ist auch beim deepseek-Native erlaubt.
     eigen_paar = [("opencode", "opencode-go/deepseek-v4.1-flash"), ("opencode", _GPT)]
@@ -3820,6 +3820,7 @@ def test_plan_pflichtfrage_fremdloesung_inhalt():
     Ausnahme-Pruefung, kein Eigenbau-Urteil durch den Pruefer, Abgrenzung zu
     Frage 2."""
     f = gc.PROMPT_PLAN_PFLICHTFRAGEN
+    assert f.count("laesst den Kandidaten offen") == 2
     _erwarte_drei_planfragen_mit_ausschluss(f)
     i3 = f.index(_FVE_MARKER)
     frage3 = " ".join(f[i3:].split())
@@ -5413,7 +5414,7 @@ def test_extract_hinweise_sammelt_und_respektiert_zaun():
 # Alles ohne Modell und ohne Netz: Karte, Zugangsliste, Zen-Reserve,
 # Namenspruefung und der Adapter-Aufruf sind Naehte.
 # =========================================================================== #
-_SONNET = "claude-sonnet-5-5"
+_SONNET = "claude-sonnet-5-6"
 _TERRA = "openai/gpt-6.1-terra"
 _DSF = "opencode-go/deepseek-v4.1-flash"
 _ZEN_GLM = "opencode/glm-5.3-free"
@@ -6665,6 +6666,7 @@ def _kv_teile(text):
 def test_plan_pflichtfrage_kein_verzicht_wegen_aufwand():
     """Frage 2 und 3 des Prueferauftrags tragen die vier Ausschlusswege; die alte Konto-Erlaubnis ist weg."""
     prompt = gc.PROMPT_PLAN_PFLICHTFRAGEN
+    assert prompt.count("laesst den Kandidaten offen") == 2
     i2, i3 = prompt.index("2. Enthält"), prompt.index("3. Baut")
     assert "drei Ausschlusswege" not in prompt, "Rueckfall auf drei Ausschlusswege"
     assert "soweit sie im Repo liegt" not in prompt, "alter Satz zur Quelle"

@@ -466,7 +466,8 @@ def test_ke_woche_fenster_deutsche_kosten_ohne_lf0_aenderung(ke):
 # Runden kurz; der bestehende Runden-Test prüft nur das Vorhandensein im Text.
 def test_ke_hauptzahlen_ohne_doppelte_erste_zeile(ke, monkeypatch):
     import pruef_runden as pr
-    monkeypatch.setattr(pr, 'runden_je_plan', lambda: dict(mittel=2.5, median=2.5,
+    # W13 E8a Runde 3: Buchleser erhaelt das verbleibende Zeitbudget als Keyword.
+    monkeypatch.setattr(pr, 'runden_je_plan', lambda **kw: dict(mittel=2.5, median=2.5,
         freigegeben=2, offen=1, beginn='2026-11-19', runden=[3, 2]))
     ke.urteile = [dict(stringValue='GO', count_count=3), dict(stringValue='NO-GO', count_count=2)]
     ke.scores = [_ke_score(1, 1, True, '2026-12-12T12:00:00Z'),
@@ -673,13 +674,69 @@ def test_ke_merge_fenster_30_volle_tage_haupt_und_neben(ke):
 
 def test_ke_runden_bis_freigabe_aus_buch(ke, monkeypatch):
     import pruef_runden as pr
-    monkeypatch.setattr(pr, 'runden_je_plan', lambda: dict(mittel=2.5, median=2.5,
+    # W13 E8a Runde 3: Buchleser erhaelt das verbleibende Zeitbudget als Keyword.
+    monkeypatch.setattr(pr, 'runden_je_plan', lambda **kw: dict(mittel=2.5, median=2.5,
         freigegeben=2, offen=1, beginn='2026-11-19', runden=[3, 2]))
     k = ke.kacheln()['ke_runden']
     # Runde 5: Zahl und Erklärung getrennt, kein langer/doppelter Haupttext.
     assert k['text'] == '2,5'
     assert 'Runden bis zur Freigabe laut Buch (Plan-Prüfung)' in _ke_text(k)
     assert 'Audit-Runden: heute nicht lieferbar' in _ke_text(k)
+
+
+def test_e8a_kachel_zeigt_aufbau_text(ke, monkeypatch):
+    # W13 E8a Runde 3: Buchleser erhaelt das verbleibende Zeitbudget als Keyword.
+    # W13 E8a: echter Buchleser -> _lf_lesen-Thread -> Kachel, keine Teilzahl.
+    import pruef_runden as pr
+    def lesen(**kw):
+        raise pr.BuchWirdEingelesen(7, 42)
+    monkeypatch.setattr(pr, 'runden_je_plan', lesen)
+    k = ke.kacheln()['ke_runden']
+    assert k['fehler'] == 'Buch wird eingelesen: 7 von 42'
+    assert '7 von 42' in str(k)
+    assert 'mittel' not in k and 'freigegeben' not in k
+
+
+@pytest.mark.parametrize('warm', [False, True])
+def test_e8a_knappes_restbudget_zeigt_aufbau_text(ke, tmp_path, monkeypatch, warm):
+    # RED: knapper Rest wird nicht an den Buchleser gegeben; warme Stat-Schleife
+    # prueft gar keine Frist. Echt: langfuse -> _lf_lesen -> Buch -> Kachel.
+    import pruef_runden as pr
+    from types import SimpleNamespace
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage'))
+    ordner = tmp_path / 'buch'
+    ordner.mkdir()
+    papier = tmp_path / 'PLAN.md'
+    papier.write_text('# Plan', encoding='utf-8')
+    monkeypatch.setattr(pr, 'git_orte', lambda: (tmp_path, ordner))
+    for i in range(3):
+        b = pr.Buch('plan', [papier], papier, f'budget-{i}', '', ticket='ticket-42',
+                    stufe='leicht', uhr=lambda: '2026-11-19T00:00:00+00:00')
+        b.eintrag['plan_doc'] = 'PLAN.md'
+        b.beenden(0, [{'adapter_exit': 0, 'returncode': 0, 'verdict': 'GO', 'model': 'fixture'}])
+    if warm:
+        pr.runden_je_plan()
+    uhr = [0.0]
+    buch_uhr = [0.0]
+    monkeypatch.setattr(cq, '_lf_uhr', lambda: uhr[0])
+    def scores():
+        # Fixture-Rest 1,5 s: deutlich kleiner als die normale Buch-Lesezeit.
+        uhr[0] = cq.LF_BUDGET_S - 1.5
+        return []
+    monkeypatch.setattr(cq, '_lf_merge_scores', scores)
+    monkeypatch.setattr(pr, 'time', SimpleNamespace(monotonic=lambda: buch_uhr[0]))
+    echt = Path.stat
+    def stat(p, *a, **kw):
+        if p.parent == ordner and p.suffix == '.json':
+            buch_uhr[0] += 0.75  # Uhr statt Schlafen: auch warme Eintraege kosten Zeit.
+        return echt(p, *a, **kw)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'stat', stat)
+        k = ke.kacheln()['ke_runden']
+    assert k['fehler'].startswith('Buch wird eingelesen: ')
+    assert 'von 3' in k['fehler']
+    assert 'mittel' not in k and 'freigegeben' not in k
+    assert pr.runden_je_plan()['freigegeben'] == 1
 
 
 def test_ke_zeilenbudget_je_kachel(ke):
@@ -2105,6 +2162,33 @@ def test_vergessen_abgeschlossene_gute_huelle(monkeypatch, tmp_path):
     assert cq.vergessen(wiedervorlagen_datei=pfad)['faellige_wiedervorlagen'] == 17
 
 
+def test_jedes_freigabe_zeichen_hat_eine_cockpit_spalte():
+    """#5536: Jede Karten-Erlaubnis braucht Anzeige UND unabhaengigen Abgleich.
+
+    Naechster: test_modelle_echte_referenz_mit_kandidaten_attrappe prueft
+    Quelldaten, nicht die festen Spalten. Faengt fehlende Rollen, nicht Browser-CSS.
+    """
+    import ast
+    import modellkarte
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    yml = (root / "tools/cockpit/glance.yml").read_text(encoding="utf-8")
+    # Die echte, geankerte Options-Zeile statt einer nachgebauten Rollenliste.
+    optionen = next(z.strip() for z in yml.splitlines()
+                    if "options: &o_mo_matrix " in z)
+    rollen = yaml.safe_load(re.search(r"rollen_satz: (\[.*?\])", optionen).group(1))
+    assert modellkarte._FREIGABEN <= {r["name"] for r in rollen}
+    baum = ast.parse((root / "tools/cockpit/pruefen_e15.py").read_text(encoding="utf-8"))
+    projektionen = [ast.literal_eval(knoten) for knoten in ast.walk(baum)
+                   if isinstance(knoten, ast.Tuple)
+                   and all(isinstance(e, ast.Constant) and isinstance(e.value, str)
+                           for e in knoten.elts)
+                   and any(e.value == "bau-aufsicht" for e in knoten.elts)]
+    assert len(projektionen) == 1
+    assert modellkarte._FREIGABEN <= set(projektionen[0])
+
+
 def test_modelle_echte_referenz_mit_kandidaten_attrappe(monkeypatch):
     monkeypatch.setattr(cq, "modell_kandidaten", lambda: ([{}], [{}, {}]))
     d = cq.modelle()
@@ -2114,6 +2198,9 @@ def test_modelle_echte_referenz_mit_kandidaten_attrappe(monkeypatch):
     freigaben = {r["basismodell"]: r["freigabe"].split(",") for r in a if r["freigabe"] not in ("", "—")}
     assert d["mit_freigabe"] == len(d["matrix"]) == len(freigaben)
     assert {r["modell"]: r["rollen"] for r in d["matrix"]} == freigaben
+    # #5536: feste Review-Erlaubnis sichtbar, beendete Sonnet-5.5-Ausnahme nicht.
+    assert freigaben["Claude Opus 5.6"] == ["code-review"]
+    assert "Claude Sonnet 5.5" not in freigaben
     neon = next(r for r in d["matrix"] if r["modell"] == "Gemini 4 Neon")
     # Ticket #3126 (V7): Neon traegt nach Hans-Wort 2026-12-04/07 bau,pruefung,recon,routing.
     assert neon["rollen"] == ["bau", "pruefung", "recon", "routing"]

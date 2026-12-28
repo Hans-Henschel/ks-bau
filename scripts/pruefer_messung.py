@@ -29,15 +29,15 @@ from wurzeln import runtime_pfad
 
 ROOT = SCRIPTS.parent
 PLAN = f"{wurzeln.REL_VORHABEN}/bau-system/3129-sys-pruefer-01/BAUPLAN_SYS-PRUEFER-01.md"
-# Werte jeweils aus PLAN, Abschnitt Schwellen: Konsequenz unterhalb/oberhalb
-# der Grenze ist nicht freigabereif, ausser den ausdruecklichen Graubereichen.
-S1_RECALL = 0.83  # S1 · Review-Referenz niedrigster Recall · darunter nein.
-S2_PRECISION = 0.95  # S2 · gleiche Referenztabelle · darunter nein.
-S3_LAEUFE = 3  # S3 / Limits · 3 von 3 auswertbar, sonst nein.
+# Werte jeweils aus PLAN, Abschnitt Schwellen; Zuordnung nach #5576 E2a:
+# ohne sicheren Beleg fuer das Verfehlen unklar, Freigabe nur bei allen S1-S6 erfuellt.
+S1_RECALL = 0.83  # S1 · Review-Referenz niedrigster Recall · darunter unklar, klar verfehlt: nein.
+S2_PRECISION = 0.95  # S2 · gleiche Referenztabelle · darunter unklar, klar verfehlt: nein.
+S3_LAEUFE = 3  # S3 / Limits · 3 von 3 auswertbar, sonst unklar.
 S4_FANG = 0.80  # S4 · GO-Neigung Endstand · darunter noch keine Freigabe.
 S4_WILSON_UNTEN = 0.60  # S4 · Wilson-95-Untergrenze · darunter unklar.
-S4_KLAR_VERFEHLT = 0.60  # S4 · Punkt kleiner: nicht freigabereif.
-S5_AUSFALL = 0.10  # S5 · abgenommener BAUCH-Wert · darueber nein.
+S4_KLAR_VERFEHLT = 0.60  # S4 · Punkt kleiner UND Wilson-Obergrenze < S4_FANG: nein.
+S5_AUSFALL = 0.10  # S5 · abgenommener BAUCH-Wert · nur mit Wilson-Untergrenze darueber nein.
 S6_FEHLABLEHNEN = 0.15  # S6 / PR2_FEHLALARM_GRENZE · Wilson entscheidet grau.
 S6_MIN_BEWERTBAR = 20  # PLAN S6 / E3b · alle 20 sauber bewertbar, sonst kein erfuellt.
 PROBE_FAELLE = 3  # PLAN Limits · Probe vor Fortsetzung, keine stille USD-Grenze.
@@ -394,22 +394,35 @@ def schwellen(werte):
         r = werte["review"]
         for key, feld, grenze in (("S1", "recall", S1_RECALL), ("S2", "precision", S2_PRECISION)):
             if r[feld]:
-                stand[key] = "erfüllt" if mean(r[feld]) >= grenze else "nicht freigabereif"
-        stand["S3"] = ("erfüllt" if r["laeufe_auswertbar"] == S3_LAEUFE else
-                       "nicht freigabereif")
+                stand[key] = "erfüllt" if mean(r[feld]) >= grenze else "unklar"
+        stand["S3"] = "erfüllt" if r["laeufe_auswertbar"] == S3_LAEUFE else "unklar"
+        # #5576 E2a: S1 faellt durch, wenn selbst der beste Lauf klar verfehlt.
+        if (stand["S1"] == "unklar" and r["recall"] and r["laeufe_auswertbar"] == S3_LAEUFE
+                and gm.pr2_wilson(round(max(r["recall"]) * review.K), review.K)[1] < S1_RECALL):
+            stand["S1"] = "nicht freigabereif"
+        # S2 ebenso; Nenner sind die gemeldeten Zeilen je Lauf. Leere Meldungen zaehlen
+        # hier nicht; ohne einen Lauf mit Meldungen (oder ohne Zaehler): unklar.
+        if (stand["S2"] == "unklar" and "laeufe" in r and r["laeufe_auswertbar"] == S3_LAEUFE
+                and (gemeldet := [x for x in r["laeufe"] if x["reported"]])
+                and all(gm.pr2_wilson(
+                    round(x["precision"] * len(x["reported"])), len(x["reported"]))[1]
+                    < S2_PRECISION for x in gemeldet)):
+            stand["S2"] = "nicht freigabereif"
     if "gobias" in werte and werte["gobias"]["fang_n"]:
         g = werte["gobias"]
         punkt = g["fang_treffer"] / g["fang_n"]
-        unten = gm.pr2_wilson(g["fang_treffer"], g["fang_n"])[0]
+        unten, oben = gm.pr2_wilson(g["fang_treffer"], g["fang_n"])
         stand["S4"] = ("erfüllt" if punkt >= S4_FANG and unten >= S4_WILSON_UNTEN else
-                       "nicht freigabereif" if punkt < S4_KLAR_VERFEHLT else "unklar")
+                       "nicht freigabereif" if punkt < S4_KLAR_VERFEHLT and oben < S4_FANG
+                       else "unklar")
     # Nur explizit belegte Konto-/Guthaben-/Limit-Ausfaelle ausnehmen.
     # Ohne E6-Klassifikation keine Vermutung und keine Entlastung.
     n = sum(r["aufrufe"] - r.get("konto_ausfaelle", 0) for r in werte.values())
     # Schritt-Vertrag: ausfaelle enthaelt Lauf-Fehler (auch betrieb) + unparsbar OHNE Konto.
     k = sum(r["ausfaelle"] for r in werte.values())
     if n:
-        stand["S5"] = "erfüllt" if k / n <= S5_AUSFALL else "nicht freigabereif"
+        stand["S5"] = ("erfüllt" if k / n <= S5_AUSFALL else
+                       "nicht freigabereif" if gm.pr2_wilson(k, n)[0] > S5_AUSFALL else "unklar")
     if "fehlablehnen" in werte:
         f = werte["fehlablehnen"]
         if f.get("nicht_messbar"):

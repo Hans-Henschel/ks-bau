@@ -171,10 +171,45 @@ MODELLE = {
     },
 }
 
-#: Belegt, aber NICHT im Register — bewusst nur im Bericht, nicht als Definition:
+#: Belegt, aber NICHT im Register — Orca-Verbrauch bepreisen, keine Definition:
 #: ein Modell anzulegen, das keine Rolle fahren kann, waere toter Bestand.
+#: W13 E8a-5: Quelle aller neuen Zeilen PREISQUELLE (offizielle Preisliste),
+#: Abruf 2026-12-26 laut Bauauftrag; bestehende Preise bleiben unveraendert.
 #: Wird bei jedem Lauf als Zeile genannt (kein stiller Ausschluss).
 NUR_BELEGT = {
+    # Quelle: PREISQUELLE, Abruf 2026-12-26; USD je Mio Token.
+    "claude-opus-5": {"eingabe": 5.0, "ausgabe": 25.0, "cache_lesen": 0.50,
+                       "cache_schreiben_5m": 6.25, "cache_schreiben_1h": 10.0},
+    # Quelle: PREISQUELLE, Abruf 2026-12-26; USD je Mio Token.
+    "claude-opus-4-8": {"eingabe": 5.0, "ausgabe": 25.0, "cache_lesen": 0.50,
+                         "cache_schreiben_5m": 6.25, "cache_schreiben_1h": 10.0},
+    # Quelle: PREISQUELLE, Abruf 2026-12-26; USD je Mio Token.
+    "claude-opus-4-7": {"eingabe": 5.0, "ausgabe": 25.0, "cache_lesen": 0.50,
+                         "cache_schreiben_5m": 6.25, "cache_schreiben_1h": 10.0},
+    # Quelle: PREISQUELLE, Abruf 2026-12-26; USD je Mio Token.
+    "claude-opus-4-6": {"eingabe": 5.0, "ausgabe": 25.0, "cache_lesen": 0.50,
+                         "cache_schreiben_5m": 6.25, "cache_schreiben_1h": 10.0},
+    # Quelle: PREISQUELLE, Abruf 2026-12-26; USD je Mio Token.
+    "claude-sonnet-5": {"eingabe": 2.0, "ausgabe": 10.0, "cache_lesen": 0.20,
+                         "cache_schreiben_5m": 2.5, "cache_schreiben_1h": 4.0},
+    # Quelle: PREISQUELLE, Abruf 2026-12-26; USD je Mio Token.
+    "claude-sonnet-4-6": {"eingabe": 3.0, "ausgabe": 15.0, "cache_lesen": 0.30,
+                           "cache_schreiben_5m": 3.75, "cache_schreiben_1h": 6.0},
+    # Quelle: PREISQUELLE, Abruf 2026-12-26; USD je Mio Token.
+    "claude-haiku-4-5-20251001": {"eingabe": 1.0, "ausgabe": 5.0, "cache_lesen": 0.10,
+                                 "cache_schreiben_5m": 1.25, "cache_schreiben_1h": 2.0},
+    # Quelle: PREISQUELLE, Abruf 2026-12-26; USD je Mio Token.
+    "claude-fable-5": {"eingabe": 10.0, "ausgabe": 50.0, "cache_lesen": 1.0,
+                        "cache_schreiben_5m": 12.50, "cache_schreiben_1h": 20.0},
+    # Quelle: PREISQUELLE, Abruf 2026-12-26; USD je Mio Token.
+    "claude-fable-5-2": {"eingabe": 8.0, "ausgabe": 40.0, "cache_lesen": 0.20,
+                          "cache_schreiben_5m": 10.0, "cache_schreiben_1h": 16.0},
+    # Quelle: PREISQUELLE, Abruf 2026-12-26; USD je Mio Token.
+    "claude-opus-4-5": {"eingabe": 5.0, "ausgabe": 25.0, "cache_lesen": 0.50,
+                         "cache_schreiben_5m": 6.25, "cache_schreiben_1h": 10.0},
+    # Quelle: PREISQUELLE, Abruf 2026-12-26; USD je Mio Token.
+    "claude-haiku-4-5": {"eingabe": 1.0, "ausgabe": 5.0, "cache_lesen": 0.10,
+                          "cache_schreiben_5m": 1.25, "cache_schreiben_1h": 2.0},
     "claude-fable-5-1": {"eingabe": 10.0, "ausgabe": 50.0, "cache_lesen": 0.25,
                          "cache_schreiben_5m": 12.50,
                          "cache_schreiben_1h": 20.0},

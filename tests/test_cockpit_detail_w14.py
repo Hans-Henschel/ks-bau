@@ -227,13 +227,24 @@ def test_fenster_alle_arten_gleiche_felder_wie_vorher(w14_render):
         assert any(k.startswith('m-t') for k in vorher)
         assert any(k.startswith('m-r-') for k in vorher)
         for ident, fenster in vorher.items():
-            if ident.startswith('m-h-'):
+            if ident == 'm-lf0':
+                # W13 E5j: Summenregel ersetzt den Inhalt, nicht den sicheren Rahmen.
+                neu_lf0 = nachher[ident]
+                assert neu_lf0.select_one('h3').text == fenster.select_one('h3').text
+                assert neu_lf0.select_one('.mdl-x') is not None
+                assert not neu_lf0.select('script, img')
+            elif ident.startswith('m-h-'):
                 # E1 ändert gewollt nur Hook-Kopf, Kernzeile und aufklappbaren Zweck.
                 neu_hook = nachher[ident]
                 for feld in fenster.select('dt, dd'):
                     assert feld.text.strip() in neu_hook.text
                 assert not neu_hook.select('script, img')
             else:
+                if ident == 'm-lf1':
+                    # W13 E5j: Beispiel 4 verlangt genau diesen zusaetzlichen Hinweis;
+                    # der vollstaendige DOM-Vergleich (auch fuer lf1) bleibt bestehen.
+                    absatz = fenster.select_one('.mdl-body > p')
+                    absatz.string.replace_with(str(absatz.string) + ' Langfuse-Preis, Claude-Cache zu 5 Minuten gerechnet')
                 assert _struktur(nachher[ident]) == _struktur(fenster), (slug, ident)
         neu_hook = nachher['m-h-0']
         assert neu_hook.select_one('h3').text == 'e1_probe.py'
@@ -472,7 +483,8 @@ def test_kopf_hat_zurueck_link_und_nachbarn(e2):
     Grenze: alle 37 Seiten verlangen nur Kopf; Kennzahlen nur auf den zwei E2-Seiten.
     """
     slugs = _alle_slugs()
-    assert len(slugs) == 37
+    # W13 E6: acht Detailseiten in Bereich 7 kommen dazu (37 + 8).
+    assert len(slugs) == 45
     for slug in slugs:
         kopf = e2.dom(slug).select('.detail-kopf')
         assert len(kopf) == 1, f'{slug}: genau ein .detail-kopf erwartet, gefunden {len(kopf)}'
@@ -707,6 +719,8 @@ ETAPPEN = {  # Bauplan „Die Seiten je Etappe“ und E4 bis E10; 2 + 4 + 3 + 3 
     'E9': ['ho_tab', 'sk_tab', 'mo_matrix', 'le_dienste'],
     'E10': ['hz_halt', 'hz_alter', 'wv_art', 'ro_faelle', 'mo_prog', 'mo_konto', 'mo_hinweis', 'gl_aus',
             'sy_top5', 'ho_ev', 'ti_marken', 'ti_notw'],
+    # W13 E6: Bereich 7 (#5171), Aufbau prueft test_cockpit_seite::test_e6_*.
+    'W13E6': ['rk_zahlt', 'rk_voll', 'rk_bringt', 'ke_woche', 'ke_modelle', 'ke_nein', 'ke_merge', 'ke_runden'],
 }
 
 
@@ -719,7 +733,8 @@ def test_seitenbestand_je_etappe_genau_einmal():
     """
     zuordnung = [f'{teil}-detail' for teile in ETAPPEN.values() for teil in teile]
     ist = _alle_slugs()
-    assert len(ist) == 37
+    # W13 E6: acht Detailseiten in Bereich 7 kommen dazu (37 + 8).
+    assert len(ist) == 45
     assert sorted(zuordnung) == sorted(ist), (
         f'ohne Etappe: {sorted(set(ist) - set(zuordnung))}; doppelt/unbekannt: '
         f'{sorted(s for s in set(zuordnung) if zuordnung.count(s) > 1 or s not in ist)}')
@@ -2229,9 +2244,16 @@ def test_handgriffe_seiten_bleiben_nach_umbau_gleich(e2, tmp_path):
         for p in (e2.ziel / 'assets/daten').glob('*.json'):
             shutil.copyfile(p, alt_ziel / 'assets/daten' / p.name)
         for slug in E2_SEITEN:
-            vorher = _abzug(bestand.warte_auf(_mit_stand(alt_url, slug, erzeugt),
-                                              f'{slug}: Vorher-Stand zeigt die Daten nicht'))
-            nachher = _abzug(bestand.http(f'{e2.url}/api/pages/{slug}/content/'))
+            # W13 E6: allein der Menü-Abschnitt 7 ist neu (acht Seiten statt „nur Fenster, #5171“);
+            # seine Einträge prüfen test_menue_alle_seiten_* und test_e6_*.
+            def ohne_bereich7(html):
+                rest, anzahl = re.subn(r'<section><h3>7 · Kosten und Ertrag</h3>.*?</section>', '', html,
+                                       flags=re.DOTALL)
+                assert anzahl == 1, f'{slug}: Menü-Abschnitt 7 nicht genau einmal'
+                return rest
+            vorher = _abzug(ohne_bereich7(bestand.warte_auf(_mit_stand(alt_url, slug, erzeugt),
+                                                            f'{slug}: Vorher-Stand zeigt die Daten nicht')))
+            nachher = _abzug(ohne_bereich7(bestand.http(f'{e2.url}/api/pages/{slug}/content/')))
             assert len([d for d in vorher['daten'] if 'data-alter' in d[1]]) == 45, 'Testaufbau: Vorher-Stand leer'
             for teil in vorher:
                 assert nachher[teil] == vorher[teil], f'{slug}: {teil} weicht vom Stand vor E3b ab'

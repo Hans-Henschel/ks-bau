@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from time import perf_counter
 from types import SimpleNamespace
 
 import pytest
@@ -63,10 +64,10 @@ ZEILE_ALT_OHNE_AUFTRAG = ("Weg: nativ, weil harness-gebunden · "
 ZEILE_BAU_OPUS = ("Weg: nativ, weil Architektur-Urteil · Auftrag: bau · "
                   "Modell: opus, weil Architektur-Urteil")
 ZEILE_BAU_SONNET = ("Weg: nativ, weil Code-Tests · Auftrag: bau · "
-                    "Modell: claude-sonnet-5-5, weil Code-Tests")
+                    "Modell: claude-sonnet-5-6, weil Code-Tests")
 
 
-def lauf(payload, werkzeug="claude", env_extra=None, raw=None, args=None):
+def lauf(payload, werkzeug="claude", env_extra=None, raw=None, args=None, vorlauf=""):
     env = {k: v for k, v in os.environ.items() if k != "KS_HELFER_ERINNERUNG_AUS"}
     env.update(env_extra or {})
     eingabe = raw if raw is not None else json.dumps(payload)
@@ -76,6 +77,7 @@ def lauf(payload, werkzeug="claude", env_extra=None, raw=None, args=None):
     code = ("import runpy, sys; "
             f"sys.path.insert(0, {str(REPO / 'scripts')!r}); "
             "import startkoordination; startkoordination.messen = lambda: 10.0; "
+            + vorlauf +
             f"sys.argv[0] = {str(SCRIPT)!r}; runpy.run_path({str(SCRIPT)!r}, run_name='__main__')")
     p = subprocess.run([sys.executable, "-c", code] + argv, input=eingabe.encode("utf-8"),
                        capture_output=True, env=env, timeout=30,
@@ -151,19 +153,19 @@ def test_gross_ohne_grund(w, check, name):
 def test_klein_ohne_grund_pass(w, name):
     z = "Weg: nativ, weil harness-gebunden · Auftrag: lesen · Modell: %s" % name
     rc, out, err = lauf(agent(z, name, tool="spawn_agent" if w == "codex" else "Agent"), w)
-    assert (rc, out, err) == (0, "", "")
+    _pass_mit_hinweis((rc, out, err), w)
 
 
 # 5 + Beispiel 2
 def test_claude_pass_haiku():
     rc, out, err = lauf(agent("Lies MEMO.md. " + ZEILE_HAIKU, "haiku"))
-    assert (rc, out, err) == (0, "", "")
+    _pass_mit_hinweis((rc, out, err))
 
 
 def test_claude_pass_opus_mit_grund_und_pipe_trenner():
-    assert lauf(agent(ZEILE_OPUS_MIT, "opus")) == (0, "", "")
+    _pass_mit_hinweis(lauf(agent(ZEILE_OPUS_MIT, "opus")))
     z = "weg: nativ, WEIL x | Auftrag: lesen | modell: opus, weil y"
-    assert lauf(agent(z, "opus")) == (0, "", "")
+    _pass_mit_hinweis(lauf(agent(z, "opus")))
 
 
 # 6
@@ -181,7 +183,7 @@ def test_werkzeug_argument_fehlt():
 # 7 + Beispiel 5 (Codex)
 def test_codex_pass_und_model_fehlt():
     p = agent("Auftrag. " + ZEILE_HAIKU, "haiku", tool="spawn_agent")
-    assert lauf(p, "codex") == (0, "", "")
+    _pass_mit_hinweis(lauf(p, "codex"), "codex")
     p = agent("Auftrag. " + ZEILE_HAIKU, None, tool="spawn_agent")
     rc, out, _ = lauf(p, "codex")
     t = ist_codex_deny(out)
@@ -201,9 +203,9 @@ def test_codex_ohne_zeile_gleicher_text_ohne_agents_zitat():
 def test_modellname_abgleich():
     # voller Name <-> Kurzname passt
     z = "Weg: nativ, weil x · Auftrag: lesen · Modell: claude-haiku-5-5"
-    assert lauf(agent(z, "haiku")) == (0, "", "")
+    _pass_mit_hinweis(lauf(agent(z, "haiku")))
     z = "Weg: nativ, weil x · Auftrag: lesen · Modell: haiku"
-    assert lauf(agent(z, "claude-haiku-5-5"), "codex") == (0, "", "")
+    _pass_mit_hinweis(lauf(agent(z, "claude-haiku-5-5"), "codex"), "codex")
     # abweichend -> Abweisung
     z = "Weg: nativ, weil x · Auftrag: lesen · Modell: luna"
     assert "stimmt nicht" in ist_claude_deny(lauf(agent(z, "haiku"))[1])
@@ -244,10 +246,10 @@ def test_codex_model_ohne_zeile_und_textfeld_unbekannt():
     rc, out, _ = lauf(agent("Lies MEMO.md.", "haiku", tool="spawn_agent"), "codex")
     t = ist_codex_deny(out)
     assert "Begründungszeile fehlt" in t and "'model' fehlt" not in t
-    assert lauf(agent(ZEILE_HAIKU, "haiku", tool="spawn_agent"), "codex") == (0, "", "")
+    _pass_mit_hinweis(lauf(agent(ZEILE_HAIKU, "haiku", tool="spawn_agent"), "codex"), "codex")
     # Textfeld `message` wird gelesen
     p = {"tool_name": "spawn_agent", "tool_input": {"message": ZEILE_HAIKU, "model": "haiku"}}
-    assert lauf(p, "codex") == (0, "", "")
+    _pass_mit_hinweis(lauf(p, "codex"), "codex")
     # kein Textfeld ermittelbar -> Exit 0 + Diagnose (Modell vorhanden)
     p = {"tool_name": "spawn_agent", "tool_input": {"model": "haiku", "foo": 1}}
     rc, out, err = lauf(p, "codex")
@@ -279,13 +281,13 @@ def test_unbekannter_auftrag_deny():
 # B.3: ASCII-Schreibweise `pruefen` ist erlaubt.
 def test_pruefen_ascii_pass():
     z = "Weg: nativ, weil Prüfung · Auftrag: pruefen · Modell: haiku, weil klein"
-    assert lauf(agent(z, "haiku")) == (0, "", "")
+    _pass_mit_hinweis(lauf(agent(z, "haiku")))
 
 
 # `prüfen` laesst wie `lesen` ein Modell ohne Bau-Freigabe durch.
 def test_pruefen_opus_pass():
     z = "Weg: nativ, weil Prüfung · Auftrag: prüfen · Modell: opus, weil Prüfung"
-    assert lauf(agent(z, "opus")) == (0, "", "")
+    _pass_mit_hinweis(lauf(agent(z, "opus")))
 
 
 # fable: ungemessen, keine Bau-Freigabe -> bau deny, lesen pass.
@@ -297,7 +299,7 @@ def test_bau_fable_ohne_freigabe_deny():
 
 def test_fable_lesen_pass():
     z = "Weg: nativ, weil Recherche · Auftrag: lesen · Modell: fable, weil Recherche"
-    assert lauf(agent(z, "fable")) == (0, "", "")
+    _pass_mit_hinweis(lauf(agent(z, "fable")))
 
 
 # Beispiel 1: bau + opus -> deny nennt Karten-Freigaben und die Freigegebenen.
@@ -306,13 +308,13 @@ def test_bau_opus_ohne_freigabe_deny_nennt_liste():
     assert rc == 0
     t = ist_claude_deny(out)
     assert "keine Bau-Freigabe" in t
-    assert "Karten-Freigaben des Modells: keine" in t
-    assert "claude/claude-sonnet-5-5" in t
+    assert "Karten-Freigaben des Modells: code-review" in t
+    assert "claude/claude-sonnet-5-6" in t
 
 
-# Beispiel 2: bau + freigegebenes claude/claude-sonnet-5-5 -> pass.
+# Beispiel 2: bau + freigegebenes claude/claude-sonnet-5-6 -> pass.
 def test_bau_freigegebenes_modell_pass():
-    assert lauf(agent(ZEILE_BAU_SONNET, "claude-sonnet-5-5")) == (0, "", "")
+    _pass_mit_hinweis(lauf(agent(ZEILE_BAU_SONNET, "claude-sonnet-5-6")), bau=True)
 
 
 # Kleinliste ersetzt keine Bau-Freigabe: haiku unter bau -> deny.
@@ -328,7 +330,7 @@ def test_helferstart_wird_gezaehlt_platz_frei_und_stumm(koordination):
     import startkoordination as sk  # Hook-Prozess rechnet mit der Kernzahl dieses Rechners
     start, prom = koordination
     p = agent("Lies MEMO.md. " + ZEILE_HAIKU, "haiku", cwd=set_schalter.TICKET_DACH + "1234")
-    assert lauf(p) == (0, "", "")  # Vertrag "Pass: stderr leer" haelt trotz Zaehlung
+    _pass_mit_hinweis(lauf(p))  # nur der neue Form-Hinweis, Einlass bleibt stumm
     (z,) = _ereignisse(start)
     assert (z["stelle"], z["set"], z["rang"]) == ("helfer", "ticket-1234", 2)
     assert z["warte_gruende"] == {} and z["gebucht_prozentpunkte"] == pytest.approx(sk.VORGRIFF_JE_STELLE["helfer"])
@@ -339,7 +341,7 @@ def test_helferstart_wird_gezaehlt_platz_frei_und_stumm(koordination):
 
 def test_codex_helferstart_wird_gezaehlt(koordination):
     start, _ = koordination
-    assert lauf(agent("Auftrag. " + ZEILE_HAIKU, "haiku", tool="spawn_agent"), "codex") == (0, "", "")
+    _pass_mit_hinweis(lauf(agent("Auftrag. " + ZEILE_HAIKU, "haiku", tool="spawn_agent"), "codex"), "codex")
     assert [z["stelle"] for z in _ereignisse(start)] == ["helfer"]
 
 
@@ -372,7 +374,7 @@ def test_zaehlung_fail_open_mit_einer_diagnose_zeile(tmp_path, koordination, mon
     datei.write_text("x", encoding="utf-8")
     monkeypatch.setenv("KS_START_DIR", str(datei))  # Ordner nicht anlegbar: Fehler an der Systemgrenze
     rc, out, err = lauf(agent(ZEILE_HAIKU, "haiku"))
-    assert rc == 0 and out == ""  # der Helfer startet (kein deny, kein Abbruch)
+    _pass_mit_hinweis((rc, out, ""))  # Form-Hinweis trotz gescheitertem Einlass
     zeilen = err.strip().splitlines()
     assert len(zeilen) == 1 and "Einlass/Warten" in zeilen[0] and "Einlass-Pruefung beendet" in zeilen[0]
 
@@ -415,6 +417,182 @@ def test_helfer_wartet_bei_last_nicht_darunter(koordination, monkeypatch, capsys
             ("helfer", 2, 1), ("build", 5, 2)]
     assert len(_ereignisse(start, "freigabe")) == 1
     assert sk._nr_pfad(start, 1).exists()  # der Wartende davor bleibt unberuehrt (kein Kill, kein Signal)
+
+
+# W12-C4: V1-Abweichung: die Ausgabeform ist der echte Hook-Prozessvertrag.
+PFLICHT_TEXT = "\n## CWD-Konvention\nx\n## Harte Regeln\nx\n## Bericht-Format\nx\n"
+
+
+def _brief_meldung(rc, out, err, werkzeug, bau=True):
+    assert rc == 0
+    if werkzeug == "claude":
+        obj = json.loads(out)  # genau ein JSON, kein zweites Urteil
+        assert set(obj) == ({"systemMessage", "hookSpecificOutput"} if bau else {"hookSpecificOutput"})
+        h = obj["hookSpecificOutput"]
+        assert set(h) == {"hookEventName", "additionalContext"}
+        assert h["hookEventName"] == "PreToolUse"
+        if bau:
+            assert obj["systemMessage"] == h["additionalContext"]
+        assert err == ""
+        return h["additionalContext"]
+    if werkzeug == "antigravity":
+        assert json.loads(out) == {"decision": "allow"}
+    else:
+        assert out == ""
+    zeilen = [z for z in err.splitlines() if "Pflicht-" in z or "Abschnitts-Pruefung" in z]
+    assert len(zeilen) == 1
+    return zeilen[0]
+
+
+def _pass_mit_hinweis(ergebnis, werkzeug="claude", bau=False):
+    # W12-C4: nur die bisher leere Ausgabe aendert sich, kein Urteil entfaellt.
+    text = _brief_meldung(*ergebnis, werkzeug, bau=bau)
+    erwartet = ("Pflicht-Abschnitte fehlen: CWD-Konvention, Harte Regeln, Bericht-Format. "
+                "Der Helfer startet trotzdem.")
+    if bau:
+        erwartet += (" Bitte python scripts/brief_preflight.py brief-skelett und "
+                     "python scripts/brief_preflight.py self-check verwenden.")
+    if werkzeug != "claude":
+        erwartet = "[helferstart_erinnerung] " + erwartet
+    assert text == erwartet
+
+
+def _bau_payload(text, werkzeug, **extra):
+    if werkzeug == "antigravity":
+        return {"toolCall": {"name": "invoke_subagent", "args": {
+            "Model": "claude-sonnet-5-6", "Prompt": text}}, **extra}
+    return agent(text, "claude-sonnet-5-6",
+                 tool="spawn_agent" if werkzeug == "codex" else "Agent", **extra)
+
+
+@pytest.mark.parametrize("werkzeug", ["claude", "codex", "antigravity"])
+@pytest.mark.parametrize("encoding", ["utf-8", "cp1252"])
+def test_bau_ohne_pflicht_abschnitte_meldet_und_laesst_durch(koordination, werkzeug, encoding):
+    text = _brief_meldung(*lauf(_bau_payload(ZEILE_BAU_SONNET, werkzeug), werkzeug,
+                               env_extra={"PYTHONIOENCODING": encoding}), werkzeug)
+    for name in ("CWD-Konvention", "Harte Regeln", "Bericht-Format"):
+        assert name in text
+    assert "trotzdem" in text and "startet" in text
+    assert "python scripts/brief_preflight.py brief-skelett" in text and "self-check" in text
+    assert len(_ereignisse(koordination[0])) == 1
+
+
+def test_bau_mit_pflicht_abschnitten_ist_stumm(koordination):
+    assert lauf(agent(ZEILE_BAU_SONNET + PFLICHT_TEXT, "claude-sonnet-5-6")) == (0, "", "")
+    assert len(_ereignisse(koordination[0])) == 1
+
+
+@pytest.mark.parametrize("dateiname,referenz", [
+    ("mein Brief.md", '"mein Brief.md".'),
+    ("mein Brief.md", None),  # absolut, weiterhin zitiert wegen Leerzeichen
+    ("brief.md", "./brief.md"),
+    ("brief.md", '"./brief.md"'),
+    ("../brief.md", "../brief.md"),
+    ("../brief.md", '"../brief.md"'),
+    (".claude/brief.md", ".claude/brief.md"),
+    (".claude/brief.md", '".claude/brief.md"'),
+    ("brief.md", "./brief.md."),  # Satz-Ende: Punkt hinten weiter abschneiden
+])
+def test_brief_datei_im_auftrag_zaehlt(tmp_path, dateiname, referenz):
+    # Audit: fuehrende Punkte nicht abschneiden; vollstaendiger Brief bleibt stumm.
+    cwd = tmp_path / "arbeit"
+    cwd.mkdir()
+    brief = cwd / dateiname
+    brief.parent.mkdir(parents=True, exist_ok=True)
+    (cwd / "unlesbar.md").write_bytes(b"\xff\xfe")  # vorhandene, nicht UTF-8-lesbare Datei
+    brief.write_text(PFLICHT_TEXT, encoding="utf-8")
+    pfad = '"' + str(brief) + '".' if referenz is None else referenz
+    text = ZEILE_BAU_SONNET + '\nLies `unlesbar.md` und ' + pfad
+    assert lauf(agent(text, "claude-sonnet-5-6", cwd=str(cwd))) == (0, "", "")
+
+
+@pytest.mark.parametrize("zitat", ["`cat brief.md`", '"Lies brief.md"', "'Lies brief.md'"])
+def test_brief_pfad_im_zitierten_befehl_zaehlt(tmp_path, zitat):
+    # Fund 3: der zitierte Befehl ist kein Dateiname; sein nackter Pfad ist einer.
+    (tmp_path / "brief.md").write_text(PFLICHT_TEXT, encoding="utf-8")
+    text = ZEILE_BAU_SONNET + "\n" + zitat
+    assert lauf(agent(text, "claude-sonnet-5-6", cwd=str(tmp_path))) == (0, "", "")
+
+
+@pytest.mark.parametrize("rahmen", [
+    "„{}“", "»{}«", "**{}**", "`{}`", '"{}"', "'{}'", "{}",
+    "({}),", "[{}].", "<{}>;", "‚{}‘", "“{}”",
+])
+@pytest.mark.parametrize("dateiname", ["_runtime/brief_test.md", "_runtime/mein Brief.md"])
+def test_brief_pfad_in_deutschen_zeichen_und_fett_zaehlt(tmp_path, rahmen, dateiname):
+    # Audit-Fund: Zitat-/Fett-Zeichen wurden Teil des Dateinamens; gueltiger Brief meldete Mangel.
+    brief = tmp_path / dateiname
+    brief.parent.mkdir()
+    brief.write_text(PFLICHT_TEXT, encoding="utf-8")
+    text = ZEILE_BAU_SONNET + "\nLies " + rahmen.format(dateiname)
+    ergebnis = lauf(agent(text, "claude-sonnet-5-6", cwd=str(tmp_path)))
+    if " " in dateiname and rahmen in ("{}", "({}),", "[{}].", "<{}>;"):
+        _pass_mit_hinweis(ergebnis, bau=True)
+    else:
+        assert ergebnis == (0, "", "")
+
+
+@pytest.mark.parametrize("mit_cwd", [False, True])
+def test_antigravity_brief_pfad_aus_workspace(tmp_path, mit_cwd):
+    # Fund 4: Prozess-cwd (.agents) ist nicht der Workspace; cwd hat aber Vorrang.
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    anderer = tmp_path / "cwd"
+    anderer.mkdir()
+    basis = anderer if mit_cwd else workspace
+    (basis / "brief.md").write_text(PFLICHT_TEXT, encoding="utf-8")
+    extra = {"workspacePaths": [str(workspace)]}
+    if mit_cwd:
+        extra["cwd"] = str(anderer)
+    payload = _bau_payload(ZEILE_BAU_SONNET + "\nLies brief.md", "antigravity", **extra)
+    rc, out, err = lauf(payload, "antigravity")
+    assert rc == 0 and json.loads(out) == {"decision": "allow"}
+    assert "Pflicht-Abschnitte" not in err and "Abschnitts-Pruefung" not in err
+
+
+@pytest.mark.parametrize("auftrag", ["lesen", "prüfen"])
+def test_lesen_ohne_abschnitte_nur_hinweis(auftrag):
+    text = ZEILE_HAIKU.replace("Auftrag: lesen", "Auftrag: " + auftrag)
+    meldung = _brief_meldung(*lauf(agent(text, "haiku")), "claude", bau=False)
+    assert "Pflicht-" in meldung and "trotzdem" in meldung
+    assert "brief-skelett" not in meldung
+
+
+@pytest.mark.parametrize("werkzeug", ["claude", "codex", "antigravity"])
+@pytest.mark.parametrize("fehler", ["import", "laufzeit"])
+@pytest.mark.parametrize("encoding", ["utf-8", "cp1252"])
+def test_abschnitts_pruefer_ausfall_ist_laut_und_laesst_durch(koordination, werkzeug, fehler, encoding):
+    vorlauf = ("sys.modules['brief_preflight'] = None; " if fehler == "import" else
+               "import brief_preflight; brief_preflight.fehlende_pflicht_sektionen = "
+               "lambda text: (_ for _ in ()).throw(RuntimeError('Testausfall')); ")
+    text = _brief_meldung(*lauf(_bau_payload(ZEILE_BAU_SONNET, werkzeug), werkzeug,
+                               vorlauf=vorlauf, env_extra={"PYTHONIOENCODING": encoding}), werkzeug)
+    assert "Abschnitts-Pruefung" in text and "trotzdem" in text
+    assert len(_ereignisse(koordination[0])) == 1
+
+
+def test_brief_pfad_suche_ist_linear_und_trennt_zitate(tmp_path):
+    # Verify RED: ein frueheres `git` verschluckt den spaeteren Brief mit Leerzeichen;
+    # viele Zitate oder ein langer Token fuehren ausserdem zu quadratischer Suche.
+    brief = tmp_path / "_runtime" / "mein Brief.md"
+    brief.parent.mkdir()
+    brief.write_text(PFLICHT_TEXT, encoding="utf-8")
+    text = ZEILE_BAU_SONNET + "\nNutze `git` und lies `_runtime/mein Brief.md`"
+    ergebnis = lauf(agent(text, "claude-sonnet-5-6", cwd=str(tmp_path)))
+
+    spec = importlib.util.spec_from_file_location("helferstart_linear", SCRIPT)
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    for wert in ("x" * 32, "pfad.md " * 4):
+        zeile = json.dumps({"werte": [wert] * 4000})
+        assert len(zeile.encode("utf-8")) >= 134_000 and "\n" not in zeile
+        start = perf_counter()
+        kandidaten = list(hook._brief_pfad_kandidaten(zeile))
+        dauer = perf_counter() - start
+        # 1 s gegen vorher etwa 15 s bei 134 KB: grosser Abstand gegen Rechnerlast.
+        assert dauer < 1.0, f"Pfadsuche braucht {dauer:.3f} s fuer {len(zeile)} Zeichen"
+        assert ("pfad.md" in kandidaten) if ".md" in wert else not kandidaten
+    assert ergebnis == (0, "", "")
 
 
 if __name__ == "__main__":

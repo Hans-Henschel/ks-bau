@@ -225,7 +225,7 @@ define:
         seiten: [{id: te_mut, titel: Mutations-Trend}, {id: te_quar, titel: Quarantäne}, {id: te_ci, titel: Letzte CI-Läufe}]
       - nr: 7
         titel: Kosten und Ertrag
-        seiten: []
+        seiten: [{id: rk_zahlt, titel: Was Du zahlst}, {id: rk_voll, titel: Wie voll die Abos sind}, {id: rk_bringt, titel: Was das Abo bringt}, {id: ke_woche, titel: Kosten der Woche}, {id: ke_modelle, titel: Wer das Geld verbraucht}, {id: ke_nein, titel: Nein-Quote der Prüfer}, {id: ke_merge, titel: Merge auf Anhieb grün}, {id: ke_runden, titel: Runden je Welle}]
       - nr: 8
         titel: System
         seiten: [{id: sy_top5, titel: Top-5 CPU- und RAM-Gruppen}, {id: sy_kenn, titel: Last-Kennzahlen}, {id: sy_dienste, titel: Dienste und Dashboards}]
@@ -266,6 +266,59 @@ define:
            Alle Werte bleiben normale, von html/template escapte Texte. */}}
       {{ define "fenster-rahmen" }}{{ $kennung := index .Parameters "kennung" 0 }}<div class="mdl" id="{{ $kennung }}" role="dialog" aria-modal="true" aria-labelledby="{{ $kennung }}-h"><a class="mdl-bg" href="#!" aria-label="Schließen" tabindex="-1"></a><div class="mdl-box"><div class="mdl-head">{{ with index .Parameters "art" }}<span class="mdl-kind">{{ index . 0 }}</span>{{ end }}<h3 id="{{ $kennung }}-h">{{ index .Parameters "titel" 0 }}</h3><a class="mdl-x" href="#!" aria-label="Schließen (Esc)">×</a></div><div class="mdl-body">{{ with index .Parameters "kernzeile" }}<p class="mdl-kernzeile">{{ index . 0 }}</p>{{ end }}{{ with index .Parameters "langtext" }}<details class="mdl-langtext"><summary tabindex="0">{{ with index $.Parameters "langtext-titel" }}{{ index . 0 }}{{ else }}Langtext{{ end }}</summary><p class="txt">{{ index . 0 }}</p></details>{{ end }}{{ end }}
       {{ define "fenster-rahmen-ende" }}</div></div></div>{{ end }}
+      {{/* W13 E6: acht Detailseiten Bereich 7. Texte, Breiten und Sortierzahlen kommen
+           fertig aus Python (Feld detail); hier wird nur ausgegeben. */}}
+      {{ define "detail-rk-zahlen" }}
+        {{ $o := .Options }}
+        {{ $id := index $o "teil" }}{{ $pfad := concat "daten.kacheln." $id ".detail" }}{{ if eq $id "rk_voll" }}{{ $pfad = "daten.kachel.detail" }}{{ end }}
+        {{ if and (eq .Response.StatusCode 200) (eq (.JSON.Int "schema") 1) (eq (.JSON.String "zustand") "ok") (.JSON.Exists $pfad) }}
+        <div class="dk-zahlen dk-rk">{{ range .JSON.Array (concat $pfad ".zahlen") }}<div class="dk-kennzahl"><span>{{ .String "titel" }}</span><b>{{ .String "wert" }}</b>{{ range .Array "info" }}<small>{{ .String "" }}</small>{{ end }}{{ range .Array "pillen" }}<small><em class="pill mute">{{ .String "" }}</em></small>{{ end }}</div>{{ end }}
+        {{ if .JSON.Array (concat $pfad ".balken") }}<div class="dk-verteilung"><h2>{{ .JSON.String (concat $pfad ".balken_titel") }}</h2>{{ range .JSON.Array (concat $pfad ".balken") }}<div class="dk-halt"><span>{{ .String "name" }}</span><span class="dk-balken" data-breite="{{ .Float "breite" }}" style="--anteil:{{ .Float "breite" }}%" aria-hidden="true"></span><b>{{ .String "wert" }}</b></div>{{ end }}</div>{{ end }}</div>
+        {{ end }}
+      {{ end }}
+      {{ define "rk-seite" }}
+        {{ $o := .Options }}
+        {{ $id := index $o "teil" }}{{ $pfad := concat "daten.kacheln." $id }}{{ if eq $id "rk_voll" }}{{ $pfad = "daten.kachel" }}{{ end }}
+        {{ $status := .Response.StatusCode }}{{ $zeit := .JSON.String "erzeugt_um" }}
+        <div class="rk-seite">
+        {{ if or (ne $status 200) (ne (.JSON.Int "schema") 1) }}<div class="nolese">Quelle ausgefallen: {{ if eq $status 404 }}fehlt{{ else if ne $status 200 }}exit{{ else }}ungueltig{{ end }} · HTTP {{ $status }} · Stand unbekannt</div>
+        {{ else if ne (.JSON.String "zustand") "ok" }}<div class="nolese">Quelle ausgefallen: {{ .JSON.String "fehler.art" }} · {{ .JSON.String "fehler.text" }} · Stand {{ if eq $zeit "" }}unbekannt{{ else }}{{ $zeit }}{{ end }}</div>
+        {{ else if and (eq (.JSON.String "quelle") "langfuse") (not (.JSON.Bool "daten.angeschlossen")) }}<div class="nolese"><ul class="w8-quellzeilen"><li>{{ .JSON.String "daten.hinweis" }}</li></ul>Stand {{ $zeit }}</div>
+        {{ else if ne (.JSON.String (concat $pfad ".detail_fehler")) "" }}<div class="nolese">Quelle nicht lesbar: Detaildaten · {{ .JSON.String (concat $pfad ".detail_fehler") }} · Stand {{ $zeit }}</div>
+        {{ else if not (.JSON.Exists (concat $pfad ".detail")) }}<div class="nolese">nicht abgerufen: Detaildaten fehlen in diesem Datenstand · Stand {{ $zeit }}</div>
+        {{ else }}
+          {{ $rows := .JSON.Array (concat $pfad ".detail.eintraege") }}{{ $wort := .JSON.String (concat $pfad ".detail.zaehler") }}
+          <h3>{{ .JSON.String (concat $pfad ".detail.liste_titel") }}</h3>
+          <div class="dl-bedienung" hidden><label>Suche <input type="search" placeholder="Suchen …"></label><label>Reihenfolge <select class="dl-reihenfolge">{{ range .JSON.Array (concat $pfad ".detail.sortierungen") }}<option value="{{ .String "wert" }}" data-art="{{ .String "art" }}" data-richtung="{{ .String "richtung" }}">{{ .String "name" }}</option>{{ end }}</select></label><output class="dl-zaehler" data-wort="{{ $wort }}">{{ len $rows }} von {{ len $rows }} {{ $wort }}</output><div class="dl-sammel">
+          <button type="button" class="dl-alle" data-alle="auf">Alle aufklappen</button>
+          <button type="button" class="dl-alle" data-alle="zu">Alle zuklappen</button></div></div>
+          <div class="detail-liste dl-rk" data-ansicht="ticket">{{ range $i, $e := $rows }}<details class="dl-eintrag" data-pos="{{ $i }}" data-anbieter="{{ .String "anbieter" }}"><summary><span class="dl-name">{{ .String "name" }}</span><span class="dl-neben">{{ .String "neben" }}</span><span class="dl-balkenfeld">{{ range .Array "balken" }}<span class="dl-balkenzeile"><small>{{ .String "wort" }}</small><span class="dk-balken" data-breite="{{ .Float "breite" }}" style="--anteil:{{ .Float "breite" }}%" aria-hidden="true"></span></span>{{ end }}</span><span class="dl-token">{{ .String "token" }}</span><span class="dl-wert">{{ .String "wert" }}</span></summary>
+            <span hidden class="dl-suchwert" data-inhalt="{{ .String "name" }} {{ .String "neben" }} {{ .String "wert" }}{{ range .Array "info" }} {{ .String "" }}{{ end }}{{ range .Array "pillen" }} {{ .String "" }}{{ end }}"></span>
+            <span hidden class="dl-sortwert" data-wert="wert" data-inhalt="{{ .String "sort_wert" }}"></span><span hidden class="dl-sortwert" data-wert="zweit" data-inhalt="{{ .String "sort_zweit" }}"></span><span hidden class="dl-sortwert" data-wert="name" data-inhalt="{{ .String "sort_name" }}"></span>
+            <div class="dl-volltext"><section><h3>{{ .String "name" }}</h3><p>{{ .String "neben" }}</p><p>{{ .String "wert" }}{{ if ne (.String "token") "" }} · {{ .String "token" }} Token{{ end }}</p>{{ range .Array "info" }}<p>{{ .String "" }}</p>{{ end }}{{ range .Array "pillen" }}<span class="pill mute">{{ .String "" }}</span> {{ end }}</section></div></details>{{ else }}<ul class="w8-quellzeilen"><li>Keine Einträge.</li></ul>{{ end }}</div>
+          {{ if ne (.JSON.String (concat $pfad ".grund")) "" }}<p class="nolese">{{ .JSON.String (concat $pfad ".grund") }}</p>{{ end }}
+          {{ if ne (.JSON.String (concat $pfad ".pille")) "" }}<span class="pill mute">{{ .JSON.String (concat $pfad ".pille") }}</span>{{ end }}
+          {{ range .JSON.Array (concat $pfad ".pillen") }}<span class="pill mute">{{ .String "" }}</span> {{ end }}
+          {{ range .JSON.Array (concat $pfad ".detail.hinweise") }}<p>{{ .String "" }}</p>{{ end }}
+          {{ if .JSON.Array (concat $pfad ".details") }}<ul>{{ range .JSON.Array (concat $pfad ".details") }}<li>{{ .String "" }}</li>{{ end }}</ul>{{ end }}
+          {{ if .JSON.Array (concat $pfad ".fehlt") }}<div class="rk-tatsache"><h3>Was noch fehlt, damit die Summe stimmt</h3><ul>{{ range .JSON.Array (concat $pfad ".fehlt") }}<li>{{ .String "" }}</li>{{ end }}</ul></div>{{ end }}
+          {{ if ne (.JSON.String (concat $pfad ".kennzeichnung")) "" }}<p class="ds">{{ .JSON.String (concat $pfad ".kennzeichnung") }}</p>{{ end }}
+          {{ if ne (.JSON.String (concat $pfad ".datenalter")) "" }}<div class="ds">{{ .JSON.String (concat $pfad ".datenalter") }} · Abruf {{ $zeit }}</div>{{ end }}
+          {{ if eq (.JSON.String "quelle") "langfuse" }}<div class="ds">Datenstand {{ .JSON.String "daten.datenstand" }} · Abruf {{ $zeit }}</div>{{ end }}
+        {{ end }}
+        {{ if eq $id "rk_bringt" }}
+          {{ $limits := .Subrequest "limits" }}<div class="rk-tatsache"><h3>Tatsache zur Entscheidung „weiteres Abo“</h3>
+          {{ if or (ne $limits.Response.StatusCode 200) (ne ($limits.JSON.Int "schema") 1) (ne ($limits.JSON.String "zustand") "ok") (not ($limits.JSON.Bool "daten.lesbar")) }}<div class="nolese">Quelle nicht lesbar: Limits · Stand {{ $limits.JSON.String "erzeugt_um" }}{{ if and (eq ($limits.JSON.String "zustand") "ok") (not ($limits.JSON.Bool "daten.lesbar")) }} · {{ $limits.JSON.String "daten.hinweis" }}{{ else }}{{ if ne ($limits.JSON.String "fehler.art") "" }} · {{ $limits.JSON.String "fehler.art" }}{{ end }}{{ if ne ($limits.JSON.String "fehler.text") "" }} · {{ $limits.JSON.String "fehler.text" }}{{ end }}{{ end }}</div>
+          {{ else }}<p>{{ $limits.JSON.String "daten.kachel.tatsache.text" }}</p>{{ range $limits.JSON.Array "daten.kachel.tatsache.pillen" }}<span class="pill mute">{{ .String "" }}</span>{{ end }}
+          {{ template "rk-zeilen" ($limits.JSON.Array "daten.kachel.tatsache.detail_zeilen") }}
+          <div class="ds">Limits: Stand {{ $limits.JSON.String "erzeugt_um" }} · {{ $limits.JSON.String "daten.kachel.datenalter" }}</div>{{ end }}
+          {{ if and (eq (.JSON.String "zustand") "ok") (ne (.JSON.String (concat $pfad ".annahme")) "") }}<p>{{ .JSON.String (concat $pfad ".annahme") }}</p>{{ end }}</div>
+        {{ end }}
+        {{ with index $o "hinweis" }}<p class="ds">{{ . }}</p>{{ end }}
+        {{ with index $o "saetze" }}<dl class="ks-saetze"><dt>Was sagt sie mir?</dt><dd>{{ index . "sagt" }}</dd><dt>Was tue ich, wenn sie auffällig ist?</dt><dd>{{ index . "tun" }}</dd><dt>Was versteht ein Laie daran nicht?</dt><dd>{{ index . "unklar" }}</dd></dl>{{ end }}
+        <a href="http://localhost:3100">Langfuse öffnen ↗</a> <a href="http://localhost:3000/d/ks-langfuse-laeufe">Grafana: Läufe und Kosten ↗</a> {{ template "lf-dashboard" $id }}
+        </div>
+      {{ end }}
       {{/* W14 E2: Kopf bekommt den echten Widget-Kontext (.Options + .JSON).
            Liste ebenso; Optionen reihe/rohfeld/kurzfeld/kurzstand bestimmen Datenfelder.
            Keine neue Quelle, keine Obergrenze; alle Texte bleiben html/template-escaped. */}}
@@ -275,17 +328,18 @@ define:
       {{ $o := .Options }}
       {{ $id := index $o "teil" }}
       {{ $quelle := .JSON.String "quelle" }}{{ $zustand := .JSON.String "zustand" }}{{ $zeit := .JSON.String "erzeugt_um" }}
+      {{ if ne (.JSON.String (concat "daten.kacheln." $id ".detail_fehler")) "" }}{{ $zustand = "ausgefallen" }}{{ end }}
       {{ if or (ne .Response.StatusCode 200) (ne (.JSON.Int "schema") 1) }}{{ $quelle = trimSuffix ".json" (trimPrefix "/assets/daten/" .Response.Request.URL.Path) }}{{ $zustand = "ausgefallen" }}{{ $zeit = "" }}{{ end }}
       <header class="detail-kopf" data-quelle="{{ $quelle }}" data-zustand="{{ $zustand }}" data-warn-ab-s="{{ index $o "warn_ab_s" }}"{{ if ne $zeit "" }} data-erzeugt="{{ $zeit }}"{{ end }}>
         <div class="dk-navigation"><div class="dk-zeile"><a class="dk-zurueck" href="/uebersicht">← Zur Übersicht</a>
         {{ range index $o "detail_bereiche" }}{{ if eq .nr (index $o "bereich") }}<span>Bereich {{ .nr }} · {{ .titel }}</span>{{ end }}{{ end }}
         <details class="alle-seiten"><summary>Alle Seiten</summary><div class="dk-menue">
-          {{ range index $o "detail_bereiche" }}<section><h3>{{ .nr }} · {{ .titel }}</h3>{{ if eq .nr 7 }}<p>nur Fenster, #5171</p>{{ end }}{{ range .seiten }}<a href="/{{ .id }}-detail"{{ if eq .id $id }} aria-current="page"{{ end }}>{{ .titel }}</a>{{ end }}</section>{{ end }}
-        </div></details><span class="dk-stand ds">Stand {{ if ne $zeit "" }}{{ $zeit | parseTime "RFC3339Nano" | formatTime "02.01. 15:04" }}{{ else }}unbekannt{{ end }} · {{ if ne $zeit "" }}<span class="ks-alter"></span> · {{ end }}Quelle: {{ $quelle }}{{ if eq $zustand "ausgefallen" }} · Quelle ausgefallen{{ end }}</span></div>
+          {{ range index $o "detail_bereiche" }}<section><h3>{{ .nr }} · {{ .titel }}</h3>{{ range .seiten }}<a href="/{{ .id }}-detail"{{ if eq .id $id }} aria-current="page"{{ end }}>{{ .titel }}</a>{{ end }}</section>{{ end }}
+        </div></details><span class="dk-stand ds">Stand {{ if ne $zeit "" }}{{ if eq (index $o "kopfkarten") "rk" }}{{ ($zeit | parseTime "RFC3339Nano").Local | formatTime "02.01. 15:04" }}{{ else }}{{ $zeit | parseTime "RFC3339Nano" | formatTime "02.01. 15:04" }}{{ end }}{{ else }}unbekannt{{ end }} · {{ if ne $zeit "" }}<span class="ks-alter"></span> · {{ end }}Quelle: {{ $quelle }}{{ if eq $zustand "ausgefallen" }} · Quelle ausgefallen{{ end }}</span></div>
         <nav class="dk-nachbarn" aria-label="Seiten dieses Bereichs">{{ range index $o "detail_bereiche" }}{{ if eq .nr (index $o "bereich") }}{{ range .seiten }}<a href="/{{ .id }}-detail"{{ if eq .id $id }} aria-current="page"{{ end }}>{{ .titel }}</a>{{ end }}{{ end }}{{ end }}</nav>
         {{ if and (ne $id "hg_tab") (ne $id "h_kpi") }}<h1>{{ template "detail-titel" $o }}</h1>{{ end }}</div>
         {{ if or (eq $id "hg_tab") (eq $id "h_kpi") }}{{ template "detail-handgriff-zahlen" . }}{{ end }}
-        {{ if eq (index $o "kopfkarten") "e6" }}{{ template "detail-e6-zahlen" . }}{{ else if or (eq (index $o "kopfkarten") "protokolle") (eq (index $o "kopfkarten") "tafel") }}{{ template "detail-e5-zahlen" . }}{{ else if index $o "kopfkarten" }}{{ template "detail-e4-zahlen" . }}{{ end }}
+        {{ if eq (index $o "kopfkarten") "rk" }}{{ template "detail-rk-zahlen" . }}{{ else if eq (index $o "kopfkarten") "e6" }}{{ template "detail-e6-zahlen" . }}{{ else if or (eq (index $o "kopfkarten") "protokolle") (eq (index $o "kopfkarten") "tafel") }}{{ template "detail-e5-zahlen" . }}{{ else if index $o "kopfkarten" }}{{ template "detail-e4-zahlen" . }}{{ end }}
       </header>{{ end }}
       {{/* E6: eigene Ausgabe nur für Titel-/Kommentar-Daten, bestehende Listenmechanik bleibt gemeinsam. */}}
       {{ define "detail-e6-kurz" }}
@@ -520,7 +574,7 @@ define:
            Grundlinie 51, Hoehe 44, Max*1.12, Strich 2, Punkt 3, Flaeche .14.
            Tage bleiben lueckenhaft; ein Punkt / reine Nullreihe ist gueltig. */}}
       {{ define "verlauf-lesbar" }}
-        <div class="ks-verlauf verlauf"><span>Verlauf · Tag (UTC)</span>
+        <div class="ks-verlauf verlauf"><span>{{ if .Exists "beschriftung" }}{{ .String "beschriftung" }}{{ else }}Verlauf · Tag (UTC){{ end }}</span>
         {{ if ne (.String "fehler") "" }}<p class="nolese">nicht abgerufen: {{ .String "fehler" }}</p>
         {{ else if not (.Array "punkte") }}<p class="nolese"><b class="num">—</b> · keine Daten im Zeitraum</p>
         {{ else }}
@@ -531,9 +585,11 @@ define:
           {{/* Glance v0.8.8 add/sub/div akzeptieren int/float64, nicht Unix-int64.
                time.Duration.Hours liefert float64 fuer die echte Zeitachse. */}}
           {{ $von := $erst.String "tag" | parseTime "2006-01-02" }}{{ $bis := $letzt.String "tag" | parseTime "2006-01-02" }}{{ $spanne := ($bis.Sub $von).Hours }}
-          {{ $linie := "" }}{{ $xletzt := 4.0 }}
-          {{ range $punkte }}{{ $zeit := .String "tag" | parseTime "2006-01-02" }}{{ $x := 4.0 }}{{ if gt $spanne 0.0 }}{{ $x = add 4.0 (mul 292.0 (div ($zeit.Sub $von).Hours $spanne)) }}{{ end }}{{ $y := sub 51.0 (mul 44.0 (div (.Float "wert") $skala)) }}{{ $linie = concat $linie (printf "%.2f,%.2f " $x $y) }}{{ $xletzt = $x }}{{ end }}
-          <svg viewBox="0 0 300 56" width="100%" height="56" preserveAspectRatio="none" role="img" aria-label="Verlauf · Tag (UTC)"><line x1="4" x2="296" y1="51" y2="51" stroke="var(--line)"/><polygon points="4,51 {{ $linie }}{{ printf "%.2f,51" $xletzt }}" fill="currentColor" opacity=".14"/><polyline points="{{ $linie }}" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/>
+          {{/* W13 E5c: ISO-Tageslabels liegen auf UTC-Mitternacht; ein Tag = 24 h.
+               Nur benachbarte Messpunkte verbinden, fehlende Tage nie ueberbruecken. */}}
+          {{ $stundenProTag := 24.0 }}{{ $linie := "" }}{{ $pfad := "" }}{{ $vorzeit := $von }}{{ $xletzt := 4.0 }}
+          {{ range $punkte }}{{ $zeit := .String "tag" | parseTime "2006-01-02" }}{{ $x := 4.0 }}{{ if gt $spanne 0.0 }}{{ $x = add 4.0 (mul 292.0 (div ($zeit.Sub $von).Hours $spanne)) }}{{ end }}{{ $y := sub 51.0 (mul 44.0 (div (.Float "wert") $skala)) }}{{ $linie = concat $linie (printf "%.2f,%.2f " $x $y) }}{{ if or (eq $pfad "") (gt ($zeit.Sub $vorzeit).Hours $stundenProTag) }}{{ $pfad = concat $pfad (printf "M %.2f %.2f " $x $y) }}{{ else }}{{ $pfad = concat $pfad (printf "L %.2f %.2f " $x $y) }}{{ end }}{{ $vorzeit = $zeit }}{{ $xletzt = $x }}{{ end }}
+          <svg viewBox="0 0 300 56" width="100%" height="56" preserveAspectRatio="none" role="img" aria-label="{{ if .Exists "beschriftung" }}{{ .String "beschriftung" }}{{ else }}Verlauf · Tag (UTC){{ end }}"><line x1="4" x2="296" y1="51" y2="51" stroke="var(--line)"/>{{ if .Exists "beschriftung" }}<path d="{{ $pfad }}" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/>{{ else }}<polygon points="4,51 {{ $linie }}{{ printf "%.2f,51" $xletzt }}" fill="currentColor" opacity=".14"/><polyline points="{{ $linie }}" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/>{{ end }}
           {{ range $punkte }}{{ $zeit := .String "tag" | parseTime "2006-01-02" }}{{ $x := 4.0 }}{{ if gt $spanne 0.0 }}{{ $x = add 4.0 (mul 292.0 (div ($zeit.Sub $von).Hours $spanne)) }}{{ end }}{{ $y := sub 51.0 (mul 44.0 (div (.Float "wert") $skala)) }}<circle cx="{{ printf "%.2f" $x }}" cy="{{ printf "%.2f" $y }}" r="3" fill="currentColor" title="{{ .String "wert" }}" data-tag="{{ .String "tag" }}" data-wert="{{ .String "wert" }}"><title>{{ .String "tag" }}: {{ .String "wert" }}</title></circle>{{ end }}</svg>
           <div class="achse"><span>{{ $erst.String "tag" | parseTime "2006-01-02" | formatTime "02.01." }}</span><span>14 Tage</span><span>{{ $letzt.String "tag" | parseTime "2006-01-02" | formatTime "02.01." }}</span></div>
         {{ end }}</div>
@@ -545,6 +601,9 @@ define:
         {{ else if ne (.JSON.String (concat $pfad ".fehler")) "" }}<div class="nolese">nicht abgerufen: {{ .JSON.String (concat $pfad ".fehler") }}</div>
         {{ else }}
           <p class="{{ if .JSON.Bool (concat $pfad ".nicht_lieferbar") }}nolese{{ else }}ks-lf-text{{ if $lesbar }} {{ if le (len (.JSON.String (concat $pfad ".text"))) 14 }}kurz{{ else }}lang{{ end }}{{ end }}{{ end }}"{{ if $lesbar }} title="{{ .JSON.String (concat $pfad ".text") }}"{{ end }}>{{ .JSON.String (concat $pfad ".text") }}</p>
+          {{ if and (eq $id "lf0") (eq (.JSON.String "quelle") "realkosten") (ne (.JSON.String "daten.claude.stand") "") }}<span class="pill{{ if .JSON.Bool (concat $pfad ".orca_veraltet") }} warn{{ end }}">Datenalter: Orca-Scan <span class="ks-laufalter" data-laufzeit="{{ .JSON.String "daten.claude.stand" }}" data-warn-ab-s="900">{{ printf "%.0f" (div (.JSON.Float (concat $pfad ".orca_alter_s")) 60.0) }} min</span></span>{{ end }}
+          {{ if ne (.JSON.String (concat $pfad ".kopf_zusatz")) "" }}<div class="ds rk-kopf-zusatz">{{ .JSON.String (concat $pfad ".kopf_zusatz") }}</div>{{ end }}
+          {{ if ne (.JSON.String (concat $pfad ".grund")) "" }}<div class="nolese">{{ .JSON.String (concat $pfad ".grund") }}</div>{{ end }}
           {{/* Hauptzahl-Typ <=14 aus umbau.py, nicht aus Quellzustand. */}}
           {{ if and $lesbar (.JSON.Exists (concat $pfad ".verlauf")) }}{{ range .JSON.Array (concat "[" $pfad ".verlauf]") }}{{ template "verlauf-lesbar" . }}{{ end }}{{ end }}
           {{ if .JSON.Exists (concat $pfad ".gesamt_token") }}<div class="num">{{ .JSON.Int (concat $pfad ".gesamt_token") }} Token</div>{{ end }}
@@ -554,9 +613,16 @@ define:
             {{ range $segmente }}<circle class="dn" cx="70" cy="70" r="52" fill="none" stroke-width="16" pathLength="100" stroke-dasharray="{{ .Int "anteil" }} 100" stroke-dashoffset="-{{ .Int "versatz" }}" transform="rotate(-90 70 70)" data-anteil="{{ .Int "anteil" }}"><title>{{ .String "name" }}: {{ .Float "wert" }} USD</title></circle>{{ end }}</svg>{{ end }}
           <ul class="ks-lf-werte"{{ if $lesbar }} data-w12-werte{{ end }}>{{ range $rows }}<li{{ if $lesbar }} title="{{ .String "name" }}: {{ if .Exists "fehler" }}nicht abgerufen: {{ .String "fehler" }}{{ else if .Exists "wert" }}{{ .String "wert" }}{{ else }}{{ .String "anzahl" }}{{ end }}{{ if .Exists "n" }} (n {{ .Int "n" }}){{ end }}"{{ end }}>{{ if $lesbar }}<span class="lw-l">{{ .String "name" }}</span> {{ else }}{{ .String "name" }}: {{ end }}{{ if .Exists "fehler" }}<span class="nolese">nicht abgerufen: {{ .String "fehler" }}</span>{{ else }}<b>{{ if .Exists "wert" }}{{ .String "wert" }}{{ else }}{{ .String "anzahl" }}{{ end }}</b>{{ if .Exists "n" }} (n {{ .Int "n" }}){{ end }}{{ if and (.Exists "anteil") (or (eq $id "to_tag") (eq $id "lf0")) }}<span class="mini-balken"><span style="width:{{ .Int "anteil" }}%" data-anteil="{{ .Int "anteil" }}"></span></span>{{ end }}{{ end }}</li>{{ end }}</ul>
         {{ end }}{{ if and (not $lesbar) (not (index .Options "alle")) (.JSON.Exists (concat $pfad ".verlauf")) }}{{ range .JSON.Array (concat "[" $pfad ".verlauf]") }}{{ template "verlauf" . }}{{ end }}{{ end }}
-        <div class="ds">{{ if eq (findMatch "^ke_" $id) "" }}rechnerisch (Kosten) · Tag (UTC) · {{ end }}Datenstand {{ .JSON.String "daten.datenstand" }} · Abruf {{ .JSON.String "erzeugt_um" }}</div>
+        {{ if ne (.JSON.String (concat $pfad ".pille")) "" }}<span class="pill mute rk-quellpille">{{ .JSON.String (concat $pfad ".pille") }}</span>{{ end }}
+        <div class="ds">{{ if eq (.JSON.String "quelle") "realkosten" }}{{ .JSON.String (concat $pfad ".datenalter") }} · Abruf {{ .JSON.String "erzeugt_um" }}{{ else }}{{ if eq (findMatch "^ke_" $id) "" }}rechnerisch (Kosten) · Tag (UTC) · {{ end }}Datenstand {{ .JSON.String "daten.datenstand" }} · Abruf {{ .JSON.String "erzeugt_um" }}{{ end }}</div>
       {{ end }}
-      {{ $o := .Options }}{{ $id := index $o "teil" }}{{ $art := index $o "art" }}
+      {{/* W13 E5b: Texte und Breiten kommen fertig aus Python. */}}
+      {{ define "rk-zeilen" }}
+        <ul class="ks-lf-werte rk-zeilen">{{ range . }}<li><span class="lw-l">{{ .String "name" }}</span> <b>{{ .String "wert" }}</b>
+        {{ range .Array "info" }}<div class="ds">{{ .String "" }}</div>{{ end }}
+        {{ range .Array "pillen" }}<span class="pill mute">{{ .String "" }}</span>{{ end }}</li>{{ end }}</ul>
+      {{ end }}
+      {{ $o := .Options }}{{ $id := index $o "teil" }}{{ $art := index $o "art" }}{{ $rk := ne (findMatch "^rk_" $id) "" }}
       {{ $detail := index $o "alle" }}{{ $lesbar := and (not $detail) (or (eq (index $o "bereich") 2) (eq (index $o "bereich") 3) (eq (index $o "bereich") 4) (eq (index $o "bereich") 5) (eq (index $o "bereich") 6) (eq (index $o "bereich") 7) (eq (index $o "bereich") 8) (eq (index $o "bereich") 9) (eq (index $o "bereich") 10) (eq (index $o "bereich") 11) (eq (index $o "bereich") 12)) }}{{ $felder := index $o "felder" }}{{ if and $detail (eq $id "ro_alle") }}{{ $felder = index $o "detail_felder" }}{{ end }}{{ $sichtbar := 0 }}{{ $gesamt := 0 }}{{/* W8-Grenze als Name für ro_alle: P-Routinen verbietet Zahlen-Schwellen im ro_alle-Baustein; hier ist es eine Anzeige-Grenze, keine Wertschwelle. */}}{{ $top := 5 }}{{/* W12 umbau3.py: mehr als 30 Zeichen ist lang;
            reine Spalten-Gestaltung, keine Schwelle fuer den Quellzustand. */}}{{ $langAb := 30 }}
       {{/* W8 §2: Top 5 insgesamt je Kachel; weitere N = Quelle minus sichtbare Zeilen.
@@ -564,8 +630,10 @@ define:
            älteste Wartende/Handgriffe, jüngste Protokolle/Tickets/Läufe zuerst;
            Ranglisten ohne Altersfeld behalten den Rang der vollständigen Quelle. */}}
       {{/* §5/V19: Hinweise ohne Quelle tragen weder Quellzustand noch Alter. */}}
-      {{ $hint := eq $art "hinweis" }}{{ $lf := or (ne (findMatch "^lf" $id) "") (ne (findMatch "^ke_" $id) "") }}{{ $mitQuelle := or (not $hint) $lf }}{{ $zeit := .JSON.String "erzeugt_um" }}
+      {{ $hint := eq $art "hinweis" }}{{ $lf := or (ne (findMatch "^lf" $id) "") (ne (findMatch "^ke_" $id) "") }}{{ $mitQuelle := or (not $hint) $lf $rk }}{{ $zeit := .JSON.String "erzeugt_um" }}
       {{ $quelle := .JSON.String "quelle" }}{{ $zustand := .JSON.String "zustand" }}{{ $fehler := "" }}
+      {{/* W13 E6b: Projektionsfehler faerben nur die Seite, nie die Kachel. */}}
+      {{ if and $detail (ne (.JSON.String (concat "daten.kacheln." $id ".detail_fehler")) "") }}{{ $zustand = "ausgefallen" }}{{ end }}
       {{ if and $mitQuelle (ne .Response.StatusCode 200) }}
         {{ $quelle = trimSuffix ".json" (trimPrefix "/assets/daten/" .Response.Request.URL.Path) }}
         {{ $zustand = "ausgefallen" }}{{ $zeit = "" }}{{ $fehler = "exit" }}
@@ -581,7 +649,7 @@ define:
       {{ if eq $id "ro_herz" }}{{ if ne (.JSON.String "daten.dauer.status") "online" }}{{ $dienstAusfall = true }}{{ end }}{{ end }}
       {{/* W9 G: ohne Anschluss bleibt W8s gemeinsamer Kasten; mit Anschluss
            werden die sechs bisherigen Reservekennungen sichtbar. */}}
-      {{ if and (eq $id "lf0") (not (.JSON.Bool "daten.angeschlossen")) }}<style>.ks-widget:has(.ks-lf-reserve){display:none}</style>{{ end }}
+      {{ if eq $id "lf0" }}<style>.ks-widget:has(.ks-lf-reserve:not(.ks-lf-angeschlossen)){display:none}</style>{{ end }}
       {{ if $detail }}{{ template "detail-kopf" . }}{{ end }}
       <section class="panel teil{{ if and $detail (or (eq $id "hg_tab") (eq $id "h_kpi")) }} teil-handgriffe{{ end }}{{ if and $lf (.JSON.Bool "daten.angeschlossen") }} ks-lf-angeschlossen{{ end }}{{ if and (ne (findMatch "^lf" $id) "") (ne $id "lf0") }} ks-lf-reserve{{ end }}" id="p-{{ $id }}" data-id="{{ $id }}" data-art="{{ $art }}" data-form="{{ index $o "form" }}" data-warn-ab-s="{{ index $o "warn_ab_s" }}" data-area="{{ index $o "bereich" }}" data-quelle="{{ if $mitQuelle }}{{ $quelle }}{{ end }}" data-zustand="{{ if $mitQuelle }}{{ $zustand }}{{ end }}" {{ if and $mitQuelle (ne $zeit "") }}data-erzeugt="{{ $zeit }}"{{ end }} {{ if or (eq $id "le_dienste") (eq $id "sy_dienste") (eq $id "ro_herz") }}data-dienst-ausfall="{{ $dienstAusfall }}"{{ end }}>
       <div class="ph"><span class="nr">{{ index $o "bereich" }}</span><h2>{{ if $detail }}{{ template "detail-titel" $o }}{{ else }}{{ index $o "titel" }}{{ end }}</h2>{{ if and $lesbar (ne $zeit "") }}<div class="{{ if or (not $lf) (eq $id "lf0") }}ds {{ end }}kopfstand"{{ if or (not $lf) (eq $id "lf0") }} title="Stand {{ if eq "mo_hinweis" $id }}{{ $zeit | parseTime "RFC3339Nano" | formatTime "02.01. 15:04" }}{{ else }}{{ $zeit }}{{ end }} ·"{{ end }}>Stand {{ $zeit | parseTime "RFC3339Nano" | formatTime "02.01. 15:04" }} · <span class="ks-alter"></span></div>{{ end }}<button type="button" class="x" aria-label="aus Mein Dashboard entfernen">×</button></div>
@@ -593,7 +661,7 @@ define:
         {{ if eq $id "gl_zahlen" }}<span hidden class="kopfsatz">{{ .JSON.Int "daten.quittungen" }} Quittungen aus {{ .JSON.Int "daten.worktrees" }} Arbeitsordnern; ohne Ende belegt keinen laufenden Prozess</span>{{ end }}
         {{ if eq $id "mo_hinweis" }}<span hidden class="kopfsatz">{{ .JSON.Int "daten.anzahl_paare" }} Modell-Vergleiche</span>{{ end }}
         {{/* W10 Runde 5: Kopf aus derselben Wochenquelle, keine Ampel-Schwelle. */}}
-        {{ if and (eq $id "ke_woche") (.JSON.Bool "daten.angeschlossen") (eq (.JSON.String "daten.kacheln.ke_woche.fehler") "") }}<span hidden class="kopfsatz">{{ .JSON.String "daten.kacheln.ke_woche.zeilen.1.wert" }}</span>{{ end }}
+        {{ if eq $id "ke_woche" }}<span hidden class="kopfsatz">{{ if eq $zustand "ok" }}{{ .JSON.String "daten.kacheln.ke_woche.kopfsatz" }}{{ else }}Quelle realkosten nicht lesbar: {{ .JSON.String "fehler.art" }} · {{ .JSON.String "fehler.text" }}{{ end }}</span>{{ end }}
         {{ if eq $id "te_mut" }}<span hidden class="kopfsatz">{{ .JSON.Int "daten.zeilen_gesamt" }} Verlaufszeilen; Quarantäne ist nicht der heutige Rot-Stand</span>{{ end }}
         {{ if eq $id "sy_tacho" }}<span hidden class="kopfsatz">CPU {{ printf "%.0f" (.JSON.Float "daten.cpu_prozent") }} %; Ruhe-Last im Tagesmittel {{ printf "%.0f" (.JSON.Float "daten.ruhe_cpu_24h_prozent") }} %</span>{{ end }}
         {{ if eq $id "ho_kenn" }}<span hidden class="kopfsatz">Konfiguration gelesen; ob die Hooks feuern, ist nicht gemessen</span>{{ end }}
@@ -644,26 +712,58 @@ define:
           {{ if gt ($halte.JSON.Int "daten.weitere") 0 }}<a class="mehr" href="/ht_tafel-detail">weitere {{ $halte.JSON.Int "daten.weitere" }} · mehr</a>{{ end }}
           <p>an geschlossenen Tickets: {{ $halte.JSON.Int "daten.geschlossen_tickets.handgriffe" }} Handgriffe, {{ $halte.JSON.Int "daten.geschlossen_tickets.protokolle" }} Protokolle</p></div>
         {{ end }}
-      {{ else if $hint }}
-        {{ if eq $id "lf0" }}
-          {{ if or (ne $fehler "") (eq $zustand "ausgefallen") }}
-            <div class="nolese"><b>nicht abgerufen — Langfuse-Quelle ausgefallen</b><span class="ks-fehler">Quelle ausgefallen: {{ if ne $fehler "" }}{{ $fehler }} · HTTP {{ .Response.StatusCode }}{{ else }}{{ .JSON.String "fehler.art" }} · {{ .JSON.String "fehler.text" }}{{ end }}</span><span class="ds">Stand: {{ if eq $zeit "" }}unbekannt{{ else }}{{ $zeit }} · letzter erfolgreicher Abruf{{ end }}</span></div>
-          {{ else if not (.JSON.Bool "daten.angeschlossen") }}
-            <div class="nolese"><b>nicht angeschlossen — Zugangsdaten fehlen (Handgriff bei Hans)</b><span class="ds">Stand: {{ if eq $zeit "" }}noch nicht abgerufen{{ else }}<span class="ks-alter"></span> · {{ $zeit }}{{ end }}</span><span>Hans setzt LANGFUSE_BASE_URL, LANGFUSE_PUBLIC_KEY und LANGFUSE_SECRET_KEY in der Umgebung des Sammler-Prozesses; kein Schlüssel gehört ins Template.</span></div>
-          {{ else }}
-            <div class="ds">Stand: <span class="ks-alter"></span> · Abruf {{ $zeit }}</div>
-            {{/* W5-Park Hauptplan §P1: ab 15 min (900 s) Datenalter gelb.
-                 Minuten-Bucket aus Metrics, nicht der Sammler-Zeitstempel. */}}
-            {{ if eq (.JSON.String "daten.datenstand") "" }}<div class="nolese">{{ .JSON.String "daten.hinweis" }}<span class="ds">Datenstand: unbekannt</span></div>{{ else }}
-              <span class="pill{{ if .JSON.Bool "daten.veraltet" }} warn{{ end }}">Datenalter: <span class="ks-laufalter" data-laufzeit="{{ .JSON.String "daten.datenstand" }}" data-warn-ab-s="900">{{ printf "%.0f" (div (.JSON.Float "daten.alter_s") 60.0) }} min</span></span>
-              <div class="ds">Datenstand (Minuten-Bucket): {{ .JSON.String "daten.datenstand" }}</div>
-            {{ end }}
-            {{ template "lf-zahlen" . }}
+      {{ else if and $detail (eq (index $o "kopfkarten") "rk") }}{{ template "rk-seite" . }}
+      {{ else if $rk }}
+        {{ $pfad := concat "daten.kacheln." $id }}{{ if eq $id "rk_voll" }}{{ $pfad = "daten.kachel" }}{{ end }}
+        {{ if or (ne $fehler "") (ne $zustand "ok") (not (.JSON.Exists $pfad)) }}
+          <div class="nolese">Quelle nicht lesbar · {{ $quelle }} · Stand {{ if eq $zeit "" }}unbekannt{{ else }}{{ $zeit }}{{ end }}<span class="ks-fehler">Quelle ausgefallen: {{ if ne $fehler "" }}{{ $fehler }} · HTTP {{ .Response.StatusCode }}{{ else }}{{ .JSON.String "fehler.art" }} · {{ .JSON.String "fehler.text" }}{{ end }}</span></div>
+        {{ else }}
+          <p class="ks-lf-text kurz rk-kopf"><b>{{ .JSON.String (concat $pfad ".text") }}</b>{{ if ne (.JSON.String (concat $pfad ".kopf_zusatz")) "" }} <small>{{ .JSON.String (concat $pfad ".kopf_zusatz") }}</small>{{ end }}</p>
+          {{ if ne (.JSON.String (concat $pfad ".fenster")) "" }}<div class="ds rk-fenster">{{ .JSON.String (concat $pfad ".fenster") }}</div>{{ end }}
+          <p class="rk-grund">{{ .JSON.String (concat $pfad ".grund") }}</p>
+          {{ if eq $id "rk_zahlt" }}<div class="rk-balken" role="img" aria-label="Bekannte Posten je Anbieter">{{ range .JSON.Array (concat $pfad ".zeilen") }}<span style="width:{{ .Float "breite" }}%" data-breite="{{ .Float "breite" }}" title="{{ .String "name" }}: {{ .String "wert" }}"></span>{{ end }}</div>
+          <ul class="rk-legende">{{ range .JSON.Array (concat $pfad ".zeilen") }}<li><i class="rk-farbe" aria-hidden="true"></i><span>{{ .String "name" }}</span> <b>{{ .String "wert" }}</b>{{ range .Array "info" }}<div class="ds">{{ .String "" }}</div>{{ end }}{{ range .Array "pillen" }}<span class="pill mute">{{ .String "" }}</span>{{ end }}</li>{{ end }}</ul>{{ end }}
+          {{ if eq $id "rk_voll" }}{{ $schwelle := .JSON.Float (concat $pfad ".schwelle") }}
+            {{ range .JSON.Array (concat $pfad ".konten") }}<div class="rk-konto{{ if .Bool "alt" }} rk-alt{{ end }}"><div class="rk-kontokopf"><b>{{ .String "name" }}</b><div><b>{{ .String "wert" }}</b>{{ if .Bool "alt" }}<small>letzter Messpunkt</small>{{ end }}</div></div>
+              <div class="rk-limit"><span style="width:{{ .Float "breite" }}%" data-breite="{{ .Float "breite" }}"></span><i style="left:{{ $schwelle }}%" title="ab {{ $schwelle }} % voll"></i></div>
+              {{ range .Array "info" }}<div class="ds">{{ .String "" }}</div>{{ end }}
+              <div class="ds">{{ .String "letzte" }}</div><div class="rk-limit rk-letzte"><span style="width:{{ .Float "letzte_breite" }}%" data-breite="{{ .Float "letzte_breite" }}"></span></div>
+              {{ range .Array "pillen" }}<span class="pill mute">{{ .String "" }}</span>{{ end }}</div>{{ end }}
           {{ end }}
-          {{/* Fenster-Anker bleiben alle in der sichtbaren gemeinsamen Kachel:
-               Fokus-Rückgabe darf nie in eine ausgeblendete Reserve laufen. */}}
-          <a class="mo" href="#m-lf0">Kosten ▸</a> <a class="mo" href="#m-lf1">Sets ▸</a> <a class="mo" href="#m-ke_nein">Urteile ▸</a> <a class="mo" href="#m-lf3">Prüfer ▸</a> <a class="mo" href="#m-ke_merge">Bau ▸</a> <a class="mo" href="#m-ke_modelle">Modelle ▸</a>
-          <a href="http://localhost:3000/d/ks-langfuse-laeufe">Grafana: Läufe und Kosten ↗</a>
+          {{ if ne $id "rk_zahlt" }}{{ template "rk-zeilen" (.JSON.Array (concat $pfad ".zeilen")) }}{{ end }}
+          {{ range .JSON.Array (concat $pfad ".pillen") }}<span class="pill mute">{{ .String "" }}</span>{{ end }}
+          {{ if .JSON.Array (concat $pfad ".fehlt") }}<div class="rk-tatsache"><h3>Was noch fehlt, damit die Summe stimmt</h3><ul>{{ range .JSON.Array (concat $pfad ".fehlt") }}<li>{{ .String "" }}</li>{{ end }}</ul></div>{{ end }}
+          <div class="ds">{{ .JSON.String (concat $pfad ".datenalter") }}</div>
+          {{ if ne (.JSON.String (concat $pfad ".kennzeichnung")) "" }}<p class="ds">{{ .JSON.String (concat $pfad ".kennzeichnung") }}</p>{{ end }}
+        {{ end }}
+        {{ if eq $id "rk_bringt" }}
+          {{ $limits := .Subrequest "limits" }}<div class="rk-tatsache"><h3>Tatsache zur Entscheidung „weiteres Abo“</h3>
+          {{ if or (ne $limits.Response.StatusCode 200) (ne ($limits.JSON.Int "schema") 1) (ne ($limits.JSON.String "zustand") "ok") (not ($limits.JSON.Bool "daten.lesbar")) }}<div class="nolese">Quelle nicht lesbar: Limits · Stand {{ $limits.JSON.String "erzeugt_um" }}{{ if and (eq ($limits.JSON.String "zustand") "ok") (not ($limits.JSON.Bool "daten.lesbar")) }} · {{ $limits.JSON.String "daten.hinweis" }}{{ else }}{{ if ne ($limits.JSON.String "fehler.art") "" }} · {{ $limits.JSON.String "fehler.art" }}{{ end }}{{ if ne ($limits.JSON.String "fehler.text") "" }} · {{ $limits.JSON.String "fehler.text" }}{{ end }}{{ end }}</div>
+          {{ else }}<p>{{ $limits.JSON.String "daten.kachel.tatsache.text" }}</p>{{ range $limits.JSON.Array "daten.kachel.tatsache.pillen" }}<span class="pill mute">{{ .String "" }}</span>{{ end }}
+          {{ template "rk-zeilen" ($limits.JSON.Array "daten.kachel.tatsache.zeilen") }}
+          <div class="ds">Limits: Stand {{ $limits.JSON.String "erzeugt_um" }} · {{ $limits.JSON.String "daten.kachel.datenalter" }}</div>{{ end }}
+          {{ if and (eq $zustand "ok") (ne (.JSON.String (concat $pfad ".annahme")) "") }}<p>{{ .JSON.String (concat $pfad ".annahme") }}</p>{{ end }}</div>
+        {{ end }}
+        <a class="mo" href="/{{ $id }}-detail">Details ▸</a>
+      {{ else if $hint }}
+        {{ if or (eq $id "ke_woche") (eq $id "ke_modelle") (eq $id "lf0") }}
+          {{ if or (ne $fehler "") (ne $zustand "ok") }}<div class="nolese">Quelle realkosten · Quelle ausgefallen: {{ if ne $fehler "" }}{{ $fehler }} · HTTP {{ .Response.StatusCode }}{{ else }}{{ .JSON.String "fehler.art" }} · {{ .JSON.String "fehler.text" }}{{ end }} · Stand {{ $zeit }}</div>
+          {{ else }}{{ template "lf-zahlen" . }}{{ end }}
+          {{ if eq $id "lf0" }}
+            {{ $lfstatus := .Subrequest "langfuse" }}
+            <div class="ks-langfuse-status" data-quelle="langfuse" data-zustand="{{ $lfstatus.JSON.String "zustand" }}">
+            {{ if or (ne $lfstatus.Response.StatusCode 200) (ne ($lfstatus.JSON.Int "schema") 1) (ne ($lfstatus.JSON.String "zustand") "ok") (not ($lfstatus.JSON.Exists "daten")) }}
+              <div class="nolese">nicht abgerufen — Langfuse-Quelle ausgefallen · HTTP {{ $lfstatus.Response.StatusCode }} · {{ $lfstatus.JSON.String "fehler.art" }} · {{ $lfstatus.JSON.String "fehler.text" }}</div>
+            {{ else if not ($lfstatus.JSON.Bool "daten.angeschlossen") }}
+              <div class="nolese"><b>nicht angeschlossen — Zugangsdaten fehlen (Handgriff bei Hans)</b><span>Hans setzt LANGFUSE_BASE_URL, LANGFUSE_PUBLIC_KEY und LANGFUSE_SECRET_KEY in der Umgebung des Sammler-Prozesses; kein Schlüssel gehört ins Template.</span></div>
+            {{ else if eq ($lfstatus.JSON.String "daten.datenstand") "" }}
+              <div class="nolese">{{ $lfstatus.JSON.String "daten.hinweis" }} · Datenstand: unbekannt</div>
+            {{ else }}
+              <span class="pill{{ if $lfstatus.JSON.Bool "daten.veraltet" }} warn{{ end }}">Langfuse Datenalter: <span class="ks-laufalter" data-laufzeit="{{ $lfstatus.JSON.String "daten.datenstand" }}" data-warn-ab-s="900">{{ printf "%.0f" (div ($lfstatus.JSON.Float "daten.alter_s") 60.0) }} min</span></span>
+              <div class="ds">Langfuse Datenstand (Minuten-Bucket): {{ $lfstatus.JSON.String "daten.datenstand" }}</div>
+            {{ end }}</div>
+          {{ else }}<a href="/uebersicht#g12">Anschluss und Datenstand ↗</a>{{ end }}
+          {{ if eq $id "lf0" }}<a class="mo" href="#m-lf0">Kosten ▸</a> <a class="mo" href="#m-lf1">Sets ▸</a> <a class="mo" href="/ke_nein-detail">Urteile ▸</a> <a class="mo" href="#m-lf3">Prüfer ▸</a> <a class="mo" href="/ke_merge-detail">Bau ▸</a> <a class="mo" href="/ke_modelle-detail">Modelle ▸</a><a href="http://localhost:3000/d/ks-langfuse-laeufe">Grafana: Läufe und Kosten ↗</a>{{ end }}
         {{ else if $lf }}
           {{ if or (ne $fehler "") (eq $zustand "ausgefallen") }}<div class="nolese">nicht abgerufen: Langfuse-Quelle ausgefallen · Quelle ausgefallen: {{ if ne $fehler "" }}{{ $fehler }} · HTTP {{ .Response.StatusCode }}{{ else }}{{ .JSON.String "fehler.art" }} · {{ .JSON.String "fehler.text" }}{{ end }} · Stand {{ $zeit }}</div>
           {{ else if .JSON.Bool "daten.angeschlossen" }}{{ template "lf-zahlen" . }}
@@ -675,12 +775,14 @@ define:
         {{ if eq (index $o "bereich") 7 }}<a href="http://localhost:3100">Langfuse öffnen ↗</a>{{ end }}
         {{ if eq (index $o "bereich") 12 }}<a href="http://localhost:3100">Langfuse öffnen ↗</a>{{ end }}
         {{ if eq $id "lf_weg" }}<a href="http://localhost:3000">Grafana ↗</a><a href="http://localhost:3000/d/ks-last-tor">KS - Last &amp; Tor ↗</a><a href="http://localhost:3000/d/ks-langfuse-laeufe">Langfuse - Läufe und Kosten ↗</a>{{ end }}
+        {{ if eq (index $o "bereich") 7 }}<a class="mo" href="/{{ $id }}-detail">Details ▸</a>{{ end }}
         {{ if ne (index $o "fenster") "" }}
           <a class="mo" href="#m-{{ $id }}">Details ▸</a>
           {{ template "fenster-rahmen" (newRequest "" | withParameter "kennung" (concat "m-" $id) | withParameter "titel" (index $o "titel")) }}{{ if ne (index $o "hinweis") "" }}<p>{{ index $o "hinweis" }}</p>{{ end }}
           {{ with index $o "saetze" }}<dl class="ks-saetze"><dt>Was sagt sie mir?</dt><dd>{{ index . "sagt" }}</dd><dt>Was tue ich, wenn sie auffällig ist?</dt><dd>{{ index . "tun" }}</dd><dt>Was versteht ein Laie daran nicht?</dt><dd>{{ index . "unklar" }}</dd></dl>{{ end }}
-          {{ if eq $id "ke_woche" }}<ul class="ks-fenster-werte">{{ range .JSON.Array "daten.kacheln.ke_woche.fenster_tage" }}<li>{{ .String "name" }}: <b>{{ .String "wert" }}</b><span class="mini-balken"><span style="width:{{ .Float "fenster_anteil" }}%" data-fenster-anteil="{{ .Float "fenster_anteil" }}"></span></span></li>{{ end }}</ul>{{ end }}
-          {{ if eq $id "ke_modelle" }}<ul class="ks-fenster-werte">{{ range .JSON.Array "daten.kacheln.ke_modelle.fenster_modelle" }}<li>{{ .String "name" }}: <b>{{ .String "wert" }}</b></li>{{ end }}</ul>{{ end }}
+          {{ if and (eq $quelle "realkosten") (or (ne $fehler "") (ne $zustand "ok")) }}<div class="nolese">Quelle ausgefallen: {{ if ne $fehler "" }}{{ $fehler }} · HTTP {{ .Response.StatusCode }}{{ else }}{{ .JSON.String "fehler.art" }} · {{ .JSON.String "fehler.text" }}{{ end }} · Stand {{ if eq $zeit "" }}unbekannt{{ else }}{{ $zeit }}{{ end }}</div>{{ end }}
+          {{ if and (eq $quelle "realkosten") (eq $zustand "ok") }}{{ if ne (.JSON.String (concat "daten.kacheln." $id ".grund")) "" }}<p class="nolese">{{ .JSON.String (concat "daten.kacheln." $id ".grund") }}</p>{{ end }}<span class="pill mute">{{ .JSON.String (concat "daten.kacheln." $id ".pille") }}</span><div class="ds">{{ .JSON.String (concat "daten.kacheln." $id ".datenalter") }}</div>{{ end }}
+          {{ if and (eq $id "lf0") (eq $zustand "ok") }}<ul class="ks-fenster-werte">{{ range .JSON.Array "daten.kacheln.lf0.zeilen" }}<li>{{ .String "name" }}: <b>{{ .String "wert" }}</b></li>{{ end }}</ul>{{ end }}
           {{ if eq (findMatch "^ke_" $id) "" }}<p>Der Anschluss nutzt den vorhandenen Leser ausschließlich mit GET; Schlüssel setzt nur Hans in der Sammler-Umgebung.</p>{{ end }}<a href="http://localhost:3100">Langfuse öffnen ↗</a><a href="http://localhost:3000/d/ks-langfuse-laeufe">Grafana: Läufe und Kosten ↗</a>{{ template "fenster-rahmen-ende" . }}
         {{ end }}
       {{ else }}
@@ -1113,8 +1215,8 @@ pages:
           - <<: *teil
             url: http://127.0.0.1:@@PORT@@/assets/daten/modelle.json
             # W9 C: Text 55% (Plan), Rollen 25% (Layoutwahl aus restlichen 45%);
-            # fuenf gleich breite Punkt-Spalten, restlicher Platz fuer kleine Kennungen.
-            options: &o_mo_matrix {<<: *optionen, teil: mo_matrix, bereich: 4, titel: Modelle mit Freigabe, art: tabelle, textfeld: modell, breiten: ['55%', 9ch, 9ch, '25%'], rollen_satz: [{name: pruefung, titel: Prüf.}, {name: bau, titel: Bau}, {name: bau-aufsicht, titel: Aufs.}, {name: recon, titel: Recon}, {name: routing, titel: Route}], reihe: daten.matrix, fenster: m, felder: [{pfad: modell, titel: Modell}, {pfad: hersteller, titel: Hersteller}, {pfad: staerke, titel: Stärke}, {pfad: rollen, titel: Freigegebene Rollen, typ: liste}]}
+            # sechs gleich breite Punkt-Spalten, restlicher Platz fuer kleine Kennungen.
+            options: &o_mo_matrix {<<: *optionen, teil: mo_matrix, bereich: 4, titel: Modelle mit Freigabe, art: tabelle, textfeld: modell, breiten: ['55%', 9ch, 9ch, '25%'], rollen_satz: [{name: pruefung, titel: Prüf.}, {name: bau, titel: Bau}, {name: bau-aufsicht, titel: Aufs.}, {name: recon, titel: Recon}, {name: routing, titel: Route}, {name: code-review, titel: Review}], reihe: daten.matrix, fenster: m, felder: [{pfad: modell, titel: Modell}, {pfad: hersteller, titel: Hersteller}, {pfad: staerke, titel: Stärke}, {pfad: rollen, titel: Freigegebene Rollen, typ: liste}]}
           - <<: *teil
             url: http://127.0.0.1:@@PORT@@/assets/daten/modelle.json
             options: &o_mo_prog {<<: *optionen, teil: mo_prog, bereich: 4, titel: Abrufnamen je Programm, felder: [{pfad: daten.je_programm, titel: Abrufnamen je Programm, typ: objekt}, {pfad: daten.abrufnamen, titel: Abrufnamen gesamt}]}
@@ -1144,69 +1246,105 @@ pages:
           - <<: *teil
             url: http://127.0.0.1:@@PORT@@/assets/daten/mutation_trend.json
             options: &o_te_mut {<<: *optionen, teil: te_mut, bereich: 6, titel: Mutations-Trend, felder: [{pfad: daten.zeilen_gesamt, titel: Verlaufszeilen}]}
+          # W13 E5b: drei neue Kacheln vor der unveraenderten E5c-Reihe.
           - <<: *teil
-            url: http://127.0.0.1:@@PORT@@/assets/daten/langfuse.json
-            options:
+            url: http://127.0.0.1:@@PORT@@/assets/daten/realkosten.json
+            options: &o_rk_zahlt
+              <<: *optionen
+              teil: rk_zahlt
+              bereich: 7
+              titel: Was Du zahlst
+              art: hinweis
+              saetze:
+                sagt: 'Was Du im laufenden Monat nach Deiner Preisliste für Deine Abos zahlst, je Anbieter und zusammen.'
+                tun: 'Steht „Preis fehlt“ oder „Aufladungen unbekannt“: nenne dem Set den Preis oder die Aufladung (Datum, Betrag); es trägt sie über einen Befehl ein.'
+                unklar: 'Die Zahl zeigt nur die bekannten Posten, keine Gesamtsumme und keine Untergrenze; fehlende Preise bleiben offen.'
+          - <<: *teil
+            url: http://127.0.0.1:@@PORT@@/assets/daten/limits.json
+            options: &o_rk_voll
+              <<: *optionen
+              teil: rk_voll
+              bereich: 7
+              titel: Wie voll die Abos sind
+              art: hinweis
+              saetze:
+                sagt: 'Wie viel vom Wochenlimit jedes Claude-Kontos verbraucht ist, seit wann es voll war und wann es zurückgesetzt wird.'
+                tun: 'Ein Konto ist seit Tagen voll: das gehört zur Entscheidung über ein weiteres Abo; bei einem Konto mit abgelaufener Anmeldung in Orca neu anmelden, sonst bleibt sein Stand alt.'
+                unklar: '„Spätestens seit“ heißt, dass es schon früher voll gewesen sein kann; den Verlauf liefert Orca nur für das gerade aktive Konto.'
+          - <<: *teil
+            url: http://127.0.0.1:@@PORT@@/assets/daten/realkosten.json
+            subrequests:
+              limits:
+                url: http://127.0.0.1:@@PORT@@/assets/daten/limits.json
+                skip-json-validation: true
+            options: &o_rk_bringt
+              <<: *optionen
+              teil: rk_bringt
+              bereich: 7
+              titel: Was das Abo bringt
+              art: hinweis
+              saetze:
+                sagt: 'Wie viel Listenpreis-Wert Du für einen echten Euro bekommst, und wie viele Konten letzte Woche voll ausgeschöpft waren.'
+                tun: 'Nichts ist ein Muss: die Kachel zeigt nur Tatsachen, ob ein weiteres Abo sinnvoll ist, entscheidest Du; bei einer Warnung-Pille stimmt die Quelle für diese Zeile nicht ganz.'
+                unklar: 'Der Gegenwert ist keine Rechnung; bei den übrigen Anbietern fehlen zeitweise Verbrauchsdaten oder Preise, darum steht dort „noch nicht belastbar“ statt eines Verhältnisses.'
+          - <<: *teil
+            url: http://127.0.0.1:@@PORT@@/assets/daten/realkosten.json
+            options: &o_ke_woche
               <<: *optionen
               teil: ke_woche
               bereich: 7
               titel: Kosten der Woche
               art: hinweis
-              fenster: ke_woche
-              hinweis: 'Wert zum Listenpreis, keine Rechnung · vor 22.09. nur Token-Archiv, 22,15 Mrd Token'
+              hinweis: 'Wert zum Listenpreis, keine Rechnung · Claude: Orca-Tageszahlen zum Listenpreis; übrige: Langfuse-Token zum Listenpreis'
               saetze:
-                sagt: 'Die Summe, die Langfuse für die letzte volle Woche zum Listenpreis berechnet, im Vergleich zur Woche davor.'
-                tun: 'In den Tagesbalken im Fenster den Tag mit dem Anstieg finden; welche Modelle in der Woche die Kosten tragen, zeigt „Wer das Geld verbraucht“. Für Einzelheiten zu einem Tag den Link „Langfuse öffnen“ im Fenster nutzen.'
-                unklar: 'Dass das keine Rechnung ist: Langfuse multipliziert den Verbrauch mit dem Listenpreis, auch bei Abo-Modellen. Und dass ein Tag um Mitternacht UTC endet, nicht um Mitternacht deutscher Zeit.'
+                sagt: 'Claude: Orca-Tageszahlen zum Listenpreis; übrige: Langfuse-Token zum Listenpreis. Die Summe ist nur erfasst, kein Gesamtwert.'
+                tun: 'In den Tagesbalken auf der Detailseite den Tag mit dem Anstieg finden; welche Modelle in der Woche die Kosten tragen, zeigt „Wer das Geld verbraucht“. Für Einzelheiten zu einem Tag den Link „Langfuse öffnen“ auf der Seite nutzen.'
+                unklar: 'Keine Rechnung: Claude wird lokal gezählt (Ortszeit), die übrigen Anbieter nach UTC. Der Vorwochen-Vergleich gilt nur für Claude; die Vollständigkeit der übrigen Anbieter ist nicht geprüft.'
           - <<: *teil
-            url: http://127.0.0.1:@@PORT@@/assets/daten/langfuse.json
-            options:
+            url: http://127.0.0.1:@@PORT@@/assets/daten/realkosten.json
+            options: &o_ke_modelle
               <<: *optionen
               teil: ke_modelle
               bereich: 7
               titel: Wer das Geld verbraucht
               art: hinweis
-              fenster: ke_modelle
-              hinweis: 'Wert zum Listenpreis, keine Rechnung'
+              hinweis: 'Wert zum Listenpreis, keine Rechnung · Claude: Orca-Tageszahlen zum Listenpreis; übrige: Langfuse-Token zum Listenpreis'
               saetze:
-                sagt: 'Wie sich die berechneten Kosten der Woche auf die Modelle verteilen.'
+                sagt: 'Claude: Orca-Tageszahlen zum Listenpreis; übrige: Langfuse-Token zum Listenpreis. Anteile nur unter Claude, die übrigen Modelle stehen mit Betrag.'
                 tun: 'Fällt ein Modell auf, das Du so nicht erwartest: nachsehen, welche Rolle es nutzt (Modell-Zuordnung, Abschnitt 4).'
-                unklar: 'Ein Modell oder Anbieter-Pfad ohne angezeigte Kosten steht mit null in der Rechnung, auch wenn er Token verbraucht hat (auch wenn derselbe Modellname über einen anderen Pfad Kosten hat); die Zeile „Verbrauch ohne Preis“ nennt den mit dem größten Verbrauch und zählt die übrigen, das Fenster („Details“) nennt alle. Warum der Preis fehlt, ist nicht geprüft.'
+                unklar: 'Modelle ohne Preis sind keine Null. Die Detailseite nennt alle Modelle und Anbieter; der Ring in der Kachel vergleicht ausschließlich Claude-Modelle miteinander.'
           - <<: *teil
             url: http://127.0.0.1:@@PORT@@/assets/daten/langfuse.json
-            options:
+            options: &o_ke_nein
               <<: *optionen
               teil: ke_nein
               bereich: 7
               titel: Nein-Quote der Prüfer
               art: hinweis
-              fenster: ke_nein
               saetze:
                 sagt: 'Welcher Anteil der Prüfer-Urteile ein „Nein“ war, gezählt über das Fenster, das die letzte Zeile der Kachel nennt.'
                 tun: 'Fällt die Quote gegen null oder steigt sie stark: den Prüfer-Auftrag ansehen. „Prüfer-Qualität“ (Abschnitt 12) zeigt dazu die Bewertung der Funde durch den Router.'
                 unklar: 'Die Quote zählt Urteile und sagt nicht, ob ein „Nein“ berechtigt war. „Prüfer-Qualität“ zeigt das Urteil des Routers über die Funde und den Abgleich mit einem zweiten Prüfer; Funde, die nur als Beobachtung gelten, bekommen dort keinen Wert. Prüfläufe ohne Urteil (Fehler oder unlesbar) zählen nicht mit und stehen in der Zeile „Prüfläufe ohne Urteil“.'
           - <<: *teil
             url: http://127.0.0.1:@@PORT@@/assets/daten/langfuse.json
-            options:
+            options: &o_ke_merge
               <<: *optionen
               teil: ke_merge
               bereich: 7
               titel: Merge auf Anhieb grün
               art: hinweis
-              fenster: ke_merge
               saetze:
                 sagt: 'Welcher Anteil der Tickets im ersten gespeicherten Merge-Lauf einen grünen automatischen Test hatte, gezählt über das Fenster, das die letzte Zeile der Kachel nennt.'
                 tun: 'Bei Abfall die roten Merge-Läufe in der CI-Kachel (Abschnitt 6) ansehen; liegt eine gemeinsame Ursache nahe, ein Ticket dafür anlegen, statt einzeln neu zu starten.'
                 unklar: '„Merge“ ist das Zusammenführen der fertigen Arbeit in die gemeinsame Hauptlinie. Die Hauptzahl zählt je Ticket nur den ersten gespeicherten Lauf, die Nebenzeile „je Lauf“ zählt jeden gespeicherten Lauf; beide haben verschiedene Bezugsgrößen und sind nicht gegeneinander zu bewerten. Läufe mit mehreren Pull-Requests oder ohne zuordenbares Ergebnis speichert die Quelle nicht; fehlt ein früherer Lauf, steht ein späterer an seiner Stelle. Die Zeile „Beim Landen vorher grün“ ist eine eigene Zählung vor dem Landen; sie sagt nichts darüber, warum der erste Merge-Lauf grün oder rot war.'
           - <<: *teil
             url: http://127.0.0.1:@@PORT@@/assets/daten/langfuse.json
-            options:
+            options: &o_ke_runden
               <<: *optionen
               teil: ke_runden
               bereich: 7
               titel: Runden je Welle
               art: hinweis
-              fenster: ke_runden
               saetze:
                 sagt: 'Wie viele Fassungen eine Plan-Prüfung im Schnitt durchlief, bis das Prüf-Runden-Buch die Freigabe vermerkt; wird ein freigegebener Plan später erneut geprüft, zählt das als weitere Prüfung.'
                 tun: 'Steigt sie: die Pläne mit den meisten Runden ansehen und nachsehen, woran sich die Prüfer stießen.'
@@ -1266,11 +1404,26 @@ pages:
           - <<: *teil
             options: {<<: *optionen, teil: le_tor, bereich: 12, titel: Landungs-Tor je Set, art: hinweis, hinweis: 'Tor-Messung liefert seit Wochen nichts; Messweg fehlt. P2 geparkt. Keine Zahl bedeutet nicht nichts los.'}
           - <<: *teil
-            url: http://127.0.0.1:@@PORT@@/assets/daten/langfuse.json
-            options: {<<: *optionen, teil: lf0, bereich: 12, titel: Kosten heute / 7 Tage, art: hinweis, fenster: lf0, hinweis: 'Heute angebrochen; 7 volle UTC-Tage. Kosten rechnerisch.'}
+            url: http://127.0.0.1:@@PORT@@/assets/daten/realkosten.json
+            subrequests:
+              langfuse:
+                url: http://127.0.0.1:@@PORT@@/assets/daten/langfuse.json
+                skip-json-validation: true
+            options:
+              <<: *optionen
+              teil: lf0
+              bereich: 12
+              titel: Kosten heute / 7 Tage
+              art: hinweis
+              fenster: lf0
+              hinweis: 'Claude: Orca-Tageszahlen zum Listenpreis; übrige: Langfuse-Token zum Listenpreis'
+              saetze:
+                sagt: 'Claude: Orca-Tageszahlen zum Listenpreis; übrige: Langfuse-Token zum Listenpreis. Heute bisher bleibt getrennt von den abgeschlossenen Tagen.'
+                tun: 'Bei einer Warnung den Grund und Datenstand ansehen; die Links führen zu den jeweiligen Seiten und Fenstern.'
+                unklar: 'Erfasst ist kein Gesamtwert. Claude bleibt bei Ausfall der übrigen Anbieter sichtbar, eine fehlende Quelle ist keine Null.'
           - <<: *teil
             url: http://127.0.0.1:@@PORT@@/assets/daten/langfuse.json
-            options: {<<: *optionen, teil: lf1, bereich: 12, titel: 'Kosten je Set, Top 5', art: hinweis, fenster: lf1, hinweis: 'Nur kostentragende Welle-Tags; Anteil an unabhängigen Gesamtkosten und Abschneide-Prüfung.'}
+            options: {<<: *optionen, teil: lf1, bereich: 12, titel: 'Kosten je Set, Top 5', art: hinweis, fenster: lf1, hinweis: 'Nur kostentragende Welle-Tags; Anteil an unabhängigen Gesamtkosten und Abschneide-Prüfung. Langfuse-Preis, Claude-Cache zu 5 Minuten gerechnet'}
           - <<: *teil
             url: http://127.0.0.1:@@PORT@@/assets/daten/langfuse.json
             options: {<<: *optionen, teil: lf3, bereich: 12, titel: Prüfer-Qualität, art: hinweis, fenster: lf3, hinweis: 'Bestätigte Funde und Zweitprüfer: Mittelwert und n; je Modell nicht belegt.'}
@@ -1437,3 +1590,35 @@ pages:
     hide-desktop-navigation: true
     slug: le_dienste-detail
     columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/leistung.json', options: {<<: *o_le_dienste, alle: true}}]}]
+  - name: Was Du zahlst vollständig
+    hide-desktop-navigation: true
+    slug: rk_zahlt-detail
+    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/realkosten.json', options: {<<: *o_rk_zahlt, alle: true, kopfkarten: rk}}]}]
+  - name: Wie voll die Abos sind vollständig
+    hide-desktop-navigation: true
+    slug: rk_voll-detail
+    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/limits.json', options: {<<: *o_rk_voll, alle: true, kopfkarten: rk}}]}]
+  - name: Was das Abo bringt vollständig
+    hide-desktop-navigation: true
+    slug: rk_bringt-detail
+    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/realkosten.json', subrequests: {limits: {url: 'http://127.0.0.1:@@PORT@@/assets/daten/limits.json', skip-json-validation: true}}, options: {<<: *o_rk_bringt, alle: true, kopfkarten: rk}}]}]
+  - name: Kosten der Woche vollständig
+    hide-desktop-navigation: true
+    slug: ke_woche-detail
+    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/realkosten.json', options: {<<: *o_ke_woche, alle: true, kopfkarten: rk}}]}]
+  - name: Wer das Geld verbraucht vollständig
+    hide-desktop-navigation: true
+    slug: ke_modelle-detail
+    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/realkosten.json', options: {<<: *o_ke_modelle, alle: true, kopfkarten: rk}}]}]
+  - name: Nein-Quote der Prüfer vollständig
+    hide-desktop-navigation: true
+    slug: ke_nein-detail
+    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/langfuse.json', options: {<<: *o_ke_nein, alle: true, kopfkarten: rk}}]}]
+  - name: Merge auf Anhieb grün vollständig
+    hide-desktop-navigation: true
+    slug: ke_merge-detail
+    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/langfuse.json', options: {<<: *o_ke_merge, alle: true, kopfkarten: rk}}]}]
+  - name: Runden je Welle vollständig
+    hide-desktop-navigation: true
+    slug: ke_runden-detail
+    columns: [{size: full, widgets: [{<<: *teil, url: 'http://127.0.0.1:@@PORT@@/assets/daten/langfuse.json', options: {<<: *o_ke_runden, alle: true, kopfkarten: rk}}]}]

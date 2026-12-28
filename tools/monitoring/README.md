@@ -783,8 +783,7 @@ drei Läufe bei abgeschalteter Freigabe und hartem Sammler-Neustart, alle drei
    Ohne sie erzeugt `scripts/cli_adapter.py` keine Spur (Aus-Weiche,
    `cli_adapter.py:310`, `TRACE_SCHALTER_VAR` :330); am Haupt-PC ist sie gesetzt.
 2. Im Repo-Ordner `python -m pip install -r requirements-stack.lock.txt`.
-   Soll-Fassung: `langsmith` 0.18.2 (`requirements-stack.lock.txt`); bis zur
-   Hebung der Umgebungen gilt 0.10.10 als Übergang. Kontrolle:
+   Soll-Fassung: `langsmith` 0.18.2 (`requirements-stack.lock.txt`). Kontrolle:
    `python -c "import langsmith;print(langsmith.__version__)"`.
    Entscheidend sind die OpenTelemetry-Pakete, nicht die Fassung: Fehlen sie,
    senden sowohl 0.10.10 als auch 0.18.2 trotz Modus `otel` an den Hersteller

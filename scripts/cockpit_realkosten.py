@@ -13,6 +13,7 @@ import math
 import os
 import re
 import sys
+from zoneinfo import ZoneInfo
 
 import ablage_zustand
 
@@ -59,6 +60,7 @@ GELD_FORMAT = ",.2f"  # Textvertrag: deutsch, sonst zwei Nachkommastellen.
 GANZ_FORMAT = ",.0f"  # Textvertrag: ganze Betraege/gerundete Summen ohne Cent.
 VERHAELTNIS_FORMAT = ".1f"  # Textvertrag: eine Nachkommastelle.
 TAGE_STELLEN = 1  # W-Vertrag: Tage vor Reset auf eine Nachkommastelle.
+ANZEIGE_ZONE = ZoneInfo('Europe/Berlin')  # W13 E5a: Rechnung UTC, Text Ortszeit.
 
 
 class QuelleNichtLesbar(Exception):
@@ -278,7 +280,9 @@ def monatskosten(liste, jahr, monat):
             else:
                 text += " plus Aufladungen unbekannt"
                 gruende.append("Aufladungen " + name + " unbekannt")
+        # W13 E6: bekannter Betrag je Anbieter, auch ohne Abo-Preis (Balken).
         anbieter[name] = {"abo_eur": abo_eur, "aufladungen_eur": aufladungen_eur,
+                          "bekannt_eur": math.fsum([*bekannt, *ladungen]),
                           "text": text, "pillen": pillen, "hinweise": hinweise}
     bekannt_eur = math.fsum(bekannte_betraege) if bekannte_betraege else None
     bekannt_text = "Preis fehlt" if bekannt_eur is None else _geld(bekannt_eur) + " € bekannt"
@@ -327,7 +331,7 @@ def _tagesbereiche(tage):
 
 
 def verhaeltnis(liste, anbieter, gegenwert_usd, fenster, fehlende_orca_tage=(),
-                auffaellige_tage=(), modelle_ohne_preis=()):
+                auffaellige_tage=(), modelle_ohne_preis=(), *, indiz_unbekannt=False):
     """Gegenwert aktiver Tage durch Fensterpreis (je Konto-Tag).
 
     gegenwert_usd: Zahl fuer ein voll aktives Fenster, dict {date: USD}
@@ -403,6 +407,8 @@ def verhaeltnis(liste, anbieter, gegenwert_usd, fenster, fehlende_orca_tage=(),
         belastbarkeit.append(NUTZUNG_NUR_AUSSERHALB_ABO)
     if fehlende_orca_tage:
         belastbarkeit.append("Orca-Tag fehlt")
+    if anbieter != "Claude" and indiz_unbekannt:
+        belastbarkeit.append("Indiz nicht abrufbar")
     if anbieter != "Claude" and auffaellige_tage:
         belastbarkeit.append("Indiz auffällig " + _tagesbereiche(auffaellige_tage))
     if aufladbar and not ladungen:
@@ -468,7 +474,9 @@ def annahme_weiteres_konto(liste, claude_verhaeltnis, fenster):
 
 
 def summe_kacheln(claude_je_modell_usd, claude_vorwoche_usd, uebrige_je_modell_usd,
-                  auffaellige_tage=(), modelle_ohne_preis=(), fehlende_orca_tage=()):
+                  auffaellige_tage=(), modelle_ohne_preis=(), fehlende_orca_tage=(), *,
+                  indiz_unbekannt=False, uebrige_unlesbar=False, fehlende_uebrige_tage=(),
+                  modelle_ohne_menge=()):
     """Gemischte Summe erfasst, Anteile nur innerhalb von Claude.
 
     Fehlende Orca-Tage sperren Claude, Anteile, Vergleich und erfasste Summe.
@@ -484,8 +492,9 @@ def summe_kacheln(claude_je_modell_usd, claude_vorwoche_usd, uebrige_je_modell_u
         modell.startswith(ORCA_CLAUDE_PRAEFIX) for modell in modelle_ohne_preis)
     claude = None if hat_claude and not bepreist else claude_erfasst
     erfasst = claude_erfasst + math.fsum(wert for wert in uebrige_je_modell_usd.values() if wert is not None)
-    ohne_preis = set(modelle_ohne_preis) | claude_ohne_preis | {
-        modell for modell, wert in uebrige_je_modell_usd.items() if wert is None}
+    ohne_preis = set(modelle_ohne_preis) | ((claude_ohne_preis | {
+        modell for modell, wert in uebrige_je_modell_usd.items() if wert is None})
+        - set(modelle_ohne_menge))
     anteile = {modell: wert / claude for modell, wert in bepreist.items()} if claude else {}
     veraenderung = None
     if (not claude_ohne_preis
@@ -495,14 +504,30 @@ def summe_kacheln(claude_je_modell_usd, claude_vorwoche_usd, uebrige_je_modell_u
     pille = "übrige Anbieter: Vollständigkeit nicht geprüft"
     if auffaellige_tage:
         pille = "übrige Anbieter unvollständig (" + _tagesbereiche(auffaellige_tage) + ")"
+    if indiz_unbekannt:
+        pille = "übrige Anbieter: Indiz nicht abrufbar"
     summe_text = "erfasst " + _deutsch(erfasst, GANZ_FORMAT) + " $"
     if (claude_je_modell_usd or uebrige_je_modell_usd or modelle_ohne_preis) and not (
             bepreist or any(wert is not None for wert in uebrige_je_modell_usd.values())):
         erfasst = None
-        summe_text = "ohne Preis"
+        summe_text = ' · '.join(g for g in (
+            'ohne Preis' if ohne_preis else '',
+            'ohne Mengenangabe' if modelle_ohne_menge else '') if g)
     if fehlende_orca_tage:
         claude, anteile, veraenderung, erfasst = None, {}, None, None
         summe_text = "noch nicht belastbar, Orca-Tag fehlt"
+    if fehlende_uebrige_tage:
+        # W13 E5a2: ein fehlender ganzer Tag ist keine beobachtete Null.
+        # Claude mit Anteilen und eigenem Vergleich bleibt unangetastet.
+        erfasst = None
+        summe_text = ('noch nicht belastbar, Tage der übrigen Anbieter fehlen ('
+                      + _tagesbereiche(fehlende_uebrige_tage) + ')')
+        pille = ('übrige Anbieter unvollständig ('
+                 + _tagesbereiche(set(auffaellige_tage) | set(fehlende_uebrige_tage)) + ')')
+    if uebrige_unlesbar:
+        erfasst = None
+        pille = "übrige Anbieter: Quelle nicht lesbar"
+        summe_text = "noch nicht belastbar, " + pille
     return {"claude_usd": claude, "claude_vorwoche_veraenderung": veraenderung,
             "claude_anteile": anteile, "erfasst_usd": erfasst,
             "summe_text": summe_text, "pille": pille,
@@ -516,11 +541,13 @@ def _woche(punkte, reset):
     seit_text = None
     if seit is not None:
         tage = round((reset - seit) / VORTAG, TAGE_STELLEN)
-        seit_text = ("spätestens seit " + seit.strftime("%d.%m. %H:%M") + " · "
+        ortszeit = seit.astimezone(ANZEIGE_ZONE) if seit.utcoffset() is not None else seit
+        seit_text = ("spätestens seit " + ortszeit.strftime("%d.%m. %H:%M") + " · "
                      + _deutsch(tage, VERHAELTNIS_FORMAT) + " Tage vor dem Reset")
     return {"max_prozent": max(prozent for zeit, prozent in punkte), "seit": seit,
             "tage_vor_reset": tage, "seit_text": seit_text, "reset": reset,
-            "letzte_messung": max(zeit for zeit, prozent in punkte)}
+            "letzte_messung": max(zeit for zeit, prozent in punkte),
+            "unvollstaendig": False}
 
 
 def ausgeschoepft(reihen, jetzt):
@@ -555,6 +582,10 @@ def ausgeschoepft(reihen, jetzt):
                     wochenpunkte = [(zeit, prozent) for zeit, prozent in wochenpunkte if zeit < wechsel]
             if wochenpunkte:
                 wochen_konto.append(_woche(wochenpunkte, reset))
+        for woche in wochen_konto:
+            woche['unvollstaendig'] = (woche['reset'] < jetzt
+                and woche['max_prozent'] < VOLL_PROZENT
+                and woche['reset'] - woche['letzte_messung'] > VORTAG)
         vergangen = [woche for woche in wochen_konto if woche["reset"] < jetzt]
         laufend = [woche for woche in wochen_konto if woche["reset"] >= jetzt]
         letzte_woche = None
@@ -574,10 +605,13 @@ def ausgeschoepft(reihen, jetzt):
     if wochen < BELASTBARE_WOCHEN:
         einheit = "Woche" if wochen == INKLUSIV_TAG else "Wochen"
         pillen.append(f"vorläufig, {wochen} {einheit} in Orca")
+    unvollstaendig = sum(bool(w['letzte_woche'] and w['letzte_woche']['unvollstaendig'])
+                         for w in konten.values())
     return {"konten": konten, "ausgeschoepft": voll, "gesamt": len(konten),
             "unbekannt": unbekannt, "wochen": wochen, "pillen": pillen,
             "text": (f"Letzte volle Woche: {voll} von {len(konten)} Claude-Konten ausgeschöpft (ab 95 %)"
-                     + (f", {len(unbekannt)} unbekannt" if unbekannt else ""))}
+                     + (f", {len(unbekannt)} unbekannt" if unbekannt else "")
+                     + (f", {unvollstaendig} nicht bis zum Ende gemessen" if unvollstaendig else ""))}
 
 
 def _heute() -> date:

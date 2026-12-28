@@ -500,9 +500,10 @@ Konsequenz (P0 "keine stillen Limits"):
 ABHAENGIGKEITEN (deklariert statt still vorausgesetzt — dieses Repo hat weder
 `requirements.txt` noch `pyproject.toml`; das ist das offene fremde Ticket
 `SYS-ABHAENGIGKEITEN-01`, hier NICHT geloest, nur nicht laenger verschwiegen):
-  (langgraph, langgraph-checkpoint-sqlite): (1.2.9, 3.1.1) oder (1.3.5, 3.2.0).
-Beide Pruefungen laufen beim Import; fremde und gemischte Paare brechen LAUT
-ab — nie still weiterlaufen, nie auf einen Ersatz ausweichen.
+  (langgraph, langgraph-checkpoint-sqlite): nur (1.3.5, 3.2.0).
+Beide Pruefungen laufen beim Import; jedes andere Paar bricht LAUT ab.
+Abhilfe: Pakete nach requirements-ci-hosted.txt heben — nie still weiterlaufen,
+nie auf einen Ersatz ausweichen.
 """
 
 from __future__ import annotations
@@ -526,9 +527,9 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
 
-# Altes Paar: befristete Bruecke bis zur Hebung der Umgebungen. Rueckbau mit
-# der naechsten Welle von #3639, spaetestens 2027-01-31; keine Mischpaare.
-_ALLOWED_VERSION_PAIRS = (("1.2.9", "3.1.1"), ("1.3.5", "3.2.0"))
+# #3639, Landung 2: Umgebungen gehoben, die befristete Bruecke ist entfernt.
+# Nur das gemeinsam erprobte Soll-Paar; keine alten oder gemischten Paare.
+_ALLOWED_VERSION_PAIRS = (("1.3.5", "3.2.0"),)
 _CHECKPOINT_SQLITE_PAKET = "langgraph-checkpoint-sqlite"
 
 
@@ -544,14 +545,16 @@ def _check_version_pair() -> None:
             raise RuntimeError(
                 f"Version von {paket} konnte nicht ermittelt werden: {exc}; "
                 f"erwartete Paare (langgraph, {_CHECKPOINT_SQLITE_PAKET}): "
-                f"{_ALLOWED_VERSION_PAIRS}; gefunden bislang {gefunden}. Abbruch."
+                f"{_ALLOWED_VERSION_PAIRS}; gefunden bislang {gefunden}. Abbruch. "
+                f"Behebung: Pakete nach requirements-ci-hosted.txt heben."
             ) from exc
     actual = (gefunden["langgraph"], gefunden[_CHECKPOINT_SQLITE_PAKET])
     if actual not in _ALLOWED_VERSION_PAIRS:
         raise RuntimeError(
             f"Version-Mismatch (langgraph, {_CHECKPOINT_SQLITE_PAKET}): "
             f"erwartete Paare {_ALLOWED_VERSION_PAIRS}, gefunden {actual}. "
-            f"Abbruch statt stillem Weiterlaufen."
+            f"Abbruch statt stillem Weiterlaufen. "
+            f"Behebung: Pakete nach requirements-ci-hosted.txt heben."
         )
 
 
@@ -572,7 +575,7 @@ def _check_checkpoint_sqlite() -> None:
     seinen Zustand, ohne dass es jemand merkt — genau der Fall, den die
     Fallback-Philosophie verbietet (Fallbacks nur an echten Systemgrenzen, nie
     bei interner Unsicherheit). Gleiche Bauform wie
-    `_check_langgraph_version()` direkt darueber: zwei zugelassene Fassungs-Paare,
+    `_check_langgraph_version()` direkt darueber: genau ein zugelassenes Fassungs-Paar,
     harter Abbruch bei abweichendem oder gemischtem Paar, nie stilles Weiterlaufen."""
     import importlib.util as _iu
 
@@ -584,7 +587,7 @@ def _check_checkpoint_sqlite() -> None:
             f"Zustandsspeicher; ohne das Paket gaebe es nur den Arbeitsspeicher, "
             f"und ein wartender Halt verloere beim Prozess-Ende still seinen "
             f"Zustand. Abbruch statt stillem Rueckfall. "
-            f"Behebung: ein vollstaendiges zugelassenes Paar installieren."
+            f"Behebung: Pakete nach requirements-ci-hosted.txt heben."
         )
 
     _check_version_pair()
@@ -8973,8 +8976,8 @@ def _fortsetzen_stand(compiled, config, *, snapshot=None) -> tuple:
 
     - "dynamisch": `antwort_halt_node` wartet MIT nichtleerem Interrupt am
       Task (dieselbe Bibliotheks-Wahrheit wie am frueheren Bau-Go, gemessen
-      LangGraph 1.2.9: `snapshot.next` enthaelt den Knoten UND der zugehoerige
-      `PregelTask.interrupts` ist nichtleer).
+      an LangGraph 1.2.9: `snapshot.next` enthaelt den Knoten UND der
+      zugehoerige `PregelTask.interrupts` ist nichtleer).
     - "statisch": der Lauf steht an einem Profil-Haltepunkt — gueltig NUR,
       wenn `next` genau die Knoten aus den IM FADEN gespeicherten
       Profil-Haltepunkt-Listen sind. Ein an anderer Stelle abgebrochener

@@ -81,7 +81,7 @@ def _freigegebene_testkandidaten():
     from modellkarte import kategorie_quelle
     karte = kategorie_quelle()
     kandidaten = [{"cli": cli, "model": model} for cli, model in (
-        ("claude", "claude-sonnet-5-5"),
+        ("claude", "claude-sonnet-5-6"),
         ("opencode", "openai/gpt-6.1-sol"),
         ("opencode", "opencode-go/deepseek-v4.1-flash"),
     )]
@@ -540,7 +540,7 @@ def test_wfix12_pi_antwort_zu_lang_fuehrt_zu_pruefer_wechsel(
         {'cli': 'opencode', 'model': 'openai/gpt-6.1-sol', 'familie': 'openai'},
     ])
     failed = _finding(adapter_exit=1, returncode=returncode, verdict=None, cli='pi',
-                      model='anthropic/claude-sonnet-5-5',
+                      model='anthropic/claude-sonnet-5-6',
                       stderr_tail=stderr_tail, raw_output=raw_output)
     failed.update(abbruch_grund='pi_antwort_zu_lang', run_status='run_error',
                   abbruch_beleg='unauswertbare Zeile: art=pi_antwort_zu_lang '
@@ -1298,7 +1298,7 @@ def test_eskalations_ersatzwahl_schliesst_nur_die_gegenslot_familie_aus(monkeypa
 
     monkeypatch.setattr(gc, "kandidaten_pruefer", fake_kandidaten)
     rep = _report(1, [
-        _finding(adapter_exit=1, verdict=None, cli="claude", model="claude-sonnet-5-5"),
+        _finding(adapter_exit=1, verdict=None, cli="claude", model="claude-sonnet-5-6"),
         _finding(cli="opencode", model="openai/gpt-6.1-sol"),
     ])
     fp = es.fingerprint(S.PRUEF_INFRA_SONST, _state(), rep)
@@ -1634,12 +1634,12 @@ def test_22_nativ_eigener_freigegebener_pruefer_darf_laufen(tmp_path, monkeypatc
                                _kandidaten_fn=lambda: list(kandidaten),
                                _karte_fn=lambda: karte,
                                _rotation_pfad=str(tmp_path / "rotation.json"),
-                               pruefer_override=["0=claude:claude-sonnet-5-5"]))
+                               pruefer_override=["0=claude:claude-sonnet-5-6"]))
     assert code == gc.EX_GO
     # Beide Pruefer laufen parallel (ThreadPoolExecutor): Aufruf-Reihenfolge ist offen.
     assert len(gerufen) == 2
-    assert ("claude", "claude-sonnet-5-5") in gerufen
-    fremd = [m for c, m in gerufen if (c, m) != ("claude", "claude-sonnet-5-5")]
+    assert ("claude", "claude-sonnet-5-6") in gerufen
+    fremd = [m for c, m in gerufen if (c, m) != ("claude", "claude-sonnet-5-6")]
     assert gc.familie(fremd[0]) != "anthropic"
 
 
@@ -1856,7 +1856,7 @@ def test_gueltiger_override_laeuft_und_meldet_pairing_quelle(tmp_path, monkeypat
     # Ein Karten-freigegebener Claude-CLI-Name statt des historischen
     # MODEL_META-Schluessels `sonnet-4-6` (kein Anbieter-Modellname).
     code = gc.cmd_check(_Args(prompt_file=_prompt(tmp_path),
-                               pruefer_override=["0=claude:claude-sonnet-5-5"],
+                               pruefer_override=["0=claude:claude-sonnet-5-6"],
                                _kandidaten_fn=lambda: list(kandidaten),
                                _karte_fn=lambda: karte,
                               _rotation_pfad=str(tmp_path / "override.json"),
@@ -2318,7 +2318,7 @@ def test_bau_freigabe_echte_handliste_luna_ist_kein_bau_ziel():
     Pruefer. `openai/gpt-6.1-sol` (bau) bleibt Bau-Ziel."""
     liste = [{"cli": "opencode", "model": "openai/gpt-6-luna"},
              {"cli": "opencode", "model": "openai/gpt-6.1-sol"},
-             {"cli": "claude", "model": "claude-sonnet-5-5"}]
+             {"cli": "claude", "model": "claude-sonnet-5-6"}]
     gesagt = []
     bauer = [k["model"] for k in es.kandidaten(
         "bauer", (), melder=gesagt.append,

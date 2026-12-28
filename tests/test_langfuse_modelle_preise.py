@@ -56,7 +56,7 @@ def test_gpt_6_1_sol_preis_aus_opencode_json():
     assert preise()["opencode-go/deepseek-v4.1-flash"]["stufen"][0]["preise"]["ausgabe"] == .6
 
 
-def test_claude_tabelle_bleibt_quelle_auch_im_vollkatalog():
+def test_claude_tabelle_bleibt_quelle_auch_im_vollkatalog(monkeypatch, capsys):
     # Fehler: der volle models.dev-Katalog ueberschreibt den Claude-Alias.
     # Naechster Test: test_gpt_6_1_sol_preis_aus_opencode_json deckt nur Zen ab.
     name = "claude-sonnet-5-5"
@@ -72,6 +72,22 @@ def test_claude_tabelle_bleibt_quelle_auch_im_vollkatalog():
         assert katalog[alias]["stufen"] == m.MODELLE[name]["stufen"]
         assert katalog[alias]["quelle"] == m.PREISQUELLE
         assert katalog[alias]["abruf_datum"] == m.MODELLE[name]["abruf"]
+    # W13 E8a-5: die ergaenzten Altpreise dienen nur dem Orca-Leser;
+    # keine neue Registerrolle, keine Langfuse-Definition, eine Kopfzeile je Modell.
+    assert set(m.NUR_BELEGT).isdisjoint(m.MODELLE)
+    assert set(m.NUR_BELEGT).isdisjoint(m._register_modelle())
+    for alt in m.NUR_BELEGT:
+        assert all(alias not in katalog for alias in
+                   (alt, "claude/" + alt, "anthropic/" + alt))
+    assert m.NUR_BELEGT["claude-fable-5-1"] == {
+        "eingabe": 10.0, "ausgabe": 50.0, "cache_lesen": 0.25,
+        "cache_schreiben_5m": 12.50, "cache_schreiben_1h": 20.0}
+    capsys.readouterr()
+    monkeypatch.setattr(m, "_zugang_zeile", lambda: "Fixture: kein Zugang")
+    m._kopf()
+    zeilen = capsys.readouterr().out.splitlines()
+    for alt in m.NUR_BELEGT:
+        assert sum(alt + ": Preise belegt" in z for z in zeilen) == 1
 
 
 def test_moat_zeile_glm_5_3_flash():

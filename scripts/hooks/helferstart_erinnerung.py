@@ -4,7 +4,8 @@
 PreToolUse-Waechter fuer den Start eingebauter Helfer (Claude Code `Agent`,
 Codex CLI `spawn_agent`/`Agent`). Pruefkern reine Stdlib; der Einlass liest die Last. Die Modell-Karte wird
 nur im Fall `Auftrag: bau` lazy geladen (gemessen 2026-11-09: import +
-`kategorie_quelle()` = 90 ms; Lesen/Pruefen bleiben reine Stdlib).
+`kategorie_quelle()` = 90 ms). Die Abschnitts-Pruefung laedt `brief_preflight`
+erst nach gueltiger Weg-Zeile (Importzeit 0,26 s, 2026-12-25).
 Plan: Bauplan SYS-HELFER-FREIGABE-01, archiviert (§B.1-B.4).
 
 Aufruf:  <hook-json auf stdin> | python helferstart_erinnerung.py --werkzeug claude|codex|antigravity
@@ -26,13 +27,17 @@ Geprueft wird nur FORM, nie Inhalt (kein NLP, keine Aufgaben-Zensur, Plan §2/§
   6. Nur bei `Auftrag: bau`: Bau-Freigabe aus der Karte; ohne Freigabe Zurueckweisung
      mit Modell, Karten-Freigaben und Liste der Freigegebenen (B.4). Unlesbare Karte
      -> fail-closed mit Kill-Switch-Hinweis (B.1).
+  7. Pflicht-Abschnitte im Auftrag oder einer genannten Markdown-Datei: nur Hinweis,
+     auch bei Pruefausfall. Unter-Agenten und Kill-Switch bleiben unveraendert.
 
 Ausgabe:
   Claude  : exit 0, stdout {"hookSpecificOutput": {hookEventName, permissionDecision:"deny",
             permissionDecisionReason}} - KEIN top-level "decision" (Plan §2).
   Codex   : exit 0, stdout {"decision":"block","reason":...} (gemessen, Codex 0.144.1;
             gleiche Form wie scripts/hooks/codex_gate_adapter.py `_emit_block`, Kopf-Docstring).
-  Pass    : exit 0, stdout leer; ohne Warte-/Fehlerdiagnose auch stderr leer.
+  Pass    : exit 0, ohne Hinweis stdout leer; ohne Warte-/Fehlerdiagnose stderr leer.
+  Hinweis : Claude ein JSON mit additionalContext (bau auch systemMessage), nie
+            permissionDecision; Codex/Antigravity eine stderr-Zeile, AGY weiterhin allow.
   Fail-open (technisch / fremdes Werkzeug / Kill-Switch / Textfeld unbekannt):
             exit 0, stdout leer, EINE Diagnose-Zeile auf stderr (nichts still, Plan §7 Nr. 4a).
   Unter-Agent (`agent_id` gesetzt): stiller Durchlass (Plan §7 Nr. 1).
@@ -167,6 +172,100 @@ def diagnose(text):
         sys.stderr.write("%s %s\n" % (PREFIX, text))
     except Exception:
         pass
+
+
+def _brief_pfad_kandidaten(text):
+    """Lineare Abschnittssuche; Zitate/Fett erlauben Dateinamen mit Leerzeichen."""
+    def randzeichen_entfernen(kandidat):
+        kandidat = kandidat.strip().lstrip(",;!?:").rstrip(",;.!?:")
+        return re.sub(r":\d+$", "", kandidat).rstrip(",;.!?:")
+
+    trenner = ""
+    for abschnitt in re.split(r'''([\r\n`"'„“”‚‘’»«<>\[\](){}*])''', text):
+        if len(abschnitt) == 1 and abschnitt in '\r\n`"\'„“”‚‘’»«<>[](){}*':
+            trenner = abschnitt
+            continue
+        if ".md" not in abschnitt.lower():
+            continue
+        # Ohne Zitat/Fett sind Leerzeichen weiterhin Wortgrenzen, auch in Klammern.
+        ganz = randzeichen_entfernen(abschnitt)
+        if trenner in '`"\'„“”‚‘’»«*' and trenner and ganz.lower().endswith(".md"):
+            yield ganz
+        for stueck in re.split(r"[\s,;]+", abschnitt):
+            kandidat = randzeichen_entfernen(stueck)
+            if kandidat.lower().endswith(".md"):
+                yield kandidat
+
+
+def abschnitts_hinweis(werkzeug, payload):
+    """Nur nach bestandenem Einlass-Urteil: fehlende Form melden, nie sperren."""
+    payload = normalisiere(werkzeug, payload)
+    ti = payload.get("tool_input") or {}
+    text = next((ti[f] for f in TEXTFELDER[werkzeug]
+                 if isinstance(ti.get(f), str) and ti[f].strip()), "")
+    m = BEGRUENDUNG_MUSTER.search(text)
+    if not m or m.group("auftrag").lower() not in AUFTRAEGE:
+        return  # etwa Codex-Durchlass mit unbekanntem Textfeld; kein Import
+    bau = m.group("auftrag").lower() == "bau"
+    try:
+        scripts_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import brief_preflight
+        fehlend = brief_preflight.fehlende_pflicht_sektionen(text)
+        if not fehlend:
+            return
+        # Kein Zusammenkleben halber Briefe: eine Quelle muss alle Abschnitte tragen.
+        basis = payload.get("cwd")
+        if basis is not None and not isinstance(basis, str):
+            raise ValueError("cwd ist kein Text")
+        if not basis:
+            pfade = payload.get("workspacePaths")
+            if pfade is not None and not isinstance(pfade, list):
+                raise ValueError("workspacePaths ist keine Liste")
+            basis = pfade[0] if pfade else None
+            if basis is not None and not isinstance(basis, str):
+                raise ValueError("workspacePaths[0] ist kein Text")
+        basis = basis or os.getcwd()
+        gelesen = set()
+        for pfad in _brief_pfad_kandidaten(text):
+            if not os.path.isabs(pfad):
+                pfad = os.path.join(basis, pfad)
+            schluessel = os.path.normcase(os.path.abspath(pfad))
+            if schluessel in gelesen:
+                continue
+            gelesen.add(schluessel)
+            try:
+                with open(pfad, encoding="utf-8") as f:
+                    datei_text = f.read()
+            except (OSError, UnicodeError):
+                continue
+            if not brief_preflight.fehlende_pflicht_sektionen(datei_text):
+                return
+        meldung = ("Pflicht-Abschnitte fehlen: %s. Der Helfer startet trotzdem."
+                   % ", ".join(fehlend))
+        if bau:
+            meldung += (" Bitte python scripts/brief_preflight.py brief-skelett und "
+                        "python scripts/brief_preflight.py self-check verwenden.")
+    except (Exception, SystemExit) as exc:
+        ursache = type(exc).__name__
+        try:
+            ursache += ": " + str(exc)
+        except Exception:
+            pass  # Auch eine defekte Exception-Darstellung darf den Einlass nicht verhindern.
+        meldung = ("Abschnitts-Pruefung ausgefallen (%s); der Helfer startet trotzdem."
+                   % ursache)
+    meldung = " ".join(meldung.splitlines())
+    if werkzeug == "claude":
+        obj = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                      "additionalContext": meldung}}
+        if bau:
+            obj["systemMessage"] = meldung
+        sys.stdout.write(json.dumps(obj, ensure_ascii=True) + "\n")
+        sys.stdout.flush()
+    else:
+        # ASCII-Diagnose auch fuer Dateinamen ausserhalb Windows cp1252.
+        diagnose(meldung.encode("ascii", errors="backslashreplace").decode("ascii"))
 
 
 def ist_kleinliste(name):
@@ -392,6 +491,7 @@ def _lauf(argv):
             if art == "diag":
                 diagnose(text)
             if ist_helferstart(werkzeug, payload):
+                abschnitts_hinweis(werkzeug, payload)
                 einlass_helfer(payload)  # Einlass Rang 2, wartet ab 80 % (GL-2e); nie nach einem deny
             return False
         diagnose("Abweisung (%s): %s" % (werkzeug, text.split("zurückgewiesen: ", 1)[-1]))

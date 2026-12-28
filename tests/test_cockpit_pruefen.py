@@ -362,16 +362,17 @@ def test_fensterzahl_folgt_daten_ohne_145er_limit(pruefer):
     h = {}
     for q,k in pruefer.LISTEN:
         h.setdefault(q,{'daten':{}})['daten'][k] = list(range(30))
-    # E22: 6 Kacheln * 5 + 8 gemessene Hinweisfenster; die beiden
-    # Quarantäne-Gruppen teilen eine Grenze. Vollständigkeit liegt im Detail.
-    assert pruefer.fenster_erwartet(h) == 38
+    # W13 E5e: 6 Kacheln * 5 + 11 Hinweisfenster (8 Bestand + 3 rk_*).
+    # W13 E6: die acht Fenster in Bereich 7 sind Seiten; 30 + 3 Hinweisfenster (lf0, lf1, lf3).
+    # Quarantaene teilt weiter eine Grenze; mehr Quellzeilen erhoehen sie nicht.
+    assert pruefer.fenster_erwartet(h) == 33
     h['tickets']['daten']['zuletzt'].append({})
-    assert pruefer.fenster_erwartet(h) == 38
+    assert pruefer.fenster_erwartet(h) == 33
     h['tickets']['daten']['zuletzt'] = [{}, {}]
-    assert pruefer.fenster_erwartet(h) == 35
+    assert pruefer.fenster_erwartet(h) == 30
     h['tests_quarantaene']['daten']['datei_zeilen'] = [{}]
     h['tests_quarantaene']['daten']['test_zeilen'] = [{}]
-    assert pruefer.fenster_erwartet(h) == 32
+    assert pruefer.fenster_erwartet(h) == 27
     del h['tickets']['daten']['zuletzt']
     with pytest.raises(KeyError):
         pruefer.fenster_erwartet(h)
@@ -920,7 +921,9 @@ def test_treue_zaehlt_keine_platzhalter(pruefer, monkeypatch, platzhalter):
     p = pruefer.Probe.__new__(pruefer.Probe)
     p.ergebnisse = {}
     monkeypatch.setattr(p, 'speichern', lambda *args: None)
-    teile = [{'id': str(i), 'bereich': str(i % 12), 'fehlt': platzhalter and i == 0} for i in range(57)]
+    # W13 E5e: echte Vorlage hat drei neue rk_*-Kacheln, keine 57er-Fixture mehr.
+    teile = [{'id': w['options']['teil'], 'bereich': str(w['options']['bereich']),
+              'fehlt': platzhalter and i == 0} for i, w in enumerate(pruefer._TEILE)]
     page = SimpleNamespace(locator=lambda sel: SimpleNamespace(
         evaluate_all=lambda _: teile, count=lambda: 12))
     p.treue(page)
@@ -1383,7 +1386,12 @@ def test_z5_liste_aller_gelesenen_knopfe_und_unbekannter_laut(pruefer, tmp_path)
     f = pruefer.z5_funde(pruefer.ROOT)
     # W14 E6: zwölf bisherige Fundzeilen + eigene Zähler-Bedienzeile (Alle auf/zu).
     # Beide Knöpfe teilen die Quellzeile und den vorhandenen rein lokalen Handler.
-    assert len(f['schaltflaechen']) == 13
+    # W13 E6b: eigene zwei Fundzeilen der Bereich-7-Liste, gleicher lokaler Handler.
+    assert len(f['schaltflaechen']) == 15
+    neue = [r for r in f['schaltflaechen'] if 'class="dl-alle"' in r['zeile']]
+    assert any('Alle aufklappen' in r['zeile'] for r in neue)
+    assert any('Alle zuklappen' in r['zeile'] for r in neue)
+    assert all(r['einordnung'] == 'Detail-Volltexte auf-/zuklappen' for r in neue)
     assert not f['schaltflaechen_mit_wirkung']
     assert all(r['handler'] and ':' in r['fundstelle'] and r['einordnung'] for r in f['schaltflaechen'])
     d = tmp_path / 'tools/cockpit'; d.mkdir(parents=True)
@@ -1790,8 +1798,10 @@ def test_ampel_text_verspaetet_nicht_bestaetigt_ist_gelb_und_kopf_neu(pruefer):
 # E21 (#2818): ersetzt tests/test_cockpit_pruefen.py::test_treue_zaehlt_57_teile_nach_e20
 # E19 (#2818): Stand-Nachzug E19 2026-12-13, vorher test_treue_zaehlt_59_teile_nach_e21 (prüft 60)
 def test_treue_zaehlt_57_teile_nach_w10(pruefer):
-    assert "12 Bereiche, 57 Teile" == pruefer.PRUEFPLAN['P-Treue'][0]
-    assert pruefer.PRUEFPLAN['P-Chip'][0].startswith('57 Chips')
+    # W13 E5e: Pruefplan beschreibt den dynamischen Vorlagenvertrag statt Altzahl.
+    assert len(pruefer._TEILE) == 60
+    assert '12 Bereiche, Teile aus glance.yml' == pruefer.PRUEFPLAN['P-Treue'][0]
+    assert pruefer.PRUEFPLAN['P-Chip'][0].startswith('Chips laut glance.yml')
 
 
 def test_mutation_arbeit_rest_wertet_nur_eigene_reste_fremde_werden_gemeldet(pruefer, tmp_path):
@@ -1801,6 +1811,69 @@ def test_mutation_arbeit_rest_wertet_nur_eigene_reste_fremde_werden_gemeldet(pru
     assert pruefer.Probe.mut_arbeit_rest(tmp_path) == ([], ['graph-1-abc'])
     (tmp_path / 'mutation_trend-2-xyz').mkdir()
     assert pruefer.Probe.mut_arbeit_rest(tmp_path) == (['mutation_trend-2-xyz'], ['graph-1-abc'])
+
+
+def test_e5e_pruefer_nicht_angeschlossen(pruefer, tmp_path):
+    # RED: Gueltiger Nicht-Anschluss ohne Kacheln wird als Quellfehler gewertet.
+    # Naechster: test_e5d_pruefer_meldet_quellausfall (nur ausgefallen/gesunde Kacheln).
+    from playwright.sync_api import sync_playwright
+    import cockpit_erzeuger as ce
+    from test_cockpit_seite import glance_starten, http
+    lf = dict(schema=1, quelle='langfuse', zustand='ok', fehler=None,
+              erzeugt_um='2026-12-21T12:00:00+00:00', daten=dict(angeschlossen=False))
+    with glance_starten(tmp_path / 'e5e-pruefer', True) as (url, ziel):
+        ce.json_schreiben(ziel / 'assets/daten/langfuse.json', lf)
+        rk = json.loads((ziel / 'assets/daten/realkosten.json').read_text(encoding='utf-8'))
+        with sync_playwright() as pw:
+            with pw.chromium.launch(executable_path=os.environ['KS_COCKPIT_BROWSER'], headless=True) as br:
+                page = br.new_page()
+                page.set_content(http(url + '/api/pages/uebersicht/content/'))
+                befunde = pruefer.langfuse_zahlen_vergleich(page, lf, rk)
+                lf_ids = set(befunde) - pruefer.REAL_IDS
+                assert lf_ids and all(befunde[i]['ok'] for i in lf_ids), befunde
+                for ident in lf_ids:
+                    panel = page.locator('#p-' + ident)
+                    original = panel.inner_html()
+                    panel.evaluate("n=>n.textContent='Quelle verloren'")
+                    assert not pruefer.langfuse_zahlen_vergleich(page, lf, rk)[ident]['ok']
+                    panel.evaluate('(n,s)=>n.innerHTML=s', original)
+
+
+def test_e5d_pruefer_meldet_quellausfall(pruefer):
+    # RED: realkosten daten=None wirft; Langfuse-Ausfall verdeckt RK-Pruefung.
+    # Naechster: test_gh_last_ohne_huelle_von_mutation_trend_oder_herzschlag_ist_nicht_auswertbar
+    # prueft andere Quellen, nicht die Zahlen-/Fenster-Konsumenten.
+    class Seite:
+        def locator(self, selector):
+            raise AssertionError('Ausgefallene Quelle darf keinen DOM-Vergleich starten')
+    lf = dict(schema=1, quelle='langfuse', zustand='ausgefallen', daten=None,
+              fehler=dict(art='exit', text='Fixture Langfuse'))
+    rk = dict(schema=1, quelle='realkosten', zustand='ausgefallen', daten=None,
+              fehler=dict(art='exit', text='Fixture Realkosten'))
+    for h in (rk, None, dict(rk, zustand='ok')):
+        for befunde in (pruefer.langfuse_zahlen_vergleich(Seite(), lf, h),
+                        pruefer.fenster_werte_vergleich(Seite(), lf, h)):
+            assert {'ke_woche', 'ke_modelle', 'lf0'} <= set(befunde)
+            assert all(not befunde[k]['ok'] and befunde[k]['grund'] for k in ('ke_woche', 'ke_modelle', 'lf0'))
+    class Gelesen:
+        def locator(self, selector):
+            return self
+        def text_content(self):
+            return 'Fixture-Wert'
+        def evaluate_all(self, ausdruck):
+            return []
+        def all_text_contents(self):
+            return []
+    k = dict(text='Fixture-Wert', fehler='', zeilen=[], fenster_tage=[], fenster_modelle=[])
+    gesund_rk = dict(schema=1, zustand='ok', daten=dict(kacheln={i: dict(k) for i in pruefer.REAL_IDS}))
+    gesund_lf = dict(schema=1, zustand='ok', daten=dict(kacheln={'lf1': dict(k)}))
+    befunde = pruefer.langfuse_zahlen_vergleich(Gelesen(), lf, gesund_rk)
+    assert all(befunde[i]['ok'] for i in pruefer.REAL_IDS)
+    assert not befunde['lf1']['ok']
+    befunde = pruefer.fenster_werte_vergleich(Gelesen(), lf, gesund_rk)
+    assert befunde['ke_woche']['ok'] and befunde['ke_modelle']['ok']
+    befunde = pruefer.langfuse_zahlen_vergleich(Gelesen(), gesund_lf, rk)
+    assert befunde['lf1']['ok'] and all(not befunde[i]['ok'] for i in pruefer.REAL_IDS)
 
 
 # ---------------------------------------------------------------- E20 Audit R3

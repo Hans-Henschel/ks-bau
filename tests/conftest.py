@@ -533,7 +533,7 @@ W5_TEST_KANDIDATEN = (
      "quelle": "test-fixture"},
     {"cli": "opencode", "model": "opencode-go/deepseek-v4.1-flash", "hersteller": "deepseek",
      "quelle": "test-fixture"},
-    {"cli": "claude", "model": "claude-sonnet-5-5", "hersteller": "anthropic",
+    {"cli": "claude", "model": "claude-sonnet-5-6", "hersteller": "anthropic",
      "quelle": "test-fixture"},
 )
 

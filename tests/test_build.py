@@ -512,7 +512,7 @@ def test_build_lauf_command_lifecycle_uebernimmt_datei(monkeypatch, tmp_path):
     stderr = io.StringIO()
     code, report, out_dir = _run_build(
         bauer, files_present_out_dir=str(ziel), cli="claude",
-        model="claude-sonnet-5-5", stderr=stderr)
+        model="claude-sonnet-5-6", stderr=stderr)
     assert code == build.EX_OK, stderr.getvalue()
     assert report["run_status"] == "ok"
     assert report["abbruch_grund"] is None
