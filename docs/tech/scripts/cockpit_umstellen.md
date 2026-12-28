@@ -21,6 +21,8 @@ haben. Kein Fetch: Der Nachzug muss vorher abgeschlossen sein.
 `KS_COCKPIT_ORDNER` darf in der Shell nicht gesetzt sein (auch nicht leer):
 sonst vergleicht der Umstieg seinen Probe-Ordner mit sich selbst. Die Vorprüfung
 bricht mit Hinweis ab, bevor Aufgaben oder Sicherungen angefasst werden.
+Nach dem Trockenlauf `KS_COCKPIT_ORDNER` und `KS_COCKPIT_PORT` aus der Shell
+entfernen, sonst lehnt die Vorprüfung wegen `KS_COCKPIT_ORDNER` ab.
 `KS_SYSTEM_ORT` muss gesetzt und vorhanden sein. Hauptordner und Papier-Ort
 (nichtleeres `KS_PAPIER_ROOT`, sonst `wurzeln.systemorte().hauptordner`) müssen existieren,
 auch nur aus Leerzeichen bestehende Werte gelten als nicht gesetzt,
@@ -42,7 +44,8 @@ unzulässige Schalter meldet argparse mit Exit 2.
    Datei nach Änderungszeit, bei Gleichstand nach Dateinamen.
 2. Beide deaktivieren. Solange ein Python-Prozess `cockpit_takt_start.py`,
    `cockpit_erzeuger.py` oder `cockpit_quellen.py` als sein Skript-Argument hat, warten.
-   Editor, Shell, pytest und bloße Erwähnungen in weiteren Argumenten zählen nicht;
+   Editor, Shell, pytest, bloße Erwähnungen in weiteren Argumenten und fremde
+   Python-Befehlszeilen mit nicht geschlossenen Anführungszeichen zählen nicht;
    derselbe Filter gilt für den Start-Beleg. Je Prozess alle
    **10 Sekunden** Name, PID und Laufzeit ausgeben (Plan E16 C2); keine Stoppuhr,
    kein Prozess-Abschuss. Strg+C löst den Rückweg aus.
@@ -68,9 +71,20 @@ unzulässige Schalter meldet argparse mit Exit 2.
    alten Stand wieder her. `--tafel` unterscheidet die beiden Takt-Prozesse;
    ein Prozess dieser Aufgabe aus einem anderen Ordner führt zum Abbruch.
    Gesehene Prozess-Befehlszeile aus der Kopie und neues Aufgaben-Ergebnis
-   ausgeben. Beim Takt ist Exit ungleich 0 ein Abbruch. Bei der Tafel belegt
-   auch Exit ungleich 0 den Start aus der Kopie: der Quellen-Aussetzer wird
-   ausdrücklich gemeldet, ohne deshalb zurückzurollen.
+   ausgeben. Beim Takt ist Exit ungleich 0 ein Abbruch. Vor dem Aktivieren
+   außerdem den `zustand` aus `ausgabeort()/assets/daten/tafel.json` merken;
+   eine fehlende oder unlesbare Hülle zählt sichtbar als „vorher nicht ok“.
+   Für die Tafel zusammen mit der Startzeit vor dem Lauf den bisherigen
+   `versuch_um` lesen: Nur ein geänderter, nichtleerer `versuch_um` belegt eine
+   frisch geschriebene Hülle. War die Tafel vorher `ok`, müssen zusätzlich
+   der neue Zustand `ok` und der Exit 0 sein. War sie vorher nicht `ok`, reicht
+   die frische Hülle; Exit, Zustand und Fehlertext werden trotzdem gemeldet.
+   Misslingt der erste Lauf, den Aussetzer melden und den nächsten planmäßigen
+   Lauf (jede Minute) ohne weiteres `/run` und ohne Stoppuhr abwarten, mit
+   Lebenszeichen alle zehn Sekunden. Gelingt er, ist die Umstellung erfolgreich;
+   misslingt auch er, mit Exit, Zustand und Fehlertext der Hülle abbrechen und
+   über den vorhandenen Weg zurückrollen. Ein fehlender neuer `versuch_um`
+   wird ausdrücklich als „nicht frisch“ gemeldet.
    Endet der neue Lauf vor dem ersten Prozess-Treffer,
    stattdessen die Aufgaben-Definition zurücklesen und ihren Kopie-Pfad prüfen:
    ausdrücklich „Kein Prozess gesehen“, Aufgaben-Definition, neue Startzeit und
@@ -82,8 +96,10 @@ unzulässige Schalter meldet argparse mit Exit 2.
    sie jetzt nicht mehr `ok` oder fehlt, Abbruch mit Quellnamen und Rückrollen.
    Sonst die Zahl der Quellen `ok` ausgeben. Fehlende Hüllen vorab sind ein Fehler.
    Beim erneuten Aufruf
-   unverändert umgestellter Aufgaben zuerst aktivieren, dann den Laufbeleg
-   wiederholen, keine Definition oder Sicherung erneut schreiben.
+   unverändert umgestellter Aufgaben ebenfalls den Tafel-Vorzustand vor dem
+   Aktivieren merken, danach denselben Laufbeleg einschließlich eines nötigen
+   zweiten planmäßigen Tafel-Laufs wiederholen; keine Definition oder Sicherung
+   erneut schreiben.
 
 Das Risiko ist die zeitweise deaktivierte Planung. Bei Ausnahme oder Strg+C
 werden nach bereits erfolgtem Umschreiben beide Definitionen aus dem Stand vor
@@ -158,7 +174,8 @@ geparkt. Kein stiller Zusatzumbau.
 ## Prüfung und Grenzen
 
 ```text
-python -m pytest -q -p no:cacheprovider tests/test_cockpit_umstellen.py tests/test_cockpit_quellen.py
+python -m pytest -q -p no:cacheprovider tests/test_cockpit_umstellen.py
+python -m ruff check scripts/cockpit_umstellen.py tests/test_cockpit_umstellen.py
 ```
 
 Nachgebildeter Aufgabenplaner, Prozessliste, Uhr und Git; keine echten Aufgaben,
@@ -167,6 +184,13 @@ falschen Papier-Ort, stille Leere, Reihenfolge, Sicherungsverlust und deaktivier
 Aufgaben nach Abbruch. `test_start_wartet_auf_prozess` prüft verzögerte Sichtbarkeit
 und einen schon beendeten Lauf; `test_altes_ergebnis_zaehlt_nicht` prüft die echte
 Ergebnis-Auswertung mit altem Exit 0, anschließendem neuen Exit 7 sowie ausbleibendem
-Start und Strg+C. Nicht belegt sind echter Aufgabenplaner, Trockenlauf mit
+Start und Strg+C. `test_tafel_aussetzer_wartet_naechsten_lauf` belegt einen
+zweiten planmäßigen Lauf ohne weiteres `/run`, auch bei erneutem Aufruf und
+fehlender, unlesbarer oder vorher kranker Hülle.
+`test_tafel_bleibt_aus_rollt_zurueck` prüft zweimal Exit 1, Exit 0 bei krankem
+Zustand und einen Lauf ohne frische Hülle, einschließlich des erneuten Aufrufs.
+`test_unlesbare_fremde_befehlszeile_zaehlt_nicht` treibt den Umstieg mit einer
+fremden, nicht zerlegbaren Python-Befehlszeile ohne Abbruch.
+Nicht belegt sind echter Aufgabenplaner, Trockenlauf mit
 echten Daten, Live-Prozesspfade und die sichtbare E13-Seite; das sind E16 B bis D,
 nicht Teil dieses Code-Baus.
