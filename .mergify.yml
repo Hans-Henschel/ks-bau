@@ -9,11 +9,10 @@
 # - merge_conditions ks-gate, gitleaks, ks-tests | bewusst ungleich zu queue_conditions | Mergify prueft in einem
 #   Pruefzweig; erst gruen wird gelandet. Befund 144-t3547 landete auf einem Stand ohne .mergify.yml, sein Schluss
 #   ist damit nicht belegt.
-# - batch_size 4 | Hans 2026-12-28, #5804 | bis zu vier wartende Antraege in einem vollen Lauf. Abweichung von
-#   kalter-stern (dort batch_size 1, Hans 2026-11-16). Befristet, bis die Warteliste leer ist; Rueckweg batch_size 1.
+# - batch_size 1 | Hans 2026-12-28, #5804 | ein Pruef-Lauf traegt genau einen Antrag, wie in kalter-stern. Grund:
+#   Warteliste leer, seit 28.12.2026 16:42 UTC lag in 14 Laeufen je ein Antrag, davor waren 17 von 28 Buendeln rot.
+#   Bei neuem Stau nicht buendeln, sondern Plan #5572 (max_parallel_checks).
 #   Doku: https://docs.mergify.com/merge-queue/batches/
-# - batch_max_failure_resolution_attempts 0 | Hans 2026-12-28, #5804 | ein rotes Buendel wird nicht geteilt, alle
-#   seine Antraege fallen heraus (kein weiterer voller Lauf). Doku: https://docs.mergify.com/merge-queue/batches/failures/
 # - max_parallel_checks 1, merge_method merge | unveraendert aus der Werkstatt-Datei | ein Pruef-Lauf zugleich; jeder
 #   Original-PR steht einzeln auf MERGED (welle_merge.py liest das).
 merge_queue:
@@ -28,7 +27,6 @@ queue_rules:
       - check-success = ks-gate
       - check-success = gitleaks
       - check-success = ks-tests
-    batch_size: 4
-    batch_max_failure_resolution_attempts: 0
+    batch_size: 1
     batch_max_wait_time: 30 seconds
     merge_method: merge

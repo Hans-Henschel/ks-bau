@@ -347,46 +347,36 @@ def test_gegenproben_rot():
 
 
 def _verstoesse_buendel(text: str) -> list[str]:
-    """Buendel nur ohne Teilen und ohne parallele Laeufe; beides hiesse weitere volle Laeufe."""
+    """Ein Lauf traegt genau einen Antrag."""
     konfig = yaml.safe_load(text)
-    parallel = (konfig.get("merge_queue") or {}).get("max_parallel_checks")
     fehler = []
     for regel in konfig.get("queue_rules") or []:
-        ort = f"{MERGIFY}: Regel {regel.get('name')}"
+        # Fehlt batch_size, gilt 1: https://docs.mergify.com/merge-queue/batches/
         groesse = regel.get("batch_size", 1)
-        if isinstance(groesse, dict):
+        if isinstance(groesse, dict):  # {min, max}
             groesse = groesse.get("max")
-        if groesse == 1:
-            continue
-        if regel.get("batch_max_failure_resolution_attempts") != 0:
-            fehler.append(f"{ort}: batch_max_failure_resolution_attempts ist nicht 0")
-        if parallel != 1:
-            fehler.append(f"{ort}: max_parallel_checks ist nicht 1")
+        if groesse != 1:
+            fehler.append(f"{MERGIFY}: Regel {regel.get('name')}: batch_size ist nicht 1")
     return fehler
 
 
-def test_buendel_wird_nicht_geteilt():
+def test_ein_lauf_traegt_genau_einen_antrag():
     stand = _echter_stand()
     assert _verstoesse_buendel(stand[MERGIFY]) == []
-    zusatz = "    batch_max_failure_resolution_attempts: 0\n"
-    ohne = yaml.safe_load(_ersetzt(stand, MERGIFY, zusatz, "")[MERGIFY])
-    regel = ohne["queue_rules"][0]
+    regel = yaml.safe_load(stand[MERGIFY])["queue_rules"][0]
+    ohne_angabe = {k: v for k, v in regel.items() if k != "batch_size"}
 
-    def befunde(parallel: int = 1, **anders) -> list[str]:
-        konfig = {"merge_queue": {"max_parallel_checks": parallel}, "queue_rules": [{**regel, **anders}]}
-        return _verstoesse_buendel(yaml.safe_dump(konfig))
+    def befunde(*regeln: dict) -> list[str]:
+        return _verstoesse_buendel(yaml.safe_dump({"queue_rules": list(regeln)}))
 
-    teilt = "batch_max_failure_resolution_attempts ist nicht 0"
+    zu_gross = "batch_size ist nicht 1"
     for titel, fehler, erwartet in (
-            ("Zusatz fehlt", befunde(batch_size=4), teilt),
-            ("Teilen erlaubt", befunde(batch_size=4, batch_max_failure_resolution_attempts=1), teilt),
-            ("min/max ohne Zusatz", befunde(batch_size={"min": 1, "max": 4}), teilt),
-            ("parallele Laeufe", befunde(2, batch_size=4, batch_max_failure_resolution_attempts=0),
-             "max_parallel_checks ist nicht 1")):
+            ("Zahl", befunde({**regel, "batch_size": 2}), zu_gross),
+            ("min/max", befunde({**regel, "batch_size": {"min": 1, "max": 2}}), zu_gross),
+            ("zweite Regel", befunde(regel, {**regel, "name": "zweite", "batch_size": 4}), "Regel zweite")):
         assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"
-    assert befunde(batch_size=1) == []
-    assert befunde(2, batch_size=1) == []
-    assert befunde(batch_size={"min": 1, "max": 4}, batch_max_failure_resolution_attempts=0) == []
+    assert befunde(ohne_angabe) == []
+    assert befunde({**regel, "batch_size": {"min": 1, "max": 1}}) == []
 
 
 # L1 (#5809): die kurze Pruefreihe laeuft am Antrag, nie im Pruefzweig und nie fuer einen Fork.
