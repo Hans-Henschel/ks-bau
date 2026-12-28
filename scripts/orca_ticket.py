@@ -448,7 +448,7 @@ class Naht:
 
     def gh(self, *args, zeit=None):
         try:
-            if args[0] == "issue" and "--repo" not in args:
+            if args[0] in ("issue", "label") and "--repo" not in args:
                 args = (*args, "--repo", self.bau_repo())
             if zeit is None:
                 return self._gh_original(*args)
@@ -938,8 +938,8 @@ class Naht:
         datei = Path(ordner) / "Auftrag.md"
         text = datei.read_text(encoding="utf-8")
         # Der Abschnitt endet auch vor den Zeilen am Dateiende (`Starter:`, `Starter-Ticket:`,
-        # `Alt-Chat:`, `Meldeweg:`): steht er zuletzt, bleiben sie beim Ersetzen erhalten.
-        muster = r"^## " + re.escape(titel) + r"\n.*?(?=^## |^Starter: |^Starter-Ticket:|^Alt-Chat: |^Meldeweg:|\Z)"
+        # `Planer:`, `Alt-Chat:`, `Meldeweg:`): steht er zuletzt, bleiben sie beim Ersetzen erhalten.
+        muster = r"^## " + re.escape(titel) + r"\n.*?(?=^## |^Starter: |^Starter-Ticket:|^Planer:|^Alt-Chat: |^Meldeweg:|\Z)"
         if re.search(muster, text, re.MULTILINE | re.DOTALL):
             text = re.sub(muster, lambda _: block, text, flags=re.MULTILINE | re.DOTALL)
         else:
@@ -6404,6 +6404,19 @@ def starter_nummer(selektor):
     return kennung.removeprefix("ticket-"), None
 
 
+def starter_rolle_lesen(naht, selektor):
+    """Rolle aus genau dem Ordner, aus dem starter_nummer() die Nummer liest.
+    Eine unlesbare Starter-Rolle belegt keinen Planer; dann gilt die Eltern-Kette.
+    """
+    pfad = selektor.partition("::")[2]
+    if not pfad:
+        return None
+    try:
+        return naht.rolle(Path(pfad))
+    except (Abbruch, OSError, ValueError, SystemExit):
+        return None
+
+
 def starter_ticket_setzen(datei, nummer):
     """E7.11k: genau eine Zeile `Starter-Ticket: #<nr>`; ohne Nummer (None) steht keine da,
     eine alte wird entfernt. Eigener Ersatz: `starter_setzen` fasst diese Zeile nicht an."""
@@ -6415,6 +6428,269 @@ def starter_ticket_setzen(datei, nummer):
     if nummer is not None:
         rest += f"{STARTER_TICKET_PRAEFIX} #{nummer}\n"
     datei.write_text(rest, encoding="utf-8")
+
+
+def _planer_label_angleichen(naht, nr, rolle, labels=None):
+    """V-1: Rollenmarke setzen/abnehmen, auch ohne Zuständigkeits-Schreibung.
+
+    `labels=None` liest den aktuellen Bestand; planer_zuordnen reicht seine frische Lesung ein.
+    Fehler bleiben Warnungen und ändern nicht den Beleg einer erfolgreichen Rollen-Schreibung.
+    """
+    try:
+        if labels is None:
+            daten = json.loads(naht.gh("issue", "view", str(nr), "--json", "labels"))
+            if (not isinstance(daten, dict) or not isinstance(daten.get("labels"), list)
+                    or not all(isinstance(le, dict) and isinstance(le.get("name"), str)
+                               for le in daten["labels"])):
+                raise ValueError("ungueltige Rollenlabels")
+            labels = {le["name"] for le in daten["labels"]}
+        if rolle == "planer":
+            naht.gh("label", "create", "rolle:planer", "--force")
+            naht.gh("issue", "edit", str(nr), "--add-label", "rolle:planer")
+        elif "rolle:planer" in labels:
+            naht.gh("issue", "edit", str(nr), "--remove-label", "rolle:planer")
+    except (Abbruch, OSError, ValueError, SystemExit) as exc:
+        aktion = "gesetzt" if rolle == "planer" else "abgenommen"
+        return [f"Planer-Label nicht {aktion}: {exc}"]
+    return []
+
+
+def _planer_quelle_pruefen(naht, nr, nummer):
+    """Belegzustand statt eines gemeinsamen Widerlegt-Flags; Lesefehler werfen."""
+    if int(nummer) == int(nr):
+        return "ungueltig", f"ungueltige Planer-Zeile: Ticket #{nr} ist sein eigener Planer"
+    zustand = json.loads(naht.gh("issue", "view", nummer, "--json", "state"))
+    if not isinstance(zustand, dict) or zustand.get("state") not in ("OPEN", "CLOSED"):
+        raise ValueError(f"Planer #{nummer}: Zustand unlesbar")
+    if zustand["state"] == "CLOSED":
+        return "geschlossen", f"Planer #{nummer} geschlossen"
+    return "offen", None
+
+
+def _planer_quelle_waehlen(naht, nr, issue_planer, issue_zustand, issue_grund,
+                          oertlich_lesen, oertlich_entfernen, starter, starter_rolle,
+                          warnungen, *, worker=False):
+    """Issue, eigener Ordner, Starter; Eltern folgen nur bei Fehlen.
+
+    Nur ein widerlegter oertlicher Beleg loest dessen Entfernung aus. Lesefehler
+    und Fehler einer anderen Quelle veraendern ihn nicht.
+    """
+    import nachzug
+    if issue_zustand == "offen":
+        return issue_planer
+    oertlich = None
+    if oertlich_lesen is not None:
+        oertlich, grund = nachzug.planer_lesen(oertlich_lesen())
+        zustand = "ungueltig" if grund else "fehlt"
+        if oertlich is not None and not grund:
+            zustand, grund = _planer_quelle_pruefen(naht, nr, oertlich)
+        if zustand in ("ungueltig", "geschlossen"):
+            if oertlich_entfernen is not None:
+                oertlich_entfernen()
+                warnungen.append(f"oertliche {grund}; widerlegte örtliche Planer-Zeile entfernt; nächste Quelle wird versucht")
+            else:
+                warnungen.append(f"oertliche {grund}; nächste Quelle wird versucht")
+            oertlich = None
+    if issue_zustand == "ungueltig":
+        raise ValueError(issue_grund)
+    if oertlich is not None:
+        return oertlich
+    if not worker and starter_rolle == "planer" and starter is not None and int(starter) != int(nr):
+        zustand, grund = _planer_quelle_pruefen(naht, nr, str(starter))
+        if zustand == "offen":
+            return str(starter)
+        warnungen.append(grund)
+    if issue_zustand == "geschlossen":
+        raise ValueError(f"{issue_grund}; Handgriff: Zeile Planer: #<nr> im Ticket-Text ändern "
+                         "oder aus der neuen Planer-Sitzung neu starten")
+    return None
+
+
+def planer_zuordnen(naht, nr, *, ordner=None, rolle=None, rolle_angegeben=False,
+                    starter=None, starter_rolle=None, worker=False,
+                    bestand_lesen=None, starter_behalten=False):
+    """V-1, gemeinsamer Start-/Neustart-Kern, auch vor Fernaufrufen.
+
+    Frisches Issue ist massgeblich; Fehler sind Warnungen, nie geratene Zuordnung.
+    `ordner=None` ist die Aufrufer-Seite ohne Zielordner. Ohne explizite Rolle
+    erkennt sie bestehende Planer ausschliesslich am GitHub-Label.
+    """
+    import nachzug
+    warnungen = []
+
+    def oertlich_setzen(nummer):
+        datei = Path(ordner) / "Auftrag.md"
+        text = datei.read_text(encoding="utf-8")
+        kopf, trenn, steuer = text.rpartition("## Erster Schritt\n")
+        steuer = nachzug.planer_steuerzeilen_entfernen(steuer)
+        if nummer is not None:
+            # Derselbe Fence-Zustand wie beim Leser: Starter-Beispiele sind keine Anker.
+            anker = next((m for m in re.finditer(r"^Starter:", steuer, re.MULTILINE)
+                          if not nachzug._planer_steuerstellen(steuer[:m.start()])[1]), None)
+            if anker is None:
+                if nachzug._planer_steuerstellen(steuer)[1]:
+                    raise ValueError("Auftrag.md-Steuertext endet in offenem Codeblock; Planer-Zeile nicht geschrieben")
+                steuer = steuer.rstrip("\n") + f"\nPlaner: #{nummer}\n"
+            else:
+                steuer = steuer[:anker.start()] + f"Planer: #{nummer}\n" + steuer[anker.start():]
+        datei.write_text(kopf + trenn + steuer, encoding="utf-8")
+
+    def planer_pruefen(nummer):
+        zustand, grund = _planer_quelle_pruefen(naht, nr, nummer)
+        if zustand != "offen":
+            raise ValueError(grund)
+
+    try:
+        if ordner is not None and rolle not in ROLLEN:
+            raise ValueError(f"wirksame Ordner-Rolle unlesbar: {rolle!r}; keine Zuordnung")
+        daten = json.loads(naht.gh("issue", "view", str(nr), "--json", "body,parent,labels,state"))
+        def pruefen(d):
+            if (not isinstance(d, dict) or not isinstance(d.get("body"), str)
+                    or not isinstance(d.get("labels"), list) or "parent" not in d
+                    or d.get("state") not in ("OPEN", "CLOSED")):
+                raise ValueError("unvollstaendige Issue-Antwort (body,parent,labels,state)")
+            if not all(isinstance(le, dict) and isinstance(le.get("name"), str) for le in d["labels"]):
+                raise ValueError("ungueltige Rollenlabels")
+        pruefen(daten)
+        labels = {le["name"] for le in daten["labels"]}
+        if rolle is None and "rolle:planer" in labels:
+            rolle = "planer"
+        if rolle == "ticket" and "rolle:planer" in labels and not rolle_angegeben:
+            warnungen.append(f"Planer-Label passt nicht zur Ordner-Rolle ticket; "
+                             f"Handgriff: neustart {nr} --rolle planer; keine Planer-Zeile geschrieben, Label unveraendert")
+            return warnungen
+        planer, grund = nachzug.planer_lesen(daten["body"])
+        issue_planer = planer
+        issue_zustand = "ungueltig" if grund else "fehlt"
+        issue_grund = grund
+        if planer is not None and not grund and rolle not in ROLLEN_DELEGATOR:
+            issue_zustand, issue_grund = _planer_quelle_pruefen(naht, nr, planer)
+        oertlich_lesen = None
+        if ordner is not None:
+            oertlich_lesen = lambda: nachzug._steuertext(
+                (Path(ordner) / "Auftrag.md").read_text(encoding="utf-8"))
+        elif (bestand_lesen is not None and rolle not in ROLLEN_DELEGATOR
+              and issue_zustand in ("fehlt", "geschlossen")):
+            fern_rolle, fern_text = bestand_lesen()
+            if fern_rolle not in ROLLEN or not isinstance(fern_text, str):
+                raise ValueError(f"wirksamer Fern-Bestand unlesbar: {fern_rolle!r}")
+            if rolle is None:
+                rolle = fern_rolle
+            oertlich_lesen = lambda: fern_text
+        if ordner is not None and (rolle == "planer" or rolle_angegeben or rolle == "manager"):
+            warnungen.extend(_planer_label_angleichen(naht, nr, rolle, labels))
+        if rolle in ROLLEN_DELEGATOR:
+            oertlich = (nachzug.planer_lesen(nachzug._steuertext(
+                (Path(ordner) / "Auftrag.md").read_text(encoding="utf-8"))) if ordner is not None else (None, None))
+            if planer is not None or grund or oertlich != (None, None):
+                warnungen.append(f"Rolle {rolle} traegt bereits eine Planer-Zeile; unveraendert")
+            return warnungen
+        planer = _planer_quelle_waehlen(
+            naht, nr, issue_planer, issue_zustand, issue_grund, oertlich_lesen,
+            (lambda: oertlich_setzen(None)) if ordner is not None else None,
+            starter, starter_rolle, warnungen, worker=worker)
+        ersetzen = issue_planer if issue_zustand == "geschlossen" and planer is not None else None
+        if worker:
+            # Die Fern-Seite kennt den Starter nicht; nur vorhandene Belege uebernehmen.
+            if planer is None:
+                warnungen.append("Planer fehlt auf der Fern-Seite; Handgriff: Start vom Aufrufer wiederholen")
+                return warnungen
+            oertlich_setzen(planer)
+            return warnungen
+        if starter_behalten and planer is None:
+            warnungen.append("Planer fehlt beim Selbst-Neustart: keine Issue- oder örtliche Zeile; "
+                             "Starter unbekannt, keine Zuordnung aus der Eltern-Kette")
+            return warnungen
+        besucht = {str(nr)}
+        eltern = daten["parent"]
+        while planer is None and eltern is not None:
+            if (not isinstance(eltern, dict) or type(eltern.get("number")) is not int
+                    or eltern["number"] <= 0):
+                raise ValueError("ungueltige GitHub-Eltern")
+            if "url" in eltern:
+                from urllib.parse import urlsplit
+                url = urlsplit(eltern["url"])
+                teile = url.path.strip("/").split("/")
+                repo = naht.bau_repo()
+                if (url.netloc.lower() != "github.com" or len(teile) != 4
+                        or "/".join(teile[:2]).lower() != repo.lower()
+                        or teile[2] != "issues" or teile[3] != str(eltern["number"])):
+                    raise ValueError(f"GitHub-Eltern: anderes Repo oder unlesbare URL ({eltern['url']})")
+            nummer = str(eltern["number"])
+            if nummer in besucht:
+                raise ValueError(f"Kreis in GitHub-Eltern bei #{nummer}")
+            besucht.add(nummer)
+            vorfahr = json.loads(naht.gh("issue", "view", nummer, "--json", "body,parent,labels,state"))
+            pruefen(vorfahr)
+            if any(le["name"] == "rolle:planer" for le in vorfahr["labels"]):
+                planer = nummer
+            else:
+                planer, grund = nachzug.planer_lesen(vorfahr["body"])
+                if grund:
+                    raise ValueError(f"Vorfahre #{nummer}: {grund}")
+            eltern = vorfahr["parent"]
+            if planer is not None:
+                zustand, grund = _planer_quelle_pruefen(naht, nr, planer)
+                if zustand == "geschlossen":
+                    warnungen.append(f"Vorfahre #{nummer}: {grund}; Suche geht weiter nach oben")
+                    planer = None
+                elif zustand != "offen":
+                    raise ValueError(grund)
+        if planer is None:
+            warnungen.append("Planer nicht gefunden: Eltern-Kette ohne Planer-Rolle oder Zuständigkeitszeile")
+            return warnungen
+        vorhanden, _ = nachzug.planer_lesen(daten["body"])
+        if vorhanden is None or ersetzen is not None:
+            # Direkt vor dem Edit frisch lesen: fremde Aenderungen seit der Start-Lesung erhalten.
+            frisch = json.loads(naht.gh("issue", "view", str(nr), "--json", "body"))
+            if not isinstance(frisch, dict) or not isinstance(frisch.get("body"), str):
+                raise ValueError("Issue-Text vor Schreiben unlesbar")
+            vorhanden, grund = nachzug.planer_lesen(frisch["body"])
+            if grund:
+                raise ValueError(grund)
+            if vorhanden is not None and vorhanden != ersetzen:
+                if vorhanden != planer:
+                    planer_pruefen(vorhanden)
+                planer = vorhanden
+            else:
+                text = frisch["body"]
+                if vorhanden is not None:
+                    # Genau die frisch bestaetigte alte Steuerzeile ersetzen, keine anderen Daten.
+                    stellen, _ = nachzug._planer_steuerstellen(text)
+                    zeilen = text.splitlines(keepends=True)
+                    index = stellen[0][0]
+                    ende = "\r\n" if zeilen[index].endswith("\r\n") else "\n" if zeilen[index].endswith("\n") else ""
+                    zeilen[index] = f"Planer: #{planer}" + ende
+                    text = "".join(zeilen)
+                else:
+                    # Nur Ueberschriften ausserhalb Fences zaehlen; dieselbe Fence-Grammatik wie der Leser.
+                    kopf = next((m.start() for m in re.finditer(r"^ {0,3}#{1,6}(?:[ \t]|$)", text, re.MULTILINE)
+                                 if not nachzug._planer_steuerzeilen(text[:m.start()])[1]), None)
+                    if kopf is not None:
+                        text = text[:kopf] + f"Planer: #{planer}\n\n" + text[kopf:]
+                    else:
+                        if nachzug._planer_steuerzeilen(text)[1]:
+                            raise ValueError("Issue-Text endet in offenem Codeblock; Planer-Zeile nicht geschrieben")
+                        text += ("" if not text or text.endswith("\n") else "\n") + f"Planer: #{planer}\n"
+                # Datei statt Kommandozeilen-Body: Windows hat eine 32767-Zeichen-Grenze.
+                with tempfile.TemporaryDirectory(prefix="ks_planer_") as tmp:
+                    pfad = Path(tmp) / "body.md"
+                    pfad.write_text(text, encoding="utf-8", newline="")
+                    naht.gh("issue", "edit", str(nr), "--body-file", str(pfad))
+                if ersetzen is not None:
+                    print(f"HINWEIS: geschlossener Planer #{ersetzen} an #{nr} durch #{planer} ersetzt")
+                else:
+                    print(f"HINWEIS: Planer #{planer} an #{nr} eingetragen")
+                gegen = json.loads(naht.gh("issue", "view", str(nr), "--json", "body"))
+                if not isinstance(gegen, dict) or gegen.get("body") != text or nachzug.planer_lesen(gegen["body"]) != (planer, None):
+                    raise ValueError("geschriebene Planer-Zeile beim Gegenlesen nicht bestaetigt")
+        if starter_rolle == "planer" and starter is not None and str(starter) != planer:
+            warnungen.append(f"Planer #{planer} bleibt zustaendig; startender Planer #{starter} wechselt ihn nicht")
+        if ordner is not None:
+            oertlich_setzen(planer)
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+        warnungen.append(f"Planer-Zuordnung nicht gelesen/geschrieben: {exc}")
+    return warnungen
 
 
 def sitzungs_prompt(rolle, nr, titel, ordner):
@@ -7469,8 +7745,20 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
     Rueckgabe: (Stand/Abbruchtext, Warnungen, startbereit).
     """
     datei = Path(ordner) / "Auftrag.md"
-    starter_zeilen = ([z for z in datei.read_text(encoding="utf-8").splitlines(keepends=True)
+    try:
+        alt_text = datei.read_text(encoding="utf-8") if datei.is_file() else ""
+    except UnicodeDecodeError:
+        # auftrag_offen repariert unlesbare Auftraege durch Neuschreiben wie vor V-1.
+        alt_text = ""
+    starter_zeilen = ([z for z in alt_text.splitlines(keepends=True)
                        if z.startswith(("Starter:", "Starter-Ticket:"))] if starter_behalten else [])
+    import nachzug
+    planer_alt = (nachzug._planer_steuerzeilen(nachzug._steuertext(alt_text))[0]
+                  if "## Erster Schritt\n" in alt_text.replace("\r\n", "\n") else [])
+    if datei.is_file() and not rolle_angegeben:
+        alt_rolle = naht.rolle(ordner)
+        if alt_rolle is not None:
+            rolle = alt_rolle
     warnungen = []
     ordner_stand = "Ordner angelegt" if angelegt else "Ordner stand schon"
     # Einwand 2: `stand` steht vor dem try, damit die Fehlerbehandlung auch dann einen echten
@@ -7505,6 +7793,7 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
                     else:
                         beleg["rolle"] = rolle
                         rollen_stand = "; Rolle gesetzt, Auftrag.md blieb sonst unverändert"
+                        warnungen.extend(_planer_label_angleichen(naht, nr, rolle))
                 print("KS_AUF_ERREICHBAR " + json.dumps(beleg))
                 raise Abbruch(f"#{nr}: Ordner {ordner} · {gefunden}{rollen_stand}; nichts gestartet")
         if vor_launch is not None:
@@ -7523,6 +7812,7 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
                         else:
                             naht.rolle_setzen(ordner, nr, rolle)
                             rollen_stand = " · Rolle gesetzt, Auftrag.md blieb sonst unverändert"
+                            warnungen.extend(_planer_label_angleichen(naht, nr, rolle))
                     return f"#{nr}: Ordner {ordner}{rollen_stand} · {gefunden}; nichts gestartet", warnungen, False
             # Ort-Sperre: nach Sitzungslesung, vor Papier/Auftrag/Starter/Marke/Board.
             vor_launch(stand, warnungen, True)
@@ -7558,6 +7848,11 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
                     text = "".join(z for z in text.splitlines(keepends=True)
                                    if not z.startswith(("Starter:", "Starter-Ticket:")))
                     datei.write_text(text.rstrip("\n") + "\n" + "".join(starter_zeilen), encoding="utf-8")
+                # Auch ein Abbruch der Auftrag-Schreibung darf den alten Beleg nicht verlieren.
+                if planer_alt:
+                    text = datei.read_text(encoding="utf-8")
+                    if not nachzug._planer_steuerzeilen(nachzug._steuertext(text))[0]:
+                        datei.write_text(text.rstrip("\n") + "\n" + "\n".join(planer_alt) + "\n", encoding="utf-8")
             stand = f"{ordner_stand}, Auftrag.md geschrieben"
         if papier is not None:
             naht.werkstueck_eintragen(ordner, issue, PAPIER_PROJEKT, papier,
@@ -7566,6 +7861,12 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
         if werkstueck is not None:
             naht.werkstueck_eintragen(ordner, issue, projekt, werkstueck)
             stand += f", Werkstueck {werkstueck} eingetragen"
+        # Beim Neuschreiben und beim Werkstueck-Nachzug darf eine belegte lokale Zeile nicht verloren gehen.
+        text = datei.read_text(encoding="utf-8")
+        if planer_alt and not nachzug._planer_steuerzeilen(nachzug._steuertext(text))[0]:
+            datei.write_text(text.rstrip("\n") + "\n" + "\n".join(planer_alt) + "\n", encoding="utf-8")
+        wirksame_rolle = naht.rolle(ordner)
+        starter_nr, starter_rolle = None, None
         # Beim normalen auf/neustart bleibt die historische Starter-Reihenfolge erhalten.
         if not starter_behalten:
             naht.starter_setzen(datei, sitzung)
@@ -7575,21 +7876,26 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
         if starter_behalten:
             stand += ", Starter-Zeilen des urspruenglichen Starters unveraendert"
         elif worker:
-            # GL-31: die Fern-Anlage meldet per Kommentar am Starter-Ticket (Nummer vom Haupt-PC
-            # durchgereicht); ohne Nummer keine Zeile, die Meldung steht dann am eigenen Ticket.
+            # GL-31/V-1: Starter-Nummer vom Haupt-PC fuer den Altweg ohne Planer;
+            # die gesonderte Zuständigkeit wird aus dem Issue gelesen.
             naht.starter_ticket_setzen(datei, starter_ticket)
             meldeweg_setzen(datei, "kommentar")
         else:
             meldeweg_setzen(datei, None)
             starter_nr, grund = None, None
             try:
-                starter_nr, grund = starter_nummer(eltern or eltern_selektor(
-                    naht, sitzung, folge="Starter-Nummer nicht bestimmbar"))
+                selektor = eltern or eltern_selektor(naht, sitzung, folge="Starter-Nummer nicht bestimmbar")
+                starter_nr, grund = starter_nummer(selektor)
+                starter_rolle = starter_rolle_lesen(naht, selektor)
             except Abbruch as exc:
                 grund = str(exc)
             naht.starter_ticket_setzen(datei, starter_nr)
             if grund is not None:
                 warnungen.append(f"Starter-Ticket nicht eingetragen: {grund}")
+        warnungen.extend(planer_zuordnen(
+            naht, nr, ordner=ordner, rolle=wirksame_rolle, rolle_angegeben=rolle_angegeben,
+            starter=starter_nr, starter_rolle=starter_rolle, worker=worker,
+            starter_behalten=starter_behalten))
         if not worker and vor_launch is None:
             laufend, beendet = sitzungen_teilen(naht, ordner, ignorieren)                   # (4)
         if laufend:
@@ -7671,6 +7977,12 @@ def sitzung_launchen(naht, *, nr, titel, ordner, zweig, rolle, werkzeug, stand, 
     """
     launch = False
     try:
+        # Die Vorbereitung kann eine bestehende Rolle erhalten oder Auftrag.md neu schreiben.
+        gelesen = naht.rolle(ordner)
+        if gelesen in ROLLEN:
+            rolle = gelesen
+        else:
+            warnungen.append(f"wirksame Ordner-Rolle unlesbar: {gelesen!r}; Start mit übergebener Rolle {rolle}")
         prompt = sitzungs_prompt(rolle, nr, titel, ordner)
         # Oberflaeche (E7.12-0): `claude` startet als Chat (`--surface chat`, gemessen E7.2). Fuer
         # jedes andere Werkzeug wird KEIN `--surface` uebergeben, damit Orca nach Hans' Chat|CLI-
@@ -7870,23 +8182,31 @@ def fern_beenden(naht, args, handgriffe=None):
         return lauf(True)
 
 
-def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende", nur_lesen=False):
+def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende", nur_lesen=False,
+              mitgeschickt=(), vorfahr_pruefen=True):
     """Expliziter Fernweg; Terminal-Schema und Lebenszeichen wie bei fern_starten.
 
     Wert: FERN_LESEPAUSE_S=0.5 s, Quelle: bestehender #3202-Fernweg; Konsequenz:
     maximal zwei Leseabfragen/s, keine Laufzeitkappe und kein lokaler Ersatzpfad.
+    Nur reine Bestands-/Rollenleser setzen `vorfahr_pruefen=False`; schreibende
+    Fern-Laeufe behalten das Vorfahr-Tor unveraendert.
     """
     # B'7.5a (b): keine Zuweisung im Fern-Befehl und im Ersatz-Text; der Zielrechner erkennt den Weg am Ordner.
     klon = klon_pfad(naht, umgebung)  # vor jeder Aenderung; bei Zweifel lauter Abbruch
     from ticket_sitzung import PAPIER_PROJEKT
     # klon_pfad waehlt kalter-stern (KS_KENNUNG), nie den ks-bau-Klon.
     # Deshalb muss auch der lokale Vorfahr aus diesem Repo stammen.
-    commit_cwd = ({"cwd": Path(naht.grundkopie_pfad(PAPIER_PROJEKT))}
-                  if _skript_weg(naht) == "ks-bau" else {})
-    sha = naht.git("merge-base", "HEAD", "origin/main", **commit_cwd).stdout.strip()
-    if not sha:
-        raise Abbruch("Commit des Aufrufers nicht bestimmbar; nichts geaendert")
+    sha = ""
+    if vorfahr_pruefen:
+        commit_cwd = ({"cwd": Path(naht.grundkopie_pfad(PAPIER_PROJEKT))}
+                      if _skript_weg(naht) == "ks-bau" else {})
+        sha = naht.git("merge-base", "HEAD", "origin/main", **commit_cwd).stdout.strip()
+        if not sha:
+            raise Abbruch("Commit des Aufrufers nicht bestimmbar; nichts geaendert")
     namen = [f.__name__ for f in funktionen]
+    # Reine Bestandsleser muessen auch auf einem alten Klon ohne neuen API-Namen laufen.
+    import inspect
+    lesecode = "\n".join(inspect.getsource(f) for f in mitgeschickt)
     veraltet = f"Klon am Rechner {ort} veraltet: dort git pull --ff-only"
     rechner_daten = lade_rechner()
     passende = [eintrag for name, eintrag in rechner_daten.items()
@@ -7964,29 +8284,32 @@ _ks_fehler = None
 try:
 '''
                 # Erste Zeile im try: nur lesender Vorfahr-Test; Exit 1 UND 128 sperren.
-                + "    try: _ks_git('merge-base', '--is-ancestor', " + repr(sha) + ", 'HEAD')\n"
-                + "    except (OSError, subprocess.SubprocessError):\n"
-                + ("        raise RuntimeError(" + repr(veraltet + "; " + rueckhalt) + ")\n" if not vorspulen else
-                   "        _ks_gruende = []\n"
-                   "        for _ks_versuch in range(2):\n"
-                   "            try:\n"
-                   "                _ks_git('fetch', 'origin', 'main')\n"
-                   "                break\n"
-                   "            except (OSError, subprocess.SubprocessError) as _ks_e: _ks_gruende.append(getattr(_ks_e, 'stderr', None) or str(_ks_e))\n"
-                   "        try:\n"
-                   "            _ks_n = subprocess.run([sys.executable, '-X', 'utf8', 'scripts/worker_automationen.py', 'nachziehen-kind', '--wurzel', _ks_klon], cwd=_ks_klon, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, encoding='utf-8', errors='replace', env=_ks_env)\n"
-                   "            _ks_gruende.append(_ks_n.stdout)\n"
-                   "        except (OSError, subprocess.SubprocessError) as _ks_e: _ks_gruende.append(str(_ks_e))\n"
-                   "        try: _ks_git('merge-base', '--is-ancestor', " + repr(sha) + ", 'HEAD')\n"
-                   "        except (OSError, subprocess.SubprocessError) as _ks_e:\n"
-                   "            _ks_gruende.append(getattr(_ks_e, 'stderr', None) or str(_ks_e))\n"
-                   "            raise RuntimeError(" + repr(veraltet) + " + ': ' + ' '.join(' '.join(g.split()) for g in _ks_gruende if g)) from None\n"
-                   "        print('Klon vorgespult')\n")
+                # Reine Bestandsleser (V-1) laufen auch auf einem aelteren Klon: weder pruefen noch vorspulen.
+                + ("" if not vorfahr_pruefen else ""
+                   + "    try: _ks_git('merge-base', '--is-ancestor', " + repr(sha) + ", 'HEAD')\n"
+                   + "    except (OSError, subprocess.SubprocessError):\n"
+                   + ("        raise RuntimeError(" + repr(veraltet + "; " + rueckhalt) + ")\n" if not vorspulen else
+                      "        _ks_gruende = []\n"
+                      "        for _ks_versuch in range(2):\n"
+                      "            try:\n"
+                      "                _ks_git('fetch', 'origin', 'main')\n"
+                      "                break\n"
+                      "            except (OSError, subprocess.SubprocessError) as _ks_e: _ks_gruende.append(getattr(_ks_e, 'stderr', None) or str(_ks_e))\n"
+                      "        try:\n"
+                      "            _ks_n = subprocess.run([sys.executable, '-X', 'utf8', 'scripts/worker_automationen.py', 'nachziehen-kind', '--wurzel', _ks_klon], cwd=_ks_klon, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, encoding='utf-8', errors='replace', env=_ks_env)\n"
+                      "            _ks_gruende.append(_ks_n.stdout)\n"
+                      "        except (OSError, subprocess.SubprocessError) as _ks_e: _ks_gruende.append(str(_ks_e))\n"
+                      "        try: _ks_git('merge-base', '--is-ancestor', " + repr(sha) + ", 'HEAD')\n"
+                      "        except (OSError, subprocess.SubprocessError) as _ks_e:\n"
+                      "            _ks_gruende.append(getattr(_ks_e, 'stderr', None) or str(_ks_e))\n"
+                      "            raise RuntimeError(" + repr(veraltet) + " + ': ' + ' '.join(' '.join(g.split()) for g in _ks_gruende if g)) from None\n"
+                      "        print('Klon vorgespult')\n"))
                 + "    try:\n"
                 + "        import orca_ticket as _ks_modul\n"
                 + "        for _ks_name in " + repr(namen) + ": getattr(_ks_modul, _ks_name)\n"
                 + "    except (ImportError, AttributeError) as _ks_import: raise RuntimeError(" + repr(veraltet) + " + ': ' + str(_ks_import)) from None\n"
                 + "    globals().update(vars(_ks_modul))\n"
+                + "    exec(" + repr(lesecode) + ", globals())\n"
                 + "    _ks_pfade.update(_ks_ticket_pfade())\n"
                 + "    ergebnis = " + aufruf + "\n"
                 + "    print('KS_ENDE_RESULT ' + json.dumps(ergebnis, ensure_ascii=True))\n"
@@ -8850,6 +9173,50 @@ def kinder_nachhaengen(naht, nr, umgebung, ordner, suche, repo):
     return "\n".join(meldungen)
 
 
+def fern_bestand_vor_ort(nr):
+    """Reine Bestandslesung, als Funktion an alte Klone mitgeschickt.
+
+    Nur bestehende Klon-APIs; nur der letzte Steuertext wird transportiert, die
+    Planer-Grammatik bleibt beim Aufrufer. Unlesbare Dateien sind keine leeren Belege.
+    """
+    naht = Naht()
+    ziele = [z for z in worktrees(naht) if z.nr == str(nr)]
+    if len(ziele) != 1:
+        raise ValueError(f"Fern-Bestand nicht eindeutig: {len(ziele)} Ordner zu #{nr}")
+    ordner = ziele[0].pfad
+    text = (Path(ordner) / "Auftrag.md").read_text(encoding="utf-8")
+    return [naht.rolle(ordner), text.rpartition("## Erster Schritt\n")[2]
+            if "## Erster Schritt\n" in text else ""]
+
+
+def fern_bestand_lesen(naht, nr, umgebung):
+    """Rolle und oertliche Planer-Quelle in genau einem lesenden Fern-Lauf."""
+    import nachzug
+    aufruf = f"json.dumps(fern_bestand_vor_ort({str(nr)!r}))"
+    roh = fern_lauf(naht, umgebung, str(nr), (), aufruf,
+                    ort_name(umgebung), befehl="neustart", mitgeschickt=(fern_bestand_vor_ort,),
+                    vorfahr_pruefen=False)
+    daten = json.loads(roh)
+    if (not isinstance(daten, list) or len(daten) != 2 or daten[0] not in ROLLEN
+            or not isinstance(daten[1], str)):
+        raise ValueError(f"wirksamer Fern-Bestand unlesbar: {daten!r}")
+    return daten[0], nachzug._steuertext(daten[1])
+
+
+def fern_rolle_lesen(naht, nr, umgebung):
+    """Reine Rollenlesung nach der Vorbereitung, falls deren Rollenbeleg fehlt.
+    Vor der Zuordnung liest fern_bestand_lesen() Rolle und Planer-Quelle gemeinsam.
+    Die Ausdrucks-APIs gibt es bereits im alten Klon.
+    """
+    aufruf = f"json.dumps([Naht().rolle(z.pfad) for z in worktrees(Naht()) if z.nr == {str(nr)!r}])"
+    roh = fern_lauf(naht, umgebung, str(nr), (), aufruf, ort_name(umgebung), befehl="neustart",
+                    vorfahr_pruefen=False)
+    rollen = json.loads(roh)
+    if not isinstance(rollen, list) or len(rollen) != 1 or rollen[0] not in ROLLEN:
+        raise ValueError(f"wirksame Fern-Rolle nicht eindeutig: {rollen!r}")
+    return rollen[0]
+
+
 def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
     """Mini bleibt Koordinator; am Ziel werden erst Dateien angelegt, dann die Sitzung als Chat gestartet
     (GL-31: `agent launch --environment`, derselbe Weg wie am Haupt-PC, kein Orca-Auftrag mehr).
@@ -8870,7 +9237,7 @@ def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
         eltern_fehler = str(exc)
     # GL-31 E2: Nummer des Starter-Tickets am Haupt-PC bestimmen (aus demselben Eltern-Selektor wie das
     # Einhaengen, #4029); der entfernte `auf` schreibt sie, damit die Fern-Sitzung per Kommentar an dieses
-    # Ticket melden kann. Nicht bestimmbar: laut, kein Abbruch.
+    # Ticket melden kann, wenn kein Planer belegt ist. Nicht bestimmbar: laut, kein Abbruch.
     if eltern is not None:
         starter_ticket, grund = starter_nummer(eltern)
     else:
@@ -8888,6 +9255,13 @@ def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
     ziel_liste = suche.liste(umgebung)
     bestand = ziel_liste is None or any(suche.ist_fern_ticket(e, args.nr, klon)
                                          for e in ziel_liste["worktrees"])
+    planer_warnungen = planer_zuordnen(
+        naht, args.nr, rolle=args.rolle if bestand else rolle, rolle_angegeben=args.rolle is not None,
+        starter=starter_ticket, starter_rolle=starter_rolle_lesen(naht, eltern) if eltern is not None else None,
+        bestand_lesen=(lambda: fern_bestand_lesen(naht, args.nr, umgebung)) if bestand else None)
+    warnungen.extend(planer_warnungen)
+    for warnung in planer_warnungen:
+        print(f"WARNUNG: {warnung}", file=sys.stderr)
     ersatz = fern_ersatz(args.nr, sitzung, args.rolle, umgebung, klon, starter_ticket)
     # PowerShell-Literale: keine Interpolation von Sitzung/Benutzerargumenten im Fern-Terminal.
     def ps(text):
@@ -9078,6 +9452,14 @@ def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
         if warnung:
             warnungen.append(warnung)
     # Erst die Start-Meldung zeigen, dann nachhaengen (#5327); nur `auf`, nie `neustart`.
+    if bestand and args.rolle is None:
+        try:
+            gelesen = fern_rolle_lesen(naht, args.nr, umgebung)
+            if gelesen not in ROLLEN:
+                raise ValueError(f"unbekannte Rolle: {gelesen!r}")
+            rolle = gelesen
+        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+            warnungen.append(f"Fern-Rolle nicht gelesen: {exc}; Start mit bisheriger Rolle {rolle}")
     print(fern_launchen(naht, umgebung, args.nr, ordner, rolle, None,
                         ersatz=ersatz, warnungen=warnungen), flush=True)
     return kinder_nachhaengen(naht, args.nr, umgebung, ordner, suche, lokales_repo)
@@ -10109,14 +10491,22 @@ def fern_neustart(naht, args, sitzung):
     if not args.pruefen and naht.rolle(Path.cwd()) not in ROLLEN_DELEGATOR:
         hinweis = naht.rolle_veraltet(Path.cwd())
         raise Abbruch("nur Manager oder Planer" + ("\n" + hinweis if hinweis else ""))
-    starter_ticket = None
+    starter_ticket, starter_rolle = None, None
     try:
-        starter_ticket, grund = starter_nummer(eltern_selektor(
-            naht, sitzung, folge="Starter-Nummer nicht bestimmbar; Fern-Neustart laeuft weiter"))
+        selektor = eltern_selektor(
+            naht, sitzung, folge="Starter-Nummer nicht bestimmbar; Fern-Neustart laeuft weiter")
+        starter_ticket, grund = starter_nummer(selektor)
+        starter_rolle = starter_rolle_lesen(naht, selektor)
     except Abbruch as exc:
         grund = str(exc)
     if starter_ticket is None:
         print(f"WARNUNG: Starter-Ticket nicht eingetragen: {grund}", file=sys.stderr)
+    if not args.pruefen:
+        for warnung in planer_zuordnen(
+                naht, args.nr, rolle=args.rolle, rolle_angegeben=args.rolle is not None,
+                starter=starter_ticket, starter_rolle=starter_rolle,
+                bestand_lesen=lambda: fern_bestand_lesen(naht, args.nr, args.rechner)):
+            print(f"WARNUNG: {warnung}", file=sys.stderr)
     ort = ort_name(args.rechner)
     aufruf = (f"fern_neustart_vor_ort(Naht(), {args.nr!r}, {sitzung!r}, {args.agent!r}, "
               f"{args.rolle!r}, {starter_ticket!r}, {args.pruefen!r}, {ort!r})")
@@ -10135,7 +10525,17 @@ def fern_neustart(naht, args, sitzung):
     if ergebnis["werkzeug"] != "claude":
         raise Abbruch("Fern-Vorbereitung ohne Claude-Beleg; kein Launch")
     beleg = {}
-    text = fern_launchen(naht, args.rechner, args.nr, ergebnis["ordner"], args.rolle or "ticket",
+    # Alte Klone liefern noch kein Rollenfeld; deren vorhandene Lese-API bleibt nutzbar.
+    rolle = args.rolle or "ticket"
+    try:
+        gelesen = (ergebnis["rolle"] if "rolle" in ergebnis else
+                   fern_rolle_lesen(naht, args.nr, args.rechner))
+        if gelesen not in ROLLEN:
+            raise ValueError(f"unbekannte Rolle: {gelesen!r}")
+        rolle = gelesen
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+        ergebnis["warnungen"].append(f"Fern-Rolle nicht gelesen: {exc}; Start mit bisheriger Rolle {rolle}")
+    text = fern_launchen(naht, args.rechner, args.nr, ergebnis["ordner"], rolle,
                          ergebnis["titel"], warnungen=ergebnis["warnungen"], start_beleg=beleg,
                          ersatz=f"Am Rechner {ort} Ordner {ergebnis['ordner']} und agent list pruefen; "
                                 "alter Chat bleibt markiert; kein zweiter Start")
@@ -10428,20 +10828,44 @@ def selbst_melden(naht, pfad, zeichen, zustand, grund, *, handgriff="", orca_err
         # #4033, E1: Fehlermeldung mit dem konkreten Grund; keine Bitte, kein Tafel-Rueckfall.
         text += f"\nNACHFOLGE-GRUND: {code}"
     fehler = []
-    # #4281: Meldungen nach oben gehen bei bekanntem Starter-Ticket als Uebergabe-Kommentar;
-    # die Nachfolge-Bitte an die eigene alte Sitzung bleibt unveraendert.
+    # V-1/#4281: dieselbe Planer-Quellenfolge wie im Stop-Hook, erst dann der Altweg.
+    # Die Nachfolge-Bitte an die eigene alte Sitzung bleibt unveraendert.
     import nachzug
-    weg, starter_ticket = None, None
+    starter_ticket = None
     kommentar_weg = False
-    try:
-        ordner = Path(daten["ordner"])
-        weg = nachzug._meldeweg(ordner)
-        starter_ticket = nachzug._starter_ticket(ordner)
-        kommentar_weg = nachzug._kommentar_meldeweg(ordner, weg)
-    except (OSError, UnicodeDecodeError, ValueError, KeyError) as exc:
-        fehler.append(f"Meldeweg nicht lesbar: {exc}")
+    planer_defekt = False
+    planer_netzfehler = False
+    if zustand == "fehler":
+        try:
+            ordner = Path(daten["ordner"])
+            def lesen(nummer, feld):
+                nonlocal planer_netzfehler
+                try:
+                    roh = naht.gh("issue", "view", nummer, "--json", feld)
+                except (Abbruch, OSError, SystemExit) as exc:
+                    # Fehlgeschlagener Netz-/CLI-Aufruf, keine widerlegte Zuständigkeit.
+                    planer_netzfehler = True
+                    raise ValueError(str(exc)) from exc
+                return json.loads(roh)
+            planer, quelle, hinweis = nachzug.planer_melde_ziel(ordner, ordner, lesen=lesen)
+            if quelle == "Lesefehler":
+                planer_defekt = True
+                fehler.append(hinweis)
+            elif planer is not None:
+                starter_ticket, kommentar_weg = planer, True
+            else:
+                weg = nachzug._meldeweg(ordner)
+                starter_ticket = nachzug._starter_ticket(ordner)
+                kommentar_weg = nachzug._kommentar_meldeweg(ordner, weg, starter_ticket)
+        except (OSError, UnicodeDecodeError, ValueError, KeyError) as exc:
+            fehler.append(f"Meldeweg nicht lesbar: {exc}")
     eigen = text
-    if kommentar_weg and zustand == "fehler" and starter_ticket is None:
+    if fehler:
+        # Nur eine defekte Planer-Quelle sperrt Orca; andere Meldewegfehler behalten den Altweg.
+        kommentar_weg = planer_defekt
+        kein_weckruf = planer_defekt or not orca_erreichbar
+        eigen += "\n" + ("kein Weckruf: " if kein_weckruf else "") + "; ".join(fehler)
+    elif kommentar_weg and zustand == "fehler" and starter_ticket is None:
         eigen = text + "\nkein Weckruf: Starter-Ticket unbekannt"
     # Ein Versuch je Meldeweg (Plan Punkt 7), Fehler bleiben lokal sichtbar.
     try:
@@ -10449,6 +10873,11 @@ def selbst_melden(naht, pfad, zeichen, zustand, grund, *, handgriff="", orca_err
         naht.gh("issue", "comment", daten["nr"], "--body", absender_vormerkung.mit_sitzungsmarke(eigen))
     except (Abbruch, OSError, ValueError, SystemExit) as exc:
         fehler.append(f"Ticket-Kommentar gescheitert: {exc}")
+        if planer_defekt and planer_netzfehler:
+            # Systemgrenze GitHub: nur wenn auch der eigene Kommentar nicht ankam,
+            # den bisherigen Orca-Weckruf mit dem konkreten Lesefehler erhalten.
+            kommentar_weg = False
+            text += "\n" + "; ".join(fehler)
     if kommentar_weg and zustand == "fehler":
         if starter_ticket is not None:
             kopf = nachzug._uebergabe_kopf(daten["nr"], starter_ticket, "NEUSTART",
@@ -10612,7 +11041,8 @@ def neustart_ausfuehren(naht, plan, args, *, fern=False, starter_ticket=None):
         if fern:
             # Ergebnis bleibt Text im bestehenden KS_ENDE_RESULT-Vertrag.
             return json.dumps({"ordner": str(ordner), "titel": plan["issue"]["title"],
-                               "werkzeug": plan["werkzeug"], "warnungen": warnungen}, ensure_ascii=True)
+                               "werkzeug": plan["werkzeug"], "warnungen": warnungen,
+                               "rolle": naht.rolle(ordner)}, ensure_ascii=True)
         text, warnungen = sitzung_launchen(
             naht, nr=nr, titel=plan["issue"]["title"], ordner=ordner, zweig=plan["zweig"],
             rolle=args.rolle or "ticket", werkzeug=plan["werkzeug"], stand=stand, warnungen=warnungen,
@@ -10944,7 +11374,7 @@ def main(argv=None, *, naht=None):
     auf.add_argument("--rechner", help="Orca-Umgebung fuer die Fern-Sitzung als Chat (z.B. razer)")
     auf.add_argument("--starter", help="Fern-Starter orca_session_id:<id>, nur mit --ohne-start")
     auf.add_argument("--starter-ticket", dest="starter_ticket", metavar="<nr>",
-                     help="Nummer des Starter-Tickets fuer die Fern-Meldung per Kommentar "
+                     help="Nummer des Starter-Tickets fuer die Fern-Meldung ohne Planer per Kommentar "
                           "(nur zusammen mit --starter und --ohne-start)")
     auf.add_argument("--ohne-start", action="store_true", help="Nur Fern-Anlage, kein Sitzungsstart")
     auf.add_argument("--agent", default="claude",
