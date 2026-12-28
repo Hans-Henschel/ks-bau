@@ -7,18 +7,21 @@ Der Stempel tickt auch in der Abfragepause; ein blockierter Abruf laesst ihn alt
 `--since <ISO>` ist die explizite Start-Naht. Ein vorhandener Merkzettel gewinnt.
 `offene-laeufe` beweist vollstaendigen Leerstand (Exit 0), sonst Exit 1.
 Zustellung und toleranter Protokoll-Leser benutzen den gemeinsamen Herzschlag-Kern.
-`schleife` startet `lauf` nach jedem Ende neu; `sperre an|aus|zeigen` verwaltet
+`schleife` startet `lauf` nach jedem Ende neu; `lauf` endet nach einem Takt selbst,
+sobald sich `scripts/` im Klon geaendert hat und der neue Stand startet (#5840); `sperre an|aus|zeigen` verwaltet
 die lokale Freigabe (Vorgabe gesperrt).
-Anbindung an die Anmelde-Aufgabe (W9.8 (2)) ist gebaut, gesperrt und nicht eingeschaltet.
+Die Anmelde-Aufgabe (W9.8 (2)) startet `schleife` nur auf Rechnern, deren Sperre frei ist.
 """
 import argparse
 import datetime
+import importlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import urlencode, urlsplit
 
@@ -29,6 +32,8 @@ if str(_SKRIPTE) not in sys.path:
 import ablage_zustand  # noqa: E402
 import herzschlag as hz  # noqa: E402
 from absender_vormerkung import HERZSCHLAG_REPO  # noqa: E402
+import git_lesen  # noqa: E402
+from start_hilfe import verborgen_kwargs  # noqa: E402
 
 # Werte: Bauplan #3119, W9 Werte-Tabelle; Konsequenzen jeweils unten.
 ABFRAGE_TAKT_S = 30  # Hans' Ja 7584318083: Pause nur nach vollstaendigem Abruf.
@@ -48,6 +53,22 @@ SPERRE_NAME = "herzschlag_dauer_sperre.json"
 # (dort BAUCH). Sofort sterbende Laeufe starten hoechstens alle 10 s neu;
 # nach Absturz verzoegert sich Zustellung um diese Pause, since holt nach.
 WIEDERANLAUF_PAUSE_S = 10
+# #5840: Stand von scripts/, mit dem das Kind gestartet wurde (`schleife` setzt ihn).
+STAND_ENV = "KS_HERZSCHLAG_STAND"
+# #5840: Grenze der Startprobe, gleich ORCA_SEKUNDEN in herzschlag (BAUCH). Ein haengender
+# Import hielte sonst die Zustellung an. Folge: Ergebnis unbekannt, der alte Lauf bleibt.
+STARTPROBE_S = 60
+# 60 s, gleich STARTPROBE_S (BAUCH). Ein haengendes git (Virenscanner, Laufwerk) hielte sonst
+# die Zustellung still an, und `anmelden` hielte den Prozess fuer lebendig. Folge bei Ablauf:
+# der Stand gilt als unlesbar, `lauf` stellt weiter zu und prueft im naechsten Takt erneut.
+STAND_LESEN_S = 60
+# 300 s bis zur Wiederholung einer unklaren Probe, gleich dem Aufgaben-Takt PT5M (BAUCH).
+# Folge: eine haengende Probe haelt die Zustellung hoechstens 60 s je rund 6 min auf
+# (mit 30 s Takt unter VERSPAETUNG_S 120 s); ein heiler Stand kommt bis 5 min spaeter.
+PROBE_WIEDERHOLEN_S = 300
+# Module aus scripts/, die der Takt-Weg erst spaeter importiert. `lauf` laedt sie beim
+# Start: Ein weiterlaufender alter Prozess holt sie so nie aus einem kaputten neuen Stand.
+SPAET_GELADEN = ("pruefer_rotation", "clean_child_env", "job_objekt", "job_messung")
 ERLEDIGT = frozenset({"gesendet", "eigen", "gefiltert", "keine_sitzung"})
 OFFEN = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 
@@ -62,6 +83,15 @@ def _protokoll(ereignis, **felder):
     with pfad.open("a", encoding="utf-8") as f:
         f.write(json.dumps(dict(zeit=hz._jetzt().isoformat(), ereignis=ereignis,
                                **felder), ensure_ascii=True) + "\n")
+
+
+def _protokoll_laut(ereignis, **felder):
+    """Dateisystem-Grenze: ein kaputtes Log beendet weder Lauf noch Wiederanlauf."""
+    try:
+        _protokoll(ereignis, **felder)
+    except OSError as exc:
+        print("%s: %s nicht geschrieben: %s" %
+              (PROTOKOLL_NAME, ereignis, exc), file=sys.stderr, flush=True)
 
 
 def ist_gesperrt(melder=None) -> bool:
@@ -98,8 +128,68 @@ def _warte(sekunden):
     time.sleep(sekunden)
 
 
+def _stand_lesen():
+    """Git-Tree von scripts/, hoechstens STAND_LESEN_S.
+
+    Ausgabe in Dateien statt Rohre: Unter Windows wartete `run` an Rohren auch nach dem
+    Abbruch, solange ein Enkel von git sie haelt.
+    """
+    with tempfile.TemporaryFile() as aus, tempfile.TemporaryFile() as fehl:
+        try:
+            p = subprocess.run(["git", "rev-parse", "HEAD:scripts"], cwd=str(_SKRIPTE),
+                               env=git_lesen.lese_umgebung(), stdin=subprocess.DEVNULL,
+                               stdout=aus, stderr=fehl, timeout=STAND_LESEN_S,
+                               **verborgen_kwargs())
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise hz.HerzschlagFehler("Stand nicht lesbar: %s" % exc) from exc
+        aus.seek(0)
+        fehl.seek(0)
+        if p.returncode:
+            raise hz.HerzschlagFehler("Stand nicht lesbar: "
+                                      + fehl.read().decode("utf-8", "replace").strip())
+        return aus.read().decode("utf-8", "replace").strip()
+
+
+def spaete_module_laden():
+    for name in SPAET_GELADEN:
+        importlib.import_module(name)
+
+
+def _startprobe():
+    """Startet der Stand auf der Platte? '' = ja, sonst die letzte Fehlerzeile.
+
+    Nur ein Exit ungleich 0 heisst kaputt. Zeitablauf oder OSError sagen nichts ueber
+    den Stand: HerzschlagFehler, der Aufrufer probt spaeter erneut.
+
+    Eigener Interpreter mit nur Importen: kein Netz, keine Zustellung, keine Ablage,
+    mit -B kein Bytecode. `getattr`: ein zurueckgenommener Stand hat die Liste nicht.
+    """
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import herzschlag_dauer as d; "
+            "getattr(d, 'spaete_module_laden', lambda: None)()")
+    try:
+        p = subprocess.run([sys.executable, "-B", "-c", code, str(_SKRIPTE)],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=STARTPROBE_S,
+                           **verborgen_kwargs())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise hz.HerzschlagFehler("%s: %s" % (type(exc).__name__, exc)) from exc
+    if p.returncode:
+        return (p.stderr.strip().splitlines() or ["exit %d" % p.returncode])[-1]
+    return ""
+
+
 def _starte_lauf():
-    """Kind erbt die Terminal-Konsole, wie die unveraenderte Runner-Schleife."""
+    """Kind erbt die Terminal-Konsole, wie die unveraenderte Runner-Schleife.
+
+    Der Stand wird VOR dem Kindstart gelesen: Faellt ein Nachzug in den Start,
+    sieht das Kind den alten Stand und endet nach seinem ersten Takt erneut.
+    """
+    os.environ.pop(STAND_ENV, None)  # Nie einen geerbten alten Stand weiterreichen.
+    try:
+        os.environ[STAND_ENV] = _stand_lesen()  # Das Kind erbt die Umgebung.
+    except hz.HerzschlagFehler as exc:
+        # Das Kind liest dann selbst und protokolliert einen erneuten Fehlschlag.
+        print(exc, file=sys.stderr, flush=True)
     try:
         return subprocess.run(
             [sys.executable, "-B", str(Path(__file__).resolve()), "lauf"]).returncode
@@ -111,24 +201,15 @@ def cmd_schleife(pause):
     """Jedes Ende laut vor Pause/Neustart; Strg+C beendet die Schleife."""
     if pause < 0:
         raise ValueError("Pause darf nicht negativ sein")
-    def protokollieren(ereignis, **felder):
-        # Dateisystem-Grenze: ein kaputtes Log darf den Wiederanlauf nicht
-        # beenden. Auch Start/Strg+C melden den Schreibfehler ohne Log-Retry.
-        try:
-            _protokoll(ereignis, **felder)
-        except OSError as exc:
-            print("%s: %s nicht geschrieben: %s" %
-                  (PROTOKOLL_NAME, ereignis, exc), file=sys.stderr, flush=True)
-
-    protokollieren("schleife_start")
+    _protokoll_laut("schleife_start")
     try:
         while True:
             exit_code = _starte_lauf()
             print("dauer_lauf_ende exit=%s" % exit_code, flush=True)
-            protokollieren("dauer_lauf_ende", exit=exit_code)
+            _protokoll_laut("dauer_lauf_ende", exit=exit_code)
             _warte(pause)
     except KeyboardInterrupt:
-        protokollieren("schleife_ende")
+        _protokoll_laut("schleife_ende")
         return 0
 
 
@@ -354,15 +435,60 @@ def _stempeln(abfrager):
 def lauf_takte(abfrager, *, uhr=None, schlaf=None):
     """Ein Faden: sofort stempeln, abrufen, volle Pause mit Stempel-Scheiben.
 
+    Kehrt nach einem vollstaendigen Takt zurueck, wenn sich der Stand von scripts/
+    geaendert hat und die Startprobe gelingt (`schleife` startet neu). Kaputter Stand
+    oder unklare Probe: weiterlaufen, eine Zeile je Stand, nach PROBE_WIEDERHOLEN_S
+    erneut. Unlesbarer Stand: kein Ende, eine Zeile. War schon der Ausgangsstand
+    unlesbar, gilt der erste lesbare als neu (geladener Code unbekannt); der neue Lauf
+    liest beim Start wieder einen Ausgangsstand, daher keine Dauerschleife.
     Uhr/Schlaf standardmaessig monotonic/sleep (zur Laufzeit fuer Test-Naehte).
     Ueberfaelliges einmal schreiben, nie nachholen. Keine Stempel in takt().
     """
     uhr = time.monotonic if uhr is None else uhr
     schlaf = time.sleep if schlaf is None else schlaf
+    unlesbar_gemeldet = False
+    wartend, naechste_probe = None, 0  # Zuletzt nicht uebernommener Stand, Wiederholzeit.
+    gemeldet = set()  # (Ereignis, Stand): je Stand nur eine Zeile.
+
+    def stand_oder_nichts():
+        nonlocal unlesbar_gemeldet
+        try:
+            return _stand_lesen()
+        except hz.HerzschlagFehler as exc:
+            if not unlesbar_gemeldet:
+                _protokoll_laut("dauer_stand_unlesbar", grund=str(exc))
+                unlesbar_gemeldet = True
+            return None
+
+    stand = os.environ.get(STAND_ENV) or stand_oder_nichts()
     _stempeln(abfrager)
     naechster_stempel = uhr() + STEMPEL_TAKT_S
     while True:
         abfrager.takt()
+        neu = stand_oder_nichts()
+        if neu not in (None, stand) and (neu != wartend or uhr() >= naechste_probe):
+            ereignis = None
+            try:
+                grund = _startprobe()
+            except hz.HerzschlagFehler as exc:
+                ereignis, grund = "dauer_probe_unklar", str(exc)
+            else:
+                # Zog waehrend der Probe ein Nachzug, gilt ihr Ergebnis fuer keinen Stand.
+                if stand_oder_nichts() == neu:
+                    if not grund:
+                        _protokoll_laut(
+                            "dauer_code_neu", alt=stand, neu=neu,
+                            grund="neuer Stand, starte neu" if stand is not None
+                            else "Ausgangsstand unbekannt, starte neu")
+                        return
+                    ereignis = "dauer_code_kaputt"
+            if ereignis:
+                wartend, naechste_probe = neu, uhr() + PROBE_WIEDERHOLEN_S
+                if (ereignis, neu) not in gemeldet:
+                    gemeldet.add((ereignis, neu))
+                    _protokoll_laut(ereignis, grund=grund, stand=neu)
+                    print("Neuer Stand nicht uebernommen (%s), alter laeuft weiter: %s"
+                          % (ereignis, grund), file=sys.stderr, flush=True)
         pause_bis = uhr() + ABFRAGE_TAKT_S
         while True:
             jetzt = uhr()
@@ -487,8 +613,10 @@ def main(argv=None):
         if args.abgeschaltet_am:
             seit = _zeit(args.abgeschaltet_am) - UMSCHALT_PUFFER_S
             since = datetime.datetime.fromtimestamp(seit, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+        spaete_module_laden()
         abfrager = Abfrager(since=since)
         lauf_takte(abfrager)
+        return 0
     except KeyboardInterrupt:
         return 0
     except (hz.HerzschlagFehler, OSError, ValueError) as exc:

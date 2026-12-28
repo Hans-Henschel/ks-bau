@@ -145,6 +145,9 @@ def test_schleife_kind_ist_lauf_in_derselben_konsole(monkeypatch):
         aufrufe.append((befehl, kwargs))
         return SimpleNamespace(returncode=3)
     monkeypatch.setattr(hd.subprocess, "run", start)
+    # #5840: Der Stand kommt aus git (eigene Tests in ..._neustart.py) und geht per env mit.
+    monkeypatch.setattr(hd, "_stand_lesen", lambda: "stand-1")
+    monkeypatch.setenv(hd.STAND_ENV, "vorher")  # Rueckbau des von _starte_lauf gesetzten Werts.
     assert hd._starte_lauf() == 3
     assert aufrufe == [([hd.sys.executable, "-B", str(Path(hd.__file__).resolve()), "lauf"], {})]
     def fehler(*args, **kwargs):
