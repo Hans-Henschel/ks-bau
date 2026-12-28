@@ -20,6 +20,24 @@ Dieses Skript baut KEINEN Pruefer nach: es rechnet nur den Bereich aus `PRE_COMM
   gitleaks      gitleaks git --redact --log-opts=<Basis>..<Kopf> .
   testliste     Testlisten-Vergleich (E14): nur wenn der PR Tests entfernt/umbenennt, sonst "uebersprungen"
   kerntest      pytest <KERNTEST> -q -p no:cacheprovider      (nur wenn AGENTS.md im Bereich geaendert ist)
+  bestand       Benutzerpfade/UTF-8 nur auf A/C/M/R im Bereich; danach ein serieller pytest-Lauf, -m bestand
+
+Bestands-Tests (#5578): Wert | Quelle | Folge:
+  Hook 22,06 s, ganze Reihe 52,85 s | gemessen in kalter-stern (22 markierte Tests), Lauf 51706816060
+  auf eigenem Runner bei 58 % Last | ks-bau (11 Tests, 2026-12-28 lokal): Hook 16,8 s mit Start, davon
+  pytest 9,6 s; ganze Reihe nicht gemessen. Grenze 60 s (Hans 2026-11-24, vortest_zeiten.GRENZE_S); ein
+  neuer Bestands-Test muss das einhalten. Seriell, ein Prozess, kein -n; kein Laufzeit-Tor.
+  In ks-bau ruft noch kein Ablauf die Vortest-Reihe auf (ks-vortest.yml fehlt hier); der Hook wirkt erst,
+  wenn sie angeschlossen ist. Von Hand: PRE_COMMIT_FROM_REF und PRE_COMMIT_TO_REF setzen, dann
+  `python -X utf8 scripts/vortest_hook.py bestand`.
+  Die zwei dateiweisen Suchen pruefen nur geaenderte/neue/umbenannte Dateien, keine zweite Suchlogik;
+  danach immer -m bestand. Unveraenderte Altlasten und neue Regeln der Suchfunktionen prueft weiter
+  die volle Warteschlange.
+  --durations=15 | Bau-Auftrag #5578 | die 15 teuersten Testphasen sichtbar, keine Auswahlgrenze.
+  Textsuche mark.bestand statt Collect der ganzen Reihe | Messung #5578 in kalter-stern: Collect rund 48 s | nur markierte
+  Dateien aus testgate_klassen.bau_auswahl sammeln (Datei-Quarantaene gilt auch hier); die Auswahl
+  liest nur Listen und Dateinamen, keine Testinhalte. Keine Datei oder pytest Exit 5 ist HookFehler,
+  nie stilles Gruen.
 
 Testlisten-Vergleich (GL-5 E14, Hans 2026-11-25 "ja"): Vorfilter `ci_testliste_vergleich.testliste_verdacht` (dieselbe
   Regel wie `ticket_sitzung._testliste_verdacht`: Status D/R unter tests/ oder entfernte Zeile `def test_`); ohne Verdacht
@@ -37,7 +55,7 @@ Kern-Test (Hans 2026-11-25, Chat #2683: "Wenn die agents.md geaendert wird, dann
   Ausloeser 25 von 346 PRs (7,2 %) | Auswertung der PRs, in denen AGENTS.md geaendert wurde | nur dann kostet der Schritt Zeit;
     der Hook hat `files` (Dateiname AGENTS.md) ohne `always_run`, pre-commit ueberspringt ihn sonst ("Skipped")
   Beleg | Anlass #789/U5-7 (AGENTS.md-Aenderung fuehrte ohne Kern-Test zu roten Laeufen) | die Ausnahme zur Regel
-    "keine Testdatei in der Pruefreihe" gilt nur fuer genau diese eine Datei
+    "keine Testdatei in der Pruefreihe" gilt fuer diese Datei; #5578 nimmt schnelle Bestands-Tests zusaetzlich auf
   Pfad | `scripts/testgate_klassen.py` KERNTEST (nicht doppelt hartkodiert) | Umbenennung dort wirkt hier mit
 
 Umgebung (Wert | Quelle | Folge):
@@ -81,9 +99,9 @@ class HookFehler(Exception):
     """Aufruf oder Umgebung unbrauchbar: Exit 1, nie ein stilles Gruen."""
 
 
-def _lauf(befehl):
+def _lauf(befehl, repo=REPO):
     """Ein Kindprozess ohne Fenster; Ausgabe wird durchgereicht, Rueckgabe = Exit-Code."""
-    p = subprocess.run(befehl, cwd=str(REPO), stdin=subprocess.DEVNULL, capture_output=True,
+    p = subprocess.run(befehl, cwd=str(repo), stdin=subprocess.DEVNULL, capture_output=True,
                        text=True, encoding="utf-8", errors="replace", **verborgen_kwargs())
     if p.stdout:
         sys.stdout.write(p.stdout)
@@ -129,15 +147,28 @@ def index_pruefen(kopf, basis):
             "und TO_REF als SHA %s uebergeben." % (basis, kopf_sha, head, basis, kopf_sha))
 
 
-def geaenderte_papiere(basis, kopf):
-    """(Baupläne, Papiere unter docs/) der Aenderungen basis..kopf; Auswahl wie `ticket_sitzung._papier_pruefen`
-    (nur A/C/M/R, inhaltsgleiche Verschiebung R100 ausgenommen; Plan-Klassifikation `papier_pfade`)."""
-    import papier_pfade
-    rc, aus, fehler = _git("-c", "core.quotePath=false", "diff", "--name-status", "--find-renames=100%",
-                           "--diff-filter=ACMR", "%s..%s" % (basis, kopf))
+def geaenderte_dateien(basis, kopf):
+    """(Status, neuer Pfad) fuer A/C/M/R im vorhandenen Bereich; Git-Fehler sind laut."""
+    rc, aus, fehler = _git("--no-optional-locks", "-c", "core.quotePath=false", "diff", "--name-status", "-z",
+                           "--find-renames=100%", "--diff-filter=ACMR", "%s..%s" % (basis, kopf))
     if rc != 0:
         raise HookFehler("Diff %s..%s nicht lesbar: %s" % (basis, kopf, fehler))
-    angefasst = [z.split("\t")[-1] for z in aus.splitlines() if z and not z.split("\t", 1)[0].startswith("R")]
+    felder = iter(aus.split("\0"))
+    dateien = []
+    for status in felder:
+        if not status:
+            continue
+        pfad = next(felder)
+        if status[0] in "CR":
+            pfad = next(felder)
+        dateien.append((status, pfad))
+    return dateien
+
+
+def geaenderte_papiere(basis, kopf):
+    """(Baupläne, Papiere unter docs/) fuer A/C/M/R; inhaltsgleiche Verschiebung R100 ausgenommen."""
+    import papier_pfade
+    angefasst = [pfad for status, pfad in geaenderte_dateien(basis, kopf) if not status.startswith("R")]
     md = [z for z in angefasst if z.lower().endswith(".md")]
     plaene = [f for f in md if papier_pfade.ist_papier_bauplan(f.replace("\\", "/"))]
     docs = [f for f in md if f.startswith("docs/")]
@@ -152,6 +183,34 @@ def kerntest():
     """Kern-Test bei geaenderter AGENTS.md (Hans 2026-11-25); der Pfad kommt aus `testgate_klassen.KERNTEST`."""
     import testgate_klassen
     return _py("-m", "pytest", testgate_klassen.KERNTEST, "-q", "-p", "no:cacheprovider")
+
+
+def bestand(repo=REPO):
+    """Dateiweise Suchen nur auf Aenderungen, danach immer die markierten Tests (#5578)."""
+    import testgate_klassen
+    import worker_neuerungen
+
+    repo = Path(repo)
+    _von, kopf, basis = bereich()
+    geaendert = [pfad for _status, pfad in geaenderte_dateien(basis, kopf)]
+    funde = testgate_klassen.finde_benutzerpfade(repo, dateien=geaendert)
+    funde.extend("%s: nicht UTF-8" % p for p in worker_neuerungen.nicht_utf8_dateien(repo, dateien=geaendert))
+    for fund in funde:
+        print(fund)
+    try:
+        dateien = [pfad for pfad in testgate_klassen.bau_auswahl(repo)
+                   if "mark.bestand" in (repo / pfad).read_text(encoding="utf-8-sig")]
+    except testgate_klassen.ListenFehler as exc:
+        raise HookFehler("Bestands-Auswahl nicht bildbar: %s" % exc) from exc
+    except (OSError, UnicodeError) as exc:
+        raise HookFehler("Bestands-Auswahl nicht lesbar: %s" % exc) from exc
+    if not dateien:
+        raise HookFehler("keine Testdatei mit mark.bestand gefunden")
+    rc = _lauf([sys.executable, "-X", "utf8", "-m", "pytest", *dateien, "-m", "bestand", "-q",
+                "-p", "no:cacheprovider", "--durations=15"], repo=repo)
+    if rc == 5:
+        raise HookFehler("keine Bestands-Tests ausgewaehlt (pytest Exit 5); mark.bestand pruefen")
+    return rc or int(bool(funde))
 
 
 def testliste_vergleich(basis, kopf, repo=REPO):
@@ -234,6 +293,8 @@ def pruefe(name):
         return _py("integrity_check.py", "--check")
     if name == "kerntest":
         return kerntest()
+    if name == "bestand":
+        return bestand()
     von, kopf, basis = bereich()
     if name in INDEX_PRUEFUNGEN:
         index_pruefen(kopf, basis)
@@ -272,7 +333,7 @@ def pruefe(name):
 
 
 PRUEFUNGEN = ("secret", "schrumpf", "fenster", "testlisten", "schwer", "integritaet",
-              "docwacht", "papier-check", "befund-schutz", "gitleaks", "kerntest", "testliste")
+              "docwacht", "papier-check", "befund-schutz", "gitleaks", "kerntest", "testliste", "bestand")
 
 
 def main(argv=None):

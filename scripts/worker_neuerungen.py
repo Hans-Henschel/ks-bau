@@ -906,22 +906,53 @@ def _dateien_unter(root, ordner, nur_suffixe=None):
     return gefunden
 
 
+BESTANDS_ORDNER = ("scripts", "tests", ".claude", "regeln", "docs", ".github/workflows", ".github/actions")
+
+
+def _ist_bestandsdatei(root, p):
+    """Eine Regel fuer Vollbestand und vorgegebene repo-relative Dateien; kein Baum-Lauf."""
+    if not p.is_relative_to(root):
+        return False
+    rel = p.relative_to(root).as_posix()
+    gehoert_dazu = (rel in {"opencode.json", "AGENTS.md"}
+                   or rel.startswith(tuple(o + "/" for o in BESTANDS_ORDNER))
+                   or (rel.startswith(tuple(o + "/" for o in CONFIG_ORDNER)) and p.suffix.lower() in CONFIG_SUFFIXE))
+    return (gehoert_dazu and p.is_file() and p.resolve().is_relative_to(root)
+            and wurzeln.ARCHIV_ORDNER not in rel.split("/")[:-1]
+            and not rel.startswith(AUSGENOMMENE_ORTE)
+            and not {"node_modules", "__pycache__", ".git", ".."}.intersection(p.relative_to(root).parts[:-1])
+            and "__pycache__" not in p.parts
+            and p.suffix.lower() in {".py", ".md", ".json", ".js", ".ts", ".yml", ".yaml", ".txt", ".toml",
+                                     ".sh", ".ps1"})
+
+
+def _bestandsdateien(root, dateien=None):
+    """Gemeinsame Dateiauswahl; mit Vorgabe ohne vollstaendigen Baum-Lauf (#5578)."""
+    root = Path(root).resolve()
+    if dateien is None:
+        files = {root / "opencode.json", root / "AGENTS.md"}
+        for directory in BESTANDS_ORDNER:
+            files.update(_dateien_unter(root, directory))
+        for directory in CONFIG_ORDNER:              # E6b: nur Konfig-Formate, kein Markdown
+            files.update(_dateien_unter(root, directory, CONFIG_SUFFIXE))
+    else:
+        files = {root / p for p in dateien}
+    for p in sorted(files):
+        if _ist_bestandsdatei(root, p):
+            yield p
+
+
+def nicht_utf8_dateien(root, dateien=None):
+    """Dieselben Dateien wie _bestand_e4; optional nur die genannten repo-relativen Dateien."""
+    root = Path(root).resolve()
+    return [p.relative_to(root).as_posix() for p in _bestandsdateien(root, dateien) if _lese_utf8(p) is None]
+
+
 def _bestand_e4(root):
     root = Path(root).resolve()
-    files = {root / "opencode.json", root / "AGENTS.md"}
-    for directory in ("scripts", "tests", ".claude", "regeln", "docs", ".github/workflows", ".github/actions"):
-        files.update(_dateien_unter(root, directory))
-    for directory in CONFIG_ORDNER:              # E6b: nur Konfig-Formate, kein Markdown
-        files.update(_dateien_unter(root, directory, CONFIG_SUFFIXE))
     rows = _Bestand()
-    for p in sorted(files):
+    for p in _bestandsdateien(root):
         rel = p.relative_to(root).as_posix()
-        if (not p.is_file() or not p.resolve().is_relative_to(root)
-                or wurzeln.ARCHIV_ORDNER in rel.split("/")[:-1] or rel.startswith(AUSGENOMMENE_ORTE)
-                or "__pycache__" in p.parts
-                or p.suffix.lower() not in {".py", ".md", ".json", ".js", ".ts", ".yml", ".yaml", ".txt", ".toml",
-                                             ".sh", ".ps1"}):
-            continue
         inhalt = _lese_utf8(p)
         if inhalt is None:
             rows.nicht_utf8.append(rel)
