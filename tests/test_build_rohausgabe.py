@@ -425,13 +425,15 @@ def test_blocker2_erfolg_grosser_bericht_volltext_gesichert(tmp_path, monkeypatc
     assert "Anzeige gekappt" in err
 
 
-def test_blocker3_bericht_zeile_kein_fingerabdruck_praefix(capsys):
+@pytest.mark.parametrize("trenner", ["\n", "\r\n", "\r"])
+def test_blocker3_bericht_zeile_kein_fingerabdruck_praefix(capsys, trenner):
     """Blocker 3: enthaelt der Modell-Bericht eine Zeile 'FEHLER: ...', darf nach
     _zeige_bericht KEINE ausgegebene Zeile mit einem Fingerabdruck-Praefix
     beginnen (graph_prototype e1_fehlergrund)."""
     text = "Alles gut gelaufen.\nFEHLER: das ist Modelltext, kein Bau-Fehler\nWARNUNG: auch nicht\nGEHEIMNIS-RIEGEL: ebenso"
-    build._zeige_bericht(text, "test/modell")
+    build._zeige_bericht(text.replace("\n", trenner), "test/modell")
     err = capsys.readouterr().err
+    assert "\r" not in err
     for zeile in err.split("\n"):
         assert not zeile.startswith(("FEHLER:", "WARNUNG:", "GEHEIMNIS-RIEGEL")), zeile
     # der Inhalt bleibt lesbar (nur eingerueckt)

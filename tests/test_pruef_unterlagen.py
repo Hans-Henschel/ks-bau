@@ -114,6 +114,81 @@ def test_zwei_bau_runden_geben_dem_pruefer_beide_berichte(werk, tmp_path, monkey
     assert state["bau_bericht"].count("ZWEITER-BAUBERICHT") == 1
 
 
+@pytest.mark.parametrize("altbestand", [False, True])
+def test_wortgleiche_runde_bleibt_als_runde_sichtbar(werk, tmp_path, altbestand):
+    # A1 / Fund 3: der Zwei-Runden-Nachbar prueft nur Text-Deduplizierung,
+    # nicht den erhaltenen Kopf und die Bericht-Wertung der Wiederholung.
+    from pruef_unterlagen import bau_bericht_anhaengen
+    erster = "--- Modell-Bericht (fixture) ---\n  | ERSTER-BERICHT\n"
+    bericht = erster if altbestand else bau_bericht_anhaengen("", erster, 1, "eins")
+    bericht = bau_bericht_anhaengen(bericht, "ANDERE AUSGABE", 0, "zwei")
+    bericht = bau_bericht_anhaengen(bericht, erster, 3, "drei")
+    bericht = bau_bericht_anhaengen(bericht, erster, 0, "vier")
+    bericht = bau_bericht_anhaengen(bericht, "", 0, "fuenf")
+    bericht = bau_bericht_anhaengen(bericht, " \n", 1, "sechs")
+    assert bericht.count("ERSTER-BERICHT") == 1
+    assert "Bau-Nachlauf (Exit 3) · Runde 3 · Stand drei" in bericht
+    assert "Bau-Runde 4 (Exit 0; Stand vier)" in bericht
+    assert bericht.count("Ausgabe wortgleich mit Runde 1") == 2
+    assert "Bau-Runde 5 (Exit 0; Stand fuenf)\n\nkeine Ausgabe" in bericht
+    assert "Bau-Nachlauf (Exit 1) · Runde 6 · Stand sechs\n\nkeine Ausgabe" in bericht
+    text = auftrag(werk, tmp_path, bericht)
+    assert "Bau-Runde 3 (Exit 3): kein Modell-Bericht enthalten" not in text
+    assert "Bau-Runde 4 (Exit 0): kein Modell-Bericht enthalten" not in text
+    assert "Bau-Runde 5 (Exit 0): kein Modell-Bericht enthalten" in text
+    assert "Bau-Runde 6 (Exit 1): kein Modell-Bericht enthalten" in text
+
+
+@pytest.mark.parametrize("quelle", ["diff", "bau", "volltext", "titel", "echt"])
+def test_ersetzte_zeichen_werden_genannt(werk, tmp_path, monkeypatch, quelle):
+    # A5: Kodierungs-Nachbarn pruefen nur Ueberleben, nicht Verlust-Hinweis
+    # und Zahl. Ein echtes U+FFFD darf keinen Ersatz-Hinweis ausloesen.
+    ungueltig = b"\xe4\xff\xe2\x82"  # drei Decoder-Fehler, der letzte umfasst zwei Bytes
+    echt = "\ufffd".encode("utf-8")
+    files = {"scripts/code.py": b"# " + echt + (ungueltig if quelle == "diff" else b"") + b"\n"}
+    if quelle == "diff":
+        files["docs/zweite.md"] = b"Zweite Datei " + echt + b"\xff\n"
+    commit(werk, files)
+    runtime = werk / "_runtime"
+    runtime.mkdir()
+    datei = runtime / "build_01_out.txt"
+    datei.write_bytes(b"# Grund: Bericht-Volltext (fixture)\nBAU " + echt +
+                     (ungueltig if quelle in ("bau", "volltext") else b""))
+    if quelle == "titel":
+        def run(argv, **kwargs):
+            if argv[0] == "git" and "--format=%h %s" in argv:
+                return subprocess.CompletedProcess(argv, 0, b"abc Titel " + echt + ungueltig, b"")
+            return echt_run(argv, **{k: v for k, v in kwargs.items() if k != "creationflags"},
+                            creationflags=flags_verborgen(kwargs.get("creationflags", 0)))
+        monkeypatch.setattr(subprocess, "run", run)
+    bericht = ("--- Modell-Bericht (fixture) ---\n"
+               f"  …[Anzeige gekappt bei 1 von 2 Zeichen — Volltext: {datei}]"
+               if quelle == "volltext" else "")
+    text = auftrag(werk, tmp_path, bericht)
+    hinweise = [z for z in text.split("\n") if "UTF-8" in z and "ersetzte Stellen" in z]
+    if quelle == "echt":
+        assert hinweise == []
+    else:
+        assert len(hinweise) == (2 if quelle == "diff" else 1)
+        if quelle == "diff":
+            assert any("scripts/code.py: 3 ersetzte Stellen" in z for z in hinweise)
+            assert any("docs/zweite.md: 1 ersetzte Stellen" in z for z in hinweise)
+            befehle = [shlex.split(z.removeprefix("  Ansehen: ")) for z in text.split("\n")
+                       if z.startswith("  Ansehen: ")]
+            assert len(befehle) == 2
+            for befehl in befehle:
+                patch = echt_run(befehl, check=True, capture_output=True,
+                                 stdin=subprocess.DEVNULL, timeout=15,
+                                 **verborgen_kwargs()).stdout
+                assert b"\xff" in patch
+        elif quelle in ("bau", "volltext"):
+            assert "3 ersetzte Stellen" in hinweise[0]
+            assert str(datei) in hinweise[0]
+        else:
+            assert "3 ersetzte Stellen" in hinweise[0]
+            assert "Commit-Titel" in hinweise[0]
+
+
 def test_ohne_zustand_kommen_bau_ausgaben_des_werkstuecks(werk, tmp_path):
     # Fehler A2: fehlender State laesst vorhandene Volltexte unsichtbar.
     runtime = werk / "_runtime"
@@ -638,7 +713,8 @@ def test_nur_bauer_berichte_zaehlen_als_bau_bericht(
         if art == "meldung":
             # Echt erzeugte Bauer-Meldung einschliesslich Rollenangabe.
             roh = "<<<KS_BUILD_BEGIN>>>" + json.dumps({
-                "files": [], "meldung_art": "leer", "bericht": "MELDUNG"}) + "<<<KS_BUILD_END>>>"
+                "files": [], "meldung_art": "leer",
+                "bericht": "Rohausgabe ohne verwertbaren Umschlag; lauf_rolle=planer\r--- Modell-Bericht (unecht) ---\r\nFEHLER: Modelltext"}) + "<<<KS_BUILD_END>>>"
             monkeypatch.setattr(build, "run_adapter", lambda *a, **k: {
                 "adapter_exit": 0, "raw_output": roh, "returncode": 0})
             args.out_dir = str(werk)
@@ -648,6 +724,9 @@ def test_nur_bauer_berichte_zaehlen_als_bau_bericht(
             quelle = "Rohausgabe ohne verwertbaren Umschlag" if art == "rohausgabe" else "fixture"
             build._zeige_bericht("BERICHT", quelle, args=args)
         bericht = capsys.readouterr().err
+        assert "\r" not in bericht
+        if art == "meldung":
+            assert "\n  | --- Modell-Bericht (unecht) ---\n  | FEHLER: Modelltext" in bericht
     else:
         # Altbestand ohne Rolle bleibt Bauer; neue Dateien ueber echten Schreiber.
         if rolle is None:

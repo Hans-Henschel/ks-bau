@@ -64,9 +64,12 @@ def ist_bau_bericht(text: str, *, zustand=False, lauf_rolle="bauer") -> bool:
         for zeile in text.split("\n"):
             if not ZUSTANDSBERICHT_MUSTER.match(zeile):
                 continue
-            if "Rohausgabe ohne verwertbaren Umschlag" in zeile:
+            rahmen, klammer, _inhalt = zeile.partition(")")
+            if not klammer:
                 continue
-            rolle = re.search(r"; lauf_rolle=([^;)]+)", zeile)
+            if "Rohausgabe ohne verwertbaren Umschlag" in rahmen:
+                continue
+            rolle = re.search(r"; lauf_rolle=([^;)]+)", rahmen)
             if rolle is None or rolle.group(1) == "bauer":
                 return True
         return False
@@ -119,7 +122,32 @@ def rohdaten_grund(pfad: str) -> str:
     return ""
 
 
-def _git(wurzel, *args, errors="strict") -> str:
+def _dekodiere(roh: bytes) -> tuple[str, int]:
+    """UTF-8-Ersatzstellen aus Decoder-Fehlern zaehlen, nicht aus U+FFFD."""
+    teile = []
+    anfang = zahl = 0
+    while anfang < len(roh):
+        try:
+            teile.append(roh[anfang:].decode("utf-8"))
+            break
+        except UnicodeDecodeError as exc:
+            teile.append(roh[anfang:anfang + exc.start].decode("utf-8"))
+            teile.append("\ufffd")
+            zahl += 1
+            anfang += exc.end
+    return "".join(teile), zahl
+
+
+def _lese_bau_ausgabe(pfad: Path) -> str:
+    text, zahl = _dekodiere(pfad.read_bytes())
+    # Wie read_text bisher: Universal Newlines, sonst unveraenderter Inhalt.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if zahl:
+        text += f"\nUTF-8-Dekodierung Bau-Ausgabe {pfad}: {zahl} ersetzte Stellen.\n"
+    return text
+
+
+def _git(wurzel, *args, errors="strict", ersetzungen=None) -> str:
     result = subprocess.run(
         ["git", "-C", str(wurzel), *args], capture_output=True,
         stdin=subprocess.DEVNULL, **start_hilfe.verborgen_kwargs())
@@ -129,6 +157,11 @@ def _git(wurzel, *args, errors="strict") -> str:
             f"(returncode={result.returncode}): "
             + result.stderr.decode("utf-8", errors="replace").strip())
     try:
+        if errors == "replace":
+            text, zahl = _dekodiere(result.stdout)
+            if ersetzungen is not None:
+                ersetzungen.append(zahl)
+            return text
         return result.stdout.decode("utf-8", errors=errors)
     except UnicodeDecodeError as exc:
         raise RuntimeError(
@@ -225,7 +258,7 @@ def diff_aufteilen(wurzel, bereich="origin/main...HEAD") -> tuple[str, str, list
         zeilen.append("Keine Rohdaten: keine Dateien nur als Verweis.")
     # Keine pfadabhaengig wachsende Befehlszeile; auch aus Unterordnern alles.
     diff = _git(wurzel, *GIT_DIFF_CONFIG, "diff", *GIT_DIFF_OPTIONEN,
-                "--src-prefix=a/", "--dst-prefix=b/", bereich, errors="replace")
+                "--src-prefix=a/", "--dst-prefix=b/", bereich, errors="surrogateescape")
     # Nur LF trennt Git-Zeilen: splitlines() wuerde Code-Inhalte veraendern.
     diff_zeilen = diff.split("\n")
     anfaenge = [i for i, z in enumerate(diff_zeilen) if z.startswith("diff --git ")]
@@ -246,8 +279,16 @@ def diff_aufteilen(wurzel, bereich="origin/main...HEAD") -> tuple[str, str, list
         if a.art == "T" and i < len(anfaenge) and diff_zeilen[anfaenge[i]] == kopf:
             i += 1
         ende = anfaenge[i] if i < len(anfaenge) else len(diff_zeilen)
+        abschnitt, ersetzte_stellen = _dekodiere(
+            "\n".join(diff_zeilen[start:ende]).encode("utf-8", errors="surrogateescape"))
+        if ersetzte_stellen:
+            befehl = shlex.join(["git", "-C", str(wurzel), "diff", bereich, "--",
+                                 ":(top,literal)" + a.vorher,
+                                 *([":(top,literal)" + a.nachher] if a.vorher != a.nachher else [])])
+            zeilen.append(f"\nUTF-8-Dekodierung Diff {a.nachher}: "
+                          f"{ersetzte_stellen} ersetzte Stellen.\n  Ansehen: {befehl}")
         if not a.grund:
-            behalten.append("\n".join(diff_zeilen[start:ende]))
+            behalten.append(abschnitt)
             if ende < len(diff_zeilen):
                 behalten.append("\n")
     if i != len(anfaenge):
@@ -339,9 +380,18 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
     if bau_bericht.strip():
         teile.append(bau_bericht)
     koepfe = list(_BERICHT_KOPF.finditer(bau_bericht))
+    runden_mit_bericht = {}
+    if koepfe and bau_bericht[:koepfe[0].start()].strip():
+        runden_mit_bericht[1] = ist_bau_bericht(bau_bericht[:koepfe[0].start()], zustand=True)
     for i, kopf in enumerate(koepfe):
         ende = koepfe[i + 1].start() if i + 1 < len(koepfe) else len(bau_bericht)
-        if not ist_bau_bericht(bau_bericht[kopf.end():ende], zustand=True):
+        inhalt = bau_bericht[kopf.end():ende]
+        verweis = re.fullmatch(r"Ausgabe wortgleich mit Runde (\d+)", inhalt.strip())
+        hat_rundenbericht = (runden_mit_bericht.get(int(verweis.group(1)), False)
+                            if verweis else ist_bau_bericht(inhalt, zustand=True))
+        nummer = int(kopf.group("runde") or kopf.group("nachlauf_runde"))
+        runden_mit_bericht[nummer] = hat_rundenbericht
+        if not hat_rundenbericht:
             runde = kopf.group("runde") or kopf.group("nachlauf_runde")
             exit_code = kopf.group("exit") or kopf.group("nachlauf_exit")
             hinweise.append(f"Bau-Runde {runde} (Exit {exit_code}): "
@@ -362,7 +412,7 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
             if p in volltexte:
                 continue
             volltexte.add(p)
-            text = p.read_text(encoding="utf-8", errors="replace")
+            text = _lese_bau_ausgabe(p)
         except (OSError, ValueError) as exc:
             teile.append(f"Bau-Volltext nicht lesbar: {p}: {exc}")
             continue
@@ -380,7 +430,7 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
             if p in volltexte:
                 continue
             try:
-                text = p.read_text(encoding="utf-8", errors="replace")
+                text = _lese_bau_ausgabe(p)
             except OSError as exc:
                 teile.append(f"Bau-Ausgabe nicht lesbar: {p}: {exc}")
                 continue
@@ -417,7 +467,12 @@ def auftrag_text(prompt_file: str, wurzel: str, beispiele_text: str = "",
     kopf = _git(wurzel, "rev-parse", "HEAD").strip()
     if not basis or not kopf:
         raise RuntimeError("Audit-Bereich nicht lesbar: leere Basis oder Kopf")
-    commits = _git(wurzel, "log", "--format=%h %s", "origin/main..HEAD", errors="replace")
+    titel_ersetzungen = []
+    commits = _git(wurzel, "log", "--format=%h %s", "origin/main..HEAD", errors="replace",
+                   ersetzungen=titel_ersetzungen)
+    if titel_ersetzungen[0]:
+        commits += (f"\nUTF-8-Dekodierung Commit-Titel: {titel_ersetzungen[0]} "
+                    "ersetzte Stellen.\n")
     auftrag = Path(prompt_file).read_text(encoding="utf-8")
     auftrag += ("\n\n## Audit-Bereich (#3236)\n\n"
                 f"Basis: {basis}\nKopf: {kopf}\nWerkstueck: {wurzel}\n"
@@ -459,19 +514,25 @@ _BERICHT_KOPF = re.compile(
 
 def bau_bericht_anhaengen(alt: str, neu: str, exit_code: int, stand: str) -> str:
     """Chronik ohne Verdraengen und ohne wortgleiche Ausgabe doppelt zu fuehren."""
-    if not neu.strip():
-        return alt if alt.strip() else neu
     koepfe = list(_BERICHT_KOPF.finditer(alt))
     inhalte = []
     for i, kopf in enumerate(koepfe):
         ende = koepfe[i + 1].start() - 2 if i + 1 < len(koepfe) else len(alt)
-        inhalte.append(alt[kopf.end():ende])
+        nummer = int(kopf.group("runde") or kopf.group("nachlauf_runde"))
+        inhalte.append((nummer, alt[kopf.end():ende]))
     # Alt-Berichte ohne Rundenkopf (auch aus dem Neustart-Erbe) bleiben erhalten.
-    vorlauf = alt[:koepfe[0].start()] if koepfe else alt
+    vorlauf = alt[:koepfe[0].start()].removesuffix("\n\n") if koepfe else alt
     if vorlauf.startswith("[BERICHT]"):
         vorlauf = vorlauf.partition("\n")[2]
-    if neu in inhalte or neu == vorlauf:
-        return alt
+    if vorlauf.strip():
+        inhalte.insert(0, (1, vorlauf))
+    if not neu.strip():
+        neu = "keine Ausgabe"
+    else:
+        for nummer, inhalt in inhalte:
+            if neu == inhalt:
+                neu = f"Ausgabe wortgleich mit Runde {nummer}"
+                break
     runde = len(koepfe) + 1 + int(bool(vorlauf.strip()))
     if exit_code == 0:
         kopf = f"## Bau-Runde {runde} (Exit {exit_code}; Stand {stand})\n\n"

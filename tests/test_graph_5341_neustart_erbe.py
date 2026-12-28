@@ -167,10 +167,15 @@ def test_5341_nachlauf_ohne_dateien_verdraengt_bericht_nicht(welt, bericht_patch
         assert alt in bericht
         if ausgabe:
             assert bericht.index(alt) < bericht.index(f"## Bau-Nachlauf (Exit {rc})")
-            assert bericht.endswith(ausgabe + "\n")
+            # #5815 / Fund 3: der Graph wiederholt den Fehl-Nachlauf dreimal;
+            # Text nur einmal, jeder neue Kopf verweist auf die Textrunde.
+            assert bericht.count(ausgabe) == 1
+            assert f"## Bau-Nachlauf (Exit {rc}) · Runde 6 · Stand fixture-head" in bericht
+            assert bericht.endswith("Ausgabe wortgleich mit Runde 4")
         else:
-            assert bericht.endswith(alt + "\n")
-            assert "Bau-Nachlauf" not in bericht
+            # #5815 / Fund 3: auch leere Nachlaeufe bleiben mit Stand sichtbar.
+            assert "## Bau-Runde 2 (Exit 0; Stand fixture-head)" in bericht
+            assert bericht.endswith("keine Ausgabe")
 
 
 @pytest.mark.parametrize("antwort", ["go", "halt_verwerfen", "bindet"])

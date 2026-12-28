@@ -1159,6 +1159,7 @@ def _zeige_bericht(text, quelle, args=None, volltext_pfad=None, *, sicherungsver
         else:
             auszug = voll
         # Blocker 3: jede Inhaltszeile entschaerfen (kein Grund-Praefix am Anfang).
+        auszug = auszug.replace("\r\n", "\n").replace("\r", "\n")
         sicher = "\n".join("  | " + z for z in auszug.split("\n"))
         rolle = getattr(args, "lauf_rolle", "bauer") if args is not None else "bauer"
         rollen_text = "" if rolle == "bauer" else "; lauf_rolle=" + rolle
@@ -2484,7 +2485,8 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
             rollen_text = "" if rolle == "bauer" else "; lauf_rolle=" + rolle
             # Nur der Rahmen darf am Zeilenanfang stehen; Modell-Folgezeilen
             # wie _zeige_bericht einruecken (auch zitierte Volltext-Verweise).
-            sichere_meldung = "\n  | ".join(meldung.split("\n"))
+            anzeige_meldung = meldung.replace("\r\n", "\n").replace("\r", "\n")
+            sichere_meldung = "\n  | ".join(anzeige_meldung.split("\n"))
             sys.stderr.write("BAUER-MELDUNG (Exit 3, keine Dateien gemeldet%s): %s\n"
                              % (rollen_text, sichere_meldung))
             status, detail = _arbeitsbaum_hat_geschrieben(out_dir)
