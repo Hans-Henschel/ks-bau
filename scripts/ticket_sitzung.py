@@ -3932,27 +3932,35 @@ def _pr_landung(pr_nr, ordner=None):
 
 def _sitzungs_verbrauch(nr, ziel):
     """W-MW-1a: Steuer-Ticket auch nach Papier-/Werkstueck-Landung lesen."""
-    steuer = str(Path(ziel.steuer).resolve())
-    # Die Grundkopie ueberlebt den Ticket-Ordner; beide Pfade sind CWD-unabhaengig.
-    skript = Path(wurzeln.hauptordner_ort()).resolve() / "scripts/sitzungs_verbrauch.py"
-    nachholen = "python " + subprocess.list2cmdline(
-        [str(skript), str(nr), "--schreiben", "--steuer-ordner", steuer])
+    nachholen = None
     try:
         import cli_adapter
         if not cli_adapter._trace_an():
             return None
+        steuer = str(Path(ziel.steuer).resolve())
+        # Die Grundkopie ueberlebt den Ticket-Ordner; CWD-unabhaengig.
+        skript = Path(wurzeln.hauptordner_ort()).resolve() / "scripts/sitzungs_verbrauch.py"
+        nachholen = "python " + subprocess.list2cmdline(
+            [str(skript), str(nr), "--schreiben", "--steuer-ordner", steuer])
         befehl = [sys.executable, str(SKRIPTE / "sitzungs_verbrauch.py"),
                   str(nr), "--schreiben", "--steuer-ordner", steuer]
         # Eigener Prozess: _mit_trace darf die Umgebung der Landung nicht aendern.
         erg = subprocess.run(befehl, stdin=subprocess.DEVNULL, check=False,
                              **verborgen_kwargs())
-        if erg.returncode:
+        if erg.returncode == 3:  # sitzungs_verbrauch: nur unlesbare Zeilen uebrig
+            print("[landen] Sitzungs-Verbrauch: Zahl-Luecke durch unlesbare Zeilen; "
+                  "alles Lesbare geschrieben.", file=sys.stderr)
+        elif erg.returncode:
             print("[landen] Sitzungs-Verbrauch nicht vollstaendig geschrieben; "
                   "Nachholen: " + nachholen, file=sys.stderr)
         return None
     except Exception:  # Telemetrie-Grenze; keine Mitschrift-/Exception-Inhalte ausgeben
-        print("[landen] Sitzungs-Verbrauch nicht geschrieben; Nachholen: " + nachholen,
-              file=sys.stderr)
+        if nachholen is None:
+            print("[landen] Sitzungs-Verbrauch nicht geschrieben; "
+                  "Ordner/Pfade nicht bestimmbar.", file=sys.stderr)
+        else:
+            print("[landen] Sitzungs-Verbrauch nicht geschrieben; Nachholen: " + nachholen,
+                  file=sys.stderr)
         return None
 
 

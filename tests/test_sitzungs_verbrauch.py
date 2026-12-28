@@ -64,7 +64,7 @@ def sender(monkeypatch, tmp_path):
     monkeypatch.setattr(otel_collector, "_laufende_einstellung",
                         lambda: (config, config.stat().st_mtime + 1))
     monkeypatch.setattr(ca, "_traceparent", lambda: None)
-    monkeypatch.setattr(ca, "_faden_als_otel_kontext", lambda *a: False)
+    monkeypatch.setattr(ca, "_faden_als_otel_kontext", lambda *a: True)
     for name in ("_LETZTER_LAUF", "_TRACEPARENT", "_HUELLE_FADEN"):
         monkeypatch.setattr(ca, name, {})
     monkeypatch.setattr(lauf_kosten, "kontingent_stand", lambda *a, **k: "")
@@ -152,6 +152,162 @@ def generation_ausfall(monkeypatch):
     return original
 
 
+def test_ticket_bilanz_zaehlt_sitzungs_pakete_nicht_als_laeufe(monkeypatch):
+    """Fehler: Nachtrags-Pakete verdraengen echte Laeufe am Bilanz-Limit.
+    Nachbar: test_verlust_bericht_nimmt_sitzungs_huelle_nicht_als_beleg
+    prueft den Verlust-Bericht, nicht die gemeinsame Bilanz-Quelle.
+    Grenze: echte Vereinigung/Kuerzung, kein Backend-Ingest.
+    """
+    monkeypatch.setattr(sb, '_anfrage', lambda *a, **kw: {'data': [
+        {'id': 's1', 'name': sb.HUELLE_NAME, 'metadata': {'anlass': 'sitzung'}},
+        {'id': 's2', 'name': sb.HUELLE_NAME, 'metadata': {'anlass': 'sitzung'}},
+        {'id': 'b', 'name': sb.HUELLE_NAME, 'metadata': {'anlass': 'bau'}}]})
+    monkeypatch.setattr(sb, '_urteile_haengen', lambda laeufe: None)
+    laeufe, abgeschnitten = sb.laeufe_der_welle('ticket-5533', limit=2)
+    assert [lauf['id'] for lauf in laeufe] == ['b']
+    assert not abgeschnitten
+
+
+def test_wurzelfehler_nach_der_landung_bricht_nichts_ab(monkeypatch, capsys):
+    """Fehler: Pfadaufloesung vor Schutz bricht schon gelandeten Auftrag ab.
+    Nachbar: test_unlesbare_spur_schreibt_nichts_und_landen_laeuft_weiter
+    prueft Buchfehler, nicht die vorgeschaltete Ordnersuche.
+    Grenze: Telemetrie-Anschluss, kein echter Merge.
+    """
+    import ticket_sitzung as ts
+    aufrufe = []
+    def kaputt():
+        aufrufe.append(True)
+        raise OSError('erfundener Wurzelfehler')
+    monkeypatch.setattr(ts.wurzeln, 'hauptordner_ort', kaputt)
+    monkeypatch.setattr(ca, '_trace_an', lambda: False)
+    assert ts._sitzungs_verbrauch(5533, SimpleNamespace(steuer='.')) is None
+    assert aufrufe == []
+    monkeypatch.setattr(ca, '_trace_an', lambda: True)
+    assert ts._sitzungs_verbrauch(5533, SimpleNamespace(steuer='.')) is None
+    assert 'Sitzungs-Verbrauch' in capsys.readouterr().err
+
+
+def test_abbruch_nach_bestaetigten_gruppen_zaehlt_nicht_doppelt(welt, sender, monkeypatch):
+    """Fehler: zweite Gruppe bricht Prozess ab, erste Buchung geht verloren.
+    Nachbar: test_zweites_landen_schreibt_nur_den_zuwachs beendet jeden Lauf.
+    Grenze: simulierter Prozessabbruch, keine Platte nach Versand defekt.
+    """
+    import ablage_zustand as az
+    ziel, projects, projekt = welt
+    spur(projekt / 's.jsonl', zeile(ziel))
+    spur(projekt / 's' / 'subagents' / 'agent-x.jsonl', zeile(ziel, 'kind'))
+    original = ca._mit_trace
+    def abbrechen(fn, args):
+        if args.lauf_rolle == 'helfer':
+            assert az.lies(sv._zaehlbuch_name(5533)) == {'m1': True}
+            raise KeyboardInterrupt()
+        return original(fn, args)
+    monkeypatch.setattr(ca, '_mit_trace', abbrechen)
+    with pytest.raises(KeyboardInterrupt):
+        sv.schreiben(5533, ziel, projects=projects)
+    monkeypatch.setattr(ca, '_mit_trace', original)
+    assert sv.schreiben(5533, ziel, projects=projects)['geschrieben'] == 1
+    assert len(sender[1]) == 2
+
+
+def test_generation_ohne_huellen_faden_wird_nicht_gebucht(welt, sender, monkeypatch):
+    """Fehler: verwaiste Generation bestaetigt Verbrauch ohne Huellen-Faden.
+    Nachbar: test_gescheiterte_huelle_wird_nicht_als_gezaehlt_gebucht
+    prueft SDK-Fehler, nicht fehlenden Kontext.
+    Grenze: SDK/OTel-Naht, keine echte Zustellung.
+    """
+    import ablage_zustand as az
+    ziel, projects, projekt = welt
+    spur(projekt / 's.jsonl', zeile(ziel))
+    monkeypatch.setattr(ca, '_faden_als_otel_kontext', lambda *a: False)
+    e = sv.schreiben(5533, ziel, projects=projects)
+    assert e['geschrieben'] == 0 and e['offen'] == [['m1']]
+    assert sender[1] == []
+    assert ca._LETZTER_LAUF['verbrauch_quelle'] == 'export_fehler'
+    assert az.lies(sv._zaehlbuch_name(5533)) == {}
+
+
+def test_nur_unlesbare_zeilen_nennen_keinen_nachhol_befehl(welt, sender, lande_sender, monkeypatch, capsys):
+    """Fehler: endloser Nachhol-Befehl fuer bereits erledigten lesbaren Bestand.
+    Nachbar: test_schreiben_gibt_nur_zaehler_und_den_nachhol_befehl_aus
+    prueft offene Gruppen, nicht allein unlesbare Zeilen.
+    Grenze: echter CLI-/Lande-Anschluss, keine echte Landung.
+    """
+    import ticket_sitzung as ts
+    ziel, projects, projekt = welt
+    monkeypatch.setenv('KS_CLAUDE_PROJECTS_DIR', str(projects))
+    z = zeile(ziel)
+    del z['cwd']
+    spur(projekt / 's.jsonl', z)
+    spur(projekt / 'lesbar.jsonl', zeile(ziel, 'lesbar'))
+    argv = ['5533', '--schreiben', '--steuer-ordner', str(ziel)]
+    assert sv.main(argv) == 3
+    assert len(sender[1]) == 1
+    assert ts._sitzungs_verbrauch(5533, SimpleNamespace(steuer=ziel)) is None
+    assert len(sender[1]) == 1
+    aus = capsys.readouterr()
+    assert 'Nachholen:' not in aus.err and 'Zahl-Luecke' in aus.err
+
+
+def test_standardordner_ist_das_arbeitsordner_dach(welt, sender, monkeypatch, capsys):
+    """Fehler: Aufruf aus Grundkopie sucht ein Ticket neben deren Eltern.
+    Nachbar: test_spuren_aus_und_cli_zeigt_nur setzt allein __file__ im Ticket.
+    Grenze: echte Pfadwahl/Lesen, keine Mitschriften ausserhalb Wegwerf-Ort.
+    """
+    import wurzeln
+    ziel, projects, projekt = welt
+    monkeypatch.setenv('KS_CLAUDE_PROJECTS_DIR', str(projects))
+    monkeypatch.setattr(wurzeln, 'systemorte', lambda: SimpleNamespace(arbeitsordner_dach=ziel.parent))
+    monkeypatch.setattr(sv, '__file__', str(ziel.parent.parent / 'haupt' / 'scripts' / 'sitzungs_verbrauch.py'))
+    spur(projekt / 's.jsonl', zeile(ziel))
+    assert sv.main(['5533']) == 0
+    assert json.loads(capsys.readouterr().out)['gruppen'][0]['nachrichten'] == 1
+
+
+def test_buchfehler_stoppt_vor_der_naechsten_gruppe(welt, sender, monkeypatch):
+    """Fehler: nach bestaetigtem Versand ohne Buchung weitere Gruppen senden.
+    Nachbar: test_abbruch_nach_bestaetigten_gruppen_zaehlt_nicht_doppelt
+    hat erfolgreiche Checkpoints, nicht versagendes os.replace.
+    Grenze: echter atomarer Buchweg, keine reale kaputte Platte.
+    """
+    import ablage_zustand as az
+    ziel, projects, projekt = welt
+    spur(projekt / 's.jsonl', zeile(ziel))
+    spur(projekt / 's' / 'subagents' / 'agent-x.jsonl', zeile(ziel, 'kind'))
+    def kaputt(*a):
+        raise OSError('erfundener Buchfehler')
+    with monkeypatch.context() as m:
+        m.setattr(az.os, 'replace', kaputt)
+        assert sv.schreiben(5533, ziel, projects=projects) is None
+    assert len(sender[1]) == 1
+    assert az.lies(sv._zaehlbuch_name(5533)) == {}
+    assert sv.schreiben(5533, ziel, projects=projects)['geschrieben'] == 2
+
+
+def test_fehlendes_yaml_ist_keine_aktive_einstellung(monkeypatch):
+    """Fehler: optionale Dienst-Probe wirft bei fehlendem PyYAML.
+    Nachbar: test_dienst_mit_alter_einstellung_schreibt_nichts hat PyYAML.
+    Grenze: echte Importgrenze, keine Paket-Deinstallation.
+    """
+    import otel_collector as oc
+    monkeypatch.setitem(sys.modules, 'yaml', None)
+    assert oc.schritt_aktiv('transform/sitzungs_usage') is False
+
+
+def test_sitzung_ist_auf_der_adapter_cli_nicht_waehlbar(capsys):
+    """Fehler: internen Sitzungs-Sonderweg ueber oeffentliche CLI ausloesen.
+    Nachbar: test_huelle_traegt_rolle_ticket_und_nutzung_mit_1h_cache
+    prueft den erlaubten internen Wert, nicht den CLI-Ausschluss.
+    Grenze: echter Parser, kein Adapter-Prozess/Modell.
+    """
+    with pytest.raises(SystemExit) as exc:
+        ca.main(['run', '--cli', 'claude', '--anlass', 'sitzung'])
+    assert exc.value.code == 2
+    assert "invalid choice: 'sitzung'" in capsys.readouterr().err
+    assert 'sitzung' in ca.TRACE_ANLAESSE
+
+
 def test_listenpreis_je_nachricht_trifft_die_haiku_stufe(welt, sender):
     """Fehler: Summen-Stufe verteuert kleine Nachrichten; keine Server-Anzeige.
     Naechster: test_haiku_wird_je_anfrage_in_die_richtige_preisstufe_gelegt
@@ -174,8 +330,11 @@ def test_listenpreis_je_nachricht_trifft_die_haiku_stufe(welt, sender):
     assert kosten['total'] == pytest.approx(erwartet)
     config = yaml.safe_load((Path(__file__).resolve().parents[1] / 'config/otel_collector.yaml').read_text(encoding='utf-8'))
     regel = config['processors']['transform/sitzungs_usage']['trace_statements'][1]
-    assert 'langfuse.observation.cost_details' in regel
-    assert 'span.name == "cli_adapter.verbrauch"' in regel and '== "sitzung"' in regel
+    assert regel == ('set(span.attributes["langfuse.observation.cost_details"], '
+        'span.attributes["langsmith.metadata.ks_sitzungs_kosten"]) '
+        'where span.name == "cli_adapter.verbrauch" and '
+        'span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "sitzung" and '
+        'span.attributes["langsmith.metadata.ks_sitzungs_kosten"] != nil')
 
 
 def test_ein_paket_je_rolle_modell_und_tag_mit_startzeit(welt, sender):
@@ -668,8 +827,11 @@ def test_huelle_traegt_rolle_ticket_und_nutzung_mit_1h_cache(welt, sender):
                      "cache_creation_input_tokens": 5, "input_cache_creation_1h": 13}
     config = yaml.safe_load((Path(__file__).resolve().parents[1] / "config/otel_collector.yaml").read_text(encoding="utf-8"))
     regel = config["processors"]["transform/sitzungs_usage"]["trace_statements"][0]
-    assert 'span.name == "cli_adapter.verbrauch"' in regel
-    assert '== "sitzung"' in regel and 'langfuse.observation.usage_details' in regel
+    assert regel == ('set(span.attributes["langfuse.observation.usage_details"], '
+        'span.attributes["langsmith.metadata.ks_sitzungs_usage"]) '
+        'where span.name == "cli_adapter.verbrauch" and '
+        'span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "sitzung" and '
+        'span.attributes["langsmith.metadata.ks_sitzungs_usage"] != nil')
     assert "transform/sitzungs_usage" in config["service"]["pipelines"]["traces/langfuse"]["processors"]
 
 
@@ -917,7 +1079,8 @@ def test_spuren_aus_und_cli_zeigt_nur(welt, sender, monkeypatch, capsys):
     ziel, projects, projekt = welt
     spur(projekt / "s.jsonl", zeile(ziel))
     monkeypatch.setenv("KS_CLAUDE_PROJECTS_DIR", str(projects))
-    monkeypatch.setattr(sv, "__file__", str(ziel / "scripts" / "sitzungs_verbrauch.py"))
+    import wurzeln
+    monkeypatch.setattr(wurzeln, 'systemorte', lambda: SimpleNamespace(arbeitsordner_dach=ziel.parent))
     assert sv.main(["5533"]) == 0
     assert json.loads(capsys.readouterr().out)["gruppen"][0]["nachrichten"] == 1
     monkeypatch.delenv("KS_SPUREN_AN")
