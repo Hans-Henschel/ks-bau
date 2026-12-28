@@ -96,6 +96,8 @@ def test_sperrt_direkte_formen(urteil, command):
     "taskkill /IM /?", "Stop-Process -Id 4711 -Force",
     "Get-Process -Id 4711 | Stop-Process", "kill 4711", "kill -9 4711", "kill $!",
     "pkill --help", "pkill -V", "pkill -P 4711", "killall -l", "killall --version",
+    "pkill -9 -P 4711", "pkill -TERM -P 4711", "pkill -P $$", "pkill -P $PID",
+    "pkill -g 4711", "killall --list",
     "tasklist", "pgrep python", "Get-Process python", "command -v pkill",
     'grep -rn "taskkill /IM" scripts', 'rg "taskkill|pkill -f x"', "rg pkill",
     "git log --grep=killall", 'git grep "Stop-Process -Name"',
