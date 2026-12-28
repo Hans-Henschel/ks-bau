@@ -199,11 +199,16 @@ def test_t_mh_p1_detailvertrag_zaehlt_hinweise_und_gegenmodelle(pruefer):
     widget = {'options': {'teil': 'mo_hinweis'}, 'url': '/modell_hinweise.json'}
     # §11.13.6/V7: dieselben Fachwerte im neuen Paar-Detailvertrag, keine Kürzung.
     satz = 'Audit-Prüfung: b wurde öfter bestätigt als a (75 % gegen 30 % bestätigte Funde).'
-    h = {'modell_hinweise': {'daten': {'paare': [
+    # E10: derselbe Paarvertrag plus bisher ungezählte Modellbalken; kein Ersatz der Paarprüfung.
+    h = {'modell_hinweise': {'daten': {'gruppen': [{'modelle': [
+        {'modell': 'vendor/a', 'prozent': 30, 'k': 12, 'n': 40, 'von': .18, 'bis': .45},
+        {'modell': 'vendor/b', 'prozent': 75, 'k': 30, 'n': 40, 'von': .60, 'bis': .86}]}], 'paare': [
         {'satz': satz, 'schwaecher': {'treffer': '30 % [18–45] n=40'},
          'staerker': {'treffer': '75 % [60–86] n=40'}}]}}}
     rows, _ = pruefer.w8_zeilen_soll(widget, h, alle=True)
-    assert rows == [[satz + ' schwächer: 30 % [18–45] n=40 · stärker: 75 % [60–86] n=40']]
+    assert rows == [['vendor/a', '30 % · 12/40 · [18–45]'],
+                    ['vendor/b', '75 % · 30/40 · [60–86]'],
+                    [satz + ' schwächer: 30 % [18–45] n=40 · stärker: 75 % [60–86] n=40']]
 
 
 @pytest.fixture
@@ -617,8 +622,9 @@ def test_w8_detailseiten_vollstaendig_generisch(pruefer, tmp_path):
                     def manipuliert(start, ident, mutation=mutation):
                         with original(start, ident) as detail:
                             detail.locator('#p-' + ident).evaluate('''(p,mutation)=>{
-                              // W14 E2: derselbe Verlust-/Kennungsangriff auf die neue Volltext-Zeile.
-                              const n=p.querySelector('.dl-eintrag') || p.querySelector('.w8-quellzeilen>li') || p.querySelector('tbody tr:not(.detail-zusatz),li,dl.kv.top5>dt');
+                              // W14 E10: derselbe Verlust-/Kennungsangriff auch auf Balkenzeilen
+                              // und Modellnamen; Datenumfang/Assertion bleiben unverändert streng.
+                              const n=p.querySelector('.zb-zeile,.mh-zeile,.dl-eintrag') || p.querySelector('.w8-quellzeilen>li') || p.querySelector('tbody tr:not(.detail-zusatz),li,dl.kv.top5>dt');
                               if(n) { if(mutation==='n.remove()') n.remove(); else n.textContent='VERAENDERTE-KENNUNG'; }
                             }''', mutation)
                             yield detail
@@ -683,7 +689,8 @@ def test_w8_detailvergleich_zusatz_und_alle_zellen(pruefer, tmp_path):
                 faelle += [(ident, '.dl-volltext section:nth-child(2) p:nth-of-type(2)')
                            for ident in ('hp_kpi', 'hz_prot')]
                 faelle += [('ht_tafel', 'code')]
-                faelle += [('te_mut', f'tbody tr td:nth-child({i})') for i in range(4, 12)]
+                # W14 E8: dieselben Mutationszellen nach Datum/Commit/Status (Quote + alle acht Volltext-Felder) am neuen Listen-Ort.
+                faelle += [('te_mut', '.dl-quote')] + [('te_mut', f'.dl-volltext section:nth-child({i}) p') for i in range(1, 9)]
                 fehler = []
                 for ident, selector, mutation in [(i, s, m) for i, s in faelle
                                                   for m in ('aendern', 'entfernen')]:
@@ -1004,14 +1011,25 @@ def test_vergleich_misst_exakte_gerenderte_listen_und_ci(pruefer, monkeypatch, t
     def feld(titel, inhalt):
         return '<div><span>'+titel+'</span>'+inhalt+'</div>'
     html = '<div class="ks-sammler" data-sammler="'+stand+'"></div>'
-    html += '<div id="ks-ampel">Gesamt-Ampel: ROT</div><section id="p-ro_meld"><div class="facts">'
-    html += feld('Handlungsbedarf', '<ul><li>'+dl(ro['handlungsbedarf'][0])+'</li></ul>')
-    html += ''.join(feld(t, '<ul><li>Keine Einträge.</li></ul>') for t in ['Ausgeblieben','Verspätet, nicht bestätigt','Läuft'])
-    html += '</div></section><section id="p-te_ci"><div class="facts">'
-    html += feld('Zehn Läufe (V12)', dl(ci['zaehlung']))
-    html += feld('Jüngster abgeschlossener nicht übersprungener Lauf', dl(ci['letzter_aussagekraeftiger']))
-    html += feld('Läufe und Links', '<ul><li>'+dl(ci['laeufe'][0])+'</li></ul>')
-    html += '</div></section><section id="p-te_quar"></section>'
+    # W14 E7: dieselben Meldungs-/Termin-Daten und Mutationen, jetzt am nativen Listen-Ort.
+    html += '<div id="ks-ampel">Gesamt-Ampel: ROT</div><section id="p-ro_meld">'
+    html += '<section class="rm-meldungen"><details class="rm-meldung"><summary>Fehler</summary><p>'+escape(meldung)+'</p></details></section><p class="rm-hinweis">Beide Listen</p><section class="rm-handlung"></section>'
+    html += ''.join('<section class="rm-termin" data-liste="'+k+'"><h3>'+t+'</h3><p>Keine Einträge.</p></section>' for k,t in [('ausgeblieben','Ausgeblieben'),('verspaetet_offen','Verspätet, nicht bestätigt'),('laeuft','Läuft')])
+    # W14 E8: dieselben CI-Daten und Mutationen am neuen Listen- und Kopfkarten-Ort.
+    zeit_ort = pruefer.e8_zeit(ci['laeufe'][0]['zeit'])
+    l0 = ci['laeufe'][0]
+    lk = ci['letzter_aussagekraeftiger']
+    html += '</section><header class="detail-kopf">'
+    html += ''.join(f'<div class="dk-kennzahl" data-feld="daten.zaehlung.{k}"><span>{k}</span><b>{v}</b></div>' for k, v in ci['zaehlung'].items())
+    # E8 Nachtrag: Zustandspille wie in der echten Detailseite; Rohwert bleibt im Original-Tooltip.
+    def zustand(roh):
+        wort = {'success': 'bestanden', 'failure': 'fehlgeschlagen'}.get(roh, roh)
+        return f'<span title="Original: {escape(roh, quote=True)}">{escape(wort)}</span>'
+
+    html += f'<div class="dk-kennzahl" data-feld="daten.letzter_aussagekraeftiger"><b><span class="ci-zeit">{escape(pruefer.e8_zeit(lk["zeit"]))}</span> · <span class="ci-ergebnis">{zustand(lk["ergebnis"])}</span> · <span class="ci-titel">{escape(lk["titel"])}</span></b><a href="{escape(lk["url"], quote=True)}">Original öffnen ↗</a></div></header>'
+    html += '<section id="p-te_ci"><div class="detail-liste">'
+    html += f'<details class="dl-eintrag" data-pos="0"><summary><span class="dl-zeit">{escape(zeit_ort)}</span><span class="dl-status">{zustand(l0["ergebnis"])}</span><span class="dl-titel">{escape(l0["titel"])}</span></summary><div class="dl-volltext"><p><a href="{escape(l0["url"], quote=True)}">Original öffnen ↗</a></p></div></details>'
+    html += '</div></section><section id="p-te_quar"><div class="detail-liste"></div></section>'
     with sync_playwright() as pw:
         br = pw.chromium.launch(executable_path=browser, headless=True)
         try:
@@ -1019,19 +1037,21 @@ def test_vergleich_misst_exakte_gerenderte_listen_und_ci(pruefer, monkeypatch, t
             page.set_content(html)
             page.locator('#p-te_ci,#p-te_quar').evaluate_all('ns=>ns.forEach(n=>n.dataset.erzeugt=new Date().toISOString())')
             if mutation == 'zusatz':
-                page.evaluate('document.querySelector("#p-ro_meld .facts > div:last-child ul").innerHTML="<li>fremder Eintrag</li>"')
+                page.evaluate('document.querySelector(\'#p-ro_meld .rm-termin[data-liste="laeuft"] p\').textContent="fremder Eintrag"')
             elif mutation == 'falsche_liste':
-                page.evaluate('''() => {const fs=document.querySelectorAll('#p-ro_meld .facts > div');
-                    fs[1].querySelector('ul').innerHTML='<li>job · FEHLER · kaputt</li>';
-                    fs[0].querySelector('ul').innerHTML='<li>Keine Einträge.</li>';}''')
+                page.evaluate('''() => {
+                    document.querySelector('#p-ro_meld .rm-termin[data-liste="ausgeblieben"] p').textContent='job · FEHLER · kaputt';
+                    document.querySelector('#p-ro_meld .rm-meldungen').innerHTML='';}''')
             elif mutation == 'fehlt':
-                page.evaluate('document.querySelector("#p-ro_meld dl dd:last-child").textContent="anderer Text"')
-            elif mutation.startswith('ci_'):
-                key = {'ci_ergebnis':'ergebnis','ci_zeit':'zeit','ci_url':'url','ci_letzter':'titel'}[mutation]
-                feld_index = 1 if mutation == 'ci_letzter' else 2
-                page.locator('#p-te_ci .facts > div').nth(feld_index).evaluate('''(n,key)=>{
-                    const dt=[...n.querySelectorAll('dt')].find(t=>t.textContent===key);
-                    dt.nextElementSibling.textContent='FALSCH';}''', key)
+                page.evaluate('document.querySelector("#p-ro_meld .rm-meldung p").textContent="anderer Text"')
+            elif mutation == 'ci_ergebnis':
+                page.evaluate('document.querySelector("#p-te_ci .dl-status").textContent="FALSCH"')
+            elif mutation == 'ci_zeit':
+                page.evaluate('document.querySelector("#p-te_ci .dl-zeit").textContent="FALSCH"')
+            elif mutation == 'ci_url':
+                page.evaluate('document.querySelector("#p-te_ci .dl-volltext a").setAttribute("href","https://example.test/falsch")')
+            elif mutation == 'ci_letzter':
+                page.evaluate('document.querySelector(".detail-kopf .ci-titel").textContent="FALSCH"')
             # W8: vollständige Detail-DOMs sind hier bewusst gesetzte
             # Eingaben; Navigation wird separat gegen echte Endpunkte geprüft.
             monkeypatch.setattr(p, 'detailseite', lambda page, kennung: nullcontext(page))
@@ -1077,14 +1097,15 @@ def test_p_test_rohzaehlung_unabhaengig_vom_produkt_parser(
     fakten = {'Zehn Läufe (V12)': {'objekt': {k: str(v) for k, v in ci['zaehlung'].items()}},
               'Jüngster abgeschlossener nicht übersprungener Lauf': {'wert': 'Quelle liefert dazu nichts'},
               'Läufe und Links': {'texte': [], 'zeilen': []}}
-    monkeypatch.setattr(p, 'fakten', lambda *args: fakten)
+    monkeypatch.setattr(p, 'vollstaendige_fakten', lambda *args: fakten)
     def locator(selector):
         if selector == '#p-te_ci,#p-te_quar':
             return SimpleNamespace(evaluate_all=lambda _: [1, 1])
         if selector == '#p-te_quar .ks-fehler':
             return SimpleNamespace(all_text_contents=lambda: [
                 f'Quarantäne unvollständig: {defekte} defekte Zeilen.'] if sichtbar else [])
-        assert selector == '#p-te_quar .detail-zeile > dl.kv'
+        # W14 E8: te_quar-detail liest die Einträge aus der gemeinsamen Liste statt dl.kv.
+        assert selector == '#p-te_quar .detail-liste details.dl-eintrag'
         return SimpleNamespace(evaluate_all=lambda _: zeilen)
     p.vergleich(SimpleNamespace(locator=locator), a, a, h)
     r = p.ergebnisse['P-Test']
@@ -1599,7 +1620,8 @@ def test_ampel_vergleich_verlangt_frischen_gekoppelten_stand_und_normiert_eintra
     fakten = {titel: {'texte': [], 'zeilen': []} for titel in
               ('Handlungsbedarf', 'Ausgeblieben', 'Verspätet, nicht bestätigt', 'Läuft')}
     fakten['Handlungsbedarf']['zeilen'] = [{'art': 'bericht', 'text': text}]
-    monkeypatch.setattr(p, 'fakten', lambda *args: fakten)
+    # W14 E7: Frischetest ersetzt die vollständige Lesegrenze, nicht den alten Facts-Unterleser.
+    monkeypatch.setattr(p, 'vollstaendige_fakten', lambda *args: fakten)
     def locator(selector):
         if selector == '.ks-sammler':
             return SimpleNamespace(get_attribute=lambda _: zeit_a.isoformat() if abgekoppelt else stand)
@@ -1768,16 +1790,17 @@ def test_mutation_statische_pruefung_meldet_schwelle_faerbung_und_schreibmuster_
 
 
 def test_mutation_statische_pruefung_wird_rot_bei_eingebauter_faerbung_schwelle_und_schreibmuster(pruefer):
+    # W14 E8: dieselben Mutationen auf dem neuen te_mut-Baustein (detail-e8-zahlen + &o_te_mut_d).
     yml = (pruefer.ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8')
     quelle = (pruefer.ROOT / 'scripts/cockpit_quellen.py').read_text(encoding='utf-8')
-    gefaerbt = yml.replace('<p>Kein Tor, kein Zielwert; ein', '<p class="ks-fehler">Kein Tor, kein Zielwert; ein', 1)
+    gefaerbt = yml.replace('<div class="dk-zahlen dk-e8 dk-e8-mut">', '<div class="dk-zahlen dk-e8 dk-e8-mut ks-fehler">', 1)
     assert gefaerbt != yml and pruefer.Probe.mut_statisch(yml_text=gefaerbt)['faerbung'] == ['ks-fehler']
-    schwelle = yml.replace('{{ if gt (.Int "aelter") 0 }}', '{{ if gt (.JSON.Float "daten.quote") 1 }}{{ end }}{{ if gt (.Int "aelter") 0 }}', 1)
+    schwelle = yml.replace('data-feld="daten.zeilen_gesamt">', 'data-feld="daten.zeilen_gesamt">{{ if gt (.JSON.Float "daten.quote") 1 }}{{ end }}', 1)
     assert pruefer.Probe.mut_statisch(yml_text=schwelle)['schwellen']
     schreib = quelle.replace('MUTATION_ARTEFAKT = "mutation-trend"', 'MUTATION_ARTEFAKT = "mutation-trend"\nX = "--method"', 1)
     assert pruefer.Probe.mut_statisch(quelle_text=schreib)['schreibmuster'] == ['--method']
     with pytest.raises(ValueError, match='Baustein'):
-        pruefer.Probe.mut_statisch(yml_text=yml.replace('eq $id "te_mut"', 'eq $id "te_xyz"'))
+        pruefer.Probe.mut_statisch(yml_text=yml.replace('x-options: &o_te_mut_d', 'x-options: &o_te_xyz_d'))
 
 
 def test_ampel_text_verspaetet_nicht_bestaetigt_ist_gelb_und_kopf_neu(pruefer):
@@ -1936,7 +1959,8 @@ def test_w21_ro_meld_nachgeholt_wartet_auf_detail_stempel(pruefer):
             self.neuladungen += 1
 
         def locator(self, sel):
-            assert sel in ('#p-ro_meld', '#p-ro_meld .facts > div, #p-ro_meld .datenblock')
+            # W14 E7: derselbe Nachgeholt-Bestand am neuen nativen Termin-Ort.
+            assert sel in ('#p-ro_meld', '#p-ro_meld .rm-termin[data-liste="nachgeholt"] > p')
             return self
 
         def wait_for(self, **kwargs):
@@ -1947,7 +1971,7 @@ def test_w21_ro_meld_nachgeholt_wartet_auf_detail_stempel(pruefer):
             return 'neu' if self.neuladungen >= 2 else 'alt'
 
         def evaluate_all(self, js):
-            assert 'Nachgeholt' in js
+            assert 'textContent.trim()' in js
             return ['neuer Fall'] if self.neuladungen >= 2 else ['voriger Fall']
 
         def close(self):
@@ -2088,8 +2112,8 @@ def _routinen_vergleich_messen(pruefer, monkeypatch, tmp_path, defekt):
     monkeypatch.setattr(p, 'routinen_bestand', bestand, raising=False)
     monkeypatch.setattr(p, 'laden', lambda page: None)
     # Attrappen-Seite hat keinen Browser-Kontext: ro_alle-Zeilen direkt aus der Attrappe lesen.
-    monkeypatch.setattr(p, 'ro_alle_zeilen', lambda page, js: page.locator('#p-ro_alle tbody tr').evaluate_all(js), raising=False)
-    monkeypatch.setattr(pruefer.Probe, 'ro_meld_nachgeholt', staticmethod(lambda page: page.locator('#p-ro_meld .facts > div').evaluate_all('js')))
+    monkeypatch.setattr(p, 'ro_alle_zeilen', lambda page, js: page.locator('#p-ro_alle .detail-liste .dl-eintrag').evaluate_all(js), raising=False)
+    monkeypatch.setattr(pruefer.Probe, 'ro_meld_nachgeholt', staticmethod(lambda page: page.locator('#p-ro_meld .rm-termin[data-liste="nachgeholt"] > p').evaluate_all('js')))
     monkeypatch.setattr(p, 'speichern', lambda *a: None)
     # M2 isoliert; M1/M4 haben eigene echte Prozess-/DOM-Tests.
     faelle = {k: {'ok': True} for k in pruefer.ROUTINEN_FAELLE}
@@ -2102,10 +2126,23 @@ def _routinen_vergleich_messen(pruefer, monkeypatch, tmp_path, defekt):
     ziel = tmp_path / 'assets/daten/routinen.json'
     ziel.parent.mkdir(parents=True)
     ziel.write_text(json.dumps(dict(zustand='ok', daten=d)), encoding='utf-8')
-    felder = ('welt', 'name', 'bot', 'takt', 'zustand', 'ergebnis',
+    # W14 E7: gleiche zehn Datenfelder und sämtliche Defekte, neue Anzeige mit Wort/Ortszeit/Lückensatz.
+    # Unabhängige Attrappenprojektion, nicht die geprüfte e7_zeilen_soll-Funktion aufrufen.
+    from datetime import datetime
+    def anzeigen(feld, wert):
+        if wert is None:
+            return 'Quelle liefert dazu nichts'
+        if feld in ('naechster_lauf', 'letzter_lauf'):
+            try:
+                return datetime.fromisoformat(wert).astimezone().strftime('%d.%m.%Y %H:%M')
+            except ValueError:
+                return wert  # absichtlich ungültige Mutationsdaten unverändert, niemals als Erfolg ausgeben
+        if feld == 'dauer_ms':
+            return f'{wert // 1000} s'
+        return {'nicht_messbar': 'nicht messbar'}.get(str(wert), str(wert)) if feld in ('zustand', 'ergebnis') else str(wert)
+    felder = ('welt', 'name', 'takt', 'bot', 'zustand', 'ergebnis',
               'naechster_lauf', 'letzter_lauf', 'dauer_ms', 'grund')
-    dom = [[('1 s' if f == 'dauer_ms' and r[f] is not None else
-             str(r[f]) if r[f] is not None else '–') for f in felder] for r in d['alle_routinen']]
+    dom = [[anzeigen(f, r[f]) for f in felder] for r in d['alle_routinen']]
     counts = dict(puenktlich=1, nachgeholt=2, uebersprungen=1, fehlgeschlagen=1, nicht_messbar=1)
     if defekt.startswith('dom_') and defekt[4:] in counts:
         counts[defekt[4:]] += 1
@@ -2116,7 +2153,7 @@ def _routinen_vergleich_messen(pruefer, monkeypatch, tmp_path, defekt):
     if defekt == 'dom_unvollstaendig_falsche_zahl':
         nachholen_text += ' · 0 nachgeholt'
     page = SimpleNamespace(locator=lambda selector: SimpleNamespace(
-        evaluate_all=lambda js: (dom_liste if selector == '#p-ro_meld .facts > div' else
+        evaluate_all=lambda js: (dom_liste if selector == '#p-ro_meld .rm-termin[data-liste="nachgeholt"] > p' else
             ['7 Tage:' + nachholen_text.split('7 Tage:', 1)[1]] if selector == '#p-ro_nachholen p' else dom),
         text_content=lambda: nachholen_text, inner_text=lambda: nachholen_text))
     if defekt.startswith('statisch_'):
@@ -2401,3 +2438,168 @@ def test_e15_prueft_wiedervorlagen_mit_herkunftszahlen(pruefer, tmp_path):
                 assert not unbemerkt, f'fehlende Kopfzahl nicht gemeldet: {unbemerkt}'
             finally:
                 br.close()
+
+
+def test_pruefer_meldet_ausfall_statt_abzubrechen(pruefer, tmp_path):
+    """Beispiel 8, „die Zahl der Einträge gleicht der Quelle“: Ausfall auf nur einer Seite heißt „ungleich“.
+
+    Nächster: test_e5d_pruefer_meldet_quellausfall (andere Quelle) und in test_cockpit_detail_w14
+    test_e8_/test_e9_pruefer_liest_neue_seiten (fehlender oder veränderter Eintrag);
+    nur neu: der Prüfer bricht mit KeyError, TypeError o. Ä. ab oder meldet „gleich“, wenn die Seite „Bestand nicht
+    ermittelt“ zeigt und die Quelle Daten hat oder umgekehrt.
+    Grenze: E7-, E8- und E9-Seiten; K3 (detailseiten_vollstaendig), P-Test, P-Ampel-Seitenvergleich, Mutations-Trend.
+    """
+    import re
+
+    import cockpit_quellen as cq
+    import test_cockpit_detail_w14 as w14
+    import test_cockpit_seite as bestand
+
+    pe = pruefer
+    seiten = (*w14.E7_SEITEN, *w14.E8_SEITEN, *w14.E9_SEITEN)
+    maengel = []
+
+    def probieren(fall, vergleich, gleich=False):
+        """Führt einen Vergleich aus; eine Ausnahme oder das falsche Urteil wird gesammelt, nie abgebrochen."""
+        try:
+            urteil = vergleich()
+        except Exception as exc:  # genau das ist der gesuchte Fehler; Art und Text gehören in die Meldung
+            maengel.append(f'{fall}: Ausnahme {type(exc).__name__}: {str(exc)[:90]}')
+            return
+        if urteil is not gleich:
+            maengel.append(f'{fall}: Urteil {urteil!r} statt {"gleich" if gleich else "ungleich"}')
+
+    with w14._vorlage(w14.ECHTE_VORLAGE), bestand.glance_starten(tmp_path / 'lauf', True) as (url, ziel):
+        lesen = {s: ziel / f'assets/daten/{s}.json' for s in
+                 ('routinen', 'graph', 'mutation_trend', 'tests_quarantaene', 'tests_ci', 'system', 'hooks_skripte',
+                  'modelle', 'leistung')}
+        leistung = json.loads(lesen['leistung'].read_bytes())['daten']
+        voll = {'routinen': w14._e7_routinen(), 'graph': w14._e7_graph(), **w14._e8_alle_daten(),
+                'hooks_skripte': w14._e9_hs(), 'modelle': w14._e9_modelle(),
+                'leistung': dict(leistung, ziele=w14._e9_ziele())}
+        quelle_je = {p['slug']: p['columns'][0]['widgets'][0]['url'].rsplit('/', 1)[-1].removesuffix('.json')
+                     for p in bestand.config_lesen()['pages'][2:]}
+        felder = {s: f for s, (_, f) in w14._w14_quellen().items()}
+
+        def schreiben(daten_null):
+            """Alle Quellen mit Daten oder mit `daten: null`; gibt die Hüllen zurück, wenn die Seiten sie zeigen."""
+            erzeugt = bestand.datetime.now(bestand.timezone.utc).isoformat()
+            huellen = {}
+            for quelle, daten in voll.items():
+                huelle = json.loads(lesen[quelle].read_bytes())
+                huelle.update(erzeugt_um=erzeugt, zustand='ausgefallen' if daten_null else 'ok',
+                              fehler='Abruf gescheitert' if daten_null else None,
+                              daten=None if daten_null else daten)
+                if quelle == 'tests_quarantaene':
+                    for k in ('defekte_anzahl', 'defekte_zeilen', 'hinweise'):
+                        huelle.pop(k, None)
+                    w14._e8_huellenfelder(huelle, None if daten_null else daten)
+                bestand.ce.json_schreiben(lesen[quelle], huelle)
+                huellen[quelle] = huelle
+            for slug in seiten:
+                bestand.warte_auf(w14._mit_stand(url, slug, erzeugt), f'{slug}: Stand nicht übernommen')
+            return huellen
+
+        def ohne_daten(huellen, slug, art):
+            """Quelle ohne Bestand, wie ihn ein alter oder fremder Datenstand mit Zustand „ok“ liefern kann."""
+            quelle = quelle_je[slug]
+            h = dict(huellen[quelle])
+            h['daten'] = None if art == 'daten null' else {
+                k: v for k, v in h['daten'].items() if k not in felder[slug]}
+            return {**huellen, quelle: h}
+
+        probe = object.__new__(pe.Probe)
+        probe.ziel, probe.ce, probe.cq = ziel, bestand.ce, cq
+        probe.laden = lambda p: p.goto(url + '/uebersicht', wait_until='networkidle')
+        probe.ci_alter = lambda page, erwartet: {'ok': True}  # wartet sonst bis zu zwei Minuten auf die Uhr
+        urteile = {}
+        # Nur das Urteil wird gelesen; der echte Weg schriebe eine Belegdatei in den Prüfer-Ausgabeort.
+        probe.ergebnis = lambda k, hart, messung, *rest: urteile.__setitem__(k, bool(hart))
+        # „nicht auswertbar“ (Quelle ausgefallen) ist kein „gleich“; wie oben ohne Belegdatei.
+        probe.offen = lambda k, grund: probe.ergebnisse.__setitem__(k, {'status': 'nicht auswertbar'})
+
+        def k3(page, huellen, slug):
+            ident = slug.removesuffix('-detail')
+            return probe.detailseiten_vollstaendig(page, huellen, kennungen={ident})[slug]['ok']
+
+        def mut(page, huelle):
+            zeilen = {}
+            for z in voll['mutation_trend']['ziele']:
+                alt = z['aelter']
+                zeilen[z['ziel']] = ([[r['datum'], r['commit'], r['status'],
+                    *['–' if r[k] is None else str(r[k]) for k in
+                      ('mutanten', 'getoetet', 'ueberlebt', 'zeitueberschreitung', 'fehler')],
+                    r['quote_text'], r['delta_text'], f'{r["dauer_s"]:.0f}'] for r in z['eintraege']], alt)
+            return probe.mut_vergleich(zeilen, probe.mut_dom(page, huelle, schreiben=False))['ok']
+
+        def p_test(page, huellen, ci, anzahl):
+            urteile.clear()
+            probe.ergebnisse = {'P-Z2': {}, 'P-Ampel': {}}
+            roh = {'beginn_epoch': 0, 'tests_ci': '[]',
+                   'quarantaene': ''.join(f'zeile {i}\n' for i in range(anzahl))}
+            original = cq.ci_parse
+            cq.ci_parse = lambda _: ci
+            try:
+                probe.vergleich(page, roh, dict(roh), huellen)
+            finally:
+                cq.ci_parse = original
+            return urteile['P-Test'] if 'P-Test' in urteile else probe.ergebnisse['P-Test']['status'] == 'gleich'
+
+        listen = {k: [pe.norm(e['text'] if k == 'handlungsbedarf' else e) for e in voll['routinen'][k]]
+                  for k in ('handlungsbedarf', 'ausgeblieben', 'verspaetet_offen', 'laeuft')}
+
+        def ampel(page):
+            return pe.ampel_dom_gleich(listen, probe.vollstaendige_fakten(page, 'ro_meld'))[0]
+
+        ci = voll['tests_ci']
+        anzahl = len(voll['tests_quarantaene']['datei_zeilen']) + len(voll['tests_quarantaene']['test_zeilen'])
+        ci_leer = {'zaehlung': dict.fromkeys(ci['zaehlung'], 0), 'laeufe': [], 'letzter_aussagekraeftiger': None}
+        with w14._browser() as page:
+            page.set_default_timeout(pe.V2 * 1000)
+
+            def start():
+                page.goto(url + '/uebersicht', wait_until='networkidle')
+
+            # 1. Seite mit Daten: Kontrolle (gleich), dann dieselbe Seite gegen eine Quelle ohne Bestand.
+            huellen = schreiben(False)
+            start()
+            for slug in seiten:
+                probieren(f'K3 {slug} Kontrolle', lambda s=slug: k3(page, huellen, s), gleich=True)
+                for art in ('daten null', 'Listenfeld fehlt'):
+                    probieren(f'K3 {slug} Seite mit Daten, Quelle {art}',
+                              lambda s=slug, a=art: k3(page, ohne_daten(huellen, s, a), s))
+            probieren('P-Test Kontrolle', lambda: p_test(page, huellen, ci, anzahl), gleich=True)
+            probieren('P-Ampel ro_meld Kontrolle', lambda: ampel(page), gleich=True)
+            probieren('Mutations-Trend Kontrolle', lambda: mut(page, huellen['mutation_trend']), gleich=True)
+            probieren('P-Test CI-Seite mit Daten, Quelle ohne Läufe', lambda: p_test(page, huellen, ci_leer, anzahl))
+            probieren('P-Test CI-Seite mit letztem Lauf, Quelle ohne',
+                      lambda: p_test(page, huellen, dict(ci, letzter_aussagekraeftiger=None), anzahl))
+            aus = dict(huellen['tests_quarantaene'], zustand='ausgefallen', daten=None)
+            probieren('P-Test Seite mit Daten, Quarantäne-Quelle ausgefallen',
+                      lambda: p_test(page, {**huellen, 'tests_quarantaene': aus}, ci, anzahl))
+
+            # 2. CI-Seite ohne letzten Lauf, Quelle mit: die zweite Kreuzung.
+            voll['tests_ci'] = dict(ci, letzter_aussagekraeftiger=None)
+            huellen = schreiben(False)
+            start()
+            mit = dict(huellen['tests_ci'], daten=ci)
+            probieren('P-Test CI-Seite ohne letzten Lauf, Quelle mit',
+                      lambda: p_test(page, {**huellen, 'tests_ci': mit}, ci, anzahl))
+            voll['tests_ci'] = ci
+
+            # 3. Seite „Bestand nicht ermittelt“, Quelle mit Daten.
+            voll_huellen = schreiben(False)
+            schreiben(True)
+            start()
+            for slug in seiten:
+                dom = w14._e4_dom(type('Ort', (), {'url': url}), slug)
+                assert 'Bestand nicht ermittelt' in w14._glatt(dom), f'Testaufbau: {slug} ohne den Ausfall-Satz'
+                probieren(f'K3 {slug} Seite ohne Bestand, Quelle mit Daten',
+                          lambda s=slug: k3(page, voll_huellen, s))
+            probieren('P-Test Seiten ohne Bestand, Quellen mit Daten',
+                      lambda: p_test(page, voll_huellen, ci, anzahl))
+            probieren('P-Ampel ro_meld Seite ohne Bestand', lambda: ampel(page))
+            aus = json.loads(lesen['mutation_trend'].read_bytes())
+            probieren('Mutations-Trend Seite ohne Bestand', lambda: mut(page, aus))
+    maengel = [re.sub(r'\s+', ' ', m) for m in maengel]
+    assert not maengel, f'{len(maengel)} Mängel:\n' + '\n'.join(maengel)

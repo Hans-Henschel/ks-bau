@@ -402,6 +402,164 @@ def w12_systemzeilen_soll(werte):
     return rows
 
 
+# W14 E11c: Detailseite ro_meld zeigt diese zwei Arten als Wort (glance.yml, Wortart "meldung"); Startseite nicht.
+E7_MELDUNGSWORT = {'eingeschraenkt': 'Eingeschränkt', 'kein_ergebnis': 'Kein Ergebnis'}
+
+
+def e7_zeilen_soll(ident, daten):
+    """W14 E7: alle bisherigen Daten, unabhängig auf den nativen Listenvertrag projiziert."""
+    def text(wert):
+        if wert is None or wert == '':
+            return 'Quelle liefert dazu nichts'
+        return dom_text(str(wert).lower() if isinstance(wert, bool) else str(wert))
+    def wort(wert):
+        return w12_wort_soll(text(wert))
+    def zeit(wert):
+        if not wert:
+            return text(None)
+        try:
+            return datetime.fromisoformat(wert).astimezone().strftime('%d.%m.%Y %H:%M')
+        except ValueError:
+            # Schema routinen.letzter_lauf ist Text: unlesbare Originale bleiben sichtbar statt Nullzeit.
+            return text(wert)
+    if ident == 'ro_alle':
+        return [[text(r['welt']), text(r['name']), text(r['takt']), text(r['bot']), wort(r['zustand']),
+                 wort(r['ergebnis']), zeit(r['naechster_lauf']), zeit(r['letzter_lauf']),
+                 f'{r["dauer_ms"] / 1000:.0f} s' if r['dauer_ms'] is not None else text(None), text(r['grund'])]
+                for r in daten['alle_routinen']]
+    if ident == 'gl_tab':
+        return [[text(r['welle']), '#' + str(r['ticket']) if r['ticket'] else text(None), wort(r['stand']),
+                 zeit(r['juengster_start']), text(r['text']), text(r['quittungen']),
+                 # E7-Nachbesserung: kein Ticket, kein Link (Vertrag „gl_tab ohne Ticket: E7_LEER als Text, kein Link“).
+                 'https://github.com/Hans-Henschel/kalter-stern/issues/' + str(r['ticket']) if r['ticket'] else '']
+                for r in daten['laeufe']]
+    if ident == 'ro_meld':
+        rows = [['fall', text(r['routine']), text(r['text']), zeit(r['seit'])] for r in daten['faelle']]
+        rows += [['meldung', E7_MELDUNGSWORT.get(r['art']) or wort(r['art']), text(r['text'])]
+                 for r in daten['handlungsbedarf'] if r['art'] != 'fall']
+        for liste in ('ausgeblieben', 'nachgeholt', 'verspaetet_offen', 'laeuft'):
+            rows += [['termin', liste, text(r)] for r in daten[liste]]
+        if daten.get('faelle_gleich') is not True:
+            rows += [['handlung', text(r['text'])] for r in daten['handlungsbedarf'] if r['art'] == 'fall']
+        return rows
+    faelle, termine, meldungen = {}, {}, {}
+    for r in daten['faelle']:
+        faelle.setdefault(r['routine'], []).append(dom_text(text(r['text']) + ' · ' + zeit(r['seit'])))
+    for liste in ('ausgeblieben', 'verspaetet_offen', 'nachgeholt'):
+        for r in daten[liste]:
+            termine.setdefault(r.split(' · ', 1)[0], []).append(text(r))
+    for r in daten['handlungsbedarf']:
+        if daten.get('faelle_gleich') is not True or r['art'] != 'fall':
+            meldungen.setdefault(r['text'].split(' · ', 1)[0], []).append(text(r['text']))
+    return [[text(r['routine']), wort(r['status']), zeit(r['letzter_lauf']), wort(r['eingeschraenkt']),
+             f'Letzte Meldung: {text(r["art"])} · Exit {text(r["exit"])}',
+             f'Fälle: {len(faelle.get(r["routine"], []))}',
+             ' '.join(termine.get(r['routine'], ['Quelle fehlt: Fällig seit (kein offener Fälligkeitseintrag)'])),
+             ' '.join(faelle.get(r['routine'], [])), ' '.join(meldungen.get(r['routine'], []))]
+            for r in daten['routinen']]
+
+
+def e8_zeit(wert):
+    """W14 E8: RFC3339-Zeitstempel in System-Ortszeit wie detail-e7-zeit; Nicht-ISO bleibt im Original."""
+    if not wert:
+        return 'Quelle liefert dazu nichts'
+    if re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})', wert):
+        return datetime.fromisoformat(wert).astimezone().strftime('%d.%m.%Y %H:%M')
+    return dom_text(wert)
+
+
+def e8_zeilen_soll(ident, daten):
+    """W14 E8: vollständige Quellprojektion der fünf Detailseiten am neuen Listen-Ort."""
+    def text(wert):
+        if wert is None or wert == '':
+            return 'Quelle liefert dazu nichts'
+        return dom_text(str(wert).lower() if isinstance(wert, bool) else str(wert))
+
+    if ident == 'te_mut':
+        rows = []
+        for ziel in daten['ziele']:
+            for r in ziel['eintraege']:
+                zahlen = ['–' if r[k] is None else str(int(r[k])) for k in
+                          ('mutanten', 'getoetet', 'ueberlebt', 'zeitueberschreitung', 'fehler')]
+                dauer = '–' if r['dauer_s'] is None else format(r['dauer_s'], '.0f')
+                rows.append([e8_zeit(r['datum']), dom_text(ziel['ziel']), dom_text(r['status']),
+                             dom_text(r['quote_text']), dom_text(r['commit']), *zahlen,
+                             dom_text(r['delta_text']), dauer])
+        return rows
+    if ident == 'te_quar':
+        return ([['Datei', text(r['pfad']), text(r['grund']), text(r['wieder_rein_wenn']), '', '', '']
+                 for r in daten['datei_zeilen']]
+                + [['Einzeltest', text(r['pfad']), text(r['grund']), text(r['wieder_rein_wenn']),
+                    text(r['test']), text(r['zustaendig']), text(r['bis'])]
+                   for r in daten['test_zeilen']])
+    if ident == 'te_ci':
+        from urllib.parse import unquote
+        return [[e8_zeit(r['zeit']), text(r['ergebnis']), text(r['titel']), unquote(r.get('url') or '')]
+                for r in daten['laeufe']]
+    if ident == 'sy_kenn':
+        return [[text(r['laufwerk']), f'{r["frei_gb"]:.1f}'] for r in daten['laufwerke']]
+    # E8 Nachtrag: auch Lage wird aus dem Original-Tooltip gelesen (up/down bleiben Rohwerte).
+    return ([['Dienst', text(r['name']), text(r['lage']), text(r['info']), '', '']
+             for r in daten['dienste']]
+            + [['Prometheus-Auftrag', text(r['job']), text(r['lage']), text(r['info']),
+                text(r['intervall']), w8_text(r['scrape_s'])]
+               for r in daten['prometheus_jobs']])
+
+
+def e10_zeilen_soll(optionen, huelle):
+    """E10: vollständige Quelle; Original aus sichtbarem Wort-Tooltip, Zahl mit Einheit."""
+    from collections import Counter
+    rows = []
+    for block in optionen['zb_bloecke']:
+        for pfad in block['pfade']:
+            if w8_pfad(huelle, pfad) is None:
+                raise ValueError('Quellfeld fehlt: ' + pfad)
+        quelle = w8_pfad(huelle, block['pfad'])
+        namen = {}
+        if block['typ'] == 'gruppen':
+            werte = Counter('' if r.get(block['feld']) is None else str(r[block['feld']]) for r in quelle)
+            if block.get('halt'):
+                for r in quelle:
+                    roh = str(r.get('halt') or '')
+                    if r.get('halt_wort') and roh not in namen:
+                        namen[roh] = 'Original: ' + roh + ' · ' + (r.get('halt_tipp') or '')
+                hand = len(huelle['daten']['handgriffe'])
+                if sum(werte.values()) or hand:
+                    werte['Handgriffe'] = hand
+        elif block['typ'] == 'zeilen':
+            werte = [(str(r.get(block['feld']) or ''), r[block['wert']]) for r in quelle]
+        else:
+            werte = {str(k): v for k, v in quelle.items()
+                     if not block.get('vorsatz') or str(k).startswith(block['vorsatz'])}
+        for roh, n in (werte.items() if isinstance(werte, dict) else werte):
+            zahl = f'{n:.2f}' if block['typ'] == 'zeilen' else str(n)
+            einheit = block['ein'] if n == 1 else block['mehr']
+            rows.append([block['id'], roh, dom_text(namen.get(roh, 'Original: ' + roh)), zahl + ' ' + einheit])
+    return rows
+
+
+def e10_kopf_soll(optionen, huelle):
+    """Kopfzahlen separat aus vollständiger Quelle, nicht aus dem Balken-DOM."""
+    out = {}
+    for karte in optionen['zb_karten']:
+        werte = [w8_pfad(huelle, pfad) for pfad in karte['pfade']]
+        if any(v is None for v in werte):
+            out[karte['feld']] = ['Bestand nicht ermittelt']
+            continue
+        typ = karte.get('typ')
+        if typ == 'anzahl':
+            n = sum(len(v) for v in werte)
+        elif typ == 'summe':
+            n = sum(w8_pfad(huelle, karte['pfad'].split('|')[0]).values())
+        elif typ == 'marken':
+            n = sum(v for k, v in huelle['daten']['marken_zaehlung'].items() if k.startswith(karte['vorsatz']))
+        else:
+            n = w8_pfad(huelle, karte['pfad'])
+        einheit = karte.get('einzahl') if n == 1 and karte.get('einzahl') else karte.get('einheit')
+        out[karte['feld']] = [str(n) + (' ' + einheit if einheit else '')]
+    return out
+
+
 def w8_zeilen_soll(widget, huellen, *, alle=False):
     """W8 §2: unabhängige Projektion der sichtbaren Top 5, keine Fensterzählung.
 
@@ -414,6 +572,15 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
     q = widget['url'].rsplit('/', 1)[-1].removesuffix('.json')
     huelle = huellen[q]
     rows = []
+    if alle and o.get('zaehlbalken'):
+        # E10: dieselben vollständigen Daten am Balken-Ort statt alter Tabelle/KV.
+        return e10_zeilen_soll(o, huelle), 0
+    if alle and ident in {'ro_tab', 'ro_meld', 'ro_alle', 'gl_tab'}:
+        # E7: Vollständigkeit weiterhin über alle Daten, neuer DOM-Ort statt alter Tabelle/Facts.
+        return e7_zeilen_soll(ident, huelle['daten']), 0
+    if alle and ident in {'te_mut', 'te_quar', 'te_ci', 'sy_kenn', 'sy_dienste'}:
+        # W14 E8: vollständige Quelle am neuen Listen-Ort; keine Zeilen oder Felder entfallen.
+        return e8_zeilen_soll(ident, huelle['daten']), 0
     if alle and ident in {'hp_kpi', 'hz_prot', 'ht_tafel'}:
         # W14 E5: gleiche vollständige Quelle, unabhängig aus benannten
         # aufgeklappten Feldern statt alter Tabellen/KV-Zeilen lesen.
@@ -496,7 +663,10 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
                 zeit = datetime.fromisoformat(zeit).astimezone().strftime('%d.%m.%Y %H:%M') if zeit else ''
                 rows.append([f"#{r['nr']}", dom_text(r['titel'] or ''), e4_feld(r.get('frage')),
                              dom_text(r.get('stand_notiz') or 'Keine Stand-Notiz am Ticket.'),
-                             e4_feld(' '.join(r.get('marken') or [])), e4_feld(zeit), alter, r.get('url') or ''])
+                             e4_feld(' '.join(r.get('marken') or [])), e4_feld(zeit), alter, r.get('url') or '',
+                             # E9: zusätzlich Kurzzeile und Veraltet-Marke, kein Ersatz für den Volltitel.
+                             dom_text(f"#{r['nr']} " + (r.get('kurz_text') if r.get('kurz_text') and r.get('kurz_aktuell') is True else r.get('titel') or '')),
+                             'Kurzfassung veraltet' if r.get('kurz_text') and r.get('kurz_aktuell') is not True else ''])
             else:
                 rows.append([dom_text(r.get('id') or ''), e4_feld(r.get('ausloeser')),
                              e4_feld(r.get('review')), e4_feld(r.get('datei')),
@@ -541,18 +711,30 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
             rows += [[dom_text(t)] for t in daten.get('hinweise', [])]
             if ident == 'vg_ideen':
                 rows.append([dom_text(o['hinweis']), 'https://github.com/Hans-Henschel/kalter-stern/issues/2618'])
+    elif alle and ident in {'ho_tab', 'sk_tab', 'mo_matrix', 'le_dienste'}:
+        # E9: dieselben vollständigen Felder am aufgeklappten Listen-Ort; Kopfzahlen separat.
+        # Zustände werden wie E8 am Original-Tooltip der sichtbaren Zelle gelesen, nicht aus Suchattributen.
+        for r in w8_pfad(huelle, o['reihe']):
+            z = []
+            for f in o['felder']:
+                v = r.get(f['pfad'])
+                z.append(dom_text(' '.join(map(str, v)) if isinstance(v, list) and v else
+                                  'Quelle liefert dazu nichts' if v in (None, '', []) else w8_text(v)))
+            if ident == 'ho_tab':
+                kurz = r.get('kurz_text') or ''
+                gueltig = bool(kurz) and r.get('kurz_aktuell') is True
+                # E10: nur die Kurzzeile ist bereinigt; Volltext oben bleibt original.
+                z += [dom_text((kurz if gueltig else r.get('zweck') or 'Quelle liefert dazu nichts').replace('**', '').replace('`', '')),
+                      'Kurzfassung veraltet' if kurz and not gueltig else '']
+            rows.append(z)
     elif alle and ident == 'mo_hinweis':
+        # E10: auch Modellbalken, nicht nur Paare, gehören zum vollständigen Bestand.
+        for gruppe in huelle['daten']['gruppen']:
+            for m in gruppe['modelle']:
+                rows.append([dom_text(m['modell']), dom_text(f'{m["prozent"]:.0f} % · {m["k"]}/{m["n"]} · [{m["von"] * 100:.0f}–{m["bis"] * 100:.0f}]')])
         for p in huelle['daten']['paare']:
             rows.append([dom_text(f'{p["satz"]} schwächer: {p["schwaecher"]["treffer"]}'
                                   f' · stärker: {p["staerker"]["treffer"]}')])
-    elif alle and ident == 'te_mut':
-        for ziel in huelle['daten']['ziele']:
-            for r in ziel['eintraege']:
-                zahlen = ['–' if r[k] is None else str(int(r[k])) for k in
-                          ('mutanten', 'getoetet', 'ueberlebt', 'zeitueberschreitung', 'fehler')]
-                dauer = '–' if r['dauer_s'] is None else format(r['dauer_s'], '.0f')
-                rows.append([r['datum'], r['commit'], r['status'], *zahlen,
-                             r['quote_text'], r['delta_text'], dauer])
     elif art == 'tabelle':
         daten = list(w8_pfad(huelle, o['reihe']))
         sortierung = {'w_tab': ('alter_tage', True), 'hg_tab': ('alter_tage', True),
@@ -568,10 +750,10 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
             zellen = []
             for f in o['felder']:
                 v = row.get(f['pfad'])
-                if ident == 'mo_matrix' and f['pfad'] == 'rollen' and not alle:
+                if ident == 'mo_matrix' and f['pfad'] == 'rollen':
                     # #5536: sechs Punkte-Spalten einschliesslich Code-Review.
                     # Unabhaengige Projektion direkt aus den Quell-Rollen;
-                    # Detail bleibt der vollstaendige Rollen-Wortlaut.
+                    # E9: der Detailfall wird vorher vollständig projiziert; hier nur Startseiten-Punkte.
                     text = ''.join('●' if rolle in v else '–' for rolle in
                                    ('pruefung', 'bau', 'bau-aufsicht', 'recon', 'routing', 'code-review'))
                 elif f.get('typ') == 'liste':
@@ -630,13 +812,11 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
                 continue
             value = w8_pfad(huelle, f['pfad'])
             if typ == 'objekt':
-                rows.extend([[str(k), 'Original öffnen ↗' if alle and k == 'url' and v else w8_text(v)] for k, v in value.items()])
+                # W14 E8: optionale Objekte (z. B. te_ci.letzter_aussagekraeftiger = null) sind leer, kein Absturz.
+                if isinstance(value, dict):
+                    rows.extend([[str(k), 'Original öffnen ↗' if alle and k == 'url' and v else w8_text(v)] for k, v in value.items()])
             elif not alle and ident in {'sy_top5', 'sy_kenn'} and typ == 'zeilen':
                 rows.extend(w12_systemzeilen_soll(value))
-            elif ident == 'sy_top5':
-                for r in value:
-                    feld, einheit = ('kerne', 'Kerne') if 'kerne' in r else ('gb', 'GB')
-                    rows.append([f"{r['gruppe']}: {r[feld]:.2f} {einheit}"])
             elif not alle and ident == 'vg_ideen' and f['pfad'] == 'daten.ideen':
                 # W12 Lauf13/E3: Nr, Alter, Titel; URL bleibt eigener Linkvertrag.
                 rows.extend([[dom_text(w8_text(r[k])) for k in ('nr', 'alter_tage', 'titel')]
@@ -653,7 +833,8 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
         for f in o.get('zusatz', []):
             v = w8_pfad(huelle, f['pfad'])
             if f.get('typ') == 'objekt':
-                rows.extend([[str(k), 'Original öffnen ↗' if alle and k == 'url' and x else w8_text(x)] for k, x in v.items()])
+                if isinstance(v, dict):
+                    rows.extend([[str(k), 'Original öffnen ↗' if alle and k == 'url' and x else w8_text(x)] for k, x in v.items()])
             elif f.get('typ') == 'zeilen':
                 if not alle and ident == 'sy_dienste':
                     rows.extend(w12_systemzeilen_soll(v))
@@ -744,7 +925,7 @@ def w8_g1_zeilen_soll(widget, huellen, *, budget=5):
             continue
         wert = w8_pfad(h, feld['pfad'])
         if typ == 'objekt':
-            paare = list(wert.items())[:max(0, budget - gesehen)]
+            paare = list(wert.items())[:max(0, budget - gesehen)] if isinstance(wert, dict) else []
             gesehen += len(paare)
             if paare and all(isinstance(v, (int, float)) and not isinstance(v, bool) for _, v in paare):
                 rows.extend([[w8_g2_label(str(k)), w8_g1_text(w8_text(v), str(k))] for k, v in paare])
@@ -991,20 +1172,31 @@ def ampel_dom_gleich(erwartet, fakten):
         form_ok = form_ok and not (feld['texte'] if k == 'handlungsbedarf' else feld['zeilen'])
         ist[k] = ([dom_text(e['text']) for e in feld['zeilen']] if k == 'handlungsbedarf'
                   else [dom_text(e) for e in feld['texte']])
-    return form_ok and ist == {k: [dom_text(e) for e in v] for k, v in erwartet.items()}, ist
+    soll = {k: [dom_text(e) for e in v] for k, v in erwartet.items()}
+    if fakten.get('e7'):
+        # E7: Handlungsbedarf ist auf Meldungen/Fälle aufgeteilt; Quellreihenfolge ist dort keine Anzeigeordnung.
+        # Identität und Mehrfachheit bleiben vollständig geprüft; Termine behalten ihre Quellfolge.
+        from collections import Counter
+        return (form_ok and Counter(ist['handlungsbedarf']) == Counter(soll['handlungsbedarf'])
+                and all(ist[k] == soll[k] for k in soll if k != 'handlungsbedarf')), ist
+    return form_ok and ist == soll, ist
 
 
 def ci_dom_gleich(ci, fakten):
     """V12/§8: Zählung, jeder Lauf samt URL, jüngster aussagekräftiger Lauf."""
+    ortszeit = bool(fakten.get('e8'))
     def zelle(e):
-        return {k: dom_text(str(v)) for k, v in e.items()}
-    zahl = fakten['Zehn Läufe (V12)']['objekt']
-    letzter = fakten['Jüngster abgeschlossener nicht übersprungener Lauf']
-    letzter_ok = (letzter['wert'] == 'Quelle liefert dazu nichts' if ci['letzter_aussagekraeftiger'] is None
-                  else letzter['objekt'] == zelle(ci['letzter_aussagekraeftiger']))
+        return {k: (e8_zeit(v) if ortszeit and k == 'zeit' else dom_text(str(v))) for k, v in e.items()}
+    # W14: fehlende Ist-Felder sind ein Fehlbefund (z. B. Ausfallansicht),
+    # keine Voraussetzung für einen anderen DOM-Zweig und keinen KeyError.
+    zahl = fakten.get('Zehn Läufe (V12)', {}).get('objekt')
+    letzter = fakten.get('Jüngster abgeschlossener nicht übersprungener Lauf', {})
+    letzter_ok = (letzter.get('wert') == 'Quelle liefert dazu nichts' if ci['letzter_aussagekraeftiger'] is None
+                  else letzter.get('objekt') == zelle(ci['letzter_aussagekraeftiger']))
+    links = fakten.get('Läufe und Links', {})
     return (zahl == zelle(ci['zaehlung']) and letzter_ok
-            and not fakten['Läufe und Links']['texte']
-            and fakten['Läufe und Links']['zeilen'] == [zelle(r) for r in ci['laeufe']])
+            and links.get('texte') == []
+            and links.get('zeilen') == [zelle(r) for r in ci['laeufe']])
 
 
 def code_stand():
@@ -1382,10 +1574,67 @@ class Probe:
                 time.sleep(POLL)
                 detail.reload(wait_until='load', timeout=V2 * 1000)
                 detail.locator('#p-ro_alle').wait_for(state='attached', timeout=V2 * 1000)
-            return detail.locator('#p-ro_alle tbody tr').evaluate_all(js)
+            # W14 E7: alle Routinen jetzt als native Details, weiterhin echte sichtbare Felder.
+            # E7-Nachbesserung: Quellfolge statt Bildschirmfolge — der Leser sortiert
+            # nach data-pos nach, da die Seite die Zeilen nach Anzeige-Reihenfolge
+            # (JS-Sortierung) bewegt und die Pruefer-Loeser an der Quellfolge haengen.
+            eintraege = detail.locator('#p-ro_alle .detail-liste .dl-eintrag')
+            werte = eintraege.evaluate_all(js)
+            plaetze = eintraege.evaluate_all("ns => ns.map(n => Number(n.dataset.pos))")
+            folge = sorted(range(len(werte)), key=lambda i: plaetze[i])
+            return [werte[i] for i in folge]
 
     def vollstaendige_fakten(self, page, kennung):
         with self.detailseite(page, kennung) as detail:
+            if kennung == 'ro_meld':
+                # E7: vollständige sichtbare Meldungen, Fälle und Termine statt alter Facts-Zellen.
+                return detail.locator('#p-ro_meld').evaluate(r'''n=>{
+                  const norm=n=>n.textContent.trim().replace(/\s+/g,' ');
+                  const feld=(e,t)=>{const h=[...e.querySelectorAll('h3')].find(h=>h.textContent===t);return h?.nextElementSibling ? norm(h.nextElementSibling) : '';};
+                  const texte=[...n.querySelectorAll('.rm-meldung p')].map(norm);
+                  if(n.querySelector('.rm-hinweis')) texte.push(...[...n.querySelectorAll('.rm-fall')].map(norm));
+                  else for(const e of n.querySelectorAll('.dl-eintrag')) {
+                    const zeit=feld(e,'Seit').replace(/^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}:\d{2})$/, '$3-$2-$1 $4');
+                    texte.push(feld(e,'Routine')+' · '+feld(e,'Text')+' · seit '+zeit);
+                  }
+                  const out={e7:true,Handlungsbedarf:{texte:[],zeilen:texte.map(text=>({text}))}};
+                  for(const [id,titel] of [['ausgeblieben','Ausgeblieben'],['verspaetet_offen','Verspätet, nicht bestätigt'],['laeuft','Läuft']])
+                    out[titel]={zeilen:[],texte:[...n.querySelectorAll('.rm-termin[data-liste="'+id+'"] p')].map(norm).filter(t=>t!=='Keine Einträge.')};
+                  return out;
+                }''')
+            if kennung == 'te_ci':
+                # W14 E8: Zählung und jüngster Lauf stehen in .detail-kopf, die Läufe in .detail-liste.
+                return detail.evaluate(r'''() => {
+                  const norm = x => x.textContent.trim().replace(/\s+/g, ' ');
+                  // E8 Nachtrag: Vergleich bleibt auf Rohwerten, die sichtbare Pille trägt sie im Tooltip.
+                  const roh = x => x?.querySelector('[title^="Original: "]')?.getAttribute('title').slice(10) ?? '';
+                  const kopf = document.querySelector('.detail-kopf');
+                  const zaehlung = {};
+                  for (const k of ['success', 'failure', 'skipped', 'sonstige']) {
+                    const b = kopf?.querySelector(`[data-feld="daten.zaehlung.${k}"] b`);
+                    if (b) zaehlung[k] = norm(b);
+                  }
+                  const lk = kopf?.querySelector('[data-feld="daten.letzter_aussagekraeftiger"]');
+                  const z = lk?.querySelector('.ci-zeit');
+                  const letzter = z ? {objekt: {
+                    zeit: norm(z), ergebnis: roh(lk.querySelector('.ci-ergebnis')),
+                    titel: norm(lk.querySelector('.ci-titel')),
+                    url: lk.querySelector('a')?.getAttribute('href') || ''
+                  }} : {wert: 'Quelle liefert dazu nichts'};
+                  const zeilen = [...document.querySelectorAll('#p-te_ci .detail-liste details.dl-eintrag')]
+                    .map(e => [Number(e.dataset.pos), {
+                      zeit: norm(e.querySelector('.dl-zeit')),
+                      ergebnis: roh(e.querySelector('.dl-status')),
+                      titel: norm(e.querySelector('.dl-titel')),
+                      url: e.querySelector('.dl-volltext a')?.getAttribute('href') || ''
+                    }]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
+                  return {
+                    e8: true,
+                    'Zehn Läufe (V12)': {objekt: zaehlung},
+                    'Jüngster abgeschlossener nicht übersprungener Lauf': letzter,
+                    'Läufe und Links': {texte: [], zeilen}
+                  };
+                }''')
             return self.fakten(detail, '#p-' + kennung)
 
     def detailseiten_vollstaendig(self, page, h, *, kennungen=None):
@@ -1430,9 +1679,42 @@ class Probe:
                 ist = Counter((dom_text(a), dom_text(b)) for a, b in ist)
                 befunde[seite['slug']] = {'ok': soll == ist, 'soll': sorted(soll), 'ist': sorted(ist)}
                 continue
-            soll, _ = w8_zeilen_soll(widget, h, alle=True)
+            # W14 E7–E9: Quellbestand vor der Projektion prüfen. Fehlende
+            # Listen sind weder leere Listen noch eine vergleichbare Quelle;
+            # bei zusammengesetzten Reihen muss jedes Quellfeld vorliegen.
+            optionen = widget['options']
+            if optionen.get('e7') or optionen.get('e8'):
+                felder = optionen.get('reihen_felder') or [
+                    'daten.ziele' if optionen.get('e8') == 'mut' else optionen['reihe']]
+                fehlt = []
+                for feld in felder:
+                    wert = h[q]
+                    for key in feld.split('.'):
+                        if not isinstance(wert, dict) or key not in wert:
+                            wert = None
+                            break
+                        wert = wert[key]
+                    if not isinstance(wert, list):
+                        fehlt.append(feld)
+                if fehlt:
+                    befunde[seite['slug']] = {'ok': False, 'grund': 'Quellliste nicht auswertbar: ' + ', '.join(fehlt)}
+                    continue
+            try:
+                soll, _ = w8_zeilen_soll(widget, h, alle=True)
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                # E10/E8: unvollständige Quelle wird ungleich, nie Prüfer-Abbruch.
+                befunde[seite['slug']] = {'ok': False, 'grund': 'Quelle nicht auswertbar: ' + str(exc)}
+                continue
             kopf_soll, kopf_ist = {}, {}
             with self.detailseite(page, ident) as detail:
+                if optionen.get('zaehlbalken'):
+                    try:
+                        kopf_soll = e10_kopf_soll(optionen, h[q])
+                    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                        befunde[seite['slug']] = {'ok': False, 'grund': 'Kopfquelle nicht auswertbar: ' + str(exc)}
+                        continue
+                    kopf_ist = detail.locator('.detail-kopf .dk-kennzahl[data-feld]').evaluate_all('''ns=>{
+                      const out={};for(const n of ns)(out[n.dataset.feld] ||= []).push(n.querySelector(':scope > b')?.textContent.trim() || '');return out;}''')
                 if ident in {'w_kpi', 'w_tab', 'wv_kpi', 'wv_tab'}:
                     # Quelle -> unabhängiger Kopfvertrag, auch für leere Listen.
                     # Jede Zahl muss genau einmal vorkommen; fehlend ist nicht 0.
@@ -1460,6 +1742,23 @@ class Probe:
                     kopf_soll = {'daten.' + f: [str(h[q]['daten'][f]) if h[q]['daten'][f] is not None else 'nicht ermittelt'] for f in felder}
                     kopf_ist = detail.locator('.detail-kopf [data-feld]').evaluate_all('''ns=>{
                       const out={};for(const n of ns)(out[n.dataset.feld] ||= []).push(n.querySelector('b')?.textContent.trim() || '');return out;}''')
+                if ident in {'ho_tab', 'sk_tab', 'mo_matrix', 'le_dienste'}:
+                    # E9: explizite unabhängige Zahlenverträge, einschließlich Einheiten und fehlender Werte.
+                    daten = h[q]['daten']
+                    if ident == 'le_dienste':
+                        kopf_soll = {f'daten.ziele.{lage}': [f"{sum(r.get('oben') is wert for r in daten['ziele'])} Dienste"]
+                                     for lage, wert in (('oben', True), ('unten', False))}
+                    else:
+                        karten = {'ho_tab': [('hook_eintraege', 'Einträge'), ('huellen', 'Dateien')],
+                                  'sk_tab': [('skripte_gesamt', 'Skripte'), ('python_dateien', 'Dateien'),
+                                             ('eintraege_gesamt', 'Einträge'), ('hook_dateien', 'Dateien')],
+                                  'mo_matrix': [('basismodelle', 'Modelle'), ('abrufnamen', 'Namen'),
+                                                ('mit_freigabe', 'Modelle'), ('bauer_kandidaten', 'Kandidaten'),
+                                                ('pruefer_kandidaten', 'Kandidaten')]}[ident]
+                        kopf_soll = {'daten.' + f: [f'{daten[f]} {einheit}' if daten.get(f) is not None
+                                                  else 'Bestand nicht ermittelt'] for f, einheit in karten}
+                    kopf_ist = detail.locator('.detail-kopf [data-feld]').evaluate_all('''ns=>{
+                      const out={};for(const n of ns)(out[n.dataset.feld] ||= []).push((n.querySelector('b') || n.querySelector('.nolese'))?.textContent.trim() || '');return out;}''')
                 ist = detail.locator('#p-' + ident).evaluate(r'''(n,ident)=>{
                     const c=n.cloneNode(true);
                     c.querySelectorAll('.mdl').forEach(x=>x.remove());
@@ -1471,7 +1770,54 @@ class Probe:
                     c.querySelectorAll('.ks-modell-paar>small').forEach(x=>x.prepend(' '));
                     // W9-A: Blockabsatz vor dem Befehl trennt sichtbare Texte.
                     c.querySelectorAll('li>p').forEach(x=>x.prepend(' '));
-                    const norm=x=>x.textContent.trim().replace(/\s+/g,' ');
+                    // Fehlende DOM-Zelle ist ein leerer Istwert und damit ein Fehlbefund, kein Browser-Absturz.
+                    const norm=x=>x ? x.textContent.trim().replace(/\s+/g,' ') : '';
+                    // E10: Original aus dem sichtbaren Wort, niemals data-schluessel als alleiniger Ersatz.
+                    if(c.querySelector('.zb-block')) return [...c.querySelectorAll('.zb-block')].flatMap(b=>
+                      [...b.querySelectorAll('.zb-zeile')].map(r=>[b.dataset.block,r.dataset.schluessel,
+                        norm({textContent:r.querySelector('.zb-wort [title]')?.getAttribute('title') || ''}),norm(r.querySelector('.zb-zahl'))]));
+                    if(ident==='mo_hinweis') return [
+                      ...[...c.querySelectorAll('.mh-zeile')].map(r=>[r.querySelector('.balken-label')?.getAttribute('title') || '',norm(r.querySelector('b.num'))]),
+                      ...[...c.querySelectorAll('.ks-modell-paare>li')].map(r=>[norm(r)])];
+                    // E9: aufgeklappte Pflichtfelder; Original nur aus der sichtbaren Zustandszelle.
+                    if(['ho_tab','sk_tab','mo_matrix','le_dienste'].includes(ident)) {
+                      const feld=(e,t,roh=false)=>{
+                        const h=[...e.querySelectorAll('.dl-volltext h3')].find(x=>x.textContent===t);
+                        const p=h?.nextElementSibling;if(!p)return '';
+                        return roh ? [...p.querySelectorAll('[title^="Original: "]')].map(x=>x.getAttribute('title').slice(10)).join(' ') || norm(p) : norm(p);
+                      };
+                      const es=[...c.querySelectorAll('.detail-liste details.dl-eintrag')];
+                      if(ident==='ho_tab')return es.map(e=>[feld(e,'Ereignis',true),feld(e,'Auslöser'),feld(e,'Hülle'),feld(e,'Zweck'),norm(e.querySelector('[data-spalte="Zweck"] > span')),e.querySelector('.dl-marke')?.textContent.trim() || '']);
+                      if(ident==='sk_tab')return es.map(e=>[feld(e,'Skript'),feld(e,'Zweck')]);
+                      if(ident==='mo_matrix')return es.map(e=>[feld(e,'Modell'),feld(e,'Hersteller'),feld(e,'Stärke',true),feld(e,'Freigegebene Rollen',true)]);
+                      return es.map(e=>[feld(e,'Dienst'),feld(e,'Oben',true)]);
+                    }
+                    // E8: fünf neue Detailseiten am nativen Listen-Ort; weder Suchwerte noch JSON als Ersatz-DOM.
+                    if(['te_mut','te_quar','te_ci','sy_kenn','sy_dienste'].includes(ident)) {
+                      const text=(e,s)=>{const x=e.querySelector(s);return x ? norm(x) : '';};
+                      const feld=(e,t)=>{const h=[...e.querySelectorAll('.dl-volltext h3')].find(x=>x.textContent===t);return h?.nextElementSibling ? norm(h.nextElementSibling) : '';};
+                      const es=[...c.querySelectorAll('.detail-liste details.dl-eintrag')];
+                      // E8 Nachtrag: Zustandswort nicht mit Quellwert verwechseln; Original aus derselben sichtbaren Zelle.
+                      const roh=(e,s)=>e.querySelector(s+' [title^="Original: "]')?.getAttribute('title').slice(10) ?? '';
+                      if(ident==='te_mut') return es.map(e=>[text(e,'.dl-zeit'),text(e,'.dl-titel'),roh(e,'.dl-status'),text(e,'.dl-quote'),...['Commit','Mutanten','getötet','überlebt','Zeitüberschreitung','Fehler','Δ Quote','Dauer (s)'].map(t=>feld(e,t))]);
+                      if(ident==='te_quar') return es.map(e=>[text(e,'.dl-status'),text(e,'.dl-titel'),text(e,'.dl-kurz'),feld(e,'wieder rein wenn'),feld(e,'Test'),feld(e,'zuständig'),feld(e,'bis')]);
+                      if(ident==='te_ci') return es.map(e=>[text(e,'.dl-zeit'),roh(e,'.dl-status'),text(e,'.dl-titel'),decodeURI(e.querySelector('.dl-volltext a')?.getAttribute('href') || '').replace(/%27/gi,"'").replace(/%28/gi,'(').replace(/%29/gi,')').replace(/%3c/gi,'<').replace(/%3e/gi,'>')]);
+                      if(ident==='sy_kenn') return es.map(e=>[text(e,'.dl-titel'),text(e,'.dl-zahl')]);
+                      return es.map(e=>[text(e,'.dl-status'),text(e,'.dl-titel'),roh(e,'.dl-lage'),text(e,'.dl-kurz'),feld(e,'Intervall'),feld(e,'Scrape-Dauer (s)')]);
+                    }
+                    // E7: vollständige Felder am neuen Ort; weder Suchwerte noch JSON als Ersatz-DOM.
+                    if(['ro_tab','ro_meld','ro_alle','gl_tab'].includes(ident)) {
+                      const text=(e,s)=>{const x=e.querySelector(s);return x ? norm(x) : '';};
+                      const feld=(e,t)=>{const h=[...e.querySelectorAll('.dl-volltext h3')].find(x=>x.textContent===t);return h?.nextElementSibling ? norm(h.nextElementSibling) : '';};
+                      const es=[...c.querySelectorAll('.detail-liste .dl-eintrag')];
+                      if(ident==='ro_alle') return es.map(e=>['Welt','Name','Takt','Bot','Zustand','Ergebnis','Nächster Lauf','Letzter Lauf','Dauer','Grund'].map(t=>feld(e,t)));
+                      if(ident==='gl_tab') return es.map(e=>[text(e,'.dl-titel'),text(e,'.dl-ticket'),text(e,'.dl-status'),text(e,'.dl-zeit'),feld(e,'Beleg'),feld(e,'Quittungen'),e.querySelector('.dl-volltext a')?.getAttribute('href') || '']);
+                      if(ident==='ro_tab') return es.map(e=>[text(e,'.dl-titel'),text(e,'.dl-status'),text(e,'.dl-zeit'),text(e,'.dl-eingeschraenkt'),text(e,'.dl-letztemeldung'),text(e,'.dl-fallzahl'),[...e.querySelectorAll('.dl-termine p')].map(norm).join(' '),[...e.querySelectorAll('.dl-faelle p')].map(norm).join(' '),[...e.querySelectorAll('.dl-meldungen p')].map(norm).join(' ')]);
+                      return [...es.map(e=>['fall',feld(e,'Routine'),feld(e,'Text'),feld(e,'Seit')]),
+                        ...[...c.querySelectorAll('.rm-meldung')].map(e=>['meldung',text(e,'.rm-art'),text(e,'p')]),
+                        ...[...c.querySelectorAll('.rm-termin')].flatMap(e=>[...e.querySelectorAll('p')].filter(p=>norm(p)!=='Keine Einträge.').map(p=>['termin',e.dataset.liste,norm(p)])),
+                        ...[...c.querySelectorAll('.rm-handlung .rm-fall')].map(e=>['handlung',norm(e)])];
+                    }
                     // W14 E2: aus den aufklappbaren Volltext-Feldern lesen, nicht
                     // Kurzzeile/Tooltip/data-* als Ersatz für verlorenen Inhalt nehmen.
                     if(['hg_tab','h_kpi'].includes(ident)) {
@@ -1512,7 +1858,9 @@ class Probe:
                         text(e,'.dl-kurz a'), text(e,'.dl-roh'),
                         feld(e,'Frage an Dich'), feld(e,'Stand laut Ticket'), feld(e,'Marken'),
                         feld(e,'Zuletzt geändert'), text(e,'.dl-alter'),
-                        e.querySelector('a.dl-original')?.getAttribute('href') || ''] : [
+                        e.querySelector('a.dl-original')?.getAttribute('href') || '',
+                        // E9: CSS trennt Ticket-Link und Kurztext; textContent des Klons nicht zusammenkleben.
+                        [...(e.querySelector('.dl-kurz')?.childNodes || [])].map(x=>norm(x)).filter(Boolean).join(' '),text(e,'.dl-marke')] : [
                         text(e,'.dl-roh'), feld(e,'Auslöser'), feld(e,'Prüfdatum'),
                         feld(e,'Datei'), feld(e,'Zeile'), feld(e,'Quelle'), text(e,'.dl-alter')]);
                     }
@@ -1544,8 +1892,7 @@ class Probe:
                       ? '.w8-quellzeilen>li' : 'tbody tr,ul.top5>li,ol.top5>li,dl.kv.top5>dt';
                     // Einordnung benutzt einfache Listen; Zusatz-Auswertungen
                     // stehen als Absätze und werden nicht als Datensatz gezählt.
-                    const selector=ident==='mo_hinweis' ? '.ks-modell-paare>li' :
-                      (['ti_notw','ht_tafel'].includes(ident) ? 'li' : sel);
+                    const selector=ident==='ht_tafel' ? 'li' : sel;
                     const rows=[];
                     for(const r of c.querySelectorAll(selector)) {
                       if(r.tagName==='TR') {
@@ -1689,9 +2036,14 @@ class Probe:
             dom_ci = ci_dom_gleich(ci, ci_fakten)
             ci_alter = self.ci_alter(page, ci)
             with self.detailseite(page, 'te_quar') as detail:
-                zeilen = detail.locator('#p-te_quar .detail-zeile > dl.kv').evaluate_all('''ns=>ns.map(n=>
-                    Object.fromEntries([...n.querySelectorAll('dt')].map(d=>[d.textContent.trim(),
-                    d.nextElementSibling.textContent.trim().replace(/\\s+/g,' ')])))''')
+                # W14 E8: te_quar-detail liegt in .detail-liste; nach data-pos in Quellfolge ordnen.
+                zeilen = detail.locator('#p-te_quar .detail-liste details.dl-eintrag').evaluate_all(r'''ns=>ns.map(e=>{
+                    const norm=x=>x.textContent.trim().replace(/\s+/g,' ');
+                    const feld=t=>{const h=[...e.querySelectorAll('.dl-volltext h3')].find(x=>x.textContent===t);return h?.nextElementSibling ? norm(h.nextElementSibling) : null;};
+                    const z={pfad:norm(e.querySelector('.dl-titel')),grund:norm(e.querySelector('.dl-kurz')),wieder_rein_wenn:feld('wieder rein wenn')||''};
+                    for(const [titel,key] of [['Test','test'],['zuständig','zustaendig'],['bis','bis']]){const v=feld(titel);if(v!==null)z[key]=v;}
+                    return [Number(e.dataset.pos),z];
+                }).sort((a,b)=>a[0]-b[0]).map(x=>x[1])''')
             dom_quar = quar_dom_gleich(quar, zeilen)
             hinweise = page.locator('#p-te_quar .ks-fehler').all_text_contents()
             defekte_sichtbar = defekte == 0 or (
@@ -2381,17 +2733,31 @@ else:
             # W8: Tabellen-/Verlaufsvertrag auf Details, Ausfallisolation
             # weiterhin auf der unveränderten Startseite prüfen.
             with self.detailseite(page, 'te_mut') as detail:
-                # W14 E2: Frische steht genau einmal im Detailkopf, nicht mehr in der Kachel.
-                wert = detail.locator('#p-te_mut').evaluate('''n=>({zustand:n.dataset.zustand,ausfall:n.dataset.dienstAusfall||null,
-              erzeugt:n.dataset.erzeugt||null,rot:n.classList.contains('ks-rot'),
-              text:n.textContent.replace(/\\s+/g,' ').trim(),alter:document.querySelector('.detail-kopf .ks-alter')?.textContent||null,
-              rotzeilen:[...n.querySelectorAll('.ks-fehler')].map(e=>e.textContent.replace(/\\s+/g,' ').trim()),
-              listenalter:n.querySelector('.ks-listenalter')?.textContent||null,
-              listenstand:n.querySelector('[data-listenstand]')?.dataset.listenstand||null,
-              aelter:[...n.querySelectorAll('p')].map(p=>p.textContent.trim()).filter(t=>t.includes('ältere Einträge')),
-              tabellen:[...n.querySelectorAll('h3')].map(h=>({ziel:h.textContent.trim(),
-                zeilen:[...h.nextElementSibling.querySelectorAll('tbody tr')].map(r=>({klasse:r.className,
-                  zellen:[...r.children].map(c=>c.textContent.replace(/\\s+/g,' ').trim())}))}))})''')
+                # W14 E2/E8: Frische und Listenalter stehen im Detailkopf; Einträge in .detail-liste nach Gruppen.
+                wert = detail.locator('#p-te_mut').evaluate(r'''n=>{
+                  const norm=x=>x.textContent.trim().replace(/\s+/g,' ');
+                  const text=(e,s)=>{const x=e.querySelector(s);return x ? norm(x) : '';};
+                  const feld=(e,t)=>{const h=[...e.querySelectorAll('.dl-volltext h3')].find(x=>x.textContent===t);return h?.nextElementSibling ? norm(h.nextElementSibling) : '';};
+                  const kopf=document.querySelector('.detail-kopf');
+                  return {zustand:n.dataset.zustand,ausfall:n.dataset.dienstAusfall||null,
+                    erzeugt:n.dataset.erzeugt||null,rot:n.classList.contains('ks-rot'),
+                    text:norm(n),alter:kopf?.querySelector('.ks-alter')?.textContent||null,
+                    rotzeilen:[...n.querySelectorAll('.ks-fehler')].map(norm),
+                    listenalter:kopf?.querySelector('.ks-listenalter')?.textContent||null,
+                    listenstand:kopf?.querySelector('[data-listenstand]')?.dataset.listenstand||null,
+                    aelter:[...n.querySelectorAll('.dl-aelter')].map(norm),
+                    tabellen:[...n.querySelectorAll('.detail-liste details.dl-gruppe')].map(g=>({
+                      ziel:g.dataset.nr,
+                      zeilen:[...g.querySelectorAll('details.dl-eintrag')]
+                        .sort((a,b)=>Number(a.dataset.pos)-Number(b.dataset.pos))
+                        .map(e=>({
+                          klasse:e.classList.contains('nolese-zeile') ? 'nolese-zeile' : '',
+                          // E8 Nachtrag: Status wird als deutsches Wort angezeigt; Quellvergleich aus Tooltip.
+                          zellen:[text(e,'.dl-zeit'),feld(e,'Commit'),e.querySelector('.dl-status [title^="Original: "]')?.getAttribute('title').slice(10) ?? '',
+                            feld(e,'Mutanten'),feld(e,'getötet'),feld(e,'überlebt'),
+                            feld(e,'Zeitüberschreitung'),feld(e,'Fehler'),text(e,'.dl-quote'),
+                            feld(e,'Δ Quote'),feld(e,'Dauer (s)')]}))}))};
+                }''')
             uebernommen = (wert['erzeugt'] == h['erzeugt_um']) if h['erzeugt_um'] is not None else (marke is None or marke in wert['text'])
             if uebernommen and wert['zustand'] == h['zustand'] and (h['erzeugt_um'] is None or wert['alter']):
                 break
@@ -2438,10 +2804,13 @@ else:
             return {'ok': False, 'grund': 'Ziele verschieden', 'md': sorted(md), 'dom': [t['ziel'] for t in dom['tabellen']]}
         abweichungen = 0
         saetze = []
+        # W14 E8: `zeigen` schreibt ISO-UTC, die Detailseite zeigt Ortszeit (TT.MM.JJJJ HH:MM); Spalte 0 gleich projizieren.
+        def norm_zeile(z):
+            return [e8_zeit(z[0]), *z[1:]] if z else z
         for t in dom['tabellen']:
             zeilen, aelter = md[t['ziel']]
             gezeigt = [z['zellen'] for z in t['zeilen']]
-            abweichungen += abs(len(zeilen) - len(gezeigt)) + sum(a != b for a, b in zip(zeilen, gezeigt))
+            abweichungen += abs(len(zeilen) - len(gezeigt)) + sum(norm_zeile(a) != norm_zeile(b) for a, b in zip(zeilen, gezeigt))
             if aelter:
                 saetze.append(f'{aelter} ältere Einträge im Verlauf, hier nicht gezeigt.')
         ok = abweichungen == 0 and sorted(saetze) == sorted(dom['aelter'])
@@ -2537,10 +2906,15 @@ else:
         block = block[block.index('MUTATION_GH_SEKUNDEN = '):]
         code = ' '.join(z for z in block.splitlines() if not z.lstrip().startswith('#'))
         yml = yml_text if yml_text is not None else (ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8')
-        anfang = yml.find('{{ if and $detail (eq $id "te_mut") }}')
-        ende = yml.find('{{/* E18', anfang) if anfang >= 0 else -1
-        baustein = yml[anfang:ende] if anfang >= 0 and ende > anfang else ''
-        merkmal = '<table class="tbl dense">' in baustein and 'ks-mutation-trend.yml' in baustein
+        # W14 E8: te_mut besteht aus den Kopfkarten (`detail-e8-zahlen`, art "mut") und dem Seitenanker `&o_te_mut_d`.
+        a1 = yml.find('{{ else if eq $art "mut" }}')
+        e1 = yml.find('{{ else if eq $art "quar" }}', a1) if a1 >= 0 else -1
+        a2 = yml.find('x-options: &o_te_mut_d')
+        e2 = yml.find('\n  - name:', a2) if a2 >= 0 else -1
+        teil1 = yml[a1:e1] if 0 <= a1 < e1 else ''
+        teil2 = yml[a2:e2] if 0 <= a2 < e2 else ''
+        baustein = (teil1 + '\n' + teil2) if teil1 and teil2 else ''
+        merkmal = 'data-feld="daten.zeilen_gesamt"' in baustein and 'ks-mutation-trend.yml' in baustein
         if len(baustein) <= 500 or not merkmal:
             raise ValueError(f'Baustein te_mut nicht ausgeschnitten (Länge {len(baustein)}, Merkmal {merkmal})')
         schreib = [m for m in ('"send"', '"POST"', '"issue"', '"comment"', '"workflow"', '"delete"', '.write_text', 'open(', '--method', '-X') if m in code]
@@ -3406,19 +3780,23 @@ raise SystemExit(cq.main([sys.argv[1], *sys.argv[3:]]))
             d = huelle['daten']
             self.laden(page)
             daten_rows = d['alle_routinen']
-            dom_rows = self.ro_alle_zeilen(page, 'ns=>ns.map(n=>[...n.cells].map(c=>c.textContent.trim()))')
+            dom_rows = self.ro_alle_zeilen(page, '''ns=>ns.map(n=>['Welt','Name','Takt','Bot','Zustand','Ergebnis','Nächster Lauf','Letzter Lauf','Dauer','Grund'].map(t=>{
+              const h=[...n.querySelectorAll('.dl-volltext h3')].find(h=>h.textContent===t);
+              return h?.nextElementSibling?.textContent.trim().replace(/\\s+/g,' ') || '';}))''')
             nachholen = page.locator('#p-ro_nachholen').text_content().strip()
             ids = [r['id'] for r in daten_rows]
             messung = dict(huelle=huelle, dom=dom_rows, nachholen=nachholen,
                            grenzen='Attrappen pruefen keinen echten geschlossenen Orca-Status und keine echte gh-Last')
             ok = huelle['zustand'] == 'ok' and len(ids) == len(set(ids)) and len(dom_rows) == len(daten_rows)
             # Jede sichtbare Spalte direkt mit der Huelle vergleichen (kein Ersatz-DOM).
-            felder = ('welt', 'name', 'bot', 'takt', 'zustand', 'ergebnis',
-                      'naechster_lauf', 'letzter_lauf', 'dauer_ms', 'grund')
+            # W14 E7: alle zehn Felder unverändert prüfen, nur Wort/Zeit/Lückensatz folgen dem neuen Vertrag.
             for row, dom in zip(daten_rows, dom_rows):
-                erwartet = [str(row[f]) if row[f] is not None else '–' for f in felder]
-                if row['dauer_ms'] is not None:
-                    erwartet[8] = f'{row["dauer_ms"] / 1000:.0f} s'
+                try:
+                    erwartet = e7_zeilen_soll('ro_alle', {'alle_routinen': [row]})[0]
+                except ValueError:
+                    # Ungültige Quellzeit ist ein fachlicher Fehlbefund, kein ausgefallener Browser.
+                    ok = False
+                    continue
                 ok = ok and dom == erwartet
             if a['routinen'] is None:
                 ok = ok and d['nachholen_7d'] is None and '7 Tage: nicht messbar' in nachholen
@@ -3489,7 +3867,7 @@ raise SystemExit(cq.main([sys.argv[1], *sys.argv[3:]]))
     def ro_meld_nachgeholt(page):
         """E21 an W8: die Nachgeholt-Liste teilt auf der Startseite das Top-5-Budget; vollständig steht sie auf der Detail-Seite.
 
-        Nach der G1-Verdichtung (cockpit.js) liegt jede Liste als .datenblock mit Label .mini vor.
+        W14 E7: dieselben vollständigen Texte jetzt im benannten nativen Termin-Abschnitt.
         """
         soll = page.locator('#p-ro_meld').get_attribute('data-erzeugt')
         detail = page.context.browser.new_page()
@@ -3498,9 +3876,8 @@ raise SystemExit(cq.main([sys.argv[1], *sys.argv[3:]]))
             detail.goto(basis.scheme + '://' + basis.netloc + '/ro_meld-detail', wait_until='load', timeout=V2 * 1000)
             detail.locator('#p-ro_meld').wait_for(state='attached', timeout=V2 * 1000)
             Probe.ro_meld_detail_warten(detail, soll)
-            return detail.locator('#p-ro_meld .facts > div, #p-ro_meld .datenblock').evaluate_all('''ns=>ns
-                .filter(n=>n.querySelector(':scope > span')?.textContent.trim()==='Nachgeholt')
-                .flatMap(n=>[...n.querySelectorAll('ul > li')].map(li=>li.textContent.trim()))''')
+            return detail.locator('#p-ro_meld .rm-termin[data-liste="nachgeholt"] > p').evaluate_all(
+                'ns=>ns.map(n=>n.textContent.trim())')
         finally:
             detail.close()
 

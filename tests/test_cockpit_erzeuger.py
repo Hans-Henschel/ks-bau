@@ -1084,3 +1084,41 @@ def test_halte_schema_kurzfelder_nullable(monkeypatch):
     d = json.loads(roh)
     del d['gruppen']
     assert abgelehnt(d), 'fehlende Gruppierung nicht abgelehnt'
+
+
+def test_faelle_gleich_im_schema_nullable():
+    """W14 E7, Beispiel 10: faelle_gleich ist true, false oder null; alte Hüllen ohne Feld bleiben gültig.
+
+    Nächster: test_schema_kurzfelder (andere Quelle);
+    nur neu: Schema kennt das Feld nicht (Text oder Zahl rutschen durch) oder lässt false/null nicht zu.
+    Ohne Feld gültig, weil die vorhandenen Routinen-Tests Daten ohne das Feld bauen (additiv wie W14 E5).
+    """
+    daten = dict(gesamt_ampel='gruen', anzahl_routinen=0, handlungsbedarf=[],
+        ausgeblieben=[], verspaetet_offen=[], nachgeholt=[], laeuft=[], routinen=[],
+        faelle=[], orca_erreichbar=True, orca_grund=None, alle_routinen=[], drift=[],
+        nachholen_7d=dict(puenktlich=0, nachgeholt=0, uebersprungen=0, fehlgeschlagen=0, nicht_messbar=0))
+    ce.schema_pruefen('routinen', daten)
+    for wert in (True, False, None):
+        ce.schema_pruefen('routinen', dict(daten, faelle_gleich=wert))
+    for falsch in ('true', 1, 0, []):
+        with pytest.raises(ValueError):
+            ce.schema_pruefen('routinen', dict(daten, faelle_gleich=falsch))
+
+
+# ---------------------------------------------------------------------------
+# W14 E8 (Vertrag in tests/test_cockpit_detail_w14.py): `graph` je Lauf `lauf_id`, im Schema optional.
+
+def test_graph_lauf_kennung_im_schema_optional():
+    """W14 E8 Punkt 1.2: alte Hüllen ohne `lauf_id` bleiben gültig; ein vorhandenes `lauf_id` ist Text.
+
+    Nächster: test_faelle_gleich_im_schema_nullable (andere Quelle);
+    nur neu: das Feld ist Pflicht (alte Hülle ungültig) oder dem Schema unbekannt (Zahl, null rutschen durch).
+    """
+    lauf = {"welle": "ticket-7", "quittungen": 1, "juengster_start": "2026-12-01T00:00:00+00:00", "stand": "laeuft",
+            "text": "D:/x: läuft", "ticket": 7}
+    daten = {"worktrees": 1, "quittungen": 1, "laeufe": [lauf]}
+    ce.schema_pruefen("graph", daten)
+    ce.schema_pruefen("graph", dict(daten, laeufe=[dict(lauf, lauf_id="abc")]))
+    for falsch in (5, None, ["abc"]):
+        with pytest.raises(ValueError):
+            ce.schema_pruefen("graph", dict(daten, laeufe=[dict(lauf, lauf_id=falsch)]))

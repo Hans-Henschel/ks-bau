@@ -98,8 +98,8 @@
     "neu": "re:(?:● )?eingeschränkt · Exit (-?[0-9]+|None)"
   },
   {
-    "bereich": "*",
-    "kachel": "*",
+    "bereich": 3,
+    "kachel": "ro_meld",
     "art": "tooltip_praefix",
     "alt": "re:[\\s\\S]+",
     "neu": "re:Original: [\\s\\S]+"

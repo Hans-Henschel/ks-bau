@@ -47,8 +47,9 @@ DETAIL_HTML_GOLDEN = {
     # Nur wv_kpi/wv_tab-Detailgoldwerte; Quellmultimenge und Startseite unverändert.
     # W15 Runde 5 q: wv_kpi nur acht data-kurz-Attribute entfernt; DOM sonst gleich (tests_e4_e5.md).
     'wv_kpi': 'f9142457518c4b5c06e837ca610617b8a87022f5d330c111dd770a20e82e199b',
-    # W15 Runde 5 q: w_kpi nur acht data-kurz-Attribute entfernt; DOM sonst gleich (tests_e4_e5.md).
-    'w_kpi': 'f6f2fe47fe8391c202e837b1fa06feec0c8cc42e84d452bc56968dd7655904eb',
+    # W14 E9: Kurzfassung/Marke und Original-Tooltip; S9 prüft zusätzlich zur vollen Quellmultimenge beide Kurzfelder.
+    # Unabhängiger Beleg: test_e9_wartende_zeigen_kurzfassung; Startseiten-Goldwerte bleiben unverändert.
+    'w_kpi': '4f0002b6615b5eaa6288bc0cf5b1ec469601890b539e52a093087e6a0e35d953',
     # E2d: unbekanntes Alter hat data-alter="" statt Rang 0; nur die zwei Handgriffe-Detailgoldwerte.
     # E2g: HTML vor/nach 4c9178295b sonst zeichengleich; nur a.dl-original
     # mit target="_blank" rel="noopener" (Nachweis: bericht_e2b.md, E2g).
@@ -69,13 +70,15 @@ DETAIL_HTML_GOLDEN = {
     'hp_kpi': 'c79ec4ebb69a2191d19d214c2d073e370a3a542599b980d33077c040b7871bfa',
     'hz_prot': '39f8fa792726c8613dd728f298c033c43ad8fa73731e7b8d321eb1a343c674de',
     'hg_tab': '5497038a3ca740990f4938f6617ec8803958ef5f88324139746241c0d3f5aefe',
-    'hz_halt': '2c3c6eef07bc824409a8a0ccec820d187ba822dc79754d5cf366914d03076650',
-    'hz_alter': '0b633b4d96a9ad844913bbceca4d75e0ff4e901aba708bbd544032e1e1f9d16b',
-    # W15 Runde 5 q: w_tab nur acht data-kurz-Attribute entfernt; DOM sonst gleich (tests_e4_e5.md).
-    'w_tab': '5c8f663ef7303c51aaaf1f96e60249294d0d79dda428360d9e131d3f98453056',
+    # W14 E10: nur die drei Zähl-Detailpanels nach unabhängigem Quellmultimengen-
+    # und Vorher/Nachher-Vertragstest neu; sämtliche Startseiten-Goldwerte bleiben gleich.
+    'hz_halt': '878e9c5728111f0de0fdc9767e4304138d77b0e52cc6ea79947faf564b45c8f6',
+    'hz_alter': '90c18f7d95022cad398ba5055b40dd557edd90a1f3d54f53276cd5f4390f963c',
+    # W14 E9: wie w_kpi nur der beauftragte Kurzfassungs-Umbau; Volltext und neue Kurzzeile separat geprüft.
+    'w_tab': '99edf19dc61f96f78264ddeb759eed1d1543858bd47c90002fe77471adf05fdf',
     # W15 Runde 5 q: wv_tab nur acht data-kurz-Attribute entfernt; DOM sonst gleich (tests_e4_e5.md).
     'wv_tab': '652c3f8e2fa258375482c53da6019d625e894749e95ab75b08095b8aa02efc5d',
-    'wv_art': 'cb709860dc91776d10745ecf0e08588aa6c5988d57583c57d74214ea8b047ee6',
+    'wv_art': 'a4398629790bbfe4973f4d9a94eef28eadfb384b62676ff8c16d8ec8e788d7d9',
 }
 BALKEN_GOLDEN = '''.verteilung{display:flex;flex-direction:column;gap:8px;min-width:0}
 .balken{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr) minmax(30px,auto);align-items:center;gap:10px;font-size:11.5px}
@@ -706,8 +709,10 @@ def test_e5_kurzfelder_nicht_als_rohfeld(b1):
             for node, row in zip(rows, erwartet, strict=True):
                 assert node['data-nr'] == str(row['nr'])
                 assert text(node.select_one('.dl-roh')) == row['titel']
-                # #5201 bindet hier noch keinen Kurzsatz; Ticket und Titel bleiben vollstaendig.
-                assert text(node.select_one('.dl-kurz')) == f"#{row['nr']} {row['titel']}"
+                # W14 E9: gültiger Kurzsatz jetzt in der Kurzzeile; voller Titel weiterhin oben geprüft.
+                assert text(node.select_one('.dl-kurz')) == f"#{row['nr']} {row['kurz_text']}"
+                assert any(row['titel'] in n.get('title', '') for n in node.select('summary [title]'))
+                assert not node.select('.dl-marke')
                 assert node.select_one('a.dl-original')['href'] == row['url']
                 assert text(node.select_one('.dl-alter')) == f"{row['alter_tage']} Tage"
                 for titel, feld in [('Frage an Dich', 'frage'), ('Stand laut Ticket', 'stand_notiz'),
@@ -823,7 +828,10 @@ def test_T_LB_S9(b1, request):
                     ist.append([detail_text(e.select_one('.dl-kurz a')), detail_text(e.select_one('.dl-roh')),
                                 feld(e, 'Frage an Dich'), feld(e, 'Stand laut Ticket'), feld(e, 'Marken'),
                                 feld(e, 'Zuletzt geändert'), detail_text(e.select_one('.dl-alter')),
-                                e.select_one('a.dl-original')['href']])
+                                e.select_one('a.dl-original')['href'],
+                                # W14 E9: Kurzzeile und Veraltet-Marke zusätzlich zum unveränderten Volltext prüfen.
+                                text(e.select_one('.dl-kurz')),
+                                detail_text(e.select_one('.dl-marke')) if e.select_one('.dl-marke') else ''])
                 else:
                     ist.append([detail_text(e.select_one('.dl-roh')), feld(e, 'Auslöser'), feld(e, 'Prüfdatum'),
                                 feld(e, 'Datei'), feld(e, 'Zeile'), feld(e, 'Quelle'), detail_text(e.select_one('.dl-alter'))])
@@ -844,18 +852,13 @@ def test_T_LB_S9(b1, request):
                     detail_text(e.select_one('.dl-marke')) if e.select_one('.dl-marke') else '']
                    for e in dom.select('.dl-eintrag')]
         else:
-            ist = []
-            for r in dom.select('tbody tr,ul.top5>li,ol.top5>li,dl.kv.top5>dt'):
-                if r.name == 'tr':
-                    z = [detail_text(c) for c in r.find_all(['td', 'th'], recursive=False)]
-                    if 'detail-zusatz' in r.get('class', []) and ist:
-                        ist[-1].extend(z)
-                    else:
-                        ist.append(z)
-                elif r.name == 'dt':
-                    ist.append([detail_text(r), detail_text(r.find_next_sibling())])
-                else:
-                    ist.append([detail_text(r)])
+            # W14 E10: dieselbe vollständige Zählung aus sichtbaren Balkenzeilen,
+            # Original am Wort und Zahl mit Einheit; alte Tabellenzweige sind unerreichbar.
+            assert w['options'].get('zaehlbalken'), ident
+            ist = [[block['data-block'], r['data-schluessel'],
+                    pruefer.dom_text(r.select_one('.zb-wort [title]')['title']),
+                    detail_text(r.select_one('.zb-zahl'))]
+                   for block in dom.select('.zb-block') for r in block.select('.zb-zeile')]
         # V7: JSON-Listen dürfen Leerraum nach Kommas haben; sämtliche Werte,
         # Reihenfolge und Mehrfachzeilen bleiben erhalten (zusätzlich HTML-Golden).
         def norm_zeile(row):

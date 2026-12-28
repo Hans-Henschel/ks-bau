@@ -681,6 +681,42 @@ def w12_e19_referenz_css(css):
     return css.replace(regel, '')
 
 
+def w14_e11_fenster_rueckprojektion(basis, neu):
+    """E11/V7: gewollt neue Fenster erst vollständig prüfen, dann alte Form projizieren.
+
+    Keine Kachel oder Stil-Eigenschaft ausnehmen. Der eigenständige E11-Feldvertrag
+    sichert zusätzlich die neue Form; hier bleibt der historische Außenschutz exakt.
+    """
+    from bs4 import BeautifulSoup
+    from test_cockpit_detail_w14 import _e11_verlust, _e11_rahmen_verlust, _e11_text
+    referenz = {}
+    for altes in basis.select('.mdl'):
+        ident = altes['id']
+        if ident.startswith(('m-h-', 'm-ke_', 'm-rk_')):
+            continue
+        neues = neu.find(id=ident)
+        assert neues is not None, ident
+        if ident.startswith('m-t'):
+            assert not _e11_rahmen_verlust(ident, altes, neues)
+            for text in altes.select('p.txt'):
+                assert text.text in [p.text for p in neues.select('p.txt')], ident
+            assert [(n['data-kid'], n['data-zeit']) for n in altes.select('li[data-kid]')] == [
+                (n['data-kid'], n['data-zeit']) for n in neues.select('li[data-kid]')], ident
+            for kommentar in altes.select('li[data-kid] .cd'):
+                zeit, autor = kommentar.text.split(' · ', 1)
+                assert autor in _e11_text(neues), ident
+                assert zeit in _e11_text(neues) or neues.find(title='Original: ' + zeit), ident
+        elif ident == 'm-lf0':
+            # W13 E5c änderte bereits Quelle/Sätze; diese historische Referenz kennt sie nicht.
+            # Wie im Bestandstest: aktuelle E5c-Quelldaten separat prüfen, Links weiter exakt.
+            assert not _e11_rahmen_verlust(ident, altes, neues)
+        else:
+            assert not (verlust := _e11_verlust(ident, altes, neues)), verlust
+        referenz[ident] = str(altes)
+        neues.replace_with(BeautifulSoup(str(altes), 'html.parser').select_one('.mdl'))
+    return referenz
+
+
 def test_w12_bereich6_7_bestand_und_css_scope_auf_fixture(ke_browser, glance, tmp_path, monkeypatch):
     """Lauf23: Inhalte/Links 6/7 behalten, Referenz 99245c7d7a.
 
@@ -726,6 +762,8 @@ def test_w12_bereich6_7_bestand_und_css_scope_auf_fixture(ke_browser, glance, tm
             basis = BeautifulSoup(warte_auf(gleicher_stand, 'Lauf-11-Basis wartet auf Fixture'), 'html.parser')
             neu = BeautifulSoup(http(glance[0] + '/api/pages/uebersicht/content/'), 'html.parser')
             w12_e5_bestand_ohne_zusatzlinks(neu)
+            # E11/V7: dieselben Felder/Links geprüft, nur Fenster für Alt-Stile rückprojizieren.
+            fenster_referenz = w14_e11_fenster_rueckprojektion(basis, neu)
             assert basis.select('#p-te_quar .kopfzahl'), 'Referenz enthält E3-Kopfzahl'
             assert neu.select('#p-te_quar .kopfzahl')
             # W13 E5c: umgestellte Zahlen gegen ihre neue Quelle statt gegen
@@ -767,6 +805,8 @@ def test_w12_bereich6_7_bestand_und_css_scope_auf_fixture(ke_browser, glance, tm
                     page.wait_for_selector('#g7', timeout=BUDGET * 1000)
                     page.eval_on_selector_all('details.ber', 'ns=>ns.forEach(n=>n.open=true)')
                     w12_e5_browser_ohne_zusatzlinks(page)
+                    if label == 'neu':
+                        page.evaluate('ref => {for (const [id, html] of Object.entries(ref)) document.getElementById(id).outerHTML = html}', fenster_referenz)
                     # Lauf23: Referenz enthält E3/E4, daher kein historischer
                     # Ausschluss anderer Bereiche mehr nötig.
                     snapshots.append(page.locator('details.ber:not(#g6):not(#g7) .panel, details.ber:not(#g6):not(#g7) .panel *').evaluate_all(
@@ -1149,6 +1189,17 @@ def test_w12_bereich8_9_bestand_und_css_scope_auf_fixture(ke_browser, glance, tm
                         assert nachlauf is not None and not str(nachlauf).strip()
                         nachlauf.extract()
                         f.decompose()
+            # W14 E7 / Beispiel 11: ausschließlich Original-Präfix an Meldungszellen erlaubt;
+            # jede Zelle exakt prüfen, dann nur dieses Attribut der Referenz nachziehen.
+            alte_zellen = basis.select('[data-w12-meldungen] td')
+            neue_zellen = neu.select('[data-w12-meldungen] td')
+            assert len(alte_zellen) == len(neue_zellen)
+            for altes, neues in zip(alte_zellen, neue_zellen, strict=True):
+                original = 'Original: ' + altes['title'].removeprefix('Original: ')
+                assert neues['title'] == original
+                altes['title'] = original
+            # E11/V7: erst alle alten Felder/Links sichern, dann Fenster für den alten Scope rückprojizieren.
+            fenster_referenz = w14_e11_fenster_rueckprojektion(basis, neu)
             # W14 E1: nur Hook-Fenster ändern gewollt Kopf/Kernzeile/Zweck.
             # Erst den exakten neuen Feldvertrag prüfen, dann für den alten
             # Panel-/Stilvergleich ausschließlich diese Hüllen zurückprojizieren.
@@ -1197,7 +1248,7 @@ def test_w12_bereich8_9_bestand_und_css_scope_auf_fixture(ke_browser, glance, tm
                     w12_e5_browser_ohne_zusatzlinks(page)
                 # E1-Hook-Feldvertrag oben geprüft; alte Stile nur außerhalb
                 # dieser gewollten Umgestaltung, ohne Bereich 9 auszunehmen.
-                pages[1].evaluate('referenz => {for (const [id, html] of Object.entries(referenz)) document.getElementById(id).outerHTML = html}', hook_referenz)
+                pages[1].evaluate('referenz => {for (const [id, html] of Object.entries(referenz)) document.getElementById(id).outerHTML = html}', {**fenster_referenz, **hook_referenz})
                 # W13 E6b: dieselben zwei Teile auch aus dem Stil-Abgleich entfernen.
                 for page, altstand in zip(pages, (True, False), strict=True):
                     for ident in ('ke_nein', 'ke_merge', 'ke_runden'):
@@ -1587,17 +1638,16 @@ def test_w12_wort_elf_rohwerte_farbe_tooltip_und_name(w12_glance, roh, wort, far
         name = cells[heads.index('Name')]
         assert name.get_text(strip=True) == roh and not name.select('.pill')
         assert h['daten']['alle_routinen'][0]['zustand'] == roh
-        # Gleicher Datenstand: Detail-Zustand bleibt roh, keine neue Pille.
+        # W14 E7: gleicher Datenstand jetzt in der Liste, Wort plus Original statt alter Rohwert-Zelle.
         def detailstand():
             detail = BeautifulSoup(kachel_html(http(w12_glance[0] + '/api/pages/ro_alle-detail/content/'), 'ro_alle'), 'html.parser')
             return detail if detail.select_one('section').get('data-erzeugt') == h['erzeugt_um'] else None
         # Übersicht und Detail sind getrennte 1-s-Caches (Glance-Vertrag).
         detail = warte_auf(detailstand, 'Detail hat noch den vorigen Fixture-Stand')
-        # W12 E3: Uebersicht wird nach Rang sortiert, Detail bleibt alt.
-        # Die fachliche Zustand-Zelle auf jeder Seite per eigenem Kopf zuordnen.
-        detail_heads = [n.get_text(strip=True) for n in detail.select('thead th')]
-        zelle = detail.select('tbody tr')[0].select('td')[detail_heads.index('Zustand')]
-        assert zelle.get_text(strip=True) == roh and not zelle.select('.pill')
+        zelle = detail.select_one('.dl-eintrag summary .dl-status')
+        assert zelle.get_text(strip=True) == wort and zelle['title'] == 'Original: ' + roh
+        assert farbe in zelle.select_one('.pill')['class']
+        assert detail.select_one('.dl-eintrag summary .dl-titel').get_text(strip=True) == roh
 
 
 @pytest.mark.parametrize('art,wort,farbe', [('fehler', 'Fehler', 'bad'), ('bericht', 'ok', 'ok'),
@@ -2399,8 +2449,11 @@ def test_feldvertrag_je_kennung(kennung):
         felder.add("daten.marken_zaehlung")
         assert 'daten.marken_zaehlung|@values' in w["template"]
     if kennung == "sk_tab":
+        # W14 E9: dieselbe Pflichtzahl im konfigurierten Detail-Kopf statt unerreichbarem Tabellen-Nachtrag.
         felder.add("daten.skripte_gesamt")
-        assert '.JSON.Int "daten.skripte_gesamt"' in w["template"]
+        detail = next(p for p in config_lesen()['pages'] if p.get('slug') == 'sk_tab-detail')
+        karten = detail['columns'][0]['widgets'][0]['options']['zahlkarten']
+        assert any(k['pfad'] == 'daten.skripte_gesamt' and k['einheit'] == 'Skripte' for k in karten)
     assert felder == set(ERWARTETE_FELDER[kennung].split()), kennung
 
 
@@ -2409,6 +2462,7 @@ def test_ro_alle_dauer_und_grund_werden_aus_details_gespeist():
     assert widget['options']['details'] == [
         {'pfad': 'dauer_ms', 'titel': 'Dauer', 'typ': 'dauer'},
         {'pfad': 'grund', 'titel': 'Grund'}]
+    # W14 E7: dieser weiterhin geprüfte Tabellenzweig gehört nur noch zur Startseite.
     zweig = widget['template'].split('{{ if eq $id "ro_alle" }}', 1)[1].split(
         '{{ if eq $id "ro_nachholen" }}', 1)[0]
     assert 'range index $o "details"' in zweig
@@ -4859,21 +4913,29 @@ def test_w8_detailseite_vollstaendig(w8_glance):
         assert 'template:' not in content.lower()
         assert Seite(kachel).fenster == [], ident
         assert 'class="mehr"' not in kachel, ident
-        if ident in {'hg_tab', 'w_tab', 'wv_tab', 'hz_prot', 'ti_zuletzt'}:
-            # W14 E6: dieselben acht Tickets jetzt als native Details, weiterhin alle Quellplätze.
+        if ident in {'hg_tab', 'w_tab', 'wv_tab', 'hz_prot', 'ti_zuletzt', 'ro_tab', 'gl_tab', 'ro_meld', 'ho_tab', 'sk_tab'}:
+            # W14 E9: auch Hooks/Skripte am neuen Listen-Ort; dieselben acht Quellzeilen und alle Quellplätze.
             from bs4 import BeautifulSoup
             dom = BeautifulSoup(kachel, 'html.parser')
             assert len(dom.select('.detail-liste .dl-eintrag')) == 8
             assert sorted(int(e['data-pos']) for e in dom.select('.dl-eintrag')) == list(range(8))
-        elif ident != 'ro_meld':
+        else:
             tbody = re.search(r'<tbody>(.*?)</tbody>', kachel, re.S)[1]
             # Ergänzungszeilen enthalten weitere Felder desselben Datensatzes,
             # keine zusätzlichen Quell-Datensätze; sie bleiben sichtbar geprüft.
             assert len(re.findall(r'<tr>', tbody)) == 8, ident
-        else:
-            assert kachel.count('Vollständiger Falltext') == 8
+        if ident == 'ro_meld':
+            # E7: Text und Ortszeit jeder Quellzeile müssen im selben Volltext stehen, nicht bloß irgendwo gezählt.
+            from bs4 import BeautifulSoup
+            eintraege = BeautifulSoup(kachel, 'html.parser').select('.dl-eintrag')
+            for i, eintrag in enumerate(eintraege):
+                assert 'Vollständiger Falltext' in eintrag.select_one('.dl-volltext').get_text(), i
+    # W14 E8: dieselben 16 Quarantäne-Zeilen (Dateien + Einzeltests) jetzt als native Details mit allen Quellplätzen.
+    from bs4 import BeautifulSoup
     quar = kachel_html(http(url + '/api/pages/te_quar-detail/content/'), 'te_quar')
-    assert quar.count('class="detail-zeile"') == 16
+    quar_dom = BeautifulSoup(quar, 'html.parser')
+    assert len(quar_dom.select('.detail-liste .dl-eintrag')) == 16
+    assert sorted(int(e['data-pos']) for e in quar_dom.select('.dl-eintrag')) == list(range(16))
     assert Seite(quar).fenster == []
 
 
@@ -5300,7 +5362,14 @@ def test_echte_auswertungen_listen_und_ticket_links(glance):
     assert 'RAM-4' not in top
     assert "CPU-5" not in top and "RAM-5" not in top
     detail = kachel_html(http(url + '/api/pages/sy_top5-detail/content/'), 'sy_top5')
-    assert len(re.findall(r'<li>', detail)) == 14
+    # W14 E10: dieselben 14 vollständigen Gruppen jetzt als Balkenzeilen statt li;
+    # Schlüssel, Wert, Einheit und Präzision je Block bleiben vollständig geprüft.
+    detail_dom = BeautifulSoup(detail, 'html.parser')
+    assert len(detail_dom.select('.zb-zeile')) == 14
+    for block, feld, einheit in [('cpu', 'kerne', 'Kerne'), ('ram', 'gb', 'GB')]:
+        rows = detail_dom.select(f'.zb-block[data-block="{block}"] .zb-zeile')
+        assert [(r['data-schluessel'], r.select_one('.zb-zahl').get_text(strip=True)) for r in rows] == [
+            (r['gruppe'], f'{r[feld]:.2f} {einheit}') for r in daten['system']['top_' + block]]
     assert 'CPU-6' in detail and 'RAM-6' in detail
     assert '25.891403802137713' not in kachel_html(content, "sy_tacho").split('<meter')[0]
     alter = kachel_html(content, "hz_alter")
@@ -5314,7 +5383,10 @@ def test_echte_auswertungen_listen_und_ticket_links(glance):
     assert wv_dom.select_one('.dl-volltext h3:-soup-contains("Quelle") + p').get_text(strip=True) == quelle
     for ident, titel in (("gl_tab", "Quittungen"),
                          ("ro_tab", "Exit-Code")):
-        assert f'<h4>{titel}</h4>' in kachel_html(content, ident)
+        # E11/V7: gleicher Feldtitel und Wert, nun dt/dd im gegliederten Körper.
+        dom = BeautifulSoup(kachel_html(content, ident), 'html.parser')
+        feld = dom.find('dt', string=titel)
+        assert feld is not None and feld.find_next_sibling('dd').get_text(strip=True)
     # Modelle/Hooks: alle im §4-Schema vorhandenen Zeilenfelder stehen bereits
     # im Fenster; keine erfundene Vertiefung ohne zusätzliche Quelle.
     for ident, keys in (("mo_matrix", ce.SCHEMATA["modelle"]["matrix"][0]),
@@ -5627,12 +5699,16 @@ def mut_eintrag(datum="2026-12-01T00:00:00Z", status="ok", quote_text="50.00 %",
 
 
 def mut_daten(ziele=None, **aenderungen):
+    import cockpit_quellen as cq
     ziele = ziele if ziele is not None else [("z1", [mut_eintrag(), mut_eintrag("2026-12-08T00:00:00Z", quote_text="55.00 %", delta_text="+5.00 pp")], 0)]
+    ziele_obj = [{"ziel": z, "im_fenster": len(e), "aelter": a, "eintraege": e} for z, e, a in ziele]
+    # W14 E8: additive Verlaufsliste samt Gruppen wie vom Sammler erzeugt.
+    verlauf, gruppen = cq.mutation_verlauf(ziele_obj)
     daten = {"artefakt": {"lauf": 47633136908, "id": 15984807794, "erstellt": "2026-12-06T11:25:57Z",
                           "laeuft_ab": "2027-03-06T09:26:36Z"},
              "zeilen_gesamt": sum(len(e) + a for _, e, a in ziele),
              "juengste_zeile": max((x["datum"] for _, e, _ in ziele for x in e), default=None),
-             "ziele": [{"ziel": z, "im_fenster": len(e), "aelter": a, "eintraege": e} for z, e, a in ziele]}
+             "ziele": ziele_obj, "verlauf": verlauf, "gruppen": gruppen}
     daten.update(aenderungen)
     ce.schema_pruefen("mutation_trend", daten)
     return daten
@@ -5662,13 +5738,28 @@ def mut_kachel(glance, daten, *, zustand="ok", fehler=None, alter_min=0, seite="
 
 
 def mut_tabellen(kachel):
-    """{ziel: ([Zeilen als Zelltexte], [Zeilen-Klassen])} aus dem HTML der Kachel."""
-    from html import unescape
+    """{ziel: ([Zeilen als Zelltexte], [Zeilen-Klassen])} aus dem HTML der Detail-Kachel (W14 E8: native Gruppen)."""
+    from bs4 import BeautifulSoup
+    dom = BeautifulSoup(kachel, "html.parser")
+    norm = lambda n: " ".join(n.get_text().split()) if n is not None else ""
+
+    def feld(eintrag, titel):
+        for h in eintrag.select(".dl-volltext h3"):
+            if h.get_text(strip=True) == titel:
+                return norm(h.find_next_sibling())
+        return ""
+
     erg = {}
-    for ziel, tabelle in re.findall(r"<h3>(.*?)</h3>\s*<table.*?<tbody>(.*?)</tbody>", kachel, re.S):
-        zeilen = re.findall(r"<tr([^>]*)>(.*?)</tr>", tabelle, re.S)
-        erg[unescape(ziel)] = ([[" ".join(unescape(re.sub(r"<[^>]+>", " ", c)).split()) for c in re.findall(r"<td[^>]*>(.*?)</td>", z, re.S)] for _, z in zeilen],
-                               [a for a, _ in zeilen])
+    for g in dom.select(".detail-liste details.dl-gruppe"):
+        eintraege = sorted(g.select("details.dl-eintrag"), key=lambda e: int(e["data-pos"]))
+        zeilen = [[norm(e.select_one(".dl-zeit")), feld(e, "Commit"),
+                   # E8 Nachtrag: derselbe Rohstatus steht jetzt im Tooltip der deutschen Zustandspille.
+                   e.select_one('.dl-status [title^="Original: "]')["title"].removeprefix("Original: "),
+                   feld(e, "Mutanten"), feld(e, "getötet"), feld(e, "überlebt"),
+                   feld(e, "Zeitüberschreitung"), feld(e, "Fehler"), norm(e.select_one(".dl-quote")),
+                   feld(e, "Δ Quote"), feld(e, "Dauer (s)")] for e in eintraege]
+        klassen = ["nolese-zeile" if "nolese-zeile" in (e.get("class") or []) else "" for e in eintraege]
+        erg[g["data-nr"]] = (zeilen, klassen)
     return erg
 
 
@@ -5699,21 +5790,27 @@ def test_te_mut_schema_nimmt_gesunde_und_leere_form_an_und_weist_fehlformen_ab()
 
 
 def test_te_mut_gesund_zeigt_kopf_tabelle_je_ziel_text_fuer_text_und_ist_nicht_rot(glance_mut):
+    # W14 E8: dieselben Daten und Kopfzahlen, jetzt im Detail-Kopf und als native Gruppen mit Ortszeit.
+    def ortszeit(iso):
+        return datetime.fromisoformat(iso).astimezone().strftime("%d.%m.%Y %H:%M")
+
     kachel = mut_kachel(glance_mut, mut_daten(ziele=[
         ("a_ziel", [mut_eintrag(), mut_eintrag("2026-12-08T00:00:00Z", quote_text="55.00 %", delta_text="+5.00 pp", dauer=3968.4)], 3),
         ("b_ziel", [mut_eintrag("2026-12-03T00:00:00Z", dauer=None)], 0)]))
-    text = herz_text(kachel)
+    seite = http(glance_mut[0] + "/api/pages/te_mut-detail/content/")
+    text = herz_text(seite)
     assert 'data-quelle="mutation_trend"' in kachel and 'data-zustand="ok"' in kachel and "ks-fehler" not in kachel
-    assert "Artefakt vom 2026-12-06T11:25:57Z, läuft ab am 2027-03-06T09:26:36Z" in text
-    assert "Jüngste Verlaufszeile 2026-12-08T00:00:00Z" in text
-    assert 'data-listenstand="2026-12-08T00:00:00Z"' in kachel and 'class="ks-listenalter"' in kachel
+    assert f"Artefakt erstellt {ortszeit('2026-12-06T11:25:57Z')}" in text
+    assert f"Artefakt läuft ab {ortszeit('2027-03-06T09:26:36Z')}" in text
+    assert f"Jüngste Verlaufszeile {ortszeit('2026-12-08T00:00:00Z')}" in text
+    assert 'data-listenstand="2026-12-08T00:00:00Z"' in seite and 'class="ks-listenalter"' in seite
     for kopf in ("Datum", "Commit", "Status", "Mutanten", "getötet", "überlebt", "Zeitüberschreitung", "Fehler", "Quote",
-                 "Δ Quote zum Vorlauf", "Dauer (s)"):
+                 "Δ Quote", "Dauer (s)"):
         assert kopf in text, kopf
     t = mut_tabellen(kachel)
     assert list(t) == ["a_ziel", "b_ziel"]
-    assert t["a_ziel"][0] == [["2026-12-01T00:00:00Z", "aaaaaaaaaa", "ok", "100", "50", "50", "0", "0", "50.00 %", "–", "60"],
-                              ["2026-12-08T00:00:00Z", "aaaaaaaaaa", "ok", "100", "50", "50", "0", "0", "55.00 %", "+5.00 pp", "3968"]]
+    assert t["a_ziel"][0] == [[ortszeit("2026-12-01T00:00:00Z"), "aaaaaaaaaa", "ok", "100", "50", "50", "0", "0", "50.00 %", "–", "60"],
+                              [ortszeit("2026-12-08T00:00:00Z"), "aaaaaaaaaa", "ok", "100", "50", "50", "0", "0", "55.00 %", "+5.00 pp", "3968"]]
     assert t["b_ziel"][0][0][-1] == "–"  # Dauer null
     assert "3 ältere Einträge im Verlauf, hier nicht gezeigt." in text
     assert "Kein Tor, kein Zielwert" in text
@@ -5729,7 +5826,8 @@ def test_te_mut_nicht_ok_zeilen_sind_grau_mit_strich_nie_null_zweites_ziel_unber
     t = mut_tabellen(kachel)
     for s, zeile, klasse in zip(status, t["a"][0][1:], t["a"][1][1:]):
         assert zeile[2] == s and zeile[3:10] == ["–"] * 7 and zeile[10] == "–", zeile
-        assert klasse.strip() == 'class="nolese-zeile"'
+        # W14 E8: dieselbe gedämpfte Klasse nolese-zeile am nativen Listeneintrag statt <tr>.
+        assert klasse == "nolese-zeile"
     assert not re.search(r"(?<![\d.])0(\.00)? %", herz_text(kachel))
     assert "nolese" not in t["a"][1][0] and "nolese" not in t["b"][1][0] and t["b"][0][0][8] == "50.00 %"
     assert herz_rot_zeilen(kachel) == [] and 'class="ks-rot' not in kachel
@@ -5737,9 +5835,11 @@ def test_te_mut_nicht_ok_zeilen_sind_grau_mit_strich_nie_null_zweites_ziel_unber
 
 def test_te_mut_leerer_verlauf_ist_grau_ohne_ausfall_und_kopf_sagt_noch_keine_verlaufszeile(glance_mut):
     kachel = mut_kachel(glance_mut, mut_daten(ziele=[], zeilen_gesamt=0, juengste_zeile=None))
+    seite = http(glance_mut[0] + "/api/pages/te_mut-detail/content/")
     text = herz_text(kachel)
     assert "Verlauf leer" in text and "noch keine Verlaufszeile" in text and "Quelle ausgefallen" not in text
-    assert "data-listenstand" not in kachel and "Alter" not in text and herz_rot_zeilen(kachel) == []
+    # W14 E8: kein Listenstand/-alter im Kopf bei leerem Verlauf (die Ansicht-Schaltfläche heißt „alle nach Alter“).
+    assert "data-listenstand" not in seite and "ks-listenalter" not in seite and not re.search(r"Alter \d+ Tage", text) and herz_rot_zeilen(kachel) == []
     assert 'class="nolese"' in kachel
 
 
@@ -5766,31 +5866,34 @@ def test_te_mut_quelle_ohne_guten_lauf_zeigt_noch_keine_daten_ohne_zahl(glance_m
 
 
 def test_te_mut_hat_keine_schwelle_und_keine_faerbung_nach_quote_oder_alter_im_baustein():
-    w = {x["options"]["teil"]: x for x in teile(config_lesen())}["te_mut"]
-    t = w["template"]
-    baustein = t[t.index('eq $id "te_mut"', t.index("te_ci")):] if t.count('eq $id "te_mut"') else ""
-    baustein = baustein.split('{{/* E18')[0]
-    assert baustein and "ks-fehler" not in baustein and "ks-rot" not in baustein and "ks-alt" not in baustein
+    # W14 E8: der te_mut-Baustein liegt in detail-e8-zahlen (art "mut") und im Seitenanker &o_te_mut_d; gleiche Prüfung.
+    yml = (VORLAGE / "glance.yml").read_text(encoding="utf-8")
+    a1 = yml.find('{{ else if eq $art "mut" }}')
+    e1 = yml.find('{{ else if eq $art "quar" }}', a1)
+    a2 = yml.find("x-options: &o_te_mut_d")
+    e2 = yml.find("\n  - name:", a2)
+    baustein = yml[a1:e1] + "\n" + yml[a2:e2]
+    assert a1 >= 0 and e1 > a1 and a2 >= 0 and e2 > a2
+    assert "ks-fehler" not in baustein and "ks-rot" not in baustein and "ks-alt" not in baustein
     assert not re.search(r"\b(gt|lt|ge|le)\b[^}]*(quote|alter|delta|tage)", baustein, re.I)
     assert not re.search(r"\(\s*(gt|lt|ge|le)\s+\(\.JSON\.(Int|Float)", baustein)
 
 
 def test_te_mut_graue_zeile_hat_eine_eigene_klasse_ohne_flex_und_bleibt_im_tabellenraster_im_browser(glance_mut, tmp_path):
-    """Audit R3: `nolese` setzt display:flex (cockpit.css) und bricht ein <tr>; die graue Tabellenzeile trägt nur eine Farbe."""
+    """Audit R3 / W14 E8: `nolese-zeile` trägt nur Farbe (kein display); alle Listenzeilen bleiben im Spaltenraster."""
     css = (VORLAGE / "assets/cockpit.css").read_text(encoding="utf-8")
     regel = re.search(r"\.nolese-zeile\s*\{([^}]*)\}", css)
     assert regel and "display" not in regel[1] and "color" in regel[1]
     mut_kachel(glance_mut, mut_daten(ziele=[("z", [mut_eintrag("2026-12-01T00:00:00Z"), mut_eintrag("2026-12-02T00:00:00Z", "kein_bericht", dauer=None),
                                                   mut_eintrag("2026-12-03T00:00:00Z", "job_ausgefallen", dauer=None)], 0)]))
     probe = CDP_PROBE.split("await send('Page.navigate'", 1)[0] + r"""
-// W8: vollständiger Tabellenvertrag liegt auf der Detail-Seite.
+// W14 E8: vollständiger Listenvertrag auf der Detail-Seite; dieselbe graue Klasse und Rasterbreite.
 await send('Page.navigate',{url:url+'/te_mut-detail'});
-await wait(`document.querySelectorAll('#p-te_mut tbody tr').length===3`);
-const zeilen=await ev(`[...document.querySelectorAll('#p-te_mut tbody tr')].map(r=>({klasse:r.className,anzeige:getComputedStyle(r).display,zellen:r.children.length,
-  zellAnzeige:getComputedStyle(r.children[0]).display,breite:Math.round(r.getBoundingClientRect().width)}))`);
-const kopf=await ev(`getComputedStyle(document.querySelector('#p-te_mut thead tr')).display`);
-assert.equal(kopf,'table-row');
-for(const z of zeilen){assert.equal(z.anzeige,'table-row');assert.equal(z.zellen,11);assert.equal(z.zellAnzeige,'table-cell');}
+await wait(`document.querySelectorAll('#p-te_mut .detail-liste details.dl-eintrag').length===3`);
+const zeilen=await ev(`[...document.querySelectorAll('#p-te_mut .detail-liste details.dl-eintrag')].sort((a,b)=>Number(a.dataset.pos)-Number(b.dataset.pos)).map(r=>{const s=r.querySelector('summary');return {klasse:r.classList.contains('nolese-zeile')?'nolese-zeile':'',anzeige:getComputedStyle(s).display,zellen:s.children.length,breite:Math.round(s.getBoundingClientRect().width)};})`);
+const kopf=await ev(`getComputedStyle(document.querySelector('#p-te_mut .dl-spalten')).display`);
+assert.equal(kopf,'grid');
+for(const z of zeilen){assert.equal(z.anzeige,'grid');assert.equal(z.zellen,4);}
 assert.deepEqual(zeilen.map(z=>z.klasse),['','nolese-zeile','nolese-zeile']);
 assert.equal(new Set(zeilen.map(z=>z.breite)).size,1);
 assert.deepEqual(errors,[]);
@@ -5807,11 +5910,11 @@ def test_te_mut_alter_volle_tage_an_der_tagesgrenze_im_browser(glance_mut, tmp_p
     datum = datetime.fromtimestamp(jetzt.timestamp() - stunden * 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     mut_kachel(glance_mut, mut_daten(ziele=[("z", [mut_eintrag(datum)], 0)]))
     probe = CDP_PROBE.split("await send('Page.navigate'", 1)[0] + r"""
-// W8: Verlaufsalter gehört zum vollständigen Detail-Vertrag.
+// W14 E8: Verlaufsalter steht jetzt in der Kopfkarte (.detail-kopf), gleiche Uhr-Rechnung.
 await send('Page.navigate',{url:url+'/te_mut-detail'});
-await wait(`document.querySelector('#p-te_mut .ks-listenalter')!==null&&document.querySelector('#p-te_mut .ks-listenalter').textContent!==''`);
-const text=await ev(`document.querySelector('#p-te_mut .ks-listenalter').textContent`);
-const roh=await ev(`document.querySelector('#p-te_mut [data-listenstand]').dataset.listenstand`);
+await wait(`document.querySelector('.detail-kopf .ks-listenalter')!==null&&document.querySelector('.detail-kopf .ks-listenalter').textContent!==''`);
+const text=await ev(`document.querySelector('.detail-kopf .ks-listenalter').textContent`);
+const roh=await ev(`document.querySelector('.detail-kopf [data-listenstand]').dataset.listenstand`);
 const erwartet='Alter '+Math.floor(Math.max(0,Date.now()-Date.parse(roh))/86400000)+' Tage';
 assert.equal(text,erwartet);
 assert.equal(text,'Alter __TAGE__ Tage');  // genau ein Text: 10 min Abstand zur Tagesgrenze, Toleranz 120 s trennt eindeutig
@@ -6163,13 +6266,15 @@ ENTWURF_AUSWERTUNGEN = {
     "wv_tab": ["Datei", "Zeile", "Herkunft aller Einträge", "Quellen gelesen", "Einträge gesamt"],
     "wv_art": ["review fällig", "Messweg fehlt", "Review fehlt", "Auslöser fehlt", "Messweg unlesbar", "Messweg ungemessen", "Park-Einträge gesamt", "Befunde gesamt: 2", "Sonstige: 0"],
     "ro_tab": ["Fälligkeit", "Letzte Meldung", "Fälle: 2"],
-    "ro_meld": ["Vollständige Fälle je Routine", "routine", "text", "seit"],
+    # W14 E7: dieselben drei Fallfelder jetzt mit lesbaren Spaltennamen.
+    "ro_meld": ["Fälle", "Routine", "Text", "Seit"],
     "mo_prog": ["Abrufnamen gesamt"],
     "gl_zahlen": ["Quelle fehlt: Test-Quittungen"],
     "gl_aus": ["Ohne Ende heißt nicht läuft", "Quelle fehlt: zentrale Lauf-Liste"],
     "sy_tacho": ["CPU ohne Zuordnung", "Ruhe-CPU Mittel 24 h"],
-    "sy_kenn": ["24 h", "7 Tage", "Freier RAM", "Wartende Starts", "Freie Laufwerke"],
-    "sy_dienste": ["Prometheus Serien im Kopf-Block", "Scrape-Intervall", "Scrape-Dauer", "intervall", "scrape_s"],
+    # W14 E8: dieselben Kennzahlen im Detail-Kopf und Laufwerke/Aufträge mit lesbaren Spalten- und Feldnamen.
+    "sy_kenn": ["24 h", "7 Tage", "Freier RAM", "Wartende Starts", "Laufwerk", "Frei in GB"],
+    "sy_dienste": ["Prometheus-Serien", "Intervall", "Scrape-Dauer (s)", "Prometheus-Auftrag"],
     "sk_tab": [".py-Dateien in scripts/", "Einträge gesamt", "Dateien in scripts/hooks/"],
     "ti_zahlen": ["Quelle fehlt: geschlossen seit Stichtag"],
     "ti_notw": ["notwendigkeit gesamt: 13", "dringlichkeit gesamt: 8"],
@@ -6188,8 +6293,8 @@ def test_entwurf_alle_groessen_je_kennung_echt(glance, kennung):
     slug = kennung + '-detail' if kennung + '-detail' in detail_slugs else 'uebersicht'
     content = http(glance[0] + f'/api/pages/{slug}/content/')
     html = kachel_html(content, kennung)
-    # W14 E2/E4: dieselben Kopfzahlen/Verteilungen außerhalb des Panels lesen.
-    text = unescape(re.sub(r"<[^>]+>", " ", content if kennung in {'hg_tab', 'h_kpi', 'w_kpi', 'w_tab', 'wv_kpi', 'wv_tab', 'hp_kpi', 'hz_prot', 'vg_ideen'} else html))
+    # W14 E9: dieselben Kopfzahlen auch für die vier neuen Seiten außerhalb des Panels lesen.
+    text = unescape(re.sub(r"<[^>]+>", " ", content if kennung in {'hg_tab', 'h_kpi', 'w_kpi', 'w_tab', 'wv_kpi', 'wv_tab', 'hp_kpi', 'hz_prot', 'vg_ideen', 'ro_tab', 'ro_meld', 'ro_alle', 'gl_tab', 'te_mut', 'te_quar', 'te_ci', 'sy_kenn', 'sy_dienste', 'ho_tab', 'sk_tab', 'mo_matrix', 'le_dienste'} else html))
     widget = next(w for w in teile(config_lesen()) if w["options"]["teil"] == kennung)
     o = widget["options"]
     for feld in o["felder"] + o["zusatz"]:
@@ -6212,6 +6317,21 @@ def test_entwurf_alle_groessen_je_kennung_echt(glance, kennung):
         # W14 E6: Anzahl/ältestes Alter im Kopf, Ideen vollständig in der Liste.
         if kennung == 'vg_ideen':
             titel = {'Ideen mit Angelegt / Alter / Titel / Link': 'Angelegt'}.get(titel, titel)
+        # W14 E7: dieselben Felder unter Vertragsnamen, Kopfzahlen außerhalb des Panels.
+        if kennung == 'ro_alle':
+            titel = {'Ort': 'Welt'}.get(titel, titel)
+        if kennung == 'ro_meld':
+            titel = {'Handlungsbedarf': 'Meldungen ohne Fall', 'Vollständige Fälle je Routine (Text und seit)': 'Fälle'}.get(titel, titel)
+        # W14 E8: dieselben Felder unter Vertragsnamen, Kopfzahlen im Detail-Kopf.
+        if kennung == 'te_ci':
+            # E8 Nachtrag: dieselbe Zählkarte heißt jetzt deutsch „bestanden“; Rohwert bleibt im Tooltip.
+            titel = {'Zehn Läufe (V12)': 'bestanden', 'Jüngster abgeschlossener nicht übersprungener Lauf': 'Letzter aussagekräftiger Lauf',
+                     'Läufe und Links': 'Titel'}.get(titel, titel)
+        if kennung == 'sy_kenn':
+            titel = {'Ruhe-CPU Prozent': 'Ruhe-CPU 24 h', 'Freie Laufwerke in GB': 'Frei in GB'}.get(titel, titel)
+        if kennung == 'sy_dienste':
+            titel = {'Dienst': 'Art', 'Prometheus Serien im Kopf-Block': 'Prometheus-Serien',
+                     'Prometheus Jobs / Lage / Scrape-Intervall / Scrape-Dauer (s)': 'Scrape-Dauer (s)'}.get(titel, titel)
         assert titel in text, (kennung, feld)
     for erwartung in ENTWURF_AUSWERTUNGEN.get(kennung, []):
         assert erwartung in text, (kennung, erwartung, text)
@@ -6247,9 +6367,10 @@ def test_entwurf_alle_groessen_je_kennung_echt(glance, kennung):
         else:
             assert 'class="ks-alter"' in html
     if kennung == "ro_meld":
-        # Genau die vollständigen Quelltexte und seit-Werte; keine Zusammenfassung.
+        # W14 E7: vollständiger Text und derselbe Zeitpunkt als Ortszeit statt ISO, keine Zusammenfassung.
         for fall in probedaten()["routinen"]["faelle"]:
-            assert fall["text"] in text and fall["seit"] in text
+            zeit = datetime.fromisoformat(fall['seit']).astimezone().strftime('%d.%m.%Y %H:%M')
+            assert fall["text"] in text and zeit in text
     if kennung == "vg_ideen":
         for idee in probedaten()["vergessen"]["ideen"]:
             # W14 E6: derselbe Zeitpunkt in Ortszeit statt ISO; URL und Titel bleiben Pflicht.
@@ -6413,9 +6534,12 @@ def test_wiedervorlagen_befunde_nicht_von_parks_abziehen_echt(glance, monkeypatc
                 from bs4 import BeautifulSoup
                 assert BeautifulSoup(content, 'html.parser').select_one('[data-feld="daten.gesamt"]').get_text(strip=True) == f'Park-Einträge gesamt: {parkzahl}'
             else:
-                # G1 R2: dieselbe Quellzahl im Kennzahl-Kasten statt Rohabsatz;
-                # Wert/Zuordnung bleiben exakt, keine Abschwaechung des Solls.
-                assert re.search(r'Park-Einträge gesamt</span><b class="zusatz-num">' + str(parkzahl) + r'</b>', kachel)
+                # W14 E10: dieselbe exakte Parkzahl in der benannten Kopfkarte,
+                # nicht mehr im alten Zusatz-Kasten; Befundsumme bleibt separat im Panel geprüft.
+                from bs4 import BeautifulSoup
+                karte = BeautifulSoup(content, 'html.parser').select_one(
+                    '.detail-kopf .dk-kennzahl[data-feld="daten.gesamt"] > b')
+                assert karte is not None and karte.get_text(strip=True) == str(parkzahl)
             assert "Sonstige: -" not in kachel
         if "review_faellig" in arten:
             kachel = unescape(kachel_html(http(url + '/api/pages/wv_tab-detail/content/'), "wv_tab"))
@@ -6459,10 +6583,11 @@ def test_routinen_null_als_hinweis_exit_null_nicht_nullnummer(glance, art, exitc
         assert f"Letzte Meldung: {meldung} · Exit {exittext}" in detail
         def start_neu():
             html = kachel_html(http(url + '/api/pages/uebersicht/content/'), 'ro_tab')
-            return html if f'<h4>Art</h4><p class="txt">{meldung}</p>' in html and f'<h4>Exit-Code</h4><p class="txt">{exittext}</p>' in html else None
+            # E11/V7: gleiche Nullable-/Exit-0-Prüfung, Feldpaare jetzt als dt/dd.
+            return html if f'<dt>Art</dt><dd>{meldung}</dd>' in html and f'<dt>Exit-Code</dt><dd>{exittext}</dd>' in html else None
         html = warte_auf(start_neu, 'Routinen-Startseiten-Cache noch nicht übernommen (V8)')
-        assert f'<h4>Art</h4><p class="txt">{meldung}</p>' in html
-        assert f'<h4>Exit-Code</h4><p class="txt">{exittext}</p>' in html
+        assert f'<dt>Art</dt><dd>{meldung}</dd>' in html
+        assert f'<dt>Exit-Code</dt><dd>{exittext}</dd>' in html
         assert '<dt>Letzter Lauf</dt><dd>Quelle liefert dazu nichts</dd>' in html
     finally:
         ce.atomar(pfad, original)

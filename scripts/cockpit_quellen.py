@@ -315,6 +315,32 @@ def wiedervorlagen():
         "messweg_fehlt": sum(e["art"] == "messweg_fehlt" for e in roh["eintraege"]), "eintraege": eintraege}
 
 
+def _faelle_gleich(handlung, faelle, zeitzone='Europe/Berlin'):
+    """W14 E7: Mehrfachmengen, Ortsminute in der Zeitzone des Zeitplans; unprüfbar ist nicht gleich.
+
+    routinen() reicht plan['zeitzone'] durch (dieselbe Zone, in der worker_tafel die Meldung
+    schreibt); der Rückfall Europe/Berlin gilt nur für Aufrufer ohne Zeitplan (z. B. Messskript).
+    """
+    from zoneinfo import ZoneInfo
+    links, rechts = Counter(), Counter()
+    try:
+        for meldung in handlung:
+            if meldung['art'] != 'fall':
+                continue
+            routine, rest = meldung['text'].split(' · ', 1)
+            text, minute = rest.rsplit(' · seit ', 1)
+            if not routine or datetime.strptime(minute, '%Y-%m-%d %H:%M').strftime('%Y-%m-%d %H:%M') != minute:
+                return None
+            links[routine, text, minute] += 1
+        zone = ZoneInfo(zeitzone)
+        for fall in faelle:
+            minute = _routinen_zeit(fall['seit']).astimezone(zone).strftime('%Y-%m-%d %H:%M')
+            rechts[fall['routine'], fall['text'], minute] += 1
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return links == rechts
+
+
 def routinen():
     from cockpit_erzeuger import routinen_kartendaten_pruefen
     from worker_tafel import zeitplan_lesen
@@ -350,12 +376,22 @@ def routinen():
     ampel = "gelb" if h or d["ausgeblieben"] or offen else "gruen"
     if any(e["art"] in ("fehler", "kein_ergebnis") for e in h):
         ampel = "rot"
+    faelle, gruppen = [], {}
+    # W14 E7: ein Durchlauf, Quellplätze erhalten auch doppelte Fälle.
+    for i, fall in enumerate(d['faelle']):
+        faelle.append({'routine': fall['routine'],
+                       'text': ' · '.join(f'{k}: {v}' for k, v in fall['text'].items()),
+                       'seit': fall['seit']})
+        gruppe = gruppen.setdefault(fall['routine'], dict(nr=fall['routine'], titel=fall['routine'],
+                                                        anzahl=0, pos=i, eintraege=[]))
+        gruppe['anzahl'] += 1
+        gruppe['eintraege'].append(i)
     return {"gesamt_ampel": ampel, "anzahl_routinen": len(d["routinen"]),
         "handlungsbedarf": h, "ausgeblieben": d["ausgeblieben"],
         "verspaetet_offen": offen, "nachgeholt": nachgeholt,
         "laeuft": d["laeuft"], "routinen": d["routinen"],
-        "faelle": [{"routine": f["routine"], "text": " · ".join(f"{k}: {v}" for k, v in f["text"].items()),
-                    "seit": f["seit"]} for f in d["faelle"]], **neu}
+        "faelle": faelle, "faelle_gleich": _faelle_gleich(h, faelle, plan["zeitzone"]),
+        "gruppen": {"faelle": list(gruppen.values())}, **neu}
 
 
 # V27: 90 s, Plan E21 (BAUCH), 120 s Quellbudget minus 30 s Tafel/Aufbau.
@@ -994,11 +1030,11 @@ def graph(*, hauptordner=None, arbeitsordner=None):
                 continue
             # Erst nach Ordner/Welle auswählen: historische Endmarken werden
             # weder ausgewertet noch gegen den heutigen Checkpoint geprüft.
-            gruppen.setdefault((str(root), welle), []).append((start, q, root))
+            gruppen.setdefault((str(root), welle), []).append((start, q, root, pfad))
     laeufe = []
     for (_, welle), quittungen in sorted(gruppen.items()):
         juengste = max(quittungen, key=lambda e: datetime.fromisoformat(e[0].replace("Z", "+00:00")))
-        for start, q, root in quittungen:
+        for start, q, root, pfad in quittungen:
             # §4/graph_starter: keine Prozessnummer ist noch kein laufender Prozess.
             try:
                 ziel = "unknown" if q["pid"] is None else prozess_kennung._marker_target_status(
@@ -1034,8 +1070,14 @@ def graph(*, hauptordner=None, arbeitsordner=None):
             # noch lebende Quittung diese Zeile repräsentiert (auch worktreeübergreifend).
             wellenstart = max((e[0] for (_, w), es in gruppen.items() if w == welle for e in es),
                              key=lambda s: datetime.fromisoformat(s.replace("Z", "+00:00")))
+            # W14 E8: feste Kennung je Lauf — run_id der Quittung, ersatzweise
+            # ihr Dateiname ohne Endung; cockpit.js/Vorlage merken danach.
+            kennung = q.get("run_id")
+            if not isinstance(kennung, str) or not kennung:
+                kennung = pfad.stem
             laeufe.append({"welle": welle, "quittungen": len(quittungen), "juengster_start": wellenstart,
-                           "stand": stand, "text": f"{root}: {text}", "ticket": int(ticket[1]) if ticket else None})
+                           "stand": stand, "text": f"{root}: {text}", "ticket": int(ticket[1]) if ticket else None,
+                           "lauf_id": kennung})
     daten = {"worktrees": len(worktrees), "quittungen": anzahl, "laeufe": laeufe}
     if nicht_lesbar:
         # Erweiterungsfeld: unzuordenbare Dateien/Ordner sind keine erfundenen
@@ -1140,8 +1182,137 @@ def ticket_metadaten():
     return liste, len(roh.encode("utf-8"))
 
 
+def _ticket_bloecke(text, markdown):
+    """W14 E11: Token werden zu Textdaten, niemals zu HTML.
+
+    Die Anzeige kennt nur diese feste Block-/Teilemenge. Code bleibt wörtlich;
+    auch ungeschlossene Markdown-Marken verschwinden nur aus der Anzeige.
+    """
+    def teile(kinder):
+        aus, fett, links = [], 0, []
+        kinder = kinder or []
+        # E11d R2: nur die Eigenschaft des folgenden Wortrests merken, nie
+        # wachsende Suffixe kopieren. Jeder Token-/Textbuchstabe wird einmal
+        # rückwärts gelesen, auch bei a*b*... ohne Leerzeichen.
+        nachlauf, muster = [False] * len(kinder), False
+        for i in range(len(kinder) - 1, -1, -1):
+            token = kinder[i]
+            nachlauf[i] = muster
+            if token.type in ("softbreak", "hardbreak"):
+                muster = False
+            else:
+                for zeichen in reversed(token.markup + token.content):
+                    if zeichen.isspace():
+                        muster = False
+                    elif zeichen in "/*":
+                        muster = True
+        letztes_zeichen = ""
+        for i, token in enumerate(kinder):
+            vorher = len(aus)
+            if token.type in ("text", "text_special"):
+                # Nur ungeschlossene Marken am Wortanfang bereinigen; vor
+                # öffnenden Anführungszeichen/Klammern ebenfalls. Dateimuster
+                # und Adressen behalten Slash/Sterne (auch über Token-Grenzen).
+                davor = "x" if letztes_zeichen and not letztes_zeichen.isspace() else ""
+                textteil = davor + token.content
+
+                def marke_entfernen(treffer):
+                    wort = treffer.group("wort")
+                    fortgesetzt = treffer.end() == len(textteil) and nachlauf[i]
+                    if ("/" in wort or "*" in wort or fortgesetzt
+                            or not re.match(r'''[„“"'‚‘«»‹›(\[{]*[^\W_]''', wort)):
+                        return treffer.group()
+                    return wort
+
+                inhalt = re.sub(r"(?<!\S)(?:#{2,}|\*{2,})(?P<wort>[^\s#*][^\s]*)",
+                                marke_entfernen, textteil)[len(davor):]
+                aus.append({"art": "fett" if fett else "text", "text": inhalt})
+            elif token.type == "code_inline":
+                aus.append({"art": "code", "text": token.content})
+            elif token.type in ("softbreak", "hardbreak"):
+                aus.append({"art": "text", "text": "\n"})
+            elif token.type == "strong_open":
+                fett += 1
+            elif token.type == "strong_close":
+                fett -= 1
+            elif token.type == "link_open":
+                links.append(token.attrGet("href"))
+            elif token.type == "link_close":
+                aus.append({"art": "text", "text": f" ({links.pop()})"})
+            elif token.type == "image":
+                aus.extend(teile(token.children))
+                aus.append({"art": "text", "text": f" ({token.attrGet('src')})"})
+            for teil in aus[vorher:]:
+                if teil["text"]:
+                    letztes_zeichen = teil["text"][-1]
+        return aus
+
+    bloecke, listen, zitate, titel, zeile = [], [], 0, False, None
+
+    def block_anhaengen(art, inhalt):
+        # Die erste Ausgabe verbraucht die Punktnummer, auch Titel/Code.
+        block = {"art": art, "teile": inhalt}
+        if listen and listen[-1]["anfang"]:
+            if listen[-1]["art"] == "nummer":
+                block["nummer"] = listen[-1]["nummer"]
+            # Aufzählungen behalten ihren Punkt bis zum ersten Textabsatz;
+            # Titel, Code und Tabellen davor verschlucken das Zeichen nicht.
+            if listen[-1]["art"] == "nummer" or art == "punkt":
+                listen[-1]["anfang"] = False
+        bloecke.append(block)
+
+    for token in markdown.parse(text):
+        art = token.type
+        if art in ("bullet_list_open", "ordered_list_open"):
+            listen.append({"art": "punkt" if art == "bullet_list_open" else "nummer",
+                           "anfang": False, "nummer": None})
+        elif art in ("bullet_list_close", "ordered_list_close"):
+            listen.pop()
+        elif art == "list_item_open":
+            # markdown-it bewahrt die Originalzahl am einzelnen Punkt, auch
+            # bei Start != 1 und verschachtelten/unterbrochenen Listen.
+            listen[-1]["anfang"] = True
+            listen[-1]["nummer"] = int(token.info) if listen[-1]["art"] == "nummer" else None
+        elif art == "blockquote_open":
+            zitate += 1
+        elif art == "blockquote_close":
+            zitate -= 1
+        elif art in ("heading_open", "heading_close"):
+            titel = art == "heading_open"
+        elif art == "tr_open":
+            zeile = []
+            zellen = 0
+        elif art in ("th_open", "td_open"):
+            # Leere Zellen haben keine Teile, zählen aber als eigene Spalte.
+            if zellen:
+                zeile.append({"art": "text", "text": " | "})
+            zellen += 1
+        elif art == "tr_close":
+            block_anhaengen("tabellenzeile", zeile)
+            zeile = None
+        elif art in ("fence", "code_block"):
+            block_anhaengen("code", [{"art": "code", "text": token.content}])
+        elif art == "inline":
+            inhalt = teile(token.children)
+            if zeile is not None:
+                zeile.extend(inhalt)
+            else:
+                # Nur der erste Absatz ist ein Listenpunkt. Folge-Absätze
+                # bekommen kein eigenes Zeichen und insbesondere keine Zahl.
+                punkt = listen[-1] if listen and listen[-1]["anfang"] else None
+                blockart = "titel" if titel else punkt["art"] if punkt else "zitat" if zitate else "absatz"
+                block_anhaengen(blockart, inhalt)
+    return bloecke
+
+
 def tickets(*, uhr=time.monotonic, epoch=time.time, vollprobe=False):
     import cockpit_erzeuger
+    # Pflicht-Abhängigkeit: ein Importfehler ist ein Quellfehler, kein Rohtext-Notweg.
+    from markdown_it import MarkdownIt
+    markdown = MarkdownIt("commonmark", {"html": False}).enable("table")
+    # Auch gesperrte Link-Schemata nur in Beschriftung/Adresse zerlegen.
+    # Es entsteht ausschließlich Text, niemals href/src oder gerendertes HTML.
+    markdown.validateLink = lambda _adresse: True
     # E210: regulär GraphQL-Seiten; E8 eingeschränkt: REST-Metadaten und aktive Kommentare einzeln.
     messpfad = cockpit_erzeuger.ausgabeort() / "tickets_messung.json"
     eingeschraenkt = False
@@ -1175,6 +1346,9 @@ def tickets(*, uhr=time.monotonic, epoch=time.time, vollprobe=False):
     if eingeschraenkt:
         print("E8 Reißleine: Kommentare nur für wartet-auf-hans, halte-offen, laeuft", file=sys.stderr)
     zaehlung, zuletzt, nachlesen = Counter(), [], 0
+    # Gleiche Textsortierung wie ti_zuletzt; Gleichstände an Platz fünf einschließen.
+    zeiten = sorted((t["updatedAt"] for t in liste), reverse=True)
+    fenster_ab = zeiten[min(5, len(zeiten)) - 1] if zeiten else None
     nachlese_start = uhr()
     for t in sorted(liste, key=lambda t: t["updatedAt"], reverse=True):
         marken = [m["name"] for m in t["labels"]]
@@ -1200,6 +1374,14 @@ def tickets(*, uhr=time.monotonic, epoch=time.time, vollprobe=False):
                 "autor": "[gelöscht]" if k["author"] is None else k["author"]["login"],
                 "text": k["body"][:KOMMENTAR_ZEICHEN]}
                 for k in sorted(kommentare, key=lambda k: k["createdAt"], reverse=True)[:KOMMENTARE]]})
+        if fenster_ab is not None and t["updatedAt"] >= fenster_ab:
+            eintrag = zuletzt[-1]
+            eintrag["text_bloecke"] = _ticket_bloecke(eintrag["text"], markdown)
+            eintrag["text_gekuerzt"] = len(t["body"] or "") > TEXT_ZEICHEN
+            rohe_kommentare = {k["id"]: k for k in kommentare}
+            for kommentar in eintrag["kommentare"]:
+                kommentar["text_bloecke"] = _ticket_bloecke(kommentar["text"], markdown)
+                kommentar["text_gekuerzt"] = len(rohe_kommentare[kommentar["id"]]["body"]) > KOMMENTAR_ZEICHEN
         if ausgelassen:
             # Erweiterungsfeld: bleibt in der gespeicherten Quelldatei sichtbar,
             # anders als stderr. [] heißt hier ausdrücklich nicht „keine“.
@@ -1692,6 +1874,22 @@ MUTATION_GH_SEKUNDEN = 30
 MUTATION_ARTEFAKT = "mutation-trend"
 
 
+def mutation_verlauf(ziele):
+    """W14 E8: flache Verlaufsliste samt Gruppen der gleichen Quelle, additiv aus `ziele`.
+
+    `verlauf` = die Fenstzeilen der Ziele in Quellfolge je Ziel, mit `ziel` je Zeile;
+    `gruppen.verlauf` = Gruppe je Ziel mit denselben Plätzen. Alte Hüllen ohne
+    beide Felder bleiben gültig (Schema optional).
+    """
+    verlauf, gruppen = [], []
+    for z in ziele:
+        zeilen = [dict(e, ziel=z["ziel"]) for e in z["eintraege"]]
+        gruppen.append({"nr": z["ziel"], "titel": z["ziel"], "anzahl": len(zeilen), "pos": len(verlauf),
+                        "eintraege": list(range(len(verlauf), len(verlauf) + len(zeilen)))})
+        verlauf += zeilen
+    return verlauf, {"verlauf": gruppen}
+
+
 def mutation_trend(lauf_id=None):
     """Kachel „Mutations-Trend“ (E20): jüngstes nicht abgelaufenes Artefakt `mutation-trend`, nur lesend.
 
@@ -1749,10 +1947,11 @@ def mutation_trend(lauf_id=None):
                            **{k: e[k] for k in mt.ZAHL_FELDER}, "quote_text": mt._prozent(e["quote"]),
                            "delta_text": mt._delta(e["quote"], vorher), "dauer_s": e["dauer_s"]})
         ziele.append({"ziel": ziel, "im_fenster": len(zeilen), "aelter": start, "eintraege": zeilen})
+    verlauf, gruppen = mutation_verlauf(ziele)
     return {"artefakt": {"lauf": jung["workflow_run"]["id"], "id": jung["id"], "erstellt": jung["created_at"],
                          "laeuft_ab": jung.get("expires_at")},
             "zeilen_gesamt": len(eintraege), "juengste_zeile": max((e["datum"] for e in eintraege), default=None),
-            "ziele": ziele}
+            "ziele": ziele, "verlauf": verlauf, "gruppen": gruppen}
 
 
 # W9-G Langfuse-Zahlen, notwendigkeit: muss (Hans 2026-12-13).

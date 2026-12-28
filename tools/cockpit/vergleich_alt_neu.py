@@ -238,6 +238,39 @@ def _meldungen_normalisieren(alt, neu, kachel, regeln, melden):
         return
     for a, b in zip(alt.select('table'), neu.select('table')):
         ha, hb = [_inhalt(n) for n in a.select('thead th')], [_inhalt(n) for n in b.select('thead th')]
+        # W14 E7 / Beispiel 11: sieben Spalten bleiben gleich; nur die Zell-Tooltips
+        # wechseln vom Zellentext zum bereits am selben Datensatz belegten Original.
+        # Kein Freibrief für fremde Originale, vertauschte Zeilen oder sonstige Attribute.
+        sieben = ['art', 'routine', 'grund', 'datei', 'funktion', 'zeile', 'vertrauen']
+        if ([h.casefold() for h in ha] == [h.casefold() for h in hb] == sieben
+                and a.has_attr('data-w12-meldungen') and b.has_attr('data-w12-meldungen')):
+            ra, rb = a.select('tbody tr'), b.select('tbody tr')
+            if len(ra) != len(rb):
+                continue
+            for x, y in zip(ra, rb):
+                original = text(x.get('title', ''))
+                if not original.startswith('Original: ') or text(y.get('title', '')) != original:
+                    continue
+                ca, cb = x.find_all('td', recursive=False), y.find_all('td', recursive=False)
+                if len(ca) != 7 or len(cb) != 7:
+                    continue
+                for i, (z1, z2) in enumerate(zip(ca, cb)):
+                    vorher = text(z1.get('title', ''))
+                    art_originale = {_original(text(n['title'])) for n in z1.select('[title]')
+                                     if text(n['title']).startswith('Original: ')}
+                    roh = next(iter(art_originale)) if len(art_originale) == 1 else _original(vorher or _inhalt(z1))
+                    erwartet = 'Original: ' + roh if i == 0 else original
+                    nachher = text(z2.get('title', ''))
+                    if (vorher != nachher and nachher == erwartet
+                            and (not vorher or vorher in {_inhalt(z1), erwartet})
+                            and _inhalt(z1) == _inhalt(z2)
+                            and _regel(regeln, kachel, 'tooltip_praefix', vorher, nachher)):
+                        if z1.has_attr('title'):
+                            z2['title'] = z1['title']
+                        else:
+                            z2.attrs.pop('title', None)
+                        melden('tooltip_praefix', vorher, nachher, True)
+            continue
         if [h.casefold() for h in ha] != ['art', 'text']:
             continue
         if [h.casefold() for h in hb] != ['art', 'routine', 'grund', 'datei', 'funktion', 'zeile', 'vertrauen']:

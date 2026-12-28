@@ -4253,3 +4253,359 @@ def test_system_zeigt_mini_job_vor_health(monkeypatch, prometheus):
                                "info": "ok, 22 von 22; kein Worker"}
     l = cq.leistung(zeit=ZEIT)
     assert all(z["dienst"] != "Mini-Job" for z in l["ziele"])
+
+
+# W14 E7: faelle_gleich (Bauplan W14 E7, Vergleichsregel Routine, Text, Zeit auf die Minute in Europe/Berlin).
+# W14 E7: faelle_gleich (Bauplan W14 E7, Vergleichsregel Routine, Text, Zeit auf die Minute in der Zeitzone des Plans).
+def _e7_fall(routine, text, seit_utc):
+    return {'routine': routine, 'text': text, 'seit': seit_utc}
+
+
+def _e7_zeile(routine, text, ortszeit):
+    """handlungsbedarf-Zeile wie worker_tafel: „<routine> · <k: v · …> · seit <JJJJ-MM-TT hh:mm>“ (Europe/Berlin)."""
+    fest = ' · '.join(f'{k}: {v}' for k, v in text.items())
+    return {'art': 'fall', 'text': f'{routine} · {fest} · seit {ortszeit}'}
+
+
+def _e7_listen():
+    """Sommer- und Winterzeit, Tageswechsel, „ · seit “ im Text, ein doppelter Fall; Listen verschieden sortiert."""
+    roh = [  # routine, text, seit (UTC), Ortszeit Berlin
+        ('deadcode', {'nr': 0, 'detail': 'a.py::f'}, '2026-11-18T23:00:00+00:00', '2026-11-19 00:00'),
+        ('pakete', {'paket': 'x', 'hinweis': 'offen · seit gestern unverändert'}, '2026-07-01T22:30:00+00:00',
+         '2026-07-02 00:30'),
+        ('wackler', {'kennung': 't::a'}, '2026-12-01T08:15:00+00:00', '2026-12-01 09:15'),
+        ('wackler', {'kennung': 't::a'}, '2026-12-01T08:15:00+00:00', '2026-12-01 09:15'),
+    ]
+    faelle = [_e7_fall(r, t, s) for r, t, s, _ in roh]
+    zeilen = [_e7_zeile(r, t, o) for r, t, _, o in reversed(roh)]
+    fremd = {'art': 'eingeschraenkt', 'text': 'vorschlaege · EINGESCHRÄNKT · ohne Fall-Form'}
+    return [fremd, *zeilen], faelle
+
+
+def _e7_routinen(e21, handlung, faelle):
+    e21[0].update(handlung=handlung, faelle=faelle, verspaetet_offen=[], verspaetet_offen_termine=[])
+    return cq.routinen()
+
+
+def test_faelle_gleich_true_bei_gleichen_listen(e21):
+    """Beispiel 10: gleiche Listen in anderer Reihenfolge melden true; die Seite bekommt die Gruppen je Routine.
+
+    Nächster: test_routinen_ablage_json_nicht_textzerlegung (Form der Fälle, kein Vergleich);
+    nur neu: Feld fehlt oder ist nie true, Vergleich hängt an der Reihenfolge, eine Meldung ohne Fall zählt mit,
+    daten.gruppen.faelle fehlt oder verliert einen Fall.
+    """
+    handlung, faelle = _e7_listen()
+    d = _e7_routinen(e21, handlung, faelle)
+    assert d.get('faelle_gleich') is True, d.get('faelle_gleich', 'Feld fehlt')
+    ce.schema_pruefen('routinen', d)
+    gruppen = {g['nr']: (g['titel'], g['anzahl'], g['pos'], g['eintraege']) for g in d['gruppen']['faelle']}
+    assert gruppen == {'deadcode': ('deadcode', 1, 0, [0]), 'pakete': ('pakete', 1, 1, [1]),
+                       'wackler': ('wackler', 2, 2, [2, 3])}
+    assert len(d['gruppen']['faelle']) == 3
+
+
+def test_faelle_gleich_false_nach_aktualisierung_mit_abweichung(e21):
+    """Beispiel 10: die nächste Aktualisierung mit abweichenden Listen meldet false, nie das alte true.
+
+    Nächster: test_faelle_gleich_true_bei_gleichen_listen (Gegenfall);
+    nur neu: Ergebnis wird gemerkt oder ist fest true; fehlender, zusätzlicher oder geänderter Fall, anderer
+    Zählstand (Mengen- statt Mehrfachmengen-Vergleich) bleibt unbemerkt.
+    """
+    handlung, faelle = _e7_listen()
+    assert _e7_routinen(e21, handlung, faelle).get('faelle_gleich') is True
+    fremd, *zeilen = handlung
+    zusatz = _e7_zeile('neuerungen', {'w': 1}, '2026-12-02 10:00')
+    varianten = {
+        'Fall fehlt in faelle': (handlung, faelle[:-2]),
+        'Fall fehlt in handlungsbedarf': ([fremd, *zeilen[:-1]], faelle),
+        'Fall zusätzlich': ([*handlung, zusatz], faelle),
+        'anderer Text': (handlung, [dict(faelle[0], text={'nr': 1, 'detail': 'a.py::f'}), *faelle[1:]]),
+        'andere Routine': (handlung, [dict(faelle[0], routine='pakete'), *faelle[1:]]),
+        'eine Minute später': (handlung, [dict(faelle[0], seit='2026-11-18T23:01:00+00:00'), *faelle[1:]]),
+        # gleiche Menge, anderer Zählstand: A A B gegen A B B
+        'Zählstand': (handlung, [faelle[0], faelle[0], faelle[1], faelle[2]]),
+    }
+    for fall, (h, f) in varianten.items():
+        assert _e7_routinen(e21, h, f).get('faelle_gleich') is False, fall
+
+
+def test_faelle_gleich_null_wenn_nicht_zerlegbar(e21):
+    """Beispiel 10: ein art=fall-Eintrag ohne Routine- oder Zeit-Teil macht die Prüfung unmöglich (null, nicht false).
+
+    Nächster: test_faelle_gleich_false_nach_aktualisierung_mit_abweichung;
+    nur neu: unzerlegbare Zeile gilt als gleich oder wird still übersprungen, Sammler bricht daran ab.
+    """
+    handlung, faelle = _e7_listen()
+    kaputt = ['deadcode · 3 offene Fälle · Liste: worker_tafel.py lage',  # echte Kurzform, ohne „ · seit “
+              'nur ein Satz ohne Trennzeichen', 'deadcode ohne Trenner · seit 2026-11-19 00:00']
+    for text in kaputt:
+        for h in ([*handlung, {'art': 'fall', 'text': text}],  # zusätzlich zu sonst gleichen Listen
+                  [{'art': 'fall', 'text': text}]):  # auch bei sonst abweichenden Listen
+            d = _e7_routinen(e21, h, faelle)
+            assert 'faelle_gleich' in d and d['faelle_gleich'] is None, (text, d.get('faelle_gleich', 'Feld fehlt'))
+            ce.schema_pruefen('routinen', d)
+
+
+def test_faelle_gleich_nutzt_zeitzone_des_plans(e21):
+    """Beispiel 10: die Minute der Meldung steht in der Zeitzone des Zeitplans, nicht fest in Europe/Berlin.
+
+    Nächster: test_faelle_gleich_true_bei_gleichen_listen (Plan mit Berlin);
+    nur neu: Berlin fest verdrahtet, bei anderer Zone „weichen ab“; oder beide Zonen werden angenommen.
+    Grenze: eine Winterzeit-Minute je Zone.
+    """
+    import worker_tafel
+    plan = worker_tafel.zeitplan_lesen()  # e21: dasselbe Objekt, das routinen() liest
+    fall = _e7_fall('wackler', {'kennung': 't::a'}, '2026-12-01T08:15:00+00:00')
+    ist = {}
+    for zone, minute in (('Europe/Berlin', '09:15'), ('UTC', '08:15'), ('America/New_York', '03:15')):
+        plan['zeitzone'] = zone
+        zeile = _e7_zeile('wackler', {'kennung': 't::a'}, f'2026-12-01 {minute}')
+        ist[zone] = _e7_routinen(e21, [zeile], [fall]).get('faelle_gleich')
+    assert ist == dict.fromkeys(ist, True), f'faelle_gleich je Zone des Plans: {ist}'
+    # Gegenfall: Plan in New York (zuletzt gesetzt), Meldung mit Berliner Minute ist nicht gleich.
+    zeile = _e7_zeile('wackler', {'kennung': 't::a'}, '2026-12-01 09:15')
+    assert _e7_routinen(e21, [zeile], [fall]).get('faelle_gleich') is False
+
+
+def test_ro_meld_normalisierung_gleicht_text_und_zeit(e21):
+    """Beispiel 10: Zeit nach Europe/Berlin, auf die Minute gekürzt; Text zwischen erstem „ · “ und letztem „ · seit “.
+
+    Nächster: test_faelle_gleich_true_bei_gleichen_listen (volle Minuten);
+    nur neu: Sekunden gerundet statt gekürzt, Versatz der Quelle nicht umgerechnet, UTC als Ortszeit verglichen,
+    fester Versatz statt Sommerzeit, Text an der falschen Stelle getrennt.
+    """
+    text = {'a': 'x · y', 'b': 'z · seit je'}
+    for seit, ort in [('2026-07-01T22:30:59.999999+00:00', '2026-07-02 00:30'),
+                      ('2026-12-31T23:59:30Z', '2027-01-01 00:59'),
+                      ('2026-12-01T10:15:45+02:00', '2026-12-01 09:15')]:
+        h = [_e7_zeile('wackler', text, ort)]
+        assert _e7_routinen(e21, h, [_e7_fall('wackler', text, seit)]).get('faelle_gleich') is True, seit
+    falsch = [_e7_zeile('wackler', text, '2026-07-01 22:30')]  # UTC-Wanduhr als Ortszeit
+    d = _e7_routinen(e21, falsch, [_e7_fall('wackler', text, '2026-07-01T22:30:00+00:00')])
+    assert d.get('faelle_gleich') is False
+
+
+# ---------------------------------------------------------------- W14 E8: flache Verlaufsliste und feste Lauf-Kennung
+# Vertrag „W14 E8: Tests und System“ in tests/test_cockpit_detail_w14.py.
+
+def test_mutation_trend_liefert_flache_verlaufsliste_mit_gruppen(mut):
+    """W14 E8 (E3b): der Sammler liefert `verlauf` flach und `gruppen.verlauf` fertig; beides im Schema optional.
+
+    Nächster: test_mutation_trend_fenster_31_zeilen_zeigt_30_und_sagt_eine_aeltere (nur `ziele`);
+    nur neu: flache Liste oder Gruppen fehlen, nehmen Zeilen außerhalb des Fensters mit, verlieren `ziel`, zählen oder
+    zeigen auf falsche Plätze (auch bei | # im Namen), oder das Schema lehnt alte Hüllen ab.
+    Grenze: Attrappe für gh; die Vorlage prüfen die Seiten-Tests.
+    """
+    mut.zeilen(*mut_zeilen_gemischt(), mut_zeile("c|d#e", "2026-11-20T00:00:00Z", "unlesbar", dauer=None))
+    d = mut_lesen(mut)
+    flach = [dict(e, ziel=z["ziel"]) for z in d["ziele"] for e in z["eintraege"]]
+    assert d.get("verlauf") == flach, "flache Verlaufsliste fehlt oder weicht von den Zielen ab"
+    assert len(flach) == 34 and d["zeilen_gesamt"] == 37, "Testaufbau: 3 Zeilen liegen außerhalb des Fensters"
+    soll, pos = [], 0
+    for z in d["ziele"]:
+        n = len(z["eintraege"])
+        soll.append({"nr": z["ziel"], "titel": z["ziel"], "anzahl": n, "pos": pos, "eintraege": list(range(pos, pos + n))})
+        pos += n
+    assert d.get("gruppen", {}).get("verlauf") == soll
+    ohne = {k: v for k, v in d.items() if k not in ("verlauf", "gruppen")}
+    ce.schema_pruefen("mutation_trend", ohne)  # alte Hülle bleibt gültig
+    for falsch in (dict(d, verlauf=[{k: v for k, v in flach[0].items() if k != "ziel"}]),
+                   dict(d, gruppen={"verlauf": [dict(soll[0], anzahl="zwei")]})):
+        with pytest.raises(ValueError):
+            ce.schema_pruefen("mutation_trend", falsch)
+    mut.verlauf, mut.ordner = "", []
+    leer = mut_lesen(mut)
+    assert leer["verlauf"] == [] and leer["gruppen"]["verlauf"] == []
+
+
+def test_graph_liefert_feste_lauf_kennung(tmp_path, monkeypatch):
+    """W14 E8 Punkt 1.2: je Lauf `lauf_id` = `run_id` der Quittung, ersatzweise ihr Dateiname ohne Endung.
+
+    Nächster: test_graph_alle_lebenden_laeufe_und_nur_juengster_checkpoint (ohne Kennung);
+    nur neu: Kennung fehlt, ist der Dateiname trotz `run_id`, bleibt bei fehlendem/leerem `run_id` leer, ist bei zwei
+    Läufen derselben Welle gleich oder wandert, wenn der ältere Lauf endet.
+    Grenze: Prozessprüfung ersetzt; keine echten Prozesse.
+    """
+    import prozess_kennung as pk
+    main, trees = tmp_path / "Main", tmp_path / "trees"
+    frueher, spaeter = "2026-11-29T10:00:00+00:00", "2026-11-29T11:00:00+00:00"
+    quittung(main, "datei-alt", run_id="lauf-alt", started_at=frueher, pid=1)
+    quittung(main, "datei-neu", run_id="lauf-neu", started_at=spaeter, pid=2)
+    for n, wert in (("ohne-feld", ...), ("run-null", None), ("run-leer", "")):
+        quittung(main, n, welle_id="w-" + n, run_id=wert if wert is not ... else "weg")
+        if wert is ...:
+            pfad = main / "_runtime/graph_laeufe" / (n + ".json")
+            q = json.loads(pfad.read_text(encoding="utf-8"))
+            del q["run_id"]
+            pfad.write_text(json.dumps(q), encoding="utf-8")
+    lebt = {1, 2}
+    monkeypatch.setattr(pk, "_marker_target_status", lambda pid, start, **kw: "confirmed_same" if pid in lebt else "dead")
+
+    def kennungen():
+        d = cq.graph(hauptordner=main, arbeitsordner=trees)
+        ce.schema_pruefen("graph", d)
+        return [(r["welle"], r.get("lauf_id")) for r in d["laeufe"]]
+
+    soll = [("ticket-7", "lauf-alt"), ("ticket-7", "lauf-neu"), ("w-ohne-feld", "ohne-feld"),
+            ("w-run-leer", "run-leer"), ("w-run-null", "run-null")]
+    assert sorted(kennungen(), key=str) == sorted(soll, key=str)
+    lebt.discard(1)  # der ältere Lauf endet und fällt aus der Liste
+    assert sorted(kennungen(), key=str) == sorted(soll[1:], key=str)
+
+
+# W14 E11 (Vertrag: Kommentar "W14 E11: Fensterarten" in tests/test_cockpit_detail_w14.py).
+E11_MD_TEXTE = [
+    ('## Ausgangslage mit **Fett** und `code ## **bleibt**`\n\nAbsatz a|b p#q x*y c\\d Ende.\n\n'
+     '- erster Punkt\n- zweiter *Punkt*\n\n1. Nummer\n2. Noch eine\n\n> Zitat mit **Gewicht**\n\n'
+     '```\n## kein Titel **kein Fett**\n```\n\n| Kopf | Spalte |\n|---|---|\n| Zelle | Inhalt |'),
+    ('[Beschriftung](https://example.test/pfad) ![Bildname](https://example.test/bild.png)\n\n'
+     '<script>unerlaubt</script>\n\n<img src=x onerror="boese">\n\n[klick](javascript:alert)\n\n'
+     'Text <b>roh</b> dahinter'),
+    # E11b: `##`/`**` mitten im Satz bleiben jetzt; hier nur noch Marken am Zeilen- oder Wortanfang.
+    'Ein **offenes Fett ohne Ende\n\nMitten **im Satz',
+    '```\noffener Zaun ohne Ende\n## bleibt drin',
+    '- Liste\n  - verschachtelt\n    > tief zitiert\n\n###### Sechste Ebene\n\nZeile eins\nZeile zwei  \nZeile drei',
+    'Titel darunter\n===\n\n---\n\n__unterstrichen fett__ und ***beides***',
+]
+E11_ARTEN = {'titel', 'absatz', 'punkt', 'nummer', 'zitat', 'code', 'tabellenzeile'}
+
+
+def test_e11_markdown_bloecke_ohne_verlust(tmp_path, monkeypatch):
+    """Beispiel 14: „kein rohes `##` oder `**`“, und kein Wort geht beim Gliedern verloren.
+
+    Nächster: test_tickets_graphql_276_liefert_drei_juengste_ohne_nachlese (nur Kürzung);
+    nur neu: der Sammler verliert oder vertauscht Wörter, lässt Markdown-Reste stehen, kennzeichnet falsch
+    gekürzt, gliedert die falschen Tickets oder verändert den Originaltext. Grenze: Fixture-Texte.
+    """
+    lang_1500, lang_1501 = ('wort ' * 400)[:1500], ('wort ' * 400)[:1501]
+    lang_500, lang_501 = ('satz ' * 200)[:500], ('satz ' * 200)[:501]
+
+    def anmerkung(n, text):
+        return dict(kommentar(n), body=text)
+
+    def ticket_zeile(nr, stunde, body, kommentare):
+        return dict(ticket(nr, kommentare), body=body, updatedAt=f'2026-11-29T{stunde:02}:00:00Z')
+
+    liste = [
+        ticket_zeile(1, 20, E11_MD_TEXTE[0], [anmerkung(1, E11_MD_TEXTE[1]), anmerkung(2, E11_MD_TEXTE[2]),
+                                       anmerkung(3, E11_MD_TEXTE[3])]),
+        ticket_zeile(2, 19, E11_MD_TEXTE[4], [anmerkung(4, lang_500), anmerkung(5, lang_501), anmerkung(6, E11_MD_TEXTE[5])]),
+        ticket_zeile(3, 18, lang_1500, []),
+        ticket_zeile(4, 17, lang_1501, []),
+        ticket_zeile(5, 16, None, []),
+        ticket_zeile(6, 16, E11_MD_TEXTE[5], []),  # gleich alt wie das fünftjüngste: auch gegliedert
+        ticket_zeile(7, 3, '## alt **fett**', [anmerkung(7, '## alt')]),
+    ]
+    monkeypatch.setattr(cq, 'aufruf', lambda args, **kw: json.dumps(graphql_seiten(liste)))
+    monkeypatch.setattr(ce, 'ausgabeort', lambda: tmp_path)
+    d = cq.tickets()
+    ce.schema_pruefen('tickets', d)
+    je = {t['nr']: t for t in d['zuletzt']}
+    assert sorted(je) == list(range(1, 8))
+
+    def worte(text):
+        return re.findall(r'[A-Za-zÄÖÜäöüß]+', text)
+
+    maengel = []
+    for eingabe in liste[:6]:
+        t = je[eingabe['number']]
+        paare = [(f'Ticket {t["nr"]}', t, eingabe['body'] or '', 1500)]
+        roh = {k['id']: k['body'] for k in eingabe['comments']}
+        paare += [(f'Ticket {t["nr"]} {k["id"]}', k, roh[k['id']], 500) for k in t['kommentare']]
+        assert len(t['kommentare']) == len(roh)
+        for name, eintrag, voll, grenze in paare:
+            assert eintrag['text'] == voll[:grenze], f'{name}: text verändert'
+            bloecke = eintrag.get('text_bloecke')
+            assert isinstance(bloecke, list), f'{name}: text_bloecke fehlt'
+            assert eintrag.get('text_gekuerzt') is (len(voll) > grenze), f'{name}: text_gekuerzt'
+            for block in bloecke:
+                # E11b: genau das Zusatzfeld `nummer` (Listenpunkt) ist neu erlaubt.
+                assert set(block) - {'nummer'} == {'art', 'teile'} and block['art'] in E11_ARTEN, f'{name}: {block}'
+                for teil in block['teile']:
+                    assert set(teil) == {'art', 'text'} and teil['art'] in {'text', 'fett', 'code'}, f'{name}: {teil}'
+                    assert isinstance(teil['text'], str)
+            ist = worte('\n'.join(''.join(x['text'] for x in b['teile']) for b in bloecke))
+            if ist != worte(eintrag['text']):
+                soll = worte(eintrag['text'])
+                stelle = next((i for i, (a, b) in enumerate(zip(ist, soll)) if a != b), min(len(ist), len(soll)))
+                maengel.append(f'{name}: Wörter ab {stelle}: {ist[stelle:stelle + 5]} statt {soll[stelle:stelle + 5]}')
+            frei = '\n'.join(''.join(x['text'] for x in b['teile'] if x['art'] != 'code')
+                             for b in bloecke if b['art'] != 'code')
+            maengel += [f'{name}: {z} außerhalb code' for z in ('##', '**') if z in frei]
+    assert not maengel, '\n'.join(maengel)
+
+    def inhalt(nr, art, teil_art=None):
+        return [''.join(x['text'] for x in b['teile'] if teil_art in (None, x['art']))
+                for b in je[nr]['text_bloecke'] if b['art'] == art]
+
+    for art, wort in (('titel', 'Ausgangslage'), ('absatz', 'a|b p#q x*y c\\d'), ('punkt', 'erster Punkt'),
+                      ('nummer', 'Noch eine'), ('zitat', 'Zitat mit Gewicht'),
+                      ('code', '## kein Titel **kein Fett**'), ('tabellenzeile', 'Zelle')):
+        assert any(wort in x for x in inhalt(1, art)), (art, wort, je[1]['text_bloecke'])
+    alle = [x for b in je[1]['text_bloecke'] for x in b['teile']]
+    assert any(x['art'] == 'fett' and x['text'] == 'Fett' for x in alle)
+    assert any(x['art'] == 'code' and x['text'] == 'code ## **bleibt**' for x in alle)
+    fremd = '\n'.join(''.join(x['text'] for x in b['teile'])
+                      for k in je[1]['kommentare'] for b in k['text_bloecke'])
+    for wort in ('Beschriftung (https://example.test/pfad)', 'Bildname (https://example.test/bild.png)',
+                 '<script>unerlaubt</script>', '<img src=x onerror="boese">', '<b>roh</b>'):
+        assert wort in fremd, (wort, fremd)
+    assert not je[5]['text_bloecke'] and je[5]['text'] == ''
+    assert not je[7].get('text_bloecke') and not any(k.get('text_bloecke') for k in je[7]['kommentare']), (
+        'Blöcke auch für Tickets ohne Fenster')
+
+
+def test_e11d_tabelle_mit_leeren_zellen(tmp_path, monkeypatch):
+    """Beispiel 14: „dann ist es gegliedert“: keine Tabellenzelle rutscht unter eine fremde Überschrift (E11d).
+
+    Nächster: test_e11_markdown_bloecke_ohne_verlust (nur volle Zellen);
+    nur neu: leere führende Zellen verlieren ihren Trenner. Grenze: Fixture-Tabelle.
+    """
+    zeilen = [['Kopf A', 'Kopf B', 'Kopf C', 'Kopf D'], ['', 'b1', 'c1', 'd1'], ['', '', '', 'd2'],
+              ['', '', 'c3', 'd3'], ['a4', '', '', 'd4'], ['a5', 'b5', 'c5', '']]
+    tabelle = ['| ' + ' | '.join(z) + ' |' for z in zeilen]
+    tabelle.insert(1, '|---|---|---|---|')
+    text = '\n'.join(tabelle)
+    eintrag = dict(ticket(1, [dict(kommentar(1), body=text)]), body=text)
+    monkeypatch.setattr(cq, 'aufruf', lambda args, **kw: json.dumps(graphql_seiten([eintrag])))
+    monkeypatch.setattr(ce, 'ausgabeort', lambda: tmp_path)
+    t = cq.tickets()['zuletzt'][0]
+    maengel = []
+    for name, quelle in (('Ticket', t), ('Kommentar', t['kommentare'][0])):
+        ist = [''.join(x['text'] for x in b['teile']) for b in quelle['text_bloecke'] if b['art'] == 'tabellenzeile']
+        assert len(ist) == len(zeilen), f'{name}: {ist}'
+        maengel += [f'{name} Zeile {i}: {a!r} statt {" | ".join(z)!r}'
+                    for i, (a, z) in enumerate(zip(ist, zeilen, strict=True)) if a != ' | '.join(z)]
+    assert not maengel, f'{len(maengel)} Mängel:\n' + '\n'.join(maengel)
+
+
+def test_e11b_zeichen_im_text_und_in_adressen_bleiben(tmp_path, monkeypatch):
+    """Beispiel 14: „kein rohes `##` oder `**`“, ohne Zeichen aus Text und Adressen zu löschen (E11b).
+
+    Nächster: test_e11_markdown_bloecke_ohne_verlust (nur Wörter, keine Zeichen);
+    nur neu: `##`/`**` mitten im Satz oder in Adressen verschwinden aus der Anzeige. Grenze: Fixture-Texte.
+    """
+    text = ('a ### b C##\n\nSuche unter scripts/**/x.py weiter\n\n'
+            '[Doku](https://x.test/a**b##c) und ![Bild](https://x.test/d**e##f.png)\n\n'
+            '- Punkt mit docs/**/y.md\n\n'
+            'Text davor\n## Titel ohne Leerzeile\n##Angeklebt am Zeilenanfang\n\n'
+            '**offen am Zeilenanfang\n\nSatz mit **halb am Wortanfang')
+    eintrag = dict(ticket(1, [dict(kommentar(1), body=text)]), body=text)
+    monkeypatch.setattr(cq, 'aufruf', lambda args, **kw: json.dumps(graphql_seiten([eintrag])))
+    monkeypatch.setattr(ce, 'ausgabeort', lambda: tmp_path)
+    t = cq.tickets()['zuletzt'][0]
+    maengel = []
+    for name, quelle in (('Ticket', t), ('Kommentar', t['kommentare'][0])):
+        ist = '\n'.join(''.join(x['text'] for x in b['teile']) for b in quelle['text_bloecke'])
+        for soll in ('a ### b C##', 'scripts/**/x.py', 'docs/**/y.md', '(https://x.test/a**b##c)',
+                     '(https://x.test/d**e##f.png)'):
+            if soll not in ist:
+                maengel.append(f'{name}: {soll!r} nicht vollständig')
+        for soll in ('Titel ohne Leerzeile', 'Angeklebt am Zeilenanfang', 'offen am Zeilenanfang',
+                     'halb am Wortanfang'):
+            if soll not in ist:
+                maengel.append(f'{name}: {soll!r} fehlt')
+        for roh in ('## Titel', '##Angeklebt', '**offen', '**halb'):
+            if roh in ist:
+                maengel.append(f'{name}: ungeschlossene Marke roh {roh!r}')
+    assert not maengel, '\n'.join(maengel)

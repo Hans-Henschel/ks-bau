@@ -51,6 +51,9 @@ def probedaten():
     daten["routinen"]["gesamt_ampel"] = "rot"
     daten["routinen"].update(orca_erreichbar=True, orca_grund=None, drift=[])
     daten["mutation_trend"]["ziele"][0]["aelter"] = 0  # E20: Zeilenzahlen müssen zueinander passen
+    # W14 E8: additive flache Verlaufsliste samt Gruppen wie vom Sammler erzeugt.
+    daten["mutation_trend"]["verlauf"], daten["mutation_trend"]["gruppen"] = cq.mutation_verlauf(
+        daten["mutation_trend"]["ziele"])
     # E19b: generische 1/1-Seiten sind kein strikt getrenntes Paar (V7: gültige Probe).
     mh = daten['modell_hinweise']
     p, r, h = mh['paare'][0], mh['gruppen'][0], mh['hinweise'][0]
