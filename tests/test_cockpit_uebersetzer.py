@@ -2,7 +2,7 @@
 
 W15 E2 Vertrag (vom Plan offen gelassene Namen, hier festgelegt)
   cockpit_kurz (reine Dateilesung; beide Module lesen die Werte zur Laufzeit als cockpit_kurz.X)
-    MODELL = "claude-haiku-5-5"
+    MODELL = "claude-sonnet-5-6"  # Hans-Entscheid 2026-12-24, #5209.
     PROMPT_VORLAGE: str ; PROMPT_FASSUNG = sha256(Vorlage, LF)[:12]
     FREIGABE_DATEI: Path = <Repo>/config/uebersetzer_freigabe.json
     freigegeben(sorte) -> bool
@@ -176,7 +176,8 @@ def test_aufruf_nur_mit_schaltern(welt):
     assert argv[0] == sys.executable and Path(argv[1]) == ROOT / "scripts/cli_adapter.py" and argv[2] == "run"
     wert = lambda f: argv[argv.index(f) + 1]
     assert "--ohne-werkzeuge" in argv
-    assert wert("--cli") == "claude" and wert("--model") == "claude-haiku-5-5"
+    # Router erlaubt Modellbindung nach Hans-Entscheid 2026-12-24; kein schwacher Alias.
+    assert wert("--cli") == "claude" and wert("--model") == "claude-sonnet-5-6"
     assert wert("--claude-setting-sources") == "project"
     assert wert("--lauf-rolle") == "worker"
     assert wert("--prompt-fassung") == welt.kurz.PROMPT_FASSUNG
@@ -574,6 +575,27 @@ def test_r2_probe_dauer_nach_ende(welt, monkeypatch):
     assert welt.ue.main(["--stichprobe", "handgriff", "--anzahl", "10"]) == 0
     beleg = json.loads((welt.belege / "stichprobe_handgriff.json").read_text(encoding="utf-8"))
     assert beleg["lauf"]["dauer_s"] == 7.5
+
+
+@pytest.mark.parametrize("frei", [False, True])
+def test_cache_beschaedigte_eintraege_hinweis_ohne_inhalt(welt, frei):
+    # Nachbar prueft nur kaputtes JSON; einzelne Defekte muessen sichtbar werden.
+    freigabe_schreiben(welt.freigabe, *(["handgriff"] if frei else []))
+    text = "Dienst neu starten alpha"
+    welt.quellen(hand=[text])
+    cache = {}
+    welt.kurz.merken(cache, "handgriff", url(100), text, "Kurz zu alpha")
+    gut = next(iter(cache.values()))
+    cache["Privater Schluessel"] = dict(gut, zeit=["Privater Inhalt"])
+    cache["Privater Nachbar"] = None
+    (welt.ziel / "uebersetzer_cache.json").write_text(json.dumps(cache), encoding="utf-8")
+    assert welt.lauf() == 0
+    assert welt.aufrufe == []  # Nachbar gilt weiter, gesperrte Sorte bleibt gesperrt.
+    zeile = welt.zeilen()[-1]
+    assert zeile["fehler"] == []
+    assert zeile["hinweise"] == ["Zwischenspeicher: 2 beschaedigte Eintraege uebergangen"]
+    assert "Privat" not in json.dumps(zeile)
+    assert welt.cache() == {k: v for k, v in cache.items() if not k.startswith("Privater")}
 
 
 def test_cache_unlesbar_meldung_in_lauf_zeile(welt):
