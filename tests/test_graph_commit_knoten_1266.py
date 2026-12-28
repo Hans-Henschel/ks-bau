@@ -24,6 +24,7 @@ if _SCRIPTS not in sys.path:
 
 import graph_prototype_w_graph2 as g  # noqa: E402
 import graph_starter as gs  # noqa: E402
+import start_hilfe  # noqa: E402
 
 KERN_BUDGET = REPO_ROOT / "scripts" / "hooks" / "checks" / "kern_budget.py"
 GO_WERT = "2026-11-05 Hans: Ja, Kern darf wachsen"
@@ -32,7 +33,9 @@ WELLE = "ticket-4711"
 
 def _git(wurzel, *args):
     cp = subprocess.run(["git", "-C", str(wurzel), *args], capture_output=True,
-                        text=True, encoding="utf-8", errors="replace")
+                        text=True, encoding="utf-8", errors="replace",
+                        stdin=subprocess.DEVNULL, timeout=15,
+                        **start_hilfe.verborgen_kwargs())
     assert cp.returncode == 0, cp.stdout + cp.stderr
     return cp
 
@@ -64,6 +67,8 @@ def ticket_ordner(tmp_path, monkeypatch):
     Path(wurzel, "a.txt").write_text("alt\n", encoding="utf-8")
     _git(wurzel, "add", "-A")
     _git(wurzel, "commit", "-q", "-m", "Anfang")
+    # F1 braucht die echte Vergleichsbasis; die Inhaltspruefung bleibt aktiv.
+    _git(wurzel, "update-ref", "refs/remotes/origin/main", "HEAD")
     return wurzel
 
 
@@ -226,29 +231,30 @@ def _bau_state(welle_id, **over):
     return st
 
 
-def test_build_node_setzt_bau_start_head_je_runde(monkeypatch):
+def test_build_node_setzt_bau_start_head_je_runde(monkeypatch, tmp_path):
     monkeypatch.setattr(g, "_require_test_welle", lambda *a, **k: None)
     monkeypatch.setattr(g, "_current_head_sha", lambda cwd: "NEU-B")
     monkeypatch.setattr(g.subprocess, "run", lambda *a, **k: _Fertig(0))
-    erg = g.build_node(_bau_state(WELLE))
+    erg = g.build_node(_bau_state(WELLE, workspace_root=str(tmp_path)))
     assert erg["bau_start_head"] == "NEU-B"
 
 
-def test_build_node_lesefehler_setzt_marke_ausdruecklich_none(monkeypatch, capsys):
+def test_build_node_lesefehler_setzt_marke_ausdruecklich_none(monkeypatch, capsys, tmp_path):
     """Beispiel 6, Bau-Seite: die alte Marke A darf nicht stehen bleiben."""
     def kaputt(cwd):
         raise RuntimeError("git rev-parse HEAD fehlgeschlagen")
     monkeypatch.setattr(g, "_require_test_welle", lambda *a, **k: None)
     monkeypatch.setattr(g, "_current_head_sha", kaputt)
     monkeypatch.setattr(g.subprocess, "run", lambda *a, **k: _Fertig(0))
-    erg = g.build_node(_bau_state(WELLE))
+    erg = g.build_node(_bau_state(WELLE, workspace_root=str(tmp_path)))
     assert "bau_start_head" in erg and erg["bau_start_head"] is None
     assert "bau_start_head=None" in capsys.readouterr().err
 
 
-def test_build_node_test_welle_setzt_keine_marke(monkeypatch):
+def test_build_node_test_welle_setzt_keine_marke(monkeypatch, tmp_path):
     def nie(cwd):
         raise AssertionError("TEST-Welle misst keinen HEAD")
     monkeypatch.setattr(g, "_current_head_sha", nie)
     monkeypatch.setattr(g.subprocess, "run", lambda *a, **k: _Fertig(0))
-    assert "bau_start_head" not in g.build_node(_bau_state("TEST-1266"))
+    assert "bau_start_head" not in g.build_node(
+        _bau_state("TEST-1266", workspace_root=str(tmp_path)))
