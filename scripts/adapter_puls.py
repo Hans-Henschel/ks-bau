@@ -595,6 +595,27 @@ def agy_ist_anbieter_zeile(zeile):
     return isinstance(zeile, str) and "AGY_ERROR" in zeile and agy_ist_kontingent(zeile)
 
 
+#: #5871: der EINE belegte Wortlaut einer voruebergehenden Anbieter-Stoerung. Er
+#: kommt mit 429/`rate_limit`, sagt aber nichts ueber den Kontostand. Neue
+#: Wortlaute erst nach eigenem Beleg ergaenzen.
+_ANBIETER_STOERUNG = re.compile(
+    r"upstream model provider is temporarily unavailable", re.IGNORECASE)
+#: Echte Absage im selben Text gewinnt ueber die Stoerung.
+_ECHTE_ABSAGE = re.compile(
+    r"insufficient credits|limit is used up|quota reached", re.IGNORECASE)
+
+
+def ist_anbieter_stoerung(text):
+    """#5871: Stoerungs-Wortlaut OHNE echte Absage im selben Text? Als Absage
+    zaehlen auch die belegten bleibenden Signale (`SIGNALE`)."""
+    if not isinstance(text, str) or not _ANBIETER_STOERUNG.search(text):
+        return False
+    if _ECHTE_ABSAGE.search(text):
+        return False
+    return not any(klasse == KLASSE_BLEIBEND and re.search(rx, text)
+                   for rx, _code, klasse, _herkunft in SIGNALE)
+
+
 def reset_dauer_s(text):
     """W7b §E: relative provider reset only; no timezone guess for 'reset at'.
 
@@ -966,8 +987,10 @@ class Puls:
         die Kennung nicht mehr (keine Doppelzaehlung).
 
         Native Anbieter-Kontingentfehler (quota/rate_limit/HTTP 429) setzen
-        denselben Signal-Treffer wie V1-Limit-Wortlaute. Andere Signal- und
-        Wiederholungs-Riegel laufen weiterhin ueber `fuettere`/`_zeile`.
+        denselben Signal-Treffer wie V1-Limit-Wortlaute; ausgenommen ist die
+        belegte voruebergehende Stoerung (`ist_anbieter_stoerung`, #5871).
+        Andere Signal- und Wiederholungs-Riegel laufen weiterhin ueber
+        `fuettere`/`_zeile`.
         Der STILLE-Riegel liest `last_activity_at`; damit ein gesunder
         opencode-Langlauf, dessen stdout NUR ueber diesen strukturierten Weg (und
         nicht mehr `fuettere`) laeuft, nicht faelschlich als still getoetet wird,
@@ -1011,13 +1034,16 @@ class Puls:
             # word in model/tool output. Source: #575 quota fixture, HTTP 429.
             # Same permanent account class as the V1 usage-limit signature;
             # no response.body parsing, no stderr/model-text guessing.
+            # #5871: a proven transient outage also arrives as rate_limit/429;
+            # it says nothing about the account, so it gets no quota label.
             if (self._treffer is None
                     and ereignis.kind == KIND_PROVIDER_ERROR
                     and ereignis.source == SOURCE_PROVIDER
                     and isinstance(ereignis.status, str)
                     and ereignis.status.startswith("provider.")
                     and (ereignis.status in ("provider.quota", "provider.rate_limit")
-                         or ereignis.exit_code == 429)):
+                         or ereignis.exit_code == 429)
+                    and not ist_anbieter_stoerung(ereignis.text)):
                 self._treffer = Treffer(
                     "kontingent_erschoepft", ereignis.text, KLASSE_BLEIBEND, "signal")
             if not ereignis.ist_modellantwort():

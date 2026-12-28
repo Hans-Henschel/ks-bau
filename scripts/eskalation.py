@@ -1386,6 +1386,13 @@ def _ohne_exporter_zeilen(text):
                      if "failed to export span batch" not in zeile.lower())
 
 
+def _ohne_stoerung_zeilen(text):
+    """#5871: eine voruebergehende Anbieter-Stoerung ist kein Konto-Limit. Nur
+    fuer die Limit-Pruefung ausblenden; Zeilen daneben zaehlen weiter."""
+    return "\n".join(zeile for zeile in text.splitlines()
+                     if not gegencheck.adapter_puls.ist_anbieter_stoerung(zeile))
+
+
 def _ist_leerlauf(report):
     """W2/S2.2 — der Leerlauf: bezahlt, aber ohne jede Spur.
 
@@ -1599,12 +1606,13 @@ def classify(state, pruef_report=None, quelle="pruefung"):
         for f in report.get("findings") or []:
             if not _ist_fehlschlag(f) or gegencheck.ist_pruefer_leerlauf(f)[0]:
                 continue
-            if _text(f.get("abbruch_grund")).startswith("kontingent"):
+            if (_text(f.get("abbruch_grund")).startswith("kontingent")
+                    and not gegencheck.ist_anbieter_stoerung(f)[0]):
                 return Situation.PRUEF_INFRA_LIMIT
             if any(all(m in zeile for m in ("level=ERROR", "error.error="))
                    and _MUSTER_LIMIT.search(zeile)
-                   for zeile in _ohne_exporter_zeilen(
-                       _text(f.get("stderr_tail"))).splitlines()):
+                   for zeile in _ohne_stoerung_zeilen(_ohne_exporter_zeilen(
+                       _text(f.get("stderr_tail")))).splitlines()):
                 return Situation.PRUEF_INFRA_LIMIT
         if 4 in exits:
             return Situation.PRUEF_INFRA_TIMEOUT
@@ -1632,7 +1640,10 @@ def classify(state, pruef_report=None, quelle="pruefung"):
             # fuer die Klassifikation ausblenden; Rohbefund bleibt erhalten.
             # Eine echte 429-Zeile daneben muss weiterhin LIMIT ergeben.
             tails = [_ohne_exporter_zeilen(tail) for tail in _stderr_tails(report)]
-            if any(_MUSTER_LIMIT.search(t) for t in tails if t):
+            # #5871: Stoerungs-Zeilen nur fuer LIMIT ausblenden; in `tails`
+            # bleiben sie, damit die TRANSIENT-Lage unten greift.
+            if any(_MUSTER_LIMIT.search(_ohne_stoerung_zeilen(t))
+                   for t in tails if t):
                 return Situation.PRUEF_INFRA_LIMIT
             if any(_MUSTER_SERVER.search(t) for t in tails if t):
                 return Situation.PRUEF_INFRA_SERVER

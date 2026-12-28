@@ -3412,6 +3412,28 @@ def _urteil_anhaengen_mit(findings, verworfen, pruefung_id):
 # --------------------------------------------------------------------------- #
 
 
+def ist_anbieter_stoerung(finding):
+    """(ja, grund) — ist DIESER Ausfall eine belegte voruebergehende
+    Anbieter-Stoerung (#5871)? Dann naechstes Modell, keine Konto-Sperre.
+
+    Quellen sind nur Anbieter-Felder: `strukturierter_fehler_text` bei Art
+    "provider" und Anbieter-Kanal-Zeilen; nie `raw_output`, nie `note`. Steht
+    in irgendeiner dieser Quellen eine echte Absage, gewinnt die Absage.
+    Geheimnis-Riegel und erfolgreiche Laeufe sind nie eine Stoerung.
+    """
+    if finding.get("adapter_exit") == _ADAPTER_EXIT_SECRET:
+        return False, ""
+    if finding.get("adapter_exit") == 0 and finding.get("returncode") == 0:
+        return False, ""
+    texte = list(_anbieter_zeilen(dict(finding, note="")))
+    if finding.get("strukturierter_fehler_art") == "provider":
+        texte.append(finding.get("strukturierter_fehler_text") or "")
+    alles = "\n".join(t for t in texte if isinstance(t, str))
+    if not adapter_puls.ist_anbieter_stoerung(alles):
+        return False, ""
+    return True, "Voruebergehende Anbieter-Stoerung (kein Konto-Limit)"
+
+
 def ist_wechsel_fall(finding):
     """(ja, grund) — ist DIESER Befund ein nicht heilbarer Pruefer-Ausfall?
 
@@ -3425,13 +3447,16 @@ def ist_wechsel_fall(finding):
     dem die Eskalation ihre Lage `PRUEF_INFRA_LIMIT` bildet (eskalation.py:610).
     Der Import ist lazy — `eskalation` importiert `gegencheck` (Zyklus).
 
+    Eine belegte voruebergehende Anbieter-Stoerung ist KEIN Wechsel-Fall, auch
+    mit 429 oder Kontingent-Etikett (#5871, `ist_anbieter_stoerung`).
+
     Ein Geheimnis-Riegel ist NIE ein Wechsel-Fall: SECRET ist terminal.
     """
     if finding.get("adapter_exit") == _ADAPTER_EXIT_SECRET:
         return False, ""
     gescheitert = (finding.get("adapter_exit") != 0
                    or finding.get("returncode") != 0)
-    if not gescheitert:
+    if not gescheitert or ist_anbieter_stoerung(finding)[0]:
         return False, ""
     try:
         if str(_HERE) not in sys.path:
@@ -3559,7 +3584,8 @@ def _ist_ersetzbar(finding):
     achse == "modell": (b) Modell nicht im Abo -> NUR dieses eine Modell wird
         uebersprungen (ueber `benutzt`), das Konto bleibt fuer seine anderen
         Modelle nutzbar. Signal: `ist_modell_zugang_fehlt`. Harte W-KONT-1-Regel:
-        (b) sperrt NIE das Konto.
+        (b) sperrt NIE das Konto. Dieselbe Achse nutzt eine voruebergehende
+        Anbieter-Stoerung (#5871, `ist_anbieter_stoerung`): naechstes Modell.
     achse == "leerlauf": sauberer Lauf ohne Ausgabe und ohne Rechte-Meldung;
         nur das Modell wird uebersprungen, das Konto bleibt frei.
 
@@ -3577,6 +3603,9 @@ def _ist_ersetzbar(finding):
     ja_b, grund_b = ist_modell_zugang_fehlt(finding)
     if ja_b:
         return True, "modell", grund_b
+    ja, grund = ist_anbieter_stoerung(finding)
+    if ja:
+        return True, "modell", grund
     ja, grund = ist_wechsel_fall(finding)
     if ja:
         return True, "konto", grund
