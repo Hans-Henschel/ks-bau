@@ -14,6 +14,7 @@ import ntpath
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -180,6 +181,12 @@ class Aussen:
 
     def python(self):
         return sys.executable
+
+    def im_pfad(self, name):
+        return shutil.which(name) is not None
+
+    def in_venv(self):
+        return sys.prefix != sys.base_prefix
 
     def jetzt(self):
         return datetime.datetime.now(datetime.timezone.utc)
@@ -799,8 +806,23 @@ class Umstellung:
                 return "kein GitHub-Zugriff: %s" % fehl[:200]
 
         def sperre():
-            if aktuell is not None and not erst and dauer.ist_gesperrt():
+            # Nur die echte Ersteinrichtung (ohne Sicherung) gibt selbst frei.
+            if (not erst or self.sicherung.exists()) and dauer.ist_gesperrt():
                 return "der Herzschlag ist auf diesem Rechner gesperrt; ich gebe ihn nicht selbst frei"
+
+        def virtuell():
+            # Ein venv-python.exe startet einen zweiten Prozess mit gleicher Befehlszeile; dann
+            # waeren nie "genau eine Schleife und ein Lauf" zu bestaetigen.
+            if self.a.in_venv():
+                return ("der Befehl laeuft aus einer virtuellen Python-Umgebung; bitte mit dem "
+                        "normalen Python starten")
+            quelle = self.quelle(aktuell)
+            if quelle is None:
+                return None
+            ordner = ntpath.dirname(_anmelden_aktion(_baum(quelle))[0].strip('"'))
+            if ordner and any(self.a.datei_da(ntpath.join(o, "pyvenv.cfg"))
+                              for o in (ordner, ntpath.dirname(ordner))):
+                return "die Aufgabe nutzt eine virtuelle Python-Umgebung (%s)" % ordner
 
         def ohne_aufgabe():
             if aktuell is None and self.herzschlag_prozesse()[0]:
@@ -810,7 +832,8 @@ class Umstellung:
         for name, pruefung in (("Zweig main", klon_main), ("Kopie sauber", klon_sauber),
                                ("Sicherung lesbar", sicherung), ("Ort", ort), ("Orca", orca),
                                ("Argumente", argumente), ("GitHub", github),
-                               ("Sperre frei", sperre), ("kein Herzschlag ohne Aufgabe", ohne_aufgabe)):
+                               ("Sperre frei", sperre), ("kein Herzschlag ohne Aufgabe", ohne_aufgabe),
+                               ("keine virtuelle Umgebung", virtuell)):
             try:
                 grund = pruefung()
             except FEHLER as exc:
@@ -886,6 +909,11 @@ class Umstellung:
         alt = _baum(self._lies_xml(self.sicherung))
         ordner = _skript_ordner(alt)
         orca_bin = _orca_aus(alt)
+        self._alte_kopie_da(alt, ordner)
+        # Die Sperre stoppt nur neue Starts: ohne Freigabe kaeme nach dem Beenden keiner mehr.
+        if dauer.ist_gesperrt():
+            raise UmstellFehler("der Herzschlag ist auf diesem Rechner gesperrt; nach dem Beenden "
+                                "koennte keiner neu starten")
         self.orca_erreichbar(orca_bin)
         self.schritt = "1 (Sicherung lesen)"
         war_aktiv = aktuell is not None and _aktiv(_baum(aktuell))
@@ -908,6 +936,18 @@ class Umstellung:
         print("Zurueck: genau ein Herzschlag aus dem gesicherten Stand." if welche.startswith("der")
               else "Zurueck: genau ein Herzschlag aus der alten Kopie.")
         return 0
+
+    def _alte_kopie_da(self, alt, ordner):
+        """Vor jeder Aenderung: kann die alte Aufgabe ueberhaupt noch starten?"""
+        skripte = self.a.aufgeloest(ordner)
+        fehlt = [pfad for pfad in (ntpath.join(skripte, name) for name in
+                                   ("herzschlag_runner.py", "herzschlag_dauer.py"))
+                 if not self.a.datei_da(pfad)]
+        programm = os.path.expandvars(_anmelden_aktion(alt)[0].strip('"'))
+        if not (self.a.datei_da(programm) if ntpath.isabs(programm) else self.a.im_pfad(programm)):
+            fehlt.append(programm)
+        if fehlt:
+            raise UmstellFehler("die alte Kopie ist nicht mehr startklar, es fehlt: %s" % ", ".join(fehlt))
 
     def _zurueck_ohne_aufgabe(self, aktuell):
         """Rueckweg einer Ersteinrichtung: ausschalten (nicht loeschen), sperren, beenden."""

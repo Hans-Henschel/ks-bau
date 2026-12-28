@@ -153,6 +153,41 @@ def test_kaputter_stand_wird_nicht_uebernommen(monkeypatch, ablage):
     assert neu["neu"] == "heil"
 
 
+@pytest.mark.parametrize("fehler", [subprocess.TimeoutExpired("python", 60), OSError("kein Start")],
+                         ids=["zeitablauf", "oserror"])
+def test_unklare_probe_wird_spaeter_wiederholt(monkeypatch, ablage, fehler):
+    """Faengt: Zeitablauf/OSError gilt als kaputt (nie wieder geprobt) oder Probe je Takt."""
+    monkeypatch.setenv(hd.STAND_ENV, "alt")
+    klon = {"stand": "neu"}
+    echt = hd._startprobe
+    naht(monkeypatch, klon)
+    monkeypatch.setattr(hd, "_startprobe", echt)
+    u = Uhr()
+    proben = []
+
+    def run(befehl, **kwargs):
+        proben.append(u.sekunden)
+        if len(proben) < 3:
+            raise fehler
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(hd.subprocess, "run", run)
+    takte = []
+
+    def takt():
+        takte.append(u.sekunden)
+        if len(takte) > 40:
+            pytest.fail("Stand wurde nie uebernommen")
+
+    hd.lauf_takte(SimpleNamespace(letzter_kommentar_id=None, takt=takt), uhr=u.uhr, schlaf=u.schlaf)
+
+    assert proben == [0, 300, 600] and len(takte) == 21
+    [unklar] = ereignisse(ablage, "dauer_probe_unklar")
+    assert unklar["stand"] == "neu" and type(fehler).__name__ in unklar["grund"]
+    assert not ereignisse(ablage, "dauer_code_kaputt")
+    assert len(ereignisse(ablage, "dauer_code_neu")) == 1
+
+
 def test_nachzug_waehrend_der_probe_entscheidet_erst_der_naechste_takt(monkeypatch, ablage):
     """Faengt: Ergebnis einer Probe am Mischstand wird dem Stand zugeschrieben."""
     monkeypatch.setenv(hd.STAND_ENV, "alt")
