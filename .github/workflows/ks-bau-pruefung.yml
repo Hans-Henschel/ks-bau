@@ -451,6 +451,30 @@ jobs:
           echo "KS_PY=$RUNNER_TEMP/ks-venv/bin/python" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/ks-venv/bin" >> "$GITHUB_PATH"
 
+      # reprocheck 0.2.0 | scripts/rot_vor_gruen.py, #5852: lokal 18 s fuer 96 Pakete | einmal je Teil
+      # installieren statt Download/Entpacken im Test; eigene Rechner behalten ihren bisherigen Weg.
+      - name: reprocheck vor dem Testlauf installieren
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::reprocheck: Bereitstellung gescheitert (Zeile $LINENO)"' ERR
+          npm install --prefix "$RUNNER_TEMP/reprocheck" --no-audit --no-fund --ignore-scripts @reneturcios/reprocheck@0.2.0
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            programm="$RUNNER_TEMP/reprocheck/node_modules/.bin/reprocheck.cmd"
+          else
+            programm="$RUNNER_TEMP/reprocheck/node_modules/.bin/reprocheck"
+          fi
+          if [ ! -f "$programm" ]; then echo "::error::reprocheck: installiertes Programm fehlt"; exit 1; fi
+          version=$("$programm" --version)
+          version=${version//$'\r'/}
+          if [ "$version" != "0.2.0" ]; then
+            echo "::error::reprocheck: Version '$version', erwartet 0.2.0"
+            exit 1
+          fi
+          if [ "$RUNNER_OS" = "Windows" ]; then programm=$(cygpath -w "$programm"); fi
+          echo "KS_REPROCHECK=$programm" >> "$GITHUB_ENV"
+
       # Holen scheitert = dieser Teil rot: nie rechnet ein Teil still mit einem anderen Stand als die anderen.
       - name: Zeitwerte holen
         if: needs.ks-zeitwerte.outputs.frisch == 'ja'
