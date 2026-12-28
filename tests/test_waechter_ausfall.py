@@ -30,9 +30,17 @@ WAECHTER = ("einordnung_waechter", "mainfolder_protect_block", "stash_block")
 FEHLER = ("absturz", "import", "eingabe", "skript", "python")
 
 
+@pytest.fixture(autouse=True)
+def _helfer_isolation(tmp_path, monkeypatch):
+    for key, name in (("KS_START_DIR", "start"), ("KS_TOR_TEXTFILE_DIR", "prom")):
+        folder = tmp_path / name
+        folder.mkdir()
+        monkeypatch.setenv(key, str(folder))
+
+
 def _lauf(tmp_path, name, command="ls", *, tool="Bash", fehler=None, kandidat=None,
           ohne_pfad=False, no_pathconv=False, raw_command=None,
-          description=None, cwd=None, file_path="notiz.md"):
+          description=None, cwd=None, file_path="notiz.md", helfer_args="--werkzeug claude"):
     hooks = tmp_path / "scripts/hooks"
     hooks.mkdir(parents=True, exist_ok=True)
     for suffix in (".sh", ".py"):
@@ -43,8 +51,12 @@ def _lauf(tmp_path, name, command="ls", *, tool="Bash", fehler=None, kandidat=No
     if helper.exists():  # Verify RED laeuft absichtlich auch vor Einfuehrung des Helfers.
         shutil.copy2(helper, hooks / helper.name)
     script = hooks / (name + ".py")
+    if fehler == "melder_fehlt":
+        (hooks / helper.name).unlink()  # eigene, nie versionierte Testkopie
     if fehler == "melder_syntax":
         (hooks / helper.name).write_text('if then\n', encoding="utf-8")
+    if fehler == "exit2":
+        script.write_text("print('UNVOLLSTAENDIG GEHEIM')\nraise SystemExit(2)\n", encoding="utf-8")
     if fehler == "absturz":
         script.write_text("print('UNVOLLSTAENDIG GEHEIM')\nraise RuntimeError('GEHEIM')\n", encoding="utf-8")
     elif fehler == "import":
@@ -71,6 +83,9 @@ def _lauf(tmp_path, name, command="ls", *, tool="Bash", fehler=None, kandidat=No
     raw = json.dumps(payload, indent=2) if fehler == "cat_teil" else json.dumps(payload)
     if raw_command is not None:
         raw = raw.replace(json.dumps(command), '"' + raw_command + '"')
+    if name == "helferstart_erinnerung" and fehler in ("gesund", "durchlass"):
+        raw = json.dumps({"tool_name": "Agent", "tool_input": {"model": "haiku", "prompt": "GEHEIM"},
+                          **({"agent_id": "unteragent"} if fehler == "durchlass" else {})})
     if command is None:
         raw = ""  # Wirklich leere Eingabe ist bei erfolgreichem cat gesund.
     if fehler == "eingabe":
@@ -79,6 +94,11 @@ def _lauf(tmp_path, name, command="ls", *, tool="Bash", fehler=None, kandidat=No
                KS_EINORDNUNG_WAECHTER_PROTOKOLL=str(tmp_path / "log.jsonl"),
                KS_EINORDNUNG_REGELN=str(ROOT / "scripts/einordnung_regeln.json"),
                PYTHONPATH=os.pathsep.join((str(ROOT / "scripts"), str(HOOKS))))
+    if name == "helferstart_erinnerung":
+        # Gesunde Abweisungen enthalten Umlaute auf stderr; Kind und Reader
+        # verwenden dasselbe Encoding statt verlorener Readerthread-Ausgabe.
+        # cp1252-Ausfaelle prueft test_eigener_ausfall_ist_laut_und_laesst_durch.
+        env["PYTHONIOENCODING"] = "utf-8"
     # Auch ein echtes wurzeln-Importieren darf nur in diesem Wegwerf-Ort loggen.
     if fehler == "python":
         env["PATH"] = ""
@@ -111,11 +131,63 @@ def _lauf(tmp_path, name, command="ls", *, tool="Bash", fehler=None, kandidat=No
         env["MSYS_NO_PATHCONV"] = "1"
     aufruf = name + ".sh" if ohne_pfad else (hooks / (name + ".sh")).as_posix()
     quelle = '. "./$0"' if ohne_pfad else '. "$0"'
+    if name == "helferstart_erinnerung":
+        quelle += ' ' + helfer_args
     p = subprocess.run([SH, "-c", setup + quelle, aufruf],
                        input=raw, text=True, encoding="utf-8", capture_output=True,
                        cwd=hooks if ohne_pfad else tmp_path, env=env, timeout=20,
                        **verborgen_kwargs())
     return p
+
+
+# W13-B3 V1/V4: echte kopierte Huelle, Fehler nur an Prozess-/Dateigrenzen.
+# Verify RED: alte Huelle bleibt still, gibt Teil-stdout aus oder endet mit 2/1.
+@pytest.mark.parametrize("fehler", ["skript", "python", "absturz", "import", "exit2",
+                                    "puffer", "cat_teil", "melder_fehlt"])
+@pytest.mark.parametrize("command", ["rm -rf x", "git stash"])
+def test_helferstart_huelle_ausfall_ist_laut_und_sperrt_nie(tmp_path, fehler, command):
+    p = _lauf(tmp_path, "helferstart_erinnerung", command, tool="", fehler=fehler,
+              kandidat=3 if fehler == "melder_fehlt" else None)
+    assert p.returncode == 0
+    assert len(p.stdout.splitlines()) == 1 and p.stdout.isascii()
+    obj = json.loads(p.stdout)
+    h = obj["hookSpecificOutput"]
+    assert h["hookEventName"] == "PreToolUse" and "permissionDecision" not in h
+    assert obj["systemMessage"] == h["additionalContext"]
+    assert "ungeprueft" in obj["systemMessage"] and "Helfer startet" in obj["systemMessage"]
+    assert "GEHEIM" not in p.stdout and "UNVOLLSTAENDIG" not in p.stdout
+    assert command not in p.stdout
+    assert "PYTHON_UNERLAUBT" not in p.stderr
+
+
+# Verify RED: leere stdin wurde bisher still durchgereicht; echte Abweisung bleibt daneben Pflicht.
+@pytest.mark.parametrize("fall", ["gesund", "durchlass", "leer", "kandidat49", "kandidat126", "kandidat127"])
+@pytest.mark.parametrize("helfer_args", ["--werkzeug claude", "claude --weiteres-argument", "codex --weiteres-argument"])
+def test_helferstart_huelle_gesund_reicht_durch(tmp_path, fall, helfer_args):
+    kandidat = int(fall.removeprefix("kandidat")) if fall.startswith("kandidat") else None
+    p = _lauf(tmp_path, "helferstart_erinnerung", command=None if fall == "leer" else "ls",
+              fehler=("durchlass" if fall == "durchlass" else "gesund") if fall != "leer" else None,
+              kandidat=kandidat, helfer_args=helfer_args)
+    assert p.returncode == 0
+    if fall == "durchlass":
+        assert p.stdout == "" and p.stderr == ""
+        return
+    obj = json.loads(p.stdout)
+    assert "[helferstart_erinnerung]" in p.stderr
+    if fall != "leer":
+        assert "Abweisung" in p.stderr  # gesunder stderr-Grund wird wirklich durchgereicht
+    if helfer_args.startswith("codex") and fall != "leer":
+        assert obj["decision"] == "block" and "Begr" in obj["reason"]
+        assert "GEHEIM" not in p.stdout
+        return
+    h = obj["hookSpecificOutput"]
+    assert h["hookEventName"] == "PreToolUse"
+    if fall == "leer":
+        assert "permissionDecision" not in h and obj["systemMessage"] == h["additionalContext"]
+    else:
+        assert h["permissionDecision"] == "deny"
+        assert "Begr" in h["permissionDecisionReason"]
+        assert "GEHEIM" not in p.stdout
 
 
 def _ausfall(p, name, deny):

@@ -67,7 +67,7 @@ ZEILE_BAU_SONNET = ("Weg: nativ, weil Code-Tests · Auftrag: bau · "
                     "Modell: claude-sonnet-5-6, weil Code-Tests")
 
 
-def lauf(payload, werkzeug="claude", env_extra=None, raw=None, args=None, vorlauf=""):
+def lauf(payload, werkzeug="claude", env_extra=None, raw=None, args=None, vorlauf="", hook_vorlauf=""):
     env = {k: v for k, v in os.environ.items() if k != "KS_HELFER_ERINNERUNG_AUS"}
     env.update(env_extra or {})
     eingabe = raw if raw is not None else json.dumps(payload)
@@ -79,6 +79,13 @@ def lauf(payload, werkzeug="claude", env_extra=None, raw=None, args=None, vorlau
             "import startkoordination; startkoordination.messen = lambda: 10.0; "
             + vorlauf +
             f"sys.argv[0] = {str(SCRIPT)!r}; runpy.run_path({str(SCRIPT)!r}, run_name='__main__')")
+    if hook_vorlauf:
+        code = ("import runpy, sys; "
+                f"sys.path.insert(0, {str(REPO / 'scripts')!r}); "
+                "import startkoordination; startkoordination.messen = lambda: 10.0; "
+                + vorlauf + f"hook = runpy.run_path({str(SCRIPT)!r}); "
+                + f"exec({hook_vorlauf!r}, hook['main'].__globals__); "
+                + "sys.exit(hook['main'](sys.argv[1:]))")
     p = subprocess.run([sys.executable, "-c", code] + argv, input=eingabe.encode("utf-8"),
                        capture_output=True, env=env, timeout=30,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
@@ -172,12 +179,15 @@ def test_claude_pass_opus_mit_grund_und_pipe_trenner():
 @pytest.mark.parametrize("w", ["opencode", "foo"])
 def test_unbekanntes_werkzeug(w):
     rc, out, err = lauf(agent(ZEILE_HAIKU, "haiku"), w)
-    assert rc == 0 and out == "" and "unbekanntes --werkzeug" in err
+    # W13-B3: eigener argv-Ausfall ist jetzt laut auf stdout, nicht mehr still.
+    _lauter_ausfall((rc, out, err))
+    assert "unbekanntes --werkzeug" in err
 
 
 def test_werkzeug_argument_fehlt():
     rc, out, err = lauf(agent(ZEILE_HAIKU, "haiku"), args=[])
-    assert rc == 0 and out == "" and err.strip()
+    # W13-B3: fehlendes Argument ist eigener Ausfall, nicht stiller Durchlass.
+    _lauter_ausfall((rc, out, err))
 
 
 # 7 + Beispiel 5 (Codex)
@@ -238,7 +248,8 @@ def test_fremdes_werkzeug(w, tool):
 @pytest.mark.parametrize("raw", ["", "   ", "{kaputt", "[1,2]"])
 def test_kaputte_eingabe(raw):
     rc, out, err = lauf(None, raw=raw)
-    assert rc == 0 and out == "" and err.strip()
+    # W13-B3: Eingabe-Ausfall muss im Ergebnis erscheinen; Exit bleibt 0.
+    _lauter_ausfall((rc, out, err))
 
 
 # 14
@@ -374,7 +385,9 @@ def test_zaehlung_fail_open_mit_einer_diagnose_zeile(tmp_path, koordination, mon
     datei.write_text("x", encoding="utf-8")
     monkeypatch.setenv("KS_START_DIR", str(datei))  # Ordner nicht anlegbar: Fehler an der Systemgrenze
     rc, out, err = lauf(agent(ZEILE_HAIKU, "haiku"))
-    _pass_mit_hinweis((rc, out, ""))  # Form-Hinweis trotz gescheitertem Einlass
+    # W13-B3: Einlass-Ausfall und Form-Hinweis bilden ein lautes JSON, auch bei lesen.
+    text = _lauter_ausfall((rc, out, err))
+    assert text.count("Pflicht-Abschnitte") == 1 and "Einlass/Warten" in text
     zeilen = err.strip().splitlines()
     assert len(zeilen) == 1 and "Einlass/Warten" in zeilen[0] and "Einlass-Pruefung beendet" in zeilen[0]
 
@@ -593,6 +606,95 @@ def test_brief_pfad_suche_ist_linear_und_trennt_zitate(tmp_path):
         assert dauer < 1.0, f"Pfadsuche braucht {dauer:.3f} s fuer {len(zeile)} Zeichen"
         assert ("pfad.md" in kandidaten) if ".md" in wert else not kandidaten
     assert ergebnis == (0, "", "")
+
+
+def _lauter_ausfall(ergebnis):
+    rc, out, err = ergebnis
+    assert rc == 0
+    assert len(out.splitlines()) == 1 and out.isascii()
+    obj = json.loads(out)
+    h = obj["hookSpecificOutput"]
+    assert h["hookEventName"] == "PreToolUse"
+    assert "permissionDecision" not in h
+    assert obj["systemMessage"] == h["additionalContext"]
+    assert "ungeprueft" in obj["systemMessage"] and "startet" in obj["systemMessage"]
+    assert "GEHEIM" not in out
+    assert err.strip()
+    return obj["systemMessage"]
+
+
+# W13-B3 V1/V4: echte stdin-/stdout-/Encoding-Grenze; nur der Defekt wird injiziert.
+# Verify RED: bisher stdout leer bei Eingabe/argv/Exception/Einlass-Ausfall.
+@pytest.mark.parametrize("werkzeug", ["claude", "codex", "antigravity"])
+@pytest.mark.parametrize("fall", ["leer", "json", "objekt", "stdin", "argv", "unbekannt",
+                                  "laufzeit", "innen", "darstellung", "einlass", "kern_fehler", "spaet"]) # V4: Defekt-Injektion prueft den Guard, nicht den Befund.
+def test_eigener_ausfall_ist_laut_und_laesst_durch(werkzeug, fall):
+    raw, args, vorlauf, hook_vorlauf = None, None, "", ""
+    if fall in ("leer", "json", "objekt"):
+        raw = {"leer": "", "json": "{GEHEIM", "objekt": "[]"}[fall]
+    elif fall == "stdin":
+        vorlauf = "import io; sys.stdin = io.StringIO('GEHEIM'); "
+    elif fall in ("argv", "unbekannt"):
+        args = [] if fall == "argv" else ["--werkzeug", "GEHEIM"]
+    elif fall == "laufzeit":
+        hook_vorlauf = "def _lauf(*a):\n raise RuntimeError('GEHEIM')\n"
+    elif fall == "innen":
+        hook_vorlauf = "def pruefe(*a):\n raise RuntimeError('GEHEIM')\n"
+    elif fall == "darstellung":
+        hook_vorlauf = ("class Defekt(Exception):\n def __str__(self):\n  raise ValueError('GEHEIM')\n"
+                        "def pruefe(*a):\n raise Defekt()\n")
+    elif fall == "spaet":
+        hook_vorlauf = "def einlass_helfer(*a):\n raise RuntimeError('GEHEIM')\n"
+    elif fall == "einlass":
+        vorlauf = ("startkoordination.einlass = lambda *a, **k: "
+                   "(_ for _ in ()).throw(RuntimeError('GEHEIM')); ")
+    elif fall == "kern_fehler":
+        # FEHLER-Zeile ohne Exception: echter Kontextmanager, isolierter Kindprozess.
+        vorlauf = ("import contextlib; exec(\"@contextlib.contextmanager\\n"
+                   "def fehler(*a, **k):\\n print('[startkoordination] FEHLER GEHEIM', file=sys.stderr)\\n yield\\n\"); "
+                   "startkoordination.einlass = fehler; ")
+    payload = _bau_payload(ZEILE_BAU_SONNET.replace("Auftrag: bau", "Auftrag: lesen"), werkzeug)
+    result = lauf(payload, werkzeug, raw=raw, args=args, vorlauf=vorlauf,
+                  hook_vorlauf=hook_vorlauf, env_extra={"PYTHONIOENCODING": "cp1252"})
+    if werkzeug == "antigravity" and fall not in ("argv", "unbekannt"):
+        assert result[0] == 0 and json.loads(result[1]) == {"decision": "allow"}
+        assert result[2].strip()
+    else:
+        text = _lauter_ausfall(result)
+        if fall == "spaet":
+            assert "Pflicht-Abschnitte" in text
+
+
+# Verify RED: beide Karten-Lesestellen lieferten deny statt lautem Durchlass.
+@pytest.mark.parametrize("werkzeug", ["claude", "codex"])
+@pytest.mark.parametrize("stelle", ["quelle", "freigabe", "liste"])
+def test_unlesbare_karte_bei_bau_laesst_laut_durch(koordination, werkzeug, stelle):
+    vorlauf = ("import modellkarte; "
+               "modellkarte.kategorie_quelle = lambda: {('claude', 'x'): {}, ('codex', 'x'): {}}; "
+               "modellkarte.bau_freigegeben = lambda *a: False; ")
+    name = {"quelle": "kategorie_quelle", "freigabe": "bau_freigegeben", "liste": "bau_freigegebene"}[stelle]
+    vorlauf += f"modellkarte.{name} = lambda *a: (_ for _ in ()).throw(OSError('GEHEIM')); "
+    text = _lauter_ausfall(lauf(_bau_payload(ZEILE_BAU_SONNET, werkzeug), werkzeug, vorlauf=vorlauf))
+    assert "Bau-Freigabe" in text and "Karte reparieren" in text and "OSError" in text
+    assert text.count("Pflicht-Abschnitte") == 1
+    assert len(_ereignisse(koordination[0])) == 1
+
+
+# Verify RED: Einlass-Ausfall nur stderr, nicht im bereits ausgegebenen Hinweis-JSON.
+@pytest.mark.parametrize("werkzeug", ["claude", "codex"])
+@pytest.mark.parametrize("karte_auch", [False, True])
+def test_einlass_ausfall_und_abschnitts_hinweis_sind_ein_json(werkzeug, karte_auch):
+    vorlauf = ("startkoordination.einlass = lambda *a, **k: "
+               "(_ for _ in ()).throw(RuntimeError('GEHEIM')); ")
+    payload = agent(ZEILE_HAIKU, "haiku")
+    if karte_auch:
+        vorlauf += ("import modellkarte; modellkarte.kategorie_quelle = lambda: "
+                    "(_ for _ in ()).throw(OSError('GEHEIM')); ")
+        payload = _bau_payload(ZEILE_BAU_SONNET, werkzeug)
+    text = _lauter_ausfall(lauf(payload, werkzeug, vorlauf=vorlauf))
+    assert text.count("Pflicht-Abschnitte") == 1 and "Einlass" in text
+    if karte_auch:
+        assert text.count("Bau-Freigabe ungeprueft") == 1
 
 
 if __name__ == "__main__":
