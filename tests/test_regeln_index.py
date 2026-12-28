@@ -41,6 +41,14 @@ pytestmark = pytest.mark.schwer(
 )
 
 
+def test_regel_pfade_lassen_prev_sicherung_aus(tmp_path):
+    # #5576 E2d: eine lokale Sicherung darf nicht als zweite Regel erscheinen.
+    regel = tmp_path / "name.md"
+    regel.write_text("Regel.\n", encoding="utf-8")
+    (tmp_path / "name.prev.md").write_text("Sicherung.\n", encoding="utf-8")
+    assert ri._regel_pfade(tmp_path) == [regel]
+
+
 # W-RK-1: echter check-Pfad auf eigenen Dateien; Index/Regeln byte-treu pruefen.
 FORM_KOPF = ('---\nname: Probe\ndescription: Eine Regel.\n'
              'maschinell geprüft: ""\nlagen: [Bau]\nbindung: P2\n---\nRegel.\n')
