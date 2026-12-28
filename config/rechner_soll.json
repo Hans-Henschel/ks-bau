@@ -16,7 +16,15 @@
       "programme": [
         {"id": "programm:StablyAI.Orca", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv6/soll_zeilen_fakten.md:37 (winget-ID StablyAI.Orca am Hans02 exakt gemessen; Bedarf B_inventur.md:21,40)"},
         {"id": "programm:Tailscale.Tailscale", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv6/soll_zeilen_fakten.md:38 (winget-ID Tailscale.Tailscale am Hans02 exakt gemessen; Bedarf gl25_mini_einrichtung.md:21-23, B_inventur.md:198)"},
-        {"id": "programm:OpenJS.NodeJS.LTS", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID OpenJS.NodeJS.LTS)"}
+        {"id": "programm:OpenJS.NodeJS.LTS", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID OpenJS.NodeJS.LTS)"},
+        {"id": "befehl:codex", "soll": "vorhanden", "quelle": "docs/belege/pclast/gl25_mini_einrichtung.md:401 (npm install -g @openai/codex, %APPDATA%\\npm); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"},
+        {"id": "befehl:opencode", "soll": "vorhanden", "quelle": "docs/belege/pclast/gl25_mini_einrichtung.md:452 (npm install -g @opencode/cli, %APPDATA%\\npm); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"},
+        {"id": "befehl:pi", "soll": "vorhanden", "quelle": "docs/belege/pclast/gl25_mini_einrichtung.md:402 (npm install -g @earendil-works/pi-coding-agent, %APPDATA%\\npm); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"},
+        {"id": "befehl:cswap", "soll": "vorhanden", "quelle": "docs/worker/routinen_ausserhalb.json:6 (KS_cswap_auto: cswap auto --once); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"},
+        {"id": "befehl:pwsh", "soll": "vorhanden", "quelle": "scripts/runner_zustand.py:34 (PROGRAMME, pwsh); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"}
+      ],
+      "pfade": [
+        {"id": "pfad:otelcol", "art": "datei", "soll_aus": "scripts/otel_collector.py:_exe", "quelle": "scripts/otel_collector.py:196 (_exe: KS_OTELCOL_EXE vor Standardpfad); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt e (otelcol-contrib.exe am Mini und razer)"}
       ],
       "mcp": [
         {"id": "mcp:fal", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt (orca mcp list --environment local)"},

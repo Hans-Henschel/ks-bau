@@ -500,8 +500,8 @@ WINGET_TREFFER = "Name Id      Version Available Source\r\n---------------------
 
 
 def _fragen(**teile):
-    # RV-6-W4 E1: anmeldung ist eine Liste von Programm-Namen (Ja/Nein wird Liste).
-    fragen = {"programme": [], "aufgaben": [], "pfade": [], "einstellungen": [], "ablage": False, "anmeldung": []}
+    # RV-6-W4 E1: anmeldung ist eine Liste von Programm-Namen (Ja/Nein wird Liste); RV-6-W2 E3: befehle ist eine Liste.
+    fragen = {"programme": [], "befehle": [], "aufgaben": [], "pfade": [], "einstellungen": [], "ablage": False, "anmeldung": []}
     fragen.update(teile)
     return fragen
 
@@ -881,30 +881,157 @@ def test_pfad_ist(tmp_path):
     assert {z["lage"] for z in ergebnis} == {"gemessen"}
 
 
+def test_befehl_vorhanden_und_fehlt(monkeypatch):
+    # Faengt: falsches "vorhanden"/"fehlt" eines Befehls; ein Programmstart statt shutil.which.
+    # Nicht gefangen: ob der Befehl auf einem echten Rechner im PATH liegt oder laeuft.
+    aufrufe = _ersatz(monkeypatch, {})  # jeder Popen-Aufruf waere hier ein Fehler
+
+    def which(name):
+        return {"codex": "C:/ersatz/codex.CMD"}.get(name)
+
+    monkeypatch.setattr(shutil, "which", which)
+    ergebnis = kar.sammle(_fragen(befehle=["codex", "cswap"]), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"befehl:codex": "vorhanden", "befehl:cswap": "fehlt"}
+    assert {z["lage"] for z in ergebnis} == {"gemessen"}
+    assert aufrufe == []
+
+
+def test_sammler_pfad_nimmt_umgebung_vor_standard(tmp_path, monkeypatch):
+    # Faengt: falscher Vorrang der Variable (Standardpfad vor KS_OTELCOL_EXE) oder _exe() des Klons nicht benutzt.
+    # Kein Test liest den echten Benutzerordner als Erwartung: Standardpfad zeigt auf tmp_path.
+    import otel_collector as otel
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "otel_collector.yaml").write_text("x", encoding="utf-8")
+    standard = tmp_path / "standard.exe"
+    standard.write_text("x", encoding="utf-8")
+    umgebung = tmp_path / "umgebung.exe"
+    monkeypatch.setattr(otel, "os", type("Os", (), {"name": "nt", "environ": os.environ})())
+    monkeypatch.setattr(otel, "DEFAULT_EXE", str(standard))
+    frage = {"id": "pfad:otelcol", "art": "datei", "pfad": "scripts/otel_collector.py:_exe()",
+             "soll_aus": "scripts/otel_collector.py:_exe"}
+    monkeypatch.setenv("KS_OTELCOL_EXE", str(umgebung))
+    assert _ist(kar.sammle(_fragen(pfade=[frage]), wurzel=tmp_path)) == {"pfad:otelcol": "fehlt"}
+    umgebung.write_text("x", encoding="utf-8")
+    assert _ist(kar.sammle(_fragen(pfade=[frage]), wurzel=tmp_path)) == {"pfad:otelcol": "vorhanden"}
+    monkeypatch.delenv("KS_OTELCOL_EXE")
+    assert _ist(kar.sammle(_fragen(pfade=[frage]), wurzel=tmp_path)) == {"pfad:otelcol": "vorhanden"}
+
+
+def test_sammler_modul_nicht_ladbar_nicht_messbar(tmp_path, monkeypatch):
+    # Faengt: Ladefehler (auch SystemExit) als "fehlt", Fremdtext im Hinweis, KS_MAIN_ROOT nicht wiederhergestellt.
+    # Nicht gefangen: ob ein echtes Modul am Zielrechner ladbar ist.
+    frage = {"id": "pfad:otelcol", "art": "datei", "pfad": "scripts/otel_collector.py:_exe()",
+             "soll_aus": "scripts/otel_collector.py:_exe"}
+    for i, vorher in enumerate((None, "C:/anderer/root")):
+        klon = tmp_path / ("k%d" % i)
+        (klon / "scripts").mkdir(parents=True)
+        (klon / "config").mkdir()
+        (klon / "config" / "otel_collector.yaml").write_text("x", encoding="utf-8")
+        (klon / "scripts" / "otel_collector.py").write_text("raise SystemExit(%r)\n" % GEHEIM, encoding="utf-8")
+        with monkeypatch.context() as m:
+            if vorher is None:
+                m.delenv("KS_MAIN_ROOT", raising=False)
+            else:
+                m.setenv("KS_MAIN_ROOT", vorher)
+            m.setattr(sys, "path", list(sys.path))
+            m.delitem(sys.modules, "otel_collector", raising=False)
+            ergebnis = kar.sammle(_fragen(pfade=[frage]), wurzel=klon)
+            if vorher is None:
+                assert "KS_MAIN_ROOT" not in os.environ
+            else:
+                assert os.environ.get("KS_MAIN_ROOT") == vorher
+        assert _ist(ergebnis) == {"pfad:otelcol": None}, vorher
+        assert ergebnis[0]["lage"] == "nicht_messbar"
+        assert "SystemExit" in ergebnis[0]["hinweis"] and GEHEIM not in ergebnis[0]["hinweis"]
+    # ohne config/otel_collector.yaml im Klon: nicht messbar, ohne Import (sonst startete _haupt_ordner() git)
+    klon = tmp_path / "ohne_yaml"
+    (klon / "scripts").mkdir(parents=True)
+    marke = klon / "importiert.txt"
+    (klon / "scripts" / "otel_collector.py").write_text(
+        "from pathlib import Path\nPath(%r).write_text('x', encoding='utf-8')\ndef _exe():\n    return 'C:/x'\n"
+        % str(marke), encoding="utf-8")
+    with monkeypatch.context() as m:
+        m.setattr(sys, "path", list(sys.path))
+        m.delitem(sys.modules, "otel_collector", raising=False)
+        ergebnis = kar.sammle(_fragen(pfade=[frage]), wurzel=klon)
+    assert _ist(ergebnis) == {"pfad:otelcol": None}
+    assert ergebnis[0]["lage"] == "nicht_messbar"
+    assert not marke.exists()
+
+
+def test_sammler_pfad_startet_keinen_unterprozess(tmp_path, monkeypatch):
+    # Faengt: Import von otel_collector startet git (Unterprozess), statt KS_MAIN_ROOT nur fuer den Import zu setzen.
+    # Nicht gefangen: ob ein echtes git fehlt oder ob am Ziel Orca denselben PATH sieht.
+    __import__("wurzeln")  # wie der Ablage-Block, der vor dem Pfad-Block laeuft
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "otel_collector.yaml").write_text("x", encoding="utf-8")
+    exe = tmp_path / "otelcol.exe"
+    exe.write_text("x", encoding="utf-8")
+    monkeypatch.setenv("KS_OTELCOL_EXE", str(exe))
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delitem(sys.modules, "otel_collector", raising=False)
+
+    def kein_popen(*args, **kw):
+        raise RuntimeError("Unterprozess beim Messen")
+
+    monkeypatch.setattr(subprocess, "Popen", kein_popen)
+    frage = {"id": "pfad:otelcol", "art": "datei", "pfad": "scripts/otel_collector.py:_exe()",
+             "soll_aus": "scripts/otel_collector.py:_exe"}
+    ergebnis = kar.sammle(_fragen(pfade=[frage]), wurzel=tmp_path)
+    assert _ist(ergebnis) == {"pfad:otelcol": "vorhanden"}
+    assert ergebnis[0]["lage"] == "gemessen"
+
+
+def test_otelcol_zeile_bewertet_ohne_keyerror(tmp_path):
+    # Faengt: KeyError in _bewerte()/_vergleiche(), weil fragen_aus_soll fuer pfad:otelcol keinen Eintrag in
+    # fragen["pfade"] anlegt.
+    soll = {"schichten": {"grund": {}, "verbund": {"pfade": [
+        {"id": "pfad:otelcol", "art": "datei", "soll_aus": "scripts/otel_collector.py:_exe", "quelle": "q"}]}},
+        "rechner": {"x": {}}}
+    fragen, vorab = kar.fragen_aus_soll(soll, "x", RECHNER)
+    rd = kar._RechnerDaten(RECHNER, [])
+    abw = {"rechner": {"x": []}}
+    for ist, erwartet in (("vorhanden", "gleich"), ("fehlt", "unbegruendet")):
+        mess = {"rechner": "x", "zustand": "erhoben", "hinweis": None, "warnungen": [], "abgebrochen": False,
+                "ist": [{"id": "pfad:otelcol", "ist": ist, "lage": "gemessen", "hinweis": None}]}
+        ergebnis = kar._bewerte(soll, abw, "x", mess, rd)
+        zeile = ergebnis["zeilen"][0]
+        assert zeile["id"] == "pfad:otelcol" and zeile["status"] == erwartet
+        assert zeile["soll"] == "scripts/otel_collector.py:_exe()"
+    assert vorab == {} and [p["id"] for p in fragen["pfade"]] == ["pfad:otelcol"]
+
+
 def test_fragen_aus_soll():
     # Faengt: Soll-Datei im Sammler statt Fragen vom Aufrufer; MCP in der Fern-Frage; soll_aus nicht aufgeloest.
     # RV-6-W4 E1: anmeldung ist eine Liste der sieben Namen in Soll-Reihenfolge, je Rechner.
+    # RV-6-W2 E3: befehle ist eine Liste der fuenf Namen; pfad:otelcol steht vor pfad:hauptklon.
     soll, fehler = kar.lade_soll()
     assert fehler == []
+    otelcol = {"id": "pfad:otelcol", "art": "datei", "pfad": "scripts/otel_collector.py:_exe()",
+               "soll_aus": "scripts/otel_collector.py:_exe"}
+    befehle = ["codex", "opencode", "pi", "cswap", "pwsh"]
     fragen, vorab = kar.fragen_aus_soll(soll, "hans02")
     # RV-5-W1: Node im Verbund, Claude Code in grund; weiterhin exakt.
     assert fragen["programme"] == ["Git.Git", "GitHub.cli", "Python.Python.3.12", "Gitleaks.Gitleaks", "Anthropic.ClaudeCode",
                                    "StablyAI.Orca", "Tailscale.Tailscale", "OpenJS.NodeJS.LTS"]
+    assert fragen["befehle"] == befehle
     assert fragen["aufgaben"][:2] == ["KS-Herzschlag-Anmeldung", "KS_windows_exporter"]
     assert fragen["aufgaben"] == [
         "KS-Herzschlag-Anmeldung", "KS_windows_exporter", "KS_lastwaechter", "KS_wartezeit",
         "KS_cswap_auto", "KS-Links-Dienst", "KS_kurzlebig"]
-    assert fragen["pfade"] == [{"id": "pfad:hauptklon", "art": "ordner", "pfad": "D:/00_AI_Projekte/01_Bau_System/Bau_System"}]
+    assert fragen["pfade"] == [otelcol, {"id": "pfad:hauptklon", "art": "ordner", "pfad": "D:/00_AI_Projekte/01_Bau_System/Bau_System"}]
     assert fragen["einstellungen"] == [{"id": "einstellung:autoCompactWindow", "ort": "%USERPROFILE%\\.claude\\settings.json",
                                         "schluessel": "autoCompactWindow"}]
     assert fragen["ablage"] is True and fragen["anmeldung"] == ["gh", "claude", "codex", "opencode", "pi", "agy", "tailscale"]
     assert "mcp" not in json.dumps(fragen) and vorab == {}
     razer, _ = kar.fragen_aus_soll(soll, "razer")
-    assert razer["pfade"] == [{"id": "pfad:hauptklon", "art": "ordner", "pfad": _echt(RECHNER)["rechner"]["razer"]["klon"]}]
+    assert razer["befehle"] == befehle
+    assert razer["pfade"] == [otelcol, {"id": "pfad:hauptklon", "art": "ordner", "pfad": _echt(RECHNER)["rechner"]["razer"]["klon"]}]
     assert razer["ablage"] is True
     assert razer["anmeldung"] == ["gh", "claude", "codex", "opencode", "pi", "agy", "tailscale"]
     mini, _ = kar.fragen_aus_soll(soll, "hans-mini")
-    assert mini["pfade"][0]["pfad"] == "C:/ks/Bau_System"
+    assert mini["befehle"] == befehle
+    assert mini["pfade"] == [otelcol, {"id": "pfad:hauptklon", "art": "ordner", "pfad": "C:/ks/Bau_System"}]
     assert mini["anmeldung"] == ["gh", "claude", "codex", "opencode", "pi", "agy", "tailscale"]
     for name in ("hans02", "hans-mini", "razer"):
         assert [z["id"] for z in kar.soll_zeilen(soll, name) if z["id"].startswith("anmeldung:")] == [

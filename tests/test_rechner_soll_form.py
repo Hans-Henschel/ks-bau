@@ -88,6 +88,7 @@ def test_routinen_nach_rollen_verteilt():
     assert {z["id"] for z in soll["schichten"]["verbund"]["routinen"]} == worker
     assert {z["id"] for z in soll["schichten"]["verbund"]["programme"]} == {
         "programm:StablyAI.Orca", "programm:Tailscale.Tailscale", "programm:OpenJS.NodeJS.LTS",
+        "befehl:codex", "befehl:opencode", "befehl:pi", "befehl:cswap", "befehl:pwsh",
     }
     for name in soll["rechner"]:
         ids = [z["id"] for z in kar.soll_zeilen(soll, name) if z["id"].startswith("routine:")]
@@ -133,6 +134,26 @@ def test_pflichtzeilen_rv4_vorhanden():
     auto = [z for z in kar.soll_zeilen(soll, "hans02") if z["id"] == "einstellung:autoCompactWindow"][0]
     assert auto["soll"] == 1000000
     assert auto["ort"] == "%USERPROFILE%\\.claude\\settings.json"
+
+
+def test_soll_aus_sammler_form(tmp_path):
+    # Faengt: der zweite erlaubte soll_aus-Wert fehlt in _pfad_zeile (auch ohne Rechner); jeder fremde Wert
+    # oder soll und soll_aus zugleich rutscht durch; config/rechner.json:klon braucht keinen Rechner mehr.
+    neu = {"id": "pfad:otelcol", "art": "datei", "soll_aus": "scripts/otel_collector.py:_exe", "quelle": "q"}
+
+    def fehler(zeile, schicht="verbund", block="pfade"):
+        soll = _lade(SOLL)
+        soll["schichten"][schicht][block] = [copy.deepcopy(zeile)]
+        pfad = tmp_path / "soll.json"
+        pfad.write_text(json.dumps(soll), encoding="utf-8")
+        _, liste = kar.lade_soll(pfad, RECHNER)
+        return [(f.art, f.rechner, f.id) for f in liste]
+
+    assert fehler(neu) == []
+    assert fehler(dict(neu, soll="C:/x")) != []
+    assert fehler(dict(neu, soll_aus="config/rechner.json:fern_zugang")) != []
+    assert fehler({"id": "pfad:klon", "art": "ordner", "soll_aus": "config/rechner.json:klon", "quelle": "q"},
+                  schicht="grund") != []
 
 
 def test_unbegruendete_abweichung_wird_abgewiesen(tmp_path):

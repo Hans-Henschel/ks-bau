@@ -54,6 +54,7 @@ ABW_DATEI = WURZEL / "config" / "rechner_abweichungen.json"
 RECHNER_DATEI = WURZEL / "config" / "rechner.json"
 
 SOLL_AUS_KLON = "config/rechner.json:klon"
+SOLL_AUS_OTELCOL = "scripts/otel_collector.py:_exe"
 PFAD_ARTEN = ("ordner", "datei")
 PFAD_MUSTER = re.compile(r"^[A-Za-z]:[\\/]")
 UNGEMESSEN = "ungemessen:"
@@ -228,8 +229,10 @@ def _pfad_zeile(z: dict, name: str, rechner, rd: _RechnerDaten, fehler: list) ->
     elif not hat_soll and not hat_aus:
         melde("weder soll noch soll_aus")
     elif hat_aus:
-        if z["soll_aus"] != SOLL_AUS_KLON:
-            melde("soll_aus nur '%s' erlaubt" % SOLL_AUS_KLON)
+        if z["soll_aus"] == SOLL_AUS_OTELCOL:
+            pass  # zweiter erlaubter Wert; braucht keinen Rechner (scripts/otel_collector.py:_exe)
+        elif z["soll_aus"] != SOLL_AUS_KLON:
+            melde("soll_aus nur '%s' oder '%s' erlaubt" % (SOLL_AUS_KLON, SOLL_AUS_OTELCOL))
         elif rechner is None:
             melde("soll_aus braucht einen Rechner")
         else:
@@ -512,7 +515,7 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
     return p.returncode, roh[0].decode("utf-8", "replace")
 
 
-# Ist-Sammler fuer sechs Soll-Arten (Programme, Aufgaben, Einstellung, Ablage-Ort, Pfade, Anmeldungen fuer sieben Programme).
+# Ist-Sammler fuer sieben Soll-Arten (Programme, Befehle, Aufgaben, Einstellung, Ablage-Ort, Pfade, Anmeldungen fuer sieben Programme).
 #
 # Laien-Ebene: Fragt den Rechner, auf dem er laeuft, was dort wirklich da ist, und schreibt nur auf, was er
 # sieht; er urteilt nicht.
@@ -520,8 +523,13 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # sie darf deshalb nur Namen aus dem Klon (`wurzel`, Vorgabe: Arbeitsverzeichnis) und der Standardbibliothek benutzen,
 # nie Namen dieser Datei ausser `verborgen_kwargs`, `_kind` und den HINWEIS-Konstanten, die sammler_quelltext() vor die
 # Funktion setzt.
-# `fragen` kommt vom Aufrufer (`fragen_aus_soll()`): programme [ID], aufgaben [Name],
+# `fragen` kommt vom Aufrufer (`fragen_aus_soll()`): programme [ID], befehle [Name], aufgaben [Name],
 # pfade [{id, art, pfad}], einstellungen [{id, ort, schluessel}], ablage (bool), anmeldung [Programm-Name].
+# Befehle: `shutil.which(name)` (Standardbibliothek, kein Unterprozess) ergibt "vorhanden" oder "fehlt".
+# Pfad `pfad:otelcol` (Frage mit soll_aus = scripts/otel_collector.py:_exe): `otel_collector` aus dem Klon importieren,
+# `_exe()` rufen, Pfad mit `os.stat` pruefen; fehlt `config/otel_collector.yaml` im Klon, wird ohne Import nicht messbar
+# gemeldet. Fuer den Import steht `KS_MAIN_ROOT` auf dem Klon und wird danach exakt wiederhergestellt (vorheriger Wert,
+# oder wieder nicht gesetzt); Ladefehler (auch SystemExit) sind nicht messbar, nur der Typname im Hinweis.
 # Einstellung: CLAUDE_CODE_AUTO_COMPACT_WINDOW aus der Prozess-Umgebung gewinnt (gesetzt und nicht leer, dort
 # ueber lese_schwelle() aus kontext_fuellstand gelesen; ungueltige Form ist nicht messbar); sonst der Schluessel
 # autoCompactWindow der Einstellungs-Datei unveraendert als Ist (int, Text, bool; nur andere Typen sind nicht
@@ -588,6 +596,16 @@ def sammle(fragen, wurzel=None):
             nicht_messbar(ids, "winget nicht startbar")
         except ValueError as exc:
             nicht_messbar(ids, str(exc))
+
+    for name in fragen.get("befehle", []):
+        zid = "befehl:" + name
+        schritt("Befehl " + name)
+        try:
+            gefunden = shutil.which(name)  # Standardbibliothek, kein Unterprozess
+        except (OSError, ValueError) as exc:
+            zeile(zid, None, "Befehl nicht pruefbar (%s)" % type(exc).__name__)
+            continue
+        zeile(zid, "fehlt" if gefunden is None else "vorhanden")
 
     aufgaben = list(fragen["aufgaben"])
     if aufgaben:
@@ -676,9 +694,35 @@ def sammle(fragen, wurzel=None):
 
     for f in fragen["pfade"]:
         schritt("Pfad " + f["id"])
+        pfad = f["pfad"]
+        if f.get("soll_aus") == "scripts/otel_collector.py:_exe":
+            if not os.path.isfile(os.path.join(wurzel, "config", "otel_collector.yaml")):
+                zeile(f["id"], None, "config/otel_collector.yaml im Klon fehlt")
+                continue
+            vorher = os.environ.get("KS_MAIN_ROOT")
+            try:
+                os.environ["KS_MAIN_ROOT"] = wurzel
+                try:
+                    import otel_collector
+                except (Exception, SystemExit) as exc:  # Import-Grenze: Modul des Klons kann beim Laden mit SystemExit enden; nur der Typname
+                    zeile(f["id"], None, "otel_collector im Klon nicht ladbar (%s)" % type(exc).__name__)
+                    continue
+            finally:
+                if vorher is None:
+                    os.environ.pop("KS_MAIN_ROOT", None)
+                else:
+                    os.environ["KS_MAIN_ROOT"] = vorher
+            try:
+                pfad = otel_collector._exe()
+            except (Exception, SystemExit) as exc:  # Aufruf-Grenze: auch _exe() endet nie in "fehlt"; nur der Typname
+                zeile(f["id"], None, "otel_collector nicht messbar (%s)" % type(exc).__name__)
+                continue
+            if not isinstance(pfad, str) or not pfad:
+                zeile(f["id"], None, "otel_collector lieferte keinen Pfad")
+                continue
         # os.stat statt Path.is_dir/is_file: die schlucken OSError und machten aus "nicht pruefbar" ein "fehlt".
         try:
-            modus = os.stat(f["pfad"]).st_mode
+            modus = os.stat(pfad).st_mode
         except (FileNotFoundError, NotADirectoryError):
             zeile(f["id"], "fehlt")
             continue
@@ -796,13 +840,16 @@ def sammler_quelltext(fragen):
 
 
 def fragen_aus_soll(soll, rechner, rechner_pfad=RECHNER_DATEI, rechner_daten=None):
-    """Fragen fuer sammle() aus den Soll-Zeilen eines Rechners (sechs Arten; MCP fragt der Aufrufer zentral).
+    """Fragen fuer sammle() aus den Soll-Zeilen eines Rechners (sieben Arten; MCP fragt der Aufrufer zentral).
 
     Rueckgabe (fragen, vorab): vorab = {id: Hinweis} fuer Zeilen, zu denen keine Frage formulierbar ist
     (kein Soll-Pfad, kein Ort, unbekannte Art); sie werden in ist_lokal() zu "nicht messbar".
     `soll_aus` einer Pfad-Zeile wird ueber config/rechner.json aufgeloest (Lader-Weg); `rechner_daten` (ein vom Lader
-    gemerktes _RechnerDaten) ersetzt `rechner_pfad`, damit abgleich() die Datei nicht noch einmal liest."""
-    fragen = {"programme": [], "aufgaben": [], "pfade": [], "einstellungen": [], "ablage": False, "anmeldung": []}
+    gemerktes _RechnerDaten) ersetzt `rechner_pfad`, damit abgleich() die Datei nicht noch einmal liest.
+    Der zweite Wert scripts/otel_collector.py:_exe braucht keinen Rechner und bekommt in fragen["pfade"] einen
+    Eintrag mit Anzeigetext scripts/otel_collector.py:_exe() und dem Merkmal soll_aus."""
+    fragen = {"programme": [], "befehle": [], "aufgaben": [], "pfade": [], "einstellungen": [], "ablage": False,
+              "anmeldung": []}
     vorab: dict = {}
     rd = _RechnerDaten(rechner_pfad, []) if rechner_daten is None else rechner_daten
     for z in soll_zeilen(soll, rechner):
@@ -813,10 +860,20 @@ def fragen_aus_soll(soll, rechner, rechner_pfad=RECHNER_DATEI, rechner_daten=Non
         if art == "programm":
             if name not in fragen["programme"]:
                 fragen["programme"].append(name)
+        elif art == "befehl":
+            if name not in fragen["befehle"]:
+                fragen["befehle"].append(name)
         elif art == "routine":
             if name not in fragen["aufgaben"]:
                 fragen["aufgaben"].append(name)
         elif art == "pfad":
+            if z.get("soll_aus") == SOLL_AUS_OTELCOL:
+                if z.get("art") in PFAD_ARTEN:
+                    fragen["pfade"].append({"id": zid, "art": z["art"], "pfad": SOLL_AUS_OTELCOL + "()",
+                                            "soll_aus": SOLL_AUS_OTELCOL})
+                else:
+                    vorab[zid] = "kein Soll-Pfad zum Pruefen"
+                continue
             pfad = z.get("soll")
             if "soll_aus" in z:
                 daten = rd.holen()
@@ -965,12 +1022,12 @@ def _ist_zeilen(zeilen, vorab, namen, mcp_hinweis, roh, ohne_roh, nicht_erreichb
 
 
 def ist_lokal(soll, rechner, rechner_pfad=RECHNER_DATEI, orca_befehl=None, wurzel=None, rechner_daten=None):
-    """Ist-Stand dieses Rechners zu jeder Soll-Zeile von `rechner` (sieben Soll-Arten), nur lesend.
+    """Ist-Stand dieses Rechners zu jeder Soll-Zeile von `rechner` (acht Soll-Arten), nur lesend.
 
     Laien-Ebene: Schaut nach, was auf diesem Rechner wirklich da ist, ohne zu bewerten.
     Technik, Ergebnisform (W2-3 und W2-4 setzen darauf auf): Liste in der Reihenfolge von soll_zeilen(), je Soll-Zeile
     genau ein Eintrag {"id", "ist", "lage", "hinweis"}. lage "gemessen": ist ist der gemessene Wert (Programme,
-    Aufgaben, MCP: "vorhanden" | "fehlt"; Pfade: "vorhanden" | "fehlt" | "ist datei" | "ist ordner"; Einstellung:
+    Befehle, Aufgaben, MCP: "vorhanden" | "fehlt"; Pfade: "vorhanden" | "fehlt" | "ist datei" | "ist ordner"; Einstellung:
     die Zahl aus CLAUDE_CODE_AUTO_COMPACT_WINDOW oder der unveraenderte Datei-Wert (int, Text, bool), sonst "fehlt"; Ablage-Ort: Pfad mit Schraegstrichen; Anmeldung (anmeldung:<Programm>): "vorhanden" | "Anmeldung offen").
     lage "nicht_messbar": ist None, hinweis nennt die Ursache (nie Fremdinhalt); nie "fehlt", nie "gleich".
     Das Soll wird nicht gelesen oder verglichen; ein Soll-Wert null aendert die Messung nicht.
