@@ -70,7 +70,8 @@ STAND_LESEN_S = 60
 PROBE_WIEDERHOLEN_S = 300
 # Module aus scripts/, die der Takt-Weg erst spaeter importiert. `lauf` laedt sie beim
 # Start: Ein weiterlaufender alter Prozess holt sie so nie aus einem kaputten neuen Stand.
-SPAET_GELADEN = ("pruefer_rotation", "clean_child_env", "job_objekt", "job_messung")
+SPAET_GELADEN = ("pruefer_rotation", "clean_child_env", "job_objekt", "job_messung",
+                 "sitzung_rolle", "nachzug")  # die letzten zwei: Planer-Zusatzweg #5448
 ERLEDIGT = frozenset({"gesendet", "eigen", "gefiltert", "keine_sitzung"})
 OFFEN = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 
