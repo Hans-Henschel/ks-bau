@@ -86,21 +86,24 @@ def welt(tmp_path, monkeypatch):
     monkeypatch.setattr(w, "nvchecker_aufrufen", nv)
     monkeypatch.setattr(w, "tags_abrufen", tag_abruf)
 
-    def lauf(entries, *, heute=HEUTE, stand=None, nur_pruefen=False):
-        p = tmp_path / "docs/referenz/REFERENZ_Spiele-Wissen_Test.md"
-        p.write_text("\n".join("```spielwissen\n" + "\n".join(f"{k}: {v}" for k, v in e.items())
-                               + "\n```" for e in entries), encoding="utf-8")
-        d = w.laufen(heute=heute, stand=stand, nur_pruefen=nur_pruefen)
-        pruefe_ergebnis(d)
-        assert eingeschraenkt_pruefen(d["eingeschraenkt"]) == d["eingeschraenkt"]
-        return d
-    return lauf, werte, tags, gesehen, zu
+    return tmp_path, werte, tags, gesehen, zu
+
+
+def lauf(welt, entries, *, heute=HEUTE, stand=None, nur_pruefen=False):
+    tmp_path = welt[0]
+    p = tmp_path / "docs/referenz/REFERENZ_Spiele-Wissen_Test.md"
+    p.write_text("\n".join("```spielwissen\n" + "\n".join(f"{k}: {v}" for k, v in e.items())
+                           + "\n```" for e in entries), encoding="utf-8")
+    d = w.laufen(heute=heute, stand=stand, nur_pruefen=nur_pruefen)
+    pruefe_ergebnis(d)
+    assert eingeschraenkt_pruefen(d["eingeschraenkt"]) == d["eingeschraenkt"]
+    return d
 
 
 def test_b4_alt_wird_gemeldet_aktuell_bleibt_still(welt, monkeypatch, capsys):
-    lauf, v, *_ = welt
+    _, v, *_ = welt
     v.update(alt="1.1", aktuell="2.0")
-    d = lauf([eintrag(), eintrag("aktuell", "2.0")])
+    d = lauf(welt, [eintrag(), eintrag("aktuell", "2.0")])
     assert len(d["melden"]) == 1
     for k, value in {"eintrag": "alt", "alt": "1.0", "neu": "1.1", "quelle": "https://registry.npmjs.org/demo",
                          "abruf": "2026-01-02", "lauf_abruf": HEUTE.isoformat()}.items():
@@ -138,35 +141,35 @@ def test_b4_alt_wird_gemeldet_aktuell_bleibt_still(welt, monkeypatch, capsys):
 
 
 def test_sonderformen_keine_falschmeldung(welt):
-    lauf, v, *_ = welt
+    _, v, *_ = welt
     v.update(a="0.188.0", b="4.8", c="1.0.0", d="5.9", e="2.0")
-    d = lauf([eintrag("a", "0.188.0 (r188)"), eintrag("b", "4.8-stable"),
+    d = lauf(welt, [eintrag("a", "0.188.0 (r188)"), eintrag("b", "4.8-stable"),
               eintrag("c", "v1.0;"), eintrag("d", "Unreal Engine 5.9"), eintrag("e", "Schema 2.0")])
     assert not d["melden"] and not d["nicht_pruefbar"]
 
 
 def test_quelle_kleiner_steht_unter_nicht_pruefbar(welt):
-    lauf, v, *_ = welt
+    _, v, *_ = welt
     v["alt"] = "0.9"
-    d = lauf([eintrag()])
+    d = lauf(welt, [eintrag()])
     assert not d["melden"] and "kleiner" in d["nicht_pruefbar"][0]["grund"]
     assert "1.0" in d["klartext"] and "0.9" in d["klartext"]
 
 
 def test_ohne_quelle_ohne_wert_und_einzelner_ausfall(welt):
-    lauf, v, *_ = welt
+    _, v, *_ = welt
     v["ausfall"] = OSError("Quelle offline")
-    d = lauf([eintrag("kein", quelle="Text"), eintrag("leer", "nicht erhoben"),
+    d = lauf(welt, [eintrag("kein", quelle="Text"), eintrag("leer", "nicht erhoben"),
               eintrag("ausfall"), eintrag("gut")])
     assert {e["kennung"] for e in d["nicht_pruefbar"]} == {"kein", "leer", "ausfall"}
     assert len(d["eingeschraenkt"]) == 1 and "offline" in d["eingeschraenkt"][0]["grund"]
 
 
 def test_tagform_fremde_vorab_und_formwechsel(welt):
-    lauf, _, tags, gesehen, _ = welt
+    _, _, tags, gesehen, _ = welt
     repo = "https://github.com/a/b"
     tags[repo] = ["v4.7.2-stable", "v4.8-stable", "foreign9.0", "v9.0-rc1"]
-    d = lauf([eintrag(version="4.7.2", quelle=repo + "/releases/tag/v4.7.2-stable"),
+    d = lauf(welt, [eintrag(version="4.7.2", quelle=repo + "/releases/tag/v4.7.2-stable"),
               eintrag("kein", "3.0", repo), eintrag("gut")])
     assert d["melden"][0]["neu"] == "4.8"
     p = gesehen["alt"]["include_regex"]
@@ -175,19 +178,19 @@ def test_tagform_fremde_vorab_und_formwechsel(welt):
 
 
 def test_zeiger_tag_zaehlt_nicht(welt):
-    lauf, _, tags, gesehen, _ = welt
+    _, _, tags, gesehen, _ = welt
     repo = "https://github.com/a/b"
     tags[repo] = ["v4.4.1", "v5", "v5.0.0-beta.1"]
-    assert not lauf([eintrag(version="4.4.1", quelle=repo)])["melden"]
+    assert not lauf(welt, [eintrag(version="4.4.1", quelle=repo)])["melden"]
     assert not re.fullmatch(gesehen["alt"]["include_regex"], "v5")
     tags[repo] = ["4.7.2-stable", "4.8-stable"]
-    assert lauf([eintrag(version="4.7.2", quelle=repo)])["melden"][0]["neu"] == "4.8"
+    assert lauf(welt, [eintrag(version="4.7.2", quelle=repo)])["melden"][0]["neu"] == "4.8"
 
 
 def test_quellen_ableitung_und_zuordnung(welt):
-    lauf, _, _, gesehen, zu = welt
+    _, _, _, gesehen, zu = welt
     zu.write_text(json.dumps({"alt": {"source": "npm", "npm": "sonder"}}), encoding="utf-8")
-    lauf([eintrag(quelle="https://github.com/a/b | https://pypi.org/project/demo/")])
+    lauf(welt, [eintrag(quelle="https://github.com/a/b | https://pypi.org/project/demo/")])
     assert gesehen["alt"] == {"source": "npm", "npm": "sonder"}
     assert w.quelle_ableiten("https://github.com/a/b | https://pypi.org/project/demo/ | https://registry.npmjs.org/z")["pypi"] == "demo"
     assert w.quelle_ableiten("https://registry.npmjs.org/@a/b Hinweis")["npm"] == "@a/b"
@@ -195,14 +198,14 @@ def test_quellen_ableitung_und_zuordnung(welt):
     assert w.quelle_ableiten("https://github.com/a/b/releases")["git"] == "https://github.com/a/b"
     zu.write_text("no json", encoding="utf-8")
     with pytest.raises(w.Abbruch, match="Zuordnung"):
-        lauf([eintrag()])
+        lauf(welt, [eintrag()])
     zu.unlink()
     with pytest.raises(w.Abbruch, match="Zuordnung"):
-        lauf([eintrag()])
+        lauf(welt, [eintrag()])
 
 
 def test_cratesio_und_nuget(welt):
-    lauf, v, *_ = welt
+    _, v, *_ = welt
     for url in ("https://crates.io/api/v1/crates/bevy", "https://crates.io/api/v1/crates/bevy/0.18.0"):
         assert w.quelle_ableiten(url) == {"source": "cratesio", "cratesio": "bevy"}
     for url in ("https://www.nuget.org/packages/My.Pkg/1.0", "https://api.nuget.org/v3-flatcontainer/my.pkg/index.json"):
@@ -210,53 +213,51 @@ def test_cratesio_und_nuget(welt):
         assert c["url"] == "https://api.nuget.org/v3-flatcontainer/my.pkg/index.json"
         assert c["filter"] == '.versions[] | select(contains("-") | not)'
     v["alt"] = "2.0-preview1"
-    assert not lauf([eintrag(quelle="https://nuget.org/packages/My.Pkg")])["melden"]
+    assert not lauf(welt, [eintrag(quelle="https://nuget.org/packages/My.Pkg")])["melden"]
 
 
 def test_frist_grenze_und_sammelmeldung(welt):
-    lauf, *_ = welt
     es = [eintrag("grenze", geprueft=(HEUTE - timedelta(days=180)).isoformat())]
     es += [eintrag(f"SW-{i:04}", None, geprueft=(HEUTE - timedelta(days=181)).isoformat()) for i in range(1100)]
-    d = lauf(es)
+    d = lauf(welt, es)
     assert len(d["melden"]) == 1
     assert len(d["ueberfaellig"]) == 1100 and "grenze" not in d["ueberfaellig"]
     assert "SW-1099" in d["klartext"] and len(d["klartext"]) < 65536
 
 
 def test_prueflauf_ohne_empfangene_frist(welt):
-    lauf, *_ = welt
-    d = lauf([eintrag(geprueft="2020-01-01")], nur_pruefen=True)
+    d = lauf(welt, [eintrag(geprueft="2020-01-01")], nur_pruefen=True)
     assert d["staende"] == {"frist": "Frist 180 Tage, Stand 2026-12"}
     assert d["melden"][0]["kennung"] == d["staende"]["frist"] and not d["schliessen"]
     stand = {"frist": "Frist 180 Tage, Stand 2026-09"}
-    d = lauf([eintrag(geprueft="2020-01-01")], stand=stand, nur_pruefen=True)
+    d = lauf(welt, [eintrag(geprueft="2020-01-01")], stand=stand, nur_pruefen=True)
     assert d["staende"] == stand and d["melden"][0]["kennung"] == stand["frist"]
     assert not d["schliessen"]
 
 
 def test_vorabfassung_in_quelle_und_sammlung(welt):
-    lauf, v, _, gesehen, _ = welt
+    _, v, _, gesehen, _ = welt
     v["alt"] = "7.0.0-exp.2"
-    d = lauf([eintrag(), eintrag("vorab", "2.0.0-dev.3.10")])
+    d = lauf(welt, [eintrag(), eintrag("vorab", "2.0.0-dev.3.10")])
     assert not d["melden"] and "vorab" not in gesehen
     assert "Quelle nennt Vorabfassung" in d["klartext"] and "keine Nummer" in d["klartext"]
 
 
 def test_gamemaker_nur_lts_abschnitt(welt):
-    lauf, v, _, _, zu = welt
+    _, v, _, _, zu = welt
     special = {"SW-T01-30": {"source": "regex", "url": "https://releases.gamemaker.io/",
                 "regex": r'id="-lts"(?:(?!<h2)[\s\S])*?>(20\d\d\.\d+\.\d+)</a> - '}}
     zu.write_text(json.dumps(special), encoding="utf-8")
     v["SW-T01-30"] = ('<h2 id="-lts">LTS</h2><a>2026.1.1</a> - <h2>Beta</h2><a>2026.900.1</a> - ',)
-    d = lauf([eintrag("SW-T01-30", "2025.1.1"), eintrag("gut")])
+    d = lauf(welt, [eintrag("SW-T01-30", "2025.1.1"), eintrag("gut")])
     assert d["melden"][0]["neu"] == "2026.1.1"
     v["SW-T01-30"] = ('<h2>Beta</h2><a>2026.900.1</a> - ',)
-    d = lauf([eintrag("SW-T01-30", "2025.1.1"), eintrag("gut")])
+    d = lauf(welt, [eintrag("SW-T01-30", "2025.1.1"), eintrag("gut")])
     assert not d["melden"] and d["nicht_pruefbar"][0]["kennung"] == "SW-T01-30"
 
 
 def test_tag_vorabruf_ausfaelle(welt, monkeypatch):
-    lauf, _, tags, *_ = welt
+    _, _, tags, *_ = welt
     def git_fehler(argv, env, *, zeitgrenze):
         assert argv[:4] == ["git", "ls-remote", "--tags", "--refs"]
         assert zeitgrenze == 60 and env["GIT_CONFIG_VALUE_1"] == ""
@@ -267,7 +268,7 @@ def test_tag_vorabruf_ausfaelle(welt, monkeypatch):
         ECHTE_TAGS("https://github.com/a/b", w.git_umgebung())
     for error in (w.AbrufFehler("Exit 128"), subprocess.TimeoutExpired("git", .01), OSError("Startfehler")):
         tags["https://github.com/a/b"] = error
-        d = lauf([eintrag(quelle="https://github.com/a/b"), eintrag("gut")])
+        d = lauf(welt, [eintrag(quelle="https://github.com/a/b"), eintrag("gut")])
         assert len(d["eingeschraenkt"]) == 1
         assert "kein Tag zur Version" not in d["klartext"]
 
@@ -288,17 +289,12 @@ def test_git_umgebung_und_prozessbaum(welt, monkeypatch, tmp_path, waise):
                    "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(120)'],stdin=subprocess.DEVNULL); "
                    f"Path({str(pidfile)!r}).write_text(str(p.pid)); "
                    + ('sys.exit(0)' if waise else 'time.sleep(120)'))
-    original = subprocess.Popen
     griffe, prozesse = [], []
 
-    def starten(*args, **kwargs):
-        proc = original(*args, **kwargs)
-        if args[0][0] != sys.executable:
-            return proc  # Real taskkill from the shared tree-kill helper.
-        prozesse.append(proc)
-        return proc
-
     def warten(proc, *, timeout):
+        # Capture the actual child through wait, without wrapping its factory.
+        if proc.args[0] == sys.executable and proc not in prozesse:
+            prozesse.append(proc)
         # Handshake after the production job assignment/resume, not Popen:
         # the suspended child deliberately cannot run before containment.
         if not griffe:
@@ -315,8 +311,7 @@ def test_git_umgebung_und_prozessbaum(welt, monkeypatch, tmp_path, waise):
     original_wait = subprocess.Popen.wait
 
     with griffe_bis_testende():
-        monkeypatch.setattr(original, 'wait', warten)
-        monkeypatch.setattr(w.subprocess, "Popen", starten)
+        monkeypatch.setattr('subprocess.Popen.wait', warten)
         try:
             ohne_baumbeleg = waise and w.os.name != 'nt'
             fehler = w.Abbruch if ohne_baumbeleg else w.AbrufFehler
@@ -333,42 +328,40 @@ def test_git_umgebung_und_prozessbaum(welt, monkeypatch, tmp_path, waise):
                 if proc.poll() is None:
                     proc.kill()
                 proc.wait(timeout=10)
-    lauf, _, tags, *_ = welt
+    _, _, tags, *_ = welt
     tags["https://github.com/a/b"] = w.AbrufFehler("Zeitgrenze")
-    assert lauf([eintrag(quelle="https://github.com/a/b"), eintrag("gut")])["eingeschraenkt"]
+    assert lauf(welt, [eintrag(quelle="https://github.com/a/b"), eintrag("gut")])["eingeschraenkt"]
 
 
 def test_nur_vorab_tag_zur_version(welt):
-    lauf, _, tags, gesehen, _ = welt
+    _, _, tags, gesehen, _ = welt
     repo = "https://github.com/a/b"
     tags[repo] = ["v1.0-rc1", "v1.0-beta"]
     for q in (repo, repo + "/releases/tag/v1.0-rc1"):
-        d = lauf([eintrag(quelle=q), eintrag("gut")])
+        d = lauf(welt, [eintrag(quelle=q), eintrag("gut")])
         assert not d["melden"] and "alt" not in gesehen
         assert "kein Tag zur Version" in d["klartext"]
 
 
 def test_frist_zwei_monate_nacheinander(welt):
-    lauf, *_ = welt
-    a = lauf([eintrag(geprueft="2020-01-01")])
-    b = lauf([eintrag(geprueft="2020-01-01")], heute=date(2027, 1, 1), stand=a["staende"])
+    a = lauf(welt, [eintrag(geprueft="2020-01-01")])
+    b = lauf(welt, [eintrag(geprueft="2020-01-01")], heute=date(2027, 1, 1), stand=a["staende"])
     assert b["schliessen"] == [a["staende"]["frist"]]
     assert b["staende"]["frist"] == "Frist 180 Tage, Stand 2027-01"
     assert b["staende"]["frist"] not in b["schliessen"]
 
 
 def test_frist_ausgefallener_monat_und_leer(welt):
-    lauf, *_ = welt
     stand = {"frist": "Frist 180 Tage, Stand 2026-09"}
-    d = lauf([eintrag(geprueft="2020-01-01")], stand=stand)
+    d = lauf(welt, [eintrag(geprueft="2020-01-01")], stand=stand)
     assert d["schliessen"] == [stand["frist"]]
-    d = lauf([eintrag()], stand=stand)
+    d = lauf(welt, [eintrag()], stand=stand)
     assert d["staende"] == {} and d["schliessen"] == [stand["frist"]]
 
 
 def test_sammlung_unveraendert(welt):
-    lauf, _, _, _, zu = welt
-    lauf([eintrag()])
+    _, _, _, _, zu = welt
+    lauf(welt, [eintrag()])
     root = zu.parents[2] / "docs/referenz"
     before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in root.iterdir()}
     w.laufen(heute=HEUTE)
@@ -376,14 +369,14 @@ def test_sammlung_unveraendert(welt):
 
 
 def test_totalausfall_exit_1(welt, monkeypatch, capsys):
-    lauf, v, *_ = welt
+    _, v, *_ = welt
     v["alt"] = OSError("offline")
-    for setup in (lambda: lauf([eintrag()]), lambda: lauf([])):
+    for setup in (lambda: lauf(welt, [eintrag()]), lambda: lauf(welt, [])):
         with pytest.raises(w.Abbruch):
             setup()
         assert w.main(["--json"]) == 1
         assert "ABBRUCH" in capsys.readouterr().err
-    lauf([eintrag("gut")])
+    lauf(welt, [eintrag("gut")])
     def fehlt(*args):
         raise w.Abbruch("nvchecker fehlt")
     monkeypatch.setattr(w, "nvchecker_aufrufen", fehlt)
@@ -395,7 +388,6 @@ def test_totalausfall_exit_1(welt, monkeypatch, capsys):
 
 
 def test_buchstaben_anhang_echter_vergleich(welt, monkeypatch):
-    lauf, _, _, _, _ = welt
     echt = w.prozess_ausgabe
     paare = [("0.2.7", "0.2.7b", 1), ("0.3.0e", "0.3.0", -1),
              ("0.3.0e", "0.3.1e", 1), ("6000.1.0f2", "6000.1.0f10", 1)]
@@ -432,7 +424,7 @@ sys.modules['nvchecker.__main__']=mainmod
     # Dependency check only; actual child parser import above remains genuine.
     original_spec = w.importlib.util.find_spec
     monkeypatch.setattr(w.importlib.util, "find_spec", lambda name: object() if name in ("nvchecker", "jq") else original_spec(name))
-    d = lauf([eintrag(str(i), alt) for i, (alt, _, _) in enumerate(paare)])
+    d = lauf(welt, [eintrag(str(i), alt) for i, (alt, _, _) in enumerate(paare)])
     assert {m["eintrag"] for m in d["melden"]} == {"0", "2", "3"}
     assert d["nicht_pruefbar"][0]["kennung"] == "1"
     assert "kleiner" in d["nicht_pruefbar"][0]["grund"]
@@ -487,10 +479,10 @@ def test_auswahl_mehrere_treffer_mit_anhang():
 
 
 def test_kurzform_vorabfassung_zaehlt_nicht(welt):
-    lauf, v, _, gesehen, _ = welt
+    _, v, _, gesehen, _ = welt
     for pre in ("0.4.0b1", "1.3.0a1", "1.3.0rc1", "1.3.0m1", "1.3.0c1"):
         v["alt"] = pre
-        d = lauf([eintrag(), eintrag("vorab", pre)])
+        d = lauf(welt, [eintrag(), eintrag("vorab", pre)])
         assert not d["melden"] and "vorab" not in gesehen
         assert "Quelle nennt Vorabfassung" in d["klartext"]
         for q in ("https://github.com/a/b", "https://github.com/a/b/releases/tag/v" + pre):
@@ -503,10 +495,9 @@ def test_kurzform_vorabfassung_zaehlt_nicht(welt):
 
 
 def test_einzelne_unsaubere_adresse_bricht_nicht_ab(welt):
-    lauf, *_ = welt
     # R10: a lone ')' is now valid prose punctuation; keep this test's
     # invalid-address boundary with '!' that remains invalid after cleanup.
-    d = lauf([eintrag(quelle="https://github.com/a/b!kaputt)"), eintrag("gut")])
+    d = lauf(welt, [eintrag(quelle="https://github.com/a/b!kaputt)"), eintrag("gut")])
     assert len(d["eingeschraenkt"]) == 1
     assert d["nicht_pruefbar"][0]["kennung"] == "alt"
     assert "Git-Adresse" in d["nicht_pruefbar"][0]["grund"]
@@ -541,8 +532,8 @@ def test_zeitgrenze_kind_schon_weg_und_nicht_beendbar(monkeypatch):
 
 
 def test_kaputter_block_faellt_auf(welt, capsys):
-    lauf, _, _, _, zu = welt
-    lauf([eintrag()])
+    _, _, _, _, zu = welt
+    lauf(welt, [eintrag()])
     pfad = zu.parents[2] / "docs/referenz/REFERENZ_Spiele-Wissen_Test.md"
     normal = pfad.read_text(encoding="utf-8")
     for kaputt in (normal + "\n```spielwissen\nkennung: kaputt\n", normal.replace("kennung: alt", "kennung: alt\nkennung: verschluckt")):
@@ -553,8 +544,8 @@ def test_kaputter_block_faellt_auf(welt, capsys):
 
 
 def test_zuordnung_nur_bekannte_quellen_und_felder(welt, capsys):
-    lauf, _, _, _, zu = welt
-    lauf([eintrag()])
+    _, _, _, _, zu = welt
+    lauf(welt, [eintrag()])
     for c in ({"source": "cmd", "cmd": "calc"},
               {"source": "git", "git": "https://github.com/a/b?x&calc"},
               {"source": "npm", "npm": "demo", "unbekannt": "ja"},
@@ -646,10 +637,10 @@ def test_fertige_fassung_schlaegt_vorabfassung_bei_mehreren_treffern(monkeypatch
 
 
 def test_form_tag_ohne_exp_pre_und_mit_nullen(welt):
-    lauf, _, tags, gesehen, _ = welt
+    _, _, tags, gesehen, _ = welt
     repo = 'https://github.com/a/b'
     tags[repo] = ['4.7-exp', '4.7-stable', '4.8-exp', '4.8-stable']
-    d = lauf([eintrag(version='4.7', quelle=repo)])
+    d = lauf(welt, [eintrag(version='4.7', quelle=repo)])
     assert d['melden'][0]['neu'] == '4.8'
     assert re.fullmatch(gesehen['alt']['include_regex'], '4.8-stable')
     for word in ('pre', 'exp', 'experimental', 'canary', 'nightly', 'snapshot', 'alpha', 'beta', 'rc', 'preview', 'dev'):
@@ -666,17 +657,17 @@ def test_form_tag_ohne_exp_pre_und_mit_nullen(welt):
         assert re.fullmatch(form['include_regex'], '4.8')
     for n, ts in [('4.0', ['v4.0.0', 'v4.1.0']), ('4.0.0', ['v4.0', 'v4.1'])]:
         tags[repo] = ts
-        assert lauf([eintrag(version=n, quelle=repo)])['melden'][0]['neu'] in ('4.1', '4.1.0')
+        assert lauf(welt, [eintrag(version=n, quelle=repo)])['melden'][0]['neu'] in ('4.1', '4.1.0')
     assert w.tag_form(eintrag(), '0.3.0', ['v0.3.0e', 'v0.3.1']) is None
     assert w.tag_form(eintrag(), '6000.1.0', ['6000.1.0f1']) is None
 
 
 def test_hinweis_hinter_der_version_stoert_nicht(welt):
-    lauf, v, _, gesehen, _ = welt
+    _, v, _, gesehen, _ = welt
     for alt, neu in [('4.7.2 (4.8 beta verfuegbar)', '4.8'), ('5.9 (Preview-Features aus)', '5.10'),
                      ('Schema 2.0 (beta geplant)', '2.1'), ('Unreal Engine 5.9 (preview aus)', '5.10')]:
         v['alt'] = neu
-        d = lauf([eintrag(version=alt), eintrag('dev', '2.0.0-dev.3.10'), eintrag('pre', '2.23.0-pre.2')])
+        d = lauf(welt, [eintrag(version=alt), eintrag('dev', '2.0.0-dev.3.10'), eintrag('pre', '2.23.0-pre.2')])
         assert d['melden'][0]['neu'] == neu
         assert 'alt' in gesehen and 'dev' not in gesehen and 'pre' not in gesehen
         assert {e['kennung'] for e in d['nicht_pruefbar']} == {'dev', 'pre'}
@@ -719,9 +710,9 @@ def test_form_passt_immer_zum_eigenen_tag(monkeypatch):
 
 
 def test_build_zusatz_ist_fertige_fassung(welt, monkeypatch):
-    lauf, v, *_ = welt
+    _, v, *_ = welt
     v['alt'] = '1.0.1+spec-1.1.0'
-    d = lauf([eintrag(version='1.0.0', quelle='https://crates.io/api/v1/crates/demo')])
+    d = lauf(welt, [eintrag(version='1.0.0', quelle='https://crates.io/api/v1/crates/demo')])
     assert d['melden'][0]['neu'] == '1.0.1'
     assert not d['nicht_pruefbar']
     values, errors, comparisons = auswahl_im_bootstrap(
@@ -732,8 +723,8 @@ def test_build_zusatz_ist_fertige_fassung(welt, monkeypatch):
 
 
 def test_offener_block_vor_fremdem_codeblock(welt, capsys):
-    lauf, _, _, _, zu = welt
-    lauf([eintrag()])
+    _, _, _, _, zu = welt
+    lauf(welt, [eintrag()])
     p = zu.parents[2] / 'docs/referenz/REFERENZ_Spiele-Wissen_Test.md'
     text = p.read_text(encoding='utf-8').replace('version: 1.0\n', '').removesuffix('```')
     p.write_text(text + '\n```yaml\nversion: 3.9\n```\n', encoding='utf-8')
@@ -743,10 +734,10 @@ def test_offener_block_vor_fremdem_codeblock(welt, capsys):
 
 
 def test_verlinktes_tag_geht_vor(welt, monkeypatch):
-    lauf, _, tags, gesehen, _ = welt
+    _, _, tags, gesehen, _ = welt
     repo = 'https://github.com/a/b'
     tags[repo] = ['v4.0', 'release-4.0.0', 'release-4.1.0', 'v9.0']
-    d = lauf([eintrag(version='4.0', quelle=repo + '/releases/tag/release-4.0.0')])
+    d = lauf(welt, [eintrag(version='4.0', quelle=repo + '/releases/tag/release-4.0.0')])
     assert d['melden'][0]['neu'] == '4.1.0'
     assert re.fullmatch(gesehen['alt']['include_regex'], 'release-4.0.0')
     values, errors, comparisons = auswahl_im_bootstrap(
@@ -799,10 +790,10 @@ def test_fehlendes_psutil_bricht_vor_dem_start_ab(monkeypatch, capsys):
 
 
 def test_engine_hinweis_und_vorsatz_mit_vorabwort(welt, monkeypatch):
-    lauf, v, tags, gesehen, _ = welt
+    _, v, tags, gesehen, _ = welt
     for note in ('Unreal Engine 5.5', 'Schema 5.5'):
         v['alt'] = '1.3.0'
-        d = lauf([eintrag(version='1.2.3 (' + note + ')')])
+        d = lauf(welt, [eintrag(version='1.2.3 (' + note + ')')])
         assert d['melden'][0]['neu'] == '1.3.0' and not d['nicht_pruefbar']
     for text, expected in [('Doku-Stand Unreal Engine 5.9', '5.9'),
                            ('Schnittstelle v1, Schema 1.2.1', '1.2.1')]:
@@ -810,7 +801,7 @@ def test_engine_hinweis_und_vorsatz_mit_vorabwort(welt, monkeypatch):
     repo = 'https://github.com/a/b'
     for pre in ('pre-commit-v', 'dev-tools-v', 'exp-tools-v'):
         tags[repo] = [pre + '1.0', pre + '1.1', pre + '9.0-beta']
-        d = lauf([eintrag(quelle=repo)])
+        d = lauf(welt, [eintrag(quelle=repo)])
         assert d['melden'][0]['neu'] == '1.1'
         values, errors, comparisons = auswahl_im_bootstrap(
             monkeypatch, gesehen, {'alt': '1.0'}, {'alt': tags[repo]})
@@ -831,7 +822,7 @@ def test_zeichen_ausserhalb_der_grundebene(monkeypatch):
 
 
 def test_urteil_ueber_fassung_ist_ueberall_gleich(welt, monkeypatch):
-    lauf, v, _, gesehen, _ = welt
+    _, v, _, gesehen, _ = welt
     cases = [('beta-v1.0', None), ('nightly_v1.0', None), ('beta-v2.0-a1', None),
              ('Schema 2.0-beta', None), ('Unreal Engine 2.0-preview', None),
              ('2.0-a1', None), ('2.0-M1', None), ('2.0M1', None), ('2.0-next.3', None),
@@ -840,7 +831,7 @@ def test_urteil_ueber_fassung_ist_ueberall_gleich(welt, monkeypatch):
              ('2.0b', '2.0b'), ('2.0+build.3', '2.0')]
     for raw, expected in cases:
         v['quelle'] = raw
-        d = lauf([eintrag('sammlung', raw), eintrag('quelle', '1.0'), eintrag('gut')])
+        d = lauf(welt, [eintrag('sammlung', raw), eintrag('quelle', '1.0'), eintrag('gut')])
         assert ('sammlung' in gesehen) == (expected is not None), raw
         assert any(m.get('eintrag') == 'quelle' for m in d['melden']) == (expected is not None), raw
         assert w.nummer(raw) == expected, raw
@@ -861,26 +852,25 @@ def test_urteil_ueber_fassung_ist_ueberall_gleich(welt, monkeypatch):
 
 
 def test_kuerzestes_tag_und_link_nur_aus_eigenem_repo(welt):
-    lauf, _, tags, gesehen, zu = welt
+    _, _, tags, gesehen, zu = welt
     repo = 'https://github.com/a/b'
     tags[repo] = ['release-1.0.0', 'v1.0', 'v1.1']
-    d = lauf([eintrag(version='1.0.0', quelle=repo)])
+    d = lauf(welt, [eintrag(version='1.0.0', quelle=repo)])
     assert d['melden'][0]['neu'] == '1.1'
     assert re.fullmatch(gesehen['alt']['include_regex'], 'v1.0')
     tags[repo] = ['1.0', '1.1', 'v1.0', 'v9.0']
     foreign = repo + '/releases | https://github.com/c/d/releases/tag/v1.0'
-    d = lauf([eintrag(quelle=foreign)])
+    d = lauf(welt, [eintrag(quelle=foreign)])
     assert d['melden'][0]['neu'] == '1.1'
     # Mapping is the queried repository, even when quelle first names another.
     zu.write_text(json.dumps({'alt': {'source': 'git', 'git': repo}}), encoding='utf-8')
-    d = lauf([eintrag(quelle='https://github.com/c/d/releases/tag/v1.0')])
+    d = lauf(welt, [eintrag(quelle='https://github.com/c/d/releases/tag/v1.0')])
     assert d['melden'][0]['neu'] == '1.1'
-    d = lauf([eintrag(quelle=repo + '/releases/tag/v1.0')])
+    d = lauf(welt, [eintrag(quelle=repo + '/releases/tag/v1.0')])
     assert d['melden'][0]['neu'] == '9.0'
 
 
 def test_ausfall_nennt_die_erste_ursache(welt, monkeypatch):
-    lauf, *_ = welt
     def prozess(argv, env, *, zeitgrenze):
         root = Path(argv[3]).parent
         (root / 'newver.json').write_text(json.dumps({'version': 2, 'data': {'gut': {'version': '1.0'}}}), encoding='utf-8')
@@ -892,13 +882,12 @@ def test_ausfall_nennt_die_erste_ursache(welt, monkeypatch):
     monkeypatch.setattr(w, 'nvchecker_aufrufen', ECHTES_NV)
     monkeypatch.setattr(w, 'prozess_ausgabe', prozess)
     monkeypatch.setattr(w.importlib.util, 'find_spec', lambda name: object())
-    d = lauf([eintrag(), eintrag('gut')])
+    d = lauf(welt, [eintrag(), eintrag('gut')])
     assert 'remote offline' in d['eingeschraenkt'][0]['grund']
     assert '128' in d['klartext'] and 'remote offline' in d['klartext']
 
 
 def test_ausfall_grund_kurz_und_ohne_lokale_pfade(welt, monkeypatch, capsys):
-    lauf, _, _, _, _ = welt
     geheim = 'C:\\Users\\Testbenutzer\\AppData\\nvchecker.py'
     unix = '/home/Testbenutzer/.local/nvchecker.py'
     antwort = 'ANTWORT-AUSZUG' * 1000
@@ -918,7 +907,7 @@ def test_ausfall_grund_kurz_und_ohne_lokale_pfade(welt, monkeypatch, capsys):
     entries = [eintrag(f'SW-{i:04}', geprueft='2020-01-01') for i in range(225)]
     entries += [eintrag('gut', geprueft='2020-01-01')]
     entries += [eintrag(f'FRIST-{i:04}', version=None, geprueft='2020-01-01') for i in range(829)]
-    d = lauf(entries)
+    d = lauf(welt, entries)
     assert len(d['eingeschraenkt']) == 225 and len(d['melden']) == 2
     assert len(d['ueberfaellig']) == 1055
     assert len(klartext_bericht(d, d['melden'], 0)) < 65536
@@ -939,7 +928,7 @@ def test_ausfall_grund_kurz_und_ohne_lokale_pfade(welt, monkeypatch, capsys):
     monkeypatch.setattr(w, 'tags_abrufen', ECHTE_TAGS)
     monkeypatch.setattr(w, 'nvchecker_aufrufen', lambda *a: ({}, {}, {}))
     with pytest.raises(w.Abbruch):
-        lauf([eintrag(quelle='https://github.com/a/b')])
+        lauf(welt, [eintrag(quelle='https://github.com/a/b')])
     assert w.main(['--json']) == 1
     assert 'Testbenutzer' not in capsys.readouterr().err
 
@@ -955,7 +944,7 @@ def test_schluessel_urteilt_wie_nummer(monkeypatch):
 
 
 def test_ohne_abfragbare_eintraege_bleibt_die_frist(welt, monkeypatch):
-    lauf, _, tags, _, _ = welt
+    _, _, tags, _, _ = welt
     def kein_abruf(*args):
         pytest.fail('Keine abfragbaren Eintraege: nvchecker darf nicht starten')
     monkeypatch.setattr(w, 'nvchecker_aufrufen', kein_abruf)
@@ -964,41 +953,41 @@ def test_ohne_abfragbare_eintraege_bleibt_die_frist(welt, monkeypatch):
         tags['https://github.com/a/b'] = ['v2.0']  # Reply, but no matching form.
         for e in entries:
             e['geprueft'] = '2020-01-01'
-        d = lauf(entries)
+        d = lauf(welt, entries)
         assert d['melden'] == [{'kennung': 'Frist 180 Tage, Stand 2026-12'}]
         assert d['ueberfaellig'] == ['alt'] and 'Frist >180 Tage: 1' in d['klartext']
         assert not d['eingeschraenkt']
         if 'version' in entries[0]:
             assert d['nicht_pruefbar']
     # Invalid derived URL is not an attempted fetch either.
-    d = lauf([eintrag(quelle='https://github.com/a/b!kaputt)', geprueft='2020-01-01')])
+    d = lauf(welt, [eintrag(quelle='https://github.com/a/b!kaputt)', geprueft='2020-01-01')])
     assert d['melden'] == [{'kennung': 'Frist 180 Tage, Stand 2026-12'}]
     assert d['eingeschraenkt'] and 'Git-Adresse' in d['klartext']
 
 
 def test_tag_mit_unterstrich_und_api_link(welt, monkeypatch):
-    lauf, _, tags, gesehen, _ = welt
+    _, _, tags, gesehen, _ = welt
     repo = 'https://github.com/a/b'
     tags[repo] = ['v1.2.3_release', 'v1.3.0_release', 'v1.2.3', 'v9.0']
-    d = lauf([eintrag(version='1.2.3', quelle='https://api.github.com/repos/a/b/releases/tags/v1.2.3_release')])
+    d = lauf(welt, [eintrag(version='1.2.3', quelle='https://api.github.com/repos/a/b/releases/tags/v1.2.3_release')])
     assert d['melden'][0]['neu'] == '1.3.0'
     assert re.fullmatch(gesehen['alt']['include_regex'], 'v1.2.3_release')
     values, errors, comparisons = auswahl_im_bootstrap(monkeypatch, gesehen, {'alt': '1.2.3'}, {'alt': tags[repo]})
     assert values == {'alt': '1.3.0'} and not errors and comparisons == {'alt': 1}
     for suffix in ('-EA', '-milestone', '-next', '-M1', '_EA', '_next', '-M23'):
         tags[repo] = ['v1.2.3' + suffix, 'v1.3.0' + suffix]
-        d = lauf([eintrag(version='1.2.3', quelle=repo), eintrag('gut')])
+        d = lauf(welt, [eintrag(version='1.2.3', quelle=repo), eintrag('gut')])
         assert not d['melden'] and 'kein Tag zur Version' in d['klartext']
         assert w.tag_form(eintrag(), '1.2.3', tags[repo], repo=repo) is None
     tags[repo] = ['v1.2.3_release', 'v1.3.0_release', 'v1.2.3', 'v9.0']
-    d = lauf([eintrag(version='1.2.3', quelle=repo + '/releases | https://api.github.com/repos/c/d/releases/tags/v1.2.3_release')])
+    d = lauf(welt, [eintrag(version='1.2.3', quelle=repo + '/releases | https://api.github.com/repos/c/d/releases/tags/v1.2.3_release')])
     assert d['melden'][0]['neu'] == '9.0'  # foreign API link cannot choose the frame
 
 
 def test_zuordnung_ohne_eintrag_wird_gewarnt(welt):
-    lauf, _, _, _, zu = welt
+    _, _, _, _, zu = welt
     zu.write_text(json.dumps({'vertippt': {'source': 'npm', 'npm': 'demo'}}), encoding='utf-8')
-    d = lauf([eintrag()])
+    d = lauf(welt, [eintrag()])
     assert len(d['warnungen']) == 1 and 'vertippt' in json.dumps(d['warnungen'])
     assert 'Sammlung' in json.dumps(d['warnungen'])
 
@@ -1037,14 +1026,13 @@ def test_baum_bestaetigung_nach_halber_sekunde(monkeypatch):
 
 
 def test_quellenwert_im_bericht_begrenzt(welt, monkeypatch):
-    lauf, *_ = welt
     raw = json.dumps({'antwort': 'x' * 70000}, indent=2)
     kleiner = '0.9 \n' + 'y' * 70000
     ungeordnet = '1.1 \n' + 'z' * 70000
     monkeypatch.setattr(w, 'nvchecker_aufrufen', lambda *a: (
         {'objekt': raw, 'kleiner': kleiner, 'ungeordnet': ungeordnet, 'gut': '1.1'},
         {}, {'kleiner': -1, 'ungeordnet': None, 'gut': 1}))
-    d = lauf([eintrag(k) for k in ('objekt', 'kleiner', 'ungeordnet', 'gut')])
+    d = lauf(welt, [eintrag(k) for k in ('objekt', 'kleiner', 'ungeordnet', 'gut')])
     assert {f['grund'] for f in d['nicht_pruefbar']} == {
         'Quelle nennt Vorabfassung / keine vergleichbare Nummer',
         'Quelle kleiner als Sammlung', 'keine vergleichbare Reihenfolge'}
@@ -1058,28 +1046,28 @@ def test_quellenwert_im_bericht_begrenzt(welt, monkeypatch):
 
 
 def test_link_vergleich_und_weitere_vorab_woerter(welt, monkeypatch):
-    lauf, _, tags, gesehen, zu = welt
+    _, _, tags, gesehen, zu = welt
     tagliste = ['v1.0', 'v9.0', 'Release-1.0', 'Release-1.1']
     for repo in ('https://github.com/a/b.git', 'https://github.com/A/B'):
         tags[repo] = tagliste
         zu.write_text(json.dumps({'alt': {'source': 'git', 'git': repo}}), encoding='utf-8')
         for link in ('https://github.com/a/B/releases/tag/Release-1.0',
                      'https://api.github.com/repos/A/b.git/releases/tags/Release-1.0'):
-            d = lauf([eintrag(quelle=link)])
+            d = lauf(welt, [eintrag(quelle=link)])
             assert d['melden'][0]['neu'] == '1.1', (repo, link)
             assert re.fullmatch(gesehen['alt']['include_regex'], 'Release-1.0')
             values, errors, comparisons = auswahl_im_bootstrap(
                 monkeypatch, gesehen, {'alt': '1.0'}, {'alt': tagliste})
             assert values == {'alt': '1.1'} and not errors and comparisons == {'alt': 1}
         # Only the repository is case-insensitive, never the tag itself.
-        d = lauf([eintrag(quelle='https://github.com/a/b/releases/tag/release-1.0')])
+        d = lauf(welt, [eintrag(quelle='https://github.com/a/b/releases/tag/release-1.0')])
         assert d['melden'][0]['neu'] == '9.0'
     repo = 'https://github.com/a/b'
     zu.write_text('{}', encoding='utf-8')
     for suffix in ('-prerelease', '-devel', '-unstable', '-insider', '-insiders', '-CR1', '-cr23'):
         tags[repo] = ['v1.0' + suffix, 'v1.1' + suffix]
         for quelle in (repo, repo + '/releases/tag/v1.0' + suffix):
-            d = lauf([eintrag(quelle=quelle), eintrag('gut')])
+            d = lauf(welt, [eintrag(quelle=quelle), eintrag('gut')])
             assert not d['melden'] and 'kein Tag zur Version' in d['klartext'], suffix
             assert 'alt' not in gesehen
         assert w.tag_form(eintrag(), '1.0', tags[repo], repo=repo) is None
@@ -1087,12 +1075,12 @@ def test_link_vergleich_und_weitere_vorab_woerter(welt, monkeypatch):
 
 
 def test_fehlendes_paket_auch_ohne_abfrage_exit_1(welt, monkeypatch, capsys):
-    lauf, _, tags, _, _ = welt
+    _, _, tags, _, _ = welt
     repo = 'https://github.com/a/b'
     tags[repo] = ['v2.0']
     for e in (eintrag(version=None), eintrag(version='latest'),
               eintrag(quelle='Text'), eintrag(quelle=repo)):
-        lauf([e])
+        lauf(welt, [e])
         with monkeypatch.context() as mp:
             mp.setattr(w.importlib.util, 'find_spec', lambda name: None if name == 'nvchecker' else object())
             mp.setattr(w, 'tags_abrufen', lambda *args: pytest.fail('Paketpruefung muss vor Netz liegen'))
@@ -1102,8 +1090,8 @@ def test_fehlendes_paket_auch_ohne_abfrage_exit_1(welt, monkeypatch, capsys):
 
 
 def test_offener_block_nennt_seine_kennung(welt, capsys):
-    lauf, _, _, _, zu = welt
-    lauf([eintrag(f'SW-{i:04}') for i in range(50)])
+    _, _, _, _, zu = welt
+    lauf(welt, [eintrag(f'SW-{i:04}') for i in range(50)])
     p = zu.parents[2] / 'docs/referenz/REFERENZ_Spiele-Wissen_Test.md'
     normal = p.read_text(encoding='utf-8')
     # The 30th block, not the first or the last, lacks its closing fence.
@@ -1119,16 +1107,15 @@ def test_offener_block_nennt_seine_kennung(welt, capsys):
 
 
 def test_npm_paket_mit_kodiertem_schraegstrich(welt):
-    lauf, v, _, gesehen, _ = welt
+    _, v, _, gesehen, _ = welt
     v['alt'] = '1.1'
     for path in ('@babel%2Fcore/latest', '@babel%2fcore/latest', '@babel/core/latest'):
-        d = lauf([eintrag(quelle='https://registry.npmjs.org/' + path)])
+        d = lauf(welt, [eintrag(quelle='https://registry.npmjs.org/' + path)])
         assert gesehen['alt'] == {'source': 'npm', 'npm': '@babel/core'}
         assert d['melden'][0]['neu'] == '1.1' and not d['eingeschraenkt']
 
 
 def test_ausfall_grund_nennt_echten_status(welt, monkeypatch):
-    lauf, *_ = welt
     # Literal reprs of nvchecker 2.21 base.HTTPError/TemporaryError; no import
     # needed on CI. Fixed messages: cmd.py:36 and httpheader.py:33.
     cases = [
@@ -1149,7 +1136,7 @@ def test_ausfall_grund_nennt_echten_status(welt, monkeypatch):
             return 1, json.dumps(event), ''
         monkeypatch.setattr(w, 'nvchecker_aufrufen', ECHTES_NV)
         monkeypatch.setattr(w, 'prozess_ausgabe', prozess)
-        d = lauf([eintrag(), eintrag('gut')])
+        d = lauf(welt, [eintrag(), eintrag('gut')])
         for grund in (d['nicht_pruefbar'][0]['grund'], d['eingeschraenkt'][0]['grund']):
             assert expected in grund and len(grund) <= 96 and '…' in grund
         assert expected in d['klartext']
@@ -1157,25 +1144,25 @@ def test_ausfall_grund_nennt_echten_status(welt, monkeypatch):
 
 
 def test_satzzeichen_hinter_adresse_und_tag_link(welt):
-    lauf, v, tags, gesehen, _ = welt
+    _, v, tags, gesehen, _ = welt
     repo = 'https://github.com/a/b'
     tags[repo] = ['v1.0', 'v9.0', 'release-1.0', 'release-1.1']
     v['alt'] = '1.1'
     for suffix in (';', ',', '.', ')', ');,.'):
-        d = lauf([eintrag(quelle='https://pypi.org/project/demo' + suffix + ' Stand 2026')])
+        d = lauf(welt, [eintrag(quelle='https://pypi.org/project/demo' + suffix + ' Stand 2026')])
         assert gesehen['alt'] == {'source': 'pypi', 'pypi': 'demo'}
         assert d['melden'][0]['neu'] == '1.1'
-        d = lauf([eintrag(quelle=repo + '/releases/tag/release-1.0' + suffix)])
+        d = lauf(welt, [eintrag(quelle=repo + '/releases/tag/release-1.0' + suffix)])
         assert d['melden'][0]['neu'] == '1.1'
         assert re.fullmatch(gesehen['alt']['include_regex'], 'release-1.0')
-    d = lauf([eintrag(quelle=repo + '!kaputt);,.'), eintrag('gut')])
+    d = lauf(welt, [eintrag(quelle=repo + '!kaputt);,.'), eintrag('gut')])
     assert d['nicht_pruefbar'][0]['kennung'] == 'alt'
     assert 'Git-Adresse' in d['nicht_pruefbar'][0]['grund']
 
 
 def test_abweichend_geschriebener_block_faellt_auf(welt, capsys):
-    lauf, _, _, _, zu = welt
-    lauf([eintrag()])
+    _, _, _, _, zu = welt
+    lauf(welt, [eintrag()])
     p = zu.parents[2] / 'docs/referenz/REFERENZ_Spiele-Wissen_Test.md'
     normal = p.read_text(encoding='utf-8')
     for fence in ('  ```spielwissen', '\t```spielwissen', '```Spielwissen',
@@ -1191,10 +1178,10 @@ def test_abweichend_geschriebener_block_faellt_auf(welt, capsys):
 
 
 def test_fall_kennung_uebersteht_den_starter_unveraendert(welt):
-    lauf, v, *_ = welt
+    _, v, *_ = welt
     alt = "2.61.0 (@rive-app/canvas)"
     v["SW-T07-28"] = "2.62.0"
-    d = lauf([eintrag("SW-T07-28", alt)])
+    d = lauf(welt, [eintrag("SW-T07-28", alt)])
     meldung, = d["melden"]
     kennung = meldung["kennung"]
     assert erwaehnungen_entschaerfen(kennung) == kennung
@@ -1204,12 +1191,12 @@ def test_fall_kennung_uebersteht_den_starter_unveraendert(welt):
 
 
 def test_zwei_laeufe_kennung(welt):
-    lauf, v, *_ = welt
+    _, v, *_ = welt
     v["alt"] = "1.1"
-    a = lauf([eintrag()])
-    b = lauf([eintrag()], heute=date(2027, 1, 1))
+    a = lauf(welt, [eintrag()])
+    b = lauf(welt, [eintrag()], heute=date(2027, 1, 1))
     assert a["melden"][0]["kennung"] == b["melden"][0]["kennung"]
     assert not neue_faelle(b["melden"], {_fall_schluessel(a["melden"][0])})
     v["alt"] = "1.2"
-    c = lauf([eintrag()])
+    c = lauf(welt, [eintrag()])
     assert neue_faelle(c["melden"], {_fall_schluessel(a["melden"][0])}) == c["melden"]
