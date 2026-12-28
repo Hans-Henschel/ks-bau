@@ -1148,6 +1148,11 @@ def _verbrauch_in_spur(kurzname, modell, zahlen, *, startzeit=None):
             if _HUELLE_FADEN.get("tp") and _faden_als_otel_kontext(
                     _stapel, _HUELLE_FADEN["tp"]):
                 _kw["parent"] = "ignore"
+            elif kurzname == "sitzung":
+                # Ein Nachtrag ohne gebundenen Huellen-Faden waere eine Waise.
+                _LETZTER_LAUF["verbrauch_quelle"] = "export_fehler"
+                sys.stderr.write("[trace] Sitzungs-Generation ohne Huellen-Kontext nicht erzeugt.\n")
+                return "export_fehler"
             metadata = {"ls_model_name": modell, "ks_verbrauch_cli": kurzname}
             if kurzname == "sitzung":
                 # W-MW-1a: JSON-Text hat in Langfuse Vorrang vor gen_ai.usage.
@@ -6864,12 +6869,13 @@ def main(argv=None):
     # Verhaltensaenderung. `choices` macht die Ablehnung eines Fremdwerts zu
     # Exit 2, ohne eigene Pruef-Zeile: dieselbe fail-closed Haltung wie
     # `--rolle`, aber an der Stelle, an der argparse sie ohnehin schon kann.
-    pr.add_argument("--anlass", default=None, choices=TRACE_ANLAESSE,
+    cli_anlaesse = tuple(a for a in TRACE_ANLAESSE if a != "sitzung")
+    pr.add_argument("--anlass", default=None, choices=cli_anlaesse,
                     help="OPTIONAL (S1c): Wofuer der Lauf war — %s. Nur fuer "
                          "die Mitschrift. Unbekannter Wert = Exit 2 "
                          "(fail-closed). Fehlt der Schalter, steht '%s' im "
                          "Eintrag — sichtbar, nicht stumm."
-                          % ("|".join(TRACE_ANLAESSE), TRACE_UNBEKANNT))
+                          % ("|".join(cli_anlaesse), TRACE_UNBEKANNT))
     # W-CLAUDE-SCHREIB-1 (SYS-CLAUDE-SCHREIB-01): EINZWECK-Schalter mit
     # Verhaltenswirkung — gibt dem Claude-Bauzweig headless die
     # Schreib-Erlaubnis (_claude_argv: --permission-mode acceptEdits +

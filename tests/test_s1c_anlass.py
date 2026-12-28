@@ -213,6 +213,10 @@ class TestGeschlosseneMenge(unittest.TestCase):
         """
         for wert in cli_adapter.TRACE_ANLAESSE:
             art, ergebnis = self._parse_im_prozess(wert)
+            if wert == "sitzung":
+                # W-MW-1a: geschlossener interner Wert, kein CLI-Auftrag.
+                self.assertEqual((art, ergebnis), ("abgewiesen", 2))
+                continue
             self.assertEqual(
                 art, "angenommen",
                 msg="Wert %r wurde als Aufruf-Fehler abgewiesen (Exit %r)"

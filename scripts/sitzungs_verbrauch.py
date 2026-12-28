@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -272,6 +273,13 @@ def schreiben(nr, ticket_ordner, *, projects=None):
         # ablage.lies kennt fehlend vs kaputt; nicht auf leer zurueckfallen.
         raise ValueError("Zaehlbuch nicht lesbar oder nicht schreibbar")
 
+    def buchen(buch):
+        # Vorhandener atomarer Schreibbaustein; das aeussere Ticket-Schloss
+        # bleibt auch zwischen diesen Checkpoints und dem naechsten Versand an.
+        if not az._unter_schloss(name, lambda _alt: buch, buchfehler,
+                                rot, schloss, ziel, verz, rot.SCHLOSS_TIMEOUT_S):
+            raise ValueError("Zaehlbuch nicht gespeichert")
+
     def unter_schloss(buch):
         nonlocal erg
         if any(not isinstance(k, str) or not k or v is not True for k, v in buch.items()):
@@ -283,8 +291,10 @@ def schreiben(nr, ticket_ordner, *, projects=None):
             return buch
         # Ganz leere Nachrichten benoetigen weder Huelle noch lebenden Dienst,
         # auch nicht neben Nachrichten mit Token desselben Modells/Tags.
-        buch.update(dict.fromkeys(erg["leere"], True))
-        erg["geschrieben"] += len(erg["leere"])
+        if erg["leere"]:
+            buch.update(dict.fromkeys(erg["leere"], True))
+            buchen(buch)
+            erg["geschrieben"] += len(erg["leere"])
         pakete = erg["gruppen"]
         if pakete and (not ca._collector_sicherstellen() or
                 not otel_collector.schritt_aktiv("transform/sitzungs_usage")):
@@ -325,6 +335,7 @@ def schreiben(nr, ticket_ordner, *, projects=None):
                 ok = False
             if ok:
                 buch.update(dict.fromkeys(g["ids"], True))
+                buchen(buch)  # Fehler verlaesst den Lauf, kein weiterer Versand.
                 erg["geschrieben"] += g["nachrichten"]
                 erg["offen"].remove(g["ids"])
             else:
@@ -334,17 +345,27 @@ def schreiben(nr, ticket_ordner, *, projects=None):
         return buch
 
     try:
-        gespeichert = az.aendere(_zaehlbuch_name(nr), unter_schloss, melder=buchfehler)
+        name = _zaehlbuch_name(nr)
+        ziel = az.pfad(name)
+        verz = os.path.dirname(ziel)
+        os.makedirs(verz, exist_ok=True)
+        rot = az._rotation()
+        with rot._Schloss(ziel) as schloss:
+            if not schloss.hat:
+                raise ValueError("Ticket-Schloss nicht bekommen")
+            unter_schloss(az.lies(name, melder=buchfehler))
     except PreisbedingungUnbekannt:
         _warn("Unbekannte Preisbedingung; NICHTS geschrieben, Preistabelle pruefen.")
         return None
     except (OSError, ValueError):
-        _warn("Zaehlbuch nicht lesbar/schreibbar; NICHTS bestaetigt, naechstes Landen holt nach.")
-        return None
-    if not gespeichert:
-        _warn("Zaehlbuch nicht gespeichert; NICHTS bestaetigt, naechstes Landen holt nach.")
+        _warn("Zaehlbuch nicht lesbar/schreibbar; NICHTS bestaetigt fuer diesen Buchschritt; "
+              "fruehere Buchungen bleiben erhalten, naechstes Landen holt offene Gruppen nach.")
         return None
     return erg
+
+
+EXIT_ZEILEN_LUECKE = 3
+"""Alles Lesbare gebucht; nur unlesbare Zeilen bleiben, kein Nachhol-Befehl."""
 
 
 def main(argv=None):
@@ -353,10 +374,11 @@ def main(argv=None):
     parser.add_argument("--schreiben", action="store_true")
     parser.add_argument("--steuer-ordner", type=Path)
     args = parser.parse_args(argv)
-    # Auch geloeschte Ticket-Ordner sind als Pfad bestimmbar.
-    ordner = (args.steuer_ordner if args.steuer_ordner is not None
-              else Path(__file__).resolve().parents[2] / str(args.nr))
     try:
+        import wurzeln
+        # Auch geloeschte Ticket-Ordner sind aus den Systemorten bestimmbar.
+        ordner = (args.steuer_ordner if args.steuer_ordner is not None
+                  else wurzeln.systemorte().arbeitsordner_dach / str(args.nr))
         erg = (schreiben(args.nr, ordner) if args.schreiben else lesen(ordner))
     except PreisbedingungUnbekannt:
         _warn("Unbekannte Preisbedingung; NICHTS geschrieben, Preistabelle pruefen.")
@@ -371,6 +393,9 @@ def main(argv=None):
                               unlesbar=erg["unlesbar"] + erg["dateien_unlesbar"] if erg is not None else None)))
     else:
         print(json.dumps(erg, ensure_ascii=True))
+    if (args.schreiben and erg is not None and erg["unlesbar"]
+            and not erg["dateien_unlesbar"] and not erg["offen"]):
+        return EXIT_ZEILEN_LUECKE
     return 0 if erg is not None and not (erg["unlesbar"] or erg["dateien_unlesbar"] or erg.get("offen")) else 1
 
 
