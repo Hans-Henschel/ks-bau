@@ -2186,18 +2186,32 @@ def _audit_patch_id(ordner, diff):
             "Audit patch-id fehlgeschlagen: " + patch.stderr.strip())
     ids = [zeile.split()[0] for zeile in patch.stdout.splitlines()]
     if len(ids) != (1 if diff else 0):
-        raise pruef_zeilen.PruefZeilenFehler("Audit patch-id: unerwartete Ausgabe")
+        dateien = [z for z in diff.splitlines() if z.startswith("diff --git ")]
+        raise pruef_zeilen.PruefZeilenFehler(
+            "Audit patch-id: unerwartete Ausgabe (Soll: %d, Ist: %d; Dateien: %s)"
+            % (1 if diff else 0, len(ids), "; ".join(dateien)))
     return ids
 
 
 def _audit_eigener_patch(ordner, bereich):
     """#3236: gleicher Code-/Test-Bereich fuer Aktualitaet und Auditfreiheit."""
-    def lesen(*args):
-        res = git(*args, cwd=str(ordner), check=False, errors="surrogateescape")
+    def lesen(*args, roh=False):
+        if roh:
+            # Keine Universal-Newline-Umsetzung: CR CR LF zerteilt sonst
+            # den Diff vor der naechsten Datei in mehrere Patches.
+            res = subprocess.run(
+                ["git", *args], cwd=str(ordner), capture_output=True,
+                stdin=subprocess.DEVNULL, check=False,
+                env=git_lesen.lese_umgebung(), **verborgen_kwargs())
+            stdout = res.stdout.decode("utf-8", "surrogateescape")
+            stderr = res.stderr.decode("utf-8", "surrogateescape")
+        else:
+            res = git(*args, cwd=str(ordner), check=False, errors="surrogateescape")
+            stdout, stderr = res.stdout, res.stderr
         if res.returncode:
             raise pruef_zeilen.PruefZeilenFehler(
-                "Audit-Patch nicht lesbar: " + res.stderr.strip())
-        return res.stdout
+                "Audit-Patch nicht lesbar: " + stderr.strip())
+        return stdout
 
     basis = lesen("merge-base", "origin/main", "HEAD").strip()
     pfade = [*bereich, ":(exclude,icase)*.md"]
@@ -2206,7 +2220,7 @@ def _audit_eigener_patch(ordner, bereich):
     # damit git add/commit denselben Inhalt nicht kuenstlich altern lassen.
     schmutzig = lesen("diff", "--name-only", "HEAD", "--", *pfade).strip()
     ziel = basis if schmutzig else basis + "..HEAD"
-    diff = lesen("diff", *_AUDIT_DIFF_OPTIONEN, ziel, "--", *pfade)
+    diff = lesen("diff", *_AUDIT_DIFF_OPTIONEN, ziel, "--", *pfade, roh=True)
     dateien = lesen("ls-files", "--others", "--exclude-standard",
                    "-z", "--", *pfade)
     return diff, sorted(set(dateien.split("\0")) - {""})
