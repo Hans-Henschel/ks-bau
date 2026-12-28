@@ -1,0 +1,96 @@
+# Cockpit aus ks-bau starten — W14 E16, Teil A
+
+`notwendigkeit: muss`. Reparaturen kommen aus der nachgezogenen ks-bau-Kopie;
+Tickets und Papier bleiben in kalter-stern. Das Skript richtet keinen Nachzug
+und keine neue Aufgabe ein, sondern stellt nur `KS_cockpit_takt` und
+`KS_cockpit_tafel` um. `KS_cockpit_glance` bleibt unverändert.
+
+## Aufruf und Vorprüfung
+
+Aus der installierten Kopie, nur durch Hans:
+
+```powershell
+python "$env:KS_SYSTEM_ORT\Bau_System.fremd\ks-bau\_haupt\scripts\cockpit_umstellen.py" --pruefen
+python "$env:KS_SYSTEM_ORT\Bau_System.fremd\ks-bau\_haupt\scripts\cockpit_umstellen.py"
+```
+
+`--pruefen` liest nur und meldet `bereit`, ohne Dateien oder Aufgaben zu ändern.
+Die Kopie folgt `__file__`, nicht dem Arbeitsordner. Sie muss auf `main` stehen,
+sauber sein und denselben Stand wie die lokal bekannte Referenz `origin/main`
+haben. Kein Fetch: Der Nachzug muss vorher abgeschlossen sein.
+`KS_SYSTEM_ORT` muss gesetzt und vorhanden sein. Hauptordner und Papier-Ort
+(`KS_PAPIER_ROOT`, sonst `wurzeln.systemorte().hauptordner`) müssen existieren,
+einschließlich `docs/vorhaben` und `docs/worker`. Beide Aufgaben müssen lesbar
+sein. Eine bereits umgestellte Aufgabe ohne alte Sicherung ist ein Fehler.
+Exit 0 = bereit/Erfolg, Exit 1 = Abbruch mit Schritt, Grund und Rückweg;
+unzulässige Schalter meldet argparse mit Exit 2.
+
+## Ablauf, Wirkung und Risiko
+
+1. Beide alten Aufgaben nach `%LOCALAPPDATA%/ks-bau/cockpit_umstellung/sicherung/<Name>.xml`
+   sichern und zurücklesen (UTF-16 mit BOM). Vorhandene Sicherungen bleiben erhalten.
+2. Beide deaktivieren. Solange irgendwo `cockpit_takt_start.py`,
+   `cockpit_erzeuger.py` oder `cockpit_quellen.py` läuft, warten. Je Prozess alle
+   **10 Sekunden** Name, PID und Laufzeit ausgeben (Plan E16 C2); keine Stoppuhr,
+   kein Prozess-Abschuss. Strg+C löst den Rückweg aus.
+3. Die deaktivierten Definitionen über `ks_ort_abgleich.ort_ersetzen()` auf die
+   Kopie richten, UTF-16-Dateien einspielen und zurücklesen. Nur Argument und
+   Arbeitsordner dürfen wechseln, Konto, Programm, Takt und alle anderen Felder
+   bleiben gleich. XML wird nicht mit einer zweiten Umbau-Implementierung erzeugt.
+4. Beide aktivieren und je einmal starten. Prozess-Befehlszeile aus der Kopie
+   und Aufgaben-Ergebnis `exit=0` ausgeben. Beim erneuten Aufruf unverändert
+   umgestellter Aufgaben nur den Laufbeleg wiederholen, keine Definition oder
+   Sicherung erneut schreiben.
+
+Das Risiko ist die zeitweise deaktivierte Planung. Bei Ausnahme oder Strg+C
+werden nach bereits erfolgtem Umschreiben beide Definitionen aus dem Stand vor
+**diesem Aufruf** wieder eingespielt und aktiviert. Diese Aufruf-Snapshots sind
+von der dauerhaften alten Sicherung getrennt; auch ein fehlgeschlagener Rückweg
+stellt den unmittelbar vorherigen Stand wieder her. Ein Fehler während der
+Wiederherstellung bleibt ein lauter Abbruch, keine Erfolgsmeldung.
+Aufrufe nie gleichzeitig ausführen. Prozesse starten verborgen über
+`start_hilfe.verborgen_kwargs()`; keine Änderung von Benutzer-Umgebungsvariablen.
+
+## Rückweg
+
+```powershell
+python "$env:KS_SYSTEM_ORT\Bau_System.fremd\ks-bau\_haupt\scripts\cockpit_umstellen.py" --zurueck
+```
+
+Deaktivieren, laufende Prozesse abwarten, beide alten Sicherungen einspielen,
+aktivieren. Keine Sicherung wird dabei überschrieben. Das Skript gibt je Aufgabe
+zusätzlich den von `ks_ort_abgleich.rueckweg_aufgabe()` erzeugten
+`schtasks /create /tn <Name> /xml <Sicherung> /f`-Notweg aus.
+Der Rückweg gilt nur, solange der alte Produkt-Ort noch existiert.
+
+## Quellen-Vertrag
+
+`cockpit_quellen.main()` überschreibt geerbtes `GH_REPO` mit
+`welle_merge.TICKET_REPO` und setzt `KS_PAPIER_ROOT` nur im eigenen Prozess
+(gesetzter Wert gilt, sonst Hauptordner). Nur die beiden Papier-Quellen prüfen
+beide Teilordner laut mit Pfad; auch direkte Aufrufe von `wiedervorlagen()`
+ermitteln den Ort. Der Park-Leser bekommt `--root <Papier-Ort> --github`.
+`tests_ci` fragt ausdrücklich `Hans-Henschel/ks-bau`, Workflow
+`ks-bau-pruefung.yml`. Graph liest Hauptordner, Arbeitsordner-Dach und die
+Unterordner des ks-bau-Fremdprojekts aus `systemorte()`. Die Routinen-Karte folgt
+`worker_tafel.werkstatt_wurzel()` statt dem Ort des Codes.
+
+Aufrufer: `chef_lage.py` und `cockpit_erzeuger.py` starten Quellen über deren
+CLI und bekommen die Bindung mit; Änderungsbedarf dort **leer**.
+`worker_runner.py` ruft `mutation_trend()` direkt auf, nicht `main()`;
+Änderungsbedarf für E16 **leer**, diese pausierte Routine ist im geprüften Plan
+geparkt. Kein stiller Zusatzumbau.
+
+## Prüfung und Grenzen
+
+```text
+python -m pytest -q -p no:cacheprovider tests/test_cockpit_umstellen.py tests/test_routinen_karte.py tests/test_cockpit_quellen.py
+python -m pytest -q -p no:cacheprovider tests/test_ks_ort_abgleich.py tests/test_chef_lage.py
+```
+
+Nachgebildeter Aufgabenplaner, Prozessliste, Uhr und Git; keine echten Aufgaben,
+kein echter Takt, kein echter GitHub-Aufruf. Die Tests fangen falsches Repo,
+falschen Papier-Ort, stille Leere, Reihenfolge, Sicherungsverlust und deaktivierte
+Aufgaben nach Abbruch. Nicht belegt sind echter Aufgabenplaner, Trockenlauf mit
+echten Daten, Live-Prozesspfade und die sichtbare E13-Seite; das sind E16 B bis D,
+nicht Teil dieses Code-Baus.
