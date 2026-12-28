@@ -770,6 +770,10 @@ def _graph_checkpoint_je_test():
     Test und stellt nach dessen Patch-Rueckbau den produktiven Wert wieder her.
     Wer den Graphen erst im Testkoerper oder als eigene Kopie laedt, setzt
     seinen Speicher selbst.
+    Grenze: Bleibt eine offene Verbindung ueber das Testende hinaus
+    referenziert, haelt Windows ihren Ordner fest; geloescht wird er dann
+    fruehestens am Prozessende, sonst bleibt er unter _runtime/_pytest
+    liegen. Die Trennung beruehrt das nicht: Jeder Test hat seinen Ordner.
     """
     gp = sys.modules.get("graph_prototype_w_graph2")
     if (gp is None or gp.CHECKPOINT_DB_VORGABE != gp._wurzeln.runtime_pfad(
