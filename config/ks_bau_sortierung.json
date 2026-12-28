@@ -320,6 +320,8 @@
     {"pfad": "docs/worker/routinen_ausserhalb.json", "seite": "papier", "grund": "Liste der Windows-Routinen ausserhalb von Orca auf Hans' Rechner."},
     {"pfad": "docs/worker/runner.md", "seite": "papier", "grund": "Betriebsauftrag fuer Hans' Pruef-PC und Warteschlange."},
     {"pfad": "docs/worker/schlange.md", "seite": "papier", "grund": "Auftrag der Schlangen-Betriebsroutine dieser Instanz."},
+    {"pfad": "docs/worker/spielwissen.md", "seite": "papier", "grund": "Ticket #5820: Auftrag der Spielwissen-Betriebsroutine dieser Instanz."},
+    {"pfad": "docs/worker/spielwissen_quellen.json", "seite": "papier", "grund": "Ticket #5820: Quellen-Zuordnung der Spiele-Wissens-Sammlung dieser Instanz."},
     {"pfad": "docs/worker/systemzustand.md", "seite": "papier", "grund": "Betriebsauftrag fuer den Zustand von Hans' Rechner."},
     {"pfad": "docs/worker/systemzustand.task.xml", "seite": "papier", "grund": "Aufgaben-Vorlage fuer Hans' Systemzustands-Zeitplan."},
     {"pfad": "docs/worker/vorschlaege.md", "seite": "papier", "grund": "Auftrag der Vorschlags-Betriebsroutine dieser Instanz."},
