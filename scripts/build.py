@@ -1601,6 +1601,7 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
     if str(_HERE) not in sys.path:
         sys.path.insert(0, str(_HERE))
     import eskalation                                          # noqa: PLC0415
+    import model_registry                                      # noqa: PLC0415
     import pruefer_rotation                                    # noqa: PLC0415
 
     karte = _bau_karte(melder=melder)
@@ -1614,14 +1615,18 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
                     if _hat_bau_freigabe(karte.get((k.get("cli"), k.get("model")), {}))]
         if ausschluss is not None:
             art, a_cli, a_modell = ausschluss
-            a_basis = karte.get((a_cli, a_modell), {}).get("basismodell")
+            # #5420: beide Seiten ueber den Startnamen, sonst kaeme Neon unter einem
+            # anderen Platz-Namen zurueck.
+            a_start: str = model_registry.startname(a_modell)
+            a_basis = karte.get((a_cli, a_start), {}).get("basismodell")
             if art == AUSSCHLUSS_ART_MODELL and a_basis is not None:
                 rest = [k for k in geeignet
                         if karte.get((k.get("cli"), k.get("model")), {}).get("basismodell") != a_basis]
                 umfang = "Basismodell %s" % a_basis
             else:
                 rest = [k for k in geeignet
-                        if (k.get("cli"), k.get("model")) != (a_cli, a_modell)]
+                        if (k.get("cli"), model_registry.startname(k.get("model")))
+                        != (a_cli, a_start)]
                 umfang = ("nur dieser Abrufname" if art == AUSSCHLUSS_ART_KONTO
                           else "Basismodell der Karte unbekannt, nur dieser Abrufname")
             melder("[build:modellwahl] Ausschluss Art=%s %s / %s (%s): %d Kandidat(en) fallen weg"
@@ -1638,8 +1643,10 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
                        % (len(geeignet) - len(rest), ", ".join(sorted(leere_konten))))
             geeignet = rest
         if benutzt:
+            benutzt_start: set[tuple[str, str]] = {(c, model_registry.startname(m)) for c, m in benutzt}
             rest = [k for k in geeignet
-                    if (k.get("cli"), k.get("model")) not in benutzt]
+                    if (k.get("cli"), model_registry.startname(k.get("model")))
+                    not in benutzt_start]
             if len(rest) != len(geeignet):
                 melder("[build:modellwahl] %d Kandidat(en) fallen weg: Paar in diesem "
                        "Aufruf bereits gebaut" % (len(geeignet) - len(rest)))
@@ -1666,7 +1673,11 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
         return paar, [paar]                                            # als neuen 'zuletzt'-Stand vermerken
 
     ergebnis, _reserviert = pruefer_rotation.zieh("bauer", waehle_fn, melder=melder)
-    return ergebnis
+    if ergebnis is None:
+        return None
+    # #5420: Startname erst NACH `zieh` — der Vermerk "bauer" behaelt den Platz.
+    cli, model = ergebnis
+    return cli, model_registry.startname(model)
 
 
 def cmd_build(args):
@@ -1814,6 +1825,17 @@ def _bau_vorlauf(args):
             "Nichts gebaut.\n"
             % args.cli)
         return EX_UNFAEHIG, None, None
+
+    # #5420: Startname VOR Namens- und Freigabe-Pruefung, damit Lauf, Bericht und
+    # Quittung dasselbe Modell nennen.
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    import model_registry                                      # noqa: PLC0415
+    start: str = model_registry.startname(args.model)
+    if start != args.model:
+        sys.stderr.write("[build] HINWEIS: %s startet als %s — %s\n"
+                         % (args.model, start, model_registry.startgrund(args.model)))
+        args.model = start
 
     # --- LEERES/FEHLENDES --out-dir ZUERST ABLEHNEN ---
     # Vor der Hauptordner-Pruefung und vor dem (teuren) Modell-Aufruf: ein leeres

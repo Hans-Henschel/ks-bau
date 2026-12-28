@@ -84,6 +84,8 @@ def lade_liste(pfad):
         if k not in g:
             raise ListenFehler("Liste: gemeinsam.%s fehlt" % k)
     nrn = set()
+    modelle = set()
+    gm = lade_gm()
     for p in cfg.get("paare") or []:
         for k in _PAAR_FELDER:
             if k not in p:
@@ -95,6 +97,12 @@ def lade_liste(pfad):
         nrn.add(p["nr"])
         if p["gruppe"] == "lokal" and p.get("server") not in (cfg.get("lokal") or {}).get("server", {}):
             raise ListenFehler("Liste: lokales Paar %s ohne bekannten Server" % p["nr"])
+        # #5420: Paar unter dem Startnamen (Protokoll-Datei und Zustand nennen, was lief).
+        p["modell"], p["effort"] = gm.startangabe(p["modell"], p["effort"])
+        if p["modell"] in modelle:
+            raise ListenFehler("Liste: Paar %s: Modell %s doppelt (unter dem Startnamen; "
+                               "beide schrieben dieselbe Protokoll-Datei)" % (p["nr"], p["modell"]))
+        modelle.add(p["modell"])
     if not nrn:
         raise ListenFehler("Liste ohne Paare")
     return cfg
