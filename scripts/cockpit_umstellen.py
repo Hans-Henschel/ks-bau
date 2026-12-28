@@ -77,7 +77,7 @@ def aufgabe_startzeit(name):
 def aufgabe_ergebnis(name, nach):
     d = _aufgabe_info(name)
     return (None if d["start"] <= nach or d["laeuft"]
-            or d["exit"] in (267009, 267011) else d["exit"])
+            or (d["exit"] & 0xFFFFFFFF) in (267009, 267011, 0x800710E0) else d["exit"])
 
 
 def _norm(text):
@@ -173,7 +173,8 @@ def _vorpruefung(kopie):
     if not ort or not Path(ort).is_dir():
         raise ValueError("KS_SYSTEM_ORT fehlt oder ist kein Ordner")
     haupt = Path(wurzeln.systemorte().hauptordner)
-    papier = Path(os.environ["KS_PAPIER_ROOT"]) if "KS_PAPIER_ROOT" in os.environ else haupt
+    from cockpit_quellen import papier_ort
+    papier = papier_ort()
     for p in (haupt, papier / "docs/vorhaben", papier / "docs/worker"):
         if not p.is_dir():
             raise ValueError(f"Papier-/System-Ort fehlt: {p}")
@@ -186,10 +187,34 @@ def _vorpruefung(kopie):
     return haupt
 
 
-def _starten(kopie):
+def _quellenstand():
+    from cockpit_erzeuger import ausgabeort
+    ordner = ausgabeort() / 'assets/daten'
+    # index.json ist das Sammler-Verzeichnis (quellen/sammler_lauf_um), keine Huelle.
+    pfade = sorted(p for p in ordner.glob('*.json') if p.name != 'index.json')
+    return {p.stem: json.loads(p.read_text(encoding='utf-8'))['zustand'] for p in pfade}
+
+
+def _quellen_vergleichen(vorher):
+    nachher = _quellenstand()
+    verloren = [n for n, z in vorher.items() if z == 'ok' and nachher.get(n) != 'ok']
+    if verloren:
+        raise ValueError('Quellen nach Umstellung ausgefallen: ' + ', '.join(verloren))
+    print(f"Quellen ok: {sum(z == 'ok' for z in nachher.values())}", flush=True)
+
+
+def _starten(kopie, quellen):
     for name in NAMEN:
         vorher = aufgabe_startzeit(name)
-        schtasks(["/run", "/tn", name])
+        # Aktivieren kann bereits einen planmaessigen Lauf ausloesen. Erst dessen
+        # Ende abwarten; ein NEUER Lauf nach vorher gilt auch ohne eigenes /run.
+        info = _aufgabe_info(name)
+        while info['laeuft']:
+            print(f'{name}: Warten: Aufgabe laeuft bereits', flush=True)
+            warten(SUCHABSTAND)
+            info = _aufgabe_info(name)
+        if info['start'] <= vorher:
+            schtasks(["/run", "/tn", name])
         gesehen = False
         letzte_meldung = None  # Auch einen noch ausstehenden Start sofort zeigen.
         while True:
@@ -207,13 +232,13 @@ def _starten(kopie):
                 gesehen = True
             code = aufgabe_ergebnis(name, vorher)
             if code is not None:
-                if code != 0:
+                if code != 0 and not name.endswith('tafel'):
                     raise ValueError(f"{name}: exit={code}")
                 if not gesehen:
                     if not _aus_kopie(_lesen(name), kopie):
                         raise ValueError(f"{name}: Aufgaben-Definition zeigt nicht auf {kopie}")
                     print(f"{name}: Kein Prozess gesehen; Aufgaben-Definition aus {kopie}, "
-                          "neue Startzeit und exit=0 belegt", flush=True)
+                          f"neue Startzeit und exit={code} belegt", flush=True)
                 break
             jetzt = uhr()
             if letzte_meldung is None or jetzt - letzte_meldung >= MELDEABSTAND:
@@ -223,12 +248,19 @@ def _starten(kopie):
                       f"{'gesehen' if gesehen else 'noch nicht gesehen'}", flush=True)
                 letzte_meldung = jetzt
             warten(SUCHABSTAND)
-        print(f"{name}: {kopie}, exit=0", flush=True)
+        print(f"{name}: {kopie}, exit={code}", flush=True)
+        if code != 0:
+            print(f'{name}: Aussetzer einer Quelle; aus der Kopie gestartet, kein Rueckrollen.', flush=True)
+        if name == NAMEN[0]:
+            _quellen_vergleichen(quellen)
 
 
 def _rueckweg(name, basis, sicherung):
-    return abgleich.rueckweg_aufgabe(name, str(basis)).replace(
+    text = abgleich.rueckweg_aufgabe(name, str(basis)).replace(
         f'{basis}\\{abgleich.SICHERUNG_REL}\\{name}.xml', str(sicherung))
+    # Windows cmd interpretiert den bisherigen Klammertext als Teil des Befehls.
+    befehl, erklaerung = text.rsplit(' /f (', 1)
+    return befehl + ' /f\n(' + erklaerung
 
 
 def _rueckrollen(rollback, vorher, umgeschrieben, basis, sicherungen):
@@ -301,6 +333,11 @@ def main(argv=None):
         if args.pruefen:
             print(f"bereit: {kopie}")
             return 0
+        # Vor JEDEM Aktivieren merken: der Aufgabenplaner darf sofort einen
+        # eigenen Takt ausloesen, der sonst den gesunden Vorzustand ueberschreibt.
+        quellen = None if args.zurueck else _quellenstand()
+        if quellen == {}:
+            raise ValueError('Keine Quellen-Huellen vor der Umstellung vorhanden')
         schritt = 1
         if not args.zurueck:
             for n, text in vorher.items():
@@ -316,7 +353,7 @@ def main(argv=None):
             schritt = 4
             try:
                 _aktivieren()
-                _starten(kopie)
+                _starten(kopie, quellen)
             except (Exception, KeyboardInterrupt):
                 _rueckrollen({}, vorher, False, basis, sicherungen)
                 raise
@@ -350,7 +387,7 @@ def main(argv=None):
                 schritt = 4
                 _aktivieren()
                 if not args.zurueck:
-                    _starten(kopie)
+                    _starten(kopie, quellen)
                 print("Beide Aufgaben aktiv: " + ", ".join(NAMEN))
                 if args.zurueck:
                     for n in NAMEN:

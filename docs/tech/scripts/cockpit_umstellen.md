@@ -19,7 +19,8 @@ Die Kopie folgt `__file__`, nicht dem Arbeitsordner. Sie muss auf `main` stehen,
 sauber sein und denselben Stand wie die lokal bekannte Referenz `origin/main`
 haben. Kein Fetch: Der Nachzug muss vorher abgeschlossen sein.
 `KS_SYSTEM_ORT` muss gesetzt und vorhanden sein. Hauptordner und Papier-Ort
-(`KS_PAPIER_ROOT`, sonst `wurzeln.systemorte().hauptordner`) müssen existieren,
+(nichtleeres `KS_PAPIER_ROOT`, sonst `wurzeln.systemorte().hauptordner`) müssen existieren,
+auch nur aus Leerzeichen bestehende Werte gelten als nicht gesetzt,
 einschließlich `docs/vorhaben` und `docs/worker`. Beide Aufgaben müssen lesbar
 sein. Die Definitionen werden mit `Export-ScheduledTask` über den UTF-8-PowerShell-Weg
 verlustfrei gelesen; U+FFFD im XML führt vor Änderungen zum Abbruch. Windows lässt
@@ -47,20 +48,33 @@ unzulässige Schalter meldet argparse mit Exit 2.
    Arbeitsordner dürfen wechseln, Konto, Programm, Takt und alle anderen Felder
    bleiben gleich. XML wird nicht mit einer zweiten Umbau-Implementierung erzeugt.
 4. Beide aktivieren. Vor jedem `/run` den letzten Startzeitpunkt
-   (`Get-ScheduledTaskInfo.LastRunTime.Ticks`) merken. Ein Ergebnis zählt erst,
+   (`Get-ScheduledTaskInfo.LastRunTime.Ticks`) merken und eine bereits laufende
+   Instanz abwarten. Ein neuer Lauf nach diesem Zeitpunkt zählt auch dann, wenn
+   ihn die Planung statt des Befehls gestartet hat. Ein Ergebnis zählt erst,
    wenn dieser Zeitpunkt neuer ist und die Aufgabe nicht mehr läuft; ein altes
    `LastTaskResult=0` ist kein Beleg. Die Planer-Zustände 267009 (läuft) und
-   267011 (noch nie gelaufen) bedeuten ebenfalls „noch nicht fertig“. Die Prozessliste alle **0,5 Sekunden**
+   267011 (noch nie gelaufen) sowie 0x800710E0 (Start wegen laufender Instanz
+   abgelehnt, auch als vorzeichenbehafteter Wert) bedeuten „noch kein Ergebnis“.
+   Die Prozessliste alle **0,5 Sekunden**
    durchsuchen (kurzer Suchabstand für die Start-Lücke); alle **10 Sekunden**
    den Wartestand melden (Auftrag E16), ohne Zeitgrenze. Ein ausbleibender Start
    wird ausdrücklich als „noch nicht neu gestartet“ gemeldet; Strg+C stellt den
    alten Stand wieder her. `--tafel` unterscheidet die beiden Takt-Prozesse;
    ein Prozess dieser Aufgabe aus einem anderen Ordner führt zum Abbruch.
    Gesehene Prozess-Befehlszeile aus der Kopie und neues Aufgaben-Ergebnis
-   `exit=0` ausgeben. Endet der neue Lauf vor dem ersten Prozess-Treffer,
+   ausgeben. Beim Takt ist Exit ungleich 0 ein Abbruch. Bei der Tafel belegt
+   auch Exit ungleich 0 den Start aus der Kopie: der Quellen-Aussetzer wird
+   ausdrücklich gemeldet, ohne deshalb zurückzurollen.
+   Endet der neue Lauf vor dem ersten Prozess-Treffer,
    stattdessen die Aufgaben-Definition zurücklesen und ihren Kopie-Pfad prüfen:
    ausdrücklich „Kein Prozess gesehen“, Aufgaben-Definition, neue Startzeit und
-   `exit=0` ausgeben, keinen beobachteten Prozess behaupten. Beim erneuten Aufruf
+   das echte Exit-Ergebnis ausgeben, keinen beobachteten Prozess behaupten.
+   Vor dem Aktivieren die Hüllen unter `cockpit_erzeuger.ausgabeort()/assets/daten/*.json`
+   lesen (`index.json` ist nur das Verzeichnis, keine Quelle), nach dem Takt
+   erneut vergleichen: war eine Quelle vorher `ok` und ist
+   sie jetzt nicht mehr `ok` oder fehlt, Abbruch mit Quellnamen und Rückrollen.
+   Sonst die Zahl der Quellen `ok` ausgeben. Fehlende Hüllen vorab sind ein Fehler.
+   Beim erneuten Aufruf
    unverändert umgestellter Aufgaben zuerst aktivieren, dann den Laufbeleg
    wiederholen, keine Definition oder Sicherung erneut schreiben.
 
@@ -93,19 +107,31 @@ keine Git-, System-Ort- oder Papier-Prüfung. Keine Sicherung wird dabei übersc
 Das Skript gibt je Aufgabe
 zusätzlich den von `ks_ort_abgleich.rueckweg_aufgabe()` erzeugten
 `schtasks /create /tn <Name> /xml <Sicherung> /f`-Notweg aus.
+Der Erklärtext steht in einer eigenen Zeile, damit der Befehl komplett kopierbar ist.
 Der Rückweg gilt nur, solange der alte Produkt-Ort noch existiert.
 
 ## Quellen-Vertrag
 
 `cockpit_quellen.main()` überschreibt geerbtes `GH_REPO` mit
-`welle_merge.TICKET_REPO` und setzt `KS_PAPIER_ROOT` nur im eigenen Prozess
-(gesetzter Wert gilt, sonst Hauptordner). Nur die beiden Papier-Quellen prüfen
-beide Teilordner des tatsächlich gelesenen Ortes laut mit Pfad:
-`wiedervorlagen()` prüft den Papier-Ort, `routinen()` die
-`worker_tafel.werkstatt_wurzel()`. Auch direkte Aufrufe von `wiedervorlagen()`
+`welle_merge.TICKET_REPO`. Papier wird erst beim jeweiligen Leser aufgelöst,
+nicht pauschal bei jedem Quellenstart; ein kaputter Papier-Ort legt andere
+Quellen nicht still und wird als normale Fehlerausgabe ohne Traceback gemeldet.
+`wiedervorlagen()` prüft `docs/vorhaben` und `docs/worker` am Papier-Ort;
+`routinen()` braucht nur `docs/worker` an der `worker_tafel.werkstatt_wurzel()`. Auch direkte Aufrufe von `wiedervorlagen()`
 ermitteln den Ort. Der Park-Leser bekommt `--root <Papier-Ort> --github`.
 `tests_ci` fragt ausdrücklich `Hans-Henschel/ks-bau`, Workflow
-`ks-bau-pruefung.yml`. Graph liest Hauptordner, Arbeitsordner-Dach und die
+`ks-bau-pruefung.yml`: 100 Läufe holen (Auftrag: 62/100 am 2026-12-28
+übersprungen), übersprungene entfernen, dann die jüngsten `TEST_LIMIT=10` nehmen.
+Kein verbleibender Lauf ist ein Fehler statt Leere. `zaehlung.skipped` bleibt
+für Schema und Seite vorhanden, in der Auswahl ist es 0. Die drei CI-Links
+zeigen auf denselben ks-bau-Ablauf, `ks-mutation-trend.yml` bleibt unverändert.
+`pruefen_e15.Probe.direkt()` nutzt dieselben Befehls-/Ortsfunktionen.
+Prüf-Runden zählen die Bücher beider Projekte (Hauptordner und
+`Bau_System.fremd/ks-bau/_haupt`); fehlt eines, zählt das andere, fehlen beide,
+ist der Zahlenblock fehlerhaft. Gleichnamige Pläne verschiedener Projekte werden
+nicht zu einer Freigabekette verbunden. Andere Aufrufer von `pruef_runden.py`
+bleiben ohne explizite Projektliste beim bisherigen Buch des Arbeitsordners.
+Graph liest Hauptordner, Arbeitsordner-Dach und die
 Unterordner des ks-bau-Fremdprojekts aus `systemorte()`. Die Routinen-Karte folgt
 `worker_tafel.werkstatt_wurzel()` statt dem Ort des Codes.
 
