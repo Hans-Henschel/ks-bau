@@ -138,7 +138,8 @@ repos:
       # PRE_COMMIT_FROM_REF und PRE_COMMIT_TO_REF setzen, dann `python -X utf8 scripts/vortest_hook.py bestand`.
       # Gemessen in kalter-stern (22 markierte Tests): Hook 22,06 s, ganze Reihe 52,85 s; Lauf 51706816060,
       # eigener Runner bei 58 % Last. ks-bau (11 Tests, 2026-12-28 lokal): Hook 16,8 s mit Start, davon
-      # pytest 9,6 s. ks-bau auf GitHub-Rechnern (Lauf 52275774747): Pruefschritte 8,2 und 14,7 s. Grenze 60 s; ein
+      # pytest 9,6 s. ks-bau auf GitHub-Rechnern (Lauf 52275774747): Pruefschritte 8,2 und 14,7 s.
+      # Mit vortest-bestand, Lauf 52280041075: Pruefschritte 21,11 s, davon bestand 10,89 s. Grenze 60 s; ein
       # neuer Bestands-Test muss das einhalten.
       # Ein Prozess; bau_auswahl liest nur Listen und Dateinamen, keine Testinhalte.
       # Gesamtreihe ohne Ausloeser <= 60 s; gemessen in kalter-stern: Basis 21,79 s inkl. Integritaet 0,94 s
@@ -168,6 +169,15 @@ repos:
         name: Integritaet (integrity_check.py --check)
         language: system
         entry: python -X utf8 scripts/vortest_hook.py integritaet
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
+      # #5809: derselbe Abgleich wie im Job ks-gate (dort erst im Pruefzweig). Wert | Quelle | Folge: rund 2 s lokal |
+      # Messung 2026-12-28 | weit unter der Aufnahme-Grenze (Summe <= 60 s).
+      - id: vortest-sperren
+        name: Sperren-Abgleich (scripts/sperren_abgleich.py)
+        language: system
+        entry: python -X utf8 scripts/vortest_hook.py sperren
         pass_filenames: false
         always_run: true
         stages: [manual]
