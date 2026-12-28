@@ -23,7 +23,7 @@ REPO = Path(__file__).resolve().parents[1]
 VERZEICHNIS = 'scripts/sperren_verzeichnis.json'
 INPUTS = {VERZEICHNIS, '.claude/settings.json', '.mergify.yml', 'opencode.json',
           'scripts/hooks/deny_policy.json', 'scripts/einordnung_regeln.json',
-          '.github/workflows/ks-bau-pruefung.yml', '.github/workflows/ks-vortest.yml'}
+          '.github/workflows/ks-bau-pruefung.yml'}
 spec = importlib.util.spec_from_file_location('sperren_abgleich_test', REPO / 'scripts/sperren_abgleich.py')
 abgleich = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(abgleich)
