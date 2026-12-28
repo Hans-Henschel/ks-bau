@@ -180,13 +180,13 @@ def warnung_text(stdout):
 def test_b1_geschlossen_ohne_sitzung_sperre(welt):
     welt.ziel("CLOSED", ordner=False)
     rc, out, err = welt.hook(GH_UEBERGABE)
-    assert rc == 2
-    assert out == ""
-    assert "geschlossen, keine Sitzung" in err
-    assert "2678" in err
-    # Schaden und Ausweg stehen in der Meldung.
-    assert "zugestellt" in err
-    assert "wieder oeffnen" in err or "wieder öffnen" in err
+    # W13-B2 H16: geschlossene Ziele melden statt sperren, Schaden/Ausweg bleiben.
+    assert rc == 0
+    text = warnung_text(out)
+    assert "geschlossen, keine Sitzung" in text
+    assert "2678" in text and "Kommentar geht raus" in text
+    assert "zugestellt" in text
+    assert "wieder oeffnen" in text or "wieder öffnen" in text
     assert welt.sendeaufrufe() == []
 
 
@@ -283,8 +283,9 @@ def test_ue_schreibung_wird_erkannt(welt):
     # Wächter, der nur den Umlaut erkennt, liesse genau diese Übergaben still durch.
     welt.ziel("CLOSED")
     rc, out, err = welt.hook('gh issue comment 2678 --body "Uebergabe von ticket-867 an ticket-2678: x"')
-    assert rc == 2
-    assert "geschlossen, keine Sitzung" in err
+    # W13-B2 H16: ASCII-Anfang bleibt erkannt, nun nur Warnung.
+    assert rc == 0
+    assert "geschlossen, keine Sitzung" in warnung_text(out)
     assert welt.sendeaufrufe() == []
 
 
@@ -299,16 +300,18 @@ def test_body_file_vorhanden_text_gelesen_sperre(welt):
     welt.ziel("CLOSED")
     (welt.arbeit / "vorhanden.md").write_text(UEBERGABE + "\nmehr", encoding="utf-8")
     rc, out, err = welt.hook("gh issue comment 2678 --body-file vorhanden.md")
-    assert rc == 2
-    assert "geschlossen, keine Sitzung" in err
+    # W13-B2 H16: lesbare Datei bleibt erkannt, nun nur Warnung.
+    assert rc == 0
+    assert "geschlossen, keine Sitzung" in warnung_text(out)
     assert welt.sendeaufrufe() == []
 
 
 def test_stdin_heredoc_body_file_minus(welt):
     welt.ziel("CLOSED")
     rc, out, err = welt.hook("gh issue comment 2678 --body-file - <<'EOF'\n" + UEBERGABE + "\nEOF\n")
-    assert rc == 2
-    assert "geschlossen, keine Sitzung" in err
+    # W13-B2 H16: lesbarer Heredoc bleibt erkannt, nun nur Warnung.
+    assert rc == 0
+    assert "geschlossen, keine Sitzung" in warnung_text(out)
 
 
 def test_geschlossen_mit_sitzung_warnung(welt):
@@ -319,8 +322,9 @@ def test_geschlossen_mit_sitzung_warnung(welt):
 
 
 @pytest.mark.parametrize("state,ordner,sitzung,rc_erwartet", [
-    ("CLOSED", False, False, 2),
-    ("CLOSED", True, False, 2),
+    # W13-B2 H16: kein Zielzustand sperrt mehr, keine Ausnahme fuer geschlossen.
+    ("CLOSED", False, False, 0),
+    ("CLOSED", True, False, 0),
     ("CLOSED", True, True, 0),
     ("OPEN", False, False, 0),
     ("OPEN", True, True, 0),
@@ -386,9 +390,10 @@ def test_kommentare_mit_unlesbar_form_b_liefert_text(welt):
 # T11c | Plan W11.4 Testliste „T11c“ | der Wächter behandelt den Form-B-Text wie jeden lesbaren Übergabe-Text (Ziel ohne Sitzung: Sperre statt Warnung „Text nicht lesbar“, so wie `test_body_file_vorhanden_text_gelesen_sperre :297`);
 def test_b8_form_b_text_lesbar_totes_ziel_sperre_wie_lesbarer_text(welt):
     welt.ziel('CLOSED', ordner=False)
-    rc, _out, err = welt.hook(HEREDOC_UND_DATEI)
-    assert rc == 2
-    assert 'geschlossen, keine Sitzung' in err
+    rc, out, err = welt.hook(HEREDOC_UND_DATEI)
+    # W13-B2 H16: lesbarer Form-B-Text bleibt erkennbar, nun mit Warnung.
+    assert rc == 0
+    assert 'geschlossen, keine Sitzung' in warnung_text(out)
     assert welt.sendeaufrufe() == []
 
 
@@ -455,9 +460,10 @@ def test_w114_t40_waechter_mkdir_cd_liest_text(welt):
     rc, _out, err = uebergabe_waechter.pruefe_befehl(
         befehl, str(welt.arbeit), start=time.monotonic())
     assert gesehen == [UEBERGABE]
-    assert rc == 2
-    assert 'geschlossen, keine Sitzung' in _out
-    assert err == ''
+    # W13-B2 H16: pruefe_befehl behaelt seine Tupel-API, nur noch Warntext.
+    assert rc == 0
+    assert _out == ''
+    assert 'geschlossen, keine Sitzung' in err
     assert welt.sendeaufrufe() == []
 
 
@@ -533,6 +539,28 @@ def test_sh_python_fehlt_liefert_warnung(welt):
     rc, out, err = _sh_mit_pfad(welt, str(leer))
     assert rc == 0, err
     assert "Pruefung nicht gestartet" in warnung_text(out)
+
+
+def test_huelle_ohne_python_datei_warnt_und_laesst_durch(tmp_path):
+    # W13-B2 HF27: echte kopierte Huelle; fehlende .py erzeugt bislang Exit 2.
+    huelle = tmp_path / HOOK.name
+    shutil.copyfile(HOOK, huelle)
+    p = subprocess.run([SH, str(huelle)], input=b"{}", capture_output=True, timeout=TEST_TIMEOUT, **verborgen_kwargs())
+    assert p.returncode == 0
+    assert "Pruefung nicht gestartet" in warnung_text(p.stdout)
+
+
+@pytest.mark.parametrize("code", [1, 2, 7, 127, 255])
+def test_huelle_macht_aus_exit_2_eine_warnung(tmp_path, code):
+    # V1: mehrere Prozessfaelle sind noetig, um die echte Shell-Exit-Grenze zu pruefen.
+    # W13-B2 HF27/F-g: Fehler-stdout darf nicht als zweite Entscheidung durchrutschen.
+    huelle = tmp_path / HOOK.name
+    shutil.copyfile(HOOK, huelle)
+    (tmp_path / "uebergabe_waechter.py").write_text(
+        'import sys\nprint(\'{"decision":"block"}\')\nsys.exit(%d)\n' % code, encoding="utf-8")
+    p = subprocess.run([SH, str(huelle)], input=b"{}", capture_output=True, timeout=TEST_TIMEOUT, **verborgen_kwargs())
+    assert p.returncode == 0
+    assert "Pruefung nicht gestartet" in warnung_text(p.stdout)
 
 
 def test_frist_naht_wirkt_auf_den_hook(welt):

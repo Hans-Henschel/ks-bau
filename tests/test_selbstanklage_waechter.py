@@ -18,6 +18,8 @@ pytestmark = pytest.mark.schwer(
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKRIPT = os.path.join(ROOT, "scripts", "hooks", "selbstanklage_waechter.py")
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from start_hilfe import verborgen_kwargs  # noqa: E402
 
 
 def lauf(eingabe, tmp_path, roh=False, still="0"):
@@ -35,8 +37,10 @@ def lauf(eingabe, tmp_path, roh=False, still="0"):
 def block(p):
     assert p.returncode == 0
     daten = json.loads(p.stdout)
-    assert daten["decision"] == "block"
-    assert daten["reason"].startswith("Selbstanklage erkannt.")
+    # W13-B2 H17: alle bisherigen Muster bleiben aktiv, aber nur als Hinweis.
+    assert set(daten) == {"systemMessage"}
+    assert daten["systemMessage"].startswith("Selbstanklage erkannt.")
+    assert daten["systemMessage"] in p.stderr
     return daten
 
 
@@ -138,12 +142,11 @@ def test_nachreden_blockt(text, tmp_path):
     assert p.returncode == 0
     assert p.stdout, "fehlende Nachreden-Erinnerung, stderr=%r" % p.stderr
     daten = json.loads(p.stdout)
-    assert daten == {"decision": "block", "reason":
-                    "Zustimmung oder Selbstkritik am Antwortanfang ohne Beleg. Erst prüfen: "
-                    "Was spricht gegen Hans' Aussage? Nenne einen Beleg (Fundstelle, Messwert) "
-                    "oder widersprich. Trägt die Zustimmung, genügt der Beleg in einem Satz "
-                    "statt der Zustimmungsformel. Begann die Antwort mit einer Marke, beginne "
-                    "wieder mit ihr."}
+    # W13-B2 H18 R5: Bildschirm-Hinweis fuer Hans, Kernwoerter statt Modellbefehle/ganzer Saetze.
+    assert set(daten) == {"systemMessage"}
+    assert "ohne Beleg" in daten["systemMessage"]
+    assert "Zustimmung" in daten["systemMessage"] and "Widerspruch" in daten["systemMessage"]
+    assert daten["systemMessage"] in p.stderr
     assert "art=nachreden" in (tmp_path / "log" / "waechter.log").read_text(encoding="utf-8")
 
 
@@ -241,13 +244,16 @@ def test_huelle_reicht_stderr_und_stdout_durch(tmp_path):
                KS_SELBSTANKLAGE_LOG=str(tmp_path / "log" / "waechter.log"))
     kaputt = subprocess.run([bash, huelle], input="{kaputt", capture_output=True, text=True,
                             encoding="utf-8", errors="replace", env=env, timeout=30, cwd=str(tmp_path))
-    assert kaputt.returncode == 0 and kaputt.stdout == ""
-    assert kaputt.stderr.count(chr(10)) == 1 and "selbstanklage_waechter:" in kaputt.stderr
+    # W13-B2 HF29/HF30: kaputte Eingabe ist laut auf beiden Kanaelen.
+    assert kaputt.returncode == 0
+    assert set(json.loads(kaputt.stdout)) == {"systemMessage"}
+    assert kaputt.stderr.count(chr(10)) == 1 and "Prüfung nicht gelaufen" in kaputt.stderr
     treffer = subprocess.run([bash, huelle], input=json.dumps(msg("Das war mein Fehler.")),
                              capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
                              timeout=30, cwd=str(tmp_path))
     assert treffer.returncode == 0
-    assert json.loads(treffer.stdout)["decision"] == "block"
+    # W13-B2 H17: Huelle reicht den Hinweis unveraendert durch.
+    assert set(json.loads(treffer.stdout)) == {"systemMessage"}
 
 
 def test_nachgestelltes_nicht_nur_ist_keine_verneinung(tmp_path):
@@ -263,24 +269,123 @@ def test_schleifenschutz(tmp_path):
 
 def test_kaputtes_json_fail_open(tmp_path):
     p = lauf("{kaputt", tmp_path, roh=True)
-    kein_block(p)
+    # W13-B2 HF29: Fehler melden, nie blockieren; ein JSON plus stderr-Zeile.
+    assert p.returncode == 0 and set(json.loads(p.stdout)) == {"systemMessage"}
     assert p.stderr.count("\n") == 1
 
 
 def test_leere_eingabe_fail_open(tmp_path):
-    kein_block(lauf("", tmp_path, roh=True))
+    # W13-B2 HF29: auch leere Eingabe meldet den ausgefallenen Prueflauf.
+    p = lauf("", tmp_path, roh=True)
+    assert p.returncode == 0 and set(json.loads(p.stdout)) == {"systemMessage"}
 
 
 def test_feld_fehlt_und_transkript_nicht_lesbar(tmp_path):
     p = lauf({"hook_event_name": "Stop", "transcript_path": str(tmp_path / "gibt_es_nicht.jsonl")}, tmp_path)
-    kein_block(p)
+    # W13-B2 HF29: Transkriptfehler wird nicht mehr still durchgelassen.
+    assert p.returncode == 0 and set(json.loads(p.stdout)) == {"systemMessage"}
     assert p.stderr.count("\n") == 1
 
 
 def test_feld_und_transkript_fehlen(tmp_path):
     p = lauf({"hook_event_name": "Stop"}, tmp_path)
-    kein_block(p)
+    # W13-B2 HF29: fehlende Textquelle meldet den ungeprueften Zug.
+    assert p.returncode == 0 and set(json.loads(p.stdout)) == {"systemMessage"}
     assert p.stderr.count("\n") == 1
+
+
+@pytest.mark.parametrize("text", ["Mein Fehler.", "Du hast recht, die Zahl war falsch."])
+def test_treffer_meldet_ohne_anzuhalten(tmp_path, text):
+    # W13-B2 H17/H18: kein decision/additionalContext, sonst laeuft Stop erneut.
+    p = lauf(msg(text), tmp_path)
+    assert p.returncode == 0
+    daten = json.loads(p.stdout)
+    assert set(daten) == {"systemMessage"}
+    assert p.stderr.strip() == daten["systemMessage"]
+    assert "beginne wieder" not in daten["systemMessage"]
+    # W13-B2 H17/H18 R5: keine Modellbefehle, hoechstens zwei Feststellungs-Saetze.
+    hinweis = daten["systemMessage"]
+    assert len([satz for satz in hinweis.split(".") if satz.strip()]) <= 2
+    if text == "Mein Fehler.":
+        assert "Selbstanklage erkannt" in hinweis
+        assert all(wort in hinweis for wort in ("Dreisatz", "passiert", "Regel", "Werkzeug", "ändert"))
+    else:
+        assert "ohne Beleg" in hinweis
+        assert "Zustimmung" in hinweis and "Widerspruch" in hinweis
+
+
+@pytest.mark.parametrize("eingabe", ["{kaputt", "[]", "{}", '{"transcript_path":"fehlt.jsonl"}', "transkript-leer", "ausnahme", "fehler-melder"])
+def test_ausfall_ist_laut_und_laesst_durch(tmp_path, eingabe, monkeypatch, capsysbinary):
+    # W13-B2 HF29: frueher nur stderr, fuer Claude damit unsichtbar.
+    if eingabe in ("ausnahme", "fehler-melder"):
+        import io
+        from scripts.hooks import selbstanklage_waechter as waechter
+
+        class Kaputt(Exception):
+            def __str__(self):
+                raise RuntimeError("auch str kaputt")
+
+        def wirft(*args):
+            raise Kaputt()
+
+        monkeypatch.setattr(waechter, "trifft", wirft)
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(msg("Text")).encode())))
+        if eingabe == "fehler-melder":
+            # Total-Guard: selbst kaputte Ausgabekanaele duerfen nicht entkommen.
+            class Kanal:
+                def write(self, text):
+                    raise OSError("Kanal kaputt")
+
+                @property
+                def buffer(self):
+                    return self
+            with monkeypatch.context() as m:
+                m.setattr(sys, "stdout", Kanal())
+                m.setattr(sys, "stderr", Kanal())
+                assert waechter.main() == 0
+            return
+        assert waechter.main() == 0
+        aus = capsysbinary.readouterr()
+        daten = json.loads(aus.out)
+        assert set(daten) == {"systemMessage"}
+        assert "Kaputt" in daten["systemMessage"]
+        assert aus.err.decode("utf-8").strip() == daten["systemMessage"]
+        return
+    if eingabe == "transkript-leer":
+        pfad = tmp_path / "leer.jsonl"
+        pfad.write_text("", encoding="utf-8")
+        eingabe = json.dumps({"transcript_path": str(pfad)})
+    p = lauf(eingabe, tmp_path, roh=True)
+    assert p.returncode == 0
+    daten = json.loads(p.stdout)
+    assert set(daten) == {"systemMessage"}
+    # W13-B2 H17/H18/HF29: lauter Ausfall ist Vertrag, kein wortgetreues Textpraefix.
+    assert "Selbstanklage" in daten["systemMessage"]
+    assert "nicht gelaufen" in daten["systemMessage"]
+    assert p.stderr.strip() == daten["systemMessage"]
+
+
+@pytest.mark.parametrize("inhalt", [None, "python-fehlt", "import fehlt_absichtlich\n", "import sys\nsys.exit(1)\n", "import sys\nsys.exit(2)\n", "import sys\nsys.exit(7)\n", "import sys\nsys.exit(127)\n", "import sys\nsys.exit(255)\n"])
+def test_huelle_ausfall_ist_laut_und_laesst_durch(tmp_path, inhalt):
+    # V1: echte Huelle mit fehlender/import-abstuerzender .py statt Funktionsattrappe (HF30).
+    from pathlib import Path
+    huelle = tmp_path / "scripts/hooks/selbstanklage_waechter.sh"
+    huelle.parent.mkdir(parents=True)
+    shutil.copyfile(Path(ROOT) / "scripts/hooks" / huelle.name, huelle)
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path))
+    if inhalt is not None:
+        huelle.with_suffix(".py").write_text("" if inhalt == "python-fehlt" else inhalt, encoding="utf-8")
+    if inhalt == "python-fehlt":
+        leer = tmp_path / "leerbin"
+        leer.mkdir()
+        env["PATH"] = str(leer)
+    p = subprocess.run([_bash(), str(huelle)], input=b"{}", capture_output=True,
+                       env=env, timeout=30, **verborgen_kwargs())
+    assert p.returncode == 0
+    daten = json.loads(p.stdout)
+    assert set(daten) == {"systemMessage"}
+    assert "Pruefung nicht gelaufen" in daten["systemMessage"]
+    assert daten["systemMessage"] in p.stderr.decode("utf-8", "replace")
 
 
 def _transkript(tmp_path, text):
