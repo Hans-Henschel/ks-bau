@@ -24,6 +24,7 @@ import uuid
 import pytest
 from clean_child_env import clean_child_env
 from job_objekt import CREATE_SUSPENDED, Job
+from start_hilfe import flags_verborgen, verborgen_kwargs
 
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests/fixtures/mw9_e4"
@@ -61,7 +62,7 @@ class World:
     def neighbor(self):
         p = subprocess.Popen([sys.executable, str(FIX / "tree.py"), str(self.folder),
             self.token, "nachbar", "pi", "0"], stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **verborgen_kwargs())
         self.events["nachbar_ready"].wait()
         assert self.retain("nachbar").ident["pid"] == p.pid
 
@@ -95,7 +96,7 @@ class World:
         self.started_at = time.perf_counter()
         self.p = subprocess.Popen(command, cwd=self.folder, env=env,
             stdin=subprocess.DEVNULL, stdout=self.stdout_file, stderr=self.stderr_file,
-            creationflags=CREATE_SUSPENDED if outer else 0)
+            creationflags=flags_verborgen(CREATE_SUSPENDED if outer else 0))
         win.save(self.folder, "adapter", win.identity(self.p.pid))
         self.retain("adapter")
         if outer:

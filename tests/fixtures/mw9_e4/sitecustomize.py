@@ -31,10 +31,11 @@ def install(g):
     g["startkoordination"].einlass = lambda *a, **kw: contextlib.nullcontext()
 
     def collector():
+        from start_hilfe import verborgen_kwargs
         p = subprocess.Popen([sys.executable, str(HERE / "tree.py"), FOLDER,
                               TOKEN, "sammler", "pi", "0"],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
+                             stderr=subprocess.DEVNULL, **verborgen_kwargs())
         Event(TOKEN, "sammler_ready").wait()
         assert load(FOLDER, "sammler")["pid"] == p.pid
     g["_collector_sicherstellen"] = collector
