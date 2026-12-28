@@ -711,6 +711,130 @@ def test_5448_kommentartext_bleibt_zitat(welt, ende, lang):
     assert welt.anzahl() == (1, 1)
 
 
+@pytest.mark.parametrize("weg", ["ereignis", "trocken"])
+@pytest.mark.parametrize("defekt", ["hostname", "zeit", "kennung", "marke", "filter", "begonnen"])
+def test_5448_vorbereitungsfehler_laesst_direktweg_laufen(welt, monkeypatch, capsys, weg, defekt):
+    # Fehler: Zusatz-Vorbereitung wirft vor dem Direktversand; Abbruchtest trifft das nicht.
+    welt.ordner(100, session="plan")
+    welt.ordner(200, "Ticket-Sitzung", "direkt")
+    naht, name = {
+        "hostname": (hz.socket, "gethostname"), "zeit": (hz, "_jetzt"),
+        "kennung": (hz.uuid, "uuid4"), "marke": (hz, "marke_abtrennen"),
+        "filter": (hz, "_filtergrund"), "begonnen": (hz.ablage_zustand, "anhaengen"),
+    }[defekt]
+    original = getattr(naht, name)
+    fehlerzahl = []
+
+    def einmal(*a, **kw):
+        betroffen = defekt != "begonnen" or (a[0] == hz.PLANER_PROTOKOLL and a[1]["ergebnis"] == "begonnen")
+        if betroffen and (defekt == "hostname" or not fehlerzahl):
+            fehlerzahl.append(1)
+            raise OSError("Vorbereitung defekt")
+        return original(*a, **kw)
+
+    monkeypatch.setattr(naht, name, einmal)
+    if weg == "trocken":
+        # Trocken hat keine Beginn-Schreibung; hier bleibt diese Naht unberuehrt.
+        for key, env in [("ticket", "KS_ISSUE"), ("kommentar_id", "KS_KOMMENTAR_ID"),
+                         ("url", "KS_KOMMENTAR_URL"), ("erstellt", "KS_KOMMENTAR_ZEIT"),
+                         ("text", "KS_KOMMENTAR_TEXT")]:
+            monkeypatch.setenv(env, welt.felder[key])
+        assert hz.cmd_trocken(None) == 0
+        aus = capsys.readouterr()
+        assert "direkt" in aus.out and "gesendet" in aus.out
+        assert not welt.sends and not welt.ablage.exists()
+    else:
+        assert welt.run() == (0, "gesendet")
+        aus = capsys.readouterr()
+        assert [s["--to"] for s in welt.sends] == ["orca_session_id:direkt", "orca_session_id:plan"]
+        assert welt.zeilen()[-1]["ergebnis"] == "gesendet"
+        if defekt == "hostname":
+            assert welt.zeilen()[-1]["rechner"] is None
+    if defekt not in {"hostname", "begonnen"}:
+        assert "Vorbereitung" in aus.err and len(aus.err.splitlines()) == 1
+    assert welt.anzahl() == (1, 1)
+
+
+@pytest.mark.parametrize("fehlend", [False, True])
+def test_5448_issue_ohne_beschreibung_ist_luecke(welt, capsys, fehlend):
+    # Fehler: null wird als Lesefehler statt fehlender Zustaendigkeit gewertet.
+    welt.ordner(100, session="plan")
+    welt.issue["body"] = None
+    if fehlend:
+        del welt.issue["body"]
+    assert welt.run() == (0, "keine_sitzung")
+    zeile = welt.zeilen()[-1]
+    assert zeile["ergebnis"] == ("fehler" if fehlend else "zustaendigkeitsluecke")
+    assert zeile["nachliefern"] == ("ja" if fehlend else "nein")
+    assert ("Nachlieferbedarf" in capsys.readouterr().err) is fehlend
+    assert not welt.sends and welt.anzahl() == (1, 1)
+    assert hz.main(["lage"]) == 0
+    aus = capsys.readouterr()
+    assert ("Nachlieferbedarf" in aus.out) is fehlend
+    if not fehlend:
+        assert "Zustaendigkeitsluecken (Manager klaert): 200" in aus.out
+
+
+@pytest.mark.parametrize("alt", ["fehler", "begonnen", "reservierung"])
+@pytest.mark.parametrize("neu", ["gefiltert", "planer_nicht_hier", "zustaendigkeitsluecke", "reserviert", "begonnen", "gesendet"])
+def test_5448_spaeteres_ergebnis_hebt_nachlieferbedarf_auf(welt, capsys, alt, neu):
+    # Fehler: spaeterer regulaerer Abschluss hebt alten Nachlieferfall/unklar nicht auf.
+    jetzt = hz._jetzt()
+    basis = dict(zeit=(jetzt - datetime.timedelta(minutes=1)).isoformat(), versuch="alt",
+                 ticket="200", kommentar_id="300", link=welt.felder["url"],
+                 planer="100", rechner="test", sitzung="plan")
+    if alt == "reservierung":
+        assert hz.ablage_zustand.aendere(hz.PLANER_RESERVIERUNG, lambda _: {"300": basis})
+    else:
+        hz._planer_ergebnis(basis, alt, "alter Fehler", nachliefern=alt == "fehler")
+    hz._planer_ergebnis(dict(basis, zeit=jetzt.isoformat(), versuch="neu"), neu, "neuer Abschluss")
+    capsys.readouterr()
+    assert hz.main(["lage"]) == 0
+    aus = capsys.readouterr()
+    assert ("Nachlieferbedarf" in aus.out) is (neu in {"reserviert", "begonnen"})
+    if neu == "zustaendigkeitsluecke":
+        assert "Zustaendigkeitsluecken (Manager klaert): 200" in aus.out
+    assert welt.anzahl() == (0, 0)
+
+
+@pytest.mark.parametrize("ergebnis", ["gefiltert", "zustaendigkeitsluecke", "unzugestellt", "gesendet"])
+@pytest.mark.parametrize("dauerhaft", [False, True])
+def test_5448_protokollfehler_aendert_ergebnis_nicht(welt, monkeypatch, capsys, ergebnis, dauerhaft):
+    # Fehler: Schreibfehler wird neuer Nachlieferfall oder ersetzt echten Sendegrund.
+    welt.ordner(100, session="plan")
+    if ergebnis == "gefiltert":
+        welt.felder["text"] = "@mergifyio merge"
+    elif ergebnis == "zustaendigkeitsluecke":
+        welt.issue["body"] = ""
+    elif ergebnis == "unzugestellt":
+        welt.sendefehler.add("orca_session_id:plan")
+    original = hz.ablage_zustand.anhaengen
+    versuche = []
+
+    def anhaengen(name, zeile, **kw):
+        if name == hz.PLANER_PROTOKOLL and zeile["ergebnis"] != "begonnen":
+            versuche.append(dict(zeile))
+            if dauerhaft or len(versuche) == 1:
+                raise OSError("Protokoll defekt")
+        return original(name, zeile, **kw)
+
+    monkeypatch.setattr(hz.ablage_zustand, "anhaengen", anhaengen)
+    assert welt.run() == (0, "gefiltert" if ergebnis == "gefiltert" else "keine_sitzung")
+    aus = capsys.readouterr()
+    assert len(versuche) == 2 and versuche[0] == versuche[1]
+    assert versuche[0]["ergebnis"] == ergebnis
+    assert versuche[0]["nachliefern"] == ("ja" if ergebnis == "unzugestellt" else "nein")
+    assert ("Nachlieferbedarf" in aus.err) is (ergebnis == "unzugestellt")
+    if ergebnis == "unzugestellt":
+        assert "Versand kaputt" in versuche[0]["grund"]
+    if dauerhaft:
+        assert "Protokoll fehlt" in aus.err and ergebnis in aus.err
+        assert welt.felder["url"] in aus.err
+    else:
+        assert welt.zeilen()[-1] == versuche[0]
+    assert welt.anzahl() == ((0, 0) if ergebnis == "gefiltert" else (1, 1))
+
+
 def test_5448_trocken_und_lage(welt, monkeypatch, capsys):
     welt.ordner(100, session="plan")
     for key, name in [("ticket", "KS_ISSUE"), ("kommentar_id", "KS_KOMMENTAR_ID"), ("url", "KS_KOMMENTAR_URL"),

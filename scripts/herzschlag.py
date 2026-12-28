@@ -856,6 +856,8 @@ def _planer_issue(ticket):
     daten = json.loads(p.stdout)
     # GitHub-Systemgrenze: fehlende/ungueltige Pflichtfelder sind kein Negativbefund.
     body, labels = daten["body"], daten["labels"]
+    if body is None:  # GitHub: Issue ohne Beschreibung; fehlender Key bleibt Fehler.
+        body = ""
     total = daten["sub_issues_summary"]["total"]
     if not isinstance(body, str) or not isinstance(labels, list):
         raise HerzschlagFehler("Issue: body/labels unlesbar")
@@ -889,61 +891,84 @@ def _planer_ergebnis(basis, ergebnis, grund, nachliefern=False, trocken=False):
     if nachliefern:
         print("FEHLER: Planer-Zusatzweg Nachlieferbedarf: " + json.dumps(zeile, ensure_ascii=True),
               file=sys.stderr)
-    meldungen = []
-    if not ablage_zustand.anhaengen(PLANER_PROTOKOLL, zeile, melder=meldungen.append):
-        raise HerzschlagFehler("Planer-Protokoll nicht geschrieben: %s" % "; ".join(meldungen))
+    # Zwei Schreibversuche derselben Zeile (Auftrag Runde 5), kein Versand-Retry.
+    for schreibversuch in range(2):
+        try:
+            if ablage_zustand.anhaengen(PLANER_PROTOKOLL, zeile, melder=lambda _: None):
+                return
+        except Exception:
+            pass
+        if schreibversuch == 0 and ergebnis in ("gesendet", "begonnen"):
+            hinweis = "zugestellt, Protokoll fehlt" if ergebnis == "gesendet" else "Protokoll fehlt"
+            print("FEHLER: Planer-Zusatzweg " + hinweis + ": " +
+                  json.dumps(zeile, ensure_ascii=True), file=sys.stderr)
+    if ergebnis not in ("gesendet", "begonnen"):
+        print("FEHLER: Planer-Zusatzweg Protokoll fehlt: " +
+              json.dumps(zeile, ensure_ascii=True), file=sys.stderr)
+    if ergebnis == "gesendet":
+        try:
+            _planer_reservierung_ziel(zeile)
+        except Exception as exc:
+            print("FEHLER: Planer-Zusatzweg zugestellt, Protokoll fehlt; "
+                  "Versandbeleg nicht gesichert: %s | ID %s | %s" %
+                  (type(exc).__name__, basis["kommentar_id"], basis["link"]), file=sys.stderr)
 
 
 def _planer_basis(ticket, kommentar_id, url):
+    try:
+        rechner = socket.gethostname()
+    except Exception:
+        rechner = None  # OS-Grenze: fehlender Rechnername verhindert keine Zustellung.
     return dict(zeit=_jetzt().isoformat(), versuch=uuid.uuid4().hex,
                 ticket=ticket, kommentar_id=str(kommentar_id),
-                link=url, planer=None, rechner=socket.gethostname(), sitzung=None)
+                link=url, planer=None, rechner=rechner, sitzung=None)
 
 
-def _planer_beginnen(*, ticket, kommentar_id, url, erstellt, autor, text):
-    """Vor Direktweg schreiben; Ausfall dieser Spur darf keinen Weg blockieren."""
-    basis = _planer_basis(ticket, kommentar_id, url)
-    text, marke = marke_abtrennen(text)
-    if _filtergrund(text, marke, ticket) is None:
-        try:
+def _planer_beginnen(*, ticket, kommentar_id, url, erstellt, autor, text, trocken=False):
+    """Gesamte Zusatz-Vorbereitung kapseln; nach Direktweg bei Bedarf neu aufbauen."""
+    try:
+        basis = _planer_basis(ticket, kommentar_id, url)
+        text, marke = marke_abtrennen(text)
+        if _filtergrund(text, marke, ticket) is None and not trocken:
             _planer_ergebnis(basis, "begonnen", "vor Direktweg")
-        except Exception as exc:
-            print("FEHLER: Planer-Zusatzweg begonnen nicht protokolliert: %s | ID %s | %s" %
-                  (type(exc).__name__, kommentar_id, url), file=sys.stderr)
-    return basis
+        return basis
+    except Exception as exc:
+        print("FEHLER: Planer-Zusatzweg Vorbereitung: %s | ID %s | %s" %
+              (type(exc).__name__, kommentar_id, url), file=sys.stderr)
+        return None
 
 
 def _planer_zusatz(*, ticket, kommentar_id, url, erstellt, autor, text, trocken=False, basis=None):
-    """Systemgrenze zum Zusatzweg: niemals den Direktweg umwerten; keine Fehler-Retries."""
-    zugestellt = False
-    if basis is None:
-        basis = _planer_basis(ticket, kommentar_id, url)
+    """Entscheidung vor Protokollierung; kein Ablagefehler aendert das Ergebnis."""
     try:
-        text, marke = marke_abtrennen(text)
-        grund = _filtergrund(text, marke, ticket)
+        if basis is None:
+            basis = _planer_basis(ticket, kommentar_id, url)
+    except Exception as exc:
+        print("FEHLER: Planer-Zusatzweg Vorbereitung; Nachlieferbedarf: %s | ID %s | %s" %
+              (type(exc).__name__, kommentar_id, url), file=sys.stderr)
+        return
+
+    def entscheiden():
+        sachtext, marke = marke_abtrennen(text)
+        grund = _filtergrund(sachtext, marke, ticket)
         if grund is not None:
-            _planer_ergebnis(basis, "gefiltert", grund, trocken=trocken)
-            return
+            return "gefiltert", grund, False
         sitzungen, ordnerfehler = _planer_sitzungen()
         if not sitzungen:
             if ordnerfehler:
                 raise HerzschlagFehler("Oertliche Planer-Suche unvollstaendig: " + "; ".join(ordnerfehler.values()))
-            _planer_ergebnis(basis, "planer_nicht_hier", "keine oertliche Planer-Sitzung", trocken=trocken)
-            return
+            return "planer_nicht_hier", "keine oertliche Planer-Sitzung", False
         kandidaten = {nr: sid for nr, sid in sitzungen.items() if sid != marke}
         if not kandidaten and not ordnerfehler:
             if len(sitzungen) == 1:
                 basis["planer"], basis["sitzung"] = next(iter(sitzungen.items()))
-            _planer_ergebnis(basis, "eigen", "Planer-Sitzungsmarke", trocken=trocken)
-            return
+            return "eigen", "Planer-Sitzungsmarke", False
         if not trocken and not _planer_reservieren(basis):
-            _planer_ergebnis(basis, "reserviert", "bereits bearbeitet/versucht")
-            return
+            return "reserviert", "bereits bearbeitet/versucht", False
         if trocken:
             eintraege = ablage_zustand.lies(PLANER_RESERVIERUNG, melder=_planer_ablage_fehler)
             if str(kommentar_id) in eintraege:
-                _planer_ergebnis(basis, "reserviert", "bereits bearbeitet/versucht", trocken=True)
-                return
+                return "reserviert", "bereits bearbeitet/versucht", False
         body, labels, kinder = _planer_issue(ticket)
         from nachzug import planer_lesen
         planer, fehler = planer_lesen(body)
@@ -952,58 +977,33 @@ def _planer_zusatz(*, ticket, kommentar_id, url, erstellt, autor, text, trocken=
         if not trocken:
             _planer_reservierung_ziel(basis)
         if "laeuft" in labels and kinder == 0:
-            _planer_ergebnis(basis, "laeuft_ohne_kinder", "nur Direktweg", trocken=trocken)
-        elif fehler or planer is None:
-            _planer_ergebnis(basis, "zustaendigkeitsluecke", fehler or "Planer-Zeile fehlt; Manager klaert",
-                             trocken=trocken)
-        elif planer == str(ticket):
-            _planer_ergebnis(basis, "selbst", "keine Selbstumleitung", trocken=trocken)
-        elif planer in ordnerfehler:
-            _planer_ergebnis(basis, "fehler", ordnerfehler[planer], nachliefern=True, trocken=trocken)
-        elif planer not in kandidaten:
+            return "laeuft_ohne_kinder", "nur Direktweg", False
+        if fehler or planer is None:
+            return "zustaendigkeitsluecke", fehler or "Planer-Zeile fehlt; Manager klaert", False
+        if planer == str(ticket):
+            return "selbst", "keine Selbstumleitung", False
+        if planer in ordnerfehler:
+            return "fehler", ordnerfehler[planer], True
+        if planer not in kandidaten:
             eigen = planer in sitzungen
-            basis["sitzung"] = sitzungen.get(planer)
-            _planer_ergebnis(basis, "eigen" if eigen else "planer_nicht_hier",
-                             "Planer-Sitzungsmarke" if eigen else "Planer nicht oertlich gelistet",
-                             trocken=trocken)
-        else:
-            basis["sitzung"] = kandidaten[planer]
-            betreff = "Neuer Kommentar an ticket-%s: %s" % (ticket, _vorschau(text))
-            koerper = _planer_nachricht(ticket, url, text, erstellt)
-            fehler = None if trocken else _orca_senden(kandidaten[planer], betreff, koerper)
-            zugestellt = not trocken and fehler is None
-            _planer_ergebnis(basis, "unzugestellt" if fehler else "gesendet",
-                             fehler, nachliefern=fehler is not None, trocken=trocken)
+            return ("eigen" if eigen else "planer_nicht_hier",
+                    "Planer-Sitzungsmarke" if eigen else "Planer nicht oertlich gelistet", False)
+        basis["sitzung"] = kandidaten[planer]
+        betreff = "Neuer Kommentar an ticket-%s: %s" % (ticket, _vorschau(sachtext))
+        koerper = _planer_nachricht(ticket, url, sachtext, erstellt)
+        fehler = None if trocken else _orca_senden(kandidaten[planer], betreff, koerper)
+        return "unzugestellt" if fehler else "gesendet", fehler, fehler is not None
+
+    try:
+        ergebnis, grund, nachliefern = entscheiden()
     except Exception as exc:
-        # Zusatz-Systemgrenze: auch defekte Ablage/Imports/CLI-Antworten duerfen den
-        # bestehenden Direktweg nicht abbrechen. Fehlerlog selbst ist ebenfalls gekapselt.
-        if zugestellt:
-            # Versanderfolg nicht wegen eines Ablagefehlers in Sendefehler umdeuten.
-            grund = "zugestellt, Protokoll fehlt: %s" % type(exc).__name__
-            print("FEHLER: Planer-Zusatzweg %s | ID %s | %s | Planer %s | Rechner %s | Sitzung %s" %
-                  (grund, kommentar_id, url, basis["planer"], basis["rechner"], basis["sitzung"]),
-                  file=sys.stderr)
-            try:
-                _planer_ergebnis(basis, "gesendet", grund)
-            except Exception:
-                # Ist JSONL dauerhaft defekt, belegten Versand im bestehenden
-                # Reservierungseintrag sichern; keine neue Reservierung/Sendung.
-                try:
-                    _planer_reservierung_ziel(dict(basis, ergebnis="gesendet", grund=grund,
-                                                  nachliefern="nein"))
-                except Exception as ablagefehler:
-                    print("FEHLER: Planer-Zusatzweg zugestellt, Protokoll fehlt; "
-                          "Versandbeleg nicht gesichert: %s | ID %s | %s" %
-                          (type(ablagefehler).__name__, kommentar_id, url), file=sys.stderr)
-            return
+        # Fehlertext selbst kann bei fremden Exceptions defekt sein.
         try:
-            _planer_ergebnis(basis, "fehler", "%s: %s" % (type(exc).__name__, exc),
-                             nachliefern=True, trocken=trocken)
-        except Exception as logfehler:
-            print("FEHLER: Planer-Zusatzweg Nachlieferbedarf; ticket=%s ID=%s Link=%s "
-                  "Planer=%s Rechner=%s Sitzung=%s; Protokollfehler=%s; Ursache=%s" %
-                  (ticket, kommentar_id, url, basis["planer"], basis["rechner"], basis["sitzung"],
-                   type(logfehler).__name__, type(exc).__name__), file=sys.stderr)
+            grund = "%s: %s" % (type(exc).__name__, exc)
+        except Exception:
+            grund = type(exc).__name__
+        ergebnis, nachliefern = "fehler", True
+    _planer_ergebnis(basis, ergebnis, grund, nachliefern=nachliefern, trocken=trocken)
 
 
 def _planer_lage(jetzt):
@@ -1076,20 +1076,25 @@ def _planer_lage(jetzt):
               and jetzt.timestamp() - zeit <= KEINE_SITZUNG_FENSTER_S]
     zaehler = {}
     faelle = {}
+    abgeschlossen = {}
     # Aeltere Versuche koennen spaeter ins Protokoll gelangen; Zeit, nicht Dateiposition.
     for zeit, z in sorted(frisch, key=lambda paar: paar[0]):
         ergebnis = z["ergebnis"]
         if ergebnis not in ("begonnen", "reserviert"):
             zaehler[ergebnis] = zaehler.get(ergebnis, 0) + 1
         kennung = str(z["kommentar_id"])
+        if ergebnis not in ("begonnen", "reserviert") and z["nachliefern"] == "nein":
+            abgeschlossen[kennung] = zeit
+            faelle.pop(kennung, None)
         if kennung not in gesendet and (z["nachliefern"] == "ja"
                                         or ergebnis == "zustaendigkeitsluecke"):
-            # reserviert schliesst nur seinen Versuch; ein frueherer Fehler
-            # bleibt offen, bis fuer die ID ein Versand belegt ist.
+            # reserviert/begonnen sind kein regulaerer Abschluss einer ID.
             faelle[kennung] = (zeit, z, None)
     for versuch, (zeit, z) in offene.items():
         kennung = versuch[0]
         if kennung in gesendet or versuch in fertig:
+            continue
+        if zeit is not None and kennung in abgeschlossen and abgeschlossen[kennung] > zeit:
             continue
         if zeit is not None and jetzt.timestamp() - zeit > KEINE_SITZUNG_FENSTER_S:
             continue
@@ -1114,12 +1119,14 @@ def _planer_lage(jetzt):
 
 def cmd_trocken(args):
     """Beide Wege lesend pruefen, ohne Versand, Reservierung oder Protokoll."""
+    felder = _ereignis_felder()
+    basis = _planer_beginnen(**felder, trocken=True)
     try:
         ergebnis = _direkt_trocken(args)
     except Exception:
-        _planer_zusatz(**_ereignis_felder(), trocken=True)
+        _planer_zusatz(**felder, trocken=True, basis=basis)
         raise
-    _planer_zusatz(**_ereignis_felder(), trocken=True)
+    _planer_zusatz(**felder, trocken=True, basis=basis)
     return ergebnis
 
 
