@@ -848,6 +848,10 @@ oder fehlender Runden-Commit behält die bisherige Fehlerwertung.
 
 Text: `docs/tech/scripts/9b_anbieter_handweg_stillgelegt.md`
 
+## 9c. Verteiler-Werkzeug — `scripts/verteiler.py` + `scripts/verteiler_worker.py` *(SYS-RECHNERFREI-01 E1, Teil 1)*
+
+Text: `docs/tech/scripts/9c_verteiler.md`
+
 ## 10. Sitzungs-Programm *(entfällt)*
 
 Text: `docs/tech/scripts/10_sitzungs_programm_entfaellt.md`
