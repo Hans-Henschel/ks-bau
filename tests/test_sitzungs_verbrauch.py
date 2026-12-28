@@ -258,11 +258,33 @@ def test_standardordner_ist_das_arbeitsordner_dach(welt, sender, monkeypatch, ca
     import wurzeln
     ziel, projects, projekt = welt
     monkeypatch.setenv('KS_CLAUDE_PROJECTS_DIR', str(projects))
-    monkeypatch.setattr(wurzeln, 'systemorte', lambda: SimpleNamespace(arbeitsordner_dach=ziel.parent))
+    monkeypatch.setattr(wurzeln, 'systemorte', lambda: SimpleNamespace(arbeitsordner_dach=str(ziel.parent)))
     monkeypatch.setattr(sv, '__file__', str(ziel.parent.parent / 'haupt' / 'scripts' / 'sitzungs_verbrauch.py'))
     spur(projekt / 's.jsonl', zeile(ziel))
     assert sv.main(['5533']) == 0
     assert json.loads(capsys.readouterr().out)['gruppen'][0]['nachrichten'] == 1
+
+
+def test_standardordner_mit_echten_systemorten(welt, monkeypatch, capsys):
+    """Faengt str/Path-Typfehler im Standardpfad mit echten Systemorten.
+    Nachbar: test_standardordner_ist_das_arbeitsordner_dach ersetzt systemorte.
+    Grenze: echte Umgebungs-Naht und Lesen, keine falsch eingestellte Umgebung.
+    """
+    import wurzeln
+    ziel, projects, projekt = welt
+    ziel.parent.mkdir(parents=True)
+    monkeypatch.setenv('KS_WORKTREES_ROOT', str(ziel.parent))
+    monkeypatch.setenv('KS_CLAUDE_PROJECTS_DIR', str(projects))
+    assert wurzeln.systemorte().arbeitsordner_dach == str(ziel.parent).replace('\\', '/')
+    spur(projekt / 's.jsonl', zeile(ziel))
+    assert sv.main(['5533']) == 0
+    erg = json.loads(capsys.readouterr().out)
+    assert erg['dateien'] == 1
+    assert erg['unlesbar'] == erg['dateien_unlesbar'] == 0
+    assert len(erg['gruppen']) == 1
+    assert erg['gruppen'][0]['rolle'] == 'hauptsitzung'
+    assert erg['gruppen'][0]['nachrichten'] == 1
+    assert erg['gruppen'][0]['usage']['output'] == 7
 
 
 def test_buchfehler_stoppt_vor_der_naechsten_gruppe(welt, sender, monkeypatch):
