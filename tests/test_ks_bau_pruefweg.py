@@ -278,3 +278,134 @@ def test_gegenproben_rot():
     for titel, (probe, erwartet) in proben.items():
         fehler = _verstoesse_pruefzweig(probe)
         assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"
+
+
+# L1 (#5809): die kurze Pruefreihe laeuft am Antrag, nie im Pruefzweig und nie fuer einen Fork.
+VORTEST = ".github/workflows/ks-vortest.yml"
+PRUEFZWEIG = "startsWith(github.head_ref, 'mergify/merge-queue/')"
+REPO_EIGEN = "github.event.pull_request.head.repo.full_name == github.repository"
+VORTEST_TYPEN = ("opened", "synchronize", "reopened", "ready_for_review")
+VORTEST_EIGEN_WENN = "if ($env:KS_RECHNER -cne 'github-hosted') {"
+REIHE = "-m pre_commit run"
+
+
+def _vortest_laeuft(bedingung, eigenes_repo: bool, pruefzweig: bool) -> bool | None:
+    """Wie `_laeuft`, aber Herkunft und Zweigname unabhaengig; None = unbekannter Baustein."""
+    if bedingung is None:
+        return True
+    text = str(bedingung).strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    text = text.replace(PRUEFZWEIG, str(pruefzweig)).replace(REPO_EIGEN, str(eigenes_repo))
+    text = text.replace("&&", " and ").replace("||", " or ").replace("!", " not ").strip()
+    if not re.fullmatch(r"(?:True|False|and|or|not|[()\s])+", text):
+        return None
+    return bool(eval(text, {"__builtins__": {}}))
+
+
+def _vortest_reihe(job: dict) -> list[str]:
+    """Die Pruefreihe: auf eigenen Rechnern durch den Einlass mit Rechte-Probe, ueberall mit Stufe manual."""
+    fehler = []
+    schritte = [s for s in job.get("steps", []) if any(REIHE in z for z in _befehle({"steps": [s]}))]
+    if not schritte:
+        return [f"{VORTEST}: Pruefreihe fehlt"]
+    for schritt in schritte:
+        zeilen = _befehle({"steps": [schritt]})
+        if any(REIHE in z and "--hook-stage manual" not in z for z in zeilen):
+            fehler.append(f"{VORTEST}: Lauf ohne --hook-stage manual")
+        if schritt.get("env", {}).get("KS_RECHNER") != "${{ runner.environment }}" or VORTEST_EIGEN_WENN not in zeilen:
+            fehler.append(f"{VORTEST}: Reihe ohne Zweig fuer eigene Rechner")
+            continue
+        anfang = zeilen.index(VORTEST_EIGEN_WENN)
+        try:
+            sonst = zeilen.index("} else {", anfang)
+            ende = zeilen.index("}", sonst)
+        except ValueError:
+            fehler.append(f"{VORTEST}: Zweig fuer eigene Rechner unvollstaendig")
+            continue
+        eigen = zeilen[anfang + 1:sonst]
+        if not any("startkoordination.py rechteprobe" in z for z in eigen):
+            fehler.append(f"{VORTEST}: Rechte-Probe fehlt")
+        if not any(REIHE in z for z in eigen) or any(REIHE in z and "testlast_erfassung.py" not in z for z in eigen):
+            fehler.append(f"{VORTEST}: eigene Rechner ohne testlast_erfassung.py")
+        if not any(REIHE in z for z in zeilen[sonst + 1:ende]):
+            fehler.append(f"{VORTEST}: GitHub-Rechner ohne Reihe")
+        if any(REIHE in z for z in zeilen[:anfang] + zeilen[ende + 1:]):
+            fehler.append(f"{VORTEST}: Reihe am Einlass vorbei")
+    return fehler
+
+
+def _verstoesse_vortest(dateien: dict[str, str]) -> list[str]:
+    if VORTEST not in dateien:
+        return [f"{VORTEST}: Datei fehlt"]
+    ablauf = yaml.safe_load(dateien[VORTEST])
+    fehler = []
+    ausloeser = ablauf.get(True, ablauf.get("on"))
+    antrag = ausloeser.get("pull_request") if isinstance(ausloeser, dict) else None
+    if antrag is None:
+        fehler.append(f"{VORTEST}: Ausloeser pull_request fehlt")
+    else:
+        if _liste(antrag.get("branches")) != ["main"]:
+            fehler.append(f"{VORTEST}: pull_request nicht auf main")
+        fehler += [f"{VORTEST}: Typ {t} fehlt" for t in VORTEST_TYPEN if t not in _liste(antrag.get("types"))]
+    job = ablauf["jobs"].get("ks-vortest")
+    if job is None or job.get("name", "ks-vortest") != "ks-vortest":
+        return [*fehler, f"{VORTEST}: Job ks-vortest fehlt"]
+    for eigen in (True, False):
+        for zweig in (True, False):
+            ist = _vortest_laeuft(job.get("if"), eigen, zweig)
+            if ist is None:
+                return [*fehler, f"{VORTEST}: unbekannter Baustein in if"]
+            if ist != (eigen and not zweig):
+                lage = f"{'eigenes Repo' if eigen else 'Fork'}, {'Pruefzweig' if zweig else 'Antrag'}"
+                fehler.append(f"{VORTEST}: falsch bei {lage}")
+    if any(PYTEST.search(z) for z in _befehle(job)):
+        fehler.append(f"{VORTEST}: direkter pytest-Aufruf")
+    return fehler + _vortest_reihe(job)
+
+
+def test_vortest_am_antrag():
+    assert _verstoesse_vortest(_echter_stand()) == []
+
+
+def test_gegenproben_vortest():
+    stand = _echter_stand()
+    assert _verstoesse_vortest(stand) == []
+
+    def neu(alt: str, ersatz: str) -> dict[str, str]:
+        return _ersetzt(stand, VORTEST, alt, ersatz)
+
+    bedingung = yaml.safe_load(stand[VORTEST])["jobs"]["ks-vortest"]["if"]
+    eigen_lauf = "-- -X utf8 -m pre_commit run --hook-stage manual"
+    hosted_lauf = "$env:KS_PY -X utf8 -m pre_commit run --hook-stage manual"
+    proben = {
+        "Datei fehlt": ({k: v for k, v in stand.items() if k != VORTEST}, "Datei fehlt"),
+        "Job umbenannt": (neu("\n  ks-vortest:\n", "\n  ks-vortest-alt:\n"), "Job ks-vortest fehlt"),
+        "Check-Name anders": (neu("    name: ks-vortest\n", "    name: vortest\n"), "Job ks-vortest fehlt"),
+        "Ausloeser push": (neu("  pull_request:\n", "  push:\n"), "Ausloeser pull_request fehlt"),
+        "anderer Zielzweig": (neu("branches: [main]", "branches: [dev]"), "nicht auf main"),
+        "ohne if": (neu(f"    if: {bedingung}\n", ""), "falsch bei Fork, Antrag"),
+        "ohne Repo-Bedingung": (neu(f"{REPO_EIGEN} && ", ""), "falsch bei Fork, Antrag"),
+        "ohne Pruefzweig-Bedingung": (neu(f" && !{PRUEFZWEIG}", ""), "falsch bei eigenes Repo, Pruefzweig"),
+        "oder statt und": (neu(f"{REPO_EIGEN} && ", f"{REPO_EIGEN} || "), "falsch bei Fork, Antrag"),
+        "Schalter KS_VORTEST": (
+            neu(f" && !{PRUEFZWEIG}", f" && !{PRUEFZWEIG} && vars.KS_VORTEST == 'an'"), "unbekannter Baustein"),
+        "eigen ohne manual": (neu(eigen_lauf, eigen_lauf.replace(" --hook-stage manual", "")), "ohne --hook-stage"),
+        "gehostet ohne manual": (
+            neu(hosted_lauf, hosted_lauf.replace(" --hook-stage manual", "")), "ohne --hook-stage"),
+        "direkter pytest": (
+            neu(hosted_lauf, "$env:KS_PY -m pytest tests/\n            & " + hosted_lauf), "direkter pytest-Aufruf"),
+        "ohne testlast_erfassung": (neu("scripts/testlast_erfassung.py", "scripts/anderes.py"),
+                                    "ohne testlast_erfassung.py"),
+        "ohne Rechte-Probe": (neu("startkoordination.py rechteprobe", "startkoordination.py x"), "Rechte-Probe fehlt"),
+        "ohne KS_RECHNER": (neu("KS_RECHNER: ${{ runner.environment }}", "KS_ANDERS: x"),
+                            "ohne Zweig fuer eigene Rechner"),
+    }
+    for typ in VORTEST_TYPEN:
+        typen = [t for t in VORTEST_TYPEN if t != typ]
+        proben[f"Typ {typ} weg"] = (
+            neu(f"types: [{', '.join(VORTEST_TYPEN)}]", f"types: [{', '.join(typen)}]"), f"Typ {typ} fehlt")
+
+    for titel, (probe, erwartet) in proben.items():
+        fehler = _verstoesse_vortest(probe)
+        assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"

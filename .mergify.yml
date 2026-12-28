@@ -1,6 +1,7 @@
 # ks-bau: Merge-Warteschlange des Hauses (SYS-KSBAU-01, W-KSBAU-5 Etappe 5.3, Ticket #3547).
-# Haus-eigen (ks-bau-haus-eigen.txt): ersetzt im Haus die Werkstatt-Datei; die Werkstatt-Jobs
-# ks-vortest und ks-papier gibt es hier nicht. Landen laeuft unveraendert ueber `@mergifyio queue`
+# Haus-eigen (ks-bau-haus-eigen.txt): ersetzt im Haus die Werkstatt-Datei; den Werkstatt-Job
+# ks-papier gibt es hier nicht, ks-vortest laeuft am Antrag (.github/workflows/ks-vortest.yml) und ist keine
+# Bedingung dieser Schlange. Landen laeuft unveraendert ueber `@mergifyio queue`
 # (welle_merge.pr_landen); Pruefungen in .github/workflows/ks-bau-pruefung.yml, Rechner ueber KS_RUNNER (Etappe 5.3b).
 # Werte (Wert | Quelle | Folge):
 # - queue_conditions base = main, -from-fork | BAUPLAN W-KSBAU-6 (L1), Mergify-Doku "Two-step" | Einreihen ohne

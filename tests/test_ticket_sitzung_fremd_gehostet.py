@@ -1,6 +1,7 @@
 """W-KSBAU-4: gehostete Pruefung ersetzt nur den lokalen Lauf, nie das Merge-Tor."""
 import json
 import sys
+import types
 
 import pytest
 
@@ -72,3 +73,30 @@ def test_gehostet_mit_rotem_merge_bleibt_blocked(w):
     assert len(s["prs"]) == 1 and s["merges"] == []
     assert "Projekt-Test läuft als GitHub-Prüfung am Merge-Antrag; kein lokaler Testlauf" in p.stdout
     assert f.zustand(w) == "OPEN" and not f.aufrufe(w, "issue", "close")
+
+
+@pytest.mark.parametrize("nur_pruefen", [False, True])
+def test_meldung_ks_bau_code_nennt_vortest(monkeypatch, tmp_path, capsys, nur_pruefen):
+    # #5809 L1: nur die Repo-Erkennung ist ersetzt (echt belegt in test_landen_rolle_fuer_ks_bau_ordner);
+    # `_fremd_tests` und `_fremd_pruefart` bleiben echt, beide Aufrufstellen laufen durch `_pruefreihe`.
+    ts = f.ts
+    (tmp_path / "ks-projekt.json").write_text(json.dumps({"pruefung": "gehostet"}), encoding="utf-8")
+    monkeypatch.setattr(ts, "_ist_ks_bau_ordner", lambda ordner: True)
+    monkeypatch.setattr(ts, "_uebergabe_lesen", lambda *a: ("", None))
+    monkeypatch.setattr(ts, "_beispiele_pruefen", lambda *a, **kw: (0, "ok"))
+    monkeypatch.setattr(ts, "_gitleaks_pruefen", lambda *a, **kw: iter(()))
+    monkeypatch.setattr(ts, "git", lambda *a, **kw: types.SimpleNamespace(returncode=0, stdout="abc", stderr=""))
+    monkeypatch.setattr(ts, "_konfig", lambda *a: "")
+    monkeypatch.setattr(ts, "_offene_marken_maengel", lambda *a: [])
+    monkeypatch.setattr(ts, "_audit_kommentare_lesen", lambda nr: [])
+    monkeypatch.setattr(ts, "_audit_funde_maengel", lambda *a, **kw: [])
+    monkeypatch.setattr(ts, "_landen_vermerke", lambda *a, **kw: [])
+    monkeypatch.setattr(ts, "_landen_sichtung", lambda *a, **kw: None)
+    args = types.SimpleNamespace(beispiele_hans_go=None)
+    stand = {"fremd": True, "rolle": "code", "lage_rc": 0, "kommentare": []}
+    assert list(ts._pruefreihe(args, tmp_path, "ticket/42-x", "42", tmp_path, stand,
+                               nur_pruefen=nur_pruefen)) == [ts.FORM_ENDE]
+    aus = capsys.readouterr().out
+    assert ("Vortest läuft als GitHub-Prüfung ks-vortest am Antrag, die volle Testreihe in der Warteschlange; "
+            "kein lokaler Testlauf") in aus
+    assert "Projekt-Test läuft als GitHub-Prüfung am Merge-Antrag" not in aus
