@@ -689,7 +689,8 @@ def test_form_passt_immer_zum_eigenen_tag(monkeypatch):
              ('1.0.0', ['r1', 'v1.0.0', 'v1.1.0'], 'v1.0.0', '1.1.0'),
              ('1.0.post1', ['v1.0', 'v1.0.post1', 'v1.0.post2'], 'v1.0.post1', '1.0.post2'),
              ('4.0', ['v4'], None, None),
-             ('4.0', ['v4.0.0', 'release-4.0', 'release-4.1'], 'release-4.0', '4.1')]
+             # R6 point 5: shortest stable tag, not exact spelling first.
+             ('4.0', ['v4.0.0', 'release-4.0', 'release-4.1'], 'v4.0.0', '4.0.0')]
     for n, tags, own, newest in cases:
         form = w.tag_form(eintrag(version=n), n, tags)
         if own is None:
@@ -702,7 +703,7 @@ def test_form_passt_immer_zum_eigenen_tag(monkeypatch):
         values, errors, comparisons = auswahl_im_bootstrap(
             monkeypatch, {'x': {'source': 'git', 'git': 'https://github.com/a/b', **form}},
             {'x': n}, {'x': tags})
-        assert values == {'x': newest} and not errors and comparisons == {'x': 1}
+        assert values == {'x': newest} and not errors and comparisons == {'x': (Version(newest) > Version(n))}
 
 
 def test_build_zusatz_ist_fertige_fassung(welt, monkeypatch):
@@ -815,6 +816,73 @@ def test_zeichen_ausserhalb_der_grundebene(monkeypatch):
     values, errors, comparisons = auswahl_im_bootstrap(
         monkeypatch, config, {k: '1.0'}, {k: ['1.1']})
     assert values == {k: '1.1'} and not errors and comparisons == {k: 1}
+
+
+def test_urteil_ueber_fassung_ist_ueberall_gleich(welt, monkeypatch):
+    lauf, v, _, gesehen, _ = welt
+    cases = [('beta-v1.0', None), ('nightly_v1.0', None), ('beta-v2.0-a1', None),
+             ('Schema 2.0-beta', None), ('Unreal Engine 2.0-preview', None),
+             ('2.0-a1', None), ('2.0-M1', None), ('2.0M1', None), ('2.0-next.3', None),
+             ('2.0-unknown.1', None), ('latest', None),
+             ('2.0', '2.0'), ('v2.0-stable', '2.0'), ('2.0.post1', '2.0.post1'),
+             ('2.0b', '2.0b'), ('2.0+build.3', '2.0')]
+    for raw, expected in cases:
+        v['quelle'] = raw
+        d = lauf([eintrag('sammlung', raw), eintrag('quelle', '1.0'), eintrag('gut')])
+        assert ('sammlung' in gesehen) == (expected is not None), raw
+        assert any(m.get('eintrag') == 'quelle' for m in d['melden']) == (expected is not None), raw
+        assert w.nummer(raw) == expected, raw
+        assert (w.versions_schluessel(raw, Version) > w.versions_schluessel('0.1', Version)) == (expected is not None), raw
+        form = w.tag_form(eintrag(), expected or ('1.0' if raw in ('beta-v1.0', 'nightly_v1.0') else '2.0'), [raw])
+        assert (form is not None) == (expected is not None), raw
+    # Plain unknown suffixes are not final source words. Only the explicit
+    # tag-framing mode may treat an unnumbered platform/fixed word as framing.
+    for raw in ('2.0-unknown', 'Schema 2.0-unknown', 'Unreal Engine 2.0-unknown'):
+        assert w.nummer(raw) is None
+        assert w.versions_schluessel(raw, Version) < w.versions_schluessel('0.1', Version)
+    assert w.tag_form(eintrag(), '2.0', ['v2.0-linux']) is not None
+    rejected = [raw for raw, expected in cases if expected is None]
+    values, errors, comparisons = auswahl_im_bootstrap(
+        monkeypatch, {'x': {'source': 'jq', 'url': 'https://example.invalid/'}},
+        {'x': '1.9'}, {'x': ['1.9', '1.10', *rejected]})
+    assert values == {'x': '1.10'} and not errors and comparisons == {'x': 1}
+
+
+def test_kuerzestes_tag_und_link_nur_aus_eigenem_repo(welt):
+    lauf, _, tags, gesehen, zu = welt
+    repo = 'https://github.com/a/b'
+    tags[repo] = ['release-1.0.0', 'v1.0', 'v1.1']
+    d = lauf([eintrag(version='1.0.0', quelle=repo)])
+    assert d['melden'][0]['neu'] == '1.1'
+    assert re.fullmatch(gesehen['alt']['include_regex'], 'v1.0')
+    tags[repo] = ['1.0', '1.1', 'v1.0', 'v9.0']
+    foreign = repo + '/releases | https://github.com/c/d/releases/tag/v1.0'
+    d = lauf([eintrag(quelle=foreign)])
+    assert d['melden'][0]['neu'] == '1.1'
+    # Mapping is the queried repository, even when quelle first names another.
+    zu.write_text(json.dumps({'alt': {'source': 'git', 'git': repo}}), encoding='utf-8')
+    d = lauf([eintrag(quelle='https://github.com/c/d/releases/tag/v1.0')])
+    assert d['melden'][0]['neu'] == '1.1'
+    d = lauf([eintrag(quelle=repo + '/releases/tag/v1.0')])
+    assert d['melden'][0]['neu'] == '9.0'
+
+
+def test_ausfall_nennt_die_erste_ursache(welt, monkeypatch):
+    lauf, *_ = welt
+    def prozess(argv, env, *, zeitgrenze):
+        root = Path(argv[3]).parent
+        (root / 'newver.json').write_text(json.dumps({'version': 2, 'data': {'gut': {'version': '1.0'}}}), encoding='utf-8')
+        (root / 'comparisons.json').write_text('{"gut": 0}', encoding='utf-8')
+        events = [{'level': 'error', 'name': 'alt', 'event': 'command exited',
+                   'returncode': 128, 'error': 'remote offline'},
+                  {'level': 'error', 'name': 'alt', 'event': 'no-result'}]
+        return 1, '\n'.join(json.dumps(e) for e in events), ''
+    monkeypatch.setattr(w, 'nvchecker_aufrufen', ECHTES_NV)
+    monkeypatch.setattr(w, 'prozess_ausgabe', prozess)
+    monkeypatch.setattr(w.importlib.util, 'find_spec', lambda name: object())
+    d = lauf([eintrag(), eintrag('gut')])
+    assert 'remote offline' in d['eingeschraenkt'][0]['grund']
+    assert '128' in d['klartext'] and 'remote offline' in d['klartext']
 
 
 def test_zwei_laeufe_kennung(welt):
