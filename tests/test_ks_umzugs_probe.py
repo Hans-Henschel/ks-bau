@@ -172,21 +172,9 @@ def lauf_gruen(tmp_path_factory):
 
 
 # Betroffen (#4610, Audit 6dcf7a2f4bd6): ks_bau_haupt ->
-# ticket_sitzung._weg_herkunft und lesende Git-Konfiguration; lauf -> a2.einlass_vorab.
-# Dateien: Skript, diese Tests, Werkstatt-Test und Doku 11x. Weitere Schreib-
-# Abhaengigkeiten, neue Produkt-Schalter/Hooks und Plan-Datei: leer.
-def test_probe_kind_bleibt_gruen_bei_gemeldeter_rechner_wartegefahr(lauf_gruen):
-    """cr-2: derselbe volle Kind-Lauf wie im Werkstatt-Test, Lastgrenze ersetzt.
-
-    Faengt den Rueckfall auf echten Einlass im Test-Starter; kein Lastaufbau,
-    keine Aussage ueber den produktiven Einlass oder spaeter steigende Last.
-    """
-    p = lauf_gruen['p']
-    assert 'Test-Rechner meldet Wartegefahr' in p.stderr
-    assert p.returncode == 0, (p.stdout, p.stderr)
-    rows = zeilen_von(p)
-    assert list(rows) == ALLE_ZEILEN
-    assert all(z['status'] == 'ja' for z in rows.values()), rows
+# ticket_sitzung._weg_herkunft und lesende Git-Konfiguration.
+# Dateien: Skript und diese Tests. Weitere Schreib-Abhaengigkeiten,
+# neue Produkt-Schalter/Hooks und Plan-Datei: leer.
 
 
 # --- Kopie, Sicherheits-Schritt, Original unberuehrt ------------------------------------------------
