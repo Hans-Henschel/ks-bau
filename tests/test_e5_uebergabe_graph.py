@@ -136,7 +136,9 @@ def test_fk2_e9_audit_knoten_transportiert_bau_bericht(tmp_path, monkeypatch):
     assert "Bau-Diff" in gesehen[0]
     del st["bau_bericht"]
     gp.pruefen_node(st)
-    assert "PRUEFBLOCKADE: Bau-Bericht fehlt" in gesehen[1]
+    # #5815 A3: diese Welt hat keinen Test-Diff; fehlender Bericht blockiert nicht.
+    assert "Bau-Bericht fehlt" in gesehen[1] and "Testfrage entfällt" in gesehen[1]
+    assert "PRUEFBLOCKADE: Bau-Bericht fehlt" not in gesehen[1]
 
 
 def werkstatt(tmp_path):

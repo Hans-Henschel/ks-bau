@@ -113,7 +113,9 @@ def _lauf_pruefen(monkeypatch, tmp_path, plan_text, runden=1):
 
     def fake_run(cmd, **kw):
         if cmd[0] == "git":
-            return subprocess.CompletedProcess(cmd, 0, "DIFF-INHALT\n", "")
+            # #5815: Dateiinventar ist NUL-separiert; diese Welt hat keine Pfade.
+            return subprocess.CompletedProcess(cmd, 0,
+                                               "" if "--numstat" in cmd else "DIFF-INHALT\n", "")
         gesehen.append(Path(cmd[cmd.index("--prompt-file") + 1]).read_text(
             encoding="utf-8"))
         return subprocess.CompletedProcess(cmd, 0, "{}", "")

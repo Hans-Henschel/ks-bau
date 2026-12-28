@@ -104,8 +104,11 @@ def test_5341_nachlauf_ohne_dateien_verdraengt_bericht_nicht(welt, bericht_patch
     erg, _eintritt, _err, _ab = w.lauf2(von="bau")
     bericht = erg["bau_bericht"]
     if rc == 0 and ausgabe:
-        assert bericht == ausgabe + "\n"
-        assert alt not in bericht
+        # #5815: auch erfolgreicher Nachlauf erhaelt den Vorlauf (A1).
+        assert alt in bericht
+        assert bericht.index(alt) < bericht.index(ausgabe)
+        assert bericht.endswith(ausgabe + "\n")
+        assert "## Bau-Runde 2 (Exit 0; Stand fixture-head)" in bericht
     else:
         assert alt in bericht
         if ausgabe:

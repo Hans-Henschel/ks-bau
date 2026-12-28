@@ -2444,6 +2444,10 @@ Nenne konkrete Test-ID, Quelle, Ausloeser und Folge. Doppelung verletzt Z5
 (KLASSE: Kern); ein fehlendes Pflichtfeld ist KLASSE: Pflichtfrage.
 Keine pauschale Ablehnung grüner Absicherungstests: der zusätzliche Fehler
 entscheidet. Fehlt Prüfmaterial, melde PRUEFBLOCKADE statt erfundenem GO.
+Fehlt der Bau-Bericht, ist das nur bei neuen oder geänderten Tests im Diff
+PRUEFBLOCKADE; ohne solche Tests entfällt die Testfrage.
+Als Verweis genannte Rohdaten sind nicht eingebettet; öffne sie, soweit eine
+Aussage daran hängt, Du musst sie nicht ganz lesen.
 
 Prüfmaterial-Vertrag für Graph und Hand-Weg: Bau-Bericht, neue Tests und
 vorhandene Nachbartests müssen erreichbar sein. Der --prompt-file-Auftrag
@@ -4533,6 +4537,22 @@ def _audit_start(args, pruefung_id, pairing):
         raise pruef_zeilen.PruefZeilenFehler(
             "Audit: kein anderer Hersteller als der Bauer; Pruefer-Override setzen")
     repo = Path(getattr(args, "audit_workspace_root", None) or Path.cwd()).resolve()
+    from pruef_unterlagen import _stderr
+    import shlex
+
+    prompt = Path(args.prompt_file)
+    try:
+        prueftext = prompt.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        # Der Unterlagen-Hinweis ist kein neues Tor; bestehender Laufweg bleibt.
+        _stderr("[AUDIT] Hinweis: Bau-Bericht-Abschnitt nicht lesbar: %s\n" % exc)
+    else:
+        if not re.search(r"^## Bau-Bericht(?:[ \t(]|$)", prueftext, re.MULTILINE):
+            befehl = "python scripts/pruef_unterlagen.py --prompt-file %s --wurzel %s --out %s" % (
+                shlex.quote(str(prompt)), shlex.quote(str(repo)),
+                shlex.quote(str(prompt.with_name(prompt.stem + "_mit_unterlagen.md"))))
+            _stderr("[AUDIT] Hinweis: Abschnitt '## Bau-Bericht' fehlt; Unterlagen "
+                    "erstellen mit: %s\n" % befehl)
     # #3236: Plan liegt im Steuerordner, nicht zwingend im Werkstueck.
     # Ohne bezeichneten Plan laut abbrechen; der Temp-Pruefauftrag ist kein Plan.
     return audit_code_review.AuditLauf(

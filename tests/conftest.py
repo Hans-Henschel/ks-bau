@@ -716,7 +716,8 @@ def _git_nie_interaktiv(monkeypatch):
 # Pfad wird in den `test_fk2_*`-Tests und in
 # tests/test_graph_pflege01_e3_beispiele.py ohne Fake geprueft (dort aus).
 _E3_OHNE_FAKE_MODULE = ("test_graph_pflege01_e3_beispiele",
-                        "test_auftrag_mit_rueckverfolgung_3646")
+                        "test_auftrag_mit_rueckverfolgung_3646",
+                        "test_pruef_unterlagen")
 
 
 @pytest.fixture(autouse=True)
