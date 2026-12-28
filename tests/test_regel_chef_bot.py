@@ -42,14 +42,16 @@ def test_regel_chef_bot_rechte_an_tafel_867():
     for satz in (
         "Tickets anlegen, starten, neu starten, kommentieren und schließen",
         "`python scripts/orca_ticket.py auf|neustart <nr>`", "`gh issue comment|close`",
-        "gebunden an die Halte-Tafel von #867", "`an`: Hans vorher im Home-Chat fragen",
+        # Audit cr-4 (#5508): an die Tafel gebunden sind nur noch die uebrigen Handlungen.
+        "An die Halte-Tafel von #867 gebunden sind nur die übrigen Handlungen, nicht Start (auch Anlegen per `auf`), Verteilung und Schließen",
+        "die festen Halte gelten für alles.",
+        "`an`: Hans vorher im Home-Chat fragen",
         "`semi`/`aus`: selbst entscheiden", "Protokollzeile `halte_tafel.py protokoll --ticket 867`",
         "danach melden",
         "Vor `gh issue close` liest der Bot zuerst die Freigabe (`orca_ticket.py ende --ticket <nr> --pruefen`, zeigt die Freigabe, räumt nichts)",
         "unmittelbar danach den Sitzungs-Zustand (`orca_ticket.py lage`)",
         # #5508 E1, Plan Regel-Entwurf 5 (Knopf vor Start, Schliessen nur auf Hans' Wort).
         "Er schließt nur auf Hans' Wort, und nur wenn die Freigabe angezeigt wird und die Sitzung des Tickets nicht arbeitet.",
-        "Die Stellung der Tafel entscheidet nur für die übrigen Handlungen, nicht für die folgenden.",
         "Bevor er eine Sitzung startet (`auf`) oder Arbeit verteilt, fragt er Hans per Knopf, in jeder Tafel-Stellung",
         "Ein Ticket schließt er in jeder Tafel-Stellung nur auf Hans' Wort.",
         # Audit cr-3 (#5508): Erinnern an Hans frei, Nachricht an eine Sitzung nur mit Klick.
@@ -57,6 +59,7 @@ def test_regel_chef_bot_rechte_an_tafel_867():
         "Jede Nachricht an eine Sitzung (`orca orchestration send`), auch eine Erinnerung, braucht Hans' Klick",
     ):
         assert satz in text
+    assert "gebunden an die Halte-Tafel von #867 (`an`" not in text
     start = _absatz("Ticket-Start durch den Chef-Bot")
     for satz in (
         # #5508 E1, Plan Regel-Entwurf 6: in jeder Stellung vorher fragen.
@@ -69,6 +72,7 @@ def test_regel_chef_bot_rechte_an_tafel_867():
     ):
         assert satz in start
     assert "entscheidet er selbst" not in start
+    assert "nach der Tafel von #867" not in start
 
 
 def test_regel_wecker_ausnahme_nennt_ende_nur_lesend():
@@ -107,7 +111,10 @@ def test_regel_altes_ticketverbot_ist_ersetzt():
 def test_regel_feste_halte_bleiben():
     # #5508 E1, Plan Regel-Entwurf 7: Absatz heisst jetzt "Ja im Bot-Chat", der Rest bleibt.
     text = _absatz("Ja im Bot-Chat")
-    assert "Hans' Nachricht zählt nicht für die festen Halte (2), echte Mehrdeutigkeit und die Abnahme von Ziel-Karten-Feldern; diese gibt Hans in der Sitzung." in text
+    # Audit cr-5 (#5508): auch der Klick gibt keine festen Halte frei.
+    assert "Weder Klick noch Nachricht zählen für die festen Halte (2), echte Mehrdeutigkeit und die Abnahme von Ziel-Karten-Feldern; diese gibt Hans in der Sitzung." in text
+    assert "Der Klick gilt genau für die gefragte Handlung:" in text
+    assert "Sie gilt genau für" not in text
     assert "Ein „Halt“ im Bot-Chat befolgt der Bot immer" in text
     assert "Räumen und Löschen von Tickets (`ende` ohne `--pruefen`, `weg`) gehören nicht dazu (Halt (2), Halt (8))." in _absatz("Chef-Bot")
     assert "Ein Bot-Wecker löst kein automatisches `weg` aus" in REGEL.read_text(encoding="utf-8")
