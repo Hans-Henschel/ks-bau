@@ -17,8 +17,10 @@ git -C "$env:KS_SYSTEM_ORT\Bau_System.fremd\ks-bau\_haupt" pull --ff-only; if ($
 `--pruefen`. Die letzte Zeile nennt das Ergebnis.
 
 **Ablage:** `%LOCALAPPDATA%\ks-bau\herzschlag_umstellung\` mit `aufgabe_vorher.xml` (enthält das Konto, nie
-ins Repo) oder dem Vermerk `vorher_keine_aufgabe.txt`. Zeigt die Aufgabe schon auf den Klon, wird die
-Sicherung nicht überschrieben.
+ins Repo) oder dem Vermerk `vorher_keine_aufgabe.txt`. Eine vorhandene Sicherung bleibt
+bytegleich, solange die Aufgabe auf den Klon zeigt, ausgeschaltet ist oder dieselben Aktionen trägt. Wurde
+sie von Hand geändert, liegt die alte Sicherung unter `aufgabe_vorher_<Zeitstempel>.xml` und die neue ersetzt sie
+(Zwischendatei, Rücklesen, Umbenennen). Eine unlesbare Sicherung bricht die Vorprüfung ab.
 
 **Sperre:** Auf einem Rechner mit Aufgabe wird sie nie geändert; ist sie gesetzt, bricht der Befehl ab.
 Freigegeben wird nur bei der Ersteinrichtung (keine Aufgabe, oder nach `--zurueck` eine ausgeschaltete mit

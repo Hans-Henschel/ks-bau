@@ -322,6 +322,15 @@ def _herzschlag_art(befehl):
     return None
 
 
+def _stempel_zeit(stempel):
+    """Zeit des Lebenszeichens mit Zeitzone oder None (fehlt oder kaputt: nicht bestaetigt)."""
+    try:
+        zeit = datetime.datetime.fromisoformat(stempel["zeit"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return zeit if zeit.tzinfo else None
+
+
 class Umstellung:
     def __init__(self, aussen, klon):
         self.a = aussen
@@ -409,8 +418,10 @@ class Umstellung:
             return "Es gab vorher keine Aufgabe%s." % (
                 "; die neue bleibt ausgeschaltet" if rc == 0 else "")
         pfad = self.ordner / "aufgabe_wiederherstellen.xml"
+        alt = _baum(vorher)
+        # Zeigt der Stand auf die neue Kopie (zweiter Lauf, --zurueck), ist er nicht "die alte".
+        stand = "der Stand von eben" if _zeigt_auf(alt, self.klon) else "die alte Aufgabe"
         try:
-            alt = _baum(vorher)
             try:
                 jetzt = self.aufgabe()
                 unveraendert = jetzt is not None and _aktionen(_baum(jetzt)) == _aktionen(alt)
@@ -433,9 +444,9 @@ class Umstellung:
             befehle = ['schtasks /create /tn %s /xml "%s" /f' % (AUFGABE, pfad)]
             if aktivieren:
                 befehle.append("schtasks /change /tn %s /enable" % AUFGABE)
-            return ("ACHTUNG: die alte Aufgabe ist nicht wiederhergestellt (%s). Von Hand in einer "
-                    "PowerShell als Administrator:\n%s\n" % (exc, "\n".join(befehle)))
-        return "Die alte Aufgabe ist wieder aktiv."
+            return ("ACHTUNG: %s ist nicht wiederhergestellt (%s). Von Hand in einer "
+                    "PowerShell als Administrator:\n%s\n" % (stand, exc, "\n".join(befehle)))
+        return "%s ist wieder aktiv." % (stand[0].upper() + stand[1:])
 
     # --- Prozesse und Terminals ---
 
@@ -512,9 +523,8 @@ class Umstellung:
             return False
         stempel = ablage_zustand.lies(dauer.STEMPEL_NAME)
         lauf = next(z[1] for z in dauer_prozesse if z[0] == "lauf")
-        if stempel.get("pid") != lauf:
-            return False
-        return datetime.datetime.fromisoformat(stempel["zeit"]) > seit
+        zeit = _stempel_zeit(stempel)
+        return stempel.get("pid") == lauf and zeit is not None and zeit > seit
 
     def starten_und_pruefen(self, skript_ordner):
         """True: bestaetigt. False: Wartegrenze abgelaufen (kein Fehler)."""
@@ -565,11 +575,34 @@ class Umstellung:
 
     def quelle(self, aktuell):
         """XML, aus dem Programm, Argumente, Ausloeser und Konto kommen (None: selbst bauen)."""
-        if aktuell is not None and not _zeigt_auf(_baum(aktuell), self.klon):
-            return aktuell
-        if self.sicherung.exists():
+        if self.sicherung.exists() and not self.neuer_ursprung(aktuell):
             return self._lies_xml(self.sicherung)
         return aktuell
+
+    def neuer_ursprung(self, aktuell):
+        """Muss `aktuell` als Sicherung geschrieben werden? Eine vorhandene Sicherung wird nur
+        durch eine eingeschaltete Aufgabe mit anderen Aktionen abgeloest: eine ausgeschaltete oder
+        von Windows umgeschriebene Fassung derselben Aufgabe ist kein neuer Ursprung."""
+        if aktuell is None or _zeigt_auf(_baum(aktuell), self.klon):
+            return False
+        if not self.sicherung.exists():
+            return True
+        alt = _baum(self._lies_xml(self.sicherung))
+        return _aktiv(_baum(aktuell)) and _aktionen(_baum(aktuell)) != _aktionen(alt)
+
+    def sichern(self, aktuell):
+        """Zwischendatei, Ruecklesen, os.replace; eine abgeloeste Sicherung bleibt erhalten."""
+        neu = self.sicherung.with_name(self.sicherung.name + ".neu")
+        self._schreibe_xml(neu, aktuell)
+        if self._lies_xml(neu) != aktuell:
+            raise UmstellFehler("Die Sicherung stimmt beim Ruecklesen nicht")
+        if self.sicherung.exists():
+            stempel = self.a.jetzt().strftime("%Y%m%dT%H%M%S_%f")
+            alt = self.sicherung.with_name("%s_%s.xml" % (self.sicherung.stem, stempel))
+            with alt.open("xb") as datei:
+                datei.write(self.sicherung.read_bytes())
+            print("Hinweis: die Aufgabe wurde geaendert; die bisherige Sicherung liegt unter %s." % alt)
+        os.replace(neu, self.sicherung)
 
     def orca_pfad(self, quelle):
         if quelle is not None:
@@ -596,6 +629,13 @@ class Umstellung:
                 return "KS_SYSTEM_ORT ist nicht gesetzt"
             self.a.hauptordner()
 
+        def sicherung():
+            if self.sicherung.exists():
+                try:
+                    self._lies_xml(self.sicherung)
+                except FEHLER as exc:
+                    return "die Sicherung %s ist unlesbar, ich ersetze sie nicht (%s)" % (self.sicherung, exc)
+
         def orca():
             pfad = self.orca_pfad(self.quelle(aktuell))
             if not self.a.datei_da(pfad):
@@ -616,7 +656,7 @@ class Umstellung:
 
         ergebnis = []
         for name, pruefung in (("Zweig main", klon_main), ("Kopie sauber", klon_sauber),
-                               ("Ort", ort), ("Orca", orca), ("GitHub", github),
+                               ("Sicherung lesbar", sicherung), ("Ort", ort), ("Orca", orca), ("GitHub", github),
                                ("Sperre frei", sperre), ("kein Herzschlag ohne Aufgabe", ohne_aufgabe)):
             try:
                 grund = pruefung()
@@ -634,10 +674,8 @@ class Umstellung:
         orca_bin = self.orca_pfad(quelle)
 
         self.schritt = "1 (alte Aufgabe sichern)"
-        if aktuell is not None and not _zeigt_auf(_baum(aktuell), self.klon):
-            self._schreibe_xml(self.sicherung, aktuell)
-        elif self.sicherung.exists():
-            self._lies_xml(self.sicherung)
+        if self.neuer_ursprung(aktuell):
+            self.sichern(aktuell)
         if quelle is None:
             python = Path(self.a.python()).with_name("pythonw.exe")
             if not self.a.datei_da(str(python)):
@@ -740,7 +778,9 @@ class Umstellung:
             print("Prozess: %s PID %d aus %s" % (art, pid, skript))
         print("Herzschlag-Prozesse: %d, nicht lesbar: %d" % (len(prozesse), len(unlesbar)))
         stempel = ablage_zustand.lies(dauer.STEMPEL_NAME)
-        print("Lebenszeichen: %s PID %s" % (stempel.get("zeit", "keins"), stempel.get("pid", "-")))
+        zeit = _stempel_zeit(stempel)
+        print("Lebenszeichen: %s PID %s" % ("keins oder unbrauchbar" if zeit is None
+                                            else zeit.isoformat(), stempel.get("pid", "-")))
         print("Sperre: %s" % ("gesperrt" if dauer.ist_gesperrt() else "frei"))
         for zeile in self.protokoll()[-PROTOKOLL_ZEILEN:]:
             print("Protokoll: %s %s %s" % (zeile["zeit"], zeile.get("ereignis"),
