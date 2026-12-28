@@ -635,7 +635,8 @@ class Naht:
         # ist bekannt; jedes andere node_modules bleibt unbekannt.
         opencode_module = any(a == ".opencode" and b == "node_modules"
                               for a, b in itertools.pairwise(teile))
-        return (p in ERZEUGNISSE or self.legacy._weg_ist_wegwerf(p)
+        return (p == "einordnung_waechter_protokoll.jsonl"
+                or p in ERZEUGNISSE or self.legacy._weg_ist_wegwerf(p)
                 or opencode_module
                 or bool(CACHE_KOMPONENTEN.intersection(teile))
                 or p.endswith(CACHE_ENDUNGEN))
@@ -1799,6 +1800,22 @@ def _ignorierte_freigabestand(eintraege):
     return [(str(pfad), groesse, bool(bekannt)) for pfad, groesse, bekannt in eintraege]
 
 
+def _einordnung_protokoll_sichern(pfad, nr, seite):
+    """Nur die direkte Protokolldatei vor der Ordner-Entfernung exklusiv kopieren."""
+    quelle = Path(pfad) / "einordnung_waechter_protokoll.jsonl"
+    if not os.path.lexists(quelle):
+        return
+    from orte import OrteFehler, zweck_ordner
+    try:
+        ziel = Path(zweck_ordner("sicherung")) / "einordnung_waechter"
+        ziel.mkdir(parents=True, exist_ok=True)
+        zeit = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        with quelle.open("rb") as eingang, (ziel / f"{nr}_{seite}_{zeit}.jsonl").open("xb") as ausgang:
+            shutil.copyfileobj(eingang, ausgang)
+    except (OSError, ValueError, OrteFehler) as exc:
+        raise Abbruch(f"Einordnungs-Protokoll {quelle}: Sicherung gescheitert ({exc}); Ordner nicht entfernt") from exc
+
+
 def rest_ordner_loeschen(naht, w, lokaler_beleg=None):
     """E2/I6/I4: unmittelbar vor der Loeschung I1-I5 frisch lesen, Sitzung/Halter pruefen,
     dann mit Python und Windows-Langpfad-Praefix loeschen (Quelle R2/M4/M6: `shutil.rmtree`
@@ -1837,6 +1854,7 @@ def rest_ordner_loeschen(naht, w, lokaler_beleg=None):
                       + "\n" + "\n".join(ausser))
     if _ignorierte_freigabestand(ign) != _ignorierte_freigabestand(w.ignoriert):
         raise Abbruch(f"Rest-Ordner {p}: ignorierte Dateien vor Loeschung geaendert; nichts geloescht")
+    _einordnung_protokoll_sichern(p, w.ziel.nr, w.rolle)
     try:
         shutil.rmtree(langpfad(p), onexc=_schreibschutz_onexc)
     except OSError as exc:
@@ -2172,6 +2190,7 @@ def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None):
                                   "Werkstueck bleibt stehen", sitzung=sitzung)
             if naht.terminale_im(p, lokaler_beleg=beleg):
                 raise Abbruch("Lebendes Terminal im Werkstueck; nichts entfernt")
+            _einordnung_protokoll_sichern(p, w.ziel.nr, w.rolle)
             naht.git("worktree", "remove", str(p), cwd=haupt)
         if os.path.exists(p):
             raise Abbruch("Pfad nach Raeumung noch da")
@@ -4974,6 +4993,7 @@ def ruhen_kern(naht, nr, wort, *, fern_ort=None, ordnerlos_erlaubt=False):
                 # Loesch-Handgriff erzeugen. Marke nach belegtem Raeum-Stand zurueck.
                 _ruhe_abbrechen(naht, nr, marke_ab, stand, str(exc),
                                 KindArbeitet if isinstance(exc, KindArbeitet) else _ZustandAbbruch, exc)
+            _einordnung_protokoll_sichern(pfad, nr, "steuer")
             try:                                                                    # W5 Steuer-Ordner
                 naht.orca("worktree", "rm", "--worktree", "id:" + eintrag["id"])
             except (Abbruch, OSError) as exc:
@@ -5375,6 +5395,7 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
                         ordner_sauber_pruefen(naht, z, kopf[s.art])  # W4
                         if naht.git("rev-parse", "HEAD", cwd=s.ordner).stdout.strip() != kopf[s.art]:
                             raise Abbruch("HEAD seit der Sicherung bewegt; nichts geraeumt")
+                        _einordnung_protokoll_sichern(s.ordner, nr, s.art)
                         try:
                             naht.orca("worktree", "rm", "--worktree", "id:" + eintrag["id"])
                         except (Abbruch, OSError) as exc:
@@ -6096,6 +6117,7 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
                 spaeterer_stopp(sitzung, lese_grund)
             if b.sicherung:
                 ordner_sauber_pruefen(naht, b.ziel, b.sicherung_sha)
+            _einordnung_protokoll_sichern(pfad, nr, "code" if b.ziel.repo is not None else "steuer")
             ordner, zweig, orca = "unklar (Loeschung angefordert)", "unklar", "unklar"
             rm_angefordert = True
             rm_args = ("worktree", "rm", "--worktree", "id:" + eintrag["id"])
@@ -6244,6 +6266,22 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
     if zustand not in ("OPEN", "CLOSED"):
         raise Abbruch(f"Ticket #{nr}: ungueltiger Zustand {zustand}")
     zweige = naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)").stdout.splitlines()
+    gleiches_git = False
+    if zweige and klon_zweige:
+        try:
+            root_git = git_common_dir(naht, ROOT)
+            klon_git = git_common_dir(naht, klon)
+        except OSError as exc:
+            grund = f"Git-Verzeichnis nicht lesbar ({exc}); nichts geschlossen oder geraeumt"
+            if lesend:
+                return f"#{nr}: nur geprueft · Tor gesperrt: {grund}"
+            raise Abbruch(grund) from exc
+        if not root_git or not klon_git:
+            grund = "Git-Verzeichnis nicht lesbar; Identitaet unbelegt; nichts geschlossen oder geraeumt"
+            if lesend:
+                return f"#{nr}: nur geprueft · Tor gesperrt: {grund}"
+            raise Abbruch(grund)
+        gleiches_git = norm(root_git) == norm(klon_git)
     eintrag = orca_eintrag_ohne_ordner(naht, daten, nr)
     if eintrag is not None:
         # E5: Die Fernsicht erlaubt nur den ordnerlosen Einstieg. Host, Repo,
@@ -6362,8 +6400,9 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
             _orca_rest_raeumen(naht, nr, rest)
         for zweig in zweige:
             restzweig_entfernen(naht, zweig)
-        for zweig in klon_zweige:
-            restzweig_entfernen(naht, zweig, cwd=klon)
+        if not gleiches_git:
+            for zweig in klon_zweige:
+                restzweig_entfernen(naht, zweig, cwd=klon)
         warnung = abschluss_nachziehen(naht, nr)
     nachzug = "Nur Abschluss-Nachzug; alter physischer Pfad nicht mehr feststellbar" if zustand == "CLOSED" else ""
     tor_hinweis = tor if "entfaellt" in tor else ""  # #4324: entfallenes Tor offen ausweisen

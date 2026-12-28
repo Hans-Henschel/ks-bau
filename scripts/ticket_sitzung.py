@@ -5613,19 +5613,35 @@ def _lage_graphql_daten(antwort):
     return antwort["data"]
 
 
-def _lage_prs_der_tickets(nrs):
-    """`_lage_prs_der_tickets(nrs)` liefert die PRs, deren Zweig mit `ticket/<nr>-` für ein `nr` aus `nrs` beginnt, alle Zustände, mit Zustand und Zweig direkt von GitHub gelesen. Jeder Verstoß gegen die folgenden Prüfungen endet als ABBRUCH (`cmd_lage` macht Exit 2), nie mit Teilliste.
+def _lage_repos():
+    daten = _lage_gh_json("repo", "view", "--json", "nameWithOwner")
+    _form(isinstance(daten, dict) and isinstance(daten.get("nameWithOwner"), str), "Repo-Name fehlt")
+    repo = daten["nameWithOwner"]
+    _form(repo.count("/") == 1 and all(repo.split("/")), "Repo-Name nicht als owner/name lesbar")
+    beide = (TICKET_REPO, _repo_von(TICKET_REPO, WERKZEUG_PROJEKT))
+    return beide if repo in beide else (repo,)
+
+
+def _lage_prs_der_tickets(nrs, repos=None):
+    """Erst alle Repo-Lesungen erfolgreich abschliessen, dann die Listen zusammenfuehren."""
+    nrs = list(nrs)
+    if not nrs:
+        return []
+    listen = [_lage_prs_im_repo(nrs, repo) for repo in (_lage_repos() if repos is None else repos)]
+    return [pr for liste in listen for pr in liste]
+
+
+def _lage_prs_im_repo(nrs, repo):
+    """`_lage_prs_im_repo(nrs, repo)` liefert die PRs des Repos, deren Zweig mit `ticket/<nr>-` für ein `nr` aus `nrs` beginnt, alle Zustände, mit Zustand und Zweig direkt von GitHub gelesen. Jeder Verstoß gegen die folgenden Prüfungen endet als ABBRUCH (`cmd_lage` macht Exit 2), nie mit Teilliste.
     Bewiesen je Lauf: (1) je Such-Block `issueCount` auf allen Seiten gleich; (2) letzte Seite `hasNextPage` false; (3) Nummern im Block eindeutig, Zahl der Knoten ≥ `issueCount`; (4) `issueCount` ≤ 1000; (5) jeder Knoten hat `number` und `headRefName`, sein Zweig beginnt mit einem Präfix des Blocks; (6) jede `gh`-Fehlermeldung (HTTP 502/504, GraphQL `errors`) bricht ab; (7) Gegenzählung in einem Aufruf, vor den Ticket-Suchen gelesen (der Index wächst nur, die späteren Suchen sehen mindestens alle PRs ≤ Front; Treffer über der Front bleiben, auch wenn die Direktliste sie noch nicht kannte; Zustand und Zweig kommen je Nummer aus dem Direktabruf, die Direktliste gilt bei Überschneidung): PR-Gesamtzahl direkt minus Gesamtzahl im Suchregister ist ≥ 0 und gleich der Zahl der direkt gelesenen PRs, die neuer als die Index-Front sind (neueste PR, die das Suchregister kennt); die direkte Liste (neueste zuerst) ist bis zur Front-Nummer selbst gelesen (eine kleinere Nummer ohne Front-Treffer → ABBRUCH), Front fehlt oder leeres Register → ABBRUCH; (8) jede gefundene Nummer antwortet beim Direktabruf, ihr Zweig beginnt weiter mit dem Präfix ihres Tickets.
     Angenommen, nicht je Lauf bewiesen: (A) angelegte PRs verschwinden nicht aus GitHub, das Suchregister ist eine Teilmenge (ein Verstoß zeigt sich als negative Lücke → ABBRUCH); (I) das Suchregister nimmt PRs in Anlage-Reihenfolge auf, die Lücke liegt nur oben, nie mitten im Register (ein Verstoß zeigt sich als Zahl über der Front ≠ Lücke → ABBRUCH; ein fester Verzug wird nicht mehr angenommen); (R1) die Suche liefert zu `head:`-Präfixen alle registrierten Treffer, auch bei Zeitüberschreitung (gemessen: 434 von 434 Tickets, 139 offene, vier Bäume zeilengleich); (R2) ein PR, dessen Zweig nach dem Anlegen umbenannt wurde, steht im Register unter dem neuen Namen (heute 0 bekannte Fälle; der alte Vollabruf hatte dieselbe Lage nicht, er las `headRefName` direkt).
     """
     nrs = sorted({str(int(n)) for n in nrs}, key=int)
     if not nrs:
         return []
-    repo = _lage_gh_json("repo", "view", "--json", "nameWithOwner")
-    _form(isinstance(repo, dict) and isinstance(repo.get("nameWithOwner"), str), "Repo-Name fehlt")
-    repo = repo["nameWithOwner"]
+    owner, name = repo.split("/", 1)
     praefixe = tuple("%s%s-" % (ZWEIG_PRAEFIX, n) for n in nrs)
-    args = ("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
+    args = ("api", "graphql", "-F", "owner=" + owner, "-F", "name=" + name,
             "-f", "alle=repo:%s is:pr sort:created-desc" % repo, "-f", "query=" + _LAGE_PR_ABGLEICH)
     antwort = _lage_graphql_daten(_lage_gh_json(*args))
     ueber_front, gesehen, cursoren = [], set(), set()
@@ -5721,7 +5737,7 @@ def _lage_prs_der_tickets(nrs):
         teil = nummern[i:i + 100]
         query = _LAGE_PR_ZUSTAND % " ".join(
             "p%d:pullRequest(number:%d){number state headRefName}" % (n, n) for n in teil)
-        daten = _lage_graphql_daten(_lage_gh_json("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
+        daten = _lage_graphql_daten(_lage_gh_json("api", "graphql", "-F", "owner=" + owner, "-F", "name=" + name,
                                                 "-f", "query=" + query)).get("repository")
         _form(isinstance(daten, dict), "PR-Zustandsabruf repository fehlt")
         for n in teil:
@@ -5730,7 +5746,7 @@ def _lage_prs_der_tickets(nrs):
                   and isinstance(p.get("state"), str) and p["state"] in _PR_RANG
                   and isinstance(p.get("headRefName"), str), "PR #%s antwortet nicht lesbar beim Direktabruf" % n)
             _form(p["headRefName"].startswith(mitglied[n]), "PR #%s hat beim Direktabruf fremden Zweig" % n)
-            prs.append(p)
+            prs.append(dict(p, repo=repo))
     return prs
 
 
@@ -5762,13 +5778,26 @@ def _marken(daten):
 
 def _pr_waehlen(prs, nr):
     """Der PR zu Ticket <nr> (Zweig `ticket/<nr>-*`) als (Nummer, Zustand) oder None.
-    Mehrere: offen vor gemergt vor geschlossen, innerhalb gleich die hoechste Nummer."""
+    Mehrere: offen vor gemergt vor geschlossen; bei gleichem Zustand Papier vor Code,
+    innerhalb eines Repos die hoechste Nummer. Der Tupel-Vertrag bleibt unveraendert."""
     praefix = "%s%s-" % (ZWEIG_PRAEFIX, nr)
     treffer = [p for p in prs if str(p.get("headRefName", "")).startswith(praefix)]
     if not treffer:
         return None
-    p = min(treffer, key=lambda x: (_PR_RANG.get(x.get("state"), 3), -int(x["number"])))
+    p = min(treffer, key=lambda x: (_PR_RANG.get(x.get("state"), 3),
+                                    x.get("repo") != TICKET_REPO, -int(x["number"])))
     return p["number"], p["state"]
+
+
+def _lage_pr_text(prs, nr, repos):
+    if len(repos) == 1:
+        pr = _pr_waehlen(prs, nr)
+        return "%s #%s" % (pr[1], pr[0]) if pr else "kein PR"
+    teile = []
+    for repo in repos:
+        pr = _pr_waehlen([p for p in prs if p["repo"] == repo], nr)
+        teile.append(repo.split("/", 1)[1] + " " + ("%s #%s" % (pr[1], pr[0]) if pr else "kein PR"))
+    return "; ".join(teile)
 
 
 def lage_vorschlag(zustand, marken, pr, unter_offen, unter_gesamt):
@@ -5891,7 +5920,8 @@ def _lage_baum(nr, eintraege=None):
             knoten(k["number"], ebene + 1)
 
     knoten(nr, 1)
-    prs = _lage_prs_der_tickets([n for n, _, _, _, _ in knoten_liste])
+    repos = _lage_repos()
+    prs = _lage_prs_der_tickets([n for n, _, _, _, _ in knoten_liste], repos)
     for n, ebene, daten, kinder, gesamt in knoten_liste:
         offen = [k for k in kinder if k.get("state") == "OPEN"]
         marken = _marken(daten)
@@ -5908,7 +5938,7 @@ def _lage_baum(nr, eintraege=None):
                               "vorschlag": vorschlag, "blocker": blocker, "marken": marken})
         zeilen.append("%s#%s %s | %s | PR: %s | Wartet: %s | Marken: %s | Vorschlag: %s | Blockiert von: %s" % (
             "  " * (ebene - 1), n, daten.get("title", ""), "zu" if daten.get("state") == "CLOSED" else "offen",
-            "%s #%s" % (pr[1], pr[0]) if pr else "kein PR", wartet,
+            _lage_pr_text(prs, n, repos), wartet,
             ", ".join(marken) or "-", vorschlag or "zu", blocker))
     return zeilen, tiefe[0]
 

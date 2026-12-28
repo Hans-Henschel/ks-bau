@@ -14,6 +14,7 @@ import pytest
 
 from test_orca_ticket import Fake, FakeFremdEnde, run
 from scripts import orca_ticket as ot
+from scripts.start_hilfe import verborgen_kwargs
 import ticket_sitzung as ts
 
 
@@ -124,6 +125,122 @@ class FakeKsBauEnde(FakeFremdEnde):
         if args[:2] == ("issue", "view") and "comments" in args:
             return json.dumps({"comments": [{"body": "PRAXIS-LAUF GRUEN commit=" + "a" * 40 + " datum=2026-12-04 art=papier", "createdAt": "2026-12-04T00:00:00Z"}]})
         return super().gh(*args)
+
+
+@pytest.mark.parametrize("ks_bau", [False, True])
+@pytest.mark.parametrize("fehler", [False, True])
+def test_t7_135_136_ende_protokoll(tmp_path, monkeypatch, capsys, ks_bau, fehler):
+    """Teil 3; naechster D: Inhalt/Reihenfolge/Kopierfehler an Papier, Code/Steuer, Werk.
+    Grenze: echte Temp-Dateien, Git/Orca/gh gefaelscht; Race nach Kopie nicht belegt."""
+    from test_orca_ticket import _b77_protokolle, _b77_vor_rm
+    w = FakeKsBauEnde(tmp_path, monkeypatch) if ks_bau else FakeFremdEnde(tmp_path, monkeypatch)
+    if ks_bau:
+        pfade = [(w.papier, "papier"), (w.target, "code")]
+        w.p_status = ""
+    else:
+        pfade = [(w.werk, "werkstueck"), (w.target, "steuer")]
+    name = "einordnung_waechter_protokoll.jsonl"
+    w.ignored = [name]
+    w.w_ignored = [name]
+    protokolle = _b77_protokolle(tmp_path, monkeypatch, pfade, fehler=fehler)
+    gesehen, ziel = protokolle.gesehen, protokolle.ziel
+    original_git, original_orca = w.git, w.orca
+
+    def git(*args, **kw):
+        if ks_bau and args[0] == "ls-files" and kw.get("cwd") == w.papier:
+            return SimpleNamespace(stdout=name, returncode=0)
+        if args[:2] == ("worktree", "remove"):
+            _b77_vor_rm(protokolle, Path(args[-1]))
+        return original_git(*args, **kw)
+
+    def orca(*args):
+        if args[:2] == ("worktree", "rm"):
+            _b77_vor_rm(protokolle, w.target)
+        return original_orca(*args)
+
+    monkeypatch.setattr(w, "git", git)
+    monkeypatch.setattr(w, "orca", orca)
+    rc = run(w, "--hans-wort", "ja")
+    text = capsys.readouterr()
+    if fehler:
+        assert rc == 1 and "Sicherung absichtlich gesperrt" in text.out + text.err
+        assert not gesehen
+        assert all((p / name).is_file() for p, _ in pfade)
+    else:
+        assert rc == 0, text
+        assert gesehen == pfade and all(not p.exists() for p, _ in pfade)
+        assert len(list((ziel / "einordnung_waechter").glob("*.jsonl"))) == 2
+        assert all(not (p / name).exists() for p in (w.haupt, w.papier_haupt))
+
+
+@pytest.mark.parametrize("identitaet", ["gleich", "verschieden", "unlesbar"])
+@pytest.mark.parametrize("lesend", [False, True])
+def test_t7_134_ende_git_verzeichnis(tmp_path, monkeypatch, identitaet, lesend):
+    """Teil 2; naechster C: gleiche Zweignamen in gleichen/anderen Repos, Nachzug.
+    Grenze: Identitaet aus kleinen echten Temp-Repos, uebrige Git-/Orca-/gh-Wirkungen Attrappen."""
+    w = FakeKsBauEnde(tmp_path, monkeypatch)
+    w.klon_wt = w.entry = False
+    w.papier.rmdir()
+    w.p_reg = False
+    w.state = "OPEN"
+    for repo in (w.caller, w.klon):
+        # 30 s: vorhandener H6-Sicherungsdeckel dieser Datei; ein haengendes git init macht rot.
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True, text=True, capture_output=True,
+                       stdin=subprocess.DEVNULL, timeout=30, **verborgen_kwargs())
+    monkeypatch.setattr(ot, "ROOT", w.klon if identitaet == "gleich" else w.caller)
+    monkeypatch.setattr(w, "weg_kommentare", lambda nr: [{
+        "body": f"<!-- ks-ruht #{nr} {w.zweig}@{'b' * 40} ks-bau:{w.zweig}@{'b' * 40} -->\nRuhen",
+        "createdAt": "2026-12-16T10:00:00Z"}])
+    original = w.git
+    gh_alt = w.gh
+
+    def gh(*args):
+        if args[:2] == ("issue", "view") and "comments" in args:
+            return json.dumps({"comments": [{
+                "body": "PRAXIS-LAUF GRUEN commit=" + "a" * 40 + " datum=2026-12-04 art=" + art,
+                "createdAt": "2026-12-04T00:00:00Z"} for art in ("papier", "code")]})
+        return gh_alt(*args)
+
+    monkeypatch.setattr(w, "gh", gh)
+    geloescht, nachzug = [], []
+
+    def git(*args, **kw):
+        if args == ("remote", "get-url", "origin"):
+            return SimpleNamespace(stdout="https://github.com/" + ts.TICKET_REPO + ".git", returncode=0)
+        if args == ("rev-parse", "--path-format=absolute", "--git-common-dir"):
+            if identitaet == "unlesbar":
+                raise ot.Abbruch("Identitaet kaputt")
+            return subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                  cwd=kw["cwd"], check=True, text=True, capture_output=True,
+                                  stdin=subprocess.DEVNULL, timeout=30, **verborgen_kwargs())
+        if args[:2] == ("branch", "-D"):
+            repo = w.klon if identitaet == "gleich" else kw.get("cwd", w.caller)
+            assert repo not in geloescht, "Zweig im selben Repo zweimal geloescht"
+            geloescht.append(repo)
+            if kw.get("cwd") == w.klon:
+                w.branch = False
+            else:
+                w.p_branch = False
+                if identitaet == "gleich":
+                    w.branch = False
+            return SimpleNamespace(stdout="", returncode=0)
+        return original(*args, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    monkeypatch.setattr(ot, "abschluss_nachziehen", lambda *a: nachzug.append(True) or "")
+    if identitaet == "unlesbar" and not lesend:
+        with pytest.raises(ot.Abbruch, match="Git.*(Identitaet|Verzeichnis)|Identitaet|Git-Verzeichnis"):
+            ot._ohne_ordner_beenden_markiert(w, "2118", "ja", lesend, ordnerlos_erlaubt=True)
+    else:
+        text = ot._ohne_ordner_beenden_markiert(w, "2118", "ja", lesend, ordnerlos_erlaubt=True)
+        if identitaet == "unlesbar":
+            assert "gesperrt" in text and "Git" in text
+    if identitaet == "unlesbar" or lesend:
+        assert w.state == "OPEN" and not geloescht and not nachzug
+        assert not any(e[:3] == ("gh", "issue", "close") for e in w.effects)
+    else:
+        assert w.state == "CLOSED" and nachzug == [True]
+        assert len(geloescht) == (1 if identitaet == "gleich" else 2)
 
 
 def test_b5_pruefen_ks_bau_urteilt_im_klon(tmp_path, monkeypatch):

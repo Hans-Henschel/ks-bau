@@ -50,8 +50,9 @@ TEXT_MAX = 6000
 # (laengster gemessener Einzelkommentar 2774). Folge: Weggelassenes oder Gekuerztes macht den Block GEKUERZT.
 KOM_BUDGET = 9000
 KOM_EINZEL = 3000
-# PRs: die 5 juengsten plus Gesamtzahl (Quelle: Messung, #495 hat 9 gemergte PRs; sonst Bauch). Mehr als 5
-# macht den Block GEKUERZT.
+# PRs: bis 5 plus Gesamtzahl (Quelle: Messung, #495 hat 9 gemergte PRs; sonst Bauch).
+# Offene zuerst, je Zustandsgruppe die neuesten je Repo reihum (B'7.7: kein Repo verdraengen).
+# Mehr als 5 macht den Block GEKUERZT.
 PR_MAX = 5
 # Baum-Liste: bis 60 Zeilen `#nr · Zustand · Titel` (Quelle: Messung Runde 2, groesster Baum #903 mit 55
 # Zeilen, kein Baum ueber 60). Mehr als 60 macht den Block GEKUERZT.
@@ -240,8 +241,17 @@ def block_bauen(nr, art, ticket, prs_ticket, baum, zustand_von, heute):
     weg = len(alle) - len(gezeigt)
 
     text_gezeigt, gek_text = _kuerzen(body, TEXT_MAX)
-    prs_sortiert = sorted(prs_ticket, key=lambda p: -int(p["number"]))
-    pr_zeile = "; ".join("#%d %s %s" % (p["number"], p["state"], p["headRefName"])
+    # Nummern sind nur innerhalb eines Repos vergleichbar. Pro Zustandsgruppe
+    # erst Rang 0 jedes Repos, dann Rang 1 usw.; offene PRs haben Vorrang.
+    raenge, gewichtet = {}, []
+    for p in sorted(prs_ticket, key=lambda p: (p["state"] != "OPEN", p["repo"], -int(p["number"]))):
+        gruppe = (p["state"] != "OPEN", p["repo"])
+        rang = raenge.get(gruppe, 0)
+        raenge[gruppe] = rang + 1
+        gewichtet.append(((gruppe[0], rang, p["repo"], -int(p["number"])), p))
+    prs_sortiert = [p for _, p in sorted(gewichtet, key=lambda eintrag: eintrag[0])]
+    pr_zeile = "; ".join("%s #%d %s %s" % (p["repo"].split("/")[-1], p["number"],
+                                           p["state"], p["headRefName"])
                          for p in prs_sortiert[:PR_MAX]) or "keine"
     gek_pr = len(prs_sortiert) > PR_MAX
     if gek_pr:
@@ -292,7 +302,7 @@ def block_bauen(nr, art, ticket, prs_ticket, baum, zustand_von, heute):
 def pruefsumme(ticket, marken, kommentare, prs_ticket, baum, hinweis_zeilen, kuerzung=()):
     """SHA-256 ueber das ganze bewertete Material in fester Reihenfolge, VOR jeder Kuerzung.
 
-    Titel, Marken, Ticket-Text, alle Kommentare (Id, Text), PR-Liste (Nummer, Zustand), Baum-Liste und die
+    Titel, Marken, Ticket-Text, alle Kommentare (Id, Text), PR-Liste (Repo, Nummer, Zustand, Zweig), Baum-Liste und die
     drei Hinweis-Zeilen. Nicht enthalten: das heutige Datum (sonst aendert sich der Schluessel taeglich;
     Daten nach heute stehen ueber Hinweis (ii) trotzdem in der Summe) und `updatedAt`.
     Dazu die Kuerzungs-Marken des Blocks (weggelassene Kommentare, Kommentar/Text gekuerzt, mehr als 5 PRs,
@@ -303,7 +313,7 @@ def pruefsumme(ticket, marken, kommentare, prs_ticket, baum, hinweis_zeilen, kue
         ticket.get("title") or "", list(marken), ticket.get("body") or "",
         [[c.get("id") or "", c.get("body") or "", (c.get("author") or {}).get("login") or "",
           c.get("createdAt") or "", ] for c in kommentare],
-        sorted([int(p["number"]), p["state"]] for p in prs_ticket),
+        sorted([p["repo"], int(p["number"]), p["state"], p["headRefName"]] for p in prs_ticket),
         list(baum), list(hinweis_zeilen), [int(x) for x in kuerzung]]
     roh = json.dumps(material, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(roh.encode("utf-8")).hexdigest()
