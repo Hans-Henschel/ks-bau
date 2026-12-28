@@ -2029,9 +2029,19 @@ als eigener Grund `pi_antwort_zu_lang` gemeldet (run_error, Byte-Zahl im Beleg);
 Ausnahme W-PRF-Z1 E5: `agent_end` kopiert das gesamte Gespraech samt Systemtext
 (t1825_20261127T222446Z_a1e8e6, t2678_20261126T225722Z_e84736: Typ agent_end,
 1052672 B am Messpunkt), nicht die Antwort. Sein Payload wird oberhalb desselben
-Deckels stromweise verworfen, nur das Struktur-Lebenszeichen bleibt. Antworten
-kommen ausschliesslich aus `message_end`; deren Deckel bleibt unveraendert.
-der Restpuffer haelt hoechstens 1 MiB je Zeile. Wert/Quelle/Konsequenz bleiben
+Deckels stromweise verworfen, nur das Struktur-Lebenszeichen bleibt.
+#5812 (Pi 1.4.0, read-Ausgabe 1052672 B): dasselbe gilt fuer
+`tool_execution_update`, `tool_execution_end`, `turn_end` sowie `message_start`
+und `message_end` mit `message.role=toolResult` als erstem message-Feld.
+Erkennung nur am Zeilenanfang mit `type` zuerst, bei message-Typen danach
+`message`; andere Feldreihenfolgen bleiben laut. Folge: bei einer verworfenen
+`tool_execution_end`-Zeile fehlt der Erfolgs-Beleg im Leseprotokoll; offene
+fremde Reads werden dennoch als fremd gelesen gewertet (bei unbekannter
+Kopfreihenfolge alle offenen fremden Reads). Am Lauf-Ende meldet eine einzige
+Sammelzeile Anzahl, Typ, PI_ZEILE_MAX und fehlenden Lese-Beleg auf stderr,
+hinter den Fehlermeldungen von cmd_run (auch bei erfolgreichem Lauf). Antworten
+kommen ausschliesslich aus assistant-`message_end`; deren Deckel bleibt
+unveraendert. Der Restpuffer haelt hoechstens 1 MiB je Zeile. Wert/Quelle/Konsequenz bleiben
 hier benannt — kein stilles Limit.
 """
 
@@ -3396,7 +3406,11 @@ SELBSTLAUF_STILL_ENV = {SELBSTLAUF_STILL_VAR: "1"}
 
 
 class PiWerkzeugSpur:
-    """Nur Pfad-Argumente der Lese-Aufrufe, keine Suchtexte oder Ergebnisse."""
+    """Werkzeug-Spur fuer die Pruefung von Zugriffen nach aussen: Pfade und
+    Shell-Befehle. Ein Shell-Befehl wird vollstaendig gespeichert und kann
+    selbst Text enthalten (etwa ein Suchwort oder eingebetteter Datei-Inhalt);
+    Ergebnisse, Datei-Inhalte und Suchtexte der uebrigen Werkzeuge werden nie
+    gespeichert. Die Spur bleibt in lokalen Laufdateien."""
 
     def __init__(self):
         self.spur = []
@@ -3409,11 +3423,19 @@ class PiWerkzeugSpur:
         if not isinstance(obj, dict) or obj.get("type") != "tool_execution_start":
             return
         tool = obj.get("toolName")
-        if tool not in ("read", "grep", "find", "ls"):
-            return
         args = obj.get("args")
-        path = args.get("path", "." if tool != "read" else None) if isinstance(args, dict) else None
-        self.spur.append({"werkzeug": tool, "pfad": path})
+        if tool in ("read", "grep", "find", "ls"):
+            path = args.get("path", "." if tool != "read" else None) if isinstance(args, dict) else None
+            self.spur.append({"werkzeug": tool, "pfad": path})
+        elif tool == "bash":
+            befehl = args.get("command") if isinstance(args, dict) else None
+            self.spur.append({"werkzeug": "bash",
+                              "befehl": befehl if isinstance(befehl, str) else None})
+        elif tool in ("edit", "write"):
+            path = args.get("path") if isinstance(args, dict) else None
+            self.spur.append({"werkzeug": tool, "pfad": path})
+        else:
+            self.spur.append({"werkzeug": tool})
 
 
 class PiVerbrauch:
@@ -3426,8 +3448,8 @@ class PiVerbrauch:
             "ausgabe", "laenge_stopps", "ueberlauf_fehler", "verdichtung_laeufe",
             "verdichtung_eingabe", "verdichtung_cache_lesen", "verdichtung_cache_schreiben",
             "verdichtung_ausgabe", "verdichtung_usage_fehlt", "wiederholungen",
-            "usage_unvollstaendig", "fehler_ohne_usage", "verdichtung_wiederholungen",
-            "pflicht_fehlt", "cache_fehlt"), 0)
+            "usage_unvollstaendig", "fehler_ohne_usage", "abgewiesen_429",
+            "verdichtung_wiederholungen", "pflicht_fehlt", "cache_fehlt"), 0)
         self.daten.update(spitze_kontext=None, spitze_prompt=None, ueberlauf_prompt_max=None,
                           stop_gruende={}, verdichtungen=[])
         self._offen = None
@@ -3490,9 +3512,14 @@ class PiVerbrauch:
             if grund == "length":
                 d["laenge_stopps"] += 1
             if grund == "error":
-                if all(self._zahl(usage.get(k)) and usage[k] == 0 for k in self._felder):
-                    d["fehler_ohne_usage"] += 1
                 fehler = msg.get("errorMessage")
+                if all(self._zahl(usage.get(k)) and usage[k] == 0 for k in self._felder):
+                    # #3583 probe7b, 2026-12-25: HTTP 429 abgewiesen, keine Antwort,
+                    # keine Token; keine Messluecke, getrennt von echten Fehlern.
+                    if isinstance(fehler, str) and re.match(r"^\s*429\b", fehler):
+                        d["abgewiesen_429"] += 1
+                    else:
+                        d["fehler_ohne_usage"] += 1
                 if isinstance(fehler, str) and re.search(
                         r"exceeds the available context size", fehler, re.IGNORECASE):
                     d["ueberlauf_fehler"] += 1
@@ -3667,8 +3694,10 @@ class PapierLeseProtokoll:
     """Lauflokale Eventkorrelation; hält nur genehmigte Pfade, nie Tool-Inhalte.
 
     OpenCode 1.19: tool_use/part.state; Claude: assistant tool_use + user
-    tool_result. Belegt meint erfolgreichen Zugriff, nicht vollständige Lektüre
-    und nicht die Rechtewirkung auf ein Drittpapier.
+    tool_result; Pi: tool_execution_start/end. Belegt meint erfolgreichen
+    Zugriff, nicht vollstaendige Lektuere und nicht die Rechtewirkung auf ein
+    Drittpapier. Verworfene Pi-Endzeilen belegen keinen genehmigten Erfolg,
+    zaehlen aber offene fremde Reads konservativ als gelesen.
     """
 
     def __init__(self, cli, pfade, cwd, stand_ordner=None):
@@ -3692,6 +3721,26 @@ class PapierLeseProtokoll:
         if p in self.erlaubt or any(Path(p).is_relative_to(s) for s in self.stand_ordner):
             return p
         return None
+
+    def verworfene_pi_werkzeug_zeile(self, zeile):
+        """Only correlate the anchored Pi end header; never parse its payload.
+
+        Unknown header order cannot exclude any pending foreign read. Approved
+        reads never gain success evidence from a discarded end event.
+        """
+        kopf = re.match(
+            r'^\s*\{\s*"type"\s*:\s*"tool_execution_end"\s*,\s*'
+            r'"toolCallId"\s*:\s*("(?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*")\s*,\s*'
+            r'"toolName"\s*:\s*("(?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*")\s*[,}]',
+            zeile)
+        if kopf is None:
+            self.fremd.update(self.fremd_offen.values())
+            self.fremd_offen.clear()
+        elif json.loads(kopf.group(2)) == "read":
+            call = json.loads(kopf.group(1))
+            if call in self.fremd_offen:
+                self.fremd.add(self.fremd_offen.pop(call))
+            self.offen.pop(call, None)
 
     def zeile(self, zeile):
         try:
@@ -4354,15 +4403,33 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         """One limit for complete lines and chunked lines, never for history size.
 
         PI_ZEILE_MAX stays 1048576 bytes (source/consequence at the constant).
-        Only a measured top-level first-key agent_end may shed its conversation
-        copy. No embedded type string, message_end or unknown line is exempt.
+        Discard only anchored first-key agent_end/tool_execution_update/
+        tool_execution_end/turn_end or message_start/message_end followed by
+        message with role=toolResult first. Keep a typed heartbeat, not payload;
+        discarded tool_execution_end loses approved success evidence, but
+        pending foreign reads are recorded conservatively. Count discarded tool ends
+        on the pulse; cmd_run reports one summary after its error messages.
+        Embedded type strings, assistant answers and unknown layouts stay loud.
         """
         if cli != "pi" or len(zeile.encode("utf-8", "replace")) <= PI_ZEILE_MAX:
             return False
-        if re.match(r'^\s*\{\s*"type"\s*:\s*"agent_end"\s*[,}]', zeile):
+        m = re.match(
+            r'^\s*\{\s*"type"\s*:\s*(?:'
+            r'"(agent_end|tool_execution_update|tool_execution_end|turn_end)"\s*[,}]'
+            r'|"(message_start|message_end)"\s*,\s*"message"\s*:\s*\{\s*'
+            r'"role"\s*:\s*"toolResult"\s*[,}])', zeile)
+        if m:
+            typ = m.group(1) or m.group(2)
+            if typ == "tool_execution_end":
+                if puls is not None and hasattr(puls, "papier_leseprotokoll"):
+                    puls.papier_leseprotokoll.verworfene_pi_werkzeug_zeile(zeile)
+                if puls is not None:
+                    puls.pi_verworfen_anzahl = getattr(puls, "pi_verworfen_anzahl", 0) + 1
+            werkzeug = typ in ("tool_execution_update", "tool_execution_end")
             _verbuche_strukturiertes_ereignis(_PiEreignis(
-                kind=adapter_puls.KIND_ACTIVITY, source=adapter_puls.SOURCE_CLI,
-                stream=adapter_puls.STREAM_STDOUT, status="agent_end"))
+                kind=adapter_puls.KIND_TOOL if werkzeug else adapter_puls.KIND_ACTIVITY,
+                source=adapter_puls.SOURCE_TOOL if werkzeug else adapter_puls.SOURCE_CLI,
+                stream=adapter_puls.STREAM_STDOUT, status=typ))
         else:
             _verbuche_strukturiertes_ereignis(adapter_puls.LaufEreignis(
                 kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
@@ -6021,27 +6088,35 @@ def cmd_run(args):
     })
     sys.stdout.write(json.dumps(envelope, ensure_ascii=False) + "\n")
     if werkzeug_abweichung is not None:
-        return EX_RUN_ERROR
-    if notbremse:
+        exit_code = EX_RUN_ERROR
+    elif notbremse:
         # SYS-ADAPTER-ZEITPUNKT-01: NACH dem Senden - das Modell kann gelaufen
         # sein (das Kind lief bereits und wurde gekillt).
-        return EX_TIMEOUT          # Bedeutung unveraendert: Zeitgrenze gerissen
-    if abbruch_grund is not None:
+        exit_code = EX_TIMEOUT     # Bedeutung unveraendert: Zeitgrenze gerissen
+    elif abbruch_grund is not None:
         # SYS-ADAPTER-ZEITPUNKT-01: NACH dem Senden - das Modell kann gelaufen
         # sein (drei moegliche Quellen: Puls-Riegel, getyptes Fehlerereignis,
         # unauswertbares Ereignis - am Zeitpunkt aendert das nichts, NACH).
-        return EX_RUN_ERROR        # Zustands-Abbruch = Lauf-Fehler (D5, kein neuer Code)
+        exit_code = EX_RUN_ERROR   # Zustands-Abbruch = Lauf-Fehler (D5, kein neuer Code)
     # D5 / #5111: kein neuer Exit-Code; ohne Antwort ist der Lauf kein Erfolg.
     # Die Huelle steht schon auf stdout. run_error MIT Antwort bleibt Exit 0.
-    if run_status == "empty":
+    elif run_status == "empty":
         sys.stderr.write("AUSFALL: leere Modell-Antwort (run_status=empty) - kein Erfolg\n")
-        return EX_RUN_ERROR
-    if run_status == "run_error" and not stdout.strip():
+        exit_code = EX_RUN_ERROR
+    elif run_status == "run_error" and not stdout.strip():
         sys.stderr.write("AUSFALL: Lauf-Fehler (run_status=run_error, returncode=%s)\n"
                          % returncode)
-        return EX_RUN_ERROR
-    # SYS-ADAPTER-ZEITPUNKT-01: NACH dem Senden - das Modell ist gelaufen.
-    return EX_OK
+        exit_code = EX_RUN_ERROR
+    else:
+        # SYS-ADAPTER-ZEITPUNKT-01: NACH dem Senden - das Modell ist gelaufen.
+        exit_code = EX_OK
+    # #5812 cr-3: build behaelt nur die ersten 500 stderr-Zeichen als Fehler.
+    # Die Sammelzeile darf deshalb keine eigentliche Fehlermeldung verdraengen.
+    if args.cli == "pi" and getattr(puls, "pi_verworfen_anzahl", 0):
+        sys.stderr.write(
+            "[pi] verworfen: Anzahl=%d type=tool_execution_end PI_ZEILE_MAX=%d Bytes; "
+            "Lese-Beleg fehlt\n" % (puls.pi_verworfen_anzahl, PI_ZEILE_MAX))
+    return exit_code
 
 
 def _auto_set_id():

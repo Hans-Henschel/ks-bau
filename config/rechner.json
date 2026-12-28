@@ -45,7 +45,24 @@
         "ks-mini-vortest-1",
         "ks-mini-vortest-2"
       ],
-      "runner_gate": [],
+      "runner_gate": [
+        "ks-mini-gate-1",
+        "ks-mini-gate-2",
+        "ks-mini-gate-3",
+        "ks-mini-gate-4",
+        "ks-mini-gate-5",
+        "ks-mini-gate-6",
+        "ks-mini-gate-7",
+        "ks-mini-gate-8",
+        "ks-mini-gate-9",
+        "ks-mini-gate-10"
+      ],
+      "runner_org": [
+        "ks-mini-org-1",
+        "ks-mini-org-2",
+        "ks-mini-org-3",
+        "ks-mini-org-4"
+      ],
       "start_grenze_prozent": 90,
       "start_grenze_grund": "Hans 2026-12-22, #5324: Lastgrenze Mini 90 statt 80"
     }

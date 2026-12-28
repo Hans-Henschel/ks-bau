@@ -294,6 +294,7 @@
     {"pfad": "docs/worker/fixdienst.task.xml", "seite": "papier", "grund": "Aufgaben-Vorlage fuer Hans' Fix-Dienst-Zeitplan."},
     {"pfad": "docs/worker/herzschlag_anmeldung.task.xml", "seite": "papier", "grund": "Aufgaben-Vorlage fuer die Herzschlag-Anmeldung dieser Instanz."},
     {"pfad": "docs/worker/modell_hinweise.task.xml", "seite": "papier", "grund": "Aufgaben-Vorlage fuer Hans' Modell-Hinweise-Zeitplan."},
+    {"pfad": "docs/worker/neuerungen-prompt.md", "seite": "papier", "grund": "Prompt des Neuerungen-Berichts des Spaeher-Bots dieser Instanz."},
     {"pfad": "docs/worker/neuerungen.md", "seite": "papier", "grund": "Instanz-Auftrag Release-Notes gegen den KS-Bestand."},
     {"pfad": "docs/worker/neuerungen.task.xml", "seite": "papier", "grund": "Aufgaben-Vorlage fuer Hans' Neuerungen-Zeitplan."},
     {"pfad": "docs/worker/newsfeed.beobachtung.json", "seite": "papier", "grund": "Beobachtete Namen des Newsfeeds dieser Instanz."},

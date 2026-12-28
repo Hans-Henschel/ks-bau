@@ -86,7 +86,7 @@ def test_3297_pi_shell_braucht_ausdrueckliches_allow(recht):
     assert tools == "read,grep,find,ls"
 
 
-def _3297_pi_strom_lauf(monkeypatch, tmp_path, strom, ganz=False):
+def _3297_pi_strom_lauf(monkeypatch, tmp_path, strom, ganz=False, papier_datei=None, **extra):
     """Real cmd_run -> _spawn -> byte reader; only the foreign process is fake."""
     chunks = [strom.encode("utf-8")] if ganz else _utf8_chunks(strom)
     proc = _FakeProcEndlich(stdout=chunks)
@@ -97,7 +97,8 @@ def _3297_pi_strom_lauf(monkeypatch, tmp_path, strom, ganz=False):
     prompt.write_text("Pruefe nur lesend.", encoding="utf-8")
     try:
         code, out = _run_capture(_args(str(prompt), cli="pi", model="fixture/model",
-                                     workspace_root=str(tmp_path), control_root=str(_REPO)))
+                                     workspace_root=str(tmp_path), control_root=str(_REPO),
+                                     papier_datei=papier_datei, **extra))
     finally:
         ca._pi_temp_aufraeumen()
     return code, json.loads(out)
@@ -128,6 +129,143 @@ def test_3297_pi_agent_end_groesser_1mib_ist_keine_antwort(
     assert envelope["raw_output"] == "VERDIKT GO"
     assert envelope["meta"]["run_status"] == "ok"
     assert envelope["meta"]["abbruch_grund"] is None
+
+
+@pytest.mark.parametrize("ganz", [False, True])
+@pytest.mark.parametrize("typ", [
+    "tool_execution_update", "tool_execution_end", "message_start", "message_end", "turn_end", "alle",
+])
+def test_5812_pi_uebergrosse_werkzeug_zeilen_sind_keine_antwort(
+        monkeypatch, tmp_path, ganz, typ):
+    # Unlike agent_end history, read output is repeated in several event shapes.
+    result = {"role": "toolResult", "toolCallId": "read-5812", "toolName": "read",
+              "content": [{"type": "text", "text": "x" * (ca.PI_ZEILE_MAX + 1000)}]}
+    typen = ("tool_execution_update", "tool_execution_end", "message_start", "message_end", "turn_end")
+    zeilen = []
+    for ereignis_typ in typen if typ == "alle" else (typ,):
+        if ereignis_typ.startswith("tool_execution_"):
+            event = {"type": ereignis_typ, "toolCallId": "read-5812", "toolName": "read",
+                     "partialResult" if ereignis_typ.endswith("update") else "result": result}
+        elif ereignis_typ == "turn_end":
+            event = {"type": ereignis_typ, "message": result, "toolResults": [result]}
+        else:
+            event = {"type": ereignis_typ, "message": result}
+        zeile = json.dumps(event)
+        assert len(zeile.encode("utf-8")) > ca.PI_ZEILE_MAX
+        zeilen.append(zeile)
+    strom = ("\n".join(zeilen) + "\n" + _3297_pi_antwort("ANTWORT VOLLSTAENDIG")
+             + '{"type":"agent_settled","aborted":false}\n')
+    code, envelope = _3297_pi_strom_lauf(monkeypatch, tmp_path, strom, ganz)
+    assert code == ca.EX_OK
+    assert envelope["meta"]["run_status"] == "ok"
+    assert envelope["meta"]["abbruch_grund"] is None
+    assert envelope["raw_output"] == "ANTWORT VOLLSTAENDIG"
+
+
+@pytest.mark.parametrize("ganz", [False, True])
+@pytest.mark.parametrize("fremd", [True, False])
+@pytest.mark.parametrize("bekannte_reihenfolge", [True, False])
+def test_5812_verworfene_leseausgabe_zaehlt_als_fremd_gelesen(
+        monkeypatch, tmp_path, capsys, request, ganz, fremd, bekannte_reihenfolge):
+    # The existing oversized-tool test has no read proof: drive cmd_run with
+    # real correlation and verify the resulting gate evidence, not just exit 0.
+    papier = tmp_path / "papier.md"
+    papier.write_text("Freigegebenes Papier", encoding="utf-8")
+    ziel = tmp_path / "gross.md"
+    ziel.write_text("Weiteres Papier", encoding="utf-8")
+    weiterer = tmp_path / "weiterer.md"
+    erlaubt = [str(papier)] if fremd else [str(papier), str(ziel)]
+    events = [
+        {"type": "tool_execution_start", "toolCallId": "klein", "toolName": "read",
+         "args": {"path": str(papier)}},
+        {"type": "tool_execution_end", "toolCallId": "klein", "toolName": "read",
+         "result": {"content": [{"type": "text", "text": "Papier"}]}, "isError": False},
+        {"type": "tool_execution_start", "toolCallId": "gross", "toolName": "read",
+         "args": {"path": str(ziel)}},
+    ]
+    if fremd:
+        events.append({"type": "tool_execution_start", "toolCallId": "weiterer",
+                       "toolName": "read", "args": {"path": str(weiterer)}})
+    ende = ({"type": "tool_execution_end", "toolCallId": "gross", "toolName": "read"}
+            if bekannte_reihenfolge else
+            {"type": "tool_execution_end", "toolName": "read", "toolCallId": "gross"})
+    ende.update(result={"content": [{"type": "text", "text": "x" * (ca.PI_ZEILE_MAX + 1000)}]},
+                isError=False)
+    events.append(ende)
+    strom = ("".join(json.dumps(e) + "\n" for e in events)
+             + _3297_pi_antwort("ANTWORT VOLLSTAENDIG")
+             + '{"type":"agent_settled","aborted":false}\n')
+    stand = tmp_path / "stand"
+    stand.mkdir()
+    # Foreign CLI boundary: supply its version response, keep the gate real.
+    monkeypatch.setattr(ca.lastsicht, "run", lambda *a, **kw: types.SimpleNamespace(
+        returncode=0, stdout="1.4.0\n"))
+    ca._pi_lesegrenze_faehig.cache_clear()
+    request.addfinalizer(ca._pi_lesegrenze_faehig.cache_clear)
+    # The zustand field belongs to the GO consumer contract: exercise that
+    # actual caller, rather than weakening the assertion to a local expression.
+    code, envelope = _3297_pi_strom_lauf(
+        monkeypatch, tmp_path, strom, ganz, papier_datei=erlaubt,
+        pruef_art="go_sichtung", stand_ordner=[str(stand)])
+    assert code == ca.EX_OK
+    assert envelope["meta"]["run_status"] == "ok"
+    assert envelope["raw_output"] == "ANTWORT VOLLSTAENDIG"
+    proof = envelope["meta"]["lese_nachweis"]
+    assert proof["erfolgreiche_pfade"] == [str(papier.resolve())]
+    if fremd:
+        erwartet = [ziel] if bekannte_reihenfolge else [ziel, weiterer]
+        assert proof["fremd_gelesen"] == sorted(str(p.resolve()) for p in erwartet)
+        assert proof["zustand"] == "fremd_gelesen"
+        assert proof["zustand"] != "belegt_ohne_fremd"
+    else:
+        # Approved oversized reads remain deliberately without success evidence.
+        assert proof["fremd_gelesen"] == []
+        assert proof["status"] == "nicht_belegt"
+    stderr = capsys.readouterr().err
+    meldungen = [ln for ln in stderr.splitlines() if "Lese-Beleg fehlt" in ln]
+    assert len(meldungen) == 1
+    assert "tool_execution_end" in meldungen[0]
+    assert "Anzahl=1" in meldungen[0]
+    assert "PI_ZEILE_MAX=%d Bytes" % ca.PI_ZEILE_MAX in meldungen[0]
+
+
+def test_5812_verworfen_meldung_steht_einmal_hinter_der_fehlermeldung(
+        monkeypatch, tmp_path, capsys):
+    """Six discarded tool lines must not crowd the cause out of build's 500 chars."""
+    werkzeug = json.dumps({"type": "tool_execution_end", "toolCallId": "read-5812",
+                           "toolName": "read", "result": {"content": [
+                               {"type": "text", "text": "x" * (ca.PI_ZEILE_MAX + 1000)}]}}) + "\n"
+    antwort = {"type": "message_end", "message": {
+        "role": "assistant", "stopReason": "length",
+        "content": [{"type": "text", "text": "Unvollstaendige Antwort"}]}}
+    strom = (werkzeug * 6 + json.dumps(antwort) + "\n"
+             + '{"type":"agent_settled","aborted":false}\n')
+    code, envelope = _3297_pi_strom_lauf(monkeypatch, tmp_path, strom)
+    assert code == ca.EX_RUN_ERROR
+    assert envelope["meta"]["abbruch_grund"] == "pi_unvollstaendig"
+    stderr = capsys.readouterr().err
+    assert "Antwort nicht vollstaendig" in stderr.strip()[:500]
+    meldungen = [ln for ln in stderr.splitlines() if "Lese-Beleg fehlt" in ln]
+    assert len(meldungen) == 1
+    assert "Anzahl=6" in meldungen[0]
+    assert "type=tool_execution_end" in meldungen[0]
+    assert "PI_ZEILE_MAX=%d" % ca.PI_ZEILE_MAX in meldungen[0]
+    assert stderr.rstrip().endswith(meldungen[0])
+    assert stderr.index("Antwort nicht vollstaendig") < stderr.index(meldungen[0])
+
+
+def test_5812_zu_lange_antwort_bleibt_laut_trotz_turn_end(monkeypatch, tmp_path):
+    """Discarding a turn_end copy must never clear the earlier oversized answer."""
+    nachricht = {"role": "assistant", "stopReason": "stop", "content": [
+        {"type": "text", "text": "x" * (ca.PI_ZEILE_MAX + 1000)}]}
+    strom = (json.dumps({"type": "message_end", "message": nachricht}) + "\n"
+             + json.dumps({"type": "turn_end", "message": nachricht, "toolResults": []}) + "\n"
+             + '{"type":"agent_settled","aborted":false}\n')
+    code, envelope = _3297_pi_strom_lauf(monkeypatch, tmp_path, strom)
+    assert code == ca.EX_RUN_ERROR
+    assert envelope["meta"]["abbruch_grund"] == "pi_antwort_zu_lang"
+    assert "art=pi_antwort_zu_lang" in envelope["meta"]["abbruch_beleg"]
+    assert envelope["raw_output"] == ""
 
 
 @pytest.mark.parametrize("ganz", [False, True])
