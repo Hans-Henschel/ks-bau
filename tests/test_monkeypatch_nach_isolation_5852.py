@@ -94,6 +94,7 @@ def test_ersetzung_in_altwelt_bleibt_nicht_stehen(pytester):
     # Echte Fixture-Definitionen, kein Nachbau ihrer Umlenkung oder Reihenfolge.
     for name in ("monkeypatch", "_5115_wegwerf_werkstatt", "_e9_altwelt_eingaben",
                  "_e3_auftrag_mit_diff_hermetisch", "_rot_tor_isoliert",
+                 "_build_rohausgabe_isoliert",
                  "_spuren_umgebung_je_test", "_isolate_sys_path",
                  "_isolate_process_wide_profile_slots", "_graph_checkpoint_je_test"):
         setattr(plugin, name, getattr(zentral, name))
