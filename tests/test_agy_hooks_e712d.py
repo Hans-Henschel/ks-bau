@@ -402,18 +402,20 @@ def test_stop_fehlende_marke_haelt_offen(stop):
 
 def test_stop_selbstanklage_zuerst_dann_marke_mit_eigenem_merker(stop):
     erst = stop.zug("Das war mein Fehler.")
-    assert erst["decision"] == "continue" and "Selbstanklage erkannt" in erst["reason"]
+    # W13-B2 H17/H19: Selbstanklage meldet nur; die fehlende Marke sperrt schon im ersten Lauf.
+    assert erst["decision"] == "continue" and "FERTIG:" in erst["reason"]
     assert stop.sendungen() == []
     zweit = stop.zug("Ohne Marke.", continuationActive=True)
-    assert zweit["decision"] == "continue" and "FERTIG:" in zweit["reason"]
+    assert zweit == {"decision": ""}
     assert stop.zug("Ohne Marke.", continuationActive=True) == {"decision": ""}
     assert stop.sendungen() == []
 
 
 def test_stop_selbstanklage_mit_marke_meldet_erst_im_folgelauf(stop):
     text = FERTIG + "\nDas war mein Fehler."
-    assert "Selbstanklage" in stop.zug(text)["reason"]
-    assert stop.sendungen() == [], "der Bericht-Weg laeuft in dieser Runde nicht"
+    # W13-B2 H17: Selbstanklage verhindert weder Stopp noch sofortigen Bericht-Versand.
+    assert stop.zug(text) == {"decision": ""}
+    assert len(stop.sendungen()) == 1
     assert stop.zug(FERTIG, continuationActive=True) == {"decision": ""}
     assert len(stop.sendungen()) == 1
     assert len(stop.auto_staende()) == 1                           # genau ein Auto-Stand (E1)
