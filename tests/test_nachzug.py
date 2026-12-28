@@ -1314,6 +1314,349 @@ sys.exit(2)
 '''
 
 # Dauerhafter Verweis statt Ticket-Zweig-Datei: Meldung-Welt hat absichtlich kein origin/main.
+@pytest.mark.parametrize("fehlt", ["Ergebnis", "Befunde", "Belege"])
+def test_fertig_ohne_pflichtzeile_meldet_und_stellt_sofort_zu(meldung, capsys, fehlt):
+    # W13-B2 H20: bisher erst Block; Versand und kein Abschluss-Stand sind das Ziel.
+    text = "\n".join(z for z in FERTIG.splitlines() if not z.startswith(fehlt + ":"))
+    aus, err = meldung.bericht(capsys, text)
+    hinweis = json.loads(aus)
+    assert set(hinweis) == {"systemMessage"}
+    assert fehlt + ":" in hinweis["systemMessage"]
+    assert "kein Abschluss-Stand" in hinweis["systemMessage"]
+    assert hinweis["systemMessage"] in err and err.count("\n") == 1
+    assert len(meldung.sendungen()) == len(meldung.kommentar_texte()) == 1
+    assert "WARNUNG Formfehler" in meldung.kommentar_texte()[0]
+    assert meldung.auto_staende() == []
+    aus, err = meldung.bericht(capsys, text, stop_hook_active=True)
+    assert set(json.loads(aus)) == {"systemMessage"}
+    assert "schon zugestellt" in err
+    assert len(meldung.sendungen()) == len(meldung.kommentar_texte()) == 1
+
+
+def test_fertig_ohne_pflichtzeile_unzustellbar_blockt_einmal(meldung, monkeypatch, capsys):
+    # W13-B2 HF33 bleibt: Versandfehler blockt, aber kein zweites JSON fuer H20.
+    monkeypatch.setenv("KS_FAKE_ORCA_FEHLER", "orca kaputt")
+    monkeypatch.setenv("KS_FAKE_GH_FEHLER", "HTTP 502")
+    text = "FERTIG: x\nErgebnis: gebaut"
+    aus, err = meldung.bericht(capsys, text)
+    block = json.loads(aus)
+    assert block["decision"] == "block"
+    assert "NICHT ZUGESTELLT" in block["reason"]
+    assert "Befunde:" in block["reason"] and "kein Abschluss-Stand" in block["reason"]
+    aus, err = meldung.bericht(capsys, text, stop_hook_active=True)
+    assert aus == ""
+    assert "NICHT ZUGESTELLT" in err and "HTTP 502" in err
+    assert err.count("\n") == 1
+    assert meldung.auto_staende() == []
+
+
+@pytest.mark.parametrize("worker", [False, True, "starter-ticket"])
+def test_fertig_ohne_pflichtzeile_ohne_empfaenger_meldet_nur(meldung, capsys, worker):
+    # W13-B2 H20: kein Empfaenger ist kein Versandfehler; worker hat das eigene Ticket als Ziel.
+    auftrag = meldung.ordner / "Auftrag.md"
+    auftrag.write_text("## Rolle\nTicket-Sitzung: x\n## Erster Schritt\nx\n"
+                       + ("Meldeweg: worker\n" if worker else "")
+                       + ("Starter-Ticket: #872\n" if worker == "starter-ticket" else ""), encoding="utf-8")
+    for zweiter in (False, True):
+        aus, err = meldung.bericht(capsys, "FERTIG: x\nErgebnis: ok", stop_hook_active=zweiter)
+        hinweis = json.loads(aus)
+        assert set(hinweis) == {"systemMessage"}
+        assert "Befunde:" in hinweis["systemMessage"] and hinweis["systemMessage"] in err
+    assert meldung.sendungen() == meldung.auto_staende() == []
+    assert len(meldung.kommentar_texte()) == (1 if worker else 0)
+    if worker:
+        assert [k[2] for k in meldung.kommentare() if k[:2] == ["issue", "comment"]] == ["2678"]
+
+
+@pytest.mark.parametrize("fehler", ["eltern", "orca"])
+def test_fertig_ohne_pflichtzeile_ersatz_kommentar_zaehlt_nicht_als_zugestellt(
+        meldung, monkeypatch, capsys, fehler):
+    # W13-B2 H20/HF33: Ersatz am eigenen Ticket ist nicht das Ziel; Wiederaufnahme bleibt moeglich.
+    if fehler == "eltern":
+        monkeypatch.setattr(nachzug, "_melde_ziel", lambda *a: (None, "Lesefehler", "Eltern nicht lesbar"))
+    else:
+        monkeypatch.setenv("KS_FAKE_ORCA_FEHLER", "orca kaputt")
+    text = "FERTIG: x\nErgebnis: ok"
+    aus, err = meldung.bericht(capsys, text)
+    assert json.loads(aus)["decision"] == "block"
+    assert ("Eltern" if fehler == "eltern" else "orca kaputt") in json.loads(aus)["reason"]
+    assert len(meldung.kommentar_texte()) == 1
+    aus, err = meldung.bericht(capsys, text, stop_hook_active=True)
+    assert aus == "" and err
+    assert len(meldung.kommentar_texte()) == 1  # kein zweiter Ersatz-Kommentar
+    if fehler == "eltern":
+        monkeypatch.setattr(nachzug, "_melde_ziel", lambda *a: ("872", "GitHub-Eltern", None))
+    else:
+        monkeypatch.delenv("KS_FAKE_ORCA_FEHLER")
+    aus, err = meldung.bericht(capsys, text, stop_hook_active=True)
+    assert set(json.loads(aus)) == {"systemMessage"}
+    if fehler == "eltern":
+        kommentare = [k for k in meldung.kommentare() if k[:2] == ["issue", "comment"]]
+        assert [k[2] for k in kommentare] == ["2678", "872"]
+    else:
+        assert meldung.sendungen()[-1][2:4] == ["--to", "orca_session_id:mini-1"]
+        assert len(meldung.kommentar_texte()) == 1
+    anzahl = len(meldung.sendungen()), len(meldung.kommentar_texte())
+    meldung.bericht(capsys, text, stop_hook_active=True)
+    assert (len(meldung.sendungen()), len(meldung.kommentar_texte())) == anzahl
+    assert meldung.auto_staende() == []
+
+
+@pytest.mark.parametrize("form", ["**{name}:** {wert}", "**{name}**: {wert}", "__{name}__: {wert}",
+                                  "> **{name}:** {wert}", "  ## {name}: {wert}",
+                                  "*{name}:* {wert}", "_{name}:_ {wert}", "ohne-doppelpunkt"])
+def test_fertig_mit_fetten_feldnamen_geht_als_rohtext_mit_warnung(meldung, capsys, form):
+    # W13-B2 H20 R4: Auszeichnung zaehlt nicht als Feld; Rohtext statt Normalisierung/Stand.
+    if form == "ohne-doppelpunkt":
+        aus, err = meldung.bericht(capsys, "FERTIG ist Teil 1, Teil 2 laeuft noch")
+        block = json.loads(aus)
+        assert block["decision"] == "block"
+        assert "Doppelpunkt" in block["reason"]
+        assert all(name + ":" in block["reason"] for name in ("Ergebnis", "Befunde", "Belege"))
+        assert meldung.sendungen() == meldung.kommentar_texte() == []
+        return
+    felder = [("Ergebnis", "ok"), ("Befunde", "keine"), ("Belege", "https://github.com/o/r/pull/1")]
+    text = "**FERTIG:** gebaut\n" + "\n".join(form.format(name=n, wert=w) for n, w in felder)
+    aus, err = meldung.bericht(capsys, text)
+    hinweis = json.loads(aus)
+    assert set(hinweis) == {"systemMessage"}
+    assert hinweis["systemMessage"] in err
+    assert "fehlende Zeilen" in err and "kein Abschluss-Stand" in err
+    assert "ohne Auszeichnung" in err and "Zeilenanfang" in err
+    assert all(name + ":" in err for name, _ in felder)
+    assert meldung.auto_staende() == []
+    assert len(meldung.kommentar_texte()) == 1
+    assert text in meldung.kommentar_texte()[0]
+    assert "Formfehler" in meldung.kommentar_texte()[0]
+
+
+@pytest.mark.parametrize("weg", ["orca", "kommentar", "ersatz"])
+def test_fertig_ohne_pflichtzeile_ungewisser_versand_nicht_doppelt(meldung, monkeypatch, capsys, weg):
+    # W13-B2 H20: externe Schreib-Antwort ungewiss; Versuch merken statt erneut senden.
+    versuche = []
+    if weg == "kommentar":
+        _kommentar_weg(meldung)
+    if weg == "ersatz":
+        monkeypatch.setattr(nachzug, "_melde_ziel", lambda *a: (None, "Lesefehler", "Eltern nicht lesbar"))
+    def kommentar(*a, **kw):
+        versuche.append("kommentar")
+        return nachzug.KOMMENTAR_UNGEWISS
+    def orca(*a):
+        versuche.append("orca")
+        return nachzug.ORCA_UNGEWISS
+    monkeypatch.setattr(nachzug, "_ticket_kommentar", kommentar)
+    if weg == "orca":
+        monkeypatch.setattr(nachzug, "_orca_senden", orca)
+    text = "FERTIG: x\nErgebnis: ok"
+    for zweiter in (False, True, False):
+        aus, err = meldung.bericht(capsys, text, stop_hook_active=zweiter)
+        # W13-B2 R3 HF33: ungewisser Ersatz ist kein ungewisser Zielversand.
+        if weg == "ersatz":
+            if zweiter:
+                assert aus == "" and "NICHT ZUGESTELLT" in err
+            else:
+                assert json.loads(aus)["decision"] == "block"
+        else:
+            hinweis = json.loads(aus)
+            assert set(hinweis) == {"systemMessage"}
+            assert "ungewiss" in hinweis["systemMessage"].lower()
+            assert hinweis["systemMessage"] in err
+    assert versuche.count("orca" if weg == "orca" else "kommentar") == 1
+    assert meldung.auto_staende() == []
+
+
+@pytest.mark.parametrize("fehler", ["orca", "eltern"])
+def test_fertig_ungewisser_ersatz_verdeckt_keinen_versandfehler(meldung, monkeypatch, capsys, fehler):
+    # R3 Fund 2: Ersatz-Timeout verdeckt sicheren Zielfehler und sperrt jeden spaeteren Zielversuch.
+    versuche = []
+    def ersatz(*a, **kw):
+        versuche.append("ersatz")
+        return nachzug.KOMMENTAR_UNGEWISS
+    monkeypatch.setattr(nachzug, "_ticket_kommentar", ersatz)
+    if fehler == "orca":
+        monkeypatch.setenv("KS_FAKE_ORCA_FEHLER", "orca kaputt")
+    else:
+        monkeypatch.setattr(nachzug, "_melde_ziel", lambda *a: (None, "Lesefehler", "Eltern nicht lesbar"))
+    text = "FERTIG: x\nErgebnis: ok"
+    aus, err = meldung.bericht(capsys, text)
+    assert json.loads(aus)["decision"] == "block"
+    assert "NICHT ZUGESTELLT" in json.loads(aus)["reason"]
+    aus, err = meldung.bericht(capsys, text, stop_hook_active=True)
+    assert aus == "" and "NICHT ZUGESTELLT" in err
+    assert versuche == ["ersatz"]
+    if fehler == "orca":
+        monkeypatch.delenv("KS_FAKE_ORCA_FEHLER")
+    else:
+        monkeypatch.setattr(nachzug, "_melde_ziel", lambda *a: ("872", "GitHub-Eltern", None))
+        def ziel(*a, **kw):
+            versuche.append("ziel")
+            return "geschrieben", None
+        monkeypatch.setattr(nachzug, "_uebergabe_kommentar", ziel)
+    aus, err = meldung.bericht(capsys, text, stop_hook_active=True)
+    assert set(json.loads(aus)) == {"systemMessage"}
+    assert "NICHT ZUGESTELLT" not in err
+    if fehler == "orca":
+        assert len(meldung.sendungen()) == 3  # zwei Fehler, dann erfolgreicher Zielversuch
+    else:
+        assert versuche == ["ersatz", "ziel"]
+    anzahl = len(meldung.sendungen()), len(versuche)
+    meldung.bericht(capsys, text, stop_hook_active=True)
+    assert (len(meldung.sendungen()), len(versuche)) == anzahl
+    assert versuche.count("ersatz") == 1 and meldung.auto_staende() == []
+
+
+@pytest.mark.parametrize("marke", ["FERTIG:", "FERTIG #5639:", "FERTIG ticket-5639:",
+                                   "FERTIG (5639):", "FERTIG gebaut: siehe unten", "FERTIG",
+                                   "***\n**FERTIG:**", "___\n> _FERTIG #5639_:",
+                                   "## FERTIG ticket-5639:", "**FERTIG (gebaut)**:"])
+@pytest.mark.parametrize("vollstaendig", [True, False])
+def test_fertig_mit_ticketnummer_vor_doppelpunkt_laeuft_durch(meldung, capsys, marke, vollstaendig):
+    # W13-B2 H20 R6: nur direkt nach Marke/Ticket/Klammer zaehlt der Doppelpunkt;
+    # vollstaendige Berichte bleiben unabhaengig von der Markenform unveraendert frei.
+    text = FERTIG.replace("FERTIG:", marke, 1)
+    if not vollstaendig:
+        text = "\n".join(z for z in text.splitlines() if not z.startswith("Befunde:"))
+    aus, err = meldung.bericht(capsys, text)
+    if vollstaendig:
+        assert aus == "" and len(meldung.auto_staende()) == len(meldung.sendungen()) == 1
+    elif ":" in marke and marke != "FERTIG gebaut: siehe unten":
+        assert set(json.loads(aus)) == {"systemMessage"}
+        assert "Befunde:" in err and len(meldung.sendungen()) == 1
+        assert meldung.auto_staende() == []
+    else:
+        assert json.loads(aus)["decision"] == "block"
+        assert meldung.sendungen() == meldung.auto_staende() == []
+
+
+@pytest.mark.parametrize("text, fehlend", [
+    ("FERTIG ist Teil 1\nErgebnis: ok", ("Befunde:", "Belege:")),
+    ("FERTIG ticket-5639\n**Ergebnis:** ok\n**Befunde:** keine\n**Belege:** Link",
+     ("Ergebnis:", "Befunde:", "Belege:")),
+    ("FERTIG ohne Marke-Doppelpunkt\nErgebnis: ok\nBelege: https://github.com/o/r/pull/1",
+     ("Befunde:",)),
+])
+def test_fertig_ohne_doppelpunkt_nennt_die_fehlenden_zeilen(meldung, capsys, text, fehlend):
+    # W13-B2 H20 R4: Markenblock nennt sonst nur Doppelpunkt und verschweigt die fehlenden Felder.
+    aus, err = meldung.bericht(capsys, text)
+    block = json.loads(aus)
+    assert block["decision"] == "block"
+    assert "Doppelpunkt" in block["reason"]
+    assert all(name in block["reason"] for name in fehlend)
+    assert meldung.sendungen() == meldung.kommentar_texte() == meldung.auto_staende() == []
+
+
+@pytest.mark.parametrize("text", [
+    "FERTIG ist Teil 1 seit 12:30\nErgebnis: ok",
+    "***\n**FERTIG** ist Teil 1 seit 12:30\nErgebnis: ok",
+    "FERTIG\nist Teil 1 seit 12:30\nErgebnis: ok",
+])
+def test_fertig_satz_mit_uhrzeit_wird_nicht_versandt(meldung, capsys, text):
+    # W13-B2 H20 R6 RED: ein spaeterer Doppelpunkt ersetzt den direkt an der Marke nicht.
+    # Nachbar ohne Uhrzeit trifft den falschen Doppelpunkt auf der Marken-Zeile nicht.
+    aus, err = meldung.bericht(capsys, text)
+    block = json.loads(aus)
+    assert block["decision"] == "block"
+    assert "Doppelpunkt" in block["reason"] and "fehlende Zeilen" in block["reason"]
+    assert all(name in block["reason"] for name in ("Befunde:", "Belege:"))
+    assert meldung.sendungen() == meldung.kommentar_texte() == meldung.auto_staende() == []
+
+
+@pytest.mark.parametrize("form", ["> {name}: {wert}", "> **{name}:** {wert}",
+                                  "  {name}: {wert}", "  **{name}:** {wert}",
+                                  "## {name}: {wert}", "```\n**{name}:** {wert}\n```",
+                                  "~~~markdown\n**{name}**: {wert}\n~~~"])
+@pytest.mark.parametrize("eigenes_feld", [True, False])
+def test_fertig_zitiertes_feld_ersetzt_eigenes_nicht(meldung, capsys, form, eigenes_feld):
+    # R3 Funde 4/5: fremde Felder ersetzen eigene; Ueberschriften verlieren ihren Folgetext.
+    fremd = form.format(name="Ergebnis", wert="alter Stand, Test rot")
+    text = FERTIG.replace("Ergebnis:", fremd + "\nErgebnis:", 1)
+    if not eigenes_feld:
+        text = "\n".join(z for z in text.splitlines() if not z.startswith("Ergebnis:"))
+    aus, err = meldung.bericht(capsys, text)
+    if eigenes_feld:
+        assert aus == "" and len(meldung.auto_staende()) == 1
+        assert "alter Stand" not in meldung.auto_staende()[0][-1]
+        assert "alter Stand" not in str(meldung.sendungen())
+    else:
+        assert set(json.loads(aus)) == {"systemMessage"}
+        assert "Ergebnis:" in err and "kein Abschluss-Stand" in err
+        assert meldung.auto_staende() == []
+        assert text in meldung.kommentar_texte()[0]
+
+
+@pytest.mark.parametrize("roh", [b"", b"{kaputt", b"[]", b"null", b"ausnahme", b"nach-json", b"fehler-melder"])
+def test_bericht_ausfall_ist_laut_und_laesst_durch(monkeypatch, capsys, roh):
+    # HF32: echter stdin-Parser; andere Aufrufe bleiben unveraendert still.
+    import io
+    if roh in (b"ausnahme", b"nach-json", b"fehler-melder"):
+        class Kaputt(Exception):
+            def __str__(self):
+                raise RuntimeError("auch str kaputt")
+
+        def wirft(*args, **kwargs):
+            if roh == b"nach-json" and "start" in kwargs:
+                nachzug._bericht_block({}, "erste Ausgabe")
+            raise Kaputt()
+
+        monkeypatch.setattr(nachzug, "_bericht", wirft)
+        monkeypatch.setattr(nachzug, "_stop", wirft)
+        if roh == b"fehler-melder":
+            class Kanal:
+                def write(self, text):
+                    raise OSError("Kanal kaputt")
+
+                def flush(self):
+                    raise OSError("Kanal kaputt")
+            monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"{}")))
+            with monkeypatch.context() as m:
+                m.setattr(sys, "stdout", Kanal())
+                m.setattr(sys, "stderr", Kanal())
+                assert nachzug.main(["--bericht"]) == 0
+            return
+    for args in (["--bericht"], ["--stop"]):
+        eingabe = b"{}" if roh in (b"ausnahme", b"nach-json") else roh
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(eingabe)))
+        assert nachzug.main(args) == 0
+        aus = capsys.readouterr()
+        if "--bericht" in args:
+            daten = json.loads(aus.out)
+            if roh == b"nach-json":
+                assert daten["decision"] == "block"  # nur die erste Ausgabe, kein zweites JSON
+                assert "Pruefung nicht gelaufen (Kaputt)" in aus.err
+            else:
+                assert set(daten) == {"systemMessage"}
+                assert "Pruefung nicht gelaufen" in daten["systemMessage"]
+                assert daten["systemMessage"] in aus.err
+        else:
+            assert aus.out == aus.err == ""
+
+
+@pytest.mark.parametrize("inhalt", [None, "python-fehlt", "import fehlt_absichtlich\n", "import sys\nsys.exit(1)\n", "import sys\nsys.exit(2)\n", "import sys\nsys.exit(7)\n", "import sys\nsys.exit(127)\n", "import sys\nsys.exit(255)\n"])
+def test_huelle_bericht_ausfall_ist_laut_andere_aufrufe_still(tmp_path, inhalt):
+    # V1: die echte kopierte Huelle muss Fehler vor main() auffangen (HF34).
+    huelle = tmp_path / "scripts/hooks/nachzug_melder.sh"
+    huelle.parent.mkdir(parents=True)
+    shutil.copyfile(NACHZUG_SH, huelle)
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path))
+    if inhalt is not None:
+        (tmp_path / "scripts/nachzug.py").write_text("" if inhalt == "python-fehlt" else inhalt, encoding="utf-8")
+    if inhalt == "python-fehlt":
+        leer = tmp_path / "leerbin"
+        leer.mkdir()
+        env["PATH"] = str(leer)
+    for arg in ("--bericht", "--stop"):
+        p = subprocess.run([BASH, str(huelle), arg], input=b"{}", capture_output=True,
+                           env=env, timeout=120, **verborgen_kwargs())
+        assert p.returncode == 0
+        if arg == "--bericht":
+            daten = json.loads(p.stdout)
+            assert set(daten) == {"systemMessage"}
+            assert "Pruefung nicht gelaufen" in daten["systemMessage"]
+            assert daten["systemMessage"] in p.stderr.decode("utf-8", "replace")
+        else:
+            assert p.stdout == b""  # bestehendes Python-stderr bleibt auch hier erhalten
+
+
 FERTIG = "FERTIG: gebaut\nErgebnis: alles grün\nBefunde: keine\nBelege: https://github.com/o/r/pull/1"
 
 
@@ -1552,6 +1895,21 @@ def test_w2_ueberlanger_erster_verweis_bleibt_ganz():
     assert len(koerper) > 400
 
 
+@pytest.mark.parametrize("fehlend", [("Ergebnis",), ("Befunde",), ("Ergebnis", "Befunde")])
+def test_ungueltiger_beleg_nennt_auch_fehlende_zeilen(meldung, capsys, fehlend):
+    # W13-B2 R5, Audit Fund 5: H21 nennt bisher nur den Belegfehler und verschweigt fehlende H20-Zeilen.
+    text = "FERTIG: gebaut\n" + "\n".join(
+        name + ": ok" for name in ("Ergebnis", "Befunde") if name not in fehlend
+    ) + "\nBelege: keine"
+    aus, _ = meldung.bericht(capsys, text)
+    daten = json.loads(aus)
+    assert daten["decision"] == "block"  # H21 unveraendert, keine reine H20-Warnung.
+    assert "Belege:" in daten["reason"] and "dauerhaften" in daten["reason"]
+    assert "fehlende Zeilen" in daten["reason"]
+    assert all(name + ":" in daten["reason"] for name in fehlend)
+    assert meldung.sendungen() == [] and meldung.auto_staende() == []
+
+
 @pytest.mark.parametrize("beleg", ["keine", "C:/beleg.md", "/tmp/beleg.md", "_runtime/beleg.md", "unversioniert.md"])
 def test_w2_ungueltiger_beleg_blockt_ohne_versand(meldung, capsys, beleg):
     text = FERTIG.rsplit("Belege:", 1)[0] + "Belege: " + beleg
@@ -1769,7 +2127,8 @@ def test_3349_formfehler_zweiter_durchlauf_nachricht_kommentar_zeile(meldung, ca
 def test_3349_formfehler_fehlende_pflichtzeilen_rohtext_gekuerzt_sichtbar(meldung, capsys):
     text = "FERTIG: " + "x" * 600
     aus, err = meldung.bericht(capsys, text, stop_hook_active=True)
-    assert aus == "" and "Ergebnis:" in err
+    # W13-B2 H20: auch der zweite Durchlauf meldet nur, kein decision/additionalContext.
+    assert set(json.loads(aus)) == {"systemMessage"} and "Ergebnis:" in err
     koerper = meldung.sendungen()[0][meldung.sendungen()[0].index("--body") + 1]
     assert "x" * 390 in koerper and "x" * 401 not in koerper and "gekuerzt auf 400" in koerper
     kommentar, = meldung.kommentar_texte()                    # Einwand A: Kommentar traegt den vollen Rohtext
@@ -2202,7 +2561,7 @@ def test_5442_planer_ordner_meldet_an_starter(tmp_path, monkeypatch, rolle):
     assert nachzug._melde_ziel(ordner, ordner) == ("867", "Starter-Ticket", None)
 
 
-@pytest.mark.parametrize("art", ["FERTIG", "FORMFEHLER", "KONTEXT"])
+@pytest.mark.parametrize("art", ["FERTIG", "FORMFEHLER", "PFLICHTZEILEN", "KONTEXT"])
 def test_5442_planer_vor_worker_altweg(meldung, monkeypatch, capsys, art):
     _kommentar_weg(meldung)
     datei = meldung.ordner / "Auftrag.md"
@@ -2212,13 +2571,15 @@ def test_5442_planer_vor_worker_altweg(meldung, monkeypatch, capsys, art):
         meldung.bericht(capsys, FERTIG)
     elif art == "FORMFEHLER":
         meldung.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
+    elif art == "PFLICHTZEILEN":     # W13-B2: fehlende FERTIG-Zeilen gehen schon im ersten Stop hinaus
+        meldung.bericht(capsys, "FERTIG: alles gebaut")
     else:
         nachzug._fuellstand_verarbeiten(
             dict(cwd=str(meldung.ordner), session_id="probe", last_assistant_message="ZWISCHENSTAND: x"),
             (700, 1000, 70, 1000))
     kommentar, = _issue_kommentare(meldung)
     assert kommentar[2] == "5136"
-    assert f"an ticket-5136: {art if art != 'FORMFEHLER' else 'FERTIG'}" in kommentar[kommentar.index("--body") + 1]
+    assert f"an ticket-5136: {art if art == 'KONTEXT' else 'FERTIG'}" in kommentar[kommentar.index("--body") + 1]
     assert meldung.sendungen() == []
 
 

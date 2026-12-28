@@ -367,8 +367,10 @@ def test_t5175_6_pruefer_plugin_und_echter_kern_schweigen(echt):
 
 def test_echter_kern_selbstanklage_sendet_erst_nach_korrektur(echt):
     out = echt([zug(FERTIG + "\nDas war mein Fehler."), zug(FERTIG)])
-    assert out["schritte"] == [1, 0], out["stderr"]
-    assert "Selbstanklage erkannt" in out["prompts"][0]["text"]
+    # W13-B2 H17: Hinweis auf stderr statt Neufassung; Versand schon im ersten Zug.
+    assert out["schritte"] == [0, 0], out["stderr"]
+    assert out["prompts"] == []
+    assert "Selbstanklage erkannt" in out["stderr"]
     assert len(out["sends"]) == 1
     assert len(out["gh"]) == 1                      # genau ein Auto-Stand (E1)
     assert out["sends"][0][-1] == FERTIG_KURZ

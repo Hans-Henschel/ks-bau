@@ -101,7 +101,9 @@ def test_marke_da_laeuft_durch(ordner, capsys, text):
 def test_fertig_ohne_zeilen_zurueck(ordner, capsys):
     ordner.rolle("ticket")
     aus = json.loads(bericht(ordner, capsys, "FERTIG: ok\nErgebnis: a"))
-    assert aus["decision"] == "block" and "Befunde:" in aus["reason"]
+    # W13-B2 H20: ohne Ziel gibt es keinen Versandfehler (HF33), nur einen Form-Hinweis.
+    assert set(aus) == {"systemMessage"}
+    assert "Befunde:" in aus["systemMessage"] and "kein Starter:" in aus["systemMessage"]
 
 
 def test_b8_wieder_ausgenommen(ordner, capsys):
@@ -119,7 +121,8 @@ def test_stop_nur_rolle_ticket_nicht_helfer(ordner, capsys):
 
 def test_bericht_ueber_main_exit_0(ordner, capsys, monkeypatch):
     ordner.rolle("ticket")
-    monkeypatch.setattr(nachzug, "_eingabe_lesen", lambda: {"cwd": str(ordner.pfad), "last_assistant_message": "x"})
+    # W13-B2 HF32: der Bericht fordert strenges Lesen an; Marken-Pruefung bleibt H19.
+    monkeypatch.setattr(nachzug, "_eingabe_lesen", lambda **kw: {"cwd": str(ordner.pfad), "last_assistant_message": "x"})
     assert nachzug.main(["--bericht"]) == 0
     assert json.loads(capsys.readouterr().out)["decision"] == "block"
 
