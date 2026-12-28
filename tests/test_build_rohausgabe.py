@@ -32,6 +32,40 @@ def _args(cli="opencode", model="m/x", out_dir=".", timeout=0):
 
 # --- sichere_rohausgabe: der Kern ------------------------------------------- #
 
+@pytest.mark.parametrize("ladeweg", ["geladen", "im_test"])
+def test_bau_im_test_schreibt_nicht_ins_echte_runtime(tmp_path, monkeypatch, ladeweg):
+    # Nachbar test_kurzer_erfolgsbericht_wird_abgelegt setzt den Zielpfad selbst;
+    # nur hier wird die zentrale Isolation mit dem echten Schreibweg geprueft.
+    import importlib.util
+    import json
+
+    modul = build
+    if ladeweg == "im_test":
+        spec = importlib.util.spec_from_file_location("build_isolationsprobe", build.__file__)
+        modul = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modul)
+    runtime = Path(build.__file__).resolve().parents[1] / "_runtime"
+    vorher = set(runtime.glob("build_*_out.txt"))
+    ziel = modul._rohausgabe_pfad("ISOLATION")
+    # Vor dem Schreiben pruefen: auch Verify RED hinterlaesst keinen Kunst-Bericht.
+    assert ziel.parent != runtime, "Bau-Test wuerde ins echte _runtime schreiben"
+    assert ziel.name == "build_ISOLATION_out.txt"
+    assert not ziel.parent.exists()  # Pfadbildung allein legt keinen Ordner an.
+    bericht = "Kunst-Bericht nur im Wegwerf-Ort"
+    env = ("<<<KS_BUILD_BEGIN>>>" + json.dumps({
+        "files": [{"path": "a.txt"}], "bericht": bericht}) + "<<<KS_BUILD_END>>>")
+    monkeypatch.setattr(modul, "run_adapter", lambda *a, **k: {
+        "adapter_exit": 0, "raw_output": env, "returncode": 0,
+        "error": "", "run_status": "ok"})
+    rc = modul._cmd_build_inner(_args(out_dir=str(tmp_path)), "auftrag", tmp_path,
+                                 None, None, None)
+    assert rc == modul.EX_OK
+    ausgaben = list(ziel.parent.glob("build_*_out.txt"))
+    assert len(ausgaben) == 1
+    assert bericht in ausgaben[0].read_text(encoding="utf-8")
+    assert set(runtime.glob("build_*_out.txt")) == vorher
+
+
 def test_leere_ausgabe_schreibt_nichts():
     assert build.sichere_rohausgabe("", "grund") is None
     assert build.sichere_rohausgabe(None, "grund") is None
