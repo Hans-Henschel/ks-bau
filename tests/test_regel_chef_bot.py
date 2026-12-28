@@ -30,7 +30,8 @@ def test_regel_nur_hans_selbst_getippt_ist_sein_wort_agenten_nachricht_nie():
         assert satz in text
     kern = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     # #5508 E1, Plan Regel-Entwurf 1 (Kern-Satz).
-    assert "Ticket-Start (`auf`; Chef-Bot nur nach Hans' Ja laut Regel „Ja im Bot-Chat“)" in kern
+    assert "Ticket-Start (`auf`; Chef-Bot nur nach Hans' Ja)" in kern
+    assert "Bot-Wecker samt Routine-/Hilfs-Chats." in kern
     assert "Hans' Wort nur selbst getippt" not in kern
     assert "nur für die Halte der Tafel" not in REGEL.read_text(encoding="utf-8")
     assert "weil dort nur Hans schreibt" not in REGEL.read_text(encoding="utf-8")
@@ -51,6 +52,9 @@ def test_regel_chef_bot_rechte_an_tafel_867():
         "Die Stellung der Tafel entscheidet nur für die übrigen Handlungen, nicht für die folgenden.",
         "Bevor er eine Sitzung startet (`auf`) oder Arbeit verteilt, fragt er Hans per Knopf, in jeder Tafel-Stellung",
         "Ein Ticket schließt er in jeder Tafel-Stellung nur auf Hans' Wort.",
+        # Audit cr-3 (#5508): Erinnern an Hans frei, Nachricht an eine Sitzung nur mit Klick.
+        "An Hans erinnert er frei in seinem eigenen Chat.",
+        "Jede Nachricht an eine Sitzung (`orca orchestration send`), auch eine Erinnerung, braucht Hans' Klick",
     ):
         assert satz in text
     start = _absatz("Ticket-Start durch den Chef-Bot")
