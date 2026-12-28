@@ -898,7 +898,8 @@ def _datei_ausschliessen(ordner, name):
 def _ziel_text(body):
     """Issue-Text als Ziel: außen Leerraum weg; eine Überschrift „## Ziel“ nur an erster Stelle
     entfernt (das Webformular-Template beginnt selbst damit), sonst bleibt der Text unverändert."""
-    text = body.replace("\r\n", "\n").strip()
+    from nachzug import planer_steuerzeilen_entfernen
+    text = planer_steuerzeilen_entfernen(body.replace("\r\n", "\n"), leerzeile_danach=True).strip()
     return re.sub(r"\A##[ \t]+Ziel[ \t]*(?:\n|\Z)", "", text).strip()
 
 

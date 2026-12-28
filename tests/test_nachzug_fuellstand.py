@@ -40,6 +40,10 @@ def welt(tmp_path, monkeypatch):
 if sys.argv[1:3] == ["repo", "view"]:
     print(json.dumps({"nameWithOwner": "test/repo"}))
     sys.exit(0)
+# V-1: fehlende Planer-Zeile auch im Issue bestaetigen (gilt fuer Kindprozesse).
+if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "body":
+    print(json.dumps({"body": ""}))
+    sys.exit(0)
 if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
     print(json.dumps({"message": "No parent issue found", "status": "404"}))
     sys.exit(1)

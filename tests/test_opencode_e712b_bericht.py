@@ -294,6 +294,10 @@ if sys.argv[1] == "gh":
     if sys.argv[2:4] == ["repo", "view"]:
         print(json.dumps({"nameWithOwner": "test/repo"}))
         sys.exit(0)
+    # V-1: fehlende oertliche Planer-Zeile am Issue nachlesen, kein Schreibaufruf.
+    if sys.argv[2:4] == ["issue", "view"] and sys.argv[-1] == "body":
+        print(json.dumps({"body": ""}))
+        sys.exit(0)
     if sys.argv[2] == "api" and sys.argv[3].endswith("/parent"):
         print(json.dumps({"message": "No parent issue found", "status": "404"}))
         sys.exit(1)
