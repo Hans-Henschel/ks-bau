@@ -388,6 +388,10 @@ REFERENZ_AUFRUFE = [
     ("orca", "worktree", "rm", "--worktree", "id:repo-id::<ziel>", "--delete-branch"),
     ("git", "branch", "--list", "ticket/900-test"),
     ("orca", "worktree", "list"),
+    # V7 (#5445, V-3b): Planer-Einzel-ende liest nach Erfolg das geschlossene Ticket frisch.
+    # Die Fake-Welt hat parent:null: genau diese neue Lesung, keine weitere und keine neue Wirkung.
+    # Die exakte Referenz bleibt strikt; Weglassen, Verdoppeln oder frueheres Lesen bleibt rot.
+    ("gh", "issue", "view", "900", "--json", "number,state,parent,labels,subIssues"),
 ]
 
 
@@ -404,8 +408,8 @@ def neutral(welt, eintraege):
 
 
 def gegen_referenz(welt):
-    """Beispiel 6: Wirkungen und lesende Aufrufe gleich der Referenz; EINZIGE erlaubte Abweichung: genau eine neue
-    Handgriff-Lesung (`gh api repos/.../issues/900/comments...`; heute null), die hier benannt herausgenommen wird."""
+    """Beispiel 6: Wirkungen und lesende Aufrufe gleich der Referenz (samt Abschluss-Lesung #5445);
+    allein die Handgriff-Lesung (`gh api repos/.../issues/900/comments...`; hoechstens eine) wird herausgenommen."""
     aufrufe = neutral(welt, welt.calls)
     lesungen = [
         e for e in aufrufe if e[:2] == ("gh", "api") and "/issues/900/comments" in e[2]

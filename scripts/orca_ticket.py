@@ -11403,6 +11403,121 @@ def wegwerf(naht, ausfuehren=False):
     return teil
 
 
+def abschluss_hinweis(naht, nr):
+    """Nur lesen: erste Initiative ueber nr und ihren vollstaendigen Teilbaum pruefen.
+
+    gh 2.106.1: parent ist null/Issue-Verweis, subIssues hat nodes/totalCount.
+    Ein Cache gilt nur fuer diesen Nachlauf; Listen-Zustaende ersetzen nie die
+    frische Ticket-Lesung. Iterative Suche ohne Tiefen- oder Kinderzahlgrenze.
+    """
+    from urllib.parse import urlsplit
+
+    cache = {}
+    repo = naht.bau_repo().casefold()
+
+    def lesen(nummer):
+        if nummer not in cache:
+            daten = json.loads(naht.gh("issue", "view", str(nummer), "--json",
+                                      "number,state,parent,labels,subIssues"))
+            if (not isinstance(daten, dict) or type(daten["number"]) is not int
+                    or daten["number"] != nummer or daten["state"] not in ("OPEN", "CLOSED")):
+                raise ValueError(f"Ticket #{nummer}: Nummer/Zustand unlesbar oder widerspruechlich")
+            cache[nummer] = daten
+        return cache[nummer]
+
+    def verweis(daten):
+        if not isinstance(daten, dict) or type(daten["number"]) is not int or daten["number"] <= 0:
+            raise ValueError("GitHub-Ticket-Verweis ohne positive Nummer")
+        nummer = daten["number"]
+        if daten["state"] not in ("OPEN", "CLOSED") or not isinstance(daten["url"], str):
+            raise ValueError(f"Ticket-Verweis #{nummer}: Zustand/URL unlesbar")
+        url = urlsplit(daten["url"])
+        teile = url.path.strip("/").split("/")
+        if (url.scheme != "https" or url.netloc.casefold() != "github.com" or len(teile) != 4
+                or "/".join(teile[:2]).casefold() != repo or teile[2:] != ["issues", str(nummer)]):
+            raise ValueError(f"Ticket-Verweis #{nummer}: anderes Repo oder unlesbare URL ({daten['url']})")
+        return nummer
+
+    def struktur(daten):
+        labels, parent, kinder = daten["labels"], daten["parent"], daten["subIssues"]
+        if (not isinstance(labels, list)
+                or any(not isinstance(le, dict) or not isinstance(le["name"], str) for le in labels)
+                or not isinstance(kinder, dict) or not isinstance(kinder["nodes"], list)
+                or type(kinder["totalCount"]) is not int or kinder["totalCount"] < 0):
+            raise ValueError(f"Ticket #{daten['number']}: labels/subIssues unlesbar")
+        eltern = None if parent is None else verweis(parent)
+        return any(le["name"] == "rolle:planer" for le in labels), eltern, kinder
+
+    def vollstaendig(nummer, kinder):
+        if len(kinder["nodes"]) != kinder["totalCount"]:
+            raise ValueError(f"Ticket #{nummer}: subIssues unvollstaendig/widerspruechlich: "
+                             f"{len(kinder['nodes'])} nodes von {kinder['totalCount']}")
+
+    try:
+        nummer = int(nr)
+        geschlossen = lesen(nummer)
+        if geschlossen["state"] != "CLOSED":
+            return None
+        _, eltern, _ = struktur(geschlossen)
+        kette = {nummer}
+        initiative = None
+        while eltern is not None:
+            if eltern in kette:
+                raise ValueError(f"Kreis in GitHub-Eltern bei #{eltern}")
+            kette.add(eltern)
+            vorfahr = lesen(eltern)
+            planer, oben, kinder = struktur(vorfahr)
+            if planer:
+                break
+            if oben is None:
+                break
+            if oben in kette:
+                raise ValueError(f"Kreis in GitHub-Eltern bei #{oben}")
+            oberer = lesen(oben)
+            oberer_planer, _, _ = struktur(oberer)
+            if oberer_planer and kinder["totalCount"] > 0:
+                initiative = eltern
+                break
+            eltern = oben
+        if initiative is None or cache[initiative]["state"] == "CLOSED":
+            return None
+
+        def kinder_zuerst_offen(kinder):
+            # Listenzustand steuert nur die Reihenfolge; frisch gelesen wird unten.
+            # Ungueltige Verweise bleiben fuer die laute Pruefung durch verweis().
+            return iter(sorted(kinder["nodes"], key=lambda node: not (
+                isinstance(node, dict) and "state" in node and node["state"] == "OPEN")))
+
+        # Vollstaendigkeit zaehlt nur im Teilbaum und erst ohne offenen Beleg.
+        # Pro Kinderliste OPEN vor CLOSED; ein offenes Ticket beendet die Lesung.
+        besucht = {initiative}
+        stapel = [(initiative, kinder_zuerst_offen(cache[initiative]["subIssues"]))]
+        while stapel:
+            parent, iterator = stapel[-1]
+            try:
+                node = next(iterator)
+            except StopIteration:
+                vollstaendig(parent, cache[parent]["subIssues"])
+                stapel.pop()
+                continue
+            kind = verweis(node)
+            if kind in besucht:
+                raise ValueError(f"Kreis/mehrfaches Unter-Ticket bei #{kind}")
+            besucht.add(kind)
+            daten = lesen(kind)
+            if daten["state"] == "OPEN":
+                return None
+            _, oben, kinder = struktur(daten)
+            if oben != parent:
+                raise ValueError(f"Unter-Ticket #{kind}: widerspruechliche Eltern (erwartet #{parent})")
+            stapel.append((kind, kinder_zuerst_offen(kinder)))
+        if nummer not in besucht:
+            raise ValueError(f"Geschlossenes Ticket #{nummer} fehlt im Teilbaum von #{initiative}")
+        return f"Alles unter #{initiative} ist zu: Ziel prüfen, dann Hans das Schließen anbieten."
+    except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
+        raise Abbruch(" ".join(str(exc).splitlines())) from exc
+
+
 def main(argv=None, *, naht=None):
     from ticket_sitzung import (
         DRINGLICHKEIT_WERTE,
@@ -11700,11 +11815,23 @@ def main(argv=None, *, naht=None):
         parser.error("--pruefen veraendert nichts")
     try:
         n = Naht() if naht is None else naht
-        if n.rolle(Path.cwd()) not in ROLLEN_DELEGATOR:
+        rolle = n.rolle(Path.cwd())
+        if rolle not in ROLLEN_DELEGATOR:
             hinweis = n.rolle_veraltet(Path.cwd())
             raise Abbruch("nur Manager oder Planer" + ("\n" + hinweis if hinweis else ""))
+        def abschluss_ausgeben():
+            if rolle != "planer" or args.pruefen or args.alle_pruefen:
+                return
+            try:
+                text = abschluss_hinweis(n, args.ticket)
+                if text is not None:
+                    print(text)
+            except Abbruch as exc:
+                print(f"WARNUNG: Abschluss-Hinweis nicht möglich: {exc}", file=sys.stderr)
+
         if args.rechner is not None:
             print(fern_beenden(n, args, handgriffe=handgriff_entscheid))
+            abschluss_ausgeben()
             return 0
         wort = args.sammel_wort if args.alle_pruefen else args.hans_wort
         lesend = args.pruefen or (args.alle_pruefen and not wort)
@@ -11731,6 +11858,7 @@ def main(argv=None, *, naht=None):
                                                   handgriffe=handgriff_entscheid))
                 else:
                     print(nachzug_ohne_worktree(n, str(args.ticket), wort, lesend, handgriffe=handgriff_entscheid))
+                abschluss_ausgeben()
                 return 0
             if len(ziele) != 1:
                 raise Abbruch(f"Ticket #{args.ticket}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
@@ -11761,6 +11889,7 @@ def main(argv=None, *, naht=None):
                 continue
             if args.verworfen:
                 print(verwerfen(n, ziel, wort, repo_wurzeln, handgriffe=handgriff_entscheid))
+                abschluss_ausgeben()
                 continue
             b = pruefen(n, ziel, wort, lesend=True if args.alle_pruefen else lesend,
                         sammel=args.alle_pruefen, repo_wurzeln=repo_wurzeln)
@@ -11804,6 +11933,7 @@ def main(argv=None, *, naht=None):
                     continue
             try:
                 print(beenden(n, b, wort, sammel=args.alle_pruefen, handgriffe=handgriff_entscheid))
+                abschluss_ausgeben()
             except KindArbeitet as exc:
                 # Vorgabe (b): im Sammel-Lauf nur dieses Ticket ueberspringen; Einzel-Lauf bleibt
                 # ein Abbruch (Exit 1), jeder andere Fehler faellt in den Fang um die ganze
