@@ -330,35 +330,6 @@ def test_sitzung_ist_auf_der_adapter_cli_nicht_waehlbar(capsys):
     assert 'sitzung' in ca.TRACE_ANLAESSE
 
 
-def test_listenpreis_je_nachricht_trifft_die_haiku_stufe(welt, sender):
-    """Fehler: Summen-Stufe verteuert kleine Nachrichten; keine Server-Anzeige.
-    Naechster: test_haiku_wird_je_anfrage_in_die_richtige_preisstufe_gelegt
-    prueft die alte Teilung, nicht den fertig mitgegebenen Betrag.
-    """
-    ziel, projects, projekt = welt
-    nachrichten = []
-    for i, eingabe in enumerate((60000, 40000, 100000, 100001), 1):
-        z = zeile(ziel, 'preis-%d' % i, sek=i, output=i, model='claude-haiku-5-5')
-        z['message']['usage']['cache_read_input_tokens'] = eingabe - 21
-        nachrichten.append(z)
-    spur(projekt / 's.jsonl', *nachrichten)
-    e = sv.schreiben(5533, ziel, projects=projects)
-    assert len(e['gruppen']) == len(sender[1]) == 1
-    kosten = json.loads(sender[1][0]['metadata']['ks_sitzungs_kosten'])
-    # 3 kleine Anfragen (200000 Kontext) und eine grosse (100001),
-    # Cache-5m/1h getrennt, nie Preisstufe der Paket-Summe.
-    erwartet = ((9 * .1 + 6 * .5 + (200000 - 63) * .01 + 15 * .125 + 39 * .2)
-                + (3 * .5 + 4 * 2.5 + (100001 - 21) * .05 + 5 * .625 + 13)) / 1e6
-    assert kosten['total'] == pytest.approx(erwartet)
-    config = yaml.safe_load((Path(__file__).resolve().parents[1] / 'config/otel_collector.yaml').read_text(encoding='utf-8'))
-    regel = config['processors']['transform/sitzungs_usage']['trace_statements'][1]
-    assert regel == ('set(span.attributes["langfuse.observation.cost_details"], '
-        'span.attributes["langsmith.metadata.ks_sitzungs_kosten"]) '
-        'where span.name == "cli_adapter.verbrauch" and '
-        'span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "sitzung" and '
-        'span.attributes["langsmith.metadata.ks_sitzungs_kosten"] != nil')
-
-
 def test_ein_paket_je_rolle_modell_und_tag_mit_startzeit(welt, sender):
     """Faengt Paketflut und Landetag statt Nachrichtentag; nicht Langfuse-Ingest.
     Naechster: test_huelle_traegt_rolle_ticket_und_nutzung_mit_1h_cache hat einen Tag.
@@ -613,9 +584,59 @@ def test_unbekannte_preisbedingung_hat_eigene_meldung(welt, sender, monkeypatch,
     assert sender[0] == sender[1] == []
 
 
+def test_nur_belegter_preis_gilt_auch_fuer_sitzungen(welt, sender):
+    """Fehler: bekannte Preise ausserhalb MODELLE fehlen an Sitzungs-Paketen.
+    Nachbar: test_unbekanntes_modell_ueberlaesst_preis_langfuse hat keinen Preis.
+    Grenze: echte Tabelle und Versand bis SDK-Grenze, keine Server-Berechnung.
+    """
+    from langfuse_modelle import MODELLE, NUR_BELEGT
+    ziel, projects, projekt = welt
+    modell = 'claude-opus-5'
+    assert modell not in MODELLE and modell in NUR_BELEGT
+    spur(projekt / 's.jsonl', zeile(ziel, model=modell))
+    e = sv.schreiben(5533, ziel, projects=projects)
+    erwartet = (3 * 5 + 7 * 25 + 11 * .5 + 5 * 6.25 + 13 * 10) / 1e6
+    assert e['geschrieben'] == 1 and e['offen'] == []
+    assert e['gruppen'][0]['kosten']['total'] == pytest.approx(erwartet)
+    assert json.loads(sender[1][0]['metadata']['ks_sitzungs_kosten'])['total'] == pytest.approx(erwartet)
+
+
+@pytest.mark.parametrize('fehler', ['fehlt', 'mehrdeutig', 'nicht_lesbar'])
+def test_fehlender_mitschriftordner_beschuldigt_nicht_das_zaehlbuch(
+        welt, sender, monkeypatch, capsys, fehler):
+    """Fehler: Lesefehler der Mitschriften wird als Zaehlbuchfehler gemeldet.
+    Nachbar: test_buchfehler_stoppt_vor_der_naechsten_gruppe prueft echte Buchfehler.
+    Grenze: echter CLI-/Lesepfad, Leserechte nur an Dateisystemgrenze simuliert;
+    keine Orca-Formatveraenderung.
+    """
+    import ablage_zustand as az
+    ziel, projects, projekt = welt
+    monkeypatch.setenv('KS_CLAUDE_PROJECTS_DIR', str(projects))
+    if fehler == 'fehlt':
+        monkeypatch.setenv('KS_CLAUDE_PROJECTS_DIR', str(projects / 'fehlt'))
+    else:
+        original = Path.iterdir
+        def eintraege(pfad):
+            if pfad == projects:
+                if fehler == 'nicht_lesbar':
+                    raise PermissionError('erfundener privater Lesefehler')
+                return iter([projekt, projekt])
+            return original(pfad)
+        monkeypatch.setattr(Path, 'iterdir', eintraege)
+    assert sv.main(['5533', '--schreiben', '--steuer-ordner', str(ziel)]) == 1
+    aus = capsys.readouterr()
+    assert 'Mitschriften nicht lesbar' in aus.err
+    assert 'Zaehlbuch' not in aus.err and 'Zählbuch' not in aus.err
+    assert str(projects) not in aus.err and str(ziel) not in aus.err
+    assert 'erfundener privater Lesefehler' not in aus.err
+    assert sender[0] == sender[1] == []
+    assert az.lies(sv._zaehlbuch_name(5533)) == {}
+    assert json.loads(aus.out)['geschrieben'] == 0
+
+
 def test_unbekanntes_modell_ueberlaesst_preis_langfuse(welt, sender):
     """Faengt Nullpreis-Ersatz fuer unbekanntes Modell; keine Serverberechnung.
-    Naechster: test_listenpreis_je_nachricht_trifft_die_haiku_stufe kennt das Modell.
+    Naechster: test_haiku_wird_je_anfrage_in_die_richtige_preisstufe_gelegt kennt das Modell.
     """
     ziel, projects, projekt = welt
     spur(projekt / 's.jsonl', zeile(ziel, model='erfundenes-modell'))
@@ -1139,8 +1160,10 @@ def test_haiku_wird_je_anfrage_in_die_richtige_preisstufe_gelegt(welt, sender):
         nachrichten.append(z)
     spur(projekt / "s.jsonl", *nachrichten)
     e = sv.schreiben(5533, ziel, projects=projects)
-    # E2-Nachbesserung: keine Stufen-Huellen mehr; der Betrag wird je Anfrage
-    # gerechnet. Die Zusicherung (kleine Anfragen bleiben billig) bleibt.
+    # Zusammengefuehrt mit test_listenpreis_je_nachricht_trifft_die_haiku_stufe:
+    # ein Paket, Preis pro Nachricht einschliesslich der 100000-Grenze,
+    # vollstaendige Usage/Buchung, kein Doppelversand und Collector-Regel.
+    assert len(e['gruppen']) == len(sender[1]) == 1
     assert [g["ids"] for g in e["gruppen"]] == [["m1", "m2", "m3", "m4"]]
     nutzung = [json.loads(g["metadata"]["ks_sitzungs_usage"]) for g in sender[1]]
     assert [sum(v for k, v in u.items() if k != "output") for u in nutzung] == [300001]
@@ -1150,6 +1173,13 @@ def test_haiku_wird_je_anfrage_in_die_richtige_preisstufe_gelegt(welt, sender):
     assert e["geschrieben"] == 4 and e["offen"] == []
     sv.schreiben(5533, ziel, projects=projects)
     assert len(sender[1]) == 1
+    config = yaml.safe_load((Path(__file__).resolve().parents[1] / 'config/otel_collector.yaml').read_text(encoding='utf-8'))
+    regel = config['processors']['transform/sitzungs_usage']['trace_statements'][1]
+    assert regel == ('set(span.attributes["langfuse.observation.cost_details"], '
+        'span.attributes["langsmith.metadata.ks_sitzungs_kosten"]) '
+        'where span.name == "cli_adapter.verbrauch" and '
+        'span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "sitzung" and '
+        'span.attributes["langsmith.metadata.ks_sitzungs_kosten"] != nil')
 
 
 @pytest.mark.parametrize("zustand", ["alt", "fehlt", "nicht_eingebunden", "unbekannt", "kaputt"])
