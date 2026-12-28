@@ -86,7 +86,8 @@ def git(wo, *args, eingabe=None, env=None):
         umgebung.update(env)
     kwargs = {'input': eingabe} if eingabe is not None else {'stdin': subprocess.DEVNULL}
     r = subprocess.run(['git', '-c', 'core.longpaths=true', '-C', str(wo), *map(str, args)],
-                       capture_output=True, env=umgebung, **kwargs)
+                       capture_output=True, env=umgebung, **kwargs,
+                       **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
     if r.returncode:
         # Git kann z.B. eine URL mit Zugangsdaten ausgeben. Nie stderr uebernehmen.
         raise TransportFehler('Git-Schritt fehlgeschlagen: ' + next(a for a in args if not a.startswith('-') and '=' not in a))
@@ -595,7 +596,8 @@ def ausfuehren(angaben, *, pause=time.sleep):
         # Ab HIER darf keine Exception einen Neustart des Modell-Laufs ausloesen.
         begonnen = True
         lauf = subprocess.run(befehl, cwd=kopie / paket['arbeits_rel'], env=env, stdin=subprocess.DEVNULL,
-                              capture_output=True)
+                              capture_output=True,
+                              **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
         stdout, stderr = lauf.stdout, lauf.stderr
         repos = git_ordner(kopie)
         if repos:
