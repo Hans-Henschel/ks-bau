@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""Spielwissen: Quellen lesen, neue Versionen melden; Sammlung nie schreiben.
+
+Vertrag: W8-E1, BAUPLAN_SPIELE-BASIS-01_W8-Aktualisierung, Entscheide 1-10.
+Die Auswahl der neuesten Fassung erledigt ausschliesslich nvchecker 2.21.
+"""
+import argparse
+import importlib.util
+import inspect
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from adapter_puls import kill_baum, prozessgruppe_kwargs
+from start_hilfe import verborgen_kwargs
+from worker_tafel import werkstatt_wurzel
+
+# Wert / Quelle / Folge: 60 s je Abruf, W8-E1 "Wo die Vorlagen nicht gelten"
+# und nvchecker_source.cmd.run_cmd v2.21: Haenger -> nicht pruefbar + eingeschraenkt.
+ABRUF_SEKUNDEN = 60
+# 20 parallele Abrufe, Vorlage nm_gen_frei.py + nvchecker.core.Options v2.21;
+# begrenzt Netz-/Prozesslast, keine Kappung der Eintraege.
+PARALLEL = 20
+# 180 Tage, Entscheid 4 (BAUCH): strikt aelter meldet einen Monats-Sammelfall.
+FRIST_TAGE = 180
+PRE = re.compile(r"alpha|beta|preview|(?<![a-z])rc(?![a-z])|(?<![a-z])dev(?![a-z])", re.IGNORECASE)
+BLOCK = re.compile(r"^```spielwissen[^\S\n]*\n(.*?)^```[^\S\n]*$", re.MULTILINE | re.DOTALL)
+
+
+class Abbruch(Exception):
+    """Kein verwertbarer Lauf; Starter soll einen Fehlerbericht schreiben."""
+
+
+class AbrufFehler(Exception):
+    """Einzelne ausgefallene Quelle, ohne stillen Ersatzweg."""
+
+
+def git_umgebung(basis=None):
+    """Explizite Git-Anmeldesperre fuer beide Fremdprozesse, ohne Secret-Lesen."""
+    env = dict(os.environ if basis is None else basis)
+    env.pop("GIT_ASKPASS", None)
+    env.pop("SSH_ASKPASS", None)
+    env.update(GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", GIT_CONFIG_COUNT="2",
+               GIT_CONFIG_KEY_0="credential.helper", GIT_CONFIG_VALUE_0="",
+               GIT_CONFIG_KEY_1="core.askPass", GIT_CONFIG_VALUE_1="",
+               GIT_HTTP_LOW_SPEED_LIMIT="1", GIT_HTTP_LOW_SPEED_TIME=str(ABRUF_SEKUNDEN),
+               PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    return env
+
+
+def prozess_ausgabe(argv, env, *, zeitgrenze):
+    """Eigene Prozessgruppe; beim Timeout gemeinsamer Baum-Kill aus dem Bestand.
+
+    Keine Gesamt-Stoppuhr fuer nvchecker (zeitgrenze=None); seine Abrufe tragen
+    die 60-s-Grenze. Temp-Dateien statt PIPE verhindern blockierende Enkel-Pipes.
+    """
+    try:
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            flags = prozessgruppe_kwargs()
+            if os.name == "nt":
+                flags.update(verborgen_kwargs(flags["creationflags"]))
+            with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                  env=env, **flags) as proc:
+                try:
+                    proc.wait(timeout=zeitgrenze)
+                except subprocess.TimeoutExpired as exc:
+                    ende = kill_baum(proc)
+                    if not ende.baum or not ende.bestaetigt:
+                        raise Abbruch("Prozessbaum nach Zeitgrenze nicht bestaetigt: " + str(ende)) from exc
+                    raise AbrufFehler(f"Zeitgrenze {zeitgrenze} s: Prozessbaum beendet") from exc
+                out.seek(0)
+                err.seek(0)
+                return proc.returncode, out.read().decode("utf-8", errors="replace"), err.read().decode("utf-8", errors="replace")
+    except OSError as exc:
+        raise AbrufFehler(f"Start-/Prozessfehler: {exc}") from exc
+
+
+def tags_abrufen(repo, env):
+    rc, text, fehler = prozess_ausgabe(["git", "ls-remote", "--tags", "--refs", repo], env,
+                                     zeitgrenze=ABRUF_SEKUNDEN)
+    if rc:
+        raise AbrufFehler(f"git Exit {rc}: {fehler.strip()}")
+    return [zeile.split("\trefs/tags/", 1)[1] for zeile in text.splitlines() if "\trefs/tags/" in zeile]
+
+
+def nummer(wert):
+    """Nur planmaessige Schreibweisen angleichen; Vorabfassungen bleiben draussen."""
+    if not isinstance(wert, str) or not wert.strip():
+        return None
+    t = wert.strip()
+    eingebettet = re.search(r"(?:Schema|Unreal Engine) ([\d.]+)", t)
+    if eingebettet:
+        t = eingebettet[1]
+    t = t.split()[0].removeprefix("v").rstrip(";,.")
+    t = re.sub(r"-stable$", "", t)
+    return t if re.fullmatch(r"\d+(?:\.\d+)*(?:[a-z]\d*)?", t) else None
+
+
+def sammlung_lesen(root):
+    """Schluessel/Wert-Format der spielwissen-Zaunbloecke, keine YAML-Ausfuehrung."""
+    eintraege, gesehen = [], set()
+    for pfad in sorted((Path(root) / "docs/referenz").glob("REFERENZ_Spiele-Wissen*.md")):
+        for block in BLOCK.findall(pfad.read_text(encoding="utf-8-sig")):
+            e = {}
+            for zeile in block.splitlines():
+                k, trenn, v = zeile.partition(":")
+                if trenn:
+                    e[k.strip()] = v.strip()
+            for k in ("kennung", "quelle", "abruf", "geprueft"):
+                if k not in e or not e[k]:
+                    raise Abbruch(f"Sammlung {pfad.name}: Pflichtfeld {k} fehlt")
+            if e["kennung"] in gesehen:
+                raise Abbruch("Doppelte Kennung: " + e["kennung"])
+            gesehen.add(e["kennung"])
+            try:
+                date.fromisoformat(e["geprueft"])
+            except ValueError as exc:
+                raise Abbruch("Ungueltiges geprueft bei " + e["kennung"]) from exc
+            eintraege.append(e)
+    if not eintraege:
+        raise Abbruch("0 spielwissen-Bloecke gelesen")
+    return eintraege
+
+
+def zuordnung_lesen(root):
+    pfad = Path(root) / "docs/worker/spielwissen_quellen.json"
+    try:
+        daten = json.loads(pfad.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise Abbruch(f"Zuordnungsdatei nicht lesbar: {pfad}: {exc}") from exc
+    if not isinstance(daten, dict) or any(
+            not isinstance(k, str) or not isinstance(c, dict) or not isinstance(c.get("source"), str)
+            or any(not isinstance(f, str) or not isinstance(v, (str, bool, int)) for f, v in c.items())
+            for k, c in daten.items()):
+        raise Abbruch("Zuordnung erwartet Kennung -> nvchecker-Felder")
+    return daten
+
+
+def quelle_ableiten(text):
+    """Erste brauchbare Adresse; nackte GitHub-Repos erst nach allen anderen."""
+    urls = [teil.split()[0] for teil in text.split(" | ") if teil.split()]
+    wurzel = r"https://(?:github\.com|api\.github\.com/repos)/[^/]+/[^/?#]+/?$"
+    urls = [u for u in urls if not re.fullmatch(wurzel, u)] + [u for u in urls if re.fullmatch(wurzel, u)]
+    for u in urls:
+        m = re.match(r"https://registry\.npmjs\.org/((?:@[^/]+/)?[^/?#]+)", u)
+        if m:
+            return {"source": "npm", "npm": unquote(m[1])}
+        m = re.match(r"https://packages\.unity\.com/[^/?#]+", u)
+        if m:
+            return {"source": "jq", "url": m[0], "filter": '."dist-tags".latest'}
+        m = re.match(r"https://pypi\.org/(?:project|pypi)/([^/?#]+)", u)
+        if m:
+            return {"source": "pypi", "pypi": m[1]}
+        m = re.match(r"https://crates\.io/api/v1/crates/([^/?#]+)", u)
+        if m:
+            return {"source": "cratesio", "cratesio": m[1]}
+        m = re.match(r"https://(?:www\.)?nuget\.org/packages/([^/?#]+)", u)
+        if not m:
+            m = re.match(r"https://api\.nuget\.org/v3-flatcontainer/([^/?#]+)", u)
+        if m:
+            return {"source": "jq", "url": f"https://api.nuget.org/v3-flatcontainer/{m[1].lower()}/index.json",
+                    "filter": '.versions[] | select(contains("-") | not)'}
+        m = re.fullmatch(r"https://(?:github\.com|api\.github\.com/repos)/([^/]+/[^/?#]+)(?:/releases(?:[/?#].*)?|/?)", u)
+        if m:
+            return {"source": "git", "git": "https://github.com/" + m[1]}
+    return None
+
+
+def tag_form(e, n, tags):
+    """Kuerzestes stabiles Form-Tag, Link bevorzugt; keine Versions-Sortierung."""
+    pattern = re.compile(r"(?<![\d.])" + re.escape(n) + r"(?!\.?\d)")
+    kandidaten = [t for t in tags if pattern.search(t) and not PRE.search(t)]
+    links = [unquote(t) for t in re.findall(r"/releases/tag/([^\s|?#]+)", e["quelle"])]
+    passend = [t for t in links if t in kandidaten]
+    if passend:
+        pick = passend[0]
+    elif kandidaten:
+        pick = min(kandidaten, key=lambda t: (len(t), t))
+    else:
+        return None
+    m = pattern.search(pick)
+    pre, suf = re.escape(pick[:m.start()]), re.escape(pick[m.end():])
+    # >=2 Abschnitte im Bestand -> >=2 im Tag, niemals Zeiger wie v5.
+    body = r"\d+(?:\.\d+)+" if "." in n else r"\d+(?:\.\d+)*"
+    if re.search(r"[a-z]", n):
+        body += r"(?:[a-z]\d*)?"
+    return {"include_regex": pre + body + suf,
+            "from_pattern": "^" + pre + "(" + body + ")" + suf + "$", "to_pattern": r"\1"}
+
+
+def nvchecker_aufrufen(config, old, env):
+    """nvchecker CLI v2.21, temporaere TOML/Staende; kein Keyfile oder Token.
+
+    Schemas: offizielle v2.21 docs/usage.rst, core.load_file/read_verfile,
+    __main__.main; Abruf beim Bau. stdout ist JSON-Lines, Ergebnis verfile v2.
+    """
+    for paket in ("nvchecker", "jq", "packaging"):
+        if importlib.util.find_spec(paket) is None:
+            raise Abbruch(f"{paket} fehlt im Python des Starters; requirements-worker.txt einrichten")
+    with tempfile.TemporaryDirectory(prefix="spielwissen_") as tmp:
+        root = Path(tmp)
+        header = {"oldver": "oldver.json", "newver": "newver.json", "max_concurrency": PARALLEL,
+                  "http_timeout": ABRUF_SEKUNDEN}
+        zeilen = ["[__config__]"]
+        for k, v in header.items():
+            zeilen.append(k + " = " + json.dumps(v))
+        for k, c in config.items():
+            zeilen.append("\n[" + json.dumps(k) + "]")
+            zeilen.extend(f + " = " + json.dumps(v, ensure_ascii=True) for f, v in c.items())
+        (root / "nv.toml").write_text("\n".join(zeilen) + "\n", encoding="utf-8")
+        (root / "oldver.json").write_text(json.dumps({"version": 2, "data": {
+            k: {"version": n} for k, n in old.items()}}), encoding="utf-8")
+        # asyncio's shell children must also be invisible, not just Python.
+        # nvchecker.util.KeyManager(None) ALSO opens ~/.netrc (official v2.21
+        # util.py, verified at build). Disable that reader in the child, explicitly:
+        # no token, no credential file, no throwaway HOME, no alternate auth path.
+        bootstrap = ("import asyncio,netrc,types; "
+                     "netrc.netrc=lambda *a,**kw: types.SimpleNamespace(hosts={}); "
+                     "shell=asyncio.create_subprocess_shell; "
+                     "exec_=asyncio.create_subprocess_exec; "
+                     "asyncio.create_subprocess_shell=lambda *a,**kw: shell(*a,**dict(kw,**" + repr(verborgen_kwargs()) + ")); "
+                     "asyncio.create_subprocess_exec=lambda *a,**kw: exec_(*a,**dict(kw,**" + repr(verborgen_kwargs()) + ")); "
+                     "from nvchecker.__main__ import main; main()\n")
+        # Use the SAME sort key as nvchecker for pair comparisons too, including
+        # legacy suffixes (Unity f1, Picotron e). No home-grown ordering and no
+        # dependency fallback in the parent. Version equality ignores end-zeroes.
+        bootstrap += "import json,re\nfrom pathlib import Path\n"
+        bootstrap += "from nvchecker.sortversion import sort_version_keys\n"
+        bootstrap += inspect.getsource(nummer) + "\n"
+        bootstrap += "root=Path(" + repr(str(root)) + ")\n"
+        bootstrap += "old=json.loads((root/'oldver.json').read_text(encoding='utf-8'))['data']\n"
+        bootstrap += "new=json.loads((root/'newver.json').read_text(encoding='utf-8'))['data']\n"
+        bootstrap += "key=sort_version_keys['parse_version']\ncomparisons={}\n"
+        bootstrap += ("for k,v in new.items():\n"
+                      " n=nummer(v['version'])\n"
+                      " if n is None: continue\n"
+                      " try:\n"
+                      "  a,b=key(old[k]['version']),key(n)\n"
+                      "  comparisons[k]=(b>a)-(b<a)\n"
+                      " except (TypeError,ValueError): comparisons[k]=None\n"
+                      "(root/'comparisons.json').write_text(json.dumps(comparisons),encoding='utf-8')\n")
+        try:
+            rc, log, err = prozess_ausgabe([sys.executable, "-c", bootstrap, "-c", str(root / "nv.toml"),
+                                           "--logger", "json"], env, zeitgrenze=None)
+        except AbrufFehler as exc:
+            raise Abbruch("nvchecker konnte nicht starten: " + str(exc)) from exc
+        errors = {}
+        for line in log.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue  # Foreign log boundary: raw text retained for missing results below.
+            if event.get("level") in ("error", "warning") and "name" in event:
+                errors[event["name"]] = json.dumps(event, ensure_ascii=True)
+        try:
+            data = json.loads((root / "newver.json").read_text(encoding="utf-8"))
+            if data["version"] != 2 or not isinstance(data["data"], dict):
+                raise ValueError("verfile v2 erwartet")
+            values = {k: v["version"] for k, v in data["data"].items()
+                      if isinstance(v, dict) and isinstance(v.get("version"), str) and v["version"].strip()}
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise Abbruch(f"nvchecker ohne lesbaren Stand (Exit {rc}): {exc}; {err}; {log}") from exc
+        try:
+            comparisons = json.loads((root / "comparisons.json").read_text(encoding="utf-8"))
+            if not isinstance(comparisons, dict) or any(v is not None and (type(v) is not int or v not in (-1, 0, 1))
+                                                        for v in comparisons.values()):
+                raise ValueError("ungueltige Vergleichswerte")
+            if any(nummer(v) is not None and k not in comparisons for k, v in values.items()):
+                raise ValueError("Vergleichswert fehlt")
+        except (OSError, ValueError) as exc:
+            raise Abbruch("nvchecker-Versionsvergleich fehlt: " + str(exc)) from exc
+        # Per-entry value decides success, not aggregate nvchecker return code.
+        for k in config:
+            if k not in values and k not in errors:
+                errors[k] = f"Abruf leer (nvchecker Exit {rc}): {err} {log}"
+        return values, errors, comparisons
+
+
+def laufen(*, heute=None, stand=None, nur_pruefen=False):
+    heute = date.today() if heute is None else heute
+    stand = {} if stand is None else stand
+    if not isinstance(stand, dict) or set(stand) - {"frist"} or any(not isinstance(v, str) or not v for v in stand.values()):
+        raise Abbruch("Stand muss ein Objekt mit optionaler Frist-Kennung sein")
+    root = werkstatt_wurzel()
+    sonder = zuordnung_lesen(root)
+    es = sammlung_lesen(root)
+    env = git_umgebung()
+    config, old, unklar, eingeschraenkt = {}, {}, [], []
+
+    def nicht(e, grund, neu=None):
+        f = {"kennung": e["kennung"], "grund": grund}
+        if "version" in e:
+            f["alt"] = e["version"]
+        if neu is not None:
+            f["neu"] = neu
+        unklar.append(f)
+
+    def ausfall(e, grund):
+        nicht(e, grund)
+        eingeschraenkt.append({"quelle": e["kennung"] + ": " + e["quelle"], "grund": grund,
+                              "auswirkung": "Versionsangabe nicht pruefbar; uebrige Eintraege weiter geprueft"})
+
+    for e in es:
+        if "version" not in e:
+            continue  # Frist gilt fuer alle; Versionspruefung nur fuer Versionsangaben.
+        n = nummer(e["version"])
+        if n is None:
+            nicht(e, "keine Nummer")
+            continue
+        c = dict(sonder[e["kennung"]]) if e["kennung"] in sonder else quelle_ableiten(e["quelle"])
+        if c is None:
+            nicht(e, "keine ableitbare Quelle")
+            continue
+        # Mapping is trusted configuration, not an arbitrary shell command source.
+        if c["source"] == "git":
+            u = urlsplit(c["git"])
+            if u.scheme != "https" or u.hostname != "github.com" or not re.fullmatch(r"/[\w.-]+/[\w.-]+", u.path):
+                raise Abbruch("Ungueltige Git-Adresse bei " + e["kennung"])
+        config[e["kennung"]], old[e["kennung"]] = c, n
+    repos = sorted({c["git"] for c in config.values() if c["source"] == "git"})
+
+    def abrufen(repo):
+        try:
+            return tags_abrufen(repo, env), None
+        except (AbrufFehler, OSError, subprocess.TimeoutExpired) as exc:
+            return None, str(exc)
+
+    with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
+        tagdaten = dict(zip(repos, pool.map(abrufen, repos)))
+    for e in es:
+        k = e["kennung"]
+        if k not in config or config[k]["source"] != "git":
+            continue
+        tags, fehler = tagdaten[config[k]["git"]]
+        if fehler is not None:
+            ausfall(e, "Tag-Vorabruf ausgefallen: " + fehler)
+            del config[k]
+            del old[k]
+            continue
+        form = tag_form(e, old[k], tags)
+        if form is None:
+            nicht(e, "kein Tag zur Version")
+            del config[k]
+            del old[k]
+        else:
+            config[k].update(form)
+    values, errors, comparisons = nvchecker_aufrufen(config, old, env) if config else ({}, {}, {})
+    if not values:
+        details = "; ".join(str(v) for v in errors.values())
+        if eingeschraenkt:
+            details += "; " + "; ".join(e["grund"] for e in eingeschraenkt)
+        raise Abbruch("Keine Quelle lieferte einen Wert: " + details)
+    melden = []
+    for e in es:
+        k = e["kennung"]
+        if k not in config:
+            continue
+        if k not in values:
+            ausfall(e, errors[k])
+            continue
+        raw = values[k]
+        neu = nummer(raw)
+        if neu is None:
+            nicht(e, "Quelle nennt Vorabfassung / keine vergleichbare Nummer", raw)
+            continue
+        cmp = comparisons[k]
+        if cmp is None:
+            nicht(e, "keine vergleichbare Reihenfolge", raw)
+        elif cmp < 0:
+            nicht(e, "Quelle kleiner als Sammlung", raw)
+        elif cmp > 0:
+            melden.append({"kennung": "{}: {} → {}".format(k, e["version"], neu),
+                           "eintrag": k, "alt": e["version"], "neu": neu, "quelle": e["quelle"],
+                           "abruf": e["abruf"], "lauf_abruf": heute.isoformat()})
+    ueber = [e["kennung"] for e in es if (heute - date.fromisoformat(e["geprueft"])).days > FRIST_TAGE]
+    frist = "Frist 180 Tage, Stand " + heute.strftime("%Y-%m")
+    if nur_pruefen and "frist" in stand:
+        frist = stand["frist"]
+    staende = {"frist": frist} if ueber else {}
+    schliessen = []
+    if not nur_pruefen and "frist" in stand and (not ueber or stand["frist"] != frist):
+        schliessen.append(stand["frist"])
+    if nur_pruefen and stand:
+        staende = dict(stand)
+    zeilen = ["Spielwissen · Abruf " + heute.isoformat(), "Neuere Versionen:"]
+    for m in melden:
+        zeilen.append("{} | Quelle {} | abruf {} | Lauf-Abruf {}".format(
+            m["kennung"], m["quelle"], m["abruf"], m["lauf_abruf"]))
+    zeilen.append("nicht prüfbar:")
+    zeilen.extend("{}: {}{}{}".format(f["kennung"], f["grund"],
+                  " | Sammlung " + f["alt"] if "alt" in f else "",
+                  " | Quelle " + f["neu"] if "neu" in f else "") for f in unklar)
+    zeilen.append("Frist >180 Tage: {} | {}".format(len(ueber), ", ".join(ueber)))
+    if ueber:
+        melden.append({"kennung": frist})
+    return {"melden": melden, "uebersprungen": [], "warnungen": [], "eingeschraenkt": eingeschraenkt,
+            "staende": staende, "schliessen": schliessen, "klartext": "\n".join(zeilen),
+            "nicht_pruefbar": unklar, "ueberfaellig": ueber,
+            "zaehler": {"gelesen": len(es), "nach_stichwort": len(old), "nach_gegencheck": len(values)}}
+
+
+def main(argv=None):
+    for strom in (sys.stdout, sys.stderr):
+        if hasattr(strom, "reconfigure"):
+            strom.reconfigure(encoding="utf-8", errors="backslashreplace")
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--nur-pruefen", action="store_true")
+    ap.add_argument("--stand", type=json.loads)
+    args = ap.parse_args(argv)
+    try:
+        daten = laufen(stand=args.stand, nur_pruefen=args.nur_pruefen)
+    except (Abbruch, OSError, ValueError) as exc:
+        print(f"ABBRUCH: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(daten, ensure_ascii=True) if args.json else daten["klartext"])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

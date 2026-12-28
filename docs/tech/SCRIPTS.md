@@ -738,6 +738,9 @@ Text: [docs/tech/scripts/11zc_worker_ablage_reparatur.md](scripts/11zc_worker_ab
 ## Ereignisse — `scripts/ereignis.py` *(SYS-KOMMUNIKATION-01 KO-2, #5614)*
 
 Text (Zweck, Aufruf, Exit-Codes, Risiko, Beispiel und Grenzen): [docs/tech/scripts/11zd_ereignis.md](scripts/11zd_ereignis.md) — `anhaengen --trocken`, `pruefen`, `lesen [--vorfahren]`; eigener nur lesender Orca-Journal-Adapter, getrennte Zitate und Lesarten, laute Bearbeitungsprüfung.
+## Spielwissen-Abgleich — `scripts/worker_spielwissen.py` *(SPIELE-BASIS-01 W8-E1, #5820)*
+
+Text: [docs/tech/scripts/11zd_worker_spielwissen.md](scripts/11zd_worker_spielwissen.md) — lesender Quellenvergleich mit `nvchecker` · `--json` · `--nur-pruefen` · `--stand` · Monats-Sammelfall nach 180 Tagen
 
 ## 1. Standard-Checks (Befehle, keine Skripte)
 
