@@ -499,6 +499,78 @@ def test_einwand_enden_summieren_ueber_zwei_tickets(fake, capsys):
     assert json.loads(json.dumps(b))["einwand_enden"] == enden
 
 
+@pytest.mark.parametrize('kosten_lesen', [True, False])
+@pytest.mark.parametrize('lauf_lesbar', [True, False])
+def test_sitzungs_pakete_zaehlen_nicht_als_laeufe(fake, kosten_lesen, lauf_lesbar):
+    """Fehler: Sitzungs-Pakete verfaelschen Laeufe, Dauer und Reissleinen-Nenner.
+    Nachbar test_zellen_bildung_modell_rolle_aufgabenart kennt nur echte Laeufe.
+    Grenze: echte Bericht-Pipeline, nur HTTP-Grenze ersetzt, kein Dienst-Ingest.
+    """
+    lauf = huelle(1, rolle='bauer', welle='unbekannt', fassung='bau', latency=17)
+    if not lauf_lesbar:
+        lauf['output'] = 'nicht lesbar'
+    pakete = [huelle(i, rolle='hauptsitzung' if i < 24 else 'helfer',
+                     anlass='sitzung', welle='unbekannt', fassung='paket', latency=999)
+               for i in range(2, 25)]
+    for h in pakete:
+        h['metadata']['verbrauch_nachrichten'] = '3'
+        h['metadata']['kostenart'] = 'abo'
+        # Guter Lauf + kaputte Pakete darf nicht alarmieren; kaputter Lauf
+        # + lesbare Pakete darf den Fehleranteil nicht unter 5 % verduennen.
+        if lauf_lesbar:
+            h['output'] = 'nicht lesbar'
+    del pakete[-1]['metadata']['verbrauch_nachrichten']
+    fake(Fake([lauf, *pakete], kosten={'t1': .25, 't2': .5, 't3': .75}))
+    b = mb.bericht(date(2026, 11, 1), date(2026, 11, 4), HEUTE, kosten_lesen=kosten_lesen)
+    assert b['huellen_im_fenster'] == 1
+    assert b['warnungen']['nicht_lesbar'] == int(not lauf_lesbar)
+    assert b['reissleine']['nicht_lesbar'] is (not lauf_lesbar)
+    assert len(b['zellen']) == 1
+    z = b['zellen'][0]
+    assert z['laeufe'] == 1 and z['dauer_s'] == 17
+    assert z['prompt_fassungen'] == {'bau': 1}
+    assert b['ohne_auftrag'][0]['laeufe'] == 1 and len(b['ohne_auftrag']) == 1
+    assert b['kostenarten_laeufe'] == {'abo': 0, 'ungewiss': 0, 'vor_e1': 1}
+    sitzungen = {r['rolle']: r for r in b['sitzungen']}
+    assert sitzungen['hauptsitzung']['pakete'] == 22
+    assert sitzungen['hauptsitzung']['nachrichten'] == 66
+    assert sitzungen['hauptsitzung']['kosten_usd'] == (1.25 if kosten_lesen else None)
+    assert sitzungen['helfer']['pakete'] == 1
+    assert sitzungen['helfer']['nachrichten'] is None
+    assert sitzungen['helfer']['kosten_usd'] is None
+    ausgabe = mb.text(b).split('## Hauptsitzung und Helfer', 1)[1].split('## ', 1)[0]
+    assert 'Dauer' not in ausgabe and '999' not in ausgabe
+    assert 'ungewiss' in ausgabe
+    assert ('1.25' in ausgabe) if kosten_lesen else ('nicht abgefragt' in ausgabe)
+
+
+@pytest.mark.parametrize('kosten_lesen', [True, False])
+@pytest.mark.parametrize('wiederholt', [False, True])
+def test_gescheitertes_sitzungs_paket_zaehlt_nur_als_exportfehler(fake, kosten_lesen, wiederholt):
+    """Faengt doppelt gezaehlte Nachrichten/Kosten beim Wiederholen eines Pakets.
+    Nachbar test_sitzungs_pakete_zaehlen_nicht_als_laeufe kennt kein run_error.
+    Grenze: echte Bericht-Pipeline, nicht die Langfuse-Filter-Schnittstelle.
+    Rueckverfolgung: BAUPLAN_SYS-MODELLWAHL-NEU-01.md, Messen (W-MW-1),
+    Ebene B: „nichts Altes wird umgedeutet“.
+    """
+    fehler = huelle(1, rolle='hauptsitzung', anlass='sitzung')
+    fehler['metadata']['verbrauch_nachrichten'] = '5'
+    fehler['output'] = json.dumps({'run_status': 'run_error'})
+    hs = [fehler]
+    if wiederholt:
+        ok = huelle(2, rolle='hauptsitzung', anlass='sitzung')
+        ok['metadata']['verbrauch_nachrichten'] = '5'
+        hs.append(ok)
+    fake(Fake(hs, kosten={'t1': .75, 't2': .75}))
+    b = mb.bericht(date(2026, 11, 1), date(2026, 11, 4), HEUTE, kosten_lesen=kosten_lesen)
+    assert b['sitzungen'] == [dict(modell='m1', rolle='hauptsitzung',
+        pakete=int(wiederholt), nachrichten=5 if wiederholt else 0,
+        kosten_usd=.75 if wiederholt and kosten_lesen else None, export_fehler=1)]
+    assert b['huellen_im_fenster'] == 0 and b['zellen'] == []
+    abschnitt = mb.text(b).split('## Hauptsitzung und Helfer', 1)[1].split('## ', 1)[0]
+    assert '| m1 | hauptsitzung | %d | %d |' % (int(wiederholt), 5 if wiederholt else 0) in abschnitt
+
+
 def test_zellen_bildung_modell_rolle_aufgabenart(fake):
     hs = [huelle(1, "m1", rolle="bauer", fassung="direkt"),
           huelle(2, "m1", attr_rolle="ks-pruefer", attr_fassung="attribut"),
@@ -802,6 +874,75 @@ def test_huellen_seitengrenze_bricht_laut_ab(fake, monkeypatch):
     fake(Fake([], seiten=True))
     with pytest.raises(mb.BerichtFehler, match="Seiten-Grenze"):
         mb.bericht(date(2026, 11, 1), date(2026, 11, 4), HEUTE, kosten_lesen=False)
+
+
+def test_ohne_auftrag_steht_sichtbar_im_bericht(fake):
+    """Fehler: unbekannte Welle verschwindet und erbt eine fremde Landung.
+    Naechster: test_kosten_je_spur_mittel prueft nur vorhandene Auftraege.
+    """
+    hs = [huelle(1, welle="unbekannt", rolle="pruefer"),
+          huelle(2, welle=None, rolle="pruefer")]
+    fake(Fake(hs, [(mb.N_URTEIL, "GO", "o1", "2026-11-02"),
+                   (mb.N_LANDEN, True, "o1", "2026-11-01")], kosten={"t1": 0.4}))
+    b = mb.bericht(date(2026, 11, 1), HEUTE, heute=date(2026, 12, 1))
+    assert "## Ohne Auftrag" in mb.text(b)
+    assert b["ohne_auftrag"] == [{"rolle": "pruefer", "laeufe": 2,
+                                  "kosten_usd": 0.4, "kosten_n": 1}]
+    assert b["warnungen"]["go_ohne_landedatum"] == 1
+
+
+def test_abo_ohne_betrag_ist_nicht_preis_fehlt(fake):
+    """Fehler: Abo ohne Listenpreis bleibt unsichtbar.
+    Naechster: test_kosten_legende_nennt_einheitlichen_listenpreis_gegenwert
+    prueft die Legende, nicht die getrennten Fallzahlen.
+    """
+    hs = [huelle(i) for i in range(1, 5)]
+    for h, art in zip(hs, ["abo", "abo", "ungewiss", None]):
+        if art is not None:
+            h["metadata"]["kostenart"] = art
+    fake(Fake(hs, kosten={"t1": 0.5}))
+    b = mb.bericht(date(2026, 11, 1), HEUTE, heute=HEUTE)
+    assert b["kostenarten"] == {
+        "abo": {"mit_listenpreis": 1, "ohne_listenpreis": 1},
+        "ungewiss": {"mit_listenpreis": 0, "ohne_listenpreis": 1},
+        "vor_e1": {"mit_listenpreis": 0, "ohne_listenpreis": 1}}
+    t = mb.text(b)
+    assert "## Kosten-Art" in t
+    assert "Abo: 2" in t and "Kontingent: ungewiss" in t
+    assert "vor E1" in t
+
+
+def test_ohne_kosten_heisst_nicht_abgefragt(fake, monkeypatch):
+    """Faengt vermeintliche Preisluecke durch --ohne-kosten; nicht Serverpreise.
+    Naechster: test_abo_ohne_betrag_ist_nicht_preis_fehlt fragt Kosten ab.
+    """
+    h = huelle(1, welle=None)
+    h['metadata']['kostenart'] = 'abo'
+    fake(Fake([h], kosten={'t1': .5}))
+    def verboten(*a):
+        pytest.fail('Kostenabfrage trotz --ohne-kosten')
+    monkeypatch.setattr(mb, 'kosten_holen', verboten)
+    b = mb.bericht(date(2026, 11, 1), HEUTE, heute=HEUTE, kosten_lesen=False)
+    assert b['kosten_abgefragt'] is False
+    assert b['kostenarten']['abo'] == {'mit_listenpreis': None, 'ohne_listenpreis': None}
+    assert b['ohne_auftrag'][0]['kosten_usd'] is None
+    assert b['ohne_auftrag'][0]['kosten_n'] is None
+    t = mb.text(b)
+    assert 'Abo: 1 Laeufe; Listenpreis: nicht abgefragt' in t
+    assert 'mit Listenpreis: 0' not in t and 'ohne Listenpreis:' not in t
+    assert 'nicht abgefragt' in t.split('## Ohne Auftrag')[1].split('## Kosten-Art')[0]
+
+
+def test_kostenart_unter_altem_collector_namen(fake):
+    """Faengt Abo als vor E1 bei altem Collector, nicht Serverpreisberechnung.
+    Naechster: test_abo_ohne_betrag_ist_nicht_preis_fehlt nutzt direkte Merkmale.
+    """
+    h = huelle(1)
+    h["metadata"]["attributes.langsmith.metadata.kostenart"] = "abo"
+    fake(Fake([h]))
+    b = mb.bericht(date(2026, 11, 1), HEUTE, heute=HEUTE)
+    assert b["kostenarten"]["abo"]["ohne_listenpreis"] == 1
+    assert b["kostenarten"]["vor_e1"]["ohne_listenpreis"] == 0
 
 
 def test_kosten_je_spur_mittel(fake):

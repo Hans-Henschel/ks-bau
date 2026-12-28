@@ -353,7 +353,7 @@ TRACE_ERGEBNIS_FELDER = ("duration_s", "returncode", "run_status", "abbruch_grun
 Quelle: Bauplan Schicht 4 · Konsequenz: genau diese vier stehen am Eintrag,
 `raw_output`/`stderr_tail` bewusst NICHT (Modelltext ist Stufe S2)."""
 
-TRACE_ERGEBNIS_OPTIONAL = ("verbrauch_quelle", "verbrauch_cache")
+TRACE_ERGEBNIS_OPTIONAL = ("verbrauch_quelle", "verbrauch_cache", "kontingent_ende")
 """Wie oben, aber nur wenn der Lauf den Wert gesetzt hat (W6 #1508):
 `verbrauch_quelle` = `pi`/`agy` (Token-Generation erzeugt), `pi_unvollstaendig`
 (erzeugt, Nebenzahlen lueckenhaft), `unvollstaendig` (der Anbieter meldete
@@ -429,6 +429,9 @@ TRACE_METADATA_FELDER = (
     "set_id", "welle_id", "anlass", "pruef_art",
     "pruefung_id", "pruef_runde", "pruef_platz", "pruef_versuch",
     "prompt_fassung",
+    "konto", "kostenart", "kontingent_start",
+    "bau_versuch", "bau_stufe", "bau_wechsel", "bau_weiterzug",
+    "verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten", "verbrauch_unlesbar",
 )
 """Welche unserer Felder als METADATEN mitgehen statt nur als Eingabe.
 Quelle: `langsmith/_internal/otel/_otel_exporter.py:101,588-595` — der Exporter
@@ -590,7 +593,7 @@ def _kind_merkmale(args):
     """Set/Welle/Anlass fuer beide Kind-Zweige, ohne fehlende oder leere Werte."""
     merkmale = []
     if args is not None:
-        felder = _trace_felder(args)
+        felder = _trace_felder(args, mit_kontingent=False)
         for feld, name in OPENCODE_SPAN_MERKMALE:
             wert = felder.get(feld)
             if wert and wert != TRACE_UNBEKANNT:
@@ -660,7 +663,7 @@ def _trace_an():
     return os.environ.get(TRACE_SCHALTER_VAR, "").strip().lower() in TRACE_AN_WERTE
 
 
-TRACE_ANLAESSE = ("bau", "pruefung", "panel", "abnahme", "smoke")
+TRACE_ANLAESSE = ("bau", "pruefung", "panel", "abnahme", "smoke", "sitzung")
 """S1c — WOFUER ein Lauf gefahren wurde. GESCHLOSSENE Wertemenge, je ein Wert
 je Aufrufer: `bau` (build.py) · `pruefung` (gegencheck.py, inkl. Kontra- und
 Code-Audit-Laeufen, die ueber dasselbe Werkzeug gehen) · `panel`
@@ -698,6 +701,7 @@ TRACE_LAUF_ROLLEN = (
     "bauer", "planer", "pruefer", "pruefer-audit", "pruefer-plan", "kontra",
     "treue", "smoke", "spaeher", "klassifikator", "abnahme", "messung", "worker",
     "pruefer-beispiel", "go_nachpruefung", "go_sichtung", "test-schreiber",
+    "hauptsitzung", "helfer",
 )
 """W1c-E1 (#1502) — IN WELCHER ROLLE das Modell arbeitet, als reines
 Mitschrift-Etikett (`--lauf-rolle`, Merkmal `rolle` an der Huelle).
@@ -761,12 +765,13 @@ def prompt_fassung_argument(wert: str) -> str:
     return wert.lower()
 
 
-def _trace_felder(args):
+def _trace_felder(args, *, mit_kontingent=True):
     """Die AUSDRUECKLICHE Feldliste — nie das ganze args-Objekt (Bauplan M4).
 
     Nur Zeichenketten: damit kann die Serialisierung der Trace-Schicht praktisch
     nicht scheitern. Prompt-Pfad, Prompt-Text und Modell-Antwort sind bewusst
-    NICHT dabei.
+    NICHT dabei. Kind-Merkmale setzen `mit_kontingent=False`, damit je Lauf
+    nur die Huelle am Start und Ende die lokale Verlaufsdatei liest.
     """
     felder = {
         # cli/model OHNE Platzhalter — Pflichtargumente, siehe TRACE_UNBEKANNT.
@@ -786,10 +791,29 @@ def _trace_felder(args):
     for name in (
         "effort", "pruefung_id", "pruef_runde", "pruef_platz",
         "pruef_versuch", "prompt_fassung",
+        "verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten", "verbrauch_unlesbar",
     ):
         wert = getattr(args, name, None)
         if wert:
             felder[name] = str(wert)
+    for name in ("bau_versuch", "bau_stufe", "bau_wechsel", "bau_weiterzug"):
+        wert = getattr(args, name, None)
+        if wert is not None:
+            felder[name] = str(wert)
+    # W-MW-1a: optionale Messung an der lokalen Dateigrenze, nie Lauf-Fehler.
+    try:
+        from model_registry import konto
+        from lauf_kosten import kostenart, kontingent_stand
+        kontolabel = konto(args.model, args.cli)
+        if kontolabel:
+            felder["konto"] = kontolabel
+            felder["kostenart"] = kostenart(kontolabel)
+            if mit_kontingent and felder['anlass'] != 'sitzung' and _trace_an():
+                stand = kontingent_stand(kontolabel, modell=args.model)
+                if stand:
+                    felder["kontingent_start"] = stand
+    except Exception:
+        sys.stderr.write("[trace] Kosten-/Kontingent-Messung am Start fehlgeschlagen.\n")
     return {k: (v if isinstance(v, str) else str(v)) for k, v in felder.items()}
 
 
@@ -947,6 +971,9 @@ def _trace_ergebnis(rc):
 VERBRAUCH_NAME = "cli_adapter.verbrauch"
 """W6 (#1508): Name des Kind-Laufs `run_type="llm"` unter der Huelle."""
 
+SITZUNGS_NAME = "cli_adapter.sitzung"
+"""W-MW-1a (#5533): Nachgetragene Sitzungs-Generation, keine Adapter-Nutzung."""
+
 _HUELLE_FADEN = {}
 """W6: der Faden (`ks_tp`) der laufenden Huelle, den `_mit_trace` ablegt; leer
 = kein Faden bekannt (dann bleibt die Generation ein normales Kind)."""
@@ -998,7 +1025,38 @@ def _trace_versand_nutzbar():
             and _otel_pakete_nutzbar() and _trace_modus_setzen())
 
 
-def _verbrauch_in_spur(kurzname, modell, zahlen):
+def _sitzungs_spur(name, run_type, startzeit, metadata, *, inputs=None, run_id=None):
+    """RunTree mit historischer Startzeit VOR post(), nur fuer Sitzungen.
+
+    trace()/traceable() 0.18.2 nehmen keine Startzeit an. Nachtraegliches
+    Setzen reicht nicht: OTel kann post bereits vor patch exportieren.
+    RunTree-API: docs.langchain.com/langsmith/annotate-code#use-the-runtree-api.
+    """
+    from contextlib import contextmanager
+    from langsmith import get_tracing_context, tracing_context
+    from langsmith.run_trees import RunTree
+
+    @contextmanager
+    def spur():
+        kw = {}
+        if inputs is not None:
+            kw["inputs"] = inputs
+        if run_id is not None:
+            kw["id"] = run_id
+        lauf = RunTree(name=name, run_type=run_type, start_time=startzeit,
+                       extra={"metadata": metadata},
+                       client=get_tracing_context().get("client"), **kw)
+        lauf.post()
+        try:
+            with tracing_context(parent=lauf, client=lauf.client):
+                yield lauf
+        finally:
+            lauf.end(end_time=startzeit)
+            lauf.patch()
+    return spur()
+
+
+def _verbrauch_in_spur(kurzname, modell, zahlen, *, startzeit=None):
     """Gemeinsamer Baustein W6: je Aufruf EINE Generation (`run_type="llm"`) unter der
     laufenden Huelle — mit Modellname und Token-Zahlen, die das Kind-Programm
     selbst gemeldet hat.
@@ -1015,7 +1073,11 @@ def _verbrauch_in_spur(kurzname, modell, zahlen):
     traegt `"unvollstaendig"`. Scheitert der Export trotz echter Zahlen, traegt
     sie `"export_fehler"` (stderr laut, Lauf bricht nicht).
 
-    Eingabe-Semantik: `input_tokens` ist die Eingabe GESAMT inkl. Cache-Anteil
+    W-MW-1a: `kurzname="sitzung"` traegt zusaetzlich `sitzungs_usage` als
+    exakten Nutzungsarten-JSON-Text zum Collector. Nur hier ist input_tokens
+    OHNE Cache; getrenntes 5m-/1h-Schreiben steht in diesen Nutzungsarten.
+
+    Eingabe-Semantik der bisherigen CLI-Laeufe: `input_tokens` ist die Eingabe GESAMT inkl. Cache-Anteil
     (Langfuse/OpenAI-Semantik, wie der Sammel-Dienst bei Claude), ausser bei
     `cache_fehlt` (dann nur gemeldete Eingabe, Cache unbekannt); der Exporter
     verwirft `total_tokens` und bildet `input + output`, `cache_read`/
@@ -1036,7 +1098,7 @@ def _verbrauch_in_spur(kurzname, modell, zahlen):
     ist nie ein Lauf-Fehler. Gibt die gesetzte Quelle zurueck (oder `None`, wenn
     die Spur aus ist).
     """
-    if not _trace_an():
+    if not _trace_an() or (kurzname == "sitzung" and _TRACE_VERSAND_GESPERRT.get()):
         return None
 
     def _ok(v):
@@ -1046,8 +1108,12 @@ def _verbrauch_in_spur(kurzname, modell, zahlen):
     if zahlen.get("unvollstaendig"):
         _LETZTER_LAUF["verbrauch_quelle"] = "unvollstaendig"
         return "unvollstaendig"
-    if not (_ok(zahlen.get("input_tokens")) and _ok(zahlen.get("output_tokens"))
-            and zahlen["input_tokens"] + zahlen["output_tokens"] > 0):
+    if not (_ok(zahlen.get("input_tokens")) and _ok(zahlen.get("output_tokens"))):
+        _LETZTER_LAUF["verbrauch_quelle"] = "fehlt"
+        return "fehlt"
+    token_summe = (sum(zahlen["sitzungs_usage"].values()) if kurzname == "sitzung"
+                   else zahlen["input_tokens"] + zahlen["output_tokens"])
+    if token_summe == 0:
         _LETZTER_LAUF["verbrauch_quelle"] = "fehlt"
         return "fehlt"
     usage = {"input_tokens": zahlen["input_tokens"],
@@ -1084,16 +1150,29 @@ def _verbrauch_in_spur(kurzname, modell, zahlen):
             if _HUELLE_FADEN.get("tp") and _faden_als_otel_kontext(
                     _stapel, _HUELLE_FADEN["tp"]):
                 _kw["parent"] = "ignore"
+            elif kurzname == "sitzung":
+                # Ein Nachtrag ohne gebundenen Huellen-Faden waere eine Waise.
+                _LETZTER_LAUF["verbrauch_quelle"] = "export_fehler"
+                sys.stderr.write("[trace] Sitzungs-Generation ohne Huellen-Kontext nicht erzeugt.\n")
+                return "export_fehler"
             metadata = {"ls_model_name": modell, "ks_verbrauch_cli": kurzname}
+            if kurzname == "sitzung":
+                # W-MW-1a: JSON-Text hat in Langfuse Vorrang vor gen_ai.usage.
+                # input ist hier OHNE Cache; 5m und 1h bleiben eigene Preisarten.
+                metadata["ks_sitzungs_usage"] = json.dumps(zahlen["sitzungs_usage"])
+                if "sitzungs_kosten" in zahlen:
+                    metadata["ks_sitzungs_kosten"] = json.dumps(zahlen["sitzungs_kosten"])
             if kurzname in ("pi", "opencode"):
                 # E2/D: Exporter 0.10.10 schreibt input_token_details nur als
                 # Text. Freie numerische Metadaten bleiben numerisch; der
                 # Collector mappt sie nach gen_ai.usage.cache_*_input_tokens.
                 metadata.update({"ks_" + k: v for k, v in details.items()})
-            with _ls_trace(name=VERBRAUCH_NAME, run_type="llm",
-                           metadata=metadata, **_kw
-                           ) as lauf:
-                lauf.end(outputs={"usage_metadata": usage})
+            kontext = (_sitzungs_spur(SITZUNGS_NAME, "llm", startzeit, metadata)
+                       if kurzname == "sitzung" else _ls_trace(
+                           name=VERBRAUCH_NAME, run_type="llm", metadata=metadata, **_kw))
+            with kontext as lauf:
+                ende = {"end_time": startzeit} if kurzname == "sitzung" else {}
+                lauf.end(outputs={"usage_metadata": usage}, **ende)
     except Exception as exc:
         sys.stderr.write("[trace] Verbrauchs-Generation nicht erzeugt: %s\n" % exc)
         _LETZTER_LAUF["verbrauch_quelle"] = "export_fehler"
@@ -1152,6 +1231,9 @@ def _collector_sicherstellen():
       * FEHLER BEIM PRUEFEN = STILL — geht die Pruefung selbst schief (Modul
         fehlt, Adresse unlesbar), wird weder gemeldet noch abgestuerzt.
       * ZEITGRENZE — der ganze Vorgang bleibt unter COLLECTOR_ENSURE_BUDGET_S.
+
+    Rueckgabe: True nur bei erreichbarem Dienst (auch fremde Konfiguration),
+    sonst False. Sitzungs-Verbrauch prueft zusaetzlich den aktiven Dienst-Stand.
     """
     try:
         import otel_collector
@@ -1160,26 +1242,27 @@ def _collector_sicherstellen():
         erg = otel_collector.ensure_dienst(
             pruef_timeout=COLLECTOR_PRUEF_TIMEOUT, warte_s=warte_s)
     except Exception:                                         # noqa: BLE001
-        return                                                # Pruefer kaputt: still
+        return False                                          # Pruefer kaputt: still
     if erg["zustand"] == "antwortet":
-        return                                                # Normalfall: still
+        return True                                           # Normalfall: still
     if erg["zustand"] == "gestartet":
         sys.stderr.write(
             "[trace] Uebersetzer-Dienst fehlte und wurde gestartet — die "
             "Mitschrift dieses Laufs laeuft.\n")
-        return
+        return True
     if erg["zustand"] == "laeuft_fremd":
         sys.stderr.write(
             "[TELEMETRIE] Sammel-Dienst laeuft mit FREMDER Konfiguration "
             "(%s) — Spuren dieses Laufs gehen ueber diesen Dienst und nicht "
             "ueber die Konfiguration dieses Stands.\n" % erg["konfiguration"])
-        return
+        return True
     sys.stderr.write(
         "[trace] Uebersetzer-Dienst antwortet nicht auf %s — die Mitschrift "
         "dieses Laufs geht verloren. Grund: %s. Start von Hand: python "
         "scripts/otel_collector.py ensure\n"
         % (os.environ.get("KS_OTEL_COLLECTOR_ENDPOINT", "").strip()
            or OTEL_COLLECTOR_ENDPOINT, erg["grund"]))
+    return False
 
 
 LANGFUSE_HEALTH_TIMEOUT_S = 2.0
@@ -1265,6 +1348,10 @@ def _mit_trace(fn, args):
       `_spawn` — und die faengt `cmd_run` selbst ab (Exit 4), sie erreicht diese
       Huelle nicht. `cmd_run` wirft selbst nirgends.
     """
+    sitzung = getattr(args, "anlass", None) == "sitzung"
+    if sitzung:
+        args.sitzungs_huelle_ok = False
+
     def _ohne_huelle():
         # Jeder ungehuellte Kern sperrt auch den Adapter-Verbrauchsweg.
         # ContextVar-Token stellt bei Rueckgabe UND Ausnahme den Vorwert her.
@@ -1312,6 +1399,16 @@ def _mit_trace(fn, args):
         except BaseException as exc:      # nur markieren, sofort weiterwerfen
             zustand["exc"] = exc
             raise
+        finally:
+            try:
+                from lauf_kosten import kontingent_stand
+                kontolabel = _felder.get("konto")
+                if kontolabel and _felder.get('anlass') != 'sitzung' and _trace_an():
+                    stand = kontingent_stand(kontolabel, modell=args.model)
+                    if stand:
+                        _LETZTER_LAUF["kontingent_ende"] = stand
+            except Exception:
+                sys.stderr.write("[trace] Kontingent-Messung am Ende fehlgeschlagen.\n")
         return _trace_ergebnis(zustand["rc"])
 
     try:                                                  # Riegel 3
@@ -1333,8 +1430,15 @@ def _mit_trace(fn, args):
         if faden:
             metadaten[TRACE_FADEN_MERKMAL] = faden
             _HUELLE_FADEN["tp"] = faden
-        gehuellt(**felder, langsmith_extra={"metadata": metadaten,
-                                            "run_id": run_id})
+        if sitzung:
+            with _sitzungs_spur(TRACE_NAME, "chain", args.sitzungs_startzeit,
+                               metadaten, inputs=felder, run_id=run_id) as lauf:
+                lauf.end(outputs=_kern(**felder), end_time=args.sitzungs_startzeit)
+            # Erst NACH dem Context-Ende: post UND patch muessen gelaufen sein.
+            args.sitzungs_huelle_ok = True
+        else:
+            gehuellt(**felder, langsmith_extra={"metadata": metadaten,
+                                                "run_id": run_id})
     except BaseException as exc:
         # `BaseException` statt `Exception` (Audit-Runde 3, Punkt 2): wirft die
         # Trace-Schicht einen Ersatz, der KEIN `Exception` ist, kaeme sonst
@@ -6268,6 +6372,14 @@ def main(argv=None):
                     help="OPTIONAL: Ueberarbeitungs-Runde fuer die Mitschrift.")
     pr.add_argument("--pruef-platz", default=None,
                     help="OPTIONAL: Pruefer-Platz fuer die Mitschrift.")
+    pr.add_argument("--bau-versuch", type=int, default=None,
+                    help="Bau-Versuch ab 1, nur Mitschrift.")
+    pr.add_argument("--bau-weiterzug", type=int, default=None,
+                    help="Weiterer Zug im selben Bau-Aufruf ab 1, nur Mitschrift.")
+    pr.add_argument("--bau-stufe", type=int, default=None,
+                    help="Bau-Stufe ab 0, nur Mitschrift.")
+    pr.add_argument("--bau-wechsel", choices=("modell", "konto"), default=None,
+                    help="Art des Bau-Wechsels, nur Mitschrift.")
     pr.add_argument("--pruef-versuch", default=None,
                     help="OPTIONAL: Anlauf auf dem Pruefer-Platz fuer die Mitschrift.")
     pr.add_argument("--main-root", default=None,
@@ -6296,12 +6408,13 @@ def main(argv=None):
     # Verhaltensaenderung. `choices` macht die Ablehnung eines Fremdwerts zu
     # Exit 2, ohne eigene Pruef-Zeile: dieselbe fail-closed Haltung wie
     # `--rolle`, aber an der Stelle, an der argparse sie ohnehin schon kann.
-    pr.add_argument("--anlass", default=None, choices=TRACE_ANLAESSE,
+    cli_anlaesse = tuple(a for a in TRACE_ANLAESSE if a != "sitzung")
+    pr.add_argument("--anlass", default=None, choices=cli_anlaesse,
                     help="OPTIONAL (S1c): Wofuer der Lauf war — %s. Nur fuer "
                          "die Mitschrift. Unbekannter Wert = Exit 2 "
                          "(fail-closed). Fehlt der Schalter, steht '%s' im "
                          "Eintrag — sichtbar, nicht stumm."
-                          % ("|".join(TRACE_ANLAESSE), TRACE_UNBEKANNT))
+                          % ("|".join(cli_anlaesse), TRACE_UNBEKANNT))
     # W-CLAUDE-SCHREIB-1 (SYS-CLAUDE-SCHREIB-01): EINZWECK-Schalter mit
     # Verhaltenswirkung — gibt dem Claude-Bauzweig headless die
     # Schreib-Erlaubnis (_claude_argv: --permission-mode acceptEdits +
@@ -6380,6 +6493,11 @@ def main(argv=None):
     pr.add_argument("--papier-datei", action="append", default=None,
                     help="Bezeichnete Papier-Fassung, wiederholbar; Treue genau zwei.")
     args = parser.parse_args(argv)
+    if args.cmd == "run":
+        for name, minimum in (("bau_versuch", 1), ("bau_stufe", 0), ("bau_weiterzug", 1)):
+            wert = getattr(args, name, None)
+            if wert is not None and wert < minimum:
+                parser.error("--%s muss mindestens %d sein" % (name.replace("_", "-"), minimum))
 
     if args.cmd == "run":
         lastsicht.messe_prozessbaum("cli_adapter")  # GL-18: erste Anweisung des Laufs
