@@ -1451,6 +1451,26 @@ def test_5812_andere_art_oder_typ_bleibt_anderer_fingerabdruck(abweichung):
     assert a != b
 
 
+def test_5812_andere_arten_behalten_den_rohtext_im_fingerabdruck():
+    import adapter_puls
+    import cli_adapter
+    import graph_prototype_w_graph2 as graph
+
+    # Unlike the oversized-line equivalence test, broken JSON has no stable
+    # type/subtype: its distinct raw causes must survive the real evidence path.
+    st = _state(build_returncode=1, e1_bau_ausgabe_scharf=True)
+    fingerprints = []
+    for roh in ('{"kaputt": erster', '{"kaputt": zweiter'):
+        beleg = cli_adapter._unauswertbar_beleg(roh, fall_art="json_unlesbar")
+        grund = adapter_puls.grund_text({"abbruch_grund": "ereignis_unlesbar",
+                                        "run_status": "run_error", "abbruch_beleg": beleg})
+        zeilen = graph.e1_fehlergrund("", "FEHLER: Adapter-Lauf fehlgeschlagen (Exit 1) — " + grund)
+        assert zeilen
+        fingerprints.append(es.fingerprint(
+            S.BAU_FEHLER, dict(st, build_fehlergrund=zeilen), None))
+    assert fingerprints[0] != fingerprints[1]
+
+
 def test_budget_max_stufen():
     rep = _no_go_report()
     fp = es.fingerprint(S.PRUEF_NO_GO, _state(), rep)

@@ -1085,8 +1085,10 @@ def fingerprint(situation, state, pruef_report):
         KEINE Grund-Zeile mehr — gehasht wurde Fremdtext plus Zeitstempel.
 
     #5812: ein Beleg `unauswertbare Zeile: art=X type=Y subtype=Z` wird nur
-    fuer den Hash nach dem Untertyp gekuerzt. Byte-Zahl, Rohtext und alles
-    dahinter unterscheiden keine Ursache (z. B. wechselnde toolCallId).
+    bei art=pi_antwort_zu_lang oder art=zeile_zu_lang fuer den Hash nach dem
+    Untertyp gekuerzt. Nur dort unterscheiden Byte-Zahl und Rohtext keine
+    Ursache (z. B. wechselnde toolCallId). Andere Arten (z. B. json_unlesbar)
+    behalten den Rohtext als Unterscheidung im Hash.
     `build_fehlergrund` und `build_output_tail` bleiben unveraendert lesbar.
     Zeilen ohne diesen Beleg bleiben unveraendert im Hash. RESTLUECKE:
     sonstiger fluechtiger Modelltext in `adapter_puls.grund_text` bleibt darin;
@@ -1146,7 +1148,7 @@ def fingerprint(situation, state, pruef_report):
         # Menschen lesbar — es wandert nur nicht mehr in den Hash.
         bau_grund = [
             _normiere(re.sub(
-                r"(unauswertbare Zeile: art=\S+ type=\S+ subtype=\S+).*",
+                r"(unauswertbare Zeile: art=(?:pi_antwort_zu_lang|zeile_zu_lang) type=\S+ subtype=\S+).*",
                 r"\1", ln))
             for ln in (state.get("build_fehlergrund") or [])
             if _normiere(ln)

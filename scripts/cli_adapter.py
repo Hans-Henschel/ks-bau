@@ -2019,7 +2019,10 @@ Deckels stromweise verworfen, nur das Struktur-Lebenszeichen bleibt.
 und `message_end` mit `message.role=toolResult` als erstem message-Feld.
 Erkennung nur am Zeilenanfang mit `type` zuerst, bei message-Typen danach
 `message`; andere Feldreihenfolgen bleiben laut. Folge: bei einer verworfenen
-`tool_execution_end`-Zeile fehlt der Lese-Beleg im Leseprotokoll. Antworten
+`tool_execution_end`-Zeile fehlt der Erfolgs-Beleg im Leseprotokoll; offene
+fremde Reads werden dennoch als fremd gelesen gewertet (bei unbekannter
+Kopfreihenfolge alle offenen fremden Reads). Jede solche Zeile meldet Typ,
+gehaltene Bytes und fehlenden Lese-Beleg auf stderr. Antworten
 kommen ausschliesslich aus assistant-`message_end`; deren Deckel bleibt
 unveraendert. Der Restpuffer haelt hoechstens 1 MiB je Zeile. Wert/Quelle/Konsequenz bleiben
 hier benannt — kein stilles Limit.
@@ -3657,8 +3660,10 @@ class PapierLeseProtokoll:
     """Lauflokale Eventkorrelation; hält nur genehmigte Pfade, nie Tool-Inhalte.
 
     OpenCode 1.19: tool_use/part.state; Claude: assistant tool_use + user
-    tool_result. Belegt meint erfolgreichen Zugriff, nicht vollständige Lektüre
-    und nicht die Rechtewirkung auf ein Drittpapier.
+    tool_result; Pi: tool_execution_start/end. Belegt meint erfolgreichen
+    Zugriff, nicht vollstaendige Lektuere und nicht die Rechtewirkung auf ein
+    Drittpapier. Verworfene Pi-Endzeilen belegen keinen genehmigten Erfolg,
+    zaehlen aber offene fremde Reads konservativ als gelesen.
     """
 
     def __init__(self, cli, pfade, cwd, stand_ordner=None):
@@ -3682,6 +3687,26 @@ class PapierLeseProtokoll:
         if p in self.erlaubt or any(Path(p).is_relative_to(s) for s in self.stand_ordner):
             return p
         return None
+
+    def verworfene_pi_werkzeug_zeile(self, zeile):
+        """Only correlate the anchored Pi end header; never parse its payload.
+
+        Unknown header order cannot exclude any pending foreign read. Approved
+        reads never gain success evidence from a discarded end event.
+        """
+        kopf = re.match(
+            r'^\s*\{\s*"type"\s*:\s*"tool_execution_end"\s*,\s*'
+            r'"toolCallId"\s*:\s*("(?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*")\s*,\s*'
+            r'"toolName"\s*:\s*("(?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*")\s*[,}]',
+            zeile)
+        if kopf is None:
+            self.fremd.update(self.fremd_offen.values())
+            self.fremd_offen.clear()
+        elif json.loads(kopf.group(2)) == "read":
+            call = json.loads(kopf.group(1))
+            if call in self.fremd_offen:
+                self.fremd.add(self.fremd_offen.pop(call))
+            self.offen.pop(call, None)
 
     def zeile(self, zeile):
         try:
@@ -4347,7 +4372,8 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         Discard only anchored first-key agent_end/tool_execution_update/
         tool_execution_end/turn_end or message_start/message_end followed by
         message with role=toolResult first. Keep a typed heartbeat, not payload;
-        discarded tool_execution_end loses its read evidence in the read log.
+        discarded tool_execution_end loses approved success evidence, but
+        pending foreign reads are recorded conservatively and stderr is loud.
         Embedded type strings, assistant answers and unknown layouts stay loud.
         """
         if cli != "pi" or len(zeile.encode("utf-8", "replace")) <= PI_ZEILE_MAX:
@@ -4359,6 +4385,12 @@ def _spawn(argv, prompt_text, timeout, puls=None,
             r'"role"\s*:\s*"toolResult"\s*[,}])', zeile)
         if m:
             typ = m.group(1) or m.group(2)
+            if typ == "tool_execution_end":
+                if puls is not None and hasattr(puls, "papier_leseprotokoll"):
+                    puls.papier_leseprotokoll.verworfene_pi_werkzeug_zeile(zeile)
+                sys.stderr.write(
+                    "[pi] verworfen: type=%s gehaltene Bytes=%d; Lese-Beleg fehlt\n"
+                    % (typ, len(zeile.encode("utf-8", "replace"))))
             werkzeug = typ in ("tool_execution_update", "tool_execution_end")
             _verbuche_strukturiertes_ereignis(_PiEreignis(
                 kind=adapter_puls.KIND_TOOL if werkzeug else adapter_puls.KIND_ACTIVITY,
