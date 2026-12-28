@@ -281,6 +281,28 @@ def test_genannter_ignorierter_ordner_wird_gemeldet(welt, capsys, schreibweise):
     assert 'beigaben/daten.txt' not in git(t, 'ls-tree', '-r', '--name-only', a['eingabe']).splitlines()
 
 
+@pytest.mark.parametrize('versioniert', [True, False])
+def test_ordner_mit_versionierten_dateien_ohne_hinweis(welt, capsys, versioniert):
+    t = welt['ticket']
+    schreiben(t / '.git/info/exclude', b'beigaben/__pycache__/\n')
+    schreiben(t / 'beigaben/regel.md', b'Mitreisender Inhalt\n')
+    if versioniert:
+        git(t, 'add', 'beigaben/regel.md')
+    schreiben(t / 'beigaben/__pycache__/regel.pyc', b'Ignoriertes Beiwerk')
+    argv, _ = auftrag(welt)
+    p = Path(argv[-1])
+    daten = json.loads(p.read_text())
+    daten['hinweis'] = 'Lies "beigaben/".'
+    p.write_text(json.dumps(daten))
+    capsys.readouterr()
+    a = v.packen(argv, ticket_ordner=t)
+    assert 'ignorierter Ordner' not in capsys.readouterr().err
+    assert a['hinweise'] == []
+    baum = git(t, 'ls-tree', '-r', '--name-only', a['eingabe']).splitlines()
+    assert 'beigaben/regel.md' in baum
+    assert 'beigaben/__pycache__/regel.pyc' not in baum
+
+
 @pytest.mark.parametrize('erste', [False, True])
 @pytest.mark.parametrize('fehler', ['netz', 'http403', 'http503', 'wert'])
 def test_lage_aussetzer_beendet_warten_nicht(welt, monkeypatch, erste, fehler):
@@ -1745,7 +1767,8 @@ def test_abgelehnter_lauf_raeumt_seine_kopie(welt, monkeypatch, helfer):
         raise w.TransportFehler('Test-Holen fehlgeschlagen')
     monkeypatch.setattr(w, 'holen', holen)
     code, s = worker(welt, a)
-    assert code == 75 and s['zustand'] == 'abgelehnt'
+    # Seit d1e80ec5e: 76 fuer gescheitertes Holen; 75 nur fuer volle Last-Warteschlange.
+    assert code == 76 and s['zustand'] == 'abgelehnt'
     assert len(gesehen) == 1 and not gesehen[0].exists()
     monkeypatch.setattr(w, 'holen', original)
     # An der Systemgrenze der oertlichen Lastmessung den angefragten Rang sehen.

@@ -262,7 +262,9 @@ def _prozess(pid, programm, startzeit=None):
     k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     h = k.OpenProcess(0x100000 | 0x1000 | 1, False, pid)
     if not h:
-        if ctypes.get_last_error() == 87:
+        # 87: PID existiert nicht mehr. 5: kein eigener Prozess dieses Benutzers;
+        # eigene Agenten sind oeffenbar. Eine neu vergebene PID ist kein Agent.
+        if ctypes.get_last_error() in (87, 5):
             yield None
             return
         raise NomadFehler('Prozesskennung nicht pruefbar; keine Instanz angefasst')
@@ -276,9 +278,11 @@ def _prozess(pid, programm, startzeit=None):
         if not k.QueryFullProcessImageNameW(h, 0, bild, ctypes.byref(laenge)):
             raise NomadFehler('Programmpfad nicht pruefbar; keine Instanz angefasst')
         if os.path.normcase(str(Path(bild.value).resolve())) != os.path.normcase(str(programm.resolve())):
-            raise NomadFehler('PID gehoert nicht zur eigenen Nomad-EXE; keine Instanz angefasst')
+            yield None
+            return
         if startzeit is not None and _startzeit(k, h) != startzeit:
-            raise NomadFehler('PID inzwischen neu vergeben; keine Instanz angefasst')
+            yield None
+            return
         yield (k, h)
     finally:
         k.CloseHandle(h)
@@ -340,13 +344,15 @@ def stoppen(ordner, rolle):
         print(rolle + ' nicht gestartet')
         return
     with _prozess(kennung['pid'], ordner / 'nomad.exe', kennung['startzeit']) as griff:
-        if griff is not None:
-            k, h = griff
-            if not k.TerminateProcess(h, 0):
-                raise NomadFehler('Eigener Agent konnte nicht gestoppt werden')
-            # Derselbe gepruefte Griff, keine spaetere PID-Abfrage und keine Stoppuhr.
-            if k.WaitForSingleObject(h, 0xFFFFFFFF) != 0:
-                raise NomadFehler('Ende des eigenen Agenten nicht bestaetigt')
+        if griff is None:
+            print(rolle + ' nicht gestartet')
+            return
+        k, h = griff
+        if not k.TerminateProcess(h, 0):
+            raise NomadFehler('Eigener Agent konnte nicht gestoppt werden')
+        # Derselbe gepruefte Griff, keine spaetere PID-Abfrage und keine Stoppuhr.
+        if k.WaitForSingleObject(h, 0xFFFFFFFF) != 0:
+            raise NomadFehler('Ende des eigenen Agenten nicht bestaetigt')
     print(rolle + ' gestoppt')
 
 
