@@ -3,13 +3,18 @@
 Faengt Wurzel-/Zweiglogik und Test-Pruefziffern, nicht echte Hosts oder Export B′7.
 60s Git-Zeitgrenze aus dem gemeinsamen Wegwerf-Helfer, nur Haengerschutz.
 """
+import os
+import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import graph_prototype_w_graph2 as g
 import graph_starter as starter
 import gate_vorflug as gv
+from start_hilfe import verborgen_kwargs
 from tests.test_wurzeln_ticket_papier import welt as _welt, baum, repo, git, echt_run
 
 pytestmark = pytest.mark.schwer(
@@ -18,6 +23,217 @@ pytestmark = pytest.mark.schwer(
 )
 
 welt = _welt
+
+
+@pytest.mark.parametrize("fall", ["lesen", "neuer_plan", "fehlt", "wurzelfehler", "ohne_plan"])
+def test_vorflug_findet_plan_im_papier_ordner(welt, monkeypatch, fall):
+    """Faengt falsche Vorflug-Wurzel und rohe Wurzelfehler, nicht Graph-Start."""
+    if fall not in ("wurzelfehler", "ohne_plan"):
+        baum(welt.haupt, welt.papier)
+        (welt.papier / "plan.md").write_text("# Papierplan\n", encoding="utf-8")
+    monkeypatch.setattr(starter, "REPO_ROOT", str(welt.ticket))
+    flags = [] if fall == "ohne_plan" else ["--plan-doc", "plan.md"]
+    if fall == "neuer_plan":
+        flags = ["--plan-doc", "neu.md", "--plan-auftrag", "auftrag.md"]
+    if fall == "fehlt":
+        flags = ["--plan-doc", "fehlt.md"]
+    args = starter.build_parser().parse_args(flags)
+    fehler = starter._vorflug_plan_docs(args)
+    if fall == "wurzelfehler":
+        assert fehler is not None
+        assert "Ticket-Papier" in fehler
+        assert "Abbruch vor dem Graph-Start." in fehler
+    elif fall == "fehlt":
+        assert fehler is not None
+        assert f"(Wurzel {g.plan_wurzel({'workspace_root': str(welt.ticket)})})" in fehler
+    else:
+        assert fehler is None, fehler
+
+
+def test_vorflug_weist_papier_eines_anderen_tickets_ab(welt, monkeypatch):
+    """Faengt fremdes Ticket-Papier ueber KS_PAPIER_ROOT, nicht ordnerfremdes Papier ohne Ticket-Zweig."""
+    git(welt.haupt, "worktree", "add", "-b", "ticket/9101-x", str(welt.papier))
+    (welt.papier / "plan.md").write_text("# Fremder Plan\n", encoding="utf-8")
+    monkeypatch.setattr(starter, "REPO_ROOT", str(welt.ticket))
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(welt.papier))
+    args = starter.build_parser().parse_args(["--plan-doc", "plan.md"])
+    fehler = starter._vorflug_plan_docs(args)
+    assert fehler is not None
+    assert "9101" in fehler and "9102" in fehler
+    assert "Abbruch vor dem Graph-Start." in fehler
+
+
+@pytest.mark.parametrize("schutz", ["regel", "bau"])
+@pytest.mark.parametrize("wurzelfehler", [False, True])
+def test_vorflug_schutz_liest_plan_im_papier_ordner(
+        welt, monkeypatch, schutz, wurzelfehler):
+    """Faengt still uebersprungenes Papier und falsche Bau-Bindung, nicht h4-Go."""
+    if not wurzelfehler:
+        baum(welt.haupt, welt.papier)
+        (welt.papier / "plan.md").write_text(
+            "# Plan\n<!-- reno:dateien -->\n- AGENTS.md\n<!-- /reno:dateien -->\n",
+            encoding="utf-8")
+    monkeypatch.setattr(starter, "REPO_ROOT", str(welt.ticket))
+    flags = ["--plan-doc", "plan.md"]
+    if schutz == "bau":
+        auftrag = welt.ticket / "auftrag.md"
+        # Die Bindungs-Grammatik bleibt echt; zusaetzlich die uebergebene Wurzel pruefen.
+        auftrag.write_text(
+            "<!-- reno:dateien -->\n- " + (welt.papier / "plan.md").as_posix()
+            + "\n<!-- /reno:dateien -->\n", encoding="utf-8")
+        flags += ["--build-task-file", str(auftrag)]
+    args = starter.build_parser().parse_args(flags)
+    if schutz == "bau" and not wurzelfehler:
+        import plan_bindung
+        echtes_urteil = plan_bindung.urteil
+        def urteil_mit_wurzelbeleg(wurzel, text, docs):
+            assert Path(wurzel) == welt.papier
+            return echtes_urteil(wurzel, text, docs)
+        monkeypatch.setattr(plan_bindung, "urteil", urteil_mit_wurzelbeleg)
+    pruefen = (starter._vorflug_regel_draft if schutz == "regel"
+               else starter._vorflug_bau_auftrag_plan)
+    fehler = pruefen(args, {"laeuft": ["bau"]})
+    assert fehler is not None
+    if wurzelfehler:
+        assert "Ticket-Papier" in fehler
+        assert "Abbruch vor dem Graph-Start." in fehler
+    else:
+        assert ("Draft" if schutz == "regel" else "gebundene Plan-Papier") in fehler
+
+
+@pytest.mark.parametrize("fall", ["relativ", "absolut", "code", "beide", "fehlt", "wurzelfehler"])
+def test_audit_start_findet_plan_im_papier_ordner(welt, monkeypatch, fall):
+    """Faengt Audit-Root-Ausbruch und Handweg-Verlust, nicht echte Pruefer/gh."""
+    import gegencheck as gc
+    import pruef_zeilen as pz
+    import ticket_sitzung as ts
+    if fall != "wurzelfehler":
+        baum(welt.haupt, welt.papier)
+        if fall != "code":
+            (welt.papier / "plan.md").write_text("# Papierplan\n", encoding="utf-8")
+    if fall in ("code", "beide", "wurzelfehler"):
+        (welt.ticket / "plan.md").write_text("# Codeplan\n", encoding="utf-8")
+    git(welt.ticket, "update-ref", "refs/remotes/origin/main", "HEAD")
+    monkeypatch.setattr(gc, "_HERE", welt.ticket / "scripts")
+    # Einzige externe Audit-Grenze: keine echten Issue-Kommentare lesen.
+    monkeypatch.setattr(ts, "_audit_kommentare_lesen", lambda nr: [])
+    doc = str(welt.papier / "plan.md") if fall == "absolut" else "plan.md"
+    if fall == "code":
+        # V7: Handweg verlangt explizite absolute Code-Pfade, keinen Existenz-Fallback.
+        doc = str(welt.ticket / "plan.md")
+    if fall == "fehlt":
+        doc = "fehlt.md"
+    args = SimpleNamespace(pruef_art="audit", bau_modell="claude-opus-5-5",
+                           audit_ticket="9102", audit_plan_doc=[doc],
+                           audit_workspace_root=str(welt.ticket))
+    pairing = [("opencode", "openai/gpt-6.1-sol")]
+    if fall in ("fehlt", "wurzelfehler"):
+        with pytest.raises(pz.PruefZeilenFehler) as fehler:
+            gc._audit_start(args, "papierprobe", pairing)
+        if fall == "wurzelfehler":
+            assert "Ticket-Papier" in str(fehler.value)
+        else:
+            # V7: Vertragskorrektur, keine Gruen-Reparatur: plan_stand liest
+            # fehlende Dateien vor dem Fingerabdruck und meldet 'nicht lesbar'.
+            assert "nicht lesbar" in str(fehler.value)
+            assert str(welt.papier / doc) in str(fehler.value)
+        return
+    lauf = gc._audit_start(args, "papierprobe", pairing)
+    basis = welt.ticket if fall == "code" else welt.papier
+    fp, paare = pz.plan_stand(basis, ["plan.md"])
+    assert lauf.daten["fingerabdruck"] == fp
+    assert lauf.daten["plan_paare"] == [list(p) for p in paare]
+
+
+def test_audit_handweg_braucht_keinen_papier_ordner(welt, monkeypatch):
+    """Faengt den Abbruch absoluter Code-Papiere ohne Ticket-Papier-Ordner."""
+    import gegencheck as gc
+    import pruef_zeilen as pz
+    import ticket_sitzung as ts
+    (welt.ticket / "plan.md").write_text("# Handplan\n", encoding="utf-8")
+    git(welt.ticket, "update-ref", "refs/remotes/origin/main", "HEAD")
+    monkeypatch.setattr(gc, "_HERE", welt.ticket / "scripts")
+    monkeypatch.setattr(ts, "_audit_kommentare_lesen", lambda nr: [])
+    args = SimpleNamespace(pruef_art="audit", bau_modell="claude-opus-5-5",
+                           audit_ticket="9102",
+                           audit_plan_doc=[str(welt.ticket / "plan.md")],
+                           audit_workspace_root=str(welt.ticket))
+    lauf = gc._audit_start(args, "handweg", [("opencode", "openai/gpt-6.1-sol")])
+    fp, paare = pz.plan_stand(welt.ticket, ["plan.md"])
+    assert lauf.daten["fingerabdruck"] == fp
+    assert lauf.daten["plan_paare"] == [list(p) for p in paare]
+    assert not welt.papier.exists()
+
+
+def test_testreihe_ohne_geerbten_papier_ort(tmp_path):
+    """Faengt geerbtes KS_PAPIER_ROOT beim Laden, nicht weitere Orts-Variablen."""
+    # V1: Kindprozess prueft den echten conftest-Ladezeitpunkt, ohne Elternzustand.
+    # 60 s wie Git-Helfer dieser Datei: Haengerschutz, keine Synchronisation.
+    papier = tmp_path / "leeres_papier"
+    papier.mkdir()
+    root = Path(__file__).resolve().parents[1]
+    out = subprocess.run(
+        [sys.executable, "-B", "-c",
+         "import os, runpy, sys; runpy.run_path(sys.argv[1]); "
+         "assert 'KS_PAPIER_ROOT' not in os.environ, 'geerbter Papier-Ort'",
+         str(root / "tests/conftest.py")],
+        cwd=root, env={**os.environ, "KS_PAPIER_ROOT": str(papier)},
+        capture_output=True, text=True, encoding="utf-8",
+        stdin=subprocess.DEVNULL, timeout=60, **verborgen_kwargs())
+    assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_audit_weicht_nie_still_auf_codeplan_aus(welt, monkeypatch):
+    """Fehlendes relatives Papier bleibt laut, auch wenn ein Codeplan existiert."""
+    import gegencheck as gc
+    import pruef_zeilen as pz
+    import ticket_sitzung as ts
+    baum(welt.haupt, welt.papier)
+    (welt.ticket / "plan.md").write_text("# Nur Codeplan\n", encoding="utf-8")
+    git(welt.ticket, "update-ref", "refs/remotes/origin/main", "HEAD")
+    monkeypatch.setattr(gc, "_HERE", welt.ticket / "scripts")
+    monkeypatch.setattr(ts, "_audit_kommentare_lesen", lambda nr: [])
+    args = SimpleNamespace(pruef_art="audit", bau_modell="claude-opus-5-5",
+                           audit_ticket="9102", audit_plan_doc=["plan.md"],
+                           audit_workspace_root=str(welt.ticket))
+    with pytest.raises(pz.PruefZeilenFehler) as fehler:
+        gc._audit_start(args, "kein_codeplan", [("opencode", "openai/gpt-6.1-sol")])
+    assert "nicht lesbar" in str(fehler.value)
+    assert str(welt.papier / "plan.md") in str(fehler.value)
+
+
+@pytest.mark.parametrize("lesefehler", ["zugriff", "encoding"])
+@pytest.mark.parametrize("vorflug", ["plan", "bau", "regel"])
+def test_vorflug_meldet_unlesbare_git_datei(welt, monkeypatch, lesefehler, vorflug):
+    """Git-Lesefehler werden Vorflug-Meldungen; keine echte Windows-Dateisperre."""
+    baum(welt.haupt, welt.papier)
+    monkeypatch.setattr(starter, "REPO_ROOT", str(welt.ticket))
+    auftrag = welt.ticket / "auftrag.md"
+    auftrag.write_text("# Bauauftrag\n", encoding="utf-8")
+    args = starter.build_parser().parse_args(
+        ["--plan-doc", "plan.md", "--build-task-file", str(auftrag)])
+    echt_lesen = Path.read_text
+    ursache = (PermissionError("Git-Datei gesperrt") if lesefehler == "zugriff"
+               else UnicodeDecodeError("utf-8", b"\xff", 0, 1, "Git-Datei unlesbar"))
+
+    def lesen(pfad, *args, **kwargs):
+        if pfad == welt.ticket / ".git":
+            raise ursache
+        return echt_lesen(pfad, *args, **kwargs)
+
+    # Nur die Dateisystemgrenze ersetzen; Graph-Aufloesung und Vorflug bleiben echt.
+    monkeypatch.setattr(Path, "read_text", lesen)
+    if vorflug == "plan":
+        fehler = starter._vorflug_plan_docs(args)
+    else:
+        pruefen = (starter._vorflug_bau_auftrag_plan if vorflug == "bau"
+                   else starter._vorflug_regel_draft)
+        fehler = pruefen(args, {"laeuft": ["bau"]})
+    assert fehler is not None
+    assert str(ursache) in fehler
+    assert "Abbruch vor dem Graph-Start." in fehler
+    # V7: Zwei Pruefer empfehlen nur den Meldungsvertrag zu pruefen;
+    # __cause__ ist ein Umsetzungsdetail, die Meldungs-Pruefungen bleiben.
 
 
 @pytest.mark.parametrize("aenderung", ["papier_entfernt", "papier_zweig", "ticket_zweig"])
