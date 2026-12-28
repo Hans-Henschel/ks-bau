@@ -2,10 +2,14 @@
 
 Abhaengigkeiten: cockpit_kurz (Vertrag/Cache/Freigabe), cockpit_erzeuger
 (atomar/ausgabeort/lauf_sperre), cli_adapter.py (einzige Prozessgrenze),
-secret_scan und hooks.checks.secret (Versandriegel). Anzeige/Aufgaben: leer.
+secret_scan und hooks.checks.secret (Versandriegel), wurzeln
+(papier_basis/ticket_papier_ordner/REL_BELEGE/WurzelFehler;
+Ortsaufloesung nur bei Stichprobe), os.environ (Papier-Variable).
+Anzeige/Aufgaben: leer.
 """
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -480,10 +484,23 @@ def main(argv=None):
         beleg_ordner = None
         if args.stichprobe:
             try:
-                beleg_ordner = (Path(wurzeln.papier_basis()) / wurzeln.REL_BELEGE / "cockpit_w15"
-                                if BELEG_ORDNER is None else Path(BELEG_ORDNER))
+                if BELEG_ORDNER is not None:
+                    beleg_ordner = Path(BELEG_ORDNER)
+                else:
+                    # Wie freigegeben(): gesetzte Variable ueber wurzeln validieren.
+                    if (os.environ.get("KS_PAPIER_ROOT") or "").strip():
+                        papier = Path(wurzeln.papier_basis())
+                    else:
+                        # Nur Ticket-Papier am Code-Ort; niemals den Hauptordner beschreiben.
+                        papier = wurzeln.ticket_papier_ordner(ROOT)
+                        if papier is None:
+                            raise LaufFehler(
+                                "Probe-Beleg ohne Papier-Ort: KS_PAPIER_ROOT auf den Papier-Ordner des Tickets setzen")
+                    beleg_ordner = Path(papier) / wurzeln.REL_BELEGE / "cockpit_w15"
                 beleg_ordner.mkdir(parents=True, exist_ok=True)
-            except (OSError, wurzeln.WurzelFehler) as exc:
+            except LaufFehler as exc:
+                zeile["fehler"].append(str(exc))
+            except (OSError, ValueError, wurzeln.WurzelFehler) as exc:
                 zeile["fehler"].append(f"Probe-Beleg nicht schreibbar: {type(exc).__name__}")
         try:
             if not zeile["fehler"]:
