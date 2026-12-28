@@ -888,7 +888,7 @@ def test_ausfall_nennt_die_erste_ursache(welt, monkeypatch):
 
 
 def test_ausfall_grund_kurz_und_ohne_lokale_pfade(welt, monkeypatch, capsys):
-    geheim = 'C:\\Users\\Testbenutzer\\AppData\\nvchecker.py'
+    geheim = 'C:\\Users\\Testbenutzer\\AppData\\nvchecker.py'  # benutzerpfad-ok: erfundener Pfad, prüft das Schwärzen
     unix = '/home/Testbenutzer/.local/nvchecker.py'
     antwort = 'ANTWORT-AUSZUG' * 1000
 
