@@ -3598,6 +3598,36 @@ def test_vorflug_plan_doc_absolut_bricht_ab(tmp_path, monkeypatch, capsys):
     _vorflug_abgelehnt(monkeypatch, capsys, argv, "absolut")
 
 
+@pytest.mark.parametrize("papier_gesetzt", [False, True])
+@pytest.mark.parametrize("plan_auftrag", [False, True])
+def test_gesetzter_papier_ort_wird_genannt(
+        tmp_path, monkeypatch, capsys, papier_gesetzt, plan_auftrag):
+    """Faengt stille Plan-Wurzel aus Umgebung, nicht den echten WMI-Start."""
+    code = tmp_path / "code"
+    papier = tmp_path / "papier"
+    code.mkdir()
+    papier.mkdir()
+    for ort in (code, papier):
+        (ort / "plan.md").write_text("# Plan\n", encoding="utf-8")
+    monkeypatch.setattr(gs, "REPO_ROOT", str(code))
+    for name in gs._wurzeln.ENV_PAPIER_ROOT:
+        monkeypatch.delenv(name, raising=False)
+    if papier_gesetzt:
+        monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
+    flags = ["--plan-doc", "plan.md"]
+    if plan_auftrag:
+        flags += ["--plan-auftrag", "auftrag.md"]
+    args = gs.build_parser().parse_args(flags)
+    assert gs._vorflug_plan_docs(args) is None
+    ausgabe = capsys.readouterr()
+    assert ausgabe.out == ""
+    erwartet = (
+        f"[graph-starter] Plan-Wurzel: {papier.as_posix()} "
+        "(aus KS_PAPIER_ROOT, Vorrang vor dem Papier-Ordner des Tickets)\n"
+        if papier_gesetzt else "")
+    assert ausgabe.err == erwartet
+
+
 def test_vorflug_plan_doc_fehlt_bricht_ab(tmp_path, monkeypatch, capsys):
     _modell_ok(monkeypatch)
     argv = _basis_args(tmp_path)

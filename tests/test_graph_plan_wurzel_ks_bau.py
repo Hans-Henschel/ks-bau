@@ -152,7 +152,7 @@ def test_audit_handweg_braucht_keinen_papier_ordner(welt, monkeypatch):
 
 
 def test_testreihe_ohne_geerbten_papier_ort(tmp_path):
-    """Faengt geerbtes KS_PAPIER_ROOT schon beim Laden der Test-Umgebung."""
+    """Faengt drei geerbte Orts-Variablen beim Laden der Test-Umgebung."""
     # V1: Kindprozess prueft den echten conftest-Ladezeitpunkt, ohne Elternzustand.
     # 60 s wie Git-Helfer dieser Datei: Haengerschutz, keine Synchronisation.
     papier = tmp_path / "leeres_papier"
@@ -161,9 +161,12 @@ def test_testreihe_ohne_geerbten_papier_ort(tmp_path):
     out = subprocess.run(
         [sys.executable, "-B", "-c",
          "import os, runpy, sys; runpy.run_path(sys.argv[1]); "
-         "assert 'KS_PAPIER_ROOT' not in os.environ, 'geerbter Papier-Ort'",
+         "assert not {'KS_PAPIER_ROOT', 'KS_FREMD_ABLAGE', 'KS_WORKTREES_ROOT'} "
+         ".intersection(os.environ), 'geerbte Orts-Variablen'",
          str(root / "tests/conftest.py")],
-        cwd=root, env={**os.environ, "KS_PAPIER_ROOT": str(papier)},
+        cwd=root, env={**os.environ, "KS_PAPIER_ROOT": str(papier),
+                       "KS_FREMD_ABLAGE": str(papier),
+                       "KS_WORKTREES_ROOT": str(papier)},
         capture_output=True, text=True, encoding="utf-8",
         stdin=subprocess.DEVNULL, timeout=60)
     assert out.returncode == 0, out.stdout + out.stderr
@@ -218,9 +221,8 @@ def test_vorflug_meldet_unlesbare_git_datei(welt, monkeypatch, lesefehler, vorfl
     assert fehler is not None
     assert str(ursache) in fehler
     assert "Abbruch vor dem Graph-Start." in fehler
-    with pytest.raises(starter._wurzeln.WurzelFehler) as gekapselt:
-        starter._plan_wurzel()
-    assert gekapselt.value.__cause__ is ursache
+    # V7: Zwei Pruefer empfehlen nur den Meldungsvertrag zu pruefen;
+    # __cause__ ist ein Umsetzungsdetail, die Meldungs-Pruefungen bleiben.
 
 
 @pytest.mark.parametrize("aenderung", ["papier_entfernt", "papier_zweig", "ticket_zweig"])
