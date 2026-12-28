@@ -17,6 +17,10 @@ import pytest
 import herzschlag_dauer as hd
 from start_hilfe import verborgen_kwargs
 
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="zwei Tests brauchen echte Kindprozesse (git am Wegwerf-Repo, Startprobe)",
+    zustaendig="ticket-5840")
+
 
 @pytest.fixture(autouse=True)
 def ablage(monkeypatch, tmp_path):
