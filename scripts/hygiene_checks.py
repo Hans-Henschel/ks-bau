@@ -69,7 +69,7 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 import ks_paths  # noqa: E402
 import wurzeln  # noqa: E402 (Ort des Hauptordners aus der einen Quelle)
-MAIN_ROOT = wurzeln.systemorte().hauptordner  # Ort-Einstellung, sonst Lage des Hauptordners
+MAIN_ROOT = wurzeln.hauptordner_ort()  # Ort-Einstellung, sonst Lage des Hauptordners
 import session_label  # noqa: E402 (Check 24 — die EINE Bauplan-Glob-Menge _BAUPLAN_GLOBS)
 import papier_pfade  # noqa: E402
 _CODE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
