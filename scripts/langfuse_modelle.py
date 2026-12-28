@@ -19,8 +19,8 @@ AUFGABE
 MODELL-LISTE
   Aus `scripts/model_registry.py`, Familie „anthropic" (`FAMILIEN_ALLOWLIST`) —
   genau die dort gefuehrten Claude-Namen, keine zweite Namensliste hier.
-  Tabelle und Register muessen deckungsgleich sein; laufen sie auseinander,
-  bricht das Werkzeug laut ab (Exit 3), statt eine tote Zeile mitzuschleppen.
+  Fehlende Preise werden laut gemeldet; die uebrigen Modelle bleiben bearbeitbar.
+  Alte Preiszeilen bleiben fuer die Abrechnung historischer Laeufe erhalten.
 
 PREISE
   EINE Tabelle unten (`MODELLE`): je Modell und Stufe Eingabe, Ausgabe,
@@ -49,7 +49,7 @@ EXIT-VERTRAG
   1  Befund: Definition fehlt/doppelt, Preise weichen ab, oder eingebaute
      Definition weicht ab und ist nicht aenderbar
   2  Aufruffehler: unbekannter Unterbefehl oder Pflicht-Variable fehlt
-  3  Langfuse nicht erreichbar, Antwort unbrauchbar, Tabelle/Register uneinig
+  3  Langfuse nicht erreichbar, Antwort unbrauchbar oder leeres Register
 
 BEFEHLE
   zeigen    nur lesen: was steht in Langfuse zu diesen Modellen
@@ -123,13 +123,7 @@ MODELLE = {
     },
     "claude-opus-5-5": {
         "quelle": PREISQUELLE, "abruf": ABRUF_DATUM,
-        # historisch (#5277, Befund 2 Audit c58defa00d23): 5.5 ist aus dem
-        # Register (FAMILIEN_ALLOWLIST) raus, bleibt in der Tabelle, weil
-        # `preise_abrufen`/`taeglich` die alten Kennungen weiter bedienen —
-        # Namen alter Laeufe und bestehende Langfuse-Definitionen. Die
-        # Deckungspflicht in `_register_modelle` gilt nur fuer die
-        # nicht-historischen Eintraege.
-        "historisch": True,
+        # Alte Preise bleiben fuer preise_abrufen/taeglich erhalten, ohne Freigabe.
         "stufen": [
             {"name": "Standard", "bedingung": None, "preise": {
                 "eingabe": 4.0, "ausgabe": 20.0,
@@ -139,8 +133,6 @@ MODELLE = {
     },
     "claude-sonnet-5-5": {
         "quelle": PREISQUELLE, "abruf": ABRUF_DATUM,
-        # historisch (#5277, Befund 2): s. Kommentar bei claude-opus-5-5.
-        "historisch": True,
         "stufen": [
             {"name": "Standard", "bedingung": None, "preise": {
                 "eingabe": 2.0, "ausgabe": 10.0,
@@ -355,27 +347,18 @@ def _alle_definitionen(umg):
 # Register und Tabelle
 # --------------------------------------------------------------------------- #
 def _register_modelle():
-    """Die im Register gefuehrten Claude-Namen, oder None bei Uneinigkeit."""
+    """Freigegebene Claude-Namen mit Preis; fehlende Preise sperren nur das Modell."""
     namen = sorted(model_registry.FAMILIEN_ALLOWLIST.get("anthropic") or ())
     if not namen:
         sys.stderr.write("[LANGFUSE-MODELLE] Register fuehrt keine "
                          "Anthropic-Modelle — Abbruch.\n")
         return None
-    tabelle = set(MODELLE)
-    # Deckungspflicht NUR fuer die nicht-historischen Eintraege (#5277, Befund 2
-    # Audit c58defa00d23): die mit `historisch: True` markierten 5.5-Preise
-    # bleiben in der Tabelle (preise_abrufen/taeglich bedienen alte Kennungen
-    # weiter), zaehlen aber nicht als "ohne Register".
-    nicht_historisch = {n for n, info in MODELLE.items() if not info.get("historisch")}
-    fehlt = [n for n in namen if n not in tabelle]
-    tot = sorted(nicht_historisch - set(namen))
-    if fehlt or tot:
-        sys.stderr.write(
-            "[LANGFUSE-MODELLE] Tabelle und Register laufen auseinander "
-            "(ohne Preis: %s | ohne Register: %s) - Abbruch, keine Fantasie-Preise.\n"
-            % (", ".join(fehlt) or "keine", ", ".join(tot) or "keine"))
-        return None
-    return namen
+    for name in namen:
+        if name not in MODELLE:
+            sys.stderr.write(
+                "[LANGFUSE-MODELLE] HINWEIS: %s ohne Preiszeile — nur dieses Modell "
+                "uebersprungen, keine Fantasie-Preise.\n" % name)
+    return [name for name in namen if name in MODELLE]
 
 
 # --------------------------------------------------------------------------- #

@@ -73,15 +73,16 @@ def _paritaetskarte(clis):
     import modellkarte
     with TemporaryDirectory() as ordner:
         pfad = Path(ordner) / "karte.md"
-        # #5536: Pflichtspalte klein im Fixture nachziehen, Paritaetspruefung unveraendert.
+        # #5536: Pflichtspalten klein/abstellgleis im Fixture nachziehen;
+        # die Paritaetspruefung bleibt unveraendert (keine Abschwaechung).
         pfad.write_text(
             "| basismodell | hersteller | stärke | klein | freigabe |\n"
             "|---|---|---|---|---|\n"
             "| Freies Modell | test | stark | — | pruefung |\n"
             "| Ohne Freigabe | test | stark | — | — |\n\n"
-            "| cli | model | basismodell |\n|---|---|---|\n"
-            + "".join(f"| {cli} | {cli}/route | Freies Modell |\n" for cli in clis)
-            + "| opencode | nur/opencode | Ohne Freigabe |\n",
+            "| cli | model | basismodell | abstellgleis |\n|---|---|---|---|\n"
+            + "".join(f"| {cli} | {cli}/route | Freies Modell | — |\n" for cli in clis)
+            + "| opencode | nur/opencode | Ohne Freigabe | — |\n",
             encoding="utf-8",
         )
         with patch.object(modellkarte, "_REFERENZ_PFAD", str(pfad)):

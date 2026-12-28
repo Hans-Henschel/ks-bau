@@ -9,7 +9,8 @@ aendert aber NICHTS von selbst (keine Selbst-Pflege, kein Schreiben).
 
 Tech-Ebene: Zwei-Wege-Mengen-Diff zwischen den GELISTETEN Abrufnamen (Tabelle B
 der Referenz, gelesen ueber `modellkarte.kategorie_quelle()`) und den LIVE-Zugaengen
-(`model_registry.bekannte_namen()`). Beide Richtungen:
+(`model_registry.bekannte_namen()`, fuer Claude unabhaengig
+`model_registry.claude_katalog_modelle()` aus `anthropic.models`). Beide Richtungen:
   1. Toter Zugang     : (cli, model) in Tabelle B, aber live nicht vorhanden.
   2. Uneingeordneter  : (cli, model) live vorhanden, aber nicht in Tabelle B.
 
@@ -27,8 +28,9 @@ existenz-bedingte Erkennung eines wirklich verschwundenen Modells zu verlieren.
 Datenquellen werden WIEDERVERWENDET, nicht neu geparst:
   - GELISTET: `modellkarte.kategorie_quelle()` -> {(cli, model): {...}}. Die
     Schluessel sind die gelisteten (cli, model)-Paare (W1, scripts/modellkarte.py).
-  - LIVE:     `model_registry.bekannte_namen()` -> {cli: [modellname, ...]}. Die
-    Live-Paare sind (cli, model) je Eintrag (scripts/model_registry.py:752-757).
+  - LIVE:     `model_registry.bekannte_namen()` -> {cli: [modellname, ...]}.
+    Claude wird durch `claude_katalog_modelle()` ersetzt, weil die Wahl-Namen
+    seit #5536 aus der Karte kommen. Ohne Katalog ist Claude nicht pruefbar.
 
 Disziplin (Anti-Pflaster, keine stillen Limits): faellt ein Leser aus (Exception),
 ist das ein EXPLIZITER Befund in der Ausgabe — kein stiller `{}`/Absturz, und der
@@ -38,8 +40,8 @@ Meldet statt zu raten: KEINE Auto-Korrektur, KEIN Schreiben in die Referenz,
 keine Selbst-Pflege der Liste. „Read-only" gilt praezise fuer die Referenz-Datei
 (sie wird nur gelesen, nie veraendert). Der LIVE-Leser dagegen ruft die
 registrierten CLIs real ab — `model_registry.bekannte_namen()` startet
-`opencode`/`agy models`-Prozesse und liest den Claude-Katalog
-(model_registry.py:739-757). Kein Netz-/Datei-SCHREIB-Zugriff.
+`opencode`/`agy models`-Prozesse; `claude_katalog_modelle()` liest den
+Claude-Katalog. Kein Netz-/Datei-SCHREIB-Zugriff.
 
 Exit-Konvention: 0 = deckungsgleich & fehlerfrei · 1 = Drift ODER Leser-Ausfall.
     (Bewusst abweichend von `owner_drift_check.py`, das als reiner Hygiene-Report
@@ -63,9 +65,6 @@ _REPO_ROOT = os.path.dirname(_HERE)
 for _p in (_HERE, _REPO_ROOT):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-
-
-import model_registry  # noqa: E402
 
 
 # --- Leser (fail-soft, aber laut) ------------------------------------------
@@ -138,8 +137,12 @@ def _lade_live(namen_fn, fehler):
             # Registry-Pfad — bei injiziertem `namen_fn` nicht (Tests
             # brauchen das Modul dann nicht).
             model_registry.cache_leeren()
-            namen_fn = model_registry.bekannte_namen
-        namen = namen_fn(melder=_sammler) or {}
+            namen = model_registry.bekannte_namen(melder=_sammler)
+            # Die Wahl liest Claude aus der Karte. Drift braucht dagegen eine
+            # unabhaengige Quelle, sonst vergliche die Karte sich selbst.
+            namen["claude"] = model_registry.claude_katalog_modelle(melder=_sammler) or []
+        else:
+            namen = namen_fn(melder=_sammler) or {}
         live = {(cli, model)
                 for cli, modelle in namen.items()
                 for model in (modelle or [])}
@@ -190,6 +193,7 @@ def pruefe(kategorie_fn=None, namen_fn=None):
     live, live_ok = _lade_live(namen_fn, fehler)
 
     if gelistet_ok and live_ok:
+        import model_registry  # lazy: Kartenfehler werden oben als Befund gefangen
         tot = sorted(gelistet - live)
         ausgeschlossen = sorted(
             (cli, model) for cli, model in live - gelistet
