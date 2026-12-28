@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import http.client
 import json
+import math
 import os
 import platform
 import re
@@ -86,6 +87,22 @@ class Abruf:
     beschreibung: str
     medien: list  # Path je geladenem Bild oder Video
     erwartet: int
+
+
+# ---------------------------------------------------------------- Gruende
+
+_gruende: list = []  # Gruende des laufenden Beitrags; der Lauf schreibt sie ins Protokoll
+
+
+def warne(text: str) -> None:
+    """Grund nach stderr und ins Protokoll: unter pythonw gibt es kein stderr."""
+    _gruende.append(" ".join(text.split()))
+    print(ohne_abfrage(text), file=sys.stderr)
+
+
+def ohne_abfrage(text: str) -> str:
+    """Adressen ohne Abfrage-Teil: er traegt die Zugriffs-Kennzeichen der Medien."""
+    return re.sub(r"\?[^\s'\"<>()|]*=[^\s'\"<>()|]*", "?…", text)
 
 
 # ---------------------------------------------------------------- Adressen
@@ -201,7 +218,7 @@ def abrufen(art: str, kennung: str, ziel: Path, einst: dict) -> Abruf:
         except Exception as fehler:  # noqa: BLE001 -- eingeordnet oder zweiter Weg
             if einordnen(fehler):  # kein zweiter Weg: Instagram bremst, leitet um oder ist weg
                 raise eingeordnet(fehler)
-            print(f"yt-dlp fehlgeschlagen ({kennung}): {fehler}; versuche instaloader", file=sys.stderr)
+            warne(f"yt-dlp fehlgeschlagen: {fehler}; versuche instaloader")
             try:
                 return _abruf_instaloader(kennung, ziel, einst)
             except (Bremse, KeinNetz, LoginUmleitung, FremderHost):
@@ -318,7 +335,7 @@ def lade_medien(lader, kennung: str, knoten: list, ziel: Path, medien: list) -> 
             pruefe_medien_adresse(adresse)
     for nr, (ist_video, adresse) in enumerate(knoten, 1):
         if not adresse:
-            print(f"Medium {nr} fehlt ({kennung}): keine Adresse", file=sys.stderr)
+            warne(f"Medium {nr} fehlt ({kennung}): keine Adresse")
             continue
         datei = ziel / f"medium_{nr:02d}{'.mp4' if ist_video else '.bild'}"
         with nur_hosts(MEDIEN_HOSTS):
@@ -327,12 +344,12 @@ def lade_medien(lader, kennung: str, knoten: list, ziel: Path, medien: list) -> 
             except Exception as fehler:
                 if einordnen(fehler, medium=True):
                     raise
-                print(f"Medium {nr} fehlt ({kennung}): {fehler}", file=sys.stderr)
+                warne(f"Medium {nr} fehlt ({kennung}): {fehler}")
                 continue
         if not ist_video:
             endung = bild_endung(datei)
             if endung is None:
-                print(f"Medium {nr} fehlt ({kennung}): kein Bild (jpg, png, webp)", file=sys.stderr)
+                warne(f"Medium {nr} fehlt ({kennung}): kein Bild (jpg, png, webp)")
                 continue
             datei = datei.replace(datei.with_suffix(endung))
         medien.append(datei)
@@ -380,7 +397,7 @@ def video_lesbar(video: Path) -> bool:
     except ImportError:  # ein fehlendes Paket ist kein Fehler des Videos
         raise
     except Exception as fehler:  # noqa: BLE001 -- PyAV wirft je nach Schaden Verschiedenes
-        print(f"Video nicht lesbar: {video.name}: {fehler}", file=sys.stderr)
+        warne(f"Video nicht lesbar: {video.name}: {fehler}")
         return False
 
 
@@ -405,7 +422,7 @@ def dekodiere(datei: Path) -> bool:
             spur.codec_context.options = {"err_detect": "explode"}
             return any(True for _ in behaelter.decode(spur))
     except Exception as fehler:  # noqa: BLE001 -- PyAV wirft je nach Schaden Verschiedenes
-        print(f"Bild nicht lesbar: {datei.name}: {fehler}", file=sys.stderr)
+        warne(f"Bild nicht lesbar: {datei.name}: {fehler}")
         return False
 
 
@@ -419,21 +436,45 @@ def brauchbar(datei: Path) -> bool:
     return bild_lesbar(datei) if datei.suffix.lower() in BILD_ENDUNGEN else video_lesbar(datei)
 
 
+def letzte_bildzeit(video: Path) -> float:
+    """Zeit des letzten Bildes, gezaehlt wie ffmpegs -ss: ab Beginn der Datei.
+
+    Liest nur die Pakete der Bildspur, dekodiert nichts.
+    """
+    import av
+
+    with av.open(str(video)) as behaelter:
+        spur = behaelter.streams.video[0]
+        zeiten = [p.pts for p in behaelter.demux(spur) if p.pts is not None]
+        if not zeiten:
+            raise RuntimeError(f"Videobilder ohne Zeitangabe: {video.name}")
+        beginn = (behaelter.start_time or 0) / av.time_base
+        return max(0.0, float(max(zeiten) * spur.time_base) - beginn)
+
+
 def einzelbilder(video: Path, anzahl: int, einst: dict) -> list:
-    """`anzahl` gleichmaessig verteilte Bilder neben dem Video."""
+    """`anzahl` gleichmaessig verteilte Bilder neben dem Video, keines hinter dem letzten Bild."""
     ffmpeg = "ffmpeg"
     if einst.get("ffmpeg_ordner"):
         ffmpeg = str(Path(einst["ffmpeg_ordner"]) / "ffmpeg")
     dauer = video_dauer(video)
+    ende = letzte_bildzeit(video)
     bilder = []
     for nr in range(1, anzahl + 1):
         bild = video.with_name(f"{video.stem}_bild_{nr:02d}.jpg")
-        zeit = dauer * (nr - 0.5) / anzahl
-        subprocess.run(
-            [ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-ss", f"{zeit:.3f}",
-             "-i", str(video), "-frames:v", "1", str(bild)],
-            check=True, stdin=subprocess.DEVNULL, timeout=FFMPEG_ZEITGRENZE_S,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        # abrunden: aufgerundet laege die Zeit hinter dem letzten Bild
+        zeit = math.floor(min(dauer * (nr - 0.5) / anzahl, ende) * 1000) / 1000
+        try:
+            subprocess.run(
+                [ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-ss", f"{zeit:.3f}",
+                 "-i", str(video), "-frames:v", "1", str(bild)],
+                check=True, stdin=subprocess.DEVNULL, capture_output=True,
+                timeout=FFMPEG_ZEITGRENZE_S,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        except subprocess.CalledProcessError as fehler:
+            text = " ".join((fehler.stderr or b"").decode("utf-8", errors="replace").split())
+            warne(f"ffmpeg ({bild.name} bei {zeit:.3f} s): {text[-300:] or 'ohne Fehlertext'}")
+            raise
         if bild.is_file() and bild.stat().st_size:
             bilder.append(bild)
     return bilder
@@ -659,6 +700,7 @@ class Helfer:
         schreibe_atomar(self.lokal / "zustand.json", json.dumps(self.zustand, ensure_ascii=False, indent=1))
 
     def melde(self, text: str) -> None:
+        text = ohne_abfrage(text)
         if self.probe:  # --probe schreibt nichts
             print(text.encode("ascii", "replace").decode())
             return
@@ -722,11 +764,15 @@ class Helfer:
         reihe = sorted(gruppen.items(),
                        key=lambda g: self.zustand["beitraege"].get(g[0], {"versuche": 0})["versuche"])
         for kennung, (art, quellen) in reihe:
+            _gruende.clear()
             try:
                 weiter = self.beitrag(kennung, art, quellen, probe)
             except Exception as fehler:  # noqa: BLE001 -- ein Beitrag haelt die uebrigen nicht auf
                 self.melde(f"Beitrag uebersprungen {kennung}: {type(fehler).__name__}: {fehler}")
                 continue
+            finally:  # erst hier: ein Protokoll-Fehler darf Bremse und KeinNetz nicht verdraengen
+                for grund in _gruende:
+                    self.melde(f"Grund {kennung}: {grund}")
             if not weiter:
                 break
         self.raeume_links(dateien, probe)
@@ -816,7 +862,7 @@ class Helfer:
                 self.melde(f"Ablegen gescheitert {kennung}: {type(fehler).__name__}: {fehler}")
 
     def scheitere(self, art, kennung, datum, eintrag: dict, fehler: Exception) -> None:
-        eintrag["grund"] = f"{type(fehler).__name__}: {fehler}"
+        eintrag["grund"] = ohne_abfrage(f"{type(fehler).__name__}: {fehler}")
         self.melde(f"Fehlschlag {kennung}: {eintrag['grund']}")
         self.speichere()
         self.lege_ab(art, kennung, datum, eintrag["grund"])
@@ -913,7 +959,7 @@ class Helfer:
                     except Exception as grund:  # noqa: BLE001 -- lokaler Fehler wird Mangel
                         maengel.append(f"Mitschrift fehlt ({medium.name}): {type(grund).__name__}: {grund}")
 
-                grund = ", ".join(maengel)
+                grund = ohne_abfrage(", ".join(maengel))
                 ordner = self.lege_ab(art, kennung, datum, grund, abruf=abruf, dateien=neu, ton=ton,
                                       erwartet=erwartet)
                 eintrag["grund"] = grund

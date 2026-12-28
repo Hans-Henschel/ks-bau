@@ -925,6 +925,7 @@ def test_ffmpeg_zeitgrenze_ist_mangel(welt, monkeypatch):
 
     monkeypatch.setattr(ie, "einzelbilder", ECHT_EINZELBILDER)
     monkeypatch.setattr(ie, "video_dauer", lambda v: 10.0)
+    monkeypatch.setattr(ie, "letzte_bildzeit", lambda v: 9.9)
     monkeypatch.setattr(ie.subprocess, "run", haengt)
     welt.teile(REEL)
     welt.lauf()
@@ -1050,3 +1051,73 @@ def test_ohne_drive_kein_lauf_im_arbeitsordner(welt, tmp_path, monkeypatch, extr
     rechner[0] = "fremd"
     assert ie.main(aufruf) == 0
     assert welt.abrufe == [] and list(arbeitsordner.iterdir()) == [link]
+
+
+# ---------------------------------------------------------------- Code-Review
+
+
+@pytest.mark.parametrize("versatz", [0.0, 1.4])
+def test_einzelbilder_nie_hinter_dem_letzten_bild(tmp_path, monkeypatch, versatz):
+    """3 s mit 1 Bild/s; die Bildspur beginnt `versatz` Sekunden nach der Datei."""
+    takt, start = 0.001, 5.0
+    zeiten = [round((start + versatz + s) / takt) for s in (0, 2, 1)]  # Pakete nicht nach Zeit sortiert
+
+    class Behaelter:
+        start_time = int(start * 1_000_000)
+        duration = 3_000_000
+        streams = SimpleNamespace(video=[SimpleNamespace(duration=3000, time_base=takt)])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def demux(self, spur):
+            return [SimpleNamespace(pts=z) for z in (*zeiten, None)]  # None: Spuelpaket am Ende
+
+    gewaehlt = []
+
+    def ffmpeg(befehl, **k):
+        zeit = float(befehl[befehl.index("-ss") + 1])
+        if zeit > versatz + 2 + 1e-9:  # wie ffmpeg 8: hinter dem letzten Bild ein Fehler
+            raise ie.subprocess.CalledProcessError(1, befehl)
+        gewaehlt.append(zeit)
+        Path(befehl[-1]).write_bytes(b"frame")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=lambda _: Behaelter(), time_base=1_000_000))
+    monkeypatch.setattr(ie.subprocess, "run", ffmpeg)
+    assert len(ECHT_EINZELBILDER(tmp_path / "v.mp4", 10, {})) == 10
+    assert gewaehlt[0] == pytest.approx(0.15) and gewaehlt[-1] == pytest.approx(min(2.85, versatz + 2))
+
+
+def test_grund_eines_fehlenden_mediums_steht_im_protokoll(welt, monkeypatch):
+    netz = Netz(monkeypatch)
+    monkeypatch.setattr(ie, "abrufen", ECHT_ABRUFEN)
+    netz.antworten["a.fbcdn.net"] = netz.ok(JPG)
+
+    def hole(adresse):
+        if "b.fbcdn.net" in adresse:
+            raise OSError(f"403 Forbidden when accessing {adresse}")
+        return Netz.hole(adresse)
+
+    netz.hole = hole
+    falsches_instaloader(monkeypatch, netz, [
+        "https://a.fbcdn.net/x.jpg", "https://b.fbcdn.net/x.jpg?oh=geheim&oe=1", CDN + "v.mp4"])
+
+    def ffmpeg(befehl, **k):
+        fehlertext = b"v.mp4: moov atom not found\n" if k.get("capture_output") else None
+        raise ie.subprocess.CalledProcessError(1, befehl, stderr=fehlertext)
+
+    monkeypatch.setattr(ie, "einzelbilder", ECHT_EINZELBILDER)
+    monkeypatch.setattr(ie, "video_dauer", lambda v: 10.0)
+    monkeypatch.setattr(ie, "letzte_bildzeit", lambda v: 9.0, raising=False)
+    monkeypatch.setattr(ie.subprocess, "run", ffmpeg)
+    welt.teile(FOTO)
+    welt.lauf()
+    zeilen = (welt.lokal / "protokoll.log").read_text(encoding="utf-8").splitlines()
+    (grund,) = [z for z in zeilen if "Medium 2 fehlt" in z]
+    assert FOTO_KENNUNG in grund and "403 Forbidden" in grund and "geheim" not in "\n".join(zeilen)
+    assert any(FOTO_KENNUNG in z and "moov atom not found" in z for z in zeilen)
+    assert "geheim" not in welt.inhalt("unvollstaendig")
