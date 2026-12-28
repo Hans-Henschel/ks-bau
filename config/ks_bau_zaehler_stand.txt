@@ -3,6 +3,7 @@ C23	docs/referenz/REFERENZ_Wurzel-Vertrag.md	1
 C23	docs/tech/SCRIPTS.md	1
 C23	regeln/bei-regel-kern-und-memory-pflege/reference_ks_enforcement_surface_2026-09-11_claude-ext.md	2
 C23	scripts/hooks/deny_policy.json	1
+C23	scripts/sperren_verzeichnis.json	1
 C23	tests/fixtures/t5e6_doc_kopien/MEMO_Pruefer-Ausfaelle.md	1
 C23	tests/test_ks_bau_lauf_messung.py	3
 C23	tests/test_mainfolder.py	1
@@ -37,6 +38,7 @@ C3	scripts/bench/pruefreihe2/lokal_server_start.ps1	3
 C3	scripts/hooks/deny_policy.json	2
 C3	scripts/hooks/tests/test_generate_deny_policy.sh	1
 C3	scripts/ks_paths.py	2
+C3	scripts/sperren_verzeichnis.json	1
 C3	tests/fixtures/herzschlag_3119/orca_terminal_list.json	63
 C3	tests/fixtures/t5e6_doc_kopien/BAUPLAN_SYS-ENF-01_enforcement-haertung.md	6
 C3	tests/fixtures/t5e6_doc_kopien/BAUPLAN_SYS-LANGSTACK-01.md	5
