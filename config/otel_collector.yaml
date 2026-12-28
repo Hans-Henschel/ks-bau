@@ -237,6 +237,9 @@ processors:
       - key: langfuse.trace.metadata.bau_wechsel
         from_attribute: langsmith.metadata.bau_wechsel
         action: upsert
+      - key: langfuse.trace.metadata.bau_weiterzug
+        from_attribute: langsmith.metadata.bau_weiterzug
+        action: upsert
       # F7 (W-LANGFUSE-DOPPEL-1): BAUM-1 E4 leitet die Rolle aus `anlass` +
       # `pruef_art` ab; ohne diese Zeile fehlt `anlass` an der Langfuse-Huelle.
       - key: langfuse.trace.metadata.anlass
