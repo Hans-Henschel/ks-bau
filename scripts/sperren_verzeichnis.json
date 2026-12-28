@@ -1918,6 +1918,21 @@
       "haken": []
     },
     {
+      "werkzeug": "Vortest am Antrag `ks-vortest` (Einreih-Bedingung der Regel `default`, Notweg Label `ks-notweg`)",
+      "haelt_an_bei": "Zweck: Formfehler fallen am Antrag auf. Ausloeser: roter oder fehlender Vortest am Kopf haelt das Einreihen an. Ausfallverhalten: scheitert Einrichtung oder Werkzeug, ist der Lauf rot, nie gruen. Rueckweg: fuer `landen` `KS_VORTEST=aus`, dann setzt es das Label `ks-notweg` selbst (Regel `notweg`, sonst gleiche Bedingungen); bei `an` nimmt `landen` ein von Hand gesetztes Label wieder ab, von Hand wirkt es nur beim Einreihen von Hand (`@mergifyio queue`); dauerhaft die Landung zuruecknehmen",
+      "dateien": [
+        ".github/workflows/ks-vortest.yml",
+        ".mergify.yml",
+        "scripts/vortest_hook.py"
+      ],
+      "symbole": [
+        {"datei": "scripts/welle_merge.py", "symbol": "_queue_pflicht_checks()"}
+      ],
+      "deny": [],
+      "jobs": ["ks-vortest"],
+      "haken": []
+    },
+    {
       "werkzeug": "scripts/sperren_abgleich.py",
       "haelt_an_bei": "Verzeichnis und Durchsetzer weichen voneinander ab oder eine Eingabe ist unlesbar",
       "dateien": [
@@ -2073,7 +2088,11 @@
   "job_bedingungen": [
     {"regel": "default", "abschnitt": "merge_conditions", "job": "ks-gate", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
     {"regel": "default", "abschnitt": "merge_conditions", "job": "gitleaks", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
-    {"regel": "default", "abschnitt": "merge_conditions", "job": "ks-tests", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"}
+    {"regel": "default", "abschnitt": "merge_conditions", "job": "ks-tests", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
+    {"regel": "default", "abschnitt": "queue_conditions", "job": "ks-vortest", "art": "pflicht", "workflow": ".github/workflows/ks-vortest.yml"},
+    {"regel": "notweg", "abschnitt": "merge_conditions", "job": "ks-gate", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
+    {"regel": "notweg", "abschnitt": "merge_conditions", "job": "gitleaks", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
+    {"regel": "notweg", "abschnitt": "merge_conditions", "job": "ks-tests", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"}
   ],
   "opencode_deny": [
     {"werkzeug": "read", "muster": "*.env", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
@@ -2122,5 +2141,9 @@
       "starter": "scripts/hooks/selbstanklage_waechter.sh",
       "grund": "_melden() in scripts/hooks/selbstanklage_waechter.py:108 schreibt nur systemMessage und stderr, kein decision; main():222 gibt immer 0 zurück. scripts/hooks/selbstanklage_waechter.sh endet auch bei Fehlern mit exit 0."
     }
+  ],
+  "sperren_go": [
+    "Sperren-Go: 2026-12-28 sha:13fa2fe69b00 „es reicht völlig im chat. Also bist du verantworlich.“ https://github.com/Hans-Henschel/kalter-stern/issues/5809#issuecomment-8161606587",
+    "Sperren-Go: 2026-12-28 sha:8225867686f9 „es reicht völlig im chat. Also bist du verantworlich.“ https://github.com/Hans-Henschel/kalter-stern/issues/5809#issuecomment-8161606587"
   ]
 }
