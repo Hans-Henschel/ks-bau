@@ -4,8 +4,8 @@
 Bauplan SYS-FEHLER-STRUKTUR-01, archiviert (Ticket #1802, Etappe W2).
 Liest die Hook-Eingabe von stdin, prueft den Antworttext (last_assistant_message,
 Rueckfall: letzte Assistenten-Nachricht aus transcript_path) auf die Muster
-unten und blockiert hoechstens einmal je Antwort-Kette mit {"decision":"block",...}.
-Fail-open: jeder Fehler geht einzeilig nach stderr, stdout bleibt leer, Exit 0.
+unten und meldet hoechstens einmal je Antwort-Kette mit {"systemMessage":...}.
+W13-B2: Treffer und eigene Fehler als Hinweis-JSON und stderr-Zeile, immer Exit 0.
 Grenze (Plan "Risiken"): ein Erinnerer, kein Garant (anthropics/claude-code #107915).
 """
 
@@ -68,34 +68,30 @@ _ANFUEHRUNG = [
 ]
 # Verneinung (Audit Runde 1): "nicht mein Fehler", "kein Fehler von mir" sind keine
 # Selbstanklage und werden vor dem Muster entfernt; "lag bei mir nicht" per Lookahead.
-# Quelle: Audit-Einwand; Konsequenz: "nicht nur mein Fehler" bleibt Anklage (blockt).
+# Quelle: Audit-Einwand; Konsequenz: "nicht nur mein Fehler" bleibt Anklage (Hinweis).
 _VERNEINUNG = [
     re.compile(r"\b(?:nicht|nie|niemals)\s+(?:mein\s+fehler|meine\s+schuld)\b", re.IGNORECASE),
     # Quelle: Hans-Entscheid "schmale Fassung" 2026-11-13 (Audit Runde 3 + Freigabe). Konsequenz bewusst:
-    # "keinen einzigen / keineswegs ein / nicht unbedingt ein Fehler von mir" blocken (Fehlalarm hingenommen,
-    # ein Erinnerer mit hoechstens einem Block je Antwort erinnert lieber einmal zu oft); "nicht ein Fehler
-    # von mir, sondern gleich drei" gilt als Verneinung und blockt nicht.
+    # "keinen einzigen / keineswegs ein / nicht unbedingt ein Fehler von mir" melden (Fehlalarm hingenommen,
+    # ein Erinnerer mit hoechstens einem Hinweis je Antwort erinnert lieber einmal zu oft); "nicht ein Fehler
+    # von mir, sondern gleich drei" gilt als Verneinung und meldet nicht.
     re.compile(r"\bkein(?:e|en|er)?\s+\w*fehler\s+von\s+mir\b", re.IGNORECASE),
     re.compile(r"\b(?:nicht|nie|niemals)\s+(?:ein|einen|der)\s+\w*fehler\s+von\s+mir\b", re.IGNORECASE),
 ]
 
-# Quelle: Plan W2 "Begruendung des Blocks", wortgleich.
+# Quelle: Antwort-Disziplin; W13-B2 R5: Bildschirm-Hinweise fuer Hans, keine Modellbefehle.
 BEGRUENDUNG = (
-    "Selbstanklage erkannt. Statt dieser Aussage: (1) was passiert ist · (2) welche "
-    "Regel oder welches Werkzeug es zugelassen hat · (3) was sich ändert. Halte den "
-    "Fall am Ticket fest; steht dieselbe Bauart schon in der Akte, trage ihn mit "
-    "`python scripts/befunde.py add-belegfall …` ein. Wiederhole den Anklage-Satz "
-    "nicht. Trifft die Kritik sachlich nicht zu, widersprich belegt statt Dreisatz."
+    "Selbstanklage erkannt. Die Regel verlangt stattdessen den Dreisatz: was passiert ist · "
+    "welche Regel oder welches Werkzeug es zugelassen hat · was sich ändert."
 )
 
 NACHREDEN_BEGRUENDUNG = (
-    "Zustimmung oder Selbstkritik am Antwortanfang ohne Beleg. Erst prüfen: "
-    "Was spricht gegen Hans' Aussage? Nenne einen Beleg (Fundstelle, Messwert) oder "
-    "widersprich. Trägt die Zustimmung, genügt der Beleg in einem Satz statt der "
-    "Zustimmungsformel. Begann die Antwort mit einer Marke, beginne wieder mit ihr."
+    "Zustimmung oder Selbstkritik am Antwortanfang ohne Beleg erkannt. "
+    "Die Regel verlangt einen Beleg für die Zustimmung oder einen belegten Widerspruch."
 )
 
-# Quelle: Plan W2 "Prüfpunkt End-Turn-Pfade": eine Zeile (Zeit, Sitzung) je Block.
+# Quelle: Plan W2 "Prüfpunkt End-Turn-Pfade": eine Zeile (Zeit, Sitzung) je Treffer.
+# Log-Format und _log_block-Name bleiben fuer vorhandene Leser unveraendert.
 # Ablageort: Plan nennt nur "dasselbe Hook-Log", keinen Pfad; gewaehlt wie ruhig_marke.py
 # (%LOCALAPPDATA%/Temp/<ordner>), ausserhalb des Repos; Test-Naht KS_SELBSTANKLAGE_LOG.
 LOG_UNTERORDNER = os.path.join("Temp", "ks_selbstanklage")
@@ -105,6 +101,28 @@ LOG_DATEI = "waechter.log"
 def _hinweis(text):
     try:
         sys.stderr.write("selbstanklage_waechter: %s\n" % str(text).replace("\n", " "))
+    except Exception:
+        pass
+
+
+def _melden(text):
+    """Stop-Systemgrenze: kein decision/additionalContext, beide Ausgaben separat abgesichert."""
+    try:
+        sys.stdout.write(json.dumps({"systemMessage": text}, ensure_ascii=True) + "\n")
+        sys.stdout.flush()
+    except Exception:
+        pass
+    try:
+        sys.stderr.buffer.write((text.replace("\n", " ") + "\n").encode("utf-8"))
+        sys.stderr.buffer.flush()
+    except Exception:
+        pass
+
+
+def _ausfall(grund):
+    # Nur kontrollierte Gruende/Typnamen, keine Eingabe oder werfendes Exception.__str__.
+    try:
+        _melden("Selbstanklage-Wächter: Prüfung nicht gelaufen (%s)" % grund)
     except Exception:
         pass
 
@@ -198,7 +216,7 @@ def _log_block(session_id, art):
         with open(pfad, "a", encoding="utf-8") as datei:
             datei.write("%s block session=%s art=%s\n" % (zeit, session_id, art))
     except Exception as fehler:
-        _hinweis("Log nicht schreibbar: %s" % fehler)
+        _hinweis("Log nicht schreibbar: %s" % type(fehler).__name__)
 
 
 def main():
@@ -208,20 +226,22 @@ def main():
         if not isinstance(daten, dict):
             raise ValueError("Eingabe ist kein JSON-Objekt")
         if daten.get("stop_hook_active") is True:
-            return 0  # kein zweiter Block (Plan W2, Schleifenschutz)
+            return 0  # kein zweiter Hinweis (Plan W2, Schleifenschutz)
         text = daten.get("last_assistant_message")
         if not isinstance(text, str) or not text.strip():
             pfad = daten.get("transcript_path")
             if not isinstance(pfad, str) or not pfad:
-                _hinweis("kein last_assistant_message und kein transcript_path")
+                _ausfall("kein Text und kein Transkript")
                 return 0
             text = _text_aus_transkript(pfad)
+            if not text.strip():
+                _ausfall("kein Antworttext im Transkript")
+                return 0
         art = None
         if text:
             if trifft(text):
                 art = "selbstanklage"
-            # Der Stop-Hook --bericht sendet den ersten Text schon; eine
-            # Neufassung bei FERTIG/BLOCKER/ENTSCHEIDUNG ginge doppelt hinaus.
+            # Bericht-Texte und stille Laeufe bleiben wie bisher von Nachreden ausgenommen.
             elif (os.environ.get("KS_SELBSTLAUF_STILL") != "1"
                   and not re.match(r"^[\s*_#>–—·-]*(?:FERTIG|BLOCKER|ENTSCHEIDUNG)\b", text)
                   and nachreden(text)):
@@ -229,10 +249,9 @@ def main():
         if art:
             _log_block(daten.get("session_id"), art)
             grund = BEGRUENDUNG if art == "selbstanklage" else NACHREDEN_BEGRUENDUNG
-            sys.stdout.write(json.dumps({"decision": "block", "reason": grund}))
-            sys.stdout.flush()
+            _melden(grund)
     except Exception as fehler:
-        _hinweis(fehler)
+        _ausfall(type(fehler).__name__)
     return 0
 
 
