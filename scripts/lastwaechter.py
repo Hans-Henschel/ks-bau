@@ -56,6 +56,36 @@ PLATTE_ZIEL = 867
 PLATTE_STUFEN = (300, 150)
 PLATTE_ERHOLUNG = 100
 GB = 10**9
+_NT = os.name == "nt"
+_WIN_GROESSE = None
+
+
+def belegter_platz(pfad, info=None):
+    """Belegter Platz einer Datei in Bytes (B10-E2/E3, #5401).
+
+    Windows: `GetCompressedFileSizeW`, Fehler ueber `GetLastError`; sonst
+    `st_blocks * 512`. `info` erspart den zweiten stat-Aufruf auf POSIX.
+    """
+    global _WIN_GROESSE
+    if _NT:
+        if _WIN_GROESSE is None:
+            import ctypes
+            from ctypes import wintypes
+            api = ctypes.WinDLL("kernel32", use_last_error=True).GetCompressedFileSizeW
+            api.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+            api.restype = wintypes.DWORD
+            _WIN_GROESSE = (ctypes, wintypes.DWORD, api)
+        ctypes, dword, api = _WIN_GROESSE
+        hoch = dword()
+        ctypes.set_last_error(0)
+        niedrig = api(os.fspath(pfad), ctypes.byref(hoch))
+        fehler = ctypes.get_last_error()
+        if niedrig == 0xFFFFFFFF and fehler:
+            raise ctypes.WinError(fehler)
+        return (hoch.value << 32) + niedrig
+    if info is None:
+        info = os.stat(pfad)
+    return info.st_blocks * 512
 
 
 def platz_lesen():
@@ -97,8 +127,13 @@ def _messverzeichnis_lesbar(pfad, ergebnis):
 
 
 def _ordner_bytes(pfad, ergebnis):
-    """Ohne Links/Junctions; Fehler lassen Teilbytes und vorgemerkte Nachbarn stehen."""
-    gesamt, offen = 0, [pfad]
+    """Belegter Platz ohne Links/Junctions; Hardlinks je Messordner einmal.
+
+    Fehler lassen Teilbytes und vorgemerkte Nachbarn stehen. DirEntry.stat()
+    liefert unter Windows st_nlink/st_ino als 0; deshalb os.stat fuer die
+    Datei-Kennung, nur bei st_nlink > 1 gemerkt.
+    """
+    gesamt, offen, gesehen = 0, [pfad], set()
     while offen:
         for e in _lesbare_eintraege(offen.pop(), ergebnis):
             try:
@@ -107,7 +142,13 @@ def _ordner_bytes(pfad, ergebnis):
                 if e.is_dir(follow_symlinks=False):
                     offen.append(e.path)
                 elif e.is_file(follow_symlinks=False):
-                    gesamt += e.stat(follow_symlinks=False).st_size
+                    info = os.stat(e.path, follow_symlinks=False)
+                    if info.st_nlink > 1:
+                        kennung = (info.st_dev, info.st_ino)
+                        if kennung in gesehen:
+                            continue
+                        gesehen.add(kennung)
+                    gesamt += belegter_platz(e.path, info)
             except OSError as exc:
                 ergebnis.lesefehler(exc)
     return gesamt
@@ -157,7 +198,7 @@ def platte_nachtrag(groessen):
             "unter Bau_System.fremd (andere Verbraucher nicht erfasst).")
     if isinstance(groessen, MessordnerGroessen) and groessen.unlesbar:
         kopf += f" unvollständig, {groessen.unlesbar} Stellen nicht lesbar."
-    return kopf + "\n" + ("\n".join(f"{ort}: {byte / GB:.1f} GB" for ort, byte in groessen)
+    return kopf + "\n" + ("\n".join(f"{ort}: {byte / GB:.1f} GB belegt" for ort, byte in groessen)
                            if groessen else "Keine Messordner gefunden.")
 
 
