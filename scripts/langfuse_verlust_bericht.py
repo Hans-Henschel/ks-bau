@@ -516,9 +516,11 @@ def als_huelle(b: dict) -> dict:
 def huellen_lesen(von: datetime, bis: datetime) -> tuple:
     roh, abgeschnitten = beobachtungen(spuren_backend.HUELLE_NAME,
                                        von - timedelta(seconds=HUELLEN_VORLAUF_S), bis)
-    if not roh:
-        raise QuelleFehler("Quelle leer: Langfuse lieferte fehlerfrei 0 Huellen (%s) im Fenster" % spuren_backend.HUELLE_NAME)
-    return [als_huelle(b) for b in roh], abgeschnitten
+    # Nachtraegliche Verbrauchs-Pakete belegen keine laufende Aufzeichnung.
+    huellen = [h for b in roh if (h := als_huelle(b))["anlass"] != "sitzung"]
+    if not huellen:
+        raise QuelleFehler("Quelle leer: Langfuse lieferte fehlerfrei 0 Lauf-Huellen (%s; ohne Sitzungs-Nachtraege) im Fenster" % spuren_backend.HUELLE_NAME)
+    return huellen, abgeschnitten
 
 
 def urteile_haengen(huellen: list) -> str | None:
@@ -601,9 +603,6 @@ def klassifiziere(mitschriften: list, huellen: list, zaehler: dict, fenster_ende
     nach_kennung: dict = defaultdict(list)
     nach_welle: dict = defaultdict(list)
     for h in huellen:
-        # Nachtraegliche Verbrauchs-Pakete belegen keine laufende Aufzeichnung.
-        if h["anlass"] == "sitzung":
-            continue
         if h["pruefung_id"]:
             nach_kennung[h["pruefung_id"]].append(h)
         nach_welle[h["welle"]].append(h)
@@ -939,11 +938,9 @@ def ram_obergrenze(von: datetime, bis: datetime) -> str:
 
 
 def sets_je_stunde(huellen: list, von: datetime, bis: datetime) -> dict:
-    """Aktive Sets je Startstunde (UTC), ohne nachtraegliche Sitzungs-Pakete."""
+    """Aktive Sets je Startstunde (UTC); Lauf-Huellen aus huellen_lesen()."""
     je: dict = defaultdict(set)
     for h in huellen:
-        if h["anlass"] == "sitzung":
-            continue
         if h["start"] and von <= h["start"] <= bis and h["set_id"]:
             je[h["start"].strftime("%Y-%m-%dT%H:00Z")].add(h["set_id"])
     return {k: len(v) for k, v in sorted(je.items())}

@@ -310,7 +310,7 @@ def schreiben(nr, ticket_ordner, *, projects=None):
         if pakete and (not ca._collector_sicherstellen() or
                 not otel_collector.schritt_aktiv("transform/sitzungs_usage")):
             _warn("Sammel-Dienst nicht erreichbar oder Einstellung nicht aktuell/feststellbar; "
-                  "NICHTS geschrieben. Neustart: python scripts/otel_collector.py stop; "
+                  "Kein Verbrauch gesendet. Neustart: python scripts/otel_collector.py stop; "
                   "python scripts/otel_collector.py start")
             return buch
         for g in pakete:
