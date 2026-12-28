@@ -162,7 +162,8 @@ def test_yaml_gueltig_und_nur_traces_pipeline():
             "attributes/gen_ai", "attributes/ks", "transform/ks_resource",
             "transform/huelle", "transform/baum", "transform/waise",
             "attributes/langfuse_ks", "transform/opencode_kosten",
-            "transform/pi_cache", "transform/opencode_cache", "transform/cache_input",
+            "transform/pi_cache", "transform/opencode_cache",
+            "transform/sitzungs_usage", "transform/cache_input",
             "resource_detection/rechner", "batch"],
     }
     for name in STRECKEN:
