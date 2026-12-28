@@ -6,6 +6,7 @@ Bestandskonsumenten des Skript-/Memo-Namens: leer (rg vor Anlage).
 """
 import csv
 import hashlib
+import sys
 
 import pytest
 
@@ -105,3 +106,95 @@ def test_reine_weiterleitung_mit_volltext_zaehlt_am_ticket():
     out, doppelt = z.entdoppeln([weiter, original])
     assert out == [original]
     assert doppelt == {"1839": 1}
+
+
+def test_vorgabe_extern_kommt_aus_der_orts_liste(tmp_path, monkeypatch):
+    """#5430 W-D: der Mess-Ort kommt aus der Orts-Liste, kein fest verdrahteter Pfad.
+
+    Faengt einen wieder eingetragenen festen Pfad (`EXTERN`/Vorgabe) und einen Leser, der den
+    Ordner ungefragt anlegt. Faehrt main() in-process bis zur Hash-Pruefung und prueft dort den
+    gefragten Ort. V1-Abweichung: main() nimmt kein argv; der Test setzt sys.argv per monkeypatch.
+    """
+    from scripts import orte
+    mess = tmp_path / "Bau_System.messung"
+    mess.mkdir()
+    (mess / "Mess_LEITUNG-NEU" / "vorher").mkdir(parents=True)
+    gerufen = []
+
+    def zweck(zweck_name, **kwargs):
+        gerufen.append((zweck_name, kwargs))
+        return str(mess)
+
+    class Halt(Exception):
+        pass
+
+    gesehen = {}
+
+    def hashes(manifest, extern):
+        gesehen["extern"] = extern
+        raise Halt
+
+    monkeypatch.setattr(orte, "zweck_ordner", zweck)
+    monkeypatch.setattr(z, "pruefe_hashes", hashes)
+    monkeypatch.setattr(sys, "argv", ["zaehlweg_leitung.py", "--eingang", str(tmp_path),
+                                       "--ausgang", str(tmp_path)])
+    with pytest.raises(Halt):
+        z.main()
+    assert gesehen["extern"] == mess / "Mess_LEITUNG-NEU" / "vorher"
+    assert gerufen == [("mess", {"anlegen": False})]
+    assert sorted(p.name for p in (mess / "Mess_LEITUNG-NEU").iterdir()) == ["vorher"]  # der Leser legt nichts an
+    assert not hasattr(z, "EXTERN")
+
+
+def test_ohne_mess_ort_meldet_main_fehler_mit_exit_2(tmp_path, monkeypatch, capsys):
+    """#5430 W-D: fehlt der Mess-Ort, gibt es keinen stillen Ersatz; Exit 2 und eine FEHLER-Zeile.
+
+    Faehrt main() in-process; V1-Abweichung: sys.argv per monkeypatch, weil main() kein argv nimmt.
+    """
+    from scripts import orte
+
+    def fehlt(zweck, **kwargs):
+        raise orte.OrteFehler("Zweck %s: liegt auf keinem vorhandenen Laufwerk" % zweck)
+
+    def nie(*args):
+        raise AssertionError("Hash-Pruefung darf ohne Mess-Ort nicht laufen")
+
+    monkeypatch.setattr(orte, "zweck_ordner", fehlt)
+    monkeypatch.setattr(z, "pruefe_hashes", nie)
+    monkeypatch.setattr(sys, "argv", ["zaehlweg_leitung.py", "--eingang", str(tmp_path),
+                                       "--ausgang", str(tmp_path)])
+    with pytest.raises(SystemExit) as aus:
+        z.main()
+    assert aus.value.code == 2
+    fehler = capsys.readouterr().err
+    assert fehler.startswith("FEHLER:")
+    assert "mess" in fehler
+
+
+def test_fehlender_mess_unterordner_meldet_fehler_mit_exit_2(tmp_path, monkeypatch, capsys):
+    """#5430: fehlt `<mess>/Mess_LEITUNG-NEU/vorher`, gibt es FEHLER mit Pfad und Exit 2.
+
+    Faengt einen fehlenden Vorgabe-Unterordner bei vorhandenem Laufwerk (heute FileNotFoundError
+    aus pruefe_hashes, Exit 1); faengt nicht fehlende einzelne Dateien darin. V1-Abweichung:
+    sys.argv per monkeypatch, weil main() kein argv nimmt.
+    """
+    from scripts import orte
+    mess = tmp_path / "Bau_System.messung"
+    mess.mkdir()
+
+    def zweck(zweck_name, **kwargs):
+        return str(mess)
+
+    def nie(*args):
+        raise AssertionError("Hash-Pruefung darf ohne Mess-Unterordner nicht laufen")
+
+    monkeypatch.setattr(orte, "zweck_ordner", zweck)
+    monkeypatch.setattr(z, "pruefe_hashes", nie)
+    monkeypatch.setattr(sys, "argv", ["zaehlweg_leitung.py", "--eingang", str(tmp_path),
+                                       "--ausgang", str(tmp_path)])
+    with pytest.raises(SystemExit) as aus:
+        z.main()
+    assert aus.value.code == 2
+    fehler = capsys.readouterr().err
+    assert fehler.startswith("FEHLER:")
+    assert str(mess / "Mess_LEITUNG-NEU" / "vorher") in fehler
