@@ -164,11 +164,21 @@ class _FernNaht:
         assert args == ("merge-base", "HEAD", "origin/main")
         return SimpleNamespace(stdout="a" * 40)
 
+    # Vor der Fern-Anlage liest die Planer-Zuordnung jetzt das frische Issue.
+    def gh(self, *args):
+        if (len(args) == 5 and args[:2] == ("issue", "view")
+                and isinstance(args[2], str) and args[2].isdigit()
+                and args[3:] == ("--json", "body,parent,labels,state")):
+            return json.dumps({"body": "", "parent": None, "labels": [], "state": "OPEN"})
+        raise AssertionError(f"unerwarteter GitHub-Aufruf: {args}")
+
     def repo_id(self, pfad=None, **kwargs):
         assert not kwargs.get("anlegen")
         return "repo-test"
 
-    def orca(self, *args):
+    def orca(self, *args, zeit=None):
+        if zeit is not None:
+            assert args[:2] == ("worktree", "list") and zeit == ot.MARKEN_FREMD_ZEIT_S
         if args[:2] == ("terminal", "create"):
             self.befehle.append(args[args.index("--command") + 1])
             raise _Ende()
@@ -209,11 +219,11 @@ def test_fern_weg_mit_alt_reicht_den_schalter_an_den_fern_rechner(monkeypatch):
 class _FernNahtTerminalFehler(_FernNaht):
     """Wie `_FernNaht`, aber die Terminal-Anlage scheitert laut (Abbruch): `fern_beenden` druckt dann den Ersatz-Befehl."""
 
-    def orca(self, *args):
+    def orca(self, *args, zeit=None):
         if args[:2] == ("terminal", "create"):
             self.befehle.append(args[args.index("--command") + 1])
             raise ot.Abbruch("Terminal-Anlage gescheitert")
-        return super().orca(*args)
+        return super().orca(*args, zeit=zeit)
 
 
 def test_fern_ersatz_befehle_tragen_den_schalter(monkeypatch):
