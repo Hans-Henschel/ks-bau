@@ -2550,7 +2550,10 @@ def test_auf_ohne_start_starter_ticket_meldeweg_kommentar(auf_welt, monkeypatch)
     assert [c for c in w.log if c[0] == "starter-ticket"] == [("starter-ticket", "872")]
 
 
-def test_3202_laufende_worker_sitzung_behaelt_auftrag(auf_welt, capsys):
+@pytest.mark.parametrize("mit_rolle", [True, False])
+def test_3202_laufende_worker_sitzung_behaelt_auftrag(auf_welt, capsys, mit_rolle):
+    from scripts import ticket_sitzung
+
     w = auf_welt
     assert ot.main(["auf", "2700"], naht=w) == 0
     datei = w.basis_dir / "2700" / "Auftrag.md"
@@ -2561,9 +2564,18 @@ def test_3202_laufende_worker_sitzung_behaelt_auftrag(auf_welt, capsys):
     vorher = datei.read_bytes()
     capsys.readouterr()
     w.laufende = [{"orcaSessionId": "kind-1", "state": "working"}]
-    argumente = ["--starter", "orca_session_id:anderer-mini", "--ohne-start", "--rolle", "planer"]
+    argumente = ["--starter", "orca_session_id:anderer-mini", "--ohne-start"]
+    if mit_rolle:
+        argumente += ["--rolle", "planer"]
     assert ot.main(["auf", "2700", *argumente], naht=w) == 1
-    assert datei.read_bytes() == vorher
+    # #5593: Nur ausdrueckliches --rolle darf den Rollenblock aendern, nie Starter oder Meldeweg.
+    if mit_rolle:
+        alt = ticket_sitzung._rolle_block("ticket", "2700").replace("\n", os.linesep).encode("utf-8")
+        neu = ticket_sitzung._rolle_block("planer", "2700").replace("\n", os.linesep).encode("utf-8")
+        assert vorher.count(alt) == 1
+        assert datei.read_bytes() == vorher.replace(alt, neu, 1)
+    else:
+        assert datei.read_bytes() == vorher
     assert len(orca_calls(w, "agent", "launch")) == 1
     capture = capsys.readouterr()
     assert "ist erreichbar (working)" in capture.out + capture.err
