@@ -47,6 +47,10 @@ class TransportFehler(ValueError):
     """Selbst erzeugte, inhaltsfreie Diagnose; darf im Wortlaut hinaus."""
 
 
+class ErgebnisRefBelegt(TransportFehler):
+    """Dauerhafter Ref-Konflikt; Kopie behalten, Modell nicht neu starten."""
+
+
 class PaketFehler(TransportFehler):
     """Unbrauchbare Eingabe; ein anderer Worker kann sie nicht reparieren."""
 
@@ -535,9 +539,9 @@ def ausfuehren(angaben, *, pause=time.sleep):
         # mkdtemp reserviert atomar einen kurzen eindeutigen Namen (w- + 8).
         kopie = Path(tempfile.mkdtemp(prefix='w-', dir=kopie))
         eigene_kopie = kopie
-        git(kopie.parent, 'clone', '-q', '--shared', '--no-checkout', a['worker_klon'], str(kopie))
+        git(kopie.parent, 'clone', '-q', '--shared', '--no-checkout',
+            '--origin', 'ks-worker', a['worker_klon'], str(kopie))
         git(kopie, 'config', '--local', 'core.longpaths', 'true')
-        git(kopie, 'remote', 'set-url', 'origin', a['server'])
         eingabe = holen(kopie, a['server'], a['eingabe_ref'])
         paketphase = True
         try:
@@ -545,6 +549,13 @@ def ausfuehren(angaben, *, pause=time.sleep):
         except TransportFehler as exc:
             raise PaketFehler('Auftrag im Paket unlesbar') from exc
         paket = json.loads(roh)
+        git(kopie, 'remote', 'add', 'origin', paket['origin'])
+        if paket['origin_main'] is not None:
+            try:
+                git(kopie, 'cat-file', '-e', paket['origin_main'] + '^{commit}')
+            except TransportFehler:
+                holen(kopie, a['server'], a['main_ref'])
+            git(kopie, 'update-ref', 'refs/remotes/origin/main', paket['origin_main'])
         if paket['arbeits_rel'] != '.':
             sicherer_pfad(kopie, paket['arbeits_rel'])
         git(kopie, '-c', 'core.autocrlf=false', 'checkout', '-q', '--detach', eingabe)
@@ -679,7 +690,7 @@ def ausfuehren(angaben, *, pause=time.sleep):
             # Volle Platte/kaputtes Statusmedium: auch das Fehlerlog darf keinen
             # zweiten Modellstart ausloesen. Vertreter erkennt beendet-ohne-Ref.
             pass
-        if (begonnen or dauerhaft) and not geschoben:
+        if (begonnen or dauerhaft) and not geschoben and not isinstance(exc, ErgebnisRefBelegt):
             try:
                 ergebnis = {'exit_code': 1, 'stdout': '', 'stderr': grund,
                             'grund': grund, 'funde': [], 'dateien': {}, 'karte': karte,
@@ -725,11 +736,21 @@ def _ergebnis_schieben(a, kopie, eingabe, ergebnis, status, alloc, pause, dateie
     ref = 'refs/ks-auftrag/' + a['auftrag'] + '/' + alloc
     while True:
         try:
-            git(kopie, 'push', '-q', a['server'], sha + ':' + ref)
             belegt = textgit(kopie, 'ls-remote', a['server'], ref).split()
-            if not belegt or belegt[0] != sha:
+            if belegt and belegt[0] != sha:
+                raise ErgebnisRefBelegt('ergebnis_ref_belegt: ' + ref)
+            # Leere Erwartung schuetzt auch vor einem Rennen nach ls-remote.
+            if not belegt:
+                git(kopie, 'push', '-q', '--force-with-lease=' + ref + ':',
+                    a['server'], sha + ':' + ref)
+            belegt = textgit(kopie, 'ls-remote', a['server'], ref).split()
+            if belegt and belegt[0] != sha:
+                raise ErgebnisRefBelegt('ergebnis_ref_belegt: ' + ref)
+            if not belegt:
                 raise OSError('Ergebnis-Ref nicht nachgewiesen')
             break
+        except ErgebnisRefBelegt:
+            raise
         except (OSError, TransportFehler):
             try:
                 _status(status, zustand='schiebt', grund='Schieben wird wiederholt',

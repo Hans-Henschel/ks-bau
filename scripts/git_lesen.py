@@ -51,7 +51,8 @@ def mit_index_kopie(ordner):
             index = Path(ordner) / index
         fd, temp = tempfile.mkstemp(prefix="ks_git_index_")
         os.close(fd)
-        shutil.copyfile(index, temp)
+        # Git erkennt racy Statdaten am Zeitstempel des echten Index.
+        shutil.copy2(index, temp)
         env = lese_umgebung()
         env["GIT_INDEX_FILE"] = temp
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
