@@ -11458,8 +11458,7 @@ def abschluss_hinweis(naht, nr):
         geschlossen = lesen(nummer)
         if geschlossen["state"] != "CLOSED":
             return None
-        _, eltern, kinder = struktur(geschlossen)
-        vollstaendig(nummer, kinder)
+        _, eltern, _ = struktur(geschlossen)
         kette = {nummer}
         initiative = None
         while eltern is not None:
@@ -11468,7 +11467,6 @@ def abschluss_hinweis(naht, nr):
             kette.add(eltern)
             vorfahr = lesen(eltern)
             planer, oben, kinder = struktur(vorfahr)
-            vollstaendig(eltern, kinder)
             if planer:
                 break
             if oben is None:
@@ -11476,19 +11474,24 @@ def abschluss_hinweis(naht, nr):
             if oben in kette:
                 raise ValueError(f"Kreis in GitHub-Eltern bei #{oben}")
             oberer = lesen(oben)
-            oberer_planer, _, obere_kinder = struktur(oberer)
-            vollstaendig(oben, obere_kinder)
-            if oberer_planer and kinder["nodes"]:
+            oberer_planer, _, _ = struktur(oberer)
+            if oberer_planer and kinder["totalCount"] > 0:
                 initiative = eltern
                 break
             eltern = oben
         if initiative is None or cache[initiative]["state"] == "CLOSED":
             return None
 
-        # Iterator-Stack: erst das naechste Kind validieren/lesen, nicht vorab
-        # alle Geschwister. Ein belegtes offenes Ticket beendet jede weitere Lesung.
+        def kinder_zuerst_offen(kinder):
+            # Listenzustand steuert nur die Reihenfolge; frisch gelesen wird unten.
+            # Ungueltige Verweise bleiben fuer die laute Pruefung durch verweis().
+            return iter(sorted(kinder["nodes"], key=lambda node: not (
+                isinstance(node, dict) and "state" in node and node["state"] == "OPEN")))
+
+        # Vollstaendigkeit zaehlt nur im Teilbaum und erst ohne offenen Beleg.
+        # Pro Kinderliste OPEN vor CLOSED; ein offenes Ticket beendet die Lesung.
         besucht = {initiative}
-        stapel = [(initiative, iter(cache[initiative]["subIssues"]["nodes"]))]
+        stapel = [(initiative, kinder_zuerst_offen(cache[initiative]["subIssues"]))]
         while stapel:
             parent, iterator = stapel[-1]
             try:
@@ -11507,7 +11510,7 @@ def abschluss_hinweis(naht, nr):
             _, oben, kinder = struktur(daten)
             if oben != parent:
                 raise ValueError(f"Unter-Ticket #{kind}: widerspruechliche Eltern (erwartet #{parent})")
-            stapel.append((kind, iter(kinder["nodes"])))
+            stapel.append((kind, kinder_zuerst_offen(kinder)))
         if nummer not in besucht:
             raise ValueError(f"Geschlossenes Ticket #{nummer} fehlt im Teilbaum von #{initiative}")
         return f"Alles unter #{initiative} ist zu: Ziel prüfen, dann Hans das Schließen anbieten."

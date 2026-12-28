@@ -14532,3 +14532,74 @@ def test_5445_6_nur_planer_nur_einzel_ende(abschluss_5445, capsys, fall):
     assert rc == 0 and a.gelesen == []
     aus = capsys.readouterr()
     assert "Alles unter" not in aus.out and "Abschluss-Hinweis" not in aus.err
+
+
+# Runde 3: notwendigkeit muss. Dateien: dieses Testmodul, orca_ticket.py,
+# 11c_8_orca_ticket.md. Abhaengig: main/abschluss_hinweis, Fake-GitHub-Grenze;
+# Aenderungen an SCRIPTS.md, Beispiele, Ende-Wirkungen, lage und Hooks: leer.
+@pytest.mark.parametrize("fall", ["planer", "geschlossenes-ticket-ausserhalb",
+                                 "vorfahr-ausserhalb", "initiative-offenes-kind",
+                                 "initiative-alles-zu", "initiative-nur-totalCount"])
+def test_5445_7_gekuerzte_liste_nur_wo_sie_zaehlt(abschluss_5445, capsys, fall):
+    # RED: unnoetiges vollstaendig() an Planer/Kette sperrt Hinweis bzw. warnt
+    # trotz belegtem offenen Kind. Naechster: test_5445_4_unvollstaendige_lesung_laut;
+    # dieser verlangt nur eine Warnung bei wirklich unvollstaendigem Teilbaum.
+    a = abschluss_5445()
+    if fall == "planer":
+        a.daten[100]["subIssues"]["totalCount"] = 101
+    elif fall == "geschlossenes-ticket-ausserhalb":
+        a.daten[2118]["parent"] = a.verweis(100)
+        a.daten[2118]["subIssues"]["totalCount"] = 101
+    elif fall == "vorfahr-ausserhalb":
+        a.daten[100]["labels"] = []
+        a.daten[100]["subIssues"]["totalCount"] = 101
+    else:
+        a.daten[200]["subIssues"]["totalCount"] = 101
+        if fall == "initiative-offenes-kind":
+            a.daten[200]["subIssues"]["nodes"].append(a.verweis(300))
+            a.daten[300] = a.ticket(300, 200)
+        elif fall == "initiative-nur-totalCount":
+            a.daten[200]["subIssues"]["nodes"] = []
+    assert run(a.w, "--hans-wort", "schliessen") == 0
+    aus = capsys.readouterr()
+    hinweis = "Alles unter #200 ist zu: Ziel prüfen, dann Hans das Schließen anbieten."
+    assert aus.out.splitlines().count(hinweis) == (1 if fall == "planer" else 0)
+    warnungen = [z for z in aus.err.splitlines()
+                 if z.startswith("WARNUNG: Abschluss-Hinweis nicht möglich: ")]
+    if fall in ("initiative-alles-zu", "initiative-nur-totalCount"):
+        assert len(warnungen) == 1 and "subIssues unvollstaendig" in warnungen[0]
+    else:
+        assert warnungen == []
+    assert a.w.state == "CLOSED"
+    assert len(a.gelesen) == len(set(a.gelesen))
+    if fall == "initiative-offenes-kind":
+        assert a.gelesen == [2118, 200, 100, 300]
+
+
+@pytest.mark.parametrize("tiefe", ["initiative", "zwischenknoten"])
+@pytest.mark.parametrize("frisch", ["OPEN", "CLOSED", "offener-enkel"])
+def test_5445_8_offenes_kind_zuerst(abschluss_5445, capsys, tiefe, frisch):
+    # RED: geschlossen gelistetes Geschwister wird vor OPEN gelistetem gelesen.
+    # Naechster: test_5445_3_kein_hinweis prueft offene Reste, nicht Reihenfolge
+    # oder einen inzwischen geschlossenen OPEN-Listeneintrag.
+    a = abschluss_5445()
+    parent = 200 if tiefe == "initiative" else 250
+    if parent == 250:
+        a.daten[200] = a.ticket(200, 100, [250])
+        a.daten[250] = a.ticket(250, 200, state="CLOSED")
+        a.daten[2118]["parent"] = a.verweis(250, "CLOSED")
+    a.daten[parent]["subIssues"] = {
+        "nodes": [a.verweis(2118, "CLOSED"), a.verweis(300, "CLOSED"), a.verweis(400)],
+        "totalCount": 3}
+    a.daten[300] = a.ticket(300, parent, state="CLOSED")
+    a.daten[400] = a.ticket(400, parent, [500] if frisch == "offener-enkel" else [],
+                          state="OPEN" if frisch == "OPEN" else "CLOSED")
+    a.daten[500] = a.ticket(500, 400)
+    assert run(a.w, "--hans-wort", "schliessen") == 0
+    aus = capsys.readouterr()
+    erwartet = [2118, 200, 100] if parent == 200 else [2118, 250, 200, 100]
+    erwartet += [400] + ([300] if frisch == "CLOSED" else [500] if frisch == "offener-enkel" else [])
+    assert a.gelesen == erwartet
+    hinweis = "Alles unter #200 ist zu: Ziel prüfen, dann Hans das Schließen anbieten."
+    assert aus.out.splitlines().count(hinweis) == (1 if frisch == "CLOSED" else 0)
+    assert "Abschluss-Hinweis" not in aus.err and a.w.state == "CLOSED"
