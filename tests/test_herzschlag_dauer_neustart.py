@@ -77,7 +77,7 @@ def naht(monkeypatch, klon):
 
 
 @pytest.mark.parametrize("fall", ["geaendert", "gleich", "unlesbar", "unlesbar_ab_start",
-                                  "ohne_umgebung", "umgebung_veraltet"])
+                                  "unlesbar_dauerhaft", "ohne_umgebung", "umgebung_veraltet"])
 def test_ende_erst_nach_vollem_takt(monkeypatch, ablage, fall):
     klon = {"stand": "alt"}
     im_takt = None
@@ -91,16 +91,22 @@ def test_ende_erst_nach_vollem_takt(monkeypatch, ablage, fall):
         monkeypatch.delenv(hd.STAND_ENV)
         klon["stand"] = None
         im_takt = lambda k: k.update(stand="neu")
+    elif fall == "unlesbar_dauerhaft":
+        monkeypatch.delenv(hd.STAND_ENV)
+        klon["stand"] = None
     elif fall == "umgebung_veraltet":
         klon["stand"] = "neu"  # Nachzug fiel zwischen Stand-Lesen und Kindstart.
     naht(monkeypatch, klon)
 
     verlauf, geendet = laufen(klon, im_takt=im_takt)
 
-    if fall in ("geaendert", "ohne_umgebung", "umgebung_veraltet"):
+    if fall in ("geaendert", "ohne_umgebung", "umgebung_veraltet", "unlesbar_ab_start"):
         assert geendet and verlauf == ["takt_anfang", "takt_ende"]
         [zeile] = ereignisse(ablage, "dauer_code_neu")
-        assert (zeile["grund"], zeile["alt"], zeile["neu"]) == ("neuer Stand, starte neu", "alt", "neu")
+        # Ausgangsstand unbekannt: einmal ueber die Startprobe neu starten.
+        alt = None if fall == "unlesbar_ab_start" else "alt"
+        assert (zeile["alt"], zeile["neu"]) == (alt, "neu")
+        assert zeile["grund"].endswith("starte neu")
     else:
         assert not geendet and verlauf.count("takt_ende") == 3
         assert not ereignisse(ablage, "dauer_code_neu")
@@ -186,6 +192,59 @@ def test_unklare_probe_wird_spaeter_wiederholt(monkeypatch, ablage, fehler):
     assert unklar["stand"] == "neu" and type(fehler).__name__ in unklar["grund"]
     assert not ereignisse(ablage, "dauer_code_kaputt")
     assert len(ereignisse(ablage, "dauer_code_neu")) == 1
+
+
+def test_kaputt_gemerkter_stand_wird_spaeter_erneut_geprobt(monkeypatch, ablage):
+    """Faengt: ein einmaliger Fehlschlag der Probe verwirft einen heilen Stand fuer immer."""
+    monkeypatch.setenv(hd.STAND_ENV, "alt")
+    klon = {"stand": "neu"}
+    naht(monkeypatch, klon)
+    u = Uhr()
+    proben, takte = [], []
+
+    def probe():
+        proben.append(u.sekunden)
+        return "MemoryError" if len(proben) < 3 else ""
+
+    def takt():
+        takte.append(u.sekunden)
+        if len(takte) > 40:
+            pytest.fail("Stand wurde nie uebernommen")
+
+    monkeypatch.setattr(hd, "_startprobe", probe)
+    hd.lauf_takte(SimpleNamespace(letzter_kommentar_id=None, takt=takt), uhr=u.uhr, schlaf=u.schlaf)
+
+    assert proben == [0, 300, 600]
+    assert [z["stand"] for z in ereignisse(ablage, "dauer_code_kaputt")] == ["neu"]
+    assert len(ereignisse(ablage, "dauer_code_neu")) == 1
+
+
+@pytest.mark.parametrize("ereignis,probe,geendet_soll", [
+    ("dauer_code_kaputt", lambda: "SyntaxError", False),
+    ("dauer_probe_unklar", None, False),
+    ("dauer_code_neu", lambda: "", True),
+    ("dauer_stand_unlesbar", lambda: "", False),
+])
+def test_schreibfehler_der_zeile_beendet_den_lauf_nicht(monkeypatch, capsys, ereignis, probe, geendet_soll):
+    """Faengt: volle Platte beim Melden beendet den alten Lauf, `schleife` startet den kaputten Stand."""
+    monkeypatch.setenv(hd.STAND_ENV, "alt")
+    klon = {"stand": None if ereignis == "dauer_stand_unlesbar" else "neu"}
+    naht(monkeypatch, klon)
+
+    def unklar():
+        raise hd.hz.HerzschlagFehler("Zeitablauf")
+
+    def kein_platz(name, **felder):
+        raise OSError("Platte voll")
+
+    monkeypatch.setattr(hd, "_startprobe", probe or unklar)
+    monkeypatch.setattr(hd, "_protokoll", kein_platz)
+    verlauf, geendet = laufen(klon)
+
+    assert geendet is geendet_soll
+    assert verlauf.count("takt_ende") == (1 if geendet_soll else 3)
+    fehler = capsys.readouterr().err
+    assert ereignis in fehler and "Platte voll" in fehler
 
 
 def test_nachzug_waehrend_der_probe_entscheidet_erst_der_naechste_takt(monkeypatch, ablage):

@@ -30,9 +30,10 @@ SPERRE_S = 20
 # 10 s, `AUFRAEUM_SEKUNDEN` in herzschlag (BAUCH). Folge: Aufraeumen wartet nicht beliebig.
 AUFRAEUM_S = 10
 # Werte aus `nachziehen_kind()` in worker_automationen: unter 1000 B/s ueber 20 s bricht
-# git selbst ab; kein Passwort-Dialog. Gilt geerbt auch fuer den zweiten Abruf.
+# git selbst ab; kein Passwort-Dialog, auch nicht vom Git Credential Manager (GCM_INTERACTIVE
+# wie in orca_ticket). Gilt geerbt auch fuer den zweiten Abruf.
 GIT_UMGEBUNG = {"GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "20",
-                "GIT_TERMINAL_PROMPT": "0"}
+                "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
 # CREATE_NO_WINDOW (Microsoft "Process Creation Flags"): sonst blitzt je Takt ein Fenster.
 OHNE_FENSTER = 0x08000000 if os.name == "nt" else 0
 GIT = ["git"]  # Test-Naht fuer die Programmgrenze.
@@ -98,7 +99,10 @@ def _git(klon, argumente, sekunden=None):
 
 
 def nachziehen(klon):
-    """Erst eigener begrenzter Abruf, dann `_hauptordner_nachziehen()`. Immer 0."""
+    """Erst eigener begrenzter Abruf, dann `_hauptordner_nachziehen()`. Immer 0.
+
+    Die Sperre haelt nur das Vorspulen: Ein haengender Abruf blockiert keine Landung.
+    """
     _protokoll("nachzug_start")
     try:
         os.environ.update(GIT_UMGEBUNG)
@@ -107,9 +111,10 @@ def nachziehen(klon):
             sys.path.insert(0, skripte)
         from welle_merge import MainTxnLock, _hauptordner_nachziehen
 
+        _git(klon, ["fetch", "origin", "main"], ABRUF_S)
         with MainTxnLock(klon, timeout=SPERRE_S):
+            # alt/neu unter der Sperre: die Zeile nennt nur, was dieser Lauf bewegt hat.
             alt = _git(klon, ["rev-parse", "HEAD"])
-            _git(klon, ["fetch", "origin", "main"], ABRUF_S)
             erfolg, grund = _hauptordner_nachziehen(klon)
             neu = _git(klon, ["rev-parse", "HEAD"])
         if not erfolg:

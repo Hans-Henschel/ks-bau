@@ -26,7 +26,8 @@ sie von Hand geändert, liegt die alte Sicherung unter `aufgabe_vorher_<Zeitstem
 keine gibt oder eine ausgeschaltete noch auf die alte Kopie zeigt. Sonst dient sie `--zurueck`. Auch eine
 Aufgabe, die schon auf den Klon zeigt, wird gesichert, wenn weder Sicherung noch Vermerk da ist.
 
-**Vorprüfung** (ändert nichts): Klon auf `main` und sauber, `KS_SYSTEM_ORT` **dauerhaft** (Benutzer- oder
+**Vorprüfung** (ändert nichts): Ordner ist der `ks-bau`-Klon (Endung `ks-bau/_haupt`, `origin` endet auf
+`ks-bau`), auf `main` und sauber, `KS_SYSTEM_ORT` **dauerhaft** (Benutzer- oder
 Maschinen-Umgebung) und gleich dem Wert der Konsole, Orca erreichbar (`terminal list`; Orca vorher öffnen),
 Argumente für den neuen Runner lesbar, GitHub-Zugriff, Sperre, keine
 virtuelle Python-Umgebung (weder Konsole noch Aufgabe). `--zurueck` prüft vorab, dass Interpreter und Skripte
@@ -35,12 +36,18 @@ geprüft.
 
 **Sperre:** Auf einem Rechner mit Aufgabe wird sie nie geändert; ist sie gesetzt, bricht der Befehl ab.
 Freigegeben wird nur bei der Ersteinrichtung (keine Aufgabe, oder nach `--zurueck` eine ausgeschaltete mit
-Vermerk), gesperrt nur bei deren Rückweg. Bei erneuter Ersteinrichtung rückt der Startpunkt auf jetzt minus
+Vermerk), gesperrt nur bei deren Rückweg. Nach bestätigter Ersteinrichtung ist der Vermerk als
+`eingerichtet` gekennzeichnet; eine später ausgeschaltete Aufgabe wird nicht selbst freigegeben. `--zurueck`
+erlaubt die erneute Ersteinrichtung. Bei erneuter Ersteinrichtung rückt der Startpunkt auf jetzt minus
 120 s vor, nie zurück.
 
 **Abbruch (auch Strg+C):** Vor dem Beenden der Prozesse kommt der Stand von vorher zurück (eine
 ausgeschaltete Aufgabe bleibt aus). Danach wird die geschriebene Aufgabe eingeschaltet, damit wieder ein
-Herzschlag startet; die Meldung nennt welche. Nach dem Beenden ist ein nicht schließbares Terminal nur eine
+Herzschlag startet; die Meldung nennt welche. Dasselbe gilt, sobald die neue Aufgabe eingeschaltet wurde:
+nach ihrem Start wird nie auf den alten Stand zurückgeschrieben. Auch ein zweites Strg+C zeigt die Handbefehle.
+Scheitert beim Bestätigen eine Prozessabfrage, wird bis zur Grenze erneut gefragt; sind Prozesse nicht lesbar,
+nennt die Schlusszeile ihre Zahl. Orca wird ohne alte Aufgabe wie im Herzschlag gefunden (`KS_ORCA_BIN`, PATH,
+Standard-Installation) und absolut eingetragen. Nach dem Beenden ist ein nicht schließbares Terminal nur eine
 Warnung.
 
 **Fehlende Schreibrechte:** kein Prozess wird beendet; in einer PowerShell als Administrator wiederholen.

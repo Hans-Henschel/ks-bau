@@ -8,6 +8,7 @@ import datetime
 import json
 import ntpath
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -62,6 +63,7 @@ class Welt:
         self.fehlt = set()
         self.venv = set()
         self.venv_konsole = False
+        self.herkunft = "https://example.invalid/erfunden/ks-bau.git"
         self.beim_start = self.normaler_start
 
     # Uhr
@@ -152,6 +154,8 @@ class Welt:
 
     # Vorpruefung
     def git(self, klon, *argumente):
+        if argumente[0] == "remote":
+            return 0, self.herkunft
         return 0, "main" if argumente[0] == "symbolic-ref" else ""
 
     def gh(self):
@@ -165,6 +169,9 @@ class Welt:
 
     def im_pfad(self, name):
         return name not in self.fehlt
+
+    def orca_weg(self):
+        return [ntpath.join(self.env["LOCALAPPDATA"], "Programs", "orca", "resources", "bin", "orca.exe")]
 
     def in_venv(self):
         return self.venv_konsole
@@ -183,7 +190,7 @@ class Welt:
 def klon(tmp_path):
     # KS_ABLAGE_ORDNER zeigt durch tests/conftest.py schon auf einen Wegwerf-Ordner.
     Path(ablage_zustand.ordner()).mkdir(parents=True, exist_ok=True)
-    return tmp_path / "klon"
+    return tmp_path / "ks-bau" / "_haupt"
 
 
 def alter_rechner(klon):
@@ -951,3 +958,103 @@ def test_virtuelle_umgebung_stoppt_in_der_vorpruefung(klon, capsys, wo):
         welt.venv = {ntpath.join(ordner if wo == "neben" else ntpath.dirname(ordner), "pyvenv.cfg")}
     assert lauf(welt) == 1
     assert "virtuelle" in capsys.readouterr().out and welt.ereignisse == []
+
+
+@pytest.mark.parametrize("fehler", [um.UmstellFehler("Prozessliste unvollstaendig"),
+                                    subprocess.TimeoutExpired("powershell", 60)])
+@pytest.mark.parametrize("dauernd", [False, True])
+def test_gescheiterte_prozessabfrage_beim_bestaetigen(klon, capsys, fehler, dauernd):
+    welt = alter_rechner(klon)
+    echt = welt.prozesse
+    rest = [None] if not dauernd else []
+
+    def prozesse():
+        if "run" in welt.ereignisse and (dauernd or rest):
+            if rest:
+                rest.pop()
+            raise fehler
+        return echt()
+
+    welt.prozesse = prozesse
+    assert lauf(welt) == (3 if dauernd else 0)
+    aus = capsys.readouterr().out
+    assert "ABBRUCH" not in aus
+    if dauernd:
+        assert "Noch nicht bestaetigt" in aus and str(fehler) in aus
+
+
+def test_nach_dem_start_bleibt_die_neue_aufgabe(klon, capsys):
+    welt = alter_rechner(klon)
+    welt.proz = []  # nichts zu beenden
+    welt.beim_start = lambda: welt.protokoll("anmelden_fehler", grund="Orca weg")
+    assert lauf(welt) == 1
+    assert "Aktiv ist jetzt die neue Aufgabe" in capsys.readouterr().out
+    assert aktiv(welt) and ordner_der(welt) == str(klon)
+
+
+def test_eingerichteter_rechner_ist_keine_ersteinrichtung_mehr(klon, capsys):
+    welt = Welt(klon)
+    assert lauf(welt) == 0
+    aendere_aufgabe(welt, aktiv=False)
+    assert dauer.sperre_setzen(True)
+    capsys.readouterr()
+    assert lauf(welt) == 1
+    assert "nicht selbst frei" in capsys.readouterr().out and dauer.ist_gesperrt()
+    assert lauf(welt, "--zurueck") == 0
+    assert lauf(welt) == 0 and dauer.ist_gesperrt() is False
+
+
+@pytest.mark.parametrize("wann", ["vor_dem_beenden", "nach_dem_beenden"])
+def test_zweites_strg_c_zeigt_die_handbefehle(klon, capsys, wann):
+    welt = alter_rechner(klon)
+    echt = welt.schtasks
+
+    def schtasks(*a):
+        if a[-1] == "/enable":  # zweites Strg+C mitten im Aufraeumen
+            raise KeyboardInterrupt
+        return echt(*a)
+
+    welt.schtasks = schtasks
+    if wann == "vor_dem_beenden":
+        welt.aufgabe_laeuft = lambda: True
+        unterbrich(welt, lambda: True)
+    else:
+        echt_beenden = welt.beenden
+
+        def beenden(pid, start):
+            echt_beenden(pid, start)
+            raise KeyboardInterrupt
+
+        welt.beenden = beenden
+    assert lauf(welt) == 1
+    aus = capsys.readouterr().out
+    assert "Raeume auf" in aus and "ACHTUNG" in aus
+    assert "schtasks /change /tn %s /enable" % um.AUFGABE in aus
+
+
+@pytest.mark.parametrize("was", ["ordner", "herkunft"])
+def test_nur_der_ks_bau_klon_wird_ziel(klon, capsys, was):
+    welt = alter_rechner(klon)
+    if was == "ordner":
+        welt.klon = klon.parents[1] / "Bau_System"
+    else:
+        welt.herkunft = "https://example.invalid/erfunden/anderes.git"
+    assert lauf(welt) == 1
+    assert "nicht der ks-bau-Klon" in capsys.readouterr().out and welt.ereignisse == []
+
+
+def test_orca_pfad_der_ersteinrichtung_kommt_aus_der_aufloesung(klon):
+    welt = Welt(klon)
+    welt.orca_weg = lambda: [r"X:\erfunden\werkzeuge\orca.exe"]
+    assert lauf(welt) == 0
+    assert '--orca-bin "X:\\erfunden\\werkzeuge\\orca.exe"' in um._aktionen(um._baum(welt.xml))[1][1]
+
+
+def test_unlesbare_prozesse_stehen_in_der_schlussmeldung(klon, capsys):
+    welt = alter_rechner(klon)
+    echt = welt.prozesse
+    welt.prozesse = lambda: (echt()[0], [4711])
+    for argv in ((), ("--zurueck",)):
+        assert lauf(welt, *argv) == 0
+        ende = capsys.readouterr().out.strip().splitlines()[-1]
+        assert "1 Python-Prozess(e) nicht lesbar" in ende and "keiner aus der alten" not in ende
