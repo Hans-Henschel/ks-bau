@@ -290,7 +290,7 @@ C5	tests/test_brief_preflight_r17.py	1
 C5	tests/test_build_core_worktree_waechter.py	1
 C5	tests/test_cli_adapter_core_worktree_waechter.py	1
 C5	tests/test_cockpit_detail_w14.py	4
-C5	tests/test_cockpit_quellen.py	6
+C5	tests/test_cockpit_quellen.py	7
 C5	tests/test_cockpit_quellen_schluessel.py	3
 C5	tests/test_cockpit_uebersetzer.py	3
 C5	tests/test_cockpit_umstellen.py	1
