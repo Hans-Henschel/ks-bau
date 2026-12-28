@@ -571,7 +571,11 @@ def _kartenlisten():
     if not familien:
         raise _kartentabellen.ModellkarteError(
             f"{_kartentabellen._REFERENZ_PFAD}: Abgeleitete Familienliste ist leer; Karte reparieren")
-    return familien, tuple(sorted(claude))
+    gemessen = _kartentabellen.gemessene_claude_namen(zeilen, tabelle_b)
+    freigegeben = frozenset(s["model"] for s in tabelle_b
+                           if s["cli"] == "claude" and s["model"] not in CLAUDE_ALIASE
+                           and _kartentabellen.freigaben(basis[s["basismodell"]]["freigabe"]))
+    return familien, tuple(sorted(claude)), gemessen, freigegeben
 
 
 # Kein Karten-I/O beim Import. Lesbare Karte einmal je Prozess (bis cache_leeren),
@@ -590,8 +594,6 @@ def _kartenbestand():
 def __getattr__(name):
     if name == "FAMILIEN_ALLOWLIST":
         return _kartenbestand()[0]
-    if name == "_CLAUDE_KARTENNAMEN":
-        return _kartenbestand()[1]
     raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
@@ -1170,23 +1172,45 @@ def katalog(pfad=None, melder=None):
         return None
 
 
-def claude_katalog_modelle(pfad=None, melder=None):
+def claude_katalog_modelle(pfad=None, melder=None, *,
+                          katalog_daten=_KATALOG_NICHT_GELADEN):
     """Unabhaengiges Anthropic-Inventar, nicht die Auswahl aus der Karte.
 
     None heisst nicht pruefbar (laut), [] ist kein gueltiges Inventar.
     """
     melder = melder or (lambda text: sys.stderr.write(text + "\n"))
-    daten = katalog(pfad, melder)
+    daten = (katalog(pfad, melder)
+             if katalog_daten is _KATALOG_NICHT_GELADEN else katalog_daten)
     if daten is None:
         melder("KATALOG-AUSFALL: Claude nicht pruefbar; Katalog fehlt.")
         return None
     abschnitt = daten.get("anthropic")
     modelle = abschnitt.get("models") if isinstance(abschnitt, dict) else None
-    if not isinstance(modelle, dict) or not modelle:
-        melder("KATALOG-AUSFALL: Claude nicht pruefbar; anthropic.models fehlt, "
-               "ist leer oder kein Objekt.")
+    if not isinstance(abschnitt, dict):
+        grund = "Anthropic-Abschnitt fehlt" if abschnitt is None else "Anthropic-Abschnitt ist kein Objekt"
+    elif not isinstance(modelle, dict):
+        grund = "anthropic.models fehlt oder ist kein Objekt"
+    else:
+        grund = "anthropic.models ist leer" if not modelle else ""
+    if grund:
+        melder("KATALOG-AUSFALL: Claude nicht pruefbar; %s." % grund)
         return None
     return sorted(modelle)
+
+
+def _melde_claude_kartenluecken(namen, inventar, melder):
+    """Karten-Namen bleiben waehlbar; unbelegtes Fehlen wird gebuendelt laut."""
+    if inventar is None:
+        return ""  # Ausfall ist schon gemeldet, kein behaupteter Tippfehler.
+    fehlend = sorted(set(namen) - set(inventar) - _kartenbestand()[2] - set(CLAUDE_ALIASE))
+    if not fehlend:
+        return ""
+    meldung = ("[model_registry] HINWEIS: Claude-Kartenname(n) im lesbaren Katalog "
+               "nicht gefuehrt und ohne Messbeleg in Tabelle D: %s. "
+               "Tippfehler oder weggefallen; bleiben durch die Modellkarte waehlbar."
+               % ", ".join(fehlend))
+    melder(meldung)
+    return meldung
 
 
 def claude_modelle(
@@ -1357,9 +1381,10 @@ def pruefe_modellname(cli, model, runner=None, katalog_pfad=None, melder=None):
         return False, meldung
     liste = _namen_fuer_cli(cli, runner=runner, katalog_pfad=katalog_pfad, melder=melder)
     if cli == "claude":
+        melden = melder or (lambda text: sys.stderr.write(text + "\n"))
+        inventar = claude_katalog_modelle(katalog_pfad, melden)
         if model in liste:
-            return True, ""
-        inventar = claude_katalog_modelle(katalog_pfad, melder)
+            return True, _melde_claude_kartenluecken([model], inventar, melden)
         if inventar is None:
             meldung = ("Claude-Katalog nicht lesbar — Name %r wird NICHT geprueft; "
                        "nicht in der Modellkarte %s eingetragen."
@@ -1432,6 +1457,10 @@ def alle_kandidaten(runner=None, katalog_pfad=None, melder=None):
             modelle for cli, modelle in namen.items() if cli != "claude"):
         melder("REGISTRY-AUSFALL: weder Zugangsliste noch Katalog antwortet; keine Kandidaten.")
         return []
+    if "claude" in namen:
+        inventar = claude_katalog_modelle(melder=melder, katalog_daten=katalog_daten) if katalog_daten is not None else None
+        _melde_claude_kartenluecken(
+            set(namen["claude"]) & _kartenbestand()[3], inventar, melder)
     gesperrt_gefunden = []
     cli_ausgeschlossen = []
     allowlist_verworfen = []
