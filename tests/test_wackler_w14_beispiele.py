@@ -36,6 +36,7 @@ sys.path.insert(0, str(_REPO / "scripts"))
 sys.path.insert(0, str(_REPO / "tests"))
 
 import test_graph_stopp as graph
+from _warten import warte_bis
 
 # Fixtures der Bestandsdatei unter gleichem Namen bereitstellen (Fixture `dummy` braucht `module`).
 dummy = graph.dummy
@@ -103,7 +104,7 @@ def _popen_einsatz(modus, text="ressourcen-bsp3a", neuvergabe=False):
         z += (f"    p = _popen([sys.executable, '-c', {_SCHLAF!r}, str(Path(sys.argv[1]))], "
               "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, "
               "creationflags=subprocess.CREATE_NO_WINDOW)\n"
-              "    (Path(sys.argv[1]) / 'kindpid.txt').write_text(str(p.pid), encoding='utf-8')\n"
+              "    (Path(sys.argv[1]) / 'kindpid.txt').write_text(str(p.pid) + '\\n', encoding='utf-8')\n"
               "    _kind['pid'] = p.pid\n")
         z += "    return _Ohne(p)\n" if modus == "schlaf_ohne_handle" else "    return p\n"
     z += "subprocess.Popen = _kaputt\n"
@@ -200,7 +201,7 @@ class _Auswertung:
 
 
 def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vor_ende=None,
-                  nach_start=None):
+                  nach_start=None, kind_gestartet=False):
     """Spielt `text` als `_DUMMY` ein und ruft den echten b6-Test auf; die Kappe wird erst nach
     dem Start auf `_KAPPE_S` verkuerzt. `nach_start` laeuft, sobald die Fixture alle Handles haelt.
 
@@ -210,6 +211,9 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
     ihrem Beginn kein Schlafen mehr und davor nur im Takt `_TAKT_S`."""
     monkeypatch.setattr(graph, "_DUMMY", text)
     original_starten = dummy.starten
+    # Vorhandener Test-Deckel (60 s), nicht die kurze Diagnose-Frist: unter Last
+    # muss der vorausgesetzte Kindstart VOR Beginn dieser Frist fertig sein.
+    start_deckel_s = graph._TEST_KAPPE_S
 
     def starten(*args, **kwargs):
         ergebnis = original_starten(*args, **kwargs)
@@ -238,6 +242,18 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
 
     def messen(funktion, diagnose=None):
         warte_aufrufe.append(funktion)
+        if kind_gestartet and len(warte_aufrufe) == 2:
+            def kind_bereit():
+                try:
+                    text = (dummy.tmp / "kindpid.txt").read_text(encoding="utf-8")
+                except FileNotFoundError:
+                    return False
+                # Abschlusszeichen verhindert, dass eine teilweise geschriebene
+                # Nummer als vollstaendige PID gilt (Lauf 52338595047).
+                return text.endswith("\n") and text[:-1].isdigit()
+
+            warte_bis(kind_bereit, deckel_s=start_deckel_s,
+                      meldung="Kindstart: vollstaendige kindpid.txt fehlt")
         if diagnose is not None:
             echt = diagnose
 
@@ -452,7 +468,7 @@ def test_beispiel_4_kindzustand_fuenf_faelle(dummy, monkeypatch, record_property
     gehaltenen Griff, nie 'lebt' ohne Identitaet) und ein als Erzeuger ausgegebenes Kind (W14-A4)."""
     attrappe = _Auswertung(dummy.pk, dummy.tmp, monkeypatch, modus)
     lauf = _b6_scheitern(dummy, monkeypatch, record_property, _dummy_text(einsatz=_popen_einsatz(popen)),
-                         auswertung=attrappe)
+                         auswertung=attrappe, kind_gestartet=True)
     kind = _kind_pid(dummy.tmp)
     zusatz = _zusatz(lauf, dummy.tmp)  # Absicherung: Datei-Zeile behaelt den bisherigen Wortlaut
     assert not (dummy.tmp / "3.json").exists()
@@ -487,7 +503,7 @@ def test_beispiel_4_neuvergabe_startzeit_aus_eigenem_handle(dummy, monkeypatch, 
 
     lauf = _b6_scheitern(dummy, monkeypatch, record_property,
                          _dummy_text(einsatz=_popen_einsatz("schlaf", neuvergabe=True)),
-                         auswertung=attrappe, vor_ende=echte_startzeit)
+                         auswertung=attrappe, vor_ende=echte_startzeit, kind_gestartet=True)
     spur = "\n".join(_spur(dummy.tmp))
     assert str(lauf.extra) in spur, "Spur-Startzeit stammt nicht aus dem Handle des eigenen Objekts"
     zusatz = _zusatz(lauf, dummy.tmp)
@@ -548,7 +564,7 @@ def test_beispiel_6_kind_nummer_nicht_abfragbar(dummy, monkeypatch, record_prope
     einmal geschlossen, kein Absturz (W14-A6)."""
     attrappe = _Auswertung(dummy.pk, dummy.tmp, monkeypatch, "abfragefehler")
     lauf = _b6_scheitern(dummy, monkeypatch, record_property, _dummy_text(einsatz=_popen_einsatz("schlaf")),
-                         auswertung=attrappe)
+                         auswertung=attrappe, kind_gestartet=True)
     zusatz = _zusatz(lauf, dummy.tmp)
     assert "Diagnose nicht lesbar" not in lauf.text, "die Auswertung selbst ist abgestuerzt"
     assert "OSError" in zusatz and "abfrage-bsp6" in zusatz, zusatz

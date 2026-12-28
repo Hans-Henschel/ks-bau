@@ -774,6 +774,10 @@ def test_default_probes_has_no_import_or_identity_whitelist(tmp_path):
 
 
 def test_failure_diagnostics_and_headline(tmp_path, capsys, monkeypatch):
+    # Neutraler Mini-Baum: Auto-Plugins fragen platform.uname() ab; bei WMI-
+    # Ausfall startet das unter Windows cmd /c ver (Lauf 52342514014).
+    # Die Umgebung wird von run_probes an alle Mess-Kindprozesse weitergegeben.
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     real_run = m.run_probes
     monkeypatch.setattr(m, "run_probes", lambda *a: real_run(*a, execute=bounded_execute))
     repo = tmp_path / "repo"
