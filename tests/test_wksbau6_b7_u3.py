@@ -1510,6 +1510,8 @@ def test_auf_geruhtes_ks_bau_ticket_mit_vorhandenem_code_ordner_stellt_den_papie
     Gefangener Fehler: bei vorhandenem Code-Ordner wurde die Papier-Seite uebersprungen und frisch ab `origin/main` angelegt."""
     w = _FakeAufRuhe(tmp_path, monkeypatch)
     monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    w.target = w.basis_dir / "2700"
+    w.target.mkdir(parents=True, exist_ok=True)
     w.ziele = [(w.target, w.zweig)]                                           # der Code-Ordner steht schon
     assert ot.main(["auf", "2700"], naht=w) == 0
     assert [a[:2] for a in w.papier_add] == [(w.zweig, "origin/" + w.zweig)]
@@ -2126,6 +2128,9 @@ _WACHE_ANFANG = '[ -x "${KS_PY:-}" ]'
 
 def _workflow():
     import yaml
+    # Der Mess-Workflow gehoert nur zum Haus ks-bau.
+    if not _WORKFLOW.is_file() and not (_ROOT / "ks-bau-haus-eigen.txt").is_file():
+        pytest.skip("bewusst: Mess-Workflow ist Haus-eigen und liegt nur in ks-bau (Plan W-KSBAU-6 B7.5)")
     return yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
 
 
