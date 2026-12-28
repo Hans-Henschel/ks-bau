@@ -1249,6 +1249,7 @@ TEILBAUM_2_2_A = (
 RESTZEILEN_2_2_A = {"C24": {"scripts/laufwerke.py": 1}}
 
 
+@pytest.mark.bestand
 def test_zaehler_teilbaum_2_2_a_nur_bekannte_restzeile():
     """Faengt: Rueckfall eines festen Orts oder Papier-Pfads in eine der 25 Dateien."""
     wurzel = m._SKRIPT_ORDNER.parent
@@ -1297,6 +1298,7 @@ TEILBAUM_2_2_B1 = (
 RESTZEILEN_2_2_B1 = {"C5": {"scripts/papier_pfade.py": 1}}
 
 
+@pytest.mark.bestand
 def test_zaehler_teilbaum_2_2_b1_ohne_rote_treffer():
     """Faengt: Rueckfall eines festen Orts oder Papier-Pfads in eine der 15 Dateien (ausser der ausgewiesenen Restzeile)."""
     wurzel = m._SKRIPT_ORDNER.parent
@@ -1339,6 +1341,7 @@ TEILBAUM_2_2_B2 = (
 RESTZEILEN_2_2_B2 = {"SH": {"scripts/schlank_messung.py": 1}}
 
 
+@pytest.mark.bestand
 def test_zaehler_teilbaum_2_2_b2_ohne_rote_treffer():
     """Faengt: Rueckfall eines festen Orts oder Papier-Pfads in eine der 14 Dateien (ausser der ausgewiesenen Restzeile)."""
     wurzel = m._SKRIPT_ORDNER.parent
@@ -1390,6 +1393,7 @@ RESTZEILEN_2_2_C = {
 }
 
 
+@pytest.mark.bestand
 def test_zaehler_teilbaum_2_2_c_nur_ausgewiesene_restzeilen():
     """Faengt: verbliebenes oder neues Ort-/Papier-Literal in einer der 44 Dateien."""
     wurzel = m._SKRIPT_ORDNER.parent
@@ -1432,6 +1436,7 @@ TEILBAUM_2_2_H = tuple("scripts/hooks/" + name for name in (
 RESTZEILEN_2_2_H = {"C3": {"scripts/hooks/tests/test_generate_deny_policy.sh": 1}}
 
 
+@pytest.mark.bestand
 def test_zaehler_teilbaum_2_2_h_nur_ausgewiesene_restzeile():
     """Faengt: verbliebenes oder neues Ort-/Papier-Literal in einer der 11 Hook-Dateien."""
     wurzel = m._SKRIPT_ORDNER.parent
@@ -1487,6 +1492,7 @@ TEILBAUM_2_3_B = tuple("tests/" + name for name in (
 RESTZEILEN_2_3_B = {"C3": {"tests/opencode_alltag.test.mjs": 7}}
 
 
+@pytest.mark.bestand
 def test_zaehler_teilbaum_2_3_b_nur_ausgewiesene_restzeilen():
     """Faengt: verbliebenes oder neues Ort-/Papier-Literal in einer der 66 Testdateien."""
     wurzel = m._SKRIPT_ORDNER.parent
@@ -1766,6 +1772,7 @@ RESTZEILEN_2_4_KR = {
 }
 
 
+@pytest.mark.bestand
 def test_zaehler_teilbaum_2_4_kr_nur_ausgewiesene_restzeilen():
     """Faengt: verbliebenes oder neues Werkstatt-Literal (C3/C23/C24) in Kern, Agent-Specs und `regeln/` (2.4-K, R1..R4)."""
     wurzel = m._SKRIPT_ORDNER.parent

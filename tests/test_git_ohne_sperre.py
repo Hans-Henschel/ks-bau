@@ -113,14 +113,34 @@ def _kommando(tokens):
 def scan(source, filename):
     """Return unprotected literal sites, including runner argument sequences."""
     tree = ast.parse(source)
-    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-    functions = {n.name: n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    # Breitenlauf wie ast.walk, aber die Kindkanten nur einmal fuer Knoten und Eltern lesen.
+    nodes = [tree]
+    parents = {}
+    for node in nodes:
+        for child in ast.iter_child_nodes(node):
+            nodes.append(child)
+            parents[child] = node
+    # #5578: nach dem Parsen nur Dateien ohne moegliche Literal-Fundstelle auslassen;
+    # die benannten Helfer werden auch ohne status/diff weiter auf ihre Umgebung geprueft.
+    if filename not in HELPERS and not any(
+            isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in {"status", "diff"}
+            for n in nodes):
+        return []
+    functions = {n.name: n for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    contexts = {}
+
+    def context_of(function):
+        # ast.get_source_segment zerlegt die ganze Datei; pro Funktion nur einmal.
+        if function not in contexts:
+            contexts[function] = ast.get_source_segment(source, functions[function])
+        return contexts[function]
+
     errors = []
     for helper in HELPERS.get(filename, ()):
-        body = ast.get_source_segment(source, functions[helper])
+        body = context_of(helper)
         if "git_lesen.lese_umgebung" not in body and "GIT_OPTIONAL_LOCKS" not in body:
             errors.append(f"{filename}:{helper}: missing read environment")
-    for node in ast.walk(tree):
+    for node in nodes:
         tokens = []
         if isinstance(node, (ast.List, ast.Tuple)):
             tokens = _strings(node.elts)
@@ -157,7 +177,7 @@ def scan(source, filename):
                 continue
             if filename == "regeln_index.py" and isinstance(call, ast.Call) and ast.unparse(call.func) == "pu._git":
                 continue
-            context = ast.get_source_segment(source, functions[function]) if function in functions else source
+            context = context_of(function) if function in functions else source
             if "git_lesen.lese_umgebung" in context or "GIT_OPTIONAL_LOCKS" in context or "_git_umgebung()" in ast.unparse(call):
                 continue
         else:
@@ -171,7 +191,7 @@ def scan(source, filename):
                 continue
             if (filename, function) == ("quarantaene_eintrag.py", "_stand"):
                 # The loop literal precedes the with-block; only its diff arm uses a copy.
-                body = ast.get_source_segment(source, functions[function])
+                body = context_of(function)
                 if 'if args[0] == "diff"' in body and "git_lesen.mit_index_kopie" in body and "env=env" in body:
                     continue
             if any(isinstance(a, ast.With) and "git_lesen.mit_index_kopie" in ast.unparse(a.items) for a in ancestors):
@@ -180,6 +200,7 @@ def scan(source, filename):
     return errors
 
 
+@pytest.mark.bestand
 def test_git_literal_guard():
     errors = []
     for path in SCRIPTS.rglob("*.py"):

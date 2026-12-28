@@ -54,6 +54,23 @@ def test_echte_aussen_lesefehler_bleiben_laut(tmp_path, monkeypatch):
     assert isinstance(fehler.value.__cause__, ws.WorkerFehler)
 
 
+def test_nicht_utf8_dateien_gleich_bestand(tmp_path):
+    # Auswahl einschliesslich Archiv-, Beleg-, Konfig- und Suffix-Grenzen muss identisch bleiben.
+    for rel in ("scripts/kaputt.py", "tests/kaputt.txt", "AGENTS.md", "config/kaputt.json",
+                ".opencode/kaputt.yaml", f"scripts/{_ort_wurzeln.ARCHIV_ORDNER}/alt.py", "scripts/node_modules/x.py",
+                "scripts/__pycache__/x.py", "scripts/ignoriert.bin", "config/ignoriert.md",
+                f"{_REL_BELEGE}/kaputt.txt"):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"\xff\xfe\x80")
+    (tmp_path / "scripts/gut.py").write_text("# gueltig\n", encoding="utf-8")
+    erwartet = wn._bestand_e4(tmp_path).nicht_utf8
+    assert erwartet == [".opencode/kaputt.yaml", "AGENTS.md", "config/kaputt.json",
+                        "scripts/kaputt.py", "tests/kaputt.txt"]
+    assert callable(getattr(wn, "nicht_utf8_dateien", None)), "schnelle UTF-8-Suche fehlt"
+    assert wn.nicht_utf8_dateien(tmp_path) == erwartet
+
+
 def test_probe_stand():
     beispiele.test_beispiel_1_probe_stand_treffer_1_2_bleiben_fehlalarm_faellt_weg(wn)
 
