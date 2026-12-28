@@ -8,6 +8,7 @@ teil, teile, ziel = int(sys.argv[1]), int(sys.argv[2]), Path(sys.argv[3])
 auswahl, _ = ct._auswahl_liste(None)
 gruppen, _ = ct.teile_nach_dauer(auswahl, ct.lies_dauern(), teile)
 ziel.mkdir(parents=True, exist_ok=True)
+(ziel.parent / "bt").mkdir(exist_ok=True)
 def lauf(datei):
     start = time.time()
     name = Path(datei).stem
