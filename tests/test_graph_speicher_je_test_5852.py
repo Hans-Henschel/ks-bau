@@ -19,7 +19,10 @@ def _plugin():
         """Wie andere autouse-Fixtures der echten conftest: zuerst monkeypatch."""
 
     plugin._a_monkeypatch_vor_checkpoint = _a_monkeypatch_vor_checkpoint
-    fixture = vars(sys.modules["conftest"]).get("_graph_checkpoint_je_test")
+    conftest = sys.modules["conftest"]
+    plugin.monkeypatch = conftest.monkeypatch
+    plugin._rot_tor_isoliert = conftest._rot_tor_isoliert
+    fixture = vars(conftest).get("_graph_checkpoint_je_test")
     if fixture is not None:
         plugin._graph_checkpoint_je_test = fixture
     return plugin
@@ -141,3 +144,50 @@ def test_gleicher_faden_ist_frisch():
     finally:
         compiled.checkpointer.conn.close()
 """)
+
+
+def test_undo_im_test_hebt_die_trennung_nicht_auf(pytester):
+    """Auch nach monkeypatch.undo() bleibt die zentrale Vorgabe isoliert."""
+    _lauf(pytester, """
+def test_undo(monkeypatch):
+    vorher = Path(gp._checkpoint_db_pfad())
+    gemeinsam = gp._wurzeln.runtime_pfad(gp.REPO_ROOT, "graph_checkpoints.sqlite")
+    assert vorher != gemeinsam
+    monkeypatch.setattr(gp, "CHECKPOINT_DB_VORGABE", vorher.parent / "eigen.sqlite")
+    monkeypatch.undo()
+    assert Path(gp._checkpoint_db_pfad()) == vorher, "undo hebt die Trennung auf"
+    MERKER.write_text(json.dumps(str(vorher)), encoding="utf-8")
+
+
+def test_danach():
+    vorher = Path(json.loads(MERKER.read_text(encoding="utf-8")))
+    assert Path(gp._checkpoint_db_pfad()) != vorher
+    assert not vorher.parent.exists(), "Ordner nach undo nicht entfernt"
+""")
+
+
+def test_offene_verbindung_laesst_keinen_ordner_liegen(pytester):
+    """Ein echter SQLite-Griff im Referenz-Kreis darf keinen Ordner halten."""
+    import gc
+
+    # Automatische Sammlung waere zufaellig; nur der Fixture-Abbau soll sammeln.
+    war_aktiv = gc.isenabled()
+    gc.disable()
+    try:
+        _lauf(pytester, """
+def test_verbindung_liegenlassen():
+    compiled = gp.build_graph()
+    kreis = [compiled]
+    kreis.append(kreis)
+    MERKER.write_text(json.dumps(str(gp.CHECKPOINT_DB_VORGABE)), encoding="utf-8")
+    assert Path(gp.CHECKPOINT_DB_VORGABE).exists()
+
+
+def test_ordner_ist_weg():
+    vorher = Path(json.loads(MERKER.read_text(encoding="utf-8")))
+    assert not vorher.parent.exists(), "offene SQLite-Verbindung haelt den Ordner"
+""")
+    finally:
+        if war_aktiv:
+            gc.enable()
+        gc.collect()
