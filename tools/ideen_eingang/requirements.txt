@@ -1,0 +1,5 @@
+# Nur fuer die Umgebung unter %LOCALAPPDATA%\ideen-eingang (einrichten.ps1), nicht fuer die CI.
+yt-dlp==2026.12.12
+instaloader==4.16.1
+faster-whisper==1.2.1
+av==13.1.0
