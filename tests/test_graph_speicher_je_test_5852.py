@@ -13,13 +13,19 @@ def _plugin():
     # Auch ohne die neue Fixture laufen die Beispiele: Verify RED muss den
     # gemeinsamen Speicher zeigen, nicht an einem fehlenden Namen scheitern.
     plugin = ModuleType("checkpoint_test_plugin")
+
+    @pytest.fixture(autouse=True)
+    def _a_monkeypatch_vor_checkpoint(monkeypatch):
+        """Wie andere autouse-Fixtures der echten conftest: zuerst monkeypatch."""
+
+    plugin._a_monkeypatch_vor_checkpoint = _a_monkeypatch_vor_checkpoint
     fixture = vars(sys.modules["conftest"]).get("_graph_checkpoint_je_test")
     if fixture is not None:
         plugin._graph_checkpoint_je_test = fixture
     return plugin
 
 
-def _lauf(pytester, tests):
+def _lauf(pytester, tests, anzahl=2):
     import graph_prototype_w_graph2 as gp
 
     # Dateisystem-Grenze: auch ohne Fixture schreibt RED nur in die Testwelt.
@@ -34,8 +40,10 @@ import json
 
 MERKER = Path(__file__).with_name("gesehen.json")
 """ + tests)
+        ausgangswert = gp.CHECKPOINT_DB_VORGABE
         result = pytester.runpytest_inprocess("-q", "--durations=10", plugins=[_plugin()])
-    result.assert_outcomes(passed=2)
+        result.assert_outcomes(passed=anzahl)
+        assert gp.CHECKPOINT_DB_VORGABE == ausgangswert, "produktive Vorgabe nicht wiederhergestellt"
 
 
 def test_vorgabe_ist_je_test_eigen(pytester):
@@ -54,6 +62,53 @@ def test_zweiter():
     assert not vorher.parent.exists(), "Testordner wurde nicht aufgeraeumt"
     explizit = aktuell.parent / "explizit.sqlite"
     assert gp._checkpoint_db_pfad(str(explizit)) == str(explizit.resolve())
+""")
+
+
+def test_eigene_umlenkung_schaltet_die_trennung_nicht_ab(pytester):
+    """Ein Test-eigener Patch darf die folgenden Test-Scopes nicht vergiften."""
+    _lauf(pytester, """
+def test_erster(monkeypatch):
+    eigener_pfad = Path(gp.REPO_ROOT) / "_runtime" / "eigener.sqlite"
+    monkeypatch.setattr(gp, "CHECKPOINT_DB_VORGABE", eigener_pfad)
+    assert Path(gp._checkpoint_db_pfad()) == eigener_pfad.resolve()
+
+
+def test_zweiter():
+    pfad = Path(gp._checkpoint_db_pfad())
+    assert pfad.parent.exists(), "zweiter Test hat keinen eigenen Ordner"
+    MERKER.write_text(json.dumps(str(pfad)), encoding="utf-8")
+
+
+def test_dritter():
+    vorher = Path(json.loads(MERKER.read_text(encoding="utf-8")))
+    aktuell = Path(gp._checkpoint_db_pfad())
+    assert aktuell != vorher, "Folgetests teilen nach eigener Umlenkung den Speicher"
+    assert aktuell.parent.exists()
+    assert not vorher.parent.exists(), "voriger Testordner blieb liegen"
+""", anzahl=3)
+
+
+def test_ersetztes_rmtree_stoert_das_aufraeumen_nicht(pytester):
+    """Der echte Fixture-Abbau bleibt von einer werfenden Test-Attrappe frei."""
+    _lauf(pytester, """
+import shutil
+
+
+def test_erster(monkeypatch):
+    pfad = Path(gp._checkpoint_db_pfad())
+    assert pfad.parent.exists()
+    MERKER.write_text(json.dumps(str(pfad)), encoding="utf-8")
+
+    def kaputt(*args, **kwargs):
+        raise AssertionError("rmtree-Attrappe darf den Fixture-Abbau nicht erreichen")
+
+    monkeypatch.setattr(shutil, "rmtree", kaputt)
+
+
+def test_zweiter():
+    vorher = Path(json.loads(MERKER.read_text(encoding="utf-8")))
+    assert not vorher.parent.exists(), "Ordner trotz ersetztem rmtree nicht entfernt"
 """)
 
 

@@ -755,13 +755,18 @@ def _e3_auftrag_mit_diff_hermetisch(request, tmp_path_factory):
 
 
 # --- #5852: Checkpoint-Vorgabe je Test statt je Repository -----------------
+_RMTREE = shutil.rmtree  # Original binden, bevor Tests shutil.rmtree ersetzen.
+
+
 @pytest.fixture(autouse=True)
-def _graph_checkpoint_je_test():
+def _graph_checkpoint_je_test(monkeypatch):
     """Wie #3639: eigene Checkpoint-Vorgabe je Test und pytest-Prozess.
 
     Nur das bereits geladene Standardmodul wird umgelenkt; eigene Vorgaben
-    bleiben erhalten. Wer den Graphen erst im Testkoerper oder als eigene
-    Kopie laedt, setzt seinen Speicher selbst.
+    bleiben erhalten. Der gemeinsame monkeypatch-Rueckbau stellt nach jedem
+    Test den produktiven Wert wieder her, auch nach Test-eigenen Umlenkungen.
+    Wer den Graphen erst im Testkoerper oder als eigene Kopie laedt, setzt
+    seinen Speicher selbst.
     """
     gp = sys.modules.get("graph_prototype_w_graph2")
     if (gp is None or gp.CHECKPOINT_DB_VORGABE != gp._wurzeln.runtime_pfad(
@@ -773,14 +778,12 @@ def _graph_checkpoint_je_test():
     basis.mkdir(parents=True, exist_ok=True)
     ordner = Path(tempfile.mkdtemp(prefix="checkpoint-", dir=basis))
     try:
-        # Eigener Rueckbau: monkeypatch.undo() im Test hebt dies nicht auf.
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(gp, "CHECKPOINT_DB_VORGABE",
-                          ordner / "graph_checkpoints.sqlite")
-            yield
+        monkeypatch.setattr(gp, "CHECKPOINT_DB_VORGABE",
+                            ordner / "graph_checkpoints.sqlite")
+        yield
     finally:
         # SQLite -wal/-shm mitnehmen; offene Windows-Griffe roeteln nichts.
-        shutil.rmtree(ordner, ignore_errors=True)
+        _RMTREE(ordner, ignore_errors=True)
 
 
 # --- SYS-TESTBAU-01 T3-1: Temp-Reste nicht liegen lassen (nicht autouse) ------
