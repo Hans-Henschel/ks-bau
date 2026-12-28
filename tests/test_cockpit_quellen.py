@@ -32,6 +32,8 @@ def e16_papier_und_prozess_umgebung(tmp_path, monkeypatch):
     for rel in ('docs/vorhaben', 'docs/worker'):
         (papier / rel).mkdir(parents=True)
     monkeypatch.setenv('KS_PAPIER_ROOT', str(papier))
+    import worker_tafel
+    monkeypatch.setattr(worker_tafel, 'werkstatt_wurzel', lambda: papier)
 
 
 # W12 E1: Quellen bleiben Rohdaten; nur zusaetzliche numerische Reihen.
@@ -4013,8 +4015,13 @@ def test_routinen_quelle_nimmt_externe_zeile_in_schema_und_anzahl_auf(monkeypatc
     import worker_ablage as wa
     import worker_tafel as wt
     # V7 (Nachtrag Luecke 6 U1 #5029): cq.routinen() liest zeitplan_lesen() der Werkstatt-Wurzel; die ist hier Eingabe.
-    # Ohne docs/worker (Export) liest sie die Vorlagen unter tests/fixtures/worker_vorlagen (Pruefaussage unveraendert).
-    monkeypatch.setenv("REPO_ROOT", str(Path(__file__).resolve().parent / "fixtures" / "worker_vorlagen"))
+    # E16: vollstaendige Papier-Wurzel im Wegwerf-Ort, echter Zeitplan-Leser bleibt erhalten.
+    import shutil
+    papier = tmp_path / 'werkstatt'
+    shutil.copytree(Path(__file__).resolve().parent / 'fixtures' / 'worker_vorlagen', papier)
+    (papier / 'docs/vorhaben').mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv('REPO_ROOT', str(papier))
+    monkeypatch.setattr(wt, 'werkstatt_wurzel', lambda: papier)
     monkeypatch.setattr(wa.ablage_zustand, "pfad", lambda name: tmp_path / name)
     with wa._verbindung(schreiben=True) as db:
         db.execute("INSERT INTO runner_workflow_pruefung VALUES (?,?,?,?,?,?)",
@@ -4826,6 +4833,9 @@ def test_e16_papier_ort_fehlt_ist_fehler(tmp_path, monkeypatch, capsys):
         papier.mkdir()
         if vorhanden:
             (papier / vorhanden).mkdir(parents=True)
+        # Beide Leser bekommen ihren tatsaechlichen Quell-Ort; alle Fehler-Assertions bleiben.
+        import worker_tafel
+        monkeypatch.setattr(worker_tafel, 'werkstatt_wurzel', lambda: papier)
         for quelle in ('wiedervorlagen', 'routinen'):
             monkeypatch.setenv('KS_PAPIER_ROOT', str(papier))
             rc = cq.main([quelle])
@@ -4890,3 +4900,21 @@ def test_e16_graph_beide_projekte(tmp_path, monkeypatch):
     assert d['quittungen'] == 4
     assert sorted(r['ticket'] for r in d['laeufe']) == [1, 2, 3, 4]
     assert 'nicht_lesbar' not in d
+
+
+def test_e16_routinen_prueft_gelesenen_ort(tmp_path, monkeypatch, capsys):
+    import worker_tafel
+    ort = _e16_umgebung(monkeypatch, tmp_path)
+    _e16_leere_quellen(monkeypatch)
+    fehlt = ort / 'nicht_lesbar'
+    monkeypatch.setattr(worker_tafel, 'werkstatt_wurzel', lambda: fehlt)
+    assert cq.main(['routinen']) != 0
+    aus = capsys.readouterr()
+    assert fehlt.as_posix() in aus.err.replace(chr(92), '/')
+    assert not isinstance(json.loads(aus.out), (dict, list)) if aus.out.strip() else True
+    monkeypatch.setattr(worker_tafel, 'werkstatt_wurzel', lambda: ort / 'Bau_System')
+    monkeypatch.setenv('KS_PAPIER_ROOT', str(fehlt))
+    assert cq.main(['routinen']) == 0
+    capsys.readouterr()
+    assert cq.main(['wiedervorlagen']) != 0
+    assert fehlt.as_posix() in capsys.readouterr().err.replace(chr(92), '/')
