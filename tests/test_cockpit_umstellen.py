@@ -351,9 +351,10 @@ def test_abgelehnter_start_wartet_auf_laufenden(welt, capsys, monkeypatch, fehle
     original = welt.modul.schtasks
     def planer(args):
         if args[0] == '/run' and args[-1] == NAMEN[0]:
-            original(args)  # Planung gewinnt das Rennen unmittelbar vor /run.
             if fehler == 'anderer':
+                # Echter Startfehler ohne laufende/neue Instanz bleibt ein Abbruch.
                 raise ks_ort_abgleich.AbgleichFehler('Zugriff verweigert')
+            original(args)  # Planung gewinnt das Rennen unmittelbar vor /run.
             if fehler == 'abgleich':
                 raise ks_ort_abgleich.AbgleichFehler(f'schtasks /run endete mit Exit 1: {code}')
             if fehler == 'prozess':
@@ -364,10 +365,129 @@ def test_abgelehnter_start_wartet_auf_laufenden(welt, capsys, monkeypatch, fehle
     rc, text = _lauf(welt, capsys)
     if fehler == 'anderer':
         assert rc != 0 and welt.stand() == welt.alt
+        assert not welt.stellen('run', NAMEN[0])
     else:
         assert rc == 0, text
         assert welt.stand() == welt.neu()
         assert all(f'{n}: {welt.kopie}, exit=0' in text for n in NAMEN)
+        assert not welt.laeufe
+        assert len(welt.stellen('run', NAMEN[0])) == 1
+
+
+@pytest.mark.parametrize('zweiter_exit', [0, 7])
+def test_quellen_aussetzer_bekommt_zweiten_takt(welt, capsys, monkeypatch, zweiter_exit):
+    planer = welt.modul.schtasks
+    ergebnis = welt.modul.aufgabe_ergebnis
+    pfad = welt.daten / 'tickets.json'
+    starts = []
+    def starten(args):
+        result = planer(args)
+        if args[0] == '/run' and args[-1] == NAMEN[0]:
+            starts.append(welt.startzeiten[NAMEN[0]])
+            if len(starts) == 2:
+                welt.exit[NAMEN[0]] = zweiter_exit
+        return result
+    def lesen(name, nach=None):
+        code = ergebnis(name, nach)
+        if name == NAMEN[0] and code is not None:
+            pfad.write_text(json.dumps({'zustand': 'fehler' if len(starts) == 1 else 'ok'}),
+                            encoding='utf-8')
+        return code
+    monkeypatch.setattr(welt.modul, 'schtasks', starten)
+    monkeypatch.setattr(welt.modul, 'aufgabe_ergebnis', lesen)
+    rc, text = _lauf(welt, capsys)
+    assert len(starts) == 2, text
+    assert starts[1] > starts[0]
+    assert 'tickets' in text and 'Aussetzer' in text
+    assert text.count('KS_cockpit_takt: Prozess ') == 2
+    if zweiter_exit:
+        assert rc != 0 and 'exit=7' in text
+        _wie_vorher(welt, welt.alt)
+        assert not welt.stellen('run', NAMEN[1])
+    else:
+        assert rc == 0, text
+        assert welt.stand() == welt.neu()
+        assert 'Quellen ok: 1' in text
+        assert len(welt.stellen('run', NAMEN[1])) == 1
+
+
+@pytest.mark.parametrize('zweite_lesung', [False, True])
+def test_tafel_huelle_zwischen_den_lesungen(welt, capsys, monkeypatch, zweite_lesung):
+    startzeit = welt.modul.aufgabe_startzeit
+    ergebnis = welt.modul.aufgabe_ergebnis
+    planer = welt.modul.schtasks
+    schlafen = welt.modul.warten
+    pfad = welt.daten / 'tafel.json'
+    erster_fertig = False
+    eingeschoben = False
+    def zeit(name):
+        nonlocal eingeschoben
+        alt = startzeit(name)
+        if name == NAMEN[1] and not eingeschoben and (erster_fertig or not zweite_lesung):
+            eingeschoben = True
+            # Ein kompletter planmaessiger Lauf zwischen den zwei Lesungen.
+            planer(['/run', '/tn', name])
+            welt.ereignisse[-1] = ('plan', name)
+            welt.laeufe.pop(name)
+        return alt
+    def lesen(name, nach=None):
+        nonlocal erster_fertig
+        code = ergebnis(name, nach)
+        if name == NAMEN[1] and code is not None and zweite_lesung and not erster_fertig:
+            erster_fertig = True
+            pfad.write_text(json.dumps({'zustand': 'fehler', 'versuch_um': 'erster-fehler'}),
+                            encoding='utf-8')
+            return 1
+        return code
+    def warten(sekunden):
+        # Die Attrappe liefert keinen weiteren Lauf: unfrisch darf nicht warten.
+        assert welt.zeit < 5, 'Heiler eingeschobener Lauf als nicht frisch verworfen'
+        schlafen(sekunden)
+    monkeypatch.setattr(welt.modul, 'aufgabe_startzeit', zeit)
+    monkeypatch.setattr(welt.modul, 'aufgabe_ergebnis', lesen)
+    monkeypatch.setattr(welt.modul, 'warten', warten)
+    rc, text = _lauf(welt, capsys)
+    assert eingeschoben
+    assert rc == 0, text
+    assert welt.stand() == welt.neu()
+    assert 'nicht frisch' not in text
+    assert len(welt.stellen('plan', NAMEN[1])) == 1
+    assert len(welt.stellen('run', NAMEN[1])) == int(zweite_lesung)
+
+
+@pytest.mark.parametrize('fehler', ['abgleich', 'prozess'])
+@pytest.mark.parametrize('laufzustand', ['laeuft', 'beendet', 'kein_lauf'])
+def test_run_fehler_mit_neuem_lauf_wartet(welt, capsys, monkeypatch, fehler, laufzustand):
+    planer = welt.modul.schtasks
+    def starten(args):
+        if args[0] == '/run' and args[-1] == NAMEN[0]:
+            if laufzustand != 'kein_lauf':
+                planer(args)
+                if laufzustand == 'beendet':
+                    welt.laeufe.clear()
+                else:
+                    # Auch Running allein ist Beleg, LastRunTime kann noch alt sein.
+                    welt.startzeiten[NAMEN[0]] = 1
+            if fehler == 'abgleich':
+                raise ks_ort_abgleich.AbgleichFehler('Die Anforderung wurde abgelehnt')
+            raise subprocess.CalledProcessError(1, ['schtasks', *args],
+                                               stderr='Die Anforderung wurde abgelehnt')
+        return planer(args)
+    schlafen = welt.modul.warten
+    def warten(sekunden):
+        if NAMEN[0] in welt.gestartet:
+            welt.startzeiten[NAMEN[0]] = 2
+        schlafen(sekunden)
+    monkeypatch.setattr(welt.modul, 'schtasks', starten)
+    monkeypatch.setattr(welt.modul, 'warten', warten)
+    rc, text = _lauf(welt, capsys)
+    if laufzustand == 'kein_lauf':
+        assert rc != 0 and 'Die Anforderung wurde abgelehnt' in text
+        _wie_vorher(welt, welt.alt)
+    else:
+        assert rc == 0, text
+        assert welt.stand() == welt.neu()
+        assert '/run' in text and 'abwarten' in text
         assert not welt.laeufe
         assert len(welt.stellen('run', NAMEN[0])) == 1
 
@@ -575,6 +695,8 @@ def test_quelle_faellt_nach_umstellung_aus(welt, capsys, monkeypatch, zustand, b
     assert rc != 0, text
     _wie_vorher(welt, welt.alt)
     assert 'tickets' in text
+    assert len(welt.stellen('run', NAMEN[0])) == 2
+    assert not welt.stellen('run', NAMEN[1])
 
 
 @pytest.mark.parametrize('fremdstart', [False, True])
