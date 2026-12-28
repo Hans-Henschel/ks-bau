@@ -1,4 +1,4 @@
-"""5933: echter --bericht-Weg, nur Fremd-CLI/Dateisystem an Systemgrenzen ersetzt.
+"""5933: echter --bericht-Weg, kein Netz; Fremd-CLI an der Systemgrenze ersetzt.
 V5: Lastprobe bleibt dem Landen vorbehalten; dieser Auftrag landet nicht.
 """
 import copy
@@ -15,13 +15,9 @@ import welle_merge
 
 URL = "https://github.com/example/project/issues/731#issuecomment-"
 PR = "https://github.com/example/project/pull/42"
-HAND = "## Stand
-Fertig: gebaut
-Wartet auf Hans: Nichts"
-FERTIG = f"FERTIG: gebaut
-Ergebnis: gebaut
-Befunde: keine
-Belege: {PR}"
+HAND = chr(10).join(["## Stand", "Fertig: gebaut", "Wartet auf Hans: Nichts"])
+FERTIG = chr(10).join(["FERTIG: gebaut", "Ergebnis: gebaut", "Befunde: keine", "Belege: " + PR])
+AUTO = chr(10).join(["## Stand 2026-01-01 (ticket-731) — fertig gemeldet", "Quelle: FERTIG-Meldung (nachzug)", "Wartet auf Hans: Nichts"])
 
 
 def kommentar(text, kid):
@@ -32,14 +28,9 @@ def kommentar(text, kid):
 def welt(tmp_path, monkeypatch):
     ordner = tmp_path / "731"
     ordner.mkdir()
-    (ordner / "Auftrag.md").write_text(
-        "## Rolle
-Ticket-Sitzung: x
-## Erster Schritt
-Starter-Ticket: #732
-Meldeweg: kommentar
-",
-        encoding="utf-8")
+    (ordner / "Auftrag.md").write_text(chr(10).join([
+        "## Rolle", "Ticket-Sitzung: x", "## Erster Schritt", "Planer: #732",
+        "Starter-Ticket: #732", "Meldeweg: kommentar", ""]), encoding="utf-8")
     monkeypatch.setenv("KS_NACHZUG_MERK_ORDNER", str(tmp_path / "merk"))
     monkeypatch.delenv("KS_SELBSTLAUF_STILL", raising=False)
     monkeypatch.setattr(welle_merge, "_gh_befehl", lambda: ["fake-gh"])
@@ -53,16 +44,17 @@ Meldeweg: kommentar
             w.writes.append(args)
             return subprocess.CompletedProcess(args, 0, "", "")
         w.reads.append((args, kw))
-        if w.fehler:
+        if isinstance(w.fehler, Exception):
             raise w.fehler
         assert args[1:3] == ["issue", "view"], args
-        return subprocess.CompletedProcess(args, 0, json.dumps(w.ticket), "")
+        roh = "kein JSON" if w.fehler == "json" else json.dumps(w.ticket)
+        return subprocess.CompletedProcess(args, 1 if w.fehler == "gh" else 0, roh, "gh defekt")
 
     monkeypatch.setattr(nachzug.subprocess, "run", run)
 
     def bericht(capsys, text=FERTIG, **extra):
         daten = dict(cwd=str(ordner), session_id="probe-731", last_assistant_message=text, **extra)
-        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(daten)))
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(daten).encode("utf-8")), encoding="utf-8"))
         assert nachzug.main(["--bericht"]) == 0
         aus = capsys.readouterr()
         return json.loads(aus.out) if aus.out.strip() else {}, aus.err
@@ -77,21 +69,18 @@ def test_belegfaelle_blocken_vor_dem_schreiben(welt, capsys, fall):
     erwartet = "neuer Stand"
     if fall in ("stopp", "messung"):
         satz = "Einreih-Stopp eingehalten" if fall == "stopp" else "Ursache gemessen, Test behoben"
-        text += f"
-Geklärt: {URL}1 · {satz} mit {PR}"
+        text = chr(10).join([text, f"Geklärt: {URL}1 · {satz} mit {PR}"])
     elif fall == "sobald":
         text = text.replace("Ergebnis: gebaut", "Ergebnis: gebaut, sobald freigegeben")
     elif fall == "vor-anker":
         welt.ticket["comments"].insert(0, kommentar("Alte Notiz", 9))
-        text += f"
-Geklärt: {URL}9 · repariert mit {PR}"
+        text = chr(10).join([text, f"Geklärt: {URL}9 · repariert mit {PR}"])
         erwartet = URL + "9"
     elif fall == "uebergabe":
         welt.ticket["comments"].append(kommentar("Übergabe: Bitte Bauteil prüfen. Keine Antwort nötig", 2))
         erwartet = URL + "2"
     else:
-        welt.ticket["comments"][0]["body"] = "## Stand
-Fertig: gebaut"
+        welt.ticket["comments"][0]["body"] = chr(10).join(["## Stand", "Fertig: gebaut"])
         erwartet = URL + "1"
     aus, _ = welt.bericht(capsys, text)
     assert aus.get("decision") == "block", aus
@@ -103,12 +92,11 @@ Fertig: gebaut"
 def test_alle_maengel_auf_einmal(welt, capsys):
     welt.ticket["comments"] += [kommentar("Übergabe alpha", 2), kommentar("Übergabe beta", 3)]
     text = FERTIG.replace("Ergebnis: gebaut", "Ergebnis: Blocker: fehlt, sobald bereit")
-    text += f"
-Geklärt: {URL}88 · ohne Beleg
-Geklärt: {URL}89 · auch ohne Beleg"
+    text = chr(10).join([text, f"Geklärt: {URL}88 · ohne Beleg", f"Geklärt: {URL}89 · auch ohne Beleg",
+                         "Offen:", "  - Bauteil alpha", "Als Nächstes: bauen"])
     aus, _ = welt.bericht(capsys, text)
     assert aus.get("decision") == "block"
-    for wort in ("Blocker", "sobald", URL + "88", URL + "89", URL + "2", URL + "3"):
+    for wort in ("Blocker", "sobald", URL + "88", URL + "89", URL + "2", URL + "3", "Bauteil alpha", "bauen"):
         assert wort in aus["reason"]
     assert not welt.writes
 
@@ -121,29 +109,32 @@ def test_sauberer_stand_geht_durch(welt, capsys):
     assert len(welt.reads) == 1
     assert welt.reads[0][1]["timeout"] <= 5
     assert welt.ticket == vorher
+    assert sg.stand_maengel(welt.ticket, AUTO) == []
+    assert welt.ticket == vorher
 
 
 @pytest.mark.parametrize("offen", ["Wartet auf Hans: [entscheidung] Wahl offen", "Fertig: Messung offen",
                                    "Fertig: Blocker: fehlt", "Wartet auf Hans: Welche Variante?"])
 def test_offenes_bleibt_gesperrt(offen):
-    ticket = {"number": 731, "body": "", "comments": [kommentar(HAND + "
-" + offen, 1)]}
-    auto = "## Stand — fertig gemeldet
-Quelle: FERTIG-Meldung (nachzug)
-Wartet auf Hans: Nichts"
-    auto += f"
-Geklärt: {URL}1 · erledigt mit {PR}"
+    hand = HAND.replace("Wartet auf Hans: Nichts", offen) if offen.startswith("Wartet") else HAND
+    ticket = {"number": 731, "body": "", "comments": [kommentar(hand, 1)]}
+    auto = chr(10).join([AUTO, f"Geklärt: {URL}1 · erledigt mit {PR}"] + ([offen] if offen.startswith("Fertig") else []))
     ticket["comments"].append(kommentar(auto, 2))
     assert sg.gegenprobe(ticket)[0] == "gesperrt"
 
 
-def test_block_einmal_je_kette(welt, capsys):
+@pytest.mark.parametrize("merker_schreibbar", [True, False])
+def test_block_einmal_je_kette(welt, capsys, monkeypatch, merker_schreibbar):
     aus, _ = welt.bericht(capsys, "ohne Marke")
     assert aus.get("decision") == "block"
+    if not merker_schreibbar:
+        echt = nachzug._merk_schreiben
+        monkeypatch.setattr(nachzug, "_merk_schreiben", lambda v, p, s: False if "vorabprobe" in str(p) else echt(v, p, s))
     text = FERTIG.replace("Ergebnis: gebaut", "Ergebnis: Blocker: fehlt")
     aus, _ = welt.bericht(capsys, text, stop_hook_active=True)
-    assert aus.get("decision") == "block"
-    assert not welt.writes
+    assert (aus.get("decision") == "block") == merker_schreibbar
+    if merker_schreibbar:
+        assert not welt.writes
     aus, err = welt.bericht(capsys, text, stop_hook_active=True)
     assert aus.get("decision") != "block"
     assert welt.writes and "Mängel" in err
@@ -153,17 +144,14 @@ def test_block_einmal_je_kette(welt, capsys):
 
 
 @pytest.mark.parametrize("fehler", [OSError("Lesefehler"), TimeoutError("Zeit"), RuntimeError("Programmfehler"),
-                                    "json", "form", "nummer"])
+                                    "json", "gh", "form", "nummer"])
 def test_lesefehler_laesst_meldung_laut_durch(welt, capsys, fehler):
-    if isinstance(fehler, Exception):
+    if isinstance(fehler, Exception) or fehler in ("json", "gh"):
         welt.fehler = fehler
-        # Nur die Probe scheitert; die Schreib-Grenze bleibt erreichbar.
     elif fehler == "form":
         welt.ticket["comments"] = "unlesbar"
-    elif fehler == "nummer":
-        del welt.ticket["number"]
     else:
-        welt.ticket = []
+        del welt.ticket["number"]
     aus, err = welt.bericht(capsys)
     assert aus.get("decision") != "block", aus
     assert welt.writes
@@ -174,19 +162,15 @@ def test_lesefehler_laesst_meldung_laut_durch(welt, capsys, fehler):
 def test_sperrgrund_nennt_kommentar_link(fall):
     comments = [kommentar(HAND, 1)]
     if fall == "traeger":
-        comments[0]["body"] += "
-Blocker: fehlt"
+        comments[0]["body"] = chr(10).join([HAND, "Blocker: fehlt"])
     elif fall == "grund":
         comments.insert(0, kommentar("Wartet auf Hans: [wahl] Wahl nötig", 9))
     else:
         if fall == "anker":
-            comments[0]["body"] = "## Stand
-Fertig: gebaut"
+            comments[0]["body"] = chr(10).join(["## Stand", "Fertig: gebaut"])
         else:
             comments.append(kommentar("Übergabe: Arbeit nötig", 2))
-        comments.append(kommentar("## Stand — fertig gemeldet
-Quelle: FERTIG-Meldung (nachzug)
-Wartet auf Hans: Nichts", 3))
+        comments.append(kommentar(AUTO, 3))
     ticket = {"number": 731, "body": "", "comments": comments}
     urteil, _, beleg = sg.gegenprobe(ticket)
     assert urteil == "gesperrt"
