@@ -192,6 +192,8 @@ def test_jede_gh_befehl_stelle_nutzt_gh_umgebung_oder_steht_in_der_ausnahmeliste
     ausnahmen = {
         ("nachzug", "_ticket_kommentar"): "issue comment nennt --repo",
         ("nachzug", "_melde_ziel"): "api-Pfad nennt Repo",
+        # V-1: aus _melde_ziel herausgeloeste Planer-Lesung nennt weiterhin --repo.
+        ("nachzug", "planer_melde_ziel"): "issue view nennt --repo",
         ("nachzug", "_bau_repo"): "liefert nur Ticket-Festwert",
     }
     fehlt = []
@@ -249,9 +251,11 @@ def test_nachzug_kommentar_und_eltern_gehen_an_ticket_repo(gh_welt, monkeypatch)
     assert nachzug._ticket_kommentar(root, root, "Betreff", "Text", nr="9102") == "geschrieben"
     assert nachzug._melde_ziel(root, root) == ("9000", "GitHub-Eltern", None)
     calls = log()
-    assert len(calls) == 2
+    # V-1: zusaetzliche Issue-Body-Lesung vor dem Eltern-Altweg; Repo-Zusicherungen bleiben.
+    assert len(calls) == 3
     assert calls[0]["args"][:5] == ["issue", "comment", "9102", "--repo", wm.TICKET_REPO]
-    assert calls[1]["args"] == ["api", "repos/" + wm.TICKET_REPO + "/issues/9102/parent"]
+    assert calls[1]["args"] == ["issue", "view", "9102", "--repo", wm.TICKET_REPO, "--json", "body"]
+    assert calls[2]["args"] == ["api", "repos/" + wm.TICKET_REPO + "/issues/9102/parent"]
     assert all(x["args"][:2] != ["repo", "view"] for x in calls)
 
 

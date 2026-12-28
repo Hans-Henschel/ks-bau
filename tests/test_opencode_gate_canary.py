@@ -59,6 +59,10 @@ def test_orca_launch_checks_real_target_gate(tmp_path, monkeypatch, capsys, brok
     calls = []
 
     class OrcaBoundary:
+        # Die neue Rollen-Lesung bleibt ebenso lokal wie die Orca-Grenze.
+        def rolle(self, ordner):
+            return 'ticket'
+
         def orca(self, *args):
             calls.append(args)
             return {'sessionId': 'e4-test-session'}
