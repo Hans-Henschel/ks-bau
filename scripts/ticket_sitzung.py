@@ -3930,6 +3930,20 @@ def _pr_landung(pr_nr, ordner=None):
     return lb.pr_landung(pr_nr, str(ordner or SKRIPTE))
 
 
+def _sitzungs_verbrauch(nr, ziel):
+    """W-MW-1a: Steuer-Ticket auch nach Papier-/Werkstueck-Landung lesen."""
+    try:
+        import cli_adapter
+        if not cli_adapter._trace_an():
+            return None
+        import sitzungs_verbrauch
+        return sitzungs_verbrauch.schreiben(nr, ziel.steuer)
+    except Exception:  # Telemetrie-Grenze; keine Mitschrift-/Exception-Inhalte ausgeben
+        print("[landen] Sitzungs-Verbrauch nicht geschrieben; naechstes Landen holt nach.",
+              file=sys.stderr)
+        return None
+
+
 def _merge_nachlese(ordner=None):
     """W2-E1: am Ende von `landen` das Merge-Ergebnis frueherer Tickets nachlesen
     (`langfuse_bewertung.nachlese`, Wert `merge_tests_gruen`). Tor `KS_SPUREN_AN`; fail-soft
@@ -5531,6 +5545,7 @@ def _cmd_landen(args, lauf):
                 (ziel.rolle != "papier" or lauf["seiten"]["code"] == "LEER"))):
             _fund_einordnungen_schreiben(nr, stand.get("audit_funde", []), ordner)
         _merge_nachlese(ordner)              # W2-E1: fail-soft, nach der Landung
+        _sitzungs_verbrauch(nr, ziel)         # W-MW-1a: beide Seiten nur ihren Zuwachs
     nach_rc = 0
     if stand["fremd"] and res.status in ("LANDED", "NACHZUG_OFFEN"):
         nach_rc = _nach_landen(ordner, _hauptordner(ordner), res)   # E1 #2069: Projekt-Nachlauf
