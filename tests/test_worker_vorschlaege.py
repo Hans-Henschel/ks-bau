@@ -95,7 +95,8 @@ class GhFake:
 
 
 def pr(nr, ticket_nr, state="MERGED"):
-    return {"number": nr, "state": state, "headRefName": "ticket/%d-kurz" % ticket_nr, "mergedAt": None}
+    return {"repo": "test/repo", "number": nr, "state": state,
+            "headRefName": "ticket/%d-kurz" % ticket_nr, "mergedAt": None}
 
 
 def welt():
@@ -148,7 +149,7 @@ def test_block_traegt_material_beispiel_15_und_16(monkeypatch, basis):
     assert s.startswith("=== VORSCHLAG #101 · Art: schließen · vollständig ===")
     for muss in ("Titel: Fertig gebaut", "Marken: ", "heute: 2026-11-14", "Ticket-Text:\nEtappe E1.",
                  "Kommentare (gezeigt 1 von 1):", "Wartet auf Hans: Nichts.",
-                 "PRs des Tickets: #900 MERGED ticket/101-kurz",
+                 "PRs des Tickets: repo #900 MERGED ticket/101-kurz",
                  "Baum-Liste (4 Zeilen):", "#100 · offen · Wurzel Eins", "#103 · offen · Im Bau",
                  "Hinweise des Skripts (keine Urteile):", "(i) #nr im Text mit Zustand:",
                  "(ii) Daten nach heute:", "(iii) Stichwort-Treffer:", "=== ENDE VORSCHLAG #101 ==="):
@@ -320,6 +321,40 @@ def test_pruefsumme_deckt_auch_nicht_gezeigte_kommentare(monkeypatch, basis):
     assert _summe(monkeypatch, basis, viele) != _summe(monkeypatch, basis, viele_und_aeltester_anders)
 
 
+def test_t7_139_prs_beider_repos_bleiben_unterscheidbar():
+    """T7-139 | Audit b3a383099779, gpt-6.1-terra: Zustandstausch darf nicht unsichtbar sein."""
+    tk = ticket(102, "Startbereit")
+    prs = [dict(pr(900, 102, "OPEN"), repo="test/Bau_System"),
+           dict(pr(900, 102, "MERGED"), repo="test/Das_System")]
+
+    def block(ps):
+        return wv.block_bauen(102, wv.ART_OEFFNEN, tk, ps, [], {}, HEUTE)
+
+    a = block(prs)
+    vertauscht = [dict(prs[0], state="MERGED"), dict(prs[1], state="OPEN")]
+    assert a["pruefsumme"] != block(vertauscht)["pruefsumme"]
+    for p in prs:
+        assert "%s #%d %s %s" % (p["repo"].split("/")[-1], p["number"],
+                                   p["state"], p["headRefName"]) in a["block"]
+    assert block(list(reversed(prs))) == a
+    assert block([dict(prs[0], headRefName="ticket/102-neu"), prs[1]])["pruefsumme"] != a["pruefsumme"]
+
+    # Viele neuere Nummern eines Repos duerfen das andere nicht verdraengen.
+    viele = [dict(pr(1000 + i, 102), repo="test/Bau_System") for i in range(wv.PR_MAX + 1)]
+    viele += [dict(pr(1, 102), repo="test/Das_System")]
+    b = block(viele)
+    zeile = b["block"].split("PRs des Tickets: ", 1)[1].splitlines()[0]
+    assert b["gekuerzt"] is True and zeile.count("ticket/102-kurz") == wv.PR_MAX
+    assert "Das_System #1 MERGED" in zeile and "Bau_System #1005 MERGED" in zeile
+    assert "Bau_System #1000 MERGED" not in zeile
+    # Ein alter offener Antrag muss auch vor den neuesten gemergten stehen.
+    offen = block(viele + [dict(pr(2, 102, "OPEN"), repo="test/Das_System")])
+    zeile = offen["block"].split("PRs des Tickets: ", 1)[1].splitlines()[0]
+    assert zeile.startswith("Das_System #2 OPEN") and zeile.count("ticket/102-kurz") == wv.PR_MAX
+    # Auch ein nicht gezeigter PR gehoert zur Pruefsumme.
+    assert block([dict(viele[0], state="CLOSED")] + viele[1:])["pruefsumme"] != b["pruefsumme"]
+
+
 # --- Fehler laut (Beispiel 8 sinngemaess fuer W2) ----------------------------------------------
 def test_gh_fehler_an_einem_ticket_ist_warnung_nicht_abbruch(monkeypatch, basis):
     t, prs = welt()
@@ -433,7 +468,7 @@ def test_pr_liste_vollstaendig_ohne_kappe_keine_warnung(monkeypatch, basis):
 def test_pr_liste_ueber_1000_prs_findet_alten_pr(monkeypatch, basis):
     """Keine Kappe mehr: 1200 fremde PRs mehr als die alte Such-Kappe, der PR von #101 steht ganz am Anfang."""
     t, prs = welt()
-    fremd = [{"number": 2000 + i, "state": "CLOSED", "headRefName": "ticket/9%d-x" % i, "mergedAt": None}
+    fremd = [{"repo": "test/repo", "number": 2000 + i, "state": "CLOSED", "headRefName": "ticket/9%d-x" % i, "mergedAt": None}
              for i in range(1200)]
     v = vorschlag_von(lauf(monkeypatch, basis, t, prs + fremd), 101)
     assert "#900 MERGED ticket/101-kurz" in v["block"] and v["gekuerzt"] is False
@@ -480,11 +515,15 @@ def test_hinweis_i_erkennt_ein_und_fuenfstellige_nummern_nur_mit_wortgrenze():
     assert h1 == "#7 offen; #1234 Zustand unbekannt; #12345 geschlossen"
 
 
-def test_pruefsumme_bleibt_bitgleich_zur_zeit_vor_der_pr_kappe():
-    """GL-10: das sechste Kuerzungsglied ist fest 0; der Hash eines Blocks bleibt wie vor dem Umbau (Festwert
-    am 2026-11-26 aus dem alten `pruefsumme` mit `pr_kappe=False` berechnet)."""
+def test_pruefsumme_festwert_mit_repo_und_zweig():
+    """GL-10/B'7.7: sechstes Kuerzungsglied bleibt 0; Repo und Zweig erweitern das Material.
+    Neuer Festwert unabhaengig aus der expliziten JSON-Materialliste berechnet;
+    der alte Hash ohne Repo/Zweig ist wegen der gewollten Schemaaenderung nicht mehr gueltig.
+    """
     tk = {"title": "T", "body": "b", "labels": []}
     koms = [{"id": "1", "body": "k", "author": {"login": "a"}, "createdAt": "x"}]
-    summe = wv.pruefsumme(tk, ["laeuft"], koms, [{"number": 5, "state": "MERGED"}], ["#1 · OPEN · T"],
+    summe = wv.pruefsumme(tk, ["laeuft"], koms,
+                          [{"repo": "test/repo", "number": 5, "state": "MERGED", "headRefName": "ticket/1-kurz"}],
+                          ["#1 · OPEN · T"],
                           ("a", "b", "c"), kuerzung=(0, False, False, False, False, 0))
-    assert summe == "789023f5f7c95d47a713bb392afef29b3ef741b15160d102a32a7def89e5aaf8"
+    assert summe == "9f06fa6e6d3591fd3b9b8bb0b4c7f7f7552fcc6d6316dd69589110a70d314b26"
