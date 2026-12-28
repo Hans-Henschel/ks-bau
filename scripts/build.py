@@ -845,7 +845,8 @@ def _rohausgabe_pfad(stempel=None):
     return wurzeln.runtime_pfad(repo, "build_%s_out.txt" % stempel)
 
 
-def sichere_rohausgabe(raw_output, grund, cli=None, model=None, stempel=None):
+def sichere_rohausgabe(raw_output, grund, cli=None, model=None, stempel=None,
+                       lauf_rolle="bauer"):
     """Schreibt die Modell-Rohausgabe weg. Gibt den Pfad zurueck, sonst None.
 
     None heisst: nichts zu sichern (leere Ausgabe) ODER Schreiben scheiterte.
@@ -858,20 +859,31 @@ def sichere_rohausgabe(raw_output, grund, cli=None, model=None, stempel=None):
     if not isinstance(raw_output, str) or not raw_output:
         return None
     kopf = ("# build.py — gesicherte Modell-Rohausgabe\n"
-            "# Grund: %s\n# CLI: %s\n# Modell: %s\n"
+            "# Grund: %s\n# CLI: %s\n# Modell: %s\n# Lauf-Rolle: %s\n"
             "# Diese Datei ist NICHT versioniert (_runtime ist ignoriert).\n"
             "# ---------------------------------------------------------\n"
-            % (grund, cli or "?", model or "?"))
+            % (grund, cli or "?", model or "?", lauf_rolle))
+    tmp = None
     try:
         # _rohausgabe_pfad MUSS mit im try stehen (Gegencheck-Befund B):
         # Path.resolve() kann OSError werfen.
         ziel = _rohausgabe_pfad(stempel)
         ziel.parent.mkdir(parents=True, exist_ok=True)
-        with io.open(str(ziel), "w", encoding="utf-8", newline="") as fh:
+        fd, tmp = tempfile.mkstemp(prefix=".bau_roh_", suffix=".tmp", dir=str(ziel.parent))
+        with io.open(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(kopf)
             fh.write(raw_output)
+        os.replace(tmp, ziel)
     except Exception:  # noqa: BLE001 — fail-soft ist hier die Zusicherung
         return None
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)  # eigene, nie versionierte Schreib-Zwischendatei
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass  # kein Bericht-Muster, auch wenn die Bereinigung scheitert
     return ziel
 
 
@@ -885,7 +897,9 @@ def _melde_sicherung(raw_output, grund, args):
     try:
         pfad = sichere_rohausgabe(raw_output, grund,
                                   getattr(args, "cli", None),
-                                  getattr(args, "model", None))
+                                  getattr(args, "model", None),
+                                  lauf_rolle=getattr(args, "lauf_rolle", "bauer"))
+        args._bericht_ausgabe = pfad
         if pfad is not None:
             sys.stderr.write("  Rohausgabe gesichert: %s (%d Zeichen)\n"
                              % (pfad, len(raw_output)))
@@ -1153,7 +1167,7 @@ Bildschirm-Anzeige ist begrenzt, damit ein 60-kB-Modelltext das Log nicht flutet
 """
 
 
-def _zeige_bericht(text, quelle, args=None, volltext_pfad=None):
+def _zeige_bericht(text, quelle, args=None, volltext_pfad=None, *, sicherungsversuch=True):
     """Zeigt einen (ggf. gekappten) Bericht-Auszug auf stderr. Ohne Rueckwirkung.
 
     Handgriff 1/2 (W-ENVELOPE-BERICHT-1): der Bericht wird dem AUFRUFER sichtbar
@@ -1162,8 +1176,10 @@ def _zeige_bericht(text, quelle, args=None, volltext_pfad=None):
 
     Blocker 2 (Audit-Fix-Runde): ueberschreitet der Bericht den Anzeige-Deckel,
     geht der VOLLTEXT NICHT verloren — auf BEIDEN Pfaden (Erfolg wie Fehler).
-    Ist die Rohausgabe schon gesichert, wird ihr Pfad hereingereicht
-    (`volltext_pfad`); sonst sichert diese Funktion selbst ueber
+    Erfolgs-Berichte werden unabhaengig von der Laenge vorab gesichert und
+    ihr Pfad hereingereicht (`volltext_pfad`), ohne `args`: kein zweiter Versuch
+    bei einem Schreibfehler. Kurze Anzeigen nennen keinen zusaetzlichen Pfad
+    (wortgleiche Graph-Berichte bleiben gleich). Sonst sichert die Funktion ueber
     `sichere_rohausgabe` (braucht `args` fuer cli/model). Gelingt keine Sicherung,
     wird der Verlust EHRLICH beziffert statt still zugesagt.
 
@@ -1185,10 +1201,11 @@ def _zeige_bericht(text, quelle, args=None, volltext_pfad=None):
             # Volltext sichern (Blocker 2): erst ein bereits gesicherter Pfad,
             # sonst selbst sichern, sonst den Verlust ehrlich benennen.
             pfad = volltext_pfad
-            if pfad is None and args is not None:
+            if pfad is None and args is not None and sicherungsversuch:
                 pfad = sichere_rohausgabe(voll, "Bericht-Volltext (%s)" % quelle,
                                           getattr(args, "cli", None),
-                                          getattr(args, "model", None))
+                                          getattr(args, "model", None),
+                                          lauf_rolle=getattr(args, "lauf_rolle", "bauer"))
             if pfad is not None:
                 schwanz = ("  …[Anzeige gekappt bei %d von %d Zeichen — "
                            "Volltext: %s]" % (BERICHT_MAX_ZEICHEN, len(voll), pfad))
@@ -1200,8 +1217,11 @@ def _zeige_bericht(text, quelle, args=None, volltext_pfad=None):
         else:
             auszug = voll
         # Blocker 3: jede Inhaltszeile entschaerfen (kein Grund-Praefix am Anfang).
+        auszug = auszug.replace("\r\n", "\n").replace("\r", "\n")
         sicher = "\n".join("  | " + z for z in auszug.split("\n"))
-        sys.stderr.write("\n--- Modell-Bericht (%s) ---\n%s\n" % (quelle, sicher))
+        rolle = getattr(args, "lauf_rolle", "bauer") if args is not None else "bauer"
+        rollen_text = "" if rolle == "bauer" else "; lauf_rolle=" + rolle
+        sys.stderr.write("\n--- Modell-Bericht (%s%s) ---\n%s\n" % (quelle, rollen_text, sicher))
         if schwanz:
             sys.stderr.write("%s\n" % schwanz)
         sys.stderr.write("--- Ende Modell-Bericht ---\n")
@@ -1743,6 +1763,7 @@ def cmd_build(args):
     args = argparse.Namespace(**vars(args))
     args._bericht_pfade = []
     args._bericht_quittung = False
+    args._bericht_ausgabe = None
     # W-TESTGATE-LASTSICHT-1 / GL-18: Set-Zuordnung VOR jedem Vorlauf/git-Start (die
     # Messung laeuft seit main()-Beginn; spaeter gesetzt, stuende CPU unter dem
     # abgeleiteten Set und wird nicht umgebucht). Vorrang: --set-id > KS_SET_ID >
@@ -1790,12 +1811,17 @@ def _schreibe_bau_bericht(args, exit_code):
         paths = [(target / rel).relative_to(root).as_posix()
                  for rel in args._bericht_pfade]
         receipt = bool(args._bericht_quittung)
+        # Optional bei direkten Quittungs-Aufrufern; cmd_build und jeder
+        # Modell-Zug initialisieren den Wert vor dem Lauf, auch bei Fehlern.
+        ausgabe = getattr(args, "_bericht_ausgabe", None)
         record = {"ts": datetime.now(timezone.utc).isoformat(),
                   "welle_id": welle, "set_id": args.set_id,
                   "cli": getattr(args, "cli", None),
+                  "lauf_rolle": getattr(args, "lauf_rolle", "bauer"),
                   "model": getattr(args, "model", None), "exit": exit_code,
                   "quittung": receipt, "gemeldet": paths,
-                  "erfolg": receipt and bool(paths)}
+                  "erfolg": receipt and bool(paths),
+                  "ausgabe": str(Path(ausgabe).resolve()) if ausgabe is not None else None}
         directory = wurzeln.runtime_pfad(root, "bau_berichte")
         directory.mkdir(parents=True, exist_ok=True)
         from bau_umfang import bericht_sperre
@@ -2312,6 +2338,7 @@ def _cmd_build_inner(args, task_text, out_dir, welle_id, set_id, main_root,
     `KERN-SCHALTER-BEFUND:`) kehrt NICHT vorzeitig zurueck: der innere Lauf wertet unveraendert aus; nur
     ein sonst gruener Exit 0 oder `EX_KONTINGENT` wird `EX_RUN_ERROR` (kein Weiterziehen); jeder andere
     Nicht-0-Exit (`EX_PATH`, `EX_SECRET`, ...) bleibt stehen. Kein Selbst-Heilen."""
+    args._bericht_ausgabe = None
     waechter = _kern_waechter_anlegen(out_dir)
     rc = _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
                                vorgaenger, kontext, waechter)
@@ -2574,10 +2601,18 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
             # Exit 3 (kein neuer Code), aber eigene Zeile und stdout-Feld.
             pfad = sichere_rohausgabe(roh, "Bauer-Meldung ohne Dateien",
                                       getattr(args, "cli", None),
-                                      getattr(args, "model", None))
+                                      getattr(args, "model", None),
+                                      lauf_rolle=getattr(args, "lauf_rolle", "bauer"))
+            args._bericht_ausgabe = pfad
             pfad_txt = str(pfad) if pfad is not None else "<nicht gesichert>"
-            sys.stderr.write("BAUER-MELDUNG (Exit 3, keine Dateien gemeldet): %s\n"
-                             % meldung)
+            rolle = getattr(args, "lauf_rolle", "bauer")
+            rollen_text = "" if rolle == "bauer" else "; lauf_rolle=" + rolle
+            # Nur der Rahmen darf am Zeilenanfang stehen; Modell-Folgezeilen
+            # wie _zeige_bericht einruecken (auch zitierte Volltext-Verweise).
+            anzeige_meldung = meldung.replace("\r\n", "\n").replace("\r", "\n")
+            sichere_meldung = "\n  | ".join(anzeige_meldung.split("\n"))
+            sys.stderr.write("BAUER-MELDUNG (Exit 3, keine Dateien gemeldet%s): %s\n"
+                             % (rollen_text, sichere_meldung))
             status, detail = _arbeitsbaum_hat_geschrieben(out_dir)
             sys.stderr.write("  Arbeitsbaum: %s (%s)\n  Rohausgabe unter %s\n"
                              % (status, detail, pfad_txt))
@@ -2592,7 +2627,9 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         # fehlendem Umschlag ist dieser Text die einzige Spur der Modell-Arbeit.
         pfad = sichere_rohausgabe(roh, "Envelope nicht verwertbar: %s" % err,
                                   getattr(args, "cli", None),
-                                  getattr(args, "model", None))
+                                  getattr(args, "model", None),
+                                  lauf_rolle=getattr(args, "lauf_rolle", "bauer"))
+        args._bericht_ausgabe = pfad
         # Blocker 2: den bereits gesicherten Pfad hereinreichen, damit
         # _zeige_bericht bei >Deckel darauf verweist statt doppelt zu sichern.
         _zeige_bericht(roh, "Rohausgabe ohne verwertbaren Umschlag",
@@ -2648,9 +2685,16 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
     # Umschlag — dem Aufrufer nach erfolgreichem Bau auf stderr sichtbar machen.
     bericht = extract_bericht(res["raw_output"])
     if bericht:
-        # Blocker 2: args weitergeben, damit ein Bericht > Anzeige-Deckel auf dem
-        # ERFOLGS-Pfad als Volltext gesichert wird (kein stiller Verlust).
-        _zeige_bericht(bericht, "%s/%s" % (args.cli, args.model), args=args)
+        # Auch kurze Erfolgs-Berichte ablegen; genau ein Sicherungsversuch.
+        # Rolle bleibt in der Anzeige; sicherungsversuch=False verhindert Neuversuche.
+        pfad = sichere_rohausgabe(bericht, "Bericht-Volltext (%s/%s)" %
+                                  (args.cli, args.model), args.cli, args.model,
+                                  lauf_rolle=getattr(args, "lauf_rolle", "bauer"))
+        args._bericht_ausgabe = pfad
+        if pfad is None:
+            sys.stderr.write("  Bericht konnte NICHT gesichert werden.\n")
+        _zeige_bericht(bericht, "%s/%s" % (args.cli, args.model), args=args,
+                       volltext_pfad=pfad, sicherungsversuch=False)
 
     # --- Gemeldete Pfade pruefen + Quittung (SYS-BUILD-ENVELOPE-01) ---
     # build.py schreibt SELBST keine Datei mehr — das Modell hat den Zielordner
@@ -2780,7 +2824,7 @@ def main(argv=None):
                              ".opencode/agent/<name>.md — der Bau laeuft IN dieser "
                              "Rolle. Wird unveraendert an cli_adapter durchgereicht, "
                              "das ihn prueft (unbekannt = Exit 2). NUR --cli opencode.")
-    parser.add_argument("--lauf-rolle", default=None,
+    parser.add_argument("--lauf-rolle", default="bauer",
                         choices=cli_adapter.TRACE_LAUF_ROLLEN,
                         help="OPTIONAL (W1c-E1): Mitschrift-Etikett der Rolle, an "
                              "cli_adapter --lauf-rolle durchgereicht. Ohne Angabe "

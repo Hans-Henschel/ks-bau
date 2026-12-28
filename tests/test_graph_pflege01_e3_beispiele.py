@@ -20,6 +20,14 @@ import graph_prototype_w_graph2 as gp  # noqa: E402
 BEISPIELE = ["1. Erstes Beispiel wörtlich.", "2. Zweites Beispiel wörtlich."]
 
 
+def _git_ausgabe(cmd):
+    """Inventar und Patch beschreiben dieselbe Datei, ohne Git-Aufruf."""
+    if "--raw" in cmd and "--numstat" in cmd and "-z" in cmd:
+        return ":100644 100644 1111111 2222222 M\0kern.py\0" + "1\t1\tkern.py\0"
+    return ("diff --git a/kern.py b/kern.py\n"
+            "--- a/kern.py\n+++ b/kern.py\n@@ -1 +1 @@\n-x = 1\n+DIFF-INHALT\n")
+
+
 def _plan_text(mit_abnahme=True):
     ziffer = gate_vorflug._beispiel_ziffer("\n".join(BEISPIELE))
     zeilen = ["# Plan", "", "## E3 Audit lesbar", "", "### Beispiele zur Abnahme", ""]
@@ -113,7 +121,11 @@ def _lauf_pruefen(monkeypatch, tmp_path, plan_text, runden=1):
 
     def fake_run(cmd, **kw):
         if cmd[0] == "git":
-            return subprocess.CompletedProcess(cmd, 0, "DIFF-INHALT\n", "")
+            # #5815: Git-Grenze liefert ohne text=True Bytes; Zusicherungen bleiben gleich.
+            ausgabe = _git_ausgabe(cmd)
+            if not kw.get("text"):
+                return subprocess.CompletedProcess(cmd, 0, ausgabe.encode("utf-8"), b"")
+            return subprocess.CompletedProcess(cmd, 0, ausgabe, "")
         gesehen.append(Path(cmd[cmd.index("--prompt-file") + 1]).read_text(
             encoding="utf-8"))
         return subprocess.CompletedProcess(cmd, 0, "{}", "")

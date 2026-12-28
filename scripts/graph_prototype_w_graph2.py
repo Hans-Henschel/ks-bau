@@ -1996,6 +1996,17 @@ def build_node(state: GraphState) -> dict:
         # Runde (bau_commits darueber) schlaegt eine fehlende Quittung.
         marke_updates["bau_commits_vor_runde"] = int(state.get("bau_commits") or 0)
 
+    # Echte Test-Werkstuecke bekommen ebenfalls einen Stand im Bericht.
+    # Synthetische Alt-Testwelten ohne git bleiben laut als unbekannt benannt.
+    bericht_head = marke_updates.get("bau_start_head")
+    if _ist_test_welle(state["welle_id"]):
+        try:
+            bericht_head = _current_head_sha(Path(arbeits_wurzel(state)))
+        except (RuntimeError, OSError) as exc:
+            sys.stderr.write("[BAU] Bericht-Stand unbekannt: %s\n" % exc)
+    if not bericht_head:
+        bericht_head = "unbekannt"
+
     build_cli = state.get("bau_cli_override") or state["build_cli"]
     build_model = state.get("bau_modell_override") or state["build_model"]
 
@@ -2245,16 +2256,12 @@ def build_node(state: GraphState) -> dict:
         e1_updates["build_fehlergrund"] = e1_fehlergrund(
             result.stdout, result.stderr
         )
-    bericht = result.stdout + "\n" + result.stderr
-    alter_bericht = state.get("bau_bericht", "")
-    # Ein ergebnisloser/fehlgeschlagener Nachlauf ersetzt nicht den Baubeleg.
-    # Seine Ausgabe bleibt trotzdem ungekuerzt beim Pruefer (Bericht-Nachtrag).
-    if alter_bericht.strip() and (result.returncode != 0 or not bericht.strip()):
-        if bericht.strip():
-            bericht = (alter_bericht + f"\n\n## Bau-Nachlauf (Exit {result.returncode})\n\n"
-                       + bericht)
-        else:
-            bericht = alter_bericht
+    from pruef_unterlagen import bau_bericht_anhaengen
+
+    # Auch erfolgreiche Nachlaeufe gehoeren zur Chronik; nichts verdraengen.
+    bericht = bau_bericht_anhaengen(
+        state.get("bau_bericht", ""), result.stdout + "\n" + result.stderr,
+        result.returncode, bericht_head)
     modell_laeufe = sum(
         zeile.rstrip("\r\n") == BAU_LAUF_GESTARTET
         for zeile in io.StringIO(result.stderr)
@@ -2487,60 +2494,12 @@ def _auftrag_mit_diff(prompt_file: str, wurzel: str,
                       beispiele_text: str = "",
                       rueckverfolgung_text: str = "",
                       bau_bericht: str = "") -> str:
-    """Temp-Kopie des Pruef-Auftrags mit dem Bau-Diff des Werkstuecks (E10).
+    """Gemeinsamer Unterlagen-Bauer fuer Graph und Hand-Audit; Fehler laut."""
+    from pruef_unterlagen import auftrag_mit_diff
 
-    Haengt `git -C <wurzel> diff origin/main...HEAD` ungekuerzt an (E3: in
-    JEDER Audit-Runde) und, wenn gegeben, den Beispiele-Block. Schlaegt
-    git fehl, endet der Knoten benannt (RuntimeError wie `_current_head_sha`):
-    ein Audit ohne Diff waere ein Audit ohne Bau.
-    """
-    result = subprocess.run(
-        ["git", "-C", str(wurzel), "diff", "origin/main...HEAD"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"git diff origin/main...HEAD in {wurzel} fehlgeschlagen "
-            f"(returncode={result.returncode}): {result.stderr.strip()}")
-    if len(result.stdout) > E3_DIFF_GROSS_ZEICHEN:
-        sys.stderr.write(
-            "[PRUEFEN] Hinweis: Bau-Diff ist gross (%d Zeichen, Schwelle %d, "
-            "Quelle: im Bau gesetzt, E3_DIFF_GROSS_ZEICHEN); er geht "
-            "ungekuerzt an die Pruefer.\n"
-             % (len(result.stdout), E3_DIFF_GROSS_ZEICHEN))
-    bereich = []
-    for git_args in (["merge-base", "origin/main", "HEAD"], ["rev-parse", "HEAD"]):
-        stand = subprocess.run(
-            ["git", "-C", str(wurzel), *git_args], capture_output=True,
-            text=True, encoding="utf-8", errors="strict",
-            stdin=subprocess.DEVNULL, timeout=15,  # vorhandene Git-Systemgrenze
-            **start_hilfe.verborgen_kwargs())
-        if stand.returncode != 0 or not stand.stdout.strip():
-            raise RuntimeError("Audit-Bereich nicht lesbar: " + stand.stderr.strip())
-        bereich.append(stand.stdout.strip())
-    with open(prompt_file, "r", encoding="utf-8") as f:
-        auftrag = f.read()
-    fd, pfad = tempfile.mkstemp(prefix="pruef_auftrag_", suffix=".md")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(auftrag)
-            f.write("\n\n## Audit-Bereich (#3236)\n\n"
-                    "Basis: %s\nKopf: %s\nWerkstueck: %s\n"
-                    "Bericht-Fundort: build-Anzeige im folgenden Block (ggf. Auszug); "
-                    "bei Kappung steht der Volltext-Fundort dort hinter 'Volltext:'.\n"
-                    % (bereich[0], bereich[1], wurzel))
-            f.write("\n\n## Bau-Diff des Werkstuecks (git diff origin/main...HEAD)\n\n")
-            f.write(result.stdout)
-            f.write("\n\n## Bau-Bericht (build-Anzeige, ggf. Auszug; #3236)\n\n")
-            f.write(bau_bericht if bau_bericht.strip() else
-                    "PRUEFBLOCKADE: Bau-Bericht fehlt; Pflichtfeld nicht pruefbar.")
-            if beispiele_text:
-                f.write("\n\n" + beispiele_text + "\n")
-            if rueckverfolgung_text:
-                f.write("\n\n" + rueckverfolgung_text + "\n")
-    except BaseException:
-        os.unlink(pfad)
-        raise
-    return pfad
+    return auftrag_mit_diff(
+        prompt_file, wurzel, beispiele_text, rueckverfolgung_text, bau_bericht,
+        diff_gross_zeichen=E3_DIFF_GROSS_ZEICHEN)
 
 
 def pruefen_node(state: GraphState) -> dict:
@@ -9196,8 +9155,11 @@ def _erbe_aus_altem_faden(compiled, config, state_in, teil):
     bericht = alt.get("bau_bericht", "")
     if bericht.strip():
         herkunft = "[BERICHT] Aus dem Vorlauf uebernommen; getesteter Commit: "
-        if not bericht.startswith(herkunft):
-            bericht = herkunft + (alt.get("test_commit_sha") or "unbekannt") + "\n" + bericht
+        zeilen = bericht.split("\n")
+        bisher = next((z.removeprefix(herkunft) for z in zeilen if z.startswith(herkunft)), "")
+        commit = alt.get("test_commit_sha") or bisher or "unbekannt"
+        bericht = "\n".join(z for z in zeilen if not z.startswith(herkunft))
+        bericht = herkunft + commit + "\n" + bericht
         erbe["bau_bericht"] = bericht
         sys.stderr.write("[BERICHT] Bau-Bericht aus dem Vorlauf uebernommen.\n")
     if alt.get("einwaende_entschieden"):

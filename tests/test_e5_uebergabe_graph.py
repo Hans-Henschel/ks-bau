@@ -116,6 +116,11 @@ def test_fk2_e9_audit_knoten_transportiert_bau_bericht(tmp_path, monkeypatch):
                  stdin=subprocess.DEVNULL, timeout=15, **verborgen_kwargs())
     prompt = tmp_path / "auftrag.md"
     prompt.write_text("Plan-Abgrenzung: E9.2\n", encoding="utf-8")
+    # #5815: Auch der Steuerbaum wird durchsucht. Leere Testwelt statt echter
+    # Lauf-Ausgaben; die bestehende Fehlbericht-Pruefung bleibt unveraendert.
+    import pruef_unterlagen
+    monkeypatch.setattr(pruef_unterlagen, "__file__",
+                        str(repo / "scripts" / "pruef_unterlagen.py"))
     gesehen = []
 
     def run(argv, **kwargs):
@@ -128,7 +133,8 @@ def test_fk2_e9_audit_knoten_transportiert_bau_bericht(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", run)
     st = dict(welle_id="TEST-E9", native="claude", workspace_root=str(repo),
-              prompt_file=str(prompt), bau_bericht="E9-Nachbartest und Zusatzfehler")
+              prompt_file=str(prompt),
+              bau_bericht="--- Modell-Bericht (fixture) ---\nE9-Nachbartest und Zusatzfehler")
     gp.pruefen_node(st)
     assert len(gesehen) == 1
     assert "## Bau-Bericht" in gesehen[0]
@@ -136,7 +142,9 @@ def test_fk2_e9_audit_knoten_transportiert_bau_bericht(tmp_path, monkeypatch):
     assert "Bau-Diff" in gesehen[0]
     del st["bau_bericht"]
     gp.pruefen_node(st)
-    assert "PRUEFBLOCKADE: Bau-Bericht fehlt" in gesehen[1]
+    # #5815 A3: diese Welt hat keinen Test-Diff; fehlender Bericht blockiert nicht.
+    assert "Bau-Bericht fehlt" in gesehen[1] and "Testfrage entfällt" in gesehen[1]
+    assert "PRUEFBLOCKADE: Bau-Bericht fehlt" not in gesehen[1]
 
 
 def werkstatt(tmp_path):
@@ -719,7 +727,7 @@ def test_beispiel_5_graph_parser_kennt_die_option():
     assert p.parse_args(basis).fuellstand is None
 
 
-def _startzustand(monkeypatch, extra):
+def _startzustand(monkeypatch, extra, tmp_path):
     """Startzustand, den `main` an `run` gibt (run ersetzt, kein Lauf)."""
     # #3236: kontra initialisiert seine Git-Wurzel beim ersten Import. Diesen
     # Aufbau vor der globalen Prozesssperre erledigen, damit der spaetere
@@ -731,6 +739,12 @@ def _startzustand(monkeypatch, extra):
         gesehen.append(dict(state))
         return dict(state)
 
+    # Papier-Ort ist eine externe Systemgrenze: dieser Startzustands-Test
+    # braucht weder den echten Ticket-Papierbaum noch dessen Git-Abfragen.
+    # REPO_ROOT auf den Wegwerf-Ort lenken; main und die Fuellstand-Uebergabe
+    # bleiben echt, ebenso die Prozesssperre (keine Abschwaechung fuer Gruen).
+    monkeypatch.setattr(gp, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(gp._wurzeln, "papier_basis", lambda **kwargs: tmp_path)
     monkeypatch.setattr(gp, "run", run)
     monkeypatch.setattr(gp.subprocess, "run", lambda *a, **k: pytest.fail("kein Prozessstart"))
     gp.main(["--welle-id", "TEST-e5", "--set-id", "ticket-2224", "--build-cli", "opencode",
@@ -741,10 +755,10 @@ def _startzustand(monkeypatch, extra):
     return gesehen[0]
 
 
-def test_beispiel_5_graph_start_setzt_zustandsfeld_fuellstand(monkeypatch):
+def test_beispiel_5_graph_start_setzt_zustandsfeld_fuellstand(monkeypatch, tmp_path):
     """Beispiel 5: mit Angabe steht der Wert im Startzustand; ohne Angabe ist das Feld None (offene Marke)."""
-    assert _startzustand(monkeypatch, ["--fuellstand", "41 % · get_usage"])["fuellstand"] == "41 % · get_usage"
-    assert _startzustand(monkeypatch, [])["fuellstand"] is None
+    assert _startzustand(monkeypatch, ["--fuellstand", "41 % · get_usage"], tmp_path)["fuellstand"] == "41 % · get_usage"
+    assert _startzustand(monkeypatch, [], tmp_path)["fuellstand"] is None
 
 
 def test_beispiel_5_pruef_kommentare_tragen_den_wert_statt_offen(monkeypatch, tmp_path):
@@ -756,7 +770,7 @@ def test_beispiel_5_pruef_kommentare_tragen_den_wert_statt_offen(monkeypatch, tm
     (tmp_path / "docs" / "BAUPLAN_X.md").write_text("# Plan\n", encoding="utf-8")
     fp, _paare = pz.plan_stand(str(tmp_path), ["docs/BAUPLAN_X.md"])
     for angabe, ende in (("41 % · get_usage", "Füllstand: 41 % · get_usage"), (None, MARKE_FUELLSTAND)):
-        st = _startzustand(monkeypatch, ["--fuellstand", angabe] if angabe else [])
+        st = _startzustand(monkeypatch, ["--fuellstand", angabe] if angabe else [], tmp_path)
         st = dict(st, kontra_report=kontra, kontra_angriffe=[], welle_id="ticket-2224",
                   plan_docs=["docs/BAUPLAN_X.md"])
         ((station, kommentar),) = pz.baue_kommentare(st, [], wurzel=str(tmp_path),
