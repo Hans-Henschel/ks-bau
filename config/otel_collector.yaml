@@ -228,6 +228,9 @@ processors:
       - key: langfuse.trace.metadata.verbrauch_nachrichten
         from_attribute: langsmith.metadata.verbrauch_nachrichten
         action: upsert
+      - key: langfuse.trace.metadata.verbrauch_unlesbar
+        from_attribute: langsmith.metadata.verbrauch_unlesbar
+        action: upsert
       - key: langfuse.trace.metadata.rolle
         from_attribute: langsmith.metadata.rolle
         action: upsert
