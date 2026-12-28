@@ -54,6 +54,7 @@
     {"muster": ".claude/settings.local.json", "grund": "Tabelle (a): gehoert nicht ins Repo; strikt kein Export, Datei bleibt unangetastet."}
   ],
   "einzeln": [
+    {"pfad": "config/verteiler.json", "seite": "produkt", "grund": "SYS-RECHNERFREI-01 E1: Schalter und Werte der Verteiler-Ebene, gelesen von scripts/verteiler.py; ab Werk aus."},
     {"pfad": "config/uebersetzer_freigabe.json", "seite": "produkt", "grund": "W15 E2: Laufzeit-Freigabe je Textsorte, gelesen von scripts/cockpit_kurz.py."},
     {"pfad": "config/typ_altfehler.txt", "seite": "produkt", "grund": "W-AR-3: versionierte Altfehler-Liste fuer das Typ-Tor der zwei Kernskripte; erforderlich fuer den PR-Vergleich."},
     {"pfad": "tests/test_rueckbau01_beispiele_werkstatt.py", "seite": "papier", "grund": "Etappe 5.1b Regel (2), Entscheid Mini #3023 (#3547 Kommentar 7583555291): Werkstatt-Faelle aus test_rueckbau01_beispiele.py."},

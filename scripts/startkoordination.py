@@ -296,8 +296,21 @@ def _vorgriff(stelle):
 
 
 def _reihe(eintraege):
-    return [t["nr"] for t in sorted(eintraege, key=lambda t: ((t["rang"] if "rang" in t else _rang(t["stelle"])), t["nr"]))
-            if t["zustand"] == "wartet"]
+    wartende = [t for t in eintraege if t['zustand'] == 'wartet']
+
+    def rang(t):
+        return t['rang'] if 'rang' in t else _rang(t['stelle'])
+
+    reihe = sorted(wartende, key=lambda t: (rang(t), t['nr']))
+    # Nur Fernauftraege verschieben; die lokale Nummernfolge bleibt exakt gleich.
+    for fern in sorted((t for t in wartende if 'eingereicht' in t),
+                       key=lambda t: (t['eingereicht'], t['nr']), reverse=True):
+        reihe.remove(fern)
+        position = next((i for i, t in enumerate(reihe)
+                         if rang(t) > rang(fern) or
+                         (rang(t) == rang(fern) and t['eintritt'] > fern['eingereicht'])), len(reihe))
+        reihe.insert(position, fern)
+    return [t['nr'] for t in reihe]
 
 
 # --- Hilfen ------------------------------------------------------------------
@@ -564,6 +577,8 @@ def _eintrag_pruefen(t) -> None:
         raise ValueError("Feld pid fehlt oder ist keine gueltige Prozess-ID")
     if not _zahl(t.get("start")) or not _zahl(t.get("eintritt")):
         raise ValueError("Felder start/eintritt fehlen oder sind keine endlichen Zahlen")
+    if 'eingereicht' in t and not _zahl(t['eingereicht']):
+        raise ValueError('Feld eingereicht ist keine endliche Zahl')
     if t.get("zustand") not in ("wartet", "eingelassen"):
         raise ValueError("Feld zustand ungueltig")
     for feld in ("stelle", "stelle_echt"):
@@ -961,7 +976,8 @@ def _kind_von_halter(verz, eintraege: list, kind_von=None) -> bool:
 
 def anfragen(stelle: str, set_id: str, *, schwelle=_SCHWELLE_DEFAULT,
               einschwing=EINSCHWING_SEKUNDEN, zyklus=ZYKLUS_SEKUNDEN, messer=None,
-              set_ordner=None, regeln=None, quelle=None, kind_von=None, umgebung=None) -> Ticket:
+              set_ordner=None, regeln=None, quelle=None, kind_von=None, umgebung=None,
+              ohne_warten=False, eingereicht=None) -> Ticket | None:
     """Einlass holen; kehrt erst zurueck, wenn der Start laufen darf. Keine Warte-Frist:
     ein Wartender endet nur durch Einlass oder durch sein Prozessende.
 
@@ -972,12 +988,17 @@ def anfragen(stelle: str, set_id: str, *, schwelle=_SCHWELLE_DEFAULT,
     ``set_ordner``: kennt die Stelle keine Set-Kennung, wird sie hier aus dem Ordner bestimmt
     (``set_schalter.ticket_kennung_aus_cwd``, startet git) -- erst NACH dem Ausschalter.
     ``kind_von``: nur Halter dieser Stellen befreien; None behaelt den Bestandsweg.
-    ``umgebung``: vollstaendige Sicht auf Schalter und Ordner; None liest os.environ."""
+    ``umgebung``: vollstaendige Sicht auf Schalter und Ordner; None liest os.environ.
+    ``ohne_warten``: nur erster Pruefzyklus; bei Ablehnung Nummer abgeben und None.
+    ``eingereicht``: optionaler endlicher Zeitstempel des Fernauftrags; ohne ihn
+    bleiben Dateiformat und Reihenfolge der oertlichen Starts unveraendert."""
     global _LETZTE_MESSQUELLE, _LETZTE_PROMETHEUS_FEHLT, _LETZTE_MESSGRUND
     _LETZTE_MESSQUELLE = None
     _LETZTE_PROMETHEUS_FEHLT = None
     _LETZTE_MESSGRUND = ""
     schwelle = SCHWELLE if schwelle is _SCHWELLE_DEFAULT else schwelle
+    if eingereicht is not None and not _zahl(eingereicht):
+        raise ValueError('eingereicht ist keine endliche Zahl')
     _stelle_pruefen(stelle)
     set_id = str(set_id) if set_id else "unbekannt"
     messer = messer if messer is not None else messen
@@ -1019,6 +1040,18 @@ def anfragen(stelle: str, set_id: str, *, schwelle=_SCHWELLE_DEFAULT,
             letzte_meldung = jetzt
             sperre_gemeldet = True
 
+    def ablehnen():
+        # Auch eine nicht wartende Last-Anfrage muss ihre Nummer sicher
+        # abgeben. Belegte Sperre ist kein Ordnerfehler / Fail-open-Einlass.
+        while True:
+            try:
+                with _gesperrt(verz):
+                    _eigene_datei_entfernen(verz, nr)
+                return None
+            except _SperreBelegt:
+                sperre_melden()
+                time.sleep(zyklus)
+
     try:
         while True:
             versuch_beginn = time.time()
@@ -1043,6 +1076,8 @@ def anfragen(stelle: str, set_id: str, *, schwelle=_SCHWELLE_DEFAULT,
                              "eintritt": eintritt, **_ident(),
                              "rang": (regeln or {}).get("rang", RANG_JE_STELLE)[stelle],
                              "vorgriff": _vorgriff(stelle), "vorrang": vorrang}
+                    if eingereicht is not None:
+                        eigen['eingereicht'] = eingereicht
                     runner = umgebung.get("RUNNER_NAME", "").strip()
                     if runner:
                         eigen["runner"] = runner
@@ -1082,6 +1117,8 @@ def anfragen(stelle: str, set_id: str, *, schwelle=_SCHWELLE_DEFAULT,
                         raise
                 break
             except _SperreBelegt:
+                if ohne_warten:
+                    return None
                 if not warten:
                     raise
                 sperre_wartezeit += time.time() - versuch_beginn
@@ -1118,6 +1155,8 @@ def anfragen(stelle: str, set_id: str, *, schwelle=_SCHWELLE_DEFAULT,
             ergebnis = _zyklus(verz, nr, eigen, schwelle, einschwing, messer, warte_gruende,
                                regeln, sperre_wartezeit)
         except _SperreBelegt:
+            if ohne_warten:
+                return ablehnen()
             if not warten:
                 raise
             sperre_melden()
@@ -1139,6 +1178,8 @@ def anfragen(stelle: str, set_id: str, *, schwelle=_SCHWELLE_DEFAULT,
                          + (", keine Schwelle gesetzt" if schwelle is None else "")
                          + f"): Stelle {stelle}, Set {set_id}, gewartet {ergebnis.wartezeit:.1f} s.")
             return ergebnis
+        if ohne_warten:
+            return ablehnen()
         platz, grund, wert = ergebnis
         # Nicht-Vorderste messen gar nicht: ihr None ist kein Messausfall.
         if wert is None and grund == "grenze" and not messfehler_gemeldet:
@@ -1286,6 +1327,13 @@ def freigeben(ticket: Ticket, ordner_pfad=None) -> None:
 @contextlib.contextmanager
 def einlass(stelle: str, set_id: str, **kwargs):
     """``with einlass("cli_adapter", set_id): <schwerer Start>`` -- Platz bis zum Ende gehalten."""
+    # E1: nur der Vertreter von Bau/Pruefung braucht hier keinen Platz.
+    # Worker sowie oertliche Adapter, Tests und andere Stellen bleiben in der Reihe.
+    if stelle in ("build", "gegencheck"):
+        import verteiler
+        if verteiler.aktiv():
+            yield None
+            return
     verz = ordner()
     ticket = anfragen(stelle, set_id, **kwargs)
     try:

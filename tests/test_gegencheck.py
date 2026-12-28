@@ -53,6 +53,22 @@ pytestmark = pytest.mark.schwer(
 _ECHTE_ALLE_KANDIDATEN = mr.alle_kandidaten
 
 
+@pytest.mark.parametrize('grund', ['verteiler_konflikt', 'auftragsliste_fehlt'])
+def test_verteiler_stoerung_ist_kein_pruefer_ausfall(monkeypatch, grund):
+    import befunde
+    akten = []
+    monkeypatch.setattr(befunde, 'fuege_ausfall', lambda **kw: akten.append(kw))
+    finding = {'adapter_exit': 1, 'returncode': 1, 'verdict': None,
+               'abbruch_grund': grund, 'model': 'testmodell', 'note': grund}
+    gc._ausfall_akten([finding])
+    assert akten == []
+    statistik = gc.ausfall_statistik([finding])
+    assert statistik['s5_zaehler'] == 0
+    assert statistik['s5_nenner'] == 0
+    assert statistik['limit_ausfaelle'] == 0
+    assert statistik['ausfallanteil'] is None
+
+
 def test_go_nachpruefung_stille_ohne_stoppuhr(monkeypatch, tmp_path):
     gesehen = []
 

@@ -30,6 +30,35 @@ Stelle `engine` (GL-45, #4951): Engine-Läufe (Unity/Unreal) eines Fremd-Projekt
 für 75 s (⚠ BAUCH; Quelle Editor-Compile 6 bis 8 von 24 Kernen, RTS-BR `w0.py:2881`,
 GL-17B F4b 5,18 Kerne). Plan: [GL-45](../../vorhaben/bau-system/1321-sys-pclast-01/BAUPLAN_SYS-PCLAST-01_GL-45.md).
 
+## Verteiler-Einlass (SYS-RECHNERFREI-01 E1)
+
+Bei eingeschaltetem `config/verteiler.json` gibt `einlass()` ausschließlich für
+`build` und `gegencheck` auf dem Steuerrechner sofort frei, ohne Anfrage und
+Freigabe einer Warteschlangen-Nummer. Der Vertreter braucht dort keinen
+Modell-Platz. Auf dem Worker (`KS_VERTEILER_WORKER`) bleibt die bisherige Reihe
+wirksam; dessen Adapter erkennt den vom Worker gehaltenen Platz.
+`graph_pytest`, `ci`, `helfer`, `cli_adapter` und `engine` bleiben unverändert.
+Insbesondere ein bis E4 örtlicher Projekt-Auftrag holt seinen Platz am
+Adapter-Eingang, auch wenn der äußere Bau schon frei gegeben wurde.
+
+`anfragen(..., ohne_warten=True)` lehnt nach dem ersten Prüfzyklus mit `None`
+ab und entfernt seine Nummer ausschließlich unter `_gesperrt()`. Das gilt auch,
+wenn schon der Prüfzyklus an einer belegten Sperre scheitert. Ist die Sperre
+beim Aufräumen belegt, bleibt die Nummer bis zum nächsten Versuch bestehen;
+die vorhandene Zykluspause (`zyklus`, Vorgabe 15 s, Quelle Prometheus-Scrape-
+Intervall) und die vorhandenen Sperr-Lebenszeichen werden weiterverwendet.
+Keine neue Frist, kein erneuter Last-Einlass und kein ungesperrtes Entfernen.
+Ohne `ohne_warten` bleibt der bisherige Warteweg unverändert. Beleg:
+`tests/test_startkoordination.py::test_ablehnung_entfernt_ihre_nummer_unter_der_sperre`
+prüft beide Ablehnungswege mit echter Sperre/Leser und einmal belegter
+Aufräum-Sperre; Test-Pausen enden nötigenfalls mit `BaseException`.
+
+Grundstellung aus: bisheriger Einlass. Rückweg: Verteiler ausschalten; keine
+Warteschlangen-Datei löschen. Der örtliche Start darf bei fehlender Auftragsliste
+nicht still übernehmen. Weg, Rückgabe und Kosten stehen in
+[9c Verteiler](9c_verteiler.md); Anschluss-Test:
+`test_einlass_gibt_nur_bau_und_pruefung_frei` in `tests/test_verteiler_anschluss.py`.
+
 ## Fremd-Projekte (GL-45)
 
 Ein Fremd-Projekt holt Einlass über den vorhandenen `einlass()`, per Import (kein
@@ -117,7 +146,10 @@ Dadurch wird eine vor der belegten Sperre genommene Lastmessung verworfen und ne
 gemessen. Bei Starts, die warten dürfen, beginnt die Wartezeit vor der Anmeldung;
 bei Sofortstarts erst nach Messung und Sperre. Lebenszeichen sofort beim ersten
 Belegt-Fall, dann alle 300 s, geteilt mit den Platz-Meldungen. Warten bleibt
-unbegrenzt. Vorrang, Ausschalter, Beobachtung und Freigabe warten nicht; gestörte
+unbegrenzt. Ausnahme zur nicht wartenden Last-Anfrage: Muss `ohne_warten` eine
+bereits gezogene Nummer zurückgeben, wartet es nur für diese gesperrte Rückgabe
+mit der vorhandenen Zykluspause weiter. Vorrang, Ausschalter, Beobachtung und
+reguläre Freigabe warten nicht; gestörte
 Sperre bleibt Fail-open (Hans, #1321).
 
 Nach Sperr-Warten trägt das Einlass-Ereignis `sperre_wartezeit_sekunden`, gemessen

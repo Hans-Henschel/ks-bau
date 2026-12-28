@@ -385,7 +385,7 @@ def _bau_aufraeumen(proc, job):
 
 def run_adapter(cli, model, prompt_file, timeout, effort=None,
                 welle_id=None, set_id=None, main_root=None, rolle=None,
-                workspace_root=None, control_root=None, lauf_rolle="bauer"):
+                workspace_root=None, control_root=None, lauf_rolle="bauer", out_dir=None):
     """Ruft cli_adapter.py als Subprozess und liefert ein Ergebnis-Dict.
 
     Returns:
@@ -469,6 +469,11 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
         argv += ["--workspace-root", workspace_root]
     if control_root:
         argv += ["--control-root", control_root]
+    # Nur der Verteiler braucht das Schreibziel fuer seinen E4-Ortsentscheid.
+    # Ausgeschaltet bleibt der bisherige Adapter-Aufruf unveraendert.
+    import verteiler
+    if out_dir is not None and verteiler.aktiv():
+        argv += ["--out-dir", str(Path(out_dir).resolve())]
 
     fd, puls_datei = tempfile.mkstemp(suffix="_build_puls.json")
     os.close(fd)
@@ -891,8 +896,12 @@ def _git_stand(out_dir):
     od = os.path.realpath(str(out_dir))
     if not os.path.isdir(od):
         return None
+    import verteiler
+    pfade = [od]
+    if verteiler.aktiv():
+        pfade.append(':(exclude)' + Path(od, '_runtime/verteiler').as_posix())
     try:
-        cp = lastsicht.run(subprocess.Popen, ["git", "-C", od, "status", "--porcelain", "--ignored", "--", od],
+        cp = lastsicht.run(subprocess.Popen, ["git", "-C", od, "status", "--porcelain", "--ignored", "--", *pfade],
                             capture_output=True, text=True, encoding="utf-8",
                             errors="replace", timeout=30, env=git_lesen.lese_umgebung(), **verborgen_kwargs())
     except (OSError, subprocess.TimeoutExpired):
@@ -921,6 +930,10 @@ def _zaehle_stillen_ausfall(res, args, set_id, grund, vorher=None, out_dir=None)
     UNVERAENDERT — die Zaehlung ist Beigabe, kein Tor (bewusst asymmetrisch zum
     sonst fail-closed-Rest, wie `_melde_sicherung`). Kein `return` mit Exit-Wirkung.
     """
+    # Selbst erzeugte Transport-/Listenfehler sagen nichts ueber das Modell.
+    from verteiler import ist_transportstoerung
+    if ist_transportstoerung(res.get('abbruch_grund'), _auto_ausfall_grund(res, grund)):
+        return
     try:
         from datetime import datetime, timezone
         import befunde                                          # noqa: PLC0415
@@ -2125,15 +2138,20 @@ def _dateistand(out_dir):
     Ed is a post-run observation, NOT a sandbox. mtime+ctime ns, size, mode,
     inode detect new/deleted/changed files incl. pre-dirty/untracked files.
     .git internals excluded (version-control bookkeeping, not assigned source).
+    Exactly _runtime/verteiler/ is transport bookkeeping, not builder output.
     No depth/count/time cap. A stat/walk error fails closed, not a partial snapshot.
     Boundary: adversarial restoration of all filesystem timestamps is not detected.
     """
+    import verteiler
+    transport = verteiler.aktiv()
     root = Path(out_dir)
     stand = {}
     def fehler(exc):
         raise exc
     for hier, ordner, dateien in os.walk(root, followlinks=False, onerror=fehler):
-        ordner[:] = [d for d in ordner if d != ".git"]
+        ordner[:] = [d for d in ordner if d != ".git"
+                     and not (transport and
+                              (Path(hier) / d).relative_to(root).as_posix() == "_runtime/verteiler")]
         for name in dateien + [d for d in ordner if (Path(hier) / d).is_symlink()]:
             pfad = Path(hier) / name
             if name == ".git":
@@ -2287,6 +2305,9 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
                     "angeben.\n" % feld.replace("_", "-"))
                 return EX_PATH
             marker_kwargs[feld] = wert
+        import verteiler
+        if verteiler.aktiv():
+            marker_kwargs["out_dir"] = out_dir
         stand_vorher = _git_stand(out_dir)
         res = run_adapter(args.cli, args.model, tmp, args.timeout, args.effort,
                           **marker_kwargs)

@@ -3,6 +3,7 @@
 Die Zeitgrenzen in ``_warte`` sind ausschliesslich Test-Schutz gegen haengende Tests
 (Produktcode hat keine Warte-Frist).
 """
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -79,6 +80,94 @@ def _prom(env):
         except PermissionError:
             time.sleep(0.05)
     raise AssertionError("Test-Schutz abgelaufen: ks_start_queue.prom gesperrt")
+
+
+def test_ohne_warten_gibt_nummer_zurueck(umgebung):
+    """Ein echter erster Pruefzyklus bei voller Last hinterlaesst keinen Platz."""
+    t = sk.anfragen('cli_adapter', 'verteiler-test', schwelle=80,
+                    messer=lambda: 99, ohne_warten=True, eingereicht=10.0)
+    assert t is None
+    assert list(umgebung['zustand'].glob('nr_*.json')) == []
+    # Ein freier Versuch behaelt dagegen seinen Platz bis zur Freigabe.
+    t = sk.anfragen('cli_adapter', 'verteiler-test', schwelle=80,
+                    messer=lambda: 0, ohne_warten=True)
+    assert t is not None and t.nr is not None
+    sk.freigeben(t)
+
+
+@pytest.mark.parametrize('belegter_zyklus', [False, True])
+def test_ablehnung_entfernt_ihre_nummer_unter_der_sperre(umgebung, monkeypatch, belegter_zyklus):
+    """Nachbar test_ohne_warten_gibt_nummer_zurueck prueft keine Leser-Sperre."""
+    gesperrt = sk._gesperrt
+    entfernen = sk._eigene_datei_entfernen
+    zyklus = sk._zyklus
+    unter_sperre = False
+    abgelehnt = False
+    belegt = False
+    entfernt = []
+    pausen = []
+
+    class PollEnde(BaseException):
+        pass
+
+    def pause(sekunden):
+        pausen.append(sekunden)
+        assert list(umgebung['zustand'].glob('nr_*.json')), 'Nummer vor Sperre verloren'
+        if len(pausen) > 3:
+            raise PollEnde('Ablehnung endet nicht')
+
+    @contextmanager
+    def sperre(verz):
+        nonlocal unter_sperre, belegt
+        # OS-Grenze: beim ersten Aufraeumversuch ist die Sperre belegt.
+        if abgelehnt and not belegt:
+            belegt = True
+            raise sk._SperreBelegt('Test belegt', 'belegt')
+        with gesperrt(verz):
+            unter_sperre = True
+            try:
+                yield
+            finally:
+                unter_sperre = False
+
+    def pruefen(*args, **kwargs):
+        nonlocal abgelehnt
+        if belegter_zyklus:
+            abgelehnt = True
+            raise sk._SperreBelegt('Test Zyklus belegt', 'belegt')
+        ergebnis = zyklus(*args, **kwargs)
+        assert not isinstance(ergebnis, sk.Ticket), 'Test muss an voller Last ablehnen'
+        abgelehnt = True
+        return ergebnis
+
+    def raeumen(verz, nr):
+        assert unter_sperre, 'Nummer ohne Sperre entfernt: Leser koennte fail-open starten'
+        # Echter Leser unter derselben Sperre muss alle Dateien lesen koennen.
+        assert any(e['nr'] == nr for e in sk._eintraege(verz))
+        entfernen(verz, nr)
+        entfernt.append(nr)
+
+    monkeypatch.setattr(sk, '_gesperrt', sperre)
+    monkeypatch.setattr(sk, '_zyklus', pruefen)
+    monkeypatch.setattr(sk, '_eigene_datei_entfernen', raeumen)
+    monkeypatch.setattr(sk.time, 'sleep', pause)
+    assert sk.anfragen('cli_adapter', 'verteiler-test', schwelle=80,
+                       messer=lambda: 99, ohne_warten=True) is None
+    assert belegt and pausen, 'Belegte Aufraeum-Sperre muss erneut versucht werden'
+    assert len(entfernt) == 1
+    assert not list(umgebung['zustand'].glob('nr_*.json'))
+    assert not _ereignisse(umgebung), 'Ablehnung darf keinen Fail-open-Einlass erzeugen'
+
+
+def test_eingereicht_zieht_vor_spaetere_wartende():
+    """Keine neue Nummer nach Ablehnung darf einen alten Fernauftrag verdraengen."""
+    def e(nr, eintritt, **extra):
+        return dict(nr=nr, rang=5, stelle='build', zustand='wartet',
+                    eintritt=eintritt, **extra)
+    lokal = [e(1, 100), e(2, 200), e(3, 300)]
+    assert sk._reihe(lokal) == [1, 2, 3]
+    assert sk._reihe(lokal + [e(4, 400, eingereicht=150)]) == [1, 4, 2, 3]
+    assert sk._reihe(lokal + [e(4, 400, eingereicht=50)]) == [4, 1, 2, 3]
 
 
 # --- reine Entscheidung ---------------------------------------------------------
