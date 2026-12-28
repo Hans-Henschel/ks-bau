@@ -286,6 +286,15 @@ haelt ihre feste Wahl mit dieser Dokumentation gleich (#5536).
 | Abnahme-Helfer Sonnet | scripts/abnahme_router_matrix.py:SUBS/sonnet-5.6 | claude | claude-sonnet-5-6 |
 | Abnahme-Helfer Haiku | scripts/abnahme_router_matrix.py:SUBS/haiku-5.5 | claude | claude-haiku-5-5 |
 
+## Tabelle D — Gemessene Claude-Namen, die der Katalog noch nicht führt
+
+Die Zeile entfällt, sobald der Katalog den Namen führt. Tabelle D dokumentiert nur den gemessenen Katalog-Verzug und gibt keine Freigabe; jeder Name muss als Claude-Abrufname in Tabelle B stehen.
+
+| model | gemessen_am | beleg |
+|---|---|---|
+| claude-opus-5-6 | 2026-12-21 | #5277 |
+| claude-sonnet-5-6 | 2026-12-21 | #5277 |
+
 ## Google-Einordnung 2026-08-18 (Hans' Hypothese belegt geprüft)
 
 **Hypothese:** *Gemini 3.7 Flash ist stärker als Gemini 3.1 Pro; 3.1 Pro läuft generell schlecht.*

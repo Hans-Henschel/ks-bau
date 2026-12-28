@@ -564,16 +564,19 @@ def test_bekannte_praefixe_bleiben_unberuehrt():
     ('{"openai": {"models": {"x": {}}}}', "Anthropic-Abschnitt fehlt"),
 ])
 def test_katalog_formen_melden_laut_statt_stumm_oder_absturz(tmp_path, inhalt, teil):
-    """#5536: fremde Katalogformen beeinflussen Claude-Namen nicht mehr."""
+    """#5536: Kartenwahl und unabhaengige Katalog-Formpruefung bleiben getrennt."""
     p = tmp_path / "k.json"
     p.write_text(inhalt, encoding="utf-8")
     meldungen = []
     liste, quelle = mr.claude_modelle(pfad=str(p), melder=meldungen.append)
     # #5536: geaenderter Vertrag, nicht weniger Schutz: alle Kartennamen muessen da sein.
     import modellkarte
-    assert set(liste) == {m for cli, m in modellkarte.kategorie_quelle() if cli == "claude"} | set(mr.CLAUDE_ALIASE), teil
+    assert set(liste) == {m for cli, m in modellkarte.kategorie_quelle() if cli == "claude"} | set(mr.CLAUDE_ALIASE)
     assert quelle == "modellkarte"
     assert meldungen == []
+    # Audit 12f8bd5a1b82: die getrennte Katalog-Pruefung darf nicht entfallen.
+    assert mr.claude_katalog_modelle(pfad=str(p), melder=meldungen.append) is None
+    assert any("KATALOG-AUSFALL" in m and teil in m for m in meldungen)
 
 
 # --------------------------------------------------------------------------- #

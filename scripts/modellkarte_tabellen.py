@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """Reiner Markdown-Tabellen-Leser der Modellkarte, ohne Registry-Abhaengigkeit."""
 import os
+from datetime import date
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _REFERENZ_PFAD = os.path.join(
@@ -83,6 +84,39 @@ def freigaben(wert):
     return tokens
 
 
+def gemessene_claude_namen(zeilen, tabelle_b):
+    """Tabelle D: dokumentierter Katalog-Verzug, niemals eine Freigabe.
+
+    Eine Karte ohne Tabelle D hat keine gemessenen Ausnahmen. Ist D vorhanden,
+    sind Header, Datum, Beleg und der Claude-Abrufname in B verpflichtend.
+    """
+    vorhanden = any(z.startswith("## Tabelle D") or
+                     (z.strip().startswith("|") and
+                      _split_zeile(z)[:2] == ["model", "gemessen_am"])
+                     for z in zeilen)
+    if not vorhanden:
+        return frozenset()
+    idx = _finde_header(zeilen, "model", "gemessen_am")
+    if _split_zeile(zeilen[idx]) != ["model", "gemessen_am", "beleg"]:
+        raise ModellkarteError("Tabelle D: erwartet model | gemessen_am | beleg")
+    abrufnamen = {s["model"] for s in tabelle_b if s["cli"] == "claude"}
+    namen = set()
+    for satz in _parse_tabelle(zeilen, idx):
+        name = satz["model"]
+        if not name.startswith("claude-") or name not in abrufnamen:
+            raise ModellkarteError(f"Tabelle D: '{name}' fehlt als voller Claude-Name in Tabelle B")
+        if name in namen or not satz["beleg"].strip() or satz["beleg"] == "—":
+            raise ModellkarteError(f"Tabelle D: doppelter Name oder fehlender Beleg bei '{name}'")
+        try:
+            datum = date.fromisoformat(satz["gemessen_am"])
+        except ValueError as exc:
+            raise ModellkarteError(f"Tabelle D: ungueltiges gemessen_am bei '{name}'") from exc
+        if datum.isoformat() != satz["gemessen_am"]:
+            raise ModellkarteError(f"Tabelle D: gemessen_am muss YYYY-MM-DD sein bei '{name}'")
+        namen.add(name)
+    return frozenset(namen)
+
+
 def pruefe_tabellen(zeilen, pfad=None):
     """Gemeinsamer Datenvertrag A/B; ungueltig ist nie eine leere Freigabeliste.
 
@@ -130,6 +164,7 @@ def pruefe_tabellen(zeilen, pfad=None):
             gesehen.add(paar)
         if not any(freigaben(basis[s["basismodell"]]["freigabe"]) for s in b):
             raise ModellkarteError("Abgeleitete Freigabeliste ist leer; kein Abschalten des Filters")
+        gemessene_claude_namen(zeilen, b)
         return a, b
     except ModellkarteError as exc:
         raise ModellkarteError(f"{ziel}: {exc}") from exc

@@ -13,7 +13,7 @@ der Referenz, gelesen ueber `modellkarte.kategorie_quelle()`) und den LIVE-Zugae
 `model_registry.claude_katalog_modelle()` aus `anthropic.models`). Beide Richtungen:
   1. Toter Zugang     : (cli, model) in Tabelle B, aber live nicht vorhanden.
      Claude-Ausnahme: Kurznamen werden nicht mit Katalog-IDs verglichen;
-     fehlende volle Namen melden nur Katalog-Verzug (kein Zugangsbeweis, #5277).
+     nur gemessene Namen aus Tabelle D melden Katalog-Verzug (#5277).
   2. Uneingeordneter  : (cli, model) live vorhanden, aber nicht in Tabelle B.
 
 INVENTAR statt gefilterter Auswahl (SYS-MODELLWAHL-01 E0): der Live-Read zieht
@@ -198,13 +198,15 @@ def pruefe(kategorie_fn=None, namen_fn=None):
     nicht_gefuehrt = []
     if gelistet_ok and live_ok:
         import model_registry  # lazy: Kartenfehler werden oben als Befund gefangen
-        # Kurznamen sind CLI-Aliasse, keine Katalog-Kennungen. Claude fehlt im
-        # Katalog != Zugang tot: belegter Katalog-Verzug (#5277).
+        # Kurznamen sind CLI-Aliasse, keine Katalog-Kennungen. Nur Tabelle D
+        # belegt Katalog-Verzug; sonst ist ein fehlender voller Name Drift.
         aliase = {("claude", name) for name in model_registry.CLAUDE_ALIASE}
         gelistet = gelistet - aliase
         live = live - aliase
         fehlend = gelistet - live
-        nicht_gefuehrt = sorted(paar for paar in fehlend if paar[0] == "claude")
+        gemessen = model_registry._kartenbestand()[2]
+        nicht_gefuehrt = sorted(paar for paar in fehlend
+                                if paar[0] == "claude" and paar[1] in gemessen)
         tot = sorted(fehlend - set(nicht_gefuehrt))
         ausgeschlossen = sorted(
             (cli, model) for cli, model in live - gelistet

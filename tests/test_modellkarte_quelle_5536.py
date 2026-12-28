@@ -249,9 +249,10 @@ def test_waechter_prueft_claude_gegen_katalog(monkeypatch, tmp_path):
     monkeypatch.setattr(mr, "_cli_namen", lambda: ("claude",))
     monkeypatch.setattr(mr, "cache_leeren", lambda: None)
     erg = mw.pruefe(kategorie_fn=lambda: {("claude", "claude-nur-karte"): {}})
-    # Katalog-Verzug ist kein toter Claude-Zugang (#5277, Audit #5536).
-    assert erg["tot"] == []
-    assert erg["nicht_gefuehrt"] == [("claude", "claude-nur-karte")]
+    # Audit 12f8bd5a1b82: nur Tabelle D belegt Verzug; der erfundene
+    # Name hat keinen Messbeleg und muss wieder als toter Zugang auffallen.
+    assert erg["tot"] == [("claude", "claude-nur-karte")]
+    assert erg["nicht_gefuehrt"] == []
     assert erg["uneingeordnet"] == [("claude", "claude-nur-katalog")]
     assert not erg["fehler"]
     pfad.write_text("{}", encoding="utf-8")
@@ -501,6 +502,74 @@ def test_kartenfehler_wird_nicht_gemerkt(monkeypatch, tmp_path):
     assert mr.claude_modelle()[0] == namen and len(versuche) == 2
     mr.cache_leeren()
     assert mr.claude_modelle()[0] == namen and len(versuche) == 3
+
+
+def test_waechter_meldet_weggefallenes_claude_modell(monkeypatch, tmp_path):
+    # Fehler vorab: ein verschwundenes Haiku wird als Katalog-Verzug versteckt.
+    # Naechster: test_waechter_mit_echter_karte_ohne_fehlalarm prueft nur D-Namen.
+    mr, mk = _welt(monkeypatch, tmp_path, KARTE.read_text(encoding="utf-8"))
+    mw = _laden("modellkarte_waechter", monkeypatch)
+    namen = {}
+    for cli, name in mk.kategorie_quelle():
+        namen.setdefault(cli, []).append(name)
+    pfad = tmp_path / "katalog.json"
+    volle = {n: {} for n in namen["claude"]
+             if n not in mr.CLAUDE_ALIASE and n != "claude-haiku-5-5"}
+    pfad.write_text(json.dumps({"anthropic": {"models": volle}}), encoding="utf-8")
+    monkeypatch.setattr(mr, "KATALOG_PFAD", str(pfad))
+    monkeypatch.setattr(mr, "bekannte_namen", lambda **kw: {c: list(ns) for c, ns in namen.items()})
+    erg = mw.pruefe()
+    assert erg["tot"] == [("claude", "claude-haiku-5-5")]
+    assert not erg["nicht_gefuehrt"]
+    assert "claude-haiku-5-5" in mw.render_report(erg)
+    assert mw.main([]) == 1
+
+
+def test_gemessene_namen_stehen_in_der_karte(monkeypatch, tmp_path):
+    # Fehler vorab: gemessene Ausnahmen verschwinden aus dem Datenvertrag.
+    # Naechster: test_feste_einzweck_modelle_stehen_in_der_karte prueft Tabelle C.
+    mr, mk = _welt(monkeypatch, tmp_path, KARTE.read_text(encoding="utf-8"))
+    tabellen = mr._kartentabellen
+    zeilen = tabellen.lese_zeilen()
+    saetze = tabellen._parse_tabelle(zeilen, tabellen._finde_header(zeilen, "model", "gemessen_am"))
+    assert saetze == [
+        {"model": "claude-opus-5-6", "gemessen_am": "2026-12-21", "beleg": "#5277"},
+        {"model": "claude-sonnet-5-6", "gemessen_am": "2026-12-21", "beleg": "#5277"},
+    ]
+    assert all(("claude", s["model"]) in mk.kategorie_quelle() for s in saetze)
+    text = KARTE.read_text(encoding="utf-8")
+    text = text.replace("| claude-opus-5-6 | 2026-12-21 | #5277 |", "| claude-fehlt-in-b | 2026-12-21 | #5277 |")
+    (tmp_path / "karte.md").write_text(text, encoding="utf-8")
+    with pytest.raises(mk.ModellkarteError, match="claude-fehlt-in-b"):
+        mr._kartenlisten()
+
+
+def test_kartenname_ohne_katalog_eintrag_wird_laut_gemeldet(monkeypatch, tmp_path):
+    # Fehler vorab: Karten-Tippfehler wird ohne Warnung bestaetigt und gewaehlt.
+    # Naechster: test_neues_modell_braucht_nur_die_karte prueft nur Waehlbarkeit.
+    text = KARTE.read_text(encoding="utf-8").replace("claude-haiku-5-5", "claude-haikuu-5-5")
+    mr, _ = _welt(monkeypatch, tmp_path, text)
+    pfad = tmp_path / "katalog.json"
+    pfad.write_text(json.dumps({"anthropic": {"models": {"claude-haiku-5-5": {}}}}), encoding="utf-8")
+    meldungen = []
+    ok, meldung = mr.pruefe_modellname("claude", "claude-haikuu-5-5", katalog_pfad=str(pfad), melder=meldungen.append)
+    assert ok and "claude-haikuu-5-5" in meldung
+    assert any("claude-haikuu-5-5" in m and "Katalog" in m for m in meldungen)
+    for name in ("claude-opus-5-6", "claude-sonnet-5-6", "sonnet"):
+        meldungen.clear()
+        assert mr.pruefe_modellname("claude", name, katalog_pfad=str(pfad), melder=meldungen.append) == (True, "")
+        assert not meldungen
+    meldungen.clear()
+    kandidaten = mr.alle_kandidaten(runner=lambda: "openai/gpt-6.1-sol", katalog_pfad=str(pfad), melder=meldungen.append)
+    assert any(k["model"] == "claude-haikuu-5-5" for k in kandidaten)
+    warnungen = [m for m in meldungen if "Katalog" in m and "claude-haikuu-5-5" in m]
+    assert len(warnungen) == 1
+    assert "claude-fable-5-2" not in warnungen[0]  # keine Freigabe
+    assert "claude-opus-5-6" not in warnungen[0]  # gemessene Ausnahme
+    meldungen.clear()
+    assert mr.pruefe_modellname("claude", "claude-haikuu-5-5", katalog_pfad=str(tmp_path / "fehlt.json"), melder=meldungen.append)[0]
+    assert any("KATALOG-AUSFALL" in m for m in meldungen)
+    assert not any("Tippfehler" in m for m in meldungen)
 
 
 def test_anlegen_meldet_fehlenden_preis(monkeypatch, tmp_path, capsys):
