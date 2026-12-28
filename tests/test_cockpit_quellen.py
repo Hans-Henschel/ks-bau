@@ -417,8 +417,14 @@ def w10_quellgrenzen(tmp_path, monkeypatch):
     import langfuse_bewertung as lb
     buch = tmp_path / 'w10-buch'
     buch.mkdir()
+    git_echt = pr.git_orte
     monkeypatch.setattr(pr, 'git_orte', lambda: (tmp_path, buch))
     monkeypatch.setattr(lb, 'go_scores_lesen', lambda name: [])
+    # Bestehende Langfuse-Rechentests bleiben bei ihrem isolierten Buch.
+    # E16-Mehrprojekt-Test setzt diese Systemgrenze explizit auf den echten Leser zurueck.
+    echt = cq.pruef_runden_lesen
+    monkeypatch.setattr(cq, 'pruef_runden_lesen', lambda **kw: pr.runden_je_plan(**kw))
+    return echt, git_echt
 
 
 @pytest.fixture
@@ -1336,7 +1342,8 @@ def test_ci_zaehlung_und_aussagekraeftiger_lauf(monkeypatch):
         # E16: Werkzeug-Pruefung statt des alten PC-Workflows, unabhaengig von GH_REPO.
         assert args[:7] == ["gh", "run", "list", "-R", "Hans-Henschel/ks-bau",
                            "--workflow", "ks-bau-pruefung.yml"]
-        assert args[args.index("--limit") + 1] == "10"
+        # E16: 100 holen, skipped entfernen, dann zehn fuer die Anzeige.
+        assert args[args.index("--limit") + 1] == "100"
         return json.dumps([{"createdAt": f"2026-11-{tag}T12:00:00Z", "conclusion": ergebnis,
             "status": status, "displayTitle": str(tag), "url": f"https://example.test/{tag}"}
             for tag, ergebnis, status in [(29, "", "in_progress"), (28, "skipped", "completed"),
@@ -1345,7 +1352,8 @@ def test_ci_zaehlung_und_aussagekraeftiger_lauf(monkeypatch):
     monkeypatch.setattr(cq, "aufruf", run)
     d = cq.tests_ci()
     ce.schema_pruefen("tests_ci", d)
-    assert d["zaehlung"] == {"success": 1, "failure": 1, "skipped": 1, "sonstige": 1}
+    # E16: uebersprungene Antrag-Laeufe zaehlen nicht; Schemafeld bleibt vorhanden.
+    assert d["zaehlung"] == {"success": 1, "failure": 1, "skipped": 0, "sonstige": 1}
     assert d["letzter_aussagekraeftiger"]["titel"] == "27"
     assert cq.ci_parse([])["letzter_aussagekraeftiger"] is None
 
@@ -4791,6 +4799,102 @@ def _e16_repo_lauf(monkeypatch, capsys):
     return gesehen
 
 
+@pytest.mark.parametrize('wert', ['', '   '])
+def test_e16_leerer_papier_ort_gilt_als_nicht_gesetzt(tmp_path, monkeypatch, capsys, wert):
+    ort = _e16_umgebung(monkeypatch, tmp_path)
+    _e16_leere_quellen(monkeypatch)
+    monkeypatch.setenv('KS_PAPIER_ROOT', wert)
+    assert cq.main(['wiedervorlagen']) == 0
+    aus = capsys.readouterr()
+    assert isinstance(json.loads(aus.out), dict), aus.err
+    assert cq.papier_ort() == ort / 'Bau_System'
+
+
+def test_e16_kaputte_ortsangabe_trifft_nur_papier_quellen(tmp_path, monkeypatch, capsys):
+    _e16_umgebung(monkeypatch, tmp_path)
+    monkeypatch.setenv('KS_SYSTEM_ORT', 'relativ/ungueltig')
+    assert cq.main(['test']) == 0
+    assert json.loads(capsys.readouterr().out) == {'anzahl': 1}
+    assert cq.main(['wiedervorlagen']) == 0  # normaler Datenfehler, kein Traceback
+    aus = capsys.readouterr()
+    assert isinstance(json.loads(aus.out), str) and 'FEHLER' in aus.err
+    assert 'Traceback' not in aus.err
+
+
+def test_e16_routinen_braucht_nur_worker(tmp_path, monkeypatch, capsys):
+    import worker_tafel
+    ort = _e16_umgebung(monkeypatch, tmp_path)
+    _e16_leere_quellen(monkeypatch)
+    papier = tmp_path / 'nur_worker'
+    (papier / 'docs/worker').mkdir(parents=True)
+    monkeypatch.setattr(worker_tafel, 'werkstatt_wurzel', lambda: papier)
+    assert cq.main(['routinen']) == 0
+    aus = capsys.readouterr()
+    assert isinstance(json.loads(aus.out), dict), aus.err
+    monkeypatch.setenv('KS_PAPIER_ROOT', str(papier))
+    assert cq.main(['wiedervorlagen']) != 0
+    assert str(papier).replace(chr(92), '/') in capsys.readouterr().err.replace(chr(92), '/')
+
+
+def _e16_ci_lauf(i, ergebnis='success'):
+    return dict(createdAt=f'2026-12-28T10:{i:02d}:00Z', conclusion=ergebnis,
+                status='completed', displayTitle=str(i), url=f'https://example.test/{i}')
+
+
+@pytest.mark.parametrize('nur_skips', [False, True])
+def test_e16_tests_ci_ohne_uebersprungene_laeufe(tmp_path, monkeypatch, capsys, nur_skips):
+    _e16_umgebung(monkeypatch, tmp_path)
+    roh = [_e16_ci_lauf(i, 'skipped' if nur_skips or i >= 12 else 'success') for i in range(50)]
+    befehle = []
+    monkeypatch.setattr(cq, 'aufruf', lambda args, **kw: befehle.append(args) or json.dumps(roh))
+    rc = cq.main(['tests_ci'])
+    aus = capsys.readouterr()
+    daten = json.loads(aus.out)
+    if nur_skips:
+        assert not isinstance(daten, dict) and 'FEHLER' in aus.err
+    else:
+        assert rc == 0
+        assert [r['titel'] for r in daten['laeufe']] == [str(i) for i in range(11, 1, -1)]
+        assert daten['zaehlung']['skipped'] == 0  # bestehendes Schemafeld bleibt
+    assert befehle[0][befehle[0].index('--limit') + 1] == '100'
+
+
+def test_e16_pruef_runden_beider_projekte(tmp_path, monkeypatch, ke, w10_quellgrenzen):
+    import pruef_runden as pr
+    ort = _e16_umgebung(monkeypatch, tmp_path)
+    haupt = ort / 'Bau_System'
+    bau = ort / 'Bau_System.fremd/ks-bau/_haupt'
+    papier = tmp_path / 'PLAN.md'
+    papier.write_text('# Plan', encoding='utf-8')
+    buecher = []
+    for i, root in enumerate((haupt, bau)):
+        ordner = root / '.git/ks_pruef_runden'
+        ordner.mkdir(parents=True)
+        b = pr.Buch('plan', [papier], papier, f'p{i}', '',
+                    orte=(root, ordner), ticket='ticket-42', stufe='leicht',
+                    uhr=lambda: '2026-12-28T00:00:00+00:00')
+        b.eintrag['plan_doc'] = 'PLAN.md'
+        b.beenden(0, [dict(adapter_exit=0, returncode=0, verdict='GO', model='fixture')])
+        buecher.append(ordner)
+    monkeypatch.setattr(cq, 'pruef_runden_lesen', w10_quellgrenzen[0])
+    monkeypatch.setattr(pr, 'git_orte', w10_quellgrenzen[1])
+    monkeypatch.chdir(bau)  # bisher irrtuemlich nur Buch der Kopie
+    # Echter Quellenpfad einschliesslich Budget und Kachelprojektion.
+    def lesen():
+        return cq.langfuse(jetzt=ke.lf.jetzt)['zahlen']['pruef_runden']
+    d = lesen()['daten'][0]
+    assert d['freigegeben'] == 2 and d['runden'] == [1, 1]
+    for p in buecher[1].glob('*.json'):
+        p.rename(p.with_suffix('.weg'))
+    buecher[1].rename(buecher[1].with_name('buch_weg'))
+    assert lesen()['daten'][0]['freigegeben'] == 1
+    buecher[0].rename(buecher[0].with_name('buch_weg'))
+    fehler = lesen()
+    assert 'fehler' in fehler and 'daten' not in fehler
+    with pytest.raises(FileNotFoundError, match='Buch fehlt'):
+        cq.pruef_runden_lesen()
+
+
 def test_e16_ticket_repo_gebunden(tmp_path, monkeypatch, capsys):
     _e16_umgebung(monkeypatch, tmp_path)
     ziel = 'Hans-Henschel/kalter-stern'
@@ -4836,7 +4940,10 @@ def test_e16_papier_ort_fehlt_ist_fehler(tmp_path, monkeypatch, capsys):
         # Beide Leser bekommen ihren tatsaechlichen Quell-Ort; alle Fehler-Assertions bleiben.
         import worker_tafel
         monkeypatch.setattr(worker_tafel, 'werkstatt_wurzel', lambda: papier)
-        for quelle in ('wiedervorlagen', 'routinen'):
+        # E16 A8: fehlendes vorhaben ist fuer routinen kein Fehler mehr;
+        # dafuer eigener positiver Test test_e16_routinen_braucht_nur_worker.
+        quellen = ('wiedervorlagen',) if vorhanden == 'docs/worker' else ('wiedervorlagen', 'routinen')
+        for quelle in quellen:
             monkeypatch.setenv('KS_PAPIER_ROOT', str(papier))
             rc = cq.main([quelle])
             aus = capsys.readouterr()
@@ -4857,7 +4964,8 @@ def test_e16_tests_ci_fragt_ks_bau(tmp_path, monkeypatch, capsys):
     assert '-R' in args, args
     assert args[args.index('-R') + 1] == 'Hans-Henschel/ks-bau'
     assert args[args.index('--workflow') + 1] == 'ks-bau-pruefung.yml'
-    assert args[args.index('--limit') + 1] == str(cq.TEST_LIMIT)
+    # E16: Abruffenster 100, erst danach skipped entfernen und TEST_LIMIT nehmen.
+    assert args[args.index('--limit') + 1] == str(cq.TEST_ABRUF_LIMIT)
 
 
 def test_e16_wiedervorlagen_mit_papier_ort(tmp_path, monkeypatch, capsys):
@@ -4878,7 +4986,8 @@ def test_e16_wiedervorlagen_mit_papier_ort(tmp_path, monkeypatch, capsys):
         assert '--root' in args, args
         assert Path(args[args.index('--root') + 1]) == papier
         assert {'--github', '--json', '--alle'} <= set(args)
-        assert Path(os.environ['KS_PAPIER_ROOT']) == papier
+        # E16: kein eager Export mehr; der Leser loest Papier erst bei Bedarf auf.
+        assert cq.papier_ort() == papier
     capsys.readouterr()
 
 

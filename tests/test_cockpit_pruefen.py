@@ -29,6 +29,42 @@ def pruefer():
     return mod
 
 
+def test_e16_direkt_bindet_projekt_ablauf_und_papier(pruefer, tmp_path, monkeypatch):
+    import cockpit_quellen as cq
+    for rel in ('scripts', 'papier/docs/worker', 'papier/docs/vorhaben'):
+        (tmp_path / rel).mkdir(parents=True)
+    (tmp_path / 'scripts/testgate_ausnahmen.txt').write_text('', encoding='utf-8')
+    monkeypatch.setattr(pruefer, 'ROOT', tmp_path)
+    monkeypatch.setenv('KS_PAPIER_ROOT', str(tmp_path / 'papier'))
+    monkeypatch.setenv('GH_REPO', 'fremd/projekt')
+    monkeypatch.setattr(pruefer, 'routine_namen', lambda: set())
+    monkeypatch.setattr(pruefer, 'ampel_mehrdeutig', lambda *a: [])
+    p = pruefer.Probe.__new__(pruefer.Probe)
+    p.cq = cq
+    p.env = dict(os.environ)  # Probe.aufruf uebergibt diesen Snapshot, nicht os.environ.
+    gesehen = []
+    def aufruf(cmd, *a, **kw):
+        gesehen.append((cmd, p.env.get('GH_REPO')))
+        return '{}'
+    p.aufruf = aufruf
+    p.speichern = lambda *a: None
+    p.direkt('probe')
+    ci = next(cmd for cmd, _ in gesehen if cmd[:3] == ['gh', 'run', 'list'])
+    assert '-R' in ci and ci[ci.index('-R') + 1] == 'Hans-Henschel/ks-bau'
+    assert ci[ci.index('--workflow') + 1] == 'ks-bau-pruefung.yml'
+    assert ci[ci.index('--limit') + 1] == '100'
+    park = next(cmd for cmd, _ in gesehen if len(cmd) > 1 and Path(cmd[1]).name == 'park_wiedervorlage.py')
+    assert '--github' in park and Path(park[park.index('--root') + 1]) == tmp_path / 'papier'
+    assert all(repo == 'Hans-Henschel/kalter-stern' for cmd, repo in gesehen)
+
+
+def test_e16_ci_links_zeigen_auf_baupruefung(pruefer):
+    text = (pruefer.ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8')
+    assert 'kalter-stern/actions/workflows/ks-tests-pc.yml' not in text
+    assert text.count('https://github.com/Hans-Henschel/ks-bau/actions/workflows/ks-bau-pruefung.yml') == 3
+    assert 'ks-mutation-trend.yml' in text
+
+
 @pytest.mark.parametrize('status', ['online', 'veraltet', 'fehlt', 'unlesbar'])
 def test_w12_e4_herz_konsument_liest_wort_und_original(pruefer, tmp_path, monkeypatch, status):
     """Plan E4/Beispiel5: Wörter statt Rohtext, Original im Tooltip.
@@ -1097,14 +1133,18 @@ def test_p_test_rohzaehlung_unabhaengig_vom_produkt_parser(
     monkeypatch.setattr(cq, 'quarantaene_parse', verboten)
     zeilen = [{'pfad': 'a.py', 'grund': 'kaputt', 'wieder_rein_wenn': 'repariert'}]
     quar = {'liste_geaendert': None, 'datei_zeilen': zeilen, 'test_zeilen': []}
-    ci = cq.ci_parse([])
-    a = {'tests_ci': '[]', 'quarantaene':
+    # E16: eine leere CI-Antwort ist jetzt ein Quellenfehler, kein gueltiges
+    # Fixture fuer die unabhaengige Quarantaene-Zaehlung. Echter laufender Run.
+    roh_ci = [dict(createdAt='2026-12-28T10:00:00Z', conclusion='', status='in_progress',
+                   displayTitle='Probe', url='https://example.test/run/1')]
+    ci = cq.ci_parse(roh_ci)
+    a = {'tests_ci': json.dumps(roh_ci), 'quarantaene':
          '  # Kommentar\n\n a.py | kaputt | repariert\n  ' + extra + '\n'}
     h = {'tests_ci': {'zustand': 'ok', 'daten': ci}, 'tests_quarantaene': {
         'zustand': 'ok', 'daten': quar, 'defekte_anzahl': defekte}}
     fakten = {'Zehn Läufe (V12)': {'objekt': {k: str(v) for k, v in ci['zaehlung'].items()}},
               'Jüngster abgeschlossener nicht übersprungener Lauf': {'wert': 'Quelle liefert dazu nichts'},
-              'Läufe und Links': {'texte': [], 'zeilen': []}}
+              'Läufe und Links': {'texte': [], 'zeilen': ci['laeufe']}}
     monkeypatch.setattr(p, 'vollstaendige_fakten', lambda *args: fakten)
     def locator(selector):
         if selector == '#p-te_ci,#p-te_quar':
@@ -2195,15 +2235,23 @@ def test_p_routinen_statisch_zaehlt_schreibwege_und_zahlenschwellen(pruefer, mut
     assert '_routinen_karte' in r['funktionen']
 
 
+def _e16_worker_ort(tmp_path, monkeypatch):
+    import shutil
+    papier = tmp_path / 'papier'
+    shutil.copytree(Path(__file__).resolve().parent / 'fixtures/worker_vorlagen', papier)
+    monkeypatch.setenv('REPO_ROOT', str(papier))
+    monkeypatch.setenv('KS_PAPIER_ROOT', str(papier))
+    return papier
+
+
 def test_p_routinen_ersatzskripte_und_folgefenster_echter_dom(pruefer, monkeypatch, tmp_path):
     """M4/M6: echte Naht und Glance/Edge; danach P-145/P-Esc im selben Lauf.
 
     V1: Kindprozesse sind hier das Pruefziel; nur Tafel/Orca-Systemgrenzen
     werden eingefroren. V3: Timeout-Mechanik kurz, 90-s-Messung separat.
     """
-    # V7 (Nachtrag Luecke 6 U1 #5029): die Werkstatt-Wurzel ist hier Eingabe (Zeitplan), nicht Gegenstand;
-    # ohne docs/worker (Export) liest worker_tafel.zeitplan_lesen() die Vorlagen unter tests/fixtures/worker_vorlagen.
-    monkeypatch.setenv('REPO_ROOT', str(Path(__file__).resolve().parent / 'fixtures' / 'worker_vorlagen'))
+    # E16: eigener Papier-Ort auch fuer Karten-Kinder; niemals echte Werkstatt lesen.
+    _e16_worker_ort(tmp_path, monkeypatch)
     from playwright.sync_api import sync_playwright
     import cockpit_erzeuger as ce
     import cockpit_quellen as cq
@@ -2338,9 +2386,8 @@ def test_wertung_offene_harte_routinenfaelle_nie_bestanden(pruefer):
 
 def test_p_routinen_haenger_echter_kindprozess_mit_enkel(pruefer, monkeypatch, tmp_path):
     """V1-Abweichung: die Prozessgrenze ist das Pruefziel, nicht als Timeout-Exception fingieren."""
-    # V7 (Nachtrag Luecke 6 U1 #5029): die Werkstatt-Wurzel ist hier Eingabe (Zeitplan), nicht Gegenstand;
-    # ohne docs/worker (Export) liest worker_tafel.zeitplan_lesen() die Vorlagen unter tests/fixtures/worker_vorlagen.
-    monkeypatch.setenv('REPO_ROOT', str(Path(__file__).resolve().parent / 'fixtures' / 'worker_vorlagen'))
+    # E16: eigener Papier-Ort auch fuer Karten-Kinder; niemals echte Werkstatt lesen.
+    _e16_worker_ort(tmp_path, monkeypatch)
     import cockpit_erzeuger as ce
     p = pruefer.Probe.__new__(pruefer.Probe)
     p.ziel = tmp_path

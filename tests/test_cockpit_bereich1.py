@@ -296,7 +296,11 @@ def test_T_LB_06(tmp_path, monkeypatch):
         assert json.loads(p.read_text(encoding='utf-8'))['zustand'] == 'ok'
 
 
-def test_T_LB_09(monkeypatch):
+def test_T_LB_09(monkeypatch, tmp_path):
+    # E16: Papier-Ort explizit, kein Lesen des Hauptordners.
+    for rel in ('docs/vorhaben', 'docs/worker'):
+        (tmp_path / rel).mkdir(parents=True)
+    monkeypatch.setenv('KS_PAPIER_ROOT', str(tmp_path))
     # Bestand: test_wartende_naeherung; neu: Aufrufzahl aller drei Bereich-1-Quellen.
     # Fängt zusätzliche Abrufe, fängt nicht echte Netzlast oder API-Verbrauch.
     aufrufe = []
@@ -322,7 +326,8 @@ def test_T_LB_09(monkeypatch):
     assert len(aufrufe) == 2 and aufrufe[1][0:3] == ['gh', 'issue', 'list']
     aufrufe.clear()
     cq.wiedervorlagen()
-    assert len(aufrufe) == 1 and aufrufe[0][-2:] == ['--json', '--alle']
+    assert len(aufrufe) == 1
+    assert aufrufe[0][2:] == ['--json', '--alle', '--root', str(tmp_path), '--github']
 
 
 def _kpi_bindungen():

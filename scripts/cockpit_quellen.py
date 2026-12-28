@@ -30,8 +30,11 @@ from testgate_klassen import _parse_ausnahmen
 ROOT = Path(__file__).resolve().parents[1]
 # V17: 1000 (Plan §2, BAUCH); voller Abruf ist ungültig statt still abgeschnitten.
 TICKET_LIMIT = 1000
-# V12: zehn Läufe (Plan §2, BAUCH), dazu jüngster abgeschlossener nicht-skipped Lauf.
+# V12: zehn nicht-uebersprungene Laeufe (Plan §2, BAUCH).
 TEST_LIMIT = 10
+# E16: 62/100 am 2026-12-28 uebersprungen (Audit-Messung im Auftrag).
+# Erst 100 holen, dann filtern: volle 10 bleiben trotz leerer Antrag-Laeufe sichtbar.
+TEST_ABRUF_LIMIT = 100
 # V2: jede Quelle läuft außen höchstens 120 s; auch direkte Aufrufe sind begrenzt.
 ZEITGRENZE_S = 120
 ALTER = r"(?:(?P<tage>\d+) Tage alt|Alter unbekannt)"
@@ -288,9 +291,9 @@ def wartende(*, jetzt=None):
     return daten
 
 
-def _papier_pruefen(root):
+def _papier_pruefen(root, ordner=("docs/vorhaben", "docs/worker")):
     root = Path(root)
-    for rel in ("docs/vorhaben", "docs/worker"):
+    for rel in ordner:
         if not (root / rel).is_dir():
             raise FileNotFoundError(f"Papier-Ort fehlt: {root / rel}")
     return root
@@ -299,15 +302,20 @@ def _papier_pruefen(root):
 def papier_ort():
     """E16: Papier bleibt in der Werkstatt, auch beim direkten Quellen-Aufruf."""
     import wurzeln
-    root = Path(os.environ["KS_PAPIER_ROOT"] if "KS_PAPIER_ROOT" in os.environ
-                else wurzeln.systemorte().hauptordner)
+    gesetzt = os.environ.get('KS_PAPIER_ROOT', '')
+    if gesetzt.strip():
+        root = Path(gesetzt)
+    else:
+        root = Path(wurzeln.systemorte().hauptordner)
     return _papier_pruefen(root)
 
 
+def wiedervorlagen_befehl():
+    return skript('park_wiedervorlage.py', '--json', '--alle', '--root', str(papier_ort()), '--github')
+
+
 def wiedervorlagen():
-    root = papier_ort()
-    roh = json.loads(aufruf(skript("park_wiedervorlage.py", "--json", "--alle",
-                                  "--root", str(root), "--github")))
+    roh = json.loads(aufruf(wiedervorlagen_befehl()))
     if any(q["status"] != "gelesen" for q in roh["quellen"]):
         raise ValueError("wiedervorlagen: mindestens eine Quell-Datei nicht lesbar")
     namen = {"bauplan": "bauplan", "github_ticket": "ticket", "park_register": "register"}
@@ -361,7 +369,7 @@ def _faelle_gleich(handlung, faelle, zeitzone='Europe/Berlin'):
 
 def routinen():
     from worker_tafel import zeitplan_lesen, werkstatt_wurzel
-    _papier_pruefen(werkstatt_wurzel())
+    _papier_pruefen(werkstatt_wurzel(), ('docs/worker',))
     from cockpit_erzeuger import routinen_kartendaten_pruefen
     d = json.loads(aufruf(skript("worker_tafel.py", "lage", "--json")))
     plan = zeitplan_lesen()
@@ -606,9 +614,28 @@ def ci_parse(roh):
     return {"zaehlung": zaehlung, "laeufe": laeufe, "letzter_aussagekraeftiger": aussage[0] if aussage else None}
 
 
+def tests_ci_befehl():
+    return ["gh", "run", "list", "-R", "Hans-Henschel/ks-bau", "--workflow", "ks-bau-pruefung.yml",
+            "--limit", str(TEST_ABRUF_LIMIT), "--json", "createdAt,conclusion,status,displayTitle,url"]
+
+
+def ci_auswahl(roh):
+    laeufe = sorted((r for r in roh if r['conclusion'] != 'skipped'),
+                    key=lambda r: r['createdAt'], reverse=True)[:TEST_LIMIT]
+    if not laeufe:
+        raise ValueError('tests_ci: keine nicht-uebersprungenen Laeufe im Abruf')
+    # zaehlung.skipped bleibt fuer Schema/Seite vorhanden (fuer die Auswahl 0).
+    return ci_parse(laeufe)
+
+
 def tests_ci():
-    return ci_parse(json.loads(aufruf(["gh", "run", "list", "-R", "Hans-Henschel/ks-bau", "--workflow", "ks-bau-pruefung.yml",
-        "--limit", str(TEST_LIMIT), "--json", "createdAt,conclusion,status,displayTitle,url"])))
+    return ci_auswahl(json.loads(aufruf(tests_ci_befehl())))
+
+
+def ticket_repo_binden(env=None):
+    from welle_merge import TICKET_REPO
+    ziel = os.environ if env is None else env
+    ziel['GH_REPO'] = TICKET_REPO
 
 
 # E6: dieselben Ausdrücke wie ks_last_und_tor.json; keine erfundenen Nullzahlen.
@@ -2530,11 +2557,10 @@ def langfuse(*, jetzt=None):
         # Wie beim Frische-Ausfall: CLI Exit 1 -> Sammlerzustand ausgefallen.
         # Ein einzelner erfolgreicher Zahlenblock bleibt dagegen Teilresultat.
         raise OSError('Langfuse: alle Zahlenabfragen fehlgeschlagen')
-    from pruef_runden import runden_je_plan
     daten['zahlen']['merge_scores'] = _lf_lesen(_lf_merge_scores, ende, LF_FRIST_S)
     # Zahlenblock-Vertrag cockpit_erzeuger.schema_pruefen: immer Liste von Objekten.
     daten['zahlen']['pruef_runden'] = _lf_lesen(
-        lambda **kw: [runden_je_plan(**kw)], ende, LF_BUCH_FRIST_S, buch=True)
+        lambda **kw: [pruef_runden_lesen(**kw)], ende, LF_BUCH_FRIST_S, buch=True)
     daten['kacheln'] = _lf_kacheln(daten['zahlen'], jetzt)
     daten.update(angeschlossen=True, hinweis="Keine Beobachtungen im Frischefenster (24 h); Datenstand unbekannt")
     if not antwort["data"]:
@@ -2553,6 +2579,14 @@ def langfuse(*, jetzt=None):
     daten.update(datenstand=stand.isoformat(), alter_s=alter, veraltet=alter >= 900,
                  hinweis="Angeschlossen · Kosten rechnerisch · Tag (UTC)")
     return daten
+
+
+def pruef_runden_lesen(**kw):
+    import wurzeln
+    from pruef_runden import runden_je_plan
+    orte = wurzeln.systemorte()
+    return runden_je_plan(projekte=[Path(orte.hauptordner),
+        Path(orte.fremd_ordner) / 'ks-bau/_haupt'], **kw)
 
 
 def modell_hinweise():
@@ -2799,10 +2833,7 @@ def diagramm_anteile(quelle, daten):
 
 def main(argv=None):
     import wurzeln
-    from welle_merge import TICKET_REPO
-    os.environ["GH_REPO"] = TICKET_REPO
-    if "KS_PAPIER_ROOT" not in os.environ:
-        os.environ["KS_PAPIER_ROOT"] = str(wurzeln.systemorte().hauptordner)
+    ticket_repo_binden()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("quelle", choices=(*LESER, "test"))
     parser.add_argument("--fall", choices=("gut", "muell", "haengt", "fehlt"), default="gut")
@@ -2840,7 +2871,7 @@ def main(argv=None):
         print(json.dumps({'art': exc.art, 'text': str(exc)}, ensure_ascii=False))
         print(f'{exc.art}: {exc}', file=sys.stderr)
         return 1
-    except (ValueError, KeyError, TypeError) as exc:
+    except (ValueError, KeyError, TypeError, wurzeln.WurzelFehler) as exc:
         # §4: lesbarer Prozess, aber ungültige Daten => Exit 0, ungültiges Quell-Schema.
         # Kein Ersatzwert: der Sammler weist diese Ausgabe als ungueltig zurück.
         print(f"FEHLER: {exc}", file=sys.stderr)
