@@ -8,16 +8,23 @@ H6: kein Stoppuhr-Abbruch: Import-Fortschritt ist das Lebenszeichen.
 """
 from __future__ import annotations
 
+from contextlib import redirect_stderr
 import importlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 
 import pytest
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Erstimporte und der echte conftest-Start brauchen frische Kindprozesse ohne Modulcache",
+    zustaendig="#5852",
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 # Keine allgemeinen Importfehler ausnehmen: nur diese nicht eigenstaendig
@@ -35,11 +42,21 @@ def _waechter(zusatz=None):
 
     vorher = (dict(os.environ), os.getcwd(), list(sys.path))
     beginn = time.perf_counter()
-    vorladen()
+    # Echte Textdatei: einige Erstimporte rufen stderr.reconfigure() auf.
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as diagnosen:
+        with redirect_stderr(diagnosen):
+            vorladen()
+        diagnosen.seek(0)
+        diagnosezeilen = diagnosen.read().splitlines()
     dauer = time.perf_counter() - beginn
-    assert vorher == (dict(os.environ), os.getcwd(), list(sys.path)), "Vorladen veraendert Prozesszustand"
+    nachher = dict(os.environ)
+    geaendert = {n for n in vorher[0].keys() | nachher.keys()
+                 if vorher[0].get(n) != nachher.get(n)}
+    assert geaendert <= {"PYTHONIOENCODING"}, geaendert
+    assert vorher[1:] == (os.getcwd(), list(sys.path)), "Vorladen veraendert cwd/sys.path"
     wurzeln = [importlib.import_module(n) for n in ("wurzeln", "scripts.wurzeln")]
-    befunde = []
+    befunde = [{"modul": "Vorladen", "datei": "Import", "zeile": 0, "abfrage": zeile}
+               for zeile in diagnosezeilen]
     aktuell = ""
 
     class Abfrage(BaseException):
@@ -111,13 +128,16 @@ def _waechter(zusatz=None):
 
 
 def _kind(zusatz=None):
+    from scripts.start_hilfe import verborgen_kwargs
+
     # Ohne Timeout: der Auftrag verlangt Lebenszeichen statt stiller Limits.
     args = [sys.executable, str(Path(__file__).resolve()), "--waechter"]
     if zusatz is not None:
         args.append(str(zusatz))
     beginn = time.perf_counter()
     lauf = subprocess.run(args, cwd=ROOT, stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, encoding="utf-8")
+                          capture_output=True, text=True, encoding="utf-8",
+                          **verborgen_kwargs())
     assert lauf.returncode == 0, lauf.stdout + lauf.stderr
     daten = json.loads(lauf.stdout.split("KS_WAECHTER_JSON=", 1)[1])
     print(f"Waechter-Kindprozess: {time.perf_counter() - beginn:.3f}s; "
@@ -150,37 +170,66 @@ def test_waechter_meldet_ein_neues_modul(tmp_path, abfrage):
         assert ("Popen:" if "subprocess" in abfrage else "systemorte") in treffer[0]["abfrage"]
 
 
-@pytest.mark.parametrize("wurzel_name", ["wurzeln", "scripts.wurzeln"])
-def test_unbestimmbarer_ort_hindert_den_start_nicht(tmp_path, monkeypatch, capsys, wurzel_name):
+def test_conftest_laedt_im_repo_vor():
+    from scripts.start_hilfe import verborgen_kwargs
+
+    # V1: Nur ein frischer Interpreter kann den echten Erstimport belegen.
+    code = """
+import runpy
+import sys
+from pathlib import Path
+root = Path.cwd()
+assert (root / 'scripts/wurzeln.py').is_file()
+assert 'scripts.set_schalter' not in sys.modules
+assert 'gate_vorflug' not in sys.modules
+runpy.run_path(str(root / 'tests/conftest.py'))
+assert 'scripts.set_schalter' in sys.modules, 'conftest hat scripts.set_schalter nicht vorgeladen'
+assert 'gate_vorflug' in sys.modules, 'conftest hat gate_vorflug nicht vorgeladen'
+"""
+    beginn = time.perf_counter()
+    lauf = subprocess.run([sys.executable, "-c", code], cwd=ROOT,
+                          stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, encoding="utf-8", **verborgen_kwargs())
+    assert lauf.returncode == 0, lauf.stdout + lauf.stderr
+    print(f"Echter conftest-Kindprozess: {time.perf_counter() - beginn:.3f}s")
+
+
+@pytest.mark.parametrize("fehlerart", ["ort", "anderer", "exit"])
+@pytest.mark.parametrize("ziel", ["modul", "wurzeln", "scripts.wurzeln"])
+def test_ladefehler_hindert_den_start_nicht(tmp_path, monkeypatch, capsys, ziel, fehlerart):
     import _vorladen
 
-    fehler = tmp_path / "vorlade_ortfehler_5852.py"
+    fehler = tmp_path / "vorlade_fehler_5852.py"
     weiter = tmp_path / "vorlade_weiter_5852.py"
-    fehler.write_text(f"from {wurzel_name} import WurzelFehler\n"
-                      "raise WurzelFehler('Testort nicht bestimmbar')\n", encoding="utf-8")
     weiter.write_text("geladen = True\n", encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setattr(_vorladen, "MODULE", (fehler.stem, weiter.stem))
-    # H4: erfolgreiche Testimporte am Ende ebenfalls entfernen.
     for name in (fehler.stem, weiter.stem):
         monkeypatch.delitem(sys.modules, name, raising=False)
-    originale = [(w, n, getattr(w, n))
-                 for w in map(importlib.import_module, ("wurzeln", "scripts.wurzeln"))
+    wurzeln = list(map(importlib.import_module, ("wurzeln", "scripts.wurzeln")))
+    originale = [(w, n, getattr(w, n)) for w in wurzeln
                  for n in ("_git_toplevel", "_ticket_git")]
+    klassen = {"ort": wurzeln[0].WurzelFehler, "anderer": ValueError, "exit": SystemExit}
+    klasse = klassen[fehlerart]
+    grund = "Testort nicht bestimmbar" if fehlerart == "ort" else "anderer Ladefehler"
+    ziel_name = fehler.stem if ziel == "modul" else ziel
+    # Nur die Import-Grenze faelschen: vorladen selbst und der Folgeimport sind echt.
+    echtes_importieren = importlib.import_module
+    versucht = []
+
+    def importieren(name, *args, **kwargs):
+        versucht.append(name)
+        if name == ziel_name:
+            raise klasse(grund)
+        return echtes_importieren(name, *args, **kwargs)
+
+    monkeypatch.setattr(_vorladen.importlib, "import_module", importieren)
+    monkeypatch.setattr(_vorladen, "MODULE", (ziel_name, weiter.stem))
     try:
         _vorladen.vorladen()
-        assert fehler.stem not in sys.modules
         assert sys.modules[weiter.stem].geladen is True
-        meldung = capsys.readouterr().err
-        assert fehler.stem in meldung and "Testort nicht bestimmbar" in meldung
-        assert len(meldung.splitlines()) == 1
-        assert all(getattr(w, n) is f for w, n, f in originale)
-        # Jeder andere Ladefehler bleibt laut, auch nach einem Ortsausfall.
-        sys.modules.pop(weiter.stem)
-        weiter.write_text("raise ValueError('anderer Ladefehler')\n", encoding="utf-8")
-        with pytest.raises(ValueError, match="anderer Ladefehler"):
-            _vorladen.vorladen()
-        assert weiter.stem not in sys.modules
+        assert versucht.index(ziel_name) < versucht.index(weiter.stem)
+        assert capsys.readouterr().err.splitlines() == [
+            f"Vorladen: {ziel_name}: {klasse.__name__}: {grund}"]
         assert all(getattr(w, n) is f for w, n, f in originale)
     finally:
         for name in (fehler.stem, weiter.stem):
