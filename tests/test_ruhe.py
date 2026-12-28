@@ -17,9 +17,13 @@ import nachzug  # noqa: E402
 import ruhe  # noqa: E402
 
 
-# Nur Repo-Aufloesung und Eltern-Abfrage; kein Import einer anderen Testdatei.
+# Nur Repo-/Planer-/Eltern-Lesungen; kein Import einer anderen Testdatei.
 FAKE_GH = r'''
 import json, sys
+# V-1: fehlende oertliche Planer-Zeile am Issue nachlesen.
+if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "body":
+    sys.stdout.write(json.dumps({"body": ""}))
+    sys.exit(0)
 if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
     sys.stdout.write(json.dumps({"message": "No parent issue found", "status": "404"}))
     sys.exit(1)

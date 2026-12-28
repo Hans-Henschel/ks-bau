@@ -328,6 +328,10 @@ from _spur_datei import zeile_anhaengen
 if sys.argv[1:3] == ["repo", "view"]:
     print(json.dumps({"nameWithOwner": "test/repo"}))
     sys.exit(0)
+# V-1: fehlende oertliche Planer-Zeile am Issue nachlesen.
+if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "body":
+    print(json.dumps({"body": ""}))
+    sys.exit(0)
 if sys.argv[1:3] == ["issue", "comment"]:   # #5107 E1: Auto-Stand bei FERTIG; Spur fuer die Tests
     zeile_anhaengen(os.environ["KS_FAKE_GH_SPUR"], json.dumps(sys.argv[1:], ensure_ascii=False))
     print("https://github.com/test/repo/issues/2984#issuecomment-1")

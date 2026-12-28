@@ -151,6 +151,10 @@ if sys.argv[1:3] == ["repo", "view"]:
 if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
     print(json.dumps({"message": "No parent issue found", "status": "404"}))
     sys.exit(1)
+# V-1: fehlende oertliche Planer-Zeile am Issue nachlesen.
+if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "body":
+    print(json.dumps({"body": ""}))
+    sys.exit(0)
 if sys.argv[1:3] == ["issue", "comment"]:   # #5107 E1: Auto-Stand bei FERTIG
     zeile_anhaengen(sys.argv[0] + ".spur", json.dumps(sys.argv[1:]))
     print("https://github.com/test/repo/issues/9#issuecomment-1")
