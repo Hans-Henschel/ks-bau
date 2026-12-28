@@ -348,19 +348,36 @@ def _vortest_laeuft(bedingung, eigenes_repo: bool, pruefzweig: bool) -> bool | N
     return bool(eval(text, {"__builtins__": {}}))
 
 
-# Einzige erlaubte Schritt-Bedingungen: Rechner-Art und die Zeitsumme auch nach roter Reihe.
-VORTEST_BEDINGUNGEN = ("runner.environment == 'github-hosted'", "runner.environment != 'github-hosted'",
-                       "${{ always() && steps.reihe.conclusion != 'skipped' }}")
+# Jeder Schritt mit genau seiner Bedingung (None = keine erlaubt); ein fehlender Schritt ist ein Verstoss.
+_GEHOSTET = "runner.environment == 'github-hosted'"
+VORTEST_SCHRITTE = {
+    "Checkout (voller Verlauf, Antrags-Kopf)": None,
+    "Python 3.12.10": _GEHOSTET,
+    "Umgebung GitHub-Rechner (venv, Pakete, PATH, Temp)": _GEHOSTET,
+    "Umgebung eigener Rechner (git, Python, PATH, Temp)": "runner.environment != 'github-hosted'",
+    "Projekt-Python pruefen": _GEHOSTET,
+    "pre-commit-Cache GitHub-Rechner": _GEHOSTET,
+    "Index herstellen": None,
+    "gitleaks v8.30.1 laden und Pruefsumme pruefen": None,
+    "Erzeugnisse bereitstellen": None,
+    "Pruefreihe ausfuehren": None,
+    "Sekunden je Pruefung": "${{ always() && steps.reihe.conclusion != 'skipped' }}",
+}
+VORTEST_RECHNER = """${{ fromJSON(vars.KS_RUNNER_VORTEST || vars.KS_RUNNER || '"windows-latest"') }}"""
+ANTRAGS_KOPF = "${{ github.event.pull_request.head.sha }}"
+BEREICH = "--from-ref origin/main --to-ref $env:KOPF_SHA"
 
 
 def _vortest_schritte(job: dict) -> list[str]:
-    """Kein anderer Schritt darf still ausfallen: fremde `if`-Bedingung oder continue-on-error."""
-    fehler = []
-    for schritt in job.get("steps", []):
+    """Kein Schritt darf still ausfallen: fremde `if`-Bedingung, fehlender Schritt oder continue-on-error."""
+    schritte = job.get("steps", [])
+    namen = [s.get("name") for s in schritte]
+    fehler = [f"{VORTEST}: Schritt {n} fehlt" for n in VORTEST_SCHRITTE if n not in namen]
+    for schritt in schritte:
+        if "if" in schritt and schritt["if"] != VORTEST_SCHRITTE.get(schritt.get("name")):
+            fehler.append(f"{VORTEST}: unbekannte Schritt-Bedingung an {schritt.get('name')}")
         if any(REIHE in z for z in _befehle({"steps": [schritt]})):
             continue
-        if "if" in schritt and schritt["if"] not in VORTEST_BEDINGUNGEN:
-            fehler.append(f"{VORTEST}: unbekannte Schritt-Bedingung an {schritt.get('name')}")
         if "continue-on-error" in schritt:
             fehler.append(f"{VORTEST}: continue-on-error am Schritt {schritt.get('name')}")
     return fehler
@@ -378,6 +395,10 @@ def _vortest_reihe(job: dict) -> list[str]:
         if "continue-on-error" in schritt:
             fehler.append(f"{VORTEST}: continue-on-error an der Pruefreihe")
         zeilen = _befehle({"steps": [schritt]})
+        if any(REIHE in z and BEREICH not in z for z in zeilen):
+            fehler.append(f"{VORTEST}: falscher Bereich")
+        if [z for z in zeilen if z][-1] != "exit $LASTEXITCODE":
+            fehler.append(f"{VORTEST}: Exit-Code der Reihe geht verloren")
         if any(REIHE in z and "--hook-stage manual" not in z for z in zeilen):
             fehler.append(f"{VORTEST}: Lauf ohne --hook-stage manual")
         if schritt.get("env", {}).get("KS_RECHNER") != "${{ runner.environment }}" or VORTEST_EIGEN_WENN not in zeilen:
@@ -402,6 +423,23 @@ def _vortest_reihe(job: dict) -> list[str]:
     return fehler
 
 
+def _vortest_rahmen(ablauf: dict, job: dict) -> list[str]:
+    """Rechte, Rechner-Wahl, geprueftes Stueck (Antrags-Kopf) und kein SKIP, das Haken still auslaesst."""
+    fehler = []
+    if ablauf.get("permissions") != {"contents": "read"} or "permissions" in job:
+        fehler.append(f"{VORTEST}: Rechte sind nicht nur contents: read")
+    if job.get("runs-on") != VORTEST_RECHNER:
+        fehler.append(f"{VORTEST}: andere Rechner-Wahl")
+    checkouts = [s.get("with", {}) for s in job.get("steps", []) if str(s.get("uses", "")).startswith("actions/checkout@")]
+    if (job.get("env", {}).get("KOPF_SHA") != ANTRAGS_KOPF or len(checkouts) != 1
+            or checkouts[0].get("ref") != ANTRAGS_KOPF or checkouts[0].get("fetch-depth") != 0):
+        fehler.append(f"{VORTEST}: geprueft wird nicht der Antrags-Kopf mit vollem Verlauf")
+    umgebungen = [ablauf.get("env", {}), job.get("env", {}), *(s.get("env", {}) for s in job.get("steps", []))]
+    if any("SKIP" in u for u in umgebungen) or any(re.search(r"\bSKIP\b", z) for z in _befehle(job)):
+        fehler.append(f"{VORTEST}: SKIP laesst Haken aus")
+    return fehler
+
+
 def _verstoesse_vortest(dateien: dict[str, str]) -> list[str]:
     if VORTEST not in dateien:
         return [f"{VORTEST}: Datei fehlt"]
@@ -409,6 +447,10 @@ def _verstoesse_vortest(dateien: dict[str, str]) -> list[str]:
     fehler = []
     ausloeser = ablauf.get(True, ablauf.get("on"))
     antrag = ausloeser.get("pull_request") if isinstance(ausloeser, dict) else None
+    if isinstance(ausloeser, dict) and set(ausloeser) - {"pull_request"}:
+        fehler.append(f"{VORTEST}: weiterer Ausloeser")
+    if antrag and set(antrag) - {"branches", "types"}:
+        fehler.append(f"{VORTEST}: Filter an pull_request")
     if antrag is None:
         fehler.append(f"{VORTEST}: Ausloeser pull_request fehlt")
     else:
@@ -431,7 +473,7 @@ def _verstoesse_vortest(dateien: dict[str, str]) -> list[str]:
                 fehler.append(f"{VORTEST}: falsch bei {lage}")
     if any(PYTEST.search(z) for z in _befehle(job)):
         fehler.append(f"{VORTEST}: direkter pytest-Aufruf")
-    return fehler + _vortest_schritte(job) + _vortest_reihe(job)
+    return fehler + _vortest_rahmen(ablauf, job) + _vortest_schritte(job) + _vortest_reihe(job)
 
 
 def test_vortest_am_antrag():
@@ -498,6 +540,36 @@ def test_gegenproben_vortest():
             probe = neu(anker, f"{anker}        {zusatz}\n")
         proben[titel] = (probe, erwartet)
 
+    fremd = "if: runner.environment != 'github-hosted'"
+    proben["Bedingung am falschen Schritt"] = (
+        neu("      - name: Erzeugnisse bereitstellen\n", f"      - name: Erzeugnisse bereitstellen\n        {fremd}\n"),
+        "Schritt-Bedingung an Erzeugnisse bereitstellen")
+    proben["Zeitsumme mit Rechner-Bedingung"] = (
+        neu("if: ${{ always() && steps.reihe.conclusion != 'skipped' }}", fremd),
+        "Schritt-Bedingung an Sekunden je Pruefung")
+    reihe_env = "        id: reihe\n        env:\n"
+    kopf = "${{ github.event.pull_request.head.sha }}"
+    proben.update({
+        "Schritt fehlt": (neu("      - name: Index herstellen\n", "      - name: Index\n"),
+                          "Schritt Index herstellen fehlt"),
+        "leerer Bereich": (
+            {**stand, VORTEST: stand[VORTEST].replace("--to-ref $env:KOPF_SHA", "--to-ref origin/main")},
+            "falscher Bereich"),
+        "Kopf ist die Basis": (neu(f"KOPF_SHA: {kopf}", "KOPF_SHA: ${{ github.event.pull_request.base.sha }}"),
+                               "nicht der Antrags-Kopf"),
+        "Checkout ohne Antrags-Kopf": (neu(f"ref: {kopf}", "ref: main"), "nicht der Antrags-Kopf"),
+        "Reihe ohne Exit-Code": (
+            neu("          }\n          exit $LASTEXITCODE\n\n      - name: Sekunden", "          }\n\n      - name: Sekunden"),
+            "Exit-Code der Reihe"),
+        "Haken uebersprungen": (neu(reihe_env, reihe_env + "          SKIP: vortest-gitleaks\n"), "SKIP"),
+        "zweiter Ausloeser": (neu("on:\n  pull_request:", "on:\n  pull_request_target:\n  pull_request:"),
+                              "weiterer Ausloeser"),
+        "Pfad-Filter": (neu("    branches: [main]\n", "    branches: [main]\n    paths-ignore: ['**.md']\n"),
+                        "Filter an pull_request"),
+        "Schreibrechte": (neu("  contents: read\n", "  contents: write\n"), "Rechte"),
+        "feste eigene Rechner": (neu("""'"windows-latest"') }}""", """'["self-hosted"]') }}"""), "Rechner-Wahl"),
+    })
+
     for titel, (probe, erwartet) in proben.items():
         fehler = _verstoesse_vortest(probe)
         assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"
@@ -505,6 +577,7 @@ def test_gegenproben_vortest():
 
 # L2 (#5809): eingereiht wird nur mit gruenem Vortest; der Notweg ist sonst so streng wie die Regel default.
 SPERRE = "check-success = ks-vortest"
+DEFAULT_EINREIHEN = ["base = main", "-from-fork", SPERRE]
 NOTWEG_EINREIHEN = ["base = main", "-from-fork", "label = ks-notweg"]
 
 
@@ -517,6 +590,8 @@ def _verstoesse_einreih(text: str) -> list[str]:
     fehler = []
     if SPERRE not in default.get("queue_conditions", []):
         fehler.append(f"{MERGIFY}: default ohne {SPERRE}")
+    if default.get("queue_conditions") != DEFAULT_EINREIHEN:
+        fehler.append(f"{MERGIFY}: default queue_conditions sind nicht {DEFAULT_EINREIHEN}")
     if notweg.get("queue_conditions") != NOTWEG_EINREIHEN:
         fehler.append(f"{MERGIFY}: notweg queue_conditions sind nicht {NOTWEG_EINREIHEN}")
     for schluessel in sorted((default.keys() | notweg.keys()) - {"name", "queue_conditions"}):
@@ -548,6 +623,8 @@ def test_gegenproben_einreih_sperre():
         "ohne Bedingung": (
             mit({**default, "queue_conditions": [b for b in default["queue_conditions"] if b != SPERRE]}, notweg),
             "default ohne check-success = ks-vortest"),
+        "ohne base = main": (
+            mit({**default, "queue_conditions": ["-from-fork", SPERRE]}, notweg), "default queue_conditions sind nicht"),
         "ohne notweg": (mit(default), "statt default vor notweg"),
         "vertauschte Reihenfolge": (mit(notweg, default), "statt default vor notweg"),
         "notweg ohne Label": (

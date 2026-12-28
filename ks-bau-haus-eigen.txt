@@ -3,7 +3,7 @@
 # ein Unterschied ausserhalb dieser Liste ist eine Abweichung. Form je Zeile: <Pfad oder Muster> | <Grund>.
 # Muster: ein Pfad mit "/" am Ende gilt fuer alles darunter.
 .github/workflows/ | eigene Haus-Pruefungen (Etappe 5.3); Rechner ueber Repo-Variable KS_RUNNER: Mini-Runner, solange privat (5.3b), leer windows-latest (7.0b); die Werkstatt-Workflows fehlen im Haus
-.mergify.yml | Warteschlange des Hauses mit den Haus-Pruefungen ks-gate, gitleaks, ks-tests (Etappe 5.3); Einreihen nur mit ks-vortest, Notweg ks-notweg (#5809)
+.mergify.yml | Warteschlange des Hauses mit den Haus-Pruefungen ks-gate, gitleaks, ks-tests (Etappe 5.3); Einreihen nur mit ks-vortest, Notweg ueber KS_VORTEST=aus und Label ks-notweg (#5809)
 README.md | fuer Fremde neu (Etappe 3.4)
 LICENSE | fuer Fremde neu (Etappe 3.4)
 ks-projekt.json | Projekt-Datei des Hauses, Feld pruefung gehostet (Etappe 4.2)
