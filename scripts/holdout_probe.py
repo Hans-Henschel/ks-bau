@@ -686,9 +686,7 @@ def _erster_kandidat(slot, ausschluss_familien):
     if not liste:
         raise RuntimeError("kein %s-Kandidat nach Familien-Ausschluss %s"
                            % (slot, list(ausschluss_familien or ())))
-    if slot != "pruefer":
-        return liste[0]
-    # #5420: der Pruefer-Slot startet unter dem Startnamen.
+    # #5420: jeder Slot startet unter dem Startnamen.
     import model_registry  # noqa: PLC0415
     return dict(liste[0], model=model_registry.startname(liste[0]["model"]))
 

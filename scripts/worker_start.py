@@ -453,10 +453,14 @@ def modell_waehlen(aussen, ausgeschlossen=()):
         kandidaten = list(aussen.kandidaten())
     except Exception as exc:
         raise WorkerFehler("Kandidaten der Engine nicht lesbar: %s" % exc) from exc
+    import model_registry  # erst hier: der Import des Starters bleibt schlank
+    # #5420: versucht ist der STARTNAME, sonst liefe Neon je Platz-Name erneut.
+    versucht: set[tuple[str, str]] = {(c, model_registry.startname(m)) for c, m in ausgeschlossen}
     for k in kandidaten:
-        if ((k["cli"], k["model"]) in traeger
-                and (k["cli"], k["model"]) not in ausgeschlossen):
-            return k["cli"], k["model"]
+        if (k["cli"], k["model"]) in traeger:
+            start: tuple[str, str] = (k["cli"], model_registry.startname(k["model"]))
+            if start not in versucht:
+                return start
     raise WorkerFehler("kein rufbares Modell traegt heute die Freigabe 'routing' "
                        "(%d Traeger in der Karte, %d rufbare Kandidaten, Schnitt leer)"
                        % (len(traeger), len(kandidaten)))
