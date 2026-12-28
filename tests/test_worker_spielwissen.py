@@ -729,6 +729,94 @@ def test_offener_block_vor_fremdem_codeblock(welt, capsys):
     assert p.name in err and 'alt' in err
 
 
+def test_verlinktes_tag_geht_vor(welt, monkeypatch):
+    lauf, _, tags, gesehen, _ = welt
+    repo = 'https://github.com/a/b'
+    tags[repo] = ['v4.0', 'release-4.0.0', 'release-4.1.0', 'v9.0']
+    d = lauf([eintrag(version='4.0', quelle=repo + '/releases/tag/release-4.0.0')])
+    assert d['melden'][0]['neu'] == '4.1.0'
+    assert re.fullmatch(gesehen['alt']['include_regex'], 'release-4.0.0')
+    values, errors, comparisons = auswahl_im_bootstrap(
+        monkeypatch, gesehen, {'alt': '4.0'}, {'alt': tags[repo]})
+    assert values == {'alt': '4.1.0'} and not errors and comparisons == {'alt': 1}
+
+
+def test_fehlendes_psutil_bricht_vor_dem_start_ab(monkeypatch, capsys):
+    import builtins
+
+    original_import = builtins.__import__
+    starts = []
+
+    def ohne_psutil(name, *args, **kwargs):
+        if name == 'psutil':
+            raise ModuleNotFoundError('psutil')
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, '__import__', ohne_psutil)
+    monkeypatch.setattr(w.subprocess, 'Popen', lambda *a, **kw: starts.append(a))
+    monkeypatch.setattr(w, 'laufen', lambda **kw: w.prozess_ausgabe(
+        ['git'], {}, zeitgrenze=1, plattform='nt'))
+    assert w.main(['--json']) == 1
+    assert not starts
+    assert 'psutil' in capsys.readouterr().err
+
+    # Every error between suspended start and resume must reap the direct child,
+    # even if job assignment fails outside the documented OS-error cases.
+    monkeypatch.setattr(builtins, '__import__', original_import)
+    events = []
+
+    class Job:
+        def zuweisen(self, pid):
+            raise RuntimeError('assignment failed')
+        def schliessen(self):
+            events.append('closed')
+
+    class Kind:
+        pid = 123  # Synthetic interface value, never a liveness assertion (H7).
+        def kill(self):
+            events.append('killed')
+        def wait(self):
+            events.append('reaped')
+
+    monkeypatch.setattr(w, 'Job', Job)
+    monkeypatch.setattr(w.subprocess, 'Popen', lambda *a, **kw: Kind())
+    with pytest.raises(RuntimeError, match='assignment failed'):
+        w.prozess_ausgabe(['git'], {}, zeitgrenze=1, plattform='nt')
+    assert events == ['killed', 'reaped', 'closed']
+
+
+def test_engine_hinweis_und_vorsatz_mit_vorabwort(welt, monkeypatch):
+    lauf, v, tags, gesehen, _ = welt
+    for note in ('Unreal Engine 5.5', 'Schema 5.5'):
+        v['alt'] = '1.3.0'
+        d = lauf([eintrag(version='1.2.3 (' + note + ')')])
+        assert d['melden'][0]['neu'] == '1.3.0' and not d['nicht_pruefbar']
+    for text, expected in [('Doku-Stand Unreal Engine 5.9', '5.9'),
+                           ('Schnittstelle v1, Schema 1.2.1', '1.2.1')]:
+        assert w.nummer(text) == expected
+    repo = 'https://github.com/a/b'
+    for pre in ('pre-commit-v', 'dev-tools-v', 'exp-tools-v'):
+        tags[repo] = [pre + '1.0', pre + '1.1', pre + '9.0-beta']
+        d = lauf([eintrag(quelle=repo)])
+        assert d['melden'][0]['neu'] == '1.1'
+        values, errors, comparisons = auswahl_im_bootstrap(
+            monkeypatch, gesehen, {'alt': '1.0'}, {'alt': tags[repo]})
+        assert values == {'alt': '1.1'} and not errors and comparisons == {'alt': 1}
+    for pre in ('beta-', 'nightly-', 'dev-', 'rc-'):
+        assert w.tag_form(eintrag(), '1.0', [pre + '1.0']) is None
+
+
+def test_zeichen_ausserhalb_der_grundebene(monkeypatch):
+    # Real UTF-8 TOML transport and production bootstrap; remote retrieval only
+    # is replaced. Include DEL, which TOML forbids as a literal control character.
+    k = 'emoji-\U0001f680'
+    config = {k: {'source': 'regex', 'url': 'https://example.invalid/\U0001f680',
+                  'regex': '(1\\.1)\U0001f680\x7f'}}
+    values, errors, comparisons = auswahl_im_bootstrap(
+        monkeypatch, config, {k: '1.0'}, {k: ['1.1']})
+    assert values == {k: '1.1'} and not errors and comparisons == {k: 1}
+
+
 def test_zwei_laeufe_kennung(welt):
     lauf, v, *_ = welt
     v["alt"] = "1.1"
