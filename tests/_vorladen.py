@@ -75,9 +75,14 @@ def vorladen():
 
                 def gemerkt(ort, *argumente, _name=name, _funktion=funktion):
                     frage = (_name, str(ort), argumente)
-                    if frage not in merker:
-                        merker[frage] = _funktion(ort, *argumente)
-                    return merker[frage]
+                    if frage in merker:
+                        return merker[frage]
+                    antwort = _funktion(ort, *argumente)
+                    # None ist kein Git-Ergebnis; der naechste Import fragt neu.
+                    # Geworfene Fehler verlassen den Aufruf ebenfalls ohne Merker.
+                    if antwort is not None:
+                        merker[frage] = antwort
+                    return antwort
 
                 laden(wurzel_name + "." + name, lambda: setattr(w, name, gemerkt))
 

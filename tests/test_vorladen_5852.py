@@ -30,11 +30,11 @@ pytestmark = pytest.mark.schwer(
     zustaendig="#5852",
 )
 
-# Keine allgemeinen Importfehler ausnehmen: nur diese nicht eigenstaendig
-# ladbaren Vorlagen/Adapter, mit dem heute belegten Grund.
 # Unabhaengig von der Vorladeliste: diese nackten Namen haben echte Konsumenten.
 BENCH_NACKT = ("bench.pruefreihe2.pruefgut_bau", "bench.gobias.gobias_messung")
 
+# Keine allgemeinen Importfehler ausnehmen: nur diese nicht eigenstaendig
+# ladbaren Vorlagen/Adapter, mit dem heute belegten Grund.
 LADE_AUSNAHMEN = {
     "tier1_smoke_template": "Vorlage: benoetigt das Platzhalter-Modul scripts.MODUL",
     "scripts.tier1_smoke_template": "Vorlage: benoetigt das Platzhalter-Modul scripts.MODUL",
@@ -292,6 +292,56 @@ def test_ladefehler_hindert_den_start_nicht(tmp_path, monkeypatch, ziel, fehlera
         assert all(getattr(w, n) is f for w, n, f in originale)
     finally:
         for name in (fehler.stem, weiter.stem):
+            sys.modules.pop(name, None)
+
+
+@pytest.mark.parametrize("funktion,erster_fehler", [
+    ("_git_toplevel", "none"),
+    ("_ticket_git", "none"),
+    ("_ticket_git", "exception"),
+])
+def test_fehlgeschlagene_git_antwort_wird_nicht_gemerkt(
+        tmp_path, monkeypatch, funktion, erster_fehler):
+    import _vorladen
+
+    wurzeln = list(map(importlib.import_module, ("wurzeln", "scripts.wurzeln")))
+    antwort = str(tmp_path / "echter_git_baum")
+    aufrufe = []
+
+    def git(ort, *argumente):
+        aufrufe.append((ort, argumente))
+        if len(aufrufe) == 1:
+            if erster_fehler == "exception":
+                raise wurzeln[0].WurzelFehler("Git-Start fehlgeschlagen")
+            return None
+        return antwort
+
+    for w in wurzeln:
+        monkeypatch.setattr(w, funktion, git)
+    namen = tuple(f"vorlade_git_probe_5852_{i}" for i in range(3))
+    for i, name in enumerate(namen):
+        wurzel_name = "wurzeln" if i == 0 else "scripts.wurzeln"
+        argumente = (str(tmp_path),) if funktion == "_git_toplevel" else (
+            str(tmp_path), "rev-parse", "--show-toplevel")
+        (tmp_path / (name + ".py")).write_text(
+            f"from {wurzel_name} import {funktion}\n"
+            f"antwort = {funktion}(*{argumente!r})\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(_vorladen, "MODULE", namen)
+    try:
+        ausfaelle = _vorladen.vorladen()
+        if erster_fehler == "exception":
+            assert ausfaelle == [
+                f"Vorladen: {namen[0]}: WurzelFehler: Git-Start fehlgeschlagen"]
+        else:
+            assert ausfaelle == []
+            assert sys.modules[namen[0]].antwort is None
+        assert sys.modules[namen[1]].antwort == antwort
+        assert sys.modules[namen[2]].antwort == antwort
+        assert aufrufe == [(str(tmp_path), argumente[1:])] * 2
+        assert all(getattr(w, funktion) is git for w in wurzeln)
+    finally:
+        for name in namen:
             sys.modules.pop(name, None)
 
 
