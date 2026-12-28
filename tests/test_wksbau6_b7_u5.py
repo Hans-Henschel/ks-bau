@@ -16,6 +16,11 @@ import scripts.orca_ticket as ot
 from test_orca_ticket import FakeB2Auf
 from test_wksbau6_b7 import _Ende, _FernNaht, _FernNahtTerminalFehler
 
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Startet selbst keinen Prozess; die Fakes kommen aus test_orca_ticket.py, das Kindprozesse startet",
+    zustaendig="ticket-4610 (W-KSBAU-6 B′7.5)",
+)
+
 
 class _FernAufEndeFehler(_FernNaht):
     """Terminal-Anlage gelingt; die erste Lesung liefert den laut gemeldeten Abbruch des Ziel-Klons und

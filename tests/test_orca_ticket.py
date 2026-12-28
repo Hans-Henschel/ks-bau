@@ -629,7 +629,7 @@ def test_papier_abschnitt_in_auftrag_idempotent(tmp_path):
         assert text.count("## Papier\n") == 1
         assert "papier-alt" not in text and str(pfad) in text
         assert "Hans-Henschel/kalter-stern" in text and "ticket/9001-x" in text
-        assert "Landung des Papiers: B′4; bis dahin nicht landen" in text
+        assert "landen 9001 --papier" in text and "nicht landen" not in text
         assert text.replace(block, "") == werk + starter
 
 
@@ -4459,11 +4459,576 @@ def test_starter_nummer_liest_orcas_pfad_schreibweise():
     assert ot.starter_nummer("id:2b6b55b1::" + set_schalter.TICKET_DACH + "mini")[0] is None
 
 
+# Betroffene Stellen und Abhaengigkeiten (#4610): praxis_freigabe -> _leer_fall /
+# _papier_seite_pruefen -> beenden/ohne_ordner_beenden; starten/fern_starten ->
+# sitzung_starten -> sitzung_vorbereiten. Prozess-Naht: Git/gh/Orca.
+# Andere Produktionsdateien, Regeln, Konfiguration und externe Schreiber: leer.
+def _ort_ausweg_pruefen(text, nr, monkeypatch, *, rechner=None):
+    """Die gedruckten Befehle durch den echten Parser, ohne ihre Wirkungen."""
+    import argparse
+    import shlex
+    fern = f" --rechner {rechner}" if rechner else ""
+    ruhen = f'python scripts/orca_ticket.py ruhen --ticket {nr} --hans-wort "<Hans\' Wort>"{fern}'
+    auf = f"python scripts/orca_ticket.py auf {nr}{fern}"
+    assert f"`{ruhen}` und dann `{auf}`" in text
+    assert "Stand-Notiz am Ticket" in text
+    assert "Workspaces-Ordner in Orca" in text and "nestWorkspaces (aus)" in text
+    assert "KS_TICKET_WORKTREES/KS_SYSTEM_ORT" in text
+    original = argparse.ArgumentParser.parse_args
+
+    class Gelesen(Exception):
+        pass
+
+    def lesen(parser, *a, **kw):
+        daten = original(parser, *a, **kw)
+        raise Gelesen(daten)
+
+    with monkeypatch.context() as m:
+        m.setattr(argparse.ArgumentParser, "parse_args", lesen)
+        for befehl in (ruhen, auf):
+            with pytest.raises(Gelesen) as exc:
+                ot.main(shlex.split(befehl)[2:])
+            daten = exc.value.args[0]
+            assert daten.rechner == rechner
+            if befehl == ruhen:
+                assert str(daten.ticket) == str(nr) and daten.hans_wort == "<Hans' Wort>"
+            else:
+                assert str(daten.nr) == str(nr)
+
+
+def _ohne_landung_welt(tmp_path, monkeypatch):
+    """Vorhandene Ende-Naht wiederverwenden; nur neue Git-Lesungen ergaenzen."""
+    from test_wksbau6_b7_u3 import _FakeTor
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs = w.papier_prs = []
+    w.praxis = [{"body": "PRAXIS-LAUF GRUEN commit=" + "a" * 40
+                 + " datum=2026-12-06 art=papier", "createdAt": "2026-12-06T00:00:00Z"}]
+    w.neu_fehler = None
+    original = w.git
+
+    def git(*args, **kw):
+        cwd = Path(kw.get("cwd", ot.ROOT))
+        if args[:2] == ("rev-list", "--count"):
+            w.protokoll_git.append((args, dict(kw)))
+            if w.neu_fehler == "unlesbar":
+                return SimpleNamespace(stdout="unlesbar", returncode=0)
+            vor = (w.neu_fehler == "code-commit" and cwd == w.target
+                   or w.neu_fehler == "papier-commit" and cwd == w.papier)
+            return SimpleNamespace(stdout="1" if vor else "0", returncode=0)
+        if args == ("status", "--porcelain", "--untracked-files=all") and cwd == w.target:
+            w.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout="?? neu.txt" if w.neu_fehler == "schmutzig" else "", returncode=0)
+        return original(*args, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    original_gh = w.gh
+
+    def gh(*args):
+        if args[:2] == ("issue", "view") and "labels" in args:
+            return json.dumps({"labels": [{"name": m} for m in w.marken]})
+        return original_gh(*args)
+
+    monkeypatch.setattr(w, "gh", gh)
+    return w
+
+
+def test_ende_ks_bau_ohne_landung_schliesst_mit_gruener_marke_am_stehenden_ordner(tmp_path, monkeypatch, capsys):
+    """T7-106 | P-B'7m / M17: echte Ende-Kette, keine Landung in beiden Repos."""
+    w = _ohne_landung_welt(tmp_path, monkeypatch)
+    frei, grund = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
+    assert frei and "auf keiner Seite etwas gelandet oder begonnen" in grund
+    assert ot.main(["ende", "--ticket", "2118", "--hans-wort", "ja"], naht=w) == 0
+    assert w.state == "CLOSED"
+    assert any(e[:3] == ("gh", "issue", "close") for e in w.effects)
+    for cwd in (w.target, w.papier):
+        assert any(a == ("rev-list", "--count", "origin/main..HEAD") and k.get("cwd") == cwd
+                   for a, k in w.protokoll_git)
+
+
+def test_ende_ks_bau_ohne_landung_schliesst_ohne_ordner_trotz_gruener_marke(tmp_path, monkeypatch, capsys):
+    """T7-107 | P-B'7m / M17: #4324 auch nach gruenem Papier-Lauf."""
+    w = _ohne_landung_welt(tmp_path, monkeypatch)
+    # Eigene leere Test-Ordner nur verschieben, nicht loeschen: der reale Ordner-Test bleibt echt.
+    w.target.rename(tmp_path / "unbeteiligter-code-ordner")
+    w.papier.rename(tmp_path / "unbeteiligter-papier-ordner")
+    w.p_reg = w.p_branch = w.klon_wt = w.entry = w.branch = False
+    w.zweig_im_ordner = False
+    w.marken = ["projekt:ks-bau"]
+    assert ot.main(["ende", "--ticket", "2118", "--hans-wort", "ja"], naht=w) == 0
+    assert w.state == "CLOSED"
+    assert any(e[:3] == ("gh", "issue", "close") for e in w.effects)
+    assert "auf keiner Seite etwas gelandet oder begonnen" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fall", ["code-commit", "papier-commit", "schmutzig", "origin-zweig", "rot", "unlesbar"])
+def test_ende_ks_bau_ohne_landung_bleibt_zu_bei_ungelandeter_arbeit_oder_roter_marke(tmp_path, monkeypatch, capsys, fall):
+    """T7-108 | P-B'7m / M17: freies Tor als Kontrolle, danach jeder Gegenbeleg sperrt."""
+    w = _ohne_landung_welt(tmp_path, monkeypatch)
+    # Belegt Erreichbarkeit von Gruen; ein Dauer-Rot-Tor darf den Negativtest nicht erfuellen.
+    assert ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))[0]
+    w.neu_fehler = fall
+    if fall == "origin-zweig":
+        w.fern_sha = "d" * 40
+    elif fall == "rot":
+        w.praxis.append({"body": w.praxis[0]["body"].replace("GRUEN", "ROT"),
+                         "createdAt": "2026-12-07T00:00:00Z"})
+    frei, grund = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
+    assert not frei and "Praxis-Lauf" in grund
+    assert ot.main(["ende", "--ticket", "2118", "--hans-wort", "ja"], naht=w) == 1
+    assert w.state == "OPEN" and w.effects == []
+
+
+def test_auf_fern_alt_ordner_am_falschen_ort_startet(welt_5327, tmp_path, monkeypatch, capsys):
+    """T7-109 | Audit -2: vorhandener Alt-Ordner bleibt auch beim Worker nutzbar."""
+    w = welt_5327
+    falsch = tmp_path / "anderswo" / "2700"
+    falsch.mkdir(parents=True)
+    w.ziele.append((falsch, "ticket/2700-neuer-bau-test"))
+    # Vollstaendiger Alt-Auftrag unterscheidet Bestand von einem abgelehnten Startrest.
+    w.auftrag_schreiben(falsch, w.issue, "ticket")
+    assert not w.auftrag_offen(falsch, "2700")
+    original = w.git
+
+    def git(*args, **kw):
+        if args == ("rev-parse", "--show-toplevel"):
+            return SimpleNamespace(stdout=str(w.caller), returncode=0)
+        return original(*args, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    assert ot.main(["auf", "2700", "--starter", "orca_session_id:mini-fern", "--ohne-start"], naht=w) == 0
+    cap = capsys.readouterr()
+    assert "WARNUNG M5" in cap.err
+    assert f"Ticket-Ordner: {falsch.resolve()}" in cap.out
+    assert "KS_AUF_ORT_FALSCH" not in cap.out
+    assert (falsch / "Auftrag.md").is_file()
+    assert ("marke", "2700") in w.log
+    assert orca_calls(w, "agent", "launch") == []  # der Koordinator startet, nicht der Worker
+
+
+def test_auf_falscher_ort_abgelehnter_start_schreibt_nichts(tmp_path, monkeypatch, capsys):
+    """T7-110 | Audit -3: M5 nach Sitzungslesung, vor Papier/Auftrag/Marke/Board."""
+    w = FakeB2Auf(tmp_path, monkeypatch)
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    falsch = tmp_path / "anderswo" / "2700"
+    w.create_ort = falsch
+    assert ot.main(["auf", "2700"], naht=w) == 1
+    assert "Sitzung nicht gestartet" in capsys.readouterr().err
+    assert any(c[0] == "sitzungen" for c in w.log)
+    assert not (falsch / "Auftrag.md").exists()
+    assert w.kinder == {} and w.unterlaeufe == []
+    assert not any(c[0] in ("auftrag", "starter", "starter-ticket", "marke", "board", "anlage") for c in w.log)
+    assert orca_calls(w, "agent", "launch") == []
+
+
+def test_auf_falscher_ort_gesichertes_papier_schreibt_nichts(tmp_path, monkeypatch, capsys):
+    """T7-111 | ec8a0c067bba deepseek: Papier-Wiederaufnahme erst nach M5."""
+    w = FakeB2Auf(tmp_path, monkeypatch)
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    falsch = tmp_path / "anderswo" / "2700"
+    w.create_ort = falsch
+    papier = w.papier_soll("2700")
+    monkeypatch.setattr(ot, "_papier_gesichert_suchen", lambda *a, **k: (w.zweig, "papier-kopf"))
+    original_git = w.git
+    schreibungen = []
+
+    def git(*args, **kw):
+        if args[:2] == ("worktree", "add"):
+            schreibungen.append(args)
+            papier.mkdir(parents=True)
+            return SimpleNamespace(stdout="", returncode=0)
+        if args == ("rev-parse", "HEAD") and Path(kw["cwd"]) == papier:
+            return SimpleNamespace(stdout="papier-kopf", returncode=0)
+        return original_git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    assert ot.main(["auf", "2700"], naht=w) == 1
+    assert "Code-Ordner liegt am falschen Ort" in capsys.readouterr().err
+    assert schreibungen == [] and not papier.exists()
+    assert any(c[0] == "sitzungen" for c in w.log)
+    assert not (falsch / "Auftrag.md").exists()
+    assert not any(c[0] in ("auftrag", "starter", "marke", "board", "anlage") for c in w.log)
+    assert orca_calls(w, "agent", "launch") == []
+    # Auch ein gesicherter Papier-Zweig darf bei erreichbarer Sitzung nichts anlegen.
+    w.laufende = [{"orcaSessionId": "alt-1", "state": "working"}]
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert "erreichbar" in capsys.readouterr().out
+    assert schreibungen == [] and not papier.exists()
+
+
+def test_auf_falscher_ort_alt_wiederholen_bleibt_gesperrt(tmp_path, monkeypatch, capsys):
+    """T7-112 | ec8a0c067bba Fund 1: Alt-Rest ist kein vollstaendiges Alt-Ticket."""
+    w = FakeAuf(tmp_path, monkeypatch)
+    falsch = tmp_path / "anderswo" / "2700"
+    w.create_ort = falsch
+    codes, meldungen = [], []
+    for _ in range(2):
+        codes.append(ot.main(["auf", "2700"], naht=w))
+        meldungen.append(capsys.readouterr().err)
+    assert codes == [1, 1]
+    assert all("Code-Ordner liegt am falschen Ort" in m and "Wiederholen:" not in m for m in meldungen)
+    assert len(orca_calls(w, "worktree", "create")) == 1
+    assert not (falsch / "Auftrag.md").exists()
+    assert not any(c[0] in ("auftrag", "starter", "marke", "board") for c in w.log)
+    assert orca_calls(w, "agent", "launch") == []
+    # Ein bloss vorhandener, aber unvollstaendiger Auftrag reicht ebenfalls nicht.
+    (falsch / "Auftrag.md").write_text("# Unvollstaendig\n", encoding="utf-8")
+    assert ot.main(["auf", "2700"], naht=w) == 1
+    assert "Wiederholen:" not in capsys.readouterr().err
+    assert (falsch / "Auftrag.md").read_text(encoding="utf-8") == "# Unvollstaendig\n"
+    assert orca_calls(w, "agent", "launch") == []
+
+
+@pytest.mark.parametrize("fern", [False, True], ids=["lokal", "fern"])
+def test_auf_falscher_ort_ausweg_erhaelt_aufruf(welt_5327, tmp_path, monkeypatch, capsys, fern):
+    """T7-116 | d27df354e27b Fund -1: ruhen, dann auf mit den urspruenglichen Angaben.
+
+    Betroffen: starten -> Wiederholungsbefehl -> _ort_ausweg; fern_starten -> _ort_ausweg.
+    Dateien: scripts/orca_ticket.py, tests/test_orca_ticket.py; weitere Abhaengigkeiten: leer.
+    Naechster Test: test_fern_auf_falscher_ort_nennt_ist_soll_und_ausweg_statt_fern_ersatz
+    bzw. test_auf_falscher_ort_alt_wiederholen_bleibt_gesperrt; nur hier mit Start-Angaben.
+    Grenze: echte main-/Ort-Abbruch-Ausgabe, keine Ausfuehrung von ruhen/Neustart oder Fern-CLI.
+    """
+    import modellkarte
+    monkeypatch.setattr(modellkarte, "routing_freigegebene", lambda: {("codex", "test-modell")})
+    if fern:
+        w = welt_5327
+        original_orca = w.orca
+
+        def orca(*args, **kw):
+            if args[:2] == ("terminal", "read"):
+                return {"terminal": {"tail": [
+                    "KS_AUF_ORT_FALSCH " + json.dumps({"ist": "X:/anderswo/2700", "soll": "X:/worktrees/2700"}),
+                    "KS_AUF_ENDE 1"], "nextCursor": 1, "status": "exited"}}
+            return original_orca(*args, **kw)
+
+        monkeypatch.setattr(w, "orca", orca)
+        zusatz = ["--rolle", "planer", "--rechner", "razer"]
+        ruhen_fern = " --rechner razer"
+    else:
+        w = welt_5327
+        w.create_ort = tmp_path / "anderswo" / "2700"
+        zusatz = ["--rolle", "planer", "--agent", "codex", "--model", "test-modell"]
+        ruhen_fern = ""
+    assert ot.main(["auf", "2700", *zusatz], naht=w) == 1
+    err = capsys.readouterr().err
+    assert "Code-Ordner liegt am falschen Ort" in err
+    auf = "python scripts/orca_ticket.py auf 2700 " + " ".join(zusatz)
+    ruhen = f'python scripts/orca_ticket.py ruhen --ticket 2700 --hans-wort "<Hans\' Wort>"{ruhen_fern}'
+    assert f"`{ruhen}` und dann `{auf}`" in err
+    assert "Wiederholen:" not in err
+    assert orca_calls(w, "agent", "launch") == []
+
+
+def test_auf_falscher_ort_erreichbar_setzt_ausdrueckliche_rolle(tmp_path, monkeypatch, capsys):
+    """T7-113 | ec8a0c067bba Fund 6: erreichbarer Chat verschluckt --rolle nicht."""
+    w = FakeB2Auf(tmp_path, monkeypatch)
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    falsch = tmp_path / "anderswo" / "2700"
+    falsch.mkdir(parents=True)
+    w.ziele.append((falsch, w.zweig))
+    w.herkunft[falsch] = "https://github.com/Hans-Henschel/ks-bau.git"
+    # FakeB2Auf nutzt das top-level Legacy-Modul; dieselbe echte Pruefung wie die Naht.
+    monkeypatch.setattr(w, "auftrag_offen", lambda p, nr: w.legacy._auftrag_offen(Path(p), nr))
+    w.auftrag_schreiben(falsch, w.issue, "ticket")
+    vorher = (falsch / "Auftrag.md").read_text(encoding="utf-8")
+    assert not w.auftrag_offen(falsch, "2700")
+    w.log.clear()
+    w.laufende = [{"orcaSessionId": "alt-1", "state": "working"}]
+    assert ot.main(["auf", "2700", "--rolle", "planer"], naht=w) == 0
+    cap = capsys.readouterr()
+    assert "erreichbar" in cap.out and "nichts gestartet" in cap.out
+    assert ("rolle", "2700", "planer") in w.log
+    nachher = (falsch / "Auftrag.md").read_text(encoding="utf-8")
+    assert "Planer:" in nachher
+    unterschiede = [(a, b) for a, b in zip(vorher.splitlines(), nachher.splitlines()) if a != b]
+    assert len(vorher.splitlines()) == len(nachher.splitlines())
+    assert len(unterschiede) == 1
+    assert unterschiede[0][0].startswith("Ticket-Sitzung:") and unterschiede[0][1].startswith("Planer:")
+    assert not any(c[0] in ("auftrag", "starter", "marke", "board", "anlage") for c in w.log)
+    assert orca_calls(w, "agent", "launch") == []
+
+
+@pytest.mark.parametrize("auftrag", [None, "# Unvollstaendig\n"])
+def test_auf_falscher_ort_erreichbar_meldet_nicht_gesetzte_rolle(tmp_path, monkeypatch, capsys, auftrag):
+    """T7-115 | Audit 4ba054bae40d Fund 1: fehlender/unvollstaendiger Auftrag verschluckt --rolle nicht.
+
+    Betroffen: sitzung_vorbereiten -> auftrag_offen/rolle_setzen, auf-Ausgabe;
+    weitere Dateien: test_orca_ticket.py, Doku 11x. Weitere Abhaengigkeiten: leer.
+    """
+    w = FakeB2Auf(tmp_path, monkeypatch)
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    falsch = tmp_path / "anderswo" / "2700"
+    falsch.mkdir(parents=True)
+    w.ziele.append((falsch, w.zweig))
+    w.herkunft[falsch] = "https://github.com/Hans-Henschel/ks-bau.git"
+    monkeypatch.setattr(w, "auftrag_offen", lambda p, nr: w.legacy._auftrag_offen(Path(p), nr))
+    datei = falsch / "Auftrag.md"
+    if auftrag is not None:
+        datei.write_text(auftrag, encoding="utf-8")
+    vorher = {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    w.laufende = [{"orcaSessionId": "alt-1", "state": "working"}]
+    w.log.clear()
+    assert ot.main(["auf", "2700", "--rolle", "planer"], naht=w) == 0
+    cap = capsys.readouterr()
+    assert "erreichbar" in cap.out and "nichts gestartet" in cap.out
+    assert "Rolle nicht gesetzt" in cap.out + cap.err
+    assert ("Auftrag.md fehlt" if auftrag is None else "Auftrag.md ist unvollständig") in cap.out + cap.err
+    assert {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == vorher
+    assert not any(c[0] in ("rolle", "auftrag", "starter", "marke", "board", "anlage") for c in w.log)
+    assert orca_calls(w, "agent", "launch") == []
+
+
+def test_auf_richtiger_ort_erreichbar_holt_papier_nach(tmp_path, monkeypatch, capsys):
+    """T7-114 | ec8a0c067bba deepseek: am richtigen Ort holt `auf` bei erreichbarer Sitzung den Papier-Ordner nach."""
+    w = FakeB2Auf(tmp_path, monkeypatch)
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    ordner = w.basis_dir / "2700"
+    ordner.mkdir(parents=True)
+    w.ziele.append((ordner, w.zweig))
+    w.ist_zweig = w.zweig
+    w.herkunft[ordner] = "https://github.com/Hans-Henschel/ks-bau.git"
+    papier = w.papier_soll("2700")
+    assert not papier.exists()
+    monkeypatch.setattr(ot, "_papier_gesichert_suchen", lambda *a, **k: (w.zweig, "papier-kopf"))
+    # Die Papier-Werkstueck-Anlage legt denselben Ordner noch einmal an; hier ist nur die
+    # Wiederaufnahme in `starten()` Gegenstand, der Ordner kommt aus dem gesicherten Zweig.
+    monkeypatch.setattr(ot, "werkstueck_starten", lambda *a, **k: papier)
+    w.laufende = [{"orcaSessionId": "alt-1", "state": "working"}]
+    schreibungen = []
+    original_git = w.git
+
+    def git(*args, **kw):
+        if args[:2] == ("worktree", "add"):
+            schreibungen.append(args)
+            papier.mkdir(parents=True)
+            return SimpleNamespace(stdout="", returncode=0)
+        if args == ("rev-parse", "HEAD") and Path(kw["cwd"]) == papier:
+            return SimpleNamespace(stdout="papier-kopf", returncode=0)
+        return original_git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    assert "erreichbar" in out and "nichts gestartet" in out
+    assert papier.is_dir()
+    assert len(schreibungen) == 1
+    assert schreibungen[0][:3] == ("worktree", "add", "-b") and str(papier) in schreibungen[0]
+    assert orca_calls(w, "agent", "launch") == []
+
+
 def test_auf_m5_warnung_wenn_ordner_nicht_unter_basis(auf_welt, tmp_path, capsys):
-    auf_welt.create_ort = tmp_path / "anderswo" / "2700"
+    # Vorhandener Ordner auf dem alten Weg behaelt Warnung M5 und startet weiter.
+    folder = tmp_path / "anderswo" / "2700"
+    folder.mkdir(parents=True)
+    auf_welt.ziele.append((folder, "ticket/2700-neuer-bau-test"))
+    # Nur ein vollstaendiges Alt-Ticket darf trotz M5 starten; keine Erwartung abgeschwaecht.
+    auf_welt.auftrag_schreiben(folder, auf_welt.issue, "ticket")
+    assert not auf_welt.auftrag_offen(folder, "2700")
     assert ot.main(["auf", "2700"], naht=auf_welt) == 0
     err = capsys.readouterr().err
-    assert f"WARNUNG M5: Ordner liegt nicht unter {auf_welt.basis_dir}/2700: {auf_welt.create_ort}" in err
+    assert f"WARNUNG M5: Ordner liegt nicht unter {auf_welt.basis_dir}/2700: {folder}" in err
+    assert len(orca_calls(auf_welt, "agent", "launch")) == 1
+
+
+def test_auf_neuer_ordner_am_falschen_ort_startet_keine_sitzung(auf_welt, tmp_path, monkeypatch, capsys):
+    """T7-103: neu angelegter Ordner ausserhalb der Basis bricht laut ab und startet keine Sitzung."""
+    falsch = tmp_path / "anderswo" / "2700"
+    soll = auf_welt.basis_dir / "2700"
+    auf_welt.create_ort = falsch
+    assert ot.main(["auf", "2700"], naht=auf_welt) == 1
+    err = capsys.readouterr().err
+    assert orca_calls(auf_welt, "agent", "launch") == []
+    assert f"WARNUNG M5: Ordner liegt nicht unter {auf_welt.basis_dir}/2700: {falsch}" in err
+    assert str(falsch) in err and str(soll) in err
+    assert "Sitzung nicht gestartet" in err
+    assert "bleibt stehen" in err and "nichts gelöscht" in err
+    # Audit -1/-4/-9: vollstaendiger, parsergueltiger Ausweg statt wirkungsloser Wiederholung.
+    _ort_ausweg_pruefen(err, "2700", monkeypatch)
+    assert "weiter mit" not in err
+    assert falsch.is_dir()
+    # Mit --titel nennt der Abbruch weiterhin das angelegte Ticket, empfiehlt aber nicht den Wiederholbefehl.
+    w_titel = FakeAuf(tmp_path / "titel", monkeypatch)
+    falsch_titel = tmp_path / "anderswo" / "2701"
+    w_titel.create_ort = falsch_titel
+    assert ot.main(["auf", "--titel", "Falscher Ort", "--eigenstaendig"], naht=w_titel) == 1
+    err_titel = capsys.readouterr().err
+    assert "Ticket #2701 angelegt, Ordner angelegt;" in err_titel
+    assert "weiter mit" not in err_titel
+    assert "ruhen --ticket 2701" in err_titel
+    _ort_ausweg_pruefen(err_titel, "2701", monkeypatch)
+    assert orca_calls(w_titel, "agent", "launch") == []
+    assert falsch_titel.is_dir()
+
+
+def test_auf_ks_bau_vorhandener_ordner_am_falschen_ort_startet_keine_sitzung(tmp_path, monkeypatch, capsys):
+    """T7-104: zweiter Aufruf mit vorhandenem falsch gelegenem ks-bau-Ordner bricht ebenfalls ab."""
+    w = FakeB2Auf(tmp_path, monkeypatch)
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    falsch = tmp_path / "anderswo" / "2700"
+    soll = w.basis_dir / "2700"
+    w.create_ort = falsch
+    assert ot.main(["auf", "2700"], naht=w) == 1
+    err1 = capsys.readouterr().err
+    assert str(falsch) in err1 and str(soll) in err1 and "Sitzung nicht gestartet" in err1
+    _ort_ausweg_pruefen(err1, "2700", monkeypatch)
+    assert "weiter mit" not in err1
+    assert orca_calls(w, "agent", "launch") == []
+    assert falsch.is_dir()
+    # Wiederholung mit demselben nun vorhandenen ks-bau-Ordner: kein Umgehen durch zweiten Aufruf.
+    assert ot.main(["auf", "2700"], naht=w) == 1
+    err2 = capsys.readouterr().err
+    assert f"WARNUNG M5: Ordner liegt nicht unter {w.basis_dir}/2700: {falsch}" in err2
+    assert str(falsch) in err2 and str(soll) in err2 and "Sitzung nicht gestartet" in err2
+    _ort_ausweg_pruefen(err2, "2700", monkeypatch)
+    assert "weiter mit" not in err2
+    assert len(orca_calls(w, "worktree", "create")) == 1
+    assert orca_calls(w, "agent", "launch") == []
+    assert falsch.is_dir()
+
+
+def test_auf_fern_ohne_start_meldet_ordner_und_bricht_am_falschen_ort_ab(welt_5327, tmp_path, monkeypatch, capsys):
+    """T7-105: --ohne-start gibt KS_AUF_ORDNER und WARNUNG M5 vor dem Abbruch aus; Koordinator startet nicht."""
+    w = welt_5327
+    falsch = tmp_path / "anderswo" / "2700"
+    soll = w.basis_dir / "2700"
+    w.create_ort = falsch
+    original_git = w.git
+
+    def git(*args, **kw):
+        if args == ("rev-parse", "--show-toplevel"):
+            return SimpleNamespace(stdout=str(w.caller))
+        return original_git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    assert ot.main(["auf", "2700", "--starter", "orca_session_id:mini-fern", "--ohne-start"], naht=w) == 1
+    cap = capsys.readouterr()
+    marker = [z for z in cap.out.splitlines() if z.startswith("KS_AUF_ORDNER ")]
+    assert len(marker) == 1 and json.loads(marker[0][len("KS_AUF_ORDNER "):]) == {"angelegt": True}
+    assert "Ticket-Ordner:" not in cap.out
+    assert f"WARNUNG M5: Ordner liegt nicht unter {w.basis_dir}/2700: {falsch}" in cap.err
+    assert str(falsch) in cap.err and str(soll) in cap.err and "Sitzung nicht gestartet" in cap.err
+    _ort_ausweg_pruefen(cap.err, "2700", monkeypatch)
+    assert "weiter mit" not in cap.err
+    assert orca_calls(w, "agent", "launch") == []
+    assert falsch.is_dir()
+    # Koordinator (--rechner) empfaengt die Ausgabe des Fern-Laufs, reicht WARNUNG M5 durch und startet nichts.
+    w.ziele.clear()
+    fern_tail = cap.out.splitlines() + cap.err.splitlines() + ["KS_AUF_ENDE 1"]
+    original_orca = w.orca
+
+    def orca_fern(*args, **kw):
+        if args[:2] == ("terminal", "read"):
+            w.log.append(("orca", *args))
+            return {"terminal": {"tail": fern_tail, "nextCursor": 1, "status": "exited"}}
+        return original_orca(*args, **kw)
+
+    monkeypatch.setattr(w, "orca", orca_fern)
+    assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 1
+    koord_err = capsys.readouterr().err
+    assert f"WARNUNG M5: Ordner liegt nicht unter {w.basis_dir}/2700: {falsch}" in koord_err
+    assert 'KS_AUF_ORDNER {"angelegt": true}' in koord_err
+    assert "Sitzung nicht gestartet" in koord_err
+    _ort_ausweg_pruefen(koord_err, "2700", monkeypatch, rechner="razer")
+    assert "weiter mit" not in koord_err
+    assert "Ersatz:" not in koord_err
+    assert orca_calls(w, "agent", "launch") == []
+
+
+def test_auf_falscher_ort_erreichbare_sitzung_gilt_als_erreichbar(tmp_path, monkeypatch, capsys):
+    """Fund 13: laeuft im falsch gelegenen Ordner schon eine Sitzung, meldet `auf` sie als
+    erreichbar (auch KS_AUF_ERREICHBAR im Fern-Lauf) und startet nichts; kein M5-Abbruch."""
+    w = FakeB2Auf(tmp_path, monkeypatch)
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    falsch = tmp_path / "anderswo" / "2700"
+    w.create_ort = falsch
+    assert ot.main(["auf", "2700"], naht=w) == 1
+    capsys.readouterr()
+    # Dieselbe Sitzung laeuft seit vorher im falsch gelegenen Ordner.
+    w.laufende = [{"orcaSessionId": "alt-1", "state": "working"}]
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    cap = capsys.readouterr()
+    assert "alt-1" in cap.out and "erreichbar" in cap.out and "nichts gestartet" in cap.out
+    assert "Code-Ordner liegt am falschen Ort" not in cap.err
+    assert f"WARNUNG M5: Ordner liegt nicht unter {w.basis_dir}/2700: {falsch}" in cap.err
+    assert len(orca_calls(w, "worktree", "create")) == 1
+    assert orca_calls(w, "agent", "launch") == []
+    # Fern-Weg: der Worker meldet die laufende Sitzung als KS_AUF_ERREICHBAR statt abzubrechen.
+    w2 = FakeB2Auf(tmp_path / "fern", monkeypatch)
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    falsch2 = tmp_path / "anderswo" / "2701"
+    w2.create_ort = falsch2
+    w2.issue = dict(w2.issue, number="2701", title="Falscher Ort")
+    w2.laufende = [{"orcaSessionId": "fern-alt-1", "state": "working"}]
+    original_git = w2.git
+
+    def git(*args, **kw):
+        if args == ("rev-parse", "--show-toplevel"):
+            return SimpleNamespace(stdout=str(w2.caller))
+        return original_git(*args, **kw)
+
+    monkeypatch.setattr(w2, "git", git)
+    assert ot.main(["auf", "2701", "--starter", "orca_session_id:mini-fern", "--ohne-start"], naht=w2) == 1
+    cap2 = capsys.readouterr()
+    marker = [z for z in cap2.out.splitlines() if z.startswith("KS_AUF_ERREICHBAR ")]
+    assert len(marker) == 1 and json.loads(marker[0][len("KS_AUF_ERREICHBAR "):])["ordner"] == str(falsch2)
+    assert "Code-Ordner liegt am falschen Ort" not in cap2.err
+    assert "KS_AUF_ORT_FALSCH" not in cap2.out
+    assert orca_calls(w2, "agent", "launch") == []
+
+
+def test_auf_falscher_ort_nennt_gesammelte_start_warnungen(tmp_path, monkeypatch, capsys):
+    """Fund 11: der M5-Abbruch nennt alle bis dahin gesammelten start_warnungen im Format
+    `WARNUNG: ...` des vorhandenen Fehlerwegs (hier eine liegengebliebene Orca-Sperre)."""
+    w = FakeB2Auf(tmp_path, monkeypatch)
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    falsch = tmp_path / "anderswo" / "2700"
+    w.create_ort = falsch
+    assert ot.main(["auf", "2700"], naht=w) == 1
+    capsys.readouterr()
+    w.kind_sperre = "initializing"
+    assert ot.main(["auf", "2700"], naht=w) == 1
+    err = capsys.readouterr().err
+    assert "Code-Ordner liegt am falschen Ort" in err and "Sitzung nicht gestartet" in err
+    assert "\nWARNUNG: liegengebliebene Orca-Sperre: initializing; Index vorhanden, Start laeuft weiter" in err
+    assert orca_calls(w, "agent", "launch") == []
+    assert falsch.is_dir()
+
+
+def test_fern_auf_falscher_ort_nennt_ist_soll_und_ausweg_statt_fern_ersatz(
+        welt_5327, monkeypatch, capsys):
+    """Fund 12: meldet der Ziel-Lauf `KS_AUF_ORT_FALSCH` mit Ist und Soll, haengt der Koordinator
+    nicht `fern_ersatz` an, sondern nennt Ist, Soll und den Ausweg; ein Ziel ohne Kennzeile
+    (alter Klon) verhaelt sich wie heute."""
+    w = welt_5327
+    voll = ["WARNUNG M5: Ordner liegt nicht unter X:/worktrees/2700: X:/anderswo/2700",
+            'KS_AUF_ORDNER {"angelegt": true}',
+            "KS_AUF_ORT_FALSCH " + json.dumps({"ist": "X:/anderswo/2700", "soll": "X:/worktrees/2700"}),
+            "Ticket #2700: Code-Ordner liegt am falschen Ort (X:/anderswo/2700, erwartet X:/worktrees/2700); "
+            "Sitzung nicht gestartet; Ordner bleibt stehen, nichts gelöscht.",
+            "KS_AUF_ENDE 1"]
+    original_orca = w.orca
+
+    def lies(tail):
+        def orca_fern(*args, **kw):
+            if args[:2] == ("terminal", "read"):
+                w.log.append(("orca", *args))
+                return {"terminal": {"tail": list(tail), "nextCursor": 1, "status": "exited"}}
+            return original_orca(*args, **kw)
+        return orca_fern
+
+    monkeypatch.setattr(w, "orca", lies(voll))
+    assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 1
+    err = capsys.readouterr().err
+    assert "Ist X:/anderswo/2700" in err and "Soll X:/worktrees/2700" in err
+    _ort_ausweg_pruefen(err, "2700", monkeypatch, rechner="razer")
+    assert "Ersatz:" not in err and "orca agent launch" not in err
+    assert orca_calls(w, "agent", "launch") == []
+    # Ziel ohne die Kennzeile (alter Klon): der Ersatz-Handstart wird weiter genannt wie heute.
+    alt = [z for z in voll if not z.startswith("KS_AUF_ORT_FALSCH ")]
+    monkeypatch.setattr(w, "orca", lies(alt))
+    assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 1
+    err_alt = capsys.readouterr().err
+    assert "Ersatz:" in err_alt and "orca agent launch" in err_alt
 
 
 def test_auf_titel_legt_ticket_an_und_rolle_mini(auf_welt, capsys):

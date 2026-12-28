@@ -5547,12 +5547,14 @@ _LANDESTAND_LEER = re.compile(r"^Landestand: code=LEER papier=GELANDET(?: \(PR #
 
 def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, marke_zeit,
                *, code_prs=None, papier_prs=None):
-    """B'7.3b (c) (3): reines Papier-Ticket, Code-Seite nachweislich leer. `None`: die letzte Landung behauptet kein LEER.
-    Sonst nur mit allen Nachweisen (Plan): `code=LEER papier=GELANDET`, kein Commit vor `origin/main`, Ordner sauber,
-    Papier-Antrag in `kalter-stern` gemergt (`--repo` aus `TICKET_REPO`, nie ueber den `cwd`). Unlesbar = kein LEER."""
+    """B'7.3b (c) (3): Code-Seite nachweislich leer; `None`: Landung behauptet kein LEER.
+    Mit Landung: `code=LEER papier=GELANDET` und gemergter Papier-Antrag.
+    P-B'7m ohne Landung (Aufrufer belegt beide PR-Listen leer): auch HEAD pruefen,
+    dann Papier-Seite ohne Commit vor origin/main und sauber belegen. Unlesbar = kein LEER."""
     from welle_merge import TICKET_REPO
 
-    if not _LANDESTAND_LEER.search(kommentare[landung[1]]["body"]):
+    nie_gelandet = landung is None
+    if not nie_gelandet and not _LANDESTAND_LEER.search(kommentare[landung[1]]["body"]):
         return None
     # U6 F1: eine spaetere Papier-Landung macht gelandeten Code nicht wieder leer.
     if (code_prs if code_prs is not None else _gemergte_ticket_prs(naht, nr, code.repo)):
@@ -5561,7 +5563,8 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
         naht.git("fetch", "origin", "main", cwd=code.cwd)
     zweige = naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)",
                       cwd=code.cwd).stdout.split()
-    for zweig in zweige:
+    # P-B'7m: auch ein abgeloester HEAD kann Arbeit tragen; bei Landung bleibt der Alt-Vertrag.
+    for zweig in (["HEAD"] if nie_gelandet else []) + zweige:
         zahl = naht.git("rev-list", "--count", f"origin/main..{zweig}", cwd=code.cwd).stdout.strip()
         if re.fullmatch(r"\d+", zahl) is None:
             raise ValueError(f"rev-list nicht lesbar ({zweig}): {zahl!r}")
@@ -5581,6 +5584,12 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
                            f"auf origin ist nicht in origin/main belegt; {handgriff}")
     if naht.git("status", "--porcelain", "--untracked-files=all", cwd=code.cwd).stdout.strip():
         return False, f"Praxis-Lauf: Code-Seite leer, aber Ordner {code.cwd} nicht sauber; {handgriff}"
+    if nie_gelandet:
+        papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend,
+                                             papier_prs=papier_prs, leer=True)
+        if papier_grund is not None:
+            return False, papier_grund
+        return True, "Praxis-Lauf: gruen, auf keiner Seite etwas gelandet oder begonnen"
     if papier_prs is None:
         papier_prs = _gemergte_ticket_prs(naht, nr, TICKET_REPO)
     if not papier_prs:
@@ -5611,7 +5620,7 @@ def _papier_merge_marke(papier_prs, marke, marke_zeit, handgriff):
     return None
 
 
-def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None):
+def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None, leer=False):
     """Runde 2, cr-6: bei einem `ks-bau`-Ticket muss auch die Papier-Seite belegt sein. `None` = belegt, sonst die Tor-Zeile.
     Belegt ist: ein gemergter Papier-Antrag in `kalter-stern` (`--repo` aus `TICKET_REPO`, nie ueber den `cwd`) ODER eine
     nachweislich leere Papier-Seite (jeder Papier-Zweig `ticket/<nr>-*`, lokal und auf origin, in origin/main enthalten, und der
@@ -5645,6 +5654,12 @@ def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None)
     from ticket_sitzung import WERKZEUG_PROJEKT
     ordnerlos = norm(code.cwd) == norm(naht.grundkopie_pfad(WERKZEUG_PROJEKT))     # `cwd` = der Klon selbst: kein Ticket-Ordner
     papier = naht.papier_vorhanden(nr, None if ordnerlos else code.cwd)
+    if leer and papier is not None:
+        zahl = naht.git("rev-list", "--count", "origin/main..HEAD", cwd=papier).stdout.strip()
+        if re.fullmatch(r"\d+", zahl) is None:
+            raise ValueError(f"rev-list (Papier) nicht lesbar: {zahl!r}")
+        if int(zahl) != 0:
+            return f"Praxis-Lauf: Papier-Ordner {papier} traegt {zahl} Commit(s) vor origin/main; {handgriff}"
     if papier is not None and naht.git("status", "--porcelain", "--untracked-files=all", cwd=papier).stdout.strip():
         return f"Praxis-Lauf: Papier-Seite leer, aber Papier-Ordner {papier} nicht sauber; {handgriff}"
     return None
@@ -5660,11 +5675,12 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
     B'7.3b (c): mit `code` (`CodeSeite`, Ticket aus `ks-bau`) werden Marken und Landungs-Zeilen weiter am Issue
     gelesen; der Code-Antrag wird mit `--repo <code.repo>` gefragt, `fetch`/`merge-base` laufen im Ordner
     `code.cwd`. Ohne Code-Antrag gibt nur der nachgewiesene LEER-Fall frei (`_leer_fall`); ein Papier-Antrag
-    allein belegt nichts, das Alt-Tor "nichts gelandet" gilt hier nicht. Ausnahme #4324 fuer nie begonnene
-    `ks-bau`-Tickets (Audit 8b8145886679 cr-3): nur wenn `ohne_ordner=True` und `ohne_zweig=True`
-    (ausschliesslich von `ohne_ordner_beenden()` gesetzt, wenn die Zweigfreiheit durch
-    `_ordnerlos_weg_befund()` belegt ist, ohne Klon auch am Code-origin) und weder
-    Praxis-Marke noch Landungs-Zeile noch gemergter Antrag in `code.repo` oder `TICKET_REPO` vorliegen.
+    allein belegt nichts. P-B'7m: ohne Landungs-Zeile und gemergte Antraege in beiden Repos reicht
+    die neueste gruene Marke nur, wenn beide Seiten sauber und ohne ungelandete Commits sind.
+    Ausnahme #4324 fuer nie begonnene `ks-bau`-Tickets: `ohne_ordner=True` und `ohne_zweig=True`
+    (ausschliesslich von `ohne_ordner_beenden()` nach belegter Zweigfreiheit gesetzt),
+    keine Landung und keine gemergten Antraege; eine fehlende oder gruene Marke ist erlaubt,
+    eine neueste rote oder nicht pruefbare Marke sperrt weiterhin.
     """
     from praxis_lauf import marke_lesen
 
@@ -5696,7 +5712,8 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
                 if (not _gemergte_ticket_prs(naht, nr, code.repo)
                         and not _gemergte_ticket_prs(naht, nr, TICKET_REPO)):
                     return True, (f"Praxis-Tor entfaellt: kein Ticket-Ordner, kein Zweig, keine Landung, "
-                                  f"kein gemergter Antrag in {code.repo} und {TICKET_REPO} (#4324)")
+                                  f"kein gemergter Antrag in {code.repo} und {TICKET_REPO}; "
+                                  f"auf keiner Seite etwas gelandet oder begonnen (#4324)")
             return False, f"Praxis-Lauf: keine Marke; {handgriff}"
         landung = _letzte_landung(kommentare, nr)
 
@@ -5741,6 +5758,13 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
                                 or _papier_merge_marke(papier_prs, papier_eintrag[2], papier_eintrag[0], handgriff))
                 if papier_grund is not None:
                     return False, papier_grund
+        if code is not None and landung is None and not code_prs and not papier_prs:
+            if ohne_ordner and ohne_zweig:
+                return True, ("Praxis-Tor entfaellt: kein Ticket-Ordner, kein Zweig; "
+                              "auf keiner Seite etwas gelandet oder begonnen (#4324)")
+            if not ohne_ordner:
+                return _leer_fall(naht, nr, code, kommentare, None, marke, handgriff,
+                                  lesend, marken_eintrag[0], code_prs=code_prs, papier_prs=papier_prs)
         if code is not None and landung is not None:
             # Sammel-Nachbesserung 5 (gc-52a5711ea583-r0-s1-v0-4): im LEER-Fall belegt nur die neueste Marke `art=papier` den
             # Papier-Stand; eine `art=code`-Marke zaehlt dort nicht (ohne Papier-Marke: kein LEER-Beleg).
@@ -7431,7 +7455,7 @@ def neustart_done_pruefen(eintraege, sitzungen):
 def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, projekt, rolle,
                     rolle_angegeben, werkzeug, eltern, angelegt, wiederholung, ignorieren=(), worker=False,
                     starter_behalten=False, starter_ticket=None, eltern_nachsetzen=False,
-                    ordner_eltern=None, ordner_suche=None, erreichbare_rolle_setzen=False):
+                    ordner_eltern=None, ordner_suche=None, erreichbare_rolle_setzen=False, vor_launch=None):
     """Schritte (3) bis (5) aus `auf`, gemeinsam mit `neustart` genutzt (E7.11h).
 
     Herausgeloest, nicht kopiert: `auf` und `neustart` laufen nach demselben Kern (Auftrag.md samt
@@ -7483,6 +7507,25 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
                         rollen_stand = "; Rolle gesetzt, Auftrag.md blieb sonst unverändert"
                 print("KS_AUF_ERREICHBAR " + json.dumps(beleg))
                 raise Abbruch(f"#{nr}: Ordner {ordner} · {gefunden}{rollen_stand}; nichts gestartet")
+        if vor_launch is not None:
+            if not worker:
+                laufend, beendet = sitzungen_teilen(naht, ordner, ignorieren)
+                if laufend:
+                    gefunden = ", ".join(
+                        f"Sitzung {a.get('orcaSessionId')} ist erreichbar ({a.get('state')})"
+                        for a in laufend)
+                    rollen_stand = ""
+                    if rolle_angegeben:
+                        if not datei.is_file():
+                            rollen_stand = " · Rolle nicht gesetzt: Auftrag.md fehlt"
+                        elif naht.auftrag_offen(ordner, nr):
+                            rollen_stand = " · Rolle nicht gesetzt: Auftrag.md ist unvollständig"
+                        else:
+                            naht.rolle_setzen(ordner, nr, rolle)
+                            rollen_stand = " · Rolle gesetzt, Auftrag.md blieb sonst unverändert"
+                    return f"#{nr}: Ordner {ordner}{rollen_stand} · {gefunden}; nichts gestartet", warnungen, False
+            # Ort-Sperre: nach Sitzungslesung, vor Papier/Auftrag/Starter/Marke/Board.
+            vor_launch(stand, warnungen, True)
         from ticket_sitzung import PAPIER_PROJEKT, _papier_abschnitt
         papier = None
         if weg_erkennen(naht, nr, ordner) == "ks-bau":      # B'7.3b (V8): ein Alt-Ordner bekommt kein Papier-Werkstueck
@@ -7547,7 +7590,7 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
             naht.starter_ticket_setzen(datei, starter_nr)
             if grund is not None:
                 warnungen.append(f"Starter-Ticket nicht eingetragen: {grund}")
-        if not worker:
+        if not worker and vor_launch is None:
             laufend, beendet = sitzungen_teilen(naht, ordner, ignorieren)                   # (4)
         if laufend:
             gefunden = ", ".join(
@@ -7609,6 +7652,8 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
         if meldung:
             warnungen.append(f"Board-Abgleich: {meldung}")
     except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+        if isinstance(exc, Abbruch) and exc.code == "ort-falsch":
+            raise
         hinweis = "\nWARNUNG: " + "; ".join(warnungen) if warnungen else ""
         raise Abbruch(f"{exc}\nZwischenstand: {stand}, Sitzung nicht gestartet. {wiederholung}{hinweis}") from exc
     return stand, warnungen, True
@@ -7681,9 +7726,13 @@ def sitzung_launchen(naht, *, nr, titel, ordner, zweig, rolle, werkzeug, stand, 
     return text, warnungen
 
 
-def sitzung_starten(naht, *, modell=None, **parameter):
-    """auf bereitet vor und startet nur bei freiem Ordner; Worker-Anlage startet keinen Agenten."""
-    stand, warnungen, bereit = sitzung_vorbereiten(naht, **parameter)
+def sitzung_starten(naht, *, modell=None, vor_launch=None, **parameter):
+    """auf bereitet vor und startet nur bei freiem Ordner; Worker-Anlage startet keinen Agenten.
+
+    `vor_launch` (Vorgabe None) laeuft in der Vorbereitung nach der Sitzungspruefung,
+    aber vor jeder Schreibung; eine bereits erreichbare Sitzung bleibt erreichbar.
+    """
+    stand, warnungen, bereit = sitzung_vorbereiten(naht, vor_launch=vor_launch, **parameter)
     if parameter.get("worker"):
         if not bereit:
             raise Abbruch(stand)
@@ -8862,6 +8911,7 @@ def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
     angelegt = False
     ordner_angelegt = None  # Alter Ziel-Klon ohne Marker: Vorab-Liste, sonst konservativ Bestand.
     erreichbar = None
+    ort_falsch = None
     try:
         antwort = naht.orca("terminal", "create", "--environment", umgebung,
                             "--worktree", "path:" + klon, "--shell", "powershell.exe",
@@ -8910,6 +8960,13 @@ def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
                             or ("rolle_fehler" in beleg and not isinstance(beleg["rolle_fehler"], str))):
                         raise ValueError("Erreichbarkeits-Beleg unlesbar")
                     erreichbar = beleg
+                if zeile.startswith("KS_AUF_ORT_FALSCH "):
+                    beleg = json.loads(zeile[len("KS_AUF_ORT_FALSCH "):])
+                    if (not isinstance(beleg, dict) or not isinstance(beleg.get("ist"), str)
+                            or not isinstance(beleg.get("soll"), str)
+                            or not beleg["ist"] or not beleg["soll"]):
+                        raise ValueError("Ort-Falsch-Beleg unlesbar")
+                    ort_falsch = beleg
                 if re.fullmatch(r"KS_AUF_ENDE -?\d+", zeile):
                     ende = int(zeile.split()[1])
             if ende is not None:
@@ -8938,8 +8995,14 @@ def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
                     schliessfehler = f"Terminal {handle} nicht geschlossen: {exc}"
                     fehler = f"{fehler}; {schliessfehler}" if fehler else schliessfehler
     if fehler:
+        if ort_falsch is not None:
+            # Fund 12: falscher Ort am Ziel - kein Handstart-Ersatztext, der genau dorthin fuehrt.
+            zusatz = (f"Code-Ordner liegt am falschen Ort: Ist {ort_falsch['ist']}, "
+                      f"Soll {ort_falsch['soll']}. " + _ort_ausweg(args.nr, _auf_wiederholungsbefehl(args.nr, args), umgebung))
+        else:
+            zusatz = ersatz
         raise Abbruch(f"Fern-Anlage fehlgeschlagen: {fehler}\n{ort}-Ausgabe:\n"
-                      + "\n".join("    " + z for z in ausgabe) + "\n" + ersatz)
+                      + "\n".join("    " + z for z in ausgabe) + "\n" + zusatz)
     if ordner_angelegt is not None:
         bestand = not ordner_angelegt
     if ziel_liste is None:
@@ -9138,6 +9201,25 @@ def _papier_gesichert_suchen(naht, nr, weiter, code_ordner=None):
     return ruhe_zweig_suchen(naht, nr, weiter, cwd=Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))
 
 
+def _auf_wiederholungsbefehl(nr, args):
+    """Ein Aufbau fuer Wiederholung und Ort-Ausweg, nur mit gesetzten Start-Angaben."""
+    return (f"python scripts/orca_ticket.py auf {nr}"
+            + (f" --rolle {args.rolle}" if args.rolle else "")
+            + (f" --agent {args.agent}" if args.agent != "claude" else "")
+            + (f" --model {args.model}" if args.model is not None else "")
+            + (f" --rechner {shlex.quote(str(args.rechner))}" if args.rechner else ""))
+
+
+def _ort_ausweg(nr, befehl, rechner=None):
+    """Ein Einstellungs-/Ausweg-Text fuer lokalen Start und Fern-Koordinator."""
+    fern = f" --rechner {shlex.quote(str(rechner))}" if rechner else ""
+    return ("Am Rechner die Einstellungen pruefen und berichtigen: Workspaces-Ordner in Orca, "
+            "Orca-Schalter nestWorkspaces (aus) sowie KS_TICKET_WORKTREES/KS_SYSTEM_ORT. "
+            "ruhen verlangt eine Stand-Notiz am Ticket; diese zuerst festhalten; danach "
+            f'`python scripts/orca_ticket.py ruhen --ticket {nr} --hans-wort "<Hans\' Wort>"{fern}` und dann '
+            f"`{befehl}`")
+
+
 def starten(naht, args):
     """`auf`: Reihenfolge fest (1) Ticket (2) Orca-Ordner ohne Sitzung, ausdruecklich unter dem
     lokalen Worktree des GitHub-Eltern-Tickets im selben Repo, sonst unter dem Starter (3) Auftrag.md samt
@@ -9260,10 +9342,7 @@ def starten(naht, args):
     nr, titel = issue["number"], issue["title"]
     # Wiederholungsbefehl traegt die urspruengliche Rolle mit (sonst wuerde `ticket` greifen);
     # das Werkzeug nur, wenn es nicht die Vorgabe ist (E7.12-0), das Modell nur, wenn gesetzt.
-    befehl = (f"python scripts/orca_ticket.py auf {nr}"
-              + (f" --rolle {args.rolle}" if args.rolle else "")
-              + (f" --agent {werkzeug}" if werkzeug != "claude" else "")
-              + (f" --model {args.model}" if args.model is not None else ""))
+    befehl = _auf_wiederholungsbefehl(nr, args)
 
     def weiter(ordner_stand):
         """Einwand 2: bei `--titel` ist das Ticket seit (1) da - jede Abbruch-Meldung danach nennt es
@@ -9455,7 +9534,40 @@ def starten(naht, args):
                 raise Abbruch(f"Ordner angelegt, Zweig oder Kopf weicht ab ({ist_zweig}@{ist_kopf[:12]} statt "
                               f"{gesichert[0]}@{gesichert[1][:12]}); Sitzung nicht gestartet; "
                               f"origin/{gesichert[0]} unberührt{weiter('Ordner angelegt')}")
-    if papier_gesichert is not None:                                          # B'7.3b (e): Papier auf dem gesicherten Zweig
+    erwartet = naht.basis() / nr
+    if worker:
+        # Vor der Sitzungspruefung und vor einem M5-Abbruch ausgeben: auch ein bereits erreichbarer
+        # oder wegen falschem Ort abgebrochener Worker meldet Bestand/Neuanlage.
+        print("KS_AUF_ORDNER " + json.dumps({"angelegt": angelegt}), flush=True)
+    falscher_ort = norm(ordner) != norm(erwartet)
+    if falscher_ort:
+        print(f"WARNUNG M5: Ordner liegt nicht unter {erwartet.parent}/{nr}: {ordner}",
+              file=sys.stderr, flush=True)
+
+    ort_sperre = falscher_ort and (
+        angelegt or weg == "ks-bau" or not (Path(ordner) / "Auftrag.md").is_file()
+        or naht.auftrag_offen(ordner, nr))
+
+    def vor_launch(stand, warnungen, bereit):
+        """M5-Sperre erst nach der Sitzungspruefung: eine bereits erreichbare Sitzung bleibt
+        erreichbar (auch am falschen Ort). Abgebrochen wird nur, wenn sonst eine neue Sitzung
+        gestartet wuerde; der Worker-Weg (`--ohne-start`) bricht ebenso ab, weil der Koordinator
+        danach startet."""
+        if worker:
+            # Maschinenlesbarer Beleg fuer den Koordinator von `auf --rechner` (Fund 12):
+            # er haengt dann nicht den Handstart-Ersatztext an.
+            print("KS_AUF_ORT_FALSCH " + json.dumps({"ist": str(ordner), "soll": str(erwartet)}),
+                  flush=True)
+        bezug = (f"Ticket #{nr} angelegt, {'Ordner angelegt' if angelegt else 'Ordner stand schon'}; "
+                 if args.titel else f"Ticket #{nr}: ")
+        meldung = (f"{bezug}Code-Ordner liegt am falschen Ort ({ordner}, erwartet {erwartet}); "
+                   f"Sitzung nicht gestartet; Ordner bleibt stehen, nichts gelöscht. "
+                   + _ort_ausweg(nr, befehl))
+        if warnungen:
+            meldung = f"{meldung}\nWARNUNG: " + "; ".join(warnungen)
+        raise Abbruch(meldung, code="ort-falsch")
+
+    if papier_gesichert is not None and not ort_sperre:                       # B'7.3b (e): Papier auf dem gesicherten Zweig
         from ticket_sitzung import PAPIER_PROJEKT
         papier_ziel = Path(naht.papier_soll(str(nr)))                         # Runde 3 (cr-3): Soll-Pfad, auch wenn er fehlt
         if os.path.lexists(papier_ziel):
@@ -9468,12 +9580,7 @@ def starten(naht, args):
             raise Abbruch(f"Papier-Ordner angelegt, Kopf weicht ab ({ist[:12]} statt {papier_gesichert[1][:12]}); "
                           f"Sitzung nicht gestartet; origin/{papier_gesichert[0]} unberührt"
                           f"{weiter('Ordner angelegt')}")
-    erwartet = naht.basis() / nr
-    if norm(ordner) != norm(erwartet):
-        print(f"WARNUNG M5: Ordner liegt nicht unter {erwartet.parent}/{nr}: {ordner}", file=sys.stderr)
-    if worker:
-        # Vor der Sitzungspruefung ausgeben: auch ein bereits erreichbarer Worker meldet Bestand.
-        print("KS_AUF_ORDNER " + json.dumps({"angelegt": angelegt}), flush=True)
+
     try:
         text, warnungen = sitzung_starten(
             naht, sitzung=sitzung, nr=nr, titel=titel, ordner=ordner, zweig=zweig,
@@ -9481,6 +9588,7 @@ def starten(naht, args):
             werkzeug=werkzeug, modell=modell, eltern=starter_selektor, angelegt=angelegt,
             eltern_nachsetzen=bool(vorhanden) and not worker,
             ordner_eltern=ordner_eltern, ordner_suche=suche,
+            vor_launch=vor_launch if ort_sperre else None,
             wiederholung=f"Wiederholen: {befehl}",
             **({"worker": True, "starter_ticket": args.starter_ticket,
                 "erreichbare_rolle_setzen": True} if worker else {}))

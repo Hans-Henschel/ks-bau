@@ -29,6 +29,11 @@ from start_hilfe import verborgen_kwargs
 from scripts import orca_ticket as ot
 from test_orca_ticket import FakeAuf, FakeB2Auf, orca_calls
 
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Echte Huellen, bash-Schritte und Hook-Kerne belegen Exit-Codes und Startnachweis; ein Fake wuerde sie nur behaupten",
+    zustaendig="ticket-4610 (W-KSBAU-6 B′7.5)",
+)
+
 
 class _Messlauf:
     """Der Import des Messlauf-Skripts geschieht erst im Test, der es braucht: fehlt es, scheitern genau diese Tests."""
@@ -268,6 +273,9 @@ def test_umgebung_ks_ticket_weg_wird_nur_in_ticket_weg_gelesen():
 # ------------------------------------------------------------------ (d) Messlauf-Geruest A2
 
 def _workflow_text():
+    # Der Mess-Workflow gehoert nur zum Haus ks-bau.
+    if not WORKFLOW.is_file() and not (ROOT / "ks-bau-haus-eigen.txt").is_file():
+        pytest.skip("bewusst: Mess-Workflow ist Haus-eigen und liegt nur in ks-bau (Plan W-KSBAU-6 B7.5)")
     assert WORKFLOW.is_file(), "Workflow fehlt: %s" % WORKFLOW
     return WORKFLOW.read_text(encoding="utf-8")
 
