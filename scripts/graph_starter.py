@@ -3244,18 +3244,20 @@ def stopp(args) -> int:
 
 
 def _hinweis_teilende_im_faden(gp, werte) -> bool:
-    """Endete der Faden mit unlesbarem Pruef-Bericht vor `abschluss_node`?
-    Lesbare Hinweise sperren die Landung nicht. Gleiche Bedingung wie in
+    """Endete der Faden mit unlesbarem Bericht/ungesichteten Hinweisen vor Abschluss?
+    Auch ein Router-`go` nach NO-GO kann dieses Teil-Ende erreichen. Wie in
     `graph_prototype_w_graph2.main()`, nur aus den Faden-Werten gelesen —
     bis auf `not _naechste` (kein Knoten mehr offen): das muss der Aufrufer
     selbst sichern, heute durch den Guard `stand["ende"]` in `status`."""
     w = werte or {}
     return bool(
         not w.get("abbruch_grund") and not w.get("abschluss_ergebnis")
-        and w.get("pruefen_verdict") == "GO"
-        and w.get("pruefen_returncode") == 0
+        and ((w.get("pruefen_verdict") == "GO"
+              and w.get("pruefen_returncode") == 0)
+             or gp._router_urteil_bindet_nicht(w))
         and gp._teile.station_lief(w.get("teil"), "pruefung")
-        and gp._abschluss_bereit(w) and gp._hinweise_unlesbar(w))
+        and gp._abschluss_bereit(w)
+        and (gp._hinweise_unlesbar(w) or gp._hinweise_ungesichtet(w)))
 
 
 def status(args) -> int:
