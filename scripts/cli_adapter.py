@@ -1186,7 +1186,7 @@ def _collector_sicherstellen():
       * ZEITGRENZE — der ganze Vorgang bleibt unter COLLECTOR_ENSURE_BUDGET_S.
 
     Rueckgabe: True nur bei erreichbarem Dienst (auch fremde Konfiguration),
-    sonst False. Sitzungs-Verbrauch darf ohne Dienst keine Endmarke senden.
+    sonst False. Sitzungs-Verbrauch prueft zusaetzlich den aktiven Dienst-Stand.
     """
     try:
         import otel_collector
@@ -1345,18 +1345,6 @@ def _mit_trace(fn, args):
             _TRACEPARENT[TRACEPARENT_VAR] = faden
         try:
             zustand["rc"] = fn(args)
-            if (_felder.get("anlass") == "sitzung"
-                    and _LETZTER_LAUF.get("verbrauch_quelle") == "sitzung"):
-                # Eine Endmarke darf nur eine erzeugte Generation bestaetigen.
-                # Bei Exportfehler bleibt die Huelle ohne Wasserstand; nachholen.
-                from langsmith import get_current_run_tree
-                lauf = get_current_run_tree()
-                if lauf is not None:
-                    lauf.add_metadata({n: _felder[n] for n in (
-                        "verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten")})
-                else:
-                    sys.stderr.write("[trace] Sitzungs-Endmarke nicht gesetzt (keine Huelle); "
-                                     "naechstes Landen holt nach.\n")
         except BaseException as exc:      # nur markieren, sofort weiterwerfen
             zustand["exc"] = exc
             raise
@@ -1379,9 +1367,7 @@ def _mit_trace(fn, args):
         # Anbieters macht daraus `langsmith.metadata.<name>` — die Benennung, die
         # der Empfaenger annimmt (Messung VII). Die Eingabe-Felder bleiben
         # unveraendert daneben stehen.
-        metadaten = {n: felder[n] for n in TRACE_METADATA_FELDER if n in felder
-                     and not (felder.get("anlass") == "sitzung"
-                              and n in ("verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten"))}
+        metadaten = {n: felder[n] for n in TRACE_METADATA_FELDER if n in felder}
         # BAUM-1 E0 (W-LANGFUSE-BAUM-1): die Run-ID VORAB festlegen — deshalb
         # ist der Faden schon vor dem Kind-Start bekannt (`inject()` folgt der
         # Run-ID, E0 gemessen) und geht als Huellen-Merkmal `ks_tp` mit; der

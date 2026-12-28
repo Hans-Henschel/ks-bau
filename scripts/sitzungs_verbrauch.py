@@ -3,6 +3,8 @@
 
 Ein Ticket-Projektordner aus ks_paths, keine Profil-Suche. Nachrichtentexte
 werden weder ausgewertet noch gespeichert, ausgegeben oder gesendet.
+Oertliches Zaehlbuch je Ticket statt Langfuse-Wasserstand: ganze Nachrichten
+nach eigener Preisstufe, Eintrag erst nach Generation und Versand-Leeren.
 """
 from __future__ import annotations
 
@@ -16,7 +18,6 @@ from types import SimpleNamespace
 
 import ks_paths
 
-ROLLEN = ("hauptsitzung", "helfer")
 # Exakte Nutzungsarten aus langfuse_modelle.PREIS_SCHLUESSEL (nur gelesen).
 NUTZUNG = ("input", "output", "cache_read_input_tokens",
            "cache_creation_input_tokens", "input_cache_creation_1h")
@@ -103,14 +104,58 @@ def _datei(pfad):
     return cwd, adapter, nachrichten, fehler, dateifehler
 
 
-def lesen(ticket_ordner, *, projects=None, nach=None):
-    """Zahlen je Rolle/Modell; `nach` = bestaetigter Wasserstand je Paar.
+def _gruppen(alle, gezaehlt):
+    """Volle Nachrichten nach Rolle, Modell und eigener Preisstufe packen.
+
+    Stufen ausschliesslich aus MODELLE. Derzeit: gt auf Eingabe samt Cache.
+    Andere Bedingungen sperren laut, statt falsch zu rechnen. Niedrige Pakete
+    duerfen die naechste Schwelle nicht ueberschreiten.
+    """
+    from langfuse_modelle import MODELLE
+    pakete = {}
+    for ident, (rolle, modell, zeit, usage) in alle.items():
+        if ident in gezaehlt:
+            continue
+        grenzen = []
+        if modell in MODELLE:
+            for stufe in MODELLE[modell]["stufen"]:
+                bed = stufe["bedingung"]
+                if bed is None:
+                    continue
+                if (bed["operator"] != "gt" or
+                        bed["usageDetailPattern"] != "(input|prompt|cached)" or
+                        bed["caseSensitive"]):
+                    raise ValueError("Unbekannte Preisbedingung; nichts geschrieben")
+                grenzen.append(bed["value"])
+        grenzen.sort()
+        eingabe = sum(v for k, v in usage.items() if k != "output")
+        rang = sum(eingabe > grenze for grenze in grenzen)
+        deckel = grenzen[rang] if rang < len(grenzen) else None
+        liste = pakete.setdefault((rolle, modell, rang), [])
+        if (not liste or (deckel is not None and
+                sum(v for k, v in liste[-1]["usage"].items() if k != "output")
+                + eingabe > deckel)):
+            liste.append(dict(rolle=rolle, model=modell, usage=dict.fromkeys(NUTZUNG, 0),
+                              ids=[], nachrichten=0, verbrauch_von=zeit, verbrauch_bis=zeit))
+        g = liste[-1]
+        for k in NUTZUNG:
+            g["usage"][k] += usage[k]
+        g["ids"].append(ident)
+        g["nachrichten"] += 1
+        g["verbrauch_von"] = min(g["verbrauch_von"], zeit)
+        g["verbrauch_bis"] = max(g["verbrauch_bis"], zeit)
+    return [g for k in sorted(pakete) for g in pakete[k]]
+
+
+def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
+    """Zahlen je Rolle/Modell/Preisstufe; keine Langfuse-Abfrage.
 
     Alle Dateien einmal, ohne Anzahl-/Zeitlimit. Erster cwd entscheidet auch
     bei spaeterem Ordnerwechsel; Helfer folgen bekannten Eltern allein.
-    Erster Zeitstempel je message.id fuer Wasserstand und verbrauch_bis,
-    letzte Zeile fuer Usage. Waechst eine schon erfasste Nachricht nach der
-    Landung weiter, bleibt deren Rest bewusst ungezaehlt statt doppelt erfasst.
+    Erste Datei besitzt die message.id, letzte Zeile darin liefert die volle
+    Nutzung. IDs im oertlichen Zaehlbuch sind unabhaengig von Zeit und Rolle
+    erledigt. Waechst eine erledigte Nachricht doch nach, bleibt der Zuwachs
+    bewusst ungezaehlt (Router-Messung: 0 von 23.618 Nachrichten betroffen).
     """
     ziel = _pfad(ticket_ordner)
     wurzel = Path(ks_paths.claude_projects_dir() if projects is None else projects)
@@ -123,9 +168,8 @@ def lesen(ticket_ordner, *, projects=None, nach=None):
     dateien += sorted(projekt.glob("*/subagents/**/agent-*.jsonl"))
     daten = {p: _datei(p) for p in dateien}
     alle = {}
-    fehler = sum(d[3] for d in daten.values())
-    dateifehler = sum(d[4] for d in daten.values())
-    for p, (cwd, adapter, nachrichten, _f, _df) in daten.items():
+    fehler = dateifehler = 0
+    for p, (cwd, adapter, nachrichten, f, df) in daten.items():
         rolle = "hauptsitzung" if p.parent == projekt else "helfer"
         if rolle == "helfer":
             teile = p.relative_to(projekt).parts
@@ -133,99 +177,140 @@ def lesen(ticket_ordner, *, projects=None, nach=None):
             eltern = daten.get(eltern_pfad)
             if eltern is not None:
                 cwd, adapter = eltern[:2]
-        if cwd != ziel or adapter:
+        # Bekannte ausgeschlossene Herkunft zaehlt auch ihre Fehler nicht.
+        # Unbekannte Herkunft bleibt dagegen als Luecke sichtbar.
+        if adapter or (cwd is not None and cwd != ziel):
+            continue
+        fehler += f
+        dateifehler += df
+        if cwd != ziel:
             continue
         for ident, (modell, zeit, usage) in nachrichten.items():
-            alle[ident] = (rolle, modell, zeit, usage)
-    gruppen = {}
-    for rolle, modell, zeit, usage in alle.values():
-        paar = (rolle, modell)
-        if nach is not None and paar in nach and zeit <= nach[paar]:
-            continue
-        if paar not in gruppen:
-            gruppen[paar] = dict(rolle=rolle, model=modell, usage=dict.fromkeys(NUTZUNG, 0),
-                                 nachrichten=0, verbrauch_von=zeit, verbrauch_bis=zeit)
-        g = gruppen[paar]
-        for k in NUTZUNG:
-            g["usage"][k] += usage[k]
-        g["nachrichten"] += 1
-        g["verbrauch_von"] = min(g["verbrauch_von"], zeit)
-        g["verbrauch_bis"] = max(g["verbrauch_bis"], zeit)
+            if ident not in alle:
+                alle[ident] = (rolle, modell, zeit, usage)
+    gruppen = _gruppen(alle, gezaehlt)
     if fehler:
         _warn("%d unlesbare Zeilen; lesbarer Verbrauch wird erfasst, Luecke als verbrauch_unlesbar markiert." % fehler)
     if dateifehler:
         _warn("%d unlesbare Dateien; Schreiben gesperrt, naechstes Landen holt nach." % dateifehler)
     return dict(dateien=len(dateien), unlesbar=fehler, dateien_unlesbar=dateifehler,
-                gruppen=[gruppen[k] for k in sorted(gruppen)])
+                gruppen=gruppen)
 
 
-def wasserstaende(nr):
-    from spuren_backend import laeufe_der_welle
-    laeufe, abgeschnitten = laeufe_der_welle("ticket-" + str(nr))
-    if abgeschnitten:
-        raise ValueError("Spur-Abfrage abgeschnitten")
-    staende = {}
-    for lauf in laeufe:
-        m = lauf["extra"]["metadata"]
-        # Externe Collector-Grenze: dieselben zwei Namen wie ROLLE_SCHLUESSEL
-        # im Modell-Bericht; alte laufende Dienste bilden nicht alle Felder ab.
-        def merkmal(name):
-            return m.get(name) or m.get("attributes.langsmith.metadata." + name)
+def _zaehlbuch_name(nr):
+    return "sitzungs_verbrauch_%d.json" % int(nr)
 
-        if merkmal("anlass") != "sitzung":
-            continue
-        rolle, modell = merkmal("rolle"), merkmal("model")
-        if rolle not in ROLLEN or not isinstance(modell, str) or not modell.strip():
-            raise ValueError("Sitzungs-Huelle ohne lesbare Rolle/Modell")
-        # Ohne Endmarke unter beiden Namen kein bestaetigter Export.
-        bis = merkmal("verbrauch_bis")
-        if bis is None and not any(k in m for k in (
-                "verbrauch_bis", "attributes.langsmith.metadata.verbrauch_bis")):
-            continue
-        paar = (rolle, modell)
-        zeit = _zeit(bis)
-        staende[paar] = max(staende.get(paar, zeit), zeit)
-    return staende
+
+VERSAND_WARTE_MS = 5000
+"""Wert 5000 ms, Quelle: oertliche OTLP-Grenze, Router-Auftrag begrenztes
+Leeren (BAUCH, ungemessen). Folge bei Frist/Fehler: Gruppe bleibt offen.
+Client.flush leert NICHT den OTel-Puffer (langsmith 0.18.2); der aktive
+TracerProvider.force_flush leert ihn. OTel 1.45.2 ignoriert timeout_millis,
+deshalb umfasst die Frist BEIDE Aufrufe in einem Daemon-Faden. Nach Frist
+bleibt die Gruppe offen; spaeterer Versand kann dann doppeln. True belegt
+nur das Leeren, nicht HTTP-Annahme oder Zustellung nach dem Sammel-Dienst.
+"""
+
+
+def _versand_leeren():
+    import threading
+    from langsmith.run_trees import get_cached_client
+    from opentelemetry import trace
+    # get_otlp_tracer_provider() waere ein NEUER, unbenutzter Provider!
+    ergebnis = []
+
+    def leeren():
+        try:
+            client = get_cached_client()
+            client.flush(timeout=VERSAND_WARTE_MS / 1000)
+            ergebnis.append(trace.get_tracer_provider().force_flush(
+                timeout_millis=VERSAND_WARTE_MS))
+        except Exception:  # SDK-Grenze, keine Fremdtexte protokollieren
+            ergebnis.append(False)
+
+    faden = threading.Thread(target=leeren, daemon=True)
+    faden.start()
+    faden.join(timeout=VERSAND_WARTE_MS / 1000)
+    return not faden.is_alive() and ergebnis == [True]
 
 
 def schreiben(nr, ticket_ordner, *, projects=None):
-    """Nur vorhandener Sender. Abfragefehler: null Schreiben, lautes Nachholen."""
+    """Lesen, Senden und Buchen unter EINEM Ticket-Schloss (ablage_zustand).
+
+    Buch enthaelt nur message.id -> True, weder Texte noch Namen. Kaputtes
+    Buch sperrt vor dem Senden. Fehlgeschlagene Gruppen bleiben offen.
+    Grenze: Prozessabbruch/Plattenfehler nach Versand und vor atomarem Buchen
+    kann beim naechsten Lauf doppeln; kein verteiltes Exactly-once-Versprechen.
+    """
+    import ablage_zustand as az
     import cli_adapter as ca
+    import otel_collector
     if not ca._trace_an():
         _warn("nicht geschrieben (KS_SPUREN_AN nicht an).")
         return None
+    erg = None
+
+    def buchfehler(_text):
+        # ablage.lies kennt fehlend vs kaputt; nicht auf leer zurueckfallen.
+        raise ValueError("Zaehlbuch nicht lesbar oder nicht schreibbar")
+
+    def unter_schloss(buch):
+        nonlocal erg
+        if any(not isinstance(k, str) or not k or v is not True for k, v in buch.items()):
+            raise ValueError("Zaehlbuch hat ungueltige Eintraege")
+        erg = lesen(ticket_ordner, projects=projects, gezaehlt=buch)
+        erg["offen"] = []
+        erg["geschrieben"] = 0
+        if erg["dateien_unlesbar"]:
+            return buch
+        if erg["gruppen"] and (not ca._collector_sicherstellen() or
+                not otel_collector.schritt_aktiv("transform/sitzungs_usage")):
+            _warn("Sammel-Dienst nicht erreichbar oder Einstellung nicht aktuell/feststellbar; "
+                  "NICHTS geschrieben. Neustart: python scripts/otel_collector.py stop; "
+                  "python scripts/otel_collector.py start")
+            erg["offen"] = [g["ids"] for g in erg["gruppen"]]
+            return buch
+        for g in erg["gruppen"]:
+            args = SimpleNamespace(cli="claude", model=g["model"], lauf_rolle=g["rolle"],
+                                   set_id="ticket-" + str(nr), welle_id="ticket-" + str(nr),
+                                   anlass="sitzung", verbrauch_von=g["verbrauch_von"],
+                                   verbrauch_bis=g["verbrauch_bis"],
+                                   verbrauch_nachrichten=str(g["nachrichten"]))
+            if erg["unlesbar"]:
+                args.verbrauch_unlesbar = str(erg["unlesbar"])
+            erzeugt = False
+
+            def senden(a):
+                nonlocal erzeugt
+                quelle = ca._verbrauch_in_spur("sitzung", a.model, {
+                    "input_tokens": g["usage"]["input"], "output_tokens": g["usage"]["output"],
+                    "sitzungs_usage": g["usage"]})
+                erzeugt = quelle == "sitzung"
+                ca._LETZTER_LAUF.update(run_status="ok" if erzeugt else "run_error",
+                                        returncode=0 if erzeugt else 1)
+                return 0 if erzeugt else 1
+
+            try:
+                ca._mit_trace(senden, args)
+                ok = erzeugt and _versand_leeren()
+            except Exception:  # SDK-/Versandgrenze: keine Fremdtexte ausgeben
+                ok = False
+            if ok:
+                buch.update(dict.fromkeys(g["ids"], True))
+                erg["geschrieben"] += g["nachrichten"]
+            else:
+                erg["offen"].append(g["ids"])
+                _warn("Verbrauch nicht exportiert/geleert; Gruppe bleibt offen, naechstes Landen holt nach.")
+        return buch
+
     try:
-        nach = wasserstaende(nr)
-    except Exception:  # Telemetrie-Grenze: nie mit unbekanntem Wasserstand senden
-        _warn("Spur nicht vollstaendig lesbar; NICHTS geschrieben, naechstes Landen holt nach.")
+        gespeichert = az.aendere(_zaehlbuch_name(nr), unter_schloss, melder=buchfehler)
+    except (OSError, ValueError):
+        _warn("Zaehlbuch nicht lesbar/schreibbar; NICHTS bestaetigt, naechstes Landen holt nach.")
         return None
-    erg = lesen(ticket_ordner, projects=projects, nach=nach)
-    if erg["dateien_unlesbar"]:
-        return erg
-    if erg["gruppen"] and not ca._collector_sicherstellen():
-        _warn("Sammel-Dienst nicht erreichbar; NICHTS geschrieben, keine Endmarke; naechstes Landen holt nach.")
+    if not gespeichert:
+        _warn("Zaehlbuch nicht gespeichert; NICHTS bestaetigt, naechstes Landen holt nach.")
         return None
-    for g in erg["gruppen"]:
-        args = SimpleNamespace(cli="claude", model=g["model"], lauf_rolle=g["rolle"],
-                               set_id="ticket-" + str(nr), welle_id="ticket-" + str(nr),
-                               anlass="sitzung", verbrauch_von=g["verbrauch_von"],
-                               verbrauch_bis=g["verbrauch_bis"],
-                               verbrauch_nachrichten=str(g["nachrichten"]))
-        if erg["unlesbar"]:
-            args.verbrauch_unlesbar = str(erg["unlesbar"])
-
-        def senden(a):
-            quelle = ca._verbrauch_in_spur("sitzung", a.model, {
-                "input_tokens": g["usage"]["input"], "output_tokens": g["usage"]["output"],
-                "sitzungs_usage": g["usage"]})
-            ca._LETZTER_LAUF.update(
-                run_status="ok" if quelle == "sitzung" else "run_error",
-                returncode=0 if quelle == "sitzung" else 1)
-            if quelle != "sitzung":
-                _warn("Verbrauch nicht exportiert; keine Endmarke, naechstes Landen holt nach.")
-            return 0
-
-        ca._mit_trace(senden, args)
     return erg
 
 
@@ -244,7 +329,7 @@ def main(argv=None):
         _warn("Mitschriften nicht lesbar; keine Inhalte ausgegeben oder gesendet.")
         return 1
     print(json.dumps(erg, ensure_ascii=True))
-    return 0 if erg is not None and not (erg["unlesbar"] or erg["dateien_unlesbar"]) else 1
+    return 0 if erg is not None and not (erg["unlesbar"] or erg["dateien_unlesbar"] or erg.get("offen")) else 1
 
 
 if __name__ == "__main__":
