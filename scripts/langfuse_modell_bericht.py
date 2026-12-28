@@ -354,8 +354,44 @@ def einwand_enden(scores):
 
 
 def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten: dict,
-           von: date, bis: date, heute: date) -> dict:
+           von: date, bis: date, heute: date, *, kosten_lesen: bool = True) -> dict:
     """Bericht-Struktur aus Huellen (alle) + Scores. `im_fenster` = IDs der Huellen im Fenster."""
+    # Sitzungs-Huellen sind Verbrauchs-Pakete, keine gestarteten Laeufe.
+    # Vor ALLEN Laufkennzahlen trennen, auch vor Score-Zuordnung/Reissleine.
+    sitzungs_ids = {h["id"] for h in huellen if _meta(h).get("anlass") == "sitzung"}
+    sitzungen = {}
+    for h in huellen:
+        if h["id"] not in sitzungs_ids or h["id"] not in im_fenster:
+            continue
+        modell, rolle, _art = zelle_von(h)
+        s = sitzungen.setdefault((modell, rolle), dict(
+            modell=modell, rolle=rolle, pakete=0, nachrichten=0,
+            kosten_usd=None, export_fehler=0))
+        out = ausgabe_von(h)
+        if out and out.get("run_status") == "run_error":
+            s["export_fehler"] += 1
+            continue
+        s["pakete"] += 1
+        try:
+            n = int(_meta(h)["verbrauch_nachrichten"])
+            if n < 0:
+                raise ValueError("negative Nachrichtenzahl")
+        except (KeyError, TypeError, ValueError):  # optionale externe Metadaten
+            s["nachrichten"] = None
+        else:
+            if s["nachrichten"] is not None:
+                s["nachrichten"] += n
+        if kosten_lesen and h.get("traceId") in kosten:
+            preis = kosten[h["traceId"]]
+            s["kosten_usd"] = preis if s["kosten_usd"] is None else s["kosten_usd"] + preis
+    huellen = [h for h in huellen if h["id"] not in sitzungs_ids]
+    im_fenster = im_fenster - sitzungs_ids
+    # fund_einordnung hat bewusst keinen Huelle-Anker (Quelle im Kommentar).
+    scores = {name: werte if name == FUND_EINORDNUNG_NAME else
+              [s for s in werte if s["obs"] not in sitzungs_ids]
+              for name, werte in scores.items()}
+    nachlauf = {name: [s for s in werte if s["obs"] not in sitzungs_ids]
+                for name, werte in nachlauf.items()}
     nach_id = {h["id"]: h for h in huellen}
     zellen: dict = defaultdict(_leer)
     warn = {"ohne_huelle": defaultdict(int), "ohne_landedatum": 0, "zu_jung": 0,
@@ -366,6 +402,10 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
     for s in scores.get(N_URTEIL, []) + nachlauf.get(N_URTEIL, []):
         urteile_je_lauf[s["obs"]].add(s["wert"])
     ok_gesamt = ok_nicht_verwertbar = 0
+    ohne_auftrag = defaultdict(lambda: {"laeufe": 0, "kosten": []})
+    kostenarten = {a: {"mit_listenpreis": 0, "ohne_listenpreis": 0}
+                   for a in ("abo", "ungewiss", "vor_e1")}
+    kostenarten_laeufe = dict.fromkeys(kostenarten, 0)
     for h in huellen:
         if h["id"] in im_fenster:
             z = zellen[zelle_von(h)]
@@ -374,6 +414,20 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
             if out is None:
                 warn["nicht_lesbar"] += 1
             meta = _meta(h)
+            hat_preis = h.get("traceId") in kosten
+            kostenart = next((meta[s] for s in (
+                "kostenart", "attributes.langsmith.metadata.kostenart")
+                if meta.get(s)), "vor_e1")
+            if kostenart not in kostenarten:
+                kostenart = "ungewiss"
+            kostenarten_laeufe[kostenart] += 1
+            if kosten_lesen:
+                kostenarten[kostenart]["mit_listenpreis" if hat_preis else "ohne_listenpreis"] += 1
+            if not meta.get("welle_id") or meta["welle_id"] == "unbekannt":
+                o = ohne_auftrag[zelle_von(h)[1]]
+                o["laeufe"] += 1
+                if hat_preis:
+                    o["kosten"].append(kosten[h["traceId"]])
             art = meta.get("pruef_art")
             if (meta.get("anlass") == "pruefung"
                     and (art in ("plan", "audit", "kontra", "treue")
@@ -395,7 +449,8 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
     landung: dict = {}
     for s in nachlauf.get(N_LANDEN, []):
         h = nach_id.get(s["obs"])
-        if h is not None and s["wert"] is True and _meta(h).get("welle_id"):
+        if (h is not None and s["wert"] is True and _meta(h).get("welle_id")
+                and _meta(h)["welle_id"] != "unbekannt"):
             w = _meta(h)["welle_id"]
             landung[w] = max(landung.get(w, ""), s["tag"])
     # Audit-Kennzahl zaehlt Laeufe, nicht alte und neue Score-IDs. Bei
@@ -515,14 +570,18 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
                            "gesamt": quote(z["go_union"], z["go_nenner"])},
             "dauer_s": sum(z["dauer"]) / len(z["dauer"]) if z["dauer"] else None,
             "kosten_usd": sum(z["kosten"]) / len(z["kosten"]) if z["kosten"] else None,
-            "kosten_n": len(z["kosten"])})
+            "kosten_n": len(z["kosten"]) if kosten_lesen else None})
     fund_alle = sum(z["fund"][1] for z in zellen.values())
     if warn["nicht_lesbar"]:
         sys.stderr.write("[modell_bericht] nicht lesbar: %d/%d Hüllen im Fenster\n"
                          % (warn["nicht_lesbar"], len(im_fenster)))
-    return {"fenster": {"von": von.isoformat(), "bis": bis.isoformat(), "heute": heute.isoformat()},
+    if not kosten_lesen:
+        kostenarten = {a: dict.fromkeys(k, None) for a, k in kostenarten.items()}
+    return {"kosten_abgefragt": kosten_lesen, "kostenarten_laeufe": kostenarten_laeufe,
+            "fenster": {"von": von.isoformat(), "bis": bis.isoformat(), "heute": heute.isoformat()},
             "pruef_urteil_gesamt": gesamt_urteile,
             "huellen_im_fenster": len(im_fenster),
+            "sitzungen": [sitzungen[k] for k in sorted(sitzungen)],
             "herkunft": {"fund_bestaetigt": fund_alle, "fund_bestaetigt_gesamt": fund_n,
                           "go_paar_signal": sum(s["anzahl"] for s in nachlauf.get(N_PAAR, [])),
                           "go_nachpruefung": len({s["obs"] for s in nachlauf.get(N_NACHPRUEFUNG, [])}),
@@ -541,6 +600,11 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
                           "ohne_huelle": dict(warn["ohne_huelle"]),
                           "go_ohne_landedatum": warn["ohne_landedatum"],
                           "go_zu_jung": warn["zu_jung"]},
+            "ohne_auftrag": [{"rolle": r, "laeufe": o["laeufe"],
+                               "kosten_usd": sum(o["kosten"]) if o["kosten"] else None,
+                               "kosten_n": len(o["kosten"]) if kosten_lesen else None}
+                              for r, o in sorted(ohne_auftrag.items())],
+            "kostenarten": kostenarten,
             "einwand_enden": einwand_enden(scores.get(FUND_EINORDNUNG_NAME, [])),
             "zellen": zeilen}
 
@@ -576,7 +640,7 @@ def text(b: dict) -> str:
         if u["quelle_vorhanden"] and u["nenner_go"]:
             ue += " (W2 %d · W8 %d · W8b %d)" % (u["w2"], u["w8"], u["w8b"])
         kosten = ("%.2f (n=%d)" % (r["kosten_usd"], r["kosten_n"])) if r["kosten_usd"] is not None \
-            else "keine Werte"
+            else "keine Werte" if b["kosten_abgefragt"] else "nicht abgefragt"
         n = r["nachpruefung"]
         z.append("| %s | %s | %s | %s | %d | %s | %s | %d | %d | %d | %s | %d | %s | %s | %s | %s |" % (
             r["modell"], r["rolle"], r["aufgabenart"],
@@ -585,6 +649,38 @@ def text(b: dict) -> str:
             n["hinweis_ungesichtet"], n["bestaetigt"], n["verworfen"], _q(n["praezision"]), n["unentscheidbar"],
             _q(r["erstrunden_go"]), _q(r["einigkeit"]),
             "%.0f" % r["dauer_s"] if r["dauer_s"] is not None else "keine Werte", kosten))
+    z += ["", "## Hauptsitzung und Helfer",
+          "Verbrauchs-Pakete im Fenster, keine Laeufe. Listenpreis als Summe der vorhandenen Preise.",
+          "| Modell | Rolle | Pakete | Nachrichten | Listenpreis | Exportfehler |",
+          "|---|---|---|---|---|---|"]
+    for s in b["sitzungen"]:
+        preis = ("nicht abgefragt" if not b["kosten_abgefragt"] else
+                 "ungewiss" if s["kosten_usd"] is None else "%.2f USD" % s["kosten_usd"])
+        z.append("| %s | %s | %d | %s | %s | Exportfehler: %d |" % (
+            s["modell"], s["rolle"], s["pakete"],
+            "ungewiss" if s["nachrichten"] is None else str(s["nachrichten"]),
+            preis, s["export_fehler"]))
+    z += ["", "## Ohne Auftrag", "Zahl und Listenpreis-Gegenwert je Rolle (nur Laeufe im Fenster)."]
+    if not b["ohne_auftrag"]:
+        z.append("Keine Laeufe ohne Auftrag.")
+    for o in b["ohne_auftrag"]:
+        if not b["kosten_abgefragt"]:
+            z.append("- %s: %d Laeufe; Listenpreis: nicht abgefragt." % (o["rolle"], o["laeufe"]))
+            continue
+        preis = ("%.2f USD" % o["kosten_usd"]) if o["kosten_usd"] is not None else "ungewiss"
+        z.append("- %s: %d Laeufe; %s (mit Listenpreis: %d, ohne: %d)." % (
+            o["rolle"], o["laeufe"], preis, o["kosten_n"], o["laeufe"] - o["kosten_n"]))
+    z += ["", "## Kosten-Art"]
+    for art, titel in (("abo", "Abo"), ("ungewiss", "ungewiss"), ("vor_e1", "vor E1 (ohne Merkmal)")):
+        k = b["kostenarten"][art]
+        if not b["kosten_abgefragt"]:
+            z.append("- %s: %d Laeufe; Listenpreis: nicht abgefragt." % (
+                titel, b["kostenarten_laeufe"][art]))
+            continue
+        z.append("- %s: %d Laeufe; mit Listenpreis: %d, ohne Listenpreis: %d." % (
+            titel, sum(k.values()), k["mit_listenpreis"], k["ohne_listenpreis"]))
+    z.append("Abo ist keine fehlende Preisangabe und keine Null-Dollar-Rechnung; Kontingent: ungewiss. "
+             "Listenpreis bleibt ein eigener Gegenwert, nicht der bezahlte Betrag.")
     enden = b["einwand_enden"]
     z += ["", "## Einwand-Enden je Prüfer",
           "| Prüfer | Tickets | A | B | C | D | G | Anteil D+G (Einwände; code-review: Funde) | Hinweise | Unbekannt | Review-Funde |",
@@ -664,7 +760,8 @@ def bericht(von: date, bis: date, heute: date | None = None, kosten_lesen: bool 
     spaet: dict = defaultdict(list)
     for s in nachlauf:
         spaet[s["name"]].append(s)
-    return rechne(huellen, im_fenster, gruppiert, spaet, kosten, von, bis, heute)
+    return rechne(huellen, im_fenster, gruppiert, spaet, kosten, von, bis, heute,
+                  kosten_lesen=kosten_lesen)
 
 
 def _e7_zahl(wert):

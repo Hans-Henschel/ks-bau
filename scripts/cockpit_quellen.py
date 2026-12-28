@@ -2121,6 +2121,10 @@ def _lf_zahlen(sb, jetzt, ende):
             q['orderBy'] = [{'field': order, 'direction': 'desc'}]
         if name:
             q['filters'] = [{'column': 'name', 'operator': '=', 'value': name, 'type': 'string'}]
+        if view == 'observations' and any(m == 'totalCost' for m, _ in metrics):
+            # Derselbe Claude-Verbrauch steht bereits in der Orca-Ansicht.
+            q['filters'].append({'column': 'name', 'operator': 'does not contain',
+                                 'value': 'cli_adapter.sitzung', 'type': 'string'})
         return q
     tage = query('observations', [('totalCost', 'sum'), ('totalTokens', 'sum'), ('count', 'count')], 14)
     # 14 volle Tage + heute, 15 Buckets; kein rollierender erster Teil-Tag.
