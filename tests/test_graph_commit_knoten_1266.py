@@ -67,8 +67,6 @@ def ticket_ordner(tmp_path, monkeypatch):
     Path(wurzel, "a.txt").write_text("alt\n", encoding="utf-8")
     _git(wurzel, "add", "-A")
     _git(wurzel, "commit", "-q", "-m", "Anfang")
-    # F1 braucht die echte Vergleichsbasis; die Inhaltspruefung bleibt aktiv.
-    _git(wurzel, "update-ref", "refs/remotes/origin/main", "HEAD")
     return wurzel
 
 
