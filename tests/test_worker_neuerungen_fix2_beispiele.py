@@ -623,7 +623,7 @@ def test_beispiel_36_neue_datei_ausserhalb_bleibt_laut(tmp_path):
 @pytest.mark.schwer(warum_nicht_leichter="liest den echten Bestand des Repos (Bestandslesen gemessen 30-60 s)",
                     zustaendig="Ticket #2586")
 def test_beispiel_37_echter_bestand_hat_keine_nicht_utf8_datei():
-    assert wn._bestand_e4(_REPO).nicht_utf8 == []
+    assert wn.nicht_utf8_dateien(_REPO) == []
 
 
 # --------------------------------------------------------------------------- #

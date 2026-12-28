@@ -607,6 +607,7 @@ def _marken_stellen():
     return gefunden
 
 
+@pytest.mark.bestand
 def test_katalog_deckt_jede_marken_stelle():
     """W10.3: keine markierende Funktion ohne Katalog, kein verwaister Eintrag."""
     stellen = _marken_stellen()

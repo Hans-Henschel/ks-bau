@@ -38,7 +38,9 @@ GRENZE_S = 60.0
 # Ausloeser-Pruefer (nur bei Ausloeser aktiv: AGENTS.md geaendert bzw. Test entfernt/umbenannt; dann bewusst ueber der
 # Grenze, Messwerte im Bauplan GL-5 E14): sie zaehlen NICHT in die Summe gegen GRENZE_S, werden aber ausgewiesen.
 AUSLOESER_PRUEFER = ("vortest-kerntest", "vortest-testliste")
-KOPF = re.compile(r"^(?P<name>.+?)\.{2,}(?:\(no files to check\))?(?P<ergebnis>Passed|Failed|Skipped)\s*$")
+KOPF = re.compile(r"^(?P<name>[^.\s\[].*?)\.{2,}"
+                  r"(?P<rest>(?:\(no files to check\))?(?:Passed|Failed|Skipped)\s*|\[.*|)$")
+ERGEBNIS = re.compile(r"^(?:\(no files to check\))?(Passed|Failed|Skipped)\s*$")
 HOOK_ID = re.compile(r"^- hook id: (?P<id>\S+)\s*$")
 DAUER = re.compile(r"^- duration: (?P<s>[0-9]+(?:\.[0-9]+)?)s\s*$")
 ZEITSTEMPEL = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ")
@@ -51,10 +53,18 @@ def lies_pruefungen(text):
         zeile = ZEITSTEMPEL.sub("", roh).rstrip("\r")
         m = KOPF.match(zeile)
         if m:
-            aktuell = {"name": m.group("name").strip(), "ergebnis": m.group("ergebnis"), "id": None, "s": None}
+            ende = ERGEBNIS.fullmatch(m.group("rest"))
+            # #5578: blosse Punkt-Ausgabe darf einen noch offenen Hook nicht ersetzen.
+            if aktuell is not None and aktuell["ergebnis"] is None and not m.group("rest"):
+                continue
+            aktuell = {"name": m.group("name").strip(), "ergebnis": ende[1] if ende else None, "id": None, "s": None}
             ergebnis.append(aktuell)
             continue
         if aktuell is None:
+            continue
+        m = ERGEBNIS.fullmatch(zeile)
+        if m and aktuell["ergebnis"] is None:
+            aktuell["ergebnis"] = m[1]
             continue
         m = HOOK_ID.match(zeile)
         if m and aktuell["id"] is None:
@@ -63,7 +73,9 @@ def lies_pruefungen(text):
         m = DAUER.match(zeile)
         if m and aktuell["s"] is None:
             aktuell["s"] = float(m.group("s"))
-    return [(p["id"] or p["name"], p["name"], p["ergebnis"], p["s"]) for p in ergebnis]
+    # Punkte in Nutz-Ausgaben (z.B. Bereich A..B oder Python-`...`) sind allein noch kein Hook.
+    return [(p["id"] or p["name"], p["name"], p["ergebnis"], p["s"]) for p in ergebnis
+            if p["id"] is not None or p["ergebnis"] is not None or p["s"] is not None]
 
 
 def tabelle(pruefungen):
