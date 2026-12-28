@@ -57,6 +57,22 @@ def test_genau_ein_rechner_traegt_server():
     assert [name for name, eintrag in rechner.items() if "server" in eintrag["rollen"]] == ["hans-mini"]
 
 
+def test_grund_programme_genau_fuenf():
+    soll = _lade(SOLL)
+    grund = soll["schichten"]["grund"]["programme"]
+    ids = [z["id"] for z in grund]
+    assert len(ids) == 5
+    assert set(ids) == {
+        "programm:Git.Git", "programm:GitHub.cli", "programm:Python.Python.3.12",
+        "programm:Gitleaks.Gitleaks", "programm:Anthropic.ClaudeCode",
+    }
+    node = "programm:OpenJS.NodeJS.LTS"
+    assert node not in ids
+    assert node in {z["id"] for z in soll["schichten"]["verbund"]["programme"]}
+    quelle = next(z["quelle"] for z in grund if z["id"] == "programm:Anthropic.ClaudeCode")
+    assert all(name.lower() not in quelle.lower() for name in ("hans02", "hans-mini", "razer"))
+
+
 def test_routinen_nach_rollen_verteilt():
     # Pflichtzeilen RV-4 prueft Abweichungen/Einstellungen, nicht die Rollen-Verteilung.
     soll = _lade(SOLL)
@@ -71,7 +87,7 @@ def test_routinen_nach_rollen_verteilt():
     assert {z["id"] for z in soll["schichten"].get("server", {}).get("routinen", [])} == server
     assert {z["id"] for z in soll["schichten"]["verbund"]["routinen"]} == worker
     assert {z["id"] for z in soll["schichten"]["verbund"]["programme"]} == {
-        "programm:StablyAI.Orca", "programm:Tailscale.Tailscale",
+        "programm:StablyAI.Orca", "programm:Tailscale.Tailscale", "programm:OpenJS.NodeJS.LTS",
     }
     for name in soll["rechner"]:
         ids = [z["id"] for z in kar.soll_zeilen(soll, name) if z["id"].startswith("routine:")]
