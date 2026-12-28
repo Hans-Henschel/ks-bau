@@ -372,16 +372,74 @@ def test_tote_nummern_ohne_griff_merken_die_startzeit_je_kind():
         (gelesen[0], "start-1"), (gelesen[1], "start-2")]
 
 
+def _eigene_griffe_auf(pid):
+    """Handle-Werte DIESES Prozesses, die auf den Prozess `pid` zeigen. Gelesen
+    wird die ganze Handle-Liste (NtQueryInformationProcess, Klasse 51 =
+    ProcessHandleInformation); ein Fehler-Status wirft."""
+    class Eintrag(ctypes.Structure):
+        _fields_ = [("wert", ctypes.c_void_p), ("zaehler", ctypes.c_size_t * 2),
+                    ("rest", ctypes.c_ulong * 4)]
+
+    nt, k32 = ctypes.WinDLL("ntdll"), ctypes.WinDLL("kernel32")
+    nt.NtQueryInformationProcess.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong,
+        ctypes.POINTER(ctypes.c_ulong)]
+    k32.GetProcessId.argtypes = [ctypes.c_void_p]
+    k32.GetProcessId.restype = ctypes.c_ulong
+    groesse, noetig = 1 << 16, ctypes.c_ulong()
+    while True:
+        puffer = ctypes.create_string_buffer(groesse)
+        # -1 = Pseudo-Handle des eigenen Prozesses
+        status = nt.NtQueryInformationProcess(
+            -1, 51, puffer, groesse, ctypes.byref(noetig)) & 0xFFFFFFFF
+        if status != 0xC0000004:  # STATUS_INFO_LENGTH_MISMATCH: groesser fragen
+            break
+        groesse = max(2 * groesse, noetig.value)
+    if status:
+        raise OSError(f"Handle-Liste nicht lesbar, NTSTATUS 0x{status:08X}")
+    anzahl = ctypes.c_size_t.from_buffer(puffer).value
+    eintraege = (Eintrag * anzahl).from_buffer(
+        puffer, 2 * ctypes.sizeof(ctypes.c_size_t))
+    return [e.wert for e in eintraege if k32.GetProcessId(e.wert) == pid]
+
+
 def test_kandidat_haelt_nummer_bis_griff_zu_und_hat_zur_frage_keinen_griff_mehr():
-    """Der Griff haelt die Startzeit lesbar; nach `griff_zu()` ist kein offener
-    Griff mehr da, weder der eigene noch der aus `Popen`: Die Startzeit ist weg
-    (`None`) oder gehoert einem Neuen. Gleich waere ein offener Griff."""
+    """Der Griff haelt die Startzeit lesbar; nach `griff_zu()` hat der Test-
+    Prozess keinen Griff mehr, weder den eigenen noch den aus `Popen`. Die
+    Startzeit taugt dafuer nicht: Auch ein fremder Prozess kann das Objekt
+    noch halten."""
     lesen = rr.pk._pid_start_time_iso
     kandidat, = tote_nummern_ohne_griff(lesen, anzahl=1)
     assert lesen(kandidat.pid) == kandidat.start, "Griff haelt die Nummer nicht"
+    assert _eigene_griffe_auf(kandidat.pid), "Suche sieht den Griff nicht"
     kandidat.griff_zu()
-    assert lesen(kandidat.pid) != kandidat.start, "Griff zur Frage noch offen"
+    assert not _eigene_griffe_auf(kandidat.pid), "Griff zur Frage noch offen"
     assert kandidat.griff.zustand() == UNBESTIMMBAR
+
+
+def test_fremder_griff_gilt_nicht_als_eigener(monkeypatch):
+    """Haelt ein fremder Prozess das Objekt ueber `griff_zu()` hinaus, bleibt
+    die Aussage ueber die eigenen Griffe gruen."""
+    skript = ("import sys, _winapi; h = _winapi.OpenProcess(0x1000, False, "
+              "int(sys.argv[1])); print('haelt', flush=True); sys.stdin.read()")
+    halter = []
+    zu = _prozess.ToterKandidat.griff_zu
+
+    def erst_fremd(kandidat):
+        halter.append(subprocess.Popen(
+            [sys.executable, "-c", skript, str(kandidat.pid)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            creationflags=subprocess.CREATE_NO_WINDOW))
+        assert halter[0].stdout.readline().strip() == b"haelt"
+        zu(kandidat)
+
+    monkeypatch.setattr(_prozess.ToterKandidat, "griff_zu", erst_fremd)
+    try:
+        test_kandidat_haelt_nummer_bis_griff_zu_und_hat_zur_frage_keinen_griff_mehr()
+        assert halter, "fremder Griff nicht hergestellt"
+    finally:
+        for kind in halter:
+            kind.communicate(timeout=STURM_KIND_KAPPE_S)
 
 
 def test_griff_zu_startet_keinen_zweitprozess(monkeypatch):

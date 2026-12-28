@@ -985,7 +985,9 @@ while True:
         if erster:
             erster = False
             for nummer in (3, 4):
-                (dummy.tmp / "spawn").touch()
+                # Erst schließen, dann umbenennen: sonst löscht der Dummy die noch offene Datei (WinError 32).
+                (dummy.tmp / "spawn.neu").touch()
+                os.replace(dummy.tmp / "spawn.neu", dummy.tmp / "spawn")
 
                 def bereit():
                     try:
