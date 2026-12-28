@@ -10,7 +10,9 @@ import time
 
 
 # stderr-Protokoll von build.run_adapter fuer den Graphen; ganze ASCII-Zeile.
-MODELL_LAUF_GESTARTET = "[build] MODELL-LAUF GESTARTET"
+# Ein Bau-Lauf ist ein gestarteter Adapter-Lauf, genau eine Huelle an der Spur,
+# auch wenn cmd_run vor dem Modellstart abbricht.
+BAU_LAUF_GESTARTET = "[build] BAU-LAUF GESTARTET"
 
 
 ABO_KONTEN = frozenset({
@@ -39,7 +41,7 @@ def _sekunden(zeit):
     return str(int(wert)) if wert.is_integer() else str(wert)
 
 
-def kontingent_stand(konto, pfad=None, jetzt=None):
+def kontingent_stand(konto, pfad=None, jetzt=None, modell=None):
     """Juengster nicht zukuenftiger Punkt je Konto/Fenster, sortiert als Text.
 
     Bei Claude stehen ALLE Konten dort: welches Login ein Helfer benutzt,
@@ -47,11 +49,15 @@ def kontingent_stand(konto, pfad=None, jetzt=None):
     Der bestehende _verlauf()-Vertrag bestimmt die bekannten Fenster und
     verwirft Punkte ohne Reset. Fehlende Messung bleibt leer, nie Null.
     `jetzt` ist fuer Tests als Epoch-Sekunden oder datetime uebergebbar.
+    Optionales `modell`: bei agy ist gemini-weekly nur fuer Gemini belegt;
+    fuer ein angegebenes Nicht-Gemini-Modell bleibt die Messung leer.
     Nur lokale JSON-Lesung; fehlende Datei (hans-mini) still, andere
     Datei-/Formatfehler mit genau einer inhaltsfreien stderr-Zeile.
     """
     from cockpit_orca_limits import VERLAUF_PFAD, FormatFehler, _konto, _verlauf
 
+    if konto == "agy" and modell is not None and "gemini" not in modell.lower():
+        return ""
     anbieter = ANBIETER.get(konto)
     if anbieter is None:
         return ""
