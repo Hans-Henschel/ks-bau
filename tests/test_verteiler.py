@@ -14,6 +14,7 @@ import threading
 
 import pytest
 
+from scripts.start_hilfe import verborgen_kwargs
 from scripts import verteiler as v
 from scripts import verteiler_worker as w
 
@@ -29,7 +30,7 @@ SCHUTZ_S = 60  # Nur Test-Haengerschutz, kein Pipeline-Limit.
 
 def git(wo, *args):
     p = subprocess.run(['git', '-C', str(wo), *args], capture_output=True,
-                       stdin=subprocess.DEVNULL, timeout=SCHUTZ_S)
+                       stdin=subprocess.DEVNULL, timeout=SCHUTZ_S, **verborgen_kwargs())
     assert p.returncode == 0, p.stderr.decode('utf-8', 'replace')
     return p.stdout.decode('utf-8').strip()
 
@@ -58,7 +59,8 @@ def welt(tmp_path, monkeypatch):
     schreiben(ticket / 'adapter.py',
               b'import os, subprocess, sys\n'
               b'p = subprocess.run([sys.executable, os.environ["KS_FAKE_CLI"]], '
-              b'input=open(sys.argv[2], "rb").read(), capture_output=True)\n'
+              b'input=open(sys.argv[2], "rb").read(), capture_output=True, '
+              b'**({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))\n'
               b'sys.stdout.buffer.write(p.stdout); sys.stderr.buffer.write(p.stderr)\n'
               b'sys.exit(p.returncode)\n')
     schreiben(ticket / 'fake.py',
@@ -358,6 +360,27 @@ def test_packen_laesst_ticket_unberuehrt(welt, monkeypatch):
     env = {'KS_VERTEILER_CONFIG': str(welt['config'])}
     assert v.aktiv(env)
     assert not v.aktiv(dict(env, KS_VERTEILER_WORKER='1'))
+
+
+def test_programmstarts_ohne_sichtbares_fenster(welt, monkeypatch):
+    _, a = auftrag(welt)
+    echt = subprocess.run
+    gesehen = {'git': [], 'modell': []}
+
+    def startnaht(argv, **kwargs):
+        art = 'git' if argv[0] == 'git' else 'modell'
+        gesehen[art].append(dict(kwargs))
+        return echt(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', startnaht)
+    ergebnis(welt, a, monkeypatch)
+    for art, starts in gesehen.items():
+        assert starts, f'{art}: Startnaht nicht erreicht'
+        for kwargs in starts:
+            if sys.platform == 'win32':
+                assert kwargs.get('creationflags') == subprocess.CREATE_NO_WINDOW, art
+            else:
+                assert 'creationflags' not in kwargs, art
 
 
 def test_rundlauf_neu_geloescht_umlaut(welt, monkeypatch):
@@ -1434,16 +1457,17 @@ def test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht(welt, monkeypatc
 @pytest.mark.parametrize('ordner', ['fremd', '_runtime/fremd'])
 def test_git_ordner_in_den_ergebnissen(welt, monkeypatch, mit_commit, ordner):
     t = welt['ticket']
-    programm = ('import pathlib, subprocess\n'
+    programm = ('import os, pathlib, subprocess\n'
+                'schutz = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}\n'
                 f'p=pathlib.Path({ordner!r}); p.mkdir(parents=True)\n'
-                'subprocess.run(["git", "init", "-q", str(p)], check=True)\n'
+                'subprocess.run(["git", "init", "-q", str(p)], check=True, **schutz)\n'
                 '(p/"nutz.txt").write_text("gerettet")\n'
                 'pathlib.Path("weiter.txt").write_text("fertig")\n')
     if mit_commit:
-        programm += ('subprocess.run(["git", "-C", str(p), "add", "."], check=True)\n'
+        programm += ('subprocess.run(["git", "-C", str(p), "add", "."], check=True, **schutz)\n'
                      'subprocess.run(["git", "-C", str(p), "-c", "user.name=T", '
                      '"-c", "user.email=t@local", "-c", "core.hooksPath=NUL", '
-                     '"commit", "-qm", "Test"], check=True)\n')
+                     '"commit", "-qm", "Test"], check=True, **schutz)\n')
     schreiben(t / 'modell.py', programm.encode())
     argv = [sys.executable, 'modell.py']
     a = v.packen(argv, ticket_ordner=t)
@@ -1535,7 +1559,7 @@ def test_veroeffentlichte_geschichte_wird_nicht_geprueft(welt, monkeypatch):
     spitze = git(server_arbeit, 'rev-parse', 'HEAD')
     assert subprocess.run(['git', '-C', str(t), 'cat-file', '-e', spitze],
                           capture_output=True, stdin=subprocess.DEVNULL,
-                          timeout=SCHUTZ_S).returncode != 0
+                          timeout=SCHUTZ_S, **verborgen_kwargs()).returncode != 0
     # Server-Spitze fehlt wirklich; keine Attrappe fuer cat-file.
     echt = w.git
     def naht(wo, *args, **kw):
@@ -1735,10 +1759,11 @@ def test_repo_neben_der_ablage_wird_erkannt(welt, monkeypatch):
     git(t, '-c', 'core.hooksPath=NUL', 'commit', '-qm', 'Runtime im HEAD')
     # GitHub-Groessennaht: kein echter grosser Cache fuer diesen Randfall.
     monkeypatch.setattr(w, 'DATEI_GRENZE', 4096)
-    programm = ('import pathlib, subprocess\n'
+    programm = ('import os, pathlib, subprocess\n'
+                'schutz = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}\n'
                 f'p=pathlib.Path({neben!r}); p.mkdir(parents=True)\n'
                 'subprocess.run(["git", "init", "-q", str(p)], check=True, '
-                'stdin=subprocess.DEVNULL, timeout=60)\n'
+                'stdin=subprocess.DEVNULL, timeout=60, **schutz)\n'
                 '(p/"gross.bin").write_bytes(b"x" * 4097)\n'
                 'pathlib.Path("fertig.txt").write_text("Bau-Ergebnis")\n')
     schreiben(t / 'modell.py', programm.encode())
