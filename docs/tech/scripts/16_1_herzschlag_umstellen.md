@@ -37,12 +37,19 @@ der alten Aufgabe noch da sind und (mit Sicherung) die Sperre frei ist. Orca wir
 geprüft.
 
 **Sperre:** Auf einem Rechner mit Aufgabe wird sie nie geändert; ist sie gesetzt, bricht der Befehl ab.
-Freigegeben wird nur bei der Ersteinrichtung (keine Aufgabe, oder nach `--zurueck` eine ausgeschaltete mit
-Vermerk), gesperrt nur bei deren Rückweg. Sobald die neue Aufgabe eingeschaltet ist (auch bei Exit 3 oder
+Freigegeben wird nur bei der Ersteinrichtung (keine Aufgabe und nie eingerichtet, oder nach `--zurueck`), gesperrt nur bei deren Rückweg. Sobald die neue Aufgabe eingeschaltet ist (auch bei Exit 3 oder
 späterem Abbruch), ist der Vermerk als
 `eingerichtet` gekennzeichnet; eine später ausgeschaltete Aufgabe wird nicht selbst freigegeben. `--zurueck`
 erlaubt die erneute Ersteinrichtung. Bei erneuter Ersteinrichtung rückt der Startpunkt auf jetzt minus
 120 s vor, nie zurück.
+
+**Eingerichteter Rechner ohne Aufgabe** (Vermerk `eingerichtet`, Aufgabe gelöscht): Ist die Sperre frei,
+richtet der Befehl die Aufgabe neu ein. Ist sie gesetzt oder fehlt die Sperrdatei, bricht die Vorprüfung
+ohne Änderung ab. Weg: `python <Klon>\scripts\herzschlag_dauer.py sperre aus`, dann den Befehl erneut
+eingeben.
+
+**Laufende Prozesse:** Vor jeder Ersteinrichtung (auch nach `--zurueck`) darf kein Herzschlag-Prozess
+laufen; sonst bricht die Vorprüfung ab. Den Prozess erst beenden.
 
 **Abbruch (auch Strg+C):** Vor dem Beenden der Prozesse kommt der Stand von vorher zurück (eine
 ausgeschaltete Aufgabe bleibt aus). Danach wird die geschriebene Aufgabe eingeschaltet, damit wieder ein

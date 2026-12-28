@@ -39,7 +39,7 @@ SICHERUNG_NAME = "aufgabe_vorher.xml"
 VERMERK_NAME = "vorher_keine_aufgabe.txt"
 # Inhalt des Vermerks: sobald die neue Aufgabe eingeschaltet ist "eingerichtet" (auch ohne
 # Bestaetigung) - dann ist eine spaeter ausgeschaltete Aufgabe keine Ersteinrichtung mehr und
-# eine Sperre bleibt; der Rueckweg setzt ihn wieder zurueck.
+# eine Sperre bleibt, ebenso wenn die Aufgabe spaeter fehlt; nur der Rueckweg setzt ihn zurueck.
 VERMERK_OFFEN = "vorher keine Aufgabe\n"
 VERMERK_EINGERICHTET = "vorher keine Aufgabe; eingerichtet\n"
 # 1200 s = PT20M | 20 s Sperre + 240 s Abruf + zweiter Abruf und Merge + bis 504 s anmelden laut
@@ -817,9 +817,12 @@ class Umstellung:
         if aktuell is None:
             return None, True
         erneut = (self.vermerk.exists() and not self.sicherung.exists()
-                  and not _aktiv(_baum(aktuell))
-                  and self.vermerk.read_text(encoding="utf-8") != VERMERK_EINGERICHTET)
+                  and not _aktiv(_baum(aktuell)) and not self._war_eingerichtet())
         return aktuell, erneut
+
+    def _war_eingerichtet(self):
+        return (self.vermerk.exists()
+                and self.vermerk.read_text(encoding="utf-8") == VERMERK_EINGERICHTET)
 
     def quelle(self, aktuell):
         """XML, aus dem Programm, Argumente, Ausloeser und Konto kommen (None: selbst bauen).
@@ -938,9 +941,17 @@ class Umstellung:
                 return "kein GitHub-Zugriff: %s" % fehl[:200]
 
         def sperre():
-            # Nur die echte Ersteinrichtung (ohne Sicherung) gibt selbst frei.
-            if (not erst or self.sicherung.exists()) and dauer.ist_gesperrt():
-                return "der Herzschlag ist auf diesem Rechner gesperrt; ich gebe ihn nicht selbst frei"
+            # Nur die echte Ersteinrichtung (ohne Sicherung, nie eingerichtet) gibt selbst frei.
+            # Ein eingerichteter Rechner bleibt auch ohne Sperrdatei gesperrt (ist_gesperrt()).
+            war = self._war_eingerichtet()
+            if (not erst or self.sicherung.exists() or war) and dauer.ist_gesperrt():
+                grund = "der Herzschlag ist auf diesem Rechner gesperrt; ich gebe ihn nicht selbst frei"
+                if war and aktuell is None:
+                    grund += ('. Der Rechner war schon eingerichtet, aber die Aufgabe fehlt. Soll er '
+                              'wieder laufen: von Hand freigeben mit\npython "%s" sperre aus\nund '
+                              'diesen Befehl erneut eingeben'
+                              % (self.klon / "scripts" / "herzschlag_dauer.py"))
+                return grund
 
         def virtuell():
             # Ein venv-python.exe startet einen zweiten Prozess mit gleicher Befehlszeile; dann
@@ -956,9 +967,11 @@ class Umstellung:
                               for o in (ordner, ntpath.dirname(ordner))):
                 return "die Aufgabe nutzt eine virtuelle Python-Umgebung (%s)" % ordner
 
-        def ohne_aufgabe():
-            if aktuell is None and self.herzschlag_prozesse()[0]:
-                return "ohne Aufgabe laeuft schon ein Herzschlag-Prozess; bitte erst beenden"
+        def vor_ersteinrichtung():
+            # Die Ersteinrichtung beendet keine Prozesse: ein laufender liefe doppelt weiter.
+            if erst and self.herzschlag_prozesse()[0]:
+                return ("vor der Ersteinrichtung laeuft schon ein Herzschlag-Prozess; "
+                        "bitte erst beenden")
 
         ergebnis = []
         for name, pruefung in (("ks-bau-Klon", ks_bau), ("Zweig main", klon_main),
@@ -966,7 +979,7 @@ class Umstellung:
                                ("Sicherung lesbar", sicherung), ("Ort", ort), ("Orca", orca),
                                ("Argumente", argumente), ("psutil da", psutil),
                                ("GitHub", github),
-                               ("Sperre frei", sperre), ("kein Herzschlag ohne Aufgabe", ohne_aufgabe),
+                               ("Sperre frei", sperre), ("kein Herzschlag vor Ersteinrichtung", vor_ersteinrichtung),
                                ("keine virtuelle Umgebung", virtuell)):
             try:
                 grund = pruefung()
@@ -1000,7 +1013,9 @@ class Umstellung:
 
         # Der Vermerk steht VOR dem ersten /create: so bleibt nach jedem Abbruch erkennbar,
         # dass es vorher keine Aufgabe gab (Wiederholen und --zurueck).
-        if erst and not self.sicherung.exists():
+        # "eingerichtet" wird nie auf offen zurueckgesetzt: sonst gaebe die Wiederholung nach
+        # einem Abbruch eine inzwischen gesetzte Sperre selbst frei.
+        if erst and not self.sicherung.exists() and not self._war_eingerichtet():
             self.vermerk.parent.mkdir(parents=True, exist_ok=True)
             self.vermerk.write_text(VERMERK_OFFEN, encoding="utf-8")
         war_aktiv = aktuell is not None and _aktiv(_baum(aktuell))

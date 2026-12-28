@@ -18,7 +18,7 @@ import herzschlag_dauer as hd
 from start_hilfe import verborgen_kwargs
 
 pytestmark = pytest.mark.schwer(
-    warum_nicht_leichter="zwei Tests brauchen echte Kindprozesse (git am Wegwerf-Repo, Startprobe)",
+    warum_nicht_leichter="Startprobe und Stand-Lesen brauchen echte Kindprozesse (Interpreter, git)",
     zustaendig="ticket-5840")
 
 
@@ -376,3 +376,50 @@ def test_stand_lesen_folgt_nur_scripts(monkeypatch, tmp_path):
     assert hd._stand_lesen() == erster
     landen("scripts/a.py", "zwei")
     assert hd._stand_lesen() != erster
+
+
+@pytest.mark.parametrize("stelle", ["anlegen", "lesen"])
+def test_temp_datei_fehler_beendet_weder_lauf_noch_schleife(monkeypatch, ablage, capsys, stelle):
+    """cr-46e2ad16077d-d9cde70-1. Faengt: volle Platte am Temp-Ordner beendet `lauf` und `schleife`."""
+    class Kaputt:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def seek(self, ab):
+            pass
+
+        def read(self):
+            raise OSError("Platte voll")
+
+    def temp():
+        if stelle == "anlegen":
+            raise OSError("Platte voll")
+        return Kaputt()
+
+    kinder, pausen = [], []
+
+    def run(befehl, **kwargs):
+        if befehl[0] != "git":
+            kinder.append(hd.os.environ.get(hd.STAND_ENV))
+        return SimpleNamespace(returncode=0)
+
+    def warte(sekunden):
+        pausen.append(sekunden)
+        if len(pausen) == 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(hd, "tempfile", SimpleNamespace(TemporaryFile=temp))
+    monkeypatch.setattr(hd.subprocess, "run", run)
+    monkeypatch.setattr(hd, "_warte", warte)
+
+    assert hd.cmd_schleife(0) == 0
+    assert kinder == [None, None]
+    verlauf, geendet = laufen({})
+
+    assert not geendet and verlauf.count("takt_ende") == 3
+    [zeile] = ereignisse(ablage, "dauer_stand_unlesbar")
+    assert "Stand nicht lesbar" in zeile["grund"] and "Platte voll" in zeile["grund"]
+    assert "Platte voll" in capsys.readouterr().err

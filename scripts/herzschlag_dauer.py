@@ -132,22 +132,23 @@ def _stand_lesen():
     """Git-Tree von scripts/, hoechstens STAND_LESEN_S.
 
     Ausgabe in Dateien statt Rohre: Unter Windows wartete `run` an Rohren auch nach dem
-    Abbruch, solange ein Enkel von git sie haelt.
+    Abbruch, solange ein Enkel von git sie haelt. Auch ein Fehler an diesen Dateien
+    (volle Platte, Temp-Ordner gesperrt) heisst nur: Stand nicht lesbar.
     """
-    with tempfile.TemporaryFile() as aus, tempfile.TemporaryFile() as fehl:
-        try:
+    try:
+        with tempfile.TemporaryFile() as aus, tempfile.TemporaryFile() as fehl:
             p = subprocess.run(["git", "rev-parse", "HEAD:scripts"], cwd=str(_SKRIPTE),
                                env=git_lesen.lese_umgebung(), stdin=subprocess.DEVNULL,
                                stdout=aus, stderr=fehl, timeout=STAND_LESEN_S,
                                **verborgen_kwargs())
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise hz.HerzschlagFehler("Stand nicht lesbar: %s" % exc) from exc
-        aus.seek(0)
-        fehl.seek(0)
-        if p.returncode:
-            raise hz.HerzschlagFehler("Stand nicht lesbar: "
-                                      + fehl.read().decode("utf-8", "replace").strip())
-        return aus.read().decode("utf-8", "replace").strip()
+            aus.seek(0)
+            fehl.seek(0)
+            if p.returncode:
+                raise hz.HerzschlagFehler("Stand nicht lesbar: "
+                                          + fehl.read().decode("utf-8", "replace").strip())
+            return aus.read().decode("utf-8", "replace").strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise hz.HerzschlagFehler("Stand nicht lesbar: %s" % exc) from exc
 
 
 def spaete_module_laden():

@@ -1213,3 +1213,60 @@ def test_orca_pfad_mit_leerzeichen_wird_nach_windows_regeln_gelesen(klon, form):
 def test_zerlegen_kennt_maskierte_anfuehrungszeichen():
     """cr-a975442c8f6a-e614119-5"""
     assert um._zerlegen('a "[\\"x y\\"]" c:\\d\\ "e\\\\" ""') == ["a", '["x y"]', "c:\\d\\", "e\\", ""]
+
+
+# --- Code-Review d9cde70 ------------------------------------------------------
+
+def vermerk():
+    return (sicherung().parent / um.VERMERK_NAME).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("sperrdatei", ["gesetzt", "fehlt"])
+def test_eingerichtet_ohne_aufgabe_gibt_sperre_nicht_frei(klon, capsys, sperrdatei):
+    """cr-46e2ad16077d-d9cde70-2"""
+    welt = Welt(klon)
+    assert lauf(welt) == 0
+    welt.xml, welt.proz = None, []
+    if sperrdatei == "gesetzt":
+        assert dauer.sperre_setzen(True)
+    else:
+        Path(ablage_zustand.pfad(dauer.SPERRE_NAME)).unlink()
+    welt.ereignisse.clear()
+    capsys.readouterr()
+    for argv in (("--pruefen",), ()):
+        assert lauf(welt, *argv) == 1
+        aus = capsys.readouterr().out
+        assert "nicht selbst frei" in aus and 'herzschlag_dauer.py" sperre aus' in aus
+    assert welt.ereignisse == [] and welt.xml is None and dauer.ist_gesperrt() is True
+    assert vermerk() == um.VERMERK_EINGERICHTET
+    # Der genannte Weg: von Hand freigeben, derselbe Befehl richtet wieder ein.
+    assert dauer.sperre_setzen(False)
+    assert lauf(welt) == 0
+    assert welt.ereignisse == ["create", "enable", "run"] and len(welt.proz) == 2
+
+
+def test_abbruch_beim_neu_anlegen_bleibt_eine_spaetere_sperre(klon, capsys):
+    """cr-46e2ad16077d-d9cde70-2: derselbe Fehler ueber eine halb angelegte Aufgabe."""
+    welt = Welt(klon)
+    assert lauf(welt) == 0
+    welt.xml, welt.proz = None, []
+    welt.ablehnen = {"enable"}
+    assert lauf(welt) == 1
+    welt.ablehnen = set()
+    assert not aktiv(welt)
+    spaeter_bewusst_gesperrt(welt, capsys)
+
+
+def test_erneute_ersteinrichtung_mit_laufendem_herzschlag_bricht_ab(klon, capsys):
+    """cr-46e2ad16077d-d9cde70-3"""
+    welt = Welt(klon)
+    assert lauf(welt) == 0
+    assert lauf(welt, "--zurueck") == 0
+    welt.neu(befehl(klon, "schleife"))  # von Hand in einer Konsole gestartet
+    welt.ereignisse.clear()
+    capsys.readouterr()
+    assert lauf(welt) == 1
+    aus = capsys.readouterr().out
+    assert "vor der Ersteinrichtung laeuft schon" in aus and "abgebrochen bei Schritt 0" in aus
+    assert welt.ereignisse == [] and len(welt.proz) == 1
+    assert aktiv(welt) is False and dauer.ist_gesperrt() is True
