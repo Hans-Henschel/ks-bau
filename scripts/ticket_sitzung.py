@@ -3358,7 +3358,13 @@ def _fremd_pruefart(ordner):
     return art, None
 
 
-def _fremd_gehostet_melden():
+def _fremd_gehostet_melden(ordner):
+    """Sagt, was statt des lokalen Laufs prueft: in ks-bau Vortest am Antrag und volle Reihe in der
+    Warteschlange, in anderen gehosteten Projekten die GitHub-Pruefung am Merge-Antrag."""
+    if _ist_ks_bau_ordner(ordner):
+        print("Vortest läuft als GitHub-Prüfung ks-vortest am Antrag, die volle Testreihe in der Warteschlange; "
+              "kein lokaler Testlauf", flush=True)
+        return
     print("Projekt-Test läuft als GitHub-Prüfung am Merge-Antrag; kein lokaler Testlauf", flush=True)
 
 
@@ -3469,9 +3475,9 @@ def _fremd_pruefe_testlauf(rc, ausgabe, zaehlbefehl, ordner):
 
 
 def _fremd_tests(ordner):
-    """Projekt-Pruefung: gehostet nur am Merge-Antrag, lokal im Werkstueck ohne Zeitlimit.
+    """Projekt-Pruefung: gehostet nur auf GitHub, lokal im Werkstueck ohne Zeitlimit.
 
-    Gehostet meldet den entfallenden lokalen Lauf; das unveraenderte Merge-Tor entscheidet.
+    Gehostet meldet den entfallenden lokalen Lauf (`_fremd_gehostet_melden`); das Merge-Tor entscheidet.
     Rueckgabe: Mangeltext oder None. Lokal gilt:
     Sperr-Exit (-4048 / 4294963248, #3236 E22) ist INFRA; sonst ist jeder Exit ungleich 0 rot, auch pytest 5 (keine Tests gesammelt). Exit 0 allein
     genuegt NICHT: erst eine erkannte Zahl ausgefuehrter Tests > 0 ist gruen (alle
@@ -3482,7 +3488,7 @@ def _fremd_tests(ordner):
     if mangel:
         return mangel
     if art == "gehostet":
-        _fremd_gehostet_melden()
+        _fremd_gehostet_melden(ordner)
         return None
     befehl, mangel = _fremd_testbefehl(ordner)
     if mangel:
@@ -4861,7 +4867,7 @@ def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
             art, mangel = _fremd_pruefart(ordner)
             if not mangel:
                 if art == "gehostet":
-                    _fremd_gehostet_melden()
+                    _fremd_gehostet_melden(ordner)
                 else:
                     mangel = _fremd_testbefehl(ordner)[1]
                     print("Probelauf ohne Testlauf: der Testbefehl des Projekts laeuft bei der Landung")
