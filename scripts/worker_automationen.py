@@ -292,6 +292,7 @@ def wecker_hauptordner():
 
 
 def soll_wecker(plan, r, agent, modell, main_root=None):
+    from absender_marke import mit_absender_marke
     if "wache" in r:
         modell = r["modell"]
         modell_pruefen(agent, modell)
@@ -314,7 +315,7 @@ def soll_wecker(plan, r, agent, modell, main_root=None):
         # Orca-Vertrag E5a: der feste Chat traegt Agent und Modell des Bots.
         agent = modell = None
     return {"name": NAMENS_VORSATZ + wecker_name(r), "cron": r["cron"], "zeitzone": plan["zeitzone"],
-            "bot": r["bot"], "agent": agent, "modell": modell, "prompt": prompt,
+            "bot": r["bot"], "agent": agent, "modell": modell, "prompt": mit_absender_marke(prompt),
             "runs_in": runs_in, "precheck_timeout_s": r.get("precheck_timeout_s"),
             "precheck": precheck, "nachhol": NACHHOL_MINUTEN}
 
@@ -390,6 +391,14 @@ def _feld(wecker, *pfad):
     return True, wert
 
 
+def _alte_absender_marke(soll, wecker):
+    """Nur fehlende neue Marke ist Bestand, nicht Drift; sonst bytegenau vergleichen."""
+    from absender_marke import hat_absender_marke, ohne_absender_marke
+    da, ist = _feld(wecker, "prompt")
+    return (da and isinstance(ist, str) and hat_absender_marke(soll["prompt"])
+            and not hat_absender_marke(ist) and ist == ohne_absender_marke(soll["prompt"]))
+
+
 def vergleichen(soll, wecker, soll_bot_id):
     """Liste der Unterschiede eines vorhandenen Weckers gegen sein Soll."""
     pruefungen = (
@@ -415,6 +424,8 @@ def vergleichen(soll, wecker, soll_bot_id):
         if not da:
             unterschiede.append("%s: nicht messbar, Feld `%s` fehlt in der Orca-Ausgabe" % (titel, ".".join(pfad)))
         elif ist != erwartet:
+            if titel == "Prompt" and _alte_absender_marke(soll, wecker):
+                continue
             unterschiede.append("%s: Orca %r · soll %r" % (titel, ist, erwartet))
     return unterschiede
 
@@ -441,6 +452,8 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
             ausgabe("%s · nicht geplant (aktiv: false)" % name)
             for w in treffer:
                 ausgabe("%s · Info · Wecker vorhanden, %s" % (name, _zustand(w)))
+                if _alte_absender_marke(soll, w):
+                    ausgabe("%s · Info · bestehender Wecker ohne Absender-Marke (bleibt unverändert)" % name)
                 for u in vergleichen(soll, w, kennung):
                     ausgabe("%s · Info · %s" % (name, u))
             continue
@@ -453,6 +466,8 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
             abweichungen += 1
             ausgabe("%s · ABWEICHUNG · %d Wecker mit dem Namen %s" % (name, len(treffer), soll["name"]))
         for w in treffer:
+            if _alte_absender_marke(soll, w):
+                ausgabe("%s · Info · bestehender Wecker ohne Absender-Marke (bleibt unverändert)" % name)
             unterschiede = vergleichen(soll, w, kennung)
             abweichungen += len(unterschiede)
             for u in unterschiede:
