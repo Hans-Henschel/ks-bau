@@ -21,3 +21,14 @@ filelock==4.3.0
 # W11 Fix 2026-11-16: zoneinfo (stdlib) braucht unter Windows die Zeitzonen-Daten aus tzdata; gemessen installiert 2026.3.
 # Fehlt es, endet worker_tafel.py laut (WorkerFehler mit Hinweis auf tzdata), kein Ausweichen auf festen Versatz.
 tzdata==2026.3
+# W8-E1 (#5820), gepruefter Plan Entscheid 1/10: Quellen-Abgleich der Spiele-Sammlung.
+# nvchecker 2.21 waehlt und vergleicht Versionen; fehlt es: Exit 1, kein Ersatzweg.
+nvchecker==2.21
+# jq 1.13.0 liest Unity/NuGet und Sonderquellen; fehlt es: Exit 1 statt Teilbericht.
+jq==1.13.0
+# packaging 26.3 (requirements-stack.lock.txt) fuer nvcheckers PyPI-Quelle;
+# fehlt es: Exit 1 mit Einrichtungshinweis, keine selbst gebaute Sortierung.
+packaging==26.3
+# W8-E1: psutil setzt Windows-Kinder erst nach Job-Zuordnung fort.
+# Pin wie requirements-ci-hosted.txt; fehlt es: Exit 1 vor Prozessstart mit Einrichtungshinweis.
+psutil==7.2.2
