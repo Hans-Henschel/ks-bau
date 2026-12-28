@@ -283,8 +283,13 @@ def test_richtung_1_meldet_kennung(welt, capsys, fall):
         s['durchsetzer'][0]['starter'] = 'scripts/hooks/fehlender_starter.sh'
     elif fall.startswith('block_haken_'):
         name = fall.removeprefix('block_haken_')
-        o = next(o for o in daten['blockt_ohne_sperre'] if name in o['haken'])
-        k = o['werkzeug']
+        # W13-B2 (#5639): reine Melder stehen in meldet_nur, ausgehängt bleibt ein Befund.
+        o = next((o for o in daten['blockt_ohne_sperre'] if name in o['haken']), None)
+        if o is not None:
+            k = o['werkzeug']
+        else:
+            assert name in [m['haken'] for m in daten['meldet_nur']]
+            k = name
         st = _lesen(root, '.claude/settings.json')
         for gruppen in st['hooks'].values():
             for gruppe in gruppen:

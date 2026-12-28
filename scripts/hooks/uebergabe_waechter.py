@@ -6,8 +6,8 @@ Eine Uebergabe ist ein `gh issue comment`, dessen erste Zeile mit `Uebergabe von
 Der Waechter liest den Kommentar nur (`kommentare(..., mit_unlesbar=True)` aus absender_vormerker.py,
 keine Ausfuehrung), fragt `ziel_lage(nr)` (scripts/uebergabe_ziel.py) und meldet:
 
-- geschlossen_ohne_sitzung: SPERRE, Exit 2, Grund auf stderr (Schaden + Ausweg).
-- offen_ohne_sitzung, geschlossen_mit_sitzung, unbekannt: WARNUNG, Exit 0, stdout ein JSON
+- geschlossen_ohne_sitzung, offen_ohne_sitzung, geschlossen_mit_sitzung, unbekannt:
+  WARNUNG, Exit 0, stdout ein JSON
   (systemMessage + additionalContext, keine Entscheidung), der Kommentar geht raus.
 - Text nicht lesbar (Heredoc im selben Aufruf u. a.), Nummer bekannt: totes oder unpruefbares Ziel
   -> Warnung "Text nicht lesbar", nie Sperre; lebendes Ziel -> still.
@@ -54,18 +54,16 @@ def _eigenes_ticket(nr, cwd):
     return bool(kennung) and kennung.split("-", 1)[1].lstrip("0") == str(nr).lstrip("0")
 
 
-def _sperre(nr, zustand):
-    return ("Uebergabe an ticket-%s gesperrt: Ticket geschlossen, keine Sitzung (%s). "
-            "Schaden: der Kommentar wird keiner Sitzung zugestellt und liegt still, bis ihn jemand "
-            "zufaellig liest (Fall #2678). Ausweg: das Ziel-Ticket wieder oeffnen oder ein offenes "
-            "Ziel waehlen, dann neu senden." % (nr, zustand))
-
-
 def _warnung(nr, zustand, grund, text_lesbar):
     zusatz = "" if text_lesbar else "; Text nicht lesbar, \u00dcbergabe nicht ausschlie\u00dfbar"
     if zustand == "unbekannt":
         return ("\u00dcbergabe an ticket-%s: Ziel nicht pr\u00fcfbar (%s)%s. Der Kommentar geht raus; "
                 "ob jemand zuh\u00f6rt, ist unbekannt." % (nr, grund, zusatz))
+    if text_lesbar and zustand == "geschlossen_ohne_sitzung":
+        return ("Uebergabe an ticket-%s: Ziel geschlossen, keine Sitzung. Der Kommentar geht raus. "
+                "Schaden: er wird keiner Sitzung zugestellt und liegt still, bis ihn jemand zufaellig "
+                "liest (Fall #2678). Ausweg: das Ziel-Ticket wieder oeffnen oder ein offenes Ziel waehlen."
+                % nr)
     if text_lesbar:
         teile = {"offen_ohne_sitzung": "Ziel offen, aber keine Sitzung",
                  "geschlossen_mit_sitzung": "Ziel geschlossen, aber eine Sitzung läuft noch",
@@ -108,7 +106,7 @@ def _lagen(nrs, ende):
 def pruefe_befehl(befehl, cwd, *, start=None):
     """(exit, stderr_text, warn_text); warn_text leer = keine Warnung."""
     ende = (_START if start is None else start) + uebergabe_ziel.gesamt_frist_s()
-    sperren, warnungen = [], []
+    warnungen = []
     kandidaten = []
     for nr, text in absender_vormerker.kommentare(befehl, cwd, mit_unlesbar=True):
         if text is not None and not _ist_uebergabe(text):
@@ -119,15 +117,8 @@ def pruefe_befehl(befehl, cwd, *, start=None):
     lagen = _lagen(list(dict.fromkeys(nr for nr, _ in kandidaten)), ende)
     for nr, text in kandidaten:
         zustand, grund = lagen[nr]
-        if text is not None:
-            if zustand == "geschlossen_ohne_sitzung":
-                sperren.append(_sperre(nr, zustand))
-            elif zustand != "offen_mit_sitzung":
-                warnungen.append(_warnung(nr, zustand, grund, True))
-        elif zustand != "offen_mit_sitzung":
-            warnungen.append(_warnung(nr, zustand, grund, False))
-    if sperren:
-        return 2, " ".join(sperren), ""
+        if zustand != "offen_mit_sitzung":
+            warnungen.append(_warnung(nr, zustand, grund, text is not None))
     return 0, "", " ".join(warnungen)
 
 
@@ -136,14 +127,11 @@ def main():
         daten = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         if daten["tool_name"] not in ("Bash", "PowerShell"):
             return 0
-        rc, grund, warn = pruefe_befehl(daten["tool_input"]["command"], daten["cwd"])
+        _, _, warn = pruefe_befehl(daten["tool_input"]["command"], daten["cwd"])
     except Exception:
         # Explizite fail-open-Systemgrenze; nie Befehl, Pfad oder Ausnahmetext ausgeben.
         _fehler()
         return 0
-    if rc == 2:
-        sys.stderr.buffer.write((grund + "\n").encode("utf-8"))
-        return 2
     if warn:
         _ausgabe(warn)
     return 0
