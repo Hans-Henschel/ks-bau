@@ -348,6 +348,24 @@ def _vortest_laeuft(bedingung, eigenes_repo: bool, pruefzweig: bool) -> bool | N
     return bool(eval(text, {"__builtins__": {}}))
 
 
+# Einzige erlaubte Schritt-Bedingungen: Rechner-Art und die Zeitsumme auch nach roter Reihe.
+VORTEST_BEDINGUNGEN = ("runner.environment == 'github-hosted'", "runner.environment != 'github-hosted'",
+                       "${{ always() && steps.reihe.conclusion != 'skipped' }}")
+
+
+def _vortest_schritte(job: dict) -> list[str]:
+    """Kein anderer Schritt darf still ausfallen: fremde `if`-Bedingung oder continue-on-error."""
+    fehler = []
+    for schritt in job.get("steps", []):
+        if any(REIHE in z for z in _befehle({"steps": [schritt]})):
+            continue
+        if "if" in schritt and schritt["if"] not in VORTEST_BEDINGUNGEN:
+            fehler.append(f"{VORTEST}: unbekannte Schritt-Bedingung an {schritt.get('name')}")
+        if "continue-on-error" in schritt:
+            fehler.append(f"{VORTEST}: continue-on-error am Schritt {schritt.get('name')}")
+    return fehler
+
+
 def _vortest_reihe(job: dict) -> list[str]:
     """Die Pruefreihe: auf eigenen Rechnern durch den Einlass mit Rechte-Probe, ueberall mit Stufe manual."""
     fehler = []
@@ -413,7 +431,7 @@ def _verstoesse_vortest(dateien: dict[str, str]) -> list[str]:
                 fehler.append(f"{VORTEST}: falsch bei {lage}")
     if any(PYTEST.search(z) for z in _befehle(job)):
         fehler.append(f"{VORTEST}: direkter pytest-Aufruf")
-    return fehler + _vortest_reihe(job)
+    return fehler + _vortest_schritte(job) + _vortest_reihe(job)
 
 
 def test_vortest_am_antrag():
@@ -467,6 +485,18 @@ def test_gegenproben_vortest():
         typen = [t for t in VORTEST_TYPEN if t != typ]
         proben[f"Typ {typ} weg"] = (
             neu(f"types: [{', '.join(VORTEST_TYPEN)}]", f"types: [{', '.join(typen)}]"), f"Typ {typ} fehlt")
+
+    for titel, schritt, zusatz, erwartet in (
+            ("Bedingung an einem anderen Schritt", "Index herstellen", "if: false", "unbekannte Schritt-Bedingung"),
+            ("Zeitsumme abgeschaltet", "Sekunden je Pruefung", None, "unbekannte Schritt-Bedingung"),
+            ("continue-on-error an anderem Schritt", "Erzeugnisse bereitstellen", "continue-on-error: true",
+             "continue-on-error am Schritt")):
+        anker = f"      - name: {schritt}\n"
+        if zusatz is None:
+            probe = neu("always() && steps.reihe.conclusion != 'skipped'", "false")
+        else:
+            probe = neu(anker, f"{anker}        {zusatz}\n")
+        proben[titel] = (probe, erwartet)
 
     for titel, (probe, erwartet) in proben.items():
         fehler = _verstoesse_vortest(probe)

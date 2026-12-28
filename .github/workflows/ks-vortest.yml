@@ -16,6 +16,7 @@
 #   zum naechsten Push (cancel-in-progress) oder Abbruch.
 # - Dauer auf GitHub-Rechnern, Lauf 52275774747 am eigenen Antrag | ohne Speicher 3 min 58 s, mit Speicher 2 min 28 s
 #   (je ein Lauf), Pruefschritte 8,2 und 14,7 s; Probe davor rund 9,5 min | Speicher: ks-cache-main.yml.
+# - mit vortest-bestand | Lauf 52280041075 auf GitHub | Pruefschritte 21,11 s, davon bestand 10,89 s.
 # - Summe der Pruefschritte <= 60 s | vortest_zeiten.GRENZE_S | Ueberschreitung ist ein Hinweis, kein Rot.
 name: ks-vortest
 

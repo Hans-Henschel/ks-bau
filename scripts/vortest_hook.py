@@ -14,6 +14,8 @@ Dieses Skript baut KEINEN Pruefer nach: es rechnet nur den Bereich aus `PRE_COMM
   testlisten    scripts/testgate_klassen.py check
   schwer        scripts/testgate_klassen.py schwer --gegen <FROM_REF>
   integritaet   integrity_check.py --check                             (laeuft auf beiden Wegen)
+  sperren       scripts/sperren_abgleich.py                            (Verzeichnis gegen Durchsetzer; ks-gate
+                faehrt im Pruefzweig die Kopie aus origin/main, hier laeuft die Fassung des Zweigs)
   docwacht      Docwacht (Moment abschluss) auf die geaenderten Baupläne
   papier-check  scripts/papier_check.py --gate auf die geaenderten Papiere unter docs/
   befund-schutz scripts/befunde_schutz.py --ohne-tests                 (Test-Anteil bleibt in ks-papier)
@@ -25,7 +27,8 @@ Dieses Skript baut KEINEN Pruefer nach: es rechnet nur den Bereich aus `PRE_COMM
 Bestands-Tests (#5578): Wert | Quelle | Folge:
   Hook 22,06 s, ganze Reihe 52,85 s | gemessen in kalter-stern (22 markierte Tests), Lauf 51706816060
   auf eigenem Runner bei 58 % Last | ks-bau (11 Tests, 2026-12-28 lokal): Hook 16,8 s mit Start, davon
-  pytest 9,6 s; ganze Reihe auf GitHub-Rechnern (Lauf 52275774747) Pruefschritte 8,2 und 14,7 s. Grenze 60 s (Hans 2026-11-24, vortest_zeiten.GRENZE_S); ein
+  pytest 9,6 s; ganze Reihe auf GitHub-Rechnern (Lauf 52275774747) Pruefschritte 8,2 und 14,7 s; mit
+  bestand (Lauf 52280041075) 21,11 s, davon bestand 10,89 s. Grenze 60 s (Hans 2026-11-24, vortest_zeiten.GRENZE_S); ein
   neuer Bestands-Test muss das einhalten. Seriell, ein Prozess, kein -n; kein Laufzeit-Tor.
   In ks-bau ruft ks-vortest.yml die Vortest-Reihe an jedem Antrag aus diesem Repo auf. Von Hand: PRE_COMMIT_FROM_REF und PRE_COMMIT_TO_REF setzen, dann
   `python -X utf8 scripts/vortest_hook.py bestand`.
@@ -290,6 +293,8 @@ def pruefe(name):
         return _py("scripts/testgate_klassen.py", "check")
     if name == "integritaet":
         return _py("integrity_check.py", "--check")
+    if name == "sperren":
+        return _py("scripts/sperren_abgleich.py")
     if name == "kerntest":
         return kerntest()
     if name == "bestand":
@@ -331,7 +336,7 @@ def pruefe(name):
     raise HookFehler("unbekannte Pruefung %r" % name)
 
 
-PRUEFUNGEN = ("secret", "schrumpf", "fenster", "testlisten", "schwer", "integritaet",
+PRUEFUNGEN = ("secret", "schrumpf", "fenster", "testlisten", "schwer", "integritaet", "sperren",
               "docwacht", "papier-check", "befund-schutz", "gitleaks", "kerntest", "testliste", "bestand")
 
 

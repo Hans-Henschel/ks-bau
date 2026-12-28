@@ -82,6 +82,18 @@ def test_keine_testdatei_in_der_pruefreihe():
                 assert any(isinstance(e, ast.Constant) and e.value == "--collect-only" for e in n.elts)
 
 
+def test_sperren_abgleich_gehoert_zur_reihe(monkeypatch):
+    # #5809: in ks-gate laeuft der Abgleich erst im Pruefzweig; eine Abweichung soll schon am Antrag rot sein.
+    h = _hooks()["vortest-sperren"]
+    assert h["stages"] == ["manual"] and h["always_run"] is True and h["pass_filenames"] is False
+    assert h["entry"].endswith("scripts/vortest_hook.py sperren")
+    liste = []
+    monkeypatch.setattr(vortest_hook, "_py", lambda *a: liste.append(a) or 7)
+    assert vortest_hook.pruefe("sperren") == 7  # Exit-Code wird durchgereicht, kein Bereich noetig
+    assert liste == [("scripts/sperren_abgleich.py",)]
+    assert (ROOT / "scripts" / "sperren_abgleich.py").is_file()
+
+
 # --- Kern-Test bei geaenderter AGENTS.md (Hans 2026-11-25) -------------------------------------
 
 def test_kerntest_hook_nur_bei_agents_md():
