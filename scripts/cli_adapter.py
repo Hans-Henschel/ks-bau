@@ -372,7 +372,9 @@ TRACE_MODUS_VAR = "LANGSMITH_TRACING_MODE"
 Wert: "LANGSMITH_TRACING_MODE" · Quelle: `langsmith/client.py:162-215`
 (`_resolve_tracing_mode`, Paket 0.10.10, am installierten Stand nachgelesen).
 Konsequenz: setzt der Aufrufer ihn selbst, gilt SEIN Wert — wir ueberschreiben
-nie."""
+nie. Die Versand-Sperre hat Vorrang: Ohne OpenTelemetry-Pakete oder mit
+unbrauchbarer Sammler-Adresse laeuft der Aufruf ohne Huellen-Mitschrift,
+unabhaengig vom Modus."""
 
 TRACE_MODUS = "otel"
 """Welchen Aufzeichnungs-Weg wir waehlen, wenn niemand etwas vorgibt.
@@ -397,7 +399,10 @@ beide Wege gleichzeitig, solange der neue ungemessen war. **Gemessen
 KONSEQUENZ: ein Eintrag je Lauf, und er traegt FUENF Merkmale mehr als der alte
 (`OTEL_TRACE_ID`, `OTEL_SPAN_ID`, `ls_provider`, zwei `otel.resource.*`).
 Setzt ein Aufrufer `LANGSMITH_TRACING_MODE` selbst, gilt SEIN Wert — auch
-`hybrid` oder `langsmith`, falls der alte Weg je zurueckgeholt werden muss."""
+`hybrid` oder `langsmith`, falls der alte Weg je zurueckgeholt werden muss.
+Die Versand-Sperre bleibt unabhaengig vom Modus wirksam: Ohne OpenTelemetry-
+Pakete oder mit unbrauchbarer Sammler-Adresse laeuft der Aufruf ohne
+Huellen-Mitschrift."""
 
 TRACE_OTLP_VAR = "OTEL_EXPORTER_OTLP_ENDPOINT"
 TRACE_OTLP_PFAD = "/v1/traces"
@@ -461,6 +466,11 @@ durchgereichte Signatur haette vier Stellen geaendert statt einer."""
 _KIND_TELEMETRIE = {}
 """Uebergabe-Slot fuer die E1a-2-Kind-Telemetrie (Claude-Zweig), gleiche
 Bauart wie `_TRACEPARENT`: `cmd_run` fuellt ihn, `_spawn` liest ihn."""
+
+_SELBST_SENDENDE_TELEMETRIE_CLIS = frozenset({"claude"})
+"""Nur Claude sendet selbst: `_kind_telemetrie` aktiviert seinen OTLP-Exporter.
+Opencodes Env ist historisch, sein Plugin abgeschaltet (`_opencode_kind_env`);
+agy/pi melden Verbrauch ueber den Adapter, nicht als eigene Kind-Sender."""
 
 OTEL_COLLECTOR_ENDPOINT = "http://127.0.0.1:4318"
 """Adresse des lokalen Uebersetzer-Dienstes (W-LANGSTACK-E1A-2).
@@ -1255,21 +1265,27 @@ def _mit_trace(fn, args):
       `_spawn` — und die faengt `cmd_run` selbst ab (Exit 4), sie erreicht diese
       Huelle nicht. `cmd_run` wirft selbst nirgends.
     """
-    if not _trace_an():                                   # Riegel 1
-        return fn(args)
-
-    if not _trace_versand_nutzbar():                      # vor dem SDK-Import
+    def _ohne_huelle():
+        # Jeder ungehuellte Kern sperrt auch den Adapter-Verbrauchsweg.
+        # ContextVar-Token stellt bei Rueckgabe UND Ausnahme den Vorwert her.
         token = _TRACE_VERSAND_GESPERRT.set(True)
         try:
             return fn(args)
         finally:
             _TRACE_VERSAND_GESPERRT.reset(token)
 
+    if not _trace_an():                                   # Riegel 1
+        return _ohne_huelle()
+
+    if not _trace_versand_nutzbar():                      # vor dem SDK-Import
+        return _ohne_huelle()
+
     try:                                                  # Riegel 2
         from langsmith import traceable
     except Exception as exc:
-        sys.stderr.write("[trace] langsmith nicht nutzbar, Lauf unveraendert: %s\n" % exc)
-        return fn(args)
+        sys.stderr.write(
+            "[trace] langsmith nicht nutzbar, Lauf unveraendert OHNE Mitschrift: %s\n" % exc)
+        return _ohne_huelle()
 
     zustand = {}
     _TRACEPARENT.clear()                                  # nie ein Faden von vorher
@@ -1348,7 +1364,7 @@ def _mit_trace(fn, args):
         sys.stderr.write(
             "[trace] Trace-Schicht hat den Lauf nicht gestartet — Lauf laeuft "
             "OHNE Mitschrift weiter.\n")
-        return fn(args)                                   # fail-open, erster Lauf
+        return _ohne_huelle()                             # fail-open, erster Lauf
     if "exc" in zustand:
         raise zustand["exc"]                              # Original, nie ein Ersatz
     return zustand["rc"]
@@ -5124,16 +5140,16 @@ def cmd_run(args):
         if _widerspruch:
             sys.stderr.write("FEHLER: %s\n" % _widerspruch)
             return EX_USAGE
-    # E1B-2/E1B-3: kein stiller Ausfall der Mitschrift. Das Gate ist
-    # "Mitschrift an" (`_trace_an()`), NICHT mehr das gefuellte Kind-Env: seit
-    # E6 schickt die HUELLE bei JEDEM CLI ihre Spur an den Sammel-Dienst — auch
-    # bei agy/pi, deren Kind-Env leer bleibt. Am Kind-Env haengend sendeten
-    # diese Laeufe ohne sichergestellten Dienst und ohne die laute Zeile ins
-    # Leere. Antwortet der Uebersetzer nicht, sorgt der Lauf EINMAL selbst nach
+    # E1B-2/E1B-3, #3639 Landung 2: Dienst und Meldung nur fuer einen Sender.
+    # Seit E6 sendet auch bei leerem Kind-Env die Huelle (agy/pi). Sperrt
+    # `_mit_trace` ihren Versand, braucht nur ein selbst sendendes Kind den
+    # Dienst. Ohne beide Sender waeren Start und Mitschrift-Meldung falsch.
+    # Antwortet der Uebersetzer nicht, sorgt der Lauf EINMAL selbst nach
     # (E1B-3, Hans-Entscheid 2026-08-15); scheitert auch das, geht eine laute
     # Zeile mit Grund raus — und der Lauf laeuft in jedem Fall weiter
     # (fail-open). Kein Waechter: hoechstens ein Anlauf je Lauf.
-    if _trace_an():
+    if _trace_an() and (not _TRACE_VERSAND_GESPERRT.get()
+                        or args.cli in _SELBST_SENDENDE_TELEMETRIE_CLIS):
         _collector_sicherstellen()
         # E8 (W-LANGFUSE-DOPPEL-1): faellt Langfuse aus, geht EINE laute Zeile
         # raus — der Lauf selbst laeuft unveraendert weiter (fail-open).

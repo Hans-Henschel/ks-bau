@@ -1958,12 +1958,12 @@ def test_e2_startpruefung_meldet_fehlendes_paket_mit_namen(monkeypatch):
         assert all(fassung in text for fassung in paar)
 
 
-def test_versions_sperre_kennt_genau_zwei_paare(monkeypatch):
-    """#3639: Einzel-Mismatch prueft weder neues Paar noch gemischte Paare."""
+def test_versions_sperre_kennt_genau_ein_paar(monkeypatch):
+    """#3639: Altes, gemischtes und fremdes Paar sperren, Abhilfe nennen."""
     import importlib.metadata as im
     echt = im.version
-    erlaubt = {("1.2.9", "3.1.1"), ("1.3.5", "3.2.0")}
-    for graph, sqlite in (*sorted(erlaubt), ("1.2.9", "3.2.0"),
+    erlaubt = {("1.3.5", "3.2.0")}
+    for graph, sqlite in (*sorted(erlaubt), ("1.2.9", "3.1.1"), ("1.2.9", "3.2.0"),
                           ("1.3.5", "3.1.1"), ("9.9.9", "3.2.0"),
                           ("1.3.5", "9.9.9")):
         gefunden = {"langgraph": graph, "langgraph-checkpoint-sqlite": sqlite}
@@ -1976,10 +1976,12 @@ def test_versions_sperre_kennt_genau_zwei_paare(monkeypatch):
                 with pytest.raises(RuntimeError, match="Version-Mismatch") as exc:
                     pruefen()
                 text = str(exc.value)
-                for fassung in (graph, sqlite, "1.2.9", "3.1.1", "1.3.5", "3.2.0"):
+                for fassung in (graph, sqlite, "1.3.5", "3.2.0"):
                     assert fassung in text
+                assert "requirements-ci-hosted.txt" in text
+                assert "heben" in text
     assert set(gp._ALLOWED_VERSION_PAIRS) == erlaubt
-    assert len(gp._ALLOWED_VERSION_PAIRS) == 2
+    assert len(gp._ALLOWED_VERSION_PAIRS) == 1
 
 
 def test_e2_startpruefung_meldet_version_mismatch(monkeypatch):
