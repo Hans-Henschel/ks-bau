@@ -51,7 +51,7 @@ _ROLLE = _REPO / ".opencode" / "agent" / (gc.PRUEFER_ROLLE + ".md")
 
 _PI_KONTRA = "openai/gpt-6.1-terra"       # Karte: pruefung
 _PI_TREUE = "openai/gpt-6.1-sol"          # Treue nutzt pruefung
-_CLAUDE = "claude-sonnet-5-5"             # Standardpartner, andere Familie
+_CLAUDE = "claude-sonnet-5-6"             # Standardpartner, andere Familie
 _BAUTEILE = ("A", "B", "C")
 
 #: Feste Kandidatenliste fuer die UNTERPROZESSE (siehe ``_hermetik_site``).
@@ -62,7 +62,7 @@ _BAUTEILE = ("A", "B", "C")
 #: Die Paar-Sperre liest genau zwei Dinge: ``familie(model)`` (Name -> Familie)
 #: und die Karten-Freigabe ``karte[(cli, model)]["freigabe"]``. Beide Namen sind
 #: in der Modellkarte freigegeben — ``pi/openai/gpt-6.1-terra`` fuer ``pruefung``,
-#: ``pi/openai/gpt-6.1-sol`` ebenfalls, ``claude/claude-sonnet-5-5`` fuer
+#: ``pi/openai/gpt-6.1-sol`` ebenfalls, ``claude/claude-sonnet-5-6`` fuer
 #: beide; die Freigaben werden NICHT erfunden, sondern nur die Liste festgelegt.
 _HERMETIK_KANDIDATEN = (
     {"cli": "pi", "model": _PI_KONTRA, "hersteller": "openai",

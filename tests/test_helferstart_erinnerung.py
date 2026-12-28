@@ -63,7 +63,7 @@ ZEILE_ALT_OHNE_AUFTRAG = ("Weg: nativ, weil harness-gebunden · "
 ZEILE_BAU_OPUS = ("Weg: nativ, weil Architektur-Urteil · Auftrag: bau · "
                   "Modell: opus, weil Architektur-Urteil")
 ZEILE_BAU_SONNET = ("Weg: nativ, weil Code-Tests · Auftrag: bau · "
-                    "Modell: claude-sonnet-5-5, weil Code-Tests")
+                    "Modell: claude-sonnet-5-6, weil Code-Tests")
 
 
 def lauf(payload, werkzeug="claude", env_extra=None, raw=None, args=None):
@@ -306,13 +306,13 @@ def test_bau_opus_ohne_freigabe_deny_nennt_liste():
     assert rc == 0
     t = ist_claude_deny(out)
     assert "keine Bau-Freigabe" in t
-    assert "Karten-Freigaben des Modells: keine" in t
-    assert "claude/claude-sonnet-5-5" in t
+    assert "Karten-Freigaben des Modells: code-review" in t
+    assert "claude/claude-sonnet-5-6" in t
 
 
-# Beispiel 2: bau + freigegebenes claude/claude-sonnet-5-5 -> pass.
+# Beispiel 2: bau + freigegebenes claude/claude-sonnet-5-6 -> pass.
 def test_bau_freigegebenes_modell_pass():
-    assert lauf(agent(ZEILE_BAU_SONNET, "claude-sonnet-5-5")) == (0, "", "")
+    assert lauf(agent(ZEILE_BAU_SONNET, "claude-sonnet-5-6")) == (0, "", "")
 
 
 # Kleinliste ersetzt keine Bau-Freigabe: haiku unter bau -> deny.
