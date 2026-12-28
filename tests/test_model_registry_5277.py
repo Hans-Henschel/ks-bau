@@ -72,7 +72,7 @@ def test_claude_gemessen_ergaenzt_katalog_5277(tmp_path):
     auch nach `opencode models --refresh`) nur claude-opus-5-5/claude-sonnet-5-5,
     keine 5.6. Opus/Sonnet verschwanden dann komplett aus der Kandidatenmenge
     und `pruefe_modellname` lehnte die 5.6-IDs als "in der Zugangsliste nicht
-    enthalten" ab. Fix: benannte Ergaenzungs-Konstante `CLAUDE_GEMESSEN`.
+    enthalten" ab. Seit #5536 liefert die Modellkarte alle Claude-Namen.
     """
     mr._CACHE.clear()
     pfad = tmp_path / "models.json"
@@ -83,7 +83,8 @@ def test_claude_gemessen_ergaenzt_katalog_5277(tmp_path):
     meldungen = []
     liste, quelle = mr.claude_modelle(
         pfad=str(pfad), cache=False, melder=meldungen.append)
-    assert quelle == "katalog", (quelle, meldungen)
+    # #5536: Kartenquelle statt Katalog-Ergaenzung; dieselben 5.6-IDs bleiben Pflicht.
+    assert quelle == "modellkarte", (quelle, meldungen)
     # Die gemessenen 5.6-IDs sind Kandidat, auch ohne Katalog-Eintrag.
     assert {"claude-opus-5-6", "claude-sonnet-5-6"} <= set(liste), liste
     # Keine Doppelung, wenn der Katalog einen Namen schon fuehrt.
@@ -156,19 +157,22 @@ def test_register_modelle_deckung_5277():
     Deckungsgleichheit zwischen langfuse_modelle.MODELLE und
     FAMILIEN_ALLOWLIST["anthropic"]; die noch gefuehrten 5.5-Eintraege zaehlten
     als "ohne Register" und brachen zeigen/pruefen/anlegen mit Exit 3. Die
-    historischen Eintraege sind jetzt markiert (`historisch: True`), und die
-    Deckungspflicht gilt nur fuer die nicht-historischen. Direkt
+    alten Preise bleiben seit #5536 unabhaengig von heutiger Freigabe erhalten.
+    Eine Sonderkennung ist dafuer nicht mehr noetig. Direkt
     `_register_modelle()` aufrufen (nicht nur den Dict-Inhalt pruefen).
     """
     import langfuse_modelle as lm
 
-    # Die beiden 5.5-Eintraege bleiben in der Tabelle (preise_abrufen/taeglich
-    # bedienen alte Kennungen weiter), sind aber als historisch markiert.
-    assert lm.MODELLE["claude-opus-5-5"].get("historisch") is True
-    assert lm.MODELLE["claude-sonnet-5-5"].get("historisch") is True
+    # #5536: Vertragswechsel, keine Abschwaechung: alte Preise bleiben auch ohne
+    # Sonderkennung abrufbar, duerfen aber nicht in die heutige Auswahl gelangen.
+    assert "claude-opus-5-5" in lm.MODELLE
+    assert "claude-sonnet-5-5" in lm.MODELLE
+    assert "historisch" not in lm.MODELLE["claude-opus-5-5"]
+    assert "historisch" not in lm.MODELLE["claude-sonnet-5-5"]
     assert "historisch" not in lm.MODELLE["claude-sonnet-5-6"]
     assert "historisch" not in lm.MODELLE["claude-opus-5-6"]
     # Register-Drift direkt am echten Ablauf pruefen: nicht None.
     ergebnis = lm._register_modelle()
     assert ergebnis is not None, "Register-Drift: _register_modelle() bricht ab"
     assert ergebnis == sorted(mr.FAMILIEN_ALLOWLIST["anthropic"])
+    assert {"claude-opus-5-5", "claude-sonnet-5-5"}.isdisjoint(ergebnis)

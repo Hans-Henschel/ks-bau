@@ -37,6 +37,12 @@ import re
 import subprocess
 import sys
 
+# Direkter Modulname: kein Konflikt mit fremden Paketen namens scripts.
+_HIER = os.path.dirname(os.path.abspath(__file__))
+if _HIER not in sys.path:
+    sys.path.insert(0, _HIER)
+import modellkarte_tabellen as _kartentabellen
+
 #: S3.5 — die Registry wird je Lauf EINMAL abgefragt, nicht je Pruefer.
 #: Wert + Konsequenz (kein stilles Limit): ein Zusatz-Prozessstart pro Lauf;
 #: gemessen 2026-08-06 antwortet `opencode models` in unter zwei Sekunden.
@@ -431,24 +437,8 @@ UNTERPFAD_ANBIETER = frozenset({"commandcode"})
 #: Die Ziele stehen in Tabelle B der Modellkarte, `fable` bleibt ungemessen.
 #: Die Kurznamen bleiben aus der Wahl, weil ihr Ziel bei einer neuen Version
 #: wandern kann; gewaehlt werden die vollen Kennungen.
-FAMILIEN_ALLOWLIST = {
-    "anthropic": {
-        "claude-opus-5-6", "claude-sonnet-5-6",
-        "claude-haiku-5-5",
-    },                 # Opus/Sonnet 5.5 raus, 5.6 rein: Hans 2026-12-21 (#5277); Beleg: Probelauf `claude -p --model claude-opus-5-6` bzw. `claude-sonnet-5-6` — `modelUsage` nennt die Kennung, Antwort OK (CLI warnt `unrecognized_model`, API bedient). Sonnet 5 raus, Sonnet 5.5 rein: Hans 2026-10-01 (KADER); Kurzname sonnet raus: Hans 2026-10-02; Haiku 4.5/haiku raus, Haiku 5.5 rein: Hans 2026-10-08
-    "openai": {"gpt-6.1-sol", "gpt-6-luna", "gpt-6.1-terra"},  # GPT-6 Sol raus, GPT-6.1 Sol rein: Hans 2026-10-03 (SOL61-1); GPT-6.1 Terra rein: Hans 2026-11-04 (#1195)
-    "google": {"gemini-4-neon"},  # Neon rein: Hans 2026-12-03 (#3126); 3.8 Flash und -lite raus: Hans 2026-12-04
-    "deepseek": {"deepseek-v4.1-flash"},  # Direkt-Basisname raus: Hans #3360
-    "zai": {"glm-5.3-flash"},
-    "alibaba": {"qwen3.8-flash"},
-    # "meta" (Muse Spark) und "moonshot" (Kimi) entfernt: Hans 2026-10-01
-    # (KADER — Kimi-Abo beendet, Muse Spark raus). Fehlende Familie = LAUTER
-    # Ausschluss (Kommentar oben), keine leere Menge.
-    # "minimax" (MiniMax M3) entfernt: Hans 2026-10-04 — generell raus, 8 von 14
-    # Bau-Einsaetzen ohne verwertbares Ergebnis (PROT-Auszaehlung 2026-10-04;
-    # Akte MEMO_Pruefer-Ausfaelle.md:1274/:1290). Gilt fuer
-    # Normal-Topf UND Zen-Reserve (dieselbe Familien-Regel).
-}
+# W-MW-3 (#5536): Ableitung nach _basisname_fuer_familie().
+# Datierte Hans-Entscheide der frueheren Liste stehen in der Karte.
 
 #: Nur diese belegten Laufvarianten werden auf ihr Basismodell gezogen. Unbekannte
 #: Suffixe bleiben stehen und fallen dadurch sicher aus der Positivliste, statt
@@ -486,19 +476,6 @@ RESERVE_CLI = "opencode"
 #: (Claude Code 2.1.356: sonnet/opus -> 5.6, haiku -> 5.5, #5536) bleiben die
 #: Kurznamen aus FAMILIEN_ALLOWLIST, weil ihr Ziel mit neuen Versionen wandert.
 CLAUDE_ALIASE = ("fable", "opus", "sonnet", "haiku")
-
-#: Katalog-Verzug (#5277, Befund 1, Audit c58defa00d23): der herstellerneutrale
-#: Katalog (`~/.cache/opencode/models.json`) fuehrt auch nach
-#: `opencode models --refresh` (Router-Messung 2026-12-22) nur
-#: claude-opus-5-5/claude-sonnet-5-5, keine 5.6 — die 5.6-IDs waeren sonst
-#: GAR NICHT waehlbar (`pruefe_modellname` lehnte sie als "in der Zugangsliste
-#: nicht enthalten" ab, B13-Pfad). Diese Namen sind GEMESSEN (Probelauf
-#: 2026-12-21: `claude -p --model <id> --output-format json`, modelUsage nennt
-#: die Kennung, Antwort OK). Konsequenz: sie werden in `claude_modelle()` auf
-#: DEMSELBEN Weg wie `CLAUDE_ALIASE` in die Katalog-Namen eingemischt —
-#: Kandidat auch ohne Katalog-Eintrag, keine Doppelung (Mengen-Vereinigung).
-#: Entbehrlich, sobald der Katalog beide Kennungen fuehrt.
-CLAUDE_GEMESSEN = ("claude-opus-5-6", "claude-sonnet-5-6")
 
 #: Namens-Anfaenge — NUR fuer Namen GANZ OHNE Anbieter-Praefix.
 #:
@@ -570,17 +547,77 @@ def _basisname_fuer_familie(model_id):
     return basisname
 
 
+def _kartenlisten():
+    """Erlaubte Basisnamen und Claude-Zugaenge beim ersten Bedarf ableiten.
+
+    Jede Freigabe aus A zaehlt; B liefert die normalisierten Abrufnamen. Kein
+    Katalog, kein Registry-Rueckimport und kein stiller Ersatz bei Lesefehlern.
+    """
+    zeilen = _kartentabellen.lese_zeilen()
+    tabelle_a, tabelle_b = _kartentabellen.pruefe_tabellen(zeilen)
+    basis = {s["basismodell"]: s for s in tabelle_a}
+    familien = {}
+    claude = set(CLAUDE_ALIASE)
+    for satz in tabelle_b:
+        urteil = basis[satz["basismodell"]]
+        name = satz["model"]
+        if satz["cli"] == "claude" and name not in CLAUDE_ALIASE:
+            claude.add(name)
+        if name in CLAUDE_ALIASE:
+            continue  # wandernde Ziele sind keine erlaubten Basisnamen
+        if _kartentabellen.freigaben(urteil["freigabe"]):
+            familien.setdefault(urteil["hersteller"], set()).add(
+                _basisname_fuer_familie(name))
+    if not familien:
+        raise _kartentabellen.ModellkarteError(
+            f"{_kartentabellen._REFERENZ_PFAD}: Abgeleitete Familienliste ist leer; Karte reparieren")
+    gemessen = _kartentabellen.gemessene_claude_namen(zeilen, tabelle_b)
+    freigegeben = frozenset(s["model"] for s in tabelle_b
+                           if s["cli"] == "claude" and s["model"] not in CLAUDE_ALIASE
+                           and _kartentabellen.freigaben(basis[s["basismodell"]]["freigabe"]))
+    return familien, tuple(sorted(claude)), gemessen, freigegeben
+
+
+# Kein Karten-I/O beim Import. Lesbare Karte einmal je Prozess (bis cache_leeren),
+# Fehler werden nicht gemerkt: der naechste Zugriff liest neu, niemals als {}.
+# Notschalter FAMILIEN_ALLOWLIST = {} nur ausdruecklich per Zuweisung setzen:
+# schaltet nur den Familien-Filter ab, ersetzt keine lesbare Karte. Die Wahl
+# braucht weiterhin deren Freigaben; eine kaputte Karte ist zu reparieren.
+_KARTENLISTEN = None
+
+
+def _kartenbestand():
+    global _KARTENLISTEN
+    if _KARTENLISTEN is None:
+        _KARTENLISTEN = _kartenlisten()
+    return _KARTENLISTEN
+
+
+def __getattr__(name):
+    if name == "FAMILIEN_ALLOWLIST":
+        return _kartenbestand()[0]
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
+
+
+def _familien_allowlist():
+    # Modul-interne globale Zugriffe rufen PEP 562 nicht auf. Eine explizite
+    # Setzung (auch {}) hat Vorrang, damit monkeypatch/Notschalter wirken.
+    if "FAMILIEN_ALLOWLIST" in globals():
+        return globals()["FAMILIEN_ALLOWLIST"]
+    return __getattr__("FAMILIEN_ALLOWLIST")
+
+
 def _familie_erlaubt(model_id, familie):
     """Eine gemeinsame Familien-Regel fuer Normal-Topf und Zen-Reserve."""
-    if not FAMILIEN_ALLOWLIST:
+    if not _familien_allowlist():
         return True  # Reissleine: nur der Familien-Filter ist ausgeschaltet.
-    erlaubt = FAMILIEN_ALLOWLIST.get(familie)
+    erlaubt = _familien_allowlist().get(familie)
     return erlaubt is not None and _basisname_fuer_familie(model_id) in erlaubt
 
 
 def _melde_familien_reissleine(melder, ort):
     """Die leere Familien-Tabelle ist ein lauter, bewusst breiter Notbetrieb."""
-    if FAMILIEN_ALLOWLIST:
+    if _familien_allowlist():
         return
     melder("[model_registry] HINWEIS: FAMILIEN_ALLOWLIST ist leer (%s) — "
            "Familien-Filter AUS, Kandidatenmenge breiter als kuratiert, "
@@ -1123,68 +1160,72 @@ def katalog(pfad=None, melder=None):
     ziel = _heim_aufloesen(pfad or KATALOG_PFAD)
     try:
         with open(ziel, "r", encoding="utf-8") as fh:
-            return json.load(fh)
+            daten = json.load(fh)
+        if not isinstance(daten, dict) or not daten:
+            melder("KATALOG-AUSFALL: %r ist leer oder kein Objekt (%s)."
+                   % (ziel, type(daten).__name__))
+            return None
+        return daten
     except Exception as exc:                                  # noqa: BLE001
         melder(
-            "KATALOG-AUSFALL: %r nicht lesbar (%s) — die Claude-Namen fallen auf "
-            "die fest verdrahtete Liste zurueck." % (ziel, exc)
+            "KATALOG-AUSFALL: %r nicht lesbar (%s) — Hersteller-Zuordnung der "
+            "Durchreicher eingeschraenkt; Claude-Namen kommen aus der Modellkarte." % (ziel, exc)
         )
         return None
+
+
+def claude_katalog_modelle(pfad=None, melder=None, *,
+                          katalog_daten=_KATALOG_NICHT_GELADEN):
+    """Unabhaengiges Anthropic-Inventar, nicht die Auswahl aus der Karte.
+
+    None heisst nicht pruefbar (laut), [] ist kein gueltiges Inventar.
+    """
+    melder = melder or (lambda text: sys.stderr.write(text + "\n"))
+    daten = (katalog(pfad, melder)
+             if katalog_daten is _KATALOG_NICHT_GELADEN else katalog_daten)
+    if daten is None:
+        melder("KATALOG-AUSFALL: Claude nicht pruefbar; Katalog fehlt.")
+        return None
+    abschnitt = daten.get("anthropic")
+    modelle = abschnitt.get("models") if isinstance(abschnitt, dict) else None
+    if not isinstance(abschnitt, dict):
+        grund = "Anthropic-Abschnitt fehlt" if abschnitt is None else "Anthropic-Abschnitt ist kein Objekt"
+    elif not isinstance(modelle, dict):
+        grund = "anthropic.models fehlt oder ist kein Objekt"
+    else:
+        grund = "anthropic.models ist leer" if not modelle else ""
+    if grund:
+        melder("KATALOG-AUSFALL: Claude nicht pruefbar; %s." % grund)
+        return None
+    return sorted(modelle)
+
+
+def _melde_claude_kartenluecken(namen, inventar, melder):
+    """Karten-Namen bleiben waehlbar; unbelegtes Fehlen wird gebuendelt laut."""
+    if inventar is None:
+        return ""  # Ausfall ist schon gemeldet, kein behaupteter Tippfehler.
+    fehlend = sorted(set(namen) - set(inventar) - _kartenbestand()[2] - set(CLAUDE_ALIASE))
+    if not fehlend:
+        return ""
+    meldung = ("[model_registry] HINWEIS: Claude-Kartenname(n) im lesbaren Katalog "
+               "nicht gefuehrt und ohne Messbeleg in Tabelle D: %s. "
+               "Tippfehler oder weggefallen; bleiben durch die Modellkarte waehlbar."
+               % ", ".join(fehlend))
+    melder(meldung)
+    return meldung
 
 
 def claude_modelle(
         pfad=None, melder=None, cache=True,
         katalog_daten=_KATALOG_NICHT_GELADEN):
-    """(liste, quelle) — Claude-Modellnamen aus dem Katalog, oder (None, None).
+    """(liste, 'modellkarte') — volle Claude-Namen aus Tabelle B plus Aliasse.
 
-    Es wird NICHT gefiltert: was der Katalog als Anthropic-Modell fuehrt, ist
-    Kandidat. Ob es im Konto antwortet, zeigt der Betrieb (Leitsatz Punkt 3).
+    pfad/katalog_daten bleiben als Aufrufer-Parameter akzeptiert, sind aber
+    ausdruecklich KEINE Namensquelle mehr. melder/cache loesen keinen I/O aus:
+    die Karte wird beim ersten Bedarf einmal gelesen. Eine neue Liste schuetzt den
+    Prozessbestand vor Aenderungen durch Aufrufer.
     """
-    if cache and "claude" in _CACHE:
-        return _CACHE["claude"]
-    melder = melder or (lambda text: sys.stderr.write(text + "\n"))
-    daten = (katalog(pfad, melder)
-             if katalog_daten is _KATALOG_NICHT_GELADEN else katalog_daten)
-    ergebnis = (None, None)
-    if daten is None:
-        pass                     # `katalog()` hat bereits laut gemeldet.
-    elif not isinstance(daten, dict) or not daten:
-        # Audit-Runde 2 (B-Punkt, angenommen): ein lesbarer, aber leerer oder
-        # struktur-fremder Katalog (`{}`, `[]`) fiel vorher STUMM durch.
-        melder("KATALOG-AUSFALL: der Katalog ist lesbar, aber leer oder kein "
-               "Objekt (%s) — die Claude-Namen fallen zurueck." % type(daten).__name__)
-    else:
-        # Audit-Runde 2 (B-Punkt): `{"anthropic": [1]}` liess `.get("models")`
-        # auf einer Liste abstuerzen, statt vertragsgemaess laut zurueckzufallen.
-        # Fremde Struktur ist ein Ausfall wie jeder andere, kein Absturz — und
-        # jeder Ausfall meldet GENAU EINMAL, mit dem Grund.
-        abschnitt = daten.get("anthropic")
-        eintraege = abschnitt.get("models") if isinstance(abschnitt, dict) else None
-        if not isinstance(abschnitt, dict):
-            grund = ("der Anthropic-Abschnitt fehlt" if abschnitt is None
-                     else "der Anthropic-Abschnitt ist kein Objekt (%s)"
-                          % type(abschnitt).__name__)
-        elif eintraege is not None and not isinstance(eintraege, dict):
-            grund = ("der Anthropic-Modellblock ist kein Objekt (%s)"
-                     % type(eintraege).__name__)
-            eintraege = None
-        else:
-            grund = "" if eintraege else "der Katalog fuehrt KEINE Anthropic-Modelle"
-        modelle = sorted(eintraege or {}) if isinstance(eintraege, dict) else []
-        if modelle:
-            # Aliase gehoeren dazu: die CLI nimmt beide Schreibweisen an, und die
-            # heutige Paar-Tabelle benutzt den Alias. GEMESSEN (#5277, oben):
-            # dieselbe Vereinigung, kein zweiter Weg.
-            ergebnis = (sorted(set(modelle) | set(CLAUDE_ALIASE)
-                               | set(CLAUDE_GEMESSEN)), "katalog")
-        else:
-            # Audit-Befund 2026-08-06 (B-Punkt, angenommen): vorher fiel ein
-            # lesbarer Katalog ohne Anthropic-Modelle STUMM auf (None, None).
-            melder("KATALOG-AUSFALL: %s — die Claude-Namen fallen auf die fest "
-                   "verdrahtete Liste zurueck." % grund)
-    if cache:
-        _CACHE["claude"] = ergebnis
-    return ergebnis
+    return list(_kartenbestand()[1]), "modellkarte"
 
 
 # --------------------------------------------------------------------------- #
@@ -1341,6 +1382,18 @@ def pruefe_modellname(cli, model, runner=None, katalog_pfad=None, melder=None):
     if not ok:
         return False, meldung
     liste = _namen_fuer_cli(cli, runner=runner, katalog_pfad=katalog_pfad, melder=melder)
+    if cli == "claude":
+        melden = melder or (lambda text: sys.stderr.write(text + "\n"))
+        inventar = claude_katalog_modelle(katalog_pfad, melden)
+        if model in liste:
+            return True, _melde_claude_kartenluecken([model], inventar, melden)
+        if inventar is None:
+            meldung = ("Claude-Katalog nicht lesbar — Name %r wird NICHT geprueft; "
+                       "nicht in der Modellkarte %s eingetragen."
+                       % (model, _kartentabellen._REFERENZ_PFAD))
+            (melder or (lambda text: sys.stderr.write(text + "\n")))(meldung)
+            return True, meldung
+        liste = sorted(set(liste) | set(inventar))
     if not liste:
         return True, (
             "Zugangsliste fuer CLI %r nicht lesbar — Name %r wird NICHT geprueft "
@@ -1350,6 +1403,8 @@ def pruefe_modellname(cli, model, runner=None, katalog_pfad=None, melder=None):
         return True, ""
     nah = difflib.get_close_matches(str(model), liste, n=3, cutoff=0.4)
     hinweis = (" Naechstliegende gueltige Schreibweise: %s." % ", ".join(nah)) if nah else ""
+    if cli == "claude":
+        hinweis += " Eintragsstelle fuer die Auswahl: %s." % _kartentabellen._REFERENZ_PFAD
     return False, (
         "Modellname %r ist in der Zugangsliste von %r nicht enthalten (%d Eintraege)."
         "%s Abgelehnt VOR dem Lauf — ein Tippfehler soll nicht als Anbieter-Ausfall "
@@ -1398,6 +1453,16 @@ def alle_kandidaten(runner=None, katalog_pfad=None, melder=None):
         runner=runner, katalog_pfad=katalog_pfad, melder=melder,
         katalog_daten=katalog_daten,
         ohne_clis=tuple(PILOT_CLIS) + tuple(gesperrt))
+    # Karten-Namen allein beweisen keine antwortende Zugangsliste. Das leere
+    # Ergebnis bleibt das Ausfall-Signal fuer gegencheck und eskalation.
+    if katalog_daten is None and not any(
+            modelle for cli, modelle in namen.items() if cli != "claude"):
+        melder("REGISTRY-AUSFALL: weder Zugangsliste noch Katalog antwortet; keine Kandidaten.")
+        return []
+    if "claude" in namen:
+        inventar = claude_katalog_modelle(melder=melder, katalog_daten=katalog_daten) if katalog_daten is not None else None
+        _melde_claude_kartenluecken(
+            set(namen["claude"]) & _kartenbestand()[3], inventar, melder)
     gesperrt_gefunden = []
     cli_ausgeschlossen = []
     allowlist_verworfen = []
@@ -1491,10 +1556,10 @@ def alle_kandidaten(runner=None, katalog_pfad=None, melder=None):
     # W8/E2: Wirkung je Ziel ehrlich nach Auswahlbereich ausweisen. Der Normal-
     # Topf zaehlt nur Modelle, die GESPERRT/KONTO/Zen ueberlebt haben; die Reserve
     # nur live vorhandene ZEN_RESERVE-IDs, die auch den Familien-Filter bestehen.
-    for fam in sorted(FAMILIEN_ALLOWLIST):
+    for fam in sorted(_familien_allowlist()):
         normal = normal_basisnamen_je_familie.get(fam, set())
         reserve = reserve_basisnamen_je_familie.get(fam, set())
-        for basisname in sorted(FAMILIEN_ALLOWLIST[fam]):
+        for basisname in sorted(_familien_allowlist()[fam]):
             wirkt_normal = basisname in normal
             wirkt_reserve = basisname in reserve
             if not wirkt_normal and not wirkt_reserve:
@@ -1637,7 +1702,8 @@ def cache_leeren():
     Modell-Liste (nur wenn dort ein Eintrag steht - sonst kein Schreibvorgang). Gelingt das Leeren
     nicht (aendere liefert False oder wirft), ueberspringt dieser Prozess die Ablage beim Lesen
     (frischer Abruf) bis zum naechsten erfolgreichen Speichern."""
-    global _ABLAGE_UEBERSPRUNGEN
+    global _ABLAGE_UEBERSPRUNGEN, _KARTENLISTEN
+    _KARTENLISTEN = None
     _CACHE.clear()
     try:
         ablage = _ablage_modul()

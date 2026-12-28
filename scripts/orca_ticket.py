@@ -3357,17 +3357,21 @@ def modell_aufloesen(werkzeug, modell):
         if werkzeug != "opencode":
             return None
         modell = OPENCODE_VORGABE_MODELL
-    if werkzeug == "antigravity":
-        import model_registry
-        start: str = model_registry.startname(modell)
-        if start != modell:
-            print(f"HINWEIS (Startname): {modell} startet als {start}", file=sys.stderr)
-            modell = start
-    import modellkarte
+    hier = str(Path(__file__).resolve().parent)
+    if hier not in sys.path:
+        sys.path.insert(0, hier)
+    import modellkarte_tabellen
     karten_cli = MODELLKARTE_CLI_ALIAS.get(werkzeug, werkzeug)
     try:
+        if werkzeug == "antigravity":
+            import model_registry
+            start: str = model_registry.startname(modell)
+            if start != modell:
+                print(f"HINWEIS (Startname): {modell} startet als {start}", file=sys.stderr)
+                modell = start
+        import modellkarte
         freigegeben = [m for cli, m in modellkarte.routing_freigegebene() if cli == karten_cli]
-    except (modellkarte.ModellkarteError, OSError, UnicodeError) as exc:
+    except (modellkarte_tabellen.ModellkarteError, OSError, UnicodeError) as exc:
         raise Abbruch(f"Modellkarte nicht lesbar ({exc}); Modell {modell!r} nicht pruefbar, "
                       "nichts geaendert") from exc
     if not freigegeben:
