@@ -22,6 +22,7 @@ pytestmark = pytest.mark.schwer(
 )
 
 
+# _FernNaht beantwortet auch hier die neue Planer-Lesung vor der Fern-Anlage.
 class _FernAufEndeFehler(_FernNaht):
     """Terminal-Anlage gelingt; die erste Lesung liefert den laut gemeldeten Abbruch des Ziel-Klons und
     `KS_AUF_ENDE 1` (T7-87). Ein Launch wuerde gegen die Absicherung verstossen und wird gezählt."""
@@ -30,7 +31,7 @@ class _FernAufEndeFehler(_FernNaht):
         super().__init__()
         self.launches = []
 
-    def orca(self, *args):
+    def orca(self, *args, zeit=None):
         if args[:2] == ("terminal", "create"):
             self.befehle.append(args[args.index("--command") + 1])
             return {"terminal": {"handle": "t-test"}}
@@ -45,7 +46,7 @@ class _FernAufEndeFehler(_FernNaht):
         if args[:2] == ("agent", "launch"):
             self.launches.append(args)
             raise ot.Abbruch("Launch im Fehlerfall unzulaessig")
-        return super().orca(*args)
+        return super().orca(*args, zeit=zeit)
 
 
 # ------------------------------------------------------------------ T7-4 (Umschreibung)

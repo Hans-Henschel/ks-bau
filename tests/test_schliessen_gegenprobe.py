@@ -676,6 +676,14 @@ def _nachzug_welt(tmp_path, monkeypatch, antwort="geschrieben"):
         return antwort if nr is None else "geschrieben"        # nur der Auto-Stand (eigenes Ticket) scheitert
 
     monkeypatch.setattr(nachzug, "_ticket_kommentar", fake)
+
+    # Die neue GitHub-Planer-Lesung findet keine Zeile; Starter-Ticket bleibt Ziel.
+    def issue_lesen(befehl, **kwargs):
+        assert befehl[1:] == ["issue", "view", "5107", "--repo",
+                              "Hans-Henschel/kalter-stern", "--json", "body"]
+        return nachzug.subprocess.CompletedProcess(befehl, 0, stdout='{"body": ""}')
+
+    monkeypatch.setattr(nachzug.subprocess, "run", issue_lesen)
     return nachzug, ordner, ruefe
 
 
