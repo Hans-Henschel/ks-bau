@@ -2749,7 +2749,7 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
     sys.stderr.write("\n=== build: %d Datei(en) gemeldet (%s/%s) ===\n"
                      % (len(gemeldet), args.cli, args.model))
     for rel in gemeldet:
-        sys.stderr.write("  %s\n" % rel.replace("\r", "\\r").replace("\n", "\\n"))
+        sys.stderr.write("  - %s\n" % rel.replace("\r", "\\r").replace("\n", "\\n"))
 
     if path_verstoss is not None:
         sys.stderr.write("FEHLER: gemeldeter Pfad verstoesst gegen die Pfad-Regeln "

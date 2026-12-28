@@ -128,6 +128,8 @@ def test_zwei_bau_runden_geben_dem_pruefer_beide_berichte(werk, tmp_path, monkey
     assert "ERSTER-BAUBERICHT" in text and "ZWEITER-BAUBERICHT" in text
     assert text.index("ERSTER-BAUBERICHT") < text.index("ZWEITER-BAUBERICHT")
     assert "Runde 1" in text and "Runde 2" in text and "Exit 0" in text
+    # TEST-Wellen erheben keinen eigenen Stand; der Audit-Bereich bleibt echt.
+    assert state["bau_bericht"].count("Stand unbekannt") == 2
     assert git(werk, "rev-parse", "HEAD").strip() in text
     state.update(gp.build_node(state))
     assert state["bau_bericht"].count("ZWEITER-BAUBERICHT") == 1

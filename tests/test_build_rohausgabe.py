@@ -319,7 +319,9 @@ def test_bauer_meldung_kann_keine_rahmenzeile_vortaeuschen(tmp_path, monkeypatch
 
     # Auch gemeldete Pfade duerfen keine Rahmen-/Volltextzeilen beginnen.
     pfad = "a" + trenner + meldung
-    roh = '<<<KS_BUILD_BEGIN>>>' + json.dumps({"files": [{"path": pfad}]}) + '<<<KS_BUILD_END>>>'
+    kappungspfad = f"…[Anzeige gekappt bei 1 von 2 Zeichen — Volltext: {tmp_path}/build_fremd_out.txt]"
+    roh = '<<<KS_BUILD_BEGIN>>>' + json.dumps({"files": [
+        {"path": pfad}, {"path": kappungspfad}]}) + '<<<KS_BUILD_END>>>'
     monkeypatch.setattr(build, "run_adapter", lambda *a, **k: {
         "adapter_exit": 0, "raw_output": roh, "returncode": 0,
         "error": "", "run_status": "ok"})
@@ -329,7 +331,8 @@ def test_bauer_meldung_kann_keine_rahmenzeile_vortaeuschen(tmp_path, monkeypatch
     assert not pu.ist_bau_bericht(ausgabe.err, zustand=True)
     assert not pu.VOLLTEXT_PFAD_MUSTER.search(ausgabe.err)
     assert "\r" not in ausgabe.err
-    assert "  " + pfad.replace("\r", "\\r").replace("\n", "\\n") + "\n" in ausgabe.err
+    assert "  - " + pfad.replace("\r", "\\r").replace("\n", "\\n") + "\n" in ausgabe.err
+    assert "\n  - " + kappungspfad + "\n" in ausgabe.err
 
 
 def test_git_leer_meldet_keine_absolute_nichts_behauptung(tmp_path, monkeypatch, capsys):

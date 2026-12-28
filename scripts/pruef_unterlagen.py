@@ -132,8 +132,10 @@ def _git(wurzel, *args, errors="strict", ersetzungen=None) -> str:
         ["git", "-C", str(wurzel), *args], capture_output=True,
         stdin=subprocess.DEVNULL, **start_hilfe.verborgen_kwargs())
     if result.returncode != 0:
+        # Der benannte Diff-Fehler bleibt unabhaengig von Schutz-/Inventaroptionen.
+        befehl = f"diff {args[-1]}" if "diff" in args else ' '.join(args)
         raise RuntimeError(
-            f"git {' '.join(args)} in {wurzel} fehlgeschlagen "
+            f"git {befehl} in {wurzel} fehlgeschlagen "
             f"(returncode={result.returncode}): "
             + result.stderr.decode("utf-8", errors="replace").strip())
     try:
@@ -416,6 +418,8 @@ _BERICHT_KOPF = re.compile(
 
 def bau_bericht_anhaengen(alt: str, neu: str, exit_code: int, stand: str) -> str:
     """Chronik ohne Verdraengen und ohne wortgleiche Ausgabe doppelt zu fuehren."""
+    if not alt.strip() and not neu.strip():
+        return neu
     koepfe = list(_BERICHT_KOPF.finditer(alt))
     inhalte = []
     for i, kopf in enumerate(koepfe):

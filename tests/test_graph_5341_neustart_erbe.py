@@ -115,7 +115,8 @@ def test_5815_herkunft_nennt_nur_getestete_commits(welt, bericht_patch, rc):
     herkunft = "[BERICHT] Aus dem Vorlauf uebernommen; getesteter Commit: "
     assert eintritt["bau_bericht"].splitlines()[0] == herkunft + "commit-A"
     assert erg["bau_bericht"].splitlines()[0] == herkunft + "commit-A"
-    assert "Stand fixture-head" in erg["bau_bericht"]
+    # TEST-Wellen erheben keinen Bau-HEAD; kein Test-Commit darf ihn ersetzen.
+    assert "Stand unbekannt" in erg["bau_bericht"]
     # Audit-only setzt selbst keinen Test-SHA; der bekannte muss bleiben.
     w.faden_setzen({"test_commit_sha": None})
     _erg, eintritt, _err, _ab = w.lauf2(von="pruefung", stopp=True)
@@ -162,7 +163,8 @@ def test_5341_nachlauf_ohne_dateien_verdraengt_bericht_nicht(welt, bericht_patch
         assert alt in bericht
         assert bericht.index(alt) < bericht.index(ausgabe)
         assert bericht.endswith(ausgabe + "\n")
-        assert "## Bau-Runde 2 (Exit 0; Stand fixture-head)" in bericht
+        # TEST-Wellen ohne vorhandenen Bau-Stand nennen ihn unbekannt.
+        assert "## Bau-Runde 2 (Exit 0; Stand unbekannt)" in bericht
     else:
         assert alt in bericht
         if ausgabe:
@@ -170,11 +172,13 @@ def test_5341_nachlauf_ohne_dateien_verdraengt_bericht_nicht(welt, bericht_patch
             # #5815 / Fund 3: der Graph wiederholt den Fehl-Nachlauf dreimal;
             # Text nur einmal, jeder neue Kopf verweist auf die Textrunde.
             assert bericht.count(ausgabe) == 1
-            assert f"## Bau-Nachlauf (Exit {rc}) · Runde 6 · Stand fixture-head" in bericht
+            # TEST-Wellen erheben keinen eigenen Bau-HEAD.
+            assert f"## Bau-Nachlauf (Exit {rc}) · Runde 6 · Stand unbekannt" in bericht
             assert bericht.endswith("Ausgabe wortgleich mit Runde 4")
         else:
             # #5815 / Fund 3: auch leere Nachlaeufe bleiben mit Stand sichtbar.
-            assert "## Bau-Runde 2 (Exit 0; Stand fixture-head)" in bericht
+            # TEST-Wellen erheben keinen eigenen Bau-HEAD.
+            assert "## Bau-Runde 2 (Exit 0; Stand unbekannt)" in bericht
             assert bericht.endswith("keine Ausgabe")
 
 

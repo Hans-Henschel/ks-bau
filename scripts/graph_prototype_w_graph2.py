@@ -1996,14 +1996,10 @@ def build_node(state: GraphState) -> dict:
         # Runde (bau_commits darueber) schlaegt eine fehlende Quittung.
         marke_updates["bau_commits_vor_runde"] = int(state.get("bau_commits") or 0)
 
-    # Echte Test-Werkstuecke bekommen ebenfalls einen Stand im Bericht.
-    # Synthetische Alt-Testwelten ohne git bleiben laut als unbekannt benannt.
-    bericht_head = marke_updates.get("bau_start_head")
-    if _ist_test_welle(state["welle_id"]):
-        try:
-            bericht_head = _current_head_sha(Path(arbeits_wurzel(state)))
-        except (RuntimeError, OSError) as exc:
-            sys.stderr.write("[BAU] Bericht-Stand unbekannt: %s\n" % exc)
+    # TEST-Wellen lesen keinen zusaetzlichen Git-Stand. Ein vorhandener
+    # Stand darf im Bericht stehen; ohne ihn bleibt die Herkunft unbekannt.
+    bericht_head = (state.get("bau_start_head") if _ist_test_welle(state["welle_id"])
+                    else marke_updates.get("bau_start_head"))
     if not bericht_head:
         bericht_head = "unbekannt"
 
