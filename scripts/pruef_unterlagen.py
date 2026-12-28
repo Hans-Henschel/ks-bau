@@ -165,18 +165,29 @@ def diff_aufteilen(wurzel, bereich="origin/main...HEAD") -> tuple[str, str, list
     # Nur LF trennt Git-Zeilen: splitlines() wuerde Code-Inhalte veraendern.
     diff_zeilen = diff.split("\n")
     anfaenge = [i for i, z in enumerate(diff_zeilen) if z.startswith("diff --git ")]
-    if len(anfaenge) != len(inventar) or (diff and (not anfaenge or anfaenge[0] != 0)):
+    if diff and (not anfaenge or anfaenge[0] != 0):
         raise RuntimeError("git diff: Patch/Inventar liefern verschiedene Dateizahlen")
     behalten = []
-    for i, (start, a) in enumerate(zip(anfaenge, inventar)):
+    i = 0
+    for a in inventar:
+        if i >= len(anfaenge):
+            raise RuntimeError("git diff: Patch/Inventar liefern verschiedene Dateizahlen")
+        start = anfaenge[i]
         kopf = f"diff --git {_diff_pfad('a/' + a.vorher)} {_diff_pfad('b/' + a.nachher)}"
         if diff_zeilen[start] != kopf:
             raise RuntimeError("git diff: Patch/Inventar liefern verschiedene Pfade/Reihenfolge")
-        ende = anfaenge[i + 1] if i + 1 < len(anfaenge) else len(diff_zeilen)
+        i += 1
+        # Git stellt einen Typwechsel als Loeschung und Neuanlage dar:
+        # zwei Patch-Abschnitte, aber genau ein --raw/--numstat-Eintrag.
+        if a.art == "T" and i < len(anfaenge) and diff_zeilen[anfaenge[i]] == kopf:
+            i += 1
+        ende = anfaenge[i] if i < len(anfaenge) else len(diff_zeilen)
         if not a.grund:
             behalten.append("\n".join(diff_zeilen[start:ende]))
             if ende < len(diff_zeilen):
                 behalten.append("\n")
+    if i != len(anfaenge):
+        raise RuntimeError("git diff: Patch/Inventar liefern verschiedene Dateizahlen")
     return "\n".join(zeilen), "".join(behalten), inventar
 
 

@@ -36,7 +36,15 @@ AUFTRAG_MIT = ("# Bau-Auftrag\n\n## Was du tun sollst\nBaue es.\n\n%s\n%s\n"
                % (ZEILE_A, ZEILE_B))
 AUFTRAG_ENTFAELLT = ("# Bau-Auftrag\n\nRückverfolgung: entfällt, weil kein neuer Test "
                      "geplant ist.\n")
-DIFF = "DIFF-INHALT\n"
+DIFF = ("diff --git a/kern.py b/kern.py\n"
+        "--- a/kern.py\n+++ b/kern.py\n@@ -1 +1 @@\n-x = 1\n+DIFF-INHALT\n")
+
+
+def _git_ausgabe(cmd):
+    """Inventar und Patch beschreiben dieselbe Datei, ohne Git-Aufruf."""
+    if "--raw" in cmd and "--numstat" in cmd and "-z" in cmd:
+        return ":100644 100644 1111111 2222222 M\0kern.py\0" + "1\t1\tkern.py\0"
+    return DIFF
 
 
 def _git(wurzel, *args):
@@ -113,8 +121,7 @@ def _lauf_knoten(monkeypatch, tmp_path, task_text, task_schluessel="datei"):
 
     def fake_run(cmd, **kw):
         if cmd[0] == "git":
-            # #5815: Dateiinventar ist NUL-separiert; diese Welt hat keine Pfade.
-            return subprocess.CompletedProcess(cmd, 0, "" if "--numstat" in cmd else DIFF, "")
+            return subprocess.CompletedProcess(cmd, 0, _git_ausgabe(cmd), "")
         gesehen["cmd"] = list(cmd)
         gesehen["stoff"] = Path(cmd[cmd.index("--prompt-file") + 1]).read_text(encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0, "{}", "")

@@ -232,6 +232,28 @@ def test_wurzel_im_unterordner_laesst_nichts_weg(werk, tmp_path):
         "innen/code.py", "aussen/code.py")
 
 
+def test_typwechsel_einer_datei_bleibt_vollstaendig_im_auftrag(werk, tmp_path):
+    # A4: Der Rohdaten-Nachbar prueft Renames, nicht zwei Patch-Abschnitte
+    # fuer einen einzigen Typwechsel. Index-Eintrag braucht keine Symlink-Rechte.
+    import pruef_unterlagen as pu
+    pfad = "scripts/wechsel.py"
+    commit(werk, {pfad: "ALTER_CODE\n", "scripts/nachbar.py": "ALT\n"})
+    git(werk, "branch", "-f", "origin/main", "HEAD")
+    blob = git(werk, "rev-parse", f"HEAD:{pfad}").strip()
+    commit(werk, {"scripts/nachbar.py": "NEUER_NACHBAR\n"})
+    git(werk, "update-index", "--cacheinfo", f"120000,{blob},{pfad}")
+    git(werk, "commit", "-m", "Typwechsel im Kopf")
+    patch = git(werk, "diff", "--find-renames", "origin/main...HEAD")
+    assert patch.count(f"diff --git a/{pfad} b/{pfad}\n") == 2
+    verweise, diff, inventar = pu.diff_aufteilen(werk)
+    assert sum(a.art == "T" and a.nachher == pfad for a in inventar) == 1
+    assert "Keine Rohdaten" in verweise
+    assert diff == patch
+    text = auftrag(werk, tmp_path, "BERICHT")
+    assert patch in text
+    assert "NEUER_NACHBAR" in text
+
+
 def test_auftrag_nennt_bericht_als_moeglichen_auszug(werk, tmp_path):
     # A5: Nachbar test_fk2_s21_auftrag_benennt_auszug_und_volltext prueft
     # 'Auszug' irgendwo, nicht die falsche Zusicherung in Bericht-Fundort.
