@@ -38,7 +38,14 @@ ABRUF_SEKUNDEN = 60
 PARALLEL = 20
 # 180 Tage, Entscheid 4 (BAUCH): strikt aelter meldet einen Monats-Sammelfall.
 FRIST_TAGE = 180
-PRE = re.compile(r"(?<![a-z])(?:alpha|beta|preview|rc|dev|pre|exp|experimental|canary|nightly|snapshot)(?![a-z])|\d(?:a|b|c|m|rc)\d", re.IGNORECASE)
+# 10 s = 20 parallele Abrufe * Adapter-Einzelbeleg 0.5 s (R7, Lastreserve,
+# nicht gemessen): nach Kill bis zum leeren Baum warten, sonst laut abbrechen.
+BAUM_NACHPRUEF_S = PARALLEL * KILL_NACHPRUEF_S
+# 96 Zeichen je Grund: Starter-Kommentargrenze 65536 (worker_start.py).
+# 225 Ausfaelle brauchen so hoechstens 21600 Grund-Zeichen; Rest fuer
+# Kennungen/Fristen/Neuerungen. Kuerzung sichtbar, keine Rohlogs im Bericht.
+GRUND_ZEICHEN = 96
+PRE = re.compile(r"(?<![a-z])(?:alpha|beta|preview|rc|dev|pre|exp|experimental|canary|nightly|snapshot|ea|milestone|next)(?![a-z])|\d(?:a|b|c|m|rc)\d", re.IGNORECASE)
 # Positive grammar shared by judgement, tag search and generated nvchecker form.
 NUMMER_MUSTER = r"\d+(?:\.\d+)*(?:\.post\d+|(?![abcm]\d)[a-z]\d*)?"
 BLOCK = re.compile(r"^```spielwissen[^\S\n]*\n(.*?)^```[^\S\n]*$", re.MULTILINE | re.DOTALL)
@@ -50,6 +57,44 @@ class Abbruch(Exception):
 
 class AbrufFehler(Exception):
     """Einzelne ausgefallene Quelle, ohne stillen Ersatzweg."""
+
+
+def grund_begrenzen(text):
+    return text if len(text) <= GRUND_ZEICHEN else text[:GRUND_ZEICHEN - 1] + '…'
+
+
+def fehler_kurz(fehler):
+    """Foreign diagnostic boundary: emit known causes, never arbitrary log text.
+
+    No exception/response dump or path is copied, even on stderr: the starter
+    forwards stderr to the report (worker_start.festes_skript).
+    """
+    if isinstance(fehler, dict):
+        teile = []
+        if type(fehler.get('returncode')) is int:
+            teile.append('Exit ' + str(fehler['returncode']))
+        teile.extend(fehler_kurz(str(fehler[f])) for f in ('event', 'error') if f in fehler)
+        return grund_begrenzen('; '.join(teile))
+    text = (type(fehler).__name__ + ': ' if isinstance(fehler, BaseException) else '') + str(fehler)
+    teile = []
+    # Closed vocabulary, not redaction of arbitrary machine/user names.
+    for wort in ('unexpected error happened', 'command exited', 'no-result',
+                 'version string not found', 'remote offline', 'offline',
+                 'Zeitgrenze', 'Startfehler', 'ConnectionRefusedError',
+                 'ConnectionError', 'TimeoutError', 'TimeoutExpired', 'HTTPError', 'OSError',
+                 'FileNotFoundError', 'PermissionError'):
+        if wort in text and not any(wort in t for t in teile):
+            teile.append(wort)
+    status = re.search(r'\bHTTP(?:Error)?[ :]+([1-5]\d\d)\b', text, re.IGNORECASE)
+    if status:
+        teile.append('HTTP ' + status[1])
+    rc = re.search(r'\bExit (-?\d+)\b', text)
+    if rc:
+        teile.append('Exit ' + rc[1])
+    kurz = '; '.join(teile) if teile else 'Abruf fehlgeschlagen'
+    if text != kurz:
+        kurz += '…'  # Omitted foreign details are always visible.
+    return grund_begrenzen(kurz)
 
 
 def git_umgebung(basis=None):
@@ -100,40 +145,40 @@ def prozess_ausgabe(argv, env, *, zeitgrenze, plattform=None):
                     proc.kill()
                     proc.wait()
                     if isinstance(exc, (OSError, psutil.Error)):
-                        raise Abbruch('Prozessbaum-Schutz konnte nicht starten: ' + str(exc)) from exc
+                        raise Abbruch('Prozessbaum-Schutz konnte nicht starten: ' + fehler_kurz(exc)) from exc
                     raise
             try:
                 proc.wait(timeout=zeitgrenze)
             except subprocess.TimeoutExpired as exc:
                 if job is not None:
                     # Job termination reaches orphans too, without reusing a PID.
-                    # Confirmation bound/tick: shared adapter kill contract.
+                    # Local parallel-load bound; shared adapter poll tick.
                     try:
                         job.beenden()
-                        bis = time.monotonic() + KILL_NACHPRUEF_S
+                        bis = time.monotonic() + BAUM_NACHPRUEF_S
                         while job.pids() or proc.poll() is None:
                             if time.monotonic() >= bis:
                                 raise Abbruch('Prozessbaum nach Zeitgrenze nicht bestaetigt: Job nicht leer') from exc
                             time.sleep(KILL_NACHPRUEF_TAKT_S)
                     except OSError as fehler:
-                        raise Abbruch('Prozessbaum nach Zeitgrenze nicht bestaetigt: ' + str(fehler)) from fehler
+                        raise Abbruch('Prozessbaum nach Zeitgrenze nicht bestaetigt: ' + fehler_kurz(fehler)) from fehler
                     raise AbrufFehler(f'Zeitgrenze {zeitgrenze} s: Prozessbaum beendet, Job leer') from exc
-                ende = kill_baum(proc)
+                ende = kill_baum(proc, nachpruef_s=BAUM_NACHPRUEF_S)
                 if not ende.baum or not ende.bestaetigt:
-                    raise Abbruch("Prozessbaum nach Zeitgrenze nicht bestaetigt: " + str(ende)) from exc
+                    raise Abbruch("Prozessbaum nach Zeitgrenze nicht bestaetigt") from exc
                 raise AbrufFehler(f"Zeitgrenze {zeitgrenze} s: Prozessbaum beendet") from exc
             out.seek(0)
             err.seek(0)
             return proc.returncode, out.read().decode("utf-8", errors="replace"), err.read().decode("utf-8", errors="replace")
     except OSError as exc:
-        raise AbrufFehler(f"Start-/Prozessfehler: {exc}") from exc
+        raise AbrufFehler("Start-/Prozessfehler: " + fehler_kurz(exc)) from exc
 
 
 def tags_abrufen(repo, env):
     rc, text, fehler = prozess_ausgabe(["git", "ls-remote", "--tags", "--refs", repo], env,
                                      zeitgrenze=ABRUF_SEKUNDEN)
     if rc:
-        raise AbrufFehler(f"git Exit {rc}: {fehler.strip()}")
+        raise AbrufFehler(grund_begrenzen(f"git Exit {rc}: " + fehler_kurz(fehler)))
     return [zeile.split("\trefs/tags/", 1)[1] for zeile in text.splitlines() if "\trefs/tags/" in zeile]
 
 
@@ -146,7 +191,7 @@ def fassungsurteil(wert, *, tag=False, gesucht=None):
     if not isinstance(wert, str) or not wert.strip():
         return 'keine Nummer', None, None
     if tag:
-        for m in re.finditer(r'(?<![\d.])' + NUMMER_MUSTER + r'(?![\w.])', wert):
+        for m in re.finditer(r'(?<![\d.])' + NUMMER_MUSTER + r'(?![^\W_]|\.)', wert):
             pre, suf = wert[:m.start()], wert[m.end():]
             # Ignore a standalone v plus separators, not package words in pre.
             davor = re.search(r'([a-zA-Z]+)[^a-zA-Z0-9]*$', re.sub(r'(?<![a-zA-Z])v[^a-zA-Z0-9]*$', '', pre))
@@ -181,7 +226,8 @@ def nummer(wert):
 def versions_schluessel(wert, parse_version):
     """Only final judgements reach nvchecker's parser; no-number sorts lowest."""
     _, n, _ = fassungsurteil(wert)
-    # Direct raw-tag callers; production unframes each entry before this call.
+    # Direct raw-tag convenience only; production rejects non-source words
+    # in eintrag_schluessel before reaching this branch.
     if n is None and not re.match(r'v?\d', wert) and not re.search(r'\s', wert):
         _, n, _ = fassungsurteil(wert, tag=True)
     if n is None:
@@ -195,7 +241,10 @@ def eintrag_schluessel(wert, config, parse_version):
     """nvchecker sorts raw hits: apply this entry's framing BEFORE its key."""
     if "from_pattern" in config:
         wert = re.sub(config["from_pattern"], config["to_pattern"], wert)
-    return versions_schluessel(wert, parse_version)
+    # Production is a source-word judgement, NEVER the raw-tag convenience
+    # of versions_schluessel. Even unframed regex/jq hits obey nummer().
+    _, n, _ = fassungsurteil(wert)
+    return versions_schluessel('' if n is None else n, parse_version)
 
 
 def sammlung_lesen(root):
@@ -240,7 +289,7 @@ def zuordnung_lesen(root):
     try:
         daten = json.loads(pfad.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
-        raise Abbruch(f"Zuordnungsdatei nicht lesbar: {pfad}: {exc}") from exc
+        raise Abbruch("Zuordnungsdatei nicht lesbar: " + type(exc).__name__) from exc
     if not isinstance(daten, dict) or any(
             not isinstance(k, str) or not isinstance(c, dict) or not isinstance(c.get("source"), str)
             or any(not isinstance(f, str) or not isinstance(v, (str, bool, int)) for f, v in c.items())
@@ -309,8 +358,12 @@ def tag_form(e, n, tags, repo=None):
     if repo is None:
         c = quelle_ableiten(e['quelle'])
         repo = c['git'] if c is not None and c['source'] == 'git' else None
-    links = [] if repo is None else [unquote(t) for t in re.findall(
-        r'(?<!\S)' + re.escape(repo) + r'/releases/tag/([^\s|?#]+)', e['quelle'])]
+    links = []
+    if repo is not None:
+        for basis, weg in ((repo, '/releases/tag/'),
+                           (repo.replace('https://github.com/', 'https://api.github.com/repos/', 1), '/releases/tags/')):
+            links.extend(unquote(t) for t in re.findall(
+                r'(?<!\S)' + re.escape(basis + weg) + r'([^\s|?#]+)', e['quelle']))
     passend = [t for t in links if t in kandidaten]
     if passend:
         pick = passend[0]
@@ -400,7 +453,7 @@ def nvchecker_aufrufen(config, old, env):
                       "(root/'comparisons.json').write_text(json.dumps(comparisons),encoding='utf-8')\n")
         (root / 'bootstrap.py').write_text(bootstrap, encoding='utf-8')
         try:
-            rc, log, err = prozess_ausgabe([sys.executable, str(root / 'bootstrap.py'), "-c", str(root / "nv.toml"),
+            rc, log, _err = prozess_ausgabe([sys.executable, str(root / 'bootstrap.py'), "-c", str(root / "nv.toml"),
                                            "--logger", "json"], env, zeitgrenze=None)
         except AbrufFehler as exc:
             raise Abbruch("nvchecker konnte nicht starten: " + str(exc)) from exc
@@ -409,9 +462,9 @@ def nvchecker_aufrufen(config, old, env):
             try:
                 event = json.loads(line)
             except ValueError:
-                continue  # Foreign log boundary: raw text retained for missing results below.
+                continue  # Foreign log boundary: never forward unstructured output.
             if event.get("level") in ("error", "warning") and "name" in event:
-                errors.setdefault(event['name'], json.dumps(event, ensure_ascii=True))
+                errors.setdefault(event['name'], fehler_kurz(event))
         try:
             data = json.loads((root / "newver.json").read_text(encoding="utf-8"))
             if data["version"] != 2 or not isinstance(data["data"], dict):
@@ -419,7 +472,7 @@ def nvchecker_aufrufen(config, old, env):
             values = {k: v["version"] for k, v in data["data"].items()
                       if isinstance(v, dict) and isinstance(v.get("version"), str) and v["version"].strip()}
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise Abbruch(f"nvchecker ohne lesbaren Stand (Exit {rc}): {exc}; {err}; {log}") from exc
+            raise Abbruch(f"nvchecker ohne lesbaren Stand (Exit {rc}): " + type(exc).__name__) from exc
         try:
             comparisons = json.loads((root / "comparisons.json").read_text(encoding="utf-8"))
             if not isinstance(comparisons, dict) or any(v is not None and (type(v) is not int or v not in (-1, 0, 1))
@@ -428,11 +481,11 @@ def nvchecker_aufrufen(config, old, env):
             if any(nummer(v) is not None and k not in comparisons for k, v in values.items()):
                 raise ValueError("Vergleichswert fehlt")
         except (OSError, ValueError) as exc:
-            raise Abbruch("nvchecker-Versionsvergleich fehlt: " + str(exc)) from exc
+            raise Abbruch("nvchecker-Versionsvergleich fehlt: " + type(exc).__name__) from exc
         # Per-entry value decides success, not aggregate nvchecker return code.
         for k in config:
             if k not in values and k not in errors:
-                errors[k] = f"Abruf leer (nvchecker Exit {rc}): {err} {log}"
+                errors[k] = grund_begrenzen(f"Abruf leer (nvchecker Exit {rc}): keine Ergebniszeile")
         return values, errors, comparisons
 
 
@@ -444,6 +497,8 @@ def laufen(*, heute=None, stand=None, nur_pruefen=False):
     root = werkstatt_wurzel()
     sonder = zuordnung_lesen(root)
     es = sammlung_lesen(root)
+    warnungen = [{'nr': k, 'text': 'Zuordnung ohne Eintrag in der Sammlung'}
+                 for k in sorted(set(sonder) - {e['kennung'] for e in es})]
     env = git_umgebung()
     config, old, unklar, eingeschraenkt = {}, {}, [], []
 
@@ -456,6 +511,7 @@ def laufen(*, heute=None, stand=None, nur_pruefen=False):
         unklar.append(f)
 
     def ausfall(e, grund):
+        grund = grund_begrenzen(grund)
         nicht(e, grund)
         eingeschraenkt.append({"quelle": e["kennung"] + ": " + e["quelle"], "grund": grund,
                               "auswirkung": "Versionsangabe nicht pruefbar; uebrige Eintraege weiter geprueft"})
@@ -473,7 +529,7 @@ def laufen(*, heute=None, stand=None, nur_pruefen=False):
             continue
         # Mapping defects were rejected above; derived data fails per entry.
         if c["source"] == "git" and not git_adresse_gueltig(c["git"]):
-            ausfall(e, "Ungueltige abgeleitete Git-Adresse: " + c["git"])
+            ausfall(e, "Ungueltige abgeleitete Git-Adresse")
             continue
         config[e["kennung"]], old[e["kennung"]] = c, n
     repos = sorted({c["git"] for c in config.values() if c["source"] == "git"})
@@ -482,7 +538,7 @@ def laufen(*, heute=None, stand=None, nur_pruefen=False):
         try:
             return tags_abrufen(repo, env), None
         except (AbrufFehler, OSError, subprocess.TimeoutExpired) as exc:
-            return None, str(exc)
+            return None, fehler_kurz(exc)
 
     with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
         tagdaten = dict(zip(repos, pool.map(abrufen, repos)))
@@ -504,11 +560,12 @@ def laufen(*, heute=None, stand=None, nur_pruefen=False):
         else:
             config[k].update(form)
     values, errors, comparisons = nvchecker_aufrufen(config, old, env) if config else ({}, {}, {})
-    if not values:
-        details = "; ".join(str(v) for v in errors.values())
-        if eingeschraenkt:
-            details += "; " + "; ".join(e["grund"] for e in eingeschraenkt)
-        raise Abbruch("Keine Quelle lieferte einen Wert: " + details)
+    # A tag reply without a matching form is not an all-source failure.
+    # Actual failed tag attempts still abort if no other source yields a value.
+    if not values and (config or any(fehler is not None for _, fehler in tagdaten.values())):
+        gruende = list(errors.values()) + [e['grund'] for e in eingeschraenkt]
+        details = fehler_kurz(gruende[0]) if gruende else 'Abruf ohne Ergebnis'
+        raise Abbruch(grund_begrenzen("Keine Quelle lieferte einen Wert: " + details))
     melden = []
     for e in es:
         k = e["kennung"]
@@ -552,7 +609,7 @@ def laufen(*, heute=None, stand=None, nur_pruefen=False):
     zeilen.append("Frist >180 Tage: {} | {}".format(len(ueber), ", ".join(ueber)))
     if ueber:
         melden.append({"kennung": frist})
-    return {"melden": melden, "uebersprungen": [], "warnungen": [], "eingeschraenkt": eingeschraenkt,
+    return {"melden": melden, "uebersprungen": [], "warnungen": warnungen, "eingeschraenkt": eingeschraenkt,
             "staende": staende, "schliessen": schliessen, "klartext": "\n".join(zeilen),
             "nicht_pruefbar": unklar, "ueberfaellig": ueber,
             "zaehler": {"gelesen": len(es), "nach_stichwort": len(old), "nach_gegencheck": len(values)}}
@@ -570,7 +627,8 @@ def main(argv=None):
     try:
         daten = laufen(stand=args.stand, nur_pruefen=args.nur_pruefen)
     except (Abbruch, OSError, ValueError) as exc:
-        print(f"ABBRUCH: {exc}", file=sys.stderr)
+        grund = str(exc) if isinstance(exc, Abbruch) else fehler_kurz(exc)
+        print("ABBRUCH: " + grund_begrenzen(grund), file=sys.stderr)
         return 1
     print(json.dumps(daten, ensure_ascii=True) if args.json else daten["klartext"])
     return 0
