@@ -11,7 +11,7 @@ import types
 import cli_adapter
 import pytest
 
-from lauf_kosten import MODELL_LAUF_GESTARTET, kontingent_stand, kostenart
+from lauf_kosten import BAU_LAUF_GESTARTET, kontingent_stand, kostenart
 from utils import atomic_write_json
 
 
@@ -110,20 +110,20 @@ def test_kontingent_ende_steht_am_ergebnis(monkeypatch, tmp_path, capsys):
     gesehen = _huelle(monkeypatch)
     args = Namespace(cli="pi", model="openai/test")
     lesungen = []
-    def messen(konto):
-        lesungen.append(konto)
-        return kontingent_stand(konto)
+    def messen(konto, modell=None):
+        lesungen.append((konto, modell))
+        return kontingent_stand(konto, modell=modell)
     monkeypatch.setattr(lauf_kosten, "kontingent_stand", messen)
     def lauf(a):
         cli_adapter._kind_merkmale(a)
         speichern(30, 101)
         return 4
     assert cli_adapter._mit_trace(lauf, args) == 4
-    assert lesungen == ["openai", "openai"]  # auch Kind-Merkmale lesen nicht erneut
+    assert lesungen == [("openai", "openai/test")] * 2  # Kind-Merkmale lesen nicht erneut
     assert gesehen["kontingent_start"] == "test:weekly=25@100/300"
     assert gesehen["ergebnis"]["kontingent_ende"] == "test:weekly=30@101/300"
     assert cli_adapter._LETZTER_LAUF["kontingent_ende"] == gesehen["ergebnis"]["kontingent_ende"]
-    def defekt(*a):
+    def defekt(*a, **kw):
         raise RuntimeError("privat")
     monkeypatch.setattr(lauf_kosten, "kontingent_stand", defekt)
     assert cli_adapter._mit_trace(lambda a: 4, args) == 4
@@ -153,7 +153,7 @@ def test_bau_versuch_reist_vom_graphen_bis_zur_huelle(monkeypatch, tmp_path):
     adapter_argv = []
     def warte(argv, *a, **kw):
         adapter_argv.append(argv)
-        sys.stderr.write(MODELL_LAUF_GESTARTET + "\n")
+        sys.stderr.write(BAU_LAUF_GESTARTET + "\n")
         assert cli_adapter.main(argv[2:]) == 4
         return 4, "", ""
     monkeypatch.setattr(build.adapter_puls, "warte_beobachtet", warte)
@@ -213,7 +213,7 @@ def test_pruefer_wiederholung_erhoeht_bau_versuch_nicht(monkeypatch, tmp_path):
     cmds = []
     def starten(cmd, **kw):
         cmds.append(cmd)
-        return types.SimpleNamespace(returncode=0, stdout="", stderr=MODELL_LAUF_GESTARTET + "\n")
+        return types.SimpleNamespace(returncode=0, stdout="", stderr=BAU_LAUF_GESTARTET + "\n")
     monkeypatch.setattr(gp, "subprocess", types.SimpleNamespace(run=starten))
     # Alter Checkpoint ohne bau_laeufe: der erste echte Bau beginnt bei 0.
     state = dict(welle_id="TEST-5533", set_id="TEST-5533", native="claude",
@@ -236,7 +236,7 @@ def test_pruefer_wiederholung_erhoeht_bau_versuch_nicht(monkeypatch, tmp_path):
     for code in (1, gp.eskalation.BAU_EX_KONTINGENT):
         monkeypatch.setattr(gp, "subprocess", types.SimpleNamespace(
             run=lambda *a, **k: types.SimpleNamespace(
-                returncode=code, stdout="", stderr=MODELL_LAUF_GESTARTET + "\n")))
+                returncode=code, stdout="", stderr=BAU_LAUF_GESTARTET + "\n")))
         vorher = state["bau_laeufe"]
         state.update(gp.build_node(state))
         assert state["bau_laeufe"] == vorher + 1
@@ -302,9 +302,9 @@ def test_bau_ohne_modell_start_zaehlt_nicht_als_versuch(monkeypatch, tmp_path, c
     assert cmds[0] == cmds[1]  # erster Bau bleibt byte-gleich trotz Vorlauf-Abbruch
     assert "--bau-versuch" not in cmds[1]
     stderr = gebaut["bau_bericht"].split("\n", 1)[1]
-    assert stderr.splitlines().count(MODELL_LAUF_GESTARTET) == 1
-    assert gp.e1_fehlergrund("", MODELL_LAUF_GESTARTET + "\n") == []
-    assert gp.e1_fehlergrund("", "FEHLER: Test\n" + MODELL_LAUF_GESTARTET + "\n") == ["FEHLER: Test"]
+    assert stderr.splitlines().count(BAU_LAUF_GESTARTET) == 1
+    assert gp.e1_fehlergrund("", BAU_LAUF_GESTARTET + "\n") == []
+    assert gp.e1_fehlergrund("", "FEHLER: Test\n" + BAU_LAUF_GESTARTET + "\n") == ["FEHLER: Test"]
     state.update(gebaut)
     assert gp.build_node(state)["bau_laeufe"] == 2
     assert cmds[2][cmds[2].index("--bau-versuch") + 1] == "1"
@@ -312,8 +312,8 @@ def test_bau_ohne_modell_start_zaehlt_nicht_als_versuch(monkeypatch, tmp_path, c
     # Ganze Zeilen zaehlen; Zusatztext darf keinen Phantom-Lauf erzeugen.
     def mehrfach(cmd, **kw):
         return types.SimpleNamespace(returncode=1, stdout="", stderr=(
-            MODELL_LAUF_GESTARTET + "\n" + MODELL_LAUF_GESTARTET + "\r\n"
-            + "Zusatz " + MODELL_LAUF_GESTARTET + "\n"))
+            BAU_LAUF_GESTARTET + "\n" + BAU_LAUF_GESTARTET + "\r\n"
+            + "Zusatz " + BAU_LAUF_GESTARTET + "\n"))
     monkeypatch.setattr(gp, "subprocess", types.SimpleNamespace(run=mehrfach))
     assert gp.build_node(state)["bau_laeufe"] == 3
 
@@ -323,7 +323,7 @@ def test_bau_ohne_modell_start_zaehlt_nicht_als_versuch(monkeypatch, tmp_path, c
     monkeypatch.setattr(build.lastsicht, "starte", startfehler)
     capsys.readouterr()
     assert build.run_adapter("opencode", "test", str(task), 0)["adapter_exit"] == 1
-    assert MODELL_LAUF_GESTARTET not in capsys.readouterr().err.splitlines()
+    assert BAU_LAUF_GESTARTET not in capsys.readouterr().err.splitlines()
 
 
 def test_weiterziehen_in_build_traegt_eigenes_merkmal(monkeypatch, tmp_path):
@@ -341,7 +341,7 @@ def test_weiterziehen_in_build_traegt_eigenes_merkmal(monkeypatch, tmp_path):
     merkmale, argv_liste = [], []
     def warte(argv, *a, **kw):
         argv_liste.append(list(argv))
-        sys.stderr.write(MODELL_LAUF_GESTARTET + "\n")
+        sys.stderr.write(BAU_LAUF_GESTARTET + "\n")
         cli_adapter.main(argv[2:])
         merkmale.append(dict(gesehen["langsmith_extra"]["metadata"]))
         return 4, "", ""
@@ -367,6 +367,72 @@ def test_weiterziehen_in_build_traegt_eigenes_merkmal(monkeypatch, tmp_path):
         assert merkmale[nr]["bau_stufe"] == "1"
         assert argv_liste[nr][argv_liste[nr].index("--bau-weiterzug") + 1] == str(nr)
     assert vars(args) == vorher
+
+
+@pytest.mark.parametrize("fehler", [OSError, ValueError])
+@pytest.mark.parametrize("stelle", ["write", "flush"])
+def test_startzeile_scheitert_ohne_verwaisten_prozess(monkeypatch, fehler, stelle):
+    # Bestand: test_bau_ohne_modell_start_zaehlt_nicht_als_versuch prueft
+    # Popen-Fehler, nicht den Ausgabefehler NACH erfolgreichem OS-Start.
+    # OS-/Stream-Grenzen sind Attrappen; run_adapter und Startfolge bleiben echt.
+    import build
+    ereignisse = []
+    proc = types.SimpleNamespace(pid=123)
+    job = types.SimpleNamespace(zuweisen=lambda pid: ereignisse.append("job"))
+    monkeypatch.setattr(build, "_bau_job", lambda: job)
+    if build.os.name == "nt":
+        import psutil
+        monkeypatch.setattr(psutil, "Process", lambda pid: types.SimpleNamespace(
+            resume=lambda: ereignisse.append("resume")))
+    def starten(*a, **kw):
+        ereignisse.append("start")
+        return proc
+    monkeypatch.setattr(build.lastsicht, "starte", starten)
+    aufgeraeumt = []
+    monkeypatch.setattr(build, "_bau_aufraeumen", lambda p, j: aufgeraeumt.append((p, j)))
+    class Stderr:
+        def write(self, text):
+            ereignisse.append("write")
+            if stelle == "write":
+                raise fehler("Test: stderr nicht beschreibbar")
+        def flush(self):
+            ereignisse.append("flush")
+            if stelle == "flush":
+                raise fehler("Test: stderr geschlossen")
+    monkeypatch.setattr(sys, "stderr", Stderr())
+    def warten(argv, *a, **kw):
+        assert kw["popen_fn"](argv) is proc
+        ereignisse.append("warten")
+        return 0, '{"raw_output":"ok","meta":{"returncode":0}}', ""
+    monkeypatch.setattr(build.adapter_puls, "warte_beobachtet", warten)
+    assert build.run_adapter("pi", "openai/test", "task.md", 0)["adapter_exit"] == 0
+    assert aufgeraeumt == [(proc, job if build.os.name == "nt" else None)]
+    erwartet = ["start"] + (["job", "resume"] if build.os.name == "nt" else [])
+    erwartet += ["write"] + (["flush"] if stelle == "flush" else []) + ["warten"]
+    assert ereignisse == erwartet
+
+
+def test_agy_fremdmodell_bekommt_keinen_gemini_stand(monkeypatch, tmp_path):
+    # Bestand: test_kontingent_stand_nur_eigener_anbieter trennt Anbieter,
+    # nicht Modelle desselben Kontos. Echte Start-/Endmessung in der Huelle.
+    import cockpit_orca_limits as limits
+    pfad = tmp_path / "verlauf.json"
+    atomic_write_json(pfad, {"version": 1, "series": {
+        "local|antigravity|test|gemini-weekly": {"points": [[100, 25, 300]]}}})
+    monkeypatch.setattr(limits, "VERLAUF_PFAD", pfad)
+    gesehen = _huelle(monkeypatch)
+    for modell, gemini in (("agy/claude-sonnet-4-6", False), ("agy/gemini-3-pro", True)):
+        gesehen.clear()
+        assert cli_adapter._mit_trace(lambda a: 4, Namespace(cli="agy", model=modell)) == 4
+        assert gesehen["konto"] == "agy"
+        assert gesehen["kostenart"] == "abo"
+        if gemini:
+            assert gesehen["kontingent_start"] == "test:gemini-weekly=25@100/300"
+            assert gesehen["ergebnis"]["kontingent_ende"] == "test:gemini-weekly=25@100/300"
+        else:
+            assert "kontingent_start" not in gesehen
+            assert "kontingent_start" not in gesehen["langsmith_extra"]["metadata"]
+            assert "kontingent_ende" not in gesehen["ergebnis"]
 
 
 def test_sammel_dienst_bildet_alle_neuen_merkmale_ab():
