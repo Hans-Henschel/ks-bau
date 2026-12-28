@@ -28,6 +28,7 @@ import herzschlag as hz  # noqa: E402
 import herzschlag_dauer as dauer  # noqa: E402
 import herzschlag_runner as runner  # noqa: E402
 from start_hilfe import verborgen_kwargs  # noqa: E402
+import wurzeln  # noqa: E402
 
 # Wert | Quelle | Folge: Aufgabenname der Vorlage #3119; unter ihm wird gesucht und geschrieben.
 AUFGABE = "KS-Herzschlag-Anmeldung"
@@ -68,8 +69,9 @@ class UmstellFehler(RuntimeError):
 
 
 # Was an Systemgrenzen scheitern kann; alles andere bleibt ein Programmfehler mit Spur.
-FEHLER = (UmstellFehler, runner.RunnerFehler, hz.HerzschlagFehler, OSError, ValueError,
-          subprocess.SubprocessError, ET.ParseError)
+# WurzelFehler schliesst StandortRegisterFehler ein; AufrufFehler und StartpunktFehler sind ValueError.
+FEHLER = (UmstellFehler, runner.RunnerFehler, hz.HerzschlagFehler, wurzeln.WurzelFehler, OSError,
+          ValueError, subprocess.SubprocessError, ET.ParseError)
 
 
 class Aussen:
@@ -147,7 +149,6 @@ class Aussen:
         return rc, fehl
 
     def hauptordner(self):
-        import wurzeln
         return wurzeln.systemorte().hauptordner
 
     def datei_da(self, pfad):
@@ -403,7 +404,10 @@ class Umstellung:
 
     def _wiederherstellen(self, vorher, aktivieren):
         if vorher is None:
-            return "Es gab vorher keine Aufgabe."
+            # Eine halb angelegte Aufgabe bleibt aus, sonst haelt der naechste Lauf sie fuer fertig.
+            rc, _, fehl = self.a.schtasks("/change", "/tn", AUFGABE, "/disable")
+            return "Es gab vorher keine Aufgabe%s." % (
+                "; die neue bleibt ausgeschaltet" if rc == 0 else "")
         try:
             jetzt = self.aufgabe()
             alt = _baum(vorher)
@@ -623,12 +627,15 @@ class Umstellung:
         else:
             neu = _neue_aufgabe(quelle, self.klon)
 
+        # Der Vermerk steht VOR dem ersten /create: so bleibt nach jedem Abbruch erkennbar,
+        # dass es vorher keine Aufgabe gab (Wiederholen und --zurueck).
+        if erst and not self.sicherung.exists():
+            self.vermerk.parent.mkdir(parents=True, exist_ok=True)
+            self.vermerk.write_text("vorher keine Aufgabe\n", encoding="utf-8")
         self._ersetzen(neu, aktuell, aktivieren=not erst)
         if erst:
             self.schritt = "3 (Ersteinrichtung freigeben)"
             if not self.sicherung.exists():
-                self.vermerk.parent.mkdir(parents=True, exist_ok=True)
-                self.vermerk.write_text("vorher keine Aufgabe\n", encoding="utf-8")
                 if not Path(ablage_zustand.pfad(dauer.MERKZETTEL_NAME)).exists():
                     seit = self.a.jetzt() - datetime.timedelta(seconds=dauer.UMSCHALT_PUFFER_S)
                     dauer.startpunkt_setzen(seit.isoformat())
