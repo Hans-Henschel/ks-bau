@@ -168,7 +168,8 @@ def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
 
     Alle Dateien einmal, ohne Anzahl-/Zeitlimit. Erster cwd entscheidet auch
     bei spaeterem Ordnerwechsel; Helfer folgen dem bekannten Eltern-Ort,
-    sonst ihrem eigenen. Die Eltern-Herkunft entscheidet weiterhin allein.
+    sonst ihrem eigenen. sdk-cli am Helfer selbst oder an den Eltern
+    schliesst den Helfer aus; fehlende Eltern-Herkunft hebt das nicht auf.
     Erste Datei besitzt die message.id, letzte Zeile darin liefert die volle
     Nutzung. IDs im oertlichen Zaehlbuch sind unabhaengig von Zeit und Rolle
     erledigt. Waechst eine erledigte Nachricht doch nach, bleibt der Zuwachs
@@ -195,7 +196,7 @@ def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
             if eltern is not None:
                 if eltern[0] is not None:
                     cwd = eltern[0]
-                adapter = eltern[1]
+                adapter = adapter or eltern[1]
         # Bekannte ausgeschlossene Herkunft zaehlt auch ihre Fehler nicht.
         # Unbekannte Herkunft bleibt dagegen als Luecke sichtbar.
         if adapter or (cwd is not None and cwd != ziel):
