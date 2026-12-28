@@ -2649,7 +2649,8 @@ def test_3202_fern_anlage_ohne_start(auf_welt, monkeypatch, capsys):
     assert "\nMeldeweg: kommentar\n" in text and "Meldeweg: worker" not in text   # GL-31: Weg per Kommentar
     assert capsys.readouterr().out.splitlines()[-1] == f"Ticket-Ordner: {ordner.resolve()}"
     create = orca_calls(w, "worktree", "create")[0]
-    assert create[create.index("--parent-worktree") + 1] == "path:" + str(w.caller)
+    # #5444 V-3a-2: Worker startet ohne Eltern, niemals unter dem Ziel-Klon.
+    assert "--no-parent" in create and "--parent-worktree" not in create
     assert not orca_calls(w, "agent", "launch")
     assert ("marke", "2700") in w.log and ("board",) in w.log
     assert [c for c in w.log if c[0] == "starter-ticket"] == [("starter-ticket", None)]
@@ -2968,9 +2969,10 @@ def test_4029_fern_beleg_fehlt_warnt_laut(fern_3202, monkeypatch, capsys, kind):
     monkeypatch.setenv("FERN_KIND", kind)  # Absichtlich fehlender/abweichender Nachher-Beleg.
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     capture = capsys.readouterr()
-    assert "WARNUNG: Kind nicht eingehaengt" in capture.out
+    # #5444 V-3a-2: einheitliche Warnung und ticketbasierter Reparaturbefehl.
+    assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.out
     assert "nicht belegt" in capture.out
-    assert subprocess.list2cmdline(["orca", *kind_set_4029(w)]) in capture.out
+    assert "python scripts/orca_ticket.py einhaengen 2700" in capture.out
     assert "Sitzung: fern-1" in capture.out
     # Audit Runde 3: Neuanlage braucht keine Vorfahren-Lesung, beide Kind-Belege bleiben.
     shows = [c for c in fern_calls_4029(spur) if c[:2] == ["worktree", "show"]]
@@ -2984,8 +2986,10 @@ def test_4029_fern_set_scheitert_warnt_mit_handgriff(fern_3202, monkeypatch, cap
     monkeypatch.setenv("FERN_KIND", "set-fehler")
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     capture = capsys.readouterr()
-    assert "WARNUNG: Kind nicht eingehaengt" in capture.out and "Einhaengen kaputt" in capture.out
-    assert subprocess.list2cmdline(["orca", *kind_set_4029(w)]) in capture.out
+    # #5444 V-3a-2: Set-Fehler bleibt laut, ohne Starter-Ersatz oder geratenen Set-Handgriff.
+    assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.out and "Einhaengen kaputt" in capture.out
+    assert "python scripts/orca_ticket.py einhaengen 2700" in capture.out
+    assert [c for c in fern_calls_4029(spur) if c[:2] == ["worktree", "set"]] == [kind_set_4029(w)]
     assert "Sitzung: fern-1" in capture.out
     assert [c[:2] for c in fern_calls_4029(spur)[-3:]] == [["agent", "launch"], ["chat", "rename"], ["agent", "list"]]
 
@@ -3025,13 +3029,13 @@ def test_4029_fern_starter_nicht_bestimmbar_warnt_und_startet(fern_3202, monkeyp
     monkeypatch.setenv("FERN_KIND", "starter-fehlt")
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     capture = capsys.readouterr()
-    assert "WARNUNG: Kind nicht eingehaengt" in capture.out
+    # #5444 V-3a-2: unbestimmbarer Starter meldet Grund und den belegbaren Ticket-Befehl.
+    assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.out
     assert "sess-mini-1" in capture.out
-    handgriff = kind_set_4029(w)
-    handgriff[handgriff.index("--parent-worktree") + 1] = "<Starter-Selektor>"
-    assert subprocess.list2cmdline(["orca", *handgriff]) in capture.out
-    assert "orca worktree list" in capture.out
-    assert "Ordner der startenden Sitzung" in capture.out
+    assert "python scripts/orca_ticket.py einhaengen 2700" in capture.out
+    assert "Eltern-Ticket nicht lesbar:" in capture.out
+    assert "orca agent list" in capture.out
+    assert "<Starter-Selektor>" not in capture.out
     assert "Sitzung: fern-1" in capture.out
     calls = fern_calls_4029(spur)
     assert any(c[:2] == ["terminal", "create"] for c in calls)
@@ -3045,21 +3049,21 @@ def test_4029_fern_starter_lesefehler_warnt_und_startet(fern_3202, monkeypatch, 
     w, spur = fern_3202
     orca = w.orca
 
-    def lesefehler(*args):
+    # #5444 V-3a-2: die Fern-Listengrenze zeit= bleibt eine funktionierende Systemgrenze.
+    def lesefehler(*args, **kw):
         if args[:2] == ("agent", "list") and "--environment" not in args:   # nur das Starter-Lesen am Haupt-PC
             raise OSError("Starter-Lesen kaputt")
-        return orca(*args)
+        return orca(*args, **kw)
 
     monkeypatch.setattr(w, "orca", lesefehler)
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     capture = capsys.readouterr()
-    assert "WARNUNG: Kind nicht eingehaengt" in capture.out
+    # #5444 V-3a-2: Lesefehler bleibt laut, Reparatur ohne geratenen Starter-Selektor.
+    assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.out
     assert "Starter-Lesen kaputt" in capture.out
-    handgriff = kind_set_4029(w)
-    handgriff[handgriff.index("--parent-worktree") + 1] = "<Starter-Selektor>"
-    assert subprocess.list2cmdline(["orca", *handgriff]) in capture.out
-    assert "orca worktree list" in capture.out
-    assert "Ordner der startenden Sitzung" in capture.out
+    assert "python scripts/orca_ticket.py einhaengen 2700" in capture.out
+    assert "Eltern-Ticket nicht lesbar: Starter-Lesen kaputt" in capture.out
+    assert "<Starter-Selektor>" not in capture.out
     assert "Sitzung: fern-1" in capture.out
     calls = fern_calls_4029(spur)
     assert any(c[:2] == ["terminal", "create"] for c in calls)
@@ -3087,8 +3091,9 @@ def test_4029_fern_worker_start_scheitert_nach_einhaenge_warnung_traegt_warnung_
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 1
     capture = capsys.readouterr()
     assert not capture.out
-    assert "WARNUNG: Kind nicht eingehaengt" in capture.err and "Einhaengen kaputt" in capture.err
-    assert subprocess.list2cmdline(["orca", *kind_set_4029(w)]) in capture.err
+    # #5444 V-3a-2: auch der Abbruch behaelt die neue Eltern-Warnung samt Selbstheil-Befehl.
+    assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.err and "Einhaengen kaputt" in capture.err
+    assert "python scripts/orca_ticket.py einhaengen 2700" in capture.err
     assert "Start von Hand: orca agent launch --environment razer" in capture.err
     assert "Start-Zustand unklar" in capture.err
     calls = fern_calls_4029(spur)
@@ -3106,9 +3111,10 @@ def test_gl31_chat_pruefung_fehler_behaelt_warnungen(fern_3202, monkeypatch, cap
     assert not capture.out
     assert "Fern-Sitzung nicht als Chat gestartet (kind='terminal')" in capture.err
     assert "laeuft schon und wurde nicht beendet" in capture.err
-    assert "WARNUNG: Kind nicht eingehaengt" in capture.err
+    # #5444 V-3a-2: Chat-Pruefungsabbruch verliert die einheitliche Warnung nicht.
+    assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.err
     assert "Einhaengen kaputt" in capture.err
-    assert subprocess.list2cmdline(["orca", *kind_set_4029(w)]) in capture.err
+    assert "python scripts/orca_ticket.py einhaengen 2700" in capture.err
     assert "WARNUNG: Chat-Name nicht gesetzt" in capture.err
     assert "Umbenennen kaputt" in capture.err
     assert [c[:2] for c in fern_calls_4029(spur)[-3:]] == [
@@ -13247,12 +13253,19 @@ def _5442_github(w, monkeypatch, *, body="", parent=None, labels=()):
     monkeypatch.setattr(w, "bau_repo", lambda: "Hans-Henschel/kalter-stern", raising=False)
     calls = []
     def gh(*args, **kw):
-        if args[:2] == ("issue", "view") and args[-1] in ("body,parent,labels,state", "body", "state", "labels"):
+        # #5444 V-3a-2: Rollenpruefung liest denselben GitHub-Bestand wie der Label-Abgleich.
+        if args[:2] == ("issue", "list") and "--label" in args and "rolle:planer" in args:
+            calls.append(args)
+            return json.dumps([{"number": int(n)} for n, d in store.items()
+                               if isinstance(d, dict) and any(x["name"] == "rolle:planer" for x in d["labels"])])
+        if args[:2] == ("issue", "view") and args[-1] in (
+                "body,parent,labels,state", "body", "state", "labels", "number,parent,labels"):
             calls.append(args)
             daten = store[str(args[2])]
             if isinstance(daten, Exception):
                 raise daten
-            return json.dumps({k: daten[k] for k in args[-1].split(",")})
+            return json.dumps({k: int(args[2]) if k == "number" else daten[k]
+                               for k in args[-1].split(",")})
         if args[:2] == ("issue", "edit") and any(k in args for k in ("--body", "--body-file")):
             calls.append(args)
             store[str(args[2])]["body"] = (Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8")
@@ -13283,6 +13296,7 @@ def test_5442_label_bei_erreichbarer_fern_sitzung(welt_5327, monkeypatch, capsys
     # Fehler: erreichbarer Worker schreibt die Rolle, laesst aber das Planer-Label liegen.
     # Bestand: #5593 test_worker_setzt_nur_rollenabschnitt prueft keine GitHub-Marke.
     from scripts.ticket_sitzung import _rolle_block
+    from scripts import ticket_sitzung as ts
     w = welt_5327
     ordner = w.basis_dir / "2700"
     ordner.mkdir(parents=True)
@@ -13324,7 +13338,13 @@ def test_5442_label_bei_erreichbarer_fern_sitzung(welt_5327, monkeypatch, capsys
     assert "schon-da" in beleg["sitzungen"]
     if rolle is None or fehler == "rolle":
         assert datei.read_bytes() == vorher
-        assert not versucht
+        # #5444 V-3a-2: explizite Planer-Pruefung liegt auch vor gescheiterter Rollen-Schreibung.
+        assert versucht == ([("issue", "view", "2700", "--json", "number,parent,labels"),
+                            ("issue", "list", "--state", "all", "--label", "rolle:planer",
+                             "--limit", str(ts.LAGE_TICKET_LIMIT), "--json", "number"),
+                            ("issue", "view", "872", "--json", "number,parent,labels"),
+                            ("issue", "view", "5136", "--json", "number,parent,labels")]
+                           if rolle == "planer" else [])
         if rolle is None:
             assert set(beleg) == {"ordner", "sitzungen"}
         else:
@@ -13341,10 +13361,13 @@ def test_5442_label_bei_erreichbarer_fern_sitzung(welt_5327, monkeypatch, capsys
             assert "Label-Grenze kaputt" in ausgabe.out + ausgabe.err
         else:
             assert bool(store["2700"]["labels"]) == (rolle == "planer")
-            assert sum(a[:2] == ("label", "create") for a in calls) == int(rolle == "planer")
-            assert sum("--add-label" in a for a in calls) == int(rolle == "planer")
+            # #5444 V-3a-2: vorhandenes Label braucht weder Anlage noch erneutes Setzen.
+            assert sum(a[:2] == ("label", "create") for a in calls) == int(rolle == "planer" and not label)
+            assert sum("--add-label" in a for a in calls) == int(rolle == "planer" and not label)
             assert sum("--remove-label" in a for a in calls) == int(label and rolle != "planer")
-        assert sum(a[:2] == ("issue", "view") for a in versucht) == 1
+        # #5444 V-3a-2: drei Ticket-Lesungen der expliziten Pruefung plus Label-Lesung.
+        assert sum(a[:2] == ("issue", "view") for a in versucht) == (4 if rolle == "planer" else 1)
+    assert sum(a[:2] == ("issue", "list") for a in versucht) == int(rolle == "planer")
     assert store["2700"]["body"] == ""
     assert not any("--body" in a or "--body-file" in a for a in calls)
     assert not [c for c in w.log if c[0] in ("auftrag", "starter", "starter-ticket", "marke", "board")]
@@ -13536,7 +13559,10 @@ def test_5442_rolle_planer_label_ohne_zeile(neustart_welt, monkeypatch, rolle):
     assert nachzug._rolle(w.ordner) == rolle
     assert _5442_lokal(w) == (None, None)
     assert bool(store["2700"]["labels"]) == (rolle == "planer")
-    assert any("--add-label" in a for a in calls) == (rolle == "planer")
+    # #5444 V-3a-2: geerbter Planer mit vorhandenem Label braucht keine erneute Setzung/Pruefung.
+    assert not any("--add-label" in a or a[:2] == ("label", "create") for a in calls)
+    if rolle == "planer":
+        assert not any(a[:2] == ("issue", "list") or a[-1] == "number,parent,labels" for a in calls)
 
 
 def test_5442_selbst_melden_an_planer(selbst_welt):
