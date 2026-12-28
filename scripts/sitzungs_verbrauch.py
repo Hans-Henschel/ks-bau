@@ -378,7 +378,7 @@ def main(argv=None):
         import wurzeln
         # Auch geloeschte Ticket-Ordner sind aus den Systemorten bestimmbar.
         ordner = (args.steuer_ordner if args.steuer_ordner is not None
-                  else wurzeln.systemorte().arbeitsordner_dach / str(args.nr))
+                  else Path(wurzeln.systemorte().arbeitsordner_dach) / str(args.nr))
         erg = (schreiben(args.nr, ordner) if args.schreiben else lesen(ordner))
     except PreisbedingungUnbekannt:
         _warn("Unbekannte Preisbedingung; NICHTS geschrieben, Preistabelle pruefen.")
