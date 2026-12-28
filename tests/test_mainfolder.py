@@ -91,6 +91,42 @@ def test_pruefe_shell_schreiben_im_klon_blockt_git_transport_nicht():
         assert not pruefe_shell(cmd).blockiert, cmd
 
 
+def test_kalter_stern_grundkopie_gesperrt_ticket_und_papier_frei():
+    """B′8.1: die kuenftige Grundkopie kalter-stern/_haupt ist gesperrt, Ticket/Papier und Nachbarn frei."""
+    from checks.mainfolder import pruefe_edit
+    for path in ("kalter-stern/_haupt", "kalter-stern/_haupt/x.py", "Kalter-Stern/_HAUPT/x",
+                 "kalter-stern/x/../_haupt/y", "kalter-stern/_haupt/../x"):
+        assert is_main_path("X:/ablage/" + path), path
+        assert is_main_path("X:\\ablage\\" + path.replace("/", "\\")), path
+    assert pruefe_edit("X:/ablage/kalter-stern/_haupt/x.py").blockiert
+    for path in ("kalter-stern/9102/x", "Bau_System.fremd/kalter-stern/9102/x",
+                 "kalter-stern/_haupt2/x", "hmdi/_haupt/x"):
+        assert not is_main_path("X:/ablage/" + path), path
+
+
+def test_kalter_stern_grundkopie_shell_loeschen_gesperrt():
+    """B′8.1: Loeschbefehle auf die neue Grundkopie sperren, Git-Transport nicht."""
+    from checks.mainfolder import pruefe_shell
+    klon = "X:/ablage/kalter-stern/_haupt"
+    for cmd in ("rm -rf " + klon, "rm -rf " + klon + "/", "Remove-Item -Recurse -Force " + klon):
+        assert pruefe_shell(cmd).blockiert, cmd
+    assert not pruefe_shell("git -C " + klon + " fetch origin").blockiert
+
+
+def test_grundkopie_sperren_in_policy_settings_und_opencode():
+    """B′8.1: Quelle und beide erzeugten Dateien kennen die neue Sperre und behalten die alte."""
+    policy = json.loads((ROOT / "scripts" / "hooks" / "deny_policy.json").read_text(encoding="utf-8"))
+    res = next(r for r in policy["resources"] if r["id"] == "mainfolder-write")
+    claude = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    opencode = json.loads((ROOT / "opencode.json").read_text(encoding="utf-8"))
+    for regel in ("Edit(//**/01_Bau_System/Bau_System/**)", "Edit(//**/kalter-stern/_haupt/**)"):
+        assert regel in res["claude_deny"], regel
+        assert regel in claude["permissions"]["deny"], regel
+    for muster in ("*/Bau_System/*", "*/kalter-stern/_haupt/*"):
+        assert muster in res["opencode_edit_deny"], muster
+        assert opencode["permission"]["edit"].get(muster) == "deny", muster
+
+
 def test_bau_system_main_traversal_roh():
     """R1-c: is_main_path verarbeitet rohe Pfade ohne resolve; das Segment 'bau_system'
     steht trotz `..` in segs -> True (der Shell-Riegel reicht rohe Tokens herein)."""

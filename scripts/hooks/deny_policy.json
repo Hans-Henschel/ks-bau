@@ -57,10 +57,12 @@
       "category": "mainfolder-write",
       "_note": "RV-3: laufwerksfreier kooperativer Defense-in-Depth-Spiegel fuer den Bau-System-Hauptordner. Laut Claude-Dokumentation (https://code.claude.com/docs/en/permissions) deckt die Edit-Regel alle eingebauten Datei-Schreibwerkzeuge ab. Die harte Schranke bleibt checks/mainfolder.py (segment-basiert, is_main_target).",
       "claude_deny": [
-        "Edit(//**/01_Bau_System/Bau_System/**)"
+        "Edit(//**/01_Bau_System/Bau_System/**)",
+        "Edit(//**/kalter-stern/_haupt/**)"
       ],
       "opencode_edit_deny": [
-        "*/Bau_System/*"
+        "*/Bau_System/*",
+        "*/kalter-stern/_haupt/*"
       ]
     },
     {

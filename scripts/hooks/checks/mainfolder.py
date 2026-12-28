@@ -46,7 +46,8 @@ BAU_SYSTEM_MAIN_SEGMENT = "bau_system"  # Bau-System-main am NEUEN Ort (W-BAUSYS
 # tests/test_namensliste_register_konsistenz.py (ein vergessener Standort faellt im Test auf).
 MAIN_SEGMENTE = (MAIN_SEGMENT, BAU_SYSTEM_MAIN_SEGMENT)
 # B′6 E14: Quelle der ks-bau-Ticket-Baeume, deshalb wie der bisherige Hauptordner geschuetzt.
-GRUNDKOPIE_PAARE = (("ks-bau", "_haupt"),)
+# B′8.1: kalter-stern/_haupt ist die kuenftige Grundkopie (Umbenennung B′8.2b) und vorab geschuetzt.
+GRUNDKOPIE_PAARE = (("ks-bau", "_haupt"), ("kalter-stern", "_haupt"))
 
 
 def is_main_path(path):
@@ -54,7 +55,7 @@ def is_main_path(path):
     als Kern der aufgeloesten Pruefung. `Bau_System.worktrees` -> Segment
     'bau_system.worktrees' != 'bau_system' -> False. Ein Segment direkt hinter einem Segment, das auf
     '.worktrees' endet, zaehlt nicht (Orca nestWorkspaces: `<X>.worktrees/<Repo>/<nr>`, #3202).
-    Zusaetzlich schuetzt GRUNDKOPIE_PAARE die Quelle der ks-bau-Ticket-Baeume:
+    Zusaetzlich schuetzt GRUNDKOPIE_PAARE die Grundkopien von ks-bau und kalter-stern:
     direkte Segmentpaare, roh und normiert, damit auch Umwege gesperrt bleiben."""
     if not path:
         return False

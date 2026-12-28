@@ -328,7 +328,8 @@
           "marke": "Haken Claude",
           "datei": ".claude/settings.json",
           "deny": [
-            "Edit(//**/01_Bau_System/Bau_System/**)"
+            "Edit(//**/01_Bau_System/Bau_System/**)",
+            "Edit(//**/kalter-stern/_haupt/**)"
           ]
         },
         {
@@ -2062,6 +2063,7 @@
     {"werkzeug": "read", "muster": "G:/config.txt", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
     {"werkzeug": "read", "muster": "~/.pi/agent/auth.json", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
     {"werkzeug": "edit", "muster": "*/Bau_System/*", "gehoert_zu": "hauptordner-hand-edit"},
+    {"werkzeug": "edit", "muster": "*/kalter-stern/_haupt/*", "gehoert_zu": "hauptordner-hand-edit"},
     {"werkzeug": "bash", "muster": "*vertretung_schalter.py an*", "gehoert_zu": "schalter-nur-hans"},
     {"werkzeug": "bash", "muster": "*vertretung_schalter.py aus*", "gehoert_zu": "schalter-nur-hans"},
     {"werkzeug": "bash", "muster": "*vertretung_schalter an*", "gehoert_zu": "schalter-nur-hans"},
