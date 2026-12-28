@@ -1,10 +1,13 @@
 """Chef: Kandidaten, Meldestand und Tor, nicht Orcas Verhalten."""
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 import worker_ablage as a
@@ -1099,6 +1102,36 @@ def test_langsamer_leser_wird_quelle_nicht_lesbar(c, monkeypatch, prozessbaum):
     assert time.monotonic() - beginn < 15
     warte_bis(lambda: all(g.zustand() == TOT for g in griffe), deckel_s=10,
               meldung="Leser-Enkel lebt nach Baum-Abbruch")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Nur Windows: unter Linux blockiert ein offener Griff das Löschen nicht, der Fehler kann dort nicht auftreten")
+def test_belegte_leser_datei_meldet_statt_abzubrechen(c, monkeypatch, tmp_path, capsys):
+    # Attrappen-Prozess, echter Halter: ein zweiter Griff auf 0.err wie bei einem Nachzügler (#5804).
+    halter = []
+
+    def oeffnen(datei, *args, **kwargs):
+        griff = open(datei, *args, **kwargs)
+        if Path(datei).name == "0.err":
+            halter.append(open(datei, "rb"))
+        return griff
+
+    def popen(argv, stdout, **kwargs):
+        stdout.write(b"[]")
+        return SimpleNamespace(returncode=0, poll=lambda: 0)
+
+    monkeypatch.setattr(c, "open", oeffnen, raising=False)
+    monkeypatch.setattr(c.subprocess, "Popen", popen)
+    monkeypatch.setattr(c.tempfile, "tempdir", str(tmp_path))
+    try:
+        assert c.quellen_laufen({"probe": ["chef-test-leser"]}) == {"probe": []}
+        rest, = tmp_path.glob("chef-leser-*")
+        meldung = capsys.readouterr().err
+        assert "Ordner blieb liegen" in meldung and rest.name in meldung
+    finally:
+        for griff in halter:
+            griff.close()
+        for ordner in tmp_path.glob("chef-leser-*"):
+            shutil.rmtree(ordner)
 
 
 def test_sperre_nach_abbruch_frei(c, tmp_path):
