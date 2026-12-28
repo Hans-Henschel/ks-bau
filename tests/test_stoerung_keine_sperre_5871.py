@@ -23,6 +23,12 @@ import pruefer_rotation as pr
 
 import test_kontingent_agy_3839 as k
 
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Der Praxis-Schritt liest Exit und Bericht nur aus einem echten "
+                         "Kindprozess; der Bau-Weiterzug faehrt die Schleife von "
+                         "test_build_bauschleife.",
+    zustaendig="#5871")
+
 welt = k.welt     # Fixture der Nachbar-Datei
 
 _STOERUNG ="Upstream model provider is temporarily unavailable"
