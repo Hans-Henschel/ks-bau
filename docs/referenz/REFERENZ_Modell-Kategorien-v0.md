@@ -227,7 +227,7 @@ Abrufnamen mit vorhandenem Grundmodell in Tabelle A (Ec). Keine neue Freigabe;
 34 inventarisierten Pi-Namen haben noch kein Grundmodell in Tabelle A und bleiben
 im ungefilterten Inventar sichtbar (Wächter meldet sie als uneingeordnet).
 
-*Alias `sonnet` / `opus`:* die Kurznamen fuehren zu `claude-sonnet-5-6` / `claude-opus-5-6` (gemessen 2026-12-25, Claude Code 2.1.356: eingebauter Helfer, Modell-ID im Laufprotokoll; CLI `claude -p --model <alias> --output-format json`, `modelUsage`; beide Wege mit gleichem Ergebnis, #5536). Die Kurznamen bleiben aus der Modellwahl, weil ihr Ziel bei einer neuen Version wandern kann; `fable` wurde nicht gemessen und bleibt unveraendert.
+*Alias `sonnet` / `opus`:* die Kurznamen fuehren zu `claude-sonnet-5-6` / `claude-opus-5-6` (gemessen 2026-12-25, Claude Code 2.1.356: eingebauter Helfer, Modell-ID im Laufprotokoll; CLI `claude -p --model <alias> --output-format json`, `modelUsage`; beide Wege mit gleichem Ergebnis, #5536). Claude-Kurznamen tragen wegen ihres wandernden Ziels keine eigene Freigabe und bleiben aus der Modellwahl; der Helferstart prueft weiter die durch `agent_alias()` aufgeloeste volle Kennung, waehrend Rang, Einsatz und Basismodell erhalten bleiben; `fable` wurde nicht gemessen und bleibt unveraendert.
 
 *Alias `haiku`:* der Kurzname fuehrt zu `claude-haiku-5-5` (gemessen 2026-12-25, Claude Code 2.1.356, dieselben zwei Wege mit gleichem Ergebnis, #5536). Er bleibt wegen des wandernden Alias-Ziels aus der Modellwahl; gewaehlt wird die volle Kennung.
 

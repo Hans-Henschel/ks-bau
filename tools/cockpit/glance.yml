@@ -1114,7 +1114,7 @@ pages:
             url: http://127.0.0.1:@@PORT@@/assets/daten/modelle.json
             # W9 C: Text 55% (Plan), Rollen 25% (Layoutwahl aus restlichen 45%);
             # fuenf gleich breite Punkt-Spalten, restlicher Platz fuer kleine Kennungen.
-            options: &o_mo_matrix {<<: *optionen, teil: mo_matrix, bereich: 4, titel: Modelle mit Freigabe, art: tabelle, textfeld: modell, breiten: ['55%', 9ch, 9ch, '25%'], rollen_satz: [{name: pruefung, titel: Prüf.}, {name: bau, titel: Bau}, {name: bau-aufsicht, titel: Aufs.}, {name: recon, titel: Recon}, {name: routing, titel: Route}], reihe: daten.matrix, fenster: m, felder: [{pfad: modell, titel: Modell}, {pfad: hersteller, titel: Hersteller}, {pfad: staerke, titel: Stärke}, {pfad: rollen, titel: Freigegebene Rollen, typ: liste}]}
+            options: &o_mo_matrix {<<: *optionen, teil: mo_matrix, bereich: 4, titel: Modelle mit Freigabe, art: tabelle, textfeld: modell, breiten: ['55%', 9ch, 9ch, '25%'], rollen_satz: [{name: pruefung, titel: Prüf.}, {name: bau, titel: Bau}, {name: bau-aufsicht, titel: Aufs.}, {name: recon, titel: Recon}, {name: routing, titel: Route}, {name: code-review, titel: Review}], reihe: daten.matrix, fenster: m, felder: [{pfad: modell, titel: Modell}, {pfad: hersteller, titel: Hersteller}, {pfad: staerke, titel: Stärke}, {pfad: rollen, titel: Freigegebene Rollen, typ: liste}]}
           - <<: *teil
             url: http://127.0.0.1:@@PORT@@/assets/daten/modelle.json
             options: &o_mo_prog {<<: *optionen, teil: mo_prog, bereich: 4, titel: Abrufnamen je Programm, felder: [{pfad: daten.je_programm, titel: Abrufnamen je Programm, typ: objekt}, {pfad: daten.abrufnamen, titel: Abrufnamen gesamt}]}

@@ -236,6 +236,26 @@ def test_w3_jev_nur_in_a_und_bau_freigabe_als_einzige_achse():
     assert "bau-aufsicht" in quelle[("opencode", "opencode-go/glm-5.3-flash")]["freigabe"]
 
 
+def test_kurznamen_tragen_keine_eigene_freigabe():
+    """#5536: Wandernde Kurznamen duerfen keine Basis-Freigabe erben.
+
+    Naechster: test_alias_kommt_aus_tabelle_b prueft nur das Alias-Ziel.
+    Faengt geerbte Freigaben, nicht die Modell-Aufloesung der echten CLI.
+    """
+    quelle = modellkarte.kategorie_quelle()
+    bauer = modellkarte.bau_freigegebene()
+    router = modellkarte.routing_freigegebene()
+    for name in modellkarte.model_registry.CLAUDE_ALIASE:
+        schluessel = ("claude", name)
+        assert quelle[schluessel]["freigabe"] == frozenset(), name
+        assert schluessel not in bauer
+        assert schluessel not in router
+        ziel = quelle[("claude", modellkarte.agent_alias(name))]
+        for feld in ("rang", "einsatz", "basismodell"):
+            assert quelle[schluessel][feld] == ziel[feld]
+    assert modellkarte.bau_freigegeben("claude", modellkarte.agent_alias("sonnet"))
+
+
 def test_alias_kommt_aus_tabelle_b(tmp_path, monkeypatch):
     """#5536: gemessene Ziele und Kartenwechsel statt zweitem Alias-Satz im Code."""
     quelle = modellkarte.kategorie_quelle()

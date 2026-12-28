@@ -2105,6 +2105,33 @@ def test_vergessen_abgeschlossene_gute_huelle(monkeypatch, tmp_path):
     assert cq.vergessen(wiedervorlagen_datei=pfad)['faellige_wiedervorlagen'] == 17
 
 
+def test_jedes_freigabe_zeichen_hat_eine_cockpit_spalte():
+    """#5536: Jede Karten-Erlaubnis braucht Anzeige UND unabhaengigen Abgleich.
+
+    Naechster: test_modelle_echte_referenz_mit_kandidaten_attrappe prueft
+    Quelldaten, nicht die festen Spalten. Faengt fehlende Rollen, nicht Browser-CSS.
+    """
+    import ast
+    import modellkarte
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    yml = (root / "tools/cockpit/glance.yml").read_text(encoding="utf-8")
+    # Die echte, geankerte Options-Zeile statt einer nachgebauten Rollenliste.
+    optionen = next(z.strip() for z in yml.splitlines()
+                    if "options: &o_mo_matrix " in z)
+    rollen = yaml.safe_load(re.search(r"rollen_satz: (\[.*?\])", optionen).group(1))
+    assert modellkarte._FREIGABEN <= {r["name"] for r in rollen}
+    baum = ast.parse((root / "tools/cockpit/pruefen_e15.py").read_text(encoding="utf-8"))
+    projektionen = [ast.literal_eval(knoten) for knoten in ast.walk(baum)
+                   if isinstance(knoten, ast.Tuple)
+                   and all(isinstance(e, ast.Constant) and isinstance(e.value, str)
+                           for e in knoten.elts)
+                   and any(e.value == "bau-aufsicht" for e in knoten.elts)]
+    assert len(projektionen) == 1
+    assert modellkarte._FREIGABEN <= set(projektionen[0])
+
+
 def test_modelle_echte_referenz_mit_kandidaten_attrappe(monkeypatch):
     monkeypatch.setattr(cq, "modell_kandidaten", lambda: ([{}], [{}, {}]))
     d = cq.modelle()

@@ -140,7 +140,7 @@ def kategorie_quelle() -> dict:
         - rang: aus Tabelle-A-`staerke` (frontier=2, stark=1, leicht-schnell=0)
         - einsatz: aus Tabelle-A-`einsatz_primaer` (String oder None)
         - abgestellt: True wenn Tabelle-B-`abstellgleis` == "ja"
-        - freigabe: Tokens aus Tabelle A; `—`, leere Zelle oder Pilot-CLI = leere Menge
+        - freigabe: Tokens aus Tabelle A; `—`, leere Zelle, Pilot-CLI oder Claude-Kurzname = leere Menge
         - basismodell: der Join-Schluessel (Tabelle-A-`basismodell`), damit ein
           Aufrufer pro echtem Modell entdupeln kann (mehrere Abrufnamen -> ein Basis)
 
@@ -201,8 +201,11 @@ def kategorie_quelle() -> dict:
         abgestellt = satz.get("abstellgleis", "").strip() == "ja"
         # Plan Ec / W-PI-FREI-1 F1: CLIs in PILOT_CLIS (heute kein einziger)
         # erben ihre Freigabe nicht — die Sperre haengt an der einzigen Quelle
-        # model_registry.PILOT_CLIS; alles andere erbt ueber `basismodell`.
-        freigabe = frozenset() if cli in model_registry.PILOT_CLIS else urteil["freigabe"]
+        # model_registry.PILOT_CLIS; Claude-Kurznamen tragen wegen wanderndem
+        # Ziel ebenfalls keine Freigabe, volle Kennungen erben ueber `basismodell`.
+        ohne_freigabe = (cli in model_registry.PILOT_CLIS
+                         or (cli == "claude" and model in model_registry.CLAUDE_ALIASE))
+        freigabe = frozenset() if ohne_freigabe else urteil["freigabe"]
         ergebnis[(cli, model)] = {
             "rang": urteil["rang"],
             "einsatz": urteil["einsatz"],
