@@ -385,11 +385,20 @@ def test_freigabe_datei(welt, sorte, fall):
     assert welt.kurz.freigegeben(sorte) is (fall == "vollstaendig")
 
 
-def test_freigabe_datei_im_repo():
+def test_freigabe_datei_im_repo(tmp_path, monkeypatch):
     kurz = kurz_modul()
     pfad = ROOT / "config/uebersetzer_freigabe.json"
     assert Path(kurz.FREIGABE_DATEI) == pfad
     daten = json.loads(pfad.read_text(encoding="utf-8"))
+    # Belege sind Papier, nicht in ks-bau; nur den Beleg-Ort durch Attrappen ersetzen.
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path))
+    for sorte in SORTEN:
+        assert kurz.freigegeben(sorte) is False
+    for sorte in SORTEN:
+        if daten[sorte]["frei"]:
+            beleg = tmp_path / daten[sorte]["beleg"]
+            beleg.parent.mkdir(parents=True, exist_ok=True)
+            beleg.write_text("{}", encoding="utf-8")
     for sorte in SORTEN:
         assert kurz.freigegeben(sorte) is daten[sorte]["frei"]  # frei:true nur vollstaendig belegt
 
