@@ -7,6 +7,8 @@ Werte/Muster + Quelle + Konsequenz (Vorschrift v1, vor A/B-Prüfung fixiert):
   14 Tage (Länge BAUCH); Abweichung/Falschdatum -> Fehler statt Wegfiltern.
 * Drei Chat-JSONL + Kommentar-JSONL: E0a §2/§4a. Vor jedem Lesen SHA256
   aller vier Dateien; andere Pfade für E6 explizit per Argument. Kein Extraktor.
+* Rohdaten-Vorgabe ohne `--extern`: Orts-Liste, `orte.zweck_ordner("mess", anlegen=False)` /
+  `Mess_LEITUNG-NEU` / `vorher`; kein fester Pfad, fehlt der Ort -> `FEHLER:` und Exit 2.
 * Nichtleer, nicht Sidechain, nicht an_hans=False: E0a §1.2; sonst kein Textzug.
 * UUID gleich -> technische Kopie; ganzer Text nach Whitespace/casefold gleich
   bei gleichem Ticket und anderem Kanal -> Chat behalten (E0a §1.2).
@@ -44,6 +46,12 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+try:
+    from scripts import orte
+except ImportError:                     # Aufruf als `python scripts/zaehlweg_leitung.py`
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts import orte
+
 START = "2026-12-02T23:00:00Z"
 ENDE = "2026-12-16T23:00:00Z"
 BASIS_REL = "docs/vorhaben/bau-system/1839-sys-worker-01/messungen_LEITUNG-NEU"  # Vorgabewert
@@ -54,7 +62,6 @@ def basis():
     import wurzeln
     return Path(wurzeln.papier_basis(workspace_root=str(Path(__file__).resolve().parents[1]))) / BASIS_REL
 
-EXTERN = Path("D:/00_AI_Projekte/01_Bau_System/Mess_LEITUNG-NEU/vorher")
 DATEIEN = ("zug_ende_texte_1839.jsonl", "zug_ende_texte_867.jsonl",
            "zug_ende_texte_ticketsitzungen.jsonl", "kommentare_an_hans.jsonl")
 MARKE = re.compile(r"^\W*(FERTIG|BLOCKER|ENTSCHEIDUNG|ZWISCHENSTAND)\s*:", re.I)
@@ -244,7 +251,7 @@ def stichproben(path, hand, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--eingang", type=Path)
-    parser.add_argument("--extern", type=Path, default=EXTERN)
+    parser.add_argument("--extern", type=Path, default=None)
     parser.add_argument("--ausgang", type=Path)
     parser.add_argument("--start", default=START)
     parser.add_argument("--ende", default=ENDE)
@@ -258,6 +265,15 @@ def main():
             sys.exit(2)
         args.eingang = args.eingang or ort / "vorher"
         args.ausgang = args.ausgang or ort / "e0b"
+    if args.extern is None:                               # Orts-Liste nur fragen, wenn kein Pfad uebergeben ist
+        try:
+            args.extern = Path(orte.zweck_ordner("mess", anlegen=False)) / "Mess_LEITUNG-NEU" / "vorher"
+        except orte.OrteFehler as exc:
+            print(f"FEHLER: Mess-Ort nicht bestimmbar (Orts-Liste, Zweck mess): {exc}", file=sys.stderr)
+            sys.exit(2)
+        if not args.extern.is_dir():                      # Orts-Liste prueft nur das Laufwerk, nicht den Unterordner
+            print(f"FEHLER: Mess-Ordner fehlt (Orts-Liste, Zweck mess): {args.extern}", file=sys.stderr)
+            sys.exit(2)
     checked = pruefe_hashes(args.eingang / "SHA256SUMS.txt", args.extern)
     if checked != set(DATEIEN):
         raise ValueError("SHA256-Dateiliste unvollständig")

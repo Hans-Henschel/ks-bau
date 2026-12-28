@@ -483,7 +483,9 @@ def test_kill_baum_windows_rc255_job_leer_ist_bestaetigt(tmp_path):
                       10, 'Selbst-Ende des Baums fehlt')
             return _LaufErgebnis(255, b'Von dieser Aufgabe wird momentan keine Instanz ausgefuehrt')
 
-        erg = ap.kill_baum(proc, run_fn=taskkill, job=job,
+        # V7/V8: geprueft wird das Ergebnis, nicht die 0,5-s-Frist (der Job zaehlt Tote kurz weiter);
+        # bei leerem Job kehrt kill_baum sofort zurueck.
+        erg = ap.kill_baum(proc, run_fn=taskkill, job=job, nachpruef_s=10,
                            zusatz_pids=[griffe[-1].pid])
         assert erg.voll_bestaetigt, repr(erg)
         assert erg.weg == 'taskkill_rc_job_leer', repr(erg)
@@ -511,7 +513,9 @@ def test_kill_baum_windows_rc255_wurzel_lebt_noch_job_danach_leer(tmp_path):
             assert proc.poll() is None
             return _LaufErgebnis(255)
 
-        erg = ap.kill_baum(proc, run_fn=taskkill, job=job)
+        # V7/V8: geprueft wird das Ergebnis, nicht die 0,5-s-Frist (der Job zaehlt Tote kurz weiter);
+        # bei leerem Job kehrt kill_baum sofort zurueck.
+        erg = ap.kill_baum(proc, run_fn=taskkill, job=job, nachpruef_s=10)
         assert erg.voll_bestaetigt, repr(erg)
         assert erg.weg == 'taskkill_rc_job_leer', repr(erg)
         assert proc.poll() is not None
@@ -540,6 +544,8 @@ def test_kill_baum_windows_rc255_lebender_nachkomme_bleibt_unbestaetigt(tmp_path
             warte_bis(lambda: all(g.zustand() == TOT for g in griffe[:-1]),
                       10, 'Zwischenprozesse leben')
             assert griffe[-1].zustand() == LEBT
+            # Der Job zaehlt Tote kurz weiter: erst abwarten, bis er sie abgemeldet hat (10 s wie oben).
+            warte_bis(lambda: job.lebende_prozesse() == 1, 10, 'Job meldet Tote nicht ab')
             return _LaufErgebnis(255)
 
         erg = ap.kill_baum(proc, run_fn=taskkill, job=job)

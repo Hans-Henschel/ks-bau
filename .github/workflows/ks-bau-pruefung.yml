@@ -6,13 +6,12 @@
 # Vor dem Oeffentlich-Schalten wird KS_RUNNER entfernt (Etappe 7.0b, Abnahme A4). Handlauf-Eingabe os geht vor.
 #
 # Jobs und Merge-Weg (Wert | Quelle | Folge):
-# - ks-gate, gitleaks: an jedem Merge-Antrag aus diesem Repo | Muster ks-gate-push.yml der Werkstatt, dort nur im
-#   Mergify-Pruefzweig | sie sind hier Einreih-Bedingung (.mergify.yml queue_conditions) und Merge-Bedingung.
-# - ks-zeitwerte + ks-tests-teil 1..N + ks-tests: an jedem Merge-Antrag aus diesem Repo (auch im Mergify-Pruefzweig)
-#   und per Handlauf | N = 20 auf GitHub-Rechnern, 5 auf dem Mini; -n = Kernzahl, Teilung scripts/ci_teststufe.py |
-#   ks-tests ist Einreih- und Merge-Bedingung (.mergify.yml). Grund (Befund 144-t3547): ein Antrag auf dem Stand
-#   von main landet per Direct Merge ohne Pruefzweig; liefe ks-tests nur dort, landete er ungeprueft. Preis: ein
-#   zweiter Lauf, wenn Mergify doch einen Pruefzweig anlegt (main ist inzwischen weiter).
+# - ks-gate, gitleaks: nur im Mergify-Pruefzweig mergify/merge-queue/* eines Antrags aus diesem Repo | Muster
+#   ks-gate-push.yml der Werkstatt, BAUPLAN W-KSBAU-6 (L2) | Merge-Bedingung (.mergify.yml merge_conditions); am
+#   Antrag selbst "skipped".
+# - ks-zeitwerte + ks-tests-teil 1..N + ks-tests: im Mergify-Pruefzweig und per Handlauf | N = 20 auf GitHub-Rechnern,
+#   5 auf dem Mini; -n = Kernzahl, Teilung scripts/ci_teststufe.py | ein Testlauf je Landung; ks-tests ist
+#   Merge-Bedingung. Feste Regel: tests/test_ks_bau_pruefweg.py.
 # - ubuntu-24.04 als Wahl | Lauf 48664219011: Python 3.12.10 fehlt fuer ubuntu-latest (Ubuntu 26.04) | Vergleich 5.4
 #   laeuft auf 24.04.
 # - Handlauf mit Eingabe os (windows-latest | ubuntu-24.04 | ubuntu-latest) | Etappe 5.4 Vergleichslauf | ubuntu installiert
@@ -53,7 +52,7 @@ concurrency:
 
 jobs:
   ks-gate:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
     env:
       PYTHONUTF8: "1"
@@ -182,7 +181,7 @@ jobs:
           exit $LASTEXITCODE
 
   gitleaks:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
     env:
       GIT_TERMINAL_PROMPT: "0"
@@ -223,7 +222,7 @@ jobs:
   # die Verteilung selbst, verschiedene Staende wuerden Testdateien doppelt oder gar nicht laufen lassen. Systemgrenze:
   # jeder Ausfall hier ist nur eine Warnung (frisch=nein), dann gilt in allen Teilen die eingecheckte Datei.
   ks-zeitwerte:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'workflow_dispatch' || (startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository)
     # Handlauf mit ubuntu: dieser Job rechnet in PowerShell und laeuft dann auf windows-latest; das Artefakt holen
     # sich die Linux-Teile wie sonst. Sonst gilt dieselbe Rechner-Wahl wie bei den Teilen.
     runs-on: ${{ startsWith(inputs.os, 'ubuntu') && 'windows-latest' || inputs.os || fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
@@ -318,7 +317,7 @@ jobs:
     name: ks-tests-teil ${{ matrix.teil }}
     needs: ks-zeitwerte
     # !cancelled(): ein roter oder ausgefallener Zeitwerte-Job laesst die Teile trotzdem laufen.
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ${{ inputs.os || fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
     timeout-minutes: 90
     strategy:
@@ -460,11 +459,16 @@ jobs:
         run: |
           "$KS_PY" -X utf8 -c "import sys; sys.path.insert(0, 'scripts'); import regeln_index; regeln_index.stelle_erzeugnisse_bereit()"
 
+      # Einlass nur auf eigenen Rechnern (Wert | Quelle | Folge): startkoordination.py rechteprobe, dann pytest ueber
+      # testlast_erfassung.py | ks-tests-pc.yml der Werkstatt, Ticket #5804 | voller Rechner: der Teil wartet (zaehlt in
+      # timeout-minutes); Runner-Name ohne CPU-Reihe (Zeile "unbekannt"); Rechte-Probe faerbt nie rot.
       - name: Testlauf
         shell: bash
         env:
           AUSWAHL: ${{ steps.stufe.outputs.auswahl_mein_teil }}
           KS_RECHNER: ${{ runner.environment }}
+          TEIL: ${{ matrix.teil }}
+          KS_TOR_TEXTFILE_DIR: C:\prometheus\textfile
         run: |
           set -uo pipefail
           if [ -z "$AUSWAHL" ] || [ ! -f "$AUSWAHL" ]; then echo "::error::Auswahl-Datei fehlt ('$AUSWAHL')"; exit 1; fi
@@ -476,10 +480,16 @@ jobs:
           if [ "$KS_RECHNER" != "github-hosted" ]; then n=2; fi
           echo "Teil $KS_TEIL (${{ runner.os }}, -n $n): $(wc -l < "$AUSWAHL") Testdateien"
           start=$(date +%s)
-          "$KS_PY" -X utf8 -m pytest "@$AUSWAHL" -p no:cacheprovider -n "$n" --dist=worksteal \
-            --timeout=900 --timeout-method=thread \
-            --basetemp="$RUNNER_TEMP/pytest-basetemp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$KS_TEIL" \
-            -ra -q --junitxml="$RUNNER_TEMP/junit.xml"
+          args=("@$AUSWAHL" -p no:cacheprovider -n "$n" --dist=worksteal
+            --timeout=900 --timeout-method=thread
+            --basetemp="$RUNNER_TEMP/pytest-basetemp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$KS_TEIL"
+            -ra -q --junitxml="$RUNNER_TEMP/junit.xml")
+          if [ "$KS_RECHNER" != "github-hosted" ]; then
+            "$KS_PY" -X utf8 scripts/startkoordination.py rechteprobe
+            "$KS_PY" -X utf8 scripts/testlast_erfassung.py --runner "$RUNNER_NAME" --textfile-dir "$KS_TOR_TEXTFILE_DIR" -- -X utf8 -m pytest "${args[@]}"
+          else
+            "$KS_PY" -X utf8 -m pytest "${args[@]}"
+          fi
           rc=$?
           echo "ks-tests-teil $KS_TEIL (${{ runner.os }}, -n $n): $(( $(date +%s) - start )) s, Exit $rc" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
@@ -496,7 +506,7 @@ jobs:
   ks-tests:
     needs: ks-tests-teil
     # always(): ein abgebrochener oder roter Teil macht ks-tests ROT statt SKIPPED (Muster ks-tests-pc.yml, Audit R2).
-    if: always() && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: always() && (github.event_name == 'workflow_dispatch' || (startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ${{ fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
     steps:
       - name: Alle Teile gruen?
