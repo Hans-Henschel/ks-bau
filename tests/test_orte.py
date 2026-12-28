@@ -31,6 +31,13 @@ def _schreibe(datei, zwecke, zonen):
     datei.write_text(json.dumps({"version": 1, "zwecke": zwecke, "zonen": zonen}), encoding="utf-8")
 
 
+def _rechner_datei(tmp_path):
+    """Platz der Rechner-Liste in der Wegwerf-Ablage (`KS_ABLAGE_ORDNER`); legt den Ordner an."""
+    ordner = tmp_path / "ablage"
+    ordner.mkdir(exist_ok=True)
+    return ordner / "orte_rechner.json"
+
+
 def _fehlendes_laufwerk():
     return next(b for b in "QZYVURNMLK" if not os.path.isdir(b + ":\\")) + ":/gibt_es_nicht"
 
@@ -75,12 +82,73 @@ def test_rechner_datei_legt_zonen_zusammen_und_ueberschreibt_zwecke(eigene_welt,
     ort, liste = eigene_welt
     ohne = orte.laden(str(liste))
     assert orte.beurteile(str(ort / "extra"), liste=ohne)["gelistet"] is False
-    _schreibe(liste.parent / "orte_rechner.json", {"mess": "<Ort>/rechner_messung"},
+    rechner = _rechner_datei(tmp_path)
+    _schreibe(rechner, {"mess": "<Ort>/rechner_messung"},
               [{"pfad": "<Ort>", "eintraege": [{"name": "extra", "grund": "nur hier"}]}])
     mit = orte.laden(str(liste))
+    assert "rechner_fehlt" not in mit
     assert len(mit["zonen"]) == 1 and mit["zwecke"]["mess"] == "<Ort>/rechner_messung"
     assert orte.beurteile(str(ort / "extra"), liste=mit)["grund"] == "nur hier"
     assert orte.beurteile(str(ort / "Bau_System"), liste=mit)["gelistet"] is True
+
+
+def test_rechner_liste_neben_orte_json_zaehlt_nicht(eigene_welt, tmp_path):
+    ort, liste = eigene_welt
+    _schreibe(liste.parent / "orte_rechner.json", {"mess": "<Ort>/alte_messung"},
+              [{"pfad": "<Ort>", "eintraege": [{"name": "alt_eintrag", "grund": "alter Platz"}]}])
+    geladen = orte.laden(str(liste))
+    assert geladen["zwecke"]["mess"] == "<Ort>/messung"
+    assert orte.beurteile(str(ort / "alt_eintrag"), liste=geladen)["gelistet"] is False
+    assert _gleich(geladen["rechner_fehlt"], _rechner_datei(tmp_path))
+
+
+def test_fehlende_rechner_liste_wird_laut_gemeldet(eigene_welt, tmp_path, capsys):
+    ort, liste = eigene_welt
+    erwartet = os.path.abspath(str(tmp_path / "ablage" / "orte_rechner.json"))
+    meldung = ("ACHTUNG Orts-Liste: Rechner-Liste fehlt, erwartet %s. Es gelten nur die Zonen aus "
+               "config/orte.json; die Laufwerke dieses Rechners sind nicht geregelt." % erwartet)
+
+    geladen = orte.laden()
+    assert geladen["rechner_fehlt"] == erwartet
+    assert orte.beurteile(str(ort / "Bau_System"))["gelistet"] is True
+    assert orte.beurteile(str(ort / "neu"))["gelistet"] is False
+    assert orte.start_text().splitlines()[1] == meldung
+    assert orte.main(["zeigen"]) == 0
+    aus = capsys.readouterr()
+    assert aus.out.splitlines()[0] == meldung
+    assert aus.err.splitlines() == [meldung]
+
+    zonen = []
+    for i in range(20):
+        (ort / ("z%02d" % i)).mkdir()
+        zonen.append({"pfad": "<Ort>/z%02d" % i, "eintraege": [{"name": "a", "grund": "g"}]})
+    _schreibe(liste, {"temp": "%TEMP%"}, zonen)
+    zeilen = orte.start_text().splitlines()
+    assert len(zeilen) == 15 and zeilen[1] == meldung and zeilen[-1].startswith("weitere:")
+    assert capsys.readouterr().err == ""
+
+
+def test_kaputte_rechner_liste_in_der_ablage_wirft(tmp_path):
+    rechner = _rechner_datei(tmp_path)
+    rechner.write_text("{kaputt", encoding="utf-8")
+    with pytest.raises(orte.OrteFehler, match="orte_rechner.json"):
+        orte.laden()
+
+
+def test_start_text_nennt_kaputte_rechner_liste(tmp_path, capsys):
+    rechner = _rechner_datei(tmp_path)
+    rechner.write_text("{kaputt", encoding="utf-8")
+    with pytest.raises(orte.OrteFehler) as fehler:
+        orte.laden()
+    ursache = str(fehler.value)
+    assert os.path.abspath(str(rechner)) in ursache and "Expecting property name" in ursache
+
+    assert orte.start_text().splitlines() == [
+        "ACHTUNG Orts-Liste: %s. Bis zur Reparatur gibt es keine Orts-Hinweise." % ursache]
+
+    capsys.readouterr()
+    assert orte.main(["zeigen"]) == 2
+    assert capsys.readouterr().err.splitlines() == ["FEHLER: %s" % ursache]
 
 
 @pytest.mark.parametrize("inhalt", [

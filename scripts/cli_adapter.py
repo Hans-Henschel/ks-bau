@@ -2244,10 +2244,11 @@ PI_COMMANDCODE_ERWEITERUNG = "npm:pi-commandcode-provider"
 
 def _pi_argv(exe, model, effort, rolle=None, prompt_text=None,
              timeout=None, workspace_root=None, control_root=None, bau_modus=False,
-             treue=False, ohne_startsatz=False):
+             treue=False, ohne_startsatz=False, orte_laden=True):
     """Pi 1.4.0, E0 M1/M3/M4 + F3a: stdin only; no session, contexts, MCP or
     auto-discovered extensions — the existing ks_gate guard extension
-    (.pi/extensions/ks_gate.js at control_root or repo) is loaded explicitly.
+    (.pi/extensions/ks_gate.js at control_root or repo) is loaded explicitly,
+    followed by the optional ks_orte.js notice only in write mode (never treue).
 
     Seven thinking levels from E0 M1; omitted effort leaves Pi's own default.
     No new length or time limit: stdin + existing adapter timeout (0 = off).
@@ -2271,6 +2272,14 @@ def _pi_argv(exe, model, effort, rolle=None, prompt_text=None,
     if not waechter.is_file():
         raise ValueError("Pi-Waechter-Erweiterung fehlt oder ist unlesbar: %s" % waechter)
     argv += ["--extension", str(waechter)]
+    if bau_modus and not treue and orte_laden:
+        # W-F #5431: nur Schreib-Laeufe; --no-extensions unterbindet auch den Orts-Hinweis. Explizit
+        # NACH dem Waechter laden; fehlt er, fehlt nur der Hinweis (kein Gate).
+        orte = rueck / ".pi" / "extensions" / "ks_orte.js"
+        if orte.is_file():
+            argv += ["--extension", str(orte)]
+        else:
+            sys.stderr.write("Pi-Orts-Hinweis fehlt: %s - Lauf ohne Hinweis.\n" % orte)
     if model.startswith("commandcode/"):
         argv += ["--extension", PI_COMMANDCODE_ERWEITERUNG]
         # #4894: Bruecke aus derselben Pfad-Quelle wie der Waechter; fehlt sie,
@@ -5412,8 +5421,10 @@ def cmd_run(args):
                     zusatz["werkzeuge"] = _werkzeug_liste(args.claude_werkzeuge)
                 if getattr(args, "claude_freigabe", None):
                     zusatz["freigaben"] = list(args.claude_freigabe)
-            if args.cli == "pi" and begrenztes_lesen:
-                zusatz["treue"] = True
+            if args.cli == "pi":
+                zusatz["orte_laden"] = not (getattr(args, "pruef_art", None) or profil_name)
+                if begrenztes_lesen:
+                    zusatz["treue"] = True
             if args.cli == "pi" and getattr(args, "lauf_rolle", None) == STARTSATZ_LOSE_LAUF_ROLLE:
                 zusatz["ohne_startsatz"] = True
             argv = CLIS[args.cli]["argv"](
@@ -5621,6 +5632,15 @@ def cmd_run(args):
                 if not (plugin / "package.json").is_file() or not (plugin / "index.js").is_file():
                     sys.stderr.write("FEHLER: KS-OpenCode-Plugin fehlt: %s — OpenCode wird NICHT gestartet.\n" % plugin)
                     return EX_RUN_ERROR
+            # W-F: nur schreibende Helfer, nie Pruef-/Lese-/werkzeuglose Profile.
+            # Kein Pflicht-Gate: eine fehlende Datei darf keinen Lauf sperren.
+            if (getattr(args, "erlaube_datei_schreiben", False)
+                    and not getattr(args, "pruef_art", None) and not profil_name):
+                orte_plugin = gate.parent / "ks_orte"
+                if all((orte_plugin / name).is_file() for name in ("package.json", "index.js")):
+                    plugins.append(orte_plugin)
+                else:
+                    sys.stderr.write("OpenCode-Orts-Hinweis fehlt: %s - Lauf ohne Hinweis.\n" % orte_plugin)
             overlay["plugins"] = list(dict.fromkeys([*overlay.get("plugins", []),
                                                      *(str(p) for p in plugins)]))
         # OTEL's V1 entry must not be injected into a V2 host until compatible.

@@ -1,0 +1,280 @@
+"""Feste Regel zum Landeweg (BAUPLAN_SYS-KSBAU-01 W-KSBAU-6): Schlange getrennt, Testlauf durch den Einlass,
+volle Reihe nur im Pruefzweig.
+
+Liest nur .github/workflows/*.yml und *.yaml sowie .mergify.yml. Das Verhalten von Mergify selbst und Einstellungen am Repo
+faengt der Test nicht.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+PRUEFUNG = ".github/workflows/ks-bau-pruefung.yml"
+MERGIFY = ".mergify.yml"
+
+# Immer geschuetzt, auch ohne pytest-Schritt; ks-zeitwerte ist Vorarbeit derselben Kette.
+FEST_GESCHUETZT = ("ks-gate", "gitleaks", "ks-zeitwerte")
+PFLICHT = ("ks-gate", "gitleaks", "ks-tests")
+# Auch mit Pfad davor und als pytest.exe / py.test; nicht pytest-basetemp, pytest.ini, pytest-xdist.
+PYTEST = re.compile(r"(?<![\w.-])(?:pytest|py\.test)(?:\.exe)?(?![\w.-])")
+EIGEN_WENN = 'if [ "$KS_RECHNER" != "github-hosted" ]; then'
+
+
+def _befehle(job: dict) -> list[str]:
+    """Shell-Zeilen aller run-Schritte ohne Kommentare, Fortsetzungen zusammengezogen."""
+    zeilen = []
+    for schritt in job.get("steps", []):
+        lauf = re.sub(r"[\\`]\n\s*", " ", str(schritt.get("run", "")))
+        zeilen += [z.strip() for z in lauf.splitlines() if not z.strip().startswith("#")]
+    return zeilen
+
+
+def _liste(wert) -> list:
+    if wert is None:
+        return []
+    return [wert] if isinstance(wert, str) else list(wert)
+
+
+def _geschuetzt(jobs: dict) -> set[str]:
+    namen = {n for n, j in jobs.items() if n in FEST_GESCHUETZT or any(PYTEST.search(z) for z in _befehle(j))}
+    while True:
+        sammler = {n for n, j in jobs.items() if n not in namen and namen & set(_liste(j.get("needs")))}
+        if not sammler:
+            return namen
+        namen |= sammler
+
+
+def _geschuetzte_jobs(dateien: dict[str, str]):
+    """(Ort, Name, Job, Ausloeser) je geschuetztem Job aller Workflows."""
+    for datei, text in dateien.items():
+        if datei == MERGIFY:
+            continue
+        ablauf = yaml.safe_load(text)
+        # YAML 1.1: der Schluessel `on` wird zu True.
+        ausloeser = set(_liste(ablauf.get(True, ablauf.get("on"))))
+        jobs = ablauf["jobs"]
+        for name in sorted(_geschuetzt(jobs)):
+            yield f"{datei}: Job {name}", name, jobs[name], ausloeser
+
+
+def _pruefe_einlass(ort: str, job: dict) -> list[str]:
+    """Eigene Rechner: pytest nur ueber testlast_erfassung.py, davor die Rechte-Probe."""
+    fehler = []
+    for schritt in job.get("steps", []):
+        zeilen = _befehle({"steps": [schritt]})
+        # Array-Zuweisungen mit den Argumenten enthalten kein pytest; jede Treffer-Zeile ist ein Aufruf.
+        if not any(PYTEST.search(z) for z in zeilen):
+            continue
+        if schritt.get("env", {}).get("KS_RECHNER") != "${{ runner.environment }}" or EIGEN_WENN not in zeilen:
+            fehler.append(f"{ort}: Testschritt ohne Zweig fuer eigene Rechner")
+            continue
+        anfang = zeilen.index(EIGEN_WENN)
+        try:
+            sonst = zeilen.index("else", anfang)
+            ende = zeilen.index("fi", sonst)
+        except ValueError:
+            fehler.append(f"{ort}: Zweig fuer eigene Rechner unvollstaendig")
+            continue
+        eigen = zeilen[anfang + 1:sonst]
+        aussen = zeilen[:anfang] + zeilen[ende + 1:]
+        if not any("startkoordination.py rechteprobe" in z for z in eigen):
+            fehler.append(f"{ort}: Rechte-Probe fehlt")
+        if not any("testlast_erfassung.py" in z for z in eigen):
+            fehler.append(f"{ort}: testlast_erfassung.py fehlt")
+        if any(PYTEST.search(z) and "testlast_erfassung.py" not in z for z in eigen + aussen):
+            fehler.append(f"{ort}: pytest am Einlass vorbei")
+    return fehler
+
+
+def _verstoesse_schlange_einlass(dateien: dict[str, str]) -> list[str]:
+    fehler: list[str] = []
+    geschuetzte_namen: set[str] = set()
+    for ort, name, job, _ausloeser in _geschuetzte_jobs(dateien):
+        geschuetzte_namen |= {name, str(job.get("name", name)).split("${{")[0].strip()}
+        fehler += _pruefe_einlass(ort, job)
+
+    regeln = yaml.safe_load(dateien[MERGIFY]).get("queue_rules") or []
+    if not regeln:
+        fehler.append(f"{MERGIFY}: queue_rules leer")
+    for regel in regeln:
+        ort = f"{MERGIFY}: Regel {regel.get('name')}"
+        einreihen = [str(b) for b in regel.get("queue_conditions") or []]
+        landen = [str(b) for b in regel.get("merge_conditions") or []]
+        if regel.get("branch_protection_injection_mode") != "merge":
+            fehler.append(f"{ort}: branch_protection_injection_mode ist nicht merge")
+        if not einreihen:
+            fehler.append(f"{ort}: queue_conditions leer")
+        if set(einreihen) == set(landen):
+            fehler.append(f"{ort}: queue_conditions gleich merge_conditions")
+        if any("check-" in b and name in b for b in einreihen for name in geschuetzte_namen):
+            fehler.append(f"{ort}: queue_conditions verlangen einen Check eines geschuetzten Jobs")
+        if "-from-fork" not in einreihen:
+            fehler.append(f"{ort}: -from-fork fehlt")
+        fehler += [f"{ort}: merge_conditions ohne {n}" for n in PFLICHT if f"check-success = {n}" not in landen]
+    return fehler
+
+
+def _echter_stand() -> dict[str, str]:
+    ablaeufe = ROOT / ".github" / "workflows"
+    pfade = [*sorted([*ablaeufe.glob("*.yml"), *ablaeufe.glob("*.yaml")]), ROOT / MERGIFY]
+    return {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in pfade}
+
+
+def _ersetzt(stand: dict[str, str], datei: str, alt: str, neu: str) -> dict[str, str]:
+    assert alt in stand[datei], f"Gegenprobe greift nicht: {alt!r}"
+    return {**stand, datei: stand[datei].replace(alt, neu, 1)}
+
+
+def test_schlange_und_einlass():
+    stand = _echter_stand()
+    assert PRUEFUNG in stand
+    assert _verstoesse_schlange_einlass(stand) == []
+
+
+def test_gegenproben_schlange_und_einlass():
+    stand = _echter_stand()
+    bedingungen = yaml.safe_load(stand[MERGIFY])["queue_rules"][0]
+
+    def schlange(**anders) -> dict[str, str]:
+        return {**stand, MERGIFY: yaml.safe_dump({"queue_rules": [{**bedingungen, **anders}]})}
+
+    proben = {
+        "queue gleich merge": (
+            schlange(queue_conditions=bedingungen["merge_conditions"]), "gleich merge_conditions"),
+        "queue leer": (schlange(queue_conditions=[]), "queue_conditions leer"),
+        "queue_rules leer": ({**stand, MERGIFY: "queue_rules: []"}, "queue_rules leer"),
+        "queue mit ks-tests": (
+            schlange(queue_conditions=["base = main", "-from-fork", "check-success = ks-tests"]),
+            "Check eines geschuetzten Jobs"),
+        "ohne -from-fork": (schlange(queue_conditions=["base = main"]), "-from-fork fehlt"),
+        "injection_mode": (
+            schlange(branch_protection_injection_mode="queue"), "branch_protection_injection_mode ist nicht merge"),
+        "ohne Einlass": (
+            _ersetzt(
+                stand, PRUEFUNG,
+                """scripts/testlast_erfassung.py --runner "$RUNNER_NAME" --textfile-dir "$KS_TOR_TEXTFILE_DIR" -- -X utf8 """,
+                ""),
+            f"{PRUEFUNG}: Job ks-tests-teil: testlast_erfassung.py fehlt"),
+    }
+    for titel, (probe, erwartet) in proben.items():
+        fehler = _verstoesse_schlange_einlass(probe)
+        assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"
+
+
+# L2: die volle Reihe laeuft nur im Mergify-Pruefzweig.
+KETTE = ("ks-gate", "gitleaks", "ks-zeitwerte", "ks-tests-teil", "ks-tests")
+
+
+def _bausteine(ereignis: str, fork: bool) -> dict[str, bool]:
+    """Werte eines Laufs: Antrag aus diesem Repo ausserhalb des Pruefzweigs, oder Fork-Antrag mit Pruefzweig-Namen."""
+    return {
+        "github.event_name == 'pull_request'": ereignis == "pull_request",
+        "github.event_name == 'workflow_dispatch'": ereignis == "workflow_dispatch",
+        "startsWith(github.head_ref, 'mergify/merge-queue/')": fork,
+        "github.event.pull_request.head.repo.full_name == github.repository": not fork,
+        "cancelled()": False,
+        "always()": True,
+    }
+
+
+def _laeuft(bedingung, ereignis: str, fork: bool = False) -> bool:
+    """Wahrheitstafel statt Teilstring; ein unbekannter Baustein zaehlt als 'laeuft' (rot)."""
+    if bedingung is None:
+        return True
+    text = str(bedingung).strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    for baustein, wert in _bausteine(ereignis, fork).items():
+        text = text.replace(baustein, str(wert))
+    text = text.replace("&&", " and ").replace("||", " or ").replace("!", " not ").strip()
+    if not re.fullmatch(r"(?:True|False|and|or|not|[()\s])+", text):
+        return True
+    return bool(eval(text, {"__builtins__": {}}))
+
+
+def _pruefe_kette(text: str) -> list[str]:
+    """Die Jobs der Kette sind da, ks-tests-teil testet, ks-tests sammelt ihn und wertet sein Ergebnis aus."""
+    jobs = yaml.safe_load(text)["jobs"]
+    fehler = [f"{PRUEFUNG}: Job {n} fehlt" for n in KETTE if n not in jobs]
+    if "ks-tests-teil" in jobs and not any(PYTEST.search(z) for z in _befehle(jobs["ks-tests-teil"])):
+        fehler.append(f"{PRUEFUNG}: Job ks-tests-teil: ruft pytest nicht auf")
+    if "ks-tests" in jobs:
+        if "ks-tests-teil" not in _liste(jobs["ks-tests"].get("needs")):
+            fehler.append(f"{PRUEFUNG}: Job ks-tests: needs ohne ks-tests-teil")
+        if "needs.ks-tests-teil.result" not in str(jobs["ks-tests"]):
+            fehler.append(f"{PRUEFUNG}: Job ks-tests: wertet ks-tests-teil nicht aus")
+    return fehler
+
+
+def _verstoesse_pruefzweig(dateien: dict[str, str]) -> list[str]:
+    fehler = _pruefe_kette(dateien[PRUEFUNG])
+    for ort, _name, job, ausloeser in _geschuetzte_jobs(dateien):
+        for ereignis in sorted(ausloeser & {"pull_request", "pull_request_target", "push"}):
+            if _laeuft(job.get("if"), ereignis):
+                fehler.append(f"{ort}: laeuft bei {ereignis} ausserhalb des Pruefzweigs")
+            if ereignis != "push" and _laeuft(job.get("if"), ereignis, fork=True):
+                fehler.append(f"{ort}: laeuft bei einem Fork-Antrag ({ereignis})")
+    return fehler
+
+
+def test_volle_reihe_nur_im_pruefzweig():
+    stand = _echter_stand()
+    assert PRUEFUNG in stand
+    assert _verstoesse_pruefzweig(stand) == []
+
+
+def test_gegenproben_rot():
+    stand = _echter_stand()
+    zweig = "startsWith(github.head_ref, 'mergify/merge-queue/')"
+    repo = "github.event.pull_request.head.repo.full_name == github.repository"
+    gate = f"if: github.event_name == 'pull_request' && {zweig} && {repo}"
+    neu = "on: {%s:}\njobs:\n  neu:\n    steps:\n      - run: %s\n"
+
+    proben = {
+        "Zweig-Bedingung entfernt": (
+            _ersetzt(stand, PRUEFUNG, gate, f"if: github.event_name == 'pull_request' && {repo}"),
+            f"{PRUEFUNG}: Job ks-gate: laeuft bei pull_request"),
+        "|| angehaengt": (
+            _ersetzt(stand, PRUEFUNG, gate, f"{gate} || github.event_name == 'pull_request'"),
+            f"{PRUEFUNG}: Job ks-gate: laeuft bei pull_request"),
+        "neuer Workflow push": (
+            {**stand, "neu.yml": neu % ("push", """'pytest "@auswahl"'""")}, "neu.yml: Job neu: laeuft bei push"),
+        "neuer Workflow pull_request": (
+            {**stand, "neu.yml": neu % ("pull_request", "pytest tests/")}, "neu.yml: Job neu: laeuft bei pull_request"),
+    }
+    jobs = yaml.safe_load(stand[PRUEFUNG])["jobs"]
+
+    def im_job(name: str, alt: str, neu_text: str) -> dict[str, str]:
+        kopf, marke, rest = stand[PRUEFUNG].partition(f"\n  {name}:\n")
+        assert marke and alt in rest, f"Gegenprobe greift nicht: {name} {alt!r}"
+        return {**stand, PRUEFUNG: kopf + marke + rest.replace(alt, neu_text, 1)}
+
+    for name in KETTE:
+        bedingung = jobs[name]["if"]
+        ohne = bedingung.replace(f" && {repo}", "")
+        assert ohne != bedingung, name
+        proben[f"{name} ohne Repo-Bedingung"] = (
+            im_job(name, bedingung, ohne), f"{PRUEFUNG}: Job {name}: laeuft bei einem Fork-Antrag")
+        proben[f"{name} fehlt"] = (
+            _ersetzt(stand, PRUEFUNG, f"\n  {name}:\n", f"\n  {name}-alt:\n"), f"Job {name} fehlt")
+    proben["Testaufruf weg"] = (
+        {**stand, PRUEFUNG: stand[PRUEFUNG].replace('-m pytest "${args[@]}"', '-c pass')},
+        "ks-tests-teil: ruft pytest nicht auf")
+    proben["needs weg"] = (
+        im_job("ks-tests", "needs: ks-tests-teil", "needs: ks-zeitwerte"), "needs ohne ks-tests-teil")
+    proben["Ergebnis nicht ausgewertet"] = (
+        im_job("ks-tests", "needs.ks-tests-teil.result", "'success'"), "wertet ks-tests-teil nicht aus")
+    for aufruf in (".venv/Scripts/pytest.exe tests/", r".venv\Scripts\pytest tests/", "pytest.exe", "py.test tests/",
+                   "/usr/bin/py.test", "python -m pytest tests/"):
+        proben[f"Aufruf {aufruf}"] = (
+            {**stand, "neu.yml": neu % ("pull_request", aufruf)}, "neu.yml: Job neu: laeuft bei pull_request")
+
+    kein_aufruf = neu % ("push", "pip install pytest-xdist && ls pytest.ini /tmp/pytest-basetemp-1")
+    assert _verstoesse_pruefzweig({**stand, "neu.yml": kein_aufruf}) == []
+
+    for titel, (probe, erwartet) in proben.items():
+        fehler = _verstoesse_pruefzweig(probe)
+        assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"
