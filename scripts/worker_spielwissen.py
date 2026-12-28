@@ -30,7 +30,7 @@ ABRUF_SEKUNDEN = 60
 PARALLEL = 20
 # 180 Tage, Entscheid 4 (BAUCH): strikt aelter meldet einen Monats-Sammelfall.
 FRIST_TAGE = 180
-PRE = re.compile(r"alpha|beta|preview|(?<![a-z])rc(?![a-z])|(?<![a-z])dev(?![a-z])|\d(?:a|b|c|m|rc)\d", re.IGNORECASE)
+PRE = re.compile(r"(?<![a-z])(?:alpha|beta|preview|rc|dev|pre|exp|experimental|canary|nightly|snapshot)(?![a-z])|\d(?:a|b|c|m|rc)\d", re.IGNORECASE)
 BLOCK = re.compile(r"^```spielwissen[^\S\n]*\n(.*?)^```[^\S\n]*$", re.MULTILINE | re.DOTALL)
 
 
@@ -95,7 +95,7 @@ def tags_abrufen(repo, env):
 
 def nummer(wert):
     """Nur planmaessige Schreibweisen angleichen; Vorabfassungen bleiben draussen."""
-    if not isinstance(wert, str) or not wert.strip() or PRE.search(wert):
+    if not isinstance(wert, str) or not wert.strip():
         return None
     t = wert.strip()
     eingebettet = re.search(r"(?:Schema|Unreal Engine) ([\d.]+)", t)
@@ -103,7 +103,7 @@ def nummer(wert):
         t = eingebettet[1]
     t = t.split()[0].removeprefix("v").rstrip(";,.")
     t = re.sub(r"-stable$", "", t)
-    return t if re.fullmatch(r"\d+(?:\.\d+)*(?:[a-z]\d*)?", t) else None
+    return t if not PRE.search(t) and re.fullmatch(r"\d+(?:\.\d+)*(?:\.post\d+|[a-z]\d*)?", t) else None
 
 
 def versions_schluessel(wert, parse_version):
@@ -113,11 +113,22 @@ def versions_schluessel(wert, parse_version):
     final-letter suffix as PEP-440 local metadata, with a separate numeric part.
     Dependency injection permits the same adapter contract with packaging in CI.
     """
-    m = re.search(r"\d+(?:\.\d+)*(?:[a-z]\d*)?", wert)
+    if PRE.search(wert):
+        return (0, parse_version("0"))  # Every prerelease ranks below every final.
+    m = re.search(r"\d+(?:\.\d+)*(?:\.post\d+|[a-z]\d*)?", wert)
     if m is None:
         raise ValueError("keine Nummer im Versionsschluessel: " + wert)
-    n = re.sub(r"([a-z])(\d*)$", lambda x: "+" + x[1] + ("." + x[2] if x[2] else ""), m[0])
-    return parse_version(n)
+    n = m[0]
+    if ".post" not in n:
+        n = re.sub(r"([a-z])(\d*)$", lambda x: "+" + x[1] + ("." + x[2] if x[2] else ""), n)
+    return (1, parse_version(n))
+
+
+def eintrag_schluessel(wert, config, parse_version):
+    """nvchecker sorts raw hits: apply this entry's framing BEFORE its key."""
+    if "from_pattern" in config:
+        wert = re.sub(config["from_pattern"], config["to_pattern"], wert)
+    return versions_schluessel(wert, parse_version)
 
 
 def sammlung_lesen(root):
@@ -219,22 +230,31 @@ def quelle_ableiten(text):
 
 def tag_form(e, n, tags):
     """Kuerzestes stabiles Form-Tag, Link bevorzugt; keine Versions-Sortierung."""
-    pattern = re.compile(r"(?<![\d.])" + re.escape(n) + r"(?!\.?\d)")
-    kandidaten = [t for t in tags if pattern.search(t) and not PRE.search(t)]
+    # Consume the whole version, including any directly attached letter. Compare
+    # end-zero-normalized tokens, never turn a version letter into fixed framing.
+    pattern = re.compile(r"(?<![\d.])\d+(?:\.\d+)*(?:\.post\d+|[a-z]\d*)?(?![\w.])")
+    kandidaten = {}
+    for t in tags:
+        if PRE.search(t):
+            continue
+        for m in pattern.finditer(t):
+            if re.sub(r"(?:\.0)+$", "", m[0]) == re.sub(r"(?:\.0)+$", "", n):
+                kandidaten[t] = m
+                break
     links = [unquote(t) for t in re.findall(r"/releases/tag/([^\s|?#]+)", e["quelle"])]
     passend = [t for t in links if t in kandidaten]
     if passend:
         pick = passend[0]
     elif kandidaten:
-        pick = min(kandidaten, key=lambda t: (len(t), t))
+        pick = min(kandidaten, key=lambda t: (t[kandidaten[t].end():] not in ("", "-stable"), len(t), t))
     else:
         return None
-    m = pattern.search(pick)
+    m = kandidaten[pick]
     pre, suf = re.escape(pick[:m.start()]), re.escape(pick[m.end():])
     # >=2 Abschnitte im Bestand -> >=2 im Tag, niemals Zeiger wie v5.
     body = r"\d+(?:\.\d+)+" if "." in n else r"\d+(?:\.\d+)*"
     body += r"(?:[a-z]\d*)?"
-    return {"include_regex": r"(?!.*\d(?:a|b|c|m|rc)\d)" + pre + body + suf,
+    return {"include_regex": "(?!.*(?i:" + PRE.pattern + "))" + pre + body + suf,
             "from_pattern": "^" + pre + "(" + body + ")" + suf + "$", "to_pattern": r"\1"}
 
 
@@ -257,7 +277,7 @@ def nvchecker_aufrufen(config, old, env):
         for k, c in config.items():
             zeilen.append("\n[" + json.dumps(k) + "]")
             zeilen.extend(f + " = " + json.dumps(v, ensure_ascii=True) for f, v in c.items())
-            zeilen.append('sort_version_key = "spielwissen"')
+            zeilen.append('sort_version_key = ' + json.dumps("spielwissen:" + k))
         (root / "nv.toml").write_text("\n".join(zeilen) + "\n", encoding="utf-8")
         (root / "oldver.json").write_text(json.dumps({"version": 2, "data": {
             k: {"version": n} for k, n in old.items()}}), encoding="utf-8")
@@ -273,21 +293,23 @@ def nvchecker_aufrufen(config, old, env):
                      "asyncio.create_subprocess_exec=lambda *a,**kw: exec_(*a,**dict(kw,**" + repr(verborgen_kwargs()) + ")); "
                      "\n")
         bootstrap += "import re\nfrom nvchecker.sortversion import sort_version_keys\n"
-        bootstrap += inspect.getsource(versions_schluessel) + "\n"
+        bootstrap += "PRE=re.compile(" + repr(PRE.pattern) + ",re.IGNORECASE)\n"
+        bootstrap += inspect.getsource(versions_schluessel) + "\n" + inspect.getsource(eintrag_schluessel) + "\n"
         bootstrap += "parser=sort_version_keys['parse_version']\n"
-        bootstrap += "sort_version_keys['spielwissen']=lambda v: versions_schluessel(v,parser)\n"
+        bootstrap += "config=" + repr(config) + "\n"
+        bootstrap += ("for k,c in config.items():\n"
+                      " sort_version_keys['spielwissen:'+k]=lambda v,c=c: eintrag_schluessel(v,c,parser)\n")
         bootstrap += "from nvchecker.__main__ import main; main()\n"
         # Use the SAME sort key as nvchecker for pair comparisons too, including
         # legacy suffixes (Unity f1, Picotron e). No home-grown ordering and no
         # dependency fallback in the parent. Version equality ignores end-zeroes.
         bootstrap += "import json,re\nfrom pathlib import Path\n"
         bootstrap += "from nvchecker.sortversion import sort_version_keys\n"
-        bootstrap += "PRE=re.compile(" + repr(PRE.pattern) + ",re.IGNORECASE)\n"
         bootstrap += inspect.getsource(nummer) + "\n"
         bootstrap += "root=Path(" + repr(str(root)) + ")\n"
         bootstrap += "old=json.loads((root/'oldver.json').read_text(encoding='utf-8'))['data']\n"
         bootstrap += "new=json.loads((root/'newver.json').read_text(encoding='utf-8'))['data']\n"
-        bootstrap += "key=sort_version_keys['spielwissen']\ncomparisons={}\n"
+        bootstrap += "key=lambda v: versions_schluessel(v,parser)\ncomparisons={}\n"
         bootstrap += ("for k,v in new.items():\n"
                       " n=nummer(v['version'])\n"
                       " if n is None: continue\n"
