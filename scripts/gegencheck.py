@@ -2462,6 +2462,13 @@ erhält NO-GO mit konkretem Beleg; ein widerlegter Fehler GO mit Begründung.
 """
 
 
+PROMPT_EIGENE_LAEUFE = """
+
+## Eigene Hintergrund-Laeufe (Pruef-Auftrag, nicht Pruefstoff)
+Beende eigene Hintergrund-Laeufe nur ueber ihre eigene Nummer, nie nach Programmnamen (nicht taskkill /IM, Stop-Process -Name, pkill, killall): das trifft alle gleichnamigen Programme des Rechners, auch fremde Laeufe.
+"""
+
+
 def _vorlagen_bloecke(pruef_art, mit_rueckverfolgung=False):
     """Eine Block-Auswahl fuer gesendeten Auftrag UND Fingerabdruck.
 
@@ -2480,7 +2487,7 @@ def _vorlagen_bloecke(pruef_art, mit_rueckverfolgung=False):
     elif pruef_art == "holdout":
         pflicht = PROMPT_HOLDOUT_FUNDBESTAETIGUNG
     if pruef_art in ("plan", "audit"):
-        pflicht += PROMPT_EINWAND_KLASSEN
+        pflicht += PROMPT_EINWAND_KLASSEN + PROMPT_EIGENE_LAEUFE
         # Der alte generische Format-Block bleibt fuer andere Arten bytegleich.
         format_block = PROMPT_KLASSEN_FORMAT_BLOCK
     else:
