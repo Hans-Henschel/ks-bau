@@ -710,7 +710,7 @@ $text = (Get-Content -LiteralPath "$repo/tools/monitoring/prometheus/prometheus.
 
 Danach Prometheus neu starten: den **Admin-PowerShell-Block** im Abschnitt „Ebene B – Einrichtung“ oben ausführen (als Administrator; er stoppt und startet die Aufgabe `KS_prometheus`). **Deine Wahl (optional):** Hängst Du dort dem Wert von `$argumente` ` --web.enable-lifecycle` an, genügt künftig `Invoke-RestMethod -Method Post http://127.0.0.1:9090/-/reload` statt Neustart; das öffnet einen schreibenden Steuer-Zugang auf `127.0.0.1` und ist deshalb nicht vorgegeben.
 
-**Ebene B – Technik.** Neuer Scrape-Job `otelcol` auf `127.0.0.1:8888` (interner Metrik-Port des Collectors, Beleg: Abfrage 2026-10-24 lieferte `otelcol_*`-Zähler). Verwendet werden `otelcol_receiver_accepted_spans`, `otelcol_receiver_refused_spans`, `otelcol_exporter_sent_spans`, `otelcol_exporter_send_failed_spans`, `otelcol_exporter_enqueue_failed_spans` (Label `exporter="otlphttp/langfuse"`) und `otelcol_process_uptime` (Neustart-Erkennung). Fehler-Zähler legen sich erst beim ersten Ereignis an. Prüfung nach dem Neustart: `http://127.0.0.1:9090/api/v1/targets` zeigt `otelcol` mit `health: up`; Abfrage `otelcol_exporter_sent_spans{exporter="otlphttp/langfuse"}`. `config/otel_collector.yaml` bleibt unverändert.
+**Ebene B – Technik.** Neuer Scrape-Job `otelcol` auf `127.0.0.1:8888` (interner Metrik-Port des Collectors, Beleg: Abfrage 2026-10-24 lieferte `otelcol_*`-Zähler). Verwendet werden `otelcol_receiver_accepted_spans`, `otelcol_receiver_refused_spans`, `otelcol_exporter_sent_spans`, `otelcol_exporter_send_failed_spans`, `otelcol_exporter_enqueue_failed_spans` (Label `exporter="otlphttp/langfuse"`) und `otelcol_process_uptime` (Neustart-Erkennung). Fehler-Zähler legen sich erst beim ersten Ereignis an. Dazu kommt der Zähler des einzigen erlaubten Filters `filter/auto_freigabe` (automatisch erlaubte Freigaben; einzige Ausnahme von der Leitplanke „keine Spuren-Reduktion“, nur als erster Prozessor der Strecke und genau einmal; jede Abweichung meldet der Bericht als `VERLETZT`): in Prometheus `otelcol_processor_filter_spans.filtered` (mit Punkt, Label `filter`), auch er entsteht erst beim ersten verworfenen Eintrag. Er ist rein erklärend und kippt die übrigen Zähler nie. Der Bericht nennt die Menge nur als Untergrenze „mindestens N“, weil Verworfenes vor dem ersten Messpunkt der Serie, über eine Lücke und über einen Neustart des Collectors hinweg nicht mitgezählt wird. Liegt kein Messpunkt des Zählers im Berichtsfenster selbst (der Vorlauf zählt nicht) oder ist er nicht lesbar, steht dort „absichtlich verworfen nicht messbar“ mit Ursache, nie 0. Prüfung nach dem Neustart: `http://127.0.0.1:9090/api/v1/targets` zeigt `otelcol` mit `health: up`; Abfrage `otelcol_exporter_sent_spans{exporter="otlphttp/langfuse"}`. `config/otel_collector.yaml` bleibt unverändert.
 
 ## Langfuse (lokal)
 
@@ -783,8 +783,7 @@ drei Läufe bei abgeschalteter Freigabe und hartem Sammler-Neustart, alle drei
    Ohne sie erzeugt `scripts/cli_adapter.py` keine Spur (Aus-Weiche,
    `cli_adapter.py:310`, `TRACE_SCHALTER_VAR` :330); am Haupt-PC ist sie gesetzt.
 2. Im Repo-Ordner `python -m pip install -r requirements-stack.lock.txt`.
-   Soll-Fassung: `langsmith` 0.18.2 (`requirements-stack.lock.txt`); bis zur
-   Hebung der Umgebungen gilt 0.10.10 als Übergang. Kontrolle:
+   Soll-Fassung: `langsmith` 0.18.2 (`requirements-stack.lock.txt`). Kontrolle:
    `python -c "import langsmith;print(langsmith.__version__)"`.
    Entscheidend sind die OpenTelemetry-Pakete, nicht die Fassung: Fehlen sie,
    senden sowohl 0.10.10 als auch 0.18.2 trotz Modus `otel` an den Hersteller

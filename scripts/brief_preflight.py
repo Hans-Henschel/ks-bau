@@ -325,6 +325,13 @@ BRIEF_SKELETT_HEADERS = (
 # Arbeitsordner, Schreibrechte, Bericht zuerst in Datei.
 BRIEF_PFLICHT_SEKTIONEN = ("CWD-Konvention", "Harte Regeln", "Bericht-Format")
 
+
+def fehlende_pflicht_sektionen(text):
+    """Punkt 9: nur Ueberschriften-Praesenz, kein Urteil zur Inhaltsguete."""
+    return [h for h in BRIEF_PFLICHT_SEKTIONEN
+            if re.search(r"^#{2,}\s+" + re.escape(h), text, re.M) is None]
+
+
 TEST_PFLICHT_FELDER = (
     "Testliste", "Testgrenzen", "Nicht belegt",
     "Nächstliegender vorhandener Test",
@@ -1201,8 +1208,7 @@ def self_check(brief_text: str, welle_id: str, set_id: str,
 
     # #9 — Auftrag-Block hat die drei Pflicht-Sektionen (mechanisch; E5-Teilmenge,
     # mit E5b 2026-10-23 unverändert — auch mit zurueckgeholtem #18/#19)
-    fehlend = [h for h in BRIEF_PFLICHT_SEKTIONEN
-               if not has(r"^#{2,}\s+" + re.escape(h))]
+    fehlend = fehlende_pflicht_sektionen(brief_text)
     if not fehlend:
         add(9, _SC_GREEN, "Auftrag-Block Pflicht-Sektionen",
             "Pflicht-Sektion(en) vorhanden: "

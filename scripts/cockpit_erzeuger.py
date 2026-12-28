@@ -38,7 +38,7 @@ ERSETZEN_WIEDERHOLUNGEN, ERSETZEN_PAUSE_S = 3, 0.1
 PORT = 8080
 QUELLEN = ("wartende", "halte", "wiedervorlagen", "routinen", "tests_quarantaene",
            "tests_ci", "system", "leistung", "graph", "tickets", "vergessen", "modelle", "hooks_skripte", "herzschlag",
-           "mutation_trend", "langfuse", "modell_hinweise", "limits")
+           "mutation_trend", "langfuse", "modell_hinweise", "limits", "realkosten")
 ROOT = Path(__file__).resolve().parents[1]
 ISO, TAG = "ISO", "TAG"
 ZAHL = (float, int)
@@ -65,9 +65,72 @@ LIMIT_STAND = {"prozent": nullable(ZAHL), "stand": nullable(ISO),
                "reset": nullable(ISO), "text": str, "pillen": [str]}
 LIMIT_WOCHE = nullable({"max_prozent": ZAHL, "seit": nullable(ISO),
     "tage_vor_reset": nullable(ZAHL), "seit_text": nullable(str), "reset": ISO,
-    "letzte_messung": ISO})
+    "letzte_messung": ISO, "unvollstaendig": bool})
+# W13 E4d: ausgeschriebene Vertraege fuer Muster-Generator und Pflichtfeldpruefung.
+REAL_SUMME = {"claude_usd": nullable(ZAHL), 'claude_grund': str,
+    'uebrige_usd': nullable(ZAHL), 'uebrige_grund': str,
+    "claude_vorwoche_veraenderung": nullable(ZAHL), "claude_anteile": {str: ZAHL},
+    "erfasst_usd": nullable(ZAHL), "summe_text": str, "pille": str,
+    "ohne_preis_text": nullable(str), "ohne_menge_text": str, "vorwoche_summe_text": str}
+REAL_VERHAELTNIS = {"status": str, "wert": nullable(ZAHL), "gruende": [str],
+    "pillen": [str], "preis_eur": nullable(ZAHL), "gegenwert_eur": nullable(ZAHL),
+    "text": str, "von": TAG, "bis": TAG}
+# W13 E5b: Anzeige-Texte und Prozentbreiten werden in den Quellen gebaut.
+RK_ZEILE = {'name': str, 'wert': str, 'breite': ZAHL, 'info': [str], 'pillen': [str]}
+# W13 E6: gemeinsame Datenform der acht Detailseiten in Bereich 7.
+DETAIL = {'zahlen': [{'titel': str, 'wert': str, 'info': [str], 'pillen': [str]}],
+          'balken_titel': str, 'balken': [{'name': str, 'wert': str, 'breite': ZAHL}],
+          'liste_titel': str, 'zaehler': str, 'hinweise': [str],
+          'sortierungen': [{'wert': str, 'name': str, 'art': str, 'richtung': str}],
+          'eintraege': [{'name': str, 'neben': str, 'wert': str, 'token': str, 'anbieter': str, 'info': [str],
+                         'pillen': [str], 'balken': [{'wort': str, 'breite': ZAHL}],
+                         'sort_wert': str, 'sort_zweit': str, 'sort_name': str}]}
+RK_KACHEL = {'text': str, 'grund': str, 'zeilen': [RK_ZEILE], 'pillen': [str],
+             'fehlt': [str], 'datenalter': str, 'kennzeichnung': str, 'annahme': str,
+             'kopf_zusatz': str, 'fenster': str, 'details': [str], 'detail': DETAIL}
+# W13 E5c: fertig formatierte lf-zahlen-Vertraege aus realkosten.
+REAL_KACHEL = {'text': str, 'kopf_zusatz': str, 'fehler': str,
+    'nicht_lieferbar': bool, 'pille': str, 'datenalter': str, 'grund': str,
+    'angeschlossen': bool, 'orca_alter_s': nullable(ZAHL), 'orca_veraltet': bool,
+    'zeilen': [{'name': str, 'wert': str}]}
 SCHEMATA = {
-    "limits": {"lesbar": bool, "hinweis": str, "nicht_zugeordnet": nullable(int),
+    "realkosten": {
+        'kacheln': {'rk_zahlt': RK_KACHEL, 'rk_bringt': RK_KACHEL,
+            'ke_woche': {**REAL_KACHEL, 'detail': DETAIL, 'sieben_tage': nullable(ZAHL), 'kopfsatz': str,
+                'verlauf': {'fehler': str, 'punkte': [{'tag': TAG, 'wert': ZAHL}], 'beschriftung': str},
+                'fenster_tage': [{'name': str, 'wert': str, 'fenster_anteil': ZAHL}]},
+            'ke_modelle': {**REAL_KACHEL, 'detail': DETAIL, 'segmente': [{'name': str, 'wert': ZAHL,
+                'anteil': ZAHL, 'versatz': ZAHL}], 'fenster_modelle': [{'name': str, 'wert': str}]},
+            'lf0': {**REAL_KACHEL, 'heute': nullable(ZAHL), 'sieben_tage': nullable(ZAHL)}},
+
+        "preisliste": {"lesbar": bool, "hinweis": str, "kosten": nullable({
+            "kennzeichnung": str, "anbieter": {str: {"abo_eur": nullable(ZAHL),
+                "aufladungen_eur": ZAHL, "bekannt_eur": ZAHL, "text": str, "pillen": [str], "hinweise": [str]}},
+            "bekannt_eur": nullable(ZAHL), "bekannt_text": str, "belastbar": bool,
+            "status_text": str, "gruende": [str]}), "kurs": nullable(ZAHL),
+            "kursdatum": nullable(TAG), "stand": nullable(ISO),
+            "posten": [{"anbieter": str, "art": str, "name": str, "betrag": nullable(ZAHL),
+                        "ab": nullable(TAG), "bis": nullable(TAG)}]},
+        "claude": {"lesbar": bool, "hinweis": str, "stand": nullable(ISO), "veraltet": str,
+            "letzter_voller_tag": nullable(TAG), "heute_usd": nullable(ZAHL),
+            "text": nullable(str), "fehlende_tage": [TAG], "modelle_ohne_preis": [str],
+            "pillen": [str]},
+        "uebrige": {"lesbar": bool, "hinweis": str, "verbrauch_stand": nullable(ISO), "stand": nullable({str: {
+            "quelle": str, "abruf_datum": TAG, "art": str}}),
+            "modelle_ohne_preis": [str], "pillen": [str]},
+        "indiz": {"lesbar": bool, "hinweis": str, "stand": nullable(ISO),
+            "auffaellige_tage": [TAG], "fehlende_orca_tage": [TAG]},
+        "verhaeltnisse": {str: REAL_VERHAELTNIS},
+        "annahme": nullable({"gegenwert_eur": ZAHL, "preis_eur": ZAHL, "text": str}),
+        "woche": {**REAL_SUMME, "von": TAG, "bis": TAG, "claude_vorwoche_usd": nullable(ZAHL),
+            "reihe": [{"tag": TAG, "claude_usd": nullable(ZAHL),
+                "uebrige_usd": nullable(ZAHL), "ohne_preis": bool, 'claude_grund': str, 'uebrige_grund': str}],
+            "heute": {**REAL_SUMME, "tag": TAG, "text": str}},
+        "modelle": {str: {"usd": nullable(ZAHL), "anbieter": str, "grund": str, "anteil": nullable(ZAHL),
+                          "tokens": nullable(ZAHL)}}},
+    "limits": {'kachel': {**RK_KACHEL, 'konten': [{**RK_ZEILE, 'alt': bool, 'letzte': str, 'letzte_breite': ZAHL}], 'schwelle': ZAHL,
+        'tatsache': {'text': str, 'zeilen': [RK_ZEILE], 'detail_zeilen': [RK_ZEILE], 'pillen': [str]}},
+        "lesbar": bool, "hinweis": str, "nicht_zugeordnet": nullable(int),
         "entfernte_konten": nullable(int),
         "konten": [{"konto": str, **LIMIT_STAND}],
         "anbieter": [{"anbieter": str, "fenster": str, **LIMIT_STAND}],
@@ -279,6 +342,22 @@ def schema_pruefen(quelle, daten):
         if daten["defekte_anzahl"] and not (daten["datei_zeilen"] or daten["test_zeilen"]):
             raise ValueError("Quarantäne: keine lesbare Zeile; " + "; ".join(daten["hinweise"]))
     pruefe(daten, SCHEMATA[quelle])
+    if quelle == 'realkosten':
+        def hat_zahl(wert):
+            if type(wert) in (int, float):
+                return True
+            if isinstance(wert, dict):
+                return any(hat_zahl(v) for v in wert.values())
+            if isinstance(wert, list):
+                return any(hat_zahl(v) for v in wert)
+            return False
+        for name in ('preisliste', 'claude', 'uebrige', 'indiz'):
+            teil = daten[name]
+            pruefe(teil, {'lesbar': bool, 'hinweis': str}, 'realkosten.' + name)
+            if not teil['lesbar'] and (not teil['hinweis'].strip() or hat_zahl(teil)):
+                raise ValueError('realkosten.' + name + ': unlesbar braucht Hinweis ohne Zahl')
+        if not daten['preisliste']['lesbar'] and (daten['verhaeltnisse'] or daten['annahme'] is not None):
+            raise ValueError('realkosten: ohne Preisliste kein Verhaeltnis')
     if quelle == 'limits':
         zahlen = ('tatsache', 'nicht_zugeordnet', 'entfernte_konten')
         if daten['lesbar']:
@@ -306,6 +385,8 @@ def schema_pruefen(quelle, daten):
         for name, k in daten['kacheln'].items():
             pruefe(k, {'text': str, 'fehler': str, 'nicht_lieferbar': bool, 'zeilen': [dict]},
                    'langfuse.kacheln.' + name)
+            if 'detail' in k:
+                pruefe(k['detail'], DETAIL, 'langfuse.kacheln.' + name + '.detail')
             if name in ('ke_woche', 'ke_merge', 'lf3'):
                 pruefe(k, {'verlauf': dict}, 'langfuse.kacheln.' + name)
                 verlauf_pruefen(k['verlauf'], 'langfuse.kacheln.' + name + '.verlauf')
@@ -712,6 +793,20 @@ def sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_i
             pruefe(daten, {"defekte_anzahl": int, "defekte_zeilen": [int], "hinweise": [str]})
             quarantaene_diagnose = {k: daten[k] for k in ("defekte_anzahl", "defekte_zeilen", "hinweise")}
         schema_pruefen(quelle, daten)
+        if quelle == 'langfuse':
+            # W13 E6: Seitenzeilen aus den geprueften Kacheln; Import erst hier (Zyklus).
+            from cockpit_realkosten_quelle import langfuse_details
+            try:
+                langfuse_details(daten)
+                # W13 E6b: auch die neu erzeugte Projektion hat den Schema-Vertrag.
+                schema_pruefen(quelle, daten)
+            except (ValueError, TypeError, KeyError) as exc:
+                # Nur die drei Seiten sperren, nicht die zuvor geprueften Kacheln.
+                for ident in ('ke_nein', 'ke_merge', 'ke_runden'):
+                    if ident in daten.get('kacheln', {}):
+                        kachel = daten['kacheln'][ident]
+                        kachel.pop('detail', None)
+                        kachel['detail_fehler'] = str(exc)
     except subprocess.TimeoutExpired:
         fehler = ("zeitgrenze", f"V2: Quelle nach {zeitgrenze} s beendet")
         if quelle == "tickets":

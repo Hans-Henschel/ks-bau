@@ -1,7 +1,8 @@
 """W13 E4a: Orca-Claude-Tagesaggregate zum Standard-Listenpreis lesen.
 
-Abhaengigkeiten: langfuse_modelle.MODELLE (unveraendert), Rechenkern-Fenster
-und Claude-Praefix. Konsumenten: noch leer, Anschluss erst in E4c.
+Abhaengigkeiten: langfuse_modelle.MODELLE (Standard-Stufe), dann NUR_BELEGT
+(W13 E8a-5: belegte Preise ohne Register/Definition), Rechenkern-Fenster
+und Claude-Praefix. Konsumenten: cockpit_quellen (Realkosten und Kostenkacheln).
 Datenvertrag: tage = {date: {modell: {usd: float | None, tokens: Zahl}}};
 heute enthaelt nur den laufenden Ortszeit-Tag, mit Stand und Datenalter.
 Keine Projektdaten, Sitzungen, Schreiboperationen oder Netzaufrufe.
@@ -13,8 +14,9 @@ import os
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import cockpit_nichtclaude_verbrauch as nv
 from cockpit_realkosten import ORCA_CLAUDE_PRAEFIX, fenster
-from langfuse_modelle import MODELLE
+from langfuse_modelle import MODELLE, NUR_BELEGT
 
 FORMAT_VERSION = 7  # Orca-Quellenform gemessen 23.12.2026, E4a-Brief.
 MILLISEKUNDEN = 1000  # Orca scanState-Zeitstempel in Millisekunden.
@@ -62,7 +64,16 @@ def _leer():
     return {"lesbar": False, "hinweis": "Quelle nicht lesbar: Claude-Verbrauch",
             "tage": {}, "heute": {}, "fehlende_tage": [], "modelle_ohne_preis": [],
             "fremde_modelle": [], "stand": None, "scan_fehler": False,
-            "cache_dauer_angenommen": False, "pillen": []}
+            "cache_dauer_angenommen": False, "pillen": [], "letzter_voller_tag": None}
+
+
+def _modell_preise(modell):
+    """Standard-Stufe vor belegtem Altpreis; unbekannt bleibt ohne Preis."""
+    info = MODELLE.get(modell)
+    if info is not None:
+        # W13 Entscheid 5: Tagesdaten erlauben keinen Kontextaufschlag.
+        return info["stufen"][STANDARD_STUFE]["preise"]
+    return NUR_BELEGT.get(modell)
 
 
 def _projektion(roh, jetzt):
@@ -77,7 +88,9 @@ def _projektion(roh, jetzt):
     if fehler is not None and not isinstance(fehler, str):
         raise FormatFehler("Scan-Status ungueltig")
     heute = jetzt.date()
-    von, bis = fenster(heute)
+    # Ein Scan waehrend eines Tages schliesst erst dessen Vortag ab.
+    bis = min(heute, stand.date()) - EIN_TAG
+    von, _ = fenster(bis + EIN_TAG)
     gruppen = {}
     ohne_preis, fremde = set(), set()
     angenommen = False
@@ -87,7 +100,12 @@ def _projektion(roh, jetzt):
         modell = zeile.get("model")
         if not isinstance(modell, str) or not modell.strip():
             raise FormatFehler("Modell ungueltig")
-        if not modell.startswith(ORCA_CLAUDE_PRAEFIX):
+        ist_claude = modell.startswith(ORCA_CLAUDE_PRAEFIX)
+        try:
+            nv._modell(modell)  # Gemeinsame Kennungsregel, keine zweite Adress-Regel.
+        except nv.FormatFehler:
+            modell = nv.UNBEKANNT
+        if not ist_claude:
             fremde.add(modell)
             continue  # Fremde Token/Projekte sind keine benoetigten Claude-Daten.
         tag = _tag(zeile.get("day"))
@@ -98,25 +116,27 @@ def _projektion(roh, jetzt):
         if eine_stunde > schreiben:
             raise FormatFehler("Cache-Anteil ungueltig")
         gesamt = math.fsum(token)  # 1-h-Token sind ein Anteil, nicht doppelt zaehlen.
-        info = MODELLE.get(modell)
+        preise = _modell_preise(modell)
         usd = None
-        if info is not None:
+        if preise is not None:
             # Standard ist bewusst fest: Haiku-Langkontext-Aufschlag gemessen
             # 14,72 von 29.010,72 USD (E4a-Brief), aus Tagesdaten nicht erkennbar.
-            preise = info["stufen"][STANDARD_STUFE]["preise"]
             mengen = [zeile["inputTokens"], zeile["outputTokens"], zeile["cacheReadTokens"],
                       schreiben - eine_stunde, eine_stunde]
             usd = math.fsum(menge / TOKEN_JE_MIO * preise[feld]
                             for menge, feld in zip(mengen, PREIS_FELDER))
             _zahl(usd)
-            angenommen |= fehlt_dauer
-        elif von <= tag <= heute and gesamt > NULL:
+            angenommen |= fehlt_dauer and schreiben > NULL and (von <= tag <= bis or tag == heute)
+        elif von <= tag <= bis and gesamt > NULL:
             ohne_preis.add(modell)
+        if gesamt == NULL:
+            usd = 0.0
         werte = gruppen.setdefault(tag, {}).setdefault(modell, {"usd": [], "tokens": []})
         if usd is not None:
             werte["usd"].append(usd)
         werte["tokens"].append(gesamt)
-    tage = {tag: {modell: {"usd": math.fsum(w["usd"]) if w["usd"] else None,
+    tage = {tag: {modell: {"usd": (None if _modell_preise(modell) is None and math.fsum(w["tokens"]) > NULL
+                                   else math.fsum(w["usd"])),
                            "tokens": math.fsum(w["tokens"])}
                   for modell, w in sorted(modelle.items())}
             for tag, modelle in sorted(gruppen.items())}
@@ -137,7 +157,11 @@ def _projektion(roh, jetzt):
             "heute": {"tag": heute, "modelle": tage.get(heute, {}), "stand": stand.isoformat(),
                       "datenalter_sekunden": (jetzt.astimezone(timezone.utc)
                                               - stand.astimezone(timezone.utc)).total_seconds(),
-                      "text": "heute bisher"},
+                      "text": ("heute bisher" if stand.date() >= heute
+                               else "heute noch nicht gezählt"),
+                      "modelle_ohne_preis": sorted(m for m, w in tage.get(heute, {}).items()
+                                                  if w["usd"] is None and w["tokens"] > NULL)},
+            "letzter_voller_tag": bis,
             "fehlende_tage": fehlend, "modelle_ohne_preis": sorted(ohne_preis),
             "fremde_modelle": sorted(fremde), "stand": stand.isoformat(),
             "scan_fehler": bool(fehler), "cache_dauer_angenommen": angenommen, "pillen": pillen}

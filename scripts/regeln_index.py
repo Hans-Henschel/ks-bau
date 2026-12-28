@@ -370,14 +370,14 @@ def _regel_pfade(wurzel=None):
     Das ist die EINE Suche (W-RK-5 E1): `_sammeln`, `check`, `_lese_regel_koepfe`, `lookup_pruefen`,
     `_ziel_status` und `brief_memory_ziel_status` gehen alle durch sie, kein zweiter Such-Weg.
     Nicht gesucht wird in `_archive`- und `_wegweiser`-Ordnern (auf jeder Ebene) und das Verzeichnis
-    `MEMORY.md` direkt in der Wurzel.
+    `MEMORY.md` direkt in der Wurzel. Lokale Sicherungskopien `*.prev.md` zaehlen nicht.
     """
     wurzel = Path(wurzel) if wurzel else REGELN
     pfade = []
     for ordner, unterordner, dateien in os.walk(str(wurzel)):
         unterordner[:] = sorted(d for d in unterordner if d not in _NICHT_DURCHSUCHT)
         for name in dateien:
-            if not name.endswith(".md"):
+            if not name.endswith(".md") or name.endswith(".prev.md"):
                 continue
             pfad = Path(ordner) / name
             if pfad.parent == wurzel and name == VERZEICHNIS_NAME:

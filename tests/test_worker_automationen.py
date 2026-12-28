@@ -144,6 +144,25 @@ def test_kein_bot_name_im_skript():
     assert "ks-" not in (REPO / "scripts" / "worker_automationen.py").read_text(encoding="utf-8")
 
 
+def test_zeigen_neuerungen_bericht_ausserhalb_zeitplan(plan):
+    """Verify RED faengt vorab: der geregelte Wochen-Wecker am Spaeher gilt als ABWEICHUNG (Exit 1)."""
+    bots = (("ks-spaeher", "s-1"), (BOT, "bot-1"))
+    bericht = {"name": "KS-Neuerungen-Bericht", "bot": {"botId": "s-1"}}
+    rc, text = lauf(wau.zeigen, plan, "ks-spaeher", orca=Orca(wecker=[bericht], bots=bots), routing=routing)
+    assert rc == 0 and "ABWEICHUNG ·" not in text
+    assert "KS-Neuerungen-Bericht · Info · außerhalb des Zeitplans laut Regel (#5434)" in text
+    rc, text = lauf(wau.zeigen, plan, "ks-spaeher", orca=Orca(wecker=[bericht, dict(bericht)], bots=bots),
+                    routing=routing)
+    assert rc == 1 and "KS-Neuerungen-Bericht · ABWEICHUNG · 2 Wecker mit dem Namen KS-Neuerungen-Bericht" in text
+    am_waechter = {"name": "KS-Neuerungen-Bericht", "bot": {"botId": "bot-1"}}
+    rc, text = lauf(wau.zeigen, plan, BOT, orca=Orca(wecker=[am_waechter], bots=bots), routing=routing)
+    assert rc == 1 and "ABWEICHUNG · Wecker 'KS-Neuerungen-Bericht' am Bot %s" % BOT in text
+    briefing = {"name": "KS-Morgen-Briefing", "bot": {"botId": "s-1"}}
+    rc, text = lauf(wau.zeigen, plan, "ks-spaeher", orca=Orca(wecker=[briefing, bericht], bots=bots),
+                    routing=routing)
+    assert rc == 0 and "KS-Morgen-Briefing · Info · außerhalb des Zeitplans laut Regel (#5206)" in text
+
+
 def test_karte_unlesbar_ist_laut():
     def kaputt():
         raise RuntimeError("weg")

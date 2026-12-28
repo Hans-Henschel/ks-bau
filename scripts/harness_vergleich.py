@@ -9,6 +9,7 @@ not its retry loop or prompt wrapper/line-ending conversion.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import io
 import json
@@ -22,6 +23,7 @@ import uuid
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime
 from pathlib import Path
+from time import monotonic
 
 if __name__ == '__main__':
     # Direct entry needs the repository package before importing score helpers.
@@ -47,6 +49,8 @@ from scripts.langfuse_bewertung import (
 # Value 1e-9 relative, source: E2 PREIS_TOLERANZ in langfuse_modelle.
 # Only floating-point rounding is accepted; larger metrics lag leaves costs missing.
 from scripts.langfuse_modelle import PREIS_TOLERANZ as MESSKOSTEN_REL_TOLERANZ
+from scripts.link_fuer_hans import SPERR_MUSTER
+from scripts.otel_collector import pruefe_dienst
 from scripts.start_hilfe import verborgen_kwargs
 
 # Source: E7g cr-1 mandates 12 decimal places. Absolute tolerance is one unit
@@ -158,8 +162,20 @@ def _mess_token_erwartung(slot):
     if slot.get('status') != 'abgeschlossen':
         return None, (f"Messung von Hand noetig: Laufstatus {slot.get('status')}; "
                       'abgeschlossener Lauf-Verbrauch nicht belegt')
+    dienst = slot.get('sammeldienst')
+    if dienst is not None and dienst.get('verwertbar') is not True:
+        return None, dienst.get('grund', 'nicht verwertbar: Nachpruefung nicht ermittelbar')
     verbrauch = (slot.get('ergebnis') or {}).get('verbrauch') or {}
     harness = slot.get('harness')
+    if harness == 'pi' and (verbrauch.get('cache_fehlt', 0) != 0
+                            or verbrauch.get('pflicht_fehlt', 0) != 0):
+        return None, 'Lauf oder Token-Verbrauch unvollstaendig'
+    if harness == 'opencode' and verbrauch.get('nachrichten_ohne_tokens', 0):
+        return None, 'opencode-Nachrichten ohne tokens'
+    for feld, grund in (('cache_lesen', 'Cache-Lesewert fehlt'),
+                        ('cache_schreiben', 'Cache-Schreibwert fehlt')):
+        if type(verbrauch.get(feld)) is not int or verbrauch[feld] < 0:
+            return None, grund
     if harness == 'pi':
         if verbrauch.get('token_vollstaendig') is not True:
             return None, 'Lauf oder Token-Verbrauch unvollstaendig'
@@ -184,6 +200,25 @@ def _mess_token_erwartung(slot):
             'input': verbrauch['gesamt'] - ausgabe}, None
 
 
+def _cachekosten_grund(slot, generationen):
+    """Both consumers must prove both cache types against the run journal."""
+    verbrauch = (slot.get('ergebnis') or {}).get('verbrauch') or {}
+    if slot.get('harness') == 'opencode' and verbrauch.get('nachrichten_ohne_tokens', 0):
+        return 'opencode-Nachrichten ohne tokens'
+    if slot.get('harness') == 'pi' and (verbrauch.get('cache_fehlt', 0) != 0
+                                       or verbrauch.get('pflicht_fehlt', 0) != 0):
+        return 'Lauf oder Token-Verbrauch unvollstaendig'
+    for feld, art, grund in (('cache_lesen', 'input_cached_tokens', 'Cache-Lesewert fehlt'),
+                              ('cache_schreiben', 'input_cache_creation', 'Cache-Schreibwert fehlt')):
+        erwartet = verbrauch.get(feld)
+        if type(erwartet) is not int or erwartet < 0:
+            return grund
+        werte = [(g.get('usageDetails') or {}).get(art, 0) for g in generationen]
+        if not all(type(v) is int and v >= 0 for v in werte) or sum(werte) != erwartet:
+            return 'Cache-Aufschluesselung fehlt oder weicht ab'
+    return None
+
+
 def _messkosten_grund(slot, generationen):
     """Validate complete usage and prices; no local token-to-price calculation."""
     erwartet, grund = _mess_token_erwartung(slot)
@@ -191,6 +226,9 @@ def _messkosten_grund(slot, generationen):
         return grund
     if not generationen:
         return 'Generationen fehlen'
+    grund = _cachekosten_grund(slot, generationen)
+    if grund:
+        return grund
     summen = dict.fromkeys(('input', 'output', 'total'), 0)
     for g in generationen:
         usage = g.get('usageDetails') or {}
@@ -262,7 +300,11 @@ def messen(journal, ausgabe, *, huellen_leser=None, kosten_leser=None,
                 continue
             if (slot.get('status') == 'abgeschlossen' and not slot.get('messkonflikt')
                     and slot.get('huelle_id') and slot.get('trace_id')
-                    and _geld(slot.get('kosten_usd'))):
+                    and _geld(slot.get('kosten_usd'))
+                    and _mess_token_erwartung(slot)[1] is None
+                    # Persisted prices with cache require re-reading the breakdown;
+                    # only proven unused cache can reuse a previous measured value.
+                    and _cachekosten_grund(slot, []) is None):
                 result[kennung] = [{k: slot[k] for k in ('huelle_id', 'trace_id', 'kosten_usd')}]
                 continue
             # Source: existing backend page size; full pool, never latest-only.
@@ -641,8 +683,14 @@ def _adapter(cli, modell, prompt, *, slot, timeout_s, effort, workspace_root,
         argv[argv.index(flag) + 1] = value
     argv += ['--pruefung-id', slot['pruefung_id'], '--pruef-art', slot['rolle'],
              '--pruef-versuch', str(slot['versuch']), '--pruef-platz', slot['harness']]
+    env = os.environ.copy()
+    # E7h: adapter ensure may observe, but cannot start its own collector.
+    absent = Path(slot['roh_datei']).parent / ('kein-sammeldienst-' + uuid.uuid4().hex) / 'otelcol.exe'
+    if absent.exists():
+        raise ValueError('Sammeldienst-Sperrpfad existiert unerwartet')
+    env['KS_OTELCOL_EXE'] = str(absent)
     cp = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, check=False,
-                        **verborgen_kwargs())
+                        env=env, **verborgen_kwargs())
     # Preserve bytes before parsing, also on nonzero exit or malformed output.
     Path(slot['roh_stdout']).write_bytes(cp.stdout)
     Path(slot['roh_stderr']).write_bytes(cp.stderr)
@@ -667,6 +715,9 @@ def _anreichern(slot, leser):
     None/missing is not zero. Identity ambiguity blocks even if costs are known.
     """
     # Source: Hans 2026-12-22, comment 7930637355, including old journals.
+    if (slot.get('sammeldienst') is not None
+            and slot['sammeldienst'].get('verwertbar') is not True):
+        slot['kosten_usd'] = None
     previous = slot.get('messkonflikt')
     if previous:
         alt, neu = previous['bisher'], previous['neu']
@@ -699,8 +750,261 @@ def _anreichern(slot, leser):
     slot['messung'] = rows
     for k in ('huelle_id', 'trace_id'):
         slot[k] = row[k]
-    if _geld(row.get('kosten_usd')) and not slot.get('kostenkonflikt'):
+    dienst = slot.get('sammeldienst')
+    if dienst is not None and dienst.get('verwertbar') is not True:
+        slot['kosten_usd'] = None
+    elif _geld(row.get('kosten_usd')) and not slot.get('kostenkonflikt'):
         slot['kosten_usd'] = row['kosten_usd']
+
+
+# Source: ks_bau_lauf_messung.py:129-131; link_fuer_hans.SPERR_MUSTER and
+# secret._is_secret supply the other two name policies. Dot-prefix is NOT a rule.
+EXPORT_ZUSATZ_SPERR_MUSTER = ('credentials*', '.credentials*')
+EXPORT_SECRET_ORDNER = frozenset(('.ssh', '.aws', '.azure'))
+# Wert: zehn Quelltext-Endungen; Quelle: Router 2026-12-24, cr-532fa918614f-11.
+# Konsequenz: Wortfilter gelten nicht fuer diese Dateinamen; Secrets im Code
+# werden nicht erkannt. Schluesselnamen und Ordner bleiben gesperrt.
+EXPORT_QUELLTEXT_ENDUNGEN = frozenset((
+    '.py', '.pyi', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.ps1', '.psm1', '.sh'))
+EXPORT_WORT_MUSTER = frozenset(('*credential*', '*password*', 'secret.*', 'secrets.*'))
+
+
+def _sperrname(name):
+    from scripts.hooks.checks.secret import _is_secret
+    teile = name.replace('\\', '/').lower().split('/')
+    return (any(p in EXPORT_SECRET_ORDNER for p in teile)
+            or any(_is_secret(p, cwd='D:/') or any(fnmatch.fnmatchcase(p, m)
+                   for m in (*SPERR_MUSTER, *EXPORT_ZUSATZ_SPERR_MUSTER)
+                   if not (i == len(teile) - 1 and Path(p).suffix in EXPORT_QUELLTEXT_ENDUNGEN
+                           and m in EXPORT_WORT_MUSTER)) for i, p in enumerate(teile))
+            or _is_secret(name, cwd='D:/'))
+
+
+def _stand_pfad(name):
+    teile = Path(name).parts
+    if not teile:
+        return '.'
+    config = (any(p.lower() in ('agents.md', 'claude.md') for p in teile)
+              or any(p.lower() in ('.opencode', '.pi', '.claude', '.agents', '.codex') for p in teile)
+              or teile[-1].lower() in ('.mcp.json', 'opencode.json', 'opencode.jsonc'))
+    return ('stand_konfig/' if config else '') + Path(name).as_posix()
+
+
+class _StandCache:
+    """One owned export at a time; even extraction interruption removes its tar."""
+    def __init__(self, basis):
+        self.basis = basis
+        self.ordner = self.commit = self.stand = self.meta = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.raeumen()
+
+    def raeumen(self):
+        if self.ordner is not None:
+            from scripts.bench.pruefreihe2.pruefgut_bau import entferne_baum
+            entferne_baum(self.ordner)
+            self.ordner = self.commit = self.stand = self.meta = None
+
+    def hole(self, quelle):
+        from scripts.bench.pruefreihe2 import pruefgut_bau as pg
+        commit = quelle.get('commit')
+        if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-fA-F]{7,40}', commit):
+            raise ValueError('Eingabe-Commit fehlt oder ist ungueltig')
+        if commit == self.commit:
+            return self.stand, self.meta
+        self.raeumen()
+        cwd = Path(__file__).resolve().parents[1]
+        cp = subprocess.run(['git', 'ls-tree', '-rz', commit], cwd=cwd,
+                            capture_output=True, check=False, stdin=subprocess.DEVNULL, **verborgen_kwargs())
+        if cp.returncode or not cp.stdout:
+            raise ValueError('Eingabe-Commit oder Dateibaum nicht lesbar: ' + commit)
+        names = []
+        for raw in cp.stdout.rstrip(b'\x00').split(b'\x00'):
+            meta, name = raw.split(b'\t', 1)
+            mode, typ, _ = meta.split()
+            name = name.decode('utf-8')
+            if typ != b'blob' or mode not in (b'100644', b'100755'):
+                raise ValueError('Unzulaessiger Dateityp im Eingabe-Commit: ' + name)
+            names.append(name)
+        excluded = [n for n in names if _sperrname(n)]
+        cp = subprocess.run(['git', 'rev-parse', commit + '^{tree}'], cwd=cwd,
+                            capture_output=True, check=False, stdin=subprocess.DEVNULL, **verborgen_kwargs())
+        if cp.returncode:
+            raise ValueError('Baum-ID fehlt: ' + commit)
+        basis = Path(self.basis or tempfile.gettempdir()).resolve()
+        if any((p / '.git').exists() for p in (basis, *basis.parents)):
+            raise ValueError('Arbeitsbasis muss ausserhalb jedes Git-Baums liegen')
+        self.ordner = Path(tempfile.mkdtemp(prefix='ks_e7_stand_', dir=basis))
+        try:
+            stand = pg.exportiere_stand(commit, self.ordner / 'stand', ausschluss=excluded)
+            files = [p for p in stand.rglob('*') if p.is_file()]
+            if len(files) != len(names) - len(excluded):
+                raise ValueError('Export-Dateizahl weicht vom Baum ab')
+            for path in files:
+                rel = path.relative_to(stand).as_posix()
+                if _sperrname(rel):
+                    raise ValueError('Export enthaelt gesperrten Namen: ' + rel)
+                ziel = stand / _stand_pfad(rel)
+                if ziel != path:
+                    if ziel.exists():
+                        raise ValueError('Kollision in stand_konfig: ' + rel)
+                    ziel.parent.mkdir(parents=True, exist_ok=True)
+                    path.rename(ziel)
+            # Empty old configuration directories must not be discovery roots.
+            for path in sorted(stand.rglob('*'), key=lambda p: len(p.parts), reverse=True):
+                if path.is_dir() and not any(path.iterdir()):
+                    path.rmdir()
+            self.commit, self.stand = commit, stand
+            self.meta = {'stand_commit': commit, 'stand_baum': cp.stdout.decode().strip(),
+                         'stand_dateien': len(files), 'export_ausgeschlossen': excluded}
+            return stand, self.meta
+        except BaseException:
+            self.raeumen()
+            raise
+
+
+_REPO_ABSOLUT = re.compile(
+    r'(?:(?:file|[a-z]):///)?[dg]:[\\/]+(?:[0-9]{2}_[^\\/\s\"\'<>|`:]+[\\/]+){2}'
+    r'Bau_System(?:\.worktrees[\\/]+[0-9]+)?(?![\w-]|\.[\w-])'
+    r'(?P<rest>(?:[\\/]+[^\s\"\'<>|`]+|\.+)?)', re.IGNORECASE)
+# Recognize historical input only; never read or create its old location.
+_PAPIER_ALT = re.compile(r'^(?:plan[/])?_runtime/papier_[^/]+/([^/]+)', re.IGNORECASE)
+_FREMDPFAD = re.compile(r'(?<![A-Za-z])[A-Za-z]:[\\/]|~[\\/]')
+
+
+def _lauf_papiere(item, prompt, stand, *, stand_pfade=None):
+    """Map the complete sent text AND paper bytes using one existing-target map."""
+    papiere = {}
+    for i, paper in enumerate(item['input']['papier']):
+        name = paper['name']
+        if (not name or Path(name).name != name or '\\' in name or _sperrname(name)):
+            raise ValueError('Unzulaessiger Papiername: ' + name)
+        data = paper['text'].encode('utf-8')
+        if _sha(data) != paper['sha256']:
+            raise ValueError('Hashabweichung: Papier')
+        papiere[f'_runtime/papier/{i}_{name}'] = data
+    pfade = (stand_pfade if stand_pfade is not None else
+             (p.relative_to(stand).as_posix() for p in Path(stand).rglob('*')))
+    vorhanden = {p.lower(): p for p in pfade}
+    vorhanden.update({p.lower(): p for p in papiere})
+
+    def ersetzen(match):
+        raw = re.sub(r'[\\/]+', '/', match['rest'])
+        platzhalter = re.search(r'/(\*+)$', raw)
+        if platzhalter:
+            # A `*` directly after `/` is a path placeholder, not Markdown.
+            suffix = raw[platzhalter.start():]
+            rest = raw[:platzhalter.start()].lstrip('/')
+            rel = rest.rstrip('),;:]}.*`')
+            suffix = rest[len(rel):] + suffix
+        else:
+            rest = raw.lstrip('/')
+            # Terminal sentence punctuation is not part of a filename.
+            rel = rest.rstrip('),;:]}.*`')
+            suffix = rest[len(rel):]
+        anhang = re.search(r'(?::\d+(?::\d+)?|#L\d+)$', rel)
+        if anhang:
+            suffix = rel[anhang.start():] + suffix
+            rel = rel[:anhang.start()]
+        if rel and not Path(rel).parts:
+            rel = ''
+        oldpaper = _PAPIER_ALT.match(rel)
+        if oldpaper:
+            rel = '_runtime/papier/' + oldpaper[1]
+            if rel.lower() not in vorhanden:
+                raise ValueError('Papier-Alt-Pfad ohne passendes Blob: ' + match[0])
+        else:
+            rel = _stand_pfad(rel) if rel else ''
+        ziel = vorhanden.get(rel.lower()) if rel else ('./' if suffix.startswith('.') else '.')
+        return ziel + suffix if ziel is not None else match[0]
+
+    def abbilden(data):
+        return _REPO_ABSOLUT.sub(ersetzen, data.decode('utf-8')).encode('utf-8')
+
+    mapped = abbilden(prompt)
+    files = {p: abbilden(b) for p, b in papiere.items()}
+    return mapped, files, {'prompt_lauf_sha256': _sha(mapped),
+                           'papier_lauf_sha256': {p: _sha(b) for p, b in files.items()},
+                           'fremdpfade_im_prompt': len(_FREMDPFAD.findall(mapped.decode('utf-8')))}
+
+
+def _dienst_pruefen(pruefer):
+    """Endpoint and tracing proof belongs to E7, lifecycle stays outside it."""
+    from urllib.parse import urlsplit
+    try:
+        result = dict(pruefer())
+        if result.get('zustand') != 'passt':
+            return result
+        # Source: cli_adapter.TRACE_AN_WERTE; other values disable tracing there.
+        if os.environ.get('KS_SPUREN_AN', '').strip().lower() not in ('1', 'true', 'yes', 'on'):
+            return dict(result, zustand='nicht_ermittelbar', grund='KS_SPUREN_AN ist aus')
+
+        def adresse(text):
+            p = urlsplit(text)
+            host = p.hostname
+            if host in ('localhost', '127.0.0.1', '::1'):
+                host = 'localhost'
+            return p.scheme, host, p.port or (443 if p.scheme == 'https' else 80), p.path.rstrip('/')
+
+        basis = result['adresse'].rstrip('/')
+        for key in ('OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT'):
+            if os.environ.get(key):
+                wert = os.environ[key].rstrip('/')
+                if adresse(wert) != adresse(basis + '/v1/traces'):
+                    return dict(result, zustand='fremd', grund=key + ' weicht ab')
+        if type(result.get('pid')) is not int or not result.get('konfiguration'):
+            return dict(result, zustand='nicht_ermittelbar', grund='Prozessbeleg fehlt')
+        return result
+    except Exception as exc:  # noqa: BLE001 -- OS proof failures must block, never start.
+        return {'zustand': 'nicht_ermittelbar', 'adresse': None, 'pid': None,
+                'konfiguration': None, 'erwartete_konfiguration': None, 'grund': str(exc)}
+
+
+DIENST_OFFEN_GRUND = 'nicht verwertbar: Nachpruefung nicht ermittelbar'
+DIENST_WECHSEL_GRUND = 'nicht verwertbar: Sammeldienst gewechselt'
+DIENST_SPAET_GRUND = 'nicht verwertbar: Wechsel während des Laufs nicht ausschliessbar'
+
+
+def _dienst_datei(slot):
+    return Path(slot['abschluss_datei']).with_name(slot['schluessel'] + '.dienst.json')
+
+
+def _dienst_nachpruefen(slot, pruefer, *, wiederaufnahme=False):
+    """Persist the independent verdict before the journal, including interruption."""
+    dienst = slot['sammeldienst']
+    vorher = dienst['vorher']
+    dienst.update(nachher=None, verwertbar=False, grund=DIENST_OFFEN_GRUND)
+    start = monotonic()
+    try:
+        nachher = _dienst_pruefen(pruefer)
+    except BaseException:
+        _sichern(_dienst_datei(slot), dienst)
+        raise
+    nachher['dauer_s'] = monotonic() - start
+    dienst['nachher'] = nachher
+    # Only a positive identity mismatch proves a change. Missing proof stays open.
+    gewechselt = (nachher.get('zustand') != 'nicht_erreichbar'
+                  and (nachher.get('zustand') == 'fremd'
+                       or any(nachher.get(k) is not None and nachher[k] != vorher[k]
+                              for k in ('pid', 'konfiguration'))))
+    dienst['verwertbar'] = (not gewechselt and nachher.get('zustand') == 'passt'
+                           and all(nachher.get(k) == vorher[k] for k in ('pid', 'konfiguration')))
+    if dienst['verwertbar']:
+        dienst.pop('grund', None)
+    elif gewechselt:
+        dienst['grund'] = DIENST_SPAET_GRUND if wiederaufnahme else DIENST_WECHSEL_GRUND
+    _sichern(_dienst_datei(slot), dienst)
+
+
+class _RegelDateien(dict):
+    """Frozen rule bytes with name-only exclusions, cached together per commit."""
+
+    def __init__(self):
+        super().__init__()
+        self.ausgeschlossen = []
 
 
 def _eingefrorene_regeln(eingabestand):
@@ -715,22 +1019,25 @@ def _eingefrorene_regeln(eingabestand):
     if cp.returncode or not cp.stdout:
         raise ValueError('Eingabe-Commit oder regeln/ darin fehlt: ' + commit)
     entries = []
+    files = _RegelDateien()
     for raw in cp.stdout.rstrip(b'\x00').split(b'\x00'):
         meta, name = raw.split(b'\t', 1)
         mode, typ, oid = meta.split()
         path = Path(name.decode('utf-8'))
         if (typ != b'blob' or mode not in (b'100644', b'100755')
                 or path.is_absolute() or '..' in path.parts or path.parts[0] != 'regeln'
-                or path.suffix == '.key' or path.name == '.env'):
+                ):
             raise ValueError('Unzulaessige Regel-Datei im Eingabe-Commit')
-        entries.append((path.as_posix(), oid))
+        if _sperrname(path.as_posix()):
+            files.ausgeschlossen.append(path.as_posix())
+        else:
+            entries.append((path.as_posix(), oid))
     # Git blobs, not archive: export-ignore and export-subst must not change bytes.
     cp = subprocess.run(['git', 'cat-file', '--batch'], cwd=cwd, capture_output=True, check=False,
                         input=b''.join(oid + b'\n' for _, oid in entries), **verborgen_kwargs())
     if cp.returncode:
         raise ValueError('Regel-Blobs im Eingabe-Commit nicht lesbar')
     stream = io.BytesIO(cp.stdout)
-    files = {}
     for name, oid in entries:
         header = stream.readline().split()
         if len(header) != 3 or header[:2] != [oid, b'blob']:
@@ -769,12 +1076,17 @@ def _pr2_versuch(fall, prompt, slot, root, *, modell, effort, adapter, sitzung_l
         _sichern(Path(slot['roh_datei']), {'antwort': answer, 'huelle': envelope})
         return answer, envelope
 
+    def sitzung(cli, ws, huelle=None):
+        if cli == 'opencode':
+            return pr2_sitzung_lesen(cli, ws, export_basis=root / slot['schluessel'])
+        return pr2_sitzung_lesen(cli, ws, huelle=huelle)
+
     laeufer = Pr2Laeufer(
         cli=slot['harness'], modell=modell, effort=effort, pg=pr2_pruefgut_modul(),
         ziel=root / 'pr2.jsonl', antworten_log=root / 'antworten.jsonl',
         fehler_log=root / 'fehler.jsonl', ausfaelle=root / 'ausfaelle.md',
         rollen_bytes=rollen_bytes, rollen_sha=_sha(rollen_bytes), rufe_fn=rufen,
-        sitzung_fn=sitzung_leser or pr2_sitzung_lesen, lauf_basis=arbeitsbasis)
+        sitzung_fn=sitzung_leser or sitzung, lauf_basis=arbeitsbasis, e7_eigene_pfade=True)
     laeufer.texte[fall['fall']] = prompt.decode('utf-8')
     laeufer.prompts[fall['fall']] = prompt.decode('utf-8')
     satz, antwort, fehler, aussen = laeufer._ein_versuch(fall, 1, slot['versuch'])
@@ -789,7 +1101,7 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
          harness_paar=('pi', 'opencode'), modell, effort, versionen,
          steuercommit, versuch=1, adapter=None, sitzung_leser=None,
          messung_leser=None, prozess_leser=None, arbeitsbasis=None, rollen=None,
-         freigaben=None, faelle_je_rolle=None):
+         freigaben=None, faelle_je_rolle=None, dienst_pruefer=None):
     """Serial E7 reservation/resume; injected readers never start a model.
 
     Journal directory defaults at the CLI to _runtime/3583/e7/.
@@ -844,7 +1156,7 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
     target = Path(journal).resolve()
     target.mkdir(parents=True, exist_ok=True)
     # Zero is a nonblocking OS-lock acquisition, NOT a running-model deadline.
-    with FileLock(str(target / 'journal.lock'), timeout=0):
+    with FileLock(str(target / 'journal.lock'), timeout=0), _StandCache(arbeitsbasis) as stand_cache:
         jp = target / 'journal.json'
         kopf = {'manifest_sha256': mh, 'harness_paar': list(harness_paar),
                 'modell': modell, 'effort': effort, 'versionen': versionen, 'rollen': selected,
@@ -853,6 +1165,7 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
                 'arbeitsbasis': str(Path(arbeitsbasis).resolve()) if arbeitsbasis else None}
         if faelle_je_rolle is not None:
             kopf['faelle_je_rolle'] = dict(faelle_je_rolle)
+            kopf['auswahl'] = 'referenz-wechselnd-1'
         state = json.loads(jp.read_bytes()) if jp.exists() else {'kopf': kopf, 'slots': []}
         if state['kopf'] != kopf:
             raise ValueError('Journal gehoert zu anderen Bedingungen')
@@ -868,6 +1181,14 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
                     slot['status'] = 'abgeschlossen'
                 else:
                     slot['status'] = 'unbekannt'
+            if slot['status'] == 'abgeschlossen' and slot.get('sammeldienst') is not None:
+                proof = _dienst_datei(slot)
+                if proof.exists():
+                    slot['sammeldienst'] = json.loads(proof.read_bytes())
+                else:
+                    slot['sammeldienst'].update(nachher=None, verwertbar=False, grund=DIENST_OFFEN_GRUND)
+                if slot['sammeldienst'].get('grund') == DIENST_OFFEN_GRUND:
+                    _dienst_nachpruefen(slot, dienst_pruefer or pruefe_dienst, wiederaufnahme=True)
             _anreichern(slot, messung_leser)
         for key, reason in (freigaben or {}).items():
             matches = [s for s in state['slots'] if s['schluessel'] == key]
@@ -886,6 +1207,11 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
                     f['neuer_versuch'] == versuch for f in s.get('freigaben', []))
                     for s in state['slots']):
                 return 'Unbekannter Startstatus'
+            for slot in state['slots']:
+                dienst = slot.get('sammeldienst')
+                if (slot['status'] == 'abgeschlossen' and dienst
+                        and dienst.get('grund') == DIENST_OFFEN_GRUND):
+                    return dienst['grund'].removeprefix('nicht verwertbar: ')
             if any(s.get('messkonflikt') for s in state['slots']):
                 return 'Widerspruechliche Messung; Ursachen klaeren'
             if any(s['status'] == 'abgeschlossen' and (
@@ -902,13 +1228,24 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
 
         by_id = {f['fall']: f for f in manifest['faelle']}
         regel_cache = {}
-        for role in selected:
+        for rollen_index, role in enumerate(selected):
             status = manifest['rollen'][role]
             order = status['reihenfolge']
             if faelle_je_rolle is not None:
+                listen = [[fid for fid in order if by_id[fid]['referenz'] == ref]
+                          for ref in ('NO-GO', 'GO')]
+                order = []
+                for i in range(max(map(len, listen))):
+                    order.extend(ids[i] for ids in listen if i < len(ids))
                 order = order[:faelle_je_rolle[role]]
+                state.setdefault('auswahl', {})[role] = [
+                    {'fall': fid, 'referenz': by_id[fid]['referenz']} for fid in order]
+                if len(order) == 1:
+                    print(role + ': Warnung: N=1 kann nur eine Referenz tragen', file=sys.stderr)
+                _sichern(jp, state)
             for i, fid in enumerate(order):
-                paar = harness_paar if i % 2 == 0 else harness_paar[::-1]
+                wechsel = (rollen_index + i + i // 2) if faelle_je_rolle is not None else i
+                paar = harness_paar if wechsel % 2 == 0 else harness_paar[::-1]
                 for harness in paar:
                     key = _sha(_json_bytes([mh, fid, harness, versuch]))
                     if any(s['schluessel'] == key for s in state['slots']):
@@ -923,19 +1260,41 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
                         if commit not in regel_cache:
                             regel_cache[commit] = _eingefrorene_regeln(quelle)
                         regeln = regel_cache[commit]
-                    except ValueError as exc:
+                        stand, stand_meta = stand_cache.hole(quelle)
+                        original_prompt = prompt_pruefen(root, by_id[fid])
+                        item = json.loads((root / by_id[fid]['item_datei']).read_bytes())
+                        prompt, papiere, papier_meta = _lauf_papiere(item, original_prompt, stand)
+                        ausgeschlossen = sorted(set(stand_meta.get('export_ausgeschlossen', []))
+                            | set(regeln.ausgeschlossen if isinstance(regeln, _RegelDateien) else []))
+                        if ausgeschlossen:
+                            hinweis = ('Hinweis des Mess-Laufs: Diese Dateien des damaligen Stands fehlen absichtlich: '
+                                       + ', '.join(ausgeschlossen) + '\n')
+                            prompt = hinweis.encode('utf-8') + prompt
+                            papier_meta['prompt_lauf_sha256'] = _sha(prompt)
+                        if any(s.get('prompt_lauf_sha256') != papier_meta['prompt_lauf_sha256']
+                               for s in state['slots'] if s['fall'] == fid and s['versuch'] == versuch):
+                            raise ValueError('Gesendeter Prompt im Paar nicht bytegleich')
+                    except Exception as exc:  # noqa: BLE001 -- any export failure prevents reservation.
                         state['stoppgrund'] = str(exc)
                         state['fall_blockiert'] = fid
                         _sichern(jp, state)
                         return state
-                    prompt = prompt_pruefen(root, by_id[fid])
                     # Consume the REAL loader, including head/block validation.
                     pgroot = root / ('pr2-' + role)
                     if not pgroot.exists():
                         pruefgut_exportieren(manifest, root, role)
                     pg = pr2_lade_pruefgut(1, belege=pgroot)
                     fall = dict(next(f for f in pg['faelle'] if f['fall'] == fid),
-                                zusatzdateien=regeln)
+                                zusatzdateien={**{_stand_pfad(p): b for p, b in regeln.items()},
+                                               **papiere}, eingabestand_ordner=stand)
+                    pruefstart = monotonic()
+                    vorher = _dienst_pruefen(dienst_pruefer or pruefe_dienst)
+                    vorher['dauer_s'] = monotonic() - pruefstart
+                    if vorher['zustand'] != 'passt':
+                        state['stoppgrund'] = ('Sammeldienst gesperrt: ' + json.dumps(vorher, ensure_ascii=False)
+                                              + '; python scripts/otel_collector.py status')
+                        _sichern(jp, state)
+                        return state
                     ident = 'e7-' + uuid.uuid4().hex
                     slot = {'schluessel': key, 'manifest_sha256': mh, 'fall': fid,
                             'harness': harness, 'versuch': versuch, 'rolle': role,
@@ -944,7 +1303,13 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
                             'audit': 'pruefer-audit', 'kontra': 'kontra'}[role],
                             'status': 'reserviert', 'reserviert_usd': reservierung_usd,
                             'budget_usd': budget_usd,
+                            **stand_meta, **papier_meta,
+                            'sammeldienst': {'vorher': vorher, 'nachher': None, 'verwertbar': False,
+                                             'grund': DIENST_OFFEN_GRUND},
                             'regeln_commit': commit,
+                            # Plain dicts remain valid for injected rule fixtures.
+                            'regeln_ausgeschlossen': (list(regeln.ausgeschlossen)
+                                if isinstance(regeln, _RegelDateien) else []),
                             'regeln_sha256': {p: _sha(b) for p, b in regeln.items()},
                             'kosten_usd': None, 'huelle_id': None, 'trace_id': None,
                             'roh_datei': str(target / (key + '.roh.json')),
@@ -961,13 +1326,18 @@ def lauf(manifest_datei, journal, *, budget_usd=None, reservierung_usd=None,
                                              sitzung_leser=sitzung_leser, arbeitsbasis=arbeitsbasis)
                         _sichern(Path(slot['abschluss_datei']), result)
                         slot['ergebnis'], slot['status'] = result, 'abgeschlossen'
-                        _sichern(jp, state)  # result survives reader/network failure
+                        _dienst_nachpruefen(slot, dienst_pruefer or pruefe_dienst)
+                        _sichern(jp, state)  # result and service verdict survive reader failure
                         _anreichern(slot, messung_leser)
                     except BaseException:
                         if slot['status'] != 'abgeschlossen':
                             slot['status'] = 'unbekannt'
                         _sichern(jp, state)
                         raise
+                    if not slot['sammeldienst']['verwertbar']:
+                        state['stoppgrund'] = slot['sammeldienst']['grund'].removeprefix('nicht verwertbar: ')
+                        _sichern(jp, state)
+                        return state
                     _sichern(jp, state)
         state['stoppgrund'] = blockgrund(vor_start=False)
         _sichern(jp, state)

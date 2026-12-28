@@ -202,8 +202,10 @@ def test_cr1_messen_uebersetzt_echte_backend_form(tmp_path):
                                   'token_unvollstaendig', 'vollstaendig'])
 def test_cr2_messen_verwirft_teilsummen(tmp_path, monkeypatch, capsys, fall):
     """cr-2: nur vollstaendige, bepreiste Generationen duerfen Starts entsperren."""
+    # E7h: completeness includes explicitly proven unused cache in the journal.
     verbrauch = {'token_vollstaendig': fall != 'token_unvollstaendig',
-                 'eingabe': 10, 'ausgabe': 5, 'gesamt': 15}
+                 'eingabe': 10, 'ausgabe': 5, 'gesamt': 15,
+                 'cache_lesen': 0, 'cache_schreiben': 0}
     root = journal(tmp_path, {'s': {'kennung': 'k',
                                   'status': 'aktiv' if fall == 'offen' else 'abgeschlossen',
                                   'ergebnis': {'verbrauch': verbrauch}}})

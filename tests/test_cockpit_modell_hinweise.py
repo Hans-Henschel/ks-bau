@@ -598,7 +598,8 @@ def test_T_MH_14_wellenreserve():
 def test_T_MH_S1_identitaeten():
     widgets = teile(config_lesen())
     ids = [w['options']['teil'] for w in widgets]
-    assert len(ids) == len(set(ids)) == 57
+    # W13 E5e: drei rk_*-Kacheln erweitern die aus glance.yml gelesenen IDs.
+    assert len(ids) == len(set(ids)) == 60
     assert {w['options']['bereich'] for w in widgets} == set(range(1, 13))
     assert ids == [i for gruppe in IDS for i in gruppe.split()]
     assert 'mo_hinweis' in NACH_ENTWURF and ERWARTETE_FELDER['mo_hinweis'] == 'daten.anzahl_paare'
@@ -606,7 +607,8 @@ def test_T_MH_S1_identitaeten():
     assert w['options']['bereich'] == 4 and ids[ids.index('mo_hinweis') - 1] == 'mo_kz'
     js = (ROOT / 'tools/cockpit/assets/cockpit.js').read_text(encoding='utf-8')
     assert 'mo_kenn mo_matrix mo_prog mo_konto mo_kz mo_hinweis' in js
-    assert 'Katalog · 57 Teile' in js
+    # W13 E5e: Katalogtext folgt derselben Vorlage, keine feste Altzahl.
+    assert "'Katalog · ' + TEILE.join(' ').split(' ').length + ' Teile'" in js
 
 
 def kachel(instanz, d, *, art=None, erst=False, seite='mo_hinweis-detail', mit_kopf=False):
