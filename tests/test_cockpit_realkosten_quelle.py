@@ -728,6 +728,32 @@ def test_beispiel04_realkosten_woche_und_modelle(daten):
     assert len(aus['woche']['reihe']) == 14
 
 
+def test_indiz_laesst_sitzungs_pakete_aus(daten, monkeypatch):
+    """Nachtraege duerfen fehlende laufende Aufzeichnung nicht verdecken.
+
+    Nachbar test_beispiel06_realkosten_indiz hat keine Sitzungs-Pakete.
+    Grenze: echte Quelle/Kacheln, Metrics-Netzgrenze als Fake; kein API-Nachweis.
+    """
+    lauf, _, _, rows = daten
+    abfragen = []
+
+    def metrics(sb, query, ende):
+        abfragen.append(query)
+        assert {'column': 'providedModelName', 'operator': 'contains',
+                'value': 'claude', 'type': 'string'} in query['filters']
+        ausgeschlossen = {'column': 'name', 'operator': 'does not contain',
+                          'value': 'cli_adapter.sitzung', 'type': 'string'} in query['filters']
+        return {'daten': [dict(row, sum_totalTokens=10 if ausgeschlossen else 100)
+                          for row in rows]}
+
+    monkeypatch.setattr(cq, '_lf_block', metrics)
+    aus = lauf()
+    assert len(abfragen) == 1
+    assert aus['indiz']['auffaellige_tage']
+    assert aus['verhaeltnisse']['ChatGPT/Codex']['wert'] is None
+    assert 'Indiz auffällig' in aus['verhaeltnisse']['ChatGPT/Codex']['text']
+
+
 def test_beispiel06_realkosten_indiz(daten):
     lauf, _, _, rows = daten
     for row in rows:

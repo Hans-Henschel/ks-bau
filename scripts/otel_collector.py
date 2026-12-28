@@ -324,7 +324,9 @@ def _laufende_einstellung():
     """(Konfigurationspfad, Startzeit UTC) genau eines Windows-Dienstes.
 
     Keine Aussage bei mehreren Prozessen, Abfragefehler oder anderer Plattform.
-    PS_TIMEOUT bleibt 2 s (bestehende CIM-Grenze); Folge: nicht feststellbar.
+    DIENST_PRUEF_TIMEOUT_S (30 s) laesst die einmalige Abfrage beim Landen
+    auch nach Rechnerlast antworten; erst danach gilt nicht feststellbar.
+    Andere CIM-Abfragen behalten PS_TIMEOUT (2 s).
     Es werden weder Umgebung noch weitere Kommandozeilenwerte ausgegeben.
     """
     if os.name != "nt":
@@ -340,7 +342,7 @@ def _laufende_einstellung():
         res = subprocess.run(
             ["powershell", "-NoProfile", "-Command", befehl],
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=PS_TIMEOUT,
+            encoding="utf-8", errors="replace", timeout=DIENST_PRUEF_TIMEOUT_S,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
         if res.returncode != 0:
             return None

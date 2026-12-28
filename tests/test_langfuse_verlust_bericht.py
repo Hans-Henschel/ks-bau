@@ -631,6 +631,22 @@ def _leer_lauf(monkeypatch, tmp_path):
     return lvb.sammle(T0 - timedelta(hours=24), T0, None, jetzt=T0)
 
 
+def test_nur_sitzungs_huellen_gelten_als_leere_quelle(monkeypatch, tmp_path):
+    """Nachtraege verdecken keinen Totalausfall der laufenden Aufzeichnung.
+
+    Nachbar test_ohne_mitschriften_checkpoints_baulogs_steht_nicht_messbar_statt_null
+    hat ueberhaupt keine Huellen. Kein Nachweis einer geaenderten Langfuse-API.
+    """
+    _leer_lauf(monkeypatch, tmp_path)
+    monkeypatch.setattr(lvb, 'beobachtungen', lambda *a: ([_huelle(anlass='sitzung')], False))
+    with pytest.raises(lvb.QuelleFehler, match='Quelle leer'):
+        lvb.huellen_lesen(T0 - timedelta(hours=24), T0)
+    d = lvb.sammle(T0 - timedelta(hours=24), T0, None, jetzt=T0)
+    assert 'Quelle leer' in d['huellen_fehler']
+    assert 'nicht messbar: Quelle leer' in lvb.bericht_text(d)
+    assert 'Aktive Sets je Stunde: nicht messbar' in lvb.bericht_text(d)
+
+
 def test_ohne_mitschriften_checkpoints_baulogs_steht_nicht_messbar_statt_null(monkeypatch, tmp_path):
     d = _leer_lauf(monkeypatch, tmp_path)
     text = lvb.bericht_text(d)

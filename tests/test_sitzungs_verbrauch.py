@@ -546,23 +546,36 @@ def test_sitzungs_huelle_hat_ende_gleich_start_und_keinen_kontingent_stand(welt,
     assert aufrufe == []
 
 
-def test_verlust_bericht_nimmt_sitzungs_huelle_nicht_als_beleg():
-    """Faengt falschen Verlust-Verdacht durch Nachtrag; nicht Backend-Abfrage."""
-    from datetime import datetime, timezone
+def test_verlust_bericht_nimmt_sitzungs_huelle_nicht_als_beleg(monkeypatch):
+    """Faengt falschen Verlust-Verdacht durch Nachtrag am echten Leser-Pfad.
+
+    Filter liegt jetzt zentral vor der Leere-Pruefung; alle bisherigen
+    Klassifikations-/Stunden-Zusicherungen bleiben mit gemischter Quelle.
+    """
+    from datetime import datetime, timezone, timedelta
     import langfuse_verlust_bericht as lvb
     zeit = datetime(2026, 12, 25, 10, tzinfo=timezone.utc)
     m = dict(kennung='erfundene-pruefung', set_id='ticket-5533',
              welle='ticket-5533', zeit=zeit, zeilen=['GO'])
-    h = dict(pruefung_id=None, set_id='ticket-5533', welle='ticket-5533',
-             start=zeit, ende=zeit, anlass='sitzung')
+    roh = dict(id='erfundene-sitzung', startTime=zeit.isoformat(), endTime=zeit.isoformat(),
+               metadata=dict(set_id='ticket-5533', welle_id='ticket-5533', anlass='sitzung'))
+    # Echter Lauf einer anderen Welle ausserhalb der geprueften Stunde:
+    # Quelle ist nicht leer, aber dieser Lauf belegt die Mitschrift nicht.
+    fremd = dict(id='erfundener-bau', startTime=(zeit - timedelta(hours=1)).isoformat(),
+                 endTime=(zeit - timedelta(hours=1)).isoformat(),
+                 metadata=dict(set_id='ticket-9001', welle_id='fremd', anlass='bau'))
+    monkeypatch.setattr(lvb, 'beobachtungen', lambda *a: ([roh, fremd], False))
+    hs, abgeschnitten = lvb.huellen_lesen(zeit - timedelta(hours=2), zeit)
+    assert not abgeschnitten and [h['id'] for h in hs] == ['erfundener-bau']
     ohne = lvb.klassifiziere([m], [], {'fehler': 'erfundene Luecke'})
     assert ohne[0]['klasse'] == 'unklar'
-    assert lvb.klassifiziere([m], [h], {'fehler': 'erfundene Luecke'}) == ohne
-    assert lvb.sets_je_stunde([h], zeit, zeit) == {}
+    assert lvb.klassifiziere([m], hs, {'fehler': 'erfundene Luecke'}) == ohne
+    assert lvb.sets_je_stunde(hs, zeit, zeit) == {}
     # Ein echter Bau-Geschwisterlauf bleibt dagegen ein Beleg.
-    h['anlass'] = 'bau'
-    assert lvb.klassifiziere([m], [h], {'fehler': 'erfundene Luecke'})[0]['klasse'] == 'a'
-    assert lvb.sets_je_stunde([h], zeit, zeit) == {'2026-12-25T10:00Z': 1}
+    roh['metadata']['anlass'] = 'bau'
+    hs, _ = lvb.huellen_lesen(zeit - timedelta(hours=2), zeit)
+    assert lvb.klassifiziere([m], hs, {'fehler': 'erfundene Luecke'})[0]['klasse'] == 'a'
+    assert lvb.sets_je_stunde(hs, zeit, zeit) == {'2026-12-25T10:00Z': 1}
 
 
 @pytest.mark.parametrize('schreiben', [False, True])
@@ -1022,7 +1035,10 @@ def test_ohne_sammel_dienst_laut_und_ohne_endmarke(welt, sender, monkeypatch, ca
     assert sv.schreiben(5533, ziel, projects=projects)["offen"] == [["m1"]]
     assert len(aufrufe) == 1
     assert sender[0] == sender[1] == sender[2] == []
-    assert "NICHTS geschrieben" in capsys.readouterr().err
+    meldung = capsys.readouterr().err
+    assert "Kein Verbrauch gesendet" in meldung
+    assert "NICHTS geschrieben" not in meldung
+    assert "Neustart: python scripts/otel_collector.py stop; python scripts/otel_collector.py start" in meldung
 
 
 @pytest.mark.parametrize("exportfehler", [False, True])
@@ -1320,5 +1336,6 @@ def test_dienst_stand_liest_startzeit_und_pfadschema(monkeypatch, tmp_path, antw
     assert stand == ((pfad, datetime(2026, 12, 28, 10, tzinfo=timezone.utc).timestamp())
                      if antwort == "gueltig" else None)
     assert aufrufe[0][0][:3] == ["powershell", "-NoProfile", "-Command"]
-    assert aufrufe[0][1]["timeout"] == oc.PS_TIMEOUT
+    # Fachliche Aenderung laut Auftrag: nur diese Landungsabfrage nutzt 30 s.
+    assert aufrufe[0][1]["timeout"] == oc.DIENST_PRUEF_TIMEOUT_S
     assert aufrufe[0][1]["stdin"] == oc.subprocess.DEVNULL
