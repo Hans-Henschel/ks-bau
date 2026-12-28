@@ -935,9 +935,11 @@ def test_probe_import_schreibt_keinen_bytecode_in_den_echten_ort(tmp_path):
     Frischer Interpreter ohne `PYTHONDONTWRITEBYTECODE` und ohne `-B`: eigener Bytecode-Ort unter
     `tmp_path` via `PYTHONPYCACHEPREFIX`, unabhaengig von Nachbar-Tests. Nach dem echten Probe-Import
     muss dort Bytecode liegen (Schreiben war moeglich); der spaete Import von `ks_bau_a2_lauf` darf
-    die `.pyc`-Menge nicht erweitern, und die Schreibsperre muss gesetzt sein."""
+    die `.pyc`-Menge nicht erweitern, und die Schreibsperre muss gesetzt sein.
+    Schon nach dem Probe-Import ist Projekt-Bytecode nur fuer die Probe selbst und gegebenenfalls `scripts/__init__.py` erlaubt."""
     code = ('import sys\n'
             'from pathlib import Path\n'
+            'from importlib.util import source_from_cache\n'
             'sys.dont_write_bytecode = False\n'
             'sys.path.insert(0, %r)\n'          # Repo-Wurzel: `scripts` als Paket
             'sys.path.insert(0, %r)\n'          # scripts/-Ordner wie beim echten Aufruf `python scripts/ks_umzugs_probe.py`
@@ -945,6 +947,11 @@ def test_probe_import_schreibt_keinen_bytecode_in_den_echten_ort(tmp_path):
             'import scripts.ks_umzugs_probe\n'
             'vor = set(cache.rglob("*.pyc"))\n'
             'assert vor, "Vorbedingung: Bytecode-Schreiben im eigenen Ort muss moeglich sein"\n'
+            'repo = Path(scripts.ks_umzugs_probe.__file__).resolve().parent.parent\n'
+            'quellen = {Path(source_from_cache(str(p))).resolve() for p in vor}\n'
+            'projekt = {p.relative_to(repo).as_posix() for p in quellen if p.is_relative_to(repo)}\n'
+            'unerlaubt = projekt - {"scripts/ks_umzugs_probe.py", "scripts/__init__.py"}\n'
+            'assert not unerlaubt, "Projekt-Bytecode beim Probe-Import: " + repr(sorted(unerlaubt))\n'
             'from scripts import ks_bau_a2_lauf\n'
             'nach = set(cache.rglob("*.pyc"))\n'
             'print(int(sys.dont_write_bytecode), sorted(nach - vor))' % (REPO, os.path.join(REPO, 'scripts')))
