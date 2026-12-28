@@ -5,11 +5,15 @@ Nur Hans ruft den schreibenden Modus auf. --pruefen liest ausschliesslich.
 import argparse
 import json
 import os
+import re
+import shlex
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
 
 import ks_ort_abgleich as abgleich
@@ -72,7 +76,8 @@ def aufgabe_startzeit(name):
 
 def aufgabe_ergebnis(name, nach):
     d = _aufgabe_info(name)
-    return None if d["start"] <= nach or d["laeuft"] else d["exit"]
+    return (None if d["start"] <= nach or d["laeuft"]
+            or d["exit"] in (267009, 267011) else d["exit"])
 
 
 def _norm(text):
@@ -81,14 +86,18 @@ def _norm(text):
 
 def _xml_kern(text, *, ort_ignorieren=False):
     """Semantischer Ruecklesevergleich; Enabled wird separat per /change gesetzt."""
+    if '\ufffd' in text:
+        raise ValueError("Aufgaben-XML enthaelt U+FFFD: verlustbehaftete Lesung")
     root = ET.fromstring(text)
 
     def kern(e):
         return (e.tag, sorted(e.attrib.items()),
-                None if (e.tag.endswith("}Enabled") or (ort_ignorieren and e.tag in
-                         {f"{{{NS['t']}}}Arguments", f"{{{NS['t']}}}WorkingDirectory"}))
+                None if (ort_ignorieren and e.tag in
+                         {f"{{{NS['t']}}}Arguments", f"{{{NS['t']}}}WorkingDirectory"})
                 else (e.text or "").strip(),
-                tuple(kern(k) for k in e))
+                tuple(kern(k) for k in e
+                      if not (e.tag == f"{{{NS['t']}}}Settings"
+                              and k.tag == f"{{{NS['t']}}}Enabled")))
     return kern(root)
 
 
@@ -102,14 +111,18 @@ def _aus_kopie(text, kopie):
 
 def _schreiben(pfad, text):
     # Plan C: Aufgaben-Dateien ausschliesslich UTF-16 mit BOM, atomar.
+    _xml_kern(text)
     atomic_write_text(pfad, text, encoding="utf-16", caller_hint="cockpit-umstellen")
     if pfad.read_text(encoding="utf-16") != text:
         raise ValueError(f"Sicherung/Ruecklesung verschieden: {pfad}")
-    _xml_kern(text)
 
 
 def _lesen(name):
-    return schtasks(["/query", "/tn", name, "/xml"])
+    if name not in NAMEN:
+        raise ValueError(f"Unbekannte Aufgabe: {name}")
+    text = _powershell(f"Export-ScheduledTask -TaskName '{name}'")
+    _xml_kern(text)
+    return text
 
 
 def _anlegen(name, pfad, text):
@@ -118,14 +131,28 @@ def _anlegen(name, pfad, text):
         raise ValueError(f"Ruecklesung verschieden: {name}")
 
 
+def _prozess_argumente(p):
+    """Nur Python mit einem der drei Skripte als Skript-Argument, nicht als Text."""
+    if not re.fullmatch(r"pythonw?(?:\d+(?:\.\d+)*)?(?:\.exe)?", p["name"], re.I):
+        return []
+    teile = [t.strip('"') for t in shlex.split(p["befehlszeile"], posix=False)]
+    i = 1  # Programm, dann Python-Optionen, dann genau das Skript.
+    while i < len(teile) and teile[i].startswith('-'):
+        if teile[i] in ('-c', '-m'):
+            return []
+        i += 2 if teile[i] in ('-W', '-X') else 1
+    if i >= len(teile) or _norm(teile[i]).rsplit('/', 1)[-1] not in SKRIPTE:
+        return []
+    return teile[i:]
+
+
 def _ruhig():
     while True:
-        laufend = [p for p in prozessliste()
-                   if any(s in p["befehlszeile"].lower() for s in SKRIPTE)]
+        laufend = [p for p in prozessliste() if _prozess_argumente(p)]
         if not laufend:
             return
         for p in laufend:
-            skript = next(s for s in SKRIPTE if s in p["befehlszeile"].lower())
+            skript = _norm(_prozess_argumente(p)[0]).rsplit('/', 1)[-1]
             print(f"Warten: {skript} PID {p['pid']} Laufzeit {p['sekunden']} s", flush=True)
         warten(10)  # Plan C2: Lebenszeichen, keine Zeitgrenze.
 
@@ -169,10 +196,11 @@ def _starten(kopie):
             # --tafel trennt die beiden ansonsten gleichnamigen Takt-Prozesse.
             for p in prozessliste():
                 zeile = p["befehlszeile"]
-                if ("cockpit_takt_start.py" not in zeile.lower()
-                        or ("--tafel" in zeile.lower()) != name.endswith("tafel")):
+                argumente = _prozess_argumente(p)
+                if (not argumente or _norm(argumente[0]).rsplit('/', 1)[-1] != 'cockpit_takt_start.py'
+                        or ('--tafel' in argumente[1:]) != name.endswith("tafel")):
                     continue
-                if _norm(kopie / "scripts/cockpit_takt_start.py") not in _norm(zeile):
+                if _norm(kopie / "scripts/cockpit_takt_start.py") != _norm(argumente[0]):
                     raise ValueError(f"{name}: Prozess-Pfad der Kopie nicht belegt: {zeile}")
                 if not gesehen:
                     print(f"{name}: Prozess {zeile}", flush=True)
@@ -198,6 +226,46 @@ def _starten(kopie):
         print(f"{name}: {kopie}, exit=0", flush=True)
 
 
+def _rueckweg(name, basis, sicherung):
+    return abgleich.rueckweg_aufgabe(name, str(basis)).replace(
+        f'{basis}\\{abgleich.SICHERUNG_REL}\\{name}.xml', str(sicherung))
+
+
+def _rueckrollen(rollback, vorher, umgeschrieben, basis, sicherungen):
+    # Kein Ruhe-Warten: jede Aufgabe bekommt unabhaengig ihre Aktivierung.
+    # Ein weiteres echtes Strg+C darf diese Sicherheitsarbeit nicht unterbrechen.
+    handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        for n in NAMEN:
+            fehler = []
+            if umgeschrieben:
+                try:
+                    _anlegen(n, rollback[n], vorher[n])
+                except (Exception, KeyboardInterrupt) as exc:
+                    fehler.append('Einspielen: ' + (str(exc) or 'Strg+C'))
+            try:
+                schtasks(['/change', '/tn', n, '/enable'])
+            except (Exception, KeyboardInterrupt) as exc:
+                fehler.append('Aktivieren: ' + (str(exc) or 'Strg+C'))
+            try:
+                text = _lesen(n)
+                root = ET.fromstring(text)
+                aktiv = root.findtext('t:Settings/t:Enabled', default='true', namespaces=NS) == 'true'
+                ort = root.findtext('t:Actions/t:Exec/t:WorkingDirectory', namespaces=NS)
+                print(f"{n}: {'aktiv' if aktiv else 'nicht aktiv'}, Ordner: {ort}", flush=True)
+                if not aktiv or _xml_kern(text) != _xml_kern(vorher[n]):
+                    fehler.append('Zustand weicht vom Stand vor dem Aufruf ab')
+            except (Exception, KeyboardInterrupt) as exc:
+                fehler.append('Zustand nicht lesbar: ' + (str(exc) or 'Strg+C'))
+            if fehler:
+                print(f"{n}: Rueckrollen unvollstaendig: {'; '.join(fehler)}", flush=True)
+                print(_rueckweg(n, basis, sicherungen[n]), flush=True)
+            else:
+                print(f'{n}: Stand vor dem Aufruf wiederhergestellt und aktiv.', flush=True)
+    finally:
+        signal.signal(signal.SIGINT, handler)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     gruppe = parser.add_mutually_exclusive_group()
@@ -205,15 +273,20 @@ def main(argv=None):
     gruppe.add_argument("--zurueck", action="store_true")
     args = parser.parse_args(argv)
     kopie = Path(__file__).resolve().parents[1]
-    geaendert = False
     umgeschrieben = False
     schritt = 0
     try:
-        haupt = _vorpruefung(kopie)
+        haupt = None if args.zurueck else _vorpruefung(kopie)
         basis = Path(os.environ["LOCALAPPDATA"]) / "ks-bau/cockpit_umstellung"
-        sicherungen = {n: basis / abgleich.SICHERUNG_REL / f"{n}.xml" for n in NAMEN}
-        registriert = abgleich.registrierte_abfragen()
-        vorher = {n: registriert[n] for n in NAMEN}
+        ordner = basis / abgleich.SICHERUNG_REL
+        sicherungen = {}
+        for n in NAMEN:
+            kandidaten = list(ordner.glob(f"{n}.*.xml"))
+            original = ordner / f"{n}.xml"
+            if original.is_file():
+                kandidaten.append(original)
+            sicherungen[n] = max(kandidaten, key=lambda p: (p.stat().st_mtime_ns, p.name)) if kandidaten else original
+        vorher = {n: _lesen(n) for n in NAMEN}
         for text in vorher.values():
             _xml_kern(text)
         rueck = {}
@@ -233,13 +306,20 @@ def main(argv=None):
             for n, text in vorher.items():
                 if not _aus_kopie(text, kopie):
                     sicherungen[n].parent.mkdir(parents=True, exist_ok=True)
+                    if sicherungen[n].exists() and _xml_kern(sicherungen[n].read_text(encoding='utf-16')) != _xml_kern(text):
+                        sicherungen[n] = ordner / f"{n}.{datetime.now():%Y%m%dT%H%M%S%f}.xml"
                     if not sicherungen[n].exists():
                         _schreiben(sicherungen[n], text)
                 _xml_kern(sicherungen[n].read_text(encoding="utf-16"))
         if not args.zurueck and all(_aus_kopie(text, kopie) for text in vorher.values()):
             # Erneuter Aufruf: keine Definition/Sicherung erneut schreiben, nur Laufbeleg.
             schritt = 4
-            _starten(kopie)
+            try:
+                _aktivieren()
+                _starten(kopie)
+            except (Exception, KeyboardInterrupt):
+                _rueckrollen({}, vorher, False, basis, sicherungen)
+                raise
             print("Beide Aufgaben unveraendert aktiv: " + ", ".join(NAMEN))
             return 0
         # Aufruf-Snapshots sind NICHT die dauerhafte Sicherung: zweiter Aufruf und
@@ -250,7 +330,6 @@ def main(argv=None):
                 _schreiben(rollback[n], vorher[n])
             try:
                 schritt = 2
-                geaendert = True
                 _deaktivieren()
                 schritt = 3
                 for n in NAMEN:
@@ -275,16 +354,10 @@ def main(argv=None):
                 print("Beide Aufgaben aktiv: " + ", ".join(NAMEN))
                 if args.zurueck:
                     for n in NAMEN:
-                        print(abgleich.rueckweg_aufgabe(n, str(basis)))
+                        print(_rueckweg(n, basis, sicherungen[n]))
                 return 0
             except (Exception, KeyboardInterrupt):  # jede Ausnahme muss zurueckrollen
-                if geaendert:
-                    if umgeschrieben:
-                        _deaktivieren()
-                        for n in NAMEN:
-                            _anlegen(n, rollback[n], vorher[n])
-                    _aktivieren()
-                    print("Stand vor dem Aufruf wiederhergestellt; beide Aufgaben wieder aktiv.", flush=True)
+                _rueckrollen(rollback, vorher, umgeschrieben, basis, sicherungen)
                 raise
     except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - CLI meldet jeden Abbruch, kein Ersatz-Erfolg
         grund = "Strg+C" if isinstance(exc, KeyboardInterrupt) else str(exc)
