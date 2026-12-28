@@ -8,6 +8,12 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
+
+_HIER = str(Path(__file__).resolve().parent)
+if _HIER not in sys.path:
+    sys.path.insert(0, _HIER)
+import modellkarte_tabellen
 
 KARTE = Path("docs/referenz/REFERENZ_Modell-Kategorien-v0.md")
 # Werkzeug-Beleg der Modellkarte, kein Papier der Werkstatt: relativ zum Werkzeug-Ort (Vertrag §7.2).
@@ -62,7 +68,12 @@ def _karte(pfad):
     # Derselbe Markdown-Tabellenleser wie die bestehende Auswahl-Engine.
     from modellkarte import _finde_header, _parse_tabelle
     zeilen = Path(pfad).read_text(encoding="utf-8").splitlines()
-    saetze = _parse_tabelle(zeilen, _finde_header(zeilen, "basismodell", "hersteller"))
+    try:
+        saetze = _parse_tabelle(zeilen, _finde_header(zeilen, "basismodell", "hersteller"))
+        for satz in saetze:
+            modellkarte_tabellen.freigaben(satz["freigabe"])
+    except modellkarte_tabellen.ModellkarteError as exc:
+        raise ValueError("Modellkarte nicht lesbar: " + str(exc)) from exc
     result = {}
     for satz in saetze:
         basis = satz["basismodell"]
@@ -185,9 +196,9 @@ def _pfade(karte_pfad, wurzel, bestand_pfad):
 
 def freigabe_gueltig(basismodell, pruef_art, *, karte_pfad=None, wurzel=None, bestand_pfad=None):
     """(waehlbar, lauter Grund); Bestands-Untergrenze betrifft nur den Waechter."""
-    karte_pfad, wurzel, bestand_pfad = _pfade(karte_pfad, wurzel, bestand_pfad)
     neu = False
     try:
+        karte_pfad, wurzel, bestand_pfad = _pfade(karte_pfad, wurzel, bestand_pfad)
         bestand = _bestand(bestand_pfad)
         neu = basismodell not in bestand
         karte = _karte(karte_pfad)
@@ -207,13 +218,13 @@ def freigabe_gueltig(basismodell, pruef_art, *, karte_pfad=None, wurzel=None, be
 
 def waechter(*, karte_pfad=None, wurzel=None, bestand_pfad=None):
     """Struktur- und Entscheidungsfehler rot; ausgelassene Prüf-Arten sind erlaubt."""
-    karte_pfad, wurzel, bestand_pfad = _pfade(karte_pfad, wurzel, bestand_pfad)
     result = []
 
     def rot(text):
         result.append({"severity": "🔴", "text": text})
 
     try:
+        karte_pfad, wurzel, bestand_pfad = _pfade(karte_pfad, wurzel, bestand_pfad)
         bestand = _bestand(bestand_pfad)
         karte = _karte(karte_pfad)
     except (OSError, ValueError, KeyError, TypeError) as exc:

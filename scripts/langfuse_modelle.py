@@ -19,8 +19,8 @@ AUFGABE
 MODELL-LISTE
   Aus `scripts/model_registry.py`, Familie „anthropic" (`FAMILIEN_ALLOWLIST`) —
   genau die dort gefuehrten Claude-Namen, keine zweite Namensliste hier.
-  Tabelle und Register muessen deckungsgleich sein; laufen sie auseinander,
-  bricht das Werkzeug laut ab (Exit 3), statt eine tote Zeile mitzuschleppen.
+  Fehlende Preise werden laut gemeldet; die uebrigen Modelle bleiben bearbeitbar.
+  Alte Preiszeilen bleiben fuer die Abrechnung historischer Laeufe erhalten.
 
 PREISE
   EINE Tabelle unten (`MODELLE`): je Modell und Stufe Eingabe, Ausgabe,
@@ -47,9 +47,10 @@ API-FORM (gemessen an der laufenden Instanz, 2026-10-22, Langfuse 4.62.0 —
 EXIT-VERTRAG
   0  alles wie erwartet (auch: nichts zu tun)
   1  Befund: Definition fehlt/doppelt, Preise weichen ab, oder eingebaute
-     Definition weicht ab und ist nicht aenderbar
+     Definition weicht ab und ist nicht aenderbar; bei pruefen/anlegen auch
+     freigegebenes Modell ohne Preiszeile (zeigen meldet es, Exit unveraendert)
   2  Aufruffehler: unbekannter Unterbefehl oder Pflicht-Variable fehlt
-  3  Langfuse nicht erreichbar, Antwort unbrauchbar, Tabelle/Register uneinig
+  3  Langfuse nicht erreichbar, Antwort unbrauchbar oder leeres Register
 
 BEFEHLE
   zeigen    nur lesen: was steht in Langfuse zu diesen Modellen
@@ -82,10 +83,14 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_HIER = str(Path(__file__).resolve().parent)
+_ROOT = str(Path(__file__).resolve().parents[1])
+for _pfad in (_ROOT, _HIER):
+    if _pfad in sys.path:
+        sys.path.remove(_pfad)
+    sys.path.insert(0, _pfad)
 
-from scripts import model_registry
+import model_registry
 
 
 PREISQUELLE = "https://platform.claude.com/docs/en/about-claude/pricing"
@@ -123,13 +128,7 @@ MODELLE = {
     },
     "claude-opus-5-5": {
         "quelle": PREISQUELLE, "abruf": ABRUF_DATUM,
-        # historisch (#5277, Befund 2 Audit c58defa00d23): 5.5 ist aus dem
-        # Register (FAMILIEN_ALLOWLIST) raus, bleibt in der Tabelle, weil
-        # `preise_abrufen`/`taeglich` die alten Kennungen weiter bedienen —
-        # Namen alter Laeufe und bestehende Langfuse-Definitionen. Die
-        # Deckungspflicht in `_register_modelle` gilt nur fuer die
-        # nicht-historischen Eintraege.
-        "historisch": True,
+        # Alte Preise bleiben fuer preise_abrufen/taeglich erhalten, ohne Freigabe.
         "stufen": [
             {"name": "Standard", "bedingung": None, "preise": {
                 "eingabe": 4.0, "ausgabe": 20.0,
@@ -139,8 +138,6 @@ MODELLE = {
     },
     "claude-sonnet-5-5": {
         "quelle": PREISQUELLE, "abruf": ABRUF_DATUM,
-        # historisch (#5277, Befund 2): s. Kommentar bei claude-opus-5-5.
-        "historisch": True,
         "stufen": [
             {"name": "Standard", "bedingung": None, "preise": {
                 "eingabe": 2.0, "ausgabe": 10.0,
@@ -354,28 +351,29 @@ def _alle_definitionen(umg):
 # --------------------------------------------------------------------------- #
 # Register und Tabelle
 # --------------------------------------------------------------------------- #
-def _register_modelle():
-    """Die im Register gefuehrten Claude-Namen, oder None bei Uneinigkeit."""
-    namen = sorted(model_registry.FAMILIEN_ALLOWLIST.get("anthropic") or ())
+def _register_modelle(ohne_preis=None):
+    """Freigegebene Namen mit Preis; optionale Befundliste fuer den Aufrufer."""
+    try:
+        namen = sorted(model_registry.FAMILIEN_ALLOWLIST.get("anthropic") or ())
+    except model_registry._kartentabellen.ModellkarteError as exc:
+        sys.stderr.write("[LANGFUSE-MODELLE] Modellkarte nicht lesbar: %s\n" % exc)
+        return None
     if not namen:
         sys.stderr.write("[LANGFUSE-MODELLE] Register fuehrt keine "
                          "Anthropic-Modelle — Abbruch.\n")
         return None
-    tabelle = set(MODELLE)
-    # Deckungspflicht NUR fuer die nicht-historischen Eintraege (#5277, Befund 2
-    # Audit c58defa00d23): die mit `historisch: True` markierten 5.5-Preise
-    # bleiben in der Tabelle (preise_abrufen/taeglich bedienen alte Kennungen
-    # weiter), zaehlen aber nicht als "ohne Register".
-    nicht_historisch = {n for n, info in MODELLE.items() if not info.get("historisch")}
-    fehlt = [n for n in namen if n not in tabelle]
-    tot = sorted(nicht_historisch - set(namen))
-    if fehlt or tot:
-        sys.stderr.write(
-            "[LANGFUSE-MODELLE] Tabelle und Register laufen auseinander "
-            "(ohne Preis: %s | ohne Register: %s) - Abbruch, keine Fantasie-Preise.\n"
-            % (", ".join(fehlt) or "keine", ", ".join(tot) or "keine"))
+    for name in namen:
+        if name not in MODELLE:
+            if ohne_preis is not None:
+                ohne_preis.append(name)
+            sys.stderr.write(
+                "[LANGFUSE-MODELLE] HINWEIS: %s ohne Preiszeile — nur dieses Modell "
+                "uebersprungen, keine Fantasie-Preise.\n" % name)
+    mit_preis = [name for name in namen if name in MODELLE]
+    if not mit_preis:
+        sys.stderr.write("[LANGFUSE-MODELLE] Kein freigegebenes Modell mit Preis — Abbruch.\n")
         return None
-    return namen
+    return mit_preis
 
 
 # --------------------------------------------------------------------------- #
@@ -625,7 +623,7 @@ def _definitionen(name, alle):
     return [m for m in treffer if rang(m) == bester]
 
 
-def _pruefen(umg, namen):
+def _pruefen(umg, namen, ohne_preis=()):
     alle = _alle_definitionen(umg)
     if alle is None:
         return 3
@@ -653,15 +651,18 @@ def _pruefen(umg, namen):
             print(zeile)
         if not ok:
             befunde += 1
-    print("Ergebnis: %d von %d deckungsgleich." % (len(namen) - befunde, len(namen)))
-    return 0 if befunde == 0 else 1
+    print("Ergebnis: %d von %d deckungsgleich."
+          % (len(namen) - befunde, len(namen) + len(ohne_preis)))
+    return 0 if befunde == 0 and not ohne_preis else 1
 
 
-def _zeigen(umg, namen):
+def _zeigen(umg, namen, ohne_preis=()):
     alle = _alle_definitionen(umg)
     if alle is None:
         return 3
     print("Definitionen in Langfuse gesamt: %d" % len(alle))
+    for name in ohne_preis:
+        print("%-24s OHNE PREISZEILE (uebersprungen)" % name)
     for name in namen:
         defs = _definitionen(name, alle)
         if not defs:
@@ -677,13 +678,15 @@ def _zeigen(umg, namen):
     return 0
 
 
-def _anlegen(umg, namen):
+def _anlegen(umg, namen, ohne_preis=()):
     alle = _alle_definitionen(umg)
     if alle is None:
         return 3
     vorher = len(alle)
     angelegt = aktualisiert = unveraendert = 0
-    befunde = 0
+    befunde = len(ohne_preis)
+    for name in ohne_preis:
+        print("%-24s OHNE PREISZEILE (uebersprungen)" % name)
     for name in namen:
         defs = _definitionen(name, alle)
         if len(defs) > 1:
@@ -743,15 +746,17 @@ def main(argv=None):
     if args.befehl == "taeglich":
         return taeglich(args.namensliste, args.bericht)
 
-    namen = _register_modelle()
+    ohne_preis = []
+    namen = _register_modelle(ohne_preis)
     if namen is None:
         return 3
     umg = _umgebung()
     if umg is None:
         return 2
     _kopf()
-    return {"zeigen": _zeigen, "pruefen": _pruefen,
-            "anlegen": _anlegen}[args.befehl](umg, namen)
+    if args.befehl == "pruefen":
+        return _pruefen(umg, namen, ohne_preis)
+    return {"zeigen": _zeigen, "anlegen": _anlegen}[args.befehl](umg, namen, ohne_preis)
 
 
 # --------------------------------------------------------------------------- #
