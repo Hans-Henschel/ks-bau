@@ -3417,29 +3417,46 @@ def ist_anbieter_stoerung(finding):
     """(ja, grund) — ist DIESER Ausfall eine belegte voruebergehende
     Anbieter-Stoerung (#5871)? Dann naechstes Modell, keine Konto-Sperre.
 
+    Die EINE Stelle dafuer; auch `eskalation.classify` fragt sie.
     Quellen sind nur Anbieter-Felder: `strukturierter_fehler_text` bei Art
-    "provider" und Anbieter-Kanal-Zeilen; nie `raw_output`, nie `note`, keine
-    `small=true`-Zeile (Titelmodell) und keine Exporter-Zeile. Der getypte
-    Endfehler entscheidet; die Zeilen sind nur Rueckfall, und nicht nach einem
-    lokalen Endfehler oder der Notbremse. Steht in irgendeiner dieser Quellen
-    eine echte Absage, gewinnt die Absage.
+    "provider", Anbieter-Kanal-Zeilen und im Rueckfall `stderr_tail`; nie
+    `raw_output`, nie `note`, keine `small=true`-Zeile (Titelmodell), keine
+    Exporter- und keine reine Protokoll-Zeile. Der getypte Endfehler
+    entscheidet. Die Zeilen sind nur Rueckfall, und nur ohne `abbruch_grund`,
+    nach `kontingent*` oder einem getypten Anbieter-Fehler; dort ist eine eigene
+    Kanal-Zeile mit Limit-Wort ohne Stoerungs-Wortlaut ein eigener Fehler.
+    Steht in irgendeiner dieser Quellen eine echte Absage, gewinnt die Absage.
     Geheimnis-Riegel und erfolgreiche Laeufe sind nie eine Stoerung.
     """
     if finding.get("adapter_exit") == _ADAPTER_EXIT_SECRET:
         return False, ""
     if finding.get("adapter_exit") == 0 and finding.get("returncode") == 0:
         return False, ""
-    texte = [z for z in _anbieter_zeilen(dict(finding, note=""))
-             if "small=true" not in z
-             and "failed to export span batch" not in z.lower()]
+    def brauchbar(zeile):
+        return ("small=true" not in zeile
+                and "failed to export span batch" not in zeile.lower())
+
+    texte = [z for z in _anbieter_zeilen(dict(finding, note="")) if brauchbar(z)]
     art = finding.get("strukturierter_fehler_art")
     getypt = finding.get("strukturierter_fehler_text")
     if art == "provider" and isinstance(getypt, str) and getypt.strip():
         if not adapter_puls._ANBIETER_STOERUNG.search(getypt):
             return False, ""
         texte.append(getypt)
-    elif art == "local" or finding.get("abbruch_grund") == "notbremse":
-        return False, ""
+    else:
+        grund = str(finding.get("abbruch_grund") or "")
+        if art == "local" or (grund and art != "provider"
+                              and not grund.startswith("kontingent")):
+            return False, ""
+        import eskalation  # noqa: PLC0415 -- lazy, sonst Import-Zyklus
+        if any(eskalation._MUSTER_LIMIT.search(z)
+               and not adapter_puls._ANBIETER_STOERUNG.search(z)
+               for z in texte if adapter_puls.ist_anbieter_zeile(z)
+               or finding.get("cli") == "agy"):
+            return False, ""
+        # Mehrzeilige Stoerung: Wortlaut und Status stehen ohne Kanal-Merkmal da.
+        texte += [z for z in str(finding.get("stderr_tail") or "").splitlines()
+                  if brauchbar(z) and not ist_protokollzeile(z)]
     if not adapter_puls.ist_anbieter_stoerung("\n".join(texte)):
         return False, ""
     return True, "Voruebergehende Anbieter-Stoerung (kein Konto-Limit)"

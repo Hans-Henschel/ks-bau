@@ -349,3 +349,81 @@ def test_wertung_zaehlt_stoerung_nicht_als_modell_ausfall(monkeypatch):
         limit_ausfaelle=3, s5_zaehler=1, s5_nenner=1, ausfallanteil=1.0)
     gc._urteil_anhaengen_mit(stoerungen + [fehler], [], "p")
     assert angehaengt == runs[-1:]
+
+
+# --- Audit Runde 2: eine Stelle entscheidet -------------------------------------- #
+
+_429_ZEILE = 'level=ERROR error.error="429 Too many requests" statusCode=429'
+
+
+def _lage(finding):
+    return eskalation.classify(
+        {}, {"exit_code": gc.EX_RUN_ERROR, "findings": [finding]})
+
+
+def test_status_402_neben_stoerung_sperrt(tmp_path):
+    """Ticket #5871, issuecomment-8157351500: "Status 402"."""
+    formen = ("402: " + _STOERUNG, _STOERUNG + " statusCode=402",
+              '{"status":402,"message":"%s"}' % _STOERUNG)
+    for i, text in enumerate(formen):
+        f = _finding(text, "kontingent_erschoepft")
+        assert gc._ist_ersetzbar(f)[:2] == (True, "konto"), text
+        pfad = str(tmp_path / ("sperren%d.json" % i))
+        gc._merke_kontingent_sperren([f], pfad=pfad, melder=lambda t: None)
+        assert set(pr.lies_sperren(pfad)) == {"commandcode"}, text
+    # Eine 402 in Zeitstempel oder Kennung ist kein Status.
+    for zusatz in ("timestamp=2026-12-28T19:13:00.402Z ", "id=req-402 ",
+                   "402ms spaeter: "):
+        f = _finding(stderr=zusatz + _STOERUNG_STDERR)
+        assert gc.ist_anbieter_stoerung(f)[0], zusatz
+
+
+def test_eigene_limit_zeile_neben_stoerung_zaehlt():
+    """Ticket #5871, issuecomment-8157351500: "Diese Meldung ist voruebergehend"."""
+    f = _finding(stderr=_STOERUNG_STDERR + "\n" + _429_ZEILE)
+    assert gc.ist_anbieter_stoerung(f) == (False, "")
+    assert gc._ist_ersetzbar(f)[1] != "modell"
+    assert _lage(f) == eskalation.Situation.PRUEF_INFRA_LIMIT
+    f = _finding(grund="kontingent_erschoepft",
+                 stderr=_STOERUNG_STDERR + "\n" + _429_ZEILE)
+    assert gc._ist_ersetzbar(f)[:2] == (True, "konto")
+    assert _lage(f) == eskalation.Situation.PRUEF_INFRA_LIMIT
+    assert gc.ist_anbieter_stoerung(_finding(stderr=_MEHRZEILIG))[0]
+
+
+def test_graph_und_gegencheck_urteilen_gleich():
+    """Ticket #5871, issuecomment-8157351500: "Diese Meldung ist voruebergehend"."""
+    faelle = (
+        (_finding(_STOERUNG, stderr=_429_ZEILE), True),
+        (_finding("Rate limit exceeded", "opencode_strukturierter_fehler",
+                  stderr=_STOERUNG_STDERR + "\n" + _429_ZEILE), False),
+        (_finding(stderr=_STOERUNG_STDERR), True),
+        (_finding("insufficient quota", "kontingent_erschoepft"), False),
+    )
+    for f, stoerung in faelle:
+        assert gc.ist_anbieter_stoerung(f)[0] is stoerung, f
+        assert ((_lage(f) != eskalation.Situation.PRUEF_INFRA_LIMIT)
+                is stoerung), f
+
+
+def test_erholter_lauf_mit_anderem_ende_ist_keine_stoerung(
+        tmp_path, monkeypatch):
+    """Ticket #5871, issuecomment-8157351500: "Diese Meldung ist voruebergehend"."""
+    for grund in ("still", "kreist", "pi_antwort_zu_lang", "notbremse",
+                  "opencode_unbekanntes_ereignis",
+                  "claude_unbekanntes_ereignis"):
+        f = _finding(grund=grund, stderr=_STOERUNG_STDERR)
+        assert gc.ist_anbieter_stoerung(f) == (False, ""), grund
+    # Der Import braucht einen Papier-Ordner; der Test haengt nicht am echten.
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path))
+    import test_build_bauschleife as s
+    still = {"adapter_exit": 1, "returncode": None, "error": "",
+             "abbruch_grund": "still", "raw_output": "",
+             "stderr_tail": _STOERUNG_STDERR}
+    pool, karte = s._pool(s._k("opencode", "konto-a/m1", "konto-a"))
+    code, laeufe, stderr, stdout, *_rest = s._lauf(
+        monkeypatch, tmp_path, pool, karte, [still], modellwahl=None,
+        model="konto-a/m1")
+    assert code == s.build.EX_RUN_ERROR and len(laeufe) == 1, stderr
+    assert "Anbieter-Stoerung" not in stderr, stderr
+    assert '"abbruch_grund": "still"' in stdout, stdout

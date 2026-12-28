@@ -1391,18 +1391,6 @@ def _ohne_exporter_zeilen(text):
                      if "failed to export span batch" not in zeile.lower())
 
 
-def _ohne_stoerung_zeilen(text):
-    """#5871: eine voruebergehende Anbieter-Stoerung ist kein Konto-Limit. Nur
-    fuer die Limit-Pruefung ausblenden. Ist sie im ganzen Text belegt (ohne
-    echte Absage, `small=true` zaehlt nicht), sind alle uebrigen Treffer reine
-    Status-Zeilen desselben Fehlers und zaehlen nicht."""
-    ist_stoerung = gegencheck.adapter_puls.ist_anbieter_stoerung
-    zeilen = text.splitlines()
-    if ist_stoerung("\n".join(z for z in zeilen if "small=true" not in z)):
-        return ""
-    return "\n".join(z for z in zeilen if not ist_stoerung(z))
-
-
 def _ist_leerlauf(report):
     """W2/S2.2 — der Leerlauf: bezahlt, aber ohne jede Spur.
 
@@ -1613,16 +1601,20 @@ def classify(state, pruef_report=None, quelle="pruefung"):
         # W7b §D: an evidenced provider account refusal beats a timeout.
         # W7's exporter filter is reused, not relaxed. Plain model prose
         # containing 'usage limit' cannot override a time limit.
+        # #5871: eine Anbieter-Stoerung ist kein Konto-Limit; das Urteil faellt
+        # allein `gegencheck.ist_anbieter_stoerung`, fuer beide Limit-Stellen.
+        ohne_stoerung = []
         for f in report.get("findings") or []:
-            if not _ist_fehlschlag(f) or gegencheck.ist_pruefer_leerlauf(f)[0]:
+            if (not _ist_fehlschlag(f) or gegencheck.ist_pruefer_leerlauf(f)[0]
+                    or gegencheck.ist_anbieter_stoerung(f)[0]):
                 continue
-            if (_text(f.get("abbruch_grund")).startswith("kontingent")
-                    and not gegencheck.ist_anbieter_stoerung(f)[0]):
+            ohne_stoerung.append(f)
+            if _text(f.get("abbruch_grund")).startswith("kontingent"):
                 return Situation.PRUEF_INFRA_LIMIT
             if any(all(m in zeile for m in ("level=ERROR", "error.error="))
                    and _MUSTER_LIMIT.search(zeile)
-                   for zeile in _ohne_stoerung_zeilen(_ohne_exporter_zeilen(
-                       _text(f.get("stderr_tail")))).splitlines()):
+                   for zeile in _ohne_exporter_zeilen(
+                       _text(f.get("stderr_tail"))).splitlines()):
                 return Situation.PRUEF_INFRA_LIMIT
         if 4 in exits:
             return Situation.PRUEF_INFRA_TIMEOUT
@@ -1650,10 +1642,10 @@ def classify(state, pruef_report=None, quelle="pruefung"):
             # fuer die Klassifikation ausblenden; Rohbefund bleibt erhalten.
             # Eine echte 429-Zeile daneben muss weiterhin LIMIT ergeben.
             tails = [_ohne_exporter_zeilen(tail) for tail in _stderr_tails(report)]
-            # #5871: Stoerungs-Zeilen nur fuer LIMIT ausblenden; in `tails`
-            # bleiben sie, damit die TRANSIENT-Lage unten greift.
-            if any(_MUSTER_LIMIT.search(_ohne_stoerung_zeilen(t))
-                   for t in tails if t):
+            # #5871: fuer LIMIT zaehlen nur Befunde ohne Stoerung; in `tails`
+            # bleiben alle, damit die TRANSIENT-Lage unten greift.
+            if any(_MUSTER_LIMIT.search(_ohne_exporter_zeilen(
+                    _text(f.get("stderr_tail")))) for f in ohne_stoerung):
                 return Situation.PRUEF_INFRA_LIMIT
             if any(_MUSTER_SERVER.search(t) for t in tails if t):
                 return Situation.PRUEF_INFRA_SERVER

@@ -601,11 +601,17 @@ def agy_ist_anbieter_zeile(zeile):
 _ANBIETER_STOERUNG = re.compile(
     r"upstream model provider is temporarily unavailable", re.IGNORECASE)
 
+#: #5871: 402 nur in Status-Form (Zeilenanfang "402:", status/statusCode 402),
+#: nie als Ziffernfolge in Zeitstempel oder Kennung.
+_STATUS_402 = re.compile(
+    r"""^\s*402\s*:|\bstatus(?:_?code)?["']?\s*[=:]\s*402\b""",
+    re.IGNORECASE | re.MULTILINE)
+
 
 def ist_anbieter_stoerung(text):
     """#5871: Stoerungs-Wortlaut OHNE echte Absage im selben Text? Absage ist
-    die Limit-Menge ohne reine Status-Woerter (`eskalation._MUSTER_LIMIT_ABSAGE`)
-    und jedes belegte bleibende Signal (`SIGNALE`)."""
+    die Limit-Menge ohne reine Status-Woerter (`eskalation._MUSTER_LIMIT_ABSAGE`),
+    Status 402 und jedes belegte bleibende Signal (`SIGNALE`)."""
     if not isinstance(text, str) or not _ANBIETER_STOERUNG.search(text):
         return False
     try:
@@ -619,7 +625,7 @@ def ist_anbieter_stoerung(text):
         sys.stderr.write("[adapter_puls] WARNUNG: Limit-Muster nicht verfuegbar "
                          "(%s) - Stoerung gilt als Limit.\n" % exc)
         return False
-    if absage.search(text):
+    if absage.search(text) or _STATUS_402.search(text):
         return False
     return not any(klasse == KLASSE_BLEIBEND and re.search(rx, text)
                    for rx, _code, klasse, _herkunft in SIGNALE)
