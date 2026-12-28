@@ -2088,9 +2088,29 @@ class FakeAuf(Fake):
                             SimpleNamespace(stdout=str(Path(cwd) / ".git" / "info" / "exclude"),
                                             returncode=0))
 
+    def rolle(self, cwd):
+        # Orca-Selektorpfad ist in dieser Naht ein logischer Pfad; Daten liegen unter tmp_path.
+        if ot.norm(cwd) == ot.norm(self.starter_wt.partition("::")[2]):
+            cwd = self.caller
+        return super().rolle(cwd)
+
     def gh(self, *args):
         """SYS-TICKET-DOPPEL-01: `issue list` fuer die Treffersuche liefert `offene_liste` als JSON und ist
         eine reine Lesung (nur `calls`, kein `log`, kein `effects`)."""
+        # V-1: auch Selbstmeldungen lesen bei fehlender lokaler Zeile das Issue nach.
+        if args[:2] == ("issue", "view") and args[-1] == "body":
+            self.calls.append(("gh", *args))
+            return json.dumps({"body": ""})
+        # V-1 ergaenzt die frische Zuständigkeitslesung. Altfaelle haben eine belegte Zuordnung;
+        # neue Tests ersetzen diese gh-Grenze mit einem veraenderbaren Issue-Speicher.
+        if args[:2] == ("issue", "view") and args[-1] == "body,parent,labels,state":
+            self.calls.append(("gh", *args))
+            delegator = nachzug._rolle(self.basis_dir / str(args[2])) in ot.ROLLEN_DELEGATOR
+            return json.dumps({"body": "" if delegator else "Planer: #872", "parent": self.github_parent,
+                               "labels": [], "state": "OPEN"})
+        if args[:2] == ("label", "create") or (args[:2] == ("issue", "edit") and "--add-label" in args):
+            self.calls.append(("gh", *args))
+            return ""
         if args[:2] == ("issue", "list"):
             self.calls.append(("gh", *args))
             return json.dumps(self.offene_liste)
@@ -2799,6 +2819,7 @@ def fern_3202(auf_welt, tmp_path, monkeypatch):
     monkeypatch.setattr(auf_welt, "orca", ot.Naht.orca.__get__(auf_welt))
     # V3: Polling-Pause an der Zeit-Naht ersetzen; keine reale Wartezeit im Test.
     monkeypatch.setattr(ot.time, "sleep", lambda sekunden: None)
+    _5442_fern_rollen_antwort(auf_welt, monkeypatch)
     return auf_welt, spur
 
 
@@ -6866,8 +6887,11 @@ class FakeNeustart(FakeAuf):
         self.nr = "2700"
         self.ordner = self.basis_dir / self.nr
         self.ordner.mkdir(parents=True, exist_ok=True)
+        from scripts.ticket_sitzung import _rolle_block
+        # #5593: Rollen-Schreiber verlangt den echten eigenen gh-Lesebefehl.
         (self.ordner / "Auftrag.md").write_text(
-            "# Auftrag zu Ticket #2700: Neuer Bau Test\n\n## Erster Schritt\nx\n", encoding="utf-8")
+            "# Auftrag zu Ticket #2700: Neuer Bau Test\n\n" + _rolle_block("ticket", self.nr)
+            + "## Erster Schritt\nx\n", encoding="utf-8")
         self.zweig = "ticket/2700-neuer-bau-test"
         self.ziele = [(self.ordner, self.zweig)]
         self.h7 = "aus"
@@ -11072,6 +11096,7 @@ def welt_5327(auf_welt, monkeypatch):
 
     monkeypatch.setattr(w, "orca", orca)
     w.eintrag = ordner_anlegen
+    _5442_fern_rollen_antwort(w, monkeypatch)
     return w
 
 
@@ -12499,3 +12524,1070 @@ def test_5443_15_ordner_ohne_orca_eintrag(welt_5443, capsys, nummer, ferner_name
     assert not out.out and out.err.startswith("ABBRUCH: ")
     assert all(t in out.err for t in (str(nummer), str(pfad), "steht ohne Orca-Eintrag", "nichts gesetzt"))
     assert not sets_5327(w)
+
+
+def _5442_fern_rollen_antwort(w, monkeypatch):
+    # V-1: alte Fern-Attrappen haben keinen Python-Klon. Nur die neue reine
+    # Transport-Antwort ergaenzen; Rollenwahl/Prompt und alle anderen Fernwege bleiben echt.
+    original = ot.fern_lauf
+    w.fern_rolle = "ticket"
+    def fern(naht, umgebung, nr, funktionen, aufruf, ort, **kw):
+        if aufruf.startswith("json.dumps([Naht().rolle(z.pfad)"):
+            return json.dumps([w.fern_rolle])
+        if aufruf.startswith("json.dumps(fern_bestand_vor_ort("):
+            # Dieselbe reine Fern-Lesung liefert jetzt auch den Auftrag-Text; kein Python-Klon in dieser Attrappe.
+            return json.dumps([w.fern_rolle, ""])
+        return original(naht, umgebung, nr, funktionen, aufruf, ort, **kw)
+    monkeypatch.setattr(ot, "fern_lauf", fern)
+
+
+# V-1: nur die gh-Grenze ist ersetzt; Start/Neustart samt Auftrag-Schreibung bleiben echt.
+def _5442_github(w, monkeypatch, *, body="", parent=None, labels=()):
+    store = {"2700": {"body": body, "parent": parent, "state": "OPEN",
+                       "labels": [{"name": name} for name in labels]},
+             "872": {"body": "", "parent": None, "state": "OPEN", "labels": [{"name": "rolle:planer"}]},
+             "5136": {"body": "", "parent": None, "state": "OPEN", "labels": [{"name": "rolle:planer"}]}}
+    original = w.gh
+    monkeypatch.setattr(w, "bau_repo", lambda: "Hans-Henschel/kalter-stern", raising=False)
+    calls = []
+    def gh(*args, **kw):
+        if args[:2] == ("issue", "view") and args[-1] in ("body,parent,labels,state", "body", "state", "labels"):
+            calls.append(args)
+            daten = store[str(args[2])]
+            if isinstance(daten, Exception):
+                raise daten
+            return json.dumps({k: daten[k] for k in args[-1].split(",")})
+        if args[:2] == ("issue", "edit") and any(k in args for k in ("--body", "--body-file")):
+            calls.append(args)
+            store[str(args[2])]["body"] = (Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8")
+                                            if "--body-file" in args else args[args.index("--body") + 1])
+            return ""
+        if args[:2] == ("label", "create") or (args[:2] == ("issue", "edit") and
+                                                       any(k in args for k in ("--add-label", "--remove-label"))):
+            calls.append(args)
+            if "--add-label" in args:
+                store[str(args[2])]["labels"] = [{"name": "rolle:planer"}]
+            if "--remove-label" in args:
+                store[str(args[2])]["labels"] = []
+            return ""
+        return original(*args, **kw)
+    monkeypatch.setattr(w, "gh", gh)
+    return store, calls
+
+
+@pytest.mark.parametrize("rolle,label,fehler", [
+    ("planer", False, None), ("planer", True, None),
+    ("manager", True, None), ("ticket", True, None),
+    ("manager", False, None), (None, True, None),
+    ("planer", False, "create"), ("planer", False, "add"),
+    ("ticket", True, "remove"), ("manager", True, "lesen"),
+    ("planer", False, "rolle"),
+])
+def test_5442_label_bei_erreichbarer_fern_sitzung(welt_5327, monkeypatch, capsys, rolle, label, fehler):
+    # Fehler: erreichbarer Worker schreibt die Rolle, laesst aber das Planer-Label liegen.
+    # Bestand: #5593 test_worker_setzt_nur_rollenabschnitt prueft keine GitHub-Marke.
+    from scripts.ticket_sitzung import _rolle_block
+    w = welt_5327
+    ordner = w.basis_dir / "2700"
+    ordner.mkdir(parents=True)
+    w.auftrag_schreiben(ordner, w.issue, "ticket")
+    datei = ordner / "Auftrag.md"
+    with datei.open("a", encoding="utf-8") as f:
+        f.write("\nStarter: orca_session_id:bleibt\nStarter-Ticket: #123\nMeldeweg: worker\n")
+    vorher = datei.read_bytes()
+    w.ziele = [(ordner, "ticket/2700-test")]
+    w.laufende = [{"orcaSessionId": "schon-da", "state": "working"}]
+    original_git = w.git
+    monkeypatch.setattr(w, "git", lambda *a, **k: SimpleNamespace(stdout=str(w.caller))
+                        if a == ("rev-parse", "--show-toplevel") else original_git(*a, **k))
+    store, calls = _5442_github(w, monkeypatch, labels=("rolle:planer",) if label else ())
+    original_gh = w.gh
+    versucht = []
+    def gh(*args, **kw):
+        versucht.append(args)
+        if ((fehler == "create" and args[:2] == ("label", "create"))
+                or (fehler == "add" and "--add-label" in args)
+                or (fehler == "remove" and "--remove-label" in args)
+                or (fehler == "lesen" and args[:2] == ("issue", "view"))):
+            raise ot.Abbruch("Label-Grenze kaputt")
+        return original_gh(*args, **kw)
+    monkeypatch.setattr(w, "gh", gh)
+    if fehler == "rolle":
+        def rolle_kaputt(*args):
+            raise ot.Abbruch("Rolle kaputt")
+        monkeypatch.setattr(w, "rolle_setzen", rolle_kaputt)
+    w.log.clear()
+    args = ["auf", "2700", "--ohne-start", "--starter", "orca_session_id:neu"]
+    if rolle is not None:
+        args += ["--rolle", rolle]
+    assert ot.main(args, naht=w) == 1
+    ausgabe = capsys.readouterr()
+    beleg = json.loads(next(z.removeprefix("KS_AUF_ERREICHBAR ") for z in ausgabe.out.splitlines()
+                           if z.startswith("KS_AUF_ERREICHBAR ")))
+    assert ot.norm(beleg["ordner"]) == ot.norm(ordner)
+    assert "schon-da" in beleg["sitzungen"]
+    if rolle is None or fehler == "rolle":
+        assert datei.read_bytes() == vorher
+        assert not versucht
+        if rolle is None:
+            assert set(beleg) == {"ordner", "sitzungen"}
+        else:
+            assert beleg["rolle"] is None and beleg["rolle_fehler"] == "Rolle kaputt"
+    else:
+        alt = _rolle_block("ticket", "2700").replace("\n", os.linesep).encode("utf-8")
+        neu = _rolle_block(rolle, "2700").replace("\n", os.linesep).encode("utf-8")
+        assert alt in vorher
+        assert datei.read_bytes() == vorher.replace(alt, neu, 1)
+        assert beleg["rolle"] == rolle and "rolle_fehler" not in beleg
+        if fehler:
+            assert "WARNUNG" in ausgabe.out + ausgabe.err
+            assert "Planer-Label" in ausgabe.out + ausgabe.err
+            assert "Label-Grenze kaputt" in ausgabe.out + ausgabe.err
+        else:
+            assert bool(store["2700"]["labels"]) == (rolle == "planer")
+            assert sum(a[:2] == ("label", "create") for a in calls) == int(rolle == "planer")
+            assert sum("--add-label" in a for a in calls) == int(rolle == "planer")
+            assert sum("--remove-label" in a for a in calls) == int(label and rolle != "planer")
+        assert sum(a[:2] == ("issue", "view") for a in versucht) == 1
+    assert store["2700"]["body"] == ""
+    assert not any("--body" in a or "--body-file" in a for a in calls)
+    assert not [c for c in w.log if c[0] in ("auftrag", "starter", "starter-ticket", "marke", "board")]
+    assert not orca_calls(w, "agent", "launch")
+    assert not orca_calls(w, "chat", "rename")
+    assert not sets_5327(w)
+    assert not [c for c in w.calls if c[-1] in ("subIssues", "subIssues,url")]
+
+
+def _5442_manager(w):
+    (w.caller / "Auftrag.md").write_text("## Rolle\nManager: Test\n", encoding="utf-8")
+
+
+def _5442_lokal(w):
+    return nachzug.planer_lesen(nachzug._steuertext((w.basis_dir / "2700" / "Auftrag.md").read_text(encoding="utf-8")))
+
+
+@pytest.mark.parametrize("vorhanden", [False, True])
+def test_5442_auf_durch_planer_setzt_zeile(auf_welt, monkeypatch, capsys, vorhanden):
+    w = auf_welt
+    body = "Ziel unveraendert" + ("\nPlaner: #5136\n" if vorhanden else "")
+    store, calls = _5442_github(w, monkeypatch, body=body)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert store["2700"]["body"] == (body if vorhanden else "Ziel unveraendert\nPlaner: #872\n")
+    assert _5442_lokal(w) == ("5136" if vorhanden else "872", None)
+    if vorhanden:
+        assert "startender Planer #872 wechselt ihn nicht" in capsys.readouterr().out
+
+
+def test_5442_auf_durch_manager_nimmt_naechsten_planer_vorfahren(auf_welt, monkeypatch):
+    w = auf_welt
+    _5442_manager(w)
+    store, _ = _5442_github(w, monkeypatch, parent={"number": 3330})
+    store["3330"] = {"body": "", "parent": {"number": 5136}, "labels": [], "state": "OPEN"}
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert _5442_lokal(w) == ("5136", None)
+
+
+@pytest.mark.parametrize("fall", ["kein-fund", "kreis", "ungueltig", "geschlossen", "lesefehler", "offener-codeblock"])
+def test_5442_auf_ohne_fund_laut(auf_welt, monkeypatch, capsys, fall):
+    w = auf_welt
+    _5442_manager(w)
+    store, calls = _5442_github(w, monkeypatch, parent={"number": 3330})
+    store["3330"] = {"body": "", "parent": None, "labels": [], "state": "OPEN"}
+    if fall == "kreis":
+        store["3330"]["parent"] = {"number": 2700}
+    if fall == "ungueltig":
+        store["3330"]["body"] = "Planer: #Quatsch"  # Prosa ohne # ist seit Runde 5 keine Steuerzeile.
+    if fall in ("geschlossen", "offener-codeblock"):
+        store["3330"]["body"] = "Planer: #5136"
+        if fall == "geschlossen":
+            store["5136"]["state"] = "CLOSED"
+        else:
+            store["2700"]["body"] = "```python\nText"
+    if fall == "lesefehler":
+        store["3330"] = ot.Abbruch("GitHub nicht lesbar")
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    assert "WARNUNG" in out and "Planer" in out
+    assert _5442_lokal(w) == (None, None)
+    assert not any(a[:2] == ("issue", "edit") for a in calls)
+
+
+def test_5442_neustart_durch_manager_erhaelt_planer(neustart_welt, monkeypatch):
+    w = neustart_welt
+    _5442_manager(w)
+    _5442_github(w, monkeypatch, body="Planer: #5136")
+    assert ot.main(["neustart", w.nr], naht=w) == 0
+    assert _5442_lokal(w) == ("5136", None)
+
+
+@pytest.mark.parametrize("lesefehler", [False, True])
+def test_5442_selbst_neustart_und_neue_auftragsdatei_erhalten_planer(selbst_welt, monkeypatch, lesefehler):
+    w = selbst_welt
+    datei = w.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\nPlaner: #5136\n", encoding="utf-8")
+    store, _ = _5442_github(w, monkeypatch, body="Planer: #5136")
+    if lesefehler:
+        store["2700"] = ot.Abbruch("GitHub kaputt")
+    monkeypatch.setattr(w, "auftrag_offen", lambda *a: True)
+    w.folge = [("done", "stabil")] * 6
+    assert selbst_lauf(w) == 0
+    assert _5442_lokal(w) == ("5136", None)
+    ot.Naht.werkstueck_eintragen(w, w.ordner, w.issue, "x", "x", textblock="## Werkstück\nx\n")
+    ot.Naht.werkstueck_eintragen(w, w.ordner, w.issue, "x", "y", textblock="## Werkstück\ny\n")
+    assert _5442_lokal(w) == ("5136", None)
+
+
+@pytest.mark.parametrize("neustart,zielrolle", [(False, "ticket"), (True, "ticket"),
+                                                   (True, "manager"), (True, "planer")])
+def test_5442_fernstart_und_fernneustart_planer(fern_neustart_5329, welt_5327, monkeypatch, neustart, zielrolle):
+    caller, target, fern, _ = fern_neustart_5329
+    if not neustart:
+        caller = welt_5327
+    body = "Planer: #5136" if neustart and zielrolle == "ticket" else ""
+    store, calls = _5442_github(caller, monkeypatch, body=body,
+                              labels=("rolle:planer",) if zielrolle == "planer" else ())
+    if zielrolle != "ticket":
+        target.rolle_setzen(target.ordner, "2700", zielrolle)
+    # Beide Rechner sehen dasselbe GitHub, aber nicht die Rolle/Dateien des anderen.
+    original = target.gh
+    def gh(*args, **kw):
+        if args[:2] in (("issue", "view"), ("issue", "edit"), ("label", "create")) and (
+                args[-1] in ("body,parent,labels,state", "body", "state") or "--body" in args or "--body-file" in args or "--add-label" in args):
+            return caller.gh(*args, **kw)
+        return original(*args, **kw)
+    monkeypatch.setattr(target, "gh", gh)
+    if neustart:
+        _5442_manager(caller)
+    monkeypatch.chdir(caller.caller)
+    assert ot.main(["neustart" if neustart else "auf", "2700", "--rechner", "Hans02" if neustart else "hans-mini"], naht=caller) == 0
+    if not neustart:
+        # Transport-Naht von auf liefert den Fernbeleg; den realen Worker separat im Zielordner fahren.
+        target.chat_agenten = []
+        monkeypatch.chdir(target.caller)
+        assert ot.main(["auf", "2700", "--ohne-start", "--starter", "orca_session_id:sess-mini-1",
+                        "--starter-ticket", "872"], naht=target) == 0
+    erwartet = ("5136" if neustart else "872") if zielrolle == "ticket" else None
+    assert nachzug.planer_lesen(store["2700"]["body"]) == (erwartet, None)
+    assert _5442_lokal(target) == (erwartet, None)
+    if zielrolle != "ticket":
+        assert nachzug._rolle(target.ordner) == zielrolle
+    assert calls
+
+
+@pytest.mark.parametrize("rolle", ["planer", "manager", "ticket"])
+def test_5442_rolle_planer_label_ohne_zeile(neustart_welt, monkeypatch, rolle):
+    w = neustart_welt
+    _5442_manager(w)
+    store, calls = _5442_github(w, monkeypatch, labels=("rolle:planer",))
+    w.rolle_setzen(w.ordner, w.nr, "planer")
+    args = ["neustart", w.nr] + (["--rolle", rolle] if rolle != "planer" else [])
+    assert ot.main(args, naht=w) == 0
+    assert nachzug._rolle(w.ordner) == rolle
+    assert _5442_lokal(w) == (None, None)
+    assert bool(store["2700"]["labels"]) == (rolle == "planer")
+    assert any("--add-label" in a for a in calls) == (rolle == "planer")
+
+
+def test_5442_selbst_melden_an_planer(selbst_welt):
+    w = selbst_welt
+    datei = w.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\nPlaner: #5136\n", encoding="utf-8")
+    daten = _selbst_mit_meldeweg(w, "worker")
+    ot.selbst_melden(w, w.merker, daten["zeichen"], "fehler", "Orca kaputt")
+    kommentare = [a for a in w.log if a[0] == "kommentar"]
+    assert [k[3] for k in kommentare] == [w.nr, "5136"]
+    assert not orca_calls(w, "orchestration", "send")
+
+
+@pytest.mark.parametrize("body", ["## Ziel\nText\n\n## Wartet auf Hans\n", "```\n## Daten\n```\n## Ziel\nx", "## Ziel\n```offen\nx"])
+def test_5442_zeile_steht_vor_erster_ueberschrift(auf_welt, monkeypatch, body):
+    # Fehler: Planer im letzten Abschnitt wird zum Wartegrund; Daten-Fences sind keine Ueberschriften.
+    w = auf_welt
+    store, _ = _5442_github(w, monkeypatch, body=body)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    neu = store["2700"]["body"]
+    assert "Planer: #872\n\n## Ziel" in neu
+    assert neu.replace("Planer: #872\n\n", "", 1) == body
+
+
+@pytest.mark.parametrize("inzwischen", ["", "Planer: #5136\n"])
+def test_5442_issue_text_frisch_vor_dem_schreiben(auf_welt, monkeypatch, inzwischen):
+    # Fehler: Aenderung waehrend der Zustandslesung wird mit dem alten Body ueberschrieben.
+    w = auf_welt
+    store, calls = _5442_github(w, monkeypatch, body="## Ziel\nalt")
+    original = w.gh
+    geaendert = False
+    def gh(*args, **kw):
+        nonlocal geaendert
+        if args[:2] == ("issue", "view") and args[-1] == "state" and not geaendert:
+            store["2700"]["body"] = inzwischen + "## Ziel\nfremde Aenderung"
+            geaendert = True
+        return original(*args, **kw)
+    monkeypatch.setattr(w, "gh", gh)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert "fremde Aenderung" in store["2700"]["body"]
+    assert _5442_lokal(w) == ("5136" if inzwischen else "872", None)
+    assert all("--body-file" in a for a in calls if a[:2] == ("issue", "edit") and "--add-label" not in a)
+
+
+@pytest.mark.parametrize("rolle", ["ticket", "planer", "manager"])
+@pytest.mark.parametrize("zeile", ["Planer: #defekt", "Planer: #5136\nPlaner: #872", "Planer: #5136"])
+def test_5442_selbst_melden_defekte_zeile_und_delegator(selbst_welt, rolle, zeile):
+    w = selbst_welt
+    w.rolle_setzen(w.ordner, w.nr, rolle)
+    datei = w.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\n" + zeile + "\n", encoding="utf-8")
+    daten = _selbst_mit_meldeweg(w, "worker")
+    ot.selbst_melden(w, w.merker, daten["zeichen"], "fehler", "Orca kaputt")
+    kommentare = [a for a in w.log if a[0] == "kommentar"]
+    defekt = rolle == "ticket" and zeile != "Planer: #5136"
+    assert [k[3] for k in kommentare] == ([w.nr] if defekt else [w.nr, "5136" if rolle == "ticket" else "872"])
+    assert not orca_calls(w, "orchestration", "send")
+    if defekt:
+        assert "Planer-Zeile nicht lesbar" in kommentare[0][-1]
+        assert "Planer-Zeile nicht lesbar" in ot.selbst_snapshot(w.merker)["meldefehler"]
+
+
+@pytest.mark.parametrize("oertlich_defekt", [False, True])
+@pytest.mark.parametrize("fehler", ["ungueltig", "mehrfach", "geschlossen", "netz"])
+def test_5442_belegter_fehler_entfernt_oertliche_zeile(
+        neustart_welt, monkeypatch, capsys, fehler, oertlich_defekt):
+    w = neustart_welt
+    datei = w.ordner / "Auftrag.md"
+    body = {"ungueltig": "Planer: #defekt", "mehrfach": "Planer: #5136\nPlaner: #872"}.get(fehler, "Planer: #5136")
+    # Runde 7 / V7: Eine defekte Issue-Quelle widerlegt keinen offenen oertlichen
+    # Beleg. Beide Faelle pruefen: eigener defekter Beleg weg, gueltiger bleibt.
+    lokal = body if oertlich_defekt else "Planer: #5136"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\n" + lokal + "\n", encoding="utf-8")
+    store, _ = _5442_github(w, monkeypatch, body=body)
+    if fehler == "geschlossen":
+        # Runde 5: ein startender offener Planer ersetzt die Zeile; hier den Fehlerweg ohne ihn pruefen.
+        _5442_manager(w)
+        store["5136"]["state"] = "CLOSED"
+    if fehler == "netz":
+        store["2700"] = ot.Abbruch("Netz unlesbar")
+    assert ot.main(["neustart", w.nr], naht=w) == 0
+    entfernt = fehler == "geschlossen" or (oertlich_defekt and fehler != "netz")
+    assert _5442_lokal(w) == (None if entfernt else "5136", None)
+    assert "WARNUNG" in capsys.readouterr().out
+
+
+def test_5442_oertliche_zeile_gilt_bei_fehlender_issue_zeile(neustart_welt, monkeypatch, capsys):
+    w = neustart_welt
+    datei = w.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\nPlaner: #5136\n", encoding="utf-8")
+    store, _ = _5442_github(w, monkeypatch)
+    assert ot.main(["neustart", w.nr], naht=w) == 0
+    assert nachzug.planer_lesen(store["2700"]["body"]) == ("5136", None)
+    assert _5442_lokal(w) == ("5136", None)
+    assert "startender Planer #872 wechselt ihn nicht" in capsys.readouterr().out
+
+
+def test_5442_fern_aufrufer_aendert_kein_label(fern_neustart_5329, monkeypatch):
+    w, target, fern, _ = fern_neustart_5329
+    store, calls = _5442_github(w, monkeypatch, labels=("rolle:planer",))
+    # Abgewiesener Fernlauf: nur die vorbereitende Aufrufer-Seite erreicht GitHub.
+    def abgelehnt(*a, **kw):
+        raise ot.Abbruch("Fern-Neustart abgelehnt")
+    monkeypatch.setattr(ot, "fern_lauf", abgelehnt)
+    assert ot.main(["neustart", "2700", "--rechner", "Hans02", "--rolle", "ticket"], naht=w) != 0
+    assert store["2700"]["labels"] == [{"name": "rolle:planer"}]
+    assert not any(a[:2] == ("label", "create") or "--remove-label" in a or "--add-label" in a for a in calls)
+
+
+def test_5442_eltern_in_anderem_repo_laut(auf_welt, monkeypatch, capsys):
+    w = auf_welt
+    _5442_manager(w)
+    store, _ = _5442_github(w, monkeypatch, parent={"number": 5136, "url": "https://github.com/Fremd/Repo/issues/5136"})
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert _5442_lokal(w) == (None, None)
+    assert "anderes Repo" in capsys.readouterr().out
+    assert nachzug.planer_lesen(store["2700"]["body"]) == (None, None)
+
+
+def test_5442_unlesbare_auftragsdatei_wird_neu_geschrieben(auf_welt, monkeypatch):
+    w = auf_welt
+    ordner = w.basis_dir / "2700"
+    ordner.mkdir(parents=True, exist_ok=True)
+    (ordner / "Auftrag.md").write_bytes(b"\xff\xfe")
+    w.ziele = [(ordner, "ticket/2700-test")]
+    _5442_github(w, monkeypatch, body="Planer: #5136")
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert _5442_lokal(w) == ("5136", None)
+
+
+def test_5442_elternlos_ohne_planer_laut(auf_welt, monkeypatch, capsys):
+    w = auf_welt
+    _5442_manager(w)
+    _5442_github(w, monkeypatch)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert _5442_lokal(w) == (None, None)
+    assert "Planer nicht gefunden" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("issue_defekt", [False, True])
+@pytest.mark.parametrize("entfernen", [False, True])
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_5442_codeblock_in_auftrag_bleibt(
+        neustart_welt, monkeypatch, entfernen, fence, issue_defekt):
+    # Fehler: der Schreiber loescht Datenzeilen, die der gemeinsame Leser ausschliesst.
+    w = neustart_welt
+    _5442_manager(w)  # Kein neuer Starter-Beleg nach Entfernen der defekten Zeile.
+    datei = w.ordner / "Auftrag.md"
+    beispiel = f"{fence}\nPlaner: #123\n{fence}\n"
+    # Runde 7 / V7: Nur die selbst defekte oertliche Zeile entfernen; ein Fehler
+    # im Issue darf weder den gueltigen Beleg noch das Codeblock-Beispiel loeschen.
+    lokal = "Planer: #defekt\n" if entfernen else "Planer: #5136\n"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\n" + beispiel + lokal, encoding="utf-8")
+    _5442_github(w, monkeypatch, body="Planer: #defekt" if issue_defekt else "")
+    assert ot.main(["neustart", w.nr], naht=w) == 0
+    assert beispiel in datei.read_text(encoding="utf-8")
+    assert _5442_lokal(w) == (None if entfernen else "5136", None)
+
+
+def test_5442_label_ohne_rollenangabe_laut(neustart_welt, monkeypatch, capsys):
+    # Fehler: Label/Ordner-Konflikt erzeugt still eine eigene Zustaendigkeit.
+    w = neustart_welt
+    w.rolle_setzen(w.ordner, w.nr, "ticket")
+    store, calls = _5442_github(w, monkeypatch, labels=("rolle:planer",))
+    assert ot.main(["neustart", w.nr], naht=w) == 0
+    out = capsys.readouterr()
+    assert "WARNUNG" in out.out + out.err
+    assert f"neustart {w.nr} --rolle planer" in out.out + out.err
+    assert nachzug._rolle(w.ordner) == "ticket"
+    assert _5442_lokal(w) == (None, None)
+    assert nachzug.planer_lesen(store[w.nr]["body"]) == (None, None)
+    assert store[w.nr]["labels"] == [{"name": "rolle:planer"}]
+    assert not any("--remove-label" in a or "--add-label" in a for a in calls)
+
+
+@pytest.mark.parametrize("quelle", ["gueltig", "ungueltig", "mehrfach", "netz", "geschlossen"])
+def test_5442_selbst_melden_liest_issue_bei_fehlender_zeile(selbst_welt, monkeypatch, quelle):
+    # Fehler: Selbstmeldung faellt ohne lokale Zeile auf Starter zurueck, Stop-Hook nicht.
+    w = selbst_welt
+    body = {"ungueltig": "Planer: #defekt", "mehrfach": "Planer: #5136\nPlaner: #872"}.get(quelle, "Planer: #5136")
+    store, _ = _5442_github(w, monkeypatch, body=body)
+    if quelle == "netz":
+        store[w.nr] = ot.Abbruch("GitHub nicht lesbar")
+    if quelle == "geschlossen":
+        store["5136"]["state"] = "CLOSED"
+    daten = _selbst_mit_meldeweg(w, "worker")
+    ot.selbst_melden(w, w.merker, daten["zeichen"], "fehler", "Orca kaputt")
+    kommentare = [a for a in w.log if a[0] == "kommentar"]
+    assert [a[3] for a in kommentare] == ([w.nr, "5136"] if quelle == "gueltig" else [w.nr])
+    assert not orca_calls(w, "orchestration", "send")
+    if quelle != "gueltig":
+        assert "Planer" in ot.selbst_snapshot(w.merker)["meldefehler"]
+        assert "kein Weckruf" in kommentare[0][-1]
+
+
+@pytest.mark.parametrize("fehler", ["meldeweg", "datei"])
+def test_5442_selbst_melden_andere_lesefehler_wecken_starter(selbst_welt, monkeypatch, fehler):
+    # Fehler: pauschales Fehler-Flag unterdrueckt den bisherigen Orca-Weg.
+    w = selbst_welt
+    _5442_github(w, monkeypatch, body="")
+    daten = _selbst_mit_meldeweg(w, "unbekannt" if fehler == "meldeweg" else None)
+    if fehler == "datei":
+        original = Path.read_text
+        def lesen(pfad, *a, **kw):
+            if pfad == w.ordner / "Auftrag.md":
+                raise PermissionError("Auftrag.md gesperrt")
+            return original(pfad, *a, **kw)
+        monkeypatch.setattr(Path, "read_text", lesen)
+    ot.selbst_melden(w, w.merker, daten["zeichen"], "fehler", "Orca kaputt")
+    sendungen = orca_calls(w, "orchestration", "send")
+    assert len(sendungen) == 1
+    assert sendungen[0][sendungen[0].index("--to") + 1] == "orca_session_id:ursprung"
+    assert "Meldeweg nicht lesbar" in ot.selbst_snapshot(w.merker)["meldefehler"]
+
+
+def test_5442_abgeschnittene_auftragsdatei_ohne_rollensatz(neustart_welt, monkeypatch):
+    # Fehler: Rollensatz wird beim Neuschreiben als Zuständigkeitszeile angehaengt.
+    w = neustart_welt
+    datei = w.ordner / "Auftrag.md"
+    datei.write_text("## Rolle\nPlaner: Du führst diese Sitzung.\n", encoding="utf-8")
+    monkeypatch.setattr(w, "auftrag_offen", lambda *a: True)
+    _5442_github(w, monkeypatch, labels=("rolle:planer",))
+    assert ot.main(["neustart", w.nr], naht=w) == 0
+    assert nachzug._rolle(w.ordner) == "planer"
+    assert _5442_lokal(w) == (None, None)
+
+
+def test_5442_vorfahre_label_vor_defekter_zeile(auf_welt, monkeypatch):
+    # Fehler: Rollenlabel wird wegen einer irrelevanten defekten Altzeile verworfen.
+    w = auf_welt
+    _5442_manager(w)
+    store, _ = _5442_github(w, monkeypatch, parent={"number": 5136})
+    store["5136"]["body"] = "Planer: defekt"
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert _5442_lokal(w) == ("5136", None)
+
+
+@pytest.mark.parametrize("weg", ["auf", "neustart", "fern-auf", "fern-neustart"])
+@pytest.mark.parametrize("starter_rolle", ["manager", None])
+def test_5442_starter_rolle_und_nummer_aus_einem_ordner(request, monkeypatch, capsys, weg, starter_rolle):
+    # Fehler: Nummer aus Selektor, Rolle aus anderem cwd ergibt einen erfundenen Planer.
+    if weg == "fern-neustart":
+        w, _, _, _ = request.getfixturevalue("fern_neustart_5329")
+    else:
+        w = request.getfixturevalue("welt_5327" if weg == "fern-auf" else
+                                    "auf_welt" if weg == "auf" else "neustart_welt")
+    _5442_manager(w)
+    if starter_rolle is None:
+        (w.caller / "Auftrag.md").unlink()  # eigene tmp_path-Datei: Rolle absichtlich nicht lesbar
+    cwd = w.caller.parent / "991"
+    cwd.mkdir()
+    (cwd / "Auftrag.md").write_text("## Rolle\nPlaner: Test\n", encoding="utf-8")
+    monkeypatch.chdir(cwd)
+    store, _ = _5442_github(w, monkeypatch, parent={"number": 5136})
+    args = ["neustart" if "neustart" in weg else "auf", "2700"]
+    if weg.startswith("fern-"):
+        args += ["--rechner", "Hans02" if "neustart" in weg else "hans-mini"]
+        def abgelehnt(*a, **kw):
+            raise ot.Abbruch("Fernlauf nach Zuordnung abgelehnt; nichts geaendert")
+        monkeypatch.setattr(ot, "fern_lauf", abgelehnt)
+        monkeypatch.setattr(ot, "fern_rolle_lesen", lambda *a: "ticket")
+        # Die vorbereitende Fern-Lesung liefert jetzt Rolle und leeren Steuertext zusammen.
+        monkeypatch.setattr(ot, "fern_bestand_lesen", lambda *a: ("ticket", ""))
+    ot.main(args, naht=w)
+    assert nachzug.planer_lesen(store["2700"]["body"]) == ("5136", None)
+    out = capsys.readouterr()
+    assert "HINWEIS: Planer #5136 an #2700 eingetragen" in out.out + out.err
+
+
+@pytest.mark.parametrize("zustand", ["fehler", "abgebrochen", "unklar", "ruecknahme_offen"])
+@pytest.mark.parametrize("quelle", ["meldeweg", "datei", "planer"])
+def test_5442_selbst_melden_text_passt_zum_versand(selbst_welt, monkeypatch, zustand, quelle):
+    # Fehler: Kommentar behauptet keinen Weckruf trotz Orca-Versand; Nicht-Fehler lesen GitHub.
+    w = selbst_welt
+    _, calls = _5442_github(w, monkeypatch, body="Planer: #defekt" if quelle == "planer" else "")
+    daten = _selbst_mit_meldeweg(w, "unbekannt" if quelle == "meldeweg" else None)
+    if quelle == "datei":
+        original = Path.read_text
+        def lesen(pfad, *a, **kw):
+            if pfad == w.ordner / "Auftrag.md":
+                raise PermissionError("Auftrag.md gesperrt")
+            return original(pfad, *a, **kw)
+        monkeypatch.setattr(Path, "read_text", lesen)
+    ot.selbst_melden(w, w.merker, daten["zeichen"], zustand, "Start gescheitert")
+    gesperrt = zustand == "fehler" and quelle == "planer"
+    sendungen = orca_calls(w, "orchestration", "send")
+    assert bool(sendungen) is not gesperrt
+    eigen = [a for a in w.log if a[0] == "kommentar" and a[3] == w.nr][0][-1]
+    assert ("kein Weckruf" in eigen) is gesperrt
+    if zustand != "fehler":
+        assert not calls
+        assert not ot.selbst_snapshot(w.merker).get("meldefehler")
+        assert sendungen[0][sendungen[0].index("--to") + 1] == "orca_session_id:" + daten["alt"]
+
+
+@pytest.mark.parametrize("quelle", ["fehlt", "issue", "oertlich"])
+def test_5442_fern_seite_ordnet_nicht_selbst_zu(neustart_welt, monkeypatch, capsys, quelle):
+    # Fehler: Worker erfindet nach Aufrufer-Lesefehler einen Planer aus den Eltern.
+    w = neustart_welt
+    if quelle == "oertlich":
+        datei = w.ordner / "Auftrag.md"
+        datei.write_text(datei.read_text(encoding="utf-8") + "\nPlaner: #5136\n", encoding="utf-8")
+    store, calls = _5442_github(w, monkeypatch, body="Planer: #5136" if quelle == "issue" else "",
+                              parent={"number": 872})
+    w.chat_agenten = []
+    assert ot.main(["auf", "2700", "--ohne-start", "--starter", "orca_session_id:sess-mini-1",
+                    "--starter-ticket", "872"], naht=w) == 0
+    assert _5442_lokal(w) == (None if quelle == "fehlt" else "5136", None)
+    assert not any(a[:2] == ("issue", "view") and str(a[2]) == "872" for a in calls)
+    assert not any(a[:2] == ("issue", "edit") and "--body-file" in a for a in calls)
+    assert store["2700"]["body"] == ("Planer: #5136" if quelle == "issue" else "")
+    if quelle == "fehlt":
+        out = capsys.readouterr()
+        assert "WARNUNG" in out.out + out.err
+        assert "Aufrufer" in out.out + out.err
+
+
+@pytest.mark.parametrize("quelle", ["starter", "issue", "oertlich", "frisch", "vorfahr"])
+def test_5442_ticket_nie_eigener_planer(neustart_welt, monkeypatch, capsys, quelle):
+    # Fehler: jede dieser Quellen konnte das Ticket zu seinem eigenen Meldeziel machen.
+    w = neustart_welt
+    if quelle == "starter":
+        monkeypatch.setattr(ot, "starter_nummer", lambda *a: (w.nr, None))
+    if quelle == "oertlich":
+        datei = w.ordner / "Auftrag.md"
+        datei.write_text(datei.read_text(encoding="utf-8") + f"\nPlaner: #{w.nr}\n", encoding="utf-8")
+        assert nachzug.planer_melde_ziel(w.ordner, w.ordner)[1] == "Lesefehler"
+    store, calls = _5442_github(w, monkeypatch,
+                              body=f"Planer: #{w.nr}" if quelle == "issue" else "", parent={"number": 5136})
+    if quelle == "vorfahr":
+        _5442_manager(w)
+        store["5136"]["labels"] = []
+        store["5136"]["body"] = f"Planer: #{w.nr}"
+    if quelle == "frisch":
+        original = w.gh
+        def gh(*args, **kw):
+            if args[:2] == ("issue", "view") and args[-1] == "body":
+                store[w.nr]["body"] = f"Planer: #{w.nr}"
+            return original(*args, **kw)
+        monkeypatch.setattr(w, "gh", gh)
+    if quelle == "issue":
+        def lesen(nummer, feld):
+            return {feld: store[str(nummer)][feld]}
+        assert nachzug.planer_melde_ziel(w.ordner, w.ordner, lesen=lesen)[1] == "Lesefehler"
+    assert ot.main(["neustart", w.nr], naht=w) == 0
+    # Widerlegte oertliche Angabe sperrt die naechste Quelle (startender Planer) nicht mehr.
+    assert _5442_lokal(w) == ("5136" if quelle == "starter" else "872" if quelle == "oertlich" else None, None)
+    if quelle != "starter":
+        out = capsys.readouterr()
+        assert "WARNUNG" in out.out + out.err
+    assert not any(a[:2] == ("issue", "view") and str(a[2]) == w.nr and a[-1] == "state" for a in calls)
+
+
+@pytest.mark.parametrize("weg", ["auf", "neustart", "fern-auf", "fern-neustart"])
+def test_5442_startprompt_nutzt_wirksame_rolle(request, monkeypatch, weg):
+    # Fehler: Planer-Ordner bekommt beim Start ohne --rolle die Ticket-Leseanweisung.
+    if weg == "fern-neustart":
+        caller, w, _, gestartet = request.getfixturevalue("fern_neustart_5329")
+    elif weg == "fern-auf":
+        w = caller = request.getfixturevalue("welt_5327")
+        w.nr = "2700"
+        w.eintrag(2700, "hans-mini")
+        w.fern_rolle = "planer"
+    else:
+        w = request.getfixturevalue("neustart_welt")
+        caller = w
+    if weg != "fern-auf":
+        w.rolle_setzen(w.ordner, w.nr, "planer")
+    _5442_github(w, monkeypatch, labels=("rolle:planer",))
+    if weg == "auf":
+        w.chat_agenten = []
+    args = ["neustart" if "neustart" in weg else "auf", w.nr]
+    if weg.startswith("fern-"):
+        args += ["--rechner", "Hans02" if weg == "fern-neustart" else "hans-mini"]
+    assert ot.main(args, naht=caller) == 0
+    launches = gestartet if weg == "fern-neustart" else orca_calls(w, "agent", "launch")
+    assert len(launches) == 1
+    prompt = launches[0][launches[0].index("--prompt") + 1]
+    assert ".opencode/agent/ks-steuer.md" in prompt
+    assert ".opencode/agent/ks-ticket.md" not in prompt
+    if weg != "fern-auf":
+        assert nachzug._rolle(w.ordner) == "planer"
+
+
+@pytest.mark.parametrize("quelle", ["ungueltig", "mehrfach", "eigen", "geschlossen", "lesefehler"])
+@pytest.mark.parametrize("starter", ["planer", "manager"])
+def test_5442_widerlegte_quelle_naechste_gilt(neustart_welt, monkeypatch, capsys, quelle, starter):
+    # Bestand: test_5442_belegter_fehler_entfernt_oertliche_zeile; neu: naechste Quelle wird genutzt.
+    w = neustart_welt
+    if starter == "manager":
+        _5442_manager(w)
+    zeile = {"ungueltig": "Planer: #abc", "mehrfach": "Planer: #1\nPlaner: #2",
+             "eigen": "Planer: #2700", "geschlossen": "Planer: #3330",
+             "lesefehler": "Planer: #3330"}[quelle]
+    datei = w.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\n" + zeile + "\n", encoding="utf-8")
+    store, _ = _5442_github(w, monkeypatch, parent={"number": 5136})
+    store["3330"] = (ot.Abbruch("Netz unlesbar") if quelle == "lesefehler" else
+                     {"state": "CLOSED"})
+    assert ot.main(["neustart", w.nr], naht=w) == 0
+    if quelle == "lesefehler":
+        assert "Planer: #3330" in datei.read_text(encoding="utf-8")
+        assert nachzug.planer_lesen(store[w.nr]["body"]) == (None, None)
+    else:
+        erwartet = "872" if starter == "planer" else "5136"
+        assert _5442_lokal(w) == (erwartet, None)
+        assert nachzug.planer_lesen(store[w.nr]["body"]) == (erwartet, None)
+    out = capsys.readouterr()
+    assert "WARNUNG" in out.out + out.err
+
+
+@pytest.mark.parametrize("starter", ["planer", "manager"])
+def test_5442_geschlossener_planer_wird_durch_startenden_ersetzt(neustart_welt, monkeypatch, capsys, starter):
+    # Bestand: test_5442_neustart_durch_manager_erhaelt_planer; neu: geschlossene Issue-Zustaendigkeit ersetzen.
+    w = neustart_welt
+    if starter == "manager":
+        _5442_manager(w)
+    body = "Fremder Text\nPlaner: #5136  \n\n## Ziel\nInhalt bleibt\n"
+    store, _ = _5442_github(w, monkeypatch, body=body)
+    store["5136"]["state"] = "CLOSED"
+    assert ot.main(["neustart", w.nr], naht=w) == 0
+    out = capsys.readouterr().out
+    if starter == "planer":
+        assert store[w.nr]["body"] == body.replace("Planer: #5136  ", "Planer: #872")
+        assert _5442_lokal(w) == ("872", None)
+        assert "5136" in out and "872" in out and "HINWEIS" in out
+    else:
+        assert store[w.nr]["body"] == body
+        assert "WARNUNG" in out and "Ticket-Text" in out and "Planer:" in out
+
+
+@pytest.mark.parametrize("rolle", [None, "veraltet"])
+@pytest.mark.parametrize("weg", ["auf", "neustart", "fern-neustart"])
+def test_5442_unbekannte_rolle_ordnet_nicht_zu(request, monkeypatch, capsys, rolle, weg):
+    # Bestand: test_5442_startprompt_nutzt_wirksame_rolle; neu: unlesbare Rolle ist keine Ticket-Rolle.
+    if weg == "fern-neustart":
+        caller, w, _, gestartet = request.getfixturevalue("fern_neustart_5329")
+    else:
+        caller = w = request.getfixturevalue("neustart_welt")
+    original = w.rolle
+    monkeypatch.setattr(w, "rolle", lambda p: rolle if Path(p) == w.ordner else original(p))
+    store, _ = _5442_github(w, monkeypatch)
+    if weg == "auf":
+        w.chat_agenten = []
+    args = ["neustart" if weg == "fern-neustart" else weg, w.nr]
+    if weg == "fern-neustart":
+        args += ["--rechner", "Hans02"]
+    assert ot.main(args, naht=caller) == 0
+    assert nachzug.planer_lesen(store[w.nr]["body"]) == (None, None)
+    launches = gestartet if weg == "fern-neustart" else orca_calls(w, "agent", "launch")
+    assert len(launches) == 1
+    prompt = launches[0][launches[0].index("--prompt") + 1]
+    assert ".opencode/agent/ks-ticket.md" in prompt
+    out = capsys.readouterr()
+    assert "WARNUNG" in out.out + out.err
+
+
+@pytest.mark.parametrize("weg", ["auf", "neustart"])
+def test_5442_fernstart_trotz_unlesbarer_rolle(request, monkeypatch, capsys, weg):
+    # Bestand: test_5442_fernstart_und_fernneustart_planer; neu: Rollenlesefehler nach Vorbereitung.
+    if weg == "auf":
+        w = request.getfixturevalue("welt_5327")
+        w.nr = "2700"
+        w.eintrag(2700, "hans-mini")
+        _5442_github(w, monkeypatch, body="Planer: #5136")
+        launches = None
+        rechner = "hans-mini"
+    else:
+        w, _, _, launches = request.getfixturevalue("fern_neustart_5329")
+        _5442_github(w, monkeypatch, body="Planer: #5136")
+        original = ot.fern_lauf
+        def fern(*a, **kw):
+            text = original(*a, **kw)
+            if kw.get("befehl") == "neustart" and "neustart_ausfuehren(" in a[4]:
+                daten = json.loads(text)
+                daten.pop("rolle", None)  # alter Klon
+                return json.dumps(daten)
+            return text
+        monkeypatch.setattr(ot, "fern_lauf", fern)
+        rechner = "Hans02"
+        w.nr = "2700"
+    def kaputt(*a):
+        raise ot.Abbruch("Rolle am Fernrechner nicht lesbar")
+    monkeypatch.setattr(ot, "fern_rolle_lesen", kaputt)
+    assert ot.main([weg, w.nr, "--rechner", rechner], naht=w) == 0
+    if launches is None:
+        launches = orca_calls(w, "agent", "launch")
+    assert len(launches) == 1
+    assert ".opencode/agent/ks-ticket.md" in launches[0][launches[0].index("--prompt") + 1]
+    out = capsys.readouterr()
+    assert "WARNUNG" in out.out + out.err
+
+
+def test_5442_auftrag_ziel_ohne_planer_zeile(auf_welt, monkeypatch):
+    # Bestand: test_naht_auftrag_schreiben_echte_legacy_form; neu: echte Ziel-Schreibung ohne Steuerzeile.
+    w = auf_welt
+    body = "Planer:\t#5136  \n\n## Ziel\nDas eigentliche Ziel\n\n```\nPlaner: #77\n```\n"
+    _5442_github(w, monkeypatch, body=body)
+    w.issue["body"] = body
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    text = (w.basis_dir / "2700" / "Auftrag.md").read_text(encoding="utf-8")
+    ziel = text.split("## Ziel\n", 1)[1].split("\n## ", 1)[0]
+    assert ziel.startswith("Das eigentliche Ziel\n")
+    assert "```\nPlaner: #77\n```" in ziel
+    assert "Planer:\t#5136" not in ziel
+
+
+@pytest.mark.parametrize("fehler", [None, "frischlesen", "schreiben", "gegenlesen"])
+@pytest.mark.parametrize("starter", ["manager", "planer"])
+def test_5442_offene_oertliche_zeile_ueberlebt_geschlossenen_issue_planer(
+        neustart_welt, monkeypatch, capsys, fehler, starter):
+    # Nur die eigene Widerlegung darf die oertliche Zeile entfernen, kein spaeterer Fehler.
+    w = neustart_welt
+    if starter == "manager":
+        _5442_manager(w)
+    datei = w.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\nPlaner: #5137\n", encoding="utf-8")
+    store, calls = _5442_github(w, monkeypatch, body="Planer: #5136\n")
+    store["5136"]["state"] = "CLOSED"
+    store["5137"] = {"state": "OPEN"}
+    original = w.gh
+    lesungen = 0
+    def gh(*args, **kw):
+        nonlocal lesungen
+        if args[:2] == ("issue", "view") and args[2] == w.nr and args[-1] == "body":
+            lesungen += 1
+            if (fehler == "frischlesen" and lesungen == 1) or (fehler == "gegenlesen" and lesungen == 2):
+                raise ot.Abbruch("Nachweis-Lesung kaputt")
+        if fehler == "schreiben" and "--body-file" in args:
+            raise ot.Abbruch("Issue-Schreibung kaputt")
+        return original(*args, **kw)
+    monkeypatch.setattr(w, "gh", gh)
+    assert ot.main(["neustart", w.nr], naht=w) == 0
+    assert _5442_lokal(w) == ("5137", None)
+    assert nachzug.planer_lesen(store[w.nr]["body"]) == (
+        "5136" if fehler in ("frischlesen", "schreiben") else "5137", None)
+    out = capsys.readouterr()
+    if fehler:
+        assert "WARNUNG" in out.out + out.err
+    else:
+        assert "5136" in out.out and "5137" in out.out
+    assert not any(a[:2] == ("issue", "view") and a[2] == "872" for a in calls)
+
+
+@pytest.mark.parametrize("issue", ["fehlt", "geschlossen"])
+@pytest.mark.parametrize("weg", ["auf", "neustart"])
+@pytest.mark.parametrize("lesefehler", [False, True])
+def test_5442_fern_oertliche_zeile_vor_starter(
+        fern_neustart_5329, monkeypatch, capsys, issue, weg, lesefehler):
+    # Echter Versand der Lesefunktion an einen Klon ohne deren neue API.
+    caller, target, fern, gestartet = fern_neustart_5329
+    # Alter Klon kennt keinen der neuen Namen; der Leser muss wirklich mitgeschickt werden.
+    monkeypatch.delattr(sys.modules["orca_ticket"], "fern_bestand_vor_ort", raising=False)
+    monkeypatch.delattr(sys.modules["orca_ticket"], "fern_bestand_lesen", raising=False)
+    datei = target.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\nPlaner: #5137\n", encoding="utf-8")
+    store, calls = _5442_github(caller, monkeypatch,
+                                body="Planer: #5136\n" if issue == "geschlossen" else "")
+    store["5136"]["state"] = "CLOSED"
+    store["5137"] = {"state": "OPEN"}
+    # Die Aufrufer-Seite muss schon vor Vorbereitung/Launch richtig schreiben.
+    original = ot.fern_lauf
+    gesehen = []
+    def fern_lauf(*args, **kw):
+        if "fern_neustart_vor_ort(" in args[4]:
+            gesehen.append(nachzug.planer_lesen(store["2700"]["body"]))
+            raise ot.Abbruch("Probe endet vor Fern-Schreibung")
+        if lesefehler:
+            raise ot.Abbruch("Fern-Bestand unlesbar")
+        return original(*args, **kw)
+    monkeypatch.setattr(ot, "fern_lauf", fern_lauf)
+    # Fern-auf nutzt hier nur die echte Quellen-Vorbereitung; danach stoppt die Terminal-Naht.
+    if weg == "auf":
+        original_orca = caller.orca
+        def orca(*args, **kw):
+            if args[:2] == ("terminal", "create") and "KS_AUF_ENDE" in str(args):
+                gesehen.append(nachzug.planer_lesen(store["2700"]["body"]))
+                raise ot.Abbruch("Probe endet vor Fern-Schreibung")
+            return original_orca(*args, **kw)
+        monkeypatch.setattr(caller, "orca", orca)
+    args = [weg, "2700", "--rechner", "Hans02"]
+    assert ot.main(args, naht=caller) == 1
+    erwartet = ("5136" if issue == "geschlossen" else None) if lesefehler else "5137"
+    assert gesehen == [(erwartet, None)]
+    assert not gestartet
+    assert "Planer: #5137" in datei.read_text(encoding="utf-8")
+    if lesefehler:
+        out = capsys.readouterr()
+        assert "Fern-Bestand unlesbar" in out.out + out.err
+        assert not any("--body-file" in a for a in calls)
+    else:
+        assert sum(a[:2] == ("terminal", "create") for a in fern.calls) == 1
+        # V7: Ergebnis statt des Namens/Quelltexts der transportierten Implementierung.
+        assert nachzug.planer_lesen(store["2700"]["body"]) == ("5137", None)
+
+
+@pytest.mark.parametrize("quelle", ["label", "zeile"])
+def test_5442_geschlossener_vorfahre_wird_uebersprungen(auf_welt, monkeypatch, capsys, quelle):
+    w = auf_welt
+    _5442_manager(w)
+    store, _ = _5442_github(w, monkeypatch, parent={"number": 3330})
+    store["3330"] = {"state": "CLOSED" if quelle == "label" else "OPEN",
+                     "labels": [{"name": "rolle:planer"}] if quelle == "label" else [],
+                     "body": "" if quelle == "label" else "Planer: #5137\n",
+                     "parent": {"number": 5136}}
+    store["5137"] = {"state": "CLOSED"}
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert _5442_lokal(w) == ("5136", None)
+    assert nachzug.planer_lesen(store["2700"]["body"]) == ("5136", None)
+    out = capsys.readouterr()
+    assert "WARNUNG" in out.out + out.err and "geschlossen" in out.out + out.err
+
+
+@pytest.mark.parametrize("leser", ["bestand", "rolle"])
+@pytest.mark.parametrize("ancestor", [1, 128])
+def test_5442_fern_bestand_auf_aelterem_klon(fern_neustart_5329, monkeypatch, leser, ancestor):
+    # Fehler: reine Bestandslesung scheitert am Vorfahr-Tor fuer schreibende Laeufe.
+    caller, target, fern, gestartet = fern_neustart_5329
+    fern.ancestor = ancestor
+    monkeypatch.delattr(sys.modules["orca_ticket"], "fern_bestand_vor_ort", raising=False)
+    datei = target.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\nPlaner: #5137\n", encoding="utf-8")
+    vorher = datei.read_bytes()
+    if leser == "bestand":
+        rolle, text = ot.fern_bestand_lesen(caller, "2700", "Hans02")
+        assert rolle == "ticket"
+        assert nachzug.planer_lesen(text) == ("5137", None)
+    else:
+        assert ot.fern_rolle_lesen(caller, "2700", "Hans02") == "ticket"
+    assert datei.read_bytes() == vorher
+    assert not gestartet
+    assert not [a for a in fern.target_git if a[:2] == ["merge-base", "--is-ancestor"]]
+
+
+@pytest.mark.parametrize("quelle", ["fehlt", "issue", "oertlich"])
+def test_5442_selbst_neustart_ohne_beleg_ordnet_nicht_zu(selbst_welt, monkeypatch, quelle):
+    # Fehler: Selbst-Neustart erfindet die unbekannte Starter-Zustaendigkeit aus Vorfahren.
+    w = selbst_welt
+    if quelle == "oertlich":
+        datei = w.ordner / "Auftrag.md"
+        datei.write_text(datei.read_text(encoding="utf-8") + "\nPlaner: #5136\n", encoding="utf-8")
+    store, calls = _5442_github(w, monkeypatch, body="Planer: #5136" if quelle == "issue" else "",
+                                parent={"number": 872})
+    w.folge = [("done", "stabil")] * 6
+    assert selbst_lauf(w) == 0
+    erwartet = None if quelle == "fehlt" else "5136"
+    assert _5442_lokal(w) == (erwartet, None)
+    assert nachzug.planer_lesen(store[w.nr]["body"]) == (erwartet, None)
+    assert not any(a[:2] == ("issue", "view") and a[2] == "872" for a in calls)
+    if quelle == "fehlt":
+        # Selbst-Lauf legt seinen Bericht im Merker ab, nicht auf stdout.
+        bericht = ot.selbst_snapshot(w.merker)["grund"]
+        assert "WARNUNG" in bericht and "Planer" in bericht
+        assert nachzug._starter_ticket(w.ordner) == "872"
+
+
+@pytest.mark.parametrize("quelle", ["netz", "ungueltig", "geschlossen"])
+@pytest.mark.parametrize("kommentar_fehler", [False, True])
+def test_5442_selbst_melden_ohne_github_weckt_ueber_orca(
+        selbst_welt, monkeypatch, quelle, kommentar_fehler):
+    # Fehler: Netzausfall verschluckt Kommentar UND den bisherigen Orca-Weckruf.
+    w = selbst_welt
+    store, _ = _5442_github(w, monkeypatch, body="Planer: #defekt" if quelle == "ungueltig" else "Planer: #5136")
+    if quelle == "netz":
+        store[w.nr] = ot.Abbruch("GitHub Netz ausgefallen")
+    if quelle == "geschlossen":
+        store["5136"]["state"] = "CLOSED"
+    daten = _selbst_mit_meldeweg(w, "worker")
+    original = w.gh
+    def gh(*args, **kw):
+        if kommentar_fehler and args[:2] == ("issue", "comment"):
+            raise ot.Abbruch("GitHub Kommentar ausgefallen")
+        return original(*args, **kw)
+    monkeypatch.setattr(w, "gh", gh)
+    ot.selbst_melden(w, w.merker, daten["zeichen"], "fehler", "Start gescheitert")
+    sendungen = orca_calls(w, "orchestration", "send")
+    assert bool(sendungen) == (quelle == "netz" and kommentar_fehler)
+    if sendungen:
+        assert len(sendungen) == 1
+        assert sendungen[0][sendungen[0].index("--to") + 1] == "orca_session_id:ursprung"
+        text = sendungen[0][sendungen[0].index("--body") + 1]
+        assert "GitHub Netz ausgefallen" in text and "Start gescheitert" in text
+    assert "Planer" in ot.selbst_snapshot(w.merker)["meldefehler"]
+
+
+@pytest.mark.parametrize("schreibfehler", [False, True])
+def test_5442_planer_zeile_ueberlebt_schreibfehler(selbst_welt, monkeypatch, schreibfehler):
+    # Fehler: finally rettet Starter/Alt-Chat, aber nicht die alte Planer-Zeile.
+    w = selbst_welt
+    datei = w.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\nPlaner: #5136\n", encoding="utf-8")
+    _5442_github(w, monkeypatch, body="Planer: #5136")
+    monkeypatch.setattr(w, "auftrag_offen", lambda *a: True)
+    original = w.auftrag_schreiben
+    def schreiben(*args):
+        original(*args)
+        if schreibfehler:
+            raise ot.Abbruch("Schreibabbruch nach Auftrag")
+    monkeypatch.setattr(w, "auftrag_schreiben", schreiben)
+    w.folge = [("done", "stabil")] * 6
+    assert selbst_lauf(w) == int(schreibfehler)
+    assert _5442_lokal(w) == ("5136", None)
+    zeilen, _ = nachzug._planer_steuerzeilen(nachzug._steuertext(datei.read_text(encoding="utf-8")))
+    assert len(zeilen) == 1
+
+
+@pytest.mark.parametrize("issue", ["ungueltig", "geschlossen"])
+def test_5442_warnung_nach_entfernter_oertlicher_zeile(neustart_welt, monkeypatch, capsys, issue):
+    # Audit Runde 2: Catch-all behauptet Erhaltung nach belegter Entfernung.
+    w = neustart_welt
+    _5442_manager(w)
+    datei = w.ordner / "Auftrag.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\nPlaner: #defekt\n", encoding="utf-8")
+    store, _ = _5442_github(w, monkeypatch, body="Planer: #defekt" if issue == "ungueltig" else "Planer: #5136")
+    store["5136"]["state"] = "CLOSED"
+    assert ot.main(["neustart", w.nr], naht=w) == 0
+    assert _5442_lokal(w) == (None, None)
+    out = capsys.readouterr()
+    assert "entfernt" in out.out + out.err
+    assert "örtliche Zeile bleibt erhalten" not in out.out + out.err
+
+
+@pytest.mark.parametrize("anker", [False, True])
+@pytest.mark.parametrize("fence", ["```", "~~~~", "   ```python"])
+def test_5442_starter_beispiel_im_codeblock(neustart_welt, monkeypatch, fence, anker):
+    # Bestand: test_5442_codeblock_in_auftrag_bleibt schuetzt Planer-Beispiele,
+    # nicht den Starter-Anker. Fehler: neue Steuerzeile wird im Beispiel versteckt.
+    w = neustart_welt
+    datei = w.ordner / "Auftrag.md"
+    ende = "~~~~" if fence.startswith("~") else "```"
+    beispiel = f"{fence}\nStarter: orca_session_id:demo\n{ende}\n"
+    text = datei.read_text(encoding="utf-8")
+    kopf, trenn, steuer = text.rpartition("## Erster Schritt\n")
+    assert trenn
+    if anker:
+        steuer += "\nStarter: orca_session_id:echt\n"
+    datei.write_text(kopf + trenn + beispiel + steuer, encoding="utf-8")
+    _5442_github(w, monkeypatch, body="Planer: #5136\n")
+    assert ot.planer_zuordnen(w, w.nr, ordner=w.ordner, rolle="ticket") == []
+    assert beispiel in datei.read_text(encoding="utf-8")
+    assert _5442_lokal(w) == ("5136", None)
+    # Der echte Hook-Leser muss jetzt ohne Netz dasselbe Ziel finden.
+    def kein_netz(*args, **kwargs):
+        pytest.fail("oertliche Planer-Zeile darf keine GitHub-Lesung ausloesen")
+    monkeypatch.setattr(nachzug.subprocess, "run", kein_netz)
+    ziel, quelle, grund = nachzug._melde_ziel(w.ordner, w.ordner)
+    assert ziel == "5136" and grund is None
+
+
+@pytest.mark.parametrize("fence", ["```python", "~~~~"])
+@pytest.mark.parametrize("anker", [False, True])
+def test_5442_oertlicher_offener_codeblock_laut(neustart_welt, monkeypatch, fence, anker):
+    # Nachbar: test_5442_starter_beispiel_im_codeblock schliesst alle Fences.
+    # Fehler: ohne echten Starter-Anker wird die Planer-Zeile unsichtbar angehaengt.
+    w = neustart_welt
+    datei = w.ordner / "Auftrag.md"
+    kopf, trenn, _ = datei.read_text(encoding="utf-8").rpartition("## Erster Schritt\n")
+    assert trenn
+    steuer = ("Starter: orca_session_id:echt\n" if anker else "")
+    steuer += f"{fence}\nStarter: orca_session_id:beispiel\nBeispiel bleibt offen\n"
+    datei.write_text(kopf + trenn + steuer, encoding="utf-8")
+    vorher = datei.read_bytes()
+    _5442_github(w, monkeypatch, body="Planer: #5136\n")
+    warnungen = ot.planer_zuordnen(w, w.nr, ordner=w.ordner, rolle="ticket")
+    if anker:
+        assert warnungen == []
+        assert _5442_lokal(w) == ("5136", None)
+        assert steuer in datei.read_text(encoding="utf-8")
+    else:
+        assert warnungen, "offener Codeblock ohne sicheren Anker muss laut bleiben"
+        assert datei.read_bytes() == vorher, "kein Schreiben in einen offenen Codeblock"
+        assert _5442_lokal(w) == (None, None)
+
+
+@pytest.mark.parametrize("steuerteil", [None, "Starter: demo\nPlaner: #5137\n", ""])
+def test_5442_fern_bestand_liefert_nur_steuertext(fern_neustart_5329, monkeypatch, steuerteil):
+    # Bestand: test_5442_fern_bestand_auf_aelterem_klon prueft Lesbarkeit,
+    # nicht die Antwortgroesse oder eine fehlende Steuertext-Ueberschrift.
+    caller, target, fern, gestartet = fern_neustart_5329
+    monkeypatch.delattr(sys.modules["orca_ticket"], "fern_bestand_vor_ort", raising=False)
+    datei = target.ordner / "Auftrag.md"
+    # Langer Zieltext, Sonderzeichen und eine fruehere gleichnamige Ueberschrift
+    # duerfen nicht in die Fern-Antwort gelangen; ohne letzte Marke fehlt der Beleg.
+    from scripts.ticket_sitzung import _rolle_block
+    kopf = _rolle_block("ticket", "2700") + "\n## Ziel\n" + ('Text "\\ ä\n' * 20000)
+    if steuerteil is not None:
+        kopf += "## Erster Schritt\nPlaner: #99\n## Erster Schritt\n" + steuerteil
+    else:
+        kopf += "Planer: #99\n"
+    datei.write_text(kopf, encoding="utf-8")
+    vorher = datei.read_bytes()
+    original = ot.fern_lauf
+    antworten = []
+    def lesen(*args, **kwargs):
+        roh = original(*args, **kwargs)
+        antworten.append(json.loads(roh))
+        return roh
+    monkeypatch.setattr(ot, "fern_lauf", lesen)
+    rolle, text = ot.fern_bestand_lesen(caller, "2700", "Hans02")
+    erwartet = "" if steuerteil is None else steuerteil
+    assert antworten == [["ticket", erwartet]]
+    assert rolle == "ticket" and text == erwartet
+    assert nachzug.planer_lesen(text) == ("5137" if steuerteil else None, None)
+    assert datei.read_bytes() == vorher
+    assert not gestartet

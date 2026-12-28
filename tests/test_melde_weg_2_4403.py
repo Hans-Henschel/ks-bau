@@ -64,6 +64,10 @@ zeile_anhaengen(os.environ["KS_FAKE_GH_SPUR"], json.dumps(a, ensure_ascii=False)
 if a[:2] == ["repo", "view"]:
     sys.stdout.write(json.dumps({"nameWithOwner": "Hans-Henschel/kalter-stern"}))
     sys.exit(0)
+# V-1: fehlende oertliche Planer-Zeile wird am eigenen Issue nachgelesen.
+if a[:2] == ["issue", "view"] and a[-1] == "body":
+    sys.stdout.write(json.dumps({"body": ""}))
+    sys.exit(0)
 if a[:2] == ["issue", "comment"]:
     if os.environ.get("KS_FAKE_GH_FEHLER"):
         sys.stderr.write(os.environ["KS_FAKE_GH_FEHLER"] + "\n")
@@ -521,7 +525,7 @@ class Takt:
         self.welt, self.t = welt, self.START
         self.start = self.t
         self.aufrufe = []                    # (art, argumente, timeout)
-        self.dauer = {"eltern": 0.66, "kommentar": 0.66, "orca": 0.5, "git": 0.1}
+        self.dauer = {"planer": 0.66, "eltern": 0.66, "kommentar": 0.66, "orca": 0.5, "git": 0.1}
         self.eltern = None                   # None: wie `Welt(parent=...)` (KS_FAKE_GH_PARENT); sonst ("keins",) | ("eltern", nr, state)
         self.kommentar_fehler = 0            # die ersten n Kommentar-Aufrufe scheitern (Exit 1)
         self.git_blob = {}                   # Pfad -> True (blob) / False
@@ -580,6 +584,10 @@ class Takt:
                         "gh: No parent issue found (HTTP 404)"
                 else:
                     rc, out, err = 0, json.dumps({"number": int(self.eltern[1]), "state": self.eltern[2]}), ""
+            elif rest[:2] == ["issue", "view"] and rest[-1] == "body":
+                # V-1: neue Lesung mit derselben gemessenen gh-Dauer, keine Frist-Aenderung.
+                art = "planer"
+                rc, out, err = 0, json.dumps({"body": ""}), ""
             elif rest[:2] == ["issue", "comment"]:
                 art = "kommentar"
                 versuche = sum(1 for a in self.aufrufe if a[0] == "kommentar")
@@ -629,7 +637,7 @@ class Takt:
     def frist_ok(self):
         assert self.verbrauch() <= nachzug.HOOK_FRIST_SEKUNDEN + 1e-9, f"Frist-Konsum {self.verbrauch():.2f} s"
         for art, rest, timeout in self.aufrufe:                    # Untergrenze: nie ein Aufruf unter 1 s
-            if art in ("eltern", "kommentar", "orca"):
+            if art in ("planer", "eltern", "kommentar", "orca"):
                 assert timeout is not None and timeout >= 1.0 - 1e-9, (art, timeout)
 
 
