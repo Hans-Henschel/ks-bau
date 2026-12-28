@@ -33,11 +33,11 @@ import os
 import sys
 from typing import Optional
 
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _ROOT not in sys.path:
-    sys.path.insert(0, _ROOT)
-from scripts import modellkarte_tabellen as _tabellen
-from scripts.modellkarte_tabellen import (
+_HIER = os.path.dirname(os.path.abspath(__file__))
+if _HIER not in sys.path:
+    sys.path.insert(0, _HIER)
+import modellkarte_tabellen as _tabellen
+from modellkarte_tabellen import (
     _REFERENZ_PFAD,
     _parse_tabelle, _finde_header, ModellkarteError, lese_zeilen,
 )
